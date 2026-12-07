@@ -21,6 +21,9 @@ libcryptoutils-y				:= memneq.o utils.o
 
 ################################################################################
 
+obj-$(CONFIG_CRYPTO_LIB_ADIANTUM) += libadiantum.o
+libadiantum-y := adiantum.o
+
 obj-$(CONFIG_CRYPTO_LIB_AES) += libaes.o
 libaes-y := aes.o
 ifeq ($(CONFIG_CRYPTO_LIB_AES_ARCH),y)

@@ -20,6 +20,13 @@ block ciphers in XTS mode.  The legitimate use cases for these algorithms are:
 
 Besides the above, these shouldn't be used.
 
+Adiantum
+--------
+
+This API provides support for the Adiantum length-preserving encryption mode.
+
+.. kernel-doc:: include/crypto/adiantum.h
+
 AES-CBC and AES-CBC-CTS
 -----------------------
 
