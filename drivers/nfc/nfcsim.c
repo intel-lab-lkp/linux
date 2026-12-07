@@ -116,7 +116,7 @@ static void nfcsim_link_shutdown(struct nfcsim_link *link)
 {
 	mutex_lock(&link->lock);
 
-	link->shutdown = 1;
+	WRITE_ONCE(link->shutdown, 1);
 	link->mode = NFCSIM_MODE_NONE;
 
 	mutex_unlock(&link->lock);
@@ -131,7 +131,8 @@ static struct sk_buff *nfcsim_link_recv_skb(struct nfcsim_link *link,
 	struct sk_buff *skb;
 
 	rc = wait_event_interruptible_timeout(link->recv_wait,
-					      link->cond,
+					      link->cond ||
+					      READ_ONCE(link->shutdown),
 					      msecs_to_jiffies(timeout));
 
 	mutex_lock(&link->lock);
@@ -144,13 +145,13 @@ static struct sk_buff *nfcsim_link_recv_skb(struct nfcsim_link *link,
 		goto done;
 	}
 
-	if (!skb || link->rf_tech != rf_tech || link->mode == mode) {
-		rc = -EINVAL;
+	if (link->shutdown) {
+		rc = -ENODEV;
 		goto done;
 	}
 
-	if (link->shutdown) {
-		rc = -ENODEV;
+	if (!skb || link->rf_tech != rf_tech || link->mode == mode) {
+		rc = -EINVAL;
 		goto done;
 	}
 
@@ -411,14 +412,14 @@ static struct nfcsim *nfcsim_device_new(struct nfcsim_link *link_in,
 
 static void nfcsim_device_free(struct nfcsim *dev)
 {
+	nfcsim_link_shutdown(dev->link_in);
+
+	disable_delayed_work_sync(&dev->send_work);
+	disable_work_sync(&dev->recv_work);
+
 	nfc_digital_unregister_device(dev->nfc_digital_dev);
 
 	dev->up = false;
-
-	nfcsim_link_shutdown(dev->link_in);
-
-	cancel_delayed_work_sync(&dev->send_work);
-	cancel_work_sync(&dev->recv_work);
 
 	nfc_digital_free_device(dev->nfc_digital_dev);
 
