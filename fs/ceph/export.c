@@ -78,7 +78,7 @@ static int ceph_encode_snapfh(struct inode *inode, u32 *rawfh, int *max_len,
 	if (no_parent) {
 		if (!S_ISDIR(inode->i_mode))
 			goto out;
-		sfh->parent_ino = sfh->ino;
+		sfh->parent_ino = 0;
 		sfh->hash = 0;
 	}
 	sfh->ino = ceph_ino(inode);
