@@ -12,6 +12,7 @@ maintainers:
 properties:
   compatible:
     enum:
+      - amd,versal2-gpio-1.0
       - xlnx,eio-gpio-1.0
       - xlnx,pmc-gpio-1.0
       - xlnx,versal-gpio-1.0
@@ -52,6 +53,17 @@ patternProperties:
       - gpio-hog
 
 allOf:
+  - if:
+      properties:
+        compatible:
+          enum:
+            - amd,versal2-gpio-1.0
+    then:
+      properties:
+        gpio-line-names:
+          minItems: 90
+          maxItems: 90
+
   - if:
       properties:
         compatible:
