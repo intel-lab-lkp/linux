@@ -2019,6 +2019,9 @@ nxpwifi_ret_sta_tx_rate_cfg(struct nxpwifi_private *priv,
 	u16 tlv, tlv_buf_len, tlv_buf_left;
 	u8 *tlv_buf;
 
+	if (le16_to_cpu(resp->size) < S_DS_GEN + sizeof(*rate_cfg))
+		return -EINVAL;
+
 	tlv_buf = ((u8 *)rate_cfg) + sizeof(struct host_cmd_ds_tx_rate_cfg);
 	tlv_buf_left = le16_to_cpu(resp->size) - S_DS_GEN - sizeof(*rate_cfg);
 
@@ -2927,6 +2930,9 @@ nxpwifi_ret_sta_chan_region_cfg(struct nxpwifi_private *priv,
 
 	if (action != HOST_ACT_GEN_GET)
 		return 0;
+
+	if (le16_to_cpu(resp->size) < S_DS_GEN + sizeof(*reg))
+		return -EINVAL;
 
 	tlv_buf = (u8 *)reg + sizeof(*reg);
 	tlv_buf_left = le16_to_cpu(resp->size) - S_DS_GEN - sizeof(*reg);

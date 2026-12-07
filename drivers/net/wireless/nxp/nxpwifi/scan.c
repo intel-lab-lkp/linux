@@ -2376,7 +2376,7 @@ int nxpwifi_ret_802_11_scan_ext(struct nxpwifi_private *priv,
 	struct host_cmd_ds_802_11_scan_ext *ext_scan_resp;
 	struct nxpwifi_ie_types_header *tlv;
 	struct nxpwifi_ietypes_chanstats *tlv_stat;
-	u16 buf_left, type, len;
+	u16 resp_size, buf_left, type, len;
 
 	struct host_cmd_ds_command *cmd_ptr;
 	struct cmd_ctrl_node *cmd_node;
@@ -2387,7 +2387,10 @@ int nxpwifi_ret_802_11_scan_ext(struct nxpwifi_private *priv,
 	ext_scan_resp = &resp->params.ext_scan;
 
 	tlv = (void *)ext_scan_resp->tlv_buffer;
-	buf_left = le16_to_cpu(resp->size) - (sizeof(*ext_scan_resp) + S_DS_GEN);
+	resp_size = le16_to_cpu(resp->size);
+	buf_left = 0;
+	if (resp_size > sizeof(*ext_scan_resp) + S_DS_GEN)
+		buf_left = resp_size - (sizeof(*ext_scan_resp) + S_DS_GEN);
 
 	while (buf_left >= sizeof(struct nxpwifi_ie_types_header)) {
 		type = le16_to_cpu(tlv->type);
