@@ -576,7 +576,9 @@ static void ioc3_timer(struct timer_list *t)
 	struct ioc3_private *ip = timer_container_of(ip, t, ioc3_timer);
 
 	/* Print the link status if it has changed */
+	spin_lock_irq(&ip->ioc3_lock);
 	mii_check_media(&ip->mii, 1, 0);
+	spin_unlock_irq(&ip->ioc3_lock);
 	ioc3_setup_duplex(ip);
 
 	ip->ioc3_timer.expires = jiffies + ((12 * HZ) / 10); /* 1.2s */
