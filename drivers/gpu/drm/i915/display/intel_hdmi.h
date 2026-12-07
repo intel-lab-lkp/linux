@@ -16,12 +16,16 @@ struct drm_connector_state;
 struct drm_display_mode;
 struct drm_encoder;
 struct intel_atomic_state;
+struct i2c_adapter;
 struct intel_connector;
 struct intel_crtc_state;
 struct intel_digital_port;
 struct intel_encoder;
 struct intel_hdmi;
 union hdmi_infoframe;
+
+void intel_hdmi_set_ddc_pin(struct intel_hdmi *hdmi, u8 pin);
+bool intel_hdmi_ddc_is_proxy(struct i2c_adapter *ddc);
 
 bool intel_hdmi_init_connector(struct intel_digital_port *dig_port,
 			       struct intel_connector *intel_connector);

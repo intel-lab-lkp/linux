@@ -882,7 +882,7 @@ int intel_gmbus_output_aksv(struct i2c_adapter *adapter)
 	return ret;
 }
 
-static u32 gmbus_func(struct i2c_adapter *adapter)
+u32 intel_gmbus_functionality(struct i2c_adapter *adapter)
 {
 	return i2c_bit_algo.functionality(adapter) &
 		(I2C_FUNC_I2C | I2C_FUNC_SMBUS_EMUL |
@@ -893,7 +893,7 @@ static u32 gmbus_func(struct i2c_adapter *adapter)
 
 static const struct i2c_algorithm gmbus_algorithm = {
 	.master_xfer	= gmbus_xfer,
-	.functionality	= gmbus_func
+	.functionality	= intel_gmbus_functionality
 };
 
 static void gmbus_lock_bus(struct i2c_adapter *adapter,
