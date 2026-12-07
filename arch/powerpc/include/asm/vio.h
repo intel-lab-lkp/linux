@@ -14,7 +14,7 @@
 #include <linux/errno.h>
 #include <linux/device.h>
 #include <linux/dma-mapping.h>
-#include <linux/mod_devicetable.h>
+#include <linux/device-id/vio.h>
 #include <linux/scatterlist.h>
 
 #include <asm/hvcall.h>
