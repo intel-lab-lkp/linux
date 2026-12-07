@@ -215,4 +215,51 @@ int ipxlat_translate(struct net *net, struct sk_buff *skb,
 void ipxlat_emit_icmp_error(struct net_device *dev, struct sk_buff *skb,
 			    const struct ipxlat_pktinfo *pi);
 
+/**
+ * ipxlat_scrub - drop state which does not describe the translated packet
+ * @skb: translated packet
+ *
+ * Clears route, conntrack, socket and control-block state of the original
+ * family. Keeps the mark, the ingress identity and the fragmentation
+ * ownership set by ipxlat_translate.
+ */
+void ipxlat_scrub(struct sk_buff *skb);
+
+/**
+ * ipxlat_route_output - route a translated packet in its new family
+ * @net: namespace of the translator
+ * @skb: translated and scrubbed packet
+ * @l3mdev: L3 master device (VRF) of the original route, or 0
+ *
+ * Performs a fresh route lookup in the target family, as for socketless
+ * kernel-originated traffic within the routing domain of @l3mdev, and
+ * attaches the result to @skb. Like a forwarded packet, the translated one is
+ * never delivered locally or broadcast: non-unicast, local and loopback
+ * routes are refused with %-EHOSTUNREACH. @skb is not consumed, so a harness
+ * can still report a failure to a local sender. Must be called under RCU.
+ *
+ * Return: 0 on success or a negative errno.
+ */
+int ipxlat_route_output(struct net *net, struct sk_buff *skb, int l3mdev);
+
+/**
+ * ipxlat_output - originate a translated packet in its new family
+ * @net: namespace of the translator
+ * @skb: packet routed by ipxlat_route_output, consumed
+ *
+ * Sends the packet through the target family's LOCAL_OUT hook.
+ *
+ * Return: the result of the output path.
+ */
+int ipxlat_output(struct net *net, struct sk_buff *skb);
+
+/**
+ * ipxlat_receive - continue a translated packet at the new family's input
+ * @skb: translated and scrubbed packet received on skb->dev, consumed
+ *
+ * Context: softirq, under rcu_read_lock.
+ * Return: the result of the PRE_ROUTING hook or of the input path.
+ */
+int ipxlat_receive(struct sk_buff *skb);
+
 #endif /* _NET_IPXLAT_H_ */
