@@ -148,10 +148,11 @@ struct btrfs_bio_ctrl {
 	 *
 	 * So here we need to do extra checks to only merge reads that are
 	 * covered by the same extent map.
-	 * Just extent_map::start will be enough, as they are unique
-	 * inside the same inode.
 	 */
 	u64 last_em_start;
+
+	/* Referenced extent map of the last compressed range added to a bio. */
+	struct extent_map *compressed_em;
 };
 
 /*
@@ -188,7 +189,7 @@ static void submit_one_bio(struct btrfs_bio_ctrl *bio_ctrl)
 
 	if (btrfs_op(&bbio->bio) == BTRFS_MAP_READ &&
 	    bio_ctrl->compress_type != BTRFS_COMPRESS_NONE)
-		btrfs_submit_compressed_read(bbio);
+		btrfs_submit_compressed_read(bbio, bio_ctrl->compressed_em);
 	else
 		btrfs_submit_bbio(bbio, 0);
 
@@ -1160,17 +1161,17 @@ static int btrfs_do_readpage(struct folio *folio, struct extent_map **em_cached,
 		bio_ctrl->last_em_start = em->start;
 
 		em_gen = em->generation;
-		btrfs_free_extent_map(em);
-		em = NULL;
 
 		/* we've found a hole, just zero and go on */
 		if (block_start == EXTENT_MAP_HOLE) {
+			btrfs_free_extent_map(em);
 			folio_zero_range(folio, pg_offset, blocksize);
 			end_folio_read(vi, folio, true, cur, blocksize);
 			continue;
 		}
 		/* the get_extent function already copied into the folio */
 		if (block_start == EXTENT_MAP_INLINE) {
+			btrfs_free_extent_map(em);
 			end_folio_read(vi, folio, true, cur, blocksize);
 			continue;
 		}
@@ -1182,6 +1183,20 @@ static int btrfs_do_readpage(struct folio *folio, struct extent_map **em_cached,
 
 		if (force_bio_submit)
 			submit_one_bio(bio_ctrl);
+
+		/*
+		 * A compressed bio must read a single extent map. A map read
+		 * again after being dropped keeps its start, so compare the map.
+		 */
+		if (compress_type != BTRFS_COMPRESS_NONE &&
+		    bio_ctrl->compressed_em != em) {
+			submit_one_bio(bio_ctrl);
+			btrfs_free_extent_map(bio_ctrl->compressed_em);
+			refcount_inc(&em->refs);
+			bio_ctrl->compressed_em = em;
+		}
+		btrfs_free_extent_map(em);
+		em = NULL;
 		ret = submit_one_block(bio_ctrl, disk_bytenr, folio, pg_offset, em_gen);
 		/* Read submission should not fail. */
 		ASSERT(ret == 0);
@@ -1412,6 +1427,7 @@ int btrfs_read_folio(struct file *file, struct folio *folio)
 	 * bio to do the cleanup.
 	 */
 	submit_one_bio(&bio_ctrl);
+	btrfs_free_extent_map(bio_ctrl.compressed_em);
 	return ret;
 }
 
@@ -3007,6 +3023,7 @@ void btrfs_readahead(struct readahead_control *rac)
 	if (em_cached)
 		btrfs_free_extent_map(em_cached);
 	submit_one_bio(&bio_ctrl);
+	btrfs_free_extent_map(bio_ctrl.compressed_em);
 }
 
 /*
