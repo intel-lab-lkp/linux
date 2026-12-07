@@ -447,6 +447,16 @@ static void dwc2_handle_wakeup_detected_intr(struct dwc2_hsotg *hsotg)
 			    DWC2_POWER_DOWN_PARAM_NONE && hsotg->bus_suspended &&
 			    !hsotg->params.no_clock_gating)
 				dwc2_gadget_exit_clock_gating(hsotg, 0);
+
+			/*
+			 * No low-power state was entered on suspend (power_down
+			 * NONE with no_clock_gating): leave L2 here, before the
+			 * gadget's resume, which may queue requests.
+			 */
+			if (hsotg->lx_state == DWC2_L2 && !hsotg->in_ppd) {
+				hsotg->lx_state = DWC2_L0;
+				call_gadget(hsotg, resume);
+			}
 		} else {
 			/* Change to L0 state */
 			hsotg->lx_state = DWC2_L0;
