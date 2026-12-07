@@ -1410,11 +1410,11 @@ tcp_plb_rehash_rounds - INTEGER
 
 tcp_plb_suspend_rto_sec - INTEGER
 	Time, in seconds, to suspend PLB in event of an RTO. In order to avoid
-	having PLB repath onto a connectivity "black hole", after an RTO a TCP
-	connection suspends PLB repathing for a random duration between 1x and
-	2x of this parameter. Randomness is added to avoid concurrent rehashing
-	of multiple TCP connections. This should be set corresponding to the
-	amount of time it takes to repair a failed link.
+	having PLB repath onto a connectivity "black hole", after an RTO triggers
+	a rehash, a TCP connection suspends PLB repathing for a random duration
+	between 1x and 2x of this parameter. Randomness is added to avoid
+	concurrent rehashing of multiple TCP connections. This should be set
+	corresponding to the amount of time it takes to repair a failed link.
 
 	Possible Values: 0 - 255
 
