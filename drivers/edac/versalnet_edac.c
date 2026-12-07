@@ -597,15 +597,26 @@ static int rpmsg_cb(struct rpmsg_device *rpdev, void *data,
 	const char *err_str;
 	u32 *adec_data;
 
+	if (len < (int)sizeof(struct cdx_dword))
+		return -EINVAL;
+
 	if (*(u8 *)data == MCDI_RESPONSE) {
 		cdx_mcdi_process_cmd(mc_priv->mcdi, (struct cdx_dword *)data, len);
 		return 0;
 	}
 
+	if (len < (int)(ERROR_DATA * sizeof(u32)))
+		return -EINVAL;
+
 	sec_sev = result[ERROR_LEVEL];
 	error_id = result[ERROR_ID];
 	length = result[MSG_ERR_LENGTH];
 	offset = result[MSG_ERR_OFFSET];
+
+	if (offset > REG_MAX || length > REG_MAX - offset ||
+	    length > len / sizeof(u32) - ERROR_DATA ||
+	    result[TOTAL_ERR_LENGTH] > REG_MAX)
+		return -EINVAL;
 
 	/*
 	 * The data can come in two stretches. Construct the regs from two
