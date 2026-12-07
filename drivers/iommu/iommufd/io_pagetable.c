@@ -869,8 +869,9 @@ int iopt_get_phys(struct io_pagetable *iopt, unsigned long iova, u64 *paddr,
 	struct iopt_area *area;
 	struct iopt_pages *pages;
 	u64 max_length = *length;
-	u64 tmp_length = 0;
-	u64 tmp_paddr = 0;
+	u64 last_iova;
+	phys_addr_t phys;
+	size_t len = 0;
 	int rc = 0;
 
 	if (!max_length)
@@ -896,40 +897,28 @@ int iopt_get_phys(struct io_pagetable *iopt, unsigned long iova, u64 *paddr,
 		goto unlock_pages;
 	}
 
-	*paddr = iommu_iova_to_phys(area->storage_domain, iova);
-	tmp_length = min_t(u64, PAGE_SIZE - offset_in_page(iova),
-			   iopt_area_last_iova(area) - iova + 1);
-	tmp_paddr = *paddr;
 	/*
-	 * Return the physically contiguous length, capped by the caller
-	 * supplied range length.
+	 * Bound the query by both the end of the area and the caller supplied
+	 * maximum length, then let the core return the physical address and
+	 * the length of the physically contiguous segment starting at iova in
+	 * a single page table walk, instead of merging the following pages
+	 * with repeated per-page translations. iova may be unaligned, the
+	 * returned length is measured from iova to the end of the contiguous
+	 * segment and already clamped to last_iova.
 	 */
-	while (iova < iopt_area_last_iova(area)) {
-		unsigned long next_iova;
-		u64 next_paddr;
+	if (check_add_overflow(iova, max_length - 1, &last_iova))
+		last_iova = U64_MAX;
+	last_iova = min_t(u64, last_iova, iopt_area_last_iova(area));
 
-		if (tmp_length >= max_length)
-			break;
-
-		if (check_add_overflow(iova, PAGE_SIZE, &next_iova))
-			break;
-
-		if (next_iova > iopt_area_last_iova(area))
-			break;
-
-		next_paddr = iommu_iova_to_phys(area->storage_domain, next_iova);
-
-		if (!next_paddr || next_paddr != tmp_paddr + PAGE_SIZE)
-			break;
-
-		iova = next_iova;
-		tmp_paddr += PAGE_SIZE;
-		tmp_length += PAGE_SIZE;
+	phys = iommu_iova_to_phys_length(area->storage_domain, iova, last_iova,
+					 &len);
+	if (phys == PHYS_ADDR_MAX) {
+		rc = -ENOENT;
+		goto unlock_pages;
 	}
 
-	if (tmp_length > max_length)
-		tmp_length = max_length;
-	*length = tmp_length;
+	*paddr = phys;
+	*length = min_t(u64, len, max_length);
 
 unlock_pages:
 	mutex_unlock(&pages->mutex);

@@ -403,69 +403,185 @@ static bool batch_add_pfn(struct pfn_batch *batch, unsigned long pfn)
  * Fill the batch with pfns from the domain. When the batch is full, or it
  * reaches last_index, the function will return. The caller should use
  * batch->total_pfns to determine the starting point for the next iteration.
+ *
+ * Returns 0 on success or -ENOENT if the domain cannot translate an iova.
  */
-static void batch_from_domain(struct pfn_batch *batch,
-			      struct iommu_domain *domain,
-			      struct iopt_area *area, unsigned long start_index,
-			      unsigned long last_index)
+static int batch_from_domain(struct pfn_batch *batch,
+			     struct iommu_domain *domain,
+			     struct iopt_area *area,
+			     unsigned long start_index,
+			     unsigned long last_index)
 {
 	unsigned int page_offset = 0;
 	unsigned long iova;
+	dma_addr_t last_iova;
 	phys_addr_t phys;
 
 	iova = iopt_area_index_to_iova(area, start_index);
+	/*
+	 * The end point of every query is the real end of the requested
+	 * index range within the area, computed with the same helper the
+	 * unmap path uses, so a reported span can never run past the area.
+	 */
+	last_iova = iopt_area_index_to_iova_last(area, last_index);
 	if (start_index == iopt_area_index(area))
 		page_offset = area->page_offset;
 	while (start_index <= last_index) {
+		unsigned long remaining = last_index - start_index + 1;
+		unsigned long npages, i;
+		size_t len = 0;
+
 		/*
-		 * This is pretty slow, it would be nice to get the page size
-		 * back from the driver, or have the driver directly fill the
-		 * batch.
+		 * Resolve the physical address together with the length of
+		 * the physically contiguous mapping in a single page table
+		 * walk, so the whole contiguous span of pfns can be added to
+		 * the batch at once. Query the actual iova within the area,
+		 * the returned physical address carries the offset of the
+		 * iova within its CPU page, which is normalized below.
 		 */
-		phys = iommu_iova_to_phys(domain, iova) - page_offset;
-		if (!batch_add_pfn(batch, PHYS_PFN(phys)))
-			return;
-		iova += PAGE_SIZE - page_offset;
+		phys = iommu_iova_to_phys_length(domain, iova,
+						 last_iova, &len);
+		if (WARN_ON_ONCE(phys == PHYS_ADDR_MAX))
+			return -ENOENT;
+
+		/*
+		 * The first page of the area may be partially covered, its
+		 * iova starts at an offset within the CPU page and the
+		 * physical address carries the same offset. Normalize it to
+		 * the CPU page base, the skipped bytes belong to the same
+		 * pinned CPU page so extend the length to be measured from
+		 * the page base.
+		 */
+		if (page_offset) {
+			phys -= page_offset;
+			len += page_offset;
+		}
+
+		/*
+		 * Consume the CPU pages covered by the contiguous span,
+		 * which always starts at a CPU page base after the
+		 * normalization above. Round up as a span shorter than one
+		 * CPU page can happen when the IOMMU mapping granularity is
+		 * smaller than the CPU page size, still advance by one page
+		 * as the page translating the iova is fully covered by the
+		 * area. Clamp the span to the requested index range.
+		 */
+		npages = min_t(unsigned long, DIV_ROUND_UP(len, PAGE_SIZE),
+			       remaining);
+		if (!npages)
+			npages = 1;
+
+		/*
+		 * The npfns counter in the batch is a u32, add the span in
+		 * segments when it is too large. When the batch is full the
+		 * caller will come back with a new batch.
+		 */
+		for (i = 0; i < npages;) {
+			u32 nr = min_t(unsigned long, npages - i, MAX_NPFNS);
+
+			if (!batch_add_pfn_num(batch, PHYS_PFN(phys) + i, nr,
+					       BATCH_CPU_MEMORY))
+				return 0;
+			i += nr;
+		}
+
+		start_index += npages;
+		iova += npages * PAGE_SIZE - page_offset;
 		page_offset = 0;
-		start_index++;
 	}
+	return 0;
 }
 
-static struct page **raw_pages_from_domain(struct iommu_domain *domain,
-					   struct iopt_area *area,
-					   unsigned long start_index,
-					   unsigned long last_index,
-					   struct page **out_pages)
+static int raw_pages_from_domain(struct iommu_domain *domain,
+				 struct iopt_area *area,
+				 unsigned long start_index,
+				 unsigned long last_index,
+				 struct page **out_pages)
 {
 	unsigned int page_offset = 0;
 	unsigned long iova;
+	dma_addr_t last_iova;
 	phys_addr_t phys;
 
 	iova = iopt_area_index_to_iova(area, start_index);
+	/*
+	 * The end point of every query is the real end of the requested
+	 * index range within the area, computed with the same helper the
+	 * unmap path uses, so a reported span can never run past the area.
+	 */
+	last_iova = iopt_area_index_to_iova_last(area, last_index);
 	if (start_index == iopt_area_index(area))
 		page_offset = area->page_offset;
 	while (start_index <= last_index) {
-		phys = iommu_iova_to_phys(domain, iova) - page_offset;
-		*(out_pages++) = pfn_to_page(PHYS_PFN(phys));
-		iova += PAGE_SIZE - page_offset;
+		unsigned long remaining = last_index - start_index + 1;
+		unsigned long npages, i;
+		size_t len = 0;
+
+		/*
+		 * Resolve the physical address together with the length of
+		 * the physically contiguous mapping in a single page table
+		 * walk, so multiple struct page pointers can be filled per
+		 * walk when the IOMMU maps contiguous physical memory.
+		 * Query the actual iova within the area, the returned
+		 * physical address carries the offset of the iova within its
+		 * CPU page, which is normalized below.
+		 */
+		phys = iommu_iova_to_phys_length(domain, iova,
+						 last_iova, &len);
+		if (WARN_ON_ONCE(phys == PHYS_ADDR_MAX))
+			return -ENOENT;
+
+		/*
+		 * The first page of the area may be partially covered, its
+		 * iova starts at an offset within the CPU page and the
+		 * physical address carries the same offset. Normalize it to
+		 * the CPU page base, the skipped bytes belong to the same
+		 * pinned CPU page so extend the length to be measured from
+		 * the page base.
+		 */
+		if (page_offset) {
+			phys -= page_offset;
+			len += page_offset;
+		}
+
+		/*
+		 * Consume the CPU pages covered by the contiguous span,
+		 * which always starts at a CPU page base after the
+		 * normalization above. Round up as a span shorter than one
+		 * CPU page can happen when the IOMMU mapping granularity is
+		 * smaller than the CPU page size, still advance by one page
+		 * as the page translating the iova is fully covered by the
+		 * area. Clamp the span to the requested index range.
+		 */
+		npages = min_t(unsigned long, DIV_ROUND_UP(len, PAGE_SIZE),
+			       remaining);
+		if (!npages)
+			npages = 1;
+
+		for (i = 0; i < npages; i++)
+			*(out_pages++) = pfn_to_page(PHYS_PFN(phys) + i);
+
+		start_index += npages;
+		iova += npages * PAGE_SIZE - page_offset;
 		page_offset = 0;
-		start_index++;
 	}
-	return out_pages;
+	return 0;
 }
 
 /* Continues reading a domain until we reach a discontinuity in the pfns. */
-static void batch_from_domain_continue(struct pfn_batch *batch,
-				       struct iommu_domain *domain,
-				       struct iopt_area *area,
-				       unsigned long start_index,
-				       unsigned long last_index)
+static int batch_from_domain_continue(struct pfn_batch *batch,
+				      struct iommu_domain *domain,
+				      struct iopt_area *area,
+				      unsigned long start_index,
+				      unsigned long last_index)
 {
 	unsigned int array_size = batch->array_size;
+	int rc;
 
 	batch->array_size = batch->end;
-	batch_from_domain(batch, domain, area, start_index, last_index);
+	rc = batch_from_domain(batch, domain, area, start_index, last_index);
 	batch->array_size = array_size;
+	return rc;
 }
 
 /*
@@ -1211,10 +1327,10 @@ static int pfn_reader_fill_span(struct pfn_reader *pfns)
 			return -EINVAL;
 
 		/* The storage_domain cannot change without the pages mutex */
-		batch_from_domain(
-			&pfns->batch, area->storage_domain, area, start_index,
-			min(iopt_area_last_index(area), span->last_used));
-		return 0;
+		return batch_from_domain(&pfns->batch, area->storage_domain,
+					 area, start_index,
+					 min(iopt_area_last_index(area),
+					     span->last_used));
 	}
 
 	user = &pfns->user;
@@ -1694,8 +1810,10 @@ iopt_area_unpin_domain(struct pfn_batch *batch, struct iopt_area *area,
 		       unsigned long *unmapped_end_index,
 		       unsigned long real_last_index)
 {
+	unsigned long batch_last_index;
+	int rc = 0;
+
 	while (start_index <= last_index) {
-		unsigned long batch_last_index;
 
 		if (*unmapped_end_index <= last_index) {
 			unsigned long start =
@@ -1706,9 +1824,11 @@ iopt_area_unpin_domain(struct pfn_batch *batch, struct iopt_area *area,
 				WARN_ON(*unmapped_end_index -
 						batch->total_pfns !=
 					start_index);
-			batch_from_domain(batch, domain, area, start,
-					  last_index);
+			rc = batch_from_domain(batch, domain, area, start,
+					       last_index);
 			batch_last_index = start_index + batch->total_pfns - 1;
+			if (WARN_ON(rc))
+				break;
 		} else {
 			batch_last_index = last_index;
 		}
@@ -1726,10 +1846,13 @@ iopt_area_unpin_domain(struct pfn_batch *batch, struct iopt_area *area,
 		 * batch.
 		 */
 		if (batch_last_index == last_index &&
-		    last_index != real_last_index)
-			batch_from_domain_continue(batch, domain, area,
-						   last_index + 1,
-						   real_last_index);
+		    last_index != real_last_index) {
+			rc = batch_from_domain_continue(batch, domain, area,
+							last_index + 1,
+							real_last_index);
+			if (WARN_ON(rc))
+				break;
+		}
 
 		if (*unmapped_end_index <= batch_last_index) {
 			iopt_area_unmap_domain_range(
@@ -1743,6 +1866,29 @@ iopt_area_unpin_domain(struct pfn_batch *batch, struct iopt_area *area,
 			    batch_last_index - start_index + 1);
 		start_index = batch_last_index + 1;
 
+		batch_clear_carry(batch,
+				  *unmapped_end_index - batch_last_index - 1);
+	}
+
+	/*
+	 * A translation failure breaks out of the loop with pfns the batch
+	 * has already read. Flush them through the same unmap/unpin/carry
+	 * sequence a regular iteration would have run, so neither a mapping
+	 * nor a pin is left behind for those pages. Any residual carry is
+	 * left for the caller's remaining spans, as usual.
+	 */
+	if (rc) {
+		if (*unmapped_end_index <= batch_last_index) {
+			iopt_area_unmap_domain_range(area, domain,
+						     *unmapped_end_index,
+						     start_index +
+						     batch->total_pfns - 1);
+			*unmapped_end_index = start_index + batch->total_pfns;
+		}
+
+		/* unpin must follow unmap */
+		batch_unpin(batch, pages, 0,
+			    batch_last_index - start_index + 1);
 		batch_clear_carry(batch,
 				  *unmapped_end_index - batch_last_index - 1);
 	}
@@ -2139,6 +2285,8 @@ static int iopt_pages_fill_from_domain(struct iopt_pages *pages,
 				       unsigned long last_index,
 				       struct page **out_pages)
 {
+	int rc;
+
 	while (start_index != last_index + 1) {
 		unsigned long domain_last;
 		struct iopt_area *area;
@@ -2148,9 +2296,12 @@ static int iopt_pages_fill_from_domain(struct iopt_pages *pages,
 			return -EINVAL;
 
 		domain_last = min(iopt_area_last_index(area), last_index);
-		out_pages = raw_pages_from_domain(area->storage_domain, area,
-						  start_index, domain_last,
-						  out_pages);
+		rc = raw_pages_from_domain(area->storage_domain, area,
+					   start_index, domain_last,
+					   out_pages);
+		if (rc)
+			return rc;
+		out_pages += domain_last - start_index + 1;
 		start_index = domain_last + 1;
 	}
 	return 0;
@@ -2221,8 +2372,11 @@ int iopt_pages_fill_xarray(struct iopt_pages *pages, unsigned long start_index,
 
 		if (span.is_used == 2) {
 			cur_pages = out_pages + (span.start_used - start_index);
-			iopt_pages_fill_from_domain(pages, span.start_used,
-						    span.last_used, cur_pages);
+			rc = iopt_pages_fill_from_domain(pages, span.start_used,
+							 span.last_used,
+							 cur_pages);
+			if (rc)
+				goto out_clean_xa;
 			rc = pages_to_xarray(&pages->pinned_pfns,
 					     span.start_used, span.last_used,
 					     cur_pages);
