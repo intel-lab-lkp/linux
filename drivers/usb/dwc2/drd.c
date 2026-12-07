@@ -39,6 +39,15 @@ static void dwc2_ovr_init(struct dwc2_hsotg *hsotg)
 				(hsotg->role_sw_default_mode == USB_DR_MODE_HOST));
 }
 
+static void dwc2_ovr_session_none(struct dwc2_hsotg *hsotg)
+{
+	u32 gotgctl = dwc2_readl(hsotg, GOTGCTL);
+
+	dwc2_ovr_gotgctl(gotgctl);
+	gotgctl &= ~(GOTGCTL_BVALOVAL | GOTGCTL_AVALOVAL | GOTGCTL_VBVALOVAL);
+	dwc2_writel(hsotg, gotgctl, GOTGCTL);
+}
+
 static int dwc2_ovr_avalid(struct dwc2_hsotg *hsotg, bool valid)
 {
 	u32 gotgctl = dwc2_readl(hsotg, GOTGCTL);
@@ -235,6 +244,8 @@ void dwc2_drd_resume(struct dwc2_hsotg *hsotg)
 			dwc2_ovr_avalid(hsotg, true);
 		else if (role == USB_ROLE_DEVICE)
 			dwc2_ovr_bvalid(hsotg, true);
+		else
+			dwc2_ovr_session_none(hsotg);
 
 		dwc2_force_mode(hsotg, role == USB_ROLE_HOST);
 
