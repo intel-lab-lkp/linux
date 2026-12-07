@@ -1365,7 +1365,8 @@ static irqreturn_t micfil_isr(int irq, void *devid)
 	bool dma_enabled;
 	int i;
 
-	regmap_read(micfil->regmap, REG_MICFIL_STAT, &stat_reg);
+	if (regmap_read(micfil->regmap, REG_MICFIL_STAT, &stat_reg))
+		return IRQ_NONE;
 	regmap_read(micfil->regmap, REG_MICFIL_CTRL1, &ctrl1_reg);
 	regmap_read(micfil->regmap, REG_MICFIL_FIFO_STAT, &fifo_stat_reg);
 
@@ -1409,7 +1410,8 @@ static irqreturn_t micfil_err_isr(int irq, void *devid)
 	u32 out_stat_reg;
 	u32 stat_reg;
 
-	regmap_read(micfil->regmap, REG_MICFIL_STAT, &stat_reg);
+	if (regmap_read(micfil->regmap, REG_MICFIL_STAT, &stat_reg))
+		return IRQ_NONE;
 
 	if (stat_reg & MICFIL_STAT_BSY_FIL)
 		dev_dbg(&pdev->dev, "isr: Decimation Filter is running\n");
@@ -1461,7 +1463,8 @@ static irqreturn_t hwvad_isr(int irq, void *devid)
 	u32 vad0_reg;
 	int ret;
 
-	regmap_read(micfil->regmap, REG_MICFIL_VAD0_STAT, &vad0_reg);
+	if (regmap_read(micfil->regmap, REG_MICFIL_VAD0_STAT, &vad0_reg))
+		return IRQ_NONE;
 
 	/*
 	 * The only difference between MICFIL_VAD0_STAT_EF and
