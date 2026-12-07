@@ -67,6 +67,7 @@ struct loop_device {
 	struct list_head        rootcg_cmd_list;
 	struct list_head        idle_worker_list;
 	struct rb_root          worker_tree;
+	unsigned long		clear_limits_reported;
 	struct timer_list       timer;
 	bool			sysfs_inited;
 
@@ -298,19 +299,19 @@ out:
  * the backing file and the request queue so that both stay alive if the
  * device is unbound or removed while the work item is pending, and
  * lo_free_disk() drains the clear workqueue before freeing the
- * loop_device.
+ * loop_device.  Returns true if a work item was queued.
  */
-static void loop_clear_limits(struct loop_device *lo, struct file *file,
+static bool loop_clear_limits(struct loop_device *lo, struct file *file,
 			      int mode)
 {
 	struct loop_clear_limits_work *w;
 
 	w = kmalloc_obj(*w, GFP_NOIO);
 	if (!w)
-		return;
+		return false;
 	if (!blk_get_queue(lo->lo_queue)) {
 		kfree(w);
-		return;
+		return false;
 	}
 	w->lo = lo;
 	w->q = lo->lo_queue;
@@ -319,6 +320,7 @@ static void loop_clear_limits(struct loop_device *lo, struct file *file,
 	w->mode = mode;
 	INIT_WORK(&w->clear_limits_work, loop_clear_limits_workfn);
 	queue_work(loop_clear_wq, &w->clear_limits_work);
+	return true;
 }
 
 static int lo_fallocate(struct loop_device *lo, struct request *rq, loff_t pos,
@@ -344,8 +346,16 @@ static int lo_fallocate(struct loop_device *lo, struct request *rq, loff_t pos,
 	 * We initially configure the limits in a hope that fallocate is
 	 * supported and clear them here if that turns out not to be true.
 	 */
-	if (unlikely(ret == -EOPNOTSUPP))
-		loop_clear_limits(lo, file, mode);
+	if (unlikely(ret == -EOPNOTSUPP)) {
+		/*
+		 * Silence repeats only once a work item is actually queued,
+		 * so that allocation failure keeps later failures audible.
+		 */
+		if (loop_clear_limits(lo, file, mode) &&
+		    test_and_set_bit(mode & FALLOC_FL_ZERO_RANGE ? 0 : 1,
+				     &lo->clear_limits_reported))
+			rq->rq_flags |= RQF_QUIET;
+	}
 
 	return ret;
 }
@@ -1118,6 +1128,8 @@ static void __loop_clr_fd(struct loop_device *lo)
 	filp = lo->lo_backing_file;
 	lo->lo_backing_file = NULL;
 	spin_unlock_irq(&lo->lo_lock);
+	clear_bit(0, &lo->clear_limits_reported);
+	clear_bit(1, &lo->clear_limits_reported);
 
 	lo->lo_device = NULL;
 	lo->lo_offset = 0;
