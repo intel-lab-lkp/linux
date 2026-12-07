@@ -150,6 +150,16 @@ int pkcs7_get_digest(struct pkcs7_message *pkcs7, const u8 **buf, u32 *len,
 	ret = pkcs7_digest(pkcs7, sinfo);
 	if (ret)
 		return ret;
+	if (sinfo->sig->algo_takes_data) {
+		/* Data-signature algorithms sign the raw message (or the
+		 * authenticated attributes) and digest it internally;
+		 * there is no intermediate digest to report.  The
+		 * intermediate buffer would hold the attribute blob,
+		 * with an attacker-controlled length, so refuse rather
+		 * than hand it out.
+		 */
+		return -EINVAL;
+	}
 	if (!sinfo->sig->m_free) {
 		pr_notice_once("%s: No digest available\n", __func__);
 		return -EINVAL; /* TODO: MLDSA doesn't necessarily calculate an

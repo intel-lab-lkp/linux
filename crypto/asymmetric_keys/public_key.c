@@ -134,6 +134,22 @@ software_key_determine_akcipher(const struct public_key *pkey,
 		n = snprintf(alg_name, CRYPTO_MAX_ALG_NAME, "%s(%s)",
 			     encoding, pkey->pkey_algo);
 		return n >= CRYPTO_MAX_ALG_NAME ? -EINVAL : 0;
+	} else if (strcmp(pkey->pkey_algo, "sm2") == 0) {
+		if (strcmp(encoding, "raw") != 0)
+			return -EINVAL;
+		/*
+		 * SM2 takes the raw message and digests it itself
+		 * (SM3 over ZA || m), so the hash is fixed.  The label
+		 * arrives as "sm3" from the X.509 parser (and from the
+		 * PKCS#7 digest algorithm) and as "none" from PKCS#7 for
+		 * data-signature algorithms without authenticated
+		 * attributes; keyctl relays the label the user supplies.
+		 */
+		if (!hash_algo)
+			return -EINVAL;
+		if (strcmp(hash_algo, "sm3") != 0 &&
+		    strcmp(hash_algo, "none") != 0)
+			return -EINVAL;
 	} else if (strcmp(pkey->pkey_algo, "ecrdsa") == 0) {
 		if (strcmp(encoding, "raw") != 0)
 			return -EINVAL;
@@ -412,8 +428,15 @@ int public_key_verify_signature(const struct public_key *pkey,
 		return ret;
 
 	tfm = crypto_alloc_sig(alg_name, 0, 0);
-	if (IS_ERR(tfm))
-		return PTR_ERR(tfm);
+	if (IS_ERR(tfm)) {
+		/* Map "algorithm not available" (e.g. module not loadable)
+		 * to "not supported", so callers treat it as an unsupported
+		 * signature rather than a hard error -- the same mapping
+		 * pkcs7_digest() applies to its shash allocation.
+		 */
+		ret = PTR_ERR(tfm);
+		return ret == -ENOENT ? -ENOPKG : ret;
+	}
 
 	key = kmalloc(pkey->keylen + sizeof(u32) * 2 + pkey->paramlen,
 		      GFP_KERNEL);
