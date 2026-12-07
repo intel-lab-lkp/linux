@@ -42,6 +42,7 @@
 #include <linux/pgalloc_tag.h>
 #include <linux/pagewalk.h>
 #include <linux/cleanup.h>
+#include <linux/pghot.h>
 
 #include <asm/tlb.h>
 #include "internal.h"
@@ -2355,6 +2356,8 @@ vm_fault_t do_huge_pmd_numa_page(struct vm_fault *vmf)
 	pmd_t pmd, old_pmd;
 	bool writable = false;
 	int flags = 0;
+	bool promote = false;
+	unsigned long pfn;
 
 	vmf->ptl = pmd_lock(vma->vm_mm, vmf->pmd);
 	old_pmd = pmdp_get(vmf->pmd);
@@ -2385,6 +2388,13 @@ vm_fault_t do_huge_pmd_numa_page(struct vm_fault *vmf)
 					&last_cpupid);
 	if (target_nid == NUMA_NO_NODE)
 		goto out_map;
+
+	if (folio_use_access_time(folio)) {
+		pfn = folio_pfn(folio);
+		promote = true;
+		goto out_map;
+	}
+
 	if (migrate_misplaced_folio_prepare(folio, vma, target_nid)) {
 		flags |= TNF_MIGRATE_FAIL;
 		goto out_map;
@@ -2416,6 +2426,19 @@ out_map:
 	update_mmu_cache_pmd(vma, vmf->address, vmf->pmd);
 	spin_unlock(vmf->ptl);
 
+	/*
+	 * Account the fault on the top-tier target only if pghot accepted the
+	 * request. Otherwise nid stays on the lower-tier source node, which
+	 * task_numa_fault() ignores in tiering mode.
+	 */
+	if (promote && !pghot_request_promotion(pfn, target_nid))
+		nid = target_nid;
+
+	/*
+	 * Even when the hint fault is handed off to pghot for promotion, keep
+	 * feeding NUMA Balancing per-task fault statistics so the scan-period
+	 * controller keeps running.
+	 */
 	if (nid != NUMA_NO_NODE)
 		task_numa_fault(last_cpupid, nid, HPAGE_PMD_NR, flags);
 	return 0;

@@ -78,6 +78,7 @@
 #include <linux/sched/sysctl.h>
 #include <linux/pgalloc.h>
 #include <linux/uaccess.h>
+#include <linux/pghot.h>
 
 #include <trace/events/kmem.h>
 
@@ -6427,6 +6428,8 @@ static vm_fault_t do_numa_page(struct vm_fault *vmf)
 	int target_nid;
 	pte_t pte, old_pte;
 	int flags = 0, nr_pages;
+	bool promote = false;
+	unsigned long pfn;
 
 	/*
 	 * The pte cannot be used safely until we verify, while holding the page
@@ -6463,6 +6466,13 @@ static vm_fault_t do_numa_page(struct vm_fault *vmf)
 					writable, &last_cpupid);
 	if (target_nid == NUMA_NO_NODE)
 		goto out_map;
+
+	if (folio_use_access_time(folio)) {
+		pfn = folio_pfn(folio);
+		promote = true;
+		goto out_map;
+	}
+
 	if (migrate_misplaced_folio_prepare(folio, vma, target_nid)) {
 		flags |= TNF_MIGRATE_FAIL;
 		goto out_map;
@@ -6502,6 +6512,19 @@ out_map:
 					    writable);
 	pte_unmap_unlock(vmf->pte, vmf->ptl);
 
+	/*
+	 * Account the fault on the top-tier target only if pghot accepted the
+	 * request. Otherwise nid stays on the lower-tier source node, which
+	 * task_numa_fault() ignores in tiering mode.
+	 */
+	if (promote && !pghot_request_promotion(pfn, target_nid))
+		nid = target_nid;
+
+	/*
+	 * Even when the hint fault is handed off to pghot for promotion, keep
+	 * feeding NUMA Balancing per-task fault statistics so the scan-period
+	 * controller keeps running.
+	 */
 	if (nid != NUMA_NO_NODE)
 		task_numa_fault(last_cpupid, nid, nr_pages, flags);
 	return 0;
