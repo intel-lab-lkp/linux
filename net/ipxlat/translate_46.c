@@ -18,6 +18,7 @@
 #include <net/ipxlat.h>
 
 #include "address.h"
+#include "icmp.h"
 #include "packet.h"
 #include "transport.h"
 #include "translate_46.h"
@@ -195,6 +196,9 @@ int ipxlat_46_translate(struct sk_buff *skb, struct ipxlat_pktinfo *pi)
 		break;
 	case IPPROTO_UDP:
 		err = ipxlat_46_translate_udp_csum(skb, &outer4);
+		break;
+	case IPPROTO_ICMP:
+		err = ipxlat_46_icmp(skb, pi);
 		break;
 	default:
 		err = 0;

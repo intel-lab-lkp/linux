@@ -17,6 +17,7 @@
 #include <net/udp.h>
 
 #include "translate_64.h"
+#include "icmp.h"
 #include "packet.h"
 #include "transport.h"
 
@@ -212,6 +213,9 @@ int ipxlat_64_translate(struct net *net, struct sk_buff *skb,
 		break;
 	case IPPROTO_UDP:
 		err = ipxlat_64_translate_udp_csum(skb, &outer6);
+		break;
+	case IPPROTO_ICMP:
+		err = ipxlat_64_icmp(net, skb, pi, &outer6);
 		break;
 	default:
 		err = 0;
