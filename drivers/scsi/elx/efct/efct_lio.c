@@ -668,10 +668,17 @@ efct_lio_queue_status(struct se_cmd *cmd)
 	rsp.sense_data = (u8 *)io->tgt_io.sense_buffer;
 	rsp.sense_data_length = cmd->scsi_sense_length;
 
-	/* Check for residual underrun or overrun, mark negitive value for
-	 * underrun to recognize in HW
+	/*
+	 * Residual: positive for an underrun, negative for an overrun, as
+	 * efct_scsi_send_resp() expects. For a Data-In command, report the
+	 * part of FCP_DL that the driver did not transfer, so a data phase
+	 * skipped because the command ended with a non-GOOD status (e.g.
+	 * CHECK CONDITION) shows as an underrun. LIO's residual describes
+	 * the data buffer, not that skipped phase.
 	 */
-	if (cmd->se_cmd_flags & SCF_OVERFLOW_BIT)
+	if (cmd->data_direction == DMA_FROM_DEVICE)
+		rsp.residual = (s64)io->exp_xfer_len - (s64)io->transferred;
+	else if (cmd->se_cmd_flags & SCF_OVERFLOW_BIT)
 		rsp.residual = -(s64)cmd->residual_count;
 	else if (cmd->se_cmd_flags & SCF_UNDERFLOW_BIT)
 		rsp.residual = cmd->residual_count;
