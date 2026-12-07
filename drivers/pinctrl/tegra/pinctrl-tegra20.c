@@ -2237,15 +2237,16 @@ static const char * const csus_parents[] = {
 static void tegra20_pinctrl_register_clock_muxes(struct platform_device *pdev)
 {
 	struct tegra_pmx *pmx = platform_get_drvdata(pdev);
+	struct device *dev = &pdev->dev;
 
-	clk_register_mux(NULL, "cdev1_mux", cdev1_parents, 4, 0,
-			 pmx->regs[1] + 0x8, 2, 2, CLK_MUX_READ_ONLY, NULL);
+	devm_clk_hw_register_mux(dev, "cdev1_mux", cdev1_parents, 4, 0,
+				 pmx->regs[1] + 0x8, 2, 2, CLK_MUX_READ_ONLY, NULL);
 
-	clk_register_mux(NULL, "cdev2_mux", cdev2_parents, 4, 0,
-			 pmx->regs[1] + 0x8, 4, 2, CLK_MUX_READ_ONLY, NULL);
+	devm_clk_hw_register_mux(dev, "cdev2_mux", cdev2_parents, 4, 0,
+				 pmx->regs[1] + 0x8, 4, 2, CLK_MUX_READ_ONLY, NULL);
 
-	clk_register_mux(NULL, "csus_mux", csus_parents, 4, 0,
-			 pmx->regs[1] + 0x8, 6, 2, CLK_MUX_READ_ONLY, NULL);
+	devm_clk_hw_register_mux(dev, "csus_mux", csus_parents, 4, 0,
+				 pmx->regs[1] + 0x8, 6, 2, CLK_MUX_READ_ONLY, NULL);
 }
 
 static int tegra20_pinctrl_probe(struct platform_device *pdev)
