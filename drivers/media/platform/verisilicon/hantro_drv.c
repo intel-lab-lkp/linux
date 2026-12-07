@@ -1286,10 +1286,10 @@ static void hantro_remove(struct platform_device *pdev)
 	hantro_remove_enc_func(vpu);
 	media_device_cleanup(&vpu->mdev);
 	v4l2_m2m_put(vpu->m2m_dev);
-	v4l2_device_unregister(&vpu->v4l2_dev);
-	clk_bulk_unprepare(vpu->variant->num_clocks, vpu->clocks);
 	pm_runtime_dont_use_autosuspend(vpu->dev);
 	pm_runtime_disable(vpu->dev);
+	v4l2_device_unregister(&vpu->v4l2_dev);
+	clk_bulk_unprepare(vpu->variant->num_clocks, vpu->clocks);
 	reset_control_assert(vpu->resets);
 }
 
@@ -1297,6 +1297,9 @@ static int hantro_runtime_resume(struct device *dev)
 {
 	struct hantro_dev *vpu = dev_get_drvdata(dev);
 	int ret;
+
+	if (!vpu)
+		return 0;
 
 	ret = clk_bulk_enable(vpu->variant->num_clocks, vpu->clocks);
 	if (ret)
@@ -1318,6 +1321,9 @@ err_disable_clocks:
 static int hantro_runtime_suspend(struct device *dev)
 {
 	struct hantro_dev *vpu = dev_get_drvdata(dev);
+
+	if (!vpu)
+		return 0;
 
 	clk_bulk_disable(vpu->variant->num_clocks, vpu->clocks);
 	return 0;
