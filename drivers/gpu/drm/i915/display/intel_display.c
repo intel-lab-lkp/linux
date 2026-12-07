@@ -7249,6 +7249,44 @@ static void intel_commit_modeset_enables(struct intel_atomic_state *state)
 	}
 }
 
+/* Can the ddb wait of @crtc_state be left to its joiner primary's commit? */
+static bool skl_joiner_defer_ddb_wait(struct intel_atomic_state *state,
+				      const struct intel_crtc_state *crtc_state,
+				      const struct skl_ddb_entry *entries,
+				      u8 update_pipes)
+{
+	struct intel_crtc *primary_crtc = intel_primary_crtc(crtc_state);
+	u8 secondary_pipes = intel_crtc_joiner_secondary_pipes(crtc_state);
+	const struct intel_crtc_state *primary_crtc_state, *old_crtc_state;
+	struct skl_ddb_entry old_entries[I915_MAX_PIPES] = {};
+	const struct skl_ddb_entry *ddb;
+	struct intel_crtc *crtc;
+
+	if (!intel_crtc_is_joiner_secondary(crtc_state))
+		return false;
+
+	/* Without the trans push each pipe sends its own frame change */
+	if (!intel_psr_use_trans_push(crtc_state))
+		return false;
+
+	if ((update_pipes & BIT(primary_crtc->pipe)) == 0)
+		return false;
+
+	primary_crtc_state = intel_atomic_get_new_crtc_state(state, primary_crtc);
+	ddb = &primary_crtc_state->wm.skl.ddb;
+
+	/* A secondary may still use its old ddb when the primary's update latches */
+	for_each_old_intel_crtc_in_state(state, crtc, old_crtc_state) {
+		if (secondary_pipes & BIT(crtc->pipe))
+			old_entries[crtc->pipe] = old_crtc_state->wm.skl.ddb;
+	}
+
+	return !skl_ddb_allocation_overlaps(ddb, entries, I915_MAX_PIPES,
+					    primary_crtc->pipe) &&
+		!skl_ddb_allocation_overlaps(ddb, old_entries, I915_MAX_PIPES,
+					     primary_crtc->pipe);
+}
+
 static void skl_commit_modeset_enables(struct intel_atomic_state *state)
 {
 	struct intel_display *display = to_intel_display(state);
@@ -7256,6 +7294,7 @@ static void skl_commit_modeset_enables(struct intel_atomic_state *state)
 	struct intel_crtc_state *old_crtc_state, *new_crtc_state;
 	struct skl_ddb_entry entries[I915_MAX_PIPES] = {};
 	u8 update_pipes = 0, modeset_pipes = 0;
+	u8 wait_pipes = 0;
 
 	for_each_oldnew_intel_crtc_in_state(state, crtc, old_crtc_state, new_crtc_state) {
 		enum pipe pipe = crtc->pipe;
@@ -7298,6 +7337,7 @@ static void skl_commit_modeset_enables(struct intel_atomic_state *state)
 		 * send the uapi events after secondaries are done.
 		 */
 		for_each_oldnew_intel_crtc_in_state_reverse(state, crtc, old_crtc_state, new_crtc_state) {
+			u8 joined_pipes = intel_crtc_joined_pipe_mask(new_crtc_state);
 			enum pipe pipe = crtc->pipe;
 
 			if ((update_pipes & BIT(pipe)) == 0)
@@ -7312,16 +7352,26 @@ static void skl_commit_modeset_enables(struct intel_atomic_state *state)
 
 			intel_update_crtc(state, crtc);
 
+			if (!skl_ddb_entry_equal(&new_crtc_state->wm.skl.ddb,
+						 &old_crtc_state->wm.skl.ddb))
+				wait_pipes |= BIT(pipe);
+
+			/* The joiner primary sends the PSR frame change for the secondaries too */
+			if (skl_joiner_defer_ddb_wait(state, new_crtc_state,
+						      entries, update_pipes))
+				continue;
+
 			/*
 			 * If this is an already active pipe, it's DDB changed,
 			 * and this isn't the last pipe that needs updating
 			 * then we need to wait for a vblank to pass for the
 			 * new ddb allocation to take effect.
 			 */
-			if (!skl_ddb_entry_equal(&new_crtc_state->wm.skl.ddb,
-						 &old_crtc_state->wm.skl.ddb) &&
+			if ((wait_pipes & joined_pipes) &&
 			    (update_pipes | modeset_pipes))
 				intel_crtc_wait_for_next_vblank(crtc);
+
+			wait_pipes &= ~joined_pipes;
 		}
 	}
 
