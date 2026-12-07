@@ -2600,12 +2600,14 @@ static int qcom_pcie_resume_noirq(struct device *dev)
 	int ret;
 	const struct qcom_pcie_cfg *pcie_cfg = of_device_get_match_data(dev);
 
-	if (pcie_cfg && pcie_cfg->firmware_managed)
-		return 0;
-
 	pcie = dev_get_drvdata(dev);
 	if (!pcie)
 		return 0;
+
+	if (pcie_cfg && pcie_cfg->firmware_managed) {
+		dw_pcie_msi_init(&pcie->pci->pp);
+		return 0;
+	}
 
 	if (pcie->pci->suspended) {
 		if (pcie->use_pm_opp) {
