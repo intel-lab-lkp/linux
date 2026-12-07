@@ -395,9 +395,6 @@ static int write_mem_msg(int binary)
 		 * ptr; 'X' decodes one byte per byte, and kgdb_ebin2mem() bounds
 		 * its extra 0x7d-escape reads against buf_end itself.
 		 */
-		if (ptr >= buf_end)
-			return -EINVAL;
-
 		if (binary) {
 			if (length > (unsigned long)(buf_end - ptr))
 				return -EINVAL;
