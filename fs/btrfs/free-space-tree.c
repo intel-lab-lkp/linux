@@ -193,6 +193,29 @@ static void le_bitmap_set(unsigned long *map, unsigned int start, int len)
 	}
 }
 
+static int validate_free_space_key(struct btrfs_block_group *block_group,
+				   const struct btrfs_key *key, u8 expected_type)
+{
+	const u64 end = btrfs_block_group_end(block_group);
+
+	if (unlikely(key->type != expected_type)) {
+		btrfs_err(block_group->fs_info,
+			  "block group %llu has unexpected free space key type %u, expected %u",
+			  block_group->start, key->type, expected_type);
+		return -EUCLEAN;
+	}
+
+	if (unlikely(key->objectid + key->offset > end)) {
+		btrfs_err(block_group->fs_info,
+			  "block group %llu has invalid free space key (%llu %u %llu)",
+			  block_group->start, key->objectid, key->type,
+			  key->offset);
+		return -EUCLEAN;
+	}
+
+	return 0;
+}
+
 EXPORT_FOR_TESTS
 int btrfs_convert_free_space_to_bitmaps(struct btrfs_trans_handle *trans,
 					struct btrfs_block_group *block_group,
@@ -248,7 +271,12 @@ int btrfs_convert_free_space_to_bitmaps(struct btrfs_trans_handle *trans,
 
 				ASSERT(found_key.objectid >= start);
 				ASSERT(found_key.objectid < end);
-				ASSERT(found_key.objectid + found_key.offset <= end);
+				ret = validate_free_space_key(block_group, &found_key,
+							      BTRFS_FREE_SPACE_EXTENT_KEY);
+				if (unlikely(ret)) {
+					btrfs_abort_transaction(trans, ret);
+					goto out;
+				}
 
 				first = div_u64(found_key.objectid - start,
 						fs_info->sectorsize);
@@ -395,7 +423,12 @@ int btrfs_convert_free_space_to_extents(struct btrfs_trans_handle *trans,
 
 				ASSERT(found_key.objectid >= start);
 				ASSERT(found_key.objectid < end);
-				ASSERT(found_key.objectid + found_key.offset <= end);
+				ret = validate_free_space_key(block_group, &found_key,
+							      BTRFS_FREE_SPACE_BITMAP_KEY);
+				if (unlikely(ret)) {
+					btrfs_abort_transaction(trans, ret);
+					goto out;
+				}
 
 				bitmap_pos = div_u64(found_key.objectid - start,
 						     fs_info->sectorsize *
@@ -1549,29 +1582,6 @@ int btrfs_remove_block_group_free_space(struct btrfs_trans_handle *trans,
 			return ret;
 		}
 		btrfs_release_path(path);
-	}
-
-	return 0;
-}
-
-static int validate_free_space_key(struct btrfs_block_group *block_group,
-				   const struct btrfs_key *key, u8 expected_type)
-{
-	const u64 end = btrfs_block_group_end(block_group);
-
-	if (unlikely(key->type != expected_type)) {
-		btrfs_err(block_group->fs_info,
-			  "block group %llu has unexpected free space key type %u, expected %u",
-			  block_group->start, key->type, expected_type);
-		return -EUCLEAN;
-	}
-
-	if (unlikely(key->objectid + key->offset > end)) {
-		btrfs_err(block_group->fs_info,
-			  "block group %llu has invalid free space key (%llu %u %llu)",
-			  block_group->start, key->objectid, key->type,
-			  key->offset);
-		return -EUCLEAN;
 	}
 
 	return 0;
