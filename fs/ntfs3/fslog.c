@@ -4753,6 +4753,17 @@ copy_lcns:
 	}
 
 	case OpenNonresidentAttribute:
+		/*
+		 * The entry is copied from the redo data and the attribute name
+		 * from the undo data: both must lie within the log record.
+		 */
+		t16 = le16_to_cpu(lrh->undo_len);
+		if (le16_to_cpu(lrh->redo_off) + bytes_per_attr_entry > rec_len ||
+		    (t16 && le16_to_cpu(lrh->undo_off) + t16 > rec_len)) {
+			err = -EINVAL;
+			goto out;
+		}
+
 		t16 = le16_to_cpu(lrh->target_attr);
 		if (t16 >= bytes_per_rt(oatbl)) {
 			/*
