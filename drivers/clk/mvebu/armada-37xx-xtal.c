@@ -57,17 +57,12 @@ static int armada_3700_xtal_clock_probe(struct platform_device *pdev)
 		rate = 25000000;
 
 	of_property_read_string_index(np, "clock-output-names", 0, &xtal_name);
-	xtal_hw = clk_hw_register_fixed_rate(NULL, xtal_name, NULL, 0, rate);
+	xtal_hw = devm_clk_hw_register_fixed_rate(&pdev->dev, xtal_name, NULL, 0, rate);
 	if (IS_ERR(xtal_hw))
 		return PTR_ERR(xtal_hw);
-	ret = of_clk_add_hw_provider(np, of_clk_hw_simple_get, xtal_hw);
+	ret = devm_of_clk_add_hw_provider(&pdev->dev, of_clk_hw_simple_get, xtal_hw);
 
 	return ret;
-}
-
-static void armada_3700_xtal_clock_remove(struct platform_device *pdev)
-{
-	of_clk_del_provider(pdev->dev.of_node);
 }
 
 static const struct of_device_id armada_3700_xtal_clock_of_match[] = {
@@ -77,7 +72,6 @@ static const struct of_device_id armada_3700_xtal_clock_of_match[] = {
 
 static struct platform_driver armada_3700_xtal_clock_driver = {
 	.probe = armada_3700_xtal_clock_probe,
-	.remove = armada_3700_xtal_clock_remove,
 	.driver		= {
 		.name	= "marvell-armada-3700-xtal-clock",
 		.of_match_table = armada_3700_xtal_clock_of_match,

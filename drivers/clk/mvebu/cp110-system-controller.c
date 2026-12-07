@@ -171,7 +171,8 @@ static const struct clk_ops cp110_gate_ops = {
 	.is_enabled = cp110_gate_is_enabled,
 };
 
-static struct clk_hw *cp110_register_gate(const char *name,
+static struct clk_hw *cp110_register_gate(struct device *dev,
+					  const char *name,
 					  const char *parent_name,
 					  struct regmap *regmap, u8 bit_idx)
 {
@@ -197,7 +198,7 @@ static struct clk_hw *cp110_register_gate(const char *name,
 	gate->hw.init = &init;
 
 	hw = &gate->hw;
-	ret = clk_hw_register(NULL, hw);
+	ret = clk_hw_register(dev, hw);
 	if (ret) {
 		kfree(gate);
 		hw = ERR_PTR(ret);
@@ -265,7 +266,7 @@ static int cp110_syscon_common_probe(struct platform_device *pdev,
 
 	/* Register the PLL0 which is the root of the hw tree */
 	pll0_name = ap_cp_unique_name(dev, syscon_node, "pll0");
-	hw = clk_hw_register_fixed_rate(NULL, pll0_name, NULL, 0,
+	hw = clk_hw_register_fixed_rate(dev, pll0_name, NULL, 0,
 					1000 * 1000 * 1000);
 	if (IS_ERR(hw)) {
 		ret = PTR_ERR(hw);
@@ -276,7 +277,7 @@ static int cp110_syscon_common_probe(struct platform_device *pdev,
 
 	/* PPv2 is PLL0/3 */
 	ppv2_name = ap_cp_unique_name(dev, syscon_node, "ppv2-core");
-	hw = clk_hw_register_fixed_factor(NULL, ppv2_name, pll0_name, 0, 1, 3);
+	hw = clk_hw_register_fixed_factor(dev, ppv2_name, pll0_name, 0, 1, 3);
 	if (IS_ERR(hw)) {
 		ret = PTR_ERR(hw);
 		goto fail_ppv2;
@@ -286,7 +287,7 @@ static int cp110_syscon_common_probe(struct platform_device *pdev,
 
 	/* X2CORE clock is PLL0/2 */
 	x2core_name = ap_cp_unique_name(dev, syscon_node, "x2core");
-	hw = clk_hw_register_fixed_factor(NULL, x2core_name, pll0_name,
+	hw = clk_hw_register_fixed_factor(dev, x2core_name, pll0_name,
 					  0, 1, 2);
 	if (IS_ERR(hw)) {
 		ret = PTR_ERR(hw);
@@ -297,7 +298,7 @@ static int cp110_syscon_common_probe(struct platform_device *pdev,
 
 	/* Core clock is X2CORE/2 */
 	core_name = ap_cp_unique_name(dev, syscon_node, "core");
-	hw = clk_hw_register_fixed_factor(NULL, core_name, x2core_name,
+	hw = clk_hw_register_fixed_factor(dev, core_name, x2core_name,
 					  0, 1, 2);
 	if (IS_ERR(hw)) {
 		ret = PTR_ERR(hw);
@@ -308,10 +309,10 @@ static int cp110_syscon_common_probe(struct platform_device *pdev,
 	/* NAND can be either PLL0/2.5 or core clock */
 	nand_name = ap_cp_unique_name(dev, syscon_node, "nand-core");
 	if (nand_clk_ctrl & NF_CLOCK_SEL_400_MASK)
-		hw = clk_hw_register_fixed_factor(NULL, nand_name,
+		hw = clk_hw_register_fixed_factor(dev, nand_name,
 						   pll0_name, 0, 2, 5);
 	else
-		hw = clk_hw_register_fixed_factor(NULL, nand_name,
+		hw = clk_hw_register_fixed_factor(dev, nand_name,
 						   core_name, 0, 1, 1);
 	if (IS_ERR(hw)) {
 		ret = PTR_ERR(hw);
@@ -322,7 +323,7 @@ static int cp110_syscon_common_probe(struct platform_device *pdev,
 
 	/* SDIO clock is PLL0/2.5 */
 	sdio_name = ap_cp_unique_name(dev, syscon_node, "sdio-core");
-	hw = clk_hw_register_fixed_factor(NULL, sdio_name,
+	hw = clk_hw_register_fixed_factor(dev, sdio_name,
 					  pll0_name, 0, 2, 5);
 	if (IS_ERR(hw)) {
 		ret = PTR_ERR(hw);
@@ -365,7 +366,7 @@ static int cp110_syscon_common_probe(struct platform_device *pdev,
 			parent = core_name;
 			break;
 		}
-		hw = cp110_register_gate(gate_name[i], parent, regmap, i);
+		hw = cp110_register_gate(dev, gate_name[i], parent, regmap, i);
 
 		if (IS_ERR(hw)) {
 			ret = PTR_ERR(hw);

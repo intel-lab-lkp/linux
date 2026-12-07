@@ -199,7 +199,7 @@ static int ap806_syscon_common_probe(struct platform_device *pdev,
 
 	/* MSS Clock is fixed clock divided by 6 */
 	name = ap_cp_unique_name(dev, syscon_node, "mss");
-	ap806_clks[3] = clk_register_fixed_factor(NULL, name, fixedclk_name,
+	ap806_clks[3] = clk_register_fixed_factor(dev, name, fixedclk_name,
 						  0, 1, 6);
 	if (IS_ERR(ap806_clks[3])) {
 		ret = PTR_ERR(ap806_clks[3]);
@@ -208,7 +208,7 @@ static int ap806_syscon_common_probe(struct platform_device *pdev,
 
 	/* SDIO(/eMMC) Clock is fixed clock divided by 3 */
 	name = ap_cp_unique_name(dev, syscon_node, "sdio");
-	ap806_clks[4] = clk_register_fixed_factor(NULL, name,
+	ap806_clks[4] = clk_register_fixed_factor(dev, name,
 						  fixedclk_name,
 						  0, 1, 3);
 	if (IS_ERR(ap806_clks[4])) {
