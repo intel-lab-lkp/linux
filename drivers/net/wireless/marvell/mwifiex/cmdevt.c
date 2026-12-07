@@ -179,6 +179,9 @@ static int mwifiex_dnld_cmd_to_fw(struct mwifiex_adapter *adapter,
 			    "or cmd size is 0, not sending\n");
 		if (cmd_node->wait_q_enabled)
 			adapter->cmd_wait_q.status = -1;
+		spin_lock_bh(&adapter->mwifiex_cmd_lock);
+		adapter->curr_cmd = NULL;
+		spin_unlock_bh(&adapter->mwifiex_cmd_lock);
 		mwifiex_recycle_cmd_node(adapter, cmd_node);
 		return -1;
 	}
@@ -193,6 +196,9 @@ static int mwifiex_dnld_cmd_to_fw(struct mwifiex_adapter *adapter,
 		mwifiex_dbg(adapter, ERROR,
 			    "DNLD_CMD: FW in reset state, ignore cmd %#x\n",
 			cmd_code);
+		spin_lock_bh(&adapter->mwifiex_cmd_lock);
+		adapter->curr_cmd = NULL;
+		spin_unlock_bh(&adapter->mwifiex_cmd_lock);
 		mwifiex_recycle_cmd_node(adapter, cmd_node);
 		queue_work(adapter->workqueue, &adapter->main_work);
 		return -1;
@@ -204,10 +210,6 @@ static int mwifiex_dnld_cmd_to_fw(struct mwifiex_adapter *adapter,
 					(adapter->seq_num,
 					 cmd_node->priv->bss_num,
 					 cmd_node->priv->bss_type));
-
-	spin_lock_bh(&adapter->mwifiex_cmd_lock);
-	adapter->curr_cmd = cmd_node;
-	spin_unlock_bh(&adapter->mwifiex_cmd_lock);
 
 	/* Adjust skb length */
 	if (cmd_node->cmd_skb->len > cmd_size)
@@ -256,11 +258,11 @@ static int mwifiex_dnld_cmd_to_fw(struct mwifiex_adapter *adapter,
 			adapter->cmd_sent = false;
 		if (cmd_node->wait_q_enabled)
 			adapter->cmd_wait_q.status = -1;
-		mwifiex_recycle_cmd_node(adapter, adapter->curr_cmd);
-
 		spin_lock_bh(&adapter->mwifiex_cmd_lock);
 		adapter->curr_cmd = NULL;
 		spin_unlock_bh(&adapter->mwifiex_cmd_lock);
+
+		mwifiex_recycle_cmd_node(adapter, cmd_node);
 
 		adapter->dbg.num_cmd_host_to_card_failure++;
 		return -1;
@@ -774,6 +776,7 @@ int mwifiex_exec_next_cmd(struct mwifiex_adapter *adapter)
 	}
 
 	list_del(&cmd_node->list);
+	adapter->curr_cmd = cmd_node;
 	spin_unlock_bh(&adapter->cmd_pending_q_lock);
 
 	spin_unlock_bh(&adapter->mwifiex_cmd_lock);
