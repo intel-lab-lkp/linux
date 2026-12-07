@@ -1468,7 +1468,7 @@ tmf_fail:
 static ssize_t efct_lio_tpg_attrib_##name##_show(			  \
 		struct config_item *item, char *page)			  \
 {									  \
-	struct se_portal_group *se_tpg = to_tpg(item);			  \
+	struct se_portal_group *se_tpg = attrib_to_tpg(item);		  \
 	struct efct_lio_tpg *tpg = container_of(se_tpg,			  \
 			struct efct_lio_tpg, tpg);			  \
 									  \
@@ -1478,7 +1478,7 @@ static ssize_t efct_lio_tpg_attrib_##name##_show(			  \
 static ssize_t efct_lio_tpg_attrib_##name##_store(			  \
 		struct config_item *item, const char *page, size_t count) \
 {									  \
-	struct se_portal_group *se_tpg = to_tpg(item);			  \
+	struct se_portal_group *se_tpg = attrib_to_tpg(item);		  \
 	struct efct_lio_tpg *tpg = container_of(se_tpg,			  \
 					struct efct_lio_tpg, tpg);	  \
 	struct efct_lio_tpg_attrib *a = &tpg->tpg_attrib;		  \
@@ -1524,7 +1524,7 @@ static struct configfs_attribute *efct_lio_tpg_attrib_attrs[] = {
 static ssize_t efct_lio_npiv_tpg_attrib_##name##_show(			   \
 		struct config_item *item, char *page)			   \
 {									   \
-	struct se_portal_group *se_tpg = to_tpg(item);			   \
+	struct se_portal_group *se_tpg = attrib_to_tpg(item);		   \
 	struct efct_lio_tpg *tpg = container_of(se_tpg,			   \
 			struct efct_lio_tpg, tpg);			   \
 									   \
@@ -1534,7 +1534,7 @@ static ssize_t efct_lio_npiv_tpg_attrib_##name##_show(			   \
 static ssize_t efct_lio_npiv_tpg_attrib_##name##_store(			   \
 		struct config_item *item, const char *page, size_t count)  \
 {									   \
-	struct se_portal_group *se_tpg = to_tpg(item);			   \
+	struct se_portal_group *se_tpg = attrib_to_tpg(item);		   \
 	struct efct_lio_tpg *tpg = container_of(se_tpg,			   \
 			struct efct_lio_tpg, tpg);			   \
 	struct efct_lio_tpg_attrib *a = &tpg->tpg_attrib;		   \
