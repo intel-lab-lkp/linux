@@ -103,6 +103,8 @@ static int store_password_instance(struct kobject *kobj, const char *buf,
 
 		if (id >= 0)
 			ret = validate_password_input(id, buf_cp, is_current);
+		else
+			ret = id;
 	}
 
 	if (!ret) {

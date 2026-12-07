@@ -335,6 +335,8 @@ enum hp_wmi_data_elements {
 			i = get_##type##_instance_id(kobj);		\
 			if (i >= 0)					\
 				ret = validate_##type##_input(i, attr_value); \
+			else						\
+				ret = i;				\
 		}							\
 		if (!ret)						\
 			ret = hp_set_attribute(kobj->name, attr_value);	\
