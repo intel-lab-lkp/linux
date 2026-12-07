@@ -557,7 +557,7 @@ int zlib_inflate(z_streamp strm, int flush)
             /* build code tables */
             state->next = state->codes;
             state->lencode = (code const *)(state->next);
-            state->lenbits = 9;
+	    state->lenbits = LENBITS;
             ret = zlib_inflate_table(LENS, state->lens, state->nlen, &(state->next),
                                 &(state->lenbits), state->work);
             if (ret) {
@@ -566,7 +566,7 @@ int zlib_inflate(z_streamp strm, int flush)
                 break;
             }
             state->distcode = (code const *)(state->next);
-            state->distbits = 6;
+	    state->distbits = DISTBITS;
             ret = zlib_inflate_table(DISTS, state->lens + state->nlen, state->ndist,
                             &(state->next), &(state->distbits), state->work);
             if (ret) {

@@ -38,11 +38,17 @@ typedef struct {
     01000000 - invalid code
  */
 
-/* Maximum size of dynamic tree.  The maximum found in a long but non-
-   exhaustive search was 1444 code structures (852 for length/literals
-   and 592 for distances, the latter actually the result of an
-   exhaustive search).  The true maximum is not known, but the value
-   below is more than safe. */
+/*
+ * Root table sizes, in bits, for the literal/length and distance codes of
+ * dynamic blocks, and the space for their tables.  With these roots, the
+ * largest tables are 1332 entries for literal/length codes and 400 for
+ * distance codes, as found by examples/enough.c in the zlib distribution
+ * ("enough 286 10 15" and "enough 30 8 15").  ENOUGH covers their sum, and
+ * MAXD the distance table, with room to spare.  If LENBITS or DISTBITS is
+ * changed, these maxima must be found again.
+ */
+#define LENBITS 10
+#define DISTBITS 8
 #define ENOUGH 2048
 #define MAXD 592
 
