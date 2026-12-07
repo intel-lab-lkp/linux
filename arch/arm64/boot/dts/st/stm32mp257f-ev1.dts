@@ -76,6 +76,16 @@
 		io-width = <32>;
 	};
 
+	firmware {
+		optee {
+			bootph-all;
+		};
+
+		scmi {
+			bootph-all;
+		};
+	};
+
 	imx335_reset_delay: imx335-reset-delay {
 		compatible = "gpio-delay";
 		#gpio-cells = <3>;
@@ -131,6 +141,10 @@
 		status = "okay";
 	};
 
+	psci {
+		bootph-all;
+	};
+
 	reserved-memory {
 		#address-cells = <2>;
 		#size-cells = <2>;
@@ -155,6 +169,10 @@
 		full-ohms = <1030000>;
 		status = "disabled";
 	};
+
+	soc@0 {
+		bootph-all;
+	};
 };
 
 &adc_12 {
@@ -174,6 +192,10 @@
 &arm_wdt {
 	timeout-sec = <32>;
 	status = "okay";
+};
+
+&bsec {
+	bootph-all;
 };
 
 &combophy {
@@ -262,14 +284,59 @@
 	};
 };
 
+&gpioa {
+	bootph-all;
+};
+
+&gpiob {
+	bootph-all;
+};
+
+&gpioc {
+	bootph-all;
+};
+
+&gpiod {
+	bootph-all;
+};
+
+&gpioe {
+	bootph-all;
+};
+
+&gpiof {
+	bootph-all;
+};
+
+&gpiog {
+	bootph-all;
+};
+
+&gpioh {
+	bootph-all;
+};
+
 &gpioi {
 	/* Enable the IMX335 power line */
+	bootph-all;
 	imx335-en-hog {
 		gpio-hog;
 		gpios = <0 GPIO_ACTIVE_HIGH>;
 		output-high;
 		line-name = "imx335_en";
 	};
+};
+
+&gpioj {
+	bootph-all;
+};
+
+&gpiok {
+	bootph-all;
+};
+
+&gpioz {
+	bootph-all;
 };
 
 &i2c2 {
@@ -340,6 +407,7 @@
 };
 
 &ltdc {
+	bootph-all;
 	status = "okay";
 	port {
 		ltdc_ep0_out: endpoint {
@@ -419,8 +487,28 @@
 	};
 };
 
+&pinctrl {
+	bootph-all;
+};
+
+&pinctrl_z {
+	bootph-all;
+};
+
+&rcc {
+	bootph-all;
+};
+
+&rifsc {
+	bootph-all;
+};
+
 &rtc {
 	status = "okay";
+};
+
+&scmi_clk {
+	bootph-all;
 };
 
 &scmi_regu {
@@ -499,6 +587,10 @@
 	status = "disabled";
 };
 
+&syscfg {
+	bootph-all;
+};
+
 &timers3 {
 	status = "disabled";
 	counter {
@@ -564,7 +656,20 @@
 	pinctrl-2 = <&usart2_sleep_pins_a>;
 	/delete-property/dmas;
 	/delete-property/dma-names;
+	bootph-all;
 	status = "okay";
+};
+
+&usart2_pins_a {
+
+	bootph-all;
+	pins1 {
+		bootph-all;
+	};
+
+	pins2 {
+		bootph-all;
+	};
 };
 
 &usart6 {
