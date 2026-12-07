@@ -31,6 +31,19 @@ struct nvkm_rm_wpr {
 	bool offset_set_by_acr;
 };
 
+struct nvkm_rm_chan_alloc_args {
+	u32 nv2080_engine_type;
+	u8 runq;
+	bool priv;
+	int chid;
+	u64 inst_addr;
+	u64 userd_addr;
+	u64 mthdbuf_addr;
+	struct nvkm_vmm *vmm;
+	u64 gpfifo_offset;
+	u32 gpfifo_length;
+};
+
 struct nvkm_rm_api {
 	const struct nvkm_rm_api_gsp {
 		int (*libos_init)(struct nvkm_gsp *);
@@ -118,9 +131,7 @@ struct nvkm_rm_api {
 		int (*rc_triggered)(void *priv, u32 fn, void *repv, u32 repc);
 		struct {
 			int (*alloc)(struct nvkm_gsp_device *, u32 handle,
-				     u32 nv2080_engine_type, u8 runq, bool priv, int chid,
-				     u64 inst_addr, u64 userd_addr, u64 mthdbuf_addr,
-				     struct nvkm_vmm *, u64 gpfifo_offset, u32 gpfifo_length,
+				     const struct nvkm_rm_chan_alloc_args *chan_args,
 				     struct nvkm_gsp_object *);
 		} chan;
 	} *fifo;

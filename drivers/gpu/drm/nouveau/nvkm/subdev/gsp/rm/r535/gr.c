@@ -301,12 +301,20 @@ r535_gr_oneinit(struct nvkm_gr *base)
 	if (ret)
 		goto done;
 
+	struct nvkm_rm_chan_alloc_args chan_args = {
+		.nv2080_engine_type = 1,
+		.runq = 0,
+		.priv = true,
+		.chid = rm->api->fifo->rsvd_chids,
+		.inst_addr = nvkm_memory_addr(golden.inst),
+		.userd_addr = nvkm_memory_addr(golden.inst) + 0x1000,
+		.mthdbuf_addr = nvkm_memory_addr(golden.inst) + 0x2000,
+		.vmm = golden.vmm,
+		.gpfifo_offset = 0,
+		.gpfifo_length = 0x1000
+	};
 	ret = rm->api->fifo->chan.alloc(&golden.vmm->rm.device, NVKM_RM_CHAN(0),
-					1, 0, true, rm->api->fifo->rsvd_chids,
-					nvkm_memory_addr(golden.inst),
-					nvkm_memory_addr(golden.inst) + 0x1000,
-					nvkm_memory_addr(golden.inst) + 0x2000,
-					golden.vmm, 0, 0x1000, &golden.chan);
+					&chan_args, &golden.chan);
 	if (ret)
 		goto done;
 

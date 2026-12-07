@@ -130,12 +130,20 @@ r570_gr_scrubber_init(struct r535_gr *gr)
 	if (ret)
 		goto done;
 
+	struct nvkm_rm_chan_alloc_args chan_args = {
+		.nv2080_engine_type = NV2080_ENGINE_TYPE_GR0,
+		.runq = 0,
+		.priv = false,
+		.chid = gr->scrubber.chid,
+		.inst_addr = nvkm_memory_addr(gr->scrubber.inst),
+		.userd_addr = nvkm_memory_addr(gr->scrubber.inst) + 0x1000,
+		.mthdbuf_addr = nvkm_memory_addr(gr->scrubber.inst) + 0x2000,
+		.vmm = gr->scrubber.vmm,
+		.gpfifo_offset = 0,
+		.gpfifo_length = 0x1000,
+	};
 	ret = rm->api->fifo->chan.alloc(&gr->scrubber.vmm->rm.device, KGRAPHICS_SCRUBBER_HANDLE_CHANNEL,
-					NV2080_ENGINE_TYPE_GR0, 0, false, gr->scrubber.chid,
-					nvkm_memory_addr(gr->scrubber.inst),
-					nvkm_memory_addr(gr->scrubber.inst) + 0x1000,
-					nvkm_memory_addr(gr->scrubber.inst) + 0x2000,
-					gr->scrubber.vmm, 0, 0x1000, &gr->scrubber.chan);
+					&chan_args, &gr->scrubber.chan);
 	if (ret)
 		goto done;
 
