@@ -681,16 +681,25 @@ static int pci_mmcfg_for_each_region(int (*func)(__u64 start, __u64 size,
 				     void *data), void *data)
 {
 	struct pci_mmcfg_region *cfg;
+	u64 start, end;
 	int rc;
 
-	if (list_empty(&pci_mmcfg_list))
-		return 0;
-
+	/*
+	 * The callback may allocate memory, so use the mutex rather than
+	 * an RCU read-side critical section.  Hot-remove takes the same
+	 * lock before it unlinks and frees a region.
+	 */
+	mutex_lock(&pci_mmcfg_lock);
 	list_for_each_entry(cfg, &pci_mmcfg_list, list) {
-		rc = func(cfg->res.start, resource_size(&cfg->res), data);
-		if (rc)
+		if (!pcibios_ecam_range(cfg, &start, &end))
+			continue;
+		rc = func(start, end - start + 1, data);
+		if (rc) {
+			mutex_unlock(&pci_mmcfg_lock);
 			return rc;
+		}
 	}
+	mutex_unlock(&pci_mmcfg_lock);
 
 	return 0;
 }
