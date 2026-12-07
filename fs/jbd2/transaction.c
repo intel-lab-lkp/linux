@@ -887,6 +887,56 @@ void jbd2_journal_lock_updates(journal_t *journal)
 }
 
 /**
+ * jbd2_journal_trylock_updates() - try to lock journal updates.
+ * @journal:  Journal to lock.
+ *
+ * Try to take the journal barrier without waiting on another barrier holder.
+ * Fast commit uses this instead of jbd2_journal_lock_updates() because
+ * JBD2_FAST_COMMIT_ONGOING blocks kjournald2; waiting on j_barrier would
+ * deadlock with a barrier holder waiting in jbd2_journal_flush().
+ *
+ * Takes j_barrier before incrementing j_barrier_count so a failed trylock
+ * does not briefly block new handles in start_this_handle(). Once j_barrier
+ * is acquired, this still sleeps until running handles finish.
+ *
+ * Returns 0 on success, or -EAGAIN if another barrier is already active.
+ */
+int jbd2_journal_trylock_updates(journal_t *journal)
+{
+	jbd2_might_wait_for_commit(journal);
+
+	if (!mutex_trylock(&journal->j_barrier))
+		return -EAGAIN;
+
+	write_lock(&journal->j_state_lock);
+	/*
+	 * Back off if another jbd2_journal_lock_updates() caller has already
+	 * incremented j_barrier_count and is waiting for running handles to
+	 * finish before taking j_barrier.
+	 */
+	if (journal->j_barrier_count) {
+		write_unlock(&journal->j_state_lock);
+		mutex_unlock(&journal->j_barrier);
+		return -EAGAIN;
+	}
+	++journal->j_barrier_count;
+
+	/* Wait until there are no reserved handles */
+	if (atomic_read(&journal->j_reserved_credits)) {
+		write_unlock(&journal->j_state_lock);
+		wait_event(journal->j_wait_reserved,
+			   atomic_read(&journal->j_reserved_credits) == 0);
+		write_lock(&journal->j_state_lock);
+	}
+
+	/* Wait until there are no running t_updates */
+	jbd2_journal_wait_updates(journal);
+
+	write_unlock(&journal->j_state_lock);
+	return 0;
+}
+
+/**
  * jbd2_journal_unlock_updates () - release barrier
  * @journal:  Journal to release the barrier on.
  *

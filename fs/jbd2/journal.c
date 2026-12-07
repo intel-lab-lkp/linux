@@ -58,6 +58,7 @@ MODULE_PARM_DESC(jbd2_debug, "Debugging level for jbd2");
 EXPORT_SYMBOL(jbd2_journal_extend);
 EXPORT_SYMBOL(jbd2_journal_stop);
 EXPORT_SYMBOL(jbd2_journal_lock_updates);
+EXPORT_SYMBOL(jbd2_journal_trylock_updates);
 EXPORT_SYMBOL(jbd2_journal_unlock_updates);
 EXPORT_SYMBOL(jbd2_journal_get_write_access);
 EXPORT_SYMBOL(jbd2_journal_get_create_access);
@@ -699,8 +700,9 @@ int jbd2_log_wait_commit(journal_t *journal, tid_t tid)
  * Start a fast commit. If there's an ongoing fast or full commit wait for
  * it to complete. Returns 0 if a new fast commit was started. Returns -EALREADY
  * if a fast commit is not needed, either because there's an already a commit
- * going on or this tid has already been committed. Returns -EINVAL if no jbd2
- * commit has yet been performed.
+ * going on or this tid has already been committed. Returns -EAGAIN if an
+ * external journal update barrier is active. Returns -EINVAL if no jbd2 commit
+ * has yet been performed.
  */
 int jbd2_fc_begin_commit(journal_t *journal, tid_t tid)
 {
@@ -730,6 +732,19 @@ int jbd2_fc_begin_commit(journal_t *journal, tid_t tid)
 		finish_wait(&journal->j_fc_wait, &wait);
 		return -EALREADY;
 	}
+
+	/*
+	 * Check j_barrier_count after checking for ongoing commits, so other
+	 * fast commit callers still wait on j_fc_wait while an active fast
+	 * commit holds its own barrier. If j_barrier_count is still non-zero,
+	 * it belongs to an external caller (e.g. resize, freeze, remount), so
+	 * return early instead of setting JBD2_FAST_COMMIT_ONGOING.
+	 */
+	if (journal->j_barrier_count) {
+		write_unlock(&journal->j_state_lock);
+		return -EAGAIN;
+	}
+
 	journal->j_flags |= JBD2_FAST_COMMIT_ONGOING;
 	write_unlock(&journal->j_state_lock);
 
