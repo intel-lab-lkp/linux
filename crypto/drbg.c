@@ -298,9 +298,11 @@ static int drbg_seed(struct drbg_state *drbg, const u8 *pers, size_t pers_len,
 					goto out;
 			}
 
-			entropylen *= 2;
-			pr_devel("DRBG: (re)seeding with %zu bytes of entropy\n",
-				 entropylen);
+			if (!ret) {
+				entropylen *= 2;
+				pr_devel("DRBG: (re)seeding with %zu bytes of entropy\n",
+					 entropylen);
+			}
 		}
 	}
 
