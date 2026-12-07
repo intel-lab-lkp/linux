@@ -32,6 +32,7 @@ TEST_PROGS := \
 	nft_flowtable.sh \
 	nft_flowtable_udp.sh \
 	nft_interface_stress.sh \
+	nft_ipxlat.sh \
 	nft_meta.sh \
 	nft_nat.sh \
 	nft_nat_zones.sh \
