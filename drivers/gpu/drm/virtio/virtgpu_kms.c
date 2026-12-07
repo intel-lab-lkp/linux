@@ -201,7 +201,9 @@ int virtio_gpu_init(struct virtio_device *vdev, struct drm_device *dev)
 	INIT_LIST_HEAD(&vgdev->obj_free_list);
 	spin_lock_init(&vgdev->obj_free_lock);
 	INIT_LIST_HEAD(&vgdev->obj_restore_list);
-	mutex_init(&vgdev->obj_restore_lock);
+	ret = drmm_mutex_init(dev, &vgdev->obj_restore_lock);
+	if (ret)
+		goto err_vqs;
 
 #ifdef __LITTLE_ENDIAN
 	if (virtio_has_feature(vgdev->vdev, VIRTIO_GPU_F_VIRGL))
@@ -321,7 +323,13 @@ int virtio_gpu_init(struct virtio_device *vdev, struct drm_device *dev)
 	return 0;
 
 err_reset_device:
+	disable_work_sync(&vgdev->config_changed_work);
 	virtio_reset_device(vgdev->vdev);
+	disable_work_sync(&vgdev->ctrlq.dequeue_work);
+	disable_work_sync(&vgdev->cursorq.dequeue_work);
+	flush_work(&vgdev->obj_free_work);
+	virtio_gpu_reclaim_vbufs(vgdev);
+	atomic_set(&vgdev->pending_commands, 0);
 	virtio_gpu_modeset_fini(vgdev);
 err_scanouts:
 	virtio_gpu_free_vbufs(vgdev);
@@ -347,14 +355,14 @@ void virtio_gpu_deinit(struct drm_device *dev)
 	struct virtio_gpu_device *vgdev = dev->dev_private;
 
 	unregister_pm_notifier(&vgdev->pm_nb);
-	flush_work(&vgdev->obj_free_work);
-	flush_work(&vgdev->ctrlq.dequeue_work);
-	flush_work(&vgdev->cursorq.dequeue_work);
-	flush_work(&vgdev->config_changed_work);
+	disable_work_sync(&vgdev->config_changed_work);
 	virtio_reset_device(vgdev->vdev);
+	disable_work_sync(&vgdev->ctrlq.dequeue_work);
+	disable_work_sync(&vgdev->cursorq.dequeue_work);
+	flush_work(&vgdev->obj_free_work);
 	virtio_gpu_reclaim_vbufs(vgdev);
+	atomic_set(&vgdev->pending_commands, 0);
 	vgdev->vdev->config->del_vqs(vgdev->vdev);
-	mutex_destroy(&vgdev->obj_restore_lock);
 }
 
 void virtio_gpu_release(struct drm_device *dev)
