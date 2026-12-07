@@ -892,6 +892,17 @@ diag_cmd_data_free(struct lpfc_hba *phba, struct lpfc_dmabufext *mlist)
 	return 0;
 }
 
+void lpfc_bsg_diag_buf_free(struct lpfc_hba *phba, struct lpfc_dmabuf *mp)
+{
+	struct lpfc_dmabufext *ext = container_of(mp, struct lpfc_dmabufext,
+						  dma);
+
+	if (ext->dma.virt)
+		dma_free_coherent(&phba->pcidev->dev, ext->size,
+				  ext->dma.virt, ext->dma.phys);
+	kfree(ext);
+}
+
 /*
  * lpfc_bsg_ct_unsol_event - process an unsolicited CT command
  *
@@ -2950,6 +2961,7 @@ static int lpfcdiag_sli3_loop_post_rxbufs(struct lpfc_hba *phba, uint16_t rxxri,
 			cmd->unsli3.que_xri64cx_ext_words.ebde_count = 0;
 
 		} else {
+			mp[i]->buffer_tag = QUE_BUFTAG_BIT;
 			cmd->un.cont64[i].addrHigh = putPaddrHigh(mp[i]->phys);
 			cmd->un.cont64[i].addrLow = putPaddrLow(mp[i]->phys);
 			cmd->un.cont64[i].tus.f.bdeSize =
