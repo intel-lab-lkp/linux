@@ -1011,6 +1011,7 @@ static void flow_offload_tuple_stats(struct flow_offload_work *offload,
 static void flow_offload_work_stats(struct flow_offload_work *offload)
 {
 	struct flow_stats stats[FLOW_OFFLOAD_DIR_MAX] = {};
+	u32 timeout;
 	u64 lastused;
 
 	flow_offload_tuple_stats(offload, FLOW_OFFLOAD_DIR_ORIGINAL, &stats[0]);
@@ -1019,8 +1020,11 @@ static void flow_offload_work_stats(struct flow_offload_work *offload)
 					 &stats[1]);
 
 	lastused = max_t(u64, stats[0].lastused, stats[1].lastused);
-	offload->flow->timeout = max_t(u64, offload->flow->timeout,
-				       lastused + flow_offload_get_timeout(offload->flow));
+	timeout = (u32)(lastused + flow_offload_get_timeout(offload->flow));
+
+	if (nf_flow_timeout_delta(timeout) >
+	    nf_flow_timeout_delta(offload->flow->timeout))
+		offload->flow->timeout = timeout;
 
 	if (offload->flowtable->flags & NF_FLOWTABLE_COUNTER) {
 		if (stats[0].pkts)
