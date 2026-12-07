@@ -38,6 +38,16 @@ struct ath12k_dp_rx_tid {
 struct ath12k_dp_rx_tid_rxq {
 	u8 tid;
 	bool active;
+	u8 flush_tries;
+	struct ath12k_reoq_buf qbuf;
+};
+
+/* A REO queue buffer whose flush the hardware confirmed, kept until the
+ * hardware is surely done with it.
+ */
+struct ath12k_dp_rx_reoq_grave {
+	struct list_head list;
+	unsigned long ts;
 	struct ath12k_reoq_buf qbuf;
 };
 
@@ -67,6 +77,8 @@ struct ath12k_dp_rx_reo_cmd {
 
 #define ATH12K_DP_RX_REO_DESC_FREE_THRES  64
 #define ATH12K_DP_RX_REO_DESC_FREE_TIMEOUT_MS 1000
+#define ATH12K_DP_RX_REO_FLUSH_MAX_TRIES 4
+#define ATH12K_DP_RX_REO_BUF_HOLD_MS 5000
 
 enum ath12k_dp_rx_decap_type {
 	DP_RX_DECAP_TYPE_RAW,
@@ -258,6 +270,7 @@ void ath12k_dp_rx_h_ppdu(struct ath12k_pdev_dp *dp_pdev,
 			 struct hal_rx_desc_data *rx_info);
 struct sk_buff *ath12k_dp_rx_get_msdu_last_buf(struct sk_buff_head *msdu_list,
 					       struct sk_buff *first);
+void ath12k_dp_rx_reoq_free_work(struct work_struct *work);
 void ath12k_dp_reo_cmd_free(struct ath12k_dp *dp, void *ctx,
 			    enum hal_reo_cmd_status status);
 void ath12k_dp_rx_tid_del_func(struct ath12k_dp *dp, void *ctx,

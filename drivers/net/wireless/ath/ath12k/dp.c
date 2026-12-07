@@ -1536,6 +1536,9 @@ static int ath12k_dp_setup(struct ath12k_base *ab)
 	INIT_LIST_HEAD(&dp->reo_cmd_update_rx_queue_list);
 	spin_lock_init(&dp->reo_cmd_lock);
 	spin_lock_init(&dp->reo_rxq_flush_lock);
+	INIT_LIST_HEAD(&dp->reo_free_list);
+	spin_lock_init(&dp->reo_free_lock);
+	INIT_DELAYED_WORK(&dp->reo_free_work, ath12k_dp_rx_reoq_free_work);
 
 	spin_lock_init(&dp->dp_lock);
 	INIT_LIST_HEAD(&dp->peers);

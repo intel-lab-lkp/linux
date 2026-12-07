@@ -360,6 +360,7 @@ void ath12k_dp_init_rx_tid_rxq(struct ath12k_dp_rx_tid_rxq *rx_tid_rxq,
 {
 	rx_tid_rxq->tid = rx_tid->tid;
 	rx_tid_rxq->active = active;
+	rx_tid_rxq->flush_tries = 0;
 	rx_tid_rxq->qbuf = rx_tid->qbuf;
 }
 EXPORT_SYMBOL(ath12k_dp_init_rx_tid_rxq);
@@ -375,12 +376,82 @@ static void ath12k_dp_rx_tid_cleanup(struct ath12k_base *ab,
 	}
 }
 
+/* Free the REO queue buffers that were held back after their flush. */
+void ath12k_dp_rx_reoq_free_work(struct work_struct *work)
+{
+	struct ath12k_dp *dp = container_of(to_delayed_work(work),
+					    struct ath12k_dp, reo_free_work);
+	struct ath12k_dp_rx_reoq_grave *g, *tmp;
+	unsigned long hold = msecs_to_jiffies(ATH12K_DP_RX_REO_BUF_HOLD_MS);
+	LIST_HEAD(ripe);
+
+	spin_lock_bh(&dp->reo_free_lock);
+	list_for_each_entry_safe(g, tmp, &dp->reo_free_list, list) {
+		if (time_before(jiffies, g->ts + hold))
+			break;
+		list_move_tail(&g->list, &ripe);
+	}
+	if (!list_empty(&dp->reo_free_list)) {
+		g = list_first_entry(&dp->reo_free_list, typeof(*g), list);
+		schedule_delayed_work(&dp->reo_free_work,
+				      max_t(long, 1, g->ts + hold - jiffies));
+	}
+	spin_unlock_bh(&dp->reo_free_lock);
+
+	list_for_each_entry_safe(g, tmp, &ripe, list) {
+		list_del(&g->list);
+		ath12k_dp_rx_tid_cleanup(dp->ab, &g->qbuf);
+		kfree(g);
+	}
+}
+
+/* The hardware reported the flush of this queue as done, but it was seen
+ * writing into the descriptor after the driver freed it (up to a second
+ * later), corrupting whatever had been allocated in its place. Keep the
+ * buffer a few seconds before it goes back to the allocator.
+ */
+static void ath12k_dp_rx_reoq_release(struct ath12k_dp *dp,
+				      struct ath12k_reoq_buf *qbuf)
+{
+	struct ath12k_dp_rx_reoq_grave *g;
+
+	if (!qbuf->vaddr)
+		return;
+
+	g = kzalloc_obj(*g, GFP_ATOMIC);
+	if (!g) {
+		ath12k_dp_rx_tid_cleanup(dp->ab, qbuf);
+		return;
+	}
+
+	g->ts = jiffies;
+	g->qbuf = *qbuf;
+	qbuf->vaddr = NULL;
+
+	spin_lock_bh(&dp->reo_free_lock);
+	list_add_tail(&g->list, &dp->reo_free_list);
+	if (!delayed_work_pending(&dp->reo_free_work))
+		schedule_delayed_work(&dp->reo_free_work,
+				      msecs_to_jiffies(ATH12K_DP_RX_REO_BUF_HOLD_MS));
+	spin_unlock_bh(&dp->reo_free_lock);
+}
+
 void ath12k_dp_rx_reo_cmd_list_cleanup(struct ath12k_base *ab)
 {
 	struct ath12k_dp *dp = ath12k_ab_to_dp(ab);
 	struct ath12k_dp_rx_reo_cmd *cmd, *tmp;
 	struct ath12k_dp_rx_reo_cache_flush_elem *cmd_cache, *tmp_cache;
 	struct dp_reo_update_rx_queue_elem *cmd_queue, *tmp_queue;
+	struct ath12k_dp_rx_reoq_grave *grave, *tmp_grave;
+
+	cancel_delayed_work_sync(&dp->reo_free_work);
+	spin_lock_bh(&dp->reo_free_lock);
+	list_for_each_entry_safe(grave, tmp_grave, &dp->reo_free_list, list) {
+		list_del(&grave->list);
+		ath12k_dp_rx_tid_cleanup(ab, &grave->qbuf);
+		kfree(grave);
+	}
+	spin_unlock_bh(&dp->reo_free_lock);
 
 	spin_lock_bh(&dp->reo_rxq_flush_lock);
 	list_for_each_entry_safe(cmd_queue, tmp_queue, &dp->reo_cmd_update_rx_queue_list,
@@ -411,12 +482,43 @@ void ath12k_dp_reo_cmd_free(struct ath12k_dp *dp, void *ctx,
 			    enum hal_reo_cmd_status status)
 {
 	struct ath12k_dp_rx_tid_rxq *rx_tid = ctx;
+	struct ath12k_dp_rx_reo_cache_flush_elem *elem;
 
-	if (status != HAL_REO_CMD_SUCCESS)
-		ath12k_warn(dp->ab, "failed to flush rx tid hw desc, tid %d status %d\n",
-			    rx_tid->tid, status);
+	/* DRAIN: the command ring was drained (reset), nothing is cached any more. */
+	if (status == HAL_REO_CMD_SUCCESS || status == HAL_REO_CMD_DRAIN) {
+		ath12k_dp_rx_reoq_release(dp, &rx_tid->qbuf);
+		return;
+	}
 
-	ath12k_dp_rx_tid_cleanup(dp->ab, &rx_tid->qbuf);
+	ath12k_warn(dp->ab, "failed to flush rx tid hw desc, tid %d status %d\n",
+		    rx_tid->tid, status);
+
+	/* The hardware did not confirm the flush, so it may still hold dirty
+	 * lines of this queue descriptor in its cache and write them back after
+	 * the memory is reused. Never free the buffer here: queue another flush
+	 * and, if that keeps failing or cannot be queued, keep the buffer.
+	 */
+	if (rx_tid->flush_tries >= ATH12K_DP_RX_REO_FLUSH_MAX_TRIES)
+		goto keep;
+
+	elem = kzalloc_obj(*elem, GFP_ATOMIC);
+	if (!elem)
+		goto keep;
+
+	elem->ts = jiffies;
+	memcpy(&elem->data, rx_tid, sizeof(*rx_tid));
+	elem->data.flush_tries++;
+
+	spin_lock_bh(&dp->reo_rxq_flush_lock);
+	list_add_tail(&elem->list, &dp->reo_cmd_cache_flush_list);
+	dp->reo_cmd_cache_flush_count++;
+	spin_unlock_bh(&dp->reo_rxq_flush_lock);
+
+	return;
+
+keep:
+	ath12k_warn(dp->ab, "keeping rx tid %d hw desc, the flush was not confirmed\n",
+		    rx_tid->tid);
 }
 EXPORT_SYMBOL(ath12k_dp_reo_cmd_free);
 
@@ -511,7 +613,7 @@ void ath12k_dp_rx_tid_del_func(struct ath12k_dp *dp, void *ctx,
 
 	return;
 free_desc:
-	ath12k_dp_rx_tid_cleanup(ab, &rx_tid->qbuf);
+	ath12k_dp_rx_reoq_release(dp, &rx_tid->qbuf);
 }
 EXPORT_SYMBOL(ath12k_dp_rx_tid_del_func);
 
@@ -684,6 +786,9 @@ int ath12k_dp_rx_peer_tid_setup(struct ath12k *ar, const u8 *peer_mac, int vdev_
 	if (ret) {
 		ath12k_warn(ab, "failed to alloc update_rxq_list for rx tid %u\n", tid);
 		ath12k_dp_rx_tid_cleanup(ab, &rx_tid->qbuf);
+		peer->rx_tid_active_bitmask &= ~(1 << tid);
+		memset(&peer->dp_peer->reoq_bufs[tid], 0,
+		       sizeof(peer->dp_peer->reoq_bufs[tid]));
 		spin_unlock_bh(&dp->dp_lock);
 		return ret;
 	}

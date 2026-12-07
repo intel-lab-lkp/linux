@@ -127,6 +127,14 @@ void ath12k_wifi7_dp_rx_peer_tid_delete(struct ath12k_base *ab,
 
 	ath12k_dp_mark_tid_as_inactive(dp, peer->peer_id, tid);
 	ath12k_dp_rx_process_reo_cmd_update_rx_queue_list(dp);
+
+	/* The buffer now belongs to the delete and flush chain, which frees
+	 * it through its own copies. Forget the dp_peer's pointer, or a later
+	 * ath12k_wifi7_dp_rx_assign_reoq() would reuse the freed buffer.
+	 */
+	if (peer->dp_peer)
+		memset(&peer->dp_peer->reoq_bufs[tid], 0,
+		       sizeof(peer->dp_peer->reoq_bufs[tid]));
 }
 
 int ath12k_wifi7_dp_rx_link_desc_return(struct ath12k_dp *dp,
