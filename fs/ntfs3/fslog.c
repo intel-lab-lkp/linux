@@ -3561,7 +3561,9 @@ move_data:
 		attr->nres.data_size = new_sz->data_size;
 		attr->nres.valid_size = new_sz->valid_size;
 
-		if (dlen >= sizeof(struct NEW_ATTRIBUTE_SIZES))
+		/* total_size is only part of the extended non-resident header. */
+		if (dlen >= sizeof(struct NEW_ATTRIBUTE_SIZES) &&
+		    le32_to_cpu(attr->size) >= SIZEOF_NONRESIDENT_EX)
 			attr->nres.total_size = new_sz->total_size;
 
 		oa2 = find_loaded_attr(log, attr, rno_base);
