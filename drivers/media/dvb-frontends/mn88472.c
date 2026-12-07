@@ -428,6 +428,17 @@ static int mn88472_init(struct dvb_frontend *fe)
 
 	dev_info(&client->dev, "downloading firmware from file '%s'\n", name);
 
+	/*
+	 * Keep the program port at 0xf6 from auto-incrementing the register
+	 * address within each write. Without this, all but the first byte
+	 * of every chunk spill into 0xf7-0xff and wrap to 0x00-0x0a, the
+	 * firmware never starts, and the DVB-T acquisition settings at
+	 * 0x02-0x0a are overwritten.
+	 */
+	ret = regmap_write(dev->regmap[0], 0xf0, 0x20);
+	if (ret)
+		goto err_release_firmware;
+
 	ret = regmap_write(dev->regmap[0], 0xf5, 0x03);
 	if (ret)
 		goto err_release_firmware;
