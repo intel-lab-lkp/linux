@@ -1112,7 +1112,7 @@ class SystemValues:
 			except:
 				return 'iptoolcrash'
 			for line in info.split('\n'):
-				if line[0] == 'e' and 'UP' in line:
+				if line and line[0] == 'e' and 'UP' in line:
 					return line.split()[0]
 			return 'nodevicefound'
 		return 'unknown'
