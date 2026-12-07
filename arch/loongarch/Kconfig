@@ -603,7 +603,7 @@ config ARCH_WRITECOMBINE
 	  You can override this setting via writecombine=on/off boot parameter.
 
 config ARCH_STRICT_ALIGN
-	bool "Enable -mstrict-align to prevent unaligned accesses" if EXPERT
+	bool "Enable -mstrict-align to prevent unaligned accesses"
 	default y
 	help
 	  Not all LoongArch cores support h/w unaligned access, we can use
