@@ -2378,6 +2378,16 @@ int udf_current_aext(struct inode *inode, struct extent_position *epos,
 			  UDF_SB(inode->i_sb)->s_partitions);
 		return -EFSCORRUPTED;
 	}
+	if (iinfo->i_part_mapping) {
+		u16 partition = eloc->partitionReferenceNum;
+		u16 type = UDF_SB(inode->i_sb)->s_partmaps[partition].s_partition_type;
+
+		if (type != UDF_TYPE1_MAP15) {
+			udf_debug("partition mapping inode extent references partition type %u\n",
+				  type);
+			return -EFSCORRUPTED;
+		}
+	}
 
 	return 1;
 }
