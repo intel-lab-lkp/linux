@@ -143,6 +143,8 @@ int __init db1x_register_pcmcia_socket(phys_addr_t pcmcia_attr_start,
 		return 0;
 
 	platform_device_put(pd);
+	return ret;
+
 out:
 	kfree(sr);
 	return ret;
@@ -239,6 +241,8 @@ int __init db1x_register_norflash(unsigned long size, int width,
 		return ret;
 
 	platform_device_put(pd);
+	goto out1;
+
 out3:
 	kfree(pfd);
 out2:
