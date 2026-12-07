@@ -428,7 +428,7 @@ static int txgbe_clock_register(struct txgbe *txgbe)
 	snprintf(clk_name, sizeof(clk_name), "i2c_designware.%d",
 		 pci_dev_id(pdev));
 
-	clk = clk_register_fixed_rate(NULL, clk_name, NULL, 0, 156250000);
+	clk = clk_register_fixed_rate(&pdev->dev, clk_name, NULL, 0, 156250000);
 	if (IS_ERR(clk))
 		return PTR_ERR(clk);
 
