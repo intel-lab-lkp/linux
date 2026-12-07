@@ -687,6 +687,9 @@ static void usb_serial_port_poison_urbs(struct usb_serial_port *port)
 {
 	int i;
 
+	/* Unlink first so that the urbs are given back in parallel. */
+	for (i = 0; i < ARRAY_SIZE(port->read_urbs); ++i)
+		usb_unlink_urb(port->read_urbs[i]);
 	for (i = 0; i < ARRAY_SIZE(port->read_urbs); ++i)
 		usb_poison_urb(port->read_urbs[i]);
 	for (i = 0; i < ARRAY_SIZE(port->write_urbs); ++i)

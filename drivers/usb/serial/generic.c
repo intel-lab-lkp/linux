@@ -128,6 +128,9 @@ void usb_serial_generic_close(struct usb_serial_port *port)
 		spin_unlock_irqrestore(&port->lock, flags);
 	}
 	if (port->bulk_in_size) {
+		/* Unlink first so that the urbs are given back in parallel. */
+		for (i = 0; i < ARRAY_SIZE(port->read_urbs); ++i)
+			usb_unlink_urb(port->read_urbs[i]);
 		for (i = 0; i < ARRAY_SIZE(port->read_urbs); ++i)
 			usb_kill_urb(port->read_urbs[i]);
 	}
