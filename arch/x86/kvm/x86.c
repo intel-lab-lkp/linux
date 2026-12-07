@@ -9239,6 +9239,11 @@ int kvm_arch_vcpu_ioctl_set_guest_debug(struct kvm_vcpu *vcpu,
 	if (vcpu->arch.guest_state_protected)
 		return -EINVAL;
 
+	if ((dbg->control & KVM_GUESTDBG_ENABLE) &&
+	    (dbg->control & KVM_GUESTDBG_USE_HW_BP) &&
+	    !kvm_dr7_valid(dbg->arch.debugreg[7]))
+		return -EINVAL;
+
 	vcpu_load(vcpu);
 
 	if (dbg->control & (KVM_GUESTDBG_INJECT_DB | KVM_GUESTDBG_INJECT_BP)) {
