@@ -3542,9 +3542,17 @@ static unsigned long damos_get_node_memcg_used_bp(
 	return mult_frac(numerator, 10000, i.totalram);
 }
 
-#ifdef CONFIG_DAMON_PADDR
-
-static phys_addr_t damon_phys_addr(unsigned long addr, unsigned long addr_unit)
+/**
+ * damon_phys_addr() - Returns physical address for given core layer address.
+ * @addr:	The address in core layer address system.
+ * @addr_unit:	The core layer address to physical address ratio.
+ *
+ * The returning address is safe to be converted to a pfn without information
+ * loss.
+ *
+ * Returns: The physical address for the given @addr and @addr_unit.
+ */
+phys_addr_t damon_phys_addr(unsigned long addr, unsigned long addr_unit)
 {
 	phys_addr_t pa;
 
@@ -3553,6 +3561,8 @@ static phys_addr_t damon_phys_addr(unsigned long addr, unsigned long addr_unit)
 		pa = min(pa, PFN_PHYS(ULONG_MAX) - 1 + PAGE_SIZE);
 	return pa;
 }
+
+#ifdef CONFIG_DAMON_PADDR
 
 /*
  * damos_calc_eligible_bytes() - Calculate raw eligible bytes per node.
