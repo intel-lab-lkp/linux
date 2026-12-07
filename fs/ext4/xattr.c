@@ -2218,6 +2218,7 @@ getblk_failed:
 			memcpy(new_bh->b_data, s->base, new_bh->b_size);
 			ext4_xattr_block_csum_set(inode, new_bh);
 			set_buffer_uptodate(new_bh);
+			set_buffer_verified(new_bh);
 			unlock_buffer(new_bh);
 			ext4_xattr_block_cache_insert(ea_block_cache, new_bh);
 			error = ext4_handle_dirty_metadata(handle, inode,
@@ -3188,6 +3189,7 @@ ext4_xattr_block_cache_find(struct inode *inode,
 	ce = mb_cache_entry_find_first(ea_block_cache, hash);
 	while (ce) {
 		struct buffer_head *bh;
+		int error;
 
 		bh = ext4_sb_bread(inode->i_sb, ce->e_value, REQ_PRIO);
 		if (IS_ERR(bh)) {
@@ -3196,7 +3198,31 @@ ext4_xattr_block_cache_find(struct inode *inode,
 						 (unsigned long)ce->e_value);
 			mb_cache_entry_put(ea_block_cache, ce);
 			return bh;
-		} else if (ext4_xattr_cmp(header, BHDR(bh)) == 0) {
+		}
+		/*
+		 * The mbcache entry outlives the buffer: if the buffer was
+		 * dropped since the block was checked, this is a fresh read
+		 * that nothing has checked, and ext4_xattr_cmp() trusts the
+		 * value offsets.
+		 */
+		error = ext4_xattr_check_block(inode, bh);
+		if (error) {
+			/* Do not offer this block for sharing again. */
+			clear_bit(MBE_REUSABLE_B, &ce->e_flags);
+			brelse(bh);
+			/*
+			 * The corruption has been reported.  Unless that stopped
+			 * the filesystem, look on rather than fail: the caller
+			 * may already have changed its own block in place.
+			 */
+			if (ext4_emergency_state(inode->i_sb)) {
+				mb_cache_entry_put(ea_block_cache, ce);
+				return ERR_PTR(error);
+			}
+			ce = mb_cache_entry_find_next(ea_block_cache, ce);
+			continue;
+		}
+		if (ext4_xattr_cmp(header, BHDR(bh)) == 0) {
 			*pce = ce;
 			return bh;
 		}
