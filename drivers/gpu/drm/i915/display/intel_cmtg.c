@@ -180,8 +180,10 @@ void intel_cmtg_disable(const struct intel_crtc_state *crtc_state)
 	enum transcoder cmtg_transcoder = to_cmtg_transcoder(crtc_state->cpu_transcoder);
 	u32 clk_sel_clr = 0, interrupt_mask = 0;
 
-	if (!crtc->cmtg.enabled)
+	if (!crtc->cmtg.enabled || !intel_cmtg_is_allowed(crtc_state))
 		return;
+
+	intel_cmtg_set_clk_select(crtc_state);
 
 	if (drm_WARN_ON(display->drm, cmtg_transcoder == INVALID_TRANSCODER))
 		return;

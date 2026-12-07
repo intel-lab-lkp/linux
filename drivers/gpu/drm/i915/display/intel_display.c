@@ -1830,10 +1830,7 @@ static void hsw_crtc_disable(struct intel_atomic_state *state,
 	 * transcoder and port PLL are torn down in
 	 * intel_encoders_post_disable()/intel_dpll_disable().
 	 */
-	if (crtc->cmtg.enabled && intel_cmtg_is_allowed(old_crtc_state)) {
-		intel_cmtg_set_clk_select(old_crtc_state);
-		intel_cmtg_disable(old_crtc_state);
-	}
+	intel_cmtg_disable(old_crtc_state);
 
 	intel_encoders_post_disable(state, crtc);
 
@@ -7106,11 +7103,8 @@ static void intel_update_crtc(struct intel_atomic_state *state,
 	    old_crtc_state->inherited)
 		intel_crtc_arm_fifo_underrun(crtc, new_crtc_state);
 
-	if (crtc->cmtg.enabled && intel_crtc_vrr_enabling(state, crtc) &&
-	    intel_cmtg_is_allowed(new_crtc_state)) {
-		intel_cmtg_set_clk_select(new_crtc_state);
+	if (intel_crtc_vrr_enabling(state, crtc))
 		intel_cmtg_disable(new_crtc_state);
-	}
 }
 
 static void intel_old_crtc_state_disables(struct intel_atomic_state *state,
