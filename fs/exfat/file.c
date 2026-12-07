@@ -632,9 +632,9 @@ static int exfat_ioctl_get_volume_label(struct super_block *sb, unsigned long ar
 	return 0;
 }
 
-static int exfat_ioctl_set_volume_label(struct super_block *sb,
-					unsigned long arg)
+static int exfat_ioctl_set_volume_label(struct file *file, unsigned long arg)
 {
+	struct super_block *sb = file_inode(file)->i_sb;
 	int ret = 0, lossy, label_len;
 	char label[FSLABEL_MAX] = {0};
 	struct exfat_uni_name uniname;
@@ -658,7 +658,13 @@ static int exfat_ioctl_set_volume_label(struct super_block *sb,
 
 	uniname.name_len = ret;
 
-	return exfat_write_volume_label(sb, &uniname);
+	ret = mnt_want_write_file(file);
+	if (ret)
+		return ret;
+
+	ret = exfat_write_volume_label(sb, &uniname);
+	mnt_drop_write_file(file);
+	return ret;
 }
 
 long exfat_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
@@ -678,7 +684,7 @@ long exfat_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	case FS_IOC_GETFSLABEL:
 		return exfat_ioctl_get_volume_label(inode->i_sb, arg);
 	case FS_IOC_SETFSLABEL:
-		return exfat_ioctl_set_volume_label(inode->i_sb, arg);
+		return exfat_ioctl_set_volume_label(filp, arg);
 	default:
 		return -ENOTTY;
 	}
