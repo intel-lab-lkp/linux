@@ -5508,6 +5508,150 @@ static int pci_bus_trylock(struct pci_bus *bus)
 	return __pci_bus_trylock(bus, NULL);
 }
 
+/* Number of devices a snapshot grows by, to avoid reallocating too often */
+#define PCI_BUS_LOCK_NR_DEV_STEP 16
+
+/*
+ * struct pci_bus_lock_context - devices to lock across a reset
+ * @devs: devices to lock, in locking order: first the upstream bridge, then
+ *	  the devices below it from the top of the tree down
+ * @cap: allocated size of @devs
+ * @nr_devs: number of devices recorded in @devs
+ * @nr_locked: number of devices of @devs currently locked
+ *
+ * The snapshot is built with pci_bus_sem held and a reference is held on
+ * every device it contains, so it stays valid even if a device is removed
+ * from bus->devices while the reset is in progress.  @nr_locked records how
+ * many devices are actually locked, so unlocking can only ever release what
+ * was locked.
+ */
+struct pci_bus_lock_context {
+	struct pci_dev **devs;
+	size_t cap;
+	size_t nr_devs;
+	size_t nr_locked;
+};
+
+static int pci_bus_lock_snapshot_add(struct pci_bus_lock_context *context,
+				     struct pci_dev *dev)
+{
+	if (context->nr_devs == context->cap) {
+		struct pci_dev **devs;
+
+		devs = kvmalloc_array(context->cap + PCI_BUS_LOCK_NR_DEV_STEP,
+				      sizeof(*devs), GFP_KERNEL);
+		if (!devs)
+			return -ENOMEM;
+
+		if (context->devs) {
+			memcpy(devs, context->devs,
+			       context->nr_devs * sizeof(*devs));
+			kvfree(context->devs);
+		}
+		context->devs = devs;
+		context->cap += PCI_BUS_LOCK_NR_DEV_STEP;
+	}
+
+	context->devs[context->nr_devs++] = pci_dev_get(dev);
+
+	return 0;
+}
+
+/*
+ * Record every device a reset of @bus locks, in locking order.  Only one walk
+ * builds the snapshot, so the list of devices to lock and the list of devices
+ * to unlock cannot disagree with each other.
+ */
+static int pci_bus_lock_snapshot_walk(struct pci_bus *bus,
+				      struct pci_bus_lock_context *context)
+{
+	struct pci_dev *dev;
+	int ret;
+
+	ret = pci_bus_lock_snapshot_add(context, bus->self);
+	if (ret)
+		return ret;
+
+	list_for_each_entry(dev, &bus->devices, bus_list) {
+		if (dev->subordinate)
+			ret = pci_bus_lock_snapshot_walk(dev->subordinate,
+							 context);
+		else
+			ret = pci_bus_lock_snapshot_add(context, dev);
+
+		if (ret)
+			return ret;
+	}
+
+	return 0;
+}
+
+static void pci_bus_lock_snapshot(struct pci_bus_lock_context *context)
+{
+	while (context->nr_locked < context->nr_devs) {
+		pci_dev_lock(context->devs[context->nr_locked]);
+		context->nr_locked++;
+	}
+}
+
+/* Unlock devices from the bottom of the tree up */
+static void pci_bus_unlock_snapshot(struct pci_bus_lock_context *context)
+{
+	while (context->nr_locked > 0)
+		pci_dev_unlock(context->devs[--context->nr_locked]);
+}
+
+static void pci_bus_lock_snapshot_free(struct pci_bus_lock_context *context)
+{
+	size_t i;
+
+	for (i = 0; i < context->nr_devs; i++)
+		pci_dev_put(context->devs[i]);
+
+	kvfree(context->devs);
+	context->devs = NULL;
+	context->cap = 0;
+	context->nr_devs = 0;
+	context->nr_locked = 0;
+}
+
+/*
+ * Check whether @bus can be reset and, unless this is only a probe, snapshot
+ * the devices the reset has to lock.
+ *
+ * Both the check and the snapshot walk bus->devices, so they are done with
+ * pci_bus_sem held, which also keeps the snapshot in step with what was
+ * checked.  pci_bus_sem is released before returning because device locks are
+ * taken with it released.
+ */
+static int pci_bus_reset_snapshot(struct pci_bus *bus,
+				  struct pci_bus_lock_context *context,
+				  bool probe)
+{
+	int ret;
+
+	down_read(&pci_bus_sem);
+
+	context->devs = NULL;
+	context->cap = 0;
+	context->nr_devs = 0;
+	context->nr_locked = 0;
+
+	if (!bus->self || !pci_bus_resettable(bus))
+		ret = -ENOTTY;
+	else if (probe)
+		ret = 0;
+	else
+		ret = pci_bus_lock_snapshot_walk(bus, context);
+
+	up_read(&pci_bus_sem);
+
+	if (ret)
+		pci_bus_lock_snapshot_free(context);
+
+	return ret;
+}
+
 /* Do any devices on or below this slot prevent a bus reset? */
 static bool pci_slot_resettable(struct pci_slot *slot)
 {
@@ -5684,21 +5828,21 @@ static int pci_try_reset_slot(struct pci_slot *slot)
 
 static int pci_bus_reset(struct pci_bus *bus, bool probe)
 {
+	struct pci_bus_lock_context context;
 	int ret;
 
-	if (!bus->self || !pci_bus_resettable(bus))
-		return -ENOTTY;
+	ret = pci_bus_reset_snapshot(bus, &context, probe);
+	if (ret || probe)
+		return ret;
 
-	if (probe)
-		return 0;
-
-	pci_bus_lock(bus);
+	pci_bus_lock_snapshot(&context);
 
 	might_sleep();
 
 	ret = pci_bridge_secondary_bus_reset(bus->self);
 
-	pci_bus_unlock(bus);
+	pci_bus_unlock_snapshot(&context);
+	pci_bus_lock_snapshot_free(&context);
 
 	return ret;
 }
