@@ -158,9 +158,9 @@ static int wkup_m3_rproc_probe(struct platform_device *pdev)
 	ret = devm_pm_runtime_enable(dev);
 	if (ret < 0)
 		return dev_err_probe(dev, ret, "Failed to enable runtime PM\n");
-	ret = pm_runtime_get_sync(&pdev->dev);
+	ret = pm_runtime_resume_and_get(&pdev->dev);
 	if (ret < 0)
-		return dev_err_probe(dev, ret, "pm_runtime_get_sync() failed\n");
+		return dev_err_probe(dev, ret, "pm_runtime_resume_and_get() failed\n");
 	ret = devm_add_action_or_reset(dev, wkup_m3_rproc_pm_runtime_put, dev);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to add disable pm devm action\n");
