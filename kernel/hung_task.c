@@ -146,7 +146,48 @@ static bool task_is_hung(struct task_struct *t, unsigned long timeout)
 }
 
 #ifdef CONFIG_DETECT_HUNG_TASK_BLOCKER
-static void debug_show_blocker(struct task_struct *task, unsigned long timeout)
+/*
+ * Per-scan cache of tasks whose stack trace has already been dumped.
+ * Default hung_task_warnings is 10 (each dumping the hung task and at
+ * most one direct blocker), so 32 slots cover typical configurations
+ * without dynamic allocation. Accessed only by khungtaskd.
+ */
+#define HUNG_TASK_DUMPED_MAX 32
+
+static struct task_struct *dumped_tasks[HUNG_TASK_DUMPED_MAX];
+static unsigned int nr_dumped_tasks;
+
+static bool hung_task_already_dumped(const struct task_struct *t)
+{
+	unsigned int i;
+
+	for (i = 0; i < nr_dumped_tasks; i++) {
+		if (dumped_tasks[i] == t)
+			return true;
+	}
+	return false;
+}
+
+static void hung_task_record_dumped(struct task_struct *t)
+{
+	if (hung_task_already_dumped(t) ||
+	    nr_dumped_tasks >= HUNG_TASK_DUMPED_MAX)
+		return;
+
+	get_task_struct(t);
+	dumped_tasks[nr_dumped_tasks++] = t;
+}
+
+static void hung_task_clear_dumped(void)
+{
+	while (nr_dumped_tasks > 0) {
+		nr_dumped_tasks--;
+		put_task_struct(dumped_tasks[nr_dumped_tasks]);
+		dumped_tasks[nr_dumped_tasks] = NULL;
+	}
+}
+
+static void debug_show_blocker(struct task_struct *task)
 {
 	struct task_struct *g, *t;
 	unsigned long owner, blocker, blocker_type;
@@ -223,14 +264,29 @@ static void debug_show_blocker(struct task_struct *task, unsigned long timeout)
 			       t->pid, rwsem_blocked_by);
 			break;
 		}
-		/* Avoid duplicated task dump, skip if the task is also hung. */
-		if (!task_is_hung(t, timeout))
+		/*
+		 * Dump the blocker's stack once per scan so that a hung
+		 * blocker is still captured if the warning budget runs out
+		 * before the outer scan reaches it, while avoiding repeated
+		 * dumps when multiple waiters share the same blocker.
+		 */
+		if (!hung_task_already_dumped(t)) {
 			sched_show_task(t);
+			hung_task_record_dumped(t);
+		}
 		return;
 	}
 }
 #else
-static inline void debug_show_blocker(struct task_struct *task, unsigned long timeout)
+static inline void debug_show_blocker(struct task_struct *task)
+{
+}
+
+static inline void hung_task_record_dumped(struct task_struct *t)
+{
+}
+
+static inline void hung_task_clear_dumped(void)
 {
 }
 #endif
@@ -238,13 +294,12 @@ static inline void debug_show_blocker(struct task_struct *task, unsigned long ti
 /**
  * hung_task_info - Print diagnostic details for a hung task
  * @t: Pointer to the detected hung task.
- * @timeout: Timeout threshold for detecting hung tasks
  * @this_round_count: Count of hung tasks detected in the current iteration
  *
  * Print structured information about the specified hung task, if warnings
  * are enabled or if the panic batch threshold is exceeded.
  */
-static void hung_task_info(struct task_struct *t, unsigned long timeout,
+static void hung_task_info(struct task_struct *t,
 			   unsigned long this_round_count)
 {
 	trace_sched_process_hang(t);
@@ -274,7 +329,8 @@ static void hung_task_info(struct task_struct *t, unsigned long timeout,
 		pr_err("\"echo 0 > /proc/sys/kernel/hung_task_timeout_secs\""
 			" disables this message.\n");
 		sched_show_task(t);
-		debug_show_blocker(t, timeout);
+		hung_task_record_dumped(t);
+		debug_show_blocker(t);
 
 		if (!hung_task_warnings_budget && !hung_task_call_panic)
 			pr_info("hung_task: further per-task details suppressed until warning budget is reset (see sysctl kernel.hung_task_warnings)\n");
@@ -351,11 +407,12 @@ static void check_hung_uninterruptible_tasks(unsigned long timeout)
 			 */
 			atomic_long_inc(&sysctl_hung_task_detect_count);
 			this_round_count++;
-			hung_task_info(t, timeout, this_round_count);
+			hung_task_info(t, this_round_count);
 		}
 	}
  unlock:
 	rcu_read_unlock();
+	hung_task_clear_dumped();
 
 	if (!this_round_count) {
 		hung_task_warnings_budget =
