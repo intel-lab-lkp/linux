@@ -71,30 +71,22 @@ static void audit_update_mark(struct audit_fsnotify_mark *audit_mark,
 	audit_mark->ino = inode ? inode->i_ino : AUDIT_INO_UNSET;
 }
 
-struct audit_fsnotify_mark *audit_alloc_mark(struct audit_krule *krule, char *pathname,
-					     int len, struct audit_watch_ctx *ctx)
+struct audit_fsnotify_mark *audit_alloc_mark(struct audit_krule *krule,
+					     char *pathname, int len)
 {
 	struct audit_fsnotify_mark *audit_mark;
 	struct path path;
 	struct dentry *dentry;
-	struct inode *dir, *child;
-	int ret, allow_dups;
+	struct inode *inode;
+	int ret;
 
 	if (pathname[0] != '/' || pathname[len-1] == '/')
 		return ERR_PTR(-EINVAL);
 
-	if (!ctx) {
-		dentry = kern_path_parent(pathname, &path);
-		if (IS_ERR(dentry))
-			return ERR_CAST(dentry); /* returning an error */
-		dir = d_inode(path.dentry);
-		child = d_inode(dentry);
-		allow_dups = 0;
-	} else {
-		dir = ctx->dir;
-		child = ctx->child;
-		allow_dups = 1;
-	}
+	dentry = kern_path_parent(pathname, &path);
+	if (IS_ERR(dentry))
+		return ERR_CAST(dentry); /* returning an error */
+	inode = d_inode(path.dentry);
 
 	audit_mark = kzalloc_obj(*audit_mark);
 	if (unlikely(!audit_mark)) {
@@ -107,8 +99,8 @@ struct audit_fsnotify_mark *audit_alloc_mark(struct audit_krule *krule, char *pa
 	audit_mark->path = pathname;
 	audit_mark->rule = krule;
 
-	audit_update_mark(audit_mark, child);
-	ret = fsnotify_add_inode_mark(&audit_mark->mark, dir, allow_dups);
+	audit_update_mark(audit_mark, d_inode(dentry));
+	ret = fsnotify_add_inode_mark(&audit_mark->mark, inode, 0);
 
 	if (ret < 0) {
 		audit_mark->path = NULL;
@@ -116,11 +108,68 @@ struct audit_fsnotify_mark *audit_alloc_mark(struct audit_krule *krule, char *pa
 		audit_mark = ERR_PTR(ret);
 	}
 out:
-	if (!ctx) {
-		dput(dentry);
-		path_put(&path);
-	}
+	dput(dentry);
+	path_put(&path);
 	return audit_mark;
+}
+
+int audit_dupe_exe(struct audit_krule *new, struct audit_krule *old,
+		   struct audit_watch_ctx *ctx)
+{
+	struct audit_fsnotify_mark *old_mark = old->exe;
+	struct audit_fsnotify_mark *audit_mark;
+	struct fsnotify_mark_connector *conn;
+	struct inode *dir = NULL;
+	char *pathname;
+	int ret;
+
+	pathname = kstrdup(old_mark->path, GFP_KERNEL);
+	if (!pathname)
+		return -ENOMEM;
+
+	conn = READ_ONCE(old_mark->mark.connector);
+	if (conn) {
+		spin_lock(&conn->lock);
+		if (conn->type == FSNOTIFY_OBJ_TYPE_INODE && conn->obj)
+			dir = igrab(conn->obj);
+		spin_unlock(&conn->lock);
+	}
+	if (!dir) {
+		kfree(pathname);
+		return -ENOENT;
+	}
+
+	audit_mark = kzalloc_obj(*audit_mark);
+	if (unlikely(!audit_mark)) {
+		iput(dir);
+		kfree(pathname);
+		return -ENOMEM;
+	}
+
+	fsnotify_init_mark(&audit_mark->mark, audit_fsnotify_group);
+	audit_mark->mark.mask = AUDIT_FS_EVENTS;
+	audit_mark->path = pathname;
+	audit_mark->rule = new;
+
+	if (ctx && dir == ctx->dir &&
+	    !audit_compare_dname_path(ctx->dname, pathname, AUDIT_NAME_FULL)) {
+		audit_update_mark(audit_mark, ctx->child);
+	} else {
+		audit_mark->dev = READ_ONCE(old_mark->dev);
+		audit_mark->ino = READ_ONCE(old_mark->ino);
+	}
+
+	ret = fsnotify_add_inode_mark(&audit_mark->mark, dir, 0);
+	iput(dir);
+	if (ret < 0) {
+		audit_mark->path = NULL;
+		fsnotify_put_mark(&audit_mark->mark);
+		kfree(pathname);
+		return ret;
+	}
+
+	new->exe = audit_mark;
+	return 0;
 }
 
 static void audit_mark_log_rule_change(struct audit_fsnotify_mark *audit_mark, char *op)

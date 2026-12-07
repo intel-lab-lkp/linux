@@ -262,6 +262,7 @@ extern struct list_head audit_filter_list[];
 struct audit_watch_ctx {
 	struct inode *dir;
 	struct inode *child;
+	const struct qstr *dname;
 };
 
 extern struct audit_entry *audit_dupe_rule(struct audit_krule *old,
@@ -291,8 +292,7 @@ extern char *audit_watch_path(struct audit_watch *watch);
 extern int audit_watch_compare(struct audit_watch *watch, u64 ino, dev_t dev);
 
 extern struct audit_fsnotify_mark *audit_alloc_mark(struct audit_krule *krule,
-						    char *pathname, int len,
-						    struct audit_watch_ctx *ctx);
+						    char *pathname, int len);
 extern char *audit_mark_path(struct audit_fsnotify_mark *mark);
 extern void audit_remove_mark(struct audit_fsnotify_mark *audit_mark);
 extern void audit_remove_mark_rule(struct audit_krule *krule);
@@ -332,7 +332,11 @@ extern struct list_head *audit_killed_trees(void);
 #define audit_watch_path(w) ""
 #define audit_watch_compare(w, i, d) 0
 
-#define audit_alloc_mark(k, p, l, c) (ERR_PTR(-EINVAL))
+static inline struct audit_fsnotify_mark *
+audit_alloc_mark(struct audit_krule *krule, char *pathname, int len)
+{
+	return ERR_PTR(-EINVAL);
+}
 #define audit_mark_path(m) ""
 #define audit_remove_mark(m) do { } while (0)
 #define audit_remove_mark_rule(k) do { } while (0)

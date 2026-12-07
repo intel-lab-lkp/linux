@@ -483,12 +483,20 @@ static int audit_watch_handle_event(struct fsnotify_mark *inode_mark, u32 mask,
 		return 0;
 
 	if (mask & (FS_CREATE|FS_MOVED_TO) && inode) {
-		struct audit_watch_ctx ctx = { .dir = dir, .child = inode };
+		struct audit_watch_ctx ctx = {
+			.dir = dir,
+			.child = inode,
+			.dname = dname,
+		};
 
 		audit_update_watch(parent, dname, inode->i_sb->s_dev, inode->i_ino, 0,
 				   &ctx);
 	} else if (mask & (FS_DELETE|FS_MOVED_FROM)) {
-		struct audit_watch_ctx ctx = { .dir = dir, .child = NULL };
+		struct audit_watch_ctx ctx = {
+			.dir = dir,
+			.child = NULL,
+			.dname = dname,
+		};
 
 		audit_update_watch(parent, dname, AUDIT_DEV_UNSET, AUDIT_INO_UNSET, 1,
 				   &ctx);
@@ -514,26 +522,6 @@ static int __init audit_watch_init(void)
 	return 0;
 }
 device_initcall(audit_watch_init);
-
-int audit_dupe_exe(struct audit_krule *new, struct audit_krule *old,
-		   struct audit_watch_ctx *ctx)
-{
-	struct audit_fsnotify_mark *audit_mark;
-	char *pathname;
-
-	pathname = kstrdup(audit_mark_path(old->exe), GFP_KERNEL);
-	if (!pathname)
-		return -ENOMEM;
-
-	audit_mark = audit_alloc_mark(new, pathname, strlen(pathname), ctx);
-	if (IS_ERR(audit_mark)) {
-		kfree(pathname);
-		return PTR_ERR(audit_mark);
-	}
-	new->exe = audit_mark;
-
-	return 0;
-}
 
 int audit_exe_compare(struct task_struct *tsk, struct audit_fsnotify_mark *mark)
 {
