@@ -676,26 +676,40 @@ static struct riscv_iommu_dc *riscv_iommu_get_dc(struct riscv_iommu_device *iomm
 	return (struct riscv_iommu_dc *)ddtp;
 }
 
-/*
- * This is best effort IOMMU translation shutdown flow.
- * Disable IOMMU without waiting for hardware response.
- */
-void riscv_iommu_disable(struct riscv_iommu_device *iommu)
-{
-	riscv_iommu_writeq(iommu, RISCV_IOMMU_REG_DDTP,
-			   FIELD_PREP(RISCV_IOMMU_DDTP_IOMMU_MODE,
-				      RISCV_IOMMU_DDTP_IOMMU_MODE_BARE));
-	riscv_iommu_writel(iommu, RISCV_IOMMU_REG_CQCSR, 0);
-	riscv_iommu_writel(iommu, RISCV_IOMMU_REG_FQCSR, 0);
-	riscv_iommu_writel(iommu, RISCV_IOMMU_REG_PQCSR, 0);
-}
-
 #define riscv_iommu_read_ddtp(iommu) ({ \
 	u64 ddtp; \
 	riscv_iommu_readq_timeout((iommu), RISCV_IOMMU_REG_DDTP, ddtp, \
 				  !(ddtp & RISCV_IOMMU_DDTP_BUSY), 10, \
 				  RISCV_IOMMU_DDTP_TIMEOUT); \
 	ddtp; })
+
+/*
+ * This is best effort IOMMU translation shutdown flow.
+ * Disable IOMMU without waiting for hardware response.
+ */
+void riscv_iommu_disable(struct riscv_iommu_device *iommu)
+{
+	u64 ddtp = riscv_iommu_read_ddtp(iommu);
+
+	/*
+	 * According to the IOMMU specification:
+	 *
+	 * 1. The behavior resulting from changing the iommu_mode to
+	 *    Bare when the previous value of the iommu_mode was not
+	 *    Off is UNSPECIFIED.
+	 * 2. Software must not change the PPN field value when
+	 *    transitioning the iommu_mode to Off.
+	 *
+	 * Therefore,always transition through Off with the PPN preserved.
+	 */
+	riscv_iommu_writeq(iommu, RISCV_IOMMU_REG_DDTP,
+			   (ddtp & RISCV_IOMMU_DDTP_PPN) |
+			   FIELD_PREP(RISCV_IOMMU_DDTP_IOMMU_MODE,
+				      RISCV_IOMMU_DDTP_IOMMU_MODE_OFF));
+	riscv_iommu_writel(iommu, RISCV_IOMMU_REG_CQCSR, 0);
+	riscv_iommu_writel(iommu, RISCV_IOMMU_REG_FQCSR, 0);
+	riscv_iommu_writel(iommu, RISCV_IOMMU_REG_PQCSR, 0);
+}
 
 static int riscv_iommu_iodir_alloc(struct riscv_iommu_device *iommu)
 {
