@@ -2588,6 +2588,7 @@ phys_addr_t iommu_iova_to_phys_length(struct iommu_domain *domain,
 				      size_t *mapped_length)
 {
 	size_t range_len, len;
+	size_t raw_len = 0;
 	phys_addr_t phys;
 
 	if (mapped_length)
@@ -2609,37 +2610,22 @@ phys_addr_t iommu_iova_to_phys_length(struct iommu_domain *domain,
 		return iova;
 	}
 
-	if (domain->ops->iova_to_phys_length) {
-		size_t raw_len = 0;
-
-		phys = domain->ops->iova_to_phys_length(domain, iova,
-							last_iova,
-							mapped_length ? &raw_len :
-								NULL);
-		if (phys == PHYS_ADDR_MAX)
-			return PHYS_ADDR_MAX;
-		if (!mapped_length)
-			return phys;
-		/*
-		 * Commit the length only after success: the callback may
-		 * have written a non-zero length before failing, the
-		 * public interface guarantees *mapped_length is 0 on
-		 * failure.
-		 */
-		len = raw_len;
-	} else if (domain->ops->iova_to_phys) {
-		/* Legacy drivers can only translate a single entry */
-		phys = domain->ops->iova_to_phys(domain, iova);
-		if (!phys)
-			return PHYS_ADDR_MAX;
-		len = PAGE_SIZE;
-		if (mapped_length)
-			*mapped_length = len;
-		else
-			return phys;
-	} else {
+	if (!domain->ops->iova_to_phys_length)
 		return PHYS_ADDR_MAX;
-	}
+
+	phys = domain->ops->iova_to_phys_length(domain, iova, last_iova,
+						mapped_length ? &raw_len : NULL);
+	if (phys == PHYS_ADDR_MAX)
+		return PHYS_ADDR_MAX;
+	if (!mapped_length)
+		return phys;
+	/*
+	 * Commit the length only after success: the callback may
+	 * have written a non-zero length before failing, the
+	 * public interface guarantees *mapped_length is 0 on
+	 * failure.
+	 */
+	len = raw_len;
 
 	if (WARN_ON_ONCE(!len))
 		return PHYS_ADDR_MAX;
@@ -2654,20 +2640,12 @@ phys_addr_t iommu_iova_to_phys_length(struct iommu_domain *domain,
 		size_t next_len = 0;
 		dma_addr_t next_iova = iova + len;
 
-		if (domain->ops->iova_to_phys_length) {
-			next_phys = domain->ops->iova_to_phys_length(domain,
-								     next_iova,
-								     last_iova,
-								     &next_len);
-			if (next_phys == PHYS_ADDR_MAX)
-				break;
-		} else {
-			next_phys = domain->ops->iova_to_phys(domain,
-							     next_iova);
-			if (!next_phys)
-				break;
-			next_len = PAGE_SIZE;
-		}
+		next_phys = domain->ops->iova_to_phys_length(domain,
+							     next_iova,
+							     last_iova,
+							     &next_len);
+		if (next_phys == PHYS_ADDR_MAX)
+			break;
 
 		if (phys > PHYS_ADDR_MAX - len || next_phys != phys + len)
 			break;
@@ -2691,13 +2669,10 @@ phys_addr_t iommu_iova_to_phys(struct iommu_domain *domain, dma_addr_t iova)
 
 	if (domain->type == IOMMU_DOMAIN_IDENTITY)
 		return iova;
-	if (domain->ops->iova_to_phys_length) {
-		phys = domain->ops->iova_to_phys_length(domain, iova, iova, NULL);
-		return (phys == PHYS_ADDR_MAX) ? 0 : phys;
-	}
-	if (domain->ops->iova_to_phys)
-		return domain->ops->iova_to_phys(domain, iova);
-	return 0;
+	if (!domain->ops->iova_to_phys_length)
+		return 0;
+	phys = domain->ops->iova_to_phys_length(domain, iova, iova, NULL);
+	return (phys == PHYS_ADDR_MAX) ? 0 : phys;
 }
 EXPORT_SYMBOL_GPL(iommu_iova_to_phys);
 

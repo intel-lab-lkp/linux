@@ -249,8 +249,6 @@ struct pt_iommu_cfg {
 
 /* Generate the exported function signatures from iommu_pt.h */
 #define IOMMU_PROTOTYPES(fmt)                                                  \
-	phys_addr_t pt_iommu_##fmt##_iova_to_phys(struct iommu_domain *domain, \
-						  dma_addr_t iova);            \
 	phys_addr_t pt_iommu_##fmt##_iova_to_phys_length(                       \
 		struct iommu_domain *domain, dma_addr_t iova,                 \
 		dma_addr_t last_iova, size_t *mapped_length);                \

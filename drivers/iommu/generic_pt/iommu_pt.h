@@ -314,28 +314,6 @@ phys_addr_t DOMAIN_NS(iova_to_phys_length)(struct iommu_domain *domain,
 }
 EXPORT_SYMBOL_NS_GPL(DOMAIN_NS(iova_to_phys_length), "GENERIC_PT_IOMMU");
 
-/**
- * iova_to_phys() - Return the output address for the given IOVA
- * @domain: Table to query
- * @iova: IO virtual address to query
- *
- * Determine the output address from the given IOVA. @iova may have any
- * alignment, the returned physical will be adjusted with any sub page offset.
- *
- * Context: The caller must hold a read range lock that includes @iova.
- *
- * Return: 0 if there is no translation for the given iova.
- */
-phys_addr_t DOMAIN_NS(iova_to_phys)(struct iommu_domain *domain,
-				    dma_addr_t iova)
-{
-	phys_addr_t phys = DOMAIN_NS(iova_to_phys_length)(domain, iova, iova,
-							  NULL);
-
-	return (phys == PHYS_ADDR_MAX) ? 0 : phys;
-}
-EXPORT_SYMBOL_NS_GPL(DOMAIN_NS(iova_to_phys), "GENERIC_PT_IOMMU");
-
 struct pt_iommu_dirty_args {
 	struct iommu_dirty_bitmap *dirty;
 	unsigned int flags;

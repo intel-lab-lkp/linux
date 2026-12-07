@@ -778,7 +778,6 @@ struct iommu_ops {
  *                         the requested, in which case the core re-invokes the
  *                         op for the remainder. The driver data structure must
  *                         be defined in include/uapi/linux/iommufd.h
- * @iova_to_phys: translate iova to physical address
  * @iova_to_phys_length: translate the iova range starting at @iova and ending
  *                       at @last_iova (inclusive) to a physical address, and
  *                       optionally report the contiguously mapped length.
@@ -822,8 +821,6 @@ struct iommu_domain_ops {
 	int (*cache_invalidate_user)(struct iommu_domain *domain,
 				     struct iommu_user_data_array *array);
 
-	phys_addr_t (*iova_to_phys)(struct iommu_domain *domain,
-				    dma_addr_t iova);
 	phys_addr_t (*iova_to_phys_length)(struct iommu_domain *domain,
 					   dma_addr_t iova,
 					   dma_addr_t last_iova,
