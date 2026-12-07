@@ -531,7 +531,7 @@ static void mcdi_request(struct cdx_mcdi *cdx,
 
 	ret = rpmsg_send(cdx->ept, send_buf, hdr_len + sdu_len);
 	if (ret)
-		dev_err(&cdx->rpdev->dev, "Failed to send rpmsg data: %d\n", ret);
+		edac_printk(KERN_ERR, EDAC_MC, "Failed to send rpmsg data: %d\n", ret);
 
 	kfree(send_buf);
 }
