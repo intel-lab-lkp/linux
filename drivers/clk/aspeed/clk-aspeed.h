@@ -72,11 +72,11 @@ struct aspeed_reset {
  * @div_table: Common divider lookup table
  * @eclk_div_table: Divider lookup table for ECLK
  * @mac_div_table: Divider lookup table for MAC (Ethernet) clocks
- * @calc_pll: Callback to maculate common PLL settings
+ * @calc_pll: Callback to calculate common PLL settings; dev is NULL on early init
  */
 struct aspeed_clk_soc_data {
 	const struct clk_div_table *div_table;
 	const struct clk_div_table *eclk_div_table;
 	const struct clk_div_table *mac_div_table;
-	struct clk_hw *(*calc_pll)(const char *name, u32 val);
+	struct clk_hw *(*calc_pll)(struct device *dev, const char *name, u32 val);
 };

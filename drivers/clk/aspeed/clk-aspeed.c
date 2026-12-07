@@ -126,7 +126,7 @@ static const struct clk_div_table ast2500_div_table[] = {
 	{ 0 }
 };
 
-static struct clk_hw *aspeed_ast2400_calc_pll(const char *name, u32 val)
+static struct clk_hw *aspeed_ast2400_calc_pll(struct device *dev, const char *name, u32 val)
 {
 	unsigned int mult, div;
 
@@ -142,11 +142,11 @@ static struct clk_hw *aspeed_ast2400_calc_pll(const char *name, u32 val)
 		mult = (2 - od) * (n + 2);
 		div = d + 1;
 	}
-	return clk_hw_register_fixed_factor(NULL, name, "clkin", 0,
+	return clk_hw_register_fixed_factor(dev, name, "clkin", 0,
 			mult, div);
 };
 
-static struct clk_hw *aspeed_ast2500_calc_pll(const char *name, u32 val)
+static struct clk_hw *aspeed_ast2500_calc_pll(struct device *dev, const char *name, u32 val)
 {
 	unsigned int mult, div;
 
@@ -163,7 +163,7 @@ static struct clk_hw *aspeed_ast2500_calc_pll(const char *name, u32 val)
 		div = p + 1;
 	}
 
-	return clk_hw_register_fixed_factor(NULL, name, "clkin", 0,
+	return clk_hw_register_fixed_factor(dev, name, "clkin", 0,
 			mult, div);
 }
 
@@ -437,7 +437,7 @@ static int aspeed_clk_probe(struct platform_device *pdev)
 	 * bootloader, and is exposed to Linux as a read-only clock rate.
 	 */
 	regmap_read(map, ASPEED_MPLL_PARAM, &val);
-	hw = soc_data->calc_pll("mpll", val);
+	hw = soc_data->calc_pll(dev, "mpll", val);
 	if (IS_ERR(hw))
 		return PTR_ERR(hw);
 	aspeed_clk_data->hws[ASPEED_CLK_MPLL] =	hw;
@@ -508,7 +508,7 @@ static int aspeed_clk_probe(struct platform_device *pdev)
 	aspeed_clk_data->hws[ASPEED_CLK_BCLK] = hw;
 
 	/* Fixed 24MHz clock */
-	hw = clk_hw_register_fixed_rate(NULL, "fixed-24m", "clkin",
+	hw = clk_hw_register_fixed_rate(dev, "fixed-24m", "clkin",
 					0, 24000000);
 	if (IS_ERR(hw))
 		return PTR_ERR(hw);
@@ -618,7 +618,7 @@ static void __init aspeed_ast2400_cc(struct regmap *map)
 	 */
 	regmap_read(map, ASPEED_HPLL_PARAM, &val);
 	if (val & AST2400_HPLL_PROGRAMMED)
-		hw = aspeed_ast2400_calc_pll("hpll", val);
+		hw = aspeed_ast2400_calc_pll(NULL, "hpll", val);
 	else
 		hw = clk_hw_register_fixed_rate(NULL, "hpll", "clkin", 0,
 				hpll * 1000000);
@@ -669,7 +669,7 @@ static void __init aspeed_ast2500_cc(struct regmap *map)
 	 * and we assume that it is enabled
 	 */
 	regmap_read(map, ASPEED_HPLL_PARAM, &val);
-	aspeed_clk_data->hws[ASPEED_CLK_HPLL] = aspeed_ast2500_calc_pll("hpll", val);
+	aspeed_clk_data->hws[ASPEED_CLK_HPLL] = aspeed_ast2500_calc_pll(NULL, "hpll", val);
 
 	/* Strap bits 11:9 define the AXI/AHB clock frequency ratio (aka HCLK)*/
 	regmap_read(map, ASPEED_STRAP, &val);
