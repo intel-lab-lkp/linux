@@ -1192,11 +1192,12 @@ properties:
               - xiaomi,pipa
           - const: qcom,sm8250
 
-      - description: Xiaomi Mi Pad 5 Pro
+      - description: Xiaomi Mi Pad 5 Pro and Mi Pad 5 Pro 5G
         items:
           - enum:
               - xiaomi,elish-boe
               - xiaomi,elish-csot
+              - xiaomi,enuma
           - const: xiaomi,elish
           - const: qcom,sm8250
 
