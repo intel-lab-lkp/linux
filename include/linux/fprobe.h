@@ -58,6 +58,7 @@ struct fprobe_hlist {
  * @entry_handler: The callback function for function entry.
  * @exit_handler: The callback function for function exit.
  * @hlist_array: The fprobe_hlist for fprobe search from IP hash table.
+ * @id: The unique ID. This must be 0 before the first registration.
  */
 struct fprobe {
 	unsigned long		nmissed;
@@ -68,6 +69,7 @@ struct fprobe {
 	fprobe_exit_cb  exit_handler;
 
 	struct fprobe_hlist	*hlist_array;
+	unsigned long		id;
 };
 
 /* This fprobe is soft-disabled. */

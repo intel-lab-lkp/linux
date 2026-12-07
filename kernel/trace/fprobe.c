@@ -15,8 +15,6 @@
 #include <linux/slab.h>
 #include <linux/sort.h>
 
-#include <asm/fprobe.h>
-
 #include "trace.h"
 
 #define FPROBE_IP_HASH_BITS 8
@@ -29,7 +27,7 @@
 
 /*
  * fprobe_table: hold 'fprobe_hlist::hlist' for checking the fprobe still
- *   exists. The key is the address of fprobe instance.
+ *   exists. The key is the ID of fprobe instance.
  * fprobe_ip_table: hold 'fprobe_hlist::array[*]' for searching the fprobe
  *   instance related to the function address. The key is the ftrace IP
  *   address.
@@ -108,21 +106,29 @@ static void __delete_fprobe_node(struct fprobe_hlist_node *node)
 	}
 }
 
-/* Check existence of the fprobe */
-static bool fprobe_registered(struct fprobe *fp)
+/* Find the registered fprobe with this ID */
+static struct fprobe *find_fprobe(unsigned long id)
 {
 	struct hlist_head *head;
 	struct fprobe_hlist *fph;
+	struct fprobe *fp;
 
-	head = &fprobe_table[hash_ptr(fp, FPROBE_HASH_BITS)];
+	head = &fprobe_table[hash_long(id, FPROBE_HASH_BITS)];
 	hlist_for_each_entry_rcu(fph, head, hlist,
 				 lockdep_is_held(&fprobe_mutex)) {
-		if (fph->fp == fp)
-			return true;
+		fp = READ_ONCE(fph->fp);
+		if (fp && fp->id == id)
+			return fp;
 	}
-	return false;
+	return NULL;
 }
-NOKPROBE_SYMBOL(fprobe_registered);
+NOKPROBE_SYMBOL(find_fprobe);
+
+/* Check existence of the fprobe */
+static bool fprobe_registered(struct fprobe *fp)
+{
+	return fp && find_fprobe(fp->id) == fp;
+}
 
 static int add_fprobe_hash(struct fprobe *fp)
 {
@@ -134,7 +140,7 @@ static int add_fprobe_hash(struct fprobe *fp)
 	if (WARN_ON_ONCE(!fph))
 		return -EINVAL;
 
-	head = &fprobe_table[hash_ptr(fp, FPROBE_HASH_BITS)];
+	head = &fprobe_table[hash_long(fp->id, FPROBE_HASH_BITS)];
 	hlist_add_head_rcu(&fp->hlist_array->hlist, head);
 	return 0;
 }
@@ -151,44 +157,38 @@ static int del_fprobe_hash(struct fprobe *fp)
 	if (!fprobe_registered(fp))
 		return -ENOENT;
 
-	fph->fp = NULL;
+	WRITE_ONCE(fph->fp, NULL);
 	hlist_del_rcu(&fph->hlist);
 	return 0;
 }
 
-#ifdef ARCH_DEFINE_ENCODE_FPROBE_HEADER
+#ifdef CONFIG_64BIT
 
-/* The arch should encode fprobe_header info into one unsigned long */
+/* Encode fprobe_header info into one unsigned long */
 #define FPROBE_HEADER_SIZE_IN_LONG	1
 
 static inline bool write_fprobe_header(unsigned long *stack,
 					struct fprobe *fp, unsigned int size_words)
 {
-	if (WARN_ON_ONCE(size_words > MAX_FPROBE_DATA_SIZE_WORD ||
-			 !arch_fprobe_header_encodable(fp)))
+	if (WARN_ON_ONCE(size_words > MAX_FPROBE_DATA_SIZE_WORD))
 		return false;
 
-	*stack = arch_encode_fprobe_header(fp, size_words);
+	*stack = (fp->id << FPROBE_DATA_SIZE_BITS) | size_words;
 	return true;
 }
 
 static inline void read_fprobe_header(unsigned long *stack,
-					struct fprobe **fp, unsigned int *size_words)
+					unsigned long *id, unsigned int *size_words)
 {
-	if (!*stack) {
-		*fp = NULL;
-		*size_words = 0;
-		return;
-	}
-	*fp = arch_decode_fprobe_header_fp(*stack);
-	*size_words = arch_decode_fprobe_header_size(*stack);
+	*id = *stack >> FPROBE_DATA_SIZE_BITS;
+	*size_words = *stack & MAX_FPROBE_DATA_SIZE_WORD;
 }
 
 #else
 
 /* Generic fprobe_header */
 struct __fprobe_header {
-	struct fprobe *fp;
+	unsigned long id;
 	unsigned long size_words;
 };
 
@@ -202,23 +202,17 @@ static inline bool write_fprobe_header(unsigned long *stack,
 	if (WARN_ON_ONCE(size_words > MAX_FPROBE_DATA_SIZE_WORD))
 		return false;
 
-	fph->fp = fp;
+	fph->id = fp->id;
 	fph->size_words = size_words;
 	return true;
 }
 
 static inline void read_fprobe_header(unsigned long *stack,
-					struct fprobe **fp, unsigned int *size_words)
+					unsigned long *id, unsigned int *size_words)
 {
 	struct __fprobe_header *fph = (struct __fprobe_header *)stack;
 
-	if (!*stack) {
-		*fp = NULL;
-		*size_words = 0;
-		return;
-	}
-
-	*fp = fph->fp;
+	*id = fph->id;
 	*size_words = fph->size_words;
 }
 
@@ -228,8 +222,8 @@ static inline void read_fprobe_header(unsigned long *stack,
  * fprobe shadow stack management:
  * Since fprobe shares a single fgraph_ops, it needs to share the stack entry
  * among the probes on the same function exit. Note that a new probe can be
- * registered before a target function is returning, we can not use the hash
- * table to find the corresponding probes. Thus the probe address is stored on
+ * registered before a target function is returning, we can not use the IP hash
+ * table to find the corresponding probes. Thus the probe ID is stored on
  * the shadow stack with its entry data size.
  *
  */
@@ -664,7 +658,7 @@ static void fprobe_return(struct ftrace_graph_ret *trace,
 			  struct ftrace_regs *fregs)
 {
 	unsigned long *fgraph_data = NULL;
-	unsigned long ret_ip;
+	unsigned long ret_ip, id;
 	struct fprobe *fp;
 	int size, curr;
 	int size_words;
@@ -682,11 +676,12 @@ static void fprobe_return(struct ftrace_graph_ret *trace,
 
 	curr = 0;
 	while (size_words > curr) {
-		read_fprobe_header(&fgraph_data[curr], &fp, &size);
-		if (!fp)
+		read_fprobe_header(&fgraph_data[curr], &id, &size);
+		if (!id)
 			break;
 		curr += FPROBE_HEADER_SIZE_IN_LONG;
-		if (fprobe_registered(fp) && !fprobe_disabled(fp)) {
+		fp = find_fprobe(id);
+		if (fp && !fprobe_disabled(fp)) {
 			if (WARN_ON_ONCE(curr + size > size_words))
 				break;
 			fp->exit_handler(fp, trace->func, ret_ip, fregs,
@@ -903,6 +898,11 @@ static void fprobe_fail_cleanup(struct fprobe *fp)
 /* Initialize the fprobe data structure. */
 static int fprobe_init(struct fprobe *fp, unsigned long *addrs, int num)
 {
+	/*
+	 * This sets the top bit of 64-bit headers, to tell them from timestamps
+	 * left on the shadow stack by an earlier fgraph_ops with the same index.
+	 */
+	static unsigned long next_id = (LONG_MAX >> FPROBE_DATA_SIZE_BITS) + 1;
 	struct fprobe_hlist *hlist_array;
 	unsigned long addr;
 	int size, i;
@@ -920,6 +920,9 @@ static int fprobe_init(struct fprobe *fp, unsigned long *addrs, int num)
 		return -ENOMEM;
 
 	fp->nmissed = 0;
+	/* Re-registering keeps the ID, for functions that have yet to return */
+	if (!fp->id)
+		fp->id = next_id++;
 
 	hlist_array->size = num;
 	fp->hlist_array = hlist_array;
