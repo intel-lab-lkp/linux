@@ -492,7 +492,8 @@ class session:
         inline: bool = ...,
         show_kernel_path: bool = ...,
         demangle: bool = ...,
-        demangle_kernel: bool = ...
+        demangle_kernel: bool = ...,
+        max_stack: int = ...
     ) -> None:
         """Initialize a perf session.
 
@@ -513,6 +514,9 @@ class session:
             demangle_kernel: Demangle kernel symbol names. Defaults to the
                 PERF_SYMBOL_DEMANGLE_KERNEL environment variable set by perf
                 script, otherwise False.
+            max_stack: Maximum number of callchain entries to resolve.
+                Defaults to the PERF_MAX_STACK environment variable set by
+                perf script, otherwise 127.
         """
         ...
     e_machine: int
