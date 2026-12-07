@@ -1065,8 +1065,7 @@ hdm_probe(struct usb_interface *interface, const struct usb_device_id *id)
 		mdev->dci = kzalloc_obj(*mdev->dci);
 		if (!mdev->dci) {
 			mutex_unlock(&mdev->io_mutex);
-			most_deregister_interface(&mdev->iface);
-			return -ENOMEM;
+			goto err_deregister_iface;
 		}
 
 		mdev->dci->dev.init_name = "dci";
@@ -1076,13 +1075,18 @@ hdm_probe(struct usb_interface *interface, const struct usb_device_id *id)
 		if (device_register(&mdev->dci->dev)) {
 			mutex_unlock(&mdev->io_mutex);
 			put_device(&mdev->dci->dev);
-			most_deregister_interface(&mdev->iface);
-			return -ENOMEM;
+			goto err_deregister_iface;
 		}
 		mdev->dci->usb_device = mdev->usb_device;
 	}
 	mutex_unlock(&mdev->io_mutex);
 	return 0;
+
+err_deregister_iface:
+	timer_shutdown_sync(&mdev->link_stat_timer);
+	cancel_work_sync(&mdev->poll_work_obj);
+	most_deregister_interface(&mdev->iface);
+	return -ENOMEM;
 
 err_free_ep_address:
 	kfree(mdev->ep_address);
