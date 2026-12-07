@@ -1096,8 +1096,21 @@ static void vlan_dev_work(struct net_device *vlandev, unsigned long events)
 		}
 	}
 
-	if ((events & VLAN_WORK_MTU) && vlandev->mtu > real_dev->mtu)
-		netif_set_mtu(vlandev, real_dev->mtu);
+	if (events & VLAN_WORK_MTU) {
+		unsigned int max_mtu = real_dev->mtu;
+		int err;
+
+		if (netif_reduces_vlan_mtu(real_dev))
+			max_mtu = max_mtu > VLAN_HLEN ? max_mtu - VLAN_HLEN : 0;
+
+		if (max_mtu && vlandev->mtu > max_mtu) {
+			err = netif_set_mtu(vlandev, max_mtu);
+			if (err)
+				netdev_warn(vlandev,
+					    "failed to clamp MTU to %u: %pe\n",
+					    max_mtu, ERR_PTR(err));
+		}
+	}
 
 	if (events & VLAN_WORK_FEATURES)
 		vlan_transfer_features(real_dev, vlandev);
