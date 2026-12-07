@@ -4394,6 +4394,7 @@ static enum cpuhp_state rcutor_hp;
 
 static struct hrtimer gpwrap_lag_timer;
 static bool gpwrap_lag_active;
+static bool gpwrap_start;
 
 /* Timer handler for toggling RCU grace-period sequence overflow test lag value */
 static enum hrtimer_restart rcu_gpwrap_lag_timer(struct hrtimer *timer)
@@ -4433,15 +4434,19 @@ static int rcu_gpwrap_lag_init(void)
 	gpwrap_lag_active = false;
 	hrtimer_start(&gpwrap_lag_timer,
 		      ktime_set((gpwrap_lag_cycle_mins - gpwrap_lag_active_mins) * 60, 0), HRTIMER_MODE_REL);
+	gpwrap_start = true;
 
 	return 0;
 }
 
 static void rcu_gpwrap_lag_cleanup(void)
 {
-	hrtimer_cancel(&gpwrap_lag_timer);
-	cur_ops->set_gpwrap_lag(0);
-	gpwrap_lag_active = false;
+	if (gpwrap_start) {
+		hrtimer_cancel(&gpwrap_lag_timer);
+		cur_ops->set_gpwrap_lag(0);
+		gpwrap_lag_active = false;
+		gpwrap_start = false;
+	}
 }
 static void
 rcu_torture_cleanup(void)
