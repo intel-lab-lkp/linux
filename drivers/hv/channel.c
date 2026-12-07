@@ -1101,6 +1101,7 @@ void vmbus_reset_channel_cb(struct vmbus_channel *channel)
 	/* Re-enable tasklet for use on re-open */
 	tasklet_enable(&channel->callback_event);
 }
+EXPORT_SYMBOL_GPL(vmbus_reset_channel_cb);
 
 static int vmbus_close_internal(struct vmbus_channel *channel)
 {
