@@ -60,4 +60,17 @@ config IOMMUFD_TEST
 	help
 	  This is dangerous, do not enable unless running
 	  tools/testing/selftests/iommu
+
+config IOMMUFD_IOVA_TO_PHYS_KUNIT_TEST
+	bool "IOMMUFD iova_to_phys_length KUnit tests"
+	depends on IOMMUFD_TEST
+	depends on KUNIT=y
+	default n
+	help
+	  Enable KUnit tests for the iova_to_phys_length API using the
+	  IOMMUFD mock domain, covering unaligned iova, truncation at a
+	  physical discontiguity, clamping to last_iova and unmapped iova.
+	  Requires KUNIT to be built-in.
+
+	  If unsure, say N.
 endif

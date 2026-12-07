@@ -743,7 +743,7 @@ static int mock_hw_queue_init_phys(struct iommufd_hw_queue *hw_queue, u32 index,
 
 	/*
 	 * Test to catch a kernel bug if the core converted the physical address
-	 * incorrectly. Let mock_domain_iova_to_phys() WARN_ON if it fails.
+	 * incorrectly. Let iommu_iova_to_phys() WARN_ON if it fails.
 	 */
 	if (base_addr_pa != iommu_iova_to_phys(&mock_viommu->s2_parent->domain,
 					       hw_queue->base_addr)) {
@@ -2270,3 +2270,182 @@ void iommufd_test_exit(void)
 }
 
 MODULE_IMPORT_NS("GENERIC_PT_IOMMU");
+
+#ifdef CONFIG_IOMMUFD_IOVA_TO_PHYS_KUNIT_TEST
+#include <kunit/test.h>
+
+#define IOVA_TO_PHYS_LENGTH_IOVA	MOCK_APERTURE_START
+#define IOVA_TO_PHYS_LENGTH_PA		((phys_addr_t)0x10000000ULL)
+
+struct iova_to_phys_length_priv {
+	struct mock_iommu_domain *mock;
+};
+
+static int iova_to_phys_length_test_init(struct kunit *test)
+{
+	struct iommu_hwpt_selftest cfg = {
+		.pagetable_type = MOCK_IOMMUPT_DEFAULT,
+	};
+	struct iova_to_phys_length_priv *priv;
+
+	priv = kunit_kzalloc(test, sizeof(*priv), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, priv);
+
+	priv->mock = mock_domain_alloc_pgtable(NULL, &cfg, 0);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, priv->mock);
+
+	test->priv = priv;
+	return 0;
+}
+
+static void iova_to_phys_length_test_exit(struct kunit *test)
+{
+	struct iova_to_phys_length_priv *priv = test->priv;
+
+	if (!priv)
+		return;
+
+	mock_domain_free(&priv->mock->domain);
+}
+
+/*
+ * An unaligned iova still translates, the physical address carries the
+ * intra-granule offset and the length counts from the unaligned iova to
+ * the end of the contiguous segment. Passing NULL as mapped_length skips
+ * the accumulation and only translates the single entry.
+ */
+static void iova_to_phys_length_unaligned_test(struct kunit *test)
+{
+	struct iova_to_phys_length_priv *priv = test->priv;
+	struct iommu_domain *domain = &priv->mock->domain;
+	dma_addr_t iova = IOVA_TO_PHYS_LENGTH_IOVA;
+	dma_addr_t unaligned = iova + MOCK_PAGE_SIZE / 2;
+	dma_addr_t last = iova + 2 * PAGE_SIZE - 1;
+	size_t len = 0;
+	phys_addr_t phys;
+
+	KUNIT_ASSERT_EQ(test, iommu_map(domain, iova,
+					IOVA_TO_PHYS_LENGTH_PA,
+					2 * PAGE_SIZE,
+					IOMMU_READ | IOMMU_WRITE,
+					GFP_KERNEL),
+			0);
+
+	phys = iommu_iova_to_phys_length(domain, unaligned, last, &len);
+	KUNIT_EXPECT_EQ(test, phys,
+			IOVA_TO_PHYS_LENGTH_PA + MOCK_PAGE_SIZE / 2);
+	KUNIT_EXPECT_EQ(test, len, 2 * PAGE_SIZE - MOCK_PAGE_SIZE / 2);
+
+	phys = iommu_iova_to_phys_length(domain, unaligned, last, NULL);
+	KUNIT_EXPECT_EQ(test, phys,
+			IOVA_TO_PHYS_LENGTH_PA + MOCK_PAGE_SIZE / 2);
+
+	KUNIT_EXPECT_EQ(test, iommu_unmap(domain, iova, 2 * PAGE_SIZE),
+			2 * PAGE_SIZE);
+}
+
+/*
+ * The contiguous length stops at the first physical discontiguity, and
+ * the next query resumes on the far side of the discontinuity.
+ */
+static void iova_to_phys_length_discontig_test(struct kunit *test)
+{
+	struct iova_to_phys_length_priv *priv = test->priv;
+	struct iommu_domain *domain = &priv->mock->domain;
+	dma_addr_t iova = IOVA_TO_PHYS_LENGTH_IOVA;
+	size_t len = 0;
+	phys_addr_t phys;
+
+	KUNIT_ASSERT_EQ(test, iommu_map(domain, iova,
+					IOVA_TO_PHYS_LENGTH_PA, PAGE_SIZE,
+					IOMMU_READ | IOMMU_WRITE,
+					GFP_KERNEL),
+			0);
+	/* Leave a granule sized gap in the physical addresses. */
+	KUNIT_ASSERT_EQ(test, iommu_map(domain, iova + PAGE_SIZE,
+					IOVA_TO_PHYS_LENGTH_PA +
+						PAGE_SIZE + MOCK_PAGE_SIZE,
+					PAGE_SIZE, IOMMU_READ | IOMMU_WRITE,
+					GFP_KERNEL),
+			0);
+
+	phys = iommu_iova_to_phys_length(domain, iova,
+					 iova + 2 * PAGE_SIZE - 1, &len);
+	KUNIT_EXPECT_EQ(test, phys, IOVA_TO_PHYS_LENGTH_PA);
+	KUNIT_EXPECT_EQ(test, len, PAGE_SIZE);
+
+	phys = iommu_iova_to_phys_length(domain, iova + PAGE_SIZE,
+					 iova + 2 * PAGE_SIZE - 1, &len);
+	KUNIT_EXPECT_EQ(test, phys,
+			IOVA_TO_PHYS_LENGTH_PA + PAGE_SIZE + MOCK_PAGE_SIZE);
+	KUNIT_EXPECT_EQ(test, len, PAGE_SIZE);
+
+	KUNIT_EXPECT_EQ(test, iommu_unmap(domain, iova, 2 * PAGE_SIZE),
+			2 * PAGE_SIZE);
+}
+
+/*
+ * The contiguous length is clamped to last_iova when the mapping is
+ * physically contiguous beyond the requested range.
+ */
+static void iova_to_phys_length_clamp_test(struct kunit *test)
+{
+	struct iova_to_phys_length_priv *priv = test->priv;
+	struct iommu_domain *domain = &priv->mock->domain;
+	dma_addr_t iova = IOVA_TO_PHYS_LENGTH_IOVA;
+	dma_addr_t last = iova + 2 * PAGE_SIZE - 1;
+	size_t len = 0;
+	phys_addr_t phys;
+
+	KUNIT_ASSERT_EQ(test, iommu_map(domain, iova,
+					IOVA_TO_PHYS_LENGTH_PA,
+					4 * PAGE_SIZE,
+					IOMMU_READ | IOMMU_WRITE,
+					GFP_KERNEL),
+			0);
+
+	phys = iommu_iova_to_phys_length(domain, iova, last, &len);
+	KUNIT_EXPECT_EQ(test, phys, IOVA_TO_PHYS_LENGTH_PA);
+	KUNIT_EXPECT_EQ(test, len, 2 * PAGE_SIZE);
+
+	KUNIT_EXPECT_EQ(test, iommu_unmap(domain, iova, 4 * PAGE_SIZE),
+			4 * PAGE_SIZE);
+}
+
+/*
+ * An iova that the domain cannot translate returns PHYS_ADDR_MAX and resets
+ * mapped_length to 0. Preload it with a non-zero value so the reset is
+ * actually observed.
+ */
+static void iova_to_phys_length_unmapped_test(struct kunit *test)
+{
+	struct iova_to_phys_length_priv *priv = test->priv;
+	struct iommu_domain *domain = &priv->mock->domain;
+	dma_addr_t iova = IOVA_TO_PHYS_LENGTH_IOVA;
+	dma_addr_t last = iova + PAGE_SIZE - 1;
+	size_t len = SIZE_MAX;
+	phys_addr_t phys;
+
+	phys = iommu_iova_to_phys_length(domain, iova, last, &len);
+	KUNIT_EXPECT_EQ(test, phys, PHYS_ADDR_MAX);
+	KUNIT_EXPECT_EQ(test, len, 0);
+}
+
+static struct kunit_case iova_to_phys_length_test_cases[] = {
+	KUNIT_CASE(iova_to_phys_length_unaligned_test),
+	KUNIT_CASE(iova_to_phys_length_discontig_test),
+	KUNIT_CASE(iova_to_phys_length_clamp_test),
+	KUNIT_CASE(iova_to_phys_length_unmapped_test),
+	{}
+};
+
+static struct kunit_suite iova_to_phys_length_test_suite = {
+	.name = "iommufd_iova_to_phys_length",
+	.init = iova_to_phys_length_test_init,
+	.exit = iova_to_phys_length_test_exit,
+	.test_cases = iova_to_phys_length_test_cases,
+};
+
+kunit_test_suite(iova_to_phys_length_test_suite);
+
+#endif /* CONFIG_IOMMUFD_IOVA_TO_PHYS_KUNIT_TEST */
