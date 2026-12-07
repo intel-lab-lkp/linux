@@ -1080,6 +1080,8 @@ static int validate_raid_redundancy(struct raid_set *rs)
 		 * set differently.
 		 */
 		group_size = (raid_disks / copies);
+		if (!group_size)
+			return -EINVAL;
 		last_group_start = (raid_disks / group_size) - 1;
 		last_group_start *= group_size;
 		for (i = 0; i < raid_disks; i++) {
@@ -2256,6 +2258,11 @@ static int super_init_validation(struct raid_set *rs, struct md_rdev *rdev)
 	mddev->reshape_position = MaxSector;
 
 	mddev->raid_disks = le32_to_cpu(sb->num_devices);
+	if (!__within_range(mddev->raid_disks, 1, MAX_RAID_DEVICES)) {
+		DMERR("Invalid number of devices %d in superblock",
+		      mddev->raid_disks);
+		return -EINVAL;
+	}
 	mddev->level = le32_to_cpu(sb->level);
 	mddev->layout = le32_to_cpu(sb->layout);
 	mddev->chunk_sectors = le32_to_cpu(sb->stripe_sectors);
