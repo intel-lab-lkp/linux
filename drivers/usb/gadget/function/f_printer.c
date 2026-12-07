@@ -32,6 +32,7 @@
 #include <linux/ctype.h>
 #include <linux/cdev.h>
 #include <linux/kref.h>
+#include <linux/atomic.h>
 
 #include <asm/byteorder.h>
 #include <linux/io.h>
@@ -78,6 +79,8 @@ struct printer_dev {
 	wait_queue_head_t	rx_wait;
 	struct list_head	tx_reqs;	/* List of free TX structs */
 	struct list_head	tx_reqs_active; /* List of Active TX xfers */
+	/* TX requests handed to the endpoint, completion still pending. */
+	atomic_t		tx_in_flight;
 	/* Wait until there are write buffers available to use. */
 	wait_queue_head_t	tx_wait;
 	/* Wait until all write buffers have been sent. */
@@ -333,7 +336,7 @@ static void tx_complete(struct usb_ep *ep, struct usb_request *req)
 	list_del_init(&req->list);
 	list_add(&req->list, &dev->tx_reqs);
 	wake_up_interruptible(&dev->tx_wait);
-	if (likely(list_empty(&dev->tx_reqs_active)))
+	if (atomic_dec_and_test(&dev->tx_in_flight))
 		wake_up_interruptible(&dev->tx_flush_wait);
 
 	spin_unlock(&dev->lock);
@@ -687,20 +690,39 @@ printer_write(struct file *fd, const char __user *buf, size_t len, loff_t *ptr)
 		if (dev->interface < 0)
 			goto out_disabled;
 
-		list_add(&req->list, &dev->tx_reqs_active);
+		/*
+		 * Count the request before the lock is dropped.  Below this
+		 * point the endpoint owns it, so a reset or an unbind while
+		 * the lock is open must not be able to hide it from
+		 * printer_fsync().
+		 */
+		atomic_inc(&dev->tx_in_flight);
 
 		/* here, we unlock, and only unlock, to avoid deadlock. */
 		spin_unlock(&dev->lock);
 		value = usb_ep_queue(dev->in_ep, req, GFP_ATOMIC);
 		spin_lock(&dev->lock);
 		if (value) {
-			list_move(&req->list, &dev->tx_reqs);
+			if (atomic_dec_and_test(&dev->tx_in_flight))
+				wake_up_interruptible(&dev->tx_flush_wait);
+			list_add(&req->list, &dev->tx_reqs);
 			spin_unlock_irqrestore(&dev->lock, flags);
 			mutex_unlock(&dev->lock_printer_io);
 			return -EAGAIN;
 		}
+
+		/*
+		 * Check the interface first: if the gadget was unbound while
+		 * the lock was dropped, req may already have been freed with
+		 * the rest of the printer, so its list node must not be
+		 * touched.  Only a request that reached the endpoint belongs
+		 * on the active list, and it may have been completed and
+		 * returned to the free list already.
+		 */
 		if (dev->interface < 0)
 			goto out_disabled;
+		if (list_empty(&req->list))
+			list_add(&req->list, &dev->tx_reqs_active);
 	}
 
 	spin_unlock_irqrestore(&dev->lock, flags);
@@ -725,7 +747,7 @@ printer_fsync(struct file *fd, loff_t start, loff_t end, int datasync)
 	struct printer_dev	*dev = fd->private_data;
 	struct inode *inode = file_inode(fd);
 	unsigned long		flags;
-	int			tx_list_empty;
+	int			tx_busy;
 
 	inode_lock(inode);
 	spin_lock_irqsave(&dev->lock, flags);
@@ -736,13 +758,21 @@ printer_fsync(struct file *fd, loff_t start, loff_t end, int datasync)
 		return -ENODEV;
 	}
 
-	tx_list_empty = (likely(list_empty(&dev->tx_reqs)));
+	tx_busy = (atomic_read(&dev->tx_in_flight) != 0);
 	spin_unlock_irqrestore(&dev->lock, flags);
 
-	if (!tx_list_empty) {
+	/*
+	 * The count covers a request from the moment the writer commits to
+	 * queueing it, so it cannot miss a write that is between
+	 * usb_ep_queue() and the active-list update.  lock_printer_io is not
+	 * taken here on purpose: a reader holds it across an unbounded wait
+	 * for host data, and waiting for it under inode_lock() would park
+	 * every other operation on the inode behind that reader.
+	 */
+	if (tx_busy) {
 		/* Sleep until all data has been sent */
 		wait_event_interruptible(dev->tx_flush_wait,
-				(likely(list_empty(&dev->tx_reqs_active))));
+				(atomic_read(&dev->tx_in_flight) == 0));
 	}
 	inode_unlock(inode);
 
@@ -918,11 +948,34 @@ static int set_interface(struct printer_dev *dev, unsigned number)
 static void printer_soft_reset(struct printer_dev *dev)
 {
 	struct usb_request	*req;
+	unsigned long		flags;
 
+	/*
+	 * Set the flag under dev->lock before the endpoints are disabled, so
+	 * a writer that is not inside the queue window backs out, and again
+	 * once they are down, so a reader that consumed the flag while they
+	 * were being disabled cannot make the reset disappear.
+	 */
+	spin_lock_irqsave(&dev->lock, flags);
+	dev->reset_printer = 1;
+	spin_unlock_irqrestore(&dev->lock, flags);
+
+	/*
+	 * usb_ep_disable() completes every request still queued to the
+	 * endpoint before it returns, so the active lists are emptied by the
+	 * completion handlers themselves.  The reset must not move those
+	 * requests: a handler that was already entered runs after this and
+	 * still owns its request, and setup_rx_reqs() or printer_write() may
+	 * have queued it again by then.
+	 */
 	if (usb_ep_disable(dev->in_ep))
 		DBG(dev, "Failed to disable USB in_ep\n");
 	if (usb_ep_disable(dev->out_ep))
 		DBG(dev, "Failed to disable USB out_ep\n");
+
+	spin_lock_irqsave(&dev->lock, flags);
+
+	dev->reset_printer = 1;
 
 	if (dev->current_rx_req != NULL) {
 		list_add(&dev->current_rx_req->list, &dev->rx_reqs);
@@ -930,7 +983,6 @@ static void printer_soft_reset(struct printer_dev *dev)
 	}
 	dev->current_rx_bytes = 0;
 	dev->current_rx_buf = NULL;
-	dev->reset_printer = 1;
 
 	while (likely(!(list_empty(&dev->rx_buffers)))) {
 		req = container_of(dev->rx_buffers.next, struct usb_request,
@@ -939,19 +991,7 @@ static void printer_soft_reset(struct printer_dev *dev)
 		list_add(&req->list, &dev->rx_reqs);
 	}
 
-	while (likely(!(list_empty(&dev->rx_reqs_active)))) {
-		req = container_of(dev->rx_buffers.next, struct usb_request,
-				list);
-		list_del_init(&req->list);
-		list_add(&req->list, &dev->rx_reqs);
-	}
-
-	while (likely(!(list_empty(&dev->tx_reqs_active)))) {
-		req = container_of(dev->tx_reqs_active.next,
-				struct usb_request, list);
-		list_del_init(&req->list);
-		list_add(&req->list, &dev->tx_reqs);
-	}
+	spin_unlock_irqrestore(&dev->lock, flags);
 
 	if (usb_ep_enable(dev->in_ep))
 		DBG(dev, "Failed to enable USB in_ep\n");
