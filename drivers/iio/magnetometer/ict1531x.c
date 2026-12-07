@@ -550,6 +550,30 @@ static void ict1531x_remove(struct i2c_client *client)
 		iio_sw_trigger_destroy(st->sw_trig);
 }
 
+static int ict1531x_suspend(struct device *dev)
+{
+	struct iio_dev *indio_dev = i2c_get_clientdata(to_i2c_client(dev));
+	int ret = 0;
+
+	if (iio_buffer_enabled(indio_dev))
+		ret = ict1531x_disable_buffer(indio_dev);
+
+	return ret;
+}
+
+static int ict1531x_resume(struct device *dev)
+{
+	struct iio_dev *indio_dev = i2c_get_clientdata(to_i2c_client(dev));
+	int ret = 0;
+
+	if (iio_buffer_enabled(indio_dev))
+		ret = ict1531x_enable_buffer(indio_dev);
+
+	return ret;
+}
+
+DEFINE_SIMPLE_DEV_PM_OPS(ict1531x_pm, ict1531x_suspend, ict1531x_resume);
+
 static const struct i2c_device_id ict1531x_ids[] = {
 	{ "ict15312" },
 	{ "ict15318" },
@@ -568,6 +592,7 @@ static struct i2c_driver ict1531x_driver = {
 	.driver = {
 		.name = "ict1531x",
 		.of_match_table = of_match_ptr(ict1531x_of_matches),
+		.pm = pm_ptr(&ict1531x_pm),
 	},
 	.id_table = ict1531x_ids,
 	.probe = ict1531x_probe,
