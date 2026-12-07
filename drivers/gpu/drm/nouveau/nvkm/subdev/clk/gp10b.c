@@ -23,6 +23,7 @@ gp10b_clk_init(struct nvkm_clk *base)
 		nvkm_error(subdev, "cannot initialize clock\n");
 		return ret;
 	}
+	base->pstate = base->func->nr_pstates - 1;
 
 	ret = gk20a_devfreq_init(base, &clk->devfreq);
 	if (ret)
