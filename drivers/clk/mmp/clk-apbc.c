@@ -116,8 +116,8 @@ static const struct clk_ops clk_apbc_ops = {
 	.unprepare = clk_apbc_unprepare,
 };
 
-struct clk *mmp_clk_register_apbc(const char *name, const char *parent_name,
-		void __iomem *base, unsigned int delay,
+struct clk *mmp_clk_register_apbc(struct device *dev, const char *name,
+		const char *parent_name, void __iomem *base, unsigned int delay,
 		unsigned int apbc_flags, spinlock_t *lock)
 {
 	struct clk_init_data init = {};
@@ -140,7 +140,7 @@ struct clk *mmp_clk_register_apbc(const char *name, const char *parent_name,
 	apbc->lock = lock;
 	apbc->hw.init = &init;
 
-	clk = clk_register(NULL, &apbc->hw);
+	clk = clk_register(dev, &apbc->hw);
 	if (IS_ERR(clk))
 		kfree(apbc);
 

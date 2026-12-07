@@ -59,7 +59,8 @@ static struct mmp_param_gate_clk apmu_gate_clks[] = {
 	{PXA1908_CLK_SDH2, "sdh2_clk", "sdh2_mix_clk", CLK_SET_RATE_PARENT | CLK_SET_RATE_UNGATE, APMU_SDH2, 0x12, 0x12, 0x0, 0, &sdh2_lock}
 };
 
-static void pxa1908_axi_periph_clk_init(struct pxa1908_clk_unit *pxa_unit)
+static void pxa1908_axi_periph_clk_init(struct device *dev,
+					struct pxa1908_clk_unit *pxa_unit)
 {
 	struct mmp_clk_unit *unit = &pxa_unit->unit;
 
@@ -67,15 +68,15 @@ static void pxa1908_axi_periph_clk_init(struct pxa1908_clk_unit *pxa_unit)
 			pxa_unit->base, ARRAY_SIZE(pll1_gate_clks));
 
 	sdh_mix_config.reg_info.reg_clk_ctrl = pxa_unit->base + APMU_SDH0;
-	mmp_clk_register_mix(NULL, "sdh0_mix_clk", sdh_parent_names,
+	mmp_clk_register_mix(dev, "sdh0_mix_clk", sdh_parent_names,
 			ARRAY_SIZE(sdh_parent_names), CLK_SET_RATE_PARENT,
 			&sdh_mix_config, &sdh0_lock);
 	sdh_mix_config.reg_info.reg_clk_ctrl = pxa_unit->base + APMU_SDH1;
-	mmp_clk_register_mix(NULL, "sdh1_mix_clk", sdh_parent_names,
+	mmp_clk_register_mix(dev, "sdh1_mix_clk", sdh_parent_names,
 			ARRAY_SIZE(sdh_parent_names), CLK_SET_RATE_PARENT,
 			&sdh_mix_config, &sdh1_lock);
 	sdh_mix_config.reg_info.reg_clk_ctrl = pxa_unit->base + APMU_SDH2;
-	mmp_clk_register_mix(NULL, "sdh2_mix_clk", sdh_parent_names,
+	mmp_clk_register_mix(dev, "sdh2_mix_clk", sdh_parent_names,
 			ARRAY_SIZE(sdh_parent_names), CLK_SET_RATE_PARENT,
 			&sdh_mix_config, &sdh2_lock);
 
@@ -103,7 +104,7 @@ static int pxa1908_apmu_probe(struct platform_device *pdev)
 
 	mmp_clk_init(pdev->dev.of_node, &pxa_unit->unit, APMU_NR_CLKS);
 
-	pxa1908_axi_periph_clk_init(pxa_unit);
+	pxa1908_axi_periph_clk_init(&pdev->dev, pxa_unit);
 
 	return 0;
 }

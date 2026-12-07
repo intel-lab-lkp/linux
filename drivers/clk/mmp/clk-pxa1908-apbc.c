@@ -73,20 +73,21 @@ static struct mmp_param_mux_clk apbc_mux_clks[] = {
 	{0, "ssp2_mux", ssp_parent_names, ARRAY_SIZE(ssp_parent_names), 0, APBC_SSP2, 4, 3, 0, NULL},
 };
 
-static void pxa1908_apb_periph_clk_init(struct pxa1908_clk_unit *pxa_unit)
+static void pxa1908_apb_periph_clk_init(struct device *dev,
+					struct pxa1908_clk_unit *pxa_unit)
 {
 	struct mmp_clk_unit *unit = &pxa_unit->unit;
 	struct clk *clk;
 
-	mmp_clk_register_gate(NULL, "pwm01_apb_share", "pll1_d48",
+	mmp_clk_register_gate(dev, "pwm01_apb_share", "pll1_d48",
 			CLK_SET_RATE_PARENT,
 			pxa_unit->base + APBC_PWM0,
 			0x5, 1, 0, 0, &pwm0_lock);
-	mmp_clk_register_gate(NULL, "pwm23_apb_share", "pll1_d48",
+	mmp_clk_register_gate(dev, "pwm23_apb_share", "pll1_d48",
 			CLK_SET_RATE_PARENT,
 			pxa_unit->base + APBC_PWM2,
 			0x5, 1, 0, 0, &pwm2_lock);
-	clk = mmp_clk_register_apbc("swjtag", NULL,
+	clk = mmp_clk_register_apbc(dev, "swjtag", NULL,
 			pxa_unit->base + APBC_SWJTAG, 10, 0, NULL);
 	mmp_clk_add(unit, PXA1908_CLK_SWJTAG, clk);
 	mmp_register_mux_clks(unit, apbc_mux_clks, pxa_unit->base,
@@ -133,7 +134,7 @@ static int pxa1908_apbc_probe(struct platform_device *pdev)
 
 	mmp_clk_init(pdev->dev.of_node, &pxa_unit->unit, APBC_NR_CLKS);
 
-	pxa1908_apb_periph_clk_init(pxa_unit);
+	pxa1908_apb_periph_clk_init(&pdev->dev, pxa_unit);
 
 	pxa1908_clk_reset_init(pdev->dev.of_node, pxa_unit);
 
