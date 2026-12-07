@@ -10082,8 +10082,13 @@ nfs4_layoutcommit_done(struct rpc_task *task, void *calldata)
 	 * A reclaim is sent by the state manager during recovery, which
 	 * decides what its outcome means for the data it covers.
 	 */
-	if (data->args.reclaim)
+	if (data->args.reclaim) {
+		if (task->tk_status == -NFS4ERR_DELAY) {
+			rpc_delay(task, NFS4_POLL_RETRY_MAX);
+			rpc_restart_call_prepare(task);
+		}
 		return;
+	}
 
 	switch (task->tk_status) { /* Just ignore these failures */
 	case -NFS4ERR_DELEG_REVOKED: /* layout was recalled */

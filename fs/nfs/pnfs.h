@@ -127,6 +127,7 @@ enum pnfs_layout_destroy_mode {
 	PNFS_LAYOUT_INVALIDATE = 0,
 	PNFS_LAYOUT_BULK_RETURN,
 	PNFS_LAYOUT_FILE_BULK_RETURN,
+	PNFS_LAYOUT_REBOOT,
 };
 
 struct nfs4_deviceid_node;
@@ -197,6 +198,12 @@ struct pnfs_layoutdriver_type {
 	int (*prepare_layoutreturn) (struct nfs4_layoutreturn_args *);
 
 	void (*cleanup_layoutcommit) (struct nfs4_layoutcommit_data *data);
+	/*
+	 * With args->reclaim set, for a LAYOUTCOMMIT with loca_reclaim set
+	 * after a server restart: encode every write made under the layout
+	 * that the server has not acknowledged, including those of a commit
+	 * still in flight, and return -ENODATA when there is none.
+	 */
 	int (*prepare_layoutcommit) (struct nfs4_layoutcommit_args *args);
 	int (*prepare_layoutstats) (struct nfs42_layoutstat_args *args);
 

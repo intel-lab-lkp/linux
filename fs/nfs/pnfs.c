@@ -919,6 +919,109 @@ pnfs_layout_bulk_destroy_byserver_locked(struct nfs_client *clp,
 	return 0;
 }
 
+/*
+ * Errors after which a reclaiming LAYOUTCOMMIT is sent again on the next
+ * pass of recovery, rather than taken as the server's refusal.
+ */
+static bool pnfs_layoutcommit_reclaim_again(int status)
+{
+	switch (status) {
+	/* nfs41_sequence_done() has scheduled the session's recovery. */
+	case -NFS4ERR_BADSESSION:
+	case -NFS4ERR_DEADSESSION:
+	case -NFS4ERR_BADSLOT:
+	case -NFS4ERR_SEQ_MISORDERED:
+	case -NFS4ERR_CONN_NOT_BOUND_TO_SESSION:
+	case -ENOMEM:
+	case -EAGAIN:
+	case -ETIMEDOUT:
+		return true;
+	}
+	return false;
+}
+
+/*
+ * Send one reclaiming LAYOUTCOMMIT. Returns 1 when the layout driver could
+ * fit only part of the writes into it and another has to follow, 0 when
+ * none are left, and a negative error otherwise.
+ */
+static int pnfs_layoutcommit_reclaim_one(struct inode *inode)
+{
+	struct pnfs_layoutdriver_type *ld = NFS_SERVER(inode)->pnfs_curr_ld;
+	struct nfs4_layoutcommit_data *data;
+	struct pnfs_layout_hdr *lo;
+	int status, more = 0;
+
+	data = kzalloc_obj(*data, GFP_NOFS);
+	if (!data)
+		return -ENOMEM;
+
+	spin_lock(&inode->i_lock);
+	lo = NFS_I(inode)->layout;
+	if (!lo || !pnfs_layout_is_valid(lo)) {
+		spin_unlock(&inode->i_lock);
+		kfree(data);
+		return 0;
+	}
+	nfs4_stateid_copy(&data->args.stateid, &lo->plh_stateid);
+	data->cred = get_cred(lo->plh_lc_cred);
+	spin_unlock(&inode->i_lock);
+
+	INIT_LIST_HEAD(&data->lseg_list);
+	data->args.inode = inode;
+	data->args.reclaim = true;
+	data->args.bitmask = NFS_SERVER(inode)->cache_consistency_bitmask;
+	nfs_fattr_init(&data->fattr);
+	data->res.fattr = &data->fattr;
+	data->res.server = NFS_SERVER(inode);
+
+	status = ld->prepare_layoutcommit(&data->args);
+	if (status == -ENOSPC) {
+		more = 1;
+	} else if (status) {
+		put_cred(data->cred);
+		kfree(data);
+		return status == -ENODATA ? 0 : status;
+	}
+
+	status = nfs4_proc_layoutcommit(data, true);
+	return status ? status : more;
+}
+
+/*
+ * Commit the writes made under a layout granted before the server
+ * restarted. The data is on the storage devices, but only a LAYOUTCOMMIT
+ * with loca_reclaim set, sent during the server's grace period, makes the
+ * server record where (RFC 8881, section 12.7.4), and once the layout is
+ * destroyed the layout driver no longer knows either.
+ *
+ * Returns -EAGAIN when recovery should try again. A server that refuses
+ * the reclaim has lost the data, which is recorded as a writeback error on
+ * the mapping for fsync() and close() to report.
+ */
+static int pnfs_layoutcommit_reclaim(struct inode *inode)
+{
+	struct pnfs_layoutdriver_type *ld = NFS_SERVER(inode)->pnfs_curr_ld;
+	int status;
+
+	if (!ld || !ld->prepare_layoutcommit)
+		return 0;
+
+	do {
+		status = pnfs_layoutcommit_reclaim_one(inode);
+	} while (status == 1);
+
+	if (!status)
+		return 0;
+	if (pnfs_layoutcommit_reclaim_again(status))
+		return -EAGAIN;
+	mapping_set_error(inode->i_mapping, -EIO);
+	pr_warn_ratelimited("NFS: %s refused to reclaim writes to inode %llu after a restart: %d\n",
+			    NFS_SERVER(inode)->nfs_client->cl_hostname,
+			    inode->i_ino, status);
+	return 0;
+}
+
 static int
 pnfs_layout_free_bulk_destroy_list(struct list_head *layout_list,
 				   enum pnfs_layout_destroy_mode mode)
@@ -926,6 +1029,7 @@ pnfs_layout_free_bulk_destroy_list(struct list_head *layout_list,
 	struct pnfs_layout_hdr *lo;
 	struct inode *inode;
 	LIST_HEAD(lseg_list);
+	bool again = false;
 	int ret = 0;
 
 	while (!list_empty(layout_list)) {
@@ -935,8 +1039,29 @@ pnfs_layout_free_bulk_destroy_list(struct list_head *layout_list,
 			lo->plh_inode->i_ino);
 		inode = lo->plh_inode;
 
-		pnfs_layoutcommit_inode(inode, false);
-
+		if (mode != PNFS_LAYOUT_REBOOT) {
+			pnfs_layoutcommit_inode(inode, false);
+		} else if (again || pnfs_layoutcommit_reclaim(inode) == -EAGAIN) {
+			/*
+			 * Keep the layout for the next pass: once it is
+			 * invalid, its writes can no longer be reclaimed.
+			 * Once one reclaim has to wait for that pass, so
+			 * does the rest.
+			 */
+			spin_lock(&inode->i_lock);
+			list_del_init(&lo->plh_bulk_destroy);
+			spin_unlock(&inode->i_lock);
+			pnfs_put_layout_hdr(lo);
+			nfs_iput_and_deactive(inode);
+			again = true;
+			ret = -EAGAIN;
+			continue;
+		}
+		/*
+		 * After a restart, the reclaim has committed the writes or
+		 * recorded their loss. An ordinary LAYOUTCOMMIT, with the
+		 * stateid from before the restart, can do neither.
+		 */
 		spin_lock(&inode->i_lock);
 		list_del_init(&lo->plh_bulk_destroy);
 		if (mode == PNFS_LAYOUT_FILE_BULK_RETURN) {
@@ -1054,6 +1179,10 @@ static int pnfs_layout_bulk_list_reboot(struct list_head *list)
 
 	list_for_each_entry(lo, list, plh_bulk_destroy) {
 		server = NFS_SERVER(lo->plh_inode);
+		/* Returning the layout ends the record of what it wrote. */
+		ret = pnfs_layoutcommit_reclaim(lo->plh_inode);
+		if (ret)
+			goto err;
 		ret = pnfs_layout_return_on_reboot(lo);
 		switch (ret) {
 		case 0:
@@ -1081,8 +1210,7 @@ int pnfs_layout_handle_reboot(struct nfs_client *clp)
 	pnfs_layout_build_recover_list_byclient(clp, &list);
 	if (!list_empty(&list))
 		ret = pnfs_layout_bulk_list_reboot(&list);
-	ret2 = pnfs_layout_do_destroy_byclid(clp, &list,
-					     PNFS_LAYOUT_INVALIDATE);
+	ret2 = pnfs_layout_do_destroy_byclid(clp, &list, PNFS_LAYOUT_REBOOT);
 	if (!ret)
 		ret = ret2;
 	return (ret == 0) ?  0 : -EAGAIN;
@@ -3741,7 +3869,9 @@ void pnfs_cleanup_layoutcommit(struct nfs4_layoutcommit_data *data)
 
 	if (nfss->pnfs_curr_ld->cleanup_layoutcommit)
 		nfss->pnfs_curr_ld->cleanup_layoutcommit(data);
-	pnfs_list_write_lseg_done(data->args.inode, &data->lseg_list);
+	/* A reclaim takes neither segments nor NFS_INO_LAYOUTCOMMITTING. */
+	if (!data->args.reclaim)
+		pnfs_list_write_lseg_done(data->args.inode, &data->lseg_list);
 }
 
 /*
