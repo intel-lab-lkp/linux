@@ -830,13 +830,40 @@ static void af_alg_free_areq_sgls(struct af_alg_async_req *areq)
 }
 
 /**
+ * af_alg_data_wakeup - wakeup caller when new data can be sent to kernel
+ *
+ * @sk: socket of connection to user space
+ * @min: minimum request size if partial requests are allowed
+ */
+static void af_alg_data_wakeup(struct sock *sk, unsigned int min)
+{
+	struct alg_sock *ask = alg_sk(sk);
+	struct af_alg_ctx *ctx = ask->private;
+	struct socket_wq *wq;
+
+	if (!af_alg_data_ready(ctx, min))
+		return;
+
+	rcu_read_lock();
+	wq = rcu_dereference(sk->sk_wq);
+	if (skwq_has_sleeper(wq))
+		wake_up_interruptible_sync_poll(&wq->wait, EPOLLOUT |
+							   EPOLLRDNORM |
+							   EPOLLRDBAND);
+	sk_wake_async_rcu(sk, SOCK_WAKE_SPACE, POLL_OUT);
+	rcu_read_unlock();
+}
+
+/**
  * af_alg_wait_for_wmem - wait for availability of writable memory
  *
  * @sk: socket of connection to user space
  * @flags: If MSG_DONTWAIT is set, then only report if function would sleep
+ * @min: minimum request size if partial requests are allowed
  * Return: 0 when writable memory is available, < 0 upon error
  */
-static int af_alg_wait_for_wmem(struct sock *sk, unsigned int flags)
+static int af_alg_wait_for_wmem(struct sock *sk, unsigned int flags,
+				unsigned int min)
 {
 	DEFINE_WAIT_FUNC(wait, woken_wake_function);
 	int err = -ERESTARTSYS;
@@ -844,6 +871,8 @@ static int af_alg_wait_for_wmem(struct sock *sk, unsigned int flags)
 
 	if (flags & MSG_DONTWAIT)
 		return -EAGAIN;
+
+	af_alg_data_wakeup(sk, min);
 
 	sk_set_bit(SOCKWQ_ASYNC_NOSPACE, sk);
 
@@ -904,6 +933,8 @@ int af_alg_wait_for_data(struct sock *sk, unsigned flags, unsigned min)
 	if (flags & MSG_DONTWAIT)
 		return -EAGAIN;
 
+	af_alg_wmem_wakeup(sk);
+
 	sk_set_bit(SOCKWQ_ASYNC_WAITDATA, sk);
 
 	add_wait_queue(sk_sleep(sk), &wait);
@@ -925,31 +956,6 @@ int af_alg_wait_for_data(struct sock *sk, unsigned flags, unsigned min)
 	return err;
 }
 EXPORT_SYMBOL_GPL(af_alg_wait_for_data);
-
-/**
- * af_alg_data_wakeup - wakeup caller when new data can be sent to kernel
- *
- * @sk: socket of connection to user space
- * @min: minimum request size if partial requests are allowed
- */
-static void af_alg_data_wakeup(struct sock *sk, unsigned int min)
-{
-	struct alg_sock *ask = alg_sk(sk);
-	struct af_alg_ctx *ctx = ask->private;
-	struct socket_wq *wq;
-
-	if (!af_alg_data_ready(ctx, min))
-		return;
-
-	rcu_read_lock();
-	wq = rcu_dereference(sk->sk_wq);
-	if (skwq_has_sleeper(wq))
-		wake_up_interruptible_sync_poll(&wq->wait, EPOLLOUT |
-							   EPOLLRDNORM |
-							   EPOLLRDBAND);
-	sk_wake_async_rcu(sk, SOCK_WAKE_SPACE, POLL_OUT);
-	rcu_read_unlock();
-}
 
 /**
  * af_alg_sendmsg - implementation of sendmsg system call handler
@@ -1063,7 +1069,7 @@ int af_alg_sendmsg(struct socket *sock, struct msghdr *msg, size_t size,
 		ctx->merge = 0;
 
 		if (!af_alg_writable(sk)) {
-			err = af_alg_wait_for_wmem(sk, msg->msg_flags);
+			err = af_alg_wait_for_wmem(sk, msg->msg_flags, min);
 			if (err)
 				goto unlock;
 		}
