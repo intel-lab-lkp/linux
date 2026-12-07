@@ -521,8 +521,12 @@ static struct blkcg_gq *blkg_lookup_create(struct blkcg *blkcg,
 			blkg = ret_blkg;
 			break;
 		}
-		if (pos == blkcg)
+		if (pos == blkcg) {
+			/* blkg_destroy() clears it again under queue_lock */
+			if (blkcg != &blkcg_root)
+				rcu_assign_pointer(blkcg->blkg_hint, blkg);
 			break;
+		}
 	}
 
 	return blkg;
