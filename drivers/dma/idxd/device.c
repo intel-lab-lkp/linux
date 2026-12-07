@@ -1102,7 +1102,14 @@ static int idxd_wqs_setup(struct idxd_device *idxd)
 		if (!wq->group)
 			continue;
 
-		if (wq_shared(wq) && !wq_shared_supported(wq)) {
+		/*
+		 * Every wq with a group is checked here, also the ones that
+		 * are not enabled and have no type (a released wq keeps its
+		 * group but loses its type), so the check can not depend on
+		 * the wq type. The type specific check is done when a wq is
+		 * enabled, see idxd_drv_enable_wq().
+		 */
+		if (wq_shared(wq) && !device_shared_wq_supported(idxd)) {
 			idxd->cmd_status = IDXD_SCMD_WQ_NO_SWQ_SUPPORT;
 			dev_warn(dev, "No shared wq support but configured.\n");
 			return -EINVAL;

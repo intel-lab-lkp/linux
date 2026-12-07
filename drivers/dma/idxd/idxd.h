@@ -607,6 +607,19 @@ static inline bool wq_shared_supported(struct idxd_wq *wq)
 	return (support_enqcmd && wq_pasid_enabled(wq));
 }
 
+/*
+ * Can any wq of the device, kernel or user, be a shared wq? Unlike
+ * wq_shared_supported(), this does not depend on the wq type, so it also
+ * answers for a wq whose type is not set.
+ */
+static inline bool device_shared_wq_supported(struct idxd_device *idxd)
+{
+	if (!(device_pasid_enabled(idxd) || device_user_pasid_enabled(idxd)))
+		return false;
+
+	return support_enqcmd;
+}
+
 enum idxd_portal_prot {
 	IDXD_PORTAL_UNLIMITED = 0,
 	IDXD_PORTAL_LIMITED,
