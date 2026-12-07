@@ -1945,6 +1945,15 @@ void msm_dp_ctrl_config_psr(struct msm_dp_ctrl *msm_dp_ctrl,
 	cfg |= PSR1_SUPPORTED;
 	msm_dp_write_link(ctrl, REG_PSR_CONFIG, cfg);
 
+	/*
+	 * PSR SDPs are triggered via MMSS_DP_SDP_CFG3 (UPDATE_SDP) without a
+	 * DPU frame kickoff during self-refresh entry, so SDE peripheral flush
+	 * mode would leave them unflushed on DP >= v1.2.
+	 */
+	cfg = msm_dp_read_link(ctrl, REG_DP_MAINLINK_CTRL);
+	FIELD_MODIFY(DP_MAINLINK_CTRL_FLUSH_MODE_MASK, &cfg, DP_MAINLINK_FLUSH_MODE_UPDATE_SDP);
+	msm_dp_write_link(ctrl, REG_DP_MAINLINK_CTRL, cfg);
+
 	msm_dp_ctrl_config_psr_interrupt(ctrl);
 	msm_dp_ctrl_enable_sdp(ctrl);
 
