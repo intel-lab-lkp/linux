@@ -15,6 +15,7 @@
 #include <linux/ipv6.h>
 #include <net/ip6_checksum.h>
 #include <linux/unaligned.h>
+#include <linux/overflow.h>
 
 #include <net/tcp.h>
 
@@ -323,9 +324,21 @@ static inline __u32 segment_seq_plus_len(__u32 seq,
 
 /* Fixme: what about big packets? */
 #define MAXACKWINCONST			66000
+#define MAX_TCP_SCALED_WINDOW		((u32)U16_MAX << TCP_MAX_WSCALE)
 #define MAXACKWINDOW(sender)						\
 	((sender)->td_maxwin > MAXACKWINCONST ? (sender)->td_maxwin	\
 					      : MAXACKWINCONST)
+
+static u32 tcp_maxwin_add(u32 base, u32 delta)
+{
+	u32 sum;
+
+	if (check_add_overflow(base, delta, &sum) ||
+	    sum > MAX_TCP_SCALED_WINDOW)
+		return MAX_TCP_SCALED_WINDOW;
+
+	return sum;
+}
 
 /*
  * Simplified tcp_parse_options routine from tcp_input.c
@@ -692,7 +705,8 @@ tcp_in_window(struct nf_conn *ct, enum ip_conntrack_dir dir,
 				   NF_TCP_LOG_SEQ_OVER, sender->td_maxend + 1);
 	}
 
-	if (!before(sack, receiver->td_end + 1))
+	if (!before(sack, receiver->td_end + 1) ||
+	    !before(ack, receiver->td_end + 1))
 		return nf_tcp_store_invalid(ct, sender, log, NFCT_TCP_INVALID,
 					   NF_TCP_LOG_ACK_OVER, receiver->td_end + 1);
 
@@ -703,7 +717,8 @@ tcp_in_window(struct nf_conn *ct, enum ip_conntrack_dir dir,
 		return nf_tcp_store_invalid(ct, sender, log, NFCT_TCP_IGNORE,
 					   NF_TCP_LOG_SEQ_UNDER,
 					   sender->td_end - receiver->td_maxwin - 1);
-	if (!after(sack, receiver->td_end - MAXACKWINDOW(sender) - 1))
+	if (!after(sack, receiver->td_end - MAXACKWINDOW(sender) - 1) ||
+	    !after(ack, receiver->td_end - MAXACKWINDOW(sender) - 1))
 		return nf_tcp_store_invalid(ct, sender, log, NFCT_TCP_IGNORE,
 					   NF_TCP_LOG_ACK_UNDER,
 					   receiver->td_end - MAXACKWINDOW(sender) - 1);
@@ -713,7 +728,7 @@ tcp_in_window(struct nf_conn *ct, enum ip_conntrack_dir dir,
 		win <<= sender->td_scale;
 
 	/* Update sender data. */
-	swin = win + (sack - ack);
+	swin = after(sack, ack) ? tcp_maxwin_add(win, sack - ack) : win;
 	if (sender->td_maxwin < swin)
 		sender->td_maxwin = swin;
 	if (after(end, sender->td_end)) {
@@ -731,7 +746,8 @@ tcp_in_window(struct nf_conn *ct, enum ip_conntrack_dir dir,
 
 	/* Update receiver data. */
 	if (receiver->td_maxwin != 0 && after(end, sender->td_maxend))
-		receiver->td_maxwin += end - sender->td_maxend;
+		receiver->td_maxwin = tcp_maxwin_add(receiver->td_maxwin,
+						     end - sender->td_maxend);
 	if (after(sack + win, receiver->td_maxend - 1)) {
 		receiver->td_maxend = sack + win;
 		if (win == 0)
