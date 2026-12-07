@@ -796,7 +796,7 @@ static int init_one_mc(struct mc_priv *priv, struct platform_device *pdev, int i
 	int rc;
 
 	config = priv->adec[CONF + i * ADEC_NUM];
-	num_chans = FIELD_GET(MC5_NUM_CHANS_MASK, config);
+	num_chans = FIELD_GET(MC5_NUM_CHANS_MASK, config) + 1;
 	rank = 1 << FIELD_GET(MC5_RANK_MASK, config);
 	dwidth = FIELD_GET(MC5_BUS_WIDTH_MASK, config);
 
