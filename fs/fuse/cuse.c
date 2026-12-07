@@ -506,9 +506,13 @@ static int cuse_channel_open(struct inode *inode, struct file *file)
 {
 	struct fuse_dev *fud;
 	struct cuse_conn *cc;
-	struct fuse_chan *fch __free(fuse_chan_free) = fuse_dev_chan_new();
+	struct fuse_chan *fch __free(fuse_chan_free) = NULL;
 	int rc;
 
+	if (fuse_userns_refused(file->f_cred->user_ns))
+		return -EPERM;
+
+	fch = fuse_dev_chan_new();
 	if (!fch)
 		return -ENOMEM;
 

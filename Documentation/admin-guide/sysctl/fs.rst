@@ -372,3 +372,22 @@ the set timeout elapses, then the connection to the fuse server will be aborted.
 Please note that the timeouts are not 100% precise (eg you may set 60 seconds but
 the timeout may kick in after 70 seconds). The upper margin of error for the
 timeout is roughly FUSE_TIMEOUT_TIMER_FREQ seconds.
+
+``/proc/sys/fs/fuse/userns_mounts_disabled`` controls whether fuse can be
+mounted from a non-initial user namespace. That is how users without
+``CAP_SYS_ADMIN`` in the initial user namespace mount fuse without
+``fusermount3``: they create a user and mount namespace first. The same
+setting decides whether a cuse server can be started by opening
+``/dev/cuse`` from a non-initial user namespace. Mounts made from the
+initial user namespace are not affected, including the ones made by
+``fusermount3``. Existing mounts and connections are not affected either.
+Only new mounts and new cuse servers are refused, and they fail with
+``EPERM``. Writing to it requires ``CAP_SYS_ADMIN`` in the initial user
+namespace.
+
+= ===================================================================
+0 fuse mounts from non-initial user namespaces are allowed (default)
+1 fuse mounts from non-initial user namespaces are refused
+2 fuse mounts from non-initial user namespaces are refused and every
+  write that changes the value fails until reboot
+= ===================================================================

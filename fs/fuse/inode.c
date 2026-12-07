@@ -35,6 +35,7 @@ DEFINE_MUTEX(fuse_mutex);
 
 static int set_global_limit(const char *val, const struct kernel_param *kp);
 
+unsigned int fuse_userns_mounts_disabled = FUSE_USERNS_MOUNTS_ALLOWED;
 unsigned int fuse_max_pages_limit = 256;
 /* default is no timeout */
 
@@ -1907,6 +1908,14 @@ static int fuse_fill_super(struct super_block *sb, struct fs_context *fsc)
 	return fuse_send_init(fm);
 }
 
+/* See fs.fuse.userns_mounts_disabled. */
+bool fuse_userns_refused(struct user_namespace *user_ns)
+{
+	return user_ns != &init_user_ns &&
+	       READ_ONCE(fuse_userns_mounts_disabled) != FUSE_USERNS_MOUNTS_ALLOWED;
+}
+EXPORT_SYMBOL_GPL(fuse_userns_refused);
+
 /*
  * This is the path where user supplied an already initialized fuse dev.  In
  * this case never create a new super if the old one is gone.
@@ -1927,9 +1936,15 @@ static int fuse_get_tree(struct fs_context *fsc)
 	struct fuse_conn *fc;
 	struct fuse_mount *fm;
 	struct super_block *sb;
-	struct fuse_chan *fch __free(fuse_chan_free) = fuse_dev_chan_new();
+	struct fuse_chan *fch __free(fuse_chan_free) = NULL;
 	int err;
 
+	if (fuse_userns_refused(fsc->user_ns)) {
+		errorfc(fsc, "Mounting from non-initial user namespace is disabled");
+		return -EPERM;
+	}
+
+	fch = fuse_dev_chan_new();
 	if (!fch)
 		return -ENOMEM;
 

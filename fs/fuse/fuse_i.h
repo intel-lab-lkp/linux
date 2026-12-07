@@ -60,6 +60,18 @@ extern unsigned inval_wq __read_mostly;
 /** Maximum of max_pages received in init_out */
 extern unsigned int fuse_max_pages_limit;
 
+/** States of fs.fuse.userns_mounts_disabled */
+enum fuse_userns_mounts {
+	FUSE_USERNS_MOUNTS_ALLOWED	= 0,
+	FUSE_USERNS_MOUNTS_REFUSED	= 1,
+	FUSE_USERNS_MOUNTS_LOCKED	= 2,
+};
+
+/** Refuse mounts from non-initial user namespaces, enum fuse_userns_mounts */
+extern unsigned int fuse_userns_mounts_disabled;
+
+bool fuse_userns_refused(struct user_namespace *user_ns);
+
 /** List of active connections */
 extern struct list_head fuse_conn_list;
 
