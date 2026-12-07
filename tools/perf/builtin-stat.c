@@ -2419,6 +2419,8 @@ static int __cmd_report(int argc, const char **argv)
 
 	ret = perf_session__process_events(session);
 
+	perf_thread_map__put(perf_stat.threads);
+	perf_cpu_map__put(perf_stat.cpus);
 	perf_stat__exit_aggr_mode();
 	perf_session__delete(session);
 	return ret;
