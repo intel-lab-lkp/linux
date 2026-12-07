@@ -1950,6 +1950,7 @@ int nxpwifi_ret_802_11_scan(struct nxpwifi_private *priv,
 	u32 bytes_left;
 	u32 idx;
 	u32 tlv_buf_size;
+	u32 fixed_size;
 	const struct nxpwifi_ie_types_chan_band_list_param_set *chan_band_tlv;
 	const struct chan_band_param_set *chan_band;
 	u8 is_bgscan_resp;
@@ -1982,6 +1983,14 @@ int nxpwifi_ret_802_11_scan(struct nxpwifi_private *priv,
 		    bytes_left);
 
 	scan_resp_size = le16_to_cpu(resp->size);
+	fixed_size = scan_rsp->bss_desc_and_tlv_buffer - (u8 *)resp;
+	if (scan_resp_size < fixed_size ||
+	    bytes_left > scan_resp_size - fixed_size) {
+		nxpwifi_dbg(adapter, ERROR,
+			    "SCAN_RESP: BSS data exceeds response\n");
+		ret = -EINVAL;
+		goto check_next_scan;
+	}
 
 	nxpwifi_dbg(adapter, INFO,
 		    "info: SCAN_RESP: returned %d APs before parsing\n",
@@ -1993,10 +2002,7 @@ int nxpwifi_ret_802_11_scan(struct nxpwifi_private *priv,
 	 * TLV buffer size = scan_resp_size minus the fixed fields, BSS
 	 * description data, and the command response header (S_DS_GEN).
 	 */
-	tlv_buf_size = scan_resp_size - (bytes_left
-					 + sizeof(scan_rsp->bss_descript_size)
-					 + sizeof(scan_rsp->number_of_sets)
-					 + S_DS_GEN);
+	tlv_buf_size = scan_resp_size - fixed_size - bytes_left;
 
 	tlv_data = (scan_rsp->bss_desc_and_tlv_buffer +
 					  bytes_left);
