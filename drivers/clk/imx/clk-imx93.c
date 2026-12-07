@@ -311,12 +311,14 @@ static int imx93_clocks_probe(struct platform_device *pdev)
 		goto unregister_hws;
 	}
 
-	clks[IMX93_CLK_ARM_PLL] = imx_clk_fracn_gppll_integer("arm_pll", "osc_24m",
+	clks[IMX93_CLK_ARM_PLL] = imx_clk_fracn_gppll_integer(dev, "arm_pll", "osc_24m",
 							      anatop_base + 0x1000,
 							      &imx_fracn_gppll_integer);
-	clks[IMX93_CLK_AUDIO_PLL] = imx_clk_fracn_gppll("audio_pll", "osc_24m", anatop_base + 0x1200,
+	clks[IMX93_CLK_AUDIO_PLL] = imx_clk_fracn_gppll(dev, "audio_pll", "osc_24m",
+							anatop_base + 0x1200,
 							&imx_fracn_gppll);
-	clks[IMX93_CLK_VIDEO_PLL] = imx_clk_fracn_gppll("video_pll", "osc_24m", anatop_base + 0x1400,
+	clks[IMX93_CLK_VIDEO_PLL] = imx_clk_fracn_gppll(dev, "video_pll", "osc_24m",
+							anatop_base + 0x1400,
 							&imx_fracn_gppll);
 
 	np = dev->of_node;
@@ -329,7 +331,7 @@ static int imx93_clocks_probe(struct platform_device *pdev)
 	for (i = 0; i < ARRAY_SIZE(root_array); i++) {
 		root = &root_array[i];
 		if (!root->plat || root->plat & plat)
-			clks[root->clk] = imx93_clk_composite_flags(root->name,
+			clks[root->clk] = imx93_clk_composite_flags(dev, root->name,
 								    parent_names[root->sel],
 								    4, base + root->off, 3,
 								    root->flags);
@@ -338,7 +340,7 @@ static int imx93_clocks_probe(struct platform_device *pdev)
 	for (i = 0; i < ARRAY_SIZE(ccgr_array); i++) {
 		ccgr = &ccgr_array[i];
 		if (!ccgr->plat || ccgr->plat & plat)
-			clks[ccgr->clk] = imx93_clk_gate(NULL,
+			clks[ccgr->clk] = imx93_clk_gate(dev,
 							 ccgr->name, ccgr->parent_name,
 							 ccgr->flags, base + ccgr->off, 0, 1, 1, 3,
 							 ccgr->shared_count);

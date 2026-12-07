@@ -46,9 +46,9 @@ struct clk_hw *__imx_clk_lpcg_scu(struct device *dev, const char *name,
 				  void __iomem *reg, u8 bit_idx, bool hw_gate);
 void imx_clk_lpcg_scu_unregister(struct clk_hw *hw);
 
-struct clk_hw *__imx_clk_gpr_scu(const char *name, const char * const *parent_name,
-				 int num_parents, u32 rsrc_id, u8 gpr_id, u8 flags,
-				 bool invert);
+struct clk_hw *__imx_clk_gpr_scu(struct device *dev, const char *name,
+				 const char * const *parent_name, int num_parents, u32 rsrc_id,
+				 u8 gpr_id, u8 flags, bool invert);
 
 static inline struct clk_hw *imx_clk_scu(const char *name, u32 rsrc_id,
 					 u8 clk_type)
@@ -78,24 +78,27 @@ static inline struct clk_hw *imx_clk_lpcg_scu(const char *name, const char *pare
 				  bit_idx, hw_gate);
 }
 
-static inline struct clk_hw *imx_clk_gate_gpr_scu(const char *name, const char *parent_name,
-						  u32 rsrc_id, u8 gpr_id, bool invert)
+static inline struct clk_hw *imx_clk_gate_gpr_scu(struct device *dev, const char *name,
+						  const char *parent_name, u32 rsrc_id, u8 gpr_id,
+						  bool invert)
 {
-	return __imx_clk_gpr_scu(name, &parent_name, 1, rsrc_id, gpr_id,
+	return __imx_clk_gpr_scu(dev, name, &parent_name, 1, rsrc_id, gpr_id,
 				 IMX_SCU_GPR_CLK_GATE, invert);
 }
 
-static inline struct clk_hw *imx_clk_divider_gpr_scu(const char *name, const char *parent_name,
-						     u32 rsrc_id, u8 gpr_id)
+static inline struct clk_hw *imx_clk_divider_gpr_scu(struct device *dev, const char *name,
+						     const char *parent_name, u32 rsrc_id,
+						     u8 gpr_id)
 {
-	return __imx_clk_gpr_scu(name, &parent_name, 1, rsrc_id, gpr_id,
+	return __imx_clk_gpr_scu(dev, name, &parent_name, 1, rsrc_id, gpr_id,
 				 IMX_SCU_GPR_CLK_DIV, 0);
 }
 
-static inline struct clk_hw *imx_clk_mux_gpr_scu(const char *name, const char * const *parent_names,
-						 int num_parents, u32 rsrc_id, u8 gpr_id)
+static inline struct clk_hw *imx_clk_mux_gpr_scu(struct device *dev, const char *name,
+						 const char * const *parent_names, int num_parents,
+						 u32 rsrc_id, u8 gpr_id)
 {
-	return __imx_clk_gpr_scu(name, parent_names, num_parents, rsrc_id,
+	return __imx_clk_gpr_scu(dev, name, parent_names, num_parents, rsrc_id,
 				 gpr_id, IMX_SCU_GPR_CLK_MUX, 0);
 }
 #endif

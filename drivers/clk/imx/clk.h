@@ -92,10 +92,10 @@ struct imx_fracn_gppll_clk {
 	int flags;
 };
 
-struct clk_hw *imx_clk_fracn_gppll(const char *name, const char *parent_name, void __iomem *base,
-				   const struct imx_fracn_gppll_clk *pll_clk);
-struct clk_hw *imx_clk_fracn_gppll_integer(const char *name, const char *parent_name,
-					   void __iomem *base,
+struct clk_hw *imx_clk_fracn_gppll(struct device *dev, const char *name, const char *parent_name,
+				   void __iomem *base, const struct imx_fracn_gppll_clk *pll_clk);
+struct clk_hw *imx_clk_fracn_gppll_integer(struct device *dev, const char *name,
+					   const char *parent_name, void __iomem *base,
 					   const struct imx_fracn_gppll_clk *pll_clk);
 
 extern struct imx_fracn_gppll_clk imx_fracn_gppll;
@@ -234,10 +234,10 @@ struct clk_hw *imx_clk_hw_pllv1(enum imx_pllv1_type type, const char *name,
 struct clk_hw *imx_clk_hw_pllv2(const char *name, const char *parent,
 		void __iomem *base);
 
-struct clk_hw *imx_clk_hw_frac_pll(const char *name, const char *parent_name,
-			     void __iomem *base);
+struct clk_hw *imx_clk_hw_frac_pll(struct device *dev, const char *name,
+			     const char *parent_name, void __iomem *base);
 
-struct clk_hw *imx_clk_hw_sscg_pll(const char *name,
+struct clk_hw *imx_clk_hw_sscg_pll(struct device *dev, const char *name,
 				const char * const *parent_names,
 				u8 num_parents,
 				u8 parent, u8 bypass1, u8 bypass2,
@@ -464,14 +464,14 @@ struct clk_hw *__imx8m_clk_hw_composite(const char *name,
 			IMX_COMPOSITE_FW_MANAGED, \
 			IMX_COMPOSITE_CLK_FLAGS_CRITICAL_GET_RATE_NO_CACHE)
 
-struct clk_hw *imx93_clk_composite_flags(const char *name,
+struct clk_hw *imx93_clk_composite_flags(struct device *dev, const char *name,
 					 const char * const *parent_names,
 					 int num_parents,
 					 void __iomem *reg,
 					 u32 domain_id,
 					 unsigned long flags);
-#define imx93_clk_composite(name, parent_names, num_parents, reg, domain_id) \
-	imx93_clk_composite_flags(name, parent_names, num_parents, reg, domain_id \
+#define imx93_clk_composite(dev, name, parent_names, num_parents, reg, domain_id) \
+	imx93_clk_composite_flags(dev, name, parent_names, num_parents, reg, domain_id, \
 				  CLK_SET_RATE_NO_REPARENT | CLK_OPS_PARENT_ENABLE)
 
 struct clk_hw *imx93_clk_gate(struct device *dev, const char *name, const char *parent_name,

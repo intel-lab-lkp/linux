@@ -355,16 +355,24 @@ static int imx8mn_clocks_probe(struct platform_device *pdev)
 	hws[IMX8MN_ARM_PLL_REF_SEL] = imx_clk_hw_mux("arm_pll_ref_sel", base + 0x84, 0, 2, pll_ref_sels, ARRAY_SIZE(pll_ref_sels));
 	hws[IMX8MN_SYS_PLL3_REF_SEL] = imx_clk_hw_mux("sys_pll3_ref_sel", base + 0x114, 0, 2, pll_ref_sels, ARRAY_SIZE(pll_ref_sels));
 
-	hws[IMX8MN_AUDIO_PLL1] = imx_clk_hw_pll14xx("audio_pll1", "audio_pll1_ref_sel", base, &imx_1443x_pll);
-	hws[IMX8MN_AUDIO_PLL2] = imx_clk_hw_pll14xx("audio_pll2", "audio_pll2_ref_sel", base + 0x14, &imx_1443x_pll);
-	hws[IMX8MN_VIDEO_PLL] = imx_clk_hw_pll14xx("video_pll", "video_pll_ref_sel", base + 0x28, &imx_1443x_pll);
-	hws[IMX8MN_DRAM_PLL] = imx_clk_hw_pll14xx("dram_pll", "dram_pll_ref_sel", base + 0x50, &imx_1443x_dram_pll);
-	hws[IMX8MN_GPU_PLL] = imx_clk_hw_pll14xx("gpu_pll", "gpu_pll_ref_sel", base + 0x64, &imx_1416x_pll);
-	hws[IMX8MN_M7_ALT_PLL] = imx_clk_hw_pll14xx("m7_alt_pll", "m7_alt_pll_ref_sel", base + 0x74, &imx_1416x_pll);
-	hws[IMX8MN_ARM_PLL] = imx_clk_hw_pll14xx("arm_pll", "arm_pll_ref_sel", base + 0x84, &imx_1416x_pll);
+	hws[IMX8MN_AUDIO_PLL1] = imx_dev_clk_hw_pll14xx(dev, "audio_pll1", "audio_pll1_ref_sel",
+							base, &imx_1443x_pll);
+	hws[IMX8MN_AUDIO_PLL2] = imx_dev_clk_hw_pll14xx(dev, "audio_pll2", "audio_pll2_ref_sel",
+							base + 0x14, &imx_1443x_pll);
+	hws[IMX8MN_VIDEO_PLL] = imx_dev_clk_hw_pll14xx(dev, "video_pll", "video_pll_ref_sel",
+						       base + 0x28, &imx_1443x_pll);
+	hws[IMX8MN_DRAM_PLL] = imx_dev_clk_hw_pll14xx(dev, "dram_pll", "dram_pll_ref_sel",
+						      base + 0x50, &imx_1443x_dram_pll);
+	hws[IMX8MN_GPU_PLL] = imx_dev_clk_hw_pll14xx(dev, "gpu_pll", "gpu_pll_ref_sel", base + 0x64,
+						     &imx_1416x_pll);
+	hws[IMX8MN_M7_ALT_PLL] = imx_dev_clk_hw_pll14xx(dev, "m7_alt_pll", "m7_alt_pll_ref_sel",
+							base + 0x74, &imx_1416x_pll);
+	hws[IMX8MN_ARM_PLL] = imx_dev_clk_hw_pll14xx(dev, "arm_pll", "arm_pll_ref_sel", base + 0x84,
+						     &imx_1416x_pll);
 	hws[IMX8MN_SYS_PLL1] = imx_clk_hw_fixed("sys_pll1", 800000000);
 	hws[IMX8MN_SYS_PLL2] = imx_clk_hw_fixed("sys_pll2", 1000000000);
-	hws[IMX8MN_SYS_PLL3] = imx_clk_hw_pll14xx("sys_pll3", "sys_pll3_ref_sel", base + 0x114, &imx_1416x_pll);
+	hws[IMX8MN_SYS_PLL3] = imx_dev_clk_hw_pll14xx(dev, "sys_pll3", "sys_pll3_ref_sel",
+						      base + 0x114, &imx_1416x_pll);
 
 	/* PLL bypass out */
 	hws[IMX8MN_AUDIO_PLL1_BYPASS] = imx_clk_hw_mux_flags("audio_pll1_bypass", base, 16, 1, audio_pll1_bypass_sels, ARRAY_SIZE(audio_pll1_bypass_sels), CLK_SET_RATE_PARENT);

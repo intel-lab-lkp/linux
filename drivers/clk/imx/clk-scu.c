@@ -834,9 +834,9 @@ static const struct clk_ops clk_gpr_gate_scu_ops = {
 	.is_prepared = clk_gpr_gate_scu_is_prepared,
 };
 
-struct clk_hw *__imx_clk_gpr_scu(const char *name, const char * const *parent_name,
-				 int num_parents, u32 rsrc_id, u8 gpr_id, u8 flags,
-				 bool invert)
+struct clk_hw *__imx_clk_gpr_scu(struct device *dev, const char *name,
+				 const char * const *parent_name, int num_parents, u32 rsrc_id,
+				 u8 gpr_id, u8 flags, bool invert)
 {
 	struct imx_scu_clk_node *clk_node;
 	struct clk_init_data init = {};
@@ -889,7 +889,7 @@ struct clk_hw *__imx_clk_gpr_scu(const char *name, const char * const *parent_na
 	clk->hw.init = &init;
 
 	hw = &clk->hw;
-	ret = clk_hw_register(NULL, hw);
+	ret = clk_hw_register(dev, hw);
 	if (ret) {
 		kfree(clk);
 		kfree(clk_node);

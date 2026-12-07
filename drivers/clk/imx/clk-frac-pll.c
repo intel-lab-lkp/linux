@@ -204,9 +204,8 @@ static const struct clk_ops clk_frac_pll_ops = {
 	.set_rate	= clk_pll_set_rate,
 };
 
-struct clk_hw *imx_clk_hw_frac_pll(const char *name,
-				   const char *parent_name,
-				   void __iomem *base)
+struct clk_hw *imx_clk_hw_frac_pll(struct device *dev, const char *name,
+				   const char *parent_name, void __iomem *base)
 {
 	struct clk_init_data init = {};
 	struct clk_frac_pll *pll;
@@ -228,7 +227,7 @@ struct clk_hw *imx_clk_hw_frac_pll(const char *name,
 
 	hw = &pll->hw;
 
-	ret = clk_hw_register(NULL, hw);
+	ret = clk_hw_register(dev, hw);
 	if (ret) {
 		kfree(pll);
 		return ERR_PTR(ret);

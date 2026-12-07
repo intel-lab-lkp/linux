@@ -359,8 +359,8 @@ static const struct clk_ops clk_fracn_gppll_ops = {
 	.set_rate	= clk_fracn_gppll_set_rate,
 };
 
-static struct clk_hw *_imx_clk_fracn_gppll(const char *name, const char *parent_name,
-					   void __iomem *base,
+static struct clk_hw *_imx_clk_fracn_gppll(struct device *dev, const char *name,
+					   const char *parent_name, void __iomem *base,
 					   const struct imx_fracn_gppll_clk *pll_clk,
 					   u32 pll_flags)
 {
@@ -387,7 +387,7 @@ static struct clk_hw *_imx_clk_fracn_gppll(const char *name, const char *parent_
 
 	hw = &pll->hw;
 
-	ret = clk_hw_register(NULL, hw);
+	ret = clk_hw_register(dev, hw);
 	if (ret) {
 		pr_err("%s: failed to register pll %s %d\n", __func__, name, ret);
 		kfree(pll);
@@ -397,17 +397,17 @@ static struct clk_hw *_imx_clk_fracn_gppll(const char *name, const char *parent_
 	return hw;
 }
 
-struct clk_hw *imx_clk_fracn_gppll(const char *name, const char *parent_name, void __iomem *base,
-				   const struct imx_fracn_gppll_clk *pll_clk)
+struct clk_hw *imx_clk_fracn_gppll(struct device *dev, const char *name, const char *parent_name,
+				   void __iomem *base, const struct imx_fracn_gppll_clk *pll_clk)
 {
-	return _imx_clk_fracn_gppll(name, parent_name, base, pll_clk, CLK_FRACN_GPPLL_FRACN);
+	return _imx_clk_fracn_gppll(dev, name, parent_name, base, pll_clk, CLK_FRACN_GPPLL_FRACN);
 }
 EXPORT_SYMBOL_GPL(imx_clk_fracn_gppll);
 
-struct clk_hw *imx_clk_fracn_gppll_integer(const char *name, const char *parent_name,
-					   void __iomem *base,
+struct clk_hw *imx_clk_fracn_gppll_integer(struct device *dev, const char *name,
+					   const char *parent_name, void __iomem *base,
 					   const struct imx_fracn_gppll_clk *pll_clk)
 {
-	return _imx_clk_fracn_gppll(name, parent_name, base, pll_clk, CLK_FRACN_GPPLL_INTEGER);
+	return _imx_clk_fracn_gppll(dev, name, parent_name, base, pll_clk, CLK_FRACN_GPPLL_INTEGER);
 }
 EXPORT_SYMBOL_GPL(imx_clk_fracn_gppll_integer);

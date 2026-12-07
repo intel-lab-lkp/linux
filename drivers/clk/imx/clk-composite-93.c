@@ -182,9 +182,9 @@ static const struct clk_ops imx93_clk_composite_mux_ops = {
 	.determine_rate = imx93_clk_composite_mux_determine_rate,
 };
 
-struct clk_hw *imx93_clk_composite_flags(const char *name, const char * const *parent_names,
-					 int num_parents, void __iomem *reg, u32 domain_id,
-					 unsigned long flags)
+struct clk_hw *imx93_clk_composite_flags(struct device *dev, const char *name,
+					 const char * const *parent_names, int num_parents,
+					 void __iomem *reg, u32 domain_id, unsigned long flags)
 {
 	struct clk_hw *hw = ERR_PTR(-ENOMEM), *mux_hw;
 	struct clk_hw *div_hw, *gate_hw;
@@ -220,7 +220,7 @@ struct clk_hw *imx93_clk_composite_flags(const char *name, const char * const *p
 		clk_ro = true;
 
 	if (clk_ro) {
-		hw = clk_hw_register_composite(NULL, name, parent_names, num_parents,
+		hw = clk_hw_register_composite(dev, name, parent_names, num_parents,
 					       mux_hw, &clk_mux_ro_ops, div_hw,
 					       &clk_divider_ro_ops, NULL, NULL, flags);
 	} else {
@@ -234,7 +234,7 @@ struct clk_hw *imx93_clk_composite_flags(const char *name, const char * const *p
 		gate->lock = &imx_ccm_lock;
 		gate->flags = CLK_GATE_SET_TO_DISABLE;
 
-		hw = clk_hw_register_composite(NULL, name, parent_names, num_parents,
+		hw = clk_hw_register_composite(dev, name, parent_names, num_parents,
 					       mux_hw, &imx93_clk_composite_mux_ops, div_hw,
 					       &imx93_clk_composite_divider_ops, gate_hw,
 					       &imx93_clk_composite_gate_ops,

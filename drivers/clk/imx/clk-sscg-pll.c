@@ -497,7 +497,7 @@ static const struct clk_ops clk_sscg_pll_ops = {
 	.determine_rate	= clk_sscg_pll_determine_rate,
 };
 
-struct clk_hw *imx_clk_hw_sscg_pll(const char *name,
+struct clk_hw *imx_clk_hw_sscg_pll(struct device *dev, const char *name,
 				const char * const *parent_names,
 				u8 num_parents,
 				u8 parent, u8 bypass1, u8 bypass2,
@@ -529,7 +529,7 @@ struct clk_hw *imx_clk_hw_sscg_pll(const char *name,
 
 	hw = &pll->hw;
 
-	ret = clk_hw_register(NULL, hw);
+	ret = clk_hw_register(dev, hw);
 	if (ret) {
 		kfree(pll);
 		return ERR_PTR(ret);
