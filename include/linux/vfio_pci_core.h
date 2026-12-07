@@ -153,7 +153,13 @@ struct vfio_pci_core_device {
 	struct list_head	dmabufs;
 	u8			tph_policy;
 	u8			tph_opt_in;
+	u16			tph_st_size;
 	u32			tph_vcap;
+	u64			*tph_st_data;
+#define VFIO_TPH_ST_DATA_CPUMASK	(0xFFFFFFFFull)
+#define VFIO_TPH_ST_DATA_MAPPED		(1ull << 63)
+#define VFIO_TPH_ST_DATA_NEED_CLEAR	(1ull << 62)
+	struct hlist_node	tph_cpuhp_node;
 };
 
 enum vfio_pci_io_width {
@@ -179,6 +185,7 @@ long vfio_pci_core_ioctl(struct vfio_device *core_vdev, unsigned int cmd,
 		unsigned long arg);
 int vfio_pci_core_ioctl_feature(struct vfio_device *device, u32 flags,
 				void __user *arg, size_t argsz);
+void vfio_pci_core_tph_flush_st(struct vfio_pci_core_device *vdev);
 int vfio_pci_ioctl_get_region_info(struct vfio_device *core_vdev,
 				   struct vfio_region_info *info,
 				   struct vfio_info_cap *caps);

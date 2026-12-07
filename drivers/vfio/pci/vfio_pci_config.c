@@ -722,6 +722,7 @@ static void vfio_lock_and_set_power_state(struct vfio_pci_core_device *vdev,
 	}
 
 	vfio_pci_set_power_state(vdev, state);
+	vfio_pci_core_tph_flush_st(vdev);
 	if (__vfio_pci_memory_enabled(vdev))
 		vfio_pci_dma_buf_move(vdev, false);
 	up_write(&vdev->memory_lock);
@@ -1135,6 +1136,16 @@ static void vfio_tph_vcap_rewrite(struct vfio_pci_core_device *vdev, int pos)
 		val &= ~PCI_TPH_CAP_EXT_TPH;
 	}
 
+	if (!pcie_tph_dsm_supported(pdev)) {
+		/*
+		 * Mask IV/DS mode, ST location and ST size fields if
+		 * DSM is not supported. So userspace only sees NO-ST
+		 * capability.
+		 */
+		val &= ~(PCI_TPH_CAP_ST_IV | PCI_TPH_CAP_ST_DS |
+			 PCI_TPH_CAP_LOC_MASK | PCI_TPH_CAP_ST_MASK);
+	}
+
 	if (vdev->tph_policy == VFIO_PCI_TPH_POLICY_NO_ST) {
 		/*
 		 * NO-ST policy: mask IV/DS mode, ST location and ST size fields.
@@ -1142,6 +1153,14 @@ static void vfio_tph_vcap_rewrite(struct vfio_pci_core_device *vdev, int pos)
 		 */
 		val &= ~(PCI_TPH_CAP_ST_IV | PCI_TPH_CAP_ST_DS |
 			 PCI_TPH_CAP_LOC_MASK | PCI_TPH_CAP_ST_MASK);
+	} else if (vdev->tph_policy == VFIO_PCI_TPH_POLICY_IV_ST) {
+		/*
+		 * Add IV policy: mask DS mode, drop ST location and size
+		 * if device does not support IV mode.
+		 */
+		val &= ~PCI_TPH_CAP_ST_DS;
+		if (!(val & PCI_TPH_CAP_ST_IV))
+			val &= ~(PCI_TPH_CAP_LOC_MASK | PCI_TPH_CAP_ST_MASK);
 	}
 
 	*vptr = cpu_to_le32(val);
@@ -1168,6 +1187,37 @@ static int vfio_tph_config_read(struct vfio_pci_core_device *vdev, int pos,
 	/* Read the actual device value for CTRL register. */
 	ret = vfio_user_config_read(vdev->pdev, pos, val, count);
 	return ret != 0 ? ret : count;
+}
+
+static void vfio_tph_st_table_clear(struct vfio_pci_core_device *vdev,
+				    bool clear_hw)
+{
+	struct pci_dev *pdev = vdev->pdev;
+	int ret = 0;
+	int i;
+
+	if (vdev->tph_st_data == NULL)
+		return;
+
+	if (!clear_hw) {
+		for (i = 0; i < vdev->tph_st_size; i++)
+			WRITE_ONCE(vdev->tph_st_data[i], 0);
+		return;
+	}
+
+	if (pdev->current_state != PCI_D0) {
+		for (i = 0; i < vdev->tph_st_size; i++)
+			WRITE_ONCE(vdev->tph_st_data[i],
+				VFIO_TPH_ST_DATA_NEED_CLEAR);
+		return;
+	}
+	for (i = 0; i < vdev->tph_st_size; i++) {
+		ret = pcie_tph_set_st_entry(pdev, i, 0);
+		if (ret != 0)
+			break;
+	}
+	for (i = 0; i < vdev->tph_st_size; i++)
+		WRITE_ONCE(vdev->tph_st_data[i], 0);
 }
 
 static int vfio_tph_config_write(struct vfio_pci_core_device *vdev, int pos,
@@ -1210,7 +1260,7 @@ static int vfio_tph_config_write(struct vfio_pci_core_device *vdev, int pos,
 	cap = vdev->tph_vcap;
 	mode = FIELD_GET(PCI_TPH_CTRL_MODE_SEL_MASK, new_ctrl);
 	req = FIELD_GET(PCI_TPH_CTRL_REQ_EN_MASK, new_ctrl);
-	if (mode != PCI_TPH_ST_NS_MODE || !(cap & (1u << mode)) ||
+	if (mode > PCI_TPH_ST_IV_MODE || !(cap & (1u << mode)) ||
 		req == 0x2 /* reserved */ ||
 		(req == PCI_TPH_REQ_EXT_TPH && !(cap & PCI_TPH_CAP_EXT_TPH)))
 		goto out; /* Drop invalid or unsupported write value. */
@@ -1222,9 +1272,12 @@ static int vfio_tph_config_write(struct vfio_pci_core_device *vdev, int pos,
 
 	if (req == PCI_TPH_REQ_TPH_ONLY || req == PCI_TPH_REQ_EXT_TPH) {
 		pcie_disable_tph(pdev);
-		pcie_enable_tph_ext(pdev, mode, req);
+		ret = pcie_enable_tph_ext(pdev, mode, req);
+		if (ret == 0)
+			vfio_tph_st_table_clear(vdev, true);
 	} else if (req == PCI_TPH_REQ_DISABLE) {
 		pcie_disable_tph(pdev);
+		vfio_tph_st_table_clear(vdev, false);
 	}
 
 out:
