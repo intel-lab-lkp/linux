@@ -672,6 +672,17 @@ static int cw_bat_probe(struct i2c_client *client)
 	psy_cfg.drv_data = cw_bat;
 	psy_cfg.fwnode = dev_fwnode(cw_bat->dev);
 
+	/*
+	 * Allocate an empty battery info before registering the power
+	 * supply: once it is registered, .get_property() can be called via
+	 * sysfs and it dereferences cw_bat->battery.  If
+	 * power_supply_get_battery_info() succeeds, it replaces the pointer
+	 * with the parsed information.
+	 */
+	cw_bat->battery = devm_kzalloc_obj(&client->dev, *cw_bat->battery);
+	if (!cw_bat->battery)
+		return -ENOMEM;
+
 	cw_bat->rk_bat = devm_power_supply_register(&client->dev,
 						    &cw2015_bat_desc,
 						    &psy_cfg);
@@ -683,15 +694,9 @@ static int cw_bat_probe(struct i2c_client *client)
 	}
 
 	ret = power_supply_get_battery_info(cw_bat->rk_bat, &cw_bat->battery);
-	if (ret) {
-		/* Allocate an empty battery */
-		cw_bat->battery = devm_kzalloc_obj(&client->dev,
-						   *cw_bat->battery);
-		if (!cw_bat->battery)
-			return -ENOMEM;
+	if (ret)
 		dev_warn(cw_bat->dev,
 			 "No monitored battery, some properties will be missing\n");
-	}
 
 	cw_bat->battery_workqueue = devm_alloc_ordered_workqueue(&client->dev,
 								 "rk_battery", 0);
