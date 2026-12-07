@@ -2092,6 +2092,12 @@ static int svm_set_nested_state(struct kvm_vcpu *vcpu,
 	nested_vmcb02_prepare_control(svm);
 
 	/*
+	 * Update virtual LBR state after setting up vmcb02's control area in
+	 * case DEBUGCTLMSR was already restored.
+	 */
+	svm_update_lbrv(vcpu);
+
+	/*
 	 * Any previously restored state (e.g. KVM_SET_SREGS) would mark fields
 	 * dirty in vmcb01 instead of vmcb02, so mark all of vmcb02 dirty here.
 	 */
