@@ -693,6 +693,8 @@ static ssize_t wq_mode_store(struct device *dev,
 		set_bit(WQ_FLAG_DEDICATED, &wq->flags);
 		wq->threshold = 0;
 	} else if (sysfs_streq(buf, "shared")) {
+		if (!device_shared_wq_supported(idxd))
+			return -EOPNOTSUPP;
 		clear_bit(WQ_FLAG_DEDICATED, &wq->flags);
 	} else {
 		return -EINVAL;
