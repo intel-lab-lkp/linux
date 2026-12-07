@@ -271,7 +271,8 @@ static unsigned long convert_to_physical(struct mc_priv *priv,
 					 union ecc_error_info pinf,
 					 int controller, int *error_data)
 {
-	u32 row, blk, rsh_req_addr, interleave, ilc_base_ctrl_add, ilc_himem_en, reg, offset;
+	u32 row, interleave, ilc_himem_en, reg, offset;
+	u64 blk, rsh_req_addr, ilc_base_ctrl_add;
 	u64 high_mem_base, high_mem_offset, low_mem_offset, ilcmem_base;
 	unsigned long err_addr = 0, addr;
 	union row_col_mapping cols;
@@ -318,6 +319,7 @@ static unsigned long convert_to_physical(struct mc_priv *priv,
 	err_addr |= (row & BIT(0)) << rows.row3;
 	row >>= MC5_EACHBIT;
 	err_addr |= (row & BIT(0)) << rows.row4;
+	row >>= MC5_EACHBIT;
 
 	reg = error_data[ADEC9];
 	rows.i = reg;
@@ -330,31 +332,31 @@ static unsigned long convert_to_physical(struct mc_priv *priv,
 	row >>= MC5_EACHBIT;
 
 	col_bit_0 = FIELD_GET(MASK_24, error_data[ADEC9]);
+	err_addr |= (pinf.col & BIT(0)) << col_bit_0;
 	pinf.col >>= 1;
-	err_addr |= (pinf.col & 1) << col_bit_0;
 
 	cols.i = error_data[ADEC10];
-	err_addr |= (pinf.col & 1) << cols.col1;
+	err_addr |= (pinf.col & BIT(0)) << cols.col1;
 	pinf.col >>= 1;
-	err_addr |= (pinf.col & 1) << cols.col2;
+	err_addr |= (pinf.col & BIT(0)) << cols.col2;
 	pinf.col >>= 1;
-	err_addr |= (pinf.col & 1) << cols.col3;
+	err_addr |= (pinf.col & BIT(0)) << cols.col3;
 	pinf.col >>= 1;
-	err_addr |= (pinf.col & 1) << cols.col4;
+	err_addr |= (pinf.col & BIT(0)) << cols.col4;
 	pinf.col >>= 1;
-	err_addr |= (pinf.col & 1) << cols.col5;
+	err_addr |= (pinf.col & BIT(0)) << cols.col5;
 	pinf.col >>= 1;
 
 	cols.i = error_data[ADEC11];
-	err_addr |= (pinf.col & 1) << cols.col1;
+	err_addr |= (pinf.col & BIT(0)) << cols.col1;
 	pinf.col >>= 1;
-	err_addr |= (pinf.col & 1) << cols.col2;
+	err_addr |= (pinf.col & BIT(0)) << cols.col2;
 	pinf.col >>= 1;
-	err_addr |= (pinf.col & 1) << cols.col3;
+	err_addr |= (pinf.col & BIT(0)) << cols.col3;
 	pinf.col >>= 1;
-	err_addr |= (pinf.col & 1) << cols.col4;
+	err_addr |= (pinf.col & BIT(0)) << cols.col4;
 	pinf.col >>= 1;
-	err_addr |= (pinf.col & 1) << cols.col5;
+	err_addr |= (pinf.col & BIT(0)) << cols.col5;
 	pinf.col >>= 1;
 
 	reg = error_data[ADEC12];
@@ -363,11 +365,11 @@ static unsigned long convert_to_physical(struct mc_priv *priv,
 	err_addr |= (pinf.bank & BIT(0)) << FIELD_GET(MC5_BANK1_MASK, reg);
 	pinf.bank >>= MC5_EACHBIT;
 
-	err_addr |= (pinf.bank & BIT(0)) << FIELD_GET(MC5_GRP_0_MASK, reg);
+	err_addr |= (pinf.group & BIT(0)) << FIELD_GET(MC5_GRP_0_MASK, reg);
 	pinf.group >>= MC5_EACHBIT;
-	err_addr |= (pinf.bank & BIT(0)) << FIELD_GET(MC5_GRP_1_MASK, reg);
+	err_addr |= (pinf.group & BIT(0)) << FIELD_GET(MC5_GRP_1_MASK, reg);
 	pinf.group >>= MC5_EACHBIT;
-	err_addr |= (pinf.bank & BIT(0)) << FIELD_GET(MASK_24, reg);
+	err_addr |= (pinf.group & BIT(0)) << FIELD_GET(MASK_24, reg);
 	pinf.group >>= MC5_EACHBIT;
 
 	reg = error_data[ADEC4];
@@ -386,14 +388,14 @@ static unsigned long convert_to_physical(struct mc_priv *priv,
 	err_addr |= (pinf.lrank & BIT(0)) << FIELD_GET(MASK_24, reg);
 	pinf.lrank >>= MC5_EACHBIT;
 
-	high_mem_base = (priv->adec[ADEC2 + offset] & MC5_MEM_MASK) * MC5_HIMEM_BASE;
+	high_mem_base = (u64)(priv->adec[ADEC2 + offset] & MC5_MEM_MASK) * MC5_HIMEM_BASE;
 	interleave = priv->adec[ADEC13 + offset] & MC5_INTERLEAVE_SEL;
 
 	high_mem_offset = priv->adec[ADEC3 + offset] & MC5_MEM_MASK;
 	low_mem_offset = priv->adec[ADEC1 + offset] & MC5_MEM_MASK;
 	reg = priv->adec[ADEC14 + offset];
 	ilc_himem_en = !!(reg & MC5_ILC_HIMEM_EN);
-	ilcmem_base = (reg & MC5_ILC_MEM) * SZ_1M;
+	ilcmem_base = (u64)(reg & MC5_ILC_MEM) * SZ_1M;
 	if (ilc_himem_en)
 		ilc_base_ctrl_add = ilcmem_base - high_mem_offset;
 	else
