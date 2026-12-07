@@ -2450,7 +2450,7 @@ static int bnxt_re_add_device(struct auxiliary_device *adev, u8 op_type)
 
 	rc = bnxt_re_dev_init(rdev, op_type);
 	if (rc)
-		goto re_dev_dealloc;
+		goto re_dev_clear;
 
 	rc = bnxt_re_ib_init(rdev);
 	if (rc) {
@@ -2466,6 +2466,9 @@ static int bnxt_re_add_device(struct auxiliary_device *adev, u8 op_type)
 re_dev_uninit:
 	bnxt_re_update_en_info_rdev(NULL, en_info, adev);
 	bnxt_re_dev_uninit(rdev, BNXT_RE_COMPLETE_REMOVE);
+	goto re_dev_dealloc;
+re_dev_clear:
+	bnxt_re_update_en_info_rdev(NULL, en_info, adev);
 re_dev_dealloc:
 	ib_dealloc_device(&rdev->ibdev);
 exit:
