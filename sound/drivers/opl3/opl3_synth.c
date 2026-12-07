@@ -5,6 +5,7 @@
  *  Routines for OPL2/OPL3/OPL4 control
  */
 
+#include <linux/cleanup.h>
 #include <linux/slab.h>
 #include <linux/export.h>
 #include <linux/nospec.h>
@@ -242,12 +243,27 @@ int snd_opl3_load_patch(struct snd_opl3 *opl3,
 			const unsigned char *ext,
 			const unsigned char *data)
 {
-	struct fm_patch *patch;
+	struct fm_patch *new_patch, *patch;
 	int i;
 
-	patch = snd_opl3_find_patch(opl3, prog, bank, 1);
-	if (!patch)
+	new_patch = kzalloc_obj(*new_patch);
+	if (!new_patch)
 		return -ENOMEM;
+
+	guard(spinlock_irqsave)(&opl3->voice_lock);
+
+	patch = snd_opl3_find_patch(opl3, prog, bank, 0);
+	if (patch) {
+		kfree(new_patch);
+	} else {
+		unsigned int key = (prog + bank) % OPL3_PATCH_HASH_SIZE;
+
+		new_patch->prog = prog;
+		new_patch->bank = bank;
+		new_patch->next = opl3->patch_table[key];
+		opl3->patch_table[key] = new_patch;
+		patch = new_patch;
+	}
 
 	patch->type = type;
 
@@ -329,15 +345,21 @@ EXPORT_SYMBOL(snd_opl3_find_patch);
  */
 void snd_opl3_clear_patches(struct snd_opl3 *opl3)
 {
-	int i;
-	for (i = 0; i <  OPL3_PATCH_HASH_SIZE; i++) {
+	struct fm_patch *patches[OPL3_PATCH_HASH_SIZE];
+
+	scoped_guard(spinlock_irqsave, &opl3->voice_lock) {
+		memcpy(patches, opl3->patch_table, sizeof(patches));
+		memset(opl3->patch_table, 0, sizeof(opl3->patch_table));
+	}
+
+	for (int i = 0; i < OPL3_PATCH_HASH_SIZE; i++) {
 		struct fm_patch *patch, *next;
-		for (patch = opl3->patch_table[i]; patch; patch = next) {
+
+		for (patch = patches[i]; patch; patch = next) {
 			next = patch->next;
 			kfree(patch);
 		}
 	}
-	memset(opl3->patch_table, 0, sizeof(opl3->patch_table));
 }
 #endif /* OPL3_SUPPORT_SYNTH */
 
