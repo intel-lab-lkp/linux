@@ -1149,9 +1149,6 @@ int process_buffer_measurement(const struct mnt_idmap *idmap,
 			return -ENOENT;
 	}
 
-	if (!pcr)
-		pcr = CONFIG_IMA_MEASURE_PCR_IDX;
-
 	iint.ima_hash = hash_hdr;
 	iint.ima_hash->algo = ima_hash_algo;
 	iint.ima_hash->length = hash_digest_size[ima_hash_algo];
@@ -1221,8 +1218,8 @@ void ima_kexec_cmdline(int kernel_fd, const void *buf, int size)
 		return;
 
 	process_buffer_measurement(file_mnt_idmap(fd_file(f)), file_inode(fd_file(f)),
-				   buf, size, "kexec-cmdline", KEXEC_CMDLINE, 0,
-				   NULL, false, NULL, 0);
+				   buf, size, "kexec-cmdline", KEXEC_CMDLINE,
+				   CONFIG_IMA_MEASURE_PCR_IDX, NULL, false, NULL, 0);
 }
 
 /**
@@ -1253,7 +1250,7 @@ int ima_measure_critical_data(const char *event_label,
 		return -ENOPARAM;
 
 	return process_buffer_measurement(&nop_mnt_idmap, NULL, buf, buf_len,
-					  event_name, CRITICAL_DATA, 0,
+					  event_name, CRITICAL_DATA, CONFIG_IMA_MEASURE_PCR_IDX,
 					  event_label, hash, digest,
 					  digest_len);
 }
@@ -1278,7 +1275,7 @@ int ima_measure_raw_policy(const char *buf, size_t buf_len)
 
 	return process_buffer_measurement(&nop_mnt_idmap, NULL, buf, buf_len,
 					  "ima_policy_written", POLICY_CHECK,
-					  0, NULL, false, NULL, 0);
+					  CONFIG_IMA_MEASURE_PCR_IDX, NULL, false, NULL, 0);
 }
 
 #ifdef CONFIG_INTEGRITY_ASYMMETRIC_KEYS
