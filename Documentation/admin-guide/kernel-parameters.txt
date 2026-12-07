@@ -3147,6 +3147,12 @@ Kernel parameters
 			is that doing so may interfere with using out-of-tree
 			hypervisors that want to "own" virtualization hardware.
 
+	kvm.vector_owner_fastpath=[KVM,RISCV]
+			Enable the experimental RISC-V KVM Vector owner fast path.
+			When enabled, resident guest Vector register state can be
+			preserved across vCPU put/load instead of always being saved
+			and restored. Default is false (disabled).
+
 	kvm.enable_vmware_backdoor=[KVM] Support VMware backdoor PV interface.
 				   Default is false (don't support).
 
