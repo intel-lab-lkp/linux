@@ -551,7 +551,7 @@ efct_lio_send_resp(struct efct_io *io, enum efct_scsi_io_status scsi_status,
 
 	/* Check for residual underrun or overrun */
 	if (cmd->se_cmd_flags & SCF_OVERFLOW_BIT)
-		rsp.residual = -cmd->residual_count;
+		rsp.residual = -(s64)cmd->residual_count;
 	else if (cmd->se_cmd_flags & SCF_UNDERFLOW_BIT)
 		rsp.residual = cmd->residual_count;
 
@@ -672,7 +672,7 @@ efct_lio_queue_status(struct se_cmd *cmd)
 	 * underrun to recognize in HW
 	 */
 	if (cmd->se_cmd_flags & SCF_OVERFLOW_BIT)
-		rsp.residual = -cmd->residual_count;
+		rsp.residual = -(s64)cmd->residual_count;
 	else if (cmd->se_cmd_flags & SCF_UNDERFLOW_BIT)
 		rsp.residual = cmd->residual_count;
 

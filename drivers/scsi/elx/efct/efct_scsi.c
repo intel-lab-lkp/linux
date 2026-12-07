@@ -733,7 +733,7 @@ efct_scsi_send_resp(struct efct_io *io, u32 flags,
 		    efct_scsi_io_cb_t cb, void *arg)
 {
 	struct efct *efct;
-	int residual;
+	s64 residual;
 	/* Always try auto resp */
 	bool auto_resp = true;
 	u8 scsi_status = 0;
@@ -750,7 +750,7 @@ efct_scsi_send_resp(struct efct_io *io, u32 flags,
 		sense_data_length = rsp->sense_data_length;
 		residual = rsp->residual;
 	} else {
-		residual = io->exp_xfer_len - io->transferred;
+		residual = (s64)io->exp_xfer_len - (s64)io->transferred;
 	}
 
 	io->wire_len = 0;

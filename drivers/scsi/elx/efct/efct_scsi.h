@@ -48,7 +48,7 @@ struct efct_scsi_cmd_resp {
 	u32 response_data_length;
 	u8 *sense_data;
 	u32 sense_data_length;
-	int residual;
+	s64 residual;
 	u32 response_wire_length;
 };
 
