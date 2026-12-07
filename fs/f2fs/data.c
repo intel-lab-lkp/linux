@@ -4033,11 +4033,11 @@ got_it:
 		pending_added = true;
 	}
 
-	if (fio->compr_blocks && fio->old_blkaddr == COMPRESS_ADDR)
-		f2fs_i_compr_blocks_update(inode, fio->compr_blocks - 1, false);
-
 	/* LFS mode write path */
 	f2fs_outplace_write_data(&dn, fio);
+	if (fio->compr_blocks && fio->old_blkaddr == COMPRESS_ADDR &&
+	    likely(fio->submitted))
+		f2fs_i_compr_blocks_update(inode, fio->compr_blocks - 1, false);
 	trace_f2fs_do_write_data_page(folio, OPU);
 	/*
 	 * The outplace write path failed to submit this block.
@@ -4193,9 +4193,6 @@ got_it:
 
 		fio.version = ni.version;
 
-		if (fio.compr_blocks && fio.old_blkaddr == COMPRESS_ADDR)
-			f2fs_i_compr_blocks_update(inode, fio.compr_blocks - 1, false);
-
 		f2fs_outplace_write_data(&dn, &fio);
 		f2fs_put_dnode(&dn);
 		/* The outplace write path failed to submit this block. */
@@ -4203,6 +4200,8 @@ got_it:
 			err = -EIO;
 			goto skip_block_no_dnode;
 		}
+		if (fio.compr_blocks && fio.old_blkaddr == COMPRESS_ADDR)
+			f2fs_i_compr_blocks_update(inode, fio.compr_blocks - 1, false);
 		local_submitted++;
 		last_idx = data_idx;
 		set_inode_flag(inode, FI_APPEND_WRITE);
