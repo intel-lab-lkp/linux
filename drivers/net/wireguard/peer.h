@@ -79,6 +79,8 @@ static inline struct wg_peer *wg_peer_get(struct wg_peer *peer)
 void wg_peer_put(struct wg_peer *peer);
 void wg_peer_remove(struct wg_peer *peer);
 void wg_peer_remove_all(struct wg_device *wg);
+void wg_peer_make_all_dead(struct wg_device *wg, struct list_head *dead_peers);
+void wg_peer_remove_all_dead(struct list_head *dead_peers);
 
 int wg_peer_init(void);
 void wg_peer_uninit(void);

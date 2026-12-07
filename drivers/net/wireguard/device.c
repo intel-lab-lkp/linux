@@ -242,6 +242,7 @@ static const struct net_device_ops netdev_ops = {
 static void wg_destruct(struct net_device *dev)
 {
 	struct wg_device *wg = netdev_priv(dev);
+	LIST_HEAD(dead_peers);
 
 	rtnl_lock();
 	list_del(&wg->device_list);
@@ -249,9 +250,11 @@ static void wg_destruct(struct net_device *dev)
 	mutex_lock(&wg->device_update_lock);
 	rcu_assign_pointer(wg->creating_net, NULL);
 	wg->incoming_port = 0;
+	wg_peer_make_all_dead(wg, &dead_peers);
+	/* The synchronize_net() in here also takes the dead peers out of use. */
 	wg_socket_reinit(wg, NULL, NULL);
 	/* The final references are cleared in the below calls to destroy_workqueue. */
-	wg_peer_remove_all(wg);
+	wg_peer_remove_all_dead(&dead_peers);
 	destroy_workqueue(wg->handshake_receive_wq);
 	destroy_workqueue(wg->handshake_send_wq);
 	destroy_workqueue(wg->packet_crypt_wq);

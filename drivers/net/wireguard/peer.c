@@ -164,10 +164,10 @@ void wg_peer_remove(struct wg_peer *peer)
 	peer_remove_after_dead(peer);
 }
 
-void wg_peer_remove_all(struct wg_device *wg)
+/* The caller must synchronize_net() before wg_peer_remove_all_dead(). */
+void wg_peer_make_all_dead(struct wg_device *wg, struct list_head *dead_peers)
 {
 	struct wg_peer *peer, *temp;
-	LIST_HEAD(dead_peers);
 
 	lockdep_assert_held(&wg->device_update_lock);
 
@@ -176,11 +176,25 @@ void wg_peer_remove_all(struct wg_device *wg)
 
 	list_for_each_entry_safe(peer, temp, &wg->peer_list, peer_list) {
 		peer_make_dead(peer);
-		list_add_tail(&peer->peer_list, &dead_peers);
+		list_add_tail(&peer->peer_list, dead_peers);
 	}
-	synchronize_net();
-	list_for_each_entry_safe(peer, temp, &dead_peers, peer_list)
+}
+
+void wg_peer_remove_all_dead(struct list_head *dead_peers)
+{
+	struct wg_peer *peer, *temp;
+
+	list_for_each_entry_safe(peer, temp, dead_peers, peer_list)
 		peer_remove_after_dead(peer);
+}
+
+void wg_peer_remove_all(struct wg_device *wg)
+{
+	LIST_HEAD(dead_peers);
+
+	wg_peer_make_all_dead(wg, &dead_peers);
+	synchronize_net();
+	wg_peer_remove_all_dead(&dead_peers);
 }
 
 static void rcu_release(struct rcu_head *rcu)
