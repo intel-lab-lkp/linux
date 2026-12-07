@@ -264,6 +264,8 @@ static int dell_pc_faux_probe(struct faux_device *fdev)
 		return -ENODEV;
 
 	ret = thermal_get_supported_modes(&supported_modes);
+	if (ret == -ENODATA) /* -ENODATA if SMBIOS call reply fails validation */
+		return -ENODEV;
 	if (ret < 0)
 		return ret;
 
