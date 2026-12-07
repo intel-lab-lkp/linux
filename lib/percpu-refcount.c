@@ -43,8 +43,10 @@
 
 #ifdef CONFIG_SMP
 #define NR_LOCKS	64
+#define NR_WAITQS	64
 #else
 #define NR_LOCKS	1
+#define NR_WAITQS	1
 #endif
 
 /*
@@ -59,19 +61,54 @@ static struct {
 	},
 };
 
+/*
+ * Each queue needs an initializer referencing its own list head.
+ */
+#define WQ(n) \
+	{ \
+		.waitq = __WAIT_QUEUE_HEAD_INITIALIZER( \
+			percpu_switch_waitq[n].waitq), \
+	}
+
+static struct {
+	wait_queue_head_t waitq;
+} ____cacheline_aligned_in_smp percpu_switch_waitq[] = {
+	WQ(0),
+#ifdef CONFIG_SMP
+	WQ(1), WQ(2), WQ(3), WQ(4), WQ(5), WQ(6), WQ(7),
+	WQ(8), WQ(9), WQ(10), WQ(11), WQ(12), WQ(13), WQ(14), WQ(15),
+	WQ(16), WQ(17), WQ(18), WQ(19), WQ(20), WQ(21), WQ(22), WQ(23),
+	WQ(24), WQ(25), WQ(26), WQ(27), WQ(28), WQ(29), WQ(30), WQ(31),
+	WQ(32), WQ(33), WQ(34), WQ(35), WQ(36), WQ(37), WQ(38), WQ(39),
+	WQ(40), WQ(41), WQ(42), WQ(43), WQ(44), WQ(45), WQ(46), WQ(47),
+	WQ(48), WQ(49), WQ(50), WQ(51), WQ(52), WQ(53), WQ(54), WQ(55),
+	WQ(56), WQ(57), WQ(58), WQ(59), WQ(60), WQ(61), WQ(62), WQ(63),
+#endif
+};
+
+#undef WQ
+
 #ifdef CONFIG_SMP
 static inline spinlock_t *lock_addr(const struct percpu_ref *ref)
 {
 	return &percpu_switch_lock[hash_ptr(ref, ilog2(NR_LOCKS))].lock;
+}
+
+static inline wait_queue_head_t *waitq_addr(const struct percpu_ref *ref)
+{
+	return &percpu_switch_waitq[hash_ptr(ref, ilog2(NR_WAITQS))].waitq;
 }
 #else
 static inline spinlock_t *lock_addr(const struct percpu_ref *ref)
 {
 	return &percpu_switch_lock[0].lock;
 }
-#endif /* CONFIG_SMP */
 
-static DECLARE_WAIT_QUEUE_HEAD(percpu_ref_switch_waitq);
+static inline wait_queue_head_t *waitq_addr(const struct percpu_ref *ref)
+{
+	return &percpu_switch_waitq[0].waitq;
+}
+#endif /* CONFIG_SMP */
 
 static unsigned long __percpu *percpu_count_ptr(struct percpu_ref *ref)
 {
@@ -191,7 +228,7 @@ static void percpu_ref_call_confirm_rcu(struct rcu_head *rcu)
 
 	data->confirm_switch(ref);
 	data->confirm_switch = NULL;
-	wake_up_all(&percpu_ref_switch_waitq);
+	wake_up_all(waitq_addr(ref));
 
 	if (!data->allow_reinit)
 		__percpu_ref_exit(ref);
@@ -315,7 +352,7 @@ static void __percpu_ref_switch_mode(struct percpu_ref *ref,
 	 * its completion.  If the caller ensures that ATOMIC switching
 	 * isn't in progress, this function can be called from any context.
 	 */
-	wait_event_lock_irq(percpu_ref_switch_waitq, !data->confirm_switch,
+	wait_event_lock_irq(*waitq_addr(ref), !data->confirm_switch,
 			    *lock);
 
 	if (data->force_atomic || percpu_ref_is_dying(ref))
@@ -370,7 +407,7 @@ EXPORT_SYMBOL_GPL(percpu_ref_switch_to_atomic);
 void percpu_ref_switch_to_atomic_sync(struct percpu_ref *ref)
 {
 	percpu_ref_switch_to_atomic(ref, NULL);
-	wait_event(percpu_ref_switch_waitq, !ref->data->confirm_switch);
+	wait_event(*waitq_addr(ref), !ref->data->confirm_switch);
 }
 EXPORT_SYMBOL_GPL(percpu_ref_switch_to_atomic_sync);
 
