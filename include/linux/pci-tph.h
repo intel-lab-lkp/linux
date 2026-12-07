@@ -41,6 +41,18 @@ static inline bool pcie_ext_tph_supported(struct pci_dev *pdev)
 	return pdev->tph_max_type == PCI_TPH_REQ_EXT_TPH;
 }
 
+/**
+ * pcie_tph_get_enabled_mode - get the current enabled TPH ST mode
+ * @pdev: PCI device
+ *
+ * Return: the enabled ST mode (e.g., PCI_TPH_ST_NS_MODE or
+ * PCI_TPH_ST_IV_MODE) if TPH is enabled, or negative errno if disabled
+ */
+static inline int pcie_tph_get_enabled_mode(struct pci_dev *pdev)
+{
+	return pdev->tph_enabled ? pdev->tph_mode : -ENXIO;
+}
+
 int pcie_tph_set_st_entry(struct pci_dev *pdev,
 			  unsigned int index, u16 tag);
 int pcie_tph_set_st_entries(struct pci_dev *pdev, unsigned int start,
@@ -60,6 +72,8 @@ static inline bool pcie_std_tph_supported(struct pci_dev *pdev)
 { return false; }
 static inline bool pcie_ext_tph_supported(struct pci_dev *pdev)
 { return false; }
+static inline int pcie_tph_get_enabled_mode(struct pci_dev *pdev)
+{ return -ENXIO; }
 static inline int pcie_tph_set_st_entry(struct pci_dev *pdev,
 					unsigned int index, u16 tag)
 { return -EINVAL; }
