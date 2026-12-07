@@ -158,7 +158,8 @@ gh100_fsp_boot_gsp_fmc(struct nvkm_fsp *fsp, u64 args_addr, u32 rsvd_size, bool 
 		NVDM_PAYLOAD_COT cot;
 	} msg = {};
 
-	msg.mctp_header = NVVAL(MCTP, HEADER, SOM, 1) |
+	msg.mctp_header = NVVAL(MCTP, HEADER, VERSION, 1) |
+			  NVVAL(MCTP, HEADER, SOM, 1) |
 			  NVVAL(MCTP, HEADER, EOM, 1) |
 			  NVVAL(MCTP, HEADER, SEID, 0) |
 			  NVVAL(MCTP, HEADER, SEQ, 0);
