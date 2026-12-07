@@ -12,7 +12,7 @@
 #include <linux/ieee80211.h>
 #include <linux/nl80211.h>
 #include <linux/module.h>
-#include <linux/mod_devicetable.h>
+#include <linux/device-id/pci.h>
 #include "iwl-csr.h"
 #include "iwl-drv.h"
 
