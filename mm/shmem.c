@@ -1238,6 +1238,54 @@ static bool shmem_free_swap(struct address_space *mapping,
 	return nr_pages;
 }
 
+/* Get raw softleaf entry at specified index, and the order of the entry. */
+static softleaf_t __shmem_softleaf_entry(struct address_space *mapping,
+		pgoff_t index, int *order)
+{
+	softleaf_t softleaf = softleaf_mk_none();
+	XA_STATE(xas, &mapping->i_pages, index);
+	void *entry;
+
+	*order = 0;
+
+	xas_lock_irq(&xas);
+	entry = xas_load(&xas);
+	if (xa_is_value(entry)) {
+		softleaf = radix_to_swp_entry(entry);
+		*order = xas_get_order(&xas);
+	}
+	xas_unlock_irq(&xas);
+
+	return softleaf;
+}
+
+/**
+ * shmem_swap_entry() - Look up the softleaf entry backing a page of a
+ * swapped out shmem mapping.
+ * @mapping: The shmem mapping.
+ * @index: The page offset within @mapping.
+ *
+ * Large swapped-out folios comprise single entries in the mapping spanning the
+ * folio's range, so account for this by offsetting into the entry as necessary.
+ *
+ * Return: The swap entry of the page at @index, a swapin-error marker if one is
+ * present there, or an empty entry if it is not swapped out.
+ */
+softleaf_t shmem_swap_entry(struct address_space *mapping, pgoff_t index)
+{
+	int order;
+	const softleaf_t entry = __shmem_softleaf_entry(mapping, index, &order);
+	const unsigned long nr_pages = 1UL << order;
+	pgoff_t offset;
+
+	if (!softleaf_is_swap(entry))
+		return entry;
+
+	/* The entry is that of the first page in the range, so offset it. */
+	offset = swp_offset(entry) + index - ALIGN_DOWN(index, nr_pages);
+	return swp_entry(swp_type(entry), offset);
+}
+
 /*
  * Determine (in bytes) how many of the shmem object's pages mapped by the
  * given offsets are swapped out.
