@@ -496,7 +496,8 @@ static struct clk_hw *m10v_clk_hw_register_divider(struct device *dev,
 	return hw;
 }
 
-static void m10v_reg_div_pre(const struct m10v_clk_div_factors *factors,
+static void m10v_reg_div_pre(struct device *dev,
+			     const struct m10v_clk_div_factors *factors,
 			     struct clk_hw_onecell_data *clk_data,
 			     void __iomem *base)
 {
@@ -512,7 +513,7 @@ static void m10v_reg_div_pre(const struct m10v_clk_div_factors *factors,
 	else
 		write_valid_reg = NULL;
 
-	hw = m10v_clk_hw_register_divider(NULL, factors->name,
+	hw = m10v_clk_hw_register_divider(dev, factors->name,
 					  factors->parent_name,
 					  CLK_SET_RATE_PARENT,
 					  base + factors->offset,
@@ -525,7 +526,8 @@ static void m10v_reg_div_pre(const struct m10v_clk_div_factors *factors,
 		clk_data->hws[factors->onecell_idx] = hw;
 }
 
-static void m10v_reg_fixed_pre(const struct m10v_clk_div_fixed_data *factors,
+static void m10v_reg_fixed_pre(struct device *dev,
+			       const struct m10v_clk_div_fixed_data *factors,
 			       struct clk_hw_onecell_data *clk_data,
 			       const char *parent_name)
 {
@@ -533,20 +535,21 @@ static void m10v_reg_fixed_pre(const struct m10v_clk_div_fixed_data *factors,
 	const char *pn = factors->parent_name ?
 				factors->parent_name : parent_name;
 
-	hw = clk_hw_register_fixed_factor(NULL, factors->name, pn, 0,
+	hw = clk_hw_register_fixed_factor(dev, factors->name, pn, 0,
 					  factors->mult, factors->div);
 
 	if (factors->onecell_idx >= 0)
 		clk_data->hws[factors->onecell_idx] = hw;
 }
 
-static void m10v_reg_mux_pre(const struct m10v_clk_mux_factors *factors,
-			       struct clk_hw_onecell_data *clk_data,
-			       void __iomem *base)
+static void m10v_reg_mux_pre(struct device *dev,
+			     const struct m10v_clk_mux_factors *factors,
+			     struct clk_hw_onecell_data *clk_data,
+			     void __iomem *base)
 {
 	struct clk_hw *hw;
 
-	hw = m10v_clk_hw_register_mux(NULL, factors->name,
+	hw = m10v_clk_hw_register_mux(dev, factors->name,
 				      factors->parent_names,
 				      factors->num_parents,
 				      CLK_SET_RATE_PARENT,
@@ -573,15 +576,15 @@ static int m10v_clk_probe(struct platform_device *pdev)
 	parent_name = of_clk_get_parent_name(np, 0);
 
 	for (id = 0; id < ARRAY_SIZE(m10v_div_factor_data); ++id)
-		m10v_reg_div_pre(&m10v_div_factor_data[id],
+		m10v_reg_div_pre(dev, &m10v_div_factor_data[id],
 				 m10v_clk_data, base);
 
 	for (id = 0; id < ARRAY_SIZE(m10v_div_fixed_data); ++id)
-		m10v_reg_fixed_pre(&m10v_div_fixed_data[id],
+		m10v_reg_fixed_pre(dev, &m10v_div_fixed_data[id],
 				   m10v_clk_data, parent_name);
 
 	for (id = 0; id < ARRAY_SIZE(m10v_mux_factor_data); ++id)
-		m10v_reg_mux_pre(&m10v_mux_factor_data[id],
+		m10v_reg_mux_pre(dev, &m10v_mux_factor_data[id],
 				 m10v_clk_data, base);
 
 	for (id = 0; id < M10V_NUM_CLKS; id++) {
@@ -644,7 +647,7 @@ static void __init m10v_cc_init(struct device_node *np)
 	 * fixed factor.
 	 */
 	for (id = 0; id < ARRAY_SIZE(m10v_pll_fixed_data); ++id)
-		m10v_reg_fixed_pre(&m10v_pll_fixed_data[id],
+		m10v_reg_fixed_pre(NULL, &m10v_pll_fixed_data[id],
 				   m10v_clk_data, parent_name);
 
 	/*
