@@ -3519,14 +3519,14 @@ static int __do_adjtimex(struct tk_data *tkd, struct __kernel_timex *txc,
 	 * already sleeping on a timer programmed before the slew
 	 * began (not for the aux clocks, which are not bounded).
 	 */
-	if (txc->modes & ADJ_ADJTIME) {
-		if (!(txc->modes & ADJ_OFFSET_READONLY)) {
-			if (!aux_clock)
-				tick_nohz_claim_do_timer();
-			result->clock_set |= __timekeeping_advance(tkd, TK_ADV_FREQ);
-		}
-	} else if (txc->modes & (ADJ_FREQUENCY | ADJ_TICK | ADJ_OFFSET |
-				 ADJ_TIMECONST | ADJ_STATUS)) {
+	bool adv_freq = false;
+
+	if (txc->modes & ADJ_ADJTIME)
+		adv_freq = !(txc->modes & ADJ_OFFSET_READONLY);
+	else if (txc->modes & (ADJ_FREQUENCY | ADJ_TICK | ADJ_OFFSET | ADJ_TIMECONST | ADJ_STATUS))
+		adv_freq = true;
+
+	if (adv_freq) {
 		if (!aux_clock)
 			tick_nohz_claim_do_timer();
 		result->clock_set |= __timekeeping_advance(tkd, TK_ADV_FREQ);
