@@ -380,6 +380,20 @@ impl<T: DriverObject> gem::IntoGEMObject for Object<T> {
             &*container_of!(obj, Self, obj)
         }
     }
+
+    unsafe fn is_valid_object(obj: *mut bindings::drm_gem_object) -> bool {
+        // SAFETY: The caller guarantees that the object and its function table are valid.
+        let funcs = unsafe { (*obj).funcs.as_ref() };
+
+        funcs.is_some_and(|funcs| {
+            funcs.free.is_some_and(|free| {
+                core::ptr::fn_addr_eq(
+                    free,
+                    Self::free_callback as unsafe extern "C" fn(*mut bindings::drm_gem_object),
+                )
+            })
+        })
+    }
 }
 
 impl<T: DriverObject> driver::AllocImpl for Object<T> {

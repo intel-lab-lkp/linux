@@ -122,6 +122,19 @@ pub trait IntoGEMObject: Sized + super::private::Sealed {
     /// - The caller promises that holding the immutable reference returned by this function does
     ///   not violate rust's data aliasing rules and remains valid throughout the lifetime of `'a`.
     unsafe fn from_raw<'a>(self_ptr: *mut bindings::drm_gem_object) -> &'a Self;
+
+    /// Returns whether `obj` was allocated by this implementation.
+    ///
+    /// Generic GEM helpers may put objects of another implementation into the
+    /// same `drm_file` handle namespace (for example, the C shmem helpers used
+    /// by `drm_gem_shmem_dumb_create()`). A handle therefore does not, on its
+    /// own, prove that the object is an instance of `Self`.
+    ///
+    /// # Safety
+    ///
+    /// `obj` must point to a valid, reference-counted GEM object whose function
+    /// table remains valid and unchanged for the duration of the call.
+    unsafe fn is_valid_object(obj: *mut bindings::drm_gem_object) -> bool;
 }
 
 extern "C" fn open_callback<T: DriverObject>(
@@ -168,6 +181,20 @@ impl<T: DriverObject, Ctx: DeviceContext> IntoGEMObject for Object<T, Ctx> {
         // function
         unsafe { &*crate::container_of!(Opaque::cast_from(self_ptr), Object<T, Ctx>, obj) }
     }
+
+    unsafe fn is_valid_object(obj: *mut bindings::drm_gem_object) -> bool {
+        // SAFETY: The caller guarantees that the object and its function table are valid.
+        let funcs = unsafe { (*obj).funcs.as_ref() };
+
+        funcs.is_some_and(|funcs| {
+            funcs.free.is_some_and(|free| {
+                core::ptr::fn_addr_eq(
+                    free,
+                    Self::free_callback as unsafe extern "C" fn(*mut bindings::drm_gem_object),
+                )
+            })
+        })
+    }
 }
 
 /// Base operations shared by all GEM object classes
@@ -195,6 +222,9 @@ pub trait BaseObject: IntoGEMObject {
     }
 
     /// Looks up an object by its handle for a given `File`.
+    ///
+    /// Returns [`ENOENT`] if the handle does not exist, or [`EINVAL`] if the
+    /// object was allocated by a different GEM implementation.
     fn lookup_handle<D, F>(file: &drm::File<F>, handle: u32) -> Result<ARef<Self>>
     where
         Self: AllocImpl<Driver = D> + AlwaysRefCounted,
@@ -207,12 +237,20 @@ pub trait BaseObject: IntoGEMObject {
             return Err(ENOENT);
         }
 
+        // SAFETY: The lookup reference keeps the object and its immutable function table alive.
+        if !unsafe { Self::is_valid_object(ptr) } {
+            // SAFETY: `drm_gem_object_lookup()` returned an owned reference.
+            unsafe { bindings::drm_gem_object_put(ptr) };
+            return Err(EINVAL);
+        }
+
         // SAFETY:
         // - A `drm::Driver` can only have a single `File` implementation.
         // - `file` uses the same `drm::Driver` as `Self`.
-        // - Therefore, we're guaranteed that `ptr` must be a gem object embedded within `Self`.
-        // - And we check if the pointer is null befoe calling from_raw(), ensuring that `ptr` is a
-        //   valid pointer to an initialized `Self`.
+        // - `is_valid_object()` checked that the object uses this implementation's free callback,
+        //   excluding objects allocated by the C helpers. Together with the driver type above,
+        //   this ensures that `ptr` is embedded in an initialized `Self`.
+        // - The lookup reference keeps the object alive until ownership is passed to the `ARef`.
         let obj = unsafe { Self::from_raw(ptr) };
 
         // SAFETY:
