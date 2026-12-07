@@ -1286,6 +1286,11 @@ static void __drm_gpusvm_unmap_pages(struct drm_gpusvm *gpusvm,
 			i += 1 << addr->order;
 		}
 
+		if (flags.inline_dma_mapping) {
+			svm_pages->inline_addr = (struct drm_pagemap_addr){};
+			flags.inline_dma_mapping = false;
+		}
+
 		/* WRITE_ONCE pairs with READ_ONCE for opportunistic checks */
 		flags.has_devmem_pages = false;
 		flags.has_dma_mapping = false;
@@ -1815,10 +1820,8 @@ retry:
 	hmm_range.notifier_seq = mmu_interval_read_begin(notifier);
 
 	/*
-	 * drm_gpusvm_pages_valid_unlocked() also resets any instance whose
-	 * mapping was invalidated, so it must run on the map_dma path even when
-	 * devmem_fn suppresses the fast path; otherwise a stale inline mapping
-	 * is later mistaken for a dma_addr array by drm_gpusvm_dma_map_pages().
+	 * Reset invalid instances before HMM. A devmem callback still needs
+	 * the HMM walk even when all DMA mappings are valid.
 	 */
 	if (map_dma) {
 		bool pages_valid = drm_gpusvm_pages_valid_unlocked(gpusvm,
@@ -1846,14 +1849,30 @@ retry:
 
 	if (map_dma) {
 		for (p = 0; p < num_pages; ++p) {
-			if (drm_gpusvm_pages_first_dma(&svm_pages[p], NULL))
+			struct drm_pagemap_addr *dma_addr;
+			bool needs_alloc;
+
+			/* Invalidation can clear the inline storage. */
+			drm_gpusvm_notifier_lock(gpusvm);
+			needs_alloc = !drm_gpusvm_pages_first_dma(&svm_pages[p], NULL);
+			drm_gpusvm_notifier_unlock(gpusvm);
+			if (!needs_alloc)
 				continue;
-			svm_pages[p].dma_addr =
-				kvzalloc_objs(*svm_pages[p].dma_addr, npages);
-			if (!svm_pages[p].dma_addr) {
+
+			/* Allocate outside the notifier lock to allow reclaim. */
+			dma_addr = kvzalloc_objs(*dma_addr, npages);
+			if (!dma_addr) {
 				err = -ENOMEM;
 				goto err_free;
 			}
+
+			drm_gpusvm_notifier_lock(gpusvm);
+			if (!drm_gpusvm_pages_first_dma(&svm_pages[p], NULL)) {
+				svm_pages[p].dma_addr = dma_addr;
+				dma_addr = NULL;
+			}
+			drm_gpusvm_notifier_unlock(gpusvm);
+			kvfree(dma_addr);
 		}
 	}
 
