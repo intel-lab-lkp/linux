@@ -3326,6 +3326,18 @@ void do_timer(unsigned long ticks)
 	calc_global_load();
 }
 
+static void tk_copy_clock_offsets(struct tk_clock_offsets *dst, const struct tk_clock_offsets *src)
+{
+	unsigned int id;
+
+	/* Always copy system clocks and auxiliary clock validity flags. */
+	memcpy(dst, src, offsetofend(typeof(*src), conv_aux_valid));
+
+	/* Auxiliary clock conversion parameters are only copied as needed. */
+	for_each_set_bit(id, src->conv_aux_valid, ARRAY_SIZE(src->conv_aux))
+		dst->conv_aux[id] = src->conv_aux[id];
+}
+
 /**
  * ktime_get_update_offsets_now - hrtimer helper
  * @tko:	Pointer to a timekeeper offset struct to store the offsets
@@ -3352,7 +3364,7 @@ ktime_t ktime_get_update_offsets_now(struct tk_clock_offsets *tko)
 		base = ktime_add_ns(base, nsecs);
 
 		if (clock_seq != tk_offsets.clock_seq)
-			*tko = tk_offsets;
+			tk_copy_clock_offsets(tko, &tk_offsets);
 
 		/* Handle leapsecond insertion adjustments */
 		if (unlikely(base >= tk->next_leap_ktime))
