@@ -2167,6 +2167,13 @@ static void svc_i3c_master_remove(struct platform_device *pdev)
 	i3c_master_unregister(&master->base);
 
 	pm_runtime_disable(&pdev->dev);
+	/*
+	 * Runtime suspend may never have run before remove (e.g. CONFIG_PM
+	 * disabled or runtime PM forbidden via sysfs), so balance the
+	 * clk_bulk_prepare_enable() from probe here.
+	 */
+	if (!pm_runtime_status_suspended(&pdev->dev))
+		clk_bulk_disable_unprepare(master->num_clks, master->clks);
 }
 
 static void svc_i3c_save_regs(struct svc_i3c_master *master)
