@@ -30,9 +30,9 @@ static struct clk_hw *lgm_clk_register_fixed(struct lgm_clk_provider *ctx,
 		lgm_set_clk_val(ctx->membase, list->div_off, list->div_shift,
 				list->div_width, list->div_val);
 
-	return clk_hw_register_fixed_rate(NULL, list->name,
-					  list->parent_data[0].name,
-					  list->flags, list->mux_flags);
+	return devm_clk_hw_register_fixed_rate(ctx->dev, list->name,
+					       list->parent_data[0].name,
+					       list->flags, list->mux_flags);
 }
 
 static u8 lgm_clk_mux_get_parent(struct clk_hw *hw)
@@ -240,9 +240,9 @@ lgm_clk_register_fixed_factor(struct lgm_clk_provider *ctx,
 {
 	struct clk_hw *hw;
 
-	hw = clk_hw_register_fixed_factor(ctx->dev, list->name,
-					  list->parent_data[0].name, list->flags,
-					  list->mult, list->div);
+	hw = devm_clk_hw_register_fixed_factor(ctx->dev, list->name,
+					       list->parent_data[0].name, list->flags,
+					       list->mult, list->div);
 	if (IS_ERR(hw))
 		return ERR_CAST(hw);
 

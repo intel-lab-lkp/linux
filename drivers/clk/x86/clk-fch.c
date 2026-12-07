@@ -46,45 +46,46 @@ static int fch_clk_probe(struct platform_device *pdev)
 {
 	struct fch_clk_data *fch_data;
 	struct pci_dev *rdev;
+	struct device *dev = &pdev->dev;
 
-	fch_data = dev_get_platdata(&pdev->dev);
+	fch_data = dev_get_platdata(dev);
 	if (!fch_data || !fch_data->base)
 		return -EINVAL;
 
 	rdev = pci_get_domain_bus_and_slot(0, 0, PCI_DEVFN(0, 0));
 	if (!rdev) {
-		dev_err(&pdev->dev, "FCH device not found\n");
+		dev_err(dev, "FCH device not found\n");
 		return -ENODEV;
 	}
 
 	if (pci_match_id(fch_pci_ids, rdev)) {
-		hws[ST_CLK_48M] = clk_hw_register_fixed_rate(NULL, "clk48MHz",
+		hws[ST_CLK_48M] = clk_hw_register_fixed_rate(dev, "clk48MHz",
 			NULL, 0, 48000000);
-		hws[ST_CLK_25M] = clk_hw_register_fixed_rate(NULL, "clk25MHz",
+		hws[ST_CLK_25M] = clk_hw_register_fixed_rate(dev, "clk25MHz",
 			NULL, 0, 25000000);
 
-		hws[ST_CLK_MUX] = clk_hw_register_mux(NULL, "oscout1_mux",
+		hws[ST_CLK_MUX] = clk_hw_register_mux(dev, "oscout1_mux",
 			clk_oscout1_parents, ARRAY_SIZE(clk_oscout1_parents),
 			0, fch_data->base + CLKDRVSTR2, OSCOUT1CLK25MHZ, 3, 0,
 			NULL);
 
 		clk_set_parent(hws[ST_CLK_MUX]->clk, hws[ST_CLK_48M]->clk);
 
-		hws[ST_CLK_GATE] = clk_hw_register_gate(NULL, "oscout1",
+		hws[ST_CLK_GATE] = clk_hw_register_gate(dev, "oscout1",
 			"oscout1_mux", 0, fch_data->base + MISCCLKCNTL1,
 			OSCCLKENB, CLK_GATE_SET_TO_DISABLE, NULL);
 
-		devm_clk_hw_register_clkdev(&pdev->dev, hws[ST_CLK_GATE],
+		devm_clk_hw_register_clkdev(dev, hws[ST_CLK_GATE],
 					    fch_data->name, NULL);
 	} else {
-		hws[CLK_48M_FIXED] = clk_hw_register_fixed_rate(NULL, "clk48MHz",
+		hws[CLK_48M_FIXED] = clk_hw_register_fixed_rate(dev, "clk48MHz",
 			NULL, 0, 48000000);
 
-		hws[CLK_GATE_FIXED] = clk_hw_register_gate(NULL, "oscout1",
+		hws[CLK_GATE_FIXED] = clk_hw_register_gate(dev, "oscout1",
 			"clk48MHz", 0, fch_data->base + MISCCLKCNTL1,
 			OSCCLKENB, 0, NULL);
 
-		devm_clk_hw_register_clkdev(&pdev->dev, hws[CLK_GATE_FIXED],
+		devm_clk_hw_register_clkdev(dev, hws[CLK_GATE_FIXED],
 					    fch_data->name, NULL);
 	}
 
