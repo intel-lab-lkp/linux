@@ -537,8 +537,12 @@ static int tnl_update_pmtu(struct net_device *dev, struct sk_buff *skb,
 		skb_dst_update_pmtu_no_confirm(skb, mtu);
 
 	if (skb->protocol == htons(ETH_P_IP)) {
-		if (!skb_is_gso(skb) &&
-		    (inner_iph->frag_off & htons(IP_DF)) &&
+		const struct iphdr *iph4;
+		struct iphdr _iph;
+
+		iph4 = ip_tunnel_hdr_ptr(skb, inner_iph, sizeof(_iph), &_iph);
+		if (!skb_is_gso(skb) && iph4 &&
+		    (iph4->frag_off & htons(IP_DF)) &&
 		    mtu < pkt_size) {
 			icmp_ndo_send(skb, ICMP_DEST_UNREACH, ICMP_FRAG_NEEDED, htonl(mtu));
 			return -E2BIG;
@@ -595,10 +599,21 @@ void ip_md_tunnel_xmit(struct sk_buff *skb, struct net_device *dev,
 	inner_iph = (const struct iphdr *)skb_inner_network_header(skb);
 	tos = key->tos;
 	if (tos == 1) {
-		if (skb->protocol == htons(ETH_P_IP))
-			tos = inner_iph->tos;
-		else if (skb->protocol == htons(ETH_P_IPV6))
-			tos = ipv6_get_dsfield((const struct ipv6hdr *)inner_iph);
+		if (skb->protocol == htons(ETH_P_IP)) {
+			const struct iphdr *iph4;
+			struct iphdr _iph;
+
+			iph4 = ip_tunnel_hdr_ptr(skb, inner_iph, sizeof(_iph),
+						 &_iph);
+			tos = iph4 ? iph4->tos : 0;
+		} else if (skb->protocol == htons(ETH_P_IPV6)) {
+			const struct ipv6hdr *ip6h;
+			struct ipv6hdr _ip6h;
+
+			ip6h = ip_tunnel_hdr_ptr(skb, inner_iph, sizeof(_ip6h),
+						 &_ip6h);
+			tos = ip6h ? ipv6_get_dsfield(ip6h) : 0;
+		}
 	}
 	ip_tunnel_init_flow(&fl4, proto, key->u.ipv4.dst, key->u.ipv4.src,
 			    tunnel_id_to_key32(key->tun_id),
@@ -642,12 +657,23 @@ void ip_md_tunnel_xmit(struct sk_buff *skb, struct net_device *dev,
 	tos = ip_tunnel_ecn_encap(tos, inner_iph, skb);
 	ttl = key->ttl;
 	if (ttl == 0) {
-		if (skb->protocol == htons(ETH_P_IP))
-			ttl = inner_iph->ttl;
-		else if (skb->protocol == htons(ETH_P_IPV6))
-			ttl = ((const struct ipv6hdr *)inner_iph)->hop_limit;
-		else
+		if (skb->protocol == htons(ETH_P_IP)) {
+			const struct iphdr *iph4;
+			struct iphdr _iph;
+
+			iph4 = ip_tunnel_hdr_ptr(skb, inner_iph, sizeof(_iph),
+						 &_iph);
+			ttl = iph4 ? iph4->ttl : ip4_dst_hoplimit(&rt->dst);
+		} else if (skb->protocol == htons(ETH_P_IPV6)) {
+			const struct ipv6hdr *ip6h;
+			struct ipv6hdr _ip6h;
+
+			ip6h = ip_tunnel_hdr_ptr(skb, inner_iph, sizeof(_ip6h),
+						 &_ip6h);
+			ttl = ip6h ? ip6h->hop_limit : ip4_dst_hoplimit(&rt->dst);
+		} else {
 			ttl = ip4_dst_hoplimit(&rt->dst);
+		}
 	}
 
 	headroom += LL_RESERVED_SPACE(rt->dst.dev) + rt->dst.header_len;
@@ -691,7 +717,7 @@ void ip_tunnel_xmit(struct sk_buff *skb, struct net_device *dev,
 
 	inner_iph = (const struct iphdr *)skb_inner_network_header(skb);
 	connected = (tunnel->parms.iph.daddr != 0);
-	payload_protocol = skb_protocol(skb, true);
+	payload_protocol = ip_tunnel_payload_protocol(skb, dev);
 
 	memset(&(IPCB(skb)->opt), 0, sizeof(IPCB(skb)->opt));
 
@@ -712,18 +738,35 @@ void ip_tunnel_xmit(struct sk_buff *skb, struct net_device *dev,
 			md = true;
 			connected = true;
 		} else if (payload_protocol == htons(ETH_P_IP)) {
+			const struct iphdr *iph4;
+			struct iphdr _iph;
+
+			iph4 = ip_tunnel_hdr_ptr(skb, inner_iph, sizeof(_iph),
+						 &_iph);
+			if (!iph4)
+				goto tx_error;
+
 			rt = skb_rtable(skb);
-			dst = rt_nexthop(rt, inner_iph->daddr);
+			dst = rt_nexthop(rt, iph4->daddr);
 		}
 #if IS_ENABLED(CONFIG_IPV6)
 		else if (payload_protocol == htons(ETH_P_IPV6)) {
 			const struct in6_addr *addr6;
+			struct ipv6hdr _ip6h, *ip6h;
 			struct neighbour *neigh;
 			bool do_tx_error_icmp;
-			int addr_type;
+			int nhoff, addr_type;
 
-			neigh = dst_neigh_lookup(skb_dst(skb),
-						 &ipv6_hdr(skb)->daddr);
+			nhoff = skb_network_offset(skb);
+			if (nhoff < 0)
+				goto tx_error;
+
+			ip6h = skb_header_pointer(skb, nhoff, sizeof(_ip6h),
+						  &_ip6h);
+			if (!ip6h)
+				goto tx_error;
+
+			neigh = dst_neigh_lookup(skb_dst(skb), &ip6h->daddr);
 			if (!neigh)
 				goto tx_error;
 
@@ -731,7 +774,7 @@ void ip_tunnel_xmit(struct sk_buff *skb, struct net_device *dev,
 			addr_type = ipv6_addr_type(addr6);
 
 			if (addr_type == IPV6_ADDR_ANY) {
-				addr6 = &ipv6_hdr(skb)->daddr;
+				addr6 = &ip6h->daddr;
 				addr_type = ipv6_addr_type(addr6);
 			}
 
@@ -759,11 +802,25 @@ void ip_tunnel_xmit(struct sk_buff *skb, struct net_device *dev,
 	if (tos & 0x1) {
 		tos &= ~0x1;
 		if (payload_protocol == htons(ETH_P_IP)) {
-			tos = inner_iph->tos;
-			connected = false;
+			const struct iphdr *iph4;
+			struct iphdr _iph;
+
+			iph4 = ip_tunnel_hdr_ptr(skb, inner_iph, sizeof(_iph),
+						 &_iph);
+			if (iph4) {
+				tos = iph4->tos;
+				connected = false;
+			}
 		} else if (payload_protocol == htons(ETH_P_IPV6)) {
-			tos = ipv6_get_dsfield((const struct ipv6hdr *)inner_iph);
-			connected = false;
+			const struct ipv6hdr *ip6h;
+			struct ipv6hdr _ip6h;
+
+			ip6h = ip_tunnel_hdr_ptr(skb, inner_iph, sizeof(_ip6h),
+						 &_ip6h);
+			if (ip6h) {
+				tos = ipv6_get_dsfield(ip6h);
+				connected = false;
+			}
 		}
 	}
 
@@ -807,8 +864,14 @@ void ip_tunnel_xmit(struct sk_buff *skb, struct net_device *dev,
 		goto tx_error;
 	}
 
-	if (payload_protocol == htons(ETH_P_IP) && !tunnel->ignore_df)
-		df |= (inner_iph->frag_off & htons(IP_DF));
+	if (payload_protocol == htons(ETH_P_IP) && !tunnel->ignore_df) {
+		const struct iphdr *iph4;
+		struct iphdr _iph;
+
+		iph4 = ip_tunnel_hdr_ptr(skb, inner_iph, sizeof(_iph), &_iph);
+		if (iph4)
+			df |= (iph4->frag_off & htons(IP_DF));
+	}
 
 	if (tnl_update_pmtu(dev, skb, rt, df, inner_iph, 0, 0, false)) {
 		ip_rt_put(rt);
@@ -829,11 +892,23 @@ void ip_tunnel_xmit(struct sk_buff *skb, struct net_device *dev,
 
 	tos = ip_tunnel_ecn_encap(tos, inner_iph, skb);
 	if (ttl == 0) {
-		if (payload_protocol == htons(ETH_P_IP))
-			ttl = inner_iph->ttl;
+		if (payload_protocol == htons(ETH_P_IP)) {
+			const struct iphdr *iph4;
+			struct iphdr _iph;
+
+			iph4 = ip_tunnel_hdr_ptr(skb, inner_iph, sizeof(_iph),
+						 &_iph);
+			ttl = iph4 ? iph4->ttl : ip4_dst_hoplimit(&rt->dst);
+		}
 #if IS_ENABLED(CONFIG_IPV6)
-		else if (payload_protocol == htons(ETH_P_IPV6))
-			ttl = ((const struct ipv6hdr *)inner_iph)->hop_limit;
+		else if (payload_protocol == htons(ETH_P_IPV6)) {
+			const struct ipv6hdr *ip6h;
+			struct ipv6hdr _ip6h;
+
+			ip6h = ip_tunnel_hdr_ptr(skb, inner_iph, sizeof(_ip6h),
+						 &_ip6h);
+			ttl = ip6h ? ip6h->hop_limit : ip4_dst_hoplimit(&rt->dst);
+		}
 #endif
 		else
 			ttl = ip4_dst_hoplimit(&rt->dst);

@@ -60,7 +60,9 @@
 
 #include <linux/ip.h>
 #include <linux/ipv6.h>
+#include <linux/if_vlan.h>
 #include <linux/skbuff.h>
+#include <net/dsfield.h>
 #include <uapi/linux/erspan.h>
 
 #define ERSPAN_VERSION	0x1	/* ERSPAN type II */
@@ -170,35 +172,69 @@ static inline u8 tos_to_cos(u8 tos)
 	return cos;
 }
 
-static inline void erspan_build_header(struct sk_buff *skb,
-				u32 id, u32 index,
-				bool truncate, bool is_ipv4)
+static inline u8 erspan_get_tos(const struct sk_buff *skb)
 {
-	struct ethhdr *eth = (struct ethhdr *)skb->data;
-	enum erspan_encap_type enc_type;
-	struct erspan_base_hdr *ershdr;
+	struct ipv6hdr _ip6h, *ip6h;
+	struct iphdr _iph, *iph;
+	__be16 proto;
+	int nhoff;
+
+	nhoff = skb_network_offset(skb);
+	if (nhoff < 0)
+		return 0;
+
+	proto = eth_type_vlan(skb->protocol) ?
+		__vlan_get_protocol(skb, skb->protocol, NULL) : skb->protocol;
+
+	switch (proto) {
+	case htons(ETH_P_IP):
+		iph = skb_header_pointer(skb, nhoff, sizeof(_iph), &_iph);
+		return iph ? iph->tos : 0;
+	case htons(ETH_P_IPV6):
+		ip6h = skb_header_pointer(skb, nhoff, sizeof(_ip6h), &_ip6h);
+		return ip6h ? ipv6_get_dsfield(ip6h) : 0;
+	default:
+		return 0;
+	}
+}
+
+/* Extract the 802.1Q C-tag TCI for ERSPAN En/VLAN header fields; other VLAN
+ * tags such as 802.1AD stay unpopulated here while inner IP headers behind any
+ * eth_type_vlan() tag are still validated and read safely.
+ */
+static inline bool erspan_get_vlan_tci(const struct sk_buff *skb,
+				       u16 *vlan_tci)
+{
 	struct qtag_prefix {
 		__be16 eth_type;
 		__be16 tci;
-	} *qp;
+	} *qp, _qp;
+
+	qp = skb_header_pointer(skb, 2 * ETH_ALEN, sizeof(_qp), &_qp);
+	if (qp && qp->eth_type == htons(ETH_P_8021Q)) {
+		*vlan_tci = ntohs(qp->tci);
+		return true;
+	}
+
+	return false;
+}
+
+static inline void erspan_build_header(struct sk_buff *skb,
+				       u32 id, u32 index, bool truncate)
+{
+	enum erspan_encap_type enc_type = ERSPAN_ENCAP_NOVLAN;
+	struct erspan_base_hdr *ershdr;
 	u16 vlan_tci = 0;
-	u8 tos;
 	__be32 *idx;
+	u8 tos;
 
-	tos = is_ipv4 ? ip_hdr(skb)->tos :
-			(ipv6_hdr(skb)->priority << 4) +
-			(ipv6_hdr(skb)->flow_lbl[0] >> 4);
-
-	enc_type = ERSPAN_ENCAP_NOVLAN;
+	tos = erspan_get_tos(skb);
 
 	/* If mirrored packet has vlan tag, extract tci and
 	 * preserve vlan header in the mirrored frame.
 	 */
-	if (eth->h_proto == htons(ETH_P_8021Q)) {
-		qp = (struct qtag_prefix *)(skb->data + 2 * ETH_ALEN);
-		vlan_tci = ntohs(qp->tci);
+	if (erspan_get_vlan_tci(skb, &vlan_tci))
 		enc_type = ERSPAN_ENCAP_INFRAME;
-	}
 
 	skb_push(skb, sizeof(*ershdr) + ERSPAN_V1_MDSIZE);
 	ershdr = (struct erspan_base_hdr *)skb->data;
@@ -266,32 +302,22 @@ static inline u8 erspan_detect_bso(struct sk_buff *skb)
 
 static inline void erspan_build_header_v2(struct sk_buff *skb,
 					  u32 id, u8 direction, u16 hwid,
-					  bool truncate, bool is_ipv4)
+					  bool truncate)
 {
-	struct ethhdr *eth = (struct ethhdr *)skb->data;
 	struct erspan_base_hdr *ershdr;
 	struct erspan_md2 *md2;
-	struct qtag_prefix {
-		__be16 eth_type;
-		__be16 tci;
-	} *qp;
 	u16 vlan_tci = 0;
 	u8 gra = 0; /* 100 usec */
 	u8 bso = 0; /* Bad/Short/Oversized */
 	u8 sgt = 0;
 	u8 tos;
 
-	tos = is_ipv4 ? ip_hdr(skb)->tos :
-			(ipv6_hdr(skb)->priority << 4) +
-			(ipv6_hdr(skb)->flow_lbl[0] >> 4);
+	tos = erspan_get_tos(skb);
 
 	/* Unlike v1, v2 does not have En field,
 	 * so only extract vlan tci field.
 	 */
-	if (eth->h_proto == htons(ETH_P_8021Q)) {
-		qp = (struct qtag_prefix *)(skb->data + 2 * ETH_ALEN);
-		vlan_tci = ntohs(qp->tci);
-	}
+	erspan_get_vlan_tci(skb, &vlan_tci);
 
 	bso = erspan_detect_bso(skb);
 	skb_push(skb, sizeof(*ershdr) + ERSPAN_V2_MDSIZE);

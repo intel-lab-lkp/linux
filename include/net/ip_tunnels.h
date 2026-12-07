@@ -525,6 +525,44 @@ skb_vlan_inet_prepare(struct sk_buff *skb, bool inner_proto_inherit)
 	return SKB_NOT_DROPPED_YET;
 }
 
+static inline bool ip_tunnel_eth_prepare(struct sk_buff *skb)
+{
+	__be16 type = skb->protocol;
+	int maclen = ETH_HLEN;
+	int nhlen = 0;
+
+	if (!pskb_may_pull(skb, ETH_HLEN))
+		return false;
+
+	skb_reset_mac_header(skb);
+
+	if (eth_type_vlan(type)) {
+		skb->mac_len = 0;
+		type = __vlan_get_protocol(skb, type, &maclen);
+		if (!type)
+			return false;
+
+		switch (type) {
+#if IS_ENABLED(CONFIG_IPV6)
+		case htons(ETH_P_IPV6):
+			nhlen = sizeof(struct ipv6hdr);
+			break;
+#endif
+		case htons(ETH_P_IP):
+			nhlen = sizeof(struct iphdr);
+			break;
+		}
+
+		if (!pskb_may_pull(skb, maclen + nhlen))
+			return false;
+
+		skb_set_network_header(skb, maclen);
+		return true;
+	}
+
+	return pskb_inet_may_pull(skb);
+}
+
 static inline int ip_encap_hlen(struct ip_tunnel_encap *e)
 {
 	const struct ip_tunnel_encap_ops *ops;
@@ -567,18 +605,54 @@ static inline int ip_tunnel_encap(struct sk_buff *skb,
 	return ret;
 }
 
+static inline __be16 ip_tunnel_payload_protocol(const struct sk_buff *skb,
+						const struct net_device *dev)
+{
+	int mac_off = (dev && dev->type == ARPHRD_ETHER &&
+		       skb_mac_header_was_set(skb)) ?
+		      max(skb_mac_offset(skb), 0) : 0;
+
+	return vlan_get_protocol_offset_inline(skb, skb->protocol,
+					       mac_off, NULL);
+}
+
+static inline const void *ip_tunnel_hdr_ptr(const struct sk_buff *skb,
+					    const void *hdr, size_t len,
+					    void *buf)
+{
+	const unsigned char *end = skb_tail_pointer(skb);
+	const unsigned char *p = hdr;
+
+	if (likely(p >= skb->head && p <= end && (size_t)(end - p) >= len))
+		return p;
+
+	if (p >= skb->data && p <= end)
+		return skb_header_pointer(skb, p - skb->data, len, buf);
+
+	return NULL;
+}
+
 /* Extract dsfield from inner protocol */
 static inline u8 ip_tunnel_get_dsfield(const struct iphdr *iph,
 				       const struct sk_buff *skb)
 {
-	__be16 payload_protocol = skb_protocol(skb, true);
+	__be16 payload_protocol = ip_tunnel_payload_protocol(skb, skb->dev);
 
-	if (payload_protocol == htons(ETH_P_IP))
-		return iph->tos;
-	else if (payload_protocol == htons(ETH_P_IPV6))
-		return ipv6_get_dsfield((const struct ipv6hdr *)iph);
-	else
-		return 0;
+	if (payload_protocol == htons(ETH_P_IP)) {
+		const struct iphdr *p;
+		struct iphdr _iph;
+
+		p = ip_tunnel_hdr_ptr(skb, iph, sizeof(_iph), &_iph);
+		return p ? p->tos : 0;
+	} else if (payload_protocol == htons(ETH_P_IPV6)) {
+		const struct ipv6hdr *p;
+		struct ipv6hdr _ip6h;
+
+		p = ip_tunnel_hdr_ptr(skb, iph, sizeof(_ip6h), &_ip6h);
+		return p ? ipv6_get_dsfield(p) : 0;
+	}
+
+	return 0;
 }
 
 static inline __be32 ip_tunnel_get_flowlabel(const struct iphdr *iph,

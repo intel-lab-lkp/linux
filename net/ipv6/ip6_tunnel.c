@@ -1116,7 +1116,7 @@ int ip6_tnl_xmit(struct sk_buff *skb, struct net_device *dev, __u8 dsfield,
 	u8 hop_limit;
 	int err = -1;
 
-	payload_protocol = skb_protocol(skb, true);
+	payload_protocol = ip_tunnel_payload_protocol(skb, dev);
 
 	if (t->parms.collect_md) {
 		hop_limit = skb_tunnel_info(skb)->key.ttl;
@@ -1128,15 +1128,21 @@ int ip6_tnl_xmit(struct sk_buff *skb, struct net_device *dev, __u8 dsfield,
 	/* NBMA tunnel */
 	if (ipv6_addr_any(&t->parms.raddr)) {
 		if (payload_protocol == htons(ETH_P_IPV6)) {
-			struct in6_addr *addr6;
+			struct ipv6hdr _ip6h, *ip6h;
 			struct neighbour *neigh;
-			int addr_type;
+			struct in6_addr *addr6;
+			int nhoff, addr_type;
 
-			if (!skb_dst(skb))
+			nhoff = skb_network_offset(skb);
+			if (nhoff < 0 || !skb_dst(skb))
 				goto tx_err_link_failure;
 
-			neigh = dst_neigh_lookup(skb_dst(skb),
-						 &ipv6_hdr(skb)->daddr);
+			ip6h = skb_header_pointer(skb, nhoff, sizeof(_ip6h),
+						  &_ip6h);
+			if (!ip6h)
+				goto tx_err_link_failure;
+
+			neigh = dst_neigh_lookup(skb_dst(skb), &ip6h->daddr);
 			if (!neigh)
 				goto tx_err_link_failure;
 
@@ -1144,7 +1150,7 @@ int ip6_tnl_xmit(struct sk_buff *skb, struct net_device *dev, __u8 dsfield,
 			addr_type = ipv6_addr_type(addr6);
 
 			if (addr_type == IPV6_ADDR_ANY)
-				addr6 = &ipv6_hdr(skb)->daddr;
+				addr6 = &ip6h->daddr;
 
 			memcpy(&fl6->daddr, addr6, sizeof(fl6->daddr));
 			neigh_release(neigh);
@@ -1249,12 +1255,22 @@ route_lookup:
 	skb_dst_set(skb, dst);
 
 	if (hop_limit == 0) {
-		if (payload_protocol == htons(ETH_P_IP))
-			hop_limit = ip_hdr(skb)->ttl;
-		else if (payload_protocol == htons(ETH_P_IPV6))
-			hop_limit = ipv6_hdr(skb)->hop_limit;
-		else
-			hop_limit = ip6_dst_hoplimit(dst);
+		int nhoff = skb_network_offset(skb);
+
+		hop_limit = ip6_dst_hoplimit(dst);
+		if (nhoff >= 0 && payload_protocol == htons(ETH_P_IP)) {
+			struct iphdr _iph, *iph;
+
+			iph = skb_header_pointer(skb, nhoff, sizeof(_iph), &_iph);
+			if (iph)
+				hop_limit = iph->ttl;
+		} else if (nhoff >= 0 && payload_protocol == htons(ETH_P_IPV6)) {
+			struct ipv6hdr _ip6h, *ip6h;
+
+			ip6h = skb_header_pointer(skb, nhoff, sizeof(_ip6h), &_ip6h);
+			if (ip6h)
+				hop_limit = ip6h->hop_limit;
+		}
 	}
 
 	/* Calculate max headroom for all the headers and adjust
