@@ -11,7 +11,6 @@
  * OS specific includes
  */
 #include <linux/module.h>
-#include <linux/debugfs.h>
 #include <linux/firmware.h>
 #include "../include/efc_common.h"
 #include "../libefc/efclib.h"
@@ -91,7 +90,6 @@ struct efct {
 	u32				target_io_timer_sec;
 
 	int				speed;
-	struct dentry			*sess_debugfs_dir;
 };
 
 #define FW_WRITE_BUFSIZE		(64 * 1024)

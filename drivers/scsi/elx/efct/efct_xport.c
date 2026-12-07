@@ -7,9 +7,6 @@
 #include "efct_driver.h"
 #include "efct_unsol.h"
 
-static struct dentry *efct_debugfs_root;
-static atomic_t efct_debugfs_count;
-
 static const struct scsi_host_template efct_template = {
 	.module			= THIS_MODULE,
 	.name			= EFCT_DRIVER_NAME,
@@ -34,47 +31,6 @@ efct_xport_alloc(struct efct *efct)
 
 	xport->efct = efct;
 	return xport;
-}
-
-static int
-efct_xport_init_debugfs(struct efct *efct)
-{
-	/* Setup efct debugfs root directory */
-	if (!efct_debugfs_root) {
-		efct_debugfs_root = debugfs_create_dir("efct", NULL);
-		atomic_set(&efct_debugfs_count, 0);
-	}
-
-	/* Create a directory for sessions in root */
-	if (!efct->sess_debugfs_dir) {
-		efct->sess_debugfs_dir = debugfs_create_dir("sessions",
-							efct_debugfs_root);
-		if (IS_ERR(efct->sess_debugfs_dir)) {
-			efc_log_err(efct,
-				    "failed to create debugfs entry for sessions\n");
-			goto debugfs_fail;
-		}
-		atomic_inc(&efct_debugfs_count);
-	}
-
-	return 0;
-
-debugfs_fail:
-	return -EIO;
-}
-
-static void efct_xport_delete_debugfs(struct efct *efct)
-{
-	/* Remove session debugfs directory */
-	debugfs_remove(efct->sess_debugfs_dir);
-	efct->sess_debugfs_dir = NULL;
-	atomic_dec(&efct_debugfs_count);
-
-	if (atomic_read(&efct_debugfs_count) == 0) {
-		/* remove root debugfs directory */
-		debugfs_remove(efct_debugfs_root);
-		efct_debugfs_root = NULL;
-	}
 }
 
 int
@@ -246,8 +202,6 @@ efct_xport_initialize(struct efct_xport *xport)
 
 	/* Get FC link and host statistics perodically*/
 	efct_xport_config_stats_timer(efct);
-
-	efct_xport_init_debugfs(efct);
 
 	return rc;
 
@@ -511,8 +465,6 @@ efct_xport_detach(struct efct_xport *xport)
 		timer_delete(&xport->stats_timer);
 
 	efct_hw_teardown(&efct->hw);
-
-	efct_xport_delete_debugfs(efct);
 }
 
 static void
