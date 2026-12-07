@@ -197,6 +197,26 @@ static int __init control_devkmsg(char *str)
 }
 __setup("printk.devkmsg=", control_devkmsg);
 
+/**
+ * console_clamp_loglevel - Clamp a loglevel to valid console loglevel range
+ *
+ * @level: The loglevel to clamp
+ *
+ * Console loglevels must be within the range [LOGLEVEL_ALERT, LOGLEVEL_DEBUG + 1].
+ * This function clamps a given level to this valid range.
+ *
+ * Note: LOGLEVEL_EMERG (0) is outside this range, as a console at level 0
+ * would not print even KERN_EMERG messages. console_loglevel itself can still
+ * be 0, because the loglevel= boot parameter and the kernel.printk sysctl
+ * accept any value.
+ *
+ * Return: The clamped loglevel value
+ */
+int console_clamp_loglevel(int level)
+{
+	return clamp(level, LOGLEVEL_ALERT, LOGLEVEL_DEBUG + 1);
+}
+
 char devkmsg_log_str[DEVKMSG_STR_MAX_SIZE] = "ratelimit";
 #if defined(CONFIG_PRINTK) && defined(CONFIG_SYSCTL)
 int devkmsg_sysctl_set_loglvl(const struct ctl_table *table, int write,
@@ -4286,6 +4306,14 @@ void register_console(struct console *newcon)
 	unsigned long flags;
 	u64 init_seq;
 	int err;
+
+	/*
+	 * A console which was never given a level has 0 here. Make that
+	 * LOGLEVEL_DEFAULT, so that the sysfs loglevel file never shows 0,
+	 * which it does not accept on write.
+	 */
+	if (newcon->level == 0)
+		newcon->level = LOGLEVEL_DEFAULT;
 
 	console_list_lock();
 
