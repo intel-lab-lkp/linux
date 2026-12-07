@@ -658,6 +658,8 @@ config NFT_IPXLAT
 	  translator of 464XLAT (RFC 6877), or as an SIIT gateway between
 	  IPv4 and IPv6-only networks.
 
+	  See also <file:Documentation/networking/ipxlat.rst>.
+
 config NFT_SYNPROXY
 	tristate "Netfilter nf_tables SYNPROXY expression support"
 	depends on NF_CONNTRACK && NETFILTER_ADVANCED
