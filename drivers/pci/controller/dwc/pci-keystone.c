@@ -1185,6 +1185,12 @@ static int ks_pcie_probe(struct platform_device *pdev)
 	if (irq < 0)
 		return irq;
 
+	/*
+	 * The error IRQ is shared, so the handler can run as soon as it is
+	 * registered and it dereferences ks_pcie->pci unconditionally.
+	 */
+	ks_pcie->pci = pci;
+
 	ret = devm_request_irq(dev, irq, ks_pcie_err_irq_handler, IRQF_SHARED,
 			       "ks-pcie-error-irq", ks_pcie);
 	if (ret < 0) {
@@ -1211,7 +1217,6 @@ static int ks_pcie_probe(struct platform_device *pdev)
 	}
 
 	ks_pcie->np = np;
-	ks_pcie->pci = pci;
 	ks_pcie->num_lanes = num_lanes;
 	ks_pcie->phy = phy;
 
