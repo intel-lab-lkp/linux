@@ -301,6 +301,9 @@ static int of_platform_serial_probe(struct platform_device *ofdev)
 		goto err_dispose;
 	}
 
+	/* Set after registration, so that the port type defaults are kept */
+	info->uport->capabilities |= UART_CAP_NOTEMT;
+
 	info->type = port_type;
 	platform_set_drvdata(ofdev, info);
 
