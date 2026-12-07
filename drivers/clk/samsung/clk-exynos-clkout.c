@@ -174,7 +174,7 @@ static int exynos_clkout_probe(struct platform_device *pdev)
 	clkout->mux.lock = &clkout->slock;
 
 	clkout->data.num = EXYNOS_CLKOUT_NR_CLKS;
-	clkout->data.hws[0] = clk_hw_register_composite(NULL, "clkout",
+	clkout->data.hws[0] = clk_hw_register_composite(&pdev->dev, "clkout",
 				parent_names, parent_count, &clkout->mux.hw,
 				&clk_mux_ops, NULL, NULL, &clkout->gate.hw,
 				&clk_gate_ops, CLK_SET_RATE_PARENT

@@ -694,7 +694,7 @@ static int __init exynos_register_cpu_clock(struct samsung_clk_provider *ctx,
 		goto free_cpuclk;
 	}
 
-	ret = clk_hw_register(NULL, &cpuclk->hw);
+	ret = clk_hw_register(ctx->dev, &cpuclk->hw);
 	if (ret) {
 		pr_err("%s: could not register cpuclk %s\n", __func__,
 		       clk_data->name);
