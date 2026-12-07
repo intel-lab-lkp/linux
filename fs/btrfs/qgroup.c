@@ -1506,22 +1506,55 @@ static void qgroup_try_excl_accounting(struct btrfs_fs_info *fs_info,
 				       u64 dst_id, struct btrfs_qgroup *src,
 				       int sign)
 {
+	struct btrfs_qgroup *dst;
 	struct btrfs_qgroup *qgroup;
-	LIST_HEAD(qgroup_list);
+	struct btrfs_qgroup_list *glist;
+	LIST_HEAD(existing);
+	LIST_HEAD(new);
 	u64 num_bytes = src->excl;
 	u64 num_bytes_cmpr = src->excl_cmpr;
 	bool fully_owned = src->rfer == src->excl &&
 			   !test_bit(BTRFS_QGROUP_STATUS_BIT_INCONSISTENT,
 				     &fs_info->qgroup_flags);
 
-	qgroup = find_qgroup_rb(fs_info, dst_id);
-	if (!qgroup)
-		goto out;
+	dst = find_qgroup_rb(fs_info, dst_id);
+	if (!dst)
+		return;
 
-	qgroup_iterator_add(&qgroup_list, qgroup);
-	list_for_each_entry(qgroup, &qgroup_list, iterator) {
-		struct btrfs_qgroup_list *glist;
+	qgroup_iterator_add(&existing, src);
+	/*
+	 * @src can already reach some of the parents of @dst through
+	 * other paths.
+	 * E.g. before the assign of @src -> @dst
+	 *         @dst -\
+	 * @src -         - 2/1
+	 *       \- 1/2 -/
+	 *
+	 * Since 1/2 and 2/1 are already parents of @src, we should not
+	 * charge numbers/rsv again to them.
+	 *
+	 * So first collect all parents of @src into @existing, which do not
+	 * take the relation to @dst into account.  Then only update the
+	 * parents of @dst not in @existing.
+	 */
+	list_for_each_entry(qgroup, &existing, iterator) {
+		list_for_each_entry(glist, &qgroup->groups, next_group) {
+			/*
+			 * Skip the relationship between src/dst, which
+			 * is just recently changed.
+			 */
+			if (qgroup == src && glist->group == dst)
+				continue;
+			qgroup_iterator_add(&existing, glist->group);
+		}
+	}
 
+	qgroup_iterator_add(&new, dst);
+	/*
+	 * Since a qgroup can only be in one iterator list, all qgroups in
+	 * @existing will not be added to @new.
+	 */
+	list_for_each_entry(qgroup, &new, iterator) {
 		if (sign > 0)
 			qgroup_rsv_add_by_qgroup(fs_info, qgroup, src);
 		else
@@ -1538,20 +1571,18 @@ static void qgroup_try_excl_accounting(struct btrfs_fs_info *fs_info,
 			qgroup_dirty(fs_info, qgroup);
 		}
 
-		/* Append parent qgroups to @qgroup_list. */
+		/* Append parent qgroups to @new. */
 		list_for_each_entry(glist, &qgroup->groups, next_group)
-			qgroup_iterator_add(&qgroup_list, glist->group);
+			qgroup_iterator_add(&new, glist->group);
 	}
-out:
-	qgroup_iterator_clean(&qgroup_list);
+	qgroup_iterator_clean(&new);
+	qgroup_iterator_clean(&existing);
 }
 
 
 /*
  * Quick path for updating qgroup with only excl refs.
  *
- * In that case, just update all parent will be enough.
- * Or we needs to do a full rescan.
  * Caller should also hold fs_info->qgroup_lock.
  *
  * Return 0 for quick update, return >0 for need to full rescan
