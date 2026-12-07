@@ -33,6 +33,10 @@ struct nvkm_ior {
 		} proto:3;
 		unsigned link:2;
 		unsigned head:8;
+		bool sync_valid:1;
+		bool nhsync:1;
+		bool nvsync:1;
+		u8 depth;
 	} arm, asy;
 
 	/* Armed DP state. */
