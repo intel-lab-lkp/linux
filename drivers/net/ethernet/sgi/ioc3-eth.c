@@ -826,7 +826,9 @@ static int ioc3_close(struct net_device *dev)
 
 	netif_stop_queue(dev);
 
+	spin_lock_irq(&ip->ioc3_lock);
 	ioc3_stop(ip);
+	spin_unlock_irq(&ip->ioc3_lock);
 
 	ioc3_free_rx_bufs(ip);
 	ioc3_clean_tx_ring(ip);
