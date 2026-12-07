@@ -2989,6 +2989,7 @@ failed_irq_request:
 failed_attach_port:
 failed_get_rs485:
 failed_reset:
+	lpuart_ports[sport->port.line] = NULL;
 	pm_runtime_disable(&pdev->dev);
 	pm_runtime_set_suspended(&pdev->dev);
 	pm_runtime_dont_use_autosuspend(&pdev->dev);
@@ -3001,6 +3002,7 @@ static void lpuart_remove(struct platform_device *pdev)
 	struct lpuart_port *sport = platform_get_drvdata(pdev);
 
 	uart_remove_one_port(&lpuart_reg, &sport->port);
+	lpuart_ports[sport->port.line] = NULL;
 
 	lpuart_disable_clks(sport);
 
