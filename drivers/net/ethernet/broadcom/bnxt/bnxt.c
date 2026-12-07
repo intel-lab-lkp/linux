@@ -14662,7 +14662,7 @@ static void bnxt_tph_update(struct bnxt *bp)
 	struct net_device *dev = bp->dev;
 	int i;
 
-	bnxt_lock_sp(bp);
+	bnxt_rtnl_lock_sp(bp);
 	if (!test_bit(BNXT_STATE_OPEN, &bp->state))
 		goto unlock;
 
@@ -14691,7 +14691,7 @@ static void bnxt_tph_update(struct bnxt *bp)
 	}
 
 unlock:
-	bnxt_unlock_sp(bp);
+	bnxt_rtnl_unlock_sp(bp);
 }
 
 /* Only called from bnxt_sp_task() */
