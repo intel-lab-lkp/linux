@@ -120,10 +120,11 @@ int __must_check amd_smn_read(u16 node, u32 address, u32 *value)
 {
 	int err = __amd_smn_rw(SMN_INDEX_OFFSET, SMN_DATA_OFFSET, node, address, value, false);
 
-	if (PCI_POSSIBLE_ERROR(*value)) {
+	if (!err && PCI_POSSIBLE_ERROR(*value))
 		err = -ENODEV;
+
+	if (err)
 		*value = 0;
-	}
 
 	return err;
 }
