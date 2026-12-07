@@ -94,7 +94,7 @@
 			compatible = "samsung,s2mps14-clk";
 			#clock-cells = <1>;
 			clock-output-names = "s2mps14_ap", "unused",
-				"s2mps14_bt";
+					     "s2mps14_bt";
 		};
 
 		regulators {
@@ -169,7 +169,7 @@
 			};
 
 			ldo9_reg: LDO9 {
-				/* VDDQ_E86 ~ VDDQ_E105*/
+				/* VDDQ_E86 ~ VDDQ_E105 */
 				regulator-name = "VLDO9_1.2V";
 				regulator-min-microvolt = <1200000>;
 				regulator-max-microvolt = <1200000>;
