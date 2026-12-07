@@ -30,12 +30,16 @@ MODULE_DESCRIPTION("Broadcom PHY driver");
 MODULE_AUTHOR("Maciej W. Rozycki");
 MODULE_LICENSE("GPL");
 
+/* An ECD run takes less than a second */
+#define BCM54XX_CABLE_TEST_TIMEOUT_MS	5000
+
 struct bcm54xx_phy_priv {
 	u64	*stats;
 	struct bcm_ptp_private *ptp;
 	int	wake_irq;
 	bool	wake_irq_enabled;
 	bool	brr_mode;
+	unsigned long cable_test_timeout;
 };
 
 /* Link modes for BCM58411 PHY */
@@ -465,9 +469,82 @@ static int bcm54811_config_init(struct phy_device *phydev)
 	return bcm5481x_set_brrmode(phydev, priv->brr_mode);
 }
 
+/* Reset the PHY to stop an ECD run that did not complete, the engine cannot be
+ * stopped otherwise. This is best effort: the caller goes on to re-initialize
+ * the PHY regardless, so failures are only logged and never skip config_init().
+ *
+ * Called from the cable test abort path with phydev->lock held.
+ */
+static void bcm54210e_cable_test_reset(struct phy_device *phydev)
+{
+	static const u16 wol_regs[] = {
+		BCM54XX_WOL_MPD_DATA1(0), BCM54XX_WOL_MPD_DATA1(1),
+		BCM54XX_WOL_MPD_DATA1(2), BCM54XX_WOL_MPD_DATA2(0),
+		BCM54XX_WOL_MPD_DATA2(1), BCM54XX_WOL_MPD_DATA2(2),
+		BCM54XX_WOL_MASK(0), BCM54XX_WOL_MASK(1), BCM54XX_WOL_MASK(2),
+		BCM54XX_WOL_INT_MASK,
+	};
+	struct bcm54xx_phy_priv *priv = phydev->priv;
+	u16 wol_values[ARRAY_SIZE(wol_regs)];
+	bool restore_wol = false;
+	int wol_ctl, led_ctl, ret;
+	unsigned int i;
+
+	/* The statistics are clear-on-read, do not lose what was counted
+	 * since the last read.
+	 */
+	bcm_phy_update_stats_shadow(phydev, priv->stats);
+
+	/* Preserve the programmed wake filters and interrupt routing. The LED
+	 * routing is preserved regardless of Wake-on-LAN being enabled.
+	 */
+	led_ctl = bcm_phy_read_exp(phydev, BCM54XX_TOP_MISC_LED_CTL);
+
+	wol_ctl = bcm_phy_read_exp(phydev, BCM54XX_WOL_MAIN_CTL);
+	if (wol_ctl >= 0 && (wol_ctl & BCM54XX_WOL_EN)) {
+		restore_wol = true;
+		for (i = 0; i < ARRAY_SIZE(wol_regs); i++) {
+			ret = bcm_phy_read_exp(phydev, wol_regs[i]);
+			if (ret < 0) {
+				restore_wol = false;
+				break;
+			}
+
+			wol_values[i] = ret;
+		}
+	}
+
+	ret = genphy_soft_reset(phydev);
+	if (ret < 0) {
+		phydev_err(phydev, "Failed to reset PHY after cable test: %d\n",
+			   ret);
+		return;
+	}
+
+	if (led_ctl >= 0)
+		bcm_phy_write_exp(phydev, BCM54XX_TOP_MISC_LED_CTL, led_ctl);
+
+	if (!restore_wol)
+		return;
+
+	for (i = 0; i < ARRAY_SIZE(wol_regs); i++)
+		bcm_phy_write_exp(phydev, wol_regs[i], wol_values[i]);
+
+	bcm_phy_write_exp(phydev, BCM54XX_WOL_MAIN_CTL,
+			  wol_ctl & ~BCM54XX_WOL_RST);
+}
+
 static int bcm54xx_config_init(struct phy_device *phydev)
 {
 	int reg, err, val;
+
+	/* phylib reinitializes the PHY before leaving PHY_CABLETEST on an
+	 * abort. Reset the ECD engine before the defaults, including auto
+	 * power-down, are applied below.
+	 */
+	if (phy_id_compare_model(phydev->drv->phy_id, PHY_ID_BCM54210E) &&
+	    phydev->state == PHY_CABLETEST)
+		bcm54210e_cable_test_reset(phydev);
 
 	reg = phy_read(phydev, MII_BCM54XX_ECR);
 	if (reg < 0)
@@ -1481,6 +1558,7 @@ static int bcm54xx_disable_autonomous_eee(struct phy_device *phydev)
 
 static int bcm54xx_cable_test_start(struct phy_device *phydev)
 {
+	struct bcm54xx_phy_priv *priv = phydev->priv;
 	int val, ret;
 
 	/* The ECD run never finishes on a line without energy while auto
@@ -1499,19 +1577,32 @@ static int bcm54xx_cable_test_start(struct phy_device *phydev)
 	if (ret < 0) {
 		bcm54xx_adjust_rxrefclk(phydev);
 		bcm54210e_apply_master_mode(phydev);
+		return ret;
 	}
 
-	return ret;
+	priv->cable_test_timeout = jiffies +
+		msecs_to_jiffies(BCM54XX_CABLE_TEST_TIMEOUT_MS);
+
+	return 0;
 }
 
 static int bcm54xx_cable_test_get_status(struct phy_device *phydev,
 					 bool *finished)
 {
+	struct bcm54xx_phy_priv *priv = phydev->priv;
 	int ret;
 
 	ret = bcm_phy_cable_test_get_status(phydev, finished);
-	if (ret < 0 || !*finished)
+	if (ret < 0)
 		return ret;
+
+	if (!*finished) {
+		if (time_before(jiffies, priv->cable_test_timeout))
+			return 0;
+
+		phydev_warn(phydev, "Cable test timed out\n");
+		return -ETIMEDOUT;
+	}
 
 	/* Put auto power-down and the forced master mode back the way
 	 * config_init() left them, the cable test cleared MII_CTRL1000.
