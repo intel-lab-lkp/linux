@@ -389,14 +389,16 @@ static void msm_dp_ctrl_mainlink_disable(struct msm_dp_ctrl_private *ctrl)
 static void msm_dp_setup_peripheral_flush(struct msm_dp_ctrl_private *ctrl)
 {
 	u32 mainlink_ctrl;
+	u32 val;
 
 	mainlink_ctrl = msm_dp_read_link(ctrl, REG_DP_MAINLINK_CTRL);
 
 	if (ctrl->hw_revision >= DP_HW_VERSION_1_2)
-		mainlink_ctrl |= DP_MAINLINK_FLUSH_MODE_SDE_PERIPH_UPDATE;
+		val = DP_MAINLINK_FLUSH_MODE_SDE_PERIPH_UPDATE;
 	else
-		mainlink_ctrl |= DP_MAINLINK_FLUSH_MODE_UPDATE_SDP;
+		val = DP_MAINLINK_FLUSH_MODE_UPDATE_SDP;
 
+	FIELD_MODIFY(DP_MAINLINK_CTRL_FLUSH_MODE_MASK, &mainlink_ctrl, val);
 	msm_dp_write_link(ctrl, REG_DP_MAINLINK_CTRL, mainlink_ctrl);
 }
 
