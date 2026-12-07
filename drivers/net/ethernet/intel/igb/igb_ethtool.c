@@ -41,6 +41,7 @@ static const struct igb_stats igb_gstrings_stats[] = {
 	IGB_STAT("multicast", stats.mprc),
 	IGB_STAT("collisions", stats.colc),
 	IGB_STAT("rx_crc_errors", stats.crcerrs),
+	IGB_STAT("rx_symbol_errors", stats.symerrs),
 	IGB_STAT("rx_no_buffer_count", stats.rnbc),
 	IGB_STAT("rx_missed_errors", stats.mpc),
 	IGB_STAT("tx_aborted_errors", stats.ecol),
