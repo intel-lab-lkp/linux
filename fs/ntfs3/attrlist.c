@@ -29,7 +29,10 @@ static inline bool al_is_valid_le(const struct ntfs_inode *ni,
 
 void al_destroy(struct ntfs_inode *ni)
 {
-	ni = ni->base;
+	/*
+	 * Not ni->base: ni_clear() calls this for stream inodes too, and the
+	 * base inode may still be using its list.
+	 */
 	run_close(&ni->attr_list.run);
 	kvfree(ni->attr_list.le);
 	ni->attr_list.le = NULL;
