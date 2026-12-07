@@ -141,6 +141,8 @@ r570_gr_scrubber_init(struct r535_gr *gr)
 		.vmm = gr->scrubber.vmm,
 		.gpfifo_offset = 0,
 		.gpfifo_length = 0x1000,
+		.inst_target = nvkm_memory_target(gr->scrubber.inst),
+		.userd_target = nvkm_memory_target(gr->scrubber.inst),
 	};
 	ret = rm->api->fifo->chan.alloc(&gr->scrubber.vmm->rm.device, KGRAPHICS_SCRUBBER_HANDLE_CHANNEL,
 					&chan_args, &gr->scrubber.chan);

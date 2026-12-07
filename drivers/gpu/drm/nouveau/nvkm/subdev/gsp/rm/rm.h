@@ -42,6 +42,8 @@ struct nvkm_rm_chan_alloc_args {
 	struct nvkm_vmm *vmm;
 	u64 gpfifo_offset;
 	u32 gpfifo_length;
+	enum nvkm_memory_target inst_target;
+	enum nvkm_memory_target userd_target;
 };
 
 struct nvkm_rm_api {

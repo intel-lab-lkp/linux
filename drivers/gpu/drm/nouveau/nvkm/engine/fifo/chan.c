@@ -446,10 +446,14 @@ nvkm_chan_new_(const struct nvkm_chan_func *func, struct nvkm_runl *runl, int ru
 				return -EINVAL;
 			}
 
-			ret = nvkm_memory_kmap(userd, &chan->userd.mem);
-			if (ret) {
-				RUNL_DEBUG(runl, "userd %d", ret);
-				return ret;
+			if (nvkm_memory_target(userd) == NVKM_MEM_TARGET_VRAM) {
+				ret = nvkm_memory_kmap(userd, &chan->userd.mem);
+				if (ret) {
+					RUNL_DEBUG(runl, "userd %d", ret);
+					return ret;
+				}
+			} else {
+				chan->userd.mem = nvkm_memory_ref(userd);
 			}
 
 			chan->userd.base = ouserd;

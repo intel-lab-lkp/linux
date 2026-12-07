@@ -315,7 +315,9 @@ r535_gr_oneinit(struct nvkm_gr *base)
 		.mthdbuf_addr = nvkm_memory_addr(golden.inst) + 0x2000,
 		.vmm = golden.vmm,
 		.gpfifo_offset = 0,
-		.gpfifo_length = 0x1000
+		.gpfifo_length = 0x1000,
+		.inst_target = nvkm_memory_target(golden.inst),
+		.userd_target = nvkm_memory_target(golden.inst),
 	};
 	ret = rm->api->fifo->chan.alloc(&golden.vmm->rm.device, NVKM_RM_CHAN(0),
 					&chan_args, &golden.chan);
