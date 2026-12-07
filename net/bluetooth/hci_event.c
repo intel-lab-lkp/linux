@@ -3622,6 +3622,22 @@ unlock:
 	hci_dev_unlock(hdev);
 }
 
+/* Authentication Complete and Read Remote (Extended) Features Complete
+ * are only defined for BR/EDR links. Their handlers complete the setup of
+ * an ACL link and drop the reference it took in BT_CONFIG, so ignore them
+ * for a handle that belongs to any other link type.
+ */
+static bool hci_conn_is_acl(struct hci_dev *hdev, struct hci_conn *conn,
+			    u8 event)
+{
+	if (conn->type == ACL_LINK)
+		return true;
+
+	bt_dev_err_ratelimited(hdev, "event 0x%2.2x for non-ACL handle 0x%4.4x",
+			       event, conn->handle);
+	return false;
+}
+
 static void hci_auth_complete_evt(struct hci_dev *hdev, void *data,
 				  struct sk_buff *skb)
 {
@@ -3634,6 +3650,9 @@ static void hci_auth_complete_evt(struct hci_dev *hdev, void *data,
 
 	conn = hci_conn_hash_lookup_handle(hdev, __le16_to_cpu(ev->handle));
 	if (!conn)
+		goto unlock;
+
+	if (!hci_conn_is_acl(hdev, conn, HCI_EV_AUTH_COMPLETE))
 		goto unlock;
 
 	if (!ev->status) {
@@ -3898,6 +3917,9 @@ static void hci_remote_features_evt(struct hci_dev *hdev, void *data,
 
 	conn = hci_conn_hash_lookup_handle(hdev, __le16_to_cpu(ev->handle));
 	if (!conn)
+		goto unlock;
+
+	if (!hci_conn_is_acl(hdev, conn, HCI_EV_REMOTE_FEATURES))
 		goto unlock;
 
 	if (!ev->status)
@@ -5141,6 +5163,9 @@ static void hci_remote_ext_features_evt(struct hci_dev *hdev, void *data,
 
 	conn = hci_conn_hash_lookup_handle(hdev, __le16_to_cpu(ev->handle));
 	if (!conn)
+		goto unlock;
+
+	if (!hci_conn_is_acl(hdev, conn, HCI_EV_REMOTE_EXT_FEATURES))
 		goto unlock;
 
 	if (ev->page < HCI_MAX_PAGES)
