@@ -4168,12 +4168,35 @@ static struct sk_buff *sk_validate_xmit_skb(struct sk_buff *skb,
 	return skb;
 }
 
+static bool skb_devmem_xmit_dev_ok(const struct sk_buff *skb,
+				   const struct net_device *dev)
+{
+	const struct skb_shared_info *shinfo = skb_shinfo(skb);
+	const struct sk_buff *iter;
+
+	if (shinfo->nr_frags > 0) {
+		const struct net_iov *niov =
+			skb_frag_net_iov(&shinfo->frags[0]);
+
+		if (niov && net_is_devmem_iov(niov) &&
+		    READ_ONCE(net_devmem_iov_binding(niov)->dev) != dev)
+			return false;
+	}
+
+	if (unlikely(skb_has_frag_list(skb))) {
+		skb_walk_frags(skb, iter) {
+			if (!skb_frags_readable(iter) &&
+			    !skb_devmem_xmit_dev_ok(iter, dev))
+				return false;
+		}
+	}
+
+	return true;
+}
+
 static struct sk_buff *validate_xmit_unreadable_skb(struct sk_buff *skb,
 						    struct net_device *dev)
 {
-	struct skb_shared_info *shinfo;
-	struct net_iov *niov;
-
 	if (likely(skb_frags_readable(skb) ||
 		   dev->netmem_tx == NETMEM_TX_NO_DMA))
 		goto out;
@@ -4181,14 +4204,8 @@ static struct sk_buff *validate_xmit_unreadable_skb(struct sk_buff *skb,
 	if (dev->netmem_tx == NETMEM_TX_NONE)
 		goto out_free;
 
-	shinfo = skb_shinfo(skb);
-
-	if (shinfo->nr_frags > 0) {
-		niov = netmem_to_net_iov(skb_frag_netmem(&shinfo->frags[0]));
-		if (net_is_devmem_iov(niov) &&
-		    READ_ONCE(net_devmem_iov_binding(niov)->dev) != dev)
-			goto out_free;
-	}
+	if (!skb_devmem_xmit_dev_ok(skb, dev))
+		goto out_free;
 
 out:
 	return skb;
