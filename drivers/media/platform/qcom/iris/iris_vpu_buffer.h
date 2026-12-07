@@ -321,6 +321,7 @@ static inline u32 size_av1d_qp(u32 frame_width, u32 frame_height)
 	return size_h264d_qp(frame_width, frame_height);
 }
 
+u32 iris_vpu1_buf_size(struct iris_inst *inst, enum iris_buffer_type buffer_type);
 u32 iris_vpu_buf_size(struct iris_inst *inst, enum iris_buffer_type buffer_type);
 u32 iris_vpu33_buf_size(struct iris_inst *inst, enum iris_buffer_type buffer_type);
 u32 iris_vpu4x_buf_size(struct iris_inst *inst, enum iris_buffer_type buffer_type);
