@@ -22,6 +22,7 @@
 #include <linux/usb.h>
 #include <linux/usb/serial.h>
 #include <linux/unaligned.h>
+#include <linux/kfifo.h>
 #include "pl2303.h"
 
 
@@ -223,6 +224,8 @@ struct pl2303_private {
 	u8 line_status;
 
 	u8 line_settings[7];
+
+	bool bulk_out_60;
 };
 
 static const struct pl2303_type_data pl2303_type_data[TYPE_COUNT] = {
@@ -794,11 +797,17 @@ static void pl2303_encode_baud_rate(struct tty_struct *tty,
 {
 	struct usb_serial *serial = port->serial;
 	struct pl2303_serial_private *spriv = usb_get_serial_data(serial);
+	struct pl2303_private *priv = usb_get_serial_port_data(port);
 	speed_t	baud_sup;
 	speed_t baud;
 
 	baud = tty_get_baud_rate(tty);
 	dev_dbg(&port->dev, "baud requested = %u\n", baud);
+
+	WRITE_ONCE(priv->bulk_out_60,
+		   spriv->type == &pl2303_type_data[TYPE_HXN] &&
+		   baud == 1500000);
+
 	if (!baud)
 		return;
 
@@ -1362,6 +1371,18 @@ static void pl2303_process_read_urb(struct urb *urb)
 	tty_flip_buffer_push(&port->port);
 }
 
+/* write URB to 60 bytes for the affected HXN/1500000-baud port. */
+static int pl2303_prepare_write_buffer(struct usb_serial_port *port,
+				       void *dest, size_t size)
+{
+	struct pl2303_private *priv = usb_get_serial_port_data(port);
+
+	if (READ_ONCE(priv->bulk_out_60))
+		size = min_t(size_t, size, 60);
+
+	return kfifo_out_locked(&port->write_fifo, dest, size, &port->lock);
+}
+
 static struct usb_serial_driver pl2303_device = {
 	.driver = {
 		.name =		"pl2303",
@@ -1372,6 +1393,7 @@ static struct usb_serial_driver pl2303_device = {
 	.num_interrupt_in =	0,	/* see pl2303_calc_num_ports */
 	.bulk_in_size =		256,
 	.bulk_out_size =	256,
+	.prepare_write_buffer =	pl2303_prepare_write_buffer,
 	.open =			pl2303_open,
 	.close =		pl2303_close,
 	.dtr_rts =		pl2303_dtr_rts,
