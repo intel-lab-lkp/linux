@@ -2692,6 +2692,8 @@ bool check_index_header(const struct INDEX_HDR *hdr, size_t bytes)
 			return false;
 
 		de_off += esize;
+		if (size_add(de_off, min_de) > used)
+			return false;
 	}
 
 	return true;
