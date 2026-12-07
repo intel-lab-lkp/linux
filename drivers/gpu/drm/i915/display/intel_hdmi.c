@@ -74,6 +74,7 @@ struct intel_hdmi_ddc {
 	/* The proxy adapter's segment lock protects the selected GMBUS. */
 	struct i2c_adapter *gmbus_ddc;
 	struct i2c_adapter proxy_ddc;
+	bool force_bit;
 };
 
 static struct intel_hdmi_ddc *i2c_to_proxy(struct i2c_adapter *ddc)
@@ -96,6 +97,31 @@ static const struct i2c_algorithm proxy_algo = {
 bool intel_hdmi_ddc_is_proxy(struct i2c_adapter *ddc)
 {
 	return ddc && ddc->algo == &proxy_algo;
+}
+
+bool intel_hdmi_ddc_proxy_get_force_bit(struct i2c_adapter *ddc)
+{
+	struct intel_hdmi_ddc *proxy = i2c_to_proxy(ddc);
+	bool force_bit;
+
+	i2c_lock_bus(ddc, I2C_LOCK_SEGMENT);
+	force_bit = proxy->force_bit;
+	i2c_unlock_bus(ddc, I2C_LOCK_SEGMENT);
+
+	return force_bit;
+}
+
+void intel_hdmi_ddc_proxy_set_force_bit(struct i2c_adapter *ddc, bool force_bit)
+{
+	struct intel_hdmi_ddc *proxy = i2c_to_proxy(ddc);
+
+	i2c_lock_bus(ddc, I2C_LOCK_SEGMENT);
+	if (proxy->force_bit != force_bit) {
+		proxy->force_bit = force_bit;
+		if (proxy->gmbus_ddc)
+			intel_gmbus_force_bit(proxy->gmbus_ddc, force_bit);
+	}
+	i2c_unlock_bus(ddc, I2C_LOCK_SEGMENT);
 }
 
 static struct i2c_adapter *hdmi_gmbus_ddc(struct i2c_adapter *ddc)
@@ -158,17 +184,28 @@ void intel_hdmi_set_ddc_pin(struct intel_hdmi *hdmi, u8 pin)
 
 	proxy = i2c_to_proxy(ddc);
 	i2c_lock_bus(ddc, I2C_LOCK_SEGMENT);
+	if (proxy->force_bit && proxy->gmbus_ddc)
+		intel_gmbus_force_bit(proxy->gmbus_ddc, false);
+
 	proxy->gmbus_ddc = pin ? intel_gmbus_get_adapter(display, pin) : NULL;
+
+	if (proxy->force_bit && proxy->gmbus_ddc)
+		intel_gmbus_force_bit(proxy->gmbus_ddc, true);
 	i2c_unlock_bus(ddc, I2C_LOCK_SEGMENT);
 }
 
 static void unregister_ddc_proxy(struct i2c_adapter *ddc)
 {
+	struct intel_hdmi_ddc *proxy;
+
 	if (!intel_hdmi_ddc_is_proxy(ddc))
 		return;
 
+	proxy = i2c_to_proxy(ddc);
 	i2c_del_adapter(ddc);
-	kfree(i2c_to_proxy(ddc));
+	if (proxy->force_bit && proxy->gmbus_ddc)
+		intel_gmbus_force_bit(proxy->gmbus_ddc, false);
+	kfree(proxy);
 }
 
 bool intel_hdmi_is_frl(u32 clock)
