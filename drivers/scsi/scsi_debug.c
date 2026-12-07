@@ -4012,8 +4012,9 @@ static inline int check_device_access_params
 {
 	struct scsi_device *sdp = scp->device;
 	struct sdebug_dev_info *devip = (struct sdebug_dev_info *)sdp->hostdata;
+	sector_t capacity = READ_ONCE(sdebug_capacity);
 
-	if (lba + num > sdebug_capacity) {
+	if (lba > capacity || num > capacity - lba) {
 		mk_sense_buffer(scp, ILLEGAL_REQUEST,
 				LOGICAL_BLOCK_ADDRESS_OUT_OF_RANGE);
 		return check_condition_result;
@@ -5924,6 +5925,7 @@ static int resp_sync_cache(struct scsi_cmnd *scp,
 			   struct sdebug_dev_info *devip)
 {
 	int res = 0;
+	sector_t capacity = READ_ONCE(sdebug_capacity);
 	u64 lba;
 	u32 num_blocks;
 	u8 *cmd = scp->cmnd;
@@ -5935,7 +5937,7 @@ static int resp_sync_cache(struct scsi_cmnd *scp,
 		lba = get_unaligned_be64(cmd + 2);
 		num_blocks = get_unaligned_be32(cmd + 10);
 	}
-	if (lba + num_blocks > sdebug_capacity) {
+	if (lba > capacity || num_blocks > capacity - lba) {
 		mk_sense_buffer(scp, ILLEGAL_REQUEST,
 				LOGICAL_BLOCK_ADDRESS_OUT_OF_RANGE);
 		return check_condition_result;
@@ -5959,6 +5961,7 @@ static int resp_sync_cache(struct scsi_cmnd *scp,
 static int resp_pre_fetch(struct scsi_cmnd *scp,
 			  struct sdebug_dev_info *devip)
 {
+	sector_t capacity = READ_ONCE(sdebug_capacity);
 	int res = 0;
 	u64 lba;
 	u64 block, rest = 0;
@@ -5974,7 +5977,7 @@ static int resp_pre_fetch(struct scsi_cmnd *scp,
 		lba = get_unaligned_be64(cmd + 2);
 		nblks = get_unaligned_be32(cmd + 10);
 	}
-	if (lba + nblks > sdebug_capacity) {
+	if (lba > capacity || nblks > capacity - lba) {
 		mk_sense_buffer(scp, ILLEGAL_REQUEST,
 				LOGICAL_BLOCK_ADDRESS_OUT_OF_RANGE);
 		return check_condition_result;
