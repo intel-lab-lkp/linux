@@ -3018,7 +3018,8 @@ static int parse_groups(struct evlist *perf_evlist,
 		m->metric_events = NULL;
 		expr->runtime = m->pctx->sctx.runtime;
 		expr->default_metricgroup_name = m->default_metricgroup_name;
-		me->is_default = is_default;
+		if (is_default)
+			me->is_default = true;
 		list_add(&expr->nd, &me->head);
 	}
 
