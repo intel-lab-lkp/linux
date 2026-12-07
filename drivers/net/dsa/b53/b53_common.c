@@ -1519,6 +1519,30 @@ static void b53_adjust_63xx_rgmii(struct dsa_switch *ds, int port,
 		phy_modes(interface));
 }
 
+static void b53_53134_serdes_write(struct b53_device *dev, u16 reg, u16 val)
+{
+	b53_write16(dev, B53_53134_SERDES_PAGE, B53_53134_SERDES_BLKADDR,
+		    reg & 0xfff0);
+	b53_write16(dev, B53_53134_SERDES_PAGE, 0x20 + (reg & 0xf) * 2, val);
+}
+
+/* Force the IMP SerDes to 2.5G, sequence from the vendor driver */
+static void b53_adjust_53134_serdes(struct b53_device *dev)
+{
+	b53_write8(dev, B53_53134_SGMII_CTRL_PAGE, B53_53134_SGMII_CTRL,
+		   B53_53134_SGMII_IMP_EN);
+
+	b53_53134_serdes_write(dev, 0x8000, 0x0c2f);	/* stop PLL sequencer */
+	b53_53134_serdes_write(dev, 0x8300, 0x010d);	/* fiber mode */
+	b53_53134_serdes_write(dev, 0x8308, 0xc010);	/* force 2.5G */
+	b53_53134_serdes_write(dev, 0x834a, 0x0001);	/* os2 mode */
+	b53_write16(dev, B53_53134_SERDES_PAGE, B53_53134_SERDES_BLKADDR,
+		    0x8000);
+	b53_write16(dev, B53_53134_SERDES_PAGE, MII_BMCR * 2,
+		    BMCR_FULLDPLX | BMCR_SPEED1000);
+	b53_53134_serdes_write(dev, 0x8000, 0x2c2f);	/* start PLL sequencer */
+}
+
 static void b53_adjust_531x5_rgmii(struct dsa_switch *ds, int port,
 				   phy_interface_t interface)
 {
@@ -1677,6 +1701,11 @@ static void b53_phylink_mac_config(struct phylink_config *config,
 	if (mode == MLO_AN_FIXED) {
 		if (is531x5(dev) && phy_interface_mode_is_rgmii(interface))
 			b53_adjust_531x5_rgmii(ds, port, interface);
+
+		if (dev->chip_id == BCM53134_DEVICE_ID &&
+		    port == B53_CPU_PORT &&
+		    interface == PHY_INTERFACE_MODE_2500BASEX)
+			b53_adjust_53134_serdes(dev);
 
 		/* configure MII port if necessary */
 		if (is5325(dev))

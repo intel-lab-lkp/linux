@@ -60,6 +60,13 @@
 /* CFP Configuration Registers Page */
 #define B53_CFP_PAGE			0xa1
 
+/* BCM53134 IMP SerDes, MII registers at 2 * reg */
+#define B53_53134_SERDES_PAGE		0x14
+#define  B53_53134_SERDES_BLKADDR	0x3e
+#define B53_53134_SGMII_CTRL_PAGE	0xe6
+#define  B53_53134_SGMII_CTRL		0x00
+#define   B53_53134_SGMII_IMP_EN	BIT(0)
+
 /*************************************************************************
  * Control Page registers
  *************************************************************************/
