@@ -879,6 +879,7 @@ struct dwc2_hregs_backup {
  * @phy_off_for_suspend: Status of whether we turned the PHY off at suspend.
  * @suspended_in_device_mode: True if the core was in device mode at suspend.
  * @recovering_gadget: True while disconnecting after register loss.
+ * @stm32_id_vb_detection_enabled: True if STM32 ID/VBUS detection is enabled.
  * @need_phy_for_wake:	Quirk saying that we should keep the PHY on at
  *			suspend if we need USB to wake us up.
  * @frame_number:       Frame number read from the core. For both device
@@ -1082,6 +1083,7 @@ struct dwc2_hsotg {
 	unsigned int phy_off_for_suspend:1;
 	unsigned int suspended_in_device_mode:1;
 	unsigned int recovering_gadget:1;
+	bool stm32_id_vb_detection_enabled;
 	u16 frame_number;
 
 	struct phy *phy;
