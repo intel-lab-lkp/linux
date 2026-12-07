@@ -187,7 +187,7 @@ static struct clk * __init rza2_cpg_clk_register(struct device *dev,
 		return ERR_PTR(-EINVAL);
 	}
 
-	return clk_register_fixed_factor(NULL, core->name,
+	return clk_register_fixed_factor(dev, core->name,
 					 __clk_get_name(parent), 0, mult, div);
 }
 

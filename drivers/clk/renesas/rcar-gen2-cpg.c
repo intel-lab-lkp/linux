@@ -366,10 +366,10 @@ struct clk * __init rcar_gen2_cpg_clk_register(struct device *dev,
 	}
 
 	if (!table)
-		return clk_register_fixed_factor(NULL, core->name, parent_name,
+		return clk_register_fixed_factor(dev, core->name, parent_name,
 						 0, mult, div);
 	else
-		return clk_register_divider_table(NULL, core->name,
+		return clk_register_divider_table(dev, core->name,
 						  parent_name, 0,
 						  base + CPG_SDCKCR, shift, 4,
 						  0, table, &cpg_lock);

@@ -244,7 +244,7 @@ static struct clk * __init r8a77970_cpg_clk_register(struct device *dev,
 	if (IS_ERR(parent))
 		return ERR_CAST(parent);
 
-	return clk_register_divider_table(NULL, core->name,
+	return clk_register_divider_table(dev, core->name,
 					  __clk_get_name(parent), 0,
 					  base + CPG_SD0CKCR,
 					  shift, 4, 0, table, &cpg_lock);

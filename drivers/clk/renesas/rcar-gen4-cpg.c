@@ -510,7 +510,7 @@ struct clk * __init rcar_gen4_cpg_clk_register(struct device *dev,
 		break;
 
 	case CLK_TYPE_GEN4_RPCSRC:
-		return clk_register_divider_table(NULL, core->name,
+		return clk_register_divider_table(dev, core->name,
 						  __clk_get_name(parent), 0,
 						  base + CPG_RPCCKCR, 3, 2, 0,
 						  cpg_rpcsrc_div_table,
@@ -528,7 +528,7 @@ struct clk * __init rcar_gen4_cpg_clk_register(struct device *dev,
 		return ERR_PTR(-EINVAL);
 	}
 
-	return clk_register_fixed_factor(NULL, core->name,
+	return clk_register_fixed_factor(dev, core->name,
 					 __clk_get_name(parent), 0, mult, div);
 }
 

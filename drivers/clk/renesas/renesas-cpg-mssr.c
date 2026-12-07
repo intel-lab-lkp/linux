@@ -469,14 +469,14 @@ static void __init cpg_mssr_register_core_clk(const struct cpg_core_clk *core,
 						priv->pub.base0 + core->offset,
 						&priv->pub.notifiers);
 		} else {
-			clk = clk_register_fixed_factor(NULL, core->name,
+			clk = clk_register_fixed_factor(dev, core->name,
 							parent_name, 0,
 							core->mult, div);
 		}
 		break;
 
 	case CLK_TYPE_FR:
-		clk = clk_register_fixed_rate(NULL, core->name, NULL, 0,
+		clk = clk_register_fixed_rate(dev, core->name, NULL, 0,
 					      core->mult);
 		break;
 
@@ -569,7 +569,7 @@ static void __init cpg_mssr_register_mod_clk(const struct mssr_mod_clk *mod,
 		}
 	}
 
-	clk = clk_register(NULL, &clock->hw);
+	clk = clk_register(dev, &clock->hw);
 	if (IS_ERR(clk))
 		goto fail;
 

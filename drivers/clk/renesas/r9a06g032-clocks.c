@@ -677,6 +677,7 @@ static const struct r9a06g032_clkdesc r9a06g032_clocks[] = {
 
 struct r9a06g032_priv {
 	struct clk_onecell_data data;
+	struct device *dev;
 	spinlock_t lock; /* protects concurrent access to gates */
 	void __iomem *reg;
 };
@@ -916,7 +917,7 @@ r9a06g032_register_gate(struct r9a06g032_priv *clocks,
 		pr_debug("%s was enabled, making read-only\n", desc->name);
 	}
 
-	clk = clk_register(NULL, &g->hw);
+	clk = clk_register(clocks->dev, &g->hw);
 	if (IS_ERR(clk)) {
 		kfree(g);
 		return NULL;
@@ -1085,7 +1086,7 @@ r9a06g032_register_div(struct r9a06g032_priv *clocks,
 		div->table[div->table_size++] = desc->div.table[i];
 	}
 
-	clk = clk_register(NULL, &div->hw);
+	clk = clk_register(clocks->dev, &div->hw);
 	if (IS_ERR(clk)) {
 		kfree(div);
 		return NULL;
@@ -1167,7 +1168,7 @@ r9a06g032_register_bitsel(struct r9a06g032_priv *clocks,
 	g->selector = desc->dual.sel;
 	g->hw.init = &init;
 
-	clk = clk_register(NULL, &g->hw);
+	clk = clk_register(clocks->dev, &g->hw);
 	if (IS_ERR(clk)) {
 		kfree(g);
 		return NULL;
@@ -1266,7 +1267,7 @@ r9a06g032_register_dualgate(struct r9a06g032_priv *clocks,
 		pr_debug("%s was enabled, making read-only\n", desc->name);
 	}
 
-	clk = clk_register(NULL, &g->hw);
+	clk = clk_register(clocks->dev, &g->hw);
 	if (IS_ERR(clk)) {
 		kfree(g);
 		return NULL;
@@ -1325,6 +1326,7 @@ static int __init r9a06g032_clocks_probe(struct platform_device *pdev)
 
 	spin_lock_init(&clocks->lock);
 
+	clocks->dev = dev;
 	clocks->data.clks = clks;
 	clocks->data.clk_num = R9A06G032_CLOCK_COUNT;
 
@@ -1360,7 +1362,7 @@ static int __init r9a06g032_clocks_probe(struct platform_device *pdev)
 
 		switch (d->type) {
 		case K_FFC:
-			clk = clk_register_fixed_factor(NULL, d->name,
+			clk = clk_register_fixed_factor(dev, d->name,
 							parent_name, 0,
 							d->ffc.mul,
 							d->ffc.div);
