@@ -608,8 +608,12 @@ struct dst_entry *__sk_dst_check(struct sock *sk, u32 cookie)
 			       dst, cookie) == NULL) {
 		sk_tx_queue_clear(sk);
 		WRITE_ONCE(sk->sk_dst_pending_confirm, 0);
-		RCU_INIT_POINTER(sk->sk_dst_cache, NULL);
-		dst_release(dst);
+		/* L2TP calls this on UDP sockets, whose cached route
+		 * udp_sendmsg() replaces without the socket lock.
+		 */
+		if (unrcu_pointer(cmpxchg(&sk->sk_dst_cache,
+					  RCU_INITIALIZER(dst), NULL)) == dst)
+			dst_release(dst);
 		return NULL;
 	}
 
