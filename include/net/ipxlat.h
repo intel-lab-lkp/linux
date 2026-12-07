@@ -16,6 +16,7 @@
 
 #include <linux/in6.h>
 #include <linux/types.h>
+#include <net/ip.h>
 
 struct ipxlat_prefix4 {
 	__be32 addr;
@@ -156,5 +157,62 @@ struct ipxlat_pktinfo {
 		u32 info;
 	} pending_icmp_err;
 };
+
+/* ipxlat_prepare result: a GSO aggregate translation cannot keep as one */
+#define IPXLAT_SEGMENT	1
+
+/**
+ * ipxlat_prepare - validate a packet and record its translation metadata
+ * @cfg: validated, immutable translation configuration
+ * @skb: packet to prepare
+ * @pi: parser state to fill in
+ *
+ * The caller must own @skb exclusively. Preparation does not rewrite packet
+ * bytes and leaves @skb->cb alone. On success it sets the transport header
+ * offset. %-ENOENT means an address has no mapping, even if ipxlat could
+ * not have translated the packet, and %-EOPNOTSUPP that ipxlat does not
+ * handle it; either way it may continue unchanged in its original family.
+ * Any other error means the packet must be dropped.
+ *
+ * Return: 0 when @skb is ready for ipxlat_translate, %IPXLAT_SEGMENT when it
+ * is a GSO aggregate without a cross-family GSO mapping, which the caller
+ * must segment and prepare one segment at a time, or a negative errno.
+ */
+int ipxlat_prepare(const struct ipxlat_config *cfg, struct sk_buff *skb,
+		   struct ipxlat_pktinfo *pi);
+
+/**
+ * ipxlat_translate - translate one prepared skb without consuming it
+ * @net: namespace in which translation runs and whose IPv4 ID state is used
+ * @skb: prepared packet to translate
+ * @pi: parser state filled in by ipxlat_prepare
+ *
+ * The caller must provide a non-NULL @net and must not change @skb or @pi
+ * between preparation and translation. Successful translation of a
+ * DF-clear IPv4 packet sets @skb->ignore_df and marks the resulting IPv6
+ * packet as locally owned for target-family fragmentation. A harness which
+ * scrubs the skb must preserve both properties.
+ *
+ * Return: 0 with @skb in the translated representation, or a negative errno
+ * with the packet representation unspecified, in which case the caller must
+ * discard it.
+ */
+int ipxlat_translate(struct net *net, struct sk_buff *skb,
+		     struct ipxlat_pktinfo *pi);
+
+/**
+ * ipxlat_emit_icmp_error - send the error recorded for a dropped packet
+ * @dev: device the packet was received on, NULL if locally originated
+ * @skb: packet with its original-family headers, dropped by the caller after
+ *	this call
+ * @pi: parser state filled in by ipxlat_prepare
+ *
+ * Sends the ICMP or ICMPv6 error preparation recorded, if any, to the remote
+ * sender of @skb. Locally originated packets get no error, their sender
+ * learns about the failure from the failed send instead. IPv6 takes the
+ * ingress interface from @skb->dev, which this helper points at @dev.
+ */
+void ipxlat_emit_icmp_error(struct net_device *dev, struct sk_buff *skb,
+			    const struct ipxlat_pktinfo *pi);
 
 #endif /* _NET_IPXLAT_H_ */
