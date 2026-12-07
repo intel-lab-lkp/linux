@@ -28,7 +28,7 @@
 
 static inline void devm_delayed_work_drop(void *res)
 {
-	cancel_delayed_work_sync(res);
+	disable_delayed_work_sync(res);
 }
 
 /**
@@ -37,9 +37,10 @@ static inline void devm_delayed_work_drop(void *res)
  * @w:		Work item to be queued
  * @worker:	Worker function
  *
- * Initialize delayed work which is automatically cancelled when driver is
- * detached. A few drivers need delayed work which must be cancelled before
- * driver is detached to avoid accessing removed resources.
+ * Initialize delayed work which is automatically cancelled and disabled when
+ * driver is detached, so that sources released later, such as an IRQ requested
+ * earlier, cannot queue it again. A few drivers need delayed work which must be
+ * cancelled before driver is detached to avoid accessing removed resources.
  * devm_delayed_work_autocancel() can be used to omit the explicit
  * cancellation when driver is detached.
  */
@@ -53,18 +54,19 @@ static inline int devm_delayed_work_autocancel(struct device *dev,
 
 static inline void devm_work_drop(void *res)
 {
-	cancel_work_sync(res);
+	disable_work_sync(res);
 }
 
 /**
  * devm_work_autocancel - Resource-managed work allocation
  * @dev:	Device which lifetime work is bound to
- * @w:		Work to be added (and automatically cancelled)
+ * @w:		Work to be added (and automatically cancelled and disabled)
  * @worker:	Worker function
  *
- * Initialize work which is automatically cancelled when driver is detached.
- * A few drivers need to queue work which must be cancelled before driver
- * is detached to avoid accessing removed resources.
+ * Initialize work which is automatically cancelled and disabled when driver is
+ * detached, so that sources released later, such as an IRQ requested earlier,
+ * cannot queue it again. A few drivers need to queue work which must be
+ * cancelled before driver is detached to avoid accessing removed resources.
  * devm_work_autocancel() can be used to omit the explicit
  * cancellation when driver is detached.
  */
