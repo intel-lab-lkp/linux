@@ -2170,6 +2170,41 @@ void bio_associate_blkg_from_css(struct bio *bio,
 }
 EXPORT_SYMBOL_GPL(bio_associate_blkg_from_css);
 
+/*
+ * Fast path of bio_associate_blkg(): take a reference on the existing blkg of
+ * @css on @bio's queue without leaving the caller's RCU read section and
+ * without pinning @css, which RCU keeps alive here and the blkg pins once
+ * referenced.  Return %NULL if @css is dying or the blkg doesn't exist or
+ * is being destroyed; the caller then takes the full path, which creates
+ * missing blkgs outside of RCU.
+ */
+static struct blkcg_gq *blkg_tryget_fast(struct bio *bio,
+					 struct cgroup_subsys_state *css)
+{
+	struct request_queue *q = bdev_get_queue(bio->bi_bdev);
+	struct blkcg_gq *blkg;
+
+	lockdep_assert_in_rcu_read_lock();
+
+	if (!css->parent) {
+		blkg = q->root_blkg;
+	} else {
+		/*
+		 * Leave a dying css to the full path, where css_tryget_online()
+		 * checks whether it is still online and falls back to the root
+		 * blkg once killed.  Its blkgs may still be found until
+		 * blkcg_unpin_online() drops the last pin.
+		 */
+		if (css_is_dying(css))
+			return NULL;
+		blkg = blkg_lookup(css_to_blkcg(css), q);
+	}
+
+	if (blkg && percpu_ref_tryget_live_rcu(&blkg->refcnt))
+		return blkg;
+	return NULL;
+}
+
 /**
  * bio_associate_blkg - associate a bio with a blkg
  * @bio: target bio
@@ -2192,6 +2227,11 @@ void bio_associate_blkg(struct bio *bio)
 	} else {
 		rcu_read_lock();
 		css = blkcg_css();
+		bio->bi_blkg = blkg_tryget_fast(bio, css);
+		if (bio->bi_blkg) {
+			rcu_read_unlock();
+			return;
+		}
 		if (!css_tryget_online(css))
 			css = NULL;
 		rcu_read_unlock();
