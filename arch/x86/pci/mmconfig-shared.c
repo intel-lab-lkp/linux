@@ -680,6 +680,29 @@ static int pci_mmcfg_for_each_region(int (*func)(__u64 start, __u64 size,
 #define set_apei_filter()
 #endif
 
+/*
+ * Sync cfg->res with the bus range that will be mapped.  Do this only
+ * after pci_mmcfg_reject_broken(): is_mmconf_reserved() uses the current
+ * resource size as the starting point when it halves the range to find a
+ * firmware reservation, so changing it before that check would alter the
+ * sizes it tries.
+ */
+static void __init pci_mmcfg_sync_resources(void)
+{
+	struct pci_mmcfg_region *cfg;
+
+	list_for_each_entry(cfg, &pci_mmcfg_list, list) {
+		if (cfg->end_bus < cfg->start_bus)
+			continue;
+
+		cfg->res.end = cfg->res.start +
+			PCI_MMCFG_BUS_OFFSET(cfg->end_bus - cfg->start_bus + 1) - 1;
+		snprintf(cfg->name, PCI_MMCFG_RESOURCE_NAME_LEN,
+			 "PCI ECAM %04x [bus %02x-%02x]",
+			 cfg->segment, cfg->start_bus, cfg->end_bus);
+	}
+}
+
 static void __init __pci_mmcfg_init(int early)
 {
 	pr_debug("%s(%s)\n", __func__, early ? "early" : "late");
@@ -687,6 +710,8 @@ static void __init __pci_mmcfg_init(int early)
 	pci_mmcfg_reject_broken(early);
 	if (list_empty(&pci_mmcfg_list))
 		return;
+
+	pci_mmcfg_sync_resources();
 
 	if (pcibios_last_bus < 0) {
 		const struct pci_mmcfg_region *cfg;
