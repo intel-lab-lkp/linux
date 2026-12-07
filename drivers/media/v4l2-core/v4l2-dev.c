@@ -490,6 +490,7 @@ static void v4l2_show_fdinfo(struct seq_file *m, struct file *filp)
 	if (!video_is_registered(vdev))
 		return;
 
+	seq_printf(m, "v4l2-driver:\t%s\n", vdev->v4l2_dev->name);
 	seq_printf(m, "v4l2-client-id:\t%llu\n", file_to_v4l2_fh(filp)->client_id);
 
 	if (vdev->fops->show_fdinfo)
