@@ -1,0 +1,13 @@
+What:		/sys/kernel/kho/enabled
+Date:		November 2026
+KernelVersion:	7.5
+Contact:	linux-mm@kvack.org
+Description:
+		Reads 1 if Kexec HandOver (KHO) is enabled, 0 otherwise.
+
+		Writing 0 disables KHO and returns its bootmem areas, which
+		are otherwise restricted to movable allocations, to general
+		use. This fails with -EBUSY while a kexec image is loaded or
+		live update is enabled, and with -EOPNOTSUPP if the kernel
+		was booted via KHO. Once disabled, KHO cannot be enabled
+		again until the next boot; writing 1 then fails with -EINVAL.
