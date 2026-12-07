@@ -3773,7 +3773,6 @@ move_data:
 		ib = Add2Ptr(buffer_le, roff);
 		hdr = &ib->ihdr;
 		e = Add2Ptr(ib, aoff);
-		esize = le16_to_cpu(e->size);
 
 		if (is_baad(&ib->rhdr))
 			goto dirty_vol;
@@ -3785,6 +3784,7 @@ move_data:
 			goto dirty_vol;
 		}
 
+		esize = le16_to_cpu(e->size);
 		e1 = Add2Ptr(e, esize);
 		used = le32_to_cpu(hdr->used);
 
