@@ -629,7 +629,12 @@ static int ext4_ioctl_setflags(struct inode *inode,
 		migrate = 1;
 
 	if ((flags ^ oldflags) & EXT4_CASEFOLD_FL) {
-		if (!ext4_has_feature_casefold(sb)) {
+		/*
+		 * EXT4_IOC_SET_TUNE_SB_PARAM can set the casefold feature on
+		 * a mounted filesystem, but the encoding is only loaded at
+		 * mount time.
+		 */
+		if (!ext4_has_feature_casefold(sb) || !sb_has_encoding(sb)) {
 			err = -EOPNOTSUPP;
 			goto flags_out;
 		}
