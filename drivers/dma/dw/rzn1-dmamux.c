@@ -145,8 +145,9 @@ static int rzn1_dmamux_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, dmamux);
 
-	return of_dma_router_register(mux_node, rzn1_dmamux_route_allocate,
-				      &dmamux->dmarouter);
+	return devm_of_dma_router_register(&pdev->dev, mux_node,
+					   rzn1_dmamux_route_allocate,
+					   &dmamux->dmarouter);
 }
 
 static const struct of_device_id rzn1_dmamux_match[] = {
