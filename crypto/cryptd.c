@@ -974,7 +974,7 @@ bool cryptd_aead_queued(struct cryptd_aead *tfm)
 {
 	struct cryptd_aead_ctx *ctx = crypto_aead_ctx(&tfm->base);
 
-	return refcount_read(&ctx->refcnt) - 1;
+	return refcount_read(&ctx->refcnt) > 1;
 }
 EXPORT_SYMBOL_GPL(cryptd_aead_queued);
 
