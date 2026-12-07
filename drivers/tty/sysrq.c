@@ -51,6 +51,7 @@
 #include <linux/syscalls.h>
 #include <linux/of.h>
 #include <linux/rcupdate.h>
+#include <linux/printk.h>
 
 #include <asm/ptrace.h>
 #include <asm/irq_regs.h>
@@ -596,7 +597,11 @@ void __handle_sysrq(u8 key, bool check_mask)
 	 * provide the user with positive feedback.  We do not simply emit this
 	 * at KERN_EMERG as that would change message routing in the consumers
 	 * of /proc/kmsg.
+	 *
+	 * The records stored while the handler runs are also tagged, so that a
+	 * per-console loglevel can't filter them below console_loglevel.
 	 */
+	printk_ignore_con_level_enter();
 	printk_force_console_enter();
 
 	op_p = __sysrq_get_key_op(key);
@@ -634,6 +639,7 @@ void __handle_sysrq(u8 key, bool check_mask)
 	rcu_read_unlock();
 	rcu_sysrq_end();
 
+	printk_ignore_con_level_exit();
 	suppress_printk = orig_suppress_printk;
 }
 

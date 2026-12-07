@@ -30,6 +30,24 @@ bool is_printk_force_console(void)
 	return atomic_read(&force_con);
 }
 
+/* Context where a per-console loglevel can't filter below the global one */
+static atomic_t ignore_con_level;
+
+void printk_ignore_con_level_enter(void)
+{
+	atomic_inc(&ignore_con_level);
+}
+
+void printk_ignore_con_level_exit(void)
+{
+	atomic_dec(&ignore_con_level);
+}
+
+bool is_printk_ignore_con_level(void)
+{
+	return atomic_read(&ignore_con_level);
+}
+
 static DEFINE_PER_CPU(int, printk_context);
 
 /* Can be preempted by NMI. */

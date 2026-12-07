@@ -68,6 +68,8 @@ enum printk_info_flags {
 	/* always show on console, ignore console_loglevel */
 	LOG_FORCE_CON	= 1,
 	LOG_NEWLINE	= 2,	/* text ended with a newline */
+	/* per-console loglevels don't filter below console_loglevel */
+	LOG_IGNORE_PER_CON	= 4,
 	LOG_CONT	= 8,	/* text is a fragment of a continuation line */
 };
 
@@ -106,6 +108,7 @@ bool printk_percpu_data_ready(void);
 void defer_console_output(void);
 bool is_printk_legacy_deferred(void);
 bool is_printk_force_console(void);
+bool is_printk_ignore_con_level(void);
 
 u16 printk_parse_prefix(const char *text, int *level,
 			enum printk_info_flags *flags);

@@ -169,6 +169,8 @@ extern void __printk_deferred_exit(void);
 
 extern void printk_force_console_enter(void);
 extern void printk_force_console_exit(void);
+void printk_ignore_con_level_enter(void);
+void printk_ignore_con_level_exit(void);
 
 /*
  * The printk_deferred_enter/exit macros are available only as a hack for
@@ -244,6 +246,14 @@ static inline void printk_force_console_enter(void)
 }
 
 static inline void printk_force_console_exit(void)
+{
+}
+
+static inline void printk_ignore_con_level_enter(void)
+{
+}
+
+static inline void printk_ignore_con_level_exit(void)
 {
 }
 

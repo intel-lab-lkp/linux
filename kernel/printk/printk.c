@@ -2467,6 +2467,9 @@ int vprintk_store(int facility, int level,
 	if (is_printk_force_console())
 		flags |= LOG_FORCE_CON;
 
+	if (is_printk_ignore_con_level())
+		flags |= LOG_IGNORE_PER_CON;
+
 	if (flags & LOG_CONT) {
 		prb_rec_init_wr(&r, reserve_size);
 		if (prb_reserve_in_last(&e, prb, &r, caller_id, PRINTKRB_RECORD_MAX)) {
@@ -2476,6 +2479,9 @@ int vprintk_store(int facility, int level,
 
 			if (flags & LOG_FORCE_CON)
 				r.info->flags |= LOG_FORCE_CON;
+
+			if (flags & LOG_IGNORE_PER_CON)
+				r.info->flags |= LOG_IGNORE_PER_CON;
 
 			if (flags & LOG_NEWLINE) {
 				r.info->flags |= LOG_NEWLINE;
@@ -3216,6 +3222,13 @@ bool printk_get_next_message(struct printk_message *pmsg, u64 seq,
 	pmsg->dropped = r.info->seq - seq;
 	force_con = r.info->flags & LOG_FORCE_CON;
 	pmsg_load_execution_ctx(pmsg, r.info);
+
+	/*
+	 * Records stored while a sysrq handler runs are not filtered out by a
+	 * per-console loglevel below console_loglevel.
+	 */
+	if (r.info->flags & LOG_IGNORE_PER_CON)
+		con_eff_level = max(con_eff_level, console_loglevel);
 
 	/*
 	 * Skip records that are not forced to be printed on consoles and that
