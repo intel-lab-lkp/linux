@@ -2719,7 +2719,7 @@ static void validate_direct_spte(struct kvm_vcpu *vcpu, u64 *sptep,
 	}
 }
 
-/* Returns the number of zapped non-leaf child shadow pages. */
+/* Returns the number of child shadow pages that were added to invalid_list. */
 static int mmu_page_zap_pte(struct kvm *kvm, struct kvm_mmu_page *sp,
 			    u64 *spte, struct list_head *invalid_list)
 {
@@ -2738,6 +2738,12 @@ static int mmu_page_zap_pte(struct kvm *kvm, struct kvm_mmu_page *sp,
 			 * Recursively zap nested TDP SPs, parentless SPs are
 			 * unlikely to be used again in the near future.  This
 			 * avoids retaining a large number of stale nested SPs.
+			 *
+			 * Don't zap active roots as they are obviously in use,
+			 * and doing so would create an unstable list without
+			 * communicating that to the caller (the root would be
+			 * deleted from the list of active pages, but not added
+			 * to invalid_list).
 			 */
 			if (tdp_enabled && invalid_list &&
 			    child->role.guest_mode &&
