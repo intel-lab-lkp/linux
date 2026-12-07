@@ -41,6 +41,10 @@ xfail() { # fail test command
   NO=$((NO + 1))
 }
 
+echo "Help command test"
+xpass $BOOTCONF -h
+xfail $BOOTCONF
+
 echo "Basic command test"
 xpass $BOOTCONF $INITRD
 
@@ -290,6 +294,7 @@ if [ -c /dev/full ]; then
   xfail bootconfig_to_full "$TEMPCONF"
   xfail bootconfig_to_full -l "$TEMPCONF"
   xfail bootconfig_to_full -C "$TEMPCONF"
+  xfail bootconfig_to_full -h
 fi
 
 

@@ -538,12 +538,23 @@ out_rollback:
 	goto out;
 }
 
+static int flush_stdout(void)
+{
+	if (fflush(stdout) == EOF || ferror(stdout)) {
+		pr_err("Failed to write bootconfig output.\n");
+		return -EIO;
+	}
+
+	return 0;
+}
+
 static int usage(void)
 {
 	printf("Usage: bootconfig [OPTIONS] <INITRD>\n"
 		"Or     bootconfig <CONFIG>\n"
 		" Apply, delete or show boot config to initrd.\n"
 		" Options:\n"
+		"\t\t-h : Show this help\n"
 		"		-a <config>: Apply boot config to initrd\n"
 		"		-d : Delete boot config file from initrd\n"
 		"		-l : list boot config in initrd or file\n"
@@ -577,6 +588,8 @@ int main(int argc, char **argv)
 			render_cmdline = true;
 			break;
 		case 'h':
+			usage();
+			return flush_stdout();
 		default:
 			return usage();
 		}
@@ -600,10 +613,8 @@ int main(int argc, char **argv)
 		return delete_xbc(path);
 
 	ret = show_xbc(path, list, render_cmdline);
-	if (!ret && (fflush(stdout) == EOF || ferror(stdout))) {
-		pr_err("Failed to write bootconfig output.\n");
-		return -EIO;
-	}
+	if (ret)
+		return ret;
 
-	return ret;
+	return flush_stdout();
 }
