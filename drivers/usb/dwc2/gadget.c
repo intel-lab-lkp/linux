@@ -3345,7 +3345,8 @@ static void kill_all_requests(struct dwc2_hsotg *hsotg,
 		dwc2_hsotg_complete_request(hsotg, ep, req, result);
 	}
 
-	if (!hsotg->dedicated_fifos)
+	/* Only flush dedicated FIFOs in device mode. */
+	if (!hsotg->dedicated_fifos || !dwc2_is_device_mode(hsotg))
 		return;
 	size = (dwc2_readl(hsotg, DTXFSTS(ep->fifo_index)) & 0xffff) * 4;
 	if (size < ep->fifo_size)
