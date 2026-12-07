@@ -74,6 +74,13 @@ definitions:
     type: enum
     entries: [no-split-gso, split-gso]
   -
+    name: psp-act
+    name-prefix: tca-psp-act-
+    enum-name:
+    type: enum
+    value-start: 1
+    entries: [encap, decap]
+  -
     name: tc-stats
     type: struct
     members:
@@ -1867,6 +1874,30 @@ attribute-sets:
       -
         name: key-ex
         type: binary
+  -
+    name: act-psp-attrs
+    name-prefix: tca-psp-
+    header: linux/tc_act/tc_psp.h
+    attributes:
+      -
+        name: tm
+        type: binary
+        struct: tcf-t
+      -
+        name: parms
+        type: binary
+      -
+        name: pad
+        type: pad
+      -
+        name: action
+        type: u32
+        enum: psp-act
+      -
+        name: assoc-id
+        type: u32
+        doc: Tx association ID from the PSP netlink family (assoc-add),
+             for encap only
   -
     name: act-simple-attrs
     name-prefix: tca-def-
@@ -3992,6 +4023,9 @@ sub-messages:
       -
         value: police
         attribute-set: police-attrs
+      -
+        value: psp
+        attribute-set: act-psp-attrs
       -
         value: sample
         attribute-set: act-sample-attrs
