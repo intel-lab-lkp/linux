@@ -1775,6 +1775,15 @@ static int delta_register_device(struct delta_dev *delta)
 	snprintf(vdev->name, sizeof(vdev->name), "%s-%s",
 		 DELTA_NAME, DELTA_FW_VERSION);
 
+	/*
+	 * Set the drvdata before registering the video device: the
+	 * device node can be opened as soon as video_register_device()
+	 * activates it, and delta_open() dereferences the pointer
+	 * returned by video_drvdata().
+	 */
+	delta->vdev = vdev;
+	video_set_drvdata(vdev, delta);
+
 	ret = video_register_device(vdev, VFL_TYPE_VIDEO, -1);
 	if (ret) {
 		dev_err(delta->dev, "%s failed to register video device\n",
@@ -1782,8 +1791,6 @@ static int delta_register_device(struct delta_dev *delta)
 		goto err_vdev_release;
 	}
 
-	delta->vdev = vdev;
-	video_set_drvdata(vdev, delta);
 	return 0;
 
 err_vdev_release:
