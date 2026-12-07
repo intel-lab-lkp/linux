@@ -1889,13 +1889,49 @@ static void syslog_clear(void)
 	mutex_unlock(&syslog_lock);
 }
 
+/*
+ * What SYSLOG_ACTION_CONSOLE_OFF saved, for SYSLOG_ACTION_CONSOLE_ON to put
+ * back. saved_console_loglevel is LOGLEVEL_DEFAULT when nothing is saved.
+ * All 3 protected by @syslog_lock.
+ */
+static int saved_console_loglevel = LOGLEVEL_DEFAULT;
+static bool saved_ignore_per_console_loglevel;
+static bool saved_ignore_per_console_loglevel_forced;
+
+/**
+ * syslog_set_console_loglevel - Set the global console loglevel
+ *
+ * @level:	The new loglevel, which the caller has already validated
+ *
+ * This is for an explicit request to change console_loglevel, which comes
+ * either from SYSLOG_ACTION_CONSOLE_LEVEL or a write to the
+ * kernel.console_loglevel sysctl. Such a request implicitly re-enables logging
+ * to console, so the state which SYSLOG_ACTION_CONSOLE_OFF saved is dropped.
+ * Otherwise a later SYSLOG_ACTION_CONSOLE_ON would put the old loglevel back
+ * over @level.
+ */
+void syslog_set_console_loglevel(int level)
+{
+	mutex_lock(&syslog_lock);
+	console_loglevel = level;
+	/*
+	 * If SYSLOG_ACTION_CONSOLE_OFF forced ignore_per_console_loglevel,
+	 * restore the previous setting so per-console loglevels continue
+	 * to work after administrators re-enable logging this way.
+	 */
+	if (saved_console_loglevel != LOGLEVEL_DEFAULT) {
+		if (saved_ignore_per_console_loglevel_forced)
+			ignore_per_console_loglevel = saved_ignore_per_console_loglevel;
+		saved_console_loglevel = LOGLEVEL_DEFAULT;
+		saved_ignore_per_console_loglevel_forced = false;
+	}
+	mutex_unlock(&syslog_lock);
+}
+
 int do_syslog(int type, char __user *buf, int len, int source)
 {
 	struct printk_info info;
 	bool clear = false;
-	static int saved_console_loglevel = LOGLEVEL_DEFAULT;
-	static bool saved_ignore_per_console_loglevel;
-	static bool saved_ignore_per_console_loglevel_forced;
 	int error;
 
 	error = check_syslog_permissions(type, source);
@@ -1981,21 +2017,7 @@ int do_syslog(int type, char __user *buf, int len, int source)
 		if (new_level < minimum_console_loglevel)
 			new_level = minimum_console_loglevel;
 
-		mutex_lock(&syslog_lock);
-		console_loglevel = new_level;
-		/*
-		 * If SYSLOG_ACTION_CONSOLE_OFF forced ignore_per_console_loglevel,
-		 * restore the previous setting so per-console loglevels continue
-		 * to work after administrators re-enable logging via syslog().
-		 */
-		if (saved_console_loglevel != LOGLEVEL_DEFAULT) {
-			if (saved_ignore_per_console_loglevel_forced)
-				ignore_per_console_loglevel = saved_ignore_per_console_loglevel;
-			/* Implicitly re-enable logging to console */
-			saved_console_loglevel = LOGLEVEL_DEFAULT;
-			saved_ignore_per_console_loglevel_forced = false;
-		}
-		mutex_unlock(&syslog_lock);
+		syslog_set_console_loglevel(new_level);
 		break;
 	}
 	/* Number of chars in the log buffer */

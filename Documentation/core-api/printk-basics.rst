@@ -69,27 +69,14 @@ check the loglevel for serial consoles::
   $ cat /sys/class/console/ttyS0/effective_loglevel_source
   local
 
-You can check the current global *console_loglevel* with::
+To change the default loglevel for all consoles, simply write the desired level
+to ``/proc/sys/kernel/console_loglevel``. For example::
 
-  $ cat /proc/sys/kernel/printk
-  4        4        1        7
+  # echo 5 > /proc/sys/kernel/console_loglevel
 
-The result shows the *current*, *default*, *minimum* and *boot-time-default* log
-levels.
-
-To change the current console_loglevel simply write the desired level to
-``/proc/sys/kernel/printk``. For example, to print all messages to the console::
-
-  # echo 8 > /proc/sys/kernel/printk
-
-Another way, using ``dmesg``::
-
-  # dmesg -n 5
-
-sets the console_loglevel to print KERN_WARNING (4) or more severe messages to
-console. See ``dmesg(1)`` for more information. Consoles with a per-console
-loglevel set will ignore it unless ``ignore_per_console_loglevel`` is set on
-the kernel command line or at
+This sets the console_loglevel to print KERN_WARNING (4) or more severe
+messages to console. Consoles with a per-console loglevel set will ignore it
+unless ``ignore_per_console_loglevel`` is set on the kernel command line or at
 ``/sys/module/printk/parameters/ignore_per_console_loglevel``.
 
 For more information on per-console loglevels, see

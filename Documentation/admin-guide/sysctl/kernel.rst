@@ -1103,6 +1103,22 @@ otherwise the 'doze' mode will be used.
 
 ==============================================================
 
+console_loglevel
+================
+
+Messages with a higher priority than this will be printed to consoles. A
+console can override this with a loglevel of its own, see
+Documentation/admin-guide/per-console-loglevel.rst. See ``man 2 syslog`` for
+more information on the different loglevels.
+
+Like ``dmesg --console-level``, writing this also turns console logging back
+on if it was turned off with ``dmesg --console-off``.
+
+default_message_loglevel
+========================
+
+Messages without an explicit priority will be printed with this priority.
+
 printk
 ======
 
@@ -1111,8 +1127,7 @@ The four values in printk denote: ``console_loglevel``,
 ``default_console_loglevel`` respectively.
 
 These values influence printk() behavior when printing or
-logging error messages. See '``man 2 syslog``' for more info on
-the different loglevels.
+logging error messages.
 
 ======================== =====================================
 console_loglevel         messages with a higher priority than
