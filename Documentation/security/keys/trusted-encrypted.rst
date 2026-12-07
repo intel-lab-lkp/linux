@@ -561,6 +561,11 @@ policy::
     TPMKey ::= SEQUENCE {
         type		OBJECT IDENTIFIER
         emptyAuth	[0] EXPLICIT BOOLEAN OPTIONAL
+        policy		[1] EXPLICIT SEQUENCE OF TPMPolicy OPTIONAL
+        secret		[2] EXPLICIT OCTET STRING OPTIONAL
+        authPolicy	[3] EXPLICIT SEQUENCE OF TPMAuthPolicy OPTIONAL
+        description	[4] EXPLICIT UTF8String OPTIONAL
+        rsaParent	[5] EXPLICIT BOOLEAN OPTIONAL
         parent		INTEGER
         pubkey		OCTET STRING
         privkey		OCTET STRING
@@ -579,33 +584,54 @@ available are::
                     RSA2048 or Elliptic Curve) which can be imported by a
                     TPM2_Import() operation.
 
-    2.23.133.10.1.5 TPM Sealed Data.  This is a set of data (up to 128
-                    bytes) which is sealed by the TPM.  It usually
-                    represents a symmetric key and must be unsealed before
-                    use.
+    2.23.133.10.1.5 TPM Sealed Data.  This holds 1 to 128 bytes of data
+                    which must be unsealed before use.
 
 The trusted key code only uses the TPM Sealed Data OID.
 
-emptyAuth is true if the key has well known authorization "".  If it
-is false or not present, the key requires an explicit authorization
-phrase.  This is used by most user space consumers to decide whether
-to prompt for a password.
+``emptyAuth`` is a hint to userspace about whether the object has an empty
+``authValue``. The kernel does not use it to authorize unseal.
 
-parent represents the parent key handle, either in the 0x81 MSO space,
-like 0x81000001 for the RSA primary storage key.  Userspace programmes
-also support specifying the primary handle in the 0x40 MSO space.  If
-this happens the Elliptic Curve variant of the primary key using the
-TCG defined template will be generated on the fly into a volatile
-object and used as the parent.  The current kernel code only supports
-the 0x81 MSO form.
+``parent`` is the parent handle. It can name an existing storage key, for
+example the persistent handle ``0x81000001``, or one of these hierarchies:
 
-pubkey is the binary representation of TPM2B_PRIVATE excluding the
-initial TPM2B header, which can be reconstructed from the ASN.1 octet
-string length.
+* Owner (``0x40000001``)
+* Endorsement (``0x4000000b``)
+* Platform (``0x4000000c``)
 
-privkey is the binary representation of TPM2B_PUBLIC excluding the
-initial TPM2B header which can be reconstructed from the ASN.1 octed
-string length.
+For a hierarchy handle, the kernel creates a transient ECC P-256 storage
+primary from the TCG H-2 template with empty hierarchy authorization. The
+kernel flushes the primary once it is no longer needed. RSA primary creation
+via ``rsaParent`` and TPMKey import via ``secret`` are not supported.
+
+``pubkey`` and ``privkey`` contain the complete marshalled ``TPM2B_PUBLIC``
+and ``TPM2B_PRIVATE``, respectively, including each two-byte size field.
+
+When ``policy`` is present, the kernel can load the sealed data without an
+externally prepared session. It validates up to eight commands and checks the
+computed SHA-256 policy digest against the object's public area before using
+the TPM. The sequence contains ``TPMPolicy`` entries::
+
+    TPMPolicy ::= SEQUENCE {
+        commandCode	[0] EXPLICIT INTEGER
+        commandPolicy	[1] EXPLICIT OCTET STRING
+    }
+
+``commandPolicy`` holds only the marshalled parameters, not the TPM command
+header or policy session handle. Supported commands are:
+
+* ``PolicyPCR`` (an explicit expected PCR digest is required)
+* ``PolicyAuthValue``
+* ``PolicyCommandCode``
+* ``PolicyLocality``
+* ``PolicyCounterTimer``
+* ``PolicyPassword`` (only when ``CONFIG_TCG_TPM2_HMAC`` is disabled)
+
+Provide the object authorization value with ``blobauth=`` when required by
+``PolicyAuthValue`` or ``PolicyPassword``. ``PolicyAuthValue`` uses HMAC
+authorization even when bus protection is disabled. ``PolicyPassword`` sends
+the authorization value in plaintext. With bus protection enabled, the kernel
+encrypts and authenticates the unseal response.
 
 DCP Blob Format
 ---------------
