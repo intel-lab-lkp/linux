@@ -587,11 +587,17 @@ void nfsd_cache_update(struct svc_rqst *rqstp, struct nfsd_cacherep *rp,
 
 	b = nfsd_cache_bucket_find(rp->c_key.k_xid, nn);
 
+	/* Don't cache XDR failures */
+	if (!statp) {
+		nfsd_reply_cache_free(b, rp, nn);
+		return;
+	}
+
 	len = resv->iov_len - ((char*)statp - (char*)resv->iov_base);
 	len >>= 2;
 
-	/* Don't cache excessive amounts of data and XDR failures */
-	if (!statp || len > (256 >> 2)) {
+	/* Don't cache excessive amounts of data */
+	if (len > (256 >> 2)) {
 		nfsd_reply_cache_free(b, rp, nn);
 		return;
 	}
