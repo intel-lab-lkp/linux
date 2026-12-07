@@ -774,7 +774,14 @@ int ath12k_htc_init(struct ath12k_base *ab)
 		htc->wmi_ep_count = 3;
 		break;
 	default:
-		htc->wmi_ep_count = ab->hw_params->max_radios;
+		/* The hardware mode is not known yet. A QCN9274 hw2.0 running
+		 * the single-MAC firmware image offers no WMI MAC1 service, so
+		 * asking for max_radios endpoints fails the whole start-up.
+		 */
+		if (ab->hw_rev == ATH12K_HW_QCN9274_HW20 && !ab->dualmac)
+			htc->wmi_ep_count = 1;
+		else
+			htc->wmi_ep_count = ab->hw_params->max_radios;
 		break;
 	}
 

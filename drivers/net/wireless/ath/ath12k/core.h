@@ -1154,6 +1154,8 @@ struct ath12k_base {
 	struct ath12k_hw_group *ag;
 	struct ath12k_wsi_info wsi_info;
 	enum ath12k_qmi_firmware_mode fw_mode;
+	/* the MHI firmware image chosen is the dual-MAC one */
+	bool dualmac;
 	struct ath12k_ftm_event_obj ftm_event_obj;
 	bool hw_group_ref;
 

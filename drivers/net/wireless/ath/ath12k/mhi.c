@@ -220,6 +220,8 @@ int ath12k_mhi_register(struct ath12k_pci *ab_pci)
 		}
 	}
 
+	ab->dualmac = dualmac;
+
 	if (!ab->hw_params->fw.unified_fw_image && dualmac) {
 		if (ab->fw.amss_dualmac_data && ab->fw.amss_dualmac_len > 0) {
 			/* use MHI firmware file from firmware-N.bin */
