@@ -1325,6 +1325,9 @@ static void idpf_txq_group_rel(struct idpf_q_vec_rsrc *rsrc)
 			txq_grp->txqs[j] = NULL;
 		}
 
+		kfree(txq_grp->txqs);
+		txq_grp->txqs = NULL;
+
 		if (!split)
 			continue;
 
@@ -1374,6 +1377,8 @@ static void idpf_rxq_grps_free(struct idpf_q_vec_rsrc *rsrc,
 				kfree(rx_qgrp->splitq.rxq_sets[j]);
 				rx_qgrp->splitq.rxq_sets[j] = NULL;
 			}
+			kfree(rx_qgrp->splitq.rxq_sets);
+			rx_qgrp->splitq.rxq_sets = NULL;
 
 			idpf_rxq_sw_queue_rel(rx_qgrp);
 			kfree(rx_qgrp->splitq.bufq_sets);
@@ -1384,6 +1389,8 @@ static void idpf_rxq_grps_free(struct idpf_q_vec_rsrc *rsrc,
 				kfree(rx_qgrp->singleq.rxqs[j]);
 				rx_qgrp->singleq.rxqs[j] = NULL;
 			}
+			kfree(rx_qgrp->singleq.rxqs);
+			rx_qgrp->singleq.rxqs = NULL;
 		}
 	}
 	kfree(rxq_grps);
@@ -1745,6 +1752,10 @@ static int idpf_txq_group_alloc(struct idpf_vport *vport,
 		struct idpf_txq_group *tx_qgrp = &rsrc->txq_grps[i];
 		struct idpf_adapter *adapter = vport->adapter;
 
+		tx_qgrp->txqs = kzalloc_objs(*tx_qgrp->txqs, num_txq);
+		if (!tx_qgrp->txqs)
+			goto err_alloc;
+
 		tx_qgrp->vport = vport;
 		tx_qgrp->num_txq = num_txq;
 
@@ -1839,6 +1850,13 @@ static int idpf_rxq_group_alloc(struct idpf_vport *vport,
 
 		rx_qgrp->vport = vport;
 		if (!idpf_is_queue_model_split(rsrc->rxq_model)) {
+			rx_qgrp->singleq.rxqs =
+				kzalloc_objs(*rx_qgrp->singleq.rxqs, num_rxq);
+			if (!rx_qgrp->singleq.rxqs) {
+				err = -ENOMEM;
+				goto err_alloc;
+			}
+
 			rx_qgrp->singleq.num_rxq = num_rxq;
 			for (unsigned int j = 0; j < num_rxq; j++) {
 				rx_qgrp->singleq.rxqs[j] = kzalloc_obj(*rx_qgrp->singleq.rxqs[j]);
@@ -1849,6 +1867,14 @@ static int idpf_rxq_group_alloc(struct idpf_vport *vport,
 			}
 			goto skip_splitq_rx_init;
 		}
+
+		rx_qgrp->splitq.rxq_sets =
+			kzalloc_objs(*rx_qgrp->splitq.rxq_sets, num_rxq);
+		if (!rx_qgrp->splitq.rxq_sets) {
+			err = -ENOMEM;
+			goto err_alloc;
+		}
+
 		rx_qgrp->splitq.num_rxq_sets = num_rxq;
 
 		for (unsigned int j = 0; j < num_rxq; j++) {
