@@ -137,6 +137,7 @@ struct pnfs_block_extent {
 	enum pnfs_block_extent_state be_state;	/* the state of this extent */
 #define EXTENT_WRITTEN		1
 #define EXTENT_COMMITTING	2
+#define EXTENT_RECLAIMING	3	/* in a reclaim after a server restart */
 	unsigned int	be_tag;
 };
 
@@ -147,6 +148,7 @@ struct pnfs_block_layout {
 	spinlock_t		bl_ext_lock;   /* Protects list manipulation */
 	bool			bl_scsi_layout;
 	u64			bl_lwb;
+	u64			bl_lwb_pending;	/* end of unacked writes */
 };
 
 static inline struct pnfs_block_layout *

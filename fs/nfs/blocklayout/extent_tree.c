@@ -500,6 +500,8 @@ ext_tree_mark_written(struct pnfs_block_layout *bl, sector_t start,
 out:
 	if (bl->bl_lwb < lwb)
 		bl->bl_lwb = lwb;
+	if (bl->bl_lwb_pending < lwb)
+		bl->bl_lwb_pending = lwb;
 	spin_unlock(&bl->bl_ext_lock);
 
 	__ext_put_deviceids(&tmp);
@@ -529,6 +531,37 @@ static void ext_tree_free_commitdata(struct nfs4_layoutcommit_args *arg,
 	}
 }
 
+/*
+ * Whether a commit carries the extent: one written and not yet committed,
+ * and for a reclaim after a server restart also one whose commit was in
+ * flight, which the restarted server has not acknowledged either.
+ */
+static bool ext_tree_uncommitted(struct pnfs_block_extent *be, bool reclaim)
+{
+	if (be->be_state != PNFS_BLOCK_INVALID_DATA)
+		return false;
+	return be->be_tag == EXTENT_WRITTEN ||
+	       (reclaim && be->be_tag == EXTENT_COMMITTING);
+}
+
+/*
+ * The last byte a commit reports as written. A commit takes bl_lwb. A
+ * reclaim also reports the end of the writes whose commit the server has
+ * not acknowledged, and keeps it until a commit succeeds. Caller holds
+ * bl_ext_lock.
+ */
+static u64 ext_tree_lastbyte(struct pnfs_block_layout *bl, bool reclaim)
+{
+	u64 lwb = bl->bl_lwb;
+
+	bl->bl_lwb = 0;
+	if (reclaim) {
+		lwb = max(lwb, bl->bl_lwb_pending);
+		bl->bl_lwb_pending = lwb;
+	}
+	return lwb ? lwb - 1 : U64_MAX;
+}
+
 static __be32 *encode_block_extent(struct pnfs_block_extent *be, __be32 *p)
 {
 	p = xdr_encode_opaque_fixed(p, be->be_device->deviceid.data,
@@ -553,6 +586,7 @@ static __be32 *encode_scsi_range(struct pnfs_block_extent *be, __be32 *p)
  * @buffer_size: size of the output buffer
  * @count: output pointer to the number of encoded extents
  * @lastbyte: output pointer to the last written byte
+ * @reclaim: encode for a reclaim after a server restart
  *
  * Return values:
  *   %0: Success, all required extents encoded, outputs are valid
@@ -560,14 +594,14 @@ static __be32 *encode_scsi_range(struct pnfs_block_extent *be, __be32 *p)
  */
 static int
 ext_tree_try_encode_commit(struct pnfs_block_layout *bl, __be32 *p,
-		size_t buffer_size, size_t *count, __u64 *lastbyte)
+		size_t buffer_size, size_t *count, __u64 *lastbyte,
+		bool reclaim)
 {
 	struct pnfs_block_extent *be;
 
 	spin_lock(&bl->bl_ext_lock);
 	for (be = ext_tree_first(&bl->bl_ext_rw); be; be = ext_tree_next(be)) {
-		if (be->be_state != PNFS_BLOCK_INVALID_DATA ||
-		    be->be_tag != EXTENT_WRITTEN)
+		if (!ext_tree_uncommitted(be, reclaim))
 			continue;
 
 		(*count)++;
@@ -577,18 +611,16 @@ ext_tree_try_encode_commit(struct pnfs_block_layout *bl, __be32 *p,
 		}
 	}
 	for (be = ext_tree_first(&bl->bl_ext_rw); be; be = ext_tree_next(be)) {
-		if (be->be_state != PNFS_BLOCK_INVALID_DATA ||
-		    be->be_tag != EXTENT_WRITTEN)
+		if (!ext_tree_uncommitted(be, reclaim))
 			continue;
 
 		if (bl->bl_scsi_layout)
 			p = encode_scsi_range(be, p);
 		else
 			p = encode_block_extent(be, p);
-		be->be_tag = EXTENT_COMMITTING;
+		be->be_tag = reclaim ? EXTENT_RECLAIMING : EXTENT_COMMITTING;
 	}
-	*lastbyte = (bl->bl_lwb != 0) ? bl->bl_lwb - 1 : U64_MAX;
-	bl->bl_lwb = 0;
+	*lastbyte = ext_tree_lastbyte(bl, reclaim);
 	spin_unlock(&bl->bl_ext_lock);
 
 	return 0;
@@ -601,6 +633,7 @@ ext_tree_try_encode_commit(struct pnfs_block_layout *bl, __be32 *p,
  * @buffer_size: size of the output buffer
  * @count: output pointer to the number of encoded extents
  * @lastbyte: output pointer to the last written byte
+ * @reclaim: encode for a reclaim after a server restart
  *
  * Return values:
  *   %0: Success, all required extents encoded, outputs are valid
@@ -608,15 +641,15 @@ ext_tree_try_encode_commit(struct pnfs_block_layout *bl, __be32 *p,
  */
 static int
 ext_tree_encode_commit(struct pnfs_block_layout *bl, __be32 *p,
-		size_t buffer_size, size_t *count, __u64 *lastbyte)
+		size_t buffer_size, size_t *count, __u64 *lastbyte,
+		bool reclaim)
 {
 	struct pnfs_block_extent *be, *be_prev;
 	int ret = 0;
 
 	spin_lock(&bl->bl_ext_lock);
 	for (be = ext_tree_first(&bl->bl_ext_rw); be; be = ext_tree_next(be)) {
-		if (be->be_state != PNFS_BLOCK_INVALID_DATA ||
-		    be->be_tag != EXTENT_WRITTEN)
+		if (!ext_tree_uncommitted(be, reclaim))
 			continue;
 
 		(*count)++;
@@ -630,12 +663,11 @@ ext_tree_encode_commit(struct pnfs_block_layout *bl, __be32 *p,
 			p = encode_scsi_range(be, p);
 		else
 			p = encode_block_extent(be, p);
-		be->be_tag = EXTENT_COMMITTING;
+		be->be_tag = reclaim ? EXTENT_RECLAIMING : EXTENT_COMMITTING;
 		be_prev = be;
 	}
 	if (!ret) {
-		*lastbyte = (bl->bl_lwb != 0) ? bl->bl_lwb - 1 : U64_MAX;
-		bl->bl_lwb = 0;
+		*lastbyte = ext_tree_lastbyte(bl, reclaim);
 	} else {
 		*lastbyte = be_prev->be_f_offset + be_prev->be_length;
 		*lastbyte <<= SECTOR_SHIFT;
@@ -650,8 +682,14 @@ ext_tree_encode_commit(struct pnfs_block_layout *bl, __be32 *p,
  * ext_tree_prepare_commit - encode extents that need to be committed
  * @arg: layout commit data
  *
+ * With @arg->reclaim set, for a LAYOUTCOMMIT with loca_reclaim set after a
+ * server restart, it also encodes the extents of a commit that was in
+ * flight, and reports the end of every write the server has not
+ * acknowledged as the last byte written.
+ *
  * Return values:
  *   %0: Success, all required extents are encoded
+ *   %-ENODATA: A reclaim with neither extents nor a size to reclaim
  *   %-ENOSPC: Some extents are encoded, but not all, due to RPC size limit
  *   %-ENOMEM: Out of memory, extents not encoded
  */
@@ -659,6 +697,7 @@ int
 ext_tree_prepare_commit(struct nfs4_layoutcommit_args *arg)
 {
 	struct pnfs_block_layout *bl = BLK_LO2EXT(NFS_I(arg->inode)->layout);
+	bool reclaim = arg->reclaim;
 	size_t count = 0, buffer_size = PAGE_SIZE;
 	__be32 *start_p;
 	int ret;
@@ -670,7 +709,7 @@ ext_tree_prepare_commit(struct nfs4_layoutcommit_args *arg)
 	arg->layoutupdate_pages = &arg->layoutupdate_page;
 
 	ret = ext_tree_try_encode_commit(bl, start_p + 1, buffer_size,
-			&count, &arg->lastbytewritten);
+			&count, &arg->lastbytewritten, reclaim);
 	if (unlikely(ret)) {
 		ext_tree_free_commitdata(arg, buffer_size);
 
@@ -691,7 +730,7 @@ ext_tree_prepare_commit(struct nfs4_layoutcommit_args *arg)
 		}
 
 		ret = ext_tree_encode_commit(bl, start_p + 1, buffer_size,
-				&count, &arg->lastbytewritten);
+				&count, &arg->lastbytewritten, reclaim);
 	}
 
 	*start_p = cpu_to_be32(count);
@@ -710,6 +749,12 @@ ext_tree_prepare_commit(struct nfs4_layoutcommit_args *arg)
 		}
 	}
 
+	/* Neither an extent nor a size the server has not acknowledged */
+	if (reclaim && !ret && !count && arg->lastbytewritten == U64_MAX) {
+		ext_tree_free_commitdata(arg, arg->layoutupdate_len);
+		return -ENODATA;
+	}
+
 	trace_bl_ext_tree_prepare_commit(ret, count,
 			arg->lastbytewritten, !!ret);
 	return ret;
@@ -721,6 +766,7 @@ ext_tree_mark_committed(struct nfs4_layoutcommit_args *arg, int status)
 	struct pnfs_block_layout *bl = BLK_LO2EXT(NFS_I(arg->inode)->layout);
 	struct rb_root *root = &bl->bl_ext_rw;
 	struct pnfs_block_extent *be;
+	unsigned int tag = arg->reclaim ? EXTENT_RECLAIMING : EXTENT_COMMITTING;
 	bool uncommitted = false;
 
 	dprintk("%s status %d\n", __func__, status);
@@ -730,7 +776,7 @@ ext_tree_mark_committed(struct nfs4_layoutcommit_args *arg, int status)
 	spin_lock(&bl->bl_ext_lock);
 	for (be = ext_tree_first(root); be; be = ext_tree_next(be)) {
 		if (be->be_state != PNFS_BLOCK_INVALID_DATA ||
-		    be->be_tag != EXTENT_COMMITTING)
+		    be->be_tag != tag)
 			continue;
 
 		if (status) {
@@ -750,9 +796,21 @@ ext_tree_mark_committed(struct nfs4_layoutcommit_args *arg, int status)
 		be = ext_try_to_merge_left(root, be);
 		be = ext_try_to_merge_right(root, be);
 	}
+	if (!status) {
+		for (be = ext_tree_first(root); be; be = ext_tree_next(be))
+			if (be->be_state == PNFS_BLOCK_INVALID_DATA &&
+			    be->be_tag)
+				break;
+		if (!be)
+			bl->bl_lwb_pending = 0;
+	}
 	spin_unlock(&bl->bl_ext_lock);
 
-	if (uncommitted) {
+	/*
+	 * A failed reclaim is sent again by the state manager, which records
+	 * the error itself when the server refuses it.
+	 */
+	if (uncommitted && !arg->reclaim) {
 		filemap_set_wb_err(arg->inode->i_mapping, -EIO);
 		errseq_set(&arg->inode->i_sb->s_wb_err, -EIO);
 	}
