@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <unistd.h>
 
 #include <linux/compiler.h>
 
@@ -618,6 +619,195 @@ static void test_mmio_during_vectoring(void)
 
 	kvm_vm_free(vm);
 }
+
+enum mmio_desc_op {
+	MMIO_DESC_LIDT,
+	MMIO_DESC_SIDT,
+	MMIO_DESC_LGDT,
+	MMIO_DESC_SGDT,
+	MMIO_DESC_NR,
+};
+
+#define MMIO_DESC_STRIDE	0x10
+#define MMIO_DESC_PTR(base, op)	((struct desc_ptr *)((base) + (op) * MMIO_DESC_STRIDE))
+#define IDT_ALIAS_GVA		0xffff812345678000ULL
+#define GDT_ALIAS_GVA		0x123456000ULL
+
+static void guest_code_descriptor_table_mmio(gva_t base)
+{
+	set_idt(MMIO_DESC_PTR(base, MMIO_DESC_LIDT));
+	asm volatile("sidt %0" : "=m" (*MMIO_DESC_PTR(base, MMIO_DESC_SIDT)));
+	asm volatile("lgdt %0" :: "m" (*MMIO_DESC_PTR(base, MMIO_DESC_LGDT)));
+	asm volatile("sgdt %0" : "=m" (*MMIO_DESC_PTR(base, MMIO_DESC_SGDT)));
+	GUEST_DONE();
+}
+
+static void test_descriptor_table_mmio(bool cross_page)
+{
+	/* Split the LIDT base field itself, after its first four bytes. */
+	const unsigned int ram_bytes = cross_page ? 2 + 4 : 0;
+	const gva_t base = MEM_REGION_GPA - ram_bytes;
+	const u16 full_coverage = (1U << sizeof(struct desc_ptr)) - 1;
+	struct desc_ptr expected[MMIO_DESC_NR] = {};
+	struct desc_ptr actual[MMIO_DESC_NR] = {};
+	u16 coverage[MMIO_DESC_NR] = {};
+	unsigned int exits = 0;
+	struct kvm_sregs sregs;
+	struct kvm_vcpu *vcpu;
+	struct kvm_run *run;
+	struct kvm_vm *vm;
+	int i;
+
+	pr_info("Testing descriptor table accesses to MMIO%s\n",
+		cross_page ? " with a cross-page LIDT operand" : "");
+
+	vm = vm_create_with_one_vcpu(&vcpu, guest_code_descriptor_table_mmio);
+	virt_map(vm, MEM_REGION_GPA, MEM_REGION_GPA, 1);
+	vcpu_args_set(vcpu, 1, base);
+	run = vcpu->run;
+
+	vcpu_sregs_get(vcpu, &sregs);
+	/* Give the two 10-byte stores different values in their final two bytes. */
+	expected[MMIO_DESC_LIDT].address = IDT_ALIAS_GVA;
+	expected[MMIO_DESC_LIDT].size = sregs.idt.limit + 0x100;
+	expected[MMIO_DESC_SIDT] = expected[MMIO_DESC_LIDT];
+	expected[MMIO_DESC_LGDT].address = GDT_ALIAS_GVA;
+	expected[MMIO_DESC_LGDT].size = sregs.gdt.limit + 0x100;
+	expected[MMIO_DESC_SGDT] = expected[MMIO_DESC_LGDT];
+	virt_map(vm, expected[MMIO_DESC_LIDT].address,
+		 addr_gva2gpa(vm, sregs.idt.base), 1);
+	virt_map(vm, expected[MMIO_DESC_LGDT].address,
+		 addr_gva2gpa(vm, sregs.gdt.base), 1);
+
+	if (cross_page) {
+		gva_t ram = vm_alloc_page(vm);
+
+		virt_map(vm, MEM_REGION_GPA - vm->page_size,
+			 addr_gva2gpa(vm, ram), 1);
+		memcpy(addr_gva2hva(vm, base), &expected[MMIO_DESC_LIDT], ram_bytes);
+	}
+
+	alarm(10);
+	while (1) {
+		struct ucall uc;
+		unsigned int op, len;
+		u64 offset, cmd;
+		u16 mask;
+
+		vcpu_run(vcpu);
+		if (run->exit_reason == KVM_EXIT_IO) {
+			cmd = get_ucall(vcpu, &uc);
+			if (cmd == UCALL_ABORT)
+				REPORT_GUEST_ASSERT(uc);
+			TEST_ASSERT(cmd == UCALL_DONE, "Unexpected ucall = %llu",
+				    (unsigned long long)cmd);
+			break;
+		}
+
+		TEST_ASSERT(run->exit_reason == KVM_EXIT_MMIO,
+			    "Unexpected exit reason = %u", run->exit_reason);
+		TEST_ASSERT(++exits <= 64, "Excessive MMIO exits");
+		len = run->mmio.len;
+		TEST_ASSERT(len && len <= 8, "Unexpected MMIO length = %u", len);
+		TEST_ASSERT(run->mmio.phys_addr >= MEM_REGION_GPA &&
+			    run->mmio.phys_addr < base + MMIO_DESC_NR * MMIO_DESC_STRIDE,
+			    "Unexpected MMIO GPA = 0x%llx", run->mmio.phys_addr);
+
+		offset = run->mmio.phys_addr - base;
+		op = offset / MMIO_DESC_STRIDE;
+		offset %= MMIO_DESC_STRIDE;
+		TEST_ASSERT(offset + len <= sizeof(struct desc_ptr),
+			    "Out-of-bounds MMIO at op %u offset %llu len %u",
+			    op, (unsigned long long)offset, len);
+		TEST_ASSERT(run->mmio.is_write == (op & 1),
+			    "Unexpected MMIO direction for op %u", op);
+
+		mask = ((1U << len) - 1) << offset;
+		TEST_ASSERT(!(coverage[op] & mask),
+			    "Overlapping MMIO fragment for op %u at offset %llu",
+			    op, (unsigned long long)offset);
+		coverage[op] |= mask;
+		if (run->mmio.is_write)
+			memcpy((u8 *)&actual[op] + offset, run->mmio.data, len);
+		else
+			memcpy(run->mmio.data, (u8 *)&expected[op] + offset, len);
+	}
+	alarm(0);
+
+	for (i = 0; i < MMIO_DESC_NR; i++) {
+		u16 expected_coverage = full_coverage;
+
+		if (i == MMIO_DESC_LIDT)
+			expected_coverage &= ~((1U << ram_bytes) - 1);
+		TEST_ASSERT(coverage[i] == expected_coverage,
+			    "MMIO coverage for op %d = 0x%x, expected 0x%x",
+			    i, coverage[i], expected_coverage);
+		if (i & 1)
+			TEST_ASSERT(!memcmp(&actual[i], &expected[i], sizeof(expected[i])),
+				    "Descriptor data mismatch for op %d", i);
+	}
+
+	vcpu_sregs_get(vcpu, &sregs);
+	TEST_ASSERT(sregs.idt.base == expected[MMIO_DESC_LIDT].address &&
+		    sregs.idt.limit == expected[MMIO_DESC_LIDT].size,
+		    "IDTR does not match the LIDT operand");
+	TEST_ASSERT(sregs.gdt.base == expected[MMIO_DESC_LGDT].address &&
+		    sregs.gdt.limit == expected[MMIO_DESC_LGDT].size,
+		    "GDTR does not match the LGDT operand");
+
+	kvm_vm_free(vm);
+}
+
+static __naked void guest_lidt32(bool fep)
+{
+	/* EDI selects FEP, EAX carries the expected fault IP into the handler. */
+	asm(".code32\n\t"
+	    "mov $1f, %eax\n\t"
+	    "test %edi, %edi\n\t"
+	    "jz 1f\n\t"
+	    KVM_FEP
+	    "1: lidtl 0\n\t"
+	    "ud2\n\t"
+	    ".code64");
+}
+
+static void guest_lidt32_gp_handler(struct ex_regs *regs)
+{
+	GUEST_ASSERT_EQ(regs->rip, regs->rax);
+	GUEST_ASSERT_EQ(regs->error_code, 0);
+	GUEST_DONE();
+}
+
+static void test_descriptor_table_limit(bool fep)
+{
+	struct kvm_vcpu *vcpu;
+	struct kvm_sregs sregs;
+	struct kvm_vm *vm;
+	struct ucall uc;
+	u64 cmd;
+
+	pr_info("Testing LIDT segment limit%s\n", fep ? " with forced emulation" : "");
+	vm = vm_create_with_one_vcpu(&vcpu, guest_lidt32);
+	vcpu_args_set(vcpu, 1, (u64)fep);
+	vm_install_exception_handler(vm, GP_VECTOR, guest_lidt32_gp_handler);
+	virt_map(vm, MEM_REGION_GPA, MEM_REGION_GPA, 1);
+	vcpu_sregs_get(vcpu, &sregs);
+	sregs.cs.l = 0;
+	sregs.cs.db = 1;
+	/* Only the first two bytes of the six-byte operand fit in DS. */
+	sregs.ds.base = MEM_REGION_GPA;
+	sregs.ds.g = 0;
+	sregs.ds.limit = 1;
+	vcpu_sregs_set(vcpu, &sregs);
+
+	vcpu_run(vcpu);
+	TEST_ASSERT_KVM_EXIT_REASON(vcpu, KVM_EXIT_IO);
+	cmd = get_ucall(vcpu, &uc);
+	if (cmd == UCALL_ABORT)
+		REPORT_GUEST_ASSERT(uc);
+	TEST_ASSERT_EQ(cmd, UCALL_DONE);
+	kvm_vm_free(vm);
+}
 #endif
 
 int main(int argc, char *argv[])
@@ -634,6 +824,11 @@ int main(int argc, char *argv[])
 	 */
 	test_zero_memory_regions();
 	test_mmio_during_vectoring();
+	test_descriptor_table_mmio(false);
+	test_descriptor_table_mmio(true);
+	test_descriptor_table_limit(false);
+	if (is_forced_emulation_enabled)
+		test_descriptor_table_limit(true);
 #endif
 
 	test_invalid_memory_region_flags();
