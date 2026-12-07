@@ -1491,29 +1491,30 @@ static void qgroup_iterator_clean(struct list_head *head)
 }
 
 /*
- * The easy accounting, we're updating qgroup relationship whose child qgroup
- * only has exclusive extents.
+ * Try to do the easy accounting.
  *
- * In this case, all exclusive extents will also be exclusive for parent, so
- * excl/rfer just get added/removed.
+ * If the qgroup is exclusively owned (no shared extent with other qgroup), then
+ * parent qgroup(s) only need a quick update on their numbers, and also update
+ * their reserved space.
  *
- * So is qgroup reservation space, which should also be added/removed to
- * parent.
- * Or when child tries to release reservation space, parent will underflow its
- * reservation (for relationship adding case).
+ * Otherwise, only update the parent's reserved space, and skip the number
+ * update, as the caller would soon mark the qgroup numbers inconsistent.
  *
  * Caller should hold fs_info->qgroup_lock.
  */
-static int __qgroup_excl_accounting(struct btrfs_fs_info *fs_info, u64 ref_root,
-				    struct btrfs_qgroup *src, int sign)
+static void qgroup_try_excl_accounting(struct btrfs_fs_info *fs_info,
+				       u64 dst_id, struct btrfs_qgroup *src,
+				       int sign)
 {
 	struct btrfs_qgroup *qgroup;
 	LIST_HEAD(qgroup_list);
 	u64 num_bytes = src->excl;
 	u64 num_bytes_cmpr = src->excl_cmpr;
-	int ret = 0;
+	bool fully_owned = src->rfer == src->excl &&
+			   !test_bit(BTRFS_QGROUP_STATUS_BIT_INCONSISTENT,
+				     &fs_info->qgroup_flags);
 
-	qgroup = find_qgroup_rb(fs_info, ref_root);
+	qgroup = find_qgroup_rb(fs_info, dst_id);
 	if (!qgroup)
 		goto out;
 
@@ -1521,28 +1522,28 @@ static int __qgroup_excl_accounting(struct btrfs_fs_info *fs_info, u64 ref_root,
 	list_for_each_entry(qgroup, &qgroup_list, iterator) {
 		struct btrfs_qgroup_list *glist;
 
-		qgroup->rfer += sign * num_bytes;
-		qgroup->rfer_cmpr += sign * num_bytes_cmpr;
-
-		WARN_ON(sign < 0 && qgroup->excl < num_bytes);
-		WARN_ON(sign < 0 && qgroup->excl_cmpr < num_bytes_cmpr);
-		qgroup->excl += sign * num_bytes;
-		qgroup->excl_cmpr += sign * num_bytes_cmpr;
-
 		if (sign > 0)
 			qgroup_rsv_add_by_qgroup(fs_info, qgroup, src);
 		else
 			qgroup_rsv_release_by_qgroup(fs_info, qgroup, src);
-		qgroup_dirty(fs_info, qgroup);
+
+		if (fully_owned) {
+			qgroup->rfer += sign * num_bytes;
+			qgroup->rfer_cmpr += sign * num_bytes_cmpr;
+
+			WARN_ON(sign < 0 && qgroup->excl < num_bytes);
+			WARN_ON(sign < 0 && qgroup->excl_cmpr < num_bytes_cmpr);
+			qgroup->excl += sign * num_bytes;
+			qgroup->excl_cmpr += sign * num_bytes_cmpr;
+			qgroup_dirty(fs_info, qgroup);
+		}
 
 		/* Append parent qgroups to @qgroup_list. */
 		list_for_each_entry(glist, &qgroup->groups, next_group)
 			qgroup_iterator_add(&qgroup_list, glist->group);
 	}
-	ret = 0;
 out:
 	qgroup_iterator_clean(&qgroup_list);
-	return ret;
 }
 
 
@@ -1555,7 +1556,6 @@ out:
  *
  * Return 0 for quick update, return >0 for need to full rescan
  * and mark INCONSISTENT flag.
- * Return < 0 for other error.
  */
 static int quick_update_accounting(struct btrfs_fs_info *fs_info,
 				   u64 src, u64 dst, int sign)
@@ -1566,12 +1566,10 @@ static int quick_update_accounting(struct btrfs_fs_info *fs_info,
 	qgroup = find_qgroup_rb(fs_info, src);
 	if (!qgroup)
 		goto out;
-	if (qgroup->excl == qgroup->rfer) {
-		ret = __qgroup_excl_accounting(fs_info, dst, qgroup, sign);
-		if (ret < 0)
-			goto out;
+	if (qgroup->excl == qgroup->rfer &&
+	    !test_bit(BTRFS_QGROUP_STATUS_BIT_INCONSISTENT, &fs_info->qgroup_flags))
 		ret = 0;
-	}
+	qgroup_try_excl_accounting(fs_info, dst, qgroup, sign);
 out:
 	if (ret)
 		qgroup_mark_inconsistent(fs_info,
