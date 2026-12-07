@@ -28,7 +28,33 @@ allOf:
               maximum: 1875
               default: 1500
 
-    else:
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: x-powers,axp192
+
+    then:
+      properties:
+        regulators:
+          properties:
+            x-powers,dcdc-freq:
+              minimum: 900
+              maximum: 2025
+              default: 1500
+
+  - if:
+      not:
+        properties:
+          compatible:
+            contains:
+              enum:
+                - x-powers,axp152
+                - x-powers,axp192
+                - x-powers,axp202
+                - x-powers,axp209
+
+    then:
       properties:
         regulators:
           properties:
@@ -43,6 +69,7 @@ allOf:
           contains:
             enum:
               - x-powers,axp152
+              - x-powers,axp192
               - x-powers,axp202
               - x-powers,axp209
 
@@ -212,6 +239,10 @@ properties:
     description: >
       LDO3 power supply node, if present.
 
+  ldoin-supply:
+    description: >
+      LDO2 and LDO3 power supply node on the AXP192, if present.
+
   ldo5in-supply:
     description: >
       LDO5 power supply node, if present.
@@ -286,7 +317,7 @@ properties:
           regulator-ramp-delay:
             description: >
               Only 800 and 1600 are valid for the DCDC2 and LDO3 regulators on
-              the AXP209.
+              the AXP209, and for the DCDC2 regulator on the AXP192.
 
           regulator-soft-start:
             description: >
