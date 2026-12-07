@@ -289,6 +289,44 @@ static const struct typec_altmode_ops cros_typec_altmode_ops = {
 	.vdm = cros_typec_altmode_vdm,
 };
 
+void cros_typec_altmode_disable_work(struct typec_altmode *altmode)
+{
+	struct cros_typec_altmode_data *adata;
+
+	if (!altmode || altmode->ops != &cros_typec_altmode_ops)
+		return;
+
+	adata = typec_altmode_get_drvdata(altmode);
+	if (!adata)
+		return;
+
+	disable_work_sync(&adata->work);
+
+	if (adata->sid == USB_TYPEC_DP_SID) {
+		struct cros_typec_dp_data *dp_data =
+			container_of(adata, struct cros_typec_dp_data, adata);
+
+		mutex_lock(&adata->lock);
+		dp_data->configured = false;
+		dp_data->pending_status_update = false;
+		mutex_unlock(&adata->lock);
+	}
+}
+
+void cros_typec_altmode_enable_work(struct typec_altmode *altmode)
+{
+	struct cros_typec_altmode_data *adata;
+
+	if (!altmode || altmode->ops != &cros_typec_altmode_ops)
+		return;
+
+	adata = typec_altmode_get_drvdata(altmode);
+	if (!adata)
+		return;
+
+	enable_work(&adata->work);
+}
+
 #if IS_ENABLED(CONFIG_TYPEC_DP_ALTMODE)
 int cros_typec_displayport_status_update(struct typec_altmode *altmode,
 					 struct typec_displayport_data *data)

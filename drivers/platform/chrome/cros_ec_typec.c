@@ -326,8 +326,17 @@ static void cros_typec_unregister_altmodes(struct cros_typec_data *typec, int po
 
 	head = is_partner ? &port->partner_mode_list : &port->plug_mode_list;
 	list_for_each_entry_safe(node, tmp, head, list) {
+		struct typec_altmode *port_amode = NULL;
+
 		list_del(&node->list);
+		if (is_partner) {
+			port_amode = (struct typec_altmode *)
+				typec_altmode_get_partner(node->amode);
+			cros_typec_altmode_disable_work(port_amode);
+		}
 		typec_unregister_altmode(node->amode);
+		if (is_partner)
+			cros_typec_altmode_enable_work(port_amode);
 		devm_kfree(typec->dev, node);
 	}
 }

@@ -48,4 +48,19 @@ cros_typec_register_thunderbolt(struct cros_typec_port *port,
 }
 #endif
 
+#if IS_ENABLED(CONFIG_CROS_EC_TYPEC_ALTMODES)
+void cros_typec_altmode_disable_work(struct typec_altmode *altmode);
+void cros_typec_altmode_enable_work(struct typec_altmode *altmode);
+#else
+static inline void
+cros_typec_altmode_disable_work(struct typec_altmode *altmode)
+{
+}
+
+static inline void
+cros_typec_altmode_enable_work(struct typec_altmode *altmode)
+{
+}
+#endif
+
 #endif /* __CROS_TYPEC_ALTMODE_H__ */
