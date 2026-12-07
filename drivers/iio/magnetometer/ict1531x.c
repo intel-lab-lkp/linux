@@ -98,6 +98,23 @@ struct ict1531x_state {
 	struct ict1531x_data sample __aligned(IIO_DMA_MINALIGN);
 };
 
+static int ict1531x_do_mrm(struct ict1531x_state *st)
+{
+	unsigned int reg_val;
+	int ret;
+
+	reg_val = ICT1531X_MODE_CTRL_MODE(ICT1531X_MODE_CTRL_MODE_MRM);
+	ret = regmap_write(st->map, ICT1531X_REG_MODE_CTRL, reg_val);
+	if (ret)
+		return ret;
+
+	/* wait 10 us and go back to sleep */
+	fsleep(10);
+
+	reg_val = ICT1531X_MODE_CTRL_MODE(ICT1531X_MODE_CTRL_MODE_SLEEP);
+	return regmap_write(st->map, ICT1531X_REG_MODE_CTRL, reg_val);
+}
+
 static int ict1531x_do_single_meas(struct ict1531x_state *st)
 {
 	unsigned int reg_val;
@@ -313,13 +330,43 @@ exit:
 	return count;
 }
 
+static ssize_t magnetic_reset_store(struct device *dev, struct device_attribute *attr,
+				    const char *buf, size_t len)
+{
+	struct iio_dev *indio_dev = dev_to_iio_dev(dev);
+	struct ict1531x_state *st = iio_priv(indio_dev);
+	bool mag_reset;
+	int ret;
+
+	if (kstrtobool(buf, &mag_reset) || !mag_reset)
+		return -EINVAL;
+
+	guard(mutex)(&st->lock);
+
+	ret = ict1531x_do_mrm(st);
+	if (ret)
+		return ret;
+
+	if (iio_buffer_enabled(indio_dev) && st->odr >= 0) {
+		ret = ict1531x_start_pulsed(st);
+		if (ret)
+			return ret;
+		/* init frame count for ignoring 1st value */
+		st->frame_cnt = -1;
+	}
+
+	return ret ? ret : len;
+}
+
 /* do not advertise 320Hz because it is not possible with single measurement */
 static IIO_CONST_ATTR_SAMP_FREQ_AVAIL("0 5 10 20 50 100 200");
 static IIO_DEV_ATTR_SAMP_FREQ(0644, ict1531x_samp_freq_show, ict1531x_samp_freq_store);
+static IIO_DEVICE_ATTR_WO(magnetic_reset, 0);
 
 static struct attribute *ict1531x_attributes[] = {
 	&iio_const_attr_sampling_frequency_available.dev_attr.attr,
 	&iio_dev_attr_sampling_frequency.dev_attr.attr,
+	&iio_dev_attr_magnetic_reset.dev_attr.attr,
 	NULL,
 };
 
@@ -460,7 +507,8 @@ static int ict1531x_init_chip(struct ict1531x_state *st)
 		return -ENODEV;
 	}
 
-	return ret;
+	/* launch MRM to finalize init */
+	return ict1531x_do_mrm(st);
 }
 
 static const struct regmap_config ict1531x_regmap_config = {
