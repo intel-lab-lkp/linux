@@ -12,12 +12,17 @@
 
 #include <linux/kernel.h>
 #include <linux/errno.h>
+#include <linux/moduleparam.h>
 #include <linux/slab.h>
 
 #include "zd_def.h"
 #include "zd_chip.h"
 #include "zd_mac.h"
 #include "zd_rf.h"
+
+static bool led = true;
+module_param(led, bool, 0444);
+MODULE_PARM_DESC(led, "enable led control on some systems (default 1 on)");
 
 void zd_chip_init(struct zd_chip *chip,
 	         struct ieee80211_hw *hw,
@@ -1312,6 +1317,9 @@ int zd_chip_control_leds(struct zd_chip *chip, enum led_status status)
 		[1] = { CR_LED },
 	};
 	u16 other_led;
+
+	if (!led)
+		status = ZD_LED_OFF;
 
 	mutex_lock(&chip->mutex);
 	r = zd_ioread16v_locked(chip, v, (const zd_addr_t *)a, ARRAY_SIZE(a));
