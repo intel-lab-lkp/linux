@@ -848,7 +848,7 @@ static const struct net_device_ops ioc3_netdev_ops = {
 
 static int ioc3eth_probe(struct platform_device *pdev)
 {
-	u32 sw_physid1, sw_physid2, vendor, model, rev;
+	u32 sw_physid1, sw_physid2, vendor, model, rev, ssram;
 	struct ioc3_private *ip;
 	struct net_device *dev;
 	struct resource *regs;
@@ -933,7 +933,6 @@ static int ioc3eth_probe(struct platform_device *pdev)
 		goto out_stop;
 	}
 
-	ioc3_mii_start(ip);
 	ioc3_ssram_disc(ip);
 	eth_hw_addr_set(dev, mac_addr);
 
@@ -946,26 +945,25 @@ static int ioc3eth_probe(struct platform_device *pdev)
 
 	sw_physid1 = ioc3_mdio_read(dev, ip->mii.phy_id, MII_PHYSID1);
 	sw_physid2 = ioc3_mdio_read(dev, ip->mii.phy_id, MII_PHYSID2);
+	ssram = ip->emcr & EMCR_BUFSIZ ? 128 : 64;
+
+	/* Off until the link timer's first run sets up the duplex */
+	netif_carrier_off(dev);
 
 	err = register_netdev(dev);
 	if (err)
 		goto out_stop;
-
-	mii_check_media(&ip->mii, 1, 1);
-	ioc3_setup_duplex(ip);
 
 	vendor = (sw_physid1 << 12) | (sw_physid2 >> 4);
 	model  = (sw_physid2 >> 4) & 0x3f;
 	rev    = sw_physid2 & 0xf;
 	netdev_info(dev, "Using PHY %d, vendor 0x%x, model %d, rev %d.\n",
 		    ip->mii.phy_id, vendor, model, rev);
-	netdev_info(dev, "IOC3 SSRAM has %d kbyte.\n",
-		    ip->emcr & EMCR_BUFSIZ ? 128 : 64);
+	netdev_info(dev, "IOC3 SSRAM has %d kbyte.\n", ssram);
 
 	return 0;
 
 out_stop:
-	timer_delete_sync(&ip->ioc3_timer);
 	if (ip->rxr)
 		dma_free_coherent(ip->dma_dev, RX_RING_SIZE, ip->rxr,
 				  ip->rxr_dma);
@@ -983,7 +981,6 @@ static void ioc3eth_remove(struct platform_device *pdev)
 	struct ioc3_private *ip = netdev_priv(dev);
 
 	unregister_netdev(dev);
-	timer_delete_sync(&ip->ioc3_timer);
 
 	dma_free_coherent(ip->dma_dev, RX_RING_SIZE, ip->rxr, ip->rxr_dma);
 	dma_free_coherent(ip->dma_dev, TX_RING_SIZE + SZ_16K - 1, ip->tx_ring, ip->txr_dma);
