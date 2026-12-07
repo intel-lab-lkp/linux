@@ -117,7 +117,7 @@ static void netvsc_subchan_work(struct work_struct *w)
 			netif_device_attach(rdev->ndev);
 		} else {
 			/* fallback to only primary channel */
-			for (i = 1; i < nvdev->num_chn; i++) {
+			for (i = 1; i < nvdev->num_napi; i++) {
 				struct netvsc_channel *nvchan =
 					&nvdev->chan_table[i];
 
@@ -131,6 +131,7 @@ static void netvsc_subchan_work(struct work_struct *w)
 				netif_napi_del(&nvchan->napi);
 			}
 
+			nvdev->num_napi = 1;
 			nvdev->max_chn = 1;
 			nvdev->num_chn = 1;
 		}
@@ -742,7 +743,7 @@ void netvsc_device_remove(struct hv_device *device)
 	RCU_INIT_POINTER(net_device_ctx->nvdev, NULL);
 
 	/* Disable NAPI and disassociate its context from the device. */
-	for (i = 0; i < net_device->num_chn; i++) {
+	for (i = 0; i < net_device->num_napi; i++) {
 		struct netvsc_channel *nvchan = &net_device->chan_table[i];
 
 		/* See also vmbus_reset_channel_cb(). */
@@ -757,9 +758,9 @@ void netvsc_device_remove(struct hv_device *device)
 					     NULL);
 			netif_queue_set_napi(ndev, i, NETDEV_QUEUE_TYPE_RX,
 					     NULL);
-			netvsc_napi_disable(nvchan);
 		}
 
+		netvsc_napi_disable(nvchan);
 		netif_napi_del(&nvchan->napi);
 	}
 
@@ -1853,6 +1854,7 @@ struct netvsc_device *netvsc_device_add(struct hv_device *device,
 
 	/* Enable NAPI handler before init callbacks */
 	netif_napi_add(ndev, &net_device->chan_table[0].napi, netvsc_poll);
+	net_device->num_napi = 1;
 	napi_enable(&net_device->chan_table[0].napi);
 	atomic_set(&net_device->chan_table[0].napi_enabled, 1);
 	netif_queue_set_napi(ndev, 0, NETDEV_QUEUE_TYPE_RX,
