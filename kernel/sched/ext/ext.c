@@ -4501,12 +4501,11 @@ void scx_rq_deactivate(struct rq *rq)
 	handle_hotplug(rq, false);
 }
 
-static bool check_rq_for_timeouts(struct rq *rq)
+static void check_rq_for_timeouts(struct rq *rq)
 {
 	struct scx_sched *sch;
 	struct task_struct *p;
 	struct rq_flags rf;
-	bool timed_out = false;
 
 	rq_lock_irqsave(rq, &rf);
 	sch = rcu_dereference_bh(scx_root);
@@ -4529,13 +4528,10 @@ static bool check_rq_for_timeouts(struct rq *rq)
 				   "%s[%d] failed to run for %u.%03us",
 				   p->comm, p->pid, dur_ms / 1000,
 				   dur_ms % 1000);
-			timed_out = true;
-			break;
 		}
 	}
 out_unlock:
 	rq_unlock_irqrestore(rq, &rf);
-	return timed_out;
 }
 
 static void scx_watchdog_workfn(struct work_struct *work)
@@ -4546,9 +4542,7 @@ static void scx_watchdog_workfn(struct work_struct *work)
 	WRITE_ONCE(scx_watchdog_timestamp, jiffies);
 
 	for_each_online_cpu(cpu) {
-		if (unlikely(check_rq_for_timeouts(cpu_rq(cpu))))
-			break;
-
+		check_rq_for_timeouts(cpu_rq(cpu));
 		cond_resched();
 	}
 
