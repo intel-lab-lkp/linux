@@ -5601,6 +5601,23 @@ static void pci_bus_unlock_snapshot(struct pci_bus_lock_context *context)
 		pci_dev_unlock(context->devs[--context->nr_locked]);
 }
 
+/* Return 1 on successful lock, 0 on contention */
+static int pci_bus_trylock_snapshot(struct pci_bus_lock_context *context)
+{
+	while (context->nr_locked < context->nr_devs) {
+		if (!pci_dev_trylock(context->devs[context->nr_locked]))
+			break;
+		context->nr_locked++;
+	}
+
+	if (context->nr_locked == context->nr_devs)
+		return 1;
+
+	/* Contended: give back exactly the devices that were locked */
+	pci_bus_unlock_snapshot(context);
+	return 0;
+}
+
 static void pci_bus_lock_snapshot_free(struct pci_bus_lock_context *context)
 {
 	size_t i;
@@ -5855,20 +5872,24 @@ static int pci_bus_reset(struct pci_bus *bus, bool probe)
  */
 static int pci_try_reset_bus(struct pci_bus *bus)
 {
+	struct pci_bus_lock_context context;
 	int rc;
 
-	rc = pci_bus_reset(bus, PCI_RESET_PROBE);
+	rc = pci_bus_reset_snapshot(bus, &context, PCI_RESET_DO_RESET);
 	if (rc)
 		return rc;
 
-	if (pci_bus_trylock(bus)) {
+	if (pci_bus_trylock_snapshot(&context)) {
 		pci_bus_save_and_disable_locked(bus);
 		might_sleep();
 		rc = pci_bridge_secondary_bus_reset(bus->self);
 		pci_bus_restore_locked(bus);
-		pci_bus_unlock(bus);
-	} else
+		pci_bus_unlock_snapshot(&context);
+	} else {
 		rc = -EAGAIN;
+	}
+
+	pci_bus_lock_snapshot_free(&context);
 
 	return rc;
 }
