@@ -20,16 +20,21 @@ static inline int unwind_user_word_size(struct pt_regs *regs)
 #ifdef CONFIG_HAVE_UNWIND_USER_FP
 
 #define ARCH_INIT_USER_FP_FRAME(ws)			\
+	.cfa_rule	= UNWIND_USER_CFA_FP,		\
 	.cfa_off	=  2*(ws),			\
+	.sp_rule	= UNWIND_USER_REG_SAME,		\
+	.ra_rule	= UNWIND_USER_REG_OFFSET,	\
 	.ra_off		= -1*(ws),			\
-	.fp_off		= -2*(ws),			\
-	.use_fp		= true,
+	.fp_rule	= UNWIND_USER_REG_OFFSET,	\
+	.fp_off		= -2*(ws),
 
 #define ARCH_INIT_USER_FP_ENTRY_FRAME(ws)		\
+	.cfa_rule	= UNWIND_USER_CFA_SP,		\
 	.cfa_off	=  1*(ws),			\
+	.sp_rule	= UNWIND_USER_REG_SAME,		\
+	.ra_rule	= UNWIND_USER_REG_OFFSET,	\
 	.ra_off		= -1*(ws),			\
-	.fp_off		= 0,				\
-	.use_fp		= false,
+	.fp_rule	= UNWIND_USER_REG_SAME,
 
 static inline bool unwind_user_at_function_start(struct pt_regs *regs)
 {
