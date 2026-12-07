@@ -502,6 +502,18 @@ static int ext4_destroy_inline_data_nolock(handle_t *handle,
 	}
 	ext4_clear_inode_flag(inode, EXT4_INODE_INLINE_DATA);
 
+	/*
+	 * Converting inline data changes the interpretation of i_block
+	 * and removes the system.data xattr. Some conversion paths then
+	 * allocate blocks and track ADD_RANGE records after the inline flag
+	 * has been cleared. During recovery, these records may be replayed
+	 * against the old inline inode, interpreting file contents as block
+	 * pointers and aborting journal recovery.
+	 *
+	 * Force a full commit of the conversion transaction.
+	 */
+	ext4_fc_mark_ineligible(inode->i_sb, EXT4_FC_REASON_XATTR, handle);
+
 	get_bh(is.iloc.bh);
 	error = ext4_mark_iloc_dirty(handle, inode, &is.iloc);
 
