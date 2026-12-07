@@ -51,6 +51,7 @@ nxpwifi_ret_sta_get_hw_spec(struct nxpwifi_private *priv,
 	struct hw_spec_secure_boot_uuid *sb_uuid;
 	u16 resp_size, api_id;
 	int i, left_len, parsed_len = 0;
+	int tlv_len;
 
 	adapter->fw_cap_info = le32_to_cpu(hw_spec->fw_cap_info);
 
@@ -89,12 +90,17 @@ nxpwifi_ret_sta_get_hw_spec(struct nxpwifi_private *priv,
 		adapter->is_hw_11ac_capable = false;
 	}
 
-	resp_size = le16_to_cpu(resp->size) - S_DS_GEN;
-	if (resp_size > sizeof(struct host_cmd_ds_get_hw_spec)) {
+	resp_size = le16_to_cpu(resp->size);
+	if (resp_size > S_DS_GEN + sizeof(struct host_cmd_ds_get_hw_spec)) {
 		/* we have variable HW SPEC information */
-		left_len = resp_size - sizeof(struct host_cmd_ds_get_hw_spec);
+		left_len = resp_size - S_DS_GEN -
+			   sizeof(struct host_cmd_ds_get_hw_spec);
 		while (left_len > sizeof(struct nxpwifi_ie_types_header)) {
 			tlv = (void *)&hw_spec->tlv + parsed_len;
+			tlv_len = sizeof(*tlv) + le16_to_cpu(tlv->len);
+			if (tlv_len > left_len)
+				break;
+
 			switch (le16_to_cpu(tlv->type)) {
 			case TLV_TYPE_API_REV:
 				api_rev = (struct hw_spec_api_rev *)tlv;
