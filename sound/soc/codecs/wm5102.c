@@ -1982,6 +1982,8 @@ static void wm5102_component_remove(struct snd_soc_component *component)
 {
 	struct wm5102_priv *priv = snd_soc_component_get_drvdata(component);
 
+	arizona_jack_set_jack(component, NULL, NULL);
+
 	wm_adsp2_component_remove(&priv->core.adsp[0], component);
 
 	priv->core.arizona->dapm = NULL;
@@ -2117,10 +2119,10 @@ static int wm5102_probe(struct platform_device *pdev)
 	if (ret < 0)
 		goto err_dsp_irq;
 
-	ret = devm_snd_soc_register_component(&pdev->dev,
-					      &soc_component_dev_wm5102,
-					      wm5102_dai,
-					      ARRAY_SIZE(wm5102_dai));
+	ret = snd_soc_register_component(&pdev->dev,
+					 &soc_component_dev_wm5102,
+					 wm5102_dai,
+					 ARRAY_SIZE(wm5102_dai));
 	if (ret < 0) {
 		dev_err(&pdev->dev, "Failed to register component: %d\n", ret);
 		goto err_spk_irqs;
@@ -2144,6 +2146,8 @@ static void wm5102_remove(struct platform_device *pdev)
 {
 	struct wm5102_priv *wm5102 = platform_get_drvdata(pdev);
 	struct arizona *arizona = wm5102->core.arizona;
+
+	snd_soc_unregister_component(&pdev->dev);
 
 	pm_runtime_disable(&pdev->dev);
 

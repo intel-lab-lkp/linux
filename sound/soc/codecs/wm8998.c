@@ -1301,6 +1301,8 @@ static void wm8998_component_remove(struct snd_soc_component *component)
 {
 	struct wm8998_priv *priv = snd_soc_component_get_drvdata(component);
 
+	arizona_jack_set_jack(component, NULL, NULL);
+
 	priv->core.arizona->dapm = NULL;
 }
 
@@ -1382,10 +1384,10 @@ static int wm8998_probe(struct platform_device *pdev)
 	if (ret < 0)
 		goto err_pm_disable;
 
-	ret = devm_snd_soc_register_component(&pdev->dev,
-					      &soc_component_dev_wm8998,
-					      wm8998_dai,
-					      ARRAY_SIZE(wm8998_dai));
+	ret = snd_soc_register_component(&pdev->dev,
+					 &soc_component_dev_wm8998,
+					 wm8998_dai,
+					 ARRAY_SIZE(wm8998_dai));
 	if (ret < 0) {
 		dev_err(&pdev->dev, "Failed to register component: %d\n", ret);
 		goto err_spk_irqs;
@@ -1406,6 +1408,8 @@ static void wm8998_remove(struct platform_device *pdev)
 {
 	struct wm8998_priv *wm8998 = platform_get_drvdata(pdev);
 	struct arizona *arizona = wm8998->core.arizona;
+
+	snd_soc_unregister_component(&pdev->dev);
 
 	pm_runtime_disable(&pdev->dev);
 

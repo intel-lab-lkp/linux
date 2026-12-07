@@ -1077,6 +1077,8 @@ static void wm8997_component_remove(struct snd_soc_component *component)
 {
 	struct wm8997_priv *priv = snd_soc_component_get_drvdata(component);
 
+	arizona_jack_set_jack(component, NULL, NULL);
+
 	priv->core.arizona->dapm = NULL;
 }
 
@@ -1166,10 +1168,10 @@ static int wm8997_probe(struct platform_device *pdev)
 	if (ret < 0)
 		goto err_jack_codec_dev;
 
-	ret = devm_snd_soc_register_component(&pdev->dev,
-					      &soc_component_dev_wm8997,
-					      wm8997_dai,
-					      ARRAY_SIZE(wm8997_dai));
+	ret = snd_soc_register_component(&pdev->dev,
+					 &soc_component_dev_wm8997,
+					 wm8997_dai,
+					 ARRAY_SIZE(wm8997_dai));
 	if (ret < 0) {
 		dev_err(&pdev->dev, "Failed to register component: %d\n", ret);
 		goto err_spk_irqs;
@@ -1190,6 +1192,8 @@ static void wm8997_remove(struct platform_device *pdev)
 {
 	struct wm8997_priv *wm8997 = platform_get_drvdata(pdev);
 	struct arizona *arizona = wm8997->core.arizona;
+
+	snd_soc_unregister_component(&pdev->dev);
 
 	pm_runtime_disable(&pdev->dev);
 
