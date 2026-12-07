@@ -91,4 +91,5 @@ bam_prep_ce(struct bam_cmd_element *bam_ce, u32 addr,
  * format of the control words is controller specific.
  */
 #define BAM_DMA_PREP_CMD	BIT(30)
+#define BAM_DMA_PREP_IMM_CMD	BIT(31)
 #endif
