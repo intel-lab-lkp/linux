@@ -181,10 +181,17 @@ static void pci_clip_resource_to_region(struct pci_bus *bus,
 	if (r.end > region->end)
 		r.end = region->end;
 
-	if (r.end < r.start)
-		res->end = res->start - 1;
-	else
+	if (r.end < r.start) {
+		/*
+		 * The resource does not intersect the region.  Use an
+		 * empty range that does not underflow when res->start
+		 * is zero.
+		 */
+		res->start = 1;
+		res->end = 0;
+	} else {
 		pcibios_bus_to_resource(bus, res, &r);
+	}
 }
 
 static int pci_bus_alloc_from_region(struct pci_bus *bus, struct resource *res,
@@ -221,6 +228,8 @@ static int pci_bus_alloc_from_region(struct pci_bus *bus, struct resource *res,
 
 		avail = *r;
 		pci_clip_resource_to_region(bus, &avail, region);
+		if (avail.end < avail.start)
+			continue;
 
 		/*
 		 * "min" is typically PCIBIOS_MIN_IO or PCIBIOS_MIN_MEM to
