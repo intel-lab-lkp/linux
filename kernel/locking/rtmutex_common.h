@@ -81,6 +81,9 @@ struct rt_wake_q_head {
 extern void rt_mutex_init_proxy_locked(struct rt_mutex_base *lock,
 				       struct task_struct *proxy_owner)
 	__must_hold(&lock->wait_lock);
+extern void rt_mutex_boost_set_owner(struct rt_mutex_base *lock,
+				     struct task_struct *proxy_owner)
+	__must_hold(&lock->wait_lock);
 
 extern void rt_mutex_proxy_unlock(struct rt_mutex_base *lock)
 	__must_hold(&lock->wait_lock);
