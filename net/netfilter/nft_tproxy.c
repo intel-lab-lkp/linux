@@ -226,28 +226,13 @@ static int nft_tproxy_init(const struct nft_ctx *ctx,
 	switch (priv->family) {
 	case NFPROTO_IPV4:
 		alen = sizeof_field(union nf_inet_addr, in);
-		err = nf_defrag_ipv4_enable(ctx->net);
-		if (err)
-			return err;
 		break;
 #if IS_ENABLED(CONFIG_NF_TABLES_IPV6)
 	case NFPROTO_IPV6:
 		alen = sizeof_field(union nf_inet_addr, in6);
-		err = nf_defrag_ipv6_enable(ctx->net);
-		if (err)
-			return err;
 		break;
 #endif
 	case NFPROTO_UNSPEC:
-		/* No address is specified here */
-		err = nf_defrag_ipv4_enable(ctx->net);
-		if (err)
-			return err;
-#if IS_ENABLED(CONFIG_NF_TABLES_IPV6)
-		err = nf_defrag_ipv6_enable(ctx->net);
-		if (err)
-			return err;
-#endif
 		break;
 	default:
 		return -EOPNOTSUPP;
@@ -267,7 +252,28 @@ static int nft_tproxy_init(const struct nft_ctx *ctx,
 			return err;
 	}
 
-	return 0;
+	switch (priv->family) {
+	case NFPROTO_IPV4:
+		return nf_defrag_ipv4_enable(ctx->net);
+#if IS_ENABLED(CONFIG_NF_TABLES_IPV6)
+	case NFPROTO_IPV6:
+		return nf_defrag_ipv6_enable(ctx->net);
+#endif
+	case NFPROTO_UNSPEC:
+		err = nf_defrag_ipv4_enable(ctx->net);
+		if (err)
+			return err;
+#if IS_ENABLED(CONFIG_NF_TABLES_IPV6)
+		err = nf_defrag_ipv6_enable(ctx->net);
+		if (err) {
+			nf_defrag_ipv4_disable(ctx->net);
+			return err;
+		}
+#endif
+		return 0;
+	}
+
+	return -EOPNOTSUPP;
 }
 
 static void nft_tproxy_destroy(const struct nft_ctx *ctx,
