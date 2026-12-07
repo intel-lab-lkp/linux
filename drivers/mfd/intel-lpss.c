@@ -296,14 +296,15 @@ static int intel_lpss_register_clock_divider(struct intel_lpss *lpss,
 	int ret;
 
 	snprintf(name, sizeof(name), "%s-enable", devname);
-	tmp = clk_register_gate(NULL, name, __clk_get_name(tmp), 0,
+	tmp = clk_register_gate(lpss->dev, name, __clk_get_name(tmp), 0,
 				lpss->priv, 0, 0, NULL);
 	if (IS_ERR(tmp))
 		return PTR_ERR(tmp);
 
 	snprintf(name, sizeof(name), "%s-div", devname);
-	tmp = clk_register_fractional_divider(NULL, name, __clk_get_name(tmp),
-					      0, lpss->priv, 1, 15, 16, 15,
+	tmp = clk_register_fractional_divider(lpss->dev, name,
+					      __clk_get_name(tmp), 0,
+					      lpss->priv, 1, 15, 16, 15,
 					      CLK_FRAC_DIVIDER_POWER_OF_TWO_PS,
 					      NULL);
 	if (IS_ERR(tmp))
@@ -317,7 +318,7 @@ static int intel_lpss_register_clock_divider(struct intel_lpss *lpss,
 	}
 
 	snprintf(name, sizeof(name), "%s-update", devname);
-	tmp = clk_register_gate(NULL, name, __clk_get_name(tmp),
+	tmp = clk_register_gate(lpss->dev, name, __clk_get_name(tmp),
 				CLK_SET_RATE_PARENT, lpss->priv, 31, 0, NULL);
 	if (IS_ERR(tmp))
 		return PTR_ERR(tmp);
@@ -337,7 +338,7 @@ static int intel_lpss_register_clock(struct intel_lpss *lpss)
 		return 0;
 
 	/* Root clock */
-	clk = clk_register_fixed_rate(NULL, dev_name(lpss->dev), NULL, 0,
+	clk = clk_register_fixed_rate(lpss->dev, dev_name(lpss->dev), NULL, 0,
 				      lpss->info->clk_rate);
 	if (IS_ERR(clk))
 		return PTR_ERR(clk);
