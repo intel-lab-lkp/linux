@@ -180,26 +180,139 @@ static inline unsigned int compute_best_pgsize(struct pt_state *pts,
 				      pts->range->va, pts->range->last_va, oa);
 }
 
-static __always_inline int __do_iova_to_phys(struct pt_range *range, void *arg,
-					     unsigned int level,
-					     struct pt_table_p *table,
-					     pt_level_fn_t descend_fn)
+struct iova_to_phys_length_data {
+	pt_oaddr_t phys;
+	pt_vaddr_t seg_end;
+	pt_vaddr_t last_va;
+	bool want_length;
+};
+
+static __always_inline int __do_iova_to_phys_length(struct pt_range *range,
+						    void *arg,
+						    unsigned int level,
+						    struct pt_table_p *table,
+						    pt_level_fn_t descend_fn)
 {
 	struct pt_state pts = pt_init(range, level, table);
-	pt_oaddr_t *res = arg;
+	struct iova_to_phys_length_data *data = arg;
+	unsigned int entry_lg2sz;
+	pt_vaddr_t entry_sz;
+	pt_vaddr_t seg_start;
+	pt_oaddr_t expected_oa;
 
 	switch (pt_load_single_entry(&pts)) {
-	case PT_ENTRY_EMPTY:
-		return -ENOENT;
+	case PT_ENTRY_OA:
+		break;
 	case PT_ENTRY_TABLE:
 		return pt_descend(&pts, arg, descend_fn);
-	case PT_ENTRY_OA:
-		*res = pt_entry_oa_exact(&pts);
-		return 0;
+	default:
+		return -ENOENT;
 	}
-	return -ENOENT;
+
+	data->phys = pt_entry_oa_exact(&pts);
+
+	/*
+	 * Without a length request only this entry is translated, skip
+	 * the accumulation scan entirely.
+	 */
+	if (!data->want_length)
+		return 0;
+
+	entry_lg2sz = pt_entry_oa_lg2sz(&pts);
+	entry_sz = log2_to_int(entry_lg2sz);
+	seg_start = log2_set_mod(range->va, 0, entry_lg2sz);
+	data->seg_end = seg_start + entry_sz;
+
+	/*
+	 * Scan the remaining entries at this level. The walk may be
+	 * at the top level for formats that support top-level leaf
+	 * entries (e.g. BCM2712's 4MB leaf at level 1). The number
+	 * of items in the table is used as the scan upper bound.
+	 */
+	pts.end_index = log2_to_int_t(unsigned int, pt_num_items_lg2(&pts));
+	expected_oa = pt_entry_oa(&pts) + entry_sz;
+	pt_next_entry(&pts);
+
+	while (pts.index < pts.end_index && data->seg_end <= data->last_va) {
+		pt_load_entry(&pts);
+		if (pts.type != PT_ENTRY_OA)
+			break;
+		if (pt_entry_oa_lg2sz(&pts) != entry_lg2sz)
+			break;
+		if (pt_entry_oa(&pts) != expected_oa)
+			break;
+		data->seg_end += entry_sz;
+		expected_oa += entry_sz;
+		pt_next_entry(&pts);
+	}
+
+	return 0;
 }
-PT_MAKE_LEVELS(__iova_to_phys, __do_iova_to_phys);
+
+PT_MAKE_LEVELS(__iova_to_phys_length, __do_iova_to_phys_length);
+
+/**
+ * iova_to_phys_length() - Translate an IOVA returning phys and length
+ * @domain: Table to query
+ * @iova: IO virtual address to query
+ * @last_iova: Last IO virtual address to translate (inclusive)
+ * @mapped_length: Output for the contiguous mapped length in bytes
+ *
+ * Walk the IOMMU page table to translate @iova to a physical address while
+ * also returning the length of the physically contiguous mapping through
+ * @mapped_length. The walk is like unmap: it keeps walking entries and stops
+ * walking when it hits a physical address discontiguity, the stop point
+ * defines the result length.
+ *
+ * @iova may have any alignment, the returned physical address is adjusted
+ * with any sub page offset, and the length is measured from @iova to the end
+ * of the contiguous segment, clamped to @last_iova. When @mapped_length is
+ * NULL the accumulation is skipped and only a single entry is translated.
+ *
+ * Context: The caller must hold a read range lock that includes @iova.
+ *
+ * Return: The physical address, or PHYS_ADDR_MAX if there is no translation
+ * for the given iova.
+ */
+phys_addr_t DOMAIN_NS(iova_to_phys_length)(struct iommu_domain *domain,
+					   dma_addr_t iova,
+					   dma_addr_t last_iova,
+					   size_t *mapped_length)
+{
+	struct pt_iommu *iommu_table =
+		container_of(domain, struct pt_iommu, domain);
+	struct iova_to_phys_length_data data = {
+		.want_length = mapped_length,
+		.last_va = last_iova,
+	};
+	struct pt_range range;
+	int ret;
+
+	if (WARN_ON_ONCE(iova > last_iova))
+		return PHYS_ADDR_MAX;
+
+	ret = make_range(common_from_iommu(iommu_table), &range, iova, 1);
+	/*
+	 * 41cdc2a3d41b ("iommupt: Return zero for invalid iova_to_phys()
+	 * ranges") noted "PHYS_ADDR_MAX would be a better error code".
+	 * The length returning API implements exactly that.
+	 */
+	if (ret)
+		return PHYS_ADDR_MAX;
+
+	ret = pt_walk_range(&range, __iova_to_phys_length, &data);
+	if (ret)
+		return PHYS_ADDR_MAX;
+
+	if (mapped_length) {
+		size_t maxlen = iommu_iova_range_len(iova, last_iova);
+
+		*mapped_length = min_t(size_t, (size_t)(data.seg_end - iova),
+				       maxlen);
+	}
+	return data.phys;
+}
+EXPORT_SYMBOL_NS_GPL(DOMAIN_NS(iova_to_phys_length), "GENERIC_PT_IOMMU");
 
 /**
  * iova_to_phys() - Return the output address for the given IOVA
@@ -216,21 +329,10 @@ PT_MAKE_LEVELS(__iova_to_phys, __do_iova_to_phys);
 phys_addr_t DOMAIN_NS(iova_to_phys)(struct iommu_domain *domain,
 				    dma_addr_t iova)
 {
-	struct pt_iommu *iommu_table =
-		container_of(domain, struct pt_iommu, domain);
-	struct pt_range range;
-	pt_oaddr_t res;
-	int ret;
+	phys_addr_t phys = DOMAIN_NS(iova_to_phys_length)(domain, iova, iova,
+							  NULL);
 
-	ret = make_range(common_from_iommu(iommu_table), &range, iova, 1);
-	if (ret)
-		return 0;
-
-	ret = pt_walk_range(&range, __iova_to_phys, &res);
-	/* PHYS_ADDR_MAX would be a better error code */
-	if (ret)
-		return 0;
-	return res;
+	return (phys == PHYS_ADDR_MAX) ? 0 : phys;
 }
 EXPORT_SYMBOL_NS_GPL(DOMAIN_NS(iova_to_phys), "GENERIC_PT_IOMMU");
 
