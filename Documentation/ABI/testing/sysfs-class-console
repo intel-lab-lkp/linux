@@ -1,0 +1,6 @@
+What:		/sys/class/console/
+Date:		November 2026
+Contact:	Chris Down <chris@chrisdown.name>
+Description:	Interface for viewing and setting per-console attributes. Each
+		registered console has a directory here, named after the
+		console and its index (for example, ttyS0).

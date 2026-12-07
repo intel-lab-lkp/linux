@@ -35,6 +35,9 @@ int devkmsg_sysctl_set_loglvl(const struct ctl_table *table, int write,
 
 #ifdef CONFIG_PRINTK
 
+void console_register_device(struct console *new);
+void console_setup_class(void);
+
 #ifdef CONFIG_PRINTK_CALLER
 #define PRINTK_PREFIX_MAX	48
 #else
@@ -161,6 +164,9 @@ static inline bool nbcon_legacy_emit_next_record(struct console *con, bool *hand
 						 int cookie, bool use_atomic) { return false; }
 static inline void nbcon_kthread_wake(struct console *con) { }
 static inline void nbcon_kthreads_wake(void) { }
+
+static inline void console_register_device(struct console *new) { }
+static inline void console_setup_class(void) { }
 
 #endif /* CONFIG_PRINTK */
 
