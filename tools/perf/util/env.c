@@ -14,6 +14,7 @@
 #include "cgroup.h"
 #include <api/fs/fs.h>
 #include <errno.h>
+#include <pthread.h>
 #include <sys/utsname.h>
 #include <stdlib.h>
 #include <string.h>
@@ -247,6 +248,22 @@ void free_cpu_domain_info(struct cpu_domain_map **cd_map, u32 schedstat_version,
 	zfree(&cd_map);
 }
 
+static struct perf_env __host_env = {
+#ifdef HAVE_LIBBPF_SUPPORT
+	.bpf_progs = {
+		.lock = __PERF_RWSEM_INITIALIZER,
+		.infos = RB_ROOT,
+		.btfs = RB_ROOT,
+	},
+#endif
+	.cgroups = {
+		.lock = __PERF_RWSEM_INITIALIZER,
+		.tree = RB_ROOT,
+	},
+	.kernel_is_64_bit = -1,
+	.lock = { .lock = __PERF_MUTEX_INITIALIZER },
+};
+
 void perf_env__exit(struct perf_env *env)
 {
 	int i, j;
@@ -316,6 +333,11 @@ void perf_env__init(struct perf_env *env)
 	mutex_init(&env->lock);
 }
 
+struct perf_env *host_env(void)
+{
+	return &__host_env;
+}
+
 static const char *uts_machine(void)
 {
 	static struct utsname uts;
@@ -324,27 +346,40 @@ static const char *uts_machine(void)
 	return uts.machine[0] != '\0' ? uts.machine : NULL;
 }
 
+static int arch_is_64_bit(const char *arch)
+{
+	if (arch) {
+		if (strstr(arch, "64") || strstr(arch, "s390x"))
+			return 1;
+		return 0;
+	}
+	/* Fallback if completely unresolvable (assume host-bitness) */
+	return (sizeof(void *) == 8) ? 1 : 0;
+}
+
 static void perf_env__init_kernel_mode(struct perf_env *env)
 {
 	const char *arch = env->arch ?: uts_machine();
-	int is_64_bit;
 
-	if (arch) {
-		if (strstr(arch, "64") || strstr(arch, "s390x"))
-			is_64_bit = 1;
-		else
-			is_64_bit = 0;
-	} else {
-		/* Fallback if completely unresolvable (assume host-bitness) */
-		is_64_bit = (sizeof(void *) == 8) ? 1 : 0;
-	}
-	__atomic_store_n(&env->kernel_is_64_bit, is_64_bit, __ATOMIC_RELEASE);
+	__atomic_store_n(&env->kernel_is_64_bit, arch_is_64_bit(arch), __ATOMIC_RELEASE);
 }
 
 int perf_env__kernel_is_64_bit(struct perf_env *env)
 {
-	int is_64_bit = __atomic_load_n(&env->kernel_is_64_bit, __ATOMIC_ACQUIRE);
+	int is_64_bit;
 
+	if (!env || env == host_env()) {
+		static int host_is_64_bit = -1;
+
+		is_64_bit = __atomic_load_n(&host_is_64_bit, __ATOMIC_ACQUIRE);
+		if (is_64_bit == -1) {
+			is_64_bit = arch_is_64_bit(uts_machine());
+			__atomic_store_n(&host_is_64_bit, is_64_bit, __ATOMIC_RELEASE);
+		}
+		return is_64_bit;
+	}
+
+	is_64_bit = __atomic_load_n(&env->kernel_is_64_bit, __ATOMIC_ACQUIRE);
 	if (is_64_bit != -1)
 		return is_64_bit;
 
@@ -393,7 +428,7 @@ const char *perf_env__os_release(struct perf_env *env)
 	 * If the os_release is not populated in the file, we do not want
 	 * to poison it with the host's release which would break guest checks.
 	 */
-	if (env->arch) {
+	if (env != host_env() && env->arch) {
 		release = NULL;
 		goto out;
 	}
@@ -441,7 +476,7 @@ const char *perf_env__boot_id(struct perf_env *env)
 	 * read or via HEADER_ARCH / HEADER_HOSTNAME), do not fall back to the
 	 * host's boot_id when boot_id is not populated in the file.
 	 */
-	if (env->offline || env->arch || env->hostname) {
+	if (env != host_env() && (env->offline || env->arch || env->hostname)) {
 		boot_id = NULL;
 		goto out;
 	}
@@ -464,6 +499,9 @@ bool perf_env__is_same_boot(struct perf_env *env)
 {
 	const char *env_boot_id;
 
+	if (env == host_env())
+		return true;
+
 	DO_ONCE(init_host_boot_id);
 	if (!host_boot_id)
 		return false;
@@ -483,6 +521,7 @@ int perf_env__set_cmdline(struct perf_env *env, int argc, const char *argv[])
 	int i;
 
 	/* do not include NULL termination */
+	zfree(&env->cmdline_argv);
 	env->cmdline_argv = calloc(argc, sizeof(char *));
 	if (env->cmdline_argv == NULL)
 		goto out_enomem;
@@ -905,7 +944,7 @@ uint16_t perf_env__e_machine_nocache(struct perf_env *env, uint32_t *e_flags)
 {
 	uint16_t e_machine;
 
-	if (!env)
+	if (!env || env == host_env())
 		return __perf_env__e_machine_nocache(NULL, e_flags);
 
 	mutex_lock(&env->lock);
@@ -920,8 +959,22 @@ uint16_t perf_env__e_machine(struct perf_env *env, uint32_t *e_flags)
 	uint16_t e_machine;
 	uint32_t local_e_flags = 0;
 
-	if (!env)
-		return __perf_env__e_machine_nocache(NULL, e_flags);
+	if (!env || env == host_env()) {
+		static uint16_t host_e_machine;
+		static uint32_t host_e_flags;
+
+		e_machine = __atomic_load_n(&host_e_machine, __ATOMIC_ACQUIRE);
+		if (e_machine == EM_NONE) {
+			e_machine = __perf_env__e_machine_nocache(NULL, &local_e_flags);
+			__atomic_store_n(&host_e_flags, local_e_flags, __ATOMIC_RELAXED);
+			__atomic_store_n(&host_e_machine, e_machine, __ATOMIC_RELEASE);
+		} else {
+			local_e_flags = __atomic_load_n(&host_e_flags, __ATOMIC_RELAXED);
+		}
+		if (e_flags)
+			*e_flags = local_e_flags;
+		return e_machine;
+	}
 
 	e_machine = __atomic_load_n(&env->e_machine, __ATOMIC_ACQUIRE);
 	if (e_machine != EM_NONE) {
@@ -1206,15 +1259,10 @@ bool perf_env__is_x86_amd_cpu(struct perf_env *env)
 
 bool x86__is_amd_cpu(void)
 {
-	struct perf_env env = { .total_mem = 0, };
-	bool is_amd;
+	struct perf_env *env = host_env();
 
-	perf_env__init(&env);
-	perf_env__cpuid(&env);
-	is_amd = perf_env__is_x86_amd_cpu(&env);
-	perf_env__exit(&env);
-
-	return is_amd;
+	perf_env__cpuid(env);
+	return perf_env__is_x86_amd_cpu(env);
 }
 
 bool perf_env__is_x86_intel_cpu(struct perf_env *env)
@@ -1230,13 +1278,8 @@ bool perf_env__is_x86_intel_cpu(struct perf_env *env)
 
 bool x86__is_intel_cpu(void)
 {
-	struct perf_env env = { .total_mem = 0, };
-	bool is_intel;
+	struct perf_env *env = host_env();
 
-	perf_env__init(&env);
-	perf_env__cpuid(&env);
-	is_intel = perf_env__is_x86_intel_cpu(&env);
-	perf_env__exit(&env);
-
-	return is_intel;
+	perf_env__cpuid(env);
+	return perf_env__is_x86_intel_cpu(env);
 }
