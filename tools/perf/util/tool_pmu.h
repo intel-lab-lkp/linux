@@ -5,6 +5,7 @@
 #include "pmu.h"
 
 struct evsel;
+struct perf_env;
 struct perf_thread_map;
 struct print_callbacks;
 
@@ -32,12 +33,17 @@ enum tool_pmu_event {
 	for ((ev) = TOOL_PMU__EVENT_DURATION_TIME; (ev) < TOOL_PMU__EVENT_MAX; ev++)
 
 const char *tool_pmu__event_to_str(enum tool_pmu_event ev);
+const char *tool_pmu__event_to_str_for_env(enum tool_pmu_event ev, struct perf_env *env);
 enum tool_pmu_event tool_pmu__str_to_event(const char *str);
+enum tool_pmu_event tool_pmu__str_to_event_for_env(const char *str, struct perf_env *env);
 bool tool_pmu__skip_event(const char *name);
+bool tool_pmu__skip_event_for_env(const char *name, struct perf_env *env);
 int tool_pmu__num_skip_events(void);
+int tool_pmu__num_skip_events_for_env(struct perf_env *env);
 
 bool tool_pmu__read_event(enum tool_pmu_event ev,
 			  struct evsel *evsel,
+			  struct perf_env *env,
 			  bool system_wide,
 			  const char *user_requested_cpu_list,
 			  u64 *result);

@@ -8,6 +8,7 @@
 #include "cgroup.h"
 #include "color.h"
 #include "debug.h"
+#include "env.h"
 #include "evlist.h"
 #include "evsel.h"
 #include "expr.h"
@@ -181,6 +182,7 @@ static void generic_metric(struct perf_stat_config *config,
 
 	if (config->user_requested_cpu_list)
 		pctx->sctx.user_requested_cpu_list = strdup(config->user_requested_cpu_list);
+	pctx->sctx.env = evsel__env(evsel) ?: host_env();
 	pctx->sctx.runtime = runtime;
 	pctx->sctx.system_wide = config->system_wide;
 	i = prepare_metric(config, mexp, evsel, pctx, aggr_idx);
@@ -243,6 +245,9 @@ double test_generic_metric(struct metric_expr *mexp, int aggr_idx)
 	pctx = expr__ctx_new();
 	if (!pctx)
 		return NAN;
+
+	if (mexp->metric_events && mexp->metric_events[0])
+		pctx->sctx.env = evsel__env(mexp->metric_events[0]) ?: host_env();
 
 	if (prepare_metric(/*config=*/NULL, mexp, /*evsel=*/NULL, pctx, aggr_idx) < 0)
 		goto out;

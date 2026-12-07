@@ -248,6 +248,18 @@ void perf_env__init(struct perf_env *env);
 struct perf_env *host_env(void);
 
 /**
+ * perf_env__is_offline() - Report whether @env represents an offline environment.
+ * @env: Environment to inspect.
+ *
+ * Returns true if @env is a non-host environment explicitly marked offline or
+ * populated with perf.data header metadata (architecture, hostname, CPUID,
+ * CPU/topology counts, or PMU metadata).
+ *
+ * Return: True if @env represents an offline/recorded environment, false otherwise.
+ */
+bool perf_env__is_offline(const struct perf_env *env);
+
+/**
  * perf_env__pmus() - Return the struct perf_pmus associated with @env.
  * @env: Environment whose PMU collection to retrieve.
  *

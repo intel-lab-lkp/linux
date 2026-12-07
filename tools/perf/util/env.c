@@ -359,6 +359,15 @@ static bool perf_env__has_pmu_metadata(const struct perf_env *env)
 	       env->nr_pmus_with_formats;
 }
 
+bool perf_env__is_offline(const struct perf_env *env)
+{
+	return env && env != host_env() &&
+	       (env->offline || env->hostname || env->arch || env->e_machine ||
+		env->cpuid || env->nr_cpus_avail || env->nr_cpus_online ||
+		env->nr_sibling_cores || env->nr_sibling_threads ||
+		env->nr_sibling_dies || perf_env__has_pmu_metadata(env));
+}
+
 struct perf_pmus *perf_env__pmus(struct perf_env *env)
 {
 	struct perf_env *host = host_env();

@@ -2206,7 +2206,8 @@ bool perf_pmu__have_event(struct perf_pmu *pmu, const char *name)
 {
 	if (!name)
 		return false;
-	if (perf_pmu__is_tool(pmu) && tool_pmu__skip_event(name))
+	if (perf_pmu__is_tool(pmu) &&
+	    tool_pmu__skip_event_for_env(name, pmu->pmus ? pmu->pmus->env : NULL))
 		return false;
 	if (perf_pmu__is_tracepoint(pmu))
 		return pmu->from_env ? false : tp_pmu__have_event(pmu, name);
@@ -2253,7 +2254,7 @@ size_t perf_pmu__num_events(struct perf_pmu *pmu)
 	}
 
 	if (perf_pmu__is_tool(pmu))
-		nr -= tool_pmu__num_skip_events();
+		nr -= tool_pmu__num_skip_events_for_env(pmu->pmus ? pmu->pmus->env : NULL);
 
 	return pmu->selectable ? nr + 1 : nr;
 }
@@ -2378,7 +2379,8 @@ int perf_pmu__for_each_event(struct perf_pmu *pmu, bool skip_duplicate_pmus,
 		struct perf_pmu_alias *event = entry->pvalue;
 		size_t buf_used, pmu_name_len;
 
-		if (perf_pmu__is_tool(pmu) && tool_pmu__skip_event(event->name))
+		if (perf_pmu__is_tool(pmu) &&
+		    tool_pmu__skip_event_for_env(event->name, pmu->pmus ? pmu->pmus->env : NULL))
 			continue;
 
 		info.pmu_name = event->pmu_name ?: pmu->name;

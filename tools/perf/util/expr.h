@@ -4,9 +4,11 @@
 
 struct hashmap;
 struct metric_ref;
+struct perf_env;
 
 struct expr_scanner_ctx {
 	char *user_requested_cpu_list;
+	struct perf_env *env;
 	int runtime;
 	bool system_wide;
 	bool is_test;

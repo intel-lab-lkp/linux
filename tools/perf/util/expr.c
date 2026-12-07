@@ -6,6 +6,7 @@
 #include <string.h>
 #include "metricgroup.h"
 #include "debug.h"
+#include "env.h"
 #include "evlist.h"
 #include "expr.h"
 #include "smt.h"
@@ -401,12 +402,12 @@ double expr_id_data__aggr_nr(const struct expr_id_data *data)
 double expr__get_literal(const char *literal, const struct expr_scanner_ctx *ctx)
 {
 	double result = NAN;
-	enum tool_pmu_event ev = tool_pmu__str_to_event(literal + 1);
+	enum tool_pmu_event ev = tool_pmu__str_to_event_for_env(literal + 1, ctx->env);
 
 	if (ev != TOOL_PMU__EVENT_NONE) {
 		u64 count;
 
-		if (tool_pmu__read_event(ev, /*evsel=*/NULL,
+		if (tool_pmu__read_event(ev, /*evsel=*/NULL, ctx->env,
 					 ctx->system_wide, ctx->user_requested_cpu_list,
 					 &count))
 			result = count;
@@ -438,6 +439,8 @@ double expr__has_event(const struct expr_parse_ctx *ctx, bool compute_ids, const
 	tmp = evlist__new();
 	if (!tmp)
 		return NAN;
+	if (ctx->sctx.env)
+		evlist__set_env(tmp, ctx->sctx.env);
 
 	if (strchr(id, '@')) {
 		char *tmp_id, *p;
@@ -461,13 +464,22 @@ out:
 	return ret;
 }
 
-double expr__strcmp_cpuid_str(const struct expr_parse_ctx *ctx __maybe_unused,
-		       bool compute_ids __maybe_unused, const char *test_id)
+double expr__strcmp_cpuid_str(const struct expr_parse_ctx *ctx,
+			      bool compute_ids __maybe_unused, const char *test_id)
 {
+	struct perf_env *env = ctx ? ctx->sctx.env : NULL;
 	double ret;
 	struct perf_cpu cpu = {-1};
-	char *cpuid = get_cpuid_allow_env_override(cpu);
+	char *cpuid;
 
+	if (perf_env__is_offline(env)) {
+		if (!env->cpuid)
+			return NAN;
+		return !strcmp_cpuid_str(perf_env__e_machine(env, /*e_flags=*/NULL),
+					 test_id, env->cpuid);
+	}
+
+	cpuid = get_cpuid_allow_env_override(cpu);
 	if (!cpuid)
 		return NAN;
 

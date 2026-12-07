@@ -2,8 +2,10 @@
 #include "cgroup.h"
 #include "counts.h"
 #include "cputopo.h"
+#include "env.h"
 #include "evsel.h"
 #include "pmu.h"
+#include "pmus.h"
 #include "print-events.h"
 #include "smt.h"
 #include "stat.h"
@@ -16,6 +18,8 @@
 #include <perf/threadmap.h>
 #include <elf.h>
 #include <fcntl.h>
+#include <stdlib.h>
+#include <string.h>
 #include <strings.h>
 
 #define INVALID_START_TIME ~0ULL
@@ -38,48 +42,61 @@ static const char *const tool_pmu__event_names[TOOL_PMU__EVENT_MAX] = {
 	"target_cpu",
 };
 
-bool tool_pmu__skip_event(const char *name __maybe_unused)
+bool tool_pmu__skip_event_for_env(const char *name, struct perf_env *env)
 {
-#if !defined(__aarch64__)
 	/* The slots event should only appear on arm64. */
 	if (strcasecmp(name, "slots") == 0)
-		return true;
-#endif
-#if !defined(__i386__) && !defined(__x86_64__)
+		return perf_env__e_machine(env ?: host_env(), /*e_flags=*/NULL) != EM_AARCH64;
 	/* The system_tsc_freq event should only appear on x86. */
-	if (strcasecmp(name, "system_tsc_freq") == 0)
-		return true;
-#endif
+	if (strcasecmp(name, "system_tsc_freq") == 0) {
+		uint16_t e_machine = perf_env__e_machine(env ?: host_env(), /*e_flags=*/NULL);
+
+		return e_machine != EM_386 && e_machine != EM_X86_64;
+	}
 	return false;
+}
+
+bool tool_pmu__skip_event(const char *name)
+{
+	return tool_pmu__skip_event_for_env(name, /*env=*/NULL);
+}
+
+int tool_pmu__num_skip_events_for_env(struct perf_env *env)
+{
+	uint16_t e_machine = perf_env__e_machine(env ?: host_env(), /*e_flags=*/NULL);
+	int num = 0;
+
+	if (e_machine != EM_AARCH64)
+		num++;
+	if (e_machine != EM_386 && e_machine != EM_X86_64)
+		num++;
+	return num;
 }
 
 int tool_pmu__num_skip_events(void)
 {
-	int num = 0;
-
-#if !defined(__aarch64__)
-	num++;
-#endif
-#if !defined(__i386__) && !defined(__x86_64__)
-	num++;
-#endif
-	return num;
+	return tool_pmu__num_skip_events_for_env(/*env=*/NULL);
 }
 
-const char *tool_pmu__event_to_str(enum tool_pmu_event ev)
+const char *tool_pmu__event_to_str_for_env(enum tool_pmu_event ev, struct perf_env *env)
 {
 	if ((ev > TOOL_PMU__EVENT_NONE && ev < TOOL_PMU__EVENT_MAX) &&
-	    !tool_pmu__skip_event(tool_pmu__event_names[ev]))
+	    !tool_pmu__skip_event_for_env(tool_pmu__event_names[ev], env))
 		return tool_pmu__event_names[ev];
 
 	return NULL;
 }
 
-enum tool_pmu_event tool_pmu__str_to_event(const char *str)
+const char *tool_pmu__event_to_str(enum tool_pmu_event ev)
+{
+	return tool_pmu__event_to_str_for_env(ev, /*env=*/NULL);
+}
+
+enum tool_pmu_event tool_pmu__str_to_event_for_env(const char *str, struct perf_env *env)
 {
 	int i;
 
-	if (tool_pmu__skip_event(str))
+	if (tool_pmu__skip_event_for_env(str, env))
 		return TOOL_PMU__EVENT_NONE;
 
 	tool_pmu__for_each_event(i) {
@@ -87,6 +104,11 @@ enum tool_pmu_event tool_pmu__str_to_event(const char *str)
 			return i;
 	}
 	return TOOL_PMU__EVENT_NONE;
+}
+
+enum tool_pmu_event tool_pmu__str_to_event(const char *str)
+{
+	return tool_pmu__str_to_event_for_env(str, /*env=*/NULL);
 }
 
 bool perf_pmu__is_tool(const struct perf_pmu *pmu)
@@ -109,7 +131,8 @@ enum tool_pmu_event evsel__tool_event(const struct evsel *evsel)
 
 const char *evsel__tool_pmu_event_name(const struct evsel *evsel)
 {
-	return tool_pmu__event_to_str(evsel->core.attr.config);
+	return tool_pmu__event_to_str_for_env(evsel->core.attr.config,
+					      evsel__env((struct evsel *)evsel));
 }
 
 static bool read_until_char(struct io *io, char e)
@@ -383,13 +406,201 @@ static bool has_pmem(void)
 	return has_pmem;
 }
 
+static bool env_smt_on(const struct perf_env *env)
+{
+	const char *str = env->sibling_threads;
+
+	if (!str || env->nr_sibling_threads <= 0)
+		return false;
+
+	for (int i = 0; i < env->nr_sibling_threads; i++) {
+		if (strchr(str, ',') || strchr(str, '-'))
+			return true;
+		str += strlen(str) + 1;
+	}
+	return false;
+}
+
+static bool env_core_wide(const struct perf_env *env, bool system_wide,
+			  const char *user_requested_cpu_list)
+{
+	struct perf_cpu_map *user_requested_cpus;
+	const char *str;
+
+	if (!system_wide)
+		return false;
+	if (!env_smt_on(env))
+		return true;
+	if (!user_requested_cpu_list)
+		return true;
+
+	user_requested_cpus = perf_cpu_map__new(user_requested_cpu_list);
+	str = env->sibling_threads;
+	for (int i = 0; i < env->nr_sibling_threads; i++) {
+		struct perf_cpu_map *core_cpus = perf_cpu_map__new(str);
+		struct perf_cpu cpu;
+		unsigned int idx;
+		bool has_first = false, first = true;
+
+		perf_cpu_map__for_each_cpu(cpu, idx, core_cpus) {
+			if (first) {
+				has_first = perf_cpu_map__has(user_requested_cpus, cpu);
+				first = false;
+			} else if (perf_cpu_map__has(user_requested_cpus, cpu) != has_first) {
+				perf_cpu_map__put(core_cpus);
+				perf_cpu_map__put(user_requested_cpus);
+				return false;
+			}
+		}
+		perf_cpu_map__put(core_cpus);
+		str += strlen(str) + 1;
+	}
+	perf_cpu_map__put(user_requested_cpus);
+	return true;
+}
+
+static u64 env_cpu_slots_per_cycle(struct perf_env *env)
+{
+	struct perf_pmus *pmus = perf_env__pmus(env);
+	struct perf_pmu *pmu = NULL;
+
+	/* Do not fall back to live host PMUs when offline env lacks PMU metadata. */
+	if (pmus->env != env)
+		return 0;
+
+	while ((pmu = perf_pmus__scan_core(pmus, pmu)) != NULL) {
+		struct perf_pmu_caps *cap = perf_pmu__get_cap(pmu, "slots");
+
+		if (cap && cap->value && cap->value[0]) {
+			unsigned long long slots = strtoull(cap->value, NULL, 0);
+
+			if (slots > 0)
+				return slots;
+		}
+	}
+	return 0;
+}
+
+static bool tool_pmu__read_event_from_env(enum tool_pmu_event ev,
+					  struct evsel *evsel,
+					  struct perf_env *env,
+					  bool system_wide,
+					  const char *user_requested_cpu_list,
+					  u64 *result)
+{
+	switch (ev) {
+	case TOOL_PMU__EVENT_HAS_PMEM:
+		*result = 0;
+		return true;
+
+	case TOOL_PMU__EVENT_NUM_CORES:
+		if (env->nr_sibling_threads > 0) {
+			*result = env->nr_sibling_threads;
+			return true;
+		}
+		if (env->nr_cpus_online > 0 || env->nr_cpus_avail > 0) {
+			*result = env->nr_cpus_online ?: env->nr_cpus_avail;
+			return true;
+		}
+		return false;
+
+	case TOOL_PMU__EVENT_NUM_CPUS: {
+		int nr_cpus = env->nr_cpus_avail ?: env->nr_cpus_online;
+
+		if (!evsel || perf_cpu_map__is_empty(evsel->core.cpus)) {
+			if (nr_cpus <= 0)
+				return false;
+			*result = nr_cpus;
+		} else if (!perf_cpu_map__has_any_cpu(evsel->core.cpus)) {
+			*result = perf_cpu_map__nr(evsel->core.cpus);
+		} else if (!perf_cpu_map__is_empty(evsel->core.pmu_cpus)) {
+			*result = perf_cpu_map__nr(evsel->core.pmu_cpus);
+		} else {
+			if (nr_cpus <= 0)
+				return false;
+			*result = nr_cpus;
+		}
+		return true;
+	}
+
+	case TOOL_PMU__EVENT_NUM_CPUS_ONLINE: {
+		int nr_online = env->nr_cpus_online ?: env->nr_cpus_avail;
+
+		if (nr_online <= 0)
+			return false;
+		if (!evsel || perf_cpu_map__is_empty(evsel->core.cpus))
+			*result = nr_online;
+		else if (!perf_cpu_map__has_any_cpu(evsel->core.cpus))
+			*result = min_t(u64, perf_cpu_map__nr(evsel->core.cpus), nr_online);
+		else if (!perf_cpu_map__is_empty(evsel->core.pmu_cpus))
+			*result = min_t(u64, perf_cpu_map__nr(evsel->core.pmu_cpus), nr_online);
+		else
+			*result = nr_online;
+		return true;
+	}
+
+	case TOOL_PMU__EVENT_NUM_DIES:
+		if (env->nr_sibling_dies > 0) {
+			*result = env->nr_sibling_dies;
+			return true;
+		}
+		if (env->nr_sibling_cores > 0) {
+			*result = 0;
+			return true;
+		}
+		return false;
+
+	case TOOL_PMU__EVENT_NUM_PACKAGES:
+		if (env->nr_sibling_cores > 0) {
+			*result = env->nr_sibling_cores;
+			return true;
+		}
+		return false;
+
+	case TOOL_PMU__EVENT_SLOTS:
+		*result = env_cpu_slots_per_cycle(env);
+		return *result ? true : false;
+
+	case TOOL_PMU__EVENT_SMT_ON:
+		*result = env_smt_on(env) ? 1 : 0;
+		return true;
+
+	case TOOL_PMU__EVENT_SYSTEM_TSC_FREQ:
+		*result = 0;
+		return true;
+
+	case TOOL_PMU__EVENT_CORE_WIDE:
+		*result = env_core_wide(env, system_wide, user_requested_cpu_list) ? 1 : 0;
+		return true;
+
+	case TOOL_PMU__EVENT_TARGET_CPU:
+		*result = system_wide || (user_requested_cpu_list != NULL) ? 1 : 0;
+		return true;
+
+	case TOOL_PMU__EVENT_NONE:
+	case TOOL_PMU__EVENT_DURATION_TIME:
+	case TOOL_PMU__EVENT_USER_TIME:
+	case TOOL_PMU__EVENT_SYSTEM_TIME:
+	case TOOL_PMU__EVENT_MAX:
+	default:
+		return false;
+	}
+}
+
 bool tool_pmu__read_event(enum tool_pmu_event ev,
 			  struct evsel *evsel,
+			  struct perf_env *env,
 			  bool system_wide,
 			  const char *user_requested_cpu_list,
 			  u64 *result)
 {
 	const struct cpu_topology *topology;
+
+	if (!env && evsel)
+		env = evsel__env(evsel);
+	if (perf_env__is_offline(env))
+		return tool_pmu__read_event_from_env(ev, evsel, env, system_wide,
+						     user_requested_cpu_list, result);
 
 	switch (ev) {
 	case TOOL_PMU__EVENT_HAS_PMEM:
@@ -647,7 +858,7 @@ int evsel__tool_pmu_read(struct evsel *evsel, int cpu_map_idx, int thread)
 		u64 val = 0;
 
 		if (cpu_map_idx == 0 && thread == 0) {
-			if (!tool_pmu__read_event(ev, evsel,
+			if (!tool_pmu__read_event(ev, evsel, evsel__env(evsel),
 						  stat_config.system_wide,
 						  stat_config.user_requested_cpu_list,
 						  &val)) {

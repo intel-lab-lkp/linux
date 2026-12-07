@@ -4864,9 +4864,7 @@ struct perf_session *evsel__session(struct evsel *evsel)
 
 struct perf_env *evsel__env(struct evsel *evsel)
 {
-	struct perf_session *session = evsel__session(evsel);
-
-	return session ? perf_session__env(session) : NULL;
+	return evsel && evsel->evlist ? evlist__env(evsel->evlist) : NULL;
 }
 
 static int store_evsel_ids(struct evsel *evsel, struct evlist *evlist)

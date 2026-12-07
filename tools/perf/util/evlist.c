@@ -3018,7 +3018,18 @@ bool evlist__needs_bpf_sb_event(struct evlist *evlist)
 
 struct perf_env *evlist__env(struct evlist *evlist)
 {
-	struct perf_session *session = evlist ? evlist__session(evlist) : NULL;
+	struct perf_session *session;
 
+	if (!evlist)
+		return NULL;
+	if (RC_CHK_ACCESS(evlist)->env)
+		return RC_CHK_ACCESS(evlist)->env;
+	session = evlist__session(evlist);
 	return session ? perf_session__env(session) : NULL;
+}
+
+void evlist__set_env(struct evlist *evlist, struct perf_env *env)
+{
+	if (evlist)
+		RC_CHK_ACCESS(evlist)->env = env;
 }
