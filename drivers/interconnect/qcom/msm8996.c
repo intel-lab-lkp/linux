@@ -2113,7 +2113,6 @@ static struct platform_driver qnoc_driver = {
 	.driver = {
 		.name = "qnoc-msm8996",
 		.of_match_table = qnoc_of_match,
-		.sync_state = icc_sync_state,
 	}
 };
 static int __init qnoc_driver_init(void)

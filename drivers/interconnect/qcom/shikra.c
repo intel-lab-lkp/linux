@@ -1816,7 +1816,6 @@ static struct platform_driver shikra_qnoc_driver = {
 	.driver = {
 		.name = "qnoc-shikra",
 		.of_match_table = shikra_qnoc_of_match,
-		.sync_state = icc_sync_state,
 	},
 };
 

@@ -369,7 +369,6 @@ static struct platform_driver mtk_emi_icc_mt8196_driver = {
 	.driver = {
 		.name = "emi-icc-mt8196",
 		.of_match_table = mtk_mt8196_emi_icc_of_match,
-		.sync_state = icc_sync_state,
 	},
 	.probe = mtk_emi_icc_probe,
 	.remove = mtk_emi_icc_remove,

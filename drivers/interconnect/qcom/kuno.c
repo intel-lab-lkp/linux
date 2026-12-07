@@ -968,7 +968,6 @@ static struct platform_driver qnoc_driver = {
 	.driver = {
 		.name = "qnoc-kuno",
 		.of_match_table = qnoc_of_match,
-		.sync_state = icc_sync_state,
 	},
 };
 

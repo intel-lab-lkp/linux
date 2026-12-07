@@ -90,7 +90,6 @@ static struct platform_driver imx8mq_icc_driver = {
 	.remove = imx_icc_unregister,
 	.driver = {
 		.name = "imx8mq-interconnect",
-		.sync_state = icc_sync_state,
 	},
 };
 

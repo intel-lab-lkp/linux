@@ -183,7 +183,6 @@ err_node_del:
 static struct platform_driver exynos_generic_icc_driver = {
 	.driver = {
 		.name = "exynos-generic-icc",
-		.sync_state = icc_sync_state,
 	},
 	.probe = exynos_generic_icc_probe,
 	.remove = exynos_generic_icc_remove,
