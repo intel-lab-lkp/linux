@@ -926,6 +926,11 @@ if ip -net "$nsrouter" -6 rule add pref 100 to dead:1::99 table 128 \
 		ip -net "$nsrouter" -6 route del table 128 default
 	fi
 
+	ip -net "$nsrouter" -6 route add throw dead:1::/64 \
+		table 128 || exit 1
+	test_fib_suppress "continue after throw route" veth0 || ret=1
+	ip -net "$nsrouter" -6 route del throw dead:1::/64 table 128
+
 	ip -net "$nsrouter" -6 rule del pref 100
 	ip -net "$nsrouter" -6 rule del pref 101
 	ip -net "$nsrouter" -6 route flush table 129
