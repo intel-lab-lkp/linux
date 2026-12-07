@@ -38,6 +38,7 @@ struct fprobe_hlist_node {
  * @hlist: The hlist node for existence checking hash table.
  * @rcu: rcu_head for RCU deferred release.
  * @fp: The fprobe which owns this fprobe_hlist.
+ * @id: The ID of @fp.
  * @size: The size of @array.
  * @array: The fprobe_hlist_node for each address to probe.
  */
@@ -45,6 +46,7 @@ struct fprobe_hlist {
 	struct hlist_node		hlist;
 	struct rcu_head			rcu;
 	struct fprobe			*fp;
+	unsigned long			id;
 	int				size;
 	struct fprobe_hlist_node	array[] __counted_by(size);
 };
@@ -52,21 +54,23 @@ struct fprobe_hlist {
 /**
  * struct fprobe - ftrace based probe.
  *
- * @nmissed: The counter for missing events.
+ * @id: The unique ID of this registration.
  * @flags: The status flag.
  * @entry_data_size: The private data storage size.
  * @entry_handler: The callback function for function entry.
  * @exit_handler: The callback function for function exit.
+ * @nmissed: The counter for missing events.
  * @hlist_array: The fprobe_hlist for fprobe search from IP hash table.
  */
 struct fprobe {
-	unsigned long		nmissed;
+	unsigned long		id;
 	unsigned int		flags;
 	size_t			entry_data_size;
 
 	fprobe_entry_cb entry_handler;
 	fprobe_exit_cb  exit_handler;
 
+	unsigned long		nmissed;
 	struct fprobe_hlist	*hlist_array;
 };
 
