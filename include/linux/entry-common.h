@@ -71,8 +71,12 @@ static __always_inline bool syscall_trace_enter(struct pt_regs *regs, unsigned l
 	 * other syscall_work features.
 	 */
 	if (work & SYSCALL_WORK_SYSCALL_USER_DISPATCH) {
-		if (syscall_user_dispatch(regs))
+		if (syscall_user_dispatch(regs)) {
+			/* The intercepted syscall still terminates a granted slice. */
+			if (work & SYSCALL_WORK_SYSCALL_RSEQ_SLICE)
+				rseq_syscall_enter_work(syscall, true);
 			return false;
+		}
 	}
 
 	/*
@@ -81,7 +85,7 @@ static __always_inline bool syscall_trace_enter(struct pt_regs *regs, unsigned l
 	 * through hrtimer_interrupt().
 	 */
 	if (work & SYSCALL_WORK_SYSCALL_RSEQ_SLICE)
-		rseq_syscall_enter_work(syscall);
+		rseq_syscall_enter_work(syscall, false);
 
 	/* Handle ptrace */
 	if (work & (SYSCALL_WORK_SYSCALL_TRACE | SYSCALL_WORK_SYSCALL_EMU)) {

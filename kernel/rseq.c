@@ -692,7 +692,7 @@ static void rseq_slice_validate_ctrl(u32 expected)
  * applications, where the code requesting the grant cannot control the
  * code within the critical section.
  */
-void rseq_syscall_enter_work(long syscall)
+void rseq_syscall_enter_work(long syscall, bool syscall_skipped)
 {
 	struct task_struct *curr = current;
 	struct rseq_slice_ctrl ctrl = { .granted = curr->rseq.slice.state.granted };
@@ -725,7 +725,7 @@ void rseq_syscall_enter_work(long syscall)
 		if (!curr->rseq.event.sched_switch) {
 			rseq_slice_set_need_resched(curr);
 
-			if (syscall == __NR_rseq_slice_yield) {
+			if (!syscall_skipped && syscall == __NR_rseq_slice_yield) {
 				rseq_stat_inc(rseq_stats.s_yielded);
 				/* Update the yielded state for syscall return */
 				curr->rseq.slice.yielded = 1;
