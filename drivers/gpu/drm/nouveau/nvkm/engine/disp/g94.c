@@ -285,6 +285,17 @@ g94_sor_state(struct nvkm_ior *sor, struct nvkm_ior_state *state)
 	}
 
 	state->head = ctrl & 0x00000003;
+	state->sync_valid = true;
+	state->nhsync = !!(ctrl & BIT(12));
+	state->nvsync = !!(ctrl & BIT(13));
+	{
+		u8 depth;
+		bool valid;
+
+		nvkm_ior_state_depth(ctrl, &depth, &valid);
+		state->depth = depth;
+		state->depth_valid = valid;
+	}
 	nv50_pior_depth(sor, state, ctrl);
 }
 
