@@ -292,14 +292,13 @@ static int i82875p_setup_overfl_dev(struct pci_dev *pdev,
 
 		pci_assign_unassigned_bus_resources(dev->bus);
 		pci_bus_add_device(dev);
+		pci_dev_get(dev);
 	}
-
-	*ovrfl_pdev = dev;
 
 	if (pci_enable_device(dev)) {
 		i82875p_printk(KERN_ERR, "%s(): Failed to enable overflow "
 			"device\n", __func__);
-		return 1;
+		goto fail_put;
 	}
 
 	if (pci_request_regions(dev, pci_name(dev))) {
@@ -316,6 +315,7 @@ static int i82875p_setup_overfl_dev(struct pci_dev *pdev,
 		goto fail1;
 	}
 
+	*ovrfl_pdev = dev;
 	*ovrfl_window = window;
 	return 0;
 
@@ -326,6 +326,8 @@ fail1:
 fail0:
 	pci_disable_device(dev);
 #endif
+fail_put:
+	pci_dev_put(dev);
 	/* NOTE: the ovrfl proc entry and pci_dev are intentionally left */
 	return 1;
 }
@@ -463,6 +465,7 @@ fail0:
 	pci_release_regions(ovrfl_pdev);
 
 	pci_disable_device(ovrfl_pdev);
+	pci_dev_put(ovrfl_pdev);
 	/* NOTE: the ovrfl proc entry and pci_dev are intentionally left */
 	return rc;
 }
