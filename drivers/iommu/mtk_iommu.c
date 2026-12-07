@@ -858,17 +858,33 @@ static int mtk_iommu_sync_map(struct iommu_domain *domain, unsigned long iova,
 	return 0;
 }
 
-static phys_addr_t mtk_iommu_iova_to_phys(struct iommu_domain *domain,
-					  dma_addr_t iova)
+static phys_addr_t mtk_iommu_iova_to_phys_length(struct iommu_domain *domain,
+					  dma_addr_t iova,
+					  dma_addr_t last_iova,
+					  size_t *mapped_length)
 {
 	struct mtk_iommu_domain *dom = to_mtk_domain(domain);
 	phys_addr_t pa;
 
-	pa = dom->iop->iova_to_phys(dom->iop, iova);
+	pa = dom->iop->iova_to_phys_length(dom->iop, iova, last_iova,
+					    mapped_length);
+	if (pa == PHYS_ADDR_MAX)
+		return PHYS_ADDR_MAX;
+
 	if (IS_ENABLED(CONFIG_PHYS_ADDR_T_64BIT) &&
 	    dom->bank->parent_data->enable_4GB &&
-	    pa >= MTK_IOMMU_4GB_MODE_REMAP_BASE)
+	    pa >= MTK_IOMMU_4GB_MODE_REMAP_BASE) {
+		/*
+		 * The 4GB-mode remap clears bit 32, which acts as a uniform
+		 * shift only while the whole reported run stays inside the
+		 * bit-32 window [BIT(32), BIT(33)). Clamp @mapped_length so it
+		 * never claims contiguity past BIT(33), where the shift would
+		 * no longer map the tail of the run correctly.
+		 */
+		if (mapped_length && pa + *mapped_length > BIT_ULL(33))
+			*mapped_length = BIT_ULL(33) - pa;
 		pa &= ~BIT_ULL(32);
+	}
 
 	return pa;
 }
@@ -1070,7 +1086,7 @@ static const struct iommu_ops mtk_iommu_ops = {
 		.flush_iotlb_all = mtk_iommu_flush_iotlb_all,
 		.iotlb_sync	= mtk_iommu_iotlb_sync,
 		.iotlb_sync_map	= mtk_iommu_sync_map,
-		.iova_to_phys	= mtk_iommu_iova_to_phys,
+		.iova_to_phys_length = mtk_iommu_iova_to_phys_length,
 		.free		= mtk_iommu_domain_free,
 	}
 };
