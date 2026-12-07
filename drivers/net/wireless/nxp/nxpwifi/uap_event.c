@@ -203,6 +203,9 @@ nxpwifi_check_uap_capabilities(struct nxpwifi_private *priv,
 			break;
 
 		case WLAN_EID_VENDOR_SPECIFIC:
+			if (tlv_len + 2 < sizeof(struct ieee80211_wmm_param_ie))
+				break;
+
 			/*
 			 * Point the regular IEEE element 2 bytes into the NXP element
 			 * and setup the IEEE element type and length byte fields
