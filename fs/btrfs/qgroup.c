@@ -1651,6 +1651,25 @@ int btrfs_add_qgroup_relation(struct btrfs_trans_handle *trans, u64 src, u64 dst
 		}
 	}
 
+	/*
+	 * Only a childless qgroup can be assigned to another qgroup.
+	 *
+	 * Otherwise some parents of @dst may already include part of @src
+	 * through its members, and we have no cheap way to tell.
+	 * And reserved space cannot be fixed by rescan.
+	 *
+	 * A subvolume qgroup (level 0) never has any child, so it is not affected.
+	 */
+	if (!list_empty(&member->members)) {
+		btrfs_warn(fs_info,
+"unable to assign qgroup %hu/%llu to %hu/%llu, qgroup %hu/%llu already has children",
+			   btrfs_qgroup_level(src), btrfs_qgroup_subvolid(src),
+			   btrfs_qgroup_level(dst), btrfs_qgroup_subvolid(dst),
+			   btrfs_qgroup_level(src), btrfs_qgroup_subvolid(src));
+		ret = -EINVAL;
+		goto out;
+	}
+
 	ret = add_qgroup_relation_item(trans, src, dst);
 	if (ret)
 		goto out;
@@ -1710,6 +1729,24 @@ static int __del_qgroup_relation(struct btrfs_trans_handle *trans, u64 src,
 			found = true;
 			break;
 		}
+	}
+
+	/*
+	 * Same as btrfs_add_qgroup_relation(), only a childless qgroup can be
+	 * removed from its parent.
+	 *
+	 * Otherwise some parents of @dst may still be reachable from the
+	 * members of @src, and must not release the numbers/rsv of @src.
+	 *
+	 * Removing a qgroup also goes through here, but that is only allowed for
+	 * a childless qgroup, so it is not affected.
+	 */
+	if (found && !list_empty(&member->members)) {
+		btrfs_warn(fs_info,
+"unable to remove qgroup %hu/%llu from %hu/%llu, the qgroup still has children",
+			   btrfs_qgroup_level(src), btrfs_qgroup_subvolid(src),
+			   btrfs_qgroup_level(dst), btrfs_qgroup_subvolid(dst));
+		return -EINVAL;
 	}
 
 delete_item:
