@@ -1635,6 +1635,42 @@ int folio_wait_private_2_killable(struct folio *folio)
 }
 EXPORT_SYMBOL(folio_wait_private_2_killable);
 
+/*
+ * PG_dropbehind may only change on a locked folio that is clean under the
+ * i_pages lock. Dirtiers set PG_dirty before taking that lock to count the
+ * folio in WB_DONTCACHE_DIRTY, so a dirty folio may not be counted yet.
+ */
+static bool filemap_clear_dropbehind(struct address_space *mapping,
+				     struct folio *folio)
+{
+	unsigned long flags;
+	bool cleared = false;
+
+	VM_WARN_ON_ONCE_FOLIO(!folio_test_locked(folio), folio);
+
+	xa_lock_irqsave(&mapping->i_pages, flags);
+	if (!folio_test_dirty(folio))
+		cleared = folio_test_clear_dropbehind(folio);
+	xa_unlock_irqrestore(&mapping->i_pages, flags);
+	return cleared;
+}
+
+/* A lookup without FGP_DONTCACHE keeps a clean folio cached */
+static void filemap_lookup_clear_dropbehind(struct address_space *mapping,
+					    struct folio *folio, fgf_t fgp_flags)
+{
+	bool locked = fgp_flags & FGP_LOCK;
+
+	if ((fgp_flags & FGP_DONTCACHE) || !folio_test_dropbehind(folio) ||
+	    folio_test_dirty(folio))
+		return;
+	if (!locked && !folio_trylock(folio))
+		return;
+	filemap_clear_dropbehind(mapping, folio);
+	if (!locked)
+		folio_unlock(folio);
+}
+
 static void filemap_end_dropbehind(struct folio *folio)
 {
 	struct address_space *mapping = folio->mapping;
@@ -1643,9 +1679,11 @@ static void filemap_end_dropbehind(struct folio *folio)
 
 	if (folio_test_writeback(folio) || folio_test_dirty(folio))
 		return;
-	if (!folio_test_clear_dropbehind(folio))
+	if (!mapping) {
+		folio_clear_dropbehind(folio);
 		return;
-	if (mapping && !folio_mapped(folio))
+	}
+	if (filemap_clear_dropbehind(mapping, folio) && !folio_mapped(folio))
 		folio_unmap_invalidate(mapping, folio, 0);
 }
 
@@ -2105,20 +2143,7 @@ no_page:
 
 	if (!folio)
 		return ERR_PTR(-ENOENT);
-	/* not an uncached lookup, clear uncached if set */
-	if (!(fgp_flags & FGP_DONTCACHE) && folio_test_clear_dropbehind(folio)) {
-		if (folio_test_dirty(folio) &&
-		    mapping_can_writeback(mapping)) {
-			struct inode *inode = mapping->host;
-			struct bdi_writeback *wb;
-			struct wb_lock_cookie cookie = {};
-			long nr = folio_nr_pages(folio);
-
-			wb = unlocked_inode_to_wb_begin(inode, &cookie);
-			wb_stat_mod(wb, WB_DONTCACHE_DIRTY, -nr);
-			unlocked_inode_to_wb_end(inode, &cookie);
-		}
-	}
+	filemap_lookup_clear_dropbehind(mapping, folio, fgp_flags);
 	return folio;
 }
 EXPORT_SYMBOL(__filemap_get_folio_mpol);
