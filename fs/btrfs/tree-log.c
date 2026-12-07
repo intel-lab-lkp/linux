@@ -4700,10 +4700,10 @@ static int log_inode_item(struct btrfs_trans_handle *trans,
 
 static int log_csums(struct btrfs_trans_handle *trans,
 		     struct btrfs_inode *inode,
-		     struct btrfs_root *log_root,
 		     struct btrfs_ordered_sum *sums)
 {
 	const u64 lock_end = sums->logical + sums->len - 1;
+	struct btrfs_root *log_root = inode->root->log_root;
 	struct extent_state *cached_state = NULL;
 	int ret;
 
@@ -4789,7 +4789,7 @@ static int log_csums_from_csum_root(struct btrfs_trans_handle *trans,
 
 		sums = list_first_entry(&ordered_sums, struct btrfs_ordered_sum, list);
 		if (!ret)
-			ret = log_csums(trans, inode, inode->root->log_root, sums);
+			ret = log_csums(trans, inode, sums);
 		list_del(&sums->list);
 		kfree(sums);
 	}
@@ -5097,7 +5097,7 @@ static int log_extent_csums(struct btrfs_trans_handle *trans,
 			continue;
 
 		list_for_each_entry(sums, &ordered->csum_list, list) {
-			ret = log_csums(trans, inode, log_root, sums);
+			ret = log_csums(trans, inode, sums);
 			if (ret)
 				return ret;
 		}
