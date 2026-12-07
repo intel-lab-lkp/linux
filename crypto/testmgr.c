@@ -5256,6 +5256,12 @@ static const struct alg_test_desc alg_test_descs[] = {
 			.hash = __VECS(sha512_tv_template)
 		}
 	}, {
+		.alg = "sm2",
+		.test = alg_test_sig,
+		.suite = {
+			.sig = __VECS(sm2_tv_template)
+		}
+	}, {
 		.alg = "sm3",
 		.generic_driver = "sm3-lib",
 		.test = alg_test_hash,
