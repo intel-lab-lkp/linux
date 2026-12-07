@@ -4,9 +4,10 @@
 
 import errno
 import glob
+import os
 
 from lib.py import ksft_run, ksft_exit
-from lib.py import ksft_eq, ksft_true, ksft_raises, KsftSkipEx
+from lib.py import ksft_eq, ksft_in, ksft_true, ksft_raises, KsftSkipEx
 from lib.py import EthtoolFamily, NetshaperFamily
 from lib.py import NetDrvEnv
 from lib.py import NlError
@@ -49,6 +50,66 @@ def _require_caps(cfg, nl_shaper, scope, caps, msg) -> None:
 
     if not set(caps).issubset(supported):
         raise KsftSkipEx(msg)
+
+def _nsim_shaper_fail_knob(cfg, name):
+    """Return the per-PF netdevsim debugfs knob path, or None.
+
+    PF debugfs directories are keyed by port index. devlink reports that
+    index as phys_port_name p<index + 1>.
+    """
+    dev_path = f"/sys/class/net/{cfg.ifname}/device"
+    port_path = f"/sys/class/net/{cfg.ifname}/phys_port_name"
+    if not os.path.exists(dev_path) or not os.path.exists(port_path):
+        return None
+
+    busname = os.path.basename(os.path.realpath(dev_path))
+    if not busname.startswith("netdevsim"):
+        return None
+
+    with open(port_path, encoding="utf-8") as portf:
+        phys = portf.read().strip()
+    if len(phys) < 2 or phys[0] != "p" or not phys[1:].isdigit():
+        return None
+
+    port_index = int(phys[1:]) - 1
+    knob = (f"/sys/kernel/debug/netdevsim/{busname}/ports/"
+            f"{port_index}/{name}")
+    if not os.path.exists(knob):
+        return None
+    return knob
+
+def _require_shaper_fail_knob(cfg, name):
+    """Skip unless this netdevsim PF exposes the fault-injection knob."""
+    knob = _nsim_shaper_fail_knob(cfg, name)
+    if knob is None:
+        raise KsftSkipEx(f"{name} debugfs knob not available")
+    return knob
+
+def _write_shaper_fail_knob(path, enabled) -> None:
+    with open(path, "w", encoding="utf-8") as knobf:
+        knobf.write("1\n" if enabled else "0\n")
+
+def _arm_shaper_fail(path):
+    """Enable a fault knob. Restoration is deferred ahead of shaper cleanup.
+
+    defer() runs last-in first-out, so arm the knob only after the shaper
+    deletes have been deferred. The knob is then cleared before those
+    deletes run.
+    """
+    _write_shaper_fail_knob(path, True)
+    defer(_write_shaper_fail_knob, path, False)
+
+def _check_shaper_inject_error(cm) -> None:
+    """The failure must be the netdevsim knob, not an earlier core reject."""
+    if cm.exception is None:
+        return
+
+    ksft_eq(cm.exception.error, errno.EINVAL)
+    extack = cm.exception.nl_msg.extack or {}
+    ksft_in("operation to fail", extack.get("msg", ""))
+
+def _dump_shapers(cfg, nl_shaper):
+    return nl_shaper.get({'ifindex': cfg.ifindex}, dump=True)
 
 def get_shapers(cfg, nl_shaper) -> None:
     try:
@@ -1338,6 +1399,233 @@ def dup_leaves(cfg, nl_shaper) -> None:
         return
     ksft_eq(cm.exception.error, errno.EINVAL)
 
+def driver_set_failure_preserves_hierarchy(cfg, nl_shaper) -> None:
+    """A driver set failure leaves the hierarchy unchanged.
+
+    net_shaper_nl_set_doit() calls net_shaper_rollback() when ops->set
+    fails, so neither an update nor a new queue shaper is published.
+    """
+    _require_queues(cfg, 2)
+    _require_caps(cfg, nl_shaper, 'queue',
+                  ['support-bw-max', 'support-metric-bps'],
+                  "device does not support queue scope bw_max with bps metric")
+    knob = _require_shaper_fail_knob(cfg, "fail_shaper_set")
+
+    baseline = _dump_shapers(cfg, nl_shaper)
+    nl_shaper.set({'ifindex': cfg.ifindex,
+                   'handle': {'scope': 'queue', 'id': 0},
+                   'metric': 'bps',
+                   'bw-max': 10000})
+    defer(_delete_shaper, cfg, nl_shaper, {'scope': 'queue', 'id': 0})
+    defer(_delete_shaper, cfg, nl_shaper, {'scope': 'queue', 'id': 1})
+    installed = _dump_shapers(cfg, nl_shaper)
+
+    _arm_shaper_fail(knob)
+    with ksft_raises(NlError) as cm:
+        nl_shaper.set({'ifindex': cfg.ifindex,
+                       'handle': {'scope': 'queue', 'id': 0},
+                       'metric': 'bps',
+                       'bw-max': 20000})
+    _check_shaper_inject_error(cm)
+    ksft_eq(_dump_shapers(cfg, nl_shaper), installed)
+
+    with ksft_raises(NlError) as cm:
+        nl_shaper.set({'ifindex': cfg.ifindex,
+                       'handle': {'scope': 'queue', 'id': 1},
+                       'metric': 'bps',
+                       'bw-max': 20000})
+    _check_shaper_inject_error(cm)
+    ksft_eq(_dump_shapers(cfg, nl_shaper), installed)
+
+    # The same requests succeed once the driver stops failing them.
+    _write_shaper_fail_knob(knob, False)
+    nl_shaper.set({'ifindex': cfg.ifindex,
+                   'handle': {'scope': 'queue', 'id': 0},
+                   'metric': 'bps',
+                   'bw-max': 30000})
+    shaper = nl_shaper.get({'ifindex': cfg.ifindex,
+                            'handle': {'scope': 'queue', 'id': 0}})
+    ksft_eq(shaper, {'ifindex': cfg.ifindex,
+                     'parent': {'scope': 'netdev'},
+                     'handle': {'scope': 'queue', 'id': 0},
+                     'metric': 'bps',
+                     'bw-max': 30000})
+
+    _delete_shaper(cfg, nl_shaper, {'scope': 'queue', 'id': 0})
+    ksft_eq(_dump_shapers(cfg, nl_shaper), baseline)
+
+def driver_group_failure_preserves_hierarchy(cfg, nl_shaper) -> None:
+    """A driver group failure leaves the hierarchy unchanged.
+
+    __net_shaper_group() rolls back when ops->group fails, both when
+    adding a leaf to an existing node and when creating a new node.
+    """
+    _require_queues(cfg, 3)
+    _require_caps(cfg, nl_shaper, 'node',
+                  ['support-bw-max', 'support-metric-bps'],
+                  "device does not support node scope shapers with bw_max and metric bps")
+    _require_caps(cfg, nl_shaper, 'queue',
+                  ['support-nesting', 'support-weight'],
+                  "device does not support nested queue scope shapers with weight")
+    knob = _require_shaper_fail_knob(cfg, "fail_shaper_group")
+
+    for qid in (0, 1, 2):
+        defer(_delete_shaper, cfg, nl_shaper, {'scope': 'queue', 'id': qid})
+
+    baseline = _dump_shapers(cfg, nl_shaper)
+    node_id = nl_shaper.group({
+                   'ifindex': cfg.ifindex,
+                   'leaves': [{'handle': {'scope': 'queue', 'id': 0},
+                               'weight': 1}],
+                   'handle': {'scope': 'node'},
+                   'metric': 'bps',
+                   'bw-max': 10000})['handle']['id']
+    defer(_delete_shaper, cfg, nl_shaper, {'scope': 'node', 'id': node_id})
+    installed = _dump_shapers(cfg, nl_shaper)
+
+    _arm_shaper_fail(knob)
+    with ksft_raises(NlError) as cm:
+        nl_shaper.group({
+                   'ifindex': cfg.ifindex,
+                   'leaves': [{'handle': {'scope': 'queue', 'id': 1},
+                               'weight': 2}],
+                   'handle': {'scope': 'node', 'id': node_id}})
+    _check_shaper_inject_error(cm)
+    ksft_eq(_dump_shapers(cfg, nl_shaper), installed)
+
+    with ksft_raises(NlError) as cm:
+        nl_shaper.group({
+                   'ifindex': cfg.ifindex,
+                   'leaves': [{'handle': {'scope': 'queue', 'id': 2},
+                               'weight': 1}],
+                   'handle': {'scope': 'node'},
+                   'metric': 'bps',
+                   'bw-max': 20000})
+    _check_shaper_inject_error(cm)
+    ksft_eq(_dump_shapers(cfg, nl_shaper), installed)
+
+    # Retrying after the driver accepts group publishes only that request.
+    _write_shaper_fail_knob(knob, False)
+    nl_shaper.group({
+                   'ifindex': cfg.ifindex,
+                   'leaves': [{'handle': {'scope': 'queue', 'id': 1},
+                               'weight': 2}],
+                   'handle': {'scope': 'node', 'id': node_id}})
+    shaper = nl_shaper.get({'ifindex': cfg.ifindex,
+                            'handle': {'scope': 'queue', 'id': 1}})
+    ksft_eq(shaper, {'ifindex': cfg.ifindex,
+                     'parent': {'scope': 'node', 'id': node_id},
+                     'handle': {'scope': 'queue', 'id': 1},
+                     'weight': 2})
+    with ksft_raises(NlError):
+        nl_shaper.get({'ifindex': cfg.ifindex,
+                       'handle': {'scope': 'queue', 'id': 2}})
+    shaper = nl_shaper.get({'ifindex': cfg.ifindex,
+                            'handle': {'scope': 'node', 'id': node_id}})
+    ksft_eq(shaper, {'ifindex': cfg.ifindex,
+                     'handle': {'scope': 'node', 'id': node_id},
+                     'parent': {'scope': 'netdev'},
+                     'metric': 'bps',
+                     'bw-max': 10000})
+
+    for qid in (0, 1):
+        _delete_shaper(cfg, nl_shaper, {'scope': 'queue', 'id': qid})
+    _delete_shaper(cfg, nl_shaper, {'scope': 'node', 'id': node_id})
+    ksft_eq(_dump_shapers(cfg, nl_shaper), baseline)
+
+def driver_queue_delete_failure_keeps_shaper(cfg, nl_shaper) -> None:
+    """A driver queue-delete failure returns the error and keeps the shaper.
+
+    __net_shaper_delete() returns ops->delete's error before erasing the
+    shaper. There is no net_shaper_rollback() on this path.
+    """
+    _require_queues(cfg, 1)
+    _require_caps(cfg, nl_shaper, 'queue',
+                  ['support-bw-max', 'support-metric-bps'],
+                  "device does not support queue scope bw_max with bps metric")
+    knob = _require_shaper_fail_knob(cfg, "fail_shaper_del")
+
+    baseline = _dump_shapers(cfg, nl_shaper)
+    nl_shaper.set({'ifindex': cfg.ifindex,
+                   'handle': {'scope': 'queue', 'id': 0},
+                   'metric': 'bps',
+                   'bw-max': 10000})
+    defer(_delete_shaper, cfg, nl_shaper, {'scope': 'queue', 'id': 0})
+    installed = _dump_shapers(cfg, nl_shaper)
+
+    _arm_shaper_fail(knob)
+    with ksft_raises(NlError) as cm:
+        nl_shaper.delete({'ifindex': cfg.ifindex,
+                          'handle': {'scope': 'queue', 'id': 0}})
+    _check_shaper_inject_error(cm)
+    ksft_eq(_dump_shapers(cfg, nl_shaper), installed)
+
+    _write_shaper_fail_knob(knob, False)
+    nl_shaper.delete({'ifindex': cfg.ifindex,
+                      'handle': {'scope': 'queue', 'id': 0}})
+    ksft_eq(_dump_shapers(cfg, nl_shaper), baseline)
+
+def driver_node_delete_failure_keeps_node(cfg, nl_shaper) -> None:
+    r"""A driver node-delete failure keeps the node after its leaves move.
+
+        netdev                 netdev
+          |                    /    \
+          N      del N fails  Q      N
+          |
+          Q
+
+    net_shaper_nl_delete_doit() runs net_shaper_pre_del_node() before
+    ops->delete. That reparent is already committed when the driver
+    delete fails, and __net_shaper_delete() does not roll it back.
+    """
+    _require_queues(cfg, 1)
+    _require_caps(cfg, nl_shaper, 'node',
+                  ['support-bw-max', 'support-metric-bps'],
+                  "device does not support node scope shapers with bw_max and metric bps")
+    _require_caps(cfg, nl_shaper, 'queue',
+                  ['support-nesting', 'support-weight'],
+                  "device does not support nested queue scope shapers with weight")
+    knob = _require_shaper_fail_knob(cfg, "fail_shaper_del")
+
+    baseline = _dump_shapers(cfg, nl_shaper)
+    defer(_delete_shaper, cfg, nl_shaper, {'scope': 'queue', 'id': 0})
+    node_id = nl_shaper.group({
+                   'ifindex': cfg.ifindex,
+                   'leaves': [{'handle': {'scope': 'queue', 'id': 0},
+                               'weight': 1}],
+                   'handle': {'scope': 'node'},
+                   'metric': 'bps',
+                   'bw-max': 10000})['handle']['id']
+    defer(_delete_shaper, cfg, nl_shaper, {'scope': 'node', 'id': node_id})
+
+    _arm_shaper_fail(knob)
+    with ksft_raises(NlError) as cm:
+        nl_shaper.delete({'ifindex': cfg.ifindex,
+                          'handle': {'scope': 'node', 'id': node_id}})
+    _check_shaper_inject_error(cm)
+
+    shaper = nl_shaper.get({'ifindex': cfg.ifindex,
+                            'handle': {'scope': 'queue', 'id': 0}})
+    ksft_eq(shaper, {'ifindex': cfg.ifindex,
+                     'parent': {'scope': 'netdev'},
+                     'handle': {'scope': 'queue', 'id': 0},
+                     'weight': 1})
+    shaper = nl_shaper.get({'ifindex': cfg.ifindex,
+                            'handle': {'scope': 'node', 'id': node_id}})
+    ksft_eq(shaper, {'ifindex': cfg.ifindex,
+                     'handle': {'scope': 'node', 'id': node_id},
+                     'parent': {'scope': 'netdev'},
+                     'metric': 'bps',
+                     'bw-max': 10000})
+
+    # Clearing the knob lets a retry remove the node the failed delete left.
+    _write_shaper_fail_knob(knob, False)
+    nl_shaper.delete({'ifindex': cfg.ifindex,
+                      'handle': {'scope': 'node', 'id': node_id}})
+    nl_shaper.delete({'ifindex': cfg.ifindex,
+                      'handle': {'scope': 'queue', 'id': 0}})
+    ksft_eq(_dump_shapers(cfg, nl_shaper), baseline)
+
 def main() -> None:
     with NetDrvEnv(__file__, queue_count=4) as cfg:
         cfg.queues = False
@@ -1363,6 +1651,10 @@ def main() -> None:
                   move_queue_between_nodes,
                   reject_reparenting,
                   dup_leaves,
+                  driver_set_failure_preserves_hierarchy,
+                  driver_group_failure_preserves_hierarchy,
+                  driver_queue_delete_failure_keeps_shaper,
+                  driver_node_delete_failure_keeps_node,
                   queue_update],
                  args=(cfg, NetshaperFamily()))
     ksft_exit()
