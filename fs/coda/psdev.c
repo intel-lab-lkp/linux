@@ -356,6 +356,9 @@ static const struct file_operations coda_psdev_fops = {
 static int __init init_coda_psdev(void)
 {
 	int i, err = 0;
+
+	for (i = 0; i < MAX_CODADEVS; i++)
+		mutex_init(&coda_comms[i].vc_mutex);
 	if (register_chrdev(CODA_PSDEV_MAJOR, "coda", &coda_psdev_fops)) {
 		pr_err("%s: unable to get major %d\n",
 		       __func__, CODA_PSDEV_MAJOR);
@@ -367,7 +370,6 @@ static int __init init_coda_psdev(void)
 		goto out_chrdev;
 	}		
 	for (i = 0; i < MAX_CODADEVS; i++) {
-		mutex_init(&(&coda_comms[i])->vc_mutex);
 		device_create(coda_psdev_class, NULL,
 			      MKDEV(CODA_PSDEV_MAJOR, i), NULL, "cfs%d", i);
 	}
