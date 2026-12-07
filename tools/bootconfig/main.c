@@ -560,7 +560,7 @@ int main(int argc, char **argv)
 	char *apply = NULL;
 	bool render_cmdline = false;
 	bool delete = false, list = false;
-	int opt;
+	int opt, ret;
 
 	while ((opt = getopt(argc, argv, "hda:lC")) != -1) {
 		switch (opt) {
@@ -599,5 +599,11 @@ int main(int argc, char **argv)
 	else if (delete)
 		return delete_xbc(path);
 
-	return show_xbc(path, list, render_cmdline);
+	ret = show_xbc(path, list, render_cmdline);
+	if (!ret && (fflush(stdout) == EOF || ferror(stdout))) {
+		pr_err("Failed to write bootconfig output.\n");
+		return -EIO;
+	}
+
+	return ret;
 }
