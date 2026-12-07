@@ -122,7 +122,8 @@ bl_free_deviceid_node(struct nfs4_deviceid_node *d)
 }
 
 static int
-nfs4_block_decode_volume(struct xdr_stream *xdr, struct pnfs_block_volume *b)
+nfs4_block_decode_volume(struct xdr_stream *xdr, struct pnfs_block_volume *b,
+			 int nr_volumes)
 {
 	__be32 *p;
 	int i;
@@ -173,6 +174,8 @@ nfs4_block_decode_volume(struct xdr_stream *xdr, struct pnfs_block_volume *b)
 		p = xdr_decode_hyper(p, &b->slice.start);
 		p = xdr_decode_hyper(p, &b->slice.len);
 		b->slice.volume = be32_to_cpup(p++);
+		if (b->slice.volume >= nr_volumes)
+			return -EIO;
 		break;
 	case PNFS_BLOCK_VOLUME_CONCAT:
 		p = xdr_inline_decode(xdr, 4);
@@ -188,8 +191,11 @@ nfs4_block_decode_volume(struct xdr_stream *xdr, struct pnfs_block_volume *b)
 		p = xdr_inline_decode(xdr, b->concat.volumes_count * 4);
 		if (!p)
 			return -EIO;
-		for (i = 0; i < b->concat.volumes_count; i++)
+		for (i = 0; i < b->concat.volumes_count; i++) {
 			b->concat.volumes[i] = be32_to_cpup(p++);
+			if (b->concat.volumes[i] >= nr_volumes)
+				return -EIO;
+		}
 		break;
 	case PNFS_BLOCK_VOLUME_STRIPE:
 		p = xdr_inline_decode(xdr, 8 + 4);
@@ -206,8 +212,11 @@ nfs4_block_decode_volume(struct xdr_stream *xdr, struct pnfs_block_volume *b)
 		p = xdr_inline_decode(xdr, b->stripe.volumes_count * 4);
 		if (!p)
 			return -EIO;
-		for (i = 0; i < b->stripe.volumes_count; i++)
+		for (i = 0; i < b->stripe.volumes_count; i++) {
 			b->stripe.volumes[i] = be32_to_cpup(p++);
+			if (b->stripe.volumes[i] >= nr_volumes)
+				return -EIO;
+		}
 		break;
 	case PNFS_BLOCK_VOLUME_SCSI:
 		p = xdr_inline_decode(xdr, 4 + 4 + 4);
@@ -613,7 +622,7 @@ bl_alloc_deviceid_node(struct nfs_server *server, struct pnfs_device *pdev,
 		goto out_free_scratch;
 
 	for (i = 0; i < nr_volumes; i++) {
-		ret = nfs4_block_decode_volume(&xdr, &volumes[i]);
+		ret = nfs4_block_decode_volume(&xdr, &volumes[i], nr_volumes);
 		if (ret < 0)
 			goto out_free_volumes;
 	}
