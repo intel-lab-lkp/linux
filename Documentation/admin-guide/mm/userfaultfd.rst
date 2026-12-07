@@ -532,7 +532,7 @@ never traps on its own ::
                       off, len);
             /*
              * Wake any vCPU blocked on the RWP fault for this range:
-             * fallocate() does not iterate ctx->fault_pending_wqh.
+             * fallocate() does not wake userfaultfd waiters.
              */
             ioctl(uffd, UFFDIO_WAKE, &(struct uffdio_range){
                 .start = (uintptr_t)guest_mem + off, .len = len });
