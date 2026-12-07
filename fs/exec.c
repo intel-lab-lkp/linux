@@ -840,17 +840,14 @@ EXPORT_SYMBOL(read_code);
  * held for writing. The replaced address space is stashed in
  * bprm->old_mm for setup_new_exec() to release outside the lock.
  */
-static int exec_mmap(struct linux_binprm *bprm)
+static int exec_mmap(struct linux_binprm *bprm,
+		     struct task_exec_state *new_state)
 {
-	struct task_exec_state *exec_state __free(put_task_exec_state) = NULL;
+	struct task_exec_state *exec_state __free(put_task_exec_state) = new_state;
 	struct mm_struct *mm = bprm->mm;
 	struct task_struct *tsk;
 	struct mm_struct *old_mm, *active_mm;
 	int ret;
-
-	exec_state = alloc_task_exec_state(bprm->user_ns);
-	if (!exec_state)
-		return -ENOMEM;
 
 	/* Notify parent that we're no longer interested in the old VM */
 	tsk = current;
@@ -1094,6 +1091,9 @@ static int unshare_sighand(struct task_struct *me)
 /*
  * This is unlocked -- the string will always be NUL-terminated, but
  * may show overlapping contents if racing concurrent reads.
+ *
+ * exec renames the task before perf_event_exec() has enabled the events
+ * that want the new name, so it tells perf itself later.
  */
 void __set_task_comm(struct task_struct *tsk, const char *buf, bool exec)
 {
@@ -1102,7 +1102,8 @@ void __set_task_comm(struct task_struct *tsk, const char *buf, bool exec)
 	trace_task_rename(tsk, buf);
 	memcpy(tsk->comm, buf, len);
 	memset(&tsk->comm[len], 0, sizeof(tsk->comm) - len);
-	perf_event_comm(tsk, exec);
+	if (!exec)
+		perf_event_comm(tsk, false);
 }
 
 /*
@@ -1124,6 +1125,7 @@ static struct file *bprm_identity_file(const struct linux_binprm *bprm)
  */
 int begin_new_exec(struct linux_binprm * bprm)
 {
+	struct task_exec_state *exec_state __free(put_task_exec_state) = NULL;
 	struct task_struct *me = current;
 	struct files_struct *files = NULL;
 	int retval;
@@ -1218,10 +1220,51 @@ int begin_new_exec(struct linux_binprm * bprm)
 		would_dump(bprm, bprm->executable);
 
 	/*
+	 * Allocate the exec state before the task is renamed so that only a
+	 * fatal signal can fail the exec between the rename and the mm
+	 * switch.
+	 */
+	exec_state = alloc_task_exec_state(bprm->user_ns);
+	if (!exec_state) {
+		retval = -ENOMEM;
+		goto out;
+	}
+
+	/*
+	 * Rename the task before the LSMs revalidate the inherited files so
+	 * that their audit records carry the new name.
+	 *
+	 * If the original filename was empty, alloc_bprm() made up a path
+	 * that will probably not be useful to admins running ps or similar.
+	 * Let's fix it up to be something reasonable.
+	 */
+	if (bprm->comm_from_dentry) {
+		struct file *comm_file = bprm_identity_file(bprm);
+
+		/*
+		 * Hold RCU lock to keep the name from being freed behind our back.
+		 * Use acquire semantics to make sure the terminating NUL from
+		 * __d_alloc() is seen.
+		 *
+		 * Note, we're deliberately sloppy here. We don't need to care about
+		 * detecting a concurrent rename and just want a terminated name.
+		 */
+		rcu_read_lock();
+		__set_task_comm(me, smp_load_acquire(&comm_file->f_path.dentry->d_name.name),
+				true);
+		rcu_read_unlock();
+	} else {
+		__set_task_comm(me, kbasename(bprm->filename), true);
+	}
+
+	/* Let LSMs revoke inherited files the new creds may not use. */
+	security_bprm_revalidate_files(bprm);
+
+	/*
 	 * Release all of the old mmap stuff
 	 */
 	acct_arg_size(bprm, 0);
-	retval = exec_mmap(bprm);
+	retval = exec_mmap(bprm, no_free_ptr(exec_state));
 	if (retval)
 		goto out;
 
@@ -1269,29 +1312,8 @@ int begin_new_exec(struct linux_binprm * bprm)
 
 	perf_event_exec();
 
-	/*
-	 * If the original filename was empty, alloc_bprm() made up a path
-	 * that will probably not be useful to admins running ps or similar.
-	 * Let's fix it up to be something reasonable.
-	 */
-	if (bprm->comm_from_dentry) {
-		struct file *comm_file = bprm_identity_file(bprm);
-
-		/*
-		 * Hold RCU lock to keep the name from being freed behind our back.
-		 * Use acquire semantics to make sure the terminating NUL from
-		 * __d_alloc() is seen.
-		 *
-		 * Note, we're deliberately sloppy here. We don't need to care about
-		 * detecting a concurrent rename and just want a terminated name.
-		 */
-		rcu_read_lock();
-		__set_task_comm(me, smp_load_acquire(&comm_file->f_path.dentry->d_name.name),
-				true);
-		rcu_read_unlock();
-	} else {
-		__set_task_comm(me, kbasename(bprm->filename), true);
-	}
+	/* The task was renamed before exec_mmap(). Tell perf now. */
+	perf_event_comm(me, true);
 
 	/* An exec changes our domain. We are no longer part of the thread
 	   group */
