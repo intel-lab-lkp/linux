@@ -101,6 +101,7 @@
 #define ZYNQ_GPIO_QUIRK_IS_ZYNQ	BIT(0)
 #define GPIO_QUIRK_DATA_RO_BUG	BIT(1)
 #define GPIO_QUIRK_VERSAL	BIT(2)
+#define GPIO_QUIRK_SPARSE_BANKS	BIT(3)
 
 struct gpio_regs {
 	u32 datamsw[ZYNQMP_GPIO_MAX_BANK];
@@ -178,6 +179,26 @@ static int gpio_data_ro_bug(struct zynq_gpio *gpio)
 }
 
 /**
+ * zynq_gpio_bank_used - Check whether a hardware bank is implemented
+ * @p_data:	platform data of the gpio controller
+ * @bank:	hardware bank index
+ *
+ * Controllers flagged with GPIO_QUIRK_SPARSE_BANKS implement only some of the
+ * bank indices below max_bank. A bank with an empty pin range is not
+ * implemented and its registers must not be accessed.
+ *
+ * Return: true if the bank can be accessed.
+ */
+static inline bool zynq_gpio_bank_used(const struct zynq_platform_data *p_data,
+				       unsigned int bank)
+{
+	if (!(p_data->quirks & GPIO_QUIRK_SPARSE_BANKS))
+		return true;
+
+	return p_data->bank_max[bank] > p_data->bank_min[bank];
+}
+
+/**
  * zynq_gpio_get_bank_pin - Get the bank number and pin number within that bank
  * for a given pin in the GPIO device
  * @pin_num:	gpio pin number within the device
@@ -197,6 +218,8 @@ static inline void zynq_gpio_get_bank_pin(unsigned int pin_num,
 	int bank;
 
 	for (bank = 0; bank < gpio->p_data->max_bank; bank++) {
+		if (!zynq_gpio_bank_used(gpio->p_data, bank))
+			continue;
 		if ((pin_num >= gpio->p_data->bank_min[bank]) &&
 		    (pin_num <= gpio->p_data->bank_max[bank])) {
 			*bank_num = bank;
@@ -662,6 +685,8 @@ static void zynq_gpio_irqhandler(struct irq_desc *desc)
 	chained_irq_enter(irqchip, desc);
 
 	for (bank_num = 0; bank_num < gpio->p_data->max_bank; bank_num++) {
+		if (!zynq_gpio_bank_used(gpio->p_data, bank_num))
+			continue;
 		int_sts = readl_relaxed(gpio->base_addr +
 					ZYNQ_GPIO_INTSTS_OFFSET(bank_num));
 		int_enb = readl_relaxed(gpio->base_addr +
@@ -679,6 +704,8 @@ static void zynq_gpio_save_context(struct zynq_gpio *gpio)
 	unsigned int bank_num;
 
 	for (bank_num = 0; bank_num < gpio->p_data->max_bank; bank_num++) {
+		if (!zynq_gpio_bank_used(gpio->p_data, bank_num))
+			continue;
 		gpio->context.datalsw[bank_num] =
 				readl_relaxed(gpio->base_addr +
 				ZYNQ_GPIO_DATA_LSW_OFFSET(bank_num));
@@ -708,6 +735,8 @@ static void zynq_gpio_restore_context(struct zynq_gpio *gpio)
 	unsigned int bank_num;
 
 	for (bank_num = 0; bank_num < gpio->p_data->max_bank; bank_num++) {
+		if (!zynq_gpio_bank_used(gpio->p_data, bank_num))
+			continue;
 		writel_relaxed(ZYNQ_GPIO_IXR_DISABLE_ALL, gpio->base_addr +
 				ZYNQ_GPIO_INTDIS_OFFSET(bank_num));
 		writel_relaxed(gpio->context.datalsw[bank_num],
@@ -957,6 +986,8 @@ static int zynq_gpio_probe(struct platform_device *pdev)
 
 	/* disable interrupts for all banks */
 	for (bank_num = 0; bank_num < gpio->p_data->max_bank; bank_num++) {
+		if (!zynq_gpio_bank_used(gpio->p_data, bank_num))
+			continue;
 		writel_relaxed(ZYNQ_GPIO_IXR_DISABLE_ALL, gpio->base_addr +
 			       ZYNQ_GPIO_INTDIS_OFFSET(bank_num));
 		if (gpio->p_data->quirks & GPIO_QUIRK_VERSAL)
