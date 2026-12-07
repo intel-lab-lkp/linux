@@ -23,6 +23,7 @@
 #include "expr.h"
 #include "rblist.h"
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -1916,25 +1917,38 @@ static bool metric_events__contains(struct rblist *metric_events, const struct m
 	return false;
 }
 
+static void evsel_matcher__mark_default(struct evsel_matcher *matcher, struct evsel *metric_evsel)
+{
+	struct counter_key key;
+	bool fake = metric_evsel->pmu && perf_pmu__is_fake(metric_evsel->pmu);
+
+	evsel_matcher__key(matcher, metric_evsel, &key);
+	for (size_t i = 0; i < matcher->nr_entries; i++) {
+		struct evsel_matcher_entry *entry = &matcher->entries[i];
+		struct evsel *pos = entry->evsel;
+
+		if (!counter_key__equal(&key, &entry->key, matcher->mode))
+			continue;
+		if ((key.formatless_config || entry->key.formatless_config) &&
+		    !evsel_base_names_match(metric_evsel, pos))
+			continue;
+		if ((fake || (pos->pmu && perf_pmu__is_fake(pos->pmu))) &&
+		    !evsel__shares_metric_id(metric_evsel, pos))
+			continue;
+		pos->default_metricgroup = true;
+		if (metric_evsel->default_show_events)
+			pos->default_show_events = true;
+	}
+	counter_key__exit(&key);
+}
+
 static int add_matching_metric_evlist(struct find_matching_metrics_args *args,
 				      struct evlist *metric_evlist,
 				      bool default_metricgroup)
 {
 	struct evlist *data_evlist = args->evlist;
 	struct evsel *metric_evsel;
-
-	if (default_metricgroup) {
-		evlist__for_each_entry(metric_evlist, metric_evsel) {
-			if (metric_evsel->default_show_events) {
-				struct evsel *data_evsel =
-					evsel_matcher__find(&args->matcher, metric_evsel,
-							    /*leader=*/NULL);
-
-				if (data_evsel)
-					data_evsel->default_show_events = true;
-			}
-		}
-	}
+	bool any_matched = false;
 
 	/*
 	 * Metric expressions are associated with a metric leader event and
@@ -1977,6 +1991,7 @@ static int add_matching_metric_evlist(struct find_matching_metrics_args *args,
 								 pos->pmu, data_evsel);
 				if (!copy)
 					continue;
+				any_matched = true;
 				if (metric_events__contains(evlist__metric_events(data_evlist),
 							    copy)) {
 					metric_expr__delete(copy);
@@ -1996,6 +2011,17 @@ static int add_matching_metric_evlist(struct find_matching_metrics_args *args,
 					 copy->metric_name);
 			}
 		}
+	}
+
+	if (default_metricgroup && any_matched) {
+		/*
+		 * Mark all recorded events counting the same thing as a Default
+		 * metric event, including duplicates across groups, so
+		 * perf_stat__skip_metric_event() hides unused duplicates while
+		 * leaving unrelated events visible.
+		 */
+		evlist__for_each_entry(metric_evlist, metric_evsel)
+			evsel_matcher__mark_default(&args->matcher, metric_evsel);
 	}
 	return 0;
 }
@@ -2174,6 +2200,522 @@ int metricgroup__add_matching_metrics(struct evlist *evlist, bool system_wide)
 out:
 	find_matching_metrics_args__exit(&args);
 	return ret;
+}
+
+int metricgroup__add_matching_metric_groups(struct evlist *evlist,
+					    const char *pmu,
+					    bool cputype_filter,
+					    const char *str,
+					    bool metric_no_group,
+					    bool metric_no_merge,
+					    bool metric_no_threshold,
+					    bool system_wide,
+					    bool default_metricgroup)
+{
+	struct find_matching_metrics_args args;
+	struct evlist *metric_evlist = NULL;
+	int ret;
+
+	ret = find_matching_metrics_args__init(&args, evlist, system_wide,
+					       /*match_grouping=*/!metric_no_group);
+	if (ret)
+		goto out;
+
+	metric_evlist = evlist__new();
+	if (!metric_evlist) {
+		ret = -ENOMEM;
+		goto out;
+	}
+	evlist__set_session(metric_evlist, evlist__session(evlist));
+	evlist__set_env(metric_evlist, evlist__env(evlist));
+
+	ret = metricgroup__parse_groups(metric_evlist,
+					pmu ?: "all",
+					cputype_filter,
+					str,
+					metric_no_group,
+					metric_no_merge,
+					metric_no_threshold,
+					/*user_requested_cpu_list=*/NULL,
+					system_wide,
+					/*hardware_aware_grouping=*/false);
+	if (!ret) {
+		ret = add_matching_metric_evlist(&args, metric_evlist,
+						 default_metricgroup);
+	}
+
+out:
+	evlist__put(metric_evlist);
+	find_matching_metrics_args__exit(&args);
+	return ret;
+}
+
+enum recorded_stat_opt {
+	REC_STAT_OPT_IGNORE,
+	REC_STAT_OPT_METRICS,
+	REC_STAT_OPT_TRANSACTION,
+	REC_STAT_OPT_SMI_COST,
+	REC_STAT_OPT_TOPDOWN,
+	REC_STAT_OPT_TD_LEVEL,
+	REC_STAT_OPT_DETAILED,
+	REC_STAT_OPT_NULL,
+	REC_STAT_OPT_JSON_OUTPUT,
+	REC_STAT_OPT_FIELD_SEPARATOR,
+	REC_STAT_OPT_METRIC_ONLY,
+	REC_STAT_OPT_METRIC_NO_GROUP,
+	REC_STAT_OPT_METRIC_NO_MERGE,
+	REC_STAT_OPT_METRIC_NO_THRESHOLD,
+	REC_STAT_OPT_CPUTYPE,
+	REC_STAT_OPT_PMU_FILTER,
+	REC_STAT_OPT_EVENT,
+	REC_STAT_OPT_IOSTAT,
+};
+
+struct recorded_stat_long_opt {
+	const char *name;
+	enum recorded_stat_opt id;
+	bool takes_arg;
+	bool no_neg;
+};
+
+/*
+ * Mirrors stat_options[] in builtin-stat.c so HEADER_CMDLINE scanning accepts
+ * unambiguous long-option prefix abbreviations and --no-* negations matching
+ * parse_options() without calling exit() on untrusted perf.data input.
+ */
+static const struct recorded_stat_long_opt recorded_stat_long_opts[] = {
+	{ "transaction",         REC_STAT_OPT_TRANSACTION,         false, false },
+	{ "event",               REC_STAT_OPT_EVENT,               true,  true  },
+	{ "filter",              REC_STAT_OPT_IGNORE,              true,  false },
+	{ "no-inherit",          REC_STAT_OPT_IGNORE,              false, false },
+	{ "pid",                 REC_STAT_OPT_IGNORE,              true,  false },
+	{ "tid",                 REC_STAT_OPT_IGNORE,              true,  false },
+	{ "bpf-prog",            REC_STAT_OPT_IGNORE,              true,  false },
+	{ "bpf-counters",        REC_STAT_OPT_IGNORE,              false, false },
+	{ "bpf-attr-map",        REC_STAT_OPT_IGNORE,              true,  false },
+	{ "all-cpus",            REC_STAT_OPT_IGNORE,              false, false },
+	{ "scale",               REC_STAT_OPT_IGNORE,              false, false },
+	{ "verbose",             REC_STAT_OPT_IGNORE,              false, false },
+	{ "repeat",              REC_STAT_OPT_IGNORE,              true,  false },
+	{ "table",               REC_STAT_OPT_IGNORE,              false, false },
+	{ "null",                REC_STAT_OPT_NULL,                false, false },
+	{ "hide-zero-events",    REC_STAT_OPT_IGNORE,              false, false },
+	{ "detailed",            REC_STAT_OPT_DETAILED,            false, false },
+	{ "sync",                REC_STAT_OPT_IGNORE,              false, false },
+	{ "big-num",             REC_STAT_OPT_IGNORE,              false, false },
+	{ "cpu",                 REC_STAT_OPT_IGNORE,              true,  false },
+	{ "no-aggr",             REC_STAT_OPT_IGNORE,              false, false },
+	{ "no-merge",            REC_STAT_OPT_IGNORE,              false, false },
+	{ "hybrid-merge",        REC_STAT_OPT_IGNORE,              false, false },
+	{ "field-separator",     REC_STAT_OPT_FIELD_SEPARATOR,     true,  false },
+	{ "json-output",         REC_STAT_OPT_JSON_OUTPUT,         false, false },
+	{ "cgroup",              REC_STAT_OPT_IGNORE,              true,  true  },
+	{ "for-each-cgroup",     REC_STAT_OPT_IGNORE,              true,  false },
+	{ "output",              REC_STAT_OPT_IGNORE,              true,  false },
+	{ "append",              REC_STAT_OPT_IGNORE,              false, false },
+	{ "log-fd",              REC_STAT_OPT_IGNORE,              true,  false },
+	{ "pre",                 REC_STAT_OPT_IGNORE,              true,  false },
+	{ "post",                REC_STAT_OPT_IGNORE,              true,  false },
+	{ "interval-print",      REC_STAT_OPT_IGNORE,              true,  false },
+	{ "interval-count",      REC_STAT_OPT_IGNORE,              true,  false },
+	{ "interval-clear",      REC_STAT_OPT_IGNORE,              false, false },
+	{ "timeout",             REC_STAT_OPT_IGNORE,              true,  false },
+	{ "per-socket",          REC_STAT_OPT_IGNORE,              false, false },
+	{ "per-die",             REC_STAT_OPT_IGNORE,              false, false },
+	{ "per-cluster",         REC_STAT_OPT_IGNORE,              false, false },
+	{ "per-cache",           REC_STAT_OPT_IGNORE,              false, false },
+	{ "per-core",            REC_STAT_OPT_IGNORE,              false, false },
+	{ "per-thread",          REC_STAT_OPT_IGNORE,              false, false },
+	{ "per-node",            REC_STAT_OPT_IGNORE,              false, false },
+	{ "delay",               REC_STAT_OPT_IGNORE,              true,  false },
+	{ "metric-only",         REC_STAT_OPT_METRIC_ONLY,         false, false },
+	{ "metric-no-group",     REC_STAT_OPT_METRIC_NO_GROUP,     false, false },
+	{ "metric-no-merge",     REC_STAT_OPT_METRIC_NO_MERGE,     false, false },
+	{ "metric-no-threshold", REC_STAT_OPT_METRIC_NO_THRESHOLD, false, false },
+	{ "topdown",             REC_STAT_OPT_TOPDOWN,             false, false },
+	{ "record-tpebs",        REC_STAT_OPT_IGNORE,              false, false },
+	{ "tpebs-mode",          REC_STAT_OPT_IGNORE,              true,  false },
+	{ "td-level",            REC_STAT_OPT_TD_LEVEL,            true,  false },
+	{ "smi-cost",            REC_STAT_OPT_SMI_COST,            false, false },
+	{ "metrics",             REC_STAT_OPT_METRICS,             true,  true  },
+	{ "all-metrics",         REC_STAT_OPT_IGNORE,              false, false },
+	{ "all-kernel",          REC_STAT_OPT_IGNORE,              false, false },
+	{ "all-user",            REC_STAT_OPT_IGNORE,              false, false },
+	{ "percore-show-thread", REC_STAT_OPT_IGNORE,              false, false },
+	{ "summary",             REC_STAT_OPT_IGNORE,              false, false },
+	{ "no-csv-summary",      REC_STAT_OPT_IGNORE,              false, false },
+	{ "quiet",               REC_STAT_OPT_IGNORE,              false, false },
+	{ "affinity",            REC_STAT_OPT_IGNORE,              false, false },
+	{ "cputype",             REC_STAT_OPT_CPUTYPE,             true,  false },
+	{ "pmu-filter",          REC_STAT_OPT_PMU_FILTER,          true,  false },
+	{ "pfm-events",          REC_STAT_OPT_EVENT,               true,  false },
+	{ "control",             REC_STAT_OPT_IGNORE,              true,  false },
+	{ "iostat",              REC_STAT_OPT_IOSTAT,              false, false },
+};
+
+static const struct recorded_stat_long_opt *
+match_recorded_stat_long_opt(const char *arg, const char **opt_val, bool *unset)
+{
+	const char *opt_name = arg + 2;
+	const char *eq = strchr(opt_name, '=');
+	size_t name_len = eq ? (size_t)(eq - opt_name) : strlen(opt_name);
+	const struct recorded_stat_long_opt *abbrev = NULL;
+	bool abbrev_unset = false;
+	bool ambiguous = false;
+
+	*opt_val = eq ? eq + 1 : NULL;
+	*unset = false;
+
+	if (!name_len)
+		return NULL;
+
+	for (size_t i = 0; i < ARRAY_SIZE(recorded_stat_long_opts); i++) {
+		const struct recorded_stat_long_opt *opt = &recorded_stat_long_opts[i];
+		size_t long_len = strlen(opt->name);
+
+		if (long_len == name_len && !strncmp(opt->name, opt_name, name_len))
+			return opt;
+
+		if (!eq && !opt->no_neg && strstarts(opt->name, "no-")) {
+			const char *pos = opt->name + 3;
+			size_t pos_len = long_len - 3;
+
+			if (pos_len == name_len && !strncmp(pos, opt_name, name_len)) {
+				*unset = true;
+				return opt;
+			}
+			if (name_len < pos_len && !strncmp(pos, opt_name, name_len)) {
+				if (abbrev)
+					ambiguous = true;
+				abbrev = opt;
+				abbrev_unset = true;
+				continue;
+			}
+		}
+
+		if (name_len < long_len && !strncmp(opt->name, opt_name, name_len)) {
+			if (abbrev)
+				ambiguous = true;
+			abbrev = opt;
+			abbrev_unset = false;
+			continue;
+		}
+
+		if (!eq && !opt->no_neg && name_len > 3 && !strncmp(opt_name, "no-", 3)) {
+			const char *neg_name = opt_name + 3;
+			size_t neg_len = name_len - 3;
+
+			if (long_len == neg_len && !strncmp(opt->name, neg_name, neg_len)) {
+				*unset = true;
+				return opt;
+			}
+			if (neg_len < long_len && !strncmp(opt->name, neg_name, neg_len)) {
+				if (abbrev)
+					ambiguous = true;
+				abbrev = opt;
+				abbrev_unset = true;
+			}
+		}
+	}
+
+	if (ambiguous || !abbrev)
+		return NULL;
+
+	*unset = abbrev_unset;
+	return abbrev;
+}
+
+static void append_recorded_metric_str(struct strbuf *rec_metrics, const char *m_arg)
+{
+	if (!m_arg || !m_arg[0])
+		return;
+	if (rec_metrics->len)
+		strbuf_addch(rec_metrics, ',');
+	strbuf_addstr(rec_metrics, m_arg);
+}
+
+void metricgroup__add_recorded_metrics(struct evlist *evlist,
+				       const char *metrics,
+				       const char *pmu_filter,
+				       bool cputype_filter,
+				       bool metric_no_group,
+				       bool metric_no_merge,
+				       bool metric_no_threshold,
+				       bool all_metrics,
+				       bool system_wide,
+				       bool default_metricgroup,
+				       bool *metric_only)
+{
+	struct perf_env *env = evlist__env(evlist) ?: host_env();
+	struct perf_pmus *pmus = perf_env__pmus(env);
+	const char **argv = env->cmdline_argv;
+	int argc = env->nr_cmdline;
+	struct strbuf rec_metrics = STRBUF_INIT;
+	const char *rec_pmu_filter = NULL;
+	bool rec_cputype_filter = false;
+	bool rec_transaction = false, rec_smi = false, rec_topdown = false;
+	bool rec_null = false, has_events = false, had_rec_metrics = false;
+	bool rec_metric_only = false, rec_force_metric_only = false;
+	bool rec_csv = false, rec_json = false;
+	bool rec_no_group = metric_no_group;
+	bool rec_no_merge = metric_no_merge;
+	bool rec_no_threshold = metric_no_threshold;
+	bool seen_record = false;
+	unsigned int rec_td_level = 0;
+	int rec_detailed = 0;
+
+	if (metrics) {
+		metricgroup__add_matching_metric_groups(evlist, pmu_filter,
+							cputype_filter, metrics,
+							metric_no_group,
+							metric_no_merge,
+							metric_no_threshold,
+							system_wide,
+							/*default_metricgroup=*/false);
+		if (all_metrics)
+			metricgroup__add_matching_metrics(evlist, system_wide);
+		return;
+	}
+
+	if (!argv || argc < 2 || strcmp(argv[1], "stat")) {
+		if (all_metrics)
+			metricgroup__add_matching_metrics(evlist, system_wide);
+		return;
+	}
+
+	/*
+	 * Scan recorded HEADER_CMDLINE directly rather than calling
+	 * parse_options(), which calls exit() on unknown or invalid options
+	 * from other perf versions or untrusted perf.data files.
+	 */
+	for (int i = 2; i < argc && argv[i]; i++) {
+		const struct recorded_stat_long_opt *opt;
+		const char *arg = argv[i];
+		const char *opt_val = NULL;
+		bool unset = false;
+
+		if (!strcmp(arg, "--"))
+			break;
+
+		if (arg[0] != '-') {
+			if (!seen_record && strlen(arg) > 2 && strstarts("record", arg)) {
+				seen_record = true;
+				continue;
+			}
+			break;
+		}
+
+		if (arg[1] != '-') {
+			for (const char *p = arg + 1; *p; p++) {
+				if (*p == 'd') {
+					rec_detailed++;
+				} else if (*p == 'T') {
+					rec_transaction = true;
+				} else if (*p == 'n') {
+					rec_null = true;
+				} else if (*p == 'j') {
+					rec_json = true;
+				} else if (*p == 'x') {
+					rec_csv = true;
+					if (!p[1])
+						i++;
+					break;
+				} else if (*p == 'e') {
+					has_events = true;
+					if (!p[1])
+						i++;
+					break;
+				} else if (*p == 'M') {
+					const char *m_arg = p[1] ? p + 1 : NULL;
+
+					if (!m_arg && i + 1 < argc)
+						m_arg = argv[++i];
+					append_recorded_metric_str(&rec_metrics, m_arg);
+					break;
+				} else if (strchr("ptbrCGoID", *p)) {
+					if (!p[1])
+						i++;
+					break;
+				}
+			}
+			continue;
+		}
+
+		opt = match_recorded_stat_long_opt(arg, &opt_val, &unset);
+		if (!opt)
+			continue;
+
+		if (opt->takes_arg && !unset && !opt_val && i + 1 < argc)
+			opt_val = argv[++i];
+
+		switch (opt->id) {
+		case REC_STAT_OPT_METRICS:
+			append_recorded_metric_str(&rec_metrics, opt_val);
+			break;
+		case REC_STAT_OPT_TRANSACTION:
+			rec_transaction = !unset;
+			break;
+		case REC_STAT_OPT_SMI_COST:
+			rec_smi = !unset;
+			break;
+		case REC_STAT_OPT_TOPDOWN:
+			rec_topdown = !unset;
+			break;
+		case REC_STAT_OPT_TD_LEVEL:
+			if (unset) {
+				rec_td_level = 0;
+			} else if (opt_val && isdigit((unsigned char)*opt_val)) {
+				char *endptr = NULL;
+				unsigned long val;
+
+				errno = 0;
+				val = strtoul(opt_val, &endptr, 10);
+				if (!errno && endptr && *endptr == '\0' && val <= 9)
+					rec_td_level = (unsigned int)val;
+			}
+			break;
+		case REC_STAT_OPT_DETAILED:
+			rec_detailed = unset ? 0 : rec_detailed + 1;
+			break;
+		case REC_STAT_OPT_NULL:
+			rec_null = !unset;
+			break;
+		case REC_STAT_OPT_JSON_OUTPUT:
+			rec_json = !unset;
+			break;
+		case REC_STAT_OPT_FIELD_SEPARATOR:
+			rec_csv = !unset;
+			break;
+		case REC_STAT_OPT_METRIC_ONLY:
+			rec_metric_only = !unset;
+			rec_force_metric_only = true;
+			break;
+		case REC_STAT_OPT_METRIC_NO_GROUP:
+			rec_no_group = !unset;
+			break;
+		case REC_STAT_OPT_METRIC_NO_MERGE:
+			rec_no_merge = !unset;
+			break;
+		case REC_STAT_OPT_METRIC_NO_THRESHOLD:
+			rec_no_threshold = !unset;
+			break;
+		case REC_STAT_OPT_CPUTYPE:
+			if (!unset && opt_val) {
+				const struct perf_pmu *pmu =
+					perf_pmus__pmu_for_pmu_filter(pmus, opt_val);
+
+				rec_pmu_filter = pmu ? pmu->name : opt_val;
+				rec_cputype_filter = true;
+			}
+			break;
+		case REC_STAT_OPT_PMU_FILTER:
+			if (!unset) {
+				rec_pmu_filter = opt_val;
+				rec_cputype_filter = false;
+			}
+			break;
+		case REC_STAT_OPT_EVENT:
+		case REC_STAT_OPT_IOSTAT:
+			if (!unset)
+				has_events = true;
+			break;
+		case REC_STAT_OPT_IGNORE:
+		default:
+			break;
+		}
+	}
+
+	if (!pmu_filter && rec_pmu_filter) {
+		pmu_filter = rec_pmu_filter;
+		cputype_filter = rec_cputype_filter;
+	}
+
+	if (rec_force_metric_only && metric_only)
+		*metric_only = rec_metric_only;
+
+	if (rec_csv || (rec_metric_only && rec_json))
+		rec_no_threshold = true;
+
+	if (rec_metrics.len) {
+		had_rec_metrics = true;
+		metricgroup__add_matching_metric_groups(evlist, pmu_filter,
+							cputype_filter, rec_metrics.buf,
+							rec_no_group, rec_no_merge,
+							rec_no_threshold, system_wide,
+							/*default_metricgroup=*/false);
+	}
+	strbuf_release(&rec_metrics);
+
+	if (rec_null)
+		goto out_all_metrics;
+
+	if (rec_transaction) {
+		if (!all_metrics) {
+			metricgroup__add_matching_metric_groups(evlist, pmu_filter,
+								cputype_filter, "transaction",
+								rec_no_group, rec_no_merge,
+								rec_no_threshold, system_wide,
+								/*default_metricgroup=*/false);
+		}
+	} else if (rec_smi) {
+		if (metric_only && !rec_force_metric_only && !all_metrics)
+			*metric_only = true;
+		if (!all_metrics) {
+			metricgroup__add_matching_metric_groups(evlist, pmu_filter,
+								cputype_filter, "smi",
+								rec_no_group, rec_no_merge,
+								rec_no_threshold, system_wide,
+								/*default_metricgroup=*/false);
+		}
+	} else if (rec_topdown) {
+		char str[] = "TopdownL1";
+
+		if (metric_only && !rec_force_metric_only && !all_metrics)
+			*metric_only = true;
+		if (!rec_td_level || rec_td_level > 9)
+			rec_td_level = 1;
+		str[8] = rec_td_level + '0';
+		if (!all_metrics) {
+			metricgroup__add_matching_metric_groups(evlist, pmu_filter,
+								cputype_filter, str,
+								/*metric_no_group=*/false,
+								/*metric_no_merge=*/false,
+								/*metric_no_threshold=*/true,
+								system_wide,
+								/*default_metricgroup=*/false);
+		}
+	} else if (!has_events && !had_rec_metrics) {
+		static const char * const default_names[] = {
+			"Default", "Default2", "Default3", "Default4",
+		};
+		struct evsel *evsel;
+
+		if (default_metricgroup) {
+			evlist__for_each_entry(evlist, evsel) {
+				if (!evsel__match(evsel, HARDWARE, HW_CPU_CYCLES))
+					evsel->skippable = true;
+			}
+		}
+		for (size_t i = 0; !all_metrics && i < ARRAY_SIZE(default_names); i++) {
+			if ((int)i > rec_detailed)
+				break;
+			if (!metricgroup__has_metric_or_groups(pmus, pmu_filter ?: "all",
+							       default_names[i]))
+				continue;
+			metricgroup__add_matching_metric_groups(evlist, pmu_filter,
+								cputype_filter,
+								default_names[i],
+								/*metric_no_group=*/false,
+								/*metric_no_merge=*/false,
+								/*metric_no_threshold=*/true,
+								system_wide,
+								default_metricgroup);
+		}
+	}
+
+out_all_metrics:
+	if (all_metrics)
+		metricgroup__add_matching_metrics(evlist, system_wide);
 }
 
 static int append_metric_id_cb(const char *metric_id, void *data)
