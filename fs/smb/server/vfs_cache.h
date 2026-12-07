@@ -9,6 +9,7 @@
 #include <linux/file.h>
 #include <linux/fs.h>
 #include <linux/mutex.h>
+#include <linux/refcount.h>
 #include <linux/rwsem.h>
 #include <linux/spinlock.h>
 #include <linux/idr.h>
@@ -66,6 +67,32 @@ struct stream {
 	loff_t pos;
 };
 
+/*
+ * State of a named stream that its handles share, so that a deletion mark
+ * holds for all of them (MS-FSA Stream.IsDeleted). Like ksmbd_inode, it is
+ * kept per file name. It is on ksmbd_inode.m_streams while it has opens,
+ * and after a last close that found it marked, until the removal. It leaves
+ * earlier when its xattr is removed otherwise. entry, opens and the mark are
+ * protected by m_lock. Once opens is zero, only holders of m_stream_lock can
+ * unmark it.
+ */
+struct ksmbd_stream {
+	struct list_head	entry;
+	/* Attached handles. The last of them frees the object at its close. */
+	refcount_t		refs;
+	/* Attached handles whose close has not run yet */
+	unsigned int		opens;
+	u64			hash_len;
+	/* The xattr name, which is stream.name of every attached handle */
+	char			*name;
+	bool			deleted;
+	/* The xattr was removed while the stream had opens */
+	bool			removed;
+	/* Credentials and path of the handle that marked the stream */
+	const struct cred	*del_cred;
+	struct path		del_path;
+};
+
 struct ksmbd_inode {
 	struct rw_semaphore		m_lock;
 	atomic_t			m_count;
@@ -77,6 +104,17 @@ struct ksmbd_inode {
 	struct hlist_node		m_hash;
 	struct list_head		m_fp_list;
 	struct list_head		m_op_list;
+	/* Named streams with open handles, struct ksmbd_stream */
+	struct list_head		m_streams;
+	/*
+	 * Held by an open of a named stream from its lookup of the xattr until
+	 * it is attached, by the removal of a marked stream at close, and by an
+	 * overwrite that removes the streams.
+	 * Taken after freeze protection when that is needed, so that a freeze
+	 * is not waited for with it, and before m_lock and the inode lock of
+	 * an xattr operation.
+	 */
+	struct mutex			m_stream_lock;
 	struct oplock_info		*m_opinfo;
 	__le32				m_fattr;
 };
@@ -140,14 +178,16 @@ struct ksmbd_file {
 	char				app_instance_id[16];
 
 	struct stream			stream;
+	struct ksmbd_stream		*f_stream;
+	/* Delete-on-close of a named stream, applied when the handle closes */
+	bool				stream_del_on_close;
 	struct list_head		node;
 	struct list_head		blocked_works;
 	struct list_head		lock_list;
 	/*
-	 * Per-handle FileDispositionInformation delete-pending state for a
-	 * stream handle -- separate from ksmbd_inode's inode-wide m_flags,
-	 * which have no way to record which stream on a multi-stream file
-	 * was actually marked for deletion. See ksmbd_fd_set_delete_pending().
+	 * FileDispositionInformation set through this stream handle. It
+	 * matters only for the durable reconnect. The deletion follows
+	 * f_stream.
 	 */
 	bool				stream_del_pending;
 
@@ -269,8 +309,11 @@ enum KSMBD_INODE_STATUS {
 
 int ksmbd_query_inode_status(struct dentry *dentry);
 bool ksmbd_inode_file_pending_delete(struct ksmbd_file *fp);
-bool ksmbd_fd_stream_pending_delete(struct ksmbd_file *fp);
 bool ksmbd_inode_pending_delete(struct ksmbd_file *fp);
+bool ksmbd_stream_pending_delete(struct ksmbd_file *fp);
+int ksmbd_stream_attach(struct ksmbd_file *fp, struct stream *stream,
+			bool missing, struct ksmbd_stream *new);
+void ksmbd_stream_removed(struct ksmbd_inode *ci, const char *name);
 void ksmbd_set_inode_pending_delete(struct ksmbd_file *fp);
 void ksmbd_clear_inode_pending_delete(struct ksmbd_file *fp);
 void ksmbd_fd_set_delete_on_close(struct ksmbd_file *fp,

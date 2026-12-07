@@ -12,6 +12,7 @@
 #include <linux/freezer.h>
 #include <linux/dcache.h>
 #include <linux/hashtable.h>
+#include <linux/stringhash.h>
 #include <linux/jiffies.h>
 
 #include "glob.h"
@@ -29,7 +30,6 @@
 
 #define S_DEL_PENDING			1
 #define S_DEL_ON_CLS			2
-#define S_DEL_ON_CLS_STREAM		8
 
 static unsigned int inode_hash_mask __read_mostly;
 static unsigned int inode_hash_shift __read_mostly;
@@ -410,7 +410,7 @@ bool ksmbd_inode_file_pending_delete(struct ksmbd_file *fp)
 }
 
 /* Whether fp is a stream handle that marked its stream for deletion */
-bool ksmbd_fd_stream_pending_delete(struct ksmbd_file *fp)
+static bool ksmbd_fd_stream_pending_delete(struct ksmbd_file *fp)
 {
 	bool ret;
 
@@ -427,6 +427,235 @@ bool ksmbd_inode_pending_delete(struct ksmbd_file *fp)
 {
 	return ksmbd_inode_file_pending_delete(fp) ||
 	       ksmbd_fd_stream_pending_delete(fp);
+}
+
+/*
+ * Whether the stream of a stream handle is marked for deletion, through any
+ * of its handles
+ */
+bool ksmbd_stream_pending_delete(struct ksmbd_file *fp)
+{
+	struct ksmbd_inode *ci = fp->f_ci;
+	bool ret;
+
+	if (!ksmbd_stream_fd(fp))
+		return false;
+
+	down_read(&ci->m_lock);
+	ret = fp->f_stream->deleted;
+	up_read(&ci->m_lock);
+	return ret;
+}
+
+static struct ksmbd_stream *ksmbd_stream_find(struct ksmbd_inode *ci,
+					      const char *name, u64 hash_len)
+{
+	struct ksmbd_stream *st;
+
+	lockdep_assert_held(&ci->m_lock);
+
+	list_for_each_entry(st, &ci->m_streams, entry) {
+		if (st->hash_len == hash_len &&
+		    !strncmp(st->name, name, hashlen_len(hash_len)))
+			return st;
+	}
+	return NULL;
+}
+
+/*
+ * Marking an unmarked stream sets the credentials and mount of the removal.
+ * Called with m_lock held for writing.
+ */
+static void ksmbd_stream_mark(struct ksmbd_stream *st, struct file *filp)
+{
+	if (st->deleted || st->removed)
+		return;
+	st->deleted = true;
+	st->del_cred = get_cred(filp->f_cred);
+	st->del_path = filp->f_path;
+	path_get(&st->del_path);
+}
+
+/* Called with m_lock held for writing. */
+static void ksmbd_stream_unmark(struct ksmbd_stream *st)
+{
+	if (!st->deleted)
+		return;
+	st->deleted = false;
+	put_cred(st->del_cred);
+	st->del_cred = NULL;
+	path_put(&st->del_path);
+}
+
+/*
+ * The xattr of the stream was removed other than by ksmbd_stream_remove().
+ * Its open handles can no longer mark it, and a stream created later with
+ * the same name gets its own state. Called with m_lock held for writing.
+ */
+static void ksmbd_stream_retire(struct ksmbd_stream *st)
+{
+	ksmbd_stream_unmark(st);
+	st->removed = true;
+	list_del_init(&st->entry);
+}
+
+/**
+ * ksmbd_stream_attach() - attach a named stream handle to the stream state
+ * @fp:		handle being opened, not on m_fp_list yet
+ * @stream:	the stream that was looked up or created for @fp
+ * @missing:	whether the xattr was missing at the lookup under m_stream_lock
+ * @new:	state allocated by the caller, used if the stream has none yet
+ *
+ * Takes over @stream->name and @new, also on failure. The caller holds
+ * m_stream_lock.
+ *
+ * Return: 0, or -EBUSY if the stream is marked for deletion. A new open of a
+ * marked stream fails, and @fp is not attached then.
+ */
+int ksmbd_stream_attach(struct ksmbd_file *fp, struct stream *stream,
+			bool missing, struct ksmbd_stream *new)
+{
+	struct ksmbd_inode *ci = fp->f_ci;
+	u64 hash_len = hashlen_string(NULL, stream->name);
+	struct ksmbd_stream *st;
+	int rc = 0;
+
+	lockdep_assert_held(&ci->m_stream_lock);
+	down_write(&ci->m_lock);
+	st = ksmbd_stream_find(ci, stream->name, hash_len);
+	if (st && missing) {
+		/*
+		 * A removal through this name takes the state off m_streams,
+		 * so the stream of this state was removed through another
+		 * hard link or outside ksmbd. The new stream gets its own
+		 * state.
+		 */
+		ksmbd_stream_retire(st);
+		st = NULL;
+	}
+	if (st && st->deleted) {
+		rc = -EBUSY;
+		goto out;
+	}
+	if (st) {
+		refcount_inc(&st->refs);
+		st->opens++;
+	} else {
+		st = new;
+		new = NULL;
+		st->name = stream->name;
+		stream->name = NULL;
+		st->hash_len = hash_len;
+		refcount_set(&st->refs, 1);
+		st->opens = 1;
+		list_add(&st->entry, &ci->m_streams);
+	}
+	fp->f_stream = st;
+	fp->stream.name = st->name;
+	fp->stream.size = stream->size;
+out:
+	up_write(&ci->m_lock);
+
+	kfree(stream->name);
+	kfree(new);
+	return rc;
+}
+
+/* An overwrite of the file removed the xattr of the stream */
+void ksmbd_stream_removed(struct ksmbd_inode *ci, const char *name)
+{
+	struct ksmbd_stream *st;
+
+	lockdep_assert_held(&ci->m_stream_lock);
+
+	down_write(&ci->m_lock);
+	st = ksmbd_stream_find(ci, name, hashlen_string(NULL, name));
+	if (st)
+		ksmbd_stream_retire(st);
+	up_write(&ci->m_lock);
+}
+
+/*
+ * Close of a named stream handle. Delete-on-close marks the stream. If fp is
+ * still on m_fp_list, it leaves it in the same step, so an open sees fp until
+ * the stream is marked, and not after. Returns true when this was the last
+ * open of a marked stream. The stream then stays on m_streams, so that new
+ * opens are refused until ksmbd_stream_remove() removes it. An open that
+ * attaches before the mark shares the stream. One that attaches after it is
+ * refused.
+ */
+static bool ksmbd_stream_close(struct ksmbd_file *fp)
+{
+	struct ksmbd_inode *ci = fp->f_ci;
+	struct ksmbd_stream *st = fp->f_stream;
+	bool remove = false;
+
+	down_write(&ci->m_lock);
+	if (fp->stream_del_on_close)
+		ksmbd_stream_mark(st, fp->filp);
+	list_del_init(&fp->node);
+	if (!--st->opens) {
+		remove = st->deleted;
+		if (!remove)
+			list_del_init(&st->entry);
+	}
+	up_write(&ci->m_lock);
+	return remove;
+}
+
+/*
+ * Remove the stream that ksmbd_stream_close() left marked, once fp has
+ * released its other state, as for the deletion of a file. Freeze protection
+ * comes first, so that a freeze is not waited for with m_stream_lock.
+ */
+static void ksmbd_stream_remove(struct ksmbd_file *fp)
+{
+	struct ksmbd_inode *ci = fp->f_ci;
+	struct ksmbd_stream *st = fp->f_stream;
+	struct super_block *sb = file_inode(fp->filp)->i_sb;
+	const struct cred *saved_cred;
+	bool remove;
+	int err;
+
+	sb_start_write(sb);
+	mutex_lock(&ci->m_stream_lock);
+	/* An overwrite or a new stream of this name may have unmarked it */
+	down_read(&ci->m_lock);
+	remove = st->deleted;
+	up_read(&ci->m_lock);
+	if (remove) {
+		err = mnt_get_write_access(st->del_path.mnt);
+		if (!err) {
+			saved_cred = override_creds(st->del_cred);
+			err = ksmbd_vfs_remove_xattr(mnt_idmap(st->del_path.mnt),
+						     &st->del_path, st->name,
+						     false);
+			revert_creds(saved_cred);
+			mnt_put_write_access(st->del_path.mnt);
+		}
+		if (err)
+			pr_err("remove xattr failed : %s\n", st->name);
+	}
+	down_write(&ci->m_lock);
+	list_del_init(&st->entry);
+	up_write(&ci->m_lock);
+	mutex_unlock(&ci->m_stream_lock);
+	sb_end_write(sb);
+}
+
+static void ksmbd_stream_put(struct ksmbd_file *fp)
+{
+	struct ksmbd_stream *st = fp->f_stream;
+
+	/* ksmbd_stream_close() or ksmbd_stream_remove() took it off m_streams */
+	if (!refcount_dec_and_test(&st->refs))
+		return;
+	if (st->deleted) {
+		put_cred(st->del_cred);
+		path_put(&st->del_path);
+	}
+	kfree(st->name);
+	kfree(st);
 }
 
 void ksmbd_set_inode_pending_delete(struct ksmbd_file *fp)
@@ -484,11 +713,19 @@ void ksmbd_fd_set_delete_on_close(struct ksmbd_file *fp,
 {
 	struct ksmbd_inode *ci = fp->f_ci;
 
+	if (ksmbd_stream_fd(fp)) {
+		/*
+		 * Set only by the initial CREATE, cleared again if that CREATE
+		 * fails on an existing stream, and read only at final close.
+		 * The opener holds a reference, so the read cannot race with
+		 * these writes.
+		 */
+		fp->stream_del_on_close = true;
+		return;
+	}
+
 	down_write(&ci->m_lock);
-	if (ksmbd_stream_fd(fp))
-		ci->m_flags |= S_DEL_ON_CLS_STREAM;
-	else
-		ci->m_flags |= S_DEL_ON_CLS;
+	ci->m_flags |= S_DEL_ON_CLS;
 	up_write(&ci->m_lock);
 }
 
@@ -498,32 +735,43 @@ void ksmbd_fd_set_delete_on_close(struct ksmbd_file *fp,
  * deleting a single alternate data stream (e.g. AFP_AfpInfo) deletes
  * the entire file's data along with it.
  *
- * This is tracked on fp itself (stream_del_pending), not the shared
- * ksmbd_inode: the inode-wide S_DEL_ON_CLS_STREAM flag used by
- * ksmbd_fd_set_delete_on_close() can't record *which* stream should be
- * deleted, so if a different stream handle on the same file closed
- * first, it would delete the wrong stream.
+ * The mark is kept on the stream state that the handles of the stream
+ * share, see struct ksmbd_stream.
  */
 void ksmbd_fd_set_delete_pending(struct ksmbd_file *fp)
 {
-	if (ksmbd_stream_fd(fp)) {
-		spin_lock(&fp->f_lock);
-		fp->stream_del_pending = true;
-		spin_unlock(&fp->f_lock);
-	} else {
+	struct ksmbd_inode *ci = fp->f_ci;
+
+	if (!ksmbd_stream_fd(fp)) {
 		ksmbd_set_inode_pending_delete(fp);
+		return;
 	}
+
+	spin_lock(&fp->f_lock);
+	fp->stream_del_pending = true;
+	spin_unlock(&fp->f_lock);
+
+	down_write(&ci->m_lock);
+	ksmbd_stream_mark(fp->f_stream, fp->filp);
+	up_write(&ci->m_lock);
 }
 
 void ksmbd_fd_clear_delete_pending(struct ksmbd_file *fp)
 {
-	if (ksmbd_stream_fd(fp)) {
-		spin_lock(&fp->f_lock);
-		fp->stream_del_pending = false;
-		spin_unlock(&fp->f_lock);
-	} else {
+	struct ksmbd_inode *ci = fp->f_ci;
+
+	if (!ksmbd_stream_fd(fp)) {
 		ksmbd_clear_inode_pending_delete(fp);
+		return;
 	}
+
+	spin_lock(&fp->f_lock);
+	fp->stream_del_pending = false;
+	spin_unlock(&fp->f_lock);
+
+	down_write(&ci->m_lock);
+	ksmbd_stream_unmark(fp->f_stream);
+	up_write(&ci->m_lock);
 }
 
 static void ksmbd_inode_hash(struct ksmbd_inode *ci)
@@ -550,7 +798,9 @@ static int ksmbd_inode_init(struct ksmbd_inode *ci, struct ksmbd_file *fp)
 	ci->m_fattr = 0;
 	INIT_LIST_HEAD(&ci->m_fp_list);
 	INIT_LIST_HEAD(&ci->m_op_list);
+	INIT_LIST_HEAD(&ci->m_streams);
 	init_rwsem(&ci->m_lock);
+	mutex_init(&ci->m_stream_lock);
 	ci->m_de = fp->filp->f_path.dentry;
 	return 0;
 }
@@ -591,6 +841,7 @@ static struct ksmbd_inode *ksmbd_inode_get(struct ksmbd_file *fp)
 
 static void ksmbd_inode_free(struct ksmbd_inode *ci)
 {
+	WARN_ON_ONCE(!list_empty(&ci->m_streams));
 	ksmbd_inode_unhash(ci);
 	kfree(ci);
 }
@@ -631,48 +882,9 @@ void ksmbd_release_inode_hash(void)
 static void __ksmbd_inode_close(struct ksmbd_file *fp)
 {
 	struct ksmbd_inode *ci = fp->f_ci;
-	int err;
 	struct file *filp;
 
 	filp = fp->filp;
-
-	if (ksmbd_stream_fd(fp)) {
-		bool remove_stream_xattr = false;
-
-		down_write(&ci->m_lock);
-		if (ci->m_flags & S_DEL_ON_CLS_STREAM) {
-			ci->m_flags &= ~S_DEL_ON_CLS_STREAM;
-			remove_stream_xattr = true;
-		}
-		up_write(&ci->m_lock);
-
-		/*
-		 * Per-handle delete-pending from ksmbd_fd_set_delete_pending()
-		 * (FileDispositionInformation on this stream) -- separate from
-		 * the inode-wide flag above, which only ever meant "some
-		 * stream on this file" with no way to say which one.
-		 */
-		spin_lock(&fp->f_lock);
-		if (fp->stream_del_pending) {
-			fp->stream_del_pending = false;
-			remove_stream_xattr = true;
-		}
-		spin_unlock(&fp->f_lock);
-
-		if (remove_stream_xattr) {
-			const struct cred *saved_cred;
-
-			saved_cred = override_creds(filp->f_cred);
-			err = ksmbd_vfs_remove_xattr(file_mnt_idmap(filp),
-						     &filp->f_path,
-						     fp->stream.name,
-						     true);
-			revert_creds(saved_cred);
-			if (err)
-				pr_err("remove xattr failed : %s\n",
-				       fp->stream.name);
-		}
-	}
 
 	down_write(&ci->m_lock);
 	/* Promote S_DEL_ON_CLS to S_DEL_PENDING when close */
@@ -953,9 +1165,12 @@ static void ksmbd_file_lock_clear(struct ksmbd_file *fp)
 static void __ksmbd_close_fd(struct ksmbd_file_table *ft, struct ksmbd_file *fp)
 {
 	struct file *filp;
+	bool stream_remove = false;
 
 	fd_limit_close();
 	ksmbd_remove_durable_fd(fp);
+	if (ksmbd_stream_fd(fp))
+		stream_remove = ksmbd_stream_close(fp);
 	__ksmbd_remove_fd(ft, fp);
 
 	close_id_del_oplock(fp);
@@ -963,6 +1178,8 @@ static void __ksmbd_close_fd(struct ksmbd_file_table *ft, struct ksmbd_file *fp)
 
 	/* Remove lookup entries before dropping the file's inode reference. */
 	ksmbd_file_lock_clear(fp);
+	if (stream_remove)
+		ksmbd_stream_remove(fp);
 	__ksmbd_inode_close(fp);
 	if (!IS_ERR_OR_NULL(filp))
 		fput(filp);
@@ -982,7 +1199,7 @@ static void __ksmbd_close_fd(struct ksmbd_file_table *ft, struct ksmbd_file *fp)
 	}
 
 	if (ksmbd_stream_fd(fp))
-		kfree(fp->stream.name);
+		ksmbd_stream_put(fp);
 	ksmbd_share_config_put(fp->share_conf);
 	kfree(fp->owner.name);
 
@@ -1018,7 +1235,7 @@ bool ksmbd_close_disconnected_durable_delete_on_close(struct dentry *dentry)
 		return false;
 
 	down_write(&ci->m_lock);
-	if (ci->m_flags & (S_DEL_ON_CLS | S_DEL_ON_CLS_STREAM | S_DEL_PENDING)) {
+	if (ci->m_flags & (S_DEL_ON_CLS | S_DEL_PENDING)) {
 		list_for_each_entry_safe(fp, tmp, &ci->m_fp_list, node) {
 			if (fp->conn || !fp->is_durable ||
 			    fp->f_state != FP_INITED)

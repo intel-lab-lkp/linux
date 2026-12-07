@@ -1308,6 +1308,40 @@ int ksmbd_vfs_remove_xattr(const struct mnt_idmap *idmap,
 	return err;
 }
 
+/**
+ * ksmbd_vfs_may_remove_stream() - check the right to remove a stream
+ * @path:	path of the file that has the stream
+ * @cred:	credentials that the removal will run with
+ *
+ * Apply the checks of vfs_removexattr() to the xattr of the stream, so that
+ * a deletion that would fail at close is refused when it is requested.
+ *
+ * Return:	0 if the stream may be removed, otherwise error
+ */
+int ksmbd_vfs_may_remove_stream(const struct path *path,
+				const struct cred *cred)
+{
+	const struct mnt_idmap *idmap = mnt_idmap(path->mnt);
+	struct inode *inode = d_inode(path->dentry);
+	const struct cred *saved_cred;
+	int err;
+
+	if (__mnt_is_readonly(path->mnt))
+		return -EROFS;
+	if (IS_IMMUTABLE(inode) || IS_APPEND(inode) ||
+	    HAS_UNMAPPED_ID(idmap, inode))
+		return -EPERM;
+
+	saved_cred = override_creds(cred);
+	if (S_ISDIR(inode->i_mode) && inode->i_mode & S_ISVTX &&
+	    !inode_owner_or_capable(idmap, inode))
+		err = -EPERM;
+	else
+		err = inode_permission(idmap, inode, MAY_WRITE);
+	revert_creds(saved_cred);
+	return err;
+}
+
 int ksmbd_vfs_unlink(struct file *filp)
 {
 	const struct cred *saved_cred;
