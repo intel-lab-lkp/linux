@@ -1767,6 +1767,20 @@ bool within_kprobe_blacklist(unsigned long addr)
 	if (__within_kprobe_blacklist(addr))
 		return true;
 
+#ifdef CONFIG_MODULES
+	/*
+	 * A suffixed symbol inside a module cannot have a blacklisted base
+	 * symbol if the module contributed no kprobe blacklist entries at all.
+	 */
+	scoped_guard(rcu) {
+		struct module *mod = __module_text_address(addr);
+
+		if (mod && !mod->num_kprobe_blacklist &&
+		    !mod->kprobes_text_size && !mod->noinstr_text_size)
+			return false;
+	}
+#endif
+
 	/* Check if the address is on a suffixed-symbol */
 	if (!lookup_symbol_name(addr, symname)) {
 		p = strchr(symname, '.');
