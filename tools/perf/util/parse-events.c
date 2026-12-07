@@ -338,13 +338,13 @@ __add_event(struct list_head *list, int *idx,
 		struct strbuf sb = STRBUF_INIT;
 		int ret = parse_events__decode_metric_id(&sb, metric_id);
 
-		if (ret)
-			err = ret;
-		else
-			evsel->metric_id = strdup(sb.buf);
+		if (!ret)
+			ret = evsel__add_metric_id(evsel, sb.buf);
 		strbuf_release(&sb);
-		if (!evsel->metric_id)
+		if (ret) {
+			err = ret;
 			goto out_err;
+		}
 	}
 
 	(*idx)++;
@@ -371,9 +371,7 @@ __add_event(struct list_head *list, int *idx,
 out_err:
 	perf_cpu_map__put(cpus);
 	perf_cpu_map__put(pmu_cpus);
-	zfree(&evsel->name);
-	zfree(&evsel->metric_id);
-	free(evsel);
+	evsel__put(evsel);
 	if (err_out)
 		*err_out = err;
 	return NULL;
