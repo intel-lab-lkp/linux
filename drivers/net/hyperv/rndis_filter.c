@@ -18,6 +18,7 @@
 #include <linux/if_vlan.h>
 #include <linux/nls.h>
 #include <linux/vmalloc.h>
+#include <linux/refcount.h>
 #include <linux/rtnetlink.h>
 #include <linux/ucs2_string.h>
 #include <linux/string.h>
@@ -31,6 +32,7 @@ static void rndis_set_multicast(struct work_struct *w);
 struct rndis_request {
 	struct list_head list_ent;
 	struct completion  wait_event;
+	refcount_t refs;
 
 	struct rndis_message response_msg;
 	/*
@@ -92,6 +94,7 @@ static struct rndis_request *get_rndis_request(struct rndis_device *dev,
 		return NULL;
 
 	init_completion(&request->wait_event);
+	refcount_set(&request->refs, 1);
 
 	rndis_msg = &request->request_msg;
 	rndis_msg->ndis_msg_type = msg_type;
@@ -115,6 +118,12 @@ static struct rndis_request *get_rndis_request(struct rndis_device *dev,
 	return request;
 }
 
+static void rndis_request_put_ref(struct rndis_request *req)
+{
+	if (refcount_dec_and_test(&req->refs))
+		kfree(req);
+}
+
 static void put_rndis_request(struct rndis_device *dev,
 			    struct rndis_request *req)
 {
@@ -124,7 +133,40 @@ static void put_rndis_request(struct rndis_device *dev,
 	list_del(&req->list_ent);
 	spin_unlock_irqrestore(&dev->request_lock, flags);
 
-	kfree(req);
+	rndis_request_put_ref(req);
+}
+
+/*
+ * Has the primary vmbus channel been rescinded, e.g. because the vNIC is
+ * being hot-removed?  Once it is, the host stops processing the ring buffer,
+ * so every unbounded wait on host activity in this file has to give up.
+ */
+static bool netvsc_channel_rescinded(struct net_device *ndev)
+{
+	struct net_device_context *ndev_ctx = netdev_priv(ndev);
+
+	return ndev_ctx->device_ctx->channel->rescind;
+}
+
+/*
+ * Wait for the host to respond to an RNDIS request.  Several callers hold
+ * RTNL across this wait, and blocking forever there deadlocks the rescind
+ * handler, which needs RTNL too.  Setting of chan->rescind does not wake the
+ * completion, so poll it.  Returns -ENODEV once the channel is gone.
+ */
+static int rndis_wait_for_response(struct rndis_device *dev,
+				   struct rndis_request *request)
+{
+	while (!wait_for_completion_timeout(&request->wait_event, HZ)) {
+		if (netvsc_channel_rescinded(dev->ndev)) {
+			netdev_err(dev->ndev,
+				   "RNDIS request 0x%x aborted, channel rescinded\n",
+				   request->request_msg.ndis_msg_type);
+			return -ENODEV;
+		}
+	}
+
+	return 0;
 }
 
 static void dump_rndis_message(struct net_device *netdev,
@@ -312,6 +354,8 @@ static void rndis_filter_receive_response(struct net_device *ndev,
 		 * field
 		 */
 		if (request->request_msg.msg.init_req.req_id == *req_id) {
+			/* Keep the request alive after dropping request_lock. */
+			refcount_inc(&request->refs);
 			found = true;
 			break;
 		}
@@ -352,6 +396,7 @@ static void rndis_filter_receive_response(struct net_device *ndev,
 		netvsc_dma_unmap(((struct net_device_context *)
 			netdev_priv(ndev))->device_ctx, &request->pkt);
 		complete(&request->wait_event);
+		rndis_request_put_ref(request);
 	} else {
 		netdev_err(ndev,
 			"no rndis request found for this response "
@@ -695,7 +740,9 @@ static int rndis_filter_query_device(struct rndis_device *dev,
 	if (ret != 0)
 		goto cleanup;
 
-	wait_for_completion(&request->wait_event);
+	ret = rndis_wait_for_response(dev, request);
+	if (ret != 0)
+		goto cleanup;
 
 	/* Copy the response back */
 	query_complete = &request->response_msg.msg.query_complete;
@@ -835,7 +882,9 @@ int rndis_filter_set_device_mac(struct netvsc_device *nvdev,
 	if (ret != 0)
 		goto cleanup;
 
-	wait_for_completion(&request->wait_event);
+	ret = rndis_wait_for_response(rdev, request);
+	if (ret != 0)
+		goto cleanup;
 
 	set_complete = &request->response_msg.msg.set_complete;
 	if (set_complete->status != RNDIS_STATUS_SUCCESS)
@@ -891,7 +940,10 @@ rndis_filter_set_offload_params(struct net_device *ndev,
 	if (ret != 0)
 		goto cleanup;
 
-	wait_for_completion(&request->wait_event);
+	ret = rndis_wait_for_response(rdev, request);
+	if (ret != 0)
+		goto cleanup;
+
 	set_complete = &request->response_msg.msg.set_complete;
 	if (set_complete->status != RNDIS_STATUS_SUCCESS) {
 		netdev_err(ndev, "Fail to set offload on host side:0x%x\n",
@@ -958,7 +1010,10 @@ static int rndis_set_rss_param_msg(struct rndis_device *rdev,
 	if (ret != 0)
 		goto cleanup;
 
-	wait_for_completion(&request->wait_event);
+	ret = rndis_wait_for_response(rdev, request);
+	if (ret != 0)
+		goto cleanup;
+
 	set_complete = &request->response_msg.msg.set_complete;
 	if (set_complete->status == RNDIS_STATUS_SUCCESS) {
 		if (!(flag & NDIS_RSS_PARAM_FLAG_DISABLE_RSS) &&
@@ -1046,8 +1101,9 @@ static int rndis_filter_set_packet_filter(struct rndis_device *dev,
 
 	ret = rndis_filter_send_request(dev, request);
 	if (ret == 0) {
-		wait_for_completion(&request->wait_event);
-		dev->filter = new_filter;
+		ret = rndis_wait_for_response(dev, request);
+		if (ret == 0)
+			dev->filter = new_filter;
 	}
 
 	put_rndis_request(dev, request);
@@ -1111,7 +1167,11 @@ static int rndis_filter_init_device(struct rndis_device *dev,
 		goto cleanup;
 	}
 
-	wait_for_completion(&request->wait_event);
+	ret = rndis_wait_for_response(dev, request);
+	if (ret != 0) {
+		dev->state = RNDIS_DEV_UNINITIALIZED;
+		goto cleanup;
+	}
 
 	init_complete = &request->response_msg.msg.init_complete;
 	status = init_complete->status;
@@ -1176,8 +1236,21 @@ cleanup:
 	/* Force flag to be ordered before waiting */
 	wmb();
 
-	/* Wait for all send completions */
-	wait_event(nvdev->wait_drain, netvsc_device_idle(nvdev));
+	/*
+	 * Wait for all send/recv completions to drain.  A rescinded channel
+	 * never delivers them, and this is the wait that keeps the guest from
+	 * sending CHANNELMSG_RELID_RELEASED.  It is on a waitqueue rather than
+	 * a completion, so it cannot use rndis_wait_for_response().
+	 */
+	while (true) {
+		wait_event_timeout(nvdev->wait_drain,
+				   netvsc_device_idle(nvdev) ||
+				   netvsc_channel_rescinded(dev->ndev),
+				   HZ);
+		if (netvsc_device_idle(nvdev) ||
+		    netvsc_channel_rescinded(dev->ndev))
+			break;
+	}
 
 	if (request)
 		put_rndis_request(dev, request);
@@ -1306,7 +1379,18 @@ int rndis_set_subchannel(struct net_device *ndev,
 		return ret;
 	}
 
-	wait_for_completion(&nvdev->channel_init_wait);
+	/*
+	 * A rescinded channel never completes this, and this function is
+	 * called with RTNL held, which would block the rescind handler in
+	 * netvsc_remove() forever.  Bail out once the channel is gone.
+	 */
+	while (!wait_for_completion_timeout(&nvdev->channel_init_wait, HZ)) {
+		if (netvsc_channel_rescinded(ndev)) {
+			netdev_err(ndev, "sub channel allocate aborted, channel rescinded\n");
+			return -ENODEV;
+		}
+	}
+
 	if (init_packet->msg.v5_msg.subchn_comp.status != NVSP_STAT_SUCCESS) {
 		netdev_err(ndev, "sub channel request failed\n");
 		return -EIO;
@@ -1320,9 +1404,23 @@ int rndis_set_subchannel(struct net_device *ndev,
 	nvdev->num_chn = 1 +
 		init_packet->msg.v5_msg.subchn_comp.num_subchannels;
 
-	/* wait for all sub channels to open */
-	wait_event(nvdev->subchan_open,
-		   atomic_read(&nvdev->open_chn) == nvdev->num_chn);
+	/*
+	 * Wait for all sub channels to open.  If the device is rescinded while
+	 * they are being offered, netvsc_sc_open() is not called for the
+	 * remaining ones and open_chn never reaches num_chn.
+	 */
+	while (atomic_read(&nvdev->open_chn) != nvdev->num_chn &&
+	       !netvsc_channel_rescinded(ndev)) {
+		wait_event_timeout(nvdev->subchan_open,
+				   atomic_read(&nvdev->open_chn) == nvdev->num_chn ||
+				   netvsc_channel_rescinded(ndev),
+				   HZ);
+	}
+
+	if (netvsc_channel_rescinded(ndev)) {
+		netdev_err(ndev, "sub channel open aborted, channel rescinded\n");
+		return -ENODEV;
+	}
 
 	/* Read OPEN results after observing the completion count. */
 	smp_rmb();
