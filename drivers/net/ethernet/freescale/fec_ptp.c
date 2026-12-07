@@ -128,6 +128,11 @@ static int fec_ptp_enable_pps(struct fec_enet_private *fep, uint enable)
 
 	spin_lock_irqsave(&fep->tmreg_lock, flags);
 
+	if (!fep->ptp_clk_on) {
+		spin_unlock_irqrestore(&fep->tmreg_lock, flags);
+		return -EOPNOTSUPP;
+	}
+
 	if (fep->perout_enable) {
 		spin_unlock_irqrestore(&fep->tmreg_lock, flags);
 		dev_err(&fep->pdev->dev, "PEROUT is running");
@@ -234,6 +239,12 @@ static int fec_ptp_pps_perout(struct fec_enet_private *fep)
 	unsigned long flags;
 
 	spin_lock_irqsave(&fep->tmreg_lock, flags);
+
+	if (!fep->ptp_clk_on) {
+		fep->perout_enable = false;
+		spin_unlock_irqrestore(&fep->tmreg_lock, flags);
+		return -EOPNOTSUPP;
+	}
 
 	/* Update time counter */
 	timecounter_read(&fep->tc);
@@ -396,6 +407,10 @@ static int fec_ptp_adjfine(struct ptp_clock_info *ptp, long scaled_ppm)
 		corr_ns = fep->ptp_inc + corr_inc;
 
 	spin_lock_irqsave(&fep->tmreg_lock, flags);
+	if (!fep->ptp_clk_on) {
+		spin_unlock_irqrestore(&fep->tmreg_lock, flags);
+		return -EINVAL;
+	}
 
 	tmp = readl(fep->hwp + FEC_ATIME_INC) & FEC_T_INC_MASK;
 	tmp |= corr_ns << FEC_T_INC_CORR_OFFSET;
@@ -499,9 +514,28 @@ static int fec_ptp_pps_disable(struct fec_enet_private *fep, uint channel)
 {
 	unsigned long flags;
 
+	spin_lock_irqsave(&fep->tmreg_lock, flags);
+	if (!fep->ptp_clk_on) {
+		spin_unlock_irqrestore(&fep->tmreg_lock, flags);
+		return -EOPNOTSUPP;
+	}
+	if (fep->pps_enable) {
+		spin_unlock_irqrestore(&fep->tmreg_lock, flags);
+		return -EBUSY;
+	}
+	spin_unlock_irqrestore(&fep->tmreg_lock, flags);
+
 	hrtimer_cancel(&fep->perout_timer);
 
 	spin_lock_irqsave(&fep->tmreg_lock, flags);
+	if (!fep->ptp_clk_on) {
+		spin_unlock_irqrestore(&fep->tmreg_lock, flags);
+		return -EOPNOTSUPP;
+	}
+	if (fep->pps_enable) {
+		spin_unlock_irqrestore(&fep->tmreg_lock, flags);
+		return -EBUSY;
+	}
 	fep->perout_enable = false;
 	writel(0, fep->hwp + FEC_TCSR(channel));
 	spin_unlock_irqrestore(&fep->tmreg_lock, flags);
@@ -615,7 +649,7 @@ unlock:
 				return fec_ptp_pps_perout(fep);
 			}
 		} else {
-			fec_ptp_pps_disable(fep, fep->pps_channel);
+			return fec_ptp_pps_disable(fep, fep->pps_channel);
 		}
 
 		return 0;
@@ -687,9 +721,17 @@ static irqreturn_t fec_pps_interrupt(int irq, void *dev_id)
 {
 	struct net_device *ndev = dev_id;
 	struct fec_enet_private *fep = netdev_priv(ndev);
-	u32 val;
 	u8 channel = fep->pps_channel;
 	struct ptp_clock_event event;
+	unsigned long flags;
+	bool pps_enable;
+	u32 val;
+
+	spin_lock_irqsave(&fep->tmreg_lock, flags);
+	if (!fep->ptp_clk_on) {
+		spin_unlock_irqrestore(&fep->tmreg_lock, flags);
+		return IRQ_NONE;
+	}
 
 	val = readl(fep->hwp + FEC_TCSR(channel));
 	if (val & FEC_T_TF_MASK) {
@@ -704,14 +746,17 @@ static irqreturn_t fec_pps_interrupt(int irq, void *dev_id)
 		/* Update the counter; */
 		fep->next_counter = (fep->next_counter + fep->reload_period) &
 				fep->cc.mask;
+		pps_enable = fep->pps_enable;
+		spin_unlock_irqrestore(&fep->tmreg_lock, flags);
 
-		if (fep->pps_enable) {
+		if (pps_enable) {
 			event.type = PTP_CLOCK_PPS;
 			ptp_clock_event(fep->ptp_clock, &event);
 		}
 
 		return IRQ_HANDLED;
 	}
+	spin_unlock_irqrestore(&fep->tmreg_lock, flags);
 
 	return IRQ_NONE;
 }
