@@ -39,7 +39,7 @@ static struct dma_buf_io_map *nvme_dma_buf_io_map(struct dma_buf_io_ctx *ctx)
 
 	nr_entries = ctx->dmabuf->size / NVME_CTRL_PAGE_SIZE;
 
-	map = kvmalloc_flex(*map, dma_list, nr_entries);
+	map = kvmalloc_flex(*map, dma_list, nr_entries, GFP_KERNEL_ACCOUNT);
 	if (!map)
 		return ERR_PTR(-ENOMEM);
 	map->nr_entries = nr_entries;
