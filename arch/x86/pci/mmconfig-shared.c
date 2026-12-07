@@ -1028,6 +1028,99 @@ static bool pcibios_bar_overlaps(const struct resource *ecam)
 	return false;
 }
 
+static void __init pcibios_check_bar_overlaps(const struct resource *ecam,
+					      int n)
+{
+	struct pci_dev *dev = NULL;
+	int i, j;
+
+	/*
+	 * PCIe hotplug reallocates resources under pci_rescan_remove_lock
+	 * without taking device_lock() for every BAR write.
+	 */
+	pci_lock_rescan_remove();
+	for_each_pci_dev(dev) {
+		device_lock(&dev->dev);
+		/*
+		 * Check the standard BARs, the ROM BAR and the SR-IOV VF
+		 * BAR resources.  Bridge windows are not reported: they
+		 * legitimately cover ECAM, and a BAR is what aliases
+		 * configuration space accesses.
+		 */
+		for (i = 0; i < PCI_BRIDGE_RESOURCES; i++) {
+			const struct resource *res = &dev->resource[i];
+
+			if (!pcibios_bar_valid(res))
+				continue;
+
+			for (j = 0; j < n; j++) {
+				if (!resource_overlaps(res, &ecam[j]))
+					continue;
+
+				pci_warn(dev, "resource %d %pR overlaps ECAM %pR; configuration space access may be corrupted\n",
+					 i, res, &ecam[j]);
+			}
+		}
+		device_unlock(&dev->dev);
+	}
+	pci_unlock_rescan_remove();
+}
+
+/*
+ * Report BARs that ended up inside ECAM.  insert_resource() nests a
+ * resource that is completely contained in ECAM under cfg->res and
+ * returns success, so looking at the insertion result alone misses the
+ * most interesting case.  Walk the device list instead and report the
+ * actual BARs; this also avoids reporting empty bridge windows that
+ * merely contain ECAM.
+ *
+ * Snapshot the ECAM ranges while holding pci_mmcfg_lock, then walk the
+ * devices under device_lock.  Use the same address/start_bus/end_bus
+ * range as the allocator: cfg->res can be stale or reset by a hotplug
+ * reallocation round.
+ */
+static int __init pcibios_check_ecam_overlaps(void)
+{
+	struct pci_mmcfg_region *cfg;
+	struct resource *ecam;
+	int n = 0, i = 0;
+	u64 start, end;
+
+	mutex_lock(&pci_mmcfg_lock);
+	list_for_each_entry(cfg, &pci_mmcfg_list, list)
+		n++;
+	if (!n) {
+		mutex_unlock(&pci_mmcfg_lock);
+		return 0;
+	}
+
+	ecam = kcalloc(n, sizeof(*ecam), GFP_KERNEL);
+	if (!ecam) {
+		mutex_unlock(&pci_mmcfg_lock);
+		return 0;
+	}
+
+	list_for_each_entry(cfg, &pci_mmcfg_list, list) {
+		if (!pcibios_ecam_range(cfg, &start, &end))
+			continue;
+		if ((u64)(resource_size_t)start != start ||
+		    (u64)(resource_size_t)end != end)
+			continue;
+		ecam[i].start = (resource_size_t)start;
+		ecam[i].end = (resource_size_t)end;
+		ecam[i].flags = IORESOURCE_MEM;
+		i++;
+	}
+	mutex_unlock(&pci_mmcfg_lock);
+
+	if (i)
+		pcibios_check_bar_overlaps(ecam, i);
+
+	kfree(ecam);
+	return 0;
+}
+late_initcall(pcibios_check_ecam_overlaps);
+
 /* Add ECAM information for host bridges */
 int pci_mmconfig_insert(struct device *dev, u16 seg, u8 start, u8 end,
 			phys_addr_t addr)
