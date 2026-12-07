@@ -245,6 +245,13 @@ static int __led_trigger_set(struct led_classdev *led_cdev, struct led_trigger *
 	const char *name;
 	int ret;
 
+	/* A trigger attached while unregistering could outlive the LED. */
+	if (trig && (led_cdev->flags & LED_UNREGISTERING)) {
+		/* No activate() will consume it. */
+		led_cdev->flags &= ~LED_INIT_DEFAULT_TRIGGER;
+		return -ENODEV;
+	}
+
 	if (!led_cdev->trigger && !trig)
 		return 0;
 
