@@ -1940,13 +1940,13 @@ static int rcsi2_disable_streams(struct v4l2_subdev *sd,
 						       RCAR_CSI2_SINK,
 						       &source_streams_mask);
 
-	if (priv->enabled_sink_streams_mask == sink_streams)
-		rcsi2_stop(priv);
-
 	ret = v4l2_subdev_disable_streams(priv->remote, priv->remote_pad,
 					  sink_streams);
 	if (ret)
 		return ret;
+
+	if (priv->enabled_sink_streams_mask == sink_streams)
+		rcsi2_stop(priv);
 
 	priv->enabled_sink_streams_mask &= ~sink_streams;
 
