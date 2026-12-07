@@ -88,6 +88,9 @@ struct ioc3_private {
 	dma_addr_t txr_dma;
 	struct sk_buff *rx_skbs[RX_RING_ENTRIES];
 	struct sk_buff *tx_skbs[TX_RING_ENTRIES];
+	/* The descriptors hold these with ioc3_map() applied */
+	dma_addr_t tx_b1_dma[TX_RING_ENTRIES];
+	dma_addr_t tx_b2_dma[TX_RING_ENTRIES];
 	int rx_ci;			/* RX consumer index */
 	int rx_pi;			/* RX producer index */
 	int tx_ci;			/* TX consumer index */
@@ -111,6 +114,7 @@ static inline void ioc3_stop(struct ioc3_private *ip);
 static void ioc3_init(struct net_device *dev);
 static int ioc3_alloc_rx_bufs(struct net_device *dev);
 static void ioc3_free_rx_bufs(struct ioc3_private *ip);
+static inline void ioc3_tx_unmap(struct ioc3_private *ip, int entry);
 static inline void ioc3_clean_tx_ring(struct ioc3_private *ip);
 
 static const struct ethtool_ops ioc3_ethtool_ops;
@@ -463,6 +467,7 @@ static inline void ioc3_tx(struct net_device *dev)
 		packets++;
 		skb = ip->tx_skbs[o_entry];
 		bytes += skb->len;
+		ioc3_tx_unmap(ip, o_entry);
 		dev_consume_skb_irq(skb);
 		ip->tx_skbs[o_entry] = NULL;
 
@@ -621,12 +626,12 @@ static inline void ioc3_tx_unmap(struct ioc3_private *ip, int entry)
 	bufcnt = be32_to_cpu(desc->bufcnt);
 	if (cmd & ETXD_B1V) {
 		len = (bufcnt & ETXD_B1CNT_MASK) >> ETXD_B1CNT_SHIFT;
-		dma_unmap_single(ip->dma_dev, be64_to_cpu(desc->p1),
+		dma_unmap_single(ip->dma_dev, ip->tx_b1_dma[entry],
 				 len, DMA_TO_DEVICE);
 	}
 	if (cmd & ETXD_B2V) {
 		len = (bufcnt & ETXD_B2CNT_MASK) >> ETXD_B2CNT_SHIFT;
-		dma_unmap_single(ip->dma_dev, be64_to_cpu(desc->p2),
+		dma_unmap_single(ip->dma_dev, ip->tx_b2_dma[entry],
 				 len, DMA_TO_DEVICE);
 	}
 }
@@ -1082,6 +1087,8 @@ static netdev_tx_t ioc3_start_xmit(struct sk_buff *skb, struct net_device *dev)
 		}
 		desc->p1     = cpu_to_be64(ioc3_map(d1, PCI64_ATTR_PREF));
 		desc->p2     = cpu_to_be64(ioc3_map(d2, PCI64_ATTR_PREF));
+		ip->tx_b1_dma[produce] = d1;
+		ip->tx_b2_dma[produce] = d2;
 	} else {
 		dma_addr_t d;
 
@@ -1092,6 +1099,7 @@ static netdev_tx_t ioc3_start_xmit(struct sk_buff *skb, struct net_device *dev)
 		if (dma_mapping_error(ip->dma_dev, d))
 			goto drop_packet;
 		desc->p1     = cpu_to_be64(ioc3_map(d, PCI64_ATTR_PREF));
+		ip->tx_b1_dma[produce] = d;
 	}
 
 	mb(); /* make sure all descriptor changes are visible */
