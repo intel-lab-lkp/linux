@@ -27,7 +27,7 @@ get_unaligned16(const unsigned short *p)
 	return mm.us;
 }
 
-#ifdef INFLATE_FAST64
+#if defined(INFLATE_FAST64) || defined(INFLATE_FAST32)
 /*
  * Copy len >= 1 bytes from dist bytes back in the output to out, and return
  * out + len.  It may write up to fifteen bytes after out + len, so the caller
@@ -53,10 +53,12 @@ static __always_inline unsigned char *copy_back(unsigned char *out,
 			from += 8;
 		} while (out < stop);
 	} else if (dist == 1) {		/* a run of one byte */
-		unsigned long run = *from * 0x0101010101010101UL;
+		unsigned long run = *from * (~0UL / 0xff);
 
 		do {
-			__builtin_memcpy(out, &run, 8);
+			__builtin_memcpy(out, &run, sizeof(run));
+			if (sizeof(run) == 4)
+				__builtin_memcpy(out + 4, &run, 4);
 			out += 8;
 		} while (out < stop);
 	} else {
@@ -65,7 +67,7 @@ static __always_inline unsigned char *copy_back(unsigned char *out,
 		 * first dist are right; the next step rewrites the rest.
 		 */
 		do {
-			unsigned long v;
+			unsigned long long v;
 
 			__builtin_memcpy(&v, from, 8);
 			__builtin_memcpy(out, &v, 8);
@@ -75,7 +77,9 @@ static __always_inline unsigned char *copy_back(unsigned char *out,
 	}
 	return stop;
 }
+#endif
 
+#ifdef INFLATE_FAST64
 /*
  * The eight bytes at p as a little-endian number.  __builtin_memcpy() keeps
  * the load inline where the pre-boot code builds with -fno-builtin.
@@ -256,6 +260,192 @@ dodist:
 }
 #endif /* INFLATE_FAST64 */
 
+#ifdef INFLATE_FAST32
+/*
+ * The four bytes at p as a little-endian number.  __builtin_memcpy() keeps
+ * the load inline where the pre-boot code builds with -fno-builtin.
+ */
+static __always_inline unsigned int load32_le(const unsigned char *p)
+{
+	unsigned int v;
+
+	__builtin_memcpy(&v, p, sizeof(v));
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+	v = __builtin_bswap32(v);
+#endif
+	return v;
+}
+
+/*
+ * Input and output that each iteration of inflate_fast32() may use: three
+ * refills of four bytes (the first two advancing by up to three each), and
+ * up to two literals or a match of up to 258 bytes, which copy_back() may
+ * overrun by up to fifteen.
+ */
+#define FAST32_IN	11
+#define FAST32_OUT	(258 + 15)
+
+/* two literals from the root table fit in the 24 bits of a refill */
+#if 2 * LENBITS > 24
+#error "LENBITS is too large for inflate_fast32()"
+#endif
+
+/*
+ * Decode with a 32-bit bit buffer while FAST32_IN bytes of input and
+ * FAST32_OUT bytes of output space remain.  A refill leaves at least 24 bits
+ * in the buffer, enough for a literal/length code and its extra bits (at most
+ * 20) or for a distance code (at most 15).  So the distance code gets its own
+ * refill, and its extra bits another when too few bits are left for them.
+ * Returns at the end of a block, on an error, or at those limits, with fewer
+ * than eight bits in the buffer; inflate_fast()'s byte-wise loop then
+ * continues.
+ */
+static __always_inline void inflate_fast32(z_streamp strm,
+					   struct inflate_state *state,
+					   unsigned char *beg,
+					   const unsigned char **inp,
+					   unsigned char **outp,
+					   unsigned long *holdp,
+					   unsigned int *bitsp)
+{
+	const unsigned char *in = *inp;
+	unsigned char *out = *outp;
+	unsigned int hold = *holdp;
+	unsigned int bits = *bitsp;
+	const unsigned char *last = in + (strm->avail_in - FAST32_IN);
+	unsigned char *end = out + (strm->avail_out - FAST32_OUT);
+	const code *lcode = state->lencode;
+	const code *dcode = state->distcode;
+	unsigned int lmask = (1U << state->lenbits) - 1;
+	unsigned int dmask = (1U << state->distbits) - 1;
+	const code *here;
+	const unsigned char *from;
+	unsigned int op, len, dist;
+
+	do {
+		hold |= load32_le(in) << bits;
+		in += (31 - bits) >> 3;
+		bits |= 24;
+		here = lcode + (hold & lmask);
+		if (here->op == 0) {	/* a literal, and maybe a second */
+			hold >>= here->bits;
+			bits -= here->bits;
+			*out++ = (unsigned char)here->val;
+			here = lcode + (hold & lmask);
+			if (here->op == 0) {
+				hold >>= here->bits;
+				bits -= here->bits;
+				*out++ = (unsigned char)here->val;
+			}
+			continue;
+		}
+dolen:
+		op = here->bits;
+		hold >>= op;
+		bits -= op;
+		op = here->op;
+		if (op == 0) {				/* literal */
+			*out++ = (unsigned char)here->val;
+		} else if (op & 16) {			/* length base */
+			len = here->val;
+			op &= 15;			/* number of extra bits */
+			len += hold & ((1U << op) - 1);
+			hold >>= op;
+			bits -= op;
+			hold |= load32_le(in) << bits;	/* for the distance code */
+			in += (31 - bits) >> 3;
+			bits |= 24;
+			here = dcode + (hold & dmask);
+dodist:
+			op = here->bits;
+			hold >>= op;
+			bits -= op;
+			op = here->op;
+			if (op & 16) {			/* distance base */
+				dist = here->val;
+				op &= 15;		/* number of extra bits */
+				if (bits < op) {	/* for long distances */
+					hold |= load32_le(in) << bits;
+					in += (31 - bits) >> 3;
+					bits |= 24;
+				}
+				dist += hold & ((1U << op) - 1);
+#ifdef INFLATE_STRICT
+				if (dist > state->dmax) {
+					strm->msg = (char *)"invalid distance too far back";
+					state->mode = BAD;
+					break;
+				}
+#endif
+				hold >>= op;
+				bits -= op;
+				op = (unsigned int)(out - beg);	/* max distance in output */
+				if (dist <= op) {
+					out = copy_back(out, dist, len);
+					continue;
+				}
+				op = dist - op;		/* distance back in window */
+				if (op > state->whave) {
+					strm->msg = (char *)"invalid distance too far back";
+					state->mode = BAD;
+					break;
+				}
+				from = state->window;
+				if (state->write == 0) {	/* very common case */
+					from += state->wsize - op;
+				} else if (state->write < op) {	/* wrap around window */
+					from += state->wsize + state->write - op;
+					op -= state->write;
+					if (op < len) {	/* end of window, then start */
+						memcpy(out, from, op);
+						out += op;
+						len -= op;
+						from = state->window;
+						op = state->write;
+					}
+				} else {			/* contiguous in window */
+					from += state->write - op;
+				}
+				if (op > len)
+					op = len;
+				memcpy(out, from, op);
+				out += op;
+				len -= op;
+				if (len)			/* rest from output */
+					out = copy_back(out, dist, len);
+			} else if ((op & 64) == 0) {	/* 2nd level distance code */
+				here = dcode + here->val + (hold & ((1U << op) - 1));
+				goto dodist;
+			} else {
+				strm->msg = (char *)"invalid distance code";
+				state->mode = BAD;
+				break;
+			}
+		} else if ((op & 64) == 0) {		/* 2nd level length code */
+			here = lcode + here->val + (hold & ((1U << op) - 1));
+			goto dolen;
+		} else {
+			if (op & 32) {			/* end-of-block */
+				state->mode = TYPE;
+			} else {
+				strm->msg = (char *)"invalid literal/length code";
+				state->mode = BAD;
+			}
+			break;
+		}
+	} while (in <= last && out <= end);
+
+	/* return the whole bytes not used, leaving fewer than eight bits */
+	len = bits >> 3;
+	in -= len;
+	bits -= len << 3;
+	*inp = in;
+	*outp = out;
+	*holdp = hold & ((1U << bits) - 1);
+	*bitsp = bits;
+}
+#endif /* INFLATE_FAST32 */
+
 /*
    Decode literal, length, and distance codes and write out the resulting
    literal and match bytes until either not enough input or output is
@@ -347,6 +537,13 @@ void inflate_fast(z_streamp strm, unsigned start)
 		inflate_fast64(strm, state, beg, &in, &out, &hold, &bits);
 		/* in < last: an iteration starts with 16 bytes and uses <= 9 */
 		if (state->mode != LEN || out >= end)
+			goto leave;
+	}
+#endif
+#ifdef INFLATE_FAST32
+	if (strm->avail_in >= FAST32_IN && strm->avail_out >= FAST32_OUT) {
+		inflate_fast32(strm, state, beg, &in, &out, &hold, &bits);
+		if (state->mode != LEN || in >= last || out >= end)
 			goto leave;
 	}
 #endif
@@ -545,7 +742,7 @@ void inflate_fast(z_streamp strm, unsigned start)
         }
     } while (in < last && out < end);
 
-#ifdef INFLATE_FAST64
+#if defined(INFLATE_FAST64) || defined(INFLATE_FAST32)
 leave:
 #endif
     /* return unused bytes (on entry, bits < 8, so in won't go too far back) */
