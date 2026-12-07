@@ -387,6 +387,12 @@ static void idxd_wq_disable_cleanup(struct idxd_wq *wq)
 	wq->priority = 0;
 	wq->enqcmds_retries = IDXD_ENQCMDS_RETRIES;
 	wq->flags = 0;
+	/*
+	 * The wq keeps its size and group (see idxd_wq_device_reset_cleanup()),
+	 * so it stays part of the device configuration, where a shared wq is
+	 * invalid without shared wq support.
+	 */
+	idxd_wq_set_default_mode(wq);
 	memset(wq->name, 0, WQ_NAME_SIZE);
 	wq->max_xfer_bytes = WQ_DEFAULT_MAX_XFER;
 	idxd_wq_set_max_batch_size(idxd->data->type, wq, WQ_DEFAULT_MAX_BATCH);

@@ -620,6 +620,16 @@ static inline bool device_shared_wq_supported(struct idxd_device *idxd)
 	return support_enqcmd;
 }
 
+/*
+ * A wq is shared unless WQ_FLAG_DEDICATED is set. Without shared wq support,
+ * dedicated is the only valid mode, so make it the default there.
+ */
+static inline void idxd_wq_set_default_mode(struct idxd_wq *wq)
+{
+	if (!device_shared_wq_supported(wq->idxd))
+		set_bit(WQ_FLAG_DEDICATED, &wq->flags);
+}
+
 enum idxd_portal_prot {
 	IDXD_PORTAL_UNLIMITED = 0,
 	IDXD_PORTAL_LIMITED,
