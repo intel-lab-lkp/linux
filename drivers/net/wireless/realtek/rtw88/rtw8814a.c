@@ -132,10 +132,6 @@ static int rtw8814a_read_efuse(struct rtw_dev *rtwdev, u8 *log_map, u8 *phy_map)
 	struct rtw8814a_efuse *map;
 	int i;
 
-	if (rtw_dbg_is_enabled(rtwdev, RTW_DBG_EFUSE))
-		print_hex_dump(KERN_INFO, "", DUMP_PREFIX_OFFSET, 16, 1,
-			       log_map, rtwdev->chip->log_efuse_size, true);
-
 	map = (struct rtw8814a_efuse *)log_map;
 
 	efuse->usb_mode_switch = u8_get_bits(map->usb_mode, BIT(4));

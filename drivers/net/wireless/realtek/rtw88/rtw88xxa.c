@@ -207,10 +207,6 @@ int rtw88xxa_read_efuse(struct rtw_dev *rtwdev, u8 *log_map, u8 *phy_map)
 	if (chip->id == RTW_CHIP_TYPE_8812A)
 		rtwdev->hal.cut_version += 1;
 
-	if (rtw_dbg_is_enabled(rtwdev, RTW_DBG_EFUSE))
-		print_hex_dump(KERN_INFO, "", DUMP_PREFIX_OFFSET, 16, 1,
-			       log_map, chip->log_efuse_size, true);
-
 	map = (struct rtw88xxa_efuse *)log_map;
 
 	efuse->rf_board_option = map->rf_board_option;
