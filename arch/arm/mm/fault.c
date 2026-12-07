@@ -16,7 +16,6 @@
 #include <linux/sched/signal.h>
 #include <linux/sched/debug.h>
 #include <linux/highmem.h>
-#include <linux/perf_event.h>
 #include <linux/kfence.h>
 
 #include <asm/system_misc.h>
@@ -381,8 +380,6 @@ do_page_fault(unsigned long addr, unsigned int fsr, struct pt_regs *regs)
 			die_kernel_fault("execution of memory",
 					 mm, addr, fsr, regs);
 	}
-
-	perf_sw_event(PERF_COUNT_SW_PAGE_FAULTS, 1, regs, addr);
 
 	/*
 	 * Privileged access aborts with CONFIG_CPU_TTBR0_PAN enabled are

@@ -28,7 +28,6 @@
 #include <linux/extable.h>
 #include <linux/kprobes.h>
 #include <linux/kdebug.h>
-#include <linux/perf_event.h>
 #include <linux/ratelimit.h>
 #include <linux/context_tracking.h>
 #include <linux/hugetlb.h>
@@ -469,8 +468,6 @@ static int ___do_page_fault(struct pt_regs *regs, unsigned long address,
 	}
 
 	interrupt_cond_local_irq_enable(regs);
-
-	perf_sw_event(PERF_COUNT_SW_PAGE_FAULTS, 1, regs, address);
 
 	/*
 	 * We want to do this outside mmap_lock, because reading code around nip

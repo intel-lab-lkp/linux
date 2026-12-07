@@ -19,7 +19,6 @@
 #include <linux/signal.h>
 #include <linux/extable.h>
 #include <linux/hardirq.h>
-#include <linux/perf_event.h>
 
 /*
  * Decode of hardware exception sends us to one of several
@@ -56,7 +55,6 @@ static void do_page_fault(unsigned long address, long cause, struct pt_regs *reg
 	if (user_mode(regs))
 		flags |= FAULT_FLAG_USER;
 
-	perf_sw_event(PERF_COUNT_SW_PAGE_FAULTS, 1, regs, address);
 retry:
 	vma = lock_mm_and_find_vma(mm, address, regs);
 	if (unlikely(!vma))

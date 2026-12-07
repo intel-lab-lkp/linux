@@ -16,7 +16,6 @@
 #include <linux/sched/signal.h>
 #include <linux/hardirq.h>
 #include <linux/kprobes.h>
-#include <linux/perf_event.h>
 #include <linux/kdebug.h>
 #include <linux/uaccess.h>
 #include <asm/io_trapped.h>
@@ -426,8 +425,6 @@ asmlinkage void __kprobes do_page_fault(struct pt_regs *regs,
 	/* Only enable interrupts if they were on before the fault */
 	if ((regs->sr & SR_IMASK) != SR_IMASK)
 		local_irq_enable();
-
-	perf_sw_event(PERF_COUNT_SW_PAGE_FAULTS, 1, regs, address);
 
 	/*
 	 * If we're in an interrupt, have no user context or are running
