@@ -216,7 +216,7 @@ int xe_pm_suspend(struct xe_device *xe)
 	return 0;
 
 err_display:
-	xe_display_pm_resume(xe);
+	xe_display_pm_resume(xe, true);
 	xe_pxp_pm_resume(xe->pxp);
 err:
 	drm_dbg(&xe->drm, "Device suspend failed %d\n", err);
@@ -277,7 +277,7 @@ int xe_pm_resume(struct xe_device *xe)
 	 * Try to bring up display before bailing from GT resume failure,
 	 * so we don't leave the user clueless with a blank screen.
 	 */
-	xe_display_pm_resume(xe);
+	xe_display_pm_resume(xe, false);
 	if (err)
 		goto err;
 
