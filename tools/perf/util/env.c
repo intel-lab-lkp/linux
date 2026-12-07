@@ -20,6 +20,7 @@
 #include <string.h>
 #include "pmu.h"
 #include "pmus.h"
+#include "pmu-events/pmu-events.h"
 #include "strbuf.h"
 #include "trace/beauty/beauty.h"
 
@@ -262,7 +263,7 @@ static struct perf_env __host_env = {
 	},
 	.kernel_is_64_bit = -1,
 	.lock = { .lock = __PERF_MUTEX_INITIALIZER },
-	.pmus = PERF_PMUS_INIT(__host_env.pmus),
+	.pmus = PERF_PMUS_INIT(__host_env.pmus, &__host_env),
 };
 
 void perf_env__exit(struct perf_env *env)
@@ -343,6 +344,7 @@ void perf_env__init(struct perf_env *env)
 	env->kernel_is_64_bit = -1;
 	mutex_init(&env->lock);
 	perf_pmus__init(&env->pmus);
+	env->pmus.env = env;
 }
 
 struct perf_env *host_env(void)
@@ -350,9 +352,55 @@ struct perf_env *host_env(void)
 	return &__host_env;
 }
 
+static bool perf_env__has_pmu_metadata(const struct perf_env *env)
+{
+	return env->nr_pmu_mappings || env->nr_hybrid_nodes ||
+	       env->nr_cpu_pmu_caps || env->nr_pmus_with_caps ||
+	       env->nr_pmus_with_formats;
+}
+
 struct perf_pmus *perf_env__pmus(struct perf_env *env)
 {
+	struct perf_env *host = host_env();
+
+	if (env == host)
+		return &host->pmus;
+
+	if (__atomic_load_n(&env->pmus.read_pmu_types, __ATOMIC_ACQUIRE) != 0)
+		return &env->pmus;
+
+	if (!perf_env__has_pmu_metadata(env)) {
+		/* No PMU metadata of its own, use the live host's PMUs. */
+		return &host->pmus;
+	}
+
+	mutex_lock(&env->lock);
+	if (!env->pmus.core_pmus.next || !env->pmus.other_pmus.next) {
+		perf_pmus__init(&env->pmus);
+		env->pmus.env = env;
+	}
+	mutex_unlock(&env->lock);
+
+	mutex_lock(&env->pmus.lock);
+	if (env->pmus.read_pmu_types == 0)
+		perf_pmus__read_from_env(&env->pmus, env);
+	mutex_unlock(&env->pmus.lock);
 	return &env->pmus;
+}
+
+const struct pmu_metrics_table *perf_env__metrics_table(struct perf_env *env)
+{
+	if (!env || env == host_env())
+		return pmu_metrics_table__find();
+
+	if (env->cpuid)
+		return find_core_metrics_table(perf_env__e_machine(env, /*e_flags=*/NULL),
+					       env->cpuid);
+
+	if (!perf_env__has_pmu_metadata(env) && !env->arch && !env->e_machine)
+		return pmu_metrics_table__find();
+
+	return NULL;
 }
 
 static const char *uts_machine(void)

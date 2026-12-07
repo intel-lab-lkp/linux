@@ -10,6 +10,7 @@
 #include "mutex.h"
 
 struct perf_cpu_map;
+struct pmu_metrics_table;
 
 struct cpu_topology_map {
 	int	socket_id;
@@ -250,9 +251,27 @@ struct perf_env *host_env(void);
  * perf_env__pmus() - Return the struct perf_pmus associated with @env.
  * @env: Environment whose PMU collection to retrieve.
  *
+ * For non-host environments with PMU header metadata (HEADER_PMU_MAPPINGS,
+ * HEADER_HYBRID_TOPOLOGY, HEADER_CPU_PMU_CAPS, HEADER_PMU_CAPS or
+ * HEADER_PMU_FORMATS), lazily populates @env->pmus from the perf.data header
+ * on first access. If @env has no PMU metadata of its own, falls back to the
+ * live host's PMU collection.
+ *
  * Return: Pointer to the struct perf_pmus for @env.
  */
 struct perf_pmus *perf_env__pmus(struct perf_env *env);
+
+/**
+ * perf_env__metrics_table() - Return the JSON metrics table for @env.
+ * @env: Environment whose metrics table to look up, or NULL for the host.
+ *
+ * For the live host (or an unpopulated environment), returns the host CPU's
+ * metrics table. For a recorded perf.data environment, looks up the table
+ * matching @env's e_machine and cpuid.
+ *
+ * Return: Pointer to the matching struct pmu_metrics_table, or NULL if none.
+ */
+const struct pmu_metrics_table *perf_env__metrics_table(struct perf_env *env);
 #ifdef HAVE_LIBBPF_SUPPORT
 bool __perf_env__insert_bpf_prog_info(struct perf_env *env,
 				      struct bpf_prog_info_node *info_node)

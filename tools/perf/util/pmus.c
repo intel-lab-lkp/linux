@@ -7,15 +7,21 @@
 #include <subcmd/pager.h>
 #include <sys/types.h>
 #include <ctype.h>
+#include <elf.h>
+#include <errno.h>
 #include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include "cpumap.h"
 #include "debug.h"
 #include "drm_pmu.h"
+#include "dwarf-regs.h"
 #include "env.h"
 #include "evsel.h"
+#include "hashmap.h"
 #include "pmus.h"
 #include "pmu.h"
 #include "hwmon_pmu.h"
@@ -134,9 +140,10 @@ void perf_pmus__init(struct perf_pmus *pmus)
 {
 	INIT_LIST_HEAD(&pmus->core_pmus);
 	INIT_LIST_HEAD(&pmus->other_pmus);
-	pmus->read_pmu_types = 0;
+	__atomic_store_n(&pmus->read_pmu_types, 0, __ATOMIC_RELEASE);
 	pmus->num_core_pmus = 0;
 	pmus->extended_type = PERF_PMUS_EXTENDED_TYPE_UNKNOWN;
+	pmus->env = NULL;
 	mutex_init(&pmus->lock);
 }
 
@@ -159,7 +166,7 @@ void perf_pmus__clear(struct perf_pmus *pmus)
 			perf_pmu__delete(pmu);
 		}
 	}
-	pmus->read_pmu_types = 0;
+	__atomic_store_n(&pmus->read_pmu_types, 0, __ATOMIC_RELEASE);
 	pmus->num_core_pmus = 0;
 	pmus->extended_type = PERF_PMUS_EXTENDED_TYPE_UNKNOWN;
 }
@@ -1012,4 +1019,442 @@ struct perf_pmu *perf_pmus__fake_pmu(void)
 	};
 
 	return &fake;
+}
+
+static size_t env_pmu_name_hash(long key, void *ctx __maybe_unused)
+{
+	return str_hash((const char *)key);
+}
+
+static bool env_pmu_name_equal(long key1, long key2, void *ctx __maybe_unused)
+{
+	return !strcmp((const char *)key1, (const char *)key2);
+}
+
+static size_t env_pmu_prefix_hash(long key, void *ctx __maybe_unused)
+{
+	const char *s = (const char *)key;
+	size_t len = pmu_name_len_no_suffix(s);
+	size_t h = 0;
+
+	for (size_t i = 0; i < len; i++)
+		h = h * 31 + (unsigned char)s[i];
+	return h;
+}
+
+static bool env_pmu_prefix_equal(long key1, long key2, void *ctx __maybe_unused)
+{
+	const char *s1 = (const char *)key1;
+	const char *s2 = (const char *)key2;
+	size_t len1 = pmu_name_len_no_suffix(s1);
+	size_t len2 = pmu_name_len_no_suffix(s2);
+
+	return len1 == len2 && !strncmp(s1, s2, len1);
+}
+
+static struct perf_pmu *env_pmu_find(struct perf_pmus *pmus,
+				     const struct hashmap *by_name,
+				     bool by_name_complete,
+				     const char *name)
+{
+	struct perf_pmu *pmu;
+
+	if (hashmap__find(by_name, name, &pmu))
+		return pmu;
+	if (!by_name_complete)
+		return pmu_find(pmus, name);
+	return NULL;
+}
+
+static struct perf_pmu *env_pmu_find_format_rep(struct perf_pmus *pmus,
+						const struct perf_env *env,
+						const struct hashmap *by_name,
+						bool by_name_complete,
+						const struct hashmap *fmt_by_prefix,
+						bool fmt_map_complete,
+						const char *pmu_name)
+{
+	struct perf_pmu *rep = NULL;
+	size_t len;
+
+	if (hashmap__find(fmt_by_prefix, pmu_name, &rep))
+		return rep;
+	if (fmt_map_complete)
+		return NULL;
+
+	len = pmu_name_len_no_suffix(pmu_name);
+	for (int i = 0; i < env->nr_pmus_with_formats; i++) {
+		struct pmu_formats *pf = &env->pmu_formats[i];
+		struct perf_pmu *cand;
+
+		if (!pf->pmu_name || pmu_name_len_no_suffix(pf->pmu_name) != len ||
+		    strncmp(pmu_name, pf->pmu_name, len))
+			continue;
+
+		cand = env_pmu_find(pmus, by_name, by_name_complete, pf->pmu_name);
+		if (cand && !list_empty(&cand->format))
+			return cand;
+	}
+	return NULL;
+}
+
+/*
+ * Determine whether a PMU name reconstructed from perf.data headers is a
+ * core PMU, checking common core PMU prefixes, hybrid topology nodes, and
+ * the host architecture's is_pmu_core() when architectures match.
+ */
+static bool env_is_pmu_core(const char *name, struct perf_env *env, uint16_t e_machine)
+{
+	if (!strcmp(name, "cpu") || !strcmp(name, "cpum_cf") ||
+	    !strcmp(name, "default_core") || !strcmp(name, "arc_pct") ||
+	    strstarts(name, "cpu_") || strstarts(name, "armv") ||
+	    (strstarts(name, "apple_") && strstr(name, "_pmu")))
+		return true;
+
+	if (env && env->hybrid_nodes) {
+		for (int i = 0; i < env->nr_hybrid_nodes; i++) {
+			const char *pmu_name = env->hybrid_nodes[i].pmu_name;
+
+			if (pmu_name && !strcmp(name, pmu_name))
+				return true;
+		}
+		return false;
+	}
+
+	/*
+	 * On x86, core PMUs are always named "cpu" or "cpu_*" (handled above
+	 * or via hybrid_nodes). Known non-core PMU names and prefixes also
+	 * never need a host sysfs check.
+	 */
+	if (e_machine == EM_X86_64 || e_machine == EM_386 ||
+	    strstarts(name, "uncore_") || strstarts(name, "cstate_") ||
+	    strstarts(name, "intel_") || strstarts(name, "amd_") ||
+	    strstarts(name, "ibs_") || strstarts(name, "hisi_") ||
+	    strstarts(name, "nvidia_") || strstarts(name, "arm_") ||
+	    !strcmp(name, "software") || !strcmp(name, "tracepoint") ||
+	    !strcmp(name, "breakpoint") || !strcmp(name, "tool") ||
+	    !strcmp(name, "kprobe") || !strcmp(name, "uprobe") ||
+	    !strcmp(name, "msr") || !strcmp(name, "power") ||
+	    !strcmp(name, "cs_etm"))
+		return false;
+
+	if (!env || e_machine__same_arch(e_machine,
+					 perf_env__e_machine(host_env(), /*e_flags=*/NULL)))
+		return is_pmu_core(name);
+
+	return false;
+}
+
+/*
+ * Look up @name in @pmus or allocate and initialize a new perf_env-backed
+ * struct perf_pmu, upgrading PERF_PMU_TYPE_FAKE if a real type is later
+ * discovered.
+ */
+static struct perf_pmu *env_pmu_find_or_add(struct perf_pmus *pmus,
+					    struct hashmap *by_name,
+					    bool *by_name_complete,
+					    const char *name, __u32 type,
+					    struct perf_env *env,
+					    uint16_t e_machine,
+					    const struct pmu_events_table *core_table)
+{
+	struct perf_pmu *pmu = env_pmu_find(pmus, by_name, *by_name_complete, name);
+
+	if (type == PERF_PMU_TYPE_FAKE) {
+		if (!strcmp(name, "software"))
+			type = PERF_TYPE_SOFTWARE;
+		else if (!strcmp(name, "tracepoint"))
+			type = PERF_TYPE_TRACEPOINT;
+		else if (!strcmp(name, "breakpoint"))
+			type = PERF_TYPE_BREAKPOINT;
+		else if (!strcmp(name, "tool"))
+			type = PERF_PMU_TYPE_TOOL;
+	}
+
+	if (pmu) {
+		if (pmu->type == PERF_PMU_TYPE_FAKE && type != PERF_PMU_TYPE_FAKE) {
+			pmu->type = type;
+			pmu->is_uncore = false;
+			pmu->is_uncore = !pmu->is_core && !pmu->auxtrace &&
+					 !perf_pmu__is_software(pmu) &&
+					 perf_pmu__kind(pmu) == PERF_PMU_KIND_PE;
+			if (!pmu->is_core && !pmu->is_uncore &&
+			    pmu->events_table == core_table) {
+				pmu->events_table = NULL;
+			} else if (!pmu->events_table && (pmu->is_core || pmu->is_uncore) &&
+				   pmu_events_table__num_events(core_table, pmu) > 0) {
+				pmu->events_table = core_table;
+			}
+		}
+		return pmu;
+	}
+
+	pmu = zalloc(sizeof(*pmu));
+	if (!pmu)
+		return NULL;
+
+	if (perf_pmu__init(pmu, type, name, /*from_env=*/true) != 0) {
+		perf_pmu__delete(pmu);
+		return NULL;
+	}
+
+	pmu->pmus = pmus;
+	pmu->sysfs_aliases_loaded = true;
+	pmu->caps_initialized = true;
+	pmu->max_precise = -1;
+	pmu->is_core = env_is_pmu_core(name, env, e_machine);
+	pmu->auxtrace = !strcmp(name, "intel_pt") ||
+			!strcmp(name, "intel_bts") ||
+			!strcmp(name, "cs_etm") ||
+			strstarts(name, "arm_spe") ||
+			strstarts(name, "hisi_ptt");
+	pmu->is_uncore = !pmu->is_core && !pmu->auxtrace &&
+			 !perf_pmu__is_software(pmu) &&
+			 (perf_pmu__kind(pmu) == PERF_PMU_KIND_PE ||
+			  pmu->type == PERF_PMU_TYPE_FAKE);
+
+	if (!strcmp(name, "software") || !strcmp(name, "tool"))
+		pmu->events_table = perf_pmu__default_core_events_table();
+	else if ((pmu->is_core || pmu->is_uncore) &&
+		 pmu_events_table__num_events(core_table, pmu) > 0)
+		pmu->events_table = core_table;
+
+	list_add_tail(&pmu->list, pmu->is_core ? &pmus->core_pmus : &pmus->other_pmus);
+	if (hashmap__add(by_name, pmu->name, pmu) < 0)
+		*by_name_complete = false;
+	return pmu;
+}
+
+/* Parse "key=value" capability strings from perf_env into @pmu->caps. */
+static void env_pmu_add_caps_strings(struct perf_pmu *pmu, int nr_caps, char **caps)
+{
+	if (!pmu || nr_caps <= 0 || !caps)
+		return;
+
+	for (int i = 0; i < nr_caps; i++) {
+		const char *eq;
+
+		if (!caps[i])
+			continue;
+		eq = strchr(caps[i], '=');
+
+		if (eq) {
+			char *key = strndup(caps[i], eq - caps[i]);
+
+			if (key) {
+				perf_pmu__add_cap(pmu, key, eq + 1);
+				free(key);
+			}
+		} else {
+			perf_pmu__add_cap(pmu, caps[i], "");
+		}
+	}
+}
+
+/* Parse "name=spec" format strings from perf_env into @pmu->format. */
+static void env_pmu_add_format_strings(struct perf_pmu *pmu, int nr_formats, char **formats)
+{
+	if (!pmu || nr_formats <= 0 || !formats)
+		return;
+
+	for (int i = 0; i < nr_formats; i++) {
+		const char *eq;
+		char *name;
+
+		if (!formats[i])
+			continue;
+		eq = strchr(formats[i], '=');
+		if (!eq || eq == formats[i] || !eq[1])
+			continue;
+		name = strndup(formats[i], eq - formats[i]);
+		if (name) {
+			perf_pmu__add_format(pmu, name, eq + 1);
+			free(name);
+		}
+	}
+}
+
+int perf_pmus__read_from_env(struct perf_pmus *pmus, struct perf_env *env)
+{
+	const struct pmu_events_table *core_table = NULL;
+	struct hashmap by_name, fmt_by_prefix;
+	bool by_name_complete = true, fmt_map_complete = true;
+	uint16_t env_e_machine;
+	struct perf_pmu *pmu;
+
+	if (!pmus || !env)
+		return -EINVAL;
+
+	perf_pmus__clear(pmus);
+	pmus->env = env;
+
+	hashmap__init(&by_name, env_pmu_name_hash, env_pmu_name_equal, NULL);
+	hashmap__init(&fmt_by_prefix, env_pmu_prefix_hash, env_pmu_prefix_equal, NULL);
+
+	env_e_machine = perf_env__e_machine(env, /*e_flags=*/NULL);
+	if (env->cpuid)
+		core_table = find_core_events_table(env_e_machine, env->cpuid);
+
+	/* 1. Populate from HEADER_PMU_MAPPINGS */
+	if (env->nr_pmu_mappings > 0 && env->pmu_mappings) {
+		char *str = env->pmu_mappings;
+
+		for (int i = 0; i < env->nr_pmu_mappings; i++) {
+			char *colon = NULL;
+			unsigned long type = strtoul(str, &colon, 0);
+
+			if (!colon || *colon != ':')
+				break;
+			str = colon + 1;
+			env_pmu_find_or_add(pmus, &by_name, &by_name_complete,
+					    str, (__u32)type, env, env_e_machine,
+					    core_table);
+			str += strlen(str) + 1;
+		}
+	}
+
+	/* 2. Populate/enrich from HEADER_HYBRID_TOPOLOGY */
+	for (int i = 0; i < env->nr_hybrid_nodes; i++) {
+		struct hybrid_node *hn = &env->hybrid_nodes[i];
+
+		if (!hn->pmu_name)
+			continue;
+		pmu = env_pmu_find_or_add(pmus, &by_name, &by_name_complete,
+					  hn->pmu_name, PERF_PMU_TYPE_FAKE,
+					  env, env_e_machine, core_table);
+		if (!pmu)
+			continue;
+		if (!pmu->is_core) {
+			pmu->is_core = true;
+			pmu->is_uncore = false;
+			if (!pmu->events_table &&
+			    pmu_events_table__num_events(core_table, pmu) > 0)
+				pmu->events_table = core_table;
+			list_move_tail(&pmu->list, &pmus->core_pmus);
+		}
+		if (hn->cpus && !pmu->cpus)
+			pmu->cpus = perf_cpu_map__new(hn->cpus);
+	}
+
+	/* 3. Populate/enrich from HEADER_PMU_CAPS */
+	for (int i = 0; i < env->nr_pmus_with_caps; i++) {
+		struct pmu_caps *pc = &env->pmu_caps[i];
+
+		if (!pc->pmu_name)
+			continue;
+		pmu = env_pmu_find_or_add(pmus, &by_name, &by_name_complete,
+					  pc->pmu_name, PERF_PMU_TYPE_FAKE,
+					  env, env_e_machine, core_table);
+		if (pmu)
+			env_pmu_add_caps_strings(pmu, pc->nr_caps, pc->caps);
+	}
+
+	/*
+	 * 4. Populate/enrich formats from HEADER_PMU_FORMATS before attaching
+	 * unnamed HEADER_CPU_PMU_CAPS so non-"cpu" core PMUs present only in
+	 * HEADER_PMU_FORMATS are created first.
+	 */
+	for (int i = 0; i < env->nr_pmus_with_formats; i++) {
+		struct pmu_formats *pf = &env->pmu_formats[i];
+
+		if (!pf->pmu_name)
+			continue;
+		pmu = env_pmu_find_or_add(pmus, &by_name, &by_name_complete,
+					  pf->pmu_name, PERF_PMU_TYPE_FAKE,
+					  env, env_e_machine, core_table);
+		if (!pmu)
+			continue;
+		env_pmu_add_format_strings(pmu, pf->nr_formats, pf->formats);
+		if (!pmu->is_core && !list_empty(&pmu->format)) {
+			int err = hashmap__add(&fmt_by_prefix, pmu->name, pmu);
+
+			if (err < 0 && err != -EEXIST)
+				fmt_map_complete = false;
+		}
+	}
+
+	/*
+	 * 5. Populate/enrich from HEADER_CPU_PMU_CAPS.
+	 * HEADER_CPU_PMU_CAPS holds the capabilities of the first core PMU,
+	 * named "cpu" on x86 but e.g. "armv8_pmuv3_0" or "cpum_cf" elsewhere.
+	 * On hybrid systems it duplicates the first core PMU's entry in
+	 * HEADER_PMU_CAPS. Attach the capabilities to "cpu" if present,
+	 * otherwise to the first core PMU when it has no capabilities yet,
+	 * creating a "cpu" PMU only if no core PMUs exist.
+	 */
+	if (env->nr_cpu_pmu_caps > 0 && env->cpu_pmu_caps) {
+		pmu = env_pmu_find(pmus, &by_name, by_name_complete, "cpu");
+		if (!pmu && !list_empty(&pmus->core_pmus)) {
+			/* Match the writer's perf_pmus__find_core_pmu() order. */
+			list_sort(NULL, &pmus->core_pmus, pmus_cmp);
+			pmu = list_first_entry(&pmus->core_pmus, struct perf_pmu, list);
+			if (pmu->nr_caps > 0)
+				pmu = NULL;
+		} else if (!pmu) {
+			pmu = env_pmu_find_or_add(pmus, &by_name, &by_name_complete,
+						  "cpu", PERF_TYPE_RAW,
+						  env, env_e_machine, core_table);
+		}
+		if (pmu)
+			env_pmu_add_caps_strings(pmu, env->nr_cpu_pmu_caps, env->cpu_pmu_caps);
+	}
+
+	/* Ensure core_pmus is non-empty, matching pmu_read_sysfs()'s placeholder. */
+	if (list_empty(&pmus->core_pmus))
+		env_pmu_find_or_add(pmus, &by_name, &by_name_complete,
+				    "cpu", PERF_TYPE_RAW, env, env_e_machine, core_table);
+
+	/* Ensure built-in software and tool PMUs exist for event/metric parsing. */
+	if (!env_pmu_find(pmus, &by_name, by_name_complete, "software"))
+		env_pmu_find_or_add(pmus, &by_name, &by_name_complete,
+				    "software", PERF_TYPE_SOFTWARE,
+				    env, env_e_machine, core_table);
+	if (!env_pmu_find(pmus, &by_name, by_name_complete, "tool"))
+		env_pmu_find_or_add(pmus, &by_name, &by_name_complete,
+				    "tool", PERF_PMU_TYPE_TOOL,
+				    env, env_e_machine, core_table);
+
+	/*
+	 * Apply deduplicated non-core PMU formats (written via
+	 * perf_pmus__scan_skip_duplicates()) by cloning the already-parsed
+	 * format definitions from the representative PMU sharing the same
+	 * prefix rather than re-parsing format strings per sibling.
+	 */
+	if (env->nr_pmus_with_formats > 0 && env->pmu_formats) {
+		list_for_each_entry(pmu, &pmus->other_pmus, list) {
+			struct perf_pmu *rep;
+
+			if (!list_empty(&pmu->format) ||
+			    (perf_pmu__kind(pmu) != PERF_PMU_KIND_PE &&
+			     pmu->type != PERF_PMU_TYPE_FAKE))
+				continue;
+
+			rep = env_pmu_find_format_rep(pmus, env, &by_name,
+						      by_name_complete,
+						      &fmt_by_prefix,
+						      fmt_map_complete,
+						      pmu->name);
+			if (rep && !list_empty(&rep->format))
+				perf_pmu__clone_formats(pmu, rep);
+		}
+	}
+
+	hashmap__clear(&fmt_by_prefix);
+	hashmap__clear(&by_name);
+
+	/* 6. Set default core CPUs on non-hybrid systems */
+	if (env->nr_cpus_avail > 0 && env->nr_hybrid_nodes == 0) {
+		char buf[64];
+
+		snprintf(buf, sizeof(buf), "0-%d", env->nr_cpus_avail - 1);
+		list_for_each_entry(pmu, &pmus->core_pmus, list) {
+			if (!pmu->cpus)
+				pmu->cpus = perf_cpu_map__new(buf);
+		}
+	}
+
+	list_sort(NULL, &pmus->core_pmus, pmus_cmp);
+	list_sort(NULL, &pmus->other_pmus, pmus_cmp);
+	__atomic_store_n(&pmus->read_pmu_types, PERF_TOOL_PMU_TYPE_ALL_MASK, __ATOMIC_RELEASE);
+	return 0;
 }

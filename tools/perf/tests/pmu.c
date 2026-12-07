@@ -5,16 +5,19 @@
 #include "parse-events.h"
 #include "pmu.h"
 #include "pmus.h"
+#include "pmu-events/pmu-events.h"
 #include "tests.h"
 #include "debug.h"
 #include "fncache.h"
 #include <api/fs/fs.h>
 #include <ctype.h>
 #include <dirent.h>
+#include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -629,6 +632,217 @@ static int test__pmu_match(struct test_suite *test __maybe_unused, int subtest _
 	return TEST_OK;
 }
 
+static int test__pmu_read_from_env(struct test_suite *test __maybe_unused,
+				   int subtest __maybe_unused)
+{
+	static const char s390_mappings[] = "1:software\0004:cpum_sf\0006:cpum_cf";
+	static const char hybrid_mappings[] = "1:software\0004:cpu_core\00010:cpu_atom";
+	static const char arm64_mappings[] =
+		"8:armv8_pmuv3_0\0009:uncore_cbox_0\00010:uncore_cbox_1";
+	struct perf_event_attr attr;
+	struct parse_events_terms terms;
+	struct perf_env env;
+	struct perf_pmus *pmus;
+	struct perf_pmu *pmu;
+	int ret = TEST_FAIL;
+
+	/*
+	 * On s390, cpum_cf is the core PMU (dynamic type) while cpum_sf is a
+	 * non-core sampling PMU registered with PERF_TYPE_RAW (4). Verify only
+	 * cpum_cf is classified as a core PMU so s390 is not treated as hybrid.
+	 */
+	perf_env__init(&env);
+	env.arch = strdup("s390x");
+	env.nr_cpus_avail = 4;
+	env.pmu_mappings = malloc(sizeof(s390_mappings));
+	if (!env.arch || !env.pmu_mappings)
+		goto out;
+	env.nr_pmu_mappings = 3;
+	memcpy(env.pmu_mappings, s390_mappings, sizeof(s390_mappings));
+
+	pmus = perf_env__pmus(&env);
+	if (perf_pmus__num_core_pmus(pmus) != 1 ||
+	    perf_pmus__supports_extended_type(pmus)) {
+		pr_err("Unexpected s390 core PMUs: count=%d extended_type=%d\n",
+		       perf_pmus__num_core_pmus(pmus),
+		       perf_pmus__supports_extended_type(pmus));
+		goto out;
+	}
+	pmu = perf_pmus__find(pmus, "cpum_cf");
+	if (!pmu || !pmu->is_core || pmu->type != 6) {
+		pr_err("Unexpected s390 cpum_cf classification\n");
+		goto out;
+	}
+	pmu = perf_pmus__find(pmus, "cpum_sf");
+	if (!pmu || pmu->is_core || pmu->type != PERF_TYPE_RAW) {
+		pr_err("Unexpected s390 cpum_sf classification\n");
+		goto out;
+	}
+	perf_env__exit(&env);
+
+	/* Verify hybrid x86 env reconstructs both core PMUs and extended type. */
+	perf_env__init(&env);
+	env.arch = strdup("x86_64");
+	env.pmu_mappings = malloc(sizeof(hybrid_mappings));
+	env.hybrid_nodes = calloc(2, sizeof(*env.hybrid_nodes));
+	if (!env.arch || !env.pmu_mappings || !env.hybrid_nodes)
+		goto out;
+	env.nr_pmu_mappings = 3;
+	memcpy(env.pmu_mappings, hybrid_mappings, sizeof(hybrid_mappings));
+	env.nr_hybrid_nodes = 2;
+	env.hybrid_nodes[0].pmu_name = strdup("cpu_core");
+	env.hybrid_nodes[0].cpus = strdup("0-3");
+	env.hybrid_nodes[1].pmu_name = strdup("cpu_atom");
+	env.hybrid_nodes[1].cpus = strdup("4-7");
+	if (!env.hybrid_nodes[0].pmu_name || !env.hybrid_nodes[0].cpus ||
+	    !env.hybrid_nodes[1].pmu_name || !env.hybrid_nodes[1].cpus)
+		goto out;
+
+	pmus = perf_env__pmus(&env);
+	if (perf_pmus__num_core_pmus(pmus) != 2 ||
+	    !perf_pmus__supports_extended_type(pmus)) {
+		pr_err("Unexpected hybrid core PMUs: count=%d extended_type=%d\n",
+		       perf_pmus__num_core_pmus(pmus),
+		       perf_pmus__supports_extended_type(pmus));
+		goto out;
+	}
+	perf_env__exit(&env);
+
+	/*
+	 * Verify cross-arch arm64 env populates formats (including deduplicated
+	 * non-core PMU sibling inheritance), sets pmus->env, and resolves the
+	 * target metrics table.
+	 */
+	perf_env__init(&env);
+	env.arch = strdup("aarch64");
+	env.cpuid = strdup("0x00000000410fd490");
+	env.nr_cpus_avail = 4;
+	env.pmu_mappings = malloc(sizeof(arm64_mappings));
+	env.pmu_formats = calloc(2, sizeof(*env.pmu_formats));
+	if (!env.arch || !env.cpuid || !env.pmu_mappings || !env.pmu_formats)
+		goto out;
+	env.nr_pmu_mappings = 3;
+	memcpy(env.pmu_mappings, arm64_mappings, sizeof(arm64_mappings));
+	env.nr_pmus_with_formats = 2;
+
+	env.pmu_formats[0].pmu_name = strdup("armv8_pmuv3_0");
+	env.pmu_formats[0].formats = calloc(2, sizeof(char *));
+	env.pmu_formats[1].pmu_name = strdup("uncore_cbox_0");
+	env.pmu_formats[1].formats = calloc(1, sizeof(char *));
+	if (!env.pmu_formats[0].pmu_name || !env.pmu_formats[0].formats ||
+	    !env.pmu_formats[1].pmu_name || !env.pmu_formats[1].formats)
+		goto out;
+	env.pmu_formats[0].nr_formats = 2;
+	env.pmu_formats[0].formats[0] = strdup("event=config:0-15");
+	env.pmu_formats[0].formats[1] = strdup("long=config1:0");
+	env.pmu_formats[1].nr_formats = 1;
+	env.pmu_formats[1].formats[0] = strdup("event=config:0-7");
+	if (!env.pmu_formats[0].formats[0] || !env.pmu_formats[0].formats[1] ||
+	    !env.pmu_formats[1].formats[0])
+		goto out;
+
+	pmus = perf_env__pmus(&env);
+	if (pmus->env != &env) {
+		pr_err("Unexpected pmus->env pointer\n");
+		goto out;
+	}
+	if (perf_env__metrics_table(&env) !=
+	    find_core_metrics_table(EM_AARCH64, "0x00000000410fd490")) {
+		pr_err("Unexpected perf_env__metrics_table() result for arm64\n");
+		goto out;
+	}
+	pmu = perf_pmus__find(pmus, "armv8_pmuv3_0");
+	if (!pmu || !pmu->is_core || !perf_pmu__has_format(pmu, "event") ||
+	    !perf_pmu__has_format(pmu, "long")) {
+		pr_err("Unexpected armv8_pmuv3_0 formats\n");
+		goto out;
+	}
+	memset(&attr, 0, sizeof(attr));
+	parse_events_terms__init(&terms);
+	if (parse_events_terms(&terms, "event=0x11,long=1") != 0 ||
+	    perf_pmu__config(pmu, &attr, &terms, /*apply_hardcoded=*/true, /*err=*/NULL) != 0 ||
+	    attr.config != 0x11 || attr.config1 != 1) {
+		parse_events_terms__exit(&terms);
+		pr_err("Failed to encode armv8_pmuv3_0 event using env formats\n");
+		goto out;
+	}
+	parse_events_terms__exit(&terms);
+
+	pmu = perf_pmus__find(pmus, "uncore_cbox_1");
+	if (!pmu || pmu->is_core || !perf_pmu__has_format(pmu, "event")) {
+		pr_err("Deduplicated uncore_cbox_1 missing inherited format\n");
+		goto out;
+	}
+	memset(&attr, 0, sizeof(attr));
+	parse_events_terms__init(&terms);
+	if (parse_events_terms(&terms, "event=0x42") != 0 ||
+	    perf_pmu__config(pmu, &attr, &terms, /*apply_hardcoded=*/true, /*err=*/NULL) != 0 ||
+	    attr.config != 0x42) {
+		parse_events_terms__exit(&terms);
+		pr_err("Failed to encode uncore_cbox_1 event using cloned format\n");
+		goto out;
+	}
+	parse_events_terms__exit(&terms);
+	perf_env__exit(&env);
+
+	/*
+	 * Verify HEADER_PMU_FORMATS is processed before HEADER_CPU_PMU_CAPS so
+	 * a non-"cpu" core PMU receives cpu_pmu_caps without synthesizing a
+	 * fallback "cpu" core PMU, and verify sibling PMUs created from
+	 * HEADER_PMU_CAPS without HEADER_PMU_MAPPINGS (PERF_PMU_TYPE_FAKE)
+	 * still inherit cloned formats from their prefix representative.
+	 */
+	perf_env__init(&env);
+	env.arch = strdup("aarch64");
+	env.pmu_formats = calloc(2, sizeof(*env.pmu_formats));
+	env.pmu_caps = calloc(1, sizeof(*env.pmu_caps));
+	env.cpu_pmu_caps = calloc(1, sizeof(char *));
+	if (!env.arch || !env.pmu_formats || !env.pmu_caps || !env.cpu_pmu_caps)
+		goto out;
+	env.nr_pmus_with_formats = 2;
+	env.pmu_formats[0].pmu_name = strdup("armv8_pmuv3_0");
+	env.pmu_formats[0].formats = calloc(1, sizeof(char *));
+	env.pmu_formats[1].pmu_name = strdup("uncore_cbox_0");
+	env.pmu_formats[1].formats = calloc(1, sizeof(char *));
+	env.nr_pmus_with_caps = 1;
+	env.pmu_caps[0].pmu_name = strdup("uncore_cbox_1");
+	env.pmu_caps[0].caps = calloc(1, sizeof(char *));
+	env.nr_cpu_pmu_caps = 1;
+	env.cpu_pmu_caps[0] = strdup("slots=4");
+	if (!env.pmu_formats[0].pmu_name || !env.pmu_formats[0].formats ||
+	    !env.pmu_formats[1].pmu_name || !env.pmu_formats[1].formats ||
+	    !env.pmu_caps[0].pmu_name || !env.pmu_caps[0].caps ||
+	    !env.cpu_pmu_caps[0])
+		goto out;
+	env.pmu_formats[0].nr_formats = 1;
+	env.pmu_formats[0].formats[0] = strdup("event=config:0-15");
+	env.pmu_formats[1].nr_formats = 1;
+	env.pmu_formats[1].formats[0] = strdup("event=config:0-7");
+	env.pmu_caps[0].nr_caps = 1;
+	env.pmu_caps[0].caps[0] = strdup("cap0=1");
+	if (!env.pmu_formats[0].formats[0] || !env.pmu_formats[1].formats[0] ||
+	    !env.pmu_caps[0].caps[0])
+		goto out;
+
+	pmus = perf_env__pmus(&env);
+	pmu = perf_pmus__find(pmus, "armv8_pmuv3_0");
+	if (perf_pmus__num_core_pmus(pmus) != 1 || !pmu || !pmu->is_core ||
+	    !perf_pmu__get_cap(pmu, "slots")) {
+		pr_err("Unexpected cpu_pmu_caps attachment with HEADER_PMU_FORMATS only\n");
+		goto out;
+	}
+	pmu = perf_pmus__find(pmus, "uncore_cbox_1");
+	if (!pmu || pmu->type != PERF_PMU_TYPE_FAKE || !perf_pmu__has_format(pmu, "event")) {
+		pr_err("PERF_PMU_TYPE_FAKE sibling uncore_cbox_1 missing cloned format\n");
+		goto out;
+	}
+
+	ret = TEST_OK;
+out:
+	perf_env__exit(&env);
+	return ret;
+}
+
 static struct test_case tests__pmu[] = {
 	TEST_CASE("Parsing with PMU format directory", pmu_format),
 	TEST_CASE("Parsing with PMU event", pmu_events),
@@ -637,6 +851,7 @@ static struct test_case tests__pmu[] = {
 	TEST_CASE("PMU name comparison", name_cmp),
 	TEST_CASE("PMU cmdline match", pmu_match),
 	TEST_CASE("PMU config helpers", pmu_config_helpers),
+	TEST_CASE("PMU read from env", pmu_read_from_env),
 	{	.name = NULL, }
 };
 

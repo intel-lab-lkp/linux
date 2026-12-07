@@ -291,6 +291,14 @@ struct perf_pmu_format *pmu_find_format(const struct list_head *formats,
 					const char *name);
 void perf_pmu_format__set_value(void *format, int config, unsigned long *bits);
 int perf_pmu__add_format(struct perf_pmu *pmu, const char *name, const char *str);
+/**
+ * perf_pmu__clone_formats() - Clone parsed format definitions from @src to @dst.
+ * @dst: Destination PMU receiving cloned struct perf_pmu_format entries.
+ * @src: Source PMU whose format list is copied.
+ *
+ * Return: 0 on success, negative error code on failure.
+ */
+int perf_pmu__clone_formats(struct perf_pmu *dst, const struct perf_pmu *src);
 bool perf_pmu__has_format(const struct perf_pmu *pmu, const char *name);
 int perf_pmu__for_each_format(struct perf_pmu *pmu, void *state, pmu_format_callback cb);
 u64 perf_pmu__format_unpack(unsigned long *format, u64 config_val);
@@ -335,6 +343,15 @@ bool pmu_uncore_identifier_match(const char *compat, const char *id);
 int perf_pmu__convert_scale(const char *scale, char **end, double *sval);
 
 struct perf_pmu_caps *perf_pmu__get_cap(struct perf_pmu *pmu, const char *name);
+/**
+ * perf_pmu__add_cap() - Add a name/value capability entry to @pmu->caps.
+ * @pmu: The PMU to add the capability to.
+ * @name: Capability name.
+ * @value: Capability value string.
+ *
+ * Return: 0 on success, negative error code on failure.
+ */
+int perf_pmu__add_cap(struct perf_pmu *pmu, const char *name, const char *value);
 
 int perf_pmu__caps_parse(struct perf_pmu *pmu);
 

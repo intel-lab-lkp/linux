@@ -229,6 +229,34 @@ static void perf_pmu_format__load(const struct perf_pmu *pmu, struct perf_pmu_fo
 	fclose(file);
 }
 
+int perf_pmu__clone_formats(struct perf_pmu *dst, const struct perf_pmu *src)
+{
+	struct perf_pmu_format *format;
+	bool had_formats;
+
+	if (!dst || !src)
+		return -EINVAL;
+	if (dst == src)
+		return 0;
+
+	had_formats = !list_empty(&dst->format);
+	list_for_each_entry(format, &src->format, list) {
+		struct perf_pmu_format *copy;
+
+		if (had_formats && pmu_find_format(&dst->format, format->name))
+			continue;
+		if (!format->loaded)
+			perf_pmu_format__load(src, format);
+		copy = perf_pmu__new_format(&dst->format, format->name);
+		if (!copy)
+			return -ENOMEM;
+		copy->value = format->value;
+		bitmap_copy(copy->bits, format->bits, PERF_PMU_FORMAT_BITS);
+		copy->loaded = format->loaded;
+	}
+	return 0;
+}
+
 /*
  * Parse & process all the sysfs attributes located under
  * the directory specified in 'dir' parameter.
@@ -2294,7 +2322,7 @@ static bool perf_pmu_alias__check_deprecated(struct perf_pmu *pmu, struct perf_p
 	const char *check_terms;
 	bool has_legacy_config;
 
-	if (alias->legacy_deprecated_checked)
+	if (pmu->from_env || alias->legacy_deprecated_checked)
 		return alias->deprecated;
 
 	alias->legacy_deprecated_checked = true;
@@ -2627,6 +2655,37 @@ free_caps:
 	return -ENOMEM;
 }
 
+int perf_pmu__add_cap(struct perf_pmu *pmu, const char *name, const char *value)
+{
+	struct perf_pmu_caps *caps;
+
+	if (!pmu || !name || !value)
+		return -EINVAL;
+	if (perf_pmu__get_cap(pmu, name))
+		return 0;
+
+	caps = zalloc(sizeof(*caps));
+	if (!caps)
+		return -ENOMEM;
+
+	caps->name = strdup(name);
+	if (!caps->name) {
+		free(caps);
+		return -ENOMEM;
+	}
+	caps->value = strdup(value);
+	if (!caps->value) {
+		zfree(&caps->name);
+		free(caps);
+		return -ENOMEM;
+	}
+	list_add_tail(&caps->list, &pmu->caps);
+	pmu->nr_caps++;
+	if (!strcmp(name, "max_precise"))
+		pmu->max_precise = atoi(value);
+	return 0;
+}
+
 static void perf_pmu__del_caps(struct perf_pmu *pmu)
 {
 	struct perf_pmu_caps *caps, *tmp;
@@ -2934,6 +2993,29 @@ int perf_pmu__for_each_name_from_config(struct perf_pmu *pmu, __u32 type, u64 co
 	if (pmu->is_core && type != pmu->type &&
 	    (type == PERF_TYPE_HARDWARE || type == PERF_TYPE_HW_CACHE))
 		goto legacy_names;
+
+	/*
+	 * PMUs reconstructed from older perf.data headers without
+	 * HEADER_PMU_FORMATS lack format definitions, so format-based JSON
+	 * aliases cannot be parsed directly. Delegate to the matching live
+	 * host PMU when available, otherwise only resolve legacy hardware and
+	 * cache encodings.
+	 */
+	if (pmu->from_env && list_empty(&pmu->format) &&
+	    pmu->events_table != perf_pmu__default_core_events_table()) {
+		struct perf_pmu *host_pmu =
+			perf_pmus__find(perf_env__pmus(host_env()), pmu->name);
+
+		if (host_pmu && !host_pmu->from_env &&
+		    host_pmu->events_table == pmu->events_table &&
+		    (pmu->events_table || !pmu->is_core)) {
+			__u32 match_type = (type == pmu->type) ? host_pmu->type : type;
+
+			return perf_pmu__for_each_name_from_config(host_pmu, match_type,
+								   config, cb, data);
+		}
+		goto legacy_names;
+	}
 
 	pmu_aliases_parse(pmu);
 	pmu_add_cpu_aliases(pmu);
