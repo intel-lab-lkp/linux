@@ -489,7 +489,8 @@ class session:
         vmlinux: Optional[str] = None,
         kallsyms: Optional[str] = None,
         symfs: Optional[str] = None,
-        inline: bool = ...
+        inline: bool = ...,
+        show_kernel_path: bool = ...
     ) -> None:
         """Initialize a perf session.
 
@@ -500,6 +501,10 @@ class session:
             inline: Resolve inlined functions in callchains. Defaults to the
                 PERF_SYMBOL_INLINE environment variable set by perf script,
                 otherwise False.
+            show_kernel_path: Report the kernel DSO by its vmlinux path rather
+                than [kernel.kallsyms]. Defaults to the
+                PERF_SYMBOL_SHOW_KERNEL_PATH environment variable set by
+                perf script, otherwise True.
         """
         ...
     e_machine: int
