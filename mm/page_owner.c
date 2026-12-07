@@ -12,13 +12,11 @@
 #include <linux/seq_file.h>
 #include <linux/memcontrol.h>
 #include <linux/sched/clock.h>
+#include <linux/atomic.h>
+#include <linux/percpu.h>
 
 #include "page_alloc.h"
 
-/*
- * TODO: teach PAGE_OWNER_STACK_DEPTH (__dump_page_owner and save_stack)
- * to use off stack temporal storage
- */
 #define PAGE_OWNER_STACK_DEPTH (16)
 
 struct page_owner {
@@ -78,6 +76,13 @@ DEFINE_STATIC_KEY_FALSE(page_owner_inited);
 static depot_stack_handle_t dummy_handle;
 static depot_stack_handle_t failure_handle;
 static depot_stack_handle_t early_handle;
+
+struct page_owner_stack {
+	atomic_t in_use;
+	unsigned long entries[PAGE_OWNER_STACK_DEPTH];
+};
+
+static struct page_owner_stack __percpu *page_owner_stack;
 
 static void init_early_allocated_pages(void);
 
@@ -142,6 +147,7 @@ static __init void init_page_owner(void)
 	if (!page_owner_enabled)
 		return;
 
+	page_owner_stack = alloc_percpu(struct page_owner_stack);
 	register_dummy_stack();
 	register_failure_stack();
 	register_early_stack();
@@ -170,9 +176,42 @@ static inline struct page_owner *get_page_owner(struct page_ext *page_ext)
 	return page_ext_data(page_ext, &page_owner_ops);
 }
 
-static noinline depot_stack_handle_t save_stack(gfp_t flags)
+static struct page_owner_stack *acquire_page_owner_stack(void)
+{
+	struct page_owner_stack *pos;
+
+	if (!page_owner_stack)
+		return NULL;
+
+	pos = raw_cpu_ptr(page_owner_stack);
+	if (atomic_cmpxchg(&pos->in_use, 0, 1) == 0)
+		return pos;
+
+	return NULL;
+}
+
+static void release_page_owner_stack(struct page_owner_stack *pos)
+{
+	atomic_set_release(&pos->in_use, 0);
+}
+
+static noinline depot_stack_handle_t save_stack_fallback(gfp_t flags)
 {
 	unsigned long entries[PAGE_OWNER_STACK_DEPTH];
+	depot_stack_handle_t handle;
+	unsigned int nr_entries;
+
+	nr_entries = stack_trace_save(entries, ARRAY_SIZE(entries), 3);
+	handle = stack_depot_save(entries, nr_entries, flags);
+	if (!handle)
+		handle = failure_handle;
+
+	return handle;
+}
+
+static noinline depot_stack_handle_t save_stack(gfp_t flags)
+{
+	struct page_owner_stack *pos;
 	depot_stack_handle_t handle;
 	unsigned int nr_entries;
 
@@ -180,10 +219,19 @@ static noinline depot_stack_handle_t save_stack(gfp_t flags)
 		return dummy_handle;
 
 	set_current_in_page_owner();
-	nr_entries = stack_trace_save(entries, ARRAY_SIZE(entries), 2);
-	handle = stack_depot_save(entries, nr_entries, flags);
-	if (!handle)
-		handle = failure_handle;
+
+	pos = acquire_page_owner_stack();
+	if (pos) {
+		nr_entries = stack_trace_save(pos->entries,
+					      ARRAY_SIZE(pos->entries), 2);
+		handle = stack_depot_save(pos->entries, nr_entries, flags);
+		if (!handle)
+			handle = failure_handle;
+		release_page_owner_stack(pos);
+	} else {
+		handle = save_stack_fallback(flags);
+	}
+
 	unset_current_in_page_owner();
 
 	return handle;
