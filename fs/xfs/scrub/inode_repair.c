@@ -816,6 +816,9 @@ xrep_dinode_count_rtgroup_rmaps(
 	struct xfs_scrub	*sc = ri->sc;
 	int			error;
 
+	if (!xfs_has_rtrmapbt(sc->mp))
+		return 0;
+
 	error = xrep_rtgroup_init(sc, rtg, XFS_RTGLOCK_RMAP);
 	if (error)
 		return error;
