@@ -183,6 +183,26 @@ int ath12k_dp_htt_tlv_iter(struct ath12k_base *ab, const void *ptr, size_t len,
 	return 0;
 }
 
+/* The user rate carries the bandwidth as enum HTT_PPDU_STATS_BW, whose
+ * 320 MHz code does not follow on from the 160 MHz one.
+ */
+static enum ath12k_supported_bw ath12k_htt_usr_rate_bw(__le32 rate_flags)
+{
+	switch (HTT_USR_RATE_BW(rate_flags)) {
+	case HTT_PPDU_STATS_BANDWIDTH_40MHZ:
+		return ATH12K_BW_40;
+	case HTT_PPDU_STATS_BANDWIDTH_80MHZ:
+		return ATH12K_BW_80;
+	case HTT_PPDU_STATS_BANDWIDTH_160MHZ:
+		return ATH12K_BW_160;
+	case HTT_PPDU_STATS_BANDWIDTH_320MHZ:
+		return ATH12K_BW_320;
+	case HTT_PPDU_STATS_BANDWIDTH_20MHZ:
+	default:
+		return ATH12K_BW_20;
+	}
+}
+
 static void
 ath12k_update_per_peer_tx_stats(struct ath12k_pdev_dp *dp_pdev,
 				struct htt_ppdu_stats *ppdu_stats, u8 user)
@@ -233,7 +253,7 @@ ath12k_update_per_peer_tx_stats(struct ath12k_pdev_dp *dp_pdev,
 
 	user_rate = &usr_stats->rate;
 	flags = HTT_USR_RATE_PREAMBLE(user_rate->rate_flags);
-	bw = HTT_USR_RATE_BW(user_rate->rate_flags) - 2;
+	bw = ath12k_htt_usr_rate_bw(user_rate->rate_flags);
 	nss = HTT_USR_RATE_NSS(user_rate->rate_flags) + 1;
 	mcs = HTT_USR_RATE_MCS(user_rate->rate_flags);
 	sgi = HTT_USR_RATE_GI(user_rate->rate_flags);
