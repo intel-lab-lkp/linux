@@ -217,6 +217,42 @@ unsigned int psp_key_size(u32 version)
 }
 EXPORT_SYMBOL(psp_key_size);
 
+/* Enabled while any METADATA_PSP dst exists, so that the transmit path of
+ * hosts which don't use socket-less PSP doesn't look for one. Disabled with
+ * a delay: the last dst is freed from a context which can't sleep.
+ */
+DEFINE_STATIC_KEY_DEFERRED_FALSE(psp_md_needed, HZ);
+EXPORT_SYMBOL_GPL(psp_md_needed);
+
+/**
+ * psp_md_alloc() - allocate a METADATA_PSP dst for an association
+ * @pas: association, the dst takes a reference on it
+ *
+ * The caller must also set skb->decrypted and skb->psp_md on the packets it
+ * attaches the dst to: the transmit path only looks for the dst on packets
+ * with psp_md set, and drops them if they have lost it.
+ *
+ * Context: process context, may sleep.
+ * Return: the dst, or NULL on failure.
+ */
+struct metadata_dst *psp_md_alloc(struct psp_assoc *pas)
+{
+	struct metadata_dst *md;
+
+	if (!static_branch_inc(&psp_md_needed.key))
+		return NULL;
+	md = metadata_dst_alloc(0, METADATA_PSP, GFP_KERNEL);
+	if (!md) {
+		static_branch_slow_dec_deferred(&psp_md_needed);
+		return NULL;
+	}
+	refcount_inc(&pas->refcnt);
+	md->u.psp_info.pas = pas;
+
+	return md;
+}
+EXPORT_SYMBOL_GPL(psp_md_alloc);
+
 /* A bit of theory: Selection of the source port.
  *
  * We need some entropy, so that multiple flows use different

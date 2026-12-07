@@ -865,6 +865,9 @@ enum skb_tstamp_type {
  *		unreadable.
  *	@dst_pending_confirm: need to confirm neighbour
  *	@decrypted: Decrypted SKB
+ *	@psp_md: a METADATA_PSP dst was attached: the PSP device must encrypt
+ *		the packet with its association, else the packet is dropped,
+ *		even if it has lost the dst since
  *	@slow_gro: state present at GRO time, slower prepare step required
  *	@tstamp_type: When set, skb->tstamp has the
  *		delivery_time clock base of skb->tstamp.
@@ -1039,6 +1042,9 @@ struct sk_buff {
 #endif
 #ifdef CONFIG_SKB_DECRYPTED
 	__u8			decrypted:1;
+#endif
+#ifdef CONFIG_INET_PSP
+	__u8			psp_md:1;
 #endif
 	__u8			slow_gro:1;
 #if IS_ENABLED(CONFIG_IP_SCTP)
