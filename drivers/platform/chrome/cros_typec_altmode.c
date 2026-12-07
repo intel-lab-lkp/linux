@@ -37,6 +37,13 @@ struct cros_typec_dp_data {
 	bool pending_status_update;
 };
 
+static void cros_typec_altmode_work_disable(void *data)
+{
+	struct cros_typec_altmode_data *adata = data;
+
+	disable_work_sync(&adata->work);
+}
+
 static void cros_typec_altmode_work(struct work_struct *work)
 {
 	struct cros_typec_altmode_data *data =
@@ -336,6 +343,11 @@ cros_typec_register_displayport(struct cros_typec_port *port,
 
 	adata = &dp_data->adata;
 	INIT_WORK(&adata->work, cros_typec_altmode_work);
+	if (devm_add_action_or_reset(&alt->dev, cros_typec_altmode_work_disable,
+				     adata)) {
+		typec_unregister_altmode(alt);
+		return ERR_PTR(-ENOMEM);
+	}
 	mutex_init(&adata->lock);
 	adata->alt = alt;
 	adata->port = port;
@@ -369,6 +381,11 @@ cros_typec_register_thunderbolt(struct cros_typec_port *port,
 	}
 
 	INIT_WORK(&adata->work, cros_typec_altmode_work);
+	if (devm_add_action_or_reset(&alt->dev, cros_typec_altmode_work_disable,
+				     adata)) {
+		typec_unregister_altmode(alt);
+		return ERR_PTR(-ENOMEM);
+	}
 	mutex_init(&adata->lock);
 	adata->alt = alt;
 	adata->port = port;
