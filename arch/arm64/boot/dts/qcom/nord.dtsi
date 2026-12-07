@@ -2116,6 +2116,26 @@
 				    "llcc_broadcast_base",
 				    "llcc_broadcast_and_base";
 		};
+
+		efuse: efuse@360d4320 {
+			compatible = "qcom,nord-qfprom", "qcom,qfprom";
+			reg = <0x0 0x360d4320 0x0 0x8>;
+
+			nvmem-layout {
+				compatible = "qcom,efuse-eth-mac";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				eth0_mac: eth0-mac@1 {
+					reg = <0x0 0x6>;
+				};
+
+				eth1_mac: eth1-mac@2 {
+					reg = <0x0 0x7>;
+					qcom,byte-mask = <0x5f>;
+				};
+			};
+		};
 	};
 
 	arch_timer: timer {
