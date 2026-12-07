@@ -7,6 +7,7 @@ TEST_GEN_PROGS += write_extend_eof_test
 TEST_GEN_PROGS += fuse_acl_cache_test
 TEST_GEN_PROGS += fuse_symlink_cache_test
 TEST_GEN_PROGS += fuse_readdir_cache_test
+TEST_GEN_PROGS += fuse_userns_mounts_test
 TEST_GEN_FILES := fuse_mnt
 
 include ../../lib.mk
