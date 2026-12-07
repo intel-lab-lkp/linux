@@ -28,6 +28,7 @@
 #include <linux/regmap.h>
 #include <linux/slab.h>
 #include <linux/time.h>
+#include <linux/units.h>
 #include <linux/iio/iio.h>
 #include <linux/iio/consumer.h>
 #include <linux/mfd/axp20x.h>
@@ -106,6 +107,7 @@ struct axp_data {
 	 * must have AXP20X_CHRG_CTRL1_TGT_CURR+1 elements.
 	 */
 	const int	*ccc_table;
+	bool		has_fg;
 	bool		has_fg_valid;
 	const struct	power_supply_desc *bat_ps_desc;
 	int	(*get_max_voltage)(struct axp20x_batt_ps *batt, int *val);
@@ -250,6 +252,55 @@ static int axp813_battery_get_max_voltage(struct axp20x_batt_ps *axp20x_batt,
 	return 0;
 }
 
+/*
+ * Without a fuel gauge, report a battery as full when its voltage is at least
+ * the recharge threshold. According to the AXP192 datasheet, charging restarts
+ * when the battery voltage drops below V_rch = V_tgt - 0.1 V.
+ */
+static int axp20x_battery_status_no_fg(struct axp20x_batt_ps *axp20x_batt,
+				       int *status)
+{
+	unsigned int reg;
+	int max_uv, bat_uv;
+	int ret;
+
+	ret = regmap_read(axp20x_batt->regmap, AXP20X_PWR_OP_MODE, &reg);
+	if (ret)
+		return ret;
+
+	if (!(reg & AXP20X_PWR_OP_BATT_PRESENT)) {
+		*status = POWER_SUPPLY_STATUS_UNKNOWN;
+		return 0;
+	}
+
+	ret = regmap_read(axp20x_batt->regmap, AXP20X_CHRG_CTRL1, &reg);
+	if (ret)
+		return ret;
+
+	if (!(reg & AXP20X_CHRG_CTRL1_ENABLE)) {
+		*status = POWER_SUPPLY_STATUS_NOT_CHARGING;
+		return 0;
+	}
+
+	ret = axp20x_batt->data->get_max_voltage(axp20x_batt, &max_uv);
+	if (ret)
+		return ret;
+
+	/* IIO reports the battery voltage in mV */
+	ret = iio_read_channel_processed(axp20x_batt->batt_v, &bat_uv);
+	if (ret)
+		return ret;
+
+	bat_uv *= MICROVOLT_PER_MILLIVOLT;
+
+	if (bat_uv >= max_uv - 100000)
+		*status = POWER_SUPPLY_STATUS_FULL;
+	else
+		*status = POWER_SUPPLY_STATUS_NOT_CHARGING;
+
+	return 0;
+}
+
 static int axp20x_get_constant_charge_current(struct axp20x_batt_ps *axp,
 					      int *val)
 {
@@ -322,6 +373,9 @@ static int axp20x_battery_get_prop(struct power_supply *psy,
 			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
 			return 0;
 		}
+
+		if (!axp20x_batt->data->has_fg)
+			return axp20x_battery_status_no_fg(axp20x_batt, &val->intval);
 
 		ret = regmap_read(axp20x_batt->regmap, AXP20X_FG_RES, &val1);
 		if (ret)
@@ -1065,6 +1119,7 @@ static const struct axp_data axp209_data = {
 	.ccc_offset = 300000,
 	.ccc_reg = AXP20X_CHRG_CTRL1,
 	.ccc_mask = AXP20X_CHRG_CTRL1_TGT_CURR,
+	.has_fg = true,
 	.bat_ps_desc = &axp209_batt_ps_desc,
 	.get_max_voltage = axp20x_battery_get_max_voltage,
 	.set_max_voltage = axp20x_battery_set_max_voltage,
@@ -1078,6 +1133,7 @@ static const struct axp_data axp221_data = {
 	.ccc_reg = AXP20X_CHRG_CTRL1,
 	.ccc_mask = AXP20X_CHRG_CTRL1_TGT_CURR,
 	.has_fg_valid = true,
+	.has_fg = true,
 	.bat_ps_desc = &axp209_batt_ps_desc,
 	.get_max_voltage = axp22x_battery_get_max_voltage,
 	.set_max_voltage = axp22x_battery_set_max_voltage,
@@ -1093,6 +1149,7 @@ static const struct axp_data axp717_data = {
 	.bat_ps_desc = &axp717_batt_ps_desc,
 	.get_max_voltage = axp717_battery_get_max_voltage,
 	.set_max_voltage = axp717_battery_set_max_voltage,
+	.has_fg = true,
 	.cfg_iio_chan = axp717_bat_cfg_iio_channels,
 	.set_bat_info = axp717_set_battery_info,
 };
@@ -1103,6 +1160,7 @@ static const struct axp_data axp813_data = {
 	.ccc_reg = AXP20X_CHRG_CTRL1,
 	.ccc_mask = AXP20X_CHRG_CTRL1_TGT_CURR,
 	.has_fg_valid = true,
+	.has_fg = true,
 	.bat_ps_desc = &axp209_batt_ps_desc,
 	.get_max_voltage = axp813_battery_get_max_voltage,
 	.set_max_voltage = axp20x_battery_set_max_voltage,
