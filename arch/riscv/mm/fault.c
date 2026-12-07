@@ -246,15 +246,19 @@ flush_tlb:
 	local_flush_tlb_page(addr);
 }
 
-static inline bool access_error(unsigned long cause, struct vm_area_struct *vma)
+static inline bool access_error(struct pt_regs *regs, struct vm_area_struct *vma)
 {
-	switch (cause) {
+	switch (regs->cause) {
 	case EXC_INST_PAGE_FAULT:
 		if (!(vma->vm_flags & VM_EXEC)) {
 			return true;
 		}
 		break;
 	case EXC_LOAD_PAGE_FAULT:
+		/* Allow execute-only page fault from get_insn() */
+		if ((vma->vm_flags & VM_EXEC) && (regs->status & SR_MXR))
+			break;
+
 		/* Write implies read */
 		if (!(vma->vm_flags & (VM_READ | VM_WRITE))) {
 			return true;
@@ -266,7 +270,7 @@ static inline bool access_error(unsigned long cause, struct vm_area_struct *vma)
 		}
 		break;
 	default:
-		panic("%s: unhandled cause %lu", __func__, cause);
+		panic("%s: unhandled cause %lu", __func__, regs->cause);
 	}
 	return false;
 }
@@ -351,7 +355,7 @@ void handle_page_fault(struct pt_regs *regs)
 	if (!vma)
 		goto lock_mmap;
 
-	if (unlikely(access_error(cause, vma))) {
+	if (unlikely(access_error(regs, vma))) {
 		vma_end_read(vma);
 		count_vm_vma_lock_event(VMA_LOCK_SUCCESS);
 		tsk->thread.bad_cause = cause;
@@ -392,7 +396,7 @@ retry:
 	 */
 	code = SEGV_ACCERR;
 
-	if (unlikely(access_error(cause, vma))) {
+	if (unlikely(access_error(regs, vma))) {
 		tsk->thread.bad_cause = cause;
 		bad_area(regs, mm, code, addr);
 		return;
