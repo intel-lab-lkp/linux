@@ -102,8 +102,13 @@ static void rtw_coex_limited_wl(struct rtw_dev *rtwdev)
 	bool tx_agg_ctrl = false;
 
 	if (!coex->under_5g && coex_dm->bt_status != COEX_BTSTATUS_NCON_IDLE) {
-		tx_limit = true;
-		tx_agg_ctrl = true;
+		if (rtwdev->chip->id == RTW_CHIP_TYPE_8723D) {
+			if (coex_dm->bt_status == COEX_BTSTATUS_ACL_BUSY)
+				tx_limit = true;
+		} else {
+			tx_limit = true;
+			tx_agg_ctrl = true;
+		}
 	}
 
 	rtw_coex_limited_tx(rtwdev, tx_limit, tx_agg_ctrl);
@@ -1747,7 +1752,11 @@ static void rtw_coex_action_bt_idle(struct rtw_dev *rtwdev)
 
 	if (efuse->share_ant) {
 		/* Shared-Ant */
-		if (!coex_stat->wl_gl_busy) {
+		if (rtwdev->chip->id == RTW_CHIP_TYPE_8723D &&
+		    !coex_stat->bt_hid_exist) {
+			table_case = 2;
+			tdma_case = 0;
+		} else if (!coex_stat->wl_gl_busy) {
 			table_case = 10;
 			tdma_case = 3;
 		} else if (coex_dm->bt_status == COEX_BTSTATUS_NCON_IDLE) {
@@ -1817,7 +1826,10 @@ static void rtw_coex_action_bt_inquiry(struct rtw_dev *rtwdev)
 		} else if (coex_stat->wl_gl_busy) {
 			rtw_dbg(rtwdev, RTW_DBG_COEX,
 				"[BTCoex], bt inq/page + wifi busy\n");
-			if (coex_stat->bt_profile_num == 0) {
+			if (rtwdev->chip->id == RTW_CHIP_TYPE_8723D) {
+				table_case = 14;
+				tdma_case = 1;
+			} else if (coex_stat->bt_profile_num == 0) {
 				table_case = 12;
 				tdma_case = 18;
 			} else if (coex_stat->bt_profile_num == 1 &&
@@ -2069,15 +2081,37 @@ static void rtw_coex_action_bt_a2dp(struct rtw_dev *rtwdev)
 
 	if (efuse->share_ant) {
 		/* Shared-Ant */
-		if (coex_stat->wl_gl_busy && coex_stat->wl_noisy_level == 0)
-			table_case = 12;
-		else
-			table_case = 9;
+		if (rtwdev->chip->id == RTW_CHIP_TYPE_8723D) {
+			bool wl_need_wifi = coex_stat->wl_gl_busy ||
+					    (rtwdev->stats.tx_cnt +
+					     rtwdev->stats.rx_cnt > 20);
 
-		if (coex_stat->wl_connecting || !coex_stat->wl_gl_busy)
-			tdma_case = 14;
-		else
-			tdma_case = 13;
+			if (wl_need_wifi && coex_stat->wl_noisy_level == 0)
+				table_case = 14;
+			else
+				table_case = 12;
+
+			if (coex_stat->wl_connecting) {
+				tdma_case = 14;
+			} else if (!wl_need_wifi) {
+				slot_type = 0;
+				tdma_case = 4;
+			} else {
+				slot_type = 0;
+				tdma_case = 3;
+			}
+		} else {
+			if (coex_stat->wl_gl_busy &&
+			    coex_stat->wl_noisy_level == 0)
+				table_case = 12;
+			else
+				table_case = 9;
+
+			if (coex_stat->wl_connecting || !coex_stat->wl_gl_busy)
+				tdma_case = 14;
+			else
+				tdma_case = 13;
+		}
 	} else {
 		/* Non-Shared-Ant */
 		table_case = 112;
