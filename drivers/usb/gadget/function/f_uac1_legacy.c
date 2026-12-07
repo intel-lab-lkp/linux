@@ -281,6 +281,7 @@ struct f_audio {
 	struct usb_ep			*out_ep;
 
 	spinlock_t			lock;
+	bool				out_ep_enabled;
 	struct f_audio_buf *copy_buf;
 	struct work_struct playback_work;
 	struct list_head play_queue;
@@ -318,43 +319,96 @@ static void f_audio_playback_work(struct work_struct *data)
 	f_audio_buffer_free(play_buf);
 }
 
+static void f_audio_disable_out_ep(struct f_audio *audio)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&audio->lock, flags);
+	audio->out_ep_enabled = false;
+	spin_unlock_irqrestore(&audio->lock, flags);
+
+	if (audio->out_ep && audio->as_alt) {
+		usb_ep_disable(audio->out_ep);
+		audio->as_alt = 0;
+	}
+}
+
+static void f_audio_free_playback_buffers(struct f_audio *audio)
+{
+	struct f_audio_buf *play_buf, *tmp;
+	struct f_audio_buf *copy_buf;
+	unsigned long flags;
+	LIST_HEAD(to_free);
+
+	spin_lock_irqsave(&audio->lock, flags);
+	list_splice_init(&audio->play_queue, &to_free);
+	copy_buf = audio->copy_buf;
+	audio->copy_buf = NULL;
+	spin_unlock_irqrestore(&audio->lock, flags);
+
+	list_for_each_entry_safe(play_buf, tmp, &to_free, list) {
+		list_del(&play_buf->list);
+		f_audio_buffer_free(play_buf);
+	}
+	if (copy_buf)
+		f_audio_buffer_free(copy_buf);
+}
+
 static int f_audio_out_ep_complete(struct usb_ep *ep, struct usb_request *req)
 {
 	struct f_audio *audio = req->context;
 	struct usb_composite_dev *cdev = audio->card.func.config->cdev;
-	struct f_audio_buf *copy_buf = audio->copy_buf;
+	struct f_audio_buf *copy_buf;
 	struct f_uac1_legacy_opts *opts;
+	unsigned long flags;
 	int audio_buf_size;
-	int err;
+	int err = 0;
 
 	opts = container_of(audio->card.func.fi, struct f_uac1_legacy_opts,
 			    func_inst);
 	audio_buf_size = opts->audio_buf_size;
 
-	if (!copy_buf)
-		return -EINVAL;
+	spin_lock_irqsave(&audio->lock, flags);
+	if (!audio->out_ep_enabled || !audio->copy_buf) {
+		spin_unlock_irqrestore(&audio->lock, flags);
+		err = -EINVAL;
+		goto free_req;
+	}
+
+	copy_buf = audio->copy_buf;
 
 	/* Copy buffer is full, add it to the play_queue */
 	if (audio_buf_size - copy_buf->actual < req->actual) {
-		spin_lock_irq(&audio->lock);
 		list_add_tail(&copy_buf->list, &audio->play_queue);
-		spin_unlock_irq(&audio->lock);
+		audio->copy_buf = NULL;
 		schedule_work(&audio->playback_work);
 		copy_buf = f_audio_buffer_alloc(audio_buf_size);
-		if (IS_ERR(copy_buf))
-			return -ENOMEM;
+		if (IS_ERR(copy_buf)) {
+			spin_unlock_irqrestore(&audio->lock, flags);
+			err = PTR_ERR(copy_buf);
+			goto free_req;
+		}
+		audio->copy_buf = copy_buf;
 	}
 
-	memcpy(copy_buf->buf + copy_buf->actual, req->buf, req->actual);
-	copy_buf->actual += req->actual;
-	audio->copy_buf = copy_buf;
+	if (req->actual <= audio_buf_size - copy_buf->actual) {
+		memcpy(copy_buf->buf + copy_buf->actual, req->buf, req->actual);
+		copy_buf->actual += req->actual;
+	}
+	spin_unlock_irqrestore(&audio->lock, flags);
 
 	err = usb_ep_queue(ep, req, GFP_ATOMIC);
-	if (err)
+	if (err) {
 		ERROR(cdev, "%s queue req: %d\n", ep->name, err);
+		goto free_req;
+	}
 
 	return 0;
 
+free_req:
+	kfree(req->buf);
+	usb_ep_free_request(ep, req);
+	return err;
 }
 
 static void f_audio_complete(struct usb_ep *ep, struct usb_request *req)
@@ -404,6 +458,10 @@ static void f_audio_complete(struct usb_ep *ep, struct usb_request *req)
 		}
 		break;
 	default:
+		if (ep == out_ep) {
+			kfree(req->buf);
+			usb_ep_free_request(ep, req);
+		}
 		break;
 	}
 }
@@ -630,14 +688,35 @@ static int f_audio_set_alt(struct usb_function *f, unsigned intf, unsigned alt)
 		return 0;
 	} else if (intf == audio->as_intf) {
 		if (alt == 1) {
+			struct f_audio_buf *new_buf;
+			unsigned long flags;
+
+			f_audio_disable_out_ep(audio);
 			err = config_ep_by_speed(cdev->gadget, f, out_ep);
 			if (err)
 				return err;
 
-			usb_ep_enable(out_ep);
-			audio->copy_buf = f_audio_buffer_alloc(audio_buf_size);
-			if (IS_ERR(audio->copy_buf))
+			new_buf = f_audio_buffer_alloc(audio_buf_size);
+			if (IS_ERR(new_buf))
 				return -ENOMEM;
+
+			spin_lock_irqsave(&audio->lock, flags);
+			if (!audio->copy_buf) {
+				audio->copy_buf = new_buf;
+				new_buf = NULL;
+			}
+			audio->out_ep_enabled = true;
+			spin_unlock_irqrestore(&audio->lock, flags);
+			if (new_buf)
+				f_audio_buffer_free(new_buf);
+
+			err = usb_ep_enable(out_ep);
+			if (err) {
+				spin_lock_irqsave(&audio->lock, flags);
+				audio->out_ep_enabled = false;
+				spin_unlock_irqrestore(&audio->lock, flags);
+				return err;
+			}
 
 			/*
 			 * allocate a bunch of read buffers
@@ -645,33 +724,42 @@ static int f_audio_set_alt(struct usb_function *f, unsigned intf, unsigned alt)
 			 */
 			for (i = 0; i < req_count && err == 0; i++) {
 				req = usb_ep_alloc_request(out_ep, GFP_ATOMIC);
-				if (req) {
-					req->buf = kzalloc(req_buf_size,
-							GFP_ATOMIC);
-					if (req->buf) {
-						req->length = req_buf_size;
-						req->context = audio;
-						req->complete =
-							f_audio_complete;
-						err = usb_ep_queue(out_ep,
-							req, GFP_ATOMIC);
-						if (err)
-							ERROR(cdev,
-							"%s queue req: %d\n",
-							out_ep->name, err);
-					} else
-						err = -ENOMEM;
-				} else
+				if (!req) {
 					err = -ENOMEM;
+					break;
+				}
+				req->buf = kzalloc(req_buf_size, GFP_ATOMIC);
+				if (!req->buf) {
+					usb_ep_free_request(out_ep, req);
+					err = -ENOMEM;
+					break;
+				}
+				req->length = req_buf_size;
+				req->context = audio;
+				req->complete = f_audio_complete;
+				err = usb_ep_queue(out_ep, req, GFP_ATOMIC);
+				if (err) {
+					ERROR(cdev, "%s queue req: %d\n",
+					      out_ep->name, err);
+					kfree(req->buf);
+					usb_ep_free_request(out_ep, req);
+				}
 			}
 
 		} else {
-			struct f_audio_buf *copy_buf = audio->copy_buf;
+			struct f_audio_buf *copy_buf;
+			unsigned long flags;
+
+			f_audio_disable_out_ep(audio);
+			spin_lock_irqsave(&audio->lock, flags);
+			copy_buf = audio->copy_buf;
+			audio->copy_buf = NULL;
 			if (copy_buf) {
 				list_add_tail(&copy_buf->list,
-						&audio->play_queue);
+					      &audio->play_queue);
 				schedule_work(&audio->playback_work);
 			}
+			spin_unlock_irqrestore(&audio->lock, flags);
 		}
 		audio->as_alt = alt;
 	}
@@ -697,7 +785,9 @@ static int f_audio_get_alt(struct usb_function *f, unsigned intf)
 
 static void f_audio_disable(struct usb_function *f)
 {
-	return;
+	struct f_audio *audio = func_to_audio(f);
+
+	f_audio_disable_out_ep(audio);
 }
 
 /*-------------------------------------------------------------------------*/
@@ -949,6 +1039,8 @@ static void f_audio_free(struct usb_function *f)
 	struct f_audio *audio = func_to_audio(f);
 	struct f_uac1_legacy_opts *opts;
 
+	disable_work_sync(&audio->playback_work);
+	f_audio_free_playback_buffers(audio);
 	gaudio_cleanup(&audio->card);
 	opts = container_of(f->fi, struct f_uac1_legacy_opts, func_inst);
 	kfree(audio);
@@ -959,6 +1051,11 @@ static void f_audio_free(struct usb_function *f)
 
 static void f_audio_unbind(struct usb_configuration *c, struct usb_function *f)
 {
+	struct f_audio *audio = func_to_audio(f);
+
+	f_audio_disable_out_ep(audio);
+	cancel_work_sync(&audio->playback_work);
+	f_audio_free_playback_buffers(audio);
 	usb_free_all_descriptors(f);
 }
 
