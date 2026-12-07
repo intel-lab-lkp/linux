@@ -1020,15 +1020,15 @@ static void b53_switch_reset_gpio(struct b53_device *dev)
 {
 	struct gpio_desc *gpio = dev->reset_gpio;
 
-	if (IS_ERR(gpio))
+	if (IS_ERR_OR_NULL(gpio))
 		return;
 
 	/* Reset sequence: RESET low(50ms)->high(20ms)
 	 */
-	gpiod_set_value(gpio, 0);
+	gpiod_set_value(gpio, 1);
 	mdelay(50);
 
-	gpiod_set_value(gpio, 1);
+	gpiod_set_value(gpio, 0);
 	mdelay(20);
 
 	dev->current_page = 0xff;
