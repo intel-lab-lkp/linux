@@ -26,6 +26,8 @@ config FS_IOMAP
 # Stackable filesystems
 config FS_STACK
 	bool
+	help
+	  A stackable filesystem is a file system that does not store data itself.
 
 config BUFFER_HEAD
 	bool
