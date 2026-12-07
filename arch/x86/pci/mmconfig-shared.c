@@ -654,6 +654,25 @@ static int __init pci_parse_mcfg(struct acpi_table_header *header)
 	return 0;
 }
 
+/*
+ * Return the address range covered by @cfg.  Do not use cfg->res here:
+ * pci_mmcfg_check_end_bus_number() can leave res.end larger than the
+ * range Linux actually maps, and release_child_resources() can reset
+ * res.start/end after a hotplug reallocation.  mcfg_ioremap() derives
+ * the mapped range from address, start_bus and end_bus, so use those.
+ */
+static bool pcibios_ecam_range(struct pci_mmcfg_region *cfg,
+			       u64 *start, u64 *end)
+{
+	if (cfg->end_bus < cfg->start_bus)
+		return false;
+
+	*start = cfg->address + PCI_MMCFG_BUS_OFFSET(cfg->start_bus);
+	*end = *start +
+	       PCI_MMCFG_BUS_OFFSET(cfg->end_bus - cfg->start_bus + 1) - 1;
+	return true;
+}
+
 #ifdef CONFIG_ACPI_APEI
 extern int (*arch_apei_filter_addr)(int (*func)(__u64 start, __u64 size,
 				     void *data), void *data);
@@ -781,14 +800,17 @@ static int __init pci_mmcfg_late_insert_resources(void)
 	/*
 	 * Attempt to insert the mmcfg resources but not with the busy flag
 	 * marked so it won't cause request errors when __request_region is
-	 * called.
+	 * called.  Serialize with BAR allocation so the allocator cannot
+	 * scan the list and then miss a resource that is being inserted.
 	 */
+	mutex_lock(&pci_mmcfg_lock);
 	list_for_each_entry(cfg, &pci_mmcfg_list, list) {
 		if (!cfg->res.parent) {
 			pr_debug("%s() insert %pR\n", __func__, &cfg->res);
 			insert_resource(&iomem_resource, &cfg->res);
 		}
 	}
+	mutex_unlock(&pci_mmcfg_lock);
 
 	return 0;
 }
@@ -799,6 +821,212 @@ static int __init pci_mmcfg_late_insert_resources(void)
  * with other system resources.
  */
 late_initcall(pci_mmcfg_late_insert_resources);
+
+static bool pcibios_ecam_in_range(resource_size_t min, resource_size_t max)
+{
+	struct pci_mmcfg_region *cfg;
+	bool found = false;
+
+	rcu_read_lock();
+	list_for_each_entry_rcu(cfg, &pci_mmcfg_list, list) {
+		u64 start, end;
+
+		if (!pcibios_ecam_range(cfg, &start, &end))
+			continue;
+		if (end >= min && start <= max) {
+			found = true;
+			break;
+		}
+	}
+	rcu_read_unlock();
+
+	return found;
+}
+
+/*
+ * Find the lowest address >= start that must not be used for MMIO.
+ * Besides ECAM, mirror what arch_remove_reservations() would clip from
+ * the candidate range: E820 entries (when pci_use_e820 is set) and the
+ * BIOS ROM area.  Splitting around all of them at once avoids applying
+ * the one-sided E820 clip again to each ECAM-free subrange, which would
+ * otherwise throw away space that overlaps neither E820 nor ECAM.
+ */
+static bool pcibios_next_reserved(u64 start, u64 max, u64 *res_start,
+				  u64 *res_end)
+{
+	struct pci_mmcfg_region *cfg;
+	bool found = false;
+	u64 s, e;
+	int i;
+
+	rcu_read_lock();
+	list_for_each_entry_rcu(cfg, &pci_mmcfg_list, list) {
+		if (!pcibios_ecam_range(cfg, &s, &e))
+			continue;
+		if (e < start || s > max)
+			continue;
+		if (!found || s < *res_start) {
+			*res_start = s;
+			*res_end = e;
+			found = true;
+		}
+	}
+	rcu_read_unlock();
+
+	if (pci_use_e820) {
+		for (i = 0; i < e820_table->nr_entries; i++) {
+			struct e820_entry *entry = &e820_table->entries[i];
+
+			if (!entry->size)
+				continue;
+			s = entry->addr;
+			e = entry->addr + entry->size - 1;
+			if (e < start || s > max)
+				continue;
+			if (!found || s < *res_start) {
+				*res_start = s;
+				*res_end = e;
+				found = true;
+			}
+		}
+	}
+
+	if (BIOS_ROM_END >= start && BIOS_ROM_BASE <= max &&
+	    (!found || BIOS_ROM_BASE < *res_start)) {
+		*res_start = BIOS_ROM_BASE;
+		*res_end = BIOS_ROM_END;
+		found = true;
+	}
+
+	return found;
+}
+
+/*
+ * ECAM space is accessed with MMIO loads and stores, so it must never be
+ * assigned to a device as a BAR.  Split the requested range around ECAM
+ * and every other reservation that the allocator would clip, and try
+ * each free subrange.  The allocator still gets to use the space on both
+ * sides of an aperture, and alignment is checked separately per side.
+ *
+ * This also covers a root window that is itself (partly) inside ECAM:
+ * splitting the requested [min, max] range does not depend on where
+ * ECAM sits in the resource tree.
+ */
+static int pcibios_alloc_resource_locked(struct resource *root,
+					 struct resource *res,
+					 resource_size_t size,
+					 resource_size_t min,
+					 resource_size_t max,
+					 resource_size_t align,
+					 resource_alignf alignf,
+					 void *alignf_data)
+{
+	resource_size_t start = min;
+
+	if (!(res->flags & IORESOURCE_MEM) ||
+	    !pcibios_ecam_in_range(min, max))
+		goto fallback;
+
+	for (;;) {
+		u64 hit_start = 0, hit_end = 0;
+		int ret;
+
+		if (start > max)
+			return -ENOMEM;
+
+		if (!pcibios_next_reserved(start, max, &hit_start, &hit_end))
+			goto fallback;
+
+		/* Try the space before this reservation first */
+		if (hit_start > start) {
+			ret = allocate_resource(root, res, size, start,
+						min_t(u64, hit_start - 1, max),
+						align, alignf, alignf_data);
+			if (!ret)
+				return 0;
+		}
+
+		/* Skip this reservation and try the space after it */
+		if (hit_end >= max)
+			return -ENOMEM;
+		start = hit_end + 1;
+	}
+
+fallback:
+	return allocate_resource(root, res, size, start, max,
+				 align, alignf, alignf_data);
+}
+
+int pcibios_alloc_resource(struct resource *root, struct resource *res,
+			   resource_size_t size, resource_size_t min,
+			   resource_size_t max, resource_size_t align,
+			   resource_alignf alignf, void *alignf_data)
+{
+	int ret;
+
+	if (!(res->flags & IORESOURCE_MEM))
+		return allocate_resource(root, res, size, min, max, align,
+					 alignf, alignf_data);
+
+	/*
+	 * Serialize with pci_mmconfig_insert()/delete(): the former
+	 * inserts the ECAM resource into the tree before it publishes the
+	 * region on pci_mmcfg_list, so allocating without the lock could
+	 * race with a newly published region.
+	 */
+	mutex_lock(&pci_mmcfg_lock);
+	ret = pcibios_alloc_resource_locked(root, res, size, min, max,
+					    align, alignf, alignf_data);
+	mutex_unlock(&pci_mmcfg_lock);
+
+	return ret;
+}
+
+static bool pcibios_bar_valid(const struct resource *res)
+{
+	if (!(res->flags & IORESOURCE_MEM) || res->end < res->start)
+		return false;
+
+	if (!res->start)
+		return false;
+
+	/*
+	 * An unlinked fixed BAR can remain active after pci_claim_resource()
+	 * failed; keep it even though it has IORESOURCE_UNSET set.  Other
+	 * unlinked resources are either unprogrammed or not in use yet.
+	 */
+	if (!res->parent && !(res->flags & IORESOURCE_PCI_FIXED) &&
+	    (res->flags & (IORESOURCE_UNSET | IORESOURCE_DISABLED)))
+		return false;
+
+	return true;
+}
+
+/*
+ * Check whether any valid BAR overlaps the new aperture.  This catches
+ * both a BAR inside ECAM and ECAM inside a larger BAR; the latter would
+ * otherwise be nested below that BAR by insert_resource_conflict().
+ */
+static bool pcibios_bar_overlaps(const struct resource *ecam)
+{
+	struct pci_dev *dev = NULL;
+	int i;
+
+	for_each_pci_dev(dev) {
+		for (i = 0; i < PCI_BRIDGE_RESOURCES; i++) {
+			const struct resource *res = &dev->resource[i];
+
+			if (!pcibios_bar_valid(res))
+				continue;
+			if (resource_overlaps(res, ecam)) {
+				pci_dev_put(dev);
+				return true;
+			}
+		}
+	}
+
+	return false;
+}
 
 /* Add ECAM information for host bridges */
 int pci_mmconfig_insert(struct device *dev, u16 seg, u8 start, u8 end,
@@ -844,9 +1072,12 @@ int pci_mmconfig_insert(struct device *dev, u16 seg, u8 start, u8 end,
 	} else if (!pci_mmcfg_reserved(dev, cfg, 0)) {
 		dev_warn(dev, FW_BUG "ECAM %pR isn't reserved\n",
 			 &cfg->res);
+	} else if (pcibios_bar_overlaps(&cfg->res)) {
+		dev_warn(dev, "ECAM %pR overlaps an assigned BAR; not using ECAM\n",
+			 &cfg->res);
 	} else {
 		/* Insert resource if it's not in boot stage */
-		if (pci_mmcfg_running_state)
+		if (pci_mmcfg_running_state && !cfg->res.parent)
 			tmp = insert_resource_conflict(&iomem_resource,
 						       &cfg->res);
 
@@ -865,8 +1096,13 @@ int pci_mmconfig_insert(struct device *dev, u16 seg, u8 start, u8 end,
 	}
 
 	if (cfg) {
+		/*
+		 * remove_resource() reparents any children back to cfg's
+		 * parent, unlike release_resource() which would leave them
+		 * pointing at freed cfg.
+		 */
 		if (cfg->res.parent)
-			release_resource(&cfg->res);
+			remove_resource(&cfg->res);
 		kfree(cfg);
 	}
 
