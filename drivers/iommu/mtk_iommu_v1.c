@@ -393,7 +393,10 @@ static size_t mtk_iommu_v1_unmap(struct iommu_domain *domain, unsigned long iova
 	return size;
 }
 
-static phys_addr_t mtk_iommu_v1_iova_to_phys(struct iommu_domain *domain, dma_addr_t iova)
+static phys_addr_t
+mtk_iommu_v1_iova_to_phys_length(struct iommu_domain *domain,
+				   dma_addr_t iova, dma_addr_t last_iova,
+				   size_t *mapped_length)
 {
 	struct mtk_iommu_v1_domain *dom = to_mtk_domain(domain);
 	unsigned long flags;
@@ -401,8 +404,24 @@ static phys_addr_t mtk_iommu_v1_iova_to_phys(struct iommu_domain *domain, dma_ad
 
 	spin_lock_irqsave(&dom->pgtlock, flags);
 	pa = *(dom->pgt_va + (iova >> MT2701_IOMMU_PAGE_SHIFT));
+	/*
+	 * A valid descriptor with a physical address of 0 (a raw PTE
+	 * of e.g. 0xa) is legal, check the validity bit on the raw
+	 * PTE before masking the address out of it.
+	 */
+	if (!(pa & F_DESC_VALID)) {
+		spin_unlock_irqrestore(&dom->pgtlock, flags);
+		return PHYS_ADDR_MAX;
+	}
 	pa = pa & (~(MT2701_IOMMU_PAGE_SIZE - 1));
 	spin_unlock_irqrestore(&dom->pgtlock, flags);
+
+	pa |= (iova & (MT2701_IOMMU_PAGE_SIZE - 1));
+	if (mapped_length)
+		*mapped_length = min_t(size_t,
+				MT2701_IOMMU_PAGE_SIZE -
+				(iova & (MT2701_IOMMU_PAGE_SIZE - 1)),
+				last_iova - iova + 1);
 
 	return pa;
 }
@@ -590,7 +609,7 @@ static const struct iommu_ops mtk_iommu_v1_ops = {
 		.attach_dev	= mtk_iommu_v1_attach_device,
 		.map_pages	= mtk_iommu_v1_map,
 		.unmap_pages	= mtk_iommu_v1_unmap,
-		.iova_to_phys	= mtk_iommu_v1_iova_to_phys,
+		.iova_to_phys_length = mtk_iommu_v1_iova_to_phys_length,
 		.free		= mtk_iommu_v1_domain_free,
 	}
 };
