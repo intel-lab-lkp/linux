@@ -3207,10 +3207,12 @@ err_alloc_chsw:
 	priv->dfs_cac_workqueue = NULL;
 err_alloc_cac:
 err_alloc_name:
-	free_netdev(dev);
-	priv->netdev = NULL;
 err_sta_init:
 err_set_bss_mode:
+	free_netdev(dev);
+	priv->netdev = NULL;
+	kfree(priv->hist_data);
+	priv->hist_data = NULL;
 err_alloc_netdev:
 	memset(&priv->wdev, 0, sizeof(priv->wdev));
 	priv->wdev.iftype = NL80211_IFTYPE_UNSPECIFIED;
