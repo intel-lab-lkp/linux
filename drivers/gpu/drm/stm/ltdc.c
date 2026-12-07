@@ -12,6 +12,7 @@
 #include <linux/component.h>
 #include <linux/delay.h>
 #include <linux/interrupt.h>
+#include <linux/io.h>
 #include <linux/media-bus-format.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -1917,6 +1918,67 @@ int ltdc_resume(struct drm_device *ddev)
 		if (ret)
 			drm_err(ddev, "failed to prepare lvds clock\n");
 	}
+
+	return ret;
+}
+
+/*
+ * The clocks of an LTDC left enabled by the bootloader must not be gated while
+ * it is fetching the framebuffer, so disable it before they are released.
+ */
+int ltdc_stop(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	struct clk *pixel_clk, *bus_clk;
+	struct resource *res;
+	void __iomem *regs;
+	int ret;
+	u32 gcr;
+
+	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+	if (!res)
+		return -EINVAL;
+
+	pixel_clk = clk_get(dev, "lcd");
+	if (IS_ERR(pixel_clk))
+		return PTR_ERR(pixel_clk);
+
+	bus_clk = clk_get_optional(dev, "bus");
+	if (IS_ERR(bus_clk)) {
+		ret = PTR_ERR(bus_clk);
+		goto put_pixel_clk;
+	}
+
+	ret = clk_prepare_enable(pixel_clk);
+	if (ret)
+		goto put_bus_clk;
+
+	ret = clk_prepare_enable(bus_clk);
+	if (ret)
+		goto disable_pixel_clk;
+
+	regs = ioremap(res->start, resource_size(res));
+	if (!regs) {
+		ret = -ENOMEM;
+		goto disable_bus_clk;
+	}
+
+	gcr = readl(regs + LTDC_GCR);
+	if (gcr & GCR_LTDCEN) {
+		writel(gcr & ~GCR_LTDCEN, regs + LTDC_GCR);
+		/* Let the LTDC stop before its clocks can be gated */
+		usleep_range(5000, 6000);
+	}
+
+	iounmap(regs);
+disable_bus_clk:
+	clk_disable_unprepare(bus_clk);
+disable_pixel_clk:
+	clk_disable_unprepare(pixel_clk);
+put_bus_clk:
+	clk_put(bus_clk);
+put_pixel_clk:
+	clk_put(pixel_clk);
 
 	return ret;
 }

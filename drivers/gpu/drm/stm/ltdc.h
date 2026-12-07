@@ -63,6 +63,9 @@ struct ltdc_device {
 	bool crc_active;
 };
 
+struct platform_device;
+
+int ltdc_stop(struct platform_device *pdev);
 int ltdc_load(struct drm_device *ddev);
 void ltdc_unload(struct drm_device *ddev);
 void ltdc_suspend(struct drm_device *ddev);
