@@ -132,9 +132,8 @@ static void lt9611uxc_unlock(struct lt9611uxc *lt9611uxc)
 	mutex_unlock(&lt9611uxc->ocm_lock);
 }
 
-static irqreturn_t lt9611uxc_irq_thread_handler(int irq, void *dev_id)
+static void lt9611uxc_process_irq(struct lt9611uxc *lt9611uxc)
 {
-	struct lt9611uxc *lt9611uxc = dev_id;
 	unsigned int irq_status = 0;
 	unsigned int hpd_status = 0;
 
@@ -156,6 +155,11 @@ static irqreturn_t lt9611uxc_irq_thread_handler(int irq, void *dev_id)
 	}
 
 	lt9611uxc_unlock(lt9611uxc);
+}
+
+static irqreturn_t lt9611uxc_irq_thread_handler(int irq, void *dev_id)
+{
+	lt9611uxc_process_irq(dev_id);
 
 	return IRQ_HANDLED;
 }
@@ -827,7 +831,8 @@ retry:
 
 	ret = request_threaded_irq(client->irq, NULL,
 				   lt9611uxc_irq_thread_handler,
-				   IRQF_ONESHOT, "lt9611uxc", lt9611uxc);
+				   IRQF_ONESHOT | IRQF_NO_AUTOEN,
+				   "lt9611uxc", lt9611uxc);
 	if (ret) {
 		dev_err(dev, "failed to request irq\n");
 		goto err_disable_regulators;
@@ -848,6 +853,9 @@ retry:
 	lt9611uxc->bridge.hdmi_audio_dai_port = 2;
 
 	drm_bridge_add(&lt9611uxc->bridge);
+
+	enable_irq(client->irq);
+	lt9611uxc_process_irq(lt9611uxc);
 
 	/* Attach primary DSI */
 	lt9611uxc->dsi0 = lt9611uxc_attach_dsi(lt9611uxc, lt9611uxc->dsi0_node);
