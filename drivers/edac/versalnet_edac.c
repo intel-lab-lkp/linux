@@ -781,6 +781,9 @@ static void remove_one_mc(struct mc_priv *priv, int i)
 	struct device *dev;
 
 	mci = priv->mci[i];
+	if (!mci)
+		return;
+
 	dev = mci->pdev;
 
 	edac_mc_del_mc(dev);
