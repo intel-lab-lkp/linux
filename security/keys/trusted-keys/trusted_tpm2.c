@@ -265,6 +265,10 @@ static int tpm2_load_parent(struct tpm_chip *chip, u32 parent, u32 *handle,
 
 	if (tpm2_handle_mso(parent) != TPM2_MSO_PERMANENT) {
 		*handle = parent;
+		if (!IS_ENABLED(CONFIG_TCG_TPM2_HMAC)) {
+			*name_size = 0;
+			return 0;
+		}
 		rc = tpm2_read_public(chip, parent, name);
 		if (rc < 0)
 			return rc;
@@ -599,15 +603,16 @@ static int tpm2_unseal_cmd(struct tpm_chip *chip,
 	u8 blob_name[TPM2_MAX_NAME_SIZE];
 	struct tpm_buf *buf __free(kfree) = NULL;
 	unsigned int data_len;
-	u16 blob_name_size;
+	u16 blob_name_size = 0;
 	u8 *data;
 	int rc;
 
-	rc = tpm2_read_public(chip, blob_handle, blob_name);
-	if (rc < 0)
-		return rc;
-
-	blob_name_size = rc;
+	if (IS_ENABLED(CONFIG_TCG_TPM2_HMAC)) {
+		rc = tpm2_read_public(chip, blob_handle, blob_name);
+		if (rc < 0)
+			return rc;
+		blob_name_size = rc;
+	}
 
 	rc = tpm2_start_auth_session(chip);
 	if (rc)
