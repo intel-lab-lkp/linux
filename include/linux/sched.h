@@ -833,6 +833,11 @@ struct task_ipi_mask {
 struct task_ipi_mask { };
 #endif
 
+struct task_pinned_node {
+	struct folio *folio;
+	struct list_head node;
+};
+
 struct task_struct {
 #ifdef CONFIG_THREAD_INFO_IN_TASK
 	/*
@@ -1689,6 +1694,10 @@ struct task_struct {
 
 	/* CPU-specific state of this task: */
 	struct thread_struct		thread;
+
+#define TASK_PINNED_FOLIOS_HASH_SIZE 64
+	/* type of list is struct task_pinned_node */
+	struct list_head pinned_folios[TASK_PINNED_FOLIOS_HASH_SIZE];
 
 	/*
 	 * New fields for task_struct should be added above here, so that

@@ -19,4 +19,7 @@
 #define POSIX_FADV_NOREUSE	5 /* Data will be accessed once.  */
 #endif
 
+#define POSIX_FADV_PIN		8 /* Pin these pages.  */
+#define POSIX_FADV_UNPIN	9 /* Unpin these pages.  */
+
 #endif	/* FADVISE_H_INCLUDED */

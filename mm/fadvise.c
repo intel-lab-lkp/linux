@@ -37,6 +37,8 @@ int generic_fadvise(struct file *file, loff_t offset, loff_t len, int advice)
 	pgoff_t start_index;
 	pgoff_t end_index;
 	unsigned long nrpages;
+	size_t i = 0;
+	unsigned long nrpages_max = 0UL;
 
 	inode = file_inode(file);
 	if (S_ISFIFO(inode->i_mode))
@@ -56,6 +58,8 @@ int generic_fadvise(struct file *file, loff_t offset, loff_t len, int advice)
 		case POSIX_FADV_WILLNEED:
 		case POSIX_FADV_NOREUSE:
 		case POSIX_FADV_DONTNEED:
+		case POSIX_FADV_PIN:
+		case POSIX_FADV_UNPIN:
 			/* no bad return value, but ignore advice */
 			break;
 		default:
@@ -168,6 +172,56 @@ int generic_fadvise(struct file *file, loff_t offset, loff_t len, int advice)
 						end_index);
 			}
 		}
+		break;
+	case POSIX_FADV_PIN:
+		start_index = offset >> PAGE_SHIFT;
+		end_index = endbyte >> PAGE_SHIFT;
+		nrpages = end_index - start_index + 1;
+
+		nrpages_max = max_t(unsigned long, bdi->io_pages,
+							file->f_ra.ra_pages);
+		nrpages_max = min_t(unsigned long, nrpages, nrpages_max);
+
+		for (i = 0; i < nrpages; i += nrpages_max) {
+			unsigned long nrpages_to_ra = min_t(unsigned long,
+							    nrpages - i,
+							    nrpages_max);
+			generic_fadvise(file, offset + i * PAGE_SIZE,
+					nrpages_to_ra * PAGE_SIZE,
+					POSIX_FADV_WILLNEED);
+		}
+
+		for (i = 0; i < nrpages; i++) {
+			struct folio *folio = filemap_get_entry(
+				mapping, start_index + i);
+			if (folio && !xa_is_value(folio)) {
+				if (!try_grab_folio(folio, 1, FOLL_PIN)) {
+					if (task_pinned_folios_insert(current, folio))
+						unpin_user_folio(folio, 1);
+				}
+
+				folio_put(folio);
+			}
+		}
+
+		break;
+	case POSIX_FADV_UNPIN:
+		start_index = offset >> PAGE_SHIFT;
+		end_index = endbyte >> PAGE_SHIFT;
+		nrpages = end_index - start_index + 1;
+
+		for (i = 0; i < nrpages; i++) {
+			struct folio *folio = filemap_get_entry(
+				mapping, start_index + i);
+
+			if (folio && !xa_is_value(folio)) {
+				if (!task_pinned_folios_remove(current, folio))
+					unpin_user_folio(folio, 1);
+
+				folio_put(folio);
+			}
+		}
+
 		break;
 	default:
 		return -EINVAL;

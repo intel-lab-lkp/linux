@@ -112,6 +112,7 @@
 #include <linux/unwind_deferred.h>
 #include <linux/pgalloc.h>
 #include <linux/uaccess.h>
+#include <linux/jhash.h>
 
 #include <asm/mmu_context.h>
 #include <asm/cacheflush.h>
@@ -563,6 +564,49 @@ void free_task(struct task_struct *tsk)
 }
 EXPORT_SYMBOL(free_task);
 
+int task_pinned_folios_insert(struct task_struct *tsk, struct folio *folio)
+{
+	void *ptr = folio;
+	u32 pos = jhash(&ptr, sizeof(ptr), 0) % TASK_PINNED_FOLIOS_HASH_SIZE;
+	struct task_pinned_node *p = NULL;
+
+	p = kmalloc_obj(*p, GFP_ATOMIC);
+	if (!p)
+		return -ENOMEM;
+	p->folio = folio;
+
+	task_lock(tsk);
+	/* each insert is stored separately and duplicates are allowed */
+	list_add(&p->node, &tsk->pinned_folios[pos]);
+	task_unlock(tsk);
+	return 0;
+}
+EXPORT_SYMBOL(task_pinned_folios_insert);
+
+int task_pinned_folios_remove(struct task_struct *tsk, struct folio *folio)
+{
+	void *ptr = folio;
+	u32 pos = jhash(&ptr, sizeof(ptr), 0) % TASK_PINNED_FOLIOS_HASH_SIZE;
+	struct task_pinned_node *p = NULL;
+	int ret = -ENOENT;
+
+	task_lock(tsk);
+
+	list_for_each_entry(p, &tsk->pinned_folios[pos], node) {
+		if (p->folio == folio) {
+			list_del(&p->node);
+			kfree(p);
+			ret = 0;
+			break;
+		}
+	}
+
+	task_unlock(tsk);
+
+	return ret;
+}
+EXPORT_SYMBOL(task_pinned_folios_remove);
+
 void dup_mm_exe_file(struct mm_struct *mm, struct mm_struct *oldmm)
 {
 	struct file *exe_file;
@@ -763,6 +807,25 @@ static inline void put_signal_struct(struct signal_struct *sig)
 		free_signal_struct(sig);
 }
 
+static inline void task_pinned_pages_free(struct task_struct *tsk)
+{
+	struct task_pinned_node *tmp = NULL;
+	struct task_pinned_node *p = NULL;
+	size_t i = 0;
+
+	task_lock(tsk);
+
+	for (i = 0; i < TASK_PINNED_FOLIOS_HASH_SIZE; i++) {
+		list_for_each_entry_safe(p, tmp, &tsk->pinned_folios[i], node) {
+			unpin_user_folio(p->folio, 1);
+			list_del(&p->node);
+			kfree(p);
+		}
+	}
+
+	task_unlock(tsk);
+}
+
 void __put_task_struct(struct task_struct *tsk)
 {
 	WARN_ON(!tsk->exit_state);
@@ -778,6 +841,7 @@ void __put_task_struct(struct task_struct *tsk)
 	delayacct_tsk_free(tsk);
 	put_signal_struct(tsk->signal);
 	sched_core_free(tsk);
+	task_pinned_pages_free(tsk);
 	free_task(tsk);
 }
 EXPORT_SYMBOL_GPL(__put_task_struct);
@@ -900,6 +964,7 @@ void set_task_stack_end_magic(struct task_struct *tsk)
 static struct task_struct *dup_task_struct(struct task_struct *orig, int node)
 {
 	struct task_struct *tsk;
+	size_t i;
 	int err;
 
 	if (node == NUMA_NO_NODE)
@@ -1004,6 +1069,10 @@ static struct task_struct *dup_task_struct(struct task_struct *orig, int node)
 	RCU_INIT_POINTER(tsk->bpf_storage, NULL);
 	tsk->bpf_ctx = NULL;
 #endif
+
+	for (i = 0; i < TASK_PINNED_FOLIOS_HASH_SIZE; i++)
+		INIT_LIST_HEAD(&tsk->pinned_folios[i]);
+
 	return tsk;
 
 free_ipi_mask:

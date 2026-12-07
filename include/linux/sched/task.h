@@ -122,6 +122,11 @@ static inline struct task_struct *tryget_task_struct(struct task_struct *t)
 	return refcount_inc_not_zero(&t->usage) ? t : NULL;
 }
 
+extern int task_pinned_folios_insert(struct task_struct *tsk,
+				     struct folio *folio);
+extern int task_pinned_folios_remove(struct task_struct *tsk,
+				     struct folio *folio);
+
 extern void __put_task_struct(struct task_struct *t);
 extern void __put_task_struct_rcu_cb(struct rcu_head *rhp);
 
