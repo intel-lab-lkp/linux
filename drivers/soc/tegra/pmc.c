@@ -2734,7 +2734,7 @@ tegra_pmc_clk_out_register(struct tegra_pmc *pmc,
 	pmc_clk->mux_shift = data->mux_shift;
 	pmc_clk->force_en_shift = data->force_en_shift;
 
-	return clk_register(NULL, &pmc_clk->hw);
+	return clk_register(pmc->dev, &pmc_clk->hw);
 }
 
 static int pmc_clk_gate_is_enabled(struct clk_hw *hw)
@@ -2790,7 +2790,7 @@ tegra_pmc_clk_gate_register(struct tegra_pmc *pmc, const char *name,
 	gate->offs = offset;
 	gate->shift = shift;
 
-	return clk_register(NULL, &gate->hw);
+	return clk_register(pmc->dev, &gate->hw);
 }
 
 static void tegra_pmc_clock_register(struct tegra_pmc *pmc,
