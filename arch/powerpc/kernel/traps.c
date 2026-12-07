@@ -805,6 +805,49 @@ void die_mce(const char *str, struct pt_regs *regs, long err)
 }
 
 /*
+ * A machine check that interrupted code already running on the machine
+ * check stack is nested: the prolog would overwrite the frame still in use.
+ * User mode never runs there. A check from user mode runs on the task stack
+ * instead, so a nested check over it is not detected here; that one does not
+ * overwrite the frame, it only recurses on the task stack.
+ */
+#ifdef CONFIG_BOOKE
+static bool machine_check_is_nested(struct pt_regs *regs)
+{
+	unsigned long sp = regs->gpr[1];
+	unsigned long stack;
+	int cpu;
+
+	if (user_mode(regs))
+		return false;
+
+#if defined(CONFIG_PPC_BOOK3E_64) || !defined(CONFIG_SMP)
+	cpu = raw_smp_processor_id();
+#else
+	/* 32-bit SMP BookE indexes these stacks by the hw CPU id (PIR). */
+	cpu = hard_smp_processor_id();
+#endif
+
+	/*
+	 * Non-440A 44x cores (e.g., 440EP) take machine checks through the
+	 * critical exception vector (0x200) on critirq_ctx[], whereas 440A
+	 * variants move IVOR1 to the dedicated vector (0x210) on
+	 * mcheckirq_ctx[].
+	 */
+#ifdef CONFIG_44x
+	if (IS_CRITICAL_EXC(regs))
+		stack = (unsigned long)critirq_ctx[cpu];
+	else
+#endif
+		stack = (unsigned long)mcheckirq_ctx[cpu];
+
+	return stack && sp >= stack && sp < stack + THREAD_SIZE;
+}
+#else
+static bool machine_check_is_nested(struct pt_regs *regs) { return false; }
+#endif
+
+/*
  * BOOK3S_64 does not usually call this handler as a non-maskable interrupt
  * (it uses its own early real-mode handler to handle the MCE proper
  * and then raises irq_work to call this handler when interrupts are
@@ -817,6 +860,15 @@ static void __machine_check_exception(struct pt_regs *regs)
 	int recover = 0;
 
 	inc_irq_stat_and_enable(IRQ_COUNT_MCE);
+
+	if (machine_check_is_nested(regs)) {
+#ifdef CONFIG_PPC_E500
+		nmi_panic(regs, "Nested machine check (MCSR=%lx)", mfspr(SPRN_MCSR));
+#else
+		nmi_panic(regs, "Nested machine check");
+#endif
+		nmi_panic_self_stop(regs);	/* nmi_panic() may return */
+	}
 
 	add_taint(TAINT_MACHINE_CHECK, LOCKDEP_NOW_UNRELIABLE);
 
