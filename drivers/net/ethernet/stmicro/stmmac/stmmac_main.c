@@ -6586,6 +6586,7 @@ static int stmmac_setup_tc_block_cb(enum tc_setup_type type, void *type_data,
 {
 	struct stmmac_priv *priv = cb_priv;
 	int ret = -EOPNOTSUPP;
+	u8 queue;
 
 	if (!tc_cls_can_offload_and_chain0(priv->dev, type_data))
 		return ret;
@@ -6604,6 +6605,23 @@ static int stmmac_setup_tc_block_cb(enum tc_setup_type type, void *type_data,
 	}
 
 	stmmac_enable_all_queues(priv);
+
+	/* RX interrupts while NAPI was disabled scheduled no poll, and a
+	 * full-budget poll may have left the RX interrupt masked. Poll
+	 * every RX queue once to catch up and unmask it.
+	 */
+	local_bh_disable();
+	for (queue = 0; queue < priv->plat->rx_queues_to_use; queue++) {
+		struct stmmac_channel *ch = &priv->channel[queue];
+
+		if (stmmac_xdp_is_enabled(priv) &&
+		    test_bit(queue, priv->af_xdp_zc_qps))
+			napi_schedule(&ch->rxtx_napi);
+		else
+			napi_schedule(&ch->rx_napi);
+	}
+	local_bh_enable();
+
 	return ret;
 }
 
