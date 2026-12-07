@@ -8,7 +8,7 @@ Landlock: unprivileged access control
 =====================================
 
 :Author: Mickaël Salaün
-:Date: November 2026
+:Date: December 2026
 
 The goal of Landlock is to enable restriction of ambient rights (e.g. global
 filesystem or network access) for a set of processes.  Because Landlock
@@ -687,6 +687,21 @@ ruleset gets enforced and the process keeps file descriptors which were opened
 both before and after the enforcement.  It is also possible to pass such file
 descriptors between processes, keeping their Landlock properties, even when some
 of the involved processes do not have an enforced Landlock ruleset.
+
+Delegating io_uring requests
+----------------------------
+
+A sandboxed thread can register an :manpage:`io_uring(7)` personality
+with ``IORING_REGISTER_PERSONALITY`` to let another thread open a file
+on its behalf.  The submitting thread selects the personality in the
+submission queue entry.  Any applicable Landlock checks on the open
+use the domain saved at registration.  Sharing the ring FD does not
+select a personality or change the submitting thread's domain.
+
+Register the personality after enforcing the intended policy.  A
+personality registered earlier retains its original credentials;
+selecting it does not apply Landlock restrictions added since
+registration.
 
 Compatibility
 =============
