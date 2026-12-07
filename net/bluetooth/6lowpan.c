@@ -221,6 +221,18 @@ static struct lowpan_peer *lookup_peer(struct l2cap_conn *conn)
 	return peer;
 }
 
+static struct lowpan_btle_dev *__lookup_dev(struct l2cap_conn *conn)
+{
+	struct lowpan_btle_dev *entry;
+
+	list_for_each_entry(entry, &bt_6lowpan_devices, list) {
+		if (conn->hcon->hdev == entry->hdev)
+			return entry;
+	}
+
+	return NULL;
+}
+
 static struct lowpan_btle_dev *lookup_dev(struct l2cap_conn *conn)
 {
 	struct lowpan_btle_dev *entry;
@@ -654,9 +666,9 @@ static struct l2cap_chan *chan_create(void)
 	return chan;
 }
 
-static struct l2cap_chan *add_peer_chan(struct l2cap_chan *chan,
-					struct lowpan_btle_dev *dev,
-					bool new_netdev)
+static void unregister_dev(struct lowpan_btle_dev *dev);
+
+static struct lowpan_peer *alloc_peer(struct l2cap_chan *chan)
 {
 	struct lowpan_peer *peer;
 
@@ -665,26 +677,17 @@ static struct l2cap_chan *add_peer_chan(struct l2cap_chan *chan,
 		return NULL;
 
 	peer->chan = chan;
-
 	baswap((void *)peer->lladdr, &chan->dst);
-
 	lowpan_iphc_uncompress_eui48_lladdr(&peer->peer_addr, peer->lladdr);
-
-	spin_lock(&devices_lock);
 	INIT_LIST_HEAD(&peer->list);
-	peer_add(dev, peer);
-	spin_unlock(&devices_lock);
 
-	/* Notifying peers about us needs to be done without locks held */
-	if (new_netdev)
-		INIT_DELAYED_WORK(&dev->notify_peers, do_notify_peers);
-	schedule_delayed_work(&dev->notify_peers, msecs_to_jiffies(100));
-
-	return peer->chan;
+	return peer;
 }
 
-static int setup_netdev(struct l2cap_chan *chan, struct lowpan_btle_dev **dev)
+static int setup_netdev(struct l2cap_chan *chan, struct lowpan_peer *peer,
+			struct lowpan_btle_dev **dev)
 {
+	struct lowpan_btle_dev *existing;
 	struct net_device *netdev;
 	bdaddr_t addr;
 	int err;
@@ -707,21 +710,14 @@ static int setup_netdev(struct l2cap_chan *chan, struct lowpan_btle_dev **dev)
 	(*dev)->netdev = netdev;
 	(*dev)->hdev = chan->conn->hcon->hdev;
 	INIT_LIST_HEAD(&(*dev)->peers);
-
-	spin_lock(&devices_lock);
 	INIT_LIST_HEAD(&(*dev)->list);
-	list_add_rcu(&(*dev)->list, &bt_6lowpan_devices);
-	spin_unlock(&devices_lock);
+	INIT_DELAYED_WORK(&(*dev)->notify_peers, do_notify_peers);
 
 	err = lowpan_register_netdev(netdev, LOWPAN_LLTYPE_BTLE);
 	if (err < 0) {
 		BT_INFO("register_netdev failed %d", err);
-		spin_lock(&devices_lock);
-		list_del_rcu(&(*dev)->list);
-		spin_unlock(&devices_lock);
-		synchronize_rcu();
 		free_netdev(netdev);
-		goto out;
+		return err;
 	}
 
 	BT_DBG("ifindex %d peer bdaddr %pMR type %d my addr %pMR type %d",
@@ -729,10 +725,20 @@ static int setup_netdev(struct l2cap_chan *chan, struct lowpan_btle_dev **dev)
 	       &chan->src, chan->src_type);
 	set_bit(__LINK_STATE_PRESENT, &netdev->state);
 
-	return 0;
+	spin_lock(&devices_lock);
+	existing = __lookup_dev(chan->conn);
+	if (existing) {
+		peer_add(existing, peer);
+		spin_unlock(&devices_lock);
+		unregister_dev(*dev);
+		*dev = existing;
+		return 0;
+	}
+	peer_add(*dev, peer);
+	list_add_rcu(&(*dev)->list, &bt_6lowpan_devices);
+	spin_unlock(&devices_lock);
 
-out:
-	return err;
+	return 0;
 }
 
 static inline void chan_ready_cb(struct l2cap_chan *chan)
@@ -740,25 +746,37 @@ static inline void chan_ready_cb(struct l2cap_chan *chan)
 	__must_hold(&chan->conn->lock)
 {
 	struct lowpan_btle_dev *dev;
-	bool new_netdev = false;
+	struct lowpan_peer *peer;
 
 	if (!try_module_get(THIS_MODULE))
 		return;
 
-	dev = lookup_dev(chan->conn);
+	peer = alloc_peer(chan);
+	if (!peer) {
+		l2cap_chan_del(chan, -ENOMEM);
+		module_put(THIS_MODULE);
+		return;
+	}
+
+	spin_lock(&devices_lock);
+	dev = __lookup_dev(chan->conn);
+	if (dev)
+		peer_add(dev, peer);
+	spin_unlock(&devices_lock);
 
 	BT_DBG("chan %p conn %p dev %p", chan, chan->conn, dev);
 
 	if (!dev) {
-		if (setup_netdev(chan, &dev) < 0) {
+		if (setup_netdev(chan, peer, &dev) < 0) {
+			kfree(peer);
 			l2cap_chan_del(chan, -ENOENT);
 			module_put(THIS_MODULE);
 			return;
 		}
-		new_netdev = true;
 	}
 
-	add_peer_chan(chan, dev, new_netdev);
+	/* Notifying peers about us needs to be done without locks held */
+	schedule_delayed_work(&dev->notify_peers, msecs_to_jiffies(100));
 	ifup(dev->netdev);
 }
 
@@ -823,7 +841,9 @@ static void chan_close_cb(struct l2cap_chan *chan)
 	}
 
 	if (!err && last && dev && !atomic_read(&dev->peer_count)) {
+		list_del_rcu(&entry->list);
 		spin_unlock(&devices_lock);
+		synchronize_rcu();
 
 		cancel_delayed_work_sync(&dev->notify_peers);
 
