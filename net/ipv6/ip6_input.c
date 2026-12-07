@@ -119,6 +119,115 @@ int ip6_rcv_finish(struct net *net, struct sock *sk, struct sk_buff *skb)
 	return dst_input(skb);
 }
 
+/* address checks of RFC 4291, shared with packets injected by ip6_rcv_inject */
+static bool ip6_rcv_addrs_valid(const struct sk_buff *skb,
+				const struct ipv6hdr *hdr,
+				const struct net_device *dev)
+{
+	/*
+	 * RFC4291 2.5.3
+	 * The loopback address must not be used as the source address in IPv6
+	 * packets that are sent outside of a single node. [..]
+	 * A packet received on an interface with a destination address
+	 * of loopback must be dropped.
+	 */
+	if ((ipv6_addr_loopback(&hdr->saddr) ||
+	     ipv6_addr_loopback(&hdr->daddr)) &&
+	    !(dev->flags & IFF_LOOPBACK) &&
+	    !netif_is_l3_master(dev))
+		return false;
+
+	/* RFC4291 Errata ID: 3480
+	 * Interface-Local scope spans only a single interface on a
+	 * node and is useful only for loopback transmission of
+	 * multicast.  Packets with interface-local scope received
+	 * from another node must be discarded.
+	 */
+	if (!(skb->pkt_type == PACKET_LOOPBACK ||
+	      dev->flags & IFF_LOOPBACK) &&
+	    ipv6_addr_is_multicast(&hdr->daddr) &&
+	    IPV6_ADDR_MC_SCOPE(&hdr->daddr) == 1)
+		return false;
+
+	/* RFC4291 2.7
+	 * Nodes must not originate a packet to a multicast address whose scope
+	 * field contains the reserved value 0; if such a packet is received, it
+	 * must be silently dropped.
+	 */
+	if (ipv6_addr_is_multicast(&hdr->daddr) &&
+	    IPV6_ADDR_MC_SCOPE(&hdr->daddr) == 0)
+		return false;
+
+	/*
+	 * RFC4291 2.7
+	 * Multicast addresses must not be used as source addresses in IPv6
+	 * packets or appear in any Routing header.
+	 */
+	return !ipv6_addr_is_multicast(&hdr->saddr);
+}
+
+/**
+ * ip6_rcv_inject - inject a locally built packet into IPv6 receive processing
+ * @skb: IPv6 packet which replaced a packet received on skb->dev
+ *
+ * Let a caller which replaced a received packet with a new IPv6 packet, for
+ * example by translating it from IPv4, continue at IPv6 PRE_ROUTING as if
+ * @skb had been received on skb->dev.
+ *
+ * The caller owns the packet contents: it must provide a complete, validated
+ * IPv6 header at the network header, set skb->protocol, initialise IP6CB,
+ * including iif and any flags describing how the packet was built, and leave
+ * no dst attached, since input routing reuses a valid one. This helper sets
+ * the receive state that ip6_rcv_core would otherwise derive from the header
+ * and accounts the packet as received. Like ip6_rcv_core, it drops the packet
+ * when IPv6 is disabled on the receiving device; the remaining ip6_rcv_core
+ * checks are skipped.
+ *
+ * Local delivery reads the next header through IP6CB nhoff and expects the
+ * first extension header, such as a Fragment Header, at the transport
+ * header, so both are reset to follow the fixed IPv6 header.
+ *
+ * Context: softirq, under rcu_read_lock.
+ * Return: %NET_RX_DROP when IPv6 is disabled on the receiving device,
+ * otherwise the result of the PRE_ROUTING hook or of the continued input path.
+ */
+int ip6_rcv_inject(struct sk_buff *skb)
+{
+	struct inet6_dev *idev = __in6_dev_get(skb->dev);
+	struct net *net = dev_net(skb->dev);
+
+	/* account the packet as ip6_rcv_core would */
+	__IP6_UPD_PO_STATS(net, idev, IPSTATS_MIB_IN, skb->len);
+
+	if (!idev || unlikely(READ_ONCE(idev->cnf.disable_ipv6))) {
+		__IP6_INC_STATS(net, idev, IPSTATS_MIB_INDISCARDS);
+		kfree_skb_reason(skb, idev ? SKB_DROP_REASON_IPV6DISABLED :
+					     SKB_DROP_REASON_NOT_SPECIFIED);
+		return NET_RX_DROP;
+	}
+
+	/* the addresses come from a translation, not from a validated header */
+	if (unlikely(!ip6_rcv_addrs_valid(skb, ipv6_hdr(skb), skb->dev))) {
+		__IP6_INC_STATS(net, idev, IPSTATS_MIB_INHDRERRORS);
+		kfree_skb_reason(skb, SKB_DROP_REASON_IP_INHDR);
+		return NET_RX_DROP;
+	}
+
+	__IP6_ADD_STATS(net, idev,
+			IPSTATS_MIB_NOECTPKTS +
+				(ipv6_get_dsfield(ipv6_hdr(skb)) &
+				 INET_ECN_MASK),
+			max_t(unsigned short, 1, skb_shinfo(skb)->gso_segs));
+
+	/* any extension header starts right after the fixed header */
+	skb->transport_header = skb->network_header + sizeof(struct ipv6hdr);
+	IP6CB(skb)->nhoff = offsetof(struct ipv6hdr, nexthdr);
+
+	return NF_HOOK(NFPROTO_IPV6, NF_INET_PRE_ROUTING, net, NULL, skb,
+		       skb->dev, NULL, ip6_rcv_finish);
+}
+EXPORT_SYMBOL_GPL(ip6_rcv_inject);
+
 static void ip6_sublist_rcv_finish(struct list_head *head)
 {
 	struct sk_buff *skb, *next;
@@ -245,31 +354,6 @@ static struct sk_buff *ip6_rcv_core(struct sk_buff *skb, struct net_device *dev,
 			IPSTATS_MIB_NOECTPKTS +
 				(ipv6_get_dsfield(hdr) & INET_ECN_MASK),
 			max_t(unsigned short, 1, skb_shinfo(skb)->gso_segs));
-	/*
-	 * RFC4291 2.5.3
-	 * The loopback address must not be used as the source address in IPv6
-	 * packets that are sent outside of a single node. [..]
-	 * A packet received on an interface with a destination address
-	 * of loopback must be dropped.
-	 */
-	if ((ipv6_addr_loopback(&hdr->saddr) ||
-	     ipv6_addr_loopback(&hdr->daddr)) &&
-	    !(dev->flags & IFF_LOOPBACK) &&
-	    !netif_is_l3_master(dev))
-		goto err;
-
-	/* RFC4291 Errata ID: 3480
-	 * Interface-Local scope spans only a single interface on a
-	 * node and is useful only for loopback transmission of
-	 * multicast.  Packets with interface-local scope received
-	 * from another node must be discarded.
-	 */
-	if (!(skb->pkt_type == PACKET_LOOPBACK ||
-	      dev->flags & IFF_LOOPBACK) &&
-	    ipv6_addr_is_multicast(&hdr->daddr) &&
-	    IPV6_ADDR_MC_SCOPE(&hdr->daddr) == 1)
-		goto err;
-
 	/* If enabled, drop unicast packets that were encapsulated in link-layer
 	 * multicast or broadcast to protected against the so-called "hole-196"
 	 * attack in 802.11 wireless.
@@ -282,21 +366,7 @@ static struct sk_buff *ip6_rcv_core(struct sk_buff *skb, struct net_device *dev,
 		goto err;
 	}
 
-	/* RFC4291 2.7
-	 * Nodes must not originate a packet to a multicast address whose scope
-	 * field contains the reserved value 0; if such a packet is received, it
-	 * must be silently dropped.
-	 */
-	if (ipv6_addr_is_multicast(&hdr->daddr) &&
-	    IPV6_ADDR_MC_SCOPE(&hdr->daddr) == 0)
-		goto err;
-
-	/*
-	 * RFC4291 2.7
-	 * Multicast addresses must not be used as source addresses in IPv6
-	 * packets or appear in any Routing header.
-	 */
-	if (ipv6_addr_is_multicast(&hdr->saddr))
+	if (!ip6_rcv_addrs_valid(skb, hdr, dev))
 		goto err;
 
 	skb->transport_header = skb->network_header + sizeof(*hdr);

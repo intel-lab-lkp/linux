@@ -499,6 +499,43 @@ static int ip_rcv_finish(struct net *net, struct sock *sk, struct sk_buff *skb)
 	return ret;
 }
 
+/**
+ * ip_rcv_inject - inject a locally built packet into IPv4 receive processing
+ * @skb: IPv4 packet which replaced a packet received on skb->dev
+ *
+ * Let a caller which replaced a received packet with a new IPv4 packet, for
+ * example by translating it from IPv6, continue at IPv4 PRE_ROUTING as if
+ * @skb had been received on skb->dev.
+ *
+ * The caller owns the packet contents: it must provide a complete, validated
+ * IPv4 header at the network header, set skb->protocol, initialise IPCB,
+ * including iif, and leave no dst attached, since input routing reuses a
+ * valid one. This helper sets the receive state that ip_rcv_core would
+ * otherwise derive from the header, namely the transport header, and
+ * accounts the packet as received. The remaining ip_rcv_core checks are
+ * skipped.
+ *
+ * Context: softirq, under rcu_read_lock.
+ * Return: the result of the PRE_ROUTING hook or of the continued input path.
+ */
+int ip_rcv_inject(struct sk_buff *skb)
+{
+	const struct iphdr *iph = ip_hdr(skb);
+	struct net *net = dev_net(skb->dev);
+
+	/* account the packet as ip_rcv_core would */
+	__IP_UPD_PO_STATS(net, IPSTATS_MIB_IN, skb->len);
+	__IP_ADD_STATS(net, IPSTATS_MIB_NOECTPKTS + (iph->tos & INET_ECN_MASK),
+		       max_t(unsigned short, 1, skb_shinfo(skb)->gso_segs));
+
+	/* the transport header follows the IPv4 header and its options */
+	skb->transport_header = skb->network_header + ip_hdrlen(skb);
+
+	return NF_HOOK(NFPROTO_IPV4, NF_INET_PRE_ROUTING, net, NULL, skb,
+		       skb->dev, NULL, ip_rcv_finish);
+}
+EXPORT_SYMBOL_GPL(ip_rcv_inject);
+
 /*
  * 	Main IP Receive routine.
  */
