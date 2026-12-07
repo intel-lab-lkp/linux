@@ -1267,11 +1267,15 @@ static void __init sh_pfc_check_info(const struct sh_pfc_soc_info *info)
 
 static void __init sh_pfc_check_driver(const struct platform_driver *pdrv)
 {
+	struct device_node *np;
 	unsigned int i;
 
-	if (!IS_ENABLED(CONFIG_SUPERH) &&
-	    !of_find_matching_node(NULL, pdrv->driver.of_match_table))
-		return;
+	if (!IS_ENABLED(CONFIG_SUPERH)) {
+		np = of_find_matching_node(NULL, pdrv->driver.of_match_table);
+		if (!np)
+			return;
+		of_node_put(np);
+	}
 
 	sh_pfc_regs = kzalloc_objs(*sh_pfc_regs, SH_PFC_MAX_REGS);
 	if (!sh_pfc_regs)
