@@ -300,6 +300,7 @@
 		compatible = "mxicy,mx25u6435f", "jedec,spi-nor";
 		reg = <0>;
 		spi-max-frequency = <104000000>;
+		m25p,fast-read;
 	};
 };
 
