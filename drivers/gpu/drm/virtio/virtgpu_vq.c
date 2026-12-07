@@ -437,9 +437,12 @@ static int virtio_gpu_queue_ctrl_sgs(struct virtio_gpu_device *vgdev,
 	int ret, idx;
 
 	if (!drm_dev_enter(vgdev->ddev, &idx)) {
-		if (fence && vbuf->objs)
-			virtio_gpu_array_unlock_resv(vbuf->objs);
+		struct virtio_gpu_object_array *objs = vbuf->objs;
+
+		if (fence && objs)
+			virtio_gpu_array_unlock_resv(objs);
 		free_vbuf(vgdev, vbuf);
+		virtio_gpu_array_put_free(objs);
 		return -ENODEV;
 	}
 
@@ -459,10 +462,13 @@ again:
 		 * synchronize_srcu() wait in drm_dev_unplug().
 		 */
 		if (vgdev->vqs_released) {
-			if (fence && vbuf->objs)
-				virtio_gpu_array_unlock_resv(vbuf->objs);
+			struct virtio_gpu_object_array *objs = vbuf->objs;
+
+			if (fence && objs)
+				virtio_gpu_array_unlock_resv(objs);
 			free_vbuf(vgdev, vbuf);
 			drm_dev_exit(idx);
+			virtio_gpu_array_put_free(objs);
 			return -ENODEV;
 		}
 		goto again;
@@ -542,8 +548,12 @@ static int virtio_gpu_queue_fenced_ctrl_buffer(struct virtio_gpu_device *vgdev,
 			sgt = vmalloc_to_sgt(vbuf->data_buf, vbuf->data_size,
 					     &sg_ents);
 			if (!sgt) {
-				if (fence && vbuf->objs)
-					virtio_gpu_array_unlock_resv(vbuf->objs);
+				struct virtio_gpu_object_array *objs = vbuf->objs;
+
+				if (fence && objs)
+					virtio_gpu_array_unlock_resv(objs);
+				free_vbuf(vgdev, vbuf);
+				virtio_gpu_array_put_free(objs);
 				return -ENOMEM;
 			}
 
