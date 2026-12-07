@@ -516,6 +516,7 @@ static void ioc3_error(struct net_device *dev, u32 eisr)
 	ioc3_init(dev);
 	if (ioc3_alloc_rx_bufs(dev)) {
 		netdev_err(dev, "%s: rx buffer allocation failed\n", __func__);
+		netif_stop_queue(dev);
 		spin_unlock(&ip->ioc3_lock);
 		return;
 	}
