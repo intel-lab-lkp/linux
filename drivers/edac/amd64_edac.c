@@ -3862,6 +3862,7 @@ static int per_family_init(struct amd64_pvt *pvt)
 			break;
 		case 0x40 ... 0x4f:
 			pvt->max_mcs			= 4;
+			pvt->flags.zn_regs_v2		= 1;
 			break;
 		case 0x60 ... 0x6f:
 			pvt->flags.zn_regs_v2		= 1;
