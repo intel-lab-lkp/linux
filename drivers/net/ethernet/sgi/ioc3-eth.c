@@ -33,6 +33,7 @@
 #include <linux/mii.h>
 #include <linux/in.h>
 #include <linux/io.h>
+#include <linux/iopoll.h>
 #include <linux/ip.h>
 #include <linux/tcp.h>
 #include <linux/udp.h>
@@ -256,6 +257,14 @@ static int ioc3_set_mac_address(struct net_device *dev, void *addr)
 	return 0;
 }
 
+static int ioc3_mdio_wait(struct ioc3_ethregs *regs)
+{
+	u32 micr;
+
+	return readl_poll_timeout_atomic(&regs->micr, micr,
+					 !(micr & MICR_BUSY), 1, 1000);
+}
+
 /* Caller must hold the ioc3_lock ever for MII readers.  This is also
  * used to protect the transmitter side but it's low contention.
  */
@@ -264,12 +273,15 @@ static int ioc3_mdio_read(struct net_device *dev, int phy, int reg)
 	struct ioc3_private *ip = netdev_priv(dev);
 	struct ioc3_ethregs *regs = ip->regs;
 
-	while (readl(&regs->micr) & MICR_BUSY)
-		;
+	/* The mii library takes any value as register content.  0 reads as
+	 * no PHY and no link, and adds no BMCR bit to a read-modify-write.
+	 */
+	if (ioc3_mdio_wait(regs))
+		return 0;
 	writel((phy << MICR_PHYADDR_SHIFT) | reg | MICR_READTRIG,
 	       &regs->micr);
-	while (readl(&regs->micr) & MICR_BUSY)
-		;
+	if (ioc3_mdio_wait(regs))
+		return 0;
 
 	return readl(&regs->midr_r) & MIDR_DATA_MASK;
 }
@@ -279,15 +291,12 @@ static void ioc3_mdio_write(struct net_device *dev, int phy, int reg, int data)
 	struct ioc3_private *ip = netdev_priv(dev);
 	struct ioc3_ethregs *regs = ip->regs;
 
-	while (readl(&regs->micr) & MICR_BUSY)
-		;
+	if (ioc3_mdio_wait(regs))
+		return;
 	writel(data, &regs->midr_w);
 	writel((phy << MICR_PHYADDR_SHIFT) | reg, &regs->micr);
-	while (readl(&regs->micr) & MICR_BUSY)
-		;
+	ioc3_mdio_wait(regs);
 }
-
-static int ioc3_mii_init(struct ioc3_private *ip);
 
 static struct net_device_stats *ioc3_get_stats(struct net_device *dev)
 {
@@ -521,7 +530,6 @@ static void ioc3_error(struct net_device *dev, u32 eisr)
 		return;
 	}
 	ioc3_start(ip);
-	ioc3_mii_init(ip);
 
 	netif_wake_queue(dev);
 }
@@ -1146,7 +1154,6 @@ static void ioc3_timeout(struct net_device *dev, unsigned int txqueue)
 		return;
 	}
 	ioc3_start(ip);
-	ioc3_mii_init(ip);
 
 	spin_unlock_irq(&ip->ioc3_lock);
 
