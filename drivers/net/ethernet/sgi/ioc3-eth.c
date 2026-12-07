@@ -666,6 +666,7 @@ static void ioc3_free_rx_bufs(struct ioc3_private *ip)
 		}
 		n_entry = (n_entry + 1) & RX_RING_MASK;
 	}
+	ip->rx_ci = rx_entry;
 }
 
 static int ioc3_alloc_rx_bufs(struct net_device *dev)
@@ -680,8 +681,12 @@ static int ioc3_alloc_rx_bufs(struct net_device *dev)
 	 * this for performance and memory later.
 	 */
 	for (i = 0; i < RX_BUFFS; i++) {
-		if (ioc3_alloc_skb(ip, &ip->rx_skbs[i], &rxb, &d))
+		if (ioc3_alloc_skb(ip, &ip->rx_skbs[i], &rxb, &d)) {
+			ip->rx_ci = 0;
+			ip->rx_pi = i;
+			ioc3_free_rx_bufs(ip);
 			return -ENOMEM;
+		}
 
 		rxb->w0 = 0;	/* Clear valid flag */
 		ip->rxr[i] = cpu_to_be64(ioc3_map(d, PCI64_ATTR_BAR));
