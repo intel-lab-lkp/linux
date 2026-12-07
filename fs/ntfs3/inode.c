@@ -22,6 +22,7 @@
 struct IGET5_PARAM {
 	const struct MFT_REF *ref;
 	const struct cpu_str *name;
+	struct inode *base;
 };
 
 /*
@@ -666,7 +667,11 @@ static int ntfs_test_inode(struct inode *inode, void *data)
 
 	name = ig5->name;
 	if (!name || !name->ads_len) {
-		if (!ni->file.ads.len) {
+		/*
+		 * A stream inode that is still being set up has ads.len 0,
+		 * but ntfs_set_inode() has already pointed its base elsewhere.
+		 */
+		if (!ni->file.ads.len && (!ni->base || ni->base == ni)) {
 			/* default file (not ads) match. */
 			return 1;
 		}
@@ -685,6 +690,8 @@ static int ntfs_set_inode(struct inode *inode, void *data)
 	const struct IGET5_PARAM *ig5 = data;
 
 	inode->i_ino = ino_get(ig5->ref);
+	if (ig5->base)
+		ntfs_i(inode)->base = ntfs_i(ig5->base);
 	return 0;
 }
 
@@ -694,7 +701,7 @@ struct inode *ntfs_iget5_flags(struct super_block *sb,
 {
 	int err;
 	/* Pack params to pass in iget5_locked. */
-	struct IGET5_PARAM ig5 = { ref, name };
+	struct IGET5_PARAM ig5 = { ref, name, NULL };
 	u64 ino = ino_get(ref);
 	struct inode *inode, *base = NULL;
 	bool ads = name && name->ads_len;
@@ -705,6 +712,7 @@ struct inode *ntfs_iget5_flags(struct super_block *sb,
 		base = ntfs_iget5_flags(sb, ref, NULL, 0);
 		if (IS_ERR(base))
 			return base;
+		ig5.base = base;
 	}
 
 	inode = iget5_locked(sb, ino, ntfs_test_inode, ntfs_set_inode, &ig5);
