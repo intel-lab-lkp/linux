@@ -464,6 +464,7 @@ int blk_mq_alloc_sched_ctx_batch(struct xarray *elv_tbl,
 	struct elv_change_ctx *ctx;
 
 	lockdep_assert_held_write(&set->update_nr_hwq_lock);
+	lockdep_assert_held(&set->tag_list_lock);
 
 	list_for_each_entry(q, &set->tag_list, tag_set_list) {
 		ctx = kzalloc_obj(struct elv_change_ctx);
@@ -551,6 +552,7 @@ int blk_mq_alloc_sched_res_batch(struct xarray *elv_tbl,
 	int ret = -ENOMEM;
 
 	lockdep_assert_held_write(&set->update_nr_hwq_lock);
+	lockdep_assert_held(&set->tag_list_lock);
 
 	list_for_each_entry(q, &set->tag_list, tag_set_list) {
 		/*

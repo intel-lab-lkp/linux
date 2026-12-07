@@ -520,12 +520,17 @@ enum hctx_type {
  * @shared_tags:
  *		   Shared set of tags. Has @nr_hw_queues elements. If set,
  *		   shared by all @tags.
- * @tag_list_lock: Serializes tag_list accesses.
+ * @tag_list_lock: Serializes tag_list accesses together with @quiesce_lock.
+ *		   Updates to @tag_list must be serialized using @tag_list_lock
+ *		   and @quiesce_lock, while reads  must be serialized using
+ *		   either  @tag_list_lock or @quiesce_lock. See also
+ *		   @quiesce_lock.
  * @tag_list:	   List of the request queues that use this tag set. See also
  *		   request_queue.tag_set_list.
  * @quiesce_lock:  Serializes blk_mq_[un]quiesce_tagset() against each other
  *		   and against a request queue being added to or removed from
- *		   @tag_list.
+ *		   @tag_list. Also serializes access to @quiesce_depth. See also
+ *		   @tag_list_lock.
  * @quiesce_depth: How often blk_mq_quiesce_tagset() has been called without
  *		   blk_mq_unquiesce_tagset().
  * @srcu:	   Use as lock when type of the request queue is blocking
@@ -552,9 +557,11 @@ struct blk_mq_tag_set {
 	struct blk_mq_tags	*shared_tags;
 
 	struct mutex		tag_list_lock;
-	struct list_head	tag_list;
+	struct list_head	tag_list
+		__guarded_by(&tag_list_lock, &quiesce_lock);
 	spinlock_t		quiesce_lock;
-	unsigned int		quiesce_depth;
+	unsigned int		quiesce_depth
+		__guarded_by(&quiesce_lock);
 	struct srcu_struct	*srcu;
 
 	struct rw_semaphore	update_nr_hwq_lock;
