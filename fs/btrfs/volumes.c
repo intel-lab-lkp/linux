@@ -6971,10 +6971,10 @@ static bool is_block_group_to_copy(struct btrfs_fs_info *fs_info, u64 logical)
 	return ret;
 }
 
-static void handle_ops_on_dev_replace(struct btrfs_io_context *bioc,
-				      struct btrfs_dev_replace *dev_replace,
-				      u64 logical,
-				      struct btrfs_io_geometry *io_geom)
+static int handle_ops_on_dev_replace(struct btrfs_io_context *bioc,
+				     struct btrfs_dev_replace *dev_replace,
+				     u64 logical,
+				     struct btrfs_io_geometry *io_geom)
 {
 	u64 srcdev_devid = dev_replace->srcdev->devid;
 	/*
@@ -6991,7 +6991,7 @@ static void handle_ops_on_dev_replace(struct btrfs_io_context *bioc,
 	 * the dev-replace process. We can avoid cloning IO here.
 	 */
 	if (is_block_group_to_copy(dev_replace->srcdev->fs_info, logical))
-		return;
+		return 0;
 
 	/*
 	 * Duplicate the write operations while the dev-replace procedure is
@@ -7010,6 +7010,17 @@ static void handle_ops_on_dev_replace(struct btrfs_io_context *bioc,
 		if (old->dev->devid != srcdev_devid)
 			continue;
 
+		/*
+		 * btrfs_map_block() allocated room for 2 extra stripes, the most
+		 * a valid chunk (DUP) can have on one device.
+		 */
+		if (unlikely(nr_extra_stripes == 2)) {
+			btrfs_err_rl(dev_replace->srcdev->fs_info,
+				     "too many stripes on replace source devid %llu, logical %llu",
+				     srcdev_devid, logical);
+			return -EUCLEAN;
+		}
+
 		new->physical = old->physical;
 		new->dev = dev_replace->tgtdev;
 		if (bioc->map_type & BTRFS_BLOCK_GROUP_RAID56_MASK)
@@ -7017,8 +7028,6 @@ static void handle_ops_on_dev_replace(struct btrfs_io_context *bioc,
 		nr_extra_stripes++;
 	}
 
-	/* We can only have at most 2 extra nr_stripes (for DUP). */
-	ASSERT(nr_extra_stripes <= 2, "nr_extra_stripes=%d", nr_extra_stripes);
 	/*
 	 * For GET_READ_MIRRORS, we can only return at most 1 extra stripe for
 	 * replace.
@@ -7046,6 +7055,7 @@ static void handle_ops_on_dev_replace(struct btrfs_io_context *bioc,
 	io_geom->num_stripes = num_stripes + nr_extra_stripes;
 	io_geom->max_errors = max_errors + nr_extra_stripes;
 	bioc->replace_nr_stripes = nr_extra_stripes;
+	return 0;
 }
 
 static u64 btrfs_max_io_len(struct btrfs_chunk_map *map, u64 offset,
@@ -7520,7 +7530,12 @@ int btrfs_map_block(struct btrfs_fs_info *fs_info, enum btrfs_map_op op,
 
 	if (dev_replace_is_ongoing && dev_replace->tgtdev != NULL &&
 	    op != BTRFS_MAP_READ) {
-		handle_ops_on_dev_replace(bioc, dev_replace, logical, &io_geom);
+		ret = handle_ops_on_dev_replace(bioc, dev_replace, logical, &io_geom);
+		if (ret) {
+			*bioc_ret = NULL;
+			btrfs_put_bioc(bioc);
+			goto out;
+		}
 	}
 
 	*bioc_ret = bioc;
