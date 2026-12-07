@@ -21,3 +21,4 @@ adjtick
 set-tz
 freq-step
 timerfd-tai
+auxclock
