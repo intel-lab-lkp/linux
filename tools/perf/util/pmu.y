@@ -9,6 +9,9 @@
 #define YYDEBUG 1
 #endif
 
+#include <errno.h>
+#include <limits.h>
+#include <stdint.h>
 #include <linux/compiler.h>
 #include <linux/list.h>
 #include <linux/bitmap.h>
@@ -26,16 +29,17 @@ do { \
 
 static void perf_pmu_error(void *format, void *scanner, const char *msg);
 
-static void perf_pmu__set_format(unsigned long *bits, long from, long to)
+static int perf_pmu__set_format(unsigned long *bits, unsigned long from, unsigned long to)
 {
-	long b;
+	unsigned long b;
 
-	if (!to)
-		to = from;
+	if (from >= PERF_PMU_FORMAT_BITS || to < from || to >= PERF_PMU_FORMAT_BITS)
+		return -EINVAL;
 
 	memset(bits, 0, BITS_TO_BYTES(PERF_PMU_FORMAT_BITS));
 	for (b = from; b <= to; b++)
 		__set_bit(b, bits);
+	return 0;
 }
 
 %}
@@ -67,6 +71,7 @@ PP_CONFIG ':' bits
 |
 PP_CONFIG PP_VALUE ':' bits
 {
+	ABORT_ON($2 > UINT16_MAX);
 	perf_pmu_format__set_value(format, $2, $4);
 }
 
@@ -84,12 +89,12 @@ bit_term
 bit_term:
 PP_VALUE '-' PP_VALUE
 {
-	perf_pmu__set_format($$, $1, $3);
+	ABORT_ON(perf_pmu__set_format($$, $1, $3));
 }
 |
 PP_VALUE
 {
-	perf_pmu__set_format($$, $1, 0);
+	ABORT_ON(perf_pmu__set_format($$, $1, $1));
 }
 
 %%

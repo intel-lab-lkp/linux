@@ -290,6 +290,7 @@ void perf_pmu__format_pack(unsigned long *format, __u64 value, __u64 *v,
 struct perf_pmu_format *pmu_find_format(const struct list_head *formats,
 					const char *name);
 void perf_pmu_format__set_value(void *format, int config, unsigned long *bits);
+int perf_pmu__add_format(struct perf_pmu *pmu, const char *name, const char *str);
 bool perf_pmu__has_format(const struct perf_pmu *pmu, const char *name);
 int perf_pmu__for_each_format(struct perf_pmu *pmu, void *state, pmu_format_callback cb);
 u64 perf_pmu__format_unpack(unsigned long *format, u64 config_val);

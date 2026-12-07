@@ -119,6 +119,16 @@ struct perf_pmu *perf_pmus__find_by_attr(struct perf_pmus *pmus,
 struct perf_pmu *perf_pmus__scan(struct perf_pmus *pmus, struct perf_pmu *pmu);
 
 /**
+ * perf_pmus__scan_skip_duplicates() - Iterate over PMUs, skipping duplicate
+ * non-core instances with matching name prefixes.
+ * @pmus: The PMU collection to scan.
+ * @pmu: Previous PMU returned, or NULL to start from the first PMU.
+ *
+ * Return: Next non-duplicate struct perf_pmu in @pmus, or NULL when done.
+ */
+struct perf_pmu *perf_pmus__scan_skip_duplicates(struct perf_pmus *pmus, struct perf_pmu *pmu);
+
+/**
  * perf_pmus__scan_core() - Iterate over core PMUs in @pmus.
  * @pmus: The PMU collection to scan.
  * @pmu: Previous core PMU returned by perf_pmus__scan_core(), or NULL to start.

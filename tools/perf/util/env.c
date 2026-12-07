@@ -317,6 +317,15 @@ void perf_env__exit(struct perf_env *env)
 		zfree(&env->pmu_caps[i].pmu_name);
 	}
 	zfree(&env->pmu_caps);
+
+	for (i = 0; i < env->nr_pmus_with_formats; i++) {
+		for (j = 0; j < env->pmu_formats[i].nr_formats; j++)
+			zfree(&env->pmu_formats[i].formats[j]);
+		zfree(&env->pmu_formats[i].formats);
+		zfree(&env->pmu_formats[i].pmu_name);
+	}
+	zfree(&env->pmu_formats);
+	env->nr_pmus_with_formats = 0;
 	zfree(&env->memory_ranges);
 	free_cpu_domain_info(env->cpu_domain, env->schedstat_version, env->nr_cpus_avail);
 	perf_pmus__exit(&env->pmus);

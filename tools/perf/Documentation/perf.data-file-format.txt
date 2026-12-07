@@ -496,6 +496,22 @@ struct memory_range {
 	A perf_header_string with the kernel boot ID read from
 	/proc/sys/kernel/random/boot_id.
 
+	HEADER_PMU_FORMATS = 37,
+
+	List of PMU format definitions (name=config[N]:bits), matching
+	/sys/bus/event_source/devices/<pmu>/format/*. Duplicate non-core PMU
+	instances sharing a prefix (e.g. uncore_cha_0..N) may be represented
+	by a single entry.
+
+struct {
+	u32 nr_pmu;
+	struct {
+		struct perf_header_string pmu_name;
+		u32 nr_formats;
+		struct perf_header_string formats[nr_formats];
+	} [nr_pmu];
+};
+
 	other bits are reserved and should be ignored for now
 	HEADER_FEAT_BITS	= 256,
 

@@ -56,6 +56,12 @@ struct pmu_caps {
 	char            *pmu_name;
 };
 
+struct pmu_formats {
+	int		nr_formats;
+	char		**formats;
+	char		*pmu_name;
+};
+
 struct domain_info {
 	u32	domain;
 	char	*dname;
@@ -110,6 +116,7 @@ struct perf_env {
 	int			nr_cpu_pmu_caps;
 	int			nr_hybrid_nodes;
 	int			nr_pmus_with_caps;
+	int			nr_pmus_with_formats;
 	int			nr_memory_ranges;
 	char			*cmdline;
 	const char		**cmdline_argv;
@@ -133,6 +140,7 @@ struct perf_env {
 	unsigned long long	 memory_bsize;
 	struct hybrid_node	*hybrid_nodes;
 	struct pmu_caps		*pmu_caps;
+	struct pmu_formats	*pmu_formats;
 	struct memory_range	*memory_ranges;
 #ifdef HAVE_LIBBPF_SUPPORT
 	/*

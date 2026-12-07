@@ -97,6 +97,7 @@
 #define MAX_GROUP_DESC		32768
 #define MAX_NUMA_NODES		4096
 #define MAX_PMU_CAPS		512
+#define MAX_PMU_FORMATS		1024
 #define MAX_PMU_MAPPINGS	4096
 #define MAX_SCHED_DOMAINS	64
 #define MAX_MEMORY_RANGES	256
@@ -1936,6 +1937,109 @@ static int write_pmu_caps(struct feat_fd *ff,
 	return 0;
 }
 
+static const char *pmu_format_config_name(int config)
+{
+	switch (config) {
+	case PERF_PMU_FORMAT_VALUE_CONFIG:
+		return "config";
+	case PERF_PMU_FORMAT_VALUE_CONFIG1:
+		return "config1";
+	case PERF_PMU_FORMAT_VALUE_CONFIG2:
+		return "config2";
+	case PERF_PMU_FORMAT_VALUE_CONFIG3:
+		return "config3";
+	case PERF_PMU_FORMAT_VALUE_CONFIG4:
+		return "config4";
+	default:
+		return NULL;
+	}
+}
+
+static int count_pmu_formats_cb(void *state, const char *name __maybe_unused,
+				int config, const unsigned long *bits)
+{
+	u32 *count = state;
+
+	if (!bits || !pmu_format_config_name(config) ||
+	    bitmap_empty(bits, PERF_PMU_FORMAT_BITS))
+		return 0;
+
+	(*count)++;
+	return 0;
+}
+
+static int write_pmu_format_cb(void *state, const char *name,
+			       int config, const unsigned long *bits)
+{
+	struct feat_fd *ff = state;
+	const char *cfg_name = pmu_format_config_name(config);
+	char bits_buf[128] = "";
+	char *str;
+	int ret;
+
+	if (!bits || !cfg_name || bitmap_empty(bits, PERF_PMU_FORMAT_BITS))
+		return 0;
+
+	bitmap_scnprintf((unsigned long *)bits, PERF_PMU_FORMAT_BITS,
+			 bits_buf, sizeof(bits_buf));
+	if (asprintf(&str, "%s=%s:%s", name, cfg_name, bits_buf) < 0)
+		return -ENOMEM;
+
+	ret = do_write_string(ff, str);
+	free(str);
+	return ret < 0 ? ret : 0;
+}
+
+static int write_pmu_formats(struct feat_fd *ff,
+			     struct evlist *evlist __maybe_unused)
+{
+	struct perf_pmus *pmus = perf_env__pmus(host_env());
+	struct perf_pmu *pmu = NULL;
+	u32 nr_pmu = 0;
+	int ret;
+
+	while ((pmu = perf_pmus__scan_skip_duplicates(pmus, pmu))) {
+		u32 nr_formats = 0;
+
+		if (perf_pmu__kind(pmu) != PERF_PMU_KIND_PE)
+			continue;
+		perf_pmu__for_each_format(pmu, &nr_formats, count_pmu_formats_cb);
+		if (nr_formats > 0)
+			nr_pmu++;
+	}
+
+	ret = do_write(ff, &nr_pmu, sizeof(nr_pmu));
+	if (ret < 0)
+		return ret;
+
+	if (!nr_pmu)
+		return 0;
+
+	pmu = NULL;
+	while ((pmu = perf_pmus__scan_skip_duplicates(pmus, pmu))) {
+		u32 nr_formats = 0;
+
+		if (perf_pmu__kind(pmu) != PERF_PMU_KIND_PE)
+			continue;
+		perf_pmu__for_each_format(pmu, &nr_formats, count_pmu_formats_cb);
+		if (!nr_formats)
+			continue;
+
+		ret = do_write_string(ff, pmu->name);
+		if (ret < 0)
+			return ret;
+
+		ret = do_write(ff, &nr_formats, sizeof(nr_formats));
+		if (ret < 0)
+			return ret;
+
+		ret = perf_pmu__for_each_format(pmu, ff, write_pmu_format_cb);
+		if (ret < 0)
+			return ret;
+	}
+	return 0;
+}
+
 struct cpu_domain_map **build_cpu_domain_map(u32 *schedstat_version, u32 *max_sched_domains, u32 nr)
 {
 	char dname[DNAME_LEN], cpumask[MAX_NR_CPUS];
@@ -2814,6 +2918,20 @@ static void print_pmu_caps(struct feat_fd *ff, FILE *fp)
 
 		if (max_precise != NULL && atoi(max_precise) == 0)
 			fprintf(fp, "# AMD systems uses ibs_op// PMU for some precise events, e.g.: cycles:p, see the 'perf list' man page for further details.\n");
+	}
+}
+
+static void print_pmu_formats(struct feat_fd *ff, FILE *fp)
+{
+	struct perf_env *env = &ff->ph->env;
+
+	for (int i = 0; i < env->nr_pmus_with_formats; i++) {
+		struct pmu_formats *pf = &env->pmu_formats[i];
+
+		fprintf(fp, "# %s pmu formats: ", pf->pmu_name);
+		for (int j = 0; j < pf->nr_formats; j++)
+			fprintf(fp, "%s%s", j ? ", " : "", pf->formats[j]);
+		fputc('\n', fp);
 	}
 }
 
@@ -4416,6 +4534,101 @@ err:
 	return ret;
 }
 
+static int process_pmu_formats(struct feat_fd *ff, void *data __maybe_unused)
+{
+	struct perf_env *env = &ff->ph->env;
+	struct pmu_formats *pmu_formats;
+	u32 nr_pmu, i;
+	int ret = -1;
+
+	if (do_read_u32(ff, &nr_pmu))
+		return -1;
+
+	if (!nr_pmu) {
+		pr_debug("pmu formats not available\n");
+		return 0;
+	}
+
+	if (nr_pmu > MAX_PMU_MAPPINGS) {
+		pr_err("Invalid HEADER_PMU_FORMATS: nr_pmu (%u) > %u\n",
+		       nr_pmu, MAX_PMU_MAPPINGS);
+		return -1;
+	}
+
+	if (ff->size < sizeof(u32) + (size_t)nr_pmu * 2 * sizeof(u32)) {
+		pr_err("Invalid HEADER_PMU_FORMATS: section too small (%zu) for %u PMUs\n",
+		       ff->size, nr_pmu);
+		return -1;
+	}
+
+	pmu_formats = calloc(nr_pmu, sizeof(*pmu_formats));
+	if (!pmu_formats)
+		return -ENOMEM;
+
+	for (i = 0; i < nr_pmu; i++) {
+		u32 nr_formats, j;
+
+		pmu_formats[i].pmu_name = do_read_string(ff);
+		if (!pmu_formats[i].pmu_name)
+			goto err;
+
+		if (do_read_u32(ff, &nr_formats))
+			goto err;
+
+		if (nr_formats > MAX_PMU_FORMATS) {
+			pr_err("Invalid HEADER_PMU_FORMATS: nr_formats (%u) > %u\n",
+			       nr_formats, MAX_PMU_FORMATS);
+			goto err;
+		}
+
+		if ((size_t)nr_formats * sizeof(u32) > ff->size) {
+			pr_err("Invalid HEADER_PMU_FORMATS: section too small (%zu) for %u formats\n",
+			       ff->size, nr_formats);
+			goto err;
+		}
+
+		if (!nr_formats)
+			continue;
+
+		pmu_formats[i].formats = calloc(nr_formats, sizeof(char *));
+		if (!pmu_formats[i].formats) {
+			ret = -ENOMEM;
+			goto err;
+		}
+
+		for (j = 0; j < nr_formats; j++) {
+			pmu_formats[i].formats[j] = do_read_string(ff);
+			if (!pmu_formats[i].formats[j]) {
+				pmu_formats[i].nr_formats = j;
+				goto err;
+			}
+		}
+		pmu_formats[i].nr_formats = nr_formats;
+	}
+
+	for (int k = 0; k < env->nr_pmus_with_formats; k++) {
+		for (int l = 0; l < env->pmu_formats[k].nr_formats; l++)
+			zfree(&env->pmu_formats[k].formats[l]);
+		zfree(&env->pmu_formats[k].formats);
+		zfree(&env->pmu_formats[k].pmu_name);
+	}
+	free(env->pmu_formats);
+
+	env->nr_pmus_with_formats = nr_pmu;
+	env->pmu_formats = pmu_formats;
+	return 0;
+
+err:
+	for (i = 0; i < nr_pmu; i++) {
+		for (int j = 0; j < pmu_formats[i].nr_formats; j++)
+			free(pmu_formats[i].formats[j]);
+		free(pmu_formats[i].formats);
+		free(pmu_formats[i].pmu_name);
+	}
+	free(pmu_formats);
+	return ret;
+}
+
 static int process_cpu_domain_info(struct feat_fd *ff, void *data __maybe_unused)
 {
 	u32 schedstat_version, max_sched_domains, cpu, domain, nr_domains;
@@ -4679,6 +4892,7 @@ const struct perf_header_feature_ops feat_ops[HEADER_LAST_FEATURE] = {
 	FEAT_OPR(CLN_SIZE,	cln_size,	false),
 	FEAT_OPR(MEMORY_RANGES,	memory_ranges,	false),
 	FEAT_OPR(BOOT_ID,	boot_id,	false),
+	FEAT_OPR(PMU_FORMATS,	pmu_formats,	true),
 };
 
 struct header_print_data {

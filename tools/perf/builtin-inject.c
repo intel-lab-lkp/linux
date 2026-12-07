@@ -2310,6 +2310,7 @@ static bool keep_feat(struct perf_inject *inject, int feat)
 	case HEADER_CLN_SIZE:
 	case HEADER_MEMORY_RANGES:
 	case HEADER_BOOT_ID:
+	case HEADER_PMU_FORMATS:
 		return true;
 	/* Information that can be updated */
 	case HEADER_BUILD_ID:

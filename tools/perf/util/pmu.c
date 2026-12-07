@@ -125,7 +125,7 @@ struct perf_pmu_alias {
 
 static int pmu_aliases_parse(struct perf_pmu *pmu);
 
-static struct perf_pmu_format *perf_pmu__new_format(struct list_head *list, char *name)
+static struct perf_pmu_format *perf_pmu__new_format(struct list_head *list, const char *name)
 {
 	struct perf_pmu_format *format;
 
@@ -149,6 +149,47 @@ void perf_pmu_format__set_value(void *vformat, int config, unsigned long *bits)
 
 	format->value = config;
 	memcpy(format->bits, bits, sizeof(format->bits));
+}
+
+int perf_pmu__add_format(struct perf_pmu *pmu, const char *name, const char *str)
+{
+	struct perf_pmu_format *format;
+	YY_BUFFER_STATE buffer;
+	void *scanner;
+	int ret;
+
+	if (!pmu || !name || !name[0] || !str || !str[0])
+		return -EINVAL;
+
+	if (pmu_find_format(&pmu->format, name))
+		return 0;
+
+	format = perf_pmu__new_format(&pmu->format, name);
+	if (!format)
+		return -ENOMEM;
+
+	ret = perf_pmu_lex_init(&scanner);
+	if (ret) {
+		list_del(&format->list);
+		zfree(&format->name);
+		free(format);
+		return -ENOMEM;
+	}
+
+	buffer = perf_pmu__scan_string(str, scanner);
+	ret = perf_pmu_parse(format, scanner);
+	perf_pmu__delete_buffer(buffer, scanner);
+	perf_pmu_lex_destroy(scanner);
+
+	if (ret || format->value >= PERF_PMU_FORMAT_VALUE_CONFIG_END ||
+	    bitmap_empty(format->bits, PERF_PMU_FORMAT_BITS)) {
+		list_del(&format->list);
+		zfree(&format->name);
+		free(format);
+		return -EINVAL;
+	}
+	format->loaded = true;
+	return 0;
 }
 
 static void __perf_pmu_format__load(struct perf_pmu_format *format, FILE *file)
