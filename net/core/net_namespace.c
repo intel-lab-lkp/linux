@@ -188,6 +188,7 @@ static void ops_exit_rtnl_list(const struct list_head *ops_list,
 	unregister_netdevice_many(&dev_kill_list);
 
 	rtnl_unlock();
+	rtnl_net_flush_workqueue();
 }
 
 static void ops_exit_list(const struct pernet_operations *ops,
