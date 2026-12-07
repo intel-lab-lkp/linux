@@ -5,6 +5,7 @@
 #include <linux/if_vlan.h>
 #include <linux/ip.h>
 #include <linux/ipv6.h>
+#include <linux/jump_label.h>
 #include <linux/netdevice.h>
 #include <linux/seg6.h>
 #include <linux/udp.h>
@@ -87,6 +88,30 @@ static inline struct iphdr *virtio_net_ip4_parse(struct sk_buff *skb,
 		return NULL;
 
 	return (struct iphdr *)(skb->data + nhoff);
+}
+
+/* Defined in net/core/dev.c, enabled while any network namespace
+ * has net.core.virtio_net_hdr_validate set to 0.
+ */
+DECLARE_STATIC_KEY_FALSE(virtio_net_hdr_validate_disabled_key);
+
+static inline bool virtio_net_hdr_validate_disabled(struct sk_buff *skb)
+{
+	const struct net *net;
+	bool disabled;
+
+	if (!static_branch_unlikely(&virtio_net_hdr_validate_disabled_key))
+		return false;
+
+	/* Not every caller is in an RCU section, and the device can
+	 * change netns while tun_get_user() or packet_snd() run.
+	 */
+	rcu_read_lock();
+	net = dev_net_rcu(skb->dev);
+	disabled = !READ_ONCE(net->core.sysctl_virtio_net_hdr_validate);
+	rcu_read_unlock();
+
+	return disabled;
 }
 
 /* Where does the L3 header start, and what protocol is it?
@@ -209,6 +234,12 @@ virtio_net_csum_partial_ok_at_offset(struct sk_buff *skb, u8 hdr_gso_type,
 	unsigned int thoff;
 	int ip_proto;
 
+	/* Failsafe: a namespace opted out of the validation,
+	 * trust the checksum metadata as before.
+	 */
+	if (virtio_net_hdr_validate_disabled(skb))
+		return true;
+
 	if (!virtio_net_l4_start(skb, nhoff, proto, &thoff, &ip_proto))
 		return false;
 
@@ -251,6 +282,9 @@ virtio_net_csum_partial_ok(struct sk_buff *skb, bool has_eth,
 {
 	int nhoff;
 	__be16 proto;
+
+	if (virtio_net_hdr_validate_disabled(skb))
+		return true;
 
 	if (!virtio_net_l3_start(skb, has_eth, &nhoff, &proto))
 		return false;
@@ -446,8 +480,9 @@ virtio_net_hdr_to_skb_checked(struct sk_buff *skb,
 
 	old_protocol = skb->protocol;
 	if (likely(skb->ip_summed != CHECKSUM_PARTIAL ||
-		   (can_validate &&
-		    virtio_net_csum_partial_ok(skb, has_eth, hdr->gso_type))))
+		   (can_validate ?
+		    virtio_net_csum_partial_ok(skb, has_eth, hdr->gso_type) :
+		    virtio_net_hdr_validate_disabled(skb))))
 		return 0;
 
 	/*
