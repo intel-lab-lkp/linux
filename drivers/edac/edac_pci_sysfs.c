@@ -84,6 +84,7 @@ static void edac_pci_instance_release(struct kobject *kobj)
 	if (pci->sysfs_created)
 		kobject_put(edac_pci_top_main_kobj);
 
+	kfree(pci->pvt_info);
 	kfree(pci);	/* Free the control struct */
 }
 
