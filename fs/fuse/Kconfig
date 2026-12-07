@@ -19,6 +19,23 @@ config FUSE_FS
 	  If you want to develop a userspace FS, or if you want to use
 	  a filesystem based on FUSE, answer Y or M.
 
+config FUSE_USERNS_MOUNTS_DEFAULT_OFF
+	bool "Refuse FUSE mounts from user namespaces by default"
+	depends on FUSE_FS
+	help
+	  Set /proc/sys/fs/fuse/userns_mounts_disabled to 1 when FUSE is
+	  initialized. FUSE can then not be mounted from a non-initial user
+	  namespace and CUSE servers can not be started from one. Mounts from
+	  the initial user namespace, including the ones made by fusermount3,
+	  are not affected. An admin can allow them again by writing 0 or
+	  lock the setting by writing 2. The fuse.userns_mounts_disabled=
+	  module parameter overrides this default.
+
+	  This breaks rootless containers and anything else that mounts
+	  FUSE from inside a user namespace.
+
+	  If unsure, say N.
+
 config CUSE
 	tristate "Character device in Userspace support"
 	depends on FUSE_FS

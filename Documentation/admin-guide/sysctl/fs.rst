@@ -391,3 +391,9 @@ namespace.
 2 fuse mounts from non-initial user namespaces are refused and every
   write that changes the value fails until reboot
 = ===================================================================
+
+The default is 1 instead of 0 if the kernel was built with
+``CONFIG_FUSE_USERNS_MOUNTS_DEFAULT_OFF``. The ``fuse.userns_mounts_disabled=``
+module parameter (on the kernel command line if fuse is built in) sets the
+initial value, for example to 2, before the first mount can happen. It is
+read-only in ``/sys/module/fuse/parameters/``.

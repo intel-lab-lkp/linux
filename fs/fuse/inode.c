@@ -35,7 +35,29 @@ DEFINE_MUTEX(fuse_mutex);
 
 static int set_global_limit(const char *val, const struct kernel_param *kp);
 
-unsigned int fuse_userns_mounts_disabled = FUSE_USERNS_MOUNTS_ALLOWED;
+unsigned int fuse_userns_mounts_disabled =
+	IS_ENABLED(CONFIG_FUSE_USERNS_MOUNTS_DEFAULT_OFF) ?
+	FUSE_USERNS_MOUNTS_REFUSED : FUSE_USERNS_MOUNTS_ALLOWED;
+
+static int set_userns_mounts_disabled(const char *val,
+				      const struct kernel_param *kp)
+{
+	return param_set_uint_minmax(val, kp, FUSE_USERNS_MOUNTS_ALLOWED,
+				     FUSE_USERNS_MOUNTS_LOCKED);
+}
+
+static const struct kernel_param_ops userns_mounts_disabled_ops = {
+	.set = set_userns_mounts_disabled,
+	.get = param_get_uint,
+};
+
+/* Read-only in sysfs: the sysctl is the only runtime interface. */
+module_param_cb(userns_mounts_disabled, &userns_mounts_disabled_ops,
+		&fuse_userns_mounts_disabled, 0444);
+MODULE_PARM_DESC(userns_mounts_disabled,
+		 "Refuse fuse mounts and cuse servers from non-initial user namespaces "
+		 "(0 = allow, 1 = refuse, 2 = refuse until reboot)");
+
 unsigned int fuse_max_pages_limit = 256;
 /* default is no timeout */
 
