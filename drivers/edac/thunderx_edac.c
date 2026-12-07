@@ -42,17 +42,22 @@ struct error_descr {
 };
 
 static void decode_register(char *str, size_t size,
-			   const struct error_descr *descr,
-			   const uint64_t reg)
+			    const struct error_descr *descr,
+			    const uint64_t reg)
 {
-	int ret = 0;
+	int ret;
+
+	if (!size)
+		return;
+
+	*str = '\0';
 
 	while (descr->type && descr->mask && descr->descr) {
 		if (reg & descr->mask) {
-			ret = snprintf(str, size, "\n\t%s, %s",
-				       descr->type == ERR_CORRECTED ?
-					 "Corrected" : "Uncorrected",
-				       descr->descr);
+			ret = scnprintf(str, size, "\n\t%s, %s",
+					descr->type == ERR_CORRECTED ?
+					  "Corrected" : "Uncorrected",
+					descr->descr);
 			str += ret;
 			size -= ret;
 		}
