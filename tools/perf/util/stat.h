@@ -177,6 +177,7 @@ int evlist__alloc_stats(struct perf_stat_config *config,
 void evlist__free_stats(struct evlist *evlist);
 void evlist__reset_stats(struct evlist *evlist);
 void evlist__reset_prev_raw_counts(struct evlist *evlist);
+void evsel__copy_prev_raw_counts(struct evsel *evsel);
 void evlist__copy_prev_raw_counts(struct evlist *evlist);
 void evlist__save_aggr_prev_raw_counts(struct evlist *evlist);
 

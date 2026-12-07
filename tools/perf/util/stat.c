@@ -248,7 +248,7 @@ void evlist__reset_prev_raw_counts(struct evlist *evlist)
 		evsel__reset_prev_raw_counts(evsel);
 }
 
-static void evsel__copy_prev_raw_counts(struct evsel *evsel)
+void evsel__copy_prev_raw_counts(struct evsel *evsel)
 {
 	int nthreads = perf_thread_map__nr(evsel->core.threads);
 
