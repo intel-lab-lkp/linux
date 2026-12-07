@@ -129,6 +129,12 @@ union nvif_outp_inherit_args {
 		__u8 or;
 		__u8 link;
 		__u8 head;
+		__u8 peek;
+		__u8 sync_valid;
+		__u8 nhsync;
+		__u8 nvsync;
+		__u8 depth;
+		__u8 gsp;
 		union {
 			struct {
 				// TODO: Figure out padding, and whether we even want this field
