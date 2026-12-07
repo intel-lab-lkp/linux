@@ -1242,7 +1242,7 @@ static int ov5647_probe(struct i2c_client *client)
 
 	ret = v4l2_async_register_subdev_sensor(sd);
 	if (ret < 0)
-		goto v4l2_subdev_cleanup;
+		goto pm_runtime_cleanup;
 
 	pm_runtime_idle(dev);
 
@@ -1250,7 +1250,9 @@ static int ov5647_probe(struct i2c_client *client)
 
 	return 0;
 
-v4l2_subdev_cleanup:
+pm_runtime_cleanup:
+	pm_runtime_disable(dev);
+	pm_runtime_set_suspended(dev);
 	v4l2_subdev_cleanup(sd);
 power_off:
 	ov5647_power_off(dev);
