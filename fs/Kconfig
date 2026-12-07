@@ -31,6 +31,9 @@ config FS_STACK
 
 config BUFFER_HEAD
 	bool
+	help
+	  Linux uses buffer heads to maintain state about individual filesystem blocks.
+	  HEADS UP Buffer heads are deprecated and new filesystems should use iomap instead.
 
 # old blockdev_direct_IO implementation.  Use iomap for new code instead
 config LEGACY_DIRECT_IO
