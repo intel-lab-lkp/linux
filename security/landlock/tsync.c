@@ -36,7 +36,11 @@ struct tsync_shared_context {
 	/* True if sibling tasks need to set the no_new_privs flag. */
 	bool set_no_new_privs;
 
-	/* An error encountered in preparation step, or 0. */
+	/*
+	 * 0 until the operation is decided, then either TSYNC_COMMIT or the
+	 * first error that a sibling or the calling thread ran into.  It is
+	 * only ever changed from 0, so whoever gets there first decides.
+	 */
 	atomic_t preparation_error;
 
 	/*
@@ -58,6 +62,9 @@ struct tsync_shared_context {
 	atomic_t num_unfinished;
 	struct completion all_finished;
 };
+
+/* The calling thread decided to commit, see tsync_shared_context. */
+#define TSYNC_COMMIT 1
 
 struct tsync_work {
 	struct callback_head work;
@@ -83,7 +90,6 @@ static void restrict_one_thread(struct tsync_shared_context *ctx)
 {
 	const struct landlock_domain *new_dom =
 		landlock_cred(ctx->new_cred)->domain;
-	int err;
 	struct cred *cred = NULL;
 
 	if (current_cred() == ctx->old_cred) {
@@ -105,7 +111,7 @@ static void restrict_one_thread(struct tsync_shared_context *ctx)
 		cred = prepare_creds();
 
 		if (!cred) {
-			atomic_set(&ctx->preparation_error, -ENOMEM);
+			atomic_cmpxchg(&ctx->preparation_error, 0, -ENOMEM);
 
 			/*
 			 * Even on error, we need to adhere to the protocol and
@@ -129,14 +135,18 @@ static void restrict_one_thread(struct tsync_shared_context *ctx)
 		complete_all(&ctx->all_prepared);
 
 	/*
-	 * Wait for signal from calling thread that it's safe to read the
-	 * preparation error now and we are ready to commit (or abort).
+	 * Wait for the calling thread to decide whether we commit or abort.
+	 *
+	 * A sibling that doesn't get to run its task work holds this up for
+	 * as long as it likes, so don't sleep uninterruptibly.  A fatal signal
+	 * kills the calling thread as well, so abort the whole operation
+	 * unless the calling thread already decided to commit it.
 	 */
-	wait_for_completion(&ctx->ready_to_commit);
+	if (wait_for_completion_killable(&ctx->ready_to_commit))
+		atomic_cmpxchg(&ctx->preparation_error, 0, -ERESTARTNOINTR);
 
-	/* Abort the commit if any of the other threads had an error. */
-	err = atomic_read(&ctx->preparation_error);
-	if (err) {
+	/* Abort unless the calling thread decided to commit. */
+	if (atomic_read(&ctx->preparation_error) != TSYNC_COMMIT) {
 		abort_creds(cred);
 		goto out;
 	}
@@ -560,7 +570,7 @@ int landlock_restrict_sibling_threads(const struct cred *old_cred,
 		err = tsync_works_grow_by(&works, newly_discovered_threads,
 					  GFP_KERNEL_ACCOUNT);
 		if (err) {
-			atomic_set(&shared_ctx.preparation_error, err);
+			atomic_cmpxchg(&shared_ctx.preparation_error, 0, err);
 			break;
 		}
 
@@ -595,8 +605,8 @@ int landlock_restrict_sibling_threads(const struct cred *old_cred,
 				 * In case of interruption, we need to retry
 				 * the system call.
 				 */
-				atomic_set(&shared_ctx.preparation_error,
-					   -ERESTARTNOINTR);
+				atomic_cmpxchg(&shared_ctx.preparation_error,
+					       0, -ERESTARTNOINTR);
 
 				/*
 				 * Opportunistic improvement: try to cancel task
@@ -621,9 +631,12 @@ int landlock_restrict_sibling_threads(const struct cred *old_cred,
 
 	/*
 	 * We now have either (a) all sibling threads blocking and in "prepared"
-	 * state in the task work, or (b) the preparation error is set. Ask all
-	 * threads to commit (or abort).
+	 * state in the task work, or (b) the preparation error is set. Decide
+	 * and ask all threads to commit (or abort).  A sibling that gets killed
+	 * while it waits for this aborts the operation only if it gets there
+	 * first.
 	 */
+	err = atomic_cmpxchg(&shared_ctx.preparation_error, 0, TSYNC_COMMIT);
 	complete_all(&shared_ctx.ready_to_commit);
 
 	/*
@@ -635,5 +648,5 @@ int landlock_restrict_sibling_threads(const struct cred *old_cred,
 
 	tsync_works_release(&works);
 	up_write(&current->signal->exec_update_lock);
-	return atomic_read(&shared_ctx.preparation_error);
+	return err;
 }
