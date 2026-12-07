@@ -31,6 +31,20 @@
 	chosen {
 		stdout-path = "serial0:115200n8";
 	};
+
+	firmware {
+		optee {
+			bootph-all;
+		};
+	};
+
+	psci {
+		bootph-some-ram;
+	};
+
+	soc {
+		bootph-all;
+	};
 };
 
 &adc_1 {
@@ -72,6 +86,10 @@
 			st,min-sample-time-ns = <5000>;
 		};
 	};
+};
+
+&bsec {
+	bootph-all;
 };
 
 &ethernet1 {
@@ -176,11 +194,20 @@
 	};
 };
 
+&etzpc {
+	bootph-all;
+};
+
+&flash0 {
+	bootph-all;
+};
+
 &gpioa {
 	gpio-line-names = "", "", "", "",
 			  "", "DHSBC_USB_PWR_CC1", "", "",
 			  "", "", "", "DHSBC_nETH1_RST",
 			  "", "DHCOR_HW-CODING_0", "", "DHSBC_HW-CODE_2";
+	bootph-all;
 };
 
 &gpiob {
@@ -188,6 +215,7 @@
 			  "", "", "", "DHCOR_BT_HOST_WAKE",
 			  "", "", "", "",
 			  "", "DHSBC_nTPM_CS", "", "";
+	bootph-all;
 };
 
 &gpioc {
@@ -195,6 +223,7 @@
 			  "", "", "", "",
 			  "", "", "", "",
 			  "", "", "", "";
+	bootph-all;
 };
 
 &gpiod {
@@ -202,6 +231,7 @@
 			  "", "DHCOR_RAM-CODING_0", "", "",
 			  "", "DHCOR_RAM-CODING_1", "", "",
 			  "", "DHSBC_HW-CODE_1", "", "";
+	bootph-all;
 };
 
 &gpioe {
@@ -209,6 +239,7 @@
 			  "", "", "", "",
 			  "", "DHSBC_nTPM_RST", "", "",
 			  "DHSBC_nTPM_PIRQ", "", "DHCOR_WL_HOST_WAKE", "";
+	bootph-all;
 };
 
 &gpiof {
@@ -216,6 +247,7 @@
 			  "", "", "", "",
 			  "", "", "", "",
 			  "DHCOR_WL_REG_ON", "DHSBC_USB_PWR_CC2", "", "";
+	bootph-all;
 };
 
 &gpiog {
@@ -223,6 +255,7 @@
 			  "", "", "", "",
 			  "DHSBC_nETH2_RST", "DHCOR_BT_DEV_WAKE", "", "",
 			  "DHSBC_ETH1_INTB", "", "", "DHSBC_ETH2_INTB";
+	bootph-all;
 };
 
 &gpioh {
@@ -230,6 +263,7 @@
 			  "", "", "", "",
 			  "", "", "", "",
 			  "", "", "", "";
+	bootph-all;
 };
 
 &gpioi {
@@ -237,6 +271,7 @@
 			  "DHCOR_BT_REG_ON", "DHCOR_PMIC_nINT",
 			  "DHSBC_BOOT0", "DHSBC_BOOT1",
 			  "DHSBC_BOOT2", "DHSBC_USB-C_DATA_VBUS";
+	bootph-all;
 };
 
 &i2c1 { /* Expansion connector: SDA:pin27 SCL:pin28 */
@@ -265,6 +300,10 @@
 	/delete-property/dma-names;
 };
 
+&iwdg2 {
+	bootph-all;
+};
+
 &m_can1 { /* Expansion connector: TX:pin16 RX:pin18 */
 	pinctrl-names = "default", "sleep";
 	pinctrl-0 = <&m_can1_pins_a>;
@@ -279,10 +318,43 @@
 	status = "okay";
 };
 
+&pinctrl {
+	bootph-all;
+};
+
 &pwr_regulators {
 	vdd-supply = <&vdd>;
 	vdd_3v3_usbfs-supply = <&vdd_usb>;
 	status = "okay";
+};
+
+&qspi {
+	bootph-all;
+};
+
+&qspi_bk1_pins_a {
+	bootph-all;
+	pins {
+		bootph-all;
+	};
+};
+
+&qspi_clk_pins_a {
+	bootph-all;
+	pins {
+		bootph-all;
+	};
+};
+
+&qspi_cs1_pins_a {
+	bootph-all;
+	pins {
+		bootph-all;
+	};
+};
+
+&rcc {
+	bootph-all;
 };
 
 &sai1 { /* Expansion connector: SCK-A:pin12 FS-A:pin35 SD-A:pin38 SD-B:pin40 */
@@ -291,6 +363,18 @@
 	pinctrl-names = "default", "sleep";
 	pinctrl-0 = <&sai1a_pins_a &sai1b_pins_a>;
 	pinctrl-1 = <&sai1a_sleep_pins_a &sai1b_sleep_pins_a>;
+};
+
+&scmi {
+	bootph-all;
+};
+
+&scmi_clk {
+	bootph-all;
+};
+
+&scmi_reset {
+	bootph-all;
 };
 
 &scmi_voltd {
@@ -322,6 +406,10 @@
 	status = "disabled";
 };
 
+&syscfg {
+	bootph-all;
+};
+
 &timers5 { /* Expansion connector: CH3:pin31 */
 	/delete-property/dmas;
 	/delete-property/dma-names;
@@ -351,6 +439,21 @@
 	};
 	timer@c {
 		status = "okay";
+	};
+};
+
+&uart4 {
+	bootph-all;
+};
+
+&uart4_pins_b {
+	bootph-all;
+	pins1 {
+		bootph-all;
+	};
+
+	pins2 {
+		bootph-all;
 	};
 };
 
@@ -390,6 +493,7 @@
 };
 
 &usbphyc {
+	bootph-all;
 	status = "okay";
 	vdda1v1-supply = <&reg11>;
 	vdda1v8-supply = <&reg18>;
@@ -434,12 +538,21 @@
 	};
 };
 
+&vdd {
+	bootph-all;
+};
+
+&vdd_ddr {
+	bootph-all;
+};
+
 /* LDO2 is expansion connector 3V3 supply on STM32MP13xx DHCOR DHSBC rev.200 */
 &vdd_ldo2 {
 	regulator-always-on;
 	regulator-boot-on;
 	regulator-min-microvolt = <3300000>;
 	regulator-max-microvolt = <3300000>;
+	bootph-all;
 };
 
 /* LDO5 is carrier board 3V3 supply on STM32MP13xx DHCOR DHSBC rev.200 */
@@ -448,4 +561,17 @@
 	regulator-boot-on;
 	regulator-min-microvolt = <3300000>;
 	regulator-max-microvolt = <3300000>;
+	bootph-all;
+};
+
+&vddcore {
+	bootph-all;
+};
+
+&vddcpu {
+	bootph-all;
+};
+
+&vref_ddr {
+	bootph-all;
 };

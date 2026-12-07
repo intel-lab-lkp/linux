@@ -45,6 +45,12 @@
 		};
 	};
 
+	firmware {
+		optee {
+			bootph-all;
+		};
+	};
+
 	memory@c0000000 {
 		device_type = "memory";
 		reg = <0xc0000000 0x20000000>;
@@ -128,6 +134,14 @@
 		};
 	};
 
+	psci {
+		bootph-some-ram;
+	};
+
+	soc {
+		bootph-all;
+	};
+
 	v3v3_ao: v3v3-ao {
 		compatible = "regulator-fixed";
 		regulator-name = "v3v3_ao";
@@ -170,6 +184,10 @@
 &arm_wdt {
 	timeout-sec = <32>;
 	status = "okay";
+};
+
+&bsec {
+	bootph-all;
 };
 
 &crc1 {
@@ -241,6 +259,46 @@
 			wakeup-source;
 		};
 	};
+};
+
+&etzpc {
+	bootph-all;
+};
+
+&gpioa {
+	bootph-all;
+};
+
+&gpiob {
+	bootph-all;
+};
+
+&gpioc {
+	bootph-all;
+};
+
+&gpiod {
+	bootph-all;
+};
+
+&gpioe {
+	bootph-all;
+};
+
+&gpiof {
+	bootph-all;
+};
+
+&gpiog {
+	bootph-all;
+};
+
+&gpioh {
+	bootph-all;
+};
+
+&gpioi {
+	bootph-all;
 };
 
 &i2c1 {
@@ -378,6 +436,7 @@
 
 &iwdg2 {
 	timeout-sec = <32>;
+	bootph-all;
 	status = "okay";
 };
 
@@ -394,6 +453,14 @@
 	};
 };
 
+&pinctrl {
+	bootph-all;
+};
+
+&rcc {
+	bootph-all;
+};
+
 &rtc {
 	pinctrl-names = "default";
 	pinctrl-0 = <&rtc_rsvd_pins_a>;
@@ -403,6 +470,14 @@
 		pins = "out2_rmp";
 		function = "lsco";
 	};
+};
+
+&scmi {
+	bootph-all;
+};
+
+&scmi_clk {
+	bootph-all;
 };
 
 &scmi_regu {
@@ -426,6 +501,10 @@
 		reg = <VOLTD_SCMI_STPMIC1_PWR_SW2>;
 		regulator-name = "v3v3_sw";
 	};
+};
+
+&scmi_reset {
+	bootph-all;
 };
 
 &sdmmc1 {
@@ -482,6 +561,10 @@
 		reg = <0x1000 0x1000>;
 		pool;
 	};
+};
+
+&syscfg {
+	bootph-all;
 };
 
 &timers3 {
@@ -577,7 +660,19 @@
 	pinctrl-2 = <&uart4_idle_pins_a>;
 	/delete-property/dmas;
 	/delete-property/dma-names;
+	bootph-all;
 	status = "okay";
+};
+
+&uart4_pins_a {
+	bootph-all;
+	pins1 {
+		bootph-all;
+	};
+
+	pins2 {
+		bootph-all;
+	};
 };
 
 &uart8 {
@@ -648,6 +743,7 @@
 };
 
 &usbphyc {
+	bootph-all;
 	status = "okay";
 };
 
