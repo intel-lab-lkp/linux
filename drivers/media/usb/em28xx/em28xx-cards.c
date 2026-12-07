@@ -4024,6 +4024,13 @@ static int em28xx_duplicate_dev(struct em28xx *dev)
 	sec_dev->devno = nr;
 	snprintf(sec_dev->name, 28, "em28xx #%d", nr);
 	sec_dev->dev_next = NULL;
+	/*
+	 * kmemdup() copied the primary's list node, which is not linked yet.
+	 * The secondary is reached through dev->dev_next and is not added to
+	 * em28xx_devlist, so give it a valid empty node that
+	 * em28xx_close_extension() can safely unlink.
+	 */
+	INIT_LIST_HEAD(&sec_dev->devlist);
 	dev->dev_next = sec_dev;
 	return 0;
 }
