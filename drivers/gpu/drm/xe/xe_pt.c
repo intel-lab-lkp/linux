@@ -770,6 +770,7 @@ static u32 xe_pt_target_leaf_level_from_bo(struct xe_device *xe,
  * the main tree at commit time.
  * @num_entries: On output contains the number of @entries used.
  * @clear_pt: Clear the page table entries.
+ * @pt_cleared: Whether the staged page table entries were cleared.
  *
  * This function builds a disconnected page-table tree for a given address
  * range. The tree is connected to the main vm tree for the gpu using
@@ -784,11 +785,12 @@ static int
 xe_pt_stage_bind(struct xe_tile *tile, struct xe_vma *vma,
 		 struct xe_svm_range *range,
 		 struct xe_vm_pgtable_update *entries,
-		 u32 *num_entries, bool clear_pt)
+		 u32 *num_entries, bool clear_pt, bool *pt_cleared)
 {
 	struct xe_device *xe = tile_to_xe(tile);
 	struct xe_bo *bo = xe_vma_bo(vma);
 	struct xe_res_cursor curs = {};
+	struct drm_pagemap_addr inline_addr;
 	struct xe_vm *vm = xe_vma_vm(vma);
 	struct xe_pt_stage_bind_walk xe_walk = {
 		.base = {
@@ -839,9 +841,14 @@ xe_pt_stage_bind(struct xe_tile *tile, struct xe_vma *vma,
 		}
 		if (xe_svm_range_has_dma_mapping(range)) {
 			const struct drm_pagemap_addr *addr;
-			bool contiguous;
+			bool contiguous = false;
 
 			addr = xe_svm_range_first_dma(range, &contiguous);
+			/* Keep inline storage stable after dropping the notifier lock. */
+			if (contiguous) {
+				inline_addr = *addr;
+				addr = &inline_addr;
+			}
 			xe_res_first_dma(addr, 0, xe_svm_range_size(range),
 					 contiguous, &curs);
 			xe_svm_range_debug(range, "BIND PREPARE - MIXED");
@@ -876,13 +883,38 @@ xe_pt_stage_bind(struct xe_tile *tile, struct xe_vma *vma,
 
 	if (!xe_vma_is_null(vma) && !range && !is_purged) {
 		if (xe_vma_is_userptr(vma)) {
+			struct xe_userptr_vma *uvma = to_userptr_vma(vma);
 			const struct drm_pagemap_addr *addr;
-			bool contiguous;
+			bool contiguous = false;
 
-			addr = drm_gpusvm_pages_first_dma(&to_userptr_vma(vma)->userptr.pages,
-							  &contiguous);
+			xe_svm_notifier_lock(vm);
+			if (xe_vma_userptr_check_repin(uvma))
+				addr = NULL;
+			else
+				addr = drm_gpusvm_pages_first_dma(&uvma->userptr.pages,
+								  &contiguous);
+			if (!addr) {
+				xe_svm_notifier_unlock(vm);
+				if (xe_vm_in_fault_mode(vm))
+					return -EAGAIN;
+
+				/* Exec or the rebind worker will repin invalidated userptrs. */
+				xe_walk.clear_pt = true;
+				curs.size = xe_vma_size(vma);
+				goto walk_pt;
+			}
+			if (contiguous) {
+				inline_addr = *addr;
+				addr = &inline_addr;
+			}
 			xe_res_first_dma(addr, 0, xe_vma_size(vma), contiguous,
 					 &curs);
+			/*
+			 * The snapshot protects cursor storage, not the DMA mapping.
+			 * Fault-mode binds recheck validity at pre-commit. Other VMs
+			 * repin and rebind invalidated userptrs before execution.
+			 */
+			xe_svm_notifier_unlock(vm);
 		} else if (xe_bo_is_vram(bo) || xe_bo_is_stolen(bo))
 			xe_res_first(bo->ttm.resource, xe_vma_bo_offset(vma),
 				     xe_vma_size(vma), &curs);
@@ -900,6 +932,7 @@ walk_pt:
 			       &xe_walk.base);
 
 	*num_entries = xe_walk.wupd.num_used_entries;
+	*pt_cleared = xe_walk.clear_pt;
 	return ret;
 }
 
@@ -1291,13 +1324,14 @@ static int
 xe_pt_prepare_bind(struct xe_tile *tile, struct xe_vma *vma,
 		   struct xe_svm_range *range,
 		   struct xe_vm_pgtable_update *entries,
-		   u32 *num_entries, bool invalidate_on_bind)
+		   u32 *num_entries, bool invalidate_on_bind, bool *pt_cleared)
 {
 	int err;
 
 	*num_entries = 0;
+	*pt_cleared = false;
 	err = xe_pt_stage_bind(tile, vma, range, entries, num_entries,
-			       invalidate_on_bind);
+			       invalidate_on_bind, pt_cleared);
 	if (!err)
 		xe_tile_assert(tile, *num_entries);
 
@@ -2168,7 +2202,8 @@ static int bind_op_prepare(struct xe_vm *vm, struct xe_tile *tile,
 		return err;
 
 	err = xe_pt_prepare_bind(tile, vma, NULL, pt_op->entries,
-				 &pt_op->num_entries, invalidate_on_bind);
+				 &pt_op->num_entries, invalidate_on_bind,
+				 &pt_op->pt_cleared);
 	if (!err) {
 		xe_tile_assert(tile, pt_op->num_entries <=
 			       ARRAY_SIZE(pt_op->entries));
@@ -2180,6 +2215,8 @@ static int bind_op_prepare(struct xe_vm *vm, struct xe_tile *tile,
 						 xe_vma_end(vma));
 		incr_current_op(pt_update_ops);
 		pt_update_ops->needs_svm_lock |= xe_vma_is_userptr(vma);
+		pt_update_ops->has_cleared_userptr |=
+			xe_vma_is_userptr(vma) && pt_op->pt_cleared;
 
 		/*
 		 * If rebind, we have to invalidate TLB on !LR vms to invalidate
@@ -2236,7 +2273,7 @@ static int bind_range_prepare(struct xe_vm *vm, struct xe_tile *tile,
 	pt_op->rebind = BIT(tile->id) & range->tile_present;
 
 	err = xe_pt_prepare_bind(tile, vma, range, pt_op->entries,
-				 &pt_op->num_entries, false);
+				 &pt_op->num_entries, false, &pt_op->pt_cleared);
 	if (!err) {
 		xe_tile_assert(tile, pt_op->num_entries <=
 			       ARRAY_SIZE(pt_op->entries));
@@ -2484,6 +2521,7 @@ xe_pt_update_ops_init(struct xe_vm_pgtable_update_ops *pt_update_ops)
 	pt_update_ops->last = 0x0ull;
 	pt_update_ops->needs_svm_lock = false;
 	pt_update_ops->needs_invalidation = false;
+	pt_update_ops->has_cleared_userptr = false;
 	xe_page_reclaim_list_init(&pt_update_ops->prl);
 }
 
@@ -2871,7 +2909,8 @@ xe_pt_update_ops_run(struct xe_device *xe, struct xe_vma_ops *vops)
 			xe_pt_commit(pt_op->vma, pt_op->entries,
 				     pt_op->num_entries,
 				     &pt_update_ops->pt_job_ops->deferred);
-			pt_op->vma = NULL;	/* skip in xe_pt_update_ops_abort */
+			if (!pt_update_ops->has_cleared_userptr)
+				pt_op->vma = NULL; /* skip in xe_pt_update_ops_abort */
 			tile_mask |= BIT(tile->id);
 		}
 	}
@@ -2905,6 +2944,40 @@ xe_pt_update_ops_run(struct xe_device *xe, struct xe_vma_ops *vops)
 			op_commit(vops->vm, op, ifences,
 				  XE_CPU_BIND_INVAL_JOB_COUNT, usage,
 				  tile_mask);
+	}
+
+	/*
+	 * Only batches with cleared userptr PTEs need this pass.
+	 * op_commit() assumes a normal bind installed valid PTEs. Restore the
+	 * actual userptr state from the staged operations, in operation order,
+	 * before releasing the notifier lock. With shared page tables, tile 0
+	 * determines the state for all tiles.
+	 */
+	for_each_tile(tile, xe, j) {
+		struct xe_vm_pgtable_update_ops *pt_update_ops =
+			&vops->pt_update_ops[j];
+		u8 mask = xe->info.has_pt_mirror ? BIT(tile->id) : tile_mask;
+
+		if (pt_mirroring_disabled_for_tile(vm, j) ||
+		    !pt_update_ops->has_cleared_userptr)
+			continue;
+
+		for (i = 0; i < get_current_op(pt_update_ops); ++i) {
+			struct xe_vm_pgtable_update_op *pt_op =
+				to_pt_op(pt_update_ops, i);
+			struct xe_vma *vma = pt_op->vma;
+
+			if (pt_op->bind && xe_vma_is_userptr(vma)) {
+				/* Pairs with READ_ONCE in xe_vm_has_valid_gpu_mapping(). */
+				if (pt_op->pt_cleared)
+					WRITE_ONCE(vma->tile_invalidated,
+						   vma->tile_invalidated | mask);
+				else
+					WRITE_ONCE(vma->tile_invalidated,
+						   vma->tile_invalidated & ~mask);
+			}
+			pt_op->vma = NULL; /* skip in xe_pt_update_ops_abort */
+		}
 	}
 
 	if (needs_svm_lock)
