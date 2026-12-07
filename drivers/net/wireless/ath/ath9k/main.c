@@ -1336,6 +1336,11 @@ static int ath9k_add_interface(struct ieee80211_hw *hw,
 	struct ath_node *an = &avp->mcast_node;
 
 	mutex_lock(&sc->mutex);
+	if (ath9k_uses_beacons(vif->type) && list_empty(&sc->beacon.bbuf)) {
+		mutex_unlock(&sc->mutex);
+		return -ENOBUFS;
+	}
+
 	if (IS_ENABLED(CONFIG_ATH9K_TX99)) {
 		if (sc->cur_chan->nvifs >= 1) {
 			mutex_unlock(&sc->mutex);
@@ -1389,6 +1394,12 @@ static int ath9k_change_interface(struct ieee80211_hw *hw,
 	if (IS_ENABLED(CONFIG_ATH9K_TX99)) {
 		mutex_unlock(&sc->mutex);
 		return -EOPNOTSUPP;
+	}
+
+	if (!ath9k_uses_beacons(vif->type) && ath9k_uses_beacons(new_type) &&
+	    list_empty(&sc->beacon.bbuf)) {
+		mutex_unlock(&sc->mutex);
+		return -ENOBUFS;
 	}
 
 	ath_dbg(common, CONFIG, "Change Interface\n");
