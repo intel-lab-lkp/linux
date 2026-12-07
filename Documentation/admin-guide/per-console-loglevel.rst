@@ -251,4 +251,13 @@ the task dump from ``sysrq-t``, are not filtered by a per-console loglevel
 below the global loglevel. A console with a quiet loglevel of its own still
 gets them, and a console with a higher loglevel uses that level for them.
 
+Deprecated
+~~~~~~~~~~
+
+* ``kernel.printk`` sysctl: this takes four values, setting
+  ``kernel.console_loglevel``, ``kernel.default_message_loglevel``, the minimum
+  console loglevel, and a fourth unused value. The interface is generally
+  considered to be quite confusing, doesn't perform checks on the values given,
+  and is unaware of per-console loglevel semantics.
+
 Chris Down <chris@chrisdown.name>, 30-November-2026

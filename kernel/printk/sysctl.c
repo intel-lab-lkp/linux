@@ -73,13 +73,21 @@ static int proc_dointvec_console_loglevel(const struct ctl_table *table,
 				  do_proc_int_conv_console_loglevel);
 }
 
+static int proc_dointvec_printk_deprecated(const struct ctl_table *table, int dir,
+					   void *buffer, size_t *lenp, loff_t *ppos)
+{
+	pr_warn_once("printk: The kernel.printk sysctl is deprecated. Consider using kernel.console_loglevel or kernel.default_message_loglevel instead.\n");
+
+	return proc_dointvec(table, dir, buffer, lenp, ppos);
+}
+
 static const struct ctl_table printk_sysctls[] = {
 	{
 		.procname	= "printk",
 		.data		= &console_loglevel,
 		.maxlen		= 4*sizeof(int),
 		.mode		= 0644,
-		.proc_handler	= proc_dointvec,
+		.proc_handler	= proc_dointvec_printk_deprecated,
 	},
 	{
 		.procname	= "printk_ratelimit",
