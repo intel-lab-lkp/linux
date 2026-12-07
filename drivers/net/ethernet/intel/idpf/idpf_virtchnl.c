@@ -3359,9 +3359,14 @@ int idpf_vport_alloc_vec_indexes(struct idpf_vport *vport,
 	num_alloc_vecs = idpf_req_rel_vector_indexes(vport->adapter,
 						     rsrc->q_vector_idxs,
 						     &vec_info);
-	if (num_alloc_vecs <= 0) {
+	if (num_alloc_vecs <= IDPF_RESERVED_VECS) {
 		dev_err(&vport->adapter->pdev->dev, "Vector distribution failed: %d\n",
 			num_alloc_vecs);
+		vec_info.num_req_vecs = 0;
+		vec_info.num_curr_vecs = num_alloc_vecs;
+		idpf_req_rel_vector_indexes(vport->adapter, rsrc->q_vector_idxs,
+					    &vec_info);
+		rsrc->num_q_vectors = 0;
 		return -EINVAL;
 	}
 
@@ -3424,7 +3429,9 @@ int idpf_vport_init(struct idpf_vport *vport, struct idpf_vport_max_q *max_q)
 	idpf_vport_init_num_qs(vport, vport_msg, rsrc);
 	idpf_vport_calc_num_q_desc(vport, rsrc);
 	idpf_vport_calc_num_q_groups(rsrc);
-	idpf_vport_alloc_vec_indexes(vport, rsrc);
+	err = idpf_vport_alloc_vec_indexes(vport, rsrc);
+	if (err)
+		goto free_qreg_chunks;
 
 	vport->crc_enable = adapter->crc_enable;
 
@@ -3442,6 +3449,11 @@ int idpf_vport_init(struct idpf_vport *vport, struct idpf_vport_max_q *max_q)
 	INIT_WORK(&vport->tstamp_task, idpf_tstamp_task);
 
 	return 0;
+
+free_qreg_chunks:
+	idpf_vport_deinit_queue_reg_chunks(vport_config);
+
+	return err;
 }
 
 /**

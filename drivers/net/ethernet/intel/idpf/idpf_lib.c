@@ -276,7 +276,7 @@ int idpf_req_rel_vector_indexes(struct idpf_adapter *adapter,
 		 * default pool of the stack, use them for default vports
 		 */
 		j = vec_info->index * IDPF_MIN_Q_VEC + IDPF_MBX_Q_VEC;
-		for (i = 0; i < IDPF_MIN_Q_VEC; i++) {
+		for (i = 0; i < IDPF_MIN_Q_VEC && num_req_vecs > 0; i++) {
 			q_vector_idxs[num_alloc_vecs++] = stack->vec_idx[j++];
 			num_req_vecs--;
 		}
@@ -2120,8 +2120,13 @@ int idpf_initiate_soft_reset(struct idpf_vport *vport,
 	 */
 	memcpy(vport, new_vport, offsetof(struct idpf_vport, link_up));
 
-	if (reset_cause == IDPF_SR_Q_CHANGE)
-		idpf_vport_alloc_vec_indexes(vport, &vport->dflt_qv_rsrc);
+	if (reset_cause == IDPF_SR_Q_CHANGE) {
+		err = idpf_vport_alloc_vec_indexes(vport,
+						   &vport->dflt_qv_rsrc);
+		if (err)
+			/* Do not attempt to reopen */
+			goto free_vport;
+	}
 
 	err = idpf_set_real_num_queues(vport);
 	if (err)
