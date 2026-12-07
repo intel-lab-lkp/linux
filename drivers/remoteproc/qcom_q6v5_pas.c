@@ -22,6 +22,7 @@
 #include <linux/platform_device.h>
 #include <linux/pm_domain.h>
 #include <linux/pm_runtime.h>
+#include <linux/suspend.h>
 #include <linux/firmware/qcom/qcom_pas.h>
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/regulator/consumer.h>
@@ -146,6 +147,8 @@ struct qcom_pas {
 	struct qcom_pas_context *dtb_pas_ctx;
 
 	struct qmi_tmd_client *tmd_inst;
+
+	struct list_head node;
 };
 
 static void qcom_pas_segment_dump(struct rproc *rproc,
@@ -922,6 +925,215 @@ static int qcom_pas_setup_tmd(struct qcom_pas *pas, const struct qcom_pas_data *
 	return 0;
 }
 
+static LIST_HEAD(qcom_pas_list);
+/* Protects the lists below, except the rebind one, and the hibernation state */
+static DEFINE_MUTEX(qcom_pas_list_lock);
+
+struct qcom_pas_unbound {
+	struct list_head node;
+	struct device *dev;
+};
+
+/* Remote processors to bind again once the hibernation is over */
+static LIST_HEAD(qcom_pas_unbound_list);
+
+/* Platform devices that had a driver before the remote processors were unbound */
+static LIST_HEAD(qcom_pas_rebind_list);
+
+/* Set while the remote processors are unbound for a hibernation */
+static bool qcom_pas_hibernating;
+
+/* What went wrong while unbinding the remote processors, if anything */
+static int qcom_pas_hibernation_err;
+
+static int qcom_pas_unbound_add(struct list_head *list, struct device *dev)
+{
+	struct qcom_pas_unbound *unbound;
+
+	unbound = kzalloc_obj(*unbound);
+	if (!unbound)
+		return -ENOMEM;
+
+	unbound->dev = get_device(dev);
+	list_add_tail(&unbound->node, list);
+
+	return 0;
+}
+
+static int qcom_pas_note_bound(struct device *dev, void *data)
+{
+	if (!dev->driver)
+		return 0;
+
+	return qcom_pas_unbound_add(&qcom_pas_rebind_list, dev);
+}
+
+/*
+ * Make the remote processor known to the hibernation notifier. If the remote
+ * processors have been unbound for a hibernation already, it is too late for
+ * this one to be unbound with them, so have it probed again once the
+ * hibernation is over instead.
+ */
+static int qcom_pas_list_add(struct qcom_pas *pas)
+{
+	struct qcom_pas_unbound *unbound;
+	int ret;
+
+	guard(mutex)(&qcom_pas_list_lock);
+
+	if (!qcom_pas_hibernating) {
+		list_add_tail(&pas->node, &qcom_pas_list);
+		return 0;
+	}
+
+	list_for_each_entry(unbound, &qcom_pas_unbound_list, node) {
+		if (unbound->dev == pas->dev)
+			return -EPROBE_DEFER;
+	}
+
+	ret = qcom_pas_unbound_add(&qcom_pas_unbound_list, pas->dev);
+
+	return ret ?: -EPROBE_DEFER;
+}
+
+/*
+ * A hibernation image is restored after a power cycle, by a kernel that may
+ * have started or attached to the remote processors itself. Neither the
+ * processors nor the shared memory, smp2p and GLINK state they use match what
+ * the image remembers, so make sure the image holds no session with a remote
+ * processor.
+ *
+ * Before the image is created, and before the kernel that loads it jumps into
+ * it, unbind the remote processors. That stops the ones we started, after
+ * unbinding the devices that depend on what they provide, like the audio
+ * macros using the clocks of the ADSP. The ones we attached to are detached
+ * from instead, by the remove callback, so that they are not stopped. Once the
+ * restored kernel runs again, bind them again, which also probes their
+ * consumers again.
+ */
+static int qcom_pas_hibernation_unbind(void)
+{
+	struct qcom_pas_unbound *unbound, *tmp;
+	struct qcom_pas *pas;
+	LIST_HEAD(unbinding);
+	int ret;
+
+	/* Remember which platform devices have a driver now */
+	ret = bus_for_each_dev(&platform_bus_type, NULL, NULL, qcom_pas_note_bound);
+	if (ret)
+		return ret;
+
+	scoped_guard(mutex, &qcom_pas_list_lock) {
+		/* A remote processor probed from here on is not to be bound */
+		qcom_pas_hibernating = true;
+		qcom_pas_hibernation_err = 0;
+
+		list_for_each_entry(pas, &qcom_pas_list, node) {
+			ret = qcom_pas_unbound_add(&unbinding, pas->dev);
+			if (ret)
+				break;
+		}
+	}
+
+	/*
+	 * Not under the lock, which the remove callback takes. A device still
+	 * being probed holds its device lock, so this waits for it.
+	 */
+	if (!ret) {
+		list_for_each_entry(unbound, &unbinding, node)
+			device_release_driver(unbound->dev);
+	}
+
+	scoped_guard(mutex, &qcom_pas_list_lock) {
+		list_splice_tail_init(&unbinding, &qcom_pas_unbound_list);
+		if (!ret)
+			ret = qcom_pas_hibernation_err;
+	}
+
+	if (ret)
+		return ret;
+
+	/* Keep only those which lost their driver along the way */
+	list_for_each_entry_safe(unbound, tmp, &qcom_pas_rebind_list, node) {
+		if (!unbound->dev->driver)
+			continue;
+		list_del(&unbound->node);
+		put_device(unbound->dev);
+		kfree(unbound);
+	}
+
+	return 0;
+}
+
+static void qcom_pas_hibernation_bind(void)
+{
+	struct qcom_pas_unbound *unbound, *tmp;
+	LIST_HEAD(binding);
+	int ret;
+
+	scoped_guard(mutex, &qcom_pas_list_lock) {
+		qcom_pas_hibernating = false;
+		list_splice_init(&qcom_pas_unbound_list, &binding);
+	}
+
+	list_for_each_entry_safe(unbound, tmp, &binding, node) {
+		ret = device_attach(unbound->dev);
+		if (ret < 0 && ret != -EPROBE_DEFER)
+			dev_err(unbound->dev, "failed to bind after hibernation: %d\n",
+				ret);
+
+		list_del(&unbound->node);
+		put_device(unbound->dev);
+		kfree(unbound);
+	}
+
+	/*
+	 * Binding the remote processors again binds the devices depending on
+	 * them again as well, but not necessarily those which depend on those
+	 * in turn: a device unbound before its supplier through a link of its
+	 * own, like a SoundWire controller using the clocks of a LPASS macro,
+	 * is not probed again when the supplier comes back. Give every device
+	 * that lost its driver another chance.
+	 */
+	list_for_each_entry_safe(unbound, tmp, &qcom_pas_rebind_list, node) {
+		if (!unbound->dev->driver) {
+			ret = device_attach(unbound->dev);
+			if (ret < 0 && ret != -EPROBE_DEFER)
+				dev_warn(unbound->dev, "failed to bind after hibernation: %d\n",
+					 ret);
+		}
+		list_del(&unbound->node);
+		put_device(unbound->dev);
+		kfree(unbound);
+	}
+}
+
+static int qcom_pas_pm_notify(struct notifier_block *nb, unsigned long action,
+			      void *data)
+{
+	int ret = 0;
+
+	switch (action) {
+	case PM_HIBERNATION_PREPARE:
+	case PM_RESTORE_PREPARE:
+		ret = qcom_pas_hibernation_unbind();
+		/* A notifier that fails is not told that the hibernation is over */
+		if (ret)
+			qcom_pas_hibernation_bind();
+		break;
+	case PM_POST_HIBERNATION:
+	case PM_POST_RESTORE:
+		qcom_pas_hibernation_bind();
+		break;
+	}
+
+	return notifier_from_errno(ret);
+}
+
+static struct notifier_block qcom_pas_pm_nb = {
+	.notifier_call = qcom_pas_pm_notify,
+};
+
 static int qcom_pas_probe(struct platform_device *pdev)
 {
 	const struct qcom_pas_data *desc;
@@ -1049,9 +1261,13 @@ static int qcom_pas_probe(struct platform_device *pdev)
 	if (ret)
 		goto remove_ssr_sysmon;
 
-	ret = rproc_add(rproc);
+	ret = qcom_pas_list_add(pas);
 	if (ret)
 		goto remove_setup_tmd;
+
+	ret = rproc_add(rproc);
+	if (ret)
+		goto remove_from_list;
 
 	node = of_get_compatible_child(pdev->dev.of_node, "qcom,bam-dmux");
 	pas->bam_dmux = of_platform_device_create(node, NULL, &pdev->dev);
@@ -1059,6 +1275,9 @@ static int qcom_pas_probe(struct platform_device *pdev)
 
 	return 0;
 
+remove_from_list:
+	scoped_guard(mutex, &qcom_pas_list_lock)
+		list_del(&pas->node);
 remove_setup_tmd:
 	if (pas->tmd_inst)
 		qmi_tmd_exit(pas->tmd_inst);
@@ -1084,9 +1303,35 @@ free_rproc:
 static void qcom_pas_remove(struct platform_device *pdev)
 {
 	struct qcom_pas *pas = platform_get_drvdata(pdev);
+	bool hibernating;
+	int ret;
+
+	scoped_guard(mutex, &qcom_pas_list_lock) {
+		list_del(&pas->node);
+		hibernating = qcom_pas_hibernating;
+	}
 
 	if (pas->bam_dmux)
 		of_platform_device_destroy(&pas->bam_dmux->dev, NULL);
+
+	/*
+	 * A remote processor we attached to has to keep running across a
+	 * hibernation, there may be no firmware to start it again with. Let go
+	 * of it now that the devices depending on it are unbound, so that
+	 * rproc_del() does not stop it. If that fails, it is stopped below and
+	 * the hibernation is given up on.
+	 */
+	if (hibernating && pas->rproc->state == RPROC_ATTACHED) {
+		ret = rproc_detach(pas->rproc);
+		/* Someone else may still hold the remote processor */
+		if (!ret && pas->rproc->state == RPROC_ATTACHED)
+			ret = -EBUSY;
+		if (ret) {
+			dev_err(pas->dev, "failed to detach for hibernation: %d\n", ret);
+			scoped_guard(mutex, &qcom_pas_list_lock)
+				qcom_pas_hibernation_err = ret;
+		}
+	}
 
 	rproc_del(pas->rproc);
 
@@ -2123,6 +2368,27 @@ static struct platform_driver qcom_pas_driver = {
 	},
 };
 
-module_platform_driver(qcom_pas_driver);
+static int __init qcom_pas_init(void)
+{
+	int ret;
+
+	ret = register_pm_notifier(&qcom_pas_pm_nb);
+	if (ret)
+		return ret;
+
+	ret = platform_driver_register(&qcom_pas_driver);
+	if (ret)
+		unregister_pm_notifier(&qcom_pas_pm_nb);
+
+	return ret;
+}
+module_init(qcom_pas_init);
+
+static void __exit qcom_pas_exit(void)
+{
+	platform_driver_unregister(&qcom_pas_driver);
+	unregister_pm_notifier(&qcom_pas_pm_nb);
+}
+module_exit(qcom_pas_exit);
 MODULE_DESCRIPTION("Qualcomm Peripheral Authentication Service remoteproc driver");
 MODULE_LICENSE("GPL v2");
