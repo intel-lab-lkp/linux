@@ -263,6 +263,7 @@
 	mmc-pwrseq = <&usdhc2_pwrseq>;
 	bus-width = <4>;
 	non-removable;
+	cap-power-off-card;
 	status = "okay";
 
 	brcmf: wifi@1 {
