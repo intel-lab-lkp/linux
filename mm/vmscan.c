@@ -235,6 +235,35 @@ static void flush_reclaim_state(struct scan_control *sc)
 	}
 }
 
+/*
+ * Demoted folios stay charged, so demotion for a memcg at its memory limit does
+ * not reduce the memcg's usage. Prefer swap over demotions when the node has
+ * more free pages than the promotion watermark, plus one extra step. The extra
+ * extra step keeps a node that kswapd just balanced from counting as having
+ * room. Proactive reclaim and memcgs that cannot swap still demote.
+ */
+static bool prefer_swap_to_demotion(pg_data_t *pgdat, struct scan_control *sc,
+				    struct mem_cgroup *memcg)
+{
+	struct zone *zone;
+	int z;
+
+	if (!sc || !cgroup_reclaim(sc) || sc->proactive || !memcg)
+		return false;
+	if (mem_cgroup_get_nr_swap_pages(memcg) <= 0)
+		return false;
+
+	for_each_managed_zone_pgdat(zone, pgdat, z, ZONE_MOVABLE) {
+		unsigned long promo = promo_wmark_pages(zone);
+		unsigned long mark = promo + (promo - high_wmark_pages(zone));
+
+		if (zone_watermark_ok(zone, 0, mark, ZONE_MOVABLE, 0))
+			return true;
+	}
+
+	return false;
+}
+
 static bool can_demote(int nid, struct scan_control *sc,
 		       struct mem_cgroup *memcg)
 {
@@ -248,6 +277,9 @@ static bool can_demote(int nid, struct scan_control *sc,
 
 	node_get_allowed_targets(pgdat, &allowed_mask);
 	if (nodes_empty(allowed_mask))
+		return false;
+
+	if (prefer_swap_to_demotion(pgdat, sc, memcg))
 		return false;
 
 	/* Filter out nodes that are not in cgroup's mems_allowed. */
