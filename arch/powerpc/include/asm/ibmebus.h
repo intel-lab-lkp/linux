@@ -42,7 +42,6 @@
 
 #include <linux/device.h>
 #include <linux/interrupt.h>
-#include <linux/mod_devicetable.h>
 #include <linux/of_device.h>
 #include <linux/of_platform.h>
 
