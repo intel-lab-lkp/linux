@@ -317,6 +317,7 @@ static void nft_meta_pktinfo_may_update(struct nft_pktinfo *pkt)
 {
 	struct sk_buff *skb = pkt->skb;
 	struct vlan_ethhdr *veth;
+	bool valid = true;
 	__be16 ethertype;
 	int nhoff;
 
@@ -347,18 +348,23 @@ static void nft_meta_pktinfo_may_update(struct nft_pktinfo *pkt)
 	nhoff += skb_network_offset(skb);
 	switch (ethertype) {
 	case htons(ETH_P_IP):
-		if (__nft_set_pktinfo_ipv4_validate(pkt, nhoff))
+		if (__nft_set_pktinfo_ipv4_validate(pkt, nhoff)) {
 			nft_set_pktinfo_unspec(pkt);
+			valid = false;
+		}
 		break;
 	case htons(ETH_P_IPV6):
-		if (__nft_set_pktinfo_ipv6_validate(pkt, nhoff))
+		if (__nft_set_pktinfo_ipv6_validate(pkt, nhoff)) {
 			nft_set_pktinfo_unspec(pkt);
+			valid = false;
+		}
 		break;
 	default:
 		break;
 	}
 
-	pkt->ethertype = ethertype;
+	if (valid)
+		pkt->ethertype = ethertype;
 }
 
 void nft_meta_get_eval(const struct nft_expr *expr,
