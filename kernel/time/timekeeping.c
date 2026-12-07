@@ -3744,33 +3744,35 @@ static int aux_clock_set(const clockid_t id, const struct timespec64 *tnew)
 
 	aux_tks = &aux_tkd->shadow_timekeeper;
 
-	guard(raw_spinlock_irq)(&tk_core_lock);
-	if (!timekeeper_is_clock_valid(aux_tks))
-		return -ENODEV;
+	scoped_guard(raw_spinlock_irq, &tk_core_lock) {
+		if (!timekeeper_is_clock_valid(aux_tks))
+			return -ENODEV;
 
-	/* Forward the timekeeper base time */
-	timekeeping_forward_now(aux_tks);
-	/*
-	 * Get the updated base time. tkr_mono.base has not been
-	 * updated yet, so do that first. That makes the update
-	 * in timekeeping_update_from_shadow() redundant, but
-	 * that's harmless. After that @tnow can be calculated
-	 * by using tkr_mono::cycle_last, which has been set
-	 * by timekeeping_forward_now().
-	 */
-	tk_update_ktime_data(aux_tks);
-	nsecs = timekeeping_cycles_to_ns(&aux_tks->tkr_mono, aux_tks->tkr_mono.cycle_last);
-	tnow = ktime_add(aux_tks->tkr_mono.base, nsecs);
+		/* Forward the timekeeper base time */
+		timekeeping_forward_now(aux_tks);
+		/*
+		 * Get the updated base time. tkr_mono.base has not been
+		 * updated yet, so do that first. That makes the update
+		 * in timekeeping_update_from_shadow() redundant, but
+		 * that's harmless. After that @tnow can be calculated
+		 * by using tkr_mono::cycle_last, which has been set
+		 * by timekeeping_forward_now().
+		 */
+		tk_update_ktime_data(aux_tks);
+		nsecs = timekeeping_cycles_to_ns(&aux_tks->tkr_mono, aux_tks->tkr_mono.cycle_last);
+		tnow = ktime_add(aux_tks->tkr_mono.base, nsecs);
 
-	/*
-	 * Calculate the new AUX offset as delta to @tnow ("monotonic").
-	 * That avoids all the tk::xtime back and forth conversions as
-	 * xtime ("realtime") is not applicable for auxiliary clocks and
-	 * kept in sync with "monotonic".
-	 */
-	tk_update_aux_offs(aux_tks, ktime_sub(timespec64_to_ktime(*tnew), tnow));
+		/*
+		 * Calculate the new AUX offset as delta to @tnow ("monotonic").
+		 * That avoids all the tk::xtime back and forth conversions as
+		 * xtime ("realtime") is not applicable for auxiliary clocks and
+		 * kept in sync with "monotonic".
+		 */
+		tk_update_aux_offs(aux_tks, ktime_sub(timespec64_to_ktime(*tnew), tnow));
 
-	timekeeping_update_from_shadow(aux_tkd, TK_UPDATE_ALL);
+		timekeeping_update_from_shadow(aux_tkd, TK_UPDATE_ALL);
+	}
+
 	return 0;
 }
 
@@ -3805,35 +3807,37 @@ static void aux_clock_enable(clockid_t id)
 	struct timekeeper *aux_tks = &aux_tkd->shadow_timekeeper;
 
 	/* Prevent the core timekeeper from changing. */
-	guard(raw_spinlock_irq)(&tk_core_lock);
+	scoped_guard(raw_spinlock_irq, &tk_core_lock) {
 
-	/* Remove leftovers of a previous registration */
-	memset(aux_tks, 0, sizeof(*aux_tks));
-	/* Restore the timekeeper id */
-	aux_tks->id = aux_tkd->timekeeper.id;
-	/* Setup the timekeeper based on the current system clocksource */
-	tk_setup_internals(aux_tks, tkr_raw->clock);
-	/* Reset to the core timekeeper sequence value */
-	aux_tks->mult_was_set_seq = tk_core.shadow_timekeeper.mult_was_set_seq;
+		/* Remove leftovers of a previous registration */
+		memset(aux_tks, 0, sizeof(*aux_tks));
+		/* Restore the timekeeper id */
+		aux_tks->id = aux_tkd->timekeeper.id;
+		/* Setup the timekeeper based on the current system clocksource */
+		tk_setup_internals(aux_tks, tkr_raw->clock);
+		/* Reset to the core timekeeper sequence value */
+		aux_tks->mult_was_set_seq = tk_core.shadow_timekeeper.mult_was_set_seq;
 
-	/* Mark it valid and set it live */
-	aux_tks->clock_valid = true;
-	timekeeping_update_from_shadow(aux_tkd, TK_UPDATE_ALL);
+		/* Mark it valid and set it live */
+		aux_tks->clock_valid = true;
+		timekeeping_update_from_shadow(aux_tkd, TK_UPDATE_ALL);
 
-	/*
-	 * Mark it active before tk_core.lock is dropped, so that any later
-	 * clocksource change rebinds it in tk_aux_update_clocksource().
-	 */
-	set_bit(id - CLOCK_AUX, &aux_timekeepers);
+		/*
+		 * Mark it active before tk_core.lock is dropped, so that any later
+		 * clocksource change rebinds it in tk_aux_update_clocksource().
+		 */
+		set_bit(id - CLOCK_AUX, &aux_timekeepers);
+	}
 }
 
 static void aux_clock_disable(clockid_t id)
 {
 	struct tk_data *aux_tkd = aux_get_tk_data(id);
 
-	guard(raw_spinlock_irq)(&tk_core_lock);
-	aux_tkd->shadow_timekeeper.clock_valid = false;
-	timekeeping_update_from_shadow(aux_tkd, TK_UPDATE_ALL);
+	scoped_guard(raw_spinlock_irq, &tk_core_lock) {
+		aux_tkd->shadow_timekeeper.clock_valid = false;
+		timekeeping_update_from_shadow(aux_tkd, TK_UPDATE_ALL);
+	}
 }
 
 static DEFINE_MUTEX(aux_clock_mutex);
