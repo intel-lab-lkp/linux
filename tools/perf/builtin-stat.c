@@ -2408,13 +2408,19 @@ static int __cmd_report(int argc, const char **argv)
 	perf_stat.tool.stat		= perf_event__process_stat_event;
 	perf_stat.tool.stat_round	= process_stat_round_event;
 
+	/*
+	 * The session creates its own evlist. If perf_session__new() fails,
+	 * cmd_stat() returns without releasing the initial evlist, so drop
+	 * it here.
+	 */
+	evlist__put(evsel_list);
+
 	session = perf_session__new(&perf_stat.data, &perf_stat.tool);
 	if (IS_ERR(session))
 		return PTR_ERR(session);
 
 	perf_stat.session  = session;
 	stat_config.output = stderr;
-	evlist__put(evsel_list);
 	evsel_list         = session->evlist;
 
 	ret = perf_session__process_events(session);
