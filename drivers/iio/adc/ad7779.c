@@ -301,20 +301,20 @@ static int ad7779_set_sampling_frequency(struct ad7779_state *st,
 		 */
 		decimal = ((mult_frac(div, KILO, freq_khz) - dec * KILO) << 16)
 			  / KILO;
-		ret = ad7779_spi_write(st, AD7779_REG_SRC_N_MSB,
+		ret = ad7779_spi_write(st, AD7779_REG_SRC_IF_MSB,
 				       FIELD_GET(AD7779_FREQ_MSB_MSK, decimal));
 		if (ret)
 			return ret;
-		ret = ad7779_spi_write(st, AD7779_REG_SRC_N_LSB,
+		ret = ad7779_spi_write(st, AD7779_REG_SRC_IF_LSB,
 				       FIELD_GET(AD7779_FREQ_LSB_MSK, decimal));
 		if (ret)
 			return ret;
 	} else {
-		ret = ad7779_spi_write(st, AD7779_REG_SRC_N_MSB,
+		ret = ad7779_spi_write(st, AD7779_REG_SRC_IF_MSB,
 				       FIELD_GET(AD7779_FREQ_MSB_MSK, 0x0));
 		if (ret)
 			return ret;
-		ret = ad7779_spi_write(st, AD7779_REG_SRC_N_LSB,
+		ret = ad7779_spi_write(st, AD7779_REG_SRC_IF_LSB,
 				       FIELD_GET(AD7779_FREQ_LSB_MSK, 0x0));
 		if (ret)
 			return ret;
