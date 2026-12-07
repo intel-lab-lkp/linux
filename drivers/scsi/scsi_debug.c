@@ -5725,9 +5725,6 @@ static int resp_comp_write(struct scsi_cmnd *scp,
 	    (cmd[1] & 0xe0) == 0)
 		sdev_printk(KERN_ERR, scp->device, "Unprotected WR "
 			    "to DIF device\n");
-	ret = check_device_access_params(scp, lba, num, false);
-	if (ret)
-		return ret;
 	dnum = 2 * num;
 	arr = kcalloc(lb_size, dnum, GFP_ATOMIC);
 	if (NULL == arr) {
@@ -5745,6 +5742,9 @@ static int resp_comp_write(struct scsi_cmnd *scp,
 			    dnum * lb_size, ret);
 
 	sdeb_meta_write_lock(sip);
+	retval = check_device_access_params(scp, lba, num, true);
+	if (retval)
+		goto cleanup_meta_unlock;
 	sdeb_data_write_lock(sip);
 	if (!comp_write_worker(sip, lba, num, arr, false)) {
 		mk_sense_buffer(scp, MISCOMPARE,
@@ -5756,8 +5756,11 @@ static int resp_comp_write(struct scsi_cmnd *scp,
 	/* Cover sip->map_storep (which map_region() sets) with the meta lock */
 	if (scsi_debug_lbp())
 		map_region(sip, lba, num);
+	if (sdebug_dev_is_zoned(devip))
+		zbc_inc_wp(devip, lba, num);
 cleanup_unlock:
 	sdeb_data_write_unlock(sip);
+cleanup_meta_unlock:
 	sdeb_meta_write_unlock(sip);
 cleanup_free:
 	kfree(arr);
