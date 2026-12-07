@@ -355,7 +355,7 @@ static struct rsi *rsi_update(struct cache_detail *cd, struct rsi *new, struct r
 #define	RSC_HASHBITS	10
 #define	RSC_HASHMAX	(1<<RSC_HASHBITS)
 
-#define GSS_SEQ_WIN	128
+#define GSS_SEQ_WIN	1024
 
 struct gss_svc_seq_data {
 	/* highest seq number seen so far: */
