@@ -743,6 +743,7 @@ static int inode_getblk(struct inode *inode, struct udf_map_rq *map)
 	udf_pblk_t goal = 0, pgoal = 0;
 	int lastblock = 0;
 	bool isBeyondEOF = false;
+	bool newblock_allocated = false;
 	int ret = 0;
 
 	prev_epos.offset = udf_file_entry_alloc_offset(inode);
@@ -909,6 +910,7 @@ static int inode_getblk(struct inode *inode, struct udf_map_rq *map)
 				goal, &ret);
 		if (!newblocknum)
 			goto out_free;
+		newblock_allocated = true;
 		if (isBeyondEOF)
 			iinfo->i_lenExtents += inode->i_sb->s_blocksize;
 	}
@@ -929,8 +931,20 @@ static int inode_getblk(struct inode *inode, struct udf_map_rq *map)
 	 * of extents is greater than the old number, and deleting extents if
 	 * the new number of extents is less than the old number */
 	ret = udf_update_extents(inode, laarr, startnum, endnum, &prev_epos);
-	if (ret < 0)
+	if (ret < 0) {
+		if (newblock_allocated) {
+			struct kernel_lb_addr newblock = {
+				.logicalBlockNum = newblocknum,
+				.partitionReferenceNum =
+					iinfo->i_location.partitionReferenceNum,
+			};
+
+			udf_free_blocks(inode->i_sb, inode, &newblock, 0, 1);
+			if (isBeyondEOF)
+				iinfo->i_lenExtents -= inode->i_sb->s_blocksize;
+		}
 		goto out_free;
+	}
 
 	map->pblk = udf_get_pblock(inode->i_sb, newblocknum,
 				iinfo->i_location.partitionReferenceNum, 0);
