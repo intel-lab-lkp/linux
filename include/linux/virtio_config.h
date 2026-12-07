@@ -465,7 +465,7 @@ static inline __virtio64 cpu_to_virtio64(struct virtio_device *vdev, u64 val)
 /* Config space accessors. */
 #define virtio_cread(vdev, structname, member, ptr)			\
 	do {								\
-		typeof(((structname*)0)->member) virtio_cread_v;	\
+		typeof(((structname *)0)->member) virtio_cread_v = 0;	\
 									\
 		might_sleep();						\
 		/* Sanity check: must match the member's type */	\
@@ -529,7 +529,7 @@ static inline __virtio64 cpu_to_virtio64(struct virtio_device *vdev, u64 val)
 /* LE (e.g. modern) Config space accessors. */
 #define virtio_cread_le(vdev, structname, member, ptr)			\
 	do {								\
-		typeof(((structname*)0)->member) virtio_cread_v;	\
+		typeof(((structname *)0)->member) virtio_cread_v = 0;	\
 									\
 		might_sleep();						\
 		/* Sanity check: must match the member's type */	\
@@ -596,12 +596,13 @@ static inline void virtio_cread_bytes(struct virtio_device *vdev,
 				      unsigned int offset,
 				      void *buf, size_t len)
 {
+	memset(buf, 0, len);
 	__virtio_cread_many(vdev, offset, buf, len, 1);
 }
 
 static inline u8 virtio_cread8(struct virtio_device *vdev, unsigned int offset)
 {
-	u8 ret;
+	u8 ret = 0;
 
 	might_sleep();
 	vdev->config->get(vdev, offset, &ret, sizeof(ret));
@@ -618,7 +619,7 @@ static inline void virtio_cwrite8(struct virtio_device *vdev,
 static inline u16 virtio_cread16(struct virtio_device *vdev,
 				 unsigned int offset)
 {
-	__virtio16 ret;
+	__virtio16 ret = 0;
 
 	might_sleep();
 	vdev->config->get(vdev, offset, &ret, sizeof(ret));
@@ -638,7 +639,7 @@ static inline void virtio_cwrite16(struct virtio_device *vdev,
 static inline u32 virtio_cread32(struct virtio_device *vdev,
 				 unsigned int offset)
 {
-	__virtio32 ret;
+	__virtio32 ret = 0;
 
 	might_sleep();
 	vdev->config->get(vdev, offset, &ret, sizeof(ret));
@@ -658,7 +659,7 @@ static inline void virtio_cwrite32(struct virtio_device *vdev,
 static inline u64 virtio_cread64(struct virtio_device *vdev,
 				 unsigned int offset)
 {
-	__virtio64 ret;
+	__virtio64 ret = 0;
 
 	__virtio_cread_many(vdev, offset, &ret, 1, sizeof(ret));
 	return virtio64_to_cpu(vdev, ret);
