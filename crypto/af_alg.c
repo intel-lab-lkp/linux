@@ -1020,6 +1020,8 @@ int af_alg_sendmsg(struct socket *sock, struct msghdr *msg, size_t size,
 			current->comm);
 	}
 	ctx->init = true;
+	if (size)
+		ctx->more = true;
 
 	if (init) {
 		ctx->enc = enc;
