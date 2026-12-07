@@ -672,8 +672,10 @@ static void altr_create_edacdev_dbgfs(struct edac_device_ctl_info *edac_dci,
 
 	if (!edac_debugfs_create_file("altr_trigger", S_IWUSR,
 				      drvdata->debugfs_dir, edac_dci,
-				      priv->inject_fops))
+				      priv->inject_fops)) {
 		debugfs_remove_recursive(drvdata->debugfs_dir);
+		drvdata->debugfs_dir = NULL;
+	}
 }
 
 static const struct of_device_id altr_edac_device_of_match[] = {
@@ -1480,6 +1482,17 @@ static const struct edac_device_prv_data a10_qspiecc_data = {
 
 #ifdef CONFIG_EDAC_ALTERA_SDMMC
 
+static void altr_portb_release(void *data)
+{
+	struct edac_device_ctl_info *dci = data;
+	struct altr_edac_device_dev *altdev = dci->pvt_info;
+
+	list_del_init(&altdev->next);
+	edac_debugfs_remove_recursive(altdev->debugfs_dir);
+	edac_device_del_device(dci->dev);
+	edac_device_free_ctl_info(dci);
+}
+
 static const struct edac_device_prv_data a10_sdmmceccb_data;
 static int altr_portb_setup(struct altr_edac_device_dev *device)
 {
@@ -1516,6 +1529,9 @@ static int altr_portb_setup(struct altr_edac_device_dev *device)
 	/* Initialize the PortB EDAC device structure from PortA structure */
 	altdev = dci->pvt_info;
 	*altdev = *device;
+	INIT_LIST_HEAD(&altdev->next);
+	altdev->debugfs_dir = NULL;
+	dci->dev = &altdev->ddev;
 
 	if (!devres_open_group(device->edac->dev, altr_portb_setup, GFP_KERNEL)) {
 		edac_device_free_ctl_info(dci);
@@ -1523,12 +1539,18 @@ static int altr_portb_setup(struct altr_edac_device_dev *device)
 		return -ENOMEM;
 	}
 
+	rc = devm_add_action_or_reset(device->edac->dev, altr_portb_release, dci);
+	if (rc) {
+		devres_release_group(device->edac->dev, altr_portb_setup);
+		of_node_put(np);
+		return rc;
+	}
+
 	/* Update PortB specific values */
 	altdev->edac_dev_name = ecc_name;
 	altdev->edac_idx = edac_idx;
 	altdev->edac_dev = dci;
 	altdev->data = prv;
-	dci->dev = &altdev->ddev;
 	dci->ctl_name = "Altera ECC Manager";
 	dci->mod_name = ecc_name;
 	dci->dev_name = ecc_name;
@@ -1598,12 +1620,10 @@ static int altr_portb_setup(struct altr_edac_device_dev *device)
 
 err_release_group_1:
 	/*
-	 * Release the devres group first so the managed IRQs are
-	 * unregistered before dci (which contains the IRQ handler's
-	 * data via dci->pvt_info) is freed, avoiding a use-after-free.
+	 * Release the devres group so the managed IRQs are unregistered
+	 * in LIFO order before altr_portb_release() frees dci.
 	 */
 	devres_release_group(device->edac->dev, altr_portb_setup);
-	edac_device_free_ctl_info(dci);
 	of_node_put(np);
 	edac_printk(KERN_ERR, EDAC_DEVICE,
 		    "%s:Error setting up EDAC device: %d\n", ecc_name, rc);
