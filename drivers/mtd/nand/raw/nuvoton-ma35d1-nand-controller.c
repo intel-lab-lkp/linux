@@ -87,6 +87,7 @@ struct ma35_nand_chip {
 	struct list_head node;
 	struct nand_chip chip;
 
+	u8 *buffer;
 	u32 eccstatus;
 	u8 nsels;
 	u8 sels[] __counted_by(nsels);
@@ -101,7 +102,6 @@ struct ma35_nand_info {
 	struct completion complete;
 	struct list_head chips;
 
-	u8 *buffer;
 	unsigned long assigned_cs;
 };
 
@@ -238,8 +238,8 @@ static int ma35_nand_hwecc_init(struct nand_chip *chip, struct ma35_nand_info *n
 	struct device *dev = mtd->dev.parent;
 	u32 reg;
 
-	nand->buffer = devm_kzalloc(dev, mtd->writesize, GFP_KERNEL);
-	if (!nand->buffer)
+	nvtnand->buffer = devm_kzalloc(dev, mtd->writesize, GFP_KERNEL);
+	if (!nvtnand->buffer)
 		return -ENOMEM;
 
 	/* Redundant area size */
@@ -527,6 +527,7 @@ static int ma35_nand_do_read(struct nand_chip *chip, u8 *addr, u32 len)
 static int ma35_nand_format_subpage(struct nand_chip *chip, u32 offset,
 				    u32 len, const u8 *buf)
 {
+	struct ma35_nand_chip *nvtnand = to_ma35_nand(chip);
 	struct ma35_nand_info *nand = nand_get_controller_data(chip);
 	struct mtd_info *mtd = nand_to_mtd(chip);
 	u32 page_off = round_down(offset, chip->ecc.size);
@@ -536,9 +537,9 @@ static int ma35_nand_format_subpage(struct nand_chip *chip, u32 offset,
 	int i;
 
 	reg = readl(nand->regs + MA35_NFI_REG_NANDRACTL) | 0xffff0000;
-	memset(nand->buffer, 0xff, mtd->writesize);
+	memset(nvtnand->buffer, 0xff, mtd->writesize);
 	for (i = start; i < end; i++) {
-		memcpy(nand->buffer + i * chip->ecc.size,
+		memcpy(nvtnand->buffer + i * chip->ecc.size,
 		       buf + i * chip->ecc.size, chip->ecc.size);
 		reg &= ~(1 << (i + 16));
 	}
@@ -551,6 +552,7 @@ static int ma35_nand_write_subpage_hwecc(struct nand_chip *chip, u32 offset,
 					 u32 data_len, const u8 *buf,
 					 int oob_required, int page)
 {
+	struct ma35_nand_chip *nvtnand = to_ma35_nand(chip);
 	struct ma35_nand_info *nand = nand_get_controller_data(chip);
 	struct mtd_info *mtd = nand_to_mtd(chip);
 	u32 reg, oobpoi, index;
@@ -568,7 +570,7 @@ static int ma35_nand_write_subpage_hwecc(struct nand_chip *chip, u32 offset,
 
 	ma35_nand_format_subpage(chip, offset, data_len, buf);
 	nand_prog_page_begin_op(chip, page, 0, NULL, 0);
-	ma35_nand_do_write(chip, nand->buffer, mtd->writesize);
+	ma35_nand_do_write(chip, nvtnand->buffer, mtd->writesize);
 	nand_prog_page_end_op(chip);
 
 	oobpoi = mtd->oobsize - chip->ecc.total;
