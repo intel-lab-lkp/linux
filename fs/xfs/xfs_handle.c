@@ -514,7 +514,11 @@ xfs_attrmulti_attr_get(
 		goto out_kfree;
 
 	*len = args.valuelen;
-	if (copy_to_user(ubuf, args.value, args.valuelen))
+	/*
+	 * A zero length asks only for the length of the value: xfs_attr_get()
+	 * returns it in args.valuelen and leaves args.value NULL.
+	 */
+	if (args.value && copy_to_user(ubuf, args.value, args.valuelen))
 		error = -EFAULT;
 
 out_kfree:
