@@ -2480,6 +2480,24 @@ static int __init dell_init(void)
 	/* find if this machine support other functions */
 	dmi_check_system(dell_quirks);
 
+	/* Send a dummy kbd LED info request to make sure SMBIOS calls work. On some
+	 * ARM64 platforms, this may fail, leading to broken devices being
+	 * registered. If it fails with -ENODATA, SMBIOS calls are not working, as
+	 * the return buffer has failed validation.
+	 *
+	 * If the machine has quirks set, we don't need to send the request, as the
+	 * device is presumably known to have SMBIOS calls working. This is also to
+	 * protect against running the dummy SMBIOS call on machines that have the
+	 * kbd_led_not_present quirk set.
+	 */
+	if (!quirks) {
+		dell_fill_request(&buffer, 0, 0, 0, 0);
+		ret = dell_send_request(&buffer,
+					CLASS_KBD_BACKLIGHT, SELECT_KBD_BACKLIGHT);
+		if (ret == -ENODATA)
+			return -ENODEV;
+	}
+
 	ret = platform_driver_register(&platform_driver);
 	if (ret)
 		goto fail_platform_driver;
