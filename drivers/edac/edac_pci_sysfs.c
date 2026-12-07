@@ -81,7 +81,8 @@ static void edac_pci_instance_release(struct kobject *kobj)
 	pci = to_instance(kobj);
 
 	/* decrement reference count on top main kobj */
-	kobject_put(edac_pci_top_main_kobj);
+	if (pci->sysfs_created)
+		kobject_put(edac_pci_top_main_kobj);
 
 	kfree(pci);	/* Free the control struct */
 }
@@ -149,6 +150,11 @@ static struct kobj_type ktype_pci_instance = {
 	.default_groups = pci_instance_groups,
 };
 
+void edac_pci_init_kobj(struct edac_pci_ctl_info *pci)
+{
+	kobject_init(&pci->kobj, &ktype_pci_instance);
+}
+
 /*
  * edac_pci_create_instance_kobj
  *
@@ -166,28 +172,21 @@ static int edac_pci_create_instance_kobj(struct edac_pci_ctl_info *pci, int idx)
 	 * properly on keeping the module loaded
 	 */
 	main_kobj = kobject_get(edac_pci_top_main_kobj);
-	if (!main_kobj) {
-		err = -ENODEV;
-		goto error_out;
-	}
+	if (!main_kobj)
+		return -ENODEV;
 
 	/* And now register this new kobject under the main kobj */
-	err = kobject_init_and_add(&pci->kobj, &ktype_pci_instance,
-				   edac_pci_top_main_kobj, "pci%d", idx);
+	err = kobject_add(&pci->kobj, edac_pci_top_main_kobj, "pci%d", idx);
 	if (err != 0) {
 		edac_dbg(2, "failed to register instance pci%d\n", idx);
 		kobject_put(edac_pci_top_main_kobj);
-		goto error_out;
+		return err;
 	}
 
 	kobject_uevent(&pci->kobj, KOBJ_ADD);
 	edac_dbg(1, "Register instance 'pci%d' kobject\n", idx);
 
 	return 0;
-
-	/* Error unwind statck */
-error_out:
-	return err;
 }
 
 /*
@@ -447,11 +446,14 @@ int edac_pci_create_sysfs(struct edac_pci_ctl_info *pci)
 		goto symlink_fail;
 	}
 
+	pci->sysfs_created = true;
+
 	return 0;
 
 	/* Error unwind stack */
 symlink_fail:
-	edac_pci_unregister_sysfs_instance_kobj(pci);
+	kobject_del(&pci->kobj);
+	kobject_put(edac_pci_top_main_kobj);
 
 unregister_cleanup:
 	edac_pci_main_kobj_teardown();
@@ -461,20 +463,27 @@ unregister_cleanup:
 
 void edac_pci_remove_sysfs(struct edac_pci_ctl_info *pci)
 {
+	bool sysfs_created = pci->sysfs_created;
+
 	edac_dbg(0, "index=%d\n", pci->pci_idx);
 
-	/* Remove the symlink */
-	sysfs_remove_link(&pci->kobj, EDAC_PCI_SYMLINK);
+	if (sysfs_created) {
+		/* Remove the symlink */
+		sysfs_remove_link(&pci->kobj, EDAC_PCI_SYMLINK);
+		kobject_del(&pci->kobj);
+	}
 
 	/* remove this PCI instance's sysfs entries */
 	edac_pci_unregister_sysfs_instance_kobj(pci);
 
-	/* Call the main unregister function, which will determine
-	 * if this 'pci' is the last instance.
-	 * If it is, the main kobject will be unregistered as a result
-	 */
-	edac_dbg(0, "calling edac_pci_main_kobj_teardown()\n");
-	edac_pci_main_kobj_teardown();
+	if (sysfs_created) {
+		/* Call the main unregister function, which will determine
+		 * if this 'pci' is the last instance.
+		 * If it is, the main kobject will be unregistered as a result
+		 */
+		edac_dbg(0, "calling edac_pci_main_kobj_teardown()\n");
+		edac_pci_main_kobj_teardown();
+	}
 }
 
 /************************ PCI error handling *************************/
