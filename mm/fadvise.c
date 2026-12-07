@@ -13,6 +13,7 @@
 #include <linux/fs.h>
 #include <linux/mm.h>
 #include <linux/pagemap.h>
+#include <linux/folio_batch.h>
 #include <linux/backing-dev.h>
 #include <linux/fadvise.h>
 #include <linux/writeback.h>
@@ -27,6 +28,42 @@
  * POSIX_FADV_WILLNEED could set PG_Referenced, and POSIX_FADV_NOREUSE could
  * deactivate the pages and clear PG_Referenced.
  */
+
+/*
+ * Folios under writeback cannot be invalidated. Mark the unmapped ones
+ * dropbehind so that writeback completion drops them, as for RWF_DONTCACHE.
+ */
+static void fadvise_mark_dropbehind(struct address_space *mapping,
+				    pgoff_t start, pgoff_t end)
+{
+	loff_t isize = i_size_read(mapping->host);
+	struct folio_batch fbatch;
+	pgoff_t index = start;
+	unsigned int i;
+
+	folio_batch_init(&fbatch);
+	while (filemap_get_folios_tag(mapping, &index, end,
+				      PAGECACHE_TAG_WRITEBACK, &fbatch)) {
+		for (i = 0; i < folio_batch_count(&fbatch); i++) {
+			struct folio *folio = fbatch.folios[i];
+
+			/* Don't mark the EOF folio, appenders write it again */
+			if (folio->index < start ||
+			    folio_next_index(folio) - 1 > end ||
+			    folio_next_pos(folio) > isize)
+				continue;
+			if (folio_test_dropbehind(folio) ||
+			    !folio_trylock(folio))
+				continue;
+			if (folio->mapping == mapping && !folio_mapped(folio) &&
+			    folio_test_writeback(folio))
+				filemap_mark_dropbehind(mapping, folio);
+			folio_unlock(folio);
+		}
+		folio_batch_release(&fbatch);
+		cond_resched();
+	}
+}
 
 int generic_fadvise(struct file *file, loff_t offset, loff_t len, int advice)
 {
@@ -142,6 +179,11 @@ int generic_fadvise(struct file *file, loff_t offset, loff_t len, int advice)
 
 		if (end_index >= start_index) {
 			unsigned long nr_failed = 0;
+
+			if (S_ISREG(inode->i_mode) &&
+			    (file->f_op->fop_flags & FOP_DONTCACHE))
+				fadvise_mark_dropbehind(mapping, start_index,
+							end_index);
 
 			/*
 			 * It's common to FADV_DONTNEED right after

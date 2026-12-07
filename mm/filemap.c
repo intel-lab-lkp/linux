@@ -1655,6 +1655,16 @@ static bool filemap_clear_dropbehind(struct address_space *mapping,
 	return cleared;
 }
 
+void filemap_mark_dropbehind(struct address_space *mapping, struct folio *folio)
+{
+	VM_WARN_ON_ONCE_FOLIO(!folio_test_locked(folio), folio);
+
+	xa_lock_irq(&mapping->i_pages);
+	if (!folio_test_dirty(folio))
+		folio_set_dropbehind(folio);
+	xa_unlock_irq(&mapping->i_pages);
+}
+
 /* A lookup without FGP_DONTCACHE keeps a clean folio cached */
 static void filemap_lookup_clear_dropbehind(struct address_space *mapping,
 					    struct folio *folio, fgf_t fgp_flags)
