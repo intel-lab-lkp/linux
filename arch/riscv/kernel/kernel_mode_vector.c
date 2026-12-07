@@ -22,6 +22,13 @@
 
 static void (* __rcu kvm_flush_vector_ctx_callback)(void);
 
+/*
+ * KVM may leave a guest Vector register file resident on a hart. Keep the
+ * generic Vector paths unchanged until KVM registers the invalidation hook.
+ */
+static void (* __rcu kvm_invalidate_vector_ctx_callback)(enum riscv_v_invalidate_reason reason);
+DEFINE_STATIC_KEY_FALSE(riscv_v_owner_invalidate_key);
+
 void kvm_riscv_register_vctx_callback(void (*func)(void))
 {
 	if (WARN_ON_ONCE(rcu_access_pointer(kvm_flush_vector_ctx_callback)))
@@ -37,6 +44,35 @@ void kvm_riscv_unregister_vctx_callback(void)
 	synchronize_rcu();
 }
 EXPORT_SYMBOL_GPL(kvm_riscv_unregister_vctx_callback);
+
+void kvm_riscv_register_vctx_invalidate(void (*func)(enum riscv_v_invalidate_reason reason))
+{
+	if (WARN_ON_ONCE(rcu_access_pointer(kvm_invalidate_vector_ctx_callback)))
+		return;
+
+	rcu_assign_pointer(kvm_invalidate_vector_ctx_callback, func);
+	static_branch_enable(&riscv_v_owner_invalidate_key);
+}
+EXPORT_SYMBOL_GPL(kvm_riscv_register_vctx_invalidate);
+
+void kvm_riscv_unregister_vctx_invalidate(void)
+{
+	static_branch_disable(&riscv_v_owner_invalidate_key);
+	rcu_assign_pointer(kvm_invalidate_vector_ctx_callback, NULL);
+	synchronize_rcu();
+}
+EXPORT_SYMBOL_GPL(kvm_riscv_unregister_vctx_invalidate);
+
+void __riscv_v_owner_invalidate(enum riscv_v_invalidate_reason reason)
+{
+	void (*invalidate_callback)(enum riscv_v_invalidate_reason reason);
+
+	rcu_read_lock();
+	invalidate_callback = rcu_dereference(kvm_invalidate_vector_ctx_callback);
+	if (invalidate_callback)
+		invalidate_callback(reason);
+	rcu_read_unlock();
+}
 
 
 static inline void riscv_v_start(u32 flags)
@@ -105,6 +141,8 @@ EXPORT_SYMBOL_FOR_KVM(put_cpu_vector_context);
 static void __riscv_flush_vector_context(void)
 {
 	void (*vcpu_flush_v_callback)(void);
+
+	riscv_v_owner_invalidate(RISCV_V_INVALIDATE_KERNEL_VECTOR);
 
 	if (riscv_v_flags() & RISCV_V_VCPU_CTX) {
 		rcu_read_lock();
@@ -181,8 +219,15 @@ static int riscv_v_start_kernel_context(void)
 	/* Transfer the ownership of V from user to kernel, then save */
 	get_cpu_vector_context();
 	__riscv_flush_vector_context();
-	put_cpu_vector_context();
+	/*
+	 * put_cpu_vector_context() can schedule. Start the preemptible Vector
+	 * context and turn VS on before releasing the CPU context so a switch
+	 * marks the state as IN_SCHEDULE instead of requesting a restore from
+	 * uninitialized kernel Vector memory.
+	 */
 	riscv_v_start(RISCV_PREEMPT_V);
+	riscv_v_enable();
+	put_cpu_vector_context();
 	return 0;
 }
 
