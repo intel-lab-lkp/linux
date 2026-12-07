@@ -17,6 +17,11 @@ config VALIDATE_FS_PARSER
 
 config FS_IOMAP
 	bool
+        help
+	  iomap is a filesystem library for handling common file operations.
+	  iomap only handles mapping and I/O.
+	  Filesystems must still call out to the VFS to check input parameters
+	  and file state before initiating an I/O operations.
 
 # Stackable filesystems
 config FS_STACK
