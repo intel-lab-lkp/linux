@@ -681,7 +681,10 @@ static void napi_reuse_skb(struct napi_struct *napi, struct sk_buff *skb)
 {
 	struct skb_shared_info *shinfo;
 
-	if (unlikely(skb->pfmemalloc)) {
+	if (unlikely(skb->pfmemalloc ||
+		     (IS_ENABLED(CONFIG_PAGE_POOL) && skb->pp_recycle &&
+		      skb->head_frag &&
+		      page_pool_page_is_pp(virt_to_head_page(skb->head))))) {
 		consume_skb(skb);
 		return;
 	}
@@ -697,6 +700,8 @@ static void napi_reuse_skb(struct napi_struct *napi, struct sk_buff *skb)
 
 	skb->encapsulation = 0;
 	skb->ip_summed = CHECKSUM_NONE;
+	skb->unreadable = 0;
+	skb->pp_recycle = 0;
 
 	shinfo = skb_shinfo(skb);
 	shinfo->gso_type = 0;
