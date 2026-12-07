@@ -2353,11 +2353,14 @@ static void inc_dl_deadline(struct dl_rq *dl_rq, u64 deadline)
 
 	if (dl_rq->earliest_dl.curr == 0 ||
 	    dl_time_before(deadline, dl_rq->earliest_dl.curr)) {
-		if (dl_rq->earliest_dl.curr == 0)
-			cpupri_set(&rcu_dereference_root_domain(rq->rd)->cpupri, rq->cpu,
-				   CPUPRI_HIGHER);
+		if (rq->online) {
+			struct root_domain *rd = rcu_dereference_root_domain(rq->rd);
+
+			if (dl_rq->earliest_dl.curr == 0)
+				cpupri_set(&rd->cpupri, rq->cpu, CPUPRI_HIGHER);
+			cpudl_set(&rd->cpudl, rq->cpu, deadline);
+		}
 		dl_rq->earliest_dl.curr = deadline;
-		cpudl_set(&rcu_dereference_root_domain(rq->rd)->cpudl, rq->cpu, deadline);
 	}
 }
 
@@ -2373,14 +2376,17 @@ static void dec_dl_deadline(struct dl_rq *dl_rq, u64 deadline)
 		dl_rq->earliest_dl.curr = 0;
 		dl_rq->earliest_dl.next = 0;
 		cpudl_clear(&rcu_dereference_root_domain(rq->rd)->cpudl, rq->cpu, rq->online);
-		cpupri_set(&rcu_dereference_root_domain(rq->rd)->cpupri, rq->cpu,
-			   rq->rt.highest_prio.curr);
+		if (rq->online)
+			cpupri_set(&rcu_dereference_root_domain(rq->rd)->cpupri, rq->cpu,
+				   rq->rt.highest_prio.curr);
 	} else {
 		struct rb_node *leftmost = rb_first_cached(&dl_rq->root);
 		struct sched_dl_entity *entry = __node_2_dle(leftmost);
 
 		dl_rq->earliest_dl.curr = entry->deadline;
-		cpudl_set(&rcu_dereference_root_domain(rq->rd)->cpudl, rq->cpu, entry->deadline);
+		if (rq->online)
+			cpudl_set(&rcu_dereference_root_domain(rq->rd)->cpudl, rq->cpu,
+				  entry->deadline);
 	}
 }
 
