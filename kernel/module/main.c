@@ -1468,6 +1468,8 @@ static void free_module(struct module *mod)
 		       mod->name);
 	mutex_unlock(&module_mutex);
 
+	module_kallsyms_free_idx(mod);
+
 	/* This may be empty, but that's OK */
 	module_arch_freeing_init(mod);
 	percpu_modfree(mod);

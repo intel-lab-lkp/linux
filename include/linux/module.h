@@ -26,6 +26,7 @@
 #include <linux/rbtree_latch.h>
 #include <linux/tracepoint-defs.h>
 #include <linux/srcu.h>
+#include <linux/workqueue.h>
 #include <linux/static_call_types.h>
 #include <linux/dynamic_debug.h>
 #include <linux/panic.h>
@@ -370,11 +371,14 @@ struct module_memory {
 #define __module_memory_align
 #endif
 
+struct mod_kallsyms_idx;
+
 struct mod_kallsyms {
 	Elf_Sym *symtab;
 	unsigned int num_symtab;
 	char *strtab;
 	char *typetab;
+	struct mod_kallsyms_idx __rcu *idx;
 };
 
 #ifdef CONFIG_LIVEPATCH
@@ -469,6 +473,8 @@ struct module {
 	/* Protected by RCU and/or module_mutex: use rcu_dereference() */
 	struct mod_kallsyms __rcu *kallsyms;
 	struct mod_kallsyms core_kallsyms;
+	atomic_t kallsyms_idx_state;
+	struct work_struct kallsyms_idx_work;
 
 	/* Section attributes */
 	struct module_sect_attrs *sect_attrs;

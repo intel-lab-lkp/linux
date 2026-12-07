@@ -356,6 +356,7 @@ static inline void kmemleak_load_module(const struct module *mod,
 void init_build_id(struct module *mod, const struct load_info *info);
 void layout_symtab(struct module *mod, struct load_info *info);
 void add_kallsyms(struct module *mod, const struct load_info *info);
+void module_kallsyms_free_idx(struct module *mod);
 
 static inline bool sect_empty(const Elf_Shdr *sect)
 {
@@ -365,6 +366,7 @@ static inline bool sect_empty(const Elf_Shdr *sect)
 static inline void init_build_id(struct module *mod, const struct load_info *info) { }
 static inline void layout_symtab(struct module *mod, struct load_info *info) { }
 static inline void add_kallsyms(struct module *mod, const struct load_info *info) { }
+static inline void module_kallsyms_free_idx(struct module *mod) { }
 #endif /* CONFIG_KALLSYMS */
 
 #ifdef CONFIG_SYSFS
