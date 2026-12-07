@@ -290,14 +290,18 @@ err_free_domain:
 	return NULL;
 }
 
-static phys_addr_t vsi_iommu_iova_to_phys(struct iommu_domain *domain,
-					  dma_addr_t iova)
+static phys_addr_t
+vsi_iommu_iova_to_phys_length(struct iommu_domain *domain,
+			      dma_addr_t iova, dma_addr_t last_iova,
+			      size_t *mapped_length)
 {
 	struct vsi_iommu_domain *vsi_domain = to_vsi_domain(domain);
-	phys_addr_t pt_phys, phys = 0;
+	phys_addr_t pt_phys, phys;
 	unsigned long flags;
 	u32 dte, pte;
 	u32 *page_table;
+	u32 offset = vsi_iova_page_offset(iova);
+	bool found = false;
 
 	spin_lock_irqsave(&vsi_domain->lock, flags);
 	dte = vsi_domain->dt[vsi_iova_dte_index(iova)];
@@ -310,10 +314,22 @@ static phys_addr_t vsi_iommu_iova_to_phys(struct iommu_domain *domain,
 	if (!vsi_pte_is_page_valid(pte))
 		goto unlock;
 
-	phys = vsi_pte_page_address(pte) + vsi_iova_page_offset(iova);
+	phys = vsi_pte_page_address(pte) + offset;
+	found = true;
 
 unlock:
 	spin_unlock_irqrestore(&vsi_domain->lock, flags);
+	if (!found)
+		return PHYS_ADDR_MAX;
+
+	/*
+	 * The reported length is measured from @iova to the end of the
+	 * page, clamped to @last_iova.
+	 */
+	if (mapped_length)
+		*mapped_length = min_t(size_t, SPAGE_SIZE - offset,
+				       last_iova - iova + 1);
+
 	return phys;
 }
 
@@ -667,7 +683,7 @@ static const struct iommu_ops vsi_iommu_ops = {
 		.attach_dev		= vsi_iommu_attach_device,
 		.map_pages		= vsi_iommu_map,
 		.unmap_pages		= vsi_iommu_unmap,
-		.iova_to_phys		= vsi_iommu_iova_to_phys,
+		.iova_to_phys_length	= vsi_iommu_iova_to_phys_length,
 		.free			= vsi_iommu_domain_free,
 	}
 };
