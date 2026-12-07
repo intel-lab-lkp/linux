@@ -107,6 +107,8 @@ static void kvm_riscv_reset_vcpu(struct kvm_vcpu *vcpu, bool kvm_sbi_reset)
 
 	vcpu->arch.last_exit_cpu = -1;
 
+	vcpu->arch.last_csr_cpu = -1;
+
 	cpumask_clear(&vcpu->arch.tlb_sanitize_mask);
 
 	kvm_riscv_vcpu_context_reset(vcpu, kvm_sbi_reset);
@@ -601,7 +603,7 @@ void kvm_arch_vcpu_load(struct kvm_vcpu *vcpu, int cpu)
 	 */
 	if (vcpu != __this_cpu_read(kvm_former_vcpu))
 		__this_cpu_write(kvm_former_vcpu, vcpu);
-	else if (vcpu->arch.last_exit_cpu == cpu && !vcpu->arch.csr_dirty)
+	else if (vcpu->arch.last_csr_cpu == cpu && !vcpu->arch.csr_dirty)
 		goto csr_restore_done;
 
 	vcpu->arch.csr_dirty = false;
@@ -639,6 +641,8 @@ void kvm_arch_vcpu_load(struct kvm_vcpu *vcpu, int cpu)
 	kvm_riscv_mmu_update_hgatp(vcpu);
 
 	kvm_riscv_vcpu_aia_load(vcpu, cpu);
+
+	vcpu->arch.last_csr_cpu = cpu;
 
 csr_restore_done:
 	kvm_riscv_vcpu_timer_restore(vcpu);
