@@ -1416,6 +1416,20 @@ static int arizona_jack_disable_jack_detect(struct arizona_priv *info)
 	cancel_delayed_work_sync(&info->micd_detect_work);
 	cancel_delayed_work_sync(&info->micd_timeout_work);
 
+	/*
+	 * A headphone measurement can't be aborted, and the HPDET IRQ that
+	 * would finish it is gone now. Wait for it and undo its setup here.
+	 */
+	if (info->hpdet_active) {
+		arizona_hpdet_wait(info);
+		regmap_update_bits(arizona->regmap, ARIZONA_HEADPHONE_DETECT_1,
+				   ARIZONA_HP_IMPEDANCE_RANGE_MASK |
+				   ARIZONA_HP_POLL, 0);
+		arizona_extcon_hp_clamp(info, false);
+		pm_runtime_put_autosuspend(arizona->dev);
+		info->hpdet_active = false;
+	}
+
 	ret = regmap_update_bits_check(arizona->regmap, ARIZONA_MIC_DETECT_1,
 				       ARIZONA_MICD_ENA, 0,
 				       &change);
@@ -1433,6 +1447,13 @@ static int arizona_jack_disable_jack_detect(struct arizona_priv *info)
 			   ARIZONA_JD1_ENA, 0);
 	arizona_clk32k_disable(arizona);
 	info->jack = NULL;
+
+	/* Start from scratch if jack detection is enabled again */
+	info->last_jackdet = ~(ARIZONA_MICD_CLAMP_STS | ARIZONA_JD1_STS);
+	info->detecting = false;
+	info->mic = false;
+	info->jack_flips = 0;
+	info->hpdet_done = false;
 
 	return 0;
 }
