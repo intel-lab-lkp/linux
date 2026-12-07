@@ -20,6 +20,8 @@
 #include <linux/cpu_pm.h>
 #include <linux/delay.h>
 #include <linux/list.h>
+#include <linux/rculist.h>
+#include <linux/rcupdate.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <linux/pm_domain.h>
@@ -2421,16 +2423,17 @@ static int __maybe_unused sysc_child_runtime_resume(struct device *dev)
 	return pm_generic_runtime_resume(dev);
 }
 
-/* Caller needs to take list_lock if ever used outside of cpu_pm */
 static void sysc_reinit_modules(struct sysc_soc_info *soc)
 {
 	struct sysc_module *module;
 	struct sysc *ddata;
 
-	list_for_each_entry(module, &sysc_soc->restored_modules, node) {
+	rcu_read_lock();
+	list_for_each_entry_rcu(module, &sysc_soc->restored_modules, node) {
 		ddata = module->ddata;
 		sysc_reinit_module(ddata, ddata->enabled);
 	}
+	rcu_read_unlock();
 }
 
 /**
@@ -2479,7 +2482,7 @@ static void sysc_add_restored(struct sysc *ddata)
 
 	mutex_lock(&sysc_soc->list_lock);
 
-	list_add(&restored_module->node, &sysc_soc->restored_modules);
+	list_add_rcu(&restored_module->node, &sysc_soc->restored_modules);
 
 	if (sysc_soc->nb.notifier_call)
 		goto out_unlock;
@@ -2489,6 +2492,26 @@ static void sysc_add_restored(struct sysc *ddata)
 
 out_unlock:
 	mutex_unlock(&sysc_soc->list_lock);
+}
+
+static void sysc_del_restored(struct sysc *ddata)
+{
+	struct sysc_module *restored_module = NULL, *pos;
+
+	mutex_lock(&sysc_soc->list_lock);
+	list_for_each_entry(pos, &sysc_soc->restored_modules, node) {
+		if (pos->ddata == ddata) {
+			list_del_rcu(&pos->node);
+			restored_module = pos;
+			break;
+		}
+	}
+	mutex_unlock(&sysc_soc->list_lock);
+
+	if (restored_module) {
+		synchronize_rcu();
+		kfree(restored_module);
+	}
 }
 
 static int sysc_notifier_call(struct notifier_block *nb,
@@ -3071,7 +3094,7 @@ static void sysc_cleanup_static_data(void)
 	mutex_lock(&sysc_soc->list_lock);
 	list_for_each_safe(pos, tmp, &sysc_soc->restored_modules) {
 		restored_module = list_entry(pos, struct sysc_module, node);
-		list_del(pos);
+		list_del_rcu(pos);
 		kfree(restored_module);
 	}
 	list_for_each_safe(pos, tmp, &sysc_soc->disabled_modules) {
@@ -3274,6 +3297,9 @@ static void sysc_remove(struct platform_device *pdev)
 {
 	struct sysc *ddata = platform_get_drvdata(pdev);
 	int error;
+
+	if (ddata->cfg.quirks & SYSC_QUIRK_REINIT_ON_CTX_LOST)
+		sysc_del_restored(ddata);
 
 	/* Device can still be enabled, see deferred idle quirk in probe */
 	if (cancel_delayed_work_sync(&ddata->idle_work))
