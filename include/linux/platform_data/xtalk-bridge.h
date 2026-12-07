@@ -23,6 +23,8 @@ struct xtalk_bridge_platform_data {
 	int	masterwid;
 	bool	is_xbridge;
 	bool	is_pic;
+	/* NULL-terminated board part numbers, for a widget with no 1-wire PROM */
+	const char * const *partnums;
 };
 
 #endif /* PLATFORM_DATA_XTALK_BRIDGE_H */

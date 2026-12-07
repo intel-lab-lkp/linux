@@ -15,6 +15,7 @@
 #include <asm/sn/addrs.h>
 #include <asm/sn/types.h>
 #include <asm/sn/klconfig.h>
+#include <asm/sn/l1.h>
 #include <asm/pci/bridge.h>
 #include <asm/xtalk/xtalk.h>
 
@@ -106,6 +107,9 @@ static void bridge_platform_create(nasid_t nasid, int widget, int masterwid,
 	bd->masterwid	= masterwid;
 	bd->is_xbridge	= type == XTALK_XBRIDGE;
 	bd->is_pic	= type == XTALK_PIC_BUS0 || type == XTALK_PIC_BUS1;
+	/* On a Bedrock hub, an XBridge or PIC takes its board from the L1. */
+	if (system_is_ip35 && type != XTALK_BRIDGE)
+		bd->partnums = l1_read_board_partnums();
 
 	/* Split a PIC's window at bus 1 or its resource request fails. */
 	bd->mem.name	= "Bridge PCI MEM";

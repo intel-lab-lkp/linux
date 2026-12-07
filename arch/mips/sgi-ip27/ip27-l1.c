@@ -664,6 +664,89 @@ static int l1_get_brick_ethernet_address(nasid_t nasid, u8 *enaddr)
 	return is_valid_ether_addr(enaddr) ? 0 : -EINVAL;
 }
 
+/*
+ * The L1 stores SGI assembly numbers with underscores where the printed
+ * form has dashes: "030_1707_003" for "030-1707-003".
+ */
+static int l1_get_board_partnum(nasid_t nasid, unsigned int component,
+				char *buf, size_t len)
+{
+	size_t iapos, ialen, fieldlen, i;
+	u8 *ia;
+	int rc;
+
+	rc = l1_read_board_ia(nasid, L1_TYPE_L1, component, &ia, &ialen);
+	if (rc)
+		return rc;
+
+	if (ia[1] < 2 || ia[1] * 8UL > ialen)
+		return -EINVAL;
+
+	/* skip the fixed part, then mfg, product, serial */
+	iapos = 6;
+	iapos = ia_skip(ia, iapos, ialen);
+	iapos = ia_skip(ia, iapos, ialen);
+	iapos = ia_skip(ia, iapos, ialen);
+
+	if (iapos >= ialen || (ia[iapos] >> IA_TYPE_SHIFT) != IA_TYPE_ASCII)
+		return -EINVAL;
+
+	fieldlen = ia[iapos] & IA_LENGTH_MASK;
+	if (fieldlen == 0 || iapos + 1 + fieldlen > ialen || fieldlen >= len)
+		return -EINVAL;
+
+	iapos++;
+	for (i = 0; i < fieldlen; i++)
+		buf[i] = ia[iapos + i] == '_' ? '-' : ia[iapos + i];
+	buf[fieldlen] = '\0';
+
+	return 0;
+}
+
+/*
+ * Which L1 EEPROM component id carries which board is undocumented and
+ * differs from machine to machine, so every id is read. Part numbers
+ * cannot change at runtime, so that happens once.
+ */
+#define L1_BOARD_COMPONENT_MAX	8
+#define L1_PARTNUM_SIZE		24
+static char l1_partnum[L1_BOARD_COMPONENT_MAX][L1_PARTNUM_SIZE];
+static const char *l1_partnums[L1_BOARD_COMPONENT_MAX + 1];
+static bool l1_partnums_read;
+
+/* Returns the part numbers the L1 knows, NULL-terminated. */
+const char * const *l1_read_board_partnums(void)
+{
+	unsigned int component, n = 0;
+	int rc;
+
+	mutex_lock(&l1_ia_mutex);
+
+	if (l1_partnums_read)
+		goto out;
+
+	for (component = 0; component < L1_BOARD_COMPONENT_MAX; component++) {
+		rc = l1_get_board_partnum(get_nasid(), component,
+					  l1_partnum[n], L1_PARTNUM_SIZE);
+		if (rc) {
+			pr_debug("l1: component %u: no part number (%d)\n",
+				 component, rc);
+			continue;
+		}
+
+		pr_debug("l1: component %u: part number %s\n",
+			 component, l1_partnum[n]);
+		l1_partnums[n] = l1_partnum[n];
+		n++;
+	}
+	l1_partnums_read = true;
+
+out:
+	mutex_unlock(&l1_ia_mutex);
+
+	return l1_partnums;
+}
+
 static u8 ip27_l1_mac_addr[ETH_ALEN];
 static bool ip27_l1_mac_addr_valid;
 static bool ip27_l1_mac_addr_tried;

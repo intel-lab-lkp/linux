@@ -10,5 +10,6 @@
 #include <linux/types.h>
 
 int l1_exec_command(const char *cmd);
+const char * const *l1_read_board_partnums(void);
 
 #endif /* __ASM_SN_L1_H */
