@@ -742,6 +742,9 @@ static inline void chan_ready_cb(struct l2cap_chan *chan)
 	struct lowpan_btle_dev *dev;
 	bool new_netdev = false;
 
+	if (!try_module_get(THIS_MODULE))
+		return;
+
 	dev = lookup_dev(chan->conn);
 
 	BT_DBG("chan %p conn %p dev %p", chan, chan->conn, dev);
@@ -749,13 +752,11 @@ static inline void chan_ready_cb(struct l2cap_chan *chan)
 	if (!dev) {
 		if (setup_netdev(chan, &dev) < 0) {
 			l2cap_chan_del(chan, -ENOENT);
+			module_put(THIS_MODULE);
 			return;
 		}
 		new_netdev = true;
 	}
-
-	if (!try_module_get(THIS_MODULE))
-		return;
 
 	add_peer_chan(chan, dev, new_netdev);
 	ifup(dev->netdev);
