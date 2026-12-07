@@ -656,6 +656,9 @@ static bool index_hdr_check(const struct INDEX_HDR *hdr, u32 bytes)
 			return false;
 
 		off += e_size;
+		if (size_add(off, min_size) > end)
+			return false;
+
 		e = (const struct NTFS_DE *)((const u8 *)hdr + off);
 	}
 
