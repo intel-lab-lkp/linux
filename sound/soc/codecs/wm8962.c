@@ -3892,13 +3892,15 @@ static int wm8962_i2c_probe(struct i2c_client *i2c)
 		}
 	}
 
-	pm_runtime_enable(&i2c->dev);
+	ret = devm_pm_runtime_enable(&i2c->dev);
+	if (ret)
+		goto err_enable;
 	pm_request_idle(&i2c->dev);
 
 	ret = devm_snd_soc_register_component(&i2c->dev,
 				     &soc_component_dev_wm8962, &wm8962_dai, 1);
 	if (ret < 0)
-		goto err_pm_runtime;
+		goto err_enable;
 
 	regmap_update_bits(wm8962->regmap, WM8962_ADDITIONAL_CONTROL_4,
 			    WM8962_TEMP_ENA_HP_MASK, 0);
@@ -3912,17 +3914,10 @@ static int wm8962_i2c_probe(struct i2c_client *i2c)
 
 	return 0;
 
-err_pm_runtime:
-	pm_runtime_disable(&i2c->dev);
 err_enable:
 	regulator_bulk_disable(ARRAY_SIZE(wm8962->supplies), wm8962->supplies);
 err:
 	return ret;
-}
-
-static void wm8962_i2c_remove(struct i2c_client *client)
-{
-	pm_runtime_disable(&client->dev);
 }
 
 static int wm8962_runtime_resume(struct device *dev)
@@ -4043,7 +4038,6 @@ static struct i2c_driver wm8962_i2c_driver = {
 		.pm = pm_ptr(&wm8962_pm),
 	},
 	.probe =    wm8962_i2c_probe,
-	.remove =   wm8962_i2c_remove,
 	.id_table = wm8962_i2c_id,
 };
 
