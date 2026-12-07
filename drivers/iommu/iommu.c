@@ -2544,15 +2544,160 @@ void iommu_detach_group(struct iommu_domain *domain, struct iommu_group *group)
 }
 EXPORT_SYMBOL_GPL(iommu_detach_group);
 
+/**
+ * iommu_iova_to_phys_length - Translate an IOVA range to a physical address
+ * @domain: IOMMU domain to query
+ * @iova: IO virtual address to translate
+ * @last_iova: Last IO virtual address of the range to translate (inclusive).
+ *             Must be >= @iova; violating this is a caller bug and triggers
+ *             WARN_ON_ONCE().
+ * @mapped_length: Output parameter for the contiguously mapped length.
+ *                 May be %NULL to request translation without length
+ *                 accumulation.
+ *
+ * Translate @iova within @domain and return the physical address it maps to,
+ * including any offset of @iova within its mapping granularity, together with
+ * the length of the physically contiguous mapping starting at @iova.
+ *
+ * When @mapped_length is non-NULL it is set to the number of bytes starting
+ * at @iova that map physically contiguously, up to the first physical
+ * discontiguity or @last_iova, whichever comes first. Callers stepping
+ * through the IOVA space by the returned length will visit every mapping
+ * exactly once, using the actual mapping granularity instead of fixed
+ * PAGE_SIZE steps. When @mapped_length is NULL the accumulation is skipped
+ * and only a single entry is translated.
+ *
+ * Drivers that cannot accumulate internally may report the length of only
+ * the entry translating @iova, this function continues to accumulate across
+ * entries on top of that, so the result is always a maximal contiguous
+ * physical range. For identity mappings the full requested range is
+ * inherently contiguous.
+ *
+ * Validity of the domain is determined through the domain ops, a domain
+ * without translation ops is simply untranslated.
+ *
+ * Return: The physical address corresponding to @iova, or PHYS_ADDR_MAX if
+ * the translation fails. On failure, @mapped_length is set to 0 and
+ * PHYS_ADDR_MAX is returned.
+ *
+ * Implementations must return a non-zero @mapped_length on success; a zero
+ * length is treated as a driver bug and the translation is failed.
+ */
+phys_addr_t iommu_iova_to_phys_length(struct iommu_domain *domain,
+				      dma_addr_t iova, dma_addr_t last_iova,
+				      size_t *mapped_length)
+{
+	size_t range_len, len;
+	phys_addr_t phys;
+
+	if (mapped_length)
+		*mapped_length = 0;
+
+	if (WARN_ON_ONCE(iova > last_iova))
+		return PHYS_ADDR_MAX;
+
+	/*
+	 * size_t can be narrower than dma_addr_t on 32 bit, the helper
+	 * clamps the length of the inclusive range to SIZE_MAX so that a
+	 * full 2^32 range does not compute as 0.
+	 */
+	range_len = iommu_iova_range_len(iova, last_iova);
+
+	if (domain->type == IOMMU_DOMAIN_IDENTITY) {
+		if (mapped_length)
+			*mapped_length = range_len;
+		return iova;
+	}
+
+	if (domain->ops->iova_to_phys_length) {
+		size_t raw_len = 0;
+
+		phys = domain->ops->iova_to_phys_length(domain, iova,
+							last_iova,
+							mapped_length ? &raw_len :
+								NULL);
+		if (phys == PHYS_ADDR_MAX)
+			return PHYS_ADDR_MAX;
+		if (!mapped_length)
+			return phys;
+		/*
+		 * Commit the length only after success: the callback may
+		 * have written a non-zero length before failing, the
+		 * public interface guarantees *mapped_length is 0 on
+		 * failure.
+		 */
+		len = raw_len;
+	} else if (domain->ops->iova_to_phys) {
+		/* Legacy drivers can only translate a single entry */
+		phys = domain->ops->iova_to_phys(domain, iova);
+		if (!phys)
+			return PHYS_ADDR_MAX;
+		len = PAGE_SIZE;
+		if (mapped_length)
+			*mapped_length = len;
+		else
+			return phys;
+	} else {
+		return PHYS_ADDR_MAX;
+	}
+
+	if (WARN_ON_ONCE(!len))
+		return PHYS_ADDR_MAX;
+
+	/*
+	 * Keep extending the range while the physical addresses stay
+	 * contiguous, so that the caller gets a maximal contiguous physical
+	 * range as efficiently as possible.
+	 */
+	while (len < range_len) {
+		phys_addr_t next_phys;
+		size_t next_len = 0;
+		dma_addr_t next_iova = iova + len;
+
+		if (domain->ops->iova_to_phys_length) {
+			next_phys = domain->ops->iova_to_phys_length(domain,
+								     next_iova,
+								     last_iova,
+								     &next_len);
+			if (next_phys == PHYS_ADDR_MAX)
+				break;
+		} else {
+			next_phys = domain->ops->iova_to_phys(domain,
+							     next_iova);
+			if (!next_phys)
+				break;
+			next_len = PAGE_SIZE;
+		}
+
+		if (phys > PHYS_ADDR_MAX - len || next_phys != phys + len)
+			break;
+
+		if (WARN_ON_ONCE(!next_len))
+			break;
+
+		len += min(next_len, range_len - len);
+
+		cond_resched();
+	}
+
+	*mapped_length = min(len, range_len);
+	return phys;
+}
+EXPORT_SYMBOL_GPL(iommu_iova_to_phys_length);
+
 phys_addr_t iommu_iova_to_phys(struct iommu_domain *domain, dma_addr_t iova)
 {
+	phys_addr_t phys;
+
 	if (domain->type == IOMMU_DOMAIN_IDENTITY)
 		return iova;
-
-	if (domain->type == IOMMU_DOMAIN_BLOCKED)
-		return 0;
-
-	return domain->ops->iova_to_phys(domain, iova);
+	if (domain->ops->iova_to_phys_length) {
+		phys = domain->ops->iova_to_phys_length(domain, iova, iova, NULL);
+		return (phys == PHYS_ADDR_MAX) ? 0 : phys;
+	}
+	if (domain->ops->iova_to_phys)
+		return domain->ops->iova_to_phys(domain, iova);
+	return 0;
 }
 EXPORT_SYMBOL_GPL(iommu_iova_to_phys);
 

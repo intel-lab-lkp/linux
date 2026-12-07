@@ -12,6 +12,7 @@
 #include <linux/types.h>
 #include <linux/errno.h>
 #include <linux/err.h>
+#include <linux/limits.h>
 #include <linux/of.h>
 #include <linux/iova_bitmap.h>
 #include <uapi/linux/iommufd.h>
@@ -778,6 +779,22 @@ struct iommu_ops {
  *                         op for the remainder. The driver data structure must
  *                         be defined in include/uapi/linux/iommufd.h
  * @iova_to_phys: translate iova to physical address
+ * @iova_to_phys_length: translate the iova range starting at @iova and ending
+ *                       at @last_iova (inclusive) to a physical address, and
+ *                       optionally report the contiguously mapped length.
+ *                       Returns the physical address corresponding to @iova,
+ *                       including any offset of @iova within its mapping
+ *                       granularity, or PHYS_ADDR_MAX if the translation
+ *                       fails. When @mapped_length is non-NULL it is set to
+ *                       the number of bytes starting at @iova that map
+ *                       physically contiguously, up to the first physical
+ *                       discontiguity or @last_iova, whichever comes first.
+ *                       When @mapped_length is NULL the accumulation is
+ *                       skipped and only a single entry is translated.
+ *                       Drivers that cannot accumulate internally may report
+ *                       the length of only the entry translating @iova, the
+ *                       IOMMU core code continues to accumulate on top of
+ *                       that.
  * @enforce_cache_coherency: Prevent any kind of DMA from bypassing IOMMU_CACHE,
  *                           including no-snoop TLPs on PCIe or other platform
  *                           specific mechanisms.
@@ -807,6 +824,10 @@ struct iommu_domain_ops {
 
 	phys_addr_t (*iova_to_phys)(struct iommu_domain *domain,
 				    dma_addr_t iova);
+	phys_addr_t (*iova_to_phys_length)(struct iommu_domain *domain,
+					   dma_addr_t iova,
+					   dma_addr_t last_iova,
+					   size_t *mapped_length);
 
 	bool (*enforce_cache_coherency)(struct iommu_domain *domain);
 	int (*set_pgtable_quirks)(struct iommu_domain *domain,
@@ -959,6 +980,26 @@ extern ssize_t iommu_map_sg(struct iommu_domain *domain, unsigned long iova,
 			    struct scatterlist *sg, unsigned int nents,
 			    int prot, gfp_t gfp);
 extern phys_addr_t iommu_iova_to_phys(struct iommu_domain *domain, dma_addr_t iova);
+extern phys_addr_t iommu_iova_to_phys_length(struct iommu_domain *domain,
+					     dma_addr_t iova,
+					     dma_addr_t last_iova,
+					     size_t *mapped_length);
+
+/**
+ * iommu_iova_range_len() - Compute the length of an inclusive IOVA range
+ * @iova: First IOVA of the range
+ * @last_iova: Last IOVA (inclusive), must be >= @iova
+ *
+ * Returns the number of bytes in [iova, last_iova], saturating at SIZE_MAX
+ * to avoid wraparound when the range spans the entire address space.
+ */
+static inline size_t iommu_iova_range_len(dma_addr_t iova, dma_addr_t last_iova)
+{
+	dma_addr_t distance = last_iova - iova;
+
+	return distance >= (dma_addr_t)SIZE_MAX ? SIZE_MAX : (size_t)(distance + 1);
+}
+
 extern void iommu_set_fault_handler(struct iommu_domain *domain,
 			iommu_fault_handler_t handler, void *token);
 
@@ -1310,6 +1351,20 @@ static inline void iommu_iotlb_sync(struct iommu_domain *domain,
 static inline phys_addr_t iommu_iova_to_phys(struct iommu_domain *domain, dma_addr_t iova)
 {
 	return 0;
+}
+
+/*
+ * Note: iommu_iova_to_phys() returns 0 on failure (legacy);
+ * iommu_iova_to_phys_length() returns PHYS_ADDR_MAX (new API).
+ */
+
+static inline phys_addr_t
+iommu_iova_to_phys_length(struct iommu_domain *domain, dma_addr_t iova,
+			  dma_addr_t last_iova, size_t *mapped_length)
+{
+	if (mapped_length)
+		*mapped_length = 0;
+	return PHYS_ADDR_MAX;
 }
 
 static inline void iommu_set_fault_handler(struct iommu_domain *domain,
