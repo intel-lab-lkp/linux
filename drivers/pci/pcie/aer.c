@@ -259,14 +259,6 @@ void pcie_ecrc_get_policy(char *str)
 }
 #endif	/* CONFIG_PCIE_ECRC */
 
-int pcie_aer_is_native(struct pci_dev *dev)
-{
-	struct pci_host_bridge *host = pci_find_host_bridge(dev->bus);
-
-	return host->native_aer;
-}
-EXPORT_SYMBOL_NS_GPL(pcie_aer_is_native, "CXL");
-
 static int pci_enable_pcie_error_reporting(struct pci_dev *dev)
 {
 	int rc;

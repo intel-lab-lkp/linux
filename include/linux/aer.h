@@ -9,6 +9,7 @@
 #define _AER_H_
 
 #include <linux/errno.h>
+#include <linux/pci.h>
 #include <linux/types.h>
 
 #define AER_NONFATAL			0
@@ -62,14 +63,19 @@ struct aer_capability_regs {
 
 #if defined(CONFIG_PCIEAER)
 int pci_aer_clear_nonfatal_status(struct pci_dev *dev);
-int pcie_aer_is_native(struct pci_dev *dev);
+static inline bool pcie_aer_is_native(struct pci_dev *dev)
+{
+	struct pci_host_bridge *host = pci_find_host_bridge(dev->bus);
+
+	return host->native_aer;
+}
 void pci_aer_unmask_internal_errors(struct pci_dev *dev);
 #else
 static inline int pci_aer_clear_nonfatal_status(struct pci_dev *dev)
 {
 	return -EINVAL;
 }
-static inline int pcie_aer_is_native(struct pci_dev *dev) { return 0; }
+static inline bool pcie_aer_is_native(struct pci_dev *dev) { return false; }
 static inline void pci_aer_unmask_internal_errors(struct pci_dev *dev) { }
 #endif
 
