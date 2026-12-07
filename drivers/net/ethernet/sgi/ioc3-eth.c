@@ -569,8 +569,6 @@ static inline void ioc3_setup_duplex(struct ioc3_private *ip)
 {
 	struct ioc3_ethregs *regs = ip->regs;
 
-	spin_lock_irq(&ip->ioc3_lock);
-
 	if (ip->mii.full_duplex) {
 		writel(ETCSR_FD, &regs->etcsr);
 		ip->emcr |= EMCR_DUPLEX;
@@ -578,9 +576,6 @@ static inline void ioc3_setup_duplex(struct ioc3_private *ip)
 		writel(ETCSR_HD, &regs->etcsr);
 		ip->emcr &= ~EMCR_DUPLEX;
 	}
-	writel(ip->emcr, &regs->emcr);
-
-	spin_unlock_irq(&ip->ioc3_lock);
 }
 
 static void ioc3_timer(struct timer_list *t)
@@ -590,8 +585,9 @@ static void ioc3_timer(struct timer_list *t)
 	/* Print the link status if it has changed */
 	spin_lock_irq(&ip->ioc3_lock);
 	mii_check_media(&ip->mii, 1, 0);
-	spin_unlock_irq(&ip->ioc3_lock);
 	ioc3_setup_duplex(ip);
+	writel(ip->emcr, &ip->regs->emcr);
+	spin_unlock_irq(&ip->ioc3_lock);
 
 	ip->ioc3_timer.expires = jiffies + ((12 * HZ) / 10); /* 1.2s */
 	add_timer(&ip->ioc3_timer);
@@ -780,6 +776,7 @@ static void ioc3_start(struct ioc3_private *ip)
 	writel(ip->tx_ci << 7, &regs->etcir);
 	readl(&regs->etcir);				/* Flush */
 
+	ioc3_setup_duplex(ip);
 	ip->emcr |= ((RX_OFFSET / 2) << EMCR_RXOFF_SHIFT) | EMCR_TXDMAEN |
 		    EMCR_TXEN | EMCR_RXDMAEN | EMCR_RXEN | EMCR_PADEN;
 	writel(ip->emcr, &regs->emcr);
