@@ -24,6 +24,9 @@
 #include "priv.h"
 #include "regsnv04.h"
 
+#include <subdev/bios.h>
+#include <subdev/bios/pll.h>
+
 void
 nv04_timer_time(struct nvkm_timer *tmr, u64 time)
 {
@@ -87,12 +90,53 @@ nv04_timer_intr(struct nvkm_timer *tmr)
 	}
 }
 
+/* Return NVCLK in kHz, decoded from the NVPLL coefficients, or 0. */
+static u32
+nv04_timer_nvclk(struct nvkm_device *device)
+{
+	u32 pll1 = nvkm_rd32(device, 0x680500);
+	u32 N1 = (pll1 >> 8) & 0xff, M1 = pll1 & 0xff;
+	u32 N2 = 1, M2 = 1;
+	u32 log2P = (pll1 >> 16) & 0x7;
+	struct nvbios_pll info;
+
+	if (nvbios_pll_parse(device->bios, 0x680500, &info))
+		info.refclk = device->crystal;
+
+	switch (device->chipset) {
+	case 0x30:
+	case 0x35:
+		/* The second stage's coefficients are in the same register. */
+		M1 &= 0xf;
+		if (pll1 & 0x00000080) {
+			M2 = (pll1 >> 4) & 0x7;
+			N2 = ((pll1 >> 21) & 0x18) | ((pll1 >> 19) & 0x7);
+		}
+		break;
+	case 0x31:
+	case 0x36: {
+		u32 pll2 = nvkm_rd32(device, 0x680570);
+
+		if (pll2 & 0x80000000) {
+			N2 = (pll2 >> 8) & 0xff;
+			M2 = pll2 & 0xff;
+		}
+		break;
+	}
+	}
+
+	if (!M1 || !M2)
+		return 0;
+
+	return info.refclk * N1 * N2 / (M1 * M2) >> log2P;
+}
+
 static void
 nv04_timer_init(struct nvkm_timer *tmr)
 {
 	struct nvkm_subdev *subdev = &tmr->subdev;
 	struct nvkm_device *device = subdev->device;
-	u32 f = 0; /*XXX: nvclk */
+	u32 f = nv04_timer_nvclk(device); /* PTIMER runs from NVCLK before NV41 */
 	u32 n, d;
 
 	/* aim for 31.25MHz, which gives us nanosecond timestamps */
