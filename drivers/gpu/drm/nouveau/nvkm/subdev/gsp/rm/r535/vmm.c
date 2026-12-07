@@ -49,6 +49,10 @@ r535_mmu_vaspace_del(struct nvkm_vmm *vmm)
 	nvkm_vmm_put(vmm, &vmm->rm.rsvd);
 }
 
+#define GMMU_APERTURE_VIDEO 1
+#define GMMU_APERTURE_SYS_NONCOH 3
+#define GMMU_APERTURE_SYS_COH 4
+
 int
 r535_mmu_vaspace_new(struct nvkm_vmm *vmm, u32 handle, bool external)
 {
@@ -122,7 +126,13 @@ r535_mmu_vaspace_new(struct nvkm_vmm *vmm, u32 handle, bool external)
 
 			ctrl->levels[i].physAddress = pd->pt[0]->addr;
 			ctrl->levels[i].size = BIT_ULL(desc->bits) * desc->size;
-			ctrl->levels[i].aperture = 1;
+			if (nvkm_memory_target(pd->pt[0]->memory) == NVKM_MEM_TARGET_VRAM)
+				ctrl->levels[i].aperture = GMMU_APERTURE_VIDEO;
+			else if (nvkm_memory_target(pd->pt[0]->memory) == NVKM_MEM_TARGET_HOST)
+				ctrl->levels[i].aperture = GMMU_APERTURE_SYS_COH;
+			else
+				ctrl->levels[i].aperture = GMMU_APERTURE_SYS_NONCOH;
+
 			ctrl->levels[i].pageShift = page_shift;
 
 			pd = pd->pde[0];
@@ -140,7 +150,12 @@ r535_mmu_vaspace_new(struct nvkm_vmm *vmm, u32 handle, bool external)
 
 		ctrl->physAddress = vmm->pd->pt[0]->addr;
 		ctrl->numEntries = 1 << vmm->func->page[0].desc->bits;
-		ctrl->flags = NVDEF(NV0080_CTRL_DMA_SET_PAGE_DIRECTORY, FLAGS, APERTURE, VIDMEM);
+		if (nvkm_memory_target(vmm->pd->pt[0]->memory) == NVKM_MEM_TARGET_VRAM)
+			ctrl->flags = NVDEF(NV0080_CTRL_DMA_SET_PAGE_DIRECTORY, FLAGS, APERTURE, VIDMEM);
+		else if (nvkm_memory_target(vmm->pd->pt[0]->memory) == NVKM_MEM_TARGET_HOST)
+			ctrl->flags = NVDEF(NV0080_CTRL_DMA_SET_PAGE_DIRECTORY, FLAGS, APERTURE, SYSMEM_COH);
+		else
+			ctrl->flags = NVDEF(NV0080_CTRL_DMA_SET_PAGE_DIRECTORY, FLAGS, APERTURE, SYSMEM_NONCOH);
 		ctrl->hVASpace = vmm->rm.object.handle;
 
 		ret = nvkm_gsp_rm_ctrl_wr(&vmm->rm.device.object, ctrl);

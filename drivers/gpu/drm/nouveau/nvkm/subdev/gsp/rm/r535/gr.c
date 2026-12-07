@@ -125,7 +125,11 @@ r535_gr_promote_ctx(struct r535_gr *gr, bool golden, struct nvkm_vmm *vmm,
 		if (entry->bInitialize) {
 			entry->gpuPhysAddr = nvkm_memory_addr(pmem[i]);
 			entry->size = gr->ctxbuf[i].size;
-			entry->physAttr = 4;
+			entry->physAttr = 4; // GPU CACHEABLE NO
+			if (nvkm_memory_target(pmem[i]) == NVKM_MEM_TARGET_HOST)
+				entry->physAttr |= 1;
+			else if (nvkm_memory_target(pmem[i]) == NVKM_MEM_TARGET_NCOH)
+				entry->physAttr |= 2;
 		}
 
 		nvkm_debug(subdev,
