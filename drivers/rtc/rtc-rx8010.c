@@ -287,8 +287,7 @@ static int rx8010_set_alarm(struct device *dev, struct rtc_wkalrm *t)
 		if (rx8010->rtc->uie_rtctimer.enabled)
 			rx8010->ctrlreg |= RX8010_CTRL_UIE;
 		if (rx8010->rtc->aie_timer.enabled)
-			rx8010->ctrlreg |=
-				(RX8010_CTRL_AIE | RX8010_CTRL_UIE);
+			rx8010->ctrlreg |= RX8010_CTRL_AIE;
 
 		err = regmap_write(rx8010->regs, RX8010_CTRL, rx8010->ctrlreg);
 		if (err)
@@ -311,7 +310,7 @@ static int rx8010_alarm_irq_enable(struct device *dev,
 		if (rx8010->rtc->uie_rtctimer.enabled)
 			ctrl |= RX8010_CTRL_UIE;
 		if (rx8010->rtc->aie_timer.enabled)
-			ctrl |= (RX8010_CTRL_AIE | RX8010_CTRL_UIE);
+			ctrl |= RX8010_CTRL_AIE;
 	} else {
 		if (!rx8010->rtc->uie_rtctimer.enabled)
 			ctrl &= ~RX8010_CTRL_UIE;
