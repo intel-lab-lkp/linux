@@ -1494,32 +1494,55 @@ static int pad_ioctl(struct gpib_board *board, struct gpib_file_private *file_pr
 	struct gpib_pad_ioctl cmd;
 	int retval;
 	struct gpib_descriptor *desc;
+	unsigned int old_pad;
+	bool is_board = false;
 
 	retval = copy_from_user(&cmd, (void __user *)arg, sizeof(cmd));
 	if (retval)
 		return -EFAULT;
 
+	mutex_lock(&file_priv->descriptors_mutex);
 	desc = handle_to_descriptor(file_priv, cmd.handle);
-	if (!desc)
-		return -EINVAL;
-
-	if (desc->is_board) {
-		retval = ibpad(board, cmd.pad);
-		if (retval < 0)
-			return retval;
-	} else {
-		retval = decrement_open_device_count(board, &board->device_list, desc->pad,
-						     desc->sad);
-		if (retval < 0)
-			return retval;
-
-		desc->pad = cmd.pad;
-
-		retval = increment_open_device_count(board, &board->device_list, desc->pad,
-						     desc->sad);
-		if (retval < 0)
-			return retval;
+	if (!desc) {
+		retval = -EINVAL;
+		goto out_unlock;
 	}
+
+	is_board = desc->is_board;
+	if (!is_board) {
+		if (atomic_read(&desc->descriptor_busy)) {
+			retval = -EBUSY;
+			goto out_unlock;
+		}
+		if (desc->pad != cmd.pad) {
+			old_pad = desc->pad;
+			retval = increment_open_device_count(board, &board->device_list,
+							     cmd.pad, desc->sad);
+			if (retval < 0)
+				goto out_unlock;
+
+			retval = decrement_open_device_count(board, &board->device_list,
+							     old_pad, desc->sad);
+			if (retval < 0) {
+				int rollback;
+
+				rollback = decrement_open_device_count(board, &board->device_list,
+								       cmd.pad, desc->sad);
+				WARN_ON_ONCE(rollback);
+				goto out_unlock;
+			}
+
+			desc->pad = cmd.pad;
+		}
+	}
+
+out_unlock:
+	mutex_unlock(&file_priv->descriptors_mutex);
+	if (retval < 0)
+		return retval;
+
+	if (is_board)
+		return ibpad(board, cmd.pad);
 
 	return 0;
 }
@@ -1530,32 +1553,56 @@ static int sad_ioctl(struct gpib_board *board, struct gpib_file_private *file_pr
 	struct gpib_sad_ioctl cmd;
 	int retval;
 	struct gpib_descriptor *desc;
+	int old_sad;
+	bool is_board = false;
 
 	retval = copy_from_user(&cmd, (void __user *)arg, sizeof(cmd));
 	if (retval)
 		return -EFAULT;
 
+	mutex_lock(&file_priv->descriptors_mutex);
 	desc = handle_to_descriptor(file_priv, cmd.handle);
-	if (!desc)
-		return -EINVAL;
-
-	if (desc->is_board) {
-		retval = ibsad(board, cmd.sad);
-		if (retval < 0)
-			return retval;
-	} else {
-		retval = decrement_open_device_count(board, &board->device_list, desc->pad,
-						     desc->sad);
-		if (retval < 0)
-			return retval;
-
-		desc->sad = cmd.sad;
-
-		retval = increment_open_device_count(board, &board->device_list, desc->pad,
-						     desc->sad);
-		if (retval < 0)
-			return retval;
+	if (!desc) {
+		retval = -EINVAL;
+		goto out_unlock;
 	}
+
+	is_board = desc->is_board;
+	if (!is_board) {
+		if (atomic_read(&desc->descriptor_busy)) {
+			retval = -EBUSY;
+			goto out_unlock;
+		}
+		if (desc->sad != cmd.sad) {
+			old_sad = desc->sad;
+			retval = increment_open_device_count(board, &board->device_list,
+							     desc->pad, cmd.sad);
+			if (retval < 0)
+				goto out_unlock;
+
+			retval = decrement_open_device_count(board, &board->device_list,
+							     desc->pad, old_sad);
+			if (retval < 0) {
+				int rollback;
+
+				rollback = decrement_open_device_count(board, &board->device_list,
+								       desc->pad, cmd.sad);
+				WARN_ON_ONCE(rollback);
+				goto out_unlock;
+			}
+
+			desc->sad = cmd.sad;
+		}
+	}
+
+out_unlock:
+	mutex_unlock(&file_priv->descriptors_mutex);
+	if (retval < 0)
+		return retval;
+
+	if (is_board)
+		return ibsad(board, cmd.sad);
+
 	return 0;
 }
 
