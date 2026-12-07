@@ -346,7 +346,7 @@ static int pruss_clk_mux_setup(struct pruss *pruss, struct clk *clk_mux,
 
 	reg = pruss->cfg_base + reg_offset;
 
-	clk_mux = clk_register_mux(NULL, clk_mux_name, parent_names,
+	clk_mux = clk_register_mux(dev, clk_mux_name, parent_names,
 				   num_parents, 0, reg, 0, 1, 0, NULL);
 	if (IS_ERR(clk_mux)) {
 		ret = PTR_ERR(clk_mux);
