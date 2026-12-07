@@ -3946,7 +3946,8 @@ int
 CIFSSMBSetCIFSACL(const unsigned int xid, struct cifs_tcon *tcon, __u16 fid,
 			struct smb_ntsd *pntsd, __u32 acllen, int aclflag)
 {
-	__u16 byte_count, param_count, data_count, param_offset, data_offset;
+	__u16 byte_count, param_count, param_offset, data_offset;
+	__u32 data_count;
 	int rc = 0;
 	int bytes_returned = 0;
 	SET_SEC_DESC_REQ *pSMB = NULL;
@@ -3964,10 +3965,21 @@ setCifsAclRetry:
 
 	param_count = 8;
 	param_offset = offsetof(struct smb_com_transaction_ssec_req, Fid);
-	data_count = acllen;
 	data_offset = param_offset + param_count;
 	byte_count = 3 /* pad */  + param_count;
 
+	/*
+	 * SendReceive() limits an SMB1 frame to CIFSMaxBufSize +
+	 * MAX_CIFS_HDR_SIZE bytes, and the ACL starts at data_offset,
+	 * which is MAX_CIFS_HDR_SIZE.  ByteCount is a 16-bit field, so
+	 * the data must fit in both limits.
+	 */
+	if (acllen > CIFSMaxBufSize || acllen > U16_MAX - byte_count) {
+		cifs_buf_release(pSMB);
+		return -EINVAL;
+	}
+
+	data_count = acllen;
 	pSMB->DataCount = cpu_to_le32(data_count);
 	pSMB->TotalDataCount = pSMB->DataCount;
 	pSMB->MaxParameterCount = cpu_to_le32(4);
