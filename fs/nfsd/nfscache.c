@@ -602,6 +602,12 @@ void nfsd_cache_update(struct svc_rqst *rqstp, struct nfsd_cacherep *rp,
 		return;
 	}
 
+	/* Only head[0] is copied, but a READ payload starts in the pages */
+	if (rqstp->rq_res.page_len || rqstp->rq_res.tail[0].iov_len) {
+		nfsd_reply_cache_free(b, rp, nn);
+		return;
+	}
+
 	switch (cachetype) {
 	case RC_REPLSTAT:
 		if (len != 1)
