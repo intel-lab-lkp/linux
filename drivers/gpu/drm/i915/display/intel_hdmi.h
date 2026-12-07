@@ -26,6 +26,8 @@ union hdmi_infoframe;
 
 void intel_hdmi_set_ddc_pin(struct intel_hdmi *hdmi, u8 pin);
 bool intel_hdmi_ddc_is_proxy(struct i2c_adapter *ddc);
+bool intel_hdmi_ddc_proxy_get_force_bit(struct i2c_adapter *ddc);
+void intel_hdmi_ddc_proxy_set_force_bit(struct i2c_adapter *ddc, bool force_bit);
 
 bool intel_hdmi_init_connector(struct intel_digital_port *dig_port,
 			       struct intel_connector *intel_connector);

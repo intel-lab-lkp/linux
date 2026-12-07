@@ -42,6 +42,7 @@
 #include "intel_display_wa.h"
 #include "intel_gmbus.h"
 #include "intel_gmbus_regs.h"
+#include "intel_hdmi.h"
 #include "intel_parent.h"
 
 struct intel_gmbus {
@@ -1076,13 +1077,18 @@ void intel_gmbus_irq_handler(struct intel_display *display)
 static int intel_force_bit_banging_show(struct seq_file *m, void *data)
 {
 	struct i2c_adapter *adapter = m->private;
-	struct intel_gmbus *bus = to_intel_gmbus(adapter);
-	struct intel_display *display = bus->display;
 	bool force_bit_banging;
 
-	mutex_lock(&display->gmbus.mutex);
-	force_bit_banging = bus->debugfs_force_bit;
-	mutex_unlock(&display->gmbus.mutex);
+	if (intel_hdmi_ddc_is_proxy(adapter)) {
+		force_bit_banging = intel_hdmi_ddc_proxy_get_force_bit(adapter);
+	} else {
+		struct intel_gmbus *bus = to_intel_gmbus(adapter);
+		struct intel_display *display = bus->display;
+
+		mutex_lock(&display->gmbus.mutex);
+		force_bit_banging = bus->debugfs_force_bit;
+		mutex_unlock(&display->gmbus.mutex);
+	}
 
 	seq_printf(m, "%u\n", force_bit_banging);
 
@@ -1095,8 +1101,6 @@ static ssize_t intel_force_bit_banging_write(struct file *file,
 {
 	struct seq_file *m = file->private_data;
 	struct i2c_adapter *adapter = m->private;
-	struct intel_gmbus *bus = to_intel_gmbus(adapter);
-	struct intel_display *display = bus->display;
 	bool force_bit;
 	int ret;
 
@@ -1104,12 +1108,19 @@ static ssize_t intel_force_bit_banging_write(struct file *file,
 	if (ret)
 		return ret;
 
-	mutex_lock(&display->gmbus.mutex);
-	if (force_bit != bus->debugfs_force_bit) {
-		intel_gmbus_force_bit_unlocked(adapter, force_bit);
-		bus->debugfs_force_bit = force_bit;
+	if (intel_hdmi_ddc_is_proxy(adapter)) {
+		intel_hdmi_ddc_proxy_set_force_bit(adapter, force_bit);
+	} else {
+		struct intel_gmbus *bus = to_intel_gmbus(adapter);
+		struct intel_display *display = bus->display;
+
+		mutex_lock(&display->gmbus.mutex);
+		if (force_bit != bus->debugfs_force_bit) {
+			intel_gmbus_force_bit_unlocked(adapter, force_bit);
+			bus->debugfs_force_bit = force_bit;
+		}
+		mutex_unlock(&display->gmbus.mutex);
 	}
-	mutex_unlock(&display->gmbus.mutex);
 
 	*offp += len;
 
@@ -1134,7 +1145,8 @@ void intel_gmbus_connector_debugfs_add(struct intel_connector *connector)
 {
 	struct i2c_adapter *adapter = connector->base.ddc;
 
-	if (adapter && adapter->algo == &gmbus_algorithm)
+	if ((adapter && adapter->algo == &gmbus_algorithm) ||
+	    intel_hdmi_ddc_is_proxy(adapter))
 		debugfs_create_file("intel_force_bit_banging", 0644,
 				    connector->base.debugfs_entry, adapter,
 				    &intel_force_bit_banging_fops);
