@@ -154,6 +154,28 @@ bool intel_ddi_mgr_pool_supports_hdmi(struct intel_display *display)
 	return mgr && mgr->pool_ddi_mask && mgr->has_hdmi;
 }
 
+static enum tc_port legacy_phy_for_ddi(struct intel_display *display, enum port ddi)
+{
+	struct intel_ddi_mgr *mgr = display->ddi_mgr;
+
+	if (!intel_ddi_mgr_is_enabled(mgr) ||
+	    !intel_ddi_mgr_is_pool_ddi(display, ddi))
+		return TC_PORT_NONE;
+
+	return mgr->route[ddi - PORT_TC1].phy;
+}
+
+/* A legacy PHY without HDMI/DVI support has no DDC pin. */
+u8 intel_ddi_mgr_ddc_pin_for_ddi(struct intel_display *display, enum port ddi)
+{
+	enum tc_port phy = legacy_phy_for_ddi(display, ddi);
+
+	if (phy == TC_PORT_NONE)
+		return 0;
+
+	return display->ddi_mgr->ddc_pin[phy];
+}
+
 static const char *iom_lock_owner(u32 semaphore)
 {
 	switch (semaphore & IOM_REQUESTOR_ID_MASK) {
