@@ -161,7 +161,7 @@ static int clk_mt8173_apmixed_probe(struct platform_device *pdev)
 	if (r)
 		goto free_clk_data;
 
-	hw = mtk_clk_register_ref2usb_tx("ref2usb_tx", "clk26m", base + REGOFF_REF2USB);
+	hw = mtk_clk_register_ref2usb_tx(dev, "ref2usb_tx", "clk26m", base + REGOFF_REF2USB);
 	if (IS_ERR(hw)) {
 		r = PTR_ERR(hw);
 		dev_err(dev, "Failed to register ref2usb_tx: %d\n", r);

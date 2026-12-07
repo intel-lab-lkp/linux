@@ -1270,12 +1270,12 @@ static int clk_mt8188_topck_probe(struct platform_device *pdev)
 		goto free_top_data;
 	}
 
-	r = mtk_clk_register_fixed_clks(top_fixed_clks, ARRAY_SIZE(top_fixed_clks),
+	r = mtk_clk_register_fixed_clks(&pdev->dev, top_fixed_clks, ARRAY_SIZE(top_fixed_clks),
 					top_clk_data);
 	if (r)
 		goto free_top_data;
 
-	r = mtk_clk_register_factors(top_divs, ARRAY_SIZE(top_divs), top_clk_data);
+	r = mtk_clk_register_factors(&pdev->dev, top_divs, ARRAY_SIZE(top_divs), top_clk_data);
 	if (r)
 		goto unregister_fixed_clks;
 

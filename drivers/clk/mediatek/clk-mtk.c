@@ -85,7 +85,8 @@ void mtk_free_clk_data(struct clk_hw_onecell_data *clk_data)
 }
 EXPORT_SYMBOL_GPL(mtk_free_clk_data);
 
-int mtk_clk_register_fixed_clks(const struct mtk_fixed_clk *clks, int num,
+int mtk_clk_register_fixed_clks(struct device *dev,
+				const struct mtk_fixed_clk *clks, int num,
 				struct clk_hw_onecell_data *clk_data)
 {
 	int i;
@@ -102,7 +103,7 @@ int mtk_clk_register_fixed_clks(const struct mtk_fixed_clk *clks, int num,
 			continue;
 		}
 
-		hw = clk_hw_register_fixed_rate(NULL, rc->name, rc->parent, 0,
+		hw = clk_hw_register_fixed_rate(dev, rc->name, rc->parent, 0,
 					      rc->rate);
 
 		if (IS_ERR(hw)) {
@@ -151,7 +152,8 @@ void mtk_clk_unregister_fixed_clks(const struct mtk_fixed_clk *clks, int num,
 }
 EXPORT_SYMBOL_GPL(mtk_clk_unregister_fixed_clks);
 
-int mtk_clk_register_factors(const struct mtk_fixed_factor *clks, int num,
+int mtk_clk_register_factors(struct device *dev,
+			     const struct mtk_fixed_factor *clks, int num,
 			     struct clk_hw_onecell_data *clk_data)
 {
 	int i;
@@ -168,7 +170,7 @@ int mtk_clk_register_factors(const struct mtk_fixed_factor *clks, int num,
 			continue;
 		}
 
-		hw = clk_hw_register_fixed_factor(NULL, ff->name, ff->parent_name,
+		hw = clk_hw_register_fixed_factor(dev, ff->name, ff->parent_name,
 				ff->flags, ff->mult, ff->div);
 
 		if (IS_ERR(hw)) {
@@ -531,14 +533,14 @@ static int __mtk_clk_simple_probe(struct platform_device *pdev,
 	}
 
 	if (mcd->fixed_clks) {
-		r = mtk_clk_register_fixed_clks(mcd->fixed_clks,
+		r = mtk_clk_register_fixed_clks(&pdev->dev, mcd->fixed_clks,
 						mcd->num_fixed_clks, clk_data);
 		if (r)
 			goto unregister_plls;
 	}
 
 	if (mcd->factor_clks) {
-		r = mtk_clk_register_factors(mcd->factor_clks,
+		r = mtk_clk_register_factors(&pdev->dev, mcd->factor_clks,
 					     mcd->num_factor_clks, clk_data);
 		if (r)
 			goto unregister_fixed_clks;

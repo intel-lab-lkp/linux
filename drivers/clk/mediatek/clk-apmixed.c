@@ -70,8 +70,9 @@ static const struct clk_ops mtk_ref2usb_tx_ops = {
 	.unprepare	= mtk_ref2usb_tx_unprepare,
 };
 
-struct clk_hw *mtk_clk_register_ref2usb_tx(const char *name,
-			const char *parent_name, void __iomem *reg)
+struct clk_hw *mtk_clk_register_ref2usb_tx(struct device *dev,
+			const char *name, const char *parent_name,
+			void __iomem *reg)
 {
 	struct mtk_ref2usb_tx *tx;
 	struct clk_init_data init = {};
@@ -89,7 +90,7 @@ struct clk_hw *mtk_clk_register_ref2usb_tx(const char *name,
 	init.parent_names = &parent_name;
 	init.num_parents = 1;
 
-	ret = clk_hw_register(NULL, &tx->hw);
+	ret = clk_hw_register(dev, &tx->hw);
 
 	if (ret) {
 		kfree(tx);

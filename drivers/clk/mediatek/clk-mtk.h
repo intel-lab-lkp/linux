@@ -58,7 +58,8 @@ struct mtk_fixed_clk {
 		.rate = _rate,				\
 	}
 
-int mtk_clk_register_fixed_clks(const struct mtk_fixed_clk *clks, int num,
+int mtk_clk_register_fixed_clks(struct device *dev,
+				const struct mtk_fixed_clk *clks, int num,
 				struct clk_hw_onecell_data *clk_data);
 void mtk_clk_unregister_fixed_clks(const struct mtk_fixed_clk *clks, int num,
 				   struct clk_hw_onecell_data *clk_data);
@@ -84,7 +85,8 @@ struct mtk_fixed_factor {
 #define FACTOR(_id, _name, _parent, _mult, _div)	\
 	FACTOR_FLAGS(_id, _name, _parent, _mult, _div, CLK_SET_RATE_PARENT)
 
-int mtk_clk_register_factors(const struct mtk_fixed_factor *clks, int num,
+int mtk_clk_register_factors(struct device *dev,
+			     const struct mtk_fixed_factor *clks, int num,
 			     struct clk_hw_onecell_data *clk_data);
 void mtk_clk_unregister_factors(const struct mtk_fixed_factor *clks, int num,
 				struct clk_hw_onecell_data *clk_data);
@@ -236,8 +238,9 @@ struct clk_hw_onecell_data *mtk_devm_alloc_clk_data(struct device *dev,
 						    unsigned int clk_num);
 void mtk_free_clk_data(struct clk_hw_onecell_data *clk_data);
 
-struct clk_hw *mtk_clk_register_ref2usb_tx(const char *name,
-			const char *parent_name, void __iomem *reg);
+struct clk_hw *mtk_clk_register_ref2usb_tx(struct device *dev,
+			const char *name, const char *parent_name,
+			void __iomem *reg);
 void mtk_clk_unregister_ref2usb_tx(struct clk_hw *hw);
 
 struct mtk_clk_desc {

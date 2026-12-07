@@ -558,10 +558,10 @@ static int mtk_topckgen_init(struct platform_device *pdev)
 	if (!clk_data)
 		return -ENOMEM;
 
-	mtk_clk_register_fixed_clks(top_fixed_clks, ARRAY_SIZE(top_fixed_clks),
+	mtk_clk_register_fixed_clks(&pdev->dev, top_fixed_clks, ARRAY_SIZE(top_fixed_clks),
 				    clk_data);
 
-	mtk_clk_register_factors(top_divs, ARRAY_SIZE(top_divs),
+	mtk_clk_register_factors(&pdev->dev, top_divs, ARRAY_SIZE(top_divs),
 				 clk_data);
 
 	mtk_clk_register_composites(&pdev->dev, top_muxes,

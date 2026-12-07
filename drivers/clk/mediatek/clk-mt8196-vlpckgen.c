@@ -654,7 +654,7 @@ static int clk_mt8196_vlp_probe(struct platform_device *pdev)
 	if (IS_ERR(regmap))
 		return PTR_ERR(regmap);
 
-	r = mtk_clk_register_factors(vlp_divs, ARRAY_SIZE(vlp_divs), clk_data);
+	r = mtk_clk_register_factors(dev, vlp_divs, ARRAY_SIZE(vlp_divs), clk_data);
 	if (r)
 		goto free_clk_data;
 
