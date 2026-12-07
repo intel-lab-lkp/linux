@@ -154,6 +154,13 @@ static void ipa_server_bye(struct qmi_handle *qmi, unsigned int node)
 
 	ipa_qmi = container_of(qmi, struct ipa_qmi, server_handle);
 
+	/* We get a BYE when any node goes away.  Once the modem's node
+	 * is known, ignore those for other nodes.
+	 */
+	if (ipa_qmi->modem_sq.sq_family == AF_QIPCRTR &&
+	    node != ipa_qmi->modem_sq.sq_node)
+		return;
+
 	/* The modem client and server go away at the same time */
 	memset(&ipa_qmi->modem_sq, 0, sizeof(ipa_qmi->modem_sq));
 
