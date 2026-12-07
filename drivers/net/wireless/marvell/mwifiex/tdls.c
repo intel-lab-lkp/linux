@@ -488,10 +488,8 @@ static int mwifiex_prep_tdls_encap_data(struct mwifiex_private *priv,
 		tf->u.setup_req.dialog_token = dialog_token;
 		tf->u.setup_req.capability = cpu_to_le16(capab);
 		ret = mwifiex_tdls_append_rates_ie(priv, skb);
-		if (ret) {
-			dev_kfree_skb_any(skb);
+		if (ret)
 			return ret;
-		}
 
 		pos = skb_put(skb, sizeof(struct ieee80211_ht_cap) + 2);
 		*pos++ = WLAN_EID_HT_CAPABILITY;
@@ -499,17 +497,13 @@ static int mwifiex_prep_tdls_encap_data(struct mwifiex_private *priv,
 		ht_cap = (void *)pos;
 		radio = mwifiex_band_to_radio_type(priv->curr_bss_params.band);
 		ret = mwifiex_fill_cap_info(priv, radio, ht_cap);
-		if (ret) {
-			dev_kfree_skb_any(skb);
+		if (ret)
 			return ret;
-		}
 
 		if (priv->adapter->is_hw_11ac_capable) {
 			ret = mwifiex_tdls_add_vht_capab(priv, skb);
-			if (ret) {
-				dev_kfree_skb_any(skb);
+			if (ret)
 				return ret;
-			}
 			mwifiex_tdls_add_aid(priv, skb);
 		}
 
@@ -528,10 +522,8 @@ static int mwifiex_prep_tdls_encap_data(struct mwifiex_private *priv,
 		tf->u.setup_resp.dialog_token = dialog_token;
 		tf->u.setup_resp.capability = cpu_to_le16(capab);
 		ret = mwifiex_tdls_append_rates_ie(priv, skb);
-		if (ret) {
-			dev_kfree_skb_any(skb);
+		if (ret)
 			return ret;
-		}
 
 		pos = skb_put(skb, sizeof(struct ieee80211_ht_cap) + 2);
 		*pos++ = WLAN_EID_HT_CAPABILITY;
@@ -539,17 +531,13 @@ static int mwifiex_prep_tdls_encap_data(struct mwifiex_private *priv,
 		ht_cap = (void *)pos;
 		radio = mwifiex_band_to_radio_type(priv->curr_bss_params.band);
 		ret = mwifiex_fill_cap_info(priv, radio, ht_cap);
-		if (ret) {
-			dev_kfree_skb_any(skb);
+		if (ret)
 			return ret;
-		}
 
 		if (priv->adapter->is_hw_11ac_capable) {
 			ret = mwifiex_tdls_add_vht_capab(priv, skb);
-			if (ret) {
-				dev_kfree_skb_any(skb);
+			if (ret)
 				return ret;
-			}
 			mwifiex_tdls_add_aid(priv, skb);
 		}
 
@@ -570,21 +558,15 @@ static int mwifiex_prep_tdls_encap_data(struct mwifiex_private *priv,
 		mwifiex_tdls_add_wmm_param_ie(priv, skb);
 		if (priv->adapter->is_hw_11ac_capable) {
 			ret = mwifiex_tdls_add_vht_oper(priv, peer, skb);
-			if (ret) {
-				dev_kfree_skb_any(skb);
+			if (ret)
 				return ret;
-			}
 			ret = mwifiex_tdls_add_ht_oper(priv, peer, 1, skb);
-			if (ret) {
-				dev_kfree_skb_any(skb);
+			if (ret)
 				return ret;
-			}
 		} else {
 			ret = mwifiex_tdls_add_ht_oper(priv, peer, 0, skb);
-			if (ret) {
-				dev_kfree_skb_any(skb);
+			if (ret)
 				return ret;
-			}
 		}
 		break;
 
@@ -767,10 +749,8 @@ mwifiex_construct_tdls_action_frame(struct mwifiex_private *priv,
 		eth_broadcast_addr(pos);
 
 		ret = mwifiex_tdls_append_rates_ie(priv, skb);
-		if (ret) {
-			dev_kfree_skb_any(skb);
+		if (ret)
 			return ret;
-		}
 
 		pos = skb_put(skb, sizeof(struct ieee80211_ht_cap) + 2);
 		*pos++ = WLAN_EID_HT_CAPABILITY;
@@ -778,17 +758,13 @@ mwifiex_construct_tdls_action_frame(struct mwifiex_private *priv,
 		ht_cap = (void *)pos;
 		radio = mwifiex_band_to_radio_type(priv->curr_bss_params.band);
 		ret = mwifiex_fill_cap_info(priv, radio, ht_cap);
-		if (ret) {
-			dev_kfree_skb_any(skb);
+		if (ret)
 			return ret;
-		}
 
 		if (priv->adapter->is_hw_11ac_capable) {
 			ret = mwifiex_tdls_add_vht_capab(priv, skb);
-			if (ret) {
-				dev_kfree_skb_any(skb);
+			if (ret)
 				return ret;
-			}
 			mwifiex_tdls_add_aid(priv, skb);
 		}
 
