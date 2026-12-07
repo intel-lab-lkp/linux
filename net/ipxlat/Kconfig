@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# IPXLAT - Stateless IP/ICMP Translation (SIIT)
+#
+
+# Reusable stateless IP/ICMP packet translation engine implementing RFC 7915,
+# a building block for IPv6-only and IPv6-mostly networks such as NAT64,
+# SIIT-DC and 464XLAT deployments. It has no prompt: attachment points that
+# drive it select it.
+config NET_IPXLAT
+	tristate
+	depends on IPV6
