@@ -81,6 +81,10 @@
 
 #include <trace/events/kmem.h>
 
+#define CREATE_TRACE_POINTS
+#include <trace/events/exceptions.h>
+#undef CREATE_TRACE_POINTS
+
 #include <asm/io.h>
 #include <asm/mmu_context.h>
 #include <asm/tlb.h>
@@ -6874,6 +6878,11 @@ static inline void mm_account_fault(struct mm_struct *mm, struct pt_regs *regs,
 	 */
 	if (!regs)
 		return;
+
+	if (user_mode(regs))
+		trace_page_fault_user(address, regs, flags);
+	else
+		trace_page_fault_kernel(address, regs, flags);
 
 	perf_sw_event(PERF_COUNT_SW_PAGE_FAULTS, 1, regs, address);
 
