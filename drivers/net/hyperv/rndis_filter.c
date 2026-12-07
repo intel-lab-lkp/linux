@@ -1258,20 +1258,12 @@ static void netvsc_sc_open(struct vmbus_channel *new_sc)
 	 */
 	napi_enable(&nvchan->napi);
 	atomic_set(&nvchan->napi_enabled, 1);
-	netif_queue_set_napi(ndev, chn_index, NETDEV_QUEUE_TYPE_RX,
-			     &nvchan->napi);
-	netif_queue_set_napi(ndev, chn_index, NETDEV_QUEUE_TYPE_TX,
-			     &nvchan->napi);
 
 	ret = vmbus_open(new_sc, netvsc_ring_bytes,
 			 netvsc_ring_bytes, NULL, 0,
 			 netvsc_channel_cb, nvchan);
 	if (ret != 0) {
 		netdev_notice(ndev, "sub channel open failed: %d\n", ret);
-		netif_queue_set_napi(ndev, chn_index, NETDEV_QUEUE_TYPE_TX,
-				     NULL);
-		netif_queue_set_napi(ndev, chn_index, NETDEV_QUEUE_TYPE_RX,
-				     NULL);
 		netvsc_napi_disable(nvchan);
 	} else {
 		atomic_inc(&nvscdev->open_chn_ok);
@@ -1342,6 +1334,17 @@ int rndis_set_subchannel(struct net_device *ndev,
 	if (nvdev->num_chn > 1 && !atomic_read(&nvdev->open_chn_ok)) {
 		netdev_err(ndev, "no sub channel could be opened, device is gone\n");
 		return -ENODEV;
+	}
+
+	for (i = 1; i < nvdev->num_chn; i++) {
+		struct netvsc_channel *nvchan = &nvdev->chan_table[i];
+
+		if (!atomic_read(&nvchan->napi_enabled))
+			continue;
+		netif_queue_set_napi(ndev, i, NETDEV_QUEUE_TYPE_RX,
+				     &nvchan->napi);
+		netif_queue_set_napi(ndev, i, NETDEV_QUEUE_TYPE_TX,
+				     &nvchan->napi);
 	}
 
 	for (i = 0; i < VRSS_SEND_TAB_SIZE; i++)

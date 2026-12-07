@@ -746,20 +746,8 @@ void netvsc_device_remove(struct hv_device *device)
 	for (i = 0; i < net_device->num_napi; i++) {
 		struct netvsc_channel *nvchan = &net_device->chan_table[i];
 
-		/* See also vmbus_reset_channel_cb(). */
-		/*
-		 * netvsc_sc_open() already disables the NAPI of a sub channel
-		 * whose vmbus_open() failed, so only disable it if it is still
-		 * enabled.
-		 */
-		if (i < ndev->real_num_rx_queues &&
-		    atomic_read(&nvchan->napi_enabled)) {
-			netif_queue_set_napi(ndev, i, NETDEV_QUEUE_TYPE_TX,
-					     NULL);
-			netif_queue_set_napi(ndev, i, NETDEV_QUEUE_TYPE_RX,
-					     NULL);
-		}
-
+		netif_queue_set_napi(ndev, i, NETDEV_QUEUE_TYPE_TX, NULL);
+		netif_queue_set_napi(ndev, i, NETDEV_QUEUE_TYPE_RX, NULL);
 		netvsc_napi_disable(nvchan);
 		netif_napi_del(&nvchan->napi);
 	}
