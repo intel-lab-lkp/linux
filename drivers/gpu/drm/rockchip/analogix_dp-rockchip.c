@@ -156,7 +156,7 @@ err_disable_pclk:
 	return ret;
 }
 
-static int rockchip_dp_powerdown(struct analogix_dp_plat_data *plat_data)
+static void rockchip_dp_powerdown(struct analogix_dp_plat_data *plat_data)
 {
 	struct rockchip_dp_device *dp = pdata_encoder_to_dp(plat_data);
 	int ret;
@@ -166,8 +166,6 @@ static int rockchip_dp_powerdown(struct analogix_dp_plat_data *plat_data)
 		DRM_DEV_ERROR(dp->dev, "failed to set edp mode %d\n", ret);
 
 	clk_disable_unprepare(dp->pclk);
-
-	return 0;
 }
 
 static bool

@@ -41,7 +41,7 @@ struct analogix_dp_plat_data {
 	const struct component_ops *ops;
 
 	int (*power_on)(struct analogix_dp_plat_data *);
-	int (*power_off)(struct analogix_dp_plat_data *);
+	void (*power_off)(struct analogix_dp_plat_data *);
 };
 
 int analogix_dp_resume(struct analogix_dp_device *dp);
