@@ -875,8 +875,16 @@ int ext4_write_inline_data_end(struct inode *inode, loff_t pos, unsigned len,
 	 * ordering of folio lock and transaction start for journaling
 	 * filesystems.
 	 */
-	if (likely(copied))
+	if (likely(copied)) {
+		/*
+		 * Inline data lives in the journaled inode buffer, so
+		 * fdatasync(2) has to wait for the transaction carrying
+		 * it, in the same way as for data=journal writes (see
+		 * ext4_journalled_write_end()).
+		 */
+		ext4_update_inode_fsync_trans(handle, inode, 1);
 		mark_inode_dirty(inode);
+	}
 out:
 	/*
 	 * If we didn't copy as much data as expected, we need to trim back
