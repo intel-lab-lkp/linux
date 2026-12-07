@@ -26,6 +26,7 @@
 #include <linux/kernel.h>
 #include <linux/errno.h>
 #include <linux/etherdevice.h>
+#include <linux/export.h>
 #include <linux/hex.h>
 #include <linux/mutex.h>
 #include <linux/panic.h>
@@ -83,6 +84,8 @@
 /* L1_TASK_GENERAL requests */
 #define L1_REQ_BRICK_ID		0x0003	/* rack, slot and brick type */
 #define L1_REQ_EEPROM		0x0006	/* access eeprom */
+#define L1_REQ_DISP2		0x1005	/* write line 2 of the display */
+#define L1_REQ_LED		0x1009	/* set the front-panel LEDs */
 
 /* L1_REQ_EEPROM additional argument values (non C-brick component) */
 #define L1_EEP_LOGIC		0x01	/* logic board */
@@ -505,6 +508,42 @@ int l1_exec_command(const char *cmd)
 
 	/* nothing is expected back besides the response code */
 	return rc == 0 ? 0 : -EIO;
+}
+
+int l1_set_leds(unsigned int mask, unsigned int state)
+{
+	u32 address = L1_ADDRESS(L1_TYPE_L1,
+				 L1_ADDRESS_LOCAL | L1_TASK_GENERAL);
+	u8 pkt[64];		/* command and response packet buffer */
+	int rc;
+
+	/* arguments: LED mask, then new state, both INT */
+	rc = l1_transact(get_nasid(), pkt, sizeof(pkt), address, L1_REQ_LED,
+			 NULL, NULL, 2,
+			 L1_ARG_INT, (u32)mask, L1_ARG_INT, (u32)state);
+
+	return rc < 0 ? rc : 0;
+}
+EXPORT_SYMBOL_GPL(l1_set_leds);
+
+/*
+ * Write line 2 of the display; line 1 belongs to the L1. Padding to the
+ * full width leaves nothing of a longer earlier line behind.
+ */
+int l1_set_display(const char *text)
+{
+	u32 address = L1_ADDRESS(L1_TYPE_L1,
+				 L1_ADDRESS_LOCAL | L1_TASK_GENERAL);
+	char line[L1_DISPLAY_WIDTH + 1];
+	u8 pkt[64];		/* command and response packet buffer */
+	int rc;
+
+	snprintf(line, sizeof(line), "%-*s", L1_DISPLAY_WIDTH, text);
+
+	rc = l1_transact(get_nasid(), pkt, sizeof(pkt), address,
+			 L1_REQ_DISP2, NULL, NULL, 1, L1_ARG_ASCII, line);
+
+	return rc < 0 ? rc : 0;
 }
 
 /* Read a component's board IA record from EEPROM. */
