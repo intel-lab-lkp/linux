@@ -45,7 +45,10 @@
  * Each encoder keeps a fixed DDI and AUX channel. When a DDI is assigned
  * to a legacy PHY, the encoder uses that PHY's HPD source, DDC pin, and
  * VBT capabilities. For alt-mode connections the HPD source follows the
- * DDI.
+ * DDI, while the VBT capabilities come from a single alt-mode VBT entry
+ * shared by all DDIs in the pool. Firmware can route a pool DDI to
+ * different DP Alt Mode or Thunderbolt ports. The VBT entry for that DDI
+ * may describe a different port, including an HDMI-only legacy port.
  *
  * Planned runtime allocation will let the driver assign and release legacy
  * DDIs while the system is running. Firmware will still control DP Alt
@@ -96,6 +99,8 @@ struct intel_ddi_route {
 struct intel_ddi_mgr {
 	/* Only route entries with a bit set in pool_ddi_mask are used. */
 	struct intel_ddi_route route[INTEL_DDI_MGR_NUM_PORTS];
+	/* VBT entry for alt-mode routes, or NULL if VBT has no alt-mode entry. */
+	const struct intel_bios_encoder_data *alt_devdata;
 	u8 ddc_pin[INTEL_DDI_MGR_NUM_PORTS];
 	u8 pool_ddi_mask;
 	u8 legacy_phy_mask;
@@ -122,6 +127,11 @@ static enum port ddi_to_port(int ddi)
 static enum tc_port ddi_to_tc(int ddi)
 {
 	return TC_PORT_1 + ddi;
+}
+
+static enum port tc_to_port(enum tc_port tc_port)
+{
+	return PORT_TC1 + tc_port - TC_PORT_1;
 }
 
 static enum hpd_pin tc_to_hpd_pin(enum tc_port tc_port)
@@ -174,6 +184,73 @@ u8 intel_ddi_mgr_ddc_pin_for_ddi(struct intel_display *display, enum port ddi)
 		return 0;
 
 	return display->ddi_mgr->ddc_pin[phy];
+}
+
+bool intel_ddi_mgr_is_legacy_pool_encoder(struct intel_encoder *encoder)
+{
+	struct intel_display *display = to_intel_display(encoder);
+
+	return legacy_phy_for_ddi(display, encoder->port) != TC_PORT_NONE;
+}
+
+bool intel_ddi_mgr_encoder_has_lane_reversal(struct intel_encoder *encoder)
+{
+	struct intel_display *display = to_intel_display(encoder);
+
+	if (!intel_ddi_mgr_is_legacy_pool_encoder(encoder))
+		return false;
+
+	return intel_bios_encoder_lane_reversal(encoder->devdata) ||
+		intel_de_read(display, DDI_BUF_CTL(encoder->port)) & DDI_BUF_PORT_REVERSAL;
+}
+
+const struct intel_bios_encoder_data *
+intel_ddi_mgr_get_devdata_for_ddi(struct intel_display *display, enum port ddi)
+{
+	struct intel_ddi_mgr *mgr = display->ddi_mgr;
+	enum tc_port phy = legacy_phy_for_ddi(display, ddi);
+
+	if (phy != TC_PORT_NONE)
+		return intel_bios_encoder_data_lookup(display, tc_to_port(phy));
+
+	/*
+	 * Routes are all ALT if the manager fell back to ALT mode, in which
+	 * case DDIs with a legacy VBT entry can also serve alt-mode sinks.
+	 */
+	if (intel_ddi_mgr_is_pool_ddi(display, ddi) && mgr->alt_devdata)
+		return mgr->alt_devdata;
+
+	return intel_bios_encoder_data_lookup(display, ddi);
+}
+
+static struct intel_digital_port *connector_dig_port(struct intel_connector *connector)
+{
+	if (intel_attached_encoder(connector))
+		return intel_attached_dig_port(connector);
+
+	if (connector->mst.dp)
+		return dp_to_dig_port(connector->mst.dp);
+
+	return NULL;
+}
+
+bool intel_ddi_mgr_connector_available(struct intel_connector *connector)
+{
+	struct intel_digital_port *dig_port = connector_dig_port(connector);
+	struct intel_display *display = to_intel_display(connector);
+	struct intel_encoder *encoder;
+
+	if (!dig_port || !intel_ddi_mgr_is_pool_ddi(display, dig_port->base.port))
+		return true;
+
+	encoder = &dig_port->base;
+	if (connector->base.connector_type == DRM_MODE_CONNECTOR_HDMIA)
+		return intel_ddi_mgr_is_legacy_pool_encoder(encoder) &&
+			(intel_bios_encoder_supports_hdmi(encoder->devdata) ||
+			 intel_bios_encoder_supports_dvi(encoder->devdata));
+
+	return !intel_ddi_mgr_is_legacy_pool_encoder(encoder) ||
+		intel_bios_encoder_supports_dp(encoder->devdata);
 }
 
 static const char *iom_lock_owner(u32 semaphore)
@@ -458,6 +535,93 @@ static int verify_ddi_pool(struct intel_display *display, u8 pool_ddi_mask)
 	}
 
 	return 0;
+}
+
+static bool is_alt_devdata(const struct intel_bios_encoder_data *vbt)
+{
+	return vbt && (intel_bios_encoder_supports_typec_usb(vbt) ||
+		       intel_bios_encoder_supports_tbt(vbt));
+}
+
+/*
+ * Prefer an alt-mode VBT entry for a DDI in the pool. Firmware can
+ * assign a pool DDI to an alt-mode sink even when all in-pool VBT
+ * entries describe legacy ports. In that case, use the link limits
+ * from an alt-mode VBT entry for a DDI outside the pool, if available.
+ */
+static const struct intel_bios_encoder_data *
+find_alt_devdata(struct intel_display *display, u8 pool_ddi_mask)
+{
+	const struct intel_bios_encoder_data *in_pool_vbt = NULL;
+	const struct intel_bios_encoder_data *out_of_pool_vbt = NULL;
+	int ddi;
+
+	for (ddi = 0; ddi < INTEL_DDI_MGR_NUM_PORTS; ddi++) {
+		const struct intel_bios_encoder_data *vbt;
+
+		vbt = intel_bios_encoder_data_lookup(display, ddi_to_port(ddi));
+		if (!is_alt_devdata(vbt))
+			continue;
+
+		if (pool_ddi_mask & BIT(ddi)) {
+			if (!in_pool_vbt)
+				in_pool_vbt = vbt;
+		} else if (!out_of_pool_vbt) {
+			out_of_pool_vbt = vbt;
+		}
+	}
+
+	if (in_pool_vbt)
+		return in_pool_vbt;
+
+	drm_dbg_kms(display->drm, "DDIMGR: No alt-mode VBT entry in DDI pool 0x%02x%s\n",
+		    pool_ddi_mask, out_of_pool_vbt ? ", using one outside of the pool" : "");
+
+	return out_of_pool_vbt;
+}
+
+/*
+ * Firmware can allocate any pool DDI to any alt-mode sink, so the alt-mode
+ * VBT entries in the pool should describe the same capabilities.
+ */
+static void verify_alt_devdata(struct intel_display *display, u8 pool_ddi_mask,
+			       const struct intel_bios_encoder_data *alt_devdata)
+{
+	int ddi;
+
+	if (!alt_devdata)
+		return;
+
+	for (ddi = 0; ddi < INTEL_DDI_MGR_NUM_PORTS; ddi++) {
+		const struct intel_bios_encoder_data *vbt;
+
+		if (!(pool_ddi_mask & BIT(ddi)))
+			continue;
+
+		vbt = intel_bios_encoder_data_lookup(display, ddi_to_port(ddi));
+		if (vbt == alt_devdata || !is_alt_devdata(vbt))
+			continue;
+
+		if (intel_bios_dp_max_link_rate(vbt) == intel_bios_dp_max_link_rate(alt_devdata) &&
+		    intel_bios_dp_max_lane_count(vbt) == intel_bios_dp_max_lane_count(alt_devdata))
+			continue;
+
+		drm_dbg_kms(display->drm,
+			    "DDIMGR: Alt-mode VBT mismatch: DDI%d max rate %d lanes %d, used DDI%d max rate %d lanes %d\n",
+			    ddi, intel_bios_dp_max_link_rate(vbt),
+			    intel_bios_dp_max_lane_count(vbt),
+			    intel_bios_encoder_port(alt_devdata) - PORT_TC1,
+			    intel_bios_dp_max_link_rate(alt_devdata),
+			    intel_bios_dp_max_lane_count(alt_devdata));
+	}
+}
+
+static void select_alt_devdata(struct intel_display *display)
+{
+	struct intel_ddi_mgr *mgr = display->ddi_mgr;
+
+	mgr->alt_devdata = find_alt_devdata(display, mgr->pool_ddi_mask);
+	verify_alt_devdata(display, mgr->pool_ddi_mask, mgr->alt_devdata);
 }
 
 static int verify_ddc_pins(struct intel_display *display, u8 pool_ddi_mask)
@@ -856,6 +1020,8 @@ void intel_ddi_mgr_init(struct intel_display *display)
 		goto out_free;
 
 	err = configure_ddi_resources(display, NULL);
+	if (mgr->pool_ddi_mask)
+		select_alt_devdata(display);
 	if (err)
 		goto err;
 
