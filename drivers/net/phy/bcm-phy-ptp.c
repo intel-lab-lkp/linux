@@ -792,12 +792,44 @@ static int bcm_ptp_hwtstamp_get(struct mii_timestamper *mii_ts,
 	return 0;
 }
 
+/* Program the timestamping engine from the cached configuration, returns the
+ * value written to SLICE_CTRL.
+ */
+static u16 bcm_ptp_hwtstamp_program(struct bcm_ptp_private *priv)
+{
+	u16 mode, ctrl;
+
+	ctrl  = priv->hwts_rx ? SLICE_RX_EN : 0;
+	ctrl |= priv->tx_type != HWTSTAMP_TX_OFF ? SLICE_TX_EN : 0;
+
+	mode = TX_MODE_SEL(PORT, SYNC, REPLACE_TS) |
+	       TX_MODE_SEL(PORT, DELAY_REQ, REPLACE_TS) |
+	       TX_MODE_SEL(PORT, PDELAY_REQ, REPLACE_TS) |
+	       TX_MODE_SEL(PORT, PDELAY_RESP, REPLACE_TS);
+
+	bcm_phy_write_exp(priv->phydev, TX_EVENT_MODE, mode);
+
+	mode = RX_MODE_SEL(PORT, SYNC, INSERT_TS_64) |
+	       RX_MODE_SEL(PORT, DELAY_REQ, INSERT_TS_64) |
+	       RX_MODE_SEL(PORT, PDELAY_REQ, INSERT_TS_64) |
+	       RX_MODE_SEL(PORT, PDELAY_RESP, INSERT_TS_64);
+
+	bcm_phy_write_exp(priv->phydev, RX_EVENT_MODE, mode);
+
+	bcm_phy_write_exp(priv->phydev, SLICE_CTRL, ctrl);
+
+	if (ctrl & SLICE_TX_EN)
+		bcm_phy_write_exp(priv->phydev, TX_TS_CAPTURE, TX_TS_CAP_EN);
+
+	return ctrl;
+}
+
 static int bcm_ptp_hwtstamp_set(struct mii_timestamper *mii_ts,
 				struct kernel_hwtstamp_config *cfg,
 				struct netlink_ext_ack *extack)
 {
 	struct bcm_ptp_private *priv = mii2priv(mii_ts);
-	u16 mode, ctrl;
+	u16 ctrl;
 
 	switch (cfg->rx_filter) {
 	case HWTSTAMP_FILTER_NONE:
@@ -821,28 +853,9 @@ static int bcm_ptp_hwtstamp_set(struct mii_timestamper *mii_ts,
 
 	priv->tx_type = cfg->tx_type;
 
-	ctrl  = priv->hwts_rx ? SLICE_RX_EN : 0;
-	ctrl |= priv->tx_type != HWTSTAMP_TX_OFF ? SLICE_TX_EN : 0;
+	ctrl = bcm_ptp_hwtstamp_program(priv);
 
-	mode = TX_MODE_SEL(PORT, SYNC, REPLACE_TS) |
-	       TX_MODE_SEL(PORT, DELAY_REQ, REPLACE_TS) |
-	       TX_MODE_SEL(PORT, PDELAY_REQ, REPLACE_TS) |
-	       TX_MODE_SEL(PORT, PDELAY_RESP, REPLACE_TS);
-
-	bcm_phy_write_exp(priv->phydev, TX_EVENT_MODE, mode);
-
-	mode = RX_MODE_SEL(PORT, SYNC, INSERT_TS_64) |
-	       RX_MODE_SEL(PORT, DELAY_REQ, INSERT_TS_64) |
-	       RX_MODE_SEL(PORT, PDELAY_REQ, INSERT_TS_64) |
-	       RX_MODE_SEL(PORT, PDELAY_RESP, INSERT_TS_64);
-
-	bcm_phy_write_exp(priv->phydev, RX_EVENT_MODE, mode);
-
-	bcm_phy_write_exp(priv->phydev, SLICE_CTRL, ctrl);
-
-	if (ctrl & SLICE_TX_EN)
-		bcm_phy_write_exp(priv->phydev, TX_TS_CAPTURE, TX_TS_CAP_EN);
-	else
+	if (!(ctrl & SLICE_TX_EN))
 		ptp_cancel_worker_sync(priv->ptp_clock);
 
 	/* purge existing data */
@@ -879,6 +892,18 @@ void bcm_ptp_stop(struct bcm_ptp_private *priv)
 	bcm_ptp_cancel_func(priv);
 }
 EXPORT_SYMBOL_GPL(bcm_ptp_stop);
+
+/* Re-apply the timestamping configuration after the PHY was reset, the
+ * cached state in @priv is otherwise out of sync with the hardware.
+ */
+void bcm_ptp_restore_hwtstamp(struct bcm_ptp_private *priv)
+{
+	if (!priv->hwts_rx && priv->tx_type == HWTSTAMP_TX_OFF)
+		return;
+
+	bcm_ptp_hwtstamp_program(priv);
+}
+EXPORT_SYMBOL_GPL(bcm_ptp_restore_hwtstamp);
 
 void bcm_ptp_config_init(struct phy_device *phydev)
 {

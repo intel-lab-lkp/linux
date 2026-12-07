@@ -374,8 +374,10 @@ static void bcm54xx_ptp_config_init(struct phy_device *phydev)
 {
 	struct bcm54xx_phy_priv *priv = phydev->priv;
 
-	if (priv->ptp)
+	if (priv->ptp) {
 		bcm_ptp_config_init(phydev);
+		bcm_ptp_restore_hwtstamp(priv->ptp);
+	}
 }
 
 static int bcm5481x_set_brrmode(struct phy_device *phydev, bool on)
