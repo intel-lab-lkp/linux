@@ -68,7 +68,7 @@ nfnl_userspace_cthelper(struct sk_buff *skb, unsigned int protoff,
 
 static const struct nla_policy nfnl_cthelper_tuple_pol[NFCTH_TUPLE_MAX+1] = {
 	[NFCTH_TUPLE_L3PROTONUM] = NLA_POLICY_MAX(NLA_BE16, NFPROTO_IPV6),
-	[NFCTH_TUPLE_L4PROTONUM] = { .type = NLA_U8, },
+	[NFCTH_TUPLE_L4PROTONUM] = NLA_POLICY_MIN(NLA_U8, 1),
 };
 
 static int
