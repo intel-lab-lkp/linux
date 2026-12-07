@@ -316,12 +316,12 @@ static int visconti_clk_probe(struct platform_device *pdev)
 
 	for (i = 0; i < (ARRAY_SIZE(fixed_clk_tables)); i++)
 		ctx->clk_data.hws[fixed_clk_tables[i].id] =
-			clk_hw_register_fixed_factor(NULL,
-						     fixed_clk_tables[i].name,
-						     fixed_clk_tables[i].parent,
-						     fixed_clk_tables[i].flag,
-						     fixed_clk_tables[i].mult,
-						     fixed_clk_tables[i].div);
+			devm_clk_hw_register_fixed_factor(dev,
+							  fixed_clk_tables[i].name,
+							  fixed_clk_tables[i].parent,
+							  fixed_clk_tables[i].flag,
+							  fixed_clk_tables[i].mult,
+							  fixed_clk_tables[i].div);
 
 	ret = visconti_clk_register_gates(ctx, clk_gate_tables,
 				    ARRAY_SIZE(clk_gate_tables), clk_reset_data,
@@ -347,7 +347,7 @@ static int visconti_clk_probe(struct platform_device *pdev)
 		return ret;
 	}
 
-	return of_clk_add_hw_provider(np, of_clk_hw_onecell_get, &ctx->clk_data);
+	return devm_of_clk_add_hw_provider(dev, of_clk_hw_onecell_get, &ctx->clk_data);
 }
 
 static const struct of_device_id visconti_clk_ids[] = {
