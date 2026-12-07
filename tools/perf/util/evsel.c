@@ -619,6 +619,8 @@ struct evsel *evsel__clone(struct evsel *orig)
 	evsel->use_config_name = orig->use_config_name;
 	evsel->skippable = orig->skippable;
 	evsel->dont_regroup = orig->dont_regroup;
+	evsel->has_user_cpus = orig->has_user_cpus;
+	evsel->formatless_config = orig->formatless_config;
 	evsel->default_metricgroup = orig->default_metricgroup;
 	evsel->default_show_events = orig->default_show_events;
 

@@ -7,6 +7,7 @@
 #include <stddef.h>
 #include "mutex.h"
 
+struct perf_cpu_map;
 struct perf_event_attr;
 struct perf_env;
 struct perf_pmu;
@@ -60,6 +61,10 @@ struct perf_pmus {
 	 * standalone.
 	 */
 	struct perf_env *env;
+	/**
+	 * @online_cpus: Cached default online CPU map for offline @env.
+	 */
+	struct perf_cpu_map *online_cpus;
 };
 
 #define PERF_PMUS_INIT(name, owner_env) {			\
@@ -290,5 +295,15 @@ struct perf_pmu *perf_pmus__fake_pmu(void);
  * Return: Pointer to the first core struct perf_pmu, or NULL if none exists.
  */
 struct perf_pmu *perf_pmus__find_core_pmu(struct perf_pmus *pmus);
+/**
+ * perf_pmus__online_cpus() - Return the default online CPU map for @pmus.
+ * @pmus: The PMU collection whose environment determines the online CPUs.
+ *
+ * For live host PMUs this returns cpu_map__online(). For offline perf_env PMUs
+ * it constructs a CPU map from env->nr_cpus_avail (or NULL if unavailable).
+ *
+ * Return: A reference-counted struct perf_cpu_map, or NULL.
+ */
+struct perf_cpu_map *perf_pmus__online_cpus(struct perf_pmus *pmus);
 
 #endif /* __PMUS_H */

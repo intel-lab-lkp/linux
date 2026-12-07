@@ -107,7 +107,7 @@ static struct perf_cpu_map *get_config_cpu(const struct parse_events_terms *head
 
 			if (pmu) {
 				term_cpus = pmu->is_core && perf_cpu_map__is_empty(pmu->cpus)
-					    ? cpu_map__online()
+					    ? perf_pmus__online_cpus(parse_state->pmus)
 					    : perf_cpu_map__get(pmu->cpus);
 			} else {
 				term_cpus = perf_cpu_map__new(term->val.str);
@@ -303,12 +303,14 @@ __add_event(struct list_head *list, int *idx,
 	if (pmu) {
 		is_pmu_core = pmu->is_core;
 		pmu_cpus = perf_cpu_map__get(pmu->cpus);
-		if (perf_cpu_map__is_empty(pmu_cpus))
-			pmu_cpus = cpu_map__online();
+		if (perf_cpu_map__is_empty(pmu_cpus)) {
+			perf_cpu_map__put(pmu_cpus);
+			pmu_cpus = perf_pmus__online_cpus(pmus);
+		}
 	} else {
 		is_pmu_core = (attr->type == PERF_TYPE_HARDWARE ||
 			       attr->type == PERF_TYPE_HW_CACHE);
-		pmu_cpus = is_pmu_core ? cpu_map__online() : NULL;
+		pmu_cpus = is_pmu_core ? perf_pmus__online_cpus(pmus) : NULL;
 	}
 
 	if (has_user_cpus)
@@ -350,6 +352,7 @@ __add_event(struct list_head *list, int *idx,
 	(*idx)++;
 	evsel->core.cpus = cpus;
 	evsel->core.pmu_cpus = pmu_cpus;
+	evsel->has_user_cpus = has_user_cpus;
 	evsel->core.requires_cpu = pmu ? pmu->is_uncore : false;
 	evsel->core.is_pmu_core = is_pmu_core;
 	evsel->core.is_pmu_uncore = pmu ? pmu->is_uncore : false;
@@ -1622,6 +1625,7 @@ static int parse_events_add_pmu(struct parse_events_state *parse_state,
 	LIST_HEAD(config_terms);
 	struct parse_events_terms parsed_terms;
 	bool alias_rewrote_terms = false;
+	bool try_formatless, formatless_config = false;
 	struct perf_cpu_map *term_cpu = NULL;
 	int add_err = -ENOMEM;
 
@@ -1709,12 +1713,25 @@ static int parse_events_add_pmu(struct parse_events_state *parse_state,
 		return -ENOMEM;
 	}
 
-	/* Skip configuring hard coded terms that were applied by config_attr. */
+	/*
+	 * Skip configuring hard coded terms that were applied by config_attr.
+	 * Older perf.data files without HEADER_PMU_FORMATS reconstruct PMUs
+	 * with an empty format list, so JSON alias format terms cannot be
+	 * packed into attr.config. Allow parsing to succeed and mark the evsel
+	 * so recorded-event matching can fall back to event names.
+	 */
+	try_formatless = pmu->from_env && list_empty(&pmu->format) &&
+			 perf_pmu__kind(pmu) == PERF_PMU_KIND_PE &&
+			 alias_rewrote_terms;
 	if (perf_pmu__config(pmu, &attr, &parsed_terms, /*apply_hardcoded=*/false,
-			     parse_state->error)) {
-		free_config_terms(&config_terms);
-		parse_events_terms__exit(&parsed_terms);
-		return -EINVAL;
+			     try_formatless ? NULL : parse_state->error)) {
+		if (!try_formatless) {
+			free_config_terms(&config_terms);
+			parse_events_terms__exit(&parsed_terms);
+			return -EINVAL;
+		}
+		if (attr.type == pmu->type)
+			formatless_config = true;
 	}
 
 	term_cpu = get_config_cpu(&parsed_terms, parse_state);
@@ -1730,6 +1747,8 @@ static int parse_events_add_pmu(struct parse_events_state *parse_state,
 		parse_events_terms__exit(&parsed_terms);
 		return add_err;
 	}
+
+	evsel->formatless_config = formatless_config;
 
 	if (evsel->name)
 		evsel->use_config_name = true;

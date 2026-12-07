@@ -144,6 +144,7 @@ void perf_pmus__init(struct perf_pmus *pmus)
 	pmus->num_core_pmus = 0;
 	pmus->extended_type = PERF_PMUS_EXTENDED_TYPE_UNKNOWN;
 	pmus->env = NULL;
+	__atomic_store_n(&pmus->online_cpus, NULL, __ATOMIC_RELEASE);
 	mutex_init(&pmus->lock);
 }
 
@@ -166,6 +167,8 @@ void perf_pmus__clear(struct perf_pmus *pmus)
 			perf_pmu__delete(pmu);
 		}
 	}
+	perf_cpu_map__put(pmus->online_cpus);
+	__atomic_store_n(&pmus->online_cpus, NULL, __ATOMIC_RELEASE);
 	__atomic_store_n(&pmus->read_pmu_types, 0, __ATOMIC_RELEASE);
 	pmus->num_core_pmus = 0;
 	pmus->extended_type = PERF_PMUS_EXTENDED_TYPE_UNKNOWN;
@@ -1442,14 +1445,18 @@ int perf_pmus__read_from_env(struct perf_pmus *pmus, struct perf_env *env)
 	hashmap__clear(&fmt_by_prefix);
 	hashmap__clear(&by_name);
 
-	/* 6. Set default core CPUs on non-hybrid systems */
-	if (env->nr_cpus_avail > 0 && env->nr_hybrid_nodes == 0) {
+	/* 6. Cache online CPUs and set default core CPUs on non-hybrid systems */
+	if (env->nr_cpus_avail > 0) {
 		char buf[64];
 
 		snprintf(buf, sizeof(buf), "0-%d", env->nr_cpus_avail - 1);
-		list_for_each_entry(pmu, &pmus->core_pmus, list) {
-			if (!pmu->cpus)
-				pmu->cpus = perf_cpu_map__new(buf);
+		__atomic_store_n(&pmus->online_cpus, perf_cpu_map__new(buf),
+				 __ATOMIC_RELEASE);
+		if (pmus->online_cpus && env->nr_hybrid_nodes == 0) {
+			list_for_each_entry(pmu, &pmus->core_pmus, list) {
+				if (!pmu->cpus)
+					pmu->cpus = perf_cpu_map__get(pmus->online_cpus);
+			}
 		}
 	}
 
@@ -1457,4 +1464,33 @@ int perf_pmus__read_from_env(struct perf_pmus *pmus, struct perf_env *env)
 	list_sort(NULL, &pmus->other_pmus, pmus_cmp);
 	__atomic_store_n(&pmus->read_pmu_types, PERF_TOOL_PMU_TYPE_ALL_MASK, __ATOMIC_RELEASE);
 	return 0;
+}
+
+struct perf_cpu_map *perf_pmus__online_cpus(struct perf_pmus *pmus)
+{
+	struct perf_env *env = pmus ? pmus->env : NULL;
+
+	if (env && env != host_env()) {
+		struct perf_cpu_map *cpus =
+			__atomic_load_n(&pmus->online_cpus, __ATOMIC_ACQUIRE);
+
+		if (cpus)
+			return perf_cpu_map__get(cpus);
+		if (env->nr_cpus_avail <= 0)
+			return NULL;
+
+		mutex_lock(&pmus->lock);
+		cpus = pmus->online_cpus;
+		if (!cpus) {
+			char buf[64];
+
+			snprintf(buf, sizeof(buf), "0-%d", env->nr_cpus_avail - 1);
+			cpus = perf_cpu_map__new(buf);
+			__atomic_store_n(&pmus->online_cpus, cpus, __ATOMIC_RELEASE);
+		}
+		cpus = perf_cpu_map__get(cpus);
+		mutex_unlock(&pmus->lock);
+		return cpus;
+	}
+	return cpu_map__online();
 }

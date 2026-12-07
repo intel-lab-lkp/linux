@@ -568,7 +568,7 @@ static bool assign_str(const char *name, const char *field, char **old_str,
 
 static void read_alias_info(struct perf_pmu *pmu, struct perf_pmu_alias *alias)
 {
-	if (!alias->from_sysfs || alias->info_loaded)
+	if (!alias->from_sysfs || alias->info_loaded || pmu->from_env)
 		return;
 
 	/*
@@ -753,6 +753,15 @@ static int perf_pmu__new_alias(struct perf_pmu *pmu, const char *name,
 	hashmap__set(pmu->aliases, alias->name, alias, /*old_key=*/ NULL, &old_alias);
 	perf_pmu_free_alias(old_alias);
 	return 0;
+}
+
+int perf_pmu__add_alias(struct perf_pmu *pmu, const char *name, const char *terms)
+{
+	if (!pmu || !name || !name[0] || !terms || !terms[0])
+		return -EINVAL;
+
+	return perf_pmu__new_alias(pmu, name, /*desc=*/NULL, terms,
+				   /*val_fd=*/-1, /*pe=*/NULL, EVENT_SRC_SYSFS);
 }
 
 static inline bool pmu_alias_info_file(const char *name)

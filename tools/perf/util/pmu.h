@@ -299,6 +299,7 @@ int perf_pmu__add_format(struct perf_pmu *pmu, const char *name, const char *str
  * Return: 0 on success, negative error code on failure.
  */
 int perf_pmu__clone_formats(struct perf_pmu *dst, const struct perf_pmu *src);
+int perf_pmu__add_alias(struct perf_pmu *pmu, const char *name, const char *terms);
 bool perf_pmu__has_format(const struct perf_pmu *pmu, const char *name);
 int perf_pmu__for_each_format(struct perf_pmu *pmu, void *state, pmu_format_callback cb);
 u64 perf_pmu__format_unpack(unsigned long *format, u64 config_val);
