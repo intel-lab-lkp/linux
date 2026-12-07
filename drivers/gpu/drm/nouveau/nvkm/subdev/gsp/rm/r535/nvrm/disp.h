@@ -16,6 +16,8 @@ typedef struct NV2080_CTRL_INTERNAL_DISPLAY_WRITE_INST_MEM_PARAMS {
     NvU32 instMemCpuCacheAttr;
 } NV2080_CTRL_INTERNAL_DISPLAY_WRITE_INST_MEM_PARAMS;
 
+#define NV_MEMORY_CACHED             0
+#define NV_MEMORY_UNCACHED           1
 #define NV_MEMORY_WRITECOMBINED      2
 
 #define NV04_DISPLAY_COMMON                      (0x00000073)

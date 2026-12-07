@@ -1482,9 +1482,6 @@ r535_disp_oneinit(struct nvkm_disp *disp)
 	if (ret)
 		return ret;
 
-	if (WARN_ON(nvkm_memory_target(disp->inst->memory) != NVKM_MEM_TARGET_VRAM))
-		return -EINVAL;
-
 	ctrl = nvkm_gsp_rm_ctrl_get(&gsp->internal.device.subdevice,
 				    NV2080_CTRL_CMD_INTERNAL_DISPLAY_WRITE_INST_MEM,
 				    sizeof(*ctrl));
@@ -1493,8 +1490,19 @@ r535_disp_oneinit(struct nvkm_disp *disp)
 
 	ctrl->instMemPhysAddr = nvkm_memory_addr(disp->inst->memory);
 	ctrl->instMemSize = nvkm_memory_size(disp->inst->memory);
-	ctrl->instMemAddrSpace = ADDR_FBMEM;
-	ctrl->instMemCpuCacheAttr = NV_MEMORY_WRITECOMBINED;
+
+	enum nvkm_memory_target target = nvkm_memory_target(disp->inst->memory);
+
+	if (target == NVKM_MEM_TARGET_HOST) {
+		ctrl->instMemAddrSpace = ADDR_SYSMEM;
+		ctrl->instMemCpuCacheAttr = NV_MEMORY_CACHED;
+	} else if (target == NVKM_MEM_TARGET_NCOH) {
+		ctrl->instMemAddrSpace = ADDR_SYSMEM;
+		ctrl->instMemCpuCacheAttr = NV_MEMORY_UNCACHED;
+	} else {
+		ctrl->instMemAddrSpace = ADDR_FBMEM;
+		ctrl->instMemCpuCacheAttr = NV_MEMORY_WRITECOMBINED;
+	}
 
 	ret = nvkm_gsp_rm_ctrl_wr(&gsp->internal.device.subdevice, ctrl);
 	if (ret)
