@@ -7,14 +7,17 @@
  */
 
 #include <linux/clk.h>
+#include <linux/delay.h>
 #include <linux/io.h>
 #include <linux/limits.h>
 #include <linux/math64.h>
+#include <linux/mfd/rockchip-pwm-v4.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/property.h>
 #include <linux/pwm.h>
+#include <linux/regmap.h>
 #include <linux/time.h>
 
 #define PWM_CTRL_TIMER_EN	(1 << 0)
@@ -36,6 +39,9 @@ struct rockchip_pwm_chip {
 	struct clk *pclk;
 	const struct rockchip_pwm_data *data;
 	void __iomem *base;
+	/* Only used on PWMv4 and later */
+	struct rockchip_pwm_v4 *v4;
+	bool rate_exclusive;
 };
 
 struct rockchip_pwm_regs {
@@ -51,6 +57,14 @@ struct rockchip_pwm_data {
 	bool supports_polarity;
 	bool supports_lock;
 	u32 enable_conf;
+	const struct pwm_ops *ops;
+};
+
+struct __packed rockchip_pwm_v4_wf {
+	u32 period;
+	u32 duty;
+	u32 offset;
+	unsigned long rate;
 };
 
 static inline struct rockchip_pwm_chip *to_rockchip_pwm_chip(struct pwm_chip *chip)
@@ -236,6 +250,235 @@ static const struct pwm_ops rockchip_pwm_ops = {
 	.apply = rockchip_pwm_apply,
 };
 
+/**
+ * rockchip_pwm_v4_ns_to_ticks - convert nanoseconds to hardware ticks
+ * @rate: clock rate of the PWM clock, as per clk_get_rate
+ *        Assumed to be <= 1GHz for overflow considerations
+ * @in_val: parameter in nanoseconds to convert
+ *
+ * Returns the rounded value, saturating at U32_MAX if too large
+ */
+static u32 rockchip_pwm_v4_ns_to_ticks(unsigned long rate, u64 in_val)
+{
+	u64 tmp;
+
+	tmp = mul_u64_u64_div_u64(rate, in_val, NSEC_PER_SEC);
+	if (tmp > U32_MAX)
+		tmp = U32_MAX;
+
+	return tmp;
+}
+
+/**
+ * rockchip_pwm_v4_round_params - convert PWM parameters to hardware
+ * @rate: PWM clock rate to do the calculations at
+ * @wf: pointer to the generic &struct pwm_waveform input parameters
+ * @wfhw: pointer to the hardware-specific &struct rockchip_pwm_v4_wf output
+ *        parameters that the results will be stored in
+ *
+ * Convert nanosecond-based duty/period/offset parameters to the PWM hardware's
+ * native rounded representation in number of cycles at clock rate @rate.
+ * Should any of the input parameters be out of range for the hardware, the
+ * corresponding output parameter is the maximum permissible value for said
+ * parameter with considerations to the others.
+ */
+static void rockchip_pwm_v4_round_params(unsigned long rate, const struct pwm_waveform *wf,
+					 struct rockchip_pwm_v4_wf *wfhw)
+{
+	wfhw->period = rockchip_pwm_v4_ns_to_ticks(rate, wf->period_length_ns);
+
+	wfhw->duty = rockchip_pwm_v4_ns_to_ticks(rate, wf->duty_length_ns);
+	if (wfhw->duty > wfhw->period)
+		wfhw->duty = wfhw->period;
+
+	wfhw->offset = rockchip_pwm_v4_ns_to_ticks(rate, wf->duty_offset_ns);
+	if (wfhw->offset > wfhw->period - wfhw->duty)
+		wfhw->offset = wfhw->period - wfhw->duty;
+}
+
+static int rockchip_pwm_v4_round_wf_tohw(struct pwm_chip *chip, struct pwm_device *pwm,
+					 const struct pwm_waveform *wf, void *_wfhw)
+{
+	struct rockchip_pwm_chip *pc = to_rockchip_pwm_chip(chip);
+	struct rockchip_pwm_v4 *v4 = pc->v4;
+	struct rockchip_pwm_v4_wf *wfhw = _wfhw;
+	unsigned long rate;
+
+	rate = clk_get_rate(v4->core);
+
+	/*
+	 * It's unlikely this code path is ever taken, as current hardware does
+	 * not expose a clock that comes anywhere close to 1GHz. However, in
+	 * order to avoid even a theoretical overflow in parameter rounding,
+	 * error out if this ever happens to be the case.
+	 */
+	if (rate > NSEC_PER_SEC)
+		return -ERANGE;
+
+	rockchip_pwm_v4_round_params(rate, wf, wfhw);
+
+	if (wf->period_length_ns > 0)
+		wfhw->rate = rate;
+	else
+		wfhw->rate = 0;
+
+	return 0;
+}
+
+static int rockchip_pwm_v4_round_wf_fromhw(struct pwm_chip *chip, struct pwm_device *pwm,
+					   const void *_wfhw, struct pwm_waveform *wf)
+{
+	const struct rockchip_pwm_v4_wf *wfhw = _wfhw;
+	unsigned long rate = wfhw->rate;
+
+	if (rate) {
+		wf->period_length_ns = DIV_ROUND_UP((u64)wfhw->period * NSEC_PER_SEC, rate);
+		wf->duty_length_ns = DIV_ROUND_UP((u64)wfhw->duty * NSEC_PER_SEC, rate);
+		wf->duty_offset_ns = DIV_ROUND_UP((u64)wfhw->offset * NSEC_PER_SEC, rate);
+	} else {
+		wf->period_length_ns = 0;
+		wf->duty_length_ns = 0;
+		wf->duty_offset_ns = 0;
+	}
+
+	return 0;
+}
+
+static int rockchip_pwm_v4_read_wf(struct pwm_chip *chip, struct pwm_device *pwm,
+				   void *_wfhw)
+{
+	struct rockchip_pwm_chip *pc = to_rockchip_pwm_chip(chip);
+	struct rockchip_pwm_v4 *v4 = pc->v4;
+	struct rockchip_pwm_v4_wf *wfhw = _wfhw;
+	u32 val;
+	int ret;
+
+	ret = regmap_read(v4->map, PWMV4_REG_PERIOD, &wfhw->period);
+	if (ret)
+		return ret;
+
+	ret = regmap_read(v4->map, PWMV4_REG_DUTY, &wfhw->duty);
+	if (ret)
+		return ret;
+
+	ret = regmap_read(v4->map, PWMV4_REG_OFFSET, &wfhw->offset);
+	if (ret)
+		return ret;
+
+	ret = regmap_read(v4->map, PWMV4_REG_ENABLE, &val);
+	if (ret)
+		return ret;
+
+	if (rockchip_pwm_v4_is_enabled(val))
+		wfhw->rate = clk_get_rate(v4->core);
+	else
+		wfhw->rate = 0;
+
+	return 0;
+}
+
+static int rockchip_pwm_v4_write_wf(struct pwm_chip *chip, struct pwm_device *pwm,
+				    const void *_wfhw)
+{
+	struct rockchip_pwm_chip *pc = to_rockchip_pwm_chip(chip);
+	struct rockchip_pwm_v4 *v4 = pc->v4;
+	const struct rockchip_pwm_v4_wf *wfhw = _wfhw;
+	unsigned long delay_us = 0;
+	unsigned long rate;
+	bool was_enabled;
+	u32 period;
+	u32 enable;
+	int ret;
+
+	ret = regmap_read(v4->map, PWMV4_REG_ENABLE, &enable);
+	if (ret)
+		return ret;
+
+	was_enabled = rockchip_pwm_v4_is_enabled(enable);
+
+	if (wfhw->rate && !was_enabled) {
+		ret = clk_enable(v4->core);
+		if (ret)
+			return ret;
+
+		ret = clk_set_rate_exclusive(v4->core, wfhw->rate);
+		if (ret) {
+			clk_disable(v4->core);
+			return ret;
+		}
+
+		pc->rate_exclusive = true;
+	}
+
+	if (wfhw->rate)
+		enable = FIELD_PREP_WM16(PWMV4_EN_BOTH_MASK, PWMV4_EN_BOTH_MASK);
+	else
+		enable = FIELD_PREP_WM16(PWMV4_EN_BOTH_MASK, 0);
+
+	if (wfhw->rate) {
+		regmap_write(v4->map, PWMV4_REG_PERIOD, wfhw->period);
+		regmap_write(v4->map, PWMV4_REG_DUTY, wfhw->duty);
+		regmap_write(v4->map, PWMV4_REG_OFFSET, wfhw->offset);
+	}
+	regmap_write(v4->map, PWMV4_REG_CTRL, PWMV4_CTRL_CONT_FLAGS);
+	regmap_write(v4->map, PWMV4_REG_ENABLE, PWMV4_CTRL_UPDATE_EN);
+	regmap_write(v4->map, PWMV4_REG_ENABLE, enable);
+
+	if (!wfhw->rate && was_enabled) {
+		ret = regmap_read(v4->map, PWMV4_REG_PERIOD, &period);
+		if (ret)
+			return ret;
+
+		rate = clk_get_rate(v4->core);
+		if (period && rate)
+			delay_us = DIV_ROUND_UP_ULL((u64)period * NSEC_PER_SEC,
+						    (u64)rate * NSEC_PER_USEC);
+
+		/*
+		 * In continuous mode, disabling only takes effect at the end
+		 * of the current period. Wait for it before gating the clock,
+		 * so the output settles at the configured inactive polarity.
+		 */
+		if (delay_us)
+			fsleep(delay_us);
+
+		clk_rate_exclusive_put(v4->core);
+		clk_disable(v4->core);
+		pc->rate_exclusive = false;
+	}
+
+	return 0;
+}
+
+static const struct pwm_ops rockchip_pwm_v4_ops = {
+	.sizeof_wfhw = sizeof(struct rockchip_pwm_v4_wf),
+	.round_waveform_tohw = rockchip_pwm_v4_round_wf_tohw,
+	.round_waveform_fromhw = rockchip_pwm_v4_round_wf_fromhw,
+	.read_waveform = rockchip_pwm_v4_read_wf,
+	.write_waveform = rockchip_pwm_v4_write_wf,
+};
+
+static int rockchip_pwm_v4_on_and_continuous(struct rockchip_pwm_chip *pc, bool *running)
+{
+	struct rockchip_pwm_v4 *v4 = pc->v4;
+	u32 enable;
+	u32 ctrl;
+	int ret;
+
+	ret = regmap_read(v4->map, PWMV4_REG_ENABLE, &enable);
+	if (ret)
+		return ret;
+
+	ret = regmap_read(v4->map, PWMV4_REG_CTRL, &ctrl);
+	if (ret)
+		return ret;
+
+	*running = rockchip_pwm_v4_is_enabled(enable) &&
+		   (ctrl & PWMV4_MODE_MASK) == PWMV4_MODE_CONT;
+
+	return 0;
+}
+
 static const struct rockchip_pwm_data pwm_data_v1 = {
 	.regs = {
 		.duty = 0x04,
@@ -247,6 +490,7 @@ static const struct rockchip_pwm_data pwm_data_v1 = {
 	.supports_polarity = false,
 	.supports_lock = false,
 	.enable_conf = PWM_CTRL_OUTPUT_EN | PWM_CTRL_TIMER_EN,
+	.ops = &rockchip_pwm_ops,
 };
 
 static const struct rockchip_pwm_data pwm_data_v2 = {
@@ -261,6 +505,7 @@ static const struct rockchip_pwm_data pwm_data_v2 = {
 	.supports_lock = false,
 	.enable_conf = PWM_OUTPUT_LEFT | PWM_LP_DISABLE | PWM_ENABLE |
 		       PWM_CONTINUOUS,
+	.ops = &rockchip_pwm_ops,
 };
 
 static const struct rockchip_pwm_data pwm_data_vop = {
@@ -275,6 +520,7 @@ static const struct rockchip_pwm_data pwm_data_vop = {
 	.supports_lock = false,
 	.enable_conf = PWM_OUTPUT_LEFT | PWM_LP_DISABLE | PWM_ENABLE |
 		       PWM_CONTINUOUS,
+	.ops = &rockchip_pwm_ops,
 };
 
 static const struct rockchip_pwm_data pwm_data_v3 = {
@@ -289,6 +535,11 @@ static const struct rockchip_pwm_data pwm_data_v3 = {
 	.supports_lock = true,
 	.enable_conf = PWM_OUTPUT_LEFT | PWM_LP_DISABLE | PWM_ENABLE |
 		       PWM_CONTINUOUS,
+	.ops = &rockchip_pwm_ops,
+};
+
+static const struct rockchip_pwm_data pwm_data_v4 = {
+	.ops = &rockchip_pwm_v4_ops,
 };
 
 static const struct of_device_id rockchip_pwm_dt_ids[] = {
@@ -296,9 +547,58 @@ static const struct of_device_id rockchip_pwm_dt_ids[] = {
 	{ .compatible = "rockchip,rk3288-pwm", .data = &pwm_data_v2 },
 	{ .compatible = "rockchip,vop-pwm", .data = &pwm_data_vop },
 	{ .compatible = "rockchip,rk3328-pwm", .data = &pwm_data_v3 },
+	{ .compatible = "rockchip,rk3576-pwm-output", .data = &pwm_data_v4 },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, rockchip_pwm_dt_ids);
+
+static int rockchip_pwm_probe_v4(struct platform_device *pdev,
+				 struct pwm_chip *chip)
+{
+	struct rockchip_pwm_chip *pc = to_rockchip_pwm_chip(chip);
+	struct rockchip_pwm_v4 *v4 = rockchip_pwm_v4_from_dev(&pdev->dev);
+	struct device *dev = &pdev->dev;
+	bool running;
+	int ret;
+
+	if (!v4)
+		return dev_err_probe(dev, -ENODEV, "missing parent PWMv4 core data\n");
+
+	pc->v4 = v4;
+
+	ret = rockchip_pwm_v4_on_and_continuous(pc, &running);
+	if (ret)
+		return ret;
+
+	if (running) {
+		ret = clk_enable(v4->core);
+		if (ret)
+			return ret;
+
+		ret = clk_rate_exclusive_get(v4->core);
+		if (ret) {
+			clk_disable(v4->core);
+			return ret;
+		}
+
+		pc->rate_exclusive = true;
+	}
+
+	platform_set_drvdata(pdev, chip);
+
+	ret = pwmchip_add(chip);
+	if (ret < 0) {
+		dev_err_probe(dev, ret, "pwmchip_add() failed\n");
+		if (pc->rate_exclusive) {
+			clk_rate_exclusive_put(v4->core);
+			clk_disable(v4->core);
+			pc->rate_exclusive = false;
+		}
+		return ret;
+	}
+
+	return 0;
+}
 
 static int rockchip_pwm_probe(struct platform_device *pdev)
 {
@@ -312,6 +612,14 @@ static int rockchip_pwm_probe(struct platform_device *pdev)
 	if (IS_ERR(chip))
 		return PTR_ERR(chip);
 	pc = to_rockchip_pwm_chip(chip);
+
+	pc->data = device_get_match_data(&pdev->dev);
+	if (!pc->data)
+		return -ENODEV;
+	chip->ops = pc->data->ops;
+
+	if (chip->ops == &rockchip_pwm_v4_ops)
+		return rockchip_pwm_probe_v4(pdev, chip);
 
 	pc->base = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(pc->base))
@@ -347,9 +655,6 @@ static int rockchip_pwm_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, chip);
 
-	pc->data = device_get_match_data(&pdev->dev);
-	chip->ops = &rockchip_pwm_ops;
-
 	enable_conf = pc->data->enable_conf;
 	ctrl = readl_relaxed(pc->base + pc->data->regs.ctrl);
 	enabled = (ctrl & enable_conf) == enable_conf;
@@ -382,6 +687,16 @@ static void rockchip_pwm_remove(struct platform_device *pdev)
 	struct rockchip_pwm_chip *pc = to_rockchip_pwm_chip(chip);
 
 	pwmchip_remove(chip);
+
+	if (chip->ops == &rockchip_pwm_v4_ops) {
+		if (pc->rate_exclusive) {
+			clk_rate_exclusive_put(pc->v4->core);
+			clk_disable(pc->v4->core);
+			pc->rate_exclusive = false;
+		}
+
+		return;
+	}
 
 	clk_unprepare(pc->pclk);
 	clk_unprepare(pc->clk);
