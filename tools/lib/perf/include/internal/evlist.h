@@ -61,6 +61,8 @@ int perf_evlist__mmap_ops(struct perf_evlist *evlist,
 
 void perf_evlist__init(struct perf_evlist *evlist);
 void perf_evlist__exit(struct perf_evlist *evlist);
+struct perf_cpu_map *perf_evlist__propagated_cpus(const struct perf_evlist *evlist,
+						  const struct perf_evsel *evsel);
 
 /**
  * __perf_evlist__for_each_entry - iterate thru all the evsels

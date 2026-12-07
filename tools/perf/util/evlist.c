@@ -453,6 +453,10 @@ void evlist__add(struct evlist *evlist, struct evsel *entry)
 {
 	perf_evlist__add(evlist__core(evlist), &entry->core);
 	evlist__put(entry->evlist);
+	if (list_empty(&entry->core.node)) {
+		entry->evlist = NULL;
+		return;
+	}
 	entry->evlist = evlist__get(evlist);
 	entry->tracking = !entry->core.idx;
 

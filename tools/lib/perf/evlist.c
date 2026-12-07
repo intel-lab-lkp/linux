@@ -33,38 +33,43 @@ void perf_evlist__init(struct perf_evlist *evlist)
 	perf_evlist__reset_id_hash(evlist);
 }
 
-static void __perf_evlist__propagate_maps(struct perf_evlist *evlist,
-					  struct perf_evsel *evsel)
+struct perf_cpu_map *perf_evlist__propagated_cpus(const struct perf_evlist *evlist,
+						  const struct perf_evsel *evsel)
 {
-	if (perf_cpu_map__is_empty(evsel->cpus)) {
-		if (perf_cpu_map__is_empty(evsel->pmu_cpus)) {
+	struct perf_cpu_map *pmu_cpus = perf_cpu_map__get(evsel->pmu_cpus);
+	struct perf_cpu_map *cpus = perf_cpu_map__get(evsel->cpus);
+
+	if (perf_cpu_map__is_empty(cpus)) {
+		perf_cpu_map__put(cpus);
+		if (perf_cpu_map__is_empty(pmu_cpus)) {
 			/*
 			 * Assume the unset PMU cpus were for a system-wide
 			 * event, like a software or tracepoint.
 			 */
-			evsel->pmu_cpus = perf_cpu_map__new_online_cpus();
+			perf_cpu_map__put(pmu_cpus);
+			pmu_cpus = perf_cpu_map__new_online_cpus();
 		}
 		if (evlist->has_user_cpus && !evsel->system_wide) {
 			/*
 			 * Use the user CPUs unless the evsel is set to be
 			 * system wide, such as the dummy event.
 			 */
-			evsel->cpus = perf_cpu_map__get(evlist->user_requested_cpus);
+			cpus = perf_cpu_map__get(evlist->user_requested_cpus);
 		} else {
 			/*
 			 * System wide and other modes, assume the cpu map
 			 * should be set to all PMU CPUs.
 			 */
-			evsel->cpus = perf_cpu_map__get(evsel->pmu_cpus);
+			cpus = perf_cpu_map__get(pmu_cpus);
 		}
 	}
 	/*
 	 * Avoid "any CPU"(-1) for uncore and PMUs that require a CPU, even if
 	 * requested.
 	 */
-	if (evsel->requires_cpu && perf_cpu_map__has_any_cpu(evsel->cpus)) {
-		perf_cpu_map__put(evsel->cpus);
-		evsel->cpus = perf_cpu_map__get(evsel->pmu_cpus);
+	if (evsel->requires_cpu && perf_cpu_map__has_any_cpu(cpus)) {
+		perf_cpu_map__put(cpus);
+		cpus = perf_cpu_map__get(pmu_cpus);
 	}
 
 	/*
@@ -73,20 +78,20 @@ static void __perf_evlist__propagate_maps(struct perf_evlist *evlist,
 	 */
 	if (evlist->has_user_cpus && !evsel->system_wide) {
 		assert(!perf_cpu_map__has_any_cpu(evlist->user_requested_cpus));
-		if (!perf_cpu_map__equal(evsel->cpus, evlist->user_requested_cpus)) {
-			perf_cpu_map__put(evsel->cpus);
-			evsel->cpus = perf_cpu_map__get(evlist->user_requested_cpus);
+		if (!perf_cpu_map__equal(cpus, evlist->user_requested_cpus)) {
+			perf_cpu_map__put(cpus);
+			cpus = perf_cpu_map__get(evlist->user_requested_cpus);
 		}
 	}
 
 	/* Ensure cpus only references valid PMU CPUs, except for uncore PMUs. */
 	if (!evsel->is_pmu_uncore &&
-	    !perf_cpu_map__has_any_cpu(evsel->cpus) &&
-	    !perf_cpu_map__is_subset(evsel->pmu_cpus, evsel->cpus)) {
-		struct perf_cpu_map *tmp = perf_cpu_map__intersect(evsel->pmu_cpus, evsel->cpus);
+	    !perf_cpu_map__has_any_cpu(cpus) &&
+	    !perf_cpu_map__is_subset(pmu_cpus, cpus)) {
+		struct perf_cpu_map *tmp = perf_cpu_map__intersect(pmu_cpus, cpus);
 
-		perf_cpu_map__put(evsel->cpus);
-		evsel->cpus = tmp;
+		perf_cpu_map__put(cpus);
+		cpus = tmp;
 	}
 
 	/*
@@ -96,10 +101,10 @@ static void __perf_evlist__propagate_maps(struct perf_evlist *evlist,
 	 */
 	if (!evsel->system_wide &&
 	    !evsel->requires_cpu &&
-	    perf_cpu_map__equal(evsel->cpus, evsel->pmu_cpus) &&
+	    perf_cpu_map__equal(cpus, pmu_cpus) &&
 	    perf_cpu_map__has_any_cpu(evlist->user_requested_cpus)) {
-		perf_cpu_map__put(evsel->cpus);
-		evsel->cpus = perf_cpu_map__get(evlist->user_requested_cpus);
+		perf_cpu_map__put(cpus);
+		cpus = perf_cpu_map__get(evlist->user_requested_cpus);
 	}
 
 	/*
@@ -108,21 +113,44 @@ static void __perf_evlist__propagate_maps(struct perf_evlist *evlist,
 	 * that single entry otherwise we may spend time changing affinity to
 	 * CPUs that just have tool events, etc.
 	 */
-	if (evsel->reads_only_on_cpu_idx0 && perf_cpu_map__nr(evsel->cpus) > 0) {
+	if (evsel->reads_only_on_cpu_idx0 && perf_cpu_map__nr(cpus) > 0) {
 		struct perf_cpu_map *srcs[3] = {
 			evlist->all_cpus,
 			evlist->user_requested_cpus,
-			evsel->pmu_cpus,
+			pmu_cpus,
 		};
+
 		for (size_t i = 0; i < ARRAY_SIZE(srcs); i++) {
 			if (!srcs[i])
 				continue;
 
-			perf_cpu_map__put(evsel->cpus);
-			evsel->cpus = perf_cpu_map__new_int(perf_cpu_map__cpu(srcs[i], 0).cpu);
+			perf_cpu_map__put(cpus);
+			cpus = perf_cpu_map__new_int(perf_cpu_map__cpu(srcs[i], 0).cpu);
 			break;
 		}
 	}
+
+	perf_cpu_map__put(pmu_cpus);
+	return cpus;
+}
+
+static void __perf_evlist__propagate_maps(struct perf_evlist *evlist,
+					  struct perf_evsel *evsel)
+{
+	struct perf_cpu_map *cpus;
+
+	if (perf_cpu_map__is_empty(evsel->cpus) && perf_cpu_map__is_empty(evsel->pmu_cpus)) {
+		/*
+		 * Assume the unset PMU cpus were for a system-wide
+		 * event, like a software or tracepoint.
+		 */
+		perf_cpu_map__put(evsel->pmu_cpus);
+		evsel->pmu_cpus = perf_cpu_map__new_online_cpus();
+	}
+
+	cpus = perf_evlist__propagated_cpus(evlist, evsel);
+	perf_cpu_map__put(evsel->cpus);
+	evsel->cpus = cpus;
 
 	/* Sanity check assert before the evsel is potentially removed. */
 	assert(!evsel->requires_cpu || !perf_cpu_map__has_any_cpu(evsel->cpus));
