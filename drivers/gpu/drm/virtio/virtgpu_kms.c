@@ -145,19 +145,9 @@ static int virtio_gpu_pm_notifier(struct notifier_block *nb, unsigned long mode,
 						struct virtio_gpu_device,
 						pm_nb);
 
-	switch (mode) {
-	case PM_HIBERNATION_PREPARE:
-		if (vgdev->has_virgl_3d) {
-			DRM_ERROR("S4 not allowed when VIRGL is enabled\n");
-			return notifier_from_errno(-EPERM);
-		}
-
-		vgdev->hibernated = true;
-		break;
-
-	case PM_POST_HIBERNATION:
-		vgdev->hibernated = false;
-		break;
+	if (mode == PM_HIBERNATION_PREPARE && vgdev->has_virgl_3d) {
+		DRM_ERROR("S4 not allowed when VIRGL is enabled\n");
+		return notifier_from_errno(-EPERM);
 	}
 
 	return NOTIFY_DONE;
