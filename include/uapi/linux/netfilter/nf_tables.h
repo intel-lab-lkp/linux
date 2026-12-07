@@ -1670,7 +1670,8 @@ enum nft_ct_expectation_attributes {
 #define NFT_OBJECT_SECMARK	8
 #define NFT_OBJECT_CT_EXPECT	9
 #define NFT_OBJECT_SYNPROXY	10
-#define __NFT_OBJECT_MAX	11
+#define NFT_OBJECT_IPXLAT	11
+#define __NFT_OBJECT_MAX	12
 #define NFT_OBJECT_MAX		(__NFT_OBJECT_MAX - 1)
 
 /**
@@ -1785,6 +1786,90 @@ enum nft_synproxy_attributes {
 	__NFTA_SYNPROXY_MAX,
 };
 #define NFTA_SYNPROXY_MAX (__NFTA_SYNPROXY_MAX - 1)
+
+/**
+ * enum nft_ipxlat_attributes - nf_tables ipxlat object netlink attributes
+ *
+ * @NFTA_IPXLAT_UNSPEC: unspecified attribute
+ * @NFTA_IPXLAT_PREF64_ADDR: RFC 6052 prefix (Pref64) address
+ *	(NLA_BINARY: struct in6_addr)
+ * @NFTA_IPXLAT_PREF64_LEN: RFC 6052 prefix (Pref64) length (NLA_U32)
+ * @NFTA_IPXLAT_MAPPINGS: address mappings
+ *	(NLA_NESTED: nft_ipxlat_mapping_attributes)
+ * @NFTA_IPXLAT_STATS_4TO6: statistics of IPv4 packets
+ *	(NLA_NESTED: nft_ipxlat_stats_attributes)
+ * @NFTA_IPXLAT_STATS_6TO4: statistics of IPv6 packets
+ *	(NLA_NESTED: nft_ipxlat_stats_attributes)
+ */
+enum nft_ipxlat_attributes {
+	NFTA_IPXLAT_UNSPEC,
+	NFTA_IPXLAT_PREF64_ADDR,
+	NFTA_IPXLAT_PREF64_LEN,
+	NFTA_IPXLAT_MAPPINGS,
+	NFTA_IPXLAT_STATS_4TO6,
+	NFTA_IPXLAT_STATS_6TO4,
+	/* private: */
+	__NFTA_IPXLAT_MAX,
+};
+#define NFTA_IPXLAT_MAX (__NFTA_IPXLAT_MAX - 1)
+
+/**
+ * enum nft_ipxlat_stats_attributes - nf_tables ipxlat statistics attributes
+ *
+ * Packets of one original family the object took, by outcome. Packets it
+ * leaves untranslated continue to the next statement.
+ *
+ * @NFTA_IPXLAT_STATS_UNSPEC: unspecified attribute
+ * @NFTA_IPXLAT_STATS_TRANSLATED_PACKETS: packets translated (NLA_U64)
+ * @NFTA_IPXLAT_STATS_TRANSLATED_BYTES: bytes of those packets (NLA_U64)
+ * @NFTA_IPXLAT_STATS_DROPPED_PACKETS: packets dropped (NLA_U64)
+ * @NFTA_IPXLAT_STATS_DROPPED_BYTES: bytes of those packets (NLA_U64)
+ * @NFTA_IPXLAT_STATS_PAD: padding for 64-bit attributes
+ */
+enum nft_ipxlat_stats_attributes {
+	NFTA_IPXLAT_STATS_UNSPEC,
+	NFTA_IPXLAT_STATS_TRANSLATED_PACKETS,
+	NFTA_IPXLAT_STATS_TRANSLATED_BYTES,
+	NFTA_IPXLAT_STATS_DROPPED_PACKETS,
+	NFTA_IPXLAT_STATS_DROPPED_BYTES,
+	NFTA_IPXLAT_STATS_PAD,
+	/* private: */
+	__NFTA_IPXLAT_STATS_MAX,
+};
+#define NFTA_IPXLAT_STATS_MAX (__NFTA_IPXLAT_STATS_MAX - 1)
+
+/**
+ * enum nft_ipxlat_mapping_types - nf_tables ipxlat explicit mapping types
+ *
+ * @NFT_IPXLAT_MAPPING_EAM: RFC 7757 explicit address mapping
+ */
+enum nft_ipxlat_mapping_types {
+	NFT_IPXLAT_MAPPING_EAM,
+};
+
+/**
+ * enum nft_ipxlat_mapping_attributes - nf_tables ipxlat mapping attributes
+ *
+ * @NFTA_IPXLAT_MAPPING_UNSPEC: unspecified attribute
+ * @NFTA_IPXLAT_MAPPING_TYPE: mapping type
+ *	(NLA_U32: enum nft_ipxlat_mapping_types)
+ * @NFTA_IPXLAT_MAPPING_ADDR4: IPv4 prefix address (NLA_U32: __be32)
+ * @NFTA_IPXLAT_MAPPING_LEN4: IPv4 prefix length (NLA_U32)
+ * @NFTA_IPXLAT_MAPPING_ADDR6: IPv6 prefix address
+ *	(NLA_BINARY: struct in6_addr)
+ * @NFTA_IPXLAT_MAPPING_LEN6: IPv6 prefix length (NLA_U32)
+ */
+enum nft_ipxlat_mapping_attributes {
+	NFTA_IPXLAT_MAPPING_UNSPEC,
+	NFTA_IPXLAT_MAPPING_TYPE,
+	NFTA_IPXLAT_MAPPING_ADDR4,
+	NFTA_IPXLAT_MAPPING_LEN4,
+	NFTA_IPXLAT_MAPPING_ADDR6,
+	NFTA_IPXLAT_MAPPING_LEN6,
+	/* private: */
+	__NFTA_IPXLAT_MAPPING_MAX,
+};
+#define NFTA_IPXLAT_MAPPING_MAX (__NFTA_IPXLAT_MAPPING_MAX - 1)
 
 /**
  * enum nft_devices_attributes - nf_tables device netlink attributes

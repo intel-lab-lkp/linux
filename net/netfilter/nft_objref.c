@@ -25,6 +25,7 @@ void nft_objref_eval(const struct nft_expr *expr,
 static int nft_objref_validate_obj_type(const struct nft_ctx *ctx, u32 type)
 {
 	unsigned int hooks;
+	int err;
 
 	switch (type) {
 	case NFT_OBJECT_SYNPROXY:
@@ -34,6 +35,22 @@ static int nft_objref_validate_obj_type(const struct nft_ctx *ctx, u32 type)
 			return -EOPNOTSUPP;
 
 		hooks = (1 << NF_INET_LOCAL_IN) | (1 << NF_INET_FORWARD);
+
+		return nft_chain_validate_hooks(ctx->chain, hooks);
+	case NFT_OBJECT_IPXLAT:
+		if (ctx->family != NFPROTO_IPV4 &&
+		    ctx->family != NFPROTO_IPV6 &&
+		    ctx->family != NFPROTO_INET)
+			return -EOPNOTSUPP;
+
+		/* nat chains only see the first packet of a connection */
+		err = nft_chain_validate_dependency(ctx->chain,
+						    NFT_CHAIN_T_DEFAULT);
+		if (err < 0)
+			return err;
+
+		hooks = (1 << NF_INET_PRE_ROUTING) |
+			(1 << NF_INET_POST_ROUTING);
 
 		return nft_chain_validate_hooks(ctx->chain, hooks);
 	default:

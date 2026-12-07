@@ -646,6 +646,18 @@ config NFT_TPROXY
 	help
 	  This makes transparent proxy support available in nftables.
 
+config NFT_IPXLAT
+	tristate "Netfilter nf_tables stateless IPv4/IPv6 translation support"
+	depends on IPV6
+	select NET_IPXLAT
+	help
+	  This option adds the "ipxlat" object, a stateless IPv4/IPv6
+	  translator (SIIT, RFC 7915) using RFC 6052 address embedding and
+	  explicit address mappings (RFC 7757). Combined with nftables NAT it
+	  can serve as the customer-side (CLAT) or provider-side (PLAT)
+	  translator of 464XLAT (RFC 6877), or as an SIIT gateway between
+	  IPv4 and IPv6-only networks.
+
 config NFT_SYNPROXY
 	tristate "Netfilter nf_tables SYNPROXY expression support"
 	depends on NF_CONNTRACK && NETFILTER_ADVANCED
