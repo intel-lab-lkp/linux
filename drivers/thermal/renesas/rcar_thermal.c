@@ -517,7 +517,13 @@ static int rcar_thermal_probe(struct platform_device *pdev)
 	if (common->base && enr_bits)
 		rcar_thermal_common_write(common, ENR, enr_bits);
 
-	dev_info(dev, "%d sensor probed\n", i);
+	if (list_empty(&common->head)) {
+		dev_err(dev, "no thermal sensor probed\n");
+		ret = -ENODEV;
+		goto error_unregister;
+	}
+
+	dev_info(dev, "%zu sensor probed\n", list_count_nodes(&common->head));
 
 	return 0;
 
