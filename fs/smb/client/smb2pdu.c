@@ -6003,6 +6003,18 @@ SMB2_set_info_init(struct cifs_tcon *tcon, struct TCP_Server_Info *server,
 	req->AdditionalInformation = cpu_to_le32(additional_info);
 
 	req->BufferOffset = cpu_to_le16(sizeof(struct smb2_set_info_req));
+
+	/*
+	 * The request buffer is CIFSMaxBufSize + MAX_SMB2_HDR_SIZE bytes.
+	 * smb2_set_next_command() may append up to 7 bytes of compound
+	 * alignment padding, so round the limit down to an 8-byte boundary.
+	 */
+	if (*size > round_down(CIFSMaxBufSize + MAX_SMB2_HDR_SIZE, 8) -
+		    sizeof(struct smb2_set_info_req)) {
+		cifs_buf_release(req);
+		return -EINVAL;
+	}
+
 	req->BufferLength = cpu_to_le32(*size);
 
 	memcpy(req->Buffer, *data, *size);
