@@ -1792,6 +1792,7 @@ _ctl_diag_register_2(struct MPT3SAS_ADAPTER *ioc,
 					ioc->diag_buffer_sz[buffer_type],
 					request_data, request_data_dma);
 			request_data = NULL;
+			ioc->diag_buffer[buffer_type] = NULL;
 		}
 	}
 
