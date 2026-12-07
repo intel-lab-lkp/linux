@@ -22,6 +22,7 @@
 #include <net/dst.h>
 #include <net/pkt_sched.h>
 #include <net/pkt_cls.h>
+#include <net/psp/functions.h>
 #include <linux/tc_act/tc_mirred.h>
 #include <net/tc_act/tc_mirred.h>
 #include <net/tc_wrapper.h>
@@ -282,6 +283,16 @@ static int tcf_mirred_to_dev(struct sk_buff *skb, struct tcf_mirred *m,
 			       at_ingress ? "ingress" : "egress",
 			       netdev_name(dev),
 			       want_ingress ? "ingress" : "egress");
+		goto err_cant_do;
+	}
+
+	/* A packet given a PSP association by act_psp encap is to be
+	 * encrypted by the PSP device's netdev on transmit: don't send it
+	 * to ingress
+	 */
+	if (unlikely(want_ingress && !at_ingress && psp_skb_md_marked(skb))) {
+		if (is_redirect)
+			tcf_set_drop_reason(skb, SKB_DROP_REASON_PSP_OUTPUT);
 		goto err_cant_do;
 	}
 
