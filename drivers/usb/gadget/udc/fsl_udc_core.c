@@ -876,7 +876,8 @@ fsl_ep_queue(struct usb_ep *_ep, struct usb_request *_req, gfp_t gfp_flags)
 		return -EINVAL;
 	}
 	if (usb_endpoint_xfer_isoc(ep->ep.desc)) {
-		if (req->req.length > ep->ep.maxpacket)
+		if (req->req.length >
+		    ep->ep.maxpacket * usb_endpoint_maxp_mult(ep->ep.desc))
 			return -EMSGSIZE;
 	}
 
