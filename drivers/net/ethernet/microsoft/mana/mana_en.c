@@ -959,11 +959,37 @@ out:
 	return err;
 }
 
+static bool mana_tx_multi_queue_stalled(struct net_device *netdev)
+{
+	struct mana_port_context *apc = netdev_priv(netdev);
+	bool queue_stalled = false;
+	struct netdev_queue *nq;
+	unsigned int i;
+
+	for (i = 0; i < apc->num_queues; i++) {
+		nq = netdev_get_tx_queue(netdev, i);
+
+		if (!netif_xmit_stopped(nq) ||
+		    !time_after(jiffies, READ_ONCE(nq->trans_start) +
+					 netdev->watchdog_timeo))
+			continue;
+
+		if (queue_stalled)
+			return true;
+
+		queue_stalled = true;
+	}
+
+	return false;
+}
+
 static void mana_tx_timeout(struct net_device *netdev, unsigned int txqueue)
 {
 	struct mana_port_context *apc = netdev_priv(netdev);
 	struct mana_context *ac = apc->ac;
 	struct gdma_context *gc = ac->gdma_dev->gdma_context;
+	struct mana_tx_qp *tx_qp;
+	unsigned long last;
 
 	/* Debug knob for bringup/qualification: when set, log the timeout and
 	 * skip the reset so the failing state is preserved for telemetry.
@@ -980,11 +1006,37 @@ static void mana_tx_timeout(struct net_device *netdev, unsigned int txqueue)
 	if (test_bit(GC_IN_SERVICE, &gc->flags))
 		return;
 
-	/* Note: If there are pending queue reset work for this port(apc),
-	 * subsequent request queued up from here are ignored. This is because
-	 * we are using the same work instance per port(apc).
+	if (!apc->port_is_up)
+		return;
+
+	tx_qp = apc->tx_qp[txqueue];
+	last = READ_ONCE(tx_qp->txq.last_tx_timeout);
+	WRITE_ONCE(tx_qp->txq.last_tx_timeout, jiffies);
+
+	/* If more than one queue is stalled or if particular queue has been
+	 * stalled again in less than 2 * timeout, progress to port level
+	 * reset recovery.
 	 */
-	queue_work(ac->per_port_queue_reset_wq, &apc->queue_reset_work);
+	if (mana_tx_multi_queue_stalled(netdev) ||
+	    (last && time_before_eq(jiffies, last +
+	     2 * netdev->watchdog_timeo))) {
+		/* Note: If there are pending queue reset work for this
+		 * port(apc), subsequent request queued up from here are
+		 * ignored. This is because we are using the same work
+		 * instance per port(apc).
+		 */
+		queue_work(ac->per_port_queue_reset_wq, &apc->queue_reset_work);
+		return;
+	}
+
+	/* First time timeout, or the previous one was 2 * timeout ago: try
+	 * to recover by polling the TX CQ for completions before escalating to
+	 * a port level reset.
+	 */
+	apc->eth_stats.tx_timeout_cqe_poll++;
+	netdev_info(netdev,
+		    "TX timeout on queue %u: polling TX CQ\n", txqueue);
+	napi_schedule(&tx_qp->tx_cq.napi);
 }
 
 static int mana_shaper_set(struct net_shaper_binding *binding,
