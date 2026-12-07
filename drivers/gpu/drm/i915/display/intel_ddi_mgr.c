@@ -76,6 +76,7 @@
 #include "intel_display_utils.h"
 #include "intel_dp.h"
 #include "intel_gmbus.h"
+#include "intel_hdmi.h"
 #include "intel_hotplug_irq.h"
 #include "intel_tc.h"
 
@@ -981,6 +982,95 @@ static void update_hpd_sources(struct intel_display *display)
 
 		intel_hpd_set_pin_sources(display, logical_pin, hw_pin, pch_hw_pin);
 	}
+}
+
+static void update_hdmi_ddc_routes(struct intel_display *display, bool enable)
+{
+	struct intel_encoder *encoder;
+
+	for_each_intel_encoder(display->drm, encoder) {
+		u8 pin;
+
+		if (encoder->type != INTEL_OUTPUT_DDI ||
+		    !intel_ddi_mgr_is_pool_ddi(display, encoder->port))
+			continue;
+
+		pin = enable ? intel_ddi_mgr_ddc_pin_for_ddi(display, encoder->port) : 0;
+		intel_hdmi_set_ddc_pin(&enc_to_dig_port(encoder)->hdmi, pin);
+	}
+}
+
+void intel_ddi_mgr_suspend(struct intel_display *display)
+{
+	if (!intel_ddi_mgr_is_enabled(display->ddi_mgr))
+		return;
+
+	update_hdmi_ddc_routes(display, false);
+}
+
+static void resume_ddi_resource(struct intel_display *display,
+				struct intel_encoder *encoder,
+				const struct intel_ddi_route *old_route)
+{
+	struct intel_ddi_mgr *mgr = display->ddi_mgr;
+	struct intel_digital_port *dig_port = enc_to_dig_port(encoder);
+	const struct intel_ddi_route *new_route = &mgr->route[encoder->port - PORT_TC1];
+
+	encoder->devdata = intel_ddi_mgr_get_devdata_for_ddi(display, encoder->port);
+	dig_port->lane_reversal = intel_ddi_mgr_encoder_has_lane_reversal(encoder);
+
+	if (mgr->enabled && old_route->mode == new_route->mode &&
+	    old_route->phy == new_route->phy)
+		return;
+
+	intel_tc_port_set_legacy(dig_port, intel_ddi_mgr_is_legacy_pool_encoder(encoder));
+
+	/* Keep the cached common link caps for modeset restore. */
+	intel_dp_set_source_rates(&dig_port->dp);
+}
+
+static void resume_ddi_resources(struct intel_display *display)
+{
+	struct intel_ddi_mgr *mgr = display->ddi_mgr;
+	struct intel_ddi_route old_route[INTEL_DDI_MGR_NUM_PORTS];
+	struct intel_encoder *encoder;
+	int err;
+
+	/* Only normal resume gets here, with HPD masked by IRQ postinstall. */
+	memcpy(old_route, mgr->route, sizeof(old_route));
+
+	err = configure_ddi_resources(display, old_route);
+	WRITE_ONCE(mgr->disabled_ddi_mask, 0);
+	if (err)
+		fallback_to_alt(mgr);
+	else
+		mgr->enabled = true;
+
+	update_hpd_sources(display);
+
+	if (err)
+		drm_err(display->drm, "DDIMGR: Cannot restore DDI pool: %d; using ALT mode\n", err);
+
+	for_each_intel_encoder(display->drm, encoder) {
+		if (encoder->type != INTEL_OUTPUT_DDI ||
+		    !intel_ddi_mgr_is_pool_ddi(display, encoder->port))
+			continue;
+
+		resume_ddi_resource(display, encoder,
+				    &old_route[encoder->port - PORT_TC1]);
+	}
+}
+
+void intel_ddi_mgr_resume(struct intel_display *display, bool suspend_failed)
+{
+	if (!display->ddi_mgr)
+		return;
+
+	/* Failed suspend leaves HPD IRQs enabled: preserve cached assignments. */
+	if (!suspend_failed)
+		resume_ddi_resources(display);
+
+	update_hdmi_ddc_routes(display, true);
 }
 
 static u8 legacy_ddi_mismatch_mask(const struct intel_ddi_mgr *mgr, u32 resources)
