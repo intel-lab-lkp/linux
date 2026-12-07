@@ -171,6 +171,76 @@ static void fix_raw(struct parse_events_terms *config_terms, struct perf_pmu *pm
 	}
 }
 
+/*
+ * Characters that can't appear in a metric-id term value are encoded as '!'
+ * followed by the character's index in this string.
+ */
+static const char *metric_id_code_characters = ",-=@";
+
+/**
+ * parse_events__encode_metric_id - Encode a metric identifier as a metric-id
+ *                                  term value.
+ * @sb: The buffer the encoded identifier is appended to.
+ * @x: The metric identifier to encode.
+ *
+ * Return: 0 on success or the strbuf error.
+ */
+int parse_events__encode_metric_id(struct strbuf *sb, const char *x)
+{
+	int ret = 0;
+
+	for (; *x; x++) {
+		const char *c = strchr(metric_id_code_characters, *x);
+
+		if (c) {
+			ret = strbuf_addch(sb, '!');
+			if (ret)
+				break;
+
+			ret = strbuf_addch(sb, '0' + (c - metric_id_code_characters));
+			if (ret)
+				break;
+		} else {
+			ret = strbuf_addch(sb, *x);
+			if (ret)
+				break;
+		}
+	}
+	return ret;
+}
+
+/*
+ * Decode a metric-id term value encoded by parse_events__encode_metric_id()
+ * into @sb.
+ */
+static int parse_events__decode_metric_id(struct strbuf *sb, const char *x)
+{
+	const char *orig = x;
+	size_t i;
+	char c;
+	int ret;
+
+	for (; *x; x++) {
+		c = *x;
+		if (*x == '!') {
+			x++;
+			i = *x - '0';
+			if (i >= strlen(metric_id_code_characters)) {
+				if (sb)
+					pr_err("Bad metric-id encoding in: '%s'\n", orig);
+				return -EINVAL;
+			}
+			c = metric_id_code_characters[i];
+		}
+		if (sb) {
+			ret = strbuf_addch(sb, c);
+			if (ret)
+				return ret;
+		}
+	}
+	return 0;
+}
+
 static struct evsel *
 __add_event(struct list_head *list, int *idx,
 	    struct perf_event_attr *attr,
@@ -178,12 +248,14 @@ __add_event(struct list_head *list, int *idx,
 	    const char *name, const char *metric_id,
 	    struct perf_pmus *pmus, struct perf_pmu *pmu,
 	    struct list_head *config_terms, struct evsel *first_wildcard_match,
-	    struct perf_cpu_map *user_cpus, u64 alternate_hw_config)
+	    struct perf_cpu_map *user_cpus, u64 alternate_hw_config,
+	    int *err_out)
 {
 	struct evsel *evsel;
 	bool is_pmu_core;
 	struct perf_cpu_map *cpus, *pmu_cpus;
 	bool has_user_cpus = !perf_cpu_map__is_empty(user_cpus);
+	int err = -ENOMEM;
 
 	/*
 	 * Ensure the first_wildcard_match's PMU matches that of the new event
@@ -251,6 +323,8 @@ __add_event(struct list_head *list, int *idx,
 	if (!evsel) {
 		perf_cpu_map__put(cpus);
 		perf_cpu_map__put(pmu_cpus);
+		if (err_out)
+			*err_out = -ENOMEM;
 		return NULL;
 	}
 
@@ -261,7 +335,14 @@ __add_event(struct list_head *list, int *idx,
 	}
 
 	if (metric_id) {
-		evsel->metric_id = strdup(metric_id);
+		struct strbuf sb = STRBUF_INIT;
+		int ret = parse_events__decode_metric_id(&sb, metric_id);
+
+		if (ret)
+			err = ret;
+		else
+			evsel->metric_id = strdup(sb.buf);
+		strbuf_release(&sb);
 		if (!evsel->metric_id)
 			goto out_err;
 	}
@@ -293,6 +374,8 @@ out_err:
 	zfree(&evsel->name);
 	zfree(&evsel->metric_id);
 	free(evsel);
+	if (err_out)
+		*err_out = err;
 	return NULL;
 }
 
@@ -305,7 +388,8 @@ struct evsel *parse_events__add_event(int idx, struct perf_event_attr *attr,
 	return __add_event(/*list=*/NULL, &idx, attr, /*init_attr=*/false, name,
 			   metric_id, pmus, pmu, /*config_terms=*/NULL,
 			   /*first_wildcard_match=*/NULL, /*cpu_list=*/NULL,
-			   /*alternate_hw_config=*/PERF_COUNT_HW_MAX);
+			   /*alternate_hw_config=*/PERF_COUNT_HW_MAX,
+			   /*err_out=*/NULL);
 }
 
 static int add_event(struct list_head *list, struct parse_events_state *parse_state,
@@ -313,10 +397,12 @@ static int add_event(struct list_head *list, struct parse_events_state *parse_st
 		     const char *metric_id, struct list_head *config_terms,
 		     u64 alternate_hw_config)
 {
+	int err = -ENOMEM;
+
 	return __add_event(list, &parse_state->idx, attr, /*init_attr*/true, name, metric_id,
 			   parse_state->pmus, /*pmu=*/NULL, config_terms,
 			   /*first_wildcard_match=*/NULL, /*cpu_list=*/NULL,
-			   alternate_hw_config) ? 0 : -ENOMEM;
+			   alternate_hw_config, &err) ? 0 : err;
 }
 
 /**
@@ -668,6 +754,7 @@ int parse_events_add_breakpoint(struct parse_events_state *parse_state,
 	struct perf_event_attr attr;
 	LIST_HEAD(config_terms);
 	const char *name;
+	int ret;
 
 	memset(&attr, 0, sizeof(attr));
 	attr.bp_addr = addr;
@@ -698,8 +785,11 @@ int parse_events_add_breakpoint(struct parse_events_state *parse_state,
 
 	name = get_config_name(head_config);
 
-	return add_event(list, parse_state, &attr, name, /*mertic_id=*/NULL,
+	ret = add_event(list, parse_state, &attr, name, /*mertic_id=*/NULL,
 			&config_terms, /*alternate_hw_config=*/PERF_COUNT_HW_MAX);
+	/* Free the config terms if they weren't moved to an evsel. */
+	free_config_terms(&config_terms);
+	return ret;
 }
 
 static int check_type_val(struct parse_events_term *term,
@@ -906,6 +996,12 @@ do {											\
 		break;
 	case PARSE_EVENTS__TERM_TYPE_METRIC_ID:
 		CHECK_TYPE_VAL(STR);
+		if (parse_events__decode_metric_id(/*sb=*/NULL, term->val.str)) {
+			parse_events_error__handle(parse_state->error, term->err_val,
+						   strdup("Bad metric-id encoding"),
+						   NULL);
+			return -EINVAL;
+		}
 		break;
 	case PARSE_EVENTS__TERM_TYPE_RAW:
 		CHECK_TYPE_VAL(STR);
@@ -1454,10 +1550,12 @@ static int __parse_events_add_numeric(struct parse_events_state *parse_state,
 	name = get_config_name(head_config);
 	metric_id = get_config_metric_id(head_config);
 	cpus = get_config_cpu(head_config, parse_state);
-	ret = __add_event(list, &parse_state->idx, &attr, /*init_attr*/true, name,
+	ret = -ENOMEM;
+	if (__add_event(list, &parse_state->idx, &attr, /*init_attr*/true, name,
 			metric_id, parse_state->pmus, pmu, &config_terms,
 			first_wildcard_match, cpus,
-			/*alternate_hw_config=*/PERF_COUNT_HW_MAX) ? 0 : -ENOMEM;
+			/*alternate_hw_config=*/PERF_COUNT_HW_MAX, &ret))
+		ret = 0;
 	perf_cpu_map__put(cpus);
 	free_config_terms(&config_terms);
 	return ret;
@@ -1527,6 +1625,7 @@ static int parse_events_add_pmu(struct parse_events_state *parse_state,
 	struct parse_events_terms parsed_terms;
 	bool alias_rewrote_terms = false;
 	struct perf_cpu_map *term_cpu = NULL;
+	int add_err = -ENOMEM;
 
 	if (verbose > 1) {
 		struct strbuf sb;
@@ -1555,7 +1654,8 @@ static int parse_events_add_pmu(struct parse_events_state *parse_state,
 				    /*init_attr=*/true, /*name=*/NULL,
 				    /*metric_id=*/NULL, parse_state->pmus, pmu,
 				    /*config_terms=*/NULL, first_wildcard_match,
-				    /*cpu_list=*/NULL, alternate_hw_config);
+				    /*cpu_list=*/NULL, alternate_hw_config,
+				    /*err_out=*/NULL);
 		return evsel ? 0 : -ENOMEM;
 	}
 
@@ -1623,11 +1723,14 @@ static int parse_events_add_pmu(struct parse_events_state *parse_state,
 	evsel = __add_event(list, &parse_state->idx, &attr, /*init_attr=*/true,
 			    get_config_name(&parsed_terms),
 			    get_config_metric_id(&parsed_terms), parse_state->pmus, pmu,
-			    &config_terms, first_wildcard_match, term_cpu, alternate_hw_config);
+			    &config_terms, first_wildcard_match, term_cpu,
+			    alternate_hw_config, &add_err);
 	perf_cpu_map__put(term_cpu);
 	if (!evsel) {
+		/* The config terms weren't moved to an evsel. */
+		free_config_terms(&config_terms);
 		parse_events_terms__exit(&parsed_terms);
-		return -ENOMEM;
+		return add_err;
 	}
 
 	if (evsel->name)
