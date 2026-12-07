@@ -203,6 +203,16 @@ struct arm_lpae_io_pgtable_walk_data {
  * @map_pages:    Map a physically contiguous range of pages of the same size.
  * @unmap_pages:  Unmap a range of virtually contiguous pages of the same size.
  * @iova_to_phys: Translate iova to physical address.
+ * @iova_to_phys_length: Translate the iova range starting at @iova and ending
+ *			at @last_iova (inclusive) to a physical address, and
+ *			optionally report the mapped length. Returns the physical
+ *			address corresponding to @iova, including any offset of
+ *			@iova within its mapping granularity, or PHYS_ADDR_MAX if
+ *			the translation fails. When @mapped_length is non-NULL it
+ *			is set to the number of bytes starting at @iova that map
+ *			physically contiguously, up to the first physical
+ *			discontiguity or @last_iova, whichever comes first. When
+ *			@mapped_length is NULL only a single entry is translated.
  * @pgtable_walk: (optional) Perform a page table walk for a given iova.
  * @read_and_clear_dirty: Record dirty info per IOVA. If an IOVA is dirty,
  *			  clear its dirty state from the PTE unless the
@@ -220,6 +230,9 @@ struct io_pgtable_ops {
 			      struct iommu_iotlb_gather *gather);
 	phys_addr_t (*iova_to_phys)(struct io_pgtable_ops *ops,
 				    unsigned long iova);
+	phys_addr_t (*iova_to_phys_length)(struct io_pgtable_ops *ops,
+					   dma_addr_t iova, dma_addr_t last_iova,
+					   size_t *mapped_length);
 	int (*pgtable_walk)(struct io_pgtable_ops *ops, unsigned long iova, void *wd);
 	int (*read_and_clear_dirty)(struct io_pgtable_ops *ops,
 				    unsigned long iova, size_t size,
