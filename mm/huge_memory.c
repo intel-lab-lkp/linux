@@ -2907,6 +2907,26 @@ int change_huge_pud(struct mmu_gather *tlb, struct vm_area_struct *vma,
 }
 #endif
 
+/*
+ * Invalidate a PMD before the caller reads the folio refcount or pincount, so
+ * that either a concurrent GUP-fast sees the invalidated PMD and backs off, or
+ * the caller sees the reference GUP-fast took.
+ */
+static pmd_t pmdp_invalidate_sync_gup_fast(struct vm_area_struct *vma,
+		unsigned long addr, pmd_t *pmdp)
+{
+	pmd_t old_pmd = pmdp_invalidate(vma, addr, pmdp);
+
+	/*
+	 * Syncing against concurrent GUP-fast, paired with
+	 * try_grab_folio_fast():
+	 * - invalidate PMD; barrier; read refcount/pincount
+	 * - inc refcount/pincount; barrier; read PMD
+	 */
+	smp_mb();
+	return old_pmd;
+}
+
 #ifdef CONFIG_USERFAULTFD
 /*
  * The PT lock for src_pmd and dst_vma/src_vma (for reading) are locked by
@@ -2999,14 +3019,8 @@ int move_pages_huge_pmd(struct mm_struct *mm, pmd_t *dst_pmd, pmd_t *src_pmd, pm
 		 * PTL until the move has either completed or been aborted and
 		 * the entry restored.
 		 */
-		src_pmdval = pmdp_invalidate(src_vma, src_addr, src_pmd);
-		/*
-		 * Syncing against concurrent GUP-fast, paired with
-		 * try_grab_folio_fast():
-		 * - invalidate PMD; barrier; read pincount
-		 * - inc pincount; barrier; read PMD
-		 */
-		smp_mb();
+		src_pmdval = pmdp_invalidate_sync_gup_fast(src_vma, src_addr,
+							   src_pmd);
 
 		/* Folio got pinned from under us. Put it back and fail the move. */
 		if (folio_maybe_dma_pinned(src_folio)) {
@@ -3676,15 +3690,7 @@ static bool __discard_anon_folio_pmd_locked(struct vm_area_struct *vma,
 	}
 
 	flush_cache_range(vma, addr, addr + HPAGE_PMD_SIZE);
-	orig_pmd = pmdp_invalidate(vma, addr, pmdp);
-
-	/*
-	 * Syncing against concurrent GUP-fast, paired with
-	 * try_grab_folio_fast():
-	 * - invalidate PMD; barrier; read refcount
-	 * - inc refcount; barrier; read PMD
-	 */
-	smp_mb();
+	orig_pmd = pmdp_invalidate_sync_gup_fast(vma, addr, pmdp);
 
 	ref_count = folio_ref_count(folio);
 	map_count = folio_mapcount(folio);
