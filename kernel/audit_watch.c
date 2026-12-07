@@ -241,6 +241,24 @@ static void audit_watch_log_rule_change(struct audit_krule *r, struct audit_watc
 	audit_log_end(ab);
 }
 
+/* Drop the exe marks and free the rules after an RCU grace period. */
+static void audit_free_exe_rules(struct list_head *exe_rules)
+{
+	struct audit_krule *r, *nextr;
+	struct audit_entry *e;
+
+	if (list_empty(exe_rules))
+		return;
+
+	synchronize_rcu();
+	list_for_each_entry_safe(r, nextr, exe_rules, rlist) {
+		e = container_of(r, struct audit_entry, rule);
+		list_del_init(&r->rlist);
+		audit_remove_mark(e->rule.exe);
+		call_rcu(&e->rcu, audit_free_rule_rcu);
+	}
+}
+
 /* Update inode info in audit rules based on filesystem event. */
 static void audit_update_watch(struct audit_parent *parent,
 			       const struct qstr *dname, dev_t dev,
@@ -250,6 +268,7 @@ static void audit_update_watch(struct audit_parent *parent,
 	struct audit_watch *owatch, *nwatch, *nextw;
 	struct audit_krule *r, *nextr;
 	struct audit_entry *oentry, *nentry;
+	LIST_HEAD(exe_rules);
 
 	mutex_lock(&audit_filter_mutex);
 	/* Run all of the watches on this parent looking for the one that
@@ -303,9 +322,9 @@ static void audit_update_watch(struct audit_parent *parent,
 					     &nentry->rule.list);
 			}
 			if (oentry->rule.exe)
-				audit_remove_mark(oentry->rule.exe);
-
-			call_rcu(&oentry->rcu, audit_free_rule_rcu);
+				list_add(&oentry->rule.rlist, &exe_rules);
+			else
+				call_rcu(&oentry->rcu, audit_free_rule_rcu);
 		}
 
 		audit_remove_watch(owatch);
@@ -316,6 +335,7 @@ static void audit_update_watch(struct audit_parent *parent,
 
 add_watch_to_parent:
 	list_add(&nwatch->wlist, &parent->watches);
+	audit_free_exe_rules(&exe_rules);
 	mutex_unlock(&audit_filter_mutex);
 	return;
 }
@@ -326,22 +346,25 @@ static void audit_remove_parent_watches(struct audit_parent *parent)
 	struct audit_watch *w, *nextw;
 	struct audit_krule *r, *nextr;
 	struct audit_entry *e;
+	LIST_HEAD(exe_rules);
 
 	mutex_lock(&audit_filter_mutex);
 	list_for_each_entry_safe(w, nextw, &parent->watches, wlist) {
 		list_for_each_entry_safe(r, nextr, &w->rules, rlist) {
 			e = container_of(r, struct audit_entry, rule);
 			audit_watch_log_rule_change(r, w, "remove_rule");
-			if (e->rule.exe)
-				audit_remove_mark(e->rule.exe);
 			list_del(&r->rlist);
 			list_del(&r->list);
 			list_del_rcu(&e->list);
 			audit_rule_unaccount(r);
-			call_rcu(&e->rcu, audit_free_rule_rcu);
+			if (e->rule.exe)
+				list_add(&r->rlist, &exe_rules);
+			else
+				call_rcu(&e->rcu, audit_free_rule_rcu);
 		}
 		audit_remove_watch(w);
 	}
+	audit_free_exe_rules(&exe_rules);
 	mutex_unlock(&audit_filter_mutex);
 
 	fsnotify_destroy_mark(&parent->mark, audit_watch_group);

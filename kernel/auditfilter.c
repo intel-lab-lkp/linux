@@ -1403,7 +1403,7 @@ unlock_and_return:
 	return ret;
 }
 
-static int update_lsm_rule(struct audit_krule *r)
+static int update_lsm_rule(struct audit_krule *r, struct list_head *exe_rules)
 {
 	struct audit_entry *entry = container_of(r, struct audit_entry, rule);
 	struct audit_entry *nentry;
@@ -1413,8 +1413,6 @@ static int update_lsm_rule(struct audit_krule *r)
 		return 0;
 
 	nentry = audit_dupe_rule(r, NULL);
-	if (entry->rule.exe)
-		audit_remove_mark(entry->rule.exe);
 	if (IS_ERR(nentry)) {
 		/* save the first error encountered for the
 		 * return value */
@@ -1431,7 +1429,10 @@ static int update_lsm_rule(struct audit_krule *r)
 		list_replace_rcu(&entry->list, &nentry->list);
 		list_replace(&r->list, &nentry->rule.list);
 	}
-	call_rcu(&entry->rcu, audit_free_rule_rcu);
+	if (entry->rule.exe)
+		list_add(&r->list, exe_rules);
+	else
+		call_rcu(&entry->rcu, audit_free_rule_rcu);
 
 	return err;
 }
@@ -1444,6 +1445,7 @@ static int update_lsm_rule(struct audit_krule *r)
 int audit_update_lsm_rules(void)
 {
 	struct audit_krule *r, *n;
+	LIST_HEAD(exe_rules);
 	int i, err = 0;
 
 	/* audit_filter_mutex synchronizes the writers */
@@ -1451,9 +1453,21 @@ int audit_update_lsm_rules(void)
 
 	for (i = 0; i < AUDIT_NR_FILTERS; i++) {
 		list_for_each_entry_safe(r, n, &audit_rules_list[i], list) {
-			int res = update_lsm_rule(r);
+			int res = update_lsm_rule(r, &exe_rules);
 			if (!err)
 				err = res;
+		}
+	}
+
+	if (!list_empty(&exe_rules)) {
+		synchronize_rcu();
+		list_for_each_entry_safe(r, n, &exe_rules, list) {
+			struct audit_entry *entry;
+
+			entry = container_of(r, struct audit_entry, rule);
+			list_del_init(&r->list);
+			audit_remove_mark(entry->rule.exe);
+			call_rcu(&entry->rcu, audit_free_rule_rcu);
 		}
 	}
 	mutex_unlock(&audit_filter_mutex);
