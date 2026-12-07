@@ -2384,24 +2384,47 @@ int udf_current_aext(struct inode *inode, struct extent_position *epos,
 static int udf_insert_aext(struct inode *inode, struct extent_position epos,
 			   struct kernel_lb_addr neloc, uint32_t nelen)
 {
+	struct extent_position end = epos;
 	struct kernel_lb_addr oeloc;
 	uint32_t oelen;
+	unsigned int nr_extents = 0;
+	unsigned int i;
 	int8_t etype;
 	int ret;
 
-	if (epos.bh)
+	if (epos.bh) {
 		get_bh(epos.bh);
+		get_bh(end.bh);
+	}
 
-	while (1) {
+	while ((ret = udf_next_aext(inode, &end, &oeloc, &oelen,
+				    &etype, 1)) > 0)
+		nr_extents++;
+	if (ret < 0)
+		goto out;
+
+	if (nr_extents)
+		ret = udf_add_aext(inode, &end, &oeloc,
+				   (etype << 30) | oelen, 1);
+	else
+		ret = udf_add_aext(inode, &end, &neloc, nelen, 1);
+	if (ret < 0 || !nr_extents)
+		goto out;
+
+	for (i = 0; i < nr_extents; i++) {
 		ret = udf_next_aext(inode, &epos, &oeloc, &oelen, &etype, 0);
-		if (ret <= 0)
-			break;
+		if (ret <= 0) {
+			if (!ret)
+				ret = -EFSCORRUPTED;
+			goto out;
+		}
 		udf_write_aext(inode, &epos, &neloc, nelen, 1);
 		neloc = oeloc;
 		nelen = (etype << 30) | oelen;
 	}
-	if (ret == 0)
-		ret = udf_add_aext(inode, &epos, &neloc, nelen, 1);
+	ret = 0;
+out:
+	brelse(end.bh);
 	brelse(epos.bh);
 
 	return ret;
