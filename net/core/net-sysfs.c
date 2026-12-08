@@ -1633,6 +1633,12 @@ static ssize_t bql_set_stall_thrs(struct kobject *kobj, struct attribute *attr,
 	smp_wmb();
 	dql->stall_thrs = value;
 
+	/* Let every completion keep last_reap current from now on, see
+	 * dql_completed_batched()
+	 */
+	if (value)
+		WRITE_ONCE(dql->coal_step_shift, 0);
+
 	return len;
 }
 
@@ -1702,6 +1708,38 @@ BQL_ATTR(limit, limit);
 BQL_ATTR(limit_max, max_limit);
 BQL_ATTR(limit_min, min_limit);
 
+static ssize_t bql_show_coal_usecs(struct kobject *kobj, struct attribute *attr,
+				   struct netdev_queue *queue, char *buf)
+{
+	return sysfs_emit(buf, "%u\n", READ_ONCE(queue->dql.coal_usecs));
+}
+
+static ssize_t bql_set_coal_usecs(struct kobject *kobj, struct attribute *attr,
+				  struct netdev_queue *queue, const char *buf,
+				  size_t len)
+{
+	unsigned int value;
+	int err;
+
+	err = kstrtouint(buf, 10, &value);
+	if (err < 0)
+		return err;
+
+	if (value > DQL_COAL_MAX_USECS)
+		return -EINVAL;
+
+	WRITE_ONCE(queue->dql.coal_usecs, value);
+
+	/* Pass every completion on from now on, see dql_completed_batched() */
+	if (!value)
+		WRITE_ONCE(queue->dql.coal_step_shift, 0);
+
+	return len;
+}
+
+static struct netdev_queue_attribute bql_coal_usecs_attribute __ro_after_init =
+	__ATTR(coal_usecs, 0644, bql_show_coal_usecs, bql_set_coal_usecs);
+
 static struct attribute *dql_attrs[] __ro_after_init = {
 	&bql_limit_attribute.attr,
 	&bql_limit_max_attribute.attr,
@@ -1711,12 +1749,32 @@ static struct attribute *dql_attrs[] __ro_after_init = {
 	&bql_stall_thrs_attribute.attr,
 	&bql_stall_cnt_attribute.attr,
 	&bql_stall_max_attribute.attr,
+	&bql_coal_usecs_attribute.attr,
 	NULL
 };
+
+static umode_t dql_attr_is_visible(struct kobject *kobj,
+				   struct attribute *attr, int n)
+{
+	struct netdev_queue *queue = to_netdev_queue(kobj);
+
+	if (attr == &bql_coal_usecs_attribute.attr && !queue->dev->bql_coal)
+		return 0;
+
+	/* The starvation flush in dql_completed_batched() relies on ->limit
+	 * only being changed by DQL itself, or a held-back batch can keep the
+	 * queue stopped.
+	 */
+	if (attr == &bql_limit_attribute.attr && queue->dev->bql_coal)
+		return 0444;
+
+	return attr->mode;
+}
 
 static const struct attribute_group dql_group = {
 	.name  = "byte_queue_limits",
 	.attrs  = dql_attrs,
+	.is_visible = dql_attr_is_visible,
 };
 #else
 /* Fake declaration, all the code using it should be dead */

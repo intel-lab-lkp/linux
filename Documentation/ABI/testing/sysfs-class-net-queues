@@ -78,6 +78,8 @@ Description:
 		Indicates the current limit of bytes allowed to be queued
 		on this network device transmit queue. This value is clamped
 		to be within the bounds defined by limit_max and limit_min.
+		Read-only if the driver supports completion coalescing, see
+		coal_usecs.
 
 What:		/sys/class/net/<iface>/queues/tx-<queue>/byte_queue_limits/limit_max
 Date:		November 2011
@@ -96,6 +98,24 @@ Description:
 		Indicates the absolute minimum limit of bytes allowed to be
 		queued on this network device transmit queue. Default value is
 		0.
+
+What:		/sys/class/net/<iface>/queues/tx-<queue>/byte_queue_limits/coal_usecs
+Date:		December 2026
+KernelVersion:	7.5
+Contact:	netdev@vger.kernel.org
+Description:
+		Completion coalescing window for this transmit queue, in
+		microseconds. While it is non-zero, completions reported to BQL
+		are accumulated and the queue limit is only recalculated once
+		the window has elapsed or the accumulated count exceeds limit.
+		This is meant for software interfaces without a hardware
+		completion interrupt, whose completion routine therefore runs
+		once per packet. Writing 0 disables coalescing and restores a
+		limit recalculation on every completion. Only present if the
+		driver supports completion coalescing, which also sets the
+		default window. Held-back completions still count in inflight.
+		While stall_thrs is set, every completion checks the window,
+		which reads the clock and makes completions slower.
 
 What:		/sys/class/net/<iface>/queues/tx-<queue>/byte_queue_limits/stall_thrs
 Date:		Jan 2024
