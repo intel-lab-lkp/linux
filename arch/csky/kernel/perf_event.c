@@ -1277,13 +1277,13 @@ int init_hw_perf_events(void)
 	return 0;
 }
 
-static int csky_pmu_starting_cpu(unsigned int cpu)
+static int csky_pmu_cpu_online(unsigned int cpu)
 {
 	enable_percpu_irq(csky_pmu_irq, 0);
 	return 0;
 }
 
-static int csky_pmu_dying_cpu(unsigned int cpu)
+static int csky_pmu_cpu_offline(unsigned int cpu)
 {
 	disable_percpu_irq(csky_pmu_irq);
 	return 0;
@@ -1318,9 +1318,9 @@ int csky_pmu_device_probe(struct platform_device *pdev,
 		pr_notice("[perf] PMU request irq fail!\n");
 	}
 
-	ret = cpuhp_setup_state(CPUHP_AP_PERF_CSKY_ONLINE, "AP_PERF_ONLINE",
-				csky_pmu_starting_cpu,
-				csky_pmu_dying_cpu);
+	ret = cpuhp_setup_state(CPUHP_AP_PERF_CSKY_ONLINE, "perf/csky:online",
+				csky_pmu_cpu_online,
+				csky_pmu_cpu_offline);
 	if (ret) {
 		csky_pmu_free_irq();
 		free_percpu(csky_pmu.hw_events);
