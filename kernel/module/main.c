@@ -336,6 +336,10 @@ static __maybe_unused void *any_section_objs(const struct load_info *info,
 {
 	unsigned int sec = find_any_sec(info, name);
 
+	/* A SHT_NOBITS section has no data in the image. */
+	if (info->sechdrs[sec].sh_type == SHT_NOBITS)
+		sec = 0;
+
 	/* Section 0 has sh_addr 0 and sh_size 0. */
 	*num = info->sechdrs[sec].sh_size / object_size;
 	return (void *)info->sechdrs[sec].sh_addr;
