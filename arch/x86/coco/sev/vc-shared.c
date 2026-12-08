@@ -320,10 +320,9 @@ static enum es_result vc_handle_ioio(struct ghcb *ghcb, struct es_em_ctxt *ctxt)
 		/* (REP) INS/OUTS */
 
 		bool df = ((regs->flags & X86_EFLAGS_DF) == X86_EFLAGS_DF);
+		u64 sw_scratch, ghcb_count, op_count;
 		unsigned int io_bytes, exit_bytes;
-		unsigned int ghcb_count, op_count;
 		unsigned long es_base;
-		u64 sw_scratch;
 
 		/*
 		 * For the string variants with rep prefix the amount of in/out
@@ -382,10 +381,11 @@ static enum es_result vc_handle_ioio(struct ghcb *ghcb, struct es_em_ctxt *ctxt)
 				regs->si += exit_bytes;
 		}
 
-		if (exit_info_1 & IOIO_REP)
+		if (exit_info_1 & IOIO_REP) {
 			regs->cx -= exit_info_2;
-
-		ret = regs->cx ? ES_RETRY : ES_OK;
+			if (regs->cx)
+				ret = ES_RETRY;
+		}
 
 	} else {
 
