@@ -2492,6 +2492,8 @@ static void vpe_fw_cb(struct platform_device *pdev)
 	vfd->lock = &dev->dev_mutex;
 	vfd->v4l2_dev = &dev->v4l2_dev;
 
+	video_set_drvdata(vfd, dev);
+
 	ret = video_register_device(vfd, VFL_TYPE_VIDEO, 0);
 	if (ret) {
 		vpe_err(dev, "Failed to register video device\n");
@@ -2499,7 +2501,6 @@ static void vpe_fw_cb(struct platform_device *pdev)
 		return;
 	}
 
-	video_set_drvdata(vfd, dev);
 	dev_info(dev->v4l2_dev.dev, "Device registered as /dev/video%d\n",
 		vfd->num);
 }
