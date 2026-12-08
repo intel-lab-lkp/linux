@@ -20,6 +20,22 @@ menuconfig I3C
 	  will be called i3c.
 
 if I3C
+
+config I3CDEV
+	tristate "I3C device interface"
+	help
+	  Say Y here to give userspace access to selected I3C targets through
+	  character devices in /dev/bus/i3c/. Userspace can then issue private
+	  SDR and HDR transfers to those targets, for example to run the OCP
+	  Secure Firmware Recovery protocol.
+
+	  The driver only binds to targets that match its ID table, which
+	  currently covers OCP recovery targets (DCR 0xBD). It does not expose
+	  the I3C controller, CCCs or dynamic address assignment.
+
+	  This support is also available as a module.  If so, the module
+	  will be called i3cdev.
+
 source "drivers/i3c/master/Kconfig"
 
 config I3C_HUB

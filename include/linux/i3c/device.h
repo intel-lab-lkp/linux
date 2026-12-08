@@ -14,6 +14,7 @@
 #include <linux/kconfig.h>
 #include <linux/device-id/i3c.h>
 #include <linux/module.h>
+#include <uapi/linux/i3c/i3cdev.h>
 
 /**
  * enum i3c_error_code - I3C error codes
@@ -36,22 +37,6 @@ enum i3c_error_code {
 	I3C_ERROR_M0 = 1,
 	I3C_ERROR_M1,
 	I3C_ERROR_M2,
-};
-
-/**
- * enum i3c_xfer_mode - I3C xfer mode ids
- * @I3C_HDR_DDR: DDR mode
- * @I3C_HDR_TSP: TSP mode
- * @I3C_HDR_TSL: TSL mode
- * @I3C_SDR: SDR mode (NOT HDR mode)
- */
-enum i3c_xfer_mode {
-	/* The below 3 value (I3C_HDR*) must match GETCAP1 Byte bit position */
-	I3C_HDR_DDR = 0,
-	I3C_HDR_TSP = 1,
-	I3C_HDR_TSL = 2,
-	/* Use for default SDR transfer mode */
-	I3C_SDR = 31,
 };
 
 /**
