@@ -49,6 +49,7 @@ Devices and I/O
    dma-buf-alloc-exchange
    fwctl/index
    gpio/index
+   i3c/index
    iommufd
    media/index
    dcdbas
