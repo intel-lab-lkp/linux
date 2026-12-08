@@ -569,7 +569,7 @@ static void __init kw_i2c_add(struct pmac_i2c_host_kw *host,
 {
 	struct pmac_i2c_bus *bus;
 
-	bus = kzalloc_obj(struct pmac_i2c_bus);
+	bus = kzalloc_obj(*bus);
 	if (bus == NULL)
 		return;
 
@@ -688,7 +688,7 @@ static int pmu_i2c_xfer(struct pmac_i2c_bus *bus, u8 addrdir, int subsize,
 	init_completion(&comp);
 
 	for (retry = 0; retry < 16; retry++) {
-		memset(req, 0, sizeof(struct adb_request));
+		memset(req, 0, sizeof(*req));
 		hdr->bus = bus->channel;
 		hdr->count = len;
 
@@ -737,7 +737,7 @@ static int pmu_i2c_xfer(struct pmac_i2c_bus *bus, u8 addrdir, int subsize,
 		return -EIO;
 
 	for (retry = 0; retry < 16; retry++) {
-		memset(req, 0, sizeof(struct adb_request));
+		memset(req, 0, sizeof(*req));
 
 		/* I know that looks like a lot, slow as hell, but darwin
 		 * does it so let's be on the safe side for now
@@ -850,7 +850,7 @@ static int smu_i2c_xfer(struct pmac_i2c_bus *bus, u8 addrdir, int subsize,
 	    ((!read) && len > SMU_I2C_WRITE_MAX))
 		return -EINVAL;
 
-	memset(cmd, 0, sizeof(struct smu_i2c_cmd));
+	memset(cmd, 0, sizeof(*cmd));
 	cmd->info.bus = bus->channel;
 	cmd->info.devaddr = addrdir;
 	cmd->info.datalen = len;
@@ -1220,7 +1220,7 @@ static void* pmac_i2c_do_begin(struct pmf_function *func, struct pmf_args *args)
 	 * near OOM that need to be resolved, the allocator itself should
 	 * probably make GFP_NOIO implicit during suspend
 	 */
-	inst = kzalloc_obj(struct pmac_i2c_pf_inst);
+	inst = kzalloc_obj(*inst);
 	if (inst == NULL) {
 		pmac_i2c_close(bus);
 		return NULL;

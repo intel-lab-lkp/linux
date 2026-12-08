@@ -188,7 +188,7 @@ void pnv_ioda_free_pe(struct pnv_ioda_pe *pe)
 	unsigned int pe_num = pe->pe_number;
 
 	WARN_ON(pe->pdev);
-	memset(pe, 0, sizeof(struct pnv_ioda_pe));
+	memset(pe, 0, sizeof(*pe));
 
 	mutex_lock(&phb->ioda.pe_alloc_mutex);
 	clear_bit(pe_num, phb->ioda.pe_alloc);

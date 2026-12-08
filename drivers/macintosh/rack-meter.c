@@ -450,7 +450,7 @@ static int rackmeter_probe(struct macio_dev* mdev,
 	}
 
 	rm->dma_buf_v = dma_alloc_coherent(&macio_get_pci_dev(mdev)->dev,
-					   sizeof(struct rackmeter_dma),
+					   sizeof(*rm->dma_buf_v),
 					   &rm->dma_buf_p, GFP_KERNEL);
 	if (rm->dma_buf_v == NULL) {
 		printk(KERN_ERR
@@ -506,7 +506,7 @@ static int rackmeter_probe(struct macio_dev* mdev,
 	iounmap(rm->i2s_regs);
  bail_free_dma:
 	dma_free_coherent(&macio_get_pci_dev(mdev)->dev,
-			  sizeof(struct rackmeter_dma),
+			  sizeof(*rm->dma_buf_v),
 			  rm->dma_buf_v, rm->dma_buf_p);
  bail_free_samples:
 	free_page((unsigned long)rm->ubuf);
@@ -545,7 +545,7 @@ static void rackmeter_remove(struct macio_dev *mdev)
 
 	/* Free DMA */
 	dma_free_coherent(&macio_get_pci_dev(mdev)->dev,
-			  sizeof(struct rackmeter_dma),
+			  sizeof(*rm->dma_buf_v),
 			  rm->dma_buf_v, rm->dma_buf_p);
 
 	/* Free samples */
