@@ -6629,6 +6629,9 @@ static int ath11k_wmi_tlv_rssi_chain_parse(struct ath11k_base *ab,
 	if (tag != WMI_TAG_RSSI_STATS)
 		return -EPROTO;
 
+	if (!ev || len < sizeof(*stats_rssi))
+		return -EPROTO;
+
 	rcu_read_lock();
 
 	ar = ath11k_mac_get_ar_by_pdev_id(ab, ev->pdev_id);
@@ -6815,6 +6818,9 @@ static int ath11k_wmi_tlv_fw_stats_parse(struct ath11k_base *ab,
 		ret = ath11k_wmi_tlv_fw_stats_data_parse(ab, parse, ptr, len);
 		break;
 	case WMI_TAG_PER_CHAIN_RSSI_STATS:
+		if (!parse->ev)
+			return -EPROTO;
+
 		parse->rssi = (struct wmi_per_chain_rssi_stats *)ptr;
 
 		if (parse->ev->stats_id & WMI_REQUEST_RSSI_PER_CHAIN_STAT)
