@@ -28,7 +28,7 @@
 
 static inline void devm_delayed_work_drop(void *res)
 {
-	cancel_delayed_work_sync(res);
+	disable_delayed_work_sync(res);
 }
 
 /**
@@ -42,6 +42,12 @@ static inline void devm_delayed_work_drop(void *res)
  * driver is detached to avoid accessing removed resources.
  * devm_delayed_work_autocancel() can be used to omit the explicit
  * cancellation when driver is detached.
+ *
+ * Call this before setting up anything that may queue the work, such as an
+ * IRQ or a power supply. Setting such a source up first is a driver bug: it
+ * can queue the work before it is initialized. The work is disabled rather
+ * than only cancelled on detach, so that such a bug cannot also make the work
+ * run after the driver's resources are released.
  */
 static inline int devm_delayed_work_autocancel(struct device *dev,
 					       struct delayed_work *w,
@@ -53,7 +59,7 @@ static inline int devm_delayed_work_autocancel(struct device *dev,
 
 static inline void devm_work_drop(void *res)
 {
-	cancel_work_sync(res);
+	disable_work_sync(res);
 }
 
 /**
@@ -67,6 +73,12 @@ static inline void devm_work_drop(void *res)
  * is detached to avoid accessing removed resources.
  * devm_work_autocancel() can be used to omit the explicit
  * cancellation when driver is detached.
+ *
+ * Call this before setting up anything that may queue the work, such as an
+ * IRQ or a power supply. Setting such a source up first is a driver bug: it
+ * can queue the work before it is initialized. The work is disabled rather
+ * than only cancelled on detach, so that such a bug cannot also make the work
+ * run after the driver's resources are released.
  */
 static inline int devm_work_autocancel(struct device *dev,
 				       struct work_struct *w,
