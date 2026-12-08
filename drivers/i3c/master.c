@@ -4128,6 +4128,7 @@ int i3c_dev_do_xfers_locked(struct i3c_dev_desc *dev, struct i3c_xfer *xfers,
 			    int nxfers, enum i3c_xfer_mode mode)
 {
 	struct i3c_master_controller *master;
+	int i, ret;
 
 	if (!dev)
 		return -ENOENT;
@@ -4139,7 +4140,20 @@ int i3c_dev_do_xfers_locked(struct i3c_dev_desc *dev, struct i3c_xfer *xfers,
 	if (mode != I3C_SDR && !(i3c_dev_supported_xfer_modes_locked(dev) & BIT(mode)))
 		return -EOPNOTSUPP;
 
-	return master->ops->i3c_xfers(dev, xfers, nxfers, mode);
+	for (i = 0; i < nxfers; i++)
+		xfers[i].actual_len = 0;
+
+	ret = master->ops->i3c_xfers(dev, xfers, nxfers, mode);
+
+	/*
+	 * Writes leave actual_len at 0. A controller must not report more data
+	 * than was requested, and nothing counts as received if the transfer
+	 * failed.
+	 */
+	for (i = 0; i < nxfers; i++)
+		xfers[i].actual_len = ret ? 0 : min(xfers[i].actual_len, xfers[i].len);
+
+	return ret;
 }
 EXPORT_SYMBOL_GPL(i3c_dev_do_xfers_locked);
 
