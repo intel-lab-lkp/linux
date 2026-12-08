@@ -17,18 +17,18 @@ typedef struct
 
 #define LOCAL_INIT(i)	{ (i) }
 
-static __inline__ long local_read(const local_t *l)
+static __always_inline long local_read(const local_t *l)
 {
 	return READ_ONCE(l->v);
 }
 
-static __inline__ void local_set(local_t *l, long i)
+static __always_inline void local_set(local_t *l, long i)
 {
 	WRITE_ONCE(l->v, i);
 }
 
 #define LOCAL_OP(op, c_op)						\
-static __inline__ void local_##op(long i, local_t *l)			\
+static __always_inline void local_##op(long i, local_t *l)		\
 {									\
 	unsigned long flags;						\
 									\
@@ -38,7 +38,7 @@ static __inline__ void local_##op(long i, local_t *l)			\
 }
 
 #define LOCAL_OP_RETURN(op, c_op)					\
-static __inline__ long local_##op##_return(long a, local_t *l)		\
+static __always_inline long local_##op##_return(long a, local_t *l)	\
 {									\
 	long t;								\
 	unsigned long flags;						\
@@ -76,7 +76,7 @@ LOCAL_OPS(sub, -=)
 #define local_sub_and_test(a, l)	(local_sub_return((a), (l)) == 0)
 #define local_dec_and_test(l)		(local_dec_return((l)) == 0)
 
-static __inline__ long local_cmpxchg(local_t *l, long o, long n)
+static __always_inline long local_cmpxchg(local_t *l, long o, long n)
 {
 	long t;
 	unsigned long flags;
@@ -90,7 +90,7 @@ static __inline__ long local_cmpxchg(local_t *l, long o, long n)
 	return t;
 }
 
-static __inline__ bool local_try_cmpxchg(local_t *l, long *po, long n)
+static __always_inline bool local_try_cmpxchg(local_t *l, long *po, long n)
 {
 	long o = *po, r;
 
@@ -101,7 +101,7 @@ static __inline__ bool local_try_cmpxchg(local_t *l, long *po, long n)
 	return likely(r == o);
 }
 
-static __inline__ long local_xchg(local_t *l, long n)
+static __always_inline long local_xchg(local_t *l, long n)
 {
 	long t;
 	unsigned long flags;
@@ -123,7 +123,7 @@ static __inline__ long local_xchg(local_t *l, long n)
  * Atomically adds @a to @l, if @v was not already @u.
  * Returns true if the addition was done.
  */
-static __inline__ bool local_add_unless(local_t *l, long a, long u)
+static __always_inline bool local_add_unless(local_t *l, long a, long u)
 {
 	unsigned long flags;
 	bool ret = false;
