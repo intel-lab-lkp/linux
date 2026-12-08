@@ -10,6 +10,7 @@
 #include "xe_lmtt.h"
 #include "xe_sriov.h"
 #include "xe_sriov_pf_helpers.h"
+#include "xe_sriov_pf_profiles.h"
 #include "xe_sriov_pf_provision.h"
 #include "xe_sriov_pf_provision_types.h"
 #include "xe_sriov_printk.h"
@@ -222,6 +223,64 @@ int xe_sriov_pf_provision_set_mode(struct xe_device *xe, enum xe_sriov_provision
 	guard(mutex)(xe_sriov_pf_master_mutex(xe));
 
 	return pf_change_mode(xe, mode, __builtin_return_address(0));
+}
+
+static size_t pf_enum_modes(struct xe_device *xe, const char *names[], size_t size)
+{
+	size_t count = 0;
+
+	lockdep_assert_held(xe_sriov_pf_master_mutex(xe));
+
+	/* auto is always available */
+	if (count < size)
+		names[count] = mode_to_string(XE_SRIOV_PROVISIONING_MODE_AUTO);
+	count++;
+
+	/* custom is always available, as it can be selected explicitly */
+	if (count < size)
+		names[count] = mode_to_string(XE_SRIOV_PROVISIONING_MODE_CUSTOM);
+	count++;
+
+	count += xe_sriov_pf_profiles_enum_locked(xe, names ? names + count : NULL,
+						  size > count ? size - count : 0);
+
+	return count;
+}
+
+/**
+ * xe_sriov_pf_provision_query_modes() - Query available and active provisioning modes.
+ * @xe: the PF &xe_device
+ * @names: where to store the allocated array with the provisioning mode names
+ * @active: where to store the index of the active mode in the @names array
+ *
+ * The provisioning mode names include the names of the available VGPU profiles,
+ * which remain valid as long as the device is alive.
+ * The caller must release the @names array using kfree().
+ * This function can only be called on PF.
+ *
+ * Return: number of the provisioning modes in @names or a negative error code.
+ */
+int xe_sriov_pf_provision_query_modes(struct xe_device *xe, const char ***names, int *active)
+{
+	const char *active_name;
+	const char **array;
+	size_t count;
+
+	xe_assert(xe, IS_SRIOV_PF(xe));
+
+	guard(mutex)(xe_sriov_pf_master_mutex(xe));
+
+	count = pf_enum_modes(xe, NULL, 0);
+	array = kcalloc(count, sizeof(*array), GFP_KERNEL);
+	if (!array)
+		return -ENOMEM;
+	pf_enum_modes(xe, array, count);
+
+	active_name = mode_to_string(xe->sriov.pf.provision.mode);
+
+	*active = match_string(array, count, active_name);
+	*names = array;
+	return count;
 }
 
 /**
