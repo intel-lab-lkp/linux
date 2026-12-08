@@ -14,6 +14,7 @@
 #include "xe_sriov_pf_debugfs.h"
 #include "xe_sriov_pf_helpers.h"
 #include "xe_sriov_pf_migration.h"
+#include "xe_sriov_pf_profiles.h"
 #include "xe_sriov_pf_provision.h"
 #include "xe_sriov_pf_service.h"
 #include "xe_tile_sriov_pf_debugfs.h"
@@ -125,12 +126,30 @@ static const struct file_operations lockdown_vfs_enabling_fops = {
 	.release	= lockdown_vfs_enabling_release,
 };
 
+/*
+ *      /sys/kernel/debug/dri/BDF/
+ *      ├── sriov
+ *      :   ├── profiles_info		[ro] text
+ */
+
+static int profiles_info_show(struct seq_file *s, void *unused)
+{
+	struct drm_printer p = drm_seq_file_printer(s);
+	struct xe_device *xe = s->private;
+
+	xe_sriov_pf_profiles_print(xe, &p);
+	return 0;
+}
+
+DEFINE_SHOW_ATTRIBUTE(profiles_info);
+
 static void pf_populate_root(struct xe_device *xe, struct dentry *dent)
 {
 	debugfs_create_file("restore_auto_provisioning", 0200, dent, xe,
 			    &restore_auto_provisioning_fops);
 	debugfs_create_file("lockdown_vfs_enabling", 0400, dent, xe,
 			    &lockdown_vfs_enabling_fops);
+	debugfs_create_file("profiles_info", 0400, dent, xe, &profiles_info_fops);
 }
 
 static int simple_show(struct seq_file *m, void *data)
