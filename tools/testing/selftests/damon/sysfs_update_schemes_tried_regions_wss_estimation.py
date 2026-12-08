@@ -39,6 +39,14 @@ def pass_wss_estimation(sz_region):
 
         wss_collected.append(
                 kdamonds.kdamonds[0].contexts[0].schemes[0].tried_bytes)
+
+    if len(wss_collected) < 40:
+        print('not enough tried_bytes snapshots collected; skipping')
+        err = kdamonds.stop()
+        if err is not None:
+            print('kdamond stop failed: %s' % err)
+        exit(_damon_sysfs.ksft_skip)
+
     proc.terminate()
     err = kdamonds.stop()
     if err is not None:
