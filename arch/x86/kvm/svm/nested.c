@@ -1185,8 +1185,6 @@ int nested_svm_vmrun(struct kvm_vcpu *vcpu)
 	if (enter_svm_guest_mode(vcpu, vmcb12_gpa, true) ||
 	    !nested_svm_merge_msrpm(vcpu)) {
 		vcpu->arch.nested_run_pending = 0;
-		svm->nmi_l1_to_l2 = false;
-		svm->soft_int_injected = false;
 
 		svm->vmcb->control.exit_code    = SVM_EXIT_ERR;
 		svm->vmcb->control.exit_info_1  = 0;
