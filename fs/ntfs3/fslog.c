@@ -954,6 +954,11 @@ static inline void *alloc_rsttbl_from_idx(struct RESTART_TABLE **tbl, u32 vbo)
 	u32 bytes = bytes_per_rt(rt);
 	u16 esize = le16_to_cpu(rt->size);
 
+	/* vbo comes from the log record: it must be an entry of the table. */
+	if (vbo < sizeof(struct RESTART_TABLE) ||
+	    (vbo - sizeof(struct RESTART_TABLE)) % esize)
+		return NULL;
+
 	/* If the entry is not the table, we will have to extend the table. */
 	if (vbo >= bytes) {
 		/*
@@ -999,7 +1004,9 @@ static inline void *alloc_rsttbl_from_idx(struct RESTART_TABLE **tbl, u32 vbo)
 		u32 last_off = off;
 		__le32 *last_e = e;
 
-		/* Should never run of entries. */
+		/* The entry is neither allocated nor on the free list. */
+		if (!off)
+			return NULL;
 
 		/* Lookup up the next entry the list. */
 		off = le32_to_cpu(*last_e);
