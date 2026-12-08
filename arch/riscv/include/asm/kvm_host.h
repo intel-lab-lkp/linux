@@ -184,6 +184,9 @@ struct kvm_vcpu_arch {
 	/* Last Host CPU on which Guest VCPU exited */
 	int last_exit_cpu;
 
+	/* Last Host CPU on which Guest CSRs were restored */
+	int last_csr_cpu;
+
 	/* ISA feature bits (similar to MISA) */
 	DECLARE_BITMAP(isa, RISCV_ISA_EXT_MAX);
 

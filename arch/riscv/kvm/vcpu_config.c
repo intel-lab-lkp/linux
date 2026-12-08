@@ -71,6 +71,8 @@ void kvm_riscv_vcpu_config_ran_once(struct kvm_vcpu *vcpu)
 		cfg->hedeleg &= ~BIT(EXC_BREAKPOINT);
 
 	kvm_riscv_vcpu_sbi_validate(vcpu);
+
+	vcpu->arch.csr_dirty = true;
 }
 
 void kvm_riscv_vcpu_config_load(struct kvm_vcpu *vcpu)
