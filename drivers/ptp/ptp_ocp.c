@@ -5892,9 +5892,10 @@ static int ptp_ocp_dpll_frequency_set(const struct dpll_pin *pin,
 	struct ptp_ocp_sma_connector *sma = pin_priv;
 	struct ptp_ocp *bp = dpll_priv;
 	const struct ocp_selector *tbl;
+	u32 val, aux = 0;
 	int sma_nr = (sma - bp->sma);
 	int err = -EINVAL;
-	int i;
+	int i, j;
 
 	mutex_lock(&bp->sma_lock);
 	if (sma->fixed_fcn) {
@@ -5906,7 +5907,27 @@ static int ptp_ocp_dpll_frequency_set(const struct dpll_pin *pin,
 	for (i = 0; tbl[i].name; i++) {
 		if (tbl[i].frequency != frequency)
 			continue;
-		err = ptp_ocp_sma_store_val(bp, tbl[i].value, sma->mode,
+
+		if (sma->mode == SMA_MODE_IN) {
+			val = bp->sma_op->get(bp, sma_nr + 1) & SMA_SELECT_MASK;
+			if (sma->disabled)
+				val = 0;
+
+			for (j = 0; tbl[j].name; j++) {
+				if (!tbl[j].frequency && (val & tbl[j].value))
+					aux |= tbl[j].value;
+			}
+
+			/* Some boards encode 10 MHz as an empty selector. */
+			if (!tbl[i].value && aux) {
+				NL_SET_ERR_MSG(extack,
+					       "10 MHz cannot coexist with the current SMA routes");
+				err = -EBUSY;
+				goto unlock;
+			}
+		}
+
+		err = ptp_ocp_sma_store_val(bp, tbl[i].value | aux, sma->mode,
 					    sma_nr + 1);
 		break;
 	}
