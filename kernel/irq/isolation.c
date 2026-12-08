@@ -26,6 +26,11 @@ bool irq_isolation_active(void)
 	return static_branch_unlikely(&irq_isolation_key);
 }
 
+bool irq_isolation_affinity_auto(struct irq_data *data)
+{
+	return irq_affinity_is_auto(irq_data_to_desc(data));
+}
+
 /*
  * Return true when @mask contains a CPU of @node.  cpumask_of_node() is
  * cleared for the CPUs of a node when they go offline, so a request which

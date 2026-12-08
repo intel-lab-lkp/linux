@@ -213,11 +213,23 @@ static bool x86_init_dev_msi_info(struct device *dev, struct irq_domain *domain,
 		/* Only the vector domain can have the ANY token */
 		if (WARN_ON_ONCE(domain != real_parent))
 			return false;
+		/*
+		 * This level installs its own forwarder, so it carries the
+		 * PASSTHROUGH mark itself; the mark which the core adds
+		 * only covers the levels which take the default.
+		 */
 		info->chip->irq_set_affinity = msi_set_affinity;
-		info->chip->flags |= IRQCHIP_MOVE_DEFERRED;
+		info->chip->flags |= IRQCHIP_MOVE_DEFERRED |
+				     IRQCHIP_AFFINITY_PASSTHROUGH;
 		break;
 	case DOMAIN_BUS_DMAR:
 	case DOMAIN_BUS_AMDVI:
+		/*
+		 * The device MSI chip takes the core's default forwarder.
+		 * msi_domain_update_chip_ops() installs
+		 * msi_domain_set_affinity() and marks it PASSTHROUGH in
+		 * the same step, so this level needs no mark of its own.
+		 */
 		break;
 	default:
 		WARN_ON_ONCE(1);
@@ -317,7 +329,8 @@ static struct irq_chip dmar_msi_controller = {
 	.irq_compose_msi_msg	= dmar_msi_compose_msg,
 	.irq_write_msi_msg	= dmar_msi_write_msg,
 	.flags			= IRQCHIP_SKIP_SET_WAKE | IRQCHIP_MOVE_DEFERRED |
-				  IRQCHIP_AFFINITY_PRE_STARTUP,
+				  IRQCHIP_AFFINITY_PRE_STARTUP |
+				  IRQCHIP_AFFINITY_PASSTHROUGH,
 };
 
 static int dmar_msi_init(struct irq_domain *domain,

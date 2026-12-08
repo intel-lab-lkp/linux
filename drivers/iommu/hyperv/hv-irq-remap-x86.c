@@ -256,6 +256,7 @@ static struct irq_chip hyperv_root_ir_chip = {
 	.irq_ack		= apic_ack_irq,
 	.irq_set_affinity	= hyperv_root_ir_set_affinity,
 	.irq_compose_msi_msg	= hyperv_root_ir_compose_msi_msg,
+	.flags			= IRQCHIP_AFFINITY_PASSTHROUGH,
 };
 
 static int hyperv_root_irq_remapping_alloc(struct irq_domain *domain,

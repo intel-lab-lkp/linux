@@ -655,6 +655,7 @@ extern int irq_set_vcpu_affinity(unsigned int irq, void *vcpu_info);
 #ifdef CONFIG_CPU_ISOLATION
 bool irq_isolation_active(void);
 bool irq_isolation_can_filter(struct irq_data *data);
+bool irq_isolation_affinity_auto(struct irq_data *data);
 bool irq_isolation_select_mask(struct irq_data *data,
 			       const struct cpumask *src,
 			       struct cpumask *out);
@@ -662,6 +663,11 @@ bool irq_isolation_select_mask(struct irq_data *data,
 #else
 static inline bool irq_isolation_active(void) { return false; }
 static inline bool irq_isolation_can_filter(struct irq_data *data)
+{
+	return false;
+}
+
+static inline bool irq_isolation_affinity_auto(struct irq_data *data)
 {
 	return false;
 }

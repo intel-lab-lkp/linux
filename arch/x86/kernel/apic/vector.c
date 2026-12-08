@@ -9,6 +9,8 @@
  */
 #include <linux/interrupt.h>
 #include <linux/irq.h>
+#include <linux/irqdesc.h>
+#include <linux/sched/isolation.h>
 #include <linux/seq_file.h>
 #include <linux/init.h>
 #include <linux/compiler.h>
@@ -41,6 +43,24 @@ struct irq_domain *x86_vector_domain;
 EXPORT_SYMBOL_GPL(x86_vector_domain);
 static DEFINE_RAW_SPINLOCK(vector_lock);
 static cpumask_var_t vector_searchmask;
+#ifdef CONFIG_CPU_ISOLATION
+static cpumask_var_t vector_isolation_mask;
+
+/*
+ * Return the scratch mask for the runtime IRQ isolation filter, or NULL
+ * when CPU isolation is disabled or the mask could not be allocated.
+ */
+static struct cpumask *irq_isolation_scratch(void)
+{
+	return cpumask_available(vector_isolation_mask) ?
+	       vector_isolation_mask : NULL;
+}
+#else
+static inline struct cpumask *irq_isolation_scratch(void)
+{
+	return NULL;
+}
+#endif
 static struct irq_chip lapic_controller;
 static struct irq_matrix *vector_matrix;
 #ifdef CONFIG_SMP
@@ -284,11 +304,50 @@ static int assign_irq_vector(struct irq_data *irqd, const struct cpumask *dest)
 	return ret;
 }
 
+/*
+ * The isolation policy is evaluated from the descriptor's own irq_data,
+ * the outermost level on the device side: the filterability walk then
+ * follows parent_data to the delivery chip.  x86_vector_activate() runs
+ * with the vector level's irq_data (the root; its parent_data is NULL), so
+ * a walk from there would only see the vector chip and bypass the
+ * FILTERABLE/PASSTHROUGH contract of the intermediate domains.
+ */
+static struct irq_data *irq_isolation_policy_data(struct irq_data *irqd)
+{
+	struct irq_desc *desc = irq_data_to_desc(irqd);
+
+	return desc ? &desc->irq_data : irqd;
+}
+
+static const struct cpumask *
+irq_isolation_affinity_mask(struct irq_data *data)
+{
+	const struct cpumask *affmsk = irq_data_get_affinity_mask(data);
+	struct cpumask *scratch = irq_isolation_scratch();
+
+	if (!scratch || !irq_isolation_active() || !irqd_can_balance(data) ||
+	    irqd_affinity_is_managed(data))
+		return affmsk;
+
+	lockdep_assert_held(&vector_lock);
+	if (irq_isolation_select_mask(data, affmsk, scratch))
+		affmsk = scratch;
+	return affmsk;
+}
+
 static int assign_irq_vector_any_locked(struct irq_data *irqd)
 {
+	bool isolate, node_tried = false;
+	const struct cpumask *affmsk;
+	struct cpumask *scratch;
+	struct irq_data *policy;
+	int node;
+
+	policy = irq_isolation_policy_data(irqd);
 	/* Get the affinity mask - either irq_default_affinity or (user) set */
-	const struct cpumask *affmsk = irq_data_get_affinity_mask(irqd);
-	int node = irq_data_get_node(irqd);
+	affmsk = irq_isolation_affinity_mask(policy);
+	scratch = irq_isolation_scratch();
+	node = irq_data_get_node(irqd);
 
 	if (node != NUMA_NO_NODE) {
 		/* Try the intersection of @affmsk and node mask */
@@ -302,13 +361,73 @@ static int assign_irq_vector_any_locked(struct irq_data *irqd)
 	if (!assign_vector_locked(irqd, vector_searchmask))
 		return 0;
 
-	if (node != NUMA_NO_NODE) {
-		/* Try the node mask */
-		if (!assign_vector_locked(irqd, cpumask_of_node(node)))
+	isolate = scratch && irq_isolation_active() &&
+		  irq_isolation_can_filter(policy) &&
+		  !irqd_affinity_is_managed(policy) && irqd_can_balance(policy);
+
+	/*
+	 * An explicit request is authoritative: if the filtered mask has
+	 * no vector left, try the full request before any CPU outside it.
+	 * An automatic placement may relocate to the housekeeping set.
+	 */
+	if (isolate && !irq_isolation_affinity_auto(policy) &&
+	    affmsk != irq_data_get_affinity_mask(policy)) {
+		cpumask_and(vector_searchmask,
+			    irq_data_get_affinity_mask(policy),
+			    cpu_online_mask);
+		if (!assign_vector_locked(irqd, vector_searchmask))
 			return 0;
 	}
 
-	/* Try the full online mask */
+	/*
+	 * Take a single snapshot of the runtime isolated set for both
+	 * fallbacks below.  Reading it twice could observe two different
+	 * isolation states, and the scratch buffer is no longer needed by
+	 * @affmsk at this point.
+	 */
+	if (isolate) {
+		rcu_read_lock();
+		housekeeping_runtime_isolated(scratch);
+		rcu_read_unlock();
+	}
+
+	if (node != NUMA_NO_NODE && isolate) {
+		/*
+		 * Only runtime-isolated CPUs are excluded here.  Boot-time
+		 * isolcpus=domain CPUs must stay valid fallback targets,
+		 * exactly as without runtime isolation.
+		 */
+		cpumask_andnot(vector_searchmask, cpumask_of_node(node),
+			       scratch);
+		/*
+		 * When the node has no runtime-isolated CPU this is the same
+		 * mask as the upstream attempt further down; do not scan it
+		 * twice.
+		 */
+		node_tried = cpumask_equal(vector_searchmask,
+					   cpumask_of_node(node));
+		if (!cpumask_empty(vector_searchmask) &&
+		    !assign_vector_locked(irqd, vector_searchmask))
+			return 0;
+	}
+
+	if (isolate) {
+		cpumask_andnot(vector_searchmask, cpu_online_mask, scratch);
+		if (!cpumask_empty(vector_searchmask) &&
+		    !assign_vector_locked(irqd, vector_searchmask))
+			return 0;
+	}
+
+	/*
+	 * The filtered targets are exhausted, or isolation does not apply.
+	 * Retry the upstream unfiltered targets, but only after the
+	 * filtered global set: an isolated CPU in the local node must not
+	 * be preferred over a housekeeping CPU elsewhere.
+	 */
+	if (node != NUMA_NO_NODE && !node_tried) {
+		if (!assign_vector_locked(irqd, cpumask_of_node(node)))
+			return 0;
+	}
 	return assign_vector_locked(irqd, cpu_online_mask);
 }
 
@@ -402,6 +521,48 @@ static void x86_vector_deactivate(struct irq_domain *dom, struct irq_data *irqd)
 	raw_spin_unlock_irqrestore(&vector_lock, flags);
 }
 
+/*
+ * An automatic placement which lost every online target is relocated to
+ * the housekeeping set on purpose, so its effective affinity can be
+ * outside the requested mask without vector space being exhausted.  The
+ * suppression is limited to that case: the chain has to be filterable
+ * and balanceable, and the request itself must have no online,
+ * non-isolated CPU left.  A genuine -ENOSPC fallback on a filterable
+ * chain, and every relocation of an unfiltered or non-balanceable
+ * interrupt, still warns.
+ */
+static bool vector_isolation_relocated(struct irq_data *irqd)
+{
+	const struct cpumask *eff = irq_data_get_effective_affinity_mask(irqd);
+	const struct cpumask *req;
+	struct irq_data *policy;
+	bool relocated = false;
+	unsigned int cpu;
+
+	policy = irq_isolation_policy_data(irqd);
+	req = irq_data_get_affinity_mask(policy);
+
+	if (!irq_isolation_active() || !irq_isolation_affinity_auto(policy) ||
+	    irqd_affinity_is_managed(policy) ||
+	    !irq_isolation_can_filter(policy) || !irqd_can_balance(policy) ||
+	    cpumask_empty(eff))
+		return false;
+
+	rcu_read_lock();
+	if (!cpumask_intersects(eff, cpu_online_mask) ||
+	    housekeeping_runtime_isolated_intersects(eff))
+		goto out;
+
+	for_each_cpu_and(cpu, req, cpu_online_mask) {
+		if (!housekeeping_runtime_isolated_cpu(cpu))
+			goto out;
+	}
+	relocated = true;
+out:
+	rcu_read_unlock();
+	return relocated;
+}
+
 static int activate_reserved(struct irq_data *irqd)
 {
 	struct apic_chip_data *apicd = apic_chip_data(irqd);
@@ -425,8 +586,10 @@ static int activate_reserved(struct irq_data *irqd)
 	 * Check to ensure that the effective affinity mask is a subset
 	 * the user supplied affinity mask, and warn the user if it is not
 	 */
-	if (!cpumask_subset(irq_data_get_effective_affinity_mask(irqd),
-			    irq_data_get_affinity_mask(irqd))) {
+	if (!ret &&
+	    !cpumask_subset(irq_data_get_effective_affinity_mask(irqd),
+			    irq_data_get_affinity_mask(irqd)) &&
+	    !vector_isolation_relocated(irqd)) {
 		pr_warn("irq %u: Affinity broken due to vector space exhaustion.\n",
 			irqd->irq);
 	}
@@ -463,21 +626,39 @@ static int x86_vector_activate(struct irq_domain *dom, struct irq_data *irqd,
 {
 	struct apic_chip_data *apicd = apic_chip_data(irqd);
 	unsigned long flags;
+	bool moved = false;
 	int ret = 0;
 
 	trace_vector_activate(irqd->irq, apicd->is_managed,
 			      apicd->can_reserve, reserve);
 
 	raw_spin_lock_irqsave(&vector_lock, flags);
-	if (!apicd->can_reserve && !apicd->is_managed)
+	if (!apicd->can_reserve && !apicd->is_managed) {
 		assign_irq_vector_any_locked(irqd);
-	else if (reserve || irqd_is_managed_and_shutdown(irqd))
+		moved = apicd->move_in_progress;
+	} else if (reserve || irqd_is_managed_and_shutdown(irqd)) {
 		vector_assign_managed_shutdown(irqd);
-	else if (apicd->is_managed)
+	} else if (apicd->is_managed) {
 		ret = activate_managed(irqd);
-	else if (apicd->has_reserved)
+	} else if (apicd->has_reserved) {
 		ret = activate_reserved(irqd);
+	}
 	raw_spin_unlock_irqrestore(&vector_lock, flags);
+	/*
+	 * The activation may have moved the vector away from a CPU which
+	 * runtime isolation took over.  This runs while the interrupt is
+	 * shut down, so no interrupt may arrive on the old vector and
+	 * complete the move from the ack path; the remapped chips which
+	 * complete it from their set_affinity wrapper do not run that
+	 * wrapper during activation either.  Schedule the cleanup so the
+	 * old vector does not leak; a later set_affinity can still see
+	 * -EBUSY until the timer frees it, but the leak no longer leaves
+	 * every call at -EBUSY.  The cleanup is deferred to the old CPU's
+	 * timer and waits for its IRR to drain, so the activation's IRTE
+	 * or MSI message update completes before the vector is freed.
+	 */
+	if (moved)
+		vector_schedule_cleanup(&apicd->hw_irq_cfg);
 	return ret;
 }
 
@@ -808,6 +989,16 @@ int __init arch_early_irq_init(void)
 	irq_set_default_domain(x86_vector_domain);
 
 	BUG_ON(!alloc_cpumask_var(&vector_searchmask, GFP_KERNEL));
+#ifdef CONFIG_CPU_ISOLATION
+	if (!zalloc_cpumask_var(&vector_isolation_mask, GFP_KERNEL)) {
+		pr_err("x86/apic: Failed to allocate the IRQ isolation mask\n");
+		/*
+		 * Without the scratch mask the vector fallback cannot
+		 * honour the filter, so do not advertise the contract.
+		 */
+		lapic_controller.flags &= ~IRQCHIP_AFFINITY_FILTERABLE;
+	}
+#endif
 
 	/*
 	 * Allocate the vector matrix allocator data structure and limit the
@@ -1036,6 +1227,7 @@ static struct irq_chip lapic_controller = {
 	.irq_compose_msi_msg		= x86_vector_msi_compose_msg,
 	.irq_force_complete_move	= apic_force_complete_move,
 	.irq_retrigger			= apic_retrigger_irq,
+	.flags				= IRQCHIP_AFFINITY_FILTERABLE,
 };
 
 #ifdef CONFIG_SMP

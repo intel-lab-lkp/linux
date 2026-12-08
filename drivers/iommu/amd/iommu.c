@@ -4285,6 +4285,7 @@ static struct irq_chip amd_ir_chip = {
 	.irq_set_affinity	= amd_ir_set_affinity,
 	.irq_set_vcpu_affinity	= amd_ir_set_vcpu_affinity,
 	.irq_compose_msi_msg	= ir_compose_msi_msg,
+	.flags			= IRQCHIP_AFFINITY_PASSTHROUGH,
 };
 
 static const struct msi_parent_ops amdvi_msi_parent_ops = {
