@@ -1288,6 +1288,12 @@ static int initialize_sequence(struct vpu_instance *inst)
 	if (ret)
 		return ret;
 
+	if (initial_info.min_frame_buffer_count > MAX_REG_FRAME) {
+		dev_err(inst->dev->dev, "%s: invalid frame buffer count: %u\n",
+			__func__, initial_info.min_frame_buffer_count);
+		return -EINVAL;
+	}
+
 	dev_dbg(inst->dev->dev, "%s: min_frame_buffer: %u | min_source_buffer: %u\n",
 		__func__, initial_info.min_frame_buffer_count,
 		initial_info.min_src_frame_count);
