@@ -665,17 +665,27 @@ static int fastrpc_get_buff_overlaps(struct fastrpc_invoke_ctx *ctx)
 	int i;
 
 	for (i = 0; i < ctx->nbufs; ++i) {
+		ctx->olaps[i].raix = i;
+		if ((ctx->args[i].fd != 0 && ctx->args[i].fd != -1) ||
+		    !ctx->args[i].length)
+			continue;
+
 		ctx->olaps[i].start = ctx->args[i].ptr;
 		if (check_add_overflow(ctx->olaps[i].start,
 				       ctx->args[i].length,
 				       &ctx->olaps[i].end))
 			return -EINVAL;
-		ctx->olaps[i].raix = i;
 	}
 
 	sort(ctx->olaps, ctx->nbufs, sizeof(*ctx->olaps), olaps_cmp, NULL);
 
 	for (i = 0; i < ctx->nbufs; ++i) {
+		int raix = ctx->olaps[i].raix;
+
+		if ((ctx->args[raix].fd != 0 && ctx->args[raix].fd != -1) ||
+		    !ctx->args[raix].length)
+			continue;
+
 		/* Falling inside previous range */
 		if (ctx->olaps[i].start < max_end) {
 			ctx->olaps[i].mstart = max_end;
@@ -1198,7 +1208,18 @@ static int fastrpc_get_args(u32 kernel, struct fastrpc_invoke_ctx *ctx)
 				goto bail;
 			}
 
+			if (ctx->olaps[oix].offset >
+			    args - ((uintptr_t)ctx->buf->virt + metalen)) {
+				err = -EINVAL;
+				goto bail;
+			}
+
 			rpra[i].buf.pv = args - ctx->olaps[oix].offset;
+			if (len > (uintptr_t)ctx->buf->virt + pkt_size -
+				  (uintptr_t)rpra[i].buf.pv) {
+				err = -EINVAL;
+				goto bail;
+			}
 			pages[i].addr = ctx->buf->dma_addr -
 					ctx->olaps[oix].offset +
 					(pkt_size - rlen);
@@ -1260,17 +1281,29 @@ static int fastrpc_put_args(struct fastrpc_invoke_ctx *ctx,
 
 	for (i = inbufs; i < ctx->nbufs; ++i) {
 		if (!ctx->maps[i]) {
-			void *src = (void *)(uintptr_t)rpra[i].buf.pv;
+			uintptr_t src = (uintptr_t)rpra[i].buf.pv;
 			void *dst = (void *)(uintptr_t)ctx->args[i].ptr;
 			u64 len = rpra[i].buf.len;
+			uintptr_t buf_start = (uintptr_t)ctx->buf->virt;
+			uintptr_t buf_end = buf_start + ctx->buf->size;
+
+			if (!len)
+				continue;
+
+			if (src < buf_start || src > buf_end ||
+			    len > buf_end - src) {
+				ret = -EINVAL;
+				goto cleanup_fdlist;
+			}
 
 			if (!kernel) {
-				if (copy_to_user((void __user *)dst, src, len)) {
+				if (copy_to_user((void __user *)dst,
+						 (void *)src, len)) {
 					ret = -EFAULT;
 					goto cleanup_fdlist;
 				}
 			} else {
-				memcpy(dst, src, len);
+				memcpy(dst, (void *)src, len);
 			}
 		}
 	}
