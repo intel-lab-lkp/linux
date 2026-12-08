@@ -4,7 +4,6 @@ config NVME_TARGET
 	tristate "NVMe Target support"
 	depends on BLOCK
 	select CONFIGFS_FS
-	select NVME_KEYRING if NVME_TARGET_TCP_TLS
 	select KEYS if NVME_TARGET_TCP_TLS
 	select SGL_ALLOC
 	help
@@ -99,6 +98,7 @@ config NVME_TARGET_TCP_TLS
 	depends on NVME_TARGET_TCP
 	select NET_HANDSHAKE
 	select TLS
+	select NVME_KEYTYPE_PSK
 	help
 	  Enables TLS encryption for the NVMe TCP target using the netlink handshake API.
 

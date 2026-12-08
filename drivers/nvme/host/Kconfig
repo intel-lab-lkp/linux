@@ -103,6 +103,7 @@ config NVME_TCP_TLS
 	select NET_HANDSHAKE
 	select KEYS
 	select TLS
+	select NVME_KEYTYPE_PSK
 	help
 	  Enables TLS encryption for NVMe TCP using the netlink handshake API.
 
