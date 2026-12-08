@@ -53,8 +53,7 @@ struct tcp_metrics_block {
 
 static inline struct net *tm_net(const struct tcp_metrics_block *tm)
 {
-	/* Paired with the WRITE_ONCE() in tcpm_new() */
-	return READ_ONCE(tm->tcpm_net);
+	return tm->tcpm_net;
 }
 
 static bool tcp_metric_locked(struct tcp_metrics_block *tm,
@@ -96,8 +95,7 @@ static DEFINE_SPINLOCK(tcp_metrics_lock);
 static DEFINE_SEQLOCK(fastopen_seqlock);
 
 static void tcpm_suck_dst(struct tcp_metrics_block *tm,
-			  const struct dst_entry *dst,
-			  bool fastopen_clear)
+			  const struct dst_entry *dst)
 {
 	u32 msval;
 	u32 val;
@@ -129,15 +127,6 @@ static void tcpm_suck_dst(struct tcp_metrics_block *tm,
 		       dst_metric_raw(dst, RTAX_CWND));
 	tcp_metric_set(tm, TCP_METRIC_REORDERING,
 		       dst_metric_raw(dst, RTAX_REORDERING));
-	if (fastopen_clear) {
-		write_seqlock(&fastopen_seqlock);
-		tm->tcpm_fastopen.mss = 0;
-		tm->tcpm_fastopen.syn_loss = 0;
-		tm->tcpm_fastopen.try_exp = 0;
-		tm->tcpm_fastopen.cookie.exp = false;
-		tm->tcpm_fastopen.cookie.len = 0;
-		write_sequnlock(&fastopen_seqlock);
-	}
 }
 
 #define TCP_METRICS_TIMEOUT		(60 * 60 * HZ)
@@ -151,7 +140,7 @@ static void tcpm_check_stamp(struct tcp_metrics_block *tm,
 		return;
 	limit = READ_ONCE(tm->tcpm_stamp) + TCP_METRICS_TIMEOUT;
 	if (unlikely(time_after(jiffies, limit)))
-		tcpm_suck_dst(tm, dst, false);
+		tcpm_suck_dst(tm, dst);
 }
 
 #define TCP_METRICS_RECLAIM_DEPTH	5
@@ -159,6 +148,25 @@ static void tcpm_check_stamp(struct tcp_metrics_block *tm,
 
 #define deref_locked(p)	\
 	rcu_dereference_protected(p, lockdep_is_held(&tcp_metrics_lock))
+
+/* Return the link to the least recently updated entry of a full chain. */
+static struct tcp_metrics_block __rcu **tcpm_oldest_link(unsigned int hash)
+{
+	struct tcp_metrics_block __rcu **pp, **oldest_pp;
+	struct tcp_metrics_block *tm, *oldest;
+
+	oldest_pp = &tcp_metrics_hash[hash].chain;
+	oldest = deref_locked(*oldest_pp);
+	for (pp = &oldest->tcpm_next, tm = deref_locked(*pp); tm;
+	     pp = &tm->tcpm_next, tm = deref_locked(*pp)) {
+		if (time_before(READ_ONCE(tm->tcpm_stamp),
+				READ_ONCE(oldest->tcpm_stamp))) {
+			oldest = tm;
+			oldest_pp = pp;
+		}
+	}
+	return oldest_pp;
+}
 
 static struct tcp_metrics_block *tcpm_new(struct dst_entry *dst,
 					  struct net *net,
@@ -195,31 +203,25 @@ static struct tcp_metrics_block *tcpm_new(struct dst_entry *dst,
 		goto out_unlock;
 	}
 
-	if (unlikely(reclaim)) {
-		struct tcp_metrics_block *oldest;
+	tm = kzalloc_obj(*tm, GFP_ATOMIC);
+	if (!tm)
+		goto out_unlock;
 
-		oldest = deref_locked(tcp_metrics_hash[hash].chain);
-		for (tm = deref_locked(oldest->tcpm_next); tm;
-		     tm = deref_locked(tm->tcpm_next)) {
-			if (time_before(READ_ONCE(tm->tcpm_stamp),
-					READ_ONCE(oldest->tcpm_stamp)))
-				oldest = tm;
-		}
-		tm = oldest;
-	} else {
-		tm = kzalloc_obj(*tm, GFP_ATOMIC);
-		if (!tm)
-			goto out_unlock;
-	}
-	/* Paired with the READ_ONCE() in tm_net() */
-	WRITE_ONCE(tm->tcpm_net, net);
+	tm->tcpm_net = net;
 
 	tm->tcpm_saddr = *saddr;
 	tm->tcpm_daddr = *daddr;
 
-	tcpm_suck_dst(tm, dst, reclaim);
+	tcpm_suck_dst(tm, dst);
 
-	if (likely(!reclaim)) {
+	if (unlikely(reclaim)) {
+		struct tcp_metrics_block __rcu **pp = tcpm_oldest_link(hash);
+		struct tcp_metrics_block *oldest = deref_locked(*pp);
+
+		tm->tcpm_next = oldest->tcpm_next;
+		rcu_assign_pointer(*pp, tm);
+		kfree_rcu(oldest, rcu_head);
+	} else {
 		tm->tcpm_next = tcp_metrics_hash[hash].chain;
 		rcu_assign_pointer(tcp_metrics_hash[hash].chain, tm);
 	}
