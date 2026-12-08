@@ -159,6 +159,9 @@ static int attr_string_filter(void *attr, const char *input, int *err)
 {
 	char *str = attr;
 
+	if (!str)
+		str = "";
+
 	if (!strncmp(input, "<", 1)) {
 		*err = -EINVAL;
 		pr_err("kunit executor: invalid filter input: %s\n", input);
