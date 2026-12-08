@@ -11,9 +11,8 @@
  * enum runfd_flags - Flags for runfd()
  * @RUNFD_AUTOKILL:	Send %SIGKILL to run init on final run file release.
  *
- * Always create user, mount and PID namespaces. Pass %CLONE_NEWCGROUP,
- * %CLONE_NEWIPC, %CLONE_NEWNET, %CLONE_NEWTIME or %CLONE_NEWUTS to create
- * the corresponding optional namespace instead of inheriting the caller's.
+ * Create a fresh user namespace, an empty mount namespace, and fresh PID,
+ * UTS, IPC, network, cgroup, and (with %CONFIG_TIME_NS) time namespaces.
  * The returned control file descriptor has %O_CLOEXEC set.
  */
 enum runfd_flags {
