@@ -664,7 +664,7 @@ fini:
 }
 
 static int dmirror_allocate_chunk(struct dmirror_device *mdevice,
-				  struct page **ppage, bool is_large)
+				  bool is_large)
 {
 	struct dmirror_chunk *devmem;
 	struct resource *res = NULL;
@@ -760,29 +760,9 @@ static int dmirror_allocate_chunk(struct dmirror_device *mdevice,
 		pfn++;
 	}
 
-	ret = 0;
-	if (ppage) {
-		if (is_large) {
-			if (!mdevice->free_folios) {
-				ret = -ENOMEM;
-				goto err_unlock;
-			}
-			*ppage = folio_page(mdevice->free_folios, 0);
-			mdevice->free_folios = (*ppage)->zone_device_data;
-			mdevice->calloc += HPAGE_PMD_NR;
-		} else if (mdevice->free_pages) {
-			*ppage = mdevice->free_pages;
-			mdevice->free_pages = (*ppage)->zone_device_data;
-			mdevice->calloc++;
-		} else {
-			ret = -ENOMEM;
-			goto err_unlock;
-		}
-	}
-err_unlock:
 	spin_unlock(&mdevice->lock);
 
-	return ret;
+	return 0;
 
 err_release:
 	mutex_unlock(&mdevice->devmem_lock);
@@ -795,8 +775,50 @@ err_devmem:
 	return ret;
 }
 
+#define DMIRROR_NEED_PAGES	BIT(0)
+#define DMIRROR_NEED_FOLIOS	BIT(1)
+
+/*
+ * Allocate the device memory that dmirror_migrate_alloc_and_copy() ran out of,
+ * without holding mmap_lock. Returns true if the range should be retried.
+ *
+ * A chunk may bring no free huge pages: HPAGE_PMD_SIZE may be larger than
+ * DEVMEM_CHUNK_SIZE, and a DEVICE_COHERENT device has a single fixed range
+ * that is already in use. Then *no_large is set and huge pages are split into
+ * base pages on the retry. It is set at most once, and every other retry
+ * follows a successful chunk allocation, so the retries are bounded.
+ */
+static bool dmirror_add_chunks(struct dmirror_device *mdevice,
+			       unsigned int need, bool *no_large)
+{
+	bool retry = false;
+
+	if (need & DMIRROR_NEED_FOLIOS) {
+		bool have_folios = false;
+
+		if (!dmirror_allocate_chunk(mdevice, true)) {
+			spin_lock(&mdevice->lock);
+			have_folios = mdevice->free_folios;
+			spin_unlock(&mdevice->lock);
+		}
+		if (!have_folios)
+			*no_large = true;
+		retry = true;
+	}
+	if ((need & DMIRROR_NEED_PAGES) && !dmirror_allocate_chunk(mdevice, false))
+		retry = true;
+	return retry;
+}
+
+/*
+ * Called with the mmap_lock of the mirrored mm held, so it must not allocate
+ * a new chunk: memremap_pages() takes cpu_hotplug_lock, which nests outside
+ * of mmap_lock (e.g. cpuset_attach() -> mpol_rebind_mm()). If the free list
+ * is empty, *empty is set and the caller allocates a chunk after dropping
+ * mmap_lock.
+ */
 static struct page *dmirror_devmem_alloc_page(struct dmirror *dmirror,
-					      bool is_large)
+					      bool is_large, bool *empty)
 {
 	struct page *dpage = NULL;
 	struct page *rpage = NULL;
@@ -828,8 +850,8 @@ static struct page *dmirror_devmem_alloc_page(struct dmirror *dmirror,
 		spin_unlock(&mdevice->lock);
 	} else {
 		spin_unlock(&mdevice->lock);
-		if (dmirror_allocate_chunk(mdevice, &dpage, is_large))
-			goto error;
+		*empty = true;
+		goto error;
 	}
 
 	if (rpage && order)
@@ -847,8 +869,75 @@ error:
 	return NULL;
 }
 
+/*
+ * Take @nr free device pages to split a huge page into, all or none: a partial
+ * split would leave some subpages of a compound entry without a destination.
+ * The pages are linked through BACKING_PAGE(page)->zone_device_data, which the
+ * caller overwrites as it walks the list. Returns NULL if there are not enough
+ * free device pages and ERR_PTR(-ENOMEM) if the backing pages can't be
+ * allocated. Like dmirror_devmem_alloc_page(), never allocates a chunk.
+ */
+static struct page *dmirror_devmem_alloc_pages(struct dmirror *dmirror,
+					       unsigned long nr)
+{
+	struct dmirror_device *mdevice = dmirror->mdevice;
+	struct page *first, *last = NULL, *dpage, *rpage, *next;
+	LIST_HEAD(rpages);
+	unsigned long i;
+
+	if (dmirror_is_private_zone(mdevice)) {
+		for (i = 0; i < nr; i++) {
+			rpage = alloc_page(GFP_HIGHUSER);
+			if (!rpage) {
+				first = ERR_PTR(-ENOMEM);
+				goto free_rpages;
+			}
+			list_add(&rpage->lru, &rpages);
+		}
+	}
+
+	spin_lock(&mdevice->lock);
+	first = mdevice->free_pages;
+	for (i = 0, dpage = first; i < nr && dpage; i++) {
+		last = dpage;
+		dpage = dpage->zone_device_data;
+	}
+	if (i < nr) {
+		spin_unlock(&mdevice->lock);
+		first = NULL;
+		goto free_rpages;
+	}
+	mdevice->free_pages = dpage;
+	mdevice->calloc += nr;
+	spin_unlock(&mdevice->lock);
+	last->zone_device_data = NULL;
+
+	for (dpage = first; dpage; dpage = next) {
+		next = dpage->zone_device_data;
+		zone_device_folio_init(page_folio(dpage), page_pgmap(dpage), 0);
+		rpage = list_first_entry_or_null(&rpages, struct page, lru);
+		if (rpage) {
+			list_del(&rpage->lru);
+			dpage->zone_device_data = rpage;
+		} else {
+			rpage = dpage;
+		}
+		/* rpage is BACKING_PAGE(dpage) */
+		rpage->zone_device_data = next;
+	}
+	return first;
+
+free_rpages:
+	list_for_each_entry_safe(rpage, next, &rpages, lru) {
+		list_del(&rpage->lru);
+		__free_page(rpage);
+	}
+	return first;
+}
+
 static void dmirror_migrate_alloc_and_copy(struct migrate_vma *args,
-					   struct dmirror *dmirror)
+					   struct dmirror *dmirror, bool no_large,
+					   unsigned int *need_chunk)
 {
 	const unsigned long *src = args->src;
 	unsigned long *dst = args->dst;
@@ -861,6 +950,7 @@ static void dmirror_migrate_alloc_and_copy(struct migrate_vma *args,
 		bool is_large = *src & MIGRATE_PFN_COMPOUND;
 		int write = (*src & MIGRATE_PFN_WRITE) ? MIGRATE_PFN_WRITE : 0;
 		unsigned long nr = 1;
+		bool fail_alloc = false;
 
 		if (!(*src & MIGRATE_PFN_MIGRATE))
 			goto next;
@@ -877,9 +967,22 @@ static void dmirror_migrate_alloc_and_copy(struct migrate_vma *args,
 
 		if (dmirror->flags & HMM_DMIRROR_FLAG_FAIL_ALLOC) {
 			dmirror->flags &= ~HMM_DMIRROR_FLAG_FAIL_ALLOC;
+			fail_alloc = true;
 			dpage = NULL;
-		} else
-			dpage = dmirror_devmem_alloc_page(dmirror, is_large);
+		} else if (is_large && no_large) {
+			dpage = NULL;
+		} else {
+			bool empty = false;
+
+			dpage = dmirror_devmem_alloc_page(dmirror, is_large,
+							  &empty);
+			if (empty) {
+				/* Retried after a new chunk is allocated */
+				*need_chunk |= is_large ? DMIRROR_NEED_FOLIOS :
+							  DMIRROR_NEED_PAGES;
+				goto next;
+			}
+		}
 
 		if (!dpage) {
 			struct folio *folio;
@@ -897,9 +1000,22 @@ static void dmirror_migrate_alloc_and_copy(struct migrate_vma *args,
 				nr = folio_nr_pages(folio);
 			}
 
-			for (i = 0; i < nr && addr < args->end; i++) {
-				dpage = dmirror_devmem_alloc_page(dmirror, false);
+			nr = min(nr, (args->end - addr) >> PAGE_SHIFT);
+			dpage = dmirror_devmem_alloc_pages(dmirror, nr);
+			if (IS_ERR_OR_NULL(dpage)) {
+				/* Retried after a new chunk is allocated */
+				if (!dpage)
+					*need_chunk |= DMIRROR_NEED_PAGES;
+				if (fail_alloc)
+					dmirror->flags |= HMM_DMIRROR_FLAG_FAIL_ALLOC;
+				goto next;
+			}
+
+			for (i = 0; i < nr; i++) {
+				struct page *next_dpage;
+
 				rpage = BACKING_PAGE(dpage);
+				next_dpage = rpage->zone_device_data;
 				rpage->zone_device_data = dmirror;
 
 				*dst = migrate_pfn(page_to_pfn(dpage)) | write;
@@ -909,6 +1025,7 @@ static void dmirror_migrate_alloc_and_copy(struct migrate_vma *args,
 					copy_highpage(rpage, src_page);
 				else
 					clear_highpage(rpage);
+				dpage = next_dpage;
 				src++;
 				dst++;
 				addr += PAGE_SIZE;
@@ -1310,6 +1427,8 @@ static int dmirror_migrate_to_device(struct dmirror *dmirror,
 	int ret;
 	unsigned long *src_pfns = NULL;
 	unsigned long *dst_pfns = NULL;
+	unsigned int need_chunk;
+	bool no_large = false;
 
 	start = cmd->addr;
 	end = start + size;
@@ -1350,10 +1469,27 @@ static int dmirror_migrate_to_device(struct dmirror *dmirror,
 			goto out;
 
 		pr_debug("Migrating from sys mem to device mem\n");
-		dmirror_migrate_alloc_and_copy(&args, dmirror);
+		need_chunk = 0;
+		dmirror_migrate_alloc_and_copy(&args, dmirror, no_large,
+					       &need_chunk);
 		migrate_vma_pages(&args);
 		dmirror_migrate_finalize_and_map(&args, dmirror);
 		migrate_vma_finalize(&args);
+
+		/*
+		 * Out of free device pages: allocate a chunk without holding
+		 * mmap_lock and retry the rest of this range.
+		 */
+		if (need_chunk) {
+			bool retry;
+
+			mmap_read_unlock(mm);
+			retry = dmirror_add_chunks(dmirror->mdevice, need_chunk,
+						   &no_large);
+			mmap_read_lock(mm);
+			if (retry)
+				next = addr;
+		}
 	}
 	mmap_read_unlock(mm);
 	mmput(mm);
@@ -1899,7 +2035,7 @@ static int dmirror_device_init(struct dmirror_device *mdevice, int id)
 		goto put_device;
 
 	/* Build a list of free ZONE_DEVICE struct pages */
-	ret = dmirror_allocate_chunk(mdevice, NULL, false);
+	ret = dmirror_allocate_chunk(mdevice, false);
 	if (ret)
 		goto put_device;
 
