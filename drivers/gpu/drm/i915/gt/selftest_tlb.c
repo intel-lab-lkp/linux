@@ -3,6 +3,8 @@
  * Copyright © 2022 Intel Corporation
  */
 
+#include <linux/iopoll.h>
+
 #include "gem/i915_gem_internal.h"
 #include "gem/i915_gem_lmem.h"
 #include "gem/i915_gem_region.h"
@@ -10,7 +12,6 @@
 #include "gen8_engine_cs.h"
 #include "i915_gem_ww.h"
 #include "i915_selftest.h"
-#include "i915_wait_util.h"
 #include "intel_context.h"
 #include "intel_engine_regs.h"
 #include "intel_gpu_commands.h"
@@ -43,6 +44,7 @@ pte_tlbinv(struct intel_context *ce,
 	struct drm_mm_node vb_node;
 	struct i915_request *rq;
 	struct i915_vma *vma;
+	bool completed;
 	u64 addr;
 	int err;
 	u32 *cs;
@@ -170,7 +172,8 @@ pte_tlbinv(struct intel_context *ce,
 		/* Flush the PTE update to concurrent HW */
 		tlbinv(ce->vm, addr & -length, length);
 
-		if (wait_for(i915_request_completed(rq), HZ / 2)) {
+		if (poll_timeout_us(completed = i915_request_completed(rq), completed,
+				    1000, (HZ / 2) * 1000, false)) {
 			pr_err("%s: Request did not complete; the COND_BBE did not read the updated PTE\n",
 			       ce->engine->name);
 			err = -EINVAL;
