@@ -7,6 +7,7 @@ TEST_GEN_PROGS += write_extend_eof_test
 TEST_GEN_PROGS += fuse_acl_cache_test
 TEST_GEN_PROGS += fuse_symlink_cache_test
 TEST_GEN_PROGS += fuse_readdir_cache_test
+TEST_GEN_PROGS += fuse_uring_test
 TEST_GEN_FILES := fuse_mnt
 
 include ../../lib.mk
@@ -32,5 +33,7 @@ $(OUTPUT)/fuse_mnt: LDLIBS += $(VAR_LDLIBS)
 $(OUTPUT)/fuse_acl_cache_test: fuse_common.c fuse_acl_cache_test.c
 $(OUTPUT)/fuse_symlink_cache_test: fuse_common.c fuse_symlink_cache_test.c
 $(OUTPUT)/fuse_readdir_cache_test: fuse_common.c fuse_readdir_cache_test.c
+$(OUTPUT)/fuse_uring_test: fuse_uring_common.c fuse_uring_test.c
+$(OUTPUT)/fuse_uring_test: LDLIBS := -luring -lpthread
 
 EXTRA_CLEAN := fuse_common.o
