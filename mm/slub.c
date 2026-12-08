@@ -448,6 +448,7 @@ void stat_add(const struct kmem_cache *s, enum stat_item si, int v)
 
 #define MAX_FULL_SHEAVES	10
 #define MAX_EMPTY_SHEAVES	10
+#define MAX_BARN_SHEAVES	(MAX_FULL_SHEAVES + MAX_EMPTY_SHEAVES)
 
 struct node_barn {
 	spinlock_t lock;
@@ -3200,8 +3201,8 @@ static struct slab_sheaf *barn_get_empty_sheaf(struct node_barn *barn,
 
 /*
  * The following two functions are used mainly in cases where we have to undo an
- * intended action due to a race or cpu migration. Thus they do not check the
- * empty or full sheaf limits for simplicity.
+ * intended action due to a race or cpu migration. The put helpers limit
+ * the total number of sheaves in the barn.
  */
 
 static void barn_put_empty_sheaf(struct node_barn *barn, struct slab_sheaf *sheaf)
@@ -3210,22 +3211,53 @@ static void barn_put_empty_sheaf(struct node_barn *barn, struct slab_sheaf *shea
 
 	spin_lock_irqsave(&barn->lock, flags);
 
-	list_add(&sheaf->barn_list, &barn->sheaves_empty);
-	barn->nr_empty++;
+	if (barn->nr_empty + barn->nr_full +
+	    !!barn->sheaf_partial < MAX_BARN_SHEAVES) {
+		list_add(&sheaf->barn_list, &barn->sheaves_empty);
+		barn->nr_empty++;
+		spin_unlock_irqrestore(&barn->lock, flags);
+		return;
+	}
 
 	spin_unlock_irqrestore(&barn->lock, flags);
+	free_empty_sheaf(sheaf->cache, sheaf);
 }
 
-static void barn_put_full_sheaf(struct node_barn *barn, struct slab_sheaf *sheaf)
+static bool barn_put_full_sheaf(struct node_barn *barn, struct slab_sheaf *sheaf)
 {
+	struct slab_sheaf *evicted = NULL;
 	unsigned long flags;
+	bool stored = false;
 
 	spin_lock_irqsave(&barn->lock, flags);
 
+	if (barn->nr_empty + barn->nr_full +
+	    !!barn->sheaf_partial >= MAX_BARN_SHEAVES) {
+		if (!barn->nr_empty)
+			goto out_unlock;
+
+		evicted = list_first_entry(&barn->sheaves_empty,
+					   struct slab_sheaf, barn_list);
+		list_del(&evicted->barn_list);
+		barn->nr_empty--;
+	}
+
 	list_add(&sheaf->barn_list, &barn->sheaves_full);
 	barn->nr_full++;
+	stored = true;
 
+out_unlock:
 	spin_unlock_irqrestore(&barn->lock, flags);
+
+	if (evicted)
+		free_empty_sheaf(evicted->cache, evicted);
+
+	if (!stored) {
+		sheaf_flush_unused(sheaf->cache, sheaf);
+		free_empty_sheaf(sheaf->cache, sheaf);
+	}
+
+	return stored;
 }
 
 static struct slab_sheaf *barn_get_full_or_empty_sheaf(struct node_barn *barn)
@@ -4830,17 +4862,17 @@ __pcs_replace_empty_main(struct kmem_cache *s, struct slub_percpu_sheaves *pcs,
 
 	/*
 	 * If we put any empty or full sheaf to the barn below, it's due to
-	 * racing or being migrated to a different cpu. Breaching the barn's
-	 * sheaf limits should be thus rare enough so just ignore them to
-	 * simplify the recovery.
+	 * racing or being migrated to a different cpu. The put helpers
+	 * discard excess sheaves to keep the barn within its total limit.
 	 */
 
 	if (pcs->main->size == 0) {
-		if (!pcs->spare)
-			pcs->spare = pcs->main;
-		else
-			barn_put_empty_sheaf(barn, pcs->main);
+		empty = pcs->main;
 		pcs->main = full;
+		if (!pcs->spare)
+			pcs->spare = empty;
+		else
+			barn_put_empty_sheaf(barn, empty);
 		return pcs;
 	}
 
@@ -4856,8 +4888,10 @@ __pcs_replace_empty_main(struct kmem_cache *s, struct slub_percpu_sheaves *pcs,
 	}
 
 barn_put:
-	barn_put_full_sheaf(barn, full);
-	stat(s, BARN_PUT);
+	if (barn_put_full_sheaf(barn, full))
+		stat(s, BARN_PUT);
+	else
+		stat(s, BARN_PUT_FAIL);
 
 	return pcs;
 }
@@ -5346,8 +5380,10 @@ void kmem_cache_return_sheaf(struct kmem_cache *s, gfp_t gfp,
 		return;
 	}
 
-	barn_put_full_sheaf(barn, sheaf);
-	stat(s, BARN_PUT);
+	if (barn_put_full_sheaf(barn, sheaf))
+		stat(s, BARN_PUT);
+	else
+		stat(s, BARN_PUT_FAIL);
 }
 
 /*
@@ -5955,14 +5991,14 @@ static void __slab_free(struct kmem_cache *s, struct slab *slab,
  * the empty sheaf, we need to handle some unlikely but possible cases.
  *
  * If we put any sheaf to barn here, it's because we were interrupted or have
- * been migrated to a different cpu, which should be rare enough so just ignore
- * the barn's limits to simplify the handling.
+ * been migrated to a different cpu. The put helpers discard excess sheaves
+ * to keep the barn within its total limit.
  *
  * An alternative scenario that gets us here is when we fail
  * barn_replace_full_sheaf(), because there's no empty sheaf available in the
- * barn, so we had to allocate it by alloc_empty_sheaf(). But because we saw the
- * limit on full sheaves was not exceeded, we assume it didn't change and just
- * put the full sheaf there.
+ * barn, so we had to allocate it by alloc_empty_sheaf(). If the barn is full
+ * when we return the displaced full sheaf, barn_put_full_sheaf() either
+ * replaces an empty sheaf or flushes and frees the full sheaf.
  */
 static void __pcs_install_empty_sheaf(struct kmem_cache *s,
 		struct slub_percpu_sheaves *pcs, struct slab_sheaf *empty,
@@ -5997,9 +6033,11 @@ static void __pcs_install_empty_sheaf(struct kmem_cache *s,
 	 * We probably failed barn_replace_full_sheaf() due to no empty sheaf
 	 * available there, but we allocated one, so finish the job.
 	 */
-	barn_put_full_sheaf(barn, pcs->main);
-	stat(s, BARN_PUT);
-	pcs->main = empty;
+	swap(pcs->main, empty);
+	if (barn_put_full_sheaf(barn, empty))
+		stat(s, BARN_PUT);
+	else
+		stat(s, BARN_PUT_FAIL);
 }
 
 /*
@@ -6193,14 +6231,16 @@ static void rcu_free_sheaf(struct rcu_head *head)
 		goto empty;
 
 	/*
-	 * Checking nr_full/nr_empty outside lock avoids contention in case the
-	 * barn is at the respective limit. Due to the race we might go over the
-	 * limit but that should be rare and harmless.
+	 * Checking nr_full outside the lock avoids contention when the full
+	 * list is at its limit. The put helper enforces the total limit
+	 * under the lock.
 	 */
 
 	if (data_race(barn->nr_full) < MAX_FULL_SHEAVES) {
-		stat(s, BARN_PUT);
-		barn_put_full_sheaf(barn, sheaf);
+		if (barn_put_full_sheaf(barn, sheaf))
+			stat(s, BARN_PUT);
+		else
+			stat(s, BARN_PUT_FAIL);
 		return;
 	}
 
