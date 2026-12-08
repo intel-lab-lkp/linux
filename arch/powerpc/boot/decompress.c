@@ -21,6 +21,7 @@
 
 #define STATIC static
 #define INIT
+#define __always_inline inline __attribute__((__always_inline__))
 
 /*
  * The build process will copy the required zlib source files and headers

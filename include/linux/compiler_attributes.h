@@ -44,17 +44,6 @@
 #define __alloc_size__(x, ...)		__attribute__((__alloc_size__(x, ## __VA_ARGS__)))
 
 /*
- * Note: users of __always_inline currently do not write "inline" themselves,
- * which seems to be required by gcc to apply the attribute according
- * to its docs (and also "warning: always_inline function might not be
- * inlinable [-Wattributes]" is emitted).
- *
- *   gcc: https://gcc.gnu.org/onlinedocs/gcc/Common-Function-Attributes.html#index-always_005finline-function-attribute
- * clang: mentioned
- */
-#define __always_inline                 inline __attribute__((__always_inline__))
-
-/*
  * The second argument is optional (default 0), so we use a variadic macro
  * to make the shorthand.
  *

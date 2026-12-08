@@ -2998,9 +2998,9 @@ calls "__fentry__" instead of "mcount". Which is called before
 the creation of the stack frame.
 
 Note, not all sections are traced. They may be prevented by either
-a notrace, or blocked another way and all inline functions are not
-traced. Check the "available_filter_functions" file to see what functions
-can be traced.
+a notrace, or blocked another way, and functions that are inlined into
+their callers or marked __always_inline are not traced. Check the
+"available_filter_functions" file to see what functions can be traced.
 
 A section called "__mcount_loc" is created that holds
 references to all the mcount/fentry call sites in the .text section.
