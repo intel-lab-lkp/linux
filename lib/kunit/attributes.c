@@ -8,6 +8,7 @@
 
 #include <kunit/test.h>
 #include <kunit/attributes.h>
+#include <linux/ctype.h>
 
 /* Options for printing attributes:
  * PRINT_ALWAYS - attribute is printed for every test case and suite if set
@@ -319,17 +320,21 @@ void kunit_print_attr(void *test_or_suite, bool is_test, unsigned int test_level
 
 int kunit_get_filter_count(char *input)
 {
-	int i, comma_index = 0, count = 0;
+	int i, count = 0;
+	bool has_content = false;
 
 	for (i = 0; input[i]; i++) {
 		if (input[i] == ',') {
-			if ((i - comma_index) > 1)
+			if (has_content)
 				count++;
-			comma_index = i;
+			has_content = false;
+		} else if (!isspace(input[i])) {
+			has_content = true;
 		}
 	}
-	if ((i - comma_index) > 0)
+	if (has_content)
 		count++;
+
 	return count;
 }
 
@@ -347,7 +352,7 @@ struct kunit_attr_filter kunit_next_attr_filter(char **filters, int *err)
 			op_index = i;
 		} else if (!comma_index && input[i] == ',') {
 			comma_index = i;
-		} else if (comma_index && input[i] != ' ') {
+		} else if (comma_index && !isspace(input[i])) {
 			new_start_index = i;
 			break;
 		}
@@ -383,7 +388,14 @@ struct kunit_attr_filter kunit_next_attr_filter(char **filters, int *err)
 	if (comma_index > 0) {
 		input[comma_index] = '\0';
 		filter.input = input + op_index;
-		input = input + new_start_index;
+		/*
+		 * Nothing but whitespace after the last comma: the filter
+		 * list ends here.
+		 */
+		if (new_start_index > comma_index)
+			input = input + new_start_index;
+		else
+			input = NULL;
 	} else {
 		filter.input = input + op_index;
 		input = NULL;

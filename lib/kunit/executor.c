@@ -204,15 +204,31 @@ kunit_filter_suites(const struct kunit_suite_set *suite_set,
 	/* Parse attribute filters */
 	if (filters) {
 		filter_count = kunit_get_filter_count(filters);
+		if (!filter_count && *filters) {
+			*err = -EINVAL;
+			pr_err("kunit executor: invalid filter: %s\n", filters);
+			goto free_parsed_glob;
+		}
 		parsed_filters = kzalloc_objs(*parsed_filters, filter_count);
 		if (!parsed_filters) {
 			*err = -ENOMEM;
 			goto free_parsed_glob;
 		}
-		for (j = 0; j < filter_count; j++)
+		for (j = 0; j < filter_count; j++) {
 			parsed_filters[j] = kunit_next_attr_filter(&filters, err);
-		if (*err)
+			if (*err)
+				goto free_parsed_filters;
+		}
+
+		/*
+		 * kunit_get_filter_count() skips empty segments, so make sure
+		 * the parser consumed the whole list.
+		 */
+		if (filters) {
+			*err = -EINVAL;
+			pr_err("kunit executor: invalid filter: %s\n", filters);
 			goto free_parsed_filters;
+		}
 	}
 
 	for (i = 0; &suite_set->start[i] != suite_set->end; i++) {
