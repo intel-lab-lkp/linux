@@ -463,8 +463,8 @@ int intel_huc_wait_for_auth_complete(struct intel_huc *huc,
 	 * really should never get that hot in real life!). IFWI  issues have been
 	 * seen to cause sporadic failures to grant the higher frequency. And at
 	 * minimum frequency, the authentication time can be in the seconds range.
-	 * Note that there is a limit on how long an individual wait_for() can wait.
-	 * So wrap it in a loop.
+	 * Note that there is a limit on how long an individual
+	 * __intel_wait_for_register() can wait. So wrap it in a loop.
 	 */
 	before_freq = intel_rps_read_actual_frequency(&gt->rps);
 	before = ktime_get();
