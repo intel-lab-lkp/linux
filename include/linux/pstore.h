@@ -228,7 +228,7 @@ struct pstore_ftrace_record {
 #endif
 
 #define TS_CPU_SHIFT 8
-#define TS_CPU_MASK (BIT(TS_CPU_SHIFT) - 1)
+#define TS_CPU_MASK (BIT_ULL(TS_CPU_SHIFT) - 1)
 
 /*
  * If CPU number can be stored in IP, store it there, otherwise store it in
