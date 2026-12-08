@@ -17,6 +17,7 @@
 #include <linux/kconfig.h>
 #include <linux/limits.h>
 #include <linux/lockdep.h>
+#include <linux/objcg_map.h>
 #include <linux/rcupdate.h>
 #include <linux/sched/mm.h>
 #include <linux/spinlock.h>
@@ -1181,6 +1182,7 @@ struct xa_node {
 		unsigned long	tags[XA_MAX_MARKS][XA_MARK_LONGS];
 		unsigned long	marks[XA_MAX_MARKS][XA_MARK_LONGS];
 	};
+	struct objcg_map	objcg_map;	/* Slot owners */
 };
 
 void xa_dump(const struct xarray *);
@@ -1541,6 +1543,70 @@ static inline bool xas_retry(struct xa_state *xas, const void *entry)
 
 void *xas_load(struct xa_state *);
 void *xas_store(struct xa_state *, void *entry);
+
+/**
+ * xas_set_objcg() - Set the objcg owning the slot at @xas.
+ * @xas: XArray operation state (positioned at the target slot).
+ * @objcg: Owning object cgroup, or NULL to clear.
+ * @gfp: Allocation flags if a chain node must be allocated.
+ *
+ * May store @objcg as an inline node-wide default, which callers tracking
+ * value entries clear via xa_node_clear_objcg() once nr_values hits zero.
+ * A root entry without an xa_node stays unowned.
+ *
+ * Context: Caller must hold the xa_lock.
+ * Return: 0 on success, or -ENOMEM on allocation failure.
+ */
+static inline int xas_set_objcg(const struct xa_state *xas,
+				struct obj_cgroup *objcg, gfp_t gfp)
+{
+	struct xa_node *node = xas->xa_node;
+	struct objcg_map *map;
+	unsigned int nr;
+
+	if (!IS_ENABLED(CONFIG_MEMCG) || !xas_is_node(xas))
+		return 0;
+
+	map = &node->objcg_map;
+	nr = xas->xa_sibs + 1;
+	if (objcg && objcg_map_empty(map) && node->nr_values == nr &&
+	    xa_is_value(xa_entry_locked(xas->xa, node, xas->xa_offset))) {
+		objcg_map_set_default(map, objcg);
+		return 0;
+	}
+	objcg_map_clear(map, xas->xa_offset, nr, XA_CHUNK_SIZE);
+	if (!objcg)
+		return 0;
+	return objcg_map_set(map, xas->xa_offset, nr, objcg, XA_CHUNK_SIZE, gfp);
+}
+
+/**
+ * xa_node_clear_objcg() - Destroy the objcg map on an xa_node.
+ * @node: XArray node.
+ *
+ * Context: Caller must hold the xa_lock.
+ */
+static inline void xa_node_clear_objcg(struct xa_node *node)
+{
+	objcg_map_destroy(&node->objcg_map, XA_CHUNK_SIZE);
+}
+
+/**
+ * xas_get_objcg() - Get the cgroup owning the slot at the current cursor.
+ * @xas: XArray operation state.
+ *
+ * Context: Any context. The caller must hold xa_lock or rcu_read_lock(),
+ * and the returned pointer is valid only while that lock is held.
+ * Return: The owning object cgroup, or NULL if none is recorded. If a
+ * default owner is set on the node, unset slots return that default.
+ */
+static inline struct obj_cgroup *xas_get_objcg(const struct xa_state *xas)
+{
+	if (IS_ENABLED(CONFIG_MEMCG) && xas_is_node(xas))
+		return objcg_map_get(&xas->xa_node->objcg_map, xas->xa_offset);
+	return NULL;
+}
+
 void *xas_find(struct xa_state *, unsigned long max);
 void *xas_find_conflict(struct xa_state *);
 

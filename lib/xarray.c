@@ -253,9 +253,20 @@ EXPORT_SYMBOL_GPL(xas_load);
 
 #define XA_RCU_FREE	((struct xarray *)1)
 
+/* Populate a split child node's objcg_map with the parent slot's owner. */
+static inline void node_copy_objcg(struct xa_node *node, unsigned int offset,
+				   struct xa_node *child)
+{
+	struct obj_cgroup *objcg = objcg_map_get(&node->objcg_map, offset);
+
+	if (objcg)
+		objcg_map_set_default(&child->objcg_map, objcg);
+}
+
 static void xa_node_free(struct xa_node *node)
 {
 	XA_NODE_BUG_ON(node, !list_empty(&node->private_list));
+	objcg_map_destroy(&node->objcg_map, XA_CHUNK_SIZE);
 	node->array = XA_RCU_FREE;
 	call_rcu(&node->rcu_head, radix_tree_node_rcu_free);
 }
@@ -459,6 +470,9 @@ static void xas_shrink(struct xa_state *xas)
 		if (!entry)
 			break;
 		if (!xa_is_node(entry) && node->shift)
+			break;
+		/* Keep the node so slot 0 does not lose its owner. */
+		if (!xa_is_node(entry) && !objcg_map_empty(&node->objcg_map))
 			break;
 		if (xa_zero_busy(xa))
 			entry = xa_zero_to_null(entry);
@@ -835,6 +849,9 @@ void *xas_store(struct xa_state *xas, void *entry)
 			xas_free_nodes(xas, xa_to_node(next));
 		if (!node)
 			break;
+		/* Clear ownership of replaced entry and its siblings. */
+		if (first && !xa_is_node(first))
+			objcg_map_clear(&node->objcg_map, offset, 1, XA_CHUNK_SIZE);
 		count += !next - !entry;
 		values += !xa_is_value(first) - !value;
 		if (entry) {
@@ -1120,6 +1137,9 @@ void xas_split(struct xa_state *xas, void *entry, unsigned int order)
 			RCU_INIT_POINTER(child->parent, node);
 			node_set_marks(node, offset, child, xas->xa_sibs,
 					marks);
+			/* Inherit parent owner before publishing child. */
+			if (curr && entry)
+				node_copy_objcg(node, offset, child);
 			rcu_assign_pointer(node->slots[offset],
 					xa_mk_node(child));
 			if (xa_is_value(curr))
@@ -1139,6 +1159,10 @@ void xas_split(struct xa_state *xas, void *entry, unsigned int order)
 	} while (offset-- > xas->xa_offset);
 
 	node->nr_values += values;
+	/* Drop parent owners moved to child nodes or cleared to NULL. */
+	if (curr && (xas->xa_shift < node->shift || !entry))
+		objcg_map_clear(&node->objcg_map, xas->xa_offset, sibs + 1,
+				XA_CHUNK_SIZE);
 	xas_update(xas, node);
 }
 EXPORT_SYMBOL_GPL(xas_split);
@@ -1240,6 +1264,9 @@ void xas_try_split(struct xa_state *xas, void *entry, unsigned int order)
 		RCU_INIT_POINTER(child->parent, node);
 		node_set_marks(node, offset, child, xas->xa_sibs,
 				marks);
+		/* Inherit parent owner before publishing child. */
+		if (curr && entry)
+			node_copy_objcg(node, offset, child);
 		rcu_assign_pointer(node->slots[offset],
 				xa_mk_node(child));
 		if (xa_is_value(curr))
@@ -1261,6 +1288,10 @@ void xas_try_split(struct xa_state *xas, void *entry, unsigned int order)
 	}
 
 	node->nr_values += values;
+	/* Drop parent owners moved to child nodes or cleared to NULL. */
+	if (curr && (xas->xa_shift < node->shift || !entry))
+		objcg_map_clear(&node->objcg_map, xas->xa_offset, sibs + 1,
+				XA_CHUNK_SIZE);
 	xas_update(xas, node);
 }
 EXPORT_SYMBOL_GPL(xas_try_split);
