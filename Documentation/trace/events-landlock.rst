@@ -189,8 +189,9 @@ a member already present still emits an event.
 ``landlock_deny_permission_namespace`` reports ``namespace_op`` as ``create``
 for namespace construction, for example through :manpage:`clone(2)`,
 :manpage:`clone3(2)`, :manpage:`unshare(2)`, :manpage:`open_tree(2)`, or
-:manpage:`fsmount(2)`, and ``enter`` for :manpage:`setns(2)`.  These values
-describe the semantic namespace hook, not the exact system call.
+:manpage:`fsmount(2)`, and ``enter`` for use of an existing namespace, for
+example through :manpage:`setns(2)`. These values describe the semantic
+namespace hook, not the exact system call.
 ``namespace_type`` is the denied raw ``CLONE_NEW*`` value.  For a denied
 creation, ``namespace_id`` is allocated for the new namespace, which never
 becomes reachable, so its ID is not directly visible from user space.  For a

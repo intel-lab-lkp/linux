@@ -768,10 +768,9 @@ TEST_F(ns_create, clone3)
 }
 
 /*
- * setns exercises the namespace install path: validate_ns() ->
- * security_namespace_install() -> hook_namespace_install().  This is a
- * different LSM hook than creation, so it must be tested separately for each
- * type.
+ * setns exercises the common namespace use hook via
+ * security_namespace_install().  This is a different LSM hook than creation,
+ * so it must be tested separately for each type.
  *
  * Mount namespace setns requires both CAP_SYS_ADMIN and CAP_SYS_CHROOT (checked
  * by mntns_install), so the allowed variant sets both.
@@ -1358,7 +1357,7 @@ FIXTURE_TEARDOWN(setns_cross_process)
  * LANDLOCK_PERMISSION_NAMESPACE_USE denying UTS, the rule-based check applies
  * regardless of which process created the namespace.  This fixture exercises
  * only CLONE_NEWUTS; the same enforcement applies to every namespace type (see
- * hook_namespace_install() in security/landlock/ns.c), so per-type variants
+ * hook_namespace_use() in security/landlock/ns.c), so per-type variants
  * would not exercise different code paths.
  */
 TEST_F(setns_cross_process, setns)

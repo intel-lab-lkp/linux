@@ -73,7 +73,8 @@ AUDIT_LANDLOCK_ACCESS
           :manpage:`open_tree(2)`, or :manpage:`fsmount(2)`, or joining via
           :manpage:`setns(2)`);
           ``namespace_op`` is ``create`` for construction or ``enter`` for
-          :manpage:`setns(2)`.  These values describe semantic namespace hooks,
+          use of an existing namespace, for example through :manpage:`setns(2)`.
+          These values describe semantic namespace hooks,
           not exact system calls.  ``namespace_type`` indicates the type (hex
           ``CLONE_NEW*`` bitmask), and ``namespace_id`` identifies the namespace
           object.  For a denied creation, the new namespace never becomes
