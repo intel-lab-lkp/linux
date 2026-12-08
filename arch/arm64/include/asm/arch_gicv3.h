@@ -125,7 +125,7 @@ static inline void gic_write_bpr1(u32 val)
 	write_sysreg_s(val, SYS_ICC_BPR1_EL1);
 }
 
-static inline u32 gic_read_pmr(void)
+static __always_inline u32 gic_read_pmr(void)
 {
 	return read_sysreg_s(SYS_ICC_PMR_EL1);
 }
