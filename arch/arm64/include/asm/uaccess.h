@@ -296,10 +296,12 @@ do {									\
 	__label__ __gkn_label;						\
 	__typeof__(dst) __gkn_dst = (dst);				\
 	__typeof__(src) __gkn_src = (src);				\
+	type __gkn_val;							\
 	__mte_enable_tco_async();					\
-	__raw_get_mem("ldr", *((type *)(__gkn_dst)),			\
+	__raw_get_mem("ldr", __gkn_val,					\
 		      (__force type *)(__gkn_src), __gkn_label, K);	\
 	__mte_disable_tco_async();					\
+	*((type *)(__gkn_dst)) = __gkn_val;				\
 	break;								\
 __gkn_label:								\
 	__mte_disable_tco_async();					\
@@ -390,8 +392,9 @@ do {									\
 	__label__ __pkn_err;						\
 	__typeof__(dst) __pkn_dst = (dst);				\
 	__typeof__(src) __pkn_src = (src);				\
+	type __pkn_val = *((type *)(__pkn_src));			\
 	__mte_enable_tco_async();					\
-	__raw_put_mem("str", *((type *)(__pkn_src)),			\
+	__raw_put_mem("str",  __pkn_val,				\
 		      (__force type *)(__pkn_dst), __pkn_err, K);	\
 	__mte_disable_tco_async();					\
 	break;								\
