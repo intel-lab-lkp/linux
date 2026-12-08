@@ -152,6 +152,7 @@ static const struct irq_bit_descr irqdesc_istates[] = {
 	BIT_MASK_DESCR(IRQS_PENDING),
 	BIT_MASK_DESCR(IRQS_SUSPENDED),
 	BIT_MASK_DESCR(IRQS_NMI),
+	BIT_MASK_DESCR(IRQS_AFFINITY_AUTO),
 };
 
 

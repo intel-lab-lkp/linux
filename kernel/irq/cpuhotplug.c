@@ -56,6 +56,9 @@ static bool migrate_one_irq(struct irq_desc *desc)
 	struct irq_chip *chip = irq_data_get_irq_chip(d);
 	bool maskchip = !irq_can_move_pcntxt(d) && !irqd_irq_masked(d);
 	const struct cpumask *affinity;
+	bool was_auto = irq_affinity_is_auto(desc);
+	bool had_set = irqd_has_set(d, IRQD_AFFINITY_SET);
+	bool provenance = false;
 	bool brokeaff = false;
 	int err;
 
@@ -122,6 +125,19 @@ static bool migrate_one_irq(struct irq_desc *desc)
 		}
 		affinity = cpu_online_mask;
 		brokeaff = true;
+		/*
+		 * The kernel replaces the request with the online mask, so
+		 * the recorded mask is no longer the administrator's pin.
+		 * Record the placement as automatic, exactly like
+		 * irq_setup_affinity() does for a request which lost every
+		 * online target; otherwise a later isolation filter treats
+		 * the rewritten mask as an explicit request and can program
+		 * a runtime-isolated CPU while a housekeeping CPU is
+		 * online.
+		 */
+		irqd_clear(d, IRQD_AFFINITY_SET);
+		irq_affinity_set_auto(desc);
+		provenance = true;
 	}
 	/*
 	 * Do not set the force argument of irq_do_set_affinity() as this
@@ -142,6 +158,11 @@ static bool migrate_one_irq(struct irq_desc *desc)
 
 		affinity = cpu_online_mask;
 		brokeaff = true;
+		if (!provenance) {
+			irqd_clear(d, IRQD_AFFINITY_SET);
+			irq_affinity_set_auto(desc);
+			provenance = true;
+		}
 
 		err = irq_do_set_affinity(d, affinity, false);
 	}
@@ -150,6 +171,12 @@ static bool migrate_one_irq(struct irq_desc *desc)
 		pr_warn_ratelimited("IRQ%u: set affinity failed(%d).\n",
 				    d->irq, err);
 		brokeaff = false;
+		if (provenance) {
+			if (had_set)
+				irqd_set(d, IRQD_AFFINITY_SET);
+			if (!was_auto)
+				irq_affinity_clr_auto(desc);
+		}
 	}
 
 	if (maskchip && chip->irq_unmask)

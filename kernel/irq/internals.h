@@ -64,6 +64,7 @@ enum {
  * IRQS_SUSPENDED		- irq is suspended
  * IRQS_NMI			- irq line is used to deliver NMIs
  * IRQS_SYSFS			- descriptor has been added to sysfs
+ * IRQS_AFFINITY_AUTO		- affinity placement was chosen automatically
  */
 enum {
 	IRQS_AUTODETECT		= 0x00000001,
@@ -77,7 +78,23 @@ enum {
 	IRQS_TIMINGS		= 0x00001000,
 	IRQS_NMI		= 0x00002000,
 	IRQS_SYSFS		= 0x00004000,
+	IRQS_AFFINITY_AUTO	= 0x00008000,
 };
+
+static inline bool irq_affinity_is_auto(struct irq_desc *desc)
+{
+	return desc->istate & IRQS_AFFINITY_AUTO;
+}
+
+static inline void irq_affinity_set_auto(struct irq_desc *desc)
+{
+	desc->istate |= IRQS_AFFINITY_AUTO;
+}
+
+static inline void irq_affinity_clr_auto(struct irq_desc *desc)
+{
+	desc->istate &= ~IRQS_AFFINITY_AUTO;
+}
 
 #include "debug.h"
 #include "settings.h"

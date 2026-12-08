@@ -318,6 +318,8 @@ struct irq_affinity_desc {
 extern cpumask_var_t irq_default_affinity;
 
 extern int irq_set_affinity(unsigned int irq, const struct cpumask *cpumask);
+/* Core-internal only; drivers must use irq_set_affinity_and_hint() */
+int irq_restore_affinity_auto(unsigned int irq, const struct cpumask *cpumask);
 extern int irq_force_affinity(unsigned int irq, const struct cpumask *cpumask);
 
 extern int irq_can_set_affinity(unsigned int irq);
@@ -378,6 +380,12 @@ unsigned int irq_calc_affinity_vectors(unsigned int minvec, unsigned int maxvec,
 #else /* CONFIG_SMP */
 
 static inline int irq_set_affinity(unsigned int irq, const struct cpumask *m)
+{
+	return -EINVAL;
+}
+
+static inline int irq_restore_affinity_auto(unsigned int irq,
+					    const struct cpumask *m)
 {
 	return -EINVAL;
 }

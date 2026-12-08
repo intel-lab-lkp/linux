@@ -452,6 +452,10 @@ int irq_update_affinity_desc(unsigned int irq, struct irq_affinity_desc *affinit
 		}
 
 		cpumask_copy(desc->irq_common_data.affinity, &affinity->mask);
+		if (!affinity->is_managed)
+			irq_affinity_set_auto(desc);
+		else
+			irq_affinity_clr_auto(desc);
 
 		/* Restore the activation state */
 		if (activated)
@@ -461,16 +465,58 @@ int irq_update_affinity_desc(unsigned int irq, struct irq_affinity_desc *affinit
 	return -EINVAL;
 }
 
+enum irq_affinity_origin {
+	IRQ_AFFINITY_SET_AUTO,
+	IRQ_AFFINITY_RESTORE_AUTO,
+	IRQ_AFFINITY_CLEAR_AUTO,
+};
+
 static int __irq_set_affinity(unsigned int irq, const struct cpumask *mask,
-			      bool force)
+			      bool force, enum irq_affinity_origin origin)
 {
 	struct irq_desc *desc = irq_to_desc(irq);
+	bool old_auto;
+	int ret;
 
 	if (!desc)
 		return -EINVAL;
 
 	guard(raw_spinlock_irqsave)(&desc->lock);
-	return irq_set_affinity_locked(irq_desc_get_irq_data(desc), mask, force);
+	old_auto = irq_affinity_is_auto(desc);
+	switch (origin) {
+	case IRQ_AFFINITY_SET_AUTO:
+		/*
+		 * Managed interrupts never carry the automatic placement
+		 * bit: irq_update_affinity_desc() clears it when the
+		 * descriptor becomes managed, and a driver hint on an
+		 * MSI-X vector must not set it again.
+		 */
+		if (!irqd_affinity_is_managed(&desc->irq_data))
+			irq_affinity_set_auto(desc);
+		break;
+	case IRQ_AFFINITY_RESTORE_AUTO:
+		/*
+		 * Leave the provenance alone.  Restoring a recorded
+		 * automatic placement must not turn an explicit pin which
+		 * was set in the meantime back into automatic placement:
+		 * a /proc/irq/N/smp_affinity write stays authoritative
+		 * across a device reset.  The bit is already set when the
+		 * placement is still automatic, so there is nothing to do.
+		 */
+		break;
+	case IRQ_AFFINITY_CLEAR_AUTO:
+		irq_affinity_clr_auto(desc);
+		break;
+	}
+
+	ret = irq_set_affinity_locked(irq_desc_get_irq_data(desc), mask, force);
+	if (ret) {
+		if (old_auto)
+			irq_affinity_set_auto(desc);
+		else
+			irq_affinity_clr_auto(desc);
+	}
+	return ret;
 }
 
 /**
@@ -479,12 +525,44 @@ static int __irq_set_affinity(unsigned int irq, const struct cpumask *mask,
  * @cpumask:	cpumask
  *
  * Fails if cpumask does not contain an online CPU
+ *
+ * The affinity is recorded as an explicit request.  Runtime IRQ
+ * isolation still subtracts the runtime-isolated CPUs from the mask the
+ * chip is programmed with while the request keeps another online
+ * target; the request itself remains the last resort and is never
+ * widened to CPUs outside it.  This is the safe default for a driver
+ * which needs the interrupt on one specific CPU, for example an uncore
+ * PMU which must be served by the CPU attached to the unit.  A driver
+ * which binds a queue for load spreading uses
+ * irq_set_affinity_and_hint() instead, which keeps the placement
+ * automatic.
  */
 int irq_set_affinity(unsigned int irq, const struct cpumask *cpumask)
 {
-	return __irq_set_affinity(irq, cpumask, false);
+	return __irq_set_affinity(irq, cpumask, false, IRQ_AFFINITY_CLEAR_AUTO);
 }
 EXPORT_SYMBOL_GPL(irq_set_affinity);
+
+/**
+ * irq_restore_affinity_auto - Restore a recorded irq affinity
+ * @irq:	Interrupt to set affinity
+ * @cpumask:	cpumask
+ *
+ * Same as irq_set_affinity(), but leaves the placement provenance
+ * alone: an interrupt which is still automatically placed stays
+ * automatic, and an explicit pin stays explicit.  It is for core code
+ * which restores a placement it recorded on a driver's behalf, for
+ * example after a device reset; it does not turn an administrator's
+ * /proc/irq/N/smp_affinity write into an automatic placement.
+ *
+ * Not exported: it is core-only, not for drivers themselves.  A driver
+ * which wants automatic placement uses irq_set_affinity_and_hint().
+ */
+int irq_restore_affinity_auto(unsigned int irq, const struct cpumask *cpumask)
+{
+	return __irq_set_affinity(irq, cpumask, false,
+				  IRQ_AFFINITY_RESTORE_AUTO);
+}
 
 /**
  * irq_force_affinity - Force the irq affinity of a given irq
@@ -499,11 +577,12 @@ EXPORT_SYMBOL_GPL(irq_set_affinity);
  */
 int irq_force_affinity(unsigned int irq, const struct cpumask *cpumask)
 {
-	return __irq_set_affinity(irq, cpumask, true);
+	return __irq_set_affinity(irq, cpumask, true, IRQ_AFFINITY_CLEAR_AUTO);
 }
 EXPORT_SYMBOL_GPL(irq_force_affinity);
 
-int __irq_apply_affinity_hint(unsigned int irq, const struct cpumask *m, bool setaffinity)
+int __irq_apply_affinity_hint(unsigned int irq, const struct cpumask *m,
+			      bool setaffinity)
 {
 	int ret = -EINVAL;
 
@@ -512,8 +591,8 @@ int __irq_apply_affinity_hint(unsigned int irq, const struct cpumask *m, bool se
 		ret = 0;
 	}
 
-	if (!ret && m && setaffinity)
-		__irq_set_affinity(irq, m, false);
+	if (!ret && setaffinity && m)
+		__irq_set_affinity(irq, m, false, IRQ_AFFINITY_SET_AUTO);
 	return ret;
 }
 EXPORT_SYMBOL_GPL(__irq_apply_affinity_hint);
@@ -595,6 +674,8 @@ int irq_setup_affinity(struct irq_desc *desc)
 {
 	struct cpumask *set = irq_default_affinity;
 	int node = irq_desc_get_node(desc);
+	bool old_auto, set_auto;
+	int ret;
 
 	static DEFINE_RAW_SPINLOCK(mask_lock);
 	static struct cpumask mask;
@@ -628,7 +709,20 @@ int irq_setup_affinity(struct irq_desc *desc)
 		if (cpumask_intersects(&mask, nodemask))
 			cpumask_and(&mask, &mask, nodemask);
 	}
-	return irq_do_set_affinity(&desc->irq_data, &mask, false);
+	/*
+	 * Read IRQD_AFFINITY_SET after the block above: it may have been
+	 * cleared because the requested targets are offline, in which case
+	 * this placement is automatic again.
+	 */
+	old_auto = irq_affinity_is_auto(desc);
+	set_auto = !irqd_has_set(&desc->irq_data, IRQD_AFFINITY_SET) &&
+		   !irqd_affinity_is_managed(&desc->irq_data);
+	if (set_auto)
+		irq_affinity_set_auto(desc);
+	ret = irq_do_set_affinity(&desc->irq_data, &mask, false);
+	if (ret && set_auto && !old_auto)
+		irq_affinity_clr_auto(desc);
+	return ret;
 }
 #else
 /* Wrapper for ALPHA specific affinity selector magic */
