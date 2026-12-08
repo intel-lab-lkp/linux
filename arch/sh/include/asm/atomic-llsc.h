@@ -17,7 +17,7 @@
  */
 
 #define ATOMIC_OP(op)							\
-static inline void arch_atomic_##op(int i, atomic_t *v)			\
+static __always_inline void arch_atomic_##op(int i, atomic_t *v)	\
 {									\
 	unsigned long tmp;						\
 									\
@@ -32,7 +32,8 @@ static inline void arch_atomic_##op(int i, atomic_t *v)			\
 }
 
 #define ATOMIC_OP_RETURN(op)						\
-static inline int arch_atomic_##op##_return(int i, atomic_t *v)		\
+static __always_inline int						\
+arch_atomic_##op##_return(int i, atomic_t *v)				\
 {									\
 	unsigned long temp;						\
 									\
@@ -50,7 +51,7 @@ static inline int arch_atomic_##op##_return(int i, atomic_t *v)		\
 }
 
 #define ATOMIC_FETCH_OP(op)						\
-static inline int arch_atomic_fetch_##op(int i, atomic_t *v)		\
+static __always_inline int arch_atomic_fetch_##op(int i, atomic_t *v)	\
 {									\
 	unsigned long res, temp;					\
 									\

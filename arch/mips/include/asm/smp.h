@@ -23,7 +23,7 @@ extern cpumask_t cpu_sibling_map[];
 extern cpumask_t cpu_core_map[];
 extern cpumask_t cpu_foreign_map[];
 
-static inline int raw_smp_processor_id(void)
+static __always_inline int raw_smp_processor_id(void)
 {
 #if defined(__VDSO__)
 	extern int vdso_smp_processor_id(void)

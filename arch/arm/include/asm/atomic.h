@@ -34,7 +34,7 @@
  */
 
 #define ATOMIC_OP(op, c_op, asm_op)					\
-static inline void arch_atomic_##op(int i, atomic_t *v)			\
+static __always_inline void arch_atomic_##op(int i, atomic_t *v)	\
 {									\
 	unsigned long tmp;						\
 	int result;							\
@@ -52,7 +52,8 @@ static inline void arch_atomic_##op(int i, atomic_t *v)			\
 }									\
 
 #define ATOMIC_OP_RETURN(op, c_op, asm_op)				\
-static inline int arch_atomic_##op##_return_relaxed(int i, atomic_t *v)	\
+static __always_inline int						\
+arch_atomic_##op##_return_relaxed(int i, atomic_t *v)			\
 {									\
 	unsigned long tmp;						\
 	int result;							\
@@ -73,7 +74,8 @@ static inline int arch_atomic_##op##_return_relaxed(int i, atomic_t *v)	\
 }
 
 #define ATOMIC_FETCH_OP(op, c_op, asm_op)				\
-static inline int arch_atomic_fetch_##op##_relaxed(int i, atomic_t *v)	\
+static __always_inline int						\
+arch_atomic_fetch_##op##_relaxed(int i, atomic_t *v)			\
 {									\
 	unsigned long tmp;						\
 	int result, val;						\
@@ -103,7 +105,7 @@ static inline int arch_atomic_fetch_##op##_relaxed(int i, atomic_t *v)	\
 #define arch_atomic_fetch_or_relaxed		arch_atomic_fetch_or_relaxed
 #define arch_atomic_fetch_xor_relaxed		arch_atomic_fetch_xor_relaxed
 
-static inline int arch_atomic_cmpxchg_relaxed(atomic_t *ptr, int old, int new)
+static __always_inline int arch_atomic_cmpxchg_relaxed(atomic_t *ptr, int old, int new)
 {
 	int oldval;
 	unsigned long res;
@@ -125,7 +127,7 @@ static inline int arch_atomic_cmpxchg_relaxed(atomic_t *ptr, int old, int new)
 }
 #define arch_atomic_cmpxchg_relaxed		arch_atomic_cmpxchg_relaxed
 
-static inline int arch_atomic_fetch_add_unless(atomic_t *v, int a, int u)
+static __always_inline int arch_atomic_fetch_add_unless(atomic_t *v, int a, int u)
 {
 	int oldval, newval;
 	unsigned long tmp;
@@ -160,7 +162,7 @@ static inline int arch_atomic_fetch_add_unless(atomic_t *v, int a, int u)
 #endif
 
 #define ATOMIC_OP(op, c_op, asm_op)					\
-static inline void arch_atomic_##op(int i, atomic_t *v)			\
+static __always_inline void arch_atomic_##op(int i, atomic_t *v)	\
 {									\
 	unsigned long flags;						\
 									\
@@ -170,7 +172,8 @@ static inline void arch_atomic_##op(int i, atomic_t *v)			\
 }									\
 
 #define ATOMIC_OP_RETURN(op, c_op, asm_op)				\
-static inline int arch_atomic_##op##_return(int i, atomic_t *v)		\
+static __always_inline int						\
+arch_atomic_##op##_return(int i, atomic_t *v)				\
 {									\
 	unsigned long flags;						\
 	int val;							\
@@ -184,7 +187,7 @@ static inline int arch_atomic_##op##_return(int i, atomic_t *v)		\
 }
 
 #define ATOMIC_FETCH_OP(op, c_op, asm_op)				\
-static inline int arch_atomic_fetch_##op(int i, atomic_t *v)		\
+static __always_inline int arch_atomic_fetch_##op(int i, atomic_t *v)	\
 {									\
 	unsigned long flags;						\
 	int val;							\
@@ -207,7 +210,7 @@ static inline int arch_atomic_fetch_##op(int i, atomic_t *v)		\
 #define arch_atomic_fetch_or			arch_atomic_fetch_or
 #define arch_atomic_fetch_xor			arch_atomic_fetch_xor
 
-static inline int arch_atomic_cmpxchg(atomic_t *v, int old, int new)
+static __always_inline int arch_atomic_cmpxchg(atomic_t *v, int old, int new)
 {
 	int ret;
 	unsigned long flags;
@@ -257,7 +260,7 @@ typedef struct {
 #define ATOMIC64_INIT(i) { (i) }
 
 #ifdef CONFIG_ARM_LPAE
-static inline s64 arch_atomic64_read(const atomic64_t *v)
+static __always_inline s64 arch_atomic64_read(const atomic64_t *v)
 {
 	s64 result;
 
@@ -270,7 +273,7 @@ static inline s64 arch_atomic64_read(const atomic64_t *v)
 	return result;
 }
 
-static inline void arch_atomic64_set(atomic64_t *v, s64 i)
+static __always_inline void arch_atomic64_set(atomic64_t *v, s64 i)
 {
 	__asm__ __volatile__("@ atomic64_set\n"
 "	strd	%2, %H2, [%1]"
@@ -279,7 +282,7 @@ static inline void arch_atomic64_set(atomic64_t *v, s64 i)
 	);
 }
 #else
-static inline s64 arch_atomic64_read(const atomic64_t *v)
+static __always_inline s64 arch_atomic64_read(const atomic64_t *v)
 {
 	s64 result;
 
@@ -292,7 +295,7 @@ static inline s64 arch_atomic64_read(const atomic64_t *v)
 	return result;
 }
 
-static inline void arch_atomic64_set(atomic64_t *v, s64 i)
+static __always_inline void arch_atomic64_set(atomic64_t *v, s64 i)
 {
 	s64 tmp;
 
@@ -309,7 +312,7 @@ static inline void arch_atomic64_set(atomic64_t *v, s64 i)
 #endif
 
 #define ATOMIC64_OP(op, op1, op2)					\
-static inline void arch_atomic64_##op(s64 i, atomic64_t *v)		\
+static __always_inline void arch_atomic64_##op(s64 i, atomic64_t *v)	\
 {									\
 	s64 result;							\
 	unsigned long tmp;						\
@@ -328,7 +331,7 @@ static inline void arch_atomic64_##op(s64 i, atomic64_t *v)		\
 }									\
 
 #define ATOMIC64_OP_RETURN(op, op1, op2)				\
-static inline s64							\
+static __always_inline s64						\
 arch_atomic64_##op##_return_relaxed(s64 i, atomic64_t *v)		\
 {									\
 	s64 result;							\
@@ -351,7 +354,7 @@ arch_atomic64_##op##_return_relaxed(s64 i, atomic64_t *v)		\
 }
 
 #define ATOMIC64_FETCH_OP(op, op1, op2)					\
-static inline s64							\
+static __always_inline s64						\
 arch_atomic64_fetch_##op##_relaxed(s64 i, atomic64_t *v)		\
 {									\
 	s64 result, val;						\
@@ -408,7 +411,7 @@ ATOMIC64_OPS(xor, eor, eor)
 #undef ATOMIC64_OP_RETURN
 #undef ATOMIC64_OP
 
-static inline s64 arch_atomic64_cmpxchg_relaxed(atomic64_t *ptr, s64 old, s64 new)
+static __always_inline s64 arch_atomic64_cmpxchg_relaxed(atomic64_t *ptr, s64 old, s64 new)
 {
 	s64 oldval;
 	unsigned long res;
@@ -431,7 +434,7 @@ static inline s64 arch_atomic64_cmpxchg_relaxed(atomic64_t *ptr, s64 old, s64 ne
 }
 #define arch_atomic64_cmpxchg_relaxed	arch_atomic64_cmpxchg_relaxed
 
-static inline s64 arch_atomic64_xchg_relaxed(atomic64_t *ptr, s64 new)
+static __always_inline s64 arch_atomic64_xchg_relaxed(atomic64_t *ptr, s64 new)
 {
 	s64 result;
 	unsigned long tmp;
@@ -451,7 +454,7 @@ static inline s64 arch_atomic64_xchg_relaxed(atomic64_t *ptr, s64 new)
 }
 #define arch_atomic64_xchg_relaxed		arch_atomic64_xchg_relaxed
 
-static inline s64 arch_atomic64_dec_if_positive(atomic64_t *v)
+static __always_inline s64 arch_atomic64_dec_if_positive(atomic64_t *v)
 {
 	s64 result;
 	unsigned long tmp;
@@ -479,7 +482,7 @@ static inline s64 arch_atomic64_dec_if_positive(atomic64_t *v)
 }
 #define arch_atomic64_dec_if_positive arch_atomic64_dec_if_positive
 
-static inline s64 arch_atomic64_fetch_add_unless(atomic64_t *v, s64 a, s64 u)
+static __always_inline s64 arch_atomic64_fetch_add_unless(atomic64_t *v, s64 a, s64 u)
 {
 	s64 oldval, newval;
 	unsigned long tmp;

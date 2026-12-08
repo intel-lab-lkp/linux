@@ -117,7 +117,7 @@ static inline void prefetch(const void *ptr)
 
 #if __LINUX_ARM_ARCH__ >= 7 && defined(CONFIG_SMP)
 #define ARCH_HAS_PREFETCHW
-static inline void prefetchw(const void *ptr)
+static __always_inline void prefetchw(const void *ptr)
 {
 	__asm__ __volatile__(
 		".arch_extension	mp\n"
