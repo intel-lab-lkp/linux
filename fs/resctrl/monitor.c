@@ -71,6 +71,13 @@ static u32 *closid_num_dirty_rmid;
 static unsigned int rmid_limbo_count;
 
 /*
+ * @limbo_cdp_enabled - True if the RMIDs in limbo were placed there while CDP
+ *     was enabled. Only used when CONFIG_RESCTRL_RMID_DEPENDS_ON_CLOSID is
+ *     defined.
+ */
+static bool limbo_cdp_enabled;
+
+/*
  * @rmid_entry - The entry in the limbo and free lists.
  */
 static struct rmid_entry	*rmid_ptrs;
@@ -1032,6 +1039,13 @@ int setup_rmid_lru_list(void)
 	if (rmid_ptrs)
 		return 0;
 
+	if (IS_ENABLED(CONFIG_RESCTRL_RMID_DEPENDS_ON_CLOSID)) {
+		struct rdt_resource *res;
+
+		for_each_rdt_resource(res)
+			limbo_cdp_enabled |= resctrl_arch_get_cdp_enabled(res->rid);
+	}
+
 	idx_limit = resctrl_arch_system_num_rmid_idx();
 	rmid_ptrs = kzalloc_objs(struct rmid_entry, idx_limit);
 	if (!rmid_ptrs)
@@ -1058,11 +1072,45 @@ int setup_rmid_lru_list(void)
 	return 0;
 }
 
+/*
+ * A change of the CDP state changes how every RMID is read, so any RMID, free
+ * or in limbo, may now count cache lines left by another. Put every RMID that
+ * can be allocated in limbo. The others can neither be read nor allocated
+ * until the CDP state changes back. Without a resource that can allocate, only
+ * the default CLOSID is used.
+ */
+static void limbo_redirty_all(struct rdt_resource *r)
+{
+	u32 num_closid = resctrl_arch_alloc_capable() ? closids_supported() : 1;
+	struct rmid_entry *entry, *tmp;
+	struct rdt_l3_mon_domain *d;
+
+	lockdep_assert_cpus_held();
+	lockdep_assert_held(&rdtgroup_mutex);
+
+	/* Only the default group exists, so this frees every other RMID. */
+	list_for_each_entry_rcu(d, &r->mon_domains, hdr.list, lockdep_is_cpus_held())
+		release_limbo_rmids(d);
+
+	/* The walk below relies on every RMID being on the free list. */
+	WARN_ON_ONCE(rmid_limbo_count);
+
+	/* Skip the default RMID, which stays allocated. */
+	list_for_each_entry_safe(entry, tmp, &rmid_free_lru, list) {
+		if (entry->closid >= num_closid)
+			continue;
+
+		list_del(&entry->list);
+		limbo_add_entry(entry);
+	}
+}
+
 /**
  * cqm_resume_limbo_handler() - Restart the limbo handler after a mount.
  *
  * The limbo handler stops while resctrl is unmounted. Restart it on every
- * domain that still has RMIDs in limbo.
+ * domain that still has RMIDs in limbo, after checking every RMID again if
+ * the mount changed how they are read.
  */
 void cqm_resume_limbo_handler(void)
 {
@@ -1075,16 +1123,30 @@ void cqm_resume_limbo_handler(void)
 	if (!r->mon_capable || !resctrl_is_mon_event_enabled(QOS_L3_OCCUP_EVENT_ID))
 		return;
 
-	list_for_each_entry_rcu(d, &r->mon_domains, hdr.list, lockdep_is_cpus_held()) {
-		if (!has_busy_rmid(d))
-			continue;
+	/*
+	 * Only MPAM selects CONFIG_RESCTRL_RMID_DEPENDS_ON_CLOSID. Its CDP
+	 * emulation gives every CLOSID two PARTIDs in every MSC as soon as
+	 * CDP is enabled on any resource, so CDP enabled on the L2 alone also
+	 * changes how the L3 monitors read an RMID. Check the CDP state of
+	 * every resource to accommodate that.
+	 */
+	if (IS_ENABLED(CONFIG_RESCTRL_RMID_DEPENDS_ON_CLOSID)) {
+		struct rdt_resource *res;
+		bool cdp_enabled = false;
 
-		/*
-		 * The unmount may have left the worker queued. Cancel it so
-		 * it is queued again on a CPU picked now.
-		 */
+		for_each_rdt_resource(res)
+			cdp_enabled |= resctrl_arch_get_cdp_enabled(res->rid);
+
+		if (cdp_enabled != limbo_cdp_enabled)
+			limbo_redirty_all(r);
+		limbo_cdp_enabled = cdp_enabled;
+	}
+
+	list_for_each_entry_rcu(d, &r->mon_domains, hdr.list, lockdep_is_cpus_held()) {
+		/* Drop any worker the unmount left queued. */
 		cancel_delayed_work(&d->cqm_limbo);
-		cqm_setup_limbo_handler(d, 0, RESCTRL_PICK_ANY_CPU);
+		if (has_busy_rmid(d))
+			cqm_setup_limbo_handler(d, 0, RESCTRL_PICK_ANY_CPU);
 	}
 }
 
