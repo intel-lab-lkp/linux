@@ -91,6 +91,21 @@ static inline void seq_commit(struct seq_file *m, int num)
 }
 
 /**
+ * seq_set_initial_size - set the size of the first buffer
+ * @m: the seq_file handle
+ * @size: buffer size in bytes
+ *
+ * For ->show() methods that want at least @size bytes of buffer from the
+ * start.  Call it from ->open().  The buffer is still allocated by the
+ * first read or seek.  No effect once the buffer has been allocated.
+ */
+static inline void seq_set_initial_size(struct seq_file *m, size_t size)
+{
+	if (!m->buf)
+		m->size = size;
+}
+
+/**
  * seq_setwidth - set padding width
  * @m: the seq_file handle
  * @size: the max number of bytes to pad.

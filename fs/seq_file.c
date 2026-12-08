@@ -39,6 +39,14 @@ static void *seq_buf_alloc(unsigned long size)
 	return kvmalloc(size, GFP_KERNEL_ACCOUNT);
 }
 
+static char *seq_alloc_first_buf(struct seq_file *m)
+{
+	if (!m->size)
+		m->size = PAGE_SIZE;
+	m->buf = seq_buf_alloc(m->size);
+	return m->buf;
+}
+
 /**
  *	seq_open -	initialize sequential file
  *	@file: file we initialize
@@ -99,11 +107,8 @@ static int traverse(struct seq_file *m, loff_t offset)
 	if (!offset)
 		return 0;
 
-	if (!m->buf) {
-		m->buf = seq_buf_alloc(m->size = PAGE_SIZE);
-		if (!m->buf)
-			return -ENOMEM;
-	}
+	if (!m->buf && !seq_alloc_first_buf(m))
+		return -ENOMEM;
 	p = m->op->start(m, &m->index);
 	while (p) {
 		error = PTR_ERR(p);
@@ -137,7 +142,11 @@ Eoverflow:
 	kvfree(m->buf);
 	m->count = 0;
 	m->buf = seq_buf_alloc(m->size <<= 1);
-	return !m->buf ? -ENOMEM : -EAGAIN;
+	if (!m->buf) {
+		m->size = 0;
+		return -ENOMEM;
+	}
+	return -EAGAIN;
 }
 
 /**
@@ -207,11 +216,8 @@ ssize_t seq_read_iter(struct kiocb *iocb, struct iov_iter *iter)
 	}
 
 	/* grab buffer if we didn't have one */
-	if (!m->buf) {
-		m->buf = seq_buf_alloc(m->size = PAGE_SIZE);
-		if (!m->buf)
-			goto Enomem;
-	}
+	if (!m->buf && !seq_alloc_first_buf(m))
+		goto Enomem;
 	// something left in the buffer - copy it out first
 	if (m->count) {
 		n = copy_to_iter(m->buf + m->from, m->count, iter);
@@ -244,8 +250,10 @@ ssize_t seq_read_iter(struct kiocb *iocb, struct iov_iter *iter)
 		kvfree(m->buf);
 		m->count = 0;
 		m->buf = seq_buf_alloc(m->size <<= 1);
-		if (!m->buf)
+		if (!m->buf) {
+			m->size = 0;
 			goto Enomem;
+		}
 		p = m->op->start(m, &m->index);
 	}
 	// EOF or an error

@@ -79,6 +79,12 @@ static int sysfs_kf_seq_show(struct seq_file *sf, void *v)
 	return 0;
 }
 
+static int sysfs_kf_seq_open(struct kernfs_open_file *of)
+{
+	seq_set_initial_size(of->seq_file, PAGE_SIZE);
+	return 0;
+}
+
 static ssize_t sysfs_kf_bin_read(struct kernfs_open_file *of, char *buf,
 				 size_t count, loff_t pos)
 {
@@ -224,6 +230,7 @@ static const struct kernfs_ops sysfs_file_kfops_empty = {
 };
 
 static const struct kernfs_ops sysfs_file_kfops_ro = {
+	.open		= sysfs_kf_seq_open,
 	.seq_show	= sysfs_kf_seq_show,
 };
 
@@ -232,6 +239,7 @@ static const struct kernfs_ops sysfs_file_kfops_wo = {
 };
 
 static const struct kernfs_ops sysfs_file_kfops_rw = {
+	.open		= sysfs_kf_seq_open,
 	.seq_show	= sysfs_kf_seq_show,
 	.write		= sysfs_kf_write,
 };
@@ -253,6 +261,7 @@ static const struct kernfs_ops sysfs_prealloc_kfops_rw = {
 };
 
 static const struct kernfs_ops sysfs_no_splice_kfops_ro = {
+	.open		= sysfs_kf_seq_open,
 	.seq_show	= sysfs_kf_seq_show,
 	.no_splice	= true,
 };
@@ -263,6 +272,7 @@ static const struct kernfs_ops sysfs_no_splice_kfops_wo = {
 };
 
 static const struct kernfs_ops sysfs_no_splice_kfops_rw = {
+	.open		= sysfs_kf_seq_open,
 	.seq_show	= sysfs_kf_seq_show,
 	.write		= sysfs_kf_write,
 	.no_splice	= true,
