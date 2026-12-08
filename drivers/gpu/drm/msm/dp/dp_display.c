@@ -418,8 +418,16 @@ static int msm_dp_hpd_plug_handle(struct msm_dp_display_private *dp)
 
 	guard(mutex)(&dp->plugged_lock);
 
-	if (dp->plugged)
-		return 0;
+	if (dp->plugged) {
+		/* EDID dropped by the probe helper, e.g. forced off: read it again */
+		if (dp->msm_dp_display.connector->edid_blob_ptr)
+			return 0;
+
+		msm_dp_aux_enable_xfers(dp->aux, true);
+		msm_dp_display_host_phy_init(dp);
+
+		return msm_dp_display_process_hpd_high(dp);
+	}
 
 	ret = pm_runtime_resume_and_get(&pdev->dev);
 	if (ret) {
