@@ -225,8 +225,6 @@ static void mwifiex_init_adapter(struct mwifiex_adapter *adapter)
 	adapter->event_received = false;
 	adapter->data_received = false;
 	adapter->assoc_resp_received = false;
-	adapter->priv_link_lost = NULL;
-	adapter->host_mlme_link_lost = false;
 
 	clear_bit(MWIFIEX_SURPRISE_REMOVED, &adapter->work_flags);
 
@@ -446,6 +444,7 @@ int mwifiex_init_lock_list(struct mwifiex_adapter *adapter)
 
 	skb_queue_head_init(&adapter->rx_data_q);
 	skb_queue_head_init(&adapter->tx_data_q);
+	skb_queue_head_init(&adapter->host_mlme_rx_q);
 
 	for (i = 0; i < adapter->priv_num; ++i) {
 		INIT_LIST_HEAD(&adapter->bss_prio_tbl[i].bss_prio_head);

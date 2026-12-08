@@ -550,6 +550,8 @@ static void mwifiex_terminate_workqueue(struct mwifiex_adapter *adapter)
 
 	if (host_mlme_workqueue)
 		destroy_workqueue(host_mlme_workqueue);
+
+	skb_queue_purge(&adapter->host_mlme_rx_q);
 }
 
 /*
@@ -1400,25 +1402,40 @@ static void mwifiex_host_mlme_work_queue(struct work_struct *work)
 {
 	struct mwifiex_adapter *adapter =
 		container_of(work, struct mwifiex_adapter, host_mlme_work);
+	struct mwifiex_private *priv;
+	struct ieee80211_mgmt *mgmt;
+	struct mwifiex_rxinfo *rx_info;
+	struct sk_buff *skb;
 
 	if (test_bit(MWIFIEX_SURPRISE_REMOVED, &adapter->work_flags))
 		return;
-
-	/* Check for host mlme disconnection */
-	if (adapter->host_mlme_link_lost) {
-		if (adapter->priv_link_lost) {
-			mwifiex_reset_connect_state(adapter->priv_link_lost,
-						    WLAN_REASON_DEAUTH_LEAVING,
-						    true);
-			adapter->priv_link_lost = NULL;
-		}
-		adapter->host_mlme_link_lost = false;
-	}
 
 	/* Check for host mlme Assoc Resp */
 	if (adapter->assoc_resp_received) {
 		mwifiex_process_assoc_resp(adapter);
 		adapter->assoc_resp_received = false;
+	}
+
+	skb = skb_dequeue(&adapter->host_mlme_rx_q);
+	while (skb) {
+		rx_info = MWIFIEX_SKB_RXCB(skb);
+		priv = mwifiex_get_priv_by_id(adapter, rx_info->bss_num,
+					      rx_info->bss_type);
+		mgmt = (struct ieee80211_mgmt *)skb->data;
+		if (priv && priv->netdev) {
+			wiphy_lock(priv->wdev.wiphy);
+			/* The link may have been torn down since rx */
+			if (ieee80211_is_auth(mgmt->frame_control) ||
+			    (priv->wdev.connected &&
+			     ether_addr_equal(priv->wdev.u.client.connected_addr,
+					      mgmt->bssid))) {
+				cfg80211_rx_mlme_mgmt(priv->netdev, skb->data,
+						      skb->len);
+			}
+			wiphy_unlock(priv->wdev.wiphy);
+		}
+		dev_kfree_skb_any(skb);
+		skb = skb_dequeue(&adapter->host_mlme_rx_q);
 	}
 }
 

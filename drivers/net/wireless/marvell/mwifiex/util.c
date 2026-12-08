@@ -359,6 +359,31 @@ mwifiex_parse_mgmt_packet(struct mwifiex_private *priv, u8 *payload, u16 len,
 	return 0;
 }
 
+/*
+ * cfg80211 handles auth/deauth/disassoc frames by issuing synchronous
+ * firmware commands (e.g. key deletion), which only mwifiex_main_process()
+ * can send. Hand STA frames over to the host mlme work instead.
+ */
+static void mwifiex_queue_host_mlme_rx(struct mwifiex_private *priv,
+				       const u8 *buf, u16 len)
+{
+	struct mwifiex_rxinfo *rx_info;
+	struct sk_buff *skb;
+
+	skb = dev_alloc_skb(len);
+	if (!skb)
+		return;
+
+	skb_put_data(skb, buf, len);
+	rx_info = MWIFIEX_SKB_RXCB(skb);
+	memset(rx_info, 0, sizeof(*rx_info));
+	rx_info->bss_num = priv->bss_num;
+	rx_info->bss_type = priv->bss_type;
+
+	skb_queue_tail(&priv->adapter->host_mlme_rx_q, skb);
+	mwifiex_queue_host_mlme_work(priv->adapter);
+}
+
 /* This function sends deauth packet to the kernel. */
 void mwifiex_host_mlme_disconnect(struct mwifiex_private *priv,
 				  u16 reason_code, u8 *sa)
@@ -387,9 +412,7 @@ void mwifiex_host_mlme_disconnect(struct mwifiex_private *priv,
 	}
 
 	if (GET_BSS_ROLE(priv) != MWIFIEX_BSS_ROLE_UAP) {
-		wiphy_lock(priv->wdev.wiphy);
-		cfg80211_rx_mlme_mgmt(priv->netdev, frame_buf, 26);
-		wiphy_unlock(priv->wdev.wiphy);
+		mwifiex_queue_host_mlme_rx(priv, frame_buf, 26);
 	} else {
 		cfg80211_rx_mgmt(&priv->wdev,
 				 priv->bss_chandef.chan->center_freq,
@@ -484,9 +507,7 @@ mwifiex_process_mgmt_packet(struct mwifiex_private *priv,
 			}
 		}
 
-		wiphy_lock(priv->wdev.wiphy);
-		cfg80211_rx_mlme_mgmt(priv->netdev, skb->data, pkt_len);
-		wiphy_unlock(priv->wdev.wiphy);
+		mwifiex_queue_host_mlme_rx(priv, skb->data, pkt_len);
 	}
 
 	if (priv->adapter->host_mlme_enabled &&
