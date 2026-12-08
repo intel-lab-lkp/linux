@@ -22,6 +22,8 @@
  *
  */
 
+#include <linux/iopoll.h>
+
 #include "../i915_selftest.h"
 
 #include "gt/intel_gt.h"
@@ -259,7 +261,7 @@ static int live_forcewake_ops(void *arg)
 		}
 
 		/* We then expect the read to return 0 outside of the fw */
-		if (wait_for(readl(reg) == 0, 100)) {
+		if (readl_poll_timeout(reg, val, val == 0, 1000, 100 * 1000)) {
 			pr_err("%s:%s=%0x, fw_domains 0x%x still up after 100ms!\n",
 			       engine->name, r->name, readl(reg), fw_domains);
 			err = -ETIMEDOUT;

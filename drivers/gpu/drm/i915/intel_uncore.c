@@ -36,7 +36,6 @@
 #include "i915_iosf_mbi.h"
 #include "i915_reg.h"
 #include "i915_vgpu.h"
-#include "i915_wait_util.h"
 #include "i915_mmio_range.h"
 #include "intel_uncore_trace.h"
 
@@ -132,8 +131,11 @@ __wait_for_ack(const struct intel_uncore_forcewake_domain *d,
 	       const u32 ack,
 	       const u32 value)
 {
-	return wait_for_atomic((fw_ack(d) & ack) == value,
-			       FORCEWAKE_ACK_TIMEOUT_MS);
+	u32 reg_value;
+
+	return poll_timeout_us_atomic(reg_value = fw_ack(d),
+				      (reg_value & ack) == value,
+				      1, FORCEWAKE_ACK_TIMEOUT_MS * 1000, false);
 }
 
 static inline int
@@ -346,12 +348,16 @@ static inline u32 gt_thread_status(struct intel_uncore *uncore)
 
 static void __gen6_gt_wait_for_thread_c0(struct intel_uncore *uncore)
 {
+	u32 thread_status;
+
 	/*
 	 * w/a for a sporadic read returning 0 by waiting for the GT
 	 * thread to wake up.
 	 */
 	drm_WARN_ONCE(&uncore->i915->drm,
-		      wait_for_atomic_us(gt_thread_status(uncore) == 0, 5000),
+		      poll_timeout_us_atomic(thread_status = gt_thread_status(uncore),
+					     thread_status == 0,
+					     1, 5000, false),
 		      "GT thread status wait timed out\n");
 }
 
@@ -403,6 +409,7 @@ static inline u32 fifo_free_entries(struct intel_uncore *uncore)
 static void __gen6_gt_wait_for_fifo(struct intel_uncore *uncore)
 {
 	u32 n;
+	int ret;
 
 	/* On VLV, FIFO will be shared by both SW and HW.
 	 * So, we need to read the FREE_ENTRIES everytime */
@@ -412,9 +419,10 @@ static void __gen6_gt_wait_for_fifo(struct intel_uncore *uncore)
 		n = uncore->fifo_count;
 
 	if (n <= GT_FIFO_NUM_RESERVED_ENTRIES) {
-		if (wait_for_atomic((n = fifo_free_entries(uncore)) >
-				    GT_FIFO_NUM_RESERVED_ENTRIES,
-				    GT_FIFO_TIMEOUT_MS)) {
+		ret = poll_timeout_us_atomic(n = fifo_free_entries(uncore),
+					     n > GT_FIFO_NUM_RESERVED_ENTRIES,
+					     1, GT_FIFO_TIMEOUT_MS * 1000, false);
+		if (ret) {
 			drm_dbg(&uncore->i915->drm,
 				"GT_FIFO timeout, entries: %u\n", n);
 			return;
@@ -2335,6 +2343,7 @@ static int uncore_forcewake_init(struct intel_uncore *uncore)
 static int sanity_check_mmio_access(struct intel_uncore *uncore)
 {
 	struct drm_i915_private *i915 = uncore->i915;
+	u32 val;
 
 	if (GRAPHICS_VER(i915) < 8)
 		return 0;
@@ -2353,8 +2362,8 @@ static int sanity_check_mmio_access(struct intel_uncore *uncore)
 	 * If MMIO isn't working, we'll wait up to 2 seconds to see if it
 	 * recovers, then give up.
 	 */
-#define COND (__raw_uncore_read32(uncore, FORCEWAKE_MT) != ~0)
-	if (wait_for(COND, 2000) == -ETIMEDOUT) {
+	if (poll_timeout_us(val = __raw_uncore_read32(uncore, FORCEWAKE_MT),
+			    val != ~0, 1000, 2000 * 1000, false) == -ETIMEDOUT) {
 		drm_err(&i915->drm, "Device is non-operational; MMIO access returns 0xFFFFFFFF!\n");
 		return -EIO;
 	}
