@@ -578,7 +578,7 @@ int iavf_add_ether_addrs(struct iavf_adapter *adapter)
 	spin_lock_bh(&adapter->mac_vlan_list_lock);
 
 	list_for_each_entry(f, &adapter->mac_filter_list, list) {
-		if (f->add)
+		if (f->add && !f->remove)
 			count++;
 	}
 	if (!count) {
@@ -606,7 +606,7 @@ int iavf_add_ether_addrs(struct iavf_adapter *adapter)
 	veal->vsi_id = adapter->vsi_res->vsi_id;
 	veal->num_elements = count;
 	list_for_each_entry(f, &adapter->mac_filter_list, list) {
-		if (f->add) {
+		if (f->add && !f->remove) {
 			ether_addr_copy(veal->list[i].addr, f->macaddr);
 			iavf_set_mac_addr_type(&veal->list[i], f);
 			i++;
@@ -621,12 +621,28 @@ int iavf_add_ether_addrs(struct iavf_adapter *adapter)
 	spin_unlock_bh(&adapter->mac_vlan_list_lock);
 
 	ret = iavf_send_pf_msg(adapter, VIRTCHNL_OP_ADD_ETH_ADDR, (u8 *)veal, len);
-	kfree(veal);
 	if (ret) {
-		dev_err(&adapter->pdev->dev,
-			"Unable to send ADD_ETH_ADDR message to PF, error %d\n", ret);
+		/* Preserve the unsent batch for recovery retries. */
+		spin_lock_bh(&adapter->mac_vlan_list_lock);
+		list_for_each_entry(f, &adapter->mac_filter_list, list) {
+			/* Failed primary changes are rolled back by ndo_set_mac. */
+			if (f->is_primary &&
+			    !ether_addr_equal(f->macaddr, adapter->netdev->dev_addr))
+				continue;
+			for (i = 0; i < count; i++) {
+				if (ether_addr_equal(f->macaddr, veal->list[i].addr)) {
+					f->add = true;
+					break;
+				}
+			}
+		}
+		spin_unlock_bh(&adapter->mac_vlan_list_lock);
+		dev_err_ratelimited(&adapter->pdev->dev,
+				    "Unable to send ADD_ETH_ADDR message to PF, error %d\n",
+				    ret);
 		adapter->current_op = VIRTCHNL_OP_UNKNOWN;
 	}
+	kfree(veal);
 
 	return ret;
 }
