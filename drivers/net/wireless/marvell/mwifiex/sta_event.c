@@ -753,8 +753,7 @@ int mwifiex_process_sta_event(struct mwifiex_private *priv)
 			if (adapter->host_mlme_enabled) {
 				adapter->priv_link_lost = priv;
 				adapter->host_mlme_link_lost = true;
-				queue_work(adapter->host_mlme_workqueue,
-					   &adapter->host_mlme_work);
+				mwifiex_queue_host_mlme_work(adapter);
 			} else {
 				mwifiex_reset_connect_state(priv, reason_code,
 							    true);

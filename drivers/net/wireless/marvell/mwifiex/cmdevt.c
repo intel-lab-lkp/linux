@@ -194,7 +194,7 @@ static int mwifiex_dnld_cmd_to_fw(struct mwifiex_adapter *adapter,
 			    "DNLD_CMD: FW in reset state, ignore cmd %#x\n",
 			cmd_code);
 		mwifiex_recycle_cmd_node(adapter, cmd_node);
-		queue_work(adapter->workqueue, &adapter->main_work);
+		mwifiex_queue_main_work(adapter);
 		return -1;
 	}
 
@@ -663,7 +663,7 @@ int mwifiex_send_cmd(struct mwifiex_private *priv, u16 cmd_no,
 		mwifiex_queue_scan_cmd(priv, cmd_node);
 	} else {
 		mwifiex_insert_cmd_to_pending_q(adapter, cmd_node);
-		queue_work(adapter->workqueue, &adapter->main_work);
+		mwifiex_queue_main_work(adapter);
 		if (cmd_node->wait_q_enabled)
 			ret = mwifiex_wait_queue_complete(adapter, cmd_node);
 	}

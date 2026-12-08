@@ -152,23 +152,36 @@ void mwifiex_queue_main_work(struct mwifiex_adapter *adapter)
 	spin_lock_irqsave(&adapter->main_proc_lock, flags);
 	if (adapter->mwifiex_processing) {
 		adapter->more_task_flag = true;
-		spin_unlock_irqrestore(&adapter->main_proc_lock, flags);
-	} else {
-		spin_unlock_irqrestore(&adapter->main_proc_lock, flags);
+	} else if (adapter->workqueue &&
+		   !test_bit(MWIFIEX_SURPRISE_REMOVED, &adapter->work_flags)) {
 		queue_work(adapter->workqueue, &adapter->main_work);
 	}
+	spin_unlock_irqrestore(&adapter->main_proc_lock, flags);
 }
 EXPORT_SYMBOL_GPL(mwifiex_queue_main_work);
+
+/* Queue the host MLME work unless the workqueue is being torn down.
+ * Serialized against mwifiex_terminate_workqueue() via main_proc_lock.
+ */
+void mwifiex_queue_host_mlme_work(struct mwifiex_adapter *adapter)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&adapter->main_proc_lock, flags);
+	if (adapter->host_mlme_workqueue &&
+	    !test_bit(MWIFIEX_SURPRISE_REMOVED, &adapter->work_flags))
+		queue_work(adapter->host_mlme_workqueue,
+			   &adapter->host_mlme_work);
+	spin_unlock_irqrestore(&adapter->main_proc_lock, flags);
+}
 
 static void mwifiex_queue_rx_work(struct mwifiex_adapter *adapter)
 {
 	spin_lock_bh(&adapter->rx_proc_lock);
-	if (adapter->rx_processing) {
-		spin_unlock_bh(&adapter->rx_proc_lock);
-	} else {
-		spin_unlock_bh(&adapter->rx_proc_lock);
+	if (!adapter->rx_processing && adapter->rx_workqueue &&
+	    !test_bit(MWIFIEX_SURPRISE_REMOVED, &adapter->work_flags))
 		queue_work(adapter->rx_workqueue, &adapter->rx_work);
-	}
+	spin_unlock_bh(&adapter->rx_proc_lock);
 }
 
 static int mwifiex_process_rx(struct mwifiex_adapter *adapter)
@@ -509,20 +522,34 @@ static void mwifiex_free_adapter(struct mwifiex_adapter *adapter)
  */
 static void mwifiex_terminate_workqueue(struct mwifiex_adapter *adapter)
 {
-	if (adapter->workqueue) {
-		destroy_workqueue(adapter->workqueue);
-		adapter->workqueue = NULL;
-	}
+	struct workqueue_struct *workqueue, *rx_workqueue, *host_mlme_workqueue;
+	unsigned long flags;
 
-	if (adapter->rx_workqueue) {
-		destroy_workqueue(adapter->rx_workqueue);
-		adapter->rx_workqueue = NULL;
-	}
+	/* Detach the workqueues under the locks used by the queue helpers
+	 * before destroying them, so that concurrent TX / event / command
+	 * paths (e.g. hostapd sending a deauth during teardown) cannot call
+	 * queue_work() on a workqueue that is being destroyed.
+	 */
+	spin_lock_irqsave(&adapter->main_proc_lock, flags);
+	workqueue = adapter->workqueue;
+	adapter->workqueue = NULL;
+	host_mlme_workqueue = adapter->host_mlme_workqueue;
+	adapter->host_mlme_workqueue = NULL;
+	spin_unlock_irqrestore(&adapter->main_proc_lock, flags);
 
-	if (adapter->host_mlme_workqueue) {
-		destroy_workqueue(adapter->host_mlme_workqueue);
-		adapter->host_mlme_workqueue = NULL;
-	}
+	spin_lock_bh(&adapter->rx_proc_lock);
+	rx_workqueue = adapter->rx_workqueue;
+	adapter->rx_workqueue = NULL;
+	spin_unlock_bh(&adapter->rx_proc_lock);
+
+	if (workqueue)
+		destroy_workqueue(workqueue);
+
+	if (rx_workqueue)
+		destroy_workqueue(rx_workqueue);
+
+	if (host_mlme_workqueue)
+		destroy_workqueue(host_mlme_workqueue);
 }
 
 /*
