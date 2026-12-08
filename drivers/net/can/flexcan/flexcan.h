@@ -91,6 +91,7 @@ struct flexcan_priv {
 	struct device *dev;
 
 	struct flexcan_regs __iomem *regs;
+	struct flexcan_top_regs __iomem *top_regs;
 	struct flexcan_mb __iomem *tx_mb;
 	struct flexcan_mb __iomem *tx_mb_reserved;
 	u8 tx_mb_idx;
@@ -105,6 +106,7 @@ struct flexcan_priv {
 
 	struct clk *clk_ipg;
 	struct clk *clk_per;
+	struct clk *clk_core;
 	struct flexcan_devtype_data devtype_data;
 	struct regulator *reg_xceiver;
 	struct phy *transceiver;

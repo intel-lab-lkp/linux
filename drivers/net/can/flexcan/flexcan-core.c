@@ -205,6 +205,13 @@
 #define FLEXCAN_MB_CNT_LENGTH(x)	(((x) & 0xf) << 16)
 #define FLEXCAN_MB_CNT_TIMESTAMP(x)	((x) & 0xffff)
 
+#define FLEXCAN_TOP_CTRL_GLITCH_FILTER_SEL	GENMASK(19, 17)
+#define FLEXCAN_TOP_CTRL_GLITCH_FILTER_EN	BIT(16)
+
+#define FLEXCAN_TOP_TS_EN		BIT(18)
+#define FLEXCAN_TOP_TS_EXT_TICK_EN	BIT(17)
+#define FLEXCAN_TOP_TS_TICK_VAL		GENMASK(16, 0)
+
 #define FLEXCAN_TIMEOUT_US		(250)
 
 /* Structure of the message buffer */
@@ -291,7 +298,16 @@ struct flexcan_regs {
 	);
 };
 
+/* Structure of top level registers */
+struct flexcan_top_regs {
+	u32 ver;		/* 0x00 */
+	u32 ctrl;		/* 0x04 */
+	u32 dma;		/* 0x08 */
+	u32 ts;			/* 0x0c */
+};
+
 static_assert(sizeof(struct flexcan_regs) ==  0x4 * 18 + 0xfb8);
+static_assert(sizeof(struct flexcan_top_regs) ==  0x10);
 
 static const struct flexcan_devtype_data fsl_mcf5441x_devtype_data = {
 	.quirks = FLEXCAN_QUIRK_BROKEN_PERR_STATE |
@@ -395,6 +411,15 @@ static const struct flexcan_devtype_data nxp_s32g2_devtype_data = {
 		FLEXCAN_QUIRK_SUPPORT_RX_MAILBOX |
 		FLEXCAN_QUIRK_SUPPORT_RX_MAILBOX_RTR |
 		FLEXCAN_QUIRK_SECONDARY_MB_IRQ,
+};
+
+static const struct flexcan_devtype_data amlogic_a9_devtype_data = {
+	.quirks = FLEXCAN_QUIRK_DISABLE_RXFG | FLEXCAN_QUIRK_ENABLE_EACEN_RRS |
+		FLEXCAN_QUIRK_DISABLE_MECR | FLEXCAN_QUIRK_USE_RX_MAILBOX |
+		FLEXCAN_QUIRK_BROKEN_PERR_STATE |
+		FLEXCAN_QUIRK_SUPPORT_FD | FLEXCAN_QUIRK_SUPPORT_ECC |
+		FLEXCAN_QUIRK_SUPPORT_RX_MAILBOX |
+		FLEXCAN_QUIRK_SUPPORT_RX_MAILBOX_RTR,
 };
 
 static const struct can_bittiming_const flexcan_bittiming_const = {
@@ -622,18 +647,30 @@ static int flexcan_clks_enable(const struct flexcan_priv *priv)
 {
 	int err = 0;
 
+	if (priv->clk_core) {
+		err = clk_prepare_enable(priv->clk_core);
+		if (err)
+			return err;
+	}
+
 	if (priv->clk_ipg) {
 		err = clk_prepare_enable(priv->clk_ipg);
 		if (err)
-			return err;
+			goto err_disable_core;
 	}
 
 	if (priv->clk_per) {
 		err = clk_prepare_enable(priv->clk_per);
 		if (err)
-			clk_disable_unprepare(priv->clk_ipg);
+			goto err_disable_ipg;
 	}
 
+	return 0;
+
+err_disable_ipg:
+	clk_disable_unprepare(priv->clk_ipg);
+err_disable_core:
+	clk_disable_unprepare(priv->clk_core);
 	return err;
 }
 
@@ -641,6 +678,7 @@ static void flexcan_clks_disable(const struct flexcan_priv *priv)
 {
 	clk_disable_unprepare(priv->clk_per);
 	clk_disable_unprepare(priv->clk_ipg);
+	clk_disable_unprepare(priv->clk_core);
 }
 
 static inline int flexcan_transceiver_enable(const struct flexcan_priv *priv)
@@ -1354,6 +1392,22 @@ static void flexcan_set_bittiming(struct net_device *dev)
 		return flexcan_set_bittiming_ctrl(dev);
 }
 
+static void flexcan_top_level_init(struct flexcan_priv *priv)
+{
+	u32 reg;
+	struct flexcan_top_regs __iomem *top_regs = priv->top_regs;
+
+	reg = FLEXCAN_TOP_TS_EN | FLEXCAN_TOP_TS_EXT_TICK_EN |
+	      FIELD_PREP(FLEXCAN_TOP_TS_TICK_VAL, 10);
+	priv->write(reg, &top_regs->ts);
+
+	reg = priv->read(&top_regs->ctrl);
+	reg &= ~FIELD_PREP(FLEXCAN_TOP_CTRL_GLITCH_FILTER_SEL, 0x7);
+	reg |= FLEXCAN_TOP_CTRL_GLITCH_FILTER_EN |
+	       FIELD_PREP(FLEXCAN_TOP_CTRL_GLITCH_FILTER_SEL, 2);
+	priv->write(reg, &top_regs->ctrl);
+}
+
 static void flexcan_ram_init(struct net_device *dev)
 {
 	struct flexcan_priv *priv = netdev_priv(dev);
@@ -1879,6 +1933,9 @@ static int register_flexcandev(struct net_device *dev)
 	if (err)
 		return err;
 
+	if (priv->top_regs)
+		flexcan_top_level_init(priv);
+
 	/* select "bus clock", chip must be disabled */
 	err = flexcan_chip_disable(priv);
 	if (err)
@@ -2070,6 +2127,7 @@ static const struct of_device_id flexcan_of_match[] = {
 	{ .compatible = "fsl,ls1021ar2-flexcan", .data = &fsl_ls1021a_r2_devtype_data, },
 	{ .compatible = "fsl,lx2160ar1-flexcan", .data = &fsl_lx2160a_r1_devtype_data, },
 	{ .compatible = "nxp,s32g2-flexcan", .data = &nxp_s32g2_devtype_data, },
+	{ .compatible = "amlogic,a9-flexcan", .data = &amlogic_a9_devtype_data, },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, flexcan_of_match);
@@ -2090,8 +2148,9 @@ static int flexcan_probe(struct platform_device *pdev)
 	struct flexcan_priv *priv;
 	struct regulator *reg_xceiver;
 	struct phy *transceiver;
-	struct clk *clk_ipg = NULL, *clk_per = NULL;
+	struct clk *clk_ipg = NULL, *clk_per = NULL, *clk_core = NULL;
 	struct flexcan_regs __iomem *regs;
+	struct flexcan_top_regs __iomem *top_regs;
 	struct flexcan_platform_data *pdata;
 	int err, irq;
 	u8 clk_src = 1;
@@ -2106,7 +2165,9 @@ static int flexcan_probe(struct platform_device *pdev)
 		return PTR_ERR(reg_xceiver);
 
 	transceiver = devm_phy_optional_get(&pdev->dev, NULL);
-	if (IS_ERR(transceiver))
+	if (PTR_ERR(transceiver) == -ENODEV)
+		transceiver = NULL;
+	else if (IS_ERR(transceiver))
 		return dev_err_probe(&pdev->dev, PTR_ERR(transceiver),
 				     "failed to get phy\n");
 
@@ -2124,6 +2185,10 @@ static int flexcan_probe(struct platform_device *pdev)
 	}
 
 	if (!clock_freq) {
+		clk_core = devm_clk_get(&pdev->dev, "core");
+		if (IS_ERR(clk_core))
+			clk_core = NULL;
+
 		clk_ipg = devm_clk_get(&pdev->dev, "ipg");
 		if (IS_ERR(clk_ipg)) {
 			dev_err(&pdev->dev, "no ipg clock defined\n");
@@ -2145,6 +2210,12 @@ static int flexcan_probe(struct platform_device *pdev)
 	regs = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(regs))
 		return PTR_ERR(regs);
+	top_regs = devm_platform_ioremap_resource(pdev, 1);
+	if (IS_ERR(top_regs)) {
+		if (PTR_ERR(top_regs) != -EINVAL)
+			return PTR_ERR(top_regs);
+		top_regs = NULL;
+	}
 
 	devtype_data = device_get_match_data(&pdev->dev);
 	if (!devtype_data)
@@ -2212,8 +2283,10 @@ static int flexcan_probe(struct platform_device *pdev)
 		CAN_CTRLMODE_LISTENONLY	| CAN_CTRLMODE_3_SAMPLES |
 		CAN_CTRLMODE_BERR_REPORTING;
 	priv->regs = regs;
+	priv->top_regs = top_regs;
 	priv->clk_ipg = clk_ipg;
 	priv->clk_per = clk_per;
+	priv->clk_core = clk_core;
 	priv->clk_src = clk_src;
 	priv->reg_xceiver = reg_xceiver;
 	priv->transceiver = transceiver;
