@@ -274,6 +274,8 @@ config CLK_RZG2L
 config CLK_RZV2H
 	bool "RZ/{G3E,V2H(P)} family clock support" if COMPILE_TEST
 	select CLK_RZV2H_CPG_LIB
+	select PM
+	select PM_GENERIC_DOMAINS
 	select RESET_CONTROLLER
 
 config CLK_RZV2H_CPG_LIB
