@@ -8,6 +8,7 @@
 #include <linux/dma-mapping.h>
 #include <linux/dma-resv.h>
 #include <linux/idr.h>
+#include <linux/limits.h>
 #include <linux/list.h>
 #include <linux/miscdevice.h>
 #include <linux/module.h>
@@ -479,6 +480,9 @@ static int __fastrpc_buf_alloc(struct fastrpc_user *fl, struct device *dev,
 			     u64 size, struct fastrpc_buf **obuf)
 {
 	struct fastrpc_buf *buf;
+
+	if (!size || size > SIZE_MAX - PAGE_SIZE + 1)
+		return -EINVAL;
 
 	buf = kzalloc_obj(*buf);
 	if (!buf)
