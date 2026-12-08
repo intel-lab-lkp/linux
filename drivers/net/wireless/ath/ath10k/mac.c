@@ -8173,11 +8173,14 @@ static void ath10k_reconfig_complete(struct ieee80211_hw *hw,
 		atomic_set(&ar->fail_cont_count, 0);
 		atomic_set(&ar->pending_recovery, 0);
 
-		if (ar->hw_params.hw_restart_disconnect) {
-			list_for_each_entry(arvif, &ar->arvifs, list) {
-				if (arvif->is_up && arvif->vdev_type == WMI_VDEV_TYPE_STA)
-					ieee80211_hw_restart_disconnect(arvif->vif);
-				}
+		/* The firmware sets the sequence numbers and, outside raw
+		 * mode, the PN of the data frames it sends, and both start
+		 * over when it restarts. The AP then drops those frames as
+		 * old or replayed, so make every connected station reconnect.
+		 */
+		list_for_each_entry(arvif, &ar->arvifs, list) {
+			if (arvif->is_up && arvif->vdev_type == WMI_VDEV_TYPE_STA)
+				ieee80211_hw_restart_disconnect(arvif->vif);
 		}
 	}
 
