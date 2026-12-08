@@ -535,6 +535,8 @@ out_rollback_unbridge:
 	 */
 	dsa_port_bridge_destroy(dp, br);
 	dsa_broadcast(DSA_NOTIFIER_BRIDGE_LEAVE, &info);
+
+	dsa_port_switchdev_unsync_attrs(dp, info.bridge);
 	return err;
 }
 
