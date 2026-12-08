@@ -2170,7 +2170,8 @@ config SND_SOC_SN624X_SDCA_SDW
 	  Enable support for Senary SN624x SDCA SoundWire codecs.
 	  These multi-function devices provide headset jack, speaker
 	  amplifier, and digital microphone endpoints on the SoundWire
-	  bus.
+	  bus. PDE/FU DAPM, SDCA IRQ flush, and ACPI init-table helpers
+	  are in senary-sdca-sdw-common.c.
 
 config SND_SOC_SPDIF
 	tristate "S/PDIF CODEC"

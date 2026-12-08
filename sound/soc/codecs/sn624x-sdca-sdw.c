@@ -31,8 +31,11 @@
 #include <sound/soc-dapm.h>
 
 #include "sn624x-sdca.h"
+#include "senary-sdca-sdw-common.h"
 
-/* Resume wait after bus re-enumeration (rt722-style probe timeout) */
+#define SN624X_LOG_PREFIX	"sn624x"
+
+/* Resume wait after bus re-enumeration */
 #define SN624X_PROBE_TIMEOUT_MS			5000U
 #define SN624X_PWR_D0				SDCA_PDE_PS0
 #define SN624X_PWR_D3				SDCA_PDE_PS3
@@ -42,6 +45,18 @@
  * Matches previous ~2s hand-rolled loop for slow PDE transitions.
  */
 #define SN624X_PDE_PS_POLL_BUDGET_US		2000000U
+
+static const struct senary_sdca_pde_ps_cfg sn624x_pde_cfg = {
+	.ps_active = SN624X_PWR_D0,
+	.ps_sleep = SN624X_PWR_D3,
+	.poll_budget_us = SN624X_PDE_PS_POLL_BUDGET_US,
+};
+
+static const struct senary_sdca_fu_dapm_cfg sn624x_fu_cfg = {
+	.mute_on = SN624X_MUTE_ON,
+	.route_after_mute_min_us = SN624X_ROUTE_AFTER_MUTE_US_MIN,
+	.route_after_mute_max_us = SN624X_ROUTE_AFTER_MUTE_US_MAX,
+};
 
 /*
  * Prefer ACPI mipi-sdca-function-initialization-table via
@@ -180,15 +195,7 @@ static int sn624x_uaj_ge35_apply_detected_mode(struct device *dev,
 	SDW_SDCA_CTL(SN624X_FUNC_NUM_SPEAKER_AMP, SN624X_SDCA_ENT_ENTITY0, \
 		     SN624X_SDCA_CTL_FUNCTION_STATUS, 0)
 /*
- * Write REQUESTED_PS then poll ACTUAL_PS with the shared SDCA helper
- * (sdca_asoc_pde_poll_actual_ps). Caller must not hand-roll ACTUAL_PS waits.
- */
-static int sn624x_pde_request_ps(struct device *dev, struct regmap *regmap,
-				 unsigned int fun, unsigned int ent,
-				 unsigned int ps);
-
-/*
- * DAPM PDE supplies (rt711/rt712 style): write REQUESTED_PS then poll ACTUAL_PS.
+ * DAPM PDE supplies: write REQUESTED_PS then poll ACTUAL_PS.
  * Mute-before-D3 is handled by FU widget PRE_PMD, which runs before SUPPLY PRE_PMD
  * when the FU lists the PDE as a dependency.
  */
@@ -200,33 +207,13 @@ static int sn624x_dapm_pde_event(struct snd_soc_dapm_widget *w,
 		snd_soc_dapm_to_component(w->dapm);
 	struct sn624x_sdca_priv *sn624x =
 		snd_soc_component_get_drvdata(component);
-	struct device *dev = component->dev;
-	int ret;
 
 	if (!sn624x || !sn624x->regmap)
 		return -ENODEV;
 
-	switch (event) {
-	case SND_SOC_DAPM_POST_PMU:
-		ret = sn624x_pde_request_ps(dev, sn624x->regmap, fun, ent,
-					    SN624X_PWR_D0);
-		if (ret < 0)
-			dev_warn(dev,
-				 "sn624x: DAPM %s PDE fun=%u ent=0x%x -> PS0 failed (%d)\n",
-				 w->name, fun, ent, ret);
-		break;
-	case SND_SOC_DAPM_PRE_PMD:
-		ret = sn624x_pde_request_ps(dev, sn624x->regmap, fun, ent,
-					    SN624X_PWR_D3);
-		if (ret < 0)
-			dev_warn(dev,
-				 "sn624x: DAPM %s PDE fun=%u ent=0x%x -> PS3 failed (%d)\n",
-				 w->name, fun, ent, ret);
-		break;
-	default:
-		return 0;
-	}
-	return ret;
+	return senary_sdca_dapm_pde_event(w, kcontrol, event, fun, ent,
+					  sn624x->regmap, &sn624x_pde_cfg,
+					  SN624X_LOG_PREFIX);
 }
 
 static int sn624x_pde_hp_event(struct snd_soc_dapm_widget *w,
@@ -271,56 +258,13 @@ static int sn624x_fu_mute_event(struct snd_soc_dapm_widget *w,
 		snd_soc_dapm_to_component(w->dapm);
 	struct sn624x_sdca_priv *sn624x =
 		snd_soc_component_get_drvdata(component);
-	struct device *dev = component->dev;
-	int ret;
 
 	if (!sn624x || !sn624x->regmap)
 		return -ENODEV;
 
-	switch (event) {
-	case SND_SOC_DAPM_POST_PMU:
-		if (vol_l) {
-			ret = regmap_write(sn624x->regmap, vol_l, vol_val);
-			if (ret < 0)
-				dev_warn(dev, "sn624x: DAPM %s vol(L) failed (%d)\n",
-					 w->name, ret);
-		}
-		if (vol_r) {
-			ret = regmap_write(sn624x->regmap, vol_r, vol_val);
-			if (ret < 0)
-				dev_warn(dev, "sn624x: DAPM %s vol(R) failed (%d)\n",
-					 w->name, ret);
-		}
-		ret = regmap_write(sn624x->regmap, mute_l, 0);
-		if (ret < 0)
-			dev_warn(dev, "sn624x: DAPM %s unmute(L) failed (%d)\n",
-				 w->name, ret);
-		if (mute_r) {
-			ret = regmap_write(sn624x->regmap, mute_r, 0);
-			if (ret < 0)
-				dev_warn(dev, "sn624x: DAPM %s unmute(R) failed (%d)\n",
-					 w->name, ret);
-		}
-		break;
-	case SND_SOC_DAPM_PRE_PMD:
-		/* Mute and settle before PDE SUPPLY PRE_PMD takes the domain to PS3 */
-		ret = regmap_write(sn624x->regmap, mute_l, SN624X_MUTE_ON);
-		if (ret < 0)
-			dev_warn(dev, "sn624x: DAPM %s mute(L) failed (%d)\n",
-				 w->name, ret);
-		if (mute_r) {
-			ret = regmap_write(sn624x->regmap, mute_r, SN624X_MUTE_ON);
-			if (ret < 0)
-				dev_warn(dev, "sn624x: DAPM %s mute(R) failed (%d)\n",
-					 w->name, ret);
-		}
-		usleep_range(SN624X_ROUTE_AFTER_MUTE_US_MIN,
-			     SN624X_ROUTE_AFTER_MUTE_US_MAX);
-		break;
-	default:
-		break;
-	}
-	return 0;
+	return senary_sdca_fu_mute_event(w, kcontrol, event, sn624x->regmap,
+					 mute_l, mute_r, vol_l, vol_r, vol_val,
+					 true, &sn624x_fu_cfg, SN624X_LOG_PREFIX);
 }
 
 static int sn624x_fu_hp_event(struct snd_soc_dapm_widget *w,
@@ -371,57 +315,6 @@ static int sn624x_fu_dmic_event(struct snd_soc_dapm_widget *w,
 				    SN624X_VOL_Q78(6, 0));
 }
 
-static int sn624x_pde_request_ps(struct device *dev, struct regmap *regmap,
-				 unsigned int fun, unsigned int ent,
-				 unsigned int ps)
-{
-	static const struct sdca_pde_delay delays[] = {
-		{ .from_ps = SDCA_PDE_PS0, .to_ps = SDCA_PDE_PS3,
-		  .us = SN624X_PDE_PS_POLL_BUDGET_US },
-		{ .from_ps = SDCA_PDE_PS3, .to_ps = SDCA_PDE_PS0,
-		  .us = SN624X_PDE_PS_POLL_BUDGET_US },
-		{ .from_ps = SDCA_PDE_PS1, .to_ps = SDCA_PDE_PS0,
-		  .us = SN624X_PDE_PS_POLL_BUDGET_US },
-		{ .from_ps = SDCA_PDE_PS2, .to_ps = SDCA_PDE_PS0,
-		  .us = SN624X_PDE_PS_POLL_BUDGET_US },
-		{ .from_ps = SDCA_PDE_PS0, .to_ps = SDCA_PDE_PS0,
-		  .us = SN624X_PDE_PS_POLL_BUDGET_US },
-		{ .from_ps = SDCA_PDE_PS3, .to_ps = SDCA_PDE_PS3,
-		  .us = SN624X_PDE_PS_POLL_BUDGET_US },
-	};
-	unsigned int req = SDW_SDCA_CTL(fun, ent, SDCA_CTL_PDE_REQUESTED_PS, 0);
-	unsigned int act = SDW_SDCA_CTL(fun, ent, SDCA_CTL_PDE_ACTUAL_PS, 0);
-	unsigned int from_ps = SDCA_PDE_PS3;
-	int ret;
-
-	ret = regmap_read(regmap, act, &from_ps);
-	if (ret < 0) {
-		dev_warn(dev,
-			 "sn624x: PDE fun=%u ent=0x%x ACTUAL_PS read failed (%d)\n",
-			 fun, ent, ret);
-		from_ps = (ps == SN624X_PWR_D0) ? SN624X_PWR_D3 : SN624X_PWR_D0;
-	} else {
-		from_ps &= 0xffu;
-	}
-
-	ret = regmap_write(regmap, req, ps);
-	if (ret < 0) {
-		dev_warn(dev,
-			 "sn624x: PDE fun=%u ent=0x%x REQUESTED_PS=%u write failed (%d)\n",
-			 fun, ent, ps, ret);
-		return ret;
-	}
-
-	ret = sdca_asoc_pde_poll_actual_ps(regmap, fun, ent,
-					   from_ps, ps,
-					   delays, ARRAY_SIZE(delays));
-	if (ret < 0)
-		dev_warn(dev,
-			 "sn624x: PDE fun=%u ent=0x%x ACTUAL_PS poll failed (%d; want %u)\n",
-			 fun, ent, ret, ps);
-	return ret;
-}
-
 static void sn624x_jack_type_from_det_mode(struct sn624x_sdca_priv *sn624x,
 					   unsigned int det_mode)
 {
@@ -466,7 +359,7 @@ static int sn624x_uaj_ge35_select_mode(struct device *dev,
 }
 
 /*
- * Follow DETECTED_MODE → SELECTED_MODE (rt711/rt722 pattern). Never force
+ * Follow DETECTED_MODE → SELECTED_MODE. Never force
  * headset: mic path is only valid when the jack hardware reports one.
  * Also updates sn624x->jack_type from DETECTED_MODE.
  */
@@ -498,22 +391,6 @@ static int sn624x_uaj_ge35_apply_detected_mode(struct device *dev,
 	}
 
 	return sn624x_uaj_ge35_select_mode(dev, sn624x, det_mode);
-}
-
-static const char *sn624x_status_str(enum sdw_slave_status status)
-{
-	switch (status) {
-	case SDW_SLAVE_UNATTACHED:
-		return "UNATTACHED";
-	case SDW_SLAVE_ATTACHED:
-		return "ATTACHED";
-	case SDW_SLAVE_ALERT:
-		return "ALERT";
-	case SDW_SLAVE_RESERVED:
-		return "RESERVED";
-	default:
-		return "UNKNOWN";
-	}
 }
 
 static int sn624x_sdca_mbq_size(struct device *dev, unsigned int reg)
@@ -588,21 +465,13 @@ static int sn624x_write_sdca_init_table(struct device *dev,
 {
 	int ret;
 
-	if (!fn || !fn->num_init_table)
-		return -ENOENT;
-
-	ret = sdca_regmap_write_init(dev, sn624x->regmap, fn);
-	if (ret < 0) {
-		dev_warn(dev,
-			 "sn624x: %s function-initialization-table write failed (%d)\n",
-			 label, ret);
-		return ret;
-	}
-
-	dev_info(dev,
-		 "sn624x: applied %s function-initialization-table (%d writes)\n",
-		 label, fn->num_init_table);
-	return 0;
+	ret = senary_sdca_write_init_table(dev, sn624x->regmap, fn, label,
+					   SN624X_LOG_PREFIX);
+	if (ret == 0)
+		dev_info(dev,
+			 "sn624x: applied %s function-initialization-table (%d writes)\n",
+			 label, fn->num_init_table);
+	return ret;
 }
 
 /*
@@ -832,10 +701,7 @@ static void sn624x_sdca_sdca_irq_mask_all(struct sn624x_sdca_priv *sn624x)
 	if (!sn624x->slave)
 		return;
 
-	sdw_write_no_pm(sn624x->slave, SDW_SCP_SDCA_INTMASK1, 0);
-	sdw_write_no_pm(sn624x->slave, SDW_SCP_SDCA_INTMASK2, 0);
-	sdw_write_no_pm(sn624x->slave, SDW_SCP_SDCA_INTMASK3, 0);
-	sdw_write_no_pm(sn624x->slave, SDW_SCP_SDCA_INTMASK4, 0);
+	senary_sdca_irq_mask_all(sn624x->slave);
 	SN624X_DBG(&sn624x->slave->dev,
 		   "SDCA INTMASK1-4 = 0 (all SDCA sources masked)\n");
 }
@@ -1058,30 +924,9 @@ static int sn624x_dmic_apply_defaults(struct device *dev,
 	return sn624x_dmic_oem_fallback_init(dev, sn624x);
 }
 
-/*
- * Return true only when ACPI DisCo is present and lists no MIC function.
- * Without DisCo, return false so the legacy OEM fallback path still runs.
- */
 static bool sn624x_sdca_disco_omits_mic(const struct sdw_slave *slave)
 {
-	int i;
-
-	if (!slave->sdca_data.interface_revision || !slave->sdca_data.num_functions)
-		return false;
-	for (i = 0; i < slave->sdca_data.num_functions; i++) {
-		const struct sdca_function_desc *desc = &slave->sdca_data.function[i];
-
-		if (desc->adr == SN624X_FUNC_NUM_MIC_ARRAY)
-			return false;
-		switch (desc->type) {
-		case SDCA_FUNCTION_TYPE_SMART_MIC:
-		case SDCA_FUNCTION_TYPE_SIMPLE_MIC:
-			return false;
-		default:
-			break;
-		}
-	}
-	return true;
+	return senary_sdca_disco_omits_mic(slave, SN624X_FUNC_NUM_MIC_ARRAY);
 }
 
 static int sn624x_amp_apply_defaults(struct device *dev,
@@ -1220,7 +1065,6 @@ static int sn624x_sdca_io_init(struct device *dev, struct sdw_slave *slave)
 	if (!sn624x->first_hw_init) {
 		/*
 		 * PM runtime is only enabled when a Slave reports as Attached
-		 * (same pattern as rt722).
 		 */
 		pm_runtime_set_autosuspend_delay(dev, 3000);
 		pm_runtime_use_autosuspend(dev);
@@ -1261,7 +1105,7 @@ static int sn624x_sdca_io_init(struct device *dev, struct sdw_slave *slave)
 
 	/*
 	 * Re-attach after bus reset: force a full cache write-back on the
-	 * following resume/sync path (same idea as rt722).
+	 * following resume/sync path
 	 */
 	if (sn624x->first_hw_init)
 		regcache_mark_dirty(sn624x->regmap);
@@ -1281,7 +1125,7 @@ err:
 }
 
 /*
- * Bus lifecycle (same as rt722): enumerate → assign dev_num → ATTACHED →
+ * Bus lifecycle: enumerate → assign dev_num → ATTACHED →
  * io_init(). Do not poll enumeration/init around each register access; after
  * unattach, resume uses sdw_slave_wait_for_init() then regcache_sync.
  */
@@ -1293,7 +1137,7 @@ static int sn624x_sdca_update_status(struct sdw_slave *slave,
 	int ret;
 
 	SN624X_DBG(&slave->dev, "update_status: %s hw_init=%d dev_num=%u\n",
-		   sn624x_status_str(status), sn624x->hw_init, slave->dev_num);
+		   senary_sdca_status_str(status), sn624x->hw_init, slave->dev_num);
 
 	if (status == SDW_SLAVE_UNATTACHED) {
 		cancel_delayed_work_sync(&sn624x->jack_detect_work);
@@ -1399,64 +1243,13 @@ static int sn624x_sdca_read_prop(struct sdw_slave *slave)
 static int sn624x_sdca_flush_pending_irqs(struct sn624x_sdca_priv *sn624x,
 					  struct device *dev)
 {
-	int ret, stat = 0;
-	int count = 0;
-	const int retry = 3;
-	unsigned int scp_sdca_stat1, scp_sdca_stat2 = 0;
-
 	if (!sn624x || !sn624x->slave)
 		return 0;
 
-	ret = sdw_read_no_pm(sn624x->slave, SDW_SCP_SDCA_INT1);
-	if (ret < 0)
-		return ret;
-	sn624x->scp_sdca_stat1 = ret;
-
-	ret = sdw_read_no_pm(sn624x->slave, SDW_SCP_SDCA_INT2);
-	if (ret < 0)
-		return ret;
-	sn624x->scp_sdca_stat2 = ret;
-
-	do {
-		ret = sdw_read_no_pm(sn624x->slave, SDW_SCP_SDCA_INT1);
-		if (ret < 0)
-			return ret;
-		if (ret & SDW_SCP_SDCA_INTMASK_SDCA_0) {
-			ret = sdw_write_no_pm(sn624x->slave, SDW_SCP_SDCA_INT1,
-					      SDW_SCP_SDCA_INTMASK_SDCA_0);
-			if (ret < 0)
-				return ret;
-		}
-
-		ret = sdw_read_no_pm(sn624x->slave, SDW_SCP_SDCA_INT2);
-		if (ret < 0)
-			return ret;
-		if (ret & SDW_SCP_SDCA_INTMASK_SDCA_8) {
-			ret = sdw_write_no_pm(sn624x->slave, SDW_SCP_SDCA_INT2,
-					      SDW_SCP_SDCA_INTMASK_SDCA_8);
-			if (ret < 0)
-				return ret;
-		}
-
-		ret = sdw_read_no_pm(sn624x->slave, SDW_SCP_SDCA_INT1);
-		if (ret < 0)
-			return ret;
-		scp_sdca_stat1 = ret & SDW_SCP_SDCA_INTMASK_SDCA_0;
-
-		ret = sdw_read_no_pm(sn624x->slave, SDW_SCP_SDCA_INT2);
-		if (ret < 0)
-			return ret;
-		scp_sdca_stat2 = ret & SDW_SCP_SDCA_INTMASK_SDCA_8;
-
-		stat = scp_sdca_stat1 || scp_sdca_stat2;
-		count++;
-	} while (stat != 0 && count < retry);
-
-	if (stat && dev)
-		dev_warn(dev,
-			 "sn624x: SDCA IRQ flush incomplete (stat=%u)\n", stat);
-
-	return stat ? -EBUSY : 0;
+	return senary_sdca_flush_pending_irqs(sn624x->slave, dev,
+					    SN624X_LOG_PREFIX,
+					    &sn624x->scp_sdca_stat1,
+					    &sn624x->scp_sdca_stat2);
 }
 
 static int sn624x_sdca_interrupt_callback(struct sdw_slave *slave,
@@ -1824,7 +1617,7 @@ static int sn624x_sdca_sdw_probe(struct sdw_slave *slave,
 	int ret;
 
 	SN624X_DBG(&slave->dev, "sdw_probe: dev_num=%u status=%s\n",
-		   slave->dev_num, sn624x_status_str(slave->status));
+		   slave->dev_num, senary_sdca_status_str(slave->status));
 
 	regmap = devm_regmap_init_sdw_mbq_cfg(&slave->dev, slave,
 					      &sn624x_sdca_regmap,
@@ -1910,22 +1703,14 @@ static int sn624x_sdca_regmap_resume(struct device *dev)
 	struct sn624x_sdca_priv *sn624x = dev_get_drvdata(dev);
 	int ret;
 
-	if (!sn624x->first_hw_init)
-		return 0;
+	ret = senary_sdca_regmap_resume(dev, slave, sn624x->regmap,
+					sn624x->first_hw_init,
+					SN624X_PROBE_TIMEOUT_MS,
+					SN624X_LOG_PREFIX);
+	if (ret < 0 && slave->unattach_request)
+		sdw_show_ping_status(slave->bus, true);
 
-	SN624X_DBG(dev, "resume: unattach_request=%u\n", slave->unattach_request);
-	if (slave->unattach_request) {
-		ret = sdw_slave_wait_for_init(slave, SN624X_PROBE_TIMEOUT_MS);
-		if (ret) {
-			sdw_show_ping_status(slave->bus, true);
-			return ret;
-		}
-	}
-
-	regcache_cache_only(sn624x->regmap, false);
-	regcache_sync(sn624x->regmap);
-
-	return 0;
+	return ret;
 }
 
 static int sn624x_sdca_dev_resume(struct device *dev)
