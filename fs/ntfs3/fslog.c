@@ -4175,6 +4175,13 @@ find_oldest:
 	if (t16 == offsetof(struct RESTART_AREA, clients)) {
 		memcpy(ra, ra2, log->ra_size);
 	} else {
+		/* The client records move to ra->clients, at offset 0x40. */
+		if (offsetof(struct RESTART_AREA, clients) +
+		    le16_to_cpu(ra2->ra_len) - t16 > log->restart_size) {
+			err = -EINVAL;
+			goto out;
+		}
+
 		memcpy(ra, ra2, offsetof(struct RESTART_AREA, clients));
 		memcpy(ra->clients, Add2Ptr(ra2, t16),
 		       le16_to_cpu(ra2->ra_len) - t16);
