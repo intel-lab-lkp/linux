@@ -8610,15 +8610,23 @@ struct brcmf_cfg80211_info *brcmf_cfg80211_attach(struct brcmf_pub *drvr,
 	if (brcmf_feat_is_enabled(ifp, BRCMF_FEAT_DUMP_OBSS))
 		ops->dump_survey = brcmf_cfg80211_dump_survey;
 
+	err = brcmf_p2p_attach(cfg, p2pdev_forced);
+	if (err) {
+		bphy_err(drvr, "P2P initialisation failed (%d)\n", err);
+		goto priv_out;
+	}
+
 	err = wiphy_register(wiphy);
 	if (err < 0) {
 		bphy_err(drvr, "Could not register wiphy device (%d)\n", err);
+		brcmf_p2p_detach(&cfg->p2p);
 		goto priv_out;
 	}
 
 	err = brcmf_setup_wiphybands(cfg);
 	if (err) {
 		bphy_err(drvr, "Setting wiphy bands failed (%d)\n", err);
+		brcmf_p2p_detach(&cfg->p2p);
 		goto wiphy_unreg_out;
 	}
 
@@ -8637,14 +8645,10 @@ struct brcmf_cfg80211_info *brcmf_cfg80211_attach(struct brcmf_pub *drvr,
 	err = brcmf_fweh_activate_events(ifp);
 	if (err) {
 		bphy_err(drvr, "FWEH activation failed (%d)\n", err);
+		brcmf_p2p_detach(&cfg->p2p);
 		goto wiphy_unreg_out;
 	}
 
-	err = brcmf_p2p_attach(cfg, p2pdev_forced);
-	if (err) {
-		bphy_err(drvr, "P2P initialisation failed (%d)\n", err);
-		goto wiphy_unreg_out;
-	}
 	err = brcmf_btcoex_attach(cfg);
 	if (err) {
 		bphy_err(drvr, "BT-coex initialisation failed (%d)\n", err);
