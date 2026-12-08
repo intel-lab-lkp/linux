@@ -266,9 +266,9 @@ static inline void lazy_mmu_mode_enable(void)
 	if (in_interrupt() || state->pause_count > 0)
 		return;
 
-	VM_WARN_ON_ONCE(state->enable_count == U8_MAX);
-
-	if (state->enable_count++ == 0)
+	if (state->enable_count == U8_MAX)
+		VM_WARN_ON(1);
+	else if (state->enable_count++ == 0)
 		arch_enter_lazy_mmu_mode();
 }
 
@@ -294,7 +294,7 @@ static inline void lazy_mmu_mode_disable(void)
 
 	VM_WARN_ON_ONCE(state->enable_count == 0);
 
-	if (--state->enable_count == 0)
+	if (state->enable_count && --state->enable_count == 0)
 		arch_leave_lazy_mmu_mode();
 	else /* Exiting a nested section */
 		arch_flush_lazy_mmu_mode();
@@ -317,9 +317,9 @@ static inline void __task_lazy_mmu_mode_pause(struct task_struct *tsk)
 {
 	struct lazy_mmu_state *state = &tsk->lazy_mmu_state;
 
-	VM_WARN_ON_ONCE(state->pause_count == U8_MAX);
-
-	if (state->pause_count++ == 0 && state->enable_count > 0)
+	if (state->pause_count == U8_MAX)
+		VM_WARN_ON(1);
+	else if (state->pause_count++ == 0 && state->enable_count > 0)
 		arch_leave_lazy_mmu_mode();
 }
 
@@ -362,7 +362,8 @@ static inline void __task_lazy_mmu_mode_resume(struct task_struct *tsk)
 
 	VM_WARN_ON_ONCE(state->pause_count == 0);
 
-	if (--state->pause_count == 0 && state->enable_count > 0)
+	if (state->pause_count &&
+	    --state->pause_count == 0 && state->enable_count > 0)
 		arch_enter_lazy_mmu_mode();
 }
 
