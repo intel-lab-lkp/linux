@@ -13,7 +13,7 @@
 #include <asm/cmpxchg.h>
 
 #define ATOMIC_OP(op, I, asm_op)					\
-static inline void arch_atomic_##op(int i, atomic_t *v)			\
+static __always_inline void arch_atomic_##op(int i, atomic_t *v)	\
 {									\
 	__asm__ __volatile__(						\
 	"am"#asm_op".w" " $zero, %1, %0	\n"				\
@@ -23,7 +23,8 @@ static inline void arch_atomic_##op(int i, atomic_t *v)			\
 }
 
 #define ATOMIC_OP_RETURN(op, I, asm_op, c_op, mb, suffix)		\
-static inline int arch_atomic_##op##_return##suffix(int i, atomic_t *v)	\
+static __always_inline int						\
+arch_atomic_##op##_return##suffix(int i, atomic_t *v)			\
 {									\
 	int result;							\
 									\
@@ -37,7 +38,8 @@ static inline int arch_atomic_##op##_return##suffix(int i, atomic_t *v)	\
 }
 
 #define ATOMIC_FETCH_OP(op, I, asm_op, mb, suffix)			\
-static inline int arch_atomic_fetch_##op##suffix(int i, atomic_t *v)	\
+static __always_inline int						\
+arch_atomic_fetch_##op##suffix(int i, atomic_t *v)			\
 {									\
 	int result;							\
 									\
@@ -109,7 +111,7 @@ ATOMIC_OPS(xor, i, xor)
 #ifdef CONFIG_64BIT
 
 #define ATOMIC64_OP(op, I, asm_op)					\
-static inline void arch_atomic64_##op(long i, atomic64_t *v)		\
+static __always_inline void arch_atomic64_##op(long i, atomic64_t *v)	\
 {									\
 	__asm__ __volatile__(						\
 	"am"#asm_op".d " " $zero, %1, %0	\n"			\
@@ -119,7 +121,8 @@ static inline void arch_atomic64_##op(long i, atomic64_t *v)		\
 }
 
 #define ATOMIC64_OP_RETURN(op, I, asm_op, c_op, mb, suffix)			\
-static inline long arch_atomic64_##op##_return##suffix(long i, atomic64_t *v)	\
+static __always_inline long							\
+arch_atomic64_##op##_return##suffix(long i, atomic64_t *v)			\
 {										\
 	long result;								\
 	__asm__ __volatile__(							\
@@ -132,7 +135,8 @@ static inline long arch_atomic64_##op##_return##suffix(long i, atomic64_t *v)	\
 }
 
 #define ATOMIC64_FETCH_OP(op, I, asm_op, mb, suffix)				\
-static inline long arch_atomic64_fetch_##op##suffix(long i, atomic64_t *v)	\
+static __always_inline long							\
+arch_atomic64_fetch_##op##suffix(long i, atomic64_t *v)				\
 {										\
 	long result;								\
 										\

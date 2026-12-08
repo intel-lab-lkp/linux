@@ -29,7 +29,7 @@ typedef struct {
  * Same as above, but return the result value
  */
 #ifdef CONFIG_CPU_HAS_AMO
-static inline long local_add_return(long i, local_t *l)
+static __always_inline long local_add_return(long i, local_t *l)
 {
 	unsigned long result;
 
@@ -43,7 +43,7 @@ static inline long local_add_return(long i, local_t *l)
 	return result;
 }
 
-static inline long local_sub_return(long i, local_t *l)
+static __always_inline long local_sub_return(long i, local_t *l)
 {
 	unsigned long result;
 
@@ -58,7 +58,7 @@ static inline long local_sub_return(long i, local_t *l)
 	return result;
 }
 #else
-static inline long local_add_return(long i, local_t *l)
+static __always_inline long local_add_return(long i, local_t *l)
 {
         unsigned long result, temp;
 
@@ -75,7 +75,7 @@ static inline long local_add_return(long i, local_t *l)
         return result;
 }
 
-static inline long local_sub_return(long i, local_t *l)
+static __always_inline long local_sub_return(long i, local_t *l)
 {
         unsigned long result, temp;
 
@@ -93,12 +93,12 @@ static inline long local_sub_return(long i, local_t *l)
 }
 #endif
 
-static inline long local_cmpxchg(local_t *l, long old, long new)
+static __always_inline long local_cmpxchg(local_t *l, long old, long new)
 {
 	return cmpxchg_local(&l->a.counter, old, new);
 }
 
-static inline bool local_try_cmpxchg(local_t *l, long *old, long new)
+static __always_inline bool local_try_cmpxchg(local_t *l, long *old, long new)
 {
 	return try_cmpxchg_local(&l->a.counter,
 				 (typeof(l->a.counter) *) old, new);
@@ -115,7 +115,7 @@ static inline bool local_try_cmpxchg(local_t *l, long *old, long new)
  * Atomically adds @a to @l, if @v was not already @u.
  * Returns true if the addition was done.
  */
-static inline bool
+static __always_inline bool
 local_add_unless(local_t *l, long a, long u)
 {
 	long c = local_read(l);

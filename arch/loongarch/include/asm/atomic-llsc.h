@@ -13,7 +13,7 @@
 #include <asm/cmpxchg.h>
 
 #define ATOMIC_OP(op, I, asm_op)					\
-static inline void arch_atomic_##op(int i, atomic_t *v)			\
+static __always_inline void arch_atomic_##op(int i, atomic_t *v)	\
 {									\
 	int temp;							\
 									\
@@ -28,7 +28,8 @@ static inline void arch_atomic_##op(int i, atomic_t *v)			\
 }
 
 #define ATOMIC_OP_RETURN(op, I, asm_op)					\
-static inline int arch_atomic_##op##_return_relaxed(int i, atomic_t *v)	\
+static __always_inline int						\
+arch_atomic_##op##_return_relaxed(int i, atomic_t *v)			\
 {									\
 	int result, temp;						\
 									\
@@ -45,7 +46,8 @@ static inline int arch_atomic_##op##_return_relaxed(int i, atomic_t *v)	\
 }
 
 #define ATOMIC_FETCH_OP(op, I, asm_op)					\
-static inline int arch_atomic_fetch_##op##_relaxed(int i, atomic_t *v)	\
+static __always_inline int						\
+arch_atomic_fetch_##op##_relaxed(int i, atomic_t *v)			\
 {									\
 	int result, temp;						\
 									\

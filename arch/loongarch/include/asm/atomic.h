@@ -44,7 +44,7 @@
 #define arch_atomic_read(v)	READ_ONCE((v)->counter)
 #define arch_atomic_set(v, i)	WRITE_ONCE((v)->counter, (i))
 
-static inline int arch_atomic_fetch_add_unless(atomic_t *v, int a, int u)
+static __always_inline int arch_atomic_fetch_add_unless(atomic_t *v, int a, int u)
 {
        int prev, rc;
 
@@ -67,7 +67,7 @@ static inline int arch_atomic_fetch_add_unless(atomic_t *v, int a, int u)
 }
 #define arch_atomic_fetch_add_unless arch_atomic_fetch_add_unless
 
-static inline int arch_atomic_sub_if_positive(int i, atomic_t *v)
+static __always_inline int arch_atomic_sub_if_positive(int i, atomic_t *v)
 {
 	int result;
 	int temp;
@@ -110,7 +110,7 @@ static inline int arch_atomic_sub_if_positive(int i, atomic_t *v)
 #define arch_atomic64_read(v)	READ_ONCE((v)->counter)
 #define arch_atomic64_set(v, i)	WRITE_ONCE((v)->counter, (i))
 
-static inline long arch_atomic64_fetch_add_unless(atomic64_t *v, long a, long u)
+static __always_inline long arch_atomic64_fetch_add_unless(atomic64_t *v, long a, long u)
 {
        long prev, rc;
 
@@ -133,7 +133,7 @@ static inline long arch_atomic64_fetch_add_unless(atomic64_t *v, long a, long u)
 }
 #define arch_atomic64_fetch_add_unless arch_atomic64_fetch_add_unless
 
-static inline long arch_atomic64_sub_if_positive(long i, atomic64_t *v)
+static __always_inline long arch_atomic64_sub_if_positive(long i, atomic64_t *v)
 {
 	long result;
 	long temp;
