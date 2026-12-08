@@ -90,7 +90,8 @@
 		| UBLK_F_BATCH_IO \
 		| UBLK_F_NO_AUTO_PART_SCAN \
 		| UBLK_F_SHMEM_ZC \
-		| UBLK_F_IO_DESC_SIZE)
+		| UBLK_F_IO_DESC_SIZE \
+		| UBLK_F_LARGE_BLOCK_SIZE)
 
 #define UBLK_F_ALL_RECOVERY_FLAGS (UBLK_F_USER_RECOVERY \
 		| UBLK_F_USER_RECOVERY_REISSUE \
@@ -962,7 +963,13 @@ static int ublk_validate_params(const struct ublk_device *ub)
 	if (ub->params.types & UBLK_PARAM_TYPE_BASIC) {
 		const struct ublk_param_basic *p = &ub->params.basic;
 
-		if (p->logical_bs_shift > PAGE_SHIFT || p->logical_bs_shift < 9)
+		/*
+		 * The block layer supports logical block size bigger than
+		 * PAGE_SIZE, and BLK_MAX_BLOCK_SIZE is never less than
+		 * PAGE_SIZE.
+		 */
+		if (p->logical_bs_shift > ilog2(BLK_MAX_BLOCK_SIZE) ||
+		    p->logical_bs_shift < SECTOR_SHIFT)
 			return -EINVAL;
 
 		/*
@@ -986,6 +993,11 @@ static int ublk_validate_params(const struct ublk_device *ub)
 			return -EINVAL;
 
 		if (p->max_sectors < PAGE_SECTORS)
+			return -EINVAL;
+
+		/* one logical block has to fit in single request */
+		if (p->max_sectors <
+		    (1U << (p->logical_bs_shift - SECTOR_SHIFT)))
 			return -EINVAL;
 
 		if (ublk_dev_is_zoned(ub) && !is_power_of_2(p->chunk_sectors))
@@ -4954,7 +4966,8 @@ static int ublk_ctrl_add_dev(const struct ublksrv_ctrl_cmd *header)
 		UBLK_F_URING_CMD_COMP_IN_TASK |
 		UBLK_F_PER_IO_DAEMON |
 		UBLK_F_BUF_REG_OFF_DAEMON |
-		UBLK_F_SAFE_STOP_DEV;
+		UBLK_F_SAFE_STOP_DEV |
+		UBLK_F_LARGE_BLOCK_SIZE;
 
 	/* So far, UBLK_F_PER_IO_DAEMON won't be exposed for BATCH_IO */
 	if (ublk_dev_support_batch_io(ub))
