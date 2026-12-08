@@ -5,7 +5,6 @@
 
 #define pr_fmt(fmt) "damon-pa: " fmt
 
-#include <linux/memblock.h>
 #include <linux/mmu_notifier.h>
 #include <linux/page_idle.h>
 #include <linux/pagemap.h>
