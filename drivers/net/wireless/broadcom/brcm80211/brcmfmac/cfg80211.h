@@ -501,5 +501,7 @@ void brcmf_cfg80211_free_vif(struct net_device *ndev);
 int brcmf_set_wsec(struct brcmf_if *ifp, const u8 *key, u16 key_len, u16 flags);
 int brcmf_cfg80211_mgmt_tx(struct wiphy *wiphy, struct wireless_dev *wdev,
 			   struct cfg80211_mgmt_tx_params *params, u64 cookie);
+s32 brcmf_cfg80211_inform_single_bss(struct brcmf_cfg80211_info *cfg,
+				     struct brcmf_bss_info_le *bi);
 
 #endif /* BRCMFMAC_CFG80211_H */

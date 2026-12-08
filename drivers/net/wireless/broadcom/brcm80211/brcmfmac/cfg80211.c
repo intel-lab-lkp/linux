@@ -8704,3 +8704,10 @@ void brcmf_cfg80211_detach(struct brcmf_cfg80211_info *cfg)
 	brcmf_free_wiphy(cfg->wiphy);
 	kfree(cfg);
 }
+
+s32 brcmf_cfg80211_inform_single_bss(struct brcmf_cfg80211_info *cfg,
+				     struct brcmf_bss_info_le *bi)
+{
+	return brcmf_inform_single_bss(cfg, bi);
+}
+BRCMF_EXPORT_SYMBOL_GPL(brcmf_cfg80211_inform_single_bss);
