@@ -20,7 +20,7 @@
 
 #if defined(CONFIG_CPU_HAS_DIEI)
 
-static inline void arch_local_irq_disable(void)
+static __always_inline void arch_local_irq_disable(void)
 {
 	__asm__ __volatile__(
 	"	.set	push						\n"
@@ -33,7 +33,7 @@ static inline void arch_local_irq_disable(void)
 	: "memory");
 }
 
-static inline unsigned long arch_local_irq_save(void)
+static __always_inline unsigned long arch_local_irq_save(void)
 {
 	unsigned long flags;
 
@@ -57,7 +57,7 @@ static inline unsigned long arch_local_irq_save(void)
 	return flags;
 }
 
-static inline void arch_local_irq_restore(unsigned long flags)
+static __always_inline void arch_local_irq_restore(unsigned long flags)
 {
 	unsigned long __tmp1;
 
@@ -96,7 +96,7 @@ unsigned long arch_local_irq_save(void);
 void arch_local_irq_restore(unsigned long flags);
 #endif /* CONFIG_CPU_HAS_DIEI */
 
-static inline void arch_local_irq_enable(void)
+static __always_inline void arch_local_irq_enable(void)
 {
 	__asm__ __volatile__(
 	"	.set	push						\n"
@@ -117,7 +117,7 @@ static inline void arch_local_irq_enable(void)
 	: "memory");
 }
 
-static inline unsigned long arch_local_save_flags(void)
+static __always_inline unsigned long arch_local_save_flags(void)
 {
 	unsigned long flags;
 
@@ -132,12 +132,12 @@ static inline unsigned long arch_local_save_flags(void)
 }
 
 
-static inline int arch_irqs_disabled_flags(unsigned long flags)
+static __always_inline int arch_irqs_disabled_flags(unsigned long flags)
 {
 	return !(flags & 1);
 }
 
-static inline int arch_irqs_disabled(void)
+static __always_inline int arch_irqs_disabled(void)
 {
 	return arch_irqs_disabled_flags(arch_local_save_flags());
 }

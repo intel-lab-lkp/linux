@@ -1417,7 +1417,7 @@ static inline void mtmsr_isync(unsigned long val)
 #define wrtspr(rn)	asm volatile("mtspr " __stringify(rn) ",2" : : : "memory")
 #define wrtspr_sync(rn)	asm volatile("mtspr " __stringify(rn) ",2; sync" : : : "memory")
 
-static inline void wrtee(unsigned long val)
+static __always_inline void wrtee(unsigned long val)
 {
 	if (__builtin_constant_p(val))
 		asm volatile("wrteei %0" : : "i" ((val & MSR_EE) ? 1 : 0) : "memory");
