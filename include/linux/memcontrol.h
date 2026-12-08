@@ -1955,6 +1955,7 @@ bool obj_cgroup_may_zswap(struct obj_cgroup *objcg);
 void obj_cgroup_charge_zswap(struct obj_cgroup *objcg, size_t size);
 void obj_cgroup_uncharge_zswap(struct obj_cgroup *objcg, size_t size);
 bool mem_cgroup_zswap_writeback_enabled(const struct mem_cgroup *memcg);
+bool mem_cgroup_zswap_max_is_zero(const struct mem_cgroup *memcg);
 #else
 static inline bool obj_cgroup_may_zswap(struct obj_cgroup *objcg)
 {
@@ -1972,6 +1973,10 @@ static inline bool mem_cgroup_zswap_writeback_enabled(const struct mem_cgroup *m
 {
 	/* if zswap is disabled, do not block pages going to the swapping device */
 	return true;
+}
+static inline bool mem_cgroup_zswap_max_is_zero(const struct mem_cgroup *memcg)
+{
+	return false;
 }
 #endif
 

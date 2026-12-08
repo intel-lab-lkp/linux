@@ -34,6 +34,7 @@ void zswap_memcg_offline_cleanup(struct mem_cgroup *memcg);
 void zswap_lruvec_state_init(struct lruvec *lruvec);
 void zswap_folio_swapin(struct folio *folio);
 bool zswap_is_enabled(void);
+bool zswap_folio_skips_device(const struct folio *folio);
 bool zswap_never_enabled(void);
 bool zswap_is_present(swp_entry_t entry, unsigned int nr);
 #else
@@ -65,6 +66,11 @@ static inline void zswap_lruvec_state_init(struct lruvec *lruvec) {}
 static inline void zswap_folio_swapin(struct folio *folio) {}
 
 static inline bool zswap_is_enabled(void)
+{
+	return false;
+}
+
+static inline bool zswap_folio_skips_device(const struct folio *folio)
 {
 	return false;
 }

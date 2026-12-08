@@ -6444,6 +6444,25 @@ bool mem_cgroup_zswap_writeback_enabled(const struct mem_cgroup *memcg)
 	return true;
 }
 
+/**
+ * mem_cgroup_zswap_max_is_zero - check whether memory.zswap.max disables zswap
+ * @memcg: memcg to check, or NULL
+ *
+ * Unlike obj_cgroup_may_zswap(), this ignores current usage.
+ *
+ * Context: RCU or a reference must keep @memcg alive.
+ * Return: true if memory.zswap.max is 0 for @memcg or one of its ancestors.
+ */
+bool mem_cgroup_zswap_max_is_zero(const struct mem_cgroup *memcg)
+{
+	for (; memcg && !mem_cgroup_is_root(memcg);
+	     memcg = parent_mem_cgroup(memcg))
+		if (!READ_ONCE(memcg->zswap_max))
+			return true;
+
+	return false;
+}
+
 static u64 zswap_current_read(struct cgroup_subsys_state *css,
 			      struct cftype *cft)
 {
