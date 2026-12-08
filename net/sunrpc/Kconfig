@@ -33,6 +33,25 @@ config RPCSEC_GSS_KRB5
 
 	  If unsure, say Y.
 
+config SUNRPC_GSS_LEGACY_UPCALL
+	bool "Legacy rpc.svcgssd upcall for RPC servers (DEPRECATED)"
+	depends on SUNRPC_GSS
+	default y
+	help
+	  RPC servers such as NFSD can establish RPCSEC_GSS contexts in
+	  one of two ways: through gssproxy, or through the legacy
+	  rpc.svcgssd upcall and its /proc/net/rpc/auth.rpcsec.init and
+	  auth.rpcsec.context channels. Current distributions run
+	  gssproxy, and the legacy upcall is deprecated.
+
+	  Choose N here to remove the legacy upcall. The kernel then
+	  establishes server-side contexts only after gssproxy has
+	  registered by writing "1" to /proc/net/rpc/use-gss-proxy.
+
+	  Choose Y if this system still runs rpc.svcgssd.
+
+	  If unsure, say Y.
+
 config SUNRPC_DEBUG
 	bool "RPC: Enable dprintk debugging"
 	depends on SUNRPC && SYSCTL

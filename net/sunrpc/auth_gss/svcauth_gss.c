@@ -589,7 +589,8 @@ static const struct cache_detail rsc_cache_template = {
 	.name		= "auth.rpcsec.context",
 	.cache_put	= rsc_put,
 	.cache_upcall	= rsc_upcall,
-	.cache_parse	= rsc_parse,
+	.cache_parse	= PTR_IF(IS_ENABLED(CONFIG_SUNRPC_GSS_LEGACY_UPCALL),
+				 rsc_parse),
 	.match		= rsc_match,
 	.init		= rsc_init,
 	.update		= update_rsc,
@@ -1366,6 +1367,13 @@ static bool use_gss_proxy(struct net *net)
 {
 	struct sunrpc_net *sn = net_generic(net, sunrpc_net_id);
 
+	/*
+	 * Without the legacy upcall, leave use_gss_proxy undefined so
+	 * that gssproxy can still register after an early INIT.
+	 */
+	if (!IS_ENABLED(CONFIG_SUNRPC_GSS_LEGACY_UPCALL))
+		return sn->use_gss_proxy == 1;
+
 	/* If use_gss_proxy is still undefined, then try to disable it */
 	if (sn->use_gss_proxy == -1)
 		set_gss_proxy(net, 0);
@@ -1392,9 +1400,11 @@ svcauth_gss_proc_init(struct svc_rqst *rqstp, struct rpc_gss_wire_cred *gc)
 		return SVC_DENIED;
 	}
 
-	if (!use_gss_proxy(SVC_NET(rqstp)))
-		return svcauth_gss_legacy_init(rqstp, gc);
-	return svcauth_gss_proxy_init(rqstp, gc);
+	if (use_gss_proxy(SVC_NET(rqstp)))
+		return svcauth_gss_proxy_init(rqstp, gc);
+	if (!IS_ENABLED(CONFIG_SUNRPC_GSS_LEGACY_UPCALL))
+		return SVC_CLOSE;
+	return svcauth_gss_legacy_init(rqstp, gc);
 }
 
 #ifdef CONFIG_PROC_FS
@@ -2044,6 +2054,8 @@ static int rsi_cache_create_net(struct net *net)
 	struct cache_detail *cd;
 	int err;
 
+	if (!IS_ENABLED(CONFIG_SUNRPC_GSS_LEGACY_UPCALL))
+		return 0;
 	cd = cache_create_net(&rsi_cache_template, net);
 	if (IS_ERR(cd))
 		return PTR_ERR(cd);
@@ -2061,6 +2073,8 @@ static void rsi_cache_destroy_net(struct net *net)
 	struct sunrpc_net *sn = net_generic(net, sunrpc_net_id);
 	struct cache_detail *cd = sn->rsi_cache;
 
+	if (!cd)
+		return;
 	sn->rsi_cache = NULL;
 	cache_purge(cd);
 	cache_unregister_net(cd, net);
