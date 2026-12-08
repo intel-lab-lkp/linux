@@ -3400,6 +3400,9 @@ ssize_t ni_query_ads(struct ntfs_inode *ni, loff_t *pos, struct iov_iter *iter)
 	 * Enumerate ADS.
 	 */
 	ni = ni->base;
+	ni_lock(ni);
+restart:
+	vbo = 0;
 	attr = NULL;
 	while ((attr = ni_enum_attr_ex(ni, attr, &le, NULL))) {
 		if (attr->type != ATTR_DATA || !attr->name_len)
@@ -3407,8 +3410,10 @@ ssize_t ni_query_ads(struct ntfs_inode *ni, loff_t *pos, struct iov_iter *iter)
 
 		if (!buf) {
 			buf = kmalloc(PAGE_SIZE, GFP_NOFS);
-			if (!buf)
-				return -ENOMEM;
+			if (!buf) {
+				ret = -ENOMEM;
+				break;
+			}
 		}
 
 		/* attr - named DATA attribute (ADS). */
@@ -3435,8 +3440,20 @@ ssize_t ni_query_ads(struct ntfs_inode *ni, loff_t *pos, struct iov_iter *iter)
 		if (vbo + err > *pos) {
 			size_t off = *pos - vbo;
 			used = err - off;
+			/*
+			 * Do not hold ni_lock across a copy that may fault.
+			 * The list may change meanwhile: walk it again after.
+			 */
+			ni_unlock(ni);
 			done = copy_to_iter(Add2Ptr(buf, off), min(used, bytes),
 					    iter);
+			ni_lock(ni);
+			if (done && done < bytes) {
+				ret += done;
+				*pos += done;
+				bytes -= done;
+				goto restart;
+			}
 		} else {
 			done = 0;
 		}
@@ -3448,6 +3465,7 @@ ssize_t ni_query_ads(struct ntfs_inode *ni, loff_t *pos, struct iov_iter *iter)
 		bytes -= done;
 		vbo += err;
 	}
+	ni_unlock(ni);
 	kfree(buf);
 	return ret;
 }
