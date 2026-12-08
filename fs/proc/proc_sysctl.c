@@ -686,34 +686,20 @@ static bool proc_sys_fill_cache(struct file *file,
 	ino_t ino = 0;
 	unsigned type = DT_UNKNOWN;
 
-	qname.name = table->procname;
-	qname.len  = strlen(table->procname);
-	qname.hash = full_name_hash(dir, qname.name, qname.len);
-
-	child = d_lookup(dir, &qname);
+	qname = QSTR(table->procname);
+	child = try_lookup_noperm(&qname, dir);
 	if (!child) {
-		child = d_alloc_parallel(dir, &qname);
-		if (IS_ERR(child))
-			return false;
-		if (d_in_lookup(child)) {
-			struct dentry *res;
-			inode = proc_sys_make_inode(dir->d_sb, head, table);
-			res = d_splice_alias_ops(inode, child,
-						 &proc_sys_dentry_operations);
-			d_lookup_done(child);
-			if (unlikely(res)) {
-				dput(child);
-
-				if (IS_ERR(res))
-					return false;
-
-				child = res;
-			}
-		}
+		inode_unlock_shared(dir->d_inode);
+		child = lookup_noperm_unlocked(&qname, dir);
+		inode_lock_shared(dir->d_inode);
 	}
-	inode = d_inode(child);
-	ino  = inode->i_ino;
-	type = inode->i_mode >> 12;
+	if (IS_ERR(child))
+		return false;
+	if (d_really_is_positive(child)) {
+		inode = d_inode(child);
+		ino  = inode->i_ino;
+		type = inode->i_mode >> 12;
+	}
 	dput(child);
 	return dir_emit(ctx, qname.name, qname.len, ino, type);
 }

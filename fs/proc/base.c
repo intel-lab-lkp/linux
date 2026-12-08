@@ -2108,28 +2108,18 @@ bool proc_fill_cache(struct file *file, struct dir_context *ctx,
 	ino_t ino = 1;
 
 	child = try_lookup_noperm(&qname, dir);
+	if (!child) {
+		inode_unlock_shared(dir->d_inode);
+		child = lookup_noperm_unlocked(&qname, dir);
+		inode_lock_shared(dir->d_inode);
+	}
 	if (IS_ERR(child))
 		goto end_instantiate;
-
-	if (!child) {
-		child = d_alloc_parallel(dir, &qname);
-		if (IS_ERR(child))
-			goto end_instantiate;
-		if (d_in_lookup(child)) {
-			struct dentry *res;
-			res = instantiate(child, task, ptr);
-			d_lookup_done(child);
-			if (unlikely(res)) {
-				dput(child);
-				child = res;
-				if (IS_ERR(child))
-					goto end_instantiate;
-			}
-		}
+	if (d_really_is_positive(child)) {
+		inode = d_inode(child);
+		ino = inode->i_ino;
+		type = inode->i_mode >> 12;
 	}
-	inode = d_inode(child);
-	ino = inode->i_ino;
-	type = inode->i_mode >> 12;
 	dput(child);
 end_instantiate:
 	return dir_emit(ctx, name, len, ino, type);
