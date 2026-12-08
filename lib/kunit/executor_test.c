@@ -235,6 +235,58 @@ static void filter_attr_skip_test(struct kunit *test)
 	KUNIT_EXPECT_FALSE(test, got.start[0]->test_cases[1].status);
 }
 
+static void filter_attr_invalid_list_test(struct kunit *test)
+{
+	struct kunit_suite *subsuite[2] = {NULL};
+	struct kunit_suite_set suite_set = {
+		.start = subsuite, .end = &subsuite[1],
+	};
+	struct kunit_suite_set got;
+	char filter[] = "speed,=";
+	int err = 0;
+
+	subsuite[0] = alloc_fake_suite(test, "suite", dummy_attr_test_cases);
+
+	got = kunit_filter_suites(&suite_set, NULL, filter, NULL, &err);
+	KUNIT_EXPECT_EQ(test, err, -EINVAL);
+	KUNIT_EXPECT_PTR_EQ(test, got.start, got.end);
+}
+
+static void filter_attr_extra_separator_test(struct kunit *test)
+{
+	struct kunit_suite *subsuite[2] = {NULL};
+	struct kunit_suite_set suite_set = {
+		.start = subsuite, .end = &subsuite[1],
+	};
+	struct kunit_suite_set got;
+	char filter[] = "speed=slow,,";
+	int err = 0;
+
+	subsuite[0] = alloc_fake_suite(test, "suite", dummy_attr_test_cases);
+
+	got = kunit_filter_suites(&suite_set, NULL, filter, NULL, &err);
+	KUNIT_EXPECT_EQ(test, err, -EINVAL);
+	KUNIT_EXPECT_PTR_EQ(test, got.start, got.end);
+}
+
+static void filter_attr_trailing_tab_test(struct kunit *test)
+{
+	struct kunit_suite *subsuite[2] = {NULL};
+	struct kunit_suite_set suite_set = {
+		.start = subsuite, .end = &subsuite[1],
+	};
+	struct kunit_suite_set got;
+	char filter[] = "speed=slow,\t";
+	int err = 0;
+
+	subsuite[0] = alloc_fake_suite(test, "suite", dummy_attr_test_cases);
+
+	got = kunit_filter_suites(&suite_set, NULL, filter, NULL, &err);
+	KUNIT_EXPECT_EQ(test, err, 0);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, got.start);
+	free_suite_set_at_end(test, &got);
+}
+
 static struct kunit_case executor_test_cases[] = {
 	KUNIT_CASE(parse_filter_test),
 	KUNIT_CASE(filter_suites_test),
@@ -244,6 +296,9 @@ static struct kunit_case executor_test_cases[] = {
 	KUNIT_CASE(filter_attr_test),
 	KUNIT_CASE(filter_attr_empty_test),
 	KUNIT_CASE(filter_attr_skip_test),
+	KUNIT_CASE(filter_attr_invalid_list_test),
+	KUNIT_CASE(filter_attr_extra_separator_test),
+	KUNIT_CASE(filter_attr_trailing_tab_test),
 	{}
 };
 
