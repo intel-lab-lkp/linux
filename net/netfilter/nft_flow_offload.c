@@ -245,7 +245,8 @@ static int flow_offload_netdev_event(struct notifier_block *this,
 {
 	struct net_device *dev = netdev_notifier_info_to_dev(ptr);
 
-	if (event != NETDEV_DOWN)
+	/* Direct transmit and hardware rules cache the source MAC. */
+	if (event != NETDEV_DOWN && event != NETDEV_CHANGEADDR)
 		return NOTIFY_DONE;
 
 	nf_flow_table_cleanup(dev);
