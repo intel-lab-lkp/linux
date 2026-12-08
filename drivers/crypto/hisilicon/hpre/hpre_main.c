@@ -1606,11 +1606,16 @@ static int hpre_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	if (ret)
 		dev_warn(&pdev->dev, "init debugfs fail!\n");
 
+	ret = hpre_alloc_crypto_engine(qm);
+	if (ret)
+		goto err_with_qm_start;
+
 	hisi_qm_add_list(qm, &hpre_devices);
+
 	ret = hisi_qm_alg_register(qm, &hpre_devices, HPRE_CTX_Q_NUM_DEF);
 	if (ret < 0) {
 		pci_err(pdev, "fail to register algs to crypto!\n");
-		goto err_qm_del_list;
+		goto err_with_add_list;
 	}
 
 	ret = hisi_qm_register_uacce(qm);
@@ -1629,19 +1634,23 @@ static int hpre_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 
 	return 0;
 
-err_with_alg_register:
-	hisi_qm_alg_unregister(qm, &hpre_devices, HPRE_CTX_Q_NUM_DEF);
-
-err_qm_del_list:
+err_with_add_list:
 	hisi_qm_del_list(qm, &hpre_devices);
+	hisi_qm_wait_task_finish(qm, &hpre_devices);
+	goto err_with_qm_start;
+
+err_with_alg_register:
+	hisi_qm_del_list(qm, &hpre_devices);
+	hisi_qm_wait_task_finish(qm, &hpre_devices);
+	hisi_qm_alg_unregister(qm, &hpre_devices, HPRE_CTX_Q_NUM_DEF);
+err_with_qm_start:
 	hpre_debugfs_exit(qm);
 	hisi_qm_stop(qm, QM_NORMAL);
-
 err_with_probe_init:
 	hpre_probe_uninit(qm);
-
 err_with_qm_init:
 	hisi_qm_uninit(qm);
+	hpre_free_crypto_engine(qm);
 
 	return ret;
 }
@@ -1651,9 +1660,9 @@ static void hpre_remove(struct pci_dev *pdev)
 	struct hisi_qm *qm = pci_get_drvdata(pdev);
 
 	hisi_qm_pm_uninit(qm);
+	hisi_qm_del_list(qm, &hpre_devices);
 	hisi_qm_wait_task_finish(qm, &hpre_devices);
 	hisi_qm_alg_unregister(qm, &hpre_devices, HPRE_CTX_Q_NUM_DEF);
-	hisi_qm_del_list(qm, &hpre_devices);
 	if (qm->fun_type == QM_HW_PF && qm->vfs_num)
 		hisi_qm_sriov_disable(pdev, true);
 
@@ -1662,6 +1671,7 @@ static void hpre_remove(struct pci_dev *pdev)
 
 	hpre_probe_uninit(qm);
 	hisi_qm_uninit(qm);
+	hpre_free_crypto_engine(qm);
 }
 
 static const struct dev_pm_ops hpre_pm_ops = {

@@ -5,10 +5,12 @@
 
 #include <linux/list.h>
 #include <linux/hisi_acc_qm.h>
+#include <crypto/engine.h>
 
 #define HPRE_SQE_SIZE			sizeof(struct hpre_sqe)
 #define HPRE_PF_DEF_Q_NUM		64
 #define HPRE_PF_DEF_Q_BASE		0
+#define HPRE_ENGINE_NUM		2
 
 /*
  * type used in qm sqc DW6.
@@ -70,6 +72,7 @@ struct hpre_debug {
 struct hpre {
 	struct hisi_qm qm;
 	struct hpre_debug debug;
+	struct crypto_engine *engine[HPRE_ENGINE_NUM];
 };
 
 enum hpre_alg_type {
@@ -125,4 +128,6 @@ struct hisi_qp *hpre_create_qp(u8 type);
 int hpre_algs_register(struct hisi_qm *qm);
 void hpre_algs_unregister(struct hisi_qm *qm);
 bool hpre_check_alg_support(struct hisi_qm *qm, u32 alg);
+int hpre_alloc_crypto_engine(struct hisi_qm *qm);
+void hpre_free_crypto_engine(struct hisi_qm *qm);
 #endif
