@@ -8,6 +8,8 @@
 #ifndef __INTEL_DSP_CONFIG_H__
 #define __INTEL_DSP_CONFIG_H__
 
+#include <linux/pci_ids.h>
+
 struct pci_dev;
 
 enum {
@@ -21,10 +23,17 @@ enum {
 
 #if IS_ENABLED(CONFIG_SND_INTEL_DSP_CONFIG)
 
+int snd_intel_dsp_check_pci_class(struct pci_dev *pci);
 int snd_intel_dsp_driver_probe(struct pci_dev *pci);
 int snd_intel_acpi_dsp_driver_probe(struct device *dev, const u8 acpi_hid[ACPI_ID_LEN]);
 
 #else
+
+static inline int snd_intel_dsp_check_pci_class(struct pci_dev *pci)
+{
+	/* Assume DSP is present when CONFIG_SND_INTEL_DSP_CONFIG is disabled */
+	return PCI_CLASS_MULTIMEDIA_AUDIO << 8;
+}
 
 static inline int snd_intel_dsp_driver_probe(struct pci_dev *pci)
 {
