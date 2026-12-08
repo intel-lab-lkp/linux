@@ -83,6 +83,7 @@ properties:
               - ti,tca9554
               - ti,tcal6408
               - ti,tcal6416
+              - ti,tcal9539
 
   reg:
     maxItems: 1
