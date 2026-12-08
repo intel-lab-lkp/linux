@@ -725,12 +725,14 @@ static int rdtgroup_task_write_permission(struct task_struct *task,
 					  struct kernfs_open_file *of)
 {
 	const struct cred *tcred = get_task_cred(task);
-	const struct cred *cred = current_cred();
+	const struct cred *cred = of->file->f_cred;
 	int ret = 0;
 
 	/*
 	 * Even if we're attaching all tasks in the thread group, we only
-	 * need to check permissions on one of them.
+	 * need to check permissions on one of them. Check permissions using
+	 * the credentials from file open to protect against inherited fd
+	 * attacks.
 	 */
 	if (!uid_eq(cred->euid, GLOBAL_ROOT_UID) &&
 	    !uid_eq(cred->euid, tcred->uid) &&
