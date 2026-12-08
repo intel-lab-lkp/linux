@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/mount.h>
+#include <sys/pidfd.h>
 #include <unistd.h>
 
 #include "kselftest_harness.h"
@@ -103,6 +104,39 @@ TEST_F(fuse_uring, zero_copy_cross_ring)
 	io_uring_queue_exit(&other_ring);
 	fuse_uring_server_stop(&srv);
 	fuse_uring_join_reader(app);
+}
+
+/* The server can write the pages of a zero-copy READ until it releases them */
+TEST_F(fuse_uring, zero_copy_release)
+{
+	struct fuse_uring_server srv;
+	struct fuse_uring_ent *ent;
+	struct pollfd pfd;
+	pid_t app;
+
+	ASSERT_EQ(0, fuse_uring_server_start(&srv, true));
+	app = fuse_uring_start_reader(srv.mnt);
+	ASSERT_LT(0, app);
+
+	ent = fuse_uring_serve_until(&srv, FUSE_READ);
+	ASSERT_NE(NULL, ent);
+	ASSERT_TRUE(ent->header.ring_ent_in_out.flags & FUSE_URING_ENT_ZERO_COPY);
+
+	ASSERT_EQ(0, fuse_uring_abort(&srv));
+
+	/* the pidfd polls readable once the app exits after its read() */
+	pfd.fd = pidfd_open(app, 0);
+	pfd.events = POLLIN;
+	ASSERT_LE(0, pfd.fd);
+	EXPECT_EQ(0, poll(&pfd, 1, 1000)) {
+		TH_LOG("read() returned while the server still had its pages");
+	}
+	close(pfd.fd);
+
+	ASSERT_EQ(0, io_uring_unregister_buffers(&srv.ring));
+	EXPECT_EQ(ECONNABORTED, fuse_uring_join_reader(app));
+
+	fuse_uring_server_stop(&srv);
 }
 
 TEST_HARNESS_MAIN

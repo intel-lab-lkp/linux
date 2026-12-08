@@ -81,6 +81,12 @@ struct fuse_req {
 	/** @count: refcount */
 	refcount_t count;
 
+	/**
+	 * @uring_end_cnt: fuse-io-uring holders that must drop it before the
+	 * request ends
+	 */
+	refcount_t uring_end_cnt;
+
 	/** @flags: Request flags, updated with test/set/clear_bit() */
 	unsigned long flags;
 

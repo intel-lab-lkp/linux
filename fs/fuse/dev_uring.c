@@ -36,6 +36,7 @@ struct fuse_uring_pdu {
 };
 
 struct fuse_zero_copy_bvs {
+	struct fuse_req *req;
 	unsigned int nr_bvs;
 	struct bio_vec bvs[];
 };
@@ -166,6 +167,18 @@ static void zero_copy_unregister(struct io_uring_cmd *cmd,
 	}
 }
 
+/*
+ * Drop one hold on the end of the request, the last one ends it.
+ * The server can still reach the request pages through a zero-copy buffer
+ * until io_uring releases it, so the client must not get the request back
+ * before.
+ */
+static void fuse_uring_req_put_end(struct fuse_req *req)
+{
+	if (refcount_dec_and_test(&req->uring_end_cnt))
+		fuse_request_end(req);
+}
+
 static void fuse_uring_req_end(struct fuse_ring_ent *ent, struct fuse_req *req,
 			       int error, unsigned int issue_flags)
 {
@@ -193,7 +206,7 @@ static void fuse_uring_req_end(struct fuse_ring_ent *ent, struct fuse_req *req,
 		req->out.h.error = error;
 
 	clear_bit(FR_SENT, &req->flags);
-	fuse_request_end(req);
+	fuse_uring_req_put_end(req);
 }
 
 /* Abort all list queued request on the given ring queue */
@@ -440,7 +453,7 @@ static void fuse_uring_stop_fuse_req_end(struct fuse_req *req)
 {
 	clear_bit(FR_SENT, &req->flags);
 	req->out.h.error = -ECONNABORTED;
-	fuse_request_end(req);
+	fuse_uring_req_put_end(req);
 }
 
 /*
@@ -840,6 +853,7 @@ static void fuse_zero_copy_release(void *priv)
 	for (i = 0; i < zc_bvs->nr_bvs; i++)
 		folio_put(page_folio(zc_bvs->bvs[i].bv_page));
 
+	fuse_uring_req_put_end(zc_bvs->req);
 	kvfree(zc_bvs);
 }
 
@@ -865,6 +879,7 @@ static int fuse_uring_set_up_zero_copy(struct fuse_ring_ent *ent,
 	if (!zc_bvs)
 		return -ENOMEM;
 
+	zc_bvs->req = req;
 	zc_bvs->nr_bvs = ap->num_folios;
 	bvs = zc_bvs->bvs;
 	for (i = 0; i < ap->num_folios; i++) {
@@ -874,6 +889,11 @@ static int fuse_uring_set_up_zero_copy(struct fuse_ring_ent *ent,
 		folio_get(ap->folios[i]);
 	}
 
+	/*
+	 * Without this ref count the application might re-use the buffer
+	 * while fuse-server/io-uring still access it
+	 */
+	refcount_inc(&req->uring_end_cnt);
 	err = io_buffer_register_bvec(ent->cmd, bvs, ap->num_folios,
 				      fuse_zero_copy_release, zc_bvs,
 				      ddir, ent->zero_copy_index,
@@ -1173,6 +1193,7 @@ static void fuse_uring_add_req_to_ring_ent(struct fuse_ring_ent *ent,
 	list_del_init(&req->list);
 
 	ent->fuse_req = req;
+	refcount_set(&req->uring_end_cnt, 1);
 	ent->state = FRRS_FUSE_REQ;
 	list_move_tail(&ent->list, &queue->ent_w_req_queue);
 }
