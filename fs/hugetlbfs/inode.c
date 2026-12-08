@@ -788,7 +788,7 @@ static long hugetlbfs_fallocate(struct file *file, int mode, loff_t offset,
 		 */
 		if (signal_pending(current)) {
 			error = -EINTR;
-			break;
+			goto out;
 		}
 
 		pseudo_vma.vm_pgoff = index << huge_page_order(h);
