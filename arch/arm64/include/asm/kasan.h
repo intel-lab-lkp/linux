@@ -8,6 +8,7 @@
 #include <asm/memory.h>
 #include <asm/mte-kasan.h>
 #include <asm/pgtable-types.h>
+#include <asm/sysreg.h>
 
 #define arch_kasan_set_tag(addr, tag)	__tag_set(addr, tag)
 #define arch_kasan_reset_tag(addr)	__tag_reset(addr)
@@ -21,6 +22,20 @@ void kasan_init(void);
 #else
 static inline void kasan_init(void) { }
 #endif
+
+#ifdef CONFIG_KASAN_HW_TAGS
+
+static inline void arch_suppress_tag_checks_start(void)
+{
+	set_pstate_tco(1);
+}
+
+static inline void arch_suppress_tag_checks_stop(void)
+{
+	set_pstate_tco(0);
+}
+
+#endif /* CONFIG_KASAN_HW_TAGS */
 
 #endif
 #endif
