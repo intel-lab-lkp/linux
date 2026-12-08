@@ -1724,17 +1724,68 @@ mt7530_port_bridge_leave(struct dsa_switch *ds, int port,
 }
 
 static int
+mt7530_fdb_read_map(struct mt7530_priv *priv, u16 vid, const u8 *addr,
+		    u8 *port_mask)
+{
+	u32 val;
+	int ret;
+
+	mt7530_fdb_write(priv, vid, 0, addr, 0, STATIC_EMP);
+	ret = mt7530_fdb_cmd(priv, MT7530_FDB_READ, NULL);
+	if (ret)
+		return ret;
+
+	ret = regmap_read(priv->regmap, MT7530_ATRD, &val);
+	if (ret)
+		return ret;
+
+	*port_mask = FIELD_GET(PORT_MAP_MASK, val);
+
+	return 0;
+}
+
+static u8
+mt7530_cpu_port_mask(struct dsa_switch *ds)
+{
+	struct dsa_port *cpu_dp;
+	u8 mask = 0;
+
+	dsa_switch_for_each_cpu_port(cpu_dp, ds)
+		mask |= BIT(cpu_dp->index);
+
+	return mask;
+}
+
+static int
 mt7530_port_fdb_add(struct dsa_switch *ds, int port,
 		    const unsigned char *addr, u16 vid,
 		    struct dsa_db db)
 {
 	struct mt7530_priv *priv = ds->priv;
+	u8 port_mask = BIT(port), stored = 0;
 	int ret;
-	u8 port_mask = BIT(port);
 
 	mutex_lock(&priv->reg_mutex);
+
+	/*
+	 * A host FDB entry (a MAC learned on a foreign bridge port, e.g. a
+	 * wifi netdev, programmed on the CPU port) and a user FDB entry of
+	 * the same address share one ARL entry, so add the port to the
+	 * stored map instead of replacing it. Only CPU-port bits are shared
+	 * destinations; a user-port bit is a unicast destination and is
+	 * dropped, so a move cannot leave traffic at the previous port.
+	 */
+	ret = mt7530_fdb_read_map(priv, vid, addr, &stored);
+	if (ret == -EINVAL)
+		ret = 0;	/* no entry yet */
+	else if (ret)
+		goto out;
+
+	port_mask |= stored & mt7530_cpu_port_mask(ds);
 	mt7530_fdb_write(priv, vid, port_mask, addr, -1, STATIC_ENT);
 	ret = mt7530_fdb_cmd(priv, MT7530_FDB_WRITE, NULL);
+
+out:
 	mutex_unlock(&priv->reg_mutex);
 
 	return ret;
@@ -1746,12 +1797,31 @@ mt7530_port_fdb_del(struct dsa_switch *ds, int port,
 		    struct dsa_db db)
 {
 	struct mt7530_priv *priv = ds->priv;
+	u8 port_mask = 0;
 	int ret;
-	u8 port_mask = BIT(port);
 
 	mutex_lock(&priv->reg_mutex);
-	mt7530_fdb_write(priv, vid, port_mask, addr, -1, STATIC_EMP);
+
+	/*
+	 * Clear only this port's bit: the host and user FDB entries of the
+	 * same address share one ARL entry, and deleting one logical entry
+	 * must not erase the other. Erase the entry only when no port is
+	 * left in the map.
+	 */
+	ret = mt7530_fdb_read_map(priv, vid, addr, &port_mask);
+	if (ret == -EINVAL) {
+		ret = 0;	/* nothing to delete */
+		goto out;
+	} else if (ret) {
+		goto out;
+	}
+
+	port_mask &= ~BIT(port);
+	mt7530_fdb_write(priv, vid, port_mask, addr, -1,
+			 port_mask ? STATIC_ENT : STATIC_EMP);
 	ret = mt7530_fdb_cmd(priv, MT7530_FDB_WRITE, NULL);
+
+out:
 	mutex_unlock(&priv->reg_mutex);
 
 	return ret;
