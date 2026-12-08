@@ -9790,6 +9790,14 @@ L:	linux-edac@vger.kernel.org
 S:	Maintained
 F:	drivers/edac/skx_*.[ch]
 
+EDAC-STARFIVE-RERI
+M:	Lianfeng Ouyang <lianfeng.ouyang@starfivetech.com>
+L:	linux-edac@vger.kernel.org
+S:	Supported
+F:	Documentation/ABI/testing/sysfs-devices-edac-starfive-reri
+F:	Documentation/devicetree/bindings/edac/starfive,jhb100-reri.yaml
+F:	drivers/edac/starfive_reri_edac.c
+
 EDAC-TI
 M:	Tero Kristo <kristo@kernel.org>
 L:	linux-edac@vger.kernel.org

@@ -586,6 +586,21 @@ config EDAC_CORTEX_A72
 	  The detected and reported errors are from reading CPU/L2 memory error
 	  syndrome registers.
 
+config EDAC_STARFIVE_RERI
+	tristate "StarFive JHB100 RERI error banks"
+	depends on ARCH_STARFIVE || COMPILE_TEST
+	help
+	  Support for the error banks of the StarFive JHB100 SoC, which
+	  report SRAM ECC and datapath parity errors through the RISC-V
+	  RAS Error-record Register Interface (RERI).
+
+	  With CONFIG_EDAC_DEBUG, the "inject_ce" and "inject_ue" files in
+	  the EDAC debugfs directory of an error bank inject an error into
+	  one of its error records.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called starfive_reri_edac.
+
 config EDAC_VERSALNET
 	tristate "AMD VersalNET DDR Controller"
 	depends on CDX_CONTROLLER && ARCH_ZYNQMP
