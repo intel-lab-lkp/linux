@@ -8,7 +8,7 @@
 #include <asm/errata_list.h>
 #include <asm/insn-def.h>
 
-static inline void cpu_relax(void)
+static __always_inline void cpu_relax(void)
 {
 #ifdef __riscv_muldiv
 	int dummy;

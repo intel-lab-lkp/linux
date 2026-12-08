@@ -54,7 +54,7 @@ static inline void sbi_set_domain_state(u32 state)
 	data->state = state;
 }
 
-static inline u32 sbi_get_domain_state(void)
+static __always_inline u32 sbi_get_domain_state(void)
 {
 	struct sbi_domain_state *data = this_cpu_ptr(&domain_state);
 
@@ -68,7 +68,7 @@ static inline void sbi_clear_domain_state(void)
 	data->available = false;
 }
 
-static inline bool sbi_is_domain_state_available(void)
+static __always_inline bool sbi_is_domain_state_available(void)
 {
 	struct sbi_domain_state *data = this_cpu_ptr(&domain_state);
 
