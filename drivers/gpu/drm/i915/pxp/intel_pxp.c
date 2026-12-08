@@ -3,6 +3,7 @@
  * Copyright(c) 2020 Intel Corporation.
  */
 
+#include <linux/iopoll.h>
 #include <linux/workqueue.h>
 
 #include <drm/drm_print.h>
@@ -12,7 +13,6 @@
 #include "gt/intel_gt.h"
 
 #include "i915_drv.h"
-#include "i915_wait_util.h"
 #include "intel_pxp.h"
 #include "intel_pxp_gsccs.h"
 #include "intel_pxp_irq.h"
@@ -397,6 +397,8 @@ static bool pxp_fw_dependencies_completed(struct intel_pxp *pxp)
  */
 int intel_pxp_get_readiness_status(struct intel_pxp *pxp, int timeout_ms)
 {
+	bool completed;
+
 	if (!intel_pxp_is_enabled(pxp))
 		return -ENODEV;
 
@@ -407,7 +409,10 @@ int intel_pxp_get_readiness_status(struct intel_pxp *pxp, int timeout_ms)
 		return -ENODEV;
 
 	if (timeout_ms) {
-		if (wait_for(pxp_fw_dependencies_completed(pxp), timeout_ms))
+		if (poll_timeout_us(completed = pxp_fw_dependencies_completed(pxp),
+				    completed,
+				    min_t(unsigned int, timeout_ms * 10, 1000),
+				    timeout_ms * 1000, false))
 			return 2;
 	} else if (!pxp_fw_dependencies_completed(pxp)) {
 		return 2;
