@@ -174,6 +174,20 @@
 					#gpio-cells = <2>;
 					gpio-ranges = <&periphs_pinctrl 0 (AMLOGIC_GPIO_CC<<8) 2>;
 				};
+
+				func-can0 {
+					can0_pins: group-can0-pins {
+						pinmux = <AML_PINMUX(AMLOGIC_GPIO_A, 18, 3)>,
+							 <AML_PINMUX(AMLOGIC_GPIO_A, 19, 3)>;
+						bias-disable;
+					};
+
+					can0_pins_sleep: group-can0-pins-sleep {
+						pinmux = <AML_PINMUX(AMLOGIC_GPIO_A, 18, 0)>,
+							 <AML_PINMUX(AMLOGIC_GPIO_A, 19, 0)>;
+						input-enable;
+					};
+				};
 			};
 
 			gpio_intc: interrupt-controller@4080 {
@@ -189,6 +203,23 @@
 			clk_msr: clock-measure@48000 {
 				compatible = "amlogic,a9-clk-measure";
 				reg = <0x0 0x48000 0x0 0x1c>;
+			};
+
+			flexcan0: can@3a8000 {
+				compatible = "amlogic,a9-flexcan";
+				reg = <0x0 0x3a8000 0x0 0x3200>,
+				      <0x0 0x3ab800 0x0 0x3c>;
+				interrupts = <GIC_SPI 82 IRQ_TYPE_EDGE_RISING>;
+				clocks = <&clkc_periphs CLKID_SYS_CAN0>,
+					 <&clkc_periphs CLKID_CAN0_PE>,
+					 <&clkc_periphs CLKID_CAN0_FILTER>;
+				clock-names = "core", "ipg", "per";
+				assigned-clocks = <&clkc_periphs CLKID_CAN0_PE>,
+						  <&clkc_periphs CLKID_CAN0_FILTER>;
+				assigned-clock-rates = <80000000> , <80000000>;
+				fsl,clk-source = /bits/ 8 <0>;
+				power-domains = <&pwrc PWRC_A9_CAN0_ID>;
+				status = "disabled";
 			};
 		};
 

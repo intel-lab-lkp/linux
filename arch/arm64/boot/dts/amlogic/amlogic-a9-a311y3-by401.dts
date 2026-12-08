@@ -38,3 +38,10 @@
 &uart_b {
 	status = "okay";
 };
+
+&flexcan0 {
+	pinctrl-0 = <&can0_pins>;
+	pinctrl-1 = <&can0_pins_sleep>;
+	pinctrl-names = "default", "sleep";
+	status = "okay";
+};
