@@ -33,7 +33,15 @@ static void mt7601u_stop(struct ieee80211_hw *hw, bool suspend)
 	struct mt7601u_dev *dev = hw->priv;
 
 	mutex_lock(&dev->mutex);
+	dev->ap_beacon_enabled = false;
+	mutex_unlock(&dev->mutex);
 
+	cancel_delayed_work_sync(&dev->ap_beacon_work);
+
+	mutex_lock(&dev->mutex);
+
+	dev->ap_vif = NULL;
+	dev->ap_sta_count = 0;
 	cancel_delayed_work_sync(&dev->cal_work);
 	cancel_delayed_work_sync(&dev->mac_work);
 	mt7601u_mac_stop(dev);
@@ -74,6 +82,21 @@ static void mt7601u_remove_interface(struct ieee80211_hw *hw,
 	struct mt7601u_dev *dev = hw->priv;
 	struct mt76_vif *mvif = (struct mt76_vif *) vif->drv_priv;
 	unsigned int wcid = mvif->group_wcid.idx;
+
+	if (vif->type == NL80211_IFTYPE_AP) {
+		mutex_lock(&dev->mutex);
+		mt7601u_mac_set_beacon_enable(dev, vif, false);
+		mutex_unlock(&dev->mutex);
+
+		cancel_delayed_work_sync(&dev->ap_beacon_work);
+
+		mutex_lock(&dev->mutex);
+		if (dev->ap_vif == vif) {
+			dev->ap_vif = NULL;
+			dev->ap_sta_count = 0;
+		}
+		mutex_unlock(&dev->mutex);
+	}
 
 	dev->wcid_mask[wcid / BITS_PER_LONG] &= ~BIT(wcid % BITS_PER_LONG);
 }
@@ -135,10 +158,11 @@ mt7601u_bss_info_changed(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 			 struct ieee80211_bss_conf *info, u64 changed)
 {
 	struct mt7601u_dev *dev = hw->priv;
+	bool stop_ap_work = false;
 
 	mutex_lock(&dev->mutex);
 
-	if (changed & BSS_CHANGED_ASSOC)
+	if (changed & BSS_CHANGED_ASSOC && vif->type != NL80211_IFTYPE_AP)
 		mt7601u_phy_con_cal_onoff(dev, info);
 
 	if (changed & BSS_CHANGED_BSSID) {
@@ -148,8 +172,9 @@ mt7601u_bss_info_changed(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 		 *	 on leave nor is any more appropriate event generated.
 		 *	 rt2x00 doesn't seem to be bothered though.
 		 */
-		if (is_zero_ether_addr(info->bssid))
-			mt7601u_mac_config_tsf(dev, false, 0);
+		if (vif->type != NL80211_IFTYPE_AP &&
+		    is_zero_ether_addr(info->bssid))
+			mt7601u_mac_config_tsf(dev, false, false, 0);
 	}
 
 	if (changed & BSS_CHANGED_BASIC_RATES) {
@@ -160,8 +185,23 @@ mt7601u_bss_info_changed(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 		mt7601u_wr(dev, MT_LG_FBK_CFG1, 0x00002100);
 	}
 
-	if (changed & BSS_CHANGED_BEACON_INT)
-		mt7601u_mac_config_tsf(dev, true, info->beacon_int);
+	if (changed & BSS_CHANGED_BEACON_INT &&
+	    !(vif->type == NL80211_IFTYPE_AP &&
+	      (changed & BSS_CHANGED_BEACON_ENABLED)))
+		mt7601u_mac_config_tsf(dev, true,
+				       vif->type == NL80211_IFTYPE_AP,
+				       info->beacon_int);
+
+	if (vif->type == NL80211_IFTYPE_AP) {
+		if (changed & BSS_CHANGED_BEACON_ENABLED) {
+			mt7601u_mac_set_beacon_enable(dev, vif,
+						      info->enable_beacon);
+			if (!info->enable_beacon)
+				stop_ap_work = true;
+		} else if (changed & BSS_CHANGED_BEACON) {
+			mt7601u_mac_write_beacon(dev, vif);
+		}
+	}
 
 	if (changed & BSS_CHANGED_HT || changed & BSS_CHANGED_ERP_CTS_PROT)
 		mt7601u_mac_set_protection(dev, info->use_cts_prot,
@@ -177,10 +217,19 @@ mt7601u_bss_info_changed(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 			       MT_BKOFF_SLOT_CFG_SLOTTIME, slottime);
 	}
 
-	if (changed & BSS_CHANGED_ASSOC)
+	if (changed & BSS_CHANGED_ASSOC && vif->type != NL80211_IFTYPE_AP)
 		mt7601u_phy_recalibrate_after_assoc(dev);
 
 	mutex_unlock(&dev->mutex);
+
+	if (stop_ap_work) {
+		cancel_delayed_work_sync(&dev->ap_beacon_work);
+
+		mutex_lock(&dev->mutex);
+		if (!dev->ap_beacon_enabled && dev->ap_vif == vif)
+			dev->ap_vif = NULL;
+		mutex_unlock(&dev->mutex);
+	}
 }
 
 static int
@@ -230,6 +279,17 @@ mt7601u_sta_add(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	rcu_assign_pointer(dev->wcid[idx], &msta->wcid);
 	mt7601u_mac_set_ampdu_factor(dev);
 
+	if (vif->type == NL80211_IFTYPE_AP) {
+		dev->ap_sta_count++;
+		if (dev->ap_sta_count == 1 && dev->ap_beacon_enabled) {
+			int interval = vif->bss_conf.beacon_int ?: 100;
+
+			ieee80211_queue_delayed_work(dev->hw,
+						     &dev->ap_beacon_work,
+						     msecs_to_jiffies(interval));
+		}
+	}
+
 out:
 	mutex_unlock(&dev->mutex);
 
@@ -250,6 +310,12 @@ mt7601u_sta_remove(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	dev->wcid_mask[idx / BITS_PER_LONG] &= ~BIT(idx % BITS_PER_LONG);
 	mt7601u_mac_wcid_setup(dev, idx, 0, NULL);
 	mt7601u_mac_set_ampdu_factor(dev);
+
+	if (vif->type == NL80211_IFTYPE_AP && dev->ap_sta_count) {
+		dev->ap_sta_count--;
+		if (!dev->ap_sta_count && dev->ap_beacon_enabled)
+			mt7601u_mac_write_beacon(dev, vif);
+	}
 	mutex_unlock(&dev->mutex);
 
 	return 0;
