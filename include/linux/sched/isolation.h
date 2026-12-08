@@ -48,6 +48,17 @@ extern void housekeeping_update(struct cpumask *isol_mask, struct cpumask *old);
 extern void __init housekeeping_set_cpu(int cpu, enum hk_type type);
 extern void __init housekeeping_init(void);
 
+/*
+ * Runtime-only isolated CPUs: HK_TYPE_DOMAIN_BOOT minus HK_TYPE_DOMAIN.
+ * This is the set which cpuset isolated partitions add at runtime;
+ * boot-time isolcpus=domain CPUs are not in it.  All three helpers must
+ * be called under RCU read lock.
+ */
+extern void housekeeping_runtime_isolated(struct cpumask *out);
+extern bool housekeeping_runtime_isolated_cpu(int cpu);
+extern bool
+housekeeping_runtime_isolated_intersects(const struct cpumask *mask);
+
 #else
 
 static inline int housekeeping_any_cpu(enum hk_type type)
@@ -77,6 +88,22 @@ static inline struct cpumask *housekeeping_publish(struct cpumask *isol_mask) { 
 static inline void housekeeping_update(struct cpumask *isol_mask, struct cpumask *old) { }
 static inline void housekeeping_set_cpu(int cpu, enum hk_type type) { }
 static inline void housekeeping_init(void) { }
+static inline void housekeeping_runtime_isolated(struct cpumask *out)
+{
+	cpumask_clear(out);
+}
+
+static inline bool housekeeping_runtime_isolated_cpu(int cpu)
+{
+	return false;
+}
+
+static inline bool
+housekeeping_runtime_isolated_intersects(const struct cpumask *mask)
+{
+	return false;
+}
+
 #endif /* CONFIG_CPU_ISOLATION */
 
 static inline bool housekeeping_cpu(int cpu, enum hk_type type)
