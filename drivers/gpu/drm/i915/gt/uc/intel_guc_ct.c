@@ -5,13 +5,13 @@
 
 #include <linux/circ_buf.h>
 #include <linux/error-injection.h>
+#include <linux/iopoll.h>
 #include <linux/ktime.h>
 #include <linux/string_helpers.h>
 #include <linux/time64.h>
 #include <linux/timekeeping.h>
 
 #include "i915_drv.h"
-#include "i915_wait_util.h"
 #include "intel_guc_ct.h"
 #include "intel_guc_print.h"
 
@@ -550,12 +550,14 @@ static int wait_for_ct_request_update(struct intel_guc_ct *ct, struct ct_request
 #define GUC_CTB_RESPONSE_TIMEOUT_SHORT_MS 10
 #define GUC_CTB_RESPONSE_TIMEOUT_LONG_MS 1000
 #define done \
-	(!(ct_enabled = intel_guc_ct_enabled(ct)) || \
+	(!ct_enabled || \
 	 FIELD_GET(GUC_HXG_MSG_0_ORIGIN, READ_ONCE(req->status)) == \
 	 GUC_HXG_ORIGIN_GUC)
-	err = wait_for_us(done, GUC_CTB_RESPONSE_TIMEOUT_SHORT_MS);
+	err = poll_timeout_us_atomic(ct_enabled = intel_guc_ct_enabled(ct), done,
+				     1, GUC_CTB_RESPONSE_TIMEOUT_SHORT_MS, false);
 	if (err)
-		err = wait_for(done, GUC_CTB_RESPONSE_TIMEOUT_LONG_MS);
+		err = poll_timeout_us(ct_enabled = intel_guc_ct_enabled(ct), done,
+				      1000, GUC_CTB_RESPONSE_TIMEOUT_LONG_MS * 1000, false);
 #undef done
 	if (!ct_enabled)
 		err = -ENODEV;
