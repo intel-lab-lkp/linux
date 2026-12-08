@@ -2334,7 +2334,7 @@ static void dwc2_hsotg_rx_data(struct dwc2_hsotg *hsotg, int ep_idx, int size)
 		 */
 		dev_dbg(hsotg->dev, "%s: packet %d > request space %d, dropping %d\n",
 			__func__, to_read, max_req, to_read - max_req);
-		drain = DIV_ROUND_UP(to_read - max_req, 4);
+		drain = DIV_ROUND_UP(to_read, 4) - DIV_ROUND_UP(max_req, 4);
 		to_read = max_req;
 	}
 
