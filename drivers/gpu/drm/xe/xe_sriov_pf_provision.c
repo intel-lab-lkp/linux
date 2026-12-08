@@ -304,8 +304,8 @@ static size_t pf_enum_modes(struct xe_device *xe, const char *names[], size_t si
  * @names: where to store the allocated array with the provisioning mode names
  * @active: where to store the index of the active mode in the @names array
  *
- * The provisioning mode names include the names of the available VGPU profiles,
- * which remain valid as long as the device is alive.
+ * The provisioning mode names include the names of the available VGPU profiles.
+ * All names are copied, as the profiles could be deleted at any time.
  * The caller must release the @names array using kfree().
  * This function can only be called on PF.
  *
@@ -313,19 +313,28 @@ static size_t pf_enum_modes(struct xe_device *xe, const char *names[], size_t si
  */
 int xe_sriov_pf_provision_query_modes(struct xe_device *xe, const char ***names, int *active)
 {
+	const size_t name_size = XE_SRIOV_PF_PROFILE_NAME_SIZE;
 	const char *active_name;
 	const char **array;
-	size_t count;
+	size_t count, n;
+	char *buf;
 
 	xe_assert(xe, IS_SRIOV_PF(xe));
 
 	guard(mutex)(xe_sriov_pf_master_mutex(xe));
 
 	count = pf_enum_modes(xe, NULL, 0);
-	array = kcalloc(count, sizeof(*array), GFP_KERNEL);
+	array = kcalloc(count, sizeof(*array) + name_size, GFP_KERNEL);
 	if (!array)
 		return -ENOMEM;
 	pf_enum_modes(xe, array, count);
+
+	/* names are stored right after the array of pointers */
+	buf = (char *)(array + count);
+	for (n = 0; n < count; n++, buf += name_size) {
+		strscpy(buf, array[n], name_size);
+		array[n] = buf;
+	}
 
 	xe_assert(xe, !pf_profile_provisioning_mode(xe) || xe->sriov.pf.provision.profile);
 	active_name = pf_profile_provisioning_mode(xe) ?
