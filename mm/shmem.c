@@ -2474,18 +2474,34 @@ static void shmem_set_folio_swapin_error(struct inode *inode, pgoff_t index,
 					 struct folio *folio, swp_entry_t swap)
 {
 	struct address_space *mapping = inode->i_mapping;
-	swp_entry_t swapin_error;
-	void *old;
-	int nr_pages;
+	XA_STATE_ORDER(xas, &mapping->i_pages, index, folio_order(folio));
+	swp_entry_t swapin_error = make_poisoned_swp_entry();
+	const unsigned long nr_pages = folio_nr_pages(folio);
+	swp_entry_t iter = swap;
+	void *entry;
 
-	swapin_error = make_poisoned_swp_entry();
-	old = xa_cmpxchg_irq(&mapping->i_pages, index,
-			     swp_to_radix_entry(swap),
-			     swp_to_radix_entry(swapin_error), 0);
-	if (old != swp_to_radix_entry(swap))
+	xas_lock_irq(&xas);
+	xas_for_each_conflict(&xas, entry) {
+		if (entry != swp_to_radix_entry(iter)) {
+			xas_set_err(&xas, -EEXIST);
+			goto unlock;
+		}
+
+		iter.val += 1UL << xas_get_order(&xas);
+	}
+
+	/* Require complete coverage by the expected swap entries. */
+	if (iter.val - nr_pages != swap.val) {
+		xas_set_err(&xas, -EEXIST);
+		goto unlock;
+	}
+
+	xas_store(&xas, swp_to_radix_entry(swapin_error));
+unlock:
+	xas_unlock_irq(&xas);
+	if (xas_error(&xas))
 		return;
 
-	nr_pages = folio_nr_pages(folio);
 	folio_wait_writeback(folio);
 	folio_put_swap(folio, NULL);
 	swap_cache_del_folio(folio);
