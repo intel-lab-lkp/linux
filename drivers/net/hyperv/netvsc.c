@@ -1007,20 +1007,22 @@ static void netvsc_copy_to_send_buf(struct netvsc_device *net_device,
 void netvsc_dma_unmap(struct hv_device *hv_dev,
 		      struct hv_netvsc_packet *packet)
 {
+	struct hv_dma_range *dma_range;
 	int i;
 
 	if (!hv_is_isolation_supported())
 		return;
 
-	if (!packet->dma_range)
+	dma_range = xchg(&packet->dma_range, NULL);
+	if (!dma_range)
 		return;
 
 	for (i = 0; i < packet->page_buf_cnt; i++)
-		dma_unmap_single(&hv_dev->device, packet->dma_range[i].dma,
-				 packet->dma_range[i].mapping_size,
+		dma_unmap_single(&hv_dev->device, dma_range[i].dma,
+				 dma_range[i].mapping_size,
 				 DMA_TO_DEVICE);
 
-	kfree(packet->dma_range);
+	kfree(dma_range);
 }
 
 /* netvsc_dma_map - Map swiotlb bounce buffer with data page of
@@ -1046,15 +1048,15 @@ static int netvsc_dma_map(struct hv_device *hv_dev,
 			  struct hv_page_buffer *pb)
 {
 	u32 page_count = packet->page_buf_cnt;
+	struct hv_dma_range *dma_range;
 	dma_addr_t dma;
 	int i;
 
 	if (!hv_is_isolation_supported())
 		return 0;
 
-	packet->dma_range = kzalloc_objs(*packet->dma_range, page_count,
-					 GFP_ATOMIC);
-	if (!packet->dma_range)
+	dma_range = kzalloc_objs(*dma_range, page_count, GFP_ATOMIC);
+	if (!dma_range)
 		return -ENOMEM;
 
 	for (i = 0; i < page_count; i++) {
@@ -1065,17 +1067,24 @@ static int netvsc_dma_map(struct hv_device *hv_dev,
 		dma = dma_map_single(&hv_dev->device, src, len,
 				     DMA_TO_DEVICE);
 		if (dma_mapping_error(&hv_dev->device, dma)) {
-			kfree(packet->dma_range);
+			while (--i >= 0)
+				dma_unmap_single(&hv_dev->device,
+						 dma_range[i].dma,
+						 dma_range[i].mapping_size,
+						 DMA_TO_DEVICE);
+			kfree(dma_range);
 			return -ENOMEM;
 		}
 
 		/* pb[].offset and pb[].len are not changed during dma mapping
 		 * and so not reassign.
 		 */
-		packet->dma_range[i].dma = dma;
-		packet->dma_range[i].mapping_size = len;
+		dma_range[i].dma = dma;
+		dma_range[i].mapping_size = len;
 		pb[i].pfn = dma >> HV_HYP_PAGE_SHIFT;
 	}
+
+	packet->dma_range = dma_range;
 
 	return 0;
 }
