@@ -20052,6 +20052,7 @@ L:	linux-nvme@lists.infradead.org
 S:	Supported
 F:	drivers/nvme/common/auth.c
 F:	drivers/nvme/common/keyring.c
+F:	drivers/nvme/common/keytype-dhchap.c
 F:	drivers/nvme/common/keytype-psk.c
 F:	drivers/nvme/host/auth.c
 F:	drivers/nvme/target/auth.c
