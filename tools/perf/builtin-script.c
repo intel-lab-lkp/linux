@@ -4435,6 +4435,7 @@ script_found:
 		};
 		struct sigaction old_int, old_quit, old_term;
 		sigset_t block_mask, old_mask;
+		char max_stack_str[16];
 
 		if (is_python && is_legacy_python_script(script_name)) {
 			pr_err("Error: '%s' uses the removed legacy embedded Python scripting API.\n"
@@ -4537,6 +4538,8 @@ script_found:
 				setenv("PERF_SYMBOL_SYMFS", symbol_conf.symfs, 1);
 			if (script_itrace_opts)
 				setenv("PERF_ITRACE", script_itrace_opts, 1);
+			snprintf(max_stack_str, sizeof(max_stack_str), "%u", scripting_max_stack);
+			setenv("PERF_MAX_STACK", max_stack_str, 1);
 
 			execvp(__argv[0], (char **)__argv);
 			{
