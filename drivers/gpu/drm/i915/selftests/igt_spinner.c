@@ -4,12 +4,13 @@
  * Copyright © 2018 Intel Corporation
  */
 
+#include <linux/iopoll.h>
+
 #include "gem/i915_gem_internal.h"
 #include "gem/selftests/igt_gem_utils.h"
 #include "gt/intel_gpu_commands.h"
 #include "gt/intel_gt.h"
 
-#include "i915_wait_util.h"
 #include "igt_spinner.h"
 
 int igt_spinner_init(struct igt_spinner *spin, struct intel_gt *gt)
@@ -253,13 +254,15 @@ void igt_spinner_fini(struct igt_spinner *spin)
 
 bool igt_wait_for_spinner(struct igt_spinner *spin, struct i915_request *rq)
 {
+	u32 seqno;
+
 	if (i915_request_is_ready(rq))
 		intel_engine_flush_submission(rq->engine);
 
-	return !(wait_for_us(i915_seqno_passed(hws_seqno(spin, rq),
-					       rq->fence.seqno),
-			     100) &&
-		 wait_for(i915_seqno_passed(hws_seqno(spin, rq),
-					    rq->fence.seqno),
-			  50));
+	return !(poll_timeout_us(seqno = hws_seqno(spin, rq),
+				 i915_seqno_passed(seqno, rq->fence.seqno),
+				 10, 100, false) &&
+		 poll_timeout_us(seqno = hws_seqno(spin, rq),
+				 i915_seqno_passed(seqno, rq->fence.seqno),
+				 100, 50 * 1000, false));
 }
