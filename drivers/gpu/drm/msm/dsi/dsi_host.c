@@ -177,6 +177,7 @@ struct msm_dsi_host {
 	/* lane data parsed via DT */
 	int dlane_swap;
 	int num_data_lanes;
+	u32 data_lane_map[4];
 
 	/* from phy DT */
 	bool cphy_mode;
@@ -1826,6 +1827,10 @@ static int dsi_host_parse_lane_data(struct msm_dsi_host *msm_host,
 			"failed to find data lane mapping, using default\n");
 		/* Set the number of date lanes to 4 by default. */
 		msm_host->num_data_lanes = 4;
+		msm_host->data_lane_map[0] = 0;
+		msm_host->data_lane_map[1] = 1;
+		msm_host->data_lane_map[2] = 2;
+		msm_host->data_lane_map[3] = 3;
 		return 0;
 	}
 
@@ -1843,6 +1848,9 @@ static int dsi_host_parse_lane_data(struct msm_dsi_host *msm_host,
 		DRM_DEV_ERROR(dev, "failed to read lane data\n");
 		return ret;
 	}
+
+	for (i = 0; i < num_lanes; i++)
+		msm_host->data_lane_map[i] = lane_map[i];
 
 	/*
 	 * compare DT specified physical-logical lane mappings with the ones
@@ -2404,6 +2412,10 @@ void msm_dsi_host_get_phy_clk_req(struct mipi_dsi_host *host,
 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
 	const struct msm_dsi_cfg_handler *cfg_hnd = msm_host->cfg_hnd;
 	int ret;
+
+	memcpy(clk_req->data_lanes, msm_host->data_lane_map,
+	       sizeof(clk_req->data_lanes));
+	clk_req->num_data_lanes = msm_host->num_data_lanes;
 
 	ret = cfg_hnd->ops->calc_clk_rate(msm_host, is_bonded_dsi);
 	if (ret) {

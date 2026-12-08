@@ -136,6 +136,9 @@ struct msm_dsi_phy_shared_timings {
 struct msm_dsi_phy_clk_request {
 	unsigned long bitclk_rate;
 	unsigned long escclk_rate;
+	/* data-lanes from DT, PHYs with a lane crossbar encode them */
+	u32 data_lanes[4];
+	u32 num_data_lanes;
 };
 
 void msm_dsi_phy_driver_register(void);
