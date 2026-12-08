@@ -202,8 +202,10 @@ static int ntfs_unlink(struct inode *dir, struct dentry *dentry)
 				     ni->file.ads.len, false, NULL);
 		ni_unlock(ni);
 
-		if (!err)
+		if (!err) {
 			drop_nlink(inode);
+			mark_inode_dirty(&ni->base->vfs_inode);
+		}
 	}
 
 	return err;
