@@ -504,4 +504,16 @@ int brcmf_set_wsec(struct brcmf_if *ifp, const u8 *key, u16 key_len, u16 flags);
 int brcmf_cfg80211_mgmt_tx(struct wiphy *wiphy, struct wireless_dev *wdev,
 			   struct cfg80211_mgmt_tx_params *params, u64 cookie);
 
+static inline enum nl80211_band chanspec_band_to_nl80211(u8 band)
+{
+	switch (band) {
+	case BRCMU_CHAN_BAND_6G:
+		return NL80211_BAND_6GHZ;
+	case BRCMU_CHAN_BAND_5G:
+		return NL80211_BAND_5GHZ;
+	default:
+		return NL80211_BAND_2GHZ;
+	}
+}
+
 #endif /* BRCMFMAC_CFG80211_H */

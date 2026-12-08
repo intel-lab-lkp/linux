@@ -276,8 +276,12 @@ static int brcmf_pno_get_bucket_channels(struct cfg80211_sched_scan_request *r,
 	u32 n_chan = le32_to_cpu(pno_cfg->channel_num);
 	u16 chan;
 	int i, err = 0;
+	u32 start_chan = n_chan;
 
 	for (i = 0; i < r->n_channels; i++) {
+		/* bare channel numbers cannot identify 6 GHz channels */
+		if (r->channels[i]->band == NL80211_BAND_6GHZ)
+			continue;
 		if (n_chan >= BRCMF_NUMCHANNELS) {
 			err = -ENOSPC;
 			goto done;
@@ -285,6 +289,11 @@ static int brcmf_pno_get_bucket_channels(struct cfg80211_sched_scan_request *r,
 		chan = r->channels[i]->hw_value;
 		brcmf_dbg(SCAN, "[%d] Chan : %u\n", n_chan, chan);
 		pno_cfg->channel_list[n_chan++] = cpu_to_le16(chan);
+	}
+
+	if (n_chan == start_chan) {
+		err = -EINVAL;
+		goto done;
 	}
 	/* return number of channels */
 	err = n_chan;
