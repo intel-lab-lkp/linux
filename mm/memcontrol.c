@@ -4102,127 +4102,6 @@ static void memcg_wb_domain_size_changed(struct mem_cgroup *memcg)
 
 #endif	/* CONFIG_CGROUP_WRITEBACK */
 
-/*
- * Private memory cgroup IDR
- *
- * Swap-out records and page cache shadow entries need to store memcg
- * references in constrained space, so we maintain an ID space that is
- * limited to 16 bit (MEM_CGROUP_ID_MAX), limiting the total number of
- * memory-controlled cgroups to 64k.
- *
- * However, there usually are many references to the offline CSS after
- * the cgroup has been destroyed, such as page cache or reclaimable
- * slab objects, that don't need to hang on to the ID. We want to keep
- * those dead CSS from occupying IDs, or we might quickly exhaust the
- * relatively small ID space and prevent the creation of new cgroups
- * even when there are much fewer than 64k cgroups - possibly none.
- *
- * Maintain a private 16-bit ID space for memcg, and allow the ID to
- * be freed and recycled when it's no longer needed, which is usually
- * when the CSS is offlined.
- *
- * The only exception to that are records of swapped out tmpfs/shmem
- * pages that need to be attributed to live ancestors on swapin. But
- * those references are manageable from userspace.
- */
-
-#define MEM_CGROUP_ID_MAX	((1UL << MEM_CGROUP_ID_SHIFT) - 1)
-static DEFINE_XARRAY_ALLOC1(mem_cgroup_private_ids);
-
-static inline struct obj_cgroup *obj_cgroup_from_private_id(unsigned short id)
-{
-	lockdep_assert_once(rcu_read_lock_held());
-
-	return xa_load(&mem_cgroup_private_ids, id);
-}
-
-static void mem_cgroup_private_id_remove(struct mem_cgroup *memcg)
-{
-	if (memcg->private_id > 0) {
-		xa_erase(&mem_cgroup_private_ids, memcg->private_id);
-		memcg->private_id = 0;
-	}
-}
-
-static void __mem_cgroup_private_id_put(struct obj_cgroup *objcg,
-		unsigned short id, unsigned int n)
-{
-	struct obj_cgroup *objcg_free;
-
-	if (refcount_sub_and_test(n, &objcg->private_id_ref)) {
-		objcg_free = xa_erase(&mem_cgroup_private_ids, id);
-		VM_WARN_ON(objcg_free != objcg);
-
-		/* Memcg ID pins the objcg */
-		obj_cgroup_put(objcg);
-	}
-}
-
-static inline void mem_cgroup_private_id_put(unsigned short id, unsigned int n)
-{
-	struct obj_cgroup *objcg;
-
-	lockdep_assert_in_rcu_read_lock();
-
-	objcg = obj_cgroup_from_private_id(id);
-	__mem_cgroup_private_id_put(objcg, id, n);
-}
-
-static void mem_cgroup_private_id_kill(struct mem_cgroup *memcg)
-{
-	__mem_cgroup_private_id_put(memcg->private_id_objcg, memcg->private_id, 1);
-}
-
-unsigned short mem_cgroup_private_id_get(struct mem_cgroup *memcg, unsigned int n)
-{
-	struct obj_cgroup *objcg;
-
-	lockdep_assert_once(rcu_read_lock_held());
-
-	objcg = memcg->private_id_objcg;
-
-	while (!refcount_add_not_zero(n, &objcg->private_id_ref)) {
-		/*
-		 * The root cgroup cannot be destroyed, so it's refcount must
-		 * always be >= 1.
-		 */
-		if (WARN_ON_ONCE(mem_cgroup_is_root(memcg))) {
-			VM_BUG_ON(1);
-			break;
-		}
-		memcg = parent_mem_cgroup(memcg);
-		objcg = memcg->private_id_objcg;
-	}
-
-	return mem_cgroup_private_id(memcg);
-}
-
-/**
- * mem_cgroup_from_private_id - look up a memcg from a memcg id
- * @id: the memcg id to look up
- *
- * Caller must hold rcu_read_lock().
- *
- * @return: the memcg, or NULL if the memcg referred to is already dead.
- */
-struct mem_cgroup *mem_cgroup_from_private_id(unsigned short id)
-{
-	struct obj_cgroup *objcg;
-	struct mem_cgroup *memcg;
-
-	WARN_ON_ONCE(!rcu_read_lock_held());
-
-	objcg = obj_cgroup_from_private_id(id);
-	if (!objcg)
-		return NULL;
-
-	memcg = obj_cgroup_memcg(objcg);
-	if (mem_cgroup_private_id(memcg) != id)
-		return NULL;
-
-	return memcg;
-}
-
 struct mem_cgroup *mem_cgroup_get_from_id(u64 id)
 {
 	struct cgroup *cgrp;
@@ -4315,21 +4194,10 @@ static struct mem_cgroup *mem_cgroup_alloc(struct mem_cgroup *parent)
 	struct mem_cgroup *memcg;
 	int node, cpu;
 	int __maybe_unused i;
-	long error;
 
 	memcg = kmem_cache_zalloc(memcg_cachep, GFP_KERNEL);
 	if (!memcg)
 		return ERR_PTR(-ENOMEM);
-
-	error = xa_alloc(&mem_cgroup_private_ids, &memcg->private_id, NULL,
-			 XA_LIMIT(1, MEM_CGROUP_ID_MAX), GFP_KERNEL);
-	if (error) {
-		if (error == -EBUSY)
-			pr_warn_ratelimited("memcg: all %lu memory cgroup IDs are in use, cannot create a new memory cgroup\n",
-					    MEM_CGROUP_ID_MAX);
-		goto fail;
-	}
-	error = -ENOMEM;
 
 	memcg->vmstats = kzalloc_obj(struct memcg_vmstats, GFP_KERNEL_ACCOUNT);
 	if (!memcg->vmstats)
@@ -4377,9 +4245,8 @@ static struct mem_cgroup *mem_cgroup_alloc(struct mem_cgroup *parent)
 	lru_gen_init_memcg(memcg);
 	return memcg;
 fail:
-	mem_cgroup_private_id_remove(memcg);
 	__mem_cgroup_free(memcg);
-	return ERR_PTR(error);
+	return ERR_PTR(-ENOMEM);
 }
 
 static struct cgroup_subsys_state * __ref
@@ -4473,23 +4340,6 @@ static int mem_cgroup_css_online(struct cgroup_subsys_state *css)
 				   FLUSH_TIME);
 	lru_gen_online_memcg(memcg);
 
-	/* CSS pins memcg ID, memcg ID pins obj cgroup */
-	memcg->private_id_objcg = objcg;
-	refcount_set(&memcg->private_id_objcg->private_id_ref, 1);
-	obj_cgroup_get(memcg->private_id_objcg);
-
-	/*
-	 * Ensure mem_cgroup_from_private_id() works once we're fully online.
-	 *
-	 * We could do this earlier and require callers to filter with
-	 * css_tryget_online(). But right now there are no users that
-	 * need earlier access, and the workingset code relies on the
-	 * cgroup tree linkage (mem_cgroup_get_nr_swap_pages()). So
-	 * publish it here at the end of onlining. This matches the
-	 * regular ID destruction during offlining.
-	 */
-	xa_store(&mem_cgroup_private_ids, memcg->private_id, memcg->private_id_objcg, GFP_KERNEL);
-
 	return 0;
 free_objcg:
 	for_each_node(nid) {
@@ -4512,7 +4362,6 @@ free_objcg:
 	free_shrinker_info(memcg);
 reparent_lrus:
 	memcg_reparent_list_lrus(memcg, parent_mem_cgroup(memcg));
-	mem_cgroup_private_id_remove(memcg);
 	return -ENOMEM;
 }
 
@@ -4540,8 +4389,6 @@ static void mem_cgroup_css_offline(struct cgroup_subsys_state *css)
 	wb_memcg_offline(memcg);
 
 	drain_all_stock(memcg);
-
-	mem_cgroup_private_id_kill(memcg);
 }
 
 static void mem_cgroup_css_released(struct cgroup_subsys_state *css)
@@ -4575,12 +4422,6 @@ static void mem_cgroup_css_free(struct cgroup_subsys_state *css)
 	cancel_work_sync(&memcg->high_work);
 	free_shrinker_info(memcg);
 
-	/*
-	 * The css_create() error path bypasses normal CSS release, leaving
-	 * CSS_RELEASED clear. Drop any private ID that is still reserved.
-	 */
-	if (!css_is_released(css))
-		mem_cgroup_private_id_remove(memcg);
 	mem_cgroup_free(memcg);
 }
 
@@ -5976,10 +5817,6 @@ static void __init memcg_struct_check(void)
 	CACHELINE_ASSERT_GROUP_MEMBER(struct mem_cgroup, memcg_read_mostly,
 				      zswap_writeback);
 #endif
-	CACHELINE_ASSERT_GROUP_MEMBER(struct mem_cgroup, memcg_read_mostly,
-				      private_id_objcg);
-	CACHELINE_ASSERT_GROUP_MEMBER(struct mem_cgroup, memcg_read_mostly,
-				      private_id);
 	CACHELINE_ASSERT_GROUP_MEMBER(struct mem_cgroup, memcg_read_mostly,
 				      oom_group);
 
