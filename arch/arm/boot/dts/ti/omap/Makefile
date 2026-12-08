@@ -91,6 +91,9 @@ am335x-bonegreen-hdmi-00a0-dtbs := am335x-bonegreen-eco.dtb \
 am335x-icev2-prueth-dtbs := am335x-icev2.dtb \
 	am335x-icev2-prueth-overlay.dtbo
 
+am335x-mba335x-lvds-tm070jvhg33-dtbs := am335x-mba335x.dtb \
+	am335x-mba335x-lvds-tm070jvhg33.dtbo
+
 dtb-$(CONFIG_SOC_AM33XX) += \
 	am335x-baltos-ir2110.dtb \
 	am335x-baltos-ir3220.dtb \
@@ -112,6 +115,7 @@ dtb-$(CONFIG_SOC_AM33XX) += \
 	am335x-icev2-prueth.dtb \
 	am335x-lxm.dtb \
 	am335x-mba335x.dtb \
+	am335x-mba335x-lvds-tm070jvhg33.dtb \
 	am335x-moxa-uc-2101.dtb \
 	am335x-moxa-uc-8100-me-t.dtb \
 	am335x-myirtech-myd.dtb \

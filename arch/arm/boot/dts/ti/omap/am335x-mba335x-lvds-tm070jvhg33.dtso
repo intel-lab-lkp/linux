@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+/*
+ * Copyright (c) 2026 TQ-Systems GmbH <linux@ew.tq-group.com>, D-82229 Seefeld, Germany.
+ * Author: Alexander Stein
+ *
+ */
+
+/dts-v1/;
+/plugin/;
+
+#include <dt-bindings/gpio/gpio.h>
+
+&{/} {
+	lvds_encoder: lvds-encoder {
+		compatible = "ti,sn75lvds83", "lvds-encoder";
+		powerdown-gpios = <&expander1 3 GPIO_ACTIVE_LOW>;
+		power-supply = <&vcc3v3>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+
+				lvds_encoder_in: endpoint {
+					remote-endpoint = <&lcdc_out>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+
+				lvds_encoder_out: endpoint {
+					remote-endpoint = <&panel_in>;
+				};
+			};
+		};
+	};
+
+	panel {
+		compatible = "tianma,tm070jvhg33";
+		backlight = <&backlight>;
+		enable-gpios = <&expander1 1 GPIO_ACTIVE_HIGH>;
+		power-supply = <&vcc5v5>;
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&lvds_encoder_out>;
+			};
+		};
+	};
+};
+
+&backlight {
+	pwms = <&ecap2 0 50000 0>;
+	brightness-levels = <0 4 8 16 32 64 128 255>;
+	default-brightness-level = <7>;
+
+	status = "okay";
+};
+
+/*
+ * See also:
+ * https://git.u-boot-project.org//u-boot/u-boot/-/commit/8c17cbdf8a8023abdd0009af4dc9dbc0541b4a0f
+ */
+&emif {
+	ti,pr-count-cos1 = <0x3d>;
+	ti,pr-count-cos2 = <0x3d>;
+	ti,pr-count-old = <0x3d>;
+};
+
+&epwmss2 {
+	status = "okay";
+};
+
+&ecap2 {
+	status = "okay";
+};
+
+&lcdc {
+	status = "okay";
+
+	port {
+		lcdc_out: endpoint {
+			remote-endpoint = <&lvds_encoder_in>;
+		};
+	};
+};
