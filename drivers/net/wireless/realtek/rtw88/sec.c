@@ -4,6 +4,7 @@
 
 #include "main.h"
 #include "sec.h"
+#include "rx.h"
 #include "reg.h"
 
 int rtw_sec_get_free_cam(struct rtw_sec_desc *sec)
@@ -87,6 +88,8 @@ void rtw_sec_clear_cam(struct rtw_dev *rtwdev,
 	u32 write_cmd;
 	u32 command;
 	u32 addr;
+
+	rtw_rx_pn_guard_clear(rtwdev, hw_key_idx);
 
 	clear_bit(hw_key_idx, sec->cam_map);
 	cam->valid = false;

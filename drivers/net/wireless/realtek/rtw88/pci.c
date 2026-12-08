@@ -1092,7 +1092,7 @@ static u32 rtw_pci_rx_napi(struct rtw_dev *rtwdev, struct rtw_pci *rtwpci,
 		rx_desc = skb->data;
 		ret = rtw_rx_query_rx_desc(rtwdev, rx_desc,
 					   &pkt_stat, &rx_status);
-		if (ret)
+		if (ret || pkt_stat.drop)
 			goto next_rp;
 
 		/* offset from rx_desc to payload */

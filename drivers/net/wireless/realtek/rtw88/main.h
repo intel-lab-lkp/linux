@@ -639,6 +639,16 @@ struct rtw_tx_pkt_info {
 	bool bt_null;
 };
 
+/* CCMP PN tracking for the key in one security CAM entry */
+struct rtw_rx_pn_guard {
+	u64 pn;		/* highest PN accepted, see rtw_rx_pn_guard() */
+	u64 run_pn;
+	u8 ta[ETH_ALEN];
+	u8 run_len;
+	bool valid;
+	bool group;
+};
+
 struct rtw_rx_pkt_stat {
 	bool phy_status;
 	bool icv_err;
@@ -646,6 +656,7 @@ struct rtw_rx_pkt_stat {
 	bool decrypted;
 	bool is_c2h;
 	bool channel_invalid;
+	bool drop;	/* rejected by the PN guard, don't pass it on */
 
 	s32 signal_power;
 	u16 pkt_len;
@@ -2081,6 +2092,9 @@ struct rtw_dev {
 	struct rtw_fw_state fw;
 	struct rtw_efuse efuse;
 	struct rtw_sec_desc sec;
+	struct rtw_rx_pn_guard rx_pn_guard[RTW_MAX_SEC_CAM_NUM];
+	/* protects rx_pn_guard between key changes and the RX path */
+	spinlock_t rx_pn_lock;
 	struct rtw_traffic_stats stats;
 	struct rtw_regd regd;
 	struct rtw_bf_info bf_info;

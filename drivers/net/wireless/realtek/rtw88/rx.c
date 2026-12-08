@@ -2,6 +2,8 @@
 /* Copyright(c) 2018-2019  Realtek Corporation
  */
 
+#include <linux/unaligned.h>
+
 #include "main.h"
 #include "mac.h"
 #include "rx.h"
@@ -268,6 +270,7 @@ static void rtw_rx_fill_rx_status(struct rtw_dev *rtwdev,
 #define RTW_CCMP_RSVD_OCTET	2
 #define RTW_CCMP_KEYID_OCTET	3
 #define RTW_CCMP_EXT_IV		BIT(5)
+#define RTW_CCMP_KEYID		GENMASK(7, 6)
 
 static bool rtw_rx_ccmp_hdr_valid(struct rtw_rx_pkt_stat *pkt_stat,
 				  struct ieee80211_hdr *hdr)
@@ -285,6 +288,137 @@ static bool rtw_rx_ccmp_hdr_valid(struct rtw_rx_pkt_stat *pkt_stat,
 
 	return iv[RTW_CCMP_RSVD_OCTET] == 0 &&
 	       (iv[RTW_CCMP_KEYID_OCTET] & RTW_CCMP_EXT_IV);
+}
+
+static u8 rtw_rx_ccmp_keyid(const u8 *iv)
+{
+	return u8_get_bits(iv[RTW_CCMP_KEYID_OCTET], RTW_CCMP_KEYID);
+}
+
+static u64 rtw_rx_ccmp_pn(const u8 *iv)
+{
+	/* PN0-PN1, then the reserved and key ID octets, then PN2-PN5 */
+	return get_unaligned_le16(iv) | (u64)get_unaligned_le32(iv + 4) << 16;
+}
+
+#define RTW_RX_PN_GUARD_JUMP	BIT_ULL(24)
+#define RTW_RX_PN_GUARD_RUN	8
+#define RTW_RX_PN_GUARD_STEP	BIT_ULL(16)
+
+/* called once the key is in its CAM entry, key->hw_key_idx */
+void rtw_rx_pn_guard_set_key(struct rtw_dev *rtwdev, struct ieee80211_vif *vif,
+			     struct ieee80211_sta *sta,
+			     struct ieee80211_key_conf *key)
+{
+	struct rtw_rx_pn_guard *pg = &rtwdev->rx_pn_guard[key->hw_key_idx];
+	struct ieee80211_key_seq seq;
+	u64 pn = 0;
+	int tid;
+
+	if (key->cipher != WLAN_CIPHER_SUITE_CCMP)
+		return;
+
+	for (tid = 0; tid < IEEE80211_NUM_TIDS; tid++) {
+		ieee80211_get_key_rx_seq(key, tid, &seq);
+		pn = max(pn, get_unaligned_be48(seq.ccmp.pn));
+	}
+
+	guard(spinlock_bh)(&rtwdev->rx_pn_lock);
+	pg->pn = pn;
+	ether_addr_copy(pg->ta, sta ? sta->addr : vif->bss_conf.bssid);
+	pg->group = !(key->flags & IEEE80211_KEY_FLAG_PAIRWISE);
+	pg->run_len = 0;
+	pg->valid = true;
+}
+
+void rtw_rx_pn_guard_clear(struct rtw_dev *rtwdev, u8 hw_key_idx)
+{
+	guard(spinlock_bh)(&rtwdev->rx_pn_lock);
+	rtwdev->rx_pn_guard[hw_key_idx].valid = false;
+}
+
+static struct rtw_rx_pn_guard *
+rtw_rx_pn_guard_find(struct rtw_dev *rtwdev, struct ieee80211_hdr *hdr,
+		     const u8 *iv)
+{
+	struct rtw_rx_pn_guard *pg;
+	int i;
+
+	if (is_multicast_ether_addr(hdr->addr1)) {
+		/* group keys use the CAM entry of their key ID */
+		pg = &rtwdev->rx_pn_guard[rtw_rx_ccmp_keyid(iv)];
+		if (pg->valid && pg->group &&
+		    ether_addr_equal(pg->ta, hdr->addr2))
+			return pg;
+		return NULL;
+	}
+
+	for (i = 0; i < ARRAY_SIZE(rtwdev->rx_pn_guard); i++) {
+		pg = &rtwdev->rx_pn_guard[i];
+		if (pg->valid && !pg->group &&
+		    ether_addr_equal(pg->ta, hdr->addr2))
+			return pg;
+	}
+	return NULL;
+}
+
+/*
+ * A run of jumping PNs that keep increasing in small steps is the
+ * transmitter's real sequence, e.g. after an AP announced a wrong group RSC.
+ * Garbage PNs do not form one, nor do retransmissions, which repeat a PN.
+ */
+static bool rtw_rx_pn_guard_run(struct rtw_rx_pn_guard *pg, u64 pn)
+{
+	if (pg->run_len && pn > pg->run_pn &&
+	    pn - pg->run_pn <= RTW_RX_PN_GUARD_STEP) {
+		pg->run_pn = pn;
+		if (++pg->run_len < RTW_RX_PN_GUARD_RUN)
+			return false;
+		pg->run_len = 0;
+		return true;
+	}
+
+	if (!pg->run_len || pn != pg->run_pn) {
+		pg->run_pn = pn;
+		pg->run_len = 1;
+	}
+	return false;
+}
+
+static void rtw_rx_pn_guard(struct rtw_dev *rtwdev,
+			    struct rtw_rx_pkt_stat *pkt_stat,
+			    struct ieee80211_hdr *hdr)
+{
+	struct rtw_rx_pn_guard *pg;
+	const u8 *iv;
+	u64 pn;
+
+	if (!ieee80211_is_data(hdr->frame_control) ||
+	    !ieee80211_has_protected(hdr->frame_control))
+		return;
+
+	/* rtw_rx_ccmp_hdr_valid() checked that the CCMP header is there */
+	iv = (u8 *)hdr + ieee80211_hdrlen(hdr->frame_control);
+
+	guard(spinlock_bh)(&rtwdev->rx_pn_lock);
+	pg = rtw_rx_pn_guard_find(rtwdev, hdr, iv);
+	if (!pg)
+		return;
+
+	pn = rtw_rx_ccmp_pn(iv);
+	if (pn <= pg->pn)
+		return;
+
+	if (pn - pg->pn > RTW_RX_PN_GUARD_JUMP &&
+	    !rtw_rx_pn_guard_run(pg, pn)) {
+		pkt_stat->drop = true;
+		dev_warn_ratelimited(rtwdev->dev,
+				     "dropping frame from %pM with CCMP PN 0x%012llx, expected about 0x%012llx\n",
+				     hdr->addr2, pn, pg->pn);
+		return;
+	}
+
+	pg->pn = pn;
 }
 
 int rtw_rx_query_rx_desc(struct rtw_dev *rtwdev, void *rx_desc8,
@@ -358,6 +492,9 @@ int rtw_rx_query_rx_desc(struct rtw_dev *rtwdev, void *rx_desc8,
 			"AES frame without a usable CCMP header, drop the decryption flag\n");
 		pkt_stat->decrypted = false;
 	}
+
+	if (pkt_stat->decrypted && enc_type == RX_DESC_ENC_AES)
+		rtw_rx_pn_guard(rtwdev, pkt_stat, hdr);
 
 	rtw_rx_fill_rx_status(rtwdev, pkt_stat, hdr, rx_status);
 

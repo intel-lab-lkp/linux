@@ -2195,6 +2195,7 @@ int rtw_core_init(struct rtw_dev *rtwdev)
 	skb_queue_head_init(&rtwdev->tx_report.queue);
 
 	spin_lock_init(&rtwdev->txq_lock);
+	spin_lock_init(&rtwdev->rx_pn_lock);
 	spin_lock_init(&rtwdev->tx_report.q_lock);
 	spin_lock_init(&rtwdev->hiq_lock);
 	rtwdev->hiq_budget = RTW_TX_HIQ_BUDGET_MAX;
