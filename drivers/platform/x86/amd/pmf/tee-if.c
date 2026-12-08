@@ -508,6 +508,7 @@ int amd_pmf_tee_init(struct amd_pmf_dev *dev, const uuid_t *uuid)
 	if (IS_ERR(dev->fw_shm_pool)) {
 		dev_err(dev->dev, "Failed to alloc TEE shared memory\n");
 		ret = PTR_ERR(dev->fw_shm_pool);
+		dev->fw_shm_pool = NULL;
 		goto out_sess;
 	}
 
@@ -515,6 +516,7 @@ int amd_pmf_tee_init(struct amd_pmf_dev *dev, const uuid_t *uuid)
 	if (IS_ERR(dev->shbuf)) {
 		dev_err(dev->dev, "Failed to get TEE virtual address\n");
 		ret = PTR_ERR(dev->shbuf);
+		dev->shbuf = NULL;
 		goto out_shm;
 	}
 	dev_dbg(dev->dev, "TEE init done\n");
@@ -523,10 +525,13 @@ int amd_pmf_tee_init(struct amd_pmf_dev *dev, const uuid_t *uuid)
 
 out_shm:
 	tee_shm_free(dev->fw_shm_pool);
+	dev->fw_shm_pool = NULL;
 out_sess:
 	tee_client_close_session(dev->tee_ctx, dev->session_id);
+	dev->session_id = 0;
 out_ctx:
 	tee_client_close_context(dev->tee_ctx);
+	dev->tee_ctx = NULL;
 
 	return ret;
 }
@@ -535,8 +540,11 @@ void amd_pmf_tee_deinit(struct amd_pmf_dev *dev)
 {
 	if (!dev->tee_ctx)
 		return;
+	dev->shbuf = NULL;
 	tee_shm_free(dev->fw_shm_pool);
+	dev->fw_shm_pool = NULL;
 	tee_client_close_session(dev->tee_ctx, dev->session_id);
+	dev->session_id = 0;
 	tee_client_close_context(dev->tee_ctx);
 	dev->tee_ctx = NULL;
 }
