@@ -38,7 +38,7 @@ static const struct onboard_dev_pdata microchip_usb4604_data = {
 };
 
 static const struct onboard_dev_pdata microchip_usb5744_data = {
-	.reset_us = 0,
+	.reset_us = 10,
 	.power_on_delay_us = 10000,
 	.num_supplies = 2,
 	.supply_names = { "vdd", "vdd2" },
