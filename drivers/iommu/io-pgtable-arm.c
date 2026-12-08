@@ -10,7 +10,9 @@
 #define pr_fmt(fmt)	"arm-lpae io-pgtable: " fmt
 
 #include <linux/atomic.h>
+#include <linux/bitfield.h>
 #include <linux/bitops.h>
+#include <linux/build_bug.h>
 #include <linux/io-pgtable.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
@@ -95,6 +97,7 @@
 					 ARM_LPAE_PTE_DBM)
 #define ARM_LPAE_PTE_ATTRINDX_SHIFT	2
 #define ARM_LPAE_PTE_nG			(((arm_lpae_iopte)1) << 11)
+#define ARM_LPAE_PTE_PBHA_MASK		GENMASK_ULL(62, 59)
 
 /* Stage-2 PTE */
 #define ARM_LPAE_PTE_HAP_FAULT		(((arm_lpae_iopte)0) << 6)
@@ -577,6 +580,11 @@ static arm_lpae_iopte arm_lpae_prot_to_pte(struct arm_lpae_io_pgtable *data,
 	if (data->iop.fmt != ARM_MALI_LPAE)
 		pte |= ARM_LPAE_PTE_AF;
 
+	if (data->iop.fmt == ARM_64_LPAE_S1 &&
+	    (data->iop.cfg.quirks & IO_PGTABLE_QUIRK_ARM_PBHA))
+		pte |= FIELD_PREP(ARM_LPAE_PTE_PBHA_MASK,
+				  FIELD_GET(IO_PGTABLE_ARM_PBHA_MASK, prot));
+
 	return pte;
 }
 
@@ -600,6 +608,10 @@ static int arm_lpae_map_pages(struct io_pgtable_ops *ops, unsigned long iova,
 		return -ERANGE;
 
 	if (!(iommu_prot & (IOMMU_READ | IOMMU_WRITE)))
+		return -EINVAL;
+
+	if ((iommu_prot & IO_PGTABLE_ARM_PBHA_MASK) &&
+	    !(cfg->quirks & IO_PGTABLE_QUIRK_ARM_PBHA))
 		return -EINVAL;
 
 	prot = arm_lpae_prot_to_pte(data, iommu_prot);
@@ -997,11 +1009,15 @@ arm_64_lpae_alloc_pgtable_s1(struct io_pgtable_cfg *cfg, void *cookie)
 	typeof(&cfg->arm_lpae_s1_cfg.tcr) tcr = &cfg->arm_lpae_s1_cfg.tcr;
 	bool tg1;
 
+	BUILD_BUG_ON((IOMMU_READ | IOMMU_WRITE | IOMMU_CACHE | IOMMU_NOEXEC |
+		      IOMMU_MMIO | IOMMU_PRIV) & IO_PGTABLE_ARM_PBHA_MASK);
+
 	if (cfg->quirks & ~(IO_PGTABLE_QUIRK_ARM_NS |
 			    IO_PGTABLE_QUIRK_ARM_TTBR1 |
 			    IO_PGTABLE_QUIRK_ARM_OUTER_WBWA |
 			    IO_PGTABLE_QUIRK_ARM_HD |
-			    IO_PGTABLE_QUIRK_NO_WARN))
+			    IO_PGTABLE_QUIRK_NO_WARN |
+			    IO_PGTABLE_QUIRK_ARM_PBHA))
 		return NULL;
 
 	data = arm_lpae_alloc_pgtable(cfg);
@@ -1194,6 +1210,9 @@ out_free_data:
 static struct io_pgtable *
 arm_32_lpae_alloc_pgtable_s1(struct io_pgtable_cfg *cfg, void *cookie)
 {
+	if (cfg->quirks & IO_PGTABLE_QUIRK_ARM_PBHA)
+		return NULL;
+
 	if (cfg->ias > 32 || cfg->oas > 40)
 		return NULL;
 

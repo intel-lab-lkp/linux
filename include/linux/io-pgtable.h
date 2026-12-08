@@ -2,8 +2,16 @@
 #ifndef __IO_PGTABLE_H
 #define __IO_PGTABLE_H
 
+#include <linux/bitfield.h>
 #include <linux/bitops.h>
 #include <linux/iommu.h>
+
+/*
+ * Optional 4-bit Page-Based Hardware Attributes (PBHA) encoded in prot
+ * for ARM_64_LPAE_S1 tables configured with IO_PGTABLE_QUIRK_ARM_PBHA.
+ */
+#define IO_PGTABLE_ARM_PBHA_MASK		GENMASK(27, 24)
+#define IO_PGTABLE_ARM_PBHA(val)		FIELD_PREP(IO_PGTABLE_ARM_PBHA_MASK, (val))
 
 /*
  * Public API for use by IOMMU drivers
@@ -93,6 +101,10 @@ struct io_pgtable_cfg {
 	 *	kernel bug, which would justify the WARN_ON().  But for GPU
 	 *	drivers, this could be under control of userspace.  Which
 	 *	deserves an error return, but not to spam dmesg.
+	 *
+	 * IO_PGTABLE_QUIRK_ARM_PBHA: (ARM 64-bit S1 format) Encode 4-bit
+	 *	Page-Based Hardware Attributes from IO_PGTABLE_ARM_PBHA()
+	 *	into leaf PTE bits [62:59].
 	 */
 	#define IO_PGTABLE_QUIRK_ARM_NS			BIT(0)
 	#define IO_PGTABLE_QUIRK_NO_PERMS		BIT(1)
@@ -103,6 +115,7 @@ struct io_pgtable_cfg {
 	#define IO_PGTABLE_QUIRK_ARM_HD			BIT(7)
 	#define IO_PGTABLE_QUIRK_ARM_S2FWB		BIT(8)
 	#define IO_PGTABLE_QUIRK_NO_WARN		BIT(9)
+	#define IO_PGTABLE_QUIRK_ARM_PBHA		BIT(10)
 	unsigned long			quirks;
 	unsigned long			pgsize_bitmap;
 	unsigned int			ias;
