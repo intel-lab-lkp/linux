@@ -290,7 +290,7 @@ def do_netpoll_flush_monitored(cfg: NetDrvEpEnv, ifname: str, target_name: str) 
     do_netpoll_flush(cfg, ifname, target_name)
 
     if bpftrace_any_hit(join=True):
-        ksft_pr("netpoll_poll_dev() was called. Success")
+        ksft_pr(f"netpoll_poll_dev() was called {MAPS['hits']} times")
         return
 
     raise KsftXfailEx("netpoll_poll_dev() was not called during the test...")
