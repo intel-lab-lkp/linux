@@ -1105,7 +1105,7 @@ v3d_submit_cl_ioctl(struct drm_device *dev, void *data,
 		ret = v3d_get_extensions(file_priv, args->extensions, &se, NULL);
 		if (ret) {
 			drm_dbg(dev, "Failed to get extensions.\n");
-			return ret;
+			goto fail_submit;
 		}
 	}
 
@@ -1228,7 +1228,7 @@ v3d_submit_tfu_ioctl(struct drm_device *dev, void *data,
 		ret = v3d_get_extensions(file_priv, args->extensions, &se, NULL);
 		if (ret) {
 			drm_dbg(dev, "Failed to get extensions.\n");
-			return ret;
+			goto fail_submit;
 		}
 	}
 
@@ -1332,7 +1332,7 @@ v3d_submit_csd_ioctl(struct drm_device *dev, void *data,
 		ret = v3d_get_extensions(file_priv, args->extensions, &se, NULL);
 		if (ret) {
 			drm_dbg(dev, "Failed to get extensions.\n");
-			return ret;
+			goto fail_submit;
 		}
 	}
 
