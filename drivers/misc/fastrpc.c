@@ -1172,20 +1172,58 @@ static int fastrpc_get_args(u32 kernel, struct fastrpc_invoke_ctx *ctx)
 
 		if (ctx->maps[i]) {
 			struct vm_area_struct *vma = NULL;
+			u64 end;
 
-			rpra[i].buf.pv = (u64) ctx->args[i].ptr;
+			if (check_add_overflow(ctx->args[i].ptr, len - 1, &end)) {
+				err = -EINVAL;
+				goto bail;
+			}
+
+			rpra[i].buf.pv = (u64)ctx->args[i].ptr;
 			pages[i].addr = ctx->maps[i]->dma_addr;
 
-			mmap_read_lock(current->mm);
-			vma = vma_lookup(current->mm, ctx->args[i].ptr);
-			if (vma)
-				pages[i].addr += (ctx->args[i].ptr & PAGE_MASK) -
-						 vma->vm_start;
-			mmap_read_unlock(current->mm);
+			if (ctx->args[i].ptr) {
+				u64 pgoff_bytes, offset, page_offset;
+
+				mmap_read_lock(current->mm);
+				vma = vma_lookup(current->mm, ctx->args[i].ptr);
+				if (!vma ||
+				    vma->vm_file != ctx->maps[i]->buf->file ||
+				    end >= vma->vm_end ||
+				    vma->vm_pgoff >
+				    (ctx->maps[i]->size >> PAGE_SHIFT)) {
+					mmap_read_unlock(current->mm);
+					err = -EINVAL;
+					goto bail;
+				}
+				pgoff_bytes = (u64)vma->vm_pgoff << PAGE_SHIFT;
+				if (check_add_overflow(pgoff_bytes,
+						       ctx->args[i].ptr -
+						       vma->vm_start,
+						       &offset) ||
+				    check_add_overflow(pgoff_bytes,
+						       (ctx->args[i].ptr & PAGE_MASK) -
+						       vma->vm_start,
+						       &page_offset)) {
+					mmap_read_unlock(current->mm);
+					err = -EINVAL;
+					goto bail;
+				}
+				mmap_read_unlock(current->mm);
+
+				if (offset > ctx->maps[i]->size ||
+				    len > ctx->maps[i]->size - offset) {
+					err = -EINVAL;
+					goto bail;
+				}
+				pages[i].addr += page_offset;
+			} else if (len > ctx->maps[i]->size) {
+				err = -EINVAL;
+				goto bail;
+			}
 
 			pg_start = (ctx->args[i].ptr & PAGE_MASK) >> PAGE_SHIFT;
-			pg_end = ((ctx->args[i].ptr + len - 1) & PAGE_MASK) >>
-				  PAGE_SHIFT;
+			pg_end = (end & PAGE_MASK) >> PAGE_SHIFT;
 			pages[i].size = (pg_end - pg_start + 1) * PAGE_SIZE;
 
 		} else {
