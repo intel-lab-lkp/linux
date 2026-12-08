@@ -150,6 +150,29 @@ config IRQ_KUNIT_TEST
 
 	  If unsure, say N.
 
+config IRQ_ISOLATION_KUNIT_TEST
+	bool "KUnit tests for runtime IRQ isolation" if !KUNIT_ALL_TESTS
+	depends on KUNIT=y
+	depends on CPU_ISOLATION
+	depends on SMP
+	depends on !AUTO_IRQ_AFFINITY
+	default KUNIT_ALL_TESTS
+	select IRQ_DOMAIN_HIERARCHY
+	help
+	  KUnit tests for the runtime IRQ isolation policy: the
+	  FILTERABLE/PASSTHROUGH chain contract, placement provenance,
+	  mask selection, the fallback and the -ENOSPC widening.
+
+	  The tests exercise the policy cores directly; the descriptor
+	  wrapper and the explicit-request hardware path are exercised on
+	  a live irqchip by the kselftest.
+	  The suite needs only KUnit, SMP, CPU isolation and the
+	  hierarchical IRQ domain; it does not depend on the IRQ
+	  management API tests.  Alpha's AUTO_IRQ_AFFINITY selects a
+	  different affinity path, so the suite is disabled there.
+
+	  Only for development; say N unless you run KUnit.
+
 config REFCOUNT_INTERRUPT_KUNIT_TEST
 	tristate "Test refcounted interrupt enable/disable" if !KUNIT_ALL_TESTS
 	depends on KUNIT
