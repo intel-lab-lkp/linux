@@ -200,14 +200,24 @@ static void
 ice_vc_fdir_free_prof(struct ice_vf *vf, enum ice_fltr_ptype flow)
 {
 	struct ice_vf_fdir *fdir = &vf->fdir;
+	struct ice_fd_hw_prof *vf_prof;
+	struct device *dev;
+	int tun;
 
 	if (!fdir->fdir_prof)
 		return;
 
-	if (!fdir->fdir_prof[flow])
+	vf_prof = fdir->fdir_prof[flow];
+	if (!vf_prof)
 		return;
 
-	devm_kfree(ice_pf_to_dev(vf->pf), fdir->fdir_prof[flow]);
+	dev = ice_pf_to_dev(vf->pf);
+	for (tun = 0; tun < ICE_FD_HW_SEG_MAX; tun++) {
+		devm_kfree(dev, vf_prof->fdir_seg[tun]);
+		fdir->prof_entry_cnt[flow][tun] = 0;
+	}
+
+	devm_kfree(dev, vf_prof);
 	fdir->fdir_prof[flow] = NULL;
 }
 
@@ -215,7 +225,7 @@ ice_vc_fdir_free_prof(struct ice_vf *vf, enum ice_fltr_ptype flow)
  * ice_vc_fdir_free_prof_all - free all the profile for this VF
  * @vf: pointer to the VF structure
  */
-static void ice_vc_fdir_free_prof_all(struct ice_vf *vf)
+void ice_vc_fdir_free_prof_all(struct ice_vf *vf)
 {
 	struct ice_vf_fdir *fdir = &vf->fdir;
 	enum ice_fltr_ptype flow;
