@@ -1592,11 +1592,11 @@ static int af9035_tuner_attach(struct dvb_usb_adapter *adap)
 						     PLATFORM_DEVID_AUTO,
 						     &it913x_pdata,
 						     sizeof(it913x_pdata));
-		if (IS_ERR(pdev) || !pdev->dev.driver) {
+		if (IS_ERR(pdev)) {
 			ret = -ENODEV;
 			goto err;
 		}
-		if (!try_module_get(pdev->dev.driver->owner)) {
+		if (!pdev->dev.driver || !try_module_get(pdev->dev.driver->owner)) {
 			platform_device_unregister(pdev);
 			ret = -ENODEV;
 			goto err;
