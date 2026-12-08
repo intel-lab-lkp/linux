@@ -2683,6 +2683,11 @@ nxpwifi_save_curr_bcn(struct nxpwifi_private *priv)
 			(struct element *)(curr_bss->beacon_buf +
 					   curr_bss->rsn_offset);
 
+	if (curr_bss->bcn_rsnx_ie)
+		curr_bss->bcn_rsnx_ie =
+			(struct element *)(curr_bss->beacon_buf +
+					   curr_bss->rsnx_offset);
+
 	if (curr_bss->bcn_ht_cap)
 		curr_bss->bcn_ht_cap = (struct ieee80211_ht_cap *)
 			(curr_bss->beacon_buf +
