@@ -308,8 +308,11 @@ static ssize_t tsm_report_read(struct tsm_report *report, void *buf,
 	kvfree(report->auxblob);
 	kvfree(report->manifestblob);
 	report->outblob = NULL;
+	report->outblob_len = 0;
 	report->auxblob = NULL;
+	report->auxblob_len = 0;
 	report->manifestblob = NULL;
+	report->manifestblob_len = 0;
 	rc = ops->report_new(report, provider.data);
 	if (rc < 0)
 		return rc;
