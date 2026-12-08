@@ -1547,7 +1547,7 @@ static int nxpwifi_update_curr_bss_params(struct nxpwifi_private *priv,
 	       sizeof(priv->curr_bss_params.bss_descriptor));
 
 	/* beacon_ie will be copied to its own buffer in nxpwifi_save_curr_bcn(). */
-	nxpwifi_save_curr_bcn(priv);
+	ret = nxpwifi_save_curr_bcn(priv);
 	spin_unlock_bh(&priv->curr_bcn_buf_lock);
 
 done:
@@ -2642,14 +2642,14 @@ nxpwifi_cmd_append_vsie_tlv(struct nxpwifi_private *priv,
  *  - the SSID was not found in the latest scan, or
  *  - the SSID was the last entry in the scan table and was overwritten.
  */
-void
+int
 nxpwifi_save_curr_bcn(struct nxpwifi_private *priv)
 {
 	struct nxpwifi_bssdescriptor *curr_bss =
 		&priv->curr_bss_params.bss_descriptor;
 
 	if (!curr_bss->beacon_buf_size)
-		return;
+		return 0;
 
 	/* allocate beacon buffer at 1st time; or if it's size has changed */
 	if (!priv->curr_bcn_buf ||
@@ -2659,8 +2659,28 @@ nxpwifi_save_curr_bcn(struct nxpwifi_private *priv)
 		kfree(priv->curr_bcn_buf);
 		priv->curr_bcn_buf = kmalloc(curr_bss->beacon_buf_size,
 					     GFP_ATOMIC);
-		if (!priv->curr_bcn_buf)
-			return;
+		if (!priv->curr_bcn_buf) {
+			/*
+			 * The caller may free the buffer these pointers
+			 * reference, so don't leave them dangling.
+			 */
+			priv->curr_bcn_size = 0;
+			curr_bss->beacon_buf = NULL;
+			curr_bss->beacon_buf_size = 0;
+			curr_bss->bcn_wpa_ie = NULL;
+			curr_bss->bcn_rsn_ie = NULL;
+			curr_bss->bcn_rsnx_ie = NULL;
+			curr_bss->bcn_ht_cap = NULL;
+			curr_bss->bcn_ht_oper = NULL;
+			curr_bss->bcn_vht_cap = NULL;
+			curr_bss->bcn_vht_oper = NULL;
+			curr_bss->bcn_he_cap = NULL;
+			curr_bss->bcn_he_oper = NULL;
+			curr_bss->bcn_bss_co_2040 = NULL;
+			curr_bss->bcn_ext_cap = NULL;
+			curr_bss->oper_mode = NULL;
+			return -ENOMEM;
+		}
 	}
 
 	memcpy(priv->curr_bcn_buf, curr_bss->beacon_buf,
@@ -2720,6 +2740,8 @@ nxpwifi_save_curr_bcn(struct nxpwifi_private *priv)
 	if (curr_bss->oper_mode)
 		curr_bss->oper_mode = (void *)(curr_bss->beacon_buf +
 					       curr_bss->oper_mode_offset);
+
+	return 0;
 }
 
 /* Free the beacon buffer in the current BSS descriptor. */

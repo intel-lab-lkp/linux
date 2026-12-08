@@ -1084,7 +1084,7 @@ u32 nxpwifi_get_supported_rates(struct nxpwifi_private *priv, u8 *rates);
 u32 nxpwifi_get_rates_from_cfg80211(struct nxpwifi_private *priv,
 				    u8 *rates, u8 radio_type);
 u8 nxpwifi_is_rate_auto(struct nxpwifi_private *priv);
-void nxpwifi_save_curr_bcn(struct nxpwifi_private *priv);
+int nxpwifi_save_curr_bcn(struct nxpwifi_private *priv);
 void nxpwifi_free_curr_bcn(struct nxpwifi_private *priv);
 int nxpwifi_is_command_pending(struct nxpwifi_adapter *adapter);
 void nxpwifi_init_priv_params(struct nxpwifi_private *priv,
