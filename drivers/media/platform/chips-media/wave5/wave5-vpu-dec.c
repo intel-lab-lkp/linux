@@ -1027,6 +1027,9 @@ static int wave5_prepare_fb(struct vpu_instance *inst)
 	linear_num = v4l2_m2m_num_dst_bufs_ready(m2m_ctx);
 	non_linear_num = inst->fbc_buf_count;
 
+	if (non_linear_num >= WAVE5_MAX_FBS || linear_num >= WAVE5_MAX_FBS)
+		return -EINVAL;
+
 	for (i = 0; i < non_linear_num; i++) {
 		struct frame_buffer *frame = &inst->frame_buf[i];
 		struct vpu_buf *vframe = &inst->frame_vbuf[i];
