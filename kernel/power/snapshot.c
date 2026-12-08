@@ -2763,13 +2763,16 @@ static void *get_buffer(struct memory_bitmap *bm, struct chain_allocator *ca)
  * location computed by the data_of() macro.
  *
  * The function returns 0 to indicate the "end of file" condition.  Negative
- * numbers are returned on errors, in which cases the structure pointed to by
- * @handle is not updated and should not be used any more.
+ * numbers are returned on errors, after which the structure pointed to by
+ * @handle is invalidated and should not be used any more.
  */
 int snapshot_write_next(struct snapshot_handle *handle)
 {
 	static struct chain_allocator ca;
 	int error;
+
+	if (handle->cur && !handle->buffer)
+		return -EINVAL;
 
 next:
 	/* Check if we have already loaded the entire image */
@@ -2788,18 +2791,18 @@ next:
 	} else if (handle->cur == 1) {
 		error = load_header(buffer);
 		if (error)
-			return error;
+			goto out_err;
 
 		safe_pages_list = NULL;
 
 		error = memory_bm_create(&copy_bm, GFP_ATOMIC, PG_ANY);
 		if (error)
-			return error;
+			goto out_err;
 
 		error = memory_bm_create(&zero_bm, GFP_ATOMIC, PG_ANY);
 		if (error) {
 			memory_bm_free(&copy_bm, PG_UNSAFE_CLEAR);
-			return error;
+			goto out_err;
 		}
 		nr_zero_pages = 0;
 
@@ -2807,29 +2810,40 @@ next:
 	} else if (handle->cur <= nr_meta_pages + 1) {
 		error = unpack_orig_pfns(buffer, &copy_bm, &zero_bm);
 		if (error)
-			return error;
+			goto out_err;
 
 		if (handle->cur == nr_meta_pages + 1) {
+			void *buf;
+
 			error = prepare_image(&orig_bm, &copy_bm, &zero_bm);
 			if (error)
-				return error;
+				goto out_err;
 
 			chain_init(&ca, GFP_ATOMIC, PG_SAFE);
 			memory_bm_position_reset(&orig_bm);
 			memory_bm_position_reset(&zero_bm);
 			restore_pblist = NULL;
-			handle->buffer = get_buffer(&orig_bm, &ca);
-			if (IS_ERR(handle->buffer))
-				return PTR_ERR(handle->buffer);
+			buf = get_buffer(&orig_bm, &ca);
+			if (IS_ERR(buf)) {
+				error = PTR_ERR(buf);
+				goto out_err;
+			}
+			handle->buffer = buf;
 		}
 	} else {
+		void *buf;
+
 		copy_last_highmem_page();
 		error = hibernate_restore_protect_page(handle->buffer);
 		if (error)
-			return error;
-		handle->buffer = get_buffer(&orig_bm, &ca);
-		if (IS_ERR(handle->buffer))
-			return PTR_ERR(handle->buffer);
+			goto out_err;
+
+		buf = get_buffer(&orig_bm, &ca);
+		if (IS_ERR(buf)) {
+			error = PTR_ERR(buf);
+			goto out_err;
+		}
+		handle->buffer = buf;
 	}
 	handle->sync_read = (handle->buffer == buffer);
 	handle->cur++;
@@ -2842,6 +2856,10 @@ next:
 	}
 
 	return PAGE_SIZE;
+
+out_err:
+	handle->buffer = NULL;
+	return error;
 }
 
 /*
@@ -2856,25 +2874,35 @@ int snapshot_write_finalize(struct snapshot_handle *handle)
 {
 	int error;
 
+	if (!handle->buffer || handle->cur <= nr_meta_pages + 1)
+		return -ENODATA;
+
 	/*
-	 * Call snapshot_write_next() to drain any trailing zero pages,
-	 * but make sure we're in the data page region first.
+	 * Call snapshot_write_next() to drain any trailing zero pages.
 	 * This function can return PAGE_SIZE if the kernel was expecting
 	 * another copy page. Return -ENODATA in that situation.
 	 */
-	if (handle->cur > nr_meta_pages + 1) {
-		error = snapshot_write_next(handle);
-		if (error)
-			return error > 0 ? -ENODATA : error;
+	error = snapshot_write_next(handle);
+	if (error) {
+		if (error > 0) {
+			handle->buffer = NULL;
+			return -ENODATA;
+		}
+		return error;
 	}
+
 	copy_last_highmem_page();
 	error = hibernate_restore_protect_page(handle->buffer);
+	handle->buffer = NULL;
+	if (error)
+		return error;
+
 	/* Do that only if we have loaded the image entirely */
 	if (handle->cur > 1 && handle->cur > nr_meta_pages + nr_copy_pages + nr_zero_pages) {
 		memory_bm_recycle(&orig_bm);
 		free_highmem_data();
 	}
-	return error;
+	return 0;
 }
 
 int snapshot_image_loaded(struct snapshot_handle *handle)
