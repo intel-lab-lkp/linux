@@ -3377,9 +3377,15 @@ out:
 	return ret;
 }
 
+static bool
+ptp_ocp_sma_has_default_input(const struct ocp_selector *tbl, int sma_nr)
+{
+	return sma_nr == 1 && ptp_ocp_select_name_from_val(tbl, 0);
+}
+
 static ssize_t
 ptp_ocp_sma_show(struct ptp_ocp *bp, int sma_nr, char *buf,
-		 int default_in_val, int default_out_val)
+		 int default_out_val)
 {
 	struct ptp_ocp_sma_connector *sma = &bp->sma[sma_nr - 1];
 	const struct ocp_selector * const *tbl;
@@ -3391,8 +3397,12 @@ ptp_ocp_sma_show(struct ptp_ocp *bp, int sma_nr, char *buf,
 	val = ptp_ocp_sma_get(bp, sma_nr) & SMA_SELECT_MASK;
 
 	if (sma->mode == SMA_MODE_IN) {
+		int default_in_val;
+
 		if (sma->disabled)
 			val = SMA_DISABLE;
+		default_in_val =
+			ptp_ocp_sma_has_default_input(tbl[0], sma_nr) ? 0 : -1;
 		len = ptp_ocp_show_inputs(tbl[0], val, buf, default_in_val);
 	} else {
 		len = ptp_ocp_show_output(tbl[1], val, buf, default_out_val);
@@ -3407,7 +3417,7 @@ sma1_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	struct ptp_ocp *bp = dev_get_drvdata(dev);
 
-	return ptp_ocp_sma_show(bp, 1, buf, 0, 1);
+	return ptp_ocp_sma_show(bp, 1, buf, 1);
 }
 
 static ssize_t
@@ -3415,7 +3425,7 @@ sma2_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	struct ptp_ocp *bp = dev_get_drvdata(dev);
 
-	return ptp_ocp_sma_show(bp, 2, buf, -1, 1);
+	return ptp_ocp_sma_show(bp, 2, buf, 1);
 }
 
 static ssize_t
@@ -3423,7 +3433,7 @@ sma3_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	struct ptp_ocp *bp = dev_get_drvdata(dev);
 
-	return ptp_ocp_sma_show(bp, 3, buf, -1, 0);
+	return ptp_ocp_sma_show(bp, 3, buf, 0);
 }
 
 static ssize_t
@@ -3431,7 +3441,7 @@ sma4_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	struct ptp_ocp *bp = dev_get_drvdata(dev);
 
-	return ptp_ocp_sma_show(bp, 4, buf, -1, 1);
+	return ptp_ocp_sma_show(bp, 4, buf, 1);
 }
 
 static int
@@ -5909,6 +5919,10 @@ static int ptp_ocp_dpll_frequency_set(const struct dpll_pin *pin,
 			continue;
 
 		if (sma->mode == SMA_MODE_IN) {
+			if (!tbl[i].value &&
+			    !ptp_ocp_sma_has_default_input(tbl, sma_nr + 1))
+				continue;
+
 			val = bp->sma_op->get(bp, sma_nr + 1) & SMA_SELECT_MASK;
 			if (sma->disabled)
 				val = 0;
@@ -5945,21 +5959,53 @@ static int ptp_ocp_dpll_frequency_get(const struct dpll_pin *pin,
 	struct ptp_ocp_sma_connector *sma = pin_priv;
 	struct ptp_ocp *bp = dpll_priv;
 	const struct ocp_selector *tbl;
+	enum ptp_ocp_sma_mode mode;
 	int sma_nr = (sma - bp->sma);
 	u32 val;
 	int i;
 
 	mutex_lock(&bp->sma_lock);
-	val = bp->sma_op->get(bp, sma_nr + 1);
-	tbl = bp->sma_op->tbl[sma->mode];
+	mode = sma->mode;
+	val = bp->sma_op->get(bp, sma_nr + 1) & SMA_SELECT_MASK;
+	if (mode == SMA_MODE_IN && sma->disabled)
+		val = SMA_DISABLE;
+	tbl = bp->sma_op->tbl[mode];
 	mutex_unlock(&bp->sma_lock);
+
+	if (!val && mode == SMA_MODE_IN &&
+	    !ptp_ocp_sma_has_default_input(tbl, sma_nr + 1)) {
+		*frequency = 0;
+		return 0;
+	}
+
 	for (i = 0; tbl[i].name; i++)
 		if (val == tbl[i].value) {
 			*frequency = tbl[i].frequency;
 			return 0;
 		}
 
-	return -EINVAL;
+	if (mode == SMA_MODE_OUT)
+		return -EINVAL;
+
+	/* Inputs can feed several destinations, including timestampers. */
+	*frequency = 0;
+	for (i = 0; tbl[i].name; i++) {
+		if (!(val & tbl[i].value))
+			continue;
+		val &= ~tbl[i].value;
+		if (!tbl[i].frequency)
+			continue;
+		if (*frequency && *frequency != tbl[i].frequency) {
+			*frequency = 0;
+			return 0;
+		}
+		*frequency = tbl[i].frequency;
+	}
+	/* Unknown destinations do not establish a frequency either. */
+	if (val)
+		*frequency = 0;
+
+	return 0;
 }
 
 static const struct dpll_device_ops dpll_ops = {
