@@ -453,6 +453,7 @@ err_fw_struct_cleanup:
 	WARN_ON(pvr_fw_structure_cleanup(free_list->pvr_dev,
 					 ROGUE_FWIF_CLEANUP_FREELIST,
 					 free_list->fw_obj, 0));
+	free_list_destroy_fw_structure(free_list);
 
 err_free_fw_id:
 	xa_erase(&free_list->pvr_dev->free_list_ids, free_list->fw_id);
