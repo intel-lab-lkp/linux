@@ -66,6 +66,18 @@ config COMMON_CLK_APPLE_NCO
 	  found on Apple SoCs such as t8103 (M1). The blocks are typically
 	  generators of audio clocks.
 
+config COMMON_CLK_CS7542
+	bool "Cortina Systems CS7542 clocks" if COMPILE_TEST && !ARCH_CORTINA_ACCESS
+	depends on ARCH_CORTINA_ACCESS || COMPILE_TEST
+	depends on OF && HAS_IOMEM
+	default ARCH_CORTINA_ACCESS
+	select MFD_SYSCON
+	help
+	  Provide the APB, CPU and AXI clock rates selected by the boot
+	  straps on the Cortina CS7542 SoC. The Cortex-A9 timer needs its
+	  APB clock before platform devices probe. CPU and AXI are
+	  registered when the clock controller platform device probes.
+
 config COMMON_CLK_MAX77686
 	tristate "Clock driver for Maxim 77620/77686/77802 MFD"
 	depends on MFD_MAX77686 || MFD_MAX77620 || COMPILE_TEST
