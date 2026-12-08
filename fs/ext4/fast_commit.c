@@ -588,6 +588,12 @@ void ext4_fc_track_inode(handle_t *handle, struct inode *inode)
 	if (!ext4_fc_eligible(inode->i_sb))
 		return;
 
+	if (!ext4_test_inode_flag(inode, EXT4_INODE_EXTENTS)) {
+		ext4_fc_mark_ineligible(inode->i_sb, EXT4_FC_REASON_NON_EXTENT,
+					handle);
+		return;
+	}
+
 	/*
 	 * Fast commit snapshots inode state at commit time, so there's no need
 	 * to wait for EXT4_STATE_FC_COMMITTING here. If the inode is already
@@ -647,6 +653,12 @@ void ext4_fc_track_range(handle_t *handle, struct inode *inode, ext4_lblk_t star
 
 	if (!ext4_fc_eligible(inode->i_sb))
 		return;
+
+	if (!ext4_test_inode_flag(inode, EXT4_INODE_EXTENTS)) {
+		ext4_fc_mark_ineligible(inode->i_sb, EXT4_FC_REASON_NON_EXTENT,
+					handle);
+		return;
+	}
 
 	if (ext4_has_inline_data(inode)) {
 		ext4_fc_mark_ineligible(inode->i_sb, EXT4_FC_REASON_XATTR,
@@ -2726,6 +2738,7 @@ static const char * const fc_ineligible_reasons[] = {
 	[EXT4_FC_REASON_MIGRATE] = "Inode format migration",
 	[EXT4_FC_REASON_VERITY] = "fs-verity enable",
 	[EXT4_FC_REASON_MOVE_EXT] = "Move extents",
+	[EXT4_FC_REASON_NON_EXTENT] = "Inode doesn't use extents",
 };
 
 int ext4_fc_info_show(struct seq_file *seq, void *v)
