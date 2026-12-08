@@ -255,6 +255,22 @@ vm_ssh() {
 
 	shift
 
+	if use_vng_ssh; then
+		# ssh(1) consumes "--", but --remote-cmd would pass it to the
+		# shell, so drop it.  --cwd overrides the implied --pwd.
+		if [[ "${1}" == "--" ]]; then
+			shift
+		fi
+
+		HOME="${TEST_HOME}" ${ns_exec} vng \
+			--ssh-client "${SSH_HOST_PORT}" \
+			--ssh-tcp \
+			--cwd /root \
+			--remote-cmd "$*"
+
+		return $?
+	fi
+
 	${ns_exec} ssh -q \
 		-i "${SSH_KEY_PATH}" \
 		-o UserKnownHostsFile=/dev/null \
@@ -406,8 +422,11 @@ handle_build() {
 }
 
 setup_home() {
-	mkdir -p "$(dirname "${SSH_KEY_PATH}")"
-	ssh-keygen -t ed25519 -f "${SSH_KEY_PATH}" -N "" -q
+	if ! use_vng_ssh; then
+		mkdir -p "$(dirname "${SSH_KEY_PATH}")"
+		ssh-keygen -t ed25519 -f "${SSH_KEY_PATH}" -N "" -q
+	fi
+
 	cp "${VSOCK_TEST}" "${TEST_HOME}"/vsock_test
 }
 
@@ -601,10 +620,8 @@ vm_wait_for_listener() {
 	local port=$2
 	local protocol=$3
 
-	vm_ssh "${ns}" <<EOF
-$(declare -f wait_for_listener)
-wait_for_listener ${port} ${WAIT_PERIOD} ${WAIT_PERIOD_MAX} ${protocol}
-EOF
+	vm_ssh "${ns}" -- "$(declare -f wait_for_listener)
+wait_for_listener ${port} ${WAIT_PERIOD} ${WAIT_PERIOD_MAX} ${protocol}"
 }
 
 host_wait_for_listener() {
