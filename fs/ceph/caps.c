@@ -1702,8 +1702,19 @@ static void __send_cap(struct cap_msg_args *arg, struct ceph_inode_info *ci)
 			      " flushing %s tid %llu, requeuing cap.\n",
 			      ceph_vinop(inode), ceph_cap_string(arg->dirty),
 			      arg->flush_tid);
+		/*
+		 * __prep_cap() has already recorded the new 'wanted' and
+		 * dropped the caps it was releasing, so a plain recheck
+		 * would find nothing to send.  Force the next check to
+		 * send a cap message, and run it soon.  Like the response
+		 * to a deferred revoke, it reports the caps still in use
+		 * as implemented, so it does not acknowledge a revoke
+		 * too early.  A lost flush is not resent: a later flush
+		 * acknowledges it, or a reconnect resends it.
+		 */
 		spin_lock(&ci->i_ceph_lock);
-		__cap_delay_requeue(arg->session->s_mdsc, ci);
+		set_bit(CEPH_I_FLUSH_FORCE_BIT, &ci->i_ceph_flags);
+		__cap_delay_requeue_front(arg->session->s_mdsc, ci);
 		spin_unlock(&ci->i_ceph_lock);
 		ceph_buffer_put(arg->old_xattr_buf);
 		ceph_buffer_put(arg->xattr_buf);

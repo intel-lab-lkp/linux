@@ -766,9 +766,10 @@ static inline u64 ceph_get_truncate_pagecache_size(const struct ceph_inode_info 
 #define CEPH_I_ASYNC_CREATE_BIT		(12) /* async create in flight for this */
 #define CEPH_I_SHUTDOWN_BIT		(13) /* inode is no longer usable */
 #define CEPH_I_ASYNC_CHECK_CAPS_BIT	(14) /* check caps after async creating finishes */
-#define CEPH_I_FLUSH_FORCE_BIT		(15) /* a revoke's response was deferred;
-					      * force a cap message to the MDS once
-					      * the deferred work completes
+#define CEPH_I_FLUSH_FORCE_BIT		(15) /* a revoke's response was deferred,
+					      * or a cap message could not be
+					      * allocated; force a cap message to
+					      * the MDS at the next check
 					      */
 #define CEPH_I_EVICT_ON_FINAL_IPUT_BIT	(16) /* evict at the final iput() */
 #define CEPH_I_SENDING_CAPS_BIT		(17) /* queueing a cap message */
