@@ -139,6 +139,19 @@ struct acpi_gpiolib_dmi_quirk {
 static const struct dmi_system_id gpiolib_acpi_quirks[] __initconst = {
 	{
 		/*
+		 * On the Lecoo Bellator N176, ACPI GPIO pin 4 (AMDI0030:00) triggers
+		 * spurious wakeups from S3 suspend when an HDMI/DP cable is plugged in.
+		 */
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "Lecoo"),
+			DMI_MATCH(DMI_PRODUCT_NAME, "Bellator N176"),
+		},
+		.driver_data = &(struct acpi_gpiolib_dmi_quirk) {
+			.ignore_wake = "AMDI0030:00@4",
+		},
+	},
+	{
+		/*
 		 * The Minix Neo Z83-4 has a micro-USB-B id-pin handler for
 		 * a non existing micro-USB-B connector which puts the HDMI
 		 * DDC pins in GPIO mode, breaking HDMI support.
