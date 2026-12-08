@@ -588,6 +588,7 @@
 	pinctrl-names = "default";
 	pinctrl-0 = <&mmc1_pins>;
 	vmmc-supply = <&vcc3v3>;
+	vqmmc-supply = <&vcc3v3>;
 	bus-width = <4>;
 	no-1-8-v;
 	no-mmc;

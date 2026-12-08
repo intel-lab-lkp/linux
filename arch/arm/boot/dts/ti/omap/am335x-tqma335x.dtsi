@@ -158,6 +158,7 @@
 	no-sd;
 	no-sdio;
 	vmmc-supply = <&vddshv>;
+	vqmmc-supply = <&vddshv>;
 	non-removable;
 	status = "okay";
 };
