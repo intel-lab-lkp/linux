@@ -56,6 +56,7 @@ int mwifiex_set_secure_params(struct mwifiex_private *priv,
 	for (i = 0; i < params->crypto.n_akm_suites; i++) {
 		switch (params->crypto.akm_suites[i]) {
 		case WLAN_AKM_SUITE_8021X:
+		case WLAN_AKM_SUITE_8021X_SHA256:
 			bss_config->key_mgmt |= KEY_MGMT_EAP;
 			break;
 		case WLAN_AKM_SUITE_PSK:
