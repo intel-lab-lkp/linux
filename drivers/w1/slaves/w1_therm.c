@@ -1852,17 +1852,15 @@ static ssize_t alarms_store(struct device *device,
 	struct w1_slave *sl = dev_to_w1_slave(device);
 	struct therm_info info;
 	u8 new_config_register[3];	/* array of data to be written */
-	long long temp;
-	int ret = 0;
+	int temp, ret;
 	s8 tl, th;	/* 1 byte per value + temp ring order */
-	const char *p = buf;
-	char *endp;
+	char *args __free(kfree) = kmemdup_nul(buf, size, GFP_KERNEL);
+	char *p = args;
 
-	temp = simple_strtoll(p, &endp, 10);
-	if (p == endp || *endp != ' ')
-		ret = -EINVAL;
-	else if (temp < INT_MIN || temp > INT_MAX)
-		ret = -ERANGE;
+	if (!args)
+		return -ENOMEM;
+
+	ret = kstrtoint(strsep(&p, " "), 10, &temp);
 	if (ret) {
 		dev_info(device,
 			"%s: error parsing args %d\n", __func__, ret);
@@ -1871,12 +1869,7 @@ static ssize_t alarms_store(struct device *device,
 
 	tl = int_to_short(temp);
 
-	p = endp + 1;
-	temp = simple_strtoll(p, &endp, 10);
-	if (p == endp)
-		ret = -EINVAL;
-	else if (temp < INT_MIN || temp > INT_MAX)
-		ret = -ERANGE;
+	ret = p ? kstrtoint(strsep(&p, " "), 10, &temp) : -EINVAL;
 	if (ret) {
 		dev_info(device,
 			"%s: error parsing args %d\n", __func__, ret);
