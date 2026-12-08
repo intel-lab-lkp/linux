@@ -9006,8 +9006,10 @@ try_again:
 	}
 	if (status == 0)
 		rpc_clnt_xprt_switch_add_xprt(clnt, xprt);
-	else if (status != -NFS4ERR_DELAY && rpc_clnt_xprt_switch_has_addr(clnt,
-				(struct sockaddr *)&xprt->addr))
+	else if (status != -NFS4ERR_DELAY &&
+			rpc_clnt_xprt_switch_has_addr(clnt,
+				(struct sockaddr *)&xprt->addr) &&
+			!list_empty(&xprt->xprt_switch))
 		rpc_clnt_xprt_switch_remove_xprt(clnt, xprt);
 
 	rpc_put_task(task);
