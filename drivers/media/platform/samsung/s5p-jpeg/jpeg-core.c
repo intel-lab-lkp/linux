@@ -2920,6 +2920,7 @@ static int s5p_jpeg_probe(struct platform_device *pdev)
 	jpeg->vfd_encoder->v4l2_dev	= &jpeg->v4l2_dev;
 	jpeg->vfd_encoder->vfl_dir	= VFL_DIR_M2M;
 	jpeg->vfd_encoder->device_caps	= V4L2_CAP_STREAMING | V4L2_CAP_VIDEO_M2M;
+	video_set_drvdata(jpeg->vfd_encoder, jpeg);
 
 	ret = video_register_device(jpeg->vfd_encoder, VFL_TYPE_VIDEO, -1);
 	if (ret) {
@@ -2928,7 +2929,6 @@ static int s5p_jpeg_probe(struct platform_device *pdev)
 		goto m2m_init_rollback;
 	}
 
-	video_set_drvdata(jpeg->vfd_encoder, jpeg);
 	v4l2_info(&jpeg->v4l2_dev,
 		  "encoder device registered as /dev/video%d\n",
 		  jpeg->vfd_encoder->num);
@@ -2950,6 +2950,7 @@ static int s5p_jpeg_probe(struct platform_device *pdev)
 	jpeg->vfd_decoder->v4l2_dev	= &jpeg->v4l2_dev;
 	jpeg->vfd_decoder->vfl_dir	= VFL_DIR_M2M;
 	jpeg->vfd_decoder->device_caps	= V4L2_CAP_STREAMING | V4L2_CAP_VIDEO_M2M;
+	video_set_drvdata(jpeg->vfd_decoder, jpeg);
 
 	ret = video_register_device(jpeg->vfd_decoder, VFL_TYPE_VIDEO, -1);
 	if (ret) {
@@ -2958,7 +2959,6 @@ static int s5p_jpeg_probe(struct platform_device *pdev)
 		goto enc_vdev_register_rollback;
 	}
 
-	video_set_drvdata(jpeg->vfd_decoder, jpeg);
 	v4l2_info(&jpeg->v4l2_dev,
 		  "decoder device registered as /dev/video%d\n",
 		  jpeg->vfd_decoder->num);
