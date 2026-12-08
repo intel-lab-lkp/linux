@@ -322,6 +322,7 @@ int testapp_unaligned_inv_desc_4001_frame(struct test_spec *test);
 int testapp_unaligned_inv_desc_mb(struct test_spec *test);
 int testapp_uso(struct test_spec *test);
 int testapp_uso_mb(struct test_spec *test);
+int testapp_uso_inv(struct test_spec *test);
 int testapp_xdp_drop(struct test_spec *test);
 int testapp_xdp_metadata(struct test_spec *test);
 int testapp_xdp_metadata_mb(struct test_spec *test);
@@ -393,6 +394,7 @@ static const struct test_spec generic_tests[] = {
 static const struct test_spec hw_uso_tests[] = {
 	{.name = "USO", .test_func = testapp_uso},
 	{.name = "USO_MULTI_BUFF", .test_func = testapp_uso_mb},
+	{.name = "USO_INV_REQUESTS", .test_func = testapp_uso_inv},
 };
 
 /* A test ID is the index of the test in these arrays taken in order. */

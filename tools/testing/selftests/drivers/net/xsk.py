@@ -112,6 +112,8 @@ TX_SKB = "tx-skb"
 # whole to its peer, and offers no segmentation once the peer has a native
 # XDP program.
 USO_PREFIX = "USO"
+# UDP_MAX_SEGMENTS, the segments of a valid request in USO_INV_REQUESTS
+USO_MAX_SEGS = 128
 # Remote features that can merge the segments of a USO request again
 UDP_GRO_FEATURES = ("rx-udp-gro-forwarding", "rx-gro-list")
 
@@ -304,6 +306,11 @@ def _setup_uso(cfg, case):
         dev = cfg.netnl.dev_get({"ifindex": cfg.ifindex})
         if "tx-uso-zc" not in dev.get("xsk-features", []):
             raise KsftSkipEx(f"{cfg.ifname} does not report tx-uso-zc")
+    if case.name == "USO_INV_REQUESTS":
+        link = ip(f"-d link show dev {cfg.ifname}", json=True)[0]
+        if link.get("gso_max_segs", USO_MAX_SEGS) < USO_MAX_SEGS:
+            raise KsftSkipEx(f"{cfg.ifname} has a gso_max_segs below "
+                             f"{USO_MAX_SEGS}")
 
     feat = ethtool(f"-k {cfg.remote_ifname}", json=True, host=cfg.remote)[0]
     set_ethtool_feat(cfg.remote_ifname, feat,

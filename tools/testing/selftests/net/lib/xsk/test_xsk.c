@@ -2684,6 +2684,10 @@ struct uso_req {
 	u32 words;
 	u32 nb_frags;
 	u32 desc_len[USO_MAX_DESCS - 1];
+	/* Segment size, 0 for USO_SEGMENT_SIZE, and a multiple of 4 */
+	u32 seg_size;
+	/* Dropped by the kernel, so not received */
+	bool invalid;
 };
 
 /* The UDP payload of a request starts with PKT_HDR_PAD bytes. These leave
@@ -2727,13 +2731,19 @@ static void uso_tx_meta(struct xsk_tx_metadata *meta, void *data,
 	udp->check = uso_csum_seed(len - thoff);
 }
 
+static u32 uso_seg_size(const struct uso_req *req)
+{
+	return req->seg_size ?: USO_SEGMENT_SIZE;
+}
+
 /* Replace the streams with nb_pkts USO requests, request i taking the form
  * of reqs[i % nb_reqs]. The TX stream has an entry per descriptor, and the
  * RX stream one per segment, each with the headers of the request in front
- * of its part of the UDP payload.
+ * of its part of the UDP payload. An invalid request is dropped, so it has a
+ * single invalid entry in the RX stream instead.
  */
 static int pkt_stream_uso(struct test_spec *test, const struct uso_req *reqs,
-			  u32 nb_reqs, u32 nb_pkts)
+			  u32 nb_reqs, u32 nb_pkts, tx_meta_func_t tx_meta)
 {
 	u32 hdr_len = PKT_HDR_SIZE - PKT_HDR_PAD, nb_tx = 0, nb_rx = 0;
 	struct pkt_stream *tx, *rx;
@@ -2744,8 +2754,11 @@ static int pkt_stream_uso(struct test_spec *test, const struct uso_req *reqs,
 		const struct uso_req *req = &reqs[i % nb_reqs];
 
 		nb_tx += req->nb_frags;
-		nb_rx += ceil_u32(PKT_HDR_PAD + req->words * sizeof(u32),
-				  USO_SEGMENT_SIZE);
+		if (req->invalid)
+			nb_rx++;
+		else
+			nb_rx += ceil_u32(PKT_HDR_PAD + req->words * sizeof(u32),
+					  uso_seg_size(req));
 	}
 
 	tx = __pkt_stream_alloc(nb_tx);
@@ -2761,8 +2774,10 @@ static int pkt_stream_uso(struct test_spec *test, const struct uso_req *reqs,
 	for (i = 0; i < nb_pkts; i++) {
 		const struct uso_req *req = &reqs[i % nb_reqs];
 		u32 payload = PKT_HDR_PAD + req->words * sizeof(u32);
-		u32 segs = ceil_u32(payload, USO_SEGMENT_SIZE);
+		u32 seg_size = uso_seg_size(req);
+		u32 segs = req->invalid ? 1 : ceil_u32(payload, seg_size);
 		u32 left = hdr_len + payload;
+		bool valid = !req->invalid;
 
 		for (j = 0; j < req->nb_frags; j++, tx_pkt++) {
 			tx_pkt->len = j < req->nb_frags - 1 ? req->desc_len[j] : left;
@@ -2777,19 +2792,19 @@ static int pkt_stream_uso(struct test_spec *test, const struct uso_req *reqs,
 		}
 
 		for (j = 0; j < segs; j++, rx_pkt++) {
-			rx_pkt->payload_off = j * USO_SEGMENT_SIZE;
-			rx_pkt->len = hdr_len + min_t(u32, USO_SEGMENT_SIZE,
+			rx_pkt->payload_off = j * seg_size;
+			rx_pkt->len = hdr_len + min_t(u32, seg_size,
 						      payload - rx_pkt->payload_off);
 			rx_pkt->pkt_nb = i;
-			rx_pkt->valid = true;
+			rx_pkt->valid = valid;
 			rx->max_pkt_len = max(rx->max_pkt_len, rx_pkt->len);
+			rx->nb_valid_entries += valid;
 		}
 	}
 
 	tx->nb_valid_entries = nb_tx;
 	tx->verbatim = true;
-	tx->tx_meta = uso_tx_meta;
-	rx->nb_valid_entries = nb_rx;
+	tx->tx_meta = tx_meta;
 	rx->check_hdrs = true;
 
 	test->ifobj_tx->xsk->pkt_stream = tx;
@@ -2817,7 +2832,8 @@ static int validate_tx_no_invalid_descs(struct ifobject *ifobject)
 
 int testapp_uso(struct test_spec *test)
 {
-	if (pkt_stream_uso(test, uso_reqs, ARRAY_SIZE(uso_reqs), USO_NB_PKTS))
+	if (pkt_stream_uso(test, uso_reqs, ARRAY_SIZE(uso_reqs), USO_NB_PKTS,
+			   uso_tx_meta))
 		return TEST_FAILURE;
 	test->ifobj_tx->validation_func = validate_tx_no_invalid_descs;
 	return testapp_validate_traffic(test);
@@ -2838,9 +2854,327 @@ int testapp_uso_mb(struct test_spec *test)
 
 	test->ifobj_tx->bind_flags |= XDP_USE_SG;
 	if (pkt_stream_uso(test, uso_mb_reqs, ARRAY_SIZE(uso_mb_reqs),
-			   USO_NB_PKTS_MB))
+			   USO_NB_PKTS_MB, uso_tx_meta))
 		return TEST_FAILURE;
 	test->ifobj_tx->validation_func = validate_tx_no_invalid_descs;
+	return testapp_validate_traffic(test);
+}
+
+/* USO requests that the kernel must drop and count in tx_invalid_descs, in
+ * copy and zero-copy mode alike, and valid requests at the limits.
+ */
+enum uso_inv {
+	USO_INV_ZERO_SIZE,
+	USO_INV_GSO_BY_FRAGS,
+	USO_INV_NO_CHECKSUM,
+	USO_INV_CSUM_OFFSET,
+	USO_INV_NETWORK_OFFSET,
+	USO_INV_UDP_LENGTH,
+	USO_INV_IP_LENGTH,
+	USO_INV_IP_VERSION,
+	/* An IP version other than 4 and 6 */
+	USO_INV_UNKNOWN_IP_VERSION,
+	/* An IPv4 header length below 20 bytes, valid over IPv6 */
+	USO_INV_IHL,
+	USO_INV_PROTOCOL,
+	/* An IPv4 fragment, or an IPv6 next header other than UDP */
+	USO_INV_FRAGMENT,
+	/* A well-formed IPv6 extension header, valid over IPv4 */
+	USO_INV_EXT_HEADER,
+	/* The IP header offset at the UDP header */
+	USO_INV_NO_IP_HEADER,
+	/* The UDP header further from the IP header than the IP header says */
+	USO_INV_UDP_OFFSET,
+	/* Headers longer than the kernel copies */
+	USO_INV_HDR_TOO_LONG,
+	/* A UDP header past the end of the packet */
+	USO_INV_HDR_PAST_END,
+	/* A first descriptor shorter than the headers */
+	USO_INV_SPLIT_HEADER,
+	USO_INV_TOO_MANY_SEGS,
+	/* UDP_MAX_SEGMENTS segments, which is valid, and one more */
+	USO_INV_MAX_SEGS,
+	USO_INV_MAX_SEGS_PLUS_ONE,
+	/* Segments of the size that the MTU allows, which is valid, and of
+	 * one byte more, and a single datagram larger than the MTU allows
+	 */
+	USO_INV_MAX_SEG_SIZE,
+	USO_INV_SEG_SIZE_ABOVE_MTU,
+	USO_INV_DATAGRAM_ABOVE_MTU,
+	USO_INV_TIMESTAMP,
+	USO_INV_UNKNOWN_FLAG,
+	USO_INV_MAX,
+};
+
+#define USO_INV_ROUNDS		4
+/* The More Fragments flag of IPv4, which linux/ip.h lacks */
+#define USO_IP_MF		0x2000
+/* The longest headers that the kernel copies, XSK_TX_USO_MAX_HEADER */
+#define USO_MAX_HEADER		256
+/* UDP_MAX_SEGMENTS, the most segments of a request */
+#define USO_MAX_SEGS		128
+#define USO_MIN_SEG_SIZE	64
+
+/* Request 2 * k is valid, and request 2 * k + 1 is of kind k. */
+static struct uso_req uso_inv_reqs[2 * USO_INV_MAX];
+/* The MTU of the TX endpoint */
+static u32 uso_tx_mtu;
+
+static const struct uso_req *uso_inv_req(u32 pkt_nb)
+{
+	return &uso_inv_reqs[pkt_nb % ARRAY_SIZE(uso_inv_reqs)];
+}
+
+static enum uso_inv uso_inv_kind(u32 pkt_nb)
+{
+	return pkt_nb % ARRAY_SIZE(uso_inv_reqs) / 2;
+}
+
+/* A request that carries words payload words in descriptors of
+ * USO_MAX_DESC_LEN bytes
+ */
+static void uso_inv_set_len(struct uso_req *req, u32 words)
+{
+	u32 len = PKT_HDR_SIZE + words * sizeof(u32);
+
+	req->words = words;
+	req->nb_frags = ceil_u32(len, USO_MAX_DESC_LEN);
+	req->desc_len[0] = USO_MAX_DESC_LEN;
+	req->desc_len[1] = USO_MAX_DESC_LEN;
+}
+
+static int uso_inv_init(struct test_spec *test)
+{
+	u32 ip_hdr_len = flow_family == AF_INET6 ? sizeof(struct ipv6hdr) :
+						   sizeof(struct iphdr);
+	u32 hdr_len = PKT_HDR_SIZE - PKT_HDR_PAD, max_payload, k;
+	struct ifobject *ifobj_tx = test->ifobj_tx;
+	bool ipv6 = flow_family == AF_INET6;
+
+	/* An SKB-mode endpoint keeps a larger MTU, see mtu_change_needed().
+	 * Only the TX endpoint uses it, and only for invalid requests, as the
+	 * RX endpoint does not know it.
+	 */
+	uso_tx_mtu = test->mtu;
+	if (test->mode == TEST_MODE_SKB && ifobj_is_local(ifobj_tx))
+		uso_tx_mtu = max_t(u32, uso_tx_mtu, ifobj_tx->dev_mtu);
+	max_payload = uso_tx_mtu - ip_hdr_len - sizeof(struct udphdr);
+
+	for (k = 0; k < USO_INV_MAX; k++) {
+		struct uso_req *req = &uso_inv_reqs[2 * k + 1];
+
+		/* Two segments, and three for the invalid one */
+		uso_inv_reqs[2 * k] = (struct uso_req){699, 1};
+		*req = (struct uso_req){1000, 1};
+		req->invalid = true;
+
+		switch (k) {
+		case USO_INV_IHL:
+			req->invalid = !ipv6;
+			break;
+		case USO_INV_EXT_HEADER:
+			req->invalid = ipv6;
+			break;
+		case USO_INV_HDR_PAST_END:
+			/* Short enough for its headers to be copied */
+			req->words = 10;
+			break;
+		case USO_INV_SPLIT_HEADER:
+			req->nb_frags = 2;
+			req->desc_len[0] = hdr_len - 1;
+			break;
+		case USO_INV_MAX_SEGS:
+		case USO_INV_MAX_SEGS_PLUS_ONE:
+			/* The pad takes the payload to 2 bytes below a multiple
+			 * of the segment size, or 2 bytes above it.
+			 */
+			uso_inv_set_len(req, USO_MAX_SEGS * USO_MIN_SEG_SIZE / 4 -
+					(k == USO_INV_MAX_SEGS));
+			req->seg_size = USO_MIN_SEG_SIZE;
+			req->invalid = k == USO_INV_MAX_SEGS_PLUS_ONE;
+			break;
+		case USO_INV_MAX_SEG_SIZE:
+			/* At the limit with the MTU of the case, which the TX
+			 * endpoint has unless SKB mode keeps a larger one.
+			 */
+			req->seg_size = test->mtu - ip_hdr_len - sizeof(struct udphdr);
+			req->invalid = false;
+			break;
+		case USO_INV_SEG_SIZE_ABOVE_MTU:
+			/* A payload longer than the segment, as the kernel
+			 * checks the shorter of the two against the MTU
+			 */
+			uso_inv_set_len(req, max_t(u32, req->words,
+						   (max_payload + 1) / 4 + 1));
+			req->seg_size = max_payload + 1;
+			break;
+		case USO_INV_DATAGRAM_ABOVE_MTU:
+			uso_inv_set_len(req, (max_payload - PKT_HDR_PAD) / 4 + 1);
+			req->seg_size = PKT_HDR_PAD + req->words * sizeof(u32);
+			break;
+		}
+		if (req->nb_frags > USO_MAX_DESCS)
+			return -EMSGSIZE;
+	}
+
+	return 0;
+}
+
+static void uso_inv_tx_meta(struct xsk_tx_metadata *meta, void *data,
+			    const struct pkt *pkt, u32 len)
+{
+	u32 thoff = PKT_HDR_SIZE - PKT_HDR_PAD - sizeof(struct udphdr);
+	const struct uso_req *req = uso_inv_req(pkt->pkt_nb);
+	struct ipv6hdr *ip6 = data + sizeof(struct ethhdr);
+	struct iphdr *ip = data + sizeof(struct ethhdr);
+	struct udphdr *udp = data + thoff;
+	bool ipv6 = flow_family == AF_INET6;
+
+	uso_tx_meta(meta, data, pkt, len);
+	meta->request.segment_size = uso_seg_size(req);
+	if (!(pkt->pkt_nb % 2))
+		return;
+
+	switch (uso_inv_kind(pkt->pkt_nb)) {
+	case USO_INV_ZERO_SIZE:
+		meta->request.segment_size = 0;
+		break;
+	case USO_INV_GSO_BY_FRAGS:
+		meta->request.segment_size = 0xffff;
+		break;
+	case USO_INV_NO_CHECKSUM:
+		meta->flags &= ~XDP_TXMD_FLAGS_CHECKSUM;
+		break;
+	case USO_INV_CSUM_OFFSET:
+		meta->request.csum_offset = 0;
+		break;
+	case USO_INV_NETWORK_OFFSET:
+		meta->request.network_offset++;
+		break;
+	case USO_INV_UDP_LENGTH:
+		udp->len = htons(ntohs(udp->len) - 1);
+		break;
+	case USO_INV_IP_LENGTH:
+		if (ipv6)
+			ip6->payload_len = htons(ntohs(ip6->payload_len) - 1);
+		else
+			ip->tot_len = htons(ntohs(ip->tot_len) - 1);
+		break;
+	case USO_INV_IP_VERSION:
+		if (ipv6)
+			ip6->version = 4;
+		else
+			ip->version = 6;
+		break;
+	case USO_INV_UNKNOWN_IP_VERSION:
+		if (ipv6)
+			ip6->version = 5;
+		else
+			ip->version = 5;
+		break;
+	case USO_INV_IHL:
+		if (!ipv6)
+			ip->ihl = 4;
+		break;
+	case USO_INV_PROTOCOL:
+		if (ipv6)
+			ip6->nexthdr = IPPROTO_TCP;
+		else
+			ip->protocol = IPPROTO_TCP;
+		break;
+	case USO_INV_FRAGMENT:
+		if (ipv6)
+			ip6->nexthdr = IPPROTO_DSTOPTS;
+		else
+			ip->frag_off = htons(USO_IP_MF);
+		break;
+	case USO_INV_EXT_HEADER:
+		if (ipv6) {
+			/* Destination options of 8 bytes, which are padding,
+			 * in front of the UDP header, which moves into the
+			 * payload as the packet keeps its length.
+			 */
+			static const u8 opts[8] = {IPPROTO_UDP, 0, 1, 4};
+			struct udphdr *moved = data + thoff + sizeof(opts);
+
+			memcpy(moved, udp, sizeof(*udp));
+			memcpy(udp, opts, sizeof(opts));
+			ip6->nexthdr = IPPROTO_DSTOPTS;
+			moved->len = htons(ntohs(moved->len) - sizeof(opts));
+			moved->check = uso_csum_seed(ntohs(moved->len));
+			meta->request.csum_start += sizeof(opts);
+		}
+		break;
+	case USO_INV_NO_IP_HEADER:
+		meta->request.network_offset = meta->request.csum_start;
+		break;
+	case USO_INV_UDP_OFFSET:
+		meta->request.csum_start += 8;
+		break;
+	case USO_INV_HDR_TOO_LONG:
+		meta->request.csum_start = USO_MAX_HEADER;
+		break;
+	case USO_INV_HDR_PAST_END:
+		meta->request.csum_start = len - sizeof(*udp) + 1;
+		break;
+	case USO_INV_TOO_MANY_SEGS:
+		meta->request.segment_size = 1;
+		break;
+	case USO_INV_TIMESTAMP:
+		meta->flags |= XDP_TXMD_FLAGS_TIMESTAMP;
+		break;
+	case USO_INV_UNKNOWN_FLAG:
+		meta->flags |= 1ULL << 63;
+		break;
+	default:
+		break;
+	}
+}
+
+static int validate_uso_tx_invalid_descs(struct ifobject *ifobject)
+{
+	struct pkt_stream *pkt_stream = ifobject->xsk->pkt_stream;
+	struct xdp_statistics stats;
+	u32 i, expected = 0;
+	int err;
+
+	err = get_xsk_stats(ifobject->xsk->xsk, &stats);
+	if (err)
+		return TEST_FAILURE;
+
+	/* Each descriptor of a dropped request counts. */
+	for (i = 0; i < pkt_stream->nb_pkts; i++)
+		expected += uso_inv_req(pkt_stream->pkts[i].pkt_nb)->invalid;
+	if (stats.tx_invalid_descs != expected) {
+		ksft_print_msg("[%s] tx_invalid_descs incorrect. Got [%llu] expected [%u]\n",
+			       __func__, (unsigned long long)stats.tx_invalid_descs,
+			       expected);
+		return TEST_FAILURE;
+	}
+
+	return TEST_PASS;
+}
+
+int testapp_uso_inv(struct test_spec *test)
+{
+	if (test->mode == TEST_MODE_ZC &&
+	    xsk_get_cap(test, xdp_zc_max_segs) < USO_MAX_DESCS) {
+		ksft_print_msg("Zero-copy takes fewer than %u frags per packet.\n",
+			       USO_MAX_DESCS);
+		return TEST_SKIP;
+	}
+
+	if (uso_inv_init(test)) {
+		ksft_print_msg("A request above an MTU of %u takes more than %u frags.\n",
+			       uso_tx_mtu, USO_MAX_DESCS);
+		return TEST_SKIP;
+	}
+	test->ifobj_tx->bind_flags |= XDP_USE_SG;
+	if (pkt_stream_uso(test, uso_inv_reqs, ARRAY_SIZE(uso_inv_reqs),
+			   ARRAY_SIZE(uso_inv_reqs) * USO_INV_ROUNDS,
+			   uso_inv_tx_meta))
+		return TEST_FAILURE;
+	test->ifobj_tx->validation_func = validate_uso_tx_invalid_descs;
 	return testapp_validate_traffic(test);
 }
 
