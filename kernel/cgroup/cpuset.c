@@ -690,21 +690,6 @@ static inline bool xcpus_empty(struct cpuset *cs)
 	       cpumask_empty(cs->exclusive_cpus);
 }
 
-/*
- * cpusets_are_exclusive() - check if two cpusets are exclusive
- *
- * Return true if exclusive, false if not
- */
-static inline bool cpusets_are_exclusive(struct cpuset *cs1, struct cpuset *cs2)
-{
-	struct cpumask *xcpus1 = user_xcpus(cs1);
-	struct cpumask *xcpus2 = user_xcpus(cs2);
-
-	if (cpumask_intersects(xcpus1, xcpus2))
-		return false;
-	return true;
-}
-
 /**
  * cpus_excl_conflict - Check if two cpusets have exclusive CPU conflicts
  * @trial:	the trial cpuset to be checked
@@ -2132,38 +2117,8 @@ static int __local_partition_update(struct cpuset *cs, struct cpumask *xcpus,
 	return PERR_NONE;
 }
 
-static bool is_user_xcpus_exclusive(struct cpuset *cs)
-{
-	struct cpuset *parent = parent_cs(cs);
-	struct cgroup_subsys_state *css;
-	struct cpuset *child;
-	bool exclusive = true;
-
-	rcu_read_lock();
-	cpuset_for_each_child(child, css, parent) {
-		if (child == cs)
-			continue;
-		if (!cpusets_are_exclusive(cs, child)) {
-			exclusive = false;
-			break;
-		}
-	}
-	rcu_read_unlock();
-	return exclusive;
-}
-
 static int local_partition_update(struct cpuset *cs, struct tmpmasks *tmp)
 {
-	/*
-	 * Reviving an invalid partition without cpuset.cpus.exclusive also
-	 * requires its cpuset.cpus not to overlap with any sibling.
-	 */
-	if (is_partition_invalid(cs) && cpumask_empty(cs->exclusive_cpus) &&
-	    is_partition_valid(parent_cs(cs)) && !is_user_xcpus_exclusive(cs)) {
-		WRITE_ONCE(cs->prs_err, PERR_NOTEXCL);
-		return PERR_NOTEXCL;
-	}
-
 	compute_excpus(cs, tmp->new_cpus);
 	return __local_partition_update(cs, NULL, tmp->new_cpus, tmp);
 }
