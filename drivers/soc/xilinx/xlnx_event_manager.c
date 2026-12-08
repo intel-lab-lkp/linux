@@ -550,14 +550,14 @@ static irqreturn_t xlnx_event_handler(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
-static int xlnx_event_cpuhp_start(unsigned int cpu)
+static int xlnx_event_cpu_online(unsigned int cpu)
 {
 	enable_percpu_irq(virq_sgi, IRQ_TYPE_NONE);
 
 	return 0;
 }
 
-static int xlnx_event_cpuhp_down(unsigned int cpu)
+static int xlnx_event_cpu_offline(unsigned int cpu)
 {
 	disable_percpu_irq(virq_sgi);
 
@@ -660,8 +660,8 @@ static int xlnx_event_manager_probe(struct platform_device *pdev)
 	}
 
 	/* Setup function for the CPU hot-plug cases */
-	cpuhp_setup_state(CPUHP_AP_ONLINE_DYN, "soc/event:starting",
-			  xlnx_event_cpuhp_start, xlnx_event_cpuhp_down);
+	cpuhp_setup_state(CPUHP_AP_ONLINE_DYN, "soc/event:online",
+			  xlnx_event_cpu_online, xlnx_event_cpu_offline);
 
 	ret = zynqmp_pm_register_sgi(sgi_num, 0);
 	if (ret) {
