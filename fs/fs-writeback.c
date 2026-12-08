@@ -2653,8 +2653,8 @@ static void __wakeup_flusher_threads_bdi(struct backing_dev_info *bdi,
 		wb_start_writeback(wb, reason);
 }
 
-void wakeup_flusher_threads_bdi(struct backing_dev_info *bdi,
-				enum wb_reason reason)
+static void wakeup_flusher_threads_bdi(struct backing_dev_info *bdi,
+				       enum wb_reason reason)
 {
 	rcu_read_lock();
 	__wakeup_flusher_threads_bdi(bdi, reason);
