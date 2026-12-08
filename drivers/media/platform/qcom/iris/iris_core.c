@@ -17,6 +17,13 @@ void iris_core_deinit(struct iris_core *core)
 
 	ret = pm_runtime_resume_and_get(core->dev);
 
+	/*
+	 * The threaded interrupt handler takes core->lock. Let it finish before
+	 * the lock is taken: iris_vpu_power_off() waits for it in disable_irq()
+	 * and would wait forever with the lock held.
+	 */
+	disable_irq(core->irq);
+
 	mutex_lock(&core->lock);
 	if (core->state != IRIS_CORE_DEINIT) {
 		iris_fw_unload(core);
@@ -28,6 +35,8 @@ void iris_core_deinit(struct iris_core *core)
 		core->state = IRIS_CORE_DEINIT;
 	}
 	mutex_unlock(&core->lock);
+
+	enable_irq(core->irq);
 
 	if (!ret)
 		pm_runtime_put_sync(core->dev);
