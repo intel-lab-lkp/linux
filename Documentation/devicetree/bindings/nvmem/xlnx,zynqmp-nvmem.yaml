@@ -12,7 +12,7 @@ description: |
 
 maintainers:
   - Kalyani Akula <kalyani.akula@amd.com>
-  - Praveen Teja Kundanala <praveen.teja.kundanala@amd.com>
+  - Harsh Jain <h.jain@amd.com>
 
 allOf:
   - $ref: nvmem.yaml#
