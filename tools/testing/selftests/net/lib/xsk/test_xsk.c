@@ -2663,6 +2663,187 @@ int testapp_too_many_frags(struct test_spec *test)
 	return ret;
 }
 
+/* Payload bytes of a USO request in each output segment, a multiple of 4,
+ * so that each segment starts at the same offset into a payload word as the
+ * request does.
+ */
+#define USO_SEGMENT_SIZE	1400
+#define USO_NB_PKTS		1024
+#define USO_NB_PKTS_MB		256
+#define USO_META_LEN		sizeof(struct xsk_tx_metadata)
+/* Longest descriptor, which leaves room for the Tx metadata in its buffer */
+#define USO_MAX_DESC_LEN	(XSK_UMEM__DEFAULT_FRAME_SIZE - USO_META_LEN)
+/* The most descriptors that a request takes */
+#define USO_MAX_DESCS		3
+
+/* A USO request of words payload words, sent in nb_frags descriptors. Each
+ * descriptor but the last has the length in desc_len, and the last one the
+ * rest of the request.
+ */
+struct uso_req {
+	u32 words;
+	u32 nb_frags;
+	u32 desc_len[USO_MAX_DESCS - 1];
+};
+
+/* The UDP payload of a request starts with PKT_HDR_PAD bytes. These leave
+ * a last segment of at least 18 bytes, so that no IPv4 segment is padded up
+ * to the minimum Ethernet frame, and take one, two, two and three segments.
+ */
+static const struct uso_req uso_reqs[] = {
+	{349, 1}, {355, 1}, {699, 1}, {1000, 1},
+};
+
+/* Requests of six and five segments, in two and three descriptors */
+static const struct uso_req uso_mb_reqs[] = {
+	{2000, 2, {USO_MAX_DESC_LEN}}, {1500, 3, {1024, 2048}},
+};
+
+/* The UDP checksum field of a USO request holds the sum of the pseudo
+ * header of the request, which is not complemented.
+ */
+static u16 uso_csum_seed(u32 udp_len)
+{
+	u32 addr_len = flow_family == AF_INET6 ? sizeof(flow_src.v6) :
+						 sizeof(flow_src.v4);
+	u32 sum;
+
+	sum = csum_add(0, &flow_src, addr_len);
+	sum = csum_add(sum, &flow_dst, addr_len);
+	return ~csum_fold(sum + IPPROTO_UDP + udp_len);
+}
+
+static void uso_tx_meta(struct xsk_tx_metadata *meta, void *data,
+			const struct pkt *pkt, u32 len)
+{
+	u32 thoff = PKT_HDR_SIZE - PKT_HDR_PAD - sizeof(struct udphdr);
+	struct udphdr *udp = data + thoff;
+
+	meta->flags = XDP_TXMD_FLAGS_USO | XDP_TXMD_FLAGS_CHECKSUM;
+	meta->request.csum_start = thoff;
+	meta->request.csum_offset = offsetof(struct udphdr, check);
+	meta->request.segment_size = USO_SEGMENT_SIZE;
+	meta->request.network_offset = sizeof(struct ethhdr);
+	udp->check = uso_csum_seed(len - thoff);
+}
+
+/* Replace the streams with nb_pkts USO requests, request i taking the form
+ * of reqs[i % nb_reqs]. The TX stream has an entry per descriptor, and the
+ * RX stream one per segment, each with the headers of the request in front
+ * of its part of the UDP payload.
+ */
+static int pkt_stream_uso(struct test_spec *test, const struct uso_req *reqs,
+			  u32 nb_reqs, u32 nb_pkts)
+{
+	u32 hdr_len = PKT_HDR_SIZE - PKT_HDR_PAD, nb_tx = 0, nb_rx = 0;
+	struct pkt_stream *tx, *rx;
+	struct pkt *tx_pkt, *rx_pkt;
+	u32 i, j;
+
+	for (i = 0; i < nb_pkts; i++) {
+		const struct uso_req *req = &reqs[i % nb_reqs];
+
+		nb_tx += req->nb_frags;
+		nb_rx += ceil_u32(PKT_HDR_PAD + req->words * sizeof(u32),
+				  USO_SEGMENT_SIZE);
+	}
+
+	tx = __pkt_stream_alloc(nb_tx);
+	rx = __pkt_stream_alloc(nb_rx);
+	if (!tx || !rx) {
+		pkt_stream_delete(tx);
+		pkt_stream_delete(rx);
+		return -ENOMEM;
+	}
+
+	tx_pkt = tx->pkts;
+	rx_pkt = rx->pkts;
+	for (i = 0; i < nb_pkts; i++) {
+		const struct uso_req *req = &reqs[i % nb_reqs];
+		u32 payload = PKT_HDR_PAD + req->words * sizeof(u32);
+		u32 segs = ceil_u32(payload, USO_SEGMENT_SIZE);
+		u32 left = hdr_len + payload;
+
+		for (j = 0; j < req->nb_frags; j++, tx_pkt++) {
+			tx_pkt->len = j < req->nb_frags - 1 ? req->desc_len[j] : left;
+			left -= tx_pkt->len;
+			/* The kernel takes Tx metadata room in front of each descriptor. */
+			tx_pkt->offset = USO_META_LEN;
+			tx_pkt->pkt_nb = i;
+			tx_pkt->valid = true;
+			tx_pkt->options = left ? XDP_PKT_CONTD : 0;
+			tx_pkt->extra_rx_pkts = segs - 1;
+			tx->max_pkt_len = max(tx->max_pkt_len, tx_pkt->len);
+		}
+
+		for (j = 0; j < segs; j++, rx_pkt++) {
+			rx_pkt->payload_off = j * USO_SEGMENT_SIZE;
+			rx_pkt->len = hdr_len + min_t(u32, USO_SEGMENT_SIZE,
+						      payload - rx_pkt->payload_off);
+			rx_pkt->pkt_nb = i;
+			rx_pkt->valid = true;
+			rx->max_pkt_len = max(rx->max_pkt_len, rx_pkt->len);
+		}
+	}
+
+	tx->nb_valid_entries = nb_tx;
+	tx->verbatim = true;
+	tx->tx_meta = uso_tx_meta;
+	rx->nb_valid_entries = nb_rx;
+	rx->check_hdrs = true;
+
+	test->ifobj_tx->xsk->pkt_stream = tx;
+	test->ifobj_rx->xsk->pkt_stream = rx;
+	test->ifobj_tx->xsk->umem->tx_metadata_len = USO_META_LEN;
+	return 0;
+}
+
+/* The kernel drops an invalid USO request and counts it in
+ * tx_invalid_descs, which then is the only sign of it on the TX endpoint.
+ */
+static int validate_tx_no_invalid_descs(struct ifobject *ifobject)
+{
+	struct xdp_statistics stats;
+
+	if (get_xsk_stats(ifobject->xsk->xsk, &stats))
+		return TEST_FAILURE;
+	if (stats.tx_invalid_descs) {
+		ksft_print_msg("[%s] %llu descriptors were rejected as invalid\n",
+			       __func__, (unsigned long long)stats.tx_invalid_descs);
+		return TEST_FAILURE;
+	}
+	return TEST_PASS;
+}
+
+int testapp_uso(struct test_spec *test)
+{
+	if (pkt_stream_uso(test, uso_reqs, ARRAY_SIZE(uso_reqs), USO_NB_PKTS))
+		return TEST_FAILURE;
+	test->ifobj_tx->validation_func = validate_tx_no_invalid_descs;
+	return testapp_validate_traffic(test);
+}
+
+int testapp_uso_mb(struct test_spec *test)
+{
+	u32 i, max_frags = 0;
+
+	for (i = 0; i < ARRAY_SIZE(uso_mb_reqs); i++)
+		max_frags = max(max_frags, uso_mb_reqs[i].nb_frags);
+	if (test->mode == TEST_MODE_ZC &&
+	    xsk_get_cap(test, xdp_zc_max_segs) < max_frags) {
+		ksft_print_msg("Zero-copy takes fewer than %u frags per packet.\n",
+			       max_frags);
+		return TEST_SKIP;
+	}
+
+	test->ifobj_tx->bind_flags |= XDP_USE_SG;
+	if (pkt_stream_uso(test, uso_mb_reqs, ARRAY_SIZE(uso_mb_reqs),
+			   USO_NB_PKTS_MB))
+		return TEST_FAILURE;
+	test->ifobj_tx->validation_func = validate_tx_no_invalid_descs;
+	return testapp_validate_traffic(test);
+}
+
 int xsk_load_xdp_programs(struct ifobject *ifobj)
 {
 	ifobj->xdp_progs = xsk_xdp_progs__open_and_load();

@@ -320,6 +320,8 @@ int testapp_tx_queue_consumer(struct test_spec *test);
 int testapp_unaligned_inv_desc(struct test_spec *test);
 int testapp_unaligned_inv_desc_4001_frame(struct test_spec *test);
 int testapp_unaligned_inv_desc_mb(struct test_spec *test);
+int testapp_uso(struct test_spec *test);
+int testapp_uso_mb(struct test_spec *test);
 int testapp_xdp_drop(struct test_spec *test);
 int testapp_xdp_metadata(struct test_spec *test);
 int testapp_xdp_metadata_mb(struct test_spec *test);
@@ -387,6 +389,12 @@ static const struct test_spec generic_tests[] = {
 	{.name = "TX_QUEUE_CONSUMER", .test_func = testapp_tx_queue_consumer},
 };
 
+/* Tests of UDP segmentation offload (USO), which send USO requests */
+static const struct test_spec hw_uso_tests[] = {
+	{.name = "USO", .test_func = testapp_uso},
+	{.name = "USO_MULTI_BUFF", .test_func = testapp_uso_mb},
+};
+
 /* A test ID is the index of the test in these arrays taken in order. */
 static const struct test_group {
 	const struct test_spec *tests;
@@ -399,6 +407,7 @@ static const struct test_group {
 	{hw_rx_tests, ARRAY_SIZE(hw_rx_tests), true, false},
 	{hw_tx_tests, ARRAY_SIZE(hw_tx_tests), false, true},
 	{generic_tests, ARRAY_SIZE(generic_tests), false, false},
+	{hw_uso_tests, ARRAY_SIZE(hw_uso_tests), false, true, true},
 };
 
 

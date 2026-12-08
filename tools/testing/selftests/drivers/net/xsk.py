@@ -18,11 +18,11 @@ busy polling.
 Without NETIF, the interfaces are a veth pair with the remote end in a
 network namespace of its own. Each case runs with the local endpoint
 receiving in SKB and in DRV mode, e.g. test_xsk.drv_SEND_RECEIVE. The cases
-in VETH_XFAIL cannot pass over veth and are expected failures without being
-run. Only the initial network namespace has the net.core.max_skb_frags
-sysctl, so the remote endpoint assumes the default of 17. The cases in
-TAILROOM_CASES size the UMEM tailroom of each endpoint by its own value, so
-they are expected failures if the sysctl is not 17.
+in VETH_XFAIL and the USO cases cannot pass over veth and are expected
+failures without being run. Only the initial network namespace has the
+net.core.max_skb_frags sysctl, so the remote endpoint assumes the default of
+17. The cases in TAILROOM_CASES size the UMEM tailroom of each endpoint by
+its own value, so they are expected failures if the sysctl is not 17.
 
 With NETIF, the local endpoint runs once in each role that a case lists: in
 zero-copy mode for rx and tx, e.g. test_xsk.rx_SEND_RECEIVE, and sending in
@@ -37,6 +37,10 @@ ethtool -G.
 
 The UNALIGNED cases need 32 huge pages of 2 MiB on both hosts, and are
 expected failures without them.
+
+The USO cases send USO requests from the DUT. They need tx-udp-segmentation
+on NETIF, and tx-uso-zc in zero-copy mode. Each case turns UDP GRO off on
+the remote interface, which could merge the segments again.
 """
 
 import re
@@ -103,6 +107,13 @@ VETH_XFAIL = {
 TAILROOM_CASES = ("STAT_RX_DROPPED",)
 # The role of a local endpoint that sends in copy mode on a NIC
 TX_SKB = "tx-skb"
+# The prefix of the names of the cases that send USO requests. USO cannot be
+# tested on veth, as veth does not segment packets: it passes a GSO packet
+# whole to its peer, and offers no segmentation once the peer has a native
+# XDP program.
+USO_PREFIX = "USO"
+# Remote features that can merge the segments of a USO request again
+UDP_GRO_FEATURES = ("rx-udp-gro-forwarding", "rx-gro-list")
 
 
 @dataclass
@@ -183,6 +194,8 @@ def _setup_veth(case):
     max_skb_frags = _max_skb_frags()
     reason = VETH_XFAIL.get((case.mode, case.name),
                             VETH_XFAIL.get((None, case.name)))
+    if not reason and case.name.startswith(USO_PREFIX):
+        reason = "veth does not segment packets"
     if not reason and case.name in TAILROOM_CASES and \
        max_skb_frags != DEFAULT_SKB_FRAGS:
         reason = (f"the remote endpoint takes max_skb_frags as "
@@ -279,6 +292,23 @@ def _setup_nic(cfg, case, udp_port, ctrl_port):
         return queue, dev.get("xdp-zc-max-segs", 1)
     # An skb takes a descriptor for its linear part and one per frag.
     return queue, _max_skb_frags() + 1
+
+
+def _setup_uso(cfg, case):
+    """Skip a USO case that the DUT cannot run, and turn UDP GRO off on the
+    remote interface until the case ends."""
+    feat = ethtool(f"-k {cfg.ifname}", json=True)[0]
+    if not feat.get("tx-udp-segmentation", {}).get("active"):
+        raise KsftSkipEx(f"tx-udp-segmentation is off on {cfg.ifname}")
+    if case.mode == "zc":
+        dev = cfg.netnl.dev_get({"ifindex": cfg.ifindex})
+        if "tx-uso-zc" not in dev.get("xsk-features", []):
+            raise KsftSkipEx(f"{cfg.ifname} does not report tx-uso-zc")
+
+    feat = ethtool(f"-k {cfg.remote_ifname}", json=True, host=cfg.remote)[0]
+    set_ethtool_feat(cfg.remote_ifname, feat,
+                     {name: False for name in UDP_GRO_FEATURES if name in feat},
+                     host=cfg.remote)
 
 
 def _next_hop_mac(cfg, addr, peer_mac, ifname, host=None):
@@ -378,6 +408,8 @@ def _test(cfg, case, busy_poll):
     else:
         timeout, xsk_timeout = NIC_CASE_TIMEOUT, NIC_XSK_TIMEOUT
         queue, max_frags = _setup_nic(cfg, case, udp_port, ctrl_port)
+        if case.name.startswith(USO_PREFIX):
+            _setup_uso(cfg, case)
 
     if busy_poll:
         # So that SO_PREFER_BUSY_POLL of xskxceiver -b keeps the IRQs masked.
