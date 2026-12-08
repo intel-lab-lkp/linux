@@ -4,11 +4,6 @@
 #
 
 #
-# async_tx api: hardware offloaded memory transfer/transform support
-#
-source "crypto/async_tx/Kconfig"
-
-#
 # Cryptographic API Configuration
 #
 menuconfig CRYPTO

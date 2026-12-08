@@ -18,7 +18,6 @@ for cryptographic use cases, as well as programming examples.
    api-intro
    architecture
 
-   async-tx-api
    asymmetric-keys
    devel-algos
    userspace-if
