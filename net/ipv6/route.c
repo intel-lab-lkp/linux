@@ -3770,7 +3770,7 @@ void fib6_nh_release_dsts(struct fib6_nh *fib6_nh)
 		pcpu_rt = xchg(ppcpu_rt, NULL);
 		if (pcpu_rt) {
 			dst_dev_put(&pcpu_rt->dst);
-			dst_release(&pcpu_rt->dst);
+			rt6_dst_release_deferred(pcpu_rt);
 		}
 	}
 }
