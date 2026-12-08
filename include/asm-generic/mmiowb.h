@@ -32,7 +32,7 @@ DECLARE_PER_CPU(struct mmiowb_state, __mmiowb_state);
 #define __mmiowb_state()	arch_mmiowb_state()
 #endif	/* arch_mmiowb_state */
 
-static inline void mmiowb_set_pending(void)
+static __always_inline void mmiowb_set_pending(void)
 {
 	struct mmiowb_state *ms = __mmiowb_state();
 

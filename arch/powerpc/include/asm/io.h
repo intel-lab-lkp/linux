@@ -91,7 +91,8 @@ extern bool isa_io_special;
 /* -mprefixed can generate offsets beyond range, fall back hack */
 #ifdef CONFIG_PPC_KERNEL_PREFIXED
 #define DEF_MMIO_IN_X(name, size, insn)				\
-static inline u##size name(const volatile u##size __iomem *addr)	\
+static __always_inline u##size						\
+name(const volatile u##size __iomem *addr)				\
 {									\
 	u##size ret;							\
 	__asm__ __volatile__("sync;"#insn" %0,0,%1;twi 0,%0,0;isync"	\
@@ -100,7 +101,8 @@ static inline u##size name(const volatile u##size __iomem *addr)	\
 }
 
 #define DEF_MMIO_OUT_X(name, size, insn)				\
-static inline void name(volatile u##size __iomem *addr, u##size val)	\
+static __always_inline void						\
+name(volatile u##size __iomem *addr, u##size val)			\
 {									\
 	__asm__ __volatile__("sync;"#insn" %1,0,%0"			\
 		: : "r" (addr), "r" (val) : "memory");			\
@@ -108,7 +110,8 @@ static inline void name(volatile u##size __iomem *addr, u##size val)	\
 }
 
 #define DEF_MMIO_IN_D(name, size, insn)				\
-static inline u##size name(const volatile u##size __iomem *addr)	\
+static __always_inline u##size						\
+name(const volatile u##size __iomem *addr)				\
 {									\
 	u##size ret;							\
 	__asm__ __volatile__("sync;"#insn" %0,0(%1);twi 0,%0,0;isync"\
@@ -117,7 +120,8 @@ static inline u##size name(const volatile u##size __iomem *addr)	\
 }
 
 #define DEF_MMIO_OUT_D(name, size, insn)				\
-static inline void name(volatile u##size __iomem *addr, u##size val)	\
+static __always_inline void						\
+name(volatile u##size __iomem *addr, u##size val)			\
 {									\
 	__asm__ __volatile__("sync;"#insn" %1,0(%0)"			\
 		: : "b" (addr), "r" (val) : "memory");	\
@@ -125,7 +129,8 @@ static inline void name(volatile u##size __iomem *addr, u##size val)	\
 }
 #else
 #define DEF_MMIO_IN_X(name, size, insn)				\
-static inline u##size name(const volatile u##size __iomem *addr)	\
+static __always_inline u##size						\
+name(const volatile u##size __iomem *addr)				\
 {									\
 	u##size ret;							\
 	__asm__ __volatile__("sync;"#insn" %0,%y1;twi 0,%0,0;isync"	\
@@ -134,7 +139,8 @@ static inline u##size name(const volatile u##size __iomem *addr)	\
 }
 
 #define DEF_MMIO_OUT_X(name, size, insn)				\
-static inline void name(volatile u##size __iomem *addr, u##size val)	\
+static __always_inline void						\
+name(volatile u##size __iomem *addr, u##size val)			\
 {									\
 	__asm__ __volatile__("sync;"#insn" %1,%y0"			\
 		: "=Z" (*addr) : "r" (val) : "memory");			\
@@ -142,7 +148,8 @@ static inline void name(volatile u##size __iomem *addr, u##size val)	\
 }
 
 #define DEF_MMIO_IN_D(name, size, insn)				\
-static inline u##size name(const volatile u##size __iomem *addr)	\
+static __always_inline u##size						\
+name(const volatile u##size __iomem *addr)				\
 {									\
 	u##size ret;							\
 	__asm__ __volatile__("sync;"#insn"%U1%X1 %0,%1;twi 0,%0,0;isync"\
@@ -151,7 +158,8 @@ static inline u##size name(const volatile u##size __iomem *addr)	\
 }
 
 #define DEF_MMIO_OUT_D(name, size, insn)				\
-static inline void name(volatile u##size __iomem *addr, u##size val)	\
+static __always_inline void						\
+name(volatile u##size __iomem *addr, u##size val)			\
 {									\
 	__asm__ __volatile__("sync;"#insn"%U0%X0 %1,%0"			\
 		: "=m<>" (*addr) : "r" (val) : "memory");	\
@@ -192,12 +200,12 @@ DEF_MMIO_OUT_D(out_be64, 64, std);
 DEF_MMIO_IN_D(in_be64, 64, ld);
 
 /* There is no asm instructions for 64 bits reverse loads and stores */
-static inline u64 in_le64(const volatile u64 __iomem *addr)
+static __always_inline u64 in_le64(const volatile u64 __iomem *addr)
 {
 	return swab64(in_be64(addr));
 }
 
-static inline void out_le64(volatile u64 __iomem *addr, u64 val)
+static __always_inline void out_le64(volatile u64 __iomem *addr, u64 val)
 {
 	out_be64(addr, swab64(val));
 }
@@ -206,12 +214,12 @@ DEF_MMIO_OUT_D(out_le64, 64, std);
 DEF_MMIO_IN_D(in_le64, 64, ld);
 
 /* There is no asm instructions for 64 bits reverse loads and stores */
-static inline u64 in_be64(const volatile u64 __iomem *addr)
+static __always_inline u64 in_be64(const volatile u64 __iomem *addr)
 {
 	return swab64(in_le64(addr));
 }
 
-static inline void out_be64(volatile u64 __iomem *addr, u64 val)
+static __always_inline void out_be64(volatile u64 __iomem *addr, u64 val)
 {
 	out_le64(addr, swab64(val));
 }

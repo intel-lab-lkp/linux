@@ -14,7 +14,8 @@
 #endif
 
 #define XCHG_GEN(type, sfx, cl)				\
-static inline u32 __xchg_##type##sfx(volatile void *p, u32 val)	\
+static __always_inline u32					\
+__xchg_##type##sfx(volatile void *p, u32 val)			\
 {								\
 	unsigned int prev, prev_mask, tmp, bitoff, off;		\
 								\
@@ -38,7 +39,7 @@ static inline u32 __xchg_##type##sfx(volatile void *p, u32 val)	\
 }
 
 #define CMPXCHG_GEN(type, sfx, br, br2, cl)			\
-static inline							\
+static __always_inline						\
 u32 __cmpxchg_##type##sfx(volatile void *p, u32 old, u32 new)	\
 {								\
 	unsigned int prev, prev_mask, tmp, bitoff, off;		\

@@ -18,7 +18,7 @@ static inline long poll_pending(void)
 	return plpar_hcall_norets(H_POLL_PENDING);
 }
 
-static inline long cede_processor(void)
+static __always_inline long cede_processor(void)
 {
 	/*
 	 * We cannot call tracepoints inside RCU idle regions which
