@@ -639,6 +639,8 @@ get_last_queued_job_scheduled_fence(struct pvr_queue *queue,
 static int
 pvr_jobs_link_geom_frag(struct pvr_job_data *job_data, u32 *job_count)
 {
+	int err;
+
 	for (u32 i = 0; i < *job_count - 1; i++) {
 		struct pvr_job *geom_job = job_data[i].job;
 		struct pvr_job *frag_job = job_data[i + 1].job;
@@ -657,11 +659,10 @@ pvr_jobs_link_geom_frag(struct pvr_job_data *job_data, u32 *job_count)
 		f = get_last_queued_job_scheduled_fence(frag_queue, job_data,
 							i);
 		if (f) {
-			int err = drm_sched_job_add_dependency(&geom_job->base,
-							       f);
+			err = drm_sched_job_add_dependency(&geom_job->base, f);
 			if (err) {
 				*job_count = i;
-				return err;
+				goto err_unlink_jobs;
 			}
 		}
 
@@ -686,6 +687,22 @@ pvr_jobs_link_geom_frag(struct pvr_job_data *job_data, u32 *job_count)
 	}
 
 	return 0;
+
+err_unlink_jobs:
+	/*
+	 * The jobs will be released without being queued, so undo the pairing
+	 * done so far, including the geometry job reference held by each paired
+	 * fragment job, as pvr_queue_free_job() would have done.
+	 */
+	for (u32 j = 0; j < *job_count; j++) {
+		struct pvr_job *job = job_data[j].job;
+
+		if (job->type == DRM_PVR_JOB_TYPE_FRAGMENT && job->paired_job)
+			pvr_job_put(job->paired_job);
+		job->paired_job = NULL;
+	}
+
+	return err;
 }
 
 /**
