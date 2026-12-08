@@ -2116,7 +2116,7 @@ static int spi_nor_check(struct spi_nor *nor)
 	     !nor->controller_ops->write ||
 	     !nor->controller_ops->read_reg ||
 	     !nor->controller_ops->write_reg))) {
-		pr_err("spi-nor: please fill all the necessary fields!\n");
+		dev_err(nor->dev, "please fill all the necessary fields!\n");
 		return -EINVAL;
 	}
 
