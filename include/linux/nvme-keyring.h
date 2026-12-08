@@ -25,6 +25,19 @@ static inline int nvme_tls_psk_validate_key(struct key *key)
 	return -EKEYREJECTED;
 }
 #endif
+#if IS_ENABLED(CONFIG_NVME_KEYTYPE_DHCHAP)
+struct key *nvme_dhchap_psk_lookup(const char *identity);
+u8 nvme_dhchap_psk_hash(struct key *key);
+#else
+static inline struct key *nvme_dhchap_psk_lookup(const char *identity)
+{
+	return ERR_PTR(-EOPNOTSUPP);
+}
+static inline u8 nvme_dhchap_psk_hash(struct key *key)
+{
+	return 0;
+}
+#endif
 #if IS_ENABLED(CONFIG_NVME_KEYRING)
 
 struct key *nvme_tls_psk_refresh(struct key *keyring,
@@ -34,6 +47,9 @@ key_serial_t nvme_tls_psk_default(struct key *keyring,
 		const char *hostnqn, const char *subnqn);
 
 key_serial_t nvme_keyring_id(void);
+
+struct key *nvme_dhchap_psk_create(const char *data, size_t data_len);
+
 #else
 static inline struct key *nvme_tls_psk_refresh(struct key *keyring,
 		const char *hostnqn, char *subnqn, u8 hmac_id,
@@ -49,6 +65,11 @@ static inline key_serial_t nvme_tls_psk_default(struct key *keyring,
 static inline key_serial_t nvme_keyring_id(void)
 {
 	return 0;
+}
+static inline struct key *nvme_dhchap_psk_create(const char *data,
+		size_t data_len)
+{
+	return ERR_PTR(-EOPNOTSUPP);
 }
 #endif /* !CONFIG_NVME_KEYRING */
 #endif /* _NVME_KEYRING_H */
