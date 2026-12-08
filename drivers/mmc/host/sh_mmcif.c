@@ -1258,7 +1258,8 @@ static irqreturn_t sh_mmcif_irqt(int irq, void *dev_id)
 		break;
 	case MMCIF_WAIT_FOR_STOP:
 		if (host->sd_error) {
-			mrq->data->bytes_xfered = 0;
+			if (mrq->data)
+				mrq->data->bytes_xfered = 0;
 			mrq->stop->error = sh_mmcif_error_manage(host);
 			dev_dbg(dev, "%s(): %d\n", __func__, mrq->stop->error);
 			break;
@@ -1391,7 +1392,8 @@ static void sh_mmcif_timeout_work(struct work_struct *work)
 		BUG();
 	}
 
-	mrq->data->bytes_xfered = 0;
+	if (mrq->data)
+		mrq->data->bytes_xfered = 0;
 	host->state = STATE_IDLE;
 	host->wait_for = MMCIF_WAIT_FOR_REQUEST;
 	host->mrq = NULL;
