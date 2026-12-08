@@ -317,7 +317,8 @@ void ext4_sb_breadahead_unmovable(struct super_block *sb, sector_t block)
 
 	if (likely(bh)) {
 		if (trylock_buffer(bh))
-			ext4_read_bh_nowait(bh, REQ_RAHEAD, NULL, false);
+			ext4_read_bh_nowait(bh, REQ_META | REQ_RAHEAD, NULL,
+					    false);
 		brelse(bh);
 	}
 }
@@ -6472,7 +6473,7 @@ static int ext4_commit_super(struct super_block *sb)
 	}
 	/* Clear potential dirty bit if it was journalled update */
 	clear_buffer_dirty(sbh);
-	bh_submit(sbh, REQ_OP_WRITE | REQ_SYNC |
+	bh_submit(sbh, REQ_OP_WRITE | REQ_SYNC | REQ_META |
 		  (test_opt(sb, BARRIER) ? REQ_FUA : 0), bh_end_write);
 	wait_on_buffer(sbh);
 	if (buffer_write_io_error(sbh)) {
