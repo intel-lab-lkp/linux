@@ -29,12 +29,8 @@ readonly WAIT_QEMU=5
 readonly PIDFILE_TEMPLATE=/tmp/vsock_vmtest_XXXX.pid
 declare -A PIDFILES
 
-# virtme-ng offers a netdev for ssh when using "--ssh", but we also need a
-# control port forwarded for vsock_test.  Because virtme-ng doesn't support
-# adding an additional port to forward to the device created from "--ssh" and
-# virtme-init mistakenly sets identical IPs to the ssh device and additional
-# devices, we instead opt out of using --ssh, add the device manually, and also
-# add the kernel cmdline options that virtme-init uses to setup the interface.
+# virtme-ng < 1.41 only: "--ssh" cannot coexist with the vsock_test port
+# forward (see use_vng_ssh()), so set up the netdev and ssh cmdline by hand.
 readonly QEMU_TEST_PORT_FWD="hostfwd=tcp::${TEST_HOST_PORT}-:${TEST_GUEST_PORT}"
 readonly QEMU_SSH_PORT_FWD="hostfwd=tcp::${SSH_HOST_PORT}-:${SSH_GUEST_PORT}"
 readonly KERNEL_CMDLINE="\
@@ -350,6 +346,14 @@ vng_version() {
 	vng --version | awk '{print $2}'
 }
 
+# Before virtme-ng 1.41, "--ssh" added a netdev that virtme-init gave the same
+# IP as the vsock_test netdev.  1.41 attaches the ssh forward to the "--network
+# user" netdev instead, and changes the virtme_ssh_* cmdline that the manual
+# setup uses.  See https://github.com/arighi/virtme-ng/pull/441.
+use_vng_ssh() {
+	! version_lt "$(vng_version)" "1.41"
+}
+
 check_vng() {
 	local version
 
@@ -462,11 +466,17 @@ vng_dry_run() {
 vm_start() {
 	local pidfile=$1
 	local ns=$2
+	local test_net_guest="10.0.3.15"
+	local test_net_host="10.0.3.2"
+	local test_net="10.0.3.0/24"
 	local logfile=/dev/null
 	local verbose_opt=""
+	local -a vng_opts=()
 	local kernel_opt=""
 	local qemu_opts=""
 	local ns_exec=""
+	local netdev=""
+	local vng_home
 	local qemu
 
 	qemu=$(command -v "${QEMU}")
@@ -476,9 +486,27 @@ vm_start() {
 		logfile=/dev/stdout
 	fi
 
+	if use_vng_ssh; then
+		# Let virtme-ng set up ssh and its 10.0.2.0/24 netdev, and give
+		# the vsock_test control port a separate slirp network.
+		vng_home="${TEST_HOME}"
+		vng_opts=(--network user --ssh "${SSH_HOST_PORT}" --ssh-tcp
+			  --rwdir="${TEST_HOME}")
+
+		netdev="user,id=test,net=${test_net}"
+		netdev+=",host=${test_net_host},dhcpstart=${test_net_guest}"
+		netdev+=",hostfwd=tcp:127.0.0.1:${TEST_HOST_PORT}"
+		netdev+="-${test_net_guest}:${TEST_GUEST_PORT}"
+	else
+		vng_home="${HOME}"
+		vng_opts=(--append "${KERNEL_CMDLINE}")
+		netdev="user,id=test,${QEMU_TEST_PORT_FWD}"
+		netdev+=",${QEMU_SSH_PORT_FWD}"
+	fi
+
 	qemu_opts="\
-		 -netdev user,id=n0,${QEMU_TEST_PORT_FWD},${QEMU_SSH_PORT_FWD} \
-		 -device virtio-net-pci,netdev=n0 \
+		 -netdev ${netdev} \
+		 -device virtio-net-pci,netdev=test \
 		 -device vhost-vsock-pci,guest-cid=${VSOCK_CID} \
 		--pidfile ${pidfile}
 	"
@@ -497,7 +525,7 @@ vm_start() {
 		ns_exec="ip netns exec ${ns}"
 	fi
 
-	${ns_exec} vng \
+	HOME="${vng_home}" ${ns_exec} vng \
 		--run \
 		${kernel_opt} \
 		${verbose_opt} \
@@ -507,7 +535,7 @@ vm_start() {
 		--qemu-opts="${qemu_opts}" \
 		--qemu="${qemu}" \
 		--user root \
-		--append "${KERNEL_CMDLINE}" \
+		"${vng_opts[@]}" \
 		&> ${logfile} &
 
 	timeout "${WAIT_QEMU}" \
