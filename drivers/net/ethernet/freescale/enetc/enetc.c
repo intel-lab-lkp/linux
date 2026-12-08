@@ -2548,6 +2548,10 @@ int enetc_configure_si(struct enetc_ndev_priv *priv)
 		enetc_wr(hw, ENETC_SICAR0,
 			 ENETC_SICAR_RD_COHERENT | ENETC_SICAR_WR_COHERENT);
 		enetc_wr(hw, ENETC_SICAR1, ENETC_SICAR_MSI);
+	} else if (si->errata & ENETC_ERR_VF_CACHE_ATTR) {
+		/* ERR053454: restore SIBCAR and SICCAR after VSI FLR */
+		enetc_wr(hw, ENETC_SICAR0, si->cache_attr);
+		enetc_wr(hw, ENETC_SICAR2, si->cache_attr);
 	}
 
 	/* enable SI */
@@ -3717,12 +3721,18 @@ static void enetc_detect_errata(struct enetc_si *si)
 
 int enetc_pci_probe(struct pci_dev *pdev, const char *name, int sizeof_priv)
 {
+	bool is_enetc4_vf = false;
 	struct enetc_si *si, *p;
 	struct enetc_hw *hw;
 	size_t alloc_size;
 	int err, len;
 
-	pcie_flr(pdev);
+	if (pdev->revision == ENETC_REV4 && pdev->device == NXP_ENETC_VF_DEV_ID)
+		is_enetc4_vf = true;
+
+	if (!is_enetc4_vf)
+		pcie_flr(pdev);
+
 	err = pci_enable_device_mem(pdev);
 	if (err)
 		return dev_err_probe(&pdev->dev, err, "device enable failed\n");
@@ -3779,8 +3789,26 @@ int enetc_pci_probe(struct pci_dev *pdev, const char *name, int sizeof_priv)
 
 	enetc_detect_errata(si);
 
+	if (is_enetc4_vf) {
+		si->cache_attr = enetc_rd(hw, ENETC_SICAR0);
+		si->errata |= ENETC_ERR_VF_CACHE_ATTR;
+
+		/* The FLR clears the PCI config space, so save and restore
+		 * it around the reset, as the PCI core does.
+		 */
+		pci_save_state(pdev);
+		err = pcie_flr(pdev);
+		pci_restore_state(pdev);
+		if (err) {
+			dev_err(&pdev->dev, "VF FLR failed: %d\n", err);
+			goto err_flr;
+		}
+	}
+
 	return 0;
 
+err_flr:
+	iounmap(hw->reg);
 err_ioremap:
 	enetc_kfree_si(si);
 err_alloc_si:

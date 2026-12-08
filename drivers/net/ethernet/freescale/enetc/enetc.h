@@ -265,6 +265,7 @@ static inline union enetc_rx_bd *enetc_rxbd_ext(union enetc_rx_bd *rxbd)
 enum enetc_errata {
 	ENETC_ERR_VLAN_ISOL	= BIT(0),
 	ENETC_ERR_UCMCSWP	= BIT(1),
+	ENETC_ERR_VF_CACHE_ATTR	= BIT(2),
 };
 
 #define ENETC_SI_F_PSFP BIT(0)
@@ -343,6 +344,7 @@ struct enetc_si {
 	char msg_int_name[ENETC_INT_NAME_MAX];
 
 	struct enetc_mac_filter mac_filter[MADDR_TYPE];
+	u32 cache_attr;
 };
 
 #define ENETC_SI_ALIGN	32
