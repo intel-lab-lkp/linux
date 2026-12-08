@@ -1457,6 +1457,11 @@ config CLONE_BACKWARDS3
 	  Architecture has tls passed as the 3rd argument of clone(2),
 	  not the 5th one.
 
+config ARCH_BROKEN_SYS_CLONE3
+	bool
+	help
+	  Select if the architecture lacks a working clone3() entry point.
+
 config ODD_RT_SIGACTION
 	bool
 	help
