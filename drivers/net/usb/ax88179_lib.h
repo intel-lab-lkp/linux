@@ -292,6 +292,7 @@ enum ax_chip_version {
 
 struct ax88179_data {
 	struct mutex medium_status_mutex;  /* protect AX_MEDIUM_STATUS_MODE */
+	spinlock_t rx_ctl_lock;  /* protect AX_RX_CTL */
 	u8  eee_enabled;
 	u8  eee_active;
 	u16 rxctl;
@@ -315,6 +316,8 @@ struct ax88179_data {
 	struct phy_device *phydev;
 	struct phylink *phylink;
 	struct phylink_config phylink_config;
+	struct usbnet *dev;
+	struct work_struct set_multicast;
 	int (*resume)(struct usb_interface *intf);
 	int (*suspend)(struct usb_interface *intf, pm_message_t message);
 };
@@ -333,8 +336,6 @@ int __ax88179_read_cmd(struct usbnet *dev, u8 cmd, u16 value, u16 index, u16 siz
 int ax88179_read_cmd(struct usbnet *dev, u8 cmd, u16 value, u16 index, u16 size, void *data);
 int ax88179_write_cmd(struct usbnet *dev, u8 cmd, u16 value, u16 index, u16 size,
 		      const void *data);
-void ax88179_write_cmd_async(struct usbnet *dev, u8 cmd, u16 value, u16 index,
-			     u16 size, void *data);
 int ax88179_write_u16(struct usbnet *dev, u8 cmd, u16 value, u16 index, u16 data);
 int ax88179_write_u8(struct usbnet *dev, u8 cmd, u16 value, u16 index, u8 data);
 int ax88179_mdio_read(struct net_device *netdev, int phy_id, int loc);
@@ -352,6 +353,7 @@ int ax88179_change_mtu(struct net_device *net, int new_mtu);
 int ax88179_set_mac_addr(struct net_device *net, void *p);
 int ax88179_suspend_wrapper(struct usb_interface *intf, pm_message_t message);
 int ax88179_resume_wrapper(struct usb_interface *intf);
+void ax88179_deferred_multicast_write(struct work_struct *param);
 
 extern const struct driver_info ax88179a_info;
 extern const struct driver_info ax88772d_info;

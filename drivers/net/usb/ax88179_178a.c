@@ -84,6 +84,7 @@ static int ax88179_suspend(struct usb_interface *intf, pm_message_t message)
 	u16 tmp16;
 	u8 tmp8;
 
+	cancel_work_sync(&priv->set_multicast);
 	ax88179_set_pm_mode(dev, true);
 
 	usbnet_suspend(intf, message);
@@ -684,6 +685,9 @@ static int ax88179_bind(struct usbnet *dev, struct usb_interface *intf)
 
 	dev->driver_priv = ax179_data;
 	mutex_init(&ax179_data->medium_status_mutex);
+	ax179_data->dev = dev;
+	spin_lock_init(&ax179_data->rx_ctl_lock);
+	INIT_WORK(&ax179_data->set_multicast, ax88179_deferred_multicast_write);
 
 	ax179_data->resume = ax88179_resume;
 	ax179_data->suspend = ax88179_suspend;
@@ -737,6 +741,8 @@ static void ax88179_unbind(struct usbnet *dev, struct usb_interface *intf)
 {
 	struct ax88179_data *ax179_data = dev->driver_priv;
 	u16 tmp16;
+
+	cancel_work_sync(&ax179_data->set_multicast);
 
 	/* Configure RX control register => stop operation */
 	tmp16 = AX_RX_CTL_STOP;
