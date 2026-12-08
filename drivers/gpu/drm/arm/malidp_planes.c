@@ -343,15 +343,19 @@ static bool malidp_check_pages_threshold(struct malidp_plane_state *ms,
 
 		while (sgl) {
 			if (sgl->length < pgsize) {
-				if (!dma_obj->sgt)
+				if (!dma_obj->sgt) {
+					sg_free_table(sgt);
 					kfree(sgt);
+				}
 				return false;
 			}
 
 			sgl = sg_next(sgl);
 		}
-		if (!dma_obj->sgt)
+		if (!dma_obj->sgt) {
+			sg_free_table(sgt);
 			kfree(sgt);
+		}
 	}
 
 	return true;
