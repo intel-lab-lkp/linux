@@ -810,7 +810,8 @@ do {									\
 static bool perf_skip_pmu_ctx(struct perf_event_pmu_context *pmu_ctx,
 			      enum event_type_t event_type)
 {
-	if ((event_type & EVENT_CGROUP) && !pmu_ctx->nr_cgroups)
+	if ((event_type & EVENT_CGROUP) &&
+	    !pmu_ctx->nr_cgroups && !pmu_ctx->cgrp_switch)
 		return true;
 	if ((event_type & EVENT_GUEST) &&
 	    !(pmu_ctx->pmu->capabilities & PERF_PMU_CAP_MEDIATED_VPMU))
@@ -831,8 +832,11 @@ static void perf_ctx_disable(struct perf_event_context *ctx,
 {
 	struct perf_event_pmu_context *pmu_ctx;
 
-	for_each_epc(pmu_ctx, ctx, NULL, event_type)
+	for_each_epc(pmu_ctx, ctx, NULL, event_type) {
+		if (event_type & EVENT_CGROUP)
+			pmu_ctx->cgrp_switch = 1;
 		perf_pmu_disable(pmu_ctx->pmu);
+	}
 }
 
 static void perf_ctx_enable(struct perf_event_context *ctx,
@@ -840,8 +844,11 @@ static void perf_ctx_enable(struct perf_event_context *ctx,
 {
 	struct perf_event_pmu_context *pmu_ctx;
 
-	for_each_epc(pmu_ctx, ctx, NULL, event_type)
+	for_each_epc(pmu_ctx, ctx, NULL, event_type) {
+		if (event_type & EVENT_CGROUP)
+			pmu_ctx->cgrp_switch = 0;
 		perf_pmu_enable(pmu_ctx->pmu);
+	}
 }
 
 static void ctx_sched_out(struct perf_event_context *ctx, struct pmu *pmu, enum event_type_t event_type);

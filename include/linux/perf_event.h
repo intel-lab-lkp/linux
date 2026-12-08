@@ -973,6 +973,7 @@ struct perf_event_pmu_context {
 
 	/* Used to identify the per-cpu perf_event_pmu_context */
 	unsigned int			embedded : 1;
+	unsigned int			cgrp_switch : 1;
 
 	unsigned int			nr_events;
 	unsigned int			nr_cgroups;
