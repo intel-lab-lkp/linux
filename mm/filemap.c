@@ -128,22 +128,25 @@
  */
 
 static void page_cache_delete(struct address_space *mapping,
-				   struct folio *folio, void *shadow)
+				   struct folio *folio,
+				   const struct workingset_shadow *shadow)
 {
 	XA_STATE(xas, &mapping->i_pages, folio->index);
-	long nr = 1;
+	void *shadow_val = workingset_shadow_val(shadow);
+	struct obj_cgroup *objcg = workingset_shadow_objcg(shadow);
+	long nr = folio_nr_pages(folio);
 
 	mapping_set_update(&xas, mapping);
-
 	xas_set_order(&xas, folio->index, folio_order(folio));
-	nr = folio_nr_pages(folio);
-
 	VM_BUG_ON_FOLIO(!folio_test_locked(folio), folio);
 
-	xas_store(&xas, shadow);
-	/* If xas_store() didn't clear marks, do it now */
-	if (shadow)
+	xas_store(&xas, shadow_val);
+	if (shadow_val) {
+		/* If xas_store() didn't clear marks, do it now */
 		xas_init_marks(&xas);
+		if (objcg && xas_set_objcg(&xas, objcg, GFP_NOWAIT))
+			xas_store(&xas, NULL);
+	}
 
 	folio->mapping = NULL;
 	/* Leave folio->index set: truncation lookup relies upon it */
@@ -221,7 +224,7 @@ static void filemap_unaccount_folio(struct address_space *mapping,
  * sure the page is locked and that nobody else uses it - or that usage
  * is safe.  The caller must hold the i_pages lock.
  */
-void __filemap_remove_folio(struct folio *folio, void *shadow)
+void __filemap_remove_folio(struct folio *folio, const struct workingset_shadow *shadow)
 {
 	struct address_space *mapping = folio->mapping;
 

@@ -238,7 +238,8 @@ static void unpack_shadow(void *shadow, int *memcgidp, pg_data_t **pgdat,
 
 #ifdef CONFIG_LRU_GEN
 
-static void *lru_gen_eviction(struct folio *folio)
+static void lru_gen_eviction(struct folio *folio,
+			     struct workingset_shadow *shadow)
 {
 	int hist;
 	unsigned long token;
@@ -251,6 +252,7 @@ static void *lru_gen_eviction(struct folio *folio)
 	int tier = lru_tier_from_refs(refs);
 	struct mem_cgroup *memcg;
 	struct pglist_data *pgdat = folio_pgdat(folio);
+	struct obj_cgroup *objcg;
 	unsigned short memcg_id;
 
 	BUILD_BUG_ON(LRU_GEN_WIDTH + LRU_REFS_BITS >
@@ -259,6 +261,11 @@ static void *lru_gen_eviction(struct folio *folio)
 	rcu_read_lock();
 	memcg = folio_memcg(folio);
 	lruvec = mem_cgroup_lruvec(memcg, pgdat);
+	objcg = lruvec_tryget_objcg(lruvec);
+	if (!mem_cgroup_disabled() && !objcg) {
+		rcu_read_unlock();
+		return;
+	}
 	lrugen = &lruvec->lrugen;
 	min_seq = READ_ONCE(lrugen->min_seq[type]);
 	token = (min_seq << LRU_REFS_BITS) | refs >> 1;
@@ -268,7 +275,8 @@ static void *lru_gen_eviction(struct folio *folio)
 	memcg_id = mem_cgroup_private_id(memcg);
 	rcu_read_unlock();
 
-	return pack_shadow(memcg_id, pgdat, token, refs & 1, type);
+	shadow->val = pack_shadow(memcg_id, pgdat, token, refs & 1, type);
+	shadow->objcg = objcg;
 }
 
 /*
@@ -345,10 +353,7 @@ unlock:
 
 #else /* !CONFIG_LRU_GEN */
 
-static void *lru_gen_eviction(struct folio *folio)
-{
-	return NULL;
-}
+static void lru_gen_eviction(struct folio *folio, struct workingset_shadow *shadow) {}
 
 static bool lru_gen_test_recent(void *shadow, struct lruvec **lruvec,
 				unsigned long *token, bool *workingset, bool file)
@@ -392,16 +397,16 @@ void workingset_age_nonresident(struct lruvec *lruvec, unsigned long nr_pages)
 
 /**
  * workingset_eviction - note the eviction of a folio from memory
- * @target_memcg: the cgroup that is causing the reclaim
  * @folio: the folio being evicted
- *
- * Return: a shadow entry to be stored in @folio->mapping->i_pages in place
- * of the evicted @folio so that a later refault can be detected.
+ * @target_memcg: the cgroup that is causing the reclaim
+ * @shadow: zero-initialized output for the shadow entry and pinned objcg
  */
-void *workingset_eviction(struct folio *folio, struct mem_cgroup *target_memcg)
+void workingset_eviction(struct folio *folio, struct mem_cgroup *target_memcg,
+			 struct workingset_shadow *shadow)
 {
 	struct pglist_data *pgdat = folio_pgdat(folio);
 	int file = folio_is_file_lru(folio);
+	struct obj_cgroup *objcg;
 	unsigned long eviction;
 	struct lruvec *lruvec;
 	int memcgid;
@@ -411,17 +416,23 @@ void *workingset_eviction(struct folio *folio, struct mem_cgroup *target_memcg)
 	VM_BUG_ON_FOLIO(folio_ref_count(folio), folio);
 	VM_BUG_ON_FOLIO(!folio_test_locked(folio), folio);
 
-	if (lru_gen_enabled())
-		return lru_gen_eviction(folio);
+	if (lru_gen_enabled()) {
+		lru_gen_eviction(folio, shadow);
+		return;
+	}
 
 	lruvec = mem_cgroup_lruvec(target_memcg, pgdat);
+	objcg = lruvec_tryget_objcg(lruvec);
+	if (!mem_cgroup_disabled() && !objcg)
+		return;
 	/* XXX: target_memcg can be NULL, go through lruvec */
 	memcgid = mem_cgroup_private_id(lruvec_memcg(lruvec));
 	eviction = atomic_long_read(&lruvec->nonresident_age);
 	eviction >>= bucket_order[file];
 	workingset_age_nonresident(lruvec, folio_nr_pages(folio));
-	return pack_shadow(memcgid, pgdat, eviction,
-			   folio_test_workingset(folio), file);
+	shadow->val = pack_shadow(memcgid, pgdat, eviction,
+				  folio_test_workingset(folio), file);
+	shadow->objcg = objcg;
 }
 
 /**
@@ -643,6 +654,13 @@ void workingset_update_node(struct xa_node *node)
 	 * as node->private_list is protected by the i_pages lock.
 	 */
 	lockdep_assert_held(&node->array->xa_lock);
+
+	/*
+	 * A node-wide default owner covers unset slots and is not dropped by
+	 * per-slot clears, so tear down the map once no shadows remain.
+	 */
+	if (!node->nr_values)
+		xa_node_clear_objcg(node);
 
 	if (node->count && node->count == node->nr_values) {
 		if (list_empty(&node->private_list)) {

@@ -642,7 +642,7 @@ static int __remove_mapping(struct address_space *mapping, struct folio *folio,
 			    bool reclaimed, struct mem_cgroup *target_memcg)
 {
 	int refcount;
-	void *shadow = NULL;
+	struct workingset_shadow shadow = {};
 	struct swap_cluster_info *ci;
 
 	BUG_ON(!folio_test_locked(folio));
@@ -693,8 +693,8 @@ static int __remove_mapping(struct address_space *mapping, struct folio *folio,
 		swp_entry_t swap = folio->swap;
 
 		if (reclaimed && !mapping_exiting(mapping))
-			shadow = workingset_eviction(folio, target_memcg);
-		__swap_cache_del_folio(ci, folio, swap, shadow, true);
+			workingset_eviction(folio, target_memcg, &shadow);
+		__swap_cache_del_folio(ci, folio, swap, shadow.val, true);
 		swap_cluster_unlock_irq(ci);
 	} else {
 		void (*free_folio)(struct folio *);
@@ -718,8 +718,8 @@ static int __remove_mapping(struct address_space *mapping, struct folio *folio,
 		 */
 		if (reclaimed && folio_is_file_lru(folio) &&
 		    !mapping_exiting(mapping) && !dax_mapping(mapping))
-			shadow = workingset_eviction(folio, target_memcg);
-		__filemap_remove_folio(folio, shadow);
+			workingset_eviction(folio, target_memcg, &shadow);
+		__filemap_remove_folio(folio, &shadow);
 		xa_unlock_irq(&mapping->i_pages);
 		if (mapping_shrinkable(mapping))
 			inode_lru_list_add(mapping->host);
@@ -729,6 +729,7 @@ static int __remove_mapping(struct address_space *mapping, struct folio *folio,
 			free_folio(folio);
 	}
 
+	workingset_shadow_release(&shadow);
 	return 1;
 
 cannot_free:

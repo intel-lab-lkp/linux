@@ -905,6 +905,23 @@ static inline struct mem_cgroup *lruvec_memcg(const struct lruvec *lruvec)
 	return mz->memcg;
 }
 
+static inline struct obj_cgroup *lruvec_tryget_objcg(const struct lruvec *lruvec)
+{
+	const struct mem_cgroup_per_node *mz;
+	struct obj_cgroup *objcg;
+
+	if (mem_cgroup_disabled())
+		return NULL;
+
+	mz = container_of_const(lruvec, struct mem_cgroup_per_node, lruvec);
+	rcu_read_lock();
+	objcg = rcu_dereference(mz->objcg);
+	if (objcg && !obj_cgroup_tryget(objcg))
+		objcg = NULL;
+	rcu_read_unlock();
+	return objcg;
+}
+
 /**
  * parent_mem_cgroup - find the accounting parent of a memcg
  * @memcg: memcg whose parent to find
@@ -1378,6 +1395,11 @@ static inline struct mem_cgroup *mem_cgroup_from_seq(struct seq_file *m)
 }
 
 static inline struct mem_cgroup *lruvec_memcg(const struct lruvec *lruvec)
+{
+	return NULL;
+}
+
+static inline struct obj_cgroup *lruvec_tryget_objcg(const struct lruvec *lruvec)
 {
 	return NULL;
 }

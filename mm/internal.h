@@ -29,11 +29,41 @@ int __copy_remote_mm_str(struct mm_struct *mm, unsigned long addr,
 		void *buf, int len, unsigned int gup_flags);
 
 /* mm/workingset.c */
+/*
+ * Shadow value paired with its eviction objcg. workingset_eviction() and
+ * __filemap_add_folio() return a pinned @objcg for workingset_shadow_release(),
+ * while RCU lookups such as swap_cache_get_shadow() borrow @objcg until
+ * rcu_read_unlock().
+ */
+struct workingset_shadow {
+	void *val;
+	struct obj_cgroup *objcg;
+};
+
+static inline void *workingset_shadow_val(const struct workingset_shadow *shadow)
+{
+	return shadow ? shadow->val : NULL;
+}
+
+static inline struct obj_cgroup *workingset_shadow_objcg(const struct workingset_shadow *shadow)
+{
+	return IS_ENABLED(CONFIG_MEMCG) && shadow ? shadow->objcg : NULL;
+}
+
+static inline void workingset_shadow_release(struct workingset_shadow *shadow)
+{
+	if (!shadow)
+		return;
+	obj_cgroup_put(workingset_shadow_objcg(shadow));
+	shadow->val = NULL;
+	shadow->objcg = NULL;
+}
+
 bool workingset_test_recent(void *shadow, bool file, bool *workingset,
 			    bool flush);
 void workingset_age_nonresident(struct lruvec *lruvec, unsigned long nr_pages);
-void *workingset_eviction(struct folio *folio,
-			  struct mem_cgroup *target_memcg);
+void workingset_eviction(struct folio *folio, struct mem_cgroup *target_memcg,
+			 struct workingset_shadow *shadow);
 void workingset_refault(struct folio *folio, void *shadow);
 void workingset_activation(struct folio *folio);
 
