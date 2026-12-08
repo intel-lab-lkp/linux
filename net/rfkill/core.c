@@ -1429,13 +1429,13 @@ static int __init rfkill_init(void)
 	if (error)
 		goto error_class;
 
-	error = misc_register(&rfkill_miscdev);
-	if (error)
-		goto error_misc;
-
 	error = rfkill_global_led_trigger_register();
 	if (error)
 		goto error_led_trigger;
+
+	error = misc_register(&rfkill_miscdev);
+	if (error)
+		goto error_misc;
 
 #ifdef CONFIG_RFKILL_INPUT
 	error = rfkill_handler_init();
@@ -1447,11 +1447,11 @@ static int __init rfkill_init(void)
 
 #ifdef CONFIG_RFKILL_INPUT
 error_input:
-	rfkill_global_led_trigger_unregister();
-#endif
-error_led_trigger:
 	misc_deregister(&rfkill_miscdev);
+#endif
 error_misc:
+	rfkill_global_led_trigger_unregister();
+error_led_trigger:
 	class_unregister(&rfkill_class);
 error_class:
 	return error;
