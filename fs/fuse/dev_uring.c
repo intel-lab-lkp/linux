@@ -382,7 +382,7 @@ void fuse_uring_conn_init(struct fuse_chan *fch)
 }
 
 static struct fuse_ring_queue *fuse_uring_create_queue(struct fuse_ring *ring,
-						       int qid, bool zero_copy,
+						       int qid, void *zero_copy_ctx,
 						       bool fail_if_exists)
 {
 	struct fuse_chan *fch = ring->chan;
@@ -401,7 +401,8 @@ static struct fuse_ring_queue *fuse_uring_create_queue(struct fuse_ring *ring,
 	queue->qid = qid;
 	queue->ring = ring;
 	spin_lock_init(&queue->lock);
-	queue->zero_copy = zero_copy;
+	queue->zero_copy = zero_copy_ctx != NULL;
+	queue->zero_copy_ctx = zero_copy_ctx;
 
 	INIT_LIST_HEAD(&queue->ent_avail_queue);
 	INIT_LIST_HEAD(&queue->ent_commit_queue);
@@ -1308,6 +1309,12 @@ static int fuse_uring_commit_fetch(struct io_uring_cmd *cmd, int issue_flags,
 	queue = READ_ONCE(ring->queues[qid]);
 	if (!queue)
 		return err;
+
+	/* Another ring would unregister the wrong buffer table. */
+	if (queue->zero_copy &&
+	    queue->zero_copy_ctx != io_uring_cmd_ctx_handle(cmd))
+		return -EXDEV;
+
 	fpq = &queue->fpq;
 
 	if (!READ_ONCE(fch->connected))
@@ -1570,10 +1577,15 @@ static int fuse_uring_register(struct io_uring_cmd *cmd,
 
 	queue = READ_ONCE(ring->queues[qid]);
 	if (!queue) {
-		queue = fuse_uring_create_queue(ring, qid, false, false);
+		queue = fuse_uring_create_queue(ring, qid, NULL, false);
 		if (IS_ERR(queue))
 			return PTR_ERR(queue);
 	}
+
+	/* A commit from another ring would be rejected with -EXDEV. */
+	if (queue->zero_copy &&
+	    queue->zero_copy_ctx != io_uring_cmd_ctx_handle(cmd))
+		return -EXDEV;
 
 	/*
 	 * The created queue above does not need to be destructed in
@@ -1611,7 +1623,9 @@ static int fuse_uring_add_queue(struct io_uring_cmd *cmd, struct fuse_chan *fch)
 	if (zero_copy && !capable(CAP_SYS_ADMIN))
 		return -EPERM;
 
-	queue = fuse_uring_create_queue(ring, qid, zero_copy, true);
+	queue = fuse_uring_create_queue(ring, qid,
+					zero_copy ? io_uring_cmd_ctx_handle(cmd) : NULL,
+					true);
 	if (IS_ERR(queue))
 		return PTR_ERR(queue);
 

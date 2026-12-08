@@ -157,6 +157,9 @@ struct fuse_ring_queue {
 	struct fuse_bufpool *bufpool;
 
 	bool zero_copy;
+
+	/* the io_uring context holding the zero-copy buffer tables */
+	void *zero_copy_ctx;
 };
 
 /*
