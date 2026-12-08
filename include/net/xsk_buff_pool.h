@@ -90,8 +90,8 @@ struct xsk_buff_pool {
 	bool unaligned;
 	bool tx_sw_csum;
 	/* USO requests accepted: Tx metadata large enough for a USO request,
-	 * Ethernet device without SW checksum, and copy mode. Set when the
-	 * pool is bound.
+	 * Ethernet device without SW checksum, and driver support in zero-copy
+	 * mode. Set when the pool is bound.
 	 */
 	bool tx_uso_supported;
 	void *addrs;

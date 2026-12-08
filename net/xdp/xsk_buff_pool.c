@@ -169,7 +169,7 @@ int xp_assign_dev(struct xsk_buff_pool *pool,
 	u32 segs = netdev->xdp_zc_max_segs;
 	u8 umem_flags = pool->umem->flags;
 	bool mbuf = flags & XDP_USE_SG;
-	bool force_zc, force_copy;
+	bool force_zc, force_copy, copy_uso;
 	struct netdev_bpf bpf;
 	u32 frame_size;
 	int err = 0;
@@ -198,6 +198,7 @@ int xp_assign_dev(struct xsk_buff_pool *pool,
 				 pool->tx_metadata_len >=
 				 offsetofend(struct xsk_tx_metadata,
 					     request.network_offset);
+	copy_uso = pool->tx_uso_supported;
 
 	if (mbuf)
 		pool->umem->flags |= XDP_UMEM_SG_FLAG;
@@ -252,6 +253,13 @@ int xp_assign_dev(struct xsk_buff_pool *pool,
 		goto err_unreg_pool;
 	}
 
+	/* The driver may look at the flag in ndo_bpf, so it needs the
+	 * zero-copy value by then.
+	 */
+	if (!netdev->xsk_tx_metadata_ops ||
+	    !netdev->xsk_tx_metadata_ops->tmo_supports_uso)
+		pool->tx_uso_supported = false;
+
 	bpf.command = XDP_SETUP_XSK_POOL;
 	bpf.xsk.pool = pool;
 	bpf.xsk.queue_id = queue_id;
@@ -266,13 +274,13 @@ int xp_assign_dev(struct xsk_buff_pool *pool,
 		goto err_unreg_xsk;
 	}
 	pool->umem->zc = true;
-	pool->tx_uso_supported = false;
 	pool->xdp_zc_max_segs = netdev->xdp_zc_max_segs;
 	return 0;
 
 err_unreg_xsk:
 	xp_disable_drv_zc(pool);
 err_unreg_pool:
+	pool->tx_uso_supported = copy_uso;
 	if (!force_zc)
 		err = 0; /* fallback to copy mode */
 	if (err) {
