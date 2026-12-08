@@ -560,6 +560,7 @@ EXPORT_SYMBOL_GPL(elv_unregister);
  * to restore the old io scheduler, so leaving the io scheduler being none.
  */
 static int elevator_switch(struct request_queue *q, struct elv_change_ctx *ctx)
+	__must_hold_shared(&q->tag_set->update_nr_hwq_lock)
 {
 	struct elevator_type *new_e = NULL;
 	int ret = 0;
@@ -626,8 +627,11 @@ static void elv_exit_and_release(struct elv_change_ctx *ctx,
 
 static int elevator_change_done(struct request_queue *q,
 				struct elv_change_ctx *ctx)
+	__must_hold_shared(&q->tag_set->update_nr_hwq_lock)
 {
 	int ret = 0;
+
+	lockdep_assert_held(&q->tag_set->update_nr_hwq_lock);
 
 	if (ctx->old) {
 		struct elevator_resources res = {
@@ -651,6 +655,7 @@ static int elevator_change_done(struct request_queue *q,
  * Switch this queue to the given IO scheduler.
  */
 static int elevator_change(struct request_queue *q, struct elv_change_ctx *ctx)
+	__must_hold_shared(&q->tag_set->update_nr_hwq_lock)
 {
 	unsigned int memflags;
 	struct blk_mq_tag_set *set = q->tag_set;
@@ -703,6 +708,8 @@ void elv_update_nr_hw_queues(struct request_queue *q,
 	struct blk_mq_tag_set *set = q->tag_set;
 	int ret = -ENODEV;
 
+	lockdep_assert_held_write(&q->tag_set->update_nr_hwq_lock);
+
 	WARN_ON_ONCE(q->mq_freeze_depth == 0);
 
 	if (ctx->type && !blk_queue_dying(q) && blk_queue_registered(q)) {
@@ -733,6 +740,8 @@ void elevator_set_default(struct request_queue *q)
 		.no_uevent = true,
 	};
 	int err;
+
+	lockdep_assert_held_read(&q->tag_set->update_nr_hwq_lock);
 
 	/* now we allow to switch elevator */
 	blk_queue_flag_clear(QUEUE_FLAG_NO_ELV_SWITCH, q);
@@ -765,6 +774,8 @@ void elevator_set_none(struct request_queue *q)
 		.name	= "none",
 	};
 	int err;
+
+	lockdep_assert_held(&q->tag_set->update_nr_hwq_lock);
 
 	err = elevator_change(q, &ctx);
 	if (err < 0)
