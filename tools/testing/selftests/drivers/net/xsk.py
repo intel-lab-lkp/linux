@@ -24,8 +24,9 @@ sysctl, so the remote endpoint assumes the default of 17. The cases in
 TAILROOM_CASES size the UMEM tailroom of each endpoint by its own value, so
 they are expected failures if the sysctl is not 17.
 
-With NETIF, the local endpoint runs in zero-copy mode once in each role that
-a case lists, e.g. test_xsk.rx_SEND_RECEIVE. It binds to the last queue of
+With NETIF, the local endpoint runs once in each role that a case lists: in
+zero-copy mode for rx and tx, e.g. test_xsk.rx_SEND_RECEIVE, and sending in
+copy mode for tx-skb, e.g. test_xsk.tx_skb_USO. It binds to the last queue of
 NETIF, which each case takes out of RSS, as a TX endpoint in zero-copy mode
 fills no RX buffers, so its queue drops what it receives. ntuple rules steer
 the test flow to the queue of the receiving endpoint, and the control
@@ -100,6 +101,8 @@ VETH_XFAIL = {
 # Cases not in VETH_XFAIL that size the UMEM tailroom by
 # net.core.max_skb_frags.
 TAILROOM_CASES = ("STAT_RX_DROPPED",)
+# The role of a local endpoint that sends in copy mode on a NIC
+TX_SKB = "tx-skb"
 
 
 @dataclass
@@ -119,10 +122,12 @@ def _get_cases(cfg):
     0: SEND_RECEIVE rx tx
     9: POLL_RX rx
     33: BIDIRECTIONAL
+    36: USO tx tx-skb
     """
     ret = []
     out = cmd([str(cfg.bin_local), "-l"]).stdout
-    cases = re.findall(r"^(\d+): (\w+)((?: rx| tx)*)$", out, re.MULTILINE)
+    cases = re.findall(r"^(\d+): (\w+)((?: rx| tx| tx-skb)*)$", out,
+                       re.MULTILINE)
     if cfg.sw_drv:
         for mode in ("skb", "drv"):
             for test_id, name, _ in cases:
@@ -131,9 +136,13 @@ def _get_cases(cfg):
         return ret
 
     for test_id, name, roles in cases:
-        for direction in roles.split():
-            case = Case("zc", direction, int(test_id), name)
-            ret.append(KsftNamedVariant(f"{direction}_{name}", case))
+        for role in roles.split():
+            if role == TX_SKB:
+                case = Case("skb", "tx", int(test_id), name)
+            else:
+                case = Case("zc", role, int(test_id), name)
+            ret.append(KsftNamedVariant(f"{role.replace('-', '_')}_{name}",
+                                        case))
     return ret
 
 
@@ -158,16 +167,20 @@ def _reserve_hugepages(host=None):
         raise KsftXfailEx("no huge pages")
 
 
+def _max_skb_frags():
+    """Return net.core.max_skb_frags, or what xskxceiver takes without it."""
+    try:
+        with open(MAX_SKB_FRAGS, encoding="utf-8") as fp:
+            return int(fp.read())
+    except OSError:
+        return DEFAULT_SKB_FRAGS
+
+
 def _setup_veth(case):
     """Return the frags per packet of the endpoints over veth, or report a
     case that cannot pass over veth as an expected failure without running
     it."""
-    try:
-        with open(MAX_SKB_FRAGS, encoding="utf-8") as fp:
-            max_skb_frags = int(fp.read())
-    except OSError:
-        max_skb_frags = DEFAULT_SKB_FRAGS
-
+    max_skb_frags = _max_skb_frags()
     reason = VETH_XFAIL.get((case.mode, case.name),
                             VETH_XFAIL.get((None, case.name)))
     if not reason and case.name in TAILROOM_CASES and \
@@ -228,12 +241,12 @@ def _steer(cfg, queue, udp_port, ctrl_port):
     raise KsftSkipEx("the hosts reject the ntuple rules of the test")
 
 
-def _setup_nic(cfg, udp_port, ctrl_port):
+def _setup_nic(cfg, case, udp_port, ctrl_port):
     """Take the last queue with both an RX and a TX ring out of RSS and steer
     the flows of a case until it ends. Return the queue and the frags per
-    packet that the DUT takes in zero-copy mode."""
+    packet that the DUT takes in the mode of the case."""
     dev = cfg.netnl.dev_get({"ifindex": cfg.ifindex})
-    if "xsk-zerocopy" not in dev["xdp-features"]:
+    if case.mode == "zc" and "xsk-zerocopy" not in dev["xdp-features"]:
         raise KsftSkipEx(f"{cfg.ifname} does not support AF_XDP zero-copy")
 
     req = {"header": {"dev-index": cfg.ifindex}}
@@ -262,7 +275,10 @@ def _setup_nic(cfg, udp_port, ctrl_port):
         raise KsftSkipEx(f"{cfg.ifname} cannot take queue {queue} "
                          "out of RSS") from e
     _steer(cfg, queue, udp_port, ctrl_port)
-    return queue, dev.get("xdp-zc-max-segs", 1)
+    if case.mode == "zc":
+        return queue, dev.get("xdp-zc-max-segs", 1)
+    # An skb takes a descriptor for its linear part and one per frag.
+    return queue, _max_skb_frags() + 1
 
 
 def _next_hop_mac(cfg, addr, peer_mac, ifname, host=None):
@@ -361,7 +377,7 @@ def _test(cfg, case, busy_poll):
         queue, max_frags = 0, _setup_veth(case)
     else:
         timeout, xsk_timeout = NIC_CASE_TIMEOUT, NIC_XSK_TIMEOUT
-        queue, max_frags = _setup_nic(cfg, udp_port, ctrl_port)
+        queue, max_frags = _setup_nic(cfg, case, udp_port, ctrl_port)
 
     if busy_poll:
         # So that SO_PREFER_BUSY_POLL of xskxceiver -b keeps the IRQs masked.

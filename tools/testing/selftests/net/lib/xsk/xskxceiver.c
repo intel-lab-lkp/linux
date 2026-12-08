@@ -227,8 +227,9 @@ static void print_tests(void)
 	for (i = 0; i < ARRAY_SIZE(test_groups); i++) {
 		group = &test_groups[i];
 		for (j = 0; j < group->nb_tests; j++, id++)
-			printf("%u: %s%s%s\n", id, group->tests[j].name,
-			       group->hw_rx ? " rx" : "", group->hw_tx ? " tx" : "");
+			printf("%u: %s%s%s%s\n", id, group->tests[j].name,
+			       group->hw_rx ? " rx" : "", group->hw_tx ? " tx" : "",
+			       group->hw_tx_skb ? " tx-skb" : "");
 	}
 }
 

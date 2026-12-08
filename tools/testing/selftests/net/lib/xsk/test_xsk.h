@@ -333,7 +333,9 @@ int worker_testapp_validate_tx(struct test_spec *test);
  * lists after the name. A hardware run gives that role to its zero-copy
  * endpoint. It does not do the generic tests: BIDIRECTIONAL swaps the
  * directions, which a hardware run tests one at a time, and the others
- * skip in zero-copy mode.
+ * skip in zero-copy mode. A group with hw_tx_skb also lists tx-skb, for
+ * which a hardware run also gives the TX role to a copy-mode endpoint, as
+ * copy mode hands USO to the device too.
  */
 static const struct test_spec hw_rx_tx_tests[] = {
 	{.name = "SEND_RECEIVE", .test_func = testapp_send_receive},
@@ -391,6 +393,7 @@ static const struct test_group {
 	u32 nb_tests;
 	bool hw_rx;
 	bool hw_tx;
+	bool hw_tx_skb;
 } test_groups[] = {
 	{hw_rx_tx_tests, ARRAY_SIZE(hw_rx_tx_tests), true, true},
 	{hw_rx_tests, ARRAY_SIZE(hw_rx_tests), true, false},
