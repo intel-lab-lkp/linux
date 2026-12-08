@@ -1914,6 +1914,7 @@ static int serial8250_write_frame(struct uart_port *port, const u8 *buf,
 	struct uart_8250_port *up = up_to_u8250p(port);
 	u16 lsr;
 	size_t i;
+	int ret;
 
 	lockdep_assert_held_once(&port->lock);
 
@@ -1924,7 +1925,7 @@ static int serial8250_write_frame(struct uart_port *port, const u8 *buf,
 	    (up->bugs & UART_BUG_TXRACE) ||
 	    (up->lcr & UART_LCR_SBC))
 		return -EOPNOTSUPP;
-	if (!len || len > port->framed_tx_max || len > up->tx_loadsz)
+	if (!len || len > port->framed_tx_max)
 		return -EMSGSIZE;
 	/* A configured TX DMA channel is safe only after its transfer drains. */
 	if (serial8250_tx_dma_running(up) || port->x_char)
@@ -1937,6 +1938,13 @@ static int serial8250_write_frame(struct uart_port *port, const u8 *buf,
 		return -EIO;
 	if (!uart_lsr_tx_empty(lsr))
 		return -EBUSY;
+
+	/* Prefer DMA; frames that it cannot take are written to the FIFO. */
+	ret = serial8250_tx_dma_frame(up, buf, len, start);
+	if (ret != -EOPNOTSUPP)
+		return ret;
+	if (len > up->tx_loadsz)
+		return -EMSGSIZE;
 
 	serial_out(up, UART_TX, buf[0]);
 	*start = ktime_get();
