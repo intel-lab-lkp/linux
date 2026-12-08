@@ -3,6 +3,7 @@
  * Copyright © 2016 Intel Corporation
  */
 
+#include <linux/iopoll.h>
 #include <linux/kthread.h>
 
 #include "gem/i915_gem_context.h"
@@ -273,12 +274,14 @@ static void hang_fini(struct hang *h)
 
 static bool wait_until_running(struct hang *h, struct i915_request *rq)
 {
-	return !(wait_for_us(i915_seqno_passed(hws_seqno(h, rq),
-					       rq->fence.seqno),
-			     10) &&
-		 wait_for(i915_seqno_passed(hws_seqno(h, rq),
-					    rq->fence.seqno),
-			  2000));
+	u32 seqno;
+
+	return !(poll_timeout_us_atomic(seqno = hws_seqno(h, rq),
+					i915_seqno_passed(seqno, rq->fence.seqno),
+					1, 10, false) &&
+		 poll_timeout_us(seqno = hws_seqno(h, rq),
+				 i915_seqno_passed(seqno, rq->fence.seqno),
+				 1000, 2000 * 1000, false));
 }
 
 static int igt_hang_sanitycheck(void *arg)
@@ -342,7 +345,10 @@ fini:
 
 static bool wait_for_idle(struct intel_engine_cs *engine)
 {
-	return wait_for(intel_engine_is_idle(engine), IGT_IDLE_TIMEOUT) == 0;
+	bool idle;
+
+	return poll_timeout_us(idle = intel_engine_is_idle(engine), idle,
+			       500, IGT_IDLE_TIMEOUT * 1000, false) == 0;
 }
 
 static int igt_reset_nop(void *arg)
@@ -1435,6 +1441,7 @@ static int __igt_reset_evict_vma(struct intel_gt *gt,
 	struct evict_vma arg;
 	struct hang h;
 	unsigned int pin_flags;
+	bool waiting;
 	int err;
 
 	if (!gt->ggtt->num_fences && flags & EXEC_OBJECT_NEEDS_FENCE)
@@ -1541,7 +1548,8 @@ static int __igt_reset_evict_vma(struct intel_gt *gt,
 
 	wait_for_completion(&arg.completion);
 
-	if (wait_for(!list_empty(&rq->fence.cb_list), 10)) {
+	if (poll_timeout_us(waiting = !list_empty(&rq->fence.cb_list), waiting,
+			    100, 10 * 1000, false)) {
 		struct drm_printer p = drm_info_printer(gt->i915->drm.dev);
 
 		pr_err("igt/evict_vma kthread did not wait\n");

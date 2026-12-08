@@ -3,6 +3,7 @@
  * Copyright © 2008-2018 Intel Corporation
  */
 
+#include <linux/iopoll.h>
 #include <linux/sched/mm.h>
 #include <linux/stop_machine.h>
 #include <linux/string_helpers.h>
@@ -22,7 +23,6 @@
 #include "i915_gpu_error.h"
 #include "i915_irq.h"
 #include "i915_reg.h"
-#include "i915_wait_util.h"
 #include "intel_breadcrumbs.h"
 #include "intel_clock_gating.h"
 #include "intel_engine_pm.h"
@@ -160,18 +160,21 @@ static int i915_do_reset(struct intel_gt *gt,
 			 unsigned int retry)
 {
 	struct pci_dev *pdev = to_pci_dev(gt->i915->drm.dev);
+	bool in_reset;
 	int err;
 
 	/* Assert reset for at least 50 usec, and wait for acknowledgement. */
 	pci_write_config_byte(pdev, I915_GDRST, GRDOM_RESET_ENABLE);
 	udelay(50);
-	err = _wait_for_atomic(i915_in_reset(pdev), 50000, 0);
+	err = poll_timeout_us_atomic(in_reset = i915_in_reset(pdev), in_reset,
+				     10, 50000, false);
 
 	/* Clear the reset request. */
 	pci_write_config_byte(pdev, I915_GDRST, 0);
 	udelay(50);
 	if (!err)
-		err = _wait_for_atomic(!i915_in_reset(pdev), 50000, 0);
+		err = poll_timeout_us_atomic(in_reset = i915_in_reset(pdev), !in_reset,
+					     10, 50000, false);
 
 	return err;
 }
@@ -189,9 +192,11 @@ static int g33_do_reset(struct intel_gt *gt,
 			unsigned int retry)
 {
 	struct pci_dev *pdev = to_pci_dev(gt->i915->drm.dev);
+	bool complete;
 
 	pci_write_config_byte(pdev, I915_GDRST, GRDOM_RESET_ENABLE);
-	return _wait_for_atomic(g4x_reset_complete(pdev), 50000, 0);
+	return poll_timeout_us_atomic(complete = g4x_reset_complete(pdev), complete,
+				      10, 50000, false);
 }
 
 static int g4x_do_reset(struct intel_gt *gt,
@@ -200,6 +205,7 @@ static int g4x_do_reset(struct intel_gt *gt,
 {
 	struct pci_dev *pdev = to_pci_dev(gt->i915->drm.dev);
 	struct intel_uncore *uncore = gt->uncore;
+	bool complete;
 	int ret;
 
 	/* WaVcpClkGateDisableForMediaReset:ctg,elk */
@@ -208,7 +214,8 @@ static int g4x_do_reset(struct intel_gt *gt,
 
 	pci_write_config_byte(pdev, I915_GDRST,
 			      GRDOM_MEDIA | GRDOM_RESET_ENABLE);
-	ret =  _wait_for_atomic(g4x_reset_complete(pdev), 50000, 0);
+	ret = poll_timeout_us_atomic(complete = g4x_reset_complete(pdev), complete,
+				     10, 50000, false);
 	if (ret) {
 		GT_TRACE(gt, "Wait for media reset failed\n");
 		goto out;
@@ -216,7 +223,8 @@ static int g4x_do_reset(struct intel_gt *gt,
 
 	pci_write_config_byte(pdev, I915_GDRST,
 			      GRDOM_RENDER | GRDOM_RESET_ENABLE);
-	ret =  _wait_for_atomic(g4x_reset_complete(pdev), 50000, 0);
+	ret = poll_timeout_us_atomic(complete = g4x_reset_complete(pdev), complete,
+				     10, 50000, false);
 	if (ret) {
 		GT_TRACE(gt, "Wait for render reset failed\n");
 		goto out;
