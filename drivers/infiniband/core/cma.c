@@ -4117,9 +4117,23 @@ static int resolve_prepare_src(struct rdma_id_private *id_priv,
 		ret = cma_bind_addr(&id_priv->id, src_addr, dst_addr);
 		if (ret)
 			return ret;
-		if (WARN_ON(!cma_comp_exch(id_priv, RDMA_CM_ADDR_BOUND,
-					   RDMA_CM_ADDR_QUERY)))
+		if (!cma_comp_exch(id_priv, RDMA_CM_ADDR_BOUND,
+				   RDMA_CM_ADDR_QUERY)) {
+			/*
+			 * The device may be removed concurrently while
+			 * cma_bind_addr() attaches this ID to it.
+			 * cma_send_device_removal_put() has then moved the state
+			 * away from RDMA_CM_ADDR_BOUND; report the removal instead
+			 * of warning.
+			 */
+			if (cma_comp_exch(id_priv, RDMA_CM_DEVICE_REMOVAL,
+					  RDMA_CM_DEVICE_REMOVAL) ||
+			    cma_comp_exch(id_priv, RDMA_CM_DESTROYING,
+					  RDMA_CM_DESTROYING))
+				return -ENODEV;
+			WARN_ON_ONCE(1);
 			return -EINVAL;
+		}
 
 	} else {
 		memcpy(cma_dst_addr(id_priv), dst_addr, rdma_addr_size(dst_addr));
