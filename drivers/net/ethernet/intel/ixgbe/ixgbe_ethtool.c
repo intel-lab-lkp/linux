@@ -556,18 +556,22 @@ static void ixgbe_get_pauseparam(struct net_device *netdev,
 {
 	struct ixgbe_adapter *adapter = ixgbe_from_netdev(netdev);
 	struct ixgbe_hw *hw = &adapter->hw;
+	enum ixgbe_fc_mode mode;
 
 	if (ixgbe_device_supports_autoneg_fc(hw) &&
-	    !hw->fc.disable_fc_autoneg)
+	    !hw->fc.disable_fc_autoneg) {
 		pause->autoneg = 1;
-	else
+		mode = hw->fc.requested_mode;
+	} else {
 		pause->autoneg = 0;
+		mode = hw->fc.current_mode;
+	}
 
-	if (hw->fc.current_mode == ixgbe_fc_rx_pause) {
+	if (mode == ixgbe_fc_rx_pause) {
 		pause->rx_pause = 1;
-	} else if (hw->fc.current_mode == ixgbe_fc_tx_pause) {
+	} else if (mode == ixgbe_fc_tx_pause) {
 		pause->tx_pause = 1;
-	} else if (hw->fc.current_mode == ixgbe_fc_full) {
+	} else if (mode == ixgbe_fc_full) {
 		pause->rx_pause = 1;
 		pause->tx_pause = 1;
 	}
