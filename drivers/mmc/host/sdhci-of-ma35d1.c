@@ -229,7 +229,8 @@ static int ma35_probe(struct platform_device *pdev)
 	if (!IS_ERR(priv->pinctrl)) {
 		priv->pins_default = pinctrl_lookup_state(priv->pinctrl, "default");
 		priv->pins_uhs = pinctrl_lookup_state(priv->pinctrl, "state_uhs");
-		pinctrl_select_state(priv->pinctrl, priv->pins_default);
+		if (!IS_ERR(priv->pins_default))
+			pinctrl_select_state(priv->pinctrl, priv->pins_default);
 	}
 
 	if (!(host->quirks2 & SDHCI_QUIRK2_NO_1_8_V)) {
