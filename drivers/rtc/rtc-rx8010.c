@@ -272,7 +272,7 @@ static int rx8010_set_alarm(struct device *dev, struct rtc_wkalrm *t)
 	if (err)
 		return err;
 
-	err = regmap_clear_bits(rx8010->regs, RX8010_EXT, RX8010_EXT_WADA);
+	err = regmap_set_bits(rx8010->regs, RX8010_EXT, RX8010_EXT_WADA);
 	if (err)
 		return err;
 
