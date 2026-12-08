@@ -1519,6 +1519,9 @@ struct file *hugetlb_file_setup(const char *name, size_t size,
 	if (!mnt)
 		return ERR_PTR(-ENOENT);
 
+	if (size > MAX_LFS_FILESIZE)
+		return ERR_PTR(-EINVAL);
+
 	if (creat_flags == HUGETLB_SHMFS_INODE && !can_do_hugetlb_shm()) {
 		struct ucounts *ucounts = current_ucounts();
 
