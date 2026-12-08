@@ -19,6 +19,7 @@
 #include <linux/prefetch.h>
 #include <linux/io.h>
 #include <linux/export.h>
+#include <linux/overflow.h>
 #include <asm/mshyperv.h>
 
 #include "hyperv_vmbus.h"
@@ -290,8 +291,11 @@ int hv_ringbuffer_write(struct vmbus_channel *channel,
 	if (channel->rescind)
 		return -ENODEV;
 
-	for (i = 0; i < kv_count; i++)
-		totalbytes_towrite += kv_list[i].iov_len;
+	for (i = 0; i < kv_count; i++) {
+		if (check_add_overflow(totalbytes_towrite, kv_list[i].iov_len,
+				       &totalbytes_towrite))
+			return -EINVAL;
+	}
 
 	spin_lock_irqsave(&outring_info->ring_lock, flags);
 
