@@ -9278,6 +9278,9 @@ void _run_coex(struct rtw89_dev *rtwdev, enum btc_reason_and_action reason)
 		case BTC_WLINK_SB_MCC:
 			mode_v0 = BTC_WLINK_V0_2G_MCC;
 			break;
+		case BTC_WLINK_DB_MCC:
+			mode_v0 = BTC_WLINK_V0_25G_MCC;
+			break;
 		default:
 			mode_v0 = BTC_WLINK_V0_OTHER;
 			break;
