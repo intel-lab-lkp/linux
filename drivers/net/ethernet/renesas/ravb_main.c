@@ -2386,6 +2386,8 @@ static int ravb_close(struct net_device *ndev)
 		napi_disable(&priv->napi[RAVB_NC]);
 	napi_disable(&priv->napi[RAVB_BE]);
 
+	netif_tx_disable(ndev);
+
 	/* Free all the skb's in the RX queue and the DMA buffers. */
 	ravb_ring_free(ndev, RAVB_BE);
 	if (info->nc_queues)
