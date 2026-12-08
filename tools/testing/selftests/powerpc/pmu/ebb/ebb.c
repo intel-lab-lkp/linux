@@ -349,7 +349,6 @@ void event_leader_ebb_init(struct event *e)
 int ebb_child(union pipe read_pipe, union pipe write_pipe)
 {
 	struct event event;
-	uint64_t val;
 
 	FAIL_IF(wait_for_parent(read_pipe));
 
@@ -388,9 +387,9 @@ int ebb_child(union pipe read_pipe, union pipe write_pipe)
 		FAIL_IF(core_busy_loop());
 
 		/* To try and hit SIGILL case */
-		val  = mfspr(SPRN_MMCRA);
-		val |= mfspr(SPRN_MMCR2);
-		val |= mfspr(SPRN_MMCR0);
+		mfspr(SPRN_MMCRA);
+		mfspr(SPRN_MMCR2);
+		mfspr(SPRN_MMCR0);
 	}
 
 	ebb_global_disable();
