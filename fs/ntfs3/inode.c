@@ -727,10 +727,16 @@ struct inode *ntfs_iget5_flags(struct super_block *sb,
 		}
 
 		if (ads) {
-			/* base record is loaded. Init ads node. */
+			/*
+			 * base record is loaded. Init ads node.
+			 * It walks and may extend the base record and its
+			 * attribute list: hold the base inode's lock.
+			 */
+			ni_lock(ni);
 			err = ntfs_init_ads_node(
 				inode, (__le16 *)&name->name[name->len + 1],
 				name->ads_len, flags);
+			ni_unlock(ni);
 		} else {
 			err = ntfs_read_mft(inode, name, ref);
 		}
