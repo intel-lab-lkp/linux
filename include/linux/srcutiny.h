@@ -89,7 +89,7 @@ void synchronize_srcu(struct srcu_struct *ssp);
  * __srcu_read_unlock() must be in the same handler instance.  Returns an
  * index that must be passed to the matching srcu_read_unlock().
  */
-static inline int __srcu_read_lock(struct srcu_struct *ssp)
+static __always_inline int __srcu_read_lock(struct srcu_struct *ssp)
 	__acquires_shared(ssp)
 {
 	int idx;
@@ -104,23 +104,25 @@ static inline int __srcu_read_lock(struct srcu_struct *ssp)
 
 struct srcu_ctr;
 
-static inline bool __srcu_ptr_to_ctr(struct srcu_struct *ssp, struct srcu_ctr __percpu *scpp)
+static __always_inline bool __srcu_ptr_to_ctr(struct srcu_struct *ssp,
+					      struct srcu_ctr __percpu *scpp)
 {
 	return (int)(intptr_t)(struct srcu_ctr __force __kernel *)scpp;
 }
 
-static inline struct srcu_ctr __percpu *__srcu_ctr_to_ptr(struct srcu_struct *ssp, int idx)
+static __always_inline struct srcu_ctr __percpu *__srcu_ctr_to_ptr(struct srcu_struct *ssp, int idx)
 {
 	return (struct srcu_ctr __percpu *)(intptr_t)idx;
 }
 
-static inline struct srcu_ctr __percpu *__srcu_read_lock_fast(struct srcu_struct *ssp)
+static __always_inline struct srcu_ctr __percpu *__srcu_read_lock_fast(struct srcu_struct *ssp)
 	__acquires_shared(ssp)
 {
 	return __srcu_ctr_to_ptr(ssp, __srcu_read_lock(ssp));
 }
 
-static inline void __srcu_read_unlock_fast(struct srcu_struct *ssp, struct srcu_ctr __percpu *scp)
+static __always_inline void
+__srcu_read_unlock_fast(struct srcu_struct *ssp, struct srcu_ctr __percpu *scp)
 	__releases_shared(ssp)
 {
 	__srcu_read_unlock(ssp, __srcu_ptr_to_ctr(ssp, scp));
