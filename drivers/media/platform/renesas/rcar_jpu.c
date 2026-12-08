@@ -1636,13 +1636,13 @@ static int jpu_probe(struct platform_device *pdev)
 	jpu->vfd_encoder.device_caps	= V4L2_CAP_STREAMING |
 					  V4L2_CAP_VIDEO_M2M_MPLANE;
 
+	video_set_drvdata(&jpu->vfd_encoder, jpu);
+
 	ret = video_register_device(&jpu->vfd_encoder, VFL_TYPE_VIDEO, -1);
 	if (ret) {
 		v4l2_err(&jpu->v4l2_dev, "Failed to register video device\n");
 		goto m2m_init_rollback;
 	}
-
-	video_set_drvdata(&jpu->vfd_encoder, jpu);
 
 	strscpy(jpu->vfd_decoder.name, DRV_NAME, sizeof(jpu->vfd_decoder.name));
 	jpu->vfd_decoder.fops		= &jpu_fops;
@@ -1655,13 +1655,13 @@ static int jpu_probe(struct platform_device *pdev)
 	jpu->vfd_decoder.device_caps	= V4L2_CAP_STREAMING |
 					  V4L2_CAP_VIDEO_M2M_MPLANE;
 
+	video_set_drvdata(&jpu->vfd_decoder, jpu);
+
 	ret = video_register_device(&jpu->vfd_decoder, VFL_TYPE_VIDEO, -1);
 	if (ret) {
 		v4l2_err(&jpu->v4l2_dev, "Failed to register video device\n");
 		goto enc_vdev_register_rollback;
 	}
-
-	video_set_drvdata(&jpu->vfd_decoder, jpu);
 	platform_set_drvdata(pdev, jpu);
 
 	v4l2_info(&jpu->v4l2_dev, "encoder device registered as /dev/video%d\n",
