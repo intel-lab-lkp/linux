@@ -571,7 +571,11 @@ static int nfs_launder_folio(struct folio *folio)
 		inode->i_ino, folio_pos(folio));
 
 	folio_wait_private_2(folio); /* [DEPRECATED] */
-	ret = nfs_wb_folio(inode, folio);
+	/* No signal ends a wait to resend in an exiting task or a kthread */
+	if (nfs_current_task_exiting() || (current->flags & PF_KTHREAD))
+		ret = nfs_wb_folio_noresend(inode, folio);
+	else
+		ret = nfs_wb_folio(inode, folio);
 	trace_nfs_launder_folio_done(inode, folio_pos(folio),
 			folio_size(folio), ret);
 	return ret;
