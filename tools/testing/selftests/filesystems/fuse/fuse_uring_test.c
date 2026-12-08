@@ -53,7 +53,7 @@ TEST_F(fuse_uring, abort_pending_send)
 	struct pollfd pfd;
 	pid_t app;
 
-	ASSERT_EQ(0, fuse_uring_server_start(&srv));
+	ASSERT_EQ(0, fuse_uring_server_start(&srv, false));
 	app = fuse_uring_start_reader(srv.mnt);
 	ASSERT_LT(0, app);
 
@@ -71,6 +71,38 @@ TEST_F(fuse_uring, abort_pending_send)
 	EXPECT_EQ(ECONNABORTED, fuse_uring_join_reader(app));
 
 	fuse_uring_server_stop(&srv);
+}
+
+/* The zero-copy buffer of a request is registered in the ring that fetched it */
+TEST_F(fuse_uring, zero_copy_cross_ring)
+{
+	struct fuse_uring_server srv;
+	struct fuse_uring_ent *ent;
+	struct io_uring other_ring;
+	struct io_uring_cqe *cqe;
+	pid_t app;
+
+	ASSERT_EQ(0, fuse_uring_server_start(&srv, true));
+
+	/* other_ring sends the commit of one queue */
+	ASSERT_EQ(0, fuse_uring_ring_init(&other_ring, 1, 0));
+	app = fuse_uring_start_reader(srv.mnt);
+	ASSERT_LT(0, app);
+
+	ent = fuse_uring_serve_until(&srv, FUSE_READ);
+	ASSERT_NE(NULL, ent);
+	ASSERT_TRUE(ent->header.ring_ent_in_out.flags & FUSE_URING_ENT_ZERO_COPY);
+
+	/* a rejected commit completes at submission, an accepted one stays as fetch */
+	ASSERT_EQ(0, fuse_uring_commit(&srv, &other_ring, ent));
+	ASSERT_EQ(0, io_uring_peek_cqe(&other_ring, &cqe));
+	EXPECT_EQ(-EXDEV, cqe->res);
+	io_uring_cqe_seen(&other_ring, cqe);
+
+	ASSERT_EQ(0, fuse_uring_abort(&srv));
+	io_uring_queue_exit(&other_ring);
+	fuse_uring_server_stop(&srv);
+	fuse_uring_join_reader(app);
 }
 
 TEST_HARNESS_MAIN

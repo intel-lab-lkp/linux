@@ -93,16 +93,61 @@ static struct io_uring_sqe *get_cmd_sqe(struct io_uring *ring, int dev_fd,
 	return sqe;
 }
 
+/* For commands that complete at submission: ADD_QUEUE, ADD_BUFPOOL */
+static int submit_cmd_and_wait(struct fuse_uring_server *srv, uint32_t cmd_op,
+			       const struct fuse_uring_cmd_req *req)
+{
+	struct fuse_uring_cmd_req *cmd_req;
+	struct io_uring_cqe *cqe;
+	int ret;
+
+	if (!get_cmd_sqe(&srv->ring, srv->dev_fd, cmd_op, &cmd_req))
+		return -EBUSY;
+	*cmd_req = *req;
+
+	ret = io_uring_submit_and_wait(&srv->ring, 1);
+	if (ret < 0)
+		return ret;
+	ret = io_uring_peek_cqe(&srv->ring, &cqe);
+	if (ret)
+		return ret;
+	ret = cqe->res;
+	io_uring_cqe_seen(&srv->ring, cqe);
+	return ret;
+}
+
 static int register_ent(struct fuse_uring_server *srv,
-			struct fuse_uring_ent *ent)
+			struct fuse_uring_ent *ent, unsigned int ent_idx)
 {
 	struct iovec iov[] = {
 		{ &ent->header, sizeof(ent->header) },
 		{ ent->payload, srv->payload_size },
 	};
+	struct fuse_uring_cmd_req req = { .qid = ent->qid };
 	struct fuse_uring_cmd_req *cmd_req;
 	struct io_uring_sqe *sqe;
 	int ret;
+
+	if (srv->zero_copy) {
+		/* zero-copy needs a bufpool, entries then carry no payload */
+		iov[1].iov_base = NULL;
+		iov[1].iov_len = 0;
+
+		/* ADD_QUEUE fails for a queue that exists */
+		if (ent_idx % srv->nr_ents == 0) {
+			req.flags = FUSE_URING_ZERO_COPY;
+			ret = submit_cmd_and_wait(srv, FUSE_IO_URING_CMD_ADD_QUEUE, &req);
+			if (ret)
+				return ret;
+		}
+
+		req.flags = 0;
+		req.bufpool.uaddr = (uintptr_t)ent->payload;
+		req.bufpool.len = srv->payload_size;
+		ret = submit_cmd_and_wait(srv, FUSE_IO_URING_CMD_ADD_BUFPOOL, &req);
+		if (ret)
+			return ret;
+	}
 
 	sqe = get_cmd_sqe(&srv->ring, srv->dev_fd, FUSE_IO_URING_CMD_REGISTER,
 			  &cmd_req);
@@ -113,13 +158,17 @@ static int register_ent(struct fuse_uring_server *srv,
 	sqe->addr = (uintptr_t)iov;
 	sqe->len = 2;
 	cmd_req->qid = ent->qid;
+
+	/* slot of the server's buffer table that gets the request pages */
+	if (srv->zero_copy)
+		cmd_req->ent_zero_copy_buf_index = ent_idx;
 	io_uring_sqe_set_data(sqe, ent);
 
 	ret = io_uring_submit(&srv->ring);
 	return ret == 1 ? 0 : ret;
 }
 
-int fuse_uring_server_start(struct fuse_uring_server *srv)
+int fuse_uring_server_start(struct fuse_uring_server *srv, bool zero_copy)
 {
 	const char *tmpdir = getenv("TMPDIR");
 	char opts[128];
@@ -130,6 +179,7 @@ int fuse_uring_server_start(struct fuse_uring_server *srv)
 	int ret;
 
 	memset(srv, 0, sizeof(*srv));
+	srv->zero_copy = zero_copy;
 	srv->payload_size = FUSE_URING_MAX_PAGES * getpagesize();
 
 	srv->nr_queues = get_nprocs_conf();
@@ -187,6 +237,13 @@ int fuse_uring_server_start(struct fuse_uring_server *srv)
 	if (ret)
 		return ret;
 
+	if (zero_copy) {
+		ret = io_uring_register_buffers_sparse(&srv->ring,
+						       srv->nr_queues * srv->nr_ents);
+		if (ret)
+			return ret;
+	}
+
 	srv->ents = calloc(srv->nr_queues * srv->nr_ents, sizeof(*srv->ents));
 	if (!srv->ents)
 		return -ENOMEM;
@@ -199,7 +256,7 @@ int fuse_uring_server_start(struct fuse_uring_server *srv)
 		ent->payload = malloc(srv->payload_size);
 		if (!ent->payload)
 			return -ENOMEM;
-		ret = register_ent(srv, ent);
+		ret = register_ent(srv, ent, ent_idx);
 		if (ret)
 			return ret;
 	}
@@ -279,6 +336,8 @@ static uint64_t fuse_uring_reply(struct fuse_uring_server *srv,
 			.open_flags = FOPEN_DIRECT_IO,
 		};
 
+		if (srv->zero_copy)
+			open_out.open_flags |= FOPEN_IO_URING_ZERO_COPY;
 		payload_sz = sizeof(open_out);
 		memcpy(payload, &open_out, payload_sz);
 		break;

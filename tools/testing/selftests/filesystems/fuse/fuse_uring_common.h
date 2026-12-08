@@ -5,6 +5,7 @@
 
 #define _GNU_SOURCE
 #include <limits.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <sys/types.h>
 #include <liburing.h>
@@ -13,7 +14,7 @@
 struct fuse_uring_ent {
 	struct fuse_uring_req_header header;
 
-	/* per entry payload buffer */
+	/* per entry payload buffer, or the bufpool of a zero-copy queue */
 	void *payload;
 	unsigned int qid;
 };
@@ -25,6 +26,7 @@ struct fuse_uring_server {
 	/* directory name in /sys/fs/fuse/connections */
 	unsigned int conn;
 	int dev_fd;
+	bool zero_copy;
 	size_t payload_size;
 	unsigned int nr_queues;
 
@@ -36,7 +38,7 @@ struct fuse_uring_server {
 
 int fuse_uring_ring_init(struct io_uring *ring, unsigned int nr_queues,
 			 unsigned int flags);
-int fuse_uring_server_start(struct fuse_uring_server *srv);
+int fuse_uring_server_start(struct fuse_uring_server *srv, bool zero_copy);
 void fuse_uring_server_stop(struct fuse_uring_server *srv);
 int fuse_uring_abort(struct fuse_uring_server *srv);
 
