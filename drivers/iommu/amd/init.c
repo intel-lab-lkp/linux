@@ -2860,15 +2860,41 @@ static void iommu_enable_irtcachedis(struct amd_iommu *iommu)
 		return;
 
 	/*
+	 * Clear the software flag first.  It may still be set from a
+	 * previous run of this function: S3/lapic resume re-invokes it via
+	 * early_enable_iommu() after iommu_disable() cleared the hardware
+	 * bit but left the flag set.  Clearing it here guarantees the flush
+	 * below is not short-circuited by amd_iommu_flush_irt_all().
+	 */
+	iommu->irtcachedis_enabled = false;
+
+	/*
 	 * Note:
-	 * The support for IRTCacheDis feature is dertermined by
+	 * The support for IRTCacheDis feature is determined by
 	 * checking if the bit is writable.
+	 *
+	 * Per AMD IOMMU spec, writing 1 to IRTCacheDis does not invalidate
+	 * prior cached IRTEs; software must invalidate them with
+	 * INVALIDATE_INTERRUPT_TABLE commands, which only execute when
+	 * IommuEn=1 and CmdBufEn=1.  Flush the stale entries here, after
+	 * the bit is set (hardware stops caching new IRTEs) and before the
+	 * software flag is set (so amd_iommu_flush_irt_all() does not
+	 * short-circuit).
+	 *
+	 * On FEATURE_IA hardware the caller's subsequent
+	 * amd_iommu_flush_all_caches() issues INVALIDATE_IOMMU_ALL, which
+	 * already empties the IRTE cache (spec 2.4.8), so skip the
+	 * per-device walk there to avoid up to 65536 redundant commands on
+	 * the boot critical path.
 	 */
 	iommu_feature_enable(iommu, CONTROL_IRTCACHEDIS);
-	ctrl = readq(iommu->mmio_base +  MMIO_CONTROL_OFFSET);
+	ctrl = readq(iommu->mmio_base + MMIO_CONTROL_OFFSET);
 	ctrl &= (1ULL << CONTROL_IRTCACHEDIS);
-	if (ctrl)
+	if (ctrl) {
+		if (!check_feature(FEATURE_IA))
+			amd_iommu_flush_irt_all(iommu);
 		iommu->irtcachedis_enabled = true;
+	}
 	pr_info("iommu%d (%#06x) : IRT cache is %s\n",
 		iommu->index, iommu->devid,
 		iommu->irtcachedis_enabled ? "disabled" : "enabled");
@@ -2894,9 +2920,10 @@ static void early_enable_iommu(struct amd_iommu *iommu)
 	iommu_enable_gt(iommu);
 	iommu_enable_ga(iommu);
 	iommu_enable_xt(iommu);
-	iommu_enable_irtcachedis(iommu);
 	iommu_enable_2k_int(iommu);
 	iommu_enable(iommu);
+	/* Needs IommuEn=1: invalidation commands only execute then */
+	iommu_enable_irtcachedis(iommu);
 	amd_iommu_flush_all_caches(iommu);
 }
 
@@ -2955,6 +2982,7 @@ static void early_enable_iommus(void)
 			iommu_enable_command_buffer(iommu);
 			iommu_enable_ga(iommu);
 			iommu_enable_xt(iommu);
+			/* Contains the IRT cache flush internally */
 			iommu_enable_irtcachedis(iommu);
 			iommu_enable_2k_int(iommu);
 			iommu_set_device_table(iommu);

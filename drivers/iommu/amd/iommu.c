@@ -1631,7 +1631,7 @@ static void iommu_flush_irt(struct amd_iommu *iommu, u16 devid)
 	iommu_queue_command(iommu, &cmd);
 }
 
-static void amd_iommu_flush_irt_all(struct amd_iommu *iommu)
+void amd_iommu_flush_irt_all(struct amd_iommu *iommu)
 {
 	u32 devid;
 	u16 last_bdf = iommu->pci_seg->last_bdf;
