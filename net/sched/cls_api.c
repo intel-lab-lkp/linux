@@ -4098,6 +4098,10 @@ struct sk_buff *tcf_qevent_handle(struct tcf_qevent *qe, struct Qdisc *sch, stru
 	if (!qe->info.block_index)
 		return skb;
 
+	qdisc_skb_cb(skb)->post_ct = false;
+	qdisc_skb_cb(skb)->post_ct_snat = false;
+	qdisc_skb_cb(skb)->post_ct_dnat = false;
+
 	fl = rcu_dereference_bh(qe->filter_chain);
 
 	switch (tcf_classify_qdisc(skb, fl, &cl_res, false)) {
