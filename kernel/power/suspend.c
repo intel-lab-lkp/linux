@@ -377,14 +377,18 @@ static int suspend_prepare(suspend_state_t state)
 {
 	int error;
 
-	if (!sleep_state_supported(state))
+	if (!sleep_state_supported(state)) {
+		events_check_enabled = false;
 		return -EPERM;
+	}
 
 	pm_prepare_console();
 
 	error = pm_notifier_call_chain_robust(PM_SUSPEND_PREPARE, PM_POST_SUSPEND);
-	if (error)
+	if (error) {
+		events_check_enabled = false;
 		goto Restore;
+	}
 
 	filesystems_freeze(filesystem_freeze_enabled);
 	trace_suspend_resume(TPS("freeze_processes"), 0, true);
@@ -393,6 +397,7 @@ static int suspend_prepare(suspend_state_t state)
 	if (!error)
 		return 0;
 
+	events_check_enabled = false;
 	dpm_save_failed_step(SUSPEND_FREEZE);
 	filesystems_thaw();
 	pm_notifier_call_chain(PM_POST_SUSPEND);
@@ -582,18 +587,23 @@ static int enter_state(suspend_state_t state)
 	int error;
 
 	trace_suspend_resume(TPS("suspend_enter"), state, true);
+	if (!mutex_trylock(&system_transition_mutex))
+		return -EBUSY;
+
 	if (state == PM_SUSPEND_TO_IDLE) {
 #ifdef CONFIG_PM_DEBUG
 		if (pm_test_level != TEST_NONE && pm_test_level <= TEST_CPUS) {
 			pr_warn("Unsupported test mode for suspend to idle, please choose none/freezer/devices/platform.\n");
-			return -EAGAIN;
+			events_check_enabled = false;
+			error = -EAGAIN;
+			goto Unlock;
 		}
 #endif
 	} else if (!valid_state(state)) {
-		return -EINVAL;
+		events_check_enabled = false;
+		error = -EINVAL;
+		goto Unlock;
 	}
-	if (!mutex_trylock(&system_transition_mutex))
-		return -EBUSY;
 
 	if (state == PM_SUSPEND_TO_IDLE)
 		s2idle_begin();
@@ -602,8 +612,10 @@ static int enter_state(suspend_state_t state)
 		trace_suspend_resume(TPS("sync_filesystems"), 0, true);
 
 		error = pm_sleep_fs_sync();
-		if (error)
+		if (error) {
+			events_check_enabled = false;
 			goto Unlock;
+		}
 
 		trace_suspend_resume(TPS("sync_filesystems"), 0, false);
 	}
