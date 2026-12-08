@@ -34,7 +34,10 @@ enum fuse_ring_req_state {
 	 */
 	FRRS_FUSE_REQ_PENDING_SEND,
 
-	/* The ring entry is in or on the way to user space */
+	/* The ring entry's fetch cmd is being completed */
+	FRRS_SENDING,
+
+	/* The ring entry is in user space */
 	FRRS_USERSPACE,
 
 	/* The ring entry is in teardown */

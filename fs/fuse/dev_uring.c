@@ -1295,14 +1295,19 @@ static void fuse_uring_send(struct fuse_ring_ent *ent, struct io_uring_cmd *cmd,
 	struct fuse_ring_queue *queue = ent->queue;
 
 	spin_lock(&queue->lock);
-	ent->state = FRRS_USERSPACE;
-	list_move_tail(&ent->list, &queue->ent_in_userspace);
+	ent->state = FRRS_SENDING;
+	list_del_init(&ent->list);
 	ent->cmd = NULL;
 	uring_cmd_clear_ring_ent(cmd, queue);
 	fuse_uring_add_to_pq(ent);
 	spin_unlock(&queue->lock);
 
 	io_uring_cmd_done(cmd, ret, issue_flags);
+
+	spin_lock(&queue->lock);
+	ent->state = FRRS_USERSPACE;
+	list_move_tail(&ent->list, &queue->ent_in_userspace);
+	spin_unlock(&queue->lock);
 }
 
 /* FUSE_URING_CMD_COMMIT_AND_FETCH handler */
@@ -1365,8 +1370,19 @@ static int fuse_uring_commit_fetch(struct io_uring_cmd *cmd, int issue_flags,
 		spin_unlock(&queue->lock);
 		return err;
 	}
-	list_del_init(&req->list);
 	ent = req->ring_entry;
+
+	/*
+	 * The CQE that carries this unique is posted after fuse_uring_send()
+	 * returns. Only a server that guessed the unique sees FRRS_SENDING.
+	 */
+	if (unlikely(ent->state == FRRS_SENDING)) {
+		pr_warn_ratelimited("qid=%d commit_id %llu before its fetch cmd completed\n",
+				    queue->qid, commit_id);
+		spin_unlock(&queue->lock);
+		return -EINVAL;
+	}
+	list_del_init(&req->list);
 	req->ring_entry = NULL;
 
 	err = fuse_ring_ent_set_commit(ent);
