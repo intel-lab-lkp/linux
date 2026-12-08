@@ -3526,6 +3526,7 @@ static int ext4_mb_init_backend(struct super_block *sb)
 	sbi->s_buddy_cache->i_ino = EXT4_BAD_INO;
 	EXT4_I(sbi->s_buddy_cache)->i_disksize = 0;
 	ext4_set_inode_mapping_order(sbi->s_buddy_cache);
+	set_bit(AS_KERNEL_FILE, &sbi->s_buddy_cache->i_mapping->flags);
 
 	for (i = 0; i < ngroups; i++) {
 		cond_resched();
