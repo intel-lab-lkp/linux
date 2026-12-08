@@ -42,6 +42,7 @@
 #define INTF_DISPLAY_DATA_HCTL          0x064
 #define INTF_ACTIVE_DATA_HCTL           0x068
 
+#define INTF_REG_SPLIT_LINK		0x080
 #define INTF_DSI_CMD_MODE_TRIGGER_EN    0x084
 #define INTF_PANEL_FORMAT               0x090
 
@@ -239,6 +240,17 @@ static void dpu_hw_intf_setup_timing_engine(struct dpu_hw_intf *intf,
 				(BPC8 << 2) |
 				(BPC8 << 4) |
 				(0x21 << 8));
+
+	/*
+	 * INTF-level split link: let the hardware derive the slave INTF's
+	 * timing from the master, so the two links have a single start
+	 * event instead of two independent timing-engine enables. Clear
+	 * it otherwise so a stale value from splash cannot leak.
+	 */
+	if (intf->mdss_ver->core_major_ver >= 5 &&
+	    intf->cap->type == INTF_DSI)
+		DPU_REG_WRITE(c, INTF_REG_SPLIT_LINK,
+			      p->split_link_en ? 0x3 : 0);
 
 	DPU_REG_WRITE(c, INTF_HSYNC_CTL, hsync_ctl);
 	DPU_REG_WRITE(c, INTF_VSYNC_PERIOD_F0, vsync_period * hsync_period);
@@ -590,8 +602,20 @@ static void dpu_hw_intf_disable_autorefresh(struct dpu_hw_intf *intf,
 static void dpu_hw_intf_program_intf_cmd_cfg(struct dpu_hw_intf *intf,
 					     struct dpu_hw_intf_cmd_mode_cfg *cmd_mode_cfg)
 {
-	u32 intf_cfg2 = DPU_REG_READ(&intf->hw, INTF_CONFIG2);
+	u32 intf_cfg2;
 
+	/*
+	 * Command mode never uses the split link; clear any stale value. The
+	 * command-mode path is wired from DPU 5.0 so this also runs on 5.x/6.x,
+	 * while INTF_CONFIG2 itself is still only programmed on 7.0+.
+	 */
+	if (intf->cap->type == INTF_DSI)
+		DPU_REG_WRITE(&intf->hw, INTF_REG_SPLIT_LINK, 0);
+
+	if (intf->mdss_ver->core_major_ver < 7)
+		return;
+
+	intf_cfg2 = DPU_REG_READ(&intf->hw, INTF_CONFIG2);
 	if (cmd_mode_cfg->data_compress)
 		intf_cfg2 |= INTF_CFG2_DCE_DATA_COMPRESS;
 
@@ -661,11 +685,12 @@ struct dpu_hw_intf *dpu_hw_intf_init(struct drm_device *dev,
 		c->ops.disable_autorefresh = dpu_hw_intf_disable_autorefresh;
 	}
 
-	/* Technically, INTF_CONFIG2 is present for DPU 5.0+, but
-	 * we can configure it for DPU 7.0+ since the wide bus and DSC flags
-	 * would not be set for DPU < 7.0 anyways
+	/*
+	 * INTF_CONFIG2 is present from DPU 5.0 on. Wire the command-mode path
+	 * from 5.0 so it can also clear INTF_REG_SPLIT_LINK; the wide-bus and
+	 * DSC bits stay clear for DPU < 7.0 as before.
 	 */
-	if (mdss_rev->core_major_ver >= 7)
+	if (mdss_rev->core_major_ver >= 5)
 		c->ops.program_intf_cmd_cfg = dpu_hw_intf_program_intf_cmd_cfg;
 
 	return c;

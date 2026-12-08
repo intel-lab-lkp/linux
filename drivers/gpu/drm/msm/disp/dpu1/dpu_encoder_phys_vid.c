@@ -254,6 +254,23 @@ static void programmable_fetch_config(struct dpu_encoder_phys *phys_enc,
 	spin_unlock_irqrestore(phys_enc->enc_spinlock, lock_flags);
 }
 
+static bool dpu_encoder_phys_vid_uses_split_link(
+		struct dpu_encoder_phys *phys_enc)
+{
+	struct dpu_encoder_virt *dpu_enc = to_dpu_encoder_virt(phys_enc->parent);
+
+	/*
+	 * C-PHY has no forwarded clock, so the two links only share a start
+	 * event if the hardware derives the slave's timing from the master.
+	 * Only bonded dual-DSI in video mode can use that, and only from
+	 * DPU 5.0 where the INTF split-link register exists.
+	 */
+	return dpu_enc->disp_info.num_of_h_tiles == 2 &&
+	       dpu_enc->disp_info.is_cphy &&
+	       phys_enc->intf_mode == INTF_MODE_VIDEO &&
+	       phys_enc->dpu_kms->catalog->mdss_ver->core_major_ver >= 5;
+}
+
 static void dpu_encoder_phys_vid_setup_timing_engine(
 		struct dpu_encoder_phys *phys_enc)
 {
@@ -297,6 +314,8 @@ static void dpu_encoder_phys_vid_setup_timing_engine(
 	}
 
 	drm_mode_to_intf_timing_params(phys_enc, &mode, &timing_params);
+	timing_params.split_link_en =
+		dpu_encoder_phys_vid_uses_split_link(phys_enc);
 
 	fmt = mdp_get_format(&phys_enc->dpu_kms->base, fmt_fourcc, 0);
 	DPU_DEBUG_VIDENC(phys_enc, "fmt_fourcc 0x%X\n", fmt_fourcc);
@@ -662,7 +681,9 @@ static void dpu_encoder_phys_vid_handle_post_kickoff(
 		trace_dpu_enc_phys_vid_post_kickoff(DRMID(phys_enc->parent),
 				    phys_enc->hw_intf->idx - INTF_0);
 		spin_lock_irqsave(phys_enc->enc_spinlock, lock_flags);
-		phys_enc->hw_intf->ops.enable_timing(phys_enc->hw_intf, 1);
+		if (!dpu_encoder_phys_vid_uses_split_link(phys_enc) ||
+		    dpu_encoder_phys_vid_is_master(phys_enc))
+			phys_enc->hw_intf->ops.enable_timing(phys_enc->hw_intf, 1);
 		spin_unlock_irqrestore(phys_enc->enc_spinlock, lock_flags);
 		phys_enc->enable_state = DPU_ENC_ENABLED;
 	}
