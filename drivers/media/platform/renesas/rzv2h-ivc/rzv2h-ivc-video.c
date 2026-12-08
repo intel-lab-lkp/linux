@@ -370,6 +370,9 @@ static int rzv2h_ivc_g_fmt_vid_out(struct file *file, void *fh,
 static void rzv2h_ivc_try_fmt(struct v4l2_pix_format_mplane *pix,
 			      const struct rzv2h_ivc_format *fmt)
 {
+	struct v4l2_plane_pix_format *plane = &pix->plane_fmt[0];
+	u32 stride = plane->bytesperline;
+
 	pix->pixelformat = fmt->fourcc;
 
 	pix->width = clamp(pix->width, RZV2H_IVC_MIN_WIDTH,
@@ -385,6 +388,10 @@ static void rzv2h_ivc_try_fmt(struct v4l2_pix_format_mplane *pix,
 							  pix->ycbcr_enc);
 
 	v4l2_fill_pixfmt_mp(pix, pix->pixelformat, pix->width, pix->height);
+	/* The input buffer may have padding added by the capture device. */
+	plane->bytesperline = clamp_t(u32, stride, plane->bytesperline,
+				    FIELD_MAX(RZV2H_IVC_AXIRX_STRD_FIELD_STR));
+	plane->sizeimage = plane->bytesperline * pix->height;
 }
 
 static void rzv2h_ivc_set_format(struct rzv2h_ivc *ivc,
