@@ -495,7 +495,7 @@ static int
 ath11k_pull_reg_cap_svc_rdy_ext(struct ath11k_pdev_wmi *wmi_handle,
 				struct wmi_soc_hal_reg_capabilities *reg_caps,
 				struct wmi_hal_reg_capabilities_ext *wmi_ext_reg_cap,
-				u8 phy_idx,
+				u32 phy_idx,
 				struct ath11k_hal_reg_capabilities_ext *param)
 {
 	struct wmi_hal_reg_capabilities_ext *ext_reg_cap;
@@ -4840,6 +4840,9 @@ static int ath11k_wmi_tlv_ext_hal_reg_caps_parse(struct ath11k_base *soc,
 	if (tag != WMI_TAG_HAL_REG_CAPABILITIES_EXT)
 		return -EPROTO;
 
+	if (len < sizeof(struct wmi_hal_reg_capabilities_ext) - sizeof(u32))
+		return -EPROTO;
+
 	if (svc_rdy_ext->n_ext_hal_reg_caps >= svc_rdy_ext->param.num_phy)
 		return -ENOBUFS;
 
@@ -4864,6 +4867,13 @@ static int ath11k_wmi_tlv_ext_hal_reg_caps(struct ath11k_base *soc,
 	if (ret) {
 		ath11k_warn(soc, "failed to parse tlv %d\n", ret);
 		return ret;
+	}
+
+	if (svc_rdy_ext->n_ext_hal_reg_caps != svc_rdy_ext->param.num_phy) {
+		ath11k_warn(soc, "reg cap count mismatch: got %u, expected %u\n",
+			    svc_rdy_ext->n_ext_hal_reg_caps,
+			    svc_rdy_ext->param.num_phy);
+		return -EPROTO;
 	}
 
 	for (i = 0; i < svc_rdy_ext->param.num_phy; i++) {
