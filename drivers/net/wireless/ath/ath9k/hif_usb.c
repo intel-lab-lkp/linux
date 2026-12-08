@@ -401,6 +401,8 @@ static int hif_usb_send_tx(struct hif_device_usb *hif_dev, struct sk_buff *skb)
 	spin_unlock_irqrestore(&hif_dev->tx.tx_lock, flags);
 
 	tx_ctl = HTC_SKB_CB(skb);
+	if (unlikely(tx_ctl->type == ATH9K_HTC_NONE))
+		return -ENODEV;
 
 	/* Mgmt/Beacon frames don't use the TX buffer pool */
 	if ((tx_ctl->type == ATH9K_HTC_MGMT) ||

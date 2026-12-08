@@ -62,6 +62,7 @@ enum htc_opmode {
 	HTC_M_WDS	= 2
 };
 
+#define ATH9K_HTC_NONE   0
 #define ATH9K_HTC_AMPDU  1
 #define ATH9K_HTC_NORMAL 2
 #define ATH9K_HTC_BEACON 3
