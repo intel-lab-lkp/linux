@@ -68,6 +68,9 @@ struct xe_vgpu_profile {
 struct xe_sriov_pf_profiles {
 	/** @profiles: list of known VGPU profiles */
 	struct list_head profiles;
+
+	/** @holds: number of holds preventing @profiles from being replaced */
+	unsigned int holds;
 };
 
 #endif

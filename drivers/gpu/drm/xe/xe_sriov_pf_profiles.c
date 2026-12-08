@@ -91,6 +91,43 @@ static unsigned int pf_num_profiles(struct xe_device *xe)
 	return list_count_nodes(&xe->sriov.pf.profiles.profiles);
 }
 
+/**
+ * xe_sriov_pf_profiles_hold() - Hold VGPU profiles if the profile is available.
+ * @xe: the PF &xe_device
+ * @name: name of the VGPU profile that must be available
+ *
+ * Prevent VGPU profiles from being replaced or deleted, until released by
+ * xe_sriov_pf_profiles_release(), so the profile can be used later.
+ *
+ * Return: 0 on success or -EINVAL if the profile is not available.
+ */
+int xe_sriov_pf_profiles_hold(struct xe_device *xe, const char *name)
+{
+	xe_assert(xe, IS_SRIOV_PF(xe));
+	guard(mutex)(xe_sriov_pf_master_mutex(xe));
+
+	if (!find_profile(&xe->sriov.pf.profiles.profiles, name))
+		return -EINVAL;
+
+	xe->sriov.pf.profiles.holds++;
+	return 0;
+}
+
+/**
+ * xe_sriov_pf_profiles_release() - Release VGPU profiles.
+ * @xe: the PF &xe_device
+ *
+ * Release VGPU profiles held by xe_sriov_pf_profiles_hold().
+ */
+void xe_sriov_pf_profiles_release(struct xe_device *xe)
+{
+	xe_assert(xe, IS_SRIOV_PF(xe));
+	guard(mutex)(xe_sriov_pf_master_mutex(xe));
+
+	xe_assert(xe, xe->sriov.pf.profiles.holds);
+	xe->sriov.pf.profiles.holds--;
+}
+
 static void pf_delete_profiles(struct xe_device *xe)
 {
 	xe_assert(xe, IS_SRIOV_PF(xe));

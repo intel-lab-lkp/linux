@@ -11,6 +11,7 @@
 #include "xe_gt_sriov_pf_policy.h"
 #include "xe_lmtt.h"
 #include "xe_sriov.h"
+#include "xe_sriov_pf.h"
 #include "xe_sriov_pf_helpers.h"
 #include "xe_sriov_pf_profiles.h"
 #include "xe_sriov_pf_provision.h"
@@ -243,8 +244,8 @@ static int pf_change_mode(struct xe_device *xe, enum xe_sriov_provisioning_mode 
  * will remain allocated and will not be released upon VFs disabling.
  *
  * When changing back to AUTO mode, if VFs are not enabled, already allocated
- * VFs resources will be immediately released. If VFs are still enabled, such
- * mode change is rejected.
+ * VFs resources will be immediately released. If VFs are still enabled, or
+ * are being enabled, such mode change is rejected.
  *
  * The PROFILE mode can't be selected here, use xe_sriov_pf_provision_profile().
  *
@@ -254,12 +255,25 @@ static int pf_change_mode(struct xe_device *xe, enum xe_sriov_provisioning_mode 
  */
 int xe_sriov_pf_provision_set_mode(struct xe_device *xe, enum xe_sriov_provisioning_mode mode)
 {
+	int err;
+
 	xe_assert(xe, IS_SRIOV_PF(xe));
 	xe_assert(xe, mode != XE_SRIOV_PROVISIONING_MODE_PROFILE);
 
-	guard(mutex)(xe_sriov_pf_master_mutex(xe));
+	/* switching to auto releases VFs resources, don't race with VFs enabling */
+	if (mode == XE_SRIOV_PROVISIONING_MODE_AUTO) {
+		err = xe_sriov_pf_lockdown(xe);
+		if (err)
+			return err;
+	}
 
-	return pf_change_mode(xe, mode, __builtin_return_address(0));
+	scoped_guard(mutex, xe_sriov_pf_master_mutex(xe))
+		err = pf_change_mode(xe, mode, __builtin_return_address(0));
+
+	if (mode == XE_SRIOV_PROVISIONING_MODE_AUTO)
+		xe_sriov_pf_end_lockdown(xe);
+
+	return err;
 }
 
 static size_t pf_enum_modes(struct xe_device *xe, const char *names[], size_t size)
