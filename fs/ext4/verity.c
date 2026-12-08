@@ -83,6 +83,10 @@ static int ext4_begin_enable_verity(struct file *filp)
 	if (IS_DAX(inode) || ext4_test_inode_flag(inode, EXT4_INODE_DAX))
 		return -EINVAL;
 
+	/* pagecache_write() needs ->write_begin, which ext4_iomap_aops lacks */
+	if (ext4_inode_buffered_iomap(inode))
+		return -EOPNOTSUPP;
+
 	if (ext4_verity_in_progress(inode))
 		return -EBUSY;
 
