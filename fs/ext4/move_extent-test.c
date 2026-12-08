@@ -930,8 +930,11 @@ static void test_move_extents_written_copy_data_and_split(struct kunit *test)
 		KUNIT_EXPECT_TRUE(test, folio_test_uptodate(folio));
 		KUNIT_EXPECT_TRUE(test, folio_test_dirty(folio));
 		addr = folio_address(folio);
-		KUNIT_EXPECT_EQ(test, addr[offset_in_folio(folio, pos)],
-				(u8)(0xA0 + lblk));
+		KUNIT_EXPECT_PTR_EQ(test,
+				    memchr_inv(addr + offset_in_folio(folio, pos),
+					       (u8)(0xA0 + lblk),
+					       i_blocksize(orig)),
+				    NULL);
 		folio_put(folio);
 	}
 }
