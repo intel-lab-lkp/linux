@@ -11,6 +11,7 @@
 #include <linux/compiler.h>
 #include <linux/console.h>
 #include <linux/interrupt.h>
+#include <linux/ktime.h>
 #include <linux/lockdep.h>
 #include <linux/printk.h>
 #include <linux/spinlock.h>
@@ -49,6 +50,41 @@ struct gpio_desc;
  *	Locking: none.
  *	Interrupts: caller dependent.
  *	This call must not sleep
+ *
+ * @write_frame: ``int ()(struct uart_port *port, const u8 *buf, size_t len,
+ *			     ktime_t *start)``
+ *
+ *	Queue the complete frame @buf to the empty transmitter so that it goes
+ *	out without idle gaps between characters, or return an error without
+ *	writing any byte. Serial core has stopped ordinary transmission. Set
+ *	@start to a time no earlier than submission of the first byte, or leave
+ *	it zero to make serial core use the observed transmitter-empty time.
+ *
+ *	Locking: @port->lock taken.
+ *	Interrupts: locally disabled.
+ *	This call must not sleep
+ *
+ * @prepare_frame: ``int ()(struct uart_port *port)``
+ *
+ *	Assert RS-485 direction control for the next @write_frame; serial core
+ *	then waits @port->rs485.delay_rts_before_send. Return -EAGAIN while an
+ *	earlier transmission is still releasing the line. Errors must leave
+ *	the hardware unchanged. Required for framed transmit with RS-485.
+ *
+ *	Locking: @port->state->port.mutex taken, @port->lock not taken.
+ *	Interrupts: enabled.
+ *	This call may sleep
+ *
+ * @finish_frame: ``int ()(struct uart_port *port)``
+ *
+ *	Release the direction control asserted by @prepare_frame. For a sent
+ *	frame, serial core first observes transmitter-empty and waits
+ *	@port->rs485.delay_rts_after_send; it does not call this operation if
+ *	transmitter-empty is never observed. Required with @prepare_frame.
+ *
+ *	Locking: @port->state->port.mutex taken, @port->lock not taken.
+ *	Interrupts: enabled.
+ *	This call may sleep
  *
  * @set_mctrl: ``void ()(struct uart_port *port, unsigned int mctrl)``
  *
@@ -374,6 +410,10 @@ struct gpio_desc;
  */
 struct uart_ops {
 	unsigned int	(*tx_empty)(struct uart_port *);
+	int		(*write_frame)(struct uart_port *port, const u8 *buf,
+				       size_t len, ktime_t *start);
+	int		(*prepare_frame)(struct uart_port *port);
+	int		(*finish_frame)(struct uart_port *port);
 	void		(*set_mctrl)(struct uart_port *, unsigned int mctrl);
 	unsigned int	(*get_mctrl)(struct uart_port *);
 	void		(*stop_tx)(struct uart_port *);
@@ -574,6 +614,7 @@ struct uart_port {
 	bool			cons_flow;		/* user specified console flow control */
 	unsigned int		mctrl;			/* current modem ctrl settings */
 	unsigned int		frame_time;		/* frame timing in ns */
+	unsigned int		framed_tx_max;		/* maximum atomic TX frame */
 	unsigned int		type;			/* port type */
 	const struct uart_ops	*ops;
 	unsigned int		custom_divisor;
@@ -599,6 +640,8 @@ struct uart_port {
 	struct gpio_desc	*rs485_term_gpio;	/* enable RS485 bus termination */
 	struct gpio_desc	*rs485_rx_during_tx_gpio; /* Output GPIO that sets the state of RS485 RX during TX */
 	struct serial_iso7816   iso7816;
+	bool			framed_tx_active;	/* protected by port lock */
+	unsigned char		framed_tx_x_char;	/* deferred priority char */
 	void			*private_data;		/* generic platform data pointer */
 };
 
@@ -1148,6 +1191,9 @@ int uart_resume_port(struct uart_driver *reg, struct uart_port *port);
 static inline int uart_tx_stopped(struct uart_port *port)
 {
 	struct tty_struct *tty = port->state->port.tty;
+
+	if (READ_ONCE(port->framed_tx_active))
+		return 1;
 	if ((tty && tty->flow.stopped) || port->hw_stopped)
 		return 1;
 	return 0;
