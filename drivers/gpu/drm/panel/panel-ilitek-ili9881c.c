@@ -2612,6 +2612,16 @@ static void ili9881c_send_cmd_data(struct mipi_dsi_multi_context *mctx, u8 cmd, 
 	mipi_dsi_dcs_write_buffer_multi(mctx, buf, sizeof(buf));
 }
 
+static void ili9881c_set_lanes_cfg(struct mipi_dsi_multi_context *mctx)
+{
+	if (mctx->dsi->lanes != 2)
+		return;
+
+	ili9881c_switch_page(mctx, 1);
+
+	ili9881c_send_cmd_data(mctx, 0xB7, 0x3);
+}
+
 static int ili9881c_prepare(struct drm_panel *panel)
 {
 	struct ili9881c *ctx = panel_to_ili9881c(panel);
@@ -2651,6 +2661,8 @@ static int ili9881c_prepare(struct drm_panel *panel)
 			ili9881c_send_cmd_data(&mctx, instr->arg.cmd.cmd,
 					       instr->arg.cmd.data);
 	}
+
+	ili9881c_set_lanes_cfg(&mctx);
 
 	ili9881c_switch_page(&mctx, 0);
 
@@ -3012,13 +3024,19 @@ static int ili9881c_dsi_probe(struct mipi_dsi_device *dsi)
 	if (ret)
 		return ret;
 
+	dsi->mode_flags = ctx->desc->mode_flags;
+	dsi->format = MIPI_DSI_FMT_RGB888;
+	ret = drm_of_get_data_lanes_count_remote(dsi->dev.of_node, 0, -1, 2, 4);
+	if (ret < 0 || ret == 3) {
+		dev_info(&dsi->dev, "No or wrong devicetree lanes number\n");
+		dsi->lanes = ctx->desc->lanes;
+	} else {
+		dsi->lanes = ret;
+	}
+
 	ret = devm_drm_panel_add(&dsi->dev, &ctx->panel);
 	if (ret)
 		return ret;
-
-	dsi->mode_flags = ctx->desc->mode_flags;
-	dsi->format = MIPI_DSI_FMT_RGB888;
-	dsi->lanes = ctx->desc->lanes;
 
 	return devm_mipi_dsi_attach(&dsi->dev, dsi);
 }
