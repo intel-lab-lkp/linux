@@ -301,7 +301,17 @@ struct ceph_mds_session {
 	struct list_head  s_unsafe;   /* unsafe requests */
 	struct xarray	  s_delegated_inos;
 	atomic_t	  s_num_deleg_inos;
+
+	/* recovery steps check_new_map() leaves to s_recover_work */
+	unsigned long     s_recover_flags;
+	struct work_struct s_recover_work;
 };
+
+/* s_recover_flags bits */
+#define CEPH_MDS_SESSION_RECOVER_RECONNECT	0 /* reconnect a restarted rank */
+#define CEPH_MDS_SESSION_RECOVER_TARGET		1 /* reconnect an export target */
+#define CEPH_MDS_SESSION_RECOVER_ACTIVE		2 /* the rank went active */
+#define CEPH_MDS_SESSION_RECOVER_STOPPED	3 /* the rank was stopped */
 
 /*
  * modes of choosing which MDS to send a request to

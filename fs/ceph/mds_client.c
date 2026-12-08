@@ -67,6 +67,7 @@ struct ceph_reconnect_state {
 static void __wake_requests(struct ceph_mds_client *mdsc,
 			    struct list_head *head);
 static void ceph_cap_release_work(struct work_struct *work);
+static void ceph_session_recover_work(struct work_struct *work);
 static void ceph_cap_reclaim_work(struct work_struct *work);
 static void ceph_mdsc_reset_workfn(struct work_struct *work);
 
@@ -1145,6 +1146,7 @@ static struct ceph_mds_session *register_session(struct ceph_mds_client *mdsc,
 	atomic_set(&s->s_num_deleg_inos, 0);
 	INIT_LIST_HEAD(&s->s_cap_releases);
 	INIT_WORK(&s->s_cap_release_work, ceph_cap_release_work);
+	INIT_WORK(&s->s_recover_work, ceph_session_recover_work);
 
 	INIT_LIST_HEAD(&s->s_cap_dirty);
 	INIT_LIST_HEAD(&s->s_cap_flushing);
@@ -5260,10 +5262,18 @@ fail:
  * recovering MDS might have.
  *
  * This is a relatively heavyweight operation, but it's rare.
+ *
+ * @why: CEPH_MDS_SESSION_RECOVER_RECONNECT or _TARGET when the reconnect
+ * was decided on from an mdsmap, -1 otherwise.  For a map-driven one the
+ * decision is checked again here, under s_mutex and mdsc->mutex, against
+ * the current map and session state: the map may have changed while we
+ * waited for s_mutex.  Returns -EAGAIN when it no longer holds.
  */
 static int send_mds_reconnect(struct ceph_mds_client *mdsc,
-			      struct ceph_mds_session *session)
+			      struct ceph_mds_session *session, int why)
 {
+	struct ceph_entity_addr addr;
+	int mds_state;
 	struct ceph_client *cl = mdsc->fsc->client;
 	struct ceph_msg *reply;
 	int mds = session->s_mds;
@@ -5310,11 +5320,28 @@ static int send_mds_reconnect(struct ceph_mds_client *mdsc,
 		err = -ENOENT;
 		goto fail_return;
 	}
+	mds_state = ceph_mdsmap_get_state(mdsc->mdsmap, mds);
+	if ((why == CEPH_MDS_SESSION_RECOVER_RECONNECT &&
+	     (session->s_state != CEPH_MDS_SESSION_RESTARTING ||
+	      mds_state < CEPH_MDS_STATE_RECONNECT)) ||
+	    (why == CEPH_MDS_SESSION_RECOVER_TARGET &&
+	     mds_state != CEPH_MDS_STATE_RECONNECT)) {
+		mutex_unlock(&mdsc->mutex);
+		doutc(cl, "mds%d reconnect no longer wanted (%s, mds %s)\n",
+		      mds, ceph_session_state_name(session->s_state),
+		      ceph_mds_state_name(mds_state));
+		mutex_unlock(&session->s_mutex);
+		ceph_msg_put(reply);
+		err = -EAGAIN;
+		goto fail_return;
+	}
+	/* the map may be replaced once mdsc->mutex is dropped */
+	addr = *ceph_mdsmap_get_addr(mdsc->mdsmap, mds);
+	old_state = session->s_state;
+	session->s_state = CEPH_MDS_SESSION_RECONNECTING;
 	mutex_unlock(&mdsc->mutex);
 
 	pr_info_client(cl, "mds%d reconnect start\n", mds);
-	old_state = session->s_state;
-	session->s_state = CEPH_MDS_SESSION_RECONNECTING;
 	session->s_seq = 0;
 
 	doutc(cl, "session %p state %s\n", session,
@@ -5341,9 +5368,7 @@ static int send_mds_reconnect(struct ceph_mds_client *mdsc,
 		shrink_dcache_parent(mdsc->fsc->sb->s_root);
 
 	ceph_con_close(&session->s_con);
-	ceph_con_open(&session->s_con,
-		      CEPH_ENTITY_TYPE_MDS, mds,
-		      ceph_mdsmap_get_addr(mdsc->mdsmap, mds));
+	ceph_con_open(&session->s_con, CEPH_ENTITY_TYPE_MDS, mds, &addr);
 
 	/* replay unsafe requests */
 	replay_unsafe_requests(mdsc, session);
@@ -5952,12 +5977,117 @@ int ceph_mdsc_schedule_reset(struct ceph_mds_client *mdsc,
 	return 0;
 }
 
+/*
+ * Run the recovery steps that check_new_map() decided on for a session.
+ *
+ * check_new_map() runs in the monitor client's dispatch, and all the
+ * steps need s_mutex, which may be held for a long time: by a session
+ * message handler, a cap walk or anything else that serializes on the
+ * session.
+ * While the dispatch waits for it, nothing else gets in from the
+ * monitor: later mdsmaps, osdmaps and the keepalive acks queue behind
+ * it.  The monitor session then times out, and the hunt for a new
+ * monitor cannot start either, as it reuses the connection whose work
+ * is the blocked dispatch.  The client misses the rank's up:reconnect,
+ * and the MDS evicts and blocklists it.
+ *
+ * So the dispatch only queues the steps; they are done here instead.
+ */
+static void ceph_session_recover_work(struct work_struct *work)
+{
+	struct ceph_mds_session *s =
+		container_of(work, struct ceph_mds_session, s_recover_work);
+	struct ceph_mds_client *mdsc = s->s_mdsc;
+	struct ceph_client *cl = mdsc->fsc->client;
+	int mds = s->s_mds;
+	bool reconnect, target, active;
+	int rc;
+
+	/*
+	 * check_new_map() has unregistered the session of a stopped rank:
+	 * drop its requests and caps, then resend the requests elsewhere.
+	 * Done even when unmounting, as check_new_map() used to.
+	 */
+	if (test_and_clear_bit(CEPH_MDS_SESSION_RECOVER_STOPPED,
+			       &s->s_recover_flags)) {
+		mutex_lock(&s->s_mutex);
+		cleanup_session_requests(mdsc, s);
+		remove_session_caps(s);
+		mutex_unlock(&s->s_mutex);
+
+		mutex_lock(&mdsc->mutex);
+		kick_requests(mdsc, mds);
+		mutex_unlock(&mdsc->mutex);
+		goto out;
+	}
+
+	if (READ_ONCE(mdsc->stopping) >= CEPH_MDSC_STOPPING_FLUSHED)
+		goto out;
+
+	reconnect = test_and_clear_bit(CEPH_MDS_SESSION_RECOVER_RECONNECT,
+				       &s->s_recover_flags);
+	target = test_and_clear_bit(CEPH_MDS_SESSION_RECOVER_TARGET,
+				    &s->s_recover_flags);
+	active = test_and_clear_bit(CEPH_MDS_SESSION_RECOVER_ACTIVE,
+				    &s->s_recover_flags);
+
+	mutex_lock(&mdsc->mutex);
+	if (mds >= mdsc->max_sessions || mdsc->sessions[mds] != s) {
+		mutex_unlock(&mdsc->mutex);
+		doutc(cl, "mds%d session unregistered, skipping\n", mds);
+		goto out;
+	}
+	mutex_unlock(&mdsc->mutex);
+
+	/*
+	 * send_mds_reconnect() checks again, under s_mutex and mdsc->mutex,
+	 * that the reconnect is still wanted: a newer map, or a peer reset
+	 * that reconnected meanwhile, may have made it moot.  A newer map
+	 * that wants one again queues us again.
+	 */
+	rc = -EAGAIN;
+	if (reconnect)
+		rc = send_mds_reconnect(mdsc, s,
+					CEPH_MDS_SESSION_RECOVER_RECONNECT);
+	if (rc == -EAGAIN && target)
+		rc = send_mds_reconnect(mdsc, s,
+					CEPH_MDS_SESSION_RECOVER_TARGET);
+	if (rc && rc != -EAGAIN && rc != -ESTALE && rc != -ENOENT)
+		pr_warn_client(cl, "mds%d reconnect failed: %d\n", mds, rc);
+
+	if (active) {
+		mutex_lock(&s->s_mutex);
+		mutex_lock(&mdsc->mutex);
+		ceph_kick_flushing_caps(mdsc, s);
+		mutex_unlock(&mdsc->mutex);
+		mutex_unlock(&s->s_mutex);
+		wake_up_session_caps(s, RECONNECT);
+	}
+
+out:
+	ceph_put_mds_session(s);
+}
+
+/*
+ * Queue @what for ceph_session_recover_work().  Called under mdsc->mutex,
+ * with @s registered.
+ */
+static void queue_session_recover(struct ceph_mds_session *s, int what)
+{
+	struct ceph_mds_client *mdsc = s->s_mdsc;
+
+	set_bit(what, &s->s_recover_flags);
+	ceph_get_mds_session(s);
+	if (!queue_work(mdsc->fsc->inode_wq, &s->s_recover_work))
+		ceph_put_mds_session(s);
+}
 
 /*
  * compare old and new mdsmaps, kicking requests
  * and closing out old connections as necessary
  *
- * called under mdsc->mutex.
+ * called under mdsc->mutex.  This runs in the monitor client's dispatch:
+ * don't take s_mutex here, see ceph_session_recover_work().
  */
 static void check_new_map(struct ceph_mds_client *mdsc,
 			  struct ceph_mdsmap *newmap,
@@ -5993,35 +6123,27 @@ static void check_new_map(struct ceph_mds_client *mdsc,
 		      ceph_session_state_name(s->s_state));
 
 		if (i >= newmap->possible_max_rank) {
-			/* force close session for stopped mds */
-			ceph_get_mds_session(s);
+			/*
+			 * Force close the session of a stopped mds.  Its
+			 * requests and caps are cleaned up under s_mutex,
+			 * in ceph_session_recover_work().
+			 */
+			queue_session_recover(s,
+					CEPH_MDS_SESSION_RECOVER_STOPPED);
 			__unregister_session(mdsc, s);
 			__wake_requests(mdsc, &s->s_waiting);
-			mutex_unlock(&mdsc->mutex);
-
-			mutex_lock(&s->s_mutex);
-			cleanup_session_requests(mdsc, s);
-			remove_session_caps(s);
-			mutex_unlock(&s->s_mutex);
-
-			ceph_put_mds_session(s);
-
-			mutex_lock(&mdsc->mutex);
-			kick_requests(mdsc, i);
 			continue;
 		}
 
 		if (memcmp(ceph_mdsmap_get_addr(oldmap, i),
 			   ceph_mdsmap_get_addr(newmap, i),
 			   sizeof(struct ceph_entity_addr))) {
-			/* just close it */
-			ceph_get_mds_session(s);
-			mutex_unlock(&mdsc->mutex);
-			mutex_lock(&s->s_mutex);
-			mutex_lock(&mdsc->mutex);
-			ceph_put_mds_session(s);
+			/*
+			 * Just close it.  The connection has its own mutex,
+			 * and whatever is sent on it once it is closed is
+			 * dropped, so this needs no s_mutex.
+			 */
 			ceph_con_close(&s->s_con);
-			mutex_unlock(&s->s_mutex);
 			s->s_state = CEPH_MDS_SESSION_RESTARTING;
 		} else if (oldstate == newstate) {
 			continue;  /* nothing new with this mds */
@@ -6032,18 +6154,9 @@ static void check_new_map(struct ceph_mds_client *mdsc,
 		 */
 		if (s->s_state == CEPH_MDS_SESSION_RESTARTING &&
 		    newstate >= CEPH_MDS_STATE_RECONNECT) {
-			int rc;
-
-			ceph_get_mds_session(s);
-			mutex_unlock(&mdsc->mutex);
 			clear_bit(i, targets);
-			rc = send_mds_reconnect(mdsc, s);
-			if (rc)
-				pr_warn_client(cl,
-					       "mds%d reconnect failed: %d\n",
-					       i, rc);
-			mutex_lock(&mdsc->mutex);
-			ceph_put_mds_session(s);
+			queue_session_recover(s,
+					CEPH_MDS_SESSION_RECOVER_RECONNECT);
 		}
 
 		/*
@@ -6056,14 +6169,9 @@ static void check_new_map(struct ceph_mds_client *mdsc,
 				pr_info_client(cl, "mds%d recovery completed\n",
 					       s->s_mds);
 			kick_requests(mdsc, i);
-			ceph_get_mds_session(s);
-			mutex_unlock(&mdsc->mutex);
-			mutex_lock(&s->s_mutex);
-			mutex_lock(&mdsc->mutex);
-			ceph_put_mds_session(s);
-			ceph_kick_flushing_caps(mdsc, s);
-			mutex_unlock(&s->s_mutex);
-			wake_up_session_caps(s, RECONNECT);
+			/* kick the flushing caps after the reconnect */
+			queue_session_recover(s,
+					CEPH_MDS_SESSION_RECOVER_ACTIVE);
 		}
 	}
 
@@ -6107,14 +6215,8 @@ static void check_new_map(struct ceph_mds_client *mdsc,
 			}
 		}
 		doutc(cl, "send reconnect to export target mds.%d\n", i);
-		mutex_unlock(&mdsc->mutex);
-		err = send_mds_reconnect(mdsc, s);
-		if (err)
-			pr_warn_client(cl,
-				       "mds%d export target reconnect failed: %d\n",
-				       i, err);
+		queue_session_recover(s, CEPH_MDS_SESSION_RECOVER_TARGET);
 		ceph_put_mds_session(s);
-		mutex_lock(&mdsc->mutex);
 	}
 
 	for (i = 0; i < newmap->possible_max_rank && i < mdsc->max_sessions; i++) {
@@ -7047,6 +7149,8 @@ void ceph_mdsc_destroy(struct ceph_fs_client *fsc)
 
 	/* flush out any connection work with references to us */
 	ceph_msgr_flush();
+	/* and the session recovery it queued, see check_new_map() */
+	flush_workqueue(fsc->inode_wq);
 	/* and the OSD request callbacks that update our metrics */
 	ceph_osdc_flush_completions(&fsc->client->osdc);
 
@@ -7255,7 +7359,7 @@ static void mds_peer_reset(struct ceph_connection *con)
 	 * RECONNECT replies with CLOSE and handle_session() closes the
 	 * session so that new requests open a fresh one.
 	 */
-	rc = send_mds_reconnect(mdsc, s);
+	rc = send_mds_reconnect(mdsc, s, -1);
 	if (rc && rc != -ESTALE && rc != -ENOENT)
 		pr_warn_client(mdsc->fsc->client,
 			       "mds%d reconnect failed: %d\n", s->s_mds, rc);
