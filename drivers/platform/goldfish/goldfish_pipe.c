@@ -805,30 +805,12 @@ static int goldfish_pipe_device_init(struct platform_device *pdev,
 {
 	int err;
 
-	err = devm_request_threaded_irq(&pdev->dev, dev->irq,
-					goldfish_pipe_interrupt,
-					goldfish_interrupt_task,
-					IRQF_SHARED, "goldfish_pipe", dev);
-	if (err) {
-		dev_err(&pdev->dev, "unable to allocate IRQ for v2\n");
-		return err;
-	}
-
-	init_miscdevice(&dev->miscdev);
-	err = misc_register(&dev->miscdev);
-	if (err) {
-		dev_err(&pdev->dev, "unable to register v2 device\n");
-		return err;
-	}
-
 	dev->pdev_dev = &pdev->dev;
 	dev->first_signalled_pipe = NULL;
 	dev->pipes_capacity = INITIAL_PIPES_CAPACITY;
 	dev->pipes = kzalloc_objs(*dev->pipes, dev->pipes_capacity);
-	if (!dev->pipes) {
-		misc_deregister(&dev->miscdev);
+	if (!dev->pipes)
 		return -ENOMEM;
-	}
 
 	/*
 	 * We're going to pass two buffers, open_command_params and
@@ -840,8 +822,23 @@ static int goldfish_pipe_device_init(struct platform_device *pdev,
 	dev->buffers = kmalloc_obj(*dev->buffers);
 	if (!dev->buffers) {
 		kfree(dev->pipes);
-		misc_deregister(&dev->miscdev);
 		return -ENOMEM;
+	}
+
+	err = devm_request_threaded_irq(&pdev->dev, dev->irq,
+					goldfish_pipe_interrupt,
+					goldfish_interrupt_task,
+					IRQF_SHARED, "goldfish_pipe", dev);
+	if (err) {
+		dev_err(&pdev->dev, "unable to allocate IRQ for v2\n");
+		goto err_free_buffers;
+	}
+
+	init_miscdevice(&dev->miscdev);
+	err = misc_register(&dev->miscdev);
+	if (err) {
+		dev_err(&pdev->dev, "unable to register v2 device\n");
+		goto err_free_buffers;
 	}
 
 	/* Send the buffer addresses to the host */
@@ -858,6 +855,11 @@ static int goldfish_pipe_device_init(struct platform_device *pdev,
 
 	platform_set_drvdata(pdev, dev);
 	return 0;
+
+err_free_buffers:
+	kfree(dev->buffers);
+	kfree(dev->pipes);
+	return err;
 }
 
 static void goldfish_pipe_device_deinit(struct platform_device *pdev,
