@@ -191,6 +191,11 @@ int v4l2_prio_check(struct v4l2_prio_state *global, enum v4l2_priority local);
  * @mmap: operations needed to implement the mmap() syscall
  * @open: operations needed to implement the open() syscall
  * @release: operations needed to implement the release() syscall
+ * @show_fdinfo: optional callback, called by procfs when userspace reads
+ *	/proc/<pid>/fdinfo/<fd>. It is only called while the video device is
+ *	registered, with the global videodev_lock held, so it must not take
+ *	any lock held by the driver around video_register_device() or
+ *	video_unregister_device(), and should return quickly.
  *
  * .. note::
  *
@@ -212,6 +217,7 @@ struct v4l2_file_operations {
 	int (*mmap) (struct file *, struct vm_area_struct *);
 	int (*open) (struct file *);
 	int (*release) (struct file *);
+	void (*show_fdinfo)(struct seq_file *, struct file *);
 };
 
 /*
