@@ -9,6 +9,9 @@ execveat.ephemeral
 execveat.denatured
 non-regular
 null-argv
+/aslr
+/aslr-report
+/aslr-tmp.*
 /check-exec
 /false
 /inc
