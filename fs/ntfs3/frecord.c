@@ -2455,7 +2455,6 @@ int ni_read_frame(struct ntfs_inode *ni, u64 frame_vbo, struct page **pages,
 		}
 		vbo_disk = frame_vbo;
 	} else {
-		__builtin_unreachable();
 		err = -EINVAL;
 		goto out1;
 	}
