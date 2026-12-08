@@ -54,6 +54,7 @@ struct saa7134_go7007 {
 	u8 *bottom;
 	dma_addr_t top_dma;
 	dma_addr_t bottom_dma;
+	bool streaming; /* written under queue_lock, read in IRQ */
 };
 
 static const struct go7007_board_info board_voyager = {
@@ -219,10 +220,16 @@ static int saa7134_go7007_read_interrupt(struct go7007 *go)
 static void saa7134_go7007_irq_ts_done(struct saa7134_dev *dev,
 						unsigned long status)
 {
-	struct go7007 *go = video_get_drvdata(dev->empress_dev);
-	struct saa7134_go7007 *saa = go->hpi_context;
+	struct video_device *vdev = READ_ONCE(dev->empress_dev);
+	struct go7007 *go;
+	struct saa7134_go7007 *saa;
 
-	if (!vb2_is_streaming(&go->vidq))
+	if (!vdev)
+		return;
+	go = video_get_drvdata(vdev);
+	saa = go->hpi_context;
+
+	if (!READ_ONCE(saa->streaming) || !vb2_is_streaming(&go->vidq))
 		return;
 	if (0 != (status & 0x000f0000))
 		pr_debug("saa7134-go7007: irq: lost %ld\n",
@@ -288,6 +295,8 @@ static int saa7134_go7007_stream_start(struct go7007 *go)
 	saa_writel(SAA7134_RS_PITCH(5), 128);
 	saa_writel(SAA7134_RS_CONTROL(5), SAA7134_RS_CONTROL_BURST_MAX);
 
+	WRITE_ONCE(saa->streaming, true);
+
 	/* Enable TS FIFO */
 	saa_setl(SAA7134_MAIN_CTRL, SAA7134_MAIN_CTRL_TE5);
 
@@ -318,6 +327,9 @@ static int saa7134_go7007_stream_stop(struct go7007 *go)
 
 	/* Disable TS interface */
 	saa_clearb(SAA7134_TS_PARALLEL, 0x80);
+
+	WRITE_ONCE(saa->streaming, false);
+	synchronize_irq(dev->pci->irq);
 
 	dma_unmap_page(&dev->pci->dev, saa->top_dma, PAGE_SIZE,
 			DMA_FROM_DEVICE);
@@ -365,6 +377,17 @@ static int saa7134_go7007_send_firmware(struct go7007 *go, u8 *data, int len)
 	return 0;
 }
 
+static void saa7134_go7007_release(struct go7007 *go)
+{
+	struct saa7134_go7007 *saa = go->hpi_context;
+
+	if (!saa)
+		return;
+	free_page((unsigned long)saa->top);
+	free_page((unsigned long)saa->bottom);
+	kfree(saa);
+}
+
 static const struct go7007_hpi_ops saa7134_go7007_hpi_ops = {
 	.owner			= THIS_MODULE,
 	.interface_reset	= saa7134_go7007_interface_reset,
@@ -373,6 +396,7 @@ static const struct go7007_hpi_ops saa7134_go7007_hpi_ops = {
 	.stream_start		= saa7134_go7007_stream_start,
 	.stream_stop		= saa7134_go7007_stream_stop,
 	.send_firmware		= saa7134_go7007_send_firmware,
+	.release		= saa7134_go7007_release,
 };
 MODULE_FIRMWARE("go7007/go7007tv.bin");
 
@@ -485,14 +509,11 @@ static int saa7134_go7007_fini(struct saa7134_dev *dev)
 
 	saa = go->hpi_context;
 	go->status = STATUS_SHUTDOWN;
-	free_page((unsigned long)saa->top);
-	free_page((unsigned long)saa->bottom);
-	v4l2_device_unregister_subdev(&saa->sd);
-	kfree(saa);
+	WRITE_ONCE(dev->empress_dev, NULL);
+	synchronize_irq(dev->pci->irq);
 	vb2_video_unregister_device(&go->vdev);
-
+	v4l2_device_unregister_subdev(&saa->sd);
 	v4l2_device_put(&go->v4l2_dev);
-	dev->empress_dev = NULL;
 
 	return 0;
 }
