@@ -224,7 +224,10 @@ static struct key_type nvme_dhchap_psk_key_type = {
  * nvme_dhchap_psk_lookup - Lookup DH-HMAC-CHAP key
  * @identity: key identity to search
  *
- * Looks up a key with identity @identity from the .nvme keyring.
+ * Looks up a key with identity @identity from the .nvme.
+ * Other keyrings might be linked into the .nvme keyring
+ * to facilitate lookup from there keyring in addition
+ * to the default .nvme keyring.
  * Returns the key or an error pointer if not found.
  */
 struct key *nvme_dhchap_psk_lookup(const char *identity)
@@ -251,6 +254,21 @@ struct key *nvme_dhchap_psk_lookup(const char *identity)
 	return key_ref_to_ptr(keyref);
 }
 EXPORT_SYMBOL_GPL(nvme_dhchap_psk_lookup);
+
+int nvme_dhchap_validate_key(struct key *key)
+{
+	int ret;
+
+	if (!key)
+		return -ENOKEY;
+	down_read(&key->sem);
+	ret = key_validate(key);
+	if (!ret && key->type != &nvme_dhchap_psk_key_type)
+		ret = -EKEYREJECTED;
+	up_read(&key->sem);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(nvme_dhchap_validate_key);
 
 u8 nvme_dhchap_psk_hash(struct key *key)
 {

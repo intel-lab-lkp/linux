@@ -28,12 +28,17 @@ static inline int nvme_tls_psk_validate_key(struct key *key)
 #if IS_ENABLED(CONFIG_NVME_KEYTYPE_DHCHAP)
 struct key *nvme_dhchap_psk_lookup(const char *identity);
 u8 nvme_dhchap_psk_hash(struct key *key);
+int nvme_dhchap_validate_key(struct key *key);
 #else
 static inline struct key *nvme_dhchap_psk_lookup(const char *identity)
 {
 	return ERR_PTR(-EOPNOTSUPP);
 }
 static inline u8 nvme_dhchap_psk_hash(struct key *key)
+{
+	return 0;
+}
+static inline int nvme_dhchap_validate_key(struct key *key)
 {
 	return 0;
 }

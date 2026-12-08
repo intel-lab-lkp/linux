@@ -172,7 +172,8 @@ EXPORT_SYMBOL_GPL(nvme_tls_psk_default);
  * @data: Key data
  * @data_len: Length of @data
  *
- * Creates a new DH-HMAC-CHAP key with a random UUID as the key identity.
+ * Creates a new DH-HMAC-CHAP key in the default .nvme keyring
+ * with a random UUID as the key identity.
  * Returns the new key or an error pointer on failure.
  */
 struct key *nvme_dhchap_psk_create(const char *data, size_t data_len)
