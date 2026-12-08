@@ -131,6 +131,44 @@ static int video_detect_portege_r100(const struct dmi_system_id *d)
 	return 0;
 }
 
+
+/*
+ * Handle cases where the correct driver depends on runtime state that can be
+ * looked up via a named ACPI field
+ */
+struct video_detect_runtime_dependent_data {
+	acpi_string acpi_path;
+	enum acpi_backlight_type backlight_type_if_true;
+	enum acpi_backlight_type backlight_type_if_false;
+};
+
+static struct video_detect_runtime_dependent_data asus_fa608_dmi_drvdata = {
+	.acpi_path = "\\_SB.PCI0.SBRG.EC0.G40C",
+	.backlight_type_if_true = acpi_backlight_native,
+	.backlight_type_if_false = acpi_backlight_nvidia_wmi_ec,
+};
+
+static int video_detect_runtime_dependent(const struct dmi_system_id *d)
+{
+	const struct video_detect_runtime_dependent_data *data = d->driver_data;
+	unsigned long long val;
+	acpi_status status;
+
+	status = acpi_evaluate_integer(NULL, data->acpi_path, NULL, &val);
+	if (ACPI_FAILURE(status)) {
+		pr_warn("Unable to read %s (%s); skipping video detect quirk\n",
+			data->acpi_path, acpi_format_exception(status));
+		return 0;
+	}
+
+	if (val)
+		acpi_backlight_dmi = data->backlight_type_if_true;
+	else
+		acpi_backlight_dmi = data->backlight_type_if_false;
+
+	return 0;
+}
+
 static const struct dmi_system_id video_detect_dmi_table[] = {
 	/*
 	 * Models which should use the vendor backlight interface,
@@ -985,6 +1023,20 @@ static const struct dmi_system_id video_detect_dmi_table[] = {
 		DMI_MATCH(DMI_SYS_VENDOR, "Xiaomi Inc"),
 		DMI_MATCH(DMI_PRODUCT_NAME, "Mipad2"),
 		},
+	},
+
+	/*
+	 * ASUS TUF Gaming A16 FA608 models have been observed to require different
+	 * backlight control devices based on the GPU mode, but request the WMI EC
+	 * driver regardless of which GPU mode is selected.
+	 */
+	{
+	 .callback = video_detect_runtime_dependent,
+	 .matches = {
+		DMI_MATCH(DMI_SYS_VENDOR, "ASUSTeK COMPUTER INC."),
+		DMI_MATCH(DMI_PRODUCT_NAME, "ASUS TUF Gaming A16 FA608"),
+		},
+	 .driver_data = &asus_fa608_dmi_drvdata,
 	},
 	{ },
 };
