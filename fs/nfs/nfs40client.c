@@ -77,6 +77,7 @@ int nfs40_init_client(struct nfs_client *clp)
 		return ret;
 	}
 
+	tbl->ops = clp->cl_mvops->sequence_slot_ops;
 	clp->cl_slot_tbl = tbl;
 	return 0;
 }

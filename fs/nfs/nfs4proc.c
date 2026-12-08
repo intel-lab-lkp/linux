@@ -1052,21 +1052,21 @@ void nfs4_sequence_attach_slot(struct nfs4_sequence_args *args,
 static void nfs4_sequence_free_slot(struct nfs4_sequence_res *res)
 {
 	if (res->sr_slot != NULL)
-		res->sr_slot_ops->free_slot(res);
+		res->sr_slot->table->ops->free_slot(res);
 }
 
 static int nfs4_sequence_process(struct rpc_task *task, struct nfs4_sequence_res *res)
 {
 	if (res->sr_slot == NULL)
 		return 1;
-	return res->sr_slot_ops->process(task, res);
+	return res->sr_slot->table->ops->process(task, res);
 }
 
 int nfs4_sequence_done(struct rpc_task *task, struct nfs4_sequence_res *res)
 {
 	if (res->sr_slot == NULL)
 		return 1;
-	return res->sr_slot_ops->done(task, res);
+	return res->sr_slot->table->ops->done(task, res);
 }
 EXPORT_SYMBOL_GPL(nfs4_sequence_done);
 
@@ -1079,9 +1079,6 @@ int nfs4_setup_sequence(struct nfs_client *client,
 	struct nfs4_session *session = nfs4_get_session(client);
 	struct nfs4_slot_table *tbl  = client->cl_slot_tbl;
 	struct nfs4_slot *slot;
-
-	/* The slot is taken from this client, also if the task sleeps for it */
-	res->sr_slot_ops = client->cl_mvops->sequence_slot_ops;
 
 	/* slot already allocated? */
 	if (res->sr_slot != NULL)
