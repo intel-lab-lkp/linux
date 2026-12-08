@@ -21,6 +21,8 @@ static const char *mode_to_string(enum xe_sriov_provisioning_mode mode)
 		return "auto";
 	case XE_SRIOV_PROVISIONING_MODE_CUSTOM:
 		return "custom";
+	case XE_SRIOV_PROVISIONING_MODE_PROFILE:
+		return "profile";
 	default:
 		return "<invalid>";
 	}
@@ -31,6 +33,13 @@ static bool pf_auto_provisioning_mode(struct xe_device *xe)
 	xe_assert(xe, IS_SRIOV_PF(xe));
 
 	return xe->sriov.pf.provision.mode == XE_SRIOV_PROVISIONING_MODE_AUTO;
+}
+
+static bool pf_custom_provisioning_mode(struct xe_device *xe)
+{
+	xe_assert(xe, IS_SRIOV_PF(xe));
+
+	return xe->sriov.pf.provision.mode == XE_SRIOV_PROVISIONING_MODE_CUSTOM;
 }
 
 static int pf_provision_vfs(struct xe_device *xe, unsigned int num_vfs)
@@ -92,7 +101,7 @@ int xe_sriov_pf_provision_vfs(struct xe_device *xe, unsigned int num_vfs)
 }
 
 /**
- * xe_sriov_pf_unprovision_vfs() - Unprovision VFs in auto-mode.
+ * xe_sriov_pf_unprovision_vfs() - Unprovision VFs in auto or profile mode.
  * @xe: the PF &xe_device
  * @num_vfs: the number of VFs to unprovision
  *
@@ -106,7 +115,7 @@ int xe_sriov_pf_unprovision_vfs(struct xe_device *xe, unsigned int num_vfs)
 
 	guard(mutex)(xe_sriov_pf_master_mutex(xe));
 
-	if (!pf_auto_provisioning_mode(xe))
+	if (pf_custom_provisioning_mode(xe))
 		return 0;
 
 	pf_unprovision_vfs(xe, num_vfs);
@@ -135,7 +144,7 @@ static int pf_reprovision_default(struct xe_device *xe)
 }
 
 /**
- * xe_sriov_pf_reprovision_default() - Reprovision default PF in auto-mode.
+ * xe_sriov_pf_reprovision_default() - Reprovision default PF in auto or profile mode.
  * @xe: the PF &xe_device
  *
  * This function can only be called on PF.
@@ -148,7 +157,7 @@ int xe_sriov_pf_reprovision_default(struct xe_device *xe)
 
 	guard(mutex)(xe_sriov_pf_master_mutex(xe));
 
-	if (!pf_auto_provisioning_mode(xe))
+	if (pf_custom_provisioning_mode(xe))
 		return 0;
 
 	return pf_reprovision_default(xe);
@@ -195,7 +204,7 @@ static int pf_change_mode(struct xe_device *xe, enum xe_sriov_provisioning_mode 
  * @xe: the PF &xe_device
  * @mode: the new VFs provisioning mode
  *
- * When changing from AUTO to CUSTOM mode, any already allocated VFs resources
+ * When changing to CUSTOM mode, any already allocated VFs resources
  * will remain allocated and will not be released upon VFs disabling.
  *
  * When changing back to AUTO mode, if VFs are not enabled, already allocated
