@@ -80,14 +80,24 @@ void deactivate_nsproxy(struct nsproxy *ns)
 	nsproxy_free(ns);
 }
 
-/*
- * Create new nsproxy and all of its the associated namespaces.
- * Return the newly created nsproxy.  Do not attach this to the task,
- * leave it to the caller to do proper locking and attach it to task.
+/**
+ * create_new_namespaces - create a detached namespace proxy
+ * @flags: 64-bit clone flags selecting which namespaces to create
+ * @tsk: current or an unpublished child being created by current
+ * @user_ns: owning user namespace for newly created namespaces
+ * @new_fs: private filesystem state to update for a new mount namespace,
+ *          or NULL to skip the update
+ *
+ * The caller validates the clone flags and checks permission to create the
+ * requested namespaces. The returned proxy is not attached to @tsk and holds
+ * passive namespace references. Release it with nsproxy_free() unless it has
+ * been activated, after which put_nsproxy() releases it.
+ *
+ * Return: The new namespace proxy or an ERR_PTR() on failure.
  */
-static struct nsproxy *create_new_namespaces(u64 flags,
-	struct task_struct *tsk, struct user_namespace *user_ns,
-	struct fs_struct *new_fs)
+struct nsproxy *create_new_namespaces(u64 flags, struct task_struct *tsk,
+				      struct user_namespace *user_ns,
+				      struct fs_struct *new_fs)
 {
 	struct nsproxy *new_nsp;
 	int err;
