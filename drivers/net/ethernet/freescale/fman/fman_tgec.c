@@ -773,6 +773,7 @@ int tgec_initialization(struct mac_device *mac_dev,
 	mac_dev->set_tstamp		= tgec_set_tstamp;
 	mac_dev->enable			= tgec_enable;
 	mac_dev->disable		= tgec_disable;
+	mac_dev->free			= tgec_free;
 
 	mac_dev->fman_mac = tgec_config(mac_dev, params);
 	if (!mac_dev->fman_mac) {

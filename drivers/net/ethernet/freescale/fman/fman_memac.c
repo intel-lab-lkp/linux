@@ -1175,6 +1175,7 @@ int memac_initialization(struct mac_device *mac_dev,
 	mac_dev->set_tstamp		= memac_set_tstamp;
 	mac_dev->enable			= memac_enable;
 	mac_dev->disable		= memac_disable;
+	mac_dev->free			= memac_free;
 	mac_dev->get_pause_stats	= memac_get_pause_stats;
 	mac_dev->get_rmon_stats		= memac_get_rmon_stats;
 	mac_dev->get_eth_ctrl_stats	= memac_get_eth_ctrl_stats;
