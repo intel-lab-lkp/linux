@@ -8,6 +8,8 @@
 
 #include <linux/build_bug.h>
 
+struct xe_vgpu_profile;
+
 /**
  * enum xe_sriov_provisioning_mode - SR-IOV provisioning mode.
  *
@@ -35,6 +37,8 @@ static_assert(XE_SRIOV_PROVISIONING_MODE_AUTO == 0);
 struct xe_sriov_pf_provision {
 	/** @mode: selected provisioning mode. */
 	enum xe_sriov_provisioning_mode mode;
+	/** @profile: VGPU profile used in the profile mode, NULL otherwise. */
+	const struct xe_vgpu_profile *profile;
 };
 
 #endif
