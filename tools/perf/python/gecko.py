@@ -290,7 +290,9 @@ class GeckoCLI:
             sys.exit(1)
 
         try:
-            self.session = perf.session(perf.data(input_file), sample=self.process_event)
+            # Force kernel DSO resolution for module classification.
+            self.session = perf.session(perf.data(input_file), sample=self.process_event,
+                                        show_kernel_path=True)
         except (OSError, RuntimeError, ValueError) as e:
             print(f"Error opening session: {e}", file=sys.stderr)
             sys.exit(1)
