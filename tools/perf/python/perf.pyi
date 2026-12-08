@@ -353,6 +353,7 @@ class callchain_node:
     symbol: str
     dso: str
     sym_offset: Optional[int]
+    inlined: bool
 
 class callchain:
     """Sequence of callchain frames."""
@@ -488,6 +489,7 @@ class session:
         vmlinux: Optional[str] = None,
         kallsyms: Optional[str] = None,
         symfs: Optional[str] = None,
+        inline: bool = ...,
         max_stack: int = ...
     ) -> None:
         """Initialize a perf session.
@@ -496,6 +498,9 @@ class session:
             data: The perf data file to read.
             sample: Callback for sample events.
             stat: Callback for stat events.
+            inline: Resolve inlined functions in callchains. Defaults to the
+                PERF_SYMBOL_INLINE environment variable set by perf script,
+                otherwise False.
             max_stack: Maximum number of callchain entries to resolve.
                 Defaults to the PERF_MAX_STACK environment variable set by
                 perf script, otherwise 127.

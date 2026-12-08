@@ -159,8 +159,9 @@ if __name__ == "__main__":
     session = None
 
     try:
+        # Drops are reported per function, do not resolve inlined frames.
         session = perf.session(perf.data(args.input), sample=monitor.process_event,
-                               kallsyms=args.kallsyms)
+                               kallsyms=args.kallsyms, inline=False)
         session.process_events()
     except KeyboardInterrupt:
         print("\nStopping trace...")

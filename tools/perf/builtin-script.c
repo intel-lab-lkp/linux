@@ -4538,6 +4538,7 @@ script_found:
 				setenv("PERF_SYMBOL_SYMFS", symbol_conf.symfs, 1);
 			if (script_itrace_opts)
 				setenv("PERF_ITRACE", script_itrace_opts, 1);
+			setenv("PERF_SYMBOL_INLINE", symbol_conf.inline_name ? "1" : "0", 1);
 			snprintf(max_stack_str, sizeof(max_stack_str), "%u", scripting_max_stack);
 			setenv("PERF_MAX_STACK", max_stack_str, 1);
 
