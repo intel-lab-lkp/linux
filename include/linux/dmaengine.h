@@ -1053,6 +1053,9 @@ dmaengine_prep_config_sg(struct dma_chan *chan, struct scatterlist *sgl,
 	if (!chan || !chan->device)
 		return NULL;
 
+	if (!sg_len)
+		return NULL;
+
 	if (chan->device->device_prep_config_sg)
 		return chan->device->device_prep_config_sg(chan, sgl, sg_len,
 				dir, flags, config);
