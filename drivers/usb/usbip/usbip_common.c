@@ -842,6 +842,10 @@ int usbip_recv_xbuff(struct usbip_device *ud, struct urb *urb)
 
 		size = urb->transfer_buffer_length;
 	} else {
+		/* actual_length comes from the server, for either direction */
+		if (urb->actual_length > urb->transfer_buffer_length)
+			goto error;
+
 		/* the direction of urb must be IN. */
 		if (usb_pipeout(urb->pipe))
 			return 0;
