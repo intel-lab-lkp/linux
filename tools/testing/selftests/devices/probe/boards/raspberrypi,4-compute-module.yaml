@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0
+- type: pci-controller
+  dt-mmio: 7d500000
+  devices:
+    - path: "00.0/00.0"
+      name: nvme
