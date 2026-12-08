@@ -9,13 +9,14 @@
  *    Alex Dai <yu.dai@intel.com>
  */
 
+#include <linux/iopoll.h>
+
 #include "gt/intel_gt.h"
 #include "gt/intel_gt_mcr.h"
 #include "gt/intel_gt_regs.h"
 #include "gt/intel_rps.h"
 
 #include "i915_drv.h"
-#include "i915_wait_util.h"
 #include "intel_guc_fw.h"
 #include "intel_guc_print.h"
 
@@ -101,7 +102,7 @@ static int guc_xfer_rsa(struct intel_uc_fw *guc_fw,
  * specified location; then return a boolean indicating whether
  * the value matches either completion or a known failure code.
  *
- * This is used for polling the GuC status in a wait_for()
+ * This is used for polling the GuC status in a poll_timeout_us()
  * loop below.
  */
 static inline bool guc_load_done(struct intel_uncore *uncore, u32 *status, bool *success)
@@ -166,7 +167,7 @@ static int guc_wait_ucode(struct intel_guc *guc)
 	struct intel_gt *gt = guc_to_gt(guc);
 	struct intel_uncore *uncore = gt->uncore;
 	ktime_t before, after, delta;
-	bool success;
+	bool success, done;
 	u32 status;
 	int ret, count;
 	u64 delta_ms;
@@ -193,12 +194,13 @@ static int guc_wait_ucode(struct intel_guc *guc)
 	 * the requested frequency not being granted and thus the firmware
 	 * load is attempted at minimum frequency. That can lead to load times
 	 * in the seconds range. However, there is a limit on how long an
-	 * individual wait_for() can wait. So wrap it in a loop.
+	 * individual poll_timeout_us() can wait. So wrap it in a loop.
 	 */
 	before_freq = intel_rps_read_actual_frequency(&gt->rps);
 	before = ktime_get();
 	for (count = 0; count < GUC_LOAD_RETRY_LIMIT; count++) {
-		ret = wait_for(guc_load_done(uncore, &status, &success), 1000);
+		ret = poll_timeout_us(done = guc_load_done(uncore, &status, &success),
+				      done, 1000, 1000 * 1000, false);
 		if (!ret || !success)
 			break;
 
