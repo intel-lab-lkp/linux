@@ -218,6 +218,9 @@ do_entArith(unsigned long summary, unsigned long write_mask,
 /* What handle_entIF() overwrites an unimplemented CALL_PAL WTINT with. */
 #define WTINT_EMULATED	0x47e01400	/* mov 0,$0 */
 
+/* Set once handle_entIF() has had to emulate CALL_PAL WTINT. */
+bool alpha_wtint_missing;
+
 static void
 handle_entIF(unsigned long type, struct pt_regs *regs)
 {
@@ -250,6 +253,7 @@ handle_entIF(unsigned long type, struct pt_regs *regs)
 					WRITE_ONCE(*pinsn, WTINT_EMULATED);
 				imb();
 				regs->r0 = 0;
+				alpha_wtint_missing = true;
 				return;
 			}
 		}
