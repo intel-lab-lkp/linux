@@ -137,6 +137,8 @@ attribute-sets:
         name: threads
         type: u32
         multi-attr: true
+        checks:
+          max: s32-max
       -
         name: gracetime
         type: u32
