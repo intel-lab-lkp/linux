@@ -526,14 +526,15 @@ static struct i2c_adapter *dw_hdmi_i2c_adapter(struct dw_hdmi *hdmi)
 	strscpy(adap->name, "DesignWare HDMI", sizeof(adap->name));
 	i2c_set_adapdata(adap, hdmi);
 
+	hdmi->i2c = i2c;
+
 	ret = i2c_add_adapter(adap);
 	if (ret) {
 		dev_warn(hdmi->dev, "cannot add %s I2C adapter\n", adap->name);
+		hdmi->i2c = NULL;
 		devm_kfree(hdmi->dev, i2c);
 		return ERR_PTR(ret);
 	}
-
-	hdmi->i2c = i2c;
 
 	dev_info(hdmi->dev, "registered %s I2C bus driver\n", adap->name);
 
