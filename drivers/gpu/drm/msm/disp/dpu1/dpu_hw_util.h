@@ -29,7 +29,13 @@
 	((uint32_t)((MS_TICKS_IN_SEC * XO_CLK_RATE)/(MDP_TICK_COUNT * fps)))
 
 extern const struct dpu_csc_cfg dpu_csc_YUV2RGB_601L;
+extern const struct dpu_csc_cfg dpu_csc_YUV2RGB_601FR;
+extern const struct dpu_csc_cfg dpu_csc_YUV2RGB_709L;
+extern const struct dpu_csc_cfg dpu_csc_YUV2RGB_709FR;
 extern const struct dpu_csc_cfg dpu_csc10_YUV2RGB_601L;
+extern const struct dpu_csc_cfg dpu_csc10_YUV2RGB_601FR;
+extern const struct dpu_csc_cfg dpu_csc10_YUV2RGB_709L;
+extern const struct dpu_csc_cfg dpu_csc10_YUV2RGB_709FR;
 extern const struct dpu_csc_cfg dpu_csc10_rgb2yuv_601l;
 
 /*
