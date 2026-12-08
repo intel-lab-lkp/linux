@@ -3,6 +3,7 @@
  * Copyright © 2021 Intel Corporation
  */
 
+#include <linux/iopoll.h>
 #include <linux/string_helpers.h>
 
 #include <drm/drm_cache.h>
@@ -13,7 +14,6 @@
 
 #include "i915_drv.h"
 #include "i915_reg.h"
-#include "i915_wait_util.h"
 #include "intel_guc_print.h"
 #include "intel_guc_slpc.h"
 
@@ -347,6 +347,7 @@ static int slpc_reset(struct intel_guc_slpc *slpc)
 {
 	struct intel_guc *guc = slpc_to_guc(slpc);
 	u32 offset = intel_guc_ggtt_offset(guc, slpc->vma);
+	bool running;
 	int ret;
 
 	ret = guc_action_slpc_reset(guc, offset);
@@ -357,7 +358,8 @@ static int slpc_reset(struct intel_guc_slpc *slpc)
 	}
 
 	if (!ret) {
-		if (wait_for(slpc_is_running(slpc), SLPC_RESET_TIMEOUT_MS)) {
+		if (poll_timeout_us(running = slpc_is_running(slpc), running, 50,
+				    SLPC_RESET_TIMEOUT_MS * 1000, false)) {
 			guc_probe_error(guc, "SLPC not enabled! State = %s\n",
 					slpc_get_state_string(slpc));
 			return -EIO;
