@@ -1194,7 +1194,7 @@ static int dl_seq_show_v2(struct seq_file *s, void *v)
 	if (!hlist_empty(&htable->hash[*bucket])) {
 		hlist_for_each_entry(ent, &htable->hash[*bucket], node)
 			if (dl_seq_real_show_v2(ent, htable->family, s))
-				return -1;
+				return 0;
 	}
 	return 0;
 }
@@ -1208,7 +1208,7 @@ static int dl_seq_show_v1(struct seq_file *s, void *v)
 	if (!hlist_empty(&htable->hash[*bucket])) {
 		hlist_for_each_entry(ent, &htable->hash[*bucket], node)
 			if (dl_seq_real_show_v1(ent, htable->family, s))
-				return -1;
+				return 0;
 	}
 	return 0;
 }
@@ -1222,7 +1222,7 @@ static int dl_seq_show(struct seq_file *s, void *v)
 	if (!hlist_empty(&htable->hash[*bucket])) {
 		hlist_for_each_entry(ent, &htable->hash[*bucket], node)
 			if (dl_seq_real_show(ent, htable->family, s))
-				return -1;
+				return 0;
 	}
 	return 0;
 }
