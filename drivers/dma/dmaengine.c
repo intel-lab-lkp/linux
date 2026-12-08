@@ -64,6 +64,7 @@ static DEFINE_IDA(dma_ida);
 static LIST_HEAD(dma_device_list);
 static long dmaengine_ref_count;
 static struct workqueue_struct *dmaengine_bh_wq;
+static struct workqueue_struct *dmaengine_bh_hi_wq;
 
 /* --- debugfs implementation --- */
 #ifdef CONFIG_DEBUG_FS
@@ -1470,19 +1471,24 @@ static void dmaengine_destroy_unmap_pool(void)
 
 static void dmaengine_destroy_bh_wq(void)
 {
-	if (!dmaengine_bh_wq)
-		return;
+	if (dmaengine_bh_hi_wq) {
+		destroy_workqueue(dmaengine_bh_hi_wq);
+		dmaengine_bh_hi_wq = NULL;
+	}
 
-	destroy_workqueue(dmaengine_bh_wq);
-	dmaengine_bh_wq = NULL;
+	if (dmaengine_bh_wq) {
+		destroy_workqueue(dmaengine_bh_wq);
+		dmaengine_bh_wq = NULL;
+	}
 }
 
-static bool dmaengine_queue_bh_work(struct work_struct *work)
+static bool dmaengine_queue_bh_work(struct workqueue_struct *wq,
+				    struct work_struct *work)
 {
-	if (WARN_ON(!dmaengine_bh_wq))
+	if (WARN_ON(!wq))
 		return false;
 
-	return queue_work(dmaengine_bh_wq, work);
+	return queue_work(wq, work);
 }
 
 static void dma_chan_bh_run(struct dma_chan *chan)
@@ -1517,9 +1523,28 @@ bool dmaengine_schedule_bh(struct dma_chan *chan)
 	if (WARN_ON(!chan->bh_work_initialized))
 		return false;
 
-	return dmaengine_queue_bh_work(&chan->bh_work);
+	return dmaengine_queue_bh_work(dmaengine_bh_wq, &chan->bh_work);
 }
 EXPORT_SYMBOL_GPL(dmaengine_schedule_bh);
+
+/**
+ * dmaengine_schedule_bh_hi - schedule the channel BH at high priority
+ * @chan: channel whose BH was set up with dmaengine_init_bh()
+ *
+ * Like dmaengine_schedule_bh(), but the callback runs from HI_SOFTIRQ,
+ * ahead of other softirq work. This is the counterpart of
+ * tasklet_hi_schedule() for timing critical completion paths.
+ *
+ * Return: %true if the BH was queued, %false if it was already pending.
+ */
+bool dmaengine_schedule_bh_hi(struct dma_chan *chan)
+{
+	if (WARN_ON(!chan->bh_work_initialized))
+		return false;
+
+	return dmaengine_queue_bh_work(dmaengine_bh_hi_wq, &chan->bh_work);
+}
+EXPORT_SYMBOL_GPL(dmaengine_schedule_bh_hi);
 
 void dmaengine_kill_bh(struct dma_chan *chan)
 {
@@ -1749,6 +1774,13 @@ static int __init dma_bus_init(void)
 					  WQ_BH | WQ_PERCPU, 0);
 	if (!dmaengine_bh_wq)
 		return -ENOMEM;
+
+	dmaengine_bh_hi_wq = alloc_workqueue("dmaengine_bh_hi",
+					     WQ_BH | WQ_HIGHPRI | WQ_PERCPU, 0);
+	if (!dmaengine_bh_hi_wq) {
+		err = -ENOMEM;
+		goto err_destroy_wq;
+	}
 
 	err = dmaengine_init_unmap_pool();
 	if (err)

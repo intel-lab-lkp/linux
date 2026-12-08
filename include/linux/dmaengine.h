@@ -1983,6 +1983,7 @@ void dma_release_channel(struct dma_chan *chan);
 int dma_get_slave_caps(struct dma_chan *chan, struct dma_slave_caps *caps);
 void dmaengine_init_bh(struct dma_chan *chan, dmaengine_bh_work_fn fn);
 bool dmaengine_schedule_bh(struct dma_chan *chan);
+bool dmaengine_schedule_bh_hi(struct dma_chan *chan);
 void dmaengine_kill_bh(struct dma_chan *chan);
 #else
 static inline struct dma_chan *dma_find_channel(enum dma_transaction_type tx_type)
@@ -2038,6 +2039,11 @@ static inline void dmaengine_init_bh(struct dma_chan *chan,
 }
 
 static inline bool dmaengine_schedule_bh(struct dma_chan *chan)
+{
+	return false;
+}
+
+static inline bool dmaengine_schedule_bh_hi(struct dma_chan *chan)
 {
 	return false;
 }
