@@ -3,8 +3,9 @@
  * Copyright © 2022 Intel Corporation
  */
 
+#include <linux/iopoll.h>
+
 #include "i915_drv.h"
-#include "i915_wait_util.h"
 #include "intel_gt.h"
 #include "intel_gt_mcr.h"
 #include "intel_gt_print.h"
@@ -328,6 +329,7 @@ void intel_gt_mcr_lock(struct intel_gt *gt, unsigned long *flags)
 	__acquires(&gt->mcr_lock)
 {
 	unsigned long __flags;
+	u32 val;
 	int err = 0;
 
 	lockdep_assert_not_held(&gt->uncore->lock);
@@ -353,8 +355,9 @@ void intel_gt_mcr_lock(struct intel_gt *gt, unsigned long *flags)
 		 */
 		intel_uncore_forcewake_get(gt->uncore, FORCEWAKE_GT);
 
-		err = wait_for(intel_uncore_read_fw(gt->uncore,
-						    MTL_STEER_SEMAPHORE) == 0x1, 100);
+		err = poll_timeout_us(val = intel_uncore_read_fw(gt->uncore,
+								 MTL_STEER_SEMAPHORE),
+				      val == 0x1, 50, 100 * 1000, false);
 	}
 
 	/*
@@ -848,11 +851,13 @@ int intel_gt_mcr_wait_for_reg(struct intel_gt *gt,
 			      unsigned int fast_timeout_us,
 			      unsigned int slow_timeout_ms)
 {
+	u32 val;
 	int ret;
 
 	lockdep_assert_not_held(&gt->mcr_lock);
 
-#define done ((intel_gt_mcr_read_any(gt, reg) & mask) == value)
+#define read_reg (val = intel_gt_mcr_read_any(gt, reg))
+#define done ((val & mask) == value)
 
 	/* Catch any overuse of this function */
 	might_sleep_if(slow_timeout_ms);
@@ -861,10 +866,13 @@ int intel_gt_mcr_wait_for_reg(struct intel_gt *gt,
 
 	ret = -ETIMEDOUT;
 	if (fast_timeout_us && fast_timeout_us <= 20000)
-		ret = _wait_for_atomic(done, fast_timeout_us, 0);
+		ret = poll_timeout_us_atomic(read_reg, done, 1, fast_timeout_us, false);
 	if (ret && slow_timeout_ms)
-		ret = wait_for(done, slow_timeout_ms);
+		ret = poll_timeout_us(read_reg, done,
+				      min_t(unsigned int, slow_timeout_ms * 10, 1000),
+				      slow_timeout_ms * 1000, false);
 
 	return ret;
 #undef done
+#undef read_reg
 }
