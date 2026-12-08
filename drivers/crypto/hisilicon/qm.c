@@ -3839,6 +3839,9 @@ static int hisi_qm_sort_devices(int node, struct list_head *head,
 	LIST_HEAD(full_list);
 
 	list_for_each_entry(qm, &qm_list->list, list) {
+		if (!hisi_qm_supports_hw_algs(qm))
+			continue;
+
 		dev = &qm->pdev->dev;
 
 		dev_node = dev_to_node(dev);
@@ -5473,7 +5476,7 @@ int hisi_qm_alg_register(struct hisi_qm *qm, struct hisi_qm_list *qm_list, int g
 {
 	struct device *dev = &qm->pdev->dev;
 
-	if (qm->ver <= QM_HW_V2 && qm->use_sva) {
+	if (!hisi_qm_supports_hw_algs(qm)) {
 		dev_info(dev, "HW V2 not both use uacce sva mode and hardware crypto algs.\n");
 		return 0;
 	}
@@ -5497,7 +5500,7 @@ EXPORT_SYMBOL_GPL(hisi_qm_alg_register);
  */
 void hisi_qm_alg_unregister(struct hisi_qm *qm, struct hisi_qm_list *qm_list, int guard)
 {
-	if (qm->ver <= QM_HW_V2 && qm->use_sva)
+	if (!hisi_qm_supports_hw_algs(qm))
 		return;
 
 	if (qm->qp_num < guard)
