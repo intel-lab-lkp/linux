@@ -336,6 +336,73 @@ test_inject_known_build_ids() {
 	echo "Override injected build ids from a list [Success]"
 }
 
+test_list_options() {
+	echo "Check perf list options"
+	local dir="${workdir}/list"
+	local plain="${dir}/plain.txt"
+	local unit="${dir}/unit.txt"
+	local details="${dir}/details.txt"
+	local deprecated="${dir}/deprecated.txt"
+
+	mkdir -p "${dir}" || { fail "list: cannot create ${dir}"; return; }
+
+	if ! perf list > "${plain}" 2>/dev/null || [ ! -s "${plain}" ]; then
+		echo "[Skip] list: perf list produced no events"
+		return
+	fi
+
+	# --unit lists a single PMU.  The software PMU is part of perf, so
+	# it is available on every architecture.
+	if ! perf list --unit software > "${unit}" 2>/dev/null; then
+		fail "list: perf list --unit software failed"
+		return
+	fi
+	if ! grep -qx '  task-clock' "${unit}"; then
+		fail "list: task-clock is not listed for the software PMU"
+		return
+	fi
+	if grep 'Unit: ' "${unit}" | grep -qv 'Unit: software'; then
+		fail "list: --unit software printed an event from another unit"
+		return
+	fi
+
+	# --details prints the encoding used internally by each event, which
+	# the default listing does not show.  task-clock is a software event
+	# built into perf, so its encoding is seen on every architecture.
+	perf list --details > "${details}" 2>/dev/null ||
+		{ fail "list: perf list --details failed"; return; }
+
+	if ! grep -qx '        software/config=1/' "${details}"; then
+		fail "list: --details did not print the task-clock encoding"
+		return
+	fi
+	if grep -qF '        software/config=1/' "${plain}"; then
+		fail "list: the default listing printed event details"
+		return
+	fi
+	if ! grep -qx '  task-clock' "${plain}"; then
+		fail "list: task-clock is missing from the default listing"
+		return
+	fi
+
+	# --deprecated adds the events hidden from the default listing.
+	perf list --deprecated > "${deprecated}" 2>/dev/null ||
+		{ fail "list: perf list --deprecated failed"; return; }
+
+	sed '/^$/d' "${plain}" | sort > "${dir}/plain.sorted"
+	sed '/^$/d' "${deprecated}" | sort > "${dir}/deprecated.sorted"
+
+	if comm -23 "${dir}/plain.sorted" "${dir}/deprecated.sorted" | grep -q .; then
+		fail "list: --deprecated lost events from the default listing"
+		return
+	fi
+	if ! comm -13 "${dir}/plain.sorted" "${dir}/deprecated.sorted" | grep -q .; then
+		echo "list: note: no deprecated events on this system"
+	fi
+
+	echo "Check perf list options [Success]"
+}
+
 test_archive() {
 	echo "Archive a userspace workload recording"
 	local dir="${workdir}/archive"
@@ -387,6 +454,7 @@ test_buildid_list_hits
 test_buildid_list_kernel_maps
 test_inject_build_ids
 test_inject_known_build_ids
+test_list_options
 
 cleanup
 exit ${err}
