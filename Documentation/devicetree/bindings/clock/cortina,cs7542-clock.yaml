@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/clock/cortina,cs7542-clock.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Cortina Systems CS7542 clocks
+
+maintainers:
+  - Fil Dunsky <filipp.dunsky@gmail.com>
+
+description:
+  The clock controller is part of the CS7542 global control block. It
+  provides the APB, CPU and AXI rates selected by the boot straps.
+  The output identifiers are defined in
+  dt-bindings/clock/cortina,cs7542-clock.h.
+
+properties:
+  $nodename:
+    const: clock-controller
+
+  compatible:
+    const: cortina,cs7542-clock
+
+  "#clock-cells":
+    const: 1
+
+required:
+  - compatible
+  - "#clock-cells"
+
+additionalProperties: false
