@@ -1808,15 +1808,14 @@ static int vdec_probe(struct platform_device *pdev)
 	vdev->vfl_dir = VFL_DIR_M2M;
 	vdev->v4l2_dev = &core->v4l2_dev;
 	vdev->device_caps = V4L2_CAP_VIDEO_M2M_MPLANE | V4L2_CAP_STREAMING;
+	video_set_drvdata(vdev, core);
+	core->vdev_dec = vdev;
+	core->dev_dec = dev;
 
 	ret = video_register_device(vdev, VFL_TYPE_VIDEO, -1);
 	if (ret)
 		goto err_vdev_release;
 
-	core->vdev_dec = vdev;
-	core->dev_dec = dev;
-
-	video_set_drvdata(vdev, core);
 	pm_runtime_set_autosuspend_delay(dev, 2000);
 	pm_runtime_use_autosuspend(dev);
 	pm_runtime_enable(dev);
@@ -1824,6 +1823,8 @@ static int vdec_probe(struct platform_device *pdev)
 	return 0;
 
 err_vdev_release:
+	core->vdev_dec = NULL;
+	core->dev_dec = NULL;
 	video_device_release(vdev);
 	return ret;
 }
