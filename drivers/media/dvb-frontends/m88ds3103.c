@@ -1375,6 +1375,22 @@ warm:
 	/* warm state */
 	dev->warm = true;
 
+	/* Re-enable TS output: m88ds3103_sleep() sets the MPEG output pins to
+	 * high impedance (CTRL_14, register 0x27, bit 0 MPEG_HIMP = 0) and the
+	 * warm init path never restores them. After a suspend/sleep cycle the
+	 * demod locks again but delivers no TS until a cold re-init (module
+	 * reload / USB replug) boots the firmware anew.
+	 * M88RS6000 uses register 0x29 and M88DS3103C configures its TS
+	 * interface differently, so only touch 0x27 on the plain M88DS3103(B)
+	 */
+
+	if (dev->chip_id != M88RS6000_CHIP_ID &&
+	    dev->chip_id != M88DS3103C_CHIP_ID) {
+		ret = m88ds3103_update_bits(dev, 0x27, 0x01, 0x01);
+		if (ret)
+			goto err;
+	}
+
 	/* init stats here in order signal app which stats are supported */
 	c->cnr.len = 1;
 	c->cnr.stat[0].scale = FE_SCALE_NOT_AVAILABLE;
