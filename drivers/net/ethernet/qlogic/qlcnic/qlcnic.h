@@ -1069,6 +1069,7 @@ struct qlcnic_ipaddr {
 
 struct qlcnic_filter {
 	struct hlist_node fnode;
+	struct rcu_head rcu;
 	u8 faddr[ETH_ALEN];
 	u16 vlan_id;
 	unsigned long ftime;

@@ -650,7 +650,7 @@ void qlcnic_prune_lb_filters(struct qlcnic_adapter *adapter)
 				adapter->fhash.fnum--;
 				hlist_del(&tmp_fil->fnode);
 				spin_unlock_bh(&adapter->mac_learn_lock);
-				kfree(tmp_fil);
+				kfree_rcu(tmp_fil, rcu);
 			}
 		}
 	}
@@ -665,7 +665,7 @@ void qlcnic_prune_lb_filters(struct qlcnic_adapter *adapter)
 				adapter->rx_fhash.fnum--;
 				hlist_del(&tmp_fil->fnode);
 				spin_unlock_bh(&adapter->rx_mac_learn_lock);
-				kfree(tmp_fil);
+				kfree_rcu(tmp_fil, rcu);
 			}
 		}
 	}
@@ -692,7 +692,7 @@ void qlcnic_delete_lb_filters(struct qlcnic_adapter *adapter)
 			adapter->fhash.fnum--;
 			hlist_del(&tmp_fil->fnode);
 			spin_unlock_bh(&adapter->mac_learn_lock);
-			kfree(tmp_fil);
+			kfree_rcu(tmp_fil, rcu);
 		}
 	}
 }
