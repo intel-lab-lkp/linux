@@ -8,6 +8,7 @@
 #define _UAPI_LINUX_RUNFD_H
 
 #include <linux/ioctl.h>
+#include <linux/types.h>
 
 /**
  * enum runfd_flags - Flags for runfd()
@@ -54,5 +55,18 @@ enum runfd_flags {
  * holds the run's namespace set.
  */
 #define RUNFD_SHARE_NSFD	_IO(RUNFD_IOCTL_MAGIC, 0x02)
+
+/**
+ * DOC: RUNFD_GET_EXIT_STATUS
+ *
+ * ``ioctl(run_fd, RUNFD_GET_EXIT_STATUS, &status)`` stores init's exit
+ * status in a ``__u32``, encoded as for waitpid(2). It does not reap init
+ * or consume the status. The caller must be in an ancestor active PID
+ * namespace (including the run's own), otherwise it fails with ``-EXDEV``.
+ *
+ * Returns ``-EAGAIN`` until PID namespace teardown is complete. Use poll(2)
+ * to wait for ``POLLHUP`` before querying the status.
+ */
+#define RUNFD_GET_EXIT_STATUS	_IOR(RUNFD_IOCTL_MAGIC, 0x03, __u32)
 
 #endif /* _UAPI_LINUX_RUNFD_H */
