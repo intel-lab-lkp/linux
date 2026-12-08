@@ -30,19 +30,30 @@ ga102_acr_wpr_patch(struct nvkm_acr *acr, s64 adjust)
 	struct wpr_header_v2 hdr;
 	struct lsb_header_v2 *lsb;
 	struct nvkm_acr_lsfw *lsfw;
+	u64 size = nvkm_memory_size(acr->wpr);
 	u32 offset = 0;
 
 	lsb = kvmalloc_obj(*lsb);
 	if (!lsb)
 		return -ENOMEM;
 
-	do {
+	while ((u64)offset + sizeof(hdr) <= size) {
 		nvkm_robj(acr->wpr, offset, &hdr, sizeof(hdr));
 		wpr_header_v2_dump(&acr->subdev, &hdr);
+		if (hdr.wpr.falcon_id == WPR_HEADER_V1_FALCON_ID_INVALID) {
+			kvfree(lsb);
+			return 0;
+		}
 
 		list_for_each_entry(lsfw, &acr->lsfw, head) {
 			if (lsfw->id != hdr.wpr.falcon_id)
 				continue;
+
+			if ((u64)hdr.wpr.lsb_offset + sizeof(*lsb) > size) {
+				nvkm_error(&acr->subdev, "LSB header out of bounds\n");
+				kvfree(lsb);
+				return -EINVAL;
+			}
 
 			nvkm_robj(acr->wpr, hdr.wpr.lsb_offset, lsb, sizeof(*lsb));
 			lsb_header_v2_dump(&acr->subdev, lsb);
@@ -52,10 +63,11 @@ ga102_acr_wpr_patch(struct nvkm_acr *acr, s64 adjust)
 		}
 
 		offset += sizeof(hdr);
-	} while (hdr.wpr.falcon_id != WPR_HEADER_V1_FALCON_ID_INVALID);
+	}
 
 	kvfree(lsb);
-	return 0;
+	nvkm_error(&acr->subdev, "WPR header missing terminator\n");
+	return -EINVAL;
 }
 
 static int

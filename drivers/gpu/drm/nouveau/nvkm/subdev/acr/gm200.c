@@ -68,15 +68,23 @@ gm200_acr_wpr_patch(struct nvkm_acr *acr, s64 adjust)
 	struct wpr_header hdr;
 	struct lsb_header lsb;
 	struct nvkm_acr_lsf *lsfw;
+	u64 size = nvkm_memory_size(acr->wpr);
 	u32 offset = 0;
 
-	do {
+	while ((u64)offset + sizeof(hdr) <= size) {
 		nvkm_robj(acr->wpr, offset, &hdr, sizeof(hdr));
 		wpr_header_dump(subdev, &hdr);
+		if (hdr.falcon_id == WPR_HEADER_V0_FALCON_ID_INVALID)
+			return 0;
 
 		list_for_each_entry(lsfw, &acr->lsfw, head) {
 			if (lsfw->id != hdr.falcon_id)
 				continue;
+
+			if ((u64)hdr.lsb_offset + sizeof(lsb) > size) {
+				nvkm_error(subdev, "LSB header out of bounds\n");
+				return -EINVAL;
+			}
 
 			nvkm_robj(acr->wpr, hdr.lsb_offset, &lsb, sizeof(lsb));
 			lsb_header_dump(subdev, &lsb);
@@ -85,9 +93,10 @@ gm200_acr_wpr_patch(struct nvkm_acr *acr, s64 adjust)
 			break;
 		}
 		offset += sizeof(hdr);
-	} while (hdr.falcon_id != WPR_HEADER_V0_FALCON_ID_INVALID);
+	}
 
-	return 0;
+	nvkm_error(subdev, "WPR header missing terminator\n");
+	return -EINVAL;
 }
 
 void
