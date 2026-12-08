@@ -287,24 +287,32 @@ do {									\
 #define get_user	__get_user
 
 /*
- * We must not call into the scheduler between __mte_enable_tco_async() and
- * __mte_disable_tco_async(). As `dst` and `src` may contain blocking
- * functions, we must evaluate these outside of the critical section.
+ * We must not call into the scheduler between setting and clearing TCO.
+ * As `dst` and `src` may contain blocking functions, we must evaluate
+ * these outside of the critical section.
  */
 #define __get_kernel_nofault(dst, src, type, err_label)			\
 do {									\
-	__label__ __gkn_label;						\
+	__label__ __gkn_label, __gkn_label_tco;				\
 	__typeof__(dst) __gkn_dst = (dst);				\
 	__typeof__(src) __gkn_src = (src);				\
 	type __gkn_val;							\
-	__mte_enable_tco_async();					\
-	__raw_get_mem("ldr", __gkn_val,					\
-		      (__force type *)(__gkn_src), __gkn_label, K);	\
-	__mte_disable_tco_async();					\
+	if (system_uses_mte_async_or_asymm_mode()) {			\
+		asm volatile(SET_PSTATE_TCO(1) ::: "memory");		\
+		__raw_get_mem("ldr", __gkn_val,				\
+			      (__force type *)(__gkn_src),		\
+			      __gkn_label_tco, K);			\
+		asm volatile(SET_PSTATE_TCO(0) ::: "memory");		\
+	} else {							\
+		__raw_get_mem("ldr", __gkn_val,				\
+			      (__force type *)(__gkn_src),		\
+			      __gkn_label, K);				\
+	}								\
 	*((type *)(__gkn_dst)) = __gkn_val;				\
 	break;								\
+__gkn_label_tco:							\
+	asm volatile(SET_PSTATE_TCO(0) ::: "memory");			\
 __gkn_label:								\
-	__mte_disable_tco_async();					\
 	goto err_label;							\
 } while (0)
 
@@ -383,23 +391,31 @@ do {									\
 #define put_user	__put_user
 
 /*
- * We must not call into the scheduler between __mte_enable_tco_async() and
- * __mte_disable_tco_async(). As `dst` and `src` may contain blocking
- * functions, we must evaluate these outside of the critical section.
+ * We must not call into the scheduler between setting and clearing TCO.
+ * As `dst` and `src` may contain blocking functions, we must evaluate
+ * these outside of the critical section.
  */
 #define __put_kernel_nofault(dst, src, type, err_label)			\
 do {									\
-	__label__ __pkn_err;						\
+	__label__ __pkn_err, __pkn_err_tco;				\
 	__typeof__(dst) __pkn_dst = (dst);				\
 	__typeof__(src) __pkn_src = (src);				\
 	type __pkn_val = *((type *)(__pkn_src));			\
-	__mte_enable_tco_async();					\
-	__raw_put_mem("str",  __pkn_val,				\
-		      (__force type *)(__pkn_dst), __pkn_err, K);	\
-	__mte_disable_tco_async();					\
+	if (system_uses_mte_async_or_asymm_mode()) {			\
+		asm volatile(SET_PSTATE_TCO(1) ::: "memory");		\
+		__raw_put_mem("str", __pkn_val,				\
+			      (__force type *)(__pkn_dst),		\
+			      __pkn_err_tco, K);			\
+		asm volatile(SET_PSTATE_TCO(0) ::: "memory");		\
+	} else {							\
+		__raw_put_mem("str", __pkn_val,				\
+			      (__force type *)(__pkn_dst),		\
+			      __pkn_err, K);				\
+	}								\
 	break;								\
+__pkn_err_tco:								\
+	asm volatile(SET_PSTATE_TCO(0) ::: "memory");			\
 __pkn_err:								\
-	__mte_disable_tco_async();					\
 	goto err_label;							\
 } while(0)
 

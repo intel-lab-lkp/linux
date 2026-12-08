@@ -10,6 +10,9 @@
 #include <linux/bitops.h>
 #include <linux/wordpart.h>
 
+#include <asm/mte-kasan.h>
+#include <asm/sysreg.h>
+
 struct word_at_a_time {
 	const unsigned long one_bits, high_bits;
 };
@@ -41,11 +44,9 @@ static inline unsigned long zero_bytemask(unsigned long bits)
  * and the next page not being mapped, take the exception and
  * return zeroes in the non-existing part.
  */
-static inline unsigned long load_unaligned_zeropad(const void *addr)
+static __always_inline unsigned long __load_unaligned_zeropad(const void *addr)
 {
 	unsigned long ret;
-
-	__mte_enable_tco_async();
 
 	/* Load word from unaligned pointer addr */
 	asm(
@@ -55,9 +56,22 @@ static inline unsigned long load_unaligned_zeropad(const void *addr)
 	: "=&r" (ret)
 	: "r" (addr), "Q" (*(unsigned long *)addr));
 
-	__mte_disable_tco_async();
-
 	return ret;
+}
+
+static inline unsigned long load_unaligned_zeropad(const void *addr)
+{
+	unsigned long ret;
+
+	/* We handle synchronous exceptions so only use TCO in non-sync MTE. */
+	if (system_uses_mte_async_or_asymm_mode()) {
+		asm volatile(SET_PSTATE_TCO(1) ::: "memory");
+		ret = __load_unaligned_zeropad(addr);
+		asm volatile(SET_PSTATE_TCO(0) ::: "memory");
+		return ret;
+	}
+
+	return __load_unaligned_zeropad(addr);
 }
 
 #endif /* __ASM_WORD_AT_A_TIME_H */
