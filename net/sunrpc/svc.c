@@ -1504,6 +1504,16 @@ void svc_stat_free_counts(struct svc_stat *statp)
 }
 EXPORT_SYMBOL_GPL(svc_stat_free_counts);
 
+static void svc_truncate_reply_to_accept_stat(struct svc_rqst *rqstp)
+{
+	struct xdr_stream *xdr = &rqstp->rq_res_stream;
+	size_t len = (u8 *)(rqstp->rq_accept_statp + 1) -
+		     (u8 *)rqstp->rq_res.head[0].iov_base;
+
+	/* Discard the unused RPCSEC_GSS body words on error replies. */
+	xdr_truncate_encode(xdr, len);
+}
+
 /*
  * Common routine for processing the RPC request.
  */
@@ -1516,7 +1526,6 @@ svc_process_common(struct svc_rqst *rqstp)
 	struct svc_serv		*serv = rqstp->rq_server;
 	struct svc_process_info process;
 	enum svc_auth_status	auth_res;
-	unsigned int		aoffset;
 	int			pr, rc;
 	__be32			*p;
 
@@ -1603,8 +1612,6 @@ svc_process_common(struct svc_rqst *rqstp)
 		serv->sv_stats->rpccnt++;
 	trace_svc_process(rqstp, progp->pg_name);
 
-	aoffset = xdr_stream_pos(xdr);
-
 	/* un-reserve some of the out-queue now that we have a
 	 * better idea of reply size
 	 */
@@ -1621,7 +1628,7 @@ svc_process_common(struct svc_rqst *rqstp)
 		goto err_bad_auth;
 
 	if (*rqstp->rq_accept_statp != rpc_success)
-		xdr_truncate_encode(xdr, aoffset);
+		svc_truncate_reply_to_accept_stat(rqstp);
 
 	if (procp->pc_encode == NULL)
 		goto dropit;
@@ -1676,6 +1683,7 @@ err_bad_prog:
 	if (serv->sv_stats)
 		serv->sv_stats->rpcbadfmt++;
 	*rqstp->rq_accept_statp = rpc_prog_unavail;
+	svc_truncate_reply_to_accept_stat(rqstp);
 	goto sendit;
 
 err_bad_vers:
@@ -1685,11 +1693,8 @@ err_bad_vers:
 	if (serv->sv_stats)
 		serv->sv_stats->rpcbadfmt++;
 	*rqstp->rq_accept_statp = rpc_prog_mismatch;
+	svc_truncate_reply_to_accept_stat(rqstp);
 
-	/*
-	 * svc_authenticate() has already added the verifier and
-	 * advanced the stream just past rq_accept_statp.
-	 */
 	xdr_stream_encode_u32(xdr, process.mismatch.lovers);
 	xdr_stream_encode_u32(xdr, process.mismatch.hivers);
 	goto sendit;
@@ -1700,6 +1705,7 @@ err_bad_proc:
 	if (serv->sv_stats)
 		serv->sv_stats->rpcbadfmt++;
 	*rqstp->rq_accept_statp = rpc_proc_unavail;
+	svc_truncate_reply_to_accept_stat(rqstp);
 	goto sendit;
 }
 
