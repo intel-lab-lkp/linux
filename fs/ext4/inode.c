@@ -4882,7 +4882,7 @@ out_handle:
 
 static int ext4_block_iomap_zero_range(struct inode *inode, loff_t from,
 				       loff_t length, bool *did_zero,
-				       bool *zero_written)
+				       bool *zero_written, bool nosigcheck)
 {
 	int ret;
 
@@ -4904,9 +4904,14 @@ static int ext4_block_iomap_zero_range(struct inode *inode, loff_t from,
 		WARN_ON_ONCE(!inode_is_locked(inode) &&
 			!rwsem_is_locked(&inode->i_mapping->invalidate_lock));
 
-	ret = iomap_zero_range(inode, from, length, did_zero,
-			       ext4_iomap_zero_next, &ext4_iomap_write_ops,
-			       NULL);
+	if (nosigcheck)
+		ret = iomap_zero_range_nosigcheck(inode, from, length, did_zero,
+						  ext4_iomap_zero_next,
+						  &ext4_iomap_write_ops, NULL);
+	else
+		ret = iomap_zero_range(inode, from, length, did_zero,
+				       ext4_iomap_zero_next,
+				       &ext4_iomap_write_ops, NULL);
 	if (ret)
 		return ret;
 
@@ -4930,7 +4935,7 @@ static int ext4_block_iomap_zero_range(struct inode *inode, loff_t from,
  */
 static int ext4_block_zero_range(struct inode *inode,
 				 loff_t from, loff_t length, bool *did_zero,
-				 bool *zero_written)
+				 bool *zero_written, bool nosigcheck)
 {
 	unsigned blocksize = inode->i_sb->s_blocksize;
 	unsigned int max = blocksize - (from & (blocksize - 1));
@@ -4950,7 +4955,8 @@ static int ext4_block_zero_range(struct inode *inode,
 							did_zero);
 	} else if (ext4_inode_buffered_iomap(inode)) {
 		return ext4_block_iomap_zero_range(inode, from, length,
-						   did_zero, zero_written);
+						   did_zero, zero_written,
+						   nosigcheck);
 	}
 	return ext4_block_do_zero_range(inode, from, length, did_zero,
 					zero_written);
@@ -5080,8 +5086,14 @@ int ext4_iomap_sync_zeroed_eof(struct inode *inode, loff_t offset, loff_t end)
  * This required during truncate up and performing append writes. We need
  * to physically zero the tail end of that block so it doesn't yield old
  * data if the file is grown.
+ *
+ * ext4_truncate() passes @nosigcheck after a truncate-down has recorded
+ * the new size (and, with a journal, the orphan), and for its other
+ * callers: iomap_write_begin() then skips its check for a pending fatal
+ * signal, so that check can't fail the zeroing with -EINTR.
  */
-int ext4_block_zero_eof(struct inode *inode, loff_t from, loff_t end)
+static int __ext4_block_zero_eof(struct inode *inode, loff_t from,
+				 loff_t end, bool nosigcheck)
 {
 	unsigned int blocksize = i_blocksize(inode);
 	unsigned int offset;
@@ -5109,7 +5121,7 @@ int ext4_block_zero_eof(struct inode *inode, loff_t from, loff_t end)
 		length = blocksize - offset;
 
 	err = ext4_block_zero_range(inode, from, length,
-				    &did_zero, &zero_written);
+				    &did_zero, &zero_written, nosigcheck);
 	if (err)
 		return err;
 	/*
@@ -5137,6 +5149,11 @@ int ext4_block_zero_eof(struct inode *inode, loff_t from, loff_t end)
 
 	trace_ext4_block_zero_eof(inode, from, length, did_zero, zero_written);
 	return 0;
+}
+
+int ext4_block_zero_eof(struct inode *inode, loff_t from, loff_t end)
+{
+	return __ext4_block_zero_eof(inode, from, end, false);
 }
 EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_block_zero_eof);
 
@@ -5172,7 +5189,7 @@ int ext4_zero_partial_blocks(struct inode *inode, loff_t lstart, loff_t length,
 	if (start == end &&
 	    (partial_start || (partial_end != sb->s_blocksize - 1))) {
 		err = ext4_block_zero_range(inode, lstart, length, &did_zero,
-					    NULL);
+					    NULL, false);
 		if (did_zero)
 			*partial_zeroed |= (EXT4_PARTIAL_ZERO_START |
 					    EXT4_PARTIAL_ZERO_END);
@@ -5181,7 +5198,7 @@ int ext4_zero_partial_blocks(struct inode *inode, loff_t lstart, loff_t length,
 	/* Handle partial zero out on the start of the range */
 	if (partial_start) {
 		err = ext4_block_zero_range(inode, lstart, sb->s_blocksize,
-					    &did_zero, NULL);
+					    &did_zero, NULL, false);
 		if (err)
 			return err;
 		if (did_zero)
@@ -5191,7 +5208,8 @@ int ext4_zero_partial_blocks(struct inode *inode, loff_t lstart, loff_t length,
 	if (partial_end != sb->s_blocksize - 1) {
 		did_zero = false;
 		err = ext4_block_zero_range(inode, byte_end - partial_end,
-					    partial_end + 1, &did_zero, NULL);
+					    partial_end + 1, &did_zero, NULL,
+					    false);
 		if (err)
 			return err;
 		if (did_zero)
@@ -5524,15 +5542,18 @@ EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_inode_attach_jinode);
  * to the right of the truncation point in a crashed ext4 filesystem.  But
  * that's fine - as long as they are linked from the inode, the post-crash
  * ext4_truncate() run will find them and release them.
+ *
+ * With @interrupted NULL (a truncate-down that has recorded the new size,
+ * and ext4_truncate()'s callers), iomap_write_begin() skips its fatal signal
+ * check while zeroing the EOF block. Otherwise the check stays, and if the
+ * zeroing fails with -EINTR, before any blocks are freed, *@interrupted is set.
  */
-int ext4_truncate(struct inode *inode)
+static int __ext4_truncate(struct inode *inode, bool *interrupted)
 {
 	struct ext4_inode_info *ei = EXT4_I(inode);
 	unsigned int credits;
 	int err = 0, err2;
 	handle_t *handle;
-
-	KUNIT_STATIC_STUB_REDIRECT(ext4_truncate, inode);
 
 	/*
 	 * There is a possibility that we're either freeing the inode
@@ -5564,9 +5585,13 @@ int ext4_truncate(struct inode *inode)
 			goto out_trace;
 
 		/* Zero to the end of the block containing i_size */
-		err = ext4_block_zero_eof(inode, inode->i_size, LLONG_MAX);
-		if (err)
+		err = __ext4_block_zero_eof(inode, inode->i_size, LLONG_MAX,
+					    !interrupted);
+		if (err) {
+			if (interrupted && err == -EINTR)
+				*interrupted = true;
 			goto out_trace;
+		}
 	}
 
 	if (ext4_test_inode_flag(inode, EXT4_INODE_EXTENTS))
@@ -5631,6 +5656,13 @@ out_stop:
 out_trace:
 	trace_ext4_truncate_exit(inode);
 	return err;
+}
+
+int ext4_truncate(struct inode *inode)
+{
+	KUNIT_STATIC_STUB_REDIRECT(ext4_truncate, inode);
+
+	return __ext4_truncate(inode, NULL);
 }
 EXPORT_SYMBOL_FOR_EXT4_TEST(ext4_truncate);
 
@@ -7018,7 +7050,8 @@ static inline void ext4_set_inode_size(struct inode *inode, loff_t newsize)
 	up_write(&EXT4_I(inode)->i_data_sem);
 }
 
-static int ext4_truncate_up(struct inode *inode, loff_t oldsize, loff_t newsize)
+static int ext4_truncate_up(struct inode *inode, loff_t oldsize, loff_t newsize,
+			    bool *interrupted)
 {
 	ext4_lblk_t old_lblk, new_lblk;
 	handle_t *handle;
@@ -7030,13 +7063,20 @@ static int ext4_truncate_up(struct inode *inode, loff_t oldsize, loff_t newsize)
 			return ret;
 	}
 
-	inode_set_mtime_to_ts(inode, inode_set_ctime_current(inode));
+	/*
+	 * The size and times haven't been set yet, so a fatal signal may still
+	 * fail the zeroing with -EINTR; ext4_setattr() doesn't report that.
+	 */
 	if (!IS_ALIGNED(oldsize, i_blocksize(inode))) {
 		ret = ext4_block_zero_eof(inode, oldsize, LLONG_MAX);
-		if (ret)
+		if (ret) {
+			if (ret == -EINTR)
+				*interrupted = true;
 			return ret;
+		}
 	}
 
+	inode_set_mtime_to_ts(inode, inode_set_ctime_current(inode));
 	handle = ext4_journal_start(inode, EXT4_HT_INODE, 3);
 	if (IS_ERR(handle))
 		return PTR_ERR(handle);
@@ -7061,7 +7101,7 @@ static int ext4_truncate_up(struct inode *inode, loff_t oldsize, loff_t newsize)
 }
 
 static int ext4_truncate_down(struct inode *inode, loff_t oldsize,
-			      loff_t newsize, int *orphan)
+			      loff_t newsize, int *orphan, bool *interrupted)
 {
 	ext4_lblk_t start_lblk;
 	handle_t *handle;
@@ -7113,9 +7153,12 @@ truncate:
 	 * Truncate pagecache after we've waited for commit in data=journal
 	 * mode to make pages freeable.  Call ext4_truncate() even if
 	 * i_size didn't change to truncate possible preallocated blocks.
+	 * A shrink has recorded the new size, so a fatal signal must not fail
+	 * its EOF zeroing; a truncate to the same size hasn't recorded
+	 * anything, so its zeroing may still fail with -EINTR.
 	 */
 	truncate_pagecache(inode, newsize);
-	return ext4_truncate(inode);
+	return __ext4_truncate(inode, newsize < oldsize ? NULL : interrupted);
 }
 
 /*
@@ -7148,6 +7191,7 @@ int ext4_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 	struct inode *inode = d_inode(dentry);
 	int error, rc = 0;
 	int orphan = 0;
+	bool interrupted = false;
 	const unsigned int ia_valid = attr->ia_valid;
 	bool inc_ivers = true;
 
@@ -7266,14 +7310,24 @@ int ext4_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 		}
 
 		if (attr->ia_size > oldsize)
-			error = ext4_truncate_up(inode, oldsize, attr->ia_size);
+			error = ext4_truncate_up(inode, oldsize, attr->ia_size,
+						 &interrupted);
 		else {
 			/* Shrink or do not change i_size. */
 			error = ext4_truncate_down(inode, oldsize,
-						   attr->ia_size, &orphan);
+						   attr->ia_size, &orphan,
+						   &interrupted);
 		}
 
 		filemap_invalidate_unlock(inode->i_mapping);
+
+		/*
+		 * A truncate-up, or a truncate to the same size, killed while
+		 * zeroing the EOF block fails with -EINTR before it has
+		 * recorded a size or times: that's not a filesystem error.
+		 */
+		if (interrupted)
+			return error;
 	}
 
 	if (!error) {
