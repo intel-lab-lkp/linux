@@ -431,10 +431,7 @@ static void swap_cluster_free_table(struct swap_cluster_info *ci)
 {
 	struct swap_table *table;
 
-#ifdef CONFIG_MEMCG
-	kfree(ci->memcg_table);
-	ci->memcg_table = NULL;
-#endif
+	objcg_map_destroy(&ci->owner_map, SWAPFILE_CLUSTER);
 
 #if !SWAP_TABLE_HAS_ZEROFLAG
 	kfree(ci->zero_bitmap);
@@ -458,9 +455,6 @@ static int swap_cluster_alloc_table(struct swap_info_struct *si,
 				    gfp_t gfp, bool locked)
 {
 	struct swap_table *table = NULL;
-#ifdef CONFIG_MEMCG
-	struct swap_memcg_table *memcg_table = NULL;
-#endif
 #if !SWAP_TABLE_HAS_ZEROFLAG
 	unsigned long *zero_bitmap = NULL;
 #endif
@@ -476,14 +470,6 @@ static int swap_cluster_alloc_table(struct swap_info_struct *si,
 	}
 	if (!table)
 		goto lock;
-
-#ifdef CONFIG_MEMCG
-	if (!mem_cgroup_disabled()) {
-		memcg_table = kzalloc_obj(*ci->memcg_table, gfp);
-		if (!memcg_table)
-			goto lock;
-	}
-#endif
 
 #if !SWAP_TABLE_HAS_ZEROFLAG
 	zero_bitmap = bitmap_zalloc(SWAPFILE_CLUSTER, gfp);
@@ -511,10 +497,7 @@ lock:
 
 	/* The cluster must be empty and not on any list during allocation. */
 	VM_WARN_ON_ONCE(!cluster_is_empty(ci));
-#ifdef CONFIG_MEMCG
-	VM_WARN_ON_ONCE(ci->memcg_table);
-	ci->memcg_table = memcg_table;
-#endif
+	VM_WARN_ON_ONCE(!objcg_map_empty(&ci->owner_map));
 #if !SWAP_TABLE_HAS_ZEROFLAG
 	VM_WARN_ON_ONCE(ci->zero_bitmap);
 	ci->zero_bitmap = zero_bitmap;
@@ -528,9 +511,6 @@ lock:
 	return 0;
 
 free:
-#ifdef CONFIG_MEMCG
-	kfree(memcg_table);
-#endif
 #if !SWAP_TABLE_HAS_ZEROFLAG
 	bitmap_free(zero_bitmap);
 #endif
@@ -561,11 +541,12 @@ static void swap_cluster_assert_empty(struct swap_cluster_info *ci,
 			bad_slots++;
 		else
 			WARN_ON_ONCE(!swp_tb_is_null(swp_tb));
-		WARN_ON_ONCE(__swap_cgroup_get(ci, ci_off));
+		WARN_ON_ONCE(objcg_map_get(&ci->owner_map, ci_off));
 	} while (++ci_off < ci_end);
 
 	WARN_ON_ONCE(bad_slots != (swapoff ? ci->count : 0));
 	WARN_ON_ONCE(nr == SWAPFILE_CLUSTER && ci->extend_table);
+	WARN_ON_ONCE(nr == SWAPFILE_CLUSTER && !objcg_map_empty(&ci->owner_map));
 }
 
 /*
@@ -1998,7 +1979,7 @@ void __swap_cluster_free_entries(struct swap_info_struct *si,
 				 unsigned int ci_start, unsigned int nr_pages)
 {
 	unsigned long old_tb;
-	unsigned short batch_id = 0, id_cur;
+	struct obj_cgroup *batch_objcg = NULL, *objcg_cur;
 	unsigned int ci_off = ci_start, ci_end = ci_start + nr_pages;
 	unsigned long ci_head = cluster_offset(si, ci);
 	unsigned int batch_off = ci_off;
@@ -2006,6 +1987,7 @@ void __swap_cluster_free_entries(struct swap_info_struct *si,
 	VM_WARN_ON(ci->count < nr_pages);
 
 	ci->count -= nr_pages;
+	rcu_read_lock();
 	do {
 		old_tb = __swap_table_get(ci, ci_off);
 		/*
@@ -2022,20 +2004,21 @@ void __swap_cluster_free_entries(struct swap_info_struct *si,
 			__swap_table_clear_zero(ci, ci_off);
 
 		/*
-		 * Uncharge swap slots by memcg in batches. Consecutive
-		 * slots with the same cgroup id are uncharged together.
+		 * Uncharge swap slots by memcg in batches. Consecutive slots
+		 * with the same cgroup are uncharged together.
 		 */
-		id_cur = __swap_cgroup_clear(ci, ci_off, 1);
-		if (batch_id != id_cur) {
-			if (batch_id)
-				mem_cgroup_uncharge_swap(batch_id, ci_off - batch_off);
-			batch_id = id_cur;
+		objcg_cur = __swap_cgroup_clear(ci, ci_off, 1);
+		if (batch_objcg != objcg_cur) {
+			if (batch_objcg)
+				mem_cgroup_uncharge_swap(batch_objcg, ci_off - batch_off);
+			batch_objcg = objcg_cur;
 			batch_off = ci_off;
 		}
 	} while (++ci_off < ci_end);
 
-	if (batch_id)
-		mem_cgroup_uncharge_swap(batch_id, ci_off - batch_off);
+	if (batch_objcg)
+		mem_cgroup_uncharge_swap(batch_objcg, ci_off - batch_off);
+	rcu_read_unlock();
 
 	swap_range_free(si, ci_head + ci_start, nr_pages);
 	swap_cluster_assert_empty(ci, ci_start, nr_pages, false);

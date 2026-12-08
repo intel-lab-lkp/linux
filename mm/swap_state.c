@@ -159,12 +159,12 @@ void *swap_cache_get_shadow(swp_entry_t entry)
  * @targ_entry: The target swap entry to check, will be rounded down by @nr
  * @nr: Number of slots to check, must be a power of 2
  * @shadowp: Returns the shadow value if one exists in the range
- * @memcg_id: Returns the memory cgroup id, NULL to ignore cgroup check
+ * @objcgp: Returns the charged cgroup, NULL to ignore cgroup check
  *
  * Check if all slots covered by given range have a swap count >= 1.
- * Retrieves the shadow if there is one. If @memcg_id is not NULL, also
- * checks if all slots belong to the same cgroup and return the cgroup
- * private id.
+ * Retrieves the shadow if there is one. If @objcgp is not NULL, also
+ * checks if all slots belong to the same cgroup and returns that objcg
+ * (kept alive by ci->owner_map once the caller installs the locked folio).
  *
  * Context: Caller must lock the cluster.
  * Return: 0 if success, error code if failed.
@@ -172,9 +172,10 @@ void *swap_cache_get_shadow(swp_entry_t entry)
 static int __swap_cache_add_check(struct swap_cluster_info *ci,
 				  swp_entry_t targ_entry,
 				  unsigned long nr, void **shadowp,
-				  unsigned short *memcg_id)
+				  struct obj_cgroup **objcgp)
 {
 	unsigned int ci_off, ci_end;
+	struct obj_cgroup *objcg = NULL;
 	unsigned long old_tb;
 	bool is_zero;
 
@@ -200,11 +201,11 @@ static int __swap_cache_add_check(struct swap_cluster_info *ci,
 		return -ENOENT;
 	if (shadowp)
 		*shadowp = swp_tb_to_shadow(old_tb);
-	if (memcg_id)
-		*memcg_id = __swap_cgroup_get(ci, ci_off);
+	if (objcgp)
+		objcg = objcg_map_get(&ci->owner_map, ci_off);
 
 	if (nr == 1)
-		return 0;
+		goto out;
 
 	is_zero = __swap_table_test_zero(ci, ci_off);
 	ci_off = round_down(ci_off, nr);
@@ -214,10 +215,13 @@ static int __swap_cache_add_check(struct swap_cluster_info *ci,
 		if (unlikely(!swp_tb_is_shadow(old_tb) ||
 			     !__swp_tb_get_count(old_tb) ||
 			     is_zero != __swap_table_test_zero(ci, ci_off) ||
-			     (memcg_id && *memcg_id != __swap_cgroup_get(ci, ci_off))))
+			     (objcgp && objcg != objcg_map_get(&ci->owner_map, ci_off))))
 			return -EBUSY;
 	} while (++ci_off < ci_end);
 
+out:
+	if (objcgp)
+		*objcgp = objcg;
 	return 0;
 }
 
@@ -438,7 +442,7 @@ static struct folio *__swap_cache_alloc(struct swap_cluster_info *ci,
 	swp_entry_t entry;
 	struct folio *folio;
 	void *shadow = NULL;
-	unsigned short memcg_id;
+	struct obj_cgroup *objcg = NULL;
 	unsigned long address, nr_pages = 1UL << order;
 	struct vm_area_struct *vma = vmf ? vmf->vma : NULL;
 
@@ -470,7 +474,7 @@ static struct folio *__swap_cache_alloc(struct swap_cluster_info *ci,
 
 	/* Double check the range is still not in conflict */
 	spin_lock(&ci->lock);
-	err = __swap_cache_add_check(ci, targ_entry, nr_pages, &shadow, &memcg_id);
+	err = __swap_cache_add_check(ci, targ_entry, nr_pages, &shadow, &objcg);
 	if (unlikely(err)) {
 		spin_unlock(&ci->lock);
 		folio_put(folio);
@@ -482,7 +486,7 @@ static struct folio *__swap_cache_alloc(struct swap_cluster_info *ci,
 	__swap_cache_do_add_folio(ci, folio, entry);
 	spin_unlock(&ci->lock);
 
-	if (mem_cgroup_swapin_charge_folio(folio, memcg_id,
+	if (mem_cgroup_swapin_charge_folio(folio, objcg,
 					   vmf ? vmf->vma->vm_mm : NULL, gfp)) {
 		spin_lock(&ci->lock);
 		__swap_cache_do_del_folio(ci, folio, entry, shadow);

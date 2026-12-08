@@ -5497,7 +5497,7 @@ out:
 /**
  * mem_cgroup_swapin_charge_folio - Charge a newly allocated folio for swapin.
  * @folio: the folio to charge
- * @id: memory cgroup id
+ * @objcg: object cgroup previously charged for the swap slot, or NULL
  * @mm: mm context of the victim
  * @gfp: reclaim mode
  *
@@ -5506,7 +5506,7 @@ out:
  *
  * Returns 0 on success. Otherwise, an error code is returned.
  */
-int mem_cgroup_swapin_charge_folio(struct folio *folio, unsigned short id,
+int mem_cgroup_swapin_charge_folio(struct folio *folio, struct obj_cgroup *objcg,
 				   struct mm_struct *mm, gfp_t gfp)
 {
 	struct mem_cgroup *memcg;
@@ -5516,7 +5516,7 @@ int mem_cgroup_swapin_charge_folio(struct folio *folio, unsigned short id,
 		return 0;
 
 	rcu_read_lock();
-	memcg = mem_cgroup_from_private_id(id);
+	memcg = obj_cgroup_memcg(objcg);
 	if (!memcg || !css_tryget_online(&memcg->css))
 		memcg = get_mem_cgroup_from_mm(mm);
 	rcu_read_unlock();
@@ -6070,7 +6070,7 @@ int __mem_cgroup_try_charge_swap(struct folio *folio)
 	struct page_counter *counter;
 	struct mem_cgroup *memcg;
 	struct obj_cgroup *objcg;
-	unsigned short private_id;
+	int err;
 
 	if (do_memsw_account())
 		return 0;
@@ -6087,47 +6087,49 @@ int __mem_cgroup_try_charge_swap(struct folio *folio)
 			return 0;
 		}
 
-		private_id = mem_cgroup_private_id_get(memcg, nr_pages);
-
-		if (!mem_cgroup_private_id_is_root(private_id) &&
+		if (!obj_cgroup_is_root(objcg) &&
 		    !page_counter_try_charge(&memcg->swap, nr_pages, &counter)) {
 			memcg_memory_event(memcg, MEMCG_SWAP_MAX);
 			memcg_memory_event(memcg, MEMCG_SWAP_FAIL);
-			mem_cgroup_private_id_put(private_id, nr_pages);
 			return -ENOMEM;
 		}
 		mod_memcg_state(memcg, MEMCG_SWAP, nr_pages);
 	}
 
 	ci = swap_cluster_get_and_lock(folio);
-	__swap_cgroup_set(ci, swp_cluster_offset(folio->swap), nr_pages, private_id);
+	err = __swap_cgroup_set(ci, swp_cluster_offset(folio->swap), nr_pages, objcg);
 	swap_cluster_unlock(ci);
+	if (unlikely(err)) {
+		/* The slot has no cgroup record, undo the charge now. */
+		mem_cgroup_uncharge_swap(objcg, nr_pages);
+		return -ENOMEM;
+	}
 
 	return 0;
 }
 
 /**
  * __mem_cgroup_uncharge_swap - uncharge swap space
- * @id: cgroup id to uncharge
+ * @objcg: the cgroup the swap slots were charged to
  * @nr_pages: the amount of swap space to uncharge
+ *
+ * The caller must either hold a reference on @objcg or be in an RCU read-side
+ * critical section (obj_cgroup itself is freed via kfree_rcu()).
  */
-void __mem_cgroup_uncharge_swap(unsigned short id, unsigned int nr_pages)
+void __mem_cgroup_uncharge_swap(struct obj_cgroup *objcg, unsigned int nr_pages)
 {
-	struct obj_cgroup *objcg;
 	struct mem_cgroup *memcg;
 
 	rcu_read_lock();
-	objcg = obj_cgroup_from_private_id(id);
 	memcg = obj_cgroup_memcg(objcg);
 	if (memcg) {
-		if (!mem_cgroup_private_id_is_root(id)) {
+		if (!obj_cgroup_is_root(objcg)) {
 			if (do_memsw_account())
 				page_counter_uncharge(&memcg->memsw, nr_pages);
 			else
 				page_counter_uncharge(&memcg->swap, nr_pages);
 		}
 		mod_memcg_state(memcg, MEMCG_SWAP, -nr_pages);
-		__mem_cgroup_private_id_put(objcg, id, nr_pages);
 	}
 	rcu_read_unlock();
 }

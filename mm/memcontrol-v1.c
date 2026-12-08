@@ -271,7 +271,7 @@ void __memcg1_swapout(struct folio *folio, struct swap_cluster_info *ci)
 	struct mem_cgroup *memcg;
 	struct obj_cgroup *objcg;
 	unsigned int nr_entries;
-	unsigned short private_id;
+	int err;
 
 	VM_WARN_ON_ONCE_FOLIO(!folio_test_swapcache(folio), folio);
 	VM_WARN_ON_ONCE_FOLIO(!folio_test_locked(folio), folio);
@@ -291,27 +291,21 @@ void __memcg1_swapout(struct folio *folio, struct swap_cluster_info *ci)
 
 	rcu_read_lock();
 	memcg = obj_cgroup_memcg(objcg);
-	/*
-	 * In case the memcg owning these pages has been offlined and doesn't
-	 * have an ID allocated to it anymore, charge the closest online
-	 * ancestor for the swap instead and cancel the memory+swap charge
-	 * if the ID refers to the root memcg.
-	 */
 	nr_entries = folio_nr_pages(folio);
-	private_id = mem_cgroup_private_id_get(memcg, nr_entries);
-	mod_memcg_state(memcg, MEMCG_SWAP, nr_entries);
 
-	__swap_cgroup_set(ci, swp_cluster_offset(folio->swap), nr_entries, private_id);
+	err = __swap_cgroup_set(ci, swp_cluster_offset(folio->swap), nr_entries, objcg);
 
 	folio_unqueue_deferred_split(folio);
 	folio->memcg_data = 0;
 
 	if (!obj_cgroup_is_root(objcg)) {
 		page_counter_uncharge(&memcg->memory, nr_entries);
-
-		if (mem_cgroup_private_id_is_root(private_id))
+		/* Drop memsw now if the slot has no cgroup record to uncharge later. */
+		if (unlikely(err))
 			page_counter_uncharge(&memcg->memsw, nr_entries);
 	}
+	if (likely(!err))
+		mod_memcg_state(memcg, MEMCG_SWAP, nr_entries);
 
 	/*
 	 * The caller must hold the swap cluster lock with IRQ off. It is
@@ -340,8 +334,8 @@ void __memcg1_swapout(struct folio *folio, struct swap_cluster_info *ci)
 void memcg1_swapin(struct folio *folio)
 {
 	struct swap_cluster_info *ci;
+	struct obj_cgroup *objcg;
 	unsigned long nr_pages;
-	unsigned short id;
 
 	VM_WARN_ON_ONCE_FOLIO(!folio_test_swapcache(folio), folio);
 	VM_WARN_ON_ONCE_FOLIO(!folio_test_locked(folio), folio);
@@ -367,11 +361,13 @@ void memcg1_swapin(struct folio *folio)
 	 * memory+swap charge, drop the swap entry duplicate.
 	 */
 	nr_pages = folio_nr_pages(folio);
+	rcu_read_lock();
 	ci = swap_cluster_get_and_lock(folio);
-	id = __swap_cgroup_clear(ci, swp_cluster_offset(folio->swap),
-				 nr_pages);
+	objcg = __swap_cgroup_clear(ci, swp_cluster_offset(folio->swap), nr_pages);
 	swap_cluster_unlock(ci);
-	mem_cgroup_uncharge_swap(id, nr_pages);
+	if (objcg)
+		mem_cgroup_uncharge_swap(objcg, nr_pages);
+	rcu_read_unlock();
 }
 #endif
 

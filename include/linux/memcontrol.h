@@ -711,7 +711,7 @@ static inline int mem_cgroup_charge(struct folio *folio, struct mm_struct *mm,
 int mem_cgroup_charge_hugetlb(struct folio *folio, struct mm_struct *mm,
 			      gfp_t gfp);
 
-int mem_cgroup_swapin_charge_folio(struct folio *folio, unsigned short id,
+int mem_cgroup_swapin_charge_folio(struct folio *folio, struct obj_cgroup *objcg,
 				   struct mm_struct *mm, gfp_t gfp);
 
 void __mem_cgroup_uncharge(struct folio *folio);
@@ -1216,7 +1216,7 @@ static inline int mem_cgroup_charge_hugetlb(struct folio *folio,
 }
 
 static inline int mem_cgroup_swapin_charge_folio(struct folio *folio,
-		 unsigned short id, struct mm_struct *mm, gfp_t gfp)
+		 struct obj_cgroup *objcg, struct mm_struct *mm, gfp_t gfp)
 {
 	return 0;
 }
