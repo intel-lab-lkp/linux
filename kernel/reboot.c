@@ -869,11 +869,19 @@ static int run_cmd(const char *cmd)
 	return ret;
 }
 
+static atomic_t reboot_early = ATOMIC_INIT(0);
+
 static int __orderly_reboot(void)
 {
-	int ret;
+	bool early = atomic_xchg(&reboot_early, 0);
+	int ret = -EBUSY;
 
-	ret = run_cmd(reboot_cmd);
+	/*
+	 * Before init has started the command can exec from the initramfs
+	 * and do nothing. Don't rely on it then.
+	 */
+	if (!early && system_state >= SYSTEM_RUNNING)
+		ret = run_cmd(reboot_cmd);
 
 	if (ret) {
 		pr_warn("Failed to start orderly reboot: forcing the issue\n");
@@ -884,11 +892,18 @@ static int __orderly_reboot(void)
 	return ret;
 }
 
+static atomic_t poweroff_early = ATOMIC_INIT(0);
+
 static int __orderly_poweroff(bool force)
 {
-	int ret;
+	bool early = atomic_xchg(&poweroff_early, 0);
+	int ret = -EBUSY;
 
-	ret = run_cmd(poweroff_cmd);
+	force |= early;
+
+	/* As in __orderly_reboot(), but only if we can force the poweroff. */
+	if (!force || (!early && system_state >= SYSTEM_RUNNING))
+		ret = run_cmd(poweroff_cmd);
 
 	if (ret && force) {
 		pr_warn("Failed to start orderly shutdown: forcing the issue\n");
@@ -923,8 +938,11 @@ static DECLARE_WORK(poweroff_work, poweroff_work_func);
  */
 void orderly_poweroff(bool force)
 {
-	if (force) /* do not override the pending "true" */
+	if (force) { /* do not override the pending "true" */
 		poweroff_force = true;
+		if (system_state < SYSTEM_RUNNING)
+			atomic_set(&poweroff_early, 1);
+	}
 	schedule_work(&poweroff_work);
 }
 EXPORT_SYMBOL_GPL(orderly_poweroff);
@@ -944,6 +962,8 @@ static DECLARE_WORK(reboot_work, reboot_work_func);
  */
 void orderly_reboot(void)
 {
+	if (system_state < SYSTEM_RUNNING)
+		atomic_set(&reboot_early, 1);
 	schedule_work(&reboot_work);
 }
 EXPORT_SYMBOL_GPL(orderly_reboot);
