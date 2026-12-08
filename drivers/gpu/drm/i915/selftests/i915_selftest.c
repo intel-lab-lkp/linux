@@ -21,6 +21,7 @@
  * IN THE SOFTWARE.
  */
 
+#include <linux/iopoll.h>
 #include <linux/random.h>
 
 #include "gt/intel_gt.h"
@@ -32,7 +33,6 @@
 #include "i915_drv.h"
 #include "i915_jiffies.h"
 #include "i915_selftest.h"
-#include "i915_wait_util.h"
 #include "igt_flush_test.h"
 
 struct i915_selftest i915_selftest __read_mostly = {
@@ -151,9 +151,11 @@ __wait_gsc_proxy_completed(struct drm_i915_private *i915)
 	 * firmware flows take longer.
 	 */
 	unsigned long timeout_ms = 8000;
+	bool progressing;
 
-	if (need_to_wait && wait_for(!__gsc_proxy_init_progressing(&i915->media_gt->uc.gsc),
-				     timeout_ms))
+	if (need_to_wait &&
+	    poll_timeout_us(progressing = __gsc_proxy_init_progressing(&i915->media_gt->uc.gsc),
+			    !progressing, 1000, timeout_ms * 1000, false))
 		pr_warn(DRIVER_NAME "Timed out waiting for gsc_proxy_completion!\n");
 }
 
@@ -175,9 +177,11 @@ __wait_gsc_huc_load_completed(struct drm_i915_private *i915)
 	 * both components will use their full timeout.
 	 */
 	unsigned long timeout_ms = 15000;
+	bool done;
 
 	if (need_to_wait &&
-	    wait_for(i915_sw_fence_done(&huc->delayed_load.fence), timeout_ms))
+	    poll_timeout_us(done = i915_sw_fence_done(&huc->delayed_load.fence),
+			    done, 1000, timeout_ms * 1000, false))
 		pr_warn(DRIVER_NAME "Timed out waiting for huc load via GSC!\n");
 }
 
