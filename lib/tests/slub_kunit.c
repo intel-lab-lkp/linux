@@ -324,6 +324,32 @@ static void test_krealloc_redzone_zeroing(struct kunit *test)
 	kmem_cache_destroy(s);
 }
 
+static void test_kvrealloc_zeroing(struct kunit *test)
+{
+	struct kmem_cache *s = test_kmem_cache_create("TestSlub_kvrealloc", 64,
+				SLAB_KMALLOC|SLAB_STORE_USER);
+	void *pin;
+	u8 *p;
+	int i;
+
+	migrate_disable();
+	pin = kmem_cache_alloc(s, GFP_KERNEL);
+	p = alloc_hooks(__kmalloc_cache_noprof(s, GFP_KERNEL, 64));
+	memset(p, 0xff, 64);
+	kfree(p);
+
+	p = alloc_hooks(__kmalloc_cache_noprof(s, GFP_KERNEL | __GFP_ZERO, 48));
+	migrate_enable();
+
+	p = kvrealloc(p, KMALLOC_MAX_SIZE + 1, GFP_KERNEL | __GFP_ZERO);
+	for (i = 48; i < 64; i++)
+		KUNIT_EXPECT_EQ(test, p[i], 0);
+
+	kvfree(p);
+	kmem_cache_free(s, pin);
+	kmem_cache_destroy(s);
+}
+
 #if defined(CONFIG_PERF_EVENTS) || (defined(CONFIG_KPROBES) && defined(CONFIG_SMP))
 #define NR_ITERATIONS 1000
 #define NR_OBJECTS 1000
@@ -517,6 +543,7 @@ static struct kunit_case test_cases[] = {
 	KUNIT_CASE(test_kfree_rcu_wq_destroy),
 	KUNIT_CASE(test_leak_destroy),
 	KUNIT_CASE(test_krealloc_redzone_zeroing),
+	KUNIT_CASE(test_kvrealloc_zeroing),
 #ifdef CONFIG_PERF_EVENTS
 	KUNIT_CASE_SLOW(test_kmalloc_nolock_and_friends_perf),
 #endif
