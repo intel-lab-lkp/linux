@@ -409,13 +409,28 @@ static int __tegra_channel_try_format(struct tegra_vi_channel *chan,
 		return PTR_ERR(sd_state);
 	/*
 	 * Retrieve the format information and if requested format isn't
-	 * supported, keep the current format.
+	 * supported, keep the current format. If current format is not
+	 * supported either, fallback to the first supported format.
 	 */
 	fmtinfo = tegra_get_format_by_fourcc(chan, pix->pixelformat);
 	if (!fmtinfo) {
 		pix->pixelformat = chan->format.pixelformat;
 		pix->colorspace = chan->format.colorspace;
-		fmtinfo = tegra_get_format_by_fourcc(chan, pix->pixelformat);
+		fmtinfo = tegra_get_format_by_fourcc(chan, chan->format.pixelformat);
+		if (!fmtinfo) {
+			unsigned long *fmts_bitmap = chan->tpg_fmts_bitmap;
+			unsigned int index;
+
+			if (!IS_ENABLED(CONFIG_VIDEO_TEGRA_TPG))
+				fmts_bitmap = chan->fmts_bitmap;
+
+			index = find_first_bit(fmts_bitmap, MAX_FORMAT_NUM);
+			if (index >= MAX_FORMAT_NUM)
+				return -EINVAL;
+
+			pix->pixelformat = tegra_get_format_fourcc_by_idx(chan->vi, index);
+			fmtinfo = tegra_get_format_by_fourcc(chan, pix->pixelformat);
+		}
 	}
 
 	pix->field = V4L2_FIELD_NONE;
