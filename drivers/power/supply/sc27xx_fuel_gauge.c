@@ -119,6 +119,7 @@ struct sc27xx_fgu_data {
 	int calib_resist;
 	struct power_supply_battery_ocv_table *cap_table;
 	struct power_supply_resistance_temp_table *resist_table;
+	bool initialized;
 };
 
 static int sc27xx_fgu_cap_to_clbcnt(struct sc27xx_fgu_data *data, int capacity);
@@ -579,6 +580,11 @@ static int sc27xx_fgu_get_property(struct power_supply *psy,
 	int value;
 
 	mutex_lock(&data->lock);
+
+	if (!data->initialized) {
+		ret = -ENODEV;
+		goto error;
+	}
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_STATUS:
@@ -1216,6 +1222,10 @@ static int sc27xx_fgu_probe(struct platform_device *pdev)
 		dev_err(dev, "failed to initialize fgu hardware\n");
 		return ret;
 	}
+
+	mutex_lock(&data->lock);
+	data->initialized = true;
+	mutex_unlock(&data->lock);
 
 	ret = devm_add_action_or_reset(dev, sc27xx_fgu_disable, data);
 	if (ret) {
