@@ -22,6 +22,7 @@
  */
 
 #include <linux/error-injection.h>
+#include <linux/iopoll.h>
 #include <linux/pm_runtime.h>
 
 #include <drm/drm_managed.h>
@@ -2583,7 +2584,8 @@ int __intel_wait_for_register_fw(struct intel_uncore *uncore,
 				 u32 *out_value)
 {
 	u32 reg_value = 0;
-#define done (((reg_value = intel_uncore_read_fw(uncore, reg)) & mask) == value)
+#define read_reg (reg_value = intel_uncore_read_fw(uncore, reg))
+#define done ((reg_value & mask) == value)
 	int ret;
 
 	/* Catch any overuse of this function */
@@ -2593,15 +2595,18 @@ int __intel_wait_for_register_fw(struct intel_uncore *uncore,
 
 	ret = -ETIMEDOUT;
 	if (fast_timeout_us && fast_timeout_us <= 20000)
-		ret = _wait_for_atomic(done, fast_timeout_us, 0);
+		ret = poll_timeout_us_atomic(read_reg, done, 1, fast_timeout_us, false);
 	if (ret && slow_timeout_ms)
-		ret = wait_for(done, slow_timeout_ms);
+		ret = poll_timeout_us(read_reg, done,
+				      min_t(unsigned int, slow_timeout_ms * 10, 1000),
+				      slow_timeout_ms * 1000, false);
 
 	if (out_value)
 		*out_value = reg_value;
 
 	return ret;
 #undef done
+#undef read_reg
 }
 
 /**
@@ -2649,10 +2654,10 @@ int __intel_wait_for_register(struct intel_uncore *uncore,
 	spin_unlock_irq(&uncore->lock);
 
 	if (ret && slow_timeout_ms)
-		ret = __wait_for(reg_value = intel_uncore_read_notrace(uncore,
-								       reg),
-				 (reg_value & mask) == value,
-				 slow_timeout_ms * 1000, 10, 1000);
+		ret = poll_timeout_us(reg_value = intel_uncore_read_notrace(uncore, reg),
+				      (reg_value & mask) == value,
+				      min_t(unsigned int, slow_timeout_ms * 10, 1000),
+				      slow_timeout_ms * 1000, false);
 
 	/* just trace the final value */
 	trace_i915_reg_rw(false, reg, reg_value, sizeof(reg_value), true);
