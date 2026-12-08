@@ -232,6 +232,10 @@ struct pkt_stream {
 	 * room for struct xsk_tx_metadata in front of every descriptor.
 	 */
 	tx_meta_func_t tx_meta;
+	/* Check the IP and UDP headers of each received packet, which must
+	 * have one frag and a UDP checksum.
+	 */
+	bool check_hdrs;
 	bool verbatim;
 };
 

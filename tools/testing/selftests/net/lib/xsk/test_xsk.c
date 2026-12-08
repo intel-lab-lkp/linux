@@ -141,13 +141,15 @@ void xsk_set_timeout(u32 timeout)
 	thread_tmout = timeout;
 }
 
-/* Add up buf as big-endian 16-bit words, len being even. */
+/* Add up buf as big-endian 16-bit words, padding an odd byte with zero. */
 static u32 csum_add(u32 sum, const void *buf, size_t len)
 {
 	const u8 *pos = buf;
 
 	for (; len > 1; len -= 2, pos += 2)
 		sum += pos[0] << 8 | pos[1];
+	if (len)
+		sum += pos[0] << 8;
 	return sum;
 }
 
@@ -1056,6 +1058,67 @@ error:
 	return false;
 }
 
+/* Check the IP and UDP lengths and checksums of a received packet of len
+ * bytes at data. The UDP checksum must be set, also over IPv4, where the
+ * sent packets have none, so that only a device that fills it in passes.
+ */
+static bool is_hdr_valid(const void *data, u32 len, u32 nb_frags)
+{
+	const struct udphdr *udp;
+	u32 ip_len, udp_len, sum;
+
+	if (nb_frags != 1) {
+		ksft_print_msg("[%s] header checks need packets of one frag, got %u\n",
+			       __func__, nb_frags);
+		return false;
+	}
+
+	if (flow_family == AF_INET6) {
+		const struct ipv6hdr *ip6 = data + sizeof(struct ethhdr);
+
+		ip_len = sizeof(*ip6);
+		if (ntohs(ip6->payload_len) != len - sizeof(struct ethhdr) - ip_len) {
+			ksft_print_msg("[%s] IPv6 payload length %u, expected %zu\n",
+				       __func__, ntohs(ip6->payload_len),
+				       len - sizeof(struct ethhdr) - ip_len);
+			return false;
+		}
+		sum = csum_add(0, &ip6->saddr, 2 * sizeof(ip6->saddr));
+	} else {
+		const struct iphdr *ip = data + sizeof(struct ethhdr);
+
+		ip_len = sizeof(*ip);
+		if (ntohs(ip->tot_len) != len - sizeof(struct ethhdr)) {
+			ksft_print_msg("[%s] IPv4 total length %u, expected %zu\n",
+				       __func__, ntohs(ip->tot_len),
+				       len - sizeof(struct ethhdr));
+			return false;
+		}
+		if (csum_fold(csum_add(0, ip, sizeof(*ip)))) {
+			ksft_print_msg("[%s] bad IPv4 header checksum 0x%04x\n",
+				       __func__, ntohs(ip->check));
+			return false;
+		}
+		sum = csum_add(0, &ip->saddr, 2 * sizeof(ip->saddr));
+	}
+
+	udp = data + sizeof(struct ethhdr) + ip_len;
+	udp_len = len - sizeof(struct ethhdr) - ip_len;
+	if (ntohs(udp->len) != udp_len) {
+		ksft_print_msg("[%s] UDP length %u, expected %u\n", __func__,
+			       ntohs(udp->len), udp_len);
+		return false;
+	}
+	sum += udp_len + IPPROTO_UDP;
+	if (!udp->check || csum_fold(csum_add(sum, udp, udp_len))) {
+		ksft_print_msg("[%s] bad UDP checksum 0x%04x\n", __func__,
+			       ntohs(udp->check));
+		return false;
+	}
+
+	return true;
+}
+
 static bool is_pkt_valid(struct pkt *pkt, void *buffer, u64 addr, u32 frag_len, u32 len)
 {
 	if (pkt->len != len) {
@@ -1257,7 +1320,9 @@ static int __receive_pkts(struct test_spec *test, struct xsk_socket_info *xsk)
 
 		/* The complete packet has been received */
 		if (!is_pkt_valid(pkt, umem->buffer, first_addr, first_len, pkt_len) ||
-		    !is_offset_correct(umem, pkt, addr))
+		    !is_offset_correct(umem, pkt, addr) || (pkt_stream->check_hdrs &&
+		    !is_hdr_valid(xsk_umem__get_data(umem->buffer, first_addr), pkt_len,
+				  nb_frags)))
 			return TEST_FAILURE;
 
 		pkt_stream->nb_rx_pkts++;
