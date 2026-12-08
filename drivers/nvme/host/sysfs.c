@@ -833,13 +833,14 @@ static ssize_t dhchap_secret_show(struct device *dev,
 	down_read(&key->sem);
 	if (key_validate(key))
 		count = sysfs_emit(buf, "<invalidated>\n");
-	else {
+	else if (ctrl->host_key_generated) {
 		count = key->type->read(key, buf, PAGE_SIZE);
 		if (count > 0) {
 			buf[count] = '\n';
 			count++;
 		}
-	}
+	} else
+		count = sysfs_emit(buf, "%s\n", key->description);
 	up_read(&key->sem);
 	mutex_unlock(&ctrl->dhchap_auth_mutex);
 	return count;
@@ -851,6 +852,7 @@ static ssize_t dhchap_secret_store(struct device *dev,
 	struct nvme_ctrl *ctrl = dev_get_drvdata(dev);
 	struct key *key, *old_key;
 	char *dhchap_secret;
+	bool generated = false;
 	size_t len;
 
 	if (!ctrl->host_key || !count)
@@ -863,7 +865,8 @@ static ssize_t dhchap_secret_store(struct device *dev,
 	memcpy(dhchap_secret, buf, len);
 	nvme_auth_stop(ctrl);
 
-	key = nvme_auth_extract_key(dhchap_secret, len);
+	key = nvme_auth_extract_key(dhchap_secret, len,
+				    &generated);
 	if (IS_ERR(key)) {
 		kfree_sensitive(dhchap_secret);
 		return PTR_ERR(key);
@@ -873,10 +876,15 @@ static ssize_t dhchap_secret_store(struct device *dev,
 	if (old_key && key_serial(old_key) == key_serial(key)) {
 		dev_warn(ctrl->device, "using existing key %08x\n",
 			 key_serial(old_key));
-		key_revoke(key);
 		old_key = key;
 	} else {
+		if (ctrl->host_key_generated) {
+			dev_dbg(ctrl->device, "revoke host key %08x\n",
+				key_serial(old_key));
+			key_revoke(old_key);
+		}
 		ctrl->host_key = key;
+		ctrl->host_key_generated = generated;
 	}
 	mutex_unlock(&ctrl->dhchap_auth_mutex);
 	key_put(old_key);
@@ -903,16 +911,18 @@ static ssize_t dhchap_ctrl_secret_show(struct device *dev,
 		mutex_unlock(&ctrl->dhchap_auth_mutex);
 		return sysfs_emit(buf, "none\n");
 	}
+
 	down_read(&key->sem);
 	if (key_validate(key))
 		count = sysfs_emit(buf, "<invalidated>\n");
-	else {
+	else if (ctrl->ctrl_key_generated) {
 		count = key->type->read(key, buf, PAGE_SIZE);
 		if (count > 0) {
 			buf[count] = '\n';
 			count++;
 		}
-	}
+	} else
+		count = sysfs_emit(buf, "%s\n", key->description);
 	up_read(&key->sem);
 	mutex_unlock(&ctrl->dhchap_auth_mutex);
 	return count;
@@ -924,6 +934,7 @@ static ssize_t dhchap_ctrl_secret_store(struct device *dev,
 	struct nvme_ctrl *ctrl = dev_get_drvdata(dev);
 	struct key *key, *old_key;
 	char *dhchap_secret;
+	bool generated = false;
 	size_t len;
 
 	if (!ctrl->ctrl_key || !count)
@@ -935,7 +946,8 @@ static ssize_t dhchap_ctrl_secret_store(struct device *dev,
 		return -ENOMEM;
 	memcpy(dhchap_secret, buf, len);
 	nvme_auth_stop(ctrl);
-	key = nvme_auth_extract_key(dhchap_secret, len);
+	key = nvme_auth_extract_key(dhchap_secret, len,
+				    &generated);
 	if (IS_ERR(key)) {
 		kfree_sensitive(dhchap_secret);
 		return PTR_ERR(key);
@@ -947,10 +959,13 @@ static ssize_t dhchap_ctrl_secret_store(struct device *dev,
 			 key_serial(old_key));
 		old_key = key;
 	} else {
-		dev_dbg(ctrl->device, "revoke ctrl key %08x\n",
+		if (ctrl->ctrl_key_generated) {
+			dev_dbg(ctrl->device, "revoke ctrl key %08x\n",
 				key_serial(old_key));
-		key_revoke(old_key);
+			key_revoke(old_key);
+		}
 		ctrl->ctrl_key = key;
+		ctrl->ctrl_key_generated = generated;
 	}
 	mutex_unlock(&ctrl->dhchap_auth_mutex);
 	key_put(old_key);
