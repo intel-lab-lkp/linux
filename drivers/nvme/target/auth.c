@@ -20,7 +20,7 @@
 #include "nvmet.h"
 
 static int nvmet_auth_update_key(struct nvmet_host *host, bool set_ctrl,
-				 struct key *new_key, bool new_generated)
+				 struct key *new_key, bool new_generated, bool force)
 {
 	key_serial_t old_key_id = 0, new_key_id = key_serial(new_key);
 	struct key *key = NULL;
@@ -28,6 +28,8 @@ static int nvmet_auth_update_key(struct nvmet_host *host, bool set_ctrl,
 
 	if (set_ctrl) {
 		if (host->dhchap_ctrl_key) {
+			if (!host->dhchap_ctrl_key_generated && !force)
+				return -EPERM;
 			if (host->dhchap_ctrl_key == new_key_id) {
 				if (new_key && new_generated)
 					key_revoke(new_key);
@@ -41,6 +43,8 @@ static int nvmet_auth_update_key(struct nvmet_host *host, bool set_ctrl,
 		host->dhchap_ctrl_key_generated = new_generated;
 	} else {
 		if (host->dhchap_key) {
+			if (!host->dhchap_key_generated && !force)
+				return -EPERM;
 			if (host->dhchap_key == new_key_id) {
 				if (new_key && new_generated)
 					key_revoke(new_key);
@@ -73,8 +77,8 @@ static int nvmet_auth_update_key(struct nvmet_host *host, bool set_ctrl,
 
 void nvmet_auth_clear_key(struct nvmet_host *host)
 {
-	nvmet_auth_update_key(host, false, NULL, false);
-	nvmet_auth_update_key(host, true, NULL, false);
+	nvmet_auth_update_key(host, false, NULL, false, true);
+	nvmet_auth_update_key(host, true, NULL, false, true);
 }
 
 int nvmet_auth_set_key(struct nvmet_host *host, const char *secret,
@@ -87,7 +91,8 @@ int nvmet_auth_set_key(struct nvmet_host *host, const char *secret,
 
 	if (!secret || !strlen(secret)) {
 		down_write(&nvmet_config_sem);
-		ret = nvmet_auth_update_key(host, set_ctrl, NULL, false);
+		ret = nvmet_auth_update_key(host, set_ctrl, NULL,
+					    false, false);
 		up_write(&nvmet_config_sem);
 		return ret;
 	}
@@ -98,7 +103,7 @@ int nvmet_auth_set_key(struct nvmet_host *host, const char *secret,
 		return PTR_ERR(key);
 	}
 	down_write(&nvmet_config_sem);
-	ret = nvmet_auth_update_key(host, set_ctrl, key, generated);
+	ret = nvmet_auth_update_key(host, set_ctrl, key, generated, false);
 	up_write(&nvmet_config_sem);
 	key_put(key);
 	return ret;
