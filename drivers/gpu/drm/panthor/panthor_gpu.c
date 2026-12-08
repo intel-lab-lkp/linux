@@ -64,6 +64,22 @@ static void panthor_gpu_coherency_set(struct panthor_device *ptdev)
 		  ptdev->gpu_info.selected_coherency);
 }
 
+static void panthor_gpu_sysc_pbha_override_set(struct panthor_device *ptdev)
+{
+	u32 reg = GPU_SYSC_PBHA_OVERRIDE(PANTHOR_PBHA_NO_SYSC / 4);
+	u32 val;
+
+	if (!panthor_hw_imported_bo_no_sysc(ptdev))
+		return;
+
+	val = gpu_read(ptdev->gpu->iomem, reg);
+	val &= ~GPU_SYSC_PBHA_OVERRIDE_MASK(PANTHOR_PBHA_NO_SYSC);
+	val |= GPU_SYSC_PBHA_OVERRIDE_POLICY(PANTHOR_PBHA_NO_SYSC,
+					     GPU_SYSC_ALLOC_NEVER_ALLOC,
+					     GPU_SYSC_ALLOC_NEVER_ALLOC);
+	gpu_write(ptdev->gpu->iomem, reg, val);
+}
+
 static void panthor_gpu_l2_config_set(struct panthor_device *ptdev)
 {
 	struct panthor_gpu *gpu = ptdev->gpu;
@@ -320,6 +336,7 @@ int panthor_gpu_l2_power_on(struct panthor_device *ptdev)
 	/* Set the desired coherency mode and L2 config before the power up of L2 */
 	panthor_gpu_coherency_set(ptdev);
 	panthor_gpu_l2_config_set(ptdev);
+	panthor_gpu_sysc_pbha_override_set(ptdev);
 
 	return panthor_gpu_power_on(ptdev, L2, 1, 20000);
 }

@@ -2256,6 +2256,10 @@ panthor_vm_exec_map_op(struct panthor_vm *vm, u32 flags,
 	struct panthor_gem_object *bo = to_panthor_bo(op->gem.obj);
 	int prot = flags_to_prot(flags);
 
+	if (!vm->for_mcu && panthor_hw_imported_bo_no_sysc(vm->ptdev) &&
+	    drm_gem_is_imported(&bo->base))
+		prot |= IO_PGTABLE_ARM_PBHA(PANTHOR_PBHA_NO_SYSC);
+
 	if (flags & DRM_PANTHOR_VM_BIND_OP_MAP_SPARSE)
 		return panthor_vm_map_sparse(vm, op->va.addr, prot,
 					     bo->dmap.sgt, op->va.range);
@@ -2918,6 +2922,9 @@ panthor_vm_create(struct panthor_device *ptdev, bool for_mcu,
 		.alloc		= alloc_pt,
 		.free		= free_pt,
 	};
+
+	if (!for_mcu && panthor_hw_imported_bo_no_sysc(ptdev))
+		pgtbl_cfg.quirks |= IO_PGTABLE_QUIRK_ARM_PBHA;
 
 	vm->pgtbl_ops = alloc_io_pgtable_ops(ARM_64_LPAE_S1, &pgtbl_cfg, vm);
 	if (!vm->pgtbl_ops) {

@@ -4,8 +4,12 @@
 #ifndef __PANTHOR_HW_H__
 #define __PANTHOR_HW_H__
 
+#include <drm/drm_print.h>
+
 #include "panthor_device.h"
 #include "panthor_gpu_regs.h"
+
+#define PANTHOR_PBHA_NO_SYSC				15
 
 /**
  * struct panthor_hw_ops - HW operations that are specific to a GPU
@@ -103,6 +107,35 @@ static inline bool panthor_hw_is_devfreq_disabled(struct panthor_device *ptdev)
 		return false;
 
 	return data->devfreq_disabled;
+}
+
+static inline bool panthor_hw_has_sysc_pbha(struct panthor_device *ptdev)
+{
+	const struct panthor_gpu_id *gpu_id = &ptdev->gpu_id;
+
+	/*
+	 * SYSC_PBHA_OVERRIDE is available from arch 11.0.3 onwards, and is
+	 * currently only programmed by panthor_gpu_l2_power_on() (arch < 14).
+	 */
+	return (gpu_id->arch_major >= 12 && gpu_id->arch_major < 14) ||
+	       (gpu_id->arch_major == 11 &&
+		(gpu_id->arch_minor > 0 || gpu_id->arch_rev >= 3));
+}
+
+static inline bool panthor_hw_imported_bo_no_sysc(struct panthor_device *ptdev)
+{
+	const struct panthor_soc_data *data = ptdev->soc_data;
+
+	if (!data || !data->imported_bo_no_sysc)
+		return false;
+
+	if (!panthor_hw_has_sysc_pbha(ptdev)) {
+		drm_err_once(&ptdev->base,
+			     "imported_bo_no_sysc is only supported on GPU architecture 11.0.3 to 13.x\n");
+		return false;
+	}
+
+	return true;
 }
 
 static inline bool panthor_hw_has_gpu_discover(struct panthor_device *ptdev)

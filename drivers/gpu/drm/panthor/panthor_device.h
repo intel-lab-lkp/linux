@@ -50,6 +50,12 @@ struct panthor_soc_data {
 
 	/** @devfreq_disabled: True if devfreq is handled external to Panthor */
 	bool devfreq_disabled;
+
+	/**
+	 * @imported_bo_no_sysc: True if imported dma-bufs must bypass the
+	 * system-level cache via PBHA override while keeping GPU L2 caching.
+	 */
+	bool imported_bo_no_sysc;
 };
 
 /**
