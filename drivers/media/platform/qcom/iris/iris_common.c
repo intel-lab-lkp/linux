@@ -46,6 +46,53 @@ void iris_set_ts_metadata(struct iris_inst *inst, struct vb2_v4l2_buffer *vbuf)
 	inst->tss[inst->metadata_idx].ts_ns = vb->timestamp;
 }
 
+/*
+ * Restarting the OUTPUT queue starts a seek: it aborts a source change or a
+ * drain sequence that is still pending, and decoding resumes without
+ * V4L2_DEC_CMD_START (dev-decoder.rst, Drain and Dynamic Resolution Change).
+ * Resume the CAPTURE port if the firmware paused it at the LAST buffer, and
+ * let the CAPTURE queue be dequeued again.
+ */
+static int iris_abort_drc_and_drain(struct iris_inst *inst)
+{
+	const struct iris_hfi_session_ops *hfi_ops = inst->hfi_session_ops;
+	struct vb2_queue *dst_vq = v4l2_m2m_get_dst_vq(inst->m2m_ctx);
+	enum iris_inst_sub_state clear_sub_state = 0;
+	int ret = 0;
+
+	if (inst->sub_state & IRIS_INST_SUB_DRC)
+		clear_sub_state |= IRIS_INST_SUB_DRC | IRIS_INST_SUB_DRC_LAST;
+	if (inst->sub_state & IRIS_INST_SUB_DRAIN)
+		clear_sub_state |= IRIS_INST_SUB_DRAIN | IRIS_INST_SUB_DRAIN_LAST;
+
+	if (!clear_sub_state)
+		return 0;
+
+	/*
+	 * The firmware pauses the CAPTURE port at the LAST buffer of the
+	 * sequence. Resume it only in that case and only while CAPTURE is
+	 * streaming: a stopped CAPTURE port is restarted by STREAMON(CAPTURE).
+	 */
+	if (inst->sub_state & IRIS_INST_SUB_OUTPUT_PAUSE &&
+	    inst->sub_state & (IRIS_INST_SUB_DRC_LAST | IRIS_INST_SUB_DRAIN_LAST) &&
+	    vb2_is_streaming(dst_vq)) {
+		if (inst->sub_state & IRIS_INST_SUB_DRC_LAST)
+			ret = hfi_ops->session_resume_drc(inst,
+							  V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+		else if (hfi_ops->session_resume_drain)
+			ret = hfi_ops->session_resume_drain(inst,
+							    V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+		if (ret)
+			return ret;
+		clear_sub_state |= IRIS_INST_SUB_OUTPUT_PAUSE;
+	}
+
+	vb2_clear_last_buffer_dequeued(dst_vq);
+	v4l2_m2m_clear_state(inst->m2m_ctx);
+
+	return iris_inst_change_sub_state(inst, clear_sub_state, 0);
+}
+
 int iris_process_streamon_input(struct iris_inst *inst)
 {
 	const struct iris_hfi_session_ops *hfi_ops = inst->hfi_session_ops;
@@ -60,6 +107,12 @@ int iris_process_streamon_input(struct iris_inst *inst)
 
 	if (inst->sub_state & IRIS_INST_SUB_INPUT_PAUSE) {
 		ret = iris_inst_change_sub_state(inst, IRIS_INST_SUB_INPUT_PAUSE, 0);
+		if (ret)
+			return ret;
+	}
+
+	if (inst->domain == DECODER) {
+		ret = iris_abort_drc_and_drain(inst);
 		if (ret)
 			return ret;
 	}
