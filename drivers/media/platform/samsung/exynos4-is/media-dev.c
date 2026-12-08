@@ -1430,10 +1430,6 @@ static int fimc_md_probe(struct platform_device *pdev)
 	if (!fmd)
 		return -ENOMEM;
 
-	ret = of_platform_populate(dev->of_node, NULL, NULL, dev);
-	if (ret < 0)
-		return -ENOMEM;
-
 	spin_lock_init(&fmd->slock);
 	INIT_LIST_HEAD(&fmd->pipelines);
 	fmd->pdev = pdev;
@@ -1470,6 +1466,10 @@ static int fimc_md_probe(struct platform_device *pdev)
 	platform_set_drvdata(pdev, fmd);
 
 	v4l2_async_nf_init(&fmd->subdev_notifier, &fmd->v4l2_dev);
+
+	ret = of_platform_populate(dev->of_node, NULL, NULL, dev);
+	if (ret < 0)
+		goto err_clk;
 
 	ret = fimc_md_register_platform_entities(fmd, dev->of_node);
 	if (ret)
