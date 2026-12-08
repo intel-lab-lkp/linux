@@ -37,6 +37,8 @@ struct route_info {
 #define RT6_LOOKUP_F_SRCPREF_COA	0x00000020
 #define RT6_LOOKUP_F_IGNORE_LINKSTATE	0x00000040
 #define RT6_LOOKUP_F_DST_NOREF		0x00000080
+/* net.ipv6.route.strict_router_selection was set when the lookup started */
+#define RT6_LOOKUP_F_STRICT_RTR		0x00000100
 
 /* We do not (yet ?) support IPv6 jumbograms (RFC 2675)
  * Unlike IPv4, hdr->seg_len doesn't include the IPv6 header

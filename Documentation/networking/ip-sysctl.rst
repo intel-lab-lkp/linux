@@ -2586,6 +2586,52 @@ skip_notify_on_dev_down - BOOLEAN
 
 	Default: 0 (disabled)
 
+route/strict_router_selection - BOOLEAN
+	Apply strict default router selection as described in RFC 4861
+	section 6.3.6.
+
+	When disabled, neighbour reachability is only taken into account
+	when IPv6 forwarding is disabled, and a router with no neighbour
+	entry is considered reachable when CONFIG_IPV6_ROUTER_PREF is
+	enabled, as RFC 4191 says.
+
+	When enabled, reachability is also considered when forwarding is
+	enabled, for example on a CPE that learns its default routers from
+	Router Advertisements on the WAN. This applies to every route with
+	a gateway in the network namespace, not only to default routes,
+	including the siblings of multipath routes. Siblings are picked
+	by flow hash, so among them only the ones whose neighbour entry
+	is missing or failed are skipped: the ranking by neighbour state
+	and by router preference described below does not apply to them.
+
+	Candidate routers are ranked by neighbour state first: routers
+	with a valid neighbour entry come first, then routers whose
+	address resolution is in progress, which stay selected until
+	resolution completes or fails. This departs from RFC 4861 section
+	6.3.6 rule 1, which does not distinguish them from routers without
+	a neighbour entry. The device match and the RFC 4191 router
+	preference (CONFIG_IPV6_ROUTER_PREF) only break ties between
+	routers of equal reachability, so a router that is not known to be
+	reachable loses against a reachable one whatever its preference
+	(RFC 4191 would assume it reachable), and routes without a gateway
+	rank below any route whose gateway is reachable or being resolved.
+	If no router is known to be reachable and none is being resolved,
+	routers are selected in round-robin.
+
+	RFC 4191 section 3.5 router reachability probing is not
+	performed when enabled. A router which is not reachable while
+	another one is carries no traffic and is not solicited, it is
+	used again once it sends a Router Advertisement with a Source
+	Link-Layer Address option or a Neighbor Solicitation.
+
+	Possible values:
+
+	- 0 (disabled) - reachability is only considered when forwarding
+	  is disabled
+	- 1 (enabled)  - strict RFC 4861 section 6.3.6 selection
+
+	Default: 0 (disabled)
+
 nexthop_compat_mode - BOOLEAN
 	New nexthop API provides a means for managing nexthops independent of
 	prefixes. Backwards compatibility with old route format is enabled by
