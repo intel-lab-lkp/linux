@@ -706,13 +706,14 @@ static int g2d_probe(struct platform_device *pdev)
 	}
 	dev->variant = (struct g2d_variant *)of_id->data;
 
+	video_set_drvdata(vfd, dev);
+	dev->vfd = vfd;
+
 	ret = video_register_device(vfd, VFL_TYPE_VIDEO, 0);
 	if (ret) {
 		v4l2_err(&dev->v4l2_dev, "Failed to register video device\n");
 		goto free_m2m;
 	}
-	video_set_drvdata(vfd, dev);
-	dev->vfd = vfd;
 	v4l2_info(&dev->v4l2_dev, "device registered as /dev/video%d\n",
 		  vfd->num);
 
