@@ -444,6 +444,13 @@ static int vp_find_vqs_msix(struct virtio_device *vdev, unsigned int nvqs,
 
 	if (!avq_num)
 		return 0;
+	if (avq->vq_index < queue_idx) {
+		dev_err(&vdev->dev,
+			"admin virtqueue %u aliases regular virtqueue\n",
+			avq->vq_index);
+		err = -EINVAL;
+		goto error_find;
+	}
 	sprintf(avq->name, "avq.%u", avq->vq_index);
 	vq = vp_find_one_vq_msix(vdev, avq->vq_index, vp_modern_avq_done,
 				 avq->name, false, true, &allocated_vectors,
@@ -506,6 +513,13 @@ static int vp_find_vqs_intx(struct virtio_device *vdev, unsigned int nvqs,
 
 	if (!avq_num)
 		return 0;
+	if (avq->vq_index < queue_idx) {
+		dev_err(&vdev->dev,
+			"admin virtqueue %u aliases regular virtqueue\n",
+			avq->vq_index);
+		err = -EINVAL;
+		goto out_del_vqs;
+	}
 	sprintf(avq->name, "avq.%u", avq->vq_index);
 	vq = vp_setup_vq(vdev, avq->vq_index, vp_modern_avq_done, avq->name,
 			 false, VIRTIO_MSI_NO_VECTOR,
