@@ -398,6 +398,13 @@ static int __maybe_unused iris_pm_resume(struct device *dev)
 
 	core = dev_get_drvdata(dev);
 
+	/*
+	 * As in iris_core_deinit(): iris_hfi_pm_suspend() powers the VPU off
+	 * and waits for the threaded interrupt handler in disable_irq(). The
+	 * handler takes core->lock, so let it finish before taking the lock.
+	 */
+	disable_irq(core->irq);
+
 	mutex_lock(&core->lock);
 	if (core->state != IRIS_CORE_INIT)
 		goto exit;
@@ -407,6 +414,8 @@ static int __maybe_unused iris_pm_resume(struct device *dev)
 
 exit:
 	mutex_unlock(&core->lock);
+
+	enable_irq(core->irq);
 
 	return ret;
 }
