@@ -1916,12 +1916,12 @@ static void rkvdec_remove(struct platform_device *pdev)
 	disable_irq(rkvdec->irq);
 	mutex_unlock(&rkvdec->mdev.req_queue_mutex);
 
-	pm_runtime_disable(&pdev->dev);
 	pm_runtime_dont_use_autosuspend(&pdev->dev);
 
 	if (rkvdec->empty_domain)
 		iommu_domain_free(rkvdec->empty_domain);
 
+	pm_runtime_disable(&pdev->dev);
 	rkvdec_v4l2_release(rkvdec);
 }
 
