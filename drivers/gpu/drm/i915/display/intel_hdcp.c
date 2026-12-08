@@ -22,6 +22,7 @@
 
 #include "intel_connector.h"
 #include "intel_de.h"
+#include "intel_display_driver.h"
 #include "intel_display_jiffies.h"
 #include "intel_display_power.h"
 #include "intel_display_power_well.h"
@@ -39,6 +40,7 @@
 
 #define KEY_LOAD_TRIES	5
 #define HDCP2_LC_RETRY_CNT			3
+#define HDCP_SINK_CAPABILITY_RECHECK_MS		2000
 
 static void
 intel_hdcp_adjust_hdcp_line_rekeying(struct intel_encoder *encoder,
@@ -338,21 +340,11 @@ static void intel_hdcp_check_sink_capability(struct intel_connector *connector,
 	*hdcp_capable = intel_hdcp_get_capability(connector);
 }
 
-void intel_hdcp_update_sink_capability(struct intel_connector *connector,
-				       enum drm_connector_status status)
+static u8 intel_hdcp_read_sink_capability(struct intel_connector *connector)
 {
 	struct intel_display *display = to_intel_display(connector);
-	struct intel_hdcp *hdcp = &connector->hdcp;
 	bool hdcp_capable, hdcp2_capable;
 	u8 capability;
-
-	if (!hdcp->shim)
-		return;
-
-	if (status != connector_status_connected) {
-		hdcp->sink_capability = INTEL_HDCP_SINK_UNKNOWN;
-		return;
-	}
 
 	intel_hdcp_check_sink_capability(connector, &hdcp_capable,
 					 &hdcp2_capable);
@@ -364,13 +356,59 @@ void intel_hdcp_update_sink_capability(struct intel_connector *connector,
 	else
 		capability = INTEL_HDCP_SINK_NONE;
 
-	hdcp->sink_capability = capability;
-
 	drm_dbg_kms(display->drm,
 		    "[CONNECTOR:%d:%s] Sink HDCP capability: %s\n",
 		    connector->base.base.id, connector->base.name,
 		    capability == INTEL_HDCP_SINK_HDCP2 ? "HDCP2.2 HDCP 1.4" :
 		    capability == INTEL_HDCP_SINK_HDCP1 ? "HDCP1.4" : "None");
+
+	return capability;
+}
+
+static void intel_hdcp_sink_capability_work(struct work_struct *work)
+{
+	struct intel_connector *connector =
+		container_of(work, struct intel_connector,
+			     hdcp.sink_capability_work.work);
+	struct intel_display *display = to_intel_display(connector);
+	u8 capability;
+
+	if (drm_connector_is_unregistered(&connector->base) ||
+	    !intel_display_driver_check_access(display))
+		return;
+
+	capability = intel_hdcp_read_sink_capability(connector);
+
+	/* A sink that wasn't ready can under-report, never over-report */
+	if (capability > READ_ONCE(connector->hdcp.sink_capability))
+		WRITE_ONCE(connector->hdcp.sink_capability, capability);
+}
+
+void intel_hdcp_update_sink_capability(struct intel_connector *connector,
+				       enum drm_connector_status status)
+{
+	struct intel_display *display = to_intel_display(connector);
+	struct intel_hdcp *hdcp = &connector->hdcp;
+	u8 capability;
+
+	if (!hdcp->shim)
+		return;
+
+	cancel_delayed_work_sync(&hdcp->sink_capability_work);
+
+	if (status != connector_status_connected) {
+		WRITE_ONCE(hdcp->sink_capability, INTEL_HDCP_SINK_UNKNOWN);
+		return;
+	}
+
+	capability = intel_hdcp_read_sink_capability(connector);
+	WRITE_ONCE(hdcp->sink_capability, capability);
+
+	/* The sink may not be fully up right at hotplug, check it again later */
+	if (capability != INTEL_HDCP_SINK_HDCP2)
+		queue_delayed_work(display->wq.unordered,
+				   &hdcp->sink_capability_work,
+				   msecs_to_jiffies(HDCP_SINK_CAPABILITY_RECHECK_MS));
 }
 
 static bool intel_hdcp_in_use(struct intel_display *display,
@@ -2494,6 +2532,8 @@ int intel_hdcp_init(struct intel_connector *connector,
 	mutex_init(&hdcp->mutex);
 	INIT_DELAYED_WORK(&hdcp->check_work, intel_hdcp_check_work);
 	INIT_WORK(&hdcp->prop_work, intel_hdcp_prop_work);
+	INIT_DELAYED_WORK(&hdcp->sink_capability_work,
+			  intel_hdcp_sink_capability_work);
 	init_waitqueue_head(&hdcp->cp_irq_queue);
 
 	return 0;
@@ -2690,6 +2730,7 @@ void intel_hdcp_cancel_works(struct intel_connector *connector)
 
 	cancel_delayed_work_sync(&connector->hdcp.check_work);
 	cancel_work_sync(&connector->hdcp.prop_work);
+	cancel_delayed_work_sync(&connector->hdcp.sink_capability_work);
 }
 
 void intel_hdcp_component_fini(struct intel_display *display)
@@ -2728,6 +2769,7 @@ void intel_hdcp_cleanup(struct intel_connector *connector)
 	 * but cancel any outstanding instances of it
 	 */
 	cancel_delayed_work_sync(&hdcp->check_work);
+	cancel_delayed_work_sync(&hdcp->sink_capability_work);
 
 	/*
 	 * We don't cancel prop_work in the same way as check_work since it
@@ -2762,7 +2804,7 @@ static bool intel_hdcp_mst_type1_possible(struct intel_connector *connector)
 		    drm_connector_is_unregistered(&iter->base))
 			continue;
 
-		if (iter->hdcp.sink_capability == INTEL_HDCP_SINK_HDCP1) {
+		if (READ_ONCE(iter->hdcp.sink_capability) == INTEL_HDCP_SINK_HDCP1) {
 			drm_dbg_kms(display->drm,
 				    "[CONNECTOR:%d:%s] HDCP1.x sink [CONNECTOR:%d:%s] on the same MST topology\n",
 				    connector->base.base.id, connector->base.name,
@@ -2783,7 +2825,7 @@ static bool intel_hdcp_type1_possible(struct intel_connector *connector)
 	if (!hdcp->hdcp2_supported)
 		return false;
 
-	if (hdcp->sink_capability == INTEL_HDCP_SINK_HDCP1)
+	if (READ_ONCE(hdcp->sink_capability) == INTEL_HDCP_SINK_HDCP1)
 		return false;
 
 	if (connector->mst.dp && !intel_hdcp_mst_type1_possible(connector))

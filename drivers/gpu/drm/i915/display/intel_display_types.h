@@ -507,6 +507,7 @@ struct intel_hdcp {
 	bool force_hdcp14;
 
 	u8 sink_capability;
+	struct delayed_work sink_capability_work;
 };
 
 enum intel_panel_replay_dsc_support {
