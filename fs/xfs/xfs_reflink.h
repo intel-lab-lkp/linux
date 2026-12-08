@@ -6,6 +6,8 @@
 #ifndef __XFS_REFLINK_H
 #define __XFS_REFLINK_H 1
 
+#include "xfs_types.h"
+
 /*
  * Check whether it is safe to free COW fork blocks from an inode. It is unsafe
  * to do so when an inode has dirty cache or I/O in-flight, even if no shared
@@ -25,8 +27,22 @@ xfs_can_free_cowblocks(struct xfs_inode *ip)
 	return true;
 }
 
+/* Cached refcount btree cursor for repeated shared-extent queries. */
+struct xfs_reflink_shared_cache {
+	struct xfs_btree_cur	*cur;
+	struct xfs_buf		*agf_bp;
+	struct xfs_perag	*pag;
+	struct xfs_refcount_irec rc_cur;	/* record under the cursor */
+	xfs_agblock_t		consumed_end;	/* end of consumed SHARED */
+	bool			positioned;	/* cursor has been positioned */
+	bool			eof_shared;	/* no SHARED records ahead */
+};
+
+void xfs_reflink_shared_cache_put(struct xfs_reflink_shared_cache *cache,
+		struct xfs_trans *tp, int error);
 int xfs_reflink_trim_around_shared(struct xfs_inode *ip,
-		struct xfs_bmbt_irec *irec, bool *shared);
+		struct xfs_bmbt_irec *irec, bool *shared,
+		struct xfs_reflink_shared_cache *cache);
 int xfs_bmap_trim_cow(struct xfs_inode *ip, struct xfs_bmbt_irec *imap,
 		bool *shared);
 
