@@ -4740,6 +4740,9 @@ static int ath11k_wmi_tlv_hw_mode_caps_parse(struct ath11k_base *soc,
 	if (tag != WMI_TAG_HW_MODE_CAPABILITIES)
 		return -EPROTO;
 
+	if (len < sizeof(*hw_mode_cap) - sizeof(hw_mode_cap->tlv_header))
+		return -EPROTO;
+
 	if (svc_rdy_ext->n_hw_mode_caps >= svc_rdy_ext->param.num_hw_modes)
 		return -ENOBUFS;
 
@@ -4776,9 +4779,14 @@ static int ath11k_wmi_tlv_hw_mode_caps(struct ath11k_base *soc,
 		return ret;
 	}
 
-	i = 0;
-	while (i < svc_rdy_ext->n_hw_mode_caps) {
+	for (i = 0; i < svc_rdy_ext->n_hw_mode_caps; i++) {
 		hw_mode_caps = &svc_rdy_ext->hw_mode_caps[i];
+		if (hw_mode_caps->hw_mode_id >= WMI_HOST_HW_MODE_MAX) {
+			ath11k_dbg(soc, ATH11K_DBG_WMI,
+				   "skipping unsupported hw_mode_id %u\n",
+				   hw_mode_caps->hw_mode_id);
+			continue;
+		}
 		mode = hw_mode_caps->hw_mode_id;
 		pref = soc->wmi_ab.preferred_hw_mode;
 
@@ -4786,7 +4794,6 @@ static int ath11k_wmi_tlv_hw_mode_caps(struct ath11k_base *soc,
 			svc_rdy_ext->pref_hw_mode_caps = *hw_mode_caps;
 			soc->wmi_ab.preferred_hw_mode = mode;
 		}
-		i++;
 	}
 
 	ath11k_dbg(soc, ATH11K_DBG_WMI, "preferred_hw_mode:%d\n",
