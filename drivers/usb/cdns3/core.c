@@ -512,6 +512,12 @@ int cdns_resume(struct cdns *cdns)
 	int ret = 0;
 
 	if (power_lost) {
+		/* Restore OTG_CFG_FAST_SIMS, cleared by power loss */
+		if (cdns->version == CDNS3_CONTROLLER_V0)
+			writel(1, &cdns->otg_v0_regs->simulate);
+		else if (cdns->version == CDNS3_CONTROLLER_V1)
+			writel(1, &cdns->otg_v1_regs->simulate);
+
 		if (!cdns->role_sw) {
 			real_role = cdns_hw_role_state_machine(cdns);
 			if (real_role != cdns->role) {
