@@ -205,6 +205,11 @@ struct pkt {
 	 * payload of a received packet starts, 0 but for USO segments.
 	 */
 	u32 payload_off;
+	/* Packets beyond the first that a sent packet arrives as. In a
+	 * stream with an entry per descriptor, set it in every entry of the
+	 * packet.
+	 */
+	u32 extra_rx_pkts;
 };
 
 struct pkt_stream {

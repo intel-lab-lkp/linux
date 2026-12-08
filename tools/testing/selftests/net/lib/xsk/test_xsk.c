@@ -1344,23 +1344,41 @@ static int receive_pkts(struct test_spec *test)
 	return TEST_PASS;
 }
 
+/* The number of packets that a sent packet arrives as at the RX endpoint */
+static u32 pkt_rx_pkts(const struct pkt *pkt)
+{
+	if (!pkt || !pkt->valid)
+		return 0;
+	return 1 + pkt->extra_rx_pkts;
+}
+
 static int __send_pkts(struct ifobject *ifobject, struct xsk_socket_info *xsk,
 		       bool test_timeout)
 {
-	u32 i, idx = 0, valid_pkts = 0, valid_frags = 0, buffer_len;
+	u32 i, idx = 0, valid_pkts = 0, valid_frags = 0, buffer_len, max_in_flight;
 	struct xsk_umem_info *umem = ifobject->xsk_arr[0].umem;
 	struct pkt_stream *pkt_stream = xsk->pkt_stream;
 	bool use_poll = ifobject->use_poll;
 	struct pollfd fds = { };
+	struct pkt *next;
 	int ret;
 
 	buffer_len = pkt_get_buffer_len(umem, pkt_stream->max_pkt_len);
+	max_in_flight = umem_size(umem) / buffer_len;
 	if (pacing_tx_sync())
 		return TEST_FAILURE;
 
-	/* pkts_in_flight might be negative if many invalid packets are sent */
-	if (pkts_in_flight >= (int)((umem_size(umem) - xsk->batch_size * buffer_len) /
-	    buffer_len) && !test_timeout) {
+	next = pkt_stream_get_next_tx_pkt(pkt_stream);
+	if (next)
+		pkt_stream_cancel(pkt_stream);
+
+	/* pkts_in_flight might be negative if many invalid packets are sent.
+	 * A packet may arrive as more packets than a batch leaves room for.
+	 */
+	if ((pkts_in_flight >= (int)((umem_size(umem) - xsk->batch_size * buffer_len) /
+	     buffer_len) ||
+	     pkts_in_flight + (int)pkt_rx_pkts(next) > (int)max_in_flight) &&
+	    !test_timeout) {
 		/* Only RX progress reports can lower pkts_in_flight. */
 		if (xsk_peer_skipped(ctrl_peer)) {
 			ksft_print_msg("RX skipped the case with %d packets in flight\n",
@@ -1411,6 +1429,15 @@ static int __send_pkts(struct ifobject *ifobject, struct xsk_socket_info *xsk,
 		if (!pkt)
 			break;
 
+		/* Leave the rest of the batch if it would overflow the RX UMEM. */
+		if (i && !test_timeout &&
+		    pkts_in_flight + (int)(valid_pkts + pkt_rx_pkts(pkt)) >
+		    (int)max_in_flight) {
+			pkt_stream_cancel(pkt_stream);
+			xsk_ring_prod__cancel(&xsk->tx, xsk->batch_size - i);
+			break;
+		}
+
 		nb_frags = pkt_nb_frags(umem->frame_size, pkt_stream, pkt);
 		if (nb_frags > xsk->batch_size - i) {
 			pkt_stream_cancel(pkt_stream);
@@ -1449,8 +1476,8 @@ static int __send_pkts(struct ifobject *ifobject, struct xsk_socket_info *xsk,
 			}
 		}
 
-		if (pkt && pkt->valid)
-			valid_pkts++;
+		/* The RX endpoint reports progress in received packets. */
+		valid_pkts += pkt_rx_pkts(pkt);
 		valid_frags += nb_frags;
 	}
 
