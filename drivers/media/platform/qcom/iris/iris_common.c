@@ -102,8 +102,18 @@ int iris_process_streamon_output(struct iris_inst *inst)
 	drain_active = inst->sub_state & IRIS_INST_SUB_DRAIN &&
 		inst->sub_state & IRIS_INST_SUB_DRAIN_LAST;
 
+	/*
+	 * A source change may also be completed by restarting the CAPTURE
+	 * queue without waiting for the buffer marked LAST (dev-decoder.rst,
+	 * Dynamic Resolution Change). The firmware does not always send
+	 * PSC_LAST (VP9 and AV1 after a seek do not), so do not require
+	 * DRC_LAST while OUTPUT is streaming: otherwise DRC stays set and the
+	 * next source change event is dropped. With OUTPUT stopped, the
+	 * sequence is aborted when OUTPUT is restarted.
+	 */
 	drc_active = inst->sub_state & IRIS_INST_SUB_DRC &&
-		inst->sub_state & IRIS_INST_SUB_DRC_LAST;
+		(inst->sub_state & IRIS_INST_SUB_DRC_LAST ||
+		 inst->state == IRIS_INST_INPUT_STREAMING);
 
 	if (drc_active)
 		clear_sub_state = IRIS_INST_SUB_DRC | IRIS_INST_SUB_DRC_LAST;
