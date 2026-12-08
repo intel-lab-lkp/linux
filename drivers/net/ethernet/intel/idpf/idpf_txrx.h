@@ -15,8 +15,6 @@
 
 #include "idpf_lan_txrx.h"
 
-#define IDPF_LARGE_MAX_Q			256
-#define IDPF_MAX_Q				16
 #define IDPF_MIN_Q				2
 /* Mailbox Queue */
 #define IDPF_MAX_MBXQ				1
@@ -24,7 +22,6 @@
 #define IDPF_MIN_TXQ_DESC			128
 #define IDPF_MIN_RXQ_DESC			64
 #define IDPF_MIN_TXQ_COMPLQ_DESC		256
-#define IDPF_MAX_QIDS				256
 
 /* Number of descriptors in a queue should be a multiple of 32. RX queue
  * descriptors alone should be a multiple of IDPF_REQ_RXQ_DESC_MULTIPLE
@@ -947,12 +944,12 @@ struct idpf_rxq_group {
 	union {
 		struct {
 			u16 num_rxq;
-			struct idpf_rx_queue *rxqs[IDPF_LARGE_MAX_Q];
+			struct idpf_rx_queue **rxqs;
 		} singleq;
 		struct {
 			u16 num_rxq_sets;
 			u16 num_bufq_sets;
-			struct idpf_rxq_set *rxq_sets[IDPF_LARGE_MAX_Q];
+			struct idpf_rxq_set **rxq_sets;
 			struct idpf_bufq_set *bufq_sets;
 		} splitq;
 	};
@@ -973,14 +970,18 @@ struct idpf_rxq_group {
  * for some number of txqs associated in this txq_group.
  */
 struct idpf_txq_group {
+	__cacheline_group_begin_aligned(read_mostly);
 	struct idpf_vport *vport;
 
 	u16 num_txq;
-	struct idpf_tx_queue *txqs[IDPF_LARGE_MAX_Q];
+	struct idpf_tx_queue **txqs;
 
 	struct idpf_compl_queue *complq;
+	__cacheline_group_end_aligned(read_mostly);
 
+	__cacheline_group_begin_aligned(read_write);
 	aligned_u64 num_completions_pending;
+	__cacheline_group_end_aligned(read_write);
 };
 
 static inline int idpf_q_vector_to_mem(const struct idpf_q_vector *q_vector)
