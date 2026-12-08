@@ -312,8 +312,19 @@ EXPORT_SYMBOL_GPL(hvc_instantiate);
 /* Wake the sleeping khvcd */
 void hvc_kick(void)
 {
-	hvc_kicked = 1;
-	wake_up_process(hvc_task);
+	struct task_struct *task;
+
+	WRITE_ONCE(hvc_kicked, 1);
+	/*
+	 * Order hvc_kicked = 1 before reading hvc_task so a concurrent
+	 * hvc_init() startup cannot miss the kick; pairs with
+	 * smp_store_release() / wake_up_process() in hvc_init().
+	 */
+	smp_mb();
+	/* Pairs with smp_store_release() in hvc_init(). */
+	task = smp_load_acquire(&hvc_task);
+	if (task)
+		wake_up_process(task);
 }
 EXPORT_SYMBOL_GPL(hvc_kick);
 
@@ -1014,6 +1025,7 @@ EXPORT_SYMBOL_GPL(hvc_remove);
 /* Driver initialization: called as soon as someone uses hvc_alloc(). */
 static int hvc_init(void)
 {
+	struct task_struct *task;
 	struct tty_driver *drv;
 	int err;
 
@@ -1035,10 +1047,10 @@ static int hvc_init(void)
 
 	/* Always start the kthread because there can be hotplug vty adapters
 	 * added later. */
-	hvc_task = kthread_run(khvcd, NULL, "khvcd");
-	if (IS_ERR(hvc_task)) {
+	task = kthread_create(khvcd, NULL, "khvcd");
+	if (IS_ERR(task)) {
 		printk(KERN_ERR "Couldn't create kthread for console.\n");
-		err = PTR_ERR(hvc_task);
+		err = PTR_ERR(task);
 		goto put_tty;
 	}
 
@@ -1047,6 +1059,10 @@ static int hvc_init(void)
 		printk(KERN_ERR "Couldn't register hvc console driver\n");
 		goto stop_thread;
 	}
+
+	/* Pairs with smp_load_acquire() in hvc_kick(). */
+	smp_store_release(&hvc_task, task);
+	wake_up_process(task);
 
 	/*
 	 * Make sure tty is fully registered before allowing it to be
@@ -1057,8 +1073,7 @@ static int hvc_init(void)
 	return 0;
 
 stop_thread:
-	kthread_stop(hvc_task);
-	hvc_task = NULL;
+	kthread_stop(task);
 put_tty:
 	tty_driver_kref_put(drv);
 out:
