@@ -679,7 +679,7 @@ EXPORT_SYMBOL_GPL(pnfs_lseg_ref_to_hold);
  * reference is dropped, so a recall either finds this reference or keeps
  * it from being used.
  */
-static struct pnfs_layout_segment *
+struct pnfs_layout_segment *
 pnfs_lseg_get_io(struct pnfs_layout_segment *lseg)
 {
 	if (!lseg || !refcount_inc_not_zero(&lseg->pls_refcount))

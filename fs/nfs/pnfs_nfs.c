@@ -76,7 +76,7 @@ pnfs_free_bucket_lseg(struct pnfs_commit_bucket *bucket)
 }
 
 /* The generic layer is about to remove the req from the commit list.
- * If this will make the bucket empty, it will need to put the lseg reference.
+ * If this will make the bucket empty, it will need to release the lseg.
  * Note this must be called holding nfsi->commit_mutex
  */
 void
@@ -94,7 +94,7 @@ pnfs_generic_clear_request_commit(struct nfs_page *req,
 out:
 	nfs_request_remove_commit_list(req, cinfo);
 	if (bucket)
-		pnfs_put_lseg(pnfs_free_bucket_lseg(bucket));
+		pnfs_lseg_release(pnfs_free_bucket_lseg(bucket));
 }
 EXPORT_SYMBOL_GPL(pnfs_generic_clear_request_commit);
 
@@ -323,7 +323,7 @@ restart:
 		ret += nwritten;
 		freeme = pnfs_free_bucket_lseg(b);
 		if (freeme) {
-			pnfs_put_lseg(freeme);
+			pnfs_lseg_release(freeme);
 			goto restart;
 		}
 	}
@@ -356,20 +356,31 @@ void pnfs_generic_recover_commit_reqs(struct list_head *dst,
 }
 EXPORT_SYMBOL_GPL(pnfs_generic_recover_commit_reqs);
 
+static void pnfs_bucket_splice_committing(struct list_head *head,
+					  struct pnfs_commit_bucket *bucket,
+					  struct nfs_commit_info *cinfo)
+{
+	struct list_head *pos;
+
+	list_for_each(pos, &bucket->committing)
+		cinfo->ds->ncommitting--;
+	list_splice_init(&bucket->committing, head);
+}
+
+/*
+ * Returns a reference on the bucket's segment for the COMMIT, or NULL if
+ * the segment has been invalidated and the requests have to be written again.
+ */
 static struct pnfs_layout_segment *
 pnfs_bucket_get_committing(struct list_head *head,
 			   struct pnfs_commit_bucket *bucket,
 			   struct nfs_commit_info *cinfo)
 {
 	struct pnfs_layout_segment *lseg;
-	struct list_head *pos;
 
-	list_for_each(pos, &bucket->committing)
-		cinfo->ds->ncommitting--;
-	list_splice_init(&bucket->committing, head);
-	lseg = pnfs_free_bucket_lseg(bucket);
-	if (!lseg)
-		lseg = pnfs_get_lseg(bucket->lseg);
+	pnfs_bucket_splice_committing(head, bucket, cinfo);
+	lseg = pnfs_lseg_get_io(bucket->lseg);
+	pnfs_lseg_release(pnfs_free_bucket_lseg(bucket));
 	return lseg;
 }
 
@@ -391,17 +402,20 @@ static void pnfs_generic_retry_commit(struct pnfs_commit_bucket *buckets,
 				      unsigned int idx)
 {
 	struct pnfs_commit_bucket *bucket;
-	struct pnfs_layout_segment *freeme;
+	struct pnfs_layout_segment *lseg;
 	LIST_HEAD(pages);
 
 	for (bucket = buckets; idx < nbuckets; bucket++, idx++) {
 		if (list_empty(&bucket->committing))
 			continue;
 		mutex_lock(&NFS_I(cinfo->inode)->commit_mutex);
-		freeme = pnfs_bucket_get_committing(&pages, bucket, cinfo);
+		/* An invalid segment sends the requests to resched_write */
+		lseg = pnfs_lseg_hold(bucket->lseg);
+		pnfs_bucket_splice_committing(&pages, bucket, cinfo);
+		pnfs_lseg_release(pnfs_free_bucket_lseg(bucket));
 		mutex_unlock(&NFS_I(cinfo->inode)->commit_mutex);
-		nfs_retry_commit(&pages, freeme, cinfo, idx);
-		pnfs_put_lseg(freeme);
+		nfs_retry_commit(&pages, lseg, cinfo, idx);
+		pnfs_lseg_release(lseg);
 	}
 }
 
@@ -469,6 +483,8 @@ pnfs_generic_commit_pagelist(struct inode *inode, struct list_head *mds_pages,
 {
 	struct pnfs_ds_commit_info *fl_cinfo = cinfo->ds;
 	struct nfs_commit_data *data, *tmp;
+	struct pnfs_layout_hdr *lo = NULL;
+	struct nfs_open_context *ctx;
 	LIST_HEAD(list);
 	unsigned int nreq = 0;
 
@@ -484,6 +500,17 @@ pnfs_generic_commit_pagelist(struct inode *inode, struct list_head *mds_pages,
 		nreq++;
 	}
 
+	/*
+	 * cinfo->ds is part of the layout header, and a commit bucket's hold
+	 * may be all that keeps the header.
+	 */
+	if (!cinfo->dreq) {
+		spin_lock(&inode->i_lock);
+		lo = NFS_I(inode)->layout;
+		if (lo)
+			pnfs_get_layout_hdr(lo);
+		spin_unlock(&inode->i_lock);
+	}
 	nreq += pnfs_alloc_ds_commits_list(&list, fl_cinfo, cinfo);
 	if (nreq == 0)
 		goto out;
@@ -498,10 +525,20 @@ pnfs_generic_commit_pagelist(struct inode *inode, struct list_head *mds_pages,
 					    RPC_TASK_CRED_NOREF, NULL);
 		} else {
 			nfs_init_commit(data, NULL, data->lseg, cinfo);
-			initiate_commit(data, how);
+			if (data->lseg) {
+				initiate_commit(data, how);
+				continue;
+			}
+			/* The caller may be writeback: see pnfs_write_reschedule() */
+			ctx = get_nfs_open_context(data->context);
+			pnfs_generic_prepare_to_resend_writes(data);
+			pnfs_generic_commit_release(data);
+			if (ctx)
+				put_nfs_open_context_async(ctx);
 		}
 	}
 out:
+	pnfs_put_layout_hdr(lo);
 	return PNFS_ATTEMPTED;
 }
 EXPORT_SYMBOL_GPL(pnfs_generic_commit_pagelist);
@@ -1358,14 +1395,14 @@ pnfs_layout_mark_request_commit(struct nfs_page *req,
 		goto out_resched;
 	bucket = &array->buckets[ds_commit_idx];
 	list = &bucket->written;
-	/* Non-empty buckets hold a reference on the lseg.  That ref
-	 * is normally transferred to the COMMIT call and released
-	 * there.  It could also be released if the last req is pulled
-	 * off due to a rewrite, in which case it will be done in
-	 * pnfs_common_clear_request_commit
+	/* Non-empty buckets hold the lseg without keeping the layout in
+	 * use.  The COMMIT call takes its own reference.  The hold is
+	 * released when the bucket empties, which could also be when the
+	 * last req is pulled off due to a rewrite, in which case it will
+	 * be done in pnfs_generic_clear_request_commit
 	 */
 	if (!bucket->lseg)
-		bucket->lseg = pnfs_get_lseg(lseg);
+		bucket->lseg = pnfs_lseg_hold(lseg);
 	set_bit(PG_COMMIT_TO_DS, &req->wb_flags);
 	cinfo->ds->nwritten++;
 
