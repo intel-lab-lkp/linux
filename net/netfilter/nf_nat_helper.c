@@ -21,8 +21,10 @@
 #include <net/netfilter/nf_nat.h>
 #include <net/netfilter/nf_nat_helper.h>
 
-/* Frobs data inside this packet, which is linear. */
-static void mangle_contents(struct sk_buff *skb,
+/* Frobs data inside this packet, which is linear.
+ * Returns false if the range to replace is not inside the packet.
+ */
+static bool mangle_contents(struct sk_buff *skb,
 			    unsigned int dataoff,
 			    unsigned int match_offset,
 			    unsigned int match_len,
@@ -32,6 +34,12 @@ static void mangle_contents(struct sk_buff *skb,
 	unsigned char *data;
 
 	SKB_LINEAR_ASSERT(skb);
+
+	if (dataoff > skb->len ||
+	    match_offset > skb->len - dataoff ||
+	    match_len > skb->len - dataoff - match_offset)
+		return false;
+
 	data = skb->data + dataoff;
 
 	/* move post-replacement */
@@ -61,6 +69,8 @@ static void mangle_contents(struct sk_buff *skb,
 	} else
 		ipv6_hdr(skb)->payload_len =
 			htons(skb->len - sizeof(struct ipv6hdr));
+
+	return true;
 }
 
 /* Unusual, but possible case. */
@@ -106,8 +116,9 @@ bool __nf_nat_mangle_tcp_packet(struct sk_buff *skb,
 	tcph = (void *)skb->data + protoff;
 
 	oldlen = skb->len - protoff;
-	mangle_contents(skb, protoff + tcph->doff*4,
-			match_offset, match_len, rep_buffer, rep_len);
+	if (!mangle_contents(skb, protoff + tcph->doff*4,
+			     match_offset, match_len, rep_buffer, rep_len))
+		return false;
 
 	datalen = skb->len - protoff;
 
@@ -156,8 +167,9 @@ nf_nat_mangle_udp_packet(struct sk_buff *skb,
 	udph = (void *)skb->data + protoff;
 
 	oldlen = skb->len - protoff;
-	mangle_contents(skb, protoff + sizeof(*udph),
-			match_offset, match_len, rep_buffer, rep_len);
+	if (!mangle_contents(skb, protoff + sizeof(*udph),
+			     match_offset, match_len, rep_buffer, rep_len))
+		return false;
 
 	/* update the length of the UDP packet */
 	datalen = skb->len - protoff;
