@@ -41,7 +41,6 @@
 
 #include "i915_random.h"
 #include "i915_selftest.h"
-#include "i915_wait_util.h"
 #include "igt_flush_test.h"
 #include "igt_live_test.h"
 #include "igt_spinner.h"
@@ -2018,6 +2017,7 @@ static int measure_semaphore_response(struct intel_context *ce)
 	u32 elapsed[TF_COUNT], cycles;
 	struct i915_request *rq;
 	u32 *cs;
+	u32 val;
 	int err;
 	int i;
 
@@ -2055,7 +2055,8 @@ static int measure_semaphore_response(struct intel_context *ce)
 	intel_ring_advance(rq, cs);
 	i915_request_add(rq);
 
-	if (wait_for(READ_ONCE(*sema) == 0, 50)) {
+	if (poll_timeout_us(val = READ_ONCE(*sema), val == 0,
+			    500, 50 * 1000, false)) {
 		err = -EIO;
 		goto err;
 	}
@@ -2066,7 +2067,8 @@ static int measure_semaphore_response(struct intel_context *ce)
 		semaphore_set(sema, i);
 		preempt_enable();
 
-		if (wait_for(READ_ONCE(*sema) == 0, 50)) {
+		if (poll_timeout_us(val = READ_ONCE(*sema), val == 0,
+				    500, 50 * 1000, false)) {
 			err = -EIO;
 			goto err;
 		}
@@ -2162,7 +2164,7 @@ static int measure_busy_dispatch(struct intel_context *ce)
 	u32 *sema = hwsp_scratch(ce);
 	const u32 offset = hwsp_offset(ce, sema);
 	u32 elapsed[TF_COUNT + 1], cycles;
-	u32 *cs;
+	u32 *cs, val;
 	int err;
 	int i;
 
@@ -2200,7 +2202,8 @@ static int measure_busy_dispatch(struct intel_context *ce)
 
 		intel_ring_advance(rq, cs);
 
-		if (i > 1 && wait_for(READ_ONCE(sema[i - 1]), 500)) {
+		if (i > 1 && poll_timeout_us(val = READ_ONCE(sema[i - 1]), val,
+					     1000, 500 * 1000, false)) {
 			err = -EIO;
 			goto err;
 		}
@@ -2214,7 +2217,7 @@ static int measure_busy_dispatch(struct intel_context *ce)
 		preempt_enable();
 	}
 
-	wait_for(READ_ONCE(sema[i - 1]), 500);
+	poll_timeout_us(val = READ_ONCE(sema[i - 1]), val, 1000, 500 * 1000, false);
 	semaphore_set(sema, i - 1);
 
 	for (i = 1; i <= TF_COUNT; i++) {
@@ -2450,7 +2453,7 @@ static int measure_preemption(struct intel_context *ce)
 	u32 *sema = hwsp_scratch(ce);
 	const u32 offset = hwsp_offset(ce, sema);
 	u32 elapsed[TF_COUNT], cycles;
-	u32 *cs;
+	u32 *cs, val;
 	int err;
 	int i;
 
@@ -2497,7 +2500,8 @@ static int measure_preemption(struct intel_context *ce)
 		intel_ring_advance(rq, cs);
 		i915_request_add(rq);
 
-		if (wait_for(READ_ONCE(sema[2 * i]) == -1, 500)) {
+		if (poll_timeout_us(val = READ_ONCE(sema[2 * i]), val == -1,
+				    1000, 500 * 1000, false)) {
 			err = -EIO;
 			goto err;
 		}
@@ -2525,7 +2529,8 @@ static int measure_preemption(struct intel_context *ce)
 		i915_request_add(rq);
 	}
 
-	if (wait_for(READ_ONCE(sema[2 * i - 2]) != -1, 500)) {
+	if (poll_timeout_us(val = READ_ONCE(sema[2 * i - 2]), val != -1,
+			    1000, 500 * 1000, false)) {
 		err = -EIO;
 		goto err;
 	}
@@ -2570,7 +2575,7 @@ static int measure_completion(struct intel_context *ce)
 	u32 *sema = hwsp_scratch(ce);
 	const u32 offset = hwsp_offset(ce, sema);
 	u32 elapsed[TF_COUNT], cycles;
-	u32 *cs;
+	u32 *cs, val;
 	int err;
 	int i;
 
@@ -2612,7 +2617,8 @@ static int measure_completion(struct intel_context *ce)
 		i915_request_add(rq);
 
 		intel_engine_flush_submission(ce->engine);
-		if (wait_for(READ_ONCE(sema[i]) == -1, 50)) {
+		if (poll_timeout_us(val = READ_ONCE(sema[i]), val == -1,
+				    500, 50 * 1000, false)) {
 			err = -EIO;
 			goto err;
 		}
