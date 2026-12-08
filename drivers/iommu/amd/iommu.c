@@ -2029,7 +2029,7 @@ static u64 *__get_gcr3_pte(struct gcr3_tbl_info *gcr3_info,
 			if (!alloc)
 				return NULL;
 
-			root = (void *)get_zeroed_page(GFP_ATOMIC);
+			root = iommu_alloc_pages_sz(GFP_ATOMIC, SZ_4K);
 			if (root == NULL)
 				return NULL;
 
