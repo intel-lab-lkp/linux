@@ -458,6 +458,8 @@ static int intel_cbphy_fwnode_parse(struct intel_combo_phy *cbphy)
 	cbphy->id = ref.args[0];
 	cbphy->syscfg = device_node_to_regmap(to_of_node(ref.fwnode));
 	fwnode_handle_put(ref.fwnode);
+	if (IS_ERR(cbphy->syscfg))
+		return PTR_ERR(cbphy->syscfg);
 
 	ret = fwnode_property_get_reference_args(fwnode, "intel,hsio", NULL, 1,
 						 0, &ref);
@@ -467,6 +469,8 @@ static int intel_cbphy_fwnode_parse(struct intel_combo_phy *cbphy)
 	cbphy->bid = ref.args[0];
 	cbphy->hsiocfg = device_node_to_regmap(to_of_node(ref.fwnode));
 	fwnode_handle_put(ref.fwnode);
+	if (IS_ERR(cbphy->hsiocfg))
+		return PTR_ERR(cbphy->hsiocfg);
 
 	ret = fwnode_property_read_u32_array(fwnode, "intel,phy-mode", &val, 1);
 	if (ret)
