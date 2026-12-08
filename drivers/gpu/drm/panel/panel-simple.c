@@ -4189,22 +4189,23 @@ static const struct panel_desc powertip_ph128800t004_zza01 = {
 	.connector_type = DRM_MODE_CONNECTOR_LVDS,
 };
 
-static const struct drm_display_mode powertip_ph128800t006_zhc01_mode = {
-	.clock = 66500,
-	.hdisplay = 1280,
-	.hsync_start = 1280 + 12,
-	.hsync_end = 1280 + 12 + 20,
-	.htotal = 1280 + 12 + 20 + 56,
-	.vdisplay = 800,
-	.vsync_start = 800 + 1,
-	.vsync_end = 800 + 1 + 3,
-	.vtotal = 800 + 1 + 3 + 20,
-	.flags = DRM_MODE_FLAG_PHSYNC | DRM_MODE_FLAG_PVSYNC,
+static const struct display_timing powertip_ph128800t006_zhc01_timing = {
+	.pixelclock = { 70000000, 72400000, 76600000 },
+	.hactive = { 1280, 1280, 1280 },
+	.hfront_porch = { 42, 72, 102 },
+	.hback_porch = { 86, 86, 86 },
+	.hsync_len = { 2, 2, 2 },
+	.vactive = { 800, 800, 800 },
+	.vfront_porch = { 5, 15, 45 },
+	.vback_porch = { 21, 21, 21 },
+	.vsync_len = { 2, 2, 2 },
+	.flags = DISPLAY_FLAGS_HSYNC_HIGH | DISPLAY_FLAGS_VSYNC_HIGH |
+		 DISPLAY_FLAGS_DE_HIGH,
 };
 
 static const struct panel_desc powertip_ph128800t006_zhc01 = {
-	.modes = &powertip_ph128800t006_zhc01_mode,
-	.num_modes = 1,
+	.timings = &powertip_ph128800t006_zhc01_timing,
+	.num_timings = 1,
 	.bpc = 8,
 	.size = {
 		.width = 216,
