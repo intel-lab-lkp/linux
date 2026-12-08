@@ -1308,17 +1308,21 @@ gss_do_free_ctx(struct gss_cl_ctx *ctx)
 	kfree(ctx);
 }
 
+static struct workqueue_struct *gss_ctx_free_wq;
+
 static void
-gss_free_ctx_callback(struct rcu_head *head)
+gss_free_ctx_workfn(struct work_struct *work)
 {
-	struct gss_cl_ctx *ctx = container_of(head, struct gss_cl_ctx, gc_rcu);
+	struct gss_cl_ctx *ctx = container_of(to_rcu_work(work),
+					      struct gss_cl_ctx, gc_free_work);
 	gss_do_free_ctx(ctx);
 }
 
 static void
 gss_free_ctx(struct gss_cl_ctx *ctx)
 {
-	call_rcu(&ctx->gc_rcu, gss_free_ctx_callback);
+	INIT_RCU_WORK(&ctx->gc_free_work, gss_free_ctx_workfn);
+	queue_rcu_work(gss_ctx_free_wq, &ctx->gc_free_work);
 }
 
 static void
@@ -2263,6 +2267,9 @@ static int __init init_rpcsec_gss(void)
 {
 	int err = 0;
 
+	gss_ctx_free_wq = alloc_workqueue("gss_ctx_free", WQ_UNBOUND, 0);
+	if (!gss_ctx_free_wq)
+		return -ENOMEM;
 	err = rpcauth_register(&authgss_ops);
 	if (err)
 		goto out;
@@ -2279,6 +2286,7 @@ out_svc_exit:
 out_unregister:
 	rpcauth_unregister(&authgss_ops);
 out:
+	destroy_workqueue(gss_ctx_free_wq);
 	return err;
 }
 
@@ -2288,6 +2296,7 @@ static void __exit exit_rpcsec_gss(void)
 	gss_svc_shutdown();
 	rpcauth_unregister(&authgss_ops);
 	rcu_barrier(); /* Wait for completion of call_rcu()'s */
+	destroy_workqueue(gss_ctx_free_wq);
 }
 
 MODULE_ALIAS("rpc-auth-6");

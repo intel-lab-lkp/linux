@@ -76,7 +76,7 @@ struct gss_cl_ctx {
 	struct xdr_netobj	gc_acceptor;
 	u32			gc_win;
 	unsigned long		gc_expiry;
-	struct rcu_head		gc_rcu;
+	struct rcu_work		gc_free_work;
 };
 
 struct gss_upcall_msg;
