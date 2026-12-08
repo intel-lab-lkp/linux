@@ -3648,7 +3648,7 @@ static const struct sci_of_data of_sci_sci = {
 	.params = &sci_port_params[SCIx_SCI_REGTYPE],
 };
 
-static const struct of_device_id of_sci_match[] __maybe_unused = {
+static const struct of_device_id of_sci_match[] = {
 	/* SoC-specific types */
 	{
 		.compatible = "renesas,scif-r7s72100",
