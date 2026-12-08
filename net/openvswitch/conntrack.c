@@ -1631,7 +1631,8 @@ static int ovs_ct_limit_init(struct net *net, struct ovs_net *ovs_net)
 	return 0;
 }
 
-static void *ovs_ct_limit_exit_start(struct ovs_net *ovs_net)
+static struct ovs_ct_limit_info *
+ovs_ct_limit_exit_start(struct ovs_net *ovs_net)
 {
 	return rcu_replace_pointer(ovs_net->ct_limit_info, NULL,
 				   lockdep_ovsl_is_held());
@@ -1641,9 +1642,9 @@ static void *ovs_ct_limit_exit_start(struct ovs_net *ovs_net)
  * RCU grace period must elapse before this function runs.  The pernet core
  * guarantees the grace period between the .pre_exit and .exit callbacks.
  */
-static void ovs_ct_limit_exit_finish(struct net *net, void *data)
+static void ovs_ct_limit_exit_finish(struct net *net,
+				     const struct ovs_ct_limit_info *info)
 {
-	const struct ovs_ct_limit_info *info = data;
 	int i;
 
 	if (!info)
