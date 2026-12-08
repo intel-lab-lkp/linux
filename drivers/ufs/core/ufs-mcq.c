@@ -326,7 +326,7 @@ static void ufshcd_mcq_process_cqe(struct ufs_hba *hba,
 {
 	struct cq_entry *cqe = ufshcd_mcq_cur_cqe(hwq);
 
-	if (cqe->command_desc_base_addr)
+	if (le64_to_cpu(cqe->command_desc_base_addr) & CQE_UCD_BA)
 		ufshcd_mcq_compl_cqe(hba, cqe);
 	else
 		dev_err(hba->dev, "Abnormal CQ entry!\n");
@@ -350,7 +350,7 @@ void ufshcd_mcq_compl_all_cqes_lock(struct ufs_hba *hba,
 	while (entries > 0) {
 		struct cq_entry *cqe = ufshcd_mcq_cur_cqe(hwq);
 
-		if (cqe->command_desc_base_addr)
+		if (le64_to_cpu(cqe->command_desc_base_addr) & CQE_UCD_BA)
 			ufshcd_mcq_compl_cqe(hba, cqe);
 		ufshcd_mcq_inc_cq_head_slot(hwq);
 		entries--;
