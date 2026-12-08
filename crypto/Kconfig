@@ -254,6 +254,7 @@ config CRYPTO_SIMD
 
 config CRYPTO_ENGINE
 	tristate
+	select CRYPTO_ACOMP2
 	select CRYPTO_AEAD
 	select CRYPTO_AKCIPHER
 	select CRYPTO_HASH
