@@ -305,6 +305,13 @@ operation.
 everything after the EOF block.
 ``IOMAP_ZERO`` will be passed as the ``flags`` argument to
 ``begin``.
+A filesystem that zeroes the EOF block after it has recorded the new
+size, and so cannot back out if the zeroing fails, can call
+``iomap_zero_range_nosigcheck`` instead, for a range within one
+fsblock: ``iomap_write_begin`` then skips its check for a pending fatal
+signal, and nothing else about the zeroing changes.
+A range that is not within one fsblock is a caller bug: the function
+warns and returns ``-EINVAL``.
 Callers typically hold ``i_rwsem`` and ``invalidate_lock`` in exclusive
 mode before calling this function.
 

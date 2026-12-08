@@ -1033,7 +1033,7 @@ static int iomap_write_begin_inline(const struct iomap_iter *iter,
  */
 static int iomap_write_begin(struct iomap_iter *iter,
 		const struct iomap_write_ops *write_ops, struct folio **foliop,
-		size_t *poffset, u64 *plen)
+		size_t *poffset, u64 *plen, bool check_signal)
 {
 	const struct iomap *srcmap = iomap_iter_srcmap(iter);
 	loff_t pos;
@@ -1045,7 +1045,7 @@ static int iomap_write_begin(struct iomap_iter *iter,
 	*foliop = NULL;
 	*plen = 0;
 
-	if (fatal_signal_pending(current))
+	if (check_signal && fatal_signal_pending(current))
 		return -EINTR;
 
 	folio = __iomap_get_folio(iter, write_ops, len);
@@ -1231,7 +1231,7 @@ retry:
 		}
 
 		status = iomap_write_begin(iter, write_ops, &folio, &offset,
-				&bytes);
+				&bytes, true);
 		if (unlikely(status)) {
 			iomap_write_failed(iter->inode, iter->pos, bytes);
 			break;
@@ -1616,7 +1616,7 @@ static int iomap_unshare_iter(struct iomap_iter *iter,
 
 		bytes = min_t(u64, SIZE_MAX, bytes);
 		status = iomap_write_begin(iter, write_ops, &folio, &offset,
-				&bytes);
+				&bytes, true);
 		if (unlikely(status))
 			return status;
 		if (iomap->flags & IOMAP_F_STALE)
@@ -1677,7 +1677,7 @@ static inline int iomap_zero_iter_flush_and_stale(struct iomap_iter *i)
 }
 
 static int iomap_zero_iter(struct iomap_iter *iter, bool *did_zero,
-		const struct iomap_write_ops *write_ops)
+		const struct iomap_write_ops *write_ops, bool check_signal)
 {
 	u64 bytes = iomap_length(iter);
 	bool zeroed = false;
@@ -1692,7 +1692,7 @@ static int iomap_zero_iter(struct iomap_iter *iter, bool *did_zero,
 
 		bytes = min_t(u64, SIZE_MAX, bytes);
 		status = iomap_write_begin(iter, write_ops, &folio, &offset,
-				&bytes);
+				&bytes, check_signal);
 		if (status)
 			return status;
 		if (iter->iomap.flags & IOMAP_F_STALE)
@@ -1767,10 +1767,11 @@ iomap_fill_dirty_folios(
 }
 EXPORT_SYMBOL_GPL(iomap_fill_dirty_folios);
 
-int
-iomap_zero_range(struct inode *inode, loff_t pos, loff_t len, bool *did_zero,
+static int
+__iomap_zero_range(struct inode *inode, loff_t pos, loff_t len, bool *did_zero,
 		iomap_iter_next_fn next,
-		const struct iomap_write_ops *write_ops, void *private)
+		const struct iomap_write_ops *write_ops, void *private,
+		bool check_signal)
 {
 	struct folio_batch fbatch;
 	struct iomap_iter iter = {
@@ -1812,11 +1813,49 @@ iomap_zero_range(struct inode *inode, loff_t pos, loff_t len, bool *did_zero,
 			continue;
 		}
 
-		iter.status = iomap_zero_iter(&iter, did_zero, write_ops);
+		iter.status = iomap_zero_iter(&iter, did_zero, write_ops,
+				check_signal);
 	}
 	return ret;
 }
+
+int
+iomap_zero_range(struct inode *inode, loff_t pos, loff_t len, bool *did_zero,
+		iomap_iter_next_fn next,
+		const struct iomap_write_ops *write_ops, void *private)
+{
+	return __iomap_zero_range(inode, pos, len, did_zero, next, write_ops,
+			private, true);
+}
 EXPORT_SYMBOL_GPL(iomap_zero_range);
+
+/*
+ * Zero a range that lies within one fsblock, as iomap_zero_range() does, but
+ * without iomap_write_begin()'s check for a pending fatal signal: for a caller
+ * that can't back out of a partly done operation, such as a truncate zeroing
+ * the tail of the EOF block after it has recorded the new size. A range that
+ * isn't within one fsblock is a caller bug. Only that check is skipped:
+ * ->iomap_begin(), folio allocation, writeback and reads can still fail the
+ * zeroing, a killed task still waits uninterruptibly for the folio lock,
+ * writeback and reads, and dirty throttling still stops waiting for it.
+ */
+int
+iomap_zero_range_nosigcheck(struct inode *inode, loff_t pos, loff_t len,
+		bool *did_zero, iomap_iter_next_fn next,
+		const struct iomap_write_ops *write_ops, void *private)
+{
+	unsigned int blocksize = i_blocksize(inode);
+
+	if (WARN_ON_ONCE(pos < 0 || len < 0 ||
+			 len > blocksize - (pos & (blocksize - 1)) ||
+			 pos > LLONG_MAX - len))
+		return -EINVAL;
+	if (!len)
+		return 0;
+	return __iomap_zero_range(inode, pos, len, did_zero, next, write_ops,
+			private, false);
+}
+EXPORT_SYMBOL_GPL(iomap_zero_range_nosigcheck);
 
 int
 iomap_truncate_page(struct inode *inode, loff_t pos, bool *did_zero,
