@@ -100,6 +100,7 @@ static DEFINE_MUTEX(nf_conntrack_mutex);
 #define MAX_CHAINLEN	(80u - MIN_CHAINLEN)
 
 static struct conntrack_gc_work conntrack_gc_work;
+static struct workqueue_struct *conntrack_gc_wq;
 
 void nf_conntrack_lock(spinlock_t *lock) __acquires(lock)
 {
@@ -1635,13 +1636,22 @@ early_exit:
 	if (next_run)
 		gc_work->early_drop = false;
 
-	queue_delayed_work(system_power_efficient_wq, &gc_work->dwork, next_run);
+	queue_delayed_work(conntrack_gc_wq, &gc_work->dwork, next_run);
 }
 
 static void conntrack_gc_work_init(struct conntrack_gc_work *gc_work)
 {
 	INIT_DELAYED_WORK(&gc_work->dwork, gc_worker);
 	gc_work->exiting = false;
+}
+
+static void conntrack_gc_work_fini(void)
+{
+	conntrack_gc_work.exiting = true;
+	cancel_delayed_work_sync(&conntrack_gc_work.dwork);
+	if (conntrack_gc_wq)
+		destroy_workqueue(conntrack_gc_wq);
+	conntrack_gc_wq = NULL;
 }
 
 static struct nf_conn *
@@ -2454,7 +2464,7 @@ void nf_conntrack_cleanup_start(void)
 void nf_conntrack_cleanup_end(void)
 {
 	RCU_INIT_POINTER(nf_ct_hook, NULL);
-	cancel_delayed_work_sync(&conntrack_gc_work.dwork);
+	conntrack_gc_work_fini();
 	kvfree(nf_conntrack_hash);
 
 	nf_conntrack_proto_fini();
@@ -2686,7 +2696,14 @@ int nf_conntrack_init_start(void)
 		goto err_proto;
 
 	conntrack_gc_work_init(&conntrack_gc_work);
-	queue_delayed_work(system_power_efficient_wq, &conntrack_gc_work.dwork, HZ);
+	conntrack_gc_wq = alloc_workqueue("nf_conntrack_gc",
+					  WQ_UNBOUND | WQ_SYSFS, 0);
+	if (!conntrack_gc_wq) {
+		ret = -ENOMEM;
+		goto err_proto;
+	}
+
+	queue_delayed_work(conntrack_gc_wq, &conntrack_gc_work.dwork, HZ);
 
 	ret = register_nf_conntrack_bpf();
 	if (ret < 0)
@@ -2695,7 +2712,7 @@ int nf_conntrack_init_start(void)
 	return 0;
 
 err_kfunc:
-	cancel_delayed_work_sync(&conntrack_gc_work.dwork);
+	conntrack_gc_work_fini();
 	nf_conntrack_proto_fini();
 err_proto:
 	nf_conntrack_helper_fini();
