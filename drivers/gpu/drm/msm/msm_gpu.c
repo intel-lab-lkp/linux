@@ -23,39 +23,6 @@
  * Power Management:
  */
 
-static int enable_pwrrail(struct msm_gpu *gpu)
-{
-	struct drm_device *dev = gpu->dev;
-	int ret = 0;
-
-	if (gpu->gpu_reg) {
-		ret = regulator_enable(gpu->gpu_reg);
-		if (ret) {
-			DRM_DEV_ERROR(dev->dev, "failed to enable 'gpu_reg': %d\n", ret);
-			return ret;
-		}
-	}
-
-	if (gpu->gpu_cx) {
-		ret = regulator_enable(gpu->gpu_cx);
-		if (ret) {
-			DRM_DEV_ERROR(dev->dev, "failed to enable 'gpu_cx': %d\n", ret);
-			return ret;
-		}
-	}
-
-	return 0;
-}
-
-static int disable_pwrrail(struct msm_gpu *gpu)
-{
-	if (gpu->gpu_cx)
-		regulator_disable(gpu->gpu_cx);
-	if (gpu->gpu_reg)
-		regulator_disable(gpu->gpu_reg);
-	return 0;
-}
-
 static int enable_clk(struct msm_gpu *gpu)
 {
 	if (gpu->core_clk && gpu->fast_rate)
@@ -104,10 +71,6 @@ int msm_gpu_pm_resume(struct msm_gpu *gpu)
 	DBG("%s", gpu->name);
 	trace_msm_gpu_resume(0);
 
-	ret = enable_pwrrail(gpu);
-	if (ret)
-		return ret;
-
 	ret = enable_clk(gpu);
 	if (ret)
 		return ret;
@@ -137,10 +100,6 @@ int msm_gpu_pm_suspend(struct msm_gpu *gpu)
 		return ret;
 
 	ret = disable_clk(gpu);
-	if (ret)
-		return ret;
-
-	ret = disable_pwrrail(gpu);
 	if (ret)
 		return ret;
 
@@ -954,17 +913,6 @@ int msm_gpu_init(struct drm_device *drm, struct platform_device *pdev,
 	DBG("ebi1_clk: %p", gpu->ebi1_clk);
 	if (IS_ERR(gpu->ebi1_clk))
 		gpu->ebi1_clk = NULL;
-
-	/* Acquire regulators: */
-	gpu->gpu_reg = devm_regulator_get(&pdev->dev, "vdd");
-	DBG("gpu_reg: %p", gpu->gpu_reg);
-	if (IS_ERR(gpu->gpu_reg))
-		gpu->gpu_reg = NULL;
-
-	gpu->gpu_cx = devm_regulator_get(&pdev->dev, "vddcx");
-	DBG("gpu_cx: %p", gpu->gpu_cx);
-	if (IS_ERR(gpu->gpu_cx))
-		gpu->gpu_cx = NULL;
 
 	platform_set_drvdata(pdev, &gpu->adreno_smmu);
 

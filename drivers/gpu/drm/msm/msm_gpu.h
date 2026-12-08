@@ -12,7 +12,6 @@
 #include <linux/devfreq.h>
 #include <linux/interconnect.h>
 #include <linux/pm_opp.h>
-#include <linux/regulator/consumer.h>
 
 #include "msm_drv.h"
 #include "msm_fence.h"
@@ -224,7 +223,6 @@ struct msm_gpu {
 	struct drm_gpuvm *vm;
 
 	/* Power Control: */
-	struct regulator *gpu_reg, *gpu_cx;
 	struct clk_bulk_data *grp_clks;
 	int nr_clocks;
 	struct clk *ebi1_clk, *core_clk, *rbbmtimer_clk;
