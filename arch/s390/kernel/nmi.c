@@ -479,9 +479,10 @@ void notrace s390_do_machine_check(struct pt_regs *regs)
 	}
 
 	/*
-	 * If there are only Channel Report Pending and External Damage
-	 * machine checks, they will not be reinjected into the guest
-	 * because they refer to host conditions only.
+	 * If there are only Channel Report Pending, External Damage, Channel
+	 * Subsystem Damage or Service-Processor Damage machine checks, they
+	 * will not be reinjected into the guest because they refer to host
+	 * conditions only.
 	 */
 	mcck_dam_code = (mci.val & MCIC_SUBCLASS_MASK);
 	if (test_cpu_flag(CIF_MCCK_GUEST) &&
