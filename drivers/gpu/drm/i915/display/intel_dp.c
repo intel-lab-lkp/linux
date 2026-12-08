@@ -6754,6 +6754,8 @@ out_unset_edid:
 						 status,
 						 intel_dp->dpcd,
 						 intel_dp->downstream_ports);
+
+	intel_hdcp_update_sink_capability(connector, status);
 out_vdd_off:
 	intel_pps_vdd_off(intel_dp);
 

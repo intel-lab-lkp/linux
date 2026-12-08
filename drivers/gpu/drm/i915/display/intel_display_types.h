@@ -505,6 +505,8 @@ struct intel_hdcp {
 	enum transcoder stream_transcoder;
 	/* Used to force HDCP 1.4 bypassing HDCP 2.x */
 	bool force_hdcp14;
+
+	u8 sink_capability;
 };
 
 enum intel_panel_replay_dsc_support {

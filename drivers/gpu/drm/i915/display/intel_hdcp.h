@@ -10,7 +10,13 @@
 
 #define HDCP_ENCRYPT_STATUS_CHANGE_TIMEOUT_MS	50
 
+#define INTEL_HDCP_SINK_UNKNOWN		0
+#define INTEL_HDCP_SINK_NONE		1
+#define INTEL_HDCP_SINK_HDCP1		2
+#define INTEL_HDCP_SINK_HDCP2		3
+
 struct drm_atomic_commit;
+enum drm_connector_status;
 struct drm_connector;
 struct drm_connector_state;
 struct drm_printer;
@@ -40,6 +46,8 @@ void intel_hdcp_update_pipe(struct intel_atomic_state *state,
 			    struct intel_encoder *encoder,
 			    const struct intel_crtc_state *crtc_state,
 			    const struct drm_connector_state *conn_state);
+void intel_hdcp_update_sink_capability(struct intel_connector *connector,
+				       enum drm_connector_status status);
 bool is_hdcp_supported(struct intel_display *display, enum port port);
 void intel_hdcp_component_init(struct intel_display *display);
 void intel_hdcp_component_fini(struct intel_display *display);

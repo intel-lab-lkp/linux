@@ -312,6 +312,67 @@ static void intel_hdcp_get_remote_capability(struct intel_connector *connector,
 		*hdcp2_capable = false;
 }
 
+static void intel_hdcp_check_sink_capability(struct intel_connector *connector,
+					     bool *hdcp_capable,
+					     bool *hdcp2_capable)
+{
+	const struct intel_hdcp_shim *shim = connector->hdcp.shim;
+
+	*hdcp_capable = false;
+	*hdcp2_capable = false;
+
+	if (shim->get_remote_hdcp_capability) {
+		shim->get_remote_hdcp_capability(connector, hdcp_capable,
+						 hdcp2_capable);
+
+		/* HDCP2.2 is authenticated with the MST branch device */
+		if (*hdcp2_capable)
+			shim->hdcp_2_2_get_capability(connector->mst.dp->attached_connector,
+						      hdcp2_capable);
+		return;
+	}
+
+	if (shim->hdcp_2_2_get_capability)
+		shim->hdcp_2_2_get_capability(connector, hdcp2_capable);
+
+	*hdcp_capable = intel_hdcp_get_capability(connector);
+}
+
+void intel_hdcp_update_sink_capability(struct intel_connector *connector,
+				       enum drm_connector_status status)
+{
+	struct intel_display *display = to_intel_display(connector);
+	struct intel_hdcp *hdcp = &connector->hdcp;
+	bool hdcp_capable, hdcp2_capable;
+	u8 capability;
+
+	if (!hdcp->shim)
+		return;
+
+	if (status != connector_status_connected) {
+		hdcp->sink_capability = INTEL_HDCP_SINK_UNKNOWN;
+		return;
+	}
+
+	intel_hdcp_check_sink_capability(connector, &hdcp_capable,
+					 &hdcp2_capable);
+
+	if (hdcp2_capable)
+		capability = INTEL_HDCP_SINK_HDCP2;
+	else if (hdcp_capable)
+		capability = INTEL_HDCP_SINK_HDCP1;
+	else
+		capability = INTEL_HDCP_SINK_NONE;
+
+	hdcp->sink_capability = capability;
+
+	drm_dbg_kms(display->drm,
+		    "[CONNECTOR:%d:%s] Sink HDCP capability: %s\n",
+		    connector->base.base.id, connector->base.name,
+		    capability == INTEL_HDCP_SINK_HDCP2 ? "HDCP2.2 HDCP 1.4" :
+		    capability == INTEL_HDCP_SINK_HDCP1 ? "HDCP1.4" : "None");
+}
+
 static bool intel_hdcp_in_use(struct intel_display *display,
 			      enum transcoder cpu_transcoder, enum port port)
 {

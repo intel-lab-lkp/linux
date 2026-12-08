@@ -2644,6 +2644,8 @@ out:
 	if (status != connector_status_connected)
 		cec_notifier_phys_addr_invalidate(intel_hdmi->cec_notifier);
 
+	intel_hdcp_update_sink_capability(connector, status);
+
 	return status;
 }
 
