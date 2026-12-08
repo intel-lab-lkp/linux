@@ -6753,6 +6753,33 @@ static void mntns_put(struct ns_common *ns)
 	put_mnt_ns(to_mnt_ns(ns));
 }
 
+/**
+ * mnt_ns_get_root - get the live root of a mount namespace
+ * @mnt_ns: non-anonymous mount namespace with an active reference held
+ * @root: storage for the referenced root path
+ *
+ * On success the caller must release @root with path_put(). If no filesystem
+ * covers the initial root, clear @root and return -ENOENT.
+ *
+ * Context: Without mount_lock held.
+ * Return: 0 on success or -ENOENT.
+ */
+int mnt_ns_get_root(struct mnt_namespace *mnt_ns, struct path *root)
+{
+	struct mount *mnt;
+
+	guard(mount_locked_reader)();
+	mnt = topmost_overmount(mnt_ns->root);
+	if (mnt == mnt_ns->root) {
+		*root = (struct path){};
+		return -ENOENT;
+	}
+
+	root->mnt = mntget(&mnt->mnt);
+	root->dentry = dget(mnt->mnt.mnt_root);
+	return 0;
+}
+
 static int mntns_install(struct nsset *nsset, struct ns_common *ns)
 {
 	struct nsproxy *nsproxy = nsset->nsproxy;
