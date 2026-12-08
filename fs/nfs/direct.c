@@ -333,6 +333,14 @@ out_put:
 static void nfs_read_sync_pgio_error(struct list_head *head, int error,
 				     struct nfs_direct_req *dreq)
 {
+	struct nfs_page *req;
+
+	spin_lock(&dreq->lock);
+	list_for_each_entry(req, head, wb_list)
+		nfs_direct_truncate_request(dreq, req);
+	if (!list_empty(head) && !dreq->error)
+		dreq->error = error;
+	spin_unlock(&dreq->lock);
 	nfs_release_request_list(head);
 }
 
