@@ -925,6 +925,7 @@ static void go7007_usb_release(struct go7007 *go)
 }
 
 static const struct go7007_hpi_ops go7007_usb_ezusb_hpi_ops = {
+	.owner			= THIS_MODULE,
 	.interface_reset	= go7007_usb_interface_reset,
 	.write_interrupt	= go7007_usb_ezusb_write_interrupt,
 	.read_interrupt		= go7007_usb_read_interrupt,
@@ -935,6 +936,7 @@ static const struct go7007_hpi_ops go7007_usb_ezusb_hpi_ops = {
 };
 
 static const struct go7007_hpi_ops go7007_usb_onboard_hpi_ops = {
+	.owner			= THIS_MODULE,
 	.interface_reset	= go7007_usb_interface_reset,
 	.write_interrupt	= go7007_usb_onboard_write_interrupt,
 	.read_interrupt		= go7007_usb_read_interrupt,

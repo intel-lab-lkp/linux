@@ -113,6 +113,7 @@ struct go7007_board_info {
 };
 
 struct go7007_hpi_ops {
+	struct module *owner;
 	int (*interface_reset)(struct go7007 *go);
 	int (*write_interrupt)(struct go7007 *go, int addr, int data);
 	int (*read_interrupt)(struct go7007 *go);
