@@ -1364,9 +1364,12 @@ static struct folio *alloc_gigantic_frozen_folio(int order, gfp_t gfp_mask,
 {
 	struct folio *folio;
 
-	folio = hugetlb_cma_alloc_frozen_folio(order, gfp_mask, nid, nodemask);
-	if (folio)
-		return folio;
+	/* CMA folios are not longterm pinnable */
+	if (!(current->flags & PF_MEMALLOC_PIN)) {
+		folio = hugetlb_cma_alloc_frozen_folio(order, gfp_mask, nid, nodemask);
+		if (folio)
+			return folio;
+	}
 
 	if (hugetlb_cma_exclusive_alloc())
 		return NULL;
