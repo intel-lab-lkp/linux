@@ -19,7 +19,8 @@
  * acquire+release for the latter.
  */
 #define __XCHG_CASE(w, sfx, name, sz, mb, nop_lse, acq, acq_lse, rel, cl)	\
-static inline u##sz __xchg_case_##name##sz(u##sz x, volatile void *ptr)		\
+static __always_inline u##sz							\
+__xchg_case_##name##sz(u##sz x, volatile void *ptr)				\
 {										\
 	u##sz ret;								\
 	unsigned long tmp;							\
@@ -104,9 +105,10 @@ __XCHG_GEN(_mb)
 #define arch_xchg(...)		__xchg_wrapper( _mb, __VA_ARGS__)
 
 #define __CMPXCHG_CASE(name, sz)			\
-static inline u##sz __cmpxchg_case_##name##sz(volatile void *ptr,	\
-					      u##sz old,		\
-					      u##sz new)		\
+static __always_inline u##sz						\
+__cmpxchg_case_##name##sz(volatile void *ptr,				\
+			  u##sz old,					\
+			  u##sz new)					\
 {									\
 	return __lse_ll_sc_body(_cmpxchg_case_##name##sz,		\
 				ptr, old, new);				\
@@ -132,8 +134,8 @@ __CMPXCHG_CASE(mb_, 64)
 #undef __CMPXCHG_CASE
 
 #define __CMPXCHG128(name)						\
-static inline u128 __cmpxchg128##name(volatile u128 *ptr,		\
-				      u128 old, u128 new)		\
+static __always_inline u128 __cmpxchg128##name(volatile u128 *ptr,	\
+					       u128 old, u128 new)	\
 {									\
 	return __lse_ll_sc_body(_cmpxchg128##name,			\
 				ptr, old, new);				\
@@ -211,8 +213,8 @@ __CMPXCHG_GEN(_mb)
 })
 
 #define __CMPWAIT_CASE(w, sfx, sz)					\
-static inline void __cmpwait_case_##sz(volatile void *ptr,		\
-				       unsigned long val)		\
+static __always_inline void __cmpwait_case_##sz(volatile void *ptr,	\
+						unsigned long val)	\
 {									\
 	unsigned long tmp;						\
 									\
