@@ -226,7 +226,7 @@ static inline void store_idt(struct desc_ptr *dtr)
 	asm volatile("sidt %0":"=m" (*dtr));
 }
 
-static inline void native_gdt_invalidate(void)
+static __always_inline void native_gdt_invalidate(void)
 {
 	const struct desc_ptr invalid_gdt = {
 		.address = 0,
@@ -236,7 +236,7 @@ static inline void native_gdt_invalidate(void)
 	native_load_gdt(&invalid_gdt);
 }
 
-static inline void native_idt_invalidate(void)
+static __always_inline void native_idt_invalidate(void)
 {
 	const struct desc_ptr invalid_idt = {
 		.address = 0,
