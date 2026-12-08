@@ -2715,19 +2715,35 @@ next:
 	}
 }
 
-/* Called under @lo's inode i_lock. */
-static bool ff_layout_references_deviceid(struct pnfs_layout_hdr *lo,
-					  const struct nfs4_deviceid *id)
+static bool ff_lseg_references_deviceid(struct pnfs_layout_segment *lseg,
+					const struct nfs4_deviceid *id)
 {
-	struct nfs4_flexfile_layout *flo = FF_LAYOUT_FROM_HDR(lo);
 	struct nfs4_ff_layout_mirror *mirror;
-	u32 dss_id;
+	u32 idx, dss_id;
 
-	list_for_each_entry(mirror, &flo->mirrors, mirrors)
+	for (idx = 0; idx < FF_LAYOUT_MIRROR_COUNT(lseg); idx++) {
+		mirror = FF_LAYOUT_COMP(lseg, idx);
 		for (dss_id = 0; dss_id < mirror->dss_count; dss_id++)
 			if (memcmp(&mirror->dss[dss_id].devid, id,
 				   sizeof(*id)) == 0)
 				return true;
+	}
+	return false;
+}
+
+/* Called under @lo's inode i_lock. */
+static bool ff_layout_references_deviceid(struct pnfs_layout_hdr *lo,
+					  const struct nfs4_deviceid *id)
+{
+	struct pnfs_layout_segment *lseg;
+
+	list_for_each_entry(lseg, &lo->plh_segs, pls_list)
+		if (ff_lseg_references_deviceid(lseg, id))
+			return true;
+	/* The server has these until their LAYOUTRETURN is done */
+	list_for_each_entry(lseg, &lo->plh_return_segs, pls_list)
+		if (ff_lseg_references_deviceid(lseg, id))
+			return true;
 	return false;
 }
 
