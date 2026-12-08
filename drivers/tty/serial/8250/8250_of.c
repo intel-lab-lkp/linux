@@ -117,6 +117,20 @@ static int lpc32xx_handle_irq(struct uart_port *port)
 }
 
 /*
+ * A 16550 has no interrupt on TEMT: tell em485 to release the RS485
+ * direction one frame time after THRE instead of waiting for TEMT.
+ * Called with the port lock held, also before the port is published.
+ */
+static int of_platform_serial_rs485_config(struct uart_port *port,
+					   struct ktermios *termios,
+					   struct serial_rs485 *rs485)
+{
+	up_to_u8250p(port)->capabilities |= UART_CAP_NOTEMT;
+
+	return serial8250_em485_config(port, termios, rs485);
+}
+
+/*
  * Fill a struct uart_port for a given device node
  */
 static int of_platform_serial_setup(struct platform_device *ofdev,
@@ -207,7 +221,7 @@ static int of_platform_serial_setup(struct platform_device *ofdev,
 		goto err_pmruntime;
 
 	port->type = type;
-	port->rs485_config = serial8250_em485_config;
+	port->rs485_config = of_platform_serial_rs485_config;
 	port->rs485_supported = serial8250_em485_supported;
 	up->rs485_start_tx = serial8250_em485_start_tx;
 	up->rs485_stop_tx = serial8250_em485_stop_tx;
