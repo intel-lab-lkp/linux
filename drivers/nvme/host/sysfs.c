@@ -854,6 +854,7 @@ static ssize_t dhchap_secret_store(struct device *dev,
 	char *dhchap_secret;
 	bool generated = false;
 	size_t len;
+	int ret;
 
 	if (!ctrl->host_key || !count)
 		return -EINVAL;
@@ -873,16 +874,41 @@ static ssize_t dhchap_secret_store(struct device *dev,
 	}
 	mutex_lock(&ctrl->dhchap_auth_mutex);
 	old_key = ctrl->host_key;
-	if (old_key && key_serial(old_key) == key_serial(key)) {
-		dev_warn(ctrl->device, "using existing key %08x\n",
-			 key_serial(old_key));
-		old_key = key;
-	} else {
-		if (ctrl->host_key_generated) {
-			dev_dbg(ctrl->device, "revoke host key %08x\n",
-				key_serial(old_key));
-			key_revoke(old_key);
+	if (old_key) {
+		/*
+		 * Pre-populated keys cannot be changed; key rotation
+		 * has to be done via 'keyctl update'.
+		 */
+		if (!ctrl->host_key_generated) {
+			if (key_serial(old_key) != key_serial(key)) {
+				dev_warn(ctrl->device, "cannot change pre-populated key %08x\n",
+					 key_serial(old_key));
+				mutex_unlock(&ctrl->dhchap_auth_mutex);
+				ret = -EPERM;
+				goto out_revoke;
+			}
+			old_key = key;
+		} else {
+			/*
+			 * And only revoke the key if it's not the configured
+			 * key, otherwise it might be used by other controller
+			 * instances (and will be revoked when freeing fabric
+			 * options anyway).
+			 */
+			if (key_serial(old_key) != ctrl->opts->dhchap_key) {
+				dev_dbg(ctrl->device, "revoke host key %08x\n",
+					key_serial(old_key));
+				key_revoke(old_key);
+			}
 		}
+		if (old_key == key) {
+			dev_warn(ctrl->device, "using existing key %08x\n",
+				 key_serial(old_key));
+			old_key = key;
+			key = NULL;
+		}
+	}
+	if (key) {
 		ctrl->host_key = key;
 		ctrl->host_key_generated = generated;
 	}
@@ -894,6 +920,15 @@ static ssize_t dhchap_secret_store(struct device *dev,
 	queue_work(nvme_wq, &ctrl->dhchap_auth_work);
 	flush_work(&ctrl->dhchap_auth_work);
 	return count;
+out_revoke:
+	if (generated) {
+		dev_dbg(ctrl->device, "revoke host key %08x\n",
+			key_serial(key));
+		key_revoke(key);
+	}
+	key_put(key);
+	kfree_sensitive(dhchap_secret);
+	return ret;
 }
 
 static DEVICE_ATTR_ADMIN_RW(dhchap_secret);
@@ -936,6 +971,7 @@ static ssize_t dhchap_ctrl_secret_store(struct device *dev,
 	char *dhchap_secret;
 	bool generated = false;
 	size_t len;
+	int ret;
 
 	if (!ctrl->ctrl_key || !count)
 		return -EINVAL;
@@ -954,16 +990,41 @@ static ssize_t dhchap_ctrl_secret_store(struct device *dev,
 	}
 	mutex_lock(&ctrl->dhchap_auth_mutex);
 	old_key = ctrl->ctrl_key;
-	if (old_key && key_serial(old_key) == key_serial(key)) {
-		dev_warn(ctrl->device, "using existing ctrl key %08x\n",
-			 key_serial(old_key));
-		old_key = key;
-	} else {
-		if (ctrl->ctrl_key_generated) {
-			dev_dbg(ctrl->device, "revoke ctrl key %08x\n",
-				key_serial(old_key));
-			key_revoke(old_key);
+	if (old_key) {
+		/*
+		 * Pre-populated keys cannot be changed; key rotation
+		 * has to be done via 'keyctl update'.
+		 */
+		if (!ctrl->ctrl_key_generated) {
+			if (key_serial(old_key) != key_serial(key)) {
+				dev_warn(ctrl->device, "cannot change pre-populated key %08x\n",
+					 key_serial(old_key));
+				mutex_unlock(&ctrl->dhchap_auth_mutex);
+				ret = -EPERM;
+				goto out_revoke;
+			}
+			old_key = key;
+		} else {
+			/*
+			 * And only revoke the key if it's not the configured
+			 * key, otherwise it might be used by other controller
+			 * instances (and will be revoked when freeing fabric
+			 * options anyway).
+			 */
+			if (key_serial(old_key) != ctrl->opts->dhchap_ctrl_key) {
+				dev_dbg(ctrl->device, "revoke ctrl key %08x\n",
+					key_serial(old_key));
+				key_revoke(old_key);
+			}
 		}
+		if (old_key == key) {
+			dev_warn(ctrl->device, "using existing key %08x\n",
+				 key_serial(old_key));
+			old_key = key;
+			key = NULL;
+		}
+	}
+	if (key) {
 		ctrl->ctrl_key = key;
 		ctrl->ctrl_key_generated = generated;
 	}
@@ -975,6 +1036,15 @@ static ssize_t dhchap_ctrl_secret_store(struct device *dev,
 	queue_work(nvme_wq, &ctrl->dhchap_auth_work);
 	flush_work(&ctrl->dhchap_auth_work);
 	return count;
+out_revoke:
+	if (generated) {
+		dev_dbg(ctrl->device, "revoke host key %08x\n",
+			key_serial(key));
+		key_revoke(key);
+	}
+	key_put(key);
+	kfree_sensitive(dhchap_secret);
+	return ret;
 }
 
 static DEVICE_ATTR_ADMIN_RW(dhchap_ctrl_secret);
