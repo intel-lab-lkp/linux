@@ -914,8 +914,11 @@ int wave5_vpu_enc_get_output_info(struct vpu_instance *inst, struct enc_output_i
 		goto unlock;
 	}
 
-	if (info->recon_frame_index >= 0)
+	if (info->recon_frame_index >= 0 && info->enc_src_idx >= 0 &&
+	    info->enc_src_idx < ARRAY_SIZE(p_enc_info->pts_map))
 		info->pts = p_enc_info->pts_map[info->enc_src_idx];
+	else
+		info->pts = 0;
 
 unlock:
 	mutex_unlock(&vpu_dev->hw_lock);
