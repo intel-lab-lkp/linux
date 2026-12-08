@@ -68,18 +68,15 @@ AUDIT_LANDLOCK_ACCESS
         - scope.signal - Signal sending denied
 
     **namespace.*** - Namespace restrictions (ABI 12+):
-        - namespace.use - Namespace use was denied (creation via
-          :manpage:`unshare(2)`, :manpage:`clone(2)`, :manpage:`clone3(2)`,
-          :manpage:`open_tree(2)`, or :manpage:`fsmount(2)`, or joining via
-          :manpage:`setns(2)`);
-          ``namespace_op`` is ``create`` for construction or ``enter`` for
-          use of an existing namespace, for example through :manpage:`setns(2)`.
-          These values describe semantic namespace hooks,
-          not exact system calls.  ``namespace_type`` indicates the type (hex
-          ``CLONE_NEW*`` bitmask), and ``namespace_id`` identifies the namespace
-          object.  For a denied creation, the new namespace never becomes
-          reachable, so its ID is not directly visible from user space.  For a
-          denied entry, this is the exact existing target ID.
+        - namespace.use - Namespace creation or use of an existing namespace
+          was denied. ``namespace_op`` is ``create`` for construction or
+          ``enter`` for use of an existing namespace, for example through
+          :manpage:`setns(2)` or by configuring a run. These values describe
+          namespace hooks, not exact system calls. ``namespace_type`` is the
+          hexadecimal ``CLONE_NEW*`` bitmask. ``namespace_id`` identifies the
+          namespace object. For a denied creation, the new namespace never
+          becomes reachable, so its ID is not directly visible from user space.
+          For denied use, this is the exact ID of the existing namespace.
 
     **capability.*** - Capability restrictions (ABI 12+):
         - capability.use - Capability use was denied;
