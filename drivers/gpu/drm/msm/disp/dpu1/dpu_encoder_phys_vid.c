@@ -254,6 +254,21 @@ static void programmable_fetch_config(struct dpu_encoder_phys *phys_enc,
 	spin_unlock_irqrestore(phys_enc->enc_spinlock, lock_flags);
 }
 
+/*
+ * On C-PHY the two links share a frequency but not a phase: each receiver
+ * recovers its clock from its own stream, so the phase between the two
+ * links is set by when each stream starts. Only the master may start its
+ * INTF timing engine then; the slave keeps the split-display programming
+ * and derives its timing from the master.
+ */
+static bool dpu_encoder_phys_vid_single_start(
+		struct dpu_encoder_phys *phys_enc)
+{
+	return phys_enc->split_role != ENC_ROLE_SOLO &&
+	       dpu_encoder_is_cphy(phys_enc->parent) &&
+	       phys_enc->intf_mode == INTF_MODE_VIDEO;
+}
+
 static void dpu_encoder_phys_vid_setup_timing_engine(
 		struct dpu_encoder_phys *phys_enc)
 {
@@ -662,7 +677,9 @@ static void dpu_encoder_phys_vid_handle_post_kickoff(
 		trace_dpu_enc_phys_vid_post_kickoff(DRMID(phys_enc->parent),
 				    phys_enc->hw_intf->idx - INTF_0);
 		spin_lock_irqsave(phys_enc->enc_spinlock, lock_flags);
-		phys_enc->hw_intf->ops.enable_timing(phys_enc->hw_intf, 1);
+		if (!dpu_encoder_phys_vid_single_start(phys_enc) ||
+		    dpu_encoder_phys_vid_is_master(phys_enc))
+			phys_enc->hw_intf->ops.enable_timing(phys_enc->hw_intf, 1);
 		spin_unlock_irqrestore(phys_enc->enc_spinlock, lock_flags);
 		phys_enc->enable_state = DPU_ENC_ENABLED;
 	}

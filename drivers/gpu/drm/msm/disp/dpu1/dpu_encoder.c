@@ -292,6 +292,17 @@ bool dpu_encoder_is_widebus_enabled(const struct drm_encoder *drm_enc)
 }
 
 /**
+ * dpu_encoder_is_cphy - return true if the encoder drives a C-PHY DSI link
+ * @drm_enc:    Pointer to previously created drm encoder structure
+ */
+bool dpu_encoder_is_cphy(const struct drm_encoder *drm_enc)
+{
+	const struct dpu_encoder_virt *dpu_enc = to_dpu_encoder_virt(drm_enc);
+
+	return dpu_enc->disp_info.is_cphy;
+}
+
+/**
  * dpu_encoder_is_dsc_enabled - indicate whether dsc is enabled
  *				for the encoder.
  * @drm_enc:    Pointer to previously created drm encoder structure

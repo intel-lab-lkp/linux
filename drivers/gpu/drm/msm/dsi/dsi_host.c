@@ -808,6 +808,13 @@ static bool msm_dsi_host_version_geq(struct msm_dsi_host *msm_host,
 	       msm_host->cfg_hnd->minor >= minor);
 }
 
+bool msm_dsi_host_is_cphy(struct mipi_dsi_host *host)
+{
+	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+
+	return msm_host->cphy_mode;
+}
+
 bool msm_dsi_host_is_wide_bus_enabled(struct mipi_dsi_host *host)
 {
 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
