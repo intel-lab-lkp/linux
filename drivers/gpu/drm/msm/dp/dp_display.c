@@ -1626,6 +1626,10 @@ void msm_dp_display_disable_helper(struct msm_dp *msm_dp_display,
 	if (!(msm_dp_display->active_stream_mask & BIT(msm_dp_panel->stream_id)))
 		return;
 
+	/* let an open audio stream stop while the link still carries audio */
+	if (!msm_dp_display->mst_active)
+		msm_dp_display_audio_notify_disable(dp);
+
 	msm_dp_ctrl_push_vcpf(dp->ctrl, msm_dp_panel);
 	msm_dp_ctrl_mst_timeslot_setup(dp->ctrl, slots);
 	msm_dp_ctrl_mst_send_act(dp->ctrl, msm_dp_panel);
