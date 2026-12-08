@@ -97,7 +97,7 @@ static inline void __hard_EE_RI_disable(void)
 		mtmsr(mfmsr() & ~(MSR_EE | MSR_RI));
 }
 
-static inline void __hard_RI_enable(void)
+static __always_inline void __hard_RI_enable(void)
 {
 	if (IS_ENABLED(CONFIG_BOOKE))
 		return;
@@ -393,7 +393,7 @@ static inline void do_hard_irq_enable(void)
 	__hard_irq_enable();
 }
 
-static inline bool regs_irqs_disabled(struct pt_regs *regs)
+static __always_inline bool regs_irqs_disabled(struct pt_regs *regs)
 {
 	return (regs->softe & IRQS_DISABLED);
 }
@@ -466,7 +466,7 @@ static __always_inline bool arch_irqs_disabled(void)
 
 #define hard_irq_disable()		local_irq_disable()
 
-static inline bool regs_irqs_disabled(struct pt_regs *regs)
+static __always_inline bool regs_irqs_disabled(struct pt_regs *regs)
 {
 	return !(regs->msr & MSR_EE);
 }

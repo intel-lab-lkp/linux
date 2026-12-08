@@ -31,7 +31,7 @@ unsigned long search_kernel_restart_table(unsigned long addr);
 
 DECLARE_STATIC_KEY_FALSE(interrupt_exit_not_reentrant);
 
-static inline bool is_implicit_soft_masked(struct pt_regs *regs)
+static __always_inline bool is_implicit_soft_masked(struct pt_regs *regs)
 {
 	if (user_mode(regs))
 		return false;
@@ -53,7 +53,7 @@ static inline unsigned long search_kernel_restart_table(unsigned long addr)
 	return 0;
 }
 
-static inline bool is_implicit_soft_masked(struct pt_regs *regs)
+static __always_inline bool is_implicit_soft_masked(struct pt_regs *regs)
 {
 	return false;
 }
@@ -303,7 +303,7 @@ struct interrupt_nmi_state {
 #endif
 };
 
-static inline bool nmi_disables_ftrace(struct pt_regs *regs)
+static __always_inline bool nmi_disables_ftrace(struct pt_regs *regs)
 {
 	/* Allow DEC and PMI to be traced when they are soft-NMI */
 	if (IS_ENABLED(CONFIG_PPC_BOOK3S_64)) {
@@ -320,8 +320,8 @@ static inline bool nmi_disables_ftrace(struct pt_regs *regs)
 	return true;
 }
 
-static inline void arch_interrupt_nmi_enter_prepare(struct pt_regs *regs,
-						    struct interrupt_nmi_state *state)
+static __always_inline void arch_interrupt_nmi_enter_prepare(struct pt_regs *regs,
+							     struct interrupt_nmi_state *state)
 {
 #ifdef CONFIG_PPC64
 	state->irq_soft_mask = local_paca->irq_soft_mask;
@@ -358,8 +358,8 @@ static inline void arch_interrupt_nmi_enter_prepare(struct pt_regs *regs,
 #endif
 }
 
-static inline void arch_interrupt_nmi_exit_prepare(struct pt_regs *regs,
-						   struct interrupt_nmi_state *state)
+static __always_inline void arch_interrupt_nmi_exit_prepare(struct pt_regs *regs,
+							    struct interrupt_nmi_state *state)
 {
 	/*
 	 * nmi does not call nap_adjust_return because nmi should not create
