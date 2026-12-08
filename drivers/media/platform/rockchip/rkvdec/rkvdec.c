@@ -1432,11 +1432,15 @@ err_unregister_v4l2:
 	return ret;
 }
 
-static void rkvdec_v4l2_cleanup(struct rkvdec_dev *rkvdec)
+static void rkvdec_v4l2_unregister(struct rkvdec_dev *rkvdec)
 {
 	media_device_unregister(&rkvdec->mdev);
 	v4l2_m2m_unregister_media_controller(rkvdec->m2m_dev);
 	video_unregister_device(&rkvdec->vdev);
+}
+
+static void rkvdec_v4l2_release(struct rkvdec_dev *rkvdec)
+{
 	media_device_cleanup(&rkvdec->mdev);
 	v4l2_m2m_release(rkvdec->m2m_dev);
 	v4l2_device_unregister(&rkvdec->v4l2_dev);
@@ -1853,6 +1857,7 @@ static int rkvdec_probe(struct platform_device *pdev)
 	irq = platform_get_irq(pdev, 0);
 	if (irq < 0)
 		return irq;
+	rkvdec->irq = irq;
 
 	ret = devm_request_threaded_irq(&pdev->dev, irq, NULL,
 					rkvdec_irq_handler, IRQF_ONESHOT,
@@ -1895,14 +1900,29 @@ static void rkvdec_remove(struct platform_device *pdev)
 {
 	struct rkvdec_dev *rkvdec = platform_get_drvdata(pdev);
 
-	cancel_delayed_work_sync(&rkvdec->watchdog_work);
+	rkvdec_v4l2_unregister(rkvdec);
 
-	rkvdec_v4l2_cleanup(rkvdec);
+	/*
+	 * An open request fd can still queue a job. Stop the m2m scheduler
+	 * and wait for the running job, which the IRQ or the watchdog ends.
+	 * v4l2_release() frees a context under req_queue_mutex, so holding
+	 * it keeps the context being waited for allocated. The finisher
+	 * wakes the waiter before it returns, so also wait for the watchdog
+	 * and the IRQ thread, and keep the IRQ off for the rest of remove().
+	 */
+	mutex_lock(&rkvdec->mdev.req_queue_mutex);
+	v4l2_m2m_suspend(rkvdec->m2m_dev);
+	cancel_delayed_work_sync(&rkvdec->watchdog_work);
+	disable_irq(rkvdec->irq);
+	mutex_unlock(&rkvdec->mdev.req_queue_mutex);
+
 	pm_runtime_disable(&pdev->dev);
 	pm_runtime_dont_use_autosuspend(&pdev->dev);
 
 	if (rkvdec->empty_domain)
 		iommu_domain_free(rkvdec->empty_domain);
+
+	rkvdec_v4l2_release(rkvdec);
 }
 
 static int rkvdec_runtime_resume(struct device *dev)
