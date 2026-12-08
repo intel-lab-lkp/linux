@@ -28,6 +28,7 @@
  * @h_tile_instance:    Controller instance used per tile. Number of elements is
  *                      based on num_of_h_tiles
  * @is_cmd_mode		Boolean to indicate if the CMD mode is requested
+ * @is_cphy:		Whether the DSI link is C-PHY (one timing-engine start)
  * @vsync_source:	Source of the TE signal for DSI CMD devices
  */
 struct msm_display_info {
@@ -35,6 +36,7 @@ struct msm_display_info {
 	uint32_t num_of_h_tiles;
 	uint32_t h_tile_instance[MAX_H_TILES_PER_DISPLAY];
 	bool is_cmd_mode;
+	bool is_cphy;
 	enum dpu_vsync_source vsync_source;
 };
 
@@ -71,6 +73,8 @@ int dpu_encoder_get_linecount(struct drm_encoder *drm_enc);
 int dpu_encoder_get_vsync_count(struct drm_encoder *drm_enc);
 
 bool dpu_encoder_is_widebus_enabled(const struct drm_encoder *drm_enc);
+
+bool dpu_encoder_is_cphy(const struct drm_encoder *drm_enc);
 
 bool dpu_encoder_is_dsc_enabled(const struct drm_encoder *drm_enc);
 
