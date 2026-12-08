@@ -529,23 +529,33 @@ static void iomap_ioend_unbounce(struct iomap_ioend *orig_ioend,
 		struct iomap_ioend *ioend)
 {
 	struct bio *orig_bio = &orig_ioend->io_bio;
-	struct iov_iter to;
+	struct bvec_iter iter = BVEC_ITER_IOEND(orig_ioend);
 	struct bio_vec *bv;
 	int i;
 
-	iov_iter_bvec(&to, ITER_DEST, orig_bio->bi_io_vec, orig_bio->bi_vcnt,
-			orig_ioend->io_size);
-	to.iov_offset = orig_ioend->io_bvec_offset;
-
 	if (ioend->io_offset != orig_ioend->io_offset) {
 		WARN_ON_ONCE(ioend->io_offset < orig_ioend->io_offset);
-		iov_iter_advance(&to, ioend->io_offset - orig_ioend->io_offset);
+		bio_advance_iter(orig_bio, &iter,
+				 ioend->io_offset - orig_ioend->io_offset);
 	}
 
-	/* copying to pinned pages should always work */
-	bio_for_each_bvec_all(bv, &ioend->io_bio, i)
-		WARN_ON_ONCE(copy_to_iter(bvec_virt(bv), bv->bv_len, &to) !=
-				bv->bv_len);
+	/*
+	 * Walk the original bio with a bvec_iter instead of relying on bi_vcnt,
+	 * which is not set for bio_vecs borrowed from a bvec iov_iter.
+	 */
+	bio_for_each_bvec_all(bv, &ioend->io_bio, i) {
+		u32 copied = 0;
+
+		while (copied < bv->bv_len) {
+			struct bio_vec dst = bio_iter_iovec(orig_bio, iter);
+			u32 len = min(bv->bv_len - copied, dst.bv_len);
+
+			dst.bv_len = len;
+			memcpy_to_bvec(&dst, bvec_virt(bv) + copied);
+			bio_advance_iter_single(orig_bio, &iter, len);
+			copied += len;
+		}
+	}
 }
 
 void iomap_bounce_read_end_io(struct iomap_ioend *ioend, struct bio *orig_bio,
