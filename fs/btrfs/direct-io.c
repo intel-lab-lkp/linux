@@ -35,6 +35,12 @@ struct btrfs_dio_private {
 
 static struct bio_set btrfs_dio_bioset;
 
+/*
+ * Separate bioset for bounce bios, as the original dio bio is held until all
+ * its bounce bios finished, allocating both from one bioset can deadlock.
+ */
+static struct bio_set btrfs_dio_bounce_bioset;
+
 static int lock_extent_direct(struct inode *inode, u64 lockstart, u64 lockend,
 			      struct extent_state **cached_state,
 			      unsigned int iomap_flags)
@@ -737,6 +743,101 @@ static void btrfs_dio_end_io(struct btrfs_bio *bbio)
 	iomap_dio_bio_end_io(bio);
 }
 
+static bool need_read_bounce(const struct btrfs_inode *inode)
+{
+	return !(inode->flags & BTRFS_INODE_NODATASUM);
+}
+
+static void btrfs_dio_bounce_end_io(struct btrfs_bio *bbio)
+{
+	struct btrfs_dio_private *bounce_dip =
+		container_of(bbio, struct btrfs_dio_private, bbio);
+	struct btrfs_dio_private *dip = bbio->private;
+	struct bio *orig_bio = &dip->bbio.bio;
+	struct bio *bio = &bbio->bio;
+
+	if (bio->bi_status) {
+		cmpxchg(&orig_bio->bi_status, BLK_STS_OK, bio->bi_status);
+	} else {
+		struct iov_iter to;
+		struct bio_vec *bv;
+		int i;
+
+		/*
+		 * The original bio is never submitted, thus its bi_iter is
+		 * still untouched.
+		 */
+		iov_iter_bvec(&to, ITER_DEST, orig_bio->bi_io_vec,
+			      orig_bio->bi_vcnt, dip->bytes);
+		to.iov_offset = orig_bio->bi_iter.bi_offset;
+		iov_iter_advance(&to, bounce_dip->file_offset - dip->file_offset);
+
+		bio_for_each_bvec_all(bv, bio, i) {
+			if (WARN_ON_ONCE(copy_to_iter(bvec_virt(bv), bv->bv_len, &to) !=
+					 bv->bv_len)) {
+				cmpxchg(&orig_bio->bi_status, BLK_STS_OK, BLK_STS_IOERR);
+				break;
+			}
+		}
+	}
+	bio_free_folios(bio);
+	bio_put(bio);
+
+	bio_endio(orig_bio);
+}
+
+static void btrfs_dio_bounce_orig_end_io(struct bio *bio)
+{
+	btrfs_dio_end_io(btrfs_bio(bio));
+}
+
+static void btrfs_dio_submit_bounce_read(struct btrfs_dio_private *dip)
+{
+	struct btrfs_bio *orig_bbio = &dip->bbio;
+	struct bio *orig_bio = &orig_bbio->bio;
+	struct btrfs_inode *inode = orig_bbio->inode;
+	const u32 sectorsize = inode->root->fs_info->sectorsize;
+	u32 cur = 0;
+
+	/* The original bio is not going to be submitted, thus can't be polled. */
+	orig_bio->bi_opf &= ~REQ_POLLED;
+	orig_bio->bi_end_io = btrfs_dio_bounce_orig_end_io;
+
+	while (cur < dip->bytes) {
+		const u32 remaining = dip->bytes - cur;
+		struct btrfs_dio_private *bounce_dip;
+		struct bio *bio;
+		unsigned int nofs_flag;
+		int ret;
+
+		bio = bio_alloc_bioset(NULL, min(remaining / sectorsize, BIO_MAX_VECS),
+				       orig_bio->bi_opf, GFP_NOFS, &btrfs_dio_bounce_bioset);
+		nofs_flag = memalloc_nofs_save();
+		ret = bio_alloc_bounce_folios(bio, remaining, sectorsize);
+		memalloc_nofs_restore(nofs_flag);
+		if (ret) {
+			bio_put(bio);
+			cmpxchg(&orig_bio->bi_status, BLK_STS_OK, errno_to_blk_status(ret));
+			break;
+		}
+
+		bio->bi_iter.bi_sector = orig_bio->bi_iter.bi_sector + (cur >> SECTOR_SHIFT);
+		bio->bi_ioprio = orig_bio->bi_ioprio;
+
+		bounce_dip = container_of(btrfs_bio(bio), struct btrfs_dio_private, bbio);
+		bounce_dip->file_offset = dip->file_offset + cur;
+		bounce_dip->bytes = bio->bi_iter.bi_size;
+		btrfs_bio_init(&bounce_dip->bbio, inode, bounce_dip->file_offset,
+			       btrfs_dio_bounce_end_io, dip);
+		cur += bounce_dip->bytes;
+
+		bio_inc_remaining(orig_bio);
+		btrfs_submit_bbio(&bounce_dip->bbio, 0);
+	}
+
+	bio_endio(orig_bio);
+}
+
 static int btrfs_extract_ordered_extent(struct btrfs_bio *bbio,
 					struct btrfs_ordered_extent *ordered)
 {
@@ -789,6 +890,11 @@ static void btrfs_dio_submit_io(const struct iomap_iter *iter, struct bio *bio,
 	dip->file_offset = file_offset;
 	dip->bytes = bio->bi_iter.bi_size;
 
+	if (!(iter->flags & IOMAP_WRITE) && need_read_bounce(BTRFS_I(iter->inode))) {
+		btrfs_dio_submit_bounce_read(dip);
+		return;
+	}
+
 	/*
 	 * Check if we are doing a partial write.  If we are, we need to split
 	 * the ordered extent to match the submitted bio.  Hang on to the
@@ -825,6 +931,11 @@ static ssize_t btrfs_dio_read(struct kiocb *iocb, struct iov_iter *iter,
 			      size_t done_before)
 {
 	struct btrfs_dio_data data = { 0 };
+
+	/* For now no support for NOWAIT with bounce buffer allocation. */
+	if (need_read_bounce(BTRFS_I(file_inode(iocb->ki_filp))) &&
+	    (iocb->ki_flags & IOCB_NOWAIT))
+		return -EAGAIN;
 
 	return iomap_dio_rw(iocb, iter, btrfs_dio_iomap_next, &btrfs_dio_ops,
 			    IOMAP_DIO_PARTIAL | IOMAP_DIO_FSBLOCK_ALIGNED, &data, done_before);
@@ -1193,11 +1304,17 @@ int __init btrfs_init_dio(void)
 			offsetof(struct btrfs_dio_private, bbio.bio),
 			BIOSET_NEED_BVECS))
 		return -ENOMEM;
-
+	if (bioset_init(&btrfs_dio_bounce_bioset, BIO_POOL_SIZE,
+			offsetof(struct btrfs_dio_private, bbio.bio),
+			BIOSET_NEED_BVECS)) {
+		bioset_exit(&btrfs_dio_bioset);
+		return -ENOMEM;
+	}
 	return 0;
 }
 
 void __cold btrfs_destroy_dio(void)
 {
+	bioset_exit(&btrfs_dio_bounce_bioset);
 	bioset_exit(&btrfs_dio_bioset);
 }
