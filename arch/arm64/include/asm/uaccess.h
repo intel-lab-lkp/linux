@@ -140,13 +140,13 @@ static inline void __uaccess_disable_mte(void)
 	 * kernel MTE fault. LDTR/STTR don't have this risk as they use TCF0.
 	 */
 	if (kasan_hw_tags_enabled())
-		asm volatile(SET_PSTATE_TCO(1) ::: "memory");
+		set_pstate_tco(1);
 }
 
 static inline void __uaccess_enable_mte(void)
 {
 	if (kasan_hw_tags_enabled())
-		asm volatile(SET_PSTATE_TCO(0) ::: "memory");
+		set_pstate_tco(0);
 }
 
 static inline void uaccess_disable_privileged(void)
@@ -298,11 +298,11 @@ do {									\
 	__typeof__(src) __gkn_src = (src);				\
 	type __gkn_val;							\
 	if (system_uses_mte_async_or_asymm_mode()) {			\
-		asm volatile(SET_PSTATE_TCO(1) ::: "memory");		\
+		set_pstate_tco(1);					\
 		__raw_get_mem("ldr", __gkn_val,				\
 			      (__force type *)(__gkn_src),		\
 			      __gkn_label_tco, K);			\
-		asm volatile(SET_PSTATE_TCO(0) ::: "memory");		\
+		set_pstate_tco(0);					\
 	} else {							\
 		__raw_get_mem("ldr", __gkn_val,				\
 			      (__force type *)(__gkn_src),		\
@@ -311,7 +311,7 @@ do {									\
 	*((type *)(__gkn_dst)) = __gkn_val;				\
 	break;								\
 __gkn_label_tco:							\
-	asm volatile(SET_PSTATE_TCO(0) ::: "memory");			\
+	set_pstate_tco(0);						\
 __gkn_label:								\
 	goto err_label;							\
 } while (0)
@@ -402,11 +402,11 @@ do {									\
 	__typeof__(src) __pkn_src = (src);				\
 	type __pkn_val = *((type *)(__pkn_src));			\
 	if (system_uses_mte_async_or_asymm_mode()) {			\
-		asm volatile(SET_PSTATE_TCO(1) ::: "memory");		\
+		set_pstate_tco(1);					\
 		__raw_put_mem("str", __pkn_val,				\
 			      (__force type *)(__pkn_dst),		\
 			      __pkn_err_tco, K);			\
-		asm volatile(SET_PSTATE_TCO(0) ::: "memory");		\
+		set_pstate_tco(0);					\
 	} else {							\
 		__raw_put_mem("str", __pkn_val,				\
 			      (__force type *)(__pkn_dst),		\
@@ -414,7 +414,7 @@ do {									\
 	}								\
 	break;								\
 __pkn_err_tco:								\
-	asm volatile(SET_PSTATE_TCO(0) ::: "memory");			\
+	set_pstate_tco(0);						\
 __pkn_err:								\
 	goto err_label;							\
 } while(0)

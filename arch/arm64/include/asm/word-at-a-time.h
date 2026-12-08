@@ -65,9 +65,9 @@ static inline unsigned long load_unaligned_zeropad(const void *addr)
 
 	/* We handle synchronous exceptions so only use TCO in non-sync MTE. */
 	if (system_uses_mte_async_or_asymm_mode()) {
-		asm volatile(SET_PSTATE_TCO(1) ::: "memory");
+		set_pstate_tco(1);
 		ret = __load_unaligned_zeropad(addr);
-		asm volatile(SET_PSTATE_TCO(0) ::: "memory");
+		set_pstate_tco(0);
 		return ret;
 	}
 
