@@ -16,9 +16,6 @@ if ! command -v killall >/dev/null 2>&1; then
   exit $ksft_skip
 fi
 
-nr_hugepgs=$(cat /proc/sys/vm/nr_hugepages)
-trap 'echo "$nr_hugepgs" > /proc/sys/vm/nr_hugepages' EXIT INT TERM
-
 fault_limit_file=limit_in_bytes
 reservation_limit_file=rsvd.limit_in_bytes
 fault_usage_file=usage_in_bytes
@@ -111,6 +108,20 @@ else
         UNIT="MB"
         MB_DISPLAY=$MB
 fi
+
+# setup_cgroup() confines the test cgroups to node 0 when they have cpuset,
+# so size the pool there: the global count spreads it over all nodes.
+nr_hugepages_file=/proc/sys/vm/nr_hugepages
+node0_file=/sys/devices/system/node/node0/hugepages
+node0_file+=/hugepages-$((MB * 1024))kB/nr_hugepages
+if [[ -w $node0_file ]] &&
+   { grep -qsw cpuset $cgroup_path/cgroup.subtree_control ||
+     [[ -e $cgroup_path/cpuset.mems ]]; }; then
+  nr_hugepages_file=$node0_file
+fi
+
+nr_hugepgs=$(cat $nr_hugepages_file)
+trap 'echo "$nr_hugepgs" > $nr_hugepages_file' EXIT INT TERM
 
 function setup_cgroup() {
   local name="$1"
@@ -317,7 +328,7 @@ function run_test() {
   oom_killed=0
 
   echo nr hugepages = "$nr_hugepages"
-  echo "$nr_hugepages" >/proc/sys/vm/nr_hugepages
+  echo "$nr_hugepages" >$nr_hugepages_file
 
   setup_cgroup "hugetlb_cgroup_test" "$cgroup_limit" "$reservation_limit"
 
@@ -372,7 +383,7 @@ function run_multiple_cgroup_test() {
   oom_killed2=0
 
   echo nr hugepages = "$nr_hugepages"
-  echo "$nr_hugepages" >/proc/sys/vm/nr_hugepages
+  echo "$nr_hugepages" >$nr_hugepages_file
 
   setup_cgroup "hugetlb_cgroup_test1" "$cgroup_limit1" "$reservation_limit1"
   setup_cgroup "hugetlb_cgroup_test2" "$cgroup_limit2" "$reservation_limit2"
