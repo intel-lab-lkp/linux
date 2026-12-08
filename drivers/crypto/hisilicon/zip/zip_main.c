@@ -70,7 +70,6 @@
 #define HZIP_SQE_SIZE			128
 #define HZIP_PF_DEF_Q_NUM		64
 #define HZIP_PF_DEF_Q_BASE		0
-#define HZIP_CTX_Q_NUM_DEF		2
 
 #define HZIP_SOFT_CTRL_CNT_CLR_CE	0x301000
 #define HZIP_SOFT_CTRL_CNT_CLR_CE_BIT	BIT(0)
@@ -1539,53 +1538,63 @@ static int hisi_zip_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	ret = hisi_zip_probe_init(hisi_zip);
 	if (ret) {
 		pci_err(pdev, "Failed to probe (%d)!\n", ret);
-		goto err_qm_uninit;
+		goto err_with_qm_init;
 	}
 
 	ret = hisi_qm_start(qm);
 	if (ret)
-		goto err_probe_uninit;
+		goto err_with_probe_init;
 
 	ret = hisi_zip_debugfs_init(qm);
 	if (ret)
 		pci_err(pdev, "failed to init debugfs (%d)!\n", ret);
 
+	ret = hisi_zip_alloc_crypto_engine(qm);
+	if (ret)
+		goto err_with_qm_start;
+
 	hisi_qm_add_list(qm, &zip_devices);
 	ret = hisi_qm_alg_register(qm, &zip_devices, HZIP_CTX_Q_NUM_DEF);
 	if (ret < 0) {
 		pci_err(pdev, "failed to register driver to crypto!\n");
-		goto err_qm_del_list;
+		goto err_with_add_list;
 	}
 
 	ret = hisi_qm_register_uacce(qm);
 	if (ret) {
 		pci_err(pdev, "failed to register uacce (%d)!\n", ret);
-		goto err_qm_alg_unregister;
+		goto err_with_alg_register;
 	}
 
 	if (qm->fun_type == QM_HW_PF && vfs_num > 0) {
 		ret = hisi_qm_sriov_enable(pdev, vfs_num);
 		if (ret < 0)
-			goto err_qm_alg_unregister;
+			goto err_with_alg_register;
 	}
 
 	hisi_qm_pm_init(qm);
 
 	return 0;
 
-err_qm_alg_unregister:
-	hisi_qm_alg_unregister(qm, &zip_devices, HZIP_CTX_Q_NUM_DEF);
-
-err_qm_del_list:
+err_with_add_list:
 	hisi_qm_del_list(qm, &zip_devices);
+	hisi_qm_wait_task_finish(qm, &zip_devices);
+	goto err_with_qm_start;
+
+err_with_alg_register:
+	hisi_qm_del_list(qm, &zip_devices);
+	hisi_qm_wait_task_finish(qm, &zip_devices);
+	hisi_qm_alg_unregister(qm, &zip_devices, HZIP_CTX_Q_NUM_DEF);
+err_with_qm_start:
 	hisi_zip_debugfs_exit(qm);
 	hisi_qm_stop(qm, QM_NORMAL);
 
-err_probe_uninit:
+err_with_probe_init:
 	hisi_zip_probe_uninit(qm);
 
-err_qm_uninit:
+err_with_qm_init:
 	hisi_zip_qm_uninit(qm);
+	hisi_zip_free_crypto_engine(qm);
 
 	return ret;
 }
@@ -1595,9 +1604,9 @@ static void hisi_zip_remove(struct pci_dev *pdev)
 	struct hisi_qm *qm = pci_get_drvdata(pdev);
 
 	hisi_qm_pm_uninit(qm);
+	hisi_qm_del_list(qm, &zip_devices);
 	hisi_qm_wait_task_finish(qm, &zip_devices);
 	hisi_qm_alg_unregister(qm, &zip_devices, HZIP_CTX_Q_NUM_DEF);
-	hisi_qm_del_list(qm, &zip_devices);
 
 	if (qm->fun_type == QM_HW_PF && qm->vfs_num)
 		hisi_qm_sriov_disable(pdev, true);
@@ -1606,6 +1615,7 @@ static void hisi_zip_remove(struct pci_dev *pdev)
 	hisi_qm_stop(qm, QM_NORMAL);
 	hisi_zip_probe_uninit(qm);
 	hisi_zip_qm_uninit(qm);
+	hisi_zip_free_crypto_engine(qm);
 }
 
 static const struct dev_pm_ops hisi_zip_pm_ops = {

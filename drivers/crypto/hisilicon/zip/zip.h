@@ -8,6 +8,10 @@
 
 #include <linux/list.h>
 #include <linux/hisi_acc_qm.h>
+#include <crypto/engine.h>
+
+#define HZIP_MAX_CRYPTO_ENGINE	64
+#define HZIP_CTX_Q_NUM_DEF	2
 
 enum hisi_zip_error_type {
 	/* negative compression */
@@ -27,6 +31,8 @@ struct hisi_zip {
 	struct hisi_qm qm;
 	struct hisi_zip_ctrl *ctrl;
 	struct hisi_zip_dfx dfx;
+	struct crypto_engine *engine[HZIP_MAX_CRYPTO_ENGINE];
+	u32 engine_num;
 };
 
 struct hisi_zip_sqe {
@@ -100,6 +106,8 @@ enum zip_cap_table_type {
 };
 
 int zip_create_qps(struct hisi_qp **qps, int qp_num, int node, u8 *alg_type);
+int hisi_zip_alloc_crypto_engine(struct hisi_qm *qm);
+void hisi_zip_free_crypto_engine(struct hisi_qm *qm);
 int hisi_zip_register_to_crypto(struct hisi_qm *qm);
 void hisi_zip_unregister_from_crypto(struct hisi_qm *qm);
 bool hisi_zip_alg_support(struct hisi_qm *qm, u32 alg);
