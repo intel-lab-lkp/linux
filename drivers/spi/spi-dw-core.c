@@ -229,6 +229,10 @@ static irqreturn_t dw_spi_transfer_handler(struct dw_spi *dws)
 	dw_reader(dws);
 	if (!dws->rx_len) {
 		dw_spi_mask_intr(dws, 0xff);
+		if (dws->caps & DW_SPI_CAP_AMBARELLA_WIDE_IMR) {
+			dw_writel(dws, DW_SPI_IMR, 0);
+			dw_readl(dws, DW_SPI_ICR);
+		}
 		spi_finalize_current_transfer(dws->ctlr);
 	} else if (dws->rx_len <= dw_readl(dws, DW_SPI_RXFTLR)) {
 		dw_writel(dws, DW_SPI_RXFTLR, dws->rx_len - 1);
@@ -254,11 +258,21 @@ static irqreturn_t dw_spi_irq(int irq, void *dev_id)
 	struct dw_spi *dws = spi_controller_get_devdata(ctlr);
 	u16 irq_status = dw_readl(dws, DW_SPI_ISR) & DW_SPI_INT_MASK;
 
-	if (!irq_status)
+	if (!irq_status) {
+		if (dws->caps & DW_SPI_CAP_AMBARELLA_WIDE_IMR) {
+			dw_writel(dws, DW_SPI_IMR, 0);
+			dw_readl(dws, DW_SPI_ICR);
+			return IRQ_HANDLED;
+		}
 		return IRQ_NONE;
+	}
 
 	if (!ctlr->cur_msg) {
 		dw_spi_mask_intr(dws, 0xff);
+		if (dws->caps & DW_SPI_CAP_AMBARELLA_WIDE_IMR) {
+			dw_writel(dws, DW_SPI_IMR, 0);
+			dw_readl(dws, DW_SPI_ICR);
+		}
 		return IRQ_HANDLED;
 	}
 
@@ -286,6 +300,10 @@ static u32 dw_spi_prepare_cr0(struct dw_spi *dws, struct spi_device *spi)
 		/* CTRLR0[11] Shift Register Loop */
 		if (spi->mode & SPI_LOOP)
 			cr0 |= DW_PSSI_CTRLR0_SRL;
+
+		/* CTRLR0[17] Residue flush, Ambarella extension */
+		if (dws->caps & DW_SPI_CAP_AMBARELLA_RESIDUE)
+			cr0 |= DW_AMBARELLA_CTRLR0_RESIDUE;
 	} else {
 		/* CTRLR0[ 7: 6] Frame Format */
 		cr0 |= FIELD_PREP(DW_HSSI_CTRLR0_FRF_MASK, DW_SPI_CTRLR0_FRF_MOTO_SPI);
