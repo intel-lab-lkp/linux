@@ -684,6 +684,24 @@ static struct key *nvmf_parse_key(int key_id)
 	return key;
 }
 
+#if IS_ENABLED(CONFIG_NVME_KEYRING)
+static struct key *nvmf_parse_keyring(int keyring_id)
+{
+	struct key *key;
+	int ret;
+
+	key = key_lookup(keyring_id);
+	if (IS_ERR(key))
+		return ERR_CAST(key);
+	ret = nvme_validate_keyring(key);
+	if (ret) {
+		key_put(key);
+		return ERR_PTR(ret);
+	}
+	return key;
+}
+#endif
+
 static const match_table_t opt_tokens = {
 	{ NVMF_OPT_TRANSPORT,		"transport=%s"		},
 	{ NVMF_OPT_TRADDR,		"traddr=%s"		},
@@ -705,8 +723,10 @@ static const match_table_t opt_tokens = {
 	{ NVMF_OPT_NR_WRITE_QUEUES,	"nr_write_queues=%d"	},
 	{ NVMF_OPT_NR_POLL_QUEUES,	"nr_poll_queues=%d"	},
 	{ NVMF_OPT_TOS,			"tos=%d"		},
+#if IS_ENABLED(CONFIG_NVME_KEYRING)
+	{ NVMF_OPT_KEYRING,		"keyring=%s"		},
+#endif
 #ifdef CONFIG_NVME_TCP_TLS
-	{ NVMF_OPT_KEYRING,		"keyring=%d"		},
 	{ NVMF_OPT_TLS_KEY,		"tls_key=%d"		},
 #endif
 	{ NVMF_OPT_FAIL_FAST_TMO,	"fast_io_fail_tmo=%d"	},
@@ -1001,17 +1021,28 @@ static int nvmf_parse_options(struct nvmf_ctrl_options *opts,
 			opts->tos = token;
 			break;
 		case NVMF_OPT_KEYRING:
-			if (match_int(args, &key_id) || key_id <= 0) {
-				ret = -EINVAL;
+#if IS_ENABLED(CONFIG_NVME_KEYRING)
+			p = match_strdup(args);
+			if (!p) {
+				ret = -ENOMEM;
 				goto out;
 			}
-			key = nvmf_parse_key(key_id);
+			key = request_key(&key_type_keyring, p, NULL);
+			kfree(p);
 			if (IS_ERR(key)) {
-				ret = PTR_ERR(key);
-				goto out;
+				if (match_int(args, &key_id) || key_id <= 0) {
+					ret = -EINVAL;
+					goto out;
+				}
+				key = nvmf_parse_keyring(key_id);
+				if (IS_ERR(key)) {
+					ret = PTR_ERR(key);
+					goto out;
+				}
 			}
 			key_put(opts->keyring);
 			opts->keyring = key;
+#endif
 			break;
 		case NVMF_OPT_TLS_KEY:
 			if (match_int(args, &key_id) || key_id <= 0) {

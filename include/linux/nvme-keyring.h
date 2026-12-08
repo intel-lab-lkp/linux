@@ -54,6 +54,7 @@ key_serial_t nvme_tls_psk_default(struct key *keyring,
 key_serial_t nvme_keyring_id(void);
 
 struct key *nvme_dhchap_psk_create(const char *data, size_t data_len);
+int nvme_validate_keyring(struct key *key);
 
 #else
 static inline struct key *nvme_tls_psk_refresh(struct key *keyring,
@@ -75,6 +76,10 @@ static inline struct key *nvme_dhchap_psk_create(const char *data,
 		size_t data_len)
 {
 	return ERR_PTR(-EOPNOTSUPP);
+}
+static inline int nvme_validate_keyring(struct key *key)
+{
+	return -EOPNOTSUPP;
 }
 #endif /* !CONFIG_NVME_KEYRING */
 #endif /* _NVME_KEYRING_H */

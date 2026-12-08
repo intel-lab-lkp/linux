@@ -216,6 +216,21 @@ struct key *nvme_dhchap_psk_create(const char *data, size_t data_len)
 }
 EXPORT_SYMBOL_GPL(nvme_dhchap_psk_create);
 
+int nvme_validate_keyring(struct key *key)
+{
+	int ret;
+
+	if (!key)
+		return -ENOKEY;
+	down_read(&key->sem);
+	ret = key_validate(key);
+	if (!ret && key->type != &key_type_keyring)
+		ret = -EKEYREJECTED;
+	up_read(&key->sem);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(nvme_validate_keyring);
+
 static int __init nvme_keyring_init(void)
 {
 	nvme_keyring = keyring_alloc(".nvme",
