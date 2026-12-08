@@ -4763,6 +4763,15 @@ int mwifiex_register_cfg80211(struct mwifiex_adapter *adapter)
 			BIT(IEEE80211_STYPE_AUTH >> 4) |
 			BIT(IEEE80211_STYPE_DEAUTH >> 4) |
 			BIT(IEEE80211_STYPE_ACTION >> 4);
+
+		/* A P2P group owner is an AP, so it needs the exact same
+		 * management frame registrations. Without this, cfg80211
+		 * rejects the AUTH frame registration done by user space
+		 * when it brings up a P2P GO and group formation fails.
+		 */
+		adapter->mwifiex_mgmt_stypes[NL80211_IFTYPE_P2P_GO] =
+			adapter->mwifiex_mgmt_stypes[NL80211_IFTYPE_AP];
+
 		wiphy->mgmt_stypes = adapter->mwifiex_mgmt_stypes;
 	} else {
 		wiphy->mgmt_stypes = mwifiex_mgmt_stypes;
