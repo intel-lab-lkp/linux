@@ -2745,6 +2745,37 @@ void intel_hdcp_cleanup(struct intel_connector *connector)
 	mutex_unlock(&hdcp->mutex);
 }
 
+/*
+ * On MST the whole topology is authenticated through the branch device, and
+ * an HDCP1.x sink anywhere in it rules out Type 1 for every stream on the port.
+ */
+static bool intel_hdcp_mst_type1_possible(struct intel_connector *connector)
+{
+	struct intel_display *display = to_intel_display(connector);
+	struct drm_connector_list_iter conn_iter;
+	struct intel_connector *iter;
+	bool possible = true;
+
+	drm_connector_list_iter_begin(display->drm, &conn_iter);
+	for_each_intel_connector_iter(iter, &conn_iter) {
+		if (iter->mst.dp != connector->mst.dp ||
+		    drm_connector_is_unregistered(&iter->base))
+			continue;
+
+		if (iter->hdcp.sink_capability == INTEL_HDCP_SINK_HDCP1) {
+			drm_dbg_kms(display->drm,
+				    "[CONNECTOR:%d:%s] HDCP1.x sink [CONNECTOR:%d:%s] on the same MST topology\n",
+				    connector->base.base.id, connector->base.name,
+				    iter->base.base.id, iter->base.name);
+			possible = false;
+			break;
+		}
+	}
+	drm_connector_list_iter_end(&conn_iter);
+
+	return possible;
+}
+
 static bool intel_hdcp_type1_possible(struct intel_connector *connector)
 {
 	struct intel_hdcp *hdcp = &connector->hdcp;
@@ -2753,6 +2784,9 @@ static bool intel_hdcp_type1_possible(struct intel_connector *connector)
 		return false;
 
 	if (hdcp->sink_capability == INTEL_HDCP_SINK_HDCP1)
+		return false;
+
+	if (connector->mst.dp && !intel_hdcp_mst_type1_possible(connector))
 		return false;
 
 	return true;
