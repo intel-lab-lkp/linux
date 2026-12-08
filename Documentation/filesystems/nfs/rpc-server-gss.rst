@@ -80,14 +80,25 @@ suffer from the size limitations of the legacy protocol.
 Negotiating Upcall Mechanisms
 =============================
 
-To provide backward compatibility, the kernel defaults to using the
-legacy mechanism.  To switch to the new mechanism, gss-proxy must bind
+To provide backward compatibility, a kernel built with
+CONFIG_SUNRPC_GSS_LEGACY_UPCALL=y defaults to using the legacy
+mechanism.  To switch to the new mechanism, gss-proxy must bind
 to /var/run/gssproxy.sock and then write "1" to
 /proc/net/rpc/use-gss-proxy.  If gss-proxy dies, it must repeat both
 steps.
 
-Once the upcall mechanism is chosen, it cannot be changed.  To prevent
-locking into the legacy mechanisms, the above steps must be performed
-before starting nfsd.  Whoever starts nfsd can guarantee this by reading
-from /proc/net/rpc/use-gss-proxy and checking that it contains a
-"1"--the read will block until gss-proxy has done its write to the file.
+In a kernel built with CONFIG_SUNRPC_GSS_LEGACY_UPCALL=y, once the
+upcall mechanism is chosen, it cannot be changed.  To prevent locking
+into the legacy mechanisms, the above steps must be performed before
+starting nfsd.  Whoever starts nfsd can guarantee this by reading
+from /proc/net/rpc/use-gss-proxy until it contains a "1".  The read
+does not block.  It returns "-1" while no upcall mechanism has been
+chosen.
+
+The legacy mechanism is deprecated. A kernel built with
+CONFIG_SUNRPC_GSS_LEGACY_UPCALL=n has no legacy mechanism. It does
+not create the auth.rpcsec.init cache, and auth.rpcsec.context has
+no channel file. Until gss-proxy has written "1" to
+/proc/net/rpc/use-gss-proxy, the kernel closes any connection that
+carries a context establishment request, or drops the request when
+it arrives over UDP. Starting gss-proxy after nfsd is then safe.
