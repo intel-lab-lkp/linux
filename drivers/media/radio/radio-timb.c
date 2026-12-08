@@ -132,13 +132,13 @@ static int timbradio_probe(struct platform_device *pdev)
 
 	tr->v4l2_dev.ctrl_handler = tr->sd_dsp->ctrl_handler;
 
+	video_set_drvdata(&tr->video_dev, tr);
+
 	err = video_register_device(&tr->video_dev, VFL_TYPE_RADIO, -1);
 	if (err) {
 		dev_err(&pdev->dev, "Error reg video\n");
 		goto err_video_req;
 	}
-
-	video_set_drvdata(&tr->video_dev, tr);
 
 	platform_set_drvdata(pdev, tr);
 	return 0;
