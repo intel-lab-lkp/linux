@@ -847,6 +847,8 @@ int usbip_recv_xbuff(struct usbip_device *ud, struct urb *urb)
 			return 0;
 
 		size = urb->actual_length;
+		if (size < 0)
+			goto error;
 	}
 
 	/* no need to recv xbuff */
