@@ -1520,7 +1520,8 @@ static inline bool skip_inode_logging(const struct btrfs_log_ctx *ctx)
 	 * last_trans is <= then the last committed transaction, because we only
 	 * update the last_trans of the inode during ordered extent completion,
 	 * and for a fast fsync we don't wait for that, we only wait for the IO
-	 * of the writes to complete.
+	 * of the writes to complete. The list has every incomplete ordered
+	 * extent, including those an earlier fsync logged.
 	 */
 	if (inode->last_trans <= btrfs_get_last_trans_committed(fs_info) &&
 	    (test_bit(BTRFS_INODE_NEEDS_FULL_SYNC, &inode->runtime_flags) ||

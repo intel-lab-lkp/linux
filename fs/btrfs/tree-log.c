@@ -5456,6 +5456,10 @@ process:
 	 * before it commits and wipes out the log trees, otherwise we would
 	 * lose data if an ordered extents completes after the transaction
 	 * commits and a power failure happens after the transaction commit.
+	 *
+	 * An ordered extent that an earlier fsync logged is already pending in
+	 * this transaction, which can't commit before the ordered extent
+	 * completes, so count it only once.
 	 */
 	list_for_each_entry_safe(ordered, tmp, &ctx->ordered_extents, log_list) {
 		list_del_init(&ordered->log_list);
@@ -5463,10 +5467,9 @@ process:
 
 		if (!test_bit(BTRFS_ORDERED_COMPLETE, &ordered->flags)) {
 			spin_lock(&inode->ordered_tree_lock);
-			if (!test_bit(BTRFS_ORDERED_COMPLETE, &ordered->flags)) {
-				set_bit(BTRFS_ORDERED_PENDING, &ordered->flags);
+			if (!test_bit(BTRFS_ORDERED_COMPLETE, &ordered->flags) &&
+			    !test_and_set_bit(BTRFS_ORDERED_PENDING, &ordered->flags))
 				atomic_inc(&trans->transaction->pending_ordered);
-			}
 			spin_unlock(&inode->ordered_tree_lock);
 		}
 		btrfs_put_ordered_extent(ordered);

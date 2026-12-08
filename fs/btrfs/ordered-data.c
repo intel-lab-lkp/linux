@@ -1011,6 +1011,12 @@ out:
 /*
  * Adds all ordered extents to the given list. The list ends up sorted by the
  * file_offset of the ordered extents.
+ *
+ * This includes ordered extents that an earlier fsync already logged. That
+ * fsync may not have synced its log yet, or it may fall back to a transaction
+ * commit and never sync it. Until the ordered extent completes, the inode's
+ * last_trans doesn't reflect the write, so leaving it out of the list would
+ * let skip_inode_logging() return before the data is durable.
  */
 void btrfs_get_ordered_extents_for_logging(struct btrfs_inode *inode,
 					   struct list_head *list)
@@ -1024,9 +1030,6 @@ void btrfs_get_ordered_extents_for_logging(struct btrfs_inode *inode,
 		struct btrfs_ordered_extent *ordered;
 
 		ordered = rb_entry(n, struct btrfs_ordered_extent, rb_node);
-
-		if (test_bit(BTRFS_ORDERED_LOGGED, &ordered->flags))
-			continue;
 
 		ASSERT(list_empty(&ordered->log_list));
 		list_add_tail(&ordered->log_list, list);
