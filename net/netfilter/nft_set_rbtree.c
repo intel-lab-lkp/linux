@@ -223,6 +223,10 @@ nft_rbtree_gc_elem(const struct nft_set *__set, struct nft_rbtree *priv,
 	 */
 	while (prev) {
 		rbe_prev = rb_entry(prev, struct nft_rbtree_elem, node);
+		if (nft_rbtree_interval_start(rbe_prev)) {
+			prev = NULL;
+			break;
+		}
 		if (nft_rbtree_interval_end(rbe_prev) &&
 		    nft_set_elem_active(&rbe_prev->ext, NFT_GENMASK_ANY))
 			break;
@@ -900,19 +904,20 @@ static void nft_rbtree_gc_scan(struct nft_set *set)
 		next = rb_next(node);
 
 		rbe = rb_entry(node, struct nft_rbtree_elem, node);
-		if (!nft_set_elem_active(&rbe->ext, NFT_GENMASK_ANY))
-			continue;
-
 		/* elements are reversed in the rbtree for historical reasons,
 		 * from highest to lowest value, that is why end element is
 		 * always visited before the start element.
 		 */
 		if (nft_rbtree_interval_end(rbe)) {
-			rbe_end = rbe;
+			if (nft_set_elem_active(&rbe->ext, NFT_GENMASK_ANY))
+				rbe_end = rbe;
 			continue;
 		}
-		if (!__nft_set_elem_expired(&rbe->ext, tstamp))
+		if (!nft_set_elem_active(&rbe->ext, NFT_GENMASK_ANY) ||
+		    !__nft_set_elem_expired(&rbe->ext, tstamp)) {
+			rbe_end = NULL;
 			continue;
+		}
 
 		/* end element needs to be removed first, it has
 		 * no timeout extension.
