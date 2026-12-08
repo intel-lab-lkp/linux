@@ -1689,10 +1689,10 @@ static void ice_service_task_complete(struct ice_pf *pf)
  * ice_service_task_stop - stop service task and cancel works
  * @pf: board private structure
  *
- * Return 0 if the ICE_SERVICE_DIS bit was not already set,
+ * Return: 0 if the ICE_SERVICE_DIS bit was not already set,
  * 1 otherwise.
  */
-static int ice_service_task_stop(struct ice_pf *pf)
+int ice_service_task_stop(struct ice_pf *pf)
 {
 	int ret;
 
@@ -4296,6 +4296,56 @@ ice_load_pkg(const struct firmware *firmware, struct ice_pf *pf)
 	set_bit(ICE_FLAG_ADV_FEATURES, pf->flags);
 }
 
+static int ice_reload_pkg_pfr(struct ice_pf *pf)
+{
+	struct device *dev = ice_pf_to_dev(pf);
+	struct ice_hw *hw = &pf->hw;
+	enum ice_ddp_state state;
+	bool dvm;
+	int err;
+
+	dvm = ice_is_dvm_ena(hw);
+	state = ice_init_pkg(hw, hw->pkg_copy, hw->pkg_size);
+	if (!ice_is_init_pkg_successful(state)) {
+		if (state == ICE_DDP_PKG_LOAD_ERROR)
+			ice_log_pkg_init(hw, state);
+		else
+			dev_err(dev, "failed to reload DDP package during PFR: %d\n",
+				state);
+		return -EIO;
+	}
+	ice_log_pkg_init(hw, state);
+
+	if (dvm && !ice_is_dvm_ena(hw)) {
+		dev_err(dev, "failed to restore DVM mode during PFR\n");
+		return -EIO;
+	}
+
+	/* PFR can lose DVM recipes after system suspend when the
+	 * package itself remained loaded in firmware.
+	 */
+	if (state != ICE_DDP_PKG_SUCCESS && ice_is_dvm_ena(hw)) {
+		mutex_lock(&hw->tnl_lock);
+		err = ice_acquire_change_lock(hw, ICE_RES_WRITE);
+		if (err) {
+			mutex_unlock(&hw->tnl_lock);
+			dev_err(dev, "failed to acquire change lock for DVM recipes: %d\n",
+				err);
+			return err;
+		}
+		err = ice_dvm_update_dflt_recipes(hw);
+		ice_release_change_lock(hw);
+		mutex_unlock(&hw->tnl_lock);
+		if (err) {
+			dev_err(dev, "failed to restore default DVM recipes: %d\n",
+				err);
+			return err;
+		}
+	}
+
+	return 0;
+}
+
 /**
  * ice_verify_cacheline_size - verify driver's assumption of 64 Byte cache lines
  * @pf: pointer to the PF structure
@@ -4665,9 +4715,14 @@ static int ice_cfg_netdev(struct ice_vsi *vsi)
 
 static void ice_decfg_netdev(struct ice_vsi *vsi)
 {
+	struct net_device *netdev;
+
+	rtnl_lock();
 	clear_bit(ICE_VSI_NETDEV_ALLOCD, vsi->state);
-	free_netdev(vsi->netdev);
+	netdev = vsi->netdev;
 	vsi->netdev = NULL;
+	rtnl_unlock();
+	free_netdev(netdev);
 }
 
 void ice_init_dev_hw(struct ice_pf *pf)
@@ -5024,6 +5079,7 @@ static void ice_deinit(struct ice_pf *pf)
 {
 	set_bit(ICE_SERVICE_DIS, pf->state);
 	set_bit(ICE_DOWN, pf->state);
+	ice_service_task_stop(pf);
 
 	ice_deinit_pf_sw(pf);
 	ice_dealloc_vsis(pf);
@@ -5290,6 +5346,7 @@ unroll_init:
 	devl_unlock(priv_to_devlink(pf));
 	ice_deinit(pf);
 unroll_dev_init:
+	ice_service_task_stop(pf);
 	need_dev_deinit = true;
 unroll_adapter:
 	ice_adapter_put(pdev);
@@ -7630,7 +7687,8 @@ static void ice_update_pf_netdev_link(struct ice_pf *pf)
 	ice_for_each_vsi(pf, i) {
 		struct ice_vsi *vsi = pf->vsi[i];
 
-		if (!vsi || vsi->type != ICE_VSI_PF)
+		if (!vsi || vsi->type != ICE_VSI_PF || !vsi->netdev ||
+		    vsi->netdev->reg_state != NETREG_REGISTERED)
 			return;
 
 		ice_get_link_status(pf->vsi[i]->port_info, &link_up);
@@ -7684,21 +7742,37 @@ static void ice_rebuild(struct ice_pf *pf, enum ice_reset_req reset_type)
 		goto err_init_ctrlq;
 	}
 
+	mutex_lock(&pf->adapter->rebuild_lock);
+	err = ice_clear_pf_cfg(hw);
+	if (err)
+		dev_err(dev, "clear PF configuration failed %d\n", err);
+
 	/* if DDP was previously loaded successfully */
-	if (!ice_is_safe_mode(pf)) {
-		/* reload the SW DB of filter tables */
+	if (!err && !ice_is_safe_mode(pf)) {
 		if (reset_type == ICE_RESET_PFR)
-			ice_fill_blk_tbls(hw);
+			err = ice_reload_pkg_pfr(pf);
 		else
 			/* Reload DDP Package after CORER/GLOBR reset */
 			ice_load_pkg(NULL, pf);
-	}
 
-	err = ice_clear_pf_cfg(hw);
-	if (err) {
-		dev_err(dev, "clear PF configuration failed %d\n", err);
-		goto err_init_ctrlq;
+		if (!err && !ice_is_safe_mode(pf)) {
+			rtnl_lock();
+			if (vsi && vsi->netdev &&
+			    vsi->netdev->reg_state == NETREG_REGISTERED) {
+				u16 i;
+
+				mutex_lock(&hw->tnl_lock);
+				for (i = 0; i < hw->tnl.count; i++)
+					hw->tnl.tbl[i].port = 0;
+				mutex_unlock(&hw->tnl_lock);
+				udp_tunnel_nic_reset_ntf(vsi->netdev);
+			}
+			rtnl_unlock();
+		}
 	}
+	mutex_unlock(&pf->adapter->rebuild_lock);
+	if (err)
+		goto err_init_ctrlq;
 
 	ice_clear_pxe_mode(hw);
 
@@ -7799,10 +7873,12 @@ static void ice_rebuild(struct ice_pf *pf, enum ice_reset_req reset_type)
 		ice_rebuild_arfs(pf);
 	}
 
-	if (vsi && vsi->netdev)
+	rtnl_lock();
+	if (vsi && vsi->netdev && vsi->netdev->reg_state == NETREG_REGISTERED)
 		netif_device_attach(vsi->netdev);
 
 	ice_update_pf_netdev_link(pf);
+	rtnl_unlock();
 
 	/* tell the firmware we are up */
 	err = ice_send_version(pf);

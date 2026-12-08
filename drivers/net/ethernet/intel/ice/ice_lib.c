@@ -2812,17 +2812,17 @@ int ice_ena_vsi(struct ice_vsi *vsi, bool locked)
 
 	clear_bit(ICE_VSI_NEEDS_RESTART, vsi->state);
 
-	if (vsi->netdev && (vsi->type == ICE_VSI_PF ||
-			    vsi->type == ICE_VSI_SF)) {
-		if (netif_running(vsi->netdev)) {
-			if (!locked)
-				rtnl_lock();
+	if (vsi->type == ICE_VSI_PF || vsi->type == ICE_VSI_SF) {
+		if (!locked)
+			rtnl_lock();
 
+		if (vsi->netdev &&
+		    vsi->netdev->reg_state == NETREG_REGISTERED &&
+		    netif_running(vsi->netdev))
 			err = ice_open_internal(vsi->netdev);
 
-			if (!locked)
-				rtnl_unlock();
-		}
+		if (!locked)
+			rtnl_unlock();
 	} else if (vsi->type == ICE_VSI_CTRL) {
 		err = ice_vsi_open_ctrl(vsi);
 	}

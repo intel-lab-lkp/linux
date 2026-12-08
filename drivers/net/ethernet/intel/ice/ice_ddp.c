@@ -2183,10 +2183,11 @@ static void ice_fill_hw_ptype(struct ice_hw *hw)
  * required to do packet processing. First, the function extracts package
  * information such as version. Then it finds the ice configuration segment
  * within the package; this function then saves a copy of the segment pointer
- * within the supplied package buffer. Next, the function will cache any hints
- * from the package, followed by downloading the package itself. Note, that if
- * a previous PF driver has already downloaded the package successfully, then
- * the current driver will not have to download the package again.
+ * within the supplied package buffer. Next, if the package segment has not
+ * been initialized yet, the function will cache any hints from the package,
+ * followed by downloading the package itself. Note, that if a previous PF
+ * driver has already downloaded the package successfully, then the current
+ * driver will not have to download the package again.
  *
  * The local package contents will be used to query default behavior and to
  * update specific sections of the HW's version of the package (e.g. to update
@@ -2233,8 +2234,9 @@ enum ice_ddp_state ice_init_pkg(struct ice_hw *hw, u8 *buf, u32 len)
 	if (state)
 		return state;
 
-	/* initialize package hints and then download package */
-	ice_init_pkg_hints(hw, seg);
+	/* initialize package hints on first load and then download package */
+	if (hw->seg != seg)
+		ice_init_pkg_hints(hw, seg);
 	state = ice_download_pkg(hw, pkg, seg);
 	if (state == ICE_DDP_PKG_ALREADY_LOADED) {
 		ice_debug(hw, ICE_DBG_INIT,

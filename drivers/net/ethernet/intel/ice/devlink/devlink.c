@@ -455,6 +455,8 @@ ice_devlink_reload_empr_start(struct ice_pf *pf,
 static void ice_devlink_reinit_down(struct ice_pf *pf)
 {
 	/* No need to take devl_lock, it's already taken by devlink API */
+	set_bit(ICE_DOWN, pf->state);
+	ice_service_task_stop(pf);
 	ice_unload(pf);
 	rtnl_lock();
 	ice_vsi_decfg(ice_get_main_vsi(pf));
@@ -1282,6 +1284,7 @@ err_load:
 unroll_pf_init:
 	ice_deinit_pf(pf);
 unroll_dev_init:
+	ice_service_task_stop(pf);
 	need_dev_deinit = true;
 unroll_hw_init:
 	ice_deinit_hw(&pf->hw);
