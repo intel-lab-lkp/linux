@@ -6,6 +6,8 @@ config VIDEO_WAVE6_VPU
 	depends on VIDEO_DEV && OF
 	depends on ARCH_MXC || COMPILE_TEST
 	depends on PM
+	select VIDEOBUF2_DMA_CONTIG
+	select V4L2_MEM2MEM_DEV
 	select GENERIC_ALLOCATOR
 	help
 	  Chips&Media Wave6 stateful codec driver.
