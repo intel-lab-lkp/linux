@@ -1156,10 +1156,6 @@ tegra_dma_prep_dma_cyclic(struct dma_chan *dc, dma_addr_t buf_addr, size_t buf_l
 		return NULL;
 	}
 
-	ret = tegra_dma_sid_reserve(tdc, direction);
-	if (ret)
-		return NULL;
-
 	/*
 	 * We only support cycle transfer when buf_len is multiple of
 	 * period_len.
@@ -1222,6 +1218,12 @@ tegra_dma_prep_dma_cyclic(struct dma_chan *dc, dma_addr_t buf_addr, size_t buf_l
 	dma_desc->bytes_req = buf_len;
 	dma_desc->sg_count = period_count;
 	sg_req = dma_desc->sg_req;
+
+	ret = tegra_dma_sid_reserve(tdc, direction);
+	if (ret) {
+		kfree(dma_desc);
+		return NULL;
+	}
 
 	/* Split transfer equal to period size */
 	for (i = 0; i < period_count; i++) {
