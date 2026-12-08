@@ -3,6 +3,8 @@
  * Copyright © 2023 Intel Corporation
  */
 
+#include <linux/iopoll.h>
+
 #include <drm/drm_print.h>
 
 #include "gt/intel_context.h"
@@ -11,7 +13,6 @@
 #include "gt/intel_gt.h"
 #include "gt/intel_ring.h"
 
-#include "i915_wait_util.h"
 #include "intel_gsc_uc_heci_cmd_submit.h"
 
 struct gsc_heci_pkt {
@@ -55,6 +56,7 @@ int intel_gsc_uc_heci_cmd_submit_packet(struct intel_gsc_uc *gsc, u64 addr_in,
 	.addr_out = addr_out,
 	.size_out = size_out
 	};
+	bool started;
 	int err;
 
 	if (!ce)
@@ -90,7 +92,8 @@ out_rq:
 		 * Start timeout for i915_request_wait only after considering one possible
 		 * pending GSC-HECI submission cycle on the other (non-privileged) path.
 		 */
-		if (wait_for(i915_request_started(rq), GSC_HECI_REPLY_LATENCY_MS))
+		if (poll_timeout_us(started = i915_request_started(rq), started, 1000,
+				    GSC_HECI_REPLY_LATENCY_MS * 1000, false))
 			drm_dbg(&gsc_uc_to_gt(gsc)->i915->drm,
 				"Delay in gsc-heci-priv submission to gsccs-hw");
 		if (i915_request_wait(rq, 0, msecs_to_jiffies(GSC_HECI_REPLY_LATENCY_MS)) < 0)
@@ -145,6 +148,7 @@ intel_gsc_uc_heci_cmd_submit_nonpriv(struct intel_gsc_uc *gsc,
 	struct intel_engine_cs *engine;
 	struct i915_gem_ww_ctx ww;
 	struct i915_request *rq;
+	bool started;
 	int err, trials = 0;
 
 	i915_gem_ww_ctx_init(&ww, false);
@@ -203,7 +207,8 @@ out_rq:
 		 * Start timeout for i915_request_wait only after considering one possible
 		 * pending GSC-HECI submission cycle on the other (privileged) path.
 		 */
-		if (wait_for(i915_request_started(rq), GSC_HECI_REPLY_LATENCY_MS))
+		if (poll_timeout_us(started = i915_request_started(rq), started, 1000,
+				    GSC_HECI_REPLY_LATENCY_MS * 1000, false))
 			drm_dbg(&gsc_uc_to_gt(gsc)->i915->drm,
 				"Delay in gsc-heci-non-priv submission to gsccs-hw");
 		if (i915_request_wait(rq, I915_WAIT_INTERRUPTIBLE,
