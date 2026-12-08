@@ -5906,7 +5906,8 @@ static int ptp_ocp_dpll_frequency_set(const struct dpll_pin *pin,
 	for (i = 0; tbl[i].name; i++) {
 		if (tbl[i].frequency != frequency)
 			continue;
-		err = ptp_ocp_sma_store_val(bp, i, sma->mode, sma_nr + 1);
+		err = ptp_ocp_sma_store_val(bp, tbl[i].value, sma->mode,
+					    sma_nr + 1);
 		break;
 	}
 unlock:
