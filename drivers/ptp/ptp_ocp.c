@@ -417,6 +417,7 @@ struct ptp_ocp {
 	u32			ts_window_adjust;
 	u64			fw_cap;
 	struct ptp_ocp_signal	signal[OCP_SIGNAL_NUM];
+	struct mutex		sma_lock; /* serializes routing and connector state */
 	struct ptp_ocp_sma_connector sma[OCP_SMA_NUM];
 	const struct ocp_sma_op *sma_op;
 	struct dpll_device *dpll;
@@ -3382,18 +3383,23 @@ ptp_ocp_sma_show(struct ptp_ocp *bp, int sma_nr, char *buf,
 {
 	struct ptp_ocp_sma_connector *sma = &bp->sma[sma_nr - 1];
 	const struct ocp_selector * const *tbl;
+	ssize_t len;
 	u32 val;
 
+	mutex_lock(&bp->sma_lock);
 	tbl = bp->sma_op->tbl;
 	val = ptp_ocp_sma_get(bp, sma_nr) & SMA_SELECT_MASK;
 
 	if (sma->mode == SMA_MODE_IN) {
 		if (sma->disabled)
 			val = SMA_DISABLE;
-		return ptp_ocp_show_inputs(tbl[0], val, buf, default_in_val);
+		len = ptp_ocp_show_inputs(tbl[0], val, buf, default_in_val);
+	} else {
+		len = ptp_ocp_show_output(tbl[1], val, buf, default_out_val);
 	}
+	mutex_unlock(&bp->sma_lock);
 
-	return ptp_ocp_show_output(tbl[1], val, buf, default_out_val);
+	return len;
 }
 
 static ssize_t
@@ -3433,6 +3439,7 @@ ptp_ocp_sma_store_val(struct ptp_ocp *bp, int val, enum ptp_ocp_sma_mode mode, i
 {
 	struct ptp_ocp_sma_connector *sma = &bp->sma[sma_nr - 1];
 
+	lockdep_assert_held(&bp->sma_lock);
 	if (sma->fixed_dir && (mode != sma->mode || val & SMA_DISABLE))
 		return -EOPNOTSUPP;
 
@@ -3473,11 +3480,13 @@ ptp_ocp_sma_store(struct ptp_ocp *bp, const char *buf, int sma_nr)
 	enum ptp_ocp_sma_mode mode;
 	int val;
 
+	mutex_lock(&bp->sma_lock);
 	mode = sma->mode;
 	val = sma_parse_inputs(bp->sma_op->tbl, buf, &mode);
-	if (val < 0)
-		return val;
-	return ptp_ocp_sma_store_val(bp, val, mode, sma_nr);
+	if (val >= 0)
+		val = ptp_ocp_sma_store_val(bp, val, mode, sma_nr);
+	mutex_unlock(&bp->sma_lock);
+	return val;
 }
 
 static ssize_t
@@ -5788,6 +5797,7 @@ ptp_ocp_detach(struct ptp_ocp *bp)
 		clk_hw_unregister_fixed_rate(bp->i2c_clk);
 	if (bp->n_irqs)
 		pci_free_irq_vectors(bp->pdev);
+	mutex_destroy(&bp->sma_lock);
 	mutex_destroy(&bp->cpld_lock);
 	device_unregister(&bp->dev);
 }
@@ -5838,10 +5848,13 @@ static int ptp_ocp_dpll_direction_get(const struct dpll_pin *pin,
 				      struct netlink_ext_ack *extack)
 {
 	struct ptp_ocp_sma_connector *sma = pin_priv;
+	struct ptp_ocp *bp = priv;
 
+	mutex_lock(&bp->sma_lock);
 	*direction = sma->mode == SMA_MODE_IN ?
 				  DPLL_PIN_DIRECTION_INPUT :
 				  DPLL_PIN_DIRECTION_OUTPUT;
+	mutex_unlock(&bp->sma_lock);
 	return 0;
 }
 
@@ -5856,12 +5869,18 @@ static int ptp_ocp_dpll_direction_set(const struct dpll_pin *pin,
 	struct ptp_ocp *bp = dpll_priv;
 	enum ptp_ocp_sma_mode mode;
 	int sma_nr = (sma - bp->sma);
+	int err;
 
-	if (sma->fixed_dir)
-		return -EOPNOTSUPP;
-	mode = direction == DPLL_PIN_DIRECTION_INPUT ?
-			    SMA_MODE_IN : SMA_MODE_OUT;
-	return ptp_ocp_sma_store_val(bp, 0, mode, sma_nr + 1);
+	mutex_lock(&bp->sma_lock);
+	if (sma->fixed_dir) {
+		err = -EOPNOTSUPP;
+	} else {
+		mode = direction == DPLL_PIN_DIRECTION_INPUT ?
+				    SMA_MODE_IN : SMA_MODE_OUT;
+		err = ptp_ocp_sma_store_val(bp, 0, mode, sma_nr + 1);
+	}
+	mutex_unlock(&bp->sma_lock);
+	return err;
 }
 
 static int ptp_ocp_dpll_frequency_set(const struct dpll_pin *pin,
@@ -5874,16 +5893,25 @@ static int ptp_ocp_dpll_frequency_set(const struct dpll_pin *pin,
 	struct ptp_ocp *bp = dpll_priv;
 	const struct ocp_selector *tbl;
 	int sma_nr = (sma - bp->sma);
+	int err = -EINVAL;
 	int i;
 
-	if (sma->fixed_fcn)
-		return -EOPNOTSUPP;
+	mutex_lock(&bp->sma_lock);
+	if (sma->fixed_fcn) {
+		err = -EOPNOTSUPP;
+		goto unlock;
+	}
 
 	tbl = bp->sma_op->tbl[sma->mode];
-	for (i = 0; tbl[i].name; i++)
-		if (tbl[i].frequency == frequency)
-			return ptp_ocp_sma_store_val(bp, i, sma->mode, sma_nr + 1);
-	return -EINVAL;
+	for (i = 0; tbl[i].name; i++) {
+		if (tbl[i].frequency != frequency)
+			continue;
+		err = ptp_ocp_sma_store_val(bp, i, sma->mode, sma_nr + 1);
+		break;
+	}
+unlock:
+	mutex_unlock(&bp->sma_lock);
+	return err;
 }
 
 static int ptp_ocp_dpll_frequency_get(const struct dpll_pin *pin,
@@ -5899,8 +5927,10 @@ static int ptp_ocp_dpll_frequency_get(const struct dpll_pin *pin,
 	u32 val;
 	int i;
 
+	mutex_lock(&bp->sma_lock);
 	val = bp->sma_op->get(bp, sma_nr + 1);
 	tbl = bp->sma_op->tbl[sma->mode];
+	mutex_unlock(&bp->sma_lock);
 	for (i = 0; tbl[i].name; i++)
 		if (val == tbl[i].value) {
 			*frequency = tbl[i].frequency;
@@ -5977,10 +6007,11 @@ ptp_ocp_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		goto out_disable;
 
 	/* Before the first error path that calls ptp_ocp_detach(), so
-	 * mutex_destroy() runs on an initialised mutex, and before
+	 * mutex_destroy() runs on initialised mutexes, and before
 	 * ptp_ocp_register_resources(), so this sentinel cannot overwrite an
 	 * adapter number the i2c notifier stores during registration.
 	 */
+	mutex_init(&bp->sma_lock);
 	mutex_init(&bp->cpld_lock);
 	spin_lock_init(&bp->cpld_adap_lock);
 	bp->cpld_i2c_adap_nr = -1;
