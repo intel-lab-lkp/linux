@@ -639,6 +639,10 @@ static int max77705_charger_probe(struct i2c_client *i2c)
 	pscfg.fwnode = dev_fwnode(dev);
 	pscfg.drv_data = chg;
 
+	chg->bat_info = devm_kzalloc(dev, sizeof(*chg->bat_info), GFP_KERNEL);
+	if (!chg->bat_info)
+		return -ENOMEM;
+
 	chg->psy_chg = devm_power_supply_register(dev, &max77705_charger_psy_desc, &pscfg);
 	if (IS_ERR(chg->psy_chg))
 		return PTR_ERR(chg->psy_chg);
