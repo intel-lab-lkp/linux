@@ -220,27 +220,16 @@ static int copy_mnt_idmap(struct uid_gid_map *map_from,
 			  struct uid_gid_map *map_to)
 {
 	struct uid_gid_extent *forward, *reverse;
-	u32 nr_extents = READ_ONCE(map_from->nr_extents);
-	/* Pairs with smp_wmb() when writing the idmapping. */
-	smp_rmb();
+	u32 nr_extents = uid_gid_map_nr_extents(map_from);
 
 	/*
-	 * Don't blindly copy @map_to into @map_from if nr_extents is
-	 * smaller or equal to UID_GID_MAP_MAX_BASE_EXTENTS. Since we
-	 * read @nr_extents someone could have written an idmapping and
-	 * then we might end up with inconsistent data. So just don't do
-	 * anything at all.
+	 * A zero count means the map has not been installed. Do not copy it:
+	 * a writer may already be filling in the extents.
 	 */
 	if (nr_extents == 0)
 		return -EINVAL;
 
-	/*
-	 * Here we know that nr_extents is greater than zero which means
-	 * a map has been written. Since idmappings can't be changed
-	 * once they have been written we know that we can safely copy
-	 * from @map_to into @map_from.
-	 */
-
+	/* A published map is immutable. */
 	if (nr_extents <= UID_GID_MAP_MAX_BASE_EXTENTS) {
 		*map_to = *map_from;
 		return 0;

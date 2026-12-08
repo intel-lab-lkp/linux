@@ -12,6 +12,7 @@
 #include <linux/rwsem.h>
 #include <linux/sysctl.h>
 #include <linux/err.h>
+#include <asm/barrier.h>
 
 #define UID_GID_MAP_MAX_BASE_EXTENTS 5
 #define UID_GID_MAP_MAX_EXTENTS 340
@@ -34,6 +35,12 @@ struct uid_gid_map { /* 64 bytes -- 1 cache line */
 		};
 	};
 };
+
+static inline u32 uid_gid_map_nr_extents(const struct uid_gid_map *map)
+{
+	/* A nonzero count from commit_new_idmap() publishes all extents. */
+	return smp_load_acquire(&map->nr_extents);
+}
 
 #define USERNS_SETGROUPS_ALLOWED 1UL
 
