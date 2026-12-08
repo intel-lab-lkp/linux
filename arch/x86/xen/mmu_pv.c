@@ -2158,6 +2158,14 @@ static void xen_flush_lazy_mmu(void)
 	preempt_enable();
 }
 
+/* A new task is always created with lazy_mmu_state paused. */
+static void xen_lazy_mmu_mode_init_tsk(struct task_struct *tsk)
+{
+	struct lazy_mmu_state *state = &tsk->lazy_mmu_state;
+
+	state->pause_count = 1;
+}
+
 static void __init xen_post_allocator_init(void)
 {
 	pv_ops.mmu.set_pte = xen_set_pte;
@@ -2176,6 +2184,8 @@ static void __init xen_post_allocator_init(void)
 	pv_ops.mmu.make_pte = PV_CALLEE_SAVE(xen_make_pte);
 
 	pv_ops.mmu.write_cr3 = &xen_write_cr3;
+
+	static_call_update(lazy_mmu_mode_init_tsk, xen_lazy_mmu_mode_init_tsk);
 }
 
 void __init xen_init_mmu_ops(void)

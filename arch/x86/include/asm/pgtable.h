@@ -114,6 +114,7 @@ do {					\
 #define __pte(x)	native_make_pte(x)
 
 #define arch_end_context_switch(prev)	do {} while(0)
+#define arch_lazy_mmu_mode_init_tsk(tsk)	do {} while(0)
 static inline void arch_flush_lazy_mmu_mode(void) {}
 #endif	/* CONFIG_PARAVIRT_XXL */
 

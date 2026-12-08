@@ -481,6 +481,16 @@ static inline void arch_end_context_switch(struct task_struct *next)
 	PVOP_VCALL1(pv_ops, cpu.end_context_switch, next);
 }
 
+/* Dummy function for static_call() type. */
+void lazy_mmu_mode_init_tsk_func(struct task_struct *tsk);
+
+DECLARE_STATIC_CALL(lazy_mmu_mode_init_tsk, lazy_mmu_mode_init_tsk_func);
+
+static inline void arch_lazy_mmu_mode_init_tsk(struct task_struct *tsk)
+{
+	static_call(lazy_mmu_mode_init_tsk)(tsk);
+}
+
 static inline void arch_enter_lazy_mmu_mode(void)
 {
 }

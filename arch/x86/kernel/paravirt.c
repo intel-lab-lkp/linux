@@ -56,6 +56,8 @@ DEFINE_ASM_FUNC(pv_native_save_fl, "pushf; pop %rax", .noinstr.text);
 DEFINE_ASM_FUNC(pv_native_irq_disable, "cli", .noinstr.text);
 DEFINE_ASM_FUNC(pv_native_irq_enable, "sti", .noinstr.text);
 DEFINE_ASM_FUNC(pv_native_read_cr2, "mov %cr2, %rax", .noinstr.text);
+
+DEFINE_STATIC_CALL_NULL(lazy_mmu_mode_init_tsk, lazy_mmu_mode_init_tsk_func);
 #endif
 
 static noinstr void pv_native_safe_halt(void)

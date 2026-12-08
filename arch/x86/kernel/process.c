@@ -111,6 +111,8 @@ int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
 	dst->thread.vm86 = NULL;
 #endif
 
+	arch_lazy_mmu_mode_init_tsk(dst);
+
 	return 0;
 }
 
