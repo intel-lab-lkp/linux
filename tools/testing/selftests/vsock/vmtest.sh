@@ -346,10 +346,14 @@ version_lt() {
 	return 1
 }
 
+vng_version() {
+	vng --version | awk '{print $2}'
+}
+
 check_vng() {
 	local version
 
-	version="$(vng --version | awk '{print $2}')"
+	version="$(vng_version)"
 
 	# Supported: 1.33, or any version >= 1.36. 1.34 and 1.35 are untested.
 	if [[ "${version}" == "1.33" ]] || ! version_lt "${version}" "1.36"; then
@@ -448,7 +452,7 @@ vng_dry_run() {
 	#
 	# Fixed in 1.41 (https://github.com/arighi/virtme-ng/pull/453).
 
-	if version_lt "$(vng --version | awk '{print $2}')" "1.41"; then
+	if version_lt "$(vng_version)" "1.41"; then
 		setsid -w vng --run "$@" --dry-run &>/dev/null
 	else
 		vng --run "$@" --dry-run &>/dev/null
