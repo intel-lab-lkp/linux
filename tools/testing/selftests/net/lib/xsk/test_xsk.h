@@ -118,6 +118,8 @@ struct xsk_umem_info {
 	u32 frame_size;
 	u32 fill_size;
 	u32 comp_size;
+	/* Room for Tx metadata in front of each Tx descriptor, 0 for none */
+	u32 tx_metadata_len;
 	bool unaligned_mode;
 };
 
@@ -212,6 +214,13 @@ struct pkt {
 	u32 extra_rx_pkts;
 };
 
+/* Write the Tx metadata of a packet, which is in front of data, the first
+ * frag with the generated headers. It can also change the headers. len is
+ * the length of the packet.
+ */
+typedef void (*tx_meta_func_t)(struct xsk_tx_metadata *meta, void *data,
+			       const struct pkt *pkt, u32 len);
+
 struct pkt_stream {
 	u32 nb_pkts;
 	u32 current_pkt_nb;
@@ -219,6 +228,10 @@ struct pkt_stream {
 	u32 max_pkt_len;
 	u32 nb_rx_pkts;
 	u32 nb_valid_entries;
+	/* Sends each valid packet with Tx metadata. The UMEM must then have
+	 * room for struct xsk_tx_metadata in front of every descriptor.
+	 */
+	tx_meta_func_t tx_meta;
 	bool verbatim;
 };
 

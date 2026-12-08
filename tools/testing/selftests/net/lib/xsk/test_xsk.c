@@ -263,6 +263,11 @@ int xsk_configure_umem(struct ifobject *ifobj, struct xsk_umem_info *umem, void 
 	if (umem->unaligned_mode)
 		cfg.flags |= XDP_UMEM_UNALIGNED_CHUNK_FLAG;
 
+	if (umem->tx_metadata_len) {
+		cfg.flags |= XDP_UMEM_TX_METADATA_LEN;
+		cfg.tx_metadata_len = umem->tx_metadata_len;
+	}
+
 	ret = xsk_umem__create(&umem->umem, buffer, size,
 			       &umem->fq, &umem->cq, &cfg);
 	if (ret)
@@ -1464,6 +1469,14 @@ static int __send_pkts(struct ifobject *ifobject, struct xsk_socket_info *xsk,
 			if (pkt->valid)
 				pkt_generate(xsk, umem, tx_desc->addr, tx_desc->len, total_len,
 					     pkt->pkt_nb, bytes_written);
+			if (!bytes_written && pkt->valid && pkt_stream->tx_meta) {
+				void *data = xsk_umem__get_data(umem->buffer, tx_desc->addr);
+				struct xsk_tx_metadata *meta = data - umem->tx_metadata_len;
+
+				memset(meta, 0, umem->tx_metadata_len);
+				pkt_stream->tx_meta(meta, data, pkt, total_len);
+				tx_desc->options |= XDP_TX_METADATA;
+			}
 			bytes_written += tx_desc->len;
 
 			print_verbose("Tx addr: %llx len: %u options: %u pkt_nb: %u\n",
