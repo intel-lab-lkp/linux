@@ -3,13 +3,14 @@
  * Copyright © 2013-2021 Intel Corporation
  */
 
+#include <linux/iopoll.h>
+
 #include <drm/drm_print.h>
 #include <drm/intel/display_parent_interface.h>
 #include <drm/intel/intel_pcode_regs.h>
 
 #include "i915_drv.h"
 #include "i915_reg.h"
-#include "i915_wait_util.h"
 #include "intel_pcode.h"
 
 static int gen6_check_mailbox_status(u32 mbox)
@@ -164,6 +165,7 @@ int skl_pcode_request(struct intel_uncore *uncore, u32 mbox, u32 request,
 		      u32 reply_mask, u32 reply, int timeout_base_ms)
 {
 	u32 status;
+	bool done;
 	int ret;
 
 	mutex_lock(&uncore->i915->sb_lock);
@@ -173,15 +175,14 @@ int skl_pcode_request(struct intel_uncore *uncore, u32 mbox, u32 request,
 
 	/*
 	 * Prime the PCODE by doing a request first. Normally it guarantees
-	 * that a subsequent request, at most @timeout_base_ms later, succeeds.
-	 * _wait_for() doesn't guarantee when its passed condition is evaluated
-	 * first, so send the first request explicitly.
+	 * that a subsequent request, at most @timeout_base_ms later, succeeds,
+	 * so send the first request explicitly before polling.
 	 */
 	if (COND) {
 		ret = 0;
 		goto out;
 	}
-	ret = _wait_for(COND, timeout_base_ms * 1000, 10, 10);
+	ret = poll_timeout_us(done = COND, done, 20, timeout_base_ms * 1000, false);
 	if (!ret)
 		goto out;
 
@@ -199,7 +200,12 @@ int skl_pcode_request(struct intel_uncore *uncore, u32 mbox, u32 request,
 		    "PCODE timeout, retrying with preemption disabled\n");
 	drm_WARN_ON_ONCE(&uncore->i915->drm, timeout_base_ms > 3);
 	preempt_disable();
-	ret = wait_for_atomic(COND, 50);
+	/*
+	 * Each request is a slow mailbox transaction, so bound the retry by
+	 * wall-clock time and don't sleep or delay between requests.
+	 * poll_timeout_us_atomic() only counts its udelay() time.
+	 */
+	ret = poll_timeout_us(done = COND, done, 0, 50 * USEC_PER_MSEC, false);
 	preempt_enable();
 
 out:
