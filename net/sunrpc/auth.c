@@ -824,6 +824,65 @@ rpcauth_xmit_need_reencode(struct rpc_task *task)
 	return cred->cr_ops->crneed_reencode(task);
 }
 
+/**
+ * rpcauth_reserve_seqno - Reserve a sequence number before encoding a Call
+ * @task: controlling RPC task
+ *
+ * Gives up any sequence number @task's request already holds.
+ *
+ * Context: Process context. Does not block.
+ *
+ * Return: true if @task can encode its Call. false if @task has been put
+ * to sleep and has to try again when it wakes.
+ */
+bool
+rpcauth_reserve_seqno(struct rpc_task *task)
+{
+	struct rpc_cred *cred = task->tk_rqstp->rq_cred;
+
+	if (!cred->cr_ops->crreserve_seqno)
+		return true;
+	return cred->cr_ops->crreserve_seqno(task);
+}
+
+/**
+ * rpcauth_release_seqno - Stop waiting for a reply to a sequence number
+ * @task: controlling RPC task
+ *
+ * Does nothing if @task's request holds no sequence number.
+ *
+ * Context: Process context. Does not block. The caller can hold the
+ * transport's queue_lock.
+ */
+void
+rpcauth_release_seqno(struct rpc_task *task)
+{
+	struct rpc_cred *cred = task->tk_rqstp->rq_cred;
+
+	if (cred && cred->cr_ops->crrelease_seqno)
+		cred->cr_ops->crrelease_seqno(task);
+}
+
+/**
+ * rpcauth_restore_seqno - Resume waiting for a reply to a sequence number
+ * @task: controlling RPC task
+ *
+ * For a request whose reply belonged to an earlier copy, waits again for
+ * a reply to the sequence number of the copy most recently sent. Does
+ * nothing if that number is already outside the sequence window. Call
+ * before putting the request back on the receive queue.
+ *
+ * Context: Process context. Does not block.
+ */
+void
+rpcauth_restore_seqno(struct rpc_task *task)
+{
+	struct rpc_cred *cred = task->tk_rqstp->rq_cred;
+
+	if (cred->cr_ops->crrestore_seqno)
+		cred->cr_ops->crrestore_seqno(task);
+}
+
 int
 rpcauth_refreshcred(struct rpc_task *task)
 {

@@ -169,6 +169,8 @@ gss_alloc_context(void)
 		ctx->gc_proc = RPC_GSS_PROC_DATA;
 		ctx->gc_seq = 1;	/* NetApp 6.4R1 doesn't accept seq. no. 0 */
 		spin_lock_init(&ctx->gc_seq_lock);
+		INIT_LIST_HEAD(&ctx->gc_seq_unreplied);
+		rpc_init_wait_queue(&ctx->gc_seq_waitq, "gss_seqwin");
 		refcount_set(&ctx->count,1);
 	}
 	return ctx;
@@ -1302,6 +1304,7 @@ gss_send_destroy_context(struct rpc_cred *cred)
 static void
 gss_do_free_ctx(struct gss_cl_ctx *ctx)
 {
+	rpc_destroy_wait_queue(&ctx->gc_seq_waitq);
 	gss_delete_sec_context(&ctx->gc_gss_ctx);
 	kfree(ctx->gc_wire_ctx.data);
 	kfree(ctx->gc_acceptor.data);
@@ -1523,6 +1526,126 @@ out:
 	return ret;
 }
 
+static void gss_release_seqno(struct rpc_task *task)
+{
+	struct rpc_rqst *req = task->tk_rqstp;
+	struct gss_cl_ctx *ctx;
+	bool oldest;
+
+	/*
+	 * Pairs with test_and_clear_bit(RPC_TASK_NEED_RECV) in
+	 * xprt_request_dequeue_receive_locked(). A task that dequeued without
+	 * queue_lock then sees the NULL that xprt_complete_rqst() stored.
+	 */
+	smp_rmb();
+	ctx = req->rq_seq_ctx;
+	if (!ctx)
+		return;
+
+	spin_lock(&ctx->gc_seq_lock);
+	/* An evicted entry is already off the list */
+	if (!list_empty(&req->rq_seq_entry)) {
+		oldest = list_is_first(&req->rq_seq_entry,
+				       &ctx->gc_seq_unreplied);
+		list_del_init(&req->rq_seq_entry);
+		/* Only the oldest entry limits the next sequence number */
+		if (oldest)
+			rpc_wake_up(&ctx->gc_seq_waitq);
+	}
+	spin_unlock(&ctx->gc_seq_lock);
+
+	req->rq_seq_ctx = NULL;
+	gss_put_ctx(ctx);
+}
+
+/*
+ * A server discards a request numbered gc_win or more below the highest
+ * number received (RFC 2203 Section 5.3.3.1). Returns the request
+ * holding the oldest unreplied number if the window is full.
+ */
+static struct rpc_rqst *gss_seq_window_full(struct gss_cl_ctx *ctx)
+{
+	struct rpc_rqst *oldest;
+
+	lockdep_assert_held(&ctx->gc_seq_lock);
+
+	oldest = list_first_entry_or_null(&ctx->gc_seq_unreplied,
+					  struct rpc_rqst, rq_seq_entry);
+	if (oldest && ctx->gc_seq - oldest->rq_seqnos[0] >= ctx->gc_win)
+		return oldest;
+	return NULL;
+}
+
+/*
+ * Stop tracking @oldest so new Calls can proceed. If the server has not
+ * yet received @oldest, it can now drop it, and the request is
+ * re-encoded when it is retransmitted. @oldest keeps rq_seq_ctx until
+ * its owner releases it.
+ */
+static void gss_evict_seqno(struct gss_cl_ctx *ctx, struct rpc_rqst *oldest)
+{
+	lockdep_assert_held(&ctx->gc_seq_lock);
+
+	trace_rpcgss_seqno_evict(oldest->rq_task);
+	list_del_init(&oldest->rq_seq_entry);
+	rpc_wake_up(&ctx->gc_seq_waitq);
+}
+
+static bool gss_reserve_seqno(struct rpc_task *task)
+{
+	struct rpc_rqst *req = task->tk_rqstp;
+	struct gss_cl_ctx *ctx = gss_cred_get_ctx(req->rq_cred);
+	struct rpc_rqst *oldest;
+	bool ret = false;
+	u32 seqno;
+
+	/* Release first, or @task could sleep on its own old number */
+	gss_release_seqno(task);
+
+	spin_lock(&ctx->gc_seq_lock);
+	while (ctx->gc_seq < MAXSEQ && (oldest = gss_seq_window_full(ctx))) {
+		if (time_before(jiffies, oldest->rq_seq_expires)) {
+			rpc_sleep_on_timeout(&ctx->gc_seq_waitq, task, NULL,
+					     oldest->rq_seq_expires);
+			goto out_unlock;
+		}
+		gss_evict_seqno(ctx, oldest);
+	}
+	seqno = (ctx->gc_seq < MAXSEQ) ? ctx->gc_seq++ : MAXSEQ;
+	xprt_rqst_add_seqno(req, seqno);
+	if (seqno < MAXSEQ) {
+		req->rq_seq_ctx = gss_get_ctx(ctx);
+		req->rq_seq_expires = jiffies + req->rq_timeout;
+		list_add_tail(&req->rq_seq_entry, &ctx->gc_seq_unreplied);
+	}
+	ret = true;
+out_unlock:
+	spin_unlock(&ctx->gc_seq_lock);
+	gss_put_ctx(ctx);
+	return ret;
+}
+
+static void gss_restore_seqno(struct rpc_task *task)
+{
+	struct rpc_rqst *req = task->tk_rqstp;
+	struct gss_cl_ctx *ctx = gss_cred_get_ctx(req->rq_cred);
+	u32 seqno = req->rq_seqnos[0];
+	struct rpc_rqst *pos;
+
+	spin_lock(&ctx->gc_seq_lock);
+	/* A number the server already drops would hold up new Calls */
+	if (ctx->gc_seq - seqno > ctx->gc_win)
+		goto out_unlock;
+	list_for_each_entry(pos, &ctx->gc_seq_unreplied, rq_seq_entry)
+		if (pos->rq_seqnos[0] > seqno)
+			break;
+	list_add_tail(&req->rq_seq_entry, &pos->rq_seq_entry);
+	req->rq_seq_ctx = gss_get_ctx(ctx);
+out_unlock:
+	spin_unlock(&ctx->gc_seq_lock);
+	gss_put_ctx(ctx);
+}
+
 /*
  * Marshal credentials.
  *
@@ -1543,7 +1666,6 @@ static int gss_marshal(struct rpc_task *task, struct xdr_stream *xdr)
 	struct kvec	iov;
 	struct xdr_buf	verf_buf;
 	int status;
-	u32 seqno;
 
 	/* Credential */
 
@@ -1554,10 +1676,7 @@ static int gss_marshal(struct rpc_task *task, struct xdr_stream *xdr)
 	*p++ = rpc_auth_gss;
 	cred_len = p++;
 
-	spin_lock(&ctx->gc_seq_lock);
-	seqno = (ctx->gc_seq < MAXSEQ) ? ctx->gc_seq++ : MAXSEQ;
-	xprt_rqst_add_seqno(req, seqno);
-	spin_unlock(&ctx->gc_seq_lock);
+	/* gss_reserve_seqno() chooses the sequence number */
 	if (*req->rq_seqnos == MAXSEQ)
 		goto expired;
 	trace_rpcgss_seqno(task);
@@ -2215,6 +2334,9 @@ static const struct rpc_credops gss_credops = {
 	.crkey_timeout		= gss_key_timeout,
 	.crstringify_acceptor	= gss_stringify_acceptor,
 	.crneed_reencode	= gss_xmit_need_reencode,
+	.crreserve_seqno	= gss_reserve_seqno,
+	.crrestore_seqno	= gss_restore_seqno,
+	.crrelease_seqno	= gss_release_seqno,
 };
 
 static const struct rpc_credops gss_nullops = {
@@ -2227,6 +2349,9 @@ static const struct rpc_credops gss_nullops = {
 	.crwrap_req		= gss_wrap_req,
 	.crunwrap_resp		= gss_unwrap_resp,
 	.crstringify_acceptor	= gss_stringify_acceptor,
+	.crreserve_seqno	= gss_reserve_seqno,
+	.crrestore_seqno	= gss_restore_seqno,
+	.crrelease_seqno	= gss_release_seqno,
 };
 
 static const struct rpc_pipe_ops gss_upcall_ops_v0 = {

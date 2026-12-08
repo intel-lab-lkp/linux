@@ -141,6 +141,9 @@ struct rpc_credops {
 	int			(*crkey_timeout)(struct rpc_cred *);
 	char *			(*crstringify_acceptor)(struct rpc_cred *);
 	bool			(*crneed_reencode)(struct rpc_task *);
+	bool			(*crreserve_seqno)(struct rpc_task *task);
+	void			(*crrestore_seqno)(struct rpc_task *task);
+	void			(*crrelease_seqno)(struct rpc_task *task);
 };
 
 extern const struct rpc_authops	authunix_ops;
@@ -178,6 +181,9 @@ int			rpcauth_unwrap_resp_decode(struct rpc_task *task,
 int			rpcauth_unwrap_resp(struct rpc_task *task,
 					    struct xdr_stream *xdr);
 bool			rpcauth_xmit_need_reencode(struct rpc_task *task);
+bool			rpcauth_reserve_seqno(struct rpc_task *task);
+void			rpcauth_restore_seqno(struct rpc_task *task);
+void			rpcauth_release_seqno(struct rpc_task *task);
 int			rpcauth_refreshcred(struct rpc_task *);
 void			rpcauth_invalcred(struct rpc_task *);
 int			rpcauth_uptodatecred(struct rpc_task *);

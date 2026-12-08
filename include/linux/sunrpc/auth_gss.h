@@ -71,6 +71,9 @@ struct gss_cl_ctx {
 	u32			gc_seq;
 	u32			gc_seq_xmit;
 	spinlock_t		gc_seq_lock;
+	/* Unreplied requests, oldest seqno first. Under gc_seq_lock. */
+	struct list_head	gc_seq_unreplied;
+	struct rpc_wait_queue	gc_seq_waitq;
 	struct gss_ctx		*gc_gss_ctx;
 	struct xdr_netobj	gc_wire_ctx;
 	struct xdr_netobj	gc_acceptor;

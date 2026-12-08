@@ -2057,6 +2057,11 @@ call_encode(struct rpc_task *task)
 
 	/* Dequeue task from the receive queue while we're encoding */
 	xprt_request_dequeue_xprt(task);
+	if (!rpcauth_reserve_seqno(task)) {
+		/* The oldest request may need this congestion credit */
+		xprt_release_cong_while_waiting(task);
+		return;
+	}
 	/* Encode here so that rpcsec_gss can use correct sequence number. */
 	rpc_xdr_encode(task);
 	/* Add task to reply queue before transmission to avoid races */
@@ -2064,6 +2069,7 @@ call_encode(struct rpc_task *task)
 		task->tk_status = xprt_request_enqueue_receive(task);
 	/* Did the encode result in an error condition? */
 	if (task->tk_status != 0) {
+		rpcauth_release_seqno(task);
 		/* Was the error nonfatal? */
 		switch (task->tk_status) {
 		case -EAGAIN:
@@ -2860,6 +2866,7 @@ out_verifier:
 		 * reset recv state and keep waiting, don't retransmit
 		 */
 		task->tk_rqstp->rq_reply_bytes_recvd = 0;
+		rpcauth_restore_seqno(task);
 		task->tk_status = xprt_request_enqueue_receive(task);
 		task->tk_action = call_transmit_status;
 		return -EBADMSG;

@@ -523,6 +523,25 @@ void xprt_release_rqst_cong(struct rpc_task *task)
 }
 EXPORT_SYMBOL_GPL(xprt_release_rqst_cong);
 
+/**
+ * xprt_release_cong_while_waiting - Return a congestion credit before a wait
+ * @task: RPC task about to sleep before encoding its Call
+ *
+ * Lets other requests transmit while @task waits on something other than
+ * the transport. @task acquires a new credit when it next transmits.
+ *
+ * Context: Process context. Takes and releases the transport_lock.
+ */
+void xprt_release_cong_while_waiting(struct rpc_task *task)
+{
+	struct rpc_rqst *req = task->tk_rqstp;
+	struct rpc_xprt *xprt = req->rq_xprt;
+
+	spin_lock(&xprt->transport_lock);
+	__xprt_put_cong(xprt, req);
+	spin_unlock(&xprt->transport_lock);
+}
+
 static void xprt_clear_congestion_window_wait_locked(struct rpc_xprt *xprt)
 {
 	if (test_and_clear_bit(XPRT_CWND_WAIT, &xprt->state))
@@ -1230,6 +1249,14 @@ void xprt_complete_rqst(struct rpc_task *task, int copied)
 	xdr_free_bvec(&req->rq_rcv_buf);
 	req->rq_private_buf.bvec = NULL;
 	req->rq_private_buf.len = copied;
+	/*
+	 * Release at reply receipt, not after decoding. Decoding can
+	 * allocate memory, and reclaim can need another Call. Release before
+	 * the smp_wmb() below. A task woken by its timer can decode the
+	 * reply before xprt_complete_rqst() returns, and the smp_rmb() in
+	 * call_decode() then makes the release visible.
+	 */
+	rpcauth_release_seqno(task);
 	/* Ensure all writes are done before we update */
 	/* req->rq_reply_bytes_recvd */
 	smp_wmb();
@@ -1994,6 +2021,7 @@ xprt_request_init(struct rpc_task *task)
 	req->rq_rcv_buf.bvec = NULL;
 	req->rq_release_snd_buf = NULL;
 	req->rq_seqno_count = 0;
+	req->rq_seq_ctx = NULL;
 	req->rq_disconnect_on_release = false;
 	xprt_init_majortimeo(task, req, task->tk_client->cl_timeout);
 
@@ -2070,6 +2098,7 @@ void xprt_release(struct rpc_task *task)
 
 	xprt = req->rq_xprt;
 	xprt_request_dequeue_xprt(task);
+	rpcauth_release_seqno(task);
 	spin_lock(&xprt->transport_lock);
 	if (unlikely(req->rq_disconnect_on_release)) {
 		req->rq_disconnect_on_release = false;

@@ -389,7 +389,7 @@ TRACE_EVENT(rpcgss_bad_seqno,
 		__entry->expected, __entry->received)
 );
 
-TRACE_EVENT(rpcgss_seqno,
+DECLARE_EVENT_CLASS(rpcgss_seqno_class,
 	TP_PROTO(
 		const struct rpc_task *task
 	),
@@ -416,6 +416,16 @@ TRACE_EVENT(rpcgss_seqno,
 		__entry->task_id, __entry->client_id,
 		__entry->xid, __entry->seqno)
 );
+
+#define DEFINE_RPCGSS_SEQNO_EVENT(name)					\
+	DEFINE_EVENT(rpcgss_seqno_class, rpcgss_##name,			\
+			TP_PROTO(						\
+				const struct rpc_task *task			\
+			),							\
+			TP_ARGS(task))
+
+DEFINE_RPCGSS_SEQNO_EVENT(seqno);
+DEFINE_RPCGSS_SEQNO_EVENT(seqno_evict);
 
 TRACE_EVENT(rpcgss_need_reencode,
 	TP_PROTO(
