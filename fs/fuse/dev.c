@@ -411,6 +411,15 @@ unsigned int fuse_chan_max_background(struct fuse_chan *fch)
 void fuse_chan_max_background_set(struct fuse_chan *fch, unsigned int val)
 {
 	spin_lock(&fch->bg_lock);
+	/*
+	 * fuse_chan_abort() lifted the limit so that all background requests
+	 * get flushed and ended.  Do not put it back: the io-uring queues are
+	 * flushed outside of the lock that covered that update.
+	 */
+	if (!fch->connected) {
+		spin_unlock(&fch->bg_lock);
+		return;
+	}
 	fch->max_background = val;
 	fch->blocked = fch->num_background >= fch->max_background;
 	if (!fch->blocked)
