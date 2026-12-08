@@ -522,6 +522,21 @@
 		#interrupt-cells = <2>;
 		interrupt-parent = <&gpio2>;
 		interrupts = <0 IRQ_TYPE_EDGE_FALLING>;
+
+		pcie-wake-hog {
+			gpio-hog;
+			gpios = <5 0>;
+			input;
+			line-name = "PCIE.WAKE#";
+		};
+
+		/* PCIE.DIS# is connected to Pin 20 W_DISABLE1# */
+		pcie-dis-hog {
+			gpio-hog;
+			gpios = <6 0>;
+			output-high;
+			line-name = "PCIE.DIS#";
+		};
 	};
 
 	expander2: gpio@21 {
