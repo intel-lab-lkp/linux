@@ -2239,6 +2239,7 @@ static int asus_wmi_led_init(struct asus_wmi *asus)
 		asus->micmute_led.max_brightness = 1;
 		asus->micmute_led.brightness_set_blocking = micmute_led_set;
 		asus->micmute_led.default_trigger = "audio-micmute";
+		asus->micmute_led.flags = LED_CORE_SUSPENDRESUME;
 
 		rv = led_classdev_register(&asus->platform_device->dev,
 					   &asus->micmute_led);
