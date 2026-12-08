@@ -14152,6 +14152,7 @@ F:	include/linux/irqnr.h
 F:	include/linux/irqreturn.h
 F:	kernel/irq/
 F:	lib/group_cpus.c
+F:	tools/testing/selftests/irq/
 
 IRQCHIP DRIVERS
 M:	Thomas Gleixner <tglx@kernel.org>
