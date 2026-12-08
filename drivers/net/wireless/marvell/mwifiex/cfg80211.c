@@ -1910,7 +1910,7 @@ mwifiex_cfg80211_del_station(struct wiphy *wiphy, struct wireless_dev *wdev,
 	struct mwifiex_private *priv =
 		mwifiex_netdev_get_priv(wdev->netdev);
 	struct mwifiex_sta_node *sta_node;
-	u8 deauth_mac[ETH_ALEN];
+	struct host_cmd_ds_sta_deauth deauth;
 
 	if (!priv->bss_started && priv->wdev.links[0].cac_started) {
 		mwifiex_dbg(priv->adapter, INFO, "%s: abort CAC!\n", __func__);
@@ -1926,18 +1926,20 @@ mwifiex_cfg80211_del_station(struct wiphy *wiphy, struct wireless_dev *wdev,
 	mwifiex_dbg(priv->adapter, INFO, "%s: mac address %pM\n",
 		    __func__, params->mac);
 
-	eth_zero_addr(deauth_mac);
+	memset(&deauth, 0, sizeof(deauth));
 
 	spin_lock_bh(&priv->sta_list_spinlock);
 	sta_node = mwifiex_get_sta_entry(priv, params->mac);
 	if (sta_node)
-		ether_addr_copy(deauth_mac, params->mac);
+		ether_addr_copy(deauth.mac, params->mac);
 	spin_unlock_bh(&priv->sta_list_spinlock);
 
-	if (is_valid_ether_addr(deauth_mac)) {
+	if (is_valid_ether_addr(deauth.mac)) {
+		deauth.reason = cpu_to_le16(params->reason_code ?:
+					    WLAN_REASON_DEAUTH_LEAVING);
 		if (mwifiex_send_cmd(priv, HostCmd_CMD_UAP_STA_DEAUTH,
 				     HostCmd_ACT_GEN_SET, 0,
-				     deauth_mac, true))
+				     &deauth, true))
 			return -1;
 	}
 
