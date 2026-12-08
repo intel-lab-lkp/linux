@@ -68,11 +68,36 @@ static int show_console_dev(struct seq_file *m, void *v)
 	return 0;
 }
 
+/*
+ * Consoles behind the head are in decreasing list_id order, so those below
+ * @bound are the ones still to be shown. Another console can take the
+ * head's place between reads, hence @head_id (0 means none yet).
+ */
+struct consoles_iter {
+	u64 bound;
+	u64 head_id;
+};
+
+static struct console *c_pending(struct consoles_iter *iter,
+				 struct console *con)
+{
+	hlist_for_each_entry_from(con, node)
+		if (con->list_id < iter->bound)
+			return con;
+
+	return NULL;
+}
+
+static struct console *c_after(struct console *con)
+{
+	return hlist_entry_safe(con->node.next, struct console, node);
+}
+
 static void *c_start(struct seq_file *m, loff_t *pos)
 	__acquires(&console_mutex)
 {
-	struct console *con;
-	loff_t off = 0;
+	struct consoles_iter *iter = m->private;
+	struct console *head;
 
 	/*
 	 * Hold the console_list_lock to guarantee safe traversal of the
@@ -80,19 +105,35 @@ static void *c_start(struct seq_file *m, loff_t *pos)
 	 * place to store the SRCU cookie.
 	 */
 	console_list_lock();
-	for_each_console(con)
-		if (off++ == *pos)
-			break;
 
-	return con;
+	if (!*pos) {
+		iter->bound = U64_MAX;
+		iter->head_id = 0;
+	}
+
+	head = hlist_entry_safe(console_list.first, struct console, node);
+	if (!head)
+		return NULL;
+
+	if (head->list_id != iter->head_id && head->list_id < iter->bound)
+		return head;
+
+	return c_pending(iter, c_after(head));
 }
 
 static void *c_next(struct seq_file *m, void *v, loff_t *pos)
 {
+	struct consoles_iter *iter = m->private;
 	struct console *con = v;
+	struct console *next;
 
 	++*pos;
-	return hlist_entry_safe(con->node.next, struct console, node);
+	if (&con->node == console_list.first)
+		iter->head_id = con->list_id;
+
+	next = c_pending(iter, c_after(con));
+	iter->bound = next ? next->list_id + 1 : 0;
+	return next;
 }
 
 static void c_stop(struct seq_file *m, void *v)
@@ -110,7 +151,8 @@ static const struct seq_operations consoles_op = {
 
 static int __init proc_consoles_init(void)
 {
-	proc_create_seq("consoles", 0, NULL, &consoles_op);
+	proc_create_seq_private("consoles", 0, NULL, &consoles_op,
+				sizeof(struct consoles_iter), NULL);
 	return 0;
 }
 fs_initcall(proc_consoles_init);
