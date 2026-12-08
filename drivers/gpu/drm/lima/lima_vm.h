@@ -59,6 +59,6 @@ static inline void lima_vm_put(struct lima_vm *vm)
 }
 
 void lima_vm_print(struct lima_vm *vm);
-int lima_vm_map_bo(struct lima_vm *vm, struct lima_bo *bo, int pageoff);
+int lima_vm_map_bo_locked(struct lima_vm *vm, struct lima_bo *bo, int pageoff);
 
 #endif

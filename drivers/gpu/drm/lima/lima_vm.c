@@ -109,6 +109,11 @@ int lima_vm_bo_add(struct lima_vm *vm, struct lima_bo *bo, bool create)
 		return -ENOENT;
 	}
 
+	if (!bo->base.sgt) {
+		err = -ENOMEM;
+		goto err_out0;
+	}
+
 	bo_va = kzalloc_obj(*bo_va);
 	if (!bo_va) {
 		err = -ENOMEM;
@@ -280,20 +285,18 @@ void lima_vm_print(struct lima_vm *vm)
 	}
 }
 
-int lima_vm_map_bo(struct lima_vm *vm, struct lima_bo *bo, int pageoff)
+int lima_vm_map_bo_locked(struct lima_vm *vm, struct lima_bo *bo, int pageoff)
 {
 	struct lima_bo_va *bo_va;
 	struct sg_dma_page_iter sg_iter;
 	int offset = 0, err;
 	u32 base;
 
-	mutex_lock(&bo->lock);
+	lockdep_assert_held(&bo->lock);
 
 	bo_va = lima_vm_bo_find(vm, bo);
-	if (!bo_va) {
-		err = -ENOENT;
-		goto err_out0;
-	}
+	if (!bo_va)
+		return -ENOENT;
 
 	mutex_lock(&vm->lock);
 
@@ -308,15 +311,11 @@ int lima_vm_map_bo(struct lima_vm *vm, struct lima_bo *bo, int pageoff)
 	}
 
 	mutex_unlock(&vm->lock);
-
-	mutex_unlock(&bo->lock);
 	return 0;
 
 err_out1:
 	if (offset)
 		lima_vm_unmap_range(vm, base, base + offset - 1);
 	mutex_unlock(&vm->lock);
-err_out0:
-	mutex_unlock(&bo->lock);
 	return err;
 }

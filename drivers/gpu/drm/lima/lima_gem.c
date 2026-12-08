@@ -69,6 +69,8 @@ int lima_heap_alloc(struct lima_bo *bo, struct lima_vm *vm)
 	if (ret)
 		return ret;
 
+	mutex_lock(&bo->lock);
+
 	if (bo->base.sgt) {
 		dma_unmap_sgtable(dev, bo->base.sgt, DMA_BIDIRECTIONAL, 0);
 		sg_free_table(bo->base.sgt);
@@ -87,12 +89,13 @@ int lima_heap_alloc(struct lima_bo *bo, struct lima_vm *vm)
 	*bo->base.sgt = sgt;
 
 	if (vm) {
-		ret = lima_vm_map_bo(vm, bo, old_size >> PAGE_SHIFT);
+		ret = lima_vm_map_bo_locked(vm, bo, old_size >> PAGE_SHIFT);
 		if (ret)
 			goto err_out2;
 	}
 
 	bo->heap_size = new_size;
+	mutex_unlock(&bo->lock);
 	return 0;
 
 err_out2:
@@ -101,6 +104,7 @@ err_out1:
 	kfree(bo->base.sgt);
 	bo->base.sgt = NULL;
 err_out0:
+	mutex_unlock(&bo->lock);
 	sg_free_table(&sgt);
 	return ret;
 }
