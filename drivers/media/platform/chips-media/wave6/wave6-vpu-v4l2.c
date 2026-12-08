@@ -7,6 +7,7 @@
 
 #include "wave6-vpu.h"
 #include "wave6-vpu-core.h"
+#include "wave6-trace.h"
 
 void wave6_update_pix_fmt(struct v4l2_pix_format_mplane *pix_mp,
 			  unsigned int width,
@@ -216,6 +217,8 @@ void wave6_vpu_set_instance_state(struct vpu_instance *inst,
 {
 	if (!wave6_vpu_valid_instance_transition(inst, state))
 		return;
+
+	trace_wave6_vpu_set_state(inst, state);
 
 	dev_dbg(inst->dev->dev, "[%d] %s -> %s\n",
 		inst->id,

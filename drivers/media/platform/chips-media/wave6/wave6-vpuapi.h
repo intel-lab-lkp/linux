@@ -793,6 +793,7 @@ struct vpu_irq {
  * @irq_buffer:		Buffer used by @irq_fifo
  * @irq:		Interrupt number
  * @res:		Device compatible data
+ * @debugfs:		Debugfs entry
  * @active_count:	Number of decoder/encoder instances using the core
  * @vpu_held:		Core holds a reference taken by wave6_vpu_get()
  */
@@ -819,6 +820,7 @@ struct vpu_core_device {
 	int irq;
 
 	const struct wave6_vpu_resource *res;
+	struct dentry *debugfs;
 	atomic_t active_count;
 	bool vpu_held;
 };
@@ -875,6 +877,7 @@ struct vpu_instance_ops {
  * @error_recovery:	Error recovery flag
  * @disp_mode:		Display mode for decoder V4L2 control
  * @enc_ctrls:		Encoder V4L2 control and streaming parameters
+ * @debugfs:		Debugfs entry
  */
 struct vpu_instance {
 	struct list_head list;
@@ -933,6 +936,8 @@ struct vpu_instance {
 
 	enum display_mode disp_mode;
 	struct enc_controls enc_ctrls;
+
+	struct dentry *debugfs;
 };
 
 void wave6_vpu_writel(struct vpu_core_device *core, u32 addr, u32 data);

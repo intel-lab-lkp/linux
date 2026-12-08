@@ -1,8 +1,12 @@
 # SPDX-License-Identifier: GPL-2.0
 
+# tell define_trace.h where to find the trace header
+CFLAGS_wave6-vpu-core.o := -I$(src)
+
 wave6-objs += wave6-vpu.o \
 	      wave6-vpu-core.o \
 	      wave6-vpu-v4l2.o \
+	      wave6-vpu-dbg.o \
 	      wave6-vpuapi.o \
 	      wave6-vpu-dec.o \
 	      wave6-vpu-enc.o \

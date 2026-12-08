@@ -8,6 +8,8 @@
 #include <linux/pm_runtime.h>
 
 #include "wave6-vpu-core.h"
+#include "wave6-vpu-dbg.h"
+#include "wave6-trace.h"
 
 #define VPU_DEC_DEV_NAME "C&M Wave6 VPU decoder"
 #define VPU_DEC_DRV_NAME "wave6-dec"
@@ -135,12 +137,15 @@ static void wave6_vpu_dec_release_fb(struct vpu_instance *inst)
 	}
 }
 
-static void wave6_vpu_dec_destroy_instance(struct vpu_instance *inst)
+static void wave6_vpu_dec_destroy_instance(struct vpu_instance *inst, bool remove_dbgfs)
 {
 	u32 fail_res = 0;
 	int ret;
 
 	wave6_vpu_disable_instance(inst);
+
+	if (remove_dbgfs)
+		wave6_vpu_remove_dbgfs_file(inst);
 
 	ret = wave6_vpu_dec_close(inst, &fail_res);
 	if (ret) {
@@ -189,6 +194,8 @@ static void wave6_handle_bitstream_buffer(struct vpu_instance *inst,
 		wave6_vpu_dec_get_bitstream_buffer(inst, &rd, &wr);
 		wave6_vpu_dec_set_rd_ptr(inst, wr, true);
 	}
+
+	trace_wave6_vpu_dec_pic(inst, src_buf ? src_buf->vb2_buf.index : -1, src_size);
 
 	ret = wave6_vpu_dec_update_bitstream_buffer(inst, src_size);
 	if (ret) {
@@ -769,6 +776,8 @@ static void wave6_vpu_dec_handle_source_change(struct vpu_instance *inst)
 				 info->pic_width, info->pic_height,
 				 true);
 
+	trace_wave6_vpu_source_change(inst, info);
+
 	v4l2_event_queue_fh(&inst->v4l2_fh, &vpu_event_src_ch);
 }
 
@@ -794,6 +803,8 @@ static void wave6_vpu_dec_finish_decode(struct vpu_instance *inst, bool error)
 	ret = wave6_vpu_dec_get_output_info(inst, &info);
 	if (ret)
 		goto finish_decode;
+
+	trace_wave6_vpu_dec_done(inst, &info);
 
 	dev_dbg(inst->dev->dev, "dec %d dis %d noti_flag %d stream_end %d\n",
 		info.frame_decoded, info.frame_display,
@@ -1353,6 +1364,8 @@ static int wave6_vpu_dec_s_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct vpu_instance *inst = wave6_ctrl_to_vpu_inst(ctrl);
 
+	trace_wave6_vpu_s_ctrl(inst, ctrl);
+
 	dev_dbg(inst->dev->dev, "%s: name %s value %d\n",
 		__func__, ctrl->name, ctrl->val);
 
@@ -1419,6 +1432,7 @@ static int wave6_vpu_dec_create_instance(struct vpu_instance *inst)
 	scoped_guard(spinlock, &inst->dev->inst_lock)
 		list_add_tail(&inst->list, &inst->dev->instances);
 	wave6_vpu_enable_instance(inst);
+	wave6_vpu_create_dbgfs_file(inst);
 	wave6_vpu_set_instance_state(inst, VPU_INST_STATE_OPEN);
 
 	return 0;
@@ -1471,7 +1485,7 @@ static int wave6_vpu_dec_queue_setup(struct vb2_queue *q, unsigned int *num_buff
 	}
 
 	if (V4L2_TYPE_IS_OUTPUT(q->type) && inst->state == VPU_INST_STATE_SEEK)
-		wave6_vpu_dec_destroy_instance(inst);
+		wave6_vpu_dec_destroy_instance(inst, true);
 
 	return 0;
 }
@@ -1604,6 +1618,8 @@ static int wave6_vpu_dec_start_streaming(struct vb2_queue *q, unsigned int count
 	struct v4l2_pix_format_mplane *fmt;
 	int ret = 0;
 
+	trace_wave6_vpu_start_streaming(inst, V4L2_TYPE_IS_OUTPUT(q->type));
+
 	if (V4L2_TYPE_IS_OUTPUT(q->type)) {
 		fmt = &inst->src_fmt;
 		if (inst->state == VPU_INST_STATE_NONE) {
@@ -1643,6 +1659,8 @@ static void wave6_vpu_dec_stop_streaming(struct vb2_queue *q)
 {
 	struct vpu_instance *inst = vb2_get_drv_priv(q);
 	struct v4l2_m2m_ctx *m2m_ctx = inst->v4l2_fh.m2m_ctx;
+
+	trace_wave6_vpu_stop_streaming(inst, V4L2_TYPE_IS_OUTPUT(q->type));
 
 	dev_dbg(inst->dev->dev, "[%d] %s, input %d, decode %d error %d\n",
 		inst->id, V4L2_TYPE_IS_OUTPUT(q->type) ? "output" : "capture",
@@ -1876,10 +1894,11 @@ static int wave6_vpu_dec_release(struct file *filp)
 {
 	struct vpu_instance *inst = wave6_file_to_vpu_inst(filp);
 
+	wave6_vpu_remove_dbgfs_file(inst);
 	v4l2_m2m_ctx_release(inst->v4l2_fh.m2m_ctx);
 
 	if (inst->state != VPU_INST_STATE_NONE)
-		wave6_vpu_dec_destroy_instance(inst);
+		wave6_vpu_dec_destroy_instance(inst, false);
 
 	v4l2_ctrl_handler_free(&inst->v4l2_ctrl_hdl);
 	v4l2_fh_del(&inst->v4l2_fh, filp);

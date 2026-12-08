@@ -10,31 +10,71 @@
 #include "wave6-vpu-core.h"
 #include "wave6-hw.h"
 #include "wave6-regdefine.h"
+#include "wave6-trace.h"
 
 void wave6_vpu_writel(struct vpu_core_device *core, u32 addr, u32 data)
 {
 	wave6_vdi_writel(core->reg_base, addr, data);
+	trace_wave6_vpu_writel(core->dev, addr, data);
 }
 
 u32 wave6_vpu_readl(struct vpu_core_device *core, u32 addr)
 {
-	return wave6_vdi_readl(core->reg_base, addr);
+	u32 data;
+
+	data = wave6_vdi_readl(core->reg_base, addr);
+	trace_wave6_vpu_readl(core->dev, addr, data);
+
+	return data;
 }
 
 void wave6_vpu_writel_relaxed(struct vpu_core_device *core, u32 addr, u32 data)
 {
 	wave6_vdi_writel_relaxed(core->reg_base, addr, data);
+	trace_wave6_vpu_writel(core->dev, addr, data);
 }
 
 u32 wave6_vpu_readl_relaxed(struct vpu_core_device *core, u32 addr)
 {
-	return wave6_vdi_readl_relaxed(core->reg_base, addr);
+	u32 data;
+
+	data = wave6_vdi_readl_relaxed(core->reg_base, addr);
+	trace_wave6_vpu_readl(core->dev, addr, data);
+
+	return data;
 }
 
 static void wave6_print_reg_err(struct vpu_core_device *core, u32 cmd,
 				u32 fail_reason)
 {
-	dev_err(core->dev, "cmd 0x%x: failure: 0x%x\n", cmd, fail_reason);
+	struct device *dev = core->dev;
+
+	switch (fail_reason) {
+	case WAVE6_SYSERR_QUEUEING_FAIL:
+		dev_err(dev, "cmd 0x%x: queueing failure 0x%x\n", cmd, fail_reason);
+		break;
+	case WAVE6_SYSERR_RESULT_NOT_READY:
+		dev_err(dev, "cmd 0x%x: result not ready 0x%x\n", cmd, fail_reason);
+		break;
+	case WAVE6_SYSERR_ACCESS_VIOLATION_HW:
+		dev_err(dev, "cmd 0x%x: access violation 0x%x\n", cmd, fail_reason);
+		break;
+	case WAVE6_SYSERR_WATCHDOG_TIMEOUT:
+		dev_err(dev, "cmd 0x%x: watchdog timeout 0x%x\n", cmd, fail_reason);
+		break;
+	case WAVE6_SYSERR_BUS_ERROR:
+		dev_err(dev, "cmd 0x%x: bus error 0x%x\n", cmd, fail_reason);
+		break;
+	case WAVE6_SYSERR_DOUBLE_FAULT:
+		dev_err(dev, "cmd 0x%x: double fault 0x%x\n", cmd, fail_reason);
+		break;
+	case WAVE6_SYSERR_VPU_STILL_RUNNING:
+		dev_err(dev, "cmd 0x%x: still running 0x%x\n", cmd, fail_reason);
+		break;
+	default:
+		dev_err(dev, "cmd 0x%x: failure: 0x%x\n", cmd, fail_reason);
+		break;
+	}
 }
 
 static void wave6_dec_set_display_buffer(struct vpu_instance *inst, struct frame_buffer fb)
@@ -181,6 +221,8 @@ static void wave6_send_command(struct vpu_core_device *core, u32 id, u32 std, u3
 	vpu_write_reg_relaxed(core, W6_VPU_BUSY_STATUS, BUSY_STATUS_SET);
 	vpu_write_reg_relaxed(core, W6_COMMAND, cmd);
 	vpu_write_reg(core, W6_VPU_HOST_INT_REQ, HOST_INT_REQ_ON);
+
+	trace_wave6_vpu_send_command(core, id, std, cmd);
 }
 
 static int wave6_send_command_sync(struct vpu_core_device *core, u32 id,
