@@ -40,7 +40,8 @@ struct swap_table {
  *   part might be all 0 if the working shadow info is absent. In such a case,
  *   we still want to keep the shadow format as a placeholder.
  *
- *   The slot's charged owner is recorded in the cluster's owner_map.
+ *   The slot's charged owner and the shadow's eviction cgroup are recorded
+ *   in the cluster's owner_map and shadow_map.
  *
  * - PFN: Swap slot is in use, and cached. Memcg info is recorded on the page
  *   struct.

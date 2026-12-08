@@ -432,6 +432,7 @@ static void swap_cluster_free_table(struct swap_cluster_info *ci)
 	struct swap_table *table;
 
 	objcg_map_destroy(&ci->owner_map, SWAPFILE_CLUSTER);
+	objcg_map_destroy(&ci->shadow_map, SWAPFILE_CLUSTER);
 
 #if !SWAP_TABLE_HAS_ZEROFLAG
 	kfree(ci->zero_bitmap);
@@ -498,6 +499,7 @@ lock:
 	/* The cluster must be empty and not on any list during allocation. */
 	VM_WARN_ON_ONCE(!cluster_is_empty(ci));
 	VM_WARN_ON_ONCE(!objcg_map_empty(&ci->owner_map));
+	VM_WARN_ON_ONCE(!objcg_map_empty(&ci->shadow_map));
 #if !SWAP_TABLE_HAS_ZEROFLAG
 	VM_WARN_ON_ONCE(ci->zero_bitmap);
 	ci->zero_bitmap = zero_bitmap;
@@ -542,11 +544,13 @@ static void swap_cluster_assert_empty(struct swap_cluster_info *ci,
 		else
 			WARN_ON_ONCE(!swp_tb_is_null(swp_tb));
 		WARN_ON_ONCE(objcg_map_get(&ci->owner_map, ci_off));
+		WARN_ON_ONCE(objcg_map_get(&ci->shadow_map, ci_off));
 	} while (++ci_off < ci_end);
 
 	WARN_ON_ONCE(bad_slots != (swapoff ? ci->count : 0));
 	WARN_ON_ONCE(nr == SWAPFILE_CLUSTER && ci->extend_table);
 	WARN_ON_ONCE(nr == SWAPFILE_CLUSTER && !objcg_map_empty(&ci->owner_map));
+	WARN_ON_ONCE(nr == SWAPFILE_CLUSTER && !objcg_map_empty(&ci->shadow_map));
 }
 
 /*
@@ -2002,6 +2006,7 @@ void __swap_cluster_free_entries(struct swap_info_struct *si,
 		__swap_table_set(ci, ci_off, null_to_swp_tb());
 		if (!SWAP_TABLE_HAS_ZEROFLAG)
 			__swap_table_clear_zero(ci, ci_off);
+		objcg_map_clear(&ci->shadow_map, ci_off, 1, SWAPFILE_CLUSTER);
 
 		/*
 		 * Uncharge swap slots by memcg in batches. Consecutive slots

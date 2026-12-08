@@ -7,6 +7,7 @@
 #include <linux/memcontrol.h> /* for mem_cgroup_swappiness() */
 #include <linux/objcg_map.h>
 #include <linux/swap.h> /* for MAX_SWAPFILES_SHIFT, struct swap_info_struct */
+#include "internal.h" /* for struct workingset_shadow */
 
 struct mempolicy;
 struct swap_iocb;
@@ -59,6 +60,7 @@ struct swap_cluster_info {
 	atomic_long_t __rcu *table;	/* Swap table entries, see mm/swap_table.h */
 	unsigned int *extend_table;	/* For large swap count, protected by ci->lock */
 	struct objcg_map owner_map;	/* Swap table entries' cgroup record */
+	struct objcg_map shadow_map;	/* Eviction cgroup overrides for shadows */
 #if !SWAP_TABLE_HAS_ZEROFLAG
 	unsigned long *zero_bitmap;
 #endif
@@ -309,7 +311,7 @@ static inline bool folio_matches_swap_entry(const struct folio *folio,
  */
 bool swap_cache_has_folio(swp_entry_t entry);
 struct folio *swap_cache_get_folio(swp_entry_t entry);
-void *swap_cache_get_shadow(swp_entry_t entry);
+bool swap_cache_get_shadow(swp_entry_t entry, struct workingset_shadow *shadow);
 void swap_cache_del_folio(struct folio *folio);
 struct folio *__swap_cache_alloc_folio(swp_entry_t target_entry, gfp_t gfp_mask,
 				       unsigned long orders, struct vm_fault *vmf,
@@ -318,7 +320,8 @@ struct folio *__swap_cache_alloc_folio(swp_entry_t target_entry, gfp_t gfp_mask,
 void __swap_cache_add_folio(struct swap_cluster_info *ci,
 			    struct folio *folio, swp_entry_t entry);
 void __swap_cache_del_folio(struct swap_cluster_info *ci,
-			    struct folio *folio, swp_entry_t entry, void *shadow,
+			    struct folio *folio, swp_entry_t entry,
+			    const struct workingset_shadow *shadow,
 			    bool swapout);
 void __swap_cache_replace_folio(struct swap_cluster_info *ci,
 				struct folio *old, struct folio *new);
@@ -466,9 +469,10 @@ static inline struct folio *swap_cache_get_folio(swp_entry_t entry)
 	return NULL;
 }
 
-static inline void *swap_cache_get_shadow(swp_entry_t entry)
+static inline bool swap_cache_get_shadow(swp_entry_t entry,
+					 struct workingset_shadow *shadow)
 {
-	return NULL;
+	return false;
 }
 
 static inline void swap_cache_del_folio(struct folio *folio)
@@ -476,8 +480,8 @@ static inline void swap_cache_del_folio(struct folio *folio)
 }
 
 static inline void __swap_cache_del_folio(struct swap_cluster_info *ci,
-		struct folio *folio, swp_entry_t entry, void *shadow,
-		bool swapout)
+		struct folio *folio, swp_entry_t entry,
+		const struct workingset_shadow *shadow, bool swapout)
 {
 }
 

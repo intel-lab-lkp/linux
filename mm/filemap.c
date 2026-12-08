@@ -4741,6 +4741,7 @@ static void filemap_cachestat(struct address_space *mapping,
 			if (shmem_mapping(mapping)) {
 				/* shmem file - in swap cache */
 				swp_entry_t swp = radix_to_swp_entry(folio);
+				struct workingset_shadow swp_shadow;
 
 				/* swapin error results in poisoned entry */
 				if (!softleaf_is_swap(swp))
@@ -4756,9 +4757,9 @@ static void filemap_cachestat(struct address_space *mapping,
 				 * invalidation, so there might not be
 				 * a shadow in the swapcache (yet).
 				 */
-				shadow = swap_cache_get_shadow(swp);
-				if (!shadow)
+				if (!swap_cache_get_shadow(swp, &swp_shadow))
 					goto resched;
+				shadow = swp_shadow.val;
 			}
 #endif
 			if (workingset_test_recent(shadow, true, &workingset, false))

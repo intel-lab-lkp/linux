@@ -694,7 +694,7 @@ static int __remove_mapping(struct address_space *mapping, struct folio *folio,
 
 		if (reclaimed && !mapping_exiting(mapping))
 			workingset_eviction(folio, target_memcg, &shadow);
-		__swap_cache_del_folio(ci, folio, swap, shadow.val, true);
+		__swap_cache_del_folio(ci, folio, swap, &shadow, true);
 		swap_cluster_unlock_irq(ci);
 	} else {
 		void (*free_folio)(struct folio *);

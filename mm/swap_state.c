@@ -137,20 +137,31 @@ bool swap_cache_has_folio(swp_entry_t entry)
 /**
  * swap_cache_get_shadow - Looks up a shadow in the swap cache.
  * @entry: swap entry used for the lookup.
+ * @shadow: output filled with the shadow value and borrowed eviction objcg.
  *
- * Context: Caller must ensure @entry is valid and protect the swap device
- * with reference count or locks.
- * Return: Returns either NULL or an XA_VALUE (shadow).
+ * Context: Caller must ensure @entry is valid, protect the swap device
+ * with reference count or locks, and hold rcu_read_lock() (which keeps
+ * the returned shadow's eviction cgroup alive).
+ * Return: true if a shadow was found, false otherwise.
  */
-void *swap_cache_get_shadow(swp_entry_t entry)
+bool swap_cache_get_shadow(swp_entry_t entry, struct workingset_shadow *shadow)
 {
+	struct swap_cluster_info *ci = __swap_entry_to_cluster(entry);
+	unsigned int ci_off = swp_cluster_offset(entry);
 	unsigned long swp_tb;
+	void *shadow_val;
 
-	swp_tb = swap_table_get(__swap_entry_to_cluster(entry),
-				swp_cluster_offset(entry));
-	if (swp_tb_is_shadow(swp_tb))
-		return swp_tb_to_shadow(swp_tb);
-	return NULL;
+	RCU_LOCKDEP_WARN(!rcu_read_lock_held(), "swap shadow owner read outside RCU");
+	swp_tb = swap_table_get(ci, ci_off);
+	if (!swp_tb_is_shadow(swp_tb))
+		return false;
+	shadow_val = swp_tb_to_shadow(swp_tb);
+	if (!shadow_val)
+		return false;
+	shadow->val = shadow_val;
+	shadow->objcg = objcg_map_get(&ci->shadow_map, ci_off) ?:
+			objcg_map_get(&ci->owner_map, ci_off);
+	return true;
 }
 
 /**
@@ -158,28 +169,34 @@ void *swap_cache_get_shadow(swp_entry_t entry)
  * @ci: The locked swap cluster
  * @targ_entry: The target swap entry to check, will be rounded down by @nr
  * @nr: Number of slots to check, must be a power of 2
- * @shadowp: Returns the shadow value if one exists in the range
- * @objcgp: Returns the charged cgroup, NULL to ignore cgroup check
+ * @shadowp: Returns the shadow (pinning its eviction cgroup if distinct
+ *           from @objcgp), or NULL
+ * @objcgp: Returns the charged owner, NULL to ignore the check
  *
  * Check if all slots covered by given range have a swap count >= 1.
- * Retrieves the shadow if there is one. If @objcgp is not NULL, also
- * checks if all slots belong to the same cgroup and returns that objcg
- * (kept alive by ci->owner_map once the caller installs the locked folio).
+ * Retrieves the shadow (and its eviction cgroup, if any) from @targ_entry.
+ * If @objcgp is non-NULL, checks that all slots belong to the same charged
+ * cgroup and returns it (kept alive by ci->owner_map once the caller
+ * installs the locked folio). Only a distinct ci->shadow_map override
+ * (cleared in __swap_cache_do_add_folio()) takes an extra objcg reference.
  *
  * Context: Caller must lock the cluster.
  * Return: 0 if success, error code if failed.
  */
 static int __swap_cache_add_check(struct swap_cluster_info *ci,
 				  swp_entry_t targ_entry,
-				  unsigned long nr, void **shadowp,
+				  unsigned long nr,
+				  struct workingset_shadow *shadowp,
 				  struct obj_cgroup **objcgp)
 {
 	unsigned int ci_off, ci_end;
 	struct obj_cgroup *objcg = NULL;
 	unsigned long old_tb;
+	void *shadow_val;
 	bool is_zero;
 
 	lockdep_assert_held(&ci->lock);
+	VM_WARN_ON_ONCE(shadowp && !objcgp);
 
 	/*
 	 * If the target slot is not swapped out or already cached, return
@@ -199,8 +216,7 @@ static int __swap_cache_add_check(struct swap_cluster_info *ci,
 	 */
 	if (!swp_tb_is_shadow(old_tb) || !__swp_tb_get_count(old_tb))
 		return -ENOENT;
-	if (shadowp)
-		*shadowp = swp_tb_to_shadow(old_tb);
+	shadow_val = swp_tb_to_shadow(old_tb);
 	if (objcgp)
 		objcg = objcg_map_get(&ci->owner_map, ci_off);
 
@@ -222,6 +238,16 @@ static int __swap_cache_add_check(struct swap_cluster_info *ci,
 out:
 	if (objcgp)
 		*objcgp = objcg;
+	if (shadowp && shadow_val) {
+		struct obj_cgroup *shadow_objcg;
+
+		shadow_objcg = objcg_map_get(&ci->shadow_map,
+					     swp_cluster_offset(targ_entry));
+		if (shadow_objcg && shadow_objcg != objcg)
+			obj_cgroup_get(shadow_objcg);
+		shadowp->val = shadow_val;
+		shadowp->objcg = shadow_objcg ?: objcg;
+	}
 	return 0;
 }
 
@@ -242,6 +268,7 @@ static void __swap_cache_do_add_folio(struct swap_cluster_info *ci,
 		old_tb = __swap_table_get(ci, ci_off);
 		VM_WARN_ON_ONCE(swp_tb_is_folio(old_tb));
 		__swap_table_set(ci, ci_off, pfn_to_swp_tb(pfn, __swp_tb_get_flags(old_tb)));
+		objcg_map_clear(&ci->shadow_map, ci_off, 1, SWAPFILE_CLUSTER);
 	} while (++ci_off < ci_end);
 
 	folio_ref_add(folio, nr_pages);
@@ -273,15 +300,16 @@ void __swap_cache_add_folio(struct swap_cluster_info *ci,
 	lruvec_stat_mod_folio(folio, NR_SWAPCACHE, nr_pages);
 }
 
-static void __swap_cache_do_del_folio(struct swap_cluster_info *ci,
-				      struct folio *folio,
-				      swp_entry_t entry, void *shadow)
+static void __swap_cache_do_del_folio(struct swap_cluster_info *ci, struct folio *folio,
+				      swp_entry_t entry, const struct workingset_shadow *shadow)
 {
 	unsigned long old_tb;
 	struct swap_info_struct *si;
 	unsigned int ci_start, ci_off, ci_end;
 	bool folio_swapped = false, need_free = false;
 	unsigned long nr_pages = folio_nr_pages(folio);
+	void *shadow_val = workingset_shadow_val(shadow);
+	struct obj_cgroup *objcg = workingset_shadow_objcg(shadow);
 
 	VM_WARN_ON_ONCE(__swap_entry_to_cluster(entry) != ci);
 	VM_WARN_ON_ONCE_FOLIO(!folio_test_locked(folio), folio);
@@ -291,6 +319,14 @@ static void __swap_cache_do_del_folio(struct swap_cluster_info *ci,
 	si = __swap_entry_to_info(entry);
 	ci_start = swp_cluster_offset(entry);
 	ci_end = ci_start + nr_pages;
+
+	/* Record eviction override only when it differs from owner_map. */
+	VM_WARN_ON_ONCE(shadow_val && !objcg && !mem_cgroup_disabled());
+	if (shadow_val && objcg && objcg != objcg_map_get(&ci->owner_map, ci_start) &&
+	    objcg_map_set(&ci->shadow_map, ci_start, nr_pages, objcg,
+			  SWAPFILE_CLUSTER, GFP_ATOMIC))
+		shadow_val = NULL;
+
 	ci_off = ci_start;
 	do {
 		old_tb = __swap_table_get(ci, ci_off);
@@ -300,8 +336,8 @@ static void __swap_cache_do_del_folio(struct swap_cluster_info *ci,
 			folio_swapped = true;
 		else
 			need_free = true;
-		/* If shadow is NULL, we set an empty shadow. */
-		__swap_table_set(ci, ci_off, shadow_to_swp_tb(shadow,
+		/* If shadow_val is NULL, we set an empty shadow. */
+		__swap_table_set(ci, ci_off, shadow_to_swp_tb(shadow_val,
 				 __swp_tb_get_flags(old_tb)));
 	} while (++ci_off < ci_end);
 
@@ -324,7 +360,7 @@ static void __swap_cache_do_del_folio(struct swap_cluster_info *ci,
  * @ci: The locked swap cluster.
  * @folio: The folio.
  * @entry: The first swap entry that the folio corresponds to.
- * @shadow: shadow value to be filled in the swap cache.
+ * @shadow: shadow to be filled in the swap cache, or NULL.
  * @swapout: whether this folio is being reclaimed after swapout.
  *
  * Removes a folio from the swap cache and fills a shadow in place.
@@ -336,7 +372,9 @@ static void __swap_cache_do_del_folio(struct swap_cluster_info *ci,
  * should be disabled.
  */
 void __swap_cache_del_folio(struct swap_cluster_info *ci, struct folio *folio,
-			    swp_entry_t entry, void *shadow, bool swapout)
+			    swp_entry_t entry,
+			    const struct workingset_shadow *shadow,
+			    bool swapout)
 {
 	unsigned long nr_pages = folio_nr_pages(folio);
 
@@ -441,7 +479,7 @@ static struct folio *__swap_cache_alloc(struct swap_cluster_info *ci,
 	int err;
 	swp_entry_t entry;
 	struct folio *folio;
-	void *shadow = NULL;
+	struct workingset_shadow shadow = {};
 	struct obj_cgroup *objcg = NULL;
 	unsigned long address, nr_pages = 1UL << order;
 	struct vm_area_struct *vma = vmf ? vmf->vma : NULL;
@@ -488,35 +526,35 @@ static struct folio *__swap_cache_alloc(struct swap_cluster_info *ci,
 
 	if (mem_cgroup_swapin_charge_folio(folio, objcg,
 					   vmf ? vmf->vma->vm_mm : NULL, gfp)) {
-		spin_lock(&ci->lock);
-		__swap_cache_do_del_folio(ci, folio, entry, shadow);
-		spin_unlock(&ci->lock);
-		folio_unlock(folio);
-		/* nr_pages refs from swap cache, 1 from allocation */
-		folio_put_refs(folio, nr_pages + 1);
 		count_mthp_stat(order, MTHP_STAT_SWPIN_FALLBACK_CHARGE);
-		return ERR_PTR(-ENOMEM);
+		goto err_del;
 	}
 
-	if (order > 1 && folio_memcg_alloc_deferred(folio)) {
-		spin_lock(&ci->lock);
-		__swap_cache_do_del_folio(ci, folio, entry, shadow);
-		spin_unlock(&ci->lock);
-		folio_unlock(folio);
-		/* nr_pages refs from swap cache, 1 from allocation */
-		folio_put_refs(folio, nr_pages + 1);
-		return ERR_PTR(-ENOMEM);
-	}
+	if (order > 1 && folio_memcg_alloc_deferred(folio))
+		goto err_del;
 
+	/* Run before memcg1_swapin() clears ci->owner_map (which pins shadow.objcg). */
+	if (shadow.val)
+		workingset_refault(folio, shadow.val);
 	/* memsw uncharges swap when folio is added to swap cache */
 	memcg1_swapin(folio);
-	if (shadow)
-		workingset_refault(folio, shadow);
 
 	node_stat_mod_folio(folio, NR_FILE_PAGES, nr_pages);
 	lruvec_stat_mod_folio(folio, NR_SWAPCACHE, nr_pages);
-
+out:
+	if (shadow.objcg && shadow.objcg != objcg)
+		obj_cgroup_put(shadow.objcg);
 	return folio;
+
+err_del:
+	spin_lock(&ci->lock);
+	__swap_cache_do_del_folio(ci, folio, entry, &shadow);
+	spin_unlock(&ci->lock);
+	folio_unlock(folio);
+	/* nr_pages refs from swap cache, 1 from allocation */
+	folio_put_refs(folio, nr_pages + 1);
+	folio = ERR_PTR(-ENOMEM);
+	goto out;
 }
 
 /**
