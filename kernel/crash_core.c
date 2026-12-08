@@ -731,6 +731,43 @@ out:
 	crash_hotplug_unlock();
 }
 
+void crash_update_fdt(void *arg)
+{
+	struct kimage *image;
+
+	crash_hotplug_lock();
+	/*
+	 * kexec_load and kexec_file_load serialize on crash_hotplug_lock()
+	 * before acquiring kexec_lock, so kexec_trylock() only fails if a
+	 * kexec reboot or crash dump is already in progress.
+	 */
+	if (!kexec_trylock()) {
+		pr_err("kexec_trylock() failed, unable to update crash FDT\n");
+		goto out;
+	}
+
+	image = kexec_crash_image;
+	if (!image)
+		goto unlock;
+
+	if (!image->file_mode && !image->hotplug_support)
+		goto unlock;
+
+	/* Needed in order for the segments to be updated */
+	arch_kexec_unprotect_crashkres();
+
+	/* Now invoke arch-specific FDT update handler */
+	arch_crash_update_fdt(image, arg);
+
+	/* Change back to read-only */
+	arch_kexec_protect_crashkres();
+
+unlock:
+	kexec_unlock();
+out:
+	crash_hotplug_unlock();
+}
+
 static int crash_memhp_notifier(struct notifier_block *nb, unsigned long val, void *arg)
 {
 	switch (val) {
