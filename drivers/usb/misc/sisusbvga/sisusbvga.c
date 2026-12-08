@@ -2271,20 +2271,10 @@ static int sisusb_open(struct inode *inode, struct file *file)
 	}
 
 	if (!sisusb->devinit) {
-		if (sisusb->sisusb_dev->speed == USB_SPEED_HIGH ||
-				sisusb->sisusb_dev->speed >= USB_SPEED_SUPER) {
-			if (sisusb_init_gfxdevice(sisusb, 0)) {
-				mutex_unlock(&sisusb->lock);
-				dev_err(&sisusb->sisusb_dev->dev,
-						"Failed to initialize device\n");
-				return -EIO;
-			}
-		} else {
-			mutex_unlock(&sisusb->lock);
-			dev_err(&sisusb->sisusb_dev->dev,
-					"Device not attached to USB 2.0 hub\n");
-			return -EIO;
-		}
+		mutex_unlock(&sisusb->lock);
+		dev_err(&sisusb->sisusb_dev->dev,
+			"Device not initialized\n");
+		return -EIO;
 	}
 
 	/* Increment usage count for our sisusb */
@@ -2841,6 +2831,11 @@ static int sisusb_probe(struct usb_interface *intf,
 		return -EINVAL;
 	}
 
+	if (dev->speed != USB_SPEED_HIGH && dev->speed < USB_SPEED_SUPER) {
+		dev_err(&intf->dev, "Not attached to USB 2.0 hub\n");
+		return -ENODEV;
+	}
+
 	dev_info(&dev->dev, "USB2VGA dongle found at address %d\n",
 			dev->devnum);
 
@@ -2860,24 +2855,12 @@ static int sisusb_probe(struct usb_interface *intf,
 	sisusb->ioportbase = SISUSB_PCI_IOPORTBASE;
 	/* Everything else is zero */
 
-	/* Register device */
-	retval = usb_register_dev(intf, &usb_sisusb_class);
-	if (retval) {
-		dev_err(&sisusb->sisusb_dev->dev,
-				"Failed to get a minor for device %d\n",
-				dev->devnum);
-		retval = -ENODEV;
-		goto error_1;
-	}
-
-	sisusb->minor = intf->minor;
-
 	/* Allocate buffers */
 	sisusb->ibufsize = SISUSB_IBUF_SIZE;
 	sisusb->ibuf = kmalloc(SISUSB_IBUF_SIZE, GFP_KERNEL);
 	if (!sisusb->ibuf) {
 		retval = -ENOMEM;
-		goto error_2;
+		goto error_1;
 	}
 
 	sisusb->numobufs = 0;
@@ -2887,7 +2870,7 @@ static int sisusb_probe(struct usb_interface *intf,
 		if (!sisusb->obuf[i]) {
 			if (i == 0) {
 				retval = -ENOMEM;
-				goto error_3;
+				goto error_2;
 			}
 			break;
 		}
@@ -2898,7 +2881,7 @@ static int sisusb_probe(struct usb_interface *intf,
 	sisusb->sisurbin = usb_alloc_urb(0, GFP_KERNEL);
 	if (!sisusb->sisurbin) {
 		retval = -ENOMEM;
-		goto error_3;
+		goto error_2;
 	}
 	sisusb->completein = 1;
 
@@ -2906,7 +2889,7 @@ static int sisusb_probe(struct usb_interface *intf,
 		sisusb->sisurbout[i] = usb_alloc_urb(0, GFP_KERNEL);
 		if (!sisusb->sisurbout[i]) {
 			retval = -ENOMEM;
-			goto error_4;
+			goto error_3;
 		}
 		sisusb->urbout_context[i].sisusb = (void *)sisusb;
 		sisusb->urbout_context[i].urbindex = i;
@@ -2917,26 +2900,40 @@ static int sisusb_probe(struct usb_interface *intf,
 			sisusb->numobufs);
 
 	/* Do remaining init stuff */
-
 	init_waitqueue_head(&sisusb->wait_q);
-
-	usb_set_intfdata(intf, sisusb);
-
-	usb_get_dev(sisusb->sisusb_dev);
 
 	sisusb->present = 1;
 
-	if (dev->speed == USB_SPEED_HIGH || dev->speed >= USB_SPEED_SUPER) {
-		int initscreen = 1;
-		if (sisusb_init_gfxdevice(sisusb, initscreen))
-			dev_err(&sisusb->sisusb_dev->dev,
-					"Failed to early initialize device\n");
+	if (sisusb_init_gfxdevice(sisusb, 1)) {
+		dev_err(&sisusb->sisusb_dev->dev,
+			"Failed to early initialize device\n");
+		sisusb->present = 0;
+		usb_kill_urb(sisusb->sisurbin);
+		for (i = 0; i < sisusb->numobufs; i++)
+			usb_kill_urb(sisusb->sisurbout[i]);
+		retval = -EIO;
+		goto error_3;
+	}
 
-	} else
-		dev_info(&sisusb->sisusb_dev->dev,
-				"Not attached to USB 2.0 hub, deferring init\n");
-
+	usb_set_intfdata(intf, sisusb);
+	usb_get_dev(sisusb->sisusb_dev);
 	sisusb->ready = 1;
+
+	/* Register device */
+	retval = usb_register_dev(intf, &usb_sisusb_class);
+	if (retval) {
+		dev_err(&sisusb->sisusb_dev->dev,
+			"Failed to get a minor for device %d\n",
+			dev->devnum);
+		sisusb->present = 0;
+		sisusb->ready = 0;
+		usb_set_intfdata(intf, NULL);
+		usb_put_dev(sisusb->sisusb_dev);
+		retval = -ENODEV;
+		goto error_3;
+	}
+
+	sisusb->minor = intf->minor;
 
 #ifdef SISUSBENDIANTEST
 	dev_dbg(&sisusb->sisusb_dev->dev, "*** RWTEST ***\n");
@@ -2946,12 +2943,10 @@ static int sisusb_probe(struct usb_interface *intf,
 
 	return 0;
 
-error_4:
-	sisusb_free_urbs(sisusb);
 error_3:
-	sisusb_free_buffers(sisusb);
+	sisusb_free_urbs(sisusb);
 error_2:
-	usb_deregister_dev(intf, &usb_sisusb_class);
+	sisusb_free_buffers(sisusb);
 error_1:
 	kfree(sisusb);
 	return retval;
