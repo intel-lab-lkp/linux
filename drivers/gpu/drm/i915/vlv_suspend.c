@@ -3,8 +3,9 @@
  * Copyright © 2020 Intel Corporation
  */
 
-#include <linux/string_helpers.h>
+#include <linux/iopoll.h>
 #include <linux/kernel.h>
+#include <linux/string_helpers.h>
 
 #include <drm/drm_print.h>
 #include <drm/intel/intel_gmd_interrupt_regs.h>
@@ -15,7 +16,6 @@
 #include "i915_reg.h"
 #include "i915_trace.h"
 #include "i915_utils.h"
-#include "i915_wait_util.h"
 #include "intel_clock_gating.h"
 #include "intel_uncore_trace.h"
 #include "vlv_suspend.h"
@@ -293,9 +293,8 @@ static int vlv_wait_for_pw_status(struct drm_i915_private *i915,
 	 * Transitioning between RC6 states should be at most 2ms (see
 	 * valleyview_enable_rps) so use a 3ms timeout.
 	 */
-	ret = wait_for(((reg_value =
-			 intel_uncore_read_notrace(&i915->uncore, reg)) & mask)
-		       == val, 3);
+	ret = poll_timeout_us(reg_value = intel_uncore_read_notrace(&i915->uncore, reg),
+			      (reg_value & mask) == val, 30, 3 * 1000, false);
 
 	/* just trace the final value */
 	trace_i915_reg_rw(false, reg, reg_value, sizeof(reg_value), true);
