@@ -79,6 +79,29 @@ run_set_params_failure "too large max sectors" \
 	--max_sectors 2049 ||
 	ERR_CODE=1
 
+run_set_params_failure "logical block smaller than 512 bytes" \
+	--logical_bs_shift 8 ||
+	ERR_CODE=1
+
+run_set_params_failure "logical block larger than max block size" \
+	--logical_bs_shift 20 --physical_bs_shift 20 ||
+	ERR_CODE=1
+
+run_set_params_failure "max sectors smaller than logical block" \
+	--logical_bs_shift 16 --physical_bs_shift 16 --max_sectors 64 ||
+	ERR_CODE=1
+
+# the limit is 64K with THP, otherwise PAGE_SIZE
+if _have_feature "LARGE_BLOCK_SIZE" &&
+		{ [ -d /sys/kernel/mm/transparent_hugepage ] ||
+		  [ "$(getconf PAGESIZE)" -ge 65536 ]; }; then
+	run_set_params_success "64K logical block size" \
+		--logical_bs_shift 16 --physical_bs_shift 16 ||
+		ERR_CODE=1
+else
+	echo "large block size unsupported, skip 64K logical block size case"
+fi
+
 if _have_feature "ZONED" && _have_feature "USER_COPY"; then
 	run_zoned_set_params_success "valid zoned params" \
 		--param_types basic,zoned ||
