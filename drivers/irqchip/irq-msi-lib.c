@@ -114,8 +114,11 @@ bool msi_lib_init_dev_msi_info(struct device *dev, struct irq_domain *domain,
 	 * tells you that affinity is not a thing -- for example when
 	 * everything is muxed behind a single interrupt.
 	 */
-	if (!chip->irq_set_affinity && !(info->flags & MSI_FLAG_NO_AFFINITY))
+	if (!chip->irq_set_affinity && !(info->flags & MSI_FLAG_NO_AFFINITY)) {
 		chip->irq_set_affinity = msi_domain_set_affinity;
+		/* Forwarder only; the parent owns the destination. */
+		chip->flags |= IRQCHIP_AFFINITY_PASSTHROUGH;
+	}
 
 	/*
 	 * If the parent domain insists on being in charge of masking, obey

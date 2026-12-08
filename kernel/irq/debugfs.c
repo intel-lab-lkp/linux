@@ -54,6 +54,8 @@ static const struct irq_bit_descr irqchip_flags[] = {
 	BIT_MASK_DESCR(IRQCHIP_ENABLE_WAKEUP_ON_SUSPEND),
 	BIT_MASK_DESCR(IRQCHIP_IMMUTABLE),
 	BIT_MASK_DESCR(IRQCHIP_MOVE_DEFERRED),
+	BIT_MASK_DESCR(IRQCHIP_AFFINITY_FILTERABLE),
+	BIT_MASK_DESCR(IRQCHIP_AFFINITY_PASSTHROUGH),
 };
 
 static void
@@ -178,6 +180,16 @@ static int irq_debug_show(struct seq_file *m, void *p)
 			    ARRAY_SIZE(irqdata_states));
 	seq_printf(m, "node:     %d\n", irq_data_get_node(data));
 	irq_debug_show_masks(m, desc);
+#ifdef CONFIG_CPU_ISOLATION
+	/*
+	 * Report the decision of the parent-chain walk, not the individual
+	 * chip flags: the chain is filterable only when the levels above
+	 * the FILTERABLE terminal agree.  This is a property of the chain,
+	 * so print it whether the static key is on or not.
+	 */
+	seq_printf(m, "isolation: %s\n", irq_isolation_can_filter(data) ?
+		   "filterable" : "unfiltered");
+#endif
 	irq_debug_show_data(m, data, 0);
 	return 0;
 }

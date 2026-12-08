@@ -569,6 +569,44 @@ struct irq_chip {
  * IRQCHIP_AFFINITY_PRE_STARTUP:      Default affinity update before startup
  * IRQCHIP_IMMUTABLE:		      Don't ever change anything in this chip
  * IRQCHIP_MOVE_DEFERRED:	      Move the interrupt in actual interrupt context
+ * IRQCHIP_AFFINITY_FILTERABLE:       Delivery chip accepts a filtered or
+ *                                    relocated affinity mask instead of the
+ *                                    requested one.  Set it on the level
+ *                                    which programs the delivery target; the
+ *                                    core walks the parent chain from
+ *                                    desc->irq_data and stops there.  Every
+ *                                    forwarding level between the
+ *                                    descriptor and the terminal which
+ *                                    implements .irq_set_affinity must be
+ *                                    PASSTHROUGH, but a level which uses the
+ *                                    generic irq_chip_set_affinity_parent()
+ *                                    helper counts as PASSTHROUGH without a
+ *                                    mark and does not disable filtering.
+ *                                    An unmarked *custom* forwarder on that
+ *                                    path disables filtering for the chain.
+ *                                    A chip which derives
+ *                                    routing from irq_common_data.affinity
+ *                                    must not opt in.  The opt-in also
+ *                                    covers the initial placement: the
+ *                                    activation path must respect the
+ *                                    runtime isolation filter before the
+ *                                    first affinity request runs.
+ * IRQCHIP_AFFINITY_PASSTHROUGH:      Forwarding level above a filterable
+ *                                    delivery chip.  The level programs its
+ *                                    routing state from the mask it is
+ *                                    handed (the IO-APIC route entry, the
+ *                                    IRTE or the MSI message) and never
+ *                                    re-derives the delivery target from
+ *                                    irq_common_data.affinity.  A level
+ *                                    which derives routing from the
+ *                                    preserved request must not carry the
+ *                                    flag.  A level whose
+ *                                    .irq_compose_msi_msg derives the
+ *                                    destination from
+ *                                    irq_common_data.affinity must not carry
+ *                                    it either: composition has to use the
+ *                                    effective affinity or the mask the
+ *                                    level was handed.
  */
 enum {
 	IRQCHIP_SET_TYPE_MASKED			= (1 <<  0),
@@ -584,6 +622,8 @@ enum {
 	IRQCHIP_AFFINITY_PRE_STARTUP		= (1 << 10),
 	IRQCHIP_IMMUTABLE			= (1 << 11),
 	IRQCHIP_MOVE_DEFERRED			= (1 << 12),
+	IRQCHIP_AFFINITY_FILTERABLE		= (1 << 13),
+	IRQCHIP_AFFINITY_PASSTHROUGH		= (1 << 14),
 };
 
 #include <linux/irqdesc.h>
@@ -610,6 +650,30 @@ extern void irq_cpu_offline(void);
 extern int irq_set_affinity_locked(struct irq_data *data,
 				   const struct cpumask *cpumask, bool force);
 extern int irq_set_vcpu_affinity(unsigned int irq, void *vcpu_info);
+
+/* Runtime IRQ isolation for cpuset isolated partitions. */
+#ifdef CONFIG_CPU_ISOLATION
+bool irq_isolation_active(void);
+bool irq_isolation_can_filter(struct irq_data *data);
+bool irq_isolation_select_mask(struct irq_data *data,
+			       const struct cpumask *src,
+			       struct cpumask *out);
+
+#else
+static inline bool irq_isolation_active(void) { return false; }
+static inline bool irq_isolation_can_filter(struct irq_data *data)
+{
+	return false;
+}
+
+static inline bool irq_isolation_select_mask(struct irq_data *data,
+					     const struct cpumask *src,
+					     struct cpumask *out)
+{
+	return false;
+}
+
+#endif
 
 #if defined(CONFIG_SMP) && defined(CONFIG_GENERIC_IRQ_MIGRATION)
 extern void irq_migrate_all_off_this_cpu(void);

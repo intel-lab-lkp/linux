@@ -97,6 +97,21 @@ void irq_move_masked_irq(struct irq_data *idata)
 			irqd_set_move_pending(data);
 			return;
 		}
+		/*
+		 * A chip which cannot move the interrupt in process context
+		 * deferred the move: the notification queued when the
+		 * affinity was requested reports the pending mask, i.e. the
+		 * request.  The filter runs here and the recorded affinity
+		 * is the mask which was programmed, so tell the consumer
+		 * about the placement as well when the two differ.  A work
+		 * item which has not run yet is coalesced and reports the
+		 * recorded mask when it finally runs.
+		 */
+		if (!ret && desc->affinity_notify &&
+		    irq_affinity_is_auto(desc) &&
+		    !cpumask_equal(desc->irq_common_data.affinity,
+				   desc->pending_mask))
+			irq_affinity_schedule_notify_work(desc);
 	}
 	cpumask_clear(desc->pending_mask);
 }

@@ -186,6 +186,48 @@ extern int irq_setup_affinity(struct irq_desc *desc);
 static inline int irq_setup_affinity(struct irq_desc *desc) { return 0; }
 #endif
 
+#ifdef CONFIG_CPU_ISOLATION
+/*
+ * Pure policy cores.  @def is irq_default_affinity, @hk the
+ * HK_TYPE_DOMAIN housekeeping mask and @onl cpu_online_mask.  The
+ * wrappers pass the live masks; the KUnit tests pass synthetic ones so
+ * that they need no live cpuset partition.
+ */
+bool __irq_isolation_select_mask(struct irq_data *data,
+				 const struct cpumask *src,
+				 struct cpumask *out,
+				 const struct cpumask *def,
+				 const struct cpumask *hk,
+				 const struct cpumask *onl);
+bool __irq_isolation_fallback_mask(struct irq_data *data,
+				   const struct cpumask *src,
+				   const struct cpumask *def,
+				   const struct cpumask *hk,
+				   const struct cpumask *onl,
+				   struct cpumask *mask);
+bool __irq_isolation_widen_mask(bool auto_placed, bool full,
+				const struct cpumask *req,
+				const struct cpumask *def,
+				const struct cpumask *hk,
+				const struct cpumask *onl,
+				struct cpumask *out);
+bool irq_isolation_widen_mask(struct irq_desc *desc, bool full,
+			      const struct cpumask *req, struct cpumask *out);
+bool irq_isolation_target_valid(struct irq_data *data);
+#else
+static inline bool irq_isolation_widen_mask(struct irq_desc *desc, bool full,
+					    const struct cpumask *req,
+					    struct cpumask *out)
+{
+	return false;
+}
+
+static inline bool irq_isolation_target_valid(struct irq_data *data)
+{
+	return false;
+}
+#endif
+
 #define for_each_action_of_desc(desc, act)			\
 	for (act = desc->action; act; act = act->next)
 

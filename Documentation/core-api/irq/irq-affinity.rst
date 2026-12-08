@@ -18,6 +18,20 @@ to all non-active IRQs. Once IRQ is allocated/activated its affinity bitmask
 will be set to the default mask. It can then be changed as described above.
 Default mask is 0xffffffff.
 
+On an irqchip which advertises ``IRQCHIP_AFFINITY_FILTERABLE``, genirq may
+program a mask different from the requested one: while the request keeps an
+online CPU outside a runtime-isolated ``cpuset`` partition, the
+runtime-isolated CPUs are removed from the mask handed to the chip.  An
+automatic placement (the default mask, a driver hint or a core-managed
+restore) records the mask which was programmed, and
+``/proc/irq/IRQ#/smp_affinity`` reports it.  An explicit request keeps its
+mask, so the file keeps reporting the request while the chip is programmed
+with the subset.  See Documentation/admin-guide/cpu-isolation.rst.
+
+The ``-ENOSPC`` emergency fallback is the exception: when the widened mask
+cannot be programmed and the current placement is kept, or when the request
+itself is retried as the last resort, the request is recorded instead.
+
 Here is an example of restricting IRQ44 (eth1) to CPU0-3 then restricting
 it to CPU4-7 (this is an 8-CPU SMP box)::
 

@@ -858,8 +858,17 @@ static void msi_domain_update_chip_ops(struct msi_domain_info *info)
 	struct irq_chip *chip = info->chip;
 
 	BUG_ON(!chip || !chip->irq_mask || !chip->irq_unmask);
-	if (!chip->irq_set_affinity && !(info->flags & MSI_FLAG_NO_AFFINITY))
+	if (!chip->irq_set_affinity && !(info->flags & MSI_FLAG_NO_AFFINITY)) {
 		chip->irq_set_affinity = msi_domain_set_affinity;
+		/*
+		 * msi_domain_set_affinity() only hands the mask to the
+		 * parent and rewrites the MSI message, so the level is
+		 * transparent for the isolation filter.  Mark every chip
+		 * which gets the default here instead of asking each
+		 * architecture to annotate its MSI domains.
+		 */
+		chip->flags |= IRQCHIP_AFFINITY_PASSTHROUGH;
+	}
 }
 
 static struct irq_domain *__msi_create_irq_domain(struct fwnode_handle *fwnode,
