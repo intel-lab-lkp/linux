@@ -712,9 +712,9 @@ TEST(fuse_passthrough_overlayfs_metacopy_file)
 
 	/* Nothing opened the O_PATH file so the data is looked up now. */
 	EXPECT_EQ(fuse_backing_path(fuse_fd, "/tmp/merged/file", O_PATH),
-		  -ENOENT);
+		  -EIO);
 	EXPECT_EQ(open("/tmp/merged/file", O_RDONLY | O_CLOEXEC), -1);
-	EXPECT_EQ(errno, ENOENT);
+	EXPECT_EQ(errno, EIO);
 	EXPECT_EQ(close(fuse_fd), 0);
 }
 
