@@ -387,7 +387,7 @@ static int vp_find_vqs_msix(struct virtio_device *vdev, unsigned int nvqs,
 	struct virtio_pci_device *vp_dev = to_vp_device(vdev);
 	struct virtio_pci_admin_vq *avq = &vp_dev->admin_vq;
 	struct virtqueue_info *vqi;
-	int i, err, nvectors, allocated_vectors, queue_idx = 0;
+	int i = 0, err, nvectors, allocated_vectors, queue_idx = 0;
 	struct virtqueue *vq;
 	bool per_vq_vectors;
 	u16 avq_num = 0;
@@ -419,6 +419,7 @@ static int vp_find_vqs_msix(struct virtio_device *vdev, unsigned int nvqs,
 		nvectors = 2;
 	}
 
+	i = 0;
 	err = vp_request_msix_vectors(vdev, nvectors, per_vq_vectors, desc);
 	if (err)
 		goto error_find;
@@ -431,15 +432,16 @@ static int vp_find_vqs_msix(struct virtio_device *vdev, unsigned int nvqs,
 			vqs[i] = NULL;
 			continue;
 		}
-		vqs[i] = vp_find_one_vq_msix(vdev, queue_idx, vqi->callback,
-					     vqi->name, vqi->ctx, false,
-					     &allocated_vectors, vector_policy,
-					     &vp_dev->vqs[queue_idx]);
+		vq = vp_find_one_vq_msix(vdev, queue_idx, vqi->callback,
+					 vqi->name, vqi->ctx, false,
+					 &allocated_vectors, vector_policy,
+					 &vp_dev->vqs[queue_idx]);
 		queue_idx++;
-		if (IS_ERR(vqs[i])) {
-			err = PTR_ERR(vqs[i]);
+		if (IS_ERR(vq)) {
+			err = PTR_ERR(vq);
 			goto error_find;
 		}
+		vqs[i] = vq;
 	}
 
 	if (!avq_num)
@@ -457,6 +459,8 @@ static int vp_find_vqs_msix(struct virtio_device *vdev, unsigned int nvqs,
 
 error_find:
 	vp_del_vqs(vdev);
+	while (--i >= 0)
+		vqs[i] = NULL;
 	return err;
 }
 
@@ -466,7 +470,7 @@ static int vp_find_vqs_intx(struct virtio_device *vdev, unsigned int nvqs,
 {
 	struct virtio_pci_device *vp_dev = to_vp_device(vdev);
 	struct virtio_pci_admin_vq *avq = &vp_dev->admin_vq;
-	int i, err, queue_idx = 0;
+	int i = 0, err, queue_idx = 0;
 	struct virtqueue *vq;
 	u16 avq_num = 0;
 
@@ -494,14 +498,15 @@ static int vp_find_vqs_intx(struct virtio_device *vdev, unsigned int nvqs,
 			vqs[i] = NULL;
 			continue;
 		}
-		vqs[i] = vp_setup_vq(vdev, queue_idx, vqi->callback,
-				     vqi->name, vqi->ctx,
-				     VIRTIO_MSI_NO_VECTOR, &vp_dev->vqs[queue_idx]);
+		vq = vp_setup_vq(vdev, queue_idx, vqi->callback,
+				 vqi->name, vqi->ctx,
+				 VIRTIO_MSI_NO_VECTOR, &vp_dev->vqs[queue_idx]);
 		queue_idx++;
-		if (IS_ERR(vqs[i])) {
-			err = PTR_ERR(vqs[i]);
+		if (IS_ERR(vq)) {
+			err = PTR_ERR(vq);
 			goto out_del_vqs;
 		}
+		vqs[i] = vq;
 	}
 
 	if (!avq_num)
@@ -518,6 +523,8 @@ static int vp_find_vqs_intx(struct virtio_device *vdev, unsigned int nvqs,
 	return 0;
 out_del_vqs:
 	vp_del_vqs(vdev);
+	while (--i >= 0)
+		vqs[i] = NULL;
 	return err;
 }
 
