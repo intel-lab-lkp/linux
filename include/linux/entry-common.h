@@ -65,23 +65,19 @@ void syscall_enter_audit(struct pt_regs *regs);
 static __always_inline bool syscall_trace_enter(struct pt_regs *regs, unsigned long work,
 						long syscall)
 {
+	/* A syscall ends a granted slice, including when SUD intercepts it. */
+	if (work & SYSCALL_WORK_SYSCALL_RSEQ_SLICE)
+		rseq_syscall_enter_work(syscall);
+
 	/*
-	 * Handle Syscall User Dispatch.  This must comes first, since
-	 * the ABI here can be something that doesn't make sense for
-	 * other syscall_work features.
+	 * Handle Syscall User Dispatch before the remaining syscall_work
+	 * features, since its ABI can be something that doesn't make sense
+	 * for them.
 	 */
 	if (work & SYSCALL_WORK_SYSCALL_USER_DISPATCH) {
 		if (syscall_user_dispatch(regs))
 			return false;
 	}
-
-	/*
-	 * User space got a time slice extension granted and relinquishes
-	 * the CPU. The work stops the slice timer to avoid an extra round
-	 * through hrtimer_interrupt().
-	 */
-	if (work & SYSCALL_WORK_SYSCALL_RSEQ_SLICE)
-		rseq_syscall_enter_work(syscall);
 
 	/* Handle ptrace */
 	if (work & (SYSCALL_WORK_SYSCALL_TRACE | SYSCALL_WORK_SYSCALL_EMU)) {
