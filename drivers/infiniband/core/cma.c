@@ -2126,6 +2126,17 @@ void rdma_destroy_id(struct rdma_cm_id *id)
 }
 EXPORT_SYMBOL(rdma_destroy_id);
 
+void rdma_destroy_id_and_clear(struct rdma_cm_id **idp)
+{
+	struct rdma_id_private *id_priv =
+		container_of(*idp, struct rdma_id_private, id);
+
+	mutex_lock(&id_priv->handler_mutex);
+	WRITE_ONCE(*idp, NULL);
+	destroy_id_handler_unlock(id_priv);
+}
+EXPORT_SYMBOL(rdma_destroy_id_and_clear);
+
 static int cma_rep_recv(struct rdma_id_private *id_priv)
 {
 	int ret;

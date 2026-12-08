@@ -169,6 +169,20 @@ struct rdma_cm_id *rdma_create_user_id(rdma_cm_event_handler event_handler,
 void rdma_destroy_id(struct rdma_cm_id *id);
 
 /**
+ * rdma_destroy_id_and_clear - Destroys an RDMA identifier and clears the
+ *   caller's pointer to it.
+ *
+ * @idp: Where the caller keeps the identifier.
+ *
+ * *idp is set to NULL under the identifier's handler lock, in the same
+ * critical section that stops further event callbacks: an event handler for
+ * the identifier has either returned before the pointer is cleared or is
+ * not called again.  Code that reads *idp without a lock sees NULL from then
+ * on rather than a pointer to freed memory.
+ */
+void rdma_destroy_id_and_clear(struct rdma_cm_id **idp);
+
+/**
  * rdma_restrict_node_type - Restrict an RDMA identifier to specific
  *   RDMA device node type.
  *
