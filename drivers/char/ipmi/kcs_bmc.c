@@ -123,7 +123,11 @@ int kcs_bmc_add_device(struct kcs_bmc_device *kcs_bmc)
 
 		dev_err(kcs_bmc->dev, "Failed to add chardev for KCS channel %d: %d",
 			kcs_bmc->channel, rc);
+		list_for_each_entry_continue_reverse(drv, &kcs_bmc_drivers, entry)
+			drv->ops->remove_device(kcs_bmc);
+		list_del(&kcs_bmc->entry);
 		error = rc;
+		break;
 	}
 	mutex_unlock(&kcs_bmc_lock);
 
