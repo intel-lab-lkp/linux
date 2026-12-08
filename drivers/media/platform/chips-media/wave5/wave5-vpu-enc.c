@@ -1853,11 +1853,11 @@ int wave5_vpu_enc_register_device(struct vpu_device *dev)
 	vdev_enc->device_caps = V4L2_CAP_VIDEO_M2M_MPLANE | V4L2_CAP_STREAMING;
 	vdev_enc->lock = &dev->dev_lock;
 
+	video_set_drvdata(vdev_enc, dev);
+
 	ret = video_register_device(vdev_enc, VFL_TYPE_VIDEO, -1);
 	if (ret)
 		return ret;
-
-	video_set_drvdata(vdev_enc, dev);
 
 	return 0;
 }
