@@ -610,11 +610,11 @@ void netfs_wait_for_put_ra_refs(struct netfs_io_request *rreq)
  * and never dirties the folio, so it can't fool this check into skipping
  * the zeroing the way it could fool the @exclusive false clamp.
  *
- * pagecache_isize_extended() can't be reused here: it is keyed on a
- * sub-page block size (a no-op when the block size is >= PAGE_SIZE, as on
- * network filesystems), runs after i_size is updated, can't honour
- * @nowait, and doesn't wait for writeback.  Keep the two in sync if either
- * is changed.
+ * pagecache_isize_extended() can't be reused here: it is keyed on the
+ * block size (a no-op when no folio can extend beyond the block containing
+ * the last byte of the old i_size), runs after i_size is updated, can't
+ * honour @nowait, and doesn't wait for writeback.  Keep the two in sync if
+ * either is changed.
  *
  * Return: 0 on success, or -EAGAIN if @nowait is set and the folio is
  * mapped or under writeback and so can't be cleaned without blocking.

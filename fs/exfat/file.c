@@ -26,8 +26,9 @@
 /*
  * Unlike pagecache_isize_extended(), this function updates i_size while
  * holding the straddling folio lock, and does not skip the straddling
- * folio when the filesystem block size is >= PAGE_SIZE or when 'from'
- * and 'to' fall within the same filesystem block.
+ * folio when it does not extend beyond the filesystem block containing
+ * the last byte of the old i_size, or when 'from' and 'to' fall within the
+ * same filesystem block.
  *
  * This ensures that the folio is marked RO and the post-EOF range is
  * zeroed before readers or writeback can observe the updated i_size.

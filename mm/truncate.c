@@ -881,10 +881,10 @@ EXPORT_SYMBOL(truncate_setsize);
  * @to:		new inode size
  *
  * Handle extension of inode size either caused by extending truncate or
- * by write starting after current i_size.  We mark the page straddling
+ * by write starting after current i_size.  We mark the folio straddling
  * current i_size RO so that page_mkwrite() is called on the first
- * write access to the page.  The filesystem will update its per-block
- * information before user writes to the page via mmap after the i_size
+ * write access to the folio.  The filesystem will update its per-block
+ * information before user writes to the folio via mmap after the i_size
  * has been changed.
  *
  * The function must be called after i_size is updated so that page fault
@@ -896,22 +896,39 @@ EXPORT_SYMBOL(truncate_setsize);
 void pagecache_isize_extended(struct inode *inode, loff_t from, loff_t to)
 {
 	int bsize = i_blocksize(inode);
-	loff_t rounded_from;
+	loff_t rounded_from, max_folio_size;
 	struct folio *folio;
 
 	WARN_ON(to > inode->i_size);
 
-	if (from >= to || bsize >= PAGE_SIZE)
-		return;
-	/* Page straddling @from will not have any hole block created? */
-	rounded_from = round_up(from, bsize);
-	if (to <= rounded_from || !(rounded_from & (PAGE_SIZE - 1)))
+	if (!from || from >= to)
 		return;
 
-	folio = filemap_lock_folio(inode->i_mapping, from / PAGE_SIZE);
-	/* Folio not cached? Nothing to do */
+	/* Nothing to do if we are staying within the same block. */
+	rounded_from = round_up(from, bsize);
+	if (to <= rounded_from)
+		return;
+
+	/*
+	 * Nothing to do if no folio can extend beyond the first block boundary
+	 * after the old i_size.
+	 */
+	max_folio_size = PAGE_SIZE << mapping_max_folio_order(inode->i_mapping);
+	if (round_up(from, max_folio_size) <= rounded_from)
+		return;
+
+	/*
+	 * Look up the folio containing the last byte of the old i_size.
+	 * Nothing to do if there is no such folio.
+	 */
+	folio = filemap_lock_folio(inode->i_mapping, (from - 1) / PAGE_SIZE);
 	if (IS_ERR(folio))
 		return;
+
+	/* Nothing to do if the folio does not extend beyond that boundary. */
+	if (folio_next_pos(folio) <= rounded_from)
+		goto unlock;
+
 	/*
 	 * See folio_clear_dirty_for_io() for details why folio_mark_dirty()
 	 * is needed.
@@ -931,7 +948,7 @@ void pagecache_isize_extended(struct inode *inode, loff_t from, loff_t to)
 		end = min_t(loff_t, to - folio_pos(folio), folio_size(folio));
 		folio_zero_segment(folio, offset, end);
 	}
-
+unlock:
 	folio_unlock(folio);
 	folio_put(folio);
 }
