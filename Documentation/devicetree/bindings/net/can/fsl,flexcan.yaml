@@ -14,6 +14,7 @@ properties:
   compatible:
     oneOf:
       - enum:
+          - amlogic,a9-flexcan
           - fsl,imx95-flexcan
           - fsl,imx93-flexcan
           - fsl,imx8qm-flexcan
@@ -51,7 +52,8 @@ properties:
           - const: fsl,imx95-flexcan
 
   reg:
-    maxItems: 1
+    minItems: 1
+    maxItems: 2
 
   interrupts:
     minItems: 1
@@ -62,12 +64,12 @@ properties:
     maxItems: 4
 
   clocks:
-    maxItems: 2
+    minItems: 2
+    maxItems: 3
 
   clock-names:
-    items:
-      - const: ipg
-      - const: per
+    minItems: 2
+    maxItems: 3
 
   clock-frequency:
     description: |
@@ -156,6 +158,39 @@ allOf:
       properties:
         compatible:
           contains:
+            const: amlogic,a9-flexcan
+    then:
+      properties:
+        reg:
+          items:
+            - description: FlexCAN controller registers
+            - description:
+                Amlogic top-level registers (version, timestamp, DMA and
+                glitch filter control)
+        clocks:
+          minItems: 3
+        clock-names:
+          items:
+            - const: core
+            - const: ipg
+            - const: per
+      required:
+        - clocks
+        - clock-names
+    else:
+      properties:
+        reg:
+          maxItems: 1
+        clocks:
+          maxItems: 2
+        clock-names:
+          items:
+            - const: ipg
+            - const: per
+  - if:
+      properties:
+        compatible:
+          contains:
             const: nxp,s32g2-flexcan
     then:
       properties:
@@ -222,4 +257,14 @@ examples:
         fsl,stop-mode = <&gpr 0x34 28>;
         termination-gpios = <&gpio1 0 GPIO_ACTIVE_LOW>;
         termination-ohms = <120>;
+    };
+  - |
+    can@3a8000 {
+        compatible = "amlogic,a9-flexcan";
+        reg = <0x3a8000 0x3200>,
+              <0x3ab800 0x3c>;
+        interrupts = <0 82 1>;
+        clocks = <&clkc_periphs 1>, <&clkc_periphs 2>, <&clkc_periphs 3>;
+        clock-names = "core", "ipg", "per";
+        fsl,clk-source = /bits/ 8 <0>;
     };
