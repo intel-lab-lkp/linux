@@ -5,6 +5,7 @@
  */
 
 #include <drm/drm_atomic_uapi.h>
+#include <drm/drm_self_refresh_helper.h>
 #include <drm/drm_vblank.h>
 
 #include "msm_atomic_trace.h"
@@ -210,6 +211,43 @@ int msm_atomic_check(struct drm_device *dev, struct drm_atomic_commit *state)
 	return drm_atomic_helper_check(dev, state);
 }
 
+static unsigned int psr_entry_bias_ms = 300;
+module_param(psr_entry_bias_ms, uint, 0644);
+MODULE_PARM_DESC(psr_entry_bias_ms,
+		 "Weight (ms) added to the self refresh entry delay average on each PSR transition (0: off)");
+
+/*
+ * The self refresh helper enters self refresh after twice the average
+ * duration of the entry and exit commits. On the eDP PSR path those take
+ * about 40 ms and 2 ms, so the panel goes into PSR some 90 ms after the last
+ * frame and any hiccup in a video stream makes it bounce in and out.
+ * Feed one more sample per transition to the averages so that the delay
+ * settles at around half a second.
+ */
+static void msm_atomic_bias_self_refresh(struct drm_atomic_commit *state)
+{
+	struct drm_crtc_state *old_crtc_state, *new_crtc_state;
+	unsigned int bias = READ_ONCE(psr_entry_bias_ms);
+	unsigned int entering = 0;
+	struct drm_crtc *crtc;
+	bool changed = false;
+	int i;
+
+	if (!bias)
+		return;
+
+	for_each_oldnew_crtc_in_state(state, crtc, old_crtc_state, new_crtc_state, i) {
+		if (old_crtc_state->self_refresh_active == new_crtc_state->self_refresh_active)
+			continue;
+		changed = true;
+		if (new_crtc_state->self_refresh_active)
+			entering |= BIT(i);
+	}
+
+	if (changed)
+		drm_self_refresh_helper_update_avg_times(state, bias, entering);
+}
+
 void msm_atomic_commit_tail(struct drm_atomic_commit *state)
 {
 	struct drm_device *dev = state->dev;
@@ -220,6 +258,8 @@ void msm_atomic_commit_tail(struct drm_atomic_commit *state)
 	bool async = can_do_async(state, &async_crtc);
 
 	trace_msm_atomic_commit_tail_start(async, crtc_mask);
+
+	msm_atomic_bias_self_refresh(state);
 
 	kms->funcs->enable_commit(kms);
 
