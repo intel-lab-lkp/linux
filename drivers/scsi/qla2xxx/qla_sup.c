@@ -3393,7 +3393,7 @@ qla28xx_write_flash_data(scsi_qla_host_t *vha, uint32_t *dwptr, uint32_t faddr,
 	void *optrom = NULL;
 	dma_addr_t optrom_dma;
 	int rval, ret;
-	struct secure_flash_update_block *sfub;
+	struct secure_flash_update_block *sfub = NULL;
 	dma_addr_t sfub_dma;
 	uint32_t offset = faddr << 2;
 	uint32_t buf_size_without_sfub = 0;
@@ -3670,6 +3670,11 @@ write_protect:
 	}
 
 done:
+	if (sfub)
+		dma_free_coherent(&ha->pdev->dev,
+				  sizeof(struct secure_flash_update_block),
+				  sfub, sfub_dma);
+
 	if (optrom)
 		dma_free_coherent(&ha->pdev->dev,
 		    OPTROM_BURST_SIZE, optrom, optrom_dma);
