@@ -853,6 +853,11 @@ mwifiex_sdio_remove(struct sdio_func *func)
 	if (!card)
 		return;
 
+	/* Make sure no card reset / firmware dump runs concurrently with, or
+	 * after, the teardown below.
+	 */
+	disable_work_sync(&card->work);
+
 	wait_for_completion(&card->fw_done);
 
 	adapter = card->adapter;
@@ -3020,13 +3025,15 @@ static void mwifiex_sdio_work(struct work_struct *work)
 {
 	struct sdio_mmc_card *card =
 		container_of(work, struct sdio_mmc_card, work);
+	struct mwifiex_adapter *adapter = card->adapter;
 
+	/* card->adapter is cleared when the firmware failed to come up */
 	if (test_and_clear_bit(MWIFIEX_IFACE_WORK_DEVICE_DUMP,
-			       &card->work_flags))
-		mwifiex_sdio_device_dump_work(card->adapter);
+			       &card->work_flags) && adapter)
+		mwifiex_sdio_device_dump_work(adapter);
 	if (test_and_clear_bit(MWIFIEX_IFACE_WORK_CARD_RESET,
-			       &card->work_flags))
-		mwifiex_sdio_card_reset_work(card->adapter);
+			       &card->work_flags) && adapter)
+		mwifiex_sdio_card_reset_work(adapter);
 }
 
 /* This function resets the card */
