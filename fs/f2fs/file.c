@@ -1279,6 +1279,14 @@ int f2fs_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 				F2FS_BLK_TO_BYTES(sbi, CAP_BLKS_PER_SEC(sbi))))
 				return -EINVAL;
 		}
+
+		/*
+		 * Shrinking an atomic file would change the original inode,
+		 * which can't be rolled back by abort, as for fallocate().
+		 */
+		if (f2fs_is_atomic_file(inode) &&
+		    attr->ia_size < i_size_read(inode))
+			return -EOPNOTSUPP;
 	}
 
 	if (is_quota_modification(idmap, inode, attr)) {
@@ -1338,7 +1346,12 @@ int f2fs_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 		}
 		truncate_setsize(inode, attr->ia_size);
 
-		if (attr->ia_size <= old_size)
+		/*
+		 * Nothing to truncate for an atomic file w/ the same size, and
+		 * f2fs_truncate() would change the original inode.
+		 */
+		if (attr->ia_size < old_size ||
+		    (attr->ia_size == old_size && !f2fs_is_atomic_file(inode)))
 			err = f2fs_truncate(inode);
 		/*
 		 * do not trim all blocks after i_size if target size is
