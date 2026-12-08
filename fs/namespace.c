@@ -4987,6 +4987,11 @@ static int move_mount_mntns(int from_dfd, const char __user *from_pathname,
 		return -EPERM;
 	if (current_chrooted() && !ns_capable(current_user_ns(), CAP_SYS_CHROOT))
 		return -EPERM;
+	if (target_mnt_ns != current->nsproxy->mnt_ns) {
+		ret = security_namespace_use(ns);
+		if (ret)
+			return ret;
+	}
 
 	is_root = to_name->name[0] == '/' && to_name->name[1] == '\0';
 	if (is_root) {
