@@ -20298,10 +20298,15 @@ static void nl80211_post_doit(const struct genl_split_ops *ops,
 		}
 	}
 
-	if (wdev && nl80211_need_wdev_ref(internal_flags))
-		wdev_put(wdev);
-	else
+	if (nl80211_need_wdev_ref(internal_flags)) {
+		if (wdev)
+			wdev_put(wdev);
+		/* Interface deletion may have cleared dev->ieee80211_ptr. */
+		else if (dev)
+			wdev_put_netdev(info->user_ptr[0], dev);
+	} else {
 		dev_put(dev);
+	}
 
 	if (info->user_ptr[0] &&
 	    !(internal_flags & NL80211_FLAG_NO_WIPHY_MTX)) {

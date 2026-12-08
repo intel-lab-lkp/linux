@@ -1410,6 +1410,13 @@ void wiphy_unregister(struct wiphy *wiphy)
 	mutex_unlock(&cfg80211_mutex);
 	rtnl_unlock();
 
+	/* Unlocked nl80211 operations on a netdev only hold the netdev, which
+	 * can outlive RTNL teardown above. Wait here rather than under RTNL,
+	 * as nl80211_pre_doit() may take RTNL while holding a wdev reference.
+	 */
+	wait_var_event(&rdev->netdev_wdev_holds,
+		       !atomic_read_acquire(&rdev->netdev_wdev_holds));
+
 	/* this has nothing to do now but make sure it's gone */
 	cancel_work_sync(&rdev->wiphy_work);
 

@@ -77,6 +77,9 @@ struct cfg80211_registered_device {
 	int opencount;
 	wait_queue_head_t dev_wait;
 
+	/* netdev wdev_hold() users, wiphy_unregister() waits for them */
+	atomic_t netdev_wdev_holds;
+
 	struct list_head beacon_registrations;
 	spinlock_t beacon_registrations_lock;
 
@@ -266,6 +269,7 @@ static inline void wdev_hold(struct wireless_dev *wdev)
 {
 	if (wdev->netdev) {
 		dev_hold(wdev->netdev);
+		atomic_inc(&wiphy_to_rdev(wdev->wiphy)->netdev_wdev_holds);
 		return;
 	}
 
@@ -274,10 +278,19 @@ static inline void wdev_hold(struct wireless_dev *wdev)
 	refcount_inc(&wdev->refcnt);
 }
 
+static inline void wdev_put_netdev(struct cfg80211_registered_device *rdev,
+				   struct net_device *dev)
+{
+	dev_put(dev);
+	/* rdev may be freed once the count is zero */
+	if (atomic_dec_and_test(&rdev->netdev_wdev_holds))
+		wake_up_var(&rdev->netdev_wdev_holds);
+}
+
 static inline void wdev_put(struct wireless_dev *wdev)
 {
 	if (wdev->netdev)
-		dev_put(wdev->netdev);
+		wdev_put_netdev(wiphy_to_rdev(wdev->wiphy), wdev->netdev);
 	else if (refcount_dec_and_test(&wdev->refcnt))
 		wake_up_var(&wdev->refcnt);
 }
