@@ -685,13 +685,13 @@ r535_gsp_rpc_push(struct nvkm_gsp *gsp, void *payload,
 		/* Wait for reply. */
 		repv = r535_gsp_rpc_handle_reply(gsp, fn, policy, payload_size +
 						 sizeof(*rpc));
-		if (!IS_ERR(repv))
-			kvfree(msg);
 	} else {
 		repv = r535_gsp_rpc_send(gsp, payload, policy, gsp_rpc_len);
 	}
 
 done:
+	if (payload_size > max_payload_size)
+		kvfree(msg);
 	mutex_unlock(&gsp->cmdq.mutex);
 	return repv;
 }
