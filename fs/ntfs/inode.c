@@ -558,6 +558,8 @@ void __ntfs_init_inode(struct super_block *sb, struct ntfs_inode *ni)
 	ni->linuxflags = 0;
 	ni->i_dealloc_clusters = 0;
 	ni->alloc_seq = 0;
+	ni->uncopied_start = 0;
+	ni->uncopied_end = 0;
 }
 
 /*
