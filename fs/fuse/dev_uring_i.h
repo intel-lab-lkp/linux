@@ -28,6 +28,12 @@ enum fuse_ring_req_state {
 	/* The ring entry got assigned a fuse req */
 	FRRS_FUSE_REQ,
 
+	/*
+	 * The ring entry got assigned a fuse req and the send is pending as
+	 * task work in the server's task (fuse_uring_dispatch_ent)
+	 */
+	FRRS_FUSE_REQ_PENDING_SEND,
+
 	/* The ring entry is in or on the way to user space */
 	FRRS_USERSPACE,
 
@@ -122,6 +128,9 @@ struct fuse_ring_queue {
 	 */
 	struct list_head ent_w_req_queue;
 	struct list_head ent_commit_queue;
+
+	/* entries in state FRRS_FUSE_REQ_PENDING_SEND */
+	struct list_head ent_pending_send;
 
 	/* entries in userspace */
 	struct list_head ent_in_userspace;
