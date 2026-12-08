@@ -1024,12 +1024,11 @@ static int lan966x_ptp_phc_init(struct lan966x *lan966x,
 
 	phc->info = *clock_info;
 	phc->info.pin_config = &phc->pins[0];
+	phc->index = index;
+	phc->lan966x = lan966x;
 	phc->clock = ptp_clock_register(&phc->info, lan966x->dev);
 	if (IS_ERR(phc->clock))
 		return PTR_ERR(phc->clock);
-
-	phc->index = index;
-	phc->lan966x = lan966x;
 
 	return 0;
 }
@@ -1043,15 +1042,15 @@ int lan966x_ptp_init(struct lan966x *lan966x)
 	if (!lan966x->ptp)
 		return 0;
 
+	spin_lock_init(&lan966x->ptp_clock_lock);
+	spin_lock_init(&lan966x->ptp_ts_id_lock);
+	mutex_init(&lan966x->ptp_lock);
+
 	for (i = 0; i < LAN966X_PHC_COUNT; ++i) {
 		err = lan966x_ptp_phc_init(lan966x, i, &lan966x_ptp_clock_info);
 		if (err)
 			return err;
 	}
-
-	spin_lock_init(&lan966x->ptp_clock_lock);
-	spin_lock_init(&lan966x->ptp_ts_id_lock);
-	mutex_init(&lan966x->ptp_lock);
 
 	/* Disable master counters */
 	lan_wr(PTP_DOM_CFG_ENA_SET(0), lan966x, PTP_DOM_CFG);
