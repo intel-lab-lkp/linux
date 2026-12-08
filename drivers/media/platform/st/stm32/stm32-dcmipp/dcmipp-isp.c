@@ -37,6 +37,11 @@
 #define DCMIPP_P1DMCR_TYPE_GBRG		0x2
 #define DCMIPP_P1DMCR_TYPE_BGGR		0x3
 
+/*
+ * The demosaicing line buffers are 2688 pixels wide (RM0457).
+ */
+#define DCMIPP_ISP_DEMOSAIC_MAX_WIDTH	2688
+
 #define ISP_MEDIA_BUS_SINK_FMT_DEFAULT MEDIA_BUS_FMT_RGB565_1X16
 #define ISP_MEDIA_BUS_SRC_FMT_DEFAULT MEDIA_BUS_FMT_RGB888_1X24
 
@@ -71,6 +76,28 @@ static inline unsigned int dcmipp_isp_set_compose(__u32 size, __u32 req)
 		size /= 2;
 
 	return size;
+}
+
+/*
+ * Limit the compose of a raw Bayer frame so that its lines fit in the
+ * demosaicing line buffers. Both axes are decimated by at least the smallest
+ * power of 2 that makes the width fit, so that the frame keeps its aspect
+ * ratio.
+ */
+static void dcmipp_isp_limit_compose(struct v4l2_rect *compose,
+				     const struct v4l2_rect *crop, u32 code)
+{
+	unsigned int dec = 1;
+
+	if (code < MEDIA_BUS_FMT_SBGGR8_1X8 || code >= MEDIA_BUS_FMT_JPEG_1X8)
+		return;
+
+	/* Maximum decimation factor is 8 */
+	while (crop->width / dec > DCMIPP_ISP_DEMOSAIC_MAX_WIDTH && dec < 8)
+		dec *= 2;
+
+	compose->width = min(compose->width, crop->width / dec);
+	compose->height = min(compose->height, crop->height / dec);
 }
 
 static void dcmipp_isp_adjust_fmt(struct v4l2_mbus_framefmt *fmt, u32 pad)
@@ -146,6 +173,8 @@ static int dcmipp_isp_set_fmt(struct v4l2_subdev *sd,
 	if (IS_SINK(fmt->pad)) {
 		struct v4l2_mbus_framefmt *src_fmt =
 			v4l2_subdev_state_get_format(state, 1);
+		struct v4l2_rect *compose =
+			v4l2_subdev_state_get_compose(state, 0);
 		struct v4l2_rect r = {
 			.top = 0,
 			.left = 0,
@@ -155,10 +184,13 @@ static int dcmipp_isp_set_fmt(struct v4l2_subdev *sd,
 
 		/* Adjust SINK pad crop/compose */
 		*v4l2_subdev_state_get_crop(state, 0) = r;
-		*v4l2_subdev_state_get_compose(state, 0) = r;
+		*compose = r;
+		dcmipp_isp_limit_compose(compose, &r, fmt->format.code);
 
-		/* Forward format to SRC pads */
+		/* Forward format to SRC pads, with the compose size */
 		*src_fmt = fmt->format;
+		src_fmt->width = compose->width;
+		src_fmt->height = compose->height;
 		src_fmt->code = dcmipp_pixelpipe_src_format(fmt->format.code);
 		*v4l2_subdev_state_get_format(state, 2) = *src_fmt;
 	} else {
@@ -222,16 +254,17 @@ static int dcmipp_isp_set_selection(struct v4l2_subdev *sd,
 	    v4l2_subdev_is_streaming(sd))
 		return -EBUSY;
 
+	sink_fmt = v4l2_subdev_state_get_format(state, s->pad);
 	crop = v4l2_subdev_state_get_crop(state, s->pad);
 	compose = v4l2_subdev_state_get_compose(state, s->pad);
 
 	switch (s->target) {
 	case V4L2_SEL_TGT_CROP:
-		sink_fmt = v4l2_subdev_state_get_format(state, s->pad);
 		dcmipp_isp_adjust_crop(&s->r, sink_fmt);
 
 		*crop = s->r;
 		*compose = s->r;
+		dcmipp_isp_limit_compose(compose, crop, sink_fmt->code);
 
 		dev_dbg(isp->dev, "s_selection: crop (%d,%d)/%ux%u\n",
 			crop->left, crop->top, crop->width, crop->height);
@@ -245,6 +278,7 @@ static int dcmipp_isp_set_selection(struct v4l2_subdev *sd,
 		if (s->r.height < DCMIPP_FRAME_MIN_HEIGHT)
 			s->r.height = DCMIPP_FRAME_MIN_HEIGHT;
 		s->r.height = dcmipp_isp_set_compose(crop->height, s->r.height);
+		dcmipp_isp_limit_compose(&s->r, crop, sink_fmt->code);
 		*compose = s->r;
 
 		dev_dbg(isp->dev, "s_selection: compose (%d,%d)/%ux%u\n",
@@ -258,8 +292,8 @@ static int dcmipp_isp_set_selection(struct v4l2_subdev *sd,
 	/* Update the source pad size */
 	for (pad = 1; pad < sd->entity.num_pads; pad++) {
 		src_fmt = v4l2_subdev_state_get_format(state, pad);
-		src_fmt->width = s->r.width;
-		src_fmt->height = s->r.height;
+		src_fmt->width = compose->width;
+		src_fmt->height = compose->height;
 	}
 
 	return 0;
