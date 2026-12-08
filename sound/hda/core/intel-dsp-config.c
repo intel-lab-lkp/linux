@@ -678,9 +678,63 @@ static int snd_intel_dsp_check_soundwire(struct pci_dev *pci)
 }
 #endif
 
+/*
+ * Gauteng Education Dept MODEL-W3S laptops report PCI class 0x040300
+ * (HD Audio, no DSP) on the Apollo Lake audio controller ([8086:5a98])
+ * even though the Audio DSP (BAR 4), NHLT ACPI table, and I2S ESSX8336
+ * codec are enabled and no analog HDA codec is present.
+ */
+static const struct dmi_system_id dsp_pci_class_quirk_table[] = {
+	{
+		.ident = "Gauteng Education Dept W3S",
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "Gauteng Education Dept"),
+			DMI_MATCH(DMI_PRODUCT_NAME, "W3S"),
+		}
+	},
+	{}
+};
+
+/**
+ * snd_intel_dsp_check_pci_class - Check PCI class for Intel Audio DSP presence
+ * @pci: PCI device
+ *
+ * Return: effective PCI class (0x040100 or 0x040380) if DSP is present,
+ * -ENODEV if PCI class indicates legacy HDA only (0x040300), or
+ * -EINVAL for an unrecognized PCI class.
+ */
+int snd_intel_dsp_check_pci_class(struct pci_dev *pci)
+{
+	u32 class = pci->class;
+
+	if (pci->vendor == PCI_VENDOR_ID_INTEL &&
+	    pci->device == PCI_DEVICE_ID_INTEL_HDA_APL &&
+	    class == 0x040300 &&
+	    dmi_check_system(dsp_pci_class_quirk_table)) {
+		dev_info_once(&pci->dev, FW_BUG "Overriding PCI class 0x040300 -> 0x040100\n");
+		class = 0x040100;
+	}
+
+	/*
+	 * detect DSP by checking class/subclass/prog-id information
+	 * class=04 subclass 03 prog-if 00: no DSP, use legacy driver
+	 * class=04 subclass 01 prog-if 00: DSP is present
+	 *  (and may be required e.g. for DMIC or SSP support)
+	 * class=04 subclass 03 prog-if 80: use DSP or legacy mode
+	 */
+	if (class == 0x040300)
+		return -ENODEV;
+	if (class != 0x040100 && class != 0x040380)
+		return -EINVAL;
+
+	return class;
+}
+EXPORT_SYMBOL_GPL(snd_intel_dsp_check_pci_class);
+
 int snd_intel_dsp_driver_probe(struct pci_dev *pci)
 {
 	const struct config_entry *cfg;
+	int ret;
 
 	/* Intel vendor only */
 	if (pci->vendor != PCI_VENDOR_ID_INTEL)
@@ -703,21 +757,15 @@ int snd_intel_dsp_driver_probe(struct pci_dev *pci)
 	if (dsp_driver > 0 && dsp_driver <= SND_INTEL_DSP_DRIVER_LAST)
 		return dsp_driver;
 
-	/*
-	 * detect DSP by checking class/subclass/prog-id information
-	 * class=04 subclass 03 prog-if 00: no DSP, use legacy driver
-	 * class=04 subclass 01 prog-if 00: DSP is present
-	 *  (and may be required e.g. for DMIC or SSP support)
-	 * class=04 subclass 03 prog-if 80: use DSP or legacy mode
-	 */
-	if (pci->class == 0x040300)
+	ret = snd_intel_dsp_check_pci_class(pci);
+	if (ret == -ENODEV)
 		return SND_INTEL_DSP_DRIVER_LEGACY;
-	if (pci->class != 0x040100 && pci->class != 0x040380) {
+	if (ret < 0) {
 		dev_err(&pci->dev, "Unknown PCI class/subclass/prog-if information (0x%06x) found, selecting HDAudio legacy driver\n", pci->class);
 		return SND_INTEL_DSP_DRIVER_LEGACY;
 	}
 
-	dev_dbg(&pci->dev, "DSP detected with PCI class/subclass/prog-if info 0x%06x\n", pci->class);
+	dev_dbg(&pci->dev, "DSP detected with PCI class/subclass/prog-if info 0x%06x\n", ret);
 
 	/* find the configuration for the specific device */
 	cfg = snd_intel_dsp_find_config(pci, config_table, ARRAY_SIZE(config_table));
