@@ -23,6 +23,7 @@ extern void exit_fs(struct task_struct *);
 extern void set_fs_root(struct fs_struct *, const struct path *);
 extern void set_fs_pwd(struct fs_struct *, const struct path *);
 extern struct fs_struct *copy_fs_struct(struct fs_struct *);
+struct fs_struct *alloc_fs_struct(const struct path *root, int umask);
 extern void free_fs_struct(struct fs_struct *);
 extern int unshare_fs_struct(void);
 

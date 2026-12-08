@@ -119,16 +119,38 @@ void exit_fs(struct task_struct *tsk)
 	}
 }
 
-struct fs_struct *copy_fs_struct(struct fs_struct *old)
+static struct fs_struct *new_fs_struct(int umask)
 {
 	struct fs_struct *fs = kmem_cache_alloc(fs_cachep, GFP_KERNEL);
-	/* We don't need to lock fs - think why ;-) */
+
 	if (fs) {
 		fs->users = 1;
 		fs->in_exec = 0;
 		seqlock_init(&fs->seq);
-		fs->umask = old->umask;
+		fs->umask = umask;
+	}
+	return fs;
+}
 
+struct fs_struct *alloc_fs_struct(const struct path *root, int umask)
+{
+	struct fs_struct *fs = new_fs_struct(umask);
+
+	if (fs) {
+		fs->root = *root;
+		fs->pwd = *root;
+		path_get(&fs->root);
+		path_get(&fs->pwd);
+	}
+	return fs;
+}
+
+struct fs_struct *copy_fs_struct(struct fs_struct *old)
+{
+	struct fs_struct *fs = new_fs_struct(READ_ONCE(old->umask));
+
+	/* We don't need to lock fs - think why ;-) */
+	if (fs) {
 		read_seqlock_excl(&old->seq);
 		fs->root = old->root;
 		path_get(&fs->root);
