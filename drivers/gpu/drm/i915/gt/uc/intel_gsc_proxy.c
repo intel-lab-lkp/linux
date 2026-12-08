@@ -4,6 +4,7 @@
  */
 
 #include <linux/component.h>
+#include <linux/iopoll.h>
 
 #include <drm/intel/i915_component.h>
 #include <drm/intel/i915_gsc_proxy_mei_interface.h>
@@ -13,7 +14,6 @@
 
 #include "i915_drv.h"
 #include "i915_reg.h"
-#include "i915_wait_util.h"
 #include "intel_gsc_proxy.h"
 #include "intel_gsc_uc.h"
 #include "intel_gsc_uc_heci_cmd_submit.h"
@@ -129,6 +129,7 @@ static int proxy_send_to_gsc(struct intel_gsc_uc *gsc)
 	u64 addr_in = i915_ggtt_offset(gsc->proxy.vma);
 	u64 addr_out = addr_in + GSC_PROXY_BUFFER_SIZE;
 	u32 size = ((struct gsc_proxy_msg *)gsc->proxy.to_gsc)->header.message_size;
+	u32 reply;
 	int err;
 
 	/* the message must contain at least the gsc and proxy headers */
@@ -149,7 +150,8 @@ static int proxy_send_to_gsc(struct intel_gsc_uc *gsc)
 
 	if (!err) {
 		/* wait for the reply to show up */
-		err = wait_for(*marker != 0, 300);
+		err = poll_timeout_us(reply = READ_ONCE(*marker), reply != 0,
+				      1000, 300 * 1000, false);
 		if (err)
 			gt_err(gt, "Failed to get a proxy reply from gsc\n");
 	}
@@ -257,6 +259,7 @@ proxy_error:
 int intel_gsc_proxy_request_handler(struct intel_gsc_uc *gsc)
 {
 	struct intel_gt *gt = gsc_uc_to_gt(gsc);
+	bool bound;
 	int err;
 
 	if (!gsc->proxy.component_added)
@@ -265,7 +268,8 @@ int intel_gsc_proxy_request_handler(struct intel_gsc_uc *gsc)
 	assert_rpm_wakelock_held(gt->uncore->rpm);
 
 	/* when GSC is loaded, we can queue this before the component is bound */
-	err = wait_for(gsc->proxy.component, GSC_PROXY_INIT_TIMEOUT_MS);
+	err = poll_timeout_us(bound = gsc->proxy.component, bound, 1000,
+			      GSC_PROXY_INIT_TIMEOUT_MS * 1000, false);
 	if (err) {
 		gt_err(gt, "GSC proxy component didn't bind within the expected timeout\n");
 		return -EIO;
