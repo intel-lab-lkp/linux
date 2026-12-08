@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+config RV_MON_RB_HEAD
+	depends on RV
+	depends on RV_MON_TRACING
+	depends on RING_BUFFER
+	default y
+	select HA_MON_EVENTS_IMPLICIT
+	bool "rb_head monitor"
+	help
+	  Monitor to verify ring buffer head page transitions during
+	  rb_handle_head_page() updates.
+	  This monitor is part of the tracing monitors collection.
+
+	  For further information, see:
+	    Documentation/trace/rv/runtime-verification.rst

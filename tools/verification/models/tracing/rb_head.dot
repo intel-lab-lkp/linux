@@ -1,0 +1,15 @@
+digraph state_automaton {
+	"__init_head" [label = ""];
+	"__init_head" -> "head";
+	"head" [label = "head"];
+	"head" -> "update" [ label = "set_update" ];
+	"head_update" [label = "head_update"];
+	"head_update" -> "head" [ label = "set_head;committing == BASE && nr_update == 0 && nr_head_update == 1" ];
+	"head_update" -> "update" [ label = "set_update_nested;committing > BASE" ];
+	"update" [label = "update"];
+	"update" -> "update_head_update" [ label = "set_head_update" ];
+	"update_head_update" [label = "update_head_update"];
+	"update_head_update" -> "head_update" [ label = "clear_last_update;nr_update == 1 && nr_head_update == 1" ];
+	"update_head_update" -> "update" [ label = "set_update_nested;committing > BASE && nr_head_update >= 1" ];
+	"update_head_update" -> "update_head_update" [ label = "clear_head_update;nr_head_update > 1\nclear_update;nr_update > 0\nset_head_update" ];
+}

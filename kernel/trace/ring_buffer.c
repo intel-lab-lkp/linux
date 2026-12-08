@@ -39,6 +39,10 @@
 
 #include "trace.h"
 
+#define CREATE_TRACE_POINTS
+#include <trace/events/ring_buffer.h>
+#undef CREATE_TRACE_POINTS
+
 /*
  * The "absolute" timestamp in the buffer is only 59 bits.
  * If a clock has the 5 MSBs set, it needs to be saved and
@@ -1415,6 +1419,8 @@ rb_head_page_deactivate(struct ring_buffer_per_cpu *cpu_buffer)
 		rb_list_head_clear(hd);
 }
 
+static DEFINE_PER_CPU(local_t, rb_head_set_active);
+
 static int rb_head_page_set(struct ring_buffer_per_cpu *cpu_buffer,
 			    struct buffer_page *head,
 			    struct buffer_page *prev,
@@ -1428,8 +1434,31 @@ static int rb_head_page_set(struct ring_buffer_per_cpu *cpu_buffer,
 
 	val &= ~RB_FLAG_MASK;
 
-	ret = cmpxchg((unsigned long *)&list->next,
-		      val | old_flag, val | new_flag);
+	if (unlikely(__trace_rb_head_page_set_tp_enabled())) {
+		bool interrupted;
+		local_t *active;
+
+		/*
+		 * The tracepoint must always be paired with the cmpxchg.
+		 * Disable interrupts and mitigate NMIs and recursive tracing
+		 * with a counter.
+		 */
+		guard(irqsave)();
+		active = this_cpu_ptr(&rb_head_set_active);
+		interrupted = local_inc_return(active) > 1;
+
+		ret = cmpxchg((unsigned long *)&list->next,
+			      val | old_flag, val | new_flag);
+		if (ret == (val | old_flag))
+			trace_rb_head_page_set_tp(cpu_buffer, old_flag, new_flag,
+						  local_read(&cpu_buffer->committing),
+						  interrupted);
+		barrier();
+		local_dec(active);
+	} else {
+		ret = cmpxchg((unsigned long *)&list->next,
+			      val | old_flag, val | new_flag);
+	}
 
 	/* check if the reader took the page */
 	if ((ret & ~RB_FLAG_MASK) != val)
