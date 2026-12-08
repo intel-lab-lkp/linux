@@ -20,6 +20,23 @@
 #include "xe_sriov_printk.h"
 #include "xe_tile_sriov_pf_debugfs.h"
 
+static void emit_choice(struct drm_printer *p, int choice,
+			const char * const *array, unsigned int count)
+{
+	unsigned int n;
+
+	for (n = 0; n < count; n++) {
+		bool chosen = choice >= 0 && n == (unsigned int)choice;
+
+		drm_printf(p, "%s%s%s%s",
+			   n ? " " : "",
+			   chosen ? "[" : "",
+			   array[n],
+			   chosen ? "]" : "");
+	}
+	drm_puts(p, "\n");
+}
+
 /*
  *      /sys/kernel/debug/dri/BDF/
  *      ├── sriov		# d_inode->i_private = (xe_device*)
@@ -348,6 +365,70 @@ static const struct file_operations profiles_import_fops = {
 	.release	= profiles_import_release,
 };
 
+/*
+ *      /sys/kernel/debug/dri/BDF/
+ *      ├── sriov
+ *      :   ├── provisioning_mode	[auto] custom VGPU_1 VGPU_2
+ */
+
+static int provisioning_mode_show(struct seq_file *s, void *unused)
+{
+	struct drm_printer p = drm_seq_file_printer(s);
+	struct xe_device *xe = s->private;
+	const char **modes;
+	int count, active;
+
+	count = xe_sriov_pf_provision_query_modes(xe, &modes, &active);
+	if (count < 0)
+		return count;
+
+	emit_choice(&p, active, modes, count);
+	kfree(modes);
+	return 0;
+}
+
+static ssize_t provisioning_mode_write(struct file *file, const char __user *userbuf,
+				       size_t count, loff_t *ppos)
+{
+	struct dentry *dent = file_dentry(file);
+	struct xe_device *xe = extract_xe(dent);
+	char buf[XE_SRIOV_PF_PROFILE_NAME_SIZE + 1];
+	int ret;
+
+	if (*ppos)
+		return -ESPIPE;
+
+	/* don't let a truncated name match another profile */
+	if (count >= sizeof(buf))
+		return -EINVAL;
+
+	ret = simple_write_to_buffer(buf, sizeof(buf) - 1, ppos, userbuf, count);
+	if (ret < 0)
+		return ret;
+	if (ret != count)
+		return -EFAULT;
+	buf[ret] = '\0';
+
+	guard(xe_pm_runtime)(xe);
+
+	ret = xe_sriov_pf_wait_ready(xe);
+	if (ret)
+		return ret;
+
+	if (sysfs_streq("", buf))
+		ret = -EINVAL;
+	else if (sysfs_streq("auto", buf))
+		ret = xe_sriov_pf_provision_set_mode(xe, XE_SRIOV_PROVISIONING_MODE_AUTO);
+	else if (sysfs_streq("custom", buf))
+		ret = xe_sriov_pf_provision_set_custom_mode(xe);
+	else
+		ret = xe_sriov_pf_reconfigure(xe, buf);
+
+	return ret ?: count;
+}
+
+DEFINE_SHOW_STORE_ATTRIBUTE(provisioning_mode);
+
 static void pf_populate_root(struct xe_device *xe, struct dentry *dent)
 {
 	debugfs_create_file("restore_auto_provisioning", 0200, dent, xe,
@@ -357,6 +438,7 @@ static void pf_populate_root(struct xe_device *xe, struct dentry *dent)
 	debugfs_create_file("profiles_info", 0400, dent, xe, &profiles_info_fops);
 	/* the full debugfs proxy doesn't support the .flush, which does the import */
 	debugfs_create_file_unsafe("profiles_import", 0200, dent, xe, &profiles_import_fops);
+	debugfs_create_file("provisioning_mode", 0600, dent, xe, &provisioning_mode_fops);
 }
 
 static int simple_show(struct seq_file *m, void *data)
