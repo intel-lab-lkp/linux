@@ -4495,6 +4495,10 @@ static int _nfs4_proc_getattr(struct nfs_server *server, struct nfs_fh *fhandle,
 		case 0:
 			if (gdd_res.status != GDD4_OK)
 				break;
+			/* Attributes must be applied before the delegation is installed */
+			status = nfs_refresh_inode(inode, fattr);
+			if (status)
+				break;
 			nfs_inode_set_delegation(inode, current_cred(),
 						 FMODE_READ, &gdd_res.deleg, 0,
 						 NFS4_OPEN_DELEGATE_READ);
