@@ -403,6 +403,7 @@ static int queue_gso_packets(struct datapath *dp, struct sk_buff *skb,
 
 	/* Free all of the segments. */
 	skb_list_walk_safe(segs, skb, nskb) {
+		skb_mark_not_on_list(skb);
 		if (err)
 			kfree_skb(skb);
 		else
