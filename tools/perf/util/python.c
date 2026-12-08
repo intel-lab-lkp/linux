@@ -4257,6 +4257,8 @@ struct pyrf_session {
 	char *symfs;
 	bool inline_name;
 	bool show_kernel_path;
+	bool demangle;
+	bool demangle_kernel;
 	int max_stack;
 };
 
@@ -5023,21 +5025,24 @@ static PyObject *pyrf_session__new(PyTypeObject *type, PyObject *args, PyObject 
 	char *itrace_str = NULL;
 	char *vmlinux_str = NULL, *kallsyms_str = NULL, *symfs_str = NULL;
 	int inline_arg = -1, show_kernel_path_arg = -1, flag;
+	int demangle_arg = -1, demangle_kernel_arg = -1;
 	PyObject *max_stack_obj = NULL;
 	long max_stack_arg = -1;
 	static char *kwlist[] = { "data", "sample", "stat", "context_switch",
 				  "call_return", "itrace", "vmlinux", "kallsyms",
 				  "symfs", "inline", "show_kernel_path",
-				  "max_stack", NULL };
+				  "demangle", "demangle_kernel", "max_stack",
+				  NULL };
 	struct pyrf_session *psession;
 	struct perf_session *session;
 
-	if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O!|OOOOzzzzppO", kwlist,
+	if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O!|OOOOzzzzppppO", kwlist,
 					 &pyrf_data__type, &pdata,
 					 &sample, &stat, &context_switch,
 					 &call_return, &itrace_str,
 					 &vmlinux_str, &kallsyms_str, &symfs_str,
 					 &inline_arg, &show_kernel_path_arg,
+					 &demangle_arg, &demangle_kernel_arg,
 					 &max_stack_obj))
 		return NULL;
 
@@ -5075,6 +5080,8 @@ static PyObject *pyrf_session__new(PyTypeObject *type, PyObject *args, PyObject 
 	psession->symfs = NULL;
 	psession->inline_name = false;
 	psession->show_kernel_path = true;
+	psession->demangle = true;
+	psession->demangle_kernel = false;
 	psession->max_stack = PERF_MAX_STACK_DEPTH;
 	psession->pdata = NULL;
 	memset(&psession->itrace_opts, 0, sizeof(psession->itrace_opts));
@@ -5202,6 +5209,16 @@ static PyObject *pyrf_session__new(PyTypeObject *type, PyObject *args, PyObject 
 	if (flag < 0)
 		goto err_out;
 	psession->show_kernel_path = flag;
+	flag = demangle_arg >= 0 ? demangle_arg :
+		pyrf_getenv_bool("PERF_SYMBOL_DEMANGLE", psession->demangle);
+	if (flag < 0)
+		goto err_out;
+	psession->demangle = flag;
+	flag = demangle_kernel_arg >= 0 ? demangle_kernel_arg :
+		pyrf_getenv_bool("PERF_SYMBOL_DEMANGLE_KERNEL", psession->demangle_kernel);
+	if (flag < 0)
+		goto err_out;
+	psession->demangle_kernel = flag;
 
 	if (max_stack_arg >= 0)
 		psession->max_stack = max_stack_arg;
@@ -5228,6 +5245,8 @@ static PyObject *pyrf_session__new(PyTypeObject *type, PyObject *args, PyObject 
 	symbol_conf.use_callchain = true;
 	symbol_conf.inline_name = psession->inline_name;
 	symbol_conf.show_kernel_path = psession->show_kernel_path;
+	symbol_conf.demangle = psession->demangle;
+	symbol_conf.demangle_kernel = psession->demangle_kernel;
 	pyrf_max_stack = psession->max_stack;
 
 	/* Reading the header of a pipe may block, let other python threads run. */
@@ -5301,6 +5320,8 @@ static PyObject *pyrf_session__find_thread_events(struct pyrf_session *psession)
 	symbol_conf.symfs = psession->symfs ?: "";
 	symbol_conf.inline_name = psession->inline_name;
 	symbol_conf.show_kernel_path = psession->show_kernel_path;
+	symbol_conf.demangle = psession->demangle;
+	symbol_conf.demangle_kernel = psession->demangle_kernel;
 	pyrf_max_stack = psession->max_stack;
 
 	psession->callback_raised = false;
