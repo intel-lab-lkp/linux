@@ -11,6 +11,8 @@
 
 #define pr_fmt(fmt) "AF_XDP: %s: " fmt, __func__
 
+#include <linux/if_arp.h>
+#include <linux/if_vlan.h>
 #include <linux/if_xdp.h>
 #include <linux/init.h>
 #include <linux/sched/mm.h>
@@ -22,6 +24,7 @@
 #include <linux/net.h>
 #include <linux/netdevice.h>
 #include <linux/rculist.h>
+#include <linux/udp.h>
 #include <linux/uio.h>
 #include <linux/vmalloc.h>
 
@@ -31,6 +34,7 @@
 #include <net/netdev_lock.h>
 #include <net/netdev_rx_queue.h>
 #include <net/xdp.h>
+#include <net/xsk_tx_uso.h>
 
 #include "../core/dev.h"
 
@@ -931,7 +935,9 @@ static int xsk_skb_init_misc(struct sk_buff *skb, struct xdp_sock *xs,
 {
 	int err;
 
-	skb_reset_network_header(skb);
+	/* A USO request has set the network header to its IP header. */
+	if (!skb_is_gso(skb))
+		skb_reset_network_header(skb);
 
 	err = xsk_skb_destructor_set_addr(skb, addr);
 	if (unlikely(err))
@@ -971,28 +977,97 @@ static void xsk_drop_skb(struct sk_buff *skb)
 	xs->skb = NULL;
 }
 
+static int xsk_skb_uso(struct sk_buff *skb)
+{
+	struct xsk_tx_uso_info uso = {
+		.metadata.request = {
+			.segment_size = skb_shinfo(skb)->gso_size,
+			.csum_start = skb_transport_offset(skb),
+			.network_offset = skb_network_offset(skb),
+		},
+		.header_len = skb_transport_offset(skb) + sizeof(struct udphdr),
+		.len = skb->len,
+	};
+	int depth, err;
+
+	/* Best effort: a bond or team device can change type while the pool
+	 * is bound, also after this check.
+	 */
+	if (READ_ONCE(skb->dev->type) != ARPHRD_ETHER)
+		return -EINVAL;
+	if (!pskb_may_pull(skb, uso.header_len))
+		return -ENOMEM;
+
+	err = xsk_tx_uso_validate(skb->data, &uso, READ_ONCE(skb->dev->mtu));
+	if (err)
+		return err;
+
+	skb_reset_mac_header(skb);
+	skb->protocol = eth_hdr(skb)->h_proto;
+	/* skb drivers find L3 through the EtherType and VLAN tags. Parse them
+	 * from the end of the Ethernet header, not from network_offset.
+	 */
+	skb->mac_len = ETH_HLEN;
+	if (__vlan_get_protocol(skb, skb->protocol, &depth) != uso.protocol ||
+	    depth != skb_network_offset(skb))
+		return -EINVAL;
+	skb_reset_mac_len(skb);
+	if (uso.gso_segs == 1) {
+		skb_gso_reset(skb);
+		return 0;
+	}
+
+	skb_shinfo(skb)->gso_segs = uso.gso_segs;
+	if (netif_needs_gso(skb, netif_skb_features(skb)))
+		return -EOPNOTSUPP;
+
+	return 0;
+}
+
+/* Return -EOVERFLOW for an invalid USO request, so that the packet is dropped,
+ * and -EINVAL for other invalid metadata, which is returned to user space.
+ */
 static int xsk_skb_metadata(struct sk_buff *skb, void *buffer,
 			    struct xdp_desc *desc, struct xsk_buff_pool *pool,
 			    u32 hr)
 {
-	struct xsk_tx_metadata *meta = NULL;
-	u16 csum_start, csum_offset;
+	struct xsk_tx_metadata *umeta, meta = {};
 	u64 flags;
 
 	if (unlikely(pool->tx_metadata_len == 0))
 		return -EINVAL;
 
-	meta = buffer - pool->tx_metadata_len;
-	if (unlikely(!xsk_buff_valid_tx_metadata(pool, meta, &flags)))
-		return -EINVAL;
+	/* Read the metadata once, as user space can change it at any time. */
+	umeta = buffer - pool->tx_metadata_len;
+	memcpy(&meta, umeta, min_t(u32, pool->tx_metadata_len, sizeof(meta)));
+	if (unlikely(!xsk_buff_valid_tx_metadata(pool, &meta, &flags)))
+		return flags & XDP_TXMD_FLAGS_USO ? -EOVERFLOW : -EINVAL;
+
+	if (flags & XDP_TXMD_FLAGS_USO) {
+		u16 size = meta.request.segment_size;
+		u16 nhoff = meta.request.network_offset;
+		u16 thoff = meta.request.csum_start;
+
+		if (!xsk_tx_uso_flags_valid(flags) ||
+		    !size || size == GSO_BY_FRAGS ||
+		    nhoff < ETH_HLEN || thoff <= nhoff ||
+		    thoff + sizeof(struct udphdr) > desc->len ||
+		    meta.request.csum_offset != offsetof(struct udphdr, check) ||
+		    hr + thoff >= U16_MAX)
+			return -EOVERFLOW;
+
+		skb_set_network_header(skb, nhoff);
+		skb_set_transport_header(skb, thoff);
+		skb_shinfo(skb)->gso_size = size;
+		skb_shinfo(skb)->gso_type = SKB_GSO_UDP_L4;
+	}
 
 	if (flags & XDP_TXMD_FLAGS_CHECKSUM) {
-		csum_start = READ_ONCE(meta->request.csum_start);
-		csum_offset = READ_ONCE(meta->request.csum_offset);
+		u16 csum_start = meta.request.csum_start;
+		u16 csum_offset = meta.request.csum_offset;
 
-		if (unlikely(csum_start + csum_offset +
-			     sizeof(__sum16) > desc->len ||
-			     hr + csum_start >= U16_MAX))
+		if (unlikely(csum_start + csum_offset + sizeof(__sum16) >
+			     desc->len || hr + csum_start >= U16_MAX))
 			return -EINVAL;
 
 		skb->csum_start = hr + csum_start;
@@ -1001,10 +1076,10 @@ static int xsk_skb_metadata(struct sk_buff *skb, void *buffer,
 	}
 
 	if (flags & XDP_TXMD_FLAGS_LAUNCH_TIME)
-		skb->skb_mstamp_ns = READ_ONCE(meta->request.launch_time);
+		skb->skb_mstamp_ns = meta.request.launch_time;
 	if (!(flags & XDP_TXMD_FLAGS_TIMESTAMP))
-		meta = NULL;
-	xsk_tx_metadata_to_compl(meta, &skb_shinfo(skb)->xsk_meta);
+		umeta = NULL;
+	xsk_tx_metadata_to_compl(umeta, &skb_shinfo(skb)->xsk_meta);
 
 	return 0;
 }
@@ -1094,6 +1169,10 @@ static struct sk_buff *xsk_build_skb_zerocopy(struct xdp_sock *xs,
 	return skb;
 }
 
+/* On -EOVERFLOW, the packet was dropped and its descriptors were consumed and
+ * completed as invalid. Other errors leave the descriptor on the Tx ring for
+ * the application to retry.
+ */
 static struct sk_buff *xsk_build_skb(struct xdp_sock *xs,
 				     struct xdp_desc *desc)
 {
@@ -1182,13 +1261,17 @@ free_err:
 	if (skb && !xs->skb)
 		kfree_skb(skb);
 
+	/* Too many descriptors and invalid USO requests drop the packet. Only
+	 * the latter can fail on the first descriptor, which is completed
+	 * here. Other errors are returned so that the application can retry.
+	 */
 	if (err == -EOVERFLOW) {
 		if (xs->skb) {
 			/* Drop the packet */
 			xsk_inc_num_desc(xs->skb);
 			xsk_drop_skb(xs->skb);
 		} else {
-			xsk_cq_cancel_locked(xs->pool, 1);
+			xsk_cq_submit_addr_single_locked(xs->pool, desc);
 			xs->tx->invalid_descs++;
 		}
 		xskq_cons_release(xs->tx);
@@ -1263,6 +1346,28 @@ static int __xsk_generic_xmit(struct sock *sk)
 		if (xp_mb_desc(&desc)) {
 			xs->skb = skb;
 			continue;
+		}
+
+		if (skb_shinfo(skb)->gso_type & SKB_GSO_UDP_L4) {
+			err = xsk_skb_uso(skb);
+			/* Descriptors already released to user space may be
+			 * reused, so the packet can only be put back if none
+			 * of them has been released. Otherwise it is dropped.
+			 */
+			if (err == -ENOMEM &&
+			    xskq_cons_nb_unreleased(xs->tx) >=
+			    xsk_get_num_desc(skb)) {
+				/* Tell user-space to retry the send */
+				xskq_cons_cancel_n(xs->tx, xsk_get_num_desc(skb));
+				xsk_consume_skb(skb);
+				err = -EAGAIN;
+				goto out;
+			}
+			if (err) {
+				xsk_drop_skb(skb);
+				err = 0;
+				continue;
+			}
 		}
 
 		err = xsk_skb_sw_csum(skb, xs->pool);
