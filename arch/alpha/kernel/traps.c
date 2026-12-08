@@ -215,6 +215,9 @@ do_entArith(unsigned long summary, unsigned long write_mask,
 	irqentry_exit(regs, state);
 }
 
+/* What handle_entIF() overwrites an unimplemented CALL_PAL WTINT with. */
+#define WTINT_EMULATED	0x47e01400	/* mov 0,$0 */
+
 static void
 handle_entIF(unsigned long type, struct pt_regs *regs)
 {
@@ -235,8 +238,16 @@ handle_entIF(unsigned long type, struct pt_regs *regs)
 			   the insn.  */
 			unsigned int *pinsn
 			  = (unsigned int *) regs->pc - 1;
-			if (*pinsn == PAL_wtint) {
-				*pinsn = 0x47e01400; /* mov 0,$0 */
+			unsigned int insn = READ_ONCE(*pinsn);
+
+			/*
+			 * Another CPU may have overwritten it already, after
+			 * this one fetched the CALL_PAL: its IMB flushed only
+			 * its own Icache.
+			 */
+			if (insn == PAL_wtint || insn == WTINT_EMULATED) {
+				if (insn == PAL_wtint)
+					WRITE_ONCE(*pinsn, WTINT_EMULATED);
 				imb();
 				regs->r0 = 0;
 				return;
