@@ -159,7 +159,8 @@ In both modes, requests that produce more than one datagram also need
 ``tx-udp-segmentation`` to be enabled on the device. In zero-copy mode, a
 packet may use at most ``xdp-zc-max-segs`` descriptors, as reported through
 the netdev netlink interface, and the headers through UDP may be at most
-256 bytes long. Drivers may have further limits.
+256 bytes long. Drivers may have further limits. For example, ice allows at
+most eight buffers per output datagram, counting the copied header.
 
 A request that exceeds the device's GSO limits, ``gso_max_segs`` and
 ``gso_max_size`` or ``gso_ipv4_max_size`` as set with ``ip link``, is
@@ -265,7 +266,13 @@ Query the ``xsk-features`` attribute in
 also switched by the device's ``tx-udp-segmentation`` feature, subject to
 the limits described in the UDP Segmentation section. A driver may also be
 unable to offer USO in some configurations and then ignores USO requests,
-as drivers without ``tx-uso-zc`` do.
+as drivers without ``tx-uso-zc`` do. ice does so when it has fewer XDP Tx
+rings than CPUs, as queues then share XDP Tx rings, when its Tx ring is too
+small for a maximum-size USO packet with the UMEM chunk size, and when it
+cannot allocate its header buffers while reconfiguring a ring with a bound
+socket. The last two are reported in the kernel log. If the header buffers
+cannot be allocated at bind time, the zero-copy bind fails instead, and a
+bind without ``XDP_ZEROCOPY`` falls back to copy mode.
 
 See ``tools/net/ynl/samples/netdev.c`` on how to query this information.
 
