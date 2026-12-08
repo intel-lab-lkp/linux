@@ -790,7 +790,6 @@ void nfs4_init_sequence(struct nfs_client *clp,
 	args->sa_privileged = privileged;
 
 	res->sr_slot = NULL;
-	res->sr_slot_ops = clp->cl_mvops->sequence_slot_ops;
 }
 
 static void nfs41_release_slot(struct nfs4_slot *slot)
@@ -1080,6 +1079,9 @@ int nfs4_setup_sequence(struct nfs_client *client,
 	struct nfs4_session *session = nfs4_get_session(client);
 	struct nfs4_slot_table *tbl  = client->cl_slot_tbl;
 	struct nfs4_slot *slot;
+
+	/* The slot is taken from this client, also if the task sleeps for it */
+	res->sr_slot_ops = client->cl_mvops->sequence_slot_ops;
 
 	/* slot already allocated? */
 	if (res->sr_slot != NULL)
@@ -2407,7 +2409,7 @@ static void nfs4_open_confirm_done(struct rpc_task *task, void *calldata)
 {
 	struct nfs4_opendata *data = calldata;
 
-	data->c_res.seq_res.sr_slot_ops->done(task, &data->c_res.seq_res);
+	nfs4_sequence_done(task, &data->c_res.seq_res);
 
 	data->rpc_status = task->tk_status;
 	if (data->rpc_status == 0) {
