@@ -876,25 +876,43 @@ static int pkt_stream_generate_custom(struct test_spec *test, struct pkt *pkts, 
 	return 0;
 }
 
-static void pkt_print_data(u32 *data, u32 cnt)
+/* Read a payload word, which a received segment need not keep aligned. */
+static u32 payload_word(const void *data)
+{
+	u32 word;
+
+	memcpy(&word, data, sizeof(word));
+	return ntohl(word);
+}
+
+/* UDP payload offset of the first payload word at or after UDP payload
+ * offset off. The payload of a packet starts with PKT_HDR_PAD zero bytes.
+ */
+static u32 first_word_offset(u32 off)
+{
+	if (off <= PKT_HDR_PAD)
+		return PKT_HDR_PAD;
+	return PKT_HDR_PAD + ALIGN(off - PKT_HDR_PAD, sizeof(u32));
+}
+
+static void pkt_print_data(const void *data, u32 cnt)
 {
 	u32 i;
 
 	for (i = 0; i < cnt; i++) {
-		u32 seqnum, pkt_nb;
+		u32 word = payload_word(data + i * sizeof(u32));
 
-		seqnum = ntohl(*data) & 0xffff;
-		pkt_nb = ntohl(*data) >> 16;
-		ksft_print_msg("%u:%u ", pkt_nb, seqnum);
-		data++;
+		ksft_print_msg("%u:%u ", word >> 16, word & 0xffff);
 	}
 }
 
-/* With eth_header, len counts the bytes after the test header. */
-static void pkt_dump(void *pkt, u32 len, bool eth_header)
+/* Dump the MAC addresses of pkt with eth_header, and the payload words in
+ * the len bytes at data.
+ */
+static void pkt_dump(void *pkt, bool eth_header, const void *data, u32 len)
 {
 	struct ethhdr *ethhdr = pkt;
-	u32 i, words, *data;
+	u32 i, words;
 
 	if (eth_header) {
 		/*extract L2 frame */
@@ -905,10 +923,6 @@ static void pkt_dump(void *pkt, u32 len, bool eth_header)
 		ksft_print_msg("\nDEBUG>> L2: src mac: ");
 		for (i = 0; i < ETH_ALEN; i++)
 			ksft_print_msg("%02X", ethhdr->h_source[i]);
-
-		data = pkt + PKT_HDR_SIZE;
-	} else {
-		data = pkt;
 	}
 
 	/*extract L5 frame */
@@ -918,7 +932,7 @@ static void pkt_dump(void *pkt, u32 len, bool eth_header)
 	ksft_print_msg("....");
 	if (words > PKT_DUMP_NB_TO_PRINT) {
 		ksft_print_msg("\n.... ");
-		pkt_print_data(data + words - PKT_DUMP_NB_TO_PRINT,
+		pkt_print_data(data + (words - PKT_DUMP_NB_TO_PRINT) * sizeof(u32),
 			       PKT_DUMP_NB_TO_PRINT);
 	}
 	ksft_print_msg("\n---------------------------------------\n");
@@ -965,12 +979,18 @@ static bool is_adjust_tail_supported(struct xsk_xdp_progs *skel_rx)
 	return skel_rx->bss->adjust_value != -EOPNOTSUPP;
 }
 
-static bool is_frag_valid(struct xsk_umem_info *umem, u64 addr, u32 len, u32 expected_pkt_nb,
-			  u32 bytes_processed)
+/* Check the first and last payload word of a frag of pkt. The UDP payload of
+ * a received packet starts at UDP payload offset pkt->payload_off of the sent
+ * packet, which is not 0 for a segment of a USO request.
+ */
+static bool is_frag_valid(struct xsk_umem_info *umem, u64 addr, u32 len,
+			  const struct pkt *pkt, u32 bytes_processed)
 {
-	u32 seqnum, pkt_nb, *pkt_data, words_to_end, expected_seqnum;
+	u32 udp_hdr_end = PKT_HDR_SIZE - PKT_HDR_PAD, off, first, last, word;
+	u32 plen = len;
 	void *data = xsk_umem__get_data(umem->buffer, addr);
 	u64 umem_sz = umem_size(umem);
+	void *udp_data = data;
 
 	if (addr >= umem_sz || addr + len > umem_sz) {
 		ksft_print_msg("Frag invalid addr: %llx len: %u\n",
@@ -982,59 +1002,68 @@ static bool is_frag_valid(struct xsk_umem_info *umem, u64 addr, u32 len, u32 exp
 			       (unsigned long long)addr, len);
 		return false;
 	}
-	if (len < (bytes_processed ? 0 : PKT_HDR_SIZE) + sizeof(*pkt_data)) {
-		ksft_print_msg("Frag too short addr: %llx len: %u\n",
-			       (unsigned long long)addr, len);
-		return false;
-	}
 
-	pkt_data = data;
+	/* Offsets from here on are into the UDP payload of the sent packet. */
 	if (!bytes_processed) {
-		pkt_data += PKT_HDR_SIZE / sizeof(*pkt_data);
-		len -= PKT_HDR_SIZE;
+		if (len < udp_hdr_end)
+			goto too_short;
+		udp_data += udp_hdr_end;
+		plen -= udp_hdr_end;
+		off = pkt->payload_off;
 	} else {
-		bytes_processed -= PKT_HDR_SIZE;
+		off = pkt->payload_off + bytes_processed - udp_hdr_end;
 	}
+	first = first_word_offset(off);
+	if (first + sizeof(word) > off + plen)
+		goto too_short;
+	last = PKT_HDR_PAD + ALIGN_DOWN(off + plen - PKT_HDR_PAD, sizeof(word)) -
+	       sizeof(word);
 
-	expected_seqnum = bytes_processed / sizeof(*pkt_data);
-	seqnum = ntohl(*pkt_data) & 0xffff;
-	pkt_nb = ntohl(*pkt_data) >> 16;
-
-	if (expected_pkt_nb != pkt_nb) {
+	word = payload_word(udp_data + first - off);
+	if (word >> 16 != pkt->pkt_nb) {
 		ksft_print_msg("[%s] expected pkt_nb [%u], got pkt_nb [%u]\n",
-			       __func__, expected_pkt_nb, pkt_nb);
+			       __func__, pkt->pkt_nb, word >> 16);
 		goto error;
 	}
-	if (expected_seqnum != seqnum) {
-		ksft_print_msg("[%s] expected seqnum at start [%u], got seqnum [%u]\n",
-			       __func__, expected_seqnum, seqnum);
+	if ((word & 0xffff) != (first - PKT_HDR_PAD) / sizeof(word)) {
+		ksft_print_msg("[%s] expected seqnum at start [%zu], got seqnum [%u]\n",
+			       __func__, (first - PKT_HDR_PAD) / sizeof(word),
+			       word & 0xffff);
 		goto error;
 	}
 
-	words_to_end = len / sizeof(*pkt_data) - 1;
-	pkt_data += words_to_end;
-	seqnum = ntohl(*pkt_data) & 0xffff;
-	expected_seqnum += words_to_end;
-	if (expected_seqnum != seqnum) {
-		ksft_print_msg("[%s] expected seqnum at end [%u], got seqnum [%u]\n",
-			       __func__, expected_seqnum, seqnum);
+	word = payload_word(udp_data + last - off);
+	if ((word & 0xffff) != (last - PKT_HDR_PAD) / sizeof(word)) {
+		ksft_print_msg("[%s] expected seqnum at end [%zu], got seqnum [%u]\n",
+			       __func__, (last - PKT_HDR_PAD) / sizeof(word),
+			       word & 0xffff);
 		goto error;
 	}
 
 	return true;
 
+too_short:
+	ksft_print_msg("Frag too short addr: %llx len: %u\n",
+		       (unsigned long long)addr, len);
+	return false;
 error:
-	pkt_dump(data, len, !bytes_processed);
+	pkt_dump(data, !bytes_processed, udp_data + first - off, off + plen - first);
 	return false;
 }
 
 static bool is_pkt_valid(struct pkt *pkt, void *buffer, u64 addr, u32 frag_len, u32 len)
 {
 	if (pkt->len != len) {
+		void *data = xsk_umem__get_data(buffer, addr);
+		u32 udp_hdr_end = PKT_HDR_SIZE - PKT_HDR_PAD;
+		u32 first = first_word_offset(pkt->payload_off);
+
 		ksft_print_msg("[%s] expected packet length [%d], got length [%d]\n",
 			       __func__, pkt->len, len);
 		/* Only the first fragment, which holds the header, is at addr. */
-		pkt_dump(xsk_umem__get_data(buffer, addr), frag_len - PKT_HDR_SIZE, true);
+		if (frag_len >= udp_hdr_end + first - pkt->payload_off)
+			pkt_dump(data, true, data + udp_hdr_end + first - pkt->payload_off,
+				 frag_len - udp_hdr_end - (first - pkt->payload_off));
 		return false;
 	}
 
@@ -1204,7 +1233,7 @@ static int __receive_pkts(struct test_spec *test, struct xsk_socket_info *xsk)
 		print_verbose("Rx: addr: %lx len: %u options: %u pkt_nb: %u valid: %u\n",
 			      addr, desc->len, desc->options, pkt->pkt_nb, pkt->valid);
 
-		if (!is_frag_valid(umem, addr, desc->len, pkt->pkt_nb, pkt_len) ||
+		if (!is_frag_valid(umem, addr, desc->len, pkt, pkt_len) ||
 		    !is_offset_correct(umem, pkt, addr) || (ifobj->use_metadata &&
 		    !is_metadata_correct(pkt, umem->buffer, addr)))
 			return TEST_FAILURE;

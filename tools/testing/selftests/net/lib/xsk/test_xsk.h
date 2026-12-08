@@ -201,6 +201,10 @@ struct pkt {
 	u32 pkt_nb;
 	bool valid;
 	u16 options;
+	/* Offset into the UDP payload of the sent packet at which the UDP
+	 * payload of a received packet starts, 0 but for USO segments.
+	 */
+	u32 payload_off;
 };
 
 struct pkt_stream {
