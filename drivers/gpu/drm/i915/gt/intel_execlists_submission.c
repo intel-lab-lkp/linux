@@ -108,6 +108,7 @@
  */
 
 #include <linux/interrupt.h>
+#include <linux/iopoll.h>
 #include <linux/string_helpers.h>
 
 #include <drm/drm_print.h>
@@ -119,7 +120,6 @@
 #include "i915_timer_util.h"
 #include "i915_trace.h"
 #include "i915_vgpu.h"
-#include "i915_wait_util.h"
 #include "intel_breadcrumbs.h"
 #include "intel_context.h"
 #include "intel_engine_heartbeat.h"
@@ -1742,6 +1742,7 @@ static noinline u64
 wa_csb_read(const struct intel_engine_cs *engine, u64 * const csb)
 {
 	u64 entry;
+	int ret;
 
 	/*
 	 * Reading from the HWSP has one particular advantage: we can detect
@@ -1753,7 +1754,9 @@ wa_csb_read(const struct intel_engine_cs *engine, u64 * const csb)
 	 * tgl,dg1:HSDES#22011327657
 	 */
 	preempt_disable();
-	if (wait_for_atomic_us((entry = READ_ONCE(*csb)) != -1, 10)) {
+	ret = poll_timeout_us_atomic(entry = READ_ONCE(*csb), entry != -1,
+				     1, 10, false);
+	if (ret) {
 		int idx = csb - engine->execlists.csb_status;
 		int status;
 

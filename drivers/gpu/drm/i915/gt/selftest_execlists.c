@@ -3,6 +3,7 @@
  * Copyright © 2018 Intel Corporation
  */
 
+#include <linux/iopoll.h>
 #include <linux/prime_numbers.h>
 
 #include <drm/drm_print.h>
@@ -1533,7 +1534,7 @@ static int live_busywait_preempt(void *arg)
 	struct drm_i915_gem_object *obj;
 	struct i915_vma *vma;
 	enum intel_engine_id id;
-	u32 *map;
+	u32 *map, val;
 	int err;
 
 	/*
@@ -1639,7 +1640,8 @@ static int live_busywait_preempt(void *arg)
 		i915_request_get(lo);
 		i915_request_add(lo);
 
-		if (wait_for(READ_ONCE(*map), 10)) {
+		if (poll_timeout_us(val = READ_ONCE(*map), val,
+				    100, 10 * 1000, false)) {
 			i915_request_put(lo);
 			err = -ETIMEDOUT;
 			goto err_vma;
