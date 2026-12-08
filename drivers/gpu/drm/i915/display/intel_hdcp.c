@@ -2745,13 +2745,30 @@ void intel_hdcp_cleanup(struct intel_connector *connector)
 	mutex_unlock(&hdcp->mutex);
 }
 
-void intel_hdcp_atomic_check(struct drm_atomic_commit *state,
-			     struct drm_connector *connector,
-			     struct drm_connector_state *old_state,
-			     struct drm_connector_state *new_state)
+static bool intel_hdcp_type1_possible(struct intel_connector *connector)
 {
+	struct intel_hdcp *hdcp = &connector->hdcp;
+
+	if (!hdcp->hdcp2_supported)
+		return false;
+
+	if (hdcp->sink_capability == INTEL_HDCP_SINK_HDCP1)
+		return false;
+
+	return true;
+}
+
+int intel_hdcp_atomic_check(struct drm_atomic_commit *state,
+			    struct drm_connector *_connector,
+			    struct drm_connector_state *old_state,
+			    struct drm_connector_state *new_state)
+{
+	struct intel_connector *connector = to_intel_connector(_connector);
+	struct intel_display *display = to_intel_display(connector);
 	u64 old_cp = old_state->content_protection;
 	u64 new_cp = new_state->content_protection;
+	u64 old_ct = old_state->hdcp_content_type;
+	u64 new_ct = new_state->hdcp_content_type;
 	struct drm_crtc_state *crtc_state;
 
 	if (!new_state->crtc) {
@@ -2762,7 +2779,17 @@ void intel_hdcp_atomic_check(struct drm_atomic_commit *state,
 		if (old_cp == DRM_MODE_CONTENT_PROTECTION_ENABLED)
 			new_state->content_protection =
 				DRM_MODE_CONTENT_PROTECTION_DESIRED;
-		return;
+		return 0;
+	}
+
+	if ((old_ct != new_ct || old_cp != new_cp) &&
+	    new_cp != DRM_MODE_CONTENT_PROTECTION_UNDESIRED &&
+	    new_ct == DRM_MODE_HDCP_CONTENT_TYPE1 &&
+	    !intel_hdcp_type1_possible(connector)) {
+		drm_dbg_kms(display->drm,
+			    "[CONNECTOR:%d:%s] HDCP Type 1 is not possible\n",
+			    connector->base.base.id, connector->base.name);
+		return -EINVAL;
 	}
 
 	crtc_state = drm_atomic_get_new_crtc_state(state, new_state->crtc);
@@ -2786,10 +2813,12 @@ void intel_hdcp_atomic_check(struct drm_atomic_commit *state,
 	     new_cp == DRM_MODE_CONTENT_PROTECTION_ENABLED)) {
 		if (old_state->hdcp_content_type ==
 				new_state->hdcp_content_type)
-			return;
+			return 0;
 	}
 
 	crtc_state->mode_changed = true;
+
+	return 0;
 }
 
 /* Handles the CP_IRQ raised from the DP HDCP sink */
