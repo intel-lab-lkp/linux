@@ -32,7 +32,12 @@
 #include <linux/balloon.h>
 #include <linux/vmw_vmci_defs.h>
 #include <linux/vmw_vmci_api.h>
+
+#ifdef CONFIG_X86
 #include <asm/hypervisor.h>
+#elif defined(CONFIG_ARM64)
+#include <asm/vmware.h>
+#endif
 
 MODULE_AUTHOR("VMware, Inc.");
 MODULE_DESCRIPTION("VMware Memory Control (Balloon) Driver");
@@ -447,26 +452,53 @@ static inline void vmballoon_stats_page_add(struct vmballoon *b,
 		atomic64_add(val, &b->stats->page_stat[stat][size]);
 }
 
+#ifdef CONFIG_X86
+static inline unsigned long
+__vmballoon_call(unsigned long cmd, unsigned long arg1, unsigned long arg2,
+		 unsigned long *caps, unsigned long *result)
+{
+	unsigned long status, dummy2, dummy3;
+
+	asm volatile ("inl %%dx"
+		: "=a" (status), "=c" (*caps), "=d" (dummy2),
+		  "=b" (*result), "=S" (dummy3)
+		: "0" (VMW_BALLOON_HV_MAGIC), "1" (cmd),
+		  "2" (VMW_BALLOON_HV_PORT), "3" (arg1), "4" (arg2)
+		: "memory");
+
+	return status;
+}
+#elif defined(CONFIG_ARM64)
+static inline unsigned long
+__vmballoon_call(unsigned long cmd, unsigned long arg1, unsigned long arg2,
+		 unsigned long *caps, unsigned long *result)
+{
+	struct vmware_x86_regs regs = {
+		.ax = VMW_BALLOON_HV_MAGIC,
+		.bx = arg1,
+		.cx = (u32)cmd,
+		.dx = VMW_BALLOON_HV_PORT,
+		.si = arg2,
+	};
+
+	vmware_x86_inl(&regs);
+
+	*caps = (u32)regs.cx;
+	/* bx carries the full target when 64-bit targets are negotiated. */
+	*result = regs.bx;
+	return regs.ax;
+}
+#endif
+
 static inline unsigned long
 __vmballoon_cmd(struct vmballoon *b, unsigned long cmd, unsigned long arg1,
 		unsigned long arg2, unsigned long *result)
 {
-	unsigned long status, dummy1, dummy2, dummy3, local_result;
+	unsigned long status, dummy1, local_result;
 
 	vmballoon_stats_op_inc(b, cmd, VMW_BALLOON_OP_STAT);
 
-	asm volatile ("inl %%dx" :
-		"=a"(status),
-		"=c"(dummy1),
-		"=d"(dummy2),
-		"=b"(local_result),
-		"=S"(dummy3) :
-		"0"(VMW_BALLOON_HV_MAGIC),
-		"1"(cmd),
-		"2"(VMW_BALLOON_HV_PORT),
-		"3"(arg1),
-		"4"(arg2) :
-		"memory");
+	status = __vmballoon_call(cmd, arg1, arg2, &dummy1, &local_result);
 
 	/* update the result if needed */
 	if (result)
@@ -1809,6 +1841,15 @@ int vmballoon_migratepage(struct balloon_dev_info *b_dev_info,
 			  enum migrate_mode mode);
 #endif /* CONFIG_BALLOON_MIGRATION */
 
+static bool __init vmballoon_supported(void)
+{
+#ifdef CONFIG_X86
+	return hypervisor_is_type(X86_HYPER_VMWARE);
+#elif defined(CONFIG_ARM64)
+	return vmware_hypervisor_detected();
+#endif
+}
+
 static int __init vmballoon_init(void)
 {
 	int error;
@@ -1817,7 +1858,7 @@ static int __init vmballoon_init(void)
 	 * Check if we are running on VMware's hypervisor and bail out
 	 * if we are not.
 	 */
-	if (x86_hyper_type != X86_HYPER_VMWARE)
+	if (!vmballoon_supported())
 		return -ENODEV;
 
 	INIT_DELAYED_WORK(&balloon.dwork, vmballoon_work);

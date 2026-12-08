@@ -346,7 +346,8 @@ config DS1682
 
 config VMWARE_BALLOON
 	tristate "VMware Balloon Driver"
-	depends on VMWARE_VMCI && X86 && HYPERVISOR_GUEST
+	depends on VMWARE_VMCI
+	depends on (X86 && HYPERVISOR_GUEST) || (ARM64 && ARM64_4K_PAGES)
 	select BALLOON
 	help
 	  This is VMware physical memory management driver which acts
@@ -355,6 +356,9 @@ config VMWARE_BALLOON
 	  monitor, freeing up the underlying machine pages so they can
 	  be allocated to other guests. The balloon can also be deflated
 	  to allow the guest to use more physical memory.
+
+	  The balloon protocol works in 4 KiB pages, so on arm64 the
+	  driver requires a 4 KiB kernel page size.
 
 	  If unsure, say N.
 
