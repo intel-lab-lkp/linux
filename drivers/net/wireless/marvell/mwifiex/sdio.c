@@ -453,9 +453,9 @@ static const struct mwifiex_sdio_device mwifiex_sdio_sd8887 = {
 	.has_control_mask = false,
 	.can_dump_fw = false,
 	.can_auto_tdls = true,
-	.can_ext_scan = true,
+	.can_ext_scan = false,
 	.fw_ready_extra_delay = false,
-	.host_mlme = false,
+	.host_mlme = true,
 };
 
 static const struct mwifiex_sdio_device mwifiex_sdio_sd8987 = {
