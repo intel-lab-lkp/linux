@@ -215,11 +215,15 @@ static int iris_hfi_gen2_handle_session_info(struct iris_inst *inst,
 		break;
 	case HFI_INFO_HFI_FLAG_DRAIN_LAST:
 		info = "drain last flag";
-		ret = iris_inst_sub_state_change_drain_last(inst);
+		/* stale after an aborted drain: not an error of the session */
+		if (iris_inst_sub_state_change_drain_last(inst))
+			info = "stale drain last flag (dropped)";
 		break;
 	case HFI_INFO_HFI_FLAG_PSC_LAST:
 		info = "drc last flag";
-		ret = iris_inst_sub_state_change_drc_last(inst);
+		/* stale after an aborted source change: not an error */
+		if (iris_inst_sub_state_change_drc_last(inst))
+			info = "stale drc last flag (dropped)";
 		break;
 	default:
 		info = "unknown";
@@ -350,20 +354,29 @@ static int iris_hfi_gen2_handle_output_buffer(struct iris_inst *inst,
 {
 	struct v4l2_m2m_ctx *m2m_ctx = inst->m2m_ctx;
 	struct v4l2_m2m_buffer *m2m_buffer, *n;
+	u32 hfi_flags = hfi_buffer->flags;
 	struct iris_buffer *buf;
 	bool found = false;
-	int ret;
 
-	if (hfi_buffer->flags & HFI_BUF_FW_FLAG_LAST) {
-		ret = iris_inst_sub_state_change_drain_last(inst);
-		if (ret)
-			return ret;
+	/*
+	 * A LAST flag that no longer matches the state (the drain or source
+	 * change was aborted by restarting OUTPUT) is dropped, but the buffer
+	 * is still returned: bailing out here would leave it queued forever.
+	 * A flag for a LAST already announced by a session info packet is
+	 * kept.
+	 */
+	if (hfi_flags & HFI_BUF_FW_FLAG_LAST &&
+	    !(inst->sub_state & IRIS_INST_SUB_DRAIN_LAST) &&
+	    iris_inst_sub_state_change_drain_last(inst)) {
+		dev_dbg(inst->core->dev, "stale drain last flag dropped\n");
+		hfi_flags &= ~HFI_BUF_FW_FLAG_LAST;
 	}
 
-	if (hfi_buffer->flags & HFI_BUF_FW_FLAG_PSC_LAST) {
-		ret = iris_inst_sub_state_change_drc_last(inst);
-		if (ret)
-			return ret;
+	if (hfi_flags & HFI_BUF_FW_FLAG_PSC_LAST &&
+	    !(inst->sub_state & IRIS_INST_SUB_DRC_LAST) &&
+	    iris_inst_sub_state_change_drc_last(inst)) {
+		dev_dbg(inst->core->dev, "stale drc last flag dropped\n");
+		hfi_flags &= ~HFI_BUF_FW_FLAG_PSC_LAST;
 	}
 
 	v4l2_m2m_for_each_dst_buf_safe(m2m_ctx, m2m_buffer, n) {
@@ -388,10 +401,10 @@ static int iris_hfi_gen2_handle_output_buffer(struct iris_inst *inst,
 	buf->attr &= ~BUF_ATTR_QUEUED;
 	buf->attr |= BUF_ATTR_DEQUEUED;
 
-	buf->flags = iris_hfi_gen2_get_driver_buffer_flags(inst, hfi_buffer->flags);
+	buf->flags = iris_hfi_gen2_get_driver_buffer_flags(inst, hfi_flags);
 
 	if (!buf->data_size && inst->state == IRIS_INST_STREAMING &&
-	    !(hfi_buffer->flags & HFI_BUF_FW_FLAG_LAST)) {
+	    !(hfi_flags & HFI_BUF_FW_FLAG_LAST)) {
 		buf->flags |= V4L2_BUF_FLAG_ERROR;
 	}
 
