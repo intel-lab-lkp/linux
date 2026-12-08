@@ -1420,7 +1420,7 @@ static int fastrpc_internal_invoke(struct fastrpc_user *fl,  u32 kernel,
 {
 	struct fastrpc_invoke_ctx *ctx = NULL;
 	struct fastrpc_buf *buf, *b;
-
+	bool interrupted = false;
 	int err = 0;
 
 	if (!fl->sctx)
@@ -1457,8 +1457,10 @@ static int fastrpc_internal_invoke(struct fastrpc_user *fl,  u32 kernel,
 		ctx->is_polled = true;
 
 	err = fastrpc_wait_for_completion(ctx, kernel);
-	if (err)
+	if (err) {
+		interrupted = true;
 		goto bail;
+	}
 
 	/* make sure that all memory writes by DSP are seen by CPU */
 	dma_rmb();
@@ -1473,7 +1475,7 @@ static int fastrpc_internal_invoke(struct fastrpc_user *fl,  u32 kernel,
 		goto bail;
 
 bail:
-	if (err != -ERESTARTSYS && err != -ETIMEDOUT) {
+	if (!interrupted) {
 		/* We are done with this compute context */
 		spin_lock(&fl->lock);
 		list_del(&ctx->node);
@@ -1481,7 +1483,7 @@ bail:
 		fastrpc_context_put(ctx);
 	}
 
-	if (err == -ERESTARTSYS) {
+	if (interrupted && err == -ERESTARTSYS) {
 		spin_lock(&fl->lock);
 		list_for_each_entry_safe(buf, b, &fl->mmaps, node) {
 			list_del(&buf->node);
