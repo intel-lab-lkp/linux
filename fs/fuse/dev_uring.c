@@ -1644,6 +1644,21 @@ static int fuse_uring_add_bufpool(struct io_uring_cmd *cmd,
 	return 0;
 }
 
+/* Runs a command that io-wq issued without uring_lock again, under uring_lock */
+static void fuse_uring_cmd_in_task(struct io_tw_req tw_req, io_tw_token_t tw)
+{
+	/* fuse_uring_cmd() checked IO_URING_F_SQE128 before queuing this */
+	unsigned int issue_flags = IO_URING_CMD_TASK_WORK_ISSUE_FLAGS |
+				   IO_URING_F_SQE128;
+	struct io_uring_cmd *cmd = io_uring_cmd_from_tw(tw_req);
+	int ret = -ECANCELED;
+
+	if (!tw.cancel)
+		ret = fuse_uring_cmd(cmd, issue_flags);
+	if (ret != -EIOCBQUEUED)
+		io_uring_cmd_done(cmd, ret, issue_flags);
+}
+
 /*
  * Entry function from io_uring to handle the given passthrough command
  * (op code IORING_OP_URING_CMD)
@@ -1663,6 +1678,15 @@ int fuse_uring_cmd(struct io_uring_cmd *cmd, unsigned int issue_flags)
 	/* This extra SQE size holds struct fuse_uring_cmd_req */
 	if (!(issue_flags & IO_URING_F_SQE128))
 		return -EINVAL;
+
+	/*
+	 * SQE issues with IOSQE_ASYNC flag, which is not recommended for fuse.
+	 * Avoid code exception and run via task work to acquire io_uring lock.
+	 */
+	if (unlikely(issue_flags & IO_URING_F_UNLOCKED)) {
+		io_uring_cmd_complete_in_task(cmd, fuse_uring_cmd_in_task);
+		return -EIOCBQUEUED;
+	}
 
 	fud = fuse_get_dev(cmd->file);
 	if (IS_ERR(fud)) {
