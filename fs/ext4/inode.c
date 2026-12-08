@@ -4445,11 +4445,26 @@ retry:
 	return 0;
 }
 
+/*
+ * Clear the disksize-grow-pending state if the discarded part of @folio,
+ * i.e. [@pos, folio_next_pos(folio)), covers the zeroed EOF block which
+ * straddles i_disksize.  The pending block is going away without being
+ * written back, so no ioend can cover it anymore.
+ */
+static void ext4_iomap_clear_disksize_pending_folio(struct inode *inode,
+		struct folio *folio, loff_t pos)
+{
+	loff_t pstart, plen;
+
+	plen = ext4_iomap_get_disksize_pending_range(inode, &pstart);
+	if (plen && pos <= pstart && folio_next_pos(folio) >= pstart + plen)
+		ext4_iomap_clear_disksize_pending(inode);
+}
+
 static void ext4_iomap_discard_folio(struct folio *folio, loff_t pos)
 {
 	struct inode *inode = folio->mapping->host;
 	loff_t length = folio_pos(folio) + folio_size(folio) - pos;
-	loff_t pstart, plen;
 
 	ext4_iomap_punch_delalloc(inode, pos, length, NULL);
 
@@ -4457,9 +4472,21 @@ static void ext4_iomap_discard_folio(struct folio *folio, loff_t pos)
 	 * Clear the disksize-grow-pending state if the zeroed EOF block
 	 * fails to write back and is discarded.
 	 */
-	plen = ext4_iomap_get_disksize_pending_range(inode, &pstart);
-	if (plen && pos <= pstart && folio_next_pos(folio) >= pstart + plen)
-		ext4_iomap_clear_disksize_pending(inode);
+	ext4_iomap_clear_disksize_pending_folio(inode, folio, pos);
+}
+
+static int ext4_iomap_error_remove_folio(struct address_space *mapping,
+					 struct folio *folio)
+{
+	/*
+	 * The zeroed EOF block that straddles i_disksize can also be
+	 * removed from the page cache without writeback.  Clear the
+	 * pending i_disksize state here, in case no ioend covering the
+	 * pending range is ever submitted.
+	 */
+	ext4_iomap_clear_disksize_pending_folio(mapping->host, folio,
+						folio_pos(folio));
+	return generic_error_remove_folio(mapping, folio);
 }
 
 static ssize_t ext4_iomap_writeback_range(struct iomap_writepage_ctx *wpc,
@@ -4699,7 +4726,7 @@ static const struct address_space_operations ext4_iomap_aops = {
 	.release_folio		= iomap_release_folio,
 	.migrate_folio		= filemap_migrate_folio,
 	.is_partially_uptodate  = iomap_is_partially_uptodate,
-	.error_remove_folio	= generic_error_remove_folio,
+	.error_remove_folio	= ext4_iomap_error_remove_folio,
 	.swap_activate		= ext4_iomap_swap_activate,
 };
 
