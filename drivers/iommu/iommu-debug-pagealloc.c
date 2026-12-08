@@ -105,6 +105,9 @@ void __iommu_debug_map(struct iommu_domain *domain, phys_addr_t phys, size_t siz
 	if (!size || WARN_ON(check_add_overflow(phys, size - 1, &end)))
 		return;
 
+	if (WARN_ON(!IS_ALIGNED(phys | size, page_size)))
+		return;
+
 	for (off = 0 ; off < size ; off += page_size) {
 		/* Unmap cannot tell PA 0 from an unmapped IOVA */
 		if (!(phys + off))
@@ -122,6 +125,9 @@ static void __iommu_debug_update_iova(struct iommu_domain *domain,
 	size_t page_size = iommu_debug_page_size(domain);
 
 	if (!size || WARN_ON(check_add_overflow(iova, size - 1, &end)))
+		return;
+
+	if (WARN_ON(!IS_ALIGNED(iova | size, page_size)))
 		return;
 
 	for (off = 0 ; off < size ; off += page_size) {
