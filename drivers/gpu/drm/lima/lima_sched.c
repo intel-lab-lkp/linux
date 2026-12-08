@@ -4,6 +4,7 @@
 #include <linux/hardirq.h>
 #include <linux/iosys-map.h>
 #include <linux/kthread.h>
+#include <linux/overflow.h>
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
 #include <linux/pm_runtime.h>
@@ -286,7 +287,7 @@ static void lima_sched_build_error_task_list(struct lima_sched_task *task)
 	struct lima_dump_chunk *chunk;
 	struct lima_dump_chunk_pid *pid_chunk;
 	struct lima_dump_chunk_buffer *buffer_chunk;
-	u32 size, task_size, mem_size;
+	u32 size, task_size, mem_size, total_size;
 	int i;
 	struct iosys_map map;
 	int ret;
@@ -308,13 +309,18 @@ static void lima_sched_build_error_task_list(struct lima_sched_task *task)
 	/* buffer chunks */
 	for (i = 0; i < task->num_bos; i++) {
 		struct lima_bo *bo = task->bos[i];
+		size_t bo_size = bo->heap_size ? bo->heap_size : lima_bo_size(bo);
 
-		size += sizeof(struct lima_dump_chunk);
-		size += bo->heap_size ? bo->heap_size : lima_bo_size(bo);
+		if (check_add_overflow(size, sizeof(struct lima_dump_chunk), &size) ||
+		    check_add_overflow(size, bo_size, &size))
+			goto err_overflow;
 	}
 
-	task_size = size + sizeof(struct lima_dump_task);
-	mem_size = task_size + sizeof(*et);
+	if (check_add_overflow(size, sizeof(struct lima_dump_task), &task_size) ||
+	    check_add_overflow(task_size, sizeof(*et), &mem_size) ||
+	    check_add_overflow(dev->dump.size, task_size, &total_size))
+		goto err_overflow;
+
 	et = kvmalloc(mem_size, GFP_KERNEL);
 	if (!et) {
 		dev_err(dev->dev, "fail to alloc task dump buffer of size %x\n",
@@ -391,11 +397,16 @@ static void lima_sched_build_error_task_list(struct lima_sched_task *task)
 	}
 
 	list_add(&et->list, &dev->error_task_list);
-	dev->dump.size += et->size;
+	dev->dump.size = total_size;
 	dev->dump.num_tasks++;
 
 	dev_info(dev->dev, "save error task state success\n");
+	goto out;
 
+err_overflow:
+	dev_err(dev->dev,
+		"fail to save task state from %s pid %d: dump size overflow\n",
+		ctx->pname, ctx->pid);
 out:
 	mutex_unlock(&dev->error_task_list_lock);
 }
