@@ -4,7 +4,7 @@
 $id: http://devicetree.org/schemas/usb/microchip,usb5744.yaml#
 $schema: http://devicetree.org/meta-schemas/core.yaml#
 
-title: Microchip USB5744 4-port Hub Controller
+title: Microchip USB5744 / USB5734 4-port Hub Controller
 
 description:
   Microchip's USB5744 SmartHubTM IC is a 4 port, SuperSpeed (SS)/Hi-Speed (HS),
@@ -22,6 +22,9 @@ maintainers:
 properties:
   compatible:
     enum:
+      - usb424,2734
+      - usb424,5734
+      - microchip,usb5734
       - usb424,2744
       - usb424,5744
       - microchip,usb5744
