@@ -330,11 +330,12 @@ static void mac_remove(struct platform_device *pdev)
 	struct mac_device *mac_dev = platform_get_drvdata(pdev);
 	int		   i;
 
+	platform_device_unregister(mac_dev->priv->eth_dev);
+	mac_dev->free(mac_dev->fman_mac);
+
 	for (i = 0; i < PORT_NUM; i++)
 		put_device(mac_dev->fman_port_devs[i]);
 	put_device(mac_dev->fman_dev);
-
-	platform_device_unregister(mac_dev->priv->eth_dev);
 }
 
 static struct platform_driver mac_driver = {
