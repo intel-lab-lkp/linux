@@ -272,6 +272,8 @@ struct fastrpc_invoke_ctx {
 	bool is_work_done;
 	/* process updates poll memory instead of glink response */
 	bool is_polled;
+	/* set while an rpmsg response is expected for this context */
+	bool rsp_pending;
 	struct kref refcount;
 	struct list_head node; /* list of ctxs */
 	struct completion work;
@@ -1310,6 +1312,7 @@ static int fastrpc_invoke_send(struct fastrpc_session_ctx *sctx,
 	struct fastrpc_channel_ctx *cctx;
 	struct fastrpc_user *fl = ctx->fl;
 	struct fastrpc_msg *msg = &ctx->msg;
+	unsigned long flags;
 	int ret;
 
 	cctx = fl->cctx;
@@ -1324,15 +1327,26 @@ static int fastrpc_invoke_send(struct fastrpc_session_ctx *sctx,
 	msg->sc = ctx->sc;
 	msg->addr = ctx->buf ? ctx->buf->dma_addr : 0;
 	msg->size = roundup(ctx->msg_sz, PAGE_SIZE);
+
+	spin_lock_irqsave(&cctx->lock, flags);
 	fastrpc_context_get(ctx);
+	ctx->rsp_pending = true;
+	spin_unlock_irqrestore(&cctx->lock, flags);
 
 	ret = rpmsg_send(cctx->rpdev->ept, (void *)msg, sizeof(*msg));
+	if (ret) {
+		bool put_ctx;
 
-	if (ret)
-		fastrpc_context_put(ctx);
+		spin_lock_irqsave(&cctx->lock, flags);
+		put_ctx = ctx->rsp_pending;
+		ctx->rsp_pending = false;
+		spin_unlock_irqrestore(&cctx->lock, flags);
+
+		if (put_ctx)
+			fastrpc_context_put(ctx);
+	}
 
 	return ret;
-
 }
 
 static u32 fastrpc_read_poll_addr(struct fastrpc_invoke_ctx *ctx)
@@ -2774,6 +2788,7 @@ static int fastrpc_rpmsg_callback(struct rpmsg_device *rpdev, void *data,
 	struct fastrpc_invoke_ctx *ctx;
 	unsigned long flags;
 	unsigned long ctxid;
+	u64 expected_seq;
 
 	if (len < sizeof(*rsp))
 		return -EINVAL;
@@ -2793,9 +2808,8 @@ static int fastrpc_rpmsg_callback(struct rpmsg_device *rpdev, void *data,
 
 	spin_lock_irqsave(&cctx->lock, flags);
 	ctx = idr_find(&cctx->ctx_idr, ctxid);
-	spin_unlock_irqrestore(&cctx->lock, flags);
-
 	if (!ctx) {
+		spin_unlock_irqrestore(&cctx->lock, flags);
 		dev_err(&rpdev->dev, "No context ID matches response\n");
 		return -ENOENT;
 	}
@@ -2808,14 +2822,25 @@ static int fastrpc_rpmsg_callback(struct rpmsg_device *rpdev, void *data,
 	 * driver would call complete() on the wrong context, waking a thread
 	 * whose buffers are still being accessed by the DSP.
 	 */
-	if (FIELD_GET(FASTRPC_CTXID_SEQ_MASK, rsp->ctx) !=
-	    FIELD_GET(FASTRPC_CTXID_SEQ_MASK, ctx->ctxid)) {
+	expected_seq = FIELD_GET(FASTRPC_CTXID_SEQ_MASK, ctx->ctxid);
+	if (FIELD_GET(FASTRPC_CTXID_SEQ_MASK, rsp->ctx) != expected_seq) {
+		spin_unlock_irqrestore(&cctx->lock, flags);
 		dev_dbg(&rpdev->dev,
 			"Stale glink response ctx 0x%llx (expected seq 0x%llx), dropping\n",
-			rsp->ctx,
-			FIELD_GET(FASTRPC_CTXID_SEQ_MASK, ctx->ctxid));
+			rsp->ctx, expected_seq);
 		return 0;
 	}
+
+	if (!ctx->rsp_pending) {
+		spin_unlock_irqrestore(&cctx->lock, flags);
+		dev_dbg(&rpdev->dev,
+			"Unexpected or duplicate glink response ctx 0x%llx, dropping\n",
+			rsp->ctx);
+		return 0;
+	}
+
+	ctx->rsp_pending = false;
+	spin_unlock_irqrestore(&cctx->lock, flags);
 
 	ctx->retval = rsp->retval;
 	ctx->is_work_done = true;
