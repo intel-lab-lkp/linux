@@ -619,6 +619,17 @@ static void hugetlb_vmtruncate(struct inode *inode, loff_t offset)
 		hugetlb_vmdelete_list(mapping, pgoff, 0, ZAP_FLAG_DROP_MARKER);
 	i_mmap_unlock_write(mapping);
 	remove_inode_hugepages(inode, offset, LLONG_MAX);
+
+	/*
+	 * Until remove_inode_hugepages() removed a page cache folio, a fault
+	 * in a private mapping could have mapped it again and replaced it by
+	 * an anonymous copy (CoW). Unmap the range again to remove such
+	 * copies, which remove_inode_hugepages() does not know about.
+	 */
+	i_mmap_lock_write(mapping);
+	if (mapping_mapped(mapping))
+		hugetlb_vmdelete_list(mapping, pgoff, 0, ZAP_FLAG_DROP_MARKER);
+	i_mmap_unlock_write(mapping);
 }
 
 static void hugetlbfs_zero_partial_page(struct hstate *h,
