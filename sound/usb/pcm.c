@@ -883,7 +883,7 @@ static int hw_rule_rate(struct snd_pcm_hw_params *params,
 		}
 
 		r = snd_usb_endpoint_get_clock_rate(chip, fp->clock);
-		if (r > 0) {
+		if (r) {
 			if (!snd_interval_test(it, r))
 				continue;
 			rmin = min(rmin, r);
