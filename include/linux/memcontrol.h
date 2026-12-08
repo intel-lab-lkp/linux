@@ -814,10 +814,16 @@ static inline void obj_cgroup_get(struct obj_cgroup *objcg)
 	obj_cgroup_get_many(objcg, 1);
 }
 
-static inline void obj_cgroup_put(struct obj_cgroup *objcg)
+static inline void obj_cgroup_put_many(struct obj_cgroup *objcg,
+				       unsigned long nr)
 {
 	if (objcg && !obj_cgroup_is_root(objcg))
-		percpu_ref_put(&objcg->refcnt);
+		percpu_ref_put_many(&objcg->refcnt, nr);
+}
+
+static inline void obj_cgroup_put(struct obj_cgroup *objcg)
+{
+	obj_cgroup_put_many(objcg, 1);
 }
 
 static inline bool mem_cgroup_tryget(struct mem_cgroup *memcg)
