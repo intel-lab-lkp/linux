@@ -12,6 +12,11 @@
 #include <uapi/linux/nfsd_netlink.h>
 #include <linux/nfsd/export.h>
 
+/* Integer value ranges */
+static const struct netlink_range_validation nfsd_a_server_threads_range = {
+	.max	= S32_MAX,
+};
+
 /* Common nested types */
 const struct nla_policy nfsd_auth_flavor_nl_policy[NFSD_A_AUTH_FLAVOR_FLAGS + 1] = {
 	[NFSD_A_AUTH_FLAVOR_PSEUDOFLAVOR] = { .type = NLA_U32, },
@@ -68,7 +73,7 @@ const struct nla_policy nfsd_version_nl_policy[NFSD_A_VERSION_ENABLED + 1] = {
 
 /* NFSD_CMD_THREADS_SET - do */
 static const struct nla_policy nfsd_threads_set_nl_policy[NFSD_A_SERVER_FH_KEY + 1] = {
-	[NFSD_A_SERVER_THREADS] = { .type = NLA_U32, },
+	[NFSD_A_SERVER_THREADS] = NLA_POLICY_FULL_RANGE(NLA_U32, &nfsd_a_server_threads_range),
 	[NFSD_A_SERVER_GRACETIME] = { .type = NLA_U32, },
 	[NFSD_A_SERVER_LEASETIME] = { .type = NLA_U32, },
 	[NFSD_A_SERVER_SCOPE] = { .type = NLA_NUL_STRING, },
