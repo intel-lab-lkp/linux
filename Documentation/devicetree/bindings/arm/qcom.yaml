@@ -180,6 +180,9 @@ properties:
           - const: qcom,kaanapali
 
       - items:
+          - const: qcom,maili
+
+      - items:
           - enum:
               - qcom,kalambo-crd
           - const: qcom,kalambo
