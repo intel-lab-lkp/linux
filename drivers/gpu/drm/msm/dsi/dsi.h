@@ -136,6 +136,8 @@ struct msm_dsi_phy_shared_timings {
 struct msm_dsi_phy_clk_request {
 	unsigned long bitclk_rate;
 	unsigned long escclk_rate;
+	u32 lane_cfg0;
+	u32 lane_cfg1;
 };
 
 void msm_dsi_phy_driver_register(void);

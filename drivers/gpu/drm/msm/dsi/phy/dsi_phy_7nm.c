@@ -1110,9 +1110,9 @@ static int dsi_7nm_phy_enable(struct msm_dsi_phy *phy,
 	    (readl(base + REG_DSI_7nm_PHY_CMN_REVISION_ID0) & (0xf0)) == 0x20)
 		writel(0x04, base + REG_DSI_7nm_PHY_CMN_CTRL_4);
 
-	/* Configure PHY lane swap (TODO: we need to calculate this) */
-	writel(0x21, base + REG_DSI_7nm_PHY_CMN_LANE_CFG0);
-	writel(0x84, base + REG_DSI_7nm_PHY_CMN_LANE_CFG1);
+	/* lane map computed from data-lanes by the DSI host */
+	writel(phy->lane_cfg0, base + REG_DSI_7nm_PHY_CMN_LANE_CFG0);
+	writel(phy->lane_cfg1, base + REG_DSI_7nm_PHY_CMN_LANE_CFG1);
 
 	if (phy->cphy_mode)
 		writel(BIT(6), base + REG_DSI_7nm_PHY_CMN_GLBL_CTRL);

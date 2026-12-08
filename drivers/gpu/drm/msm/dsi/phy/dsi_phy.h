@@ -116,6 +116,8 @@ struct msm_dsi_phy {
 	enum msm_dsi_phy_usecase usecase;
 	bool regulator_ldo_mode;
 	bool cphy_mode;
+	u32 lane_cfg0;
+	u32 lane_cfg1;
 
 	struct clk_hw *vco_hw;
 	bool pll_on;

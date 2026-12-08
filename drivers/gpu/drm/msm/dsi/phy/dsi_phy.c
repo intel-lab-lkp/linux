@@ -743,6 +743,9 @@ int msm_dsi_phy_enable(struct msm_dsi_phy *phy,
 	if (!phy || !phy->cfg->ops.enable)
 		return -EINVAL;
 
+	phy->lane_cfg0 = clk_req->lane_cfg0;
+	phy->lane_cfg1 = clk_req->lane_cfg1;
+
 	dev = &phy->pdev->dev;
 
 	ret = pm_runtime_resume_and_get(dev);
