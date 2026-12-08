@@ -458,6 +458,22 @@ static inline void set_ptes(struct mm_struct *mm, unsigned long addr,
 #endif
 #define set_pte_at(mm, addr, ptep, pte) set_ptes(mm, addr, ptep, pte, 1)
 
+/*
+ * arch_vmemmap_replace_pte() and arch_vmemmap_replace_pmd() are called by
+ * HugeTLB Vmemmap Optimization (HVO) to replace live kernel page table entries.
+ *
+ * Architectures that do not permit direct valid-to-valid page table entry
+ * transitions (e.g. s390) must override these macros to perform the
+ * replacement correctly.
+ */
+#ifndef arch_vmemmap_replace_pte
+#define arch_vmemmap_replace_pte(mm, addr, ptep, pte) set_pte_at(mm, addr, ptep, pte)
+#endif
+
+#ifndef arch_vmemmap_replace_pmd
+#define arch_vmemmap_replace_pmd(mm, addr, pmdp, ptep) pmd_populate_kernel(mm, pmdp, ptep)
+#endif
+
 #ifndef __HAVE_ARCH_PTEP_SET_ACCESS_FLAGS
 extern int ptep_set_access_flags(struct vm_area_struct *vma,
 				 unsigned long address, pte_t *ptep,
