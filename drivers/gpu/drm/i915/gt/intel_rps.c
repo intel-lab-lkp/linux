@@ -3,6 +3,7 @@
  * Copyright © 2019 Intel Corporation
  */
 
+#include <linux/iopoll.h>
 #include <linux/string_helpers.h>
 
 #include <drm/intel/display_parent_interface.h>
@@ -17,7 +18,6 @@
 #include "i915_freq.h"
 #include "i915_irq.h"
 #include "i915_reg.h"
-#include "i915_wait_util.h"
 #include "intel_breadcrumbs.h"
 #include "intel_gt.h"
 #include "intel_gt_clock_utils.h"
@@ -562,7 +562,7 @@ static bool gen5_rps_enable(struct intel_rps *rps)
 	struct intel_display *display = i915->display;
 	struct intel_uncore *uncore = rps_to_uncore(rps);
 	u8 fstart, vstart;
-	u32 rgvmodectl;
+	u32 rgvmodectl, memswctl;
 
 	spin_lock_irq(&mchdev_lock);
 
@@ -601,8 +601,9 @@ static bool gen5_rps_enable(struct intel_rps *rps)
 	rgvmodectl |= MEMMODE_SWMODE_EN;
 	intel_uncore_write(uncore, MEMMODECTL, rgvmodectl);
 
-	if (wait_for_atomic((intel_uncore_read(uncore, MEMSWCTL) &
-			     MEMCTL_CMD_STS) == 0, 10))
+	if (poll_timeout_us_atomic(memswctl = intel_uncore_read(uncore, MEMSWCTL),
+				   (memswctl & MEMCTL_CMD_STS) == 0,
+				   1, 10 * 1000, false))
 		drm_err(&uncore->i915->drm,
 			"stuck trying to change perf mode\n");
 	mdelay(1);

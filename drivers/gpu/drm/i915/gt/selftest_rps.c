@@ -3,6 +3,7 @@
  * Copyright © 2020 Intel Corporation
  */
 
+#include <linux/iopoll.h>
 #include <linux/pm_qos.h>
 #include <linux/sort.h>
 
@@ -187,9 +188,12 @@ static u8 wait_for_freq(struct intel_rps *rps, u8 freq, int timeout_ms)
 
 static u8 rps_set_check(struct intel_rps *rps, u8 freq)
 {
+	int err;
+
 	mutex_lock(&rps->lock);
 	GEM_BUG_ON(!intel_rps_is_active(rps));
-	if (wait_for(!intel_rps_set(rps, freq), 50)) {
+	if (poll_timeout_us(err = intel_rps_set(rps, freq), !err,
+			    500, 50 * 1000, false)) {
 		mutex_unlock(&rps->lock);
 		return 0;
 	}
@@ -225,6 +229,7 @@ int live_rps_clock_interval(void *arg)
 	enum intel_engine_id id;
 	struct igt_spinner spin;
 	intel_wakeref_t wakeref;
+	u32 up_ei;
 	int err = 0;
 
 	if (!intel_rps_is_enabled(rps) || GRAPHICS_VER(gt->i915) < 6)
@@ -286,9 +291,8 @@ int live_rps_clock_interval(void *arg)
 		intel_uncore_write_fw(gt->uncore, GEN6_RP_CONTROL,
 				      GEN6_RP_ENABLE | GEN6_RP_UP_BUSY_AVG);
 
-		if (wait_for(intel_uncore_read_fw(gt->uncore,
-						  GEN6_RP_CUR_UP_EI),
-			     10)) {
+		if (poll_timeout_us(up_ei = intel_uncore_read_fw(gt->uncore, GEN6_RP_CUR_UP_EI),
+				    up_ei, 100, 10 * 1000, false)) {
 			/* Just skip the test; assume lack of HW support */
 			pr_notice("%s: rps evaluation interval not ticking\n",
 				  engine->name);
@@ -611,6 +615,7 @@ int live_rps_frequency_cs(void *arg)
 	struct intel_engine_cs *engine;
 	struct pm_qos_request qos;
 	enum intel_engine_id id;
+	u32 gpr;
 	int err = 0;
 
 	/*
@@ -667,8 +672,8 @@ int live_rps_frequency_cs(void *arg)
 		if (err)
 			goto err_vma;
 
-		if (wait_for(intel_uncore_read(engine->uncore, CS_GPR(0)),
-			     10)) {
+		if (poll_timeout_us(gpr = intel_uncore_read(engine->uncore, CS_GPR(0)),
+				    gpr, 100, 10 * 1000, false)) {
 			pr_err("%s: timed loop did not start\n",
 			       engine->name);
 			goto err_vma;
@@ -750,6 +755,7 @@ int live_rps_frequency_srm(void *arg)
 	struct intel_engine_cs *engine;
 	struct pm_qos_request qos;
 	enum intel_engine_id id;
+	u32 count;
 	int err = 0;
 
 	/*
@@ -806,7 +812,8 @@ int live_rps_frequency_srm(void *arg)
 		if (err)
 			goto err_vma;
 
-		if (wait_for(READ_ONCE(*cntr), 10)) {
+		if (poll_timeout_us(count = READ_ONCE(*cntr), count,
+				    100, 10 * 1000, false)) {
 			pr_err("%s: timed loop did not start\n",
 			       engine->name);
 			goto err_vma;
