@@ -390,6 +390,18 @@ static void storvsc_on_channel_callback(void *context);
 #define STORVSC_MAX_PKT_SIZE (sizeof(struct vmpacket_descriptor) +\
 			      sizeof(struct vstor_packet))
 
+/*
+ * Each I/O request is sent as a single VMBus packet that holds the PFN
+ * array and a vstor_packet. Bound the transfer size so that the length
+ * of that packet does not exceed VMBUS_MAX_PACKET_LEN, allowing one
+ * extra PFN for a buffer that does not start on a page boundary.
+ */
+#define STORVSC_MAX_PFN_COUNT ((VMBUS_MAX_PACKET_LEN -			\
+				sizeof(struct vmbus_packet_mpb_array) -	\
+				sizeof(struct vstor_packet)) / sizeof(u64))
+#define STORVSC_MAX_XFER_SIZE ((u32)((STORVSC_MAX_PFN_COUNT - 1) *	\
+				     HV_HYP_PAGE_SIZE))
+
 struct storvsc_cmd_request {
 	struct scsi_cmnd *cmd;
 
@@ -2063,6 +2075,7 @@ static int storvsc_probe(struct hv_device *device,
 	 * protecting it from any weird value.
 	 */
 	max_xfer_bytes = round_down(stor_device->max_transfer_bytes, HV_HYP_PAGE_SIZE);
+	max_xfer_bytes = min(max_xfer_bytes, STORVSC_MAX_XFER_SIZE);
 	if (is_fc)
 		max_xfer_bytes = min(max_xfer_bytes, STORVSC_FC_MAX_XFER_SIZE);
 

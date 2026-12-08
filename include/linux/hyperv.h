@@ -362,6 +362,12 @@ struct vmpacket_descriptor {
 	u64 trans_id;
 } __packed;
 
+/*
+ * len8 holds the total packet length in 8-byte units, which bounds the
+ * size of a packet that can be sent on a VMBus channel.
+ */
+#define VMBUS_MAX_PACKET_LEN	((u32)U16_MAX << 3)
+
 struct vmpacket_header {
 	u32 prev_pkt_start_offset;
 	struct vmpacket_descriptor descriptor;

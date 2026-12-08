@@ -19,6 +19,7 @@
 #include <linux/interrupt.h>
 #include <linux/set_memory.h>
 #include <linux/export.h>
+#include <linux/overflow.h>
 #include <asm/page.h>
 #include <asm/mshyperv.h>
 
@@ -1026,6 +1027,18 @@ void vmbus_close(struct vmbus_channel *channel)
 }
 EXPORT_SYMBOL_GPL(vmbus_close);
 
+static int vmbus_calc_packetlen(u32 hdr_len, u32 data_len, u32 *packetlen,
+				u32 *packetlen_aligned)
+{
+	if (check_add_overflow(hdr_len, data_len, packetlen) ||
+	    *packetlen > VMBUS_MAX_PACKET_LEN)
+		return -EINVAL;
+
+	/* The limit is 8-byte aligned, so rounding up stays within it. */
+	*packetlen_aligned = ALIGN(*packetlen, sizeof(u64));
+	return 0;
+}
+
 /**
  * vmbus_sendpacket_getid() - Send the specified buffer on the given channel
  * @channel: Pointer to vmbus_channel structure
@@ -1048,12 +1061,16 @@ int vmbus_sendpacket_getid(struct vmbus_channel *channel, void *buffer,
 			   enum vmbus_packet_type type, u32 flags)
 {
 	struct vmpacket_descriptor desc;
-	u32 packetlen = sizeof(struct vmpacket_descriptor) + bufferlen;
-	u32 packetlen_aligned = ALIGN(packetlen, sizeof(u64));
+	u32 packetlen, packetlen_aligned;
 	struct kvec bufferlist[3];
 	u64 aligned_data = 0;
 	int num_vecs = ((bufferlen != 0) ? 3 : 1);
+	int ret;
 
+	ret = vmbus_calc_packetlen(sizeof(desc), bufferlen, &packetlen,
+				   &packetlen_aligned);
+	if (ret)
+		return ret;
 
 	/* Setup the descriptor */
 	desc.type = type; /* VmbusPacketTypeDataInBand; */
@@ -1113,9 +1130,12 @@ int vmbus_sendpacket_mpb_desc(struct vmbus_channel *channel,
 	u32 packetlen_aligned;
 	struct kvec bufferlist[3];
 	u64 aligned_data = 0;
+	int ret;
 
-	packetlen = desc_size + bufferlen;
-	packetlen_aligned = ALIGN(packetlen, sizeof(u64));
+	ret = vmbus_calc_packetlen(desc_size, bufferlen, &packetlen,
+				   &packetlen_aligned);
+	if (ret)
+		return ret;
 
 	/* Setup the descriptor */
 	desc->type = VM_PKT_DATA_USING_GPA_DIRECT;
