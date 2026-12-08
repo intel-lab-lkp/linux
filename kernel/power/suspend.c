@@ -365,45 +365,50 @@ static int suspend_test(int level)
 	return 0;
 }
 
+enum suspend_stage {
+	SUSPEND_STAGE_NONE,
+	SUSPEND_STAGE_CONSOLE_PREPARED,
+	SUSPEND_STAGE_FS_FROZEN,
+	SUSPEND_STAGE_TASKS_FROZEN,
+};
+
 /**
  * suspend_prepare - Prepare for entering system sleep state.
  * @state: Target system sleep state.
+ * @stage: Updated with the last completed stage; caller must pass it to
+ *         suspend_finish() even on error.
  *
  * Common code run for every system sleep state that can be entered (except for
  * hibernation).  Run suspend notifiers, allocate the "suspend" console and
  * freeze processes.
  */
-static int suspend_prepare(suspend_state_t state)
+static int suspend_prepare(suspend_state_t state, enum suspend_stage *stage)
 {
 	int error;
 
-	if (!sleep_state_supported(state)) {
-		events_check_enabled = false;
+	if (!sleep_state_supported(state))
 		return -EPERM;
-	}
 
 	pm_prepare_console();
+	*stage = SUSPEND_STAGE_CONSOLE_PREPARED;
 
 	error = pm_notifier_call_chain_robust(PM_SUSPEND_PREPARE, PM_POST_SUSPEND);
-	if (error) {
-		events_check_enabled = false;
-		goto Restore;
-	}
+	if (error)
+		return error;
 
 	filesystems_freeze(filesystem_freeze_enabled);
+	*stage = SUSPEND_STAGE_FS_FROZEN;
+
 	trace_suspend_resume(TPS("freeze_processes"), 0, true);
 	error = suspend_freeze_processes();
 	trace_suspend_resume(TPS("freeze_processes"), 0, false);
-	if (!error)
-		return 0;
+	if (error) {
+		dpm_save_failed_step(SUSPEND_FREEZE);
+		return error;
+	}
+	*stage = SUSPEND_STAGE_TASKS_FROZEN;
 
-	events_check_enabled = false;
-	dpm_save_failed_step(SUSPEND_FREEZE);
-	filesystems_thaw();
-	pm_notifier_call_chain(PM_POST_SUSPEND);
- Restore:
-	pm_restore_console();
-	return error;
+	return 0;
 }
 
 /* default implementation */
@@ -562,16 +567,28 @@ int suspend_devices_and_enter(suspend_state_t state)
 
 /**
  * suspend_finish - Clean up before finishing the suspend sequence.
+ * @stage: Last completed suspend preparation stage to unwind.
  *
  * Call platform code to clean up, restart processes, and free the console that
  * we've allocated. This routine is not called for hibernation.
  */
-static void suspend_finish(void)
+static void suspend_finish(enum suspend_stage stage)
 {
-	suspend_thaw_processes();
-	filesystems_thaw();
-	pm_notifier_call_chain(PM_POST_SUSPEND);
-	pm_restore_console();
+	switch (stage) {
+	case SUSPEND_STAGE_TASKS_FROZEN:
+		pm_pr_dbg("Finishing wakeup.\n");
+		suspend_thaw_processes();
+		fallthrough;
+	case SUSPEND_STAGE_FS_FROZEN:
+		filesystems_thaw();
+		pm_notifier_call_chain(PM_POST_SUSPEND);
+		fallthrough;
+	case SUSPEND_STAGE_CONSOLE_PREPARED:
+		pm_restore_console();
+		fallthrough;
+	case SUSPEND_STAGE_NONE:
+		break;
+	}
 }
 
 /**
@@ -584,6 +601,7 @@ static void suspend_finish(void)
  */
 static int enter_state(suspend_state_t state)
 {
+	enum suspend_stage stage = SUSPEND_STAGE_NONE;
 	int error;
 
 	trace_suspend_resume(TPS("suspend_enter"), state, true);
@@ -594,15 +612,13 @@ static int enter_state(suspend_state_t state)
 #ifdef CONFIG_PM_DEBUG
 		if (pm_test_level != TEST_NONE && pm_test_level <= TEST_CPUS) {
 			pr_warn("Unsupported test mode for suspend to idle, please choose none/freezer/devices/platform.\n");
-			events_check_enabled = false;
 			error = -EAGAIN;
-			goto Unlock;
+			goto Finish;
 		}
 #endif
 	} else if (!valid_state(state)) {
-		events_check_enabled = false;
 		error = -EINVAL;
-		goto Unlock;
+		goto Finish;
 	}
 
 	if (state == PM_SUSPEND_TO_IDLE)
@@ -612,21 +628,16 @@ static int enter_state(suspend_state_t state)
 		trace_suspend_resume(TPS("sync_filesystems"), 0, true);
 
 		error = pm_sleep_fs_sync();
-		if (error) {
-			events_check_enabled = false;
-			goto Unlock;
-		}
+		if (error)
+			goto Finish;
 
 		trace_suspend_resume(TPS("sync_filesystems"), 0, false);
 	}
 
 	pm_pr_dbg("Preparing system for sleep (%s)\n", mem_sleep_labels[state]);
 	pm_suspend_clear_flags();
-	error = suspend_prepare(state);
-	if (error)
-		goto Unlock;
-
-	if (suspend_test(TEST_FREEZER))
+	error = suspend_prepare(state, &stage);
+	if (error || suspend_test(TEST_FREEZER))
 		goto Finish;
 
 	trace_suspend_resume(TPS("suspend_enter"), state, false);
@@ -635,9 +646,7 @@ static int enter_state(suspend_state_t state)
 
  Finish:
 	events_check_enabled = false;
-	pm_pr_dbg("Finishing wakeup.\n");
-	suspend_finish();
- Unlock:
+	suspend_finish(stage);
 	mutex_unlock(&system_transition_mutex);
 	return error;
 }
