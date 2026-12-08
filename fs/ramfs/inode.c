@@ -271,6 +271,15 @@ static int ramfs_fill_super(struct super_block *sb, struct fs_context *fc)
 	sb->s_time_gran		= 1;
 
 	inode = ramfs_get_inode(sb, NULL, S_IFDIR | fsi->mount_opts.mode, 0);
+	if (inode && fc->run_bound) {
+		kuid_t uid = make_kuid(sb->s_user_ns, 0);
+		kgid_t gid = make_kgid(sb->s_user_ns, 0);
+
+		if (uid_valid(uid))
+			inode->i_uid = uid;
+		if (gid_valid(gid))
+			inode->i_gid = gid;
+	}
 	sb->s_root = d_make_root(inode);
 	if (!sb->s_root)
 		return -ENOMEM;
@@ -319,7 +328,7 @@ static struct file_system_type ramfs_fs_type = {
 	.init_fs_context = ramfs_init_fs_context,
 	.parameters	= ramfs_fs_parameters,
 	.kill_sb	= ramfs_kill_sb,
-	.fs_flags	= FS_USERNS_MOUNT,
+	.fs_flags	= FS_USERNS_MOUNT | FS_RUNFD_MOUNT,
 };
 
 static int __init init_ramfs_fs(void)

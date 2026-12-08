@@ -134,6 +134,8 @@ struct shmem_options {
 #define SHMEM_SEEN_HUGE 4
 #define SHMEM_SEEN_INUMS 8
 #define SHMEM_SEEN_QUOTA 16
+#define SHMEM_SEEN_UID 32
+#define SHMEM_SEEN_GID 64
 };
 
 #ifdef CONFIG_TRANSPARENT_HUGEPAGE
@@ -4878,6 +4880,7 @@ static int shmem_parse_one(struct fs_context *fc, struct fs_parameter *param)
 			goto bad_value;
 
 		ctx->uid = kuid;
+		ctx->seen |= SHMEM_SEEN_UID;
 		break;
 	case Opt_gid:
 		kgid = result.gid;
@@ -4890,6 +4893,7 @@ static int shmem_parse_one(struct fs_context *fc, struct fs_parameter *param)
 			goto bad_value;
 
 		ctx->gid = kgid;
+		ctx->seen |= SHMEM_SEEN_GID;
 		break;
 	case Opt_huge:
 		ctx->huge = result.uint_32;
@@ -5307,6 +5311,15 @@ static int shmem_fill_super(struct super_block *sb, struct fs_context *fc)
 	}
 	sbinfo->uid = ctx->uid;
 	sbinfo->gid = ctx->gid;
+	if (fc->run_bound) {
+		kuid_t uid = make_kuid(sb->s_user_ns, 0);
+		kgid_t gid = make_kgid(sb->s_user_ns, 0);
+
+		if (!(ctx->seen & SHMEM_SEEN_UID) && uid_valid(uid))
+			sbinfo->uid = uid;
+		if (!(ctx->seen & SHMEM_SEEN_GID) && gid_valid(gid))
+			sbinfo->gid = gid;
+	}
 	sbinfo->full_inums = ctx->full_inums;
 	sbinfo->mode = ctx->mode;
 #ifdef CONFIG_TRANSPARENT_HUGEPAGE
@@ -5632,7 +5645,8 @@ static struct file_system_type shmem_fs_type = {
 	.parameters	= shmem_fs_parameters,
 #endif
 	.kill_sb	= kill_anon_super,
-	.fs_flags	= FS_USERNS_MOUNT | FS_ALLOW_IDMAP | FS_MGTIME,
+	.fs_flags	= FS_USERNS_MOUNT | FS_RUNFD_MOUNT |
+			  FS_ALLOW_IDMAP | FS_MGTIME,
 };
 
 #if defined(CONFIG_SYSFS) && defined(CONFIG_TMPFS)
@@ -6061,7 +6075,7 @@ static struct file_system_type shmem_fs_type = {
 	.init_fs_context = ramfs_init_fs_context,
 	.parameters	= ramfs_fs_parameters,
 	.kill_sb	= ramfs_kill_sb,
-	.fs_flags	= FS_USERNS_MOUNT,
+	.fs_flags	= FS_USERNS_MOUNT | FS_RUNFD_MOUNT,
 };
 
 void __init shmem_init(void)
