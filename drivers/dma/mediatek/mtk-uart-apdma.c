@@ -579,9 +579,9 @@ static void mtk_uart_apdma_remove(struct platform_device *pdev)
 
 	of_dma_controller_free(pdev->dev.of_node);
 
-	mtk_uart_apdma_free(mtkd);
-
 	dma_async_device_unregister(&mtkd->ddev);
+
+	mtk_uart_apdma_free(mtkd);
 
 	pm_runtime_disable(&pdev->dev);
 }
