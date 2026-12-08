@@ -3097,6 +3097,9 @@ int xhci_check_bandwidth(struct usb_hcd *hcd, struct usb_device *udev)
 
 	xhci_dbg(xhci, "%s called for udev %p\n", __func__, udev);
 	virt_dev = xhci->devs[udev->slot_id];
+	if (!(xhci->quirks & XHCI_SW_BW_CHECKING) &&
+	    udev->state == USB_STATE_NOTATTACHED)
+		return -ENODEV;
 
 	command = xhci_alloc_command(xhci, true, GFP_KERNEL);
 	if (!command)
