@@ -366,24 +366,26 @@ static int ath11k_pull_svc_ready_ext(struct ath11k_pdev_wmi *wmi_handle,
 
 static int
 ath11k_pull_mac_phy_cap_svc_ready_ext(struct ath11k_pdev_wmi *wmi_handle,
-				      struct wmi_soc_mac_phy_hw_mode_caps *hw_caps,
-				      struct wmi_hw_mode_capabilities *wmi_hw_mode_caps,
-				      struct wmi_soc_hal_reg_capabilities *hal_reg_caps,
-				      struct wmi_mac_phy_capabilities *wmi_mac_phy_caps,
+				      struct wmi_tlv_svc_rdy_ext_parse *svc,
 				      u8 hw_mode_id, u8 phy_id,
 				      struct ath11k_pdev *pdev)
 {
+	struct wmi_soc_mac_phy_hw_mode_caps *hw_caps = svc->hw_caps;
+	struct wmi_hw_mode_capabilities *wmi_hw_mode_caps = svc->hw_mode_caps;
+	struct wmi_soc_hal_reg_capabilities *hal_reg_caps = svc->soc_hal_reg_caps;
+	struct wmi_mac_phy_capabilities *wmi_mac_phy_caps = svc->mac_phy_caps;
 	struct wmi_mac_phy_capabilities *mac_phy_caps;
 	struct ath11k_base *ab = wmi_handle->wmi_ab->ab;
 	struct ath11k_band_cap *cap_band;
 	struct ath11k_pdev_cap *pdev_cap = &pdev->cap;
-	u32 phy_map;
+	u32 phy_map, num_hw_modes;
 	u32 hw_idx, phy_idx = 0;
 
-	if (!hw_caps || !wmi_hw_mode_caps || !hal_reg_caps)
+	if (!hw_caps || !wmi_hw_mode_caps || !hal_reg_caps || !wmi_mac_phy_caps)
 		return -EINVAL;
 
-	for (hw_idx = 0; hw_idx < hw_caps->num_hw_modes; hw_idx++) {
+	num_hw_modes = min(hw_caps->num_hw_modes, svc->n_hw_mode_caps);
+	for (hw_idx = 0; hw_idx < num_hw_modes; hw_idx++) {
 		if (hw_mode_id == wmi_hw_mode_caps[hw_idx].hw_mode_id)
 			break;
 
@@ -394,11 +396,11 @@ ath11k_pull_mac_phy_cap_svc_ready_ext(struct ath11k_pdev_wmi *wmi_handle,
 		}
 	}
 
-	if (hw_idx == hw_caps->num_hw_modes)
+	if (hw_idx == num_hw_modes)
 		return -EINVAL;
 
 	phy_idx += phy_id;
-	if (phy_id >= hal_reg_caps->num_phy)
+	if (phy_id >= hal_reg_caps->num_phy || phy_idx >= svc->n_mac_phy_caps)
 		return -EINVAL;
 
 	mac_phy_caps = wmi_mac_phy_caps + phy_idx;
@@ -4918,10 +4920,7 @@ static int ath11k_wmi_tlv_ext_soc_hal_reg_caps_parse(struct ath11k_base *soc,
 
 	while (phy_id_map && soc->num_radios < MAX_RADIOS) {
 		ret = ath11k_pull_mac_phy_cap_svc_ready_ext(wmi_handle,
-							    svc_rdy_ext->hw_caps,
-							    svc_rdy_ext->hw_mode_caps,
-							    svc_rdy_ext->soc_hal_reg_caps,
-							    svc_rdy_ext->mac_phy_caps,
+							    svc_rdy_ext,
 							    hw_mode_id, soc->num_radios,
 							    &soc->pdevs[pdev_index]);
 		if (ret) {
