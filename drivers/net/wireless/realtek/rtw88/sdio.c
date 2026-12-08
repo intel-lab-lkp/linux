@@ -1416,6 +1416,13 @@ static int rtw_sdio_rxfifo_recv(struct rtw_dev *rtwdev, u32 rx_len)
 	u8 *rx_desc;
 	int ret;
 
+	if (unlikely(rx_len > chip->rxff_size)) {
+		rtw_dbg(rtwdev, RTW_DBG_SDIO,
+			"oversized RX request: %u, RX FIFO size %u\n",
+			rx_len, chip->rxff_size);
+		return -EINVAL;
+	}
+
 	bufsz = sdio_align_size(rtwsdio->sdio_func, rx_len);
 
 	skb = dev_alloc_skb(bufsz);
