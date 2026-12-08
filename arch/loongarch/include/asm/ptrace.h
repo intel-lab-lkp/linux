@@ -48,7 +48,7 @@ static inline unsigned long kernel_stack_pointer(struct pt_regs *regs)
  * sense on LoongArch.  We rather want an error if they get invoked.
  */
 
-static inline void instruction_pointer_set(struct pt_regs *regs, unsigned long val)
+static __always_inline void instruction_pointer_set(struct pt_regs *regs, unsigned long val)
 {
 	regs->csr_era = val;
 }

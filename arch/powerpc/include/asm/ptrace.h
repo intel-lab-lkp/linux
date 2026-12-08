@@ -174,7 +174,7 @@ extern unsigned long profile_pc(struct pt_regs *regs);
 #define profile_pc(regs) instruction_pointer(regs)
 #endif
 
-static inline void set_return_regs_changed(void)
+static __always_inline void set_return_regs_changed(void)
 {
 #ifdef CONFIG_PPC_BOOK3S_64
 	WRITE_ONCE(local_paca->hsrr_valid, 0);
@@ -182,7 +182,7 @@ static inline void set_return_regs_changed(void)
 #endif
 }
 
-static inline void regs_set_return_ip(struct pt_regs *regs, unsigned long ip)
+static __always_inline void regs_set_return_ip(struct pt_regs *regs, unsigned long ip)
 {
 	regs->nip = ip;
 	set_return_regs_changed();
