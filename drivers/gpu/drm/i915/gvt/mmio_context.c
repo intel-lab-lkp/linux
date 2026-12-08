@@ -33,6 +33,8 @@
  *
  */
 
+#include <linux/iopoll.h>
+
 #include <drm/drm_print.h>
 #include <drm/intel/intel_gmd_misc_regs.h>
 
@@ -45,7 +47,6 @@
 #include "gvt.h"
 #include "i915_drv.h"
 #include "i915_reg.h"
-#include "i915_wait_util.h"
 #include "trace.h"
 
 #define GEN9_MOCS_SIZE		64
@@ -372,6 +373,7 @@ static void handle_tlb_pending_event(struct intel_vgpu *vgpu,
 	u32 cnt = vgpu->gvt->engine_mmio_list.tlb_mmio_offset_list_cnt;
 	enum forcewake_domains fw;
 	i915_reg_t reg;
+	u32 val;
 
 	if (!regs)
 		return;
@@ -398,7 +400,8 @@ static void handle_tlb_pending_event(struct intel_vgpu *vgpu,
 
 	intel_uncore_write_fw(uncore, reg, 0x1);
 
-	if (wait_for_atomic(intel_uncore_read_fw(uncore, reg) == 0, 50))
+	if (poll_timeout_us_atomic(val = intel_uncore_read_fw(uncore, reg), val == 0,
+				   1, 50 * 1000, false))
 		gvt_vgpu_err("timeout in invalidate ring %s tlb\n",
 			     engine->name);
 	else
