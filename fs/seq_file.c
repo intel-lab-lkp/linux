@@ -18,6 +18,7 @@
 #include <linux/cred.h>
 #include <linux/mm.h>
 #include <linux/printk.h>
+#include <linux/sizes.h>
 #include <linux/string_helpers.h>
 #include <linux/uio.h>
 
@@ -42,7 +43,7 @@ static void *seq_buf_alloc(unsigned long size)
 static char *seq_alloc_first_buf(struct seq_file *m)
 {
 	if (!m->size)
-		m->size = PAGE_SIZE;
+		m->size = SZ_4K;
 	m->buf = seq_buf_alloc(m->size);
 	return m->buf;
 }
