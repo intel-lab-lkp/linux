@@ -5820,3 +5820,46 @@ void security_initramfs_populated(void)
 {
 	call_void_hook(initramfs_populated);
 }
+
+#ifdef CONFIG_RUNFD
+/**
+ * security_runfd_alloc() - Check permission to create a run
+ * @run: the new run
+ * @flags: creation flags passed to runfd()
+ *
+ * Check permission before a new run is created via runfd(2).
+ *
+ * Return: Returns 0 if permission is granted, otherwise < 0 error code.
+ */
+int security_runfd_alloc(struct run *run, unsigned int flags)
+{
+	return call_int_hook(runfd_alloc, run, flags);
+}
+
+/**
+ * security_runfd_free() - Discard security state for a run
+ * @run: the run being freed
+ *
+ * Also called if a runfd_alloc hook rejects the run, to release state
+ * that an earlier hook may have allocated.
+ */
+void security_runfd_free(struct run *run)
+{
+	call_void_hook(runfd_free, run);
+}
+
+/**
+ * security_runfd_clone() - Check permission to spawn into a run
+ * @run: the target run
+ *
+ * Check permission before a new process is spawned into @run via clone3(2).
+ * Other operations on the run's namespaces are governed by namespace policy,
+ * independently of this hook.
+ *
+ * Return: Returns 0 if permission is granted, otherwise < 0 error code.
+ */
+int security_runfd_clone(struct run *run)
+{
+	return call_int_hook(runfd_clone, run);
+}
+#endif /* CONFIG_RUNFD */

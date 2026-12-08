@@ -15,12 +15,15 @@ struct kernel_clone_args;
 struct nsproxy;
 struct pid;
 struct pid_namespace;
+struct run;
 struct siginfo;
 struct task_struct;
 
 #ifdef CONFIG_RUNFD
 bool runfd_is_file(struct file *file);
 struct nsproxy *runfd_get_nsproxy(struct file *file);
+const struct nsproxy *runfd_nsproxy(const struct run *run);
+unsigned int runfd_flags(const struct run *run);
 void runfd_copy(struct pid *pid, struct file *file);
 void runfd_exit(struct pid_namespace *pid_ns, struct task_struct *tsk);
 int runfd_send_signal(struct file *file, int sig,
