@@ -115,7 +115,7 @@ static void ndesc_init_rx_desc(struct dma_desc *p, int disable_rx_ic,
 
 	p->des0 |= cpu_to_le32(RDES0_OWN);
 
-	bfsize1 = min(bfsize, BUF_SIZE_2KiB - 1);
+	bfsize1 = min(bfsize, BUF_SIZE_2KiB);
 	p->des1 |= cpu_to_le32(bfsize1 & RDES1_BUFFER1_SIZE_MASK);
 
 	if (descriptor_mode == STMMAC_CHAIN_MODE)

@@ -57,10 +57,10 @@ static inline void enh_set_tx_desc_len_on_ring(struct dma_desc *p, int len)
 /* Normal descriptors */
 static inline void ndesc_rx_set_on_ring(struct dma_desc *p, int end, int bfsize)
 {
-	if (bfsize >= BUF_SIZE_2KiB) {
+	if (bfsize > BUF_SIZE_2KiB) {
 		int bfsize2;
 
-		bfsize2 = min(bfsize - BUF_SIZE_2KiB + 1, BUF_SIZE_2KiB - 1);
+		bfsize2 = min(bfsize - BUF_SIZE_2KiB, BUF_SIZE_2KiB);
 		p->des1 |= cpu_to_le32(FIELD_PREP(RDES1_BUFFER2_SIZE_MASK,
 						  bfsize2));
 	}
@@ -77,10 +77,12 @@ static inline void ndesc_end_tx_desc_on_ring(struct dma_desc *p, int end)
 		p->des1 &= cpu_to_le32(~TDES1_END_RING);
 }
 
-/* The maximum buffer 1 size is 2KiB - 1, limited by the mask width */
+/* The maximum buffer 1 size is BUF_SIZE_2KiB, limited by the mask and
+ * bus width alignment.
+ */
 static inline void norm_set_tx_desc_len_on_ring(struct dma_desc *p, int len)
 {
-	unsigned int buffer1_max_length = BUF_SIZE_2KiB - 1;
+	unsigned int buffer1_max_length = BUF_SIZE_2KiB;
 
 	if (unlikely(len > buffer1_max_length)) {
 		p->des1 |= cpu_to_le32(FIELD_PREP(TDES1_BUFFER2_SIZE_MASK,
