@@ -410,14 +410,6 @@ static int pc300_pci_init_one(struct pci_dev *pdev,
 	/* Enable interrupts on the PCI bridge, LINTi1 active low */
 	writew(0x0041, &card->plxbase->intr_ctrl_stat);
 
-	/* Allocate IRQ */
-	if (request_irq(pdev->irq, sca_intr, IRQF_SHARED, "pc300", card)) {
-		pr_warn("could not allocate IRQ%d\n", pdev->irq);
-		pc300_pci_remove_one(pdev);
-		return -EBUSY;
-	}
-	card->irq = pdev->irq;
-
 	sca_init(card, 0);
 
 	// COTE not set - allows better TX DMA settings
@@ -433,7 +425,7 @@ static int pc300_pci_init_one(struct pci_dev *pdev,
 		port->chan = i;
 
 		spin_lock_init(&port->lock);
-		dev->irq = card->irq;
+		dev->irq = pdev->irq;
 		dev->mem_start = ramphys;
 		dev->mem_end = ramphys + ramsize - 1;
 		dev->tx_queue_len = 50;
@@ -448,9 +440,25 @@ static int pc300_pci_init_one(struct pci_dev *pdev,
 			port->iface = IF_IFACE_V35;
 
 		sca_init_port(port);
+	}
+
+	if (request_irq(pdev->irq, sca_intr, IRQF_SHARED, "pc300", card)) {
+		pr_warn("could not allocate IRQ%d\n", pdev->irq);
+		for (i = 0; i < card->n_ports; i++)
+			card->ports[i].card = NULL;
+		pc300_pci_remove_one(pdev);
+		return -EBUSY;
+	}
+	card->irq = pdev->irq;
+
+	for (i = 0; i < card->n_ports; i++) {
+		port_t *port = &card->ports[i];
+		struct net_device *dev = port->netdev;
+
 		if (register_hdlc_device(dev)) {
 			pr_err("unable to register hdlc device\n");
-			port->card = NULL;
+			for (int j = i; j < card->n_ports; j++)
+				card->ports[j].card = NULL;
 			pc300_pci_remove_one(pdev);
 			return -ENOBUFS;
 		}
