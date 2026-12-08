@@ -58,7 +58,7 @@
 
 /* Default vector sharing */
 #define IDPF_MBX_Q_VEC		1
-#define IDPF_MIN_Q_VEC		1
+#define IDPF_MIN_Q_VEC		2
 #define IDPF_MIN_RDMA_VEC	2
 /* Data vector for NOIRQ queues */
 #define IDPF_RESERVED_VECS			1
