@@ -63,6 +63,7 @@ struct motorcomm_efuse_patch {
 
 struct dwmac_motorcomm_priv {
 	void __iomem *base;
+	u32 int_moderation;
 };
 
 static int motorcomm_efuse_read_byte(struct dwmac_motorcomm_priv *priv,
@@ -178,8 +179,8 @@ static void motorcomm_init(struct dwmac_motorcomm_priv *priv)
 {
 	writel(0x0, priv->base + MGMT_INT_CTRL0);
 
-	writel(FIELD_PREP(INT_MODERATION_RX, 200) |
-	       FIELD_PREP(INT_MODERATION_TX, 200),
+	writel(FIELD_PREP(INT_MODERATION_RX, priv->int_moderation) |
+	       FIELD_PREP(INT_MODERATION_TX, priv->int_moderation),
 	       priv->base + INT_MODERATION);
 
 	/*
@@ -265,6 +266,7 @@ static void motorcomm_free_irq(void *data)
 }
 
 static int motorcomm_setup_irq(struct pci_dev *pdev,
+			       struct dwmac_motorcomm_priv *priv,
 			       struct stmmac_resources *res,
 			       struct plat_stmmacenet_data *plat)
 {
@@ -277,6 +279,16 @@ static int motorcomm_setup_irq(struct pci_dev *pdev,
 		res->irq	= pci_irq_vector(pdev, 5);
 
 		plat->flags |= STMMAC_FLAG_MULTI_MSI_EN;
+
+		/*
+		 * The vector mask needs the irq core to resend an MSI raised
+		 * while the vector is disabled. Without it, keep the glue
+		 * moderation: turning it off alone lowers TX throughput.
+		 */
+		if (IS_ENABLED(CONFIG_HARDIRQS_SW_RESEND))
+			plat->flags |= STMMAC_FLAG_NAPI_MASK_MSI_VEC;
+		else
+			priv->int_moderation = 200;
 	} else {
 		dev_info(&pdev->dev, "failed to allocate MSI-X vector: %d\n",
 			 ret);
@@ -351,7 +363,7 @@ static int motorcomm_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 				     "failed to read MAC address from eFuse\n");
 	}
 
-	ret = motorcomm_setup_irq(pdev, &res, plat);
+	ret = motorcomm_setup_irq(pdev, priv, &res, plat);
 	if (ret)
 		return dev_err_probe(&pdev->dev, ret, "failed to setup IRQ\n");
 
