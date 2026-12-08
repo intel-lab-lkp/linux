@@ -30,7 +30,9 @@ bool fuse_uring_enabled(void)
 }
 
 struct fuse_uring_pdu {
+	/* protected by queue->lock once the cmd is cancelable */
 	struct fuse_ring_ent *ent;
+	struct fuse_ring_queue *queue;
 };
 
 struct fuse_zero_copy_bvs {
@@ -82,6 +84,22 @@ static void uring_cmd_set_ring_ent(struct io_uring_cmd *cmd,
 		io_uring_cmd_to_pdu(cmd, struct fuse_uring_pdu);
 
 	pdu->ent = ring_ent;
+	pdu->queue = ring_ent->queue;
+}
+
+/*
+ * The cmd is about to be completed outside of queue->lock and stays on the
+ * io-uring cancelable list until then. Detach it from the entry, which may
+ * get a new cmd (or be freed) before the completion is done.
+ */
+static void uring_cmd_clear_ring_ent(struct io_uring_cmd *cmd,
+				     struct fuse_ring_queue *queue)
+{
+	struct fuse_uring_pdu *pdu =
+		io_uring_cmd_to_pdu(cmd, struct fuse_uring_pdu);
+
+	lockdep_assert_held(&queue->lock);
+	pdu->ent = NULL;
 }
 
 static struct fuse_ring_ent *uring_cmd_to_ring_ent(struct io_uring_cmd *cmd)
@@ -418,6 +436,8 @@ static void fuse_uring_entry_teardown(struct fuse_ring_ent *ent)
 	spin_lock(&queue->lock);
 	cmd = ent->cmd;
 	ent->cmd = NULL;
+	if (cmd)
+		uring_cmd_clear_ring_ent(cmd, queue);
 	req = ent->fuse_req;
 	ent->fuse_req = NULL;
 	if (req) {
@@ -581,17 +601,20 @@ void fuse_uring_stop_queues(struct fuse_ring *ring)
 static void fuse_uring_cancel(struct io_uring_cmd *cmd,
 			      unsigned int issue_flags)
 {
-	struct fuse_ring_ent *ent = uring_cmd_to_ring_ent(cmd);
-	struct fuse_ring_queue *queue;
+	struct fuse_uring_pdu *pdu =
+		io_uring_cmd_to_pdu(cmd, struct fuse_uring_pdu);
+	struct fuse_ring_queue *queue = pdu->queue;
+	struct fuse_ring_ent *ent;
 	bool need_cmd_done = false;
 
 	/*
-	 * direct access on ent - it must not be destructed as long as
-	 * IO_URING_F_CANCEL might come up
+	 * The queue outlives every cmd that was issued on it. The entry does
+	 * not: it is only valid while this cmd is still attached to it, which
+	 * is what pdu->ent tells under queue->lock.
 	 */
-	queue = ent->queue;
 	spin_lock(&queue->lock);
-	if (ent->state == FRRS_AVAILABLE) {
+	ent = pdu->ent;
+	if (ent && ent->state == FRRS_AVAILABLE) {
 		list_del_init(&ent->list);
 		need_cmd_done = true;
 		ent->cmd = NULL;
@@ -1230,6 +1253,7 @@ static void fuse_uring_send(struct fuse_ring_ent *ent, struct io_uring_cmd *cmd,
 	ent->state = FRRS_USERSPACE;
 	list_move_tail(&ent->list, &queue->ent_in_userspace);
 	ent->cmd = NULL;
+	uring_cmd_clear_ring_ent(cmd, queue);
 	fuse_uring_add_to_pq(ent);
 	spin_unlock(&queue->lock);
 
