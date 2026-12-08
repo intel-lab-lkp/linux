@@ -2984,6 +2984,22 @@ out:
 	return ret;
 }
 
+/*
+ * An event can be parked, see perf_event_park(), unless the hardware reloads
+ * its counter: a PEBS event, and an event with an auto counter reload mask.
+ * The count of a PEBS event is worked out from the value which is reloaded.
+ */
+static void x86_pmu_set_park_cap(struct perf_event *event)
+{
+	if (event->attr.precise_ip)
+		return;
+
+	if (hybrid(event->pmu, acr_cause_mask64) && event->attr.config2)
+		return;
+
+	event->event_caps |= PERF_EV_CAP_PARK;
+}
+
 static int x86_pmu_event_init(struct perf_event *event)
 {
 	struct x86_hybrid_pmu *pmu = NULL;
@@ -3017,6 +3033,8 @@ static int x86_pmu_event_init(struct perf_event *event)
 	    !(event->hw.flags & PERF_X86_EVENT_LARGE_PEBS) &&
 	    !(event->hw.config & ARCH_PERFMON_EVENTSEL_RDPMC_USER_DISABLE))
 		event->hw.flags |= PERF_EVENT_FLAG_USER_READ_CNT;
+
+	x86_pmu_set_park_cap(event);
 
 	return err;
 }

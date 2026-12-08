@@ -2508,6 +2508,12 @@ event_sched_out(struct perf_event *event, struct perf_event_context *ctx)
 	/* A throttle request is for this run of the event only. */
 	WRITE_ONCE(event->pending_throttle, 0);
 
+	/* So is a park: the next run begins with a period of its own. */
+	if (READ_ONCE(event->hw.parked)) {
+		WRITE_ONCE(event->hw.parked, 0);
+		local64_set(&event->hw.period_left, 0);
+	}
+
 	if (event->pending_disable) {
 		event->pending_disable = 0;
 		perf_cgroup_event_disable(event, ctx);
@@ -2810,9 +2816,31 @@ static void perf_event_unthrottle(struct perf_event *event, bool start)
 	event->hw.interrupts = 0;
 
 	/*
-	 * A group can be throttled in part: an event which overflows again
-	 * before the irq_work has stopped its group is stopped at once.
-	 * Start only what a throttle has stopped.
+	 * A parked event gets its own period back. It may be running, and a
+	 * caller which passes @start as false may start it without a reload,
+	 * so restart it here in any case. Stop it first: no NMI can park it
+	 * again in between then.
+	 *
+	 * event_sched_out() and __perf_event_period() end a park themselves,
+	 * so an event which they restart is not seen as parked here.
+	 */
+	if (READ_ONCE(event->hw.parked)) {
+		bool throttled;
+
+		event->pmu->stop(event, PERF_EF_UPDATE);
+		WRITE_ONCE(event->hw.parked, 0);
+		local64_set(&event->hw.period_left, 0);
+		throttled = xchg(&event->hw.throttled, 0);
+		event->pmu->start(event, PERF_EF_RELOAD);
+		if (throttled && event == event->group_leader)
+			perf_log_throttle(event, 1);
+		return;
+	}
+
+	/*
+	 * A group can be throttled in part: an event which cannot be parked
+	 * is stopped before the irq_work has stopped its group. Start only
+	 * what a throttle has stopped.
 	 */
 	throttled = READ_ONCE(event->hw.throttled);
 	if (!throttled)
@@ -2824,6 +2852,35 @@ static void perf_event_unthrottle(struct perf_event *event, bool start)
 					 PERF_EF_RELOAD : 0);
 	if (event == event->group_leader)
 		perf_log_throttle(event, 1);
+}
+
+/* Longer than a counter is wide: the PMU cuts it to its longest period. */
+#define PERF_PARK_PERIOD	(1LL << 60)
+
+/*
+ * A grouped event has overflowed again before the irq_work could throttle
+ * its group. Do not stop it ahead of the others: restart it with the longest
+ * period, so that it counts on with them and does not interrupt again. This
+ * is how perf_adjust_period() restarts an event from its overflow.
+ *
+ * A PMU sets PERF_EV_CAP_PARK on an event which it can restart like that,
+ * with a period_left of any length. Other events, and an event which
+ * overflows once more although it is parked, are stopped.
+ */
+static bool perf_event_park(struct perf_event *event)
+{
+	struct hw_perf_event *hwc = &event->hw;
+
+	if (!(event->event_caps & PERF_EV_CAP_PARK) ||
+	    READ_ONCE(hwc->throttled) || READ_ONCE(hwc->parked))
+		return false;
+
+	event->pmu->stop(event, PERF_EF_UPDATE);
+	WRITE_ONCE(hwc->parked, 1);
+	local64_set(&hwc->period_left, PERF_PARK_PERIOD);
+	event->pmu->start(event, PERF_EF_RELOAD);
+
+	return true;
 }
 
 /*
@@ -2881,16 +2938,20 @@ static void perf_event_throttle_group(struct perf_event *event, bool reload)
 		perf_event_throttle(sibling, reload);
 }
 
-/* A group can be throttled in part, with a leader which is not. */
+/*
+ * A group can be throttled in part, with a leader which is not, and it can
+ * have a parked event when the irq_work did not throttle it.
+ */
 static bool perf_event_group_throttled(struct perf_event *leader)
 {
 	struct perf_event *sibling;
 
-	if (READ_ONCE(leader->hw.throttled))
+	if (READ_ONCE(leader->hw.throttled) || READ_ONCE(leader->hw.parked))
 		return true;
 
 	for_each_sibling_event(sibling, leader) {
-		if (READ_ONCE(sibling->hw.throttled))
+		if (READ_ONCE(sibling->hw.throttled) ||
+		    READ_ONCE(sibling->hw.parked))
 			return true;
 	}
 
@@ -4579,8 +4640,11 @@ static void perf_adjust_freq_unthr_events(struct list_head *event_list)
 		 * we have stopped the event so tell that
 		 * to perf_adjust_period() to avoid stopping it
 		 * twice.
+		 *
+		 * An NMI can have parked the event after the test above. It
+		 * keeps its long period then, as in the overflow path.
 		 */
-		if (delta > 0)
+		if (delta > 0 && !READ_ONCE(hwc->parked))
 			perf_adjust_period(event, period, delta, false);
 
 		event->pmu->start(event, delta > 0 ? PERF_EF_RELOAD : 0);
@@ -6640,6 +6704,8 @@ static void __perf_event_period(struct perf_event *event,
 	local64_set(&event->hw.period_left, 0);
 
 	if (active) {
+		/* The event is stopped, and the new period ends a park. */
+		WRITE_ONCE(event->hw.parked, 0);
 		event->pmu->start(event, PERF_EF_RELOAD);
 		/*
 		 * Once the period is force-reset, the event starts immediately.
@@ -10867,6 +10933,7 @@ __perf_event_account_interrupt(struct perf_event *event, int throttle,
 			       u64 period)
 {
 	struct hw_perf_event *hwc = &event->hw;
+	bool parked = false;
 	int ret = 0;
 	u64 seq;
 
@@ -10887,24 +10954,28 @@ __perf_event_account_interrupt(struct perf_event *event, int throttle,
 		 * other counters to be stopped under it. This event runs on
 		 * until then.
 		 *
-		 * It is stopped here if it has no group, or if it overflows
-		 * again before the irq_work has run: with a short period, or
+		 * It is stopped here if it has no group. If it overflows
+		 * again before the irq_work has run, with a short period or
 		 * with interrupts disabled, it would keep the CPU in its
-		 * handler. Without an interrupt for it the irq_work runs from
-		 * the tick, which unthrottles right after it: throttle the
-		 * group here.
+		 * handler: park it then, and stop it if that cannot be done.
+		 * Without an interrupt for it the irq_work runs from the
+		 * tick, which unthrottles right after it: throttle the group
+		 * here.
 		 */
 		if (!arch_irq_work_has_interrupt()) {
 			perf_event_throttle_group(event, false);
 			ret = 1;
 		} else {
 			bool grouped = event->group_leader->nr_siblings;
+			bool again = hwc->interrupts > max_samples_per_tick;
 
 			if (grouped) {
 				WRITE_ONCE(event->pending_throttle, 1);
 				irq_work_queue(&event->pending_disable_irq);
+				if (again)
+					parked = perf_event_park(event);
 			}
-			if (!grouped || hwc->interrupts > max_samples_per_tick) {
+			if (!grouped || (again && !parked)) {
 				perf_event_throttle(event, false);
 				ret = 1;
 			}
@@ -10920,8 +10991,9 @@ __perf_event_account_interrupt(struct perf_event *event, int throttle,
 		/*
 		 * An event which was throttled above is stopped. Tell that to
 		 * perf_adjust_period(), which would stop it and start it again.
+		 * An event which was parked above keeps its long period.
 		 */
-		if (delta > 0 && delta < 2*TICK_NSEC)
+		if (delta > 0 && delta < 2*TICK_NSEC && !parked)
 			perf_adjust_period(event, delta, period, !ret);
 	}
 

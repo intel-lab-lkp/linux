@@ -238,6 +238,13 @@ struct hw_perf_event {
 	unsigned int			throttled;
 
 	/*
+	 * Set while the event runs with the longest period of its PMU in
+	 * place of its own: it reached the sample rate limit and overflowed
+	 * again before its group was throttled.
+	 */
+	unsigned int			parked;
+
+	/*
 	 * The last observed hardware counter value, updated with a
 	 * local64_cmpxchg() such that pmu::read() can be called nested.
 	 */
@@ -712,11 +719,14 @@ typedef void (*perf_overflow_handler_t)(struct perf_event *,
  * group it is scheduled out and moved into an unrecoverable ERROR state.
  * PERF_EV_CAP_READ_SCOPE: A CPU event that can be read from any CPU of the
  * PMU scope where it is active.
+ * PERF_EV_CAP_PARK: An event which its PMU can restart from its overflow
+ * handler with a period_left of any length, see perf_event_park().
  */
 #define PERF_EV_CAP_SOFTWARE		BIT(0)
 #define PERF_EV_CAP_READ_ACTIVE_PKG	BIT(1)
 #define PERF_EV_CAP_SIBLING		BIT(2)
 #define PERF_EV_CAP_READ_SCOPE		BIT(3)
+#define PERF_EV_CAP_PARK		BIT(4)
 
 #define SWEVENT_HLIST_BITS		8
 #define SWEVENT_HLIST_SIZE		(1 << SWEVENT_HLIST_BITS)
