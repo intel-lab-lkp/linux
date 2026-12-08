@@ -937,6 +937,13 @@ static ssize_t nfs_direct_write_schedule_iovec(struct nfs_direct_req *dreq,
 			/* Exit on hard errors */
 			if (desc.pg_error < 0 && desc.pg_error != -EAGAIN) {
 				result = desc.pg_error;
+				/* Part of req or a mirror's copy may be sent */
+				spin_lock(&dreq->lock);
+				if (requested_bytes < dreq->max_count)
+					dreq->max_count = requested_bytes;
+				if (requested_bytes < dreq->count)
+					dreq->count = requested_bytes;
+				spin_unlock(&dreq->lock);
 				nfs_unlock_and_release_request(req);
 				nfs_release_request_list(&nfs_page_list);
 				break;
