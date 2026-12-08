@@ -3,6 +3,8 @@
  * Copyright © 2008-2021 Intel Corporation
  */
 
+#include <linux/iopoll.h>
+
 #include <drm/drm_cache.h>
 #include <drm/intel/intel_gmd_interrupt_regs.h>
 #include <drm/intel/intel_gmd_misc_regs.h>
@@ -17,7 +19,6 @@
 #include "i915_irq.h"
 #include "i915_mitigations.h"
 #include "i915_reg.h"
-#include "i915_wait_util.h"
 #include "intel_breadcrumbs.h"
 #include "intel_context.h"
 #include "intel_engine_heartbeat.h"
@@ -359,6 +360,8 @@ static void reset_prepare(struct intel_engine_cs *engine)
 	intel_engine_stop_cs(engine);
 
 	if (!stop_ring(engine)) {
+		bool stopped;
+
 		/* G45 ring initialization often fails to reset head to zero */
 		ENGINE_TRACE(engine,
 			     "HEAD not reset to zero, "
@@ -369,11 +372,12 @@ static void reset_prepare(struct intel_engine_cs *engine)
 			     ENGINE_READ_FW(engine, RING_START));
 		/*
 		 * Sometimes engine head failed to set to zero even after writing into it.
-		 * Use wait_for_atomic() with 20ms delay to let engine resumes from
+		 * Use poll_timeout_us_atomic() with 20ms timeout to let engine resumes from
 		 * correct RING_HEAD. Experimented different values and determined
 		 * that 20ms works best based on testing.
 		 */
-		if (wait_for_atomic((!stop_ring(engine) == 0), 20)) {
+		if (poll_timeout_us_atomic(stopped = stop_ring(engine), stopped,
+					   10, 20 * 1000, false)) {
 			drm_err(&engine->i915->drm,
 				"failed to set %s head to zero "
 				"ctl %08x head %08x tail %08x start %08x\n",
