@@ -46,11 +46,11 @@ static int set_addr(struct sk_buff *skb, unsigned int protoff,
 		}
 
 		/* Relocate data pointer */
-		th = skb_header_pointer(skb, ip_hdrlen(skb),
+		th = skb_header_pointer(skb, protoff,
 					sizeof(_tcph), &_tcph);
 		if (th == NULL)
 			return -1;
-		*data = skb->data + ip_hdrlen(skb) + th->doff * 4 + dataoff;
+		*data = skb->data + protoff + th->doff * 4 + dataoff;
 	} else {
 		if (!nf_nat_mangle_udp_packet(skb, ct, ctinfo,
 					      protoff, addroff, sizeof(buf),
@@ -61,7 +61,7 @@ static int set_addr(struct sk_buff *skb, unsigned int protoff,
 		/* nf_nat_mangle_udp_packet uses skb_ensure_writable() to copy
 		 * or pull everything in a linear buffer, so we can safely
 		 * use the skb pointers now */
-		*data = skb->data + ip_hdrlen(skb) + sizeof(struct udphdr);
+		*data = skb->data + protoff + sizeof(struct udphdr);
 	}
 
 	return 0;

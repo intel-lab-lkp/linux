@@ -32,12 +32,12 @@ static void mangle_contents(struct sk_buff *skb,
 	unsigned char *data;
 
 	SKB_LINEAR_ASSERT(skb);
-	data = skb_network_header(skb) + dataoff;
+	data = skb->data + dataoff;
 
 	/* move post-replacement */
 	memmove(data + match_offset + rep_len,
 		data + match_offset + match_len,
-		skb_tail_pointer(skb) - (skb_network_header(skb) + dataoff +
+		skb_tail_pointer(skb) - (skb->data + dataoff +
 			     match_offset + match_len));
 
 	/* insert data from buffer */
