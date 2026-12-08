@@ -1105,9 +1105,11 @@ nfs42_alloc_layouterror_data(struct pnfs_layout_segment *lseg, gfp_t gfp_flags)
 	if (data) {
 		data->args.inode = data->inode = nfs_igrab_and_active(inode);
 		if (data->inode) {
-			data->lseg = pnfs_get_lseg(lseg);
-			if (data->lseg)
+			/* A held segment may have left its layout */
+			if (refcount_inc_not_zero(&lseg->pls_refcount)) {
+				data->lseg = lseg;
 				return data;
+			}
 			nfs_iput_and_deactive(data->inode);
 		}
 		kfree(data);

@@ -1331,6 +1331,7 @@ void put_nfs_open_context_async(struct nfs_open_context *ctx)
 	INIT_WORK(&ctx->free_work, nfs_free_open_context_work);
 	queue_work(nfsiod_workqueue, &ctx->free_work);
 }
+EXPORT_SYMBOL_GPL(put_nfs_open_context_async);
 
 static void put_nfs_open_context_sync(struct nfs_open_context *ctx)
 {
