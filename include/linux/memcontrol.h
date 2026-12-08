@@ -188,11 +188,12 @@ struct obj_cgroup {
 	struct mem_cgroup *memcg;
 	atomic_t nr_charged_bytes;
 	refcount_t private_id_ref;
+	s16 nid;
+	bool is_root;
 	union {
 		struct list_head list; /* protected by objcg_lock */
 		struct rcu_head rcu;
 	};
-	bool is_root;
 };
 
 /*
@@ -408,6 +409,26 @@ static inline struct mem_cgroup *obj_cgroup_memcg(const struct obj_cgroup *objcg
 {
 	lockdep_assert_once(rcu_read_lock_held() || lockdep_is_held(&cgroup_mutex));
 	return objcg ? READ_ONCE(objcg->memcg) : NULL;
+}
+
+/*
+ * Return the lruvec of @objcg if it is still the active objcg of its memcg
+ * on its node (not reparented to an ancestor after offlining), or NULL.
+ * Caller must hold rcu_read_lock().
+ */
+static inline struct lruvec *obj_cgroup_lruvec(const struct obj_cgroup *objcg)
+{
+	struct mem_cgroup *memcg = obj_cgroup_memcg(objcg);
+	struct mem_cgroup_per_node *pn;
+
+	if (!memcg)
+		return NULL;
+
+	pn = memcg->nodeinfo[objcg->nid];
+	if (rcu_dereference(pn->objcg) != objcg)
+		return NULL;
+
+	return &pn->lruvec;
 }
 
 /*
@@ -1129,6 +1150,11 @@ static inline bool mem_cgroup_shrink_is_root(const struct shrink_control *sc)
 static inline bool obj_cgroup_is_root(const struct obj_cgroup *objcg)
 {
 	return true;
+}
+
+static inline struct lruvec *obj_cgroup_lruvec(const struct obj_cgroup *objcg)
+{
+	return NULL;
 }
 
 static inline bool mem_cgroup_disabled(void)

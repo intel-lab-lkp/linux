@@ -4460,7 +4460,9 @@ static int mem_cgroup_css_online(struct cgroup_subsys_state *css)
 		if (unlikely(mem_cgroup_is_root(memcg)))
 			objcg->is_root = true;
 
+		BUILD_BUG_ON(MAX_NUMNODES > S16_MAX);
 		objcg->memcg = memcg;
+		objcg->nid = nid;
 		rcu_assign_pointer(memcg->nodeinfo[nid]->objcg, objcg);
 		obj_cgroup_get(objcg);
 		memcg->nodeinfo[nid]->orig_objcg = objcg;
