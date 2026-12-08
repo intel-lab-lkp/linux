@@ -2195,7 +2195,7 @@ static inline struct sk_buff *skb_unclone_full(struct sk_buff *skb, gfp_t pri)
  */
 static inline struct sk_buff *skb_peek(const struct sk_buff_head *list_)
 {
-	struct sk_buff *skb = list_->next;
+	struct sk_buff *skb = READ_ONCE(list_->next);
 
 	if (skb == (struct sk_buff *)list_)
 		skb = NULL;
