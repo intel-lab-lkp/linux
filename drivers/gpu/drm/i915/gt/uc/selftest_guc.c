@@ -316,6 +316,7 @@ static int intel_guc_fast_request(void *arg)
 	intel_wakeref_t wakeref;
 	struct intel_engine_cs *engine = intel_selftest_find_any_engine(gt);
 	bool spinning = false;
+	u32 response;
 	int ret = 0;
 
 	if (!engine)
@@ -359,8 +360,9 @@ static int intel_guc_fast_request(void *arg)
 		goto err_rq;
 	}
 
-	ret = wait_for(gt->uc.guc.fast_response_selftest != 1 || i915_request_completed(rq),
-		       FAST_RESPONSE_TIMEOUT_MS);
+	ret = poll_timeout_us(response = READ_ONCE(gt->uc.guc.fast_response_selftest),
+			      response != 1 || i915_request_completed(rq),
+			      1000, FAST_RESPONSE_TIMEOUT_MS * 1000, false);
 	if (ret) {
 		gt_err(gt, "Request wait failed: %pe\n", ERR_PTR(ret));
 		goto err_rq;

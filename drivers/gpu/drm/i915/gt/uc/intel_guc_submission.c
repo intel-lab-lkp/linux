@@ -4,6 +4,7 @@
  */
 
 #include <linux/circ_buf.h>
+#include <linux/iopoll.h>
 
 #include "gem/i915_gem_context.h"
 #include "gem/i915_gem_lmem.h"
@@ -29,7 +30,6 @@
 #include "i915_irq.h"
 #include "i915_reg.h"
 #include "i915_trace.h"
-#include "i915_wait_util.h"
 #include "intel_guc_ads.h"
 #include "intel_guc_capture.h"
 #include "intel_guc_print.h"
@@ -3879,6 +3879,7 @@ static int guc_request_alloc(struct i915_request *rq)
 	struct intel_context *ce = request_to_scheduling_context(rq);
 	struct intel_guc *guc = ce_to_guc(ce);
 	unsigned long flags;
+	bool close_done;
 	int ret;
 
 	GEM_BUG_ON(!intel_context_is_pinned(rq->context));
@@ -3925,7 +3926,8 @@ static int guc_request_alloc(struct i915_request *rq)
 	if (cancel_delayed_work_sync(&ce->guc_state.sched_disable_delay_work))
 		intel_context_sched_disable_unpin(ce);
 	else if (intel_context_is_closed(ce))
-		if (wait_for(context_close_done(ce), 1500))
+		if (poll_timeout_us(close_done = context_close_done(ce), close_done,
+				    1000, 1500 * 1000, false))
 			guc_warn(guc, "timed out waiting on context sched close before realloc\n");
 	/*
 	 * Call pin_guc_id here rather than in the pinning step as with
