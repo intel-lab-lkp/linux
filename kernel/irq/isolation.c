@@ -4,13 +4,16 @@
  *
  * The isolated set is not stored here: the filter derives it from the
  * housekeeping masks, and irq_do_set_affinity() programs the resulting
- * mask.
+ * mask.  Only the static key which says whether a runtime partition
+ * exists is kept up to date.
  */
 
 #include <linux/cpumask.h>
 #include <linux/interrupt.h>
 #include <linux/irq.h>
 #include <linux/irqdesc.h>
+#include <linux/jump_label.h>
+#include <linux/mutex.h>
 #include <linux/rcupdate.h>
 #include <linux/sched.h>
 #include <linux/sched/isolation.h>
@@ -356,4 +359,38 @@ bool irq_isolation_widen_mask(struct irq_desc *desc, bool full,
 	rcu_read_unlock();
 
 	return expanded;
+}
+
+/*
+ * Serializes the static-key update.  housekeeping_update() can run from
+ * the cpuset write path and from the queued CPU-hotplug work, and the
+ * read-compute-write below must not interleave.  Lock order is
+ * irq_isolation_mutex -> cpus_read_lock (taken by static_key_enable());
+ * no descriptor lock is taken under it.
+ */
+static DEFINE_MUTEX(irq_isolation_mutex);
+
+/**
+ * irq_isolation_update - Track whether a runtime isolated partition exists
+ *
+ * Called by housekeeping_update() after the new runtime isolation set has
+ * been committed; only cpuset_top_mutex is held.  The set itself is not
+ * stored: the filters derive it from the live housekeeping masks.  A
+ * system without a runtime partition pays one branch in the placement
+ * paths and nothing else.
+ */
+void irq_isolation_update(void)
+{
+	bool active;
+
+	guard(mutex)(&irq_isolation_mutex);
+
+	rcu_read_lock();
+	active = housekeeping_runtime_isolated_intersects(cpu_possible_mask);
+	rcu_read_unlock();
+
+	if (active && !static_key_enabled(&irq_isolation_key))
+		static_branch_enable(&irq_isolation_key);
+	else if (!active && static_key_enabled(&irq_isolation_key))
+		static_branch_disable(&irq_isolation_key);
 }

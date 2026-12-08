@@ -29,7 +29,10 @@ by the ``enum hk_type type``:
 1.	HK_TYPE_DOMAIN matches the work moved away by scheduler domain
 	isolation performed through ``isolcpus=domain`` boot parameter or
 	isolated cpuset partitions in cgroup v2. This includes scheduler
-	load balancing, unbound workqueues and timers.
+	load balancing, unbound workqueues and timers.  For a runtime
+	cpuset isolated partition it also drives the runtime IRQ isolation
+	filter, which keeps unmanaged interrupt affinity on housekeeping
+	CPUs (see Documentation/admin-guide/cpu-isolation.rst).
 
 2.	HK_TYPE_KERNEL_NOISE matches the work moved away by tick isolation
 	performed through ``nohz_full=`` or ``isolcpus=nohz`` boot
@@ -109,3 +112,12 @@ And then on the read side::
 	cpu = housekeeping_any_cpu(HK_TYPE_DOMAIN);
 	queue_work_on(cpu, example_workqueue, work);
 	rcu_read_unlock();
+
+``housekeeping_publish()`` must be called with the CPU hotplug read lock
+and ``cpuset_mutex`` held; it only installs the new housekeeping mask.
+``housekeeping_update()`` must be called without those two locks, though
+the caller may still hold ``cpuset_top_mutex`` for mutual exclusion: it
+finishes the handover and updates the runtime IRQ isolation key, which
+takes the hotplug read lock for the static-key switch.  A caller which
+holds the write lock, such as an early CPU hotplug callback, has to defer
+the update to a work item.

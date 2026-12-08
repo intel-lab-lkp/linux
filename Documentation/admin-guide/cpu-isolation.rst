@@ -355,3 +355,136 @@ Some tools may also be useful for higher level analysis:
 
 - cpunoise does something similar to rtla-osnoise but in userspace. It is available
   at https://git.kernel.org/pub/scm/linux/kernel/git/frederic/cpunoise.git
+
+Runtime IRQ isolation
+=====================
+
+While at least one ``cpuset.cpus.partition=isolated`` partition is active
+at runtime, genirq keeps the placement of unmanaged interrupts off the
+runtime-isolated CPUs.  The runtime set is ``HK_TYPE_DOMAIN_BOOT`` minus
+``HK_TYPE_DOMAIN``, so boot-time ``isolcpus=domain`` CPUs behave exactly
+as they do on a kernel without runtime isolation.
+
+The kernel closes the placement windows which userspace cannot see: a
+late ``request_irq()``, ``ndo_open()``/``pci_alloc_irq_vectors()``, a
+ring reset, the initial x86 APIC vector, an SR-IOV VF spawn, a multi-CPU
+affinity mask and the CPU hotplug fallbacks.  It deliberately does not
+evict an interrupt which was already placed before the partition was
+created.  Userspace which creates an isolated partition has to migrate
+the pre-existing unmanaged interrupts with
+``/proc/irq/N/smp_affinity`` before it starts the latency-sensitive
+workload; a partition created while interrupts are already running can
+keep them on the isolated CPUs until the next placement event, which is
+the control-plane transition.
+
+This is best-effort avoidance, not a hard guarantee: an explicit request,
+an emergency ``-ENOSPC`` fallback, the activation fallback and a deferred
+hardware move (``IRQCHIP_MOVE_DEFERRED``) can still deliver to an isolated
+CPU until the next interrupt completes the move.
+
+Which interrupts are filtered
+-----------------------------
+
+Only delivery chips which advertise ``IRQCHIP_AFFINITY_FILTERABLE``
+participate; today that is the x86 APIC vector chip, GICv3/ITS is not
+enabled yet.  The walk starts at the descriptor's ``irq_data`` and
+follows ``parent_data`` to the delivery chip; every forwarding level
+between the two which implements ``.irq_set_affinity`` must be marked
+``IRQCHIP_AFFINITY_PASSTHROUGH``, unless it uses the generic
+``irq_chip_set_affinity_parent()`` forwarder, which needs no mark; an
+unmarked level disables filtering for the whole chain, and the parent
+levels beyond the delivery chip are never walked.  The
+per-interrupt file ``/sys/kernel/debug/irq/irqs/<number>`` prints the
+decision as ``isolation: filterable`` or ``isolation: unfiltered``.
+Per-CPU and managed interrupts are never filtered.
+
+``IRQF_NOBALANCING`` makes the filter inert once the no-balancing state
+is visible, but it does not exempt the activation placement: upstream
+applies the flag after ``irq_activate()``, so a request set before
+``request_irq()`` is filtered while the vector is assigned; the request
+itself is preserved.  To keep an exact target, pre-mark the interrupt
+with ``irq_set_status_flags(irq, IRQ_NO_BALANCING)`` before activation or
+use ``irq_force_affinity()`` afterwards; an ``MSI_FLAG_ACTIVATE_EARLY``
+descriptor was activated first, so only ``irq_force_affinity()`` after
+``enable_irq()`` works.
+
+Explicit pins and automatic placement
+-------------------------------------
+
+Default placement and affinity hints are automatic: when the filter
+changes the programmed mask, the placed mask becomes the recorded
+affinity, and ``/proc/irq/N/smp_affinity`` and the affinity notifier
+report it.
+
+When the emergency ``-ENOSPC`` fallback cannot program the widened
+mask, the request is recorded instead (the chip keeps its current
+placement).
+
+A ``/proc`` write is explicit and authoritative; it is
+preserved if all its online CPUs are runtime-isolated, and the file keeps
+reporting the request while the chip is programmed with the non-isolated
+subset.  ``irq_force_affinity()`` bypasses the filter.  An in-kernel
+``irq_set_affinity()`` is explicit too: the filter subtracts the isolated
+CPUs while another online target remains, but the request is never
+widened.  ``irq_set_affinity_and_hint()`` stays automatic, and
+``irq_restore_affinity_auto()`` restores a recorded placement without
+turning a pin set in the meantime back into an automatic one (the NAPI
+restore is the in-tree user).  The notifier reports the recorded
+affinity, including after a deferred move: the move is programmed from
+interrupt context, the placed mask is recorded when it completes and the
+notifier is scheduled again with it.
+
+irqbalance must be disabled before the runtime partition is created,
+preferably from boot: it writes single-CPU ``/proc`` masks which are
+explicit pins, so stopping it later does not restore their automatic
+placement.  Either disable it from boot or use a balancer which reads
+``cpuset.cpus.isolated``.  A broad mask written back through ``/proc``
+still avoids the isolated CPUs, but stays explicit: if every online CPU
+in it is isolated, the IRQ cannot fall back to housekeeping CPUs.
+
+CPU hotplug
+-----------
+
+Taking a housekeeping CPU offline must not spill its unmanaged interrupts
+into the partition.  When every CPU of a request goes offline, the
+CPU-offline path breaks the affinity; the filtered
+``irq_do_set_affinity()`` subtracts the runtime-isolated CPUs from that
+emergency mask, so the interrupt does not land on one of them unless the
+whole system is isolated.  The kernel replaced the request, so the new
+placement is recorded as automatic and a later placement event may move
+it again.
+
+A CPU coming online leaves unmanaged interrupts alone, as upstream
+does: an explicit request which lost its online targets to runtime
+isolation is not rebound on the online event, and converges on the next
+placement event instead (a new request, a ``/proc/irq/N/smp_affinity``
+write or another hotplug event).
+
+The one window is a change of the isolated set while its CPU is offline:
+the cpuset side defers the housekeeping update to a work item, and a CPU
+which comes online before that item runs is still reported as
+housekeeping.  The kernel does not re-evaluate pre-existing placements
+when the housekeeping masks change, so a placement made in that window is
+not evicted later.  There is no completion notification for the deferred
+housekeeping update, and ``cpuset.cpus.isolated`` is updated before it
+runs: userspace has to re-assert the affinity after the CPU has come
+online and verify (``/proc/irq/N/effective_affinity_list``) that the
+interrupt has left the CPU, retrying the write if it has not.  A boot-time
+``isolcpus=domain`` CPU keeps its historical IRQ semantics: it stays part
+of that emergency mask as before, while the emergency ``-ENOSPC``
+widening never adds it.  A request which itself names such a CPU is still
+retried as the last resort when the widened mask cannot be programmed;
+the widening and the request retry are separate.
+
+Threaded interrupts
+-------------------
+
+On ``CONFIG_PREEMPT_RT`` most handlers run in threaded context.  The IRQ
+thread follows the effective affinity through the existing
+``IRQTF_AFFINITY`` lazy update, so an idle thread runs its next handler on
+a housekeeping CPU; a handler already running finishes on the old CPU.
+An interrupt placed before the partition was created keeps its thread on
+the isolated CPU until userspace migrates it, the same boundary as the
+delivery.  Keep latency-critical RT tasks above the threaded IRQ default
+(``SCHED_FIFO`` 50), or let the device settle first; a housekeeping CPU
+cannot be added to the task's affinity inside an isolated partition.

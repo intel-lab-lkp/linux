@@ -2768,9 +2768,14 @@ Cpuset Interface Files
 
 	When set to "isolated", the CPUs in that partition will be in
 	an isolated state without any load balancing from the scheduler
-	and excluded from the unbound workqueues.  Tasks placed in such
-	a partition with multiple CPUs should be carefully distributed
-	and bound to each of the individual CPUs for optimal performance.
+	and excluded from the unbound workqueues.  New unmanaged interrupt
+	placements and the CPU-hotplug fallbacks avoid these CPUs while
+	the partition exists (see
+	Documentation/admin-guide/cpu-isolation.rst for the userspace
+	transition which migrates pre-existing interrupts).
+	Tasks placed in such a partition with multiple CPUs should be
+	carefully distributed and bound to each of the individual CPUs for
+	optimal performance.
 
 	A partition root ("root" or "isolated") can be in one of the
 	two possible states - valid or invalid.  An invalid partition

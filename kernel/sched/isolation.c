@@ -198,6 +198,14 @@ void housekeeping_update(struct cpumask *isol_mask, struct cpumask *old)
 {
 	int err;
 
+	/*
+	 * The new mask is published.  Let genirq follow it before the RCU
+	 * sync and the flushes below, so a placement in that window is
+	 * already filtered; the call must not run under the CPU hotplug
+	 * lock.
+	 */
+	irq_isolation_update();
+
 	synchronize_rcu();
 
 	pci_probe_flush_workqueue();
