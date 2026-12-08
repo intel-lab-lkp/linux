@@ -264,7 +264,6 @@ static u32 spl2sw_init_netdev(struct platform_device *pdev, u8 *mac_addr,
 {
 	struct net_device *ndev;
 	struct spl2sw_mac *mac;
-	int ret;
 
 	/* Allocate the devices, and also allocate spl2sw_mac,
 	 * we can get it by netdev_priv().
@@ -282,15 +281,6 @@ static u32 spl2sw_init_netdev(struct platform_device *pdev, u8 *mac_addr,
 
 	eth_hw_addr_set(ndev, mac_addr);
 	dev_info(&pdev->dev, "Ethernet (MAC) address = %pM\n", mac_addr);
-
-	ret = register_netdev(ndev);
-	if (ret) {
-		dev_err(&pdev->dev, "Failed to register net device \"%s\"!\n",
-			ndev->name);
-		*r_ndev = NULL;
-		return ret;
-	}
-	netdev_dbg(ndev, "Registered net device \"%s\" successfully.\n", ndev->name);
 
 	*r_ndev = ndev;
 	return 0;
@@ -453,7 +443,6 @@ static int spl2sw_probe(struct platform_device *pdev)
 			goto out_unregister_dev;
 
 		ndev->irq = irq;
-		comm->ndev[i] = ndev;
 		mac = netdev_priv(ndev);
 		mac->phy_node = phy_np;
 		mac->phy_mode = phy_mode;
@@ -462,6 +451,14 @@ static int spl2sw_probe(struct platform_device *pdev)
 		mac->lan_port = 0x1 << i;	/* forward to port i */
 		mac->to_vlan = 0x1 << i;	/* vlan group: i     */
 		mac->vlan_id = i;		/* vlan group: i     */
+
+		ret = register_netdev(ndev);
+		if (ret) {
+			dev_err(&pdev->dev, "Failed to register net device \"%s\"!\n",
+				ndev->name);
+			goto out_unregister_dev;
+		}
+		comm->ndev[i] = ndev;
 
 		/* Set MAC address */
 		ret = spl2sw_mac_addr_add(mac);
