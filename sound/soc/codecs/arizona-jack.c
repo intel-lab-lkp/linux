@@ -1444,6 +1444,17 @@ static int arizona_jack_disable_jack_detect(struct arizona_priv *info)
 	if (ret < 0) {
 		dev_err(arizona->dev, "Failed to disable micd on remove: %d\n", ret);
 	} else if (change) {
+		if (info->micd_reva) {
+			const struct reg_sequence reva[] = {
+				{ 0x80,  0x3 },
+				{ 0x294, 0x2 },
+				{ 0x80,  0x0 },
+			};
+
+			regmap_multi_reg_write(arizona->regmap, reva,
+					       ARRAY_SIZE(reva));
+		}
+
 		regulator_disable(info->micvdd);
 		pm_runtime_put(arizona->dev);
 	}
