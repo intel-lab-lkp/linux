@@ -535,7 +535,7 @@ static struct folio *__swap_cache_alloc(struct swap_cluster_info *ci,
 
 	/* Run before memcg1_swapin() clears ci->owner_map (which pins shadow.objcg). */
 	if (shadow.val)
-		workingset_refault(folio, shadow.val);
+		workingset_refault(folio, &shadow);
 	/* memsw uncharges swap when folio is added to swap cache */
 	memcg1_swapin(folio);
 

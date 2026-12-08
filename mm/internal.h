@@ -50,6 +50,19 @@ static inline struct obj_cgroup *workingset_shadow_objcg(const struct workingset
 	return IS_ENABLED(CONFIG_MEMCG) && shadow ? shadow->objcg : NULL;
 }
 
+/*
+ * Initialize an owned shadow, taking a reference on @objcg. Must be paired
+ * with workingset_shadow_release().
+ */
+static inline void workingset_shadow_init(struct workingset_shadow *shadow,
+					  void *val, struct obj_cgroup *objcg)
+{
+	if (objcg)
+		obj_cgroup_get(objcg);
+	shadow->val = val;
+	shadow->objcg = objcg;
+}
+
 static inline void workingset_shadow_release(struct workingset_shadow *shadow)
 {
 	if (!shadow)
@@ -59,12 +72,12 @@ static inline void workingset_shadow_release(struct workingset_shadow *shadow)
 	shadow->objcg = NULL;
 }
 
-bool workingset_test_recent(void *shadow, bool file, bool *workingset,
-			    bool flush);
+bool workingset_test_recent(const struct workingset_shadow *shadow,
+			    bool file, bool *workingset, bool flush);
 void workingset_age_nonresident(struct lruvec *lruvec, unsigned long nr_pages);
 void workingset_eviction(struct folio *folio, struct mem_cgroup *target_memcg,
 			 struct workingset_shadow *shadow);
-void workingset_refault(struct folio *folio, void *shadow);
+void workingset_refault(struct folio *folio, const struct workingset_shadow *shadow);
 void workingset_activation(struct folio *folio);
 
 /* mm/folio.c */

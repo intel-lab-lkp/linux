@@ -143,6 +143,7 @@ static inline unsigned long shadow_to_swp_tb(void *shadow, unsigned char flags)
 	BUILD_BUG_ON((unsigned long)xa_mk_value(0) != SWP_TB_SHADOW_MARK);
 
 	VM_WARN_ON_ONCE(shadow && !xa_is_value(shadow));
+	VM_WARN_ON_ONCE(shadow == (void *)SWP_TB_SHADOW_MARK);
 	VM_WARN_ON_ONCE(shadow && ((unsigned long)shadow & SWP_TB_FLAGS_MASK));
 
 	return (unsigned long)shadow | SWP_TB_SHADOW_MARK | __flags_to_swp_tb(flags);
@@ -193,9 +194,16 @@ static inline struct folio *swp_tb_to_folio(unsigned long swp_tb)
 
 static inline void *swp_tb_to_shadow(unsigned long swp_tb)
 {
+	unsigned long shadow;
+
 	VM_WARN_ON(!swp_tb_is_shadow(swp_tb));
-	/* No shift needed, xa_value is stored as it is in the lower bits. */
-	return (void *)(swp_tb & ~SWP_TB_FLAGS_MASK);
+	/*
+	 * No shift needed, xa_value is stored as it is in the lower bits.
+	 * SWP_TB_SHADOW_MARK alone (xa_mk_value(0)) represents an empty
+	 * placeholder with no shadow recorded.
+	 */
+	shadow = swp_tb & ~SWP_TB_FLAGS_MASK;
+	return shadow == SWP_TB_SHADOW_MARK ? NULL : (void *)shadow;
 }
 
 static inline unsigned char __swp_tb_get_count(unsigned long swp_tb)
