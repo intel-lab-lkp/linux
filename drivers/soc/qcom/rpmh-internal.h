@@ -8,6 +8,7 @@
 #define __RPM_INTERNAL_H__
 
 #include <linux/bitmap.h>
+#include <linux/syscore_ops.h>
 #include <linux/wait.h>
 #include <soc/qcom/tcs.h>
 
@@ -133,6 +134,7 @@ struct rsc_drv {
 	int num_tcs;
 	struct notifier_block rsc_pm;
 	struct notifier_block genpd_nb;
+	struct syscore syscore;
 	atomic_t cpus_in_pm;
 	struct tcs_group tcs[TCS_TYPE_NR];
 	DECLARE_BITMAP(tcs_in_use, MAX_TCS_NR);

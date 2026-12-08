@@ -1058,6 +1058,36 @@ static int rpmh_probe_tcs_config(struct platform_device *pdev, struct rsc_drv *d
 	return 0;
 }
 
+/*
+ * A hibernation image is restored by another kernel, which filled the sleep
+ * and wake TCSes with its own votes. Our cache still says they hold ours, so
+ * rpmh_flush() would never write them again and the next power collapse would
+ * use what the other kernel left behind.
+ *
+ * Mark the cache dirty from syscore resume, which runs on a single CPU with
+ * interrupts disabled, before the secondary CPUs and cpuidle are brought back
+ * up, so that no power collapse can happen before the TCSes are written again.
+ * This also runs when resuming from suspend or thawing after taking the image,
+ * where it only costs an extra flush.
+ */
+static void rpmh_rsc_syscore_resume(void *data)
+{
+	struct rsc_drv *drv = data;
+
+	spin_lock(&drv->client.cache_lock);
+	drv->client.dirty = true;
+	spin_unlock(&drv->client.cache_lock);
+}
+
+static const struct syscore_ops rpmh_rsc_syscore_ops = {
+	.resume = rpmh_rsc_syscore_resume,
+};
+
+static void rpmh_rsc_syscore_unregister(void *data)
+{
+	unregister_syscore(data);
+}
+
 static int rpmh_rsc_probe(struct platform_device *pdev)
 {
 	struct device_node *dn = pdev->dev.of_node;
@@ -1159,6 +1189,14 @@ static int rpmh_rsc_probe(struct platform_device *pdev)
 
 	dev_set_drvdata(&pdev->dev, drv);
 	drv->dev = &pdev->dev;
+
+	drv->syscore.ops = &rpmh_rsc_syscore_ops;
+	drv->syscore.data = drv;
+	register_syscore(&drv->syscore);
+	ret = devm_add_action_or_reset(&pdev->dev, rpmh_rsc_syscore_unregister,
+				       &drv->syscore);
+	if (ret)
+		return ret;
 
 	return devm_of_platform_populate(&pdev->dev);
 }
