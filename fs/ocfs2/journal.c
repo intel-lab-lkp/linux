@@ -183,6 +183,7 @@ int ocfs2_recovery_init(struct ocfs2_super *osb)
 	}
 
 	osb->recovery_map = rm;
+	osb->recovery_status = 0;
 
 	return 0;
 }
@@ -1258,9 +1259,32 @@ static int ocfs2_recovery_completed(struct ocfs2_super *osb)
 	return empty;
 }
 
-void ocfs2_wait_for_recovery(struct ocfs2_super *osb)
+static bool ocfs2_recovery_wait_done(struct ocfs2_super *osb,
+				     int *status)
 {
-	wait_event(osb->recovery_event, ocfs2_recovery_completed(osb));
+	bool done = false;
+
+	spin_lock(&osb->osb_lock);
+	if (!osb->recovery_map->rm_used) {
+		*status = 0;
+		done = true;
+	} else if (osb->recovery_status < 0) {
+		*status = osb->recovery_status;
+		done = true;
+	}
+	spin_unlock(&osb->osb_lock);
+
+	return done;
+}
+
+int ocfs2_wait_for_recovery(struct ocfs2_super *osb)
+{
+	int status = 0;
+
+	wait_event(osb->recovery_event,
+		   ocfs2_recovery_wait_done(osb, &status));
+
+	return status;
 }
 
 /*
@@ -1495,6 +1519,8 @@ static int __ocfs2_recovery_thread(void *arg)
 	int *rm_quota = NULL;
 	int rm_quota_used = 0, i;
 	struct ocfs2_quota_recovery *qrec;
+	bool recovery_error = false;
+	u32 error_generation = 0;
 
 	/* Whether the quota supported. */
 	int quota_enabled = OCFS2_HAS_RO_COMPAT_FEATURE(osb->sb,
@@ -1569,6 +1595,11 @@ restart:
 				rm_quota[rm_quota_used++] = slot_num;
 		}
 
+		recovery_error = false;
+		spin_lock(&osb->osb_lock);
+		error_generation = osb->osb_error_generation;
+		spin_unlock(&osb->osb_lock);
+
 		status = ocfs2_recover_node(osb, node_num, slot_num);
 skip_recovery:
 		if (!status) {
@@ -1578,7 +1609,16 @@ skip_recovery:
 			     "Error %d recovering node %d on device (%u,%u)!\n",
 			     status, node_num,
 			     MAJOR(osb->sb->s_dev), MINOR(osb->sb->s_dev));
-			mlog(ML_ERROR, "Volume requires unmount.\n");
+			spin_lock(&osb->osb_lock);
+			recovery_error =
+				   error_generation != osb->osb_error_generation;
+			spin_unlock(&osb->osb_lock);
+
+			if (recovery_error) {
+				mlog(ML_ERROR, "Volume requires unmount.\n");
+				ocfs2_super_unlock(osb, 1);
+				goto bail;
+			}
 		}
 
 		spin_lock(&osb->osb_lock);
@@ -1621,6 +1661,11 @@ bail:
 		mutex_unlock(&osb->recovery_lock);
 		goto restart;
 	}
+	if (status < 0 && recovery_error) {
+		spin_lock(&osb->osb_lock);
+		osb->recovery_status = status;
+		spin_unlock(&osb->osb_lock);
+	}
 
 	ocfs2_free_replay_slots(osb);
 	osb->recovery_thread_task = NULL;
@@ -1638,22 +1683,27 @@ bail:
 void ocfs2_recovery_thread(struct ocfs2_super *osb, int node_num)
 {
 	int was_set = -1;
+	bool recovery_failed;
 
 	mutex_lock(&osb->recovery_lock);
+
+	spin_lock(&osb->osb_lock);
+	recovery_failed = osb->recovery_status < 0;
+	spin_unlock(&osb->osb_lock);
+
 	if (osb->recovery_state < OCFS2_REC_WANT_DISABLE)
 		was_set = ocfs2_recovery_map_set(osb, node_num);
 
 	trace_ocfs2_recovery_thread(node_num, osb->node_num,
 		osb->recovery_state, osb->recovery_thread_task, was_set);
 
-	if (osb->recovery_state >= OCFS2_REC_WANT_DISABLE)
+	if (osb->recovery_state >= OCFS2_REC_WANT_DISABLE ||
+	    recovery_failed || osb->recovery_thread_task)
 		goto out;
 
-	if (osb->recovery_thread_task)
-		goto out;
-
-	osb->recovery_thread_task =  kthread_run(__ocfs2_recovery_thread, osb,
-			"ocfs2rec-%s", osb->uuid_str);
+	osb->recovery_thread_task =
+		kthread_run(__ocfs2_recovery_thread, osb,
+			    "ocfs2rec-%s", osb->uuid_str);
 	if (IS_ERR(osb->recovery_thread_task)) {
 		mlog_errno((int)PTR_ERR(osb->recovery_thread_task));
 		osb->recovery_thread_task = NULL;

@@ -357,12 +357,14 @@ struct ocfs2_super
 	u32 s_feature_incompat;
 	u32 s_feature_ro_compat;
 
-	/* Protects s_next_generation, osb_flags and s_inode_steal_slot.
-	 * Could protect more on osb as it's very short lived.
+	/* Protects s_next_generation, osb_flags, osb_error_generation
+	 * and s_inode_steal_slot. Could protect more on osb as it's
+	 * very short lived.
 	 */
 	spinlock_t osb_lock;
 	u32 s_next_generation;
 	unsigned long osb_flags;
+	u32 osb_error_generation;
 	u16 s_inode_steal_slot;
 	u16 s_meta_steal_slot;
 	atomic_t s_num_inodes_stolen;
@@ -378,6 +380,7 @@ struct ocfs2_super
 	int s_sectsize_bits;
 	int s_clustersize;
 	int s_clustersize_bits;
+	int recovery_status;
 	unsigned int s_xattr_inline_size;
 
 	atomic_t vol_state;

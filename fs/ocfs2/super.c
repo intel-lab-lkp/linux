@@ -2498,6 +2498,14 @@ static void ocfs2_delete_osb(struct ocfs2_super *osb)
 	memset(osb, 0, sizeof(struct ocfs2_super));
 }
 
+static void ocfs2_record_error(struct ocfs2_super *osb)
+{
+	spin_lock(&osb->osb_lock);
+	osb->osb_flags |= OCFS2_OSB_ERROR_FS;
+	osb->osb_error_generation++;
+	spin_unlock(&osb->osb_lock);
+}
+
 /* Depending on the mount option passed, perform one of the following:
  * Put OCFS2 into a readonly state (default)
  * Return EIO so that only the process errs
@@ -2509,7 +2517,7 @@ static int ocfs2_handle_error(struct super_block *sb)
 	struct ocfs2_super *osb = OCFS2_SB(sb);
 	int rv = 0;
 
-	ocfs2_set_osb_flag(osb, OCFS2_OSB_ERROR_FS);
+	ocfs2_record_error(osb);
 	pr_crit("On-disk corruption discovered. "
 		"Please run fsck.ocfs2 once the filesystem is unmounted.\n");
 

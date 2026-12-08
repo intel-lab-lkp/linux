@@ -2447,8 +2447,11 @@ int ocfs2_inode_lock_full_nested(struct inode *inode,
 	    ocfs2_mount_local(osb))
 		goto update;
 
-	if (!(arg_flags & OCFS2_META_LOCK_RECOVERY))
-		ocfs2_wait_for_recovery(osb);
+	if (!(arg_flags & OCFS2_META_LOCK_RECOVERY)) {
+		status = ocfs2_wait_for_recovery(osb);
+		if (status < 0)
+			goto bail;
+	}
 
 	lockres = &OCFS2_I(inode)->ip_inode_lockres;
 	level = ex ? DLM_LOCK_EX : DLM_LOCK_PR;
@@ -2471,8 +2474,11 @@ int ocfs2_inode_lock_full_nested(struct inode *inode,
 	 * the lower dlm layers. The second time though, we've
 	 * committed to owning this lock so we don't allow signals to
 	 * abort the operation. */
-	if (!(arg_flags & OCFS2_META_LOCK_RECOVERY))
-		ocfs2_wait_for_recovery(osb);
+	if (!(arg_flags & OCFS2_META_LOCK_RECOVERY)) {
+		status = ocfs2_wait_for_recovery(osb);
+		if (status < 0)
+			goto bail;
+	}
 
 update:
 	/*
