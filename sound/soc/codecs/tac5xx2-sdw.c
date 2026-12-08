@@ -143,6 +143,7 @@ struct tac5xx2_prv {
 	struct sdca_function_data *hid_func_data;
 	enum sdw_slave_status status;
 	struct regmap *regmap;
+	struct regmap *raw_regmap;
 	struct device *dev;
 	bool hw_init;
 	bool first_hw_init_done;
@@ -577,6 +578,15 @@ static const struct regmap_config tac_regmap = {
 	.max_register = 0x47FFFFFF,
 	.cache_type = REGCACHE_MAPLE,
 	.volatile_reg = tac_volatile_reg,
+	.use_single_read = true,
+	.use_single_write = true,
+};
+
+/* Raw 8-bit regmap for ACPI init-table writes — bypasses MBQ sequencing */
+static const struct regmap_config tac_raw_regmap = {
+	.reg_bits = 32,
+	.val_bits = 8,
+	.max_register = 0x47FFFFFF,
 	.use_single_read = true,
 	.use_single_write = true,
 };
@@ -1805,7 +1815,7 @@ static int tac_io_init(struct device *dev, struct sdw_slave *slave, bool first)
 	}
 
 	if (tac_dev->sa_func_data) {
-		ret = sdca_regmap_write_init(dev, tac_dev->regmap,
+		ret = sdca_regmap_write_init(dev, tac_dev->raw_regmap,
 					     tac_dev->sa_func_data);
 		if (ret) {
 			dev_err(dev, "smartamp init table update failed\n");
@@ -1824,7 +1834,7 @@ static int tac_io_init(struct device *dev, struct sdw_slave *slave, bool first)
 	}
 
 	if (tac_dev->sm_func_data) {
-		ret = sdca_regmap_write_init(dev, tac_dev->regmap,
+		ret = sdca_regmap_write_init(dev, tac_dev->raw_regmap,
 					     tac_dev->sm_func_data);
 		if (ret) {
 			dev_err(dev, "smartmic init table update failed\n");
@@ -1834,7 +1844,7 @@ static int tac_io_init(struct device *dev, struct sdw_slave *slave, bool first)
 	}
 
 	if (tac_dev->uaj_func_data) {
-		ret = sdca_regmap_write_init(dev, tac_dev->regmap,
+		ret = sdca_regmap_write_init(dev, tac_dev->raw_regmap,
 					     tac_dev->uaj_func_data);
 		if (ret) {
 			dev_err(dev, "uaj init table update failed\n");
@@ -1854,7 +1864,7 @@ static int tac_io_init(struct device *dev, struct sdw_slave *slave, bool first)
 	}
 
 	if (tac_dev->hid_func_data) {
-		ret = sdca_regmap_write_init(dev, tac_dev->regmap,
+		ret = sdca_regmap_write_init(dev, tac_dev->raw_regmap,
 					     tac_dev->hid_func_data);
 		if (ret) {
 			dev_err(dev, "hid init table update failed\n");
@@ -2044,6 +2054,11 @@ static s32 tac_sdw_probe(struct sdw_slave *peripheral,
 	tac_dev->rev_id = 0x0;
 	dev_set_drvdata(dev, tac_dev);
 
+	tac_dev->raw_regmap = devm_regmap_init_sdw(peripheral, &tac_raw_regmap);
+	if (IS_ERR(tac_dev->raw_regmap))
+		return dev_err_probe(dev, PTR_ERR(tac_dev->raw_regmap),
+				     "Failed to init raw regmap");
+
 	regmap = devm_regmap_init_sdw_mbq_cfg(&peripheral->dev, peripheral,
 					      &tac_regmap, &tac_mbq_cfg);
 	if (IS_ERR(regmap))
@@ -2052,6 +2067,7 @@ static s32 tac_sdw_probe(struct sdw_slave *peripheral,
 
 	regcache_cache_only(regmap, true);
 	tac_dev->regmap = regmap;
+
 	tac_dev->jack_type = 0;
 	init_completion(&tac_dev->fw_caching_complete);
 
