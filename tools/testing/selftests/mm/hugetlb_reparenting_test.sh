@@ -12,7 +12,12 @@ if [[ $(id -u) -ne 0 ]]; then
 fi
 
 nr_hugepgs=$(cat /proc/sys/vm/nr_hugepages)
-trap 'echo "$nr_hugepgs" > /proc/sys/vm/nr_hugepages' EXIT INT TERM
+function exit_cleanup() {
+  umount "$MNT" 2>/dev/null || true
+  rmdir "$MNT" 2>/dev/null || true
+  echo "$nr_hugepgs" > /proc/sys/vm/nr_hugepages
+}
+trap exit_cleanup EXIT INT TERM
 
 usage_file=usage_in_bytes
 
@@ -48,7 +53,7 @@ else
     do_umount=1
   fi
 fi
-MNT='/mnt/huge'
+MNT=$(mktemp -d) || exit 1
 
 function get_machine_hugepage_size() {
   hpz=$(grep -i hugepagesize /proc/meminfo)
@@ -193,7 +198,7 @@ rmdir $CGROUP_ROOT/test1
 mkdir $CGROUP_ROOT/test1
 
 echo uncharge
-rm -rf /mnt/huge/*
+rm -rf "$MNT"/*
 
 cleanup
 

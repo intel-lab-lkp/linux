@@ -17,7 +17,13 @@ if ! command -v killall >/dev/null 2>&1; then
 fi
 
 nr_hugepgs=$(cat /proc/sys/vm/nr_hugepages)
-trap 'echo "$nr_hugepgs" > /proc/sys/vm/nr_hugepages' EXIT INT TERM
+huge_mnt=$(mktemp -d) || exit 1
+function exit_cleanup() {
+  umount "$huge_mnt" 2>/dev/null  || true
+  rmdir "$huge_mnt" 2>/dev/null || true
+  echo "$nr_hugepgs" > /proc/sys/vm/nr_hugepages
+}
+trap exit_cleanup EXIT INT TERM
 
 fault_limit_file=limit_in_bytes
 reservation_limit_file=rsvd.limit_in_bytes
@@ -65,10 +71,10 @@ function cleanup() {
     echo $$ >$cgroup_path/tasks
   fi
 
-  if [[ -e /mnt/huge ]]; then
-    rm -rf /mnt/huge/*
-    umount /mnt/huge || echo error
-    rmdir /mnt/huge
+  if mountpoint -q "$huge_mnt"; then
+    rm -rf "${huge_mnt:?}"/*
+    umount $huge_mnt || echo error
+    rmdir $huge_mnt
   fi
   if [[ -e $cgroup_path/hugetlb_cgroup_test ]]; then
     rmdir $cgroup_path/hugetlb_cgroup_test
@@ -291,10 +297,10 @@ function cleanup_hugetlb_memory() {
   fi
   set -e
 
-  if [[ -e /mnt/huge ]]; then
-    rm -rf /mnt/huge/*
-    umount /mnt/huge
-    rmdir /mnt/huge
+  if mountpoint -q "$huge_mnt"; then
+    rm -rf "${huge_mnt:?}"/*
+    umount $huge_mnt
+    rmdir $huge_mnt
   fi
 }
 
@@ -321,11 +327,11 @@ function run_test() {
 
   setup_cgroup "hugetlb_cgroup_test" "$cgroup_limit" "$reservation_limit"
 
-  mkdir -p /mnt/huge
-  mount -t hugetlbfs -o pagesize=${MB}M none /mnt/huge
+  mkdir -p $huge_mnt
+  mount -t hugetlbfs -o pagesize=${MB}M none $huge_mnt
 
   write_hugetlbfs_and_get_usage "hugetlb_cgroup_test" "$size" "$populate" \
-    "$write" "/mnt/huge/test" "$method" "$private" "$expect_failure" \
+    "$write" "$huge_mnt/test" "$method" "$private" "$expect_failure" \
     "$reserve"
 
   cleanup_hugetlb_memory "hugetlb_cgroup_test"
@@ -377,11 +383,11 @@ function run_multiple_cgroup_test() {
   setup_cgroup "hugetlb_cgroup_test1" "$cgroup_limit1" "$reservation_limit1"
   setup_cgroup "hugetlb_cgroup_test2" "$cgroup_limit2" "$reservation_limit2"
 
-  mkdir -p /mnt/huge
-  mount -t hugetlbfs -o pagesize=${MB}M none /mnt/huge
+  mkdir -p $huge_mnt
+  mount -t hugetlbfs -o pagesize=${MB}M none $huge_mnt
 
   write_hugetlbfs_and_get_usage "hugetlb_cgroup_test1" "$size1" \
-    "$populate1" "$write1" "/mnt/huge/test1" "$method" "$private" \
+    "$populate1" "$write1" "$huge_mnt/test1" "$method" "$private" \
     "$expect_failure" "$reserve"
 
   hugetlb_difference1=$hugetlb_difference
@@ -402,7 +408,7 @@ function run_multiple_cgroup_test() {
   local reservation_usage_before_second_write=$(cat $cgroup1_reservation_usage)
 
   write_hugetlbfs_and_get_usage "hugetlb_cgroup_test2" "$size2" \
-    "$populate2" "$write2" "/mnt/huge/test2" "$method" "$private" \
+    "$populate2" "$write2" "$huge_mnt/test2" "$method" "$private" \
     "$expect_failure" "$reserve"
 
   hugetlb_difference2=$hugetlb_difference
