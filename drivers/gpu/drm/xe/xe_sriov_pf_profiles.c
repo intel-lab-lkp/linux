@@ -910,3 +910,7 @@ void xe_sriov_pf_profiles_print(struct xe_device *xe, struct drm_printer *p)
 		vgpu_profile_print(profile, p);
 	}
 }
+
+#if IS_BUILTIN(CONFIG_DRM_XE_KUNIT_TEST)
+#include "tests/xe_sriov_pf_profiles_kunit.c"
+#endif
