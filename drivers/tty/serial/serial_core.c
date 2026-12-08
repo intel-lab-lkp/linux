@@ -17,6 +17,9 @@
 #include <linux/ctype.h>
 #include <linux/gpio/consumer.h>
 #include <linux/hrtimer.h>
+#ifdef CONFIG_IO_URING
+#include <linux/io_uring/cmd.h>
+#endif
 #include <linux/kernel.h>
 #include <linux/of.h>
 #include <linux/pm_runtime.h>
@@ -1627,6 +1630,39 @@ static int uart_write_framed_message(struct tty_struct *tty,
 
 	return ret;
 }
+
+#ifdef CONFIG_IO_URING
+static int uart_uring_cmd(struct tty_struct *tty, struct io_uring_cmd *cmd,
+			  unsigned int issue_flags)
+{
+	const struct io_uring_sqe *sqe = cmd->sqe;
+	int ret;
+
+	if (cmd->cmd_op != TIOCSERWRITEMSG)
+		return -EOPNOTSUPP;
+	if (READ_ONCE(sqe->ioprio) || READ_ONCE(sqe->__pad1) ||
+	    READ_ONCE(sqe->len) || READ_ONCE(sqe->uring_cmd_flags) ||
+	    READ_ONCE(sqe->buf_index) || READ_ONCE(sqe->file_index) ||
+	    READ_ONCE(sqe->addr3) || READ_ONCE(sqe->__pad2[0]))
+		return -EINVAL;
+
+	/*
+	 * Apply job control on the nonblocking issue, which normally runs in
+	 * the submitting task, then run the message from an io-wq worker.
+	 * Cancellation interrupts a running worker as a signal would.
+	 */
+	if (issue_flags & IO_URING_F_NONBLOCK) {
+		ret = L_TOSTOP(tty) ? tty_check_change(tty) : 0;
+		if (ret)
+			return ret == -ERESTARTSYS ? -EINTR : ret;
+		return -EAGAIN;
+	}
+
+	ret = uart_write_framed_message(tty,
+					u64_to_user_ptr(READ_ONCE(sqe->addr)));
+	return ret == -ERESTARTSYS ? -EINTR : ret;
+}
+#endif
 
 /**
  * uart_get_lsr_info - get line status register info
@@ -3324,6 +3360,9 @@ static const struct tty_operations uart_ops = {
 	.chars_in_buffer= uart_chars_in_buffer,
 	.flush_buffer	= uart_flush_buffer,
 	.ioctl		= uart_ioctl,
+#ifdef CONFIG_IO_URING
+	.uring_cmd	= uart_uring_cmd,
+#endif
 	.throttle	= uart_throttle,
 	.unthrottle	= uart_unthrottle,
 	.send_xchar	= uart_send_xchar,
