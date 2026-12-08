@@ -430,7 +430,6 @@ static int ntfs_non_resident_dealloc_clusters(struct ntfs_inode *ni)
 		}
 	}
 
-	ntfs_release_dirty_clusters(ni->vol, ni->i_dealloc_clusters);
 	ntfs_attr_put_search_ctx(actx);
 	return err;
 }
@@ -2469,6 +2468,14 @@ void ntfs_evict_big_inode(struct inode *vi)
 	struct ntfs_inode *ni = NTFS_I(vi);
 
 	truncate_inode_pages_final(&vi->i_data);
+
+	/*
+	 * The dirty folios dropped above never reach writeback.  Give back
+	 * the reservations of the delalloc runs they had, for named streams
+	 * and attribute inodes as well as for base inodes.
+	 */
+	if (NInoNonResident(ni) && ni->runlist.rl)
+		ntfs_release_delalloc_evicted(ni);
 
 	if (!vi->i_nlink) {
 		if (!NInoAttr(ni)) {
