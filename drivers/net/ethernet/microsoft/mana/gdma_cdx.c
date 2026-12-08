@@ -42,31 +42,6 @@ static int mana_cdx_setup_hwc_irqs(struct gdma_context *gc)
 		return -ENOSPC;
 	}
 
-	/* Constrain the device to 32-bit DMA addresses, for both the MSI
-	 * doorbells and the data path buffers, and never widen it afterwards.
-	 *
-	 * The MSI doorbell address has to land within the low 4GB. The data
-	 * path carries a second constraint: the device does not perform
-	 * writes to the final page of the 48-bit IOVA window, and
-	 * iommu_dma_alloc_iova() allocates downwards from the top of that
-	 * window, so the first queue created lands on the unusable page and
-	 * its event queue stalls permanently. PCI devices are shielded from
-	 * this by the low-4GB first attempt in iommu_dma_alloc_iova(), but
-	 * that attempt is gated on dev_is_pci() and CDX devices do not
-	 * qualify.
-	 */
-	err = dma_set_mask_and_coherent(gc->dev, DMA_BIT_MASK(32));
-	if (err) {
-		dev_err(&cdx_dev->dev, "Failed to set 32-bit DMA mask\n");
-		return err;
-	}
-
-	/* The PCI path also calls dma_set_max_seg_size(), but that is
-	 * deliberately omitted here: the CDX core does not attach a
-	 * dma_parms to the device, so the helper would only WARN, and MANA
-	 * never builds scatter-gather lists, so the limit is never read.
-	 */
-
 	err = cdx_enable_msi(cdx_dev);
 	if (err) {
 		dev_err(&cdx_dev->dev, "Failed to enable MSI\n");
@@ -241,6 +216,34 @@ static int mana_cdx_gd_probe(struct cdx_device *cdx_dev)
 	gc->bar0_va = bar0_va;
 	gc->dev = &cdx_dev->dev;
 	gc->bus_ops = &mana_cdx_bus_ops;
+	/* The CDX bus does not provide DMA parameters */
+	gc->dev->dma_parms = kzalloc_obj(*gc->dev->dma_parms);
+	if (!gc->dev->dma_parms) {
+		err = -ENOMEM;
+		goto unmap_bar;
+	}
+
+	/* Constrain the device to 32-bit DMA addresses, for both the MSI
+	 * doorbells and the data path buffers, and never widen it afterwards.
+	 *
+	 * The MSI doorbell address has to land within the low 4GB. The data
+	 * path carries a second constraint: the device does not perform
+	 * writes to the final page of the 48-bit IOVA window, and
+	 * iommu_dma_alloc_iova() allocates downwards from the top of that
+	 * window, so the first queue created lands on the unusable page and
+	 * its event queue stalls permanently. PCI devices are shielded from
+	 * this by the low-4GB first attempt in iommu_dma_alloc_iova(), but
+	 * that attempt is gated on dev_is_pci() and CDX devices do not
+	 * qualify.
+	 */
+	err = dma_set_mask_and_coherent(gc->dev, DMA_BIT_MASK(32));
+	if (err) {
+		dev_err(gc->dev, "Failed to set 32-bit DMA mask\n");
+		goto free_dma_parms;
+	}
+
+	dma_set_max_seg_size(gc->dev, UINT_MAX);
+	dma_set_seg_boundary(gc->dev, DMA_BIT_MASK(32));
 
 	/* gc->is_pf is intentionally left clear: this device uses the VF
 	 * register layout, and the vPort and MAC filter registration that
@@ -249,7 +252,7 @@ static int mana_cdx_gd_probe(struct cdx_device *cdx_dev)
 
 	err = mana_gd_setup(gc);
 	if (err)
-		goto unmap_bar;
+		goto free_dma_parms;
 
 	err = mana_probe(&gc->mana, false);
 	if (err)
@@ -275,6 +278,8 @@ remove_mana:
 	mana_remove(&gc->mana, false);
 cleanup_gd:
 	mana_gd_cleanup(gc);
+free_dma_parms:
+	kfree(gc->dev->dma_parms);
 unmap_bar:
 	iounmap(bar0_va);
 free_gc:
@@ -295,6 +300,7 @@ static int mana_cdx_gd_remove(struct cdx_device *cdx_dev)
 	mana_gd_cleanup(gc);
 	cdx_clear_master(cdx_dev);
 
+	kfree(gc->dev->dma_parms);
 	iounmap(gc->bar0_va);
 
 	dev_set_drvdata(&cdx_dev->dev, NULL);
