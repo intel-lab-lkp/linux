@@ -12,7 +12,7 @@
 /*
  * This is handler for /proc/consoles
  */
-static int show_console_dev(struct seq_file *m, void *v)
+static void show_console_dev(struct seq_file *m, struct console *con)
 {
 	static const struct {
 		short flag;
@@ -27,7 +27,6 @@ static int show_console_dev(struct seq_file *m, void *v)
 		{ CON_ANYTIME,		'a' },
 	};
 	char flags[ARRAY_SIZE(con_flags) + 1];
-	struct console *con = v;
 	unsigned int a;
 	dev_t dev = 0;
 
@@ -65,52 +64,28 @@ static int show_console_dev(struct seq_file *m, void *v)
 		seq_printf(m, " %4d:%d", MAJOR(dev), MINOR(dev));
 
 	seq_putc(m, '\n');
+}
+
+/*
+ * A reader has to get the whole list from one walk of it. Finding the
+ * place again by position on a later read() repeats or skips consoles
+ * when the list has changed in between.
+ */
+static int consoles_show(struct seq_file *m, void *v)
+{
+	struct console *con;
+
+	console_list_lock();
+	for_each_console(con)
+		show_console_dev(m, con);
+	console_list_unlock();
+
 	return 0;
 }
 
-static void *c_start(struct seq_file *m, loff_t *pos)
-	__acquires(&console_mutex)
-{
-	struct console *con;
-	loff_t off = 0;
-
-	/*
-	 * Hold the console_list_lock to guarantee safe traversal of the
-	 * console list. SRCU cannot be used because there is no
-	 * place to store the SRCU cookie.
-	 */
-	console_list_lock();
-	for_each_console(con)
-		if (off++ == *pos)
-			break;
-
-	return con;
-}
-
-static void *c_next(struct seq_file *m, void *v, loff_t *pos)
-{
-	struct console *con = v;
-
-	++*pos;
-	return hlist_entry_safe(con->node.next, struct console, node);
-}
-
-static void c_stop(struct seq_file *m, void *v)
-	__releases(&console_mutex)
-{
-	console_list_unlock();
-}
-
-static const struct seq_operations consoles_op = {
-	.start	= c_start,
-	.next	= c_next,
-	.stop	= c_stop,
-	.show	= show_console_dev
-};
-
 static int __init proc_consoles_init(void)
 {
-	proc_create_seq("consoles", 0, NULL, &consoles_op);
+	proc_create_single("consoles", 0, NULL, consoles_show);
 	return 0;
 }
 fs_initcall(proc_consoles_init);
