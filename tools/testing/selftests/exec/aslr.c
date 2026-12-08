@@ -45,7 +45,7 @@
 #define ELF_RANDOMIZE	false
 #endif
 
-enum region { EXECUTABLE, LDSO, HEAP, ARGV_PAGE };
+enum region { EXECUTABLE, LDSO, HEAP, ARGV_PAGE, ARGV_OFFSET };
 
 struct sample {
 	unsigned long entry;	/* AT_ENTRY */
@@ -91,6 +91,12 @@ FIXTURE_VARIANT_ADD(aslr, heap) {
 
 FIXTURE_VARIANT_ADD(aslr, argv_page) {
 	.region = ARGV_PAGE,
+	.min_randomize_va_space = 1,
+};
+
+/* The stack moves by whole pages; the strings move within their page. */
+FIXTURE_VARIANT_ADD(aslr, argv_offset) {
+	.region = ARGV_OFFSET,
 	.min_randomize_va_space = 1,
 };
 
@@ -159,6 +165,8 @@ static unsigned long placement(const struct sample *s, enum region region)
 		return s->heap;
 	case ARGV_PAGE:
 		return s->argv0 / sysconf(_SC_PAGESIZE);
+	case ARGV_OFFSET:
+		return s->argv0 % sysconf(_SC_PAGESIZE);
 	}
 	return 0;
 }
