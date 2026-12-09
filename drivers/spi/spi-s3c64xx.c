@@ -1004,7 +1004,9 @@ static int s3c64xx_spi_setup(struct spi_device *spi)
 	if (!spi_get_ctldata(spi))
 		spi_set_ctldata(spi, cs);
 
-	pm_runtime_get_sync(&sdd->pdev->dev);
+	err = pm_runtime_resume_and_get(&sdd->pdev->dev);
+	if (err < 0)
+		goto free_cs;
 
 	div = sdd->port_conf->clk_div;
 
@@ -1054,6 +1056,7 @@ setup_exit:
 	/* setup() returns with device de-selected */
 	s3c64xx_spi_set_cs(spi, false);
 
+free_cs:
 	spi_set_ctldata(spi, NULL);
 
 	/* This was dynamically allocated on the DT path */

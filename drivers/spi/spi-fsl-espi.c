@@ -479,6 +479,7 @@ static int fsl_espi_setup(struct spi_device *spi)
 {
 	struct fsl_espi *espi;
 	u32 loop_mode;
+	int ret;
 	struct fsl_espi_cs *cs = spi_get_ctldata(spi);
 
 	if (!cs) {
@@ -490,7 +491,9 @@ static int fsl_espi_setup(struct spi_device *spi)
 
 	espi = spi_controller_get_devdata(spi->controller);
 
-	pm_runtime_get_sync(espi->dev);
+	ret = pm_runtime_resume_and_get(espi->dev);
+	if (ret < 0)
+		return ret;
 
 	cs->hw_mode = fsl_espi_read_reg(espi, ESPI_SPMODEx(spi_get_chipselect(spi, 0)));
 	/* mask out bits we are going to set */

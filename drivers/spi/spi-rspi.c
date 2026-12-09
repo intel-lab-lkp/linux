@@ -945,11 +945,14 @@ static int rspi_setup(struct spi_device *spi)
 {
 	struct rspi_data *rspi = spi_controller_get_devdata(spi->controller);
 	u8 sslp;
+	int ret;
 
 	if (spi_get_csgpiod(spi, 0))
 		return 0;
 
-	pm_runtime_get_sync(&rspi->pdev->dev);
+	ret = pm_runtime_resume_and_get(&rspi->pdev->dev);
+	if (ret < 0)
+		return ret;
 	spin_lock_irq(&rspi->lock);
 
 	sslp = rspi_read8(rspi, RSPI_SSLP);
