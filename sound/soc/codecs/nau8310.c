@@ -1314,11 +1314,15 @@ static int nau8310_dsp_fw_load(struct nau8310 *nau8310)
 	int ret = 0;
 	struct snd_soc_component *cp = snd_soc_dapm_to_component(nau8310->dapm);
 
-	snd_soc_component_set_sysclk(cp, NAU8310_CLK_ID_INT, 0, 0,
+	ret = snd_soc_component_set_sysclk(cp, NAU8310_CLK_ID_INT, 0, 0,
 		SND_SOC_CLOCK_IN);
+	if (ret)
+		return ret;
 
-	regmap_update_bits(nau8310->regmap, NAU8310_R68_ANALOG_CONTROL_7,
+	ret = regmap_update_bits(nau8310->regmap, NAU8310_R68_ANALOG_CONTROL_7,
 		NAU8310_MU_HALF_RANGE_EN, NAU8310_MU_HALF_RANGE_EN);
+	if (ret)
+		return ret;
 
 	nau8310->load_fw_done = false;
 	schedule_work(&nau8310->load_fw_work);
