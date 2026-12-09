@@ -63,7 +63,7 @@ static char last_extack[128];
 static void die(const char *msg)
 {
 	perror(msg);
-	exit(1);
+	test_harness_exit(1);
 }
 
 /* ------------------- minimal generic-netlink plumbing ------------------- */
