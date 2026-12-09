@@ -8,6 +8,8 @@
  */
 
 #include <linux/filter.h>
+#include <linux/jiffies.h>
+#include <linux/math64.h>
 #include <linux/types.h>
 #include <linux/skbuff.h>
 #include <linux/net.h>
@@ -26,6 +28,9 @@
 #include <net/dst_cache.h>
 #include <net/dst_metadata.h>
 #include <net/ip_tunnels.h>
+#if IS_REACHABLE(CONFIG_PSAMPLE)
+#include <net/psample.h>
+#endif
 #ifdef CONFIG_IPV6_SEG6_HMAC
 #include <net/seg6_hmac.h>
 #endif
@@ -1904,6 +1909,76 @@ static void seg6_local_update_counters(struct seg6_local_lwt *slwt,
 	u64_stats_update_end(&pcounters->syncp);
 }
 
+#if IS_REACHABLE(CONFIG_PSAMPLE)
+/* One packet costs HZ credits so sub-packet refills are preserved. */
+static bool seg6_oam_ratelimit_ok(struct inet6_dev *idev)
+{
+	u64 capacity, elapsed, now, room;
+	bool allow = true;
+	u32 rate;
+
+	spin_lock_bh(&idev->seg6_oam_lock);
+	rate = READ_ONCE(idev->cnf.seg6_oam_rate);
+	capacity = (u64)READ_ONCE(idev->cnf.seg6_oam_burst) * HZ;
+	now = get_jiffies_64();
+	elapsed = now - idev->seg6_oam_stamp;
+	idev->seg6_oam_stamp = now;
+
+	if (!rate) {
+		/* Start with a full bucket when limiting is re-enabled. */
+		idev->seg6_oam_credit = capacity;
+		goto unlock;
+	}
+
+	idev->seg6_oam_credit = min(idev->seg6_oam_credit, capacity);
+	room = capacity - idev->seg6_oam_credit;
+	/* Check for saturation before multiplying an unbounded elapsed time. */
+	if (elapsed >= DIV_ROUND_UP_ULL(room, rate))
+		idev->seg6_oam_credit = capacity;
+	else
+		idev->seg6_oam_credit += elapsed * rate;
+
+	allow = idev->seg6_oam_credit >= HZ;
+	if (allow)
+		idev->seg6_oam_credit -= HZ;
+
+unlock:
+	spin_unlock_bh(&idev->seg6_oam_lock);
+	return allow;
+}
+
+/* RFC 9259 adds step S01.1 for O-flag processing before the local action. */
+static void seg6_local_oam(struct net *net, struct sk_buff *skb)
+{
+	struct psample_group psample_group = {};
+	struct psample_metadata md = {};
+	struct ipv6_sr_hdr *srh;
+	struct inet6_dev *idev;
+
+	idev = __in6_dev_get(skb->dev);
+	if (!idev)
+		return;
+
+	if (!READ_ONCE(idev->cnf.seg6_oam))
+		return;
+
+	srh = seg6_get_srh(skb, 0);
+	if (!srh)
+		return;
+
+	if (!sr_has_oam(srh))
+		return;
+
+	if (!seg6_oam_ratelimit_ok(idev))
+		return;
+
+	psample_group.net = net;
+	md.in_ifindex = skb->dev->ifindex;
+	md.trunc_size = skb->len;
+	psample_sample_packet(&psample_group, skb, 1, &md);
+}
+#endif
+
 static int seg6_local_input_core(struct net *net, struct sock *sk,
 				 struct sk_buff *skb)
 {
@@ -1912,6 +1987,10 @@ static int seg6_local_input_core(struct net *net, struct sock *sk,
 	struct seg6_local_lwt *slwt;
 	unsigned int len = skb->len;
 	int rc;
+
+#if IS_REACHABLE(CONFIG_PSAMPLE)
+	seg6_local_oam(net, skb);
+#endif
 
 	slwt = seg6_local_lwtunnel(orig_dst->lwtstate);
 	desc = slwt->desc;

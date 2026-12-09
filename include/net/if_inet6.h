@@ -209,6 +209,11 @@ struct inet6_dev {
 	struct ipv6_devconf	cnf;
 	struct ipv6_devstat	stats;
 
+	/* Per-device token bucket for OAM mirroring (RFC 9259 rate limit) */
+	spinlock_t		seg6_oam_lock;
+	u64			seg6_oam_credit;
+	u64			seg6_oam_stamp;
+
 	struct timer_list	rs_timer;
 	__s32			rs_interval;	/* in jiffies */
 	__u8			rs_probes;

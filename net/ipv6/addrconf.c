@@ -227,6 +227,9 @@ static struct ipv6_devconf ipv6_devconf __read_mostly = {
 	.ignore_routes_with_linkdown = 0,
 	.keep_addr_on_down	= 0,
 	.seg6_enabled		= 0,
+	.seg6_oam		= 0,
+	.seg6_oam_rate		= 1000,
+	.seg6_oam_burst		= 1000,
 #ifdef CONFIG_IPV6_SEG6_HMAC
 	.seg6_require_hmac	= 0,
 #endif
@@ -292,6 +295,9 @@ static struct ipv6_devconf ipv6_devconf_dflt __read_mostly = {
 	.ignore_routes_with_linkdown = 0,
 	.keep_addr_on_down	= 0,
 	.seg6_enabled		= 0,
+	.seg6_oam		= 0,
+	.seg6_oam_rate		= 1000,
+	.seg6_oam_burst		= 1000,
 #ifdef CONFIG_IPV6_SEG6_HMAC
 	.seg6_require_hmac	= 0,
 #endif
@@ -396,6 +402,9 @@ static struct inet6_dev *ipv6_add_dev(struct net_device *dev)
 	INIT_LIST_HEAD(&ndev->addr_list);
 	timer_setup(&ndev->rs_timer, addrconf_rs_timer, 0);
 	memcpy(&ndev->cnf, net->ipv6.devconf_dflt, sizeof(ndev->cnf));
+	spin_lock_init(&ndev->seg6_oam_lock);
+	ndev->seg6_oam_credit = (u64)ndev->cnf.seg6_oam_burst * HZ;
+	ndev->seg6_oam_stamp = get_jiffies_64();
 
 	if (ndev->cnf.stable_secret.initialized)
 		ndev->cnf.addr_gen_mode = IN6_ADDR_GEN_MODE_STABLE_PRIVACY;
@@ -5791,6 +5800,9 @@ static void ipv6_store_devconf(const struct ipv6_devconf *cnf,
 	array[DEVCONF_DROP_UNSOLICITED_NA] = READ_ONCE(cnf->drop_unsolicited_na);
 	array[DEVCONF_KEEP_ADDR_ON_DOWN] = READ_ONCE(cnf->keep_addr_on_down);
 	array[DEVCONF_SEG6_ENABLED] = READ_ONCE(cnf->seg6_enabled);
+	array[DEVCONF_SEG6_OAM] = READ_ONCE(cnf->seg6_oam);
+	array[DEVCONF_SEG6_OAM_RATE] = READ_ONCE(cnf->seg6_oam_rate);
+	array[DEVCONF_SEG6_OAM_BURST] = READ_ONCE(cnf->seg6_oam_burst);
 #ifdef CONFIG_IPV6_SEG6_HMAC
 	array[DEVCONF_SEG6_REQUIRE_HMAC] = READ_ONCE(cnf->seg6_require_hmac);
 #endif
@@ -7283,6 +7295,29 @@ static const struct ctl_table addrconf_sysctl[] = {
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec,
+	},
+	{
+		.procname	= "seg6_oam",
+		.data		= &ipv6_devconf.seg6_oam,
+		.maxlen		= sizeof(int),
+		.mode		= 0644,
+		.proc_handler	= proc_dointvec,
+	},
+	{
+		.procname	= "seg6_oam_rate",
+		.data		= &ipv6_devconf.seg6_oam_rate,
+		.maxlen		= sizeof(int),
+		.mode		= 0644,
+		.proc_handler	= proc_dointvec_minmax,
+		.extra1		= SYSCTL_ZERO,
+	},
+	{
+		.procname	= "seg6_oam_burst",
+		.data		= &ipv6_devconf.seg6_oam_burst,
+		.maxlen		= sizeof(int),
+		.mode		= 0644,
+		.proc_handler	= proc_dointvec_minmax,
+		.extra1		= SYSCTL_ZERO,
 	},
 #ifdef CONFIG_IPV6_SEG6_HMAC
 	{

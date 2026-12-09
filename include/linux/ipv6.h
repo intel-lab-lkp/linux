@@ -78,6 +78,9 @@ struct ipv6_devconf {
 	__s32		use_oif_addrs_only;
 	__s32		keep_addr_on_down;
 	__s32		seg6_enabled;
+	__s32		seg6_oam;
+	__s32		seg6_oam_rate;
+	__s32		seg6_oam_burst;
 #ifdef CONFIG_IPV6_SEG6_HMAC
 	__s32		seg6_require_hmac;
 #endif

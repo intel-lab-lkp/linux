@@ -45,6 +45,7 @@ struct ipv6_sr_hdr {
 #define SR6_TLV_HMAC		5
 
 #define sr_has_hmac(srh) ((srh)->flags & SR6_FLAG1_HMAC)
+#define sr_has_oam(srh) ((srh)->flags & SR6_FLAG1_OAM)
 
 struct sr6_tlv {
 	__u8 type;
