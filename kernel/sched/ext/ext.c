@@ -2940,9 +2940,9 @@ static bool task_proxy_unsafe_to_move(struct task_struct *p)
 }
 
 /*
- * Park a task whose remote transfer raced with proxy execution. Reenqueueing
- * from the source rq makes the task's owning scheduler choose its placement
- * again and preserves sub-scheduler containment.
+ * Park a task whose placement raced with proxy execution. Reenqueueing from
+ * the source rq makes the task's owning scheduler choose its placement again
+ * and preserves sub-scheduler containment.
  */
 static void scx_proxy_reject_task(struct scx_sched *sch, struct rq *rq,
 				  struct task_struct *p, u64 enq_flags)
@@ -5178,7 +5178,6 @@ static bool local_task_should_reenq(struct rq *rq, struct task_struct *p,
 
 	if ((p->scx.flags & SCX_TASK_IMMED) &&
 	    (!first || !(*reenq_flags & SCX_REENQ_TSR_RQ_OPEN))) {
-		__scx_add_event(scx_task_sched(p), SCX_EV_REENQ_IMMED, 1);
 		*reason = SCX_TASK_REENQ_IMMED;
 		return true;
 	}
@@ -5249,6 +5248,26 @@ static u32 reenq_local(struct scx_sched *sch, struct rq *rq, u64 reenq_flags)
 
 		scx_wait_dispatching(p);
 		scx_dispatch_dequeue(rq, p);
+
+		/*
+		 * A proxy owner running on another task's scheduling context
+		 * can sit on the local DSQ. Don't ask the BPF scheduler to
+		 * place a running task. Park it on the reject DSQ, which
+		 * reenqueues it once it leaves the CPU.
+		 *
+		 * The current donor is not parked. ops.cpu_release() can call
+		 * scx_bpf_reenqueue_local() from put_prev_task_scx() before
+		 * rq->donor and on_cpu update, and the outgoing donor must
+		 * still be reenqueued normally.
+		 */
+		if (unlikely(sched_proxy_exec() && task_on_cpu(rq, p) &&
+			     !task_current_donor(rq, p))) {
+			scx_proxy_reject_task(task_sch, rq, p, 0);
+			continue;
+		}
+
+		if (reason == SCX_TASK_REENQ_IMMED)
+			__scx_add_event(task_sch, SCX_EV_REENQ_IMMED, 1);
 
 		WARN_ON_ONCE(p->scx.flags & SCX_TASK_REENQ_REASON_MASK);
 		p->scx.flags |= reason;
