@@ -27,7 +27,12 @@ static int kvmclock __initdata = 1;
 static int kvmclock_vsyscall __initdata = 1;
 static int msr_kvm_system_time __ro_after_init;
 static int msr_kvm_wall_clock __ro_after_init;
-static u64 kvm_sched_clock_offset __ro_after_init;
+/*
+ * The offset can hold negative values after hibernation.
+ * See also commit bcc80dec91ee.
+ */
+static u64 kvm_sched_clock_offset __read_mostly;
+static u64 kvm_sched_clock_saved;
 
 static int __init parse_no_kvmclock(char *arg)
 {
@@ -202,11 +207,13 @@ static void kvm_register_clock(char *txt)
 
 static void kvm_save_sched_clock_state(void)
 {
+	kvm_sched_clock_saved = kvm_clock_read() - kvm_sched_clock_offset;
 }
 
 static void kvm_restore_sched_clock_state(void)
 {
 	kvm_register_clock("primary cpu clock, resume");
+	kvm_sched_clock_offset = kvm_clock_read() - kvm_sched_clock_saved;
 }
 
 #ifdef CONFIG_X86_LOCAL_APIC
