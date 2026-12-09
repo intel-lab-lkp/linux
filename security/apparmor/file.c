@@ -681,9 +681,12 @@ done:
  * aa_revalidate_tty - revalidate the controlling tty on exec
  * @subj_cred: the new credentials of the exec
  *
- * Reset the controlling tty if the new label may not use it.
+ * Reset the controlling tty if the new label may not use it. This only
+ * hangs up.
+ *
+ * Returns: true if the tty still has to be detached with no_tty_detach()
  */
-void aa_revalidate_tty(const struct cred *subj_cred)
+bool aa_revalidate_tty(const struct cred *subj_cred)
 {
 	struct aa_label *label;
 	struct tty_struct *tty;
@@ -691,7 +694,7 @@ void aa_revalidate_tty(const struct cred *subj_cred)
 
 	tty = get_current_tty();
 	if (!tty)
-		return;
+		return false;
 
 	label = aa_get_newest_cred_label(subj_cred);
 	spin_lock(&tty->files_lock);
@@ -712,7 +715,8 @@ void aa_revalidate_tty(const struct cred *subj_cred)
 	aa_put_label(label);
 
 	if (drop_tty)
-		no_tty();
+		return no_tty_hangup();
+	return false;
 }
 
 /*

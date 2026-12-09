@@ -101,7 +101,7 @@ int aa_file_perm(const char *op, const struct cred *subj_cred,
 		 u32 request, bool in_atomic);
 
 void aa_inherit_files(const struct cred *cred, struct files_struct *files);
-void aa_revalidate_tty(const struct cred *subj_cred);
+bool aa_revalidate_tty(const struct cred *subj_cred);
 
 
 /**

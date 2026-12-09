@@ -19,6 +19,7 @@
 #include <linux/ctype.h>
 #include <linux/sysctl.h>
 #include <linux/sysfs.h>
+#include <linux/tty.h>
 #include <linux/audit.h>
 #include <linux/user_namespace.h>
 #include <linux/netfilter_ipv4.h>
@@ -988,9 +989,11 @@ static void apparmor_bprm_committing_creds(struct linux_binprm *bprm)
 	 * A session leader that loses its controlling tty hangs up its
 	 * foreground process group and so itself. That has to happen after
 	 * the signal handlers have been reset so the tty isn't revalidated
-	 * together with the inherited files.
+	 * together with the inherited files. Detaching the tty takes tty_lock()
+	 * so that is left to apparmor_bprm_committed_creds().
 	 */
-	aa_revalidate_tty(bprm->cred);
+	if (aa_revalidate_tty(bprm->cred))
+		bprm->tty_detach = 1;
 
 	current->pdeath_signal = 0;
 
@@ -1006,6 +1009,10 @@ static void apparmor_bprm_committed_creds(const struct linux_binprm *bprm)
 {
 	/* clear out temporary/transitional state from the context */
 	aa_clear_task_ctx_trans(task_ctx(current));
+
+	/* exec_update_lock isn't held anymore so this may take tty_lock(). */
+	if (bprm->tty_detach)
+		no_tty_detach();
 
 	return;
 }
