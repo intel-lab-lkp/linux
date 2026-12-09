@@ -1865,8 +1865,9 @@ static int __timekeeping_inject_offset(struct tk_data *tkd, const struct timespe
 		/* Add the relative offset change */
 		offs = ktime_add(tks->offs_aux, timespec64_to_ktime(*ts));
 
-		/* Prevent that the resulting time becomes negative */
-		if (ktime_add(now, offs) < 0) {
+		/* Make sure the proposed value is valid */
+		tmp = ktime_to_timespec64(ktime_add(now, offs));
+		if (!timespec64_valid_settod(&tmp)) {
 			timekeeping_restore_shadow(tkd);
 			return -EINVAL;
 		}
