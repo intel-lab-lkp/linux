@@ -89,9 +89,9 @@ test_assert(bool exp, const char *exp_str,
 
 		if (errno == EACCES) {
 			print_skip("Access denied - Exiting");
-			exit(KSFT_SKIP);
+			test_harness_exit(KSFT_SKIP);
 		}
-		exit(254);
+		test_harness_exit(254);
 	}
 
 	return;
