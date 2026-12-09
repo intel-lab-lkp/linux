@@ -1387,6 +1387,23 @@ static void it6625_cec_handler(struct it6625 *it6625, u8 intstatus)
 	struct cec_msg rxmsg = {};
 	int val = 0;
 
+	if (intstatus & B_CEC_TX_UPDATE) {
+		val = it6625_read_byte(it6625, REG_CEC_STATUS);
+		if (val < 0) {
+			dev_err(it6625->dev, "read CEC status failed");
+		} else if (val & BIT(0)) {
+			cec_transmit_attempt_done(it6625->cec_adap,
+						  CEC_TX_STATUS_OK);
+		} else if (val & BIT(1)) {
+			cec_transmit_attempt_done(it6625->cec_adap,
+						  CEC_TX_STATUS_NACK);
+		} else {
+			dev_info(it6625->dev, "unknown CEC status %02X", val);
+			cec_transmit_attempt_done(it6625->cec_adap,
+						  CEC_TX_STATUS_NACK);
+		}
+	}
+
 	if (intstatus & B_CEC_RX_RECEIVED) {
 		scoped_guard(mutex, &it6625->it6625_lock) {
 			val = it6625_read_byte(it6625, REG_CEC_RX_DATA_LEN);
@@ -1400,26 +1417,6 @@ static void it6625_cec_handler(struct it6625 *it6625, u8 intstatus)
 			cec_received_msg(it6625->cec_adap, &rxmsg);
 		} else {
 			dev_err(it6625->dev, "invalid CEC RX length %d", val);
-		}
-	}
-
-	if (intstatus & B_CEC_TX_UPDATE) {
-		val = it6625_read_byte(it6625, REG_CEC_STATUS);
-		if (val < 0) {
-			dev_err(it6625->dev, "read CEC status failed");
-			return;
-		}
-
-		if (val & BIT(0)) {
-			cec_transmit_attempt_done(it6625->cec_adap,
-						  CEC_TX_STATUS_OK);
-		} else if (val & BIT(1)) {
-			cec_transmit_attempt_done(it6625->cec_adap,
-						  CEC_TX_STATUS_NACK);
-		} else {
-			dev_info(it6625->dev, "unknown CEC status %02X", val);
-			cec_transmit_attempt_done(it6625->cec_adap,
-						  CEC_TX_STATUS_NACK);
 		}
 	}
 }
