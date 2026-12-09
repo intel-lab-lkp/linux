@@ -837,6 +837,26 @@ static void rz_mtu3_cnt_pm_disable(void *data)
 	pm_runtime_set_suspended(dev);
 }
 
+static void rz_mtu3_cnt_disable(void *data)
+{
+	struct counter_device *counter = data;
+	struct rz_mtu3_cnt *priv = counter_priv(counter);
+	unsigned int i;
+
+	mutex_lock(&priv->lock);
+
+	for (i = 0; i < RZ_MTU3_MAX_LOGICAL_CNTR_CHANNELS; i++) {
+		if (!priv->count_is_enabled[i])
+			continue;
+
+		rz_mtu3_terminate_counter(counter, i);
+		priv->count_is_enabled[i] = false;
+		pm_runtime_put_sync(counter->parent);
+	}
+
+	mutex_unlock(&priv->lock);
+}
+
 static int rz_mtu3_cnt_probe(struct platform_device *pdev)
 {
 	struct rz_mtu3 *ddata = dev_get_drvdata(pdev->dev.parent);
@@ -880,6 +900,10 @@ static int rz_mtu3_cnt_probe(struct platform_device *pdev)
 	counter->num_signals = ARRAY_SIZE(rz_mtu3_signals);
 	counter->ext = rz_mtu3_device_ext;
 	counter->num_ext = ARRAY_SIZE(rz_mtu3_device_ext);
+
+	ret = devm_add_action_or_reset(dev, rz_mtu3_cnt_disable, counter);
+	if (ret)
+		goto disable_clock;
 
 	/* Register Counter device */
 	ret = devm_counter_add(dev, counter);
