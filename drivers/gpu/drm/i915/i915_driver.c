@@ -613,6 +613,11 @@ static int i915_driver_register(struct drm_i915_private *dev_priv)
 
 	intel_vgpu_register(dev_priv);
 
+	if (IS_DGFX(dev_priv))
+		dev_priv->drm.gpu_type = DRM_GPU_DISCRETE;
+	else
+		dev_priv->drm.gpu_type = DRM_GPU_INTEGRATED;
+
 	/* Reveal our presence to userspace */
 	ret = drm_dev_register(&dev_priv->drm, 0);
 	if (ret) {
