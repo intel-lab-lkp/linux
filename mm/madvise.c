@@ -1731,6 +1731,29 @@ static bool prepares_anon_vma(int behavior)
 }
 
 /*
+ * uffd_needs_mmap_lock() - Check if a userfaultfd vma needs the mmap lock.
+ * @vma: The vma
+ * @behavior: The madvise behaviour
+ *
+ * Return: true if the vma lock is not sufficient for @behavior.
+ */
+static bool uffd_needs_mmap_lock(struct vm_area_struct *vma, int behavior)
+{
+	if (!userfaultfd_armed(vma))
+		return false;
+
+	switch (behavior) {
+	case MADV_UNFREE:
+		/* Nothing is removed */
+		return false;
+	case MADV_FREE:
+		return vma_has_uffd_event_remove(vma);
+	default:
+		return true;
+	}
+}
+
+/*
  * We have acquired a VMA read lock, is the VMA valid to be madvise'd under VMA
  * read lock only now we have a VMA to examine?
  */
@@ -1743,8 +1766,7 @@ static bool is_vma_lock_sufficient(struct vm_area_struct *vma,
 	/* Remote processes unsupported. */
 	if (current->mm != vma->vm_mm)
 		return false;
-	/* Userfaultfd unsupported. */
-	if (userfaultfd_armed(vma))
+	if (uffd_needs_mmap_lock(vma, madv_behavior->behavior))
 		return false;
 	/*
 	 * anon_vma_prepare() explicitly requires an mmap lock for

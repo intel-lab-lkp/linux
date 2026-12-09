@@ -254,6 +254,19 @@ static inline bool userfaultfd_armed(struct vm_area_struct *vma)
 	return vma_test_any_mask(vma, __VMA_UFFD_FLAGS);
 }
 
+/*
+ * vma_has_uffd_event_remove() - Check if userfaultfd_remove() sends an event.
+ * @vma: The vma
+ *
+ * Return: true if the context has UFFD_FEATURE_EVENT_REMOVE.
+ */
+static inline bool vma_has_uffd_event_remove(struct vm_area_struct *vma)
+{
+	struct userfaultfd_ctx *uffd_ctx = vma->vm_userfaultfd_ctx.ctx;
+
+	return uffd_ctx && (uffd_ctx->features & UFFD_FEATURE_EVENT_REMOVE);
+}
+
 static inline bool vma_has_uffd_without_event_remap(struct vm_area_struct *vma)
 {
 	struct userfaultfd_ctx *uffd_ctx = vma->vm_userfaultfd_ctx.ctx;
@@ -394,6 +407,11 @@ static inline bool userfaultfd_huge_pmd_rwp(struct vm_area_struct *vma,
 }
 
 static inline bool userfaultfd_armed(struct vm_area_struct *vma)
+{
+	return false;
+}
+
+static inline bool vma_has_uffd_event_remove(struct vm_area_struct *vma)
 {
 	return false;
 }
