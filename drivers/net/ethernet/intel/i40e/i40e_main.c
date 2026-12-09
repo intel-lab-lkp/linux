@@ -16593,6 +16593,8 @@ static void i40e_shutdown(struct pci_dev *pdev)
 {
 	struct i40e_pf *pf = pci_get_drvdata(pdev);
 	struct i40e_hw *hw = &pf->hw;
+	struct i40e_vsi *vsi;
+	int v;
 
 	set_bit(__I40E_SUSPENDED, pf->state);
 	set_bit(__I40E_DOWN, pf->state);
@@ -16611,6 +16613,18 @@ static void i40e_shutdown(struct pci_dev *pdev)
 	    pf->wol_en)
 		i40e_enable_mc_magic_wake(pf);
 
+	/* Hold RTNL lock across netdev detach/close, reset preparation, and
+	 * interrupt scheme teardown to prevent racing with concurrent
+	 * ndo_stop/ndo_open calls (e.g. during reboot -f).
+	 */
+	rtnl_lock();
+	i40e_pf_for_each_vsi(pf, v, vsi) {
+		if (vsi->netdev) {
+			netif_device_detach(vsi->netdev);
+			dev_close(vsi->netdev);
+		}
+	}
+
 	i40e_prep_for_reset(pf);
 
 	wr32(hw, I40E_PFPM_APM,
@@ -16623,11 +16637,6 @@ static void i40e_shutdown(struct pci_dev *pdev)
 	    !test_bit(I40E_FLAG_MSIX_ENA, pf->flags))
 		free_irq(pf->pdev->irq, pf);
 
-	/* Since we're going to destroy queues during the
-	 * i40e_clear_interrupt_scheme() we should hold the RTNL lock for this
-	 * whole section
-	 */
-	rtnl_lock();
 	i40e_clear_interrupt_scheme(pf);
 	rtnl_unlock();
 
