@@ -12,12 +12,6 @@ int sched_rr_timeslice = RR_TIMESLICE;
 static const u64 max_rt_runtime = MAX_BW;
 
 /*
- * period over which we measure -rt task CPU usage in us.
- * default: 1s
- */
-int sysctl_sched_rt_period = 1000000;
-
-/*
  * part of the period that we allow rt tasks to run in us.
  * default: 1s
  */
@@ -25,28 +19,22 @@ int sysctl_sched_rt_runtime = 1000000;
 
 #ifdef CONFIG_SYSCTL
 static int sysctl_sched_rr_timeslice = (MSEC_PER_SEC * RR_TIMESLICE) / HZ;
-static int sched_rt_handler(const struct ctl_table *table, int write, void *buffer,
-		size_t *lenp, loff_t *ppos);
+static int sched_rt_period_handler(const struct ctl_table *table, int write,
+				   void *buffer, size_t *lenp, loff_t *ppos);
+static int sched_rt_runtime_handler(const struct ctl_table *table, int write,
+				    void *buffer, size_t *lenp, loff_t *ppos);
 static int sched_rr_handler(const struct ctl_table *table, int write, void *buffer,
 		size_t *lenp, loff_t *ppos);
 static const struct ctl_table sched_rt_sysctls[] = {
 	{
 		.procname       = "sched_rt_period_us",
-		.data           = &sysctl_sched_rt_period,
-		.maxlen         = sizeof(int),
 		.mode           = 0644,
-		.proc_handler   = sched_rt_handler,
-		.extra1         = SYSCTL_ONE,
-		.extra2         = SYSCTL_INT_MAX,
+		.proc_handler   = sched_rt_period_handler,
 	},
 	{
 		.procname       = "sched_rt_runtime_us",
-		.data           = &sysctl_sched_rt_runtime,
-		.maxlen         = sizeof(int),
 		.mode           = 0644,
-		.proc_handler   = sched_rt_handler,
-		.extra1         = SYSCTL_NEG_ONE,
-		.extra2         = (void *)&sysctl_sched_rt_period,
+		.proc_handler   = sched_rt_runtime_handler,
 	},
 	{
 		.procname       = "sched_rr_timeslice_ms",
@@ -2857,12 +2845,6 @@ int sched_rt_can_attach(struct task_group *tg, struct task_struct *tsk)
 #ifdef CONFIG_SYSCTL
 static int sched_rt_global_validate(void)
 {
-	if ((sysctl_sched_rt_runtime != RUNTIME_INF) &&
-		((sysctl_sched_rt_runtime > sysctl_sched_rt_period) ||
-		 ((u64)sysctl_sched_rt_runtime *
-			NSEC_PER_USEC > max_rt_runtime)))
-		return -EINVAL;
-
 #ifdef CONFIG_RT_GROUP_SCHED
 	if (!rt_group_sched_enabled())
 		return 0;
@@ -2873,46 +2855,92 @@ static int sched_rt_global_validate(void)
 	return 0;
 }
 
-static int sched_rt_handler(const struct ctl_table *table, int write, void *buffer,
-		size_t *lenp, loff_t *ppos)
+static int sched_rt_period_handler(const struct ctl_table *table, int write,
+				   void *buffer, size_t *lenp, loff_t *ppos)
 {
-	int old_period, old_runtime;
-	static DEFINE_MUTEX(mutex);
-	int ret;
+	int val, ret, old_val;
+	u64 val64;
 
-	mutex_lock(&mutex);
-	sched_domains_mutex_lock();
-	old_period = sysctl_sched_rt_period;
-	old_runtime = sysctl_sched_rt_runtime;
+	guard(mutex)(&sched_dl_update_lock);
 
-	ret = proc_dointvec_minmax(table, write, buffer, lenp, ppos);
+	val64 = div_u64(sysfs_dl_period, NSEC_PER_USEC);
+	if (!write) {
 
-	if (!ret && write) {
-		ret = sched_rt_global_validate();
-		if (ret)
-			goto undo;
-
-		ret = sched_dl_global_validate();
-		if (ret)
-			goto undo;
-
-		sched_dl_do_global();
+		ret = snprintf(buffer, *lenp, "%lld\n", val64);
+		if (ret >= *lenp)
+			return -EINVAL;
+		if (*ppos) {
+			*lenp = 0;
+			return 0;
+		}
+		*lenp = ret;
+		*ppos = ret;
+		return 0;
 	}
-	if (0) {
-undo:
-		sysctl_sched_rt_period = old_period;
-		sysctl_sched_rt_runtime = old_runtime;
+	ret = kstrtoint(buffer, 0, &val);
+	if (ret)
+		return ret;
+	if (val <= 0)
+		return -EINVAL;
+
+	old_val = val64;
+	ret = sched_dl_try_boundary(0, val);
+	if (ret)
+		return ret;
+
+	ret = sched_rt_global_validate();
+	if (ret) {
+		ret = sched_dl_try_boundary(0, old_val);
+		WARN_ON(ret);
 	}
-	sched_domains_mutex_unlock();
-	mutex_unlock(&mutex);
-
-	/*
-	 * After changing maximum available bandwidth for DEADLINE, we need to
-	 * recompute per root domain and per cpus variables accordingly.
-	 */
-	rebuild_sched_domains();
-
 	return ret;
+}
+
+static int sched_rt_runtime_handler(const struct ctl_table *table, int write,
+				    void *buffer, size_t *lenp, loff_t *ppos)
+
+{
+	int val, old_val, ret;
+	u64 val64;
+
+	guard(mutex)(&sched_dl_update_lock);
+	val64 = sysfs_dl_runtime;
+
+	if (val64 == RUNTIME_INF)
+		val64 = -1;
+	else
+		do_div(val64, NSEC_PER_USEC);
+
+	if (!write) {
+
+		ret = snprintf(buffer, *lenp, "%lld\n", val64);
+		if (ret >= *lenp)
+			return -EINVAL;
+		if (*ppos) {
+			*lenp = 0;
+			return 0;
+		}
+		*lenp = ret;
+		*ppos = ret;
+		return 0;
+	}
+
+	ret = kstrtoint(buffer, 0, &val);
+	if (ret)
+		return ret;
+
+	if (!(val == -1 || val > 0))
+		return -EINVAL;
+	old_val = val;
+	ret = sched_dl_try_boundary(val, 0);
+	if (ret)
+		return ret;
+	ret = sched_rt_global_validate();
+	if (ret) {
+		ret = sched_dl_try_boundary(old_val, 0);
+		WARN_ON_ONCE(ret);
+	}
+	return 0;
 }
 
 static int sched_rr_handler(const struct ctl_table *table, int write, void *buffer,
