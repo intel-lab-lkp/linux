@@ -711,7 +711,9 @@ struct amdxdna_drm_get_array {
 	 * Returns last async error.
 	 *
 	 * %DRM_AMDXDNA_BO_USAGE:
-	 * Returns usage of heap/internal/external BOs.
+	 * Returns usage of heap/internal/external BOs. Querying a process
+	 * other than the caller needs CAP_PERFMON or CAP_SYS_ADMIN, otherwise
+	 * -EPERM is returned.
 	 */
 	__u32 param;
 	/**

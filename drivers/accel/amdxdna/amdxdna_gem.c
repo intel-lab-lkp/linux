@@ -10,6 +10,7 @@
 #include <drm/drm_gem_shmem_helper.h>
 #include <drm/drm_print.h>
 #include <drm/gpu_scheduler.h>
+#include <linux/capability.h>
 #include <linux/dma-buf.h>
 #include <linux/dma-direct.h>
 #include <linux/dma-resv.h>
@@ -1602,6 +1603,7 @@ int amdxdna_drm_get_bo_usage(struct drm_device *dev, struct amdxdna_drm_get_arra
 	size_t min_sz = min(args->element_size, sizeof(struct amdxdna_drm_bo_usage));
 	char __user *buf = u64_to_user_ptr(args->buffer);
 	struct amdxdna_dev *xdna = to_xdna_dev(dev);
+	bool all = perfmon_capable();
 	struct amdxdna_client *tmp_client;
 	struct amdxdna_drm_bo_usage tmp;
 
@@ -1616,12 +1618,17 @@ int amdxdna_drm_get_bo_usage(struct drm_device *dev, struct amdxdna_drm_get_arra
 	if (!tmp.pid)
 		return -EINVAL;
 
+	/* Other processes need CAP_PERFMON */
+	if (!all && tmp.pid != task_tgid_nr(current))
+		return -EPERM;
+
 	tmp.total_usage = 0;
 	tmp.internal_usage = 0;
 	tmp.heap_usage = 0;
 
 	list_for_each_entry(tmp_client, &xdna->client_list, node) {
-		if (tmp.pid != tmp_client->pid)
+		if (all ? tmp.pid != tmp_client->pid :
+			  !amdxdna_client_is_current(tmp_client))
 			continue;
 
 		mutex_lock(&tmp_client->mm_lock);
