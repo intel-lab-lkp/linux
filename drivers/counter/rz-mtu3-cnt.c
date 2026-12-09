@@ -804,13 +804,6 @@ static struct counter_comp rz_mtu3_device_ext[] = {
 				 rz_mtu3_ext_input_phase_clock_select_enum),
 };
 
-static void rz_mtu3_cnt_pm_disable(void *data)
-{
-	struct device *dev = data;
-
-	pm_runtime_disable(dev);
-}
-
 static void rz_mtu3_cnt_disable(void *data)
 {
 	struct counter_device *counter = data;
@@ -844,6 +837,10 @@ static int rz_mtu3_cnt_probe(struct platform_device *pdev)
 	if (!counter)
 		return -ENOMEM;
 
+	ret = devm_pm_runtime_enable(dev);
+	if (ret)
+		return ret;
+
 	priv = counter_priv(counter);
 	priv->mtu_32bit_max = U32_MAX;
 	priv->ch = &ddata->channels[RZ_MTU3_CHAN_1];
@@ -851,10 +848,6 @@ static int rz_mtu3_cnt_probe(struct platform_device *pdev)
 		priv->mtu_16bit_max[i] = U16_MAX;
 
 	mutex_init(&priv->lock);
-	pm_runtime_enable(&pdev->dev);
-	ret = devm_add_action_or_reset(&pdev->dev, rz_mtu3_cnt_pm_disable, dev);
-	if (ret < 0)
-		return ret;
 
 	counter->name = dev_name(dev);
 	counter->parent = dev;
