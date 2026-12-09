@@ -23,7 +23,6 @@
  * indication of where the hardware is currently working.
  */
 
-#include <linux/circ_buf.h>
 #include <linux/cleanup.h>
 #include <linux/clk.h>
 #include <linux/device.h>
@@ -371,8 +370,7 @@ static const struct reg_offset_data bam_v2_0_reg_info[] = {
 #define BAM_DESC_FIFO_SIZE	SZ_32K
 #define MAX_DESCRIPTORS (BAM_DESC_FIFO_SIZE / sizeof(struct bam_desc_hw) - 1)
 #define BAM_FIFO_SIZE	(SZ_32K - 8)
-#define IS_BUSY(chan)	(CIRC_SPACE(bchan->tail, bchan->head,\
-			 MAX_DESCRIPTORS + 1) == 0)
+#define IS_BUSY(chan)	(bam_fifo_space(chan) == 0)
 
 struct bam_chan {
 	struct virt_dma_chan vc;
@@ -405,6 +403,16 @@ struct bam_chan {
 static inline struct bam_chan *to_bam_chan(struct dma_chan *common)
 {
 	return container_of(common, struct bam_chan, vc.chan);
+}
+
+static inline u32 bam_fifo_cnt(u32 head, u32 tail)
+{
+	return (tail + MAX_DESCRIPTORS - head) % MAX_DESCRIPTORS;
+}
+
+static inline u32 bam_fifo_space(struct bam_chan *bchan)
+{
+	return MAX_DESCRIPTORS - 1 - bam_fifo_cnt(bchan->head, bchan->tail);
 }
 
 struct bam_device {
@@ -869,11 +877,8 @@ static u32 process_channel_irqs(struct bam_device *bdev)
 				       P_SW_OFSTS_MASK;
 		offset /= sizeof(struct bam_desc_hw);
 
-		/* Number of bytes available to read */
-		avail = CIRC_CNT(offset, bchan->head, MAX_DESCRIPTORS + 1);
-
-		if (offset < bchan->head)
-			avail--;
+		/* Number of descriptors processed by the hardware */
+		avail = bam_fifo_cnt(bchan->head, offset);
 
 		list_for_each_entry_safe(async_desc, tmp,
 					 &bchan->desc_list, desc_node) {
@@ -1060,8 +1065,7 @@ static void bam_start_dma(struct bam_chan *bchan)
 			bam_apply_new_config(bchan, async_desc->dir);
 
 		desc = async_desc->curr_desc;
-		avail = CIRC_SPACE(bchan->tail, bchan->head,
-				   MAX_DESCRIPTORS + 1);
+		avail = bam_fifo_space(bchan);
 
 		if (async_desc->num_desc > avail)
 			async_desc->xfer_len = avail;
