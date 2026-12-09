@@ -537,7 +537,9 @@ are not included, only actual KSM pages.
 
 "LazyFree" shows the amount of memory which is marked by madvise(MADV_FREE).
 The memory isn't freed immediately with madvise(). It's freed in memory
-pressure if the memory is clean. Please note that the printed value might
+pressure if the memory is clean. Memory that was written to again, or taken
+back with madvise(MADV_UNFREE), is no longer counted: it will not be freed.
+Please note that the printed value might
 be lower than the real value due to optimizations used in the current
 implementation. If this is not desirable please file a bug report.
 
