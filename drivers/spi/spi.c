@@ -4346,9 +4346,8 @@ static int spi_set_cs_timing(struct spi_device *spi)
 
 	if (spi->controller->set_cs_timing && !spi_get_csgpiod(spi, 0)) {
 		if (spi->controller->auto_runtime_pm) {
-			status = pm_runtime_get_sync(parent);
+			status = pm_runtime_resume_and_get(parent);
 			if (status < 0) {
-				pm_runtime_put_noidle(parent);
 				dev_err(&spi->controller->dev, "Failed to power device: %d\n",
 					status);
 				return status;
