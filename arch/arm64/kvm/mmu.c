@@ -1871,6 +1871,16 @@ static int protected_pkvm_mem_abort(const struct kvm_s2_fault_desc *s2fd)
 	ret = pin_user_pages(s2fd->hva, 1, flags, &s2vi.page);
 	mmap_read_unlock(mm);
 
+	if (ret == -ENOMEM) {
+		/*
+		 * GUP can't migrate a folio for a long-term pin while another
+		 * vCPU is in pin_user_pages() on it, so keep the others out.
+		 */
+		mmap_write_lock(mm);
+		ret = pin_user_pages(s2fd->hva, 1, flags, &s2vi.page);
+		mmap_write_unlock(mm);
+	}
+
 	if (ret == -EHWPOISON) {
 		kvm_send_hwpoison_signal(s2fd->hva, PAGE_SHIFT);
 		ret = 0;
