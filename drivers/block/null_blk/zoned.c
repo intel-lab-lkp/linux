@@ -264,35 +264,6 @@ size_t null_zone_valid_read_len(struct nullb *nullb,
 	return (zone->wp - sector) << SECTOR_SHIFT;
 }
 
-static void null_close_imp_open_zone(struct nullb_device *dev)
-{
-	struct nullb_zone *zone;
-	unsigned int zno, i;
-
-	zno = dev->imp_close_zone_no;
-	if (zno >= dev->nr_zones)
-		zno = dev->zone_nr_conv;
-
-	for (i = dev->zone_nr_conv; i < dev->nr_zones; i++) {
-		zone = &dev->zones[zno];
-		zno++;
-		if (zno >= dev->nr_zones)
-			zno = dev->zone_nr_conv;
-
-		if (zone->cond == BLK_ZONE_COND_IMP_OPEN) {
-			dev->nr_zones_imp_open--;
-			if (zone->wp == zone->start) {
-				zone->cond = BLK_ZONE_COND_EMPTY;
-			} else {
-				zone->cond = BLK_ZONE_COND_CLOSED;
-				dev->nr_zones_closed++;
-			}
-			dev->imp_close_zone_no = zno;
-			return;
-		}
-	}
-}
-
 static blk_status_t null_check_active(struct nullb_device *dev)
 {
 	if (!dev->zone_max_active)
@@ -313,10 +284,12 @@ static blk_status_t null_check_open(struct nullb_device *dev)
 	if (dev->nr_zones_exp_open + dev->nr_zones_imp_open < dev->zone_max_open)
 		return BLK_STS_OK;
 
-	if (dev->nr_zones_imp_open) {
-		null_close_imp_open_zone(dev);
-		return BLK_STS_OK;
-	}
+	/*
+	 * Closing an implicitly open zone requires locking that zone, which
+	 * cannot be done here: let the caller close it and retry.
+	 */
+	if (dev->nr_zones_imp_open)
+		return BLK_STS_AGAIN;
 
 	return BLK_STS_ZONE_OPEN_RESOURCE;
 }
@@ -326,8 +299,10 @@ static blk_status_t null_check_open(struct nullb_device *dev)
  * with the addition of max active zones support (added in the ZNS standard).
  *
  * The function determines if a zone can transition to implicit open or explicit open,
- * while maintaining the max open zone (and max active zone) limit(s). It may close an
- * implicit open zone in order to make additional zone resources available.
+ * while maintaining the max open zone (and max active zone) limit(s). If an
+ * implicit open zone must be closed to free an open zone resource, it returns
+ * BLK_STS_AGAIN: the caller must then unlock its zone, call
+ * null_close_imp_open_zone() and retry.
  *
  * ZBC states that an implicit open zone shall be closed only if there is not
  * room within the open limit. However, with the addition of an active limit,
@@ -357,6 +332,72 @@ static blk_status_t null_check_zone_resources(struct nullb_device *dev,
 	}
 }
 
+/*
+ * Implicitly close an implicitly open zone to free an open zone resource, as
+ * requested by null_check_zone_resources() returning BLK_STS_AGAIN. The
+ * condition of a zone must only be changed with the zone locked, so this must
+ * be called without any zone locked. Return true if the caller should retry,
+ * and false if no implicitly open zone could be found.
+ */
+static bool null_close_imp_open_zone(struct nullb_device *dev)
+{
+	struct nullb_zone *zone = NULL;
+	unsigned int zno, i;
+
+	spin_lock(&dev->zone_res_lock);
+
+	/* An open zone resource may have been released in the meantime. */
+	if (null_check_open(dev) != BLK_STS_AGAIN) {
+		spin_unlock(&dev->zone_res_lock);
+		return true;
+	}
+
+	zno = dev->imp_close_zone_no;
+	if (zno >= dev->nr_zones)
+		zno = dev->zone_nr_conv;
+
+	for (i = dev->zone_nr_conv; i < dev->nr_zones; i++) {
+		struct nullb_zone *z = &dev->zones[zno];
+
+		zno++;
+		if (zno >= dev->nr_zones)
+			zno = dev->zone_nr_conv;
+
+		/* The zone condition is checked again with the zone locked. */
+		if (READ_ONCE(z->cond) == BLK_ZONE_COND_IMP_OPEN) {
+			dev->imp_close_zone_no = zno;
+			zone = z;
+			break;
+		}
+	}
+
+	spin_unlock(&dev->zone_res_lock);
+
+	if (!zone)
+		return false;
+
+	null_lock_zone(dev, zone);
+	spin_lock(&dev->zone_res_lock);
+	/*
+	 * Close the zone only if it is still implicitly open and if an open
+	 * zone resource is still needed.
+	 */
+	if (zone->cond == BLK_ZONE_COND_IMP_OPEN &&
+	    null_check_open(dev) == BLK_STS_AGAIN) {
+		dev->nr_zones_imp_open--;
+		if (zone->wp == zone->start) {
+			zone->cond = BLK_ZONE_COND_EMPTY;
+		} else {
+			zone->cond = BLK_ZONE_COND_CLOSED;
+			dev->nr_zones_closed++;
+		}
+	}
+	spin_unlock(&dev->zone_res_lock);
+	null_unlock_zone(dev, zone);
+
+	return true;
+}
+
 static blk_status_t null_zone_write(struct nullb_cmd *cmd, sector_t sector,
 				    unsigned int nr_sectors, bool append)
 {
@@ -374,6 +415,7 @@ static blk_status_t null_zone_write(struct nullb_cmd *cmd, sector_t sector,
 		return null_process_cmd(cmd, REQ_OP_WRITE, sector, nr_sectors);
 	}
 
+retry:
 	null_lock_zone(dev, zone);
 
 	/*
@@ -417,10 +459,17 @@ static blk_status_t null_zone_write(struct nullb_cmd *cmd, sector_t sector,
 				dev->nr_zones_imp_open++;
 			}
 
-			spin_unlock(&dev->zone_res_lock);
-		}
+			/*
+			 * Change the condition with zone_res_lock held so that
+			 * null_close_imp_open_zone() can find this zone as
+			 * soon as it is counted as implicitly open.
+			 */
+			zone->cond = BLK_ZONE_COND_IMP_OPEN;
 
-		zone->cond = BLK_ZONE_COND_IMP_OPEN;
+			spin_unlock(&dev->zone_res_lock);
+		} else {
+			zone->cond = BLK_ZONE_COND_IMP_OPEN;
+		}
 	}
 
 	if (dev->badblocks.shift != -1) {
@@ -455,6 +504,12 @@ static blk_status_t null_zone_write(struct nullb_cmd *cmd, sector_t sector,
 
 unlock_zone:
 	null_unlock_zone(dev, zone);
+
+	if (ret == BLK_STS_AGAIN) {
+		if (null_close_imp_open_zone(dev))
+			goto retry;
+		ret = BLK_STS_ZONE_OPEN_RESOURCE;
+	}
 
 	return ret;
 }
@@ -680,6 +735,7 @@ static blk_status_t null_zone_mgmt(struct nullb_cmd *cmd, enum req_op op,
 	zone_no = null_zone_no(dev, sector);
 	zone = &dev->zones[zone_no];
 
+retry:
 	null_lock_zone(dev, zone);
 
 	if (zone->cond == BLK_ZONE_COND_READONLY ||
@@ -711,6 +767,12 @@ static blk_status_t null_zone_mgmt(struct nullb_cmd *cmd, enum req_op op,
 
 unlock:
 	null_unlock_zone(dev, zone);
+
+	if (ret == BLK_STS_AGAIN) {
+		if (null_close_imp_open_zone(dev))
+			goto retry;
+		ret = BLK_STS_ZONE_OPEN_RESOURCE;
+	}
 
 	return ret;
 }
