@@ -58,8 +58,6 @@ static struct usb_gadget_strings *uvc_function_strings[] = {
 #define UVC_INTF_VIDEO_CONTROL			0
 #define UVC_INTF_VIDEO_STREAMING		1
 
-#define UVC_STATUS_MAX_PACKET_SIZE		16	/* 16 bytes status */
-
 static struct usb_interface_assoc_descriptor uvc_iad = {
 	.bLength		= sizeof(uvc_iad),
 	.bDescriptorType	= USB_DT_INTERFACE_ASSOCIATION,
@@ -220,6 +218,69 @@ uvc_function_ep0_complete(struct usb_ep *ep, struct usb_request *req)
 	}
 }
 
+/* usb_ep_disable() can complete a request while status_ep_lock is held. */
+static void
+uvc_function_status_complete(struct usb_ep *ep, struct usb_request *req)
+{
+	struct uvc_device *uvc = req->context;
+	struct v4l2_event v4l2_event = { 0 };
+	struct uvc_event *uvc_event = (void *)&v4l2_event.u.data;
+
+	v4l2_event.type = UVC_EVENT_STATUS_COMPLETE;
+	uvc_event->status.status = req->status;
+	uvc_event->status.actual = req->actual;
+	uvc_event->status.cookie = uvc->status_cookie;
+
+	complete(&uvc->status_ready);
+	v4l2_event_queue(&uvc->vdev, &v4l2_event);
+	complete_all(&uvc->status_callback_done);
+}
+
+int uvc_function_send_status(struct uvc_device *uvc,
+			     const struct uvc_status_request *data)
+{
+	struct usb_request *req = uvc->status_req;
+	unsigned long flags;
+	int ret;
+
+	if (data->length < 1 || data->length > UVC_STATUS_MAX_PACKET_SIZE ||
+	    data->flags || memchr_inv(data->reserved, 0,
+				      sizeof(data->reserved)))
+		return -EINVAL;
+	if (!uvc->enable_interrupt_ep)
+		return -EOPNOTSUPP;
+
+	spin_lock_irqsave(&uvc->status_ep_lock, flags);
+	if (uvc->status_teardown || !uvc->interrupt_ep->enabled) {
+		ret = -ENOTCONN;
+	} else if (!try_wait_for_completion(&uvc->status_ready)) {
+		ret = -EBUSY;
+	} else {
+		spin_unlock_irqrestore(&uvc->status_ep_lock, flags);
+		/* The previous callback may still be queuing its event. */
+		wait_for_completion(&uvc->status_callback_done);
+		spin_lock_irqsave(&uvc->status_ep_lock, flags);
+		if (uvc->status_teardown || !uvc->interrupt_ep->enabled) {
+			ret = -ENOTCONN;
+			complete(&uvc->status_ready);
+		} else {
+			memcpy(req->buf, data->data, data->length);
+			req->length = data->length;
+			uvc->status_cookie = data->cookie;
+			reinit_completion(&uvc->status_callback_done);
+			ret = usb_ep_queue(uvc->interrupt_ep, req,
+					   GFP_ATOMIC);
+			if (ret) {
+				complete(&uvc->status_ready);
+				complete_all(&uvc->status_callback_done);
+			}
+		}
+	}
+	spin_unlock_irqrestore(&uvc->status_ep_lock, flags);
+
+	return ret;
+}
+
 static int
 uvc_function_setup(struct usb_function *f, const struct usb_ctrlrequest *ctrl)
 {
@@ -295,6 +356,7 @@ uvc_function_set_alt(struct usb_function *f, unsigned interface, unsigned alt)
 	struct usb_composite_dev *cdev = f->config->cdev;
 	struct v4l2_event v4l2_event;
 	struct uvc_event *uvc_event = (void *)&v4l2_event.u.data;
+	unsigned long flags;
 	int ret;
 
 	uvcg_info(f, "%s(%u, %u)\n", __func__, interface, alt);
@@ -305,14 +367,23 @@ uvc_function_set_alt(struct usb_function *f, unsigned interface, unsigned alt)
 
 		if (uvc->enable_interrupt_ep) {
 			uvcg_info(f, "reset UVC interrupt endpoint\n");
-			usb_ep_disable(uvc->interrupt_ep);
-
-			if (!uvc->interrupt_ep->desc)
-				if (config_ep_by_speed(cdev->gadget, f,
-						       uvc->interrupt_ep))
-					return -EINVAL;
-
-			usb_ep_enable(uvc->interrupt_ep);
+			spin_lock_irqsave(&uvc->status_ep_lock, flags);
+			if (uvc->status_teardown) {
+				ret = -ENODEV;
+			} else {
+				usb_ep_disable(uvc->interrupt_ep);
+				uvc->interrupt_ep->desc = NULL;
+				uvc->interrupt_ep->comp_desc = NULL;
+				ret = config_ep_by_speed(cdev->gadget, f,
+							 uvc->interrupt_ep);
+				if (ret)
+					ret = -EINVAL;
+				else
+					ret = usb_ep_enable(uvc->interrupt_ep);
+			}
+			spin_unlock_irqrestore(&uvc->status_ep_lock, flags);
+			if (ret)
+				return ret;
 		}
 
 		if (uvc->state == UVC_STATE_DISCONNECTED) {
@@ -381,6 +452,7 @@ uvc_function_disable(struct usb_function *f)
 {
 	struct uvc_device *uvc = to_uvc(f);
 	struct v4l2_event v4l2_event;
+	unsigned long flags;
 
 	uvcg_info(f, "%s()\n", __func__);
 
@@ -391,8 +463,13 @@ uvc_function_disable(struct usb_function *f)
 	uvc->state = UVC_STATE_DISCONNECTED;
 
 	usb_ep_disable(uvc->video.ep);
-	if (uvc->enable_interrupt_ep)
+	if (uvc->enable_interrupt_ep) {
+		spin_lock_irqsave(&uvc->status_ep_lock, flags);
 		usb_ep_disable(uvc->interrupt_ep);
+		uvc->interrupt_ep->desc = NULL;
+		uvc->interrupt_ep->comp_desc = NULL;
+		spin_unlock_irqrestore(&uvc->status_ep_lock, flags);
+	}
 }
 
 /* --------------------------------------------------------------------------
@@ -677,11 +754,15 @@ uvc_function_bind(struct usb_configuration *c, struct usb_function *f)
 	unsigned int max_packet_size;
 	struct usb_ep *ep;
 	struct f_uvc_opts *opts;
+	unsigned long flags;
 	int ret = -EINVAL;
 
 	uvcg_info(f, "%s()\n", __func__);
 	scoped_guard(mutex, &uvc->lock)
 		uvc->func_unbound = false;
+	spin_lock_irqsave(&uvc->status_ep_lock, flags);
+	uvc->status_teardown = false;
+	spin_unlock_irqrestore(&uvc->status_ep_lock, flags);
 
 	opts = fi_to_f_uvc_opts(f->fi);
 	/* Sanity check the streaming endpoint module parameters. */
@@ -865,6 +946,23 @@ uvc_function_bind(struct usb_configuration *c, struct usb_function *f)
 	uvc->control_req->complete = uvc_function_ep0_complete;
 	uvc->control_req->context = uvc;
 
+	if (uvc->enable_interrupt_ep) {
+		uvc->status_req = usb_ep_alloc_request(uvc->interrupt_ep,
+						       GFP_KERNEL);
+		if (!uvc->status_req) {
+			ret = -ENOMEM;
+			goto error;
+		}
+		uvc->status_req->buf =
+			kmalloc(UVC_STATUS_MAX_PACKET_SIZE, GFP_KERNEL);
+		if (!uvc->status_req->buf) {
+			ret = -ENOMEM;
+			goto error;
+		}
+		uvc->status_req->complete = uvc_function_status_complete;
+		uvc->status_req->context = uvc;
+	}
+
 	if (v4l2_device_register(&cdev->gadget->dev, &uvc->v4l2_dev)) {
 		uvcg_err(f, "failed to register V4L2 device\n");
 		goto error;
@@ -888,6 +986,11 @@ v4l2_error:
 	uvcg_video_deinit(&uvc->video);
 	v4l2_device_unregister(&uvc->v4l2_dev);
 error:
+	if (uvc->status_req) {
+		kfree(uvc->status_req->buf);
+		usb_ep_free_request(uvc->interrupt_ep, uvc->status_req);
+		uvc->status_req = NULL;
+	}
 	if (uvc->control_req) {
 		usb_ep_free_request(cdev->gadget->ep0, uvc->control_req);
 		uvc->control_req = NULL;
@@ -1025,6 +1128,7 @@ static void uvc_function_unbind(struct usb_configuration *c,
 	struct usb_composite_dev *cdev = c->cdev;
 	struct uvc_device *uvc = to_uvc(f);
 	struct uvc_video *video = &uvc->video;
+	unsigned long flags;
 	long wait_ret = 1;
 	bool connected;
 
@@ -1033,6 +1137,16 @@ static void uvc_function_unbind(struct usb_configuration *c,
 		uvc->func_unbound = true;
 		uvc->vdev_release_done = &vdev_release_done;
 		connected = uvc->func_connected;
+	}
+	if (uvc->status_req) {
+		spin_lock_irqsave(&uvc->status_ep_lock, flags);
+		uvc->status_teardown = true;
+		if (uvc->interrupt_ep->enabled)
+			usb_ep_disable(uvc->interrupt_ep);
+		uvc->interrupt_ep->desc = NULL;
+		uvc->interrupt_ep->comp_desc = NULL;
+		spin_unlock_irqrestore(&uvc->status_ep_lock, flags);
+		wait_for_completion(&uvc->status_callback_done);
 	}
 
 	/*
@@ -1076,6 +1190,15 @@ static void uvc_function_unbind(struct usb_configuration *c,
 	uvc->control_req = NULL;
 	kfree(uvc->control_buf);
 	uvc->control_buf = NULL;
+	if (uvc->status_req) {
+		/* Endpoint disable has returned any pending request. */
+		wait_for_completion(&uvc->status_ready);
+		kfree(uvc->status_req->buf);
+		usb_ep_free_request(uvc->interrupt_ep, uvc->status_req);
+		uvc->status_req = NULL;
+		/* The same function object may be bound again. */
+		complete(&uvc->status_ready);
+	}
 
 	usb_free_all_descriptors(f);
 }
@@ -1093,6 +1216,11 @@ static struct usb_function *uvc_alloc(struct usb_function_instance *fi)
 
 	mutex_init(&uvc->video.mutex);
 	mutex_init(&uvc->lock);
+	spin_lock_init(&uvc->status_ep_lock);
+	init_completion(&uvc->status_ready);
+	complete(&uvc->status_ready);
+	init_completion(&uvc->status_callback_done);
+	complete_all(&uvc->status_callback_done);
 	uvc->func_unbound = true;
 	uvc->state = UVC_STATE_DISCONNECTED;
 	init_waitqueue_head(&uvc->func_connected_queue);

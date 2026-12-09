@@ -334,16 +334,38 @@ assign those strings as descriptors:
 The interrupt endpoint
 ~~~~~~~~~~~~~~~~~~~~~~
 
-The VideoControl interface has an optional interrupt endpoint which is by default
-disabled. This is intended to support delayed response control set requests for
-UVC (which should respond through the interrupt endpoint rather than tying up
-endpoint 0). At present support for sending data through this endpoint is missing
-and so it is left disabled to avoid confusion. If you wish to enable it you can
-do so through the configfs attribute:
+The VideoControl interface has an optional interrupt endpoint which is disabled
+by default. It can report status changes to the host, such as a control value
+changed by the device. Enable the endpoint before binding the gadget:
 
 .. code-block:: bash
 
 	echo 1 > $FUNCTION/control/enable_interrupt_ep
+
+Userspace can send a UVC status packet through this endpoint with the
+``UVCIOC_SEND_STATUS`` ioctl on the gadget's V4L2 device. The ioctl takes a
+``struct uvc_status_request`` with the packet in ``data`` and its size in
+``length``. The current endpoint accepts 1 to 16 bytes. Set ``flags`` and
+``reserved`` to zero. The ``cookie`` is returned in a completion event so an
+application can identify the request. Userspace is responsible for constructing
+a valid UVC status packet; the driver does not inspect its fields.
+
+Subscribe to ``UVC_EVENT_STATUS_COMPLETE`` before sending. A successful ioctl
+means the request was queued, not that the host received it. Only one packet
+can be pending, and the ioctl returns ``-EBUSY`` until it completes. The event
+reports the USB request status and actual length. A zero status means the USB
+transfer completed, not that a host application processed the notification.
+Disabling the endpoint also completes a pending request, usually with
+``-ESHUTDOWN``. If the host is not polling, a packet can remain pending. Keep
+the latest control value in userspace and retry after a completion event. The
+event queue can drop older events, so the event is a retry signal rather than
+a reliable history of every request.
+
+When reporting a control value change, userspace must return the current value
+through control requests such as ``GET_CUR``. The driver does not manage
+asynchronous controls. If userspace advertises one through ``GET_INFO``, it
+must send the corresponding Control Change status packet when ``SET_CUR``
+processing completes.
 
 Bandwidth configuration
 ~~~~~~~~~~~~~~~~~~~~~~~

@@ -209,6 +209,7 @@ Code  Seq#    Include File                                             Comments
 'U'   all    sound/asound.h                                            conflict!
 'U'   00-CF  linux/uinput.h                                            conflict!
 'U'   00-EF  linux/usbdevice_fs.h
+'U'   01-02  linux/usb/g_uvc.h                                         conflict!
 'U'   C0-CF  drivers/bluetooth/hci_uart.h
 'V'   all    linux/vt.h                                                conflict!
 'V'   all    linux/videodev2.h                                         conflict!
