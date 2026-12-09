@@ -164,6 +164,10 @@ static void ipa_server_bye(struct qmi_handle *qmi, unsigned int node)
 	if (!smp_load_acquire(&ipa_qmi->modem_sq.sq_family))
 		return;
 
+	/* We get a BYE when any QRTR node goes away, not just the modem */
+	if (node != ipa_qmi->modem_sq.sq_node)
+		return;
+
 	/* The modem client and server go away at the same time */
 	memset(&ipa_qmi->modem_sq, 0, sizeof(ipa_qmi->modem_sq));
 
