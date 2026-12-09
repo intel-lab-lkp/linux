@@ -222,12 +222,76 @@ static void raid6_test_one(struct kunit *test)
 		test_rmw(test, nr_buffers, len);
 }
 
+static void test_rmw_parity(struct kunit *test)
+{
+	enum { nr_data = 4, nr_disks = nr_data + 2, len = 512 };
+	const struct test_args *ta = test->param_value;
+	static const struct {
+		int first;
+		int last;
+	} ranges[] = {
+		{ 0, 0 }, { 1, 2 }, { 3, 3 }, { 0, 3 },
+	};
+	u8 *p = test_recov_buffers[0];
+	u8 *q = test_recov_buffers[1];
+	void *ptrs[nr_disks];
+	unsigned int i;
+	int d, off;
+
+	if (!ta->gen->xor_syndrome)
+		return;
+
+	memcpy(ptrs, test_buffers, sizeof(ptrs));
+	for (i = 0; i < ARRAY_SIZE(ranges); i++) {
+		int first = ranges[i].first;
+		int last = ranges[i].last;
+
+		for (d = 0; d < nr_data; d++) {
+			u8 *data = ptrs[d];
+
+			for (off = 0; off < len; off++)
+				data[off] = (off + d * 19) ^ (off >> 4);
+		}
+
+		ta->gen->gen_syndrome(ARRAY_SIZE(ptrs), len, ptrs);
+		ta->gen->xor_syndrome(ARRAY_SIZE(ptrs), first, last, len, ptrs);
+		for (d = first; d <= last; d++) {
+			u8 *data = ptrs[d];
+
+			for (off = 0; off < len; off++)
+				data[off] ^= 0xa7 + d * 17 + (off >> 3);
+		}
+		ta->gen->xor_syndrome(ARRAY_SIZE(ptrs), first, last, len, ptrs);
+
+		/* Recompute P and Q over GF(2^8), modulo x^8 + x^4 + x^3 + x^2 + 1. */
+		for (off = 0; off < len; off++) {
+			u8 px = 0, qx = 0;
+
+			for (d = nr_data - 1; d >= 0; d--) {
+				const u8 *data = ptrs[d];
+				u8 reduction = (qx & 0x80) ? 0x1d : 0;
+
+				px ^= data[off];
+				qx = (qx << 1) ^ reduction ^ data[off];
+			}
+			p[off] = px;
+			q[off] = qx;
+		}
+
+		KUNIT_EXPECT_MEMEQ_MSG(test, p, ptrs[nr_data], len,
+				       "RMW range %d..%d: P mismatch", first, last);
+		KUNIT_EXPECT_MEMEQ_MSG(test, q, ptrs[nr_data + 1], len,
+				       "RMW range %d..%d: Q mismatch", first, last);
+	}
+}
+
 static void raid6_test(struct kunit *test)
 {
 	int i;
 
 	for (i = 0; i < RAID6_KUNIT_NUM_TEST_ITERS; i++)
 		raid6_test_one(test);
+	test_rmw_parity(test);
 }
 
 static void raid6_benchmark(struct kunit *test)
