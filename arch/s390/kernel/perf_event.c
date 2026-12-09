@@ -23,6 +23,17 @@
 #include <asm/sysinfo.h>
 #include <asm/unwind.h>
 
+/*
+ * The cpum_sf PMU passes pt_regs built from a sample-data entry, see
+ * perf_push_sample(). Only the PSW is valid, gprs[15] is zero.
+ */
+static bool is_cpum_sf_sample(struct pt_regs *regs)
+{
+	if (regs->int_code != 0x1407 || regs->int_parm != CPU_MF_INT_SF_PRA)
+		return false;
+	return !regs->gprs[15];
+}
+
 static struct kvm_s390_sie_block *sie_block(struct pt_regs *regs)
 {
 	struct stack_frame *stack = (struct stack_frame *) regs->gprs[15];
@@ -35,7 +46,7 @@ static struct kvm_s390_sie_block *sie_block(struct pt_regs *regs)
 
 static bool is_in_guest(struct pt_regs *regs)
 {
-	if (user_mode(regs))
+	if (user_mode(regs) || is_cpum_sf_sample(regs))
 		return false;
 #if IS_ENABLED(CONFIG_KVM)
 	return instruction_pointer(regs) == (unsigned long) &sie_exit;
@@ -83,13 +94,8 @@ static unsigned long perf_misc_flags_sf(struct pt_regs *regs)
 
 unsigned long perf_arch_misc_flags(struct pt_regs *regs)
 {
-	/* Check if the cpum_sf PMU has created the pt_regs structure.
-	 * In this case, perf misc flags can be easily extracted.  Otherwise,
-	 * do regular checks on the pt_regs content.
-	 */
-	if (regs->int_code == 0x1407 && regs->int_parm == CPU_MF_INT_SF_PRA)
-		if (!regs->gprs[15])
-			return perf_misc_flags_sf(regs);
+	if (is_cpum_sf_sample(regs))
+		return perf_misc_flags_sf(regs);
 
 	if (is_in_guest(regs))
 		return perf_misc_guest_flags(regs);
