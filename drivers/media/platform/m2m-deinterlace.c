@@ -942,29 +942,29 @@ static int deinterlace_probe(struct platform_device *pdev)
 	vfd->lock = &pcdev->dev_mutex;
 	vfd->v4l2_dev = &pcdev->v4l2_dev;
 
-	ret = video_register_device(vfd, VFL_TYPE_VIDEO, 0);
-	if (ret) {
-		v4l2_err(&pcdev->v4l2_dev, "Failed to register video device\n");
-		goto unreg_dev;
-	}
-
 	video_set_drvdata(vfd, pcdev);
-	v4l2_info(&pcdev->v4l2_dev, MEM2MEM_TEST_MODULE_NAME
-			" Device registered as /dev/video%d\n", vfd->num);
-
 	platform_set_drvdata(pdev, pcdev);
 
 	pcdev->m2m_dev = v4l2_m2m_init(&m2m_ops);
 	if (IS_ERR(pcdev->m2m_dev)) {
 		v4l2_err(&pcdev->v4l2_dev, "Failed to init mem2mem device\n");
 		ret = PTR_ERR(pcdev->m2m_dev);
+		goto unreg_dev;
+	}
+
+	ret = video_register_device(vfd, VFL_TYPE_VIDEO, 0);
+	if (ret) {
+		v4l2_err(&pcdev->v4l2_dev, "Failed to register video device\n");
 		goto err_m2m;
 	}
+
+	v4l2_info(&pcdev->v4l2_dev, MEM2MEM_TEST_MODULE_NAME
+			" Device registered as /dev/video%d\n", vfd->num);
 
 	return 0;
 
 err_m2m:
-	video_unregister_device(&pcdev->vfd);
+	v4l2_m2m_release(pcdev->m2m_dev);
 unreg_dev:
 	v4l2_device_unregister(&pcdev->v4l2_dev);
 rel_dma:
