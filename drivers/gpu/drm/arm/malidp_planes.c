@@ -543,6 +543,16 @@ static int malidp_de_plane_check(struct drm_plane *plane,
 		return -EINVAL;
 
 	/*
+	 * malidp_crtc_atomic_check_scaling() divides crtc_w/crtc_h (as
+	 * U32.32) by the 16.16 src_w/src_h.  A zero source size divides by
+	 * zero.  A sub-pixel one (src_* >> 16 == 0) overflows the u32
+	 * upscale factor and programs a zero-size input layer.  Reject both.
+	 */
+	if (!(new_plane_state->src_w >> 16) ||
+	    !(new_plane_state->src_h >> 16))
+		return -EINVAL;
+
+	/*
 	 * DP550/650 video layers can accept 3 plane formats only if
 	 * fb->pitches[1] == fb->pitches[2] since they don't have a
 	 * third plane stride register.
