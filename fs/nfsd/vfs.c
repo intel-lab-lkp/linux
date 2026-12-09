@@ -460,7 +460,7 @@ nfsd_may_truncate(struct svc_rqst *rqstp, struct svc_fh *fhp,
 {
 	struct inode *inode = d_inode(fhp->fh_dentry);
 
-	if (iap->ia_size >= i_size_read(inode))
+	if (iap->ia_size >= i_size_read(inode) && !IS_APPEND(inode))
 		return nfs_ok;
 
 	return nfsd_permission(&rqstp->rq_cred, fhp->fh_export, fhp->fh_dentry,
