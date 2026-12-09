@@ -1546,6 +1546,8 @@ void svm_leave_nested(struct kvm_vcpu *vcpu)
 
 		svm_switch_vmcb(svm, &svm->vmcb01);
 
+		nested_svm_transition_tlb_flush(vcpu);
+
 		vmcb_mark_all_dirty(svm->vmcb);
 
 		svm_set_gif(svm, true);
