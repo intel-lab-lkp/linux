@@ -1316,26 +1316,7 @@ static int stmmac_reset_tc_mqprio(struct net_device *ndev,
 	struct stmmac_priv *priv = netdev_priv(ndev);
 
 	if (priv->xmit_qdisc.prio_offload) {
-		int i;
-
-		for (i = 0; i < ARRAY_SIZE(priv->plat->tx_queues_cfg); i++) {
-			u32 prio;
-
-			if (priv->plat->tx_queues_cfg[i].use_prio)
-				prio = priv->plat->tx_queues_cfg[i].prio;
-			else
-				prio = 0;
-
-			priv->xmit_qdisc.prio[i] = prio;
-			if (i < priv->plat->tx_queues_to_use)
-				stmmac_tx_queue_prio(priv, priv->hw, prio, i);
-		}
-
-		stmmac_prog_mtl_tx_algorithms(priv, priv->hw,
-					      priv->plat->tx_sched_algorithm);
-		/* Re-configure AVB queues if necessary */
-		stmmac_configure_cbs(priv);
-		priv->xmit_qdisc.algo = priv->plat->tx_sched_algorithm;
+		stmmac_mac_reinit_tx_queues_prio(priv);
 		priv->xmit_qdisc.prio_offload = false;
 	}
 
@@ -1344,6 +1325,7 @@ static int stmmac_reset_tc_mqprio(struct net_device *ndev,
 
 	netdev_reset_tc(ndev);
 	netif_set_real_num_tx_queues(ndev, priv->plat->tx_queues_to_use);
+	stmmac_dcb_update_netdev(priv);
 
 	return stmmac_fpe_map_preemption_class(priv, ndev, extack, 0);
 }

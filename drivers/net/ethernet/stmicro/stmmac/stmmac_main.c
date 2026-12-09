@@ -3599,14 +3599,23 @@ void stmmac_mac_config_rx_queues_prio(struct stmmac_priv *priv, u32 prio_mask)
 	u8 prios[MTL_MAX_RX_QUEUES] = {};
 	unsigned int queue, i;
 
-	/* Restore platform assignments with the same precedence as setup. */
+	/* Restore platform assignments to either platform data defaults or
+	 * to the dcbnl_settings.
+	 */
 	for (queue = 0; queue < priv->plat->rx_queues_to_use; queue++) {
-		if (!priv->plat->rx_queues_cfg[queue].use_prio)
-			continue;
+		if (!stmmac_dcb_ets_configured(priv->dcbnl_settings.prio_tc)) {
+			if (!priv->plat->rx_queues_cfg[queue].use_prio)
+				continue;
 
-		prios[queue] = priv->plat->rx_queues_cfg[queue].prio;
-		for (i = 0; i < queue; i++)
-			prios[i] &= ~prios[queue];
+			prios[queue] = priv->dcbnl_settings.prio_tc[queue];
+			for (i = 0; i < queue; i++)
+				prios[i] &= ~prios[queue];
+		} else {
+			for (i = 0; i < IEEE_8021Q_MAX_PRIORITIES; i++)
+				if (priv->dcbnl_settings.prio_tc[i] == queue)
+					prios[queue] |= BIT(i);
+		}
+
 	}
 
 	/* Apply any vlan flow priorities */
@@ -3636,6 +3645,52 @@ static void stmmac_mac_config_tx_queues_prio(struct stmmac_priv *priv)
 	for (i = 0; i < priv->plat->tx_queues_to_use; i++)
 		stmmac_tx_queue_prio(priv, priv->hw,
 				     priv->xmit_qdisc.prio[i], i);
+}
+
+/**
+ *  stmmac_mac_init_tx_queues_prio - Select the TX default settings
+ *  @priv: driver private structure
+ *  Description: Select the TX queue priority masks and the MTL TX
+ *  scheduling algorithm from the platform and dcbnl settings.
+ */
+static void stmmac_mac_init_tx_queues_prio(struct stmmac_priv *priv)
+{
+	u32 tx_sched_algorithm;
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(priv->plat->tx_queues_cfg); i++) {
+		int prio = stmmac_dcb_lookup_tx_prio(priv, i);
+
+		if (prio < 0)
+			prio = priv->plat->tx_queues_cfg[i].use_prio ?
+				       priv->plat->tx_queues_cfg[i].prio : 0;
+
+		priv->xmit_qdisc.prio[i] = prio;
+	}
+
+	if (stmmac_dcb_ets_configured(priv->dcbnl_settings.prio_tc))
+		tx_sched_algorithm = MTL_TX_ALGORITHM_SP;
+	else
+		tx_sched_algorithm = priv->plat->tx_sched_algorithm;
+
+	priv->xmit_qdisc.algo = tx_sched_algorithm;
+}
+
+/**
+ *  stmmac_mac_reinit_tx_queues_prio - Program the TX default settings
+ *  @priv: driver private structure
+ *  Description: As stmmac_mac_init_tx_queues_prio() but update the
+ *  hardware immediately.
+ */
+void stmmac_mac_reinit_tx_queues_prio(struct stmmac_priv *priv)
+{
+	stmmac_mac_init_tx_queues_prio(priv);
+
+	stmmac_mac_config_tx_queues_prio(priv);
+	stmmac_prog_mtl_tx_algorithms(priv, priv->hw, priv->xmit_qdisc.algo);
+
+	/* Re-configure AVB queues if necessary */
+	stmmac_configure_cbs(priv);
 }
 
 /**
@@ -7927,6 +7982,15 @@ int stmmac_reinit_queues(struct net_device *dev, u8 rx_cnt, u8 tx_cnt)
 
 	stmmac_napi_del(dev);
 
+	/* Changing the number of queues may invalidate any configuration
+	 * establishing using the dcbnl interface. Let's treat a change in
+	 * queue count as an implicit return to the platform data defaults.
+	 */
+	if (stmmac_dcb_ets_configured(priv->dcbnl_settings.prio_tc)) {
+		stmmac_dcb_invalidate_prio_tc(priv->dcbnl_settings.prio_tc);
+		stmmac_mac_init_tx_queues_prio(priv);
+	}
+
 	priv->plat->rx_queues_to_use = rx_cnt;
 	priv->plat->tx_queues_to_use = tx_cnt;
 	if (!priv->xmit_qdisc.enabled)
@@ -8168,14 +8232,8 @@ static int __stmmac_dvr_probe(struct device *device,
 	priv->wol_irq = res->wol_irq;
 	priv->sfty_irq = res->sfty_irq;
 
-	/* Default xmit qdisc configuration */
-	for (i = 0; i < ARRAY_SIZE(priv->plat->tx_queues_cfg); i++) {
-		if (!priv->plat->tx_queues_cfg[i].use_prio)
-			continue;
-
-		priv->xmit_qdisc.prio[i] = priv->plat->tx_queues_cfg[i].prio;
-	}
-	priv->xmit_qdisc.algo = priv->plat->tx_sched_algorithm;
+	stmmac_dcb_invalidate_prio_tc(priv->dcbnl_settings.prio_tc);
+	stmmac_mac_init_tx_queues_prio(priv);
 
 	if (priv->plat->flags & STMMAC_FLAG_MULTI_MSI_EN) {
 		ret = stmmac_msi_init(priv, res);
@@ -8235,6 +8293,8 @@ static int __stmmac_dvr_probe(struct device *device,
 	ret = stmmac_hw_init(priv);
 	if (ret)
 		goto error_hw_init;
+
+	stmmac_dcb_register(priv);
 
 	/* Only DWMAC core version 5.20 onwards supports HW descriptor prefetch.
 	 */
