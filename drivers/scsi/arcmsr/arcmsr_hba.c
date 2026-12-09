@@ -3005,12 +3005,11 @@ static int arcmsr_iop_message_xfer(struct AdapterControlBlock *acb,
 	struct scatterlist *sg;
 
 	use_sg = scsi_sg_count(cmd);
+	if (use_sg != 1)
+		return ARCMSR_MESSAGE_FAIL;
+
 	sg = scsi_sglist(cmd);
 	buffer = kmap_atomic(sg_page(sg)) + sg->offset;
-	if (use_sg > 1) {
-		retvalue = ARCMSR_MESSAGE_FAIL;
-		goto message_out;
-	}
 	transfer_len += sg->length;
 	if (transfer_len > sizeof(struct CMD_MESSAGE_FIELD)) {
 		retvalue = ARCMSR_MESSAGE_FAIL;
