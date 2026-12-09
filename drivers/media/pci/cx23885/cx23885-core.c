@@ -910,7 +910,7 @@ static int cx23885_dev_setup(struct cx23885_dev *dev)
 
 	/* board config */
 	dev->board = UNSET;
-	if (card[dev->nr] < cx23885_bcount)
+	if (dev->nr < ARRAY_SIZE(card) && card[dev->nr] < cx23885_bcount)
 		dev->board = card[dev->nr];
 	for (i = 0; UNSET == dev->board  &&  i < cx23885_idcount; i++)
 		if (dev->pci->subsystem_vendor == cx23885_subids[i].subvendor &&
@@ -1014,7 +1014,8 @@ static int cx23885_dev_setup(struct cx23885_dev *dev)
 	pr_info("CORE %s: subsystem: %04x:%04x, board: %s [card=%d,%s]\n",
 		dev->name, dev->pci->subsystem_vendor,
 		dev->pci->subsystem_device, cx23885_boards[dev->board].name,
-		dev->board, card[dev->nr] == dev->board ?
+		dev->board, dev->nr < ARRAY_SIZE(card) &&
+		card[dev->nr] == dev->board ?
 		"insmod option" : "autodetected");
 
 	cx23885_pci_quirks(dev);
