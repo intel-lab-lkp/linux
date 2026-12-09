@@ -1,0 +1,43 @@
+What:		/sys/kernel/sched
+Date:		December 2026
+KernelVersion:	7.4
+Contact:	Linux kernel mailing list <linux-kernel@vger.kernel.org>
+Description:	Directory containing information about the scheduler.
+Users:
+
+What:		/sys/kernel/sched/dl_period_us
+		/sys/kernel/sched/dl_runtime_us
+Date:		December 2026
+KernelVersion:	7.4
+Contact:	Linux kernel mailing list <linux-kernel@vger.kernel.org>
+Description:	The global SCHED_DL parameters. Briefly:
+		For a root_domain comprising M CPUs, -deadline tasks can be
+		created while the sum of their bandwidths stays below:
+
+		M * (dl_runtime_us / dl_period_us)
+
+		The unit is microseconds.
+		It is also possible to disable this bandwidth management logic,
+		and be thus free of oversubscribing the system up to any
+		arbitrary level. This is done by writing -1 in dl_runtime_us.
+
+		See Documentation/scheduler/sched-deadline.rst
+Users:
+
+What:		/sys/kernel/sched/cpuX/fair_server_period_ns
+		/sys/kernel/sched/cpuX/fair_server_runtime_ns
+
+Date:		December 2026
+KernelVersion:	7.4
+Contact:	Linux kernel mailing list <linux-kernel@vger.kernel.org>
+Description:	The per-CPU parameter for the fair server. Briefly:
+		The fair server executes fair-class tasks through a
+		deadline-scheduling server with a runtime budget. It guarantees
+		that the runtime configured by fair_server_runtime_ns is
+		provided within the interval defined by fair_server_period_ns.
+		Setting fair_server_runtime_ns to 0 disables the fair server on
+		the corresponding CPU.
+
+		See Documentation/scheduler/sched-deadline.rst
+Users:
+
