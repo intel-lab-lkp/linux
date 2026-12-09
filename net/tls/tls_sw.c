@@ -416,7 +416,7 @@ static void tls_free_open_rec(struct sock *sk)
 	}
 }
 
-int tls_tx_records(struct sock *sk, int flags)
+int tls_tx_records(struct sock *sk, int flags, bool force)
 {
 	struct tls_context *tls_ctx = tls_get_ctx(sk);
 	struct tls_sw_context_tx *ctx = tls_sw_ctx_tx(tls_ctx);
@@ -433,7 +433,7 @@ int tls_tx_records(struct sock *sk, int flags)
 		else
 			tx_flags = flags;
 
-		rc = tls_push_partial_record(sk, tls_ctx, tx_flags);
+		rc = tls_push_partial_record(sk, tls_ctx, tx_flags, force);
 		if (rc)
 			goto tx_err;
 
@@ -457,7 +457,7 @@ int tls_tx_records(struct sock *sk, int flags)
 			msg_en = &rec->msg_encrypted;
 			rc = tls_push_sg(sk, tls_ctx,
 					 &msg_en->sg.data[msg_en->sg.curr],
-					 0, tx_flags);
+					 0, tx_flags, force);
 			if (rc)
 				goto tx_err;
 
@@ -713,7 +713,7 @@ static int tls_push_record(struct sock *sk, int flags,
 		return rc;
 	}
 
-	return tls_tx_records(sk, flags);
+	return tls_tx_records(sk, flags, false);
 }
 
 static int bpf_exec_tx_verdict(struct sk_msg *msg, struct sock *sk,
@@ -917,7 +917,7 @@ alloc_encrypted:
 			/* Transmit if any encryptions have completed */
 			if (test_and_clear_bit(BIT_TX_SCHEDULED, &ctx->tx_bitmask)) {
 				cancel_delayed_work(&ctx->tx_work.work);
-				tls_tx_records(sk, msg->msg_flags);
+				tls_tx_records(sk, msg->msg_flags, false);
 			}
 
 			continue;
@@ -977,7 +977,7 @@ copied:
 			/* Transmit if any encryptions have completed */
 			if (test_and_clear_bit(BIT_TX_SCHEDULED, &ctx->tx_bitmask)) {
 				cancel_delayed_work(&ctx->tx_work.work);
-				tls_tx_records(sk, msg->msg_flags);
+				tls_tx_records(sk, msg->msg_flags, false);
 			}
 		}
 
@@ -1015,7 +1015,7 @@ send_end:
 	/* Transmit if any encryptions have completed */
 	if (test_and_clear_bit(BIT_TX_SCHEDULED, &ctx->tx_bitmask)) {
 		cancel_delayed_work(&ctx->tx_work.work);
-		tls_tx_records(sk, msg->msg_flags);
+		tls_tx_records(sk, msg->msg_flags, false);
 	}
 
 end:
@@ -1096,7 +1096,7 @@ retry:
 	/* Transmit if any encryptions have completed */
 	if (test_and_clear_bit(BIT_TX_SCHEDULED, &ctx->tx_bitmask)) {
 		cancel_delayed_work(&ctx->tx_work.work);
-		tls_tx_records(sk, 0);
+		tls_tx_records(sk, 0, false);
 	}
 
 unlock:
@@ -2337,11 +2337,20 @@ void tls_sw_release_resources_tx(struct sock *sk)
 	struct tls_context *tls_ctx = tls_get_ctx(sk);
 	struct tls_sw_context_tx *ctx = tls_sw_ctx_tx(tls_ctx);
 	struct tls_rec *rec, *tmp;
+	bool exiting = current->flags &
+		(PF_KTHREAD | PF_POSTCOREDUMP | PF_EXITING);
+	int ret;
 
 	/* Wait for any pending async encryptions to complete */
 	tls_encrypt_async_wait(ctx);
 
-	tls_tx_records(sk, -1);
+	if (exiting && sock_sndtimeo(sk, false) == MAX_SCHEDULE_TIMEOUT)
+		ret = tls_tx_records(sk, MSG_DONTWAIT, false);
+	else
+		ret = tls_tx_records(sk, -1, false);
+	if (exiting && (ret == -EAGAIN || ret == -EINTR ||
+			ret == -ERESTARTSYS))
+		tls_tx_records(sk, MSG_DONTWAIT, true);
 
 	/* Free up un-sent records in tx_list. First, free
 	 * the partially sent record if any at head of tx_list.
@@ -2441,10 +2450,20 @@ static void tx_work_handler(struct work_struct *work)
 		return;
 
 	if (mutex_trylock(&tls_ctx->tx_lock)) {
+		bool retry;
+		int flags = -1;
+		int ret;
+
 		lock_sock(sk);
-		tls_tx_records(sk, -1);
+		if (sock_sndtimeo(sk, false) == MAX_SCHEDULE_TIMEOUT)
+			flags = MSG_DONTWAIT;
+		ret = tls_tx_records(sk, flags, false);
+		retry = ret == -EAGAIN && tcp_rtx_and_write_queues_empty(sk);
 		release_sock(sk);
 		mutex_unlock(&tls_ctx->tx_lock);
+		if (retry &&
+		    !test_and_set_bit(BIT_TX_SCHEDULED, &ctx->tx_bitmask))
+			schedule_delayed_work(&ctx->tx_work.work, 1);
 	} else if (!test_and_set_bit(BIT_TX_SCHEDULED, &ctx->tx_bitmask)) {
 		/* Someone is holding the tx_lock, they will likely run Tx
 		 * and cancel the work on their way out of the lock section.

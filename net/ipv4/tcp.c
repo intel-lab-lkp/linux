@@ -1043,6 +1043,13 @@ int tcp_wmem_schedule(struct sock *sk, int copy)
 	return min(copy, sk->sk_forward_alloc);
 }
 
+static int tcp_wmem_schedule_force(struct sock *sk, int copy, bool force)
+{
+	if (force)
+		sk_forced_mem_schedule(sk, copy);
+	return tcp_wmem_schedule(sk, copy);
+}
+
 void tcp_free_fastopen_req(struct tcp_sock *tp)
 {
 	if (tp->fastopen_req) {
@@ -1119,7 +1126,8 @@ void tcp_rate_check_app_limited(struct sock *sk)
 }
 EXPORT_SYMBOL_GPL(tcp_rate_check_app_limited);
 
-int tcp_sendmsg_locked(struct sock *sk, struct msghdr *msg, size_t size)
+static int __tcp_sendmsg_locked(struct sock *sk, struct msghdr *msg,
+				size_t size, bool force)
 {
 	struct net_devmem_dmabuf_binding *binding = NULL;
 	struct tcp_sock *tp = tcp_sk(sk);
@@ -1253,12 +1261,13 @@ restart:
 
 		trace_tcp_sendmsg_locked(sk, msg, skb, size_goal);
 
-		if (copy <= 0 || !tcp_skb_can_collapse_to(skb) ||
+		if (copy <= 0 || (force && skb_zcopy_pure(skb)) ||
+		    !tcp_skb_can_collapse_to(skb) ||
 		    unlikely(skb_frags_readable(skb) != !binding)) {
 			bool first_skb;
 
 new_segment:
-			if (!sk_stream_memory_free(sk))
+			if (!force && !sk_stream_memory_free(sk))
 				goto wait_for_space;
 
 			if (unlikely(process_backlog >= 16)) {
@@ -1268,7 +1277,7 @@ new_segment:
 			}
 			first_skb = tcp_rtx_and_write_queues_empty(sk);
 			skb = tcp_stream_alloc_skb(sk, sk->sk_allocation,
-						   first_skb);
+						   first_skb || force);
 			if (!skb)
 				goto wait_for_space;
 
@@ -1317,7 +1326,7 @@ new_segment:
 				skb_zcopy_downgrade_managed(skb);
 			}
 
-			copy = tcp_wmem_schedule(sk, copy);
+			copy = tcp_wmem_schedule_force(sk, copy, force);
 			if (!copy)
 				goto wait_for_space;
 
@@ -1345,7 +1354,7 @@ new_segment:
 				skb_shinfo(skb)->flags |= SKBFL_PURE_ZEROCOPY;
 
 			if (!skb_zcopy_pure(skb)) {
-				copy = tcp_wmem_schedule(sk, copy);
+				copy = tcp_wmem_schedule_force(sk, copy, force);
 				if (!copy)
 					goto wait_for_space;
 			}
@@ -1365,7 +1374,7 @@ new_segment:
 			/* Splice in data if we can; copy if we can't. */
 			if (tcp_downgrade_zcopy_pure(sk, skb))
 				goto wait_for_space;
-			copy = tcp_wmem_schedule(sk, copy);
+			copy = tcp_wmem_schedule_force(sk, copy, force);
 			if (!copy)
 				goto wait_for_space;
 
@@ -1457,7 +1466,18 @@ out_err:
 
 	return err;
 }
+
+int tcp_sendmsg_locked(struct sock *sk, struct msghdr *msg, size_t size)
+{
+	return __tcp_sendmsg_locked(sk, msg, size, false);
+}
 EXPORT_SYMBOL_GPL(tcp_sendmsg_locked);
+
+int tcp_sendmsg_locked_force(struct sock *sk, struct msghdr *msg, size_t size)
+{
+	return __tcp_sendmsg_locked(sk, msg, size, true);
+}
+EXPORT_SYMBOL_GPL(tcp_sendmsg_locked_force);
 
 int tcp_sendmsg(struct sock *sk, struct msghdr *msg, size_t size)
 {
