@@ -491,8 +491,16 @@ bool unwind_next_frame(struct unwind_state *state)
 	if (unwind_done(state))
 		return false;
 
-	/* Don't let modules unload while we're reading their ORC data. */
-	guard(rcu)();
+	/*
+	 * Don't let modules unload while we're reading their ORC data.
+	 * Use __rcu_read_lock() instead of rcu_read_lock(): the lockdep
+	 * lock:lock_acquire/lock_release tracepoint can collect a perf
+	 * callchain and re-enter the unwinder in the same context. Keep
+	 * rcu_read_lock()'s rcu_is_watching() diagnostic.
+	 */
+	__rcu_read_lock();
+	RCU_LOCKDEP_WARN(!rcu_is_watching(),
+			 "rcu_read_lock() used illegally while idle");
 
 	/* End-of-stack check for user tasks: */
 	if (state->regs && user_mode(state->regs))
@@ -698,6 +706,10 @@ bool unwind_next_frame(struct unwind_state *state)
 		goto err;
 	}
 
+	RCU_LOCKDEP_WARN(!rcu_is_watching(),
+			 "rcu_read_unlock() used illegally while idle");
+	__rcu_read_unlock();
+
 	return true;
 
 err:
@@ -705,6 +717,9 @@ err:
 
 the_end:
 	state->stack_info.type = STACK_TYPE_UNKNOWN;
+	RCU_LOCKDEP_WARN(!rcu_is_watching(),
+			 "rcu_read_unlock() used illegally while idle");
+	__rcu_read_unlock();
 	return false;
 }
 EXPORT_SYMBOL_GPL(unwind_next_frame);
