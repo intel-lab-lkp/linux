@@ -5663,14 +5663,15 @@ static void __init vmap_init_free_space(void)
 	 *  |<--------------------------------->|
 	 */
 	for (busy = vmlist; busy; busy = busy->next) {
-		if ((unsigned long) busy->addr - vmap_start > 0)
-			vmap_insert_free_area(vmap_start,
-					      (unsigned long) busy->addr);
+		unsigned long addr = (unsigned long) busy->addr;
 
-		vmap_start = (unsigned long) busy->addr + busy->size;
+		if (addr > vmap_start)
+			vmap_insert_free_area(vmap_start, addr);
+
+		vmap_start = addr + busy->size;
 	}
 
-	if (vmap_end - vmap_start > 0)
+	if (vmap_start < vmap_end)
 		vmap_insert_free_area(vmap_start, vmap_end);
 }
 
