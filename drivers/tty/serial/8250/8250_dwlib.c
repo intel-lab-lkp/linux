@@ -33,6 +33,11 @@ static unsigned int dw8250_get_divisor(struct uart_port *p, unsigned int baud,
 	rem = p->uartclk % base_baud;
 	*frac = DIV_ROUND_CLOSEST(rem << d->dlf_size, base_baud);
 
+	if (*frac == BIT(d->dlf_size)) {
+		*frac = 0;
+		quot++;
+	}
+
 	return quot;
 }
 
