@@ -1858,7 +1858,7 @@ SYSCALL_DEFINE4(set_mempolicy_home_node, unsigned long, start, unsigned long, le
 	struct mempolicy *new, *old;
 	unsigned long end;
 	int err = -ENOENT;
-	VMA_ITERATOR(vmi, mm, start);
+	struct vma_iterator vmi;
 
 	start = untagged_addr(start);
 	if (start & ~PAGE_MASK)
@@ -1884,6 +1884,7 @@ SYSCALL_DEFINE4(set_mempolicy_home_node, unsigned long, start, unsigned long, le
 	if (end == start)
 		return 0;
 	mmap_write_lock(mm);
+	vma_iter_init(&vmi, mm, start);
 	prev = vma_prev(&vmi);
 	for_each_vma_range(vmi, vma, end) {
 		/*
