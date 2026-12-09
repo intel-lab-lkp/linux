@@ -547,3 +547,20 @@ bool cdns_power_is_lost(struct cdns *cdns)
 	return false;
 }
 EXPORT_SYMBOL_GPL(cdns_power_is_lost);
+
+/* OTG_CFG_FAST_SIMS, also used as power-loss marker by cdns_power_is_lost() */
+void cdns_set_fast_sims(struct cdns *cdns)
+{
+	if (cdns->version == CDNS3_CONTROLLER_V0)
+		writel(1, &cdns->otg_v0_regs->simulate);
+	else if (cdns->version == CDNS3_CONTROLLER_V1)
+		writel(1, &cdns->otg_v1_regs->simulate);
+}
+
+void cdns_clear_fast_sims(struct cdns *cdns)
+{
+	if (cdns->version == CDNS3_CONTROLLER_V0)
+		writel(0, &cdns->otg_v0_regs->simulate);
+	else if (cdns->version == CDNS3_CONTROLLER_V1)
+		writel(0, &cdns->otg_v1_regs->simulate);
+}
