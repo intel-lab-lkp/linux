@@ -2440,6 +2440,8 @@ static int ntlm_authenticate(struct ksmbd_work *work,
 		rc = -EKEYREJECTED;
 		goto out;
 	}
+	if (!guest)
+		sess->sess_key_len = SMB2_NTLMV2_SESSKEY_SIZE;
 
 	*previous_session_id = le64_to_cpu(req->PreviousSessionId);
 
