@@ -703,7 +703,9 @@ struct amdxdna_drm_get_array {
 	 * Supported params:
 	 *
 	 * %DRM_AMDXDNA_HW_CONTEXT_ALL:
-	 * Returns all created hardware contexts.
+	 * Returns the hardware contexts of the calling process, or the
+	 * hardware contexts of all processes if the caller has CAP_PERFMON
+	 * or CAP_SYS_ADMIN.
 	 *
 	 * %DRM_AMDXDNA_HW_LAST_ASYNC_ERR:
 	 * Returns last async error.

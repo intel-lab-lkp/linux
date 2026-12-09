@@ -11,6 +11,7 @@
 #include <drm/drm_print.h>
 #include <drm/gpu_scheduler.h>
 #include <linux/amd-pmf-io.h>
+#include <linux/capability.h>
 #include <linux/cleanup.h>
 #include <linux/errno.h>
 #include <linux/firmware.h>
@@ -846,6 +847,7 @@ static int aie2_hwctx_status_cb(struct amdxdna_hwctx *hwctx, void *arg)
 static int aie2_get_hwctx_status(struct amdxdna_client *client,
 				 struct amdxdna_drm_get_info *args)
 {
+	bool all = perfmon_capable();
 	struct amdxdna_drm_get_array array_args;
 	struct amdxdna_dev *xdna = client->xdna;
 	struct amdxdna_client *tmp_client;
@@ -857,6 +859,10 @@ static int aie2_get_hwctx_status(struct amdxdna_client *client,
 	array_args.buffer = args->buffer;
 	array_args.num_element = args->buffer_size / array_args.element_size;
 	list_for_each_entry(tmp_client, &xdna->client_list, node) {
+		/* Contexts of other processes need CAP_PERFMON */
+		if (!all && !amdxdna_client_is_current(tmp_client))
+			continue;
+
 		ret = amdxdna_hwctx_walk(tmp_client, &array_args,
 					 aie2_hwctx_status_cb);
 		if (ret)
@@ -1044,6 +1050,7 @@ dev_exit:
 static int aie2_query_ctx_status_array(struct amdxdna_client *client,
 				       struct amdxdna_drm_get_array *args)
 {
+	bool all = perfmon_capable();
 	struct amdxdna_drm_get_array array_args;
 	struct amdxdna_dev *xdna = client->xdna;
 	struct amdxdna_client *tmp_client;
@@ -1063,6 +1070,10 @@ static int aie2_query_ctx_status_array(struct amdxdna_client *client,
 	array_args.num_element = args->num_element * args->element_size /
 				array_args.element_size;
 	list_for_each_entry(tmp_client, &xdna->client_list, node) {
+		/* Contexts of other processes need CAP_PERFMON */
+		if (!all && !amdxdna_client_is_current(tmp_client))
+			continue;
+
 		ret = amdxdna_hwctx_walk(tmp_client, &array_args,
 					 aie2_hwctx_status_cb);
 		if (ret)

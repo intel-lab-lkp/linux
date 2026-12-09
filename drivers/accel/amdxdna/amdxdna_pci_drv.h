@@ -7,11 +7,14 @@
 #define _AMDXDNA_PCI_DRV_H_
 
 #include <drm/amdxdna_accel.h>
+#include <drm/drm_file.h>
 #include <drm/drm_gpusvm.h>
 #include <drm/drm_mm.h>
 #include <drm/drm_print.h>
 #include <linux/iommu.h>
 #include <linux/iova.h>
+#include <linux/pid.h>
+#include <linux/sched.h>
 #include <linux/workqueue.h>
 #include <linux/xarray.h>
 
@@ -176,6 +179,17 @@ struct amdxdna_client {
 
 	struct amdxdna_io_stats		io_stats;
 };
+
+/*
+ * True if the client's file was last used by the calling process.
+ * drm_ioctl() keeps drm_file->pid at the TGID of the last process that
+ * issued an ioctl on the file, and holds a reference to it, so this
+ * does not match a later process that reuses the PID number.
+ */
+static inline bool amdxdna_client_is_current(struct amdxdna_client *client)
+{
+	return rcu_access_pointer(client->filp->pid) == task_tgid(current);
+}
 
 #define amdxdna_for_each_hwctx(client, hwctx_id, entry)		\
 	xa_for_each(&(client)->hwctx_xa, hwctx_id, entry)
