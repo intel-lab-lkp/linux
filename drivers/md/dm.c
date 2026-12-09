@@ -3050,13 +3050,20 @@ static int __dm_suspend(struct mapped_device *md, struct dm_table *map,
 
 	/* were we interrupted ? */
 	if (r < 0) {
+		/*
+		 * Undo presuspend before I/O is let through again, as
+		 * __dm_resume() resumes the targets before dm_queue_flush():
+		 * targets still see DMF_NOFLUSH_SUSPENDING, and no bio reaches
+		 * a target that is still set up for the suspend.
+		 */
+		dm_table_presuspend_undo_targets(map);
+
 		dm_queue_flush(md);
 
 		if (test_and_clear_bit(DMF_QUEUE_STOPPED, &md->flags))
 			dm_start_queue(md->queue);
 
 		unlock_fs(md);
-		dm_table_presuspend_undo_targets(map);
 		/* pushback list is already flushed, so skip flush */
 	}
 
