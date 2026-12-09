@@ -231,9 +231,11 @@ The acceptable values are defined by :c:type:`fe_pilot`.
 DTV_ROLLOFF
 ===========
 
-Used on DVB-S2.
+Used on DVB-S2 and ISDB-S3.
 
 Sets DVB-S2 rolloff.
+
+On ISDB-S3, the rolloff is always 3% (ROLLOFF_3), and it is only reported.
 
 The acceptable values are defined by :c:type:`fe_rolloff`.
 

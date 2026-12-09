@@ -614,6 +614,7 @@ enum fe_pilot {
  * @ROLLOFF_15:		Rolloff factor: α=15%
  * @ROLLOFF_10:		Rolloff factor: α=10%
  * @ROLLOFF_5:		Rolloff factor: α=5%
+ * @ROLLOFF_3:		Rolloff factor: α=3%
  *
  * .. note:
  *
@@ -627,6 +628,7 @@ enum fe_rolloff {
 	ROLLOFF_15,
 	ROLLOFF_10,
 	ROLLOFF_5,
+	ROLLOFF_3,
 };
 
 /**

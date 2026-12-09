@@ -195,6 +195,7 @@ ignore symbol ROLLOFF_AUTO
 ignore symbol ROLLOFF_15
 ignore symbol ROLLOFF_10
 ignore symbol ROLLOFF_5
+ignore symbol ROLLOFF_3
 
 ignore symbol INVERSION_ON
 ignore symbol INVERSION_OFF
