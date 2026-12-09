@@ -760,6 +760,11 @@ static int __init test_ww_mutex_init(void)
 	ret = run_test_classes();
 	mutex_unlock(&run_lock);
 
+	if (ret) {
+		kobject_put(test_ww_mutex_kobj);
+		destroy_workqueue(wq);
+	}
+
 	return ret;
 }
 
