@@ -677,8 +677,15 @@ done:
 	return error;
 }
 
-static void revalidate_tty(const struct cred *subj_cred, struct aa_label *label)
+/**
+ * aa_revalidate_tty - revalidate the controlling tty on exec
+ * @subj_cred: the new credentials of the exec
+ *
+ * Reset the controlling tty if the new label may not use it.
+ */
+void aa_revalidate_tty(const struct cred *subj_cred)
 {
+	struct aa_label *label;
 	struct tty_struct *tty;
 	int drop_tty = 0;
 
@@ -686,6 +693,7 @@ static void revalidate_tty(const struct cred *subj_cred, struct aa_label *label)
 	if (!tty)
 		return;
 
+	label = aa_get_newest_cred_label(subj_cred);
 	spin_lock(&tty->files_lock);
 	if (!list_empty(&tty->tty_files)) {
 		struct tty_file_private *file_priv;
@@ -701,6 +709,7 @@ static void revalidate_tty(const struct cred *subj_cred, struct aa_label *label)
 	}
 	spin_unlock(&tty->files_lock);
 	tty_kref_put(tty);
+	aa_put_label(label);
 
 	if (drop_tty)
 		no_tty();
@@ -724,8 +733,6 @@ void aa_inherit_files(const struct cred *cred, struct files_struct *files)
 	struct file *devnull = NULL, *file = NULL;
 	bool devnull_tried = false;
 	unsigned int n = 0;
-
-	revalidate_tty(cred, label);
 
 	/*
 	 * Revalidate access to inherited open files. Each file is
