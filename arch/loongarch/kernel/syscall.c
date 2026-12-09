@@ -22,8 +22,13 @@
 #include <asm-generic/syscalls.h>
 
 #undef __SYSCALL
-#define __SYSCALL(nr, call)	[nr] = (call),
+#define __SYSCALL(nr, call)	asmlinkage long __loongarch_##call(const struct pt_regs *);
 #define __SYSCALL_WITH_COMPAT(nr, native, compat) __SYSCALL(nr, native)
+#ifdef CONFIG_32BIT
+#include <asm/syscall_table_32.h>
+#else
+#include <asm/syscall_table_64.h>
+#endif
 
 SYSCALL_DEFINE6(mmap, unsigned long, addr, unsigned long, len, unsigned long,
 		prot, unsigned long, flags, unsigned long, fd, unsigned long, offset)
@@ -43,8 +48,11 @@ SYSCALL_DEFINE6(mmap2, unsigned long, addr, unsigned long, len, unsigned long,
 	return ksys_mmap_pgoff(addr, len, prot, flags, fd, offset >> (PAGE_SHIFT - 12));
 }
 
+#undef __SYSCALL
+#define __SYSCALL(nr, call)	[nr] = __loongarch_##call,
+
 void * const sys_call_table[__NR_syscalls] = {
-	[0 ... __NR_syscalls - 1] = sys_ni_syscall,
+	[0 ... __NR_syscalls - 1] = __loongarch_sys_ni_syscall,
 #ifdef CONFIG_32BIT
 #include <asm/syscall_table_32.h>
 #else
@@ -52,8 +60,7 @@ void * const sys_call_table[__NR_syscalls] = {
 #endif
 };
 
-typedef long (*sys_call_fn)(unsigned long, unsigned long,
-	unsigned long, unsigned long, unsigned long, unsigned long);
+typedef long (*sys_call_fn)(const struct pt_regs *);
 
 void noinstr __no_stack_protector do_syscall(struct pt_regs *regs)
 {
@@ -72,10 +79,15 @@ void noinstr __no_stack_protector do_syscall(struct pt_regs *regs)
 	if (likely(syscall_enter_from_user_mode_randomize_stack(regs, &nr))) {
 		if (nr < NR_syscalls) {
 			syscall_fn = sys_call_table[array_index_nospec(nr, NR_syscalls)];
-			regs->regs[4] = syscall_fn(regs->orig_a0, regs->regs[5], regs->regs[6],
-						   regs->regs[7], regs->regs[8], regs->regs[9]);
+			regs->regs[4] = syscall_fn(regs);
 		}
 	}
 
 	syscall_exit_to_user_mode(regs);
+}
+
+/* Not defined using SYSCALL_DEFINE0 to avoid error injection */
+asmlinkage long __loongarch_sys_ni_syscall(const struct pt_regs *__unused)
+{
+	return -ENOSYS;
 }
