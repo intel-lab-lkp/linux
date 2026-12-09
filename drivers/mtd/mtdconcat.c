@@ -244,6 +244,20 @@ concat_writev(struct mtd_info *mtd, const struct kvec *vecs,
 	return err;
 }
 
+/*
+ * Pass a member only the spare bytes of its own pages from @from. The
+ * rest of the spare bytes continue on the following member.
+ */
+static void concat_limit_oob(struct mtd_info *subdev, loff_t from,
+			     struct mtd_oob_ops *devops)
+{
+	u32 pages = mtd_div_by_ws(subdev->size, subdev) -
+		    mtd_div_by_ws(from, subdev);
+
+	devops->ooblen = min_t(size_t, devops->ooblen,
+			       (size_t)pages * mtd_oobavail(subdev, devops));
+}
+
 static int
 concat_read_oob(struct mtd_info *mtd, loff_t from, struct mtd_oob_ops *ops)
 {
@@ -264,6 +278,9 @@ concat_read_oob(struct mtd_info *mtd, loff_t from, struct mtd_oob_ops *ops)
 		/* partial read ? */
 		if (from + devops.len > subdev->size)
 			devops.len = subdev->size - from;
+
+		if (devops.ooblen)
+			concat_limit_oob(subdev, from, &devops);
 
 		err = mtd_read_oob(subdev, from, &devops);
 		ops->retlen += devops.retlen;
@@ -293,7 +310,7 @@ concat_read_oob(struct mtd_info *mtd, loff_t from, struct mtd_oob_ops *ops)
 			devops.ooblen = ops->ooblen - ops->oobretlen;
 			if (!devops.ooblen)
 				return ret;
-			devops.oobbuf += ops->oobretlen;
+			devops.oobbuf += devops.oobretlen;
 		}
 
 		from = 0;
@@ -324,6 +341,9 @@ concat_write_oob(struct mtd_info *mtd, loff_t to, struct mtd_oob_ops *ops)
 		/* partial write ? */
 		if (to + devops.len > subdev->size)
 			devops.len = subdev->size - to;
+
+		if (devops.ooblen)
+			concat_limit_oob(subdev, to, &devops);
 
 		err = mtd_write_oob(subdev, to, &devops);
 		ops->retlen += devops.retlen;
