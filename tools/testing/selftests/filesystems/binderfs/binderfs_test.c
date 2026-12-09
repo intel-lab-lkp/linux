@@ -36,7 +36,7 @@
 		fd = -EBADF;        \
 	}
 
-static void change_mountns(struct __test_metadata *_metadata)
+static void change_mountns(void)
 {
 	int ret;
 
@@ -53,7 +53,7 @@ static void change_mountns(struct __test_metadata *_metadata)
 	}
 }
 
-static int __do_binderfs_test(struct __test_metadata *_metadata)
+static int __do_binderfs_test(void)
 {
 	int fd, ret, saved_errno, result = 1;
 	size_t len;
@@ -68,7 +68,7 @@ static int __do_binderfs_test(struct __test_metadata *_metadata)
 		"transaction_report",
 	};
 
-	change_mountns(_metadata);
+	change_mountns();
 
 	EXPECT_NE(mkdtemp(binderfs_mntpt), NULL) {
 		TH_LOG("%s - Failed to create binderfs mountpoint",
@@ -292,7 +292,7 @@ static int write_id_mapping(enum idmap_type type, pid_t pid, const char *buf,
 	return 0;
 }
 
-static void change_userns(struct __test_metadata *_metadata, int syncfds[2])
+static void change_userns(int syncfds[2])
 {
 	int ret;
 	char buf;
@@ -322,7 +322,7 @@ static void change_userns(struct __test_metadata *_metadata, int syncfds[2])
 	}
 }
 
-static void change_idmaps(struct __test_metadata *_metadata, int syncfds[2], pid_t pid)
+static void change_idmaps(int syncfds[2], pid_t pid)
 {
 	int ret;
 	char buf;
@@ -355,10 +355,8 @@ static void change_idmaps(struct __test_metadata *_metadata, int syncfds[2], pid
 	close_prot_errno_disarm(syncfds[1]);
 }
 
-struct __test_metadata *_thread_metadata;
 static void *binder_version_thread(void *data)
 {
-	struct __test_metadata *_metadata = _thread_metadata;
 	int fd = PTR_TO_INT(data);
 	struct binder_version version = { 0 };
 	int ret;
@@ -404,8 +402,8 @@ TEST(binderfs_stress)
 		int i, j, k, nthreads;
 		pthread_attr_t attr;
 		pthread_t threads[DEFAULT_THREADS];
-		change_userns(_metadata, syncfds);
-		change_mountns(_metadata);
+		change_userns(syncfds);
+		change_mountns();
 
 		ASSERT_NE(mkdtemp(binderfs_mntpt), NULL) {
 			TH_LOG("%s - Failed to create binderfs mountpoint",
@@ -455,7 +453,6 @@ TEST(binderfs_stress)
 		if (nthreads > DEFAULT_THREADS)
 			nthreads = DEFAULT_THREADS;
 
-		_thread_metadata = _metadata;
 		pthread_attr_init(&attr);
 		for (k = 0; k < ARRAY_SIZE(fds); k++) {
 			for (i = 0; i < nthreads; i++) {
@@ -484,7 +481,7 @@ TEST(binderfs_stress)
 		exit(EXIT_SUCCESS);
 	}
 
-	change_idmaps(_metadata, syncfds, pid);
+	change_idmaps(syncfds, pid);
 
 	ret = wait_for_pid(pid);
 	ASSERT_EQ(ret, 0) {
@@ -497,7 +494,7 @@ TEST(binderfs_test_privileged)
 	if (geteuid() != 0)
 		SKIP(return, "Tests are not run as root. Skipping privileged tests");
 
-	if (__do_binderfs_test(_metadata))
+	if (__do_binderfs_test())
 		SKIP(return, "The Android binderfs filesystem is not available");
 }
 
@@ -520,13 +517,13 @@ TEST(binderfs_test_unprivileged)
 	}
 
 	if (pid == 0) {
-		change_userns(_metadata, syncfds);
-		if (__do_binderfs_test(_metadata))
+		change_userns(syncfds);
+		if (__do_binderfs_test())
 			exit(2);
 		exit(EXIT_SUCCESS);
 	}
 
-	change_idmaps(_metadata, syncfds, pid);
+	change_idmaps(syncfds, pid);
 
 	ret = wait_for_pid(pid);
 	if (ret) {
