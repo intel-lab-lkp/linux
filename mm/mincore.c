@@ -9,6 +9,7 @@
  * The mincore() system call.
  */
 #include <linux/pagemap.h>
+#include <linux/folio_batch.h>
 #include <linux/gfp.h>
 #include <linux/pagewalk.h>
 #include <linux/mman.h>
@@ -136,12 +137,82 @@ static int __mincore_unmapped_range(unsigned long addr, unsigned long end,
 	return nr;
 }
 
+/* Only used for page-table holes; single-page PTE lookups stay scalar. */
+static noinline_for_stack unsigned long
+mincore_file_range(struct address_space *mapping, pgoff_t first,
+		   unsigned long nr, unsigned char *vec)
+{
+	struct folio_batch fbatch;
+	pgoff_t indices[FOLIO_BATCH_SIZE];
+	pgoff_t index = first, last = first + nr - 1;
+
+	memset(vec, 0, nr);
+	folio_batch_init(&fbatch);
+	while (index <= last) {
+		pgoff_t batch_start = index;
+		unsigned int i;
+		unsigned long done = nr;
+
+		if (!find_get_entries(mapping, &index, last, &fbatch, indices))
+			break;
+		for (i = 0; i < folio_batch_count(&fbatch); i++) {
+			struct folio *folio = fbatch.folios[i];
+			unsigned long offset = indices[i] - first;
+			unsigned long pages, count;
+			unsigned char present;
+
+			if (xa_is_value(folio)) {
+				if (!shmem_mapping(mapping))
+					continue;
+				vec[offset] = mincore_swap(radix_to_swp_entry(folio), true);
+				/* A gap may belong to a multi-index swap entry. */
+				if (i + 1 < folio_batch_count(&fbatch)) {
+					if (indices[i + 1] == indices[i] + 1)
+						continue;
+				} else if (index == indices[i] + 1) {
+					continue;
+				}
+				done = offset + 1;
+				break;
+			}
+			pages = folio_nr_pages(folio);
+			count = min(nr - offset, pages - (indices[i] & (pages - 1)));
+			present = folio_test_uptodate(folio);
+			if (count == 1)
+				vec[offset] = present;
+			else
+				memset(vec + offset, present, count);
+		}
+		folio_batch_remove_exceptionals(&fbatch);
+		folios_put(&fbatch);
+		/* Swap entries can cover multiple indices: retain scalar lookup. */
+		if (done != nr)
+			return done;
+		/* A folio ending at ULONG_MAX wraps the next index to zero. */
+		if (index <= batch_start)
+			break;
+	}
+	return nr;
+}
+
 static int mincore_unmapped_range(unsigned long addr, unsigned long end,
 				   __always_unused int depth,
 				   struct mm_walk *walk)
 {
-	walk->private += __mincore_unmapped_range(addr, end,
-						  walk->vma, walk->private);
+	struct vm_area_struct *vma = walk->vma;
+	unsigned long nr = (end - addr) >> PAGE_SHIFT;
+
+	if (vma->vm_file && nr > 1) {
+		unsigned long done;
+
+		done = mincore_file_range(vma->vm_file->f_mapping,
+					  linear_page_index(vma, addr), nr, walk->private);
+		walk->private += done;
+		addr += done << PAGE_SHIFT;
+	}
+	if (addr < end)
+		walk->private += __mincore_unmapped_range(addr, end,
+							  vma, walk->private);
 	return 0;
 }
 
