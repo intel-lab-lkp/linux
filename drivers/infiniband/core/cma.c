@@ -4117,9 +4117,23 @@ static int resolve_prepare_src(struct rdma_id_private *id_priv,
 		ret = cma_bind_addr(&id_priv->id, src_addr, dst_addr);
 		if (ret)
 			return ret;
-		if (WARN_ON(!cma_comp_exch(id_priv, RDMA_CM_ADDR_BOUND,
-					   RDMA_CM_ADDR_QUERY)))
+		if (!cma_comp_exch(id_priv, RDMA_CM_ADDR_BOUND,
+				   RDMA_CM_ADDR_QUERY)) {
+			/*
+			 * A concurrent device removal can move the state away from
+			 * RDMA_CM_ADDR_BOUND while cma_bind_addr() attaches this
+			 * ID to the device (with a non-wildcard source address).
+			 * cma_send_device_removal_put() sets
+			 * RDMA_CM_DEVICE_REMOVAL before it delivers the event, so
+			 * report the removal instead of warning. Any other state,
+			 * including a concurrent destroy, is unexpected.
+			 */
+			if (READ_ONCE(id_priv->state) ==
+			    RDMA_CM_DEVICE_REMOVAL)
+				return -ENODEV;
+			WARN_ON_ONCE(1);
 			return -EINVAL;
+		}
 
 	} else {
 		memcpy(cma_dst_addr(id_priv), dst_addr, rdma_addr_size(dst_addr));
