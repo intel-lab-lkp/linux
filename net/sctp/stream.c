@@ -495,16 +495,12 @@ out:
 	return retval;
 }
 
-static struct sctp_paramhdr *sctp_chunk_lookup_strreset_param(
-			struct sctp_association *asoc, __be32 resp_seq,
-			__be16 type, bool match_seq)
+static struct sctp_paramhdr *
+__sctp_chunk_lookup_strreset_param(struct sctp_chunk *chunk, __be32 resp_seq,
+				   __be16 type, bool match_seq)
 {
-	struct sctp_chunk *chunk = asoc->strreset_chunk;
 	struct sctp_reconf_chunk *hdr;
 	union sctp_params param;
-
-	if (!chunk || !chunk->transport)
-		return NULL;
 
 	hdr = (struct sctp_reconf_chunk *)chunk->chunk_hdr;
 	sctp_walk_params(param, hdr) {
@@ -520,6 +516,146 @@ static struct sctp_paramhdr *sctp_chunk_lookup_strreset_param(
 	}
 
 	return NULL;
+}
+
+static struct sctp_paramhdr *
+sctp_chunk_lookup_strreset_param(struct sctp_association *asoc,
+				 __be32 resp_seq, __be16 type, bool match_seq)
+{
+	struct sctp_chunk *chunk = asoc->strreset_chunk;
+
+	if (!chunk || !chunk->transport)
+		return NULL;
+
+	return __sctp_chunk_lookup_strreset_param(chunk, resp_seq, type,
+						  match_seq);
+}
+
+static void sctp_stream_reconf_event(struct sctp_association *asoc,
+				     struct sctp_ulpevent *ev)
+{
+	if (ev)
+		asoc->stream.si->enqueue_event(&asoc->ulpq, ev);
+}
+
+/* The peer's verification tag has changed, so the peer has no record of
+ * a stream reconfiguration request still waiting for its answer. Drop
+ * the request, undo what sending it did and report it to the user as
+ * failed, as a failed answer would. The request may not have been
+ * transmitted yet, so it is looked up without the transport check.
+ */
+void sctp_stream_reconf_purge(struct sctp_association *asoc)
+{
+	struct sctp_chunk *chunk = asoc->strreset_chunk;
+	struct sctp_stream *stream = &asoc->stream;
+	struct sctp_strreset_addstrm *addstrm;
+	struct sctp_strreset_outreq *outreq;
+	struct sctp_strreset_inreq *inreq;
+	struct sctp_ulpevent *ev;
+	struct sctp_transport *t;
+	__u16 i, nums, flags;
+	__be16 *str_p;
+	__be16 type;
+
+	if (!chunk)
+		return;
+
+	if (SCTP_STRRESET_TEST(asoc, SCTP_PARAM_RESET_OUT_REQUEST)) {
+		type = SCTP_PARAM_RESET_OUT_REQUEST;
+		outreq = (struct sctp_strreset_outreq *)
+			__sctp_chunk_lookup_strreset_param(chunk, 0, type,
+							   false);
+		if (outreq) {
+			flags = SCTP_STREAM_RESET_OUTGOING_SSN |
+				SCTP_STREAM_RESET_FAILED;
+			str_p = outreq->list_of_streams;
+			nums = (ntohs(outreq->param_hdr.length) -
+				sizeof(*outreq)) / sizeof(__u16);
+			ev = sctp_ulpevent_make_stream_reset_event(asoc, flags,
+								   nums, str_p,
+								   GFP_ATOMIC);
+			sctp_stream_reconf_event(asoc, ev);
+		}
+	}
+
+	if (SCTP_STRRESET_TEST(asoc, SCTP_PARAM_RESET_IN_REQUEST)) {
+		type = SCTP_PARAM_RESET_IN_REQUEST;
+		inreq = (struct sctp_strreset_inreq *)
+			__sctp_chunk_lookup_strreset_param(chunk, 0, type,
+							   false);
+		if (inreq) {
+			flags = SCTP_STREAM_RESET_INCOMING_SSN |
+				SCTP_STREAM_RESET_FAILED;
+			str_p = inreq->list_of_streams;
+			nums = (ntohs(inreq->param_hdr.length) -
+				sizeof(*inreq)) / sizeof(__u16);
+			ev = sctp_ulpevent_make_stream_reset_event(asoc, flags,
+								   nums, str_p,
+								   GFP_ATOMIC);
+			sctp_stream_reconf_event(asoc, ev);
+		}
+	}
+
+	if (SCTP_STRRESET_TEST(asoc, SCTP_PARAM_RESET_TSN_REQUEST)) {
+		flags = SCTP_ASSOC_RESET_FAILED;
+		ev = sctp_ulpevent_make_assoc_reset_event(asoc, flags, 0, 0,
+							  GFP_ATOMIC);
+		sctp_stream_reconf_event(asoc, ev);
+	}
+
+	if (SCTP_STRRESET_TEST(asoc, SCTP_PARAM_RESET_ADD_OUT_STREAMS)) {
+		type = SCTP_PARAM_RESET_ADD_OUT_STREAMS;
+		addstrm = (struct sctp_strreset_addstrm *)
+			__sctp_chunk_lookup_strreset_param(chunk, 0, type,
+							   false);
+		if (addstrm) {
+			const struct sctp_sched_ops *sched;
+			__u16 number;
+
+			nums = ntohs(addstrm->number_of_streams);
+			number = stream->outcnt - nums;
+
+			sched = sctp_sched_ops_from_stream(stream);
+			sched->unsched_all(stream);
+			sctp_stream_outq_migrate(stream, NULL, number);
+			sched->sched_all(stream);
+			stream->outcnt = number;
+
+			flags = SCTP_STREAM_CHANGE_FAILED;
+			ev = sctp_ulpevent_make_stream_change_event(asoc, flags,
+								    0, nums,
+								    GFP_ATOMIC);
+			sctp_stream_reconf_event(asoc, ev);
+		}
+	}
+
+	if (SCTP_STRRESET_TEST(asoc, SCTP_PARAM_RESET_ADD_IN_STREAMS)) {
+		type = SCTP_PARAM_RESET_ADD_IN_STREAMS;
+		addstrm = (struct sctp_strreset_addstrm *)
+			__sctp_chunk_lookup_strreset_param(chunk, 0, type,
+							   false);
+		if (addstrm) {
+			flags = SCTP_STREAM_CHANGE_FAILED;
+			nums = ntohs(addstrm->number_of_streams);
+			ev = sctp_ulpevent_make_stream_change_event(asoc, flags,
+								    nums, 0,
+								    GFP_ATOMIC);
+			sctp_stream_reconf_event(asoc, ev);
+		}
+	}
+
+	if (SCTP_STRRESET_TEST(asoc, SCTP_PARAM_RESET_OUT_REQUEST) ||
+	    SCTP_STRRESET_TEST(asoc, SCTP_PARAM_RESET_TSN_REQUEST))
+		for (i = 0; i < stream->outcnt; i++)
+			SCTP_SO(stream, i)->state = SCTP_STREAM_OPEN;
+
+	t = chunk->transport;
+	if (t && timer_delete(&t->reconf_timer))
+		sctp_transport_put(t);
+
+	sctp_chunk_put(asoc->strreset_chunk);
+	asoc->strreset_chunk = NULL;
+	asoc->strreset_outstanding = 0;
 }
 
 static void sctp_update_strreset_result(struct sctp_association *asoc,

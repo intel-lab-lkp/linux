@@ -1147,6 +1147,7 @@ int sctp_assoc_update(struct sctp_association *asoc,
 		asoc->adv_peer_ack_point = new->adv_peer_ack_point;
 		asoc->addip_serial = new->addip_serial;
 		asoc->strreset_outseq = new->strreset_outseq;
+		sctp_stream_reconf_purge(asoc);
 
 		/* Reinitialize SSN for both local streams
 		 * and peer's streams.
