@@ -1045,7 +1045,14 @@ static int iomap_write_begin(struct iomap_iter *iter,
 	*foliop = NULL;
 	*plen = 0;
 
-	if (fatal_signal_pending(current))
+	/*
+	 * A killed task stops a write or an unshare here, so that it doesn't
+	 * keep allocating page cache from the memory reserves an OOM victim
+	 * gets. Zeroing goes on: callers such as truncate and hole punch zero
+	 * as one step of a larger operation, which may not be able to back
+	 * out at that point.
+	 */
+	if (!(iter->flags & IOMAP_ZERO) && fatal_signal_pending(current))
 		return -EINTR;
 
 	folio = __iomap_get_folio(iter, write_ops, len);
