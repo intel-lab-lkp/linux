@@ -91,6 +91,18 @@ static int dwc2_get_dr_mode(struct dwc2_hsotg *hsotg)
 	return 0;
 }
 
+static bool dwc2_in_power_down(struct dwc2_hsotg *hsotg)
+{
+	if (hsotg->hibernated &&
+	    (dwc2_readl(hsotg, GPWRDN) &
+	     (GPWRDN_PWRDNSWTCH | GPWRDN_PWRDNCLMP)))
+		return true;
+
+	return hsotg->in_ppd &&
+	       (dwc2_readl(hsotg, PCGCTL) &
+		(PCGCTL_RSTPDWNMODULE | PCGCTL_PWRCLMP));
+}
+
 static int __dwc2_lowlevel_hw_enable(struct dwc2_hsotg *hsotg)
 {
 	struct platform_device *pdev = to_platform_device(hsotg->dev);
@@ -742,6 +754,10 @@ static int __maybe_unused dwc2_resume(struct device *dev)
 			return ret;
 	}
 	dwc2->phy_off_for_suspend = false;
+
+	/* Leave retained power-down state to the normal USB resume paths. */
+	if (dwc2_in_power_down(dwc2))
+		return 0;
 
 	/*
 	 * During suspend it's possible that the power domain for the
