@@ -948,6 +948,12 @@ static inline void __kselftest_teardown(void)
 		t->teardown_fn(false, t, t->self, t->variant);
 }
 
+static void __noreturn __test_harness_exit(int exit_code)
+{
+	__kselftest_teardown();
+	exit(exit_code);
+}
+
 static inline bool __test_passed(struct __test_metadata *metadata)
 {
 	return metadata->exit_code != KSFT_FAIL &&
@@ -1245,7 +1251,9 @@ static void __run_test(struct __fixture_metadata *f,
 		ksft_reset_state();
 
 		__kselftest_current_metadata = t;
+		__test_harness_exit_fn = __test_harness_exit;
 		t->fn(t, variant);
+		__test_harness_exit_fn = NULL;
 		__kselftest_current_metadata = NULL;
 
 		if (__test_passed(t) && (ksft_get_fail_cnt() || ksft_get_error_cnt())) {

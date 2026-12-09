@@ -373,6 +373,27 @@ void ksft_test_result_code(int exit_code, const char *test_name,
 		break;						\
 	} } while (0)
 
+/*
+ * Set by kselftest_harness.h while a test is running so test_harness_exit()
+ * can invoke active fixture teardown before calling exit().
+ */
+void (*__test_harness_exit_fn)(int exit_code) __weak;
+
+/**
+ * test_harness_exit() - Exit a test, running harness teardown if harness active
+ * @exit_code: exit status to pass to exit()
+ *
+ * Use this function instead of plain exit() if your test or test library
+ * function may be used by a test that uses the kselftest harness to allow
+ * proper teardown of test fixtures.
+ */
+static inline __noreturn void test_harness_exit(int exit_code)
+{
+	if (__test_harness_exit_fn)
+		__test_harness_exit_fn(exit_code);
+	exit(exit_code);
+}
+
 static inline __noreturn void ksft_exit_pass(void)
 {
 	ksft_print_cnts();

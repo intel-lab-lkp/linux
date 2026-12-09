@@ -158,6 +158,24 @@ TEST(test_result_skip) {
 	ksft_test_result_skip("");
 }
 
+TEST_F(fixture, exit_fail) {
+	TH_LOG("before");
+	test_harness_exit(KSFT_FAIL);
+}
+
+TEST_F(fixture, child_exit) {
+	pid_t child;
+
+	TH_LOG("before");
+	fflush(stdout);
+	child = fork();
+	if (child == 0)
+		test_harness_exit(0);
+	ASSERT_GT(child, 0);
+	ASSERT_EQ(child, waitpid(child, NULL, 0));
+	TH_LOG("after");
+}
+
 int main(int argc, char **argv)
 {
 	/*
