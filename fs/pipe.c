@@ -258,13 +258,24 @@ static const struct pipe_buf_operations anon_pipe_buf_ops = {
 	.get		= generic_pipe_buf_get,
 };
 
+/* The next read() reports a loss. Also called without the pipe lock. */
+static inline bool pipe_loss_pending(const struct pipe_inode_info *pipe)
+{
+#ifdef CONFIG_WATCH_QUEUE
+	return READ_ONCE(pipe->note_loss);
+#else
+	return false;
+#endif
+}
+
 /* Done while waiting without holding the pipe lock - thus the READ_ONCE() */
 static inline bool pipe_readable(const struct pipe_inode_info *pipe)
 {
 	union pipe_index idx = { .head_tail = READ_ONCE(pipe->head_tail) };
 	unsigned int writers = READ_ONCE(pipe->writers);
 
-	return !pipe_empty(idx.head, idx.tail) || !writers;
+	return !pipe_empty(idx.head, idx.tail) || !writers ||
+	       pipe_loss_pending(pipe);
 }
 
 static inline unsigned int pipe_update_tail(struct pipe_inode_info *pipe,
@@ -423,8 +434,9 @@ anon_pipe_read(struct kiocb *iocb, struct iov_iter *to)
 		wake_next_reader = true;
 		mutex_lock(&pipe->mutex);
 	}
+	/* Nobody was woken for a pending loss notification. */
 	if (pipe_is_empty(pipe))
-		wake_next_reader = false;
+		wake_next_reader = pipe_loss_pending(pipe);
 	/* Consumed buffers may have refilled the pool; trim it and unlock. */
 	anon_pipe_trim_and_unlock(pipe);
 
@@ -726,7 +738,7 @@ pipe_poll(struct file *filp, poll_table *wait)
 
 	mask = 0;
 	if (filp->f_mode & FMODE_READ) {
-		if (!pipe_empty(idx.head, idx.tail))
+		if (!pipe_empty(idx.head, idx.tail) || pipe_loss_pending(pipe))
 			mask |= EPOLLIN | EPOLLRDNORM;
 		if (!pipe->writers && filp->f_pipe != pipe->w_counter)
 			mask |= EPOLLHUP;
