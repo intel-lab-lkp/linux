@@ -903,6 +903,19 @@ config DRM_PANEL_RENESAS_R61307
 	  This panel controller can be found in LG Optimus Vu P895 smartphone
 	  in combination with LCD panel.
 
+config DRM_PANEL_RENESAS_R63350
+	tristate "Renesas R63350 DSI video mode panel"
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	help
+	  Say Y here if you want to enable support for Renesas R63350-based
+	  MIPI-DSI panels, such as the Tianma panel found in the Motorola
+	  Moto G5S (Montana).
+	  The panel has a 1080x1920 resolution and uses 24 bit RGB per
+	  pixel. It uses four DSI lanes in video burst mode with a 1.8V
+	  I/O supply and positive/negative analog supplies.
+
 config DRM_PANEL_RENESAS_R63419
 	tristate "Renesas R63419 dual-DSI video mode panels"
 	depends on OF && GPIOLIB
