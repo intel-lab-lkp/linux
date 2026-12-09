@@ -13,5 +13,13 @@ obj-$(CONFIG_SHARP_SCOOP)	+= scoop.o
 obj-$(CONFIG_CPU_V7)		+= secure_cntvoff.o
 obj-$(CONFIG_MCPM)		+= mcpm_head.o mcpm_entry.o mcpm_platsmp.o vlock.o
 CFLAGS_REMOVE_mcpm_entry.o	= -pg
+# mcpm_cpu_power_down() runs with the data cache and coherency disabled, so
+# it must not be instrumented, as that might access memory (including by using
+# exclusive load/stores).
+KCOV_INSTRUMENT_mcpm_entry.o	:= n
+GCOV_PROFILE_mcpm_entry.o	:= n
+KASAN_SANITIZE_mcpm_entry.o	:= n
+KCSAN_SANITIZE_mcpm_entry.o	:= n
+UBSAN_SANITIZE_mcpm_entry.o	:= n
 obj-$(CONFIG_BL_SWITCHER)	+= bL_switcher.o
 obj-$(CONFIG_BL_SWITCHER_DUMMY_IF) += bL_switcher_dummy_if.o
