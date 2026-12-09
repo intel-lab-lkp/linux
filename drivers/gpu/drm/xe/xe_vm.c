@@ -1286,12 +1286,14 @@ static struct xe_vma *xe_vma_create(struct xe_vm *vm,
 	}
 
 	mutex_init(&vma->fault_lock);
+	kref_init(&vma->refcount);
 
 	return vma;
 }
 
-static void xe_vma_destroy_late(struct xe_vma *vma)
+static void xe_vma_release(struct kref *ref)
 {
+	struct xe_vma *vma = container_of(ref, struct xe_vma, refcount);
 	struct xe_vm *vm = xe_vma_vm(vma);
 	struct xe_bo *bo = xe_vma_bo(vma);
 
@@ -1315,12 +1317,26 @@ static void xe_vma_destroy_late(struct xe_vma *vma)
 	xe_vma_free(vma);
 }
 
+/**
+ * xe_vma_put() - Drop a VMA reference
+ * @vma: The VMA, or NULL
+ *
+ * Must be called from sleepable context.
+ */
+void xe_vma_put(struct xe_vma *vma)
+{
+	might_sleep();
+
+	if (vma)
+		kref_put(&vma->refcount, xe_vma_release);
+}
+
 static void vma_destroy_work_func(struct work_struct *w)
 {
 	struct xe_vma *vma =
 		container_of(w, struct xe_vma, destroy_work);
 
-	xe_vma_destroy_late(vma);
+	xe_vma_put(vma);
 }
 
 static void vma_destroy_cb(struct dma_fence *fence,
@@ -1374,10 +1390,10 @@ static void xe_vma_destroy(struct xe_vma *vma, struct dma_fence *fence)
 
 		if (ret) {
 			XE_WARN_ON(ret != -ENOENT);
-			xe_vma_destroy_late(vma);
+			xe_vma_put(vma);
 		}
 	} else {
-		xe_vma_destroy_late(vma);
+		xe_vma_put(vma);
 	}
 }
 

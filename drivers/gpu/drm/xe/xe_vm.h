@@ -186,6 +186,24 @@ static inline bool xe_vma_is_userptr(struct xe_vma *vma)
 
 struct xe_vma *xe_vm_find_vma_by_addr(struct xe_vm *vm, u64 page_addr);
 
+/**
+ * xe_vma_get() - Acquire a VMA reference
+ * @vma: VMA whose lifetime is already protected
+ *
+ * The caller must hold a reference or a lock that prevents final release.
+ * This reference does not independently pin the VM. Callers must keep
+ * the VM alive while accessing it through the VMA.
+ *
+ * Return: The referenced VMA.
+ */
+static inline struct xe_vma *xe_vma_get(struct xe_vma *vma)
+{
+	kref_get(&vma->refcount);
+	return vma;
+}
+
+void xe_vma_put(struct xe_vma *vma);
+
 int xe_vma_need_vram_for_atomic(struct xe_device *xe, struct xe_vma *vma, bool is_atomic);
 
 int xe_vm_alloc_madvise_vma(struct xe_vm *vm, uint64_t addr, uint64_t size);

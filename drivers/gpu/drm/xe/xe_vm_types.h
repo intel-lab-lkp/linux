@@ -114,6 +114,12 @@ struct xe_vma {
 	struct drm_gpuva gpuva;
 
 	/**
+	 * @refcount: Creation reference, dropped on destroy, plus references
+	 * held by fault service and SVM prefetch.
+	 */
+	struct kref refcount;
+
+	/**
 	 * @combined_links: links into lists which are mutually exclusive.
 	 * Locking: vm lock in write mode OR vm lock in read mode and the vm's
 	 * resv.
