@@ -1091,6 +1091,10 @@ void fluke_detach(struct gpib_board *board)
 		}
 		if (e_priv->irq)
 			free_irq(e_priv->irq, board);
+		if (nec_priv->mmiobase)
+			iounmap(nec_priv->mmiobase);
+		if (e_priv->write_transfer_counter)
+			iounmap(e_priv->write_transfer_counter);
 		if (e_priv->write_transfer_counter_res) {
 			release_mem_region(e_priv->write_transfer_counter_res->start,
 					   resource_size(e_priv->write_transfer_counter_res));
