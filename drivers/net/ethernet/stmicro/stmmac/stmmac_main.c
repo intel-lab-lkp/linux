@@ -7916,6 +7916,12 @@ int stmmac_reinit_queues(struct net_device *dev, u8 rx_cnt, u8 tx_cnt)
 	    tx_cnt < priv->xmit_qdisc.num_tx_queues)
 		return -EINVAL;
 
+	/* When taprio is offloaded then changing the queue count risks
+	 * orphaning the GCL entries gating the removed queues.
+	 */
+	if (priv->est && priv->est->enable)
+		return -EBUSY;
+
 	if (netif_running(dev))
 		stmmac_release(dev);
 
