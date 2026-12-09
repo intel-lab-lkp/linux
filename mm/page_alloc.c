@@ -6408,6 +6408,7 @@ static void zone_pcp_update_cacheinfo(struct zone *zone, unsigned int cpu)
 {
 	struct per_cpu_pages *pcp;
 	struct cpu_cacheinfo *cci;
+	bool free_high_batch;
 
 	pcp = per_cpu_ptr(zone->per_cpu_pageset, cpu);
 	cci = get_cpu_cacheinfo(cpu);
@@ -6418,8 +6419,19 @@ static void zone_pcp_update_cacheinfo(struct zone *zone, unsigned int cpu)
 	 * This can reduce zone lock contention without hurting
 	 * cache-hot pages sharing.
 	 */
+	free_high_batch = (cci->per_cpu_data_slice_size >> PAGE_SHIFT) >
+			  3 * READ_ONCE(pcp->batch);
+
+	/*
+	 * After pageset setup only this function changes PCPF_FREE_HIGH_BATCH,
+	 * and CPU hotplug serialises its callers. The free path keeps this bit
+	 * when it rewrites pcp->flags, so test it without pcp->lock.
+	 */
+	if (!!(READ_ONCE(pcp->flags) & PCPF_FREE_HIGH_BATCH) == free_high_batch)
+		return;
+
 	pcp_spin_lock_nopin(pcp);
-	if ((cci->per_cpu_data_slice_size >> PAGE_SHIFT) > 3 * pcp->batch)
+	if (free_high_batch)
 		pcp->flags |= PCPF_FREE_HIGH_BATCH;
 	else
 		pcp->flags &= ~PCPF_FREE_HIGH_BATCH;
@@ -6429,6 +6441,8 @@ static void zone_pcp_update_cacheinfo(struct zone *zone, unsigned int cpu)
 void setup_pcp_cacheinfo(unsigned int cpu)
 {
 	struct zone *zone;
+
+	lockdep_assert_cpus_held();
 
 	for_each_populated_zone(zone)
 		zone_pcp_update_cacheinfo(zone, cpu);
