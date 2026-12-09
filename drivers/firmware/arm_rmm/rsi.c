@@ -17,7 +17,7 @@
 
 static struct realm_config config;
 
-unsigned long prot_ns_shared;
+ptval_t prot_ns_shared;
 EXPORT_SYMBOL(prot_ns_shared);
 
 DEFINE_STATIC_KEY_FALSE_RO(rsi_present);
