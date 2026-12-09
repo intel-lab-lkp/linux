@@ -10,6 +10,7 @@
 
 #include <linux/module.h>
 #include <linux/kernel.h>
+#include <linux/ctype.h>
 #include <linux/mutex.h>
 #include <linux/slab.h>
 #include <linux/list.h>
@@ -191,6 +192,260 @@ static int klp_find_object_symbol(const char *objname, const char *name,
 
 	*addr = 0;
 	return -EINVAL;
+}
+
+/*
+ * Compilers can move some of a function's code into separate symbols:
+ *
+ *   <func>.cold	  On x86, GCC moves the blocks it predicts never run here.
+ *			  With CONFIG_AUTOFDO_CLANG, Clang's machine function
+ *			  splitter moves the blocks the profile says are cold.
+ *			  With CONFIG_PROPELLER_CLANG, Clang moves the blocks
+ *			  the profile doesn't list.
+ *   <func>.cold.<N>	  The same, from GCC 8.
+ *   <func>.__part.<N>	  With CONFIG_PROPELLER_CLANG, the clusters of blocks
+ *			  after the first one.
+ *
+ * The function enters these parts with a jump, not a call, so a task sleeping
+ * in a call made from one of them has no return address inside the function
+ * itself.  The stack check has to cover the parts too.
+ *
+ * Kallsyms doesn't say which function a part belongs to.  When a static
+ * function name isn't unique, every part with that name is recorded.  That
+ * can only make a transition wait longer than needed, never miss a task.
+ */
+
+/* Return the length of the name of the function @name is a part of, or 0. */
+static size_t klp_part_func_len(const char *name)
+{
+	size_t len = strlen(name);
+	const char *p = name + len;
+
+	if (len > 5 && !strcmp(p - 5, ".cold"))
+		return len - 5;
+
+	while (p > name && isdigit(p[-1]))
+		p--;
+	if (p == name + len)
+		return 0;
+
+	if (p - name > 6 && !strncmp(p - 6, ".cold.", 6))
+		return p - name - 6;
+	if (p - name > 8 && !strncmp(p - 8, ".__part.", 8))
+		return p - name - 8;
+
+	return 0;
+}
+
+/* A function whose parts are looked up, and the parts found so far. */
+struct klp_parts_target {
+	const char *objname;		/* NULL for vmlinux */
+	const char *name;
+	char *name_buf;			/* name, if allocated here */
+	size_t len;
+	bool walked;
+	struct klp_parts *parts;
+	struct klp_parts __rcu **slot;
+};
+
+struct klp_parts_walk {
+	struct klp_parts_target *targets;
+	unsigned int nr;
+	const char *objname;		/* the module being walked */
+	int ret;
+};
+
+static bool klp_same_object(const char *a, const char *b)
+{
+	return a == b || (a && b && !strcmp(a, b));
+}
+
+static int klp_add_part(struct klp_parts_target *t, unsigned long addr)
+{
+	unsigned int nr = t->parts ? t->parts->nr : 0;
+	struct klp_parts *parts;
+
+	parts = krealloc(t->parts, struct_size(parts, part, nr + 1), GFP_KERNEL);
+	if (!parts)
+		return -ENOMEM;
+	parts->nr = nr + 1;
+	parts->part[nr].addr = addr;
+	t->parts = parts;
+	return 0;
+}
+
+/* Called for each vmlinux symbol whose name starts with "<t->name>.". */
+static int klp_vmlinux_parts_callback(void *data, const char *name,
+				      unsigned long addr)
+{
+	struct klp_parts_target *t = data;
+
+	if (klp_part_func_len(name) != t->len)
+		return 0;
+
+	return klp_add_part(t, addr);
+}
+
+/* Called for each symbol of a module, for all the targets in that module. */
+static int klp_module_parts_callback(void *data, const char *name,
+				     unsigned long addr)
+{
+	struct klp_parts_walk *walk = data;
+	size_t len = klp_part_func_len(name);
+	struct klp_parts_target *t;
+	unsigned int i;
+
+	if (!len)
+		return 0;
+
+	for (i = 0; i < walk->nr; i++) {
+		t = &walk->targets[i];
+
+		if (t->len != len || strncmp(t->name, name, len) ||
+		    !klp_same_object(t->objname, walk->objname))
+			continue;
+
+		walk->ret = klp_add_part(t, addr);
+		if (walk->ret)
+			return 1;
+	}
+
+	return 0;
+}
+
+/*
+ * Find the parts of the old and the new function of each func in @obj.  The
+ * new function is looked up by its own symbol name, which needn't be the old
+ * name, in the object it lives in, normally the livepatch module.
+ *
+ * The names of the parts have to be listed, not guessed, because Propeller
+ * skips the numbers of clusters that end up empty.  In vmlinux, kallsyms lists
+ * the names that start with "<func>.".  A module's symbols aren't sorted, so
+ * they are walked, once for all the functions that live in the module.
+ */
+static int klp_find_parts(struct klp_object *obj)
+{
+	struct klp_parts_walk walk = {};
+	struct klp_parts_target *t;
+	char name[KSYM_NAME_LEN];
+	struct klp_func *func;
+	unsigned int i, j;
+	char *modname;
+	int ret = 0;
+
+	klp_for_each_func(obj, func)
+		walk.nr += 2;
+
+	walk.targets = kcalloc(walk.nr, sizeof(*walk.targets), GFP_KERNEL);
+	if (!walk.targets)
+		return -ENOMEM;
+
+	t = walk.targets;
+	klp_for_each_func(obj, func) {
+		t->objname = obj->name;
+		t->name = func->old_name;
+		t->slot = &func->old_parts;
+		t++;
+
+		t->slot = &func->new_parts;
+		if (func->nop) {
+			/* A nop's new function is the old one. */
+			t->objname = obj->name;
+			t->name = func->old_name;
+		} else {
+			if (!kallsyms_lookup((unsigned long)func->new_func, NULL,
+					     NULL, &modname, name)) {
+				pr_err("kallsyms lookup failed for '%s' replacement\n",
+				       func->old_name);
+				ret = -ENOENT;
+				goto out;
+			}
+			t->name_buf = kstrdup(name, GFP_KERNEL);
+			if (!t->name_buf) {
+				ret = -ENOMEM;
+				goto out;
+			}
+			t->objname = modname;
+			t->name = t->name_buf;
+		}
+		t++;
+	}
+
+	for (i = 0; i < walk.nr; i++)
+		walk.targets[i].len = strlen(walk.targets[i].name);
+
+	for (i = 0; i < walk.nr; i++) {
+		t = &walk.targets[i];
+
+		if (!t->objname) {
+			/* No symbol is that long, so there are no parts. */
+			if (snprintf(name, sizeof(name), "%s.", t->name) >=
+			    sizeof(name))
+				continue;
+			ret = kallsyms_on_each_prefix_symbol(klp_vmlinux_parts_callback,
+							     name, t);
+		} else if (!t->walked) {
+			walk.objname = t->objname;
+			module_kallsyms_on_each_symbol(walk.objname,
+						       klp_module_parts_callback,
+						       &walk);
+			ret = walk.ret;
+
+			for (j = i; j < walk.nr; j++) {
+				if (klp_same_object(walk.targets[j].objname,
+						    walk.objname))
+					walk.targets[j].walked = true;
+			}
+		}
+		if (ret)
+			goto out;
+	}
+
+	for (i = 0; i < walk.nr; i++) {
+		t = &walk.targets[i];
+
+		for (j = 0; t->parts && j < t->parts->nr; j++) {
+			if (!kallsyms_lookup_size_offset(t->parts->part[j].addr,
+							 &t->parts->part[j].size,
+							 NULL)) {
+				pr_err("kallsyms size lookup failed for a part of '%s'\n",
+				       t->name);
+				ret = -ENOENT;
+				goto out;
+			}
+		}
+	}
+
+	for (i = 0; i < walk.nr; i++) {
+		t = &walk.targets[i];
+
+		/* Pairs with rcu_dereference_sched() in klp_check_stack_func(). */
+		rcu_assign_pointer(*t->slot, t->parts);
+		t->parts = NULL;
+	}
+out:
+	for (i = 0; i < walk.nr; i++) {
+		kfree(walk.targets[i].parts);
+		kfree(walk.targets[i].name_buf);
+	}
+	kfree(walk.targets);
+	return ret;
+}
+
+/*
+ * When a patched module is removed during a transition, a task may still be
+ * checking its stack against the parts in klp_check_stack_func(), called from
+ * __klp_sched_try_switch() without klp_mutex.  It does so with preemption
+ * disabled, so free them after an RCU grace period.
+ */
+static void klp_free_parts(struct klp_func *func)
+{
+	struct klp_parts *old_parts, *new_parts;
+
+	old_parts = rcu_replace_pointer(func->old_parts, NULL, true);
+	new_parts = rcu_replace_pointer(func->new_parts, NULL, true);
+	kfree_rcu(old_parts, rcu);
+	kfree_rcu(new_parts, rcu);
 }
 
 static int klp_resolve_symbols(Elf_Shdr *sechdrs, const char *strtab,
@@ -671,6 +926,8 @@ static void klp_kobj_release_func(struct kobject *kobj)
 	func = container_of(kobj, struct klp_func, kobj);
 	obj = func->obj;
 
+	klp_free_parts(func);
+
 	if (func->nop)
 		klp_free_func_nop(func);
 	kobject_put(&obj->kobj);
@@ -703,6 +960,7 @@ static void klp_free_object_loaded(struct klp_object *obj)
 
 	klp_for_each_func(obj, func) {
 		func->old_func = NULL;
+		klp_free_parts(func);
 
 		if (func->nop)
 			func->new_func = NULL;
@@ -911,7 +1169,7 @@ static int klp_init_object_loaded(struct klp_patch *patch,
 		}
 	}
 
-	return 0;
+	return klp_find_parts(obj);
 }
 
 static int klp_init_object(struct klp_patch *patch, struct klp_object *obj)
@@ -1350,7 +1608,7 @@ err:
 	pr_warn("patch '%s' failed for module '%s', refusing to load module '%s'\n",
 		patch->mod->name, obj->mod->name, obj->mod->name);
 	mod->klp_alive = false;
-	obj->mod = NULL;
+	klp_free_object_loaded(obj);
 	klp_cleanup_module_patches_limited(mod, patch);
 	mutex_unlock(&klp_mutex);
 

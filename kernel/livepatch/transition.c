@@ -198,6 +198,22 @@ void klp_update_patch_state(struct task_struct *task)
 	preempt_enable_notrace();
 }
 
+static bool klp_addr_in_parts(unsigned long addr, struct klp_parts *parts)
+{
+	unsigned int i;
+
+	if (!parts)
+		return false;
+
+	for (i = 0; i < parts->nr; i++) {
+		if (addr >= parts->part[i].addr &&
+		    addr < parts->part[i].addr + parts->part[i].size)
+			return true;
+	}
+
+	return false;
+}
+
 /*
  * Determine whether the given stack trace includes any references to a
  * to-be-patched or to-be-unpatched function.
@@ -206,6 +222,7 @@ static int klp_check_stack_func(struct klp_func *func, unsigned long *entries,
 				unsigned int nr_entries)
 {
 	unsigned long func_addr, func_size, address;
+	struct klp_parts *parts;
 	struct klp_ops *ops;
 	int i;
 
@@ -216,6 +233,7 @@ static int klp_check_stack_func(struct klp_func *func, unsigned long *entries,
 		  */
 		func_addr = (unsigned long)func->new_func;
 		func_size = func->new_size;
+		parts = rcu_dereference_sched(func->new_parts);
 	} else {
 		/*
 		 * Check for the to-be-patched function
@@ -227,6 +245,7 @@ static int klp_check_stack_func(struct klp_func *func, unsigned long *entries,
 			/* original function */
 			func_addr = (unsigned long)func->old_func;
 			func_size = func->old_size;
+			parts = rcu_dereference_sched(func->old_parts);
 		} else {
 			/* previously patched function */
 			struct klp_func *prev;
@@ -234,6 +253,7 @@ static int klp_check_stack_func(struct klp_func *func, unsigned long *entries,
 			prev = list_next_entry(func, stack_node);
 			func_addr = (unsigned long)prev->new_func;
 			func_size = prev->new_size;
+			parts = rcu_dereference_sched(prev->new_parts);
 		}
 	}
 
@@ -241,6 +261,9 @@ static int klp_check_stack_func(struct klp_func *func, unsigned long *entries,
 		address = entries[i];
 
 		if (address >= func_addr && address < func_addr + func_size)
+			return -EAGAIN;
+
+		if (klp_addr_in_parts(address, parts))
 			return -EAGAIN;
 	}
 

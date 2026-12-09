@@ -24,6 +24,28 @@
 #define KLP_TRANSITION_PATCHED		 1
 
 /**
+ * struct klp_part - a part split off a function, such as "<func>.cold"
+ * @addr:	start address
+ * @size:	size
+ */
+struct klp_part {
+	unsigned long addr;
+	unsigned long size;
+};
+
+/**
+ * struct klp_parts - the parts split off a function
+ * @rcu:	for freeing after an RCU grace period
+ * @nr:		number of entries in @part
+ * @part:	the parts
+ */
+struct klp_parts {
+	struct rcu_head rcu;
+	unsigned int nr;
+	struct klp_part part[] __counted_by(nr);
+};
+
+/**
  * struct klp_func - function structure for live patching
  * @old_name:	name of the function to be patched
  * @new_func:	pointer to the patched function code
@@ -36,6 +58,8 @@
  * @obj:	back pointer to the owning object
  * @old_size:	size of the old function
  * @new_size:	size of the new function
+ * @old_parts:	parts split off the old function, or NULL
+ * @new_parts:	parts split off the new function, or NULL
  * @nop:        temporary patch to use the original code again; dyn. allocated
  * @patched:	the func has been added to the klp_ops list
  * @transition:	the func is currently being applied or reverted
@@ -75,6 +99,8 @@ struct klp_func {
 	struct list_head stack_node;
 	struct klp_object *obj;
 	unsigned long old_size, new_size;
+	struct klp_parts __rcu *old_parts;
+	struct klp_parts __rcu *new_parts;
 	bool nop;
 	bool patched;
 	bool transition;
