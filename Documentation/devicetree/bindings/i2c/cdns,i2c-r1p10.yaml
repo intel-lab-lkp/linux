@@ -19,6 +19,9 @@ properties:
           - cdns,i2c-r1p10 # cadence i2c controller version 1.0
           - cdns,i2c-r1p14 # cadence i2c controller version 1.4
       - items:
+          - const: axiado,ax3000-i2c
+          - const: cdns,i2c-r1p14
+      - items:
           - const: axiado,ax3005-i2c
           - const: cdns,i2c-r1p14
 
