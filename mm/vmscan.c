@@ -4524,26 +4524,28 @@ static bool lruvec_is_sizable(struct lruvec *lruvec, struct scan_control *sc,
 	return total >> sc->priority;
 }
 
-static bool lruvec_is_reclaimable(struct lruvec *lruvec, struct scan_control *sc,
-				  unsigned long min_ttl)
+static unsigned long lruvec_reclaimable_size(struct lruvec *lruvec,
+					     struct scan_control *sc,
+					     unsigned long min_ttl)
 {
 	int gen;
 	unsigned long birth;
+	unsigned long sizes[ANON_AND_FILE];
 	int swappiness = get_swappiness(lruvec, sc);
 	struct mem_cgroup *memcg = lruvec_memcg(lruvec);
 	DEFINE_MIN_SEQ(lruvec);
 
 	if (mem_cgroup_below_min(NULL, memcg))
-		return false;
-
-	/* counting all zones to avoid premature OOM */
-	if (!lruvec_is_sizable(lruvec, sc, MAX_NR_ZONES))
-		return false;
+		return 0;
 
 	gen = lru_gen_from_seq(evictable_min_seq(min_seq, swappiness));
 	birth = READ_ONCE(lruvec->lrugen.timestamps[gen]);
+	if (!time_is_before_jiffies(birth + min_ttl))
+		return 0;
 
-	return time_is_before_jiffies(birth + min_ttl);
+	/* counting all zones to avoid premature OOM */
+	lruvec_evictable_size(lruvec, sc, swappiness, sizes, MAX_NR_ZONES);
+	return sizes[LRU_GEN_ANON] + sizes[LRU_GEN_FILE];
 }
 
 /* to protect the working set of the last N jiffies */
@@ -4553,7 +4555,7 @@ static void lru_gen_age_node(struct pglist_data *pgdat, struct scan_control *sc)
 {
 	struct mem_cgroup *memcg;
 	unsigned long min_ttl = READ_ONCE(lru_gen_min_ttl);
-	bool reclaimable = !min_ttl;
+	unsigned long reclaimable = 0;
 
 	VM_WARN_ON_ONCE(!current_is_kswapd());
 
@@ -4572,16 +4574,16 @@ static void lru_gen_age_node(struct pglist_data *pgdat, struct scan_control *sc)
 
 		mem_cgroup_calculate_protection(NULL, memcg);
 
-		if (!reclaimable)
-			reclaimable = lruvec_is_reclaimable(lruvec, sc, min_ttl);
+		if (min_ttl && reclaimable < MIN_LRU_BATCH)
+			reclaimable += lruvec_reclaimable_size(lruvec, sc, min_ttl);
 	} while ((memcg = mem_cgroup_iter(NULL, memcg, NULL)));
 
 	/*
 	 * The main goal is to OOM kill if every generation from all memcgs is
 	 * younger than min_ttl. However, another possibility is all memcgs are
-	 * either too small or below min.
+	 * either below min or too small in total.
 	 */
-	if (!reclaimable && mutex_trylock(&oom_lock)) {
+	if (min_ttl && reclaimable < MIN_LRU_BATCH && mutex_trylock(&oom_lock)) {
 		struct oom_control oc = {
 			.gfp_mask = sc->gfp_mask,
 		};
