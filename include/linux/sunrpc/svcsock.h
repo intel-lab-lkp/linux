@@ -26,6 +26,11 @@ struct svc_sock {
 	void			(*sk_odata)(struct sock *);
 	void			(*sk_owspace)(struct sock *);
 
+	/* Senders add to sk_send_queue without a lock. Only the
+	 * XPT_SENDING holder drains the queue.
+	 */
+	struct llist_head	sk_send_queue;
+
 	/* private TCP part */
 	/* On-the-wire fragment header: */
 	__be32			sk_marker;
@@ -36,7 +41,7 @@ struct svc_sock {
 	 * received so far in the fragments making up this rpc: */
 	u32			sk_datalen;
 
-	/* For sends (protected by xpt_mutex) */
+	/* For sends (protected by XPT_SENDING) */
 	struct page_frag_cache  sk_frag_cache;
 
 	struct completion	sk_handshake_done;

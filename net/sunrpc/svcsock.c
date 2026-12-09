@@ -1354,23 +1354,55 @@ static int svc_tcp_sendmsg(struct svc_sock *svsk, struct bio_vec *bvec,
 	return sock_sendmsg(svsk->sk_sock, &msg);
 }
 
+/* Lives on the sender's stack. Do not touch it after complete(). */
+struct svc_pending_send {
+	struct llist_node	node;
+	/* NULL for a backchannel Call */
+	struct svc_rqst		*rqstp;
+	struct xdr_buf		*xdr;
+	rpc_fraghdr		marker;
+	unsigned int		msg_flags;
+	ktime_t			*xtime;
+	struct bio_vec		*bvec;
+	int			count;
+	struct completion	done;
+	int			result;
+	bool			combine;
+};
+
 /*
- * @bvec has room for SVC_TCP_MARKER_BVECS + @nr entries. @rqstp is NULL
- * for a backchannel Call, which skips the reply checks for TLS.
+ * Wake one queued sender to take over as combiner. Bounding each
+ * combiner to one batch keeps a sender, in particular an rpciod
+ * worker sending a backchannel Call, from draining the fore
+ * channel's replies for as long as they keep arriving.
  */
-static int svc_tcp_send_bvec(struct svc_sock *svsk, struct svc_rqst *rqstp,
-			     struct bio_vec *bvec, unsigned int nr,
-			     struct xdr_buf *xdr, rpc_fraghdr marker,
-			     unsigned int msg_flags, ktime_t *xtime)
+static bool svc_tcp_send_handoff(struct svc_sock *svsk)
 {
-	struct svc_xprt *xprt = &svsk->sk_xprt;
+	struct svc_pending_send *ps;
+	struct llist_node *node;
+
+	/*
+	 * Only the XPT_SENDING holder removes entries, so the head stays put
+	 * while it is read. Leave it queued so it goes out in arrival order.
+	 */
+	node = READ_ONCE(svsk->sk_send_queue.first);
+	if (!node)
+		return false;
+	ps = container_of(node, struct svc_pending_send, node);
+	ps->combine = true;
+	complete(&ps->done);
+	return true;
+}
+
+/*
+ * Caller holds XPT_SENDING. @rqstp is NULL for a backchannel Call,
+ * which skips the reply checks for TLS. Returns zero when the record
+ * can go out, or -ENOTCONN.
+ */
+static int svc_tcp_send_check(struct svc_xprt *xprt, struct svc_rqst *rqstp)
+{
 	unsigned long xpt_flags;
-	int count, sent;
-	void *buf;
 
-	count = xdr_buf_to_bvec(bvec + SVC_TCP_MARKER_BVECS, nr, xdr);
-
-	mutex_lock(&xprt->xpt_mutex);
 	/* RFC 9289 Section 5.1.1: a plaintext reply does not go out once the
 	 * AUTH_TLS probe starts a handshake, and the connection is dropped.
 	 * Every path that clears XPT_HANDSHAKE sets XPT_TLS_SESSION or
@@ -1379,63 +1411,172 @@ static int svc_tcp_send_bvec(struct svc_sock *svsk, struct svc_rqst *rqstp,
 	 */
 	xpt_flags = READ_ONCE(xprt->xpt_flags);
 	if (xpt_flags & (BIT(XPT_DEAD) | BIT(XPT_CLOSE)))
-		goto out_notconn;
-	if (rqstp) {
-		if (!test_bit(RQ_TLS_SESSION, &rqstp->rq_flags) &&
-		    (xpt_flags & BIT(XPT_TLS_SESSION) ||
-		     (xpt_flags & BIT(XPT_HANDSHAKE) &&
-		      !test_bit(RQ_TLS_PROBE, &rqstp->rq_flags))))
-			goto out_spurious;
-		/* Clear XPT_TLS_PROBE before sending a reply without
-		 * STARTTLS. The client can send plaintext Calls as soon
-		 * as the reply arrives.
-		 */
-		if (test_bit(RQ_TLS_PROBE_RECV, &rqstp->rq_flags) &&
-		    !test_bit(RQ_TLS_PROBE, &rqstp->rq_flags))
-			clear_bit(XPT_TLS_PROBE, &xprt->xpt_flags);
+		return -ENOTCONN;
+	if (!rqstp)
+		return 0;
+	if (!test_bit(RQ_TLS_SESSION, &rqstp->rq_flags) &&
+	    (xpt_flags & BIT(XPT_TLS_SESSION) ||
+	     (xpt_flags & BIT(XPT_HANDSHAKE) &&
+	      !test_bit(RQ_TLS_PROBE, &rqstp->rq_flags)))) {
+		trace_svc_tls_spurious(xprt);
+		svc_xprt_deferred_close(xprt);
+		return -ENOTCONN;
 	}
-	if (xtime)
-		*xtime = ktime_get();
-	sent = count;
-	if (count >= 0) {
-		buf = svc_tcp_set_marker(svsk, bvec, marker,
-					 rpc_task_gfp_mask());
-		/* svc_send() does not retry a reply that fails with -ENOMEM. */
-		if (!buf && !rqstp)
-			goto out_nomem;
-		sent = -ENOMEM;
-		if (buf) {
-			sent = svc_tcp_sendmsg(svsk, bvec, count, xdr->len,
-					       msg_flags);
-			page_frag_free(buf);
-		}
-	}
-	trace_svcsock_tcp_send(xprt, sent);
-	if (sent < 0 || sent != (xdr->len + sizeof(marker)))
-		goto out_close;
-	mutex_unlock(&xprt->xpt_mutex);
-	return sent;
+	/* Clear XPT_TLS_PROBE before sending a reply without
+	 * STARTTLS. The client can send plaintext Calls as soon
+	 * as the reply arrives.
+	 */
+	if (test_bit(RQ_TLS_PROBE_RECV, &rqstp->rq_flags) &&
+	    !test_bit(RQ_TLS_PROBE, &rqstp->rq_flags))
+		clear_bit(XPT_TLS_PROBE, &xprt->xpt_flags);
+	return 0;
+}
 
-out_notconn:
-	mutex_unlock(&xprt->xpt_mutex);
-	return -ENOTCONN;
-out_spurious:
-	trace_svc_tls_spurious(xprt);
-	svc_xprt_deferred_close(xprt);
-	mutex_unlock(&xprt->xpt_mutex);
-	return -ENOTCONN;
-out_nomem:
-	/* Nothing reached the socket, so the record stream is intact. */
-	mutex_unlock(&xprt->xpt_mutex);
-	return -ENOMEM;
-out_close:
-	pr_notice("rpc-srv/tcp: %s: %s %d when sending %zu bytes - shutting down socket\n",
-		  xprt->xpt_server->sv_name,
-		  (sent < 0) ? "got error" : "sent",
-		  sent, xdr->len + sizeof(marker));
-	svc_xprt_deferred_close(xprt);
-	mutex_unlock(&xprt->xpt_mutex);
-	return -EAGAIN;
+/*
+ * svc_tcp_combine_sends - Process batched send requests
+ * @svsk: the socket to send on
+ * @xprt: @svsk's transport, marked for close when a send fails
+ * @self: the caller's own entry
+ *
+ * Caller holds XPT_SENDING. Every sender taken off sk_send_queue is completed
+ * before return, even after a send fails. @self is not completed.
+ */
+static void svc_tcp_combine_sends(struct svc_sock *svsk, struct svc_xprt *xprt,
+				  struct svc_pending_send *self)
+{
+	/* The allocating thread decides what reclaim is safe. */
+	gfp_t gfp = rpc_task_gfp_mask();
+	struct llist_node *pending, *node, *next;
+	struct svc_pending_send *ps;
+	bool transport_dead = false;
+	void *buf;
+	int sent;
+
+	/*
+	 * Send in arrival order, since a backchannel Call can refer to a reply
+	 * queued ahead of it.
+	 */
+	pending = llist_reverse_order(llist_del_all(&svsk->sk_send_queue));
+	if (!pending)
+		return;
+
+	for (node = pending; node; node = next) {
+		size_t expected;
+
+		next = node->next;
+		ps = container_of(node, struct svc_pending_send, node);
+
+		if (transport_dead || svc_tcp_send_check(xprt, ps->rqstp)) {
+			transport_dead = true;
+			ps->result = -ENOTCONN;
+			if (ps != self)
+				complete(&ps->done);
+			continue;
+		}
+
+		if (ps->xtime)
+			*ps->xtime = ktime_get();
+		sent = ps->count;
+		if (sent >= 0) {
+			buf = svc_tcp_set_marker(svsk, ps->bvec, ps->marker,
+						 gfp);
+			/* svc_send() does not retry a reply that fails
+			 * with -ENOMEM.
+			 */
+			if (!buf && !ps->rqstp) {
+				/* Nothing reached the socket, so the record
+				 * stream is intact.
+				 */
+				ps->result = -ENOMEM;
+				if (ps != self)
+					complete(&ps->done);
+				continue;
+			}
+			sent = -ENOMEM;
+			if (buf) {
+				sent = svc_tcp_sendmsg(svsk, ps->bvec,
+						       ps->count, ps->xdr->len,
+						       ps->msg_flags);
+				page_frag_free(buf);
+			}
+		}
+		trace_svcsock_tcp_send(xprt, sent);
+
+		expected = ps->xdr->len + sizeof(ps->marker);
+		if (sent == expected) {
+			ps->result = sent;
+		} else {
+			pr_notice("rpc-srv/tcp: %s: %s (%d of %zu bytes) - shutting down socket\n",
+				  xprt->xpt_server->sv_name,
+				  sent < 0 ? "send error" : "short send",
+				  sent, expected);
+			svc_xprt_deferred_close(xprt);
+			transport_dead = true;
+			ps->result = -EAGAIN;
+		}
+
+		if (ps != self)
+			complete(&ps->done);
+	}
+}
+
+/*
+ * @bvec has room for SVC_TCP_MARKER_BVECS + @nr entries. @rqstp is NULL
+ * for a backchannel Call.
+ */
+static int svc_tcp_send_bvec(struct svc_sock *svsk, struct svc_rqst *rqstp,
+			     struct bio_vec *bvec, unsigned int nr,
+			     struct xdr_buf *xdr, rpc_fraghdr marker,
+			     unsigned int msg_flags, ktime_t *xtime)
+{
+	struct svc_xprt *xprt = &svsk->sk_xprt;
+	struct svc_pending_send ps = {
+		.rqstp = rqstp,
+		.xdr = xdr,
+		.marker = marker,
+		.msg_flags = msg_flags,
+		.xtime = xtime,
+		.bvec = bvec,
+	};
+
+	ps.count = xdr_buf_to_bvec(bvec + SVC_TCP_MARKER_BVECS, nr, xdr);
+	init_completion(&ps.done);
+
+	llist_add(&ps.node, &svsk->sk_send_queue);
+
+	/*
+	 * When XPT_SENDING is already set, the combiner either sends
+	 * this entry or hands the queue over to this thread. The bit
+	 * stays set across a handoff.
+	 */
+	if (test_and_set_bit(XPT_SENDING, &xprt->xpt_flags)) {
+		wait_for_completion(&ps.done);
+		if (!ps.combine)
+			return ps.result;
+	}
+
+	svc_tcp_combine_sends(svsk, xprt, &ps);
+
+	do {
+		if (svc_tcp_send_handoff(svsk))
+			return ps.result;
+
+		/*
+		 * Release: the thread whose test_and_set_bit() takes
+		 * XPT_SENDING next sees this batch's socket state.
+		 */
+		clear_bit_unlock(XPT_SENDING, &xprt->xpt_flags);
+		/*
+		 * Pairs with llist_add() then test_and_set_bit() above.
+		 * Without the full barrier an enqueuer can see the bit
+		 * still set while this thread sees an empty queue, and
+		 * the entry is never sent.
+		 */
+		smp_mb__after_atomic();
+	} while (!llist_empty(&svsk->sk_send_queue) &&
+		 !test_and_set_bit(XPT_SENDING, &xprt->xpt_flags));
+
+	return ps.result;
 }
 
 /**
@@ -1449,7 +1590,8 @@ out_close:
  * @xtime: where to record the time of the socket write, or NULL
  *
  * The record is written whole; records from other senders on @xprt
- * do not interleave with it.
+ * do not interleave with it. The calling thread can send records
+ * other threads have queued before returning.
  *
  * Context: Process context. May sleep.
  * Return: the number of bytes sent, or a negative errno.
