@@ -956,13 +956,13 @@ static int pm860x_battery_probe(struct platform_device *pdev)
 		return PTR_ERR(info->battery);
 	info->battery->dev.parent = &pdev->dev;
 
-	ret = devm_request_threaded_irq(chip->dev, info->irq_cc, NULL,
+	ret = devm_request_threaded_irq(info->dev, info->irq_cc, NULL,
 					pm860x_coulomb_handler, IRQF_ONESHOT,
 					"coulomb", info);
 	if (ret < 0)
 		return ret;
 
-	ret = devm_request_threaded_irq(chip->dev, info->irq_batt, NULL,
+	ret = devm_request_threaded_irq(info->dev, info->irq_batt, NULL,
 					pm860x_batt_handler,
 					IRQF_ONESHOT, "battery", info);
 	if (ret < 0)

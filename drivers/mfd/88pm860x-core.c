@@ -616,15 +616,22 @@ static int device_irq_init(struct pm860x_chip *chip,
 	if (pdata && pdata->irq_base)
 		irq_base = pdata->irq_base;
 	nr_irqs = ARRAY_SIZE(pm860x_irqs);
-	chip->irq_base = irq_alloc_descs(irq_base, 0, nr_irqs, 0);
+	chip->irq_base = irq_alloc_descs(irq_base, 1, nr_irqs, 0);
 	if (chip->irq_base < 0) {
 		dev_err(&i2c->dev, "Failed to allocate interrupts, ret:%d\n",
 			chip->irq_base);
 		ret = -EBUSY;
 		goto out;
 	}
-	irq_domain_create_legacy(dev_fwnode(&i2c->dev), nr_irqs, chip->irq_base, 0,
-				 &pm860x_irq_domain_ops, chip);
+
+	chip->irq_domain = irq_domain_create_legacy(dev_fwnode(&i2c->dev), nr_irqs,
+						    chip->irq_base, 0,
+						    &pm860x_irq_domain_ops, chip);
+	if (!chip->irq_domain) {
+		irq_free_descs(chip->irq_base, nr_irqs);
+		return -ENOMEM;
+	}
+
 	chip->core_irq = i2c->irq;
 	if (!chip->core_irq)
 		goto out;
@@ -1080,8 +1087,17 @@ static int pm860x_device_init(struct pm860x_chip *chip,
 
 static void pm860x_device_exit(struct pm860x_chip *chip)
 {
+	unsigned int i;
+
 	device_irq_exit(chip);
 	mfd_remove_devices(chip->dev);
+
+	if (!chip->irq_domain)
+		return;
+
+	for (i = 0; i < ARRAY_SIZE(pm860x_irqs); i++)
+		irq_dispose_mapping(irq_find_mapping(chip->irq_domain, i));
+	irq_domain_remove(chip->irq_domain);
 }
 
 static int verify_addr(struct i2c_client *i2c)
