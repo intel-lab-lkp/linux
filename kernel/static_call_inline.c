@@ -41,7 +41,7 @@ static void static_call_unlock(void)
 	mutex_unlock(&static_call_mutex);
 }
 
-static inline void *static_call_addr(struct static_call_site *site)
+static inline void *static_call_addr(const struct static_call_site *site)
 {
 	return (void *)((long)site->addr + (long)&site->addr);
 }
@@ -84,6 +84,12 @@ static int static_call_site_cmp(const void *_a, const void *_b)
 		return -1;
 
 	if (key_a > key_b)
+		return 1;
+
+	if (static_call_addr(a) < static_call_addr(b))
+		return -1;
+
+	if (static_call_addr(a) > static_call_addr(b))
 		return 1;
 
 	return 0;
@@ -159,6 +165,8 @@ void __static_call_update(struct static_call_key *key, void *tramp, void *func)
 		.sites = static_call_key_sites(key),
 	};
 
+	arch_static_call_transform_begin();
+
 	for (site_mod = &first; site_mod; site_mod = site_mod->next) {
 		bool init = system_state < SYSTEM_RUNNING;
 		struct module *mod = site_mod->mod;
@@ -206,10 +214,12 @@ void __static_call_update(struct static_call_key *key, void *tramp, void *func)
 				continue;
 			}
 
-			arch_static_call_transform(site_addr, tramp, func,
-						   static_call_is_tail(site));
+			arch_static_call_transform_queue(site_addr, tramp, func,
+							 static_call_is_tail(site));
 		}
 	}
+
+	arch_static_call_transform_end();
 
 done:
 	static_call_unlock();

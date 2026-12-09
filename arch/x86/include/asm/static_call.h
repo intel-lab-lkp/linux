@@ -31,6 +31,8 @@
  * 3 byte signature identifying static call trampolines. Also see tramp_ud[]
  * and __static_call_fixup().
  */
+#define HAVE_STATIC_CALL_BATCH
+
 #define __ARCH_DEFINE_STATIC_CALL_TRAMP(name, insns)			\
 	asm(".pushsection .static_call.text, \"ax\"		\n"	\
 	    ".align 4						\n"	\

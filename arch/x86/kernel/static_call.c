@@ -73,7 +73,7 @@ asm (".global __static_call_return\n\t"
      ".size __static_call_return, . - __static_call_return \n\t");
 
 static void __ref __static_call_transform(void *insn, enum insn_type type,
-					  void *func, bool modinit)
+					  void *func, bool modinit, bool queue)
 {
 	const void *emulate = NULL;
 	int size = CALL_INSN_SIZE;
@@ -139,7 +139,10 @@ static void __ref __static_call_transform(void *insn, enum insn_type type,
 	if (system_state == SYSTEM_BOOTING || modinit)
 		return text_poke_early(insn, code, size);
 
-	smp_text_poke_single(insn, code, size, emulate);
+	if (queue)
+		smp_text_poke_batch_add(insn, code, size, emulate);
+	else
+		smp_text_poke_single(insn, code, size, emulate);
 }
 
 static void __static_call_validate(u8 *insn, bool tail, bool tramp)
@@ -196,17 +199,42 @@ void arch_static_call_transform(void *site, void *tramp, void *func, bool tail)
 
 	if (tramp && !site) {
 		__static_call_validate(tramp, true, true);
-		__static_call_transform(tramp, __sc_insn(!func, true), func, false);
+		__static_call_transform(tramp, __sc_insn(!func, true), func,
+					false, false);
 	}
 
 	if (IS_ENABLED(CONFIG_HAVE_STATIC_CALL_INLINE) && site) {
 		__static_call_validate(site, tail, false);
-		__static_call_transform(site, __sc_insn(!func, tail), func, false);
+		__static_call_transform(site, __sc_insn(!func, tail), func,
+					false, false);
 	}
 
 	mutex_unlock(&text_mutex);
 }
 EXPORT_SYMBOL_GPL(arch_static_call_transform);
+
+void arch_static_call_transform_begin(void)
+{
+	mutex_lock(&text_mutex);
+}
+
+void arch_static_call_transform_queue(void *site, void *tramp, void *func,
+				      bool tail)
+{
+	lockdep_assert_held(&text_mutex);
+
+	if (IS_ENABLED(CONFIG_HAVE_STATIC_CALL_INLINE) && site) {
+		__static_call_validate(site, tail, false);
+		__static_call_transform(site, __sc_insn(!func, tail), func,
+					false, true);
+	}
+}
+
+void arch_static_call_transform_end(void)
+{
+	smp_text_poke_batch_finish();
+	mutex_unlock(&text_mutex);
+}
 
 noinstr void __static_call_update_early(void *tramp, void *func)
 {
@@ -250,7 +278,7 @@ bool __static_call_fixup(void *tramp, u8 op, void *dest)
 
 	mutex_lock(&text_mutex);
 	if (op == RET_INSN_OPCODE || dest == &__x86_return_thunk)
-		__static_call_transform(tramp, RET, NULL, true);
+		__static_call_transform(tramp, RET, NULL, true, false);
 	mutex_unlock(&text_mutex);
 
 	return true;
