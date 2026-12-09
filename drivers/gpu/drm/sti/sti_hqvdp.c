@@ -11,6 +11,7 @@
 #include <linux/io.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/overflow.h>
 #include <linux/reset.h>
 #include <linux/seq_file.h>
 
@@ -737,15 +738,28 @@ static bool sti_hqvdp_check_hw_scaling(struct sti_hqvdp *hqvdp,
 				       int src_w, int src_h,
 				       int dst_w, int dst_h)
 {
-	unsigned long lfw;
+	u64 budget, width_load, scaled;
 	unsigned int inv_zy;
 
-	lfw = mode->htotal * (clk_get_rate(hqvdp->clk) / 1000000);
-	lfw /= max(src_w, dst_w) * mode->clock / 1000;
+	if (src_w <= 0 || dst_w <= 0 || dst_h <= 0)
+		return false;
+
+	/*
+	 * The original int expression max(src_w, dst_w) * mode->clock can
+	 * overflow (undefined behaviour) for a huge crtc_w and wrap to a zero
+	 * divisor.  Keep the same "/ 1000" truncation, but in 64 bits, and
+	 * compare by multiplication so no division by width_load is needed.
+	 * A zero width_load means an unlimited LFW, which correctly passes.
+	 */
+	width_load = div_u64(mul_u32_u32(max(src_w, dst_w), mode->clock), 1000);
+	budget = (u64)mode->htotal * (clk_get_rate(hqvdp->clk) / 1000000);
 
 	inv_zy = DIV_ROUND_UP(src_h, dst_h);
 
-	return inv_zy <= lfw;
+	if (check_mul_overflow((u64)inv_zy, width_load, &scaled))
+		return false;
+
+	return scaled <= budget;
 }
 
 /**
