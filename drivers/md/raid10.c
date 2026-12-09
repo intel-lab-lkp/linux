@@ -110,7 +110,10 @@ static inline int calc_r10bio_size(unsigned int raid_disks)
 
 static mempool_t *create_r10bio_pool(unsigned int raid_disks)
 {
-	int size = calc_r10bio_size(raid_disks);
+	size_t size = offsetof(struct r10bio, devs[raid_disks]);
+
+	if (size > KMALLOC_MAX_SIZE)
+		return NULL;
 
 	return mempool_create_kmalloc_pool(NR_RAID_BIOS, size);
 }
