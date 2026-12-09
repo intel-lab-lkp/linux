@@ -388,15 +388,46 @@ static void dwxgmac2_flow_ctrl(struct mac_device_info *hw, unsigned int duplex,
 
 	if (fc & FLOW_RX)
 		writel(XGMAC_RFE, ioaddr + XGMAC_RX_FLOW_CTRL);
-	if (fc & FLOW_TX) {
-		for (i = 0; i < tx_cnt; i++) {
-			u32 value = XGMAC_TFE;
+	else
+		writel(0, ioaddr + XGMAC_RX_FLOW_CTRL);
+
+	for (i = 0; i < tx_cnt; i++) {
+		u32 value = 0;
+
+		if (fc & FLOW_TX) {
+			value = XGMAC_TFE;
 
 			if (duplex)
 				value |= FIELD_PREP(XGMAC_PT, pause_time);
-
-			writel(value, ioaddr + XGMAC_Qx_TX_FLOW_CTRL(i));
 		}
+
+		writel(value, ioaddr + XGMAC_Qx_TX_FLOW_CTRL(i));
+	}
+}
+
+static void dwxgmac2_pfc_ctrl(struct mac_device_info *hw, u32 armed,
+			      u32 pause_time, unsigned int duplex)
+{
+	void __iomem *ioaddr = hw->pcsr;
+	u32 value;
+	u8 i;
+
+	/* Enter the PFC mode: the RFE bit flow_ctrl programmed is
+	 * preserved
+	 */
+	writel(XGMAC_RFE | XGMAC_PFCE, ioaddr + XGMAC_RX_FLOW_CTRL);
+
+	for (i = 0; i < IEEE_8021Q_MAX_PRIORITIES; i++) {
+		value = 0;
+
+		if (armed & BIT(i)) {
+			value = XGMAC_TFE;
+
+			if (duplex)
+				value |= FIELD_PREP(XGMAC_PT, pause_time);
+		}
+
+		writel(value, ioaddr + XGMAC_Qx_TX_FLOW_CTRL(i));
 	}
 }
 
@@ -1464,6 +1495,7 @@ const struct stmmac_ops dwxgmac210_ops = {
 	.prog_mtl_rx_algorithms = dwxgmac2_prog_mtl_rx_algorithms,
 	.prog_mtl_tx_algorithms = dwxgmac2_prog_mtl_tx_algorithms,
 	.prog_mtl_tx_ets_mask = dwxgmac2_prog_mtl_tx_ets_mask,
+	.pfc_ctrl = dwxgmac2_pfc_ctrl,
 	.set_mtl_tx_queue_weight = dwxgmac2_set_mtl_tx_queue_weight,
 	.map_mtl_to_dma = dwxgmac2_map_mtl_to_dma,
 	.config_cbs = dwxgmac2_config_cbs,
@@ -1519,6 +1551,7 @@ const struct stmmac_ops dwxlgmac2_ops = {
 	.prog_mtl_rx_algorithms = dwxgmac2_prog_mtl_rx_algorithms,
 	.prog_mtl_tx_algorithms = dwxgmac2_prog_mtl_tx_algorithms,
 	.prog_mtl_tx_ets_mask = dwxgmac2_prog_mtl_tx_ets_mask,
+	.pfc_ctrl = dwxgmac2_pfc_ctrl,
 	.set_mtl_tx_queue_weight = dwxgmac2_set_mtl_tx_queue_weight,
 	.map_mtl_to_dma = dwxgmac2_map_mtl_to_dma,
 	.config_cbs = dwxgmac2_config_cbs,

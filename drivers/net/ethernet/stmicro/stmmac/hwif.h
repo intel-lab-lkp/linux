@@ -340,6 +340,9 @@ struct stmmac_ops {
 	void (*prog_mtl_rx_algorithms)(struct mac_device_info *hw, u32 rx_alg);
 	/* Program TX Algorithms */
 	void (*prog_mtl_tx_algorithms)(struct mac_device_info *hw, u32 tx_alg);
+	/* Program priority-based flow control */
+	void (*pfc_ctrl)(struct mac_device_info *hw, u32 armed,
+			 u32 pause_time, unsigned int duplex);
 	/* Program the MTL TX ETS status (a set bit in the mask selects ETS) */
 	void (*prog_mtl_tx_ets_mask)(struct mac_device_info *hw, u32 mask);
 	/* Set MTL TX queues weight */
@@ -445,6 +448,8 @@ struct stmmac_ops {
 	stmmac_do_void_callback(__priv, mac, prog_mtl_rx_algorithms, __args)
 #define stmmac_prog_mtl_tx_algorithms(__priv, __args...) \
 	stmmac_do_void_callback(__priv, mac, prog_mtl_tx_algorithms, __args)
+#define stmmac_pfc_ctrl(__priv, __args...) \
+	stmmac_do_void_callback(__priv, mac, pfc_ctrl, __args)
 #define stmmac_prog_mtl_tx_ets_mask(__priv, __args...) \
 	stmmac_do_void_callback(__priv, mac, prog_mtl_tx_ets_mask, __args)
 #define stmmac_set_mtl_tx_queue_weight(__priv, __args...) \

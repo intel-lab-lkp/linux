@@ -93,6 +93,7 @@
 #define XGMAC_TFE			BIT(1)
 #define XGMAC_RX_FLOW_CTRL		0x00000090
 #define XGMAC_RFE			BIT(0)
+#define XGMAC_PFCE			BIT(8)
 #define XGMAC_PMT			0x000000c0
 #define XGMAC_GLBLUCAST			BIT(9)
 #define XGMAC_RWKPKTEN			BIT(2)

@@ -291,7 +291,14 @@ struct stmmac_priv {
 	/* Generic channel for NAPI */
 	struct stmmac_channel channel[STMMAC_CH_MAX];
 
-	unsigned int pause_time;
+	struct {
+		bool tx_pause;
+		bool rx_pause;
+		bool duplex;
+		u32 pfc_en;
+		unsigned int pause_time;
+	} pause;
+
 	struct mii_bus *mii;
 
 	struct stmmac_pcs *integrated_pcs;
@@ -451,6 +458,7 @@ static inline bool stmmac_xdp_is_enabled(struct stmmac_priv *priv)
 void stmmac_configure_cbs(struct stmmac_priv *priv);
 void stmmac_mac_config_rx_queues_prio(struct stmmac_priv *priv, u32 prio);
 void stmmac_mac_reinit_tx_queues_prio(struct stmmac_priv *priv);
+void stmmac_mac_config_flow_ctrl(struct stmmac_priv *priv);
 #ifdef CONFIG_DCB
 void stmmac_dcb_register(struct stmmac_priv *priv);
 void stmmac_dcb_update_netdev(struct stmmac_priv *priv);

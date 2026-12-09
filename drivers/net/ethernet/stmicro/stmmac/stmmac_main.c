@@ -1014,19 +1014,31 @@ static int stmmac_legacy_serdes_power_up(struct stmmac_priv *priv)
 }
 
 /**
- *  stmmac_mac_flow_ctrl - Configure flow control in all queues
+ *  stmmac_mac_config_flow_ctrl - Configure flow control in all queues
  *  @priv: driver private structure
- *  @duplex: duplex passed to the next function
- *  @flow_ctrl: desired flow control modes
  *  Description: It is used for configuring the flow control in all queues
  */
-static void stmmac_mac_flow_ctrl(struct stmmac_priv *priv, u32 duplex,
-				 unsigned int flow_ctrl)
+void stmmac_mac_config_flow_ctrl(struct stmmac_priv *priv)
 {
-	u8 tx_cnt = priv->plat->tx_queues_to_use;
+	unsigned int flow_ctrl;
 
-	stmmac_flow_ctrl(priv, priv->hw, duplex, flow_ctrl, priv->pause_time,
-			 tx_cnt);
+	if (priv->pause.pfc_en) {
+		stmmac_pfc_ctrl(priv, priv->hw, priv->pause.pfc_en,
+				priv->pause.pause_time, priv->pause.duplex);
+		return;
+	}
+
+	if (priv->pause.rx_pause && priv->pause.tx_pause)
+		flow_ctrl = FLOW_AUTO;
+	else if (priv->pause.rx_pause)
+		flow_ctrl = FLOW_RX;
+	else if (priv->pause.tx_pause)
+		flow_ctrl = FLOW_TX;
+	else
+		flow_ctrl = FLOW_OFF;
+
+	stmmac_flow_ctrl(priv, priv->hw, priv->pause.duplex, flow_ctrl,
+			 priv->pause.pause_time, priv->plat->tx_queues_to_use);
 }
 
 static unsigned long stmmac_mac_get_caps(struct phylink_config *config,
@@ -1106,7 +1118,6 @@ static void stmmac_mac_link_up(struct phylink_config *config,
 			       bool tx_pause, bool rx_pause)
 {
 	struct stmmac_priv *priv = netdev_priv(to_net_dev(config->dev));
-	unsigned int flow_ctrl;
 	u32 old_ctrl, ctrl;
 	int ret;
 
@@ -1166,17 +1177,10 @@ static void stmmac_mac_link_up(struct phylink_config *config,
 	else
 		ctrl |= priv->hw->link.duplex;
 
-	/* Flow Control operation */
-	if (rx_pause && tx_pause)
-		flow_ctrl = FLOW_AUTO;
-	else if (rx_pause && !tx_pause)
-		flow_ctrl = FLOW_RX;
-	else if (!rx_pause && tx_pause)
-		flow_ctrl = FLOW_TX;
-	else
-		flow_ctrl = FLOW_OFF;
-
-	stmmac_mac_flow_ctrl(priv, duplex, flow_ctrl);
+	priv->pause.tx_pause = tx_pause;
+	priv->pause.rx_pause = rx_pause;
+	priv->pause.duplex = duplex;
+	stmmac_mac_config_flow_ctrl(priv);
 
 	if (ctrl != old_ctrl)
 		writel(ctrl, priv->ioaddr + MAC_CTRL_REG);
@@ -7994,6 +7998,12 @@ int stmmac_reinit_queues(struct net_device *dev, u8 rx_cnt, u8 tx_cnt)
 	if (priv->est && priv->est->enable)
 		return -EBUSY;
 
+	/* The pause engine is armed: the re-initialization would strand
+	 * the armed priorities.
+	 */
+	if (priv->pause.pfc_en)
+		return -EBUSY;
+
 	if (netif_running(dev))
 		stmmac_release(dev);
 
@@ -8238,7 +8248,7 @@ static int __stmmac_dvr_probe(struct device *device,
 		return -ENOMEM;
 
 	stmmac_set_ethtool_ops(ndev);
-	priv->pause_time = pause;
+	priv->pause.pause_time = pause;
 	priv->plat = plat_dat;
 	priv->ioaddr = res->addr;
 	priv->dev->base_addr = (unsigned long)res->addr;

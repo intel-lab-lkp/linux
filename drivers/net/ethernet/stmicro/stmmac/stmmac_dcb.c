@@ -203,6 +203,7 @@ static int stmmac_ieee_setets(struct net_device *ndev, struct ieee_ets *ets)
 	stmmac_mac_reinit_tx_queues_prio(priv);
 	stmmac_mac_config_rx_queues_prio(priv, -1);
 	stmmac_fpe_map_preemption_class(priv, ndev, NULL, 0);
+	stmmac_mac_config_flow_ctrl(priv);
 
 	return 0;
 
@@ -244,9 +245,37 @@ static int stmmac_ieee_getets(struct net_device *ndev, struct ieee_ets *ets)
 	return 0;
 }
 
+static int stmmac_ieee_setpfc(struct net_device *ndev, struct ieee_pfc *pfc)
+{
+	struct stmmac_priv *priv = netdev_priv(ndev);
+
+	/* The PFC mode bit and the per-priority arming are XGMAC hardware */
+	if (!priv->hw->mac->pfc_ctrl)
+		return -EOPNOTSUPP;
+
+	priv->pause.pfc_en = pfc->pfc_en;
+	stmmac_mac_config_flow_ctrl(priv);
+
+	return 0;
+}
+
+static int stmmac_ieee_getpfc(struct net_device *ndev, struct ieee_pfc *pfc)
+{
+	struct stmmac_priv *priv = netdev_priv(ndev);
+
+	/* The capacity is the constant TC capacity, not state */
+	pfc->pfc_cap = min_t(u8, priv->plat->tx_queues_to_use,
+			     priv->plat->rx_queues_to_use);
+	pfc->pfc_en = priv->pause.pfc_en;
+
+	return 0;
+}
+
 static const struct dcbnl_rtnl_ops stmmac_dcbnl_ops = {
 	.ieee_setets = stmmac_ieee_setets,
 	.ieee_getets = stmmac_ieee_getets,
+	.ieee_setpfc = stmmac_ieee_setpfc,
+	.ieee_getpfc = stmmac_ieee_getpfc,
 };
 
 void stmmac_dcb_register(struct stmmac_priv *priv)
