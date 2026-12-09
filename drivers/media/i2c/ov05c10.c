@@ -462,8 +462,11 @@ static int ov05c10_init_controls(struct ov05c10 *ov05c10)
 
 	v4l2_ctrl_new_fwnode_properties(ctrl_hdlr, &ov05c10_ctrl_ops, &props);
 
-	if (ctrl_hdlr->error)
-		return ctrl_hdlr->error;
+	if (ctrl_hdlr->error) {
+		ret = ctrl_hdlr->error;
+		v4l2_ctrl_handler_free(ctrl_hdlr);
+		return ret;
+	}
 
 	link_freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 	ov05c10->hblank->flags |= V4L2_CTRL_FLAG_READ_ONLY;
