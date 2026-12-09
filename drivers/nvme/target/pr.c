@@ -105,6 +105,12 @@ void nvmet_execute_get_log_page_resv(struct nvmet_req *req)
 		return;
 	}
 
+	if (req->transfer_len < sizeof(log)) {
+		req->error_loc = offsetof(struct nvme_common_command, dptr);
+		nvmet_req_complete(req, NVME_SC_SGL_INVALID_DATA | NVME_STATUS_DNR);
+		return;
+	}
+
 	mutex_lock(&log_mgr->lock);
 	if (!kfifo_get(&log_mgr->log_queue, &log))
 		goto out;
