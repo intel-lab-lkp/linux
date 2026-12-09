@@ -328,6 +328,12 @@ int arch_decode_instruction(struct objtool_file *file, const struct section *sec
 	insn->type = INSN_OTHER;
 	insn->immediate = 0;
 
+	if (!find_func_containing((struct section *)sec, offset) &&
+	    find_func_by_offset((struct section *)sec, offset + LOONGARCH_INSN_SIZE)) {
+		insn->type = INSN_NOP;
+		return 0;
+	}
+
 	inst = *(union loongarch_instruction *)(sec->data->d_buf + offset);
 
 	if (decode_insn_reg0i26_fomat(inst, insn))
