@@ -4630,6 +4630,7 @@ void ieee80211_mgd_reset_ap_state(struct ieee80211_sub_if_data *sdata)
 
 	memset(&ifmgd->ttlm_info, 0, sizeof(ifmgd->ttlm_info));
 	wiphy_hrtimer_work_cancel(wiphy, &ifmgd->ttlm_work);
+	wiphy_hrtimer_work_cancel(wiphy, &ifmgd->ttlm_end_work);
 
 	memset(&sdata->vif.neg_ttlm, 0, sizeof(sdata->vif.neg_ttlm));
 	wiphy_delayed_work_cancel(wiphy, &ifmgd->neg_ttlm_timeout_work);
@@ -8071,6 +8072,45 @@ static void ieee80211_tid_to_link_map_work(struct wiphy *wiphy,
 
 	sdata->u.mgd.ttlm_info.active = true;
 	sdata->u.mgd.ttlm_info.switch_time = 0;
+
+	/* The mapping ends at switch time + expected duration. This work runs
+	 * IEEE80211_ADV_TTLM_SAFETY_BUFFER before the switch time, so add that
+	 * back, plus the same again as slack: ending late is harmless (a beacon
+	 * without the element still ends it earlier), ending early would leave
+	 * the AP's mapping and ours out of sync.
+	 */
+	if (sdata->u.mgd.ttlm_info.duration) {
+		u64 usec = ieee80211_tu_to_usec(sdata->u.mgd.ttlm_info.duration) +
+			   2 * IEEE80211_ADV_TTLM_SAFETY_BUFFER;
+
+		wiphy_hrtimer_work_queue(sdata->local->hw.wiphy,
+					 &sdata->u.mgd.ttlm_end_work,
+					 us_to_ktime(usec));
+	}
+}
+
+/* Expected duration of the advertised TTLM elapsed: go back to the default
+ * mapping (all TIDs on all setup links), as for a beacon without a TTLM
+ * element. Needed because the beacons may not reach us, e.g. while the
+ * firmware filters them.
+ */
+static void ieee80211_adv_ttlm_end_work(struct wiphy *wiphy,
+					struct wiphy_work *work)
+{
+	struct ieee80211_sub_if_data *sdata =
+		container_of(work, struct ieee80211_sub_if_data,
+			     u.mgd.ttlm_end_work.work);
+
+	if (!sdata->u.mgd.ttlm_info.active)
+		return;
+
+	sdata_info(sdata, "advertised TTLM expired, restoring default mapping\n");
+	memset(&sdata->u.mgd.ttlm_info, 0, sizeof(sdata->u.mgd.ttlm_info));
+	if (ieee80211_vif_set_links(sdata, sdata->vif.valid_links, 0)) {
+		sdata_info(sdata, "Failed setting valid/dormant links\n");
+		return;
+	}
+	ieee80211_vif_cfg_change_notify(sdata, BSS_CHANGED_MLD_VALID_LINKS);
 }
 
 static bool ieee80211_process_adv_ttlm(struct ieee80211_sub_if_data *sdata,
@@ -8091,6 +8131,8 @@ static bool ieee80211_process_adv_ttlm(struct ieee80211_sub_if_data *sdata,
 			wiphy_hrtimer_work_cancel(sdata->local->hw.wiphy,
 						  &sdata->u.mgd.ttlm_work);
 		} else if (sdata->u.mgd.ttlm_info.active) {
+			wiphy_hrtimer_work_cancel(sdata->local->hw.wiphy,
+						  &sdata->u.mgd.ttlm_end_work);
 			/* if no TID-to-link element, set to default mapping in
 			 * which all TIDs are mapped to all setup links
 			 */
@@ -10082,6 +10124,8 @@ void ieee80211_sta_setup_sdata(struct ieee80211_sub_if_data *sdata)
 				ieee80211_sta_handle_tspec_ac_params_wk);
 	wiphy_hrtimer_work_init(&ifmgd->ttlm_work,
 				ieee80211_tid_to_link_map_work);
+	wiphy_hrtimer_work_init(&ifmgd->ttlm_end_work,
+				ieee80211_adv_ttlm_end_work);
 	wiphy_delayed_work_init(&ifmgd->neg_ttlm_timeout_work,
 				ieee80211_neg_ttlm_timeout_work);
 	wiphy_work_init(&ifmgd->teardown_ttlm_work,

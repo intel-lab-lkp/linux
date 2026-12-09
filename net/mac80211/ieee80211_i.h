@@ -640,6 +640,10 @@ struct ieee80211_if_managed {
 
 	/* TID-to-link mapping support */
 	struct wiphy_hrtimer_work ttlm_work;
+	/* ends an advertised TTLM at switch time + expected duration, in case
+	 * the beacon announcing the default mapping is never received
+	 */
+	struct wiphy_hrtimer_work ttlm_end_work;
 	struct ieee80211_adv_ttlm_info ttlm_info;
 	struct wiphy_work teardown_ttlm_work;
 
