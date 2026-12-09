@@ -6806,6 +6806,29 @@ static __be32 nfsd4_map_status(__be32 status, u32 minor)
 	return status;
 }
 
+static void nfsd4_update_next_page(struct nfsd4_compoundres *resp,
+				   __be32 status)
+{
+	struct svc_rqst *rqstp = resp->rqstp;
+	struct xdr_buf *buf = resp->xdr->buf;
+	struct page **next_page;
+
+	/*
+	 * The xdr_stream primitives don't manage rq_next_page. XDR padding can
+	 * carry page_base + page_len past rq_page_end.
+	 */
+	next_page = buf->pages +
+		DIV_ROUND_UP(buf->page_base + buf->page_len, PAGE_SIZE);
+	next_page = min(next_page, rqstp->rq_page_end);
+	/*
+	 * A failed splice read leaves page cache pages in rq_respages
+	 * above the truncated payload. Keep them below rq_next_page so
+	 * that svc_rqst_release_pages() releases them.
+	 */
+	if (!status || next_page > rqstp->rq_next_page)
+		rqstp->rq_next_page = next_page;
+}
+
 void
 nfsd4_encode_operation(struct nfsd4_compoundres *resp, struct nfsd4_op *op)
 {
@@ -6814,7 +6837,6 @@ nfsd4_encode_operation(struct nfsd4_compoundres *resp, struct nfsd4_op *op)
 	struct svc_rqst *rqstp = resp->rqstp;
 	const struct nfsd4_operation *opdesc = op->opdesc;
 	unsigned int op_status_offset;
-	struct page **next_page;
 	nfsd4_enc encoder;
 	__be32 nfserr;
 	bool overflow;
@@ -6909,43 +6931,31 @@ status:
 	write_bytes_to_xdr_buf(xdr->buf, op_status_offset,
 			       &op->status, XDR_UNIT);
 release:
-	/*
-	 * Account for pages consumed while encoding this operation. The
-	 * xdr_stream primitives don't manage rq_next_page. XDR padding can
-	 * carry page_base + page_len past rq_page_end.
-	 */
-	next_page = xdr->buf->pages +
-		DIV_ROUND_UP(xdr->buf->page_base + xdr->buf->page_len,
-			     PAGE_SIZE);
-	next_page = min(next_page, rqstp->rq_page_end);
-	/*
-	 * A failed splice read leaves page cache pages in rq_respages
-	 * above the truncated payload. Keep them below rq_next_page so
-	 * that svc_rqst_release_pages() releases them.
-	 */
-	if (!op->status || next_page > rqstp->rq_next_page)
-		rqstp->rq_next_page = next_page;
+	nfsd4_update_next_page(resp, op->status);
 }
 
 /**
  * nfsd4_encode_replay - encode a result stored in the stateowner reply cache
- * @xdr: send buffer's XDR stream
+ * @resp: COMPOUND response being encoded
  * @op: operation being replayed
  *
  * @op->replay->rp_buf contains the previously-sent already-encoded result.
  */
-void nfsd4_encode_replay(struct xdr_stream *xdr, struct nfsd4_op *op)
+void nfsd4_encode_replay(struct nfsd4_compoundres *resp, struct nfsd4_op *op)
 {
+	struct xdr_stream *xdr = resp->xdr;
 	struct nfs4_replay *rp = op->replay;
 
 	trace_nfsd_stateowner_replay(op->opnum, rp);
 
 	if (xdr_stream_encode_u32(xdr, op->opnum) != XDR_UNIT)
-		return;
+		goto out;
 	if (xdr_stream_encode_be32(xdr, rp->rp_status) != XDR_UNIT)
-		return;
+		goto out;
 	xdr_stream_encode_opaque_fixed(xdr, rp->rp_buf, rp->rp_buflen);
 	xdr_commit_encode(xdr);
+out:
+	nfsd4_update_next_page(resp, rp->rp_status);
 }
 
 void nfsd4_release_compoundargs(struct svc_rqst *rqstp)

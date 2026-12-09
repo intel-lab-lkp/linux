@@ -886,7 +886,7 @@ static inline unsigned int nfsd4_reply_buflen_with_pad(struct svc_rqst *rqstp,
 	return min_t(s64, buf->buflen, max_t(s64, pages, 0));
 }
 void nfsd4_encode_operation(struct nfsd4_compoundres *, struct nfsd4_op *);
-void nfsd4_encode_replay(struct xdr_stream *xdr, struct nfsd4_op *op);
+void nfsd4_encode_replay(struct nfsd4_compoundres *resp, struct nfsd4_op *op);
 __be32 nfsd4_encode_fattr_to_buf(__be32 **p, int words,
 		struct svc_fh *fhp, struct svc_export *exp,
 		struct dentry *dentry,
