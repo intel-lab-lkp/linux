@@ -1100,10 +1100,7 @@ decode_vn_id(unsigned int val)
 static bool
 is_vn_id_valid(unsigned int node_id)
 {
-	if (node_id < nr_vmap_nodes)
-		return true;
-
-	return false;
+	return node_id < nr_vmap_nodes;
 }
 
 static __always_inline unsigned long
