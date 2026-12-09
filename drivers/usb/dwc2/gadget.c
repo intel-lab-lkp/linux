@@ -4341,6 +4341,9 @@ static int dwc2_hsotg_ep_disable(struct usb_ep *ep)
 	}
 
 	if (hsotg->op_state != OTG_STATE_B_PERIPHERAL) {
+		/* After register loss, only software state needs cleanup. */
+		if (hs_ep->state_lost)
+			goto cleanup;
 		dev_err(hsotg->dev, "%s: called in host mode?\n", __func__);
 		return -EINVAL;
 	}
@@ -4362,6 +4365,8 @@ static int dwc2_hsotg_ep_disable(struct usb_ep *ep)
 	/* disable endpoint interrupts */
 	dwc2_hsotg_ctrl_epint(hsotg, hs_ep->index, hs_ep->dir_in, 0);
 
+cleanup:
+	hs_ep->state_lost = 0;
 	/* terminate all requests with shutdown */
 	kill_all_requests(hsotg, hs_ep, -ESHUTDOWN);
 
@@ -5257,6 +5262,45 @@ int dwc2_hsotg_resume(struct dwc2_hsotg *hsotg, bool lost)
 	spin_unlock_irqrestore(&hsotg->lock, flags);
 
 	return 0;
+}
+
+static void dwc2_hsotg_invalidate_ep(struct dwc2_hsotg_ep *ep)
+{
+	if (!ep)
+		return;
+
+	ep->state_lost = 1;
+	ep->fifo_index = 0;
+	ep->fifo_size = 0;
+}
+
+/**
+ * dwc2_hsotg_role_lost - drop gadget state after a role change in suspend
+ * @hsotg: Programming view of the DWC_otg controller
+ *
+ * The core came back from register loss in host mode while the gadget was
+ * active at suspend. Disconnect the gadget and clear stale software state
+ * without touching the endpoint registers, which are not usable in host mode.
+ * Invalidate non-control endpoints before calling the gadget driver, which
+ * may disable them later as well as from its disconnect callback.
+ */
+void dwc2_hsotg_role_lost(struct dwc2_hsotg *hsotg)
+{
+	unsigned long flags;
+	int ep;
+
+	spin_lock_irqsave(&hsotg->lock, flags);
+	hsotg->op_state = OTG_STATE_A_HOST;
+	for (ep = 1; ep < hsotg->num_of_eps; ep++) {
+		dwc2_hsotg_invalidate_ep(hsotg->eps_in[ep]);
+		dwc2_hsotg_invalidate_ep(hsotg->eps_out[ep]);
+	}
+	dwc2_clear_fifo_map(hsotg);
+	dwc2_hsotg_disconnect(hsotg);
+	hsotg->gadget.speed = USB_SPEED_UNKNOWN;
+	dwc2_clear_lost_state(hsotg);
+	hsotg->lx_state = DWC2_L0;
+	spin_unlock_irqrestore(&hsotg->lock, flags);
 }
 
 /**
