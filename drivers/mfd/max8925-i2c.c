@@ -149,6 +149,7 @@ static int max8925_probe(struct i2c_client *client)
 	struct max8925_platform_data *pdata = dev_get_platdata(&client->dev);
 	struct max8925_chip *chip;
 	struct device_node *node = client->dev.of_node;
+	int ret;
 
 	if (node && !pdata) {
 		/* parse DT to get platform data */
@@ -182,16 +183,23 @@ static int max8925_probe(struct i2c_client *client)
 	chip->adc = i2c_new_dummy_device(chip->i2c->adapter, ADC_I2C_ADDR);
 	if (IS_ERR(chip->adc)) {
 		dev_err(chip->dev, "Failed to allocate I2C device for ADC\n");
-		i2c_unregister_device(chip->rtc);
-		return PTR_ERR(chip->adc);
+		ret = PTR_ERR(chip->adc);
+		goto err_rtc;
 	}
 	i2c_set_clientdata(chip->adc, chip);
 
+	ret = max8925_device_init(chip, pdata);
+	if (ret)
+		goto err_adc;
+
 	device_init_wakeup(&client->dev, 1);
-
-	max8925_device_init(chip, pdata);
-
 	return 0;
+
+err_adc:
+	i2c_unregister_device(chip->adc);
+err_rtc:
+	i2c_unregister_device(chip->rtc);
+	return ret;
 }
 
 static void max8925_remove(struct i2c_client *client)

@@ -674,16 +674,20 @@ static int max8925_irq_init(struct max8925_chip *chip, int irq,
 	max8925_reg_write(chip->rtc, MAX8925_RTC_IRQ_MASK, 0xff);
 
 	mutex_init(&chip->irq_lock);
-	chip->irq_base = irq_alloc_descs(-1, 0, MAX8925_NR_IRQS, 0);
+	chip->irq_base = irq_alloc_descs(-1, 1, MAX8925_NR_IRQS, 0);
 	if (chip->irq_base < 0) {
 		dev_err(chip->dev, "Failed to allocate interrupts, ret:%d\n",
 			chip->irq_base);
-		return -EBUSY;
+		return chip->irq_base;
 	}
 
-	irq_domain_create_legacy(dev_fwnode(chip->dev), MAX8925_NR_IRQS,
-				 chip->irq_base, 0, &max8925_irq_domain_ops,
-				 chip);
+	chip->irq_domain = irq_domain_create_legacy(dev_fwnode(chip->dev),
+						    MAX8925_NR_IRQS, chip->irq_base,
+						    0, &max8925_irq_domain_ops, chip);
+	if (!chip->irq_domain) {
+		irq_free_descs(chip->irq_base, MAX8925_NR_IRQS);
+		return -ENOMEM;
+	}
 
 	/* request irq handler for pmic main irq*/
 	chip->core_irq = irq;
@@ -694,7 +698,7 @@ static int max8925_irq_init(struct max8925_chip *chip, int irq,
 	if (ret) {
 		dev_err(chip->dev, "Failed to request core IRQ: %d\n", ret);
 		chip->core_irq = 0;
-		return -EBUSY;
+		return ret;
 	}
 
 	/* request irq handler for pmic tsc irq*/
@@ -828,7 +832,9 @@ int max8925_device_init(struct max8925_chip *chip,
 {
 	int ret;
 
-	max8925_irq_init(chip, chip->i2c->irq, pdata);
+	ret = max8925_irq_init(chip, chip->i2c->irq, pdata);
+	if (ret)
+		goto out_dev;
 
 	if (pdata && (pdata->power || pdata->touch)) {
 		/* enable ADC to control internal reference */
@@ -851,7 +857,7 @@ int max8925_device_init(struct max8925_chip *chip,
 			      NULL, chip->irq_base, NULL);
 	if (ret < 0) {
 		dev_err(chip->dev, "Failed to add rtc subdev\n");
-		goto out;
+		goto out_dev;
 	}
 
 	ret = mfd_add_devices(chip->dev, 0, &onkey_devs[0],
@@ -896,16 +902,23 @@ int max8925_device_init(struct max8925_chip *chip,
 
 	return 0;
 out_dev:
-	mfd_remove_devices(chip->dev);
-out:
+	max8925_device_exit(chip);
 	return ret;
 }
 
 void max8925_device_exit(struct max8925_chip *chip)
 {
+	int i;
+
 	if (chip->core_irq)
 		free_irq(chip->core_irq, chip);
 	if (chip->tsc_irq)
 		free_irq(chip->tsc_irq, chip);
 	mfd_remove_devices(chip->dev);
+
+	if (chip->irq_domain) {
+		for (i = 0; i < MAX8925_NR_IRQS; i++)
+			irq_dispose_mapping(irq_find_mapping(chip->irq_domain, i));
+		irq_domain_remove(chip->irq_domain);
+	}
 }
