@@ -640,10 +640,11 @@ config SENSORS_MPQ82D00
 	  be called mpq82d00.
 
 config SENSORS_MPQ8785
-	tristate "MPS MPQ8785"
+	tristate "MPS MPQ8785 and compatibles"
 	help
 	  If you say yes here you get hardware monitoring functionality support
-	  for power management IC MPS MPQ8785.
+	  for power management IC MPS MPM3695, MPM3695-25, MPM82504, MPQ8645P
+	  and MPQ8785.
 
 	  This driver can also be built as a module. If so, the module will
 	  be called mpq8785.
