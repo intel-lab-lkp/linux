@@ -2,6 +2,7 @@
 #ifndef _LINUX_NSPROXY_H
 #define _LINUX_NSPROXY_H
 
+#include <linux/err.h>
 #include <linux/refcount.h>
 #include <linux/spinlock.h>
 #include <linux/sched.h>
@@ -98,7 +99,8 @@ void exit_nsproxy_namespaces(struct task_struct *tsk);
 void get_cred_namespaces(struct task_struct *tsk);
 void exit_cred_namespaces(struct task_struct *tsk);
 void switch_task_namespaces(struct task_struct *tsk, struct nsproxy *new);
-int exec_task_namespaces(void);
+struct nsproxy *exec_task_namespaces_prepare(void);
+struct nsproxy *exec_task_namespaces_commit(struct nsproxy *new);
 void deactivate_nsproxy(struct nsproxy *ns);
 void nsproxy_free(struct nsproxy *ns);
 int unshare_nsproxy_namespaces(unsigned long, struct nsproxy **,
@@ -117,5 +119,8 @@ static inline void get_nsproxy(struct nsproxy *ns)
 }
 
 DEFINE_FREE(put_nsproxy, struct nsproxy *, if (_T) put_nsproxy(_T))
+
+/* For an nsproxy that hasn't been installed in a task. */
+DEFINE_FREE(nsproxy_free, struct nsproxy *, if (!IS_ERR_OR_NULL(_T)) nsproxy_free(_T))
 
 #endif

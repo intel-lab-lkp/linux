@@ -1128,6 +1128,8 @@ static struct file *bprm_identity_file(const struct linux_binprm *bprm)
 int begin_new_exec(struct linux_binprm * bprm)
 {
 	struct task_exec_state *exec_state __free(put_task_exec_state) = NULL;
+	struct nsproxy *new_nsproxy __free(nsproxy_free) = NULL;
+	struct nsproxy *old_nsproxy __free(put_nsproxy) = NULL;
 	struct task_struct *me = current;
 	struct files_struct *files = NULL;
 	int retval;
@@ -1222,13 +1224,19 @@ int begin_new_exec(struct linux_binprm * bprm)
 		would_dump(bprm, bprm->executable);
 
 	/*
-	 * Allocate the exec state before the task is renamed so that only a
-	 * fatal signal can fail the exec between the rename and the mm
-	 * switch.
+	 * Allocate the exec state and the nsproxy for a time namespace
+	 * switch before the task is renamed so that only a fatal signal can
+	 * fail the exec between the rename and the mm switch.
 	 */
 	exec_state = alloc_task_exec_state(bprm->user_ns);
 	if (!exec_state) {
 		retval = -ENOMEM;
+		goto out;
+	}
+
+	new_nsproxy = exec_task_namespaces_prepare();
+	if (IS_ERR(new_nsproxy)) {
+		retval = PTR_ERR(new_nsproxy);
 		goto out;
 	}
 
@@ -1272,9 +1280,12 @@ int begin_new_exec(struct linux_binprm * bprm)
 
 	bprm->mm = NULL;
 
-	retval = exec_task_namespaces();
-	if (retval)
-		goto out_unlock_exec_update;
+	/*
+	 * Switch time namespace now that the task has a new mm. The nsproxy
+	 * the task was on is dropped when we return, i.e., without
+	 * exec_update_lock held.
+	 */
+	old_nsproxy = exec_task_namespaces_commit(no_free_ptr(new_nsproxy));
 
 	me->flags &= ~(PF_RANDOMIZE | PF_FORKNOEXEC |
 					PF_NOFREEZE | PF_NO_SETAFFINITY);

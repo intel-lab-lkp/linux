@@ -281,21 +281,47 @@ void exit_cred_namespaces(struct task_struct *tsk)
 	ns_ref_active_put(tsk->real_cred->user_ns);
 }
 
-int exec_task_namespaces(void)
+/*
+ * A task that has unshared its time namespace is moved into the new time
+ * namespace when it execs. Allocate the nsproxy for that and freeze the
+ * offsets of the time namespace. Returns NULL if there's nothing to
+ * switch. An nsproxy that isn't passed on to exec_task_namespaces_commit()
+ * has to be released with nsproxy_free().
+ */
+struct nsproxy *exec_task_namespaces_prepare(void)
 {
 	struct task_struct *tsk = current;
 	struct nsproxy *new;
 
 	if (tsk->nsproxy->time_ns_for_children == tsk->nsproxy->time_ns)
-		return 0;
+		return NULL;
 
 	new = create_new_namespaces(0, tsk, current_user_ns(), tsk->fs);
-	if (IS_ERR(new))
-		return PTR_ERR(new);
+	if (!IS_ERR(new))
+		timens_on_exec(new);
+	return new;
+}
 
-	timens_on_fork(new, tsk);
-	switch_task_namespaces(tsk, new);
-	return 0;
+/*
+ * Switch the task to @new once it has its new mm. This doesn't sleep.
+ * Returns the nsproxy the task was on so that the caller can drop it
+ * without exec_update_lock held.
+ */
+struct nsproxy *exec_task_namespaces_commit(struct nsproxy *new)
+{
+	struct task_struct *tsk = current;
+	struct nsproxy *old;
+
+	if (!new)
+		return NULL;
+
+	nsproxy_ns_active_get(new);
+	task_lock(tsk);
+	old = tsk->nsproxy;
+	tsk->nsproxy = new;
+	task_unlock(tsk);
+
+	return old;
 }
 
 static int check_setns_flags(unsigned long flags)
