@@ -938,6 +938,265 @@ __hist_entry__get_data_type(struct hist_entry *he, struct map_symbol *ms,
 			    const struct arch *arch, struct debuginfo *dbg,
 			    struct disasm_line *dl, int *type_offset);
 
+#define FOREACH_ANNOTATED_DATA_STAT_FIELD(f)	\
+	f(total)				\
+	f(no_sym)				\
+	f(no_insn)				\
+	f(no_insn_ops)				\
+	f(no_mem_ops)				\
+	f(no_reg)				\
+	f(no_dbginfo)				\
+	f(no_cuinfo)				\
+	f(no_var)				\
+	f(no_typeinfo)				\
+	f(invalid_size)				\
+	f(bad_offset)				\
+	f(insn_track)
+
+/*
+ * The data-type cache replays these stats on a hit: if you add a field,
+ * add it to FOREACH_ANNOTATED_DATA_STAT_FIELD and bump the count here.
+ */
+static_assert(sizeof(struct annotated_data_stat) == 13 * sizeof(int),
+	      "update FOREACH_ANNOTATED_DATA_STAT_FIELD");
+
+#define DATA_STAT_SUB(field) delta->field = ann_data_stat.field - before->field;
+#define DATA_STAT_ADD(field) ann_data_stat.field += delta->field;
+
+static void annotated_data_stat__delta(struct annotated_data_stat *delta,
+				       const struct annotated_data_stat *before)
+{
+	FOREACH_ANNOTATED_DATA_STAT_FIELD(DATA_STAT_SUB)
+}
+
+static void annotated_data_stat__add(const struct annotated_data_stat *delta)
+{
+	FOREACH_ANNOTATED_DATA_STAT_FIELD(DATA_STAT_ADD)
+}
+
+#undef DATA_STAT_SUB
+#undef DATA_STAT_ADD
+
+/*
+ * The data-type resolution is a function of the instruction, not of the
+ * sample: the operand address comes from the PC-relative displacement or
+ * the per-cpu GS offset, and the whole DWARF walk keys on the code
+ * address.  Sample streams hit the same few thousand instructions
+ * millions of times, so memoize the walk per (dso, ip) and replay only
+ * the per-entry accounting.  The key holds a dso reference because the
+ * cached type lives in the dso's type tree, which dso__delete() frees.
+ * The di_cache above already assumes single-threaded processing; so does
+ * this.
+ */
+enum dtype_replay {
+	DTYPE_REPLAY_NONE,	/* not filled, do not cache */
+	DTYPE_REPLAY_NO_OPS,	/* operands unparsable */
+	DTYPE_REPLAY_STACKOP,	/* push/pop: the stack-op marker */
+	DTYPE_REPLAY_ADDRGEN,	/* lea-like, never a data access */
+	DTYPE_REPLAY_CANARY,
+	DTYPE_REPLAY_MEM,	/* resolved member (type may still be NULL) */
+	DTYPE_REPLAY_NOMEM,	/* no memory operand: caller may retry fused */
+	DTYPE_REPLAY_NOMEM_FINAL,	/* no memory operand, retry exhausted: final */
+};
+
+/*
+ * Two kinds of entry share the table but never collide.  INSN entries are
+ * keyed by the instruction start and hold that instruction's verdict;
+ * they are what the inner resolver and the TUI print path look up.
+ * SAMPLE entries are keyed by the sample ip and hold the final verdict
+ * for that sample - including a fused sample whose type came from the
+ * previous line - so the early lookup replays it without reloading DWARF
+ * or scanning the disassembly.  The inner path never looks up a SAMPLE
+ * entry, so a fused sample's type cannot leak onto the TUI line of the
+ * instruction that carried it.
+ */
+enum dtype_cache_kind {
+	DTYPE_CACHE_INSN,
+	DTYPE_CACHE_SAMPLE,
+};
+
+struct dtype_cache_key {
+	struct dso	*dso;		/* held: it owns the cached type */
+	u64		ip;		/* instruction start (INSN) or sample ip (SAMPLE) */
+	u8		kind;
+};
+
+struct dtype_cache {
+	struct dtype_cache_key key;	/* hashmap key: keep first */
+	enum dtype_replay	replay;
+	int			type_offset;
+	struct annotated_data_type *type;
+	struct annotated_item_stat *istat;
+	struct annotated_data_stat stat_delta;
+};
+
+static size_t dtype_cache__hash(long _key, void *ctx __maybe_unused)
+{
+	const struct dtype_cache_key *key = (const void *)_key;
+	void *dso = key->dso ? RC_CHK_ACCESS(key->dso) : NULL;
+	u64 h;
+
+	/*
+	 * Multiply each part by a different odd constant so their bits
+	 * don't cancel; hash_bits() then picks the top bits.
+	 */
+	h = (u64)(uintptr_t)dso * 0x9E3779B97F4A7C15ULL;
+	h ^= key->ip * 0xC2B2AE3D27D4EB4FULL;
+	h ^= (u64)key->kind * 0xA0761D6478BD642FULL;
+	return h;
+}
+
+static bool dtype_cache__equal(long _key1, long _key2, void *ctx __maybe_unused)
+{
+	const struct dtype_cache_key *k1 = (const void *)_key1;
+	const struct dtype_cache_key *k2 = (const void *)_key2;
+
+	return RC_CHK_EQUAL(k1->dso, k2->dso) && k1->ip == k2->ip &&
+	       k1->kind == k2->kind;
+}
+
+static struct hashmap dtype_cache = {
+	.hash_fn  = dtype_cache__hash,
+	.equal_fn = dtype_cache__equal,
+};
+
+/* Utilization counters, summarized by --debug dtype-cache at session end. */
+static struct {
+	u64 lookups;
+	u64 hits;
+	u64 misses;
+	u64 replays;
+	u64 insn_entries;
+	u64 sample_entries;
+} dtype_cache_stat;
+
+static struct dtype_cache *dtype_cache__find(struct dso *dso, u64 ip,
+					     enum dtype_cache_kind kind)
+{
+	struct dtype_cache_key key = {
+		.dso = dso,
+		.ip = ip,
+		.kind = kind,
+	};
+	struct dtype_cache *dc = NULL;
+
+	if (debug_type_profile)
+		return NULL;
+
+	hashmap__find(&dtype_cache, &key, &dc);
+	dtype_cache_stat.lookups++;
+	if (dc)
+		dtype_cache_stat.hits++;
+	else
+		dtype_cache_stat.misses++;
+	return dc;
+}
+
+static void dtype_cache__add(struct dso *dso, u64 ip,
+			     enum dtype_cache_kind kind,
+			     const struct dtype_cache *fill)
+{
+	struct dtype_cache *dc;
+
+	if (fill->replay == DTYPE_REPLAY_NONE || debug_type_profile)
+		return;
+
+	dc = zalloc(sizeof(*dc));
+	if (dc == NULL)
+		return;
+
+	dc->key.dso = dso__get(dso);
+	if (dc->key.dso == NULL) {
+		free(dc);
+		return;
+	}
+	dc->key.ip = ip;
+	dc->key.kind = kind;
+	dc->replay = fill->replay;
+	dc->type = fill->type;
+	dc->istat = fill->istat;
+	dc->stat_delta = fill->stat_delta;
+	dc->type_offset = fill->type_offset;
+
+	if (hashmap__add(&dtype_cache, &dc->key, dc) < 0) {
+		dso__put(dc->key.dso);
+		free(dc);
+		return;
+	}
+
+	if (kind == DTYPE_CACHE_INSN)
+		dtype_cache_stat.insn_entries++;
+	else
+		dtype_cache_stat.sample_entries++;
+}
+
+void dtype_cache__delete(void)
+{
+	struct hashmap_entry *cur, *tmp;
+	struct dtype_cache *dc;
+	size_t bkt;
+
+	hashmap__for_each_entry_safe(&dtype_cache, cur, tmp, bkt) {
+		dc = cur->pvalue;
+		dso__put(dc->key.dso);
+		free(dc);
+	}
+	hashmap__clear(&dtype_cache);
+}
+
+/*
+ * Replay a cached resolution: add the stats the live walk bumped for this
+ * instruction and emit the same verdict.
+ */
+static struct annotated_data_type *
+dtype_cache__replay(struct dtype_cache *dc, struct hist_entry *he, int *type_offset)
+{
+	dtype_cache_stat.replays++;
+	annotated_data_stat__add(&dc->stat_delta);
+
+	switch (dc->replay) {
+	case DTYPE_REPLAY_NONE:		/* not reachable: not cached */
+	case DTYPE_REPLAY_NOMEM:	/* caller retries a fused instruction */
+		return NULL;
+	case DTYPE_REPLAY_NOMEM_FINAL:
+		if (dc->istat)
+			dc->istat->bad++;
+		return NULL;
+	case DTYPE_REPLAY_NO_OPS:
+		dc->istat->bad++;
+		return NO_TYPE;
+	case DTYPE_REPLAY_STACKOP:
+		dc->istat->good++;
+		*type_offset = 0;
+		return &stackop_type;
+	case DTYPE_REPLAY_ADDRGEN:
+		dc->istat->bad++;
+		return NO_TYPE;
+	case DTYPE_REPLAY_CANARY:
+		dc->istat->good++;
+		*type_offset = 0;
+		return &canary_type;
+	case DTYPE_REPLAY_MEM:
+		if (dc->type)
+			dc->istat->good++;
+		else
+			dc->istat->bad++;
+
+		if (symbol_conf.annotate_data_sample) {
+			struct evsel *evsel = hists_to_evsel(he->hists);
+
+			annotated_data_type__update_samples(dc->type, evsel,
+							    dc->type_offset,
+							    he->stat.nr_events,
+							    he->stat.period);
+		}
+		*type_offset = dc->type_offset;
+		return dc->type ?: NO_TYPE;
+	default:
+		return NULL;
+	}
+}
+
 static bool needs_type_info(struct annotated_data_type *data_type)
 {
 	if (data_type == NULL || data_type == NO_TYPE)
@@ -3018,8 +3277,13 @@ __hist_entry__get_data_type(struct hist_entry *he, struct map_symbol *ms,
 {
 	struct annotated_insn_loc loc;
 	struct annotated_op_loc *op_loc;
-	struct annotated_data_type *mem_type;
+	struct annotated_data_type *mem_type = NULL, *ret;
 	struct annotated_item_stat *istat;
+	struct dtype_cache fill = { .replay = DTYPE_REPLAY_NONE };
+	struct dtype_cache *dc;
+	struct annotated_data_stat before;
+	struct dso *dso;
+	u64 insn_ip;
 	int i;
 
 	if (ms->map == NULL || ms->sym == NULL) {
@@ -3035,28 +3299,44 @@ __hist_entry__get_data_type(struct hist_entry *he, struct map_symbol *ms,
 	if (ins__is_lock(&dl->ins) && *dl->ops.raw == '\0')
 		return NULL;
 
+	dso = map__dso(ms->map);
+	insn_ip = ms->sym->start + dl->al.offset;
+
+	dc = dtype_cache__find(dso, insn_ip, DTYPE_CACHE_INSN);
+	if (dc)
+		return dtype_cache__replay(dc, he, type_offset);
+
+	before = ann_data_stat;
+
 	istat = annotate_data_stat(&ann_insn_stat, dl->ins.name);
 	if (istat == NULL) {
 		ann_data_stat.no_insn++;
-		return NO_TYPE;
+		goto out_none_type;
 	}
 
 	if (annotate_get_insn_location(arch, dl, &loc) < 0) {
 		ann_data_stat.no_insn_ops++;
 		istat->bad++;
-		return NO_TYPE;
+		fill.replay = DTYPE_REPLAY_NO_OPS;
+		fill.istat = istat;
+		goto out_none_type;
 	}
 
 	if (is_stack_operation(arch, dl)) {
 		istat->good++;
 		*type_offset = 0;
-		return &stackop_type;
+		fill.replay = DTYPE_REPLAY_STACKOP;
+		fill.istat = istat;
+		mem_type = &stackop_type;
+		goto out_cached;
 	}
 
 	if (is_address_gen_insn(arch, dl)) {
 		istat->bad++;
 		ann_data_stat.no_mem_ops++;
-		return NO_TYPE;
+		fill.replay = DTYPE_REPLAY_ADDRGEN;
+		fill.istat = istat;
+		goto out_none_type;
 	}
 
 	for_each_insn_op_loc(&loc, i, op_loc) {
@@ -3092,7 +3372,10 @@ __hist_entry__get_data_type(struct hist_entry *he, struct map_symbol *ms,
 		if (mem_type == NULL && is_stack_canary(arch, op_loc)) {
 			istat->good++;
 			*type_offset = 0;
-			return &canary_type;
+			fill.replay = DTYPE_REPLAY_CANARY;
+			fill.istat = istat;
+			mem_type = &canary_type;
+			goto out_cached;
 		}
 
 		if (mem_type)
@@ -3109,11 +3392,24 @@ __hist_entry__get_data_type(struct hist_entry *he, struct map_symbol *ms,
 							    he->stat.period);
 		}
 		*type_offset = dloc.type_offset;
-		return mem_type ?: NO_TYPE;
+		fill.replay = DTYPE_REPLAY_MEM;
+		fill.istat = istat;
+		fill.type_offset = dloc.type_offset;
+		goto out_cached;
 	}
 
-	/* retry with a fused instruction */
-	return NULL;
+	fill.replay = DTYPE_REPLAY_NOMEM;
+	ret = NULL;
+	goto out_add;
+
+out_cached:
+	fill.type = mem_type;
+out_none_type:
+	ret = mem_type ?: NO_TYPE;
+out_add:
+	annotated_data_stat__delta(&fill.stat_delta, &before);
+	dtype_cache__add(dso, insn_ip, DTYPE_CACHE_INSN, &fill);
+	return ret;
 }
 
 /**
@@ -3133,6 +3429,9 @@ struct annotated_data_type *hist_entry__get_data_type(struct hist_entry *he)
 	struct disasm_line *dl;
 	struct annotated_data_type *mem_type;
 	struct annotated_item_stat *istat;
+	struct dtype_cache *dc;
+	struct dso *dso;
+	struct annotated_data_stat before;
 	u64 ip = he->ip;
 
 	ann_data_stat.total++;
@@ -3154,6 +3453,21 @@ struct annotated_data_type *hist_entry__get_data_type(struct hist_entry *he)
 	 * holds in single threaded code.
 	 */
 	assert(perf_singlethreaded);
+
+	dso = map__dso(ms->map);
+
+	/*
+	 * A SAMPLE verdict needs neither debuginfo nor the disasm line, so
+	 * replay before reloading DWARF or scanning.  SAMPLE entries are
+	 * always final (a retry-pending NOMEM lives only in the INSN table),
+	 * so every hit replays, NOMEM_FINAL included: its stat_delta carries
+	 * the no_mem_ops the tail bumped and replay() adds the istat->bad.
+	 */
+	dc = dtype_cache__find(dso, ip, DTYPE_CACHE_SAMPLE);
+	if (dc) {
+		mem_type = dtype_cache__replay(dc, he, &he->mem_type_off);
+		return mem_type == NO_TYPE ? NULL : mem_type;
+	}
 
 	if (map__dso(ms->map) != di_cache.dso) {
 		dso__put(di_cache.dso);
@@ -3183,12 +3497,40 @@ struct annotated_data_type *hist_entry__get_data_type(struct hist_entry *he)
 		ann_data_stat.no_insn++;
 		return NULL;
 	}
+	before = ann_data_stat;
 
 retry:
 	mem_type = __hist_entry__get_data_type(he, ms, arch, di_cache.dbg, dl,
 					       &he->mem_type_off);
-	if (mem_type)
+	if (mem_type) {
+		/*
+		 * Install a SAMPLE verdict at the sample ip so repeats take
+		 * the early path, including a fused sample whose type came
+		 * from the previous line.  Copy the resolved instruction's
+		 * INSN verdict, but replay the stats of the whole resolution
+		 * (the fused retry's intermediate line included).  The INSN
+		 * entries stay for the inner and TUI callers.
+		 */
+		u64 resolved_ip = ms->sym->start + dl->al.offset;
+		struct dtype_cache_key key = { .dso = dso, .ip = resolved_ip,
+					       .kind = DTYPE_CACHE_INSN };
+		struct dtype_cache sample_fill;
+
+		/*
+		 * The inner call just inserted or replayed this INSN entry,
+		 * so peek without counting a lookup: it always hits, and
+		 * counting it would score every cold resolution a miss plus
+		 * a hit and overstate the hit rate.
+		 */
+		dc = NULL;
+		hashmap__find(&dtype_cache, &key, &dc);
+		if (dc) {
+			sample_fill = *dc;
+			annotated_data_stat__delta(&sample_fill.stat_delta, &before);
+			dtype_cache__add(dso, ip, DTYPE_CACHE_SAMPLE, &sample_fill);
+		}
 		return mem_type == NO_TYPE ? NULL : mem_type;
+	}
 
 	/*
 	 * Some instructions can be fused and the actual memory access came
@@ -3211,6 +3553,17 @@ retry:
 	istat = annotate_data_stat(&ann_insn_stat, dl->ins.name);
 	if (istat)
 		istat->bad++;
+
+	/* Final no-memory verdict for the sample ip: replayable early. */
+	{
+		struct dtype_cache fill = {
+			.replay = DTYPE_REPLAY_NOMEM_FINAL,
+			.istat = istat,
+		};
+
+		annotated_data_stat__delta(&fill.stat_delta, &before);
+		dtype_cache__add(dso, ip, DTYPE_CACHE_SAMPLE, &fill);
+	}
 	return NULL;
 }
 
