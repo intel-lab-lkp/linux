@@ -154,6 +154,16 @@ static void ipa_server_bye(struct qmi_handle *qmi, unsigned int node)
 
 	ipa_qmi = container_of(qmi, struct ipa_qmi, server_handle);
 
+	/* The server handle is set up before the client handle, and the
+	 * modem's address is only known once ipa_client_new_server() has
+	 * filled in modem_sq.  A BYE that arrives before then can't be
+	 * tied to the modem, so ignore it.  The acquire pairs with the
+	 * release in ipa_client_new_server(), which runs on the client
+	 * handle's workqueue.
+	 */
+	if (!smp_load_acquire(&ipa_qmi->modem_sq.sq_family))
+		return;
+
 	/* The modem client and server go away at the same time */
 	memset(&ipa_qmi->modem_sq, 0, sizeof(ipa_qmi->modem_sq));
 
@@ -451,9 +461,10 @@ ipa_client_new_server(struct qmi_handle *qmi, struct qmi_service *svc)
 
 	ipa_qmi = container_of(qmi, struct ipa_qmi, client_handle);
 
-	ipa_qmi->modem_sq.sq_family = AF_QIPCRTR;
 	ipa_qmi->modem_sq.sq_node = svc->node;
 	ipa_qmi->modem_sq.sq_port = svc->port;
+	/* Set last: ipa_server_bye() reads the node once this is set */
+	smp_store_release(&ipa_qmi->modem_sq.sq_family, AF_QIPCRTR);
 
 	schedule_work(&ipa_qmi->init_driver_work);
 
