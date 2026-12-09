@@ -10,6 +10,7 @@
 #include <linux/property.h>
 #include <linux/serial_8250.h>
 #include <linux/serial_core.h>
+#include <linux/serial_reg.h>
 
 #include "8250_dwlib.h"
 
@@ -32,6 +33,16 @@ static unsigned int dw8250_get_divisor(struct uart_port *p, unsigned int baud,
 	quot = p->uartclk / base_baud;
 	rem = p->uartclk % base_baud;
 	*frac = DIV_ROUND_CLOSEST(rem << d->dlf_size, base_baud);
+
+	if (*frac == BIT(d->dlf_size)) {
+		*frac = 0;
+		quot++;
+	}
+
+	if (quot > UART_DIV_MAX) {
+		quot = UART_DIV_MAX;
+		*frac = BIT(d->dlf_size) - 1;
+	}
 
 	return quot;
 }
