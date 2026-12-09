@@ -80,6 +80,14 @@ struct btrfs_delayed_node {
 	 * actual number of leaves we end up using. Protected by @mutex.
 	 */
 	u32 index_item_leaves;
+	/*
+	 * Range of dir index numbers deleted in transaction @index_hole_trans
+	 * by flushes that left a leaf without any index item of the directory.
+	 * Protected by @mutex.
+	 */
+	u64 index_hole_trans;
+	u64 index_hole_first;
+	u64 index_hole_last;
 	/* Track all references to this delayed node. */
 	struct btrfs_ref_tracker_dir ref_dir;
 	/* Track delayed node reference stored in node list. */
@@ -181,6 +189,8 @@ void btrfs_log_get_delayed_items(struct btrfs_inode *inode,
 void btrfs_log_put_delayed_items(struct btrfs_inode *inode,
 				 struct list_head *ins_list,
 				 struct list_head *del_list);
+bool btrfs_log_get_delayed_index_hole(struct btrfs_inode *inode, u64 transid,
+				      u64 *first, u64 *last);
 
 /* for init */
 int __init btrfs_delayed_inode_init(void);

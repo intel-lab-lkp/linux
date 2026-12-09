@@ -836,12 +836,25 @@ static int btrfs_insert_delayed_items(struct btrfs_trans_handle *trans,
 	return ret;
 }
 
+static bool is_dir_index_slot(const struct extent_buffer *leaf, int slot, u64 ino)
+{
+	struct btrfs_key key;
+
+	if (slot < 0 || slot >= btrfs_header_nritems(leaf))
+		return false;
+
+	btrfs_item_key_to_cpu(leaf, &key, slot);
+
+	return key.objectid == ino && key.type == BTRFS_DIR_INDEX_KEY;
+}
+
 static int btrfs_batch_delete_items(struct btrfs_trans_handle *trans,
 				    struct btrfs_root *root,
 				    struct btrfs_path *path,
 				    struct btrfs_delayed_item *item)
 {
-	const u64 ino = item->delayed_node->inode_id;
+	struct btrfs_delayed_node *node = item->delayed_node;
+	const u64 ino = node->inode_id;
 	struct btrfs_fs_info *fs_info = root->fs_info;
 	struct btrfs_delayed_item *curr, *next;
 	struct extent_buffer *leaf = path->nodes[0];
@@ -849,6 +862,7 @@ static int btrfs_batch_delete_items(struct btrfs_trans_handle *trans,
 	int nitems, slot, last_slot;
 	int ret;
 	u64 total_reserved_size = item->bytes_reserved;
+	bool leaves_hole;
 
 	ASSERT(leaf != NULL);
 
@@ -890,9 +904,30 @@ static int btrfs_batch_delete_items(struct btrfs_trans_handle *trans,
 		total_reserved_size += curr->bytes_reserved;
 	}
 
+	/*
+	 * Directory logging may miss deletions that leave a leaf without any
+	 * index key of the directory, see log_dir_index_holes().
+	 */
+	leaves_hole = !is_dir_index_slot(leaf, path->slots[0] - 1, ino) &&
+		      !is_dir_index_slot(leaf, path->slots[0] + nitems, ino);
+
 	ret = btrfs_del_items(trans, root, path, path->slots[0], nitems);
 	if (ret)
 		return ret;
+
+	if (leaves_hole) {
+		lockdep_assert_held(&node->mutex);
+		if (node->index_hole_trans != trans->transid) {
+			node->index_hole_trans = trans->transid;
+			node->index_hole_first = item->index;
+			node->index_hole_last = curr->index;
+		} else {
+			node->index_hole_first = min(node->index_hole_first,
+						     item->index);
+			node->index_hole_last = max(node->index_hole_last,
+						    curr->index);
+		}
+	}
 
 	/* In case of BTRFS_FS_LOG_RECOVERING items won't have reserved space */
 	if (total_reserved_size > 0) {
@@ -2286,4 +2321,31 @@ void btrfs_log_put_delayed_items(struct btrfs_inode *inode,
 	ASSERT(refcount_read(&node->refs) > 1);
 	btrfs_delayed_node_ref_tracker_free(node, &delayed_node_tracker);
 	refcount_dec(&node->refs);
+}
+
+bool btrfs_log_get_delayed_index_hole(struct btrfs_inode *inode, u64 transid,
+				      u64 *first, u64 *last)
+{
+	struct btrfs_delayed_node *node;
+	struct btrfs_ref_tracker delayed_node_tracker;
+	bool ret = false;
+
+	node = btrfs_get_delayed_node(inode, &delayed_node_tracker);
+	if (!node)
+		return false;
+
+	mutex_lock(&node->mutex);
+	if (node->index_hole_trans == transid) {
+		*first = node->index_hole_first;
+		*last = node->index_hole_last;
+		ret = true;
+	}
+	mutex_unlock(&node->mutex);
+
+	/* See the comment at the end of btrfs_log_put_delayed_items(). */
+	ASSERT(refcount_read(&node->refs) > 1);
+	btrfs_delayed_node_ref_tracker_free(node, &delayed_node_tracker);
+	refcount_dec(&node->refs);
+
+	return ret;
 }

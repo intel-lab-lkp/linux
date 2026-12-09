@@ -4419,6 +4419,94 @@ done:
 }
 
 /*
+ * log_dir_items() finds deleted dir index keys only through the leaves changed
+ * in the current transaction. It misses deletions that left a leaf without any
+ * index key of the directory if the leaf with the next key was not changed.
+ * Log range items for the gaps between index keys around [@first, @last],
+ * where such deletions were made. The ranges never cover an existing key, so
+ * log replay doesn't delete live entries.
+ */
+static int log_dir_index_holes(struct btrfs_trans_handle *trans,
+			       struct btrfs_inode *inode,
+			       struct btrfs_path *path,
+			       struct btrfs_path *dst_path,
+			       struct btrfs_log_ctx *ctx,
+			       u64 first, u64 last)
+{
+	struct btrfs_root *root = inode->root;
+	struct btrfs_root *log = root->log_root;
+	const u64 ino = btrfs_ino(inode);
+	u64 prev = BTRFS_DIR_START_INDEX - 1;
+	struct btrfs_key key;
+	int ret;
+
+	key.objectid = ino;
+	key.type = BTRFS_DIR_INDEX_KEY;
+	key.offset = first;
+
+	ret = btrfs_search_slot(NULL, root, &key, path, 0, 0);
+	if (ret < 0)
+		goto out;
+
+	ret = btrfs_previous_item(root, path, ino, BTRFS_DIR_INDEX_KEY);
+	if (ret < 0)
+		goto out;
+	if (ret == 0) {
+		btrfs_item_key_to_cpu(path->nodes[0], &key, path->slots[0]);
+		prev = key.offset;
+	}
+	btrfs_release_path(path);
+
+	key.offset = prev + 1;
+	ret = btrfs_search_slot(NULL, root, &key, path, 0, 0);
+	if (ret < 0)
+		goto out;
+
+	while (prev <= last) {
+		const int nritems = btrfs_header_nritems(path->nodes[0]);
+
+		if (path->slots[0] >= nritems) {
+			ret = btrfs_next_leaf(root, path);
+			if (ret)
+				break;
+			continue;
+		}
+
+		/*
+		 * We can't modify the log tree while holding a lock on a leaf
+		 * from the subvolume tree, see the comment at copy_items().
+		 */
+		ret = clone_leaf(path, ctx);
+		if (ret < 0)
+			goto out;
+
+		for (int i = path->slots[0]; i < nritems && prev <= last; i++) {
+			btrfs_item_key_to_cpu(path->nodes[0], &key, i);
+			if (key.objectid != ino || key.type != BTRFS_DIR_INDEX_KEY)
+				goto out;
+
+			if (key.offset > prev + 1) {
+				ret = insert_dir_log_key(trans, log, dst_path, ino,
+							 prev + 1, key.offset - 1);
+				if (ret)
+					goto out;
+			}
+			prev = key.offset;
+		}
+
+		path->slots[0] = nritems;
+		cond_resched();
+	}
+	if (ret > 0)
+		ret = 0;
+out:
+	btrfs_release_path(path);
+	btrfs_release_path(dst_path);
+
+	return ret;
+}
+
+/*
  * If the inode was logged before and it was evicted, then its
  * last_dir_index_offset is 0, so we don't know the value of the last index
  * key offset. If that's the case, search for it and update the inode. This
@@ -4503,6 +4591,8 @@ static noinline int log_directory_changes(struct btrfs_trans_handle *trans,
 {
 	u64 min_key;
 	u64 max_key;
+	u64 first;
+	u64 last;
 	int ret;
 
 	ret = update_last_dir_index_offset(inode, path, ctx);
@@ -4521,6 +4611,14 @@ static noinline int log_directory_changes(struct btrfs_trans_handle *trans,
 			break;
 		min_key = max_key + 1;
 	}
+
+	/*
+	 * Deletions flushed before btrfs_log_inode() collected the delayed
+	 * items are not in its list, but any hole they left is recorded by now.
+	 */
+	if (btrfs_log_get_delayed_index_hole(inode, trans->transid, &first, &last))
+		return log_dir_index_holes(trans, inode, path, dst_path, ctx,
+					   first, last);
 
 	return 0;
 }
