@@ -221,7 +221,8 @@ int smc_tx_sendmsg(struct smc_sock *smc, struct msghdr *msg, size_t len)
 		if (msg->msg_flags & MSG_OOB)
 			conn->local_tx_ctrl.prod_flags.urg_data_pending = 1;
 
-		if (!atomic_read(&conn->sndbuf_space) || conn->urg_tx_pend) {
+		if (atomic_read(&conn->sndbuf_space) <= 0 ||
+		    conn->urg_tx_pend) {
 			if (send_done)
 				return send_done;
 			rc = smc_tx_wait(smc, msg->msg_flags);
@@ -232,7 +233,8 @@ int smc_tx_sendmsg(struct smc_sock *smc, struct msghdr *msg, size_t len)
 
 		/* initialize variables for 1st iteration of subsequent loop */
 		/* could be just 1 byte, even after smc_tx_wait above */
-		writespace = atomic_read(&conn->sndbuf_space);
+		writespace = min_t(int, atomic_read(&conn->sndbuf_space),
+				   conn->sndbuf_desc->len);
 		/* not more than what user space asked for */
 		copylen = min_t(size_t, send_remaining, writespace);
 		/* determine start of sndbuf */

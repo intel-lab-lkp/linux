@@ -332,14 +332,52 @@ static void smc_cdc_msg_recv_action(struct smc_sock *smc,
 {
 	union smc_host_cursor cons_old, prod_old;
 	struct smc_connection *conn = &smc->conn;
-	int diff_cons, diff_prod, diff_tx;
+	int diff_cons, diff_prod, diff_tx = 0;
+	struct smc_host_cdc_msg rx_ctrl;
 
 	smc_curs_copy(&prod_old, &conn->local_rx_ctrl.prod, conn);
 	smc_curs_copy(&cons_old, &conn->local_rx_ctrl.cons, conn);
-	smc_cdc_msg_to_host(&conn->local_rx_ctrl, cdc, conn);
+	rx_ctrl = conn->local_rx_ctrl;
+	smc_curs_copy(&rx_ctrl.prod, &prod_old, conn);
+	smc_curs_copy(&rx_ctrl.cons, &cons_old, conn);
+	smc_cdc_msg_to_host(&rx_ctrl, cdc, conn);
+
+	if (rx_ctrl.cons.count >= conn->peer_rmbe_size ||
+	    rx_ctrl.prod.count >= conn->rmb_desc->len)
+		goto out_abort;
 
 	diff_cons = smc_curs_diff(conn->peer_rmbe_size, &cons_old,
-				  &conn->local_rx_ctrl.cons);
+				  &rx_ctrl.cons);
+	if (diff_cons > conn->peer_rmbe_size -
+			atomic_read(&conn->peer_rmbe_space))
+		goto out_abort;
+
+	if (diff_cons && conn->lgr->is_smcd &&
+	    smc_ism_support_dmb_nocopy(conn->lgr->smcd)) {
+		if (rx_ctrl.cons.count >= conn->sndbuf_desc->len)
+			goto out_abort;
+		diff_tx = smc_curs_diff(conn->sndbuf_desc->len,
+					&conn->tx_curs_fin, &rx_ctrl.cons);
+		if (diff_tx > conn->sndbuf_desc->len -
+			      atomic_read(&conn->sndbuf_space))
+			goto out_abort;
+	}
+
+	diff_prod = smc_curs_diff(conn->rmb_desc->len, &prod_old,
+				  &rx_ctrl.prod);
+	if (diff_prod > conn->rmb_desc->len -
+			atomic_read(&conn->bytes_to_rcv))
+		goto out_abort;
+
+	conn->local_rx_ctrl.common.type = rx_ctrl.common.type;
+	conn->local_rx_ctrl.len = rx_ctrl.len;
+	conn->local_rx_ctrl.seqno = rx_ctrl.seqno;
+	conn->local_rx_ctrl.token = rx_ctrl.token;
+	smc_curs_copy(&conn->local_rx_ctrl.prod, &rx_ctrl.prod, conn);
+	smc_curs_copy(&conn->local_rx_ctrl.cons, &rx_ctrl.cons, conn);
+	conn->local_rx_ctrl.prod_flags = rx_ctrl.prod_flags;
+	conn->local_rx_ctrl.conn_state_flags = rx_ctrl.conn_state_flags;
+
 	if (diff_cons) {
 		/* peer_rmbe_space is decreased during data transfer with RDMA
 		 * write
@@ -355,12 +393,6 @@ static void smc_cdc_msg_recv_action(struct smc_sock *smc,
 		 */
 		if (conn->lgr->is_smcd &&
 		    smc_ism_support_dmb_nocopy(conn->lgr->smcd)) {
-			/* Calculate consumed data and
-			 * increment free send buffer space.
-			 */
-			diff_tx = smc_curs_diff(conn->sndbuf_desc->len,
-						&conn->tx_curs_fin,
-						&conn->local_rx_ctrl.cons);
 			/* increase local sndbuf space and fin_curs */
 			smp_mb__before_atomic();
 			atomic_add(diff_tx, &conn->sndbuf_space);
@@ -372,9 +404,6 @@ static void smc_cdc_msg_recv_action(struct smc_sock *smc,
 			smc_tx_sndbuf_nonfull(smc);
 		}
 	}
-
-	diff_prod = smc_curs_diff(conn->rmb_desc->len, &prod_old,
-				  &conn->local_rx_ctrl.prod);
 	if (diff_prod) {
 		if (conn->local_rx_ctrl.prod_flags.urg_data_present)
 			smc_cdc_handle_urg_data_arrival(smc, &diff_prod);
@@ -421,6 +450,17 @@ static void smc_cdc_msg_recv_action(struct smc_sock *smc,
 		if (!queue_work(smc_close_wq, &conn->close_work))
 			sock_put(&smc->sk);
 	}
+	return;
+
+out_abort:
+	conn->local_rx_ctrl.conn_state_flags.peer_conn_abort = 1;
+	smc->sk.sk_err = ECONNRESET;
+	conn->local_tx_ctrl.conn_state_flags.peer_conn_abort = 1;
+	smc->sk.sk_shutdown |= RCV_SHUTDOWN;
+	smc_sock_set_flag(&smc->sk, SOCK_DONE);
+	sock_hold(&smc->sk); /* sock_put in close_work */
+	if (!queue_work(smc_close_wq, &conn->close_work))
+		sock_put(&smc->sk);
 }
 
 /* called under tasklet context */
