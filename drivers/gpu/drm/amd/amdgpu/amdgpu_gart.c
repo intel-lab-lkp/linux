@@ -200,9 +200,11 @@ int amdgpu_gart_table_ram_alloc(struct amdgpu_device *adev)
 	adev->gart.ptr = page_to_virt(p);
 	/* Make GART table accessible in VMID0 */
 	ret = amdgpu_ttm_alloc_gart(&adev->gart.bo->tbo);
-	if (ret)
-		amdgpu_gart_table_ram_free(adev);
 	amdgpu_bo_unreserve(bo);
+	if (ret) {
+		amdgpu_gart_table_ram_free(adev);
+		return ret;
+	}
 
 	return 0;
 
