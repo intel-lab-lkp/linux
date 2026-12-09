@@ -102,10 +102,33 @@ int dlm_slots_copy_in(struct dlm_ls *ls)
 	struct rcom_slot *ro0, *ro;
 	int our_nodeid = dlm_our_nodeid();
 	int i, num_slots;
+	unsigned int len;
 	uint32_t gen;
 
 	if (!dlm_slots_version(&rc->rc_header))
 		return -1;
+
+	/*
+	 * ls_recover_buf holds the reply as received, h_length bytes of it.
+	 * The config header and every slot the reply claims must be inside
+	 * the message before updating lockspace state.
+	 */
+	len = le16_to_cpu(rc->rc_header.h_length);
+	if (len < sizeof(struct dlm_rcom) + sizeof(struct rcom_config)) {
+		log_error(ls, "%s message too short %u", __func__, len);
+		return -1;
+	}
+
+	num_slots = le16_to_cpu(rf->rf_num_slots);
+	if (!num_slots)
+		return -1;
+
+	if (len < sizeof(struct dlm_rcom) + sizeof(struct rcom_config) +
+		  num_slots * sizeof(struct rcom_slot)) {
+		log_error(ls, "%s num_slots %d too large for length %u",
+			  __func__, num_slots, len);
+		return -1;
+	}
 
 	gen = le32_to_cpu(rf->rf_generation);
 	if (gen <= ls->ls_generation) {
@@ -113,10 +136,6 @@ int dlm_slots_copy_in(struct dlm_ls *ls)
 			  gen, ls->ls_generation);
 	}
 	ls->ls_generation = gen;
-
-	num_slots = le16_to_cpu(rf->rf_num_slots);
-	if (!num_slots)
-		return -1;
 
 	ro0 = (struct rcom_slot *)(rc->rc_buf + sizeof(struct rcom_config));
 
