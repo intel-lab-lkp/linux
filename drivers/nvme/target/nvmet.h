@@ -16,6 +16,7 @@
 #include <linux/mutex.h>
 #include <linux/uuid.h>
 #include <linux/nvme.h>
+#include <linux/overflow.h>
 #include <linux/configfs.h>
 #include <linux/rcupdate.h>
 #include <linux/blkdev.h>
@@ -960,6 +961,26 @@ static inline __le64 nvmet_sect_to_lba(struct nvmet_ns *ns, sector_t sect)
 static inline sector_t nvmet_lba_to_sect(struct nvmet_ns *ns, __le64 lba)
 {
 	return le64_to_cpu(lba) << (ns->blksize_shift - SECTOR_SHIFT);
+}
+
+/*
+ * Check a host LBA and byte length against the namespace before converting
+ * the LBA to a byte offset.  The conversion is overflow checked so that a
+ * large LBA cannot wrap around to a valid offset.  @pos is optional and is
+ * only filled in on success.
+ */
+static inline bool nvmet_check_lba_range(struct nvmet_req *req, u64 slba,
+					 u64 len, loff_t *pos)
+{
+	u64 pos64;
+
+	if (check_shl_overflow(slba, req->ns->blksize_shift, &pos64) ||
+	    pos64 > req->ns->size || len > req->ns->size - pos64)
+		return false;
+
+	if (pos)
+		*pos = pos64;
+	return true;
 }
 
 static inline bool nvmet_use_inline_bvec(struct nvmet_req *req)

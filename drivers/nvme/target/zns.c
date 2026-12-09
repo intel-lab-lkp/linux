@@ -156,6 +156,12 @@ static u16 nvmet_bdev_validate_zone_mgmt_recv(struct nvmet_req *req)
 	sector_t sect = nvmet_lba_to_sect(req->ns, req->cmd->zmr.slba);
 	u32 out_bufsize = (le32_to_cpu(req->cmd->zmr.numd) + 1) << 2;
 
+	if (!nvmet_check_lba_range(req, le64_to_cpu(req->cmd->zmr.slba), 0,
+				   NULL)) {
+		req->error_loc = offsetof(struct nvme_zone_mgmt_recv_cmd, slba);
+		return NVME_SC_LBA_RANGE | NVME_STATUS_DNR;
+	}
+
 	if (sect >= get_capacity(req->ns->bdev->bd_disk)) {
 		req->error_loc = offsetof(struct nvme_zone_mgmt_recv_cmd, slba);
 		return NVME_SC_LBA_RANGE | NVME_STATUS_DNR;
@@ -516,6 +522,13 @@ static void nvmet_bdev_zmgmt_send_work(struct work_struct *w)
 		goto out;
 	}
 
+	if (!nvmet_check_lba_range(req, le64_to_cpu(req->cmd->zms.slba),
+				   (u64)zone_sectors << SECTOR_SHIFT, NULL)) {
+		req->error_loc = offsetof(struct nvme_zone_mgmt_send_cmd, slba);
+		status = NVME_SC_LBA_RANGE | NVME_STATUS_DNR;
+		goto out;
+	}
+
 	if (sect >= get_capacity(bdev->bd_disk)) {
 		req->error_loc = offsetof(struct nvme_zone_mgmt_send_cmd, slba);
 		status = NVME_SC_LBA_RANGE | NVME_STATUS_DNR;
@@ -586,6 +599,13 @@ void nvmet_bdev_execute_zone_append(struct nvmet_req *req)
 	if (!req->sg_cnt) {
 		nvmet_req_complete(req, 0);
 		return;
+	}
+
+	if (!nvmet_check_lba_range(req, le64_to_cpu(req->cmd->rw.slba),
+				   nvmet_rw_data_len(req), NULL)) {
+		req->error_loc = offsetof(struct nvme_rw_command, slba);
+		status = NVME_SC_LBA_RANGE | NVME_STATUS_DNR;
+		goto out;
 	}
 
 	if (sect >= get_capacity(req->ns->bdev->bd_disk)) {

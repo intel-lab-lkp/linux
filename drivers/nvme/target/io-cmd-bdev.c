@@ -271,6 +271,14 @@ static void nvmet_bdev_execute_rw(struct nvmet_req *req)
 		return;
 	}
 
+	if (!nvmet_check_lba_range(req, le64_to_cpu(req->cmd->rw.slba),
+				   nvmet_rw_data_len(req), NULL)) {
+		req->error_slba = le64_to_cpu(req->cmd->rw.slba);
+		req->error_loc = offsetof(struct nvme_rw_command, slba);
+		nvmet_req_complete(req, NVME_SC_LBA_RANGE | NVME_STATUS_DNR);
+		return;
+	}
+
 	if (req->cmd->rw.opcode == nvme_cmd_write) {
 		opf = REQ_OP_WRITE | REQ_SYNC | REQ_IDLE;
 		if (req->cmd->rw.control & cpu_to_le16(NVME_RW_FUA))
@@ -392,6 +400,13 @@ static void nvmet_bdev_execute_discard(struct nvmet_req *req)
 
 		nr_sects = (sector_t)le32_to_cpu(range.nlb) <<
 			   (ns->blksize_shift - 9);
+		if (!nvmet_check_lba_range(req, le64_to_cpu(range.slba),
+					   (u64)nr_sects << SECTOR_SHIFT,
+					   NULL)) {
+			req->error_slba = le64_to_cpu(range.slba);
+			status = NVME_SC_LBA_RANGE | NVME_STATUS_DNR;
+			break;
+		}
 		__blkdev_issue_discard(ns->bdev,
 				nvmet_lba_to_sect(ns, range.slba), nr_sects,
 				GFP_KERNEL, &bio);
@@ -438,9 +453,16 @@ static void nvmet_bdev_execute_write_zeroes(struct nvmet_req *req)
 	if (!nvmet_check_transfer_len(req, 0))
 		return;
 
-	sector = nvmet_lba_to_sect(req->ns, write_zeroes->slba);
 	nr_sector = (((sector_t)le16_to_cpu(write_zeroes->length) + 1) <<
 		(req->ns->blksize_shift - 9));
+	if (!nvmet_check_lba_range(req, le64_to_cpu(write_zeroes->slba),
+				   (u64)nr_sector << SECTOR_SHIFT, NULL)) {
+		req->error_slba = le64_to_cpu(write_zeroes->slba);
+		req->error_loc = offsetof(struct nvme_rw_command, slba);
+		nvmet_req_complete(req, NVME_SC_LBA_RANGE | NVME_STATUS_DNR);
+		return;
+	}
+	sector = nvmet_lba_to_sect(req->ns, write_zeroes->slba);
 
 	ret = __blkdev_issue_zeroout(req->ns->bdev, sector, nr_sector,
 			GFP_KERNEL, &bio, 0);
