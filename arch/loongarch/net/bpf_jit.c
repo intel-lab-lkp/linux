@@ -4,6 +4,7 @@
  *
  * Copyright (C) 2022 Loongson Technology Corporation Limited
  */
+#include <linux/cfi.h>
 #include <linux/memory.h>
 #include <asm/asm-offsets.h>
 #include "bpf_jit.h"
@@ -82,6 +83,15 @@ static void prepare_bpf_tail_call_cnt(struct jit_ctx *ctx, int *store_offset)
 	emit_insn(ctx, std, REG_TCC, LOONGARCH_GPR_SP, *store_offset);
 }
 
+static void emit_kcfi(struct jit_ctx *ctx, u32 hash)
+{
+	if (IS_ENABLED(CONFIG_CFI)) {
+		if (ctx->image)
+			ctx->image[ctx->idx].word = hash;
+		ctx->idx++;
+	}
+}
+
 /*
  * eBPF prog stack layout:
  *
@@ -134,6 +144,11 @@ static void build_prologue(struct jit_ctx *ctx)
 
 	stack_adjust = round_up(stack_adjust, 16);
 	stack_adjust += bpf_stack_adjust;
+
+	/* Emit kCFI type preamble immediately before the first instruction */
+	emit_kcfi(ctx, is_main_prog ? cfi_bpf_hash : cfi_bpf_subprog_hash);
+
+	/* BPF prog starts here as kCFI is skipped during prog->bpf_func setup */
 
 	/*
 	 * Save the original return address to a temporary register to prevent
@@ -2028,9 +2043,10 @@ static int __arch_prepare_bpf_trampoline(struct jit_ctx *ctx, struct bpf_tramp_i
 
 	if (is_struct_ops) {
 		/*
-		 * For the trampoline called directly, just handle
-		 * the frame of trampoline.
+		 * For the trampoline called directly, emit the kCFI hash
+		 * before the trampoline frame setup.
 		 */
+		emit_kcfi(ctx, cfi_get_func_hash(func_addr));
 		emit_insn(ctx, addid, LOONGARCH_GPR_SP, LOONGARCH_GPR_SP, -stack_size);
 		emit_insn(ctx, std, LOONGARCH_GPR_RA, LOONGARCH_GPR_SP, stack_size - 8);
 		emit_insn(ctx, std, LOONGARCH_GPR_FP, LOONGARCH_GPR_SP, stack_size - 16);
@@ -2383,8 +2399,8 @@ skip_init_ctx:
 		jit_data->ro_header = ro_header;
 	}
 	prog->jited = 1;
-	prog->jited_len = prog_size;
-	prog->bpf_func = (void *)ctx.ro_image;
+	prog->jited_len = prog_size - cfi_get_offset();
+	prog->bpf_func = (void *)ctx.ro_image + cfi_get_offset();
 
 	if (!prog->is_func || extra_pass) {
 		int i;
@@ -2432,6 +2448,7 @@ void bpf_jit_free(struct bpf_prog *prog)
 			kvfree(jit_data->ctx.offset);
 			kfree(jit_data);
 		}
+		prog->bpf_func = (void *)prog->bpf_func - cfi_get_offset();
 		hdr = bpf_jit_binary_pack_hdr(prog);
 		bpf_jit_binary_pack_free(hdr, NULL);
 		WARN_ON_ONCE(!bpf_prog_kallsyms_verify_off(prog));
