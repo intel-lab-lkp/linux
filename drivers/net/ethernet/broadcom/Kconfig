@@ -52,6 +52,19 @@ config B44_PCI
 	depends on B44_PCI_AUTOSELECT && B44_PCICORE_AUTOSELECT
 	default y
 
+config BCMBCA_SYSPORT
+	tristate "Broadcom BCMBCA SYSTEMPORT Ethernet support"
+	depends on ARCH_BCMBCA || COMPILE_TEST
+	depends on HAS_DMA
+	select PHYLINK
+	help
+	  Driver for the SYSTEMPORT Ethernet controller in Broadcom BCA SoCs
+	  of the BCM47622 family, e.g. BCM6755. This is not the same
+	  hardware as the one supported by BCMSYSPORT.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called bcmbca_sysport.
+
 config BCM4908_ENET
 	tristate "Broadcom BCM4908 internal mac support"
 	depends on ARCH_BCMBCA || COMPILE_TEST
