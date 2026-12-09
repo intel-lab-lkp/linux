@@ -9,6 +9,7 @@
 #include <kunit/visibility.h>
 #include <linux/compiler_types.h>
 #include <linux/error-injection.h>
+#include <linux/sort.h>
 
 #include <generated/xe_device_wa_oob.h>
 #include <generated/xe_wa_oob.h>
@@ -18,6 +19,7 @@
 #include "regs/xe_guc_regs.h"
 #include "regs/xe_mert_regs.h"
 #include "regs/xe_regs.h"
+#include "xe_device.h"
 #include "xe_device_types.h"
 #include "xe_force_wake.h"
 #include "xe_gt_types.h"
@@ -1018,6 +1020,88 @@ int xe_wa_gt_dump(struct xe_gt *gt, struct drm_printer *p)
 	drm_printf(p, "Whitelist Workarounds\n");
 	for_each_set_bit(idx, gt->wa_active.whitelist, register_whitelist.n_entries)
 		drm_printf_indent(p, 1, "%s\n", register_whitelist.entries[idx].name);
+	return 0;
+}
+
+static size_t add_ids(u64 *ids, size_t n, const char *name)
+{
+	u64 id;
+	int len;
+
+	for (; name && *name; name += strcspn(name, ",")) {
+		name += strspn(name, ", ");
+		if (sscanf(name, "%llu%n", &id, &len) != 1 ||
+		    (name[len] && name[len] != ','))
+			continue;
+		if (ids)
+			ids[n] = id;
+		n++;
+	}
+
+	return n;
+}
+
+static int cmp_ids(const void *a, const void *b)
+{
+	return cmp_int(*(const u64 *)a, *(const u64 *)b);
+}
+
+static size_t collect_ids(struct xe_device *xe, u64 *ids)
+{
+	struct xe_gt *gt;
+	size_t idx, n = 0;
+	u8 id;
+
+	for_each_set_bit(idx, xe->wa_active.oob, device_oob_was.n_entries)
+		n = add_ids(ids, n, device_oob_was.entries[idx].name);
+
+	for_each_gt(gt, xe, id) {
+		for_each_set_bit(idx, gt->wa_active.gt, gt_was.n_entries)
+			n = add_ids(ids, n, gt_was.entries[idx].name);
+		for_each_set_bit(idx, gt->wa_active.engine, engine_was.n_entries)
+			n = add_ids(ids, n, engine_was.entries[idx].name);
+		for_each_set_bit(idx, gt->wa_active.lrc, lrc_was.n_entries)
+			n = add_ids(ids, n, lrc_was.entries[idx].name);
+		for_each_set_bit(idx, gt->wa_active.oob, oob_was.n_entries)
+			n = add_ids(ids, n, oob_was.entries[idx].name);
+		for_each_set_bit(idx, gt->wa_active.whitelist, register_whitelist.n_entries)
+			n = add_ids(ids, n, register_whitelist.entries[idx].name);
+	}
+
+	return n;
+}
+
+/**
+ * xe_wa_init_ids() - Store the IDs of the workarounds active on the device
+ * @xe: the &xe_device
+ *
+ * The IDs are taken from the workaround names, skipping names without one,
+ * and stored sorted and without duplicates. Call it once all the workaround
+ * tables are processed.
+ *
+ * Return: 0 on success, negative error code otherwise.
+ */
+int xe_wa_init_ids(struct xe_device *xe)
+{
+	size_t i, j, n = collect_ids(xe, NULL);
+	u64 *ids;
+
+	if (!n)
+		return 0;
+
+	ids = drmm_kmalloc_array(&xe->drm, n, sizeof(*ids), GFP_KERNEL);
+	if (!ids)
+		return -ENOMEM;
+
+	collect_ids(xe, ids);
+	sort(ids, n, sizeof(*ids), cmp_ids, NULL);
+	for (i = 1, j = 1; i < n; i++)
+		if (ids[i] != ids[j - 1])
+			ids[j++] = ids[i];
+
+	xe->wa_active.ids = ids;
+	xe->wa_active.num_ids = j;
+
 	return 0;
 }
 

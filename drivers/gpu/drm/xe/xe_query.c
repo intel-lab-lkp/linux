@@ -788,6 +788,39 @@ static int query_eu_stall(struct xe_device *xe,
 	return ret ? -EFAULT : 0;
 }
 
+static int query_workarounds(struct xe_device *xe,
+			     struct drm_xe_device_query *query)
+{
+	struct drm_xe_query_workarounds __user *query_ptr =
+		u64_to_user_ptr(query->data);
+	struct drm_xe_query_workarounds *was;
+	unsigned int i, n = xe->wa_active.num_ids;
+	size_t size = struct_size(was, workarounds, n);
+	int ret;
+
+	if (query->size == 0) {
+		query->size = size;
+		return 0;
+	} else if (XE_IOCTL_DBG(xe, query->size != size)) {
+		return -EINVAL;
+	}
+
+	was = kzalloc(size, GFP_KERNEL);
+	if (!was)
+		return -ENOMEM;
+
+	was->num_workarounds = n;
+	for (i = 0; i < n; i++) {
+		was->workarounds[i].id = xe->wa_active.ids[i];
+		was->workarounds[i].flags = DRM_XE_WORKAROUND_FLAG_KMD;
+	}
+
+	ret = copy_to_user(query_ptr, was, size);
+	kfree(was);
+
+	return ret ? -EFAULT : 0;
+}
+
 static int (* const xe_query_funcs[])(struct xe_device *xe,
 				      struct drm_xe_device_query *query) = {
 	query_engines,
@@ -801,6 +834,7 @@ static int (* const xe_query_funcs[])(struct xe_device *xe,
 	query_oa_units,
 	query_pxp_status,
 	query_eu_stall,
+	query_workarounds,
 };
 
 int xe_query_ioctl(struct drm_device *dev, void *data, struct drm_file *file)

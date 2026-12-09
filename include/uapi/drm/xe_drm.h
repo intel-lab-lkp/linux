@@ -710,6 +710,7 @@ struct drm_xe_query_pxp_status {
  *  - %DRM_XE_DEVICE_QUERY_OA_UNITS
  *  - %DRM_XE_DEVICE_QUERY_PXP_STATUS
  *  - %DRM_XE_DEVICE_QUERY_EU_STALL
+ *  - %DRM_XE_DEVICE_QUERY_WORKAROUNDS
  *
  * If size is set to 0, the driver fills it with the required size for
  * the requested type of data to query. If size is equal to the required
@@ -764,6 +765,7 @@ struct drm_xe_device_query {
 #define DRM_XE_DEVICE_QUERY_OA_UNITS		8
 #define DRM_XE_DEVICE_QUERY_PXP_STATUS		9
 #define DRM_XE_DEVICE_QUERY_EU_STALL		10
+#define DRM_XE_DEVICE_QUERY_WORKAROUNDS		11
 	/** @query: The type of data to query */
 	__u32 query;
 
@@ -2180,6 +2182,49 @@ struct drm_xe_query_eu_stall {
 	 * Sampling rates are specified in GPU clock cycles.
 	 */
 	__u64 sampling_rates[];
+};
+
+/**
+ * struct drm_xe_workaround - A workaround applied on the device
+ */
+struct drm_xe_workaround {
+	/** @id: hardware workaround number */
+	__u64 id;
+
+	/**
+	 * @flags: who applies the workaround. More flags may be added for
+	 * other agents, like the firmware.
+	 *
+	 *  - %DRM_XE_WORKAROUND_FLAG_KMD - the kernel driver applies it
+	 */
+	__u32 flags;
+#define DRM_XE_WORKAROUND_FLAG_KMD	(1 << 0)
+
+	/** @pad: MBZ */
+	__u32 pad;
+};
+
+/**
+ * struct drm_xe_query_workarounds - List of workarounds applied on the device
+ *
+ * If a query is made with a struct drm_xe_device_query where .query
+ * is equal to %DRM_XE_DEVICE_QUERY_WORKAROUNDS, then the reply uses
+ * struct drm_xe_query_workarounds in .data.
+ *
+ * Some workarounds are split between the kernel and userspace. This lists
+ * the workarounds applied below userspace and who applies each of them.
+ *
+ * On a SR-IOV VF, the workarounds applied by the PF driver are not listed.
+ */
+struct drm_xe_query_workarounds {
+	/** @num_workarounds: number of entries in @workarounds */
+	__u32 num_workarounds;
+
+	/** @pad: MBZ */
+	__u32 pad;
+
+	/** @workarounds: the workarounds, in ascending order of id */
+	struct drm_xe_workaround workarounds[];
 };
 
 /**

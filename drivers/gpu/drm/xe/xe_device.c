@@ -1053,6 +1053,10 @@ int xe_device_probe(struct xe_device *xe)
 	    XE_GT_WA(xe->tiles->media_gt, 15015404425_disable))
 		XE_DEVICE_WA_DISABLE(xe, 15015404425);
 
+	err = xe_wa_init_ids(xe);
+	if (err)
+		return err;
+
 	err = xe_devcoredump_init(xe);
 	if (err)
 		return err;

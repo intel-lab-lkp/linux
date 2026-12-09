@@ -265,6 +265,12 @@ struct xe_device {
 		 * Device OOB WAs have been processed.
 		 */
 		bool oob_initialized;
+
+		/** @wa_active.ids: sorted IDs of all the active workarounds */
+		u64 *ids;
+
+		/** @wa_active.num_ids: number of entries in @wa_active.ids */
+		unsigned int num_ids;
 	} wa_active;
 
 	/** @device_uid: unique 64-bit GPU SOC identifier */
