@@ -800,6 +800,8 @@ mbp11
     MacBookPro 11,2
 macmini
     MacMini 7,1
+mb81
+    MacBook 8,1 (12-inch Retina)
 auto
     BIOS setup (default)
 
