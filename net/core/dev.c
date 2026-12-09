@@ -10234,6 +10234,7 @@ int netif_change_tx_queue_len(struct net_device *dev, unsigned long new_len)
 err_rollback:
 	netdev_err(dev, "refused to change device tx_queue_len\n");
 	WRITE_ONCE(dev->tx_queue_len, orig_len);
+	call_netdevice_notifiers(NETDEV_CHANGE_TX_QUEUE_LEN, dev);
 	return res;
 }
 
