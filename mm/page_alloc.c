@@ -156,6 +156,30 @@ static DEFINE_MUTEX(pcp_batch_high_lock);
 #endif
 
 /*
+ * Retake the pcp lock with IRQs disabled before taking zone->lock, so that
+ * interrupts do not find the pcp locked and fall back to zone->lock. The pcp
+ * may change while unlocked. On failure, it is left unlocked and unpinned.
+ */
+static inline bool pcp_spin_relock_irqsave(struct per_cpu_pages *pcp,
+					   unsigned long *flags)
+{
+	*flags = 0;
+	if (IS_ENABLED(CONFIG_PREEMPT_RT))
+		return true;
+	spin_unlock(&pcp->lock);
+	if (spin_trylock_irqsave(&pcp->lock, *flags))
+		return true;
+	pcpu_task_unpin();
+	return false;
+}
+
+#define pcp_spin_unlock_irqrestore(ptr, flags)				\
+({									\
+	spin_unlock_irqrestore(&(ptr)->lock, flags);			\
+	pcpu_task_unpin();						\
+})
+
+/*
  * In some cases we do not need to pin the task to the CPU because we are
  * already given a specific cpu's pcp pointer.
  */
@@ -163,6 +187,19 @@ static DEFINE_MUTEX(pcp_batch_high_lock);
 		spin_lock(&(ptr)->lock)
 #define pcp_spin_unlock_nopin(ptr)			\
 		spin_unlock(&(ptr)->lock)
+
+/* Don't spin with IRQs disabled: the fast paths hold the lock with IRQs on */
+static inline void pcp_spin_lock_nopin_irqsave(struct per_cpu_pages *pcp,
+					       unsigned long *flags)
+{
+	spin_lock(&pcp->lock);
+	*flags = 0;
+	if (!IS_ENABLED(CONFIG_PREEMPT_RT))
+		local_irq_save(*flags);
+}
+
+#define pcp_spin_unlock_nopin_irqrestore(ptr, flags)	\
+		spin_unlock_irqrestore(&(ptr)->lock, flags)
 
 #ifdef CONFIG_USE_PERCPU_NUMA_NODE_ID
 DEFINE_PER_CPU(int, numa_node);
@@ -2584,6 +2621,7 @@ static int rmqueue_bulk(struct zone *zone, unsigned int order,
 bool decay_pcp_high(struct zone *zone, struct per_cpu_pages *pcp)
 {
 	int high_min, to_drain, to_drain_batched, batch;
+	unsigned long flags;
 	bool todo = false;
 
 	high_min = READ_ONCE(pcp->high_min);
@@ -2603,9 +2641,9 @@ bool decay_pcp_high(struct zone *zone, struct per_cpu_pages *pcp)
 	to_drain = pcp->count - pcp->high;
 	while (to_drain > 0) {
 		to_drain_batched = min(to_drain, batch);
-		pcp_spin_lock_nopin(pcp);
+		pcp_spin_lock_nopin_irqsave(pcp, &flags);
 		free_pcppages_bulk(zone, to_drain_batched, pcp, 0);
-		pcp_spin_unlock_nopin(pcp);
+		pcp_spin_unlock_nopin_irqrestore(pcp, flags);
 		todo = true;
 
 		to_drain -= to_drain_batched;
@@ -2622,14 +2660,15 @@ bool decay_pcp_high(struct zone *zone, struct per_cpu_pages *pcp)
  */
 void drain_zone_pages(struct zone *zone, struct per_cpu_pages *pcp)
 {
+	unsigned long flags;
 	int to_drain, batch;
 
 	batch = READ_ONCE(pcp->batch);
 	to_drain = min(pcp->count, batch);
 	if (to_drain > 0) {
-		pcp_spin_lock_nopin(pcp);
+		pcp_spin_lock_nopin_irqsave(pcp, &flags);
 		free_pcppages_bulk(zone, to_drain, pcp, 0);
-		pcp_spin_unlock_nopin(pcp);
+		pcp_spin_unlock_nopin_irqrestore(pcp, flags);
 	}
 }
 #endif
@@ -2640,10 +2679,11 @@ void drain_zone_pages(struct zone *zone, struct per_cpu_pages *pcp)
 static void drain_pages_zone(unsigned int cpu, struct zone *zone)
 {
 	struct per_cpu_pages *pcp = per_cpu_ptr(zone->per_cpu_pageset, cpu);
+	unsigned long flags;
 	int count;
 
 	do {
-		pcp_spin_lock_nopin(pcp);
+		pcp_spin_lock_nopin_irqsave(pcp, &flags);
 		count = pcp->count;
 		if (count) {
 			int to_drain = min(count,
@@ -2652,7 +2692,7 @@ static void drain_pages_zone(unsigned int cpu, struct zone *zone)
 			free_pcppages_bulk(zone, to_drain, pcp, 0);
 			count -= to_drain;
 		}
-		pcp_spin_unlock_nopin(pcp);
+		pcp_spin_unlock_nopin_irqrestore(pcp, flags);
 	} while (count);
 }
 
@@ -2846,8 +2886,8 @@ static int nr_pcp_high(struct per_cpu_pages *pcp, struct zone *zone,
  * Tune pcp alloc factor and adjust count & free_count. Free pages to bring the
  * pcp's watermarks below high.
  *
- * May return a freed pcp, if during page freeing the pcp spinlock cannot be
- * reacquired. Return true if pcp is locked, false otherwise.
+ * Return false if the pcp needed flushing, which leaves it unlocked.
+ * Return true if it is still locked.
  */
 static bool free_frozen_page_commit(struct zone *zone,
 		struct per_cpu_pages *pcp, struct page *page, int migratetype,
@@ -2857,7 +2897,7 @@ static bool free_frozen_page_commit(struct zone *zone,
 	int to_free, to_free_batched;
 	int pindex;
 	int cpu = smp_processor_id();
-	int ret = true;
+	unsigned long flags;
 	bool free_high = false;
 
 	/*
@@ -2903,6 +2943,8 @@ static bool free_frozen_page_commit(struct zone *zone,
 		return true;
 
 	to_free = nr_pcp_free(pcp, batch, high, free_high);
+	if (!pcp_spin_relock_irqsave(pcp, &flags))
+		goto out;
 	while (to_free > 0 && pcp->count > 0) {
 		to_free_batched = min(to_free, batch);
 		free_pcppages_bulk(zone, to_free_batched, pcp, pindex);
@@ -2911,26 +2953,20 @@ static bool free_frozen_page_commit(struct zone *zone,
 		if (to_free == 0 || pcp->count == 0)
 			break;
 
-		pcp_spin_unlock(pcp);
-
-		pcp = pcp_spin_trylock(zone->per_cpu_pageset);
-		if (!pcp) {
-			ret = false;
-			break;
-		}
-
 		/*
-		 * Check if this thread has been migrated to a different CPU.
-		 * If that is the case, give up and indicate that the pcp is
-		 * returned in an unlocked state.
+		 * Let interrupts, other CPUs and the scheduler in between
+		 * batches. Give up if the task migrated in the meantime.
 		 */
-		if (smp_processor_id() != cpu) {
-			pcp_spin_unlock(pcp);
-			ret = false;
-			break;
+		pcp_spin_unlock_irqrestore(pcp, flags);
+		pcpu_task_pin();
+		if (smp_processor_id() != cpu ||
+		    !spin_trylock_irqsave(&pcp->lock, flags)) {
+			pcpu_task_unpin();
+			goto out;
 		}
 	}
-
+	pcp_spin_unlock_irqrestore(pcp, flags);
+out:
 	if (test_bit(ZONE_BELOW_HIGH, &zone->flags) &&
 	    zone_watermark_ok(zone, 0, high_wmark_pages(zone),
 			      ZONE_MOVABLE, 0)) {
@@ -2948,7 +2984,7 @@ static bool free_frozen_page_commit(struct zone *zone,
 		    num_node_state(N_MEMORY) > 1)
 			kswapd_clear_hopeless(pgdat, KSWAPD_CLEAR_HOPELESS_PCP);
 	}
-	return ret;
+	return false;
 }
 
 /*
@@ -3385,6 +3421,8 @@ static struct page *rmqueue_pcplist(struct zone *preferred_zone,
 	struct per_cpu_pages *pcp;
 	struct list_head *list;
 	struct page *page;
+	unsigned long flags;
+	bool refill;
 
 	/* spin_trylock may fail due to a parallel drain or IRQ reentrancy. */
 	pcp = pcp_spin_trylock(zone->per_cpu_pageset);
@@ -3398,8 +3436,14 @@ static struct page *rmqueue_pcplist(struct zone *preferred_zone,
 	 */
 	pcp->free_count >>= 1;
 	list = &pcp->lists[order_to_pindex(migratetype, order)];
+	refill = list_empty(list);
+	if (refill && !pcp_spin_relock_irqsave(pcp, &flags))
+		return NULL;
 	page = __rmqueue_pcplist(zone, order, migratetype, alloc_flags, pcp, list);
-	pcp_spin_unlock(pcp);
+	if (refill)
+		pcp_spin_unlock_irqrestore(pcp, flags);
+	else
+		pcp_spin_unlock(pcp);
 	if (page) {
 		__count_zid_vm_events(PGALLOC, page_zonenum(page), 1 << order);
 		zone_statistics(preferred_zone, zone, 1);
