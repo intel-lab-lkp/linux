@@ -486,6 +486,7 @@ static int v4l2_release(struct inode *inode, struct file *filp)
 static void v4l2_show_fdinfo(struct seq_file *m, struct file *filp)
 {
 	struct video_device *vdev = video_devdata(filp);
+	struct v4l2_fh *fh = file_to_v4l2_fh(filp);
 	struct device *parent;
 
 	/*
@@ -501,7 +502,9 @@ static void v4l2_show_fdinfo(struct seq_file *m, struct file *filp)
 	seq_printf(m, "v4l2-driver:\t%s\n",
 		   parent ? dev_driver_string(parent) : vdev->v4l2_dev->name);
 
-	seq_printf(m, "v4l2-client-id:\t%llu\n", file_to_v4l2_fh(filp)->client_id);
+	seq_printf(m, "v4l2-client-id:\t%llu\n", fh->client_id);
+
+	v4l2_metrics_show(&fh->metrics, m);
 
 	if (vdev->fops->show_fdinfo)
 		vdev->fops->show_fdinfo(m, filp);
