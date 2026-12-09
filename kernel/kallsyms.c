@@ -280,6 +280,48 @@ int kallsyms_on_each_match_symbol(int (*fn)(void *, unsigned long),
 	return ret;
 }
 
+/*
+ * Call @fn for each symbol in vmlinux whose name starts with @prefix.  Stop
+ * when @fn returns non-zero, and return that value.
+ */
+int kallsyms_on_each_prefix_symbol(int (*fn)(void *, const char *, unsigned long),
+				   const char *prefix, void *data)
+{
+	char namebuf[KSYM_NAME_LEN];
+	size_t len = strlen(prefix);
+	unsigned int low, mid, high, seq;
+	int ret;
+
+	/* Find the first name that doesn't sort before @prefix. */
+	low = 0;
+	high = kallsyms_num_syms;
+	while (low < high) {
+		mid = low + (high - low) / 2;
+		seq = get_symbol_seq(mid);
+		kallsyms_expand_symbol(get_symbol_offset(seq), namebuf,
+				       ARRAY_SIZE(namebuf));
+		if (strcmp(namebuf, prefix) < 0)
+			low = mid + 1;
+		else
+			high = mid;
+	}
+
+	/* The names that start with @prefix all sort together from there. */
+	for (; low < kallsyms_num_syms; low++) {
+		seq = get_symbol_seq(low);
+		kallsyms_expand_symbol(get_symbol_offset(seq), namebuf,
+				       ARRAY_SIZE(namebuf));
+		if (strncmp(namebuf, prefix, len))
+			break;
+		ret = fn(data, namebuf, kallsyms_sym_address(seq));
+		if (ret)
+			return ret;
+		cond_resched();
+	}
+
+	return 0;
+}
+
 static unsigned long get_symbol_pos(unsigned long addr,
 				    unsigned long *symbolsize,
 				    unsigned long *offset)

@@ -73,6 +73,8 @@ int kallsyms_on_each_symbol(int (*fn)(void *, const char *, unsigned long),
 			    void *data);
 int kallsyms_on_each_match_symbol(int (*fn)(void *, unsigned long),
 				  const char *name, void *data);
+int kallsyms_on_each_prefix_symbol(int (*fn)(void *, const char *, unsigned long),
+				   const char *prefix, void *data);
 
 /* Lookup the address for a symbol. Returns 0 if not found. */
 unsigned long kallsyms_lookup_name(const char *name);
@@ -161,6 +163,12 @@ static inline int kallsyms_on_each_symbol(int (*fn)(void *, const char *, unsign
 
 static inline int kallsyms_on_each_match_symbol(int (*fn)(void *, unsigned long),
 						const char *name, void *data)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int kallsyms_on_each_prefix_symbol(int (*fn)(void *, const char *, unsigned long),
+						 const char *prefix, void *data)
 {
 	return -EOPNOTSUPP;
 }

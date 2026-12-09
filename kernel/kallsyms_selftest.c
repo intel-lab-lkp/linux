@@ -407,6 +407,90 @@ failed:
 	return -ESRCH;
 }
 
+struct test_prefix_stat {
+	const char *prefix;
+	size_t len;
+	int cnt;
+	bool mismatch;
+};
+
+static int count_prefix(void *data, const char *name, unsigned long addr)
+{
+	struct test_prefix_stat *stat = data;
+
+	if (!strncmp(name, stat->prefix, stat->len))
+		stat->cnt++;
+
+	return 0;
+}
+
+static int match_prefix(void *data, const char *name, unsigned long addr)
+{
+	struct test_prefix_stat *stat = data;
+
+	if (strncmp(name, stat->prefix, stat->len))
+		stat->mismatch = true;
+	stat->cnt++;
+
+	return 0;
+}
+
+/*
+ * kallsyms_on_each_prefix_symbol() has to find exactly the symbols that
+ * kallsyms_on_each_symbol() finds with that prefix.
+ */
+static int test_one_prefix(const char *prefix)
+{
+	struct test_prefix_stat all = {
+		.prefix = prefix,
+		.len = strlen(prefix),
+	};
+	struct test_prefix_stat found = all;
+
+	kallsyms_on_each_symbol(count_prefix, &all);
+	kallsyms_on_each_prefix_symbol(match_prefix, prefix, &found);
+	if (found.mismatch || found.cnt != all.cnt) {
+		pr_info("kallsyms_on_each_prefix_symbol() for \"%s\" failed: count=%d, expect %d%s\n",
+			prefix, found.cnt, all.cnt,
+			found.mismatch ? ", found other names" : "");
+		return -ESRCH;
+	}
+
+	return 0;
+}
+
+static int test_kallsyms_prefix(void)
+{
+	static const char * const prefixes[] = {
+		"",
+		"kallsyms_test_",
+		"kallsyms_test_func",
+		"kallsyms_test_func_weak",
+		"4",	/* no symbol name starts with a number */
+	};
+	char namebuf[KSYM_NAME_LEN];
+	unsigned long addr;
+	int i, nr_failed = 0;
+
+	for (i = 0; i < ARRAY_SIZE(prefixes); i++) {
+		if (test_one_prefix(prefixes[i]))
+			nr_failed++;
+	}
+
+	/* Random symbol names, cut at random lengths. */
+	for (i = 0; i < 32; i++) {
+		addr = kallsyms_sym_address(get_random_u32_below(kallsyms_num_syms));
+		if (!is_ksym_addr(addr) || lookup_symbol_name(addr, namebuf))
+			continue;
+
+		namebuf[get_random_u32_inclusive(1, strlen(namebuf))] = 0;
+		if (test_one_prefix(namebuf))
+			nr_failed++;
+	}
+
+	return nr_failed ? -ESRCH : 0;
+}
+
 static int test_entry(void *p)
 {
 	int ret;
@@ -417,6 +501,8 @@ static int test_entry(void *p)
 
 	pr_info("start\n");
 	ret = test_kallsyms_basic_function();
+	if (!ret)
+		ret = test_kallsyms_prefix();
 	if (ret) {
 		pr_info("abort\n");
 		return 0;
