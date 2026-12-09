@@ -473,6 +473,7 @@ void tidss_oldi_deinit(struct tidss_device *tidss)
 static int tidss_oldi_init_one(struct tidss_device *tidss,
 			       struct device_node *oldi_tx)
 {
+	struct device *dev = tidss->dev;
 	struct tidss_oldi *oldi;
 	struct drm_bridge *bridge;
 	u32 parent_vp, oldi_instance;
@@ -501,7 +502,7 @@ static int tidss_oldi_init_one(struct tidss_device *tidss,
 
 	link_type = get_oldi_mode(oldi_tx, &companion_instance);
 	if (link_type == OLDI_MODE_UNSUPPORTED) {
-		ret = dev_err_probe(tidss->dev, -EINVAL,
+		ret = dev_err_probe(dev, -EINVAL,
 				    "OLDI%u: Unsupported OLDI connection.\n",
 				    oldi_instance);
 		return ret;
@@ -524,7 +525,7 @@ static int tidss_oldi_init_one(struct tidss_device *tidss,
 		 * Till that time, this driver shall error out if it
 		 * detects a clone mode configuration.
 		 */
-		ret = dev_err_probe(tidss->dev, -EOPNOTSUPP,
+		ret = dev_err_probe(dev, -EOPNOTSUPP,
 				    "The OLDI driver does not support Clone Mode at present.\n");
 		return ret;
 	} else if (link_type == OLDI_MODE_SECONDARY_DUAL_LINK) {
@@ -552,13 +553,13 @@ static int tidss_oldi_init_one(struct tidss_device *tidss,
 		 * We don't want to have an OLDI node connected to DSS
 		 * but not to any sink.
 		 */
-		ret = dev_err_probe(tidss->dev, PTR_ERR(bridge),
+		ret = dev_err_probe(dev, PTR_ERR(bridge),
 				    "no panel/bridge for OLDI%u.\n",
 				    oldi_instance);
 		return ret;
 	}
 
-	oldi = devm_drm_bridge_alloc(tidss->dev, struct tidss_oldi, bridge,
+	oldi = devm_drm_bridge_alloc(dev, struct tidss_oldi, bridge,
 				     &tidss_oldi_bridge_funcs);
 	if (IS_ERR(oldi)) {
 		drm_bridge_put(bridge);
@@ -570,7 +571,7 @@ static int tidss_oldi_init_one(struct tidss_device *tidss,
 	oldi->oldi_instance = oldi_instance;
 	oldi->companion_instance = companion_instance;
 	oldi->link_type = link_type;
-	oldi->dev = tidss->dev;
+	oldi->dev = dev;
 
 	/*
 	 * Only the primary OLDI needs to reference the io-ctrl system
@@ -590,8 +591,7 @@ static int tidss_oldi_init_one(struct tidss_device *tidss,
 			return ret;
 		}
 
-		oldi->serial = devm_get_clk_from_child(tidss->dev, oldi_tx,
-						       "serial");
+		oldi->serial = devm_get_clk_from_child(dev, oldi_tx, "serial");
 		if (IS_ERR(oldi->serial)) {
 			ret = dev_err_probe(oldi->dev, PTR_ERR(oldi->serial),
 					    "OLDI%u: Failed to get serial clock.\n",
