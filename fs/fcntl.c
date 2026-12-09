@@ -192,6 +192,15 @@ void f_delown(struct file *filp)
 	__f_setown(filp, NULL, PIDTYPE_TGID, 1);
 }
 
+static struct task_struct *f_owner_task(struct fown_struct *f_owner)
+{
+	enum pid_type type = f_owner->pid_type;
+
+	if (type <= PIDTYPE_TGID)
+		type = PIDTYPE_PID;
+	return pid_task(f_owner->pid, type);
+}
+
 pid_t f_getown(struct file *filp)
 {
 	pid_t pid = 0;
@@ -203,7 +212,7 @@ pid_t f_getown(struct file *filp)
 
 	read_lock_irq(&f_owner->lock);
 	rcu_read_lock();
-	if (pid_task(f_owner->pid, f_owner->pid_type)) {
+	if (f_owner_task(f_owner)) {
 		pid = pid_vnr(f_owner->pid);
 		if (f_owner->pid_type == PIDTYPE_PGID)
 			pid = -pid;
@@ -269,7 +278,7 @@ static int f_getown_ex(struct file *filp, unsigned long arg)
 	if (f_owner) {
 		read_lock_irq(&f_owner->lock);
 		rcu_read_lock();
-		if (pid_task(f_owner->pid, f_owner->pid_type))
+		if (f_owner_task(f_owner))
 			owner.pid = pid_vnr(f_owner->pid);
 		rcu_read_unlock();
 		pid_type = f_owner->pid_type;
