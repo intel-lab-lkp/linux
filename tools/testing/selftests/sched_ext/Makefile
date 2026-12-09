@@ -178,6 +178,7 @@ auto-test-targets :=			\
 	enq_select_cpu			\
 	exit				\
 	hotplug				\
+	immed_strand			\
 	init_enable_count		\
 	kick				\
 	maximal				\
