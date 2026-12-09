@@ -48,13 +48,13 @@ static void dwc2_ovr_session_none(struct dwc2_hsotg *hsotg)
 	dwc2_writel(hsotg, gotgctl, GOTGCTL);
 }
 
-static int dwc2_ovr_avalid(struct dwc2_hsotg *hsotg, bool valid)
+static int dwc2_ovr_avalid(struct dwc2_hsotg *hsotg, bool valid, bool force)
 {
 	u32 gotgctl = dwc2_readl(hsotg, GOTGCTL);
 
 	/* Check if A-Session is already in the right state */
-	if ((valid && (gotgctl & GOTGCTL_ASESVLD)) ||
-	    (!valid && !(gotgctl & GOTGCTL_ASESVLD)))
+	if (!force && ((valid && (gotgctl & GOTGCTL_ASESVLD)) ||
+		       (!valid && !(gotgctl & GOTGCTL_ASESVLD))))
 		return -EALREADY;
 
 	/* Always enable overrides to handle the resume case */
@@ -70,13 +70,13 @@ static int dwc2_ovr_avalid(struct dwc2_hsotg *hsotg, bool valid)
 	return 0;
 }
 
-static int dwc2_ovr_bvalid(struct dwc2_hsotg *hsotg, bool valid)
+static int dwc2_ovr_bvalid(struct dwc2_hsotg *hsotg, bool valid, bool force)
 {
 	u32 gotgctl = dwc2_readl(hsotg, GOTGCTL);
 
 	/* Check if B-Session is already in the right state */
-	if ((valid && (gotgctl & GOTGCTL_BSESVLD)) ||
-	    (!valid && !(gotgctl & GOTGCTL_BSESVLD)))
+	if (!force && ((valid && (gotgctl & GOTGCTL_BSESVLD)) ||
+		       (!valid && !(gotgctl & GOTGCTL_BSESVLD))))
 		return -EALREADY;
 
 	/* Always enable overrides to handle the resume case */
@@ -146,20 +146,20 @@ static int dwc2_drd_role_sw_set(struct usb_role_switch *sw, enum usb_role role)
 		dwc2_gadget_exit_clock_gating(hsotg, 0);
 
 	if (role == USB_ROLE_HOST) {
-		already = dwc2_ovr_avalid(hsotg, true);
+		already = dwc2_ovr_avalid(hsotg, true, false);
 	} else if (role == USB_ROLE_DEVICE) {
-		already = dwc2_ovr_bvalid(hsotg, true);
+		already = dwc2_ovr_bvalid(hsotg, true, false);
 		if (dwc2_is_device_enabled(hsotg)) {
 			/* This clear DCTL.SFTDISCON bit */
 			dwc2_hsotg_core_connect(hsotg);
 		}
 	} else {
 		if (dwc2_is_device_mode(hsotg)) {
-			if (!dwc2_ovr_bvalid(hsotg, false))
+			if (!dwc2_ovr_bvalid(hsotg, false, false))
 				/* This set DCTL.SFTDISCON bit */
 				dwc2_hsotg_core_disconnect(hsotg);
 		} else {
-			dwc2_ovr_avalid(hsotg, false);
+			dwc2_ovr_avalid(hsotg, false, false);
 		}
 	}
 
@@ -244,9 +244,9 @@ void dwc2_drd_resume(struct dwc2_hsotg *hsotg)
 
 		/* restore last role that may have been lost */
 		if (role == USB_ROLE_HOST)
-			dwc2_ovr_avalid(hsotg, true);
+			dwc2_ovr_avalid(hsotg, true, true);
 		else if (role == USB_ROLE_DEVICE)
-			dwc2_ovr_bvalid(hsotg, true);
+			dwc2_ovr_bvalid(hsotg, true, true);
 		else
 			dwc2_ovr_session_none(hsotg);
 
