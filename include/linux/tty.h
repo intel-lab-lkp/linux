@@ -344,6 +344,8 @@ void disassociate_ctty(int priv);
 dev_t tty_devnum(struct tty_struct *tty);
 void proc_clear_tty(struct task_struct *p);
 struct tty_struct *get_current_tty(void);
+bool no_tty_hangup(void);
+void no_tty_detach(void);
 /* tty_io.c */
 int __init tty_init(void);
 const char *tty_name(const struct tty_struct *tty);
@@ -366,6 +368,10 @@ static inline void proc_clear_tty(struct task_struct *p)
 { }
 static inline struct tty_struct *get_current_tty(void)
 { return NULL; }
+static inline bool no_tty_hangup(void)
+{ return false; }
+static inline void no_tty_detach(void)
+{ }
 /* tty_io.c */
 static inline int __init tty_init(void)
 { return 0; }

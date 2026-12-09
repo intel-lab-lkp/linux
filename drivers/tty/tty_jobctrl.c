@@ -238,36 +238,14 @@ int tty_signal_session_leader(struct tty_struct *tty, int exit_session)
 	return refs;
 }
 
-/**
- *	disassociate_ctty	-	disconnect controlling tty
- *	@on_exit: true if exiting so need to "hang up" the session
- *
- *	This function is typically called only by the session leader, when
- *	it wants to disassociate itself from its controlling tty.
- *
- *	It performs the following functions:
- *	(1)  Sends a SIGHUP and SIGCONT to the foreground process group
- *	(2)  Clears the tty from being controlling the session
- *	(3)  Clears the controlling tty for all processes in the
- *		session group.
- *
- *	The argument on_exit is set to 1 if called when a process is
- *	exiting; it is 0 if called by the ioctl TIOCNOTTY.
- *
- *	Locking:
- *		BTM is taken for hysterical raisons, and held when
- *		  called from no_tty().
- *		  tty_mutex is taken to protect tty
- *		  ->siglock is taken to protect ->signal/->sighand
- *		  tasklist_lock is taken to walk process list for sessions
- *		    ->siglock is taken to protect ->signal/->sighand
+/*
+ * The first half of disassociate_ctty(): hang up the foreground process
+ * group of the controlling tty. Doesn't sleep unless @on_exit is set.
+ * Returns false if there's nothing left to detach.
  */
-void disassociate_ctty(int on_exit)
+static bool ctty_hangup(int on_exit)
 {
 	struct tty_struct *tty;
-
-	if (!current->signal->leader)
-		return;
 
 	tty = get_current_tty();
 	if (tty) {
@@ -297,8 +275,20 @@ void disassociate_ctty(int on_exit)
 			kill_pgrp(old_pgrp, SIGCONT, on_exit);
 			put_pid(old_pgrp);
 		}
-		return;
+		return false;
 	}
+
+	return true;
+}
+
+/*
+ * The second half of disassociate_ctty(): the tty stops being the
+ * controlling tty of the session and of its tasks. Takes tty_lock() and so
+ * may sleep.
+ */
+static void ctty_detach(void)
+{
+	struct tty_struct *tty;
 
 	tty = get_current_tty();
 	if (tty) {
@@ -331,6 +321,39 @@ void disassociate_ctty(int on_exit)
 	read_unlock(&tasklist_lock);
 }
 
+/**
+ *	disassociate_ctty	-	disconnect controlling tty
+ *	@on_exit: true if exiting so need to "hang up" the session
+ *
+ *	This function is typically called only by the session leader, when
+ *	it wants to disassociate itself from its controlling tty.
+ *
+ *	It performs the following functions:
+ *	(1)  Sends a SIGHUP and SIGCONT to the foreground process group
+ *	(2)  Clears the tty from being controlling the session
+ *	(3)  Clears the controlling tty for all processes in the
+ *		session group.
+ *
+ *	The argument on_exit is set to 1 if called when a process is
+ *	exiting; it is 0 if called by the ioctl TIOCNOTTY.
+ *
+ *	Locking:
+ *		BTM is taken for hysterical raisons, and held when
+ *		  called from no_tty().
+ *		  tty_mutex is taken to protect tty
+ *		  ->siglock is taken to protect ->signal/->sighand
+ *		  tasklist_lock is taken to walk process list for sessions
+ *		    ->siglock is taken to protect ->signal/->sighand
+ */
+void disassociate_ctty(int on_exit)
+{
+	if (!current->signal->leader)
+		return;
+
+	if (ctty_hangup(on_exit))
+		ctty_detach();
+}
+
 /*
  *
  *	no_tty	- Ensure the current process does not have a controlling tty
@@ -346,6 +369,48 @@ void no_tty(void)
 
 	disassociate_ctty(0);
 	proc_clear_tty(tsk);
+}
+
+/**
+ *	no_tty_hangup	-	first step of no_tty() for a caller that can't sleep
+ *
+ *	A task that isn't a session leader loses its controlling tty right
+ *	away. A session leader only sends SIGHUP and SIGCONT to the foreground
+ *	process group. The tty stays the controlling tty of the session until
+ *	the caller calls no_tty_detach(). That has to happen before the task
+ *	returns to userspace.
+ *
+ *	no_tty_hangup() followed by no_tty_detach() is no_tty().
+ *
+ *	Locking: doesn't sleep.
+ *
+ *	Return: true if no_tty_detach() has to be called.
+ */
+bool no_tty_hangup(void)
+{
+	struct task_struct *tsk = current;
+
+	if (!tsk->signal->leader) {
+		proc_clear_tty(tsk);
+		return false;
+	}
+
+	ctty_hangup(0);
+	return true;
+}
+
+/**
+ *	no_tty_detach	-	second step of no_tty()
+ *
+ *	Finish what no_tty_hangup() started for a session leader: the tty
+ *	stops being the controlling tty of the session and of all its tasks.
+ *
+ *	Locking: takes tty_lock() and so may sleep.
+ */
+void no_tty_detach(void)
+{
+	ctty_detach();
+	proc_clear_tty(current);
 }
 
 /**
