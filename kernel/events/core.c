@@ -470,7 +470,17 @@ static cpumask_var_t perf_online_die_mask;
 static cpumask_var_t perf_online_cluster_mask;
 static cpumask_var_t perf_online_pkg_mask;
 static cpumask_var_t perf_online_sys_mask;
+static cpumask_var_t perf_device_scope_mask;
 static struct kmem_cache *perf_event_cache;
+
+/*
+ * Where to start looking for the next PERF_PMU_SCOPE_DEVICE PMU's CPU,
+ * so that several of them spread out instead of piling onto one CPU.
+ */
+static int perf_device_scope_cursor = -1;
+
+/* Set by perf_reboot() while the system is on its way down. */
+static bool perf_shutting_down __read_mostly;
 
 #ifdef CONFIG_PERF_GUEST_MEDIATED_PMU
 static DEFINE_PER_CPU(bool, guest_ctx_loaded);
@@ -12874,12 +12884,99 @@ static inline struct cpumask *perf_scope_cpumask(unsigned int scope)
 	return NULL;
 }
 
+/*
+ * Move a PERF_PMU_SCOPE_DEVICE PMU to one of @requested_cpus.
+ *
+ * Uses the pre-allocated perf_device_scope_mask global to avoid
+ * allocation during hotplug; protected by pmus_lock.
+ */
+static int perf_pmu_set_cpu(struct pmu *pmu,
+			    const struct cpumask *requested_cpus)
+{
+	struct cpumask *allowed_cpus = perf_device_scope_mask;
+	int new_cpu, ret;
+
+	lockdep_assert_held(&pmus_lock);
+
+	/* A PMU can only be counted on a CPU that perf has online. */
+	cpumask_and(allowed_cpus, requested_cpus, perf_online_mask);
+	if (cpumask_empty(allowed_cpus))
+		return -ENODEV;
+
+	if (pmu->filter_allowed_cpus) {
+		ret = pmu->filter_allowed_cpus(pmu, allowed_cpus);
+		if (ret)
+			return ret;
+
+		if (cpumask_empty(allowed_cpus))
+			return -ENODEV;
+	}
+
+	/* Stay where we are for as long as that CPU is still allowed. */
+	if ((unsigned int)pmu->cpu < nr_cpu_ids &&
+	    cpumask_test_cpu(pmu->cpu, allowed_cpus))
+		return 0;
+
+	new_cpu = cpumask_next_wrap(perf_device_scope_cursor, allowed_cpus);
+	if ((unsigned int)new_cpu >= nr_cpu_ids)
+		return -ENODEV;
+
+	perf_device_scope_cursor = new_cpu;
+
+	WRITE_ONCE(pmu->migrate_seq, pmu->migrate_seq + 1);
+	smp_wmb(); /* pairs with the smp_rmb() in perf_try_init_event() */
+
+	/*
+	 * A PMU being placed for the first time (pmu->cpu = -1) has no events
+	 * yet, and no CPU to migrate them from.
+	 */
+	if ((unsigned int)pmu->cpu < nr_cpu_ids) {
+		perf_pmu_migrate_context(pmu, pmu->cpu, new_cpu);
+	} else {
+		if (pmu->migrate_cpu)
+			pmu->migrate_cpu(pmu, new_cpu);
+
+		WRITE_ONCE(pmu->cpu, new_cpu);
+	}
+
+	smp_wmb(); /* pairs with the smp_rmb() in perf_try_init_event() */
+	WRITE_ONCE(pmu->migrate_seq, pmu->migrate_seq + 1);
+
+	return 0;
+}
+
+/* Did the PMU move after the event was initialized? */
+static bool perf_event_pmu_moved(struct perf_event *event)
+{
+	struct pmu *pmu = event->pmu;
+
+	if (pmu->scope != PERF_PMU_SCOPE_DEVICE)
+		return false;
+
+	/*
+	 * An odd seq means the event was created during a move, so treat it
+	 * as moved.
+	 */
+	return (event->pmu_migrate_seq & 1) ||
+	       READ_ONCE(pmu->migrate_seq) != event->pmu_migrate_seq;
+}
+
 static ssize_t cpumask_show(struct device *dev, struct device_attribute *attr,
 			    char *buf)
 {
 	struct pmu *pmu = dev_get_drvdata(dev);
-	struct cpumask *mask = perf_scope_cpumask(pmu->scope);
+	struct cpumask *mask;
 
+	/* These PMU devices count on a single CPU; see pmu::cpu. */
+	if (pmu->scope == PERF_PMU_SCOPE_DEVICE) {
+		int cpu = READ_ONCE(pmu->cpu);
+
+		if ((unsigned int)cpu >= nr_cpu_ids)
+			return 0;
+		return sysfs_emit(buf, "%*pbl\n", cpumask_pr_args(cpumask_of(cpu)));
+	}
+
+	mask = perf_scope_cpumask(pmu->scope);
 	if (mask)
 		return sysfs_emit(buf, "%*pbl\n", cpumask_pr_args(mask));
 	return 0;
@@ -13037,6 +13134,12 @@ int perf_pmu_register(struct pmu *_pmu, const char *name, int type)
 		      "Can not register a pmu with an invalid scope.\n"))
 		return -EINVAL;
 
+	if (WARN_ONCE(pmu->scope != PERF_PMU_SCOPE_DEVICE &&
+		      (pmu->filter_allowed_cpus || pmu->migrate_cpu),
+		      "Can not register a pmu with CPU callbacks outside device scope.\n"))
+		return -EINVAL;
+
+	pmu->cpu = -1; /* chosen below for PERF_PMU_SCOPE_DEVICE */
 	pmu->name = name;
 
 	if (type >= 0)
@@ -13067,6 +13170,16 @@ int perf_pmu_register(struct pmu *_pmu, const char *name, int type)
 		*per_cpu_ptr(pmu->cpu_pmu_context, cpu) = cpc;
 		__perf_init_event_pmu_context(&cpc->epc, pmu);
 		__perf_mux_hrtimer_init(cpc, cpu);
+	}
+
+	/*
+	 * Pick the initial CPU to count on. Failure is not fatal: the PMU
+	 * registers without a CPU and the next hotplug event places it.
+	 */
+	if (pmu->scope == PERF_PMU_SCOPE_DEVICE) {
+		int ret = perf_pmu_set_cpu(pmu, perf_online_mask);
+
+		WARN_ON(ret);
 	}
 
 	if (pmu_bus_running && !pmu->dev) {
@@ -13311,7 +13424,27 @@ static int perf_try_init_event(struct pmu *pmu, struct perf_event *event)
 		goto err_destroy;
 	}
 
-	if (pmu->scope != PERF_PMU_SCOPE_NONE && event->cpu >= 0) {
+	if (pmu->scope == PERF_PMU_SCOPE_DEVICE) {
+		int cpu;
+
+		/* A device is not per-task; its counters cannot follow one. */
+		if (event->attach_state & PERF_ATTACH_TASK) {
+			ret = -EINVAL;
+			goto err_destroy;
+		}
+
+		event->pmu_migrate_seq = READ_ONCE(pmu->migrate_seq);
+		smp_rmb(); /* pairs with the smp_wmb()s in perf_pmu_set_cpu() */
+
+		cpu = READ_ONCE(pmu->cpu);
+		if ((unsigned int)cpu >= nr_cpu_ids) {
+			/* No CPU this PMU may be counted on is online. */
+			ret = -ENODEV;
+			goto err_destroy;
+		}
+
+		event->cpu = cpu;
+	} else if (pmu->scope != PERF_PMU_SCOPE_NONE && event->cpu >= 0) {
 		const struct cpumask *cpumask;
 		struct cpumask *pmu_cpumask;
 		int cpu;
@@ -14270,6 +14403,12 @@ SYSCALL_DEFINE5(perf_event_open,
 		goto err_locked;
 	}
 
+	/* The PMU may have moved since it was picked; retry if so. */
+	if (perf_event_pmu_moved(event)) {
+		err = -EBUSY;
+		goto err_locked;
+	}
+
 	if (!task) {
 		/*
 		 * Check if the @cpu we're creating an event for is online.
@@ -14574,6 +14713,12 @@ perf_event_create_kernel_counter(struct perf_event_attr *attr, int cpu,
 	}
 	event->pmu_ctx = pmu_ctx;
 
+	/* The PMU may have moved since it was picked; retry if so. */
+	if (perf_event_pmu_moved(event)) {
+		err = -EBUSY;
+		goto err_pmu_ctx;
+	}
+
 	if (!task) {
 		/*
 		 * Check if the @cpu we're creating an event for is online.
@@ -14703,14 +14848,23 @@ void perf_pmu_migrate_context(struct pmu *pmu, int src_cpu, int dst_cpu)
 
 	__perf_pmu_remove(src_ctx, pmu, &events);
 
-	if (!list_empty(&events)) {
-		/*
-		 * Wait for the events to quiesce before re-instating them.
-		 */
+	/*
+	 * Wait for the events to quiesce before re-instating them.
+	 */
+	if (!list_empty(&events))
 		synchronize_rcu();
 
-		__perf_pmu_install(dst_ctx, dst_cpu, pmu, &events);
+	if (pmu->scope == PERF_PMU_SCOPE_DEVICE) {
+		lockdep_assert_held(&pmus_lock);
+
+		if (pmu->migrate_cpu)
+			pmu->migrate_cpu(pmu, dst_cpu);
+
+		WRITE_ONCE(pmu->cpu, dst_cpu);
 	}
+
+	if (!list_empty(&events))
+		__perf_pmu_install(dst_ctx, dst_cpu, pmu, &events);
 
 	mutex_unlock(&dst_ctx->mutex);
 	mutex_unlock(&src_ctx->mutex);
@@ -15349,6 +15503,7 @@ static void __init perf_event_init_all_cpus(void)
 	zalloc_cpumask_var(&perf_online_cluster_mask, GFP_KERNEL);
 	zalloc_cpumask_var(&perf_online_pkg_mask, GFP_KERNEL);
 	zalloc_cpumask_var(&perf_online_sys_mask, GFP_KERNEL);
+	zalloc_cpumask_var(&perf_device_scope_mask, GFP_KERNEL);
 
 
 	for_each_possible_cpu(cpu) {
@@ -15385,6 +15540,65 @@ static void perf_swevent_init_cpu(unsigned int cpu)
 	mutex_unlock(&swhash->hlist_mutex);
 }
 
+/*
+ * Leave @pmu without a CPU, because none of the CPUs it is allowed to
+ * count on are presently online.
+ */
+static void perf_pmu_unplace(struct pmu *pmu)
+{
+	lockdep_assert_held(&pmus_lock);
+
+	/*
+	 * Nothing to do if it is already unplaced, and nothing to be done
+	 * while its CPU is still online
+	 */
+	if ((unsigned int)pmu->cpu >= nr_cpu_ids ||
+	    cpumask_test_cpu(pmu->cpu, perf_online_mask))
+		return;
+
+	WRITE_ONCE(pmu->migrate_seq, pmu->migrate_seq + 1);
+	smp_wmb(); /* pairs with the smp_rmb() in perf_try_init_event() */
+
+	WRITE_ONCE(pmu->cpu, -1);
+
+	smp_wmb(); /* pairs with the smp_rmb() in perf_try_init_event() */
+	WRITE_ONCE(pmu->migrate_seq, pmu->migrate_seq + 1);
+}
+
+static void perf_pmu_rebind(struct pmu *pmu)
+{
+	lockdep_assert_held(&pmus_lock);
+
+	/*
+	 * An empty mask legitimately happens for the last CPU in the
+	 * perf_reboot() teardown, when there is nothing left to migrate to.
+	 * Avoid a migration storm on shutdown by unplacing the PMU when
+	 * perf_shutting_down is set.
+	 */
+	if (READ_ONCE(perf_shutting_down) || cpumask_empty(perf_online_mask)) {
+		perf_pmu_unplace(pmu);
+		return;
+	}
+
+	/* A PMU may be constrained to CPUs that are all presently offline. */
+	if (perf_pmu_set_cpu(pmu, perf_online_mask))
+		perf_pmu_unplace(pmu);
+}
+
+static void perf_pmu_rebind_all(void)
+{
+	struct pmu *pmu;
+
+	lockdep_assert_held(&pmus_lock);
+
+	list_for_each_entry(pmu, &pmus, entry) {
+		if (pmu->scope != PERF_PMU_SCOPE_DEVICE)
+			continue;
+
+		perf_pmu_rebind(pmu);
+	}
+}
+
 #if defined CONFIG_HOTPLUG_CPU || defined CONFIG_KEXEC_CORE
 static void __perf_event_exit_context(void *__info)
 {
@@ -15408,10 +15622,17 @@ static void perf_event_clear_cpumask(unsigned int cpu)
 	cpumask_clear_cpu(cpu, perf_online_mask);
 
 	for (scope = PERF_PMU_SCOPE_NONE + 1; scope < PERF_PMU_MAX_SCOPE; scope++) {
-		const struct cpumask *cpumask = perf_scope_cpu_topology_cpumask(scope, cpu);
-		struct cpumask *pmu_cpumask = perf_scope_cpumask(scope);
+		const struct cpumask *cpumask;
+		struct cpumask *pmu_cpumask;
 
 		target[scope] = -1;
+
+		if (scope == PERF_PMU_SCOPE_DEVICE)
+			continue;
+
+		cpumask = perf_scope_cpu_topology_cpumask(scope, cpu);
+		pmu_cpumask = perf_scope_cpumask(scope);
+
 		if (WARN_ON_ONCE(!pmu_cpumask || !cpumask))
 			continue;
 
@@ -15427,6 +15648,12 @@ static void perf_event_clear_cpumask(unsigned int cpu)
 		if (pmu->scope == PERF_PMU_SCOPE_NONE ||
 		    WARN_ON_ONCE(pmu->scope >= PERF_PMU_MAX_SCOPE))
 			continue;
+
+		if (pmu->scope == PERF_PMU_SCOPE_DEVICE) {
+			if (pmu->cpu == (int)cpu)
+				perf_pmu_rebind(pmu);
+			continue;
+		}
 
 		if (target[pmu->scope] >= 0 && target[pmu->scope] < nr_cpu_ids)
 			perf_pmu_migrate_context(pmu, cpu, target[pmu->scope]);
@@ -15473,6 +15700,9 @@ static void perf_event_setup_cpumask(unsigned int cpu)
 	 */
 	if (cpumask_empty(perf_online_mask)) {
 		for (scope = PERF_PMU_SCOPE_NONE + 1; scope < PERF_PMU_MAX_SCOPE; scope++) {
+			if (scope == PERF_PMU_SCOPE_DEVICE)
+				continue;
+
 			pmu_cpumask = perf_scope_cpumask(scope);
 			if (WARN_ON_ONCE(!pmu_cpumask))
 				continue;
@@ -15482,8 +15712,12 @@ static void perf_event_setup_cpumask(unsigned int cpu)
 	}
 
 	for (scope = PERF_PMU_SCOPE_NONE + 1; scope < PERF_PMU_MAX_SCOPE; scope++) {
-		const struct cpumask *cpumask = perf_scope_cpu_topology_cpumask(scope, cpu);
+		const struct cpumask *cpumask;
 
+		if (scope == PERF_PMU_SCOPE_DEVICE)
+			continue;
+
+		cpumask = perf_scope_cpu_topology_cpumask(scope, cpu);
 		pmu_cpumask = perf_scope_cpumask(scope);
 
 		if (WARN_ON_ONCE(!pmu_cpumask || !cpumask))
@@ -15512,6 +15746,7 @@ int perf_event_init_cpu(unsigned int cpu)
 	mutex_lock(&ctx->mutex);
 	cpuctx->online = 1;
 	mutex_unlock(&ctx->mutex);
+	perf_pmu_rebind_all();
 	mutex_unlock(&pmus_lock);
 
 	return 0;
@@ -15527,6 +15762,8 @@ static int
 perf_reboot(struct notifier_block *notifier, unsigned long val, void *v)
 {
 	int cpu;
+
+	WRITE_ONCE(perf_shutting_down, true);
 
 	for_each_online_cpu(cpu)
 		perf_event_exit_cpu(cpu);

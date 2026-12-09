@@ -317,6 +317,7 @@ enum perf_pmu_scope {
 	PERF_PMU_SCOPE_CLUSTER,
 	PERF_PMU_SCOPE_PKG,
 	PERF_PMU_SCOPE_SYS_WIDE,
+	PERF_PMU_SCOPE_DEVICE,
 	PERF_PMU_MAX_SCOPE,
 };
 
@@ -350,6 +351,15 @@ struct pmu {
 	 * PMU scope
 	 */
 	unsigned int			scope;
+
+	/* The CPU this PMU counts on for PERF_PMU_SCOPE_DEVICE */
+	int				cpu;
+
+	/*
+	 * Ticks before and after changes to pmu::cpu, so that an event
+	 * being created can tell whether the PMU moved under it.
+	 */
+	unsigned int			migrate_seq;
 
 	struct perf_cpu_pmu_context * __percpu *cpu_pmu_context;
 	atomic_t			exclusive_cnt; /* < 0: cpu; > 0: tsk */
@@ -589,6 +599,29 @@ struct pmu {
 	 * Check period value for PERF_EVENT_IOC_PERIOD ioctl.
 	 */
 	int (*check_period)		(struct perf_event *event, u64 value); /* optional */
+
+	/*
+	 * Narrow @allowed_cpus (a set of candidate CPUs) down to the ones this
+	 * PMU can be counted on. Called when CPU assignment needs to be
+	 * reconsidered. Returning an error, or an empty @allowed_cpus, leaves
+	 * the PMU without a CPU until the next hotplug event.
+	 * Runs on PERF_PMU_SCOPE_DEVICE PMUs only, with pmus_lock held, and may
+	 * be called from a CPU hotplug notifier with cpu_hotplug_lock held.
+	 * It must therefore not take cpus_read_lock(), nor register or
+	 * unregister a PMU.
+	 */
+	int (*filter_allowed_cpus)(struct pmu *pmu, struct cpumask *allowed_cpus); /* optional */
+
+	/*
+	 * Called when the PMU is assigned @cpu, with its events stopped: for
+	 * the first assignment while pmu::cpu is still -1, and afterwards
+	 * from inside perf_pmu_migrate_context(), before pmu::cpu is updated.
+	 * Runs on PERF_PMU_SCOPE_DEVICE PMUs only, with pmus_lock held, and may
+	 * be called from a CPU hotplug notifier with cpu_hotplug_lock held.
+	 * It must therefore not take cpus_read_lock(), nor register or
+	 * unregister a PMU.
+	 */
+	void (*migrate_cpu)(struct pmu *pmu, unsigned int cpu); /* optional */
 };
 
 enum perf_addr_filter_action_t {
@@ -854,6 +887,12 @@ struct perf_event {
 
 	int				oncpu;
 	int				cpu;
+
+	/*
+	 * Copy of pmu::migrate_seq on event init to detect migration of the
+	 * PMU under PERF_PMU_SCOPE_DEVICE.
+	 */
+	unsigned int			pmu_migrate_seq;
 
 	struct list_head		owner_entry;
 	struct task_struct		*owner;
