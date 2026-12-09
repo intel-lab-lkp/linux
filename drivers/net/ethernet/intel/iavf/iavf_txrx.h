@@ -105,6 +105,10 @@ enum iavf_dyn_idx_t {
 		prefetch((n));				\
 	} while (0)
 
+/* Max frame size supported by Intel E8xx/X7xx MACs */
+#define IAVF_MAX_FRAME_SIZE	9728U
+#define IAVF_MAX_MTU		(IAVF_MAX_FRAME_SIZE - LIBETH_RX_LL_LEN)
+
 #define IAVF_MAX_BUFFER_TXD	8
 #define IAVF_MIN_TX_LEN		17
 

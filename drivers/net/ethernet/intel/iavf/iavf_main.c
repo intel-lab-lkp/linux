@@ -2812,16 +2812,18 @@ static void iavf_init_config_adapter(struct iavf_adapter *adapter)
 	 * Convert to MTU.
 	 */
 	if (!adapter->vf_res->max_mtu) {
-		netdev->max_mtu = LIBIE_MAX_MTU;
+		netdev->max_mtu = IAVF_MAX_MTU;
 	} else if (adapter->vf_res->max_mtu < LIBETH_RX_LL_LEN + ETH_MIN_MTU ||
 		   adapter->vf_res->max_mtu >
 			   LIBETH_RX_LL_LEN + LIBIE_MAX_MTU) {
 		netdev_warn_once(adapter->netdev,
-				 "invalid max frame size %d from PF, using default MTU %d",
-				 adapter->vf_res->max_mtu, LIBIE_MAX_MTU);
-		netdev->max_mtu = LIBIE_MAX_MTU;
+				 "invalid max frame size %d from PF, using max MTU %d",
+				 adapter->vf_res->max_mtu, IAVF_MAX_MTU);
+		netdev->max_mtu = IAVF_MAX_MTU;
 	} else {
-		netdev->max_mtu = adapter->vf_res->max_mtu - LIBETH_RX_LL_LEN;
+		netdev->max_mtu = min_t(u32, IAVF_MAX_MTU,
+					adapter->vf_res->max_mtu -
+					LIBETH_RX_LL_LEN);
 	}
 
 	if (!is_valid_ether_addr(adapter->hw.mac.addr)) {
