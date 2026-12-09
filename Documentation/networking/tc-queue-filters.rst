@@ -35,3 +35,20 @@ queues and/or a single queue are supported as below:
    devices, TC filter directing traffic to a queue have higher
    priority over flow director filter assigning a queue. The hash
    filter has lowest priority.
+
+GTP-U TEID partitioning splits the TEID space into blocks. One filter with
+a mask on gtpu_teid steers a block to its own queue. This helps with
+traffic that RSS cannot spread because its hashed fields barely vary, such
+as GTP-U tunnels between a few endpoints. The user plane of a mobile
+network can then place a session on a queue by allocating its TEID from
+the block of that queue::
+
+  # GTP-U TEIDs whose two top bits are 01 go to queue 1
+  tc filter add dev eth0 ingress protocol ip flower skip_sw \
+      ip_proto udp dst_port 2152 gtpu_teid 0x40000000/0xc0000000 \
+      action skbedit queue_mapping 1 skip_sw
+
+The gtpu_teid key requires UDP destination port 2152.
+
+Reducing the number of channels below the queue of a filter drops the
+traffic of that filter on mlx5 devices until the channel returns.
