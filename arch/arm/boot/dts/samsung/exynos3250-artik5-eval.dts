@@ -35,6 +35,7 @@
 	pinctrl-names = "default";
 	pinctrl-0 = <&sd2_cmd &sd2_clk &sd2_cd &sd2_bus1 &sd2_bus4>;
 	bus-width = <4>;
+
 	status = "okay";
 };
 
@@ -43,7 +44,6 @@
 };
 
 &spi_0 {
-	status = "okay";
 	cs-gpios = <&gpx3 4 GPIO_ACTIVE_LOW>, <0>;
 
 	assigned-clocks = <&cmu CLK_MOUT_SPI0>, <&cmu CLK_DIV_SPI0>,
@@ -52,6 +52,8 @@
 				 <&cmu CLK_MOUT_SPI0>,    /* for: CLK_DIV_SPI0 */
 				 <&cmu CLK_DIV_SPI0>,     /* for: CLK_DIV_SPI0_PRE */
 				 <&cmu CLK_DIV_SPI0_PRE>; /* for: CLK_SCLK_SPI0 */
+
+	status = "okay";
 
 	ethernet@0 {
 		compatible = "asix,ax88796c";
