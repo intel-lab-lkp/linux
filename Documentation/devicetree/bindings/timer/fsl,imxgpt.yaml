@@ -53,14 +53,16 @@ properties:
     minItems: 2
     items:
       - description: SoC GPT ipg clock
-      - description: SoC GPT per clock
+      - description: SoC GPT per or 32k clock
       - description: SoC GPT osc per clock
 
   clock-names:
     minItems: 2
     items:
       - const: ipg
-      - const: per
+      - enum:
+          - per
+          - 32k
       - const: osc_per
 
 required:
