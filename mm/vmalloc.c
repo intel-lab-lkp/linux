@@ -2771,7 +2771,7 @@ addr_to_vb_xa(unsigned long addr)
 
 static unsigned long addr_to_vb_idx(unsigned long addr)
 {
-	addr -= VMALLOC_START & ~(VMAP_BLOCK_SIZE-1);
+	addr -= ALIGN_DOWN(VMALLOC_START, VMAP_BLOCK_SIZE);
 	addr /= VMAP_BLOCK_SIZE;
 	return addr;
 }
@@ -5166,13 +5166,13 @@ pvm_find_va_enclose_addr(unsigned long addr)
 static unsigned long
 pvm_determine_end_from_reverse(struct vmap_area **va, unsigned long align)
 {
-	unsigned long vmalloc_end = VMALLOC_END & ~(align - 1);
+	unsigned long vmalloc_end = ALIGN_DOWN(VMALLOC_END, align);
 	unsigned long addr;
 
 	if (likely(*va)) {
 		list_for_each_entry_from_reverse((*va),
 				&free_vmap_area_list, list) {
-			addr = min((*va)->va_end & ~(align - 1), vmalloc_end);
+			addr = min(ALIGN_DOWN((*va)->va_end, align), vmalloc_end);
 			if ((*va)->va_start < addr)
 				return addr;
 		}
@@ -5211,7 +5211,7 @@ struct vm_struct **pcpu_get_vm_areas(const unsigned long *offsets,
 				     size_t align, gfp_t gfp)
 {
 	const unsigned long vmalloc_start = ALIGN(VMALLOC_START, align);
-	const unsigned long vmalloc_end = VMALLOC_END & ~(align - 1);
+	const unsigned long vmalloc_end = ALIGN_DOWN(VMALLOC_END, align);
 	struct vmap_area **vas, *va;
 	struct vm_struct **vms;
 	int area, area2, last_area, term_area;
