@@ -187,6 +187,95 @@ static int cdns_pcie_hpa_host_init_root_port(struct cdns_pcie_rc *rc)
 	return 0;
 }
 
+static void cdns_pcie_hpa_create_region_for_ecam(struct cdns_pcie_rc *rc)
+{
+	struct pci_host_bridge *bridge = pci_host_bridge_from_priv(rc);
+	struct resource *cfg_res = rc->cfg_res;
+	struct cdns_pcie *pcie = &rc->pcie;
+	struct resource_entry *entry;
+	resource_size_t size;
+	u32 busnr = 0, secbus = 0, subbus = 0;
+	u32 rp_bdf, rc_bus_nr;
+	u32 value;
+	int nbits;
+
+	entry = resource_list_first_type(&bridge->windows, IORESOURCE_BUS);
+	if (entry) {
+		busnr = entry->res->start;
+		secbus = (busnr < 0xff) ? busnr + 1 : 0xff;
+		subbus = entry->res->end;
+	}
+
+	size = resource_size(cfg_res);
+	nbits = fls64(size - 1);
+	if (nbits < 8)
+		nbits = 8;
+
+	rp_bdf = (busnr & 0xff) << 8;
+	rc_bus_nr = ((subbus & 0xff) << 16) | ((secbus & 0xff) << 8) |
+		    (busnr & 0xff);
+
+	cdns_pcie_hpa_writel(pcie, REG_BANK_AXI_SLAVE,
+			     CDNS_PCIE_HPA_TAG_MANAGEMENT, 0x200000);
+
+	/* Take slave error response as OKAY */
+	cdns_pcie_hpa_writel(pcie, REG_BANK_AXI_SLAVE, CDNS_PCIE_HPA_SLAVE_RESP,
+			     0x0);
+	cdns_pcie_hpa_writel(pcie, REG_BANK_AXI_SLAVE,
+			     CDNS_PCIE_HPA_SLAVE_RESP + 0x4, 0x0);
+
+	/* Program the root port request ID with the root port BDF */
+	cdns_pcie_hpa_writel(pcie, REG_BANK_IP_REG, I_ROOT_PORT_REQ_ID_REG,
+			     rp_bdf);
+
+	/* Program the primary, secondary and subordinate bus numbers */
+	cdns_pcie_hpa_writel(pcie, REG_BANK_RP, I_PCIE_BUS_NUMBERS, rc_bus_nr);
+
+	/* Enable SBSA (ECAM) mode */
+	value = cdns_pcie_hpa_readl(pcie, REG_BANK_IP_REG, LM_HAL_SBSA_CTRL);
+	value |= BIT(0);
+	cdns_pcie_hpa_writel(pcie, REG_BANK_IP_REG, LM_HAL_SBSA_CTRL, value);
+
+	/*
+	 * Program outbound region 0 with the ECAM window base address on the
+	 * AXI side and the region size.  The base address is 1 MiB aligned
+	 * because each bus maps to a 1 MiB configuration space, and the low
+	 * 6 bits of the register encode the region size as 2^nbits.
+	 */
+	cdns_pcie_hpa_writel(pcie, REG_BANK_AXI_SLAVE,
+			     CDNS_PCIE_HPA_AT_OB_REGION_CPU_ADDR0(0),
+			     (lower_32_bits(cfg_res->start) & GENMASK(31, 20)) |
+			     (nbits - 1));
+	cdns_pcie_hpa_writel(pcie, REG_BANK_AXI_SLAVE,
+			     CDNS_PCIE_HPA_AT_OB_REGION_CPU_ADDR1(0),
+			     upper_32_bits(cfg_res->start));
+
+	/* Type 1 configuration request to the downstream bus range */
+	cdns_pcie_hpa_writel(pcie, REG_BANK_AXI_SLAVE,
+			     CDNS_PCIE_HPA_AT_OB_REGION_DESC0(0),
+			     CDNS_PCIE_HPA_AT_OB_REGION_DESC0_TYPE_CONF_TYPE1);
+	cdns_pcie_hpa_writel(pcie, REG_BANK_AXI_SLAVE,
+			     CDNS_PCIE_HPA_AT_OB_REGION_DESC1(0),
+			     CDNS_PCIE_HPA_AT_OB_REGION_DESC1_BUS(busnr));
+
+	/*
+	 * The PCIe-side address of the region is 0 because the target bus,
+	 * device and function of a configuration access are carried in the
+	 * descriptor.  The region size must still cover the full 256 MiB ECAM
+	 * space (2^28), one MiB per possible bus, so that all 256 buses can
+	 * be addressed.
+	 */
+	cdns_pcie_hpa_writel(pcie, REG_BANK_AXI_SLAVE,
+			     CDNS_PCIE_HPA_AT_OB_REGION_PCI_ADDR0(0),
+			     CDNS_PCIE_HPA_AT_OB_REGION_PCI_ADDR0_NBITS(28));
+	cdns_pcie_hpa_writel(pcie, REG_BANK_AXI_SLAVE,
+			     CDNS_PCIE_HPA_AT_OB_REGION_PCI_ADDR1(0), 0x0);
+	cdns_pcie_hpa_writel(pcie, REG_BANK_AXI_SLAVE,
+			     CDNS_PCIE_HPA_AT_OB_REGION_CTRL0(0),
+			     CDNS_PCIE_HPA_AT_OB_REGION_CTRL0_SUPPLY_BUS |
+			     CDNS_PCIE_HPA_AT_OB_REGION_CTRL0_SUPPLY_DEV_FN);
+}
+
 static void cdns_pcie_hpa_create_region_for_cfg(struct cdns_pcie_rc *rc)
 {
 	struct cdns_pcie *pcie = &rc->pcie;
@@ -235,7 +324,9 @@ static int cdns_pcie_hpa_host_init_address_translation(struct cdns_pcie_rc *rc)
 	struct resource_entry *entry;
 	int r = 0, busnr = 0;
 
-	if (!rc->ecam_supported)
+	if (rc->ecam_supported)
+		cdns_pcie_hpa_create_region_for_ecam(rc);
+	else
 		cdns_pcie_hpa_create_region_for_cfg(rc);
 
 	entry = resource_list_first_type(&bridge->windows, IORESOURCE_BUS);
