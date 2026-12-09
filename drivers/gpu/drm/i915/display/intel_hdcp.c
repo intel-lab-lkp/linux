@@ -1014,8 +1014,18 @@ static int _intel_hdcp_disable(struct intel_connector *connector)
 		 * don't disable it until it disabled HDCP encryption for
 		 * all connectors in MST topology.
 		 */
-		if (dig_port->hdcp.num_streams > 0)
+		if (dig_port->hdcp.num_streams > 0) {
+			/*
+			 * If this connector is no longer counted in num_streams,
+			 * the remaining streams belong to other connectors and
+			 * this connector's stream is no longer encrypted. During
+			 * link recovery the connector is still ENABLED and keeps
+			 * the flag so the port is torn down later if needed.
+			 */
+			if (hdcp->value != DRM_MODE_CONTENT_PROTECTION_ENABLED)
+				hdcp->hdcp_encrypted = false;
 			return 0;
+		}
 	}
 
 	hdcp->hdcp_encrypted = false;
