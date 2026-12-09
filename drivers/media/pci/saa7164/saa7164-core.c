@@ -936,7 +936,7 @@ static int saa7164_dev_setup(struct saa7164_dev *dev)
 
 	/* board config */
 	dev->board = UNSET;
-	if (card[dev->nr] < saa7164_bcount)
+	if (dev->nr < ARRAY_SIZE(card) && card[dev->nr] < saa7164_bcount)
 		dev->board = card[dev->nr];
 
 	for (i = 0; UNSET == dev->board  &&  i < saa7164_idcount; i++)
@@ -1001,7 +1001,8 @@ static int saa7164_dev_setup(struct saa7164_dev *dev)
 		"CORE %s: subsystem: %04x:%04x, board: %s [card=%d,%s]\n",
 	       dev->name, dev->pci->subsystem_vendor,
 	       dev->pci->subsystem_device, saa7164_boards[dev->board].name,
-	       dev->board, card[dev->nr] == dev->board ?
+	       dev->board, dev->nr < ARRAY_SIZE(card) &&
+	       card[dev->nr] == dev->board ?
 	       "insmod option" : "autodetected");
 
 	saa7164_pci_quirks(dev);
