@@ -346,10 +346,10 @@ static int sp2_exit(struct i2c_client *client)
 {
 	struct sp2 *s;
 
-	dev_dbg(&client->dev, "\n");
-
 	if (!client)
 		return 0;
+
+	dev_dbg(&client->dev, "\n");
 
 	s = i2c_get_clientdata(client);
 	if (!s)
