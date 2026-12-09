@@ -734,6 +734,17 @@ config DVB_S921
 comment "ISDB-S (satellite) & ISDB-T (terrestrial) frontends"
 	depends on DVB_CORE
 
+config DVB_CXD2857ER
+	tristate "Sony CXD2857ER"
+	depends on DVB_CORE && I2C
+	default m if !MEDIA_SUBDRV_AUTOSELECT
+	help
+	  A driver for the Sony CXD2857ER ISDB-T, ISDB-S and ISDB-S3
+	  demodulator, together with the Sony CXD2868 tuner that is
+	  attached to it, as found on the TBS6812 card. ISDB-T and
+	  ISDB-S are output as MPEG-2 TS, and ISDB-S3 as TLV.
+	  Say Y when you want to support this frontend.
+
 config DVB_MN88443X
 	tristate "Socionext MN88443x"
 	depends on DVB_CORE && I2C
