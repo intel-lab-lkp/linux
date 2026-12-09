@@ -1,0 +1,10 @@
+What:		/sys/bus/counter/devices/counterX/cascade_counts_enable
+KernelVersion:	6.4
+Contact:	linux-iio@vger.kernel.org
+Description:
+		This attribute is deprecated and has no effect. Reading it
+		returns the last value written. It previously enabled count
+		cascading, which the driver now handles automatically. The
+		attribute is kept for backwards compatibility.
+
+		Valid attribute values are boolean.
