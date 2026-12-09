@@ -280,6 +280,29 @@ fib_notify_on_flag_change - INTEGER
         - 1 - Emit notifications.
         - 2 - Emit notifications only for RTM_F_OFFLOAD_FAILED flag change.
 
+fib_output_require_lookup - BOOLEAN
+	Controls whether IPv4 output routing requires a FIB lookup for all
+	multicast and limited broadcast (255.255.255.255) in this network
+	namespace.
+
+	When disabled, multicast and limited broadcast can sometimes be sent
+	directly on an interface without consulting the FIB. In cases where a
+	lookup is performed, bound multicast falls back to on-link delivery
+	after any error, including rejection by a rule or route. The
+	combination of these prevents the FIB from being able to reliably
+	restrict traffic.
+
+	When enabled, output routing consults the rules and routes for these
+	destinations, and restrictions (prohibit, unreachable, blackhole)
+	are honored. The on-link fallback is limited to lookup misses for
+	interface-bound sends outside a VRF.
+
+	Interface-bound IGMP can still use the selected output interface
+	directly. This applies to both kernel-generated IGMP and userspace
+	raw IGMP sockets.
+
+	Default: 0 (disabled)
+
 IP Fragmentation:
 
 ipfrag_high_thresh - LONG INTEGER

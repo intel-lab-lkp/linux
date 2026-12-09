@@ -59,6 +59,7 @@ u8                              sysctl_raw_l3mdev_accept
 u8                              sysctl_tcp_early_demux                                           read_mostly         ip(6)_rcv_finish_core
 u8                              sysctl_udp_early_demux
 u8                              sysctl_nexthop_compat_mode
+u8                              sysctl_fib_output_require_lookup                                                     ip_route_output_key_hash_rcu
 u8                              sysctl_fwmark_reflect
 u8                              sysctl_tcp_fwmark_accept
 u8                              sysctl_tcp_l3mdev_accept                                         read_mostly         __inet6_lookup_established/inet_request_bound_dev_if

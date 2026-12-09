@@ -175,6 +175,8 @@ struct netns_ipv4 {
 
 	u8 sysctl_nexthop_compat_mode;
 
+	u8 sysctl_fib_output_require_lookup;
+
 	u8 sysctl_fwmark_reflect;
 	u8 sysctl_tcp_fwmark_accept;
 	u8 sysctl_tcp_mtu_probing;
