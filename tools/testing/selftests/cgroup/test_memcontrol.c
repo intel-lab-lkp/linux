@@ -1419,7 +1419,7 @@ static bool memcg_sockets_disabled(void)
  */
 static int test_memcg_sock(const char *root)
 {
-	int bind_retries = 5, ret = KSFT_FAIL, pid, err;
+	int bind_retries = 5, ret = KSFT_FAIL, pid = -1, err;
 	unsigned short port;
 	char *memcg;
 	long sock_post = -1;
@@ -1464,6 +1464,7 @@ static int test_memcg_sock(const char *root)
 			goto cleanup;
 
 		waitpid(pid, NULL, 0);
+		pid = -1;
 	}
 
 	if (err == EADDRINUSE) {
@@ -1475,6 +1476,7 @@ static int test_memcg_sock(const char *root)
 		goto cleanup;
 
 	waitpid(pid, &err, 0);
+	pid = -1;
 	if (WEXITSTATUS(err))
 		goto cleanup;
 
@@ -1496,6 +1498,10 @@ static int test_memcg_sock(const char *root)
 	ret = KSFT_PASS;
 
 cleanup:
+	if (pid > 0) {
+		kill(pid, SIGKILL);
+		waitpid(pid, NULL, 0);
+	}
 	cg_destroy(memcg);
 	free(memcg);
 
