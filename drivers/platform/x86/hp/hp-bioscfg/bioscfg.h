@@ -85,6 +85,7 @@ enum hp_wmi_command {
 	HPWMI_SURESTART		= 0x20006,
 	HPWMI_GM		= 0x20008,
 	HPWMI_SECUREPLATFORM	= 0x20010,
+	HPWMI_GET_DEVICE_IDENTITY = 0x20018,
 };
 
 struct bios_return {
@@ -466,6 +467,9 @@ int hp_populate_security_buffer(u16 *buffer, const char *authentication);
 int hp_wmi_set_bios_setting(u16 *input_buffer, u32 input_size);
 int hp_wmi_perform_query(int query, enum hp_wmi_command command,
 			 void *buffer, u32 insize, u32 outsize);
+
+/* EpSC evidence */
+int hp_populate_epsc_evidence(void);
 
 /* Sure Start attributes */
 void hp_exit_sure_start_attributes(void);

@@ -1123,6 +1123,10 @@ static int __init hp_init(void)
 	if (ret)
 		pr_debug("Failed to populate sure start object type attribute\n");
 
+	ret = hp_populate_epsc_evidence();
+	if (ret)
+		pr_warn("Failed to create EpSC evidence file\n");
+
 	return 0;
 
 err_release_attributes_data:

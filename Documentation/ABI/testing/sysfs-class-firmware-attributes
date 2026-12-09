@@ -495,3 +495,18 @@ Description:
 		log entry size identifies audit log size for the current BIOS version.
 		The current size is 16 bytes but it can be up to 128 bytes long in future BIOS
 		versions.
+
+What:		/sys/class/firmware-attributes/*/epsc_evidence
+Date:		December 2026
+KernelVersion:	7.5
+Contact:	"Endrigo Pinheiro" <endrigo.pinheiro@hp.com>
+Description:
+		'epsc_evidence' is a root-only binary file that returns the bootlog
+		evidence produced by the HP Endpoint Security Controller (EpSC).
+
+		Write a 32-byte nonce to the file, then seek to offset 0 and read it
+		back. The read returns the 645-byte evidence structure that the EpSC
+		generated for that nonce. Writes of any other size fail with
+		-EINVAL and reading before a nonce was written fails with -ENODATA.
+		If the BIOS does not support the query, the read fails with -EOPNOTSUPP;
+		other BIOS errors are returned as -EINVAL, -EACCES or -EIO.

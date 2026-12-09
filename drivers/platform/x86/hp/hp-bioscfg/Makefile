@@ -8,4 +8,5 @@ hp-bioscfg-y := bioscfg.o	\
 	passwdobj-attributes.o	\
 	spmobj-attributes.o	\
 	string-attributes.o	\
+	epsc-evidence.o		\
 	surestart-attributes.o
