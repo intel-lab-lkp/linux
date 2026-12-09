@@ -51,6 +51,7 @@
 #include "intel_dsb.h"
 #include "intel_frontbuffer.h"
 #include "intel_hdmi.h"
+#include "intel_pipelock.h"
 #include "intel_psr.h"
 #include "intel_psr_regs.h"
 #include "intel_quirks.h"
@@ -4725,6 +4726,16 @@ void intel_psr_compute_config_late(struct intel_dp *intel_dp,
 	struct intel_display *display = to_intel_display(intel_dp);
 	int vblank = intel_crtc_vblank_length(crtc_state);
 	int wake_lines;
+
+	if (intel_pipelock_enabled(crtc_state) &&
+	    (crtc_state->has_psr || crtc_state->has_panel_replay)) {
+		drm_dbg_kms(display->drm, "PSR condition failed: Tiled display with pipelock\n");
+		crtc_state->has_psr = false;
+		crtc_state->has_panel_replay = false;
+		crtc_state->has_sel_update = false;
+		crtc_state->enable_psr2_su_region_et = false;
+		crtc_state->enable_psr2_sel_fetch = false;
+	}
 
 	if (intel_psr_needs_alpm_aux_less(intel_dp, crtc_state))
 		wake_lines = crtc_state->alpm_state.aux_less_wake_lines;
