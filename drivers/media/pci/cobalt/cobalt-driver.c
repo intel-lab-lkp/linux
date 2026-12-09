@@ -739,6 +739,7 @@ err_i2c:
 	cobalt_s_bit_sysctrl(cobalt, COBALT_SYS_CTRL_HSMA_TX_ENABLE_BIT, 0);
 err_pci:
 	cobalt_free_msi(cobalt, pci_dev);
+	flush_workqueue(cobalt->irq_work_queues);
 	cobalt_pci_iounmap(cobalt, pci_dev);
 	pci_release_regions(cobalt->pci_dev);
 	pci_disable_device(cobalt->pci_dev);
@@ -774,11 +775,11 @@ static void cobalt_remove(struct pci_dev *pci_dev)
 	}
 	cobalt_i2c_exit(cobalt);
 	cobalt_free_msi(cobalt, pci_dev);
+	destroy_workqueue(cobalt->irq_work_queues);
 	cobalt_s_bit_sysctrl(cobalt, COBALT_SYS_CTRL_HSMA_TX_ENABLE_BIT, 0);
 	cobalt_pci_iounmap(cobalt, pci_dev);
 	pci_release_regions(cobalt->pci_dev);
 	pci_disable_device(cobalt->pci_dev);
-	destroy_workqueue(cobalt->irq_work_queues);
 
 	cobalt_info("removed cobalt card\n");
 
