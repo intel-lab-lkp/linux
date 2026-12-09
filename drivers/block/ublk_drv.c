@@ -2464,9 +2464,14 @@ static int ublk_ch_open(struct inode *inode, struct file *filp)
 
 	if (test_and_set_bit(UB_STATE_OPEN, &ub->state))
 		return -EBUSY;
+	mutex_lock(&ub->cancel_mutex);
+	if (test_bit(UB_STATE_DELETED, &ub->state)) {
+		mutex_unlock(&ub->cancel_mutex);
+		clear_bit(UB_STATE_OPEN, &ub->state);
+		return -ENODEV;
+	}
 	filp->private_data = ub;
 	ub->ublksrv_tgid = current->tgid;
-	mutex_lock(&ub->cancel_mutex);
 	ub->ch_file = filp;
 	mutex_unlock(&ub->cancel_mutex);
 	return 0;
@@ -3146,12 +3151,13 @@ static void ublk_stop_dev(struct ublk_device *ub)
 	}
 	mutex_unlock(&ub->mutex);
 
+	/* wake a START_DEV waiting for the device to get ready */
+	if (file || test_bit(UB_STATE_DELETED, &ub->state))
+		wake_up_var(&ub->nr_queue_ready);
+
 	/* no server: nothing to cancel */
 	if (!file)
 		return;
-
-	/* wake a START_DEV waiting for the device to get ready */
-	wake_up_var(&ub->nr_queue_ready);
 	ublk_cancel_dev(ub);
 	__fput_sync(file);
 }
@@ -4618,7 +4624,8 @@ static bool ublk_validate_user_pid(struct ublk_device *ub, pid_t ublksrv_pid)
 
 static bool ublk_dev_ready_or_stopping(const struct ublk_device *ub)
 {
-	return ublk_dev_ready(ub) || test_bit(UB_STATE_STOPPING, &ub->state);
+	return ublk_dev_ready(ub) || test_bit(UB_STATE_STOPPING, &ub->state) ||
+		test_bit(UB_STATE_DELETED, &ub->state);
 }
 
 /*
@@ -4728,6 +4735,10 @@ static int ublk_ctrl_start_dev(struct ublk_device *ub,
 	if (ublk_wait_dev_ready_and_lock(ub))
 		return -EINTR;
 
+	if (test_bit(UB_STATE_DELETED, &ub->state)) {
+		ret = -ENODEV;
+		goto out_unlock;
+	}
 	if (!ublk_validate_user_pid(ub, ublksrv_pid)) {
 		ret = -EINVAL;
 		goto out_unlock;
@@ -5312,6 +5323,10 @@ static int ublk_ctrl_start_recovery(struct ublk_device *ub)
 	int ret = -EINVAL;
 
 	mutex_lock(&ub->mutex);
+	if (test_bit(UB_STATE_DELETED, &ub->state)) {
+		ret = -ENODEV;
+		goto out_unlock;
+	}
 	if (ublk_nosrv_should_stop_dev(ub))
 		goto out_unlock;
 	/*
@@ -5358,6 +5373,11 @@ static int ublk_ctrl_end_recovery(struct ublk_device *ub,
 
 	pr_devel("%s: All FETCH_REQs received, dev id %d\n", __func__,
 		 header->dev_id);
+
+	if (test_bit(UB_STATE_DELETED, &ub->state)) {
+		ret = -ENODEV;
+		goto out_unlock;
+	}
 
 	if (!ublk_validate_user_pid(ub, ublksrv_pid)) {
 		ret = -EINVAL;
