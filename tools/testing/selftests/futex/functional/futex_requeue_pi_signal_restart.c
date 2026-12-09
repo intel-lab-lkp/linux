@@ -37,7 +37,7 @@ atomic_t requeued = ATOMIC_INITIALIZER;
 
 int waiter_ret;
 
-int create_rt_thread(struct __test_metadata *_metadata, pthread_t *pth, void*(*func)(void *),
+int create_rt_thread(pthread_t *pth, void*(*func)(void *),
 		     void *arg, int policy, int prio)
 {
 	struct sched_param schedp;
@@ -74,7 +74,6 @@ void handle_signal(int signo)
 
 void *waiterfn(void *arg)
 {
-	struct __test_metadata *_metadata = (struct __test_metadata *)arg;
 	unsigned int old_val;
 	int res;
 
@@ -111,7 +110,7 @@ TEST(futex_requeue_pi_signal_restart)
 
 	TH_LOG("m1:f2: %x", f2);
 	TH_LOG("Creating waiter");
-	create_rt_thread(_metadata, &waiter, waiterfn, _metadata, SCHED_FIFO, 1);
+	create_rt_thread(&waiter, waiterfn, NULL, SCHED_FIFO, 1);
 
 	TH_LOG("Calling FUTEX_LOCK_PI on f2=%x @ %p", f2, &f2);
 	TH_LOG("m2:f2: %x", f2);

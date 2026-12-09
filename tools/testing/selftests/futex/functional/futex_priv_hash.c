@@ -40,7 +40,7 @@ static int futex_hash_slots_get(void)
 	return prctl(PR_FUTEX_HASH, PR_FUTEX_HASH_GET_SLOTS);
 }
 
-static void futex_hash_slots_set_verify(struct __test_metadata *_metadata, int slots)
+static void futex_hash_slots_set_verify(int slots)
 {
 	int ret;
 
@@ -55,7 +55,7 @@ static void futex_hash_slots_set_verify(struct __test_metadata *_metadata, int s
 	}
 }
 
-static void futex_hash_slots_set_must_fail(struct __test_metadata *_metadata, int slots)
+static void futex_hash_slots_set_must_fail(int slots)
 {
 	int ret;
 
@@ -80,7 +80,7 @@ static void *thread_lock_fn(void *arg)
 	return NULL;
 }
 
-static void create_max_threads(struct __test_metadata *_metadata, void *(*thread_fn)(void *))
+static void create_max_threads(void *(*thread_fn)(void *))
 {
 	int i, ret;
 
@@ -91,7 +91,7 @@ static void create_max_threads(struct __test_metadata *_metadata, void *(*thread
 	}
 }
 
-static void join_max_threads(struct __test_metadata *_metadata)
+static void join_max_threads(void)
 {
 	int i, ret;
 
@@ -105,7 +105,7 @@ static void join_max_threads(struct __test_metadata *_metadata)
 #define SEC_IN_NSEC	1000000000
 #define MSEC_IN_NSEC	1000000
 
-static void futex_dummy_op(struct __test_metadata *_metadata)
+static void futex_dummy_op(void)
 {
 	pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 	struct timespec timeout;
@@ -172,7 +172,7 @@ TEST(priv_hash)
 		TH_LOG("pthread_mutex_lock failed: %s", strerror(errno));
 
 	counter = 0;
-	create_max_threads(_metadata, thread_lock_fn);
+	create_max_threads(thread_lock_fn);
 	pthread_barrier_wait(&barrier_main);
 
 	/*
@@ -196,7 +196,7 @@ retry_getslots:
 			 * sleep for 100ms and issue a futex operation.
 			 */
 			if (retry > 0) {
-				futex_dummy_op(_metadata);
+				futex_dummy_op();
 				goto retry_getslots;
 			}
 			EXPECT_NE(futex_slots1, futex_slotsn) {
@@ -210,18 +210,18 @@ retry_getslots:
 	ret = pthread_mutex_unlock(&global_lock);
 
 	/* Once the user changes it, it has to be what is set */
-	futex_hash_slots_set_verify(_metadata, 2);
-	futex_hash_slots_set_verify(_metadata, 4);
-	futex_hash_slots_set_verify(_metadata, 8);
-	futex_hash_slots_set_verify(_metadata, 32);
-	futex_hash_slots_set_verify(_metadata, 16);
+	futex_hash_slots_set_verify(2);
+	futex_hash_slots_set_verify(4);
+	futex_hash_slots_set_verify(8);
+	futex_hash_slots_set_verify(32);
+	futex_hash_slots_set_verify(16);
 
 	ret = futex_hash_slots_set(15);
 	EXPECT_LT(ret, 0)
 		TH_LOG("Use 15 slots should fail but succeeded");
 
-	futex_hash_slots_set_verify(_metadata, 2);
-	join_max_threads(_metadata);
+	futex_hash_slots_set_verify(2);
+	join_max_threads();
 
 	EXPECT_EQ(counter, MAX_THREADS)
 		TH_LOG("Created and waited for %d of %d threads", counter, MAX_THREADS);
@@ -232,15 +232,15 @@ retry_getslots:
 	ASSERT_EQ(ret, 0)
 		TH_LOG("pthread_barrier_init failed: %s", strerror(errno));
 
-	create_max_threads(_metadata, thread_lock_fn);
-	join_max_threads(_metadata);
+	create_max_threads(thread_lock_fn);
+	join_max_threads();
 
 	ret = futex_hash_slots_get();
 	EXPECT_EQ(ret, 2)
 		TH_LOG("No more auto-resize after manual setting, got %d", ret);
 
-	futex_hash_slots_set_must_fail(_metadata, 1 << 29);
-	futex_hash_slots_set_verify(_metadata, 4);
+	futex_hash_slots_set_must_fail(1 << 29);
+	futex_hash_slots_set_verify(4);
 
 	/*
 	 * Once the global hash has been requested, then this requested can not
@@ -250,18 +250,18 @@ retry_getslots:
 	ASSERT_EQ(ret, 0)
 		TH_LOG("Global hash request failed: %s", strerror(errno));
 
-	futex_hash_slots_set_must_fail(_metadata, 4);
-	futex_hash_slots_set_must_fail(_metadata, 8);
-	futex_hash_slots_set_must_fail(_metadata, 8);
-	futex_hash_slots_set_must_fail(_metadata, 0);
-	futex_hash_slots_set_must_fail(_metadata, 6);
+	futex_hash_slots_set_must_fail(4);
+	futex_hash_slots_set_must_fail(8);
+	futex_hash_slots_set_must_fail(8);
+	futex_hash_slots_set_must_fail(0);
+	futex_hash_slots_set_must_fail(6);
 
 	ret = pthread_barrier_init(&barrier_main, NULL, MAX_THREADS);
 	ASSERT_EQ(ret, 0)
 		TH_LOG("pthread_barrier_init failed: %s", strerror(errno));
 
-	create_max_threads(_metadata, thread_lock_fn);
-	join_max_threads(_metadata);
+	create_max_threads(thread_lock_fn);
+	join_max_threads();
 
 	ret = futex_hash_slots_get();
 	EXPECT_EQ(ret, 0)

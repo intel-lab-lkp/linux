@@ -55,7 +55,7 @@ static void *thread_lock_fn(void *arg)
 	return NULL;
 }
 
-static void create_max_threads(struct __test_metadata *_metadata, void *futex_ptr)
+static void create_max_threads(void *futex_ptr)
 {
 	int i, ret;
 
@@ -69,7 +69,7 @@ static void create_max_threads(struct __test_metadata *_metadata, void *futex_pt
 	}
 }
 
-static void join_max_threads(struct __test_metadata *_metadata)
+static void join_max_threads(void)
 {
 	int i, ret;
 
@@ -80,13 +80,13 @@ static void join_max_threads(struct __test_metadata *_metadata)
 	}
 }
 
-static void __test_futex(struct __test_metadata *_metadata, void *futex_ptr, int err_value,
+static void __test_futex(void *futex_ptr, int err_value,
 			 unsigned int futex_flags)
 {
 	int to_wake, ret, i;
 
 	pthread_barrier_init(&barrier_main, NULL, MAX_THREADS + 1);
-	create_max_threads(_metadata, futex_ptr);
+	create_max_threads(futex_ptr);
 	pthread_barrier_wait(&barrier_main);
 	to_wake = MAX_THREADS;
 
@@ -120,7 +120,7 @@ static void __test_futex(struct __test_metadata *_metadata, void *futex_ptr, int
 		to_wake -= ret;
 
 	} while (to_wake);
-	join_max_threads(_metadata);
+	join_max_threads();
 
 	for (i = 0; i < MAX_THREADS; i++) {
 		if (err_value) {
@@ -135,9 +135,9 @@ static void __test_futex(struct __test_metadata *_metadata, void *futex_ptr, int
 	}
 }
 
-static void test_futex(struct __test_metadata *_metadata, void *futex_ptr, int err_value)
+static void test_futex(void *futex_ptr, int err_value)
 {
-	__test_futex(_metadata, futex_ptr, err_value, FUTEX2_SIZE_U32 | FUTEX_PRIVATE_FLAG | FUTEX2_NUMA);
+	__test_futex(futex_ptr, err_value, FUTEX2_SIZE_U32 | FUTEX_PRIVATE_FLAG | FUTEX2_NUMA);
 }
 
 TEST(futex_numa_mpol)
@@ -159,30 +159,30 @@ TEST(futex_numa_mpol)
 	TH_LOG("Regular test");
 	futex_numa->futex = 0;
 	futex_numa->numa = FUTEX_NO_NODE;
-	test_futex(_metadata, futex_ptr, 0);
+	test_futex(futex_ptr, 0);
 
 	EXPECT_NE(futex_numa->numa, FUTEX_NO_NODE)
 		TH_LOG("NUMA node is left uninitialized");
 
 	/* FUTEX2_NUMA futex must be 8-byte aligned */
 	TH_LOG("Mis-aligned futex");
-	test_futex(_metadata, futex_ptr + mem_size - 4, EINVAL);
+	test_futex(futex_ptr + mem_size - 4, EINVAL);
 
 	TH_LOG("Memory out of range");
-	test_futex(_metadata, futex_ptr + mem_size, EFAULT);
+	test_futex(futex_ptr + mem_size, EFAULT);
 
 	futex_numa->numa = FUTEX_NO_NODE;
 	mprotect(futex_ptr, mem_size, PROT_READ);
 	TH_LOG("Memory, RO");
-	test_futex(_metadata, futex_ptr, EFAULT);
+	test_futex(futex_ptr, EFAULT);
 
 	mprotect(futex_ptr, mem_size, PROT_NONE);
 	TH_LOG("Memory, no access");
-	test_futex(_metadata, futex_ptr, EFAULT);
+	test_futex(futex_ptr, EFAULT);
 
 	mprotect(futex_ptr, mem_size, PROT_READ | PROT_WRITE);
 	TH_LOG("Memory back to RW");
-	test_futex(_metadata, futex_ptr, 0);
+	test_futex(futex_ptr, 0);
 
 	/* MPOL test. Does not work as expected */
 #ifdef LIBNUMA_VER_SUFFICIENT

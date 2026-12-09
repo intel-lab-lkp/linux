@@ -42,7 +42,6 @@ struct timespec wait_timeout = { .tv_sec = 5, .tv_nsec = 0};
 
 void *thr_futex_wait(void *arg)
 {
-	struct __test_metadata *_metadata = (struct __test_metadata *)arg;
 	int ret;
 
 	TH_LOG("futex wait");
@@ -67,7 +66,7 @@ TEST(wait_private_mapped_file)
 	pthread_t thr;
 	int res;
 
-	res = pthread_create(&thr, NULL, thr_futex_wait, _metadata);
+	res = pthread_create(&thr, NULL, thr_futex_wait, NULL);
 	ASSERT_EQ(res, 0)
 		TH_LOG("pthread_create error");
 

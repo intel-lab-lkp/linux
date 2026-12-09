@@ -31,7 +31,6 @@ static pthread_barrier_t barrier;
  */
 void *get_pi_lock(void *arg)
 {
-	struct __test_metadata *_metadata = (struct __test_metadata *)arg;
 	int ret;
 	volatile futex_t lock = 0;
 
@@ -122,7 +121,7 @@ TEST(lock_pi)
 
 	/* Create a thread that will lock forever so any waiter will timeout */
 	pthread_barrier_init(&barrier, NULL, 2);
-	ASSERT_EQ(pthread_create(&thread, NULL, get_pi_lock, _metadata), 0)
+	ASSERT_EQ(pthread_create(&thread, NULL, get_pi_lock, NULL), 0)
 		TH_LOG("pthread_create failed");
 
 	/* Wait until the other thread calls futex_lock_pi() */

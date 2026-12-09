@@ -78,39 +78,24 @@ struct lock_struct {
 	struct robust_list	list;
 };
 
-struct child_args {
-	struct __test_metadata	*_metadata;
-	void			*arg;
-};
-
 /*
  * Helper function to spawn a child thread. Returns -1 on error, pid on success
  */
-static int create_child(struct __test_metadata *_metadata, int (*fn)(void *arg), void *arg)
+static int create_child(int (*fn)(void *arg), void *arg)
 {
-	struct child_args *cargs = malloc(sizeof(*cargs));
 	char *stack;
 	pid_t pid;
 
-	if (!cargs)
-		return -1;
-	cargs->_metadata = _metadata;
-	cargs->arg = arg;
-
 	stack = mmap(NULL, STACK_SIZE, PROT_READ | PROT_WRITE,
 		     MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
-	if (stack == MAP_FAILED) {
-		free(cargs);
+	if (stack == MAP_FAILED)
 		return -1;
-	}
 
 	stack += STACK_SIZE;
 
-	pid = clone(fn, stack, CLONE_VM | SIGCHLD, cargs);
-	if (pid == -1) {
-		free(cargs);
+	pid = clone(fn, stack, CLONE_VM | SIGCHLD, arg);
+	if (pid == -1)
 		return -1;
-	}
 
 	return pid;
 }
@@ -199,13 +184,9 @@ static int mutex_lock(struct lock_struct *lock, struct robust_list_head *head, b
  */
 static int child_fn_lock(void *arg)
 {
-	struct child_args *cargs = arg;
-	struct __test_metadata *_metadata = cargs->_metadata;
-	struct lock_struct *lock = cargs->arg;
+	struct lock_struct *lock = arg;
 	struct robust_list_head head;
 	int ret;
-
-	free(cargs);
 
 	ret = set_list(&head);
 	ASSERT_EQ(ret, 0)
@@ -250,7 +231,7 @@ TEST(test_robustness)
 	ret = pthread_barrier_init(&barrier, NULL, 2);
 	ASSERT_EQ(ret, 0);
 
-	pid = create_child(_metadata, &child_fn_lock, &lock);
+	pid = create_child(&child_fn_lock, &lock);
 	ASSERT_NE(pid, -1);
 
 	pthread_barrier_wait(&barrier);
@@ -324,12 +305,8 @@ TEST(test_get_robust_list_self)
 
 static int child_list(void *arg)
 {
-	struct child_args *cargs = arg;
-	struct __test_metadata *_metadata = cargs->_metadata;
-	struct robust_list_head *head = cargs->arg;
+	struct robust_list_head *head = arg;
 	int ret;
-
-	free(cargs);
 
 	ret = set_robust_list(head, sizeof(*head));
 	ASSERT_EQ(ret, 0)
@@ -363,7 +340,7 @@ TEST(test_get_robust_list_child)
 	ret = pthread_barrier_init(&barrier2, NULL, 2);
 	ASSERT_EQ(ret, 0);
 
-	tid = create_child(_metadata, &child_list, &head);
+	tid = create_child(&child_list, &head);
 	ASSERT_NE(tid, -1);
 
 	pthread_barrier_wait(&barrier);
@@ -384,13 +361,9 @@ TEST(test_get_robust_list_child)
 
 static int child_fn_lock_with_error(void *arg)
 {
-	struct child_args *cargs = arg;
-	struct __test_metadata *_metadata = cargs->_metadata;
-	struct lock_struct *lock = cargs->arg;
+	struct lock_struct *lock = arg;
 	struct robust_list_head head;
 	int ret;
-
-	free(cargs);
 
 	ret = set_list(&head);
 	ASSERT_EQ(ret, 0)
@@ -426,7 +399,7 @@ TEST(test_set_list_op_pending)
 	ret = pthread_barrier_init(&barrier, NULL, 2);
 	ASSERT_EQ(ret, 0);
 
-	ret = create_child(_metadata, &child_fn_lock_with_error, &lock);
+	ret = create_child(&child_fn_lock_with_error, &lock);
 	ASSERT_NE(ret, -1);
 
 	pthread_barrier_wait(&barrier);
@@ -447,12 +420,9 @@ TEST(test_set_list_op_pending)
 
 static int child_lock_holder(void *arg)
 {
-	struct child_args *cargs = arg;
-	struct lock_struct *locks = cargs->arg;
+	struct lock_struct *locks = arg;
 	struct robust_list_head head;
 	int i;
-
-	free(cargs);
 
 	set_list(&head);
 
@@ -472,13 +442,9 @@ static int child_lock_holder(void *arg)
 
 static int child_wait_lock(void *arg)
 {
-	struct child_args *cargs = arg;
-	struct __test_metadata *_metadata = cargs->_metadata;
-	struct lock_struct *lock = cargs->arg;
+	struct lock_struct *lock = arg;
 	struct robust_list_head head;
 	int ret;
-
-	free(cargs);
 
 	pthread_barrier_wait(&barrier2);
 	ret = mutex_lock(lock, &head, false);
@@ -506,14 +472,14 @@ TEST(test_robust_list_multiple_elements)
 	ret = pthread_barrier_init(&barrier2, NULL, CHILD_NR + 1);
 	ASSERT_EQ(ret, 0);
 
-	pids[0] = create_child(_metadata, &child_lock_holder, &locks);
+	pids[0] = create_child(&child_lock_holder, &locks);
 	ASSERT_NE(pids[0], -1);
 
 	/* Wait until the locker thread takes the look */
 	pthread_barrier_wait(&barrier);
 
 	for (i = 0; i < CHILD_NR; i++) {
-		pids[i+1] = create_child(_metadata, &child_wait_lock, &locks[i]);
+		pids[i+1] = create_child(&child_wait_lock, &locks[i]);
 		ASSERT_NE(pids[i+1], -1);
 	}
 
@@ -534,13 +500,9 @@ TEST(test_robust_list_multiple_elements)
 
 static int child_circular_list(void *arg)
 {
-	struct child_args *cargs = arg;
-	struct __test_metadata *_metadata = cargs->_metadata;
 	static struct lock_struct a, b, c;
 	struct robust_list_head head;
 	int ret;
-
-	free(cargs);
 
 	ret = set_list(&head);
 	ASSERT_EQ(ret, 0)
@@ -568,7 +530,7 @@ TEST(test_circular_list)
 	int wstatus;
 	pid_t pid;
 
-	pid = create_child(_metadata, child_circular_list, NULL);
+	pid = create_child(child_circular_list, NULL);
 	ASSERT_NE(pid, -1);
 
 	wait(&wstatus);

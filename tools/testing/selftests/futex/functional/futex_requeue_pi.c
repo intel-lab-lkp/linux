@@ -43,13 +43,12 @@ futex_t f2 = FUTEX_INITIALIZER;
 futex_t wake_complete = FUTEX_INITIALIZER;
 
 struct thread_arg {
-	struct __test_metadata	*_metadata;
 	long			id;
 	struct timespec		*timeout;
 	int			lock;
 	int			ret;
 };
-#define THREAD_ARG_INITIALIZER { NULL, 0, NULL, 0, 0 }
+#define THREAD_ARG_INITIALIZER { 0, NULL, 0, 0 }
 
 FIXTURE(args)
 {
@@ -119,7 +118,7 @@ FIXTURE_VARIANT_ADD_TIMEOUT(5000);
 FIXTURE_VARIANT_ADD_TIMEOUT(500000);
 FIXTURE_VARIANT_ADD_TIMEOUT(2000000000);
 
-int create_rt_thread(struct __test_metadata *_metadata, pthread_t *pth, void*(*func)(void *), void *arg,
+int create_rt_thread(pthread_t *pth, void*(*func)(void *), void *arg,
 		     int policy, int prio)
 {
 	int ret;
@@ -153,7 +152,6 @@ int create_rt_thread(struct __test_metadata *_metadata, pthread_t *pth, void*(*f
 void *waiterfn(void *arg)
 {
 	struct thread_arg *args = (struct thread_arg *)arg;
-	struct __test_metadata *_metadata = args->_metadata;
 	futex_t old_val;
 
 	TH_LOG("Waiter %ld: running", args->id);
@@ -190,7 +188,6 @@ void *waiterfn(void *arg)
 void *broadcast_wakerfn(void *arg)
 {
 	struct thread_arg *args = (struct thread_arg *)arg;
-	struct __test_metadata *_metadata = args->_metadata;
 	int nr_requeue = INT_MAX;
 	int task_count = 0;
 	futex_t old_val;
@@ -240,7 +237,6 @@ void *broadcast_wakerfn(void *arg)
 void *signal_wakerfn(void *arg)
 {
 	struct thread_arg *args = (struct thread_arg *)arg;
-	struct __test_metadata *_metadata = args->_metadata;
 	unsigned int old_val;
 	int nr_requeue = 0;
 	int task_count = 0;
@@ -304,7 +300,6 @@ void *signal_wakerfn(void *arg)
 void *third_party_blocker(void *arg)
 {
 	struct thread_arg *args = (struct thread_arg *)arg;
-	struct __test_metadata *_metadata = args->_metadata;
 	int ret2 = 0;
 
 	args->ret = futex_lock_pi(&f2, NULL, 0, FUTEX_PRIVATE_FLAG);
@@ -357,23 +352,20 @@ TEST_F(args, futex_requeue_pi)
 		wakerfn = broadcast_wakerfn;
 
 	if (third_party_owner) {
-		blocker_arg._metadata = _metadata;
-		create_rt_thread(_metadata, &blocker, third_party_blocker,
+		create_rt_thread(&blocker, third_party_blocker,
 				 (void *)&blocker_arg, SCHED_FIFO, 1);
 	}
 
 	atomic_set(&waiters_woken, 0);
 	for (i = 0; i < THREAD_MAX; i++) {
-		args[i]._metadata = _metadata;
 		args[i].id = i;
 		args[i].timeout = tsp;
 		TH_LOG("Starting thread %d", i);
-		create_rt_thread(_metadata, &waiter[i], waiterfn, (void *)&args[i],
+		create_rt_thread(&waiter[i], waiterfn, (void *)&args[i],
 				 SCHED_FIFO, 1);
 	}
-	waker_arg._metadata = _metadata;
 	waker_arg.lock = lock;
-	create_rt_thread(_metadata, &waker, wakerfn, (void *)&waker_arg, SCHED_FIFO, 1);
+	create_rt_thread(&waker, wakerfn, (void *)&waker_arg, SCHED_FIFO, 1);
 
 	/* Wait for threads to finish */
 	/* Store the first error or failure encountered in waiter_ret */

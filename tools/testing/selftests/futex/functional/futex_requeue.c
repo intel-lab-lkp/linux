@@ -14,7 +14,6 @@
 #include "kselftest_harness.h"
 
 struct waiter_args {
-	struct __test_metadata	*_metadata;
 	unsigned int		n_threads;
 };
 
@@ -22,12 +21,9 @@ volatile futex_t *f1;
 
 static int waiterfn(void *arg)
 {
-	struct __test_metadata *_metadata;
 	struct waiter_args *wargs = arg;
 	struct timespec to = { };
 	int res;
-
-	_metadata = wargs->_metadata;
 	to.tv_sec = (wargs->n_threads + 1) * WAIT_FOR_THREAD_SECS;
 
 	res = futex_wait(f1, *f1, &to, 0);
@@ -41,7 +37,7 @@ static int waiterfn(void *arg)
 
 TEST(requeue_single)
 {
-	struct waiter_args wargs = { ._metadata = _metadata, .n_threads = 1 };
+	struct waiter_args wargs = { .n_threads = 1 };
 	struct futex_thread waiter;
 	volatile futex_t _f1 = 0;
 	volatile futex_t f2 = 0;
@@ -54,7 +50,7 @@ TEST(requeue_single)
 	ASSERT_EQ(futex_thread_create(&waiter, waiterfn, &wargs), 0)
 		TH_LOG("pthread_create failed");
 
-	ASSERT_EQ(futex_wait_for_thread(&waiter, _metadata), 0)
+	ASSERT_EQ(futex_wait_for_thread(&waiter), 0)
 		TH_LOG("Wait for thread failed");
 
 	EXPECT_EQ(futex_cmp_requeue(f1, 0, &f2, 0, 1, 0), 1);
@@ -65,7 +61,7 @@ TEST(requeue_single)
 
 TEST(requeue_multiple)
 {
-	struct waiter_args wargs = { ._metadata = _metadata, .n_threads = 10 };
+	struct waiter_args wargs = { .n_threads = 10 };
 	struct futex_thread waiter[10];
 	volatile futex_t _f1 = 0;
 	volatile futex_t f2 = 0;
@@ -82,7 +78,7 @@ TEST(requeue_multiple)
 	}
 
 	for (int i = 0; i < 10; i++) {
-		ASSERT_EQ(futex_wait_for_thread(&waiter[i], _metadata), 0)
+		ASSERT_EQ(futex_wait_for_thread(&waiter[i]), 0)
 			TH_LOG("Wait for waiter thread %d failed", i);
 	}
 

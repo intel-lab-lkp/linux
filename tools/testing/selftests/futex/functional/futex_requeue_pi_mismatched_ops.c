@@ -33,8 +33,6 @@ int child_ret;
 
 void *blocking_child(void *arg)
 {
-	struct __test_metadata *_metadata = (struct __test_metadata *)arg;
-
 	child_ret = futex_wait(&f1, f1, NULL, FUTEX_PRIVATE_FLAG);
 	if (child_ret < 0) {
 		child_ret = -errno;
@@ -49,7 +47,7 @@ TEST(requeue_pi_mismatched_ops)
 	pthread_t child;
 	int ret;
 
-	ASSERT_EQ(pthread_create(&child, NULL, blocking_child, _metadata), 0)
+	ASSERT_EQ(pthread_create(&child, NULL, blocking_child, NULL), 0)
 		TH_LOG("pthread_create failed");
 
 	/* Allow the child to block in the kernel. */

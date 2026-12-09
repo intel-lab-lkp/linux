@@ -41,7 +41,6 @@ void *buf;
 
 void *wait_thread(void *arg)
 {
-	struct __test_metadata *_metadata = (struct __test_metadata *)arg;
 	int res;
 
 	child_ret = true;
@@ -69,7 +68,7 @@ TEST(futex_wait_uninitialized_heap)
 	ASSERT_NE(buf, MAP_FAILED)
 		TH_LOG("mmap failed: %s", strerror(errno));
 
-	ret = pthread_create(&thr, NULL, wait_thread, _metadata);
+	ret = pthread_create(&thr, NULL, wait_thread, NULL);
 	ASSERT_EQ(ret, 0)
 		TH_LOG("pthread_create failed");
 

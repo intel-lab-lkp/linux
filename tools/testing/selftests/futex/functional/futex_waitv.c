@@ -28,7 +28,6 @@ u_int32_t futexes[NR_FUTEXES] = {0};
 
 void *waiterfn(void *arg)
 {
-	struct __test_metadata *_metadata = (struct __test_metadata *)arg;
 	struct timespec to;
 	int res;
 
@@ -66,7 +65,7 @@ TEST(private_waitv)
 	}
 
 	/* Private waitv */
-	ASSERT_EQ(pthread_create(&waiter, NULL, waiterfn, _metadata), 0)
+	ASSERT_EQ(pthread_create(&waiter, NULL, waiterfn, NULL), 0)
 		TH_LOG("pthread_create failed");
 
 	usleep(WAKE_WAIT_US);
@@ -104,7 +103,7 @@ TEST(shared_waitv)
 		waitv[i].__reserved = 0;
 	}
 
-	ASSERT_EQ(pthread_create(&waiter, NULL, waiterfn, _metadata), 0)
+	ASSERT_EQ(pthread_create(&waiter, NULL, waiterfn, NULL), 0)
 		TH_LOG("pthread_create failed");
 
 	usleep(WAKE_WAIT_US);

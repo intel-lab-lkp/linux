@@ -24,7 +24,7 @@ struct futex_thread {
 	int			retval;
 };
 
-static inline int __wait_for_thread(FILE *fp, struct __test_metadata *_metadata)
+static inline int __wait_for_thread(FILE *fp)
 {
 	unsigned int sleep_time_us = WAIT_FOR_THREAD_USECS / WAIT_THREAD_RETRIES;
 	char buf[80] = "";
@@ -55,9 +55,8 @@ static void *__futex_thread_fn(void *arg)
 /**
  * futex_wait_for_thread - Wait for the child thread to sleep in the futex context
  * @t:          Thread handle.
- * @_metadata:	Test metadata for TH_LOG() context
  */
-static inline int futex_wait_for_thread(struct futex_thread *t, struct __test_metadata *_metadata)
+static inline int futex_wait_for_thread(struct futex_thread *t)
 {
 	char fname[80];
 	FILE *fp;
@@ -74,7 +73,7 @@ static inline int futex_wait_for_thread(struct futex_thread *t, struct __test_me
 		return 0;
 	}
 
-	res = __wait_for_thread(fp, _metadata);
+	res = __wait_for_thread(fp);
 	fclose(fp);
 	return res;
 }

@@ -21,14 +21,12 @@
 void *futex;
 
 struct waiter_args {
-	struct __test_metadata	*_metadata;
 	unsigned int		flags;
 };
 
 static void *waiterfn(void *arg)
 {
 	struct waiter_args *args = (struct waiter_args *)arg;
-	struct __test_metadata *_metadata = args->_metadata;
 	struct timespec to;
 	int res;
 
@@ -52,7 +50,6 @@ TEST(private_futex)
 	pthread_t waiter;
 	int res;
 
-	args->_metadata = _metadata;
 	args->flags = FUTEX_PRIVATE_FLAG;
 	futex = &f_private;
 
@@ -78,7 +75,6 @@ TEST(anon_page)
 	pthread_t waiter;
 	int res, shm_id;
 
-	args->_metadata = _metadata;
 	args->flags = 0;
 
 	/* Testing an anon page shared memory */
@@ -127,7 +123,6 @@ TEST(file_backed)
 	int res, fd;
 	void *shm;
 
-	args->_metadata = _metadata;
 	args->flags = 0;
 
 	/* Testing a file backed shared memory */
