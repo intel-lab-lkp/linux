@@ -5319,14 +5319,26 @@ static int ath11k_pull_reg_chan_list_update_ev(struct ath11k_base *ab,
 		return -EPROTO;
 	}
 
-	reg_info->num_2ghz_reg_rules = chan_list_event_hdr->num_2ghz_reg_rules;
-	reg_info->num_5ghz_reg_rules = chan_list_event_hdr->num_5ghz_reg_rules;
+	num_2ghz_reg_rules = chan_list_event_hdr->num_2ghz_reg_rules;
+	num_5ghz_reg_rules = chan_list_event_hdr->num_5ghz_reg_rules;
 
-	if (!(reg_info->num_2ghz_reg_rules + reg_info->num_5ghz_reg_rules)) {
+	if (num_2ghz_reg_rules > MAX_REG_RULES ||
+	    num_5ghz_reg_rules > MAX_REG_RULES) {
+		ath11k_warn(ab,
+			    "Num reg rules for 2.4 GHz/5 GHz exceeds max limit (num_2ghz_reg_rules: %u num_5ghz_reg_rules: %u max_rules: %d)\n",
+			    num_2ghz_reg_rules, num_5ghz_reg_rules, MAX_REG_RULES);
+		kfree(tb);
+		return -EINVAL;
+	}
+
+	if (!(num_2ghz_reg_rules + num_5ghz_reg_rules)) {
 		ath11k_warn(ab, "No regulatory rules available in the event info\n");
 		kfree(tb);
 		return -EINVAL;
 	}
+
+	reg_info->num_2ghz_reg_rules = num_2ghz_reg_rules;
+	reg_info->num_5ghz_reg_rules = num_5ghz_reg_rules;
 
 	memcpy(reg_info->alpha2, &chan_list_event_hdr->alpha2,
 	       REG_ALPHA2_LEN);
@@ -5363,6 +5375,15 @@ static int ath11k_pull_reg_chan_list_update_ev(struct ath11k_base *ab,
 	ath11k_dbg(ab, ATH11K_DBG_WMI,
 		   "num_2ghz_reg_rules %d num_5ghz_reg_rules %d",
 		   num_2ghz_reg_rules, num_5ghz_reg_rules);
+
+	if ((size_t)(skb_tail_pointer(skb) - (u8 *)chan_list_event_hdr) <
+	    sizeof(*chan_list_event_hdr) + sizeof(struct wmi_tlv) +
+	    (size_t)(num_2ghz_reg_rules + num_5ghz_reg_rules) *
+	    sizeof(*wmi_reg_rule)) {
+		ath11k_warn(ab, "Insufficient payload for regulatory rules\n");
+		kfree(tb);
+		return -EINVAL;
+	}
 
 	wmi_reg_rule =
 		(struct wmi_regulatory_rule_struct *)((u8 *)chan_list_event_hdr
