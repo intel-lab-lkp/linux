@@ -39,11 +39,14 @@
 /* THSSR */
 #define CTEMP	0x3f
 
+#define RCAR_THERMAL_MAX_IRQS	2
+
 struct rcar_thermal_common {
 	void __iomem *base;
 	struct device *dev;
 	struct list_head head;
 	spinlock_t lock;
+	int irqs[RCAR_THERMAL_MAX_IRQS];
 };
 
 struct rcar_thermal_chip {
@@ -376,9 +379,22 @@ static void rcar_thermal_remove(struct platform_device *pdev)
 	struct rcar_thermal_common *common = platform_get_drvdata(pdev);
 	struct device *dev = &pdev->dev;
 	struct rcar_thermal_priv *priv;
+	int i;
+
+	if (!IS_ERR_OR_NULL(common->base))
+		rcar_thermal_common_write(common, ENR, 0);
+
+	rcar_thermal_for_each_priv(priv, common)
+		rcar_thermal_irq_disable(priv);
+
+	for (i = 0; i < RCAR_THERMAL_MAX_IRQS; i++) {
+		if (common->irqs[i] > 0) {
+			devm_free_irq(dev, common->irqs[i], common);
+			common->irqs[i] = 0;
+		}
+	}
 
 	rcar_thermal_for_each_priv(priv, common) {
-		rcar_thermal_irq_disable(priv);
 		cancel_delayed_work_sync(&priv->work);
 		if (priv->chip->use_of_thermal)
 			thermal_remove_hwmon_sysfs(priv->zone);
@@ -448,6 +464,7 @@ static int rcar_thermal_probe(struct platform_device *pdev)
 				       IRQF_SHARED, dev_name(dev), common);
 		if (ret)
 			goto error_unregister;
+		common->irqs[i] = irq;
 
 		/* update ENR bits */
 		if (chip->irq_per_ch)
