@@ -553,7 +553,7 @@ static int solo_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 
 	ret = solo_i2c_init(solo_dev);
 	if (ret)
-		goto fail_probe;
+		goto fail_irq;
 
 	/* Setup the DMA engine */
 	solo_reg_write(solo_dev, SOLO_DMA_CTRL,
@@ -579,45 +579,48 @@ static int solo_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 
 	ret = solo_p2m_init(solo_dev);
 	if (ret)
-		goto fail_probe;
+		goto fail_irq;
 
 	ret = solo_disp_init(solo_dev);
 	if (ret)
-		goto fail_probe;
+		goto fail_irq;
 
 	ret = solo_gpio_init(solo_dev);
 	if (ret)
-		goto fail_probe;
+		goto fail_irq;
 
 	ret = solo_tw28_init(solo_dev);
 	if (ret)
-		goto fail_probe;
+		goto fail_irq;
 
 	ret = solo_v4l2_init(solo_dev, video_nr);
 	if (ret)
-		goto fail_probe;
+		goto fail_irq;
 
 	ret = solo_enc_init(solo_dev);
 	if (ret)
-		goto fail_probe;
+		goto fail_irq;
 
 	ret = solo_enc_v4l2_init(solo_dev, video_nr);
 	if (ret)
-		goto fail_probe;
+		goto fail_irq;
 
 	ret = solo_g723_init(solo_dev);
 	if (ret)
-		goto fail_probe;
+		goto fail_irq;
 
 	ret = solo_sysfs_init(solo_dev);
 	if (ret)
-		goto fail_probe;
+		goto fail_irq;
 
 	/* Now that init is over, set this lower */
 	solo_dev->p2m_jiffies = msecs_to_jiffies(20);
 
 	return 0;
 
+fail_irq:
+	solo_irq_off(solo_dev, ~0);
+	devm_free_irq(&pdev->dev, pdev->irq, solo_dev);
 fail_probe:
 	free_solo_dev(solo_dev);
 	return ret;
@@ -628,6 +631,8 @@ static void solo_pci_remove(struct pci_dev *pdev)
 	struct v4l2_device *v4l2_dev = pci_get_drvdata(pdev);
 	struct solo_dev *solo_dev = container_of(v4l2_dev, struct solo_dev, v4l2_dev);
 
+	solo_irq_off(solo_dev, ~0);
+	devm_free_irq(&pdev->dev, pdev->irq, solo_dev);
 	free_solo_dev(solo_dev);
 }
 
