@@ -847,13 +847,13 @@ static int cyttsp5_probe(struct device *dev, struct regmap *regmap, int irq,
 	if (error)
 		return dev_err_probe(ts->dev, error, "Failed to get regulators\n");
 
-	error = devm_add_action_or_reset(dev, cyttsp5_cleanup, ts);
-	if (error)
-		return error;
-
 	error = regulator_bulk_enable(ARRAY_SIZE(ts->supplies), ts->supplies);
 	if (error)
 		return dev_err_probe(ts->dev, error, "Failed to enable regulators\n");
+
+	error = devm_add_action_or_reset(dev, cyttsp5_cleanup, ts);
+	if (error)
+		return error;
 
 	ts->input = devm_input_allocate_device(dev);
 	if (!ts->input) {
