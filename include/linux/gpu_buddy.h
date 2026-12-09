@@ -79,6 +79,19 @@ enum gpu_block_state {
 };
 
 /**
+ * struct gpu_dirty_range - a dirty address range inside an allocated block
+ *
+ * A dirty range of a partially clear block that the driver must clear.
+ *
+ * @start: absolute start address of the range
+ * @end: absolute end address of the range
+ */
+struct gpu_dirty_range {
+	u64 start;
+	u64 end;
+};
+
+/**
  * struct gpu_buddy_block - Block within a buddy allocator
  *
  * Each block in the buddy allocator is represented by this structure.
@@ -146,12 +159,30 @@ struct gpu_buddy_block {
 	 * GPU_BUDDY_NO_FREE_ORDER if none. Protected by the driver lock.
 	 */
 	s8 subtree_max_free_order;
+	unsigned int num_dirty_ranges;
+	struct gpu_dirty_range *dirty_ranges;
 };
 
 #define GPU_BUDDY_NO_FREE_ORDER (-1)
 
 /* Order-zero must be at least SZ_4K */
 #define GPU_BUDDY_MAX_ORDER (63 - 12)
+
+/**
+ * gpu_buddy_block_dirty_ranges - dirty sub-ranges of an allocated block
+ * @block: allocated block
+ * @num_ranges: returns the number of entries
+ *
+ * Returns the dirty ranges of a partially clear block, or NULL if none
+ * are stored. In that case a dirty block must be cleared entirely.
+ */
+static inline const struct gpu_dirty_range *
+gpu_buddy_block_dirty_ranges(const struct gpu_buddy_block *block,
+			     unsigned int *num_ranges)
+{
+	*num_ranges = block->num_dirty_ranges;
+	return block->dirty_ranges;
+}
 
 /**
  * struct gpu_dirty_extent - a contiguous dirty address range

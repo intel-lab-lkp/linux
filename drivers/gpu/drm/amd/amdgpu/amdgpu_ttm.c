@@ -2684,16 +2684,26 @@ int amdgpu_ttm_clear_buffer(struct amdgpu_ttm_buffer_entity *entity,
 
 	mutex_lock(&entity->lock);
 	while (dst.remaining) {
+		u64 cur_size, to, skip, len;
 		struct dma_fence *next;
-		uint64_t cur_size, to;
 
 		if (consider_clear_status && amdgpu_res_cleared(&dst)) {
 			amdgpu_res_next(&dst, dst.size);
 			continue;
 		}
 
+		/* Only clear the dirty parts of a partially clear block */
+		skip = 0;
+		len = dst.size;
+		if (consider_clear_status)
+			amdgpu_res_next_dirty(&dst, &skip, &len);
+		if (!len) {
+			amdgpu_res_next(&dst, skip);
+			continue;
+		}
+
 		/* Never fill more than 256MiB at once to avoid timeouts */
-		cur_size = min(dst.size, 256ULL << 20);
+		cur_size = min(len, 256ULL << 20);
 
 		r = amdgpu_ttm_map_buffer(entity, &bo->tbo, bo->tbo.resource, &dst,
 					  0, false, &cur_size, &to, &vm_needs_flush, false);

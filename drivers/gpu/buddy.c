@@ -173,6 +173,18 @@ next_extent(struct gpu_dirty_tracker *dirty_tracker, u64 offset)
 	return dirty_extent;
 }
 
+static struct gpu_dirty_extent *
+first_overlap_extent(struct gpu_dirty_tracker *dirty_tracker, u64 start)
+{
+	struct gpu_dirty_extent *dirty_extent;
+
+	dirty_extent = prev_extent(dirty_tracker, start + 1);
+	if (!dirty_extent || dirty_extent->end <= start)
+		dirty_extent = next_extent(dirty_tracker, start);
+
+	return dirty_extent;
+}
+
 static void insert_extent(struct gpu_dirty_tracker *dirty_tracker,
 			  struct gpu_dirty_extent *dirty_extent)
 {
@@ -292,16 +304,17 @@ static void gpu_dirty_tracker_mark_dirty(struct gpu_dirty_tracker *dirty_tracker
  * the removed range falls strictly inside it.
  */
 static void gpu_dirty_tracker_remove_range(struct gpu_dirty_tracker *dirty_tracker,
-					   u64 start, u64 size)
+					   u64 start, u64 size,
+					   struct gpu_dirty_range *out,
+					   unsigned int cap)
 {
 	struct gpu_dirty_extent *dirty_extent, *next;
 	u64 end = start + size;
+	unsigned int i = 0;
 
 	gpu_buddy_assert(size);
 
-	dirty_extent = prev_extent(dirty_tracker, start + 1);
-	if (!dirty_extent)
-		dirty_extent = next_extent(dirty_tracker, start);
+	dirty_extent = first_overlap_extent(dirty_tracker, start);
 
 	while (dirty_extent && dirty_extent->start < end) {
 		struct rb_node *next_node = rb_next(&dirty_extent->rb);
@@ -313,10 +326,10 @@ static void gpu_dirty_tracker_remove_range(struct gpu_dirty_tracker *dirty_track
 		else
 			next = NULL;
 
-		/* Skip a non-overlapping neighbour returned by prev_extent(). */
-		if (extent_end <= start) {
-			dirty_extent = next;
-			continue;
+		if (out && i < cap) {
+			out[i].start = max(extent_start, start);
+			out[i].end = min(extent_end, end);
+			i++;
 		}
 
 		if (extent_start < start && extent_end > end) {
@@ -366,6 +379,24 @@ static void gpu_dirty_tracker_remove_range(struct gpu_dirty_tracker *dirty_track
 
 		dirty_extent = next;
 	}
+}
+
+static unsigned int gpu_dirty_tracker_count(struct gpu_dirty_tracker *dirty_tracker,
+					    u64 start, u64 size)
+{
+	struct gpu_dirty_extent *dirty_extent;
+	u64 end = start + size;
+	unsigned int n = 0;
+
+	dirty_extent = first_overlap_extent(dirty_tracker, start);
+
+	while (dirty_extent && dirty_extent->start < end) {
+		n++;
+		dirty_extent = rb_entry_safe(rb_next(&dirty_extent->rb),
+					     struct gpu_dirty_extent, rb);
+	}
+
+	return n;
 }
 
 static enum gpu_block_state
@@ -613,7 +644,36 @@ static struct gpu_buddy_block *gpu_block_alloc(struct gpu_buddy *mm,
 static void gpu_block_free(struct gpu_buddy *mm,
 			   struct gpu_buddy_block *block)
 {
+	kfree(block->dirty_ranges);
 	kmem_cache_free(slab_blocks, block);
+}
+
+static void gpu_buddy_remove_dirty(struct gpu_buddy *mm,
+				   struct gpu_buddy_block *block)
+{
+	u64 start = gpu_buddy_block_offset(block);
+	u64 size = gpu_buddy_block_size(mm, block);
+	struct gpu_dirty_range *ranges = NULL;
+	unsigned int num_ranges = 0;
+
+	if (gpu_buddy_block_is_clear(block))
+		return;
+
+	if (block->has_clear) {
+		num_ranges = gpu_dirty_tracker_count(&mm->dirty, start, size);
+		if (num_ranges)
+			ranges = kmalloc_array(num_ranges, sizeof(*ranges),
+					       GFP_KERNEL);
+	}
+
+	gpu_dirty_tracker_remove_range(&mm->dirty, start, size, ranges,
+				       num_ranges);
+
+	if (!ranges)
+		return;
+
+	block->dirty_ranges = ranges;
+	block->num_dirty_ranges = num_ranges;
 }
 
 static struct gpu_buddy_block *
@@ -758,6 +818,10 @@ static void __mark_free(struct gpu_buddy *mm,
 			struct gpu_buddy_block *block,
 			enum gpu_block_state block_state)
 {
+	kfree(block->dirty_ranges);
+	block->dirty_ranges = NULL;
+	block->num_dirty_ranges = 0;
+
 	if (gpu_buddy_block_is_allocated(block))
 		mm->used_scoreboard[gpu_buddy_block_order(block)]--;
 
@@ -1634,18 +1698,12 @@ static int __alloc_range(struct gpu_buddy *mm,
 
 		if (contains(start, end, block_start, block_end)) {
 			if (gpu_buddy_block_is_free(block)) {
-				u64 block_offset;
 				u64 block_size;
 
 				block_size = gpu_buddy_block_size(mm, block);
-				block_offset = gpu_buddy_block_offset(block);
-
-				if (!gpu_buddy_block_is_clear(block))
-					gpu_dirty_tracker_remove_range(&mm->dirty,
-								       block_offset,
-								       block_size);
-
+				gpu_buddy_remove_dirty(mm, block);
 				mark_allocated(mm, block);
+
 				total_allocated += block_size;
 				mm->avail -= block_size;
 
@@ -1901,7 +1959,8 @@ int gpu_buddy_block_trim(struct gpu_buddy *mm,
 		if (!was_clear) {
 			gpu_dirty_tracker_remove_range(&mm->dirty,
 						       gpu_buddy_block_offset(block),
-						       gpu_buddy_block_size(mm, block));
+						       gpu_buddy_block_size(mm, block),
+						       NULL, 0);
 		}
 		if (was_clear)
 			block->header |= GPU_BUDDY_HEADER_CLEAR;
@@ -2112,10 +2171,7 @@ int gpu_buddy_alloc_blocks(struct gpu_buddy *mm,
 			goto err_free;
 		} while (1);
 
-		if (!gpu_buddy_block_is_clear(block))
-			gpu_dirty_tracker_remove_range(&mm->dirty,
-						       gpu_buddy_block_offset(block),
-						       gpu_buddy_block_size(mm, block));
+		gpu_buddy_remove_dirty(mm, block);
 
 		mark_allocated(mm, block);
 		mm->avail -= gpu_buddy_block_size(mm, block);

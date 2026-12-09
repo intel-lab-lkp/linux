@@ -192,4 +192,48 @@ static inline bool amdgpu_res_cleared(struct amdgpu_res_cursor *cur)
 	return true;
 }
 
+/**
+ * amdgpu_res_next_dirty - find the next dirty range
+ *
+ * @cur: the cursor to check
+ * @skip: returns the number of clean bytes to skip from @cur
+ * @len: returns the number of dirty bytes after @skip, 0 if none
+ *
+ * Find the next range at @cur that needs clearing, using the dirty ranges
+ * stored by the buddy allocator. The whole node is dirty if none are stored.
+ */
+static inline void amdgpu_res_next_dirty(struct amdgpu_res_cursor *cur,
+					 u64 *skip, u64 *len)
+{
+	const struct gpu_dirty_range *ranges;
+	unsigned int num_ranges, i;
+
+	*skip = 0;
+	*len = cur->size;
+
+	if (cur->mem_type != TTM_PL_VRAM)
+		return;
+
+	ranges = gpu_buddy_block_dirty_ranges(cur->node, &num_ranges);
+	if (!ranges)
+		return;
+
+	for (i = 0; i < num_ranges; i++) {
+		if (ranges[i].end <= cur->start)
+			continue;
+		if (ranges[i].start >= cur->start + cur->size)
+			break;
+		if (ranges[i].start > cur->start) {
+			*skip = ranges[i].start - cur->start;
+			*len = 0;
+		} else {
+			*len = min_t(u64, ranges[i].end - cur->start, cur->size);
+		}
+		return;
+	}
+
+	*skip = cur->size;
+	*len = 0;
+}
+
 #endif
