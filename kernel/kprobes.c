@@ -429,6 +429,9 @@ void opt_pre_handler(struct kprobe *p, struct pt_regs *regs)
 {
 	struct kprobe *kp;
 
+	if (unlikely(READ_ONCE(kprobes_all_disarmed)))
+		return;
+
 	list_for_each_entry_rcu(kp, &p->list, list) {
 		if (kp->pre_handler && likely(!kprobe_disabled(kp))) {
 			set_kprobe_instance(kp);
@@ -2872,13 +2875,15 @@ int enable_kprobe(struct kprobe *kp)
 	if (p != kp)
 		kp->flags &= ~KPROBE_FLAG_DISABLED;
 
-	if (!kprobes_all_disarmed && kprobe_disabled(p)) {
+	if (kprobe_disabled(p)) {
 		p->flags &= ~KPROBE_FLAG_DISABLED;
-		ret = arm_kprobe(p);
-		if (ret) {
-			p->flags |= KPROBE_FLAG_DISABLED;
-			if (p != kp)
-				kp->flags |= KPROBE_FLAG_DISABLED;
+		if (!kprobes_all_disarmed) {
+			ret = arm_kprobe(p);
+			if (ret) {
+				p->flags |= KPROBE_FLAG_DISABLED;
+				if (p != kp)
+					kp->flags |= KPROBE_FLAG_DISABLED;
+			}
 		}
 	}
 	return ret;
@@ -3169,7 +3174,7 @@ static int __init init_kprobes(void)
 	}
 
 	/* By default, kprobes are armed */
-	kprobes_all_disarmed = false;
+	WRITE_ONCE(kprobes_all_disarmed, false);
 
 	/* Initialize the optimization infrastructure */
 	init_optprobe();
@@ -3345,7 +3350,7 @@ static int arm_all_kprobes(void)
 	 * kprobes_all_disarmed, so set kprobes_all_disarmed before
 	 * arm_kprobe.
 	 */
-	kprobes_all_disarmed = false;
+	WRITE_ONCE(kprobes_all_disarmed, false);
 	/* Arming kprobes doesn't optimize kprobe itself */
 	for (i = 0; i < KPROBE_TABLE_SIZE; i++) {
 		head = &kprobe_table[i];
@@ -3384,7 +3389,7 @@ static int disarm_all_kprobes(void)
 	if (kprobes_all_disarmed)
 		return 0;
 
-	kprobes_all_disarmed = true;
+	WRITE_ONCE(kprobes_all_disarmed, true);
 
 	for (i = 0; i < KPROBE_TABLE_SIZE; i++) {
 		head = &kprobe_table[i];
