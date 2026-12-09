@@ -238,6 +238,12 @@ static void receive_rcom_status(struct dlm_ls *ls,
 		goto do_create;
 	}
 
+	if (le16_to_cpu(rc_in->rc_header.h_length) <
+	    sizeof(struct dlm_rcom) + sizeof(struct rcom_status)) {
+		log_error(ls, "%s short message from %d", __func__, nodeid);
+		return;
+	}
+
 	rs = (struct rcom_status *)rc_in->rc_buf;
 
 	if (!(le32_to_cpu(rs->rs_flags) & DLM_RSF_NEED_SLOTS)) {
