@@ -11,6 +11,7 @@
 #include <net/ip.h>
 #include <net/ipv6.h>
 #include <net/gre.h>
+#include <net/gtp.h>
 #include <net/pptp.h>
 #include <net/tipc.h>
 #include <linux/igmp.h>
@@ -271,6 +272,31 @@ static void __skb_flow_dissect_l2tpv3(const struct sk_buff *skb,
 					       target_container);
 
 	key_l2tpv3->session_id = hdr->session_id;
+}
+
+static void __skb_flow_dissect_gtpu(const struct sk_buff *skb,
+				    struct flow_dissector *flow_dissector,
+				    void *target_container, const void *data,
+				    int nhoff, int hlen)
+{
+	struct flow_dissector_key_gtpu *key_gtpu;
+	struct {
+		struct udphdr udp;
+		struct gtp1_header gtp;
+	} *hdr, _hdr;
+
+	if (!dissector_uses_key(flow_dissector, FLOW_DISSECTOR_KEY_GTPU))
+		return;
+
+	hdr = __skb_header_pointer(skb, nhoff, sizeof(_hdr), data, hlen, &_hdr);
+	if (!hdr || hdr->udp.dest != htons(GTP1U_PORT))
+		return;
+
+	key_gtpu = skb_flow_dissector_target(flow_dissector,
+					     FLOW_DISSECTOR_KEY_GTPU,
+					     target_container);
+
+	key_gtpu->teid = hdr->gtp.tid;
 }
 
 void skb_flow_dissect_meta(const struct sk_buff *skb,
@@ -1646,6 +1672,11 @@ ip_proto_again:
 	case IPPROTO_TCP:
 		__skb_flow_dissect_tcp(skb, flow_dissector, target_container,
 				       data, nhoff, hlen);
+		break;
+
+	case IPPROTO_UDP:
+		__skb_flow_dissect_gtpu(skb, flow_dissector, target_container,
+					data, nhoff, hlen);
 		break;
 
 	case IPPROTO_ICMP:
