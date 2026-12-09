@@ -158,12 +158,6 @@ static int tb10x_gpio_probe(struct platform_device *pdev)
 		tb10x_gpio->chip.gc.to_irq = tb10x_gpio_to_irq;
 		tb10x_gpio->irq		= ret;
 
-		ret = devm_request_irq(dev, ret, tb10x_gpio_irq_cascade,
-				IRQF_TRIGGER_NONE | IRQF_SHARED,
-				dev_name(dev), tb10x_gpio);
-		if (ret != 0)
-			return ret;
-
 		tb10x_gpio->domain = irq_domain_create_linear(dev_fwnode(dev),
 							      tb10x_gpio->chip.gc.ngpio,
 							      &irq_generic_chip_ops, NULL);
@@ -186,10 +180,21 @@ static int tb10x_gpio_probe(struct platform_device *pdev)
 		gc->chip_types[0].chip.irq_set_type  = tb10x_gpio_irq_set_type;
 		gc->chip_types[0].regs.ack           = OFFSET_TO_REG_CHANGE;
 		gc->chip_types[0].regs.mask          = OFFSET_TO_REG_INT_EN;
+
+		ret = devm_request_irq(dev, tb10x_gpio->irq,
+				       tb10x_gpio_irq_cascade,
+				       IRQF_TRIGGER_NONE | IRQF_SHARED,
+				       dev_name(dev), tb10x_gpio);
+		if (ret != 0)
+			goto err_remove_generic_chip;
 	}
 
 	return 0;
 
+err_remove_generic_chip:
+	irq_remove_generic_chip(tb10x_gpio->domain->gc->gc[0],
+				BIT(tb10x_gpio->chip.gc.ngpio) - 1, 0, 0);
+	kfree(tb10x_gpio->domain->gc);
 err_remove_domain:
 	irq_domain_remove(tb10x_gpio->domain);
 	return ret;
@@ -200,6 +205,7 @@ static void tb10x_gpio_remove(struct platform_device *pdev)
 	struct tb10x_gpio *tb10x_gpio = platform_get_drvdata(pdev);
 
 	if (tb10x_gpio->chip.gc.to_irq) {
+		devm_free_irq(&pdev->dev, tb10x_gpio->irq, tb10x_gpio);
 		irq_remove_generic_chip(tb10x_gpio->domain->gc->gc[0],
 					BIT(tb10x_gpio->chip.gc.ngpio) - 1, 0, 0);
 		kfree(tb10x_gpio->domain->gc);
