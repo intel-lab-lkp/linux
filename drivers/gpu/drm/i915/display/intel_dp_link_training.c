@@ -29,6 +29,7 @@
 #include <drm/display/drm_dp_helper.h>
 #include <drm/drm_print.h>
 
+#include "intel_connector.h"
 #include "intel_display.h"
 #include "intel_display_core.h"
 #include "intel_display_jiffies.h"
@@ -1984,6 +1985,85 @@ out_restore_max_limits:
 	return err;
 }
 
+static enum transcoder sync_group_primary(const struct intel_crtc_state *crtc_state)
+{
+	if (crtc_state->sync_primary_transcoder != INVALID_TRANSCODER)
+		return crtc_state->sync_primary_transcoder;
+
+	return crtc_state->cpu_transcoder;
+}
+
+static bool in_sync_group(struct intel_atomic_state *state,
+			  const struct intel_digital_connector_state *conn_state,
+			  enum transcoder primary)
+{
+	struct intel_crtc *crtc = to_intel_crtc(conn_state->base.crtc);
+	const struct intel_crtc_state *crtc_state;
+
+	if (!crtc)
+		return false;
+
+	crtc_state = intel_atomic_get_new_crtc_state(state, crtc);
+
+	return crtc_state && intel_crtc_in_sync_group(crtc_state) &&
+		sync_group_primary(crtc_state) == primary;
+}
+
+static void intel_dp_tile_group_fallback(struct intel_atomic_state *state,
+					 struct intel_dp *intel_dp,
+					 const struct intel_crtc_state *crtc_state)
+{
+	struct intel_display *display = to_intel_display(intel_dp);
+	struct intel_connector *connector = intel_dp->attached_connector;
+	struct intel_digital_connector_state *conn_state;
+	struct intel_dp_link_config max_link_limits;
+	struct intel_connector *iter;
+	enum transcoder primary;
+	int i;
+
+	if (!intel_crtc_in_sync_group(crtc_state))
+		return;
+
+	primary = sync_group_primary(crtc_state);
+
+	intel_dp_link_caps_get_max_limits(intel_dp->link.caps, &max_link_limits);
+
+	for_each_new_intel_connector_in_state(state, iter, conn_state, i) {
+		struct intel_dp_link_config iter_limits;
+
+		if (!in_sync_group(state, conn_state, primary))
+			continue;
+
+		intel_dp_link_caps_get_max_limits(intel_attached_dp(iter)->link.caps,
+						  &iter_limits);
+		max_link_limits.rate = min(max_link_limits.rate, iter_limits.rate);
+		max_link_limits.lane_count = min(max_link_limits.lane_count,
+						 iter_limits.lane_count);
+	}
+
+	for_each_new_intel_connector_in_state(state, iter, conn_state, i) {
+		struct intel_dp *iter_dp;
+
+		if (!in_sync_group(state, conn_state, primary))
+			continue;
+
+		iter_dp = intel_attached_dp(iter);
+
+		if (!intel_dp_link_caps_set_max_limits(iter_dp->link.caps, &max_link_limits)) {
+			drm_dbg_kms(display->drm,
+				    "[CONNECTOR:%d:%s] Can't limit link to match sync group\n",
+				    iter->base.base.id, iter->base.name);
+			continue;
+		}
+
+		if (iter == connector)
+			continue;
+
+		iter_dp->needs_modeset_retry = true;
+		intel_connector_queue_modeset_retry_work(iter);
+	}
+}
+
 static bool intel_dp_schedule_fallback_link_training(struct intel_atomic_state *state,
 						     struct intel_dp *intel_dp,
 						     const struct intel_crtc_state *crtc_state)
@@ -2002,6 +2082,8 @@ static bool intel_dp_schedule_fallback_link_training(struct intel_atomic_state *
 	} else if (intel_dp_get_link_train_fallback_values(intel_dp, crtc_state)) {
 		return false;
 	}
+
+	intel_dp_tile_group_fallback(state, intel_dp, crtc_state);
 
 	/* Schedule a Hotplug Uevent to userspace to start modeset */
 	intel_dp_queue_modeset_retry_for_link(state, encoder, crtc_state);
