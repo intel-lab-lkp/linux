@@ -221,6 +221,7 @@ ignore symbol SYS_DSS
 ignore symbol SYS_CMMB
 ignore symbol SYS_DVBH
 ignore symbol SYS_DVBC2
+ignore symbol SYS_ISDBS3
 
 ignore symbol ATSCMH_SCCC_BLK_SEP
 ignore symbol ATSCMH_SCCC_BLK_COMB

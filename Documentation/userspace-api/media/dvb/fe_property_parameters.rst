@@ -97,6 +97,8 @@ DVB-S2			QPSK, 8-PSK, 16-APSK and 32-APSK.
 DVB-S2X			8-APSK-L, 16-APSK-L, 32-APSK-L, 64-APSK and 64-APSK-L.
 ISDB-T			QPSK, DQPSK, 16-QAM and 64-QAM.
 ISDB-S			8-PSK, QPSK and BPSK.
+ISDB-S3			Only reported: pi/2-BPSK (no value yet), QPSK, 8-PSK,
+			16-APSK and 32-APSK.
 ======================= =======================================================
 
 .. note::
@@ -151,6 +153,8 @@ ISDB-T			5MHz, 6MHz, 7MHz and 8MHz, although most places
      DVB-C and DVB-S.
 
      For DVB-S2, the rolloff should also be set via :ref:`DTV-ROLLOFF`.
+
+     For ISDB-S3, the rolloff is fixed at 0.03.
 
 
 .. _DTV-INVERSION:
@@ -923,21 +927,28 @@ The acceptable values are defined by :c:type:`fe_hierarchy`.
 DTV_STREAM_ID
 =============
 
-Used on DVB-C2, DVB-S2, DVB-T2 and ISDB-S.
+Used on DVB-C2, DVB-S2, DVB-T2, ISDB-S and ISDB-S3.
 
-DVB-C2, DVB-S2, DVB-T2 and ISDB-S support the transmission of several
-streams on a single transport stream. This property enables the digital
-TV driver to handle substream filtering, when supported by the hardware.
-By default, substream filtering is disabled.
+DVB-C2, DVB-S2, DVB-T2, ISDB-S and ISDB-S3 support the transmission of
+several streams on a single transport stream. This property enables the
+digital TV driver to handle substream filtering, when supported by the
+hardware. By default, substream filtering is disabled, except on
+ISDB-S3 (see below).
 
 For DVB-C2, DVB-S2 and DVB-T2, the valid substream id range is from 0 to
 255.
 
-For ISDB, the valid substream id range is from 1 to 65535.
+For ISDB-S, the valid substream id range is from 1 to 65535.
+
+For ISDB-S3, the value is the 16-bit transmission stream ID of the
+stream to output (a TS_ID or a TLV stream ID), from 0 to 65535. The
+demodulator always outputs a single stream, so the stream ID must be
+set, and any value outside this range is rejected.
 
 To disable it, you should use the special macro NO_STREAM_ID_FILTER.
 
-Note: any value outside the id range also disables filtering.
+Note: except on ISDB-S3, any value outside the id range also disables
+filtering.
 
 
 .. _DTV-DVBT2-PLP-ID-LEGACY:

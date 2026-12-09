@@ -15,7 +15,7 @@ delivery systems are supported:
 
 -  Cable systems: DVB-C Annex A/C, ClearQAM (DVB-C Annex B)
 
--  Satellite systems: DVB-S, DVB-S2, DVB Turbo, ISDB-S, DSS
+-  Satellite systems: DVB-S, DVB-S2, DVB Turbo, ISDB-S, ISDB-S3, DSS
 
 The Digital TV frontend controls several sub-devices including:
 

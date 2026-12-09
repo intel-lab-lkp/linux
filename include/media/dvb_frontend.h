@@ -547,8 +547,11 @@ struct dvb_fe_events {
  * @layer.fec:		per layer code rate;
  * @layer.modulation:	per layer modulation;
  * @layer.interleaving:	 per layer interleaving.
- * @stream_id:		If different than zero, enable substream filtering, if
- *			hardware supports (DVB-S2 and DVB-T2).
+ * @stream_id:		Substream to output, or NO_STREAM_ID_FILTER to
+ *			disable substream filtering, if hardware supports
+ *			it (DVB-C2, DVB-S2, DVB-T2, ISDB-S). Required on
+ *			ISDB-S3, where it is the 16-bit transmission
+ *			stream ID.
  * @scrambling_sequence_index:	Carries the index of the DVB-S2 physical layer
  *				scrambling sequence.
  * @atscmh_fic_ver:	Version number of the FIC (Fast Information Channel)

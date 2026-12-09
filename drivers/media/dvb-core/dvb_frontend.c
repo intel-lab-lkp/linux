@@ -209,6 +209,7 @@ static enum dvbv3_emulation_type dvbv3_type(u32 delivery_system)
 	case SYS_DVBS2:
 	case SYS_TURBO:
 	case SYS_ISDBS:
+	case SYS_ISDBS3:
 	case SYS_DSS:
 		return DVBV3_QPSK;
 	case SYS_DVBT:
@@ -927,6 +928,7 @@ static void dvb_frontend_get_frequency_limits(struct dvb_frontend *fe,
 	case SYS_DVBS2:
 	case SYS_TURBO:
 	case SYS_ISDBS:
+	case SYS_ISDBS3:
 		*freq_min /= kHz;
 		*freq_max /= kHz;
 		if (tolerance)
@@ -953,6 +955,7 @@ static u32 dvb_frontend_get_stepsize(struct dvb_frontend *fe)
 	case SYS_DVBS2:
 	case SYS_TURBO:
 	case SYS_ISDBS:
+	case SYS_ISDBS3:
 		step /= kHz;
 		break;
 	default:
@@ -984,6 +987,7 @@ static int dvb_frontend_check_parameters(struct dvb_frontend *fe)
 	case SYS_DVBS:
 	case SYS_DVBS2:
 	case SYS_TURBO:
+	case SYS_ISDBS3:
 	case SYS_DVBC_ANNEX_A:
 	case SYS_DVBC_ANNEX_C:
 		if ((fe->ops.info.symbol_rate_min &&
@@ -999,6 +1003,16 @@ static int dvb_frontend_check_parameters(struct dvb_frontend *fe)
 		break;
 	default:
 		break;
+	}
+
+	/*
+	 * An ISDB-S3 carrier holds several streams, and the demodulator
+	 * outputs only the one selected by its 16-bit transmission stream ID.
+	 */
+	if (c->delivery_system == SYS_ISDBS3 && c->stream_id > 0xffff) {
+		dev_warn(fe->dvb->device, "DVB: adapter %i frontend %i stream id %u out of range (0..65535)\n",
+			 fe->dvb->num, fe->id, c->stream_id);
+		return -EINVAL;
 	}
 
 	return 0;
@@ -1064,6 +1078,13 @@ static int dvb_frontend_clear_cache(struct dvb_frontend *fe)
 		c->symbol_rate = 28860000;
 		c->rolloff = ROLLOFF_35;
 		c->bandwidth_hz = c->symbol_rate / 100 * 135;
+		break;
+	case SYS_ISDBS3:
+		/* example rate of ARIB STD-B44; applications should set it */
+		c->symbol_rate = 33756100;
+		c->rolloff = ROLLOFF_3;
+		c->bandwidth_hz = mult_frac(c->symbol_rate, 103, 100);
+		c->modulation = QAM_AUTO;
 		break;
 	default:
 		c->modulation = QAM_AUTO;
@@ -1799,11 +1820,13 @@ static int dvbv3_set_delivery_system(struct dvb_frontend *fe)
 
 	/*
 	 * Seek for the first delivery system that it is compatible with a
-	 * DVBv3 standard
+	 * DVBv3 standard. ISDB-S3 can't be tuned without a stream ID, which
+	 * DVBv3 can't pass, so skip it.
 	 */
 	ncaps = 0;
 	while (ncaps < MAX_DELSYS && fe->ops.delsys[ncaps]) {
-		if (dvbv3_type(fe->ops.delsys[ncaps]) != DVBV3_UNKNOWN) {
+		if (dvbv3_type(fe->ops.delsys[ncaps]) != DVBV3_UNKNOWN &&
+		    fe->ops.delsys[ncaps] != SYS_ISDBS3) {
 			delsys = fe->ops.delsys[ncaps];
 			break;
 		}
@@ -1836,6 +1859,7 @@ static void prepare_tuning_algo_parameters(struct dvb_frontend *fe)
 		case SYS_DVBS:
 		case SYS_DVBS2:
 		case SYS_ISDBS:
+		case SYS_ISDBS3:
 		case SYS_TURBO:
 		case SYS_DVBC_ANNEX_A:
 		case SYS_DVBC_ANNEX_C:
@@ -2309,6 +2333,16 @@ static int dtv_set_frontend(struct dvb_frontend *fe)
 	case SYS_TURBO:
 	case SYS_ISDBS:
 		rolloff = 135;
+		break;
+	case SYS_ISDBS3:
+		/*
+		 * ISDB-S3 has a fixed roll-off. The modulation and the code
+		 * rate are only reported by the driver.
+		 */
+		c->rolloff = ROLLOFF_3;
+		c->modulation = QAM_AUTO;
+		c->fec_inner = FEC_AUTO;
+		rolloff = 103;
 		break;
 	case SYS_DVBS2:
 		switch (c->rolloff) {

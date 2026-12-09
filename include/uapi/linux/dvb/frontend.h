@@ -666,6 +666,8 @@ enum fe_rolloff {
  *	Satellite TV: DVB-S Turbo
  * @SYS_ISDBS:
  *	Satellite TV: ISDB-S
+ * @SYS_ISDBS3:
+ *	Satellite TV: ISDB-S3
  * @SYS_DAB:
  *	Digital audio: DAB (not fully supported)
  * @SYS_DSS:
@@ -696,6 +698,7 @@ enum fe_delivery_system {
 	SYS_TURBO,
 	SYS_DVBC_ANNEX_C,
 	SYS_DVBC2,
+	SYS_ISDBS3,
 };
 
 /* backward compatibility definitions for delivery systems */
