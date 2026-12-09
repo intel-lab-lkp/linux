@@ -7802,6 +7802,19 @@ static void ice_rebuild(struct ice_pf *pf, enum ice_reset_req reset_type)
 	if (vsi && vsi->netdev)
 		netif_device_attach(vsi->netdev);
 
+	if (vsi && reset_type != ICE_RESET_PFR && !ice_is_safe_mode(pf)) {
+		struct net_device *netdev;
+
+		/* The netdev can be unregistered while this waits for RTNL,
+		 * so look it up only once the lock is held.
+		 */
+		rtnl_lock();
+		netdev = vsi->netdev;
+		if (netdev)
+			udp_tunnel_nic_reset_ntf(netdev);
+		rtnl_unlock();
+	}
+
 	ice_update_pf_netdev_link(pf);
 
 	/* tell the firmware we are up */
