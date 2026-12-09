@@ -126,7 +126,7 @@ static void crash_cma_clear_pending_dma(void)
  */
 void __noclone __crash_kexec(struct pt_regs *regs)
 {
-	/* Take the kexec_lock here to prevent sys_kexec_load
+	/* Take the kexec_crash_lock here to prevent sys_kexec_load
 	 * running on one cpu from replacing the crash kernel
 	 * we are using after a panic on a different cpu.
 	 *
@@ -134,7 +134,7 @@ void __noclone __crash_kexec(struct pt_regs *regs)
 	 * of memory the xchg(&kexec_crash_image) would be
 	 * sufficient.  But since I reuse the memory...
 	 */
-	if (kexec_trylock()) {
+	if (kexec_crash_trylock()) {
 		if (kexec_crash_image) {
 			struct pt_regs fixed_regs;
 
@@ -144,7 +144,7 @@ void __noclone __crash_kexec(struct pt_regs *regs)
 			crash_cma_clear_pending_dma();
 			machine_kexec(kexec_crash_image);
 		}
-		kexec_unlock();
+		kexec_crash_unlock();
 	}
 }
 STACK_FRAME_NON_STANDARD(__crash_kexec);
@@ -665,6 +665,10 @@ static void crash_handle_hotplug_event(unsigned int hp_action, unsigned int cpu,
 		return;
 	}
 
+	/* Keep a panic from using the image while it is being updated */
+	if (!kexec_crash_trylock())
+		goto out_kexec;
+
 	/* Check kdump is not loaded */
 	if (!kexec_crash_image)
 		goto out;
@@ -727,6 +731,8 @@ static void crash_handle_hotplug_event(unsigned int hp_action, unsigned int cpu,
 	/* Errors in the callback is not a reason to rollback state */
 out:
 	/* Release lock now that update complete */
+	kexec_crash_unlock();
+out_kexec:
 	kexec_unlock();
 	crash_hotplug_unlock();
 }

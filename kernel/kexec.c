@@ -103,6 +103,12 @@ static int do_kexec_load(unsigned long entry, unsigned long nr_segments,
 	if (!kexec_trylock())
 		return -EBUSY;
 
+	/* Keep a panic from using the crash image while it is replaced */
+	if ((flags & KEXEC_ON_CRASH) && !kexec_crash_trylock()) {
+		kexec_unlock();
+		return -EBUSY;
+	}
+
 #ifdef CONFIG_CRASH_DUMP
 	if (flags & KEXEC_ON_CRASH) {
 		dest_image = &kexec_crash_image;
@@ -174,6 +180,8 @@ out:
 
 	kimage_free(image);
 out_unlock:
+	if (flags & KEXEC_ON_CRASH)
+		kexec_crash_unlock();
 	kexec_unlock();
 	return ret;
 }

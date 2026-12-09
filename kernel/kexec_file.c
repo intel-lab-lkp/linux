@@ -386,6 +386,12 @@ SYSCALL_DEFINE5(kexec_file_load, int, kernel_fd, int, initrd_fd,
 	if (!kexec_trylock())
 		return -EBUSY;
 
+	/* Keep a panic from using the crash image while it is replaced */
+	if (image_type == KEXEC_TYPE_CRASH && !kexec_crash_trylock()) {
+		kexec_unlock();
+		return -EBUSY;
+	}
+
 #ifdef CONFIG_CRASH_DUMP
 	if (image_type == KEXEC_TYPE_CRASH) {
 		dest_image = &kexec_crash_image;
@@ -467,6 +473,8 @@ out:
 		arch_kexec_protect_crashkres();
 #endif
 
+	if (image_type == KEXEC_TYPE_CRASH)
+		kexec_crash_unlock();
 	kexec_unlock();
 	kimage_free(image);
 	return ret;
