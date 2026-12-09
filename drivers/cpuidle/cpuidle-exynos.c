@@ -24,9 +24,9 @@ static atomic_t exynos_idle_barrier;
 static struct cpuidle_exynos_data *exynos_cpuidle_pdata;
 static int (*exynos_enter_aftr)(void);
 
-static int exynos_enter_coupled_lowpower(struct cpuidle_device *dev,
-					 struct cpuidle_driver *drv,
-					 int index)
+static __cpuidle int exynos_enter_coupled_lowpower(struct cpuidle_device *dev,
+						   struct cpuidle_driver *drv,
+						   int index)
 {
 	int ret;
 
@@ -45,7 +45,9 @@ static int exynos_enter_coupled_lowpower(struct cpuidle_device *dev,
 	if (ret == -EBUSY) {
 		/* CPU1 is offline, but not yet powered down, fall back to WFI */
 		index = drv->safe_state_index;
+		ct_cpuidle_enter();
 		arm_cpuidle_simple_enter(dev, drv, index);
+		ct_cpuidle_exit();
 	} else if (ret) {
 		index = ret;
 	}
@@ -60,9 +62,9 @@ static int exynos_enter_coupled_lowpower(struct cpuidle_device *dev,
 	return index;
 }
 
-static int exynos_enter_lowpower(struct cpuidle_device *dev,
-				struct cpuidle_driver *drv,
-				int index)
+static __cpuidle int exynos_enter_lowpower(struct cpuidle_device *dev,
+					   struct cpuidle_driver *drv,
+					   int index)
 {
 	int new_index = index;
 
@@ -75,7 +77,9 @@ static int exynos_enter_lowpower(struct cpuidle_device *dev,
 		return new_index;
 
 	new_index = drv->safe_state_index;
+	ct_cpuidle_enter();
 	arm_cpuidle_simple_enter(dev, drv, new_index);
+	ct_cpuidle_exit();
 
 	return new_index;
 }
@@ -89,6 +93,7 @@ static struct cpuidle_driver exynos_idle_driver = {
 			.enter			= exynos_enter_lowpower,
 			.exit_latency		= 300,
 			.target_residency	= 10000,
+			.flags			= CPUIDLE_FLAG_RCU_IDLE,
 			.name			= "C1",
 			.desc			= "ARM power down",
 		},
@@ -107,7 +112,8 @@ static struct cpuidle_driver exynos_coupled_idle_driver = {
 			.exit_latency		= 5000,
 			.target_residency	= 10000,
 			.flags			= CPUIDLE_FLAG_COUPLED |
-						  CPUIDLE_FLAG_TIMER_STOP,
+						  CPUIDLE_FLAG_TIMER_STOP |
+						  CPUIDLE_FLAG_RCU_IDLE,
 			.name			= "C1",
 			.desc			= "ARM power down",
 		},
