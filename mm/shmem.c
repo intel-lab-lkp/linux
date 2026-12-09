@@ -3062,9 +3062,63 @@ static vm_fault_t shmem_falloc_wait(struct vm_fault *vmf, struct inode *inode)
 	return ret;
 }
 
+/*
+ * Map the shared zero page read-only for a private read fault on a hole.
+ * This mirrors the zero-page path in do_anonymous_page(): a hole in a
+ * private mapping is logically all-zeroes and must not be materialized
+ * into the page cache.
+ */
+static vm_fault_t shmem_fault_zeropage(struct vm_fault *vmf)
+{
+	struct vm_area_struct *vma = vmf->vma;
+	struct mm_struct *mm = vma->vm_mm;
+	unsigned long addr = vmf->address;
+	pte_t entry;
+	vm_fault_t ret = 0;
+
+	if (pte_alloc(mm, vmf->pmd))
+		return VM_FAULT_OOM;
+
+	entry = pte_mkspecial(pfn_pte(my_zero_pfn(addr), vma->vm_page_prot));
+
+	vmf->pte = pte_offset_map_lock(mm, vmf->pmd, addr, &vmf->ptl);
+	if (!vmf->pte)
+		return VM_FAULT_NOPAGE;
+
+	if ((vmf->flags & FAULT_FLAG_ORIG_PTE_VALID) ?
+	    !pte_same(ptep_get(vmf->pte), vmf->orig_pte) :
+	    !pte_none(ptep_get(vmf->pte))) {
+		update_mmu_tlb(vma, addr, vmf->pte);
+		goto unlock;
+	}
+
+	if (unlikely(test_bit(MMF_UNSTABLE, &mm->flags)))
+		ret = VM_FAULT_SIGBUS;
+	if (ret)
+		goto unlock;
+
+	if (userfaultfd_missing(vma)) {
+		pte_unmap_unlock(vmf->pte, vmf->ptl);
+		return handle_userfault(vmf, VM_UFFD_MISSING);
+	}
+
+	if (userfaultfd_wp(vma) &&
+	    (vmf->flags & FAULT_FLAG_ORIG_PTE_VALID) &&
+	    pte_marker_uffd_wp(vmf->orig_pte))
+		entry = pte_mkuffd_wp(entry);
+
+	set_ptes(mm, addr, vmf->pte, entry, 1);
+	update_mmu_cache_range(vmf, vma, addr, vmf->pte, 1);
+	ret = VM_FAULT_NOPAGE;
+unlock:
+	pte_unmap_unlock(vmf->pte, vmf->ptl);
+	return ret;
+}
+
 static vm_fault_t shmem_fault(struct vm_fault *vmf)
 {
-	struct inode *inode = file_inode(vmf->vma->vm_file);
+	struct vm_area_struct *vma = vmf->vma;
+	struct inode *inode = file_inode(vma->vm_file);
 	gfp_t gfp = mapping_gfp_mask(inode->i_mapping);
 	struct folio *folio = NULL;
 	vm_fault_t ret = 0;
@@ -3081,6 +3135,48 @@ static vm_fault_t shmem_fault(struct vm_fault *vmf)
 	}
 
 	WARN_ON_ONCE(vmf->page != NULL);
+
+	/*
+	 * A hole in a private mapping is logically all-zeroes. Avoid
+	 * materializing it into the page cache (which would account i_blocks
+	 * and, on a write fault, still COW into a private anonymous page,
+	 * costing double memory): map the shared zero page for reads, and
+	 * zero-fill the COW page for writes.
+	 */
+	if (!(vma->vm_flags & VM_SHARED) &&
+	    vmf->pgoff <= (MAX_LFS_FILESIZE >> PAGE_SHIFT) &&
+	    ((loff_t)vmf->pgoff << PAGE_SHIFT) < i_size_read(inode)) {
+		folio = filemap_get_entry(inode->i_mapping, vmf->pgoff);
+		if (!folio) {
+			if (unlikely(userfaultfd_missing(vma)))
+				return handle_userfault(vmf, VM_UFFD_MISSING);
+
+			if (vmf->flags & FAULT_FLAG_WRITE) {
+				/* Private write: zero-fill the COW page. */
+				if (WARN_ON_ONCE(!vmf->cow_page))
+					return VM_FAULT_SIGBUS;
+				clear_user_highpage(vmf->cow_page,
+						   vmf->address);
+				__folio_mark_uptodate(
+					page_folio(vmf->cow_page));
+				ret = finish_fault(vmf);
+				if (!ret)
+					return VM_FAULT_DONE_COW;
+				/*
+				 * do_cow_fault() only releases vmf->cow_page
+				 * if @ret carries VM_FAULT_ERROR.
+				 */
+				return ret;
+			}
+
+			/* Private read: map the shared zero page. */
+			if (!mm_forbids_zeropage(vma->vm_mm))
+				return shmem_fault_zeropage(vmf);
+		} else if (!xa_is_value(folio)) {
+			folio_put(folio);
+		}
+	}
+
 	err = shmem_get_folio_gfp(inode, vmf->pgoff, 0, &folio, SGP_CACHE,
 				  gfp, vmf, &ret);
 	if (err)
