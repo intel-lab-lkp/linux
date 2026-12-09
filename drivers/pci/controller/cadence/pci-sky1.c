@@ -130,6 +130,36 @@ static const struct cdns_pcie_ops sky1_pcie_ops = {
 	.link_up = sky1_pcie_link_up,
 };
 
+static void __iomem *sky1_pcie_own_conf_map_bus(struct pci_bus *bus,
+						unsigned int devfn, int where)
+{
+	struct pci_host_bridge *bridge = pci_find_host_bridge(bus);
+	struct cdns_pcie_rc *rc = pci_host_bridge_priv(bridge);
+	struct sky1_pcie *pcie = dev_get_drvdata(rc->pcie.dev);
+	void __iomem *addr;
+
+	if (PCI_SLOT(devfn) > 0)
+		return NULL;
+
+	/*
+	 * The root port's Bridge Control and PCIe Link Control registers are
+	 * controller-internal and are not exposed through the ECAM window.
+	 */
+	if (where == PCI_BRIDGE_CONTROL ||
+	    where == CDNS_PCIE_HPA_RP_CAP_OFFSET + PCI_EXP_LNKCTL)
+		addr = pcie->reg_base + where;
+	else
+		addr = pci_generic_ecam_ops.pci_ops.map_bus(bus, devfn, where);
+
+	return addr;
+}
+
+static struct pci_ops sky1_pcie_own_ops = {
+	.map_bus = sky1_pcie_own_conf_map_bus,
+	.read = pci_generic_config_read,
+	.write = pci_generic_config_write,
+};
+
 static int sky1_pcie_probe(struct platform_device *pdev)
 {
 	struct cdns_plat_pcie_of_data *reg_off;
@@ -162,7 +192,8 @@ static int sky1_pcie_probe(struct platform_device *pdev)
 	if (IS_ERR(pcie->cfg))
 		return PTR_ERR(pcie->cfg);
 
-	bridge->ops = (struct pci_ops *)&pci_generic_ecam_ops.pci_ops;
+	bridge->ops = &sky1_pcie_own_ops;
+	bridge->child_ops = (struct pci_ops *)&pci_generic_ecam_ops.pci_ops;
 	rc = pci_host_bridge_priv(bridge);
 	rc->ecam_supported = 1;
 	rc->cfg_base = pcie->cfg->win;
