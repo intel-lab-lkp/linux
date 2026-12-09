@@ -128,6 +128,11 @@ static const struct reset_simple_devdata reset_simple_socfpga = {
 	.status_active_low = true,
 };
 
+static const struct reset_simple_devdata reset_simple_mt2824 = {
+	.reg_offset = 0x0c,
+	.nr_resets = 32,
+};
+
 static const struct reset_simple_devdata reset_simple_active_low = {
 	.active_low = true,
 	.status_active_low = true,
@@ -148,6 +153,8 @@ static const struct of_device_id reset_simple_dt_ids[] = {
 		.data = &reset_simple_active_low },
 	{ .compatible = "brcm,bcm4908-misc-pcie-reset",
 		.data = &reset_simple_active_low },
+	{ .compatible = "metanoia,mt2824-reset",
+		.data = &reset_simple_mt2824 },
 	{ .compatible = "snps,dw-high-reset" },
 	{ .compatible = "snps,dw-low-reset",
 		.data = &reset_simple_active_low },
