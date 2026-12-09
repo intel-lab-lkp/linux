@@ -114,7 +114,8 @@ static inline void __kselftest_memset_safe(void *s, int c, size_t n)
 /* Unconditional logger for internal use. */
 #define __TH_LOG(fmt, ...) \
 		fprintf(TH_LOG_STREAM, "# %s:%d:%s:" fmt "\n", \
-			__FILE__, __LINE__, _metadata->name, ##__VA_ARGS__)
+			__FILE__, __LINE__, \
+			__kselftest_current_metadata->name, ##__VA_ARGS__)
 
 /**
  * SKIP()
@@ -131,14 +132,15 @@ static inline void __kselftest_memset_safe(void *s, int c, size_t n)
  * and runs "statement", which is usually "return" or "goto skip".
  */
 #define SKIP(statement, fmt, ...) do { \
-	snprintf(_metadata->results->reason, \
-		 sizeof(_metadata->results->reason), fmt, ##__VA_ARGS__); \
+	snprintf(__kselftest_current_metadata->results->reason, \
+		 sizeof(__kselftest_current_metadata->results->reason), \
+		 fmt, ##__VA_ARGS__); \
 	if (TH_LOG_ENABLED) { \
 		fprintf(TH_LOG_STREAM, "#      SKIP      %s\n", \
-			_metadata->results->reason); \
+			__kselftest_current_metadata->results->reason); \
 	} \
-	_metadata->exit_code = KSFT_SKIP; \
-	_metadata->trigger = 0; \
+	__kselftest_current_metadata->exit_code = KSFT_SKIP; \
+	__kselftest_current_metadata->trigger = 0; \
 	statement; \
 } while (0)
 
@@ -439,6 +441,7 @@ static inline void __kselftest_memset_safe(void *s, int c, size_t n)
 			if (_metadata->exit_code) \
 				_exit(0); \
 			*_metadata->no_teardown = false; \
+			_metadata->teardown_pid = getpid(); \
 			fixture_name##_##test_name(_metadata, self, variant->data); \
 			_metadata->teardown_fn(false, _metadata, self, variant->data); \
 			_exit(0); \
@@ -757,8 +760,8 @@ static inline void __kselftest_memset_safe(void *s, int c, size_t n)
  * return while still providing an optional block to the API consumer.
  */
 #define OPTIONAL_HANDLER(_assert) \
-	for (; _metadata->trigger; _metadata->trigger = \
-			__bail(_assert, _metadata))
+	for (; __kselftest_current_metadata->trigger; \
+	     __kselftest_current_metadata->trigger = __bail(_assert))
 
 #define is_signed_var(var)	(!!(((__typeof__(var))(-1)) < (__typeof__(var))1))
 
@@ -802,9 +805,9 @@ static inline void __kselftest_memset_safe(void *s, int c, size_t n)
 			break; \
 			} \
 		} \
-		_metadata->exit_code = KSFT_FAIL; \
+		__kselftest_current_metadata->exit_code = KSFT_FAIL; \
 		/* Ensure the optional handler is triggered */ \
-		_metadata->trigger = 1; \
+		__kselftest_current_metadata->trigger = 1; \
 	} \
 } while (0); OPTIONAL_HANDLER(_assert)
 
@@ -813,8 +816,8 @@ static inline void __kselftest_memset_safe(void *s, int c, size_t n)
 	const char *__seen = (_seen); \
 	if (!(strcmp(__exp, __seen) _t 0))  { \
 		__TH_LOG("Expected '%s' %s '%s'.", __exp, #_t, __seen); \
-		_metadata->exit_code = KSFT_FAIL; \
-		_metadata->trigger = 1; \
+		__kselftest_current_metadata->exit_code = KSFT_FAIL; \
+		__kselftest_current_metadata->trigger = 1; \
 	} \
 } while (0); OPTIONAL_HANDLER(_assert)
 
@@ -919,6 +922,7 @@ struct __test_metadata {
 	void (*fn)(struct __test_metadata *,
 		   struct __fixture_variant_metadata *);
 	pid_t pid;	/* pid of test when being run */
+	pid_t teardown_pid;	/* pid of process owning fixture teardown */
 	struct __fixture_metadata *fixture;
 	void (*teardown_fn)(bool in_parent, struct __test_metadata *_metadata,
 			    void *self, const void *variant);
@@ -933,6 +937,16 @@ struct __test_metadata {
 	struct __test_results *results;
 	struct __test_metadata *prev, *next;
 };
+
+struct __test_metadata *__kselftest_current_metadata __weak;
+
+static inline void __kselftest_teardown(void)
+{
+	struct __test_metadata *t = __kselftest_current_metadata;
+
+	if (t && t->teardown_fn && getpid() == t->teardown_pid)
+		t->teardown_fn(false, t, t->self, t->variant);
+}
 
 static inline bool __test_passed(struct __test_metadata *metadata)
 {
@@ -959,12 +973,11 @@ static inline void __register_xfail(struct __test_xfail *xf)
 	__LIST_APPEND(xf->variant->xfails, xf);
 }
 
-static inline int __bail(int for_realz, struct __test_metadata *t)
+static inline int __bail(int for_realz)
 {
 	/* if this is ASSERT, return immediately. */
 	if (for_realz) {
-		if (t->teardown_fn)
-			t->teardown_fn(false, t, t->self, t->variant);
+		__kselftest_teardown();
 		abort();
 	}
 	/* otherwise, end the for loop and continue. */
@@ -1209,6 +1222,7 @@ static void __run_test(struct __fixture_metadata *f,
 	t->trigger = 0;
 	t->aborted = false;
 	t->no_teardown = NULL;
+	t->teardown_pid = 0;
 	memset(t->results->reason, 0, sizeof(t->results->reason));
 
 	snprintf(test_name, sizeof(test_name), "%s%s%s.%s",
@@ -1230,7 +1244,9 @@ static void __run_test(struct __fixture_metadata *f,
 		/* Reset state inherited from the harness */
 		ksft_reset_state();
 
+		__kselftest_current_metadata = t;
 		t->fn(t, variant);
+		__kselftest_current_metadata = NULL;
 
 		if (__test_passed(t) && (ksft_get_fail_cnt() || ksft_get_error_cnt())) {
 			ksft_print_msg("Illegal usage of low-level ksft APIs in harness test\n");

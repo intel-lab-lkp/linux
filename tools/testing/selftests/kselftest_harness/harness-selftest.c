@@ -10,7 +10,7 @@
 
 #include "kselftest_harness.h"
 
-static void test_helper(struct __test_metadata *_metadata)
+static void test_helper(void)
 {
 	ASSERT_EQ(0, 0);
 }
@@ -19,7 +19,7 @@ TEST(standalone_pass) {
 	TH_LOG("before");
 	ASSERT_EQ(0, 0);
 	EXPECT_EQ(0, 0);
-	test_helper(_metadata);
+	test_helper();
 	TH_LOG("after");
 }
 
@@ -61,7 +61,7 @@ FIXTURE_TEARDOWN(fixture) {
 TEST_F(fixture, pass) {
 	TH_LOG("before");
 	ASSERT_EQ(0, 0);
-	test_helper(_metadata);
+	test_helper();
 	standalone_pass(_metadata);
 	TH_LOG("after");
 }

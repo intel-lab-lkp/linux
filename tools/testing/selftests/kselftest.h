@@ -101,6 +101,10 @@
 #define __maybe_unused __attribute__((__unused__))
 #endif
 
+#ifndef __weak
+#define __weak __attribute__((__weak__))
+#endif
+
 /* counters */
 struct ksft_count {
 	unsigned int ksft_pass;
