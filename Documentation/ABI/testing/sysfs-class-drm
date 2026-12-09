@@ -6,3 +6,12 @@ Description:
 		used to display the boot sequence.  If a display connected to
 		the device was used to display the boot sequence the file will
 		be present and contain "1".
+
+What:		/sys/class/drm/.../gpu_type
+Date:		December 2026
+Contact:	Linux DRI developers <dri-devel@vger.kernel.org>
+Description:
+		This file indicates whether the device is an integrated or a
+		discrete GPU.  It contains "integrated" or "discrete".  The
+		file is not present if the driver does not report the GPU
+		type.

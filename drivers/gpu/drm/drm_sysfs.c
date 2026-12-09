@@ -543,8 +543,46 @@ static const struct attribute_group display_attr_group = {
 	.is_visible = boot_display_visible,
 };
 
+static ssize_t gpu_type_show(struct device *dev, struct device_attribute *attr,
+			     char *buf)
+{
+	struct drm_minor *minor = dev_get_drvdata(dev);
+
+	switch (minor->dev->gpu_type) {
+	case DRM_GPU_INTEGRATED:
+		return sysfs_emit(buf, "integrated\n");
+	case DRM_GPU_DISCRETE:
+		return sysfs_emit(buf, "discrete\n");
+	default:
+		return -ENODEV;
+	}
+}
+static DEVICE_ATTR_RO(gpu_type);
+
+static struct attribute *gpu_type_attrs[] = {
+	&dev_attr_gpu_type.attr,
+	NULL
+};
+
+static umode_t gpu_type_visible(struct kobject *kobj, struct attribute *a,
+				int n)
+{
+	struct drm_minor *minor = dev_get_drvdata(kobj_to_dev(kobj));
+
+	if (minor->dev->gpu_type == DRM_GPU_UNKNOWN)
+		return 0;
+
+	return a->mode;
+}
+
+static const struct attribute_group gpu_type_attr_group = {
+	.attrs = gpu_type_attrs,
+	.is_visible = gpu_type_visible,
+};
+
 static const struct attribute_group *card_dev_groups[] = {
 	&display_attr_group,
+	&gpu_type_attr_group,
 	NULL
 };
 

@@ -68,6 +68,21 @@ enum switch_power_state {
 };
 
 /**
+ * enum drm_gpu_type - kind of GPU a &drm_device drives
+ */
+enum drm_gpu_type {
+	/** @DRM_GPU_UNKNOWN: The driver does not report the GPU type. */
+	DRM_GPU_UNKNOWN = 0,
+	/**
+	 * @DRM_GPU_INTEGRATED: An integrated GPU, for example an APU or SoC
+	 * GPU sharing system memory.
+	 */
+	DRM_GPU_INTEGRATED,
+	/** @DRM_GPU_DISCRETE: A discrete GPU. */
+	DRM_GPU_DISCRETE,
+};
+
+/**
  * struct drm_device - DRM device structure
  *
  * This structure represent a complete card that
@@ -104,6 +119,16 @@ struct drm_device {
 	 * device.
 	 */
 	struct device *dma_dev;
+
+	/**
+	 * @gpu_type:
+	 *
+	 * Whether the device is a discrete or an integrated GPU. Drivers that
+	 * know should set this before calling drm_dev_register(). It is
+	 * exposed to userspace through the "gpu_type" sysfs attribute, which
+	 * is hidden while this is %DRM_GPU_UNKNOWN.
+	 */
+	enum drm_gpu_type gpu_type;
 
 	/**
 	 * @managed:
