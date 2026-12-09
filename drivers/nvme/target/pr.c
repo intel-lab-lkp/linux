@@ -867,6 +867,12 @@ static void nvmet_execute_pr_report(struct nvmet_req *req)
 		goto out;
 	}
 
+	if (num_bytes > req->transfer_len) {
+		req->error_loc = offsetof(struct nvme_common_command, cdw10);
+		status = NVME_SC_INVALID_FIELD | NVME_STATUS_DNR;
+		goto out;
+	}
+
 	data = kzalloc(num_bytes, GFP_KERNEL);
 	if (!data) {
 		status = NVME_SC_INTERNAL;
