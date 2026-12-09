@@ -219,6 +219,10 @@ static void vfio_pci_probe_mmaps(struct vfio_pci_core_device *vdev)
 		if (!resource_size(res))
 			goto no_mmap;
 
+		/* The variant driver presents this BAR as not implemented */
+		if (!vfio_pci_bar_len(vdev, bar))
+			goto no_mmap;
+
 		if (resource_size(res) >= PAGE_SIZE) {
 			vdev->bar_mmap_supported[bar] = true;
 			continue;
@@ -1134,7 +1138,7 @@ int vfio_pci_ioctl_get_region_info(struct vfio_device *core_vdev,
 		break;
 	case VFIO_PCI_BAR0_REGION_INDEX ... VFIO_PCI_BAR5_REGION_INDEX:
 		info->offset = VFIO_PCI_INDEX_TO_OFFSET(info->index);
-		info->size = pci_resource_len(pdev, info->index);
+		info->size = vfio_pci_bar_len(vdev, info->index);
 		if (!info->size) {
 			info->flags = 0;
 			break;
@@ -1806,7 +1810,6 @@ int vfio_pci_core_mmap(struct vfio_device *core_vdev, struct vm_area_struct *vma
 {
 	struct vfio_pci_core_device *vdev =
 		container_of(core_vdev, struct vfio_pci_core_device, vdev);
-	struct pci_dev *pdev = vdev->pdev;
 	unsigned int index;
 	u64 phys_len, req_len, pgoff, req_start;
 	void __iomem *bar_io;
@@ -1833,7 +1836,7 @@ int vfio_pci_core_mmap(struct vfio_device *core_vdev, struct vm_area_struct *vma
 	if (!vdev->bar_mmap_supported[index])
 		return -EINVAL;
 
-	phys_len = PAGE_ALIGN(pci_resource_len(pdev, index));
+	phys_len = PAGE_ALIGN(vfio_pci_bar_len(vdev, index));
 	req_len = vma->vm_end - vma->vm_start;
 	pgoff = vma->vm_pgoff &
 		((1U << (VFIO_PCI_OFFSET_SHIFT - PAGE_SHIFT)) - 1);

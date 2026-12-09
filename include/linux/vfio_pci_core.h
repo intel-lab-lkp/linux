@@ -66,6 +66,12 @@ struct vfio_pci_device_ops {
 			       struct phys_vec *phys_vec,
 			       struct vfio_region_dma_range *dma_ranges,
 			       size_t nr_ranges);
+	/*
+	 * Optional, BAR length presented to userspace. Not checked: resource
+	 * size, zero or a smaller power of two >= PAGE_SIZE; fixed while open.
+	 */
+	resource_size_t (*get_bar_len)(struct vfio_pci_core_device *vdev,
+				       int bar);
 };
 
 #if IS_ENABLED(CONFIG_VFIO_PCI_DMABUF)
@@ -254,6 +260,20 @@ vfio_pci_core_get_iomap(struct vfio_pci_core_device *vdev, unsigned int bar)
 		return IOMEM_ERR_PTR(-ENODEV);
 
 	return vdev->barmap[bar];
+}
+
+/*
+ * Length of a standard BAR as presented to userspace: the variant driver's
+ * get_bar_len() if it has one, otherwise the length of the PCI resource.
+ */
+static inline resource_size_t
+vfio_pci_bar_len(struct vfio_pci_core_device *vdev, int bar)
+{
+	if (bar < PCI_STD_NUM_BARS && vdev->pci_ops &&
+	    vdev->pci_ops->get_bar_len)
+		return vdev->pci_ops->get_bar_len(vdev, bar);
+
+	return pci_resource_len(vdev->pdev, bar);
 }
 
 int vfio_pci_dma_buf_iommufd_map(struct dma_buf_attachment *attachment,
