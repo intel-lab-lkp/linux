@@ -1360,8 +1360,8 @@ tcp_child_ehash_entries - INTEGER
 
 tcp_plb_enabled - BOOLEAN
 	If enabled and the underlying congestion control (e.g. DCTCP) supports
-	and enables PLB feature, TCP PLB (Protective Load Balancing) is
-	enabled. PLB is described in the following paper:
+	ECN-based PLB feature, TCP PLB (Protective Load Balancing) is enabled.
+	PLB is described in the following paper:
 	https://doi.org/10.1145/3544216.3544226. Based on PLB parameters,
 	upon sensing sustained congestion, TCP triggers a change in
 	flow label field for outgoing IPv6 packets. A change in flow label
@@ -1434,6 +1434,33 @@ tcp_plb_cong_thresh - INTEGER
 	used only for experimentation purpose.
 
 	Possible Values: 0 - 256
+
+	Default: 128
+
+tcp_plb_loss_rehash_prob - INTEGER
+	Base probability for Generic PLB repathing, mapped from [0, 1]
+	to [0, 255].  Setting this to 0 disables Generic PLB.
+
+	Unlike tcp_plb_enabled which relies on ECN signals, Generic PLB
+	is congestion-control-agnostic and evaluates repathing on every
+	5th loss recovery (Fast Recovery or TLP loss recovery), reset
+	upon PLB or RTO rehash.
+
+	The repath probability scales quadratically with delivery rate
+	regression relative to the flow's peak delivery rate (matching
+	the base probability at a 50% rate drop), bounded below by an
+	exploratory floor (1/2 of the base probability for the first
+	two rehashes and 1/8 thereafter).  Larger values make repathing
+	more aggressive.
+
+	As with tcp_plb_enabled, repathing changes the socket txhash
+	(affecting the IPv6 Flow Label or encapsulated outer headers)
+	and is currently a no-op for plain IPv4 headers.  Repathing
+	requires txhash rethinking to be enabled on the socket
+	(controlled by net.core.txrehash, enabled by default, and the
+	SO_TXREHASH socket option).
+
+	Possible Values: 0 - 255
 
 	Default: 128
 
