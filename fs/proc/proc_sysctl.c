@@ -115,6 +115,7 @@ void proc_sys_poll_notify(struct ctl_table_header *head,
 	atomic_inc(&poll->event);
 	wake_up_interruptible(&poll->wait);
 }
+EXPORT_SYMBOL_FOR_MODULES(proc_sys_poll_notify, "test_sysctl");
 
 static const struct ctl_table root_table[] = {
 	{
@@ -1526,6 +1527,7 @@ struct ctl_table_header *register_sysctl_poll_sz(const char *path,
 	return __register_sysctl(&sysctl_table_root.default_set,
 				 path, table, table_size, true);
 }
+EXPORT_SYMBOL_FOR_MODULES(register_sysctl_poll_sz, "test_sysctl");
 
 /**
  * __register_sysctl_init() - register sysctl table to path

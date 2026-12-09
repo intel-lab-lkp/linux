@@ -26,6 +26,7 @@
 #include <linux/async.h>
 #include <linux/delay.h>
 #include <linux/vmalloc.h>
+#include <linux/sysctl.h>
 
 static int i_zero;
 static int i_one_hundred = 100;
@@ -39,6 +40,7 @@ enum {
 	TEST_H_EMPTY_ADD,
 	TEST_H_EMPTY,
 	TEST_H_U8,
+	TEST_H_POLL,
 	TEST_H_SIZE /* Always at the end */
 };
 
@@ -49,6 +51,9 @@ struct test_sysctl_data {
 	int int_0003[4];
 
 	int boot_int;
+
+	int poll_0001;
+	int poll_0002;
 
 	int int_jiffies;
 	int int_ms_jiffies;
@@ -342,6 +347,45 @@ static int test_sysctl_register_u8_extra(void)
 	return 0;
 }
 
+static int proc_do_poll_int(const struct ctl_table *table, int write,
+			    void *buffer, size_t *lenp, loff_t *ppos)
+{
+	int ret = proc_dointvec(table, write, buffer, lenp, ppos);
+
+	if (write && !ret)
+		proc_sys_poll_notify(ctl_headers[TEST_H_POLL], table);
+
+	return ret;
+}
+
+/* A write to either entry wakes the pollers of that entry only */
+static const struct ctl_table test_table_poll[] = {
+	{
+		.procname	= "poll_0001",
+		.data		= &test_data.poll_0001,
+		.maxlen		= sizeof(int),
+		.mode		= 0644,
+		.proc_handler	= proc_do_poll_int,
+	},
+	{
+		.procname	= "poll_0002",
+		.data		= &test_data.poll_0002,
+		.maxlen		= sizeof(int),
+		.mode		= 0644,
+		.proc_handler	= proc_do_poll_int,
+	},
+};
+
+static int test_sysctl_register_poll(void)
+{
+	ctl_headers[TEST_H_POLL] =
+		register_sysctl_poll("debug/test_sysctl", test_table_poll);
+	if (!ctl_headers[TEST_H_POLL])
+		return -ENOMEM;
+
+	return 0;
+}
+
 static int __init test_sysctl_init(void)
 {
 	int err = 0;
@@ -351,7 +395,8 @@ static int __init test_sysctl_init(void)
 		test_sysctl_run_unregister_nested,
 		test_sysctl_run_register_mount_point,
 		test_sysctl_run_register_empty,
-		test_sysctl_register_u8_extra
+		test_sysctl_register_u8_extra,
+		test_sysctl_register_poll
 	};
 
 	for (int i = 0; !err && i < ARRAY_SIZE(func_array); i++)

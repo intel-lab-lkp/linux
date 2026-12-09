@@ -604,6 +604,25 @@ test_sysctl_macro_match()
 	assert_content "$t" "1" || RET=$KSFT_FAIL
 }
 
+test_poll_wakeup()
+{
+	local prog="${DIR}/sysctl_poll"
+
+	[[ -f "${SYSCTL}/poll_0001" ]] || { RET=$KSFT_SKIP; return; }
+	if [[ ! -x "$prog" ]]; then
+		ktap_print_msg "$prog: not built"
+		RET=$KSFT_SKIP
+		return
+	fi
+
+	"$prog" "${SYSCTL}"
+	case $? in
+	0) ;;
+	"$KSFT_SKIP") RET=$KSFT_SKIP ;;
+	*) RET=$KSFT_FAIL ;;
+	esac
+}
+
 run_one()
 {
 	local name=$1
