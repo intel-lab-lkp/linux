@@ -148,6 +148,20 @@ struct msm_drm_private *msm_drm_get_priv(struct device *dev)
 	return devres_find(dev, msm_drm_priv_release, NULL, NULL);
 }
 
+static void msm_drm_devfreq_cleanup(struct msm_drm_private *priv)
+{
+	struct device *gpu_dev;
+
+	if (!priv->gpu_pdev)
+		return;
+
+	gpu_dev = &priv->gpu_pdev->dev;
+
+	if (pm_runtime_enabled(gpu_dev))
+		WARN_ON_ONCE(adreno_system_suspend(gpu_dev));
+	msm_devfreq_cleanup(dev_to_gpu(gpu_dev));
+}
+
 static int msm_drm_uninit(struct device *dev)
 {
 	struct msm_drm_private *priv = msm_drm_get_priv(dev);
@@ -173,13 +187,7 @@ static int msm_drm_uninit(struct device *dev)
 	if (priv->kms)
 		msm_drm_kms_uninit(dev);
 
-	if (priv->gpu_pdev) {
-		struct device *gpu_dev = &priv->gpu_pdev->dev;
-
-		if (pm_runtime_enabled(gpu_dev))
-			WARN_ON_ONCE(adreno_system_suspend(gpu_dev));
-		msm_devfreq_cleanup(dev_to_gpu(gpu_dev));
-	}
+	msm_drm_devfreq_cleanup(priv);
 
 	component_unbind_all(dev, ddev);
 
@@ -279,6 +287,7 @@ err_kms_uninit:
 err_shrinker_cleanup:
 	msm_gem_shrinker_cleanup(ddev);
 err_unbind:
+	msm_drm_devfreq_cleanup(priv);
 	component_unbind_all(dev, ddev);
 err_put_dev:
 	ddev->dev_private = NULL;
