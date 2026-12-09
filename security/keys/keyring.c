@@ -720,8 +720,9 @@ static bool search_nested_keyrings(struct key *keyring,
 	/* Start processing a new keyring */
 descend_to_keyring:
 	kdebug("descend to %d", keyring->serial);
-	if (keyring->flags & ((1 << KEY_FLAG_INVALIDATED) |
-			      (1 << KEY_FLAG_REVOKED)))
+	if (!(ctx->flags & KEYRING_SEARCH_ALL_KEYRINGS) &&
+	    (keyring->flags & ((1 << KEY_FLAG_INVALIDATED) |
+			       (1 << KEY_FLAG_REVOKED))))
 		goto not_this_keyring;
 
 	/* Search through the keys in this keyring before its searching its
@@ -1230,6 +1231,10 @@ static int keyring_detect_cycle_iterator(const void *object,
  *
  * Since we are adding B to A at the top level, checking for cycles should just
  * be a matter of seeing if node A is somewhere in tree B.
+ *
+ * Tree B is walked whatever the state of its keyrings.  An invalidated keyring
+ * keeps its links, and the references they hold, until it is destroyed, and
+ * keyring_gc() leaves it alone, so nothing would break a cycle through one.
  */
 static int keyring_detect_cycle(struct key *A, struct key *B)
 {
@@ -1242,6 +1247,7 @@ static int keyring_detect_cycle(struct key *A, struct key *B)
 					   KEYRING_SEARCH_NO_UPDATE_TIME |
 					   KEYRING_SEARCH_NO_CHECK_PERM |
 					   KEYRING_SEARCH_DETECT_TOO_DEEP |
+					   KEYRING_SEARCH_ALL_KEYRINGS |
 					   KEYRING_SEARCH_RECURSE),
 	};
 
