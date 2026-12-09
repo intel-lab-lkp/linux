@@ -3,6 +3,7 @@
 
 ALL_TESTS="match_dst_mac_test match_src_mac_test match_dst_ip_test \
 	match_src_ip_test match_ip_flags_test match_pcp_test match_vlan_test \
+	match_gtpu_teid_test \
 	match_ip_tos_test match_indev_test match_ip_ttl_test
 	match_mpls_label_test \
 	match_mpls_tc_test match_mpls_bos_test match_mpls_ttl_test \
@@ -278,6 +279,63 @@ match_vlan_test()
 	vlan_destroy $h2 85
 
 	log_test "VLAN match ($tcflags)"
+}
+
+match_gtpu_teid_test()
+{
+	local ret
+
+	RET=0
+
+	# The test only needs the software match
+	if [[ $tcflags == "skip_sw" ]]; then
+		return 0
+	fi
+
+	# An old tc refuses the key and an old kernel drops it
+	tc filter add dev $h2 ingress protocol ip pref 1 handle 101 flower \
+		$tcflags ip_proto udp dst_port 2152 gtpu_teid 256/0xf00 \
+		action drop 2> /dev/null
+	tc filter show dev $h2 ingress pref 1 | grep -q "gtpu_teid 256/0xf00"
+	ret=$?
+	tc filter del dev $h2 ingress protocol ip pref 1 handle 101 flower \
+		2> /dev/null
+	if [[ $ret -ne 0 ]]; then
+		echo "SKIP: tc or the kernel lacks the GTP-U TEID key"
+		return 0
+	fi
+
+	tc filter add dev $h2 ingress protocol ip pref 1 handle 101 flower \
+		$tcflags ip_proto udp gtpu_teid 300 action drop 2> /dev/null
+	check_fail $? "Accepted a TEID without UDP destination port 2152"
+
+	tc filter add dev $h2 ingress protocol ip pref 1 handle 101 flower \
+		$tcflags ip_proto udp dst_port 2152 gtpu_teid 256/0xf00 \
+		action drop
+	tc filter add dev $h2 ingress protocol ip pref 2 handle 102 flower \
+		$tcflags ip_proto udp dst_port 2152 gtpu_teid 600 action drop
+
+	# G-PDU header with TEID 300
+	$MZ $h1 -c 1 -a $h1mac -b $h2mac -A 192.0.2.1 -B 192.0.2.2 \
+		-t udp "sp=2152,dp=2152,p=30:ff:00:00:00:00:01:2c" -q
+
+	tc_check_packets "dev $h2 ingress" 101 1
+	check_err $? "Did not match a TEID inside the mask"
+
+	# G-PDU header with TEID 600
+	$MZ $h1 -c 1 -a $h1mac -b $h2mac -A 192.0.2.1 -B 192.0.2.2 \
+		-t udp "sp=2152,dp=2152,p=30:ff:00:00:00:00:02:58" -q
+
+	tc_check_packets "dev $h2 ingress" 102 1
+	check_err $? "Did not receive the TEID outside the mask"
+
+	tc_check_packets "dev $h2 ingress" 101 1
+	check_err $? "Matched a TEID outside the mask"
+
+	tc filter del dev $h2 ingress protocol ip pref 2 handle 102 flower
+	tc filter del dev $h2 ingress protocol ip pref 1 handle 101 flower
+
+	log_test "GTP-U TEID match ($tcflags)"
 }
 
 match_ip_tos_test()
