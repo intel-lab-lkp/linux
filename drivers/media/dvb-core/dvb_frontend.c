@@ -1059,6 +1059,7 @@ static int dvb_frontend_clear_cache(struct dvb_frontend *fe)
 
 	c->stream_id = NO_STREAM_ID_FILTER;
 	c->scrambling_sequence_index = 0;/* default sequence */
+	c->stream_type = FE_STREAM_TYPE_UNKNOWN;
 
 	switch (c->delivery_system) {
 	case SYS_DSS:
@@ -1152,6 +1153,7 @@ static char *dtv_cmds[DTV_MAX_COMMAND + 1] = {
 	_DTV_CMD(DTV_API_VERSION),
 
 	_DTV_CMD(DTV_ENUM_DELSYS),
+	_DTV_CMD(DTV_STREAM_TYPE),
 
 	_DTV_CMD(DTV_ATSCMH_PARADE_ID),
 	_DTV_CMD(DTV_ATSCMH_RS_FRAME_ENSEMBLE),
@@ -1363,6 +1365,27 @@ static int dtv_get_frontend(struct dvb_frontend *fe,
 static int dvb_frontend_handle_ioctl(struct file *file,
 				     unsigned int cmd, void *parg);
 
+/*
+ * On most delivery systems, the type of the output stream is fixed. On
+ * ISDB-S3, it depends on the selected stream, and the driver reports it.
+ */
+static enum fe_stream_type
+dtv_stream_type(const struct dtv_frontend_properties *c)
+{
+	switch (c->delivery_system) {
+	case SYS_ISDBS3:
+		return c->stream_type;
+	case SYS_UNDEFINED:
+	case SYS_DSS:
+	case SYS_ATSCMH:
+	case SYS_DAB:
+	case SYS_CMMB:
+		return FE_STREAM_TYPE_UNKNOWN;
+	default:
+		return FE_STREAM_TYPE_MPEG_TS;
+	}
+}
+
 static int dtv_property_process_get(struct dvb_frontend *fe,
 				    const struct dtv_frontend_properties *c,
 				    struct dtv_property *tvp,
@@ -1496,6 +1519,9 @@ static int dtv_property_process_get(struct dvb_frontend *fe,
 	case DTV_STREAM_ID:
 	case DTV_DVBT2_PLP_ID_LEGACY:
 		tvp->u.data = c->stream_id;
+		break;
+	case DTV_STREAM_TYPE:
+		tvp->u.data = dtv_stream_type(c);
 		break;
 
 	/* Physical layer scrambling support */
@@ -2362,6 +2388,13 @@ static int dtv_set_frontend(struct dvb_frontend *fe)
 	}
 	if (rolloff)
 		c->bandwidth_hz = mult_frac(c->symbol_rate, rolloff, 100);
+
+	/*
+	 * Until the driver reports it, the type of the new stream is not
+	 * known. Reset it on every tune, so that a value reported for the
+	 * previous delivery system or stream is not left behind.
+	 */
+	WRITE_ONCE(c->stream_type, FE_STREAM_TYPE_UNKNOWN);
 
 	/* force auto frequency inversion if requested */
 	if (dvb_force_auto_inversion)

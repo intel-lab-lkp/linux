@@ -552,6 +552,19 @@ struct dvb_fe_events {
  *			it (DVB-C2, DVB-S2, DVB-T2, ISDB-S). Required on
  *			ISDB-S3, where it is the 16-bit transmission
  *			stream ID.
+ * @stream_type:	Type of the output stream on ISDB-S3, where it
+ *			depends on the selected stream. The core resets it
+ *			to FE_STREAM_TYPE_UNKNOWN on every tune, whatever
+ *			the delivery system. Drivers set it in the cache
+ *			once locked, and back to
+ *			FE_STREAM_TYPE_UNKNOWN when the lock is lost (for
+ *			example from &dvb_frontend_ops.read_status), so that
+ *			the bridge can feed the demux accordingly, and
+ *			report it from &dvb_frontend_ops.get_frontend.
+ *			Writers that can run while the bridge is streaming
+ *			(the driver, and the core on tune) use WRITE_ONCE(),
+ *			and readers outside the frontend thread use
+ *			READ_ONCE(). Not used on other delivery systems.
  * @scrambling_sequence_index:	Carries the index of the DVB-S2 physical layer
  *				scrambling sequence.
  * @atscmh_fic_ver:	Version number of the FIC (Fast Information Channel)
@@ -631,6 +644,7 @@ struct dtv_frontend_properties {
 
 	/* Multistream specifics */
 	u32			stream_id;
+	enum fe_stream_type	stream_type;
 
 	/* Physical Layer Scrambling specifics */
 	u32			scrambling_sequence_index;

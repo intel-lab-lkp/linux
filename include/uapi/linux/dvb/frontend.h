@@ -590,7 +590,10 @@ enum fe_interleaving {
 /* Physical layer scrambling */
 #define DTV_SCRAMBLING_SEQUENCE_INDEX	70
 
-#define DTV_MAX_COMMAND		DTV_SCRAMBLING_SEQUENCE_INDEX
+/* Type of the output stream */
+#define DTV_STREAM_TYPE		71
+
+#define DTV_MAX_COMMAND		DTV_STREAM_TYPE
 
 /**
  * enum fe_pilot - Type of pilot tone
@@ -629,6 +632,19 @@ enum fe_rolloff {
 	ROLLOFF_10,
 	ROLLOFF_5,
 	ROLLOFF_3,
+};
+
+/**
+ * enum fe_stream_type - Type of the stream that the frontend outputs
+ *
+ * @FE_STREAM_TYPE_UNKNOWN:	Not known yet, for example while not locked
+ * @FE_STREAM_TYPE_MPEG_TS:	MPEG-2 transport stream
+ * @FE_STREAM_TYPE_TLV:		TLV stream (Rec. ITU-R BT.1869)
+ */
+enum fe_stream_type {
+	FE_STREAM_TYPE_UNKNOWN,
+	FE_STREAM_TYPE_MPEG_TS,
+	FE_STREAM_TYPE_TLV,
 };
 
 /**

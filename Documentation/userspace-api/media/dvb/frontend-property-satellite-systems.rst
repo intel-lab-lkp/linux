@@ -142,6 +142,8 @@ The following parameters are only reported:
 
 -  :ref:`DTV_ROLLOFF <DTV-ROLLOFF>`
 
+-  :ref:`DTV_STREAM_TYPE <DTV-STREAM-TYPE>`
+
 In addition, the :ref:`DTV QoS statistics <frontend-stat-properties>`
 are also valid.
 

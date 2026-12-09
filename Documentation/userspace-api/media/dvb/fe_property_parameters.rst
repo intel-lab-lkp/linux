@@ -1024,3 +1024,34 @@ it can be used to read the scrambling sequence index (EN 300 468 table 41).
 By default, gold scrambling sequence index 0 is used.
 
 The valid scrambling sequence index range is from 0 to 262142.
+
+
+.. _DTV-STREAM-TYPE:
+
+DTV_STREAM_TYPE
+===============
+
+Type of the stream that the frontend outputs. This property is read-only.
+
+On most delivery systems, the type is fixed: MPEG-2 TS
+(``FE_STREAM_TYPE_MPEG_TS``), or ``FE_STREAM_TYPE_UNKNOWN`` for the
+delivery systems whose drivers output other data (DSS, ATSC-M/H).
+
+On ISDB-S3, each stream of a carrier is either an MPEG-2 TS or a TLV
+stream (Rec. ITU-R BT.1869), as signalled in the TMCC. The driver
+reports the type of the selected stream once the frontend is locked,
+and ``FE_STREAM_TYPE_UNKNOWN`` otherwise.
+
+When the type is ``FE_STREAM_TYPE_TLV``, the data is not split into
+188-byte packets, and PID and section filters do not apply. The data
+is passed unchanged to the running PES filters, whatever their PIDs.
+The dvr device receives it once, however many filters and PIDs output
+to it. A filter that outputs to the demux device receives one copy
+per PID.
+Applications should set a single PES filter with
+:ref:`DMX_SET_PES_FILTER`, PID 0x2000 and output ``DMX_OUT_TS_TAP``,
+and read the dvr device. It returns the TLV packets back to back, and
+the boundaries of the data returned by read() do not follow the
+packet boundaries.
+
+The acceptable values are defined by :c:type:`fe_stream_type`.
