@@ -1049,6 +1049,8 @@ int xe_device_probe(struct xe_device *xe)
 	if (err)
 		return err;
 
+	xe->drm.gpu_type = IS_DGFX(xe) ? DRM_GPU_DISCRETE : DRM_GPU_INTEGRATED;
+
 	err = drm_dev_register(&xe->drm, 0);
 	if (err)
 		return err;
