@@ -3849,11 +3849,10 @@ static ssize_t edp_ilr_write(struct file *f, const char __user *buf,
 		kfree(wr_buf);
 		return -EINVAL;
 	}
+	kfree(wr_buf);
 
-	if (param_nums <= 0) {
-		kfree(wr_buf);
+	if (param_nums <= 0)
 		return -EINVAL;
-	}
 
 	switch (param[0]) {
 	case LANE_COUNT_ONE:
@@ -3869,7 +3868,6 @@ static ssize_t edp_ilr_write(struct file *f, const char __user *buf,
 		valid_input = false;
 
 	if (!valid_input) {
-		kfree(wr_buf);
 		DRM_DEBUG_DRIVER("Invalid Input value. No HW will be programmed\n");
 		prefer_link_settings.use_link_rate_set = false;
 		mutex_lock(&adev->dm.dc_lock);
@@ -3909,7 +3907,6 @@ static ssize_t edp_ilr_write(struct file *f, const char __user *buf,
 						NULL, link, false);
 	mutex_unlock(&adev->dm.dc_lock);
 
-	kfree(wr_buf);
 	return size;
 }
 
