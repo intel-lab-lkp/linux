@@ -562,15 +562,17 @@ void mcs_clear_secy_plcy(struct mcs *mcs, int secy_id, int dir)
 	}
 }
 
-int mcs_alloc_ctrlpktrule(struct rsrc_bmap *rsrc, u16 *pf_map, u16 offset, u16 pcifunc)
+int mcs_alloc_ctrlpktrule(struct rsrc_bmap *rsrc, u16 *pf_map, u16 offset, u16 max, u16 pcifunc)
 {
+	unsigned int limit;
 	int rsrc_id;
 
 	if (!rsrc->bmap)
 		return -EINVAL;
 
-	rsrc_id = bitmap_find_next_zero_area(rsrc->bmap, rsrc->max, offset, 1, 0);
-	if (rsrc_id >= rsrc->max)
+	limit = min_t(unsigned int, max, rsrc->max);
+	rsrc_id = bitmap_find_next_zero_area(rsrc->bmap, limit, offset, 1, 0);
+	if (rsrc_id >= limit)
 		return -ENOSPC;
 
 	bitmap_set(rsrc->bmap, rsrc_id, 1);
@@ -581,15 +583,18 @@ int mcs_alloc_ctrlpktrule(struct rsrc_bmap *rsrc, u16 *pf_map, u16 offset, u16 p
 
 int mcs_free_ctrlpktrule(struct mcs *mcs, struct mcs_free_ctrl_pkt_rule_req *req)
 {
-	u16 pcifunc = req->hdr.pcifunc;
+	u16 pcifunc = READ_ONCE(req->hdr.pcifunc);
+	u8 rule_idx = READ_ONCE(req->rule_idx);
+	u8 dir = READ_ONCE(req->dir);
+	u8 all = READ_ONCE(req->all);
 	struct mcs_rsrc_map *map;
 	u64 dis, reg;
 	int id, rc;
 
-	reg = (req->dir == MCS_RX) ? MCSX_PEX_RX_SLAVE_RULE_ENABLE : MCSX_PEX_TX_SLAVE_RULE_ENABLE;
-	map = (req->dir == MCS_RX) ? &mcs->rx : &mcs->tx;
+	reg = (dir == MCS_RX) ? MCSX_PEX_RX_SLAVE_RULE_ENABLE : MCSX_PEX_TX_SLAVE_RULE_ENABLE;
+	map = (dir == MCS_RX) ? &mcs->rx : &mcs->tx;
 
-	if (req->all) {
+	if (all) {
 		for (id = 0; id < map->ctrlpktrule.max; id++) {
 			if (map->ctrlpktrule2pf_map[id] != pcifunc)
 				continue;
@@ -601,97 +606,133 @@ int mcs_free_ctrlpktrule(struct mcs *mcs, struct mcs_free_ctrl_pkt_rule_req *req
 		return 0;
 	}
 
-	rc = mcs_free_rsrc(&map->ctrlpktrule, map->ctrlpktrule2pf_map, req->rule_idx, pcifunc);
+	if (rule_idx >= map->ctrlpktrule.max)
+		return -EINVAL;
+
+	rc = mcs_free_rsrc(&map->ctrlpktrule, map->ctrlpktrule2pf_map, rule_idx, pcifunc);
+	if (rc)
+		return rc;
+
 	dis = mcs_reg_read(mcs, reg);
-	dis &= ~BIT_ULL(req->rule_idx);
+	dis &= ~BIT_ULL(rule_idx);
 	mcs_reg_write(mcs, reg, dis);
 
-	return rc;
+	return 0;
 }
 
 int mcs_ctrlpktrule_write(struct mcs *mcs, struct mcs_ctrl_pkt_rule_write_req *req)
 {
+	u16 pcifunc = READ_ONCE(req->hdr.pcifunc);
+	u8 rule_type = READ_ONCE(req->rule_type);
+	u8 rule_idx = READ_ONCE(req->rule_idx);
+	u64 data0 = READ_ONCE(req->data0);
+	u64 data1 = READ_ONCE(req->data1);
+	u64 data2 = READ_ONCE(req->data2);
+	u8 dir = READ_ONCE(req->dir);
+	struct mcs_rsrc_map *map;
 	u64 reg, enb;
 	u64 idx;
 
-	switch (req->rule_type) {
+	map = (dir == MCS_RX) ? &mcs->rx : &mcs->tx;
+	if (rule_idx >= map->ctrlpktrule.max ||
+	    map->ctrlpktrule2pf_map[rule_idx] != pcifunc)
+		return -EINVAL;
+
+	switch (rule_type) {
 	case MCS_CTRL_PKT_RULE_TYPE_ETH:
-		req->data0 &= GENMASK(15, 0);
-		if (req->data0 != ETH_P_PAE)
+		if (rule_idx >= MCS_CTRLPKT_ETYPE_RULE_MAX)
+			return -EINVAL;
+		data0 &= GENMASK_ULL(15, 0);
+		if (data0 != ETH_P_PAE)
 			return -EINVAL;
 
-		idx = req->rule_idx - MCS_CTRLPKT_ETYPE_RULE_OFFSET;
-		reg = (req->dir == MCS_RX) ? MCSX_PEX_RX_SLAVE_RULE_ETYPE_CFGX(idx) :
+		idx = rule_idx - MCS_CTRLPKT_ETYPE_RULE_OFFSET;
+		reg = (dir == MCS_RX) ? MCSX_PEX_RX_SLAVE_RULE_ETYPE_CFGX(idx) :
 		      MCSX_PEX_TX_SLAVE_RULE_ETYPE_CFGX(idx);
 
-		mcs_reg_write(mcs, reg, req->data0);
+		mcs_reg_write(mcs, reg, data0);
 		break;
 	case MCS_CTRL_PKT_RULE_TYPE_DA:
-		if (!(req->data0 & BIT_ULL(40)))
+		if (rule_idx < MCS_CTRLPKT_DA_RULE_OFFSET ||
+		    rule_idx >= MCS_CTRLPKT_DA_RULE_OFFSET +
+				MCS_CTRLPKT_DA_RULE_MAX)
+			return -EINVAL;
+		if (!(data0 & BIT_ULL(40)))
 			return -EINVAL;
 
-		idx = req->rule_idx - MCS_CTRLPKT_DA_RULE_OFFSET;
-		reg = (req->dir == MCS_RX) ? MCSX_PEX_RX_SLAVE_RULE_DAX(idx) :
+		idx = rule_idx - MCS_CTRLPKT_DA_RULE_OFFSET;
+		reg = (dir == MCS_RX) ? MCSX_PEX_RX_SLAVE_RULE_DAX(idx) :
 		      MCSX_PEX_TX_SLAVE_RULE_DAX(idx);
 
-		mcs_reg_write(mcs, reg, req->data0 & GENMASK_ULL(47, 0));
+		mcs_reg_write(mcs, reg, data0 & GENMASK_ULL(47, 0));
 		break;
 	case MCS_CTRL_PKT_RULE_TYPE_RANGE:
-		if (!(req->data0 & BIT_ULL(40)) || !(req->data1 & BIT_ULL(40)))
+		if (rule_idx < MCS_CTRLPKT_DA_RANGE_RULE_OFFSET ||
+		    rule_idx >= MCS_CTRLPKT_DA_RANGE_RULE_OFFSET +
+				MCS_CTRLPKT_DA_RANGE_RULE_MAX)
+			return -EINVAL;
+		if (!(data0 & BIT_ULL(40)) || !(data1 & BIT_ULL(40)))
 			return -EINVAL;
 
-		idx = req->rule_idx - MCS_CTRLPKT_DA_RANGE_RULE_OFFSET;
-		if (req->dir == MCS_RX) {
+		idx = rule_idx - MCS_CTRLPKT_DA_RANGE_RULE_OFFSET;
+		if (dir == MCS_RX) {
 			reg = MCSX_PEX_RX_SLAVE_RULE_DA_RANGE_MINX(idx);
-			mcs_reg_write(mcs, reg, req->data0 & GENMASK_ULL(47, 0));
+			mcs_reg_write(mcs, reg, data0 & GENMASK_ULL(47, 0));
 			reg = MCSX_PEX_RX_SLAVE_RULE_DA_RANGE_MAXX(idx);
-			mcs_reg_write(mcs, reg, req->data1 & GENMASK_ULL(47, 0));
+			mcs_reg_write(mcs, reg, data1 & GENMASK_ULL(47, 0));
 		} else {
 			reg = MCSX_PEX_TX_SLAVE_RULE_DA_RANGE_MINX(idx);
-			mcs_reg_write(mcs, reg, req->data0 & GENMASK_ULL(47, 0));
+			mcs_reg_write(mcs, reg, data0 & GENMASK_ULL(47, 0));
 			reg = MCSX_PEX_TX_SLAVE_RULE_DA_RANGE_MAXX(idx);
-			mcs_reg_write(mcs, reg, req->data1 & GENMASK_ULL(47, 0));
+			mcs_reg_write(mcs, reg, data1 & GENMASK_ULL(47, 0));
 		}
 		break;
 	case MCS_CTRL_PKT_RULE_TYPE_COMBO:
-		req->data2 &= GENMASK(15, 0);
-		if (req->data2 != ETH_P_PAE || !(req->data0 & BIT_ULL(40)) ||
-		    !(req->data1 & BIT_ULL(40)))
+		if (rule_idx < MCS_CTRLPKT_COMBO_RULE_OFFSET ||
+		    rule_idx >= MCS_CTRLPKT_COMBO_RULE_OFFSET +
+				MCS_CTRLPKT_COMBO_RULE_MAX)
+			return -EINVAL;
+		data2 &= GENMASK_ULL(15, 0);
+		if (data2 != ETH_P_PAE || !(data0 & BIT_ULL(40)) ||
+		    !(data1 & BIT_ULL(40)))
 			return -EINVAL;
 
-		idx = req->rule_idx - MCS_CTRLPKT_COMBO_RULE_OFFSET;
-		if (req->dir == MCS_RX) {
+		idx = rule_idx - MCS_CTRLPKT_COMBO_RULE_OFFSET;
+		if (dir == MCS_RX) {
 			reg = MCSX_PEX_RX_SLAVE_RULE_COMBO_MINX(idx);
-			mcs_reg_write(mcs, reg, req->data0 & GENMASK_ULL(47, 0));
+			mcs_reg_write(mcs, reg, data0 & GENMASK_ULL(47, 0));
 			reg = MCSX_PEX_RX_SLAVE_RULE_COMBO_MAXX(idx);
-			mcs_reg_write(mcs, reg, req->data1 & GENMASK_ULL(47, 0));
+			mcs_reg_write(mcs, reg, data1 & GENMASK_ULL(47, 0));
 			reg = MCSX_PEX_RX_SLAVE_RULE_COMBO_ETX(idx);
-			mcs_reg_write(mcs, reg, req->data2);
+			mcs_reg_write(mcs, reg, data2);
 		} else {
 			reg = MCSX_PEX_TX_SLAVE_RULE_COMBO_MINX(idx);
-			mcs_reg_write(mcs, reg, req->data0 & GENMASK_ULL(47, 0));
+			mcs_reg_write(mcs, reg, data0 & GENMASK_ULL(47, 0));
 			reg = MCSX_PEX_TX_SLAVE_RULE_COMBO_MAXX(idx);
-			mcs_reg_write(mcs, reg, req->data1 & GENMASK_ULL(47, 0));
+			mcs_reg_write(mcs, reg, data1 & GENMASK_ULL(47, 0));
 			reg = MCSX_PEX_TX_SLAVE_RULE_COMBO_ETX(idx);
-			mcs_reg_write(mcs, reg, req->data2);
+			mcs_reg_write(mcs, reg, data2);
 		}
 		break;
 	case MCS_CTRL_PKT_RULE_TYPE_MAC:
-		if (!(req->data0 & BIT_ULL(40)))
+		if (rule_idx != MCS_CTRLPKT_MAC_EN_RULE_OFFSET)
+			return -EINVAL;
+		if (!(data0 & BIT_ULL(40)))
 			return -EINVAL;
 
-		idx = req->rule_idx - MCS_CTRLPKT_MAC_EN_RULE_OFFSET;
-		reg = (req->dir == MCS_RX) ? MCSX_PEX_RX_SLAVE_RULE_MAC :
+		reg = (dir == MCS_RX) ? MCSX_PEX_RX_SLAVE_RULE_MAC :
 		      MCSX_PEX_TX_SLAVE_RULE_MAC;
 
-		mcs_reg_write(mcs, reg, req->data0 & GENMASK_ULL(47, 0));
+		mcs_reg_write(mcs, reg, data0 & GENMASK_ULL(47, 0));
 		break;
+	default:
+		return -EINVAL;
 	}
 
-	reg = (req->dir == MCS_RX) ? MCSX_PEX_RX_SLAVE_RULE_ENABLE : MCSX_PEX_TX_SLAVE_RULE_ENABLE;
+	reg = (dir == MCS_RX) ? MCSX_PEX_RX_SLAVE_RULE_ENABLE : MCSX_PEX_TX_SLAVE_RULE_ENABLE;
 
 	enb = mcs_reg_read(mcs, reg);
-	enb |= BIT_ULL(req->rule_idx);
+	enb |= BIT_ULL(rule_idx);
 	mcs_reg_write(mcs, reg, enb);
 
 	return 0;
