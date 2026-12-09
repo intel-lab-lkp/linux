@@ -271,6 +271,7 @@ static irqreturn_t mxc_timer_interrupt(int irq, void *dev_id)
 static int __init mxc_clockevent_init(struct imx_timer *imxtm)
 {
 	struct clock_event_device *ced = &imxtm->ced;
+	int ret;
 
 	ced->name = "mxc_timer1";
 	ced->features = CLOCK_EVT_FEAT_ONESHOT | CLOCK_EVT_FEAT_DYNIRQ;
@@ -281,11 +282,16 @@ static int __init mxc_clockevent_init(struct imx_timer *imxtm)
 	ced->rating = 200;
 	ced->cpumask = cpumask_of(0);
 	ced->irq = imxtm->irq;
+
+	ret = request_irq(imxtm->irq, mxc_timer_interrupt,
+			  IRQF_TIMER | IRQF_IRQPOLL, "i.MX Timer Tick", ced);
+	if (ret)
+		return ret;
+
 	clockevents_config_and_register(ced, clk_get_rate(imxtm->clk_per),
 					0xff, 0xfffffffe);
 
-	return request_irq(imxtm->irq, mxc_timer_interrupt,
-			   IRQF_TIMER | IRQF_IRQPOLL, "i.MX Timer Tick", ced);
+	return 0;
 }
 
 static void imx1_gpt_setup_tctl(struct imx_timer *imxtm)
