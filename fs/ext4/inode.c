@@ -3067,7 +3067,7 @@ static int ext4_do_writepages(struct mpage_da_data *mpd)
 		writeback_index = mapping->writeback_index;
 		if (writeback_index)
 			cycled = 0;
-		mpd->start_pos = writeback_index << PAGE_SHIFT;
+		mpd->start_pos = (loff_t)writeback_index << PAGE_SHIFT;
 		mpd->end_pos = LLONG_MAX;
 	} else {
 		mpd->start_pos = wbc->range_start;
@@ -3208,7 +3208,7 @@ unplug:
 	blk_finish_plug(&plug);
 	if (!ret && !cycled && wbc->nr_to_write > 0) {
 		cycled = 1;
-		mpd->end_pos = (writeback_index << PAGE_SHIFT) - 1;
+		mpd->end_pos = ((loff_t)writeback_index << PAGE_SHIFT) - 1;
 		mpd->start_pos = 0;
 		goto retry;
 	}
