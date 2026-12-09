@@ -32,10 +32,11 @@ bool have_snp;
 
 static int __sev_ioctl(int vm_fd, int cmd_id, void *data)
 {
+	int sev_fd = open_sev_dev_path_or_exit();
 	struct kvm_sev_cmd cmd = {
 		.id = cmd_id,
 		.data = (u64)data,
-		.sev_fd = open_sev_dev_path_or_exit(),
+		.sev_fd = sev_fd,
 	};
 	int ret;
 
@@ -43,6 +44,8 @@ static int __sev_ioctl(int vm_fd, int cmd_id, void *data)
 	TEST_ASSERT(ret < 0 || cmd.error == SEV_RET_SUCCESS,
 		    "%d failed: fw error: %d\n",
 		    cmd_id, cmd.error);
+
+	kvm_free_fd(sev_fd);
 
 	return ret;
 }
