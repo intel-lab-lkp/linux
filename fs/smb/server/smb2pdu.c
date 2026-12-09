@@ -2654,10 +2654,11 @@ static bool smb2_sess_needs_protection(struct ksmbd_session *sess)
  * Was the request encrypted with this session's key? It was decrypted
  * with the key of the session in the transform header, which
  * ksmbd_check_transform_session() matched with the first header. A
- * related operation later in the compound may name another session.
+ * related operation later in the compound may name another session, such
+ * as one that a SESSION_SETUP earlier in the compound has authenticated.
  */
-static bool smb2_sess_encrypted_req(struct ksmbd_work *work,
-				    struct ksmbd_session *sess)
+bool smb2_sess_encrypted_req(struct ksmbd_work *work,
+			     struct ksmbd_session *sess)
 {
 	struct smb2_hdr *hdr = smb_get_msg(work->request_buf);
 
