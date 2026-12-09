@@ -601,10 +601,18 @@ static int sb_finish_set_opts(struct super_block *sb)
 		struct inode_security_struct *isec =
 				list_first_entry(&sbsec->isec_head,
 					   struct inode_security_struct, list);
-		struct inode *inode = isec->inode;
-		list_del_init(&isec->list);
+		struct inode *inode;
+
+		/*
+		 * Take the reference while isec is still listed: once it is
+		 * off the list, inode_free_security() no longer waits for
+		 * isec_lock and the inode can be freed under us. The release
+		 * in list_del_init_careful() pairs with list_empty_careful()
+		 * there, so igrab() is done before the isec looks unlisted.
+		 */
+		inode = igrab(isec->inode);
+		list_del_init_careful(&isec->list);
 		spin_unlock(&sbsec->isec_lock);
-		inode = igrab(inode);
 		if (inode) {
 			if (!IS_PRIVATE(inode))
 				inode_doinit_with_dentry(inode, NULL);
