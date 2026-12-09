@@ -20,5 +20,15 @@ CFLAGS_REMOVE_pm.o		= $(CC_FLAGS_FTRACE)
 
 obj-$(CONFIG_SMP)		+= platsmp.o headsmp.o
 
+# exynos_cpu_die() runs with the data cache and coherency disabled, so it
+# must not be instrumented, as that might access memory (including by using
+# exclusive load/stores).
+KCOV_INSTRUMENT_platsmp.o	:= n
+GCOV_PROFILE_platsmp.o		:= n
+KASAN_SANITIZE_platsmp.o	:= n
+KCSAN_SANITIZE_platsmp.o	:= n
+UBSAN_SANITIZE_platsmp.o	:= n
+CFLAGS_REMOVE_platsmp.o		= $(CC_FLAGS_FTRACE)
+
 obj-$(CONFIG_EXYNOS_MCPM)	+= mcpm-exynos.o
 CFLAGS_mcpm-exynos.o		+= -march=armv7-a
