@@ -29,8 +29,10 @@
 
 #include <linux/bitops.h>
 #include <linux/init.h>
+#include <linux/kstrtox.h>
 #include <linux/list.h>
 #include <linux/log2.h>
+#include <linux/moduleparam.h>
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/usb.h>
@@ -52,6 +54,71 @@
 
 #define MAX_ID_ELEMS	256
 #define MAX_UNIT_DEPTH	16
+#define MAX_MIXER_RANGES	32
+
+struct usb_mixer_range {
+	u32 usb_id;
+	u8 iface;
+	u8 unit;
+	s16 min;
+};
+
+static struct usb_mixer_range mixer_range[MAX_MIXER_RANGES];
+static unsigned int num_mixer_ranges;
+
+static int param_set_mixer_range(const char *val, const struct kernel_param *kp)
+{
+	struct usb_mixer_range *range = kp->arg;
+	char buf[sizeof("ffff:ffff:255:255:min=-32768\n")];
+	char *p = buf, *field;
+	u16 vid, pid;
+	u8 iface, unit;
+	s16 min;
+
+	if (strscpy(buf, val, sizeof(buf)) < 0)
+		return -EINVAL;
+
+	field = strsep(&p, ":");
+	if (!field || kstrtou16(field, 16, &vid))
+		return -EINVAL;
+	field = strsep(&p, ":");
+	if (!field || kstrtou16(field, 16, &pid))
+		return -EINVAL;
+	field = strsep(&p, ":");
+	if (!field || kstrtou8(field, 10, &iface))
+		return -EINVAL;
+	field = strsep(&p, ":");
+	if (!field || kstrtou8(field, 10, &unit) || !unit)
+		return -EINVAL;
+	if (!p || !strstarts(p, "min=") || kstrtos16(p + 4, 10, &min))
+		return -EINVAL;
+
+	range->usb_id = USB_ID(vid, pid);
+	range->iface = iface;
+	range->unit = unit;
+	range->min = min;
+	return 0;
+}
+
+static int param_get_mixer_range(char *buffer, const struct kernel_param *kp)
+{
+	const struct usb_mixer_range *range = kp->arg;
+
+	return scnprintf(buffer, sizeof("ffff:ffff:255:255:min=-32768\n"),
+			 "%04x:%04x:%u:%u:min=%d\n",
+			 USB_ID_VENDOR(range->usb_id), USB_ID_PRODUCT(range->usb_id),
+			 range->iface, range->unit, range->min);
+}
+
+static const struct kernel_param_ops param_ops_mixer_range = {
+	.set = param_set_mixer_range,
+	.get = param_get_mixer_range,
+};
+
+#define param_check_mixer_range(name, p) __param_check(name, p, struct usb_mixer_range)
+
+module_param_array(mixer_range, mixer_range, &num_mixer_ranges, 0444);
+MODULE_PARM_DESC(mixer_range, "Override USB mixer ranges (VID:PID:IFACE:UNIT:min=VALUE)");
 
 struct usb_audio_term {
 	int id;
@@ -1309,6 +1376,46 @@ static void volume_control_quirks(struct usb_mixer_elem_info *cval,
 	}
 }
 
+static void apply_mixer_range_override(struct usb_mixer_elem_info *cval,
+				       struct snd_kcontrol *kctl,
+				       int reported_min, int reported_max)
+{
+	struct usb_mixer_interface *mixer = cval->head.mixer;
+	struct snd_usb_audio *chip = mixer->chip;
+	int max = min(reported_max, cval->max);
+	unsigned int i;
+
+	if (cval->control != UAC_FU_VOLUME || cval->val_type != USB_MIXER_S16)
+		return;
+
+	/* The last matching entry takes precedence. */
+	for (i = num_mixer_ranges; i > 0; i--) {
+		const struct usb_mixer_range *range = &mixer_range[i - 1];
+
+		if (range->usb_id != chip->usb_id ||
+		    range->iface != mixer_ctrl_intf(mixer) ||
+		    range->unit != cval->head.id)
+			continue;
+
+		if (range->min < reported_min || range->min >= max ||
+		    cval->res <= 0 || (range->min - reported_min) % cval->res) {
+			usb_audio_warn(chip,
+				       "%d:%d: ignoring %s minimum override %d (range %d/%d/%d)\n",
+				       cval->head.id, mixer_ctrl_intf(mixer),
+				       kctl->id.name, range->min, reported_min, max,
+				       cval->res);
+			return;
+		}
+
+		usb_audio_info(chip, "%d:%d: overriding %s minimum from %d to %d\n",
+			       cval->head.id, mixer_ctrl_intf(mixer), kctl->id.name,
+			       cval->min, range->min);
+		cval->min = range->min;
+		cval->max_exposed = 0;
+		return;
+	}
+}
+
 /* forcibly initialize the current mixer value; if GET_CUR fails, set to
  * the minimum as default
  */
@@ -1473,8 +1580,13 @@ no_checks:
 		cval->initialized = 1;
 	}
 
-	if (kctl)
+	if (kctl) {
+		int reported_min = cval->min;
+		int reported_max = cval->max;
+
 		volume_control_quirks(cval, kctl);
+		apply_mixer_range_override(cval, kctl, reported_min, reported_max);
+	}
 
 	/* USB descriptions contain the dB scale in 1/256 dB unit
 	 * while ALSA TLV contains in 1/100 dB unit
