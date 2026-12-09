@@ -106,14 +106,25 @@ static void vpu_dec_ipi_handler(void *data, unsigned int len, void *priv)
 	const struct vdec_vpu_ipi_ack *msg = data;
 	struct vdec_vpu_inst *vpu;
 
-	dec_dev = (struct mtk_vcodec_dec_dev *)priv;
-	vpu = (struct vdec_vpu_inst *)(unsigned long)msg->ap_inst_addr;
-	if (!priv || !vpu) {
-		pr_err(MTK_DBG_V4L2_STR "ap_inst_addr is NULL, did the SCP hang or crash?");
+	if (!priv || !data || len < sizeof(*msg)) {
+		pr_err(MTK_DBG_V4L2_STR "invalid decoder IPI message (len=%u)", len);
 		return;
 	}
 
-	if (!vpu_dec_check_ap_inst(dec_dev, vpu) || msg->msg_id < VPU_IPIMSG_DEC_INIT_ACK ||
+	dec_dev = (struct mtk_vcodec_dec_dev *)priv;
+	vpu = (struct vdec_vpu_inst *)(unsigned long)msg->ap_inst_addr;
+	if (!vpu) {
+		mtk_v4l2_err(dec_dev->plat_dev,
+			     "ap_inst_addr is NULL, did the SCP hang or crash?");
+		return;
+	}
+
+	if (!vpu_dec_check_ap_inst(dec_dev, vpu)) {
+		mtk_v4l2_err(dec_dev->plat_dev, "invalid ap_inst_addr %p", vpu);
+		return;
+	}
+
+	if (msg->msg_id < VPU_IPIMSG_DEC_INIT_ACK ||
 	    msg->msg_id > VPU_IPIMSG_DEC_GET_PARAM_ACK) {
 		mtk_v4l2_vdec_err(vpu->ctx, "vdec msg id not correctly => 0x%x", msg->msg_id);
 		vpu->failure = -EINVAL;
