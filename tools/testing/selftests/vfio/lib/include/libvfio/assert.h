@@ -12,7 +12,7 @@
 #define VFIO_LOG_AND_EXIT(...) do {		\
 	fprintf(stderr, "  " __VA_ARGS__);	\
 	fprintf(stderr, "\n");			\
-	exit(KSFT_FAIL);			\
+	test_harness_exit(KSFT_FAIL);		\
 } while (0)
 
 #define VFIO_ASSERT_OP(_lhs, _rhs, _op, ...) do {				\
