@@ -269,6 +269,21 @@ static int mpfs_pinctrl_pin_to_iocfg_offset(unsigned int pin)
 	return 16 * (pin % 2);
 }
 
+static int mpfs_pinctrl_check_lockdown(struct mpfs_pinctrl *pctrl, unsigned int pin)
+{
+	int reg;
+	u32 val;
+
+	reg = mpfs_pinctrl_pin_to_iocfg_reg(pin);
+	regmap_read(pctrl->regmap, reg, &val);
+	if (FIELD_GET(MPFS_PINCTRL_LOCKDN, val)) {
+		dev_err(pctrl->dev, "Cannot set pinctrl for a locked down bank (pin %u)\n", pin);
+		return -EPERM;
+	}
+
+	return 0;
+};
+
 static void mpfs_pinctrl_dbg_show(struct pinctrl_dev *pctrl_dev, struct seq_file *seq,
 				  unsigned int pin)
 {
@@ -302,8 +317,12 @@ static const struct pinctrl_ops mpfs_pinctrl_ops = {
 static int mpfs_pinctrl_set_pin_func(struct mpfs_pinctrl *pctrl, u8 pin, u8 function)
 {
 	struct device *dev = pctrl->dev;
-	int reg, offset;
+	int reg, offset, ret;
 	u32 func, mask;
+
+	ret = mpfs_pinctrl_check_lockdown(pctrl, pin);
+	if (ret)
+		return ret;
 
 	reg = mpfs_pinctrl_pin_to_iomux_reg(pin);
 	offset = mpfs_pinctrl_pin_to_iomux_offset(pin);
@@ -552,6 +571,10 @@ static int mpfs_pinctrl_pinconf_set(struct pinctrl_dev *pctrl_dev, unsigned int 
 	struct mpfs_pinctrl *pctrl = pinctrl_dev_get_drvdata(pctrl_dev);
 	u32 val, bank_voltage = 0;
 	int ret;
+
+	ret = mpfs_pinctrl_check_lockdown(pctrl, pin);
+	if (ret)
+		return ret;
 
 	ret = mpfs_pinctrl_pinconf_generate_config(pctrl, pin, configs, num_configs, &val,
 						   &bank_voltage);
