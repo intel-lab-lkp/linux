@@ -809,6 +809,10 @@ static int scmi_sensor_config_set(const struct scmi_protocol_handle *ph,
 	if (sensor_id >= si->num_sensors)
 		return -EINVAL;
 
+	/* SENSOR_CONFIG_SET was introduced in version 2.0 of the protocol */
+	if (PROTOCOL_REV_MAJOR(ph->version) < 0x2)
+		return -EOPNOTSUPP;
+
 	ret = ph->xops->xfer_get_init(ph, SENSOR_CONFIG_SET,
 				      sizeof(*msg), 0, &t);
 	if (ret)
