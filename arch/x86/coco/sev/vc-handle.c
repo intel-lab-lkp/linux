@@ -80,6 +80,10 @@ static enum es_result vc_ioio_check(struct es_em_ctxt *ctxt, u16 port, size_t si
 		struct io_bitmap *iobm = t->io_bitmap;
 		size_t idx;
 
+		/* iopl(3) grants access to all ports without allocating a bitmap */
+		if (t->iopl_emul == 3)
+			return ES_OK;
+
 		if (!iobm)
 			goto fault;
 
