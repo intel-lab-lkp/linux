@@ -26,6 +26,7 @@
 #include <net/dsa.h>
 
 #include "b53_priv.h"
+#include "b53_serdes.h"
 
 /* MII registers */
 #define REG_MII_PAGE    0x10    /* MII Page register */
@@ -268,6 +269,16 @@ static int b53_mdio_phy_write16(struct b53_device *dev, int addr, int reg,
 	return mdiobus_write_nested(bus, addr, reg, value);
 }
 
+#if IS_ENABLED(CONFIG_B53_SERDES)
+static u8 b53_mdio_serdes_map_lane(struct b53_device *dev, int port)
+{
+	if (dev->chip_id == BCM53134_DEVICE_ID && port == B53_CPU_PORT)
+		return 0;
+
+	return B53_INVALID_LANE;
+}
+#endif
+
 static const struct b53_io_ops b53_mdio_ops = {
 	.read8 = b53_mdio_read8,
 	.read16 = b53_mdio_read16,
@@ -281,6 +292,11 @@ static const struct b53_io_ops b53_mdio_ops = {
 	.write64 = b53_mdio_write64,
 	.phy_read16 = b53_mdio_phy_read16,
 	.phy_write16 = b53_mdio_phy_write16,
+#if IS_ENABLED(CONFIG_B53_SERDES)
+	.phylink_mac_select_pcs = b53_serdes_phylink_mac_select_pcs,
+	.serdes_map_lane = b53_mdio_serdes_map_lane,
+	.serdes_link_set = b53_serdes_link_set,
+#endif
 };
 
 #define B53_BRCM_OUI_1	0x0143bc00
@@ -341,6 +357,14 @@ static int b53_mdio_probe(struct mdio_device *mdiodev)
 	dev->bus = mdiodev->bus;
 
 	dev_set_drvdata(&mdiodev->dev, dev);
+
+	/* The SerDes setup needs to know the chip */
+	if (b53_switch_detect(dev))
+		return dev_err_probe(&mdiodev->dev, -EINVAL,
+				     "failed to detect switch\n");
+
+	if (dev->chip_id == BCM53134_DEVICE_ID)
+		b53_serdes_init(dev, B53_CPU_PORT);
 
 	ret = b53_switch_register(dev);
 	if (ret)
