@@ -34,6 +34,8 @@
 #include <asm/bootinfo.h>
 #include <asm/branch.h>
 #include <asm/break.h>
+#include <asm/bug.h>
+#include <asm/cfi.h>
 #include <asm/cpu.h>
 #include <asm/exception.h>
 #include <asm/fpu.h>
@@ -790,6 +792,12 @@ asmlinkage void noinstr do_bp(struct pt_regs *regs)
 		die_if_kernel("Break instruction in kernel code", regs);
 		force_sig_fault(SIGFPE, FPE_INTOVF, (void __user *)regs->csr_era);
 		break;
+	case BRK_DEFAULT:
+		if (!user_mode(regs) && handle_cfi_failure(regs) == BUG_TRAP_TYPE_WARN) {
+			regs->csr_era += LOONGARCH_INSN_SIZE;
+			break;
+		}
+		fallthrough;
 	default:
 		die_if_kernel("Break instruction in kernel code", regs);
 		force_sig_fault(SIGTRAP, TRAP_BRKPT, (void __user *)regs->csr_era);
