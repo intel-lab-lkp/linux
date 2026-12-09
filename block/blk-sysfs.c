@@ -277,13 +277,17 @@ static int queue_max_discard_sectors_store(struct gendisk *disk,
 		const char *page, size_t count, struct queue_limits *lim)
 {
 	unsigned long max_discard_bytes;
+	unsigned int granularity;
 	ssize_t ret;
 
 	ret = queue_var_store(&max_discard_bytes, page, count);
 	if (ret < 0)
 		return ret;
 
-	if (max_discard_bytes & (disk->queue->limits.discard_granularity - 1))
+	granularity = disk->queue->limits.discard_granularity;
+	if (max_discard_bytes &&
+	    (!IS_ALIGNED(max_discard_bytes, SECTOR_SIZE) ||
+	     !granularity || max_discard_bytes % granularity))
 		return -EINVAL;
 
 	if ((max_discard_bytes >> SECTOR_SHIFT) > UINT_MAX)
