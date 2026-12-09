@@ -57,21 +57,176 @@ static int thermal_of_get_trip_type(struct device_node *np,
 			return 0;
 		}
 
+	return -EINVAL;
+}
+
+/*
+ * thermal_of_match_hw_bin_group - test one thermal-hw-bin sub-group
+ * @np:     device node containing the property
+ * @hw:     hardware binning info (must be non-NULL)
+ * @levels: number of words per sub-group, equal to hw->supported_hw_bin_count
+ * @group:  sub-group index to test
+ *
+ * Returns true if every word in sub-group @group has a non-zero bitwise
+ * AND with the corresponding hw->supported_hw_bin[] entry.  The caller is
+ * responsible for ensuring @group < total-cells / @levels.
+ */
+static bool thermal_of_match_hw_bin_group(struct device_node *np,
+					  const struct thermal_hw_bin_info *hw,
+					  unsigned int levels, unsigned int group)
+{
+	unsigned int j;
+	u32 val;
+
+	for (j = 0; j < levels; j++) {
+		if (of_property_read_u32_index(np, "thermal-hw-bin",
+					       group * levels + j, &val))
+			return false;
+		if (!(val & hw->supported_hw_bin[j]))
+			return false;
+	}
+
+	return true;
+}
+
+/**
+ * thermal_of_get_hw_bin_index - find the matching thermal-hw-bin group
+ * @np:      device node for the trip point
+ * @hw:      hardware binning info (may be NULL)
+ * @index:   matched group index, or -1 when no group was checked
+ * @ngroups: number of groups in thermal-hw-bin
+ *
+ * Return: 0 on match or no filtering, -ENODEV when no group matches the
+ * running hardware, or another negative errno for malformed properties.
+ */
+static int thermal_of_get_hw_bin_index(struct device_node *np,
+				       const struct thermal_hw_bin_info *hw,
+				       int *index, unsigned int *ngroups)
+{
+	unsigned int levels, count_groups, i;
+	int count;
+
+	*index = -1;
+	*ngroups = 0;
+
+	if (!of_property_present(np, "thermal-hw-bin"))
+		return 0;
+	if (!hw) {
+		pr_warn_once("%pOF: thermal-hw-bin ignored without platform hw binning info\n",
+			     np);
+		return 0;
+	}
+
+	levels = hw->supported_hw_bin_count;
+	if (!levels)
+		return -EINVAL;
+
+	count = of_property_count_u32_elems(np, "thermal-hw-bin");
+	if (count <= 0) {
+		pr_err("%pOF: invalid thermal-hw-bin property\n", np);
+		return -EINVAL;
+	}
+	if (count % levels) {
+		pr_err("%pOF: thermal-hw-bin length %d is not a multiple of supported_hw_bin_count %u\n",
+		       np, count, levels);
+		return -EINVAL;
+	}
+
+	count_groups = count / levels;
+	*ngroups = count_groups;
+
+	for (i = 0; i < count_groups; i++) {
+		if (thermal_of_match_hw_bin_group(np, hw, levels, i)) {
+			*index = i;
+			return 0;
+		}
+	}
+
 	return -ENODEV;
 }
 
-static int thermal_of_populate_trip(struct device_node *np,
-				    struct thermal_trip *trip)
+/**
+ * thermal_of_trip_read_temperature - read trip temperature, with bin support
+ * @np:       device node for the trip point
+ * @hw:       hardware binning info (may be NULL)
+ * @hw_index: matched thermal-hw-bin group index, or -1
+ * @ngroups:  number of thermal-hw-bin groups
+ * @temp:     output temperature in millicelsius
+ *
+ * Tries the scalar 'temperature' property first.  If absent, falls back to
+ * 'temperature-bin-millicelsius', selecting the entry at @hw_index.
+ *
+ * Return: 0 on success, negative errno on failure.
+ */
+static int thermal_of_trip_read_temperature(struct device_node *np,
+					    const struct thermal_hw_bin_info *hw,
+					    int hw_index, unsigned int ngroups,
+					    s32 *temp)
 {
+	int count_temp;
+	u32 utmp;
+	s32 t;
+
+	if (!of_property_read_s32(np, "temperature", &t)) {
+		*temp = t;
+		return 0;
+	}
+
+	count_temp = of_property_count_elems_of_size(np,
+						     "temperature-bin-millicelsius",
+						     sizeof(u32));
+	if (count_temp < 0) {
+		pr_err("%pOF: missing or invalid temperature property\n", np);
+		return -EINVAL;
+	}
+
+	if (!hw) {
+		pr_warn_once("%pOF: temperature-bin-millicelsius requires platform hw binning info; using first entry\n",
+			     np);
+		if (of_property_read_u32_index(np,
+					       "temperature-bin-millicelsius",
+					       0, &utmp))
+			return -EINVAL;
+		*temp = (s32)utmp;
+		return 0;
+	}
+
+	if (hw_index < 0 || count_temp != (int)ngroups) {
+		pr_err("%pOF: temperature-bin-millicelsius count %d does not match thermal-hw-bin group count %u\n",
+		       np, count_temp, ngroups);
+		return -EINVAL;
+	}
+
+	if (of_property_read_u32_index(np, "temperature-bin-millicelsius",
+				       hw_index, &utmp))
+		return -EINVAL;
+	*temp = (s32)utmp;
+
+	return 0;
+}
+
+static int thermal_of_populate_trip(struct device_node *np,
+				    struct thermal_trip *trip,
+				    const struct thermal_hw_bin_info *hw)
+{
+	unsigned int ngroups;
+	int hw_index;
 	u32 hysteresis;
 	s32 temperature;
 	int ret;
 
-	ret = of_property_read_s32(np, "temperature", &temperature);
-	if (ret < 0) {
-		pr_err("missing temperature property\n");
-		return ret;
+	ret = thermal_of_get_hw_bin_index(np, hw, &hw_index, &ngroups);
+	if (ret == -ENODEV) {
+		pr_debug("%pOF: trip skipped: no thermal-hw-bin match\n", np);
+		return -ENODEV;
 	}
+	if (ret)
+		return ret;
+
+	ret = thermal_of_trip_read_temperature(np, hw, hw_index, ngroups,
+					       &temperature);
+	if (ret)
+		return ret;
 	trip->temperature = temperature;
 
 	ret = of_property_read_u32(np, "hysteresis", &hysteresis);
@@ -94,7 +249,9 @@ static int thermal_of_populate_trip(struct device_node *np,
 	return 0;
 }
 
-static struct thermal_trip *thermal_of_trips_init(struct device_node *np, int *ntrips)
+static struct thermal_trip *thermal_of_trips_init(struct device_node *np,
+						  int *ntrips,
+						  const struct thermal_hw_bin_info *hw)
 {
 	int ret, count;
 
@@ -114,9 +271,12 @@ static struct thermal_trip *thermal_of_trips_init(struct device_node *np, int *n
 
 	count = 0;
 	for_each_child_of_node_scoped(trips, trip) {
-		ret = thermal_of_populate_trip(trip, &tt[count++]);
+		ret = thermal_of_populate_trip(trip, &tt[count], hw);
+		if (ret == -ENODEV)
+			continue;
 		if (ret)
 			return ERR_PTR(ret);
+		count++;
 	}
 
 	*ntrips = count;
@@ -364,27 +524,24 @@ static void thermal_of_zone_unregister(struct thermal_zone_device *tz)
 }
 
 /**
- * thermal_of_zone_register - Register a thermal zone with device node
- * sensor
+ * thermal_of_zone_register_with_bin - Register a thermal zone with device node
+ * sensor and optional hardware binning info
  *
- * The thermal_of_zone_register() parses a device tree given a device
- * node sensor and identifier. It searches for the thermal zone
- * associated to the couple sensor/id and retrieves all the thermal
- * zone properties and registers new thermal zone with those
- * properties.
- *
- * @sensor: A device node pointer corresponding to the sensor in the device tree
- * @id: An integer as sensor identifier
- * @data: A private data to be stored in the thermal zone dedicated private area
- * @ops: A set of thermal sensor ops
+ * @sensor:   A device node pointer corresponding to the sensor in the device tree
+ * @id:       An integer as sensor identifier
+ * @data:     A private data to be stored in the thermal zone dedicated private area
+ * @ops:      A set of thermal sensor ops
+ * @hw_bin_info: Optional hardware binning info for trip filtering (may be NULL)
  *
  * Return: a valid thermal zone structure pointer on success.
  *	- EINVAL: if the device tree thermal description is malformed
  *	- ENOMEM: if one structure can not be allocated
  *	- Other negative errors are returned by the underlying called functions
  */
-static struct thermal_zone_device *thermal_of_zone_register(struct device_node *sensor, int id, void *data,
-							    const struct thermal_zone_device_ops *ops)
+static struct thermal_zone_device *
+thermal_of_zone_register_with_bin(struct device_node *sensor, int id, void *data,
+				  const struct thermal_zone_device_ops *ops,
+				  const struct thermal_hw_bin_info *hw_bin_info)
 {
 	struct thermal_zone_device_ops of_ops = *ops;
 	struct thermal_zone_device *tz;
@@ -403,14 +560,14 @@ static struct thermal_zone_device *thermal_of_zone_register(struct device_node *
 		return ERR_CAST(np);
 	}
 
-	trips = thermal_of_trips_init(np, &ntrips);
+	trips = thermal_of_trips_init(np, &ntrips, hw_bin_info);
 	if (IS_ERR(trips)) {
 		pr_err("Failed to parse trip points for %pOFP id=%d\n", sensor, id);
 		ret = PTR_ERR(trips);
 		goto out_of_node_put;
 	}
 
-	if (!trips)
+	if (!trips || !ntrips)
 		pr_info("No trip points found for %pOFP id=%d\n", sensor, id);
 
 	ret = thermal_of_monitor_init(np, &delay, &pdelay);
@@ -480,15 +637,45 @@ static int devm_thermal_of_zone_match(struct device *dev, void *res,
 /**
  * devm_thermal_of_zone_register - register a thermal tied with the sensor life cycle
  *
- * This function is the device version of the thermal_of_zone_register() function.
+ * This function is the device-managed wrapper around
+ * devm_thermal_of_zone_register_with_bin(), without hardware binning info.
  *
  * @dev: a device structure pointer to sensor to be tied with the thermal zone OF life cycle
  * @sensor_id: the sensor identifier
  * @data: a pointer to a private data to be stored in the thermal zone 'devdata' field
  * @ops: a pointer to the ops structure associated with the sensor
+ *
+ * Return: a valid thermal zone structure pointer on success, or a negative
+ * errno pointer on failure.
  */
 struct thermal_zone_device *devm_thermal_of_zone_register(struct device *dev, int sensor_id, void *data,
 							  const struct thermal_zone_device_ops *ops)
+{
+	return devm_thermal_of_zone_register_with_bin(dev, sensor_id, data,
+						      ops, NULL);
+}
+EXPORT_SYMBOL_GPL(devm_thermal_of_zone_register);
+
+/**
+ * devm_thermal_of_zone_register_with_bin - register a thermal zone with hardware binning info
+ * @dev:         device structure pointer to sensor
+ * @id:          the sensor identifier
+ * @data:        private data stored in the thermal zone 'devdata' field
+ * @ops:         ops structure associated with the sensor
+ * @hw_bin_info: hardware binning info for trip filtering (may be NULL)
+ *
+ * Like devm_thermal_of_zone_register(), but passes @hw_bin_info to the
+ * trip-point parser so that trips can be filtered and per-bin temperatures
+ * selected at zone registration time.  Use this when fuse values are read
+ * before zone registration (e.g. in a platform driver's probe function).
+ *
+ * Return: a valid thermal zone structure pointer on success, or a negative
+ * errno pointer on failure.
+ */
+struct thermal_zone_device *
+devm_thermal_of_zone_register_with_bin(struct device *dev, int id, void *data,
+				       const struct thermal_zone_device_ops *ops,
+				       const struct thermal_hw_bin_info *hw_bin_info)
 {
 	struct thermal_zone_device **ptr, *tzd;
 
@@ -497,7 +684,8 @@ struct thermal_zone_device *devm_thermal_of_zone_register(struct device *dev, in
 	if (!ptr)
 		return ERR_PTR(-ENOMEM);
 
-	tzd = thermal_of_zone_register(dev->of_node, sensor_id, data, ops);
+	tzd = thermal_of_zone_register_with_bin(dev->of_node, id, data,
+						ops, hw_bin_info);
 	if (IS_ERR(tzd)) {
 		devres_free(ptr);
 		return tzd;
@@ -508,7 +696,7 @@ struct thermal_zone_device *devm_thermal_of_zone_register(struct device *dev, in
 
 	return tzd;
 }
-EXPORT_SYMBOL_GPL(devm_thermal_of_zone_register);
+EXPORT_SYMBOL_GPL(devm_thermal_of_zone_register_with_bin);
 
 /**
  * devm_thermal_of_zone_unregister - Resource managed version of
