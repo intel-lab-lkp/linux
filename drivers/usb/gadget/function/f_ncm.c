@@ -1030,17 +1030,27 @@ static struct sk_buff *ncm_wrap_ntb(struct gether *port,
 			put_unaligned_le32(crc, crc_pos);
 		}
 
+		/* A datagram that does not fit in an empty NTB is dropped. */
+		if (opts->nth_size + div + rem + skb->len + opts->ndp_size +
+		    ndp_align + (2 * dgram_idx_len) > max_size) {
+			ncm->netdev->stats.tx_dropped++;
+			dev_kfree_skb_any(skb);
+			return NULL;
+		}
+
 		/* If the new skb is too big for the current NCM NTB then
 		 * set the current stored skb to be sent now and clear it
 		 * ready for new data.
 		 * NOTE: Assume maximum align for speed of calculation.
+		 * The host may have raised fixed_in_len since the current
+		 * NTB was allocated, so check its buffer size as well.
 		 */
 		if (ncm->skb_tx_data
 		    && (ncm->ndp_dgram_count >= TX_MAX_NUM_DPE
 		    || (ncm->skb_tx_data->len +
 		    div + rem + skb->len +
 		    ncm->skb_tx_ndp->len + ndp_align + (2 * dgram_idx_len))
-		    > max_size)) {
+		    > min(max_size, skb_end_offset(ncm->skb_tx_data)))) {
 			skb2 = package_for_tx(ncm);
 			if (!skb2)
 				goto err;
