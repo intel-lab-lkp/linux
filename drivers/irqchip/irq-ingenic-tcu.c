@@ -10,8 +10,18 @@
 #include <linux/irqchip/chained_irq.h>
 #include <linux/mfd/ingenic-tcu.h>
 #include <linux/mfd/syscon.h>
+#include <linux/of_address.h>
 #include <linux/of_irq.h>
 #include <linux/regmap.h>
+
+static const struct regmap_config ingenic_tcu_regmap_config = {
+	.name = "ingenic-tcu",
+	.reg_bits = 32,
+	.reg_stride = 4,
+	.val_bits = 32,
+	.max_register = TCU_REG_OST_CNTHBUF,
+	.use_raw_spinlock = true,
+};
 
 struct ingenic_tcu {
 	struct regmap *map;
@@ -85,6 +95,7 @@ static void ingenic_tcu_gc_mask_disable_reg_and_ack(struct irq_data *d)
 static int __init ingenic_tcu_irq_init(struct device_node *np,
 				       struct device_node *parent)
 {
+	void __iomem *base;
 	struct irq_chip_generic *gc;
 	struct irq_chip_type *ct;
 	struct ingenic_tcu *tcu;
@@ -92,9 +103,22 @@ static int __init ingenic_tcu_irq_init(struct device_node *np,
 	unsigned int i;
 	int ret, irqs;
 
-	map = device_node_to_regmap(np);
-	if (IS_ERR(map))
+	base = of_iomap(np, 0);
+	if (!base)
+		return -ENOMEM;
+
+	map = regmap_init_mmio(NULL, base, &ingenic_tcu_regmap_config);
+	if (IS_ERR(map)) {
+		iounmap(base);
 		return PTR_ERR(map);
+	}
+
+	ret = of_syscon_register_regmap(np, map);
+	if (ret) {
+		regmap_exit(map);
+		iounmap(base);
+		return ret;
+	}
 
 	tcu = kzalloc_obj(*tcu);
 	if (!tcu)
