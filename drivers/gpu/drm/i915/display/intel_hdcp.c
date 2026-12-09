@@ -2136,8 +2136,16 @@ _intel_hdcp2_disable(struct intel_connector *connector, bool hdcp2_link_recovery
 		drm_dbg_kms(display->drm, "HDCP 2.2 transcoder: %s stream encryption disabled\n",
 			    transcoder_name(hdcp->stream_transcoder));
 
-		if (dig_port->hdcp.num_streams > 0 && !hdcp2_link_recovery)
+		/*
+		 * Other streams still keep the port authenticated, but this
+		 * connector's stream is no longer encrypted. Clear the flag so
+		 * a later port authentication from this connector doesn't treat
+		 * the repeater's fresh seq_num_v = 0 as a repeat.
+		 */
+		if (dig_port->hdcp.num_streams > 0 && !hdcp2_link_recovery) {
+			connector->hdcp.hdcp2_encrypted = false;
 			return 0;
+		}
 	}
 
 	ret = hdcp2_disable_encryption(connector);
