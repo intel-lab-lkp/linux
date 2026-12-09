@@ -186,6 +186,11 @@ struct as21xxx_priv {
 	bool parity_status;
 	/* Protect concurrent IPC access */
 	struct mutex ipc_lock;
+	/* Shadow of the LED configuration, holding the LED events, which
+	 * the firmware may reset behind our back. Access is serialized by
+	 * phydev->lock.
+	 */
+	u16 led_cfg[AEON_MAX_LEDS];
 };
 
 static struct as21xxx_led_pattern_info as21xxx_led_supported_pattern[] = {
@@ -628,7 +633,7 @@ static int aeon_dpc_ra_enable(struct phy_device *phydev)
 static int as21xxx_probe(struct phy_device *phydev)
 {
 	struct as21xxx_priv *priv;
-	int ret;
+	int ret, i, event;
 
 	priv = devm_kzalloc_obj(&phydev->mdio.dev, *priv);
 	if (!priv)
@@ -653,6 +658,17 @@ static int as21xxx_probe(struct phy_device *phydev)
 			       VEND1_PTP_CLK_EN);
 	if (ret)
 		return ret;
+
+	/* Seed the shadow copy from the current events, so they can be
+	 * restored after the firmware resets them.
+	 */
+	for (i = 0; i < AEON_MAX_LEDS; i++) {
+		event = phy_read_mmd(phydev, MDIO_MMD_VEND1, VEND1_LED_REG(i));
+		if (event < 0)
+			return event;
+
+		priv->led_cfg[i] = FIELD_GET(VEND1_LED_REG_A_EVENT, event);
+	}
 
 	return aeon_dpc_ra_enable(phydev);
 }
@@ -746,6 +762,32 @@ static int as21xxx_read_c22_lpa(struct phy_device *phydev)
 	return 0;
 }
 
+static int as21xxx_led_restore(struct phy_device *phydev)
+{
+	struct as21xxx_priv *priv = phydev->priv;
+	int i, event, ret;
+
+	for (i = 0; i < AEON_MAX_LEDS; i++) {
+		event = phy_read_mmd(phydev, MDIO_MMD_VEND1, VEND1_LED_REG(i));
+		if (event < 0)
+			return event;
+
+		event = FIELD_GET(VEND1_LED_REG_A_EVENT, event);
+
+		if (event == priv->led_cfg[i])
+			continue;
+
+		ret = phy_modify_mmd(phydev, MDIO_MMD_VEND1, VEND1_LED_REG(i),
+				     VEND1_LED_REG_A_EVENT,
+				     FIELD_PREP(VEND1_LED_REG_A_EVENT,
+						priv->led_cfg[i]));
+		if (ret)
+			return ret;
+	}
+
+	return 0;
+}
+
 static int as21xxx_read_status(struct phy_device *phydev)
 {
 	int bmcr, old_link = phydev->link;
@@ -754,6 +796,15 @@ static int as21xxx_read_status(struct phy_device *phydev)
 	ret = as21xxx_read_link(phydev, &bmcr);
 	if (ret)
 		return ret;
+
+	/* The firmware resets the LED events on a new top speed, before the
+	 * link comes up, so restore them on link changes.
+	 */
+	if (old_link != phydev->link) {
+		ret = as21xxx_led_restore(phydev);
+		if (ret)
+			return ret;
+	}
 
 	/* why bother the PHY if nothing can have changed */
 	if (phydev->autoneg == AUTONEG_ENABLE && old_link && phydev->link)
@@ -823,7 +874,9 @@ static int as21xxx_read_status(struct phy_device *phydev)
 static int as21xxx_led_brightness_set(struct phy_device *phydev,
 				      u8 index, enum led_brightness value)
 {
+	struct as21xxx_priv *priv = phydev->priv;
 	u16 val = VEND1_LED_REG_A_EVENT_OFF;
+	int ret;
 
 	if (index > AEON_MAX_LEDS)
 		return -EINVAL;
@@ -831,10 +884,14 @@ static int as21xxx_led_brightness_set(struct phy_device *phydev,
 	if (value)
 		val = VEND1_LED_REG_A_EVENT_ON;
 
-	return phy_modify_mmd(phydev, MDIO_MMD_VEND1,
-			      VEND1_LED_REG(index),
-			      VEND1_LED_REG_A_EVENT,
-			      FIELD_PREP(VEND1_LED_REG_A_EVENT, val));
+	ret = phy_modify_mmd(phydev, MDIO_MMD_VEND1,
+			     VEND1_LED_REG(index),
+			     VEND1_LED_REG_A_EVENT,
+			     FIELD_PREP(VEND1_LED_REG_A_EVENT, val));
+	if (!ret)
+		priv->led_cfg[index] = val;
+
+	return ret;
 }
 
 static int as21xxx_led_hw_is_supported(struct phy_device *phydev, u8 index,
@@ -855,16 +912,17 @@ static int as21xxx_led_hw_is_supported(struct phy_device *phydev, u8 index,
 static int as21xxx_led_hw_control_get(struct phy_device *phydev, u8 index,
 				      unsigned long *rules)
 {
+	struct as21xxx_priv *priv = phydev->priv;
 	int i, val;
 
 	if (index > AEON_MAX_LEDS)
 		return -EINVAL;
 
-	val = phy_read_mmd(phydev, MDIO_MMD_VEND1, VEND1_LED_REG(index));
-	if (val < 0)
-		return val;
+	/* Report the shadow copy, as the hardware may hold the events reset
+	 * by the firmware until they get restored.
+	 */
+	val = priv->led_cfg[index];
 
-	val = FIELD_GET(VEND1_LED_REG_A_EVENT, val);
 	for (i = 0; i < ARRAY_SIZE(as21xxx_led_supported_pattern); i++)
 		if (val == as21xxx_led_supported_pattern[i].val) {
 			*rules = as21xxx_led_supported_pattern[i].pattern;
@@ -878,8 +936,9 @@ static int as21xxx_led_hw_control_get(struct phy_device *phydev, u8 index,
 static int as21xxx_led_hw_control_set(struct phy_device *phydev, u8 index,
 				      unsigned long rules)
 {
+	struct as21xxx_priv *priv = phydev->priv;
+	int i, ret;
 	u16 val;
-	int i;
 
 	if (index > AEON_MAX_LEDS)
 		return -EINVAL;
@@ -893,10 +952,14 @@ static int as21xxx_led_hw_control_set(struct phy_device *phydev, u8 index,
 	if (i == ARRAY_SIZE(as21xxx_led_supported_pattern))
 		return -EOPNOTSUPP;
 
-	return phy_modify_mmd(phydev, MDIO_MMD_VEND1,
-			      VEND1_LED_REG(index),
-			      VEND1_LED_REG_A_EVENT,
-			      FIELD_PREP(VEND1_LED_REG_A_EVENT, val));
+	ret = phy_modify_mmd(phydev, MDIO_MMD_VEND1,
+			     VEND1_LED_REG(index),
+			     VEND1_LED_REG_A_EVENT,
+			     FIELD_PREP(VEND1_LED_REG_A_EVENT, val));
+	if (!ret)
+		priv->led_cfg[index] = val;
+
+	return ret;
 }
 
 static int as21xxx_led_polarity_set(struct phy_device *phydev, int index,
