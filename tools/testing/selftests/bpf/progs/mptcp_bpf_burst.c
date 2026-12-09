@@ -9,15 +9,6 @@ char _license[] SEC("license") = "GPL";
 
 #define MPTCP_SEND_BURST_SIZE	65428
 
-struct bpf_subflow_send_info {
-	struct mptcp_subflow_context *subflow;
-	u64 linger_time;
-};
-
-#define SSK_MODE_ACTIVE	0
-#define SSK_MODE_BACKUP	1
-#define SSK_MODE_MAX	2
-
 #define min(a, b) ((a) < (b) ? (a) : (b))
 #define RB_EMPTY_ROOT(root)  (READ_ONCE((root)->rb_node) == NULL)
 
@@ -61,19 +52,18 @@ void BPF_PROG(mptcp_sched_burst_release, struct mptcp_sock *msk)
 SEC("struct_ops")
 int BPF_PROG(bpf_burst_get_send, struct mptcp_sock *msk)
 {
-	struct bpf_subflow_send_info send_info[SSK_MODE_MAX];
 	struct mptcp_subflow_context *subflow;
+	struct mptcp_subflow_context *active_subflow = NULL;
+	struct mptcp_subflow_context *backup_subflow = NULL;
 	struct sock *sk = (struct sock *)msk;
 	__u32 pace, burst, wmem;
-	int i, nr_active = 0;
+	int nr_active = 0;
 	__u64 linger_time;
+	__u64 active_linger_time = -1;
+	__u64 backup_linger_time = -1;
 	struct sock *ssk;
 
 	/* pick the subflow with the lower wmem/wspace ratio */
-	for (i = 0; i < SSK_MODE_MAX; ++i) {
-		send_info[i].subflow = NULL;
-		send_info[i].linger_time = -1;
-	}
 
 	bpf_for_each(mptcp_subflow, subflow, sk) {
 		bool backup = subflow->backup || subflow->request_bkup;
@@ -93,18 +83,25 @@ int BPF_PROG(bpf_burst_get_send, struct mptcp_sock *msk)
 		}
 
 		linger_time = div_u64((__u64)ssk->sk_wmem_queued << 32, pace);
-		if (linger_time < send_info[backup].linger_time) {
-			send_info[backup].subflow = subflow;
-			send_info[backup].linger_time = linger_time;
+		if (backup) {
+			if (linger_time < backup_linger_time) {
+				backup_subflow = subflow;
+				backup_linger_time = linger_time;
+			}
+		} else {
+			if (linger_time < active_linger_time) {
+				active_subflow = subflow;
+				active_linger_time = linger_time;
+			}
 		}
 	}
 	mptcp_set_timeout(sk);
 
 	/* pick the best backup if no other subflow is active */
 	if (!nr_active)
-		send_info[SSK_MODE_ACTIVE].subflow = send_info[SSK_MODE_BACKUP].subflow;
+		active_subflow = backup_subflow;
 
-	subflow = send_info[SSK_MODE_ACTIVE].subflow;
+	subflow = active_subflow;
 	if (!subflow || !bpf_sk_stream_memory_free(subflow))
 		return -1;
 
