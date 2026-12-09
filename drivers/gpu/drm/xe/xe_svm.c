@@ -342,20 +342,6 @@ static int __xe_svm_garbage_collector(struct xe_vm *vm,
 	return 0;
 }
 
-static void xe_vma_set_default_attributes(struct xe_vma *vma)
-{
-	struct xe_vma_mem_attr default_attr = {
-		.preferred_loc.devmem_fd = DRM_XE_PREFERRED_LOC_DEFAULT_DEVICE,
-		.preferred_loc.migration_policy = DRM_XE_MIGRATE_ALL_PAGES,
-		.default_pat_index = vma->attr.default_pat_index,
-		.pat_index = vma->attr.default_pat_index,
-		.atomic_access = DRM_XE_ATOMIC_UNDEFINED,
-		.purgeable_state = XE_MADV_PURGEABLE_WILLNEED,
-	};
-
-	xe_vma_mem_attr_copy(&vma->attr, &default_attr);
-}
-
 static int xe_svm_range_set_default_attr(struct xe_vm *vm, u64 start, u64 end)
 {
 	struct xe_vma *vma;
@@ -379,8 +365,6 @@ static int xe_svm_range_set_default_attr(struct xe_vm *vm, u64 start, u64 end)
 	if (has_default_attr) {
 		start = xe_vma_start(vma);
 		end = xe_vma_end(vma);
-	} else if (xe_vma_start(vma) == start && xe_vma_end(vma) == end) {
-		xe_vma_set_default_attributes(vma);
 	}
 
 	xe_vm_find_cpu_addr_mirror_vma_range(vm, &start, &end);
@@ -390,6 +374,7 @@ static int xe_svm_range_set_default_attr(struct xe_vm *vm, u64 start, u64 end)
 
 	vm_dbg(&vm->xe->drm, "New VMA start=0x%016llx, vma_end=0x%016llx",  start, end);
 
+	/* Replace the VMA so existing readers keep their original attributes. */
 	err = xe_vm_alloc_cpu_addr_mirror_vma(vm, start, end - start);
 	if (err) {
 		drm_warn(&vm->xe->drm, "New VMA MAP failed: %pe\n", ERR_PTR(err));
@@ -1302,19 +1287,27 @@ retry:
 	if (range) {
 		mutex_unlock(&range->lock);
 		drm_gpusvm_range_put(&range->base);
+		range = NULL;
+
+		/* Retry: process UNMAPs queued since the previous attempt. */
+		err = xe_svm_garbage_collector(vm);
+		if (err && err != -EAGAIN) {
+			xe_pagefault_set_error(pf, XE_PAGEFAULT_ERROR_SVM_GARBAGE_COLLECTOR);
+			return err;
+		}
+		err = 0;
 	}
 
-	/* Always process UNMAPs first so view SVM ranges is current */
-	err = xe_svm_garbage_collector(vm);
-	if (err) {
-		xe_pagefault_set_error(pf, XE_PAGEFAULT_ERROR_SVM_GARBAGE_COLLECTOR);
-		return err;
-	}
+	/* Check that GC has not replaced this VMA before acquiring a range. */
+	scoped_guard(mutex, &vm->svm.garbage_collector.lock) {
+		if (xe_vm_find_vma_by_addr(vm, fault_addr) != vma)
+			return -EAGAIN;
 
-	dpagemap = ctx.devmem_only ? xe_tile_local_pagemap(tile) :
-		xe_vma_resolve_pagemap(vma, tile);
-	ctx.device_private_page_owner = xe_svm_private_page_owner(vm, !dpagemap);
-	range = xe_svm_range_find_or_insert(vm, fault_addr, vma, &ctx);
+		dpagemap = ctx.devmem_only ? xe_tile_local_pagemap(tile) :
+			xe_vma_resolve_pagemap(vma, tile);
+		ctx.device_private_page_owner = xe_svm_private_page_owner(vm, !dpagemap);
+		range = xe_svm_range_find_or_insert(vm, fault_addr, vma, &ctx);
+	}
 
 	if (IS_ERR(range)) {
 		xe_pagefault_set_error(pf, XE_PAGEFAULT_ERROR_SVM_RANGE_NOT_FOUND);
@@ -1459,42 +1452,61 @@ err_out:
 /**
  * xe_svm_handle_pagefault() - SVM handle page fault
  * @vm: The VM.
- * @vma: The CPU address mirror VMA.
+ * @vmap: Referenced CPU address mirror VMA, replaced on retry.
  * @pf: Pagefault structure
  * @gt: The gt upon the fault occurred.
  * @fault_addr: The GPU fault address.
  * @atomic: The fault atomic access bit.
  *
  * Create GPU bindings for a SVM page fault. Optionally migrate to device
- * memory.
+ * memory. Caller holds vm->lock for read and owns the reference in *@vmap,
+ * which it must drop with xe_vma_put() on return, including on error.
  *
  * Return: 0 on success, negative error code on error.
  */
-int xe_svm_handle_pagefault(struct xe_vm *vm, struct xe_vma *vma,
+int xe_svm_handle_pagefault(struct xe_vm *vm, struct xe_vma **vmap,
 			    struct xe_pagefault *pf, struct xe_gt *gt,
 			    u64 fault_addr, bool atomic)
 {
+	struct xe_vma *vma;
+	bool lookup_vma = false;
 	int need_vram, ret;
+
 retry:
+	ret = xe_svm_garbage_collector(vm);
+	if (ret && ret != -EAGAIN) {
+		xe_pagefault_set_error(pf, XE_PAGEFAULT_ERROR_SVM_GARBAGE_COLLECTOR);
+		return ret;
+	}
+
+	/* The inner handler revalidates the VMA before acquiring backing. */
+	if (lookup_vma || ret == -EAGAIN) {
+		vma = xe_vm_get_vma_by_addr(vm, fault_addr);
+		xe_vma_put(*vmap);
+		*vmap = vma;
+	}
+	vma = *vmap;
+	if (!vma) {
+		xe_pagefault_set_error(pf, XE_PAGEFAULT_ERROR_SVM_VMA_NOT_FOUND);
+		return -EINVAL;
+	}
+
+	if (xe_vma_read_only(vma) &&
+	    pf->consumer.access_type != XE_PAGEFAULT_ACCESS_TYPE_READ) {
+		xe_pagefault_set_error(pf, XE_PAGEFAULT_ERROR_READ_ONLY_VIOLATION);
+		return -EPERM;
+	}
+
 	need_vram = xe_vma_need_vram_for_atomic(vm->xe, vma, atomic);
 	if (need_vram < 0) {
 		xe_pagefault_set_error(pf, XE_PAGEFAULT_ERROR_SVM_NEEDS_VRAM_CHECK);
 		return need_vram;
 	}
 
-	ret =  __xe_svm_handle_pagefault(vm, vma, pf, gt, fault_addr,
-					 need_vram ? true : false);
+	ret = __xe_svm_handle_pagefault(vm, vma, pf, gt, fault_addr, !!need_vram);
 	if (ret == -EAGAIN) {
-		/*
-		 * Retry once on -EAGAIN to re-lookup the VMA, as the original VMA
-		 * may have been split by xe_svm_range_set_default_attr.
-		 */
-		vma = xe_vm_find_vma_by_addr(vm, fault_addr);
-		if (!vma) {
-			xe_pagefault_set_error(pf, XE_PAGEFAULT_ERROR_SVM_VMA_NOT_FOUND);
-			return -EINVAL;
-		}
-
+		/* Look up the replacement VMA and retry with its attributes. */
+		lookup_vma = true;
 		xe_pagefault_set_error(pf, XE_PAGEFAULT_ERROR_NONE);
 		goto retry;
 	}

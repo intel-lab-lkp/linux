@@ -109,7 +109,7 @@ void xe_svm_fini(struct xe_vm *vm);
 
 void xe_svm_close(struct xe_vm *vm);
 
-int xe_svm_handle_pagefault(struct xe_vm *vm, struct xe_vma *vma,
+int xe_svm_handle_pagefault(struct xe_vm *vm, struct xe_vma **vmap,
 			    struct xe_pagefault *pf, struct xe_gt *gt,
 			    u64 fault_addr, bool atomic);
 
@@ -317,7 +317,7 @@ void xe_svm_close(struct xe_vm *vm)
 }
 
 static inline
-int xe_svm_handle_pagefault(struct xe_vm *vm, struct xe_vma *vma,
+int xe_svm_handle_pagefault(struct xe_vm *vm, struct xe_vma **vmap,
 			    struct xe_pagefault *pf, struct xe_gt *gt,
 			    u64 fault_addr, bool atomic)
 {

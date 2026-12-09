@@ -794,10 +794,18 @@ static void xe_vma_svm_prefetch_op_fini(struct xe_vma_op *op)
 {
 	struct xe_vma *vma;
 
+	if (op->base.op != DRM_GPUVA_OP_PREFETCH)
+		return;
+
 	vma = gpuva_to_vma(op->base.prefetch.va);
 
-	if (op->base.op == DRM_GPUVA_OP_PREFETCH && xe_vma_is_cpu_addr_mirror(vma))
+	if (xe_vma_is_cpu_addr_mirror(vma))
 		xe_vma_svm_prefetch_ranges_fini(op);
+
+	if (op->flags & XE_VMA_OP_PREFETCH_VMA_REF) {
+		op->flags &= ~XE_VMA_OP_PREFETCH_VMA_REF;
+		xe_vma_put(vma);
+	}
 }
 
 static void xe_vma_svm_prefetch_ops_fini(struct xe_vma_ops *vops)
@@ -2424,6 +2432,53 @@ struct xe_vma *xe_vm_find_vma_by_addr(struct xe_vm *vm, u64 page_addr)
 	return xe_vm_find_overlapping_vma(vm, page_addr, SZ_4K);
 }
 
+/**
+ * xe_vm_get_vma_by_addr() - Find and reference a VMA by its address
+ * @vm: the xe_vm, vm->lock held
+ * @page_addr: address to look up
+ *
+ * Reference non-mirror VMAs under snap_mutex without waiting for GC.
+ * For mirror VMAs or a lookup miss, repeat lookup under the GC mutex so an
+ * intermediate split/merge state cannot be returned to fault service.
+ *
+ * Return: Referenced VMA or NULL. Release with xe_vma_put().
+ */
+struct xe_vma *xe_vm_get_vma_by_addr(struct xe_vm *vm, u64 page_addr)
+{
+	struct drm_gpuva *gpuva;
+	struct xe_vma *vma;
+
+	lockdep_assert_held(&vm->lock);
+
+	if (xe_vm_is_closed_or_banned(vm))
+		return NULL;
+
+	xe_assert(vm->xe, page_addr + SZ_4K <= vm->size);
+
+	mutex_lock(&vm->snap_mutex);
+	gpuva = drm_gpuva_find_first(&vm->gpuvm, page_addr, SZ_4K);
+	vma = gpuva ? gpuva_to_vma(gpuva) : NULL;
+	if (vma && !xe_vma_is_cpu_addr_mirror(vma)) {
+		xe_vma_get(vma);
+		mutex_unlock(&vm->snap_mutex);
+		return vma;
+	}
+	mutex_unlock(&vm->snap_mutex);
+
+	/* GC takes snap_mutex: drop it before taking the GC mutex. */
+	if (IS_ENABLED(CONFIG_DRM_XE_GPUSVM))
+		mutex_lock(&vm->svm.garbage_collector.lock);
+
+	vma = xe_vm_find_vma_by_addr(vm, page_addr);
+	if (vma)
+		xe_vma_get(vma);
+
+	if (IS_ENABLED(CONFIG_DRM_XE_GPUSVM))
+		mutex_unlock(&vm->svm.garbage_collector.lock);
+
+	return vma;
+}
+
 static const u32 region_to_mem_type[] = {
 	XE_PL_TT,
 	XE_PL_VRAM0,
@@ -3104,11 +3159,17 @@ static int vm_bind_ioctl_ops_parse(struct xe_vm *vm, struct drm_gpuva_ops *ops,
 					return err;
 			}
 
-			if (xe_vma_is_cpu_addr_mirror(vma))
+			if (xe_vma_is_cpu_addr_mirror(vma)) {
+				/* GC may replace the VMA once vm->lock is downgraded. */
+				xe_vma_get(vma);
+				op->flags |= XE_VMA_OP_PREFETCH_VMA_REF;
+				/* Run SVM cleanup even when no ranges were queued. */
+				vops->flags |= XE_VMA_OPS_FLAG_HAS_SVM_PREFETCH;
 				xe_vma_ops_incr_pt_update_ops(vops, op->tile_mask,
 							      op->prefetch_range.ranges_count);
-			else
+			} else {
 				xe_vma_ops_incr_pt_update_ops(vops, op->tile_mask, 1);
+			}
 
 			break;
 		default:
@@ -3361,7 +3422,7 @@ static int prefetch_ranges(struct xe_vm *vm, struct xe_vma_ops *vops,
 	int err = 0, idx = 0;
 	bool skip_threads;
 
-	if (!xe_vma_is_cpu_addr_mirror(vma))
+	if (!xe_vma_is_cpu_addr_mirror(vma) || !op->prefetch_range.ranges_count)
 		return 0;
 
 	ctx.read_only = xe_vma_read_only(vma);
@@ -5011,7 +5072,12 @@ static int xe_vm_alloc_vma(struct xe_vm *vm,
 		if (!is_madvise) {
 			if (__op->op == DRM_GPUVA_OP_UNMAP) {
 				vma = gpuva_to_vma(op->base.unmap.va);
-				XE_WARN_ON(!xe_vma_has_default_mem_attrs(vma));
+				/*
+				 * AUTORESET GC replaces the VMA without clearing
+				 * attributes still used by referenced fault readers.
+				 */
+				XE_WARN_ON(!xe_vma_has_default_mem_attrs(vma) &&
+					   !(vma->gpuva.flags & XE_VMA_MADV_AUTORESET));
 				default_pat = vma->attr.default_pat_index;
 				vma_flags = vma->gpuva.flags;
 			}

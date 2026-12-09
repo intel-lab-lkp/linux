@@ -186,6 +186,8 @@ static inline bool xe_vma_is_userptr(struct xe_vma *vma)
 
 struct xe_vma *xe_vm_find_vma_by_addr(struct xe_vm *vm, u64 page_addr);
 
+struct xe_vma *xe_vm_get_vma_by_addr(struct xe_vm *vm, u64 page_addr);
+
 /**
  * xe_vma_get() - Acquire a VMA reference
  * @vma: VMA whose lifetime is already protected

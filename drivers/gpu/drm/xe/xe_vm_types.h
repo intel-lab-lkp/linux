@@ -183,7 +183,8 @@ struct xe_vma {
 
 	/**
 	 * @attr: The attributes of vma which determines the migration policy
-	 * and encoding of the PTEs for this vma.
+	 * and encoding of the PTEs for this vma. GC replaces CPU address
+	 * mirror VMAs rather than modifying attributes in place.
 	 */
 	struct xe_vma_mem_attr attr;
 };
@@ -240,8 +241,10 @@ struct xe_vm {
 		struct {
 			/**
 			 * @svm.garbage_collector.lock: Ensures only one thread
-			 * runs the garbage collector at a time. Locking order:
-			 * inside vm->lock, outside range->lock and dma-resv.
+			 * runs the garbage collector at a time. Also serializes
+			 * fault VMA lookup and range insertion against GC.
+			 * Locking order: inside vm->lock, outside range->lock,
+			 * range_lock, mmap_lock and dma-resv.
 			 */
 			struct mutex lock;
 			/**
@@ -526,6 +529,8 @@ enum xe_vma_op_flags {
 	XE_VMA_OP_PREV_COMMITTED	= BIT(1),
 	/** @XE_VMA_OP_NEXT_COMMITTED: Next VMA operation committed */
 	XE_VMA_OP_NEXT_COMMITTED	= BIT(2),
+	/** @XE_VMA_OP_PREFETCH_VMA_REF: SVM prefetch holds a VMA reference */
+	XE_VMA_OP_PREFETCH_VMA_REF	= BIT(3),
 };
 
 /** enum xe_vma_subop - VMA sub-operation */

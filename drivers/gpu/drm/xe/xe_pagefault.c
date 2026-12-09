@@ -308,7 +308,7 @@ static int xe_pagefault_service(struct xe_pagefault *pf)
 		goto unlock_vm;
 	}
 
-	vma = xe_vm_find_vma_by_addr(vm, xe_pagefault_addr(pf));
+	vma = xe_vm_get_vma_by_addr(vm, xe_pagefault_addr(pf));
 	if (!vma) {
 		err = -EINVAL;
 		xe_pagefault_set_error(pf, XE_PAGEFAULT_ERROR_VMA_NOT_FOUND);
@@ -325,7 +325,7 @@ static int xe_pagefault_service(struct xe_pagefault *pf)
 	atomic = xe_pagefault_access_is_atomic(pf->consumer.access_type);
 
 	if (xe_vma_is_cpu_addr_mirror(vma))
-		err = xe_svm_handle_pagefault(vm, vma, pf, gt,
+		err = xe_svm_handle_pagefault(vm, &vma, pf, gt,
 					      xe_pagefault_addr(pf), atomic);
 	else
 		err = xe_pagefault_handle_vma(gt, vma, pf, atomic);
@@ -336,6 +336,7 @@ unlock_vm:
 					xe_pagefault_addr(pf),
 					xe_pagefault_get_error(pf), err);
 
+	xe_vma_put(vma);
 	up_read(&vm->lock);
 	xe_vm_put(vm);
 
