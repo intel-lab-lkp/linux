@@ -131,6 +131,13 @@ static int wg_stop(struct net_device *dev)
 		kfree_skb(skb);
 	atomic_set(&wg->handshake_queue_len, 0);
 	wg_socket_reinit(wg, NULL, NULL);
+	synchronize_net();
+	flush_workqueue(wg->handshake_receive_wq);
+	flush_workqueue(wg->packet_crypt_wq);
+	mutex_lock(&wg->device_update_lock);
+	list_for_each_entry(peer, &wg->peer_list, peer_list)
+		napi_synchronize(&peer->napi);
+	mutex_unlock(&wg->device_update_lock);
 	return 0;
 }
 
