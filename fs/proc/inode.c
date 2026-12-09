@@ -63,6 +63,7 @@ static struct inode *proc_alloc_inode(struct super_block *sb)
 		return NULL;
 	ei->pid = NULL;
 	ei->fd = 0;
+	ei->placeholder = false;
 	ei->op.proc_get_link = NULL;
 	ei->pde = NULL;
 	ei->sysctl = NULL;
@@ -75,6 +76,9 @@ static struct inode *proc_alloc_inode(struct super_block *sb)
 static void proc_free_inode(struct inode *inode)
 {
 	struct proc_inode *ei = PROC_I(inode);
+
+	if (ei->placeholder && S_ISLNK(inode->i_mode))
+		kfree(inode->i_link);
 
 	if (ei->pid)
 		put_pid(ei->pid);
@@ -184,6 +188,8 @@ static int proc_show_options(struct seq_file *seq, struct dentry *root)
 		seq_printf(seq, ",hidepid=%s", hidepid2str(fs_info->hide_pid));
 	if (fs_info->pidonly != PROC_PIDONLY_OFF)
 		seq_printf(seq, ",subset=pid");
+	if (fs_info->placeholders)
+		seq_puts(seq, ",placeholders");
 
 	return 0;
 }

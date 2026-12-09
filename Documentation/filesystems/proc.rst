@@ -2396,12 +2396,13 @@ Chapter 4: Configuring procfs
 
 The following mount options are supported:
 
-	=========	========================================================
+	============	========================================================
 	hidepid=	Set /proc/<pid>/ access mode.
 	gid=		Set the group authorized to learn processes information.
 	subset=		Show only the specified subset of procfs.
 	pidns=		Specify a the namespace used by this procfs.
-	=========	========================================================
+	placeholders	Allow creating placeholder entries.
+	============	========================================================
 
 hidepid=off or hidepid=0 means classic mode - everybody may access all
 /proc/<pid>/ directories (default).
@@ -2434,6 +2435,14 @@ subset=pid hides all top level files and directories in the procfs that
 are not related to tasks. This option cannot be changed on an existing
 procfs instance because overmounts that existed before the change could
 otherwise remain reachable after the top level procfs entries are hidden.
+
+placeholders allows creating empty files or directories as well as symlinks
+at the root of the procfs. These can be used to combine a subset=pid procfs
+instance with bind mounts from another procfs instance, e.g. to selectively
+make `/proc/cpuinfo` and `/proc/meminfo` available but nothing else.
+This option requires subset=pid to also be set. This option cannot be changed
+on an existing procfs instance. Creating and deleting placeholders requires
+CAP_SYS_ADMIN in the user namespace owning the procfs instance.
 
 pidns= specifies a pid namespace (either as a string path to something like
 `/proc/$pid/ns/pid`, or a file descriptor when using `FSCONFIG_SET_FD`) that

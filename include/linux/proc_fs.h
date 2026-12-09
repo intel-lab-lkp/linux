@@ -9,6 +9,7 @@
 #include <linux/types.h>
 #include <linux/fs.h>
 #include <linux/ioctl.h>
+#include <linux/xarray.h>
 
 struct proc_dir_entry;
 struct seq_file;
@@ -176,6 +177,8 @@ struct proc_fs_info {
 	const struct cred *mounter_cred;
 	enum proc_hidepid hide_pid;
 	enum proc_pidonly pidonly;
+	bool placeholders;
+	struct xarray placeholder_entries;
 	struct rcu_head rcu;
 };
 
