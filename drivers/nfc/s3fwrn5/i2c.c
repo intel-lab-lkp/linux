@@ -11,6 +11,7 @@
 #include <linux/gpio/consumer.h>
 #include <linux/delay.h>
 #include <linux/module.h>
+#include <linux/regulator/consumer.h>
 
 #include <net/nfc/nfc.h>
 
@@ -144,9 +145,14 @@ out:
 	return IRQ_HANDLED;
 }
 
+static const char * const s3fwrn5_i2c_supplies[] = {
+	"vbat", "pvdd", "avdd", "dvdd", "pllvdd", "tvdd",
+};
+
 static int s3fwrn5_i2c_probe(struct i2c_client *client)
 {
 	struct s3fwrn5_i2c_phy *phy;
+	unsigned int i;
 	int ret;
 
 	phy = devm_kzalloc_obj(&client->dev, *phy);
@@ -159,6 +165,16 @@ static int s3fwrn5_i2c_probe(struct i2c_client *client)
 
 	phy->i2c_dev = client;
 	i2c_set_clientdata(client, phy);
+
+	/* The chip has to be powered before EN is driven */
+	for (i = 0; i < ARRAY_SIZE(s3fwrn5_i2c_supplies); i++) {
+		ret = devm_regulator_get_enable_optional(&client->dev,
+							 s3fwrn5_i2c_supplies[i]);
+		if (ret && ret != -ENODEV)
+			return dev_err_probe(&client->dev, ret,
+					     "failed to enable %s supply\n",
+					     s3fwrn5_i2c_supplies[i]);
+	}
 
 	phy->common.gpio_en = devm_gpiod_get(&client->dev, "en", GPIOD_OUT_HIGH);
 	if (IS_ERR(phy->common.gpio_en))
