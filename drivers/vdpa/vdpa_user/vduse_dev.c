@@ -2187,6 +2187,44 @@ static bool device_is_allowed(u32 device_id)
 	return false;
 }
 
+/*
+ * Features allowed with VIRTIO_NET_F_CTRL_VQ. The control virtqueue
+ * commands of the allowed CVQ features are never sent with rtnl_lock
+ * held, so a device that does not answer them cannot block rtnl_lock.
+ */
+#define VDUSE_NET_CVQ_ALLOWED_FEATURES					\
+	(GENMASK_ULL(VIRTIO_TRANSPORT_F_END - 1, VIRTIO_TRANSPORT_F_START) | \
+	 BIT_ULL(VIRTIO_F_NOTIFY_ON_EMPTY)				|	\
+	 BIT_ULL(VIRTIO_F_ANY_LAYOUT)					|	\
+	 BIT_ULL(VIRTIO_NET_F_CSUM)					|	\
+	 BIT_ULL(VIRTIO_NET_F_GUEST_CSUM)				|	\
+	 BIT_ULL(VIRTIO_NET_F_MTU)					|	\
+	 BIT_ULL(VIRTIO_NET_F_MAC)					|	\
+	 BIT_ULL(VIRTIO_NET_F_GSO)					|	\
+	 BIT_ULL(VIRTIO_NET_F_GUEST_TSO4)				|	\
+	 BIT_ULL(VIRTIO_NET_F_GUEST_TSO6)				|	\
+	 BIT_ULL(VIRTIO_NET_F_GUEST_ECN)				|	\
+	 BIT_ULL(VIRTIO_NET_F_GUEST_UFO)				|	\
+	 BIT_ULL(VIRTIO_NET_F_HOST_TSO4)				|	\
+	 BIT_ULL(VIRTIO_NET_F_HOST_TSO6)				|	\
+	 BIT_ULL(VIRTIO_NET_F_HOST_ECN)					|	\
+	 BIT_ULL(VIRTIO_NET_F_HOST_UFO)					|	\
+	 BIT_ULL(VIRTIO_NET_F_MRG_RXBUF)				|	\
+	 BIT_ULL(VIRTIO_NET_F_STATUS)					|	\
+	 BIT_ULL(VIRTIO_NET_F_CTRL_VQ)					|	\
+	 BIT_ULL(VIRTIO_NET_F_GUEST_ANNOUNCE)				|	\
+	 BIT_ULL(VIRTIO_NET_F_GUEST_UDP_TUNNEL_GSO_MAPPED)		|	\
+	 BIT_ULL(VIRTIO_NET_F_GUEST_UDP_TUNNEL_GSO_CSUM_MAPPED)	|	\
+	 BIT_ULL(VIRTIO_NET_F_VQ_NOTF_COAL)				|	\
+	 BIT_ULL(VIRTIO_NET_F_NOTF_COAL)				|	\
+	 BIT_ULL(VIRTIO_NET_F_GUEST_USO4)				|	\
+	 BIT_ULL(VIRTIO_NET_F_GUEST_USO6)				|	\
+	 BIT_ULL(VIRTIO_NET_F_HOST_USO)					|	\
+	 BIT_ULL(VIRTIO_NET_F_GUEST_HDRLEN)				|	\
+	 BIT_ULL(VIRTIO_NET_F_RSC_EXT)					|	\
+	 BIT_ULL(VIRTIO_NET_F_STANDBY)					|	\
+	 BIT_ULL(VIRTIO_NET_F_SPEED_DUPLEX))
+
 static bool features_is_valid(struct vduse_dev_config *config)
 {
 	if (!(config->features & BIT_ULL(VIRTIO_F_ACCESS_PLATFORM)))
@@ -2197,7 +2235,8 @@ static bool features_is_valid(struct vduse_dev_config *config)
 			(config->features & BIT_ULL(VIRTIO_BLK_F_CONFIG_WCE)))
 		return false;
 	else if ((config->device_id == VIRTIO_ID_NET) &&
-			(config->features & BIT_ULL(VIRTIO_NET_F_CTRL_VQ)))
+			(config->features & BIT_ULL(VIRTIO_NET_F_CTRL_VQ)) &&
+			(config->features & ~VDUSE_NET_CVQ_ALLOWED_FEATURES))
 		return false;
 
 	if ((config->device_id == VIRTIO_ID_NET) &&
