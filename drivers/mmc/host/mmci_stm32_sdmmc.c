@@ -47,6 +47,11 @@
 
 #define DLYBSD_TIMEOUT_1S_IN_US	1000000
 
+#define SYSCFG_ARCR		0xc
+#define SYSCFG_ARCR_EN		BIT(0)
+
+#define STM32MP21_DDR_BASE	0x80000000
+
 struct sdmmc_lli_desc {
 	u32 idmalar;
 	u32 idmabase;
@@ -80,6 +85,7 @@ struct sdmmc_dlyb {
 };
 
 struct sdmmc_priv {
+	void __iomem *arcr_reg;
 	struct sdmmc_dlyb dlyb;
 };
 
@@ -197,6 +203,24 @@ static void sdmmc_idma_unprep_data(struct mmci_host *host,
 	}
 }
 
+static void sdmmc_idma_arcr_enable(struct mmci_host *host)
+{
+	struct sdmmc_priv *priv = host->variant_priv;
+	u32 arcr;
+
+	if (!priv || !priv->arcr_reg)
+		return;
+
+	arcr = readl_relaxed(priv->arcr_reg);
+	if (arcr & SYSCFG_ARCR_EN)
+		return;
+
+	writel_relaxed(arcr | SYSCFG_ARCR_EN, priv->arcr_reg);
+
+	/* Flush the ARCR write and order it against the IDMA programming */
+	readl(priv->arcr_reg);
+}
+
 static int sdmmc_idma_setup(struct mmci_host *host)
 {
 	struct sdmmc_idma *idma;
@@ -239,6 +263,7 @@ static int sdmmc_idma_start(struct mmci_host *host, unsigned int *datactrl)
 	int i;
 
 	host->dma_in_progress = true;
+	sdmmc_idma_arcr_enable(host);
 
 	if (!host->variant->dma_lli || data->sg_len == 1 ||
 	    idma->use_bounce_buffer) {
@@ -745,21 +770,82 @@ static struct sdmmc_tuning_ops dlyb_tuning_mp25_ops = {
 	.set_cfg = sdmmc_dlyb_mp25_set_cfg,
 };
 
+/* CPU address of a 32-bit DMA address, as translated by the dma-ranges */
+static u64 sdmmc_dma_to_cpu(struct device_node *np, u32 dma)
+{
+	__be32 addr[4] = { };
+	int na = of_n_addr_cells(np);
+
+	if (na < 1 || na > (int)ARRAY_SIZE(addr))
+		return OF_BAD_ADDR;
+
+	addr[na - 1] = cpu_to_be32(dma);
+
+	return of_translate_dma_address(np, addr);
+}
+
 int sdmmc_variant_init(struct mmci_host *host)
 {
 	struct device_node *np = host->mmc->parent->of_node;
+	struct device *dev = mmc_dev(host->mmc);
 	struct sdmmc_priv *priv;
 	struct sdmmc_dlyb *dlyb;
+	resource_size_t size;
 	void __iomem *base;
+	bool is_mp21, need_arcr = false;
 
 	host->ops = &sdmmc_variant_ops;
 	host->pwr_reg = readl_relaxed(host->base + MMCIPOWER);
 
-	base = devm_of_iomap(mmc_dev(host->mmc), np, 1, NULL);
-	if (IS_ERR(base))
-		return 0;
+	is_mp21 = of_device_is_compatible(np, "st,stm32mp21-sdmmc2");
+	if (is_mp21) {
+		u64 cpu_0 = sdmmc_dma_to_cpu(np, 0);
+		u64 cpu_ddr = sdmmc_dma_to_cpu(np, STM32MP21_DDR_BASE);
 
-	priv = devm_kzalloc(mmc_dev(host->mmc), sizeof(*priv), GFP_KERNEL);
+		/*
+		 * ARCR is only needed when the beginning of the DDR is seen
+		 * at the DMA address 0. Otherwise, the DDR must be seen at
+		 * its CPU address, any other translation can't be handled
+		 * by the IDMA.
+		 */
+		if (cpu_0 == STM32MP21_DDR_BASE)
+			need_arcr = true;
+		else if (cpu_ddr != STM32MP21_DDR_BASE)
+			return dev_err_probe(dev, -EINVAL,
+					     "unsupported dma-ranges (DMA 0 -> %#llx, DMA %#x -> %#llx)\n",
+					     cpu_0, STM32MP21_DDR_BASE, cpu_ddr);
+	}
+
+	/*
+	 * The delay block is optional, but ARCR must be accessible on
+	 * STM32MP21, either to enable the remapping or to disable it.
+	 */
+	if (is_mp21 && !of_get_address(np, 1, NULL, NULL))
+		return dev_err_probe(dev, -EINVAL,
+				     "missing SYSCFG area for ARCR\n");
+
+	base = devm_of_iomap(dev, np, 1, &size);
+	if (IS_ERR(base)) {
+		if (is_mp21)
+			return dev_err_probe(dev, PTR_ERR(base),
+					     "can't map SYSCFG area for ARCR\n");
+
+		return 0;
+	}
+
+	if (is_mp21 && size < SYSCFG_ARCR + sizeof(u32))
+		return dev_err_probe(dev, -EINVAL,
+				     "SYSCFG area too small for ARCR\n");
+
+	/* The remapping may have been left enabled by a previous kernel */
+	if (is_mp21 && !need_arcr) {
+		u32 arcr = readl_relaxed(base + SYSCFG_ARCR);
+
+		writel_relaxed(arcr & ~SYSCFG_ARCR_EN, base + SYSCFG_ARCR);
+		readl(base + SYSCFG_ARCR);
+	}
+
+	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
 	if (!priv)
 		return -ENOMEM;
 
@@ -772,6 +858,9 @@ int sdmmc_variant_init(struct mmci_host *host)
 		dlyb->ops = &dlyb_tuning_mp15_ops;
 		dlyb->min_freq = 50000000;
 	}
+
+	if (need_arcr)
+		priv->arcr_reg = base + SYSCFG_ARCR;
 
 	host->variant_priv = priv;
 	host->mmc_ops->execute_tuning = sdmmc_execute_tuning;
