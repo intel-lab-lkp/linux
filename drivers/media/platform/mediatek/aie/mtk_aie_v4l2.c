@@ -393,6 +393,29 @@ static void aie_dumpinfo(struct mtk_aie_dev *fd)
 		}
 	}
 
+	if (fd->aie_cfg->sel_mode == ATTRIBUTEMODE) {
+		cfg_value = (u32 *)fd->base_para->attr_yuv2rgb_cfg_va[0];
+		for (i = 0; i < fd->attr_yuv2rgb_cfg_size / 4; i++) {
+			fd->tr_info.dump_offset +=
+				scnprintf(fd->tr_info.dump_buffer + fd->tr_info.dump_offset,
+					  fd->tr_info.dump_size - fd->tr_info.dump_offset,
+					  "YUV config: %x, %x\n",
+					  i,
+					  cfg_value[i]
+				);
+		}
+		cfg_value = (u32 *)fd->base_para->attr_fd_cfg_va[0];
+		for (i = 0; i < fd->attr_fd_cfg_size / 4; i++) {
+			fd->tr_info.dump_offset +=
+				scnprintf(fd->tr_info.dump_buffer + fd->tr_info.dump_offset,
+					  fd->tr_info.dump_size - fd->tr_info.dump_offset,
+					  "FD config: %x, %x\n",
+					  i,
+					  cfg_value[i]
+				);
+		}
+	}
+
 	if (fd->tr_info.srcdata_size <= AIE_DEBUG_RAW_DATA_SIZE)
 		memcpy(srcrawdata, fd->tr_info.srcdata_buf, fd->tr_info.srcdata_size);
 
@@ -1159,6 +1182,9 @@ static void mtk_aie_frame_done_worker(struct work_struct *work)
 	switch (fd->aie_cfg->sel_mode) {
 	case FDMODE:
 		aie_get_fd_result(fd, fd->aie_cfg, fd->result);
+		break;
+	case ATTRIBUTEMODE:
+		aie_get_attr_result(fd, fd->result);
 		break;
 	default:
 		dev_dbg(fd->dev, "Wrong sel_mode\n");

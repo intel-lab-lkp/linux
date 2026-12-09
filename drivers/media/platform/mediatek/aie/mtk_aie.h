@@ -150,12 +150,22 @@
 #define PYM1_START_LOOP 29
 #define PYM2_START_LOOP 0
 
+#define ATTR_LOOP_NUM 26
+#define AGE_OUT_RGS 17
+#define GENDER_OUT_RGS 20
+#define INDIAN_OUT_RGS 22
+#define RACE_OUT_RGS 25
+
 #define INPUT_WDMA_WRA_NUM 4
 #define OUTPUT_WDMA_WRA_NUM 4
 #define KERNEL_RDMA_RA_NUM 2
 
+#define MAX_ENQUE_FRAME_NUM 10
 #define PYM_NUM 3
 #define COLOR_NUM 3
+
+#define ATTR_MODE_PYRAMID_WIDTH 128
+#define ATTR_OUT_SIZE 32
 
 /* AIE 2.0 3.X register offset */
 #define AIE_START_REG 0x000
@@ -219,6 +229,7 @@ enum aie_state { STATE_NA = 0x0, STATE_INIT = 0x1, STATE_OPEN = 0x2 };
 /* AIE 3.1 operation modes, shared with user space */
 enum aie_mode {
 	FDMODE = V4L2_MTK_AIE_MODE_FD,
+	ATTRIBUTEMODE = V4L2_MTK_AIE_MODE_ATTR,
 };
 
 enum aie_format {
@@ -624,11 +635,17 @@ struct aie_para {
 	struct aie_rs_config *fd_rs_cfg_va;
 	struct aie_yuv2rgb_config *fd_yuv2rgb_cfg_va;
 
+	void *attr_fd_cfg_va[MAX_ENQUE_FRAME_NUM];
+	struct aie_yuv2rgb_config *attr_yuv2rgb_cfg_va[MAX_ENQUE_FRAME_NUM];
+
 	void *rs_pym_rst_va[PYM_NUM][COLOR_NUM];
 
 	dma_addr_t fd_fd_cfg_pa;
 	dma_addr_t fd_rs_cfg_pa;
 	dma_addr_t fd_yuv2rgb_cfg_pa;
+
+	dma_addr_t attr_fd_cfg_pa[MAX_ENQUE_FRAME_NUM];
+	dma_addr_t attr_yuv2rgb_cfg_pa[MAX_ENQUE_FRAME_NUM];
 
 	dma_addr_t rs_pym_rst_pa[PYM_NUM][COLOR_NUM];
 
@@ -651,13 +668,38 @@ struct aie_para {
 	u32 src_img_addr_uv;
 };
 
+struct aie_attr_para {
+	u32 sel_mode;
+	u16 img_width;
+	u16 img_height;
+	u16 crop_width;
+	u16 crop_height;
+	u32 src_img_fmt;
+	u32 rotate_degree;
+	u32 src_img_addr;
+	u32 src_img_addr_uv;
+};
+
 struct aie_fd_dma_para {
 	void *fd_out_hw_va[FD_LOOP_NUM][OUTPUT_WDMA_WRA_NUM];
 	void *fd_kernel_va[FD_LOOP_NUM][KERNEL_RDMA_RA_NUM];
+	void *attr_out_hw_va[ATTR_LOOP_NUM][OUTPUT_WDMA_WRA_NUM];
+	void *attr_kernel_va[ATTR_LOOP_NUM][KERNEL_RDMA_RA_NUM];
+
+	void *age_out_hw_va[MAX_ENQUE_FRAME_NUM];
+	void *gender_out_hw_va[MAX_ENQUE_FRAME_NUM];
+	void *is_indian_out_hw_va[MAX_ENQUE_FRAME_NUM];
+	void *race_out_hw_va[MAX_ENQUE_FRAME_NUM];
 
 	dma_addr_t fd_out_hw_pa[FD_LOOP_NUM][OUTPUT_WDMA_WRA_NUM];
 	dma_addr_t fd_kernel_pa[FD_LOOP_NUM][KERNEL_RDMA_RA_NUM];
+	dma_addr_t attr_out_hw_pa[ATTR_LOOP_NUM][OUTPUT_WDMA_WRA_NUM];
+	dma_addr_t attr_kernel_pa[ATTR_LOOP_NUM][KERNEL_RDMA_RA_NUM];
 
+	dma_addr_t age_out_hw_pa[MAX_ENQUE_FRAME_NUM];
+	dma_addr_t gender_out_hw_pa[MAX_ENQUE_FRAME_NUM];
+	dma_addr_t is_indian_out_hw_pa[MAX_ENQUE_FRAME_NUM];
+	dma_addr_t race_out_hw_pa[MAX_ENQUE_FRAME_NUM];
 };
 
 struct imem_buf_info {
@@ -701,6 +743,7 @@ struct mtk_aie_dev {
 	struct mtk_aie_ctx *ctx;
 	struct v4l2_m2m_dev *m2m_dev;
 	struct aie_para *base_para;
+	struct aie_attr_para *attr_para;
 	struct aie_fd_dma_para *dma_para;
 
 	struct aie_enq_info cfg;
@@ -719,6 +762,7 @@ struct mtk_aie_dev {
 	struct imem_buf_info fd_dma_hw;
 	struct imem_buf_info fd_dma_result_hw;
 	struct imem_buf_info fd_kernel_hw;
+	struct imem_buf_info fd_attr_dma_hw;
 	struct aie_static_info_element st_info[FD_LOOP_NUM];
 
 	struct aie_reg_cfg reg_cfg;
@@ -743,12 +787,17 @@ struct mtk_aie_dev {
 	unsigned int fd_rs_cfg_size;
 	unsigned int fd_fd_cfg_size;
 	unsigned int fd_yuv2rgb_cfg_size;
+	unsigned int attr_fd_cfg_size;
+	unsigned int attr_yuv2rgb_cfg_size;
 
 	/* HW Output Buffer Size */
 	unsigned int rs_pym_out_size[PYM_NUM];
 	unsigned int fd_dma_max_size;
 	unsigned int fd_dma_rst_max_size;
 	unsigned int fd_fd_kernel_size;
+	unsigned int fd_attr_kernel_size;
+	unsigned int fd_attr_dma_max_size;
+	unsigned int fd_attr_dma_rst_max_size;
 
 	wait_queue_head_t flushing_waitq;
 	atomic_t num_composing;
@@ -783,4 +832,6 @@ void aie_execute(struct mtk_aie_dev *fd, struct aie_enq_info *aie_cfg);
 void aie_irqhandle(struct mtk_aie_dev *fd);
 void aie_get_fd_result(struct mtk_aie_dev *fd, struct aie_enq_info *aie_cfg,
 		       struct v4l2_mtk_aie_result *res);
+void aie_get_attr_result(struct mtk_aie_dev *fd,
+			 struct v4l2_mtk_aie_result *res);
 #endif /*__MTK_AIE_H__*/
