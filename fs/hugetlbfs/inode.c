@@ -598,7 +598,7 @@ static void hugetlbfs_evict_inode(struct inode *inode)
 	remove_inode_hugepages(inode, 0, LLONG_MAX);
 
 	resv_map = HUGETLBFS_I(inode)->resv_map;
-	/* Only regular and link inodes have associated reserve maps */
+	/* Only regular inodes have associated reserve maps */
 	if (resv_map)
 		resv_map_release(&resv_map->refs);
 	clear_inode(inode);
@@ -910,7 +910,7 @@ static struct inode *hugetlbfs_get_inode(struct super_block *sb,
 	 * Reserve maps are only needed for inodes that can have associated
 	 * page allocations.
 	 */
-	if (S_ISREG(mode) || S_ISLNK(mode)) {
+	if (S_ISREG(mode)) {
 		resv_map = resv_map_alloc();
 		if (!resv_map)
 			return NULL;
@@ -945,8 +945,7 @@ static struct inode *hugetlbfs_get_inode(struct super_block *sb,
 			inc_nlink(inode);
 			break;
 		case S_IFLNK:
-			inode->i_op = &page_symlink_inode_operations;
-			inode_nohighmem(inode);
+			inode->i_op = &simple_symlink_inode_operations;
 			break;
 		}
 		lockdep_annotate_inode_mutex_key(inode);
@@ -1010,22 +1009,28 @@ static int hugetlbfs_symlink(const struct mnt_idmap *idmap,
 			     struct inode *dir, struct dentry *dentry,
 			     const char *symname)
 {
-	const umode_t mode = S_IFLNK|S_IRWXUGO;
 	struct inode *inode;
-	int error = -ENOSPC;
+	char *link;
+	int len;
 
-	inode = hugetlbfs_get_inode(dir->i_sb, idmap, dir, mode, 0);
-	if (inode) {
-		int l = strlen(symname)+1;
-		error = page_symlink(inode, symname, l);
-		if (!error)
-			d_make_persistent(dentry, inode);
-		else
-			iput(inode);
+	inode = hugetlbfs_get_inode(dir->i_sb, idmap, dir, S_IFLNK | 0777, 0);
+	if (!inode)
+		return -ENOSPC;
+
+	len = strlen(symname) + 1;
+	link = kmemdup(symname, len, GFP_KERNEL);
+	if (!link) {
+		iput(inode);
+		return -ENOMEM;
 	}
+
+	inode->i_size = len - 1;
+	inode_set_cached_link(inode, link, len - 1);
+	d_make_persistent(dentry, inode);
+
 	inode_set_mtime_to_ts(dir, inode_set_ctime_current(dir));
 
-	return error;
+	return 0;
 }
 
 #ifdef CONFIG_MIGRATION
@@ -1187,6 +1192,8 @@ static struct inode *hugetlbfs_alloc_inode(struct super_block *sb)
 
 static void hugetlbfs_free_inode(struct inode *inode)
 {
+	if (S_ISLNK(inode->i_mode))
+		kfree(inode->i_link);
 	kmem_cache_free(hugetlbfs_inode_cachep, HUGETLBFS_I(inode));
 }
 
