@@ -1311,6 +1311,17 @@ config SENSORS_MAX1668
 	  This driver can also be built as a module. If so, the module
 	  will be called max1668.
 
+config SENSORS_MAX17135
+	tristate "Maxim MAX17135 temperature sensor"
+	depends on REGULATOR_MAX17135
+	help
+	  If you say yes here you get support for the temperature sensor
+	  of the Maxim MAX17135 E-paper display PMIC: the die temperature
+	  and an external diode.
+
+	  This driver can also be built as a module. If so, the module
+	  will be called max17135-hwmon.
+
 config SENSORS_MAX197
 	tristate "Maxim MAX197 and compatibles"
 	help
