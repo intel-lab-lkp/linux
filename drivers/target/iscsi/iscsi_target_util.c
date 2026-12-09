@@ -354,6 +354,55 @@ struct iscsit_cmd *iscsit_find_cmd_from_itt(
 }
 EXPORT_SYMBOL(iscsit_find_cmd_from_itt);
 
+/*
+ * A Text Request with a valid Target Transfer Tag asks for the next part of a
+ * SendTargets response that did not fit into one Text Response.  It names the
+ * command by Initiator Task Tag only, so check that this is a Text command
+ * whose last Text Response announced that tag, that the transport has marked
+ * it ready to be continued, and that the request is a single, empty PDU, as
+ * iscsit_setup_text_cmd() would otherwise turn the command into a Reject.
+ *
+ * iscsit_build_text_rsp() sets ICF_TEXT_CONT_READY for a part that is not the
+ * last one; a transport must not build the next part before it is done with
+ * the previous one.  Claiming the command clears the flag, so a part is
+ * continued at most once, and keeps the command out of ISTATE_SENT_STATUS, so
+ * that an ExpStatSN acknowledgment cannot release it until the next part has
+ * been sent.
+ */
+struct iscsit_cmd *iscsit_find_text_cmd_from_itt(struct iscsit_conn *conn,
+						 struct iscsi_hdr *hdr)
+{
+	struct iscsit_cmd *cmd;
+
+	spin_lock_bh(&conn->cmd_lock);
+	list_for_each_entry(cmd, &conn->conn_cmd_list, i_conn_node) {
+		if (cmd->init_task_tag != hdr->itt)
+			continue;
+
+		spin_lock(&cmd->istate_lock);
+		if (cmd->iscsi_opcode == ISCSI_OP_TEXT &&
+		    (cmd->cmd_flags & ICF_TEXT_CONT_READY) &&
+		    cmd->targ_xfer_tag == be32_to_cpu(hdr->ttt) &&
+		    (hdr->flags & ISCSI_FLAG_CMD_FINAL) &&
+		    !(hdr->flags & ISCSI_FLAG_TEXT_CONTINUE) &&
+		    !ntoh24(hdr->dlength)) {
+			cmd->cmd_flags &= ~ICF_TEXT_CONT_READY;
+			cmd->cmd_flags |= ICF_TEXT_CONT_CLAIMED;
+			cmd->i_state = ISTATE_SEND_TEXTRSP;
+			spin_unlock(&cmd->istate_lock);
+			spin_unlock_bh(&conn->cmd_lock);
+			return cmd;
+		}
+		spin_unlock(&cmd->istate_lock);
+	}
+	spin_unlock_bh(&conn->cmd_lock);
+
+	pr_err("Text Request ITT: 0x%08x TTT: 0x%08x does not continue a Text Response on CID: %u\n",
+	       hdr->itt, be32_to_cpu(hdr->ttt), conn->cid);
+	return NULL;
+}
+EXPORT_SYMBOL(iscsit_find_text_cmd_from_itt);
+
 struct iscsit_cmd *iscsit_find_cmd_from_itt_or_dump(
 	struct iscsit_conn *conn,
 	itt_t init_task_tag,

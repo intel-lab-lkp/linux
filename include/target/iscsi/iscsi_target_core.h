@@ -154,6 +154,8 @@ enum cmd_flags_table {
 	ICF_OOO_CMDSN				= 0x00000080,
 	ICF_SENDTARGETS_ALL			= 0x00000100,
 	ICF_SENDTARGETS_SINGLE			= 0x00000200,
+	ICF_TEXT_CONT_READY			= 0x00000400,
+	ICF_TEXT_CONT_CLAIMED			= 0x00000800,
 };
 
 /* struct iscsit_cmd->i_state */
@@ -911,6 +913,8 @@ static inline u32 session_get_next_ttt(struct iscsit_session *session)
 }
 
 extern struct iscsit_cmd *iscsit_find_cmd_from_itt(struct iscsit_conn *, itt_t);
+struct iscsit_cmd *iscsit_find_text_cmd_from_itt(struct iscsit_conn *conn,
+						 struct iscsi_hdr *hdr);
 
 extern void iscsit_thread_check_cpumask(struct iscsit_conn *conn,
 					struct task_struct *p,

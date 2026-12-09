@@ -3483,12 +3483,22 @@ iscsit_build_text_rsp(struct iscsit_cmd *cmd, struct iscsit_conn *conn,
 
 	if (completed) {
 		hdr->flags = ISCSI_FLAG_CMD_FINAL;
+		/* The exchange is over, no Text Request may continue it. */
+		cmd->targ_xfer_tag = 0xFFFFFFFF;
 	} else {
 		hdr->flags = ISCSI_FLAG_TEXT_CONTINUE;
 		cmd->read_data_done += text_length;
 		if (cmd->targ_xfer_tag == 0xFFFFFFFF)
 			cmd->targ_xfer_tag = session_get_next_ttt(conn->sess);
 	}
+
+	/* Answer any claim; a part that is not the last may be continued. */
+	spin_lock_bh(&cmd->istate_lock);
+	cmd->cmd_flags &= ~ICF_TEXT_CONT_CLAIMED;
+	if (!completed)
+		cmd->cmd_flags |= ICF_TEXT_CONT_READY;
+	spin_unlock_bh(&cmd->istate_lock);
+
 	hdr->opcode = ISCSI_OP_TEXT_RSP;
 	padding = ((-text_length) & 3);
 	hton24(hdr->dlength, text_length);
@@ -3815,11 +3825,20 @@ check_rsp_state:
 	case ISTATE_SEND_ASYNCMSG:
 	case ISTATE_SEND_NOPIN:
 	case ISTATE_SEND_STATUS_RECOVERY:
-	case ISTATE_SEND_TEXTRSP:
 	case ISTATE_SEND_TASKMGTRSP:
 	case ISTATE_SEND_REJECT:
 		spin_lock_bh(&cmd->istate_lock);
 		cmd->i_state = ISTATE_SENT_STATUS;
+		spin_unlock_bh(&cmd->istate_lock);
+		break;
+	case ISTATE_SEND_TEXTRSP:
+		/*
+		 * A Text Request may have claimed the next part while this one
+		 * was being sent; the command then has to stay where it is.
+		 */
+		spin_lock_bh(&cmd->istate_lock);
+		if (!(cmd->cmd_flags & ICF_TEXT_CONT_CLAIMED))
+			cmd->i_state = ISTATE_SENT_STATUS;
 		spin_unlock_bh(&cmd->istate_lock);
 		break;
 	default:
@@ -3954,7 +3973,7 @@ static int iscsi_target_rx_opcode(struct iscsit_conn *conn, unsigned char *buf)
 		break;
 	case ISCSI_OP_TEXT:
 		if (hdr->ttt != cpu_to_be32(0xFFFFFFFF)) {
-			cmd = iscsit_find_cmd_from_itt(conn, hdr->itt);
+			cmd = iscsit_find_text_cmd_from_itt(conn, hdr);
 			if (!cmd)
 				goto reject;
 		} else {

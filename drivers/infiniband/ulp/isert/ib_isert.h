@@ -154,6 +154,8 @@ struct isert_cmd {
 	struct scatterlist	sg;
 	bool			ctx_init_done;
 	bool			ctrl_counted;
+	/* A Text Response part that is not the last one is being sent. */
+	bool			text_in_flight;
 };
 
 static inline struct isert_cmd *tx_desc_to_cmd(struct iser_tx_desc *desc)

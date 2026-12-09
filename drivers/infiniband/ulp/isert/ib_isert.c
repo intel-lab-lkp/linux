@@ -1287,7 +1287,7 @@ isert_rx_opcode(struct isert_conn *isert_conn, struct iser_rx_desc *rx_desc,
 		break;
 	case ISCSI_OP_TEXT:
 		if (be32_to_cpu(hdr->ttt) != 0xFFFFFFFF)
-			cmd = iscsit_find_cmd_from_itt(conn, hdr->itt);
+			cmd = iscsit_find_text_cmd_from_itt(conn, hdr);
 		else
 			cmd = isert_allocate_cmd(conn, rx_desc);
 
@@ -1688,6 +1688,27 @@ isert_rdma_read_done(struct ib_cq *cq, struct ib_wc *wc)
 		target_execute_cmd(se_cmd);
 }
 
+/*
+ * While a Text Response part that is not the last one is in flight, a Text
+ * Request may claim the command and change its i_state.  The completion of
+ * that part still owns the command: it is handled as a Text Response, and
+ * nothing may build the next part or free the command before it is done.
+ */
+static enum cmd_i_state_table
+isert_ctrl_state(struct isert_cmd *isert_cmd)
+{
+	if (READ_ONCE(isert_cmd->text_in_flight))
+		return ISTATE_SEND_TEXTRSP;
+	return isert_cmd->iscsit_cmd->i_state;
+}
+
+static int
+isert_wait_text_part(struct isert_cmd *isert_cmd)
+{
+	return wait_var_event_interruptible(&isert_cmd->text_in_flight,
+			!READ_ONCE(isert_cmd->text_in_flight));
+}
+
 static void
 isert_do_control_comp(struct work_struct *work)
 {
@@ -1701,15 +1722,31 @@ isert_do_control_comp(struct work_struct *work)
 
 	isert_dbg("Cmd %p i_state %d\n", isert_cmd, cmd->i_state);
 
-	switch (cmd->i_state) {
+	switch (isert_ctrl_state(isert_cmd)) {
 	case ISTATE_SEND_TASKMGTRSP:
 		iscsit_tmr_post_handler(cmd, cmd->conn);
 		fallthrough;
 	case ISTATE_SEND_REJECT:
-	case ISTATE_SEND_TEXTRSP:
 		cmd->i_state = ISTATE_SENT_STATUS;
 		isert_completion_put(&isert_cmd->tx_desc, isert_cmd,
 				     ib_dev, false);
+		break;
+	case ISTATE_SEND_TEXTRSP:
+		if (!isert_cmd->text_in_flight) {
+			/* The last part: the command is freed. */
+			cmd->i_state = ISTATE_SENT_STATUS;
+			isert_completion_put(&isert_cmd->tx_desc, isert_cmd,
+					     ib_dev, false);
+			break;
+		}
+		/* Unmap this part before the next one can be built. */
+		isert_completion_put(&isert_cmd->tx_desc, isert_cmd,
+				     ib_dev, false);
+		spin_lock_bh(&cmd->istate_lock);
+		if (!(cmd->cmd_flags & ICF_TEXT_CONT_CLAIMED))
+			cmd->i_state = ISTATE_SENT_STATUS;
+		spin_unlock_bh(&cmd->istate_lock);
+		store_release_wake_up(&isert_cmd->text_in_flight, false);
 		break;
 	case ISTATE_SEND_LOGOUTRSP:
 		iscsit_logout_post_handler(cmd, cmd->conn);
@@ -1754,16 +1791,22 @@ isert_send_done(struct ib_cq *cq, struct ib_wc *wc)
 	struct isert_cmd *isert_cmd = tx_desc_to_cmd(tx_desc);
 
 	if (unlikely(wc->status != IB_WC_SUCCESS)) {
+		/* Unless a part is in flight, the command is freed below. */
+		bool text_in_flight = isert_cmd->text_in_flight;
+
 		isert_print_wc(wc, "send");
 		if (wc->status != IB_WC_WR_FLUSH_ERR)
 			iscsit_cause_connection_reinstatement(isert_conn->conn, 0);
 		isert_completion_put(tx_desc, isert_cmd, ib_dev, true);
+		if (text_in_flight)
+			store_release_wake_up(&isert_cmd->text_in_flight,
+					      false);
 		return;
 	}
 
 	isert_dbg("Cmd %p\n", isert_cmd);
 
-	switch (isert_cmd->iscsit_cmd->i_state) {
+	switch (isert_ctrl_state(isert_cmd)) {
 	case ISTATE_SEND_TASKMGTRSP:
 	case ISTATE_SEND_LOGOUTRSP:
 	case ISTATE_SEND_REJECT:
@@ -1992,6 +2035,10 @@ isert_put_text_rsp(struct iscsit_cmd *cmd, struct iscsit_conn *conn)
 	u32 txt_rsp_len;
 	int rc;
 
+	/* The next part reuses tx_desc and pdu_buf_dma and frees buf_ptr. */
+	if (isert_wait_text_part(isert_cmd))
+		return -EINTR;
+
 	isert_create_send_desc(isert_conn, isert_cmd, &isert_cmd->tx_desc);
 	rc = iscsit_build_text_rsp(cmd, conn, hdr, ISCSI_INFINIBAND);
 	if (rc < 0)
@@ -2020,6 +2067,8 @@ isert_put_text_rsp(struct iscsit_cmd *cmd, struct iscsit_conn *conn)
 	isert_init_send_wr(isert_conn, isert_cmd, send_wr);
 
 	isert_dbg("conn %p Text Response\n", isert_conn);
+
+	isert_cmd->text_in_flight = hdr->flags & ISCSI_FLAG_TEXT_CONTINUE;
 
 	return isert_post_response(isert_conn, isert_cmd);
 }
@@ -2203,6 +2252,8 @@ isert_immediate_queue(struct iscsit_conn *conn, struct iscsit_cmd *cmd, int stat
 
 	switch (state) {
 	case ISTATE_REMOVE:
+		if (isert_wait_text_part(isert_cmd))
+			return -EINTR;
 		spin_lock_bh(&conn->cmd_lock);
 		list_del_init(&cmd->i_conn_node);
 		spin_unlock_bh(&conn->cmd_lock);
