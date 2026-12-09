@@ -808,6 +808,7 @@ static void tcf_block_offload_init(struct flow_block_offload *bo,
 
 static void tcf_block_unbind(struct tcf_block *block,
 			     struct flow_block_offload *bo);
+static void tcf_block_refcnt_put(struct tcf_block *block, bool rtnl_held);
 
 static void tc_block_indr_cleanup(struct flow_block_cb *block_cb)
 {
@@ -816,17 +817,33 @@ static void tc_block_indr_cleanup(struct flow_block_cb *block_cb)
 	struct Qdisc *sch = block_cb->indr.sch;
 	struct netlink_ext_ack extack = {};
 	struct flow_block_offload bo = {};
+	bool put;
 
 	tcf_block_offload_init(&bo, dev, sch, FLOW_BLOCK_UNBIND,
 			       block_cb->indr.binder_type,
 			       &block->flow_block, tcf_block_shared(block),
 			       &extack);
+	bo.unlocked_driver_cb = block_cb->indr.unlocked;
+
+	/* bound and block_ref are written under cb_lock; read them there. */
 	rtnl_lock();
 	down_write(&block->cb_lock);
-	list_del(&block_cb->driver_list);
-	list_move(&block_cb->list, &bo.cb_list);
-	tcf_block_unbind(block, &bo);
+	put = block_cb->indr.block_ref;
+	if (!block_cb->bound) {
+		/* Never played back (failed bind, or replayed from an existing
+		 * block): no offload to unwind, but unlink it before freeing.
+		 */
+		list_del_init(&block_cb->driver_list);
+		list_del_init(&block_cb->list);
+		flow_block_cb_free(block_cb);
+	} else {
+		list_del_init(&block_cb->driver_list);
+		list_move(&block_cb->list, &bo.cb_list);
+		tcf_block_unbind(block, &bo);
+	}
 	up_write(&block->cb_lock);
+	if (put)
+		tcf_block_refcnt_put(block, true);
 	rtnl_unlock();
 }
 
@@ -897,8 +914,11 @@ static int tcf_block_offload_bind(struct tcf_block *block, struct Qdisc *q,
 	return 0;
 
 no_offload_dev_inc:
-	if (tcf_block_offload_in_use(block))
+	if (tcf_block_offload_in_use(block)) {
+		if (!dev->netdev_ops->ndo_setup_tc)
+			flow_indr_dev_remove(block, dev, q);
 		goto err_unlock;
+	}
 
 	err = 0;
 	block->nooffloaddevcnt++;
@@ -1642,7 +1662,7 @@ static int tcf_block_bind(struct tcf_block *block,
 			  struct flow_block_offload *bo)
 {
 	struct flow_block_cb *block_cb, *next;
-	int err, i = 0;
+	int err;
 
 	lockdep_assert_held(&block->cb_lock);
 
@@ -1653,10 +1673,10 @@ static int tcf_block_bind(struct tcf_block *block,
 						  bo->extack);
 		if (err)
 			goto err_unroll;
+		block_cb->bound = true;
+		block_cb->indr.unlocked = bo->unlocked_driver_cb;
 		if (!bo->unlocked_driver_cb)
 			block->lockeddevcnt++;
-
-		i++;
 	}
 	list_splice(&bo->cb_list, &block->flow_block.cb_list);
 
@@ -1664,9 +1684,18 @@ static int tcf_block_bind(struct tcf_block *block,
 
 err_unroll:
 	list_for_each_entry_safe(block_cb, next, &bo->cb_list, list) {
-		list_del(&block_cb->driver_list);
-		if (i-- > 0) {
-			list_del(&block_cb->list);
+		/* Unlink first: a freed node must not stay a list neighbour. */
+		list_del_init(&block_cb->list);
+		if (!flow_indr_block_cb_unlink(block_cb)) {
+			/* Claimed by a concurrent unregister, which owns the
+			 * free; pin the block until its cleanup runs.
+			 */
+			refcount_inc(&block->refcnt);
+			block_cb->indr.block_ref = true;
+			continue;
+		}
+		list_del_init(&block_cb->driver_list);
+		if (block_cb->bound) {
 			tcf_block_playback_offloads(block, block_cb->cb,
 						    block_cb->cb_priv, false,
 						    tcf_block_offload_in_use(block),

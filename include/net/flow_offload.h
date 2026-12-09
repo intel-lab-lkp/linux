@@ -615,6 +615,9 @@ struct flow_block_indr {
 	void				*data;
 	void				*cb_priv;
 	void				(*cleanup)(struct flow_block_cb *block_cb);
+	bool				block_ref;
+	bool				unlocked;
+	bool				claimed;
 };
 
 struct flow_block_cb {
@@ -626,6 +629,7 @@ struct flow_block_cb {
 	void			(*release)(void *cb_priv);
 	struct flow_block_indr	indr;
 	unsigned int		refcnt;
+	bool			bound;
 };
 
 struct flow_block_cb *flow_block_cb_alloc(flow_setup_cb_t *cb,
@@ -640,6 +644,8 @@ struct flow_block_cb *flow_indr_block_cb_alloc(flow_setup_cb_t *cb,
 					       void *indr_cb_priv,
 					       void (*cleanup)(struct flow_block_cb *block_cb));
 void flow_block_cb_free(struct flow_block_cb *block_cb);
+bool flow_indr_block_cb_unlink(struct flow_block_cb *block_cb);
+int flow_indr_dev_remove(void *data, struct net_device *dev, struct Qdisc *sch);
 
 struct flow_block_cb *flow_block_cb_lookup(struct flow_block *block,
 					   flow_setup_cb_t *cb, void *cb_ident);

@@ -266,6 +266,9 @@ struct flow_block_cb *flow_block_cb_alloc(flow_setup_cb_t *cb,
 	if (!block_cb)
 		return ERR_PTR(-ENOMEM);
 
+	INIT_LIST_HEAD(&block_cb->driver_list);
+	INIT_LIST_HEAD(&block_cb->indr.list);
+
 	block_cb->cb = cb;
 	block_cb->cb_ident = cb_ident;
 	block_cb->cb_priv = cb_priv;
@@ -465,8 +468,10 @@ static void __flow_block_indr_cleanup(void (*release)(void *cb_priv),
 
 	list_for_each_entry_safe(this, next, &flow_block_indr_list, indr.list) {
 		if (this->release == release &&
-		    this->indr.cb_priv == cb_priv)
+		    this->indr.cb_priv == cb_priv) {
 			list_move(&this->indr.list, cleanup_list);
+			this->indr.claimed = true;
+		}
 	}
 }
 
@@ -523,6 +528,7 @@ static void flow_block_indr_init(struct flow_block_cb *flow_block,
 	flow_block->indr.dev = dev;
 	flow_block->indr.sch = sch;
 	flow_block->indr.cleanup = cleanup;
+	flow_block->indr.unlocked = bo->unlocked_driver_cb;
 }
 
 struct flow_block_cb *flow_indr_block_cb_alloc(flow_setup_cb_t *cb,
@@ -586,19 +592,56 @@ static int indir_dev_add(void *data, struct net_device *dev, struct Qdisc *sch,
 	return 0;
 }
 
-static int indir_dev_remove(void *data)
+static int indir_dev_remove(void *data, struct net_device *dev,
+			    struct Qdisc *sch)
 {
-	struct flow_indir_dev_info *info;
+	struct flow_indir_dev_info *cur;
 
-	info = find_indir_dev(data);
-	if (!info)
-		return -ENOENT;
+	/* A record is made once per block, by the first indirect binder; match
+	 * dev and sch too, or a later binder's failure removes it.
+	 */
+	list_for_each_entry(cur, &flow_indir_dev_list, list) {
+		if (cur->data != data || cur->dev != dev || cur->sch != sch)
+			continue;
+		list_del(&cur->list);
+		kfree(cur);
+		return 0;
+	}
 
-	list_del(&info->list);
-
-	kfree(info);
-	return 0;
+	return -ENOENT;
 }
+
+/* Drop the record of a failed indirect bind so a later provider
+ * registration cannot replay it.
+ */
+int flow_indr_dev_remove(void *data, struct net_device *dev, struct Qdisc *sch)
+{
+	int err;
+
+	mutex_lock(&flow_indr_block_lock);
+	err = indir_dev_remove(data, dev, sch);
+	mutex_unlock(&flow_indr_block_lock);
+
+	return err;
+}
+EXPORT_SYMBOL(flow_indr_dev_remove);
+
+/* True when the caller still owns the callback; false once a concurrent
+ * unregister has claimed it and owns the free.
+ */
+bool flow_indr_block_cb_unlink(struct flow_block_cb *block_cb)
+{
+	bool ours;
+
+	mutex_lock(&flow_indr_block_lock);
+	ours = !block_cb->indr.claimed;
+	if (ours)
+		list_del_init(&block_cb->indr.list);
+	mutex_unlock(&flow_indr_block_lock);
+
+	return ours;
+}
+EXPORT_SYMBOL(flow_indr_block_cb_unlink);
 
 int flow_indr_dev_setup_offload(struct net_device *dev,	struct Qdisc *sch,
 				enum tc_setup_type type, void *data,
@@ -614,7 +657,7 @@ int flow_indr_dev_setup_offload(struct net_device *dev,	struct Qdisc *sch,
 		if (bo->command == FLOW_BLOCK_BIND)
 			indir_dev_add(data, dev, sch, type, cleanup, bo);
 		else if (bo->command == FLOW_BLOCK_UNBIND)
-			indir_dev_remove(data);
+			indir_dev_remove(data, dev, sch);
 	}
 
 	list_for_each_entry(this, &flow_block_indr_dev_list, list) {
