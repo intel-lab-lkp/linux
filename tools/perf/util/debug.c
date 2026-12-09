@@ -50,6 +50,7 @@ int debug_data_convert;
 static FILE *_debug_file;
 static bool debug_display_time;
 int debug_type_profile;
+int debug_dtype_cache;
 
 FILE *debug_file(void)
 {
@@ -241,6 +242,7 @@ static struct sublevel_option debug_opts[] = {
 	{ .name = "perf-event-open",	.value_ptr = &debug_peo_args },
 	{ .name = "kmaps",		.value_ptr = &debug_kmaps },
 	{ .name = "type-profile",	.value_ptr = &debug_type_profile },
+	{ .name = "dtype-cache",	.value_ptr = &debug_dtype_cache },
 	{ .name = NULL, }
 };
 
@@ -281,6 +283,7 @@ int perf_quiet_option(void)
 	debug_peo_args = 0;
 	debug_kmaps = 0;
 	debug_type_profile = 0;
+	debug_dtype_cache = 0;
 
 	return 0;
 }

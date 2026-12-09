@@ -65,6 +65,14 @@ OPTIONS
                              return value
           kmaps            - Print kernel and module maps (perf script
                              and perf report without browser)
+          dtype-cache      - Data type cache utilization summary (lookups,
+                             hits, replays, entry counts) at session end,
+                             written to the debug file, stderr by default.
+                             =2 also prints one line per lookup, with the
+                             (dso, ip) key and the reused entry, plus an
+                             alias line when the instruction key differs
+                             from the sample ip.  Meant for --stdio or
+                             --debug-file, it would flood the TUI.
 
 --debug-file::
 	Write debug output to a specified file.

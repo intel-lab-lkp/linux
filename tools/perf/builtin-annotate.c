@@ -993,6 +993,12 @@ int cmd_annotate(int argc, const char **argv)
 
 out_delete:
 	/*
+	 * --debug dtype-cache summarizes here: the teardown below is skipped
+	 * in non-debug builds, and the summary is the point of the option.
+	 * A second call from perf_session__delete() finds no lookup to report.
+	 */
+	dtype_cache__delete();
+	/*
 	 * Speed up the exit process by only deleting for debug builds. For
 	 * large files this can save time.
 	 */
