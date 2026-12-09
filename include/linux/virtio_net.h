@@ -2,6 +2,7 @@
 #ifndef _LINUX_VIRTIO_NET_H
 #define _LINUX_VIRTIO_NET_H
 
+#include <linux/if_tunnel.h>
 #include <linux/if_vlan.h>
 #include <linux/ip.h>
 #include <linux/ipv6.h>
@@ -309,11 +310,132 @@ virtio_net_csum_partial_ok_at_offset(struct sk_buff *skb, u8 hdr_gso_type,
 	}
 }
 
+/* Skip an inner Ethernet header and its VLAN tags at *@off. */
+static inline bool virtio_net_skip_teb(struct sk_buff *skb, unsigned int *off,
+				       __be16 *proto)
+{
+	int depth;
+
+	if (!pskb_may_pull(skb, *off + ETH_HLEN))
+		return false;
+	*proto = ((const struct ethhdr *)(skb->data + *off))->h_proto;
+	*off += ETH_HLEN;
+	for (depth = 0; eth_type_vlan(*proto); depth++) {
+		const struct vlan_hdr *vh;
+
+		if (depth == VLAN_MAX_DEPTH ||
+		    !pskb_may_pull(skb, *off + VLAN_HLEN))
+			return false;
+		vh = (const void *)(skb->data + *off);
+		*proto = vh->h_vlan_encapsulated_proto;
+		*off += VLAN_HLEN;
+	}
+	return true;
+}
+
+/* Where does the tunnel header behind the UDP header at @th put the
+ * inner network header?  Only the IANA ports of VXLAN and GENEVE are
+ * known.  Returns 1 with *@off and *@proto set, 0 for another port,
+ * -EINVAL if the tunnel header is truncated or malformed.
+ */
+static inline int virtio_net_udp_tnl_inner(struct sk_buff *skb,
+					   unsigned int th, unsigned int *off,
+					   __be16 *proto)
+{
+	const struct udphdr *uh;
+
+	*off = th + sizeof(*uh);
+	if (!pskb_may_pull(skb, *off))
+		return -EINVAL;
+	uh = (const void *)(skb->data + th);
+
+	switch (ntohs(uh->dest)) {
+	case IANA_VXLAN_UDP_PORT: {
+		const struct vxlanhdr *vxh;
+
+		if (!pskb_may_pull(skb, *off + sizeof(*vxh)))
+			return -EINVAL;
+		vxh = (const void *)(skb->data + *off);
+		/* RFC 7348 5: the I flag is set for a valid VNI. */
+		if (!(vxh->vx_flags & VXLAN_HF_VNI))
+			return -EINVAL;
+		*off += sizeof(*vxh);
+		*proto = htons(ETH_P_TEB);
+		break;
+	}
+	case GENEVE_UDP_PORT: {
+		const struct genevehdr *gnvh;
+
+		if (!pskb_may_pull(skb, *off + sizeof(*gnvh)))
+			return -EINVAL;
+		gnvh = (const void *)(skb->data + *off);
+		/* RFC 8926 3.4: version 0; opt_len counts 4-byte words. */
+		if (gnvh->ver != 0)
+			return -EINVAL;
+		*off += sizeof(*gnvh) + gnvh->opt_len * 4;
+		*proto = gnvh->proto_type;
+		break;
+	}
+	default:
+		return 0;
+	}
+
+	if (*proto == htons(ETH_P_TEB) && !virtio_net_skip_teb(skb, off, proto))
+		return -EINVAL;
+	return 1;
+}
+
+/* Where is the inner network header of an IPIP, IPv6-in-IP, GRE, or
+ * VXLAN or GENEVE (IANA port) packet whose transport header is at
+ * @th?  Each is worked out from the headers in the packet, not from
+ * anything the sender claims.
+ */
+static inline bool virtio_net_encap_inner(struct sk_buff *skb,
+					  unsigned int th, int ip_proto,
+					  unsigned int *off, __be16 *proto)
+{
+	const __be16 *greh;
+	__be16 flags;
+
+	switch (ip_proto) {
+	case IPPROTO_IPIP:
+		*off = th;
+		*proto = htons(ETH_P_IP);
+		return true;
+	case IPPROTO_IPV6:
+		*off = th;
+		*proto = htons(ETH_P_IPV6);
+		return true;
+	case IPPROTO_GRE:
+		if (!pskb_may_pull(skb, th + 4))
+			return false;
+		greh = (const void *)(skb->data + th);
+		flags = greh[0];
+		/* As gre_parse_header(): no routing, version 0
+		 * (RFC 2784 2.1); checksum, key and sequence number
+		 * (RFC 2890) are 4 bytes each.
+		 */
+		if (flags & (GRE_VERSION | GRE_ROUTING))
+			return false;
+		*proto = greh[1];
+		*off = th + 4 + (flags & GRE_CSUM ? 4 : 0) +
+		       (flags & GRE_KEY ? 4 : 0) + (flags & GRE_SEQ ? 4 : 0);
+		if (*proto == htons(ETH_P_TEB))
+			return virtio_net_skip_teb(skb, off, proto);
+		return true;
+	case IPPROTO_UDP:
+		return virtio_net_udp_tnl_inner(skb, th, off, proto) > 0;
+	default:
+		return false;
+	}
+}
+
 static inline bool
 virtio_net_csum_partial_ok(struct sk_buff *skb, bool has_eth,
 			   u8 hdr_gso_type)
 {
-	int nhoff;
+	unsigned int thoff, inner;
+	int nhoff, ip_proto;
 	__be16 proto;
 
 	if (!virtio_net_l3_start(skb, has_eth, &nhoff, &proto))
@@ -327,7 +449,22 @@ virtio_net_csum_partial_ok(struct sk_buff *skb, bool has_eth,
 	    !virtio_net_nsh_l3_start(skb, &nhoff, &proto))
 		return false;
 
-	return virtio_net_csum_partial_ok_at_offset(skb, hdr_gso_type, nhoff,
+	if (virtio_net_csum_partial_ok_at_offset(skb, hdr_gso_type, nhoff,
+						 proto))
+		return true;
+
+	/* A guest without tunnel offload, but with NETIF_F_HW_CSUM, leaves
+	 * the inner checksum of IPIP, GRE or UDP tunnel packets partial:
+	 * csum_start is at the inner transport header, behind the outer
+	 * one.  That is not a mismatch, so look one encapsulation deep.
+	 * Not for GSO, where segmentation would need the tunnel GSO type.
+	 */
+	if ((hdr_gso_type & ~VIRTIO_NET_HDR_GSO_ECN) != VIRTIO_NET_HDR_GSO_NONE ||
+	    !virtio_net_l4_start(skb, nhoff, proto, &thoff, &ip_proto) ||
+	    !virtio_net_encap_inner(skb, thoff, ip_proto, &inner, &proto))
+		return false;
+
+	return virtio_net_csum_partial_ok_at_offset(skb, hdr_gso_type, inner,
 						   proto);
 }
 
@@ -749,64 +886,13 @@ static inline bool
 virtio_net_tnl_inner_nh_ok(struct sk_buff *skb, unsigned int outer_th,
 			   unsigned int inner_nh, __be16 inner_proto)
 {
-	const struct udphdr *uh;
 	unsigned int off;
 	__be16 proto;
-	int depth;
+	int ret;
 
-	off = outer_th + sizeof(*uh);
-	if (!pskb_may_pull(skb, off))
-		return false;
-	uh = (const void *)(skb->data + outer_th);
-
-	switch (ntohs(uh->dest)) {
-	case IANA_VXLAN_UDP_PORT: {
-		const struct vxlanhdr *vxh;
-
-		if (!pskb_may_pull(skb, off + sizeof(*vxh)))
-			return false;
-		vxh = (const void *)(skb->data + off);
-		/* RFC 7348 5: the I flag is set for a valid VNI. */
-		if (!(vxh->vx_flags & VXLAN_HF_VNI))
-			return false;
-		off += sizeof(*vxh);
-		proto = htons(ETH_P_TEB);
-		break;
-	}
-	case GENEVE_UDP_PORT: {
-		const struct genevehdr *gnvh;
-
-		if (!pskb_may_pull(skb, off + sizeof(*gnvh)))
-			return false;
-		gnvh = (const void *)(skb->data + off);
-		/* RFC 8926 3.4: version 0; opt_len counts 4-byte words. */
-		if (gnvh->ver != 0)
-			return false;
-		off += sizeof(*gnvh) + gnvh->opt_len * 4;
-		proto = gnvh->proto_type;
-		break;
-	}
-	default:
-		return true;
-	}
-
-	if (proto == htons(ETH_P_TEB)) {
-		if (!pskb_may_pull(skb, off + ETH_HLEN))
-			return false;
-		proto = ((const struct ethhdr *)(skb->data + off))->h_proto;
-		off += ETH_HLEN;
-		for (depth = 0; eth_type_vlan(proto); depth++) {
-			const struct vlan_hdr *vh;
-
-			if (depth == VLAN_MAX_DEPTH ||
-			    !pskb_may_pull(skb, off + VLAN_HLEN))
-				return false;
-			vh = (const void *)(skb->data + off);
-			proto = vh->h_vlan_encapsulated_proto;
-			off += VLAN_HLEN;
-		}
-	}
-
+	ret = virtio_net_udp_tnl_inner(skb, outer_th, &off, &proto);
+	if (ret <= 0)
+		return !ret;
 	return off == inner_nh && proto == inner_proto;
 }
 
