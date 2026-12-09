@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 #include <linux/dim.h>
+#include <net/netdev_lock.h>
 
 #include "common.h"
 #include "netlink.h"
@@ -464,7 +465,7 @@ static int ethnl_update_profile(struct net_device *dev,
 	if (!*dst)
 		return -EOPNOTSUPP;
 
-	old_profile = rtnl_dereference(*dst);
+	old_profile = netdev_ops_lock_dereference(*dst, dev);
 	len = NET_DIM_PARAMS_NUM_PROFILES * sizeof(*old_profile);
 	new_profile = kmemdup(old_profile, len, GFP_KERNEL);
 	if (!new_profile)

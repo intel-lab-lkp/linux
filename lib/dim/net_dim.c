@@ -4,7 +4,7 @@
  */
 
 #include <linux/dim.h>
-#include <linux/rtnetlink.h>
+#include <net/netdev_lock.h>
 
 /*
  * Net DIM profiles:
@@ -145,7 +145,7 @@ free_moder:
 }
 EXPORT_SYMBOL(net_dim_init_irq_moder);
 
-/* RTNL lock is held. */
+/* RTNL lock, or the instance lock for ops locked devices, is held. */
 void net_dim_free_irq_moder(struct net_device *dev)
 {
 	struct dim_cq_moder *rxp, *txp;
@@ -153,8 +153,8 @@ void net_dim_free_irq_moder(struct net_device *dev)
 	if (!dev->irq_moder)
 		return;
 
-	rxp = rtnl_dereference(dev->irq_moder->rx_profile);
-	txp = rtnl_dereference(dev->irq_moder->tx_profile);
+	rxp = netdev_ops_lock_dereference(dev->irq_moder->rx_profile, dev);
+	txp = netdev_ops_lock_dereference(dev->irq_moder->tx_profile, dev);
 
 	rcu_assign_pointer(dev->irq_moder->rx_profile, NULL);
 	rcu_assign_pointer(dev->irq_moder->tx_profile, NULL);
