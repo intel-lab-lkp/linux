@@ -661,12 +661,54 @@ static long madvise_pageout(struct madvise_behavior *madv_behavior)
 	return 0;
 }
 
+/*
+ * madvise_free_clear_dirty_nolock() - Clear the dirty flag of an exclusive
+ * anonymous folio without the folio lock.
+ * @folio: The folio
+ * @nr_mappings: The number of mappings of the folio under the page table lock
+ *
+ * The page table lock covering every mapping of the folio must be held.
+ * Reclaim may add the folio to the swap cache and then mark it dirty, so check
+ * the swap cache again after clearing the flag.
+ *
+ * Return: true if the flag was cleared, false if the folio lock is needed.
+ */
+static bool madvise_free_clear_dirty_nolock(struct folio *folio,
+		int nr_mappings)
+{
+	struct page *page = folio_page(folio, 0);
+	int i;
+
+	if (!folio_test_anon(folio) || folio_test_swapcache(folio))
+		return false;
+
+	/* KSM and forked folios are never exclusive */
+	for (i = 0; i < nr_mappings; i++) {
+		if (!PageAnonExclusive(page + i))
+			return false;
+	}
+
+	folio_clear_dirty(folio);
+	if (unlikely(folio_test_swapcache(folio))) {
+		folio_set_dirty(folio);
+		return false;
+	}
+
+	return true;
+}
+
 bool madvise_free_try_prepare_folio(struct folio *folio, int nr_mappings)
 {
 	if (!folio_test_swapcache(folio) && !folio_test_dirty(folio))
 		return true;
 
-	if (folio_mapcount(folio) != nr_mappings || !folio_trylock(folio))
+	if (folio_mapcount(folio) != nr_mappings)
+		return false;
+
+	if (madvise_free_clear_dirty_nolock(folio, nr_mappings))
+		return true;
+
+	if (!folio_trylock(folio))
 		return false;
 
 	/*
