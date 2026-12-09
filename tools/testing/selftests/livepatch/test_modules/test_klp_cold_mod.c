@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-2.0
+// Copyright (c) 2026 Meta Platforms, Inc. and affiliates.
+
+#define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
+
+#include <linux/module.h>
+#include <linux/kernel.h>
+#include <linux/completion.h>
+#include <linux/delay.h>
+#include <linux/workqueue.h>
+
+/* load/run-time control from sysfs writer  */
+static bool block_transition;
+module_param(block_transition, bool, 0644);
+MODULE_PARM_DESC(block_transition, "block_transition (default=false)");
+
+static void test_klp_cold_work_func(struct work_struct *work);
+static DECLARE_WORK(work, test_klp_cold_work_func);
+static DECLARE_COMPLETION(test_klp_cold_started);
+
+/*
+ * Because this function is __cold, GCC moves the block that calls it out
+ * of test_klp_cold_func() and into test_klp_cold_func.cold, which
+ * test_klp_cold_func() enters with a jump.  While the worker sleeps here,
+ * its return address points into test_klp_cold_func.cold only.
+ */
+static noinline __cold void test_klp_cold_wait(bool *block,
+					       struct completion *started)
+{
+	pr_info("%s enter\n", __func__);
+	complete(started);
+
+	while (READ_ONCE(*block))
+		msleep(20);
+
+	pr_info("%s exit\n", __func__);
+}
+
+/*
+ * test_klp_cold_patch replaces this function.  __noclone stops GCC from
+ * cloning it for the constant arguments, which would rename it to
+ * test_klp_cold_func.constprop.0.  "return 1" keeps the call above from
+ * becoming a tail call.
+ */
+static noinline __noclone int test_klp_cold_func(bool *block,
+						 struct completion *started)
+{
+	if (READ_ONCE(*block)) {
+		test_klp_cold_wait(block, started);
+		return 1;
+	}
+
+	return 0;
+}
+
+static void test_klp_cold_work_func(struct work_struct *work)
+{
+	/* Don't leave init waiting if block_transition was cleared already. */
+	if (!test_klp_cold_func(&block_transition, &test_klp_cold_started))
+		complete(&test_klp_cold_started);
+}
+
+static int test_klp_cold_mod_init(void)
+{
+	pr_info("%s\n", __func__);
+
+	if (READ_ONCE(block_transition)) {
+		schedule_work(&work);
+		/* Return once the worker is in the .cold part. */
+		wait_for_completion(&test_klp_cold_started);
+	}
+
+	return 0;
+}
+
+static void test_klp_cold_mod_exit(void)
+{
+	WRITE_ONCE(block_transition, false);
+	flush_work(&work);
+	pr_info("%s\n", __func__);
+}
+
+module_init(test_klp_cold_mod_init);
+module_exit(test_klp_cold_mod_exit);
+MODULE_LICENSE("GPL");
+MODULE_AUTHOR("Song Liu <song@kernel.org>");
+MODULE_DESCRIPTION("Livepatch test: target function with a .cold part");

@@ -15,6 +15,9 @@ Config
 
 Set CONFIG_LIVEPATCH=y option and it's prerequisites.
 
+test-cold.sh needs the test modules to be built for x86_64 with GCC 14 or
+newer, and is skipped otherwise.
+
 
 Building the tests
 ------------------
