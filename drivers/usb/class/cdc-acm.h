@@ -80,13 +80,13 @@ struct acm {
 	struct mutex mutex;
 	bool disconnected;
 	unsigned long flags;
-#		define EVENT_TTY_WAKEUP	0
-#		define EVENT_RX_STALL	1
-#		define ACM_THROTTLED	2
-#		define ACM_ERROR_DELAY	3
+#		define EVENT_RX_STALL	0
+#		define ACM_THROTTLED	1
+#		define ACM_ERROR_DELAY	2
 	unsigned long urbs_in_error_delay;		/* these need to be restarted after a delay */
 	struct usb_cdc_line_coding line;		/* bits, stop, parity */
-	struct delayed_work dwork;		        /* work queue entry for various purposes */
+	struct work_struct wakeup_work;			/* work queue entry for tty wakeups */
+	struct delayed_work dwork;			/* work queue entry for error recovery */
 	unsigned int ctrlin;				/* input control lines (DCD, DSR, RI, break, overruns) */
 	unsigned int ctrlout;				/* output control lines (DTR, RTS) */
 	struct async_icount iocount;			/* counters for control line changes */
