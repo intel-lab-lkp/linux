@@ -526,6 +526,7 @@ struct skbuf_dma_descriptor {
  * @stopping:   Set when we are about to stop the device: makes @dma_err_task
  *              a no-op (legacy DMA path) and fences RX descriptor
  *              resubmission in axienet_dma_rx_cb() (dmaengine path).
+ * @datapath_up: Set while the resources allocated by ndo_open are live.
  * @tx_irq:	Axidma TX IRQ number
  * @rx_irq:	Axidma RX IRQ number
  * @eth_irq:	Ethernet core IRQ number
@@ -607,6 +608,7 @@ struct axienet_local {
 
 	struct work_struct dma_err_task;
 	bool stopping;
+	bool datapath_up;
 
 	int tx_irq;
 	int rx_irq;

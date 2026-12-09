@@ -1774,6 +1774,8 @@ static int axienet_open(struct net_device *ndev)
 			goto err_phy;
 	}
 
+	lp->datapath_up = true;
+
 	return 0;
 
 err_free_eth_irq:
@@ -1809,6 +1811,17 @@ static int axienet_stop(struct net_device *ndev)
 {
 	struct axienet_local *lp = netdev_priv(ndev);
 	int i;
+
+	/* When axienet_open() fails on resume, the device is still IFF_UP and
+	 * axienet_resume() closes it through dev_close(), which lands here.
+	 * Open has already unwound everything, so there is nothing to tear
+	 * down: doing it again would stop a phylink that is not connected and
+	 * free interrupts and DMA resources that no longer exist.
+	 */
+	if (!lp->datapath_up)
+		return 0;
+
+	lp->datapath_up = false;
 
 	if (!lp->use_dmaengine) {
 		WRITE_ONCE(lp->stopping, true);
@@ -3285,17 +3298,26 @@ static int axienet_suspend(struct device *dev)
 static int axienet_resume(struct device *dev)
 {
 	struct net_device *ndev = dev_get_drvdata(dev);
+	int ret;
 
 	if (!netif_running(ndev))
 		return 0;
 
 	rtnl_lock();
-	axienet_open(ndev);
+	ret = axienet_open(ndev);
+	if (ret) {
+		netdev_err(ndev, "failed to reopen device on resume: %d\n", ret);
+		/* Drop IFF_UP before reattaching, so that the interface can be
+		 * brought up again once whatever made open fail is resolved.
+		 * Reattaching while still up would also let the stack transmit
+		 * on the datapath open has already torn down.
+		 */
+		dev_close(ndev);
+	}
+	netif_device_attach(ndev);
 	rtnl_unlock();
 
-	netif_device_attach(ndev);
-
-	return 0;
+	return ret;
 }
 
 static DEFINE_SIMPLE_DEV_PM_OPS(axienet_pm_ops,
