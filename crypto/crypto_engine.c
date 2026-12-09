@@ -38,6 +38,7 @@ static void crypto_finalize_request(struct crypto_engine *engine,
 				    struct crypto_async_request *req, int err)
 {
 	unsigned long flags;
+	bool idle = false;
 
 	/*
 	 * If hardware cannot enqueue more requests
@@ -55,7 +56,17 @@ static void crypto_finalize_request(struct crypto_engine *engine,
 	lockdep_assert_in_softirq();
 	crypto_request_complete(req, err);
 
-	kthread_queue_work(engine->kworker, &engine->pump_requests);
+	if (!engine->retry_support) {
+		spin_lock_irqsave(&engine->queue_lock, flags);
+		/* Nothing to start: go idle here instead of waking the pump for it */
+		idle = !engine->cur_req && !crypto_queue_len(&engine->queue);
+		if (idle)
+			engine->busy = false;
+		spin_unlock_irqrestore(&engine->queue_lock, flags);
+	}
+
+	if (!idle)
+		kthread_queue_work(engine->kworker, &engine->pump_requests);
 }
 
 /**
