@@ -460,6 +460,7 @@ static void ice_devlink_reinit_down(struct ice_pf *pf)
 	ice_vsi_decfg(ice_get_main_vsi(pf));
 	rtnl_unlock();
 	ice_deinit_pf(pf);
+	ice_put_shared_profs(&pf->hw);
 	ice_deinit_hw(&pf->hw);
 	ice_deinit_dev(pf);
 }
@@ -1326,6 +1327,7 @@ unroll_pf_init:
 unroll_dev_init:
 	need_dev_deinit = true;
 unroll_hw_init:
+	ice_put_shared_profs(&pf->hw);
 	ice_deinit_hw(&pf->hw);
 	if (need_dev_deinit)
 		ice_deinit_dev(pf);

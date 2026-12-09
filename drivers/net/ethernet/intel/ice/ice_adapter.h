@@ -100,6 +100,9 @@ struct ice_phc {
  * @ctrl_pf_lock: Protect control PF lifetime for sleepable users
  * @ctrl_pf: Control PF of the adapter
  * @ports: Ports list
+ * @rss_prof_lock: Mutex protecting @rss_profs
+ * @rss_profs: RSS hash profile IDs shared by the PFs, see ice_flex_pipe.c
+ * @rss_prof_share: The PFs may share RSS hash profile IDs
  */
 struct ice_adapter {
 	struct devlink *devlink;
@@ -121,6 +124,10 @@ struct ice_adapter {
 	struct rw_semaphore ctrl_pf_lock;
 	struct ice_pf __rcu *ctrl_pf;
 	struct ice_port_list ports;
+	/* For access to the list of shared RSS hash profiles */
+	struct mutex rss_prof_lock;
+	struct list_head rss_profs;
+	bool rss_prof_share;
 };
 
 struct ice_adapter *ice_adapter_get(struct pci_dev *pdev);
