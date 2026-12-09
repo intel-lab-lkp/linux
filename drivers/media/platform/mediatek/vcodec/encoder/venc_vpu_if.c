@@ -66,15 +66,26 @@ static void vpu_enc_ipi_handler(void *data, unsigned int len, void *priv)
 	const struct venc_vpu_ipi_msg_common *msg = data;
 	struct venc_vpu_inst *vpu;
 
+	if (!priv || !data || len < sizeof(*msg)) {
+		pr_err(MTK_DBG_V4L2_STR "invalid encoder IPI message (len=%u)", len);
+		return;
+	}
+
 	enc_dev = (struct mtk_vcodec_enc_dev *)priv;
 	vpu = (struct venc_vpu_inst *)(unsigned long)msg->venc_inst;
-	if (!priv || !vpu) {
-		pr_err(MTK_DBG_V4L2_STR "venc_inst is NULL, did the SCP hang or crash?");
+	if (!vpu) {
+		mtk_v4l2_err(enc_dev->plat_dev,
+			     "venc_inst is NULL, did the SCP hang or crash?");
+		return;
+	}
+
+	if (!vpu_enc_check_ap_inst(enc_dev, vpu)) {
+		mtk_v4l2_err(enc_dev->plat_dev, "invalid venc_inst %p", vpu);
 		return;
 	}
 
 	mtk_venc_debug(vpu->ctx, "msg_id %x inst %p status %d", msg->msg_id, vpu, msg->status);
-	if (!vpu_enc_check_ap_inst(enc_dev, vpu) || msg->msg_id < VPU_IPIMSG_ENC_INIT_DONE ||
+	if (msg->msg_id < VPU_IPIMSG_ENC_INIT_DONE ||
 	    msg->msg_id > VPU_IPIMSG_ENC_DEINIT_DONE) {
 		mtk_v4l2_venc_err(vpu->ctx, "venc msg id not correctly => 0x%x", msg->msg_id);
 		vpu->failure = -EINVAL;
