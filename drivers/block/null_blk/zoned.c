@@ -132,6 +132,9 @@ int null_init_zoned_dev(struct nullb_device *dev,
 	}
 	dev->need_zone_res_mgmt = dev->zone_max_active || dev->zone_max_open;
 	dev->imp_close_zone_no = dev->zone_nr_conv;
+	dev->nr_zones_imp_open = 0;
+	dev->nr_zones_exp_open = 0;
+	dev->nr_zones_closed = 0;
 
 	for (i = 0; i <  dev->zone_nr_conv; i++) {
 		zone = &dev->zones[i];
