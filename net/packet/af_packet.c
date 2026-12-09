@@ -2778,6 +2778,48 @@ static int tpacket_parse_header(struct packet_sock *po, void *frame,
 	return tp_len;
 }
 
+/* The device says how its frames start.  dev->type alone does not:
+ * TUNSETLINK can make an IFF_TUN device ARPHRD_ETHER while its frames
+ * still start with the L3 header, and such a device has no link layer
+ * header to create.  It can also make an IFF_TAP device something
+ * else, while the device still builds and parses Ethernet headers.
+ *
+ * A link layer header that is not Ethernet is the sender's to fill in
+ * and the device's to read: ipgre takes the protocol of the outer IP
+ * header from it, and for a short frame the network header is left on
+ * it.  What such a frame becomes cannot be told here, so its checksum
+ * metadata is not validated.
+ */
+static int packet_vnet_hdr_to_skb(struct sk_buff *skb,
+				  const struct virtio_net_hdr *vnet_hdr)
+{
+	const struct net_device *dev = skb->dev;
+	/* Neither RTNL nor RCU is held and team changes both on a live
+	 * device: read each once.
+	 */
+	const struct header_ops *ops = READ_ONCE(dev->header_ops);
+	unsigned short type = READ_ONCE(dev->type);
+	bool has_ll = ops && ops->create;
+	/* A bond or team over an IFF_TUN device gets Ethernet header_ops
+	 * and type, but the IFF_TUN hard_header_len of 0: no Ethernet
+	 * header is built, the frame is L3 from offset 0.
+	 */
+	bool has_eth = has_ll &&
+		       READ_ONCE(dev->hard_header_len) >= ETH_HLEN &&
+		       (type == ARPHRD_ETHER || type == ARPHRD_LOOPBACK ||
+			ops->parse_protocol == eth_header_parse_protocol);
+	/* Without header_ops, SOCK_RAW puts the network header at
+	 * hard_header_len while the frame is copied from offset 0, and
+	 * ppp and teql do not strip it: validate only where the network
+	 * header is the start of the frame.
+	 */
+	bool can_validate = has_eth ||
+			    (!has_ll && !skb_network_offset(skb));
+
+	return virtio_net_hdr_to_skb_checked(skb, vnet_hdr, can_validate,
+					     has_eth, vio_le());
+}
+
 static int tpacket_snd(struct packet_sock *po, struct msghdr *msg)
 {
 	struct sk_buff *skb = NULL;
@@ -2940,8 +2982,23 @@ tpacket_error:
 			}
 		}
 
+		/* Allocated before validation: from there until the frame
+		 * is queued the RCU read lock is held (see packet_snd()).
+		 */
+		uarg = kmalloc_obj(*uarg);
+		if (unlikely(!uarg)) {
+			if (likely(len_sum > 0))
+				err = len_sum;
+			else
+				err = -ENOMEM;
+			goto out_status;
+		}
+
+		rcu_read_lock();
 		if (has_vnet_hdr) {
-			if (virtio_net_hdr_to_skb(skb, &vnet_hdr, vio_le()) < 0) {
+			if (packet_vnet_hdr_to_skb(skb, &vnet_hdr) < 0) {
+				rcu_read_unlock();
+				kfree(uarg);
 				tp_len = -EINVAL;
 				goto tpacket_error;
 			}
@@ -2951,15 +3008,6 @@ tpacket_error:
 
 		if (has_vnet_hdr)
 			virtio_net_hdr_set_proto(skb, &vnet_hdr);
-
-		uarg = kmalloc_obj(*uarg);
-		if (unlikely(!uarg)) {
-			if (likely(len_sum > 0))
-				err = len_sum;
-			else
-				err = -ENOMEM;
-			goto out_status;
-		}
 		uarg->po = po;
 		uarg->ph = ph;
 		uarg->ubuf.ops = &tpacket_ubuf_ops;
@@ -2975,6 +3023,7 @@ tpacket_error:
 
 		status = TP_STATUS_SEND_REQUEST;
 		err = packet_xmit(po, skb);
+		rcu_read_unlock();
 		if (unlikely(err != 0)) {
 			if (err > 0)
 				err = net_xmit_errno(err);
@@ -3162,10 +3211,16 @@ static int packet_snd(struct socket *sock, struct msghdr *msg, size_t len)
 	if (unlikely(extra_len == 4))
 		skb->no_fcs = 1;
 
+	/* Validation decides from the device type: keep it until the
+	 * frame is queued (see team_dev_type_check_change()).
+	 */
+	rcu_read_lock();
 	if (vnet_hdr_sz) {
-		err = virtio_net_hdr_to_skb(skb, &vnet_hdr, vio_le());
-		if (err < 0)
+		err = packet_vnet_hdr_to_skb(skb, &vnet_hdr);
+		if (err < 0) {
+			rcu_read_unlock();
 			goto out_free;
+		}
 		len += vnet_hdr_sz;
 	}
 
@@ -3175,6 +3230,7 @@ static int packet_snd(struct socket *sock, struct msghdr *msg, size_t len)
 		virtio_net_hdr_set_proto(skb, &vnet_hdr);
 
 	err = packet_xmit(po, skb);
+	rcu_read_unlock();
 
 	if (unlikely(err != 0)) {
 		if (err > 0)
