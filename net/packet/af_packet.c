@@ -2794,8 +2794,8 @@ static int packet_vnet_hdr_to_skb(struct sk_buff *skb,
 				  const struct virtio_net_hdr *vnet_hdr)
 {
 	const struct net_device *dev = skb->dev;
-	/* Neither RTNL nor RCU is held and team changes both on a live
-	 * device: read each once.
+	/* RTNL is not held, and team changes these on a live device
+	 * (team_setup_by_port()): read each once.
 	 */
 	const struct header_ops *ops = READ_ONCE(dev->header_ops);
 	unsigned short type = READ_ONCE(dev->type);
