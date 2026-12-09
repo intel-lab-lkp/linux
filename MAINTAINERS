@@ -8656,6 +8656,11 @@ S:	Maintained
 F:	Documentation/devicetree/bindings/display/panel/raydium,rm69220.yaml
 F:	drivers/gpu/drm/panel/panel-raydium-rm69220.c
 
+DRM DRIVER FOR RENESAS R63350 PANELS
+M:	Devon Openheim <devopenm@proton.me>
+S:	Maintained
+F:	Documentation/devicetree/bindings/display/panel/renesas,r63350.yaml
+
 DRM DRIVER FOR SAMSUNG DB7430 PANELS
 M:	Linus Walleij <linusw@kernel.org>
 S:	Maintained

@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/display/panel/renesas,r63350.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Renesas R63350 based MIPI-DSI panels
+
+maintainers:
+  - Devon Openheim <devopenm@proton.me>
+
+description:
+  The Renesas R63350 is a MIPI-DSI LCD DDIC used in 1080p video-mode
+  panels, including the 5.2-inch Tianma panel in the Motorola Moto G5S
+  (whose exact Tianma module model number is undocumented).
+
+allOf:
+  - $ref: panel-common.yaml#
+
+properties:
+  compatible:
+    enum:
+      - motorola,montana-r63350-tianma
+
+  reg:
+    maxItems: 1
+
+  vddio-supply:
+    description: Regulator for the 1.8V I/O logic supply.
+
+  vsp-supply:
+    description: Regulator for the positive analog supply (AVDD).
+
+  vsn-supply:
+    description: Regulator for the negative analog supply (AVEE).
+
+required:
+  - compatible
+  - reg
+  - vddio-supply
+  - vsp-supply
+  - vsn-supply
+  - reset-gpios
+  - backlight
+  - port
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    dsi {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        panel@0 {
+            compatible = "motorola,montana-r63350-tianma";
+            reg = <0>;
+
+            vddio-supply = <&vddio_1v8>;
+            vsp-supply = <&lab>;
+            vsn-supply = <&ibb>;
+            reset-gpios = <&tlmm 60 GPIO_ACTIVE_LOW>;
+            backlight = <&pmi8950_wled>;
+
+            port {
+                panel_in: endpoint {
+                    remote-endpoint = <&mdss_dsi0_out>;
+                };
+            };
+        };
+    };
