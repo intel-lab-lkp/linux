@@ -2480,14 +2480,12 @@ static int match_file(const void *p, struct file *file, unsigned fd)
 	return file_has_perm(p, file, file_to_av(file)) ? fd + 1 : 0;
 }
 
-/* Derived from fs/exec.c:flush_old_files. */
-static inline void flush_unauthorized_files(const struct cred *cred,
-					    struct files_struct *files)
+/* Reset the controlling tty if the new task SID isn't authorized to use it. */
+static void flush_unauthorized_tty(const struct cred *cred)
 {
-	struct file *file, *devnull = NULL;
 	struct tty_struct *tty;
+	struct file *file;
 	int drop_tty = 0;
-	unsigned n;
 
 	tty = get_current_tty();
 	if (tty) {
@@ -2512,6 +2510,14 @@ static inline void flush_unauthorized_files(const struct cred *cred,
 	/* Reset controlling tty. */
 	if (drop_tty)
 		no_tty();
+}
+
+/* Derived from fs/exec.c:flush_old_files. */
+static inline void flush_unauthorized_files(const struct cred *cred,
+					    struct files_struct *files)
+{
+	struct file *devnull = NULL;
+	unsigned n;
 
 	/* Revalidate access to inherited open files. */
 	n = iterate_fd(files, 0, match_file, cred);
@@ -2532,6 +2538,20 @@ static inline void flush_unauthorized_files(const struct cred *cred,
 }
 
 /*
+ * Close files for which the new task SID is not authorized. Called before
+ * exec_update_lock is taken as closing files may block in the filesystem.
+ */
+static void selinux_bprm_revalidate_files(const struct linux_binprm *bprm)
+{
+	const struct cred_security_struct *new_crsec = selinux_cred(bprm->cred);
+
+	if (new_crsec->sid == new_crsec->osid)
+		return;
+
+	flush_unauthorized_files(bprm->cred, current->files);
+}
+
+/*
  * Prepare a process for imminent new credential changes due to exec
  */
 static void selinux_bprm_committing_creds(const struct linux_binprm *bprm)
@@ -2544,8 +2564,13 @@ static void selinux_bprm_committing_creds(const struct linux_binprm *bprm)
 	if (new_crsec->sid == new_crsec->osid)
 		return;
 
-	/* Close files for which the new task SID is not authorized. */
-	flush_unauthorized_files(bprm->cred, current->files);
+	/*
+	 * A session leader that loses its controlling tty hangs up its
+	 * foreground process group and so itself. That has to happen after
+	 * the signal handlers have been reset so the tty isn't revalidated
+	 * together with the inherited files.
+	 */
+	flush_unauthorized_tty(bprm->cred);
 
 	/* Always clear parent death signal on SID transitions. */
 	current->pdeath_signal = 0;
@@ -7695,6 +7720,7 @@ static struct security_hook_list selinux_hooks[] __ro_after_init = {
 	LSM_HOOK_INIT(netlink_send, selinux_netlink_send),
 
 	LSM_HOOK_INIT(bprm_creds_for_exec, selinux_bprm_creds_for_exec),
+	LSM_HOOK_INIT(bprm_revalidate_files, selinux_bprm_revalidate_files),
 	LSM_HOOK_INIT(bprm_committing_creds, selinux_bprm_committing_creds),
 	LSM_HOOK_INIT(bprm_committed_creds, selinux_bprm_committed_creds),
 
