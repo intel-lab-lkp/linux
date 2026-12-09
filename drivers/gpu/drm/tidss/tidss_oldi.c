@@ -431,6 +431,9 @@ static int get_oldi_mode(struct device_node *oldi_tx, int *companion_instance)
 
 static int get_parent_dss_vp(struct device_node *oldi_tx, u32 *parent_vp)
 {
+	u32 vp;
+	int ret;
+
 	struct device_node *ep __free(device_node) =
 		of_graph_get_endpoint_by_regs(oldi_tx, OLDI_INPUT_PORT, -1);
 	if (!ep)
@@ -441,7 +444,14 @@ static int get_parent_dss_vp(struct device_node *oldi_tx, u32 *parent_vp)
 	if (!dss_port)
 		return -ENODEV;
 
-	return of_property_read_u32(dss_port, "reg", parent_vp);
+	ret = of_property_read_u32(dss_port, "reg", &vp);
+	if (ret)
+		return ret;
+
+	if (parent_vp)
+		*parent_vp = vp;
+
+	return 0;
 }
 
 void tidss_oldi_deinit(struct tidss_device *tidss)
@@ -467,19 +477,8 @@ static int tidss_oldi_init_one(struct tidss_device *tidss,
 	int ret;
 
 	ret = get_parent_dss_vp(oldi_tx, &parent_vp);
-	if (ret) {
-		if (ret == -ENODEV) {
-			/*
-			 * ENODEV means that this particular OLDI node
-			 * is not connected with the DSS, which is not
-			 * a harmful case. There could be another OLDI
-			 * which may still be connected.
-			 * Continue to search for that.
-			 */
-			return 0;
-		}
+	if (ret)
 		return ret;
-	}
 
 	ret = of_property_read_u32(oldi_tx, "reg", &oldi_instance);
 	if (ret)
@@ -611,7 +610,13 @@ int tidss_oldi_init(struct tidss_device *tidss)
 		return 0;
 
 	for_each_available_child_of_node_scoped(oldi_parent, child) {
-		ret = tidss_oldi_init_one(tidss, child);
+		/* Skip the OLDI TXes that do not connect to the DSS */
+		ret = get_parent_dss_vp(child, NULL);
+		if (ret == -ENODEV)
+			continue;
+
+		if (!ret)
+			ret = tidss_oldi_init_one(tidss, child);
 		if (ret) {
 			tidss_oldi_deinit(tidss);
 			return ret;
