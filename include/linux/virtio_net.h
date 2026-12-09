@@ -5,6 +5,7 @@
 #include <linux/if_vlan.h>
 #include <linux/ip.h>
 #include <linux/ipv6.h>
+#include <linux/jump_label.h>
 #include <linux/netdevice.h>
 #include <linux/seg6.h>
 #include <linux/udp.h>
@@ -87,6 +88,30 @@ static inline struct iphdr *virtio_net_ip4_parse(struct sk_buff *skb,
 		return NULL;
 
 	return (struct iphdr *)(skb->data + nhoff);
+}
+
+/* Defined in net/core/dev.c, enabled while any network namespace
+ * has net.core.virtio_net_hdr_validate set to 0.
+ */
+DECLARE_STATIC_KEY_FALSE(virtio_net_hdr_validate_disabled_key);
+
+static inline bool virtio_net_hdr_validate_disabled(struct sk_buff *skb)
+{
+	const struct net *net;
+	bool disabled;
+
+	if (!static_branch_unlikely(&virtio_net_hdr_validate_disabled_key))
+		return false;
+
+	/* Not every caller is in an RCU section, and the device can
+	 * change netns while tun_get_user() or packet_snd() run.
+	 */
+	rcu_read_lock();
+	net = dev_net_rcu(skb->dev);
+	disabled = !READ_ONCE(net->core.sysctl_virtio_net_hdr_validate);
+	rcu_read_unlock();
+
+	return disabled;
 }
 
 /* Where does the L3 header start, and what protocol is it?
@@ -448,7 +473,12 @@ virtio_net_hdr_to_skb_checked(struct sk_buff *skb,
 		return ret;
 
 	old_protocol = skb->protocol;
+	/* Failsafe: a namespace opted out of the validation, trust the
+	 * checksum metadata as before.  Checked here, once per packet, and
+	 * in virtio_net_hdr_tnl_to_skb(); the helpers below do not.
+	 */
 	if (likely(skb->ip_summed != CHECKSUM_PARTIAL ||
+		   virtio_net_hdr_validate_disabled(skb) ||
 		   (can_validate &&
 		    virtio_net_csum_partial_ok(skb, has_eth, hdr->gso_type))))
 		return 0;
@@ -836,7 +866,8 @@ virtio_net_hdr_tnl_to_skb(struct sk_buff *skb,
 	inner_proto = inner_isv6 ? htons(ETH_P_IPV6) : htons(ETH_P_IP);
 
 	/* NEEDS_CSUM is set, so this is CHECKSUM_PARTIAL. */
-	if (unlikely(!virtio_net_csum_partial_ok_at_offset(skb, gso_inner_type,
+	if (unlikely(!virtio_net_hdr_validate_disabled(skb) &&
+		     !virtio_net_csum_partial_ok_at_offset(skb, gso_inner_type,
 							   inner_nh,
 							   inner_proto))) {
 		/* __virtio_net_hdr_to_skb set the transport header to
