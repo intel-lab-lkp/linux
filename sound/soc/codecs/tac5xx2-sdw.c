@@ -143,6 +143,7 @@ struct tac5xx2_prv {
 	struct sdca_function_data *hid_func_data;
 	enum sdw_slave_status status;
 	struct regmap *regmap;
+	struct regmap *raw_regmap;
 	struct device *dev;
 	bool hw_init;
 	bool first_hw_init_done;
@@ -159,234 +160,8 @@ struct tac5xx2_prv {
 };
 
 static const struct reg_default tac_reg_default[] = {
-	{TAC_SW_RESET, 0x0},
-	{TAC_SLEEP_MODEZ, 0x0},
-	{TAC_FEATURE_PDZ, 0x0},
-	{TAC_TX_CH_EN, 0xf0},
-	{TAC_REG_SDW(0, 0, 0x5), 0xcf},
-	{TAC_REG_SDW(0, 0, 0x6), 0xa},
-	{TAC_REG_SDW(0, 0, 0x7), 0x0},
-	{TAC_REG_SDW(0, 0, 0x8), 0xfe},
-	{TAC_REG_SDW(0, 0, 0x9), 0x9},
-	{TAC_REG_SDW(0, 0, 0xa), 0x28},
-	{TAC_REG_SDW(0, 0, 0xb), 0x1},
-	{TAC_REG_SDW(0, 0, 0xc), 0x11},
-	{TAC_REG_SDW(0, 0, 0xd), 0x11},
-	{TAC_REG_SDW(0, 0, 0xe), 0x61},
-	{TAC_REG_SDW(0, 0, 0xf), 0x0},
-	{TAC_REG_SDW(0, 0, 0x10), 0x50},
-	{TAC_REG_SDW(0, 0, 0x11), 0x70},
-	{TAC_REG_SDW(0, 0, 0x12), 0x60},
-	{TAC_REG_SDW(0, 0, 0x13), 0x28},
-	{TAC_REG_SDW(0, 0, 0x14), 0x0},
-	{TAC_REG_SDW(0, 0, 0x15), 0x18},
-	{TAC_REG_SDW(0, 0, 0x16), 0x20},
-	{TAC_REG_SDW(0, 0, 0x17), 0x0},
-	{TAC_REG_SDW(0, 0, 0x18), 0x18},
-	{TAC_REG_SDW(0, 0, 0x19), 0x54},
-	{TAC_REG_SDW(0, 0, 0x1a), 0x8},
-	{TAC_REG_SDW(0, 0, 0x1b), 0x0},
-	{TAC_REG_SDW(0, 0, 0x1c), 0x30},
-	{TAC_REG_SDW(0, 0, 0x1d), 0x0},
-	{TAC_REG_SDW(0, 0, 0x1e), 0x0},
-	{TAC_REG_SDW(0, 0, 0x1f), 0x0},
-	{TAC_REG_SDW(0, 0, 0x20), 0x0},
-	{TAC_REG_SDW(0, 0, 0x21), 0x20},
-	{TAC_REG_SDW(0, 0, 0x22), 0x21},
-	{TAC_REG_SDW(0, 0, 0x23), 0x22},
-	{TAC_REG_SDW(0, 0, 0x24), 0x23},
-	{TAC_REG_SDW(0, 0, 0x25), 0x4},
-	{TAC_REG_SDW(0, 0, 0x26), 0x5},
-	{TAC_REG_SDW(0, 0, 0x27), 0x6},
-	{TAC_REG_SDW(0, 0, 0x28), 0x7},
-	{TAC_REG_SDW(0, 0, 0x29), 0x0},
-	{TAC_REG_SDW(0, 0, 0x2a), 0x0},
-	{TAC_REG_SDW(0, 0, 0x2b), 0x0},
-	{TAC_REG_SDW(0, 0, 0x2c), 0x20},
-	{TAC_REG_SDW(0, 0, 0x2d), 0x21},
-	{TAC_REG_SDW(0, 0, 0x2e), 0x2},
-	{TAC_REG_SDW(0, 0, 0x2f), 0x3},
-	{TAC_REG_SDW(0, 0, 0x30), 0x4},
-	{TAC_REG_SDW(0, 0, 0x31), 0x5},
-	{TAC_REG_SDW(0, 0, 0x32), 0x6},
-	{TAC_REG_SDW(0, 0, 0x33), 0x7},
-	{TAC_REG_SDW(0, 0, 0x34), 0x0},
-	{TAC_REG_SDW(0, 0, 0x35), 0x90},
-	{TAC_REG_SDW(0, 0, 0x36), 0x80},
-	{TAC_REG_SDW(0, 0, 0x37), 0x0},
-	{TAC_REG_SDW(0, 0, 0x39), 0x0},
-	{TAC_REG_SDW(0, 0, 0x3a), 0x90},
-	{TAC_REG_SDW(0, 0, 0x3b), 0x80},
-	{TAC_REG_SDW(0, 0, 0x3c), 0x0},
-	{TAC_REG_SDW(0, 0, 0x3e), 0x0},
-	{TAC_REG_SDW(0, 0, 0x3f), 0x90},
-	{TAC_REG_SDW(0, 0, 0x40), 0x80},
-	{TAC_REG_SDW(0, 0, 0x41), 0x0},
-	{TAC_REG_SDW(0, 0, 0x43), 0x90},
-	{TAC_REG_SDW(0, 0, 0x44), 0x80},
-	{TAC_REG_SDW(0, 0, 0x45), 0x0},
-	{TAC_REG_SDW(0, 0, 0x47), 0x90},
-	{TAC_REG_SDW(0, 0, 0x48), 0x80},
-	{TAC_REG_SDW(0, 0, 0x49), 0x0},
-	{TAC_REG_SDW(0, 0, 0x4b), 0x90},
-	{TAC_REG_SDW(0, 0, 0x4c), 0x80},
-	{TAC_REG_SDW(0, 0, 0x4d), 0x0},
-	{TAC_REG_SDW(0, 0, 0x4f), 0x31},
-	{TAC_REG_SDW(0, 0, 0x50), 0x0},
-	{TAC_REG_SDW(0, 0, 0x51), 0x0},
-	{TAC_REG_SDW(0, 0, 0x52), 0x90},
-	{TAC_REG_SDW(0, 0, 0x53), 0x80},
-	{TAC_REG_SDW(0, 0, 0x55), 0x90},
-	{TAC_REG_SDW(0, 0, 0x56), 0x80},
-	{TAC_REG_SDW(0, 0, 0x58), 0x90},
-	{TAC_REG_SDW(0, 0, 0x59), 0x80},
-	{TAC_REG_SDW(0, 0, 0x5b), 0x90},
-	{TAC_REG_SDW(0, 0, 0x5c), 0x80},
-	{TAC_REG_SDW(0, 0, 0x5e), 0x8},
-	{TAC_REG_SDW(0, 0, 0x5f), 0x8},
-	{TAC_REG_SDW(0, 0, 0x60), 0x0},
-	{TAC_REG_SDW(0, 0, 0x61), 0x0},
-	{TAC_REG_SDW(0, 0, 0x62), 0xff},
-	{TAC_REG_SDW(0, 0, 0x63), 0xc0},
-	{TAC_REG_SDW(0, 0, 0x64), 0x5},
-	{TAC_REG_SDW(0, 0, 0x65), 0x3},
-	{TAC_REG_SDW(0, 0, 0x66), 0x0},
-	{TAC_REG_SDW(0, 0, 0x67), 0x0},
-	{TAC_REG_SDW(0, 0, 0x68), 0x0},
-	{TAC_REG_SDW(0, 0, 0x69), 0x8},
-	{TAC_REG_SDW(0, 0, 0x6a), 0x0},
-	{TAC_REG_SDW(0, 0, 0x6b), 0xa0},
-	{TAC_REG_SDW(0, 0, 0x6c), 0x18},
-	{TAC_REG_SDW(0, 0, 0x6d), 0x18},
-	{TAC_REG_SDW(0, 0, 0x6e), 0x18},
-	{TAC_REG_SDW(0, 0, 0x6f), 0x18},
-	{TAC_REG_SDW(0, 0, 0x70), 0x88},
-	{TAC_REG_SDW(0, 0, 0x71), 0xff},
-	{TAC_REG_SDW(0, 0, 0x72), 0x0},
-	{TAC_REG_SDW(0, 0, 0x73), 0x31},
-	{TAC_REG_SDW(0, 0, 0x74), 0xc0},
-	{TAC_REG_SDW(0, 0, 0x75), 0x0},
-	{TAC_REG_SDW(0, 0, 0x76), 0x0},
-	{TAC_REG_SDW(0, 0, 0x77), 0x0},
-	{TAC_REG_SDW(0, 0, 0x78), 0x0},
-	{TAC_REG_SDW(0, 0, 0x7b), 0x0},
-	{TAC_REG_SDW(0, 0, 0x7c), 0xd0},
-	{TAC_REG_SDW(0, 0, 0x7e), 0x0},
-	{TAC_REG_SDW(0, 1, 0x1), 0x0},
-	{TAC_REG_SDW(0, 1, 0x2), 0x0},
-	{TAC_REG_SDW(0, 1, 0x3), 0x0},
-	{TAC_REG_SDW(0, 1, 0x4), 0x4},
-	{TAC_REG_SDW(0, 1, 0x5), 0x0},
-	{TAC_REG_SDW(0, 1, 0x6), 0x0},
-	{TAC_REG_SDW(0, 1, 0x7), 0x0},
-	{TAC_REG_SDW(0, 1, 0x8), 0x0},
-	{TAC_REG_SDW(0, 1, 0x9), 0x0},
-	{TAC_REG_SDW(0, 1, 0xa), 0x0},
-	{TAC_REG_SDW(0, 1, 0xb), 0x1},
-	{TAC_REG_SDW(0, 1, 0xc), 0x0},
-	{TAC_REG_SDW(0, 1, 0xd), 0x0},
-	{TAC_REG_SDW(0, 1, 0xe), 0x0},
-	{TAC_REG_SDW(0, 1, 0xf), 0x8},
-	{TAC_REG_SDW(0, 1, 0x10), 0x0},
-	{TAC_REG_SDW(0, 1, 0x11), 0x0},
-	{TAC_REG_SDW(0, 1, 0x12), 0x1},
-	{TAC_REG_SDW(0, 1, 0x13), 0x0},
-	{TAC_REG_SDW(0, 1, 0x14), 0x0},
-	{TAC_REG_SDW(0, 1, 0x15), 0x0},
-	{TAC_REG_SDW(0, 1, 0x16), 0x0},
-	{TAC_REG_SDW(0, 1, 0x17), 0x0},
-	{TAC_REG_SDW(0, 1, 0x18), 0x0},
-	{TAC_REG_SDW(0, 1, 0x19), 0x0},
-	{TAC_REG_SDW(0, 1, 0x1a), 0x0},
-	{TAC_REG_SDW(0, 1, 0x1b), 0x0},
-	{TAC_REG_SDW(0, 1, 0x1c), 0x0},
-	{TAC_REG_SDW(0, 1, 0x1d), 0x0},
-	{TAC_REG_SDW(0, 1, 0x1e), 0x2},
-	{TAC_REG_SDW(0, 1, 0x1f), 0x8},
-	{TAC_REG_SDW(0, 1, 0x20), 0x9},
-	{TAC_REG_SDW(0, 1, 0x21), 0xa},
-	{TAC_REG_SDW(0, 1, 0x22), 0xb},
-	{TAC_REG_SDW(0, 1, 0x23), 0xc},
-	{TAC_REG_SDW(0, 1, 0x24), 0xd},
-	{TAC_REG_SDW(0, 1, 0x25), 0xe},
-	{TAC_REG_SDW(0, 1, 0x26), 0xf},
-	{TAC_REG_SDW(0, 1, 0x27), 0x8},
-	{TAC_REG_SDW(0, 1, 0x28), 0x9},
-	{TAC_REG_SDW(0, 1, 0x29), 0xa},
-	{TAC_REG_SDW(0, 1, 0x2a), 0xb},
-	{TAC_REG_SDW(0, 1, 0x2b), 0xc},
-	{TAC_REG_SDW(0, 1, 0x2c), 0xd},
-	{TAC_REG_SDW(0, 1, 0x2d), 0xe},
-	{TAC_REG_SDW(0, 1, 0x2e), 0xf},
-	{TAC_REG_SDW(0, 1, 0x2f), 0x0},
-	{TAC_REG_SDW(0, 1, 0x30), 0x0},
-	{TAC_REG_SDW(0, 1, 0x31), 0x0},
-	{TAC_REG_SDW(0, 1, 0x32), 0x0},
-	{TAC_REG_SDW(0, 1, 0x33), 0x0},
-	{TAC_REG_SDW(0, 1, 0x34), 0x0},
-	{TAC_REG_SDW(0, 1, 0x35), 0x0},
-	{TAC_REG_SDW(0, 1, 0x36), 0x0},
-	{TAC_REG_SDW(0, 1, 0x37), 0x0},
-	{TAC_REG_SDW(0, 1, 0x38), 0x98},
-	{TAC_REG_SDW(0, 1, 0x39), 0x0},
-	{TAC_REG_SDW(0, 1, 0x3a), 0x0},
-	{TAC_REG_SDW(0, 1, 0x3b), 0x0},
-	{TAC_REG_SDW(0, 1, 0x3c), 0x1},
-	{TAC_REG_SDW(0, 1, 0x3d), 0x2},
-	{TAC_REG_SDW(0, 1, 0x3e), 0x3},
-	{TAC_REG_SDW(0, 1, 0x3f), 0x4},
-	{TAC_REG_SDW(0, 1, 0x40), 0x5},
-	{TAC_REG_SDW(0, 1, 0x41), 0x6},
-	{TAC_REG_SDW(0, 1, 0x42), 0x7},
-	{TAC_REG_SDW(0, 1, 0x43), 0x0},
-	{TAC_REG_SDW(0, 1, 0x44), 0x0},
-	{TAC_REG_SDW(0, 1, 0x45), 0x1},
-	{TAC_REG_SDW(0, 1, 0x46), 0x2},
-	{TAC_REG_SDW(0, 1, 0x47), 0x3},
-	{TAC_REG_SDW(0, 1, 0x48), 0x4},
-	{TAC_REG_SDW(0, 1, 0x49), 0x5},
-	{TAC_REG_SDW(0, 1, 0x4a), 0x6},
-	{TAC_REG_SDW(0, 1, 0x4b), 0x7},
-	{TAC_REG_SDW(0, 1, 0x4c), 0x98},
-	{TAC_REG_SDW(0, 1, 0x4d), 0x0},
-	{TAC_REG_SDW(0, 1, 0x4e), 0x0},
-	{TAC_REG_SDW(0, 1, 0x4f), 0x0},
-	{TAC_REG_SDW(0, 1, 0x50), 0x1},
-	{TAC_REG_SDW(0, 1, 0x51), 0x2},
-	{TAC_REG_SDW(0, 1, 0x52), 0x3},
-	{TAC_REG_SDW(0, 1, 0x53), 0x4},
-	{TAC_REG_SDW(0, 1, 0x54), 0x5},
-	{TAC_REG_SDW(0, 1, 0x55), 0x6},
-	{TAC_REG_SDW(0, 1, 0x56), 0x7},
-	{TAC_REG_SDW(0, 1, 0x57), 0x0},
-	{TAC_REG_SDW(0, 1, 0x58), 0x0},
-	{TAC_REG_SDW(0, 1, 0x59), 0x1},
-	{TAC_REG_SDW(0, 1, 0x5a), 0x2},
-	{TAC_REG_SDW(0, 1, 0x5b), 0x3},
-	{TAC_REG_SDW(0, 1, 0x5c), 0x4},
-	{TAC_REG_SDW(0, 1, 0x5d), 0x5},
-	{TAC_REG_SDW(0, 1, 0x5e), 0x6},
-	{TAC_REG_SDW(0, 1, 0x5f), 0x7},
-	{TAC_REG_SDW(0, 1, 0x60), 0x98},
-	{TAC_REG_SDW(0, 1, 0x61), 0x0},
-	{TAC_REG_SDW(0, 1, 0x62), 0x0},
-	{TAC_REG_SDW(0, 1, 0x63), 0x0},
-	{TAC_REG_SDW(0, 1, 0x64), 0x1},
-	{TAC_REG_SDW(0, 1, 0x65), 0x2},
-	{TAC_REG_SDW(0, 1, 0x66), 0x3},
-	{TAC_REG_SDW(0, 1, 0x67), 0x4},
-	{TAC_REG_SDW(0, 1, 0x68), 0x5},
-	{TAC_REG_SDW(0, 1, 0x69), 0x6},
-	{TAC_REG_SDW(0, 1, 0x6a), 0x7},
-	{TAC_REG_SDW(0, 1, 0x6b), 0x0},
-	{TAC_REG_SDW(0, 1, 0x6c), 0x0},
-	{TAC_REG_SDW(0, 1, 0x6d), 0x1},
-	{TAC_REG_SDW(0, 1, 0x6e), 0x2},
-	{TAC_REG_SDW(0, 1, 0x6f), 0x3},
-	{TAC_REG_SDW(0, 1, 0x70), 0x4},
-	{TAC_REG_SDW(0, 1, 0x71), 0x5},
-	{TAC_REG_SDW(0, 1, 0x72), 0x6},
-	{TAC_REG_SDW(0, 1, 0x73), 0x7},
+	{TAC_AMP_LVL_CFG0, 0x8},
+	{TAC_AMP_LVL_CFG1, 0x8},
 	/* SA */
 	{TAC_MUTE_REG(SA, FU21, LEFT), 0x1},
 	{TAC_MUTE_REG(SA, FU21, RIGHT), 0x1},
@@ -579,6 +354,25 @@ static const struct regmap_config tac_regmap = {
 	.volatile_reg = tac_volatile_reg,
 	.use_single_read = true,
 	.use_single_write = true,
+};
+
+/*
+ * Raw 8-bit regmap for ACPI init-table writes — bypasses MBQ sequencing.
+ *
+ * disable_locking is set intentionally: this regmap is used exclusively
+ * during probe for sequential ACPI init-table writes and is never accessed
+ * concurrently, so locking overhead is unnecessary.  As a side effect,
+ * disable_locking suppresses debugfs registration for this regmap, which
+ * is desirable since reads without MBQ sequencing would corrupt the high
+ * byte of any MBQ register.
+ */
+static const struct regmap_config tac_raw_regmap = {
+	.reg_bits = 32,
+	.val_bits = 8,
+	.max_register = 0x47FFFFFF,
+	.use_single_write = true,
+	.disable_locking = true,
+	.name = "raw",
 };
 
 /* Check if device has UAJ (Universal Audio Jack) support */
@@ -1771,6 +1565,7 @@ static void tac_generate_fw_name(struct sdw_slave *slave, char *name, size_t siz
 static int tac_io_init(struct device *dev, struct sdw_slave *slave, bool first)
 {
 	struct tac5xx2_prv *tac_dev = dev_get_drvdata(dev);
+	unsigned int val;
 	u64 time;
 	int ret;
 
@@ -1788,7 +1583,7 @@ static int tac_io_init(struct device *dev, struct sdw_slave *slave, bool first)
 	}
 
 	if (!tac_dev->rev_id) {
-		ret = regmap_read(tac_dev->regmap, TAC_REV_ID, &tac_dev->rev_id);
+		ret = regmap_read(tac_dev->raw_regmap, TAC_REV_ID, &tac_dev->rev_id);
 		if (ret) {
 			dev_err(tac_dev->dev, "failed to rev id, err=%d\n", ret);
 			goto io_init_err;
@@ -1805,13 +1600,22 @@ static int tac_io_init(struct device *dev, struct sdw_slave *slave, bool first)
 	}
 
 	if (tac_dev->sa_func_data) {
-		ret = sdca_regmap_write_init(dev, tac_dev->regmap,
+		ret = sdca_regmap_write_init(dev, tac_dev->raw_regmap,
 					     tac_dev->sa_func_data);
 		if (ret) {
 			dev_err(dev, "smartamp init table update failed\n");
 			goto io_init_err;
 		}
 		dev_dbg(dev, "smartamp init done\n");
+
+		/*
+		 *Align amp gain cache with init-table values so regcache_sync
+		 * does not overwrite them.
+		 */
+		if (!regmap_read(tac_dev->raw_regmap, TAC_AMP_LVL_CFG0, &val))
+			regmap_write(tac_dev->regmap, TAC_AMP_LVL_CFG0, val);
+		if (!regmap_read(tac_dev->raw_regmap, TAC_AMP_LVL_CFG1, &val))
+			regmap_write(tac_dev->regmap, TAC_AMP_LVL_CFG1, val);
 
 		if (first) {
 			ret = regmap_multi_reg_write(tac_dev->regmap, tac_spk_seq,
@@ -1824,7 +1628,7 @@ static int tac_io_init(struct device *dev, struct sdw_slave *slave, bool first)
 	}
 
 	if (tac_dev->sm_func_data) {
-		ret = sdca_regmap_write_init(dev, tac_dev->regmap,
+		ret = sdca_regmap_write_init(dev, tac_dev->raw_regmap,
 					     tac_dev->sm_func_data);
 		if (ret) {
 			dev_err(dev, "smartmic init table update failed\n");
@@ -1834,7 +1638,7 @@ static int tac_io_init(struct device *dev, struct sdw_slave *slave, bool first)
 	}
 
 	if (tac_dev->uaj_func_data) {
-		ret = sdca_regmap_write_init(dev, tac_dev->regmap,
+		ret = sdca_regmap_write_init(dev, tac_dev->raw_regmap,
 					     tac_dev->uaj_func_data);
 		if (ret) {
 			dev_err(dev, "uaj init table update failed\n");
@@ -1854,7 +1658,7 @@ static int tac_io_init(struct device *dev, struct sdw_slave *slave, bool first)
 	}
 
 	if (tac_dev->hid_func_data) {
-		ret = sdca_regmap_write_init(dev, tac_dev->regmap,
+		ret = sdca_regmap_write_init(dev, tac_dev->raw_regmap,
 					     tac_dev->hid_func_data);
 		if (ret) {
 			dev_err(dev, "hid init table update failed\n");
@@ -1901,13 +1705,16 @@ static int tac_update_status(struct sdw_slave *slave,
 	pm_runtime_get_noresume(tac_dev->dev);
 
 	regcache_mark_dirty(tac_dev->regmap);
-	regcache_cache_only(tac_dev->regmap, false);
+
+	/* Keep MBQ regmap cached during io_init to avoid race with raw_regmap. */
+	regcache_cache_only(tac_dev->regmap, true);
 	ret = tac_io_init(&slave->dev, slave, first);
 	if (ret) {
 		dev_err(dev, "Device initialization failed: %d\n", ret);
 		goto err_out;
 	}
 
+	regcache_cache_only(tac_dev->regmap, false);
 	ret = regcache_sync(tac_dev->regmap);
 	if (ret)
 		dev_warn(dev, "Failed to sync regcache after init: %d\n", ret);
@@ -2044,6 +1851,10 @@ static s32 tac_sdw_probe(struct sdw_slave *peripheral,
 	tac_dev->rev_id = 0x0;
 	dev_set_drvdata(dev, tac_dev);
 
+	tac_dev->raw_regmap = devm_regmap_init_sdw(peripheral, &tac_raw_regmap);
+	if (IS_ERR(tac_dev->raw_regmap))
+		return dev_err_probe(dev, PTR_ERR(tac_dev->raw_regmap),
+				     "Failed to init raw regmap");
 	regmap = devm_regmap_init_sdw_mbq_cfg(&peripheral->dev, peripheral,
 					      &tac_regmap, &tac_mbq_cfg);
 	if (IS_ERR(regmap))
