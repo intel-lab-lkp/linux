@@ -15,6 +15,7 @@ extern bool quiet, dump_trace;
 extern int debug_ordered_events;
 extern int debug_data_convert;
 extern int debug_type_profile;
+extern int debug_dtype_cache;
 
 #ifndef pr_fmt
 #define pr_fmt(fmt) fmt

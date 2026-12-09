@@ -1136,6 +1136,22 @@ void dtype_cache__delete(void)
 	struct dtype_cache *dc;
 	size_t bkt;
 
+	if (debug_dtype_cache) {
+		u64 l = dtype_cache_stat.lookups;
+
+		pr_info("dtype-cache: %" PRIu64 " lookups, %" PRIu64 " hits (%.1f%%), "
+			"%" PRIu64 " misses\n",
+			l, dtype_cache_stat.hits,
+			l ? 100.0 * dtype_cache_stat.hits / l : 0.0,
+			dtype_cache_stat.misses);
+		pr_info("dtype-cache: %" PRIu64 " replays, %" PRIu64 " INSN + "
+			"%" PRIu64 " SAMPLE entries\n",
+			dtype_cache_stat.replays, dtype_cache_stat.insn_entries,
+			dtype_cache_stat.sample_entries);
+	}
+	/* Several sessions in one process (perf diff) must not accumulate. */
+	memset(&dtype_cache_stat, 0, sizeof(dtype_cache_stat));
+
 	hashmap__for_each_entry_safe(&dtype_cache, cur, tmp, bkt) {
 		dc = cur->pvalue;
 		dso__put(dc->key.dso);
@@ -1195,6 +1211,69 @@ dtype_cache__replay(struct dtype_cache *dc, struct hist_entry *he, int *type_off
 	default:
 		return NULL;
 	}
+}
+
+static const char *dtype_replay__name(enum dtype_replay replay)
+{
+	switch (replay) {
+	case DTYPE_REPLAY_NONE:		return "NONE";
+	case DTYPE_REPLAY_NO_OPS:	return "NO_OPS";
+	case DTYPE_REPLAY_STACKOP:	return "STACKOP";
+	case DTYPE_REPLAY_ADDRGEN:	return "ADDRGEN";
+	case DTYPE_REPLAY_CANARY:	return "CANARY";
+	case DTYPE_REPLAY_MEM:		return "MEM";
+	case DTYPE_REPLAY_NOMEM:	return "NOMEM (retry)";
+	case DTYPE_REPLAY_NOMEM_FINAL:	return "NOMEM_FINAL";
+	default:			return "?";
+	}
+}
+
+/*
+ * One line per cache lookup, printed at --debug dtype-cache=2: the
+ * (dso, ip) key it looked for, the sample ip it came from (they differ
+ * on skid and on the lock prefix), the event and CPU that asked (the
+ * same key is looked up by every CPU and every event's hists), and the
+ * cached verdict that was reused, if any.
+ */
+static void dtype_cache__debug(struct hist_entry *he, const char *where,
+			       struct dso *dso, u64 ip, struct dtype_cache *dc)
+{
+	struct evsel *evsel = hists_to_evsel(he->hists);
+	const char *comm = he->thread ? thread__comm_str(he->thread) : NULL;
+	const char *name = dso ? dso__name(dso) : NULL;
+	const char *event = evsel ? evsel__name(evsel) : NULL;
+
+	if (!comm)
+		comm = "?";
+	if (!name)
+		name = "[unknown]";
+	if (!event)
+		event = "?";
+
+	if (!dc) {
+		pr_info("dtype-cache: %s MISS event=%s cpu=%d comm=%s "
+			"key=%s:%#" PRIx64 " sample=%#" PRIx64 "\n",
+			where, event, he->cpu, comm, name, ip, he->ip);
+		return;
+	}
+
+	/* Print the type name straight into pr_info(): a buffer would
+	 * truncate long C++ or nested type names.
+	 */
+	if (dc->replay == DTYPE_REPLAY_MEM && dc->type)
+		pr_info("dtype-cache: %s HIT  event=%s cpu=%d comm=%s "
+			"key=%s:%#" PRIx64 " sample=%#" PRIx64 " -> MEM %s +%#x\n",
+			where, event, he->cpu, comm, name, ip, he->ip,
+			dc->type->self.type_name, dc->type_offset);
+	else if (dc->replay == DTYPE_REPLAY_MEM)
+		pr_info("dtype-cache: %s HIT  event=%s cpu=%d comm=%s "
+			"key=%s:%#" PRIx64 " sample=%#" PRIx64 " -> MEM unknown\n",
+			where, event, he->cpu, comm, name, ip, he->ip);
+	else
+		pr_info("dtype-cache: %s HIT  event=%s cpu=%d comm=%s "
+			"key=%s:%#" PRIx64 " sample=%#" PRIx64 " -> %s\n",
+			where, event, he->cpu, comm, name, ip, he->ip,
+			dtype_replay__name(dc->replay));
 }
 
 static bool needs_type_info(struct annotated_data_type *data_type)
@@ -3303,6 +3382,8 @@ __hist_entry__get_data_type(struct hist_entry *he, struct map_symbol *ms,
 	insn_ip = ms->sym->start + dl->al.offset;
 
 	dc = dtype_cache__find(dso, insn_ip, DTYPE_CACHE_INSN);
+	if (debug_dtype_cache >= 2)
+		dtype_cache__debug(he, "insn", dso, insn_ip, dc);
 	if (dc)
 		return dtype_cache__replay(dc, he, type_offset);
 
@@ -3464,6 +3545,8 @@ struct annotated_data_type *hist_entry__get_data_type(struct hist_entry *he)
 	 * the no_mem_ops the tail bumped and replay() adds the istat->bad.
 	 */
 	dc = dtype_cache__find(dso, ip, DTYPE_CACHE_SAMPLE);
+	if (debug_dtype_cache >= 2)
+		dtype_cache__debug(he, "sample", dso, ip, dc);
 	if (dc) {
 		mem_type = dtype_cache__replay(dc, he, &he->mem_type_off);
 		return mem_type == NO_TYPE ? NULL : mem_type;
@@ -3524,6 +3607,8 @@ retry:
 		 */
 		dc = NULL;
 		hashmap__find(&dtype_cache, &key, &dc);
+		if (debug_dtype_cache >= 2 && resolved_ip != ip)
+			dtype_cache__debug(he, "alias", dso, resolved_ip, dc);
 		if (dc) {
 			sample_fill = *dc;
 			annotated_data_stat__delta(&sample_fill.stat_delta, &before);
