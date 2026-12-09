@@ -6945,6 +6945,7 @@ void nfsd4_encode_replay(struct xdr_stream *xdr, struct nfsd4_op *op)
 	if (xdr_stream_encode_be32(xdr, rp->rp_status) != XDR_UNIT)
 		return;
 	xdr_stream_encode_opaque_fixed(xdr, rp->rp_buf, rp->rp_buflen);
+	xdr_commit_encode(xdr);
 }
 
 void nfsd4_release_compoundargs(struct svc_rqst *rqstp)
