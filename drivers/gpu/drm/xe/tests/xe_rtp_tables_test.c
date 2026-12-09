@@ -94,6 +94,53 @@ static void xe_rtp_table_missing_upper_bound_test(struct kunit *test)
 
 RTP_TABLE_PARAM(register_whitelist);
 
+static const char * const names_without_id[] = {
+	"FtrPerCtxtPreemptionGranularityControl",
+	"WaDisableGPGPUMidThreadPreemption",
+	"WaAllowPMDepthAndInvocationCountAccessFromUMD",
+	"allow_read_ctx_timestamp",
+	"allow_read_queue_timestamp",
+	"15015404425_disable",
+	"22019338487_display",
+};
+
+static void check_wa_name(struct kunit *test, const char *name)
+{
+	char *s, *tok;
+	u64 id;
+
+	if (!name)
+		return;
+
+	s = kunit_kstrdup(test, name, GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, s);
+
+	while ((tok = strsep(&s, ","))) {
+		tok = strim(tok);
+		KUNIT_EXPECT_TRUE_MSG(test, !kstrtou64(tok, 10, &id) ||
+				      match_string(names_without_id,
+						   ARRAY_SIZE(names_without_id), tok) >= 0,
+				      "\"%s\" is not a workaround id", tok);
+	}
+}
+
+static void xe_rtp_table_wa_name_test(struct kunit *test)
+{
+	const struct xe_rtp_entry_sr *entry = test->param_value;
+
+	check_wa_name(test, entry->name);
+}
+
+static void xe_rtp_table_oob_wa_name_test(struct kunit *test)
+{
+	const struct xe_rtp_entry *entry = test->param_value;
+
+	check_wa_name(test, entry->name);
+}
+
+RTP_TABLE_PARAM(engine_was);
+RTP_TABLE_PARAM(lrc_was);
+
 static struct kunit_case xe_rtp_table_tests[] = {
 	KUNIT_CASE_PARAM(xe_rtp_table_gt_test, gt_was_gen_params),
 	KUNIT_CASE_PARAM(xe_rtp_table_gt_test, gt_tunings_gen_params),
@@ -101,6 +148,12 @@ static struct kunit_case xe_rtp_table_tests[] = {
 	KUNIT_CASE_PARAM(xe_rtp_table_dev_oob_test, device_oob_was_gen_params),
 	KUNIT_CASE_PARAM(xe_rtp_table_missing_upper_bound_test,
 			 register_whitelist_gen_params),
+	KUNIT_CASE_PARAM(xe_rtp_table_wa_name_test, gt_was_gen_params),
+	KUNIT_CASE_PARAM(xe_rtp_table_wa_name_test, engine_was_gen_params),
+	KUNIT_CASE_PARAM(xe_rtp_table_wa_name_test, lrc_was_gen_params),
+	KUNIT_CASE_PARAM(xe_rtp_table_wa_name_test, register_whitelist_gen_params),
+	KUNIT_CASE_PARAM(xe_rtp_table_oob_wa_name_test, oob_was_gen_params),
+	KUNIT_CASE_PARAM(xe_rtp_table_oob_wa_name_test, device_oob_was_gen_params),
 	{}
 };
 
