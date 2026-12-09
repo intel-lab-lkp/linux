@@ -88,6 +88,7 @@ static int timbradio_probe(struct platform_device *pdev)
 {
 	struct timb_radio_platform_data *pdata = pdev->dev.platform_data;
 	struct timbradio *tr;
+	struct i2c_adapter *adap;
 	int err;
 
 	if (!pdata) {
@@ -121,10 +122,17 @@ static int timbradio_probe(struct platform_device *pdev)
 
 	tr->video_dev.v4l2_dev = &tr->v4l2_dev;
 
-	tr->sd_tuner = v4l2_i2c_new_subdev_board(&tr->v4l2_dev,
-		i2c_get_adapter(pdata->i2c_adapter), pdata->tuner, NULL);
-	tr->sd_dsp = v4l2_i2c_new_subdev_board(&tr->v4l2_dev,
-		i2c_get_adapter(pdata->i2c_adapter), pdata->dsp, NULL);
+	adap = i2c_get_adapter(pdata->i2c_adapter);
+	if (!adap) {
+		err = -ENODEV;
+		goto err_video_req;
+	}
+
+	tr->sd_tuner = v4l2_i2c_new_subdev_board(&tr->v4l2_dev, adap,
+						 pdata->tuner, NULL);
+	tr->sd_dsp = v4l2_i2c_new_subdev_board(&tr->v4l2_dev, adap,
+					       pdata->dsp, NULL);
+	i2c_put_adapter(adap);
 	if (tr->sd_tuner == NULL || tr->sd_dsp == NULL) {
 		err = -ENODEV;
 		goto err_video_req;
