@@ -10,6 +10,9 @@
 
 #include "tidss_drv.h"
 
+struct component_match;
+struct device;
+
 /* OLDI PORTS */
 #define OLDI_INPUT_PORT		0
 #define OLDI_OUTPUT_PORT	1
@@ -34,7 +37,11 @@ enum tidss_oldi_link_type {
 	OLDI_MODE_SECONDARY_DUAL_LINK,
 };
 
-int tidss_oldi_init(struct tidss_device *tidss);
-void tidss_oldi_deinit(struct tidss_device *tidss);
+int tidss_oldi_add_component_matches(struct device *tidss_dev,
+				     struct component_match **match);
+int tidss_oldi_create_devices(struct device *tidss_dev);
+
+int tidss_oldi_register_driver(void);
+void tidss_oldi_unregister_driver(void);
 
 #endif /* __TIDSS_OLDI_H__ */

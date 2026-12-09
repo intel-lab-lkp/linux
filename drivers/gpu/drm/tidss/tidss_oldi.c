@@ -5,12 +5,16 @@
  * Aradhya Bhatia <a-bhatia1@ti.com>
  */
 
+#include <linux/auxiliary_bus.h>
 #include <linux/clk.h>
+#include <linux/component.h>
+#include <linux/idr.h>
 #include <linux/of.h>
 #include <linux/of_graph.h>
 #include <linux/mfd/syscon.h>
 #include <linux/media-bus-format.h>
 #include <linux/regmap.h>
+#include <linux/slab.h>
 
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_bridge.h>
@@ -454,21 +458,44 @@ static int get_parent_dss_vp(struct device_node *oldi_tx, u32 *parent_vp)
 	return 0;
 }
 
-void tidss_oldi_deinit(struct tidss_device *tidss)
+static int tidss_oldi_component_bind(struct device *dev,
+				     struct device *tidss_dev, void *data)
 {
-	for (int i = 0; i < tidss->num_oldis; i++) {
-		if (tidss->oldis[i]) {
-			drm_bridge_remove(&tidss->oldis[i]->bridge);
-			tidss->is_ext_vp_clk[tidss->oldis[i]->parent_vp] = false;
-			tidss->oldis[i] = NULL;
-		}
-	}
+	struct tidss_oldi *oldi = dev_get_drvdata(dev);
+	struct tidss_device *tidss = data;
+
+	if (!oldi)
+		return 0;
+
+	oldi->tidss = tidss;
+	tidss->is_ext_vp_clk[oldi->parent_vp] = true;
+
+	return 0;
 }
 
-static int tidss_oldi_init_one(struct tidss_device *tidss,
-			       struct device_node *oldi_tx)
+static void tidss_oldi_component_unbind(struct device *dev,
+					struct device *tidss_dev, void *data)
 {
-	struct device *dev = tidss->dev;
+	struct tidss_oldi *oldi = dev_get_drvdata(dev);
+	struct tidss_device *tidss = data;
+
+	if (!oldi)
+		return;
+
+	tidss->is_ext_vp_clk[oldi->parent_vp] = false;
+	oldi->tidss = NULL;
+}
+
+static const struct component_ops tidss_oldi_component_ops = {
+	.bind = tidss_oldi_component_bind,
+	.unbind = tidss_oldi_component_unbind,
+};
+
+static int tidss_oldi_probe(struct auxiliary_device *auxdev,
+			    const struct auxiliary_device_id *id)
+{
+	struct device *dev = &auxdev->dev;
+	struct device_node *oldi_tx = dev->of_node;
 	struct tidss_oldi *oldi;
 	struct drm_bridge *bridge;
 	u32 parent_vp, oldi_instance;
@@ -518,9 +545,10 @@ static int tidss_oldi_init_one(struct tidss_device *tidss,
 		 * companion to the primary OLDI, when it is configured
 		 * for the dual-link mode. Since the primary OLDI will
 		 * be a part of bridge chain, no need to put this one
-		 * too. Continue onto the next OLDI node.
+		 * too. The device is still a component, so that the
+		 * DSS binds only after all OLDI TX devices probe.
 		 */
-		return 0;
+		return component_add(dev, &tidss_oldi_component_ops);
 	}
 
 	/*
@@ -575,7 +603,7 @@ static int tidss_oldi_init_one(struct tidss_device *tidss,
 			return ret;
 		}
 
-		oldi->serial = devm_get_clk_from_child(dev, oldi_tx, "serial");
+		oldi->serial = devm_clk_get(dev, "serial");
 		if (IS_ERR(oldi->serial)) {
 			ret = dev_err_probe(oldi->dev, PTR_ERR(oldi->serial),
 					    "OLDI%u: Failed to get serial clock.\n",
@@ -588,39 +616,154 @@ static int tidss_oldi_init_one(struct tidss_device *tidss,
 	oldi->bridge.of_node = oldi_tx;
 	oldi->bridge.driver_private = oldi;
 
-	tidss->oldis[tidss->num_oldis++] = oldi;
-	tidss->is_ext_vp_clk[oldi->parent_vp] = true;
-	oldi->tidss = tidss;
+	ret = devm_drm_bridge_add(dev, &oldi->bridge);
+	if (ret)
+		return ret;
 
-	drm_bridge_add(&oldi->bridge);
+	auxiliary_set_drvdata(auxdev, oldi);
+
+	return component_add(dev, &tidss_oldi_component_ops);
+}
+
+static void tidss_oldi_remove(struct auxiliary_device *auxdev)
+{
+	component_del(&auxdev->dev, &tidss_oldi_component_ops);
+}
+
+static const struct auxiliary_device_id tidss_oldi_id_table[] = {
+	{ .name = KBUILD_MODNAME ".oldi" },
+	{ }
+};
+
+static struct auxiliary_driver tidss_oldi_driver = {
+	.name = "oldi",
+	.probe = tidss_oldi_probe,
+	.remove = tidss_oldi_remove,
+	.id_table = tidss_oldi_id_table,
+	.driver = {
+		.suppress_bind_attrs = true,
+	},
+};
+
+int tidss_oldi_register_driver(void)
+{
+	return auxiliary_driver_register(&tidss_oldi_driver);
+}
+
+void tidss_oldi_unregister_driver(void)
+{
+	auxiliary_driver_unregister(&tidss_oldi_driver);
+}
+
+/*
+ * The auxiliary device IDs are not the OLDI TX instance numbers, as the
+ * OLDI TX nodes of two DSS instances can have the same instance number.
+ */
+static DEFINE_IDA(tidss_oldi_ida);
+
+static void tidss_oldi_device_release(struct device *dev)
+{
+	struct auxiliary_device *auxdev = to_auxiliary_dev(dev);
+
+	ida_free(&tidss_oldi_ida, auxdev->id);
+	of_node_put(dev->of_node);
+	kfree(auxdev);
+}
+
+static int tidss_oldi_create_device(struct device *tidss_dev,
+				    struct device_node *oldi_tx)
+{
+	struct auxiliary_device *auxdev;
+	int ret;
+
+	auxdev = kzalloc_obj(*auxdev);
+	if (!auxdev)
+		return -ENOMEM;
+
+	ret = ida_alloc(&tidss_oldi_ida, GFP_KERNEL);
+	if (ret < 0) {
+		kfree(auxdev);
+		return ret;
+	}
+
+	auxdev->name = "oldi";
+	auxdev->id = ret;
+	auxdev->dev.parent = tidss_dev;
+	auxdev->dev.release = tidss_oldi_device_release;
+
+	ret = auxiliary_device_init(auxdev);
+	if (ret) {
+		ida_free(&tidss_oldi_ida, auxdev->id);
+		kfree(auxdev);
+		return ret;
+	}
+
+	device_set_node(&auxdev->dev, of_fwnode_handle(of_node_get(oldi_tx)));
+
+	ret = auxiliary_device_add(auxdev);
+	if (ret) {
+		auxiliary_device_uninit(auxdev);
+		return ret;
+	}
+
+	return devm_add_action_or_reset(tidss_dev, auxiliary_device_destroy,
+					auxdev);
+}
+
+int tidss_oldi_add_component_matches(struct device *tidss_dev,
+				     struct component_match **match)
+{
+	int ret;
+
+	struct device_node *oldi_parent __free(device_node) =
+		of_get_child_by_name(tidss_dev->of_node, "oldi-transmitters");
+	if (!oldi_parent)
+		return 0;
+
+	for_each_available_child_of_node_scoped(oldi_parent, child) {
+		ret = get_parent_dss_vp(child, NULL);
+		if (ret == -ENODEV)
+			continue;
+		if (ret)
+			return ret;
+
+		component_match_add_release(tidss_dev, match,
+					    component_release_of,
+					    component_compare_of,
+					    of_node_get(child));
+
+		if (IS_ERR(*match)) {
+			of_node_put(child);
+			return PTR_ERR(*match);
+		}
+	}
 
 	return 0;
 }
 
-int tidss_oldi_init(struct tidss_device *tidss)
+/*
+ * Create an auxiliary device for each OLDI TX that connects to the DSS.
+ * The devices are destroyed via devm when tidss unbinds.
+ */
+int tidss_oldi_create_devices(struct device *tidss_dev)
 {
 	int ret;
 
-	tidss->num_oldis = 0;
-
 	struct device_node *oldi_parent __free(device_node) =
-		of_get_child_by_name(tidss->dev->of_node, "oldi-transmitters");
+		of_get_child_by_name(tidss_dev->of_node, "oldi-transmitters");
 	if (!oldi_parent)
-		/* Return gracefully */
 		return 0;
 
 	for_each_available_child_of_node_scoped(oldi_parent, child) {
-		/* Skip the OLDI TXes that do not connect to the DSS */
 		ret = get_parent_dss_vp(child, NULL);
 		if (ret == -ENODEV)
 			continue;
-
-		if (!ret)
-			ret = tidss_oldi_init_one(tidss, child);
-		if (ret) {
-			tidss_oldi_deinit(tidss);
+		if (ret)
 			return ret;
-		}
+
+		ret = tidss_oldi_create_device(tidss_dev, child);
+		if (ret)
+			return ret;
 	}
 
 	return 0;
