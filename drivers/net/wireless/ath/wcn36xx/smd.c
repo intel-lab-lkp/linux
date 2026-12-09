@@ -2826,6 +2826,25 @@ static int wcn36xx_smd_print_reg_info_ind(struct wcn36xx *wcn,
 	return 0;
 }
 
+static int wcn36xx_smd_lost_link_parameters_ind(struct wcn36xx *wcn,
+						void *buf,
+						size_t len)
+{
+	struct wcn36xx_hal_lost_link_parameters_ind_msg *rsp = buf;
+
+	if (len < sizeof(*rsp)) {
+		wcn36xx_warn("Corrupted lost link parameters indication\n");
+		return -EIO;
+	}
+
+	wcn36xx_dbg(WCN36XX_DBG_HAL,
+		    "lost link params: bss %u rssi %u mac %pM fl_cnt %u fl_tx %u rate %u\n",
+		    rsp->bss_index, rsp->rssi, rsp->self_mac_addr,
+		    rsp->link_fl_cnt, rsp->link_fl_tx, rsp->last_data_rate);
+
+	return 0;
+}
+
 int wcn36xx_smd_update_cfg(struct wcn36xx *wcn, u32 cfg_id, u32 value)
 {
 	struct wcn36xx_hal_update_cfg_req_msg msg_body, *body;
@@ -3319,6 +3338,7 @@ int wcn36xx_smd_rsp_process(struct rpmsg_device *rpdev,
 	case WCN36XX_HAL_DELETE_STA_CONTEXT_IND:
 	case WCN36XX_HAL_PRINT_REG_INFO_IND:
 	case WCN36XX_HAL_SCAN_OFFLOAD_IND:
+	case WCN36XX_HAL_LOST_LINK_PARAMETERS_IND:
 		msg_ind = kmalloc_flex(*msg_ind, msg, len, GFP_ATOMIC);
 		if (!msg_ind) {
 			wcn36xx_err("Run out of memory while handling SMD_EVENT (%d)\n",
@@ -3396,6 +3416,11 @@ static void wcn36xx_ind_smd_work(struct work_struct *work)
 		case WCN36XX_HAL_SCAN_OFFLOAD_IND:
 			wcn36xx_smd_hw_scan_ind(wcn, hal_ind_msg->msg,
 						hal_ind_msg->msg_len);
+			break;
+		case WCN36XX_HAL_LOST_LINK_PARAMETERS_IND:
+			wcn36xx_smd_lost_link_parameters_ind(wcn,
+							     hal_ind_msg->msg,
+							     hal_ind_msg->msg_len);
 			break;
 		default:
 			wcn36xx_err("SMD_EVENT (%d) not supported\n",
