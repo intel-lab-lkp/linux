@@ -376,14 +376,18 @@ static int bcm4908_enet_dma_init(struct bcm4908_enet *enet)
 	int err;
 	int i;
 
+	/* napi_alloc_frag() must not be interrupted by a softirq */
+	local_bh_disable();
 	for (i = 0; i < rx_ring->length; i++) {
 		err = bcm4908_enet_dma_alloc_rx_buf(enet, i);
 		if (err) {
+			local_bh_enable();
 			dev_err(dev, "Failed to alloc RX buffer: %d\n", err);
 			bcm4908_enet_dma_uninit(enet);
 			return err;
 		}
 	}
+	local_bh_enable();
 
 	bcm4908_enet_dma_ring_init(enet, &enet->tx_ring);
 	bcm4908_enet_dma_ring_init(enet, &enet->rx_ring);
