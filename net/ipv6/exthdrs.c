@@ -27,6 +27,7 @@
 #include <linux/icmpv6.h>
 #include <linux/slab.h>
 #include <linux/export.h>
+#include <linux/sched.h>
 
 #include <net/dst.h>
 #include <net/sock.h>
@@ -368,6 +369,34 @@ static void seg6_update_csum(struct sk_buff *skb)
 			   (__be32 *)addr);
 }
 
+#ifdef CONFIG_KASAN
+#define IPV6_RTHDR_RECURSION_LIMIT 4
+#else
+#define IPV6_RTHDR_RECURSION_LIMIT 8
+#endif
+
+static int ipv6_rthdr_dst_input(struct sk_buff *skb, struct net *net,
+				struct inet6_dev *idev)
+{
+	int err;
+
+	if (skb_dst(skb)->input != ip6_input ||
+	    !netif_is_l3_master(skb_dst_dev(skb)))
+		return dst_input(skb);
+
+	if (unlikely(current->ipv6_rthdr_recursion >= IPV6_RTHDR_RECURSION_LIMIT)) {
+		__IP6_INC_STATS(net, idev, IPSTATS_MIB_INDISCARDS);
+		kfree_skb_reason(skb, SKB_DROP_REASON_RECURSION_LIMIT);
+		return -1;
+	}
+
+	current->ipv6_rthdr_recursion++;
+	err = dst_input(skb);
+	current->ipv6_rthdr_recursion--;
+
+	return err;
+}
+
 static int ipv6_srh_rcv(struct sk_buff *skb, struct inet6_dev *idev)
 {
 	struct inet6_skb_parm *opt = IP6CB(skb);
@@ -473,7 +502,7 @@ looped_back:
 		goto looped_back;
 	}
 
-	dst_input(skb);
+	ipv6_rthdr_dst_input(skb, net, idev);
 
 	return -1;
 }
@@ -632,7 +661,7 @@ looped_back:
 		goto looped_back;
 	}
 
-	dst_input(skb);
+	ipv6_rthdr_dst_input(skb, net, idev);
 
 	return -1;
 }
