@@ -25,6 +25,9 @@ properties:
               - renesas,r9a07g054-cru       # RZ/V2L
           - const: renesas,rzg2l-cru
       - const: renesas,r9a09g047-cru        # RZ/G3E
+      - items:
+          - const: renesas,r9a09g057-cru    # RZ/V2H(P)
+          - const: renesas,r9a09g047-cru
 
   reg:
     maxItems: 1
