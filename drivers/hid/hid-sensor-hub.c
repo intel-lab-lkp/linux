@@ -12,6 +12,7 @@
 #include <linux/list.h>
 #include <linux/hid-sensor-ids.h>
 #include <linux/hid-sensor-hub.h>
+#include <linux/unaligned.h>
 #include "hid-ids.h"
 
 #define HID_SENSOR_HUB_ENUM_QUIRK	0x01
@@ -335,7 +336,9 @@ int sensor_hub_input_attr_read_values(struct hid_sensor_hub_device *hsdev,
 		else if (cycles < 0)
 			ret = cycles;
 
+		spin_lock_irqsave(&data->lock, flags);
 		hsdev->pending.status = false;
+		spin_unlock_irqrestore(&data->lock, flags);
 	}
 	mutex_unlock(hsdev->mutex_ptr);
 
@@ -375,29 +378,41 @@ int sensor_hub_input_attr_get_raw_value(struct hid_sensor_hub_device *hsdev,
 	hid_hw_request(hsdev->hdev, report, HID_REQ_GET_REPORT);
 	mutex_unlock(&data->mutex);
 	if (flag == SENSOR_HUB_SYNC) {
+		u8 *raw_buf;
+		int raw_sz;
+
 		wait_for_completion_interruptible_timeout(
 						&hsdev->pending.ready, HZ*5);
-		switch (hsdev->pending.raw_size) {
-		case 1:
-			if (is_signed)
-				ret_val = *(s8 *)hsdev->pending.raw_data;
-			else
-				ret_val = *(u8 *)hsdev->pending.raw_data;
-			break;
-		case 2:
-			if (is_signed)
-				ret_val = *(s16 *)hsdev->pending.raw_data;
-			else
-				ret_val = *(u16 *)hsdev->pending.raw_data;
-			break;
-		case 4:
-			ret_val = *(u32 *)hsdev->pending.raw_data;
-			break;
-		default:
-			ret_val = 0;
-		}
-		kfree(hsdev->pending.raw_data);
+		spin_lock_irqsave(&data->lock, flags);
+		raw_buf = hsdev->pending.raw_data;
+		raw_sz = hsdev->pending.raw_size;
+		hsdev->pending.raw_data = NULL;
+		hsdev->pending.raw_size = 0;
 		hsdev->pending.status = false;
+		spin_unlock_irqrestore(&data->lock, flags);
+
+		if (raw_buf) {
+			switch (raw_sz) {
+			case 1:
+				if (is_signed)
+					ret_val = *(s8 *)raw_buf;
+				else
+					ret_val = *(u8 *)raw_buf;
+				break;
+			case 2:
+				if (is_signed)
+					ret_val = (s16)get_unaligned_le16(raw_buf);
+				else
+					ret_val = get_unaligned_le16(raw_buf);
+				break;
+			case 4:
+				ret_val = get_unaligned_le32(raw_buf);
+				break;
+			default:
+				ret_val = 0;
+			}
+			kfree(raw_buf);
+		}
 	}
 	mutex_unlock(hsdev->mutex_ptr);
 
