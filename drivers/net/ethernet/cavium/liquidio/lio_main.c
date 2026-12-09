@@ -1057,6 +1057,7 @@ static void octeon_destroy_resources(struct octeon_device *oct)
 		fallthrough;
 	case OCT_DEV_IN_RESET:
 	case OCT_DEV_DROQ_INIT_DONE:
+		tasklet_kill(&oct_priv->droq_tasklet);
 		/* Wait for any pending operations */
 		mdelay(100);
 		for (i = 0; i < MAX_OCTEON_OUTPUT_QUEUES(oct); i++) {
