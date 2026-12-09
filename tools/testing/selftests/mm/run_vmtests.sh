@@ -53,6 +53,8 @@ separated by spaces:
 	test madvise(2) MADV_GUARD_INSTALL and MADV_GUARD_REMOVE options
 - madv_populate
 	test memadvise(2) MADV_POPULATE_{READ,WRITE} options
+- madv_unfree
+	test madvise(2) MADV_UNFREE
 - madv_cold_pageout
 	test madvise(2) MADV_COLD and MADV_PAGEOUT
 - memfd_secret
@@ -344,6 +346,9 @@ CATEGORY="madv_guard" run_test ./guard-regions
 
 # MADV_POPULATE_READ and MADV_POPULATE_WRITE tests
 CATEGORY="madv_populate" run_test ./madv_populate
+
+# MADV_UNFREE tests
+CATEGORY="madv_unfree" run_test ./madv_unfree
 
 # MADV_COLD and MADV_PAGEOUT tests
 CATEGORY="madv_cold_pageout" run_test ./madv_cold_pageout
