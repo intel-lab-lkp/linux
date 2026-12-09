@@ -210,20 +210,42 @@ static int timens_install(struct nsset *nsset, struct ns_common *new)
 	return 0;
 }
 
-void timens_on_fork(struct nsproxy *nsproxy, struct task_struct *tsk)
+/* Move @nsproxy into the time namespace of its children. */
+static struct time_namespace *timens_switch(struct nsproxy *nsproxy)
 {
 	struct ns_common *nsc = &nsproxy->time_ns_for_children->ns;
 	struct time_namespace *ns = to_time_ns(nsc);
 
 	/* create_new_namespaces() already incremented the ref counter */
 	if (nsproxy->time_ns == nsproxy->time_ns_for_children)
-		return;
+		return NULL;
 
 	get_time_ns(ns);
 	put_time_ns(nsproxy->time_ns);
 	nsproxy->time_ns = ns;
+	return ns;
+}
 
-	timens_commit(tsk, ns);
+void timens_on_fork(struct nsproxy *nsproxy, struct task_struct *tsk)
+{
+	struct time_namespace *ns = timens_switch(nsproxy);
+
+	if (ns)
+		timens_commit(tsk, ns);
+}
+
+/*
+ * An exec moves the task into the time namespace of its children. @nsproxy
+ * is the nsproxy the task switches to once it has its new mm. That mm has
+ * no vdso data mapped yet so there's nothing to unmap and this can be
+ * called before the mm is switched.
+ */
+void timens_on_exec(struct nsproxy *nsproxy)
+{
+	struct time_namespace *ns = timens_switch(nsproxy);
+
+	if (ns)
+		timens_set_vvar_page(ns);
 }
 
 static struct user_namespace *timens_owner(struct ns_common *ns)

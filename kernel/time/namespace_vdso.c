@@ -83,8 +83,7 @@ struct page *find_timens_vvar_page(struct vm_area_struct *vma)
 	return NULL;
 }
 
-static void timens_set_vvar_page(struct task_struct *task,
-				struct time_namespace *ns)
+void timens_set_vvar_page(struct time_namespace *ns)
 {
 	struct vdso_time_data *vdata;
 	struct vdso_clock *vc;
@@ -138,7 +137,7 @@ static int vdso_join_timens(struct task_struct *task, struct time_namespace *ns)
 
 void timens_commit(struct task_struct *tsk, struct time_namespace *ns)
 {
-	timens_set_vvar_page(tsk, ns);
+	timens_set_vvar_page(ns);
 	vdso_join_timens(tsk, ns);
 }
 

@@ -53,6 +53,7 @@ struct time_namespace *copy_time_ns(u64 flags,
 				    struct time_namespace *old_ns);
 void free_time_ns(struct time_namespace *ns);
 void timens_on_fork(struct nsproxy *nsproxy, struct task_struct *tsk);
+void timens_on_exec(struct nsproxy *nsproxy);
 
 static inline void put_time_ns(struct time_namespace *ns)
 {
@@ -140,6 +141,10 @@ static inline void timens_on_fork(struct nsproxy *nsproxy,
 				 struct task_struct *tsk)
 {
 	return;
+}
+
+static inline void timens_on_exec(struct nsproxy *nsproxy)
+{
 }
 
 static inline void timens_add_monotonic(struct timespec64 *ts) { }
