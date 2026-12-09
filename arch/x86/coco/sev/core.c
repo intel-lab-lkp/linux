@@ -757,6 +757,7 @@ static void *snp_alloc_vmsa_page(int cpu)
 static int wakeup_cpu_via_vmgexit(u32 apic_id, unsigned long start_ip, unsigned int cpu)
 {
 	struct sev_es_save_area *cur_vmsa, *vmsa;
+	struct sev_es_runtime_data *data;
 	struct svsm_ca *caa;
 	u8 sipi_vector;
 	int ret;
@@ -863,6 +864,19 @@ static int wakeup_cpu_via_vmgexit(u32 apic_id, unsigned long start_ip, unsigned 
 
 		return -EINVAL;
 	}
+
+	/*
+	 * The CPU in sev_es_ap_hlt_loop() holds its GHCB. AP creation starts
+	 * the CPU from a new VMSA. Therefore the CPU does not return to the
+	 * loop, and does not run __sev_put_ghcb() to release the GHCB.
+	 *
+	 * Do the work of __sev_put_ghcb() here, so that a free GHCB is
+	 * available at the next #VC on that CPU.
+	 */
+	data = per_cpu(runtime_data, cpu);
+	vc_ghcb_invalidate(&data->ghcb_page);
+	data->ghcb_active = false;
+	data->backup_ghcb_active = false;
 
 	/* Issue VMGEXIT AP Creation NAE event */
 	ret = vmgexit_ap_control(SVM_VMGEXIT_AP_CREATE, vmsa, apic_id);
