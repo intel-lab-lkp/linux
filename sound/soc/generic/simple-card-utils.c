@@ -674,7 +674,7 @@ static int simple_init_for_codec2codec(struct simple_util_priv *priv,
 	}
 
 	ret = -ENOMEM;
-	c2c_params = devm_kzalloc_obj(rtd->dev, *c2c_params);
+	c2c_params = devm_kzalloc_obj(simple_priv_to_dev(priv), *c2c_params);
 	if (!c2c_params)
 		goto end;
 
