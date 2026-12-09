@@ -23,6 +23,7 @@ struct wake_irq;
  * @name: Name of the wakeup source
  * @id: Wakeup source id
  * @entry: Wakeup source list entry
+ * @list_id: Orders the wakeup sources list, decreasing from the head
  * @lock: Wakeup source lock
  * @wakeirq: Optional device specific wakeirq
  * @timer: Wakeup timer list
@@ -44,6 +45,7 @@ struct wakeup_source {
 	const char 		*name;
 	int			id;
 	struct list_head	entry;
+	u64			list_id;
 	spinlock_t		lock;
 	struct wake_irq		*wakeirq;
 	struct timer_list	timer;

@@ -61,6 +61,7 @@ static DEFINE_RAW_SPINLOCK(events_lock);
 static void pm_wakeup_timer_fn(struct timer_list *t);
 
 static LIST_HEAD(wakeup_sources);
+static u64 wakeup_sources_list_id;
 
 static DECLARE_WAIT_QUEUE_HEAD(wakeup_count_wait_queue);
 
@@ -174,6 +175,7 @@ static void wakeup_source_add(struct wakeup_source *ws)
 	ws->active = false;
 
 	raw_spin_lock_irqsave(&events_lock, flags);
+	ws->list_id = ++wakeup_sources_list_id;
 	list_add_rcu(&ws->entry, &wakeup_sources);
 	raw_spin_unlock_irqrestore(&events_lock, flags);
 }
@@ -1086,22 +1088,31 @@ static int print_wakeup_source_stats(struct seq_file *m,
 	return 0;
 }
 
+/*
+ * Wakeup sources are only ever added at the head of the list, so the list is
+ * in decreasing list_id order.
+ */
+struct wakeup_sources_stats_iter {
+	int srcuidx;
+	u64 bound;
+};
+
 static void *wakeup_sources_stats_seq_start(struct seq_file *m,
 					loff_t *pos)
 {
+	struct wakeup_sources_stats_iter *iter = m->private;
 	struct wakeup_source *ws;
-	loff_t n = *pos;
-	int *srcuidx = m->private;
 
-	if (n == 0) {
+	if (*pos == 0) {
 		seq_puts(m, "name\t\tactive_count\tevent_count\twakeup_count\t"
 			"expire_count\tactive_since\ttotal_time\tmax_time\t"
 			"last_change\tprevent_suspend_time\n");
+		iter->bound = U64_MAX;
 	}
 
-	*srcuidx = srcu_read_lock(&wakeup_srcu);
+	iter->srcuidx = srcu_read_lock(&wakeup_srcu);
 	list_for_each_entry_rcu_locked(ws, &wakeup_sources, entry) {
-		if (n-- <= 0)
+		if (ws->list_id < iter->bound)
 			return ws;
 	}
 
@@ -1111,6 +1122,7 @@ static void *wakeup_sources_stats_seq_start(struct seq_file *m,
 static void *wakeup_sources_stats_seq_next(struct seq_file *m,
 					void *v, loff_t *pos)
 {
+	struct wakeup_sources_stats_iter *iter = m->private;
 	struct wakeup_source *ws = v;
 	struct wakeup_source *next_ws = NULL;
 
@@ -1121,17 +1133,21 @@ static void *wakeup_sources_stats_seq_next(struct seq_file *m,
 		break;
 	}
 
-	if (!next_ws)
+	if (next_ws) {
+		iter->bound = next_ws->list_id + 1;
+	} else {
+		iter->bound = 0;
 		print_wakeup_source_stats(m, &deleted_ws);
+	}
 
 	return next_ws;
 }
 
 static void wakeup_sources_stats_seq_stop(struct seq_file *m, void *v)
 {
-	int *srcuidx = m->private;
+	struct wakeup_sources_stats_iter *iter = m->private;
 
-	srcu_read_unlock(&wakeup_srcu, *srcuidx);
+	srcu_read_unlock(&wakeup_srcu, iter->srcuidx);
 }
 
 /**
@@ -1157,7 +1173,8 @@ static const struct seq_operations wakeup_sources_stats_seq_ops = {
 
 static int wakeup_sources_stats_open(struct inode *inode, struct file *file)
 {
-	return seq_open_private(file, &wakeup_sources_stats_seq_ops, sizeof(int));
+	return seq_open_private(file, &wakeup_sources_stats_seq_ops,
+				sizeof(struct wakeup_sources_stats_iter));
 }
 
 static const struct file_operations wakeup_sources_stats_fops = {
