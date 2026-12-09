@@ -206,6 +206,16 @@ static const struct irq_domain_ops max8998_irq_domain_ops = {
 	.map = max8998_irq_domain_map,
 };
 
+static void max8998_irq_domain_remove(struct max8998_dev *max8998)
+{
+	int i;
+
+	for (i = 0; i < MAX8998_IRQ_NR; i++)
+		irq_dispose_mapping(irq_find_mapping(max8998->irq_domain, i));
+	irq_domain_remove(max8998->irq_domain);
+	max8998->irq_domain = NULL;
+}
+
 int max8998_irq_init(struct max8998_dev *max8998)
 {
 	int i;
@@ -244,6 +254,7 @@ int max8998_irq_init(struct max8998_dev *max8998)
 	if (ret) {
 		dev_err(max8998->dev, "Failed to request IRQ %d: %d\n",
 			max8998->irq, ret);
+		max8998_irq_domain_remove(max8998);
 		return ret;
 	}
 
@@ -253,18 +264,23 @@ int max8998_irq_init(struct max8998_dev *max8998)
 	ret = request_threaded_irq(max8998->ono, NULL, max8998_irq_thread,
 				   IRQF_TRIGGER_FALLING | IRQF_TRIGGER_RISING |
 				   IRQF_ONESHOT, "max8998-ono", max8998);
-	if (ret)
+	if (ret) {
 		dev_err(max8998->dev, "Failed to request IRQ %d: %d\n",
 			max8998->ono, ret);
+		max8998->ono = 0;
+	}
 
 	return 0;
 }
 
 void max8998_irq_exit(struct max8998_dev *max8998)
 {
+	if (!max8998->irq_domain)
+		return;
+
 	if (max8998->ono)
 		free_irq(max8998->ono, max8998);
 
-	if (max8998->irq)
-		free_irq(max8998->irq, max8998);
+	free_irq(max8998->irq, max8998);
+	max8998_irq_domain_remove(max8998);
 }
