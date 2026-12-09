@@ -29,6 +29,7 @@
 
 #include "builtin.h"
 #include "ui/ui.h"
+#include "util/annotate.h"
 #include "util/build-id.h"
 #include "util/config.h"
 #include "util/debug.h"
@@ -386,6 +387,7 @@ static int run_builtin(const struct cmd_struct *p, int argc, const char **argv)
 	trace_event__exit();
 #endif
 	exit_browser(status);
+	dtype_cache__print_pending_summary();
 
 	if (status)
 		return status & 0xff;
