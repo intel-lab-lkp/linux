@@ -669,6 +669,19 @@ static int search_keyring(struct key *keyring, struct keyring_search_context *ct
 }
 
 /*
+ * Get the keyring that a keyring's restriction holds, if it holds one.
+ */
+static struct key *keyring_restriction_keyring(const struct key *keyring)
+{
+	const struct key_restriction *keyres = keyring->restrict_link;
+	struct key *trusted = keyres ? READ_ONCE(keyres->key) : NULL;
+
+	if (trusted && trusted->type == &key_type_keyring)
+		return trusted;
+	return NULL;
+}
+
+/*
  * Search a tree of keyrings that point to other keyrings up to the maximum
  * depth.
  */
@@ -720,6 +733,34 @@ static bool search_nested_keyrings(struct key *keyring,
 	/* Start processing a new keyring */
 descend_to_keyring:
 	kdebug("descend to %d", keyring->serial);
+
+	/* A restriction that names a keyring holds a reference on it as a
+	 * link does.  The cycle detector walks that keyring as one more
+	 * child of this one, ahead of the links and within the same depth
+	 * limit.  The stacked position has no node, to tell it from a link.
+	 */
+	if (ctx->flags & KEYRING_SEARCH_RESTRICT_KEYS) {
+		key = keyring_restriction_keyring(keyring);
+		if (key) {
+			if (ctx->iterator(keyring_key_to_ptr(key), ctx))
+				goto found;
+
+			if (sp >= KEYRING_SEARCH_MAX_DEPTH) {
+				ctx->result = ERR_PTR(-ELOOP);
+				return false;
+			}
+
+			stack[sp].keyring = keyring;
+			stack[sp].node = NULL;
+			stack[sp].slot = 0;
+			sp++;
+
+			keyring = key;
+			goto descend_to_keyring;
+		}
+	}
+
+search_this_keyring:
 	if (!(ctx->flags & KEYRING_SEARCH_ALL_KEYRINGS) &&
 	    (keyring->flags & ((1 << KEY_FLAG_INVALIDATED) |
 			       (1 << KEY_FLAG_REVOKED))))
@@ -862,6 +903,8 @@ not_this_keyring:
 	node = stack[sp].node;
 	slot = stack[sp].slot + 1;
 	kdebug("ascend to %d [%d]", keyring->serial, slot);
+	if (!node)
+		goto search_this_keyring;
 	goto ascend_to_node;
 
 	/* We found a viable match */
@@ -1011,22 +1054,21 @@ static struct key_restriction *keyring_restriction_alloc(
  */
 static DECLARE_RWSEM(keyring_serialise_restrict_sem);
 
+static int keyring_detect_cycle(struct key *A, struct key *B);
+
 /*
- * Check for restriction cycles that would prevent keyring garbage collection.
- * keyring_serialise_restrict_sem must be held.
+ * Check for cycles that would prevent keyring garbage collection: the keyring
+ * to be restricted must not be reachable, through links or restrictions, from
+ * the keyring that its restriction would hold.
+ * keyring_serialise_restrict_sem and keyring_serialise_link_lock must be held.
  */
-static bool keyring_detect_restriction_cycle(const struct key *dest_keyring,
-					     struct key_restriction *keyres)
+static int keyring_detect_restriction_cycle(struct key *dest_keyring,
+					    struct key_restriction *keyres)
 {
-	while (keyres && keyres->key &&
-	       keyres->key->type == &key_type_keyring) {
-		if (keyres->key == dest_keyring)
-			return true;
+	if (!keyres->key || keyres->key->type != &key_type_keyring)
+		return 0;
 
-		keyres = keyres->key->restrict_link;
-	}
-
-	return false;
+	return keyring_detect_cycle(dest_keyring, keyres->key);
 }
 
 /**
@@ -1077,15 +1119,22 @@ int keyring_restrict(key_ref_t keyring_ref, const char *type,
 	down_write(&keyring->sem);
 	down_write(&keyring_serialise_restrict_sem);
 
-	if (keyring->restrict_link) {
+	/* Hold off links as well: a link and a restriction must not pass
+	 * each other's cycle check.
+	 */
+	mutex_lock(&keyring_serialise_link_lock);
+
+	if (keyring->restrict_link)
 		ret = -EEXIST;
-	} else if (keyring_detect_restriction_cycle(keyring, restrict_link)) {
-		ret = -EDEADLK;
-	} else {
+	else
+		ret = keyring_detect_restriction_cycle(keyring, restrict_link);
+
+	if (!ret) {
 		keyring->restrict_link = restrict_link;
 		notify_key(keyring, NOTIFY_KEY_SETATTR, 0);
 	}
 
+	mutex_unlock(&keyring_serialise_link_lock);
 	up_write(&keyring_serialise_restrict_sem);
 	up_write(&keyring->sem);
 
@@ -1235,6 +1284,9 @@ static int keyring_detect_cycle_iterator(const void *object,
  * Tree B is walked whatever the state of its keyrings.  An invalidated keyring
  * keeps its links, and the references they hold, until it is destroyed, and
  * keyring_gc() leaves it alone, so nothing would break a cycle through one.
+ *
+ * The walk also looks behind the restriction of each keyring, as the keyring
+ * that a restriction names is held by a reference too.
  */
 static int keyring_detect_cycle(struct key *A, struct key *B)
 {
@@ -1248,6 +1300,7 @@ static int keyring_detect_cycle(struct key *A, struct key *B)
 					   KEYRING_SEARCH_NO_CHECK_PERM |
 					   KEYRING_SEARCH_DETECT_TOO_DEEP |
 					   KEYRING_SEARCH_ALL_KEYRINGS |
+					   KEYRING_SEARCH_RESTRICT_KEYS |
 					   KEYRING_SEARCH_RECURSE),
 	};
 

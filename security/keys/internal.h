@@ -124,6 +124,7 @@ struct keyring_search_context {
 #define KEYRING_SEARCH_SKIP_EXPIRED	0x0020	/* Ignore expired keys (intention to replace) */
 #define KEYRING_SEARCH_RECURSE		0x0040	/* Search child keyrings also */
 #define KEYRING_SEARCH_ALL_KEYRINGS	0x0080	/* Look inside invalidated/revoked keyrings */
+#define KEYRING_SEARCH_RESTRICT_KEYS	0x0100	/* Look behind keyring restrictions also */
 
 	int (*iterator)(const void *object, void *iterator_data);
 
