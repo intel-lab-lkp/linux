@@ -625,6 +625,8 @@ struct stmmac_mmc_ops {
 	void (*ctrl)(void __iomem *ioaddr, unsigned int mode);
 	void (*intr_all_mask)(void __iomem *ioaddr);
 	void (*read)(void __iomem *ioaddr, struct stmmac_counters *mmc);
+	void (*read_pfc_counters)(void __iomem *ioaddr,
+				  struct stmmac_counters *mmc);
 };
 
 #define stmmac_mmc_ctrl(__priv, __args...) \
@@ -633,6 +635,8 @@ struct stmmac_mmc_ops {
 	stmmac_do_void_callback(__priv, mmc, intr_all_mask, __args)
 #define stmmac_mmc_read(__priv, __args...) \
 	stmmac_do_void_callback(__priv, mmc, read, __args)
+#define stmmac_mmc_read_pfc_counters(__priv, __args...) \
+	stmmac_do_void_callback(__priv, mmc, read_pfc_counters, __args)
 
 struct stmmac_est_ops {
 	int (*configure)(struct stmmac_priv *priv, struct stmmac_est *cfg,

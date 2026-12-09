@@ -262,11 +262,20 @@ static int stmmac_ieee_setpfc(struct net_device *ndev, struct ieee_pfc *pfc)
 static int stmmac_ieee_getpfc(struct net_device *ndev, struct ieee_pfc *pfc)
 {
 	struct stmmac_priv *priv = netdev_priv(ndev);
+	int i;
 
 	/* The capacity is the constant TC capacity, not state */
 	pfc->pfc_cap = min_t(u8, priv->plat->tx_queues_to_use,
 			     priv->plat->rx_queues_to_use);
 	pfc->pfc_en = priv->pause.pfc_en;
+
+	if (priv->dma_cap.rmon && priv->hw->mmc->read_pfc_counters)
+		stmmac_mmc_read_pfc_counters(priv, priv->mmcaddr, &priv->mmc);
+
+	for (i = 0; i < IEEE_8021QAZ_MAX_TCS; i++) {
+		pfc->requests[i] = priv->mmc.mmc_tx_pfc_prio[i];
+		pfc->indications[i] = priv->mmc.mmc_rx_pfc_prio[i];
+	}
 
 	return 0;
 }

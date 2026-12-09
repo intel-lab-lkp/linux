@@ -11,6 +11,8 @@
 #ifndef __MMC_H__
 #define __MMC_H__
 
+#include <linux/dcbnl.h>
+
 /* MMC control register */
 /* When set, all counter are reset */
 #define MMC_CNTRL_COUNTER_RESET		0x1
@@ -21,6 +23,12 @@
 						 * current value.*/
 #define MMC_CNTRL_PRESET		0x10
 #define MMC_CNTRL_FULL_HALF_PRESET	0x20
+
+/* PRMMCSEL[18:16]: pages the per-priority counter window onto one of
+ * the eight banks
+ */
+#define MMC_CNTRL_PRMMCSEL_SHIFT	16
+#define MMC_CNTRL_PRMMCSEL		(0x7 << MMC_CNTRL_PRMMCSEL_SHIFT)
 
 #define MMC_GMAC4_OFFSET		0x700
 #define MMC_GMAC3_X_OFFSET		0x100
@@ -137,6 +145,9 @@ struct stmmac_counters {
 	unsigned int mmc_rx_packet_smd_err_cntr;
 	unsigned int mmc_rx_packet_assembly_ok_cntr;
 	unsigned int mmc_rx_fpe_fragment_cntr;
+
+	unsigned int mmc_tx_pfc_prio[IEEE_8021QAZ_MAX_TCS];
+	unsigned int mmc_rx_pfc_prio[IEEE_8021QAZ_MAX_TCS];
 };
 
 extern const struct stmmac_mmc_ops dwmac_mmc_ops;

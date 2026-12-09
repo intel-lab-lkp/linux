@@ -156,6 +156,8 @@
 #define MMC_XGMAC_TX_LPI_USEC		0xa4
 #define MMC_XGMAC_TX_LPI_TRAN		0xa8
 
+#define MMC_XGMAC_TX_PER_PRIO_PFC	0xd8
+
 #define MMC_XGMAC_RX_PKT_GB		0x100
 #define MMC_XGMAC_RX_OCTET_GB		0x108
 #define MMC_XGMAC_RX_OCTET_G		0x110
@@ -184,6 +186,8 @@
 #define MMC_XGMAC_RX_DISCARD_PKT_GB	0x1ac
 #define MMC_XGMAC_RX_DISCARD_OCT_GB	0x1b4
 #define MMC_XGMAC_RX_ALIGN_ERR_PKT	0x1bc
+
+#define MMC_XGMAC_RX_PER_PRIO_PFC	0x1dc
 
 #define MMC_XGMAC_SGF_PASS_PKT		0x1f0
 #define MMC_XGMAC_SGF_FAIL_PKT		0x1f4
@@ -597,8 +601,31 @@ static void dwxgmac_mmc_read(void __iomem *mmcaddr, struct stmmac_counters *mmc)
 			     &mmc->mmc_rx_icmp_err_octets);
 }
 
+static void dwxgmac_mmc_read_pfc_counters(void __iomem *mmcaddr,
+					  struct stmmac_counters *mmc)
+{
+	u32 value = readl(mmcaddr + MMC_CNTRL);
+	int prio;
+
+	for (prio = 0; prio < IEEE_8021QAZ_MAX_TCS; prio++) {
+		/* The counter registers are banked based on PRMMCSEL. We
+		 * rely on holding the RTNL mutex to avoid interference
+		 * when reading the stats.
+		 */
+		value &= ~MMC_CNTRL_PRMMCSEL;
+		value |= prio << MMC_CNTRL_PRMMCSEL_SHIFT;
+		writel(value, mmcaddr + MMC_CNTRL);
+
+		mmc->mmc_tx_pfc_prio[prio] +=
+			readl(mmcaddr + MMC_XGMAC_TX_PER_PRIO_PFC);
+		mmc->mmc_rx_pfc_prio[prio] +=
+			readl(mmcaddr + MMC_XGMAC_RX_PER_PRIO_PFC);
+	}
+}
+
 const struct stmmac_mmc_ops dwxgmac_mmc_ops = {
 	.ctrl = dwxgmac_mmc_ctrl,
 	.intr_all_mask = dwxgmac_mmc_intr_all_mask,
 	.read = dwxgmac_mmc_read,
+	.read_pfc_counters = dwxgmac_mmc_read_pfc_counters,
 };
