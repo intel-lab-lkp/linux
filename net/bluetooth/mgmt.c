@@ -2241,6 +2241,12 @@ static int set_le_sync(struct hci_dev *hdev, void *data)
 	mutex_unlock(&hdev->mgmt_pending_lock);
 
 	if (!val) {
+		/* The instances are forgotten here, and with them which
+		 * advertising sets have periodic advertising to disable.
+		 */
+		if (ext_adv_capable(hdev))
+			hci_disable_per_advertising_all_sync(hdev);
+
 		hci_clear_adv_instance_sync(hdev, NULL, 0x00, true);
 
 		if (hci_dev_test_flag(hdev, HCI_LE_ADV))
@@ -9819,11 +9825,38 @@ static void remove_advertising_complete(struct hci_dev *hdev, void *data,
 	mgmt_pending_free(cmd);
 }
 
+/* The periodic advertising of a BIG carries its BIGInfo and ends with the
+ * BIG. Instance 0 stands for all instances.
+ */
+static bool adv_of_big(struct hci_dev *hdev, u8 instance)
+{
+	struct adv_info *adv;
+
+	list_for_each_entry(adv, &hdev->adv_instances, list) {
+		if (instance && adv->instance != instance)
+			continue;
+
+		if (adv->periodic)
+			return true;
+	}
+
+	return false;
+}
+
 static int remove_advertising_sync(struct hci_dev *hdev, void *data)
 {
 	struct mgmt_pending_cmd *cmd = data;
 	struct mgmt_cp_remove_advertising *cp = cmd->param;
+	bool big;
 	int err;
+
+	/* A BIG may have been created since the command was queued */
+	hci_dev_lock(hdev);
+	big = adv_of_big(hdev, cp->instance);
+	hci_dev_unlock(hdev);
+
+	if (big)
+		return -EBUSY;
 
 	err = hci_remove_advertising_sync(hdev, cmd->sk, cp->instance, true);
 	if (err)
@@ -9857,7 +9890,11 @@ static int remove_advertising(struct sock *sk, struct hci_dev *hdev,
 		goto unlock;
 	}
 
-	if (pending_find(MGMT_OP_SET_LE, hdev)) {
+	/* Removing the advertising set of a BIG would leave the BIG without
+	 * its periodic advertising: it is removed when the BIG is terminated.
+	 */
+	if (pending_find(MGMT_OP_SET_LE, hdev) ||
+	    adv_of_big(hdev, cp->instance)) {
 		err = mgmt_cmd_status(sk, hdev->id, MGMT_OP_REMOVE_ADVERTISING,
 				      MGMT_STATUS_BUSY);
 		goto unlock;
