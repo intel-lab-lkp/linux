@@ -5703,7 +5703,7 @@ static void vmap_init_nodes(void)
 			nr_vmap_nodes = n;
 			vmap_nodes = vn;
 		} else {
-			pr_err("Failed to allocate an array. Disable a node layer\n");
+			pr_warn("Failed to allocate %d vmap nodes, falling back to one node\n", n);
 		}
 	}
 #endif
