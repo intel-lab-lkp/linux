@@ -2,53 +2,29 @@
 Deadline Task Scheduling
 ========================
 
-.. CONTENTS
-
-    0. WARNING
-    1. Overview
-    2. Scheduling algorithm
-      2.1 Main algorithm
-      2.2 Bandwidth reclaiming
-    3. Scheduling Real-Time Tasks
-      3.1 Definitions
-      3.2 Schedulability Analysis for Uniprocessor Systems
-      3.3 Schedulability Analysis for Multiprocessor Systems
-      3.4 Relationship with SCHED_DEADLINE Parameters
-    4. Bandwidth management
-      4.1 System-wide settings
-      4.2 Task interface
-      4.3 Default behavior
-      4.4 Behavior of sched_yield()
-    5. Tasks CPU affinity
-      5.1 Using cgroup v1 cpuset controller
-      5.2 Using cgroup v2 cpuset controller
-    6. Future plans
-    A. Test suite
-    B. Minimal main()
-
-
-0. WARNING
-==========
+WARNING
+=======
 
  Fiddling with these settings can result in an unpredictable or even unstable
  system behavior. As for -rt (group) scheduling, it is assumed that root users
  know what they're doing.
 
 
-1. Overview
-===========
+Overview
+========
 
  The SCHED_DEADLINE policy contained inside the sched_dl scheduling class is
  basically an implementation of the Earliest Deadline First (EDF) scheduling
  algorithm, augmented with a mechanism (called Constant Bandwidth Server, CBS)
  that makes it possible to isolate the behavior of tasks between each other.
 
+.. _scheduling_algorithm:
 
-2. Scheduling algorithm
-=======================
+Scheduling algorithm
+====================
 
-2.1 Main algorithm
-------------------
+Main algorithm
+--------------
 
  SCHED_DEADLINE [18] uses three parameters, named "runtime", "period", and
  "deadline", to schedule tasks. A SCHED_DEADLINE task should receive
@@ -60,7 +36,7 @@ Deadline Task Scheduling
  scheduled using EDF[1] on these scheduling deadlines (the task with the
  earliest scheduling deadline is selected for execution). Notice that the
  task actually receives "runtime" time units within "deadline" if a proper
- "admission control" strategy (see Section "4. Bandwidth management") is used
+ "admission control" strategy (see :ref:`bandwidth_management`) is used
  (clearly, if the system is overloaded this guarantee cannot be respected).
 
  Summing up, the CBS[2,3] algorithm assigns scheduling deadlines to tasks so
@@ -68,8 +44,8 @@ Deadline Task Scheduling
  interference between different tasks (bandwidth isolation), while the EDF[1]
  algorithm selects the task with the earliest scheduling deadline as the one
  to be executed next. Thanks to this feature, tasks that do not strictly comply
- with the "traditional" real-time task model (see Section 3) can effectively
- use the new policy.
+ with the "traditional" real-time task model (see :ref:`scheduling_real_time_tasks`)
+ can effectively use the new policy.
 
  In more details, the CBS algorithm assigns scheduling deadlines to
  tasks in the following way:
@@ -123,8 +99,8 @@ Deadline Task Scheduling
  signals.
 
 
-2.2 Bandwidth reclaiming
-------------------------
+Bandwidth reclaiming
+--------------------
 
  Bandwidth reclaiming for deadline tasks is based on the GRUB (Greedy
  Reclamation of Unused Bandwidth) algorithm [15, 16, 17] and it is enabled
@@ -287,8 +263,8 @@ Deadline Task Scheduling
     running_bw is incremented.
 
 
-2.3 Energy-aware scheduling
----------------------------
+Energy-aware scheduling
+-----------------------
 
  When cpufreq's schedutil governor is selected, SCHED_DEADLINE implements the
  GRUB-PA [19] algorithm, reducing the CPU operating frequency to the minimum
@@ -299,9 +275,10 @@ Deadline Task Scheduling
  is of the same order of magnitude of the reservation period. In such cases,
  setting a fixed CPU frequency results in a lower amount of deadline misses.
 
+.. _scheduling_real_time_tasks:
 
-3. Scheduling Real-Time Tasks
-=============================
+Scheduling Real-Time Tasks
+==========================
 
 
 
@@ -311,7 +288,7 @@ Deadline Task Scheduling
 
    This section contains a (not-thorough) summary on classical deadline
    scheduling theory, and how it applies to SCHED_DEADLINE.
-   The reader can "safely" skip to Section 4 if only interested in seeing
+   The reader can "safely" skip to :ref:`bandwidth_management` if only interested in seeing
    how the scheduling policy can be used. Anyway, we strongly recommend
    to come back here and continue reading (once the urge for testing is
    satisfied :P) to be sure of fully understanding all technical details.
@@ -323,8 +300,8 @@ Deadline Task Scheduling
  suited for periodic or sporadic real-time tasks that need guarantees on their
  timing behavior, e.g., multimedia, streaming, control applications, etc.
 
-3.1 Definitions
-------------------------
+Definitions
+-----------
 
  A typical real-time task is composed of a repetition of computation phases
  (task instances, or jobs) which are activated on a periodic or sporadic
@@ -369,8 +346,8 @@ Deadline Task Scheduling
  is the minimum WCET, and U_max = max{WCET_i/P_i} is the maximum
  utilization[12].
 
-3.2 Schedulability Analysis for Uniprocessor Systems
-----------------------------------------------------
+Schedulability Analysis for Uniprocessor Systems
+------------------------------------------------
 
  If M=1 (uniprocessor system), or in case of partitioned scheduling (each
  real-time task is statically assigned to one and only one CPU), it is
@@ -411,11 +388,12 @@ Deadline Task Scheduling
  between 0 and a maximum value L. The cited papers contain all of the
  mathematical details and explain how to compute h(t) and L.
  In any case, this kind of analysis is too complex as well as too
- time-consuming to be performed on-line. Hence, as explained in Section
- 4 Linux uses an admission test based on the tasks' utilizations.
+ time-consuming to be performed on-line. Hence, as explained in
+ :ref:`bandwidth_management`
+ Linux uses an admission test based on the tasks' utilizations.
 
-3.3 Schedulability Analysis for Multiprocessor Systems
-------------------------------------------------------
+Schedulability Analysis for Multiprocessor Systems
+--------------------------------------------------
 
  On multiprocessor systems with global EDF scheduling (non partitioned
  systems), a sufficient test for schedulability can not be based on the
@@ -464,16 +442,17 @@ Deadline Task Scheduling
  the total utilization is smaller or equal than M then the response times of
  the tasks are limited.
 
-3.4 Relationship with SCHED_DEADLINE Parameters
------------------------------------------------
+Relationship with SCHED_DEADLINE Parameters
+-------------------------------------------
 
  Finally, it is important to understand the relationship between the
- SCHED_DEADLINE scheduling parameters described in Section 2 (runtime,
+ SCHED_DEADLINE scheduling parameters described in
+ :ref:`scheduling_algorithm` (runtime,
  deadline and period) and the real-time task parameters (WCET, D, P)
  described in this section. Note that the tasks' temporal constraints are
  represented by its absolute deadlines d_j = r_j + D described above, while
  SCHED_DEADLINE schedules the tasks according to scheduling deadlines (see
- Section 2).
+ :ref:`scheduling_algorithm`).
  If an admission test is used to guarantee that the scheduling deadlines
  are respected, then SCHED_DEADLINE can be used to schedule real-time tasks
  guaranteeing that all the jobs' deadlines of a task are respected.
@@ -549,8 +528,10 @@ Deadline Task Scheduling
        2018), Pau, France, April 2018.
 
 
-4. Bandwidth management
-=======================
+.. _bandwidth_management:
+
+Bandwidth management
+====================
 
  As previously mentioned, in order for -deadline scheduling to be
  effective and useful (that is, to be able to provide "runtime" time units
@@ -559,7 +540,8 @@ Deadline Task Scheduling
  This is usually called "admission control" and if it is not performed, then
  no guarantee can be given on the actual scheduling of the -deadline tasks.
 
- As already stated in Section 3, a necessary condition to be respected to
+ As already stated in :ref:`scheduling_real_time_tasks`,
+ a necessary condition to be respected to
  correctly schedule a set of real-time tasks is that the total utilization
  is smaller than M. When talking about -deadline tasks, this requires that
  the sum of the ratio between runtime and period for all tasks is smaller
@@ -587,13 +569,13 @@ Deadline Task Scheduling
  interface we can put a cap on total utilization of -deadline tasks (i.e.,
  \Sum (runtime_i / period_i) < global_dl_utilization_cap).
 
-4.1 System wide settings
-------------------------
+System wide settings
+--------------------
 
  The system wide settings are configured under /sys/kernel/sched.
 
- The ideal situation (see 5.) is to run -rt tasks from a -deadline server; in
- which case the -rt bandwidth is a direct subset of dl_bw.
+ The ideal situation (see ref:`tasks_cpu_affinity`) is to run -rt tasks from a
+ -deadline server; in which case the -rt bandwidth is a direct subset of dl_bw.
 
  This means that, for a root_domain comprising M CPUs, -deadline tasks
  can be created while the sum of their bandwidths stays below:
@@ -604,9 +586,8 @@ Deadline Task Scheduling
  be thus free of oversubscribing the system up to any arbitrary level.
  This is done by writing -1 in /sys/kernel/sched/dl_runtime_us.
 
-
-4.2 Task interface
-------------------
+Task interface
+--------------
 
  Specifying a periodic/sporadic task that executes for a given amount of
  runtime at each instance, and that is scheduled according to the urgency of
@@ -640,8 +621,8 @@ Deadline Task Scheduling
  reference, that is not directly usable from user-space.
 
 
-4.3 Default behavior
----------------------
+Default behavior
+----------------
 
  The default value for SCHED_DEADLINE bandwidth is to have dl_runtime_us equal to
  1000000. With rt_period equal to 1000000, by default, it means that -deadline
@@ -651,7 +632,8 @@ Deadline Task Scheduling
  and that -deadline tasks will receive their runtime with a guaranteed
  worst-case delay respect to the "deadline" parameter. If "deadline" = "period"
  and the cpuset mechanism is used to implement partitioned scheduling (see
- Section 5), then this simple setting of the bandwidth management is able to
+ :ref:`tasks_cpu_affinity`),
+ then this simple setting of the bandwidth management is able to
  deterministically guarantee that -deadline tasks will receive their runtime
  in a period.
 
@@ -659,8 +641,8 @@ Deadline Task Scheduling
  -deadline task cannot fork.
 
 
-4.4 Behavior of sched_yield()
------------------------------
+Behavior of sched_yield()
+-------------------------
 
  When a SCHED_DEADLINE task calls sched_yield(), it gives up its
  remaining runtime and is immediately throttled, until the next
@@ -674,9 +656,10 @@ Deadline Task Scheduling
  make the leftoever runtime available for reclamation by other
  SCHED_DEADLINE tasks.
 
+.. _tasks_cpu_affinity:
 
-5. Tasks CPU affinity
-=====================
+Tasks CPU affinity
+==================
 
  Deadline tasks cannot have a cpu affinity mask smaller than the root domain they
  are created on. So, using ``sched_setaffinity(2)`` won't work. Instead, the
@@ -685,8 +668,8 @@ Deadline Task Scheduling
  See :ref:`Documentation/admin-guide/cgroup-v1/cpusets.rst <cpusets>` and
  :ref:`Documentation/admin-guide/cgroup-v2.rst <cgroup-v2>` for more information.
 
-5.1 Using cgroup v1 cpuset controller
--------------------------------------
+Using cgroup v1 cpuset controller
+---------------------------------
 
  An example of a simple configuration (pin a -deadline task to CPU0) follows::
 
@@ -703,8 +686,8 @@ Deadline Task Scheduling
    echo $$ > cpu0/tasks
    chrt --sched-runtime 100000 --sched-period 200000 --deadline 0 yes > /dev/null
 
-5.2 Using cgroup v2 cpuset controller
--------------------------------------
+Using cgroup v2 cpuset controller
+---------------------------------
 
  Assuming the cgroup v2 root is mounted at ``/sys/fs/cgroup``, an example of a
  simple configuration (pin a -deadline task to CPU0) follows::
@@ -717,8 +700,8 @@ Deadline Task Scheduling
    echo $$ > deadline_group/cgroup.procs
    chrt --sched-runtime 100000 --sched-period 200000 --deadline 0 yes > /dev/null
 
-6. Future plans
-===============
+Future plans
+============
 
  Still missing:
 
