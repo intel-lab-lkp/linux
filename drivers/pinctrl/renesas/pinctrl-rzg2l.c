@@ -278,19 +278,10 @@ struct rzg2l_register_offsets {
  * @i3c_set_poc: I3C_SET_POC mask
  */
 struct rzg2l_register_masks {
-	union {
-		/* RZ/G3L masks */
-		struct {
-			u8 other_poc_pvdd1833_oth_awo_poc;
-			u8 other_poc_pvdd1833_oth_iso_poc;
-			u8 other_poc_wdtovf_n_poc;
-		};
-
-		/* RZ/G3S masks */
-		struct {
-			u8 i3c_set_poc;
-		};
-	};
+	u8 other_poc_pvdd1833_oth_awo_poc;
+	u8 other_poc_pvdd1833_oth_iso_poc;
+	u8 other_poc_wdtovf_n_poc;
+	u8 i3c_set_poc;
 };
 
 /**
