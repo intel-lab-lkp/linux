@@ -2381,6 +2381,9 @@ int xe_vm_query_vmas_attrs_ioctl(struct drm_device *dev, void *data, struct drm_
 	if (XE_IOCTL_DBG(xe, !vm))
 		return -EINVAL;
 
+	/* Make AUTORESET updates from completed CPU unmaps visible. */
+	xe_svm_flush(vm);
+
 	err = down_write_killable(&vm->lock);
 	if (err)
 		goto put_vm;
