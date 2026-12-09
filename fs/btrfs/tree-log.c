@@ -3224,6 +3224,7 @@ void btrfs_init_log_ctx(struct btrfs_log_ctx *ctx, struct btrfs_inode *inode)
 	ctx->logging_new_name = false;
 	ctx->logging_new_delayed_dentries = false;
 	ctx->logged_before = false;
+	ctx->start_dir_index_offset = 0;
 	ctx->inode = inode;
 	INIT_LIST_HEAD(&ctx->list);
 	INIT_LIST_HEAD(&ctx->ordered_extents);
@@ -4598,6 +4599,8 @@ static noinline int log_directory_changes(struct btrfs_trans_handle *trans,
 	ret = update_last_dir_index_offset(inode, path, ctx);
 	if (ret)
 		return ret;
+
+	ctx->start_dir_index_offset = inode->last_dir_index_offset;
 
 	min_key = BTRFS_DIR_START_INDEX;
 	max_key = 0;
@@ -6790,6 +6793,60 @@ out:
 	return ret;
 }
 
+static int delete_logged_dir_index_range(struct btrfs_trans_handle *trans,
+					 struct btrfs_inode *inode,
+					 struct btrfs_path *path,
+					 u64 first_index, u64 last_index)
+{
+	struct btrfs_root *log = inode->root->log_root;
+	struct btrfs_key key;
+	int ret;
+
+	key.objectid = btrfs_ino(inode);
+	key.type = BTRFS_DIR_INDEX_KEY;
+	key.offset = last_index;
+
+	while (true) {
+		struct btrfs_key found_key;
+		int start_slot;
+
+		ret = btrfs_search_slot(trans, log, &key, path, -1, 1);
+		if (ret < 0)
+			break;
+		if (ret > 0) {
+			ret = 0;
+			if (path->slots[0] == 0)
+				break;
+			path->slots[0]--;
+		}
+
+		btrfs_item_key_to_cpu(path->nodes[0], &found_key, path->slots[0]);
+		if (found_key.objectid != key.objectid ||
+		    found_key.type != key.type ||
+		    found_key.offset < first_index)
+			break;
+
+		found_key.offset = first_index;
+		ret = btrfs_bin_search(path->nodes[0], 0, &found_key, &start_slot);
+		if (ret < 0)
+			break;
+
+		ret = btrfs_del_items(trans, log, path, start_slot,
+				      path->slots[0] - start_slot + 1);
+		/*
+		 * If the first key we deleted is not at slot 0, there are no
+		 * more keys in the range, otherwise the previous leaf may still
+		 * have some.
+		 */
+		if (ret || start_slot != 0)
+			break;
+		btrfs_release_path(path);
+	}
+	btrfs_release_path(path);
+
+	return ret;
+}
+
 static int log_delayed_deletions_full(struct btrfs_trans_handle *trans,
 				      struct btrfs_inode *inode,
 				      struct btrfs_path *path,
@@ -6797,6 +6854,8 @@ static int log_delayed_deletions_full(struct btrfs_trans_handle *trans,
 				      struct btrfs_log_ctx *ctx)
 {
 	const u64 ino = btrfs_ino(inode);
+	const u64 logged_start = ctx->start_dir_index_offset;
+	const u64 logged_end = inode->last_dir_index_offset;
 	const struct btrfs_delayed_item *curr;
 
 	curr = list_first_entry(delayed_del_list, struct btrfs_delayed_item,
@@ -6825,6 +6884,23 @@ static int log_delayed_deletions_full(struct btrfs_trans_handle *trans,
 		ASSERT(last_dir_index >= first_dir_index,
 		       "last_dir_index=%llu first_dir_index=%llu",
 		       last_dir_index, first_dir_index);
+
+		/*
+		 * log_dir_items() may have copied the index key of an entry
+		 * added and removed in this transaction, if its insertion was
+		 * flushed and its deletion wasn't. Replay would add it back.
+		 * The directory was not logged before in this transaction, so
+		 * all its logged index keys are in (logged_start, logged_end].
+		 */
+		if (logged_end > logged_start &&
+		    last_dir_index > logged_start &&
+		    first_dir_index <= logged_end) {
+			ret = delete_logged_dir_index_range(trans, inode, path,
+							    first_dir_index,
+							    last_dir_index);
+			if (ret)
+				return ret;
+		}
 
 		ret = insert_dir_log_key(trans, inode->root->log_root, path,
 					 ino, first_dir_index, last_dir_index);

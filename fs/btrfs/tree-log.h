@@ -43,6 +43,11 @@ struct btrfs_log_ctx {
 	bool logging_new_delayed_dentries;
 	/* Indicate if the inode being logged was logged before. */
 	bool logged_before;
+	/*
+	 * last_dir_index_offset of the directory being logged, before
+	 * log_directory_changes() logs any of its dir index keys.
+	 */
+	u64 start_dir_index_offset;
 	struct btrfs_inode *inode;
 	struct list_head list;
 	/* Only used for fast fsyncs. */
