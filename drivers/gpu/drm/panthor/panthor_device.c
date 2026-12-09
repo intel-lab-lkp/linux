@@ -140,14 +140,27 @@ static void panthor_device_reset_work(struct work_struct *work)
 		return;
 
 	panthor_sched_pre_reset(ptdev);
+	if (panthor_aw_pre_reset(ptdev) == -EAGAIN) {
+		atomic_set(&ptdev->reset.pending, 0);
+		panthor_sched_post_reset(ptdev, false);
+		goto out_dev_exit;
+	}
 	panthor_fw_pre_reset(ptdev, true);
 	panthor_mmu_pre_reset(ptdev);
+
 	panthor_hw_soft_reset(ptdev);
+
 	panthor_hw_l2_power_on(ptdev);
 	panthor_mmu_post_reset(ptdev);
 	ret = panthor_fw_post_reset(ptdev);
+	if (ret && !panthor_aw_has_gpu_access(ptdev))
+		ret = 0;
+
+	panthor_aw_post_reset(ptdev);
 	atomic_set(&ptdev->reset.pending, 0);
 	panthor_sched_post_reset(ptdev, ret != 0);
+
+out_dev_exit:
 	drm_dev_exit(cookie);
 
 	if (ret) {
