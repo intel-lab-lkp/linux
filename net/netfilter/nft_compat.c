@@ -481,6 +481,11 @@ static const struct nla_policy nft_match_policy[NFTA_MATCH_MAX + 1] = {
 };
 
 /* struct xt_mtchk_param and xt_tgchk_param look very similar */
+static int nft_compat_request_module(struct net *net, const char *name)
+{
+	return nft_request_module(net, "%s", name);
+}
+
 static void
 nft_match_set_mtchk_param(struct xt_mtchk_param *par, const struct nft_ctx *ctx,
 			  struct xt_match *match, void *info,
@@ -521,6 +526,7 @@ nft_match_set_mtchk_param(struct xt_mtchk_param *par, const struct nft_ctx *ctx,
 	}
 	par->family	= ctx->family;
 	par->nft_compat = true;
+	par->request_module_fn = nft_compat_request_module;
 }
 
 static void match_compat_from_user(struct xt_match *m, void *in, void *out)

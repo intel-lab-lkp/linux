@@ -133,8 +133,30 @@ static int physdev_mt_check(const struct xt_mtchk_param *par)
 #undef X
 
 	if (!brnf_probed) {
+		/*
+		 * The nftables compat layer runs ->checkentry() with the
+		 * nf_tables commit_mutex held and hands us a non-blocking
+		 * module request helper.  Waiting for modprobe there
+		 * deadlocks: br_netfilter_init() takes rtnl_lock(), while a
+		 * concurrent netdevice event holds rtnl_lock() and waits for
+		 * the same commit_mutex.  Deferring the request lets
+		 * nf_tables load the module with the commit_mutex dropped
+		 * and replay the batch afterwards.
+		 */
+		if (par->request_module_fn) {
+			int err = par->request_module_fn(par->net, "br_netfilter");
+
+			/*
+			 * Only -EAGAIN asks for a replay.  Other failures
+			 * must not prevent the rule from being inserted,
+			 * same as the unchecked request_module() below.
+			 */
+			if (err == -EAGAIN)
+				return err;
+		} else {
+			request_module("br_netfilter");
+		}
 		brnf_probed = true;
-		request_module("br_netfilter");
 	}
 
 	return 0;

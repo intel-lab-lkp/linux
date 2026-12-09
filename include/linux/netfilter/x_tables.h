@@ -80,6 +80,11 @@ static inline u_int8_t xt_family(const struct xt_action_param *par)
  * @family:	actual NFPROTO_* through which the function is invoked
  *		(helpful when match->family == NFPROTO_UNSPEC)
  * @nft_compat:	running from the nft compat layer if true
+ * @request_module_fn:	optional non-blocking module request.  When set, the
+ *		checkentry callback must use it instead of request_module():
+ *		it queues the module request and returns -EAGAIN, so that
+ *		nf_tables can autoload the module after dropping the
+ *		commit_mutex and replay the batch.
  */
 struct xt_mtchk_param {
 	struct net *net;
@@ -90,6 +95,7 @@ struct xt_mtchk_param {
 	unsigned int hook_mask;
 	u_int8_t family;
 	bool nft_compat;
+	int (*request_module_fn)(struct net *net, const char *name);
 };
 
 /**
