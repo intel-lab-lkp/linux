@@ -2537,7 +2537,10 @@ static void fsl_udc_remove(struct platform_device *pdev)
 	DECLARE_COMPLETION_ONSTACK(done);
 
 	udc_controller->done = &done;
-	usb_del_gadget_udc(&udc_controller->gadget);
+	usb_del_gadget(&udc_controller->gadget);
+
+	udc_controller->stopped = 1;
+	free_irq(udc_controller->irq, udc_controller);
 
 	/* DR has been stopped in usb_gadget_unregister_driver() */
 	remove_proc_file();
@@ -2548,12 +2551,12 @@ static void fsl_udc_remove(struct platform_device *pdev)
 	kfree(udc_controller->eps);
 
 	dma_pool_destroy(udc_controller->td_pool);
-	free_irq(udc_controller->irq, udc_controller);
 	iounmap(dr_regs);
 	if (res && (pdata->operating_mode == FSL_USB2_DR_DEVICE))
 		release_mem_region(res->start, resource_size(res));
 
 	/* free udc --wait for the release() finished */
+	usb_put_gadget(&udc_controller->gadget);
 	wait_for_completion(&done);
 
 	/*
