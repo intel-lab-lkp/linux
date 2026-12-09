@@ -209,6 +209,7 @@ struct ctl_table {
 	proc_handler *proc_handler;	/* Callback for text formatting */
 	void *extra1;
 	void *extra2;
+	void *priv;
 } __randomize_layout;
 
 struct ctl_node {
