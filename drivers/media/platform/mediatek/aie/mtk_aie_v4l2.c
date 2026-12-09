@@ -986,6 +986,8 @@ static int mtk_aie_prepare_job(struct mtk_aie_ctx *ctx,
 	cfg->en_padding = param.en_padding;
 	cfg->src_padding = param.src_padding;
 	cfg->freq_level = param.freq_level;
+	cfg->fld_face_num = param.fld_face_num;
+	memcpy(cfg->fld_input, param.fld_input, sizeof(cfg->fld_input));
 
 	cfg->src_img_addr = vb2_dma_contig_plane_dma_addr(&src_buf->vb2_buf, 0);
 	if (sfmt->num_planes == 2)
@@ -1185,6 +1187,10 @@ static void mtk_aie_frame_done_worker(struct work_struct *work)
 		break;
 	case ATTRIBUTEMODE:
 		aie_get_attr_result(fd, fd->result);
+		break;
+	case FLDMODE:
+		if (fd->variant->fld_enable)
+			aie_get_fld_result(fd, fd->aie_cfg, fd->result);
 		break;
 	default:
 		dev_dbg(fd->dev, "Wrong sel_mode\n");
@@ -1586,6 +1592,7 @@ static const struct dev_pm_ops mtk_aie_pm_ops = {
 
 static const struct mtk_aie_variant aie_31_drvdata = {
 	.hw_version = 31,
+	.fld_enable = 1,
 	.y2r_cfg_size = 34,
 	.rs_cfg_size = 30,
 	.fd_cfg_size = 56,
