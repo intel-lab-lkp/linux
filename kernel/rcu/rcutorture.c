@@ -49,6 +49,7 @@
 #include <linux/rcupdate_trace.h>
 #include <linux/nmi.h>
 #include <linux/perf_event.h>
+#include <linux/stop_machine.h>
 
 #include "rcu.h"
 
@@ -1124,6 +1125,36 @@ static struct rcu_torture_ops trivial_ops = {
 	.irq_capable	= 1,
 	.name		= "trivial"
 };
+
+
+/*
+ * Definitions for stop_machine rcu flavor torture testing.
+ */
+
+static int rcu_stop_machine(void *unused)
+{
+	return 0;
+}
+
+static void synchronize_rcu_stopmachine(void)
+{
+	stop_machine(rcu_stop_machine, NULL, cpu_online_mask);
+}
+
+static struct rcu_torture_ops stop_machine_ops = {
+	.ttype		= STOP_MACHINE_FLAVOR,
+	.init		= rcu_sync_torture_init,
+	.readlock	= rcu_torture_read_lock_trivial,
+	.read_delay	= rcu_read_delay,
+	.readunlock	= rcu_torture_read_unlock_trivial,
+	.readlock_held	= torture_readlock_not_held,
+	.get_gp_seq	= rcu_no_completed,
+	.sync		= synchronize_rcu_stopmachine,
+	.exp_sync	= synchronize_rcu_stopmachine,
+	.irq_capable	= 1,
+	.name		= "stop_machine"
+};
+
 
 #ifdef CONFIG_TRIVIAL_PREEMPT_RCU
 
@@ -4940,7 +4971,7 @@ rcu_torture_init(void)
 	static struct rcu_torture_ops *torture_ops[] = {
 		&rcu_ops, &rcu_busted_ops, &srcu_ops, &srcud_ops, &busted_srcud_ops,
 		TASKS_OPS TASKS_RUDE_OPS TASKS_TRACING_OPS
-		&trivial_ops, TRIVIAL_PREEMPT_OPS
+		&trivial_ops, &stop_machine_ops, TRIVIAL_PREEMPT_OPS
 	};
 
 	if (!torture_init_begin(torture_type, verbose))
