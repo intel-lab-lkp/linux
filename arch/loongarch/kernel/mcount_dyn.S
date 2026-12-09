@@ -3,6 +3,7 @@
  * Copyright (C) 2022 Loongson Technology Corporation Limited
  */
 
+#include <linux/cfi_types.h>
 #include <asm/ftrace.h>
 #include <asm/regdef.h>
 #include <asm/stackframe.h>
@@ -68,7 +69,7 @@
 	PTR_S		t8, sp, PT_R3
 	.endm
 
-SYM_FUNC_START(ftrace_stub)
+SYM_TYPED_FUNC_START(ftrace_stub)
 	jr		ra
 SYM_FUNC_END(ftrace_stub)
 
@@ -132,6 +133,10 @@ SYM_CODE_END(ftrace_regs_caller)
 #endif
 
 #ifdef CONFIG_FUNCTION_GRAPH_TRACER
+SYM_TYPED_FUNC_START(ftrace_stub_graph)
+	jr		ra
+SYM_FUNC_END(ftrace_stub_graph)
+
 SYM_CODE_START(ftrace_graph_caller)
 	UNWIND_HINT_UNDEFINED
 	PTR_L		a0, sp, PT_ERA

@@ -29,6 +29,10 @@
 	SYM_START(name, SYM_L_WEAK, SYM_A_NONE)		\
 	.cfi_startproc;
 
+#define SYM_TYPED_FUNC_START(name)			\
+	SYM_TYPED_START(name, SYM_L_GLOBAL, SYM_A_ALIGN)\
+	.cfi_startproc;
+
 #define SYM_FUNC_END(name)				\
 	.cfi_endproc;					\
 	SYM_END(name, SYM_T_FUNC)
