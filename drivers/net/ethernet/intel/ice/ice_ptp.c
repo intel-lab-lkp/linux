@@ -3043,8 +3043,8 @@ static void ice_ptp_tspll_monitor(struct ice_pf *pf)
 	 * write pf->ptp.tspll_locked; without holding pf->dplls.lock across
 	 * the HW read here, a preempted monitor could observe stale HW state
 	 * and then overwrite an accurate cache update from the DPLL callback.
-	 * pf->dplls.lock is initialized in ice_init_features() before the PTP
-	 * kworker starts and destroyed in ice_deinit_features() only after
+	 * pf->dplls.lock is initialized in ice_init_dev() before the PTP
+	 * kworker starts and destroyed in ice_deinit_dev() only after
 	 * ice_ptp_release() has drained the kworker, so it is always valid.
 	 */
 	mutex_lock(&pf->dplls.lock);
@@ -3372,8 +3372,8 @@ static int ice_ptp_setup_pf(struct ice_pf *pf)
 	/* Seed the per-PHY Tx reference clock usage map for this port.
 	 * Only meaningful on E825 (other MAC types don't expose tx-clk
 	 * selection). No locking is needed because this runs during
-	 * ice_ptp_init() before pf->dplls.lock exists and before any
-	 * link event or DPLL callback can observe the map.
+	 * ice_ptp_init() before any link event or DPLL callback can
+	 * observe the map.
 	 */
 	if (pf->hw.mac_type == ICE_MAC_GENERIC_3K_E825) {
 		u8 port_num, phy;
