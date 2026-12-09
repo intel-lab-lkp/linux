@@ -406,7 +406,7 @@ static enum es_result vc_handle_ioio(struct ghcb *ghcb, struct es_em_ctxt *ctxt)
 		if (exit_info_1 & IOIO_TYPE_IN) {
 			if (!ghcb_rax_is_valid(ghcb))
 				return ES_VMM_ERROR;
-			regs->ax = lower_bits(ghcb->save.rax, bits);
+			insn_assign_reg(&regs->ax, ghcb->save.rax, bits / 8);
 		}
 	}
 
