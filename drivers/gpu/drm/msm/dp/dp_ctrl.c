@@ -1587,6 +1587,16 @@ static int msm_dp_ctrl_link_rate_down_shift(struct msm_dp_ctrl_private *ctrl)
 	return ret;
 }
 
+static bool msm_dp_ctrl_link_fits_mode(struct msm_dp_panel *panel,
+				       unsigned long pixel_rate,
+				       unsigned int rate,
+				       unsigned int num_lanes)
+{
+	/* After 8b/10b, rate * num_lanes is the payload rate in kB/s */
+	return (u64)pixel_rate * panel->msm_dp_mode.bpp <=
+	       (u64)num_lanes * rate * BITS_PER_BYTE;
+}
+
 static int msm_dp_ctrl_link_lane_down_shift(struct msm_dp_ctrl_private *ctrl,
 					    struct msm_dp_panel *panel)
 {
@@ -2383,6 +2393,10 @@ int msm_dp_ctrl_on_link(struct msm_dp_ctrl *msm_dp_ctrl,
 	struct msm_dp_ctrl_private *ctrl;
 	u32 rate;
 	int link_train_max_retries = 5;
+	bool is_edp = panel->connector->connector_type ==
+		      DRM_MODE_CONNECTOR_eDP;
+	struct msm_dp_link_info *params;
+	struct msm_dp_link_info prev_params;
 	u32 const phy_cts_pixel_clk_khz = 148500;
 	u8 link_status[DP_LINK_STATUS_SIZE];
 	unsigned int training_step;
@@ -2392,6 +2406,7 @@ int msm_dp_ctrl_on_link(struct msm_dp_ctrl *msm_dp_ctrl,
 		return -EINVAL;
 
 	ctrl = container_of(msm_dp_ctrl, struct msm_dp_ctrl_private, msm_dp_ctrl);
+	params = &ctrl->link->link_params;
 
 	rate = panel->link_info.rate;
 	pixel_rate = panel->msm_dp_mode.drm_mode.clock;
@@ -2420,6 +2435,7 @@ int msm_dp_ctrl_on_link(struct msm_dp_ctrl *msm_dp_ctrl,
 		return rc;
 
 	while (--link_train_max_retries) {
+		prev_params = *params;
 		training_step = DP_TRAINING_NONE;
 		rc = msm_dp_ctrl_setup_main_link(ctrl, panel, &training_step);
 		if (rc == 0) {
@@ -2470,6 +2486,27 @@ int msm_dp_ctrl_on_link(struct msm_dp_ctrl *msm_dp_ctrl,
 
 			/* stop link training before start re training  */
 			msm_dp_ctrl_clear_training_pattern(ctrl, panel, DP_PHY_DPRX);
+		}
+
+		/*
+		 * A reduced link that can't carry the mode may still train, but
+		 * it leaves an eDP panel dark. Lower rates at this lane count
+		 * only lose bandwidth, and dropping lanes restores the maximum
+		 * rate, so if neither can carry the mode, retry the previous
+		 * link when it can.
+		 */
+		if (is_edp &&
+		    msm_dp_ctrl_link_fits_mode(panel, pixel_rate, prev_params.rate,
+					       prev_params.num_lanes) &&
+		    !msm_dp_ctrl_link_fits_mode(panel, pixel_rate, params->rate,
+						params->num_lanes) &&
+		    !msm_dp_ctrl_link_fits_mode(panel, pixel_rate,
+						panel->link_info.rate,
+						params->num_lanes / 2)) {
+			*params = prev_params;
+			drm_dbg_dp(ctrl->drm_dev,
+				   "no fallback can carry the mode, keeping rate=%u num_lanes=%u\n",
+				   params->rate, params->num_lanes);
 		}
 
 		rc = msm_dp_ctrl_reinitialize_mainlink(ctrl, panel);
