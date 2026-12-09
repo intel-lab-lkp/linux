@@ -481,6 +481,31 @@ static int v4l2_release(struct inode *inode, struct file *filp)
 	return ret;
 }
 
+/* Override for the show_fdinfo function */
+static void v4l2_show_fdinfo(struct seq_file *m, struct file *filp)
+{
+	struct video_device *vdev = video_devdata(filp);
+	struct device *parent;
+
+	/*
+	 * Hold videodev_lock until the driver callback returns, so that
+	 * video_unregister_device() cannot complete, and the driver cannot
+	 * release its resources, while they are being accessed.
+	 */
+	mutex_lock(&videodev_lock);
+	if (!video_is_registered(vdev))
+		goto unlock;
+
+	parent = vdev->dev.parent;
+	seq_printf(m, "v4l2-driver:\t%s\n",
+		   parent ? dev_driver_string(parent) : vdev->v4l2_dev->name);
+
+	if (vdev->fops->show_fdinfo)
+		vdev->fops->show_fdinfo(m, filp);
+unlock:
+	mutex_unlock(&videodev_lock);
+}
+
 static const struct file_operations v4l2_fops = {
 	.owner = THIS_MODULE,
 	.read = v4l2_read,
@@ -494,6 +519,7 @@ static const struct file_operations v4l2_fops = {
 #endif
 	.release = v4l2_release,
 	.poll = v4l2_poll,
+	.show_fdinfo = v4l2_show_fdinfo,
 };
 
 /**
