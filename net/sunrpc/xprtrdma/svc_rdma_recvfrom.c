@@ -294,6 +294,13 @@ static bool svc_rdma_refresh_recvs(struct svcxprt_rdma *rdma,
 		if (!ctxt)
 			break;
 
+		/* Upper layers can write a Receive buffer in place, as krb5p
+		 * unwrap does.
+		 */
+		ib_dma_sync_single_for_device(rdma->sc_cm_id->device,
+					      ctxt->rc_recv_sge.addr,
+					      ctxt->rc_recv_sge.length,
+					      DMA_FROM_DEVICE);
 		trace_svcrdma_post_recv(&ctxt->rc_cid);
 		ctxt->rc_recv_wr.next = recv_chain;
 		recv_chain = &ctxt->rc_recv_wr;
