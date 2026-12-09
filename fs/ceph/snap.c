@@ -1030,7 +1030,7 @@ void ceph_handle_snap(struct ceph_mds_client *mdsc,
 	void *p = msg->front.iov_base;
 	void *e = p + msg->front.iov_len;
 	struct ceph_mds_snap_head *h;
-	int num_split_inos, num_split_realms;
+	u32 num_split_inos, num_split_realms;
 	__le64 *split_inos = NULL, *split_realms = NULL;
 	int i;
 	int locked_rwsem = 0;
@@ -1050,6 +1050,16 @@ void ceph_handle_snap(struct ceph_mds_client *mdsc,
 	num_split_realms = le32_to_cpu(h->num_split_realms);
 	trace_len = le32_to_cpu(h->trace_len);
 	p += sizeof(*h);
+
+	/*
+	 * Both the split and non-split paths below step over the two
+	 * lists, so make sure they fit in the message before either
+	 * moves p.
+	 */
+	ceph_decode_need(&p, e,
+			 size_add(array_size(num_split_inos, sizeof(u64)),
+				  array_size(num_split_realms, sizeof(u64))),
+			 bad);
 
 	doutc(cl, "from mds%d op %s split %llx tracelen %d\n", mds,
 	      ceph_snap_op_name(op), split, trace_len);
