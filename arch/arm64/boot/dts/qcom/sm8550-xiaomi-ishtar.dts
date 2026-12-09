@@ -101,6 +101,16 @@
 		};
 	};
 
+	vph_pwr: regulator-vph-pwr {
+		compatible = "regulator-fixed";
+		regulator-name = "vph_pwr";
+		regulator-min-microvolt = <3700000>;
+		regulator-max-microvolt = <3700000>;
+
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
 	reserved-memory {
 		xbl_ramdump_mem: xbl-ramdump-region@81200000 {
 			reg = <0x0 0x81200000 0x0 0x280000>;
@@ -112,10 +122,6 @@
 			no-map;
 		};
 
-		/*
-		 * The bootloader will only keep display hardware enabled
-		 * if this memory region is named exactly 'splash_region'
-		 */
 		splash-region@b8000000 {
 			reg = <0x0 0xb8000000 0x0 0x2b00000>;
 			no-map;
@@ -129,16 +135,6 @@
 
 	thermal-zones {
 		/delete-node/ pm8010-n-thermal;
-	};
-
-	vph_pwr: vph-pwr-regulator {
-		compatible = "regulator-fixed";
-		regulator-name = "vph_pwr";
-		regulator-min-microvolt = <3700000>;
-		regulator-max-microvolt = <3700000>;
-
-		regulator-always-on;
-		regulator-boot-on;
 	};
 
 	wcn7850-pmu {
