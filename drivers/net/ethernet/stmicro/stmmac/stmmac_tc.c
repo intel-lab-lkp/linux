@@ -686,6 +686,7 @@ static struct stmmac_rfs_entry *tc_find_rfs(struct stmmac_priv *priv,
 
 static void tc_update_vlan_prio(struct stmmac_priv *priv, u8 prio)
 {
+	u32 unclaimed = GENMASK(VLAN_PRIO_FULL_MASK, 0);
 	u8 prios[MTL_MAX_RX_QUEUES] = {};
 	struct stmmac_rfs_entry *entry;
 	unsigned int queue, i;
@@ -714,13 +715,16 @@ static void tc_update_vlan_prio(struct stmmac_priv *priv, u8 prio)
 		prios[entry->tc] |= entry->vlan_prio;
 	}
 
-	/* Install the new assignment before clearing the previous queue. */
+	/* Track unclaimed priorities */
+	for (queue = 0; queue < priv->plat->rx_queues_to_use; queue++)
+		unclaimed &= ~prios[queue];
+
+	/* Update the hardware */
 	for (queue = 0; queue < priv->plat->rx_queues_to_use; queue++)
 		if (prios[queue] & prio)
 			stmmac_rx_queue_prio(priv, priv->hw, prios[queue], queue);
-	for (queue = 0; queue < priv->plat->rx_queues_to_use; queue++)
-		if (!(prios[queue] & prio))
-			stmmac_rx_queue_prio(priv, priv->hw, prios[queue], queue);
+	if (unclaimed & prio)
+		stmmac_rx_queue_prio(priv, priv->hw, unclaimed, STMMAC_RX_QUEUE_NONE);
 }
 
 static int tc_add_vlan_flow(struct stmmac_priv *priv,

@@ -310,6 +310,10 @@ enum stmmac_lpi_mode {
 };
 
 /* Helpers to program the MAC core */
+
+/* Route the priorities to no RX queue at all */
+#define STMMAC_RX_QUEUE_NONE MTL_MAX_RX_QUEUES
+
 struct stmmac_ops {
 	/* Initialise any PCS instances */
 	int (*pcs_init)(struct stmmac_priv *priv);

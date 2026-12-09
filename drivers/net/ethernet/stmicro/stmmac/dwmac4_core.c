@@ -122,6 +122,13 @@ static void dwmac4_rx_queue_priority(struct mac_device_info *hw,
 	ctrl2 &= ~clear_mask;
 	ctrl3 &= ~clear_mask;
 
+	if (queue == STMMAC_RX_QUEUE_NONE) {
+		/* Route the priorities to no queue at all */
+		writel(ctrl2, ioaddr + GMAC_RXQ_CTRL2);
+		writel(ctrl3, ioaddr + GMAC_RXQ_CTRL3);
+		return;
+	}
+
 	/* First assign new priorities to a queue, then
 	 * clear them from others queues
 	 */
