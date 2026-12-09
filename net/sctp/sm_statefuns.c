@@ -3457,7 +3457,10 @@ enum sctp_disposition sctp_sf_eat_sack_6_2(struct net *net,
 {
 	struct sctp_chunk *chunk = arg;
 	struct sctp_sackhdr *sackh;
-	__u32 ctsn;
+	union sctp_sack_variable *frags;
+	__u32 ctsn, max_offset, last_end = 0;
+	__u16 num_blocks, i, start, end;
+	bool bad_gap_ack_blocks = false;
 
 	if (!sctp_vtag_verify(chunk, asoc))
 		return sctp_sf_pdiscard(net, ep, asoc, type, arg, commands);
@@ -3496,6 +3499,26 @@ enum sctp_disposition sctp_sf_eat_sack_6_2(struct net *net,
 
 		return SCTP_DISPOSITION_DISCARD;
 	}
+
+	/*
+	 * The outqueue expects Gap Ack Blocks in ascending, non-overlapping
+	 * order.  If the list cannot be used safely, ignore its gap information
+	 * while still processing the cumulative TSN Ack and a_rwnd.
+	 */
+	frags = (union sctp_sack_variable *)(sackh + 1);
+	num_blocks = ntohs(sackh->num_gap_ack_blocks);
+	max_offset = asoc->next_tsn - ctsn - 1;
+	for (i = 0; i < num_blocks; i++) {
+		start = ntohs(frags[i].gab.start);
+		end = ntohs(frags[i].gab.end);
+		if (!start || start > end || end > max_offset ||
+		    (i && start <= last_end))
+			bad_gap_ack_blocks = true;
+		last_end = end;
+	}
+	if (bad_gap_ack_blocks)
+		num_blocks = 0;
+	chunk->sack_gap_ack_blocks = num_blocks;
 
 	/* Return this SACK for further processing.  */
 	sctp_add_cmd_sf(commands, SCTP_CMD_PROCESS_SACK, SCTP_CHUNK(chunk));

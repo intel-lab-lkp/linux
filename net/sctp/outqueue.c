@@ -39,12 +39,14 @@
 #include <trace/events/sctp.h>
 
 /* Declare internal functions here.  */
-static int sctp_acked(struct sctp_sackhdr *sack, __u32 tsn);
+static int sctp_acked(struct sctp_sackhdr *sack, int gap_ack_blocks,
+		      __u32 tsn);
 static void sctp_check_transmitted(struct sctp_outq *q,
 				   struct list_head *transmitted_queue,
 				   struct sctp_transport *transport,
 				   union sctp_addr *saddr,
 				   struct sctp_sackhdr *sack,
+				   int gap_ack_blocks,
 				   __u32 *highest_new_tsn);
 
 static void sctp_mark_missing(struct sctp_outq *q,
@@ -1227,7 +1229,8 @@ sctp_flush_out:
 
 /* Update unack_data based on the incoming SACK chunk */
 static void sctp_sack_update_unack_data(struct sctp_association *assoc,
-					struct sctp_sackhdr *sack)
+					struct sctp_sackhdr *sack,
+					int gap_ack_blocks)
 {
 	union sctp_sack_variable *frags;
 	__u16 unack_data;
@@ -1236,7 +1239,7 @@ static void sctp_sack_update_unack_data(struct sctp_association *assoc,
 	unack_data = assoc->next_tsn - assoc->ctsn_ack_point - 1;
 
 	frags = (union sctp_sack_variable *)(sack + 1);
-	for (i = 0; i < ntohs(sack->num_gap_ack_blocks); i++) {
+	for (i = 0; i < gap_ack_blocks; i++) {
 		unack_data -= ((ntohs(frags[i].gab.end) -
 				ntohs(frags[i].gab.start) + 1));
 	}
@@ -1275,8 +1278,8 @@ int sctp_outq_sack(struct sctp_outq *q, struct sctp_chunk *chunk)
 	}
 
 	sack_ctsn = ntohl(sack->cum_tsn_ack);
-	gap_ack_blocks = ntohs(sack->num_gap_ack_blocks);
-	asoc->stats.gapcnt += gap_ack_blocks;
+	gap_ack_blocks = chunk->sack_gap_ack_blocks;
+	asoc->stats.gapcnt += ntohs(sack->num_gap_ack_blocks);
 	/*
 	 * SFR-CACC algorithm:
 	 * On receipt of a SACK the sender SHOULD execute the
@@ -1331,7 +1334,8 @@ int sctp_outq_sack(struct sctp_outq *q, struct sctp_chunk *chunk)
 	/* Run through the retransmit queue.  Credit bytes received
 	 * and free those chunks that we can.
 	 */
-	sctp_check_transmitted(q, &q->retransmit, NULL, NULL, sack, &highest_new_tsn);
+	sctp_check_transmitted(q, &q->retransmit, NULL, NULL, sack,
+			       gap_ack_blocks, &highest_new_tsn);
 
 	/* Run through the transmitted queue.
 	 * Credit bytes received and free those chunks which we can.
@@ -1341,6 +1345,7 @@ int sctp_outq_sack(struct sctp_outq *q, struct sctp_chunk *chunk)
 	list_for_each_entry(transport, transport_list, transports) {
 		sctp_check_transmitted(q, &transport->transmitted,
 				       transport, &chunk->source, sack,
+				       gap_ack_blocks,
 				       &highest_new_tsn);
 		/*
 		 * SFR-CACC algorithm:
@@ -1368,7 +1373,7 @@ int sctp_outq_sack(struct sctp_outq *q, struct sctp_chunk *chunk)
 	}
 
 	/* Update unack_data field in the assoc. */
-	sctp_sack_update_unack_data(asoc, sack);
+	sctp_sack_update_unack_data(asoc, sack, gap_ack_blocks);
 
 	ctsn = asoc->ctsn_ack_point;
 
@@ -1441,6 +1446,7 @@ static void sctp_check_transmitted(struct sctp_outq *q,
 				   struct sctp_transport *transport,
 				   union sctp_addr *saddr,
 				   struct sctp_sackhdr *sack,
+				   int gap_ack_blocks,
 				   __u32 *highest_new_tsn_in_sack)
 {
 	struct list_head *lchunk;
@@ -1481,7 +1487,7 @@ static void sctp_check_transmitted(struct sctp_outq *q,
 		}
 
 		tsn = ntohl(tchunk->subh.data_hdr->tsn);
-		if (sctp_acked(sack, tsn)) {
+		if (sctp_acked(sack, gap_ack_blocks, tsn)) {
 			/* If this queue is the retransmit queue, the
 			 * retransmit timer has already reclaimed
 			 * the outstanding bytes for this chunk, so only
@@ -1773,11 +1779,12 @@ static void sctp_mark_missing(struct sctp_outq *q,
 }
 
 /* Is the given TSN acked by this packet?  */
-static int sctp_acked(struct sctp_sackhdr *sack, __u32 tsn)
+static int sctp_acked(struct sctp_sackhdr *sack, int gap_ack_blocks,
+		      __u32 tsn)
 {
 	__u32 ctsn = ntohl(sack->cum_tsn_ack);
 	union sctp_sack_variable *frags;
-	__u16 tsn_offset, blocks;
+	__u16 tsn_offset;
 	int i;
 
 	if (TSN_lte(tsn, ctsn))
@@ -1796,9 +1803,8 @@ static int sctp_acked(struct sctp_sackhdr *sack, __u32 tsn)
 	 */
 
 	frags = (union sctp_sack_variable *)(sack + 1);
-	blocks = ntohs(sack->num_gap_ack_blocks);
 	tsn_offset = tsn - ctsn;
-	for (i = 0; i < blocks; ++i) {
+	for (i = 0; i < gap_ack_blocks; ++i) {
 		if (tsn_offset >= ntohs(frags[i].gab.start) &&
 		    tsn_offset <= ntohs(frags[i].gab.end))
 			goto pass;

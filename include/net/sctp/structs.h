@@ -598,6 +598,8 @@ struct sctp_chunk {
 
 	struct sctp_chunkhdr *chunk_hdr;
 	struct sctphdr *sctp_hdr;
+	/* Gap Ack Blocks accepted for SACK processing. */
+	__u16 sack_gap_ack_blocks;
 
 	/* This needs to be recoverable for SCTP_SEND_FAILED events. */
 	struct sctp_sndrcvinfo sinfo;
