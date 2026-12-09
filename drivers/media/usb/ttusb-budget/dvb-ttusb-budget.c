@@ -146,10 +146,15 @@ static int ttusb_cmd(struct ttusb *ttusb, u8 *data, int len, int len_result)
 	if (mutex_lock_interruptible(&ttusb->semusb) < 0)
 		return -EAGAIN;
 
+	if (len < 0 || len > MAX_SEND || len_result < 0 || len_result > MAX_RCV) {
+		err = -EINVAL;
+		goto err;
+	}
+
 	if (debug >= 3)
 		dprintk("> %*ph\n", len, data);
 
-	memcpy(data, ttusb->send_buf, len);
+	memcpy(ttusb->send_buf, data, len);
 
 	err = usb_bulk_msg(ttusb->dev, ttusb->bulk_out_pipe,
 			   ttusb->send_buf, len, &actual_len, 1000);
@@ -173,12 +178,12 @@ static int ttusb_cmd(struct ttusb *ttusb, u8 *data, int len, int len_result)
 	}
 
 	if (debug >= 3) {
-		actual_len = ttusb->last_result[3] + 4;
+		actual_len = min_t(int, ttusb->last_result[3] + 4, MAX_RCV);
 		dprintk("< %*ph\n", actual_len, ttusb->last_result);
 	}
 
 	if (len_result)
-		memcpy(ttusb->send_buf, ttusb->last_result, len_result);
+		memcpy(data, ttusb->last_result, len_result);
 
 err:
 	mutex_unlock(&ttusb->semusb);
