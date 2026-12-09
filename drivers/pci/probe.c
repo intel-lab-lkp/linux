@@ -2340,6 +2340,18 @@ static void pci_configure_mps(struct pci_dev *dev)
 	if (rc) {
 		pci_warn(dev, "can't set Max Payload Size to %d; if necessary, use \"pci=pcie_bus_safe\" and report a bug\n",
 			 p_mps);
+
+		/*
+		 * Setting the MPS failed, so dev may be left with a smaller MPS
+		 * than its upstream bridge and receive Completions for its own
+		 * reads that are larger than its MPS. If so, limit its MRRS to
+		 * its MPS to prevent that. pcie_set_readrq() applies the same
+		 * limit to later calls, so a driver can't raise the MRRS again.
+		 */
+		mps = pcie_get_mps(dev);
+		if (pcie_mps_smaller_than_upstream(dev) &&
+		    pcie_get_readrq(dev) > mps && !pcie_set_readrq(dev, mps))
+			pci_info(dev, "Max Read Request Size limited to %d\n", mps);
 		return;
 	}
 
