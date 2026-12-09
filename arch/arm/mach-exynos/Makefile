@@ -32,3 +32,13 @@ CFLAGS_REMOVE_platsmp.o		= $(CC_FLAGS_FTRACE)
 
 obj-$(CONFIG_EXYNOS_MCPM)	+= mcpm-exynos.o
 CFLAGS_mcpm-exynos.o		+= -march=armv7-a
+
+# exynos_cpu_cache_disable() and exynos_cluster_cache_disable() run with the
+# data cache and coherency disabled, so they must not be instrumented, as that
+# might access memory (including by using exclusive load/stores).
+KCOV_INSTRUMENT_mcpm-exynos.o	:= n
+GCOV_PROFILE_mcpm-exynos.o	:= n
+KASAN_SANITIZE_mcpm-exynos.o	:= n
+KCSAN_SANITIZE_mcpm-exynos.o	:= n
+UBSAN_SANITIZE_mcpm-exynos.o	:= n
+CFLAGS_REMOVE_mcpm-exynos.o	= $(CC_FLAGS_FTRACE)
