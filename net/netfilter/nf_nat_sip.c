@@ -366,6 +366,9 @@ static void nf_nat_sip_expected(struct nf_conn *ct,
 	if (exp->class != SIP_EXPECT_SIGNALLING) {
 		spin_lock_bh(&nf_conntrack_expect_lock);
 		hlist_for_each_entry(pair_exp, &help->expectations, lnode) {
+			if (nf_ct_exp_is_expired(pair_exp))
+				continue;
+
 			if (pair_exp->tuple.src.l3num == nf_ct_l3num(ct) &&
 			    pair_exp->tuple.dst.protonum == ct->tuplehash[IP_CT_DIR_ORIGINAL].tuple.dst.protonum &&
 			    nf_inet_addr_cmp(&ct->tuplehash[IP_CT_DIR_ORIGINAL].tuple.src.u3, &pair_exp->saved_addr) &&

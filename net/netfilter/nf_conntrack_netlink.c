@@ -3236,6 +3236,12 @@ restart:
 				continue;
 			cb->args[1] = 0;
 		}
+		/* Check expiry only after the resume anchor matched, else an
+		 * anchor that expired between recvmsg() calls is never found
+		 * and the dump restarts from the list head.
+		 */
+		if (nf_ct_exp_is_expired(exp))
+			continue;
 		if (ctnetlink_exp_fill_info(skb, NETLINK_CB(cb->skb).portid,
 					    cb->nlh->nlmsg_seq,
 					    IPCTNL_MSG_EXP_NEW,
