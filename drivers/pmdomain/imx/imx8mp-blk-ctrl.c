@@ -35,6 +35,8 @@
 
 struct imx8mp_blk_ctrl_domain;
 
+#define BUS_MAX_CLKS 2
+
 struct imx8mp_blk_ctrl {
 	struct device *dev;
 	struct notifier_block power_nb;
@@ -44,6 +46,8 @@ struct imx8mp_blk_ctrl {
 	struct genpd_onecell_data onecell_data;
 	void (*power_off) (struct imx8mp_blk_ctrl *bc, struct imx8mp_blk_ctrl_domain *domain);
 	void (*power_on) (struct imx8mp_blk_ctrl *bc, struct imx8mp_blk_ctrl_domain *domain);
+	struct clk_bulk_data bus_clks[BUS_MAX_CLKS];
+	int num_bus_clks;
 };
 
 struct imx8mp_blk_ctrl_domain_data {
@@ -78,7 +82,9 @@ struct imx8mp_blk_ctrl_data {
 	void (*power_off) (struct imx8mp_blk_ctrl *bc, struct imx8mp_blk_ctrl_domain *domain);
 	void (*power_on) (struct imx8mp_blk_ctrl *bc, struct imx8mp_blk_ctrl_domain *domain);
 	const struct imx8mp_blk_ctrl_domain_data *domains;
+	const char * const *bus_clk_names;
 	int num_domains;
+	int num_bus_clks;
 };
 
 static inline struct imx8mp_blk_ctrl_domain *
@@ -420,16 +426,24 @@ static int imx8mp_hdmi_power_notifier(struct notifier_block *nb,
 	struct imx8mp_blk_ctrl *bc = container_of(nb, struct imx8mp_blk_ctrl,
 						 power_nb);
 
+	if (action == GENPD_NOTIFY_PRE_ON) {
+		/* Ensure resets are asserted before GPC power up. */
+		if (clk_bulk_prepare_enable(bc->num_bus_clks, bc->bus_clks))
+			return NOTIFY_BAD;
+		regmap_write(bc->regmap, HDMI_RTX_RESET_CTL0, 0x0);
+		clk_bulk_disable_unprepare(bc->num_bus_clks, bc->bus_clks);
+		return NOTIFY_OK;
+	}
+
 	if (action != GENPD_NOTIFY_ON)
 		return NOTIFY_OK;
 
 	/*
 	 * Contrary to other blk-ctrls the reset and clock don't clear when the
-	 * power domain is powered down. To ensure the proper reset pulsing,
-	 * first clear them all to asserted state, then enable the bus clocks
-	 * and then release the ADB reset.
+	 * power domain is powered down. To ensure proper reset pulsing,
+	 * the resets were asserted on PRE_ON, next we clear the clocks to gated
+	 * state, then enable the bus clocks and then release the ADB reset.
 	 */
-	regmap_write(bc->regmap, HDMI_RTX_RESET_CTL0, 0x0);
 	regmap_write(bc->regmap, HDMI_RTX_CLK_CTL0, 0x0);
 	regmap_write(bc->regmap, HDMI_RTX_CLK_CTL1, 0x0);
 	regmap_set_bits(bc->regmap, HDMI_RTX_CLK_CTL0,
@@ -514,6 +528,8 @@ static const struct imx8mp_blk_ctrl_data imx8mp_hdmi_blk_ctl_dev_data = {
 	.power_on = imx8mp_hdmi_blk_ctrl_power_on,
 	.power_off = imx8mp_hdmi_blk_ctrl_power_off,
 	.power_notifier_fn = imx8mp_hdmi_power_notifier,
+	.bus_clk_names = (const char *[]){ "apb", "axi" },
+	.num_bus_clks = 2,
 	.domains = imx8mp_hdmi_domain_data,
 	.num_domains = ARRAY_SIZE(imx8mp_hdmi_domain_data),
 };
@@ -651,6 +667,14 @@ static int imx8mp_blk_ctrl_probe(struct platform_device *pdev)
 		devm_kzalloc_objs(dev, struct generic_pm_domain *, num_domains);
 	if (!bc->onecell_data.domains)
 		return -ENOMEM;
+
+	bc->num_bus_clks = bc_data->num_bus_clks;
+	for (i = 0; i < bc->num_bus_clks; i++)
+		bc->bus_clks[i].id = bc_data->bus_clk_names[i];
+
+	ret = devm_clk_bulk_get(dev, bc->num_bus_clks, bc->bus_clks);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to get bus clocks\n");
 
 	bc->bus_power_dev = dev_pm_domain_attach_by_name(dev, "bus");
 	if (IS_ERR(bc->bus_power_dev))
