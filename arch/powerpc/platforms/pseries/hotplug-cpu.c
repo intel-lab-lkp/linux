@@ -16,6 +16,8 @@
 
 #define pr_fmt(fmt)     "pseries-hotplug-cpu: " fmt
 
+#include <linux/cacheinfo.h>
+#include <linux/cpuhplock.h>
 #include <linux/kernel.h>
 #include <linux/interrupt.h>
 #include <linux/delay.h>
@@ -431,6 +433,31 @@ out:
 
 }
 
+static void dlpar_invalidate_cpu_cacheinfo(struct device_node *dn)
+{
+	const __be32 *intserv;
+	unsigned int cpu;
+	int len, nthreads, i;
+	u32 thread;
+
+	intserv = of_get_property(dn, "ibm,ppc-interrupt-server#s", &len);
+	if (!intserv)
+		return;
+
+	nthreads = len / sizeof(u32);
+
+	for (i = 0; i < nthreads; i++) {
+		thread = be32_to_cpu(intserv[i]);
+		for_each_present_cpu(cpu) {
+			if (get_hard_smp_processor_id(cpu) != thread)
+				continue;
+
+			cacheinfo_invalidate_cpu(cpu);
+			break;
+		}
+	}
+}
+
 static bool dlpar_cpu_exists(struct device_node *parent, u32 drc_index)
 {
 	struct device_node *child = NULL;
@@ -616,6 +643,11 @@ static ssize_t dlpar_cpu_add(u32 drc_index)
 		pr_warn("Failed to online cpu %pOFn, rc: %d, drc index: %x\n",
 			dn, rc, drc_index);
 
+		/* Clear any cache entries on partial online */
+		cpus_write_lock();
+		dlpar_invalidate_cpu_cacheinfo(dn);
+		cpus_write_unlock();
+
 		rc = dlpar_detach_node(dn);
 		if (!rc)
 			dlpar_release_drc(drc_index);
@@ -702,6 +734,11 @@ static ssize_t dlpar_cpu_remove(struct device_node *dn, u32 drc_index)
 		dlpar_online_cpu(dn);
 		return rc;
 	}
+
+	/* Destroy the cache entry since same CPUid may come on new node */
+	cpus_write_lock();
+	dlpar_invalidate_cpu_cacheinfo(dn);
+	cpus_write_unlock();
 
 	rc = pseries_cpuhp_detach_nodes(dn);
 	if (rc) {
