@@ -242,7 +242,7 @@ static int hwmon_pmu__read_events(struct hwmon_pmu *pmu)
 	struct io_dirent64 *ent;
 	struct io_dir dir;
 
-	if (pmu->pmu.sysfs_aliases_loaded)
+	if (pmu->pmu.sysfs_events_loaded)
 		return 0;
 
 	/* Use openat so that the directory contents are refreshed. */
@@ -339,7 +339,7 @@ static int hwmon_pmu__read_events(struct hwmon_pmu *pmu)
 			free(value);
 		}
 	}
-	pmu->pmu.sysfs_aliases_loaded = true;
+	pmu->pmu.sysfs_events_loaded = true;
 
 err_out:
 	close(dir.dirfd);
