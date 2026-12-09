@@ -2819,7 +2819,7 @@ static void skb_recv_done(struct virtqueue *rvq)
 static void virtnet_napi_do_enable(struct virtqueue *vq,
 				   struct napi_struct *napi)
 {
-	napi_enable(napi);
+	napi_enable_locked(napi);
 
 	/* If all buffers were filled by other side before we napi_enabled, we
 	 * won't get another interrupt, so process any outstanding packets now.
@@ -2868,7 +2868,7 @@ static void virtnet_napi_tx_disable(struct send_queue *sq)
 
 	if (napi->weight) {
 		netif_queue_set_napi(vi->dev, qidx, NETDEV_QUEUE_TYPE_TX, NULL);
-		napi_disable(napi);
+		napi_disable_locked(napi);
 	}
 }
 
@@ -2879,7 +2879,7 @@ static void virtnet_napi_disable(struct receive_queue *rq)
 	int qidx = vq2rxq(rq->vq);
 
 	netif_queue_set_napi(vi->dev, qidx, NETDEV_QUEUE_TYPE_RX, NULL);
-	napi_disable(napi);
+	napi_disable_locked(napi);
 }
 
 static int virtnet_receive_xsk_bufs(struct virtnet_info *vi,
@@ -5636,6 +5636,7 @@ static u32 virtnet_get_rx_ring_count(struct net_device *dev)
 static const struct ethtool_ops virtnet_ethtool_ops = {
 	.supported_coalesce_params = ETHTOOL_COALESCE_MAX_FRAMES |
 		ETHTOOL_COALESCE_USECS | ETHTOOL_COALESCE_USE_ADAPTIVE_RX,
+	.op_needs_rtnl = ETHTOOL_OP_NEEDS_RTNL_SCHANNELS,
 	.get_drvinfo = virtnet_get_drvinfo,
 	.get_link = ethtool_op_get_link,
 	.get_ringparam = virtnet_get_ringparam,
@@ -5767,7 +5768,9 @@ static void virtnet_freeze_down(struct virtio_device *vdev)
 
 	if (netif_running(vi->dev)) {
 		rtnl_lock();
+		netdev_lock(vi->dev);
 		virtnet_close(vi->dev);
+		netdev_unlock(vi->dev);
 		rtnl_unlock();
 	}
 
@@ -5795,7 +5798,9 @@ static int virtnet_restore_up(struct virtio_device *vdev)
 
 	if (netif_running(vi->dev)) {
 		rtnl_lock();
+		netdev_lock(vi->dev);
 		err = virtnet_open(vi->dev);
+		netdev_unlock(vi->dev);
 		rtnl_unlock();
 		if (err)
 			goto err_destroy_pools;
@@ -6132,9 +6137,9 @@ static int virtnet_xdp_set(struct net_device *dev, struct bpf_prog *prog,
 				virtnet_clear_guest_offloads(vi);
 		}
 		if (!old_prog)
-			xdp_features_set_redirect_target(dev, true);
+			xdp_features_set_redirect_target_locked(dev, true);
 	} else {
-		xdp_features_clear_redirect_target(dev);
+		xdp_features_clear_redirect_target_locked(dev);
 		vi->xdp_enabled = false;
 	}
 
@@ -6269,9 +6274,9 @@ static void virtnet_free_irq_moder(struct virtnet_info *vi)
 	if (!virtio_has_feature(vi->vdev, VIRTIO_NET_F_VQ_NOTF_COAL))
 		return;
 
-	rtnl_lock();
+	netdev_lock(vi->dev);
 	net_dim_free_irq_moder(vi->dev);
-	rtnl_unlock();
+	netdev_unlock(vi->dev);
 }
 
 static netdev_features_t virtnet_features_check(struct sk_buff *skb,
@@ -6816,6 +6821,7 @@ static int virtnet_probe(struct virtio_device *vdev)
 			   IFF_TX_SKB_NO_LINEAR;
 	dev->netdev_ops = &virtnet_netdev;
 	dev->stat_ops = &virtnet_stat_ops;
+	dev->request_ops_lock = true;
 	dev->features = NETIF_F_HIGHDMA;
 
 	dev->ethtool_ops = &virtnet_ethtool_ops;
@@ -7084,6 +7090,9 @@ static int virtnet_probe(struct virtio_device *vdev)
 		goto free_failover;
 	}
 
+	/* The device is visible now, serialize with ops that skip rtnl */
+	netdev_lock(dev);
+
 	/* Disable config change notification until ndo_open. */
 	virtio_config_driver_disable(vi->vdev);
 
@@ -7112,6 +7121,7 @@ static int virtnet_probe(struct virtio_device *vdev)
 		if (!virtnet_send_command(vi, VIRTIO_NET_CTRL_MAC,
 					  VIRTIO_NET_CTRL_MAC_ADDR_SET, &sg)) {
 			pr_debug("virtio_net: setting MAC address failed\n");
+			netdev_unlock(dev);
 			rtnl_unlock();
 			err = -EINVAL;
 			goto free_unregister_netdev;
@@ -7125,6 +7135,7 @@ static int virtnet_probe(struct virtio_device *vdev)
 
 		stats_cap = kzalloc_obj(*stats_cap);
 		if (!stats_cap) {
+			netdev_unlock(dev);
 			rtnl_unlock();
 			err = -ENOMEM;
 			goto free_unregister_netdev;
@@ -7136,6 +7147,7 @@ static int virtnet_probe(struct virtio_device *vdev)
 						VIRTIO_NET_CTRL_STATS_QUERY,
 						NULL, &sg)) {
 			pr_debug("virtio_net: fail to get stats capability\n");
+			netdev_unlock(dev);
 			rtnl_unlock();
 			err = -EINVAL;
 			goto free_unregister_netdev;
@@ -7156,6 +7168,7 @@ static int virtnet_probe(struct virtio_device *vdev)
 		netif_carrier_on(dev);
 	}
 
+	netdev_unlock(dev);
 	rtnl_unlock();
 
 	err = virtnet_cpu_notif_add(vi);
@@ -7249,7 +7262,10 @@ static __maybe_unused int virtnet_restore(struct virtio_device *vdev)
 	err = virtnet_restore_up(vdev);
 	if (err)
 		return err;
+
+	netdev_lock(vi->dev);
 	virtnet_set_queues(vi, vi->curr_queue_pairs);
+	netdev_unlock(vi->dev);
 
 	err = virtnet_cpu_notif_add(vi);
 	if (err) {
