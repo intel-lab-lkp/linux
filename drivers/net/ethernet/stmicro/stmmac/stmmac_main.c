@@ -3590,21 +3590,38 @@ static void stmmac_rx_queue_dma_chan_map(struct stmmac_priv *priv)
 /**
  *  stmmac_mac_config_rx_queues_prio - Configure RX Queue priority
  *  @priv: driver private structure
- *  Description: It is used for configuring the RX Queue Priority
+ *  @prio_mask: priorities that require rewriting to the hardware (-1 for all)
+ *  Description: It is used for configuring the RX Queue Priority.
  */
-static void stmmac_mac_config_rx_queues_prio(struct stmmac_priv *priv)
+void stmmac_mac_config_rx_queues_prio(struct stmmac_priv *priv, u32 prio_mask)
 {
-	u8 rx_queues_count = priv->plat->rx_queues_to_use;
-	u8 queue;
-	u32 prio;
+	u32 unclaimed = GENMASK(IEEE_8021Q_MAX_PRIORITIES - 1, 0);
+	u8 prios[MTL_MAX_RX_QUEUES] = {};
+	unsigned int queue, i;
 
-	for (queue = 0; queue < rx_queues_count; queue++) {
+	/* Restore platform assignments with the same precedence as setup. */
+	for (queue = 0; queue < priv->plat->rx_queues_to_use; queue++) {
 		if (!priv->plat->rx_queues_cfg[queue].use_prio)
 			continue;
 
-		prio = priv->plat->rx_queues_cfg[queue].prio;
-		stmmac_rx_queue_prio(priv, priv->hw, prio, queue);
+		prios[queue] = priv->plat->rx_queues_cfg[queue].prio;
+		for (i = 0; i < queue; i++)
+			prios[i] &= ~prios[queue];
 	}
+
+	/* Apply any vlan flow priorities */
+	stmmac_tc_update_vlan_prios(priv, prios);
+
+	/* Track unclaimed priorities */
+	for (queue = 0; queue < priv->plat->rx_queues_to_use; queue++)
+		unclaimed &= ~prios[queue];
+
+	/* Update hardware */
+	for (queue = 0; queue < priv->plat->rx_queues_to_use; queue++)
+		if (prios[queue] & prio_mask)
+			stmmac_rx_queue_prio(priv, priv->hw, prios[queue], queue);
+	if (unclaimed & prio_mask)
+		stmmac_rx_queue_prio(priv, priv->hw, unclaimed, STMMAC_RX_QUEUE_NONE);
 }
 
 /**
@@ -3693,7 +3710,7 @@ static void stmmac_mtl_configuration(struct stmmac_priv *priv)
 
 	/* Set RX priorities */
 	if (rx_queues_count > 1)
-		stmmac_mac_config_rx_queues_prio(priv);
+		stmmac_mac_config_rx_queues_prio(priv, -1);
 
 	/* Set TX priorities */
 	if (tx_queues_count > 1)

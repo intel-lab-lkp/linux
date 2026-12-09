@@ -447,11 +447,13 @@ static inline bool stmmac_xdp_is_enabled(struct stmmac_priv *priv)
 }
 
 void stmmac_configure_cbs(struct stmmac_priv *priv);
+void stmmac_mac_config_rx_queues_prio(struct stmmac_priv *priv, u32 prio);
 void stmmac_disable_rx_queue(struct stmmac_priv *priv, u32 queue);
 void stmmac_enable_rx_queue(struct stmmac_priv *priv, u32 queue);
 void stmmac_disable_tx_queue(struct stmmac_priv *priv, u32 queue);
 void stmmac_enable_tx_queue(struct stmmac_priv *priv, u32 queue);
 int stmmac_xsk_wakeup(struct net_device *dev, u32 queue, u32 flags);
+void stmmac_tc_update_vlan_prios(struct stmmac_priv *priv, u8 prios[MTL_MAX_RX_QUEUES]);
 struct timespec64 stmmac_calc_tas_basetime(ktime_t old_base_time,
 					   ktime_t current_time,
 					   u64 cycle_time);

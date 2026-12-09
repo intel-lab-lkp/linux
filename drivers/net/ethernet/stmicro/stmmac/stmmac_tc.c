@@ -684,22 +684,10 @@ static struct stmmac_rfs_entry *tc_find_rfs(struct stmmac_priv *priv,
 
 #define VLAN_PRIO_FULL_MASK (0x07)
 
-static void tc_update_vlan_prio(struct stmmac_priv *priv, u8 prio)
+void stmmac_tc_update_vlan_prios(struct stmmac_priv *priv, u8 prios[MTL_MAX_RX_QUEUES])
 {
-	u32 unclaimed = GENMASK(VLAN_PRIO_FULL_MASK, 0);
-	u8 prios[MTL_MAX_RX_QUEUES] = {};
 	struct stmmac_rfs_entry *entry;
-	unsigned int queue, i;
-
-	/* Restore platform assignments with the same precedence as setup. */
-	for (queue = 0; queue < priv->plat->rx_queues_to_use; queue++) {
-		if (!priv->plat->rx_queues_cfg[queue].use_prio)
-			continue;
-
-		prios[queue] = priv->plat->rx_queues_cfg[queue].prio;
-		for (i = 0; i < queue; i++)
-			prios[i] &= ~prios[queue];
-	}
+	unsigned int queue;
 
 	/*
 	 * Flower installs a replacement before destroying the old cookie.
@@ -714,17 +702,6 @@ static void tc_update_vlan_prio(struct stmmac_priv *priv, u8 prio)
 			prios[queue] &= ~entry->vlan_prio;
 		prios[entry->tc] |= entry->vlan_prio;
 	}
-
-	/* Track unclaimed priorities */
-	for (queue = 0; queue < priv->plat->rx_queues_to_use; queue++)
-		unclaimed &= ~prios[queue];
-
-	/* Update the hardware */
-	for (queue = 0; queue < priv->plat->rx_queues_to_use; queue++)
-		if (prios[queue] & prio)
-			stmmac_rx_queue_prio(priv, priv->hw, prios[queue], queue);
-	if (unclaimed & prio)
-		stmmac_rx_queue_prio(priv, priv->hw, unclaimed, STMMAC_RX_QUEUE_NONE);
 }
 
 static int tc_add_vlan_flow(struct stmmac_priv *priv,
@@ -780,7 +757,7 @@ static int tc_add_vlan_flow(struct stmmac_priv *priv,
 		entry->type = STMMAC_RFS_T_VLAN;
 		entry->vlan_prio = prio;
 		list_add_tail(&entry->vlan_node, &priv->vlan_prio);
-		tc_update_vlan_prio(priv, entry->vlan_prio);
+		stmmac_mac_config_rx_queues_prio(priv, entry->vlan_prio);
 	}
 
 	return 0;
@@ -801,7 +778,7 @@ static int tc_del_vlan_flow(struct stmmac_priv *priv,
 	entry->type = 0;
 
 	priv->rfs_entries_cnt[STMMAC_RFS_T_VLAN]--;
-	tc_update_vlan_prio(priv, entry->vlan_prio);
+	stmmac_mac_config_rx_queues_prio(priv, entry->vlan_prio);
 
 	return 0;
 }
