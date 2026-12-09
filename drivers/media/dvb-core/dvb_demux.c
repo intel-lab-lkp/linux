@@ -602,12 +602,23 @@ EXPORT_SYMBOL(dvb_dmx_swfilter_204);
 
 void dvb_dmx_swfilter_raw(struct dvb_demux *demux, const u8 *buf, size_t count)
 {
+	struct dvb_demux_feed *feed;
 	unsigned long flags;
+	int dvr_done = 0;
 
 	spin_lock_irqsave(&demux->lock, flags);
 
-	demux->feed->cb.ts(buf, count, NULL, 0, &demux->feed->feed.ts,
-			   &demux->feed->buffer_flags);
+	list_for_each_entry(feed, &demux->feed_list, list_head) {
+		if (feed->type != DMX_TYPE_TS || feed->state != DMX_STATE_GO)
+			continue;
+
+		/* copy the data only once to the dvr device */
+		if (DVR_FEED(feed) && dvr_done++)
+			continue;
+
+		feed->cb.ts(buf, count, NULL, 0, &feed->feed.ts,
+			    &feed->buffer_flags);
+	}
 
 	spin_unlock_irqrestore(&demux->lock, flags);
 }

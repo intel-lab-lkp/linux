@@ -338,15 +338,16 @@ void dvb_dmx_swfilter_204(struct dvb_demux *demux, const u8 *buf,
  *
  * @demux: pointer to &struct dvb_demux
  * @buf: buffer with data
- * @count: number of packets to be passed. The actual size of each packet
- *	depends on the &dvb_demux->feed->cb.ts logic.
+ * @count: size of the data in bytes
  *
  * Use it if the driver needs to deliver the raw payload to userspace without
  * passing through the kernel demux. That is meant to support some
  * delivery systems that aren't based on MPEG-TS.
  *
- * This function relies on &dvb_demux->feed->cb.ts to actually handle the
- * buffer.
+ * The buffer is passed unchanged to the &dvb_demux_feed->cb.ts callback of
+ * every TS feed that is filtering, whatever its PID, but only once to the
+ * dvr device. A demux filter with several PIDs has one TS feed per PID, so
+ * it receives one copy per PID.
  */
 void dvb_dmx_swfilter_raw(struct dvb_demux *demux, const u8 *buf,
 			  size_t count);
