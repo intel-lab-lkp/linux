@@ -1,0 +1,229 @@
+# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+# Copyright 2026 ARM Limited. All rights reserved.
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/gpu/arm,mali-gen5-am-system.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: ARM Mali 5th-Gen GPU System Device
+
+maintainers:
+  - Liviu Dudau <liviu.dudau@arm.com>
+  - Boris Brezillon <boris.brezillon@collabora.com>
+
+description:
+  The AM_SYSTEM and GPU nodes must describe the same DMA coherency. On coherent
+  systems, specify dma-coherent on both nodes unless they already inherit
+  coherency from their DMA parents.
+
+properties:
+  compatible:
+    items:
+      - enum:
+          - arm,zena-css-mali-system
+      - const: arm,mali-gen5-am-system
+
+  reg:
+    minItems: 1
+    maxItems: 2
+    description:
+      The "system" register region contains GPU system control registers.
+      Partition-capable GPUs additionally require the "assign" register
+      region for hardware resource assignment.
+
+  reg-names:
+    minItems: 1
+    items:
+      - const: system
+      - const: assign
+
+  interrupts:
+    maxItems: 1
+
+  clocks:
+    maxItems: 1
+
+  dma-coherent: true
+
+  "#address-cells":
+    enum: [1, 2]
+
+  "#size-cells":
+    enum: [1, 2]
+
+  ranges: true
+
+  arm,resource-assignments:
+    $ref: /schemas/types.yaml#/definitions/phandle-array
+    minItems: 1
+    maxItems: 4
+    description:
+      Resource-group assignments. Resource-group IDs must be unique.
+    items:
+      items:
+        - description:
+            Phandle to a resource-group configuration node whose parent is
+            compatible with "arm,mali-gen5-am-assignments".
+        - description: Global resource-group ID.
+          minimum: 0
+          maximum: 3
+
+patternProperties:
+  "^gpu-arbitration@[a-f0-9]+$":
+    $ref: arm,mali-gen5-am-arbitration.yaml#
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - interrupts
+  - clocks
+
+allOf:
+  - if:
+      properties:
+        reg-names:
+          minItems: 2
+    then:
+      properties:
+        reg:
+          minItems: 2
+    else:
+      properties:
+        reg:
+          maxItems: 1
+  - if:
+      required:
+        - arm,resource-assignments
+    then:
+      properties:
+        reg:
+          minItems: 2
+        reg-names:
+          minItems: 2
+  - if:
+      not:
+        patternProperties:
+          "^gpu-arbitration@[a-f0-9]+$": false
+    then:
+      required:
+        - "#address-cells"
+        - "#size-cells"
+        - ranges
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/irq.h>
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+
+    gpu-system@68000000 {
+        compatible = "arm,zena-css-mali-system", "arm,mali-gen5-am-system";
+        reg = <0x68000000 0x10000>;
+        reg-names = "system";
+        interrupts = <GIC_SPI 546 IRQ_TYPE_LEVEL_HIGH>;
+        clocks = <&mali_gpu_clk>;
+        dma-coherent;
+    };
+
+  - |
+    #include <dt-bindings/interrupt-controller/irq.h>
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+
+    / {
+        #address-cells = <2>;
+        #size-cells = <2>;
+
+        interrupt-parent = <&gic>;
+
+        gic: interrupt-controller {
+            interrupt-controller;
+            #interrupt-cells = <3>;
+        };
+
+        gpu-system@650800000 {
+            #address-cells = <2>;
+            #size-cells = <2>;
+
+            compatible = "arm,zena-css-mali-system", "arm,mali-gen5-am-system";
+            reg = <0x6 0x50800000 0x0 0x10000>,
+                  <0x6 0x50810000 0x0 0x10000>;
+            reg-names = "system", "assign";
+            interrupts = <GIC_SPI 546 IRQ_TYPE_LEVEL_HIGH>;
+            clocks = <&gpu_clk>;
+            arm,resource-assignments = <&rg0 0>, <&rg1 1>;
+            ranges = <0x0 0x0 0x6 0x50800000 0x0 0x4900000>;
+
+            gpu-arbitration@40000 {
+                #address-cells = <2>;
+                #size-cells = <2>;
+
+                compatible = "arm,zena-css-mali-arbitration",
+                             "arm,mali-gen5-am-arbitration";
+                reg = <0x0 0x40000 0x0 0x10000>,
+                      <0x0 0x50000 0x0 0x10000>,
+                      <0x0 0x60000 0x0 0x10000>,
+                      <0x0 0x70000 0x0 0x10000>,
+                      <0x0 0xc0000 0x0 0x10000>,
+                      <0x0 0xd0000 0x0 0x10000>;
+                reg-names = "pc0", "pc1", "pc2", "pc3",
+                            "rg0", "rg1";
+                interrupts = <GIC_SPI 558 IRQ_TYPE_LEVEL_HIGH>,
+                             <GIC_SPI 557 IRQ_TYPE_LEVEL_HIGH>,
+                             <GIC_SPI 556 IRQ_TYPE_LEVEL_HIGH>,
+                             <GIC_SPI 555 IRQ_TYPE_LEVEL_HIGH>,
+                             <GIC_SPI 550 IRQ_TYPE_LEVEL_HIGH>,
+                             <GIC_SPI 549 IRQ_TYPE_LEVEL_HIGH>;
+                interrupt-names = "pc0", "pc1", "pc2", "pc3",
+                                  "rg0", "rg1";
+                arm,partition-assignments = <&pc0 0>,
+                                            <&pc1 1>,
+                                            <&pc2 2>,
+                                            <&pc3 3>;
+                ranges;
+
+                gpu@100000 {
+                    compatible = "arm,zena-css-mali", "arm,mali-gen5-am";
+                    reg = <0x0 0x100000 0x0 0x480000>;
+                    interrupts = <GIC_SPI 559 IRQ_TYPE_LEVEL_HIGH>,
+                                 <GIC_SPI 559 IRQ_TYPE_LEVEL_HIGH>,
+                                 <GIC_SPI 559 IRQ_TYPE_LEVEL_HIGH>;
+                    interrupt-names = "job", "mmu", "gpu";
+                    clocks = <&gpu_clk>;
+                };
+
+                gpu@580000 {
+                    compatible = "arm,zena-css-mali", "arm,mali-gen5-am";
+                    reg = <0x0 0x580000 0x0 0x480000>;
+                    interrupts = <GIC_SPI 560 IRQ_TYPE_LEVEL_HIGH>,
+                                 <GIC_SPI 560 IRQ_TYPE_LEVEL_HIGH>,
+                                 <GIC_SPI 560 IRQ_TYPE_LEVEL_HIGH>;
+                    interrupt-names = "job", "mmu", "gpu";
+                    clocks = <&gpu_clk>;
+                };
+
+                gpu@a00000 {
+                    compatible = "arm,zena-css-mali", "arm,mali-gen5-am";
+                    reg = <0x0 0xa00000 0x0 0x480000>;
+                    interrupts = <GIC_SPI 561 IRQ_TYPE_LEVEL_HIGH>,
+                                 <GIC_SPI 561 IRQ_TYPE_LEVEL_HIGH>,
+                                 <GIC_SPI 561 IRQ_TYPE_LEVEL_HIGH>;
+                    interrupt-names = "job", "mmu", "gpu";
+                    clocks = <&gpu_clk>;
+                };
+
+                gpu@e80000 {
+                    compatible = "arm,zena-css-mali", "arm,mali-gen5-am";
+                    reg = <0x0 0xe80000 0x0 0x480000>;
+                    interrupts = <GIC_SPI 562 IRQ_TYPE_LEVEL_HIGH>,
+                                 <GIC_SPI 562 IRQ_TYPE_LEVEL_HIGH>,
+                                 <GIC_SPI 562 IRQ_TYPE_LEVEL_HIGH>;
+                    interrupt-names = "job", "mmu", "gpu";
+                    clocks = <&gpu_clk>;
+                };
+            };
+        };
+    };
+
+...

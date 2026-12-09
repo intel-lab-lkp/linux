@@ -1,0 +1,152 @@
+# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+# Copyright 2026 ARM Limited. All rights reserved.
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/gpu/arm,mali-gen5-am-assignments.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: ARM Mali 5th-Gen GPU HW Resource Assignments
+
+maintainers:
+  - Liviu Dudau <liviu.dudau@arm.com>
+  - Boris Brezillon <boris.brezillon@collabora.com>
+
+properties:
+  compatible:
+    const: arm,mali-gen5-am-assignments
+
+patternProperties:
+  "^resource-group-[0-9]+$":
+    type: object
+
+    description:
+      Resource-group assignment configuration. The target resource-group ID
+      is supplied by the referencing arm,resource-assignments property.
+
+    properties:
+      arm,axi-bus:
+        $ref: /schemas/types.yaml#/definitions/uint32
+        maximum: 1
+        default: 0
+        description:
+          Static resource-group to AXI bus assignment. Valid field values are 0
+          for AXI_A and 1 for AXI_B.
+
+      arm,partition-mask:
+        $ref: /schemas/types.yaml#/definitions/uint32
+        maximum: 0xf
+        default: 0
+        description:
+          Static partition-control to resource-group assignment. Bit N selects
+          partition control ID N. Mask must be disjoint across resource groups.
+          Unassigned partitions will be assigned to resource group 0 by default.
+
+      arm,slice-mask:
+        $ref: /schemas/types.yaml#/definitions/uint32
+        maximum: 0xff
+        default: 0
+        description:
+          Static slice to resource-group assignment. Bit N selects slice ID N.
+          Mask must be disjoint across resource groups. Unassigned slices will
+          be assigned to resource group 0 by default.
+
+      arm,access-window-mask:
+        $ref: /schemas/types.yaml#/definitions/uint32
+        maximum: 0xffff
+        default: 0
+        description:
+          Static access-window to resource-group assignment.  Bit N selects
+          access window ID N. Masks must be disjoint across resource groups.
+          Unassigned access-windows will be assigned to resource group 0 by
+          default.
+
+    additionalProperties: false
+
+  "^partition-[0-9]+$":
+    type: object
+
+    description:
+      Partition assignment configuration. The target partition ID is supplied by
+      the referencing arm,partition-assignments property. Access windows and
+      slices assigned to a partition must belong to the same resource group as
+      that partition.
+
+    properties:
+      arm,access-window-mask:
+        $ref: /schemas/types.yaml#/definitions/uint32
+        maximum: 0xffff
+        default: 0
+        description:
+          Initial access window assignment mask. Bit N selects global
+          access window ID N. Masks must be disjoint across partitions.
+          If omitted on partitioning-capable GPUs, no access windows are
+          assigned by default. Non-partitioning GPUs will have all AWs
+          assigned to pc0 if value is 0 or not defined.
+
+      arm,slice-mask:
+        $ref: /schemas/types.yaml#/definitions/uint32
+        maximum: 0xff
+        default: 0
+        description:
+          Initial slice assignment mask. Bit N selects global slice ID N.
+          The set bits in each nonzero mask must be contiguous. Masks for
+          different partitions must be disjoint. A zero or omitted mask leaves
+          this partition inactive at boot. Only partition-capable GPUs support
+          this property.
+
+    additionalProperties: false
+
+required:
+  - compatible
+
+additionalProperties: false
+
+examples:
+  - |
+    gpu-assignments {
+        compatible = "arm,mali-gen5-am-assignments";
+
+        partition-0 {
+            arm,access-window-mask = <0xf>;
+        };
+    };
+  - |
+    gpu-assignments {
+        compatible = "arm,mali-gen5-am-assignments";
+
+        resource-group-0 {
+            arm,axi-bus = <0>;
+            arm,partition-mask = <0x3>;
+            arm,slice-mask = <0x3>;
+            arm,access-window-mask = <0xff>;
+        };
+
+        resource-group-1 {
+            arm,axi-bus = <0>;
+            arm,partition-mask = <0xc>;
+            arm,slice-mask = <0xc>;
+            arm,access-window-mask = <0xff00>;
+        };
+
+        partition-0 {
+            arm,access-window-mask = <0xf>;
+            arm,slice-mask = <0x1>;
+        };
+
+        partition-1 {
+            arm,access-window-mask = <0xf0>;
+            arm,slice-mask = <0x2>;
+        };
+
+        partition-2 {
+            arm,access-window-mask = <0xf00>;
+            arm,slice-mask = <0x4>;
+        };
+
+        partition-3 {
+            arm,access-window-mask = <0xf000>;
+            arm,slice-mask = <0x8>;
+        };
+    };
+
+...
