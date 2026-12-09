@@ -70,12 +70,6 @@ enum {
 	 * specified at mount time and thus is implemented here.
 	 */
 	CGRP_CPUSET_CLONE_CHILDREN,
-
-	/* Control group has to be frozen. */
-	CGRP_FREEZE,
-
-	/* Cgroup is frozen. */
-	CGRP_FROZEN,
 };
 
 /* cgroup_root->flags */
@@ -451,19 +445,27 @@ struct cgroup_rstat_base_cpu {
 	struct cgroup_base_stat last_subtree_bstat;
 };
 
+/* cgroup->freezer.flags, protected by css_set_lock */
+enum cgroup_freezer_flags {
+	/* cgroup.freeze of this cgroup is 1 */
+	CGRP_FREEZING_SELF	= (1 << 0),
+	/* the parent is freezing */
+	CGRP_FREEZING_PARENT	= (1 << 1),
+	/* all own tasks and all descendants are frozen */
+	CGRP_FROZEN		= (1 << 2),
+
+	/* the cgroup's tasks have to freeze */
+	CGRP_FREEZING		= CGRP_FREEZING_SELF | CGRP_FREEZING_PARENT,
+};
+
 struct cgroup_freezer_state {
 	/*
-	 * freeze and e_freeze are protected by css_set_lock.  cgroup_freeze()
-	 * also holds cgroup_freeze_mutex when it changes them.  cgroup_create()
-	 * sets e_freeze of a new cgroup in the css_set_lock section that links
-	 * it to its parent.
+	 * See enum cgroup_freezer_flags.  cgroup_freeze() also holds
+	 * cgroup_freeze_mutex when it changes the CGRP_FREEZING bits, and
+	 * cgroup_create() sets them for a new cgroup in the css_set_lock
+	 * section that links it to its parent.
 	 */
-
-	/* Should the cgroup and its descendants be frozen. */
-	bool freeze;
-
-	/* Should the cgroup actually be frozen? */
-	bool e_freeze;
+	unsigned int flags;
 
 	/* Fields below are protected by css_set_lock */
 
