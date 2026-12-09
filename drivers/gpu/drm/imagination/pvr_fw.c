@@ -9,9 +9,9 @@
 #include "pvr_fw_info.h"
 #include "pvr_fw_startstop.h"
 #include "pvr_fw_trace.h"
+#include "pvr_fwif_dev_info.h"
 #include "pvr_gem.h"
 #include "pvr_power.h"
-#include "pvr_rogue_fwif_dev_info.h"
 #include "pvr_rogue_heap_config.h"
 #include "pvr_vm.h"
 
