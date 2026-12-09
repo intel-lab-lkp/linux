@@ -336,6 +336,7 @@ struct it6625 {
 	struct v4l2_ctrl *ctrl_audio_sampling_rate;
 	struct v4l2_ctrl *ctrl_audio_present;
 	struct v4l2_ctrl *ctrl_audio_type;
+	struct v4l2_ctrl *ctrl_pixel_rate;
 
 	struct delayed_work hpd_delayed_work;
 
@@ -1169,6 +1170,25 @@ static int it6625_audio_event(struct it6625 *it6625)
 	return ret;
 }
 
+/*
+ * Pixel rate on each output port: the pixel clock the firmware measures
+ * on the HDMI input, halved in split mode where each port carries half
+ * of the image; 0 without a stable input.
+ */
+static int it6625_s_ctrl_pixel_rate(struct v4l2_subdev *sd)
+{
+	struct it6625 *it6625 = sd_to_6625(sd);
+	u64 pclk = 0;
+
+	if (!no_signal(it6625)) {
+		scoped_guard(mutex, &it6625->it6625_lock)
+			pclk = it6625_get_pclk(it6625);
+	}
+
+	return v4l2_ctrl_s_ctrl_int64(it6625->ctrl_pixel_rate,
+				      div_u64(pclk, it6625->port_num));
+}
+
 static int it6625_v4l2_sd_ctrl_update(struct v4l2_subdev *sd)
 {
 	int ret;
@@ -1177,7 +1197,11 @@ static int it6625_v4l2_sd_ctrl_update(struct v4l2_subdev *sd)
 	if (ret)
 		return ret;
 
-	return it6625_audio_event(sd_to_6625(sd));
+	ret = it6625_audio_event(sd_to_6625(sd));
+	if (ret)
+		return ret;
+
+	return it6625_s_ctrl_pixel_rate(sd);
 }
 
 static int it6625_enable_stream_locked(struct it6625 *it6625, bool enable)
@@ -1409,6 +1433,10 @@ static void it6625_irq_format_change(struct it6625 *it6625)
 		.u.src_change.changes = V4L2_EVENT_SRC_CH_RESOLUTION,
 	};
 	int ret;
+
+	ret = it6625_s_ctrl_pixel_rate(sd);
+	if (ret)
+		v4l2_dbg(1, debug, sd, "Failed to update the pixel rate");
 
 	/* the audio rate is only valid while the video is stable */
 	it6625_audio_event(it6625);
@@ -2169,7 +2197,7 @@ static int it6625_v4l2_init_controls(struct v4l2_subdev *sd)
 	struct it6625 *it6625 = sd_to_6625(sd);
 	struct v4l2_ctrl_handler *hdl = &it6625->hdl;
 
-	v4l2_ctrl_handler_init(hdl, 4);
+	v4l2_ctrl_handler_init(hdl, 5);
 
 	it6625->ctrl_5v_detect =
 		v4l2_ctrl_new_std(hdl, NULL, V4L2_CID_DV_RX_POWER_PRESENT,
@@ -2185,6 +2213,9 @@ static int it6625_v4l2_init_controls(struct v4l2_subdev *sd)
 		v4l2_ctrl_new_std_menu(hdl, NULL, V4L2_CID_DV_RX_AUDIO_TYPE,
 				       V4L2_DV_RX_AUDIO_TYPE_ONE_BIT, 0,
 				       V4L2_DV_RX_AUDIO_TYPE_LPCM);
+	it6625->ctrl_pixel_rate =
+		v4l2_ctrl_new_std(hdl, NULL, V4L2_CID_PIXEL_RATE, 0, INT_MAX, 1,
+				  0);
 	if (hdl->error) {
 		v4l2_err(sd, "Failed to initialize controls");
 		v4l2_ctrl_handler_free(hdl);
