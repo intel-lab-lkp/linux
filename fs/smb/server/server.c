@@ -203,7 +203,13 @@ andx_again:
 	}
 
 	signed_req = conn->ops->is_sign_req && conn->ops->is_sign_req(work, command);
-	if (work->sess && work->sess->sign &&
+	/*
+	 * sess->sign is cleared once encryption is negotiated, even when the
+	 * client does not encrypt, so check sess->sign_required as well. A
+	 * CANCEL is not verified unless it is signed (MS-SMB2 3.3.5.16).
+	 */
+	if (work->sess && (work->sess->sign || work->sess->sign_required) &&
+	    command != SMB2_CANCEL_HE &&
 	    !smb2_sess_encrypted_req(work, work->sess) && !signed_req) {
 		conn->ops->set_rsp_status(work, STATUS_ACCESS_DENIED);
 		return SERVER_HANDLER_ABORT;
