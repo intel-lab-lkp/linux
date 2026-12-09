@@ -478,6 +478,8 @@ static struct port_buffer *get_inbuf(struct port *port)
 	if (port->inbuf)
 		return port->inbuf;
 
+	if (!port->in_vq)
+		return NULL;
 	buf = virtqueue_get_buf(port->in_vq, &len);
 	if (buf) {
 		buf->len = min_t(size_t, len, buf->size);
@@ -559,6 +561,9 @@ static ssize_t __send_control_msg(struct ports_device *portdev, u32 port_id,
 	if (!use_multiport(portdev))
 		return 0;
 
+	if (!portdev->c_ovq)
+		return 0;
+
 	vq = portdev->c_ovq;
 
 	spin_lock(&portdev->c_ovq_lock);
@@ -600,6 +605,8 @@ static void reclaim_consumed_buffers(struct port *port)
 		/* Device has been unplugged.  vqs are already gone. */
 		return;
 	}
+	if (!port->out_vq)
+		return;
 	while ((buf = virtqueue_get_buf(port->out_vq, &len))) {
 		free_buf(buf, false);
 		port->outvq_full = false;
@@ -1193,7 +1200,8 @@ static ssize_t get_chars(u32 vtermno, u8 *buf, size_t count)
 		return -EPIPE;
 
 	/* If we don't have an input queue yet, we can't get input. */
-	BUG_ON(!port->in_vq);
+	if (!port->in_vq)
+		return -EPIPE;
 
 	return fill_readbuf(port, (__force u8 __user *)buf, count, false);
 }
@@ -1955,6 +1963,9 @@ static void remove_vqs(struct ports_device *portdev)
 	struct virtqueue *vq;
 	bool multiport = use_multiport(portdev);
 
+	if (!portdev->in_vqs)
+		return;
+
 	virtio_device_for_each_vq(portdev->vdev, vq) {
 		struct port_buffer *buf;
 		unsigned int len;
@@ -1980,6 +1991,8 @@ static void remove_vqs(struct ports_device *portdev)
 	portdev->vdev->config->del_vqs(portdev->vdev);
 	kfree(portdev->in_vqs);
 	kfree(portdev->out_vqs);
+	portdev->in_vqs = NULL;
+	portdev->out_vqs = NULL;
 }
 
 static void virtcons_remove(struct virtio_device *vdev)
@@ -2203,7 +2216,7 @@ static int virtcons_freeze(struct virtio_device *vdev)
 
 	virtio_reset_device(vdev);
 
-	if (use_multiport(portdev))
+	if (portdev->c_ivq && use_multiport(portdev))
 		virtqueue_disable_cb(portdev->c_ivq);
 	cancel_work_sync(&portdev->control_work);
 	cancel_work_sync(&portdev->config_work);
@@ -2211,12 +2224,14 @@ static int virtcons_freeze(struct virtio_device *vdev)
 	 * Once more: if control_work_handler() was running, it would
 	 * enable the cb as the last step.
 	 */
-	if (use_multiport(portdev))
+	if (portdev->c_ivq && use_multiport(portdev))
 		virtqueue_disable_cb(portdev->c_ivq);
 
 	list_for_each_entry(port, &portdev->ports, list) {
-		virtqueue_disable_cb(port->in_vq);
-		virtqueue_disable_cb(port->out_vq);
+		if (port->in_vq) {
+			virtqueue_disable_cb(port->in_vq);
+			virtqueue_disable_cb(port->out_vq);
+		}
 		/*
 		 * We'll ask the host later if the new invocation has
 		 * the port opened or closed.
@@ -2225,6 +2240,13 @@ static int virtcons_freeze(struct virtio_device *vdev)
 		remove_port_data(port);
 	}
 	remove_vqs(portdev);
+
+	list_for_each_entry(port, &portdev->ports, list) {
+		port->in_vq = NULL;
+		port->out_vq = NULL;
+	}
+	portdev->c_ivq = NULL;
+	portdev->c_ovq = NULL;
 
 	return 0;
 }
