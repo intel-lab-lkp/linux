@@ -837,10 +837,9 @@ void vkms_set_composer(struct vkms_output *out, bool enabled)
 	spin_lock_irq(&out->lock);
 	old_enabled = out->composer_enabled;
 	out->composer_enabled = enabled;
-	spin_unlock_irq(&out->lock);
-
 	if (old_enabled)
 		drm_crtc_vblank_put(&out->crtc);
+	spin_unlock_irq(&out->lock);
 }
 
 int vkms_set_crc_source(struct drm_crtc *crtc, const char *src_name)

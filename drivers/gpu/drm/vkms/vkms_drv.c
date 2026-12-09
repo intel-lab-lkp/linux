@@ -251,6 +251,7 @@ static int __init vkms_init(void)
 
 void vkms_destroy(struct vkms_config *config)
 {
+	struct drm_crtc *crtc;
 	struct faux_device *fdev;
 
 	if (!config->dev) {
@@ -262,6 +263,10 @@ void vkms_destroy(struct vkms_config *config)
 
 	drm_dev_unregister(&config->dev->drm);
 	drm_atomic_helper_shutdown(&config->dev->drm);
+
+	drm_for_each_crtc(crtc, &config->dev->drm)
+		vkms_set_composer(drm_crtc_to_vkms_output(crtc), false);
+
 	devres_release_group(&fdev->dev, NULL);
 	faux_device_destroy(fdev);
 
