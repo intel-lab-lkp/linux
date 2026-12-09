@@ -27,6 +27,7 @@
 #include <linux/watch_queue.h>
 #include <linux/sysctl.h>
 #include <linux/sort.h>
+#include <linux/compat.h>
 
 #include <linux/uaccess.h>
 #include <asm/ioctls.h>
@@ -699,6 +700,20 @@ static long pipe_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	}
 }
 
+#ifdef CONFIG_COMPAT
+static long pipe_compat_ioctl(struct file *filp, unsigned int cmd,
+			      unsigned long arg)
+{
+	/* IOC_WATCH_QUEUE_SET_SIZE takes a number, not a pointer. */
+	if (cmd != IOC_WATCH_QUEUE_SET_SIZE)
+		arg = (unsigned long)compat_ptr(arg);
+
+	return pipe_ioctl(filp, cmd, arg);
+}
+#else
+#define pipe_compat_ioctl NULL
+#endif
+
 static __poll_t
 pipe_poll(struct file *filp, poll_table *wait)
 {
@@ -1301,6 +1316,7 @@ const struct file_operations pipefifo_fops = {
 	.write_iter	= fifo_pipe_write,
 	.poll		= pipe_poll,
 	.unlocked_ioctl	= pipe_ioctl,
+	.compat_ioctl	= pipe_compat_ioctl,
 	.release	= pipe_release,
 	.fasync		= pipe_fasync,
 	.splice_write	= iter_file_splice_write,
@@ -1312,6 +1328,7 @@ static const struct file_operations pipeanon_fops = {
 	.write_iter	= anon_pipe_write,
 	.poll		= pipe_poll,
 	.unlocked_ioctl	= pipe_ioctl,
+	.compat_ioctl	= pipe_compat_ioctl,
 	.release	= pipe_release,
 	.fasync		= pipe_fasync,
 	.splice_write	= iter_file_splice_write,
