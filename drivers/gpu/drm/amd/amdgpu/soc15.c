@@ -1313,6 +1313,25 @@ static int soc15_common_suspend(struct amdgpu_ip_block *ip_block)
 	return soc15_common_hw_fini(ip_block);
 }
 
+/*
+ * The ASIC reset also resets the HD audio function, after the PCI core
+ * restored its config space for this resume. Its driver resumes after
+ * ours because of the device link to the GPU, so put the state back
+ * before it does.
+ */
+static void soc15_restore_audio_state(struct amdgpu_device *adev)
+{
+	struct pci_dev *pdev = adev->pdev;
+	struct pci_dev *audio;
+
+	audio = pci_get_slot(pdev->bus, PCI_DEVFN(PCI_SLOT(pdev->devfn), 1));
+	if (!audio)
+		return;
+
+	pci_restore_state(audio);
+	pci_dev_put(audio);
+}
+
 static int soc15_common_resume(struct amdgpu_ip_block *ip_block)
 {
 	struct amdgpu_device *adev = ip_block->adev;
@@ -1324,6 +1343,7 @@ static int soc15_common_resume(struct amdgpu_ip_block *ip_block)
 		if (r) {
 			dev_err(adev->dev, "ASIC reset failed (%d)\n", r);
 		} else {
+			soc15_restore_audio_state(adev);
 			/*
 			 * amdgpu_device_resume() decided whether to post the
 			 * card before this reset, and the card had kept power,
