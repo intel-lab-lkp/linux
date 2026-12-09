@@ -15,7 +15,9 @@
 #include <net/nsh.h>
 #include <net/tcp.h>
 #include <net/tun_proto.h>
+#include <net/geneve.h>
 #include <net/udp.h>
+#include <net/vxlan.h>
 #include <uapi/linux/tcp.h>
 #include <uapi/linux/virtio_net.h>
 
@@ -735,6 +737,79 @@ virtio_net_ip6_final_dst(struct sk_buff *skb, unsigned int nhoff,
 			     dst, sizeof(*dst));
 }
 
+/* Is the inner network header where the tunnel header puts it?
+ * inner_nh_offset is a sender claim; an inner packet can carry
+ * something that parses as a valid L3 header at the claimed offset
+ * while the real one, and so the real transport header, is elsewhere.
+ * For the IANA ports of VXLAN and GENEVE the real offset follows from
+ * the tunnel header, so check the claim against it.  Other ports
+ * cannot be told apart here, and are left as they are.
+ */
+static inline bool
+virtio_net_tnl_inner_nh_ok(struct sk_buff *skb, unsigned int outer_th,
+			   unsigned int inner_nh, __be16 inner_proto)
+{
+	const struct udphdr *uh;
+	unsigned int off;
+	__be16 proto;
+	int depth;
+
+	off = outer_th + sizeof(*uh);
+	if (!pskb_may_pull(skb, off))
+		return false;
+	uh = (const void *)(skb->data + outer_th);
+
+	switch (ntohs(uh->dest)) {
+	case IANA_VXLAN_UDP_PORT: {
+		const struct vxlanhdr *vxh;
+
+		if (!pskb_may_pull(skb, off + sizeof(*vxh)))
+			return false;
+		vxh = (const void *)(skb->data + off);
+		/* RFC 7348 5: the I flag is set for a valid VNI. */
+		if (!(vxh->vx_flags & VXLAN_HF_VNI))
+			return false;
+		off += sizeof(*vxh);
+		proto = htons(ETH_P_TEB);
+		break;
+	}
+	case GENEVE_UDP_PORT: {
+		const struct genevehdr *gnvh;
+
+		if (!pskb_may_pull(skb, off + sizeof(*gnvh)))
+			return false;
+		gnvh = (const void *)(skb->data + off);
+		/* RFC 8926 3.4: version 0; opt_len counts 4-byte words. */
+		if (gnvh->ver != 0)
+			return false;
+		off += sizeof(*gnvh) + gnvh->opt_len * 4;
+		proto = gnvh->proto_type;
+		break;
+	}
+	default:
+		return true;
+	}
+
+	if (proto == htons(ETH_P_TEB)) {
+		if (!pskb_may_pull(skb, off + ETH_HLEN))
+			return false;
+		proto = ((const struct ethhdr *)(skb->data + off))->h_proto;
+		off += ETH_HLEN;
+		for (depth = 0; eth_type_vlan(proto); depth++) {
+			const struct vlan_hdr *vh;
+
+			if (depth == VLAN_MAX_DEPTH ||
+			    !pskb_may_pull(skb, off + VLAN_HLEN))
+				return false;
+			vh = (const void *)(skb->data + off);
+			proto = vh->h_vlan_encapsulated_proto;
+			off += VLAN_HLEN;
+		}
+	}
+
+	return off == inner_nh && proto == inner_proto;
+}
+
 /* Fill in the outer UDP checksum of a tunnel packet that is not GSO.
  * While the inner checksum is still CHECKSUM_PARTIAL this is local
  * checksum offload, as udp_set_csum() does for udp_tunnel_xmit_skb(),
@@ -908,9 +983,11 @@ virtio_net_hdr_tnl_to_skb(struct sk_buff *skb,
 
 	/* NEEDS_CSUM is set, so this is CHECKSUM_PARTIAL. */
 	if (unlikely(!virtio_net_hdr_validate_disabled(skb) &&
-		     !virtio_net_csum_partial_ok_at_offset(skb, gso_inner_type,
-							   inner_nh,
-							   inner_proto))) {
+		     (!virtio_net_tnl_inner_nh_ok(skb, outer_th, inner_nh,
+						 inner_proto) ||
+		      !virtio_net_csum_partial_ok_at_offset(skb, gso_inner_type,
+							    inner_nh,
+							    inner_proto)))) {
 		/* __virtio_net_hdr_to_skb set the transport header to
 		 * csum_start: unset it, as virtio_net_hdr_to_skb_checked()
 		 * does.
