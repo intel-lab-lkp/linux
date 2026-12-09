@@ -141,6 +141,8 @@ static const u8 lm3530_reg[LM3530_REG_MAX] = {
 	LM3530_ALS_Z4T_REG,
 };
 
+static DEFINE_MUTEX(lm3530_lock);
+
 static int lm3530_get_mode_from_str(const char *str)
 {
 	int i;
@@ -311,6 +313,7 @@ static void lm3530_brightness_set(struct led_classdev *led_cdev,
 	struct lm3530_pwm_data *pwm = &pdata->pwm_data;
 	u8 max_brightness = led_cdev->max_brightness;
 
+	mutex_lock(&lm3530_lock);
 	switch (drvdata->mode) {
 	case LM3530_BL_MODE_MANUAL:
 
@@ -344,6 +347,7 @@ static void lm3530_brightness_set(struct led_classdev *led_cdev,
 	default:
 		break;
 	}
+	mutex_unlock(&lm3530_lock);
 }
 
 static ssize_t mode_show(struct device *dev,
@@ -383,6 +387,7 @@ static ssize_t mode_store(struct device *dev, struct device_attribute
 		return mode;
 	}
 
+	mutex_lock(&lm3530_lock);
 	drvdata->mode = mode;
 
 	/* set pwm to low if unnecessary */
@@ -392,8 +397,10 @@ static ssize_t mode_store(struct device *dev, struct device_attribute
 	err = lm3530_init_registers(drvdata);
 	if (err) {
 		dev_err(dev, "Setting %s Mode failed :%d\n", buf, err);
+		mutex_unlock(&lm3530_lock);
 		return err;
 	}
+	mutex_unlock(&lm3530_lock);
 
 	return sizeof(drvdata->mode);
 }
@@ -473,8 +480,8 @@ static void lm3530_remove(struct i2c_client *client)
 {
 	struct lm3530_data *drvdata = i2c_get_clientdata(client);
 
-	lm3530_led_disable(drvdata);
 	led_classdev_unregister(&drvdata->led_dev);
+	lm3530_led_disable(drvdata);
 }
 
 static const struct i2c_device_id lm3530_id[] = {
