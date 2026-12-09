@@ -112,6 +112,18 @@
 #define IPC_CFG_PARAM_DIRECT_TEMP_MON	0x11
 #define IPC_CFG_PARAM_DIRECT_WOL	0x12
 
+/* Sub command of IPC_CFG_PARAM_DIRECT_CU_AN */
+#define IPC_CU_AN_RESTART		0xa
+#define IPC_CU_AN_TOP_SPD		0xc
+
+/* Argument of IPC_CU_AN_TOP_SPD */
+#define IPC_CU_AN_TOP_SPD_10		BIT(1)
+#define IPC_CU_AN_TOP_SPD_100		BIT(2)
+#define IPC_CU_AN_TOP_SPD_1000		BIT(3)
+#define IPC_CU_AN_TOP_SPD_2500		BIT(4)
+#define IPC_CU_AN_TOP_SPD_5000		BIT(5)
+#define IPC_CU_AN_TOP_SPD_10000		BIT(6)
+
 /* Sub command of CMD_TEMP_MON */
 #define IPC_CMD_TEMP_MON_GET		0x4
 
@@ -871,6 +883,129 @@ static int as21xxx_read_status(struct phy_device *phydev)
 	return 0;
 }
 
+static int aeon_restart_aneg(struct phy_device *phydev)
+{
+	u16 data[3];
+
+	data[0] = IPC_CFG_PARAM_DIRECT;
+	data[1] = IPC_CFG_PARAM_DIRECT_CU_AN;
+	data[2] = IPC_CU_AN_RESTART;
+
+	return aeon_ipc_send_msg(phydev, IPC_CMD_CFG_PARAM, data,
+				 sizeof(data), NULL);
+}
+
+static int aeon_set_top_speed(struct phy_device *phydev, u16 top_spd)
+{
+	u16 data[4];
+
+	data[0] = IPC_CFG_PARAM_DIRECT;
+	data[1] = IPC_CFG_PARAM_DIRECT_CU_AN;
+	data[2] = IPC_CU_AN_TOP_SPD;
+	data[3] = top_spd;
+
+	return aeon_ipc_send_msg(phydev, IPC_CMD_CFG_PARAM, data,
+				 sizeof(data), NULL);
+}
+
+/* Highest speed first, the firmware is given the fastest advertised one */
+static const struct {
+	u16 top_spd;
+	int full;
+	int half;	/* -1 if not applicable */
+} aeon_top_speeds[] = {
+	{ IPC_CU_AN_TOP_SPD_10000, ETHTOOL_LINK_MODE_10000baseT_Full_BIT, -1 },
+	{ IPC_CU_AN_TOP_SPD_5000, ETHTOOL_LINK_MODE_5000baseT_Full_BIT, -1 },
+	{ IPC_CU_AN_TOP_SPD_2500, ETHTOOL_LINK_MODE_2500baseT_Full_BIT, -1 },
+	{ IPC_CU_AN_TOP_SPD_1000, ETHTOOL_LINK_MODE_1000baseT_Full_BIT,
+	  ETHTOOL_LINK_MODE_1000baseT_Half_BIT },
+	{ IPC_CU_AN_TOP_SPD_100, ETHTOOL_LINK_MODE_100baseT_Full_BIT,
+	  ETHTOOL_LINK_MODE_100baseT_Half_BIT },
+	{ IPC_CU_AN_TOP_SPD_10, ETHTOOL_LINK_MODE_10baseT_Full_BIT,
+	  ETHTOOL_LINK_MODE_10baseT_Half_BIT },
+};
+
+/* Returns the index of the highest advertised speed in aeon_top_speeds[],
+ * or -1 if none of the BASE-T speeds is advertised.
+ */
+static int aeon_top_speed_idx(const unsigned long *advertising)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(aeon_top_speeds); i++) {
+		if (linkmode_test_bit(aeon_top_speeds[i].full, advertising) ||
+		    (aeon_top_speeds[i].half >= 0 &&
+		     linkmode_test_bit(aeon_top_speeds[i].half, advertising)))
+			return i;
+	}
+
+	return -1;
+}
+
+static int as21xxx_check_and_restart_aneg(struct phy_device *phydev,
+					  bool restart)
+{
+	int ret, i;
+
+	if (!restart) {
+		ret = phy_read_mmd(phydev, MDIO_MMD_AN, MDIO_CTRL1);
+		if (ret < 0)
+			return ret;
+
+		if (!(ret & MDIO_AN_CTRL1_ENABLE))
+			restart = true;
+	}
+
+	if (!restart)
+		return 0;
+
+	/* The C45 autoneg registers are not fully supported, as the firmware
+	 * needs to be configured over IPC about the highest advertised speed,
+	 * while the slower speeds the PHY supports are implicitly advertised
+	 * along with it.  If no BASE-T speed is advertised, fall back to the
+	 * highest supported one, since the firmware cannot be told to
+	 * advertise nothing.
+	 */
+	i = aeon_top_speed_idx(phydev->advertising);
+	if (i < 0)
+		i = aeon_top_speed_idx(phydev->supported);
+
+	if (WARN_ON_ONCE(i < 0))
+		return -EINVAL;
+
+	ret = aeon_set_top_speed(phydev, aeon_top_speeds[i].top_spd);
+	if (ret)
+		return ret;
+
+	ret = phy_set_bits_mmd(phydev, MDIO_MMD_AN, MDIO_CTRL1,
+			       MDIO_AN_CTRL1_ENABLE);
+	if (ret)
+		return ret;
+
+	/* Replace genphy_c45_restart_aneg() with a dedicated IPC call since
+	 * MDIO_AN_CTRL1_RESTART is ignored by the firmware.
+	 */
+	return aeon_restart_aneg(phydev);
+}
+
+static int as21xxx_config_aneg(struct phy_device *phydev)
+{
+	int ret;
+
+	if (phydev->autoneg == AUTONEG_DISABLE)
+		return genphy_c45_pma_setup_forced(phydev);
+
+	/* The firmware may occasionally reset the C45 advertisement registers,
+	 * which is then reported as a change and triggers a spurious, but
+	 * harmless, aneg restart.
+	 */
+	ret = genphy_c45_an_config_aneg(phydev);
+	if (ret < 0)
+		return ret;
+
+	return as21xxx_check_and_restart_aneg(phydev, ret > 0);
+}
+
 static int as21xxx_led_brightness_set(struct phy_device *phydev,
 				      u8 index, enum led_brightness value)
 {
@@ -1079,6 +1214,7 @@ static struct phy_driver as21xxx_drivers[] = {
 		.match_phy_device = as21xxx_match_phy_device,
 		.read_status	= as21xxx_read_status,
 		.get_features	= as21xxx_get_features,
+		.config_aneg	= as21xxx_config_aneg,
 		.led_brightness_set = as21xxx_led_brightness_set,
 		.led_hw_is_supported = as21xxx_led_hw_is_supported,
 		.led_hw_control_set = as21xxx_led_hw_control_set,
@@ -1092,6 +1228,7 @@ static struct phy_driver as21xxx_drivers[] = {
 		.match_phy_device = as21xxx_match_phy_device,
 		.read_status	= as21xxx_read_status,
 		.get_features	= as21xxx_get_features,
+		.config_aneg	= as21xxx_config_aneg,
 		.led_brightness_set = as21xxx_led_brightness_set,
 		.led_hw_is_supported = as21xxx_led_hw_is_supported,
 		.led_hw_control_set = as21xxx_led_hw_control_set,
@@ -1105,6 +1242,7 @@ static struct phy_driver as21xxx_drivers[] = {
 		.match_phy_device = as21xxx_match_phy_device,
 		.read_status	= as21xxx_read_status,
 		.get_features	= as21xxx_get_features,
+		.config_aneg	= as21xxx_config_aneg,
 		.led_brightness_set = as21xxx_led_brightness_set,
 		.led_hw_is_supported = as21xxx_led_hw_is_supported,
 		.led_hw_control_set = as21xxx_led_hw_control_set,
@@ -1118,6 +1256,7 @@ static struct phy_driver as21xxx_drivers[] = {
 		.match_phy_device = as21xxx_match_phy_device,
 		.read_status	= as21xxx_read_status,
 		.get_features	= as21xxx_get_features,
+		.config_aneg	= as21xxx_config_aneg,
 		.led_brightness_set = as21xxx_led_brightness_set,
 		.led_hw_is_supported = as21xxx_led_hw_is_supported,
 		.led_hw_control_set = as21xxx_led_hw_control_set,
@@ -1131,6 +1270,7 @@ static struct phy_driver as21xxx_drivers[] = {
 		.match_phy_device = as21xxx_match_phy_device,
 		.read_status	= as21xxx_read_status,
 		.get_features	= as21xxx_get_features,
+		.config_aneg	= as21xxx_config_aneg,
 		.led_brightness_set = as21xxx_led_brightness_set,
 		.led_hw_is_supported = as21xxx_led_hw_is_supported,
 		.led_hw_control_set = as21xxx_led_hw_control_set,
@@ -1144,6 +1284,7 @@ static struct phy_driver as21xxx_drivers[] = {
 		.match_phy_device = as21xxx_match_phy_device,
 		.read_status	= as21xxx_read_status,
 		.get_features	= as21xxx_get_features,
+		.config_aneg	= as21xxx_config_aneg,
 		.led_brightness_set = as21xxx_led_brightness_set,
 		.led_hw_is_supported = as21xxx_led_hw_is_supported,
 		.led_hw_control_set = as21xxx_led_hw_control_set,
@@ -1157,6 +1298,7 @@ static struct phy_driver as21xxx_drivers[] = {
 		.match_phy_device = as21xxx_match_phy_device,
 		.read_status	= as21xxx_read_status,
 		.get_features	= as21xxx_get_features,
+		.config_aneg	= as21xxx_config_aneg,
 		.led_brightness_set = as21xxx_led_brightness_set,
 		.led_hw_is_supported = as21xxx_led_hw_is_supported,
 		.led_hw_control_set = as21xxx_led_hw_control_set,
@@ -1170,6 +1312,7 @@ static struct phy_driver as21xxx_drivers[] = {
 		.match_phy_device = as21xxx_match_phy_device,
 		.read_status	= as21xxx_read_status,
 		.get_features	= as21xxx_get_features,
+		.config_aneg	= as21xxx_config_aneg,
 		.led_brightness_set = as21xxx_led_brightness_set,
 		.led_hw_is_supported = as21xxx_led_hw_is_supported,
 		.led_hw_control_set = as21xxx_led_hw_control_set,
@@ -1183,6 +1326,7 @@ static struct phy_driver as21xxx_drivers[] = {
 		.match_phy_device = as21xxx_match_phy_device,
 		.read_status	= as21xxx_read_status,
 		.get_features	= as21xxx_get_features,
+		.config_aneg	= as21xxx_config_aneg,
 		.led_brightness_set = as21xxx_led_brightness_set,
 		.led_hw_is_supported = as21xxx_led_hw_is_supported,
 		.led_hw_control_set = as21xxx_led_hw_control_set,
@@ -1196,6 +1340,7 @@ static struct phy_driver as21xxx_drivers[] = {
 		.match_phy_device = as21xxx_match_phy_device,
 		.read_status	= as21xxx_read_status,
 		.get_features	= as21xxx_get_features,
+		.config_aneg	= as21xxx_config_aneg,
 		.led_brightness_set = as21xxx_led_brightness_set,
 		.led_hw_is_supported = as21xxx_led_hw_is_supported,
 		.led_hw_control_set = as21xxx_led_hw_control_set,
