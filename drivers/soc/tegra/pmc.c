@@ -1134,7 +1134,7 @@ int tegra_pmc_powergate_sequence_power_up(struct tegra_pmc *pmc,
 
 	pg->clk_rates = kzalloc_obj(*pg->clk_rates);
 	if (!pg->clk_rates) {
-		kfree(pg->clks);
+		kfree(pg);
 		return -ENOMEM;
 	}
 
@@ -1417,6 +1417,7 @@ remove_clks:
 	while (pg->num_clks--)
 		clk_put(pg->clks[pg->num_clks]);
 
+	kfree(pg->clk_rates);
 	kfree(pg->clks);
 
 set_available:
@@ -1555,6 +1556,7 @@ static void tegra_powergate_remove(struct generic_pm_domain *genpd)
 	while (pg->num_clks--)
 		clk_put(pg->clks[pg->num_clks]);
 
+	kfree(pg->clk_rates);
 	kfree(pg->clks);
 
 	set_bit(pg->id, pg->pmc->powergates_available);
