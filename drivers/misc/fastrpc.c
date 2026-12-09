@@ -317,6 +317,8 @@ struct fastrpc_channel_ctx {
 	/* Audio PD reserved remote heap region */
 	phys_addr_t remote_heap_addr;
 	u64 remote_heap_size;
+	/* DMA cookie of a remote heap claimed from a reusable (CMA) pool */
+	void *remote_heap_cookie;
 	u32 dsp_attributes[FASTRPC_MAX_DSP_ATTRIBUTES];
 	struct fastrpc_device *secure_fdevice;
 	struct fastrpc_device *fdevice;
@@ -2530,16 +2532,88 @@ static int fastrpc_init_reserved_mem(struct fastrpc_channel_ctx *cctx,
 	 * userspace.
 	 */
 	if (domain_id == ADSP_DOMAIN_ID) {
-		cctx->remote_heap_addr = res.start;
+		struct device_node *np;
+		bool reusable;
+
+		np = of_parse_phandle(rdev->of_node, "memory-region", 0);
+		reusable = of_property_read_bool(np, "reusable");
+		of_node_put(np);
+
 		cctx->remote_heap_size = resource_size(&res);
+		cctx->remote_heap_addr = res.start;
+
+		/*
+		 * A reusable region is a CMA pool: its pages stay with the page
+		 * allocator until they are allocated. Claim the whole pool before
+		 * handing it to the DSP, or HLOS keeps getting pages it can no
+		 * longer access once the hypervisor has reassigned them.
+		 */
+		if (reusable) {
+			dma_addr_t dma;
+
+			cctx->remote_heap_cookie =
+				dma_alloc_attrs(rdev, cctx->remote_heap_size,
+						&dma, GFP_KERNEL,
+						DMA_ATTR_NO_KERNEL_MAPPING);
+			if (!cctx->remote_heap_cookie)
+				return -ENOMEM;
+			cctx->remote_heap_addr = dma;
+		}
+
+		res.start = cctx->remote_heap_addr;
 	}
 
 	if (!cctx->vmcount)
 		return 0;
 
 	src_perms = BIT(QCOM_SCM_VMID_HLOS);
-	return qcom_scm_assign_mem(res.start, resource_size(&res), &src_perms,
+	err = qcom_scm_assign_mem(res.start, resource_size(&res), &src_perms,
 				  cctx->vmperms, cctx->vmcount);
+	if (err && cctx->remote_heap_cookie) {
+		/* Still owned by HLOS, safe to give back */
+		dma_free_attrs(rdev, cctx->remote_heap_size,
+			       cctx->remote_heap_cookie, cctx->remote_heap_addr,
+			       DMA_ATTR_NO_KERNEL_MAPPING);
+		cctx->remote_heap_cookie = NULL;
+	}
+
+	return err;
+}
+
+/*
+ * Give the Audio PD remote heap back to HLOS and release it. If the
+ * hypervisor refuses, the pages still belong to the DSP VMs: leak them
+ * rather than return pages HLOS cannot access to the allocator.
+ */
+static void fastrpc_free_remote_heap(struct fastrpc_channel_ctx *cctx,
+				     struct device *dev)
+{
+	if (cctx->remote_heap_size && cctx->vmcount) {
+		u64 src_perms = 0;
+		int err, i;
+		struct qcom_scm_vmperm dst_perms;
+
+		for (i = 0; i < cctx->vmcount; i++)
+			src_perms |= BIT(cctx->vmperms[i].vmid);
+
+		dst_perms.vmid = QCOM_SCM_VMID_HLOS;
+		dst_perms.perm = QCOM_SCM_PERM_RWX;
+
+		err = qcom_scm_assign_mem(cctx->remote_heap_addr,
+					  cctx->remote_heap_size, &src_perms,
+					  &dst_perms, 1);
+		if (err) {
+			dev_err(dev,
+				"Failed to assign memory back to HLOS: addr %pa size %#llx err %d\n",
+				&cctx->remote_heap_addr, cctx->remote_heap_size, err);
+			return;
+		}
+	}
+
+	if (cctx->remote_heap_cookie)
+		dma_free_attrs(dev, cctx->remote_heap_size,
+			       cctx->remote_heap_cookie, cctx->remote_heap_addr,
+			       DMA_ATTR_NO_KERNEL_MAPPING);
 }
 
 static int fastrpc_rpmsg_probe(struct rpmsg_device *rpdev)
@@ -2589,6 +2663,9 @@ static int fastrpc_rpmsg_probe(struct rpmsg_device *rpdev)
 		}
 	}
 
+	rdev->dma_mask = &data->dma_mask;
+	dma_set_mask_and_coherent(rdev, DMA_BIT_MASK(32));
+
 	err = fastrpc_init_reserved_mem(data, rdev, domain_id);
 	if (err)
 		goto err_free_data;
@@ -2607,7 +2684,7 @@ static int fastrpc_rpmsg_probe(struct rpmsg_device *rpdev)
 		data->unsigned_support = false;
 		err = fastrpc_device_register(rdev, data, secure_dsp, domain);
 		if (err)
-			goto err_free_data;
+			goto err_free_heap;
 		break;
 	case CDSP_DOMAIN_ID:
 	case GDSP_DOMAIN_ID:
@@ -2615,7 +2692,7 @@ static int fastrpc_rpmsg_probe(struct rpmsg_device *rpdev)
 		/* Create both device nodes so that we can allow both Signed and Unsigned PD */
 		err = fastrpc_device_register(rdev, data, true, domain);
 		if (err)
-			goto err_free_data;
+			goto err_free_heap;
 
 		err = fastrpc_device_register(rdev, data, false, domain);
 		if (err)
@@ -2623,14 +2700,12 @@ static int fastrpc_rpmsg_probe(struct rpmsg_device *rpdev)
 		break;
 	default:
 		err = -EINVAL;
-		goto err_free_data;
+		goto err_free_heap;
 	}
 
 	kref_init(&data->refcount);
 	atomic_set(&data->ctx_seq, 0);
 
-	rdev->dma_mask = &data->dma_mask;
-	dma_set_mask_and_coherent(rdev, DMA_BIT_MASK(32));
 	INIT_LIST_HEAD(&data->users);
 	INIT_LIST_HEAD(&data->invoke_interrupted_mmaps);
 	spin_lock_init(&data->lock);
@@ -2650,6 +2725,9 @@ err_deregister_fdev:
 		misc_deregister(&data->fdevice->miscdev);
 	if (data->secure_fdevice)
 		misc_deregister(&data->secure_fdevice->miscdev);
+
+err_free_heap:
+	fastrpc_free_remote_heap(data, rdev);
 
 err_free_data:
 	kfree(data);
@@ -2691,25 +2769,7 @@ static void fastrpc_rpmsg_remove(struct rpmsg_device *rpdev)
 	list_for_each_entry_safe(buf, b, &cctx->invoke_interrupted_mmaps, node)
 		list_del(&buf->node);
 
-	if (cctx->remote_heap_size && cctx->vmcount) {
-		u64 src_perms = 0;
-		int err, i;
-		struct qcom_scm_vmperm dst_perms;
-
-		for (i = 0; i < cctx->vmcount; i++)
-			src_perms |= BIT(cctx->vmperms[i].vmid);
-
-		dst_perms.vmid = QCOM_SCM_VMID_HLOS;
-		dst_perms.perm = QCOM_SCM_PERM_RWX;
-
-		err = qcom_scm_assign_mem(cctx->remote_heap_addr,
-					  cctx->remote_heap_size, &src_perms,
-					  &dst_perms, 1);
-		if (err)
-			dev_err(&rpdev->dev,
-				"Failed to assign memory back to HLOS: addr %pa size %#llx err %d\n",
-				&cctx->remote_heap_addr, cctx->remote_heap_size, err);
-	}
+	fastrpc_free_remote_heap(cctx, &rpdev->dev);
 
 	of_platform_depopulate(&rpdev->dev);
 
