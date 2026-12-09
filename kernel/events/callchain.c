@@ -22,7 +22,14 @@ struct callchain_cpus_entries {
 
 int sysctl_perf_event_max_stack __read_mostly = PERF_MAX_STACK_DEPTH;
 int sysctl_perf_event_max_contexts_per_stack __read_mostly = PERF_MAX_CONTEXTS_PER_STACK;
-static const int six_hundred_forty_kb = 640 * 1024;
+/*
+ * The size of a sample is limited by the u16 perf_event_header::size.  Allow
+ * at most as many frames as fit in a sample that holds only the callchain
+ * and PERF_MAX_CONTEXTS_PER_STACK context entries.
+ */
+static const int max_stack_limit =
+	(U16_MAX - sizeof(struct perf_event_header) - sizeof(u64)) /
+	sizeof(u64) - PERF_MAX_CONTEXTS_PER_STACK;
 
 static inline size_t perf_callchain_entry__sizeof(void)
 {
@@ -308,7 +315,7 @@ static const struct ctl_table callchain_sysctl_table[] = {
 		.mode		= 0644,
 		.proc_handler	= perf_event_max_stack_handler,
 		.extra1		= SYSCTL_ZERO,
-		.extra2		= (void *)&six_hundred_forty_kb,
+		.extra2		= (void *)&max_stack_limit,
 	},
 	{
 		.procname	= "perf_event_max_contexts_per_stack",
