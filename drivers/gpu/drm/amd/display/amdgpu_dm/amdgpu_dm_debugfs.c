@@ -3879,12 +3879,15 @@ static ssize_t edp_ilr_write(struct file *f, const char __user *buf,
 	}
 
 	if (!dm_helpers_dp_read_dpcd(link->ctx, link, DP_SUPPORTED_LINK_RATES,
-		supported_link_rates, sizeof(supported_link_rates)))
+		supported_link_rates, sizeof(supported_link_rates))) {
+		kfree(wr_buf);
 		return -EINVAL;
+	}
 
 	dpcd_rev = link->dpcd_caps.dpcd_rev.raw;
 	if (dpcd_rev < DP_DPCD_REV_13 ||
 		(supported_link_rates[entry + 1] == 0 && supported_link_rates[entry] == 0)) {
+		kfree(wr_buf);
 		return size;
 	}
 
