@@ -2712,36 +2712,52 @@ static void wakeup_preempt_scx(struct rq *rq, struct task_struct *p, int wake_fl
 
 /**
  * __scx_settle_pick - Reenqueue IMMED tasks left behind by a pick
- * @rq: rq of the current CPU, locked
+ * @rq: rq of the current CPU or of an SMT sibling, locked
+ * @next: task @rq is about to run
  *
  * __schedule() calls this once the pick, including proxy resolution, is final.
- * If @rq->next_class is above SCX, IMMED tasks on @rq's local DSQ can't run.
- * With proxy execution, @rq->next_class is the donor's class. A higher class
- * can take the CPU without going through wakeup_preempt_scx():
+ * The core-wide pick in pick_next_task() also calls it for an SMT sibling that
+ * keeps running its current task.
  *
- * - DL replenishment and CFS or RT bandwidth unthrottling make tasks runnable
- *   without calling wakeup_preempt().
+ * The picked task is no longer on the local DSQ, so an IMMED task still queued
+ * there can't run before the next pick. This happens when:
  *
- * - When the ext dl_server picks an SCX task, @rq->next_class becomes ext even
- *   if RT tasks are queued. RT takes over once the server runs out of budget.
+ * - A higher class task wins without going through wakeup_preempt_scx(): after
+ *   DL replenishment, CFS or RT bandwidth unthrottling, ext dl_server budget
+ *   exhaustion, or a wakeup on a forced idle or proxy-idle CPU.
  *
- * - Under core scheduling, a forced idle pick resets @rq->next_class to idle
- *   while tasks stay on the local DSQ. A later wakeup goes through
- *   wakeup_preempt_idle().
+ * - Core scheduling's cookie matching picks another task instead of the IMMED
+ *   task that pick_task() chose.
  *
- * - While @rq is transiently idle for proxy resolution, a higher class wakeup
- *   also goes through wakeup_preempt_idle().
+ * Schedule a deferred reenqueue when a higher class wins or core scheduling is
+ * enabled. On a non-core-sched SCX pick, dispatch_one() already schedules the
+ * reenqueue via the balance callback when proxy execution is off, so skip it
+ * here to avoid a spurious irq_work self-IPI. The reenqueue runs on @rq's CPU
+ * once the picked task runs there. rq_is_open() is false then, and the IMMED
+ * tasks go back to the BPF scheduler. Under proxy execution, a running lock
+ * owner can still be on the local DSQ; reenq_local() parks it instead of
+ * reenqueueing it.
  *
- * Schedule a deferred reenqueue to catch these cases. It runs after the pick
- * completes. @rq->next_class is still above SCX then, so rq_is_open() is false
- * and the IMMED tasks go back to the BPF scheduler.
+ * If @rq goes idle (including forced idle and transient proxy-idle), do
+ * nothing. rq_is_open() is true then, so the IMMED task at the head of the
+ * local DSQ stays, and any tasks behind it already have a reenqueue scheduled.
+ * An SCX pick takes either the current task or the head of the local DSQ, so
+ * @rq only goes idle with IMMED tasks queued when it's forced idle or
+ * transiently idle for proxy resolution.
  */
-void __scx_settle_pick(struct rq *rq)
+void __scx_settle_pick(struct rq *rq, struct task_struct *next)
 {
 	lockdep_assert_rq_held(rq);
 
-	if (rq->scx.nr_immed &&
-	    sched_class_above(rq->next_class, &ext_sched_class))
+	/*
+	 * Test @next, not @rq->donor. Without CONFIG_SCHED_PROXY_EXEC,
+	 * @rq->donor is @rq->curr, which __schedule() updates after this call.
+	 */
+	if (!rq->scx.nr_immed || next == rq->idle)
+		return;
+
+	if (sched_class_above(rq->next_class, &ext_sched_class) ||
+	    sched_core_enabled(rq))
 		scx_schedule_reenq_local(rq, 0);
 }
 

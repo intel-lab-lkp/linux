@@ -6406,6 +6406,13 @@ restart:
 	}
 
 	/*
+	 * pick_task() on the siblings below can have side effects, e.g. a
+	 * sched_ext dispatch lowering next_class. If the selection restarts,
+	 * finish it core-wide, so that the siblings get settled.
+	 */
+	need_sync = true;
+
+	/*
 	 * For each thread: do the regular task pick and find the max prio task
 	 * amongst them.
 	 *
@@ -6528,6 +6535,18 @@ restart:
 		if (rq_i->curr == rq_i->core_pick) {
 			rq_i->core_pick = NULL;
 			rq_i->core_dl_server = NULL;
+			/*
+			 * rq_i keeps running curr without going through
+			 * __schedule(). pick_task() may have lowered
+			 * rq_i->next_class, e.g. when sched_ext dispatched
+			 * through the ext dl_server, so restore it from the
+			 * donor's class and settle the pick as __schedule()
+			 * would.
+			 */
+			if (sched_class_above(rq_i->donor->sched_class,
+					      rq_i->next_class))
+				rq_i->next_class = rq_i->donor->sched_class;
+			scx_settle_pick(rq_i, rq_i->curr);
 			continue;
 		}
 
@@ -7337,7 +7356,7 @@ picked:
 	clear_tsk_need_resched(prev);
 	clear_preempt_need_resched();
 keep_resched:
-	scx_settle_pick(rq);
+	scx_settle_pick(rq, next);
 	rq->last_seen_need_resched_ns = 0;
 
 	is_switch = prev != next;
