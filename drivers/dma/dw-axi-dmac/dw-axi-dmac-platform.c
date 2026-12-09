@@ -122,6 +122,12 @@ static inline void axi_chan_config_write(struct axi_dma_chan *chan,
 			 FIELD_PREP(CH_CFG2_H_HS_SEL_DST, config->hs_sel_dst) |
 			 FIELD_PREP(CH_CFG2_H_PRIORITY, config->prior);
 	}
+	if (chan->direction == DMA_MEM_TO_MEM) {
+		u32 osr = chan->chip->dw->hdata->axi_rw_osr_lmt;
+
+		cfg_hi |= FIELD_PREP(CH_CFG_H_SRC_OSR_LMT, osr) |
+			  FIELD_PREP(CH_CFG_H_DST_OSR_LMT, osr);
+	}
 	axi_chan_iowrite32(chan, CH_CFG_L, cfg_lo);
 	axi_chan_iowrite32(chan, CH_CFG_H, cfg_hi);
 }
@@ -1444,6 +1450,16 @@ static int parse_device_properties(struct axi_dma_chip *chip)
 
 		chip->dw->hdata->restrict_axi_burst_len = true;
 		chip->dw->hdata->axi_rw_burst_len = tmp;
+	}
+
+	if (device_property_present(dev, "snps,axi-max-outstanding-requests")) {
+		ret = device_property_read_u32(dev, "snps,axi-max-outstanding-requests", &tmp);
+		if (ret)
+			return ret;
+		if (!tmp || tmp > FIELD_MAX(CH_CFG_H_SRC_OSR_LMT) + 1)
+			return -EINVAL;
+
+		chip->dw->hdata->axi_rw_osr_lmt = tmp - 1;
 	}
 
 	return 0;
