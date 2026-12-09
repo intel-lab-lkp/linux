@@ -4241,6 +4241,27 @@ static inline void skb_frag_list_init(struct sk_buff *skb)
 #define skb_walk_frags(skb, iter)	\
 	for (iter = skb_shinfo(skb)->frag_list; iter; iter = iter->next)
 
+static inline void skb_recompute_unreadable(struct sk_buff *skb)
+{
+	const struct skb_shared_info *shinfo;
+	const struct sk_buff *iter;
+	int i;
+
+	if (likely(skb_frags_readable(skb)))
+		return;
+
+	shinfo = skb_shinfo(skb);
+	for (i = 0; i < shinfo->nr_frags; i++)
+		if (skb_frag_is_net_iov(&shinfo->frags[i]))
+			return;
+
+	skb_walk_frags(skb, iter)
+		if (!skb_frags_readable(iter))
+			return;
+
+	skb->unreadable = 0;
+}
+
 
 int __skb_wait_for_more_packets(struct sock *sk, struct sk_buff_head *queue,
 				int *err, long *timeo_p,

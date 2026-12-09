@@ -639,6 +639,12 @@ void *inet_frag_reasm_prepare(struct inet_frag_queue *q, struct sk_buff *skb,
 		head->truesize += clone->truesize;
 		clone->csum = 0;
 		clone->ip_summed = head->ip_summed;
+		if (unlikely(!skb_frags_readable(head))) {
+			struct sk_buff *iter;
+
+			skb_walk_frags(clone, iter)
+				clone->unreadable |= iter->unreadable;
+		}
 		add_frag_mem_limit(q->fqdir, clone->truesize);
 		skb_shinfo(head)->frag_list = clone;
 		nextp = &clone->next;
@@ -710,6 +716,7 @@ void inet_frag_reasm_finish(struct inet_frag_queue *q, struct sk_buff *head,
 				head->data_len += fp->len;
 				head->len += fp->len;
 				head->truesize += fp->truesize;
+				head->unreadable |= fp->unreadable;
 
 				*nextp = fp;
 				nextp = &fp->next;

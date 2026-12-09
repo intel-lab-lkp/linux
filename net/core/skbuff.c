@@ -2822,8 +2822,7 @@ done:
 		skb->data_len  = 0;
 		skb_set_tail_pointer(skb, len);
 	}
-	if (!skb_shinfo(skb)->nr_frags && !skb_has_frag_list(skb))
-		skb->unreadable = 0;
+	skb_recompute_unreadable(skb);
 
 	if (!skb->sk || skb->destructor == sock_edemux)
 		skb_condense(skb);
@@ -7262,6 +7261,7 @@ static int pskb_carve_inside_nonlinear(struct sk_buff *skb, const u32 off,
 	skb->len -= off;
 	skb->data_len = skb->len;
 	atomic_set(&skb_shinfo(skb)->dataref, 1);
+	skb_recompute_unreadable(skb);
 	return 0;
 }
 

@@ -601,6 +601,7 @@ void ip_fraglist_init(struct sk_buff *skb, struct iphdr *iph,
 
 	iter->frag = skb_shinfo(skb)->frag_list;
 	skb_frag_list_init(skb);
+	skb_recompute_unreadable(skb);
 
 	iter->offset = 0;
 	iter->iph = iph;
