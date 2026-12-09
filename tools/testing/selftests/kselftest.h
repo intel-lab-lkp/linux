@@ -397,13 +397,13 @@ static inline __noreturn void test_harness_exit(int exit_code)
 static inline __noreturn void ksft_exit_pass(void)
 {
 	ksft_print_cnts();
-	exit(KSFT_PASS);
+	test_harness_exit(KSFT_PASS);
 }
 
 static inline __noreturn void ksft_exit_fail(void)
 {
 	ksft_print_cnts();
-	exit(KSFT_FAIL);
+	test_harness_exit(KSFT_FAIL);
 }
 
 /**
@@ -440,7 +440,7 @@ static inline __noreturn __printf(1, 2) void ksft_exit_fail_msg(const char *msg,
 	va_end(args);
 
 	ksft_print_cnts();
-	exit(KSFT_FAIL);
+	test_harness_exit(KSFT_FAIL);
 }
 
 static inline __noreturn void ksft_exit_fail_perror(const char *msg)
@@ -451,13 +451,13 @@ static inline __noreturn void ksft_exit_fail_perror(const char *msg)
 static inline __noreturn void ksft_exit_xfail(void)
 {
 	ksft_print_cnts();
-	exit(KSFT_XFAIL);
+	test_harness_exit(KSFT_XFAIL);
 }
 
 static inline __noreturn void ksft_exit_xpass(void)
 {
 	ksft_print_cnts();
-	exit(KSFT_XPASS);
+	test_harness_exit(KSFT_XPASS);
 }
 
 static inline __noreturn __printf(1, 2) void ksft_exit_skip(const char *msg, ...)
@@ -486,7 +486,7 @@ static inline __noreturn __printf(1, 2) void ksft_exit_skip(const char *msg, ...
 	}
 	if (ksft_test_num())
 		ksft_print_cnts();
-	exit(KSFT_SKIP);
+	test_harness_exit(KSFT_SKIP);
 }
 
 static inline int ksft_min_kernel_version(unsigned int min_major,
