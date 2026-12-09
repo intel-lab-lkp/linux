@@ -111,6 +111,21 @@ config KEXEC_IMAGE_VERIFY_SIG
 config ARCH_SUPPORTS_KEXEC_BZIMAGE_VERIFY_SIG
 	bool
 
+config KEXEC_ZBOOT
+	bool "Enable loading EFI zboot images with kexec_file_load() (ARM)"
+	default y
+	depends on ARCH_SUPPORTS_KEXEC_ZBOOT
+	depends on KEXEC_FILE
+	select CRC32
+	select ZLIB_INFLATE
+	help
+	  Let kexec_file_load() accept an EFI zboot image (vmlinuz.efi): the
+	  PE/COFF wrapper around a gzip-compressed Image that distributions sign
+	  for Secure Boot. The signature is verified over the whole file and the
+	  payload is decompressed in the kernel, so the signed kernel image a
+	  distribution ships can be kexec'ed, and used for kdump, without user
+	  space first unwrapping an unsigned Image.
+
 config KEXEC_BZIMAGE_VERIFY_SIG
 	bool "Enable bzImage signature verification support"
 	depends on ARCH_SUPPORTS_KEXEC_BZIMAGE_VERIFY_SIG

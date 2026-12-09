@@ -1784,6 +1784,9 @@ config ARCH_SELECTS_KEXEC_FILE
 	depends on KEXEC_FILE
 	select HAVE_IMA_KEXEC_OF if IMA
 
+config ARCH_SUPPORTS_KEXEC_ZBOOT
+	def_bool y
+
 config TRANS_TABLE
 	def_bool y
 	depends on HIBERNATION || KEXEC_CORE
