@@ -3660,6 +3660,7 @@ static void stmmac_mac_config_tx_queues_prio(struct stmmac_priv *priv)
  */
 static void stmmac_mac_init_tx_queues_prio(struct stmmac_priv *priv)
 {
+	u32 ets_mask = stmmac_dcb_tc_ets_mask(priv);
 	u32 tx_sched_algorithm;
 	int i;
 
@@ -3674,9 +3675,8 @@ static void stmmac_mac_init_tx_queues_prio(struct stmmac_priv *priv)
 	}
 
 	if (stmmac_dcb_ets_configured(priv->dcbnl_settings.prio_tc))
-		tx_sched_algorithm = priv->dcbnl_settings.tc_tsa[0] == IEEE_8021QAZ_TSA_ETS ?
-					     MTL_TX_ALGORITHM_WRR :
-					     MTL_TX_ALGORITHM_SP;
+		tx_sched_algorithm = ets_mask ? MTL_TX_ALGORITHM_WRR :
+						MTL_TX_ALGORITHM_SP;
 	else
 		tx_sched_algorithm = priv->plat->tx_sched_algorithm;
 
@@ -3691,11 +3691,14 @@ static void stmmac_mac_init_tx_queues_prio(struct stmmac_priv *priv)
  */
 void stmmac_mac_reinit_tx_queues_prio(struct stmmac_priv *priv)
 {
+	u32 ets_mask = stmmac_dcb_tc_ets_mask(priv);
+
 	stmmac_mac_init_tx_queues_prio(priv);
 
 	stmmac_set_tx_queue_weight(priv);
 	stmmac_mac_config_tx_queues_prio(priv);
 	stmmac_prog_mtl_tx_algorithms(priv, priv->hw, priv->xmit_qdisc.algo);
+	stmmac_prog_mtl_tx_ets_mask(priv, priv->hw, ets_mask);
 
 	/* Re-configure AVB queues if necessary */
 	stmmac_configure_cbs(priv);
@@ -3757,9 +3760,15 @@ static void stmmac_mtl_configuration(struct stmmac_priv *priv)
 				priv->plat->rx_sched_algorithm);
 
 	/* Configure MTL TX algorithms */
-	if (tx_queues_count > 1)
+	if (tx_queues_count > 1) {
 		stmmac_prog_mtl_tx_algorithms(priv, priv->hw,
 					      priv->xmit_qdisc.algo);
+
+		if (stmmac_dcb_ets_configured(priv->dcbnl_settings.prio_tc) &&
+		    !priv->xmit_qdisc.enabled)
+			stmmac_prog_mtl_tx_ets_mask(priv, priv->hw,
+						    stmmac_dcb_tc_ets_mask(priv));
+	}
 
 	/* Configure CBS in AVB TX queues */
 	if (tx_queues_count > 1)

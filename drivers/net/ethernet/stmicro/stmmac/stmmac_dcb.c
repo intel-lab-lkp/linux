@@ -64,6 +64,19 @@ int stmmac_dcb_lookup_tx_prio(struct stmmac_priv *priv, unsigned int queue)
 	return prio;
 }
 
+u32 stmmac_dcb_tc_ets_mask(struct stmmac_priv *priv)
+{
+	u8 num_tc = stmmac_dcb_num_tc(priv->dcbnl_settings.prio_tc);
+	u32 mask = 0;
+	int i;
+
+	for (i = 0; i < num_tc; i++)
+		if (priv->dcbnl_settings.tc_tsa[i] == IEEE_8021QAZ_TSA_ETS)
+			mask |= BIT(i);
+
+	return mask;
+}
+
 void stmmac_dcb_program_ets_weights(struct stmmac_priv *priv)
 {
 	u8 num_tc = stmmac_dcb_num_tc(priv->dcbnl_settings.prio_tc);
@@ -164,8 +177,8 @@ static int stmmac_ieee_setets(struct net_device *ndev, struct ieee_ets *ets)
 		if (budget > 100)
 			return -EINVAL;
 
-		/* At present, we cannot mix strict and ETS classes */
-		if (ets_tc_count != num_tc)
+		/* Handle dwmac versions that cannot mix strict and ETS classes */
+		if (ets_tc_count != num_tc && !priv->hw->mac->prog_mtl_tx_ets_mask)
 			return -EOPNOTSUPP;
 	}
 
