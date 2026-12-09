@@ -75,6 +75,10 @@ static int rxrpc_wait_to_be_connected(struct rxrpc_call *call, long *timeo)
 			ret = sock_intr_errno(*timeo);
 			break;
 		}
+		if (!*timeo) {
+			ret = -EAGAIN;
+			break;
+		}
 		*timeo = schedule_timeout(*timeo);
 	}
 
