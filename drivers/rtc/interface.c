@@ -64,6 +64,32 @@ static void rtc_subtract_offset(struct rtc_device *rtc, struct rtc_time *tm)
 	rtc_time64_to_tm(secs - rtc->offset_secs, tm);
 }
 
+/**
+ * rtc_hw_tm_sub - Subtract two times in the hardware range
+ * @rtc: the RTC device
+ * @lhs: hardware time, such as the alarm passed to ->set_alarm()
+ * @rhs: hardware time, such as the time returned by ->read_time()
+ *
+ * When the "start-year" property expands the RTC range, the hardware range
+ * wraps and a plain subtraction of two hardware times can be off by the
+ * length of the range. Convert both times to the expanded range first.
+ *
+ * Return: the signed difference @lhs - @rhs in seconds, computed after both
+ * times have been mapped to the range expanded by "start-year". The result
+ * is negative when @lhs is earlier than @rhs.
+ */
+time64_t rtc_hw_tm_sub(struct rtc_device *rtc, const struct rtc_time *lhs,
+		       const struct rtc_time *rhs)
+{
+	struct rtc_time l = *lhs, r = *rhs;
+
+	rtc_add_offset(rtc, &l);
+	rtc_add_offset(rtc, &r);
+
+	return rtc_tm_sub(&l, &r);
+}
+EXPORT_SYMBOL_GPL(rtc_hw_tm_sub);
+
 static int rtc_valid_range(struct rtc_device *rtc, struct rtc_time *tm)
 {
 	if (rtc->range_min != rtc->range_max) {

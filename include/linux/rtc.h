@@ -198,6 +198,8 @@ extern int rtc_read_next_alarm(struct rtc_device *rtc,
 			       struct rtc_wkalrm *alrm);
 extern int rtc_set_alarm(struct rtc_device *rtc,
 				struct rtc_wkalrm *alrm);
+time64_t rtc_hw_tm_sub(struct rtc_device *rtc, const struct rtc_time *lhs,
+		       const struct rtc_time *rhs);
 extern int rtc_initialize_alarm(struct rtc_device *rtc,
 				struct rtc_wkalrm *alrm);
 extern void rtc_update_irq(struct rtc_device *rtc,
