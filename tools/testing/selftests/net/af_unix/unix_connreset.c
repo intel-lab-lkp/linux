@@ -164,7 +164,7 @@ TEST_F(unix_sock, reset_closed_embryo)
 		snprintf(_metadata->results->reason,
 			 sizeof(_metadata->results->reason),
 			 "Test only applies to SOCK_STREAM and SOCK_SEQPACKET");
-		exit(KSFT_XFAIL);
+		test_harness_exit(KSFT_XFAIL);
 	}
 
 	/* Close server without accept()ing */
