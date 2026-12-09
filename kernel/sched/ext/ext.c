@@ -1797,14 +1797,12 @@ static void rq_owned_post_enq(struct scx_sched *sch, struct rq *rq,
 	 * Both examples work the same if we replace dispatching with moving
 	 * the tasks from a user-created DSQ.
 	 *
-	 * We must detect these wakeups so that we can re-enqueue IMMED tasks
-	 * from @rq's local DSQ. scx_wakeup_preempt() serves exactly this
-	 * purpose, but for it to be invoked, we must ensure that we bump
-	 * @rq->next_class to &ext_sched_class if it's currently idle.
-	 *
-	 * wakeup_preempt() does the bumping, and since we only invoke it if
-	 * @rq->next_class is below &ext_sched_class, it will also
-	 * resched_curr(rq).
+	 * An IMMED @p must then go back to the BPF scheduler. scx_settle_pick()
+	 * does that once a higher class task is picked. If @rq->next_class is
+	 * below &ext_sched_class, @rq is idle or going idle, and nothing else
+	 * makes it pick again. wakeup_preempt() bumps @rq->next_class to
+	 * &ext_sched_class and calls resched_curr(rq). The next pick then takes
+	 * @p, reenqueues it, or keeps it on a forced idle CPU.
 	 */
 	if (sched_class_above(p->sched_class, rq->next_class))
 		wakeup_preempt(rq, p, 0);
@@ -2680,34 +2678,25 @@ static void wakeup_preempt_scx(struct rq *rq, struct task_struct *p, int wake_fl
 	 * that ops.dispatch() can reconsider the task after ttwu_runnable() clears
 	 * is_blocked. A full wakeup activation has already enqueued the task and
 	 * doesn't need the additional reschedule.
+	 *
+	 * A higher class task waking up needs nothing here. wakeup_preempt()
+	 * reschedules @rq, and scx_settle_pick() reenqueues IMMED tasks once
+	 * the higher class task is picked. sched_change_end() also calls this
+	 * when the current task is promoted to a higher class, but without
+	 * resched_curr(), so no pick follows. Reenqueue IMMED tasks then.
 	 */
-	if (p->sched_class == &ext_sched_class) {
-		if (sched_proxy_exec() && (wake_flags & WF_TTWU_RQ) &&
-		    p->is_blocked) {
-			struct scx_sched *sch = scx_task_sched(p);
-
-			if (sch && (sch->ops.flags & SCX_OPS_ENQ_BLOCKED))
-				resched_curr(rq);
-		}
+	if (p->sched_class != &ext_sched_class) {
+		if (rq->scx.nr_immed && task_current_donor(rq, p))
+			scx_schedule_reenq_local(rq, 0);
 		return;
 	}
 
-	/*
-	 * Getting preempted by a higher-priority class. Reenqueue IMMED tasks.
-	 * This captures the preemption cases which go through wakeup_preempt()
-	 * including:
-	 *
-	 * - A SCX task is currently running.
-	 *
-	 * - @rq is waking from idle due to a SCX task waking to it.
-	 *
-	 * - A higher-priority wakes up while SCX dispatch is in progress.
-	 *
-	 * The rest is caught by scx_settle_pick() once the higher-priority task
-	 * gets picked.
-	 */
-	if (rq->scx.nr_immed)
-		scx_schedule_reenq_local(rq, 0);
+	if (sched_proxy_exec() && (wake_flags & WF_TTWU_RQ) && p->is_blocked) {
+		struct scx_sched *sch = scx_task_sched(p);
+
+		if (sch && (sch->ops.flags & SCX_OPS_ENQ_BLOCKED))
+			resched_curr(rq);
+	}
 }
 
 /**
@@ -2722,9 +2711,10 @@ static void wakeup_preempt_scx(struct rq *rq, struct task_struct *p, int wake_fl
  * The picked task is no longer on the local DSQ, so an IMMED task still queued
  * there can't run before the next pick. This happens when:
  *
- * - A higher class task wins without going through wakeup_preempt_scx(): after
- *   DL replenishment, CFS or RT bandwidth unthrottling, ext dl_server budget
- *   exhaustion, or a wakeup on a forced idle or proxy-idle CPU.
+ * - A higher class task wins the pick, whether it arrived through
+ *   wakeup_preempt() or without it (DL replenishment, CFS or RT bandwidth
+ *   unthrottling, ext dl_server budget exhaustion, or a wakeup on a forced idle
+ *   or proxy-idle CPU).
  *
  * - Core scheduling's cookie matching picks another task instead of the IMMED
  *   task that pick_task() chose.
