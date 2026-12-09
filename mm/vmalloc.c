@@ -5181,6 +5181,31 @@ pvm_determine_end_from_reverse(struct vmap_area **va, unsigned long align)
 	return 0;
 }
 
+/*
+ * Return the given vmap areas to the free tree and release their KASAN
+ * shadow.  Must be called with free_vmap_area_lock held.
+ */
+static void pcpu_cleanup_vas(struct vmap_area **vas, int count)
+{
+	int area;
+
+	for (area = 0; area < count; area++) {
+		struct vmap_area *va = vas[area];
+		unsigned long orig_start = va->va_start;
+		unsigned long orig_end = va->va_end;
+		struct vmap_area *merged;
+
+		merged = merge_or_add_vmap_area_augment(va, &free_vmap_area_root,
+				&free_vmap_area_list);
+		if (merged)
+			kasan_release_vmalloc(orig_start, orig_end,
+					merged->va_start, merged->va_end,
+					KASAN_VMALLOC_PAGE_RANGE | KASAN_VMALLOC_TLB_FLUSH);
+
+		vas[area] = NULL;
+	}
+}
+
 /**
  * pcpu_get_vm_areas - allocate vmalloc areas for percpu allocator
  * @offsets: array containing offset of each area
@@ -5215,7 +5240,7 @@ struct vm_struct **pcpu_get_vm_areas(const unsigned long *offsets,
 	struct vmap_area **vas, *va;
 	struct vm_struct **vms;
 	int area, area2, last_area, term_area;
-	unsigned long base, start, size, end, last_end, orig_start, orig_end;
+	unsigned long base, start, size, end, last_end;
 	bool purged = false;
 
 	/* verify parameters and allocate data structures */
@@ -5381,17 +5406,7 @@ recovery:
 	 * because they are inserted only on the final step
 	 * and when pcpu_get_vm_areas() is success.
 	 */
-	while (area--) {
-		orig_start = vas[area]->va_start;
-		orig_end = vas[area]->va_end;
-		va = merge_or_add_vmap_area_augment(vas[area], &free_vmap_area_root,
-				&free_vmap_area_list);
-		if (va)
-			kasan_release_vmalloc(orig_start, orig_end,
-				va->va_start, va->va_end,
-				KASAN_VMALLOC_PAGE_RANGE | KASAN_VMALLOC_TLB_FLUSH);
-		vas[area] = NULL;
-	}
+	pcpu_cleanup_vas(vas, area);
 
 overflow:
 	spin_unlock(&free_vmap_area_lock);
@@ -5432,18 +5447,9 @@ err_free_shadow:
 	 * hadn't been successfully added. This relies on kasan_release_vmalloc
 	 * being able to tolerate this case.
 	 */
-	for (area = 0; area < nr_vms; area++) {
-		orig_start = vas[area]->va_start;
-		orig_end = vas[area]->va_end;
-		va = merge_or_add_vmap_area_augment(vas[area], &free_vmap_area_root,
-				&free_vmap_area_list);
-		if (va)
-			kasan_release_vmalloc(orig_start, orig_end,
-				va->va_start, va->va_end,
-				KASAN_VMALLOC_PAGE_RANGE | KASAN_VMALLOC_TLB_FLUSH);
-		vas[area] = NULL;
+	pcpu_cleanup_vas(vas, nr_vms);
+	for (area = 0; area < nr_vms; area++)
 		kfree(vms[area]);
-	}
 	spin_unlock(&free_vmap_area_lock);
 	goto err_free2;
 }
