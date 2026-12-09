@@ -5,6 +5,15 @@
 
 # Interconnect bus drivers for ARM platforms
 obj-$(CONFIG_ARM_CCI)		+= arm-cci.o
+# The CCI port control code is called with the data cache and coherency
+# disabled, so it must not be instrumented, as that might access memory
+# (including by using exclusive load/stores).
+KCOV_INSTRUMENT_arm-cci.o	:= n
+GCOV_PROFILE_arm-cci.o		:= n
+KASAN_SANITIZE_arm-cci.o	:= n
+KCSAN_SANITIZE_arm-cci.o	:= n
+UBSAN_SANITIZE_arm-cci.o	:= n
+CFLAGS_REMOVE_arm-cci.o		= $(CC_FLAGS_FTRACE)
 obj-$(CONFIG_ARM_INTEGRATOR_LM)	+= arm-integrator-lm.o
 obj-$(CONFIG_HISILICON_LPC)	+= hisi_lpc.o
 obj-$(CONFIG_BRCMSTB_GISB_ARB)	+= brcmstb_gisb.o
