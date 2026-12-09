@@ -2691,6 +2691,17 @@ int smb2_sess_setup(struct ksmbd_work *work)
 	rsp->SecurityBufferLength = 0;
 
 	ksmbd_conn_lock(conn);
+	/*
+	 * SMB2.0/2.1 has no transform header, so a session over it can
+	 * never satisfy mandatory encryption.  Deny it instead of letting
+	 * it run in cleartext (ksmbd.conf: "clients that do not support
+	 * encryption will be denied access").
+	 */
+	if ((server_conf.flags & KSMBD_GLOBAL_FLAG_SMB2_ENCRYPTION) &&
+	    conn->dialect < SMB30_PROT_ID) {
+		rc = -EKEYREJECTED;
+		goto out_err;
+	}
 	if (!req->hdr.SessionId) {
 		/* Bound abandoned SessionId-zero authentication exchanges. */
 		if (ksmbd_too_many_session_setups(conn)) {
