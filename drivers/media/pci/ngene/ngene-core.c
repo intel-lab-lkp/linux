@@ -1691,7 +1691,7 @@ int ngene_probe(struct pci_dev *pci_dev, const struct pci_device_id *id)
 
 	stat = ngene_buffer_config(dev);
 	if (stat < 0)
-		goto fail1;
+		goto fail3;
 
 
 	dev->i2c_current_bus = -1;
@@ -1703,6 +1703,8 @@ int ngene_probe(struct pci_dev *pci_dev, const struct pci_device_id *id)
 
 	return 0;
 
+fail3:
+	dvb_module_release(dev->channel[0].i2c_client[0]);
 fail2:
 	ngene_stop(dev);
 fail1:
