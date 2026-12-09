@@ -2053,6 +2053,7 @@ static const struct net_device_ops xgbe_netdev_ops = {
 	.ndo_fix_features	= xgbe_fix_features,
 	.ndo_set_features	= xgbe_set_features,
 	.ndo_features_check	= xgbe_features_check,
+	.ndo_eth_ioctl		= phy_do_ioctl_running,
 	.ndo_hwtstamp_get	= xgbe_get_hwtstamp_settings,
 	.ndo_hwtstamp_set	= xgbe_set_hwtstamp_settings,
 };
