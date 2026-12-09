@@ -119,6 +119,27 @@ futex_wake(futex_t *uaddr, int nr_wake, int opflags)
 }
 
 /**
+ * futex_wake_blocked() - wake one task once it is blocked on uaddr
+ * @timeout_ms:	how long to wait for a task to block, in milliseconds
+ *
+ * A thread that was just started may not be blocked on uaddr yet. Call
+ * futex_wake() every millisecond until it wakes a task, or until
+ * @timeout_ms have passed. Return what the last futex_wake() returned.
+ */
+static inline int
+futex_wake_blocked(futex_t *uaddr, int opflags, int timeout_ms)
+{
+	int res;
+
+	for (;;) {
+		res = futex_wake(uaddr, 1, opflags);
+		if (res || timeout_ms-- <= 0)
+			return res;
+		usleep(1000);
+	}
+}
+
+/**
  * futex_wait_bitset() - block on uaddr with bitset
  * @bitset:	bitset to be used with futex_wake_bitset
  */

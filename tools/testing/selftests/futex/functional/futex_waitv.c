@@ -20,7 +20,10 @@
 #include "futex2test.h"
 #include "kselftest_harness.h"
 
-#define WAKE_WAIT_US 10000
+/* The waker gives the waiter this long to block. */
+#define WAKE_TIMEOUT_MS 5000
+/* The waiter gives up after this long. It must outlast the waker. */
+#define WAIT_TIMEOUT_S 10
 #define NR_FUTEXES 30
 static struct futex_waitv waitv[NR_FUTEXES];
 u_int32_t futexes[NR_FUTEXES] = {0};
@@ -36,7 +39,7 @@ void *waiterfn(void *arg)
 	ASSERT_EQ(clock_gettime(CLOCK_MONOTONIC, &to), 0)
 		TH_LOG("gettime64 failed");
 
-	to.tv_sec++;
+	to.tv_sec += WAIT_TIMEOUT_S;
 
 	res = futex_waitv(waitv, NR_FUTEXES, 0, &to, CLOCK_MONOTONIC);
 	if (res < 0) {
@@ -69,11 +72,12 @@ TEST(private_waitv)
 	ASSERT_EQ(pthread_create(&waiter, NULL, waiterfn, _metadata), 0)
 		TH_LOG("pthread_create failed");
 
-	usleep(WAKE_WAIT_US);
-
-	res = futex_wake(u64_to_ptr(waitv[NR_FUTEXES - 1].uaddr), 1, FUTEX_PRIVATE_FLAG);
+	res = futex_wake_blocked(u64_to_ptr(waitv[NR_FUTEXES - 1].uaddr),
+				 FUTEX_PRIVATE_FLAG, WAKE_TIMEOUT_MS);
 	EXPECT_EQ(res, 1)
 		TH_LOG("futex_wake private returned: %d %s", res, res < 0 ? strerror(errno) : "");
+
+	pthread_join(waiter, NULL);
 }
 
 TEST(shared_waitv)
@@ -107,11 +111,12 @@ TEST(shared_waitv)
 	ASSERT_EQ(pthread_create(&waiter, NULL, waiterfn, _metadata), 0)
 		TH_LOG("pthread_create failed");
 
-	usleep(WAKE_WAIT_US);
-
-	res = futex_wake(u64_to_ptr(waitv[NR_FUTEXES - 1].uaddr), 1, 0);
+	res = futex_wake_blocked(u64_to_ptr(waitv[NR_FUTEXES - 1].uaddr), 0,
+				 WAKE_TIMEOUT_MS);
 	EXPECT_EQ(res, 1)
 		TH_LOG("futex_wake shared returned: %d %s", res, res < 0 ? strerror(errno) : "");
+
+	pthread_join(waiter, NULL);
 
 	for (i = 0; i < NR_FUTEXES; i++)
 		shmdt(u64_to_ptr(waitv[i].uaddr));
