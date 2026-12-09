@@ -17,6 +17,7 @@ obj-y        +=	ttpci/		\
 		saa7146/	\
 		smipcie/	\
 		netup_unidvb/	\
+		tbsecp3/	\
 		intel/
 
 # Please keep it alphabetically sorted by Kconfig name

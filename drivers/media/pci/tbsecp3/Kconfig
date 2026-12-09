@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config DVB_TBSECP3
+	tristate "TBS6812 (TBS ECP3 FPGA based) PCIe card"
+	depends on DVB_CORE && PCI && I2C
+	select DVB_CXD2857ER if MEDIA_SUBDRV_AUTOSELECT
+	help
+	  Support for the TurboSight TBS6812 PCIe card, a dual ISDB-T,
+	  ISDB-S and ISDB-S3 receiver sold as PT4K in Japan, built around
+	  a Lattice ECP3 FPGA.
+
+	  Say Y or M if you own such a device and want to use it.
+	  If you choose M, the module will be called tbsecp3.
