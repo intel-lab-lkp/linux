@@ -432,7 +432,8 @@ void __swap_cache_replace_folio(struct swap_cluster_info *ci,
 static struct folio *__swap_cache_alloc(struct swap_cluster_info *ci,
 					swp_entry_t targ_entry, gfp_t gfp,
 					unsigned int order, struct vm_fault *vmf,
-					struct mempolicy *mpol, pgoff_t ilx)
+					struct mempolicy *mpol, pgoff_t ilx,
+					void **shadowp)
 {
 	int err;
 	swp_entry_t entry;
@@ -506,12 +507,12 @@ static struct folio *__swap_cache_alloc(struct swap_cluster_info *ci,
 
 	/* memsw uncharges swap when folio is added to swap cache */
 	memcg1_swapin(folio);
-	if (shadow)
-		workingset_refault(folio, shadow);
 
 	node_stat_mod_folio(folio, NR_FILE_PAGES, nr_pages);
 	lruvec_stat_mod_folio(folio, NR_SWAPCACHE, nr_pages);
 
+	if (shadowp)
+		*shadowp = shadow;
 	return folio;
 }
 
@@ -524,9 +525,9 @@ static struct folio *__swap_cache_alloc(struct swap_cluster_info *ci,
  * @mpol: NUMA memory allocation policy to be applied
  * @ilx: NUMA interleave index, for use only when MPOL_INTERLEAVE
  *
- * Allocate a folio in the swap cache for one swap slot, typically before
- * doing IO (e.g. swap in or zswap writeback). The swap slot indicated by
- * @targ_entry must have a non-zero swap count (swapped out).
+ * Allocate a folio in the swap cache to swap in one swap slot, and evaluate
+ * its refault. The swap slot indicated by @targ_entry must have a non-zero
+ * swap count (swapped out).
  *
  * The returned folio is locked and is NOT on the LRU. The caller must either
  * add it to the LRU with folio_add_lru() so page reclaim can find it, or free
@@ -543,6 +544,7 @@ struct folio *__swap_cache_alloc_folio(swp_entry_t targ_entry, gfp_t gfp,
 	int order, err;
 	struct folio *ret;
 	struct swap_cluster_info *ci;
+	void *shadow;
 
 	ci = __swap_entry_to_cluster(targ_entry);
 	order = highest_order(orders);
@@ -553,7 +555,7 @@ struct folio *__swap_cache_alloc_folio(swp_entry_t targ_entry, gfp_t gfp,
 
 	do {
 		ret = __swap_cache_alloc(ci, targ_entry, gfp, order,
-					 vmf, mpol, ilx);
+					 vmf, mpol, ilx, &shadow);
 		if (!IS_ERR(ret))
 			break;
 		err = PTR_ERR(ret);
@@ -563,7 +565,34 @@ struct folio *__swap_cache_alloc_folio(swp_entry_t targ_entry, gfp_t gfp,
 		order = next_order(&orders, order);
 	} while (orders);
 
+	if (!IS_ERR(ret) && shadow)
+		workingset_refault(ret, shadow);
+
 	return ret;
+}
+
+/**
+ * __swap_cache_alloc_folio_norefault - Allocate a folio in the swap cache
+ * without evaluating its refault.
+ * @entry: swap entry of the slot
+ * @gfp: memory allocation flags
+ * @mpol: NUMA memory allocation policy to be applied
+ * @ilx: NUMA interleave index, for use only when MPOL_INTERLEAVE
+ *
+ * Like __swap_cache_alloc_folio() for an order-0 folio, but for a folio that
+ * is not a swap-in, such as the buffer zswap writeback writes the slot's data
+ * out from: its refault is not evaluated.
+ *
+ * Context: Caller must protect the swap device with reference count or locks.
+ * Return: Returns the folio if allocation succeeded and folio is in the swap
+ * cache. Returns error code if failed due to race, OOM or invalid arguments.
+ */
+struct folio *__swap_cache_alloc_folio_norefault(swp_entry_t entry, gfp_t gfp,
+						 struct mempolicy *mpol,
+						 pgoff_t ilx)
+{
+	return __swap_cache_alloc(__swap_entry_to_cluster(entry), entry, gfp, 0,
+				  NULL, mpol, ilx, NULL);
 }
 
 /**
