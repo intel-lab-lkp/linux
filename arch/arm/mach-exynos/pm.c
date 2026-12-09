@@ -21,6 +21,7 @@
 #include <asm/smp_scu.h>
 #include <asm/suspend.h>
 #include <asm/cacheflush.h>
+#include <asm/cp15.h>
 
 #include "common.h"
 
@@ -276,11 +277,41 @@ fail:
 	return ret;
 }
 
-static int exynos_wfi_finisher(unsigned long flags)
+static int __cpuidle exynos_wfi_finisher(unsigned long flags)
 {
+	unsigned int v;
+
+	/*
+	 * Disable D-cache and exit coherency before powering down, otherwise
+	 * dirty cache lines migrated from the other cpu might get lost.
+	 */
 	if (soc_is_exynos3250())
-		flush_cache_all();
-	cpu_do_idle();
+		v7_exit_coherency_flush(all);
+	else
+		v7_exit_coherency_flush(louis);
+
+	/*
+	 * No memory access is allowed until the D-cache is enabled again,
+	 * so don't use cpu_do_idle(), which goes through cpu_vtable on
+	 * CONFIG_BIG_LITTLE kernels. For the same reason this function must
+	 * not be instrumented (see __cpuidle).
+	 */
+	wfi();
+
+	/* Power down has been aborted, restore coherency and D-cache */
+	asm volatile(
+	"	.arch	armv7-a\n"
+	"	mrc	p15, 0, %0, c1, c0, 1\n"
+	"	orr	%0, %0, %2\n"
+	"	mcr	p15, 0, %0, c1, c0, 1\n"
+	"	isb\n"
+	"	mrc	p15, 0, %0, c1, c0, 0\n"
+	"	orr	%0, %0, %1\n"
+	"	mcr	p15, 0, %0, c1, c0, 0\n"
+	"	isb\n"
+	  : "=&r" (v)
+	  : "Ir" (CR_C), "Ir" (0x40)
+	  : "cc", "memory");
 
 	return -1;
 }
