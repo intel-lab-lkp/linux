@@ -79,7 +79,7 @@ static struct mpfs_pinctrl_drive_strength mpfs_pinctrl_drive_strengths[8] = {
 	{ .ma = 16, .val = 10 },
 	{ .ma = 20, .val = 12 },
 };
-static struct mpfs_pinctrl_bank_voltage mpfs_pinctrl_bank_voltages[8] = {
+static struct mpfs_pinctrl_bank_voltage mpfs_pinctrl_bank_voltages[6] = {
 	{ .uv = 1200000, .val = 0 },
 	{ .uv = 1500000, .val = 2 },
 	{ .uv = 1800000, .val = 4 },
