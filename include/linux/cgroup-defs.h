@@ -533,9 +533,19 @@ struct cgroup {
 
 	/*
 	 * Held for writing while cgroup.kill walks the cgroup's tasks, see
-	 * __cgroup_kill().  Writers hold cgroup_mutex.
+	 * __cgroup_kill().  Writers hold kill_mutex.
 	 */
 	seqcount_t kill_seq;
+
+	/* serializes the cgroup.kill walks of this cgroup's tasks */
+	struct mutex kill_mutex;
+
+	/*
+	 * Changes whenever a task moves between two css_sets that are both in
+	 * this cgroup's subtree, see cgroup_kill().  Written with
+	 * css_set_lock held.
+	 */
+	seqcount_spinlock_t subtree_migrate_seq;
 
 	struct kernfs_node *kn;		/* cgroup kernfs entry */
 	struct cgroup_file procs_file;	/* handle for "cgroup.procs" */

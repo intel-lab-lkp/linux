@@ -2157,6 +2157,8 @@ static void init_cgroup_housekeeping(struct cgroup *cgrp)
 	INIT_LIST_HEAD(&cgrp->pidlists);
 	mutex_init(&cgrp->pidlist_mutex);
 	seqcount_init(&cgrp->kill_seq);
+	mutex_init(&cgrp->kill_mutex);
+	seqcount_spinlock_init(&cgrp->subtree_migrate_seq, &css_set_lock);
 	cgrp->self.cgroup = cgrp;
 	cgrp->self.flags |= CSS_ONLINE;
 	cgrp->dom_cgrp = cgrp;
@@ -2762,6 +2764,24 @@ static void cgroup_migrate_notify_canceled(struct css_set *src_cset,
  * notifications fails and guarantees that either all or none of the tasks in
  * @mgctx are migrated. @mgctx is consumed regardless of success.
  */
+/*
+ * A task moves from a css_set of @src to one of @dst.  Bump subtree_migrate_seq
+ * of every cgroup whose subtree holds both, so that a cgroup.kill of one of
+ * them walks again, see cgroup_kill().  The root can't be killed.
+ */
+static void cgroup_subtree_migrated(struct cgroup *src, struct cgroup *dst)
+{
+	int i;
+
+	lockdep_assert_held(&css_set_lock);
+
+	for (i = 1; i <= min(src->level, dst->level); i++) {
+		if (src->ancestors[i] != dst->ancestors[i])
+			break;
+		write_seqcount_invalidate(&src->ancestors[i]->subtree_migrate_seq);
+	}
+}
+
 static int cgroup_migrate_execute(struct cgroup_mgctx *mgctx)
 {
 	struct cgroup_taskset *tset = &mgctx->tset;
@@ -2819,6 +2839,9 @@ static int cgroup_migrate_execute(struct cgroup_mgctx *mgctx)
 	 */
 	spin_lock_irq(&css_set_lock);
 	list_for_each_entry(cset, &tset->src_csets, mg_node) {
+		cgroup_subtree_migrated(cset->dfl_cgrp,
+					cset->mg_dst_cset->dfl_cgrp);
+
 		list_for_each_entry_safe(task, tmp_task, &cset->mg_tasks, cg_list) {
 			struct css_set *from_cset = task_css_set(task);
 			struct css_set *to_cset = cset->mg_dst_cset;
@@ -4352,8 +4375,6 @@ static void __cgroup_kill(struct cgroup *cgrp)
 	struct css_task_iter it;
 	struct task_struct *task;
 
-	lockdep_assert_held(&cgroup_mutex);
-
 	/*
 	 * The walk can signal a forking parent after copy_process() passed its
 	 * fatal_signal_pending() check, and can pass the parent before the
@@ -4362,7 +4383,10 @@ static void __cgroup_kill(struct cgroup *cgrp)
 	 * cgroup_css_set_fork() sampled kill_seq, or if one started since.  The
 	 * raw helpers don't require preemption to be off, which this walk
 	 * needs, and the readers never wait for the count to become even.
+	 * Several kills can walk this cgroup at once, and kill_mutex keeps one
+	 * writer at a time.
 	 */
+	mutex_lock(&cgrp->kill_mutex);
 	raw_write_seqcount_begin(&cgrp->kill_seq);
 
 	css_task_iter_start(&cgrp->self, CSS_TASK_ITER_THREADED, &it);
@@ -4380,17 +4404,82 @@ static void __cgroup_kill(struct cgroup *cgrp)
 	css_task_iter_end(&it);
 
 	raw_write_seqcount_end(&cgrp->kill_seq);
+	mutex_unlock(&cgrp->kill_mutex);
 }
 
-static void cgroup_kill(struct cgroup *cgrp)
+/*
+ * cgroup.kill doesn't hold cgroup_mutex.  It kills every task that is in the
+ * subtree when it starts.  A task that forks while it runs is handled with
+ * kill_seq, see __cgroup_kill().  A task that moves inside the subtree can go
+ * from a cgroup that the walk hasn't reached to one it has passed, so walk again
+ * until no task moved inside the subtree during a walk, see
+ * cgroup_subtree_migrated().  A killed task can't be moved once it starts
+ * exiting.  A task that moves into or out of the subtree races the kill, and
+ * may or may not be killed.
+ */
+static int cgroup_kill(struct cgroup *cgrp)
 {
 	struct cgroup_subsys_state *css;
-	struct cgroup *dsct;
+	unsigned int seq;
+	bool dead;
 
-	lockdep_assert_held(&cgroup_mutex);
+	spin_lock_irq(&css_set_lock);
+	dead = cgroup_is_dead(cgrp);
+	spin_unlock_irq(&css_set_lock);
+	if (dead)
+		return -ENODEV;
 
-	cgroup_for_each_live_descendant_pre(dsct, css, cgrp)
-		__cgroup_kill(dsct);
+	/*
+	 * Killing is a process directed operation, i.e. the whole thread-group
+	 * is taken down.  Only a valid domain (cgroup.type "domain" or "domain
+	 * threaded") contains whole processes.  The subtree of a threaded
+	 * cgroup or of an invalid domain can hold threads of processes outside
+	 * of it, so refuse those.  A switch to threaded can race this test, and
+	 * either outcome is fine: threads that join later move into the
+	 * subtree.
+	 */
+	if (!data_race(cgroup_is_valid_domain(cgrp)))
+		return -EOPNOTSUPP;
+
+	do {
+		seq = read_seqcount_begin(&cgrp->subtree_migrate_seq);
+
+		rcu_read_lock();
+		css_for_each_descendant_pre(css, &cgrp->self) {
+			bool populated = cgroup_is_populated(css->cgroup);
+
+			/*
+			 * A task that enters an empty subtree moved, and the
+			 * walk goes again.  But a migration bumps
+			 * subtree_migrate_seq before it moves its tasks, so a
+			 * test without the lock can see a move half done, or
+			 * see the move but not the bump.  Confirm "empty" under
+			 * css_set_lock, which waits for a migration in progress
+			 * and makes its bump visible to read_seqcount_retry().
+			 */
+			if (!populated) {
+				spin_lock_irq(&css_set_lock);
+				populated = cgroup_is_populated(css->cgroup);
+				spin_unlock_irq(&css_set_lock);
+			}
+			if (!populated) {
+				css = css_rightmost_descendant(css);
+				continue;
+			}
+			if (!css_tryget_online(css))
+				continue;
+			rcu_read_unlock();
+
+			__cgroup_kill(css->cgroup);
+			cond_resched();
+
+			rcu_read_lock();
+			css_put(css);
+		}
+		rcu_read_unlock();
+	} while (read_seqcount_retry(&cgrp->subtree_migrate_seq, seq));
+
+	return 0;
 }
 
 static ssize_t cgroup_kill_write(struct kernfs_open_file *of, char *buf,
@@ -4407,23 +4496,17 @@ static ssize_t cgroup_kill_write(struct kernfs_open_file *of, char *buf,
 	if (kill != 1)
 		return -ERANGE;
 
-	cgrp = cgroup_kn_lock_live(of->kn, false);
+	/*
+	 * No cgroup_mutex, see cgroup_kill().  Still drop the active
+	 * reference, so that removing the cgroup doesn't wait for a long walk.
+	 */
+	cgrp = cgroup_kn_break_active(of->kn);
 	if (IS_ERR(cgrp))
 		return PTR_ERR(cgrp);
 
-	/*
-	 * Killing is a process directed operation, i.e. the whole thread-group
-	 * is taken down.  Only a valid domain (cgroup.type "domain" or "domain
-	 * threaded") contains whole processes.  The subtree of a threaded
-	 * cgroup or of an invalid domain can hold threads of processes outside
-	 * of it, so refuse those.
-	 */
-	if (!cgroup_is_valid_domain(cgrp))
-		ret = -EOPNOTSUPP;
-	else
-		cgroup_kill(cgrp);
+	ret = cgroup_kill(cgrp);
 
-	cgroup_kn_unlock(of->kn);
+	cgroup_kn_unbreak_active(of->kn, cgrp);
 
 	return ret ?: nbytes;
 }
@@ -7076,7 +7159,6 @@ static int cgroup_css_set_fork(struct kernel_clone_args *kargs)
 
 	put_css_set(cset);
 	kargs->cgrp = dst_cgrp;
-	kargs->kill_seq = raw_seqcount_begin(&dst_cgrp->kill_seq);
 	return ret;
 
 err:
@@ -7210,11 +7292,23 @@ void cgroup_post_fork(struct task_struct *child,
 
 	/* init tasks are special, only link regular threads */
 	if (likely(child->pid)) {
-		struct cgroup *cgrp = kargs->cgrp ?: cset->dfl_cgrp;
+		struct cgroup *parent_cgrp = task_dfl_cgroup(current);
 
-		cgrp_flags = cgrp->flags;
-		/* see __cgroup_kill() */
-		kill_seq_changed = read_seqcount_retry(&cgrp->kill_seq,
+		if (kargs->cgrp) {
+			cgrp_flags = kargs->cgrp->flags;
+			/* a move from the parent's cgroup, see cgroup_kill() */
+			cgroup_subtree_migrated(parent_cgrp, kargs->cgrp);
+		} else {
+			cgrp_flags = cset->dfl_cgrp->flags;
+		}
+
+		/*
+		 * Test the parent's cgroup, see __cgroup_kill(), also for
+		 * CLONE_INTO_CGROUP.  If it is walked after the child is linked,
+		 * the kill is still running and walks again if the child landed
+		 * in its subtree.
+		 */
+		kill_seq_changed = read_seqcount_retry(&parent_cgrp->kill_seq,
 						       kargs->kill_seq);
 
 		WARN_ON_ONCE(!list_empty(&child->cg_list));
