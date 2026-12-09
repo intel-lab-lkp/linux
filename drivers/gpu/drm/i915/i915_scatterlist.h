@@ -143,6 +143,14 @@ static inline unsigned int i915_sg_segment_size(struct device *dev)
 	size_t max = min_t(size_t, UINT_MAX, dma_max_mapping_size(dev));
 
 	/*
+	 * The iommu_dma_map_sg() function ensures iova allocation does not
+	 * cross DMA segment boundary by padding. This can cause overflow
+	 * detection to fire when checking for sg->length limits.
+	 * Halve the maximum segment size to avoid that.
+	 */
+	max /= 2;
+
+	/*
 	 * For Xen PV guests pages aren't contiguous in DMA (machine) address
 	 * space.  The DMA API takes care of that both in dma_alloc_* (by
 	 * calling into the hypervisor to make the pages contiguous) and in
