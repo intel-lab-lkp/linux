@@ -2480,8 +2480,11 @@ static int match_file(const void *p, struct file *file, unsigned fd)
 	return file_has_perm(p, file, file_to_av(file)) ? fd + 1 : 0;
 }
 
-/* Reset the controlling tty if the new task SID isn't authorized to use it. */
-static void flush_unauthorized_tty(const struct cred *cred)
+/*
+ * Reset the controlling tty if the new task SID isn't authorized to use it.
+ * This only hangs up. Returns true if the tty still has to be detached.
+ */
+static bool flush_unauthorized_tty(const struct cred *cred)
 {
 	struct tty_struct *tty;
 	struct file *file;
@@ -2509,7 +2512,8 @@ static void flush_unauthorized_tty(const struct cred *cred)
 	}
 	/* Reset controlling tty. */
 	if (drop_tty)
-		no_tty();
+		return no_tty_hangup();
+	return false;
 }
 
 /* Derived from fs/exec.c:flush_old_files. */
@@ -2568,9 +2572,11 @@ static void selinux_bprm_committing_creds(struct linux_binprm *bprm)
 	 * A session leader that loses its controlling tty hangs up its
 	 * foreground process group and so itself. That has to happen after
 	 * the signal handlers have been reset so the tty isn't revalidated
-	 * together with the inherited files.
+	 * together with the inherited files. Detaching the tty takes tty_lock()
+	 * so that is left to selinux_bprm_committed_creds().
 	 */
-	flush_unauthorized_tty(bprm->cred);
+	if (flush_unauthorized_tty(bprm->cred))
+		bprm->tty_detach = 1;
 
 	/* Always clear parent death signal on SID transitions. */
 	current->pdeath_signal = 0;
@@ -2644,6 +2650,10 @@ static void selinux_bprm_committed_creds(const struct linux_binprm *bprm)
 	read_lock(&tasklist_lock);
 	__wake_up_parent(current, unrcu_pointer(current->real_parent));
 	read_unlock(&tasklist_lock);
+
+	/* exec_update_lock isn't held anymore so this may take tty_lock(). */
+	if (bprm->tty_detach)
+		no_tty_detach();
 }
 
 /* superblock security operations */
