@@ -183,6 +183,17 @@ config ICP10100
 	  To compile this driver as a module, choose M here: the module
 	  will be called icp10100.
 
+config ICP20100
+	tristate "InvenSense ICP-20100 pressure and temperature sensor"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  Enable this driver to read pressure and temperature from the
+	  InvenSense ICP-20100 barometric sensor over I2C.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called icp20100.
+
 config MPL115
 	tristate
 
