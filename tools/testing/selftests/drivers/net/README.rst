@@ -79,6 +79,29 @@ expect the addresses to work immediately afterwards. IPv6 needs help::
 Without those the address is flushed when the link goes down, or spends
 a second unusable while waiting for DAD to finish.
 
+Dedicated NETIF
+~~~~~~~~~~~~~~~
+
+Some tests, such as the bond cases of ``hw/tls_hw_offload.py``, move
+``LOCAL_V4`` and ``LOCAL_V6`` off ``NETIF`` and put them back afterwards.
+They need ``NETIF`` to be a port dedicated to testing:
+
+- its only global addresses are ``LOCAL_V4`` and ``LOCAL_V6``, added
+  plainly (prefix length and, for IPv4, broadcast only) and permanent;
+- no route uses it other than those the kernel adds for its addresses;
+- the remote endpoint is directly connected, on the prefix of those
+  addresses;
+- its only other IPv6 address is the link-local the kernel generates in
+  its current ``addr_gen_mode``;
+- no device is stacked on it, in this or any other network namespace.
+
+Afterwards only ``LOCAL_V4`` and ``LOCAL_V6`` are put back, as they
+were, and the remote endpoint is checked to be reachable from each of
+them through ``NETIF`` again. The tests skip when they can see the port
+does not meet these requirements, but they can only look in their own
+network namespace: devices stacked on ``NETIF`` in another one go
+unnoticed.
+
 LOCAL_PREFIX_V6
 ~~~~~~~~~~~~~~~
 
