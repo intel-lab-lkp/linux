@@ -134,9 +134,9 @@ int meson_encoder_dsi_probe(struct meson_drm *priv)
 	meson_encoder_dsi->bridge.of_node = priv->dev->of_node;
 	meson_encoder_dsi->bridge.type = DRM_MODE_CONNECTOR_DSI;
 
-	drm_bridge_add(&meson_encoder_dsi->bridge);
-
 	meson_encoder_dsi->priv = priv;
+
+	drm_bridge_add(&meson_encoder_dsi->bridge);
 
 	/* Encoder */
 	ret = drm_encoder_init(priv->drm, &meson_encoder_dsi->encoder,
