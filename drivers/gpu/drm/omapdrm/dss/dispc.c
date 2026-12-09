@@ -2625,6 +2625,9 @@ static int dispc_ovl_setup_common(struct dispc_device *dispc,
 			pos_y /= 2;
 			out_height /= 2;
 
+			if (WARN_ON_ONCE(!in_height || !out_height))
+				return -EINVAL;
+
 			DSSDBG("adjusting for ilace: height %d, pos_y %d, out_height %d\n",
 				in_height, pos_y, out_height);
 		}

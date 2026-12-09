@@ -267,6 +267,22 @@ static int omap_plane_atomic_check(struct drm_plane *plane,
 	if (new_plane_state->crtc_y + new_plane_state->crtc_h > crtc_state->adjusted_mode.vdisplay)
 		return -EINVAL;
 
+	/*
+	 * An interlaced manager splits the destination into two fields, so a
+	 * one-line plane would leave an empty field and divide by zero later.
+	 */
+	if ((crtc_state->adjusted_mode.flags & DRM_MODE_FLAG_INTERLACE) &&
+	    new_plane_state->crtc_h < 2)
+		return -EINVAL;
+
+	/*
+	 * A sub-pixel source size truncates to zero in the scanout info
+	 * (src_w >> 16), which the scaler setup cannot handle.
+	 */
+	if (new_plane_state->src_w < (1 << 16) ||
+	    new_plane_state->src_h < (1 << 16))
+		return -EINVAL;
+
 	/* Make sure dimensions are within bounds. */
 	if (new_plane_state->src_h > max_height || new_plane_state->crtc_h > height)
 		return -EINVAL;
