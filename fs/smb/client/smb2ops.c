@@ -4476,9 +4476,11 @@ smb3_downgrade_oplock(struct TCP_Server_Info *server,
 	__u16 old_epoch = cinode->epoch;
 	unsigned int new_state;
 
-	if (epoch > old_epoch) {
+	/* Traditional (non-lease) oplock breaks carry no epoch (0). */
+	if (!epoch || epoch > old_epoch) {
 		smb21_set_oplock_level(cinode, oplock, 0, NULL);
-		cinode->epoch = epoch;
+		if (epoch)
+			cinode->epoch = epoch;
 	}
 
 	new_state = cinode->oplock;
