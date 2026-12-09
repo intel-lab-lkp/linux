@@ -24,6 +24,7 @@
 #include "xe_hw_engine_types.h"
 #include "xe_mmio.h"
 #include "xe_platform_types.h"
+#include "xe_reg_whitelist.h"
 #include "xe_rtp.h"
 #include "xe_sriov.h"
 #include "xe_step.h"
@@ -944,14 +945,15 @@ int xe_wa_device_init(struct xe_device *xe)
 int xe_wa_gt_init(struct xe_gt *gt)
 {
 	struct xe_device *xe = gt_to_xe(gt);
-	size_t n_oob, n_lrc, n_engine, n_gt, total;
+	size_t n_oob, n_lrc, n_engine, n_gt, n_whitelist, total;
 	unsigned long *p;
 
 	n_gt = BITS_TO_LONGS(gt_was.n_entries);
 	n_engine = BITS_TO_LONGS(engine_was.n_entries);
 	n_lrc = BITS_TO_LONGS(lrc_was.n_entries);
 	n_oob = BITS_TO_LONGS(oob_was.n_entries);
-	total = n_gt + n_engine + n_lrc + n_oob;
+	n_whitelist = BITS_TO_LONGS(register_whitelist.n_entries);
+	total = n_gt + n_engine + n_lrc + n_oob + n_whitelist;
 
 	p = drmm_kzalloc(&xe->drm, sizeof(*p) * total, GFP_KERNEL);
 	if (!p)
@@ -964,6 +966,8 @@ int xe_wa_gt_init(struct xe_gt *gt)
 	gt->wa_active.lrc = p;
 	p += n_lrc;
 	gt->wa_active.oob = p;
+	p += n_oob;
+	gt->wa_active.whitelist = p;
 
 	return 0;
 }
@@ -1009,6 +1013,11 @@ int xe_wa_gt_dump(struct xe_gt *gt, struct drm_printer *p)
 	for_each_set_bit(idx, gt->wa_active.oob, oob_was.n_entries)
 		if (oob_was.entries[idx].name)
 			drm_printf_indent(p, 1, "%s\n", oob_was.entries[idx].name);
+
+	drm_puts(p, "\n");
+	drm_printf(p, "Whitelist Workarounds\n");
+	for_each_set_bit(idx, gt->wa_active.whitelist, register_whitelist.n_entries)
+		drm_printf_indent(p, 1, "%s\n", register_whitelist.entries[idx].name);
 	return 0;
 }
 

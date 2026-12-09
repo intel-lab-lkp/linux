@@ -389,6 +389,8 @@ struct xe_gt {
 		unsigned long *lrc;
 		/** @wa_active.oob: bitmap with active OOB workarounds */
 		unsigned long *oob;
+		/** @wa_active.whitelist: bitmap with active whitelist entries */
+		unsigned long *whitelist;
 		/**
 		 * @wa_active.oob_initialized: mark oob as initialized to help
 		 * detecting misuse of XE_GT_WA() - it can only be called on
