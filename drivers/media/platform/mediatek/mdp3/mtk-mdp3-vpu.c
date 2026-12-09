@@ -81,8 +81,17 @@ static void mdp_vpu_ipi_handle_init_ack(void *data, unsigned int len,
 					void *priv)
 {
 	struct mdp_ipi_init_msg *msg = (struct mdp_ipi_init_msg *)data;
-	struct mdp_vpu_dev *vpu =
-		(struct mdp_vpu_dev *)(unsigned long)msg->drv_data;
+	struct mdp_vpu_dev *vpu = priv;
+	struct mdp_dev *mdp;
+
+	if (!vpu || !msg || len < sizeof(*msg))
+		return;
+
+	mdp = vpu_to_mdp(vpu);
+	if (msg->drv_data != (unsigned long)vpu) {
+		dev_err(&mdp->pdev->dev, "invalid init ack drv_data\n");
+		return;
+	}
 
 	if (!vpu->work_size)
 		vpu->work_size = msg->work_size;
@@ -95,8 +104,17 @@ static void mdp_vpu_ipi_handle_deinit_ack(void *data, unsigned int len,
 					  void *priv)
 {
 	struct mdp_ipi_deinit_msg *msg = (struct mdp_ipi_deinit_msg *)data;
-	struct mdp_vpu_dev *vpu =
-		(struct mdp_vpu_dev *)(unsigned long)msg->drv_data;
+	struct mdp_vpu_dev *vpu = priv;
+	struct mdp_dev *mdp;
+
+	if (!vpu || !msg || len < sizeof(*msg))
+		return;
+
+	mdp = vpu_to_mdp(vpu);
+	if (msg->drv_data != (unsigned long)vpu) {
+		dev_err(&mdp->pdev->dev, "invalid deinit ack drv_data\n");
+		return;
+	}
 
 	vpu->status = msg->status;
 	complete(&vpu->ipi_acked);
@@ -106,16 +124,23 @@ static void mdp_vpu_ipi_handle_frame_ack(void *data, unsigned int len,
 					 void *priv)
 {
 	struct img_sw_addr *addr = (struct img_sw_addr *)data;
-	struct img_ipi_frameparam *param =
-		(struct img_ipi_frameparam *)(unsigned long)addr->va;
-	struct mdp_vpu_dev *vpu =
-		(struct mdp_vpu_dev *)(unsigned long)param->drv_data;
+	struct mdp_vpu_dev *vpu = priv;
+	struct img_ipi_frameparam *param;
+	struct mdp_dev *mdp;
 
-	if (param->state) {
-		struct mdp_dev *mdp = vpu_to_mdp(vpu);
+	if (!vpu || !addr || len < sizeof(*addr))
+		return;
 
-		dev_err(&mdp->pdev->dev, "VPU MDP failure:%d\n", param->state);
+	mdp = vpu_to_mdp(vpu);
+	param = vpu->param;
+	if (!param || addr->va != (unsigned long)param) {
+		dev_err(&mdp->pdev->dev, "invalid frame ack addr\n");
+		return;
 	}
+
+	if (param->state)
+		dev_err(&mdp->pdev->dev, "VPU MDP failure:%d\n", param->state);
+
 	vpu->status = param->state;
 	complete(&vpu->ipi_acked);
 }
@@ -126,20 +151,22 @@ int mdp_vpu_register(struct mdp_dev *mdp)
 	struct mtk_scp *scp = mdp->scp;
 	struct device *dev = &mdp->pdev->dev;
 
+	init_completion(&mdp->vpu.ipi_acked);
+
 	err = scp_ipi_register(scp, SCP_IPI_MDP_INIT,
-			       mdp_vpu_ipi_handle_init_ack, NULL);
+			       mdp_vpu_ipi_handle_init_ack, &mdp->vpu);
 	if (err) {
 		dev_err(dev, "scp_ipi_register failed %d\n", err);
 		goto err_ipi_init;
 	}
 	err = scp_ipi_register(scp, SCP_IPI_MDP_DEINIT,
-			       mdp_vpu_ipi_handle_deinit_ack, NULL);
+			       mdp_vpu_ipi_handle_deinit_ack, &mdp->vpu);
 	if (err) {
 		dev_err(dev, "scp_ipi_register failed %d\n", err);
 		goto err_ipi_deinit;
 	}
 	err = scp_ipi_register(scp, SCP_IPI_MDP_FRAME,
-			       mdp_vpu_ipi_handle_frame_ack, NULL);
+			       mdp_vpu_ipi_handle_frame_ack, &mdp->vpu);
 	if (err) {
 		dev_err(dev, "scp_ipi_register failed %d\n", err);
 		goto err_ipi_frame;
