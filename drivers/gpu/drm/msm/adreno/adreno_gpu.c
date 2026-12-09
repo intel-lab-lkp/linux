@@ -398,6 +398,14 @@ int adreno_get_param(struct msm_gpu *gpu, struct msm_context *ctx,
 	case MSM_PARAM_TIMESTAMP:
 		if (adreno_gpu->funcs->get_timestamp) {
 			pm_runtime_get_sync(&gpu->pdev->dev);
+			/*
+			 * Don't leave the GPU resumed without hw_init: if it
+			 * autosuspends before the first submit, the GMU can't
+			 * reach the IFPC idle level and is forced off.
+			 */
+			mutex_lock(&gpu->lock);
+			msm_gpu_hw_init(gpu);
+			mutex_unlock(&gpu->lock);
 			*value = adreno_gpu->funcs->get_timestamp(gpu);
 			pm_runtime_put_autosuspend(&gpu->pdev->dev);
 
