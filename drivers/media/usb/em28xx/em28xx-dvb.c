@@ -1856,6 +1856,7 @@ static int em28xx_dvb_init(struct em28xx *dev)
 			if (!dvb_attach(simple_tuner_attach, dvb->fe[0],
 					&dev->i2c_adap[dev->def_i2c_bus],
 					0x61, TUNER_THOMSON_DTT761X)) {
+				dvb_frontend_detach(dvb->fe[0]);
 				result = -EINVAL;
 				goto out_free;
 			}
@@ -1881,6 +1882,7 @@ static int em28xx_dvb_init(struct em28xx *dev)
 			if (!dvb_attach(simple_tuner_attach, dvb->fe[0],
 					&dev->i2c_adap[dev->def_i2c_bus],
 					0x60, TUNER_PHILIPS_CU1216L)) {
+				dvb_frontend_detach(dvb->fe[0]);
 				result = -EINVAL;
 				goto out_free;
 			}
@@ -1957,6 +1959,7 @@ static int em28xx_dvb_init(struct em28xx *dev)
 			dvb->fe[0]->ops.i2c_gate_ctrl(dvb->fe[0], 1);
 		if (!dvb_attach(xc5000_attach, dvb->fe[0],
 				&dev->i2c_adap[dev->def_i2c_bus], &cfg)) {
+			dvb_frontend_detach(dvb->fe[0]);
 			result = -EINVAL;
 			goto out_free;
 		}
@@ -1985,6 +1988,7 @@ static int em28xx_dvb_init(struct em28xx *dev)
 			dvb->fe[0]->ops.i2c_gate_ctrl(dvb->fe[0], 1);
 		if (!dvb_attach(tda18271c2dd_attach, dvb->fe[0],
 				&dev->i2c_adap[dev->def_i2c_bus], 0x60)) {
+			dvb_frontend_detach(dvb->fe[0]);
 			result = -EINVAL;
 			goto out_free;
 		}
@@ -2062,6 +2066,7 @@ static int em28xx_dvb_init(struct em28xx *dev)
 		if (!dvb_attach(tda18271_attach, dvb->fe[0], 0x60,
 				&dev->i2c_adap[dev->def_i2c_bus],
 				&em28xx_cxd2820r_tda18271_config)) {
+			dvb_frontend_detach(dvb->fe[0]);
 			result = -EINVAL;
 			goto out_free;
 		}
@@ -2081,6 +2086,7 @@ static int em28xx_dvb_init(struct em28xx *dev)
 		if (!dvb_attach(tda18271_attach, dvb->fe[0], 0x60,
 				&dev->i2c_adap[dev->def_i2c_bus],
 				&em28xx_cxd2820r_tda18271_config)) {
+			dvb_frontend_detach(dvb->fe[0]);
 			result = -EINVAL;
 			goto out_free;
 		}
@@ -2098,6 +2104,7 @@ static int em28xx_dvb_init(struct em28xx *dev)
 		if (!dvb_attach(tda18271_attach, dvb->fe[0], 0x60,
 				&dev->i2c_adap[dev->def_i2c_bus],
 				&kworld_ub435q_v2_config)) {
+			dvb_frontend_detach(dvb->fe[0]);
 			result = -EINVAL;
 			goto out_free;
 		}
@@ -2131,11 +2138,10 @@ static int em28xx_dvb_init(struct em28xx *dev)
 		dvb->fe[0] = dvb_attach(drx39xxj_attach,
 					&dev->i2c_adap[dev->def_i2c_bus]);
 		if (dvb->fe[0]) {
-			dvb->fe[0] = dvb_attach(tda18271_attach, dvb->fe[0],
-						0x60,
-						&dev->i2c_adap[dev->def_i2c_bus],
-						&pinnacle_80e_dvb_config);
-			if (!dvb->fe[0]) {
+			if (!dvb_attach(tda18271_attach, dvb->fe[0], 0x60,
+					&dev->i2c_adap[dev->def_i2c_bus],
+					&pinnacle_80e_dvb_config)) {
+				dvb_frontend_detach(dvb->fe[0]);
 				result = -EINVAL;
 				goto out_free;
 			}
