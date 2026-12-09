@@ -2296,6 +2296,35 @@ skip_validation
     The option is used to ignore the validation errors with the hexdump
     of the unit descriptor instead of a driver probe error, so that we
     can check its details.
+mixer_range
+    Override the raw mixer volume range of a USB Audio Feature Unit.
+    This can be used for devices whose reported volume range includes
+    settings that mute the output instead of attenuating it.
+
+    The option accepts up to 32 comma-separated entries in the format
+    ``VID:PID:IFACE:UNIT:min=VALUE``.  The vendor and product IDs are
+    hexadecimal numbers; the AudioControl interface number, Feature Unit
+    ID and value are decimal numbers.  The IDs can be obtained from
+    ``/proc/asound/card*/usbmixer``.  The value is in USB Audio volume
+    units (1/256 dB), not ALSA mixer steps or percentages.
+
+    For example, ``mixer_range=3302:12c5:0:16:min=-14464`` sets the
+    minimum volume of Feature Unit 16 on AudioControl interface 0 of the
+    device 3302:12c5 to -56.5 dB.  It applies to the master and/or
+    per-channel volume controls of that unit, but not to other controls.
+
+    The last matching entry takes precedence over earlier entries and
+    built-in range quirks.  The requested minimum must be at least the
+    reported minimum, below both the reported and effective maximums,
+    and aligned with the mixer resolution.  An invalid minimum is ignored
+    with a warning.  Malformed entries are rejected when parsing the
+    module parameter.
+    Device-specific dB mappings and the minimum-mute quirk flags remain
+    in effect; if a minimum-mute flag applies, the overridden minimum
+    still represents mute, not the lowest audible volume.
+
+    This option can only be set when loading the module or with
+    ``snd_usb_audio.mixer_range=...`` on the kernel command line.
 quirk_flags
     The option provides a refined and flexible control for applying quirk
     flags.  It allows to specify the quirk flags for each device, and can
