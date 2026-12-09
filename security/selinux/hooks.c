@@ -2554,7 +2554,7 @@ static void selinux_bprm_revalidate_files(const struct linux_binprm *bprm)
 /*
  * Prepare a process for imminent new credential changes due to exec
  */
-static void selinux_bprm_committing_creds(const struct linux_binprm *bprm)
+static void selinux_bprm_committing_creds(struct linux_binprm *bprm)
 {
 	struct cred_security_struct *new_crsec;
 	struct rlimit *rlim, *initrlim;
