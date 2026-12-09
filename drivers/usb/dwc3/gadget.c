@@ -2843,7 +2843,16 @@ static int dwc3_gadget_soft_connect(struct dwc3 *dwc)
 		return ret;
 
 	dwc3_event_buffers_setup(dwc);
-	__dwc3_gadget_start(dwc);
+
+	/*
+	 * The controller can leave the halted state with EP0 still disabled.
+	 * Propagate the setup error before setting Run/Stop, as the host
+	 * cannot enumerate the device without EP0.
+	 */
+	ret = __dwc3_gadget_start(dwc);
+	if (ret)
+		return ret;
+
 	return dwc3_gadget_run_stop(dwc, true);
 }
 
