@@ -3595,6 +3595,7 @@ void btrfs_add_delayed_iput(struct btrfs_inode *inode)
 	ASSERT(list_empty(&inode->delayed_iput));
 	list_add_tail(&inode->delayed_iput, &fs_info->delayed_iputs);
 	spin_unlock_irqrestore(&fs_info->delayed_iput_lock, flags);
+	cond_wake_up(&fs_info->delayed_iputs_wait);
 	if (!test_bit(BTRFS_FS_CLEANER_RUNNING, &fs_info->flags))
 		wake_up_process(fs_info->cleaner_kthread);
 }
@@ -3645,24 +3646,39 @@ void btrfs_run_delayed_iputs(struct btrfs_fs_info *fs_info)
 	spin_unlock_irq(&fs_info->delayed_iput_lock);
 }
 
+static bool delayed_iputs_done_or_queued(struct btrfs_fs_info *fs_info)
+{
+	bool ret;
+
+	spin_lock_irq(&fs_info->delayed_iput_lock);
+	ret = atomic_read(&fs_info->nr_delayed_iputs) == 0 ||
+		!list_empty(&fs_info->delayed_iputs);
+	spin_unlock_irq(&fs_info->delayed_iput_lock);
+
+	return ret;
+}
+
 /*
  * Wait for flushing all delayed iputs
  *
  * @fs_info:  the filesystem
  *
- * This will wait on any delayed iputs that are currently running with KILLABLE
- * set.  Once they are all done running we will return, unless we are killed in
- * which case we return EINTR. This helps in user operations like fallocate etc
- * that might get blocked on the iputs.
+ * This will wait on delayed iputs that are currently running with KILLABLE set.
+ * Delayed iputs queued in the meantime are run here, not left to the cleaner,
+ * which may itself wait for space reclaim done by the caller. Once all done
+ * return, unless we're killed. In this case return EINTR.
  *
  * Return EINTR if we were killed, 0 if nothing's pending
  */
 int btrfs_wait_on_delayed_iputs(struct btrfs_fs_info *fs_info)
 {
-	int ret = wait_event_killable(fs_info->delayed_iputs_wait,
-			atomic_read(&fs_info->nr_delayed_iputs) == 0);
-	if (ret)
-		return -EINTR;
+	while (atomic_read(&fs_info->nr_delayed_iputs)) {
+		btrfs_run_delayed_iputs(fs_info);
+		if (wait_event_killable(fs_info->delayed_iputs_wait,
+					delayed_iputs_done_or_queued(fs_info)))
+			return -EINTR;
+	}
+
 	return 0;
 }
 
