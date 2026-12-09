@@ -214,7 +214,12 @@ test_clean()
 		return
 	fi
 
-	check_ping "$node1" "100.64.0.2" 0
+	# check_ping() sends 400 frames at a 10ms interval. Sequence numbers
+	# advance fast enough to recycle detection blocks, and a frame that
+	# arrives after its block expired can be delivered twice. That is
+	# expected for HSR and PRP, so allow the same margin as the packet
+	# loss tests.
+	check_ping "$node1" "100.64.0.2" 40
 
 	log_test "${tname}"
 }
@@ -254,7 +259,7 @@ test_cut_link()
 		log_info "Cutting link"
 		ip -net "$node1" link set vethB down
 	) &
-	check_ping "$node1" "100.64.0.2" 0
+	check_ping "$node1" "100.64.0.2" 40
 
 	wait
 	log_test "${tname}"
