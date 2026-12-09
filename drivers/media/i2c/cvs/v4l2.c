@@ -505,9 +505,12 @@ int cvs_csi_init(struct icvs *ctx, struct device *dev, struct i2c_client *i2c)
 
 	ret = v4l2_async_register_subdev(&ctx->subdev);
 	if (ret)
-		goto err_entity_cleanup;
+		goto err_subdev_cleanup;
 
 	return 0;
+
+err_subdev_cleanup:
+	v4l2_subdev_cleanup(&ctx->subdev);
 
 err_entity_cleanup:
 	media_entity_cleanup(&ctx->subdev.entity);
