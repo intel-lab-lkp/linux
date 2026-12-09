@@ -19,6 +19,7 @@
 #include <linux/hash.h>
 #include <linux/tick.h>
 #include <linux/sysfs.h>
+#include <linux/delay.h>
 #include <linux/dcache.h>
 #include <linux/percpu.h>
 #include <linux/ptrace.h>
@@ -48,6 +49,7 @@
 #include <linux/parser.h>
 #include <linux/sched/clock.h>
 #include <linux/sched/mm.h>
+#include <linux/sched/signal.h>
 #include <linux/proc_ns.h>
 #include <linux/mount.h>
 #include <linux/min_heap.h>
@@ -12982,7 +12984,60 @@ static ssize_t cpumask_show(struct device *dev, struct device_attribute *attr,
 	return 0;
 }
 
-static DEVICE_ATTR_RO(cpumask);
+/*
+ * Move a device PMU to one of the CPUs written here. The PMU gets the final
+ * say: the write fails if it cannot be counted on any of them.
+ */
+static ssize_t cpumask_store(struct device *dev, struct device_attribute *attr,
+			     const char *buf, size_t count)
+{
+	struct pmu *pmu = dev_get_drvdata(dev);
+	cpumask_var_t requested;
+	ssize_t ret;
+
+	if (pmu->scope != PERF_PMU_SCOPE_DEVICE)
+		return -EOPNOTSUPP;
+
+	if (!zalloc_cpumask_var(&requested, GFP_KERNEL))
+		return -ENOMEM;
+
+	ret = cpulist_parse(buf, requested);
+	if (ret)
+		goto out;
+
+	/*
+	 * Never wait for pmus_lock here: this write holds the attribute's
+	 * kernfs active reference while perf_pmu_register() holds pmus_lock
+	 * across pmu_dev_alloc(). Drop the reference and retry.
+	 */
+	if (!mutex_trylock(&pmus_lock)) {
+		usleep_range(5000, 10000); /* avoid busy looping */
+		ret = restart_syscall();
+		goto out;
+	}
+
+	/*
+	 * The PMU may have been unregistered, or have failed to register,
+	 * since this attribute was opened. Nor is there any point in moving
+	 * one while the system is shutting down.
+	 */
+	if (READ_ONCE(perf_shutting_down) ||
+	    idr_find(&pmu_idr, pmu->type) != pmu)
+		ret = -ENODEV;
+	else
+		ret = perf_pmu_set_cpu(pmu, requested);
+
+	mutex_unlock(&pmus_lock);
+
+	if (!ret)
+		ret = count;
+out:
+	free_cpumask_var(requested);
+
+	return ret;
+}
+
+static DEVICE_ATTR_RW(cpumask);
 
 static struct attribute *pmu_dev_attrs[] = {
 	&dev_attr_type.attr,
@@ -13001,8 +13056,15 @@ static umode_t pmu_dev_is_visible(struct kobject *kobj, struct attribute *a, int
 		return 0;
 
 	/* cpumask */
-	if (n == 3 && pmu->scope == PERF_PMU_SCOPE_NONE)
-		return 0;
+	if (n == 3) {
+		/* Writable; the core picks the CPU. See cpumask_store(). */
+		if (pmu->scope == PERF_PMU_SCOPE_DEVICE)
+			return a->mode;
+		if (pmu->scope == PERF_PMU_SCOPE_NONE)
+			return 0;
+		/* A scope cpumask follows the CPU topology; read-only. */
+		return 0444;
+	}
 
 	return a->mode;
 }
