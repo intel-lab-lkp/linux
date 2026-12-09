@@ -286,6 +286,56 @@ static const struct nla_policy em_policy[TCA_EMATCH_TREE_MAX + 1] = {
 	[TCA_EMATCH_TREE_LIST]	= { .type = NLA_NESTED },
 };
 
+struct ematch_cost {
+	u32 visits;
+	u32 depth;
+};
+
+static int tcf_em_tree_check_cost(struct tcf_ematch_tree *tree,
+				  struct netlink_ext_ack *extack)
+{
+	unsigned int limit = max(4096U, 2U * tree->hdr.nmatches +
+						CONFIG_NET_EMATCH_STACK);
+	struct ematch_cost *cost;
+	int idx, err = 0;
+
+	if (!tree->hdr.nmatches)
+		return 0;
+
+	cost = kcalloc(tree->hdr.nmatches, sizeof(*cost), GFP_KERNEL);
+	if (!cost)
+		return -ENOMEM;
+
+	for (idx = tree->hdr.nmatches - 1; idx >= 0; idx--) {
+		struct tcf_ematch *em = tcf_em_get_match(tree, idx);
+		u32 visits = 1;
+		u32 depth = 0;
+
+		if (tcf_em_is_container(em)) {
+			struct ematch_cost *child = &cost[em->data];
+
+			visits += child->visits;
+			depth = child->depth + 1;
+		}
+		if (!tcf_em_last_match(em) && idx + 1 < tree->hdr.nmatches) {
+			visits += cost[idx + 1].visits;
+			depth = max(depth, cost[idx + 1].depth);
+		}
+		cost[idx].visits = min(visits, limit + 1);
+		cost[idx].depth = min_t(u32, depth, CONFIG_NET_EMATCH_STACK + 1);
+	}
+
+	if (cost[0].visits > limit) {
+		NL_SET_ERR_MSG_MOD(extack, "Ematch tree exceeds evaluation limit");
+		err = -EINVAL;
+	} else if (cost[0].depth > CONFIG_NET_EMATCH_STACK) {
+		NL_SET_ERR_MSG_MOD(extack, "Ematch tree exceeds nesting limit");
+		err = -EINVAL;
+	}
+	kfree(cost);
+	return err;
+}
+
 /**
  * tcf_em_tree_validate - validate ematch config TLV and build ematch tree
  *
@@ -293,6 +343,7 @@ static const struct nla_policy em_policy[TCA_EMATCH_TREE_MAX + 1] = {
  * @nla: ematch tree configuration TLV
  * @tree: destination ematch tree variable to store the resulting
  *        ematch tree.
+ * @extack: netlink extended ACK for reporting errors
  *
  * This function validates the given configuration TLV @nla and builds an
  * ematch tree in @tree. The resulting tree must later be copied into
@@ -303,7 +354,8 @@ static const struct nla_policy em_policy[TCA_EMATCH_TREE_MAX + 1] = {
  * Returns a negative error code if the configuration TLV contains errors.
  */
 int tcf_em_tree_validate(struct tcf_proto *tp, struct nlattr *nla,
-			 struct tcf_ematch_tree *tree)
+			 struct tcf_ematch_tree *tree,
+			 struct netlink_ext_ack *extack)
 {
 	int idx, list_len, matches_len, err;
 	struct nlattr *tb[TCA_EMATCH_TREE_MAX + 1];
@@ -377,6 +429,10 @@ int tcf_em_tree_validate(struct tcf_proto *tp, struct nlattr *nla,
 		err = -EINVAL;
 		goto errout_abort;
 	}
+
+	err = tcf_em_tree_check_cost(tree, extack);
+	if (err)
+		goto errout_abort;
 
 	err = 0;
 errout:
@@ -548,6 +604,6 @@ pop_stack:
 
 stack_overflow:
 	net_warn_ratelimited("tc ematch: local stack overflow, increase NET_EMATCH_STACK\n");
-	return -1;
+	return 0;
 }
 EXPORT_SYMBOL(__tcf_em_tree_match);
