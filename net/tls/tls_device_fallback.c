@@ -232,14 +232,6 @@ static int fill_sg_in(struct scatterlist *sg_in,
 	record = tls_get_record(ctx, tcp_seq, rcd_sn);
 	if (!record) {
 		spin_unlock_irqrestore(&ctx->lock, flags);
-		return -EINVAL;
-	}
-
-	*sync_size = tcp_seq - tls_record_start_seq(record);
-	if (*sync_size < 0) {
-		int is_start_marker = tls_record_is_start_marker(record);
-
-		spin_unlock_irqrestore(&ctx->lock, flags);
 		/* This should only occur if the relevant record was
 		 * already acked. In that case it should be ok
 		 * to drop the packet and avoid retransmission.
@@ -250,8 +242,17 @@ static int fill_sg_in(struct scatterlist *sg_in,
 		 * on TCP to retransmit a packet that doesn't contain
 		 * already acked payload.
 		 */
-		if (!is_start_marker)
-			*sync_size = 0;
+		return -EINVAL;
+	}
+
+	*sync_size = tcp_seq - tls_record_start_seq(record);
+	if (*sync_size < 0) {
+		spin_unlock_irqrestore(&ctx->lock, flags);
+		/* Records are contiguous, so only the start marker can
+		 * begin after tcp_seq, and data from before it never
+		 * reaches fill_sg_in().
+		 */
+		DEBUG_NET_WARN_ON_ONCE(1);
 		return -EINVAL;
 	}
 
@@ -394,12 +395,9 @@ static struct sk_buff *tls_sw_fallback(struct sock *sk, struct sk_buff *skb)
 	sg_init_table(sg_in, sg_in_max_elements);
 	sg_init_table(sg_out, ARRAY_SIZE(sg_out));
 
-	if (fill_sg_in(sg_in, skb, ctx, &rcd_sn, &sync_size, &resync_sgs)) {
-		/* bypass packets before kernel TLS socket option was set */
-		if (sync_size < 0 && payload_len <= -sync_size)
-			nskb = skb_get(skb);
+	/* Drop the skb on record lookup or sg setup failure */
+	if (fill_sg_in(sg_in, skb, ctx, &rcd_sn, &sync_size, &resync_sgs))
 		goto put_sg;
-	}
 
 	nskb = tls_enc_skb(tls_ctx, sg_out, sg_in, skb, sync_size, rcd_sn);
 
