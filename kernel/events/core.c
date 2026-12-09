@@ -6162,15 +6162,21 @@ static int __perf_read_group_add(struct perf_event *leader,
 	values[n++] += perf_event_count(leader, false);
 	if (read_format & PERF_FORMAT_ID)
 		values[n++] = primary_event_id(leader);
-	if (read_format & PERF_FORMAT_LOST)
-		values[n++] = atomic64_read(&leader->lost_samples);
+	if (read_format & PERF_FORMAT_LOST) {
+		if (!parent)
+			values[n] = atomic64_read(&leader->lost_samples);
+		n++;
+	}
 
 	for_each_sibling_event(sub, leader) {
 		values[n++] += perf_event_count(sub, false);
 		if (read_format & PERF_FORMAT_ID)
 			values[n++] = primary_event_id(sub);
-		if (read_format & PERF_FORMAT_LOST)
-			values[n++] = atomic64_read(&sub->lost_samples);
+		if (read_format & PERF_FORMAT_LOST) {
+			if (!parent)
+				values[n] = atomic64_read(&sub->lost_samples);
+			n++;
+		}
 	}
 
 unlock:
