@@ -9504,6 +9504,16 @@ int kvm_arch_vcpu_create(struct kvm_vcpu *vcpu)
 	kvm_vcpu_reset(vcpu, false);
 	kvm_init_mmu(vcpu);
 	vcpu_put(vcpu);
+
+	/*
+	 * kvm_mmu_update_cpu_dirty_logging() only updates hardware dirty
+	 * logging, e.g. PML, in online vCPUs, and this vCPU isn't online yet.
+	 * Have it pick up the current state when it handles the request, i.e.
+	 * before it first enters the guest, which is after it comes online.
+	 */
+	if (vcpu->kvm->arch.cpu_dirty_log_size)
+		kvm_make_request(KVM_REQ_UPDATE_CPU_DIRTY_LOGGING, vcpu);
+
 	return 0;
 
 free_guest_fpu:
@@ -10318,8 +10328,19 @@ static void kvm_mmu_update_cpu_dirty_logging(struct kvm *kvm, bool enable)
 		return;
 
 	nr_slots = atomic_read(&kvm->nr_memslots_dirty_logging);
-	if ((enable && nr_slots == 1) || !nr_slots)
+	if ((enable && nr_slots == 1) || !nr_slots) {
+		/*
+		 * Only online vCPUs are sent the request, a vCPU that isn't
+		 * online yet handles the one it was created with, see
+		 * kvm_arch_vcpu_create(). Order the update of
+		 * nr_memslots_dirty_logging before the walk of the online
+		 * vCPUs, paired with the full barrier in kvm_check_request():
+		 * either the walk finds the vCPU, or the vCPU sees the new
+		 * count when it handles its request.
+		 */
+		smp_mb();
 		kvm_make_all_cpus_request(kvm, KVM_REQ_UPDATE_CPU_DIRTY_LOGGING);
+	}
 }
 
 static void kvm_mmu_slot_apply_flags(struct kvm *kvm,
