@@ -4390,10 +4390,12 @@ static ssize_t cgroup_kill_write(struct kernfs_open_file *of, char *buf,
 
 	/*
 	 * Killing is a process directed operation, i.e. the whole thread-group
-	 * is taken down so act like we do for cgroup.procs and only make this
-	 * writable in non-threaded cgroups.
+	 * is taken down.  Only a valid domain (cgroup.type "domain" or "domain
+	 * threaded") contains whole processes.  The subtree of a threaded
+	 * cgroup or of an invalid domain can hold threads of processes outside
+	 * of it, so refuse those.
 	 */
-	if (cgroup_is_threaded(cgrp))
+	if (!cgroup_is_valid_domain(cgrp))
 		ret = -EOPNOTSUPP;
 	else
 		cgroup_kill(cgrp);
