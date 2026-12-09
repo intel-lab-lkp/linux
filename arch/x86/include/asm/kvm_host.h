@@ -1280,7 +1280,7 @@ struct kvm_arch {
 	u64 disabled_quirks;
 
 	enum kvm_irqchip_mode irqchip_mode;
-	u8 nr_reserved_ioapic_pins;
+	u32 nr_reserved_ioapic_pins;
 
 	bool disabled_lapic_found;
 
