@@ -662,6 +662,7 @@ void rpc_sysfs_exit(void)
 
 static struct rpc_sysfs_client *rpc_sysfs_client_alloc(struct kobject *parent,
 						       struct net *net,
+						       struct rpc_clnt *clnt,
 						       int clid)
 {
 	struct rpc_sysfs_client *p;
@@ -669,6 +670,7 @@ static struct rpc_sysfs_client *rpc_sysfs_client_alloc(struct kobject *parent,
 	p = kzalloc_obj(*p);
 	if (p) {
 		p->net = net;
+		p->clnt = clnt;
 		p->kobject.kset = rpc_sunrpc_kset;
 		if (kobject_init_and_add(&p->kobject, &rpc_sysfs_client_type,
 					 parent, "clnt-%d", clid) == 0)
@@ -709,6 +711,7 @@ static struct rpc_sysfs_xprt *rpc_sysfs_xprt_alloc(struct kobject *parent,
 	p = kzalloc_obj(*p, gfp_flags);
 	if (!p)
 		goto out;
+	p->xprt = xprt;
 	p->kobject.kset = rpc_sunrpc_kset;
 	if (kobject_init_and_add(&p->kobject, &rpc_sysfs_xprt_type,
 				 parent, "xprt-%d-%s", xprt->id,
@@ -731,13 +734,12 @@ void rpc_sysfs_client_setup(struct rpc_clnt *clnt,
 		return;
 
 	rpc_client = rpc_sysfs_client_alloc(rpc_sunrpc_client_kobj,
-					    net, clnt->cl_clid);
+					    net, clnt, clnt->cl_clid);
 	if (rpc_client) {
 		char name[] = "switch";
 		int ret;
 
 		clnt->cl_sysfs = rpc_client;
-		rpc_client->clnt = clnt;
 		rpc_client->xprt_switch = xprt_switch;
 		kobject_uevent(&rpc_client->kobject, KOBJ_ADD);
 		ret = sysfs_create_link_nowarn(&rpc_client->kobject,
@@ -786,7 +788,6 @@ void rpc_sysfs_xprt_setup(struct rpc_xprt_switch *xprt_switch,
 	rpc_xprt = rpc_sysfs_xprt_alloc(&switch_obj->kobject, xprt, gfp_flags);
 	if (rpc_xprt) {
 		xprt->xprt_sysfs = rpc_xprt;
-		rpc_xprt->xprt = xprt;
 		rpc_xprt->xprt_switch = xprt_switch;
 		kobject_uevent(&rpc_xprt->kobject, KOBJ_ADD);
 	}
