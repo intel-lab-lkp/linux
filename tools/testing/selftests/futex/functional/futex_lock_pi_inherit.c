@@ -7,8 +7,11 @@
  *
  * - The priority each owner runs at. A waiter blocks, times out, gets a
  *   signal or changes its priority. The owner's priority must follow.
- *   This is also checked along a chain of owners, and when a waiter
- *   becomes the top waiter of its lock.
+ *   This is also checked:
+ *   - along a chain of owners;
+ *   - when a waiter becomes the top waiter of its lock;
+ *   - when the top waiter of an owner changes to a waiter on another
+ *     lock that the owner holds.
  * - FUTEX_LOCK_PI refuses a lock cycle, and a chain deeper than
  *   max_lock_depth, with EDEADLK.
  * - A timeout or a signal still ends a wait in time when the owner keeps
@@ -378,6 +381,48 @@ TEST(promoted_waiter)
 	EXPECT_EQ(join(&o), 0);
 	EXPECT_EQ(join(&w2), 0);
 	EXPECT_EQ(join(&w3), 0);
+}
+
+/*
+ * A chain walk must go on past an owner whose top waiter changes to a
+ * waiter on another lock that the owner holds.
+ *
+ * O is a SCHED_OTHER thread that holds L2. M is a SCHED_OTHER thread
+ * that holds L1 and L1' (l1b), and waits on L2. W (SCHED_FIFO 50) waits
+ * on L1', and Z (SCHED_FIFO 20) on L1. W is the top waiter of M, so M
+ * and O run at 50. The main thread sets W to SCHED_OTHER. The chain walk
+ * of sched_setscheduler() requeues W on L1'. Z is then the top waiter of
+ * M, and M runs at 20. The walk must go on to O, which must then run at
+ * 20 too.
+ */
+TEST(top_waiter_moves)
+{
+	futex_t l1 = FUTEX_INITIALIZER, l1b = FUTEX_INITIALIZER;
+	futex_t l2 = FUTEX_INITIALIZER;
+	struct pi_thread o, m, w, z;
+
+	if (!can_fifo())
+		SKIP(return, "SCHED_FIFO not permitted: %s", strerror(errno));
+	release_word = 0;
+	pi_thread_init(&o, &l2, NULL, NULL, 0, 0);
+	ASSERT_TRUE(start_pi_thread(&o));
+	pi_thread_init(&m, &l1, &l1b, &l2, 0, 0);
+	ASSERT_TRUE(start_pi_thread(&m));
+	pi_thread_init(&w, NULL, NULL, &l1b, 50, 0);
+	ASSERT_TRUE(start_pi_thread(&w));
+	EXPECT_EQ(wait_prio(o.tid, PRIO_FIFO(50)), PRIO_FIFO(50));
+	pi_thread_init(&z, NULL, NULL, &l1, 20, 0);
+	ASSERT_TRUE(start_pi_thread(&z));
+	ASSERT_EQ(set_fifo(w.tid, 0), 0);
+	EXPECT_EQ(wait_prio(m.tid, PRIO_FIFO(20)), PRIO_FIFO(20));
+	EXPECT_EQ(wait_prio(o.tid, PRIO_FIFO(20)), PRIO_FIFO(20))
+		TH_LOG("the chain walk stopped at M");
+	release_all();
+	EXPECT_EQ(join(&o), 0);
+	EXPECT_EQ(join(&m), 0);
+	EXPECT_EQ(m.ret, 0);
+	EXPECT_EQ(join(&w), 0);
+	EXPECT_EQ(join(&z), 0);
 }
 
 /*
