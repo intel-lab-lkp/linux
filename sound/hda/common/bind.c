@@ -10,6 +10,7 @@
 #include <linux/module.h>
 #include <linux/export.h>
 #include <linux/pm.h>
+#include <linux/pm_runtime.h>
 #include <sound/core.h>
 #include <sound/hda_codec.h>
 #include "hda_local.h"
@@ -197,14 +198,24 @@ static int hda_codec_driver_remove(struct device *dev)
 
 	guard(mutex)(&codec->bus->core.codec_bind_lock);
 	snd_hda_codec_disconnect_pcms(codec);
-	snd_hda_jack_tbl_disconnect(codec);
 	hda_codec_sync_pcm_files(codec);
 	snd_refcount_sync(&codec->pcm_ref);
 	snd_power_sync_ref(codec->bus->card);
 
+	/*
+	 * Pin runtime PM active across ->remove() so pm_wq cannot race
+	 * driver->ops->suspend()/resume() against codec->spec teardown
+	 * before snd_hda_codec_cleanup_for_unbind() disables runtime PM.
+	 * Cancel jackpoll_work again in case resuming re-armed it.
+	 */
+	pm_runtime_get_sync(dev);
+	cancel_delayed_work_sync(&codec->jackpoll_work);
+
 	if (driver->ops->remove)
 		driver->ops->remove(codec);
+	snd_hda_jack_tbl_disconnect(codec);
 	snd_hda_codec_cleanup_for_unbind(codec);
+	pm_runtime_put_noidle(dev);
 	codec->preset = NULL;
 	module_put(dev->driver->owner);
 	return 0;

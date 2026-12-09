@@ -253,7 +253,7 @@ void snd_hda_jack_set_dirty_all(struct hda_codec *codec)
 	struct hda_jack_tbl *jack;
 
 	for (jack = codec->jacktbl; jack; jack = jack->next)
-		if (jack->nid)
+		if (jack->nid && !jack->block_report)
 			jack->jack_dirty = 1;
 }
 EXPORT_SYMBOL_GPL(snd_hda_jack_set_dirty_all);
@@ -774,7 +774,8 @@ void snd_hda_jack_poll_all(struct hda_codec *codec)
 
 	for (jack = codec->jacktbl; jack; jack = jack->next) {
 		unsigned int old_sense;
-		if (!jack->nid || !jack->jack_dirty || jack->phantom_jack)
+		if (!jack->nid || !jack->jack_dirty || jack->phantom_jack ||
+		    jack->block_report)
 			continue;
 		old_sense = get_jack_plug_state(jack->pin_sense);
 		jack_detect_update(codec, jack);
