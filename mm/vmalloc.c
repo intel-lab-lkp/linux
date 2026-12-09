@@ -5640,13 +5640,14 @@ static void __init vmap_insert_free_area(unsigned long start, unsigned long end)
 {
 	struct vmap_area *free = kmem_cache_zalloc(vmap_area_cachep, GFP_NOWAIT);
 
-	if (!WARN_ON_ONCE(!free)) {
-		free->va_start = start;
-		free->va_end = end;
-		insert_vmap_area_augment(free, NULL,
-					 &free_vmap_area_root,
-					 &free_vmap_area_list);
-	}
+	if (WARN_ON_ONCE(!free))
+		return;
+
+	free->va_start = start;
+	free->va_end = end;
+	insert_vmap_area_augment(free, NULL,
+				 &free_vmap_area_root,
+				 &free_vmap_area_list);
 }
 
 static void __init vmap_init_free_space(void)
