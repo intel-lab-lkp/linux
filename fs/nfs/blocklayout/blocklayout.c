@@ -885,9 +885,9 @@ static u64 pnfs_num_cont_bytes(struct inode *inode, pgoff_t idx)
 	}
 
 	if (!end)
-		return i_size_read(inode) - (idx << PAGE_SHIFT);
+		return i_size_read(inode) - ((loff_t)idx << PAGE_SHIFT);
 	else
-		return (end - idx) << PAGE_SHIFT;
+		return (u64)(end - idx) << PAGE_SHIFT;
 }
 
 static void
