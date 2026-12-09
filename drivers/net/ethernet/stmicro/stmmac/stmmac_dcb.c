@@ -64,6 +64,20 @@ int stmmac_dcb_lookup_tx_prio(struct stmmac_priv *priv, unsigned int queue)
 	return prio;
 }
 
+void stmmac_dcb_program_ets_weights(struct stmmac_priv *priv)
+{
+	u8 num_tc = stmmac_dcb_num_tc(priv->dcbnl_settings.prio_tc);
+	int i;
+
+	for (i = 0; i < num_tc; i++) {
+		u8 bw = priv->dcbnl_settings.tc_tx_bw[i];
+
+		if (priv->dcbnl_settings.tc_tsa[i] != IEEE_8021QAZ_TSA_ETS)
+			continue;
+
+		stmmac_set_mtl_tx_queue_weight(priv, priv->hw, bw, i);
+	}
+}
 void stmmac_dcb_update_netdev(struct stmmac_priv *priv)
 {
 	struct net_device *ndev = priv->dev;
@@ -95,7 +109,9 @@ static int stmmac_ieee_setets(struct net_device *ndev, struct ieee_ets *ets)
 	struct stmmac_priv *priv = netdev_priv(ndev);
 	unsigned int old_real_num_tx_queues;
 	struct ieee_ets old_settings;
+	unsigned int ets_tc_count = 0;
 	int old_num_tc;
+	int budget = 0;
 	int num_tc;
 	int err;
 	int i;
@@ -124,10 +140,34 @@ static int stmmac_ieee_setets(struct net_device *ndev, struct ieee_ets *ets)
 			 priv->plat->rx_queues_to_use))
 		return -EINVAL;
 
-	/* For now, only strict prioritization is supported */
 	for (i = 0; i < num_tc; i++)
-		if (ets->tc_tsa[i] != IEEE_8021QAZ_TSA_STRICT)
+		if (ets->tc_tsa[i] != IEEE_8021QAZ_TSA_STRICT &&
+		    ets->tc_tsa[i] != IEEE_8021QAZ_TSA_ETS)
 			return -EOPNOTSUPP;
+
+	/* Sanity check the bandwidth budgets for the ETS class */
+	for (i = 0; i < num_tc; i++) {
+		if (ets->tc_tsa[i] != IEEE_8021QAZ_TSA_ETS)
+			continue;
+
+		if (!ets->tc_tx_bw[i])
+			return -EINVAL;
+
+		ets_tc_count++;
+		budget += ets->tc_tx_bw[i];
+	}
+
+	if (ets_tc_count) {
+		if (num_tc < 2)
+			return -EINVAL;
+
+		if (budget > 100)
+			return -EINVAL;
+
+		/* At present, we cannot mix strict and ETS classes */
+		if (ets_tc_count != num_tc)
+			return -EOPNOTSUPP;
+	}
 
 	/* Save the previous configuration for the unwind */
 	old_settings = priv->dcbnl_settings;
@@ -181,8 +221,10 @@ static int stmmac_ieee_getets(struct net_device *ndev, struct ieee_ets *ets)
 	num_tc = stmmac_dcb_num_tc(priv->dcbnl_settings.prio_tc);
 
 	for (i = 0; i < IEEE_8021QAZ_MAX_TCS; i++) {
-		if (i < num_tc)
+		if (i < num_tc) {
 			ets->tc_tsa[i] = priv->dcbnl_settings.tc_tsa[i];
+			ets->tc_tx_bw[i] = priv->dcbnl_settings.tc_tx_bw[i];
+		}
 		ets->prio_tc[i] = priv->dcbnl_settings.prio_tc[i];
 	}
 
