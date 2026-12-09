@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/reset/metanoia,mt2824-reset.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Metanoia Reset Controller
+
+maintainers:
+  - Jun Chang <jun.chang@metanoia-comm.com>
+
+description: |
+  The Metanoia MT2824 reset controller provides two reset functions:
+  a system reset request, used to reboot the SoC, and the individual
+  reset lines of the on-chip controllers.
+
+properties:
+  compatible:
+    const: metanoia,mt2824-reset
+
+  reg:
+    maxItems: 1
+
+  "#reset-cells":
+    const: 1
+
+required:
+  - compatible
+  - reg
+  - "#reset-cells"
+
+additionalProperties: false
+
+examples:
+  - |
+    reset-controller@10000000 {
+        compatible = "metanoia,mt2824-reset";
+        reg = <0x10000000 0x20>;
+        #reset-cells = <1>;
+    };
