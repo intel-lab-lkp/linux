@@ -3482,9 +3482,15 @@ static int
 ctnetlink_change_expect(struct nf_conntrack_expect *x,
 			const struct nlattr * const cda[])
 {
-	if (cda[CTA_EXPECT_TIMEOUT])
-		WRITE_ONCE(x->timeout, nfct_time_stamp +
-			   ntohl(nla_get_be32(cda[CTA_EXPECT_TIMEOUT])) * HZ);
+	if (cda[CTA_EXPECT_TIMEOUT]) {
+		u32 timeout = ntohl(nla_get_be32(cda[CTA_EXPECT_TIMEOUT]));
+
+		/* values larger than this would time out instantly */
+		if (timeout > S32_MAX / HZ)
+			timeout = S32_MAX / HZ;
+
+		WRITE_ONCE(x->timeout, nfct_time_stamp + timeout * HZ);
+	}
 
 	return 0;
 }
