@@ -15,6 +15,8 @@
 
 #ifdef CONFIG_SYSCTL
 
+static struct ctl_table_header *uts_sysctl_header;
+
 static void *get_uts(const struct ctl_table *table)
 {
 	char *which = table->data;
@@ -62,7 +64,7 @@ static int proc_do_uts_string(const struct ctl_table *table, int write,
 		down_write(&uts_sem);
 		memcpy(get_uts(table), tmp_data, sizeof(tmp_data));
 		up_write(&uts_sem);
-		proc_sys_poll_notify(table->poll);
+		proc_sys_poll_notify(uts_sysctl_header, table);
 	}
 
 	return r;
@@ -70,9 +72,6 @@ static int proc_do_uts_string(const struct ctl_table *table, int write,
 #else
 #define proc_do_uts_string NULL
 #endif
-
-static DEFINE_CTL_TABLE_POLL(hostname_poll);
-static DEFINE_CTL_TABLE_POLL(domainname_poll);
 
 // Note: update 'enum uts_proc' to match any changes to this table
 static const struct ctl_table uts_kern_table[] = {
@@ -110,7 +109,6 @@ static const struct ctl_table uts_kern_table[] = {
 		.maxlen		= sizeof(init_uts_ns.name.nodename),
 		.mode		= 0644,
 		.proc_handler	= proc_do_uts_string,
-		.poll		= &hostname_poll,
 	},
 	{
 		.procname	= "domainname",
@@ -118,7 +116,6 @@ static const struct ctl_table uts_kern_table[] = {
 		.maxlen		= sizeof(init_uts_ns.name.domainname),
 		.mode		= 0644,
 		.proc_handler	= proc_do_uts_string,
-		.poll		= &domainname_poll,
 	},
 };
 
@@ -129,15 +126,13 @@ static const struct ctl_table uts_kern_table[] = {
  */
 void uts_proc_notify(enum uts_proc proc)
 {
-	const struct ctl_table *table = &uts_kern_table[proc];
-
-	proc_sys_poll_notify(table->poll);
+	proc_sys_poll_notify(uts_sysctl_header, &uts_kern_table[proc]);
 }
 #endif
 
 static int __init utsname_sysctl_init(void)
 {
-	register_sysctl("kernel", uts_kern_table);
+	uts_sysctl_header = register_sysctl_poll("kernel", uts_kern_table);
 	return 0;
 }
 

@@ -59,8 +59,56 @@ EXPORT_SYMBOL(register_sysctl_mount_point);
 #define sysctl_clear_perm_empty_ctl_header(hptr)	\
 	(hptr->type = SYSCTL_TABLE_TYPE_DEFAULT)
 
-void proc_sys_poll_notify(struct ctl_table_poll *poll)
+/* Support for userspace poll() to watch for changes */
+struct ctl_table_poll {
+	atomic_t event;
+	wait_queue_head_t wait;
+};
+
+struct ctl_table_polls {
+	struct rcu_head rcu;
+	struct ctl_table_poll poll[];
+};
+
+static struct ctl_table_poll *
+sysctl_entry_poll(const struct ctl_table_header *head,
+		  const struct ctl_table *entry)
 {
+	struct ctl_table_poll *polls;
+	int i;
+
+	if (!head->polls)
+		return NULL;
+
+	polls = head->polls->poll;
+	for (i = 0; i < head->ctl_table_size; i++)
+		if (&head->ctl_table[i] == entry)
+			return &polls[i];
+
+	WARN_ON_ONCE(1);
+	return NULL;
+}
+
+static void *proc_sys_poll_event(struct ctl_table_poll *poll)
+{
+	return (void *)(unsigned long)atomic_read(&poll->event);
+}
+
+/**
+ * proc_sys_poll_notify - wake up the pollers of a sysctl entry
+ * @head: header returned by register_sysctl_poll_sz()
+ * @entry: entry of the registered table that changed; it must be one of
+ *         the elements of the table passed at registration
+ */
+void proc_sys_poll_notify(struct ctl_table_header *head,
+			  const struct ctl_table *entry)
+{
+	struct ctl_table_poll *poll;
+
+	if (!head)
+		return;
+
+	poll = sysctl_entry_poll(head, entry);
 	if (!poll)
 		return;
 
@@ -630,13 +678,15 @@ static int proc_sys_open(struct inode *inode, struct file *filp)
 {
 	struct ctl_table_header *head = grab_header(inode);
 	const struct ctl_table *table = PROC_I(inode)->sysctl_entry;
+	struct ctl_table_poll *poll;
 
 	/* sysctl was unregistered */
 	if (IS_ERR(head))
 		return PTR_ERR(head);
 
-	if (table->poll)
-		filp->private_data = proc_sys_poll_event(table->poll);
+	poll = sysctl_entry_poll(head, table);
+	if (poll)
+		filp->private_data = proc_sys_poll_event(poll);
 
 	sysctl_head_finish(head);
 
@@ -649,6 +699,7 @@ static __poll_t proc_sys_poll(struct file *filp, poll_table *wait)
 	struct ctl_table_header *head = grab_header(inode);
 	const struct ctl_table *table = PROC_I(inode)->sysctl_entry;
 	__poll_t ret = DEFAULT_POLLMASK;
+	struct ctl_table_poll *poll;
 	unsigned long event;
 
 	/* sysctl was unregistered */
@@ -658,14 +709,15 @@ static __poll_t proc_sys_poll(struct file *filp, poll_table *wait)
 	if (!table->proc_handler)
 		goto out;
 
-	if (!table->poll)
+	poll = sysctl_entry_poll(head, table);
+	if (!poll)
 		goto out;
 
 	event = (unsigned long)filp->private_data;
-	poll_wait(filp, &table->poll->wait, wait);
+	poll_wait(filp, &poll->wait, wait);
 
-	if (event != atomic_read(&table->poll->event)) {
-		filp->private_data = proc_sys_poll_event(table->poll);
+	if (event != atomic_read(&poll->event)) {
+		filp->private_data = proc_sys_poll_event(poll);
 		ret = EPOLLIN | EPOLLRDNORM | EPOLLERR | EPOLLPRI;
 	}
 
@@ -1325,20 +1377,33 @@ static struct ctl_dir *sysctl_mkdir_p(struct ctl_dir *dir, const char *path)
 
 static struct ctl_table_header *
 __register_sysctl(struct ctl_table_set *set, const char *path,
-		  const struct ctl_table *table, size_t table_size)
+		  const struct ctl_table *table, size_t table_size, bool pollable)
 {
 	struct ctl_table_root *root = set->dir.header.root;
 	struct ctl_table_header *header;
 	struct ctl_dir *dir;
 	struct ctl_node *node;
 
-	header = kzalloc(sizeof(struct ctl_table_header) +
-			 sizeof(struct ctl_node)*table_size, GFP_KERNEL_ACCOUNT);
+	header = kzalloc(size_add(sizeof(*header),
+				  array_size(sizeof(struct ctl_node), table_size)),
+			 GFP_KERNEL_ACCOUNT);
 	if (!header)
 		return NULL;
 
 	node = (struct ctl_node *)(header + 1);
 	init_header(header, root, set, node, table, table_size);
+	if (pollable) {
+		struct ctl_table_polls *polls;
+		size_t i;
+
+		polls = kzalloc(struct_size(polls, poll, table_size),
+				GFP_KERNEL_ACCOUNT);
+		if (!polls)
+			goto fail;
+		header->polls = polls;
+		for (i = 0; i < table_size; i++)
+			init_waitqueue_head(&polls->poll[i].wait);
+	}
 	if (sysctl_check_table(path, header))
 		goto fail;
 
@@ -1364,6 +1429,7 @@ fail_put_dir_locked:
 	drop_sysctl_table(&dir->header);
 	spin_unlock(&sysctl_lock);
 fail:
+	kfree(header->polls);
 	kfree(header);
 	return NULL;
 }
@@ -1415,7 +1481,7 @@ struct ctl_table_header *__register_sysctl_table(
 	struct ctl_table_set *set,
 	const char *path, const struct ctl_table *table, size_t table_size)
 {
-	return __register_sysctl(set, path, table, table_size);
+	return __register_sysctl(set, path, table, table_size, false);
 }
 
 /**
@@ -1443,6 +1509,23 @@ struct ctl_table_header *register_sysctl_sz(const char *path, const struct ctl_t
 					path, table, table_size);
 }
 EXPORT_SYMBOL(register_sysctl_sz);
+
+/**
+ * register_sysctl_poll_sz - register a sysctl table whose entries can be polled
+ * @path: The path to the directory the sysctl table is in.
+ * @table: the table structure, see register_sysctl_sz().
+ * @table_size: The number of elements in table.
+ *
+ * Like register_sysctl_sz(), but every entry gets a poll slot so that
+ * userspace poll() on its file is woken up by proc_sys_poll_notify().
+ */
+struct ctl_table_header *register_sysctl_poll_sz(const char *path,
+						 const struct ctl_table *table,
+						 size_t table_size)
+{
+	return __register_sysctl(&sysctl_table_root.default_set,
+				 path, table, table_size, true);
+}
 
 /**
  * __register_sysctl_init() - register sysctl table to path
@@ -1523,8 +1606,11 @@ static void drop_sysctl_table(struct ctl_table_header *header)
 		start_unregistering(header);
 	}
 
-	if (!--header->count)
+	if (!--header->count) {
+		if (header->polls)
+			kfree_rcu(header->polls, rcu);
 		kfree_rcu(header, rcu);
+	}
 
 	if (parent)
 		drop_sysctl_table(&parent->header);

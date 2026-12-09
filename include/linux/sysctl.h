@@ -200,24 +200,6 @@ int proc_ulong_k2u_conv_kop(ulong *u_ptr, const ulong *k_ptr,
  * cover common cases.
  */
 
-/* Support for userspace poll() to watch for changes */
-struct ctl_table_poll {
-	atomic_t event;
-	wait_queue_head_t wait;
-};
-
-static inline void *proc_sys_poll_event(struct ctl_table_poll *poll)
-{
-	return (void *)(unsigned long)atomic_read(&poll->event);
-}
-
-#define __CTL_TABLE_POLL_INITIALIZER(name) {				\
-	.event = ATOMIC_INIT(0),					\
-	.wait = __WAIT_QUEUE_HEAD_INITIALIZER(name.wait) }
-
-#define DEFINE_CTL_TABLE_POLL(name)					\
-	struct ctl_table_poll name = __CTL_TABLE_POLL_INITIALIZER(name)
-
 /* A sysctl table is an array of struct ctl_table: */
 struct ctl_table {
 	const char *procname;		/* Text ID for /proc/sys */
@@ -225,7 +207,6 @@ struct ctl_table {
 	int maxlen;
 	umode_t mode;
 	proc_handler *proc_handler;	/* Callback for text formatting */
-	struct ctl_table_poll *poll;
 	void *extra1;
 	void *extra2;
 } __randomize_layout;
@@ -234,6 +215,8 @@ struct ctl_node {
 	struct rb_node node;
 	struct ctl_table_header *header;
 };
+
+struct ctl_table_polls;
 
 /**
  * struct ctl_table_header - maintains dynamic lists of struct ctl_table trees
@@ -249,6 +232,9 @@ struct ctl_node {
  * type.SYSCTL_TABLE_TYPE_DEFAULT: ctl target with no special considerations
  * type.SYSCTL_TABLE_TYPE_PERMANENTLY_EMPTY: Identifies a permanently empty dir
  *                                            target to serve as a mount point
+ *
+ * @polls: poll slots of a table registered with register_sysctl_poll_sz(),
+ *         or %NULL
  */
 struct ctl_table_header {
 	union {
@@ -268,6 +254,7 @@ struct ctl_table_header {
 	struct ctl_dir *parent;
 	struct ctl_node *node;
 	struct hlist_head inodes; /* head for proc_inode->sysctl_inodes */
+	struct ctl_table_polls *polls;
 	enum {
 		SYSCTL_TABLE_TYPE_DEFAULT,
 		SYSCTL_TABLE_TYPE_PERMANENTLY_EMPTY,
@@ -296,9 +283,13 @@ struct ctl_table_root {
 #define register_sysctl(path, table)	\
 	register_sysctl_sz(path, table, ARRAY_SIZE(table))
 
+#define register_sysctl_poll(path, table)	\
+	register_sysctl_poll_sz(path, table, ARRAY_SIZE(table))
+
 #ifdef CONFIG_SYSCTL
 
-void proc_sys_poll_notify(struct ctl_table_poll *poll);
+void proc_sys_poll_notify(struct ctl_table_header *head,
+			  const struct ctl_table *entry);
 
 extern void setup_sysctl_set(struct ctl_table_set *p,
 	struct ctl_table_root *root,
@@ -310,6 +301,9 @@ struct ctl_table_header *__register_sysctl_table(
 	const char *path, const struct ctl_table *table, size_t table_size);
 struct ctl_table_header *register_sysctl_sz(const char *path, const struct ctl_table *table,
 					    size_t table_size);
+struct ctl_table_header *register_sysctl_poll_sz(const char *path,
+						 const struct ctl_table *table,
+						 size_t table_size);
 void unregister_sysctl_table(struct ctl_table_header * table);
 
 extern int sysctl_init_bases(void);
@@ -339,6 +333,13 @@ static inline struct ctl_table_header *register_sysctl_mount_point(const char *p
 static inline struct ctl_table_header *register_sysctl_sz(const char *path,
 							  const struct ctl_table *table,
 							  size_t table_size)
+{
+	return NULL;
+}
+
+static inline struct ctl_table_header *
+register_sysctl_poll_sz(const char *path, const struct ctl_table *table,
+			size_t table_size)
 {
 	return NULL;
 }
