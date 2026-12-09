@@ -135,6 +135,10 @@ int ionic_pgtbl_init(struct ionic_ibdev *dev,
 	if (rc)
 		goto err_unbuf;
 
+	if (buf->tbl_buf)
+		dma_sync_single_for_device(dev->lif_cfg.hwdev, buf->tbl_dma,
+					   buf->tbl_size, DMA_TO_DEVICE);
+
 	return 0;
 
 err_unbuf:
