@@ -15,6 +15,7 @@
 #include <linux/kmod.h>
 #include <linux/err.h>
 #include <linux/module.h>
+#include <linux/sched/task.h>
 #include <net/net_namespace.h>
 #include <net/sock.h>
 #include <net/sch_generic.h>
@@ -366,6 +367,15 @@ static void tcf_action_cleanup(struct tc_action *p)
 	free_tcf(p);
 }
 
+static void tcf_idr_release_owner(struct tcf_idrinfo *idrinfo, u32 index)
+{
+	struct task_struct *owner;
+
+	owner = xa_erase(&idrinfo->pending_owners, index);
+	if (owner)
+		put_task_struct(owner);
+}
+
 static int __tcf_action_put(struct tc_action *p, bool bind)
 {
 	struct tcf_idrinfo *idrinfo = p->idrinfo;
@@ -375,6 +385,7 @@ static int __tcf_action_put(struct tc_action *p, bool bind)
 		atomic_dec(&p->tcfa_bindcnt);
 	if (refcount_dec_and_test(&p->tcfa_refcnt)) {
 		idr_remove(&idrinfo->action_idr, p->tcfa_index);
+		tcf_idr_release_owner(idrinfo, p->tcfa_index);
 		mutex_unlock(&idrinfo->lock);
 
 		tcf_action_cleanup(p);
@@ -875,6 +886,7 @@ void tcf_idr_cleanup(struct tc_action_net *tn, u32 index)
 	mutex_lock(&idrinfo->lock);
 	/* Remove ERR_PTR(-EBUSY) allocated by tcf_idr_check_alloc */
 	WARN_ON(!IS_ERR(idr_remove(&idrinfo->action_idr, index)));
+	tcf_idr_release_owner(idrinfo, index);
 	mutex_unlock(&idrinfo->lock);
 }
 EXPORT_SYMBOL(tcf_idr_cleanup);
@@ -893,6 +905,7 @@ int tcf_idr_check_alloc(struct tc_action_net *tn, u32 *index,
 {
 	struct tcf_idrinfo *idrinfo = tn->idrinfo;
 	struct tc_action *p;
+	struct task_struct *owner;
 	int ret;
 	u32 max;
 
@@ -904,8 +917,9 @@ int tcf_idr_check_alloc(struct tc_action_net *tn, u32 *index,
 			/* This means that another process allocated
 			 * index but did not assign the pointer yet.
 			 */
+			owner = xa_load(&idrinfo->pending_owners, *index);
 			rcu_read_unlock();
-			return -EAGAIN;
+			return owner == current ? -EDEADLK : -EAGAIN;
 		}
 
 		if (!p) {
@@ -940,6 +954,18 @@ new:
 	mutex_lock(&idrinfo->lock);
 	ret = idr_alloc_u32(&idrinfo->action_idr, ERR_PTR(-EBUSY), index, max,
 			    GFP_KERNEL);
+	if (!ret) {
+		get_task_struct(current);
+		owner = xa_store(&idrinfo->pending_owners, *index, current,
+				 GFP_KERNEL);
+		if (xa_is_err(owner)) {
+			idr_remove(&idrinfo->action_idr, *index);
+			put_task_struct(current);
+			ret = xa_err(owner);
+		} else if (WARN_ON_ONCE(owner)) {
+			put_task_struct(owner);
+		}
+	}
 	mutex_unlock(&idrinfo->lock);
 
 	/* N binds raced for action allocation,
@@ -958,6 +984,7 @@ void tcf_idrinfo_destroy(const struct tc_action_ops *ops,
 	struct idr *idr = &idrinfo->action_idr;
 	bool mutex_taken = false;
 	struct tc_action *p;
+	struct task_struct *owner;
 	unsigned long id = 1;
 	unsigned long tmp;
 	int ret;
@@ -978,6 +1005,10 @@ void tcf_idrinfo_destroy(const struct tc_action_ops *ops,
 	if (mutex_taken)
 		rtnl_unlock();
 	idr_destroy(&idrinfo->action_idr);
+	id = 0;
+	xa_for_each(&idrinfo->pending_owners, id, owner)
+		put_task_struct(owner);
+	xa_destroy(&idrinfo->pending_owners);
 }
 EXPORT_SYMBOL(tcf_idrinfo_destroy);
 
@@ -1354,6 +1385,7 @@ void tcf_idr_insert_many(struct tc_action *actions[], int init_res[])
 		mutex_lock(&idrinfo->lock);
 		/* Replace ERR_PTR(-EBUSY) allocated by tcf_idr_check_alloc */
 		idr_replace(&idrinfo->action_idr, a, a->tcfa_index);
+		tcf_idr_release_owner(idrinfo, a->tcfa_index);
 		mutex_unlock(&idrinfo->lock);
 	}
 }
@@ -1462,6 +1494,11 @@ struct tc_action *tcf_action_init_1(struct net *net, struct tcf_proto *tp,
 	} else {
 		err = a_o->init(net, nla, est, &a, tp, userflags.value | flags,
 				extack);
+	}
+	if (err == -EDEADLK) {
+		NL_SET_ERR_MSG_MOD(extack,
+				   "Action index already reserved by this request");
+		err = -EEXIST;
 	}
 	if (err < 0)
 		goto err_out;

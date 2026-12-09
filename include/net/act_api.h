@@ -7,6 +7,7 @@
 */
 
 #include <linux/refcount.h>
+#include <linux/xarray.h>
 #include <net/flow_offload.h>
 #include <net/sch_generic.h>
 #include <net/pkt_sched.h>
@@ -16,6 +17,7 @@
 struct tcf_idrinfo {
 	struct mutex	lock;
 	struct idr	action_idr;
+	struct xarray	pending_owners;
 	struct net	*net;
 };
 
@@ -168,6 +170,7 @@ int tc_action_net_init(struct net *net, struct tc_action_net *tn,
 	tn->idrinfo->net = net;
 	mutex_init(&tn->idrinfo->lock);
 	idr_init(&tn->idrinfo->action_idr);
+	xa_init(&tn->idrinfo->pending_owners);
 	return err;
 }
 
