@@ -207,14 +207,20 @@ static bool minix_check_superblock(struct super_block *sb)
 		return false;
 	}
 
-	/*
-	 * s_max_size must not exceed the block mapping limitation.  This check
-	 * is only needed for V1 filesystems, since V2/V3 support an extra level
-	 * of indirect blocks which places the limit well above U32_MAX.
-	 */
+	/* s_max_size must not exceed the block mapping limitation. */
 	if (sbi->s_version == MINIX_V1 &&
 	    sb->s_maxbytes > (7 + 512 + 512*512) * BLOCK_SIZE)
 		return false;
+	if (sbi->s_version != MINIX_V1) {
+		u64 indirect = 1ULL << (sb->s_blocksize_bits - 2);
+		u64 max_blocks = 7 + indirect + indirect * indirect +
+				 indirect * indirect * indirect;
+
+		/* V2/V3 use 32-bit block pointers. */
+		if (DIV_ROUND_UP_ULL(sb->s_maxbytes, sb->s_blocksize) >
+		    max_blocks)
+			return false;
+	}
 
 	return true;
 }
