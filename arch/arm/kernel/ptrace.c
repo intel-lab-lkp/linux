@@ -850,6 +850,16 @@ asmlinkage int syscall_trace_enter(struct pt_regs *regs)
 {
 	int scno;
 
+	/*
+	 * __sys_trace treats scno == -1 as a request to skip the syscall
+	 * and return regs->ARM_r0 directly. If userspace itself issued
+	 * syscall(-1), pre-seed ARM_r0 with -ENOSYS (matching arm64 and
+	 * syscall_set_nr()) so we do not return an untouched argument
+	 * register as success when tracing does not override the return value.
+	 */
+	if (syscall_get_nr(current, regs) == -1)
+		syscall_set_return_value(current, regs, -ENOSYS, 0);
+
 	if (test_thread_flag(TIF_SYSCALL_TRACE))
 		report_syscall(regs, PTRACE_SYSCALL_ENTER);
 
