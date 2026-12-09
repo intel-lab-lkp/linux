@@ -1984,6 +1984,60 @@ out_restore_max_limits:
 	return err;
 }
 
+static enum transcoder sync_group_primary(const struct intel_crtc_state *crtc_state)
+{
+	if (crtc_state->sync_primary_transcoder != INVALID_TRANSCODER)
+		return crtc_state->sync_primary_transcoder;
+
+	return crtc_state->cpu_transcoder;
+}
+
+static void intel_dp_tile_group_fallback(struct intel_atomic_state *state,
+					 struct intel_dp *intel_dp,
+					 const struct intel_crtc_state *crtc_state)
+{
+	struct intel_display *display = to_intel_display(intel_dp);
+	struct intel_connector *connector = intel_dp->attached_connector;
+	struct intel_digital_connector_state *conn_state;
+	struct intel_dp_link_config max_link_limits;
+	struct intel_connector *iter;
+	enum transcoder primary;
+	int i;
+
+	if (!intel_crtc_in_sync_group(crtc_state))
+		return;
+
+	primary = sync_group_primary(crtc_state);
+
+	intel_dp_link_caps_get_max_limits(intel_dp->link.caps, &max_link_limits);
+
+	for_each_new_intel_connector_in_state(state, iter, conn_state, i) {
+		struct intel_crtc *iter_crtc = to_intel_crtc(conn_state->base.crtc);
+		const struct intel_crtc_state *iter_crtc_state;
+		struct intel_dp *iter_dp;
+
+		if (iter == connector || !iter_crtc)
+			continue;
+
+		iter_crtc_state = intel_atomic_get_new_crtc_state(state, iter_crtc);
+		if (!iter_crtc_state || !intel_crtc_in_sync_group(iter_crtc_state) ||
+		    sync_group_primary(iter_crtc_state) != primary)
+			continue;
+
+		iter_dp = intel_attached_dp(iter);
+
+		if (!intel_dp_link_caps_set_max_limits(iter_dp->link.caps, &max_link_limits)) {
+			drm_dbg_kms(display->drm,
+				    "[CONNECTOR:%d:%s] Can't limit link to match sync group\n",
+				    iter->base.base.id, iter->base.name);
+			continue;
+		}
+
+		intel_dp_queue_modeset_retry_for_link(state, &dp_to_dig_port(iter_dp)->base,
+						      iter_crtc_state);
+	}
+}
+
 static bool intel_dp_schedule_fallback_link_training(struct intel_atomic_state *state,
 						     struct intel_dp *intel_dp,
 						     const struct intel_crtc_state *crtc_state)
@@ -2002,6 +2056,8 @@ static bool intel_dp_schedule_fallback_link_training(struct intel_atomic_state *
 	} else if (intel_dp_get_link_train_fallback_values(intel_dp, crtc_state)) {
 		return false;
 	}
+
+	intel_dp_tile_group_fallback(state, intel_dp, crtc_state);
 
 	/* Schedule a Hotplug Uevent to userspace to start modeset */
 	intel_dp_queue_modeset_retry_for_link(state, encoder, crtc_state);
