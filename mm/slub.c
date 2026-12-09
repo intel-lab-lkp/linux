@@ -2911,7 +2911,8 @@ static inline struct slab_sheaf *alloc_empty_sheaf(struct kmem_cache *s,
 	if (alloc_flags & SLAB_ALLOC_NO_RECURSE)
 		return NULL;
 
-	gfp &= ~OBJCGS_CLEAR_MASK;
+	/* Keep __GFP_NOFAIL: kmem_cache_prefill_sheaf() has no fallback */
+	gfp &= ~OBJCGS_CLEAR_MASK | __GFP_NOFAIL;
 
 	return __alloc_empty_sheaf(s, gfp, alloc_flags, s->sheaf_capacity);
 }
@@ -4849,7 +4850,12 @@ __pcs_replace_empty_main(struct kmem_cache *s, struct slub_percpu_sheaves *pcs,
 	/*
 	 * We don't want refills to rely on __GFP_NOFAIL or memalloc reserves to
 	 * succeed, nor to warn on failure. Leave that to the fallback.
+	 *
+	 * Dropping __GFP_NOFAIL isn't enough to get there: without
+	 * __GFP_NORETRY, the page allocator keeps retrying small allocations.
 	 */
+	if (gfp & __GFP_NOFAIL)
+		gfp |= __GFP_NORETRY;
 	gfp &= ~__GFP_NOFAIL;
 	gfp |= __GFP_NOMEMALLOC | __GFP_NOWARN;
 
@@ -5247,7 +5253,7 @@ static int __prefill_sheaf_pfmemalloc(struct kmem_cache *s,
 	if (gfp_pfmemalloc_allowed(gfp) || gfp & __GFP_NOFAIL) {
 		memalloc_allowed = true;
 		gfp_nomemalloc &= ~__GFP_NOFAIL;
-		gfp_nomemalloc |= __GFP_NOWARN;
+		gfp_nomemalloc |= __GFP_NORETRY | __GFP_NOWARN;
 	}
 
 	ret = refill_sheaf(s, sheaf, gfp_nomemalloc);
