@@ -34,6 +34,30 @@ properties:
     description:
       Output GPIO pin used to enter firmware mode and sleep/wakeup control
 
+  avdd-supply:
+    description:
+      Power supply of the AVDD pin
+
+  dvdd-supply:
+    description:
+      Power supply of the DVDD pin
+
+  pllvdd-supply:
+    description:
+      Power supply of the PLLVDD pin
+
+  pvdd-supply:
+    description:
+      Power supply of the PVDD pin
+
+  tvdd-supply:
+    description:
+      Power supply of the TVDD pin
+
+  vbat-supply:
+    description:
+      Power supply of the VBAT pin
+
   s3fwrn5,en-gpios:
     maxItems: 1
     deprecated: true
@@ -84,6 +108,7 @@ examples:
             wake-gpios = <&gpj0 2 GPIO_ACTIVE_HIGH>;
 
             clocks = <&rpmcc 20>;
+            pvdd-supply = <&nfc_pvdd>;
         };
     };
   # UART example on Raspberry Pi
