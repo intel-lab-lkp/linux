@@ -53,7 +53,7 @@ static void stats_test(int stats_fd)
 	/* Sanity check for other fields in header */
 	if (header.num_desc == 0) {
 		ksft_print_msg("No KVM stats defined!\n");
-		return;
+		goto out;
 	}
 	/*
 	 * The descriptor and data offsets must be valid, they must not overlap
@@ -164,6 +164,7 @@ static void stats_test(int stats_fd)
 
 	free(stats_data);
 	free(stats_desc);
+out:
 	free(id);
 
 	close(stats_fd);
