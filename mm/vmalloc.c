@@ -2211,8 +2211,8 @@ overflow:
 	}
 
 	if (!(gfp_mask & __GFP_NOWARN) && printk_ratelimit())
-		pr_warn("vmalloc_node_range for size %lu failed: Address range restricted to %#lx - %#lx\n",
-				size, vstart, vend);
+		pr_warn("%s: size %lu failed, range: [%#lx, %#lx)\n",
+				__func__, size, vstart, vend);
 
 out_free_va:
 	kmem_cache_free(vmap_area_cachep, va);
