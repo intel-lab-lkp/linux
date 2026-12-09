@@ -33,6 +33,7 @@
 #include <linux/console.h>
 #include <linux/nmi.h>
 #include <linux/percpu.h>
+#include <linux/percpu-refcount.h>
 #include <linux/kmod.h>
 #include <linux/kprobes.h>
 #include <linux/kmsan.h>
@@ -1064,6 +1065,7 @@ void start_kernel(void)
 	debug_objects_early_init();
 	init_vmlinux_build_id();
 
+	percpu_ref_initialize();
 	cgroup_init_early();
 
 	local_irq_disable();
