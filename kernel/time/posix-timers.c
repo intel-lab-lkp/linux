@@ -316,7 +316,7 @@ static bool __posixtimer_deliver_signal(struct kernel_siginfo *info, struct k_it
 	/* timer_rearm() updates timr::it_overrun */
 	queued = timr->kclock->timer_rearm(timr);
 
-	timr->it_overrun_last = timr->it_overrun;
+	timr->it_overrun_last = max(timr->it_overrun, 0);
 	timr->it_overrun = -1LL;
 	++timr->it_signal_seq;
 	info->si_overrun = timer_overrun_to_int(timr);
