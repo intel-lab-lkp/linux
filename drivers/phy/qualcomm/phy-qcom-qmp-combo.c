@@ -2653,6 +2653,9 @@ struct qmp_combo {
 	enum typec_orientation orientation;
 
 	struct typec_mux_dev *mux;
+
+	/* Requested while DP was powered on, applied when it is powered off */
+	enum typec_orientation pending_orientation;
 };
 
 static void qmp_v3_dp_aux_init(struct qmp_combo *qmp);
@@ -4313,6 +4316,8 @@ static int qmp_combo_dp_power_on(struct phy *phy)
 	return 0;
 }
 
+static int qmp_combo_reconfigure_phy(struct qmp_combo *qmp, enum qmpphy_mode new_mode);
+
 static int qmp_combo_dp_power_off(struct phy *phy)
 {
 	struct qmp_combo *qmp = phy_get_drvdata(phy);
@@ -4323,6 +4328,22 @@ static int qmp_combo_dp_power_off(struct phy *phy)
 	writel(DP_PHY_PD_CTL_PSR_PWRDN, qmp->dp_dp_phy + QSERDES_DP_PHY_PD_CTL);
 
 	qmp->dp_powered_on = false;
+
+	/*
+	 * Apply an orientation change that came in while DP was running,
+	 * unless the PHY got switched to USB4 meanwhile, which has no
+	 * orientation handling and must not be reset under the USB4 router.
+	 */
+	if (qmp->pending_orientation != TYPEC_ORIENTATION_NONE) {
+		if (!qmp->usb4_init_count) {
+			qmp->orientation = qmp->pending_orientation;
+
+			if (qmp->init_count)
+				qmp_combo_reconfigure_phy(qmp, qmp->qmpphy_mode);
+		}
+
+		qmp->pending_orientation = TYPEC_ORIENTATION_NONE;
+	}
 
 	mutex_unlock(&qmp->phy_mutex);
 
@@ -5082,16 +5103,38 @@ static int qmp_combo_typec_switch_set(struct typec_switch_dev *sw,
 {
 	struct qmp_combo *qmp = typec_switch_get_drvdata(sw);
 
+	guard(mutex)(&qmp->phy_mutex);
+
 	if (qmp->qmpphy_mode == QMPPHY_MODE_USB4) {
 		/* QMPPHY has no orientation handling in USB4 mode, don't cache the setting */
 		qmp->orientation = TYPEC_ORIENTATION_NONE;
+		qmp->pending_orientation = TYPEC_ORIENTATION_NONE;
 		return 0;
 	}
 
-	if (orientation == qmp->orientation || orientation == TYPEC_ORIENTATION_NONE)
+	if (orientation == TYPEC_ORIENTATION_NONE)
 		return 0;
 
-	guard(mutex)(&qmp->phy_mutex);
+	if (orientation == qmp->orientation) {
+		/* Flipped back before a deferred change got applied */
+		qmp->pending_orientation = TYPEC_ORIENTATION_NONE;
+		return 0;
+	}
+
+	/*
+	 * Reconfiguring the PHY for the new orientation resets the whole
+	 * QMPPHY, including the DP PLL that clocks a running DP link. Doing
+	 * that under an active DP link leaves the display hardware running
+	 * off a PHY that has been reset, which takes the system down. Defer
+	 * the change until the DP PHY is powered off.
+	 */
+	if (qmp->dp_powered_on) {
+		dev_dbg(qmp->dev, "typec_switch_set: DP PHY is in use, deferring orientation %d\n",
+			orientation);
+		qmp->pending_orientation = orientation;
+		return 0;
+	}
+
 	qmp->orientation = orientation;
 
 	/*
@@ -5170,6 +5213,15 @@ static int qmp_combo_typec_mux_set(struct typec_mux_dev *mux, struct typec_mux_s
 	if (qmp->qmpphy_mode != QMPPHY_MODE_USB3_ONLY && qmp->dp_powered_on) {
 		dev_dbg(qmp->dev, "typec_mux_set: DP PHY is still in use, delaying switch\n");
 		return 0;
+	}
+
+	/*
+	 * The PHY gets reconfigured right away, so take along an orientation
+	 * change that is still waiting for the DP PHY to be powered off.
+	 */
+	if (qmp->pending_orientation != TYPEC_ORIENTATION_NONE) {
+		qmp->orientation = qmp->pending_orientation;
+		qmp->pending_orientation = TYPEC_ORIENTATION_NONE;
 	}
 
 	/* The mux still receives Type-C events, even if all PHYs are uninitialized */
@@ -5518,6 +5570,7 @@ static int qmp_combo_probe(struct platform_device *pdev)
 	dev_set_drvdata(dev, qmp);
 
 	qmp->orientation = TYPEC_ORIENTATION_NORMAL;
+	qmp->pending_orientation = TYPEC_ORIENTATION_NONE;
 
 	qmp->cfg = of_device_get_match_data(dev);
 	if (!qmp->cfg)
