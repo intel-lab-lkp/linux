@@ -651,6 +651,7 @@ static int msm_ioctl_gem_info(struct drm_device *dev, void *data,
 	case MSM_INFO_GET_IOVA:
 	case MSM_INFO_SET_IOVA:
 	case MSM_INFO_GET_FLAGS:
+	case MSM_INFO_SET_CACHED_COHERENT:
 		/* value returned as immediate, not pointer, so len==0: */
 		if (args->len)
 			return -EINVAL;
@@ -730,6 +731,23 @@ static int msm_ioctl_gem_info(struct drm_device *dev, void *data,
 	case MSM_INFO_GET_METADATA:
 		ret = msm_ioctl_gem_info_get_metadata(
 			obj, u64_to_user_ptr(args->value), &args->len);
+		break;
+	case MSM_INFO_SET_CACHED_COHERENT:
+		if (!drm_gem_is_imported(obj)) {
+			ret = UERR(EINVAL, dev, "only allowed on imported buffers");
+			break;
+		}
+		// TODO scoped_cond_guard().. but kinda need cleanup for drm_gem_object_get/put()
+		// for that to work
+		scoped_guard (gem_lock, obj) {
+			if (!list_empty(&obj->gpuva.list)) {
+				ret = UERR(EBUSY, dev, "not allowed on mapped objects");
+				break;
+			}
+			struct msm_gem_object *msm_obj = to_msm_bo(obj);
+			msm_obj->flags = (msm_obj->flags & ~MSM_BO_CACHE_MASK) |
+					 MSM_BO_CACHED_COHERENT;
+		}
 		break;
 	}
 
