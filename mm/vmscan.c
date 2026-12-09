@@ -2806,7 +2806,7 @@ static inline void calculate_pressure_balance(struct scan_control *sc,
 static unsigned long apply_proportional_protection(struct mem_cgroup *memcg,
 		struct scan_control *sc, unsigned long scan)
 {
-	unsigned long min, low, usage;
+	unsigned long min, low, usage, orig_scan = scan;
 
 	mem_cgroup_protection(sc->target_mem_cgroup, memcg, &min, &low, &usage);
 
@@ -2860,7 +2860,7 @@ static unsigned long apply_proportional_protection(struct mem_cgroup *memcg,
 		 * reclaim moving forwards, avoiding decrementing
 		 * sc->priority further than desirable.
 		 */
-		scan = max(scan, SWAP_CLUSTER_MAX);
+		scan = max(scan, min(orig_scan, SWAP_CLUSTER_MAX));
 	}
 	return scan;
 }
