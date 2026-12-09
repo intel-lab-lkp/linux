@@ -2423,7 +2423,17 @@ EXPORT_SYMBOL(scsi_esp_register);
 
 void scsi_esp_unregister(struct esp *esp)
 {
+	struct esp_cmd_entry *ent, *tmp;
+	unsigned long flags;
+
 	scsi_remove_host(esp->host);
+
+	spin_lock_irqsave(&esp->host->host_lock, flags);
+	list_for_each_entry_safe(ent, tmp, &esp->esp_cmd_pool, list) {
+		list_del(&ent->list);
+		kfree(ent);
+	}
+	spin_unlock_irqrestore(&esp->host->host_lock, flags);
 }
 EXPORT_SYMBOL(scsi_esp_unregister);
 
