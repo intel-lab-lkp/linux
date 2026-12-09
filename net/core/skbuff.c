@@ -3340,6 +3340,41 @@ static int sendmsg_unlocked(struct sock *sk, struct msghdr *msg)
 	return sock_sendmsg(sock, msg);
 }
 
+static bool skb_send_sock_readable(const struct sk_buff *skb, int offset,
+				   int len)
+{
+	const struct sk_buff *head = skb;
+
+	if (likely(skb_frags_readable(skb)))
+		return true;
+
+	while (len > 0) {
+		int headlen = skb_headlen(skb);
+		int pagelen = skb_pagelen(skb);
+
+		if (offset < pagelen) {
+			int slen = min(len, pagelen - offset);
+
+			if (offset + slen > headlen &&
+			    unlikely(!skb_frags_readable(skb)))
+				return false;
+			len -= slen;
+			offset = 0;
+		} else {
+			offset -= pagelen;
+		}
+
+		if (skb == head)
+			skb = skb_shinfo(skb)->frag_list;
+		else
+			skb = skb->next;
+		if (!skb)
+			break;
+	}
+
+	return true;
+}
+
 typedef int (*sendmsg_func)(struct sock *sk, struct msghdr *msg);
 static int __skb_send_sock(struct sock *sk, struct sk_buff *skb, int offset,
 			   int len, sendmsg_func sendmsg, int flags)
@@ -3349,6 +3384,9 @@ static int __skb_send_sock(struct sock *sk, struct sk_buff *skb, int offset,
 	struct sk_buff *head = skb;
 	unsigned short fragidx;
 	int slen, ret;
+
+	if (unlikely(!skb_send_sock_readable(skb, offset, len)))
+		return -EFAULT;
 
 do_frag_list:
 
@@ -5398,6 +5436,9 @@ __skb_to_sgvec(struct sk_buff *skb, struct scatterlist *sg, int offset, int len,
 		end = start + skb_frag_size(&skb_shinfo(skb)->frags[i]);
 		if ((copy = end - offset) > 0) {
 			skb_frag_t *frag = &skb_shinfo(skb)->frags[i];
+
+			if (unlikely(!skb_frags_readable(skb)))
+				return -EFAULT;
 			if (unlikely(elt && sg_is_last(&sg[elt - 1])))
 				return -EMSGSIZE;
 
@@ -5452,8 +5493,8 @@ __skb_to_sgvec(struct sk_buff *skb, struct scatterlist *sg, int offset, int len,
  *
  *	Fill the specified scatter-gather list with mappings/pointers into a
  *	region of the buffer space attached to a socket buffer. Returns either
- *	the number of scatterlist items used, or -EMSGSIZE if the contents
- *	could not fit.
+ *	the number of scatterlist items used, -EMSGSIZE if the contents
+ *	could not fit, or -EFAULT if the range touches unreadable fragments.
  */
 int skb_to_sgvec(struct sk_buff *skb, struct scatterlist *sg, int offset, int len)
 {
