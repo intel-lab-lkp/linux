@@ -36,6 +36,8 @@ struct x509_parse_context {
 	const void	*raw_akid;		/* Raw authorityKeyId in ASN.1 */
 	const void	*akid_raw_issuer;	/* Raw directoryName in authorityKeyId */
 	unsigned	akid_raw_issuer_size;
+	const u8	*raw_old_akid;		/* Raw obsolete authorityKeyId */
+	size_t		raw_old_akid_size;
 };
 
 /*
@@ -54,6 +56,60 @@ void x509_free_certificate(struct x509_certificate *cert)
 	}
 }
 EXPORT_SYMBOL_GPL(x509_free_certificate);
+
+/*
+ * Take the keyIdentifier from the obsolete authorityKeyIdentifier extension
+ * (OID 2.5.29.1) of the X.509 v2 drafts, which some firmware vendors still
+ * use instead of the RFC 5280 one:
+ *
+ *	SEQUENCE {
+ *		keyIdentifier		[0] IMPLICIT OCTET STRING OPTIONAL,
+ *		certIssuer		[1] Name OPTIONAL,
+ *		certSerialNumber	[2] IMPLICIT INTEGER OPTIONAL
+ *	}
+ *
+ * certIssuer is a Name, not GeneralNames, so x509_akid_decoder can't parse
+ * it.  Only the keyIdentifier is used.  If the extension is malformed or has
+ * no keyIdentifier, ignore it, as we did before it was recognised.
+ */
+static int x509_note_old_akid(struct x509_parse_context *ctx)
+{
+	const u8 *v = ctx->raw_old_akid;
+	size_t vlen = ctx->raw_old_akid_size;
+	struct asymmetric_key_id *kid;
+	size_t hdr, len;
+
+	if (vlen < 2 || v[0] != (ASN1_CONS_BIT | ASN1_SEQ))
+		return 0;
+	if (v[1] < 0x80) {
+		hdr = 2;
+		len = v[1];
+	} else if (v[1] == 0x81 && vlen >= 3) {
+		hdr = 3;
+		len = v[2];
+	} else if (v[1] == 0x82 && vlen >= 4) {
+		hdr = 4;
+		len = (v[2] << 8) | v[3];
+	} else {
+		return 0;
+	}
+	if (len != vlen - hdr)
+		return 0;
+	v += hdr;
+	vlen -= hdr;
+
+	/* [0] IMPLICIT OCTET STRING, short form length */
+	if (vlen < 2 || v[0] != (ASN1_CONT << 6) ||
+	    v[1] == 0 || v[1] >= 0x80 || v[1] > vlen - 2)
+		return 0;
+
+	kid = asymmetric_key_generate_id(v + 2, v[1], "", 0);
+	if (IS_ERR(kid))
+		return PTR_ERR(kid);
+	pr_debug("obsolete authkeyid %*phN\n", kid->len, kid->data);
+	ctx->cert->sig->auth_ids[1] = kid;
+	return 0;
+}
 
 /*
  * Parse an X.509 certificate
@@ -96,6 +152,10 @@ struct x509_certificate *x509_cert_parse(const void *data, size_t datalen)
 			pr_warn("Couldn't decode AuthKeyIdentifier\n");
 			return ERR_PTR(ret);
 		}
+	} else if (ctx->raw_old_akid) {
+		ret = x509_note_old_akid(ctx);
+		if (ret < 0)
+			return ERR_PTR(ret);
 	}
 
 	cert->pub->key = kmemdup(ctx->key, ctx->key_size, GFP_KERNEL);
@@ -628,6 +688,13 @@ int x509_process_extension(void *context, size_t hdrlen,
 		/* Get hold of the CA key fingerprint */
 		ctx->raw_akid = v;
 		ctx->raw_akid_size = vlen;
+		return 0;
+	}
+
+	if (ctx->last_oid == OID_authorityKeyIdentifierObsolete) {
+		/* Only used if there is no authorityKeyIdentifier */
+		ctx->raw_old_akid = v;
+		ctx->raw_old_akid_size = vlen;
 		return 0;
 	}
 
