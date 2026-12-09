@@ -2130,6 +2130,20 @@ static int n_tty_wait_for_input(struct tty_struct *tty, struct kiocb *iocb,
 	return 1;
 }
 
+/*
+ * Is there input for a read to make a start on? @want is above 1 for a read
+ * that can't return less than that, see n_tty_read().
+ */
+static bool n_tty_read_ready(const struct tty_struct *tty, size_t want)
+{
+	const struct n_tty_data *ldata = tty->disc_data;
+
+	if (want > 1 && !ldata->icanon)
+		return ldata->commit_head - ldata->read_tail >= want;
+
+	return input_available_p(tty, 0);
+}
+
 /**
  * n_tty_read		-	read function for tty
  * @tty: tty device
@@ -2165,6 +2179,7 @@ static ssize_t n_tty_read(struct tty_struct *tty, struct kiocb *iocb,
 	long timeout;
 	bool packet;
 	size_t old_tail;
+	size_t want = 1;
 
 	retval = job_control(tty, iocb);
 	if (retval < 0)
@@ -2173,7 +2188,7 @@ static ssize_t n_tty_read(struct tty_struct *tty, struct kiocb *iocb,
 	/*
 	 *	Internal serialization of reads.
 	 */
-	if (iocb->ki_filp->f_flags & O_NONBLOCK) {
+	if (tty_io_nonblock(tty, iocb)) {
 		if (!mutex_trylock(&ldata->atomic_read_lock))
 			return -EAGAIN;
 	} else {
@@ -2196,6 +2211,17 @@ static ssize_t n_tty_read(struct tty_struct *tty, struct kiocb *iocb,
 	}
 
 	packet = tty->ctrl.packet;
+
+	/*
+	 * IOCB_NOWAIT on a blocking file is an attempt at a blocking read.
+	 * Unlike O_NONBLOCK, it can't return less than VMIN when there's no
+	 * timer. Don't start on the input before all of it is there, which is
+	 * when n_tty_poll() reports it too.
+	 */
+	if ((iocb->ki_flags & IOCB_NOWAIT) &&
+	    !(iocb->ki_filp->f_flags & O_NONBLOCK) && minimum > 1 && !time)
+		want = min_t(size_t, minimum, count - packet);
+
 	old_tail = ldata->read_tail;
 
 	add_wait_queue(&tty->read_wait, &wait);
@@ -2237,7 +2263,7 @@ static ssize_t n_tty_read(struct tty_struct *tty, struct kiocb *iocb,
 			break;
 		}
 
-		if (!input_available_p(tty, 0)) {
+		if (!n_tty_read_ready(tty, want)) {
 			/*
 			 * The input was flushed while termios_rwsem was
 			 * dropped for the copy above. Don't wait for more if
@@ -2248,9 +2274,17 @@ static ssize_t n_tty_read(struct tty_struct *tty, struct kiocb *iocb,
 			up_read(&tty->termios_rwsem);
 			tty_buffer_flush_work(tty->port);
 			down_read(&tty->termios_rwsem);
-			if (!input_available_p(tty, 0)) {
+			if (!n_tty_read_ready(tty, want)) {
 				int ret = n_tty_wait_for_input(tty, iocb, &wait,
 							       &timeout);
+				/*
+				 * Nothing more is coming, don't hold out for
+				 * VMIN. Return what's there, if anything.
+				 */
+				if (ret <= 0 && ret != -EAGAIN && want > 1) {
+					want = 1;
+					continue;
+				}
 				if (ret <= 0) {
 					retval = ret;
 					break;
@@ -2258,6 +2292,7 @@ static ssize_t n_tty_read(struct tty_struct *tty, struct kiocb *iocb,
 				continue;
 			}
 		}
+		want = 1;
 
 		if (ldata->icanon && !L_EXTPROC(tty)) {
 			if (canon_copy_from_read_buf(tty, &kb, &nr)) {
@@ -2304,6 +2339,14 @@ static ssize_t n_tty_read(struct tty_struct *tty, struct kiocb *iocb,
 
 	remove_wait_queue(&tty->read_wait, &wait);
 	mutex_unlock(&ldata->atomic_read_lock);
+
+	/*
+	 * A nonblocking reader that didn't get atomic_read_lock isn't told
+	 * about input that was already there. Let it know if some is left.
+	 */
+	if (waitqueue_active(&tty->read_wait) && input_available_p(tty, 1))
+		wake_up_interruptible_poll(&tty->read_wait,
+					   EPOLLIN | EPOLLRDNORM);
 
 	if (kb != kbuf) {
 		size_t n = kb - kbuf, c;
