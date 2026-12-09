@@ -2,6 +2,7 @@
 #include <linux/kernel.h>
 #include <linux/types.h>
 #include <linux/init.h>
+#include <linux/kexec_handover.h>
 #include <linux/memblock.h>
 #include <linux/seq_file.h>
 
@@ -113,6 +114,15 @@ void __init early_memtest(phys_addr_t start, phys_addr_t end)
 
 	if (!memtest_pattern)
 		return;
+
+	/*
+	 * Memory that the previous kernel preserved is not reserved in memblock
+	 * until kho_memory_init(), so it is still in the free ranges here.
+	 */
+	if (is_kho_boot()) {
+		pr_warn("early_memtest: skipped on a KHO boot\n");
+		return;
+	}
 
 	pr_info("early_memtest: # of tests: %u\n", memtest_pattern);
 	for (i = memtest_pattern-1; i < UINT_MAX; --i) {

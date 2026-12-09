@@ -4054,6 +4054,9 @@ Kernel parameters
 			fills the memory with this pattern, validates
 			memory contents and reserves bad memory
 			regions that are detected.
+			Memtest is skipped after a KHO kexec, because
+			it would overwrite the memory that the previous
+			kernel preserved.
 
 	mem_encrypt=	[X86-64] AMD Secure Memory Encryption (SME) control
 			Valid arguments: on, off
