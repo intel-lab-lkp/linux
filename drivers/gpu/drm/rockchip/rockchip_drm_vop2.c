@@ -1772,7 +1772,7 @@ static void vop2_post_config(struct drm_crtc *crtc, bool force,
 	val = vact_st << 16;
 	val |= vact_end;
 	vop2_vp_write(vp, RK3568_VP_POST_DSP_VACT_INFO, val);
-	val = scl_cal_scale2(vdisplay, vsize) << 16;
+	val = (u32)scl_cal_scale2(vdisplay, vsize) << 16;
 	val |= scl_cal_scale2(hdisplay, hsize);
 	vop2_vp_write(vp, RK3568_VP_POST_SCL_FACTOR_YRGB, val);
 
