@@ -985,6 +985,105 @@ static long madvise_dontneed_free(struct madvise_behavior *madv_behavior)
 		return -EINVAL;
 }
 
+/*
+ * madvise_unfree_folio() - Mark an anonymous folio dirty so reclaim keeps it.
+ * @folio: The folio
+ *
+ * Note: MADV_FREE may still have the folio in a per-CPU batch, so it is
+ * marked even if it is not lazyfree yet.
+ */
+static void madvise_unfree_folio(struct folio *folio)
+{
+	if (!folio_test_anon(folio))
+		return;
+
+	if (!folio_test_dirty(folio))
+		folio_mark_dirty(folio);
+}
+
+/*
+ * madvise_unfree_pmd_entry() - Mark the folios mapped by a pmd dirty.
+ * @pmd: The pmd
+ * @addr: The start address
+ * @end: The end address
+ * @walk: The page walk state
+ *
+ * Return: 0
+ */
+static int madvise_unfree_pmd_entry(pmd_t *pmd, unsigned long addr,
+		unsigned long end, struct mm_walk *walk)
+{
+	struct vm_area_struct *vma = walk->vma;
+	pte_t *start_pte, *pte;
+	struct folio *folio;
+	spinlock_t *ptl;
+
+	ptl = pmd_trans_huge_lock(pmd, vma);
+	if (ptl) {
+		pmd_t pmdval = pmdp_get(pmd);
+
+		/* A huge page is kept or freed as a whole */
+		if (pmd_present(pmdval)) {
+			folio = vm_normal_folio_pmd(vma, addr, pmdval);
+			if (folio)
+				madvise_unfree_folio(folio);
+		}
+		spin_unlock(ptl);
+		return 0;
+	}
+
+	start_pte = pte = pte_offset_map_lock(walk->mm, pmd, addr, &ptl);
+	if (!start_pte) {
+		/* Raced with a collapse or zap, retry */
+		walk->action = ACTION_AGAIN;
+		return 0;
+	}
+
+	for (; addr != end; pte++, addr += PAGE_SIZE) {
+		pte_t ptent = ptep_get(pte);
+
+		/* Nothing to keep */
+		if (!pte_present(ptent))
+			continue;
+
+		folio = vm_normal_folio(vma, addr, ptent);
+		if (folio)
+			madvise_unfree_folio(folio);
+	}
+
+	pte_unmap_unlock(start_pte, ptl);
+	cond_resched();
+
+	return 0;
+}
+
+/*
+ * madvise_unfree() - Keep what is left of a range after MADV_FREE.
+ * @madv_behavior: The madvise state
+ *
+ * Return: 0 on success, -EINVAL if the vma is not anonymous or is droppable.
+ */
+static long madvise_unfree(struct madvise_behavior *madv_behavior)
+{
+	struct vm_area_struct *vma = madv_behavior->vma;
+	struct madvise_behavior_range *range = &madv_behavior->range;
+	const struct mm_walk_ops walk_ops = {
+		.pmd_entry = madvise_unfree_pmd_entry,
+		.walk_lock = get_walk_lock(madv_behavior->lock_mode),
+	};
+
+	/* Anonymous memory only, the same as MADV_FREE */
+	if (!vma_is_anonymous(vma))
+		return -EINVAL;
+
+	/* Droppable folios are freed even when dirty */
+	if (vma_test_single_mask(vma, VMA_DROPPABLE))
+		return -EINVAL;
+
+	return walk_page_range_vma(vma, range->start, range->end, &walk_ops,
+				   NULL);
+}
+
 static long madvise_populate(struct madvise_behavior *madv_behavior)
 {
 	struct mm_struct *mm = madv_behavior->mm;
@@ -1398,6 +1497,8 @@ static int madvise_vma_behavior(struct madvise_behavior *madv_behavior)
 	case MADV_DONTNEED:
 	case MADV_DONTNEED_LOCKED:
 		return madvise_dontneed_free(madv_behavior);
+	case MADV_UNFREE:
+		return madvise_unfree(madv_behavior);
 	case MADV_COLLAPSE:
 		return madvise_collapse(vma, range->start, range->end,
 			&madv_behavior->lock_dropped);
@@ -1573,6 +1674,7 @@ madvise_behavior_valid(int behavior)
 	case MADV_DONTNEED:
 	case MADV_DONTNEED_LOCKED:
 	case MADV_FREE:
+	case MADV_UNFREE:
 	case MADV_COLD:
 	case MADV_PAGEOUT:
 	case MADV_POPULATE_READ:
@@ -1803,6 +1905,7 @@ static enum madvise_lock_mode get_lock_mode(struct madvise_behavior *madv_behavi
 	case MADV_DONTNEED:
 	case MADV_DONTNEED_LOCKED:
 	case MADV_FREE:
+	case MADV_UNFREE:
 		return MADVISE_VMA_READ_LOCK;
 	default:
 		return MADVISE_MMAP_WRITE_LOCK;
@@ -1979,6 +2082,8 @@ static int madvise_do_behavior(unsigned long start, size_t len_in,
  *		so the kernel can free resources associated with it.
  *  MADV_FREE - the application marks pages in the given range as lazy free,
  *		where actual purges are postponed until memory pressure happens.
+ *  MADV_UNFREE - undo MADV_FREE for the pages in the given range that have
+ *		not been purged yet. Purged pages are not restored.
  *  MADV_REMOVE - the application wants to free up the given range of
  *		pages and associated backing store.
  *  MADV_DONTFORK - omit this area from child's address space when forking:
