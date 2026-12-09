@@ -13,6 +13,7 @@
 #include <linux/of_graph.h>
 #include <linux/mfd/syscon.h>
 #include <linux/media-bus-format.h>
+#include <linux/pm_runtime.h>
 #include <linux/regmap.h>
 #include <linux/slab.h>
 
@@ -38,6 +39,8 @@ struct tidss_oldi {
 
 	struct clk *serial;
 	struct regmap *io_ctrl;
+
+	struct device *companion_dev;
 };
 
 struct oldi_bus_format {
@@ -247,6 +250,8 @@ static void tidss_oldi_atomic_pre_enable(struct drm_bridge *bridge,
 	if (oldi->link_type == OLDI_MODE_SECONDARY_CLONE_SINGLE_LINK)
 		return;
 
+	WARN_ON(pm_runtime_get_sync(oldi->dev) < 0);
+
 	connector = drm_atomic_get_new_connector_for_encoder(state,
 							     bridge->encoder);
 	if (WARN_ON(!connector))
@@ -292,6 +297,8 @@ static void tidss_oldi_atomic_post_disable(struct drm_bridge *bridge,
 
 	/* Clear OLDI Config */
 	tidss_disable_oldi(oldi->tidss, oldi->parent_vp);
+
+	pm_runtime_put(oldi->dev);
 }
 
 #define MAX_INPUT_SEL_FORMATS	1
@@ -491,6 +498,47 @@ static const struct component_ops tidss_oldi_component_ops = {
 	.unbind = tidss_oldi_component_unbind,
 };
 
+static void tidss_oldi_unlink_companion(void *data)
+{
+	struct tidss_oldi *oldi = data;
+
+	device_link_remove(oldi->dev, oldi->companion_dev);
+	put_device(oldi->companion_dev);
+}
+
+/*
+ * Add a device link from the primary OLDI TX of a dual link to its
+ * companion, so that the runtime PM of the primary also resumes the
+ * companion.
+ */
+static int tidss_oldi_link_companion(struct tidss_oldi *oldi)
+{
+	struct device *dev = oldi->dev;
+	struct device *companion_dev;
+
+	struct device_node *companion __free(device_node) =
+		of_parse_phandle(dev->of_node, "ti,companion-oldi", 0);
+	companion_dev = device_find_child(dev->parent, companion,
+					  device_match_of_node);
+
+	if (!companion_dev)
+		return dev_err_probe(dev, -EINVAL,
+				     "OLDI%u: Companion OLDI not found.\n",
+				     oldi->oldi_instance);
+
+	if (!device_link_add(dev, companion_dev,
+			     DL_FLAG_STATELESS | DL_FLAG_PM_RUNTIME)) {
+		put_device(companion_dev);
+		return dev_err_probe(dev, -EINVAL,
+				     "OLDI%u: Failed to link the companion OLDI.\n",
+				     oldi->oldi_instance);
+	}
+
+	oldi->companion_dev = companion_dev;
+
+	return devm_add_action_or_reset(dev, tidss_oldi_unlink_companion, oldi);
+}
+
 static int tidss_oldi_probe(struct auxiliary_device *auxdev,
 			    const struct auxiliary_device_id *id)
 {
@@ -508,6 +556,10 @@ static int tidss_oldi_probe(struct auxiliary_device *auxdev,
 		return ret;
 
 	ret = of_property_read_u32(oldi_tx, "reg", &oldi_instance);
+	if (ret)
+		return ret;
+
+	ret = devm_pm_runtime_enable(dev);
 	if (ret)
 		return ret;
 
@@ -584,6 +636,12 @@ static int tidss_oldi_probe(struct auxiliary_device *auxdev,
 	oldi->companion_instance = companion_instance;
 	oldi->link_type = link_type;
 	oldi->dev = dev;
+
+	if (link_type == OLDI_MODE_DUAL_LINK) {
+		ret = tidss_oldi_link_companion(oldi);
+		if (ret)
+			return ret;
+	}
 
 	/*
 	 * Only the primary OLDI needs to reference the io-ctrl system
@@ -754,16 +812,31 @@ int tidss_oldi_create_devices(struct device *tidss_dev)
 	if (!oldi_parent)
 		return 0;
 
-	for_each_available_child_of_node_scoped(oldi_parent, child) {
-		ret = get_parent_dss_vp(child, NULL);
-		if (ret == -ENODEV)
-			continue;
-		if (ret)
-			return ret;
+	/*
+	 * Create the devices of the secondary OLDI TXes first. The probe of
+	 * a primary OLDI TX then finds the device of its companion.
+	 */
+	for (int pass = 0; pass < 2; pass++) {
+		bool create_secondaries = pass == 0;
 
-		ret = tidss_oldi_create_device(tidss_dev, child);
-		if (ret)
-			return ret;
+		for_each_available_child_of_node_scoped(oldi_parent, child) {
+			bool secondary;
+
+			ret = get_parent_dss_vp(child, NULL);
+			if (ret == -ENODEV)
+				continue;
+			if (ret)
+				return ret;
+
+			secondary = of_property_read_bool(child,
+							  "ti,secondary-oldi");
+			if (secondary != create_secondaries)
+				continue;
+
+			ret = tidss_oldi_create_device(tidss_dev, child);
+			if (ret)
+				return ret;
+		}
 	}
 
 	return 0;
