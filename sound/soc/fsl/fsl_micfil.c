@@ -1364,6 +1364,11 @@ static irqreturn_t micfil_isr(int irq, void *devid)
 	u32 ctrl1_reg;
 	bool dma_enabled;
 	int i;
+	int pm_ret;
+
+	pm_ret = pm_runtime_get_if_active(&pdev->dev);
+	if (!pm_ret)
+		return IRQ_NONE;
 
 	regmap_read(micfil->regmap, REG_MICFIL_STAT, &stat_reg);
 	regmap_read(micfil->regmap, REG_MICFIL_CTRL1, &ctrl1_reg);
@@ -1398,6 +1403,9 @@ static irqreturn_t micfil_isr(int irq, void *devid)
 				i);
 	}
 
+	if (pm_ret > 0)
+		pm_runtime_put(&pdev->dev);
+
 	return IRQ_HANDLED;
 }
 
@@ -1408,6 +1416,11 @@ static irqreturn_t micfil_err_isr(int irq, void *devid)
 	u32 fifo_stat_reg;
 	u32 out_stat_reg;
 	u32 stat_reg;
+	int pm_ret;
+
+	pm_ret = pm_runtime_get_if_active(&pdev->dev);
+	if (!pm_ret)
+		return IRQ_NONE;
 
 	regmap_read(micfil->regmap, REG_MICFIL_STAT, &stat_reg);
 
@@ -1430,6 +1443,9 @@ static irqreturn_t micfil_err_isr(int irq, void *devid)
 	regmap_read(micfil->regmap, REG_MICFIL_OUT_STAT, &out_stat_reg);
 	regmap_write_bits(micfil->regmap, REG_MICFIL_OUT_STAT,
 			  out_stat_reg, out_stat_reg);
+
+	if (pm_ret > 0)
+		pm_runtime_put(&pdev->dev);
 
 	return IRQ_HANDLED;
 }
@@ -1460,6 +1476,11 @@ static irqreturn_t hwvad_isr(int irq, void *devid)
 	struct device *dev = &micfil->pdev->dev;
 	u32 vad0_reg;
 	int ret;
+	int pm_ret;
+
+	pm_ret = pm_runtime_get_if_active(dev);
+	if (!pm_ret)
+		return IRQ_NONE;
 
 	regmap_read(micfil->regmap, REG_MICFIL_VAD0_STAT, &vad0_reg);
 
@@ -1482,6 +1503,9 @@ static irqreturn_t hwvad_isr(int irq, void *devid)
 	if (ret)
 		dev_err(dev, "Failed to disable hwvad\n");
 
+	if (pm_ret > 0)
+		pm_runtime_put(dev);
+
 	return IRQ_WAKE_THREAD;
 }
 
@@ -1490,11 +1514,19 @@ static irqreturn_t hwvad_err_isr(int irq, void *devid)
 	struct fsl_micfil *micfil = (struct fsl_micfil *)devid;
 	struct device *dev = &micfil->pdev->dev;
 	u32 vad0_reg;
+	int pm_ret;
+
+	pm_ret = pm_runtime_get_if_active(dev);
+	if (!pm_ret)
+		return IRQ_NONE;
 
 	regmap_read(micfil->regmap, REG_MICFIL_VAD0_STAT, &vad0_reg);
 
 	if (vad0_reg & MICFIL_VAD0_STAT_INSATF)
 		dev_dbg(dev, "voice activity input overflow/underflow detected\n");
+
+	if (pm_ret > 0)
+		pm_runtime_put(dev);
 
 	return IRQ_HANDLED;
 }
