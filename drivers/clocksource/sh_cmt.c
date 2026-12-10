@@ -1139,14 +1139,16 @@ static int sh_cmt_probe(struct platform_device *pdev)
 	}
 
 	cmt = kzalloc_obj(*cmt);
-	if (cmt == NULL)
-		return -ENOMEM;
+	if (!cmt) {
+		ret = -ENOMEM;
+		goto err_pm_disable;
+	}
 
 	ret = sh_cmt_setup(cmt, pdev);
 	if (ret) {
 		kfree(cmt);
 		pm_runtime_idle(&pdev->dev);
-		return ret;
+		goto err_pm_disable;
 	}
 	if (is_sh_early_platform_device(pdev))
 		return 0;
@@ -1156,6 +1158,11 @@ static int sh_cmt_probe(struct platform_device *pdev)
 		pm_runtime_irq_safe(&pdev->dev);
 
 	return 0;
+
+err_pm_disable:
+	if (!is_sh_early_platform_device(pdev))
+		pm_runtime_disable(&pdev->dev);
+	return ret;
 }
 
 static struct platform_driver sh_cmt_device_driver = {
