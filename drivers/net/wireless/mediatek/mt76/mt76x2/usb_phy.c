@@ -47,9 +47,15 @@ void mt76x2u_phy_calibrate(struct work_struct *work)
 
 	mutex_lock(&dev->mt76.mutex);
 
-	mt76x2u_phy_channel_calibrate(dev, false);
-	mt76x2_phy_tssi_compensate(dev);
-	mt76x2_phy_update_channel_gain(dev);
+	/* Don't calibrate the channel being scanned: it is left again
+	 * shortly, and the calibration stops the MAC for over a second.
+	 * mt76x02_sw_scan_complete() queues this work again.
+	 */
+	if (!test_bit(MT76_SCANNING, &dev->mphy.state)) {
+		mt76x2u_phy_channel_calibrate(dev, false);
+		mt76x2_phy_tssi_compensate(dev);
+		mt76x2_phy_update_channel_gain(dev);
+	}
 
 	mutex_unlock(&dev->mt76.mutex);
 
