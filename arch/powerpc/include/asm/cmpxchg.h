@@ -6,6 +6,7 @@
 #include <linux/compiler.h>
 #include <asm/synch.h>
 #include <linux/bug.h>
+#include <linux/types.h>
 
 #ifdef __BIG_ENDIAN
 #define BITOFF_CAL(size, off)	((sizeof(u32) - size - off) * BITS_PER_BYTE)
@@ -615,6 +616,83 @@ __cmpxchg_u64_acquire(u64 *p, unsigned long old, unsigned long new)
 
 	return prev;
 }
+#endif
+
+#ifdef CONFIG_HAVE_CMPXCHG_DOUBLE
+
+union __u128_halves {
+	u128 full;
+	struct {
+		u64 low, high;
+	};
+};
+
+#define __CMPXCHG128(name, entry_mb, exit_mb)			\
+static __always_inline u128					\
+__cmpxchg_u128##name(volatile u128 *p, u128 old, u128 new)	\
+{								\
+	/*							\
+	 * lqarx/stqcx. require a consecutive even/odd register \
+	 * pair for the operand, where the most and least	\
+	 * significant 64-bits are in the even and odd		\
+	 * registers respectively (Big-endian register layout). \
+	 * PTI mode attribute gets us a register pair that	\
+	 * meets these conditions. The field names in the below	\
+	 * union refer to the register pair view, not memory	\
+	 * order.						\
+	 */							\
+	union {							\
+		u128 full __mode(PTI);				\
+		struct {					\
+			u64 high, low;				\
+		};						\
+	} tmp, ret;						\
+								\
+	__asm__ __volatile__ (					\
+	entry_mb						\
+"1:     lqarx   %[ret],0,%[ptr]\n"				\
+"       xor     %L[tmp],%L[ret],%[old]\n"			\
+"       xor     %[tmp],%[ret],%L[old]\n"			\
+"       or.     %[tmp],%[tmp],%L[tmp]\n"			\
+"       bne-    2f\n"						\
+"       mr      %L[tmp],%[new]\n"				\
+"       mr      %[tmp],%L[new]\n"				\
+"       stqcx.  %[tmp],0,%[ptr]\n"				\
+"       bne-    1b\n"						\
+	exit_mb							\
+"2:\n"								\
+	: [ret] "=&r" (ret.full),                               \
+	  [tmp] "=&r" (tmp.full), "+m" (*p)                     \
+	: [ptr] "r" (p),					\
+	  [old] "r" (old),					\
+	  [new] "r" (new)					\
+	: "cc", "memory");					\
+								\
+	union __u128_halves retval = {				\
+		.low  = ret.low,				\
+		.high = ret.high				\
+	};							\
+	return retval.full;					\
+}
+
+__CMPXCHG128(, PPC_ATOMIC_ENTRY_BARRIER, PPC_ATOMIC_EXIT_BARRIER)
+__CMPXCHG128(_local, ,)
+
+#undef __CMPXCHG128
+
+#define system_has_cmpxchg128() 1
+
+#define arch_cmpxchg128(ptr, o, n)				\
+({								\
+	BUILD_BUG_ON(sizeof(*(ptr)) != 16);			\
+	__cmpxchg_u128((ptr), (o), (n));			\
+})
+
+#define arch_cmpxchg128_local(ptr, o, n)			\
+({								\
+	BUILD_BUG_ON(sizeof(*(ptr)) != 16);			\
+	__cmpxchg_u128_local((ptr), (o), (n));			\
+})
 #endif
 
 static __always_inline unsigned long
