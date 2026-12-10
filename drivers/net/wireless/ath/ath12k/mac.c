@@ -15148,6 +15148,32 @@ static int ath12k_mac_setup_register(struct ath12k *ar,
 	return 0;
 }
 
+/* A band can be left without a usable channel, as when the device's
+ * ieee80211-freq-limit excludes it. Channels that are disabled at
+ * registration stay disabled, so do not register such a band.
+ */
+static void ath12k_mac_drop_unusable_bands(struct wiphy *wiphy)
+{
+	struct ieee80211_supported_band *sband;
+	enum nl80211_band band;
+	int i;
+
+	for (band = 0; band < NUM_NL80211_BANDS; band++) {
+		sband = wiphy->bands[band];
+		if (!sband)
+			continue;
+
+		for (i = 0; i < sband->n_channels; i++) {
+			if (!(sband->channels[i].flags &
+			      IEEE80211_CHAN_DISABLED))
+				break;
+		}
+
+		if (i == sband->n_channels)
+			wiphy->bands[band] = NULL;
+	}
+}
+
 static int ath12k_mac_hw_register(struct ath12k_hw *ah)
 {
 	struct ieee80211_hw *hw = ah->hw;
@@ -15221,6 +15247,8 @@ static int ath12k_mac_hw_register(struct ath12k_hw *ah)
 
 		mbssid_max_interfaces += TARGET_NUM_VDEVS(ar->ab);
 	}
+
+	ath12k_mac_drop_unusable_bands(wiphy);
 
 	wiphy->available_antennas_rx = antennas_rx;
 	wiphy->available_antennas_tx = antennas_tx;
