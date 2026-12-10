@@ -684,12 +684,6 @@ static int kvm_handle_rdwr_fault(struct kvm_vcpu *vcpu, bool write, int ecode)
 		if (write) {
 			er = kvm_emu_mmio_write(vcpu, inst);
 		} else {
-			/* A code fetch fault doesn't count as an MMIO */
-			if (kvm_is_ifetch_fault(&vcpu->arch)) {
-				kvm_queue_exception(vcpu, EXCCODE_ADE, EXSUBCODE_ADEF);
-				return RESUME_GUEST;
-			}
-
 			er = kvm_emu_mmio_read(vcpu, inst);
 		}
 	}
