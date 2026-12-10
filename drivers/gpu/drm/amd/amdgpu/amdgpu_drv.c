@@ -2498,6 +2498,10 @@ static int amdgpu_pci_probe(struct pci_dev *pdev,
 	if (ret)
 		goto err_pci;
 
+	drm_dev_set_dev_type(ddev, (adev->flags & AMD_IS_APU) ?
+				     DRM_DEV_TYPE_INTEGRATED :
+				     DRM_DEV_TYPE_DISCRETE);
+
 retry_init:
 	ret = drm_dev_register(ddev, flags);
 	if (ret == -EAGAIN && ++retry <= 3) {
