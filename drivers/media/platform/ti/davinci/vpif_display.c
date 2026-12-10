@@ -1073,37 +1073,20 @@ static const struct v4l2_file_operations vpif_fops = {
 };
 
 /*Configure the channels, buffer sizei, request irq */
-static int initialize_vpif(void)
+static int initialize_vpif(struct device *dev)
 {
-	int free_channel_objects_index;
-	int err, i, j;
+	int i;
 
 	/* Allocate memory for six channel objects */
 	for (i = 0; i < VPIF_DISPLAY_MAX_DEVICES; i++) {
 		vpif_obj.dev[i] =
-		    kzalloc_obj(struct channel_obj);
+			devm_kzalloc_obj(dev, struct channel_obj);
 		/* If memory allocation fails, return error */
-		if (!vpif_obj.dev[i]) {
-			free_channel_objects_index = i;
-			err = -ENOMEM;
-			goto vpif_init_free_channel_objects;
-		}
+		if (!vpif_obj.dev[i])
+			return -ENOMEM;
 	}
 
 	return 0;
-
-vpif_init_free_channel_objects:
-	for (j = 0; j < free_channel_objects_index; j++)
-		kfree(vpif_obj.dev[j]);
-	return err;
-}
-
-static void free_vpif_objs(void)
-{
-	int i;
-
-	for (i = 0; i < VPIF_DISPLAY_MAX_DEVICES; i++)
-		kfree(vpif_obj.dev[i]);
 }
 
 static int vpif_probe_complete(void)
@@ -1220,7 +1203,7 @@ static int vpif_probe(struct platform_device *pdev)
 	}
 
 	vpif_dev = &pdev->dev;
-	err = initialize_vpif();
+	err = initialize_vpif(vpif_dev);
 
 	if (err) {
 		v4l2_err(vpif_dev->driver, "Error initializing vpif\n");
@@ -1230,7 +1213,7 @@ static int vpif_probe(struct platform_device *pdev)
 	err = v4l2_device_register(vpif_dev, &vpif_obj.v4l2_dev);
 	if (err) {
 		v4l2_err(vpif_dev->driver, "Error registering v4l2 device\n");
-		goto vpif_free;
+		return err;
 	}
 
 	do {
@@ -1290,8 +1273,6 @@ probe_subdev_out:
 	kfree(vpif_obj.sd);
 vpif_unregister:
 	v4l2_device_unregister(&vpif_obj.v4l2_dev);
-vpif_free:
-	free_vpif_objs();
 
 	return err;
 }
@@ -1314,7 +1295,6 @@ static void vpif_remove(struct platform_device *device)
 		/* Unregister video device */
 		video_unregister_device(&ch->video_dev);
 	}
-	free_vpif_objs();
 }
 
 #ifdef CONFIG_PM_SLEEP
