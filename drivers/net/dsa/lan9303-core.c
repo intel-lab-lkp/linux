@@ -903,9 +903,15 @@ static int lan9303_check_device(struct lan9303 *chip)
 		return ret;
 	}
 
-	if (((reg >> 16) != LAN9303_CHIP_ID) &&
-	    ((reg >> 16) != LAN9354_CHIP_ID) &&
-	    ((reg >> 16) != LAX9303_CHIP_ID)) {
+	switch (reg >> 16) {
+	case LAX9303_CHIP_ID:
+	case LAN9303_CHIP_ID:
+		chip->kind = LAN9303_KIND_9303;
+		break;
+	case LAN9354_CHIP_ID:
+		chip->kind = LAN9303_KIND_9354;
+		break;
+	default:
 		dev_err(chip->dev, "unexpected device found: LAN%4.4X\n",
 			reg >> 16);
 		return -ENODEV;
@@ -1455,6 +1461,7 @@ int lan9303_probe(struct lan9303 *chip, struct device_node *np)
 
 	mutex_init(&chip->indirect_mutex);
 	mutex_init(&chip->alr_mutex);
+	mutex_init(&chip->led_mutex);
 
 	ret = lan9303_probe_reset_gpio(chip, np);
 	if (ret)
@@ -1484,6 +1491,12 @@ int lan9303_probe(struct lan9303 *chip, struct device_node *np)
 		dev_dbg(chip->dev, "Failed to register switch: %d\n", ret);
 		return ret;
 	}
+
+#ifdef CONFIG_NET_DSA_SMSC_LAN9303_LEDS
+	ret = lan9303_leds_setup(chip);
+	if (ret)
+		dev_err(chip->dev, "failed to setup LEDs: %d\n", ret);
+#endif
 
 	return 0;
 }

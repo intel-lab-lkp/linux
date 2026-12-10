@@ -1,7 +1,20 @@
 /* Included by drivers/net/dsa/lan9303.h and net/dsa/tag_lan9303.c */
+#include <linux/leds.h>
 #include <linux/if_ether.h>
 
+#define LAN9303_NAME "lan9303"
+#define LAN9303_NBR_PORTS 2
+#define LAN9303_NBR_LEDS 6
+
 struct lan9303;
+struct lan9303_led;
+struct lan9303_led_variant;
+
+enum lan9303_chip_kind {
+	LAN9303_KIND_UNKNOWN,
+	LAN9303_KIND_9303,
+	LAN9303_KIND_9354,
+};
 
 struct lan9303_phy_ops {
 	/* PHY 1 and 2 access*/
@@ -27,8 +40,13 @@ struct lan9303 {
 	struct dsa_switch *ds;
 	struct mutex indirect_mutex; /* protect indexed register access */
 	struct mutex alr_mutex; /* protect ALR access */
+	struct mutex led_mutex; /* protect LED_FUN and LED state */
 	const struct lan9303_phy_ops *ops;
 	bool is_bridged; /* true if port 1 and 2 are bridged */
+
+	enum lan9303_chip_kind kind;
+	const struct lan9303_led_variant *led_variant;
+	struct lan9303_led *leds[LAN9303_NBR_LEDS];
 
 	/* remember LAN9303_SWE_PORT_STATE while not bridged */
 	u32 swe_port_state;
