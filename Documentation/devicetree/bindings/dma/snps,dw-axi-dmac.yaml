@@ -41,6 +41,7 @@ properties:
     oneOf:
       - enum:
           - snps,axi-dma-1.01a
+          - snps,axi-dma-2.03a
           - intel,kmb-axi-dma
           - starfive,jh7110-axi-dma
           - starfive,jh8100-axi-dma
