@@ -234,6 +234,7 @@ struct dwc_adv_i2c_dev {
 	struct i2c_timings timings;
 	bool hs_loading_400pf;
 	u32 sda_hold_time;
+	unsigned int clk_khz;
 
 	u32 ctrlr_cfg;
 	u32 ss_hcnt;
@@ -263,6 +264,7 @@ struct dwc_adv_i2c_dev {
 struct dwc_adv_i2c_match_data {
 	u32 tx_fifo_depth;
 	u32 rx_fifo_depth;
+	unsigned int clk_khz;
 };
 
 static const struct dwc_adv_i2c_match_data tda54_i2c_match_data = {
@@ -397,7 +399,7 @@ static u32 dwc_adv_i2c_scl_lcnt(u32 ic_clk, u32 tlow, u32 tf, int offset)
 static void dwc_adv_i2c_set_timings(struct dwc_adv_i2c_dev *dev)
 {
 	struct i2c_timings *t = &dev->timings;
-	u32 ic_clk = clk_get_rate(dev->clk) / 1000;
+	u32 ic_clk = dev->clk_khz;
 	u32 sda_falling_time = t->sda_fall_ns ?: 300;
 	u32 scl_falling_time = t->scl_fall_ns ?: 300;
 	u32 t_high, t_low;
@@ -1275,11 +1277,11 @@ static int dwc_adv_i2c_probe(struct platform_device *pdev)
 
 	dwc_adv_i2c_configure_controller(dev);
 
-	dev->pclk = devm_clk_get_enabled(device, "pclk");
+	dev->pclk = devm_clk_get_optional_enabled(device, "pclk");
 	if (IS_ERR(dev->pclk))
 		return dev_err_probe(device, PTR_ERR(dev->pclk), "failed to get pclk\n");
 
-	dev->clk = devm_clk_get_enabled(device, "ref");
+	dev->clk = devm_clk_get_optional_enabled(device, "ref");
 	if (IS_ERR(dev->clk))
 		return dev_err_probe(device, PTR_ERR(dev->clk), "failed to get ref clock\n");
 
@@ -1287,10 +1289,30 @@ static int dwc_adv_i2c_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	if (dev->timings.sda_hold_ns)
+	/*
+	 * If we have a clock rate from match data and a controllable
+	 * clock assume there's a reason for that and try to set the
+	 * rate.
+	 */
+	if (dev->clk && match_data->clk_khz) {
+		ret = clk_set_rate(dev->clk, match_data->clk_khz * 1000);
+		if (ret != 0)
+			dev_warn(device, "Failed to set clock to %ukHz: %d\n",
+				 match_data->clk_khz, ret);
+	}
+
+	if (dev->clk)
+		dev->clk_khz = clk_get_rate(dev->clk) / 1000;
+	else
+		dev->clk_khz = match_data->clk_khz;
+	if (!dev->clk_khz)
+		return dev_err_probe(device, -EINVAL, "unknown reference clock rate\n");
+
+	if (dev->timings.sda_hold_ns) {
 		dev->sda_hold_time =
-			DIV_S64_ROUND_CLOSEST((s64)clk_get_rate(dev->clk) / 1000 *
+			DIV_S64_ROUND_CLOSEST((s64)dev->clk_khz *
 					      dev->timings.sda_hold_ns, MICRO);
+	}
 
 	dwc_adv_i2c_set_timings(dev);
 
