@@ -2670,7 +2670,11 @@ int ntfs_set_label(struct ntfs_sb_info *sbi, u8 *label, int len)
 	if (!uni)
 		return -ENOMEM;
 
-	err = ntfs_nls_to_utf16(sbi, label, len, uni, (PATH_MAX - 2) / 2,
+	/*
+	 * The lengths in struct cpu_str are u8. Convert no more than one unit
+	 * past the limit, so a longer label cannot wrap them and pass below.
+	 */
+	err = ntfs_nls_to_utf16(sbi, label, len, uni, NTFS_LABEL_MAX_LENGTH + 1,
 				UTF16_LITTLE_ENDIAN);
 	if (err < 0)
 		goto out;
