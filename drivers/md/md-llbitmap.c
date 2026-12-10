@@ -993,6 +993,28 @@ static void llbitmap_init_state(struct llbitmap *llbitmap)
 		llbitmap_write(llbitmap, state, i);
 }
 
+static bool llbitmap_chunk_has_sync_work(struct llbitmap *llbitmap,
+					 unsigned long chunk)
+{
+	enum llbitmap_state state = llbitmap_read(llbitmap, chunk);
+
+	return state == BitNeedSync || state == BitSyncing ||
+	       state == BitNeedSyncUnwritten ||
+	       state == BitSyncingUnwritten;
+}
+
+static bool llbitmap_has_sync_work(struct llbitmap *llbitmap)
+{
+	unsigned long chunk;
+
+	for (chunk = 0; chunk < llbitmap->chunks; chunk++) {
+		if (llbitmap_chunk_has_sync_work(llbitmap, chunk))
+			return true;
+	}
+
+	return false;
+}
+
 /* The return value is only used from resync, where @start == @end. */
 static enum llbitmap_state llbitmap_state_machine(struct llbitmap *llbitmap,
 						  unsigned long start,
@@ -1840,6 +1862,19 @@ static void llbitmap_close_sync(struct mddev *mddev)
 
 	llbitmap_state_machine(llbitmap, 0, llbitmap->chunks - 1,
 			       BitmapActionEndsync);
+	if (!mddev->degraded && llbitmap_has_sync_work(llbitmap)) {
+		/*
+		 * Writes can race with the final Endsync transition and leave
+		 * sync work behind the just-finished pass. Keep the sync
+		 * operation open so md will schedule another pass instead of
+		 * finalizing this one as complete.
+		 */
+		if (test_bit(MD_RECOVERY_SYNC, &mddev->recovery))
+			mddev->resync_offset = 0;
+		mddev->curr_resync = MD_RESYNC_ACTIVE;
+		set_bit(MD_RECOVERY_NEEDED, &mddev->recovery);
+		md_wakeup_thread(mddev->thread);
+	}
 }
 
 /*
