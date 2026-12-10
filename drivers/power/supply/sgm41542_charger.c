@@ -162,7 +162,7 @@ struct sgm4154x_device {
 	struct power_supply *charger;
 	struct regmap *regmap;
 	struct sgm4154x_init_data init_data;
-	struct sgm4154x_state state;
+	struct sgm4154x_state state; /* state between IRQs */
 	struct regulator_dev *otg_rdev;
 	struct mutex lock;
 	bool watchdog_enable;
@@ -641,7 +641,6 @@ static int sgm4154x_charger_get_property(struct power_supply *psy,
 			dev_err(sgm->dev, "get state error!\n");
 			return ret;
 		}
-		sgm->state = state;
 	}
 
 	switch (psp) {
@@ -712,38 +711,93 @@ static int sgm4154x_charger_get_property(struct power_supply *psy,
 	return ret;
 }
 
-static irqreturn_t sgm4154x_irq_handler_thread(int irq, void *private)
+/*
+ * Nothing else enables charging: CHRG_EN keeps whatever was last written,
+ * across reboots too, as long as the battery powers the chip. Set the
+ * input current limit for the detected source and enable charging if the
+ * input current limit was set successfully.
+ */
+static int sgm4154x_vbus_attached(struct sgm4154x_device *sgm,
+				  const struct sgm4154x_state *state)
 {
-	struct sgm4154x_device *sgm = private;
+	int ilim, ret;
+
+	switch (state->chrg_type) {
+	case SGM4154X_OTG_MODE:
+	case SGM4154X_NOT_CHRGING:
+		return 0;
+	case SGM4154X_USB_SDP:
+		ilim = SGM4154X_DEFAULT_INPUT_CUR;
+		break;
+	case SGM4154X_USB_CDP:
+		ilim = min(1500000, sgm->init_data.ilim);
+		break;
+	default:
+		/* DCP, USB PD or another non-BC1.2 source */
+		ilim = sgm->init_data.ilim;
+		break;
+	}
+
+	ret = sgm4154x_set_input_curr_lim(sgm, ilim);
+	if (ret) {
+		dev_err(sgm->dev, "set input current error!\n");
+		return ret;
+	}
+
+	return sgm4154x_enable_charger(sgm);
+}
+
+static int sgm4154x_update_state(struct sgm4154x_device *sgm)
+{
 	struct sgm4154x_state oldstate, state;
 	int ret;
 
-	guard(mutex)(&sgm->lock);
+	scoped_guard(mutex, &sgm->lock) {
+		oldstate = sgm->state;
 
-	oldstate = sgm->state;
-
-	ret = sgm4154x_get_state(sgm, &state);
-	if (ret) {
-		dev_err(sgm->dev, "get state error!\n");
-		return IRQ_NONE;
-	}
-
-	sgm->state = state;
-
-	if (state.vbus_gd && !oldstate.vbus_gd) {
-		if (sgm->init_data.ilim >= SGM4154X_DEFAULT_INPUT_CUR) {
-			ret = sgm4154x_set_input_curr_lim(sgm, sgm->init_data.ilim);
-			if (ret) {
-				dev_err(sgm->dev, "set input current error!\n");
-				/*
-				 * Reading IRQ clears interrupt, so return handled
-				 * even if error.
-				 */
-			}
+		ret = sgm4154x_get_state(sgm, &state);
+		if (ret) {
+			dev_err(sgm->dev, "Get state error\n");
+			return ret;
 		}
+
+		/*
+		 * Re-apply once input detection has finished as well: it changes
+		 * chrg_type and resets IINDPM to its own (often 500 mA) value.
+		 */
+		if (state.vbus_gd && (!oldstate.vbus_gd ||
+				      state.chrg_type != oldstate.chrg_type)) {
+			ret = sgm4154x_vbus_attached(sgm, &state);
+			if (ret)
+				return ret;
+		}
+
+		sgm->state = state;
+
 	}
 
-	power_supply_changed(sgm->charger);
+	/*
+	 * If any relevant fields have changed, we should trigger a
+	 * power_supply_changed update.
+	 */
+
+	if ((state.vbus_gd != oldstate.vbus_gd) ||
+	    (state.chrg_type != oldstate.chrg_type) ||
+	    (state.online != oldstate.online) ||
+	    (state.chrg_stat != oldstate.chrg_stat))
+		power_supply_changed(sgm->charger);
+
+	return 0;
+}
+
+static irqreturn_t sgm4154x_irq_handler_thread(int irq, void *private)
+{
+	struct sgm4154x_device *sgm = private;
+	int ret;
+
+	ret = sgm4154x_update_state(sgm);
+	if (ret)
+		dev_err(sgm->dev, "Unable to update state\n");
 
 	return IRQ_HANDLED;
 }
@@ -859,6 +913,21 @@ static int sgm4154x_hw_init(struct power_supply *psy)
 	 * default value of 100000.
 	 */
 	ret = sgm4154x_set_recharge_volt_ua(sgm, 200000);
+	if (ret)
+		return ret;
+
+	/* VBUS already present at probe: no attach interrupt will come */
+	scoped_guard(mutex, &sgm->lock) {
+		ret = sgm4154x_get_state(sgm, &sgm->state);
+		if (ret)
+			return dev_err_probe(sgm->dev, ret,
+					     "Failed to get charger state\n");
+		if (sgm->state.vbus_gd) {
+			ret = sgm4154x_vbus_attached(sgm, &sgm->state);
+			if (ret)
+				return ret;
+		}
+	}
 
 	return ret;
 }
@@ -1047,6 +1116,10 @@ static int sgm4154x_probe(struct i2c_client *client)
 				return ret;
 		}
 	}
+
+	ret = sgm4154x_update_state(sgm);
+	if (ret)
+		return dev_err_probe(dev, ret, "Unable to read state\n");
 
 	ret = sgm4154x_vbus_regulator_register(sgm);
 	if (ret) {
