@@ -128,7 +128,14 @@ static int __maybe_unused mt76x2u_resume(struct usb_interface *intf)
 	return 0;
 
 err:
-	mt76x2u_cleanup(dev);
+	/* The device stays registered with mac80211, which resumes it
+	 * next and sends frames, so the queues must not be freed here.
+	 * Reset the device instead: that unbinds the driver, which frees
+	 * them, and probes it again.
+	 */
+	dev_err(dev->mt76.dev, "resume failed (%d), resetting the device\n",
+		err);
+	usb_queue_reset_device(intf);
 	return err;
 }
 
