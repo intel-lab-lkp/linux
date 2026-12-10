@@ -1064,6 +1064,12 @@ static void process_read(struct rtrs_srv_con *con,
 			    "Processing read request failed, invalid message\n");
 		return;
 	}
+	if (struct_size(msg, desc, sg_cnt) > max_chunk_size - off) {
+		rtrs_err_rl(s,
+			    "Processing read request failed, descriptor does not fit in the chunk\n");
+		close_path(srv_path);
+		return;
+	}
 	if (sg_cnt)
 		desc = msg->desc[0];
 	usr_len = le16_to_cpu(msg->usr_len);
@@ -1177,9 +1183,13 @@ static void process_io_req(struct rtrs_srv_con *con, void *msg,
 
 	switch (type) {
 	case RTRS_MSG_WRITE:
+		if (max_chunk_size - off < sizeof(struct rtrs_msg_rdma_write))
+			goto err_size;
 		process_write(con, msg, id, off);
 		break;
 	case RTRS_MSG_READ:
+		if (max_chunk_size - off < sizeof(struct rtrs_msg_rdma_read))
+			goto err_size;
 		process_read(con, msg, id, off);
 		break;
 	default:
@@ -1191,6 +1201,10 @@ static void process_io_req(struct rtrs_srv_con *con, void *msg,
 
 	return;
 
+err_size:
+	rtrs_err(s,
+		 "Processing I/O request failed, message type 0x%02x does not fit at offset %u\n",
+		 type, off);
 err:
 	close_path(srv_path);
 }
@@ -1298,7 +1312,8 @@ static void rtrs_srv_rdma_done(struct ib_cq *cq, struct ib_wc *wc)
 
 			msg_id = imm_payload >> srv_path->mem_bits;
 			off = imm_payload & ((1 << srv_path->mem_bits) - 1);
-			if (msg_id >= srv->queue_depth || off >= max_chunk_size) {
+			if (msg_id >= srv->queue_depth ||
+			    off > max_chunk_size - sizeof(struct rtrs_msg_rdma_hdr)) {
 				rtrs_err(s, "Wrong msg_id %u, off %u\n",
 					  msg_id, off);
 				close_path(srv_path);
