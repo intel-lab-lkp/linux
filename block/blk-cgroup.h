@@ -459,6 +459,12 @@ static inline void blkcg_clear_delay(struct blkcg_gq *blkg)
 		blkcg_dec_congestion_count(blkg->blkcg);
 }
 
+/* %NULL ->bi_blkg stands for the root blkg, see blkcg_active_key */
+static inline struct blkcg_gq *bio_blkg(struct bio *bio)
+{
+	return bio->bi_blkg ?: bdev_get_queue(bio->bi_bdev)->root_blkg;
+}
+
 /**
  * blk_cgroup_mergeable - Determine whether to allow or disallow merges
  * @rq: request to merge into

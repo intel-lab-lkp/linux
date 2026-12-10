@@ -56,6 +56,9 @@ EXPORT_SYMBOL_GPL(blkcg_root_css);
 /* number of blkcgs with a non-zero congestion_count */
 atomic_t blkcg_nr_congested __read_mostly = ATOMIC_INIT(0);
 
+/* enabled when the first non-root blkcg comes online; never disabled */
+static DEFINE_STATIC_KEY_FALSE(blkcg_active_key);
+
 static struct blkcg_policy *blkcg_policy[BLKCG_MAX_POLS];
 
 static LIST_HEAD(all_blkcgs);		/* protected by blkcg_pol_mutex */
@@ -249,7 +252,7 @@ void blkcg_punt_bio_submit(struct bio *bio)
 {
 	struct blkcg_gq *blkg = bio->bi_blkg;
 
-	if (blkg->parent) {
+	if (blkg && blkg->parent) {
 		/*
 		 * Once it is on the list, a run which is under way can submit
 		 * @bio, and its reference goes when it completes.
@@ -283,15 +286,20 @@ subsys_initcall(blkcg_punt_bio_init);
  * bio_blkcg_css - return the blkcg CSS associated with a bio
  * @bio: target bio
  *
- * This returns the CSS for the blkcg associated with a bio, or %NULL if not
- * associated. Callers are expected to either handle %NULL or know association
- * has been done prior to calling this.
+ * This returns the CSS for the blkcg associated with a bio, %blkcg_root_css
+ * for an unassociated non-passthrough bio with a bdev (see blkcg_active_key),
+ * or %NULL otherwise. Callers are expected to either handle %NULL or know
+ * association has been done prior to calling this.
  */
 struct cgroup_subsys_state *bio_blkcg_css(struct bio *bio)
 {
-	if (!bio || !bio->bi_blkg)
+	if (!bio)
 		return NULL;
-	return &bio->bi_blkg->blkcg->css;
+	if (bio->bi_blkg)
+		return &bio->bi_blkg->blkcg->css;
+	if (bio->bi_bdev && !blk_op_is_passthrough(bio->bi_opf))
+		return blkcg_root_css;
+	return NULL;
 }
 EXPORT_SYMBOL_GPL(bio_blkcg_css);
 
@@ -1474,8 +1482,11 @@ static int blkcg_css_online(struct cgroup_subsys_state *css)
 	 * don't go offline while cgwbs are still active on them.  Pin the
 	 * parent so that offline always happens towards the root.
 	 */
-	if (parent)
+	if (parent) {
 		blkcg_pin_online(&parent->css);
+		if (!static_key_enabled(&blkcg_active_key))
+			static_branch_enable(&blkcg_active_key);
+	}
 	return 0;
 }
 
@@ -2141,7 +2152,7 @@ static inline struct blkcg_gq *blkg_tryget_closest(struct bio *bio,
 /**
  * bio_associate_blkg_from_css - associate a bio with a specified css
  * @bio: target bio
- * @css: target css
+ * @css: target css (%NULL means the root blkcg)
  *
  * Associate @bio with the blkg found by combining the css's blkg and the
  * request_queue of the @bio.  An association failure is handled by walking up
@@ -2149,13 +2160,17 @@ static inline struct blkcg_gq *blkg_tryget_closest(struct bio *bio,
  * and q->root_blkg.  This situation only happens when a cgroup is dying and
  * then the remaining bios will spill to the closest alive blkg.
  *
- * A reference will be taken on the blkg and will be released when @bio is
- * freed.
+ * Does nothing while blkcg_active_key is disabled (no non-root blkcg has been
+ * created yet), leaving bio->bi_blkg %NULL to stand for root_blkg.  Once
+ * active, a reference is taken on the blkg and released when @bio is freed.
  */
 void bio_associate_blkg_from_css(struct bio *bio,
 				 struct cgroup_subsys_state *css)
 {
 	struct blkcg_gq *old_blkg = bio->bi_blkg;
+
+	if (!static_branch_likely(&blkcg_active_key))
+		return;
 
 	if (css && css->parent) {
 		bio->bi_blkg = blkg_tryget_closest(bio, css);
@@ -2183,7 +2198,8 @@ void bio_associate_blkg(struct bio *bio)
 {
 	struct cgroup_subsys_state *css;
 
-	if (blk_op_is_passthrough(bio->bi_opf))
+	if (!static_branch_likely(&blkcg_active_key) ||
+	    blk_op_is_passthrough(bio->bi_opf))
 		return;
 
 	if (bio->bi_blkg) {
@@ -2210,8 +2226,14 @@ EXPORT_SYMBOL_GPL(bio_associate_blkg);
  */
 void bio_clone_blkg_association(struct bio *dst, struct bio *src)
 {
-	if (src->bi_blkg)
-		bio_associate_blkg_from_css(dst, bio_blkcg_css(src));
+	struct cgroup_subsys_state *css;
+
+	if (!static_branch_likely(&blkcg_active_key))
+		return;
+
+	css = bio_blkcg_css(src);
+	if (css)
+		bio_associate_blkg_from_css(dst, css);
 }
 EXPORT_SYMBOL_GPL(bio_clone_blkg_association);
 
@@ -2226,17 +2248,22 @@ static int blk_cgroup_io_type(struct bio *bio)
 
 void blk_cgroup_bio_start(struct bio *bio)
 {
-	struct blkcg *blkcg = bio->bi_blkg->blkcg;
-	int rwd = blk_cgroup_io_type(bio), cpu;
+	struct blkcg *blkcg;
+	int rwd, cpu;
 	struct blkg_iostat_set *bis;
 	unsigned long flags;
 
-	if (!cgroup_subsys_on_dfl(io_cgrp_subsys))
+	/* %NULL bi_blkg is root, whose stats come from system-wide IO stats */
+	if (!bio->bi_blkg || !cgroup_subsys_on_dfl(io_cgrp_subsys))
 		return;
+
+	blkcg = bio->bi_blkg->blkcg;
 
 	/* Root-level stats are sourced from system-wide IO stats */
 	if (!cgroup_parent(blkcg->css.cgroup))
 		return;
+
+	rwd = blk_cgroup_io_type(bio);
 
 	cpu = get_cpu();
 	bis = per_cpu_ptr(bio->bi_blkg->iostat_cpu, cpu);
