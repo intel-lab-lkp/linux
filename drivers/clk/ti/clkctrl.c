@@ -250,13 +250,12 @@ static struct clk_hw *_ti_omap4_clkctrl_xlate(struct of_phandle_args *clkspec,
 /* Get clkctrl clock base name based on clkctrl_name or dts node */
 static const char * __init clkctrl_get_clock_name(struct device_node *np,
 						  const char *clkctrl_name,
-						  int offset, int index,
-						  bool legacy_naming)
+						  int offset, int index)
 {
 	char *clock_name;
 
 	/* l4per-clkctrl:1234:0 style naming based on clkctrl_name */
-	if (clkctrl_name && !legacy_naming) {
+	if (clkctrl_name) {
 		clock_name = kasprintf(GFP_KERNEL, "%s-clkctrl:%04x:%d",
 				       clkctrl_name, offset, index);
 		if (!clock_name)
@@ -266,16 +265,6 @@ static const char * __init clkctrl_get_clock_name(struct device_node *np,
 
 		return clock_name;
 	}
-
-	/* l4per:1234:0 old style naming based on clkctrl_name */
-	if (clkctrl_name)
-		return kasprintf(GFP_KERNEL, "%s_cm:clk:%04x:%d",
-				 clkctrl_name, offset, index);
-
-	/* l4per_cm:1234:0 old style naming based on parent node name */
-	if (legacy_naming)
-		return kasprintf(GFP_KERNEL, "%pOFn:clk:%04x:%d",
-				 np->parent, offset, index);
 
 	/* l4per-clkctrl:1234:0 style naming based on node name */
 	return kasprintf(GFP_KERNEL, "%pOFn:%04x:%d", np, offset, index);
@@ -293,9 +282,7 @@ _ti_clkctrl_clk_register(struct omap_clkctrl_provider *provider,
 	struct omap_clkctrl_clk *clkctrl_clk;
 	int ret = 0;
 
-	init.name = clkctrl_get_clock_name(node, clkctrl_name, offset, bit,
-					   ti_clk_get_features()->flags &
-					   TI_CLK_CLKCTRL_COMPAT);
+	init.name = clkctrl_get_clock_name(node, clkctrl_name, offset, bit);
 
 	clkctrl_clk = kzalloc_obj(*clkctrl_clk);
 	if (!init.name || !clkctrl_clk) {
@@ -516,7 +503,6 @@ static void __init _ti_omap4_clkctrl_setup(struct device_node *node)
 	struct clk_hw_omap *hw;
 	struct clk *clk;
 	struct omap_clkctrl_clk *clkctrl_clk = NULL;
-	bool legacy_naming;
 	const char *clkctrl_name;
 	u32 addr;
 	int ret;
@@ -585,7 +571,6 @@ static void __init _ti_omap4_clkctrl_setup(struct device_node *node)
 
 	provider->base = of_iomap(node, 0);
 
-	legacy_naming = ti_clk_get_features()->flags & TI_CLK_CLKCTRL_COMPAT;
 	clkctrl_name = clkctrl_get_name(node);
 	if (clkctrl_name) {
 		provider->clkdm_name = kasprintf(GFP_KERNEL,
@@ -601,39 +586,23 @@ static void __init _ti_omap4_clkctrl_setup(struct device_node *node)
 	 * The code below can be removed when all clkctrl nodes use domain
 	 * specific compatible property and standard clock node naming
 	 */
-	if (legacy_naming) {
-		provider->clkdm_name = kasprintf(GFP_KERNEL, "%pOFnxxx", node->parent);
-		if (!provider->clkdm_name) {
-			kfree(provider);
-			return;
-		}
-
-		/*
-		 * Create default clkdm name, replace _cm from end of parent
-		 * node name with _clkdm
-		 */
-		provider->clkdm_name[strlen(provider->clkdm_name) - 2] = 0;
-	} else {
-		provider->clkdm_name = kasprintf(GFP_KERNEL, "%pOFn", node);
-		if (!provider->clkdm_name) {
-			kfree(provider);
-			return;
-		}
-
-		/*
-		 * Create default clkdm name, replace _clkctrl from end of
-		 * node name with _clkdm. Without the _clkctrl suffix, there
-		 * is no clkdm name.
-		 */
-		if (!strends(provider->clkdm_name, "clkctrl")) {
-			kfree(provider->clkdm_name);
-			provider->clkdm_name = NULL;
-			goto clkdm_found;
-		}
-
-		provider->clkdm_name[strlen(provider->clkdm_name) - 7] = 0;
+	provider->clkdm_name = kasprintf(GFP_KERNEL, "%pOFn", node);
+	if (!provider->clkdm_name) {
+		kfree(provider);
+		return;
 	}
 
+	/*
+	 * Create default clkdm name, replace _clkctrl from end of node name
+	 * with _clkdm. Without the _clkctrl suffix, there is no clkdm name.
+	 */
+	if (!strends(provider->clkdm_name, "clkctrl")) {
+		kfree(provider->clkdm_name);
+		provider->clkdm_name = NULL;
+		goto clkdm_found;
+	}
+
+	provider->clkdm_name[strlen(provider->clkdm_name) - 7] = 0;
 	strcat(provider->clkdm_name, "clkdm");
 
 	/* Replace any dash from the clkdm name with underscore */
@@ -685,8 +654,7 @@ clkdm_found:
 			init.flags |= CLK_SET_RATE_PARENT;
 
 		init.name = clkctrl_get_clock_name(node, clkctrl_name,
-						   reg_data->offset, 0,
-						   legacy_naming);
+						   reg_data->offset, 0);
 		if (!init.name)
 			goto cleanup;
 

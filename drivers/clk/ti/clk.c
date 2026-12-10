@@ -156,7 +156,7 @@ static struct device_node *ti_find_clock_provider(const char *name)
 void __init ti_dt_clocks_register(struct ti_dt_clk oclks[])
 {
 	struct ti_dt_clk *c;
-	struct device_node *node, *parent, *child;
+	struct device_node *node;
 	struct clk *clk;
 	struct of_phandle_args clkspec;
 	char buf[64];
@@ -167,9 +167,6 @@ void __init ti_dt_clocks_register(struct ti_dt_clk oclks[])
 	int ret;
 	static bool clkctrl_nodes_missing;
 	static bool has_clkctrl_data;
-	static bool compat_mode;
-
-	compat_mode = ti_clk_get_features()->flags & TI_CLK_CLKCTRL_COMPAT;
 
 	for (c = oclks; c->node_name != NULL; c++) {
 		strcpy(buf, c->node_name);
@@ -194,16 +191,6 @@ void __init ti_dt_clocks_register(struct ti_dt_clk oclks[])
 			continue;
 
 		node = ti_find_clock_provider(buf);
-		if (num_args && compat_mode) {
-			parent = node;
-			child = of_get_child_by_name(parent, "clock");
-			if (!child)
-				child = of_get_child_by_name(parent, "clk");
-			if (child) {
-				of_node_put(parent);
-				node = child;
-			}
-		}
 
 		clkspec.np = node;
 		clkspec.args_count = num_args;
