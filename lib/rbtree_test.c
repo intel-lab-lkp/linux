@@ -259,8 +259,10 @@ static int basic_check(void)
 
 	time1 = get_cycles();
 
-	for (i = 0; i < perf_loops; i++)
+	for (i = 0; i < perf_loops; i++) {
 		node = rb_first(&root.rb_root);
+		barrier_data(node);
+	}
 
 	time2 = get_cycles();
 	time = time2 - time1;
@@ -271,8 +273,10 @@ static int basic_check(void)
 
 	time1 = get_cycles();
 
-	for (i = 0; i < perf_loops; i++)
+	for (i = 0; i < perf_loops; i++) {
 		node = rb_first_cached(&root);
+		barrier_data(node);
+	}
 
 	time2 = get_cycles();
 	time = time2 - time1;
