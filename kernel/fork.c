@@ -1763,6 +1763,7 @@ static int copy_signal(u64 clone_flags, struct task_struct *tsk)
 	INIT_HLIST_HEAD(&sig->multiprocess);
 	seqlock_init(&sig->stats_lock);
 	prev_cputime_init(&sig->prev_cputime);
+	prev_cputime_init(&sig->cprev_cputime);
 
 #ifdef CONFIG_POSIX_TIMERS
 	INIT_HLIST_HEAD(&sig->posix_timers);

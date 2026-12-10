@@ -829,6 +829,20 @@ void thread_group_cputime_adjusted(struct task_struct *p, u64 *ut, u64 *st)
 }
 #endif /* !CONFIG_VIRT_CPU_ACCOUNTING_NATIVE */
 
+/* Adjust the raw sum of the reaped children's times when it is read. */
+void children_cputime_adjusted(struct signal_struct *sig, u64 *ut, u64 *st)
+{
+	struct task_cputime cputime;
+	unsigned int seq;
+
+	do {
+		seq = read_seqbegin(&sig->stats_lock);
+		cputime = sig->ccputime;
+	} while (read_seqretry(&sig->stats_lock, seq));
+
+	cputime_adjust(&cputime, &sig->cprev_cputime, ut, st);
+}
+
 #ifdef CONFIG_VIRT_CPU_ACCOUNTING_GEN
 static u64 vtime_delta(struct vtime *vtime)
 {

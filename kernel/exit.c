@@ -1244,7 +1244,7 @@ static int wait_task_zombie(struct wait_opts *wo, struct task_struct *p)
 		struct signal_struct *sig = p->signal;
 		struct signal_struct *psig = current->signal;
 		unsigned long maxrss;
-		u64 tgutime, tgstime;
+		struct task_cputime tg;
 
 		/*
 		 * The resource counters for the group leader are in its
@@ -1260,14 +1260,16 @@ static int wait_task_zombie(struct wait_opts *wo, struct task_struct *p)
 		 * psig->stats_lock also protects us from our sub-threads
 		 * which can reap other children at the same time.
 		 *
-		 * We use thread_group_cputime_adjusted() to get times for
+		 * We use thread_group_cputime() to get raw times for
 		 * the thread group, which consolidates times for all threads
 		 * in the group including the group leader.
 		 */
-		thread_group_cputime_adjusted(p, &tgutime, &tgstime);
+		thread_group_cputime(p, &tg);
 		write_seqlock_irq(&psig->stats_lock);
-		psig->cutime += tgutime + sig->cutime;
-		psig->cstime += tgstime + sig->cstime;
+		psig->ccputime.utime += tg.utime + sig->ccputime.utime;
+		psig->ccputime.stime += tg.stime + sig->ccputime.stime;
+		psig->ccputime.sum_exec_runtime +=
+			tg.sum_exec_runtime + sig->ccputime.sum_exec_runtime;
 		psig->cgtime += task_gtime(p) + sig->gtime + sig->cgtime;
 		psig->cmin_flt +=
 			p->min_flt + sig->min_flt + sig->cmin_flt;

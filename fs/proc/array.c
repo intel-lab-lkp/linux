@@ -478,6 +478,7 @@ static int do_task_stat(struct seq_file *m, struct pid_namespace *ns,
 	unsigned long long start_time;
 	unsigned long cmin_flt, cmaj_flt, min_flt, maj_flt;
 	u64 cutime, cstime, cgtime, utime, stime, gtime;
+	struct task_cputime children;
 	unsigned long rsslim = 0;
 	unsigned long flags;
 	int exit_code = task->exit_code;
@@ -547,8 +548,7 @@ static int do_task_stat(struct seq_file *m, struct pid_namespace *ns,
 		scoped_seqlock_read (&sig->stats_lock, ss_lock_irqsave) {
 			cmin_flt = sig->cmin_flt;
 			cmaj_flt = sig->cmaj_flt;
-			cutime = sig->cutime;
-			cstime = sig->cstime;
+			children = sig->ccputime;
 			cgtime = sig->cgtime;
 
 			if (whole) {
@@ -566,6 +566,8 @@ static int do_task_stat(struct seq_file *m, struct pid_namespace *ns,
 			}
 		}
 	}
+
+	cputime_adjust(&children, &sig->cprev_cputime, &cutime, &cstime);
 
 	if (whole) {
 		thread_group_cputime_adjusted(task, &utime, &stime);

@@ -1053,8 +1053,7 @@ static void do_sys_times(struct tms *tms)
 	u64 tgutime, tgstime, cutime, cstime;
 
 	thread_group_cputime_adjusted(current, &tgutime, &tgstime);
-	cutime = current->signal->cutime;
-	cstime = current->signal->cstime;
+	children_cputime_adjusted(current->signal, &cutime, &cstime);
 	tms->tms_utime = nsec_to_clock_t(tgutime);
 	tms->tms_stime = nsec_to_clock_t(tgstime);
 	tms->tms_cutime = nsec_to_clock_t(cutime);
@@ -1851,6 +1850,7 @@ void getrusage(struct task_struct *p, int who, struct rusage *r)
 	unsigned long maxrss;
 	struct mm_struct *mm;
 	struct signal_struct *sig = p->signal;
+	struct task_cputime children;
 	unsigned int seq = 0;
 
 retry:
@@ -1870,8 +1870,7 @@ retry:
 	switch (who) {
 	case RUSAGE_BOTH:
 	case RUSAGE_CHILDREN:
-		utime = sig->cutime;
-		stime = sig->cstime;
+		children = sig->ccputime;
 		r->ru_nvcsw = sig->cnvcsw;
 		r->ru_nivcsw = sig->cnivcsw;
 		r->ru_minflt = sig->cmin_flt;
@@ -1911,6 +1910,8 @@ retry:
 	}
 	done_seqretry_irqrestore(&sig->stats_lock, seq, flags);
 
+	if (who == RUSAGE_CHILDREN || who == RUSAGE_BOTH)
+		cputime_adjust(&children, &sig->cprev_cputime, &utime, &stime);
 	if (who == RUSAGE_CHILDREN)
 		goto out_children;
 

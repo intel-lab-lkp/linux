@@ -1483,6 +1483,8 @@ static void __fill_note(struct memelfnote *note, const char *name, int type,
 static void fill_prstatus(struct elf_prstatus_common *prstatus,
 		struct task_struct *p, long signr)
 {
+	u64 cutime, cstime;
+
 	prstatus->pr_info.si_signo = prstatus->pr_cursig = signr;
 	prstatus->pr_sigpend = p->pending.signal.sig[0];
 	prstatus->pr_sighold = p->blocked.sig[0];
@@ -1510,8 +1512,9 @@ static void fill_prstatus(struct elf_prstatus_common *prstatus,
 		prstatus->pr_stime = ns_to_kernel_old_timeval(stime);
 	}
 
-	prstatus->pr_cutime = ns_to_kernel_old_timeval(p->signal->cutime);
-	prstatus->pr_cstime = ns_to_kernel_old_timeval(p->signal->cstime);
+	children_cputime_adjusted(p->signal, &cutime, &cstime);
+	prstatus->pr_cutime = ns_to_kernel_old_timeval(cutime);
+	prstatus->pr_cstime = ns_to_kernel_old_timeval(cstime);
 }
 
 static int fill_psinfo(struct elf_prpsinfo *psinfo, struct task_struct *p,
