@@ -11,6 +11,9 @@
 #include "stmmac_est.h"
 #include "stmmac_ptp.h"
 
+#include <linux/timekeeping.h>
+#include <linux/phc_mmap.h>
+
 #define PTP_SAFE_TIME_OFFSET_NS	500000
 
 /**
@@ -248,6 +251,51 @@ static int stmmac_enable(struct ptp_clock_info *ptp,
 }
 
 /**
+ * stmmac_crosststamp - read PHC and system counter simultaneously
+ * @device: current device (PHC) time, filled on return
+ * @system: system counter value read synchronously
+ * @ctx: context (struct stmmac_priv *)
+ *
+ * Samples the PHC (STSR/STNSR) and the system monotonic clocksource counter
+ * together, averaging two counter reads around the PHC read so the returned
+ * counter value is aligned with the PHC sample instant.  Uses the generic
+ * ktime_get_snapshot_id() so it works on any architecture.
+ */
+static int stmmac_crosststamp(ktime_t *device,
+			      struct system_counterval_t *system,
+			      void *ctx)
+{
+	struct stmmac_priv *priv = (struct stmmac_priv *)ctx;
+	struct system_time_snapshot snap_before, snap_after;
+	unsigned long flags;
+	u64 ns = 0;
+
+	/* The refresh timer stays armed across suspend, but the PTP block
+	 * is unclocked once the device is detached; bail out instead of
+	 * reading gated registers.
+	 */
+	if (!netif_device_present(priv->dev))
+		return -ENODEV;
+
+	read_lock_irqsave(&priv->ptp_lock, flags);
+	ktime_get_snapshot_id(CLOCK_MONOTONIC, &snap_before);
+	stmmac_get_systime(priv, priv->ptpaddr, &ns, NULL);
+	ktime_get_snapshot_id(CLOCK_MONOTONIC, &snap_after);
+	read_unlock_irqrestore(&priv->ptp_lock, flags);
+
+	if (!snap_before.valid || !snap_after.valid)
+		return -ENODEV;
+
+	*device = ns_to_ktime(ns);
+	system->cycles = snap_before.cycles +
+			 (snap_after.cycles - snap_before.cycles) / 2;
+	system->cs_id = snap_before.cs_id;
+	system->use_nsecs = false;
+
+	return 0;
+}
+
+/**
  * stmmac_get_syncdevicetime
  * @device: current device time
  * @system: system counter value read synchronously with device time
@@ -269,9 +317,19 @@ static int stmmac_getcrosststamp(struct ptp_clock_info *ptp,
 {
 	struct stmmac_priv *priv =
 		container_of(ptp, struct stmmac_priv, ptp_clock_ops);
+	struct system_time_snapshot snap;
+
+	/* A snapshot taken before the device read serves as the history
+	 * reference for interpolation.  It must be taken with the clock the
+	 * caller requested (xtstamp->clock_id), otherwise the framework
+	 * would interpolate the requested clock against a monotonic value.
+	 */
+	ktime_get_snapshot_id(xtstamp->clock_id, &snap);
+	if (!snap.valid)
+		return -ENODEV;
 
 	return get_device_system_crosststamp(stmmac_get_syncdevicetime,
-					     priv, NULL, xtstamp);
+					     priv, &snap, xtstamp);
 }
 
 /* structure describing a PTP hardware clock */
@@ -346,8 +404,18 @@ void stmmac_ptp_register(struct stmmac_priv *priv)
 	if (priv->plat->ptp_max_adj)
 		priv->ptp_clock_ops.max_adj = priv->plat->ptp_max_adj;
 
-	if (priv->plat->crosststamp)
-		priv->ptp_clock_ops.getcrosststamp = stmmac_getcrosststamp;
+	/* Fall back to a softirq-safe software cross-timestamp when the glue
+	 * does not provide one.
+	 */
+	if (!priv->plat->crosststamp)
+		priv->plat->crosststamp = stmmac_crosststamp;
+	priv->ptp_clock_ops.getcrosststamp = stmmac_getcrosststamp;
+
+	/* The shared-memory mmap is an explicit platform opt-in; the PTP core
+	 * decides whether the system counter can back it.
+	 */
+	if (priv->plat->flags & STMMAC_FLAG_PTP_MMAP)
+		priv->ptp_clock_ops.has_mmap = true;
 
 	mutex_init(&priv->aux_ts_lock);
 
