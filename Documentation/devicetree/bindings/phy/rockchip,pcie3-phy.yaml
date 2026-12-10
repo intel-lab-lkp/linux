@@ -20,11 +20,11 @@ properties:
 
   clocks:
     minItems: 1
-    maxItems: 3
+    maxItems: 5
 
   clock-names:
     minItems: 1
-    maxItems: 3
+    maxItems: 5
 
   data-lanes:
     description: which lanes (by position) should be mapped to which
@@ -67,6 +67,22 @@ properties:
       minimum: 0
       maximum: 1
 
+  rockchip,port0-use-internal-refclk:
+    description:
+      Use the PHY internal reference clock for port 0 (lanes 0/1) instead of
+      the external reference clock. This is only meaningful on a
+      separate-reference-clock (e.g. SRNS) architecture, i.e. when both lanes
+      of the port are not in RX common reference clock mode.
+    type: boolean
+
+  rockchip,port1-use-internal-refclk:
+    description:
+      Use the PHY internal reference clock for port 1 (lanes 2/3) instead of
+      the external reference clock. This is only meaningful on a
+      separate-reference-clock (e.g. SRNS) architecture, i.e. when both lanes
+      of the port are not in RX common reference clock mode.
+    type: boolean
+
   firmware-name:
     description:
       Name of the PHY firmware loaded into the internal SRAM on RK3568.
@@ -88,14 +104,21 @@ allOf:
     then:
       properties:
         clocks:
-          maxItems: 1
+          minItems: 1
+          maxItems: 5
         clock-names:
+          minItems: 1
           items:
             - const: pclk
+            - const: phy0_ref_alt_p
+            - const: phy0_ref_alt_m
+            - const: phy1_ref_alt_p
+            - const: phy1_ref_alt_m
     else:
       properties:
         clocks:
           minItems: 3
+          maxItems: 3
 
         clock-names:
           items:
