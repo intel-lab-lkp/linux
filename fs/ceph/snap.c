@@ -1063,6 +1063,19 @@ void ceph_handle_snap(struct ceph_mds_client *mdsc,
 	doutc(cl, "from mds%d op %s split %llx tracelen %d\n", mds,
 	      ceph_snap_op_name(op), split, trace_len);
 
+	/*
+	 * The split inode and realm arrays follow the header.  The counts
+	 * above are signed ints, so a crafted value with the top bit set
+	 * would move p backwards when the arrays are skipped and defeat the
+	 * message end checks in ceph_update_snap_trace().  Bound both
+	 * arrays before advancing p; size_mul()/size_add() saturate on
+	 * overflow, which also catches negative values.
+	 */
+	ceph_decode_need(&p, e,
+			 size_add(size_mul(num_split_inos, sizeof(u64)),
+				  size_mul(num_split_realms, sizeof(u64))),
+			 bad);
+
 	down_write(&mdsc->snap_rwsem);
 	locked_rwsem = 1;
 
