@@ -440,6 +440,9 @@ struct virtnet_info {
 	/* Work struct for config space updates */
 	struct work_struct config_work;
 
+	/* Work struct for link announcements, which need rtnl_lock */
+	struct work_struct announce_work;
+
 	/* Work struct for setting rx mode */
 	struct work_struct rx_mode_work;
 
@@ -5760,6 +5763,7 @@ static void virtnet_freeze_down(struct virtio_device *vdev)
 
 	/* Make sure no work handler is accessing the device */
 	flush_work(&vi->config_work);
+	flush_work(&vi->announce_work);
 	disable_rx_mode_work(vi);
 
 	if (netif_running(vi->dev)) {
@@ -6303,6 +6307,29 @@ static const struct net_device_ops virtnet_netdev = {
 	.ndo_tx_timeout		= virtnet_tx_timeout,
 };
 
+static void virtnet_announce_work(struct work_struct *work)
+{
+	struct virtnet_info *vi =
+		container_of(work, struct virtnet_info, announce_work);
+	u16 v;
+
+	/*
+	 * The config work can queue the announce work again while it is
+	 * running, before it acks. Read the status again and returns if
+	 * VIRTIO_NET_S_ANNOUNCE is already clear, so the device does not get a
+	 * second acknowledgment for the same announcement.
+	 */
+	if (virtio_cread_feature(vi->vdev, VIRTIO_NET_F_STATUS,
+				 struct virtio_net_config, status, &v) < 0)
+		return;
+
+	if (!(v & VIRTIO_NET_S_ANNOUNCE))
+		return;
+
+	netdev_notify_peers(vi->dev);
+	virtnet_ack_link_announce(vi);
+}
+
 static void virtnet_config_changed_work(struct work_struct *work)
 {
 	struct virtnet_info *vi =
@@ -6313,10 +6340,8 @@ static void virtnet_config_changed_work(struct work_struct *work)
 				 struct virtio_net_config, status, &v) < 0)
 		return;
 
-	if (v & VIRTIO_NET_S_ANNOUNCE) {
-		netdev_notify_peers(vi->dev);
-		virtnet_ack_link_announce(vi);
-	}
+	if (v & VIRTIO_NET_S_ANNOUNCE)
+		schedule_work(&vi->announce_work);
 
 	/* Ignore unknown (future) status bits */
 	v &= VIRTIO_NET_S_LINK_UP;
@@ -6898,6 +6923,7 @@ static int virtnet_probe(struct virtio_device *vdev)
 	vdev->priv = vi;
 
 	INIT_WORK(&vi->config_work, virtnet_config_changed_work);
+	INIT_WORK(&vi->announce_work, virtnet_announce_work);
 	INIT_WORK(&vi->rx_mode_work, virtnet_rx_mode_work);
 	disable_work(&vi->rx_mode_work);
 
@@ -7214,6 +7240,7 @@ static void virtnet_remove(struct virtio_device *vdev)
 
 	/* Make sure no work handler is accessing the device. */
 	flush_work(&vi->config_work);
+	flush_work(&vi->announce_work);
 	disable_rx_mode_work(vi);
 
 	virtnet_free_irq_moder(vi);
