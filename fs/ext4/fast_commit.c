@@ -236,6 +236,16 @@ static bool ext4_fc_eligible(struct super_block *sb)
 }
 
 /*
+ * Fast commit replay requires extent-based block mappings, except for
+ * inline-data inodes, which have dedicated replay handling.
+ */
+static bool ext4_fc_is_non_extent_inode(struct inode *inode)
+{
+	return !ext4_has_inline_data(inode) &&
+		!ext4_test_inode_flag(inode, EXT4_INODE_EXTENTS);
+}
+
+/*
  * Wait for an inode fast-commit state bit to clear while dropping the
  * fast-commit lock around schedule().
  */
@@ -544,6 +554,15 @@ void __ext4_fc_track_create(handle_t *handle, struct inode *inode,
 	struct __track_dentry_update_args args;
 	int ret;
 
+	if (ext4_fc_is_non_extent_inode(inode)) {
+		ext4_fc_mark_ineligible(inode->i_sb, EXT4_FC_REASON_NON_EXTENT,
+					handle);
+		return;
+	}
+
+	if (!ext4_fc_eligible(inode->i_sb))
+		return;
+
 	args.dentry = dentry;
 	args.op = EXT4_FC_TAG_CREAT;
 
@@ -554,10 +573,7 @@ void __ext4_fc_track_create(handle_t *handle, struct inode *inode,
 
 void ext4_fc_track_create(handle_t *handle, struct dentry *dentry)
 {
-	struct inode *inode = d_inode(dentry);
-
-	if (ext4_fc_eligible(inode->i_sb))
-		__ext4_fc_track_create(handle, inode, dentry);
+	__ext4_fc_track_create(handle, d_inode(dentry), dentry);
 }
 
 /* __track_fn for inode tracking */
@@ -576,12 +592,24 @@ void ext4_fc_track_inode(handle_t *handle, struct inode *inode)
 {
 	int ret;
 
-	if (S_ISDIR(inode->i_mode))
+	if (S_ISDIR(inode->i_mode)) {
+		if (ext4_fc_is_non_extent_inode(inode))
+			ext4_fc_mark_ineligible(inode->i_sb,
+						EXT4_FC_REASON_NON_EXTENT,
+						handle);
 		return;
+	}
 
 	if (ext4_should_journal_data(inode)) {
 		ext4_fc_mark_ineligible(inode->i_sb,
-					EXT4_FC_REASON_INODE_JOURNAL_DATA, handle);
+					EXT4_FC_REASON_INODE_JOURNAL_DATA,
+					handle);
+		return;
+	}
+
+	if (ext4_fc_is_non_extent_inode(inode)) {
+		ext4_fc_mark_ineligible(inode->i_sb, EXT4_FC_REASON_NON_EXTENT,
+					handle);
 		return;
 	}
 
@@ -642,10 +670,13 @@ void ext4_fc_track_range(handle_t *handle, struct inode *inode, ext4_lblk_t star
 	struct __track_range_args args;
 	int ret;
 
-	if (S_ISDIR(inode->i_mode))
+	if (ext4_fc_is_non_extent_inode(inode)) {
+		ext4_fc_mark_ineligible(inode->i_sb, EXT4_FC_REASON_NON_EXTENT,
+					handle);
 		return;
+	}
 
-	if (!ext4_fc_eligible(inode->i_sb))
+	if (S_ISDIR(inode->i_mode))
 		return;
 
 	if (ext4_has_inline_data(inode)) {
@@ -653,6 +684,9 @@ void ext4_fc_track_range(handle_t *handle, struct inode *inode, ext4_lblk_t star
 					handle);
 		return;
 	}
+
+	if (!ext4_fc_eligible(inode->i_sb))
+		return;
 
 	args.start = start;
 	args.end = end;
@@ -2726,6 +2760,7 @@ static const char * const fc_ineligible_reasons[] = {
 	[EXT4_FC_REASON_MIGRATE] = "Inode format migration",
 	[EXT4_FC_REASON_VERITY] = "fs-verity enable",
 	[EXT4_FC_REASON_MOVE_EXT] = "Move extents",
+	[EXT4_FC_REASON_NON_EXTENT] = "Unsupported non-extent inode format",
 };
 
 int ext4_fc_info_show(struct seq_file *seq, void *v)
