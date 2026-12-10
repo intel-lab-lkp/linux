@@ -684,6 +684,18 @@ static const struct irq_domain_ops s3c64xx_eint0_irqd_ops = {
 	.xlate	= irq_domain_xlate_twocell,
 };
 
+static void s3c64xx_eint0_domain_release(struct device *dev, void *res)
+{
+	struct s3c64xx_eint0_domain_data *ddata = res;
+	struct samsung_pin_bank *bank = ddata->bank;
+	unsigned int i;
+
+	for (i = 0; i < fls(bank->eint_mask); i++)
+		irq_dispose_mapping(irq_find_mapping(bank->irq_domain, i));
+
+	irq_domain_remove(bank->irq_domain);
+}
+
 /* list of external wakeup controllers supported */
 static const struct of_device_id s3c64xx_eint0_irq_ids[] = {
 	{ .compatible = "samsung,s3c64xx-wakeup-eint", },
@@ -744,8 +756,8 @@ static int s3c64xx_eint_eint0_init(struct samsung_pinctrl_drv_data *d)
 		mask = bank->eint_mask;
 		nr_eints = fls(mask);
 
-		ddata = devm_kzalloc(dev,
-				sizeof(*ddata) + nr_eints, GFP_KERNEL);
+		ddata = devres_alloc(s3c64xx_eint0_domain_release,
+				     struct_size(ddata, eints, nr_eints), GFP_KERNEL);
 		if (!ddata)
 			return -ENOMEM;
 		ddata->bank = bank;
@@ -753,9 +765,11 @@ static int s3c64xx_eint_eint0_init(struct samsung_pinctrl_drv_data *d)
 		bank->irq_domain = irq_domain_create_linear(bank->fwnode,
 				nr_eints, &s3c64xx_eint0_irqd_ops, ddata);
 		if (!bank->irq_domain) {
+			devres_free(ddata);
 			dev_err(dev, "wkup irq domain add failed\n");
 			return -ENXIO;
 		}
+		devres_add(dev, ddata);
 
 		irq = bank->eint_offset;
 		mask = bank->eint_mask;
