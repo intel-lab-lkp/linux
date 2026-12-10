@@ -4765,6 +4765,17 @@ copy_lcns:
 	}
 
 	case OpenNonresidentAttribute:
+		/*
+		 * This operation reads a fixed-size entry at redo_off below
+		 * without using redo_len, so the entry itself must fit in the
+		 * record.
+		 */
+		t16 = le16_to_cpu(lrh->redo_off);
+		if (t16 > rec_len || rec_len - t16 < bytes_per_attr_entry) {
+			err = -EINVAL;
+			goto out;
+		}
+
 		t16 = le16_to_cpu(lrh->target_attr);
 		if (t16 >= bytes_per_rt(oatbl)) {
 			/*
