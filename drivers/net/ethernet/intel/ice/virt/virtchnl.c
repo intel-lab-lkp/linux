@@ -120,7 +120,7 @@ void ice_vc_notify_link_state(struct ice_pf *pf)
  */
 void ice_vc_notify_reset(struct ice_pf *pf)
 {
-	struct virtchnl_pf_event pfe;
+	struct virtchnl_pf_event pfe = {};
 
 	if (!ice_has_vfs(pf))
 		return;
