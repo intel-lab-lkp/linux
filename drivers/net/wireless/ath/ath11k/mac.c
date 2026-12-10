@@ -10650,9 +10650,9 @@ static int __ath11k_mac_register(struct ath11k *ar)
 		ar->hw->wiphy->sar_capa = ab->hw_params.bios_sar_capa;
 
 	/* Apply the regd received during initialization. */
-	ret = ath11k_regd_update(ar);
+	ret = ath11k_reg_set_regd(ar);
 	if (ret) {
-		ath11k_err(ar->ab, "ath11k regd update failed: %d\n", ret);
+		ath11k_err(ar->ab, "failed to set regdomain: %d\n", ret);
 		goto err_free_if_combs;
 	}
 

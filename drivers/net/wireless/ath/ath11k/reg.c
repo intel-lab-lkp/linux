@@ -223,71 +223,42 @@ int ath11k_reg_update_chan_list(struct ath11k *ar, bool wait)
 	return ret;
 }
 
-static void ath11k_copy_regd(struct ieee80211_regdomain *regd_orig,
-			     struct ieee80211_regdomain *regd_copy)
+static struct ieee80211_regdomain *ath11k_reg_dup_regd(struct ath11k *ar)
 {
-	u8 i;
+	const struct ieee80211_regdomain *regd;
+	struct ath11k_base *ab = ar->ab;
+	int pdev_id = ar->pdev_idx;
 
-	/* The caller should have checked error conditions */
-	memcpy(regd_copy, regd_orig, sizeof(*regd_orig));
+	guard(spinlock_bh)(&ab->base_lock);
 
-	for (i = 0; i < regd_orig->n_reg_rules; i++)
-		memcpy(&regd_copy->reg_rules[i], &regd_orig->reg_rules[i],
-		       sizeof(struct ieee80211_reg_rule));
-}
-
-int ath11k_regd_update(struct ath11k *ar)
-{
-	struct ieee80211_regdomain *regd, *regd_copy = NULL;
-	int ret, regd_len, pdev_id;
-	struct ath11k_base *ab;
-
-	ab = ar->ab;
-	pdev_id = ar->pdev_idx;
-
-	spin_lock_bh(&ab->base_lock);
-
-	/* Prefer the latest regd update over default if it's available */
 	if (ab->new_regd[pdev_id]) {
 		regd = ab->new_regd[pdev_id];
+	} else if (ab->default_regd[pdev_id]) {
+		regd = ab->default_regd[pdev_id];
 	} else {
-		/* Apply the regd received during init through
-		 * WMI_REG_CHAN_LIST_CC event. In case of failure to
-		 * receive the regd, initialize with a default world
-		 * regulatory.
-		 */
-		if (ab->default_regd[pdev_id]) {
-			regd = ab->default_regd[pdev_id];
-		} else {
-			ath11k_warn(ab,
-				    "failed to receive default regd during init\n");
-			regd = (struct ieee80211_regdomain *)&ath11k_world_regd;
-		}
+		ath11k_warn(ab, "failed to receive default regd during init\n");
+		regd = &ath11k_world_regd;
 	}
 
+	return kmemdup(regd, struct_size(regd, reg_rules, regd->n_reg_rules),
+		       GFP_ATOMIC);
+}
+
+int ath11k_reg_set_regd(struct ath11k *ar)
+{
+	struct ieee80211_regdomain *regd;
+	struct ath11k_base *ab = ar->ab;
+	int ret;
+
+	regd = ath11k_reg_dup_regd(ar);
 	if (!regd) {
-		ret = -EINVAL;
-		spin_unlock_bh(&ab->base_lock);
-		goto err;
-	}
-
-	regd_len = sizeof(*regd) + (regd->n_reg_rules *
-		sizeof(struct ieee80211_reg_rule));
-
-	regd_copy = kzalloc(regd_len, GFP_ATOMIC);
-	if (regd_copy)
-		ath11k_copy_regd(regd, regd_copy);
-
-	spin_unlock_bh(&ab->base_lock);
-
-	if (!regd_copy) {
 		ret = -ENOMEM;
 		goto err;
 	}
 
-	ret = regulatory_set_wiphy_regd(ar->hw->wiphy, regd_copy);
+	ret = regulatory_set_wiphy_regd(ar->hw->wiphy, regd);
 
-	kfree(regd_copy);
+	kfree(regd);
 
 	if (ret)
 		goto err;
@@ -1007,7 +978,7 @@ void ath11k_regd_update_work(struct work_struct *work)
 					 regd_update_work);
 	int ret;
 
-	ret = ath11k_regd_update(ar);
+	ret = ath11k_reg_set_regd(ar);
 	if (ret) {
 		/* Firmware has already moved to the new regd. We need
 		 * to maintain channel consistency across FW, Host driver
