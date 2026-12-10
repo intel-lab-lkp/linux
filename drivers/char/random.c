@@ -87,7 +87,8 @@ static DEFINE_STATIC_KEY_FALSE(crng_is_ready);
 /* Various types of waiters for crng_init->CRNG_READY transition. */
 static DECLARE_WAIT_QUEUE_HEAD(crng_init_wait);
 static struct fasync_struct *fasync;
-static ATOMIC_NOTIFIER_HEAD(random_ready_notifier);
+static RAW_NOTIFIER_HEAD(random_ready_notifier);
+static DEFINE_SPINLOCK(random_ready_lock);
 
 /* Control how we warn userspace. */
 static struct ratelimit_state urandom_warning =
@@ -154,12 +155,12 @@ int __cold execute_with_initialized_rng(struct notifier_block *nb)
 	unsigned long flags;
 	int ret = 0;
 
-	spin_lock_irqsave(&random_ready_notifier.lock, flags);
+	spin_lock_irqsave(&random_ready_lock, flags);
 	if (crng_ready())
 		nb->notifier_call(nb, 0, NULL);
 	else
-		ret = raw_notifier_chain_register((struct raw_notifier_head *)&random_ready_notifier.head, nb);
-	spin_unlock_irqrestore(&random_ready_notifier.lock, flags);
+		ret = raw_notifier_chain_register(&random_ready_notifier, nb);
+	spin_unlock_irqrestore(&random_ready_lock, flags);
 	return ret;
 }
 
@@ -730,7 +731,9 @@ static void __cold _credit_init_bits(size_t bits)
 		crng_reseed(NULL); /* Sets crng_init to CRNG_READY under base_crng.lock. */
 		if (system_dfl_wq)
 			queue_work(system_dfl_wq, &set_ready);
-		atomic_notifier_call_chain(&random_ready_notifier, 0, NULL);
+		spin_lock_irqsave(&random_ready_lock, flags);
+		raw_notifier_call_chain(&random_ready_notifier, 0, NULL);
+		spin_unlock_irqrestore(&random_ready_lock, flags);
 		if (IS_ENABLED(CONFIG_VDSO_GETRANDOM))
 			WRITE_ONCE(vdso_k_rng_data->is_ready, true);
 		wake_up_interruptible(&crng_init_wait);
