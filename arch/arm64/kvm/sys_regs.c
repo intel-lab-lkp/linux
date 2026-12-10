@@ -1640,6 +1640,7 @@ static bool access_arch_timer(struct kvm_vcpu *vcpu,
 		treg = TIMER_REG_TVAL;
 		break;
 
+	case SYS_AARCH32_CNTV_TVAL:
 	case SYS_CNTV_TVAL_EL02:
 		tmr = TIMER_VTIMER;
 		treg = TIMER_REG_TVAL;
@@ -1677,6 +1678,7 @@ static bool access_arch_timer(struct kvm_vcpu *vcpu,
 		treg = TIMER_REG_CTL;
 		break;
 
+	case SYS_AARCH32_CNTV_CTL:
 	case SYS_CNTV_CTL_EL02:
 		tmr = TIMER_VTIMER;
 		treg = TIMER_REG_CTL;
@@ -1714,6 +1716,7 @@ static bool access_arch_timer(struct kvm_vcpu *vcpu,
 		treg = TIMER_REG_CVAL;
 		break;
 
+	case SYS_AARCH32_CNTV_CVAL:
 	case SYS_CNTV_CVAL_EL02:
 		tmr = TIMER_VTIMER;
 		treg = TIMER_REG_CVAL;
@@ -4772,6 +4775,8 @@ static const struct sys_reg_desc cp15_regs[] = {
 	/* Arch Tmers */
 	{ SYS_DESC(SYS_AARCH32_CNTP_TVAL), access_arch_timer },
 	{ SYS_DESC(SYS_AARCH32_CNTP_CTL), access_arch_timer },
+	{ SYS_DESC(SYS_AARCH32_CNTV_TVAL), access_arch_timer },
+	{ SYS_DESC(SYS_AARCH32_CNTV_CTL), access_arch_timer },
 
 	/* PMEVCNTRn */
 	PMU_PMEVCNTR(0),
@@ -4859,6 +4864,7 @@ static const struct sys_reg_desc cp15_64_regs[] = {
 	{ SYS_DESC(SYS_AARCH32_CNTVCT),	      access_arch_timer },
 	{ Op1( 2), CRn( 0), CRm(12), Op2( 0), access_gic_sgi }, /* ICC_SGI0R */
 	{ SYS_DESC(SYS_AARCH32_CNTP_CVAL),    access_arch_timer },
+	{ SYS_DESC(SYS_AARCH32_CNTV_CVAL),    access_arch_timer },
 	{ SYS_DESC(SYS_AARCH32_CNTPCTSS),     access_arch_timer },
 	{ SYS_DESC(SYS_AARCH32_CNTVCTSS),     access_arch_timer },
 };

@@ -289,6 +289,17 @@ static bool kvm_hyp_handle_timer(struct kvm_vcpu *vcpu, u64 *exit_code)
 	if ((esr & ESR_ELx_SYS64_ISS_DIR_MASK) != ESR_ELx_SYS64_ISS_DIR_READ)
 		return false;
 
+	/* With AC04_CPU_14 the HW CVAL and status are not the guest's: slow path */
+	if (kvm_timer_cval_quirk() && vcpu_el2_e2h_is_set(vcpu)) {
+		switch (esr_sys64_to_sysreg(esr)) {
+		case SYS_CNTP_CTL_EL0:
+		case SYS_CNTV_CTL_EL0:
+		case SYS_CNTP_CVAL_EL0:
+		case SYS_CNTV_CVAL_EL0:
+			return false;
+		}
+	}
+
 	switch (esr_sys64_to_sysreg(esr)) {
 	case SYS_CNTP_CTL_EL02:
 		val = compute_emulated_cntx_ctl_el0(vcpu, CNTP_CTL_EL0);

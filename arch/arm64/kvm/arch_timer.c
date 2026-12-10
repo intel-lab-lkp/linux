@@ -552,7 +552,9 @@ static void timer_save_state(struct arch_timer_context *ctx)
 	case TIMER_VTIMER:
 	case TIMER_HVTIMER:
 		timer_set_ctl(ctx, read_sysreg_el0(SYS_CNTV_CTL));
-		if (!has_broken_cntvoff() || !timer_get_offset(ctx))
+		/* With AC04_CPU_14 the HW CVAL is a translation: keep ours */
+		if (!kvm_timer_cval_quirk() &&
+		    (!has_broken_cntvoff() || !timer_get_offset(ctx)))
 			timer_set_cval(ctx, read_sysreg_el0(SYS_CNTV_CVAL));
 
 		/* Disable the timer */
@@ -581,9 +583,10 @@ static void timer_save_state(struct arch_timer_context *ctx)
 		timer_set_ctl(ctx, read_sysreg_el0(SYS_CNTP_CTL));
 		/*
 		 * With an offset, memory already holds the guest's CVAL (the
-		 * trap handler or __deactivate_traps() wrote it).
+		 * trap handler or __deactivate_traps() wrote it). So it does with
+		 * AC04_CPU_14, where the HW CVAL is a translation.
 		 */
-		if (!timer_get_offset(ctx))
+		if (!kvm_timer_cval_quirk() && !timer_get_offset(ctx))
 			timer_set_cval(ctx, read_sysreg_el0(SYS_CNTP_CVAL));
 
 		/* Disable the timer */
@@ -668,6 +671,9 @@ static void timer_restore_state(struct arch_timer_context *ctx)
 		} else {
 			set_cntvoff(offset);
 		}
+		/* The HW applies the offset: it compares with the guest's counter */
+		if (kvm_timer_cval_quirk())
+			cval = timer_hw_cval(cval, kvm_phys_timer_read() - offset);
 		write_sysreg_el0(cval, SYS_CNTV_CVAL);
 		isb();
 		write_sysreg_el0(timer_get_ctl(ctx), SYS_CNTV_CTL);
@@ -679,6 +685,9 @@ static void timer_restore_state(struct arch_timer_context *ctx)
 		set_cntpoff(offset);
 		if (offset)
 			cval = timer_apply_offset(cval, offset, kvm_phys_timer_read());
+		/* Without CNTPOFF_EL2 the HW compares with the raw counter */
+		if (kvm_timer_cval_quirk())
+			cval = timer_hw_cval(cval, kvm_phys_timer_read());
 		write_sysreg_el0(cval, SYS_CNTP_CVAL);
 		isb();
 		write_sysreg_el0(timer_get_ctl(ctx), SYS_CNTP_CTL);
@@ -835,6 +844,12 @@ static void timer_set_traps(struct kvm_vcpu *vcpu, struct timer_map *map)
 			tvt02 = tpt02 = true;
 		else
 			tvt = tpt = true;
+	}
+
+	/* AC04_CPU_14: trap the timer registers, whatever the context */
+	if (kvm_timer_cval_quirk()) {
+		tvt = true;
+		tpt = true;
 	}
 
 	/*
@@ -1183,7 +1198,7 @@ static u64 read_timer_ctl(struct arch_timer_context *timer)
 	 * UNKNOWN when ENABLE bit is 0, so we chose to set ISTATUS bit
 	 * regardless of ENABLE bit for our implementation convenience.
 	 */
-	u32 ctl = timer_get_ctl(timer);
+	u32 ctl = timer_get_ctl(timer) & ~ARCH_TIMER_CTRL_IT_STAT;
 
 	if (!kvm_timer_compute_delta(timer))
 		ctl |= ARCH_TIMER_CTRL_IT_STAT;
@@ -1460,6 +1475,14 @@ static void kvm_timer_handle_errata(void)
 		static_branch_enable(&broken_cntvoff_key);
 		kvm_info("Broken CNTVOFF_EL2, trapping virtual timer\n");
 	}
+
+	if (IS_ENABLED(CONFIG_AMPERE_ERRATUM_AC04_CPU_14) &&
+	    cpus_have_final_cap(ARM64_WORKAROUND_AMPERE_AC04_CPU_14)) {
+		if (kvm_timer_cval_quirk())
+			kvm_info("AmpereOne AC04_CPU_14, translating the guest timer CVAL\n");
+		else
+			pr_warn("kvm: AmpereOne AC04_CPU_14: FEAT_ECV missing, workaround not applied, guest timers remain affected\n");
+	}
 }
 
 int __init kvm_timer_hyp_init(bool has_gic)
@@ -1663,11 +1686,23 @@ no_vgic:
 	return 0;
 }
 
-/* If we have CNTPOFF, permanently set ECV to enable it */
+/*
+ * If we have CNTPOFF, permanently set ECV to enable it. Not with AC04_CPU_14,
+ * where it is not used: nothing else sets CNTPOFF_EL2, so keep ECV clear and
+ * the offset at 0, and it cannot apply to a guest.
+ */
 void kvm_timer_init_vhe(void)
 {
-	if (cpus_have_final_cap(ARM64_HAS_ECV_CNTPOFF))
-		sysreg_clear_set(cnthctl_el2, 0, CNTHCTL_ECV);
+	if (!cpus_have_final_cap(ARM64_HAS_ECV_CNTPOFF))
+		return;
+
+	if (kvm_timer_cval_quirk()) {
+		sysreg_clear_set(cnthctl_el2, CNTHCTL_ECV, 0);
+		write_sysreg_s(0, SYS_CNTPOFF_EL2);
+		return;
+	}
+
+	sysreg_clear_set(cnthctl_el2, 0, CNTHCTL_ECV);
 }
 
 int kvm_arm_timer_set_attr(struct kvm_vcpu *vcpu, struct kvm_device_attr *attr)

@@ -157,9 +157,44 @@ static inline bool has_broken_cntvoff(void)
 	return static_branch_unlikely(&broken_cntvoff_key);
 }
 
+/*
+ * AmpereOne AC04_CPU_14: the HW inverts the timer condition when CVAL is 2^63
+ * or more counts away from the counter. The guest timer registers trap (the
+ * virtual ones need FEAT_ECV), the vcpu holds the guest's CVAL, and the HW
+ * gets a value derived from it: see timer_hw_cval().
+ */
+static inline bool kvm_timer_cval_quirk(void)
+{
+	return IS_ENABLED(CONFIG_AMPERE_ERRATUM_AC04_CPU_14) &&
+		   cpus_have_final_cap(ARM64_WORKAROUND_AMPERE_AC04_CPU_14) &&
+		   cpus_have_final_cap(ARM64_HAS_ECV);
+}
+
+/*
+ * Not with AC04_CPU_14: CNTPOFF_EL2 needs the HW CVAL to be the guest's, so
+ * the physical timer takes the path of HW that doesn't have it.
+ */
 static inline bool has_cntpoff(void)
 {
-	return (has_vhe() && cpus_have_final_cap(ARM64_HAS_ECV_CNTPOFF));
+	return (has_vhe() && cpus_have_final_cap(ARM64_HAS_ECV_CNTPOFF) &&
+		!kvm_timer_cval_quirk());
+}
+
+/*
+ * CVAL to program for a guest CVAL, where 'now' is the counter that the HW
+ * compares it with. The HW inverts its condition when CVAL differs from the
+ * counter by 2^63 or more counts. Use the guest's CVAL for a future deadline
+ * closer than that, the farthest safe value for a later deadline, and the
+ * counter itself for an expired timer. KVM never reads the HW CVAL back.
+ * The translated value remains valid for 2^63 - 1 counts unless the counter
+ * wraps; KVM derives it again on a timer restore or trapped access.
+ */
+static inline u64 timer_hw_cval(u64 cval, u64 now)
+{
+	if (cval <= now)
+		return now;
+
+	return cval - now < BIT_ULL(63) ? cval : now + BIT_ULL(63) - 1;
 }
 
 #ifdef __KVM_NVHE_HYPERVISOR__

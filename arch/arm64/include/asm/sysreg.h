@@ -473,9 +473,12 @@
 
 #define SYS_AARCH32_CNTP_TVAL		sys_reg(0, 0, 14, 2, 0)
 #define SYS_AARCH32_CNTP_CTL		sys_reg(0, 0, 14, 2, 1)
+#define SYS_AARCH32_CNTV_TVAL		sys_reg(0, 0, 14, 3, 0)
+#define SYS_AARCH32_CNTV_CTL		sys_reg(0, 0, 14, 3, 1)
 #define SYS_AARCH32_CNTPCT		sys_reg(0, 0, 0, 14, 0)
 #define SYS_AARCH32_CNTVCT		sys_reg(0, 1, 0, 14, 0)
 #define SYS_AARCH32_CNTP_CVAL		sys_reg(0, 2, 0, 14, 0)
+#define SYS_AARCH32_CNTV_CVAL		sys_reg(0, 3, 0, 14, 0)
 #define SYS_AARCH32_CNTPCTSS		sys_reg(0, 8, 0, 14, 0)
 #define SYS_AARCH32_CNTVCTSS		sys_reg(0, 9, 0, 14, 0)
 

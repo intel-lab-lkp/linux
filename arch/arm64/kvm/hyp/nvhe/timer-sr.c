@@ -66,5 +66,9 @@ void __timer_enable_traps(struct kvm_vcpu *vcpu)
 	if (has_broken_cntvoff() && timer_get_offset(vcpu_vtimer(vcpu)))
 		set |= CNTHCTL_EL1TVT | CNTHCTL_EL1TVCT;
 
+	/* AC04_CPU_14: trap the virtual timer registers (the physical ones are) */
+	if (kvm_timer_cval_quirk())
+		set |= CNTHCTL_EL1TVT;
+
 	sysreg_clear_set(cnthctl_el2, clr, set);
 }
