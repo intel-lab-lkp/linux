@@ -1304,8 +1304,15 @@ static int open_fs_devices(struct btrfs_fs_devices *fs_devices,
 		fs_devices->collect_fs_stats = true;
 
 	if (value) {
-		if (fs_devices->read_policy == BTRFS_READ_POLICY_RR)
-			fs_devices->rr_min_contig_read = value;
+		if (fs_devices->read_policy == BTRFS_READ_POLICY_RR) {
+			/* rr_min_contig_read is a u32, see btrfs_read_policy_store() */
+			if (value <= U32_MAX)
+				fs_devices->rr_min_contig_read = value;
+			else
+				btrfs_warn(NULL,
+	"read_policy: round-robin min contig read %lld too large, using default %u",
+					   value, BTRFS_DEFAULT_RR_MIN_CONTIG_READ);
+		}
 		if (fs_devices->read_policy == BTRFS_READ_POLICY_DEVID)
 			fs_devices->read_devid = value;
 	}
@@ -6673,6 +6680,12 @@ static int btrfs_read_rr(const struct btrfs_chunk_map *map, int first, int num_s
 	total_reads = percpu_counter_sum(&fs_info->stats_read_blocks);
 	min_reads_per_dev = READ_ONCE(fs_info->fs_devices->rr_min_contig_read) >>
 						       fs_info->sectorsize_bits;
+	/*
+	 * The module parameter path does not round the value up to a sector,
+	 * so anything below one sector shifts down to zero: treat it as one.
+	 */
+	if (!min_reads_per_dev)
+		min_reads_per_dev = 1;
 
 	for (int index = 0, i = first; i < first + num_stripes; i++) {
 		stripes[index].devid = map->stripes[i].dev->devid;

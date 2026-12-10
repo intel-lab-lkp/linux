@@ -1328,6 +1328,15 @@ static ssize_t btrfs_read_policy_store(struct kobject *kobj,
 		if (value != -1) {
 			const u32 sectorsize = fs_devices->fs_info->sectorsize;
 
+			/*
+			 * rr_min_contig_read is a u32; a larger value would be
+			 * truncated (4G becomes 0) and btrfs_read_rr() would
+			 * divide by zero. Checked before rounding so that
+			 * round_up() cannot overflow, and again after it.
+			 */
+			if (value > U32_MAX)
+				return -EINVAL;
+
 			if (!IS_ALIGNED(value, sectorsize)) {
 				u64 temp_value = round_up(value, sectorsize);
 
@@ -1336,6 +1345,9 @@ static ssize_t btrfs_read_policy_store(struct kobject *kobj,
 					  value, sectorsize, temp_value);
 				value = temp_value;
 			}
+
+			if (value > U32_MAX)
+				return -EINVAL;
 		} else {
 			value = BTRFS_DEFAULT_RR_MIN_CONTIG_READ;
 		}
