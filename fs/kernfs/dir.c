@@ -2092,10 +2092,12 @@ out:
 	up_read(&root->kernfs_rwsem);
 	file->private_data = NULL;
 	ctx->pos = INT_MAX;
+	ctx->eof = true;
 	return 0;
 }
 
 const struct file_operations kernfs_dir_fops = {
+	.fop_flags	= FOP_DIR_EOF,
 	.read		= generic_read_dir,
 	.iterate_shared	= kernfs_fop_readdir,
 	.release	= kernfs_dir_fop_release,
