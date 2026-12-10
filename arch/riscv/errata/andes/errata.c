@@ -40,23 +40,28 @@ static long ax45mp_iocp_sw_workaround(void)
 	return ret.error ? 0 : ret.value;
 }
 
-static void errata_probe_iocp(unsigned int stage, unsigned long arch_id, unsigned long impid)
+struct errata_info_t {
+	char name[32];
+	bool (*check_func)(unsigned long arch_id, unsigned long impid);
+};
+
+static bool errata_cache_check_func(unsigned long arch_id, unsigned long impid)
 {
-	static bool done;
+	static bool done, needed;
 
 	if (!IS_ENABLED(CONFIG_ERRATA_ANDES_CMO))
-		return;
+		return false;
 
 	if (done)
-		return;
+		return needed;
 
 	done = true;
 
 	if (arch_id == ANDES_AX45MP_MARCHID && impid == ANDES_AX45MP_MIMPID) {
 		if (!ax45mp_iocp_sw_workaround())
-			return;
+			return false;
 	} else if (riscv_isa_extension_available(NULL, ZICBOM)) {
-		return;
+		return false;
 	}
 
 	/*
@@ -65,16 +70,58 @@ static void errata_probe_iocp(unsigned int stage, unsigned long arch_id, unsigne
 	 */
 	andes_set_cctl_cmo_needed();
 	riscv_noncoherent_supported();
+	needed = true;
+
+	return true;
+}
+
+static struct errata_info_t errata_list[ERRATA_ANDES_NUMBER] = {
+	{
+		.name = "cache",
+		.check_func = errata_cache_check_func
+	},
+};
+
+static u32 __init_or_module andes_errata_probe(unsigned long archid,
+					       unsigned long impid)
+{
+	u32 cpu_req_errata = 0;
+	int idx;
+
+	for (idx = 0; idx < ERRATA_ANDES_NUMBER; idx++)
+		if (errata_list[idx].check_func(archid, impid))
+			cpu_req_errata |= (1U << idx);
+
+	return cpu_req_errata;
 }
 
 void __init_or_module andes_errata_patch_func(struct alt_entry *begin, struct alt_entry *end,
 					      unsigned long archid, unsigned long impid,
 					      unsigned int stage)
 {
+	struct alt_entry *alt;
+	u32 cpu_req_errata;
+	u32 tmp;
+
 	BUILD_BUG_ON(ERRATA_ANDES_NUMBER >= RISCV_VENDOR_EXT_ALTERNATIVES_BASE);
 
-	if (stage == RISCV_ALTERNATIVES_BOOT)
-		errata_probe_iocp(stage, archid, impid);
+	if (stage == RISCV_ALTERNATIVES_EARLY_BOOT)
+		return;
 
-	/* we have nothing to patch here ATM so just return back */
+	cpu_req_errata = andes_errata_probe(archid, impid);
+
+	for (alt = begin; alt < end; alt++) {
+		if (alt->vendor_id != ANDES_VENDOR_ID)
+			continue;
+		if (alt->patch_id >= ERRATA_ANDES_NUMBER)
+			continue;
+
+		tmp = (1U << alt->patch_id);
+		if (cpu_req_errata & tmp) {
+			mutex_lock(&text_mutex);
+			patch_text_nosync(ALT_OLD_PTR(alt), ALT_ALT_PTR(alt),
+					  alt->alt_len);
+			mutex_unlock(&text_mutex);
+		}
+	}
 }
