@@ -17,6 +17,7 @@ properties:
   compatible:
     enum:
       - mstar,msc313e-wdt
+      - mstar,m7642-wdt
 
   reg:
     maxItems: 1
