@@ -3225,6 +3225,8 @@ static int raid1_run(struct mddev *mddev)
 	rcu_assign_pointer(conf->thread, NULL);
 	mddev->private = conf;
 	set_bit(MD_FAILFAST_SUPPORTED, &mddev->flags);
+	assign_bit(MD_FAST_DISCARD, &mddev->flags,
+		   !mddev_is_clustered(mddev));
 
 	md_set_array_sectors(mddev, raid1_size(mddev, 0, 0));
 
@@ -3408,6 +3410,12 @@ static void *raid1_takeover(struct mddev *mddev)
 	return ERR_PTR(-EINVAL);
 }
 
+static sector_t raid1_map_sector(struct mddev *mddev, struct md_rdev *rdev,
+				 sector_t offset)
+{
+	return offset + rdev->data_offset;
+}
+
 static struct md_personality raid1_personality =
 {
 	.head = {
@@ -3418,6 +3426,7 @@ static struct md_personality raid1_personality =
 	},
 
 	.make_request	= raid1_make_request,
+	.map_sector	= raid1_map_sector,
 	.run		= raid1_run,
 	.free		= raid1_free,
 	.status		= raid1_status,
