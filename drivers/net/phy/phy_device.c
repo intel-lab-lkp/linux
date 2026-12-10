@@ -10,6 +10,7 @@
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
 #include <linux/acpi.h>
+#include <linux/async.h>
 #include <linux/bitmap.h>
 #include <linux/delay.h>
 #include <linux/errno.h>
@@ -639,8 +640,16 @@ static int phy_request_driver_module(struct phy_device *dev, u32 phy_id)
 {
 	int ret;
 
-	ret = request_module(MDIO_MODULE_PREFIX MDIO_ID_FMT,
-			     MDIO_ID_ARGS(phy_id));
+	/* Synchronous request_module() from an async probe worker triggers
+	 * WARN_ON_ONCE(wait && current_is_async()) and can deadlock against
+	 * do_init_module()'s async_synchronize_full().
+	 */
+	if (current_is_async())
+		ret = request_module_nowait(MDIO_MODULE_PREFIX MDIO_ID_FMT,
+					    MDIO_ID_ARGS(phy_id));
+	else
+		ret = request_module(MDIO_MODULE_PREFIX MDIO_ID_FMT,
+				     MDIO_ID_ARGS(phy_id));
 	/* We only check for failures in executing the usermode binary,
 	 * not whether a PHY driver module exists for the PHY ID.
 	 * Accept -ENOENT because this may occur in case no initramfs exists,
@@ -721,18 +730,35 @@ struct phy_device *phy_device_create(struct mii_bus *bus, int addr, u32 phy_id,
 	 * -- because it relies on the device staying around for long
 	 * enough for the driver to get loaded. With MDIO, the NIC
 	 * driver will get bored and give up as soon as it finds that
-	 * there's no driver _already_ loaded.
+	 * there's no driver _already_ loaded. When called from async
+	 * probe context, phy_request_driver_module() falls back to
+	 * request_module_nowait() because waiting for modprobe there
+	 * can deadlock against async_synchronize_full(), so drivers
+	 * probed asynchronously must ensure any required PHY driver is
+	 * built-in or preloaded.
 	 */
 	if (is_c45 && c45_ids) {
 		const int num_ids = ARRAY_SIZE(c45_ids->device_ids);
-		int i;
+		int i, j;
 
 		for (i = 1; i < num_ids; i++) {
-			if (c45_ids->device_ids[i] == 0xffffffff)
+			u32 id = c45_ids->device_ids[i];
+
+			if (id == 0xffffffff)
 				continue;
 
-			ret = phy_request_driver_module(dev,
-						c45_ids->device_ids[i]);
+			/* Skip duplicate MMD IDs so request_module_nowait()
+			 * does not spawn redundant concurrent modprobes when
+			 * kmod duplicate tracking is bypassed.
+			 */
+			for (j = 1; j < i; j++) {
+				if (c45_ids->device_ids[j] == id)
+					break;
+			}
+			if (j < i)
+				continue;
+
+			ret = phy_request_driver_module(dev, id);
 			if (ret)
 				break;
 		}
