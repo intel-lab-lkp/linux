@@ -1224,6 +1224,9 @@ static void pxad_remove(struct platform_device *op)
 {
 	struct pxad_device *pdev = platform_get_drvdata(op);
 
+	if (op->dev.of_node)
+		of_dma_controller_free(op->dev.of_node);
+
 	pxad_cleanup_debugfs(pdev);
 	pxad_free_channels(&pdev->slave);
 }
