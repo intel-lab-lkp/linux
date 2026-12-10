@@ -4,6 +4,7 @@
 
 #include <linux/bug.h>
 #include <linux/math64.h>
+#include <linux/minmax.h>
 
 /*
  * Simplistic fixed-point arithmetics.
@@ -86,8 +87,12 @@ static inline s32 fixp_sin32(int degrees)
  * The returned value ranges from -0x7fff to 0x7fff
  */
 
-#define fixp_sin16(v) (fixp_sin32(v) >> 16)
-#define fixp_cos16(v) (fixp_cos32(v) >> 16)
+static inline s32 fixp_sin16(int degrees)
+{
+	return max(fixp_sin32(degrees) >> 16, -0x7fff);
+}
+
+#define fixp_cos16(v) fixp_sin16((v) + 90)
 
 /**
  * fixp_sin32_rad() - calculates the sin of an angle in radians

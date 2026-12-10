@@ -3514,6 +3514,18 @@ config INT_LOG_KUNIT_TEST
 
           If unsure, say N
 
+config FIXP_ARITH_KUNIT_TEST
+	tristate "Fixed-point trigonometry test" if !KUNIT_ALL_TESTS
+	depends on KUNIT
+	default KUNIT_ALL_TESTS
+	help
+	  Build the KUnit tests for the 16-bit fixed-point sine and
+	  cosine helpers in <linux/fixp-arith.h>. The tests check the
+	  zero crossings and the documented limits at the positive and
+	  negative peaks. They can run without any input device.
+
+	  If unsure, say N.
+
 config GCD_KUNIT_TEST
 	tristate "Greatest common divisor test" if !KUNIT_ALL_TESTS
 	depends on KUNIT
