@@ -506,7 +506,8 @@ static void evict_oldest_expect(struct nf_conn_help *master_help,
 
 static inline int __nf_ct_expect_check(struct nf_conntrack_expect *expect,
 				       struct nf_conn_help *master_help,
-				       unsigned int flags)
+				       unsigned int flags,
+				       unsigned int pending)
 {
 	const struct nf_conntrack_expect_policy *p;
 	struct nf_conntrack_expect *i;
@@ -560,7 +561,8 @@ static inline int __nf_ct_expect_check(struct nf_conntrack_expect *expect,
 	}
 
 	cnet = nf_ct_pernet(net);
-	if (cnet->expect_count >= nf_ct_expect_max) {
+	/* pending: expectations already accepted but not yet inserted */
+	if (cnet->expect_count + pending >= nf_ct_expect_max) {
 		nf_ct_expect_gc_kick();
 		net_warn_ratelimited("nf_conntrack: expectation table full\n");
 		ret = -EMFILE;
@@ -582,7 +584,7 @@ int nf_ct_expect_related_report(struct nf_conntrack_expect *expect,
 		goto out;
 	}
 
-	ret = __nf_ct_expect_check(expect, master_help, flags);
+	ret = __nf_ct_expect_check(expect, master_help, flags, 0);
 	if (ret < 0)
 		goto out;
 
@@ -599,6 +601,21 @@ out:
 }
 EXPORT_SYMBOL_GPL(nf_ct_expect_related_report);
 
+/**
+ * nf_ct_expect_related_pair - insert two expectations atomically
+ * @expect: array of two expectations, both with the same master
+ * @flags: NF_CT_EXP_F_* flags, applied to both expectations
+ *
+ * Takes nf_conntrack_expect_lock and checks that both expectations fit
+ * (per-master policy, clashes, global nf_ct_expect_max) before inserting
+ * either one.  Either both expectations are inserted or neither is, so
+ * callers do not need to unexpect the first one on failure.
+ *
+ * The two expectations are not checked against each other for clashes;
+ * callers must ensure their tuples differ (e.g. RTP/RTCP ports).
+ *
+ * Return: 0 on success, negative errno otherwise.
+ */
 int nf_ct_expect_related_pair(struct nf_conntrack_expect *expect[],
 			      unsigned int flags)
 {
@@ -613,7 +630,7 @@ int nf_ct_expect_related_pair(struct nf_conntrack_expect *expect[],
 	}
 
 	for (i = 0; i < 2; i++) {
-		ret = __nf_ct_expect_check(expect[i], master_help, flags);
+		ret = __nf_ct_expect_check(expect[i], master_help, flags, i);
 		if (ret < 0) {
 			if (i == 1)
 				master_help->expecting[expect[0]->class]--;
