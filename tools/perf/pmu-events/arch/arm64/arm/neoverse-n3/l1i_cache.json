@@ -9,6 +9,6 @@
     },
     {
         "ArchStdEvent": "L1I_CACHE_LMISS",
-        "PublicDescription": "Counts cache line refills into the level 1 instruction cache, that incurred additional latency."
+        "PublicDescription": "Counts cache line refills into the level 1 instruction cache, that incurred additional latency. Counts the same as L1I_CACHE_REFILL in this CPU."
     }
 ]

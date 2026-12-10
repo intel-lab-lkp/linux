@@ -5,11 +5,11 @@
     },
     {
         "ArchStdEvent": "L3D_CACHE_REFILL",
-        "PublicDescription": "Counts level 3 accesses that receive data from outside the L3 cache."
+        "PublicDescription": "Counts level 3 accesses that receive data from outside the L3 cache. This is implemented as the sum of L3D_CACHE_MISS and L3D_CACHE_REFILL_PRFM"
     },
     {
         "ArchStdEvent": "L3D_CACHE",
-        "PublicDescription": "Counts level 3 cache accesses. Level 3 cache is a unified cache for data and instruction accesses. Accesses are for misses in the lower level caches or translation resolutions due to accesses."
+        "PublicDescription": "Counts level 3 cache accesses. Level 3 cache is a unified cache for data and instruction accesses. Accesses are for misses in the lower level caches or translation resolutions due to accesses. This is implemented as the sum of L3D_CACHE_RD, L3D_CACHE_PRFM and L3D_CACHE_ALLOCATE."
     },
     {
         "ArchStdEvent": "L3D_CACHE_RD",
@@ -17,7 +17,7 @@
     },
     {
         "ArchStdEvent": "L3D_CACHE_LMISS_RD",
-        "PublicDescription": "Counts any cache line refill into the level 3 cache from memory read operations that incurred additional latency."
+        "PublicDescription": "Counts any cache line refill into the level 3 cache from memory read operations that incurred additional latency. This event counts the same as L3D_CACHE_REFILL for this CPU."
     },
     {
         "ArchStdEvent": "L3D_CACHE_MISS",
