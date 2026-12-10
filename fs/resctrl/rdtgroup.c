@@ -3218,6 +3218,9 @@ static int rdt_get_tree(struct fs_context *fc)
 	if (ret)
 		goto out;
 
+	/* Record the requested state before rdt_enable_ctx() applies it. */
+	cqm_request_cdp_rebuild(ctx->enable_cdpl2 || ctx->enable_cdpl3);
+
 	ret = rdt_enable_ctx(ctx);
 	if (ret)
 		goto out_root;
