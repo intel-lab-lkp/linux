@@ -1936,6 +1936,32 @@ void intel_tc_port_unlock(struct intel_digital_port *dig_port)
 	mutex_unlock(&tc->lock);
 }
 
+/**
+ * intel_tc_port_link_in_tbt_alt_mode - check if a link enabled on the port uses TBT-alt mode
+ * @dig_port: digital port
+ * @required_lanes: lanes the link needs
+ *
+ * Unlike intel_tc_port_in_tbt_alt_mode() this returns the mode a link enabled
+ * now would use. An idle PHY gets connected in that mode, the same way as when
+ * enabling the link. With a link held, the PHY only switches to the target mode
+ * when the link gets re-enabled, so return the target mode then.
+ */
+bool intel_tc_port_link_in_tbt_alt_mode(struct intel_digital_port *dig_port,
+					int required_lanes)
+{
+	struct intel_tc_port *tc = to_tc_port(dig_port);
+	enum tc_port_mode mode;
+
+	if (!intel_encoder_is_tc(&dig_port->base))
+		return false;
+
+	__intel_tc_port_lock(tc, required_lanes);
+	mode = tc->link_refcount ? tc_phy_get_target_mode(tc) : tc->mode;
+	intel_tc_port_unlock(dig_port);
+
+	return mode == TC_PORT_TBT_ALT;
+}
+
 bool intel_tc_port_ref_held(struct intel_digital_port *dig_port)
 {
 	struct intel_tc_port *tc = to_tc_port(dig_port);
