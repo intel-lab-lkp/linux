@@ -1752,6 +1752,11 @@ static sector_t llbitmap_skip_sync_blocks(struct mddev *mddev, sector_t offset)
 	int blocks = llbitmap->chunksize - (offset & (llbitmap->chunksize - 1));
 	enum llbitmap_state c;
 
+	if (offset == 0 && test_bit(MD_RECOVERY_RECOVER, &mddev->recovery) &&
+	    !test_bit(MD_RECOVERY_LAZY_RECOVER, &mddev->recovery))
+		llbitmap_state_machine(llbitmap, 0, llbitmap->chunks - 1,
+				       BitmapActionClearUnwritten);
+
 	if (p >= llbitmap->chunks)
 		return 0;
 	c = llbitmap_read(llbitmap, p);
@@ -1768,7 +1773,7 @@ static sector_t llbitmap_skip_sync_blocks(struct mddev *mddev, sector_t offset)
 	if (c == BitUnwritten)
 		return blocks;
 
-	/* Skip CleanUnwritten - no user data, will be reset after recovery */
+	/* Skip CleanUnwritten after recovery converted them back to Unwritten. */
 	if (c == BitCleanUnwritten)
 		return blocks;
 
@@ -1791,16 +1796,6 @@ static bool llbitmap_start_sync(struct mddev *mddev, sector_t offset,
 	struct llbitmap *llbitmap = mddev->bitmap;
 	unsigned long p = offset >> llbitmap->chunkshift;
 	enum llbitmap_state state;
-
-	/*
-	 * Before recovery starts, convert CleanUnwritten to Unwritten.
-	 * This ensures the new disk won't have stale parity data.
-	 */
-	if (offset == 0 && test_bit(MD_RECOVERY_RECOVER, &mddev->recovery) &&
-	    !test_bit(MD_RECOVERY_LAZY_RECOVER, &mddev->recovery))
-		llbitmap_state_machine(llbitmap, 0, llbitmap->chunks - 1,
-				       BitmapActionClearUnwritten);
-
 
 	/*
 	 * Handle one bit at a time, this is much simpler. And it doesn't matter
