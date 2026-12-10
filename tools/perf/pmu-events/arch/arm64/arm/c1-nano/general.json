@@ -1,0 +1,50 @@
+[
+    {
+        "ArchStdEvent": "CPU_CYCLES",
+        "PublicDescription": "Counts CPU clock cycles (not timer cycles). The clock measured by this event is defined as the physical clock driving the CPU logic."
+    },
+    {
+        "PublicDescription": "The counter counts each cycle counted by `CPU_CYCLES` when `PSTATE.SM` was enabled.",
+        "EventCode": "0x3212",
+        "EventName": "SM_ACTIVE_CYCLES",
+        "BriefDescription": "Cycles PSTATE.SM enabled"
+    },
+    {
+        "PublicDescription": "The counter counts each PE cycle counted by CPU_CYCLES where the CPU had an granted\narbitration to the SME2 unit, such that the SME2 and Streaming SVE state of the CPU is held in that SME2 unit.\nIt does not count cycles during which a CPU has requested arbitration and is waiting for\nacknowledgement.",
+        "EventCode": "0x3213",
+        "EventName": "CYCLES_CME_ALLOC",
+        "BriefDescription": "Cycles SME2 unit allocated"
+    },
+    {
+        "PublicDescription": "The counter counts each PE cycle counted by CPU_CYCLES where the CPU is in waiting for arbitration\nwhile attempting to access the SME2 unit. If can be due an initial arbitration request or contention.",
+        "EventCode": "0x3214",
+        "EventName": "CYCLES_ARB_PENDING_CME",
+        "BriefDescription": "Cycles SME2 unit arbitration pending"
+    },
+    {
+        "PublicDescription": "The counter counts each PE cycle counted by CYCLES_ARB_PENDING_CME where the CPU is in waiting for\narbitration due to contention, when it was previously arbitrated to a SME2 unit but arbitration was\ngranted to another CPU.",
+        "EventCode": "0x3215",
+        "EventName": "CYCLES_CME_RECONNECT_PENDING",
+        "BriefDescription": "Cycles SME2 unit reconnect pending"
+    },
+    {
+        "PublicDescription": "The counter counts the number of times an arbitration to SME2 unit is requested, either an initial\nrequest, or a reconnect request due to contention.",
+        "EventCode": "0x3216",
+        "EventName": "ARB_CME_COUNT",
+        "BriefDescription": "SME2 unit arbitration requests"
+    },
+    {
+        "PublicDescription": "The counter counts the number of times the CPU needs to request arbitration following a\ndisconnect due to contention.",
+        "EventCode": "0x3217",
+        "EventName": "RECONNECT_CME_COUNT",
+        "BriefDescription": "SME2 unit reconnect requests"
+    },
+    {
+        "ArchStdEvent": "CNT_CYCLES",
+        "PublicDescription": "Counts constant frequency cycles"
+    },
+    {
+        "ArchStdEvent": "ZA_ACTIVE",
+        "PublicDescription": "The counter counts each cycle counted by CPU_CYCLES when PSTATE.ZA was enabled."
+    }
+]

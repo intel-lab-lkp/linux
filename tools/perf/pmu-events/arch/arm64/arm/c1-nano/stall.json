@@ -1,0 +1,244 @@
+[
+    {
+        "ArchStdEvent": "STALL_FRONTEND",
+        "PublicDescription": "Counts cycles when frontend could not send any micro-operations to the dispatch logic because of frontend resource stalls caused by fetch memory latency or branch prediction flow stalls. All the frontend slots were empty during the cycle when this event counts."
+    },
+    {
+        "ArchStdEvent": "STALL_BACKEND",
+        "PublicDescription": "Counts cycles whenever the dispatch logic is unable to send any micro-operations to the backend of the pipeline because of backend resource constraints. Backend resource constraints can include issue stage fullness, execution stage fullness, or other internal pipeline resource fullness. All the backend slots were empty during the cycle when this event counts."
+    },
+    {
+        "ArchStdEvent": "STALL",
+        "PublicDescription": "Counts cycles when no operations are sent to the dispatch unit from the frontend or from the dispatch unit to the backend for any reason (either frontend or backend stall)."
+    },
+    {
+        "ArchStdEvent": "STALL_SLOT_BACKEND",
+        "PublicDescription": "Counts slots per cycle in which an operation is available to the dispatch unit, but the operation is not sent from the dispatch unit to the backend due to backend resource constraints."
+    },
+    {
+        "ArchStdEvent": "STALL_SLOT_FRONTEND",
+        "PublicDescription": "Counts slots per cycle in which no operations are sent to the dispatch logic from the frontend due to frontend resource constraints."
+    },
+    {
+        "ArchStdEvent": "STALL_SLOT",
+        "PublicDescription": "Counts slots per cycle in which no operations are sent to the dispatch logic from the frontend or from the dispatch logic to the backend for any reason (either frontend or backend stall)."
+    },
+    {
+        "PublicDescription": "Counts slots per cycle in which an operation is available to the dispatch unit, and the operation could not be sent to the backend due to an interlock between it and other operations in other slots in the dispatch unit.",
+        "EventCode": "0xEE",
+        "EventName": "IMP_STALL_SLOT_BACKEND_ILOCK",
+        "BriefDescription": "Backend slot stall, input dependency"
+    },
+    {
+        "PublicDescription": "Counts cycles when the backend is stalled because of an instruction interlock, and the source of at least one interlock is a vector or floating point instruction.",
+        "EventCode": "0xE6",
+        "EventName": "IMP_STALL_BACKEND_ILOCK_VPU",
+        "BriefDescription": "Backend stall, input dependency from VPU instruction"
+    },
+    {
+        "PublicDescription": "Counts cycles when the backend could not accept any micro-operations because of a lack of arbitration to the shared vector/FP unit (VPU).",
+        "EventCode": "0xEF",
+        "EventName": "IMP_STALL_BACKEND_BUSY_VPU_ARB",
+        "BriefDescription": "Backend stall, busy VPU arbitration"
+    },
+    {
+        "PublicDescription": "Counts cycles when the backend could not accept any micro-operations because of a lack of load-store (LS) execution resources. Refer to STALL_BACKEND_MEMBOUND to check whether the lack of resources is likely affected by memory resources such as caches or TLB. Refer to UNALIGNED_LDST_SPEC/LDST_SPEC to check whether the lack of resources is linked to load or store alignment.",
+        "EventCode": "0xF1",
+        "EventName": "IMP_STALL_BACKEND_BUSY_LS",
+        "BriefDescription": "Backend stall, busy LS unit"
+    },
+    {
+        "PublicDescription": "Counts cycles when the backend is stalled because of an instruction interlock, and the source of at least one interlock is a memory instruction. Refer to STALL_BACKEND_MEMBOUND to check whether the interlock is likely affected by memory resources such as caches or TLBs, or is instead primarily affected by load-to-use latency.",
+        "EventCode": "0xF2",
+        "EventName": "IMP_STALL_BACKEND_ILOCK_LS",
+        "BriefDescription": "Backend stall, input dependency from memory instruction"
+    },
+    {
+        "PublicDescription": "Counts cycles when the backend is stalled because of an instruction interlock, the source of at least one interlock is a memory instruction, and the destination is the address of another memory instruction. Refer to STALL_BACKEND_MEMBOUND to check whether the interlock is likely affected by primarily memory resources such as caches or TLBs, or is instead primarily affected by load-to-use latency.",
+        "EventCode": "0xF3",
+        "EventName": "IMP_STALL_BACKEND_ILOCK_LS_INTO_AGU",
+        "BriefDescription": "Backend stall, memory instruction input dependency from memory instruction (pointer chase)"
+    },
+    {
+        "PublicDescription": "Counts slots per cycle in which an operation is available to the dispatch unit, and the operation could not be sent to the backend due to port contention between multiple operations in the dispatch unit.",
+        "EventCode": "0xF4",
+        "EventName": "IMP_STALL_SLOT_BACKEND_PORT_CONTENTION",
+        "BriefDescription": "Backend slot stall, port contention"
+    },
+    {
+        "PublicDescription": "The counter counts each PE cycle counted by STALL_BACKEND_CPUBOUND when the PEs backend was stalled\ndue SME instructions not able to progress, typically:\n\n- When waiting for SME2 unit arbitration\n- Because of SME2 unit backpressure\n- Because instructions cannot be sent to the SME2 unit due to dependencies, commit, etc.",
+        "EventCode": "0x3200",
+        "EventName": "STALL_BACKEND_BUSY_CME",
+        "BriefDescription": "Backend stall cycles, SME2 unit busy"
+    },
+    {
+        "PublicDescription": "The counter counts each CPU cycle counted by STALL_BACKEND_BUSY_CME when the SME2 unit\ncauses backpressure and does not accept instructions.\n\nNotes:\n\n- This event counts independently of oldest instruction being ready to be sent\n  to the SME2 unit\n- This event does not count when the CPU is waiting for arbitration, and\n  STALL_BACKEND_BUSY_CME_ARB is counting.",
+        "EventCode": "0x3201",
+        "EventName": "STALL_BACKEND_BUSY_CMEBOUND",
+        "BriefDescription": "Backend stall cycles, SME2 unit backpressure"
+    },
+    {
+        "PublicDescription": "The counter counts each CPU cycle counted by STALL_BACKEND_BUSY_CME when oldest SME\ninstruction cannot be sent because it is waiting for arbitration.",
+        "EventCode": "0x3202",
+        "EventName": "STALL_BACKEND_BUSY_CME_ARB",
+        "BriefDescription": "Backend stall cycles, SME2 unit arbitration"
+    },
+    {
+        "PublicDescription": "The counter counts each PE cycle counted by STALL_BACKEND_BUSY_CME when not\ncounted by STALL_BACKEND_BUSY_CME_BOUND or STALL_BACKEND_BUSY_CME_ARB.\n\nThis can typically be due to:\n\n- Instruction waiting for commit point being reached\n- A register dependency prevents the SSVE oldest instruction to be sent\n- A control packet needs to be sent",
+        "EventCode": "0x3203",
+        "EventName": "STALL_BACKEND_BUSY_CME_CPUBOUND",
+        "BriefDescription": "Backend stall cycles, SME2 unit stalled by CPU"
+    },
+    {
+        "PublicDescription": "The counter counts each CPU cycle counted by STALL_BACKEND_ILOCK when a CPU instruction\nwaits for a register update from the SME2 unit, including predicate, flags and GPR\nupdates.",
+        "EventCode": "0x3204",
+        "EventName": "STALL_BACKEND_ILOCK_FROM_CME",
+        "BriefDescription": "Backend stall, input dependency from SME2 unit"
+    },
+    {
+        "PublicDescription": "The counter counts each CPU cycle counted by STALL_BACKEND_ILOCK_FROM_CME when dependency is on\na GPR register.",
+        "EventCode": "0x3205",
+        "EventName": "STALL_BACKEND_ILOCK_FROM_CME_GPR",
+        "BriefDescription": "Backend stall, input dependency from SME2 unit general purpose register"
+    },
+    {
+        "PublicDescription": "The counter counts each CPU cycle counted by STALL_BACKEND_ILOCK_FROM_CME when dependency is on\na Predicate register.",
+        "EventCode": "0x3206",
+        "EventName": "STALL_BACKEND_ILOCK_FROM_CME_PRED",
+        "BriefDescription": "Backend stall, input dependency from SME2 unit predicate register"
+    },
+    {
+        "PublicDescription": "The counter counts each CPU cycle counted by STALL_BACKEND_ILOCK_FROM_CME when dependency is on\nflags register.",
+        "EventCode": "0x3207",
+        "EventName": "STALL_BACKEND_ILOCK_FROM_CME_FLAGS",
+        "BriefDescription": "Backend stall, input dependency from SME2 unit flag register"
+    },
+    {
+        "PublicDescription": "The counter counts each CPU cycle counted by STALL_BACKEND_ILOCK when oldest SME instruction\nis busy due to a data hazard between the SME2 unit and the CPU, including predicate updates and GPR\nupdates.",
+        "EventCode": "0x3208",
+        "EventName": "STALL_BACKEND_ILOCK_TO_CME",
+        "BriefDescription": "Backend stall, SME2 unit input dependency from CPU"
+    },
+    {
+        "PublicDescription": "The counter counts each CPU cycle counted by STALL_BACKEND_ILOCK_TO_CME when oldest\nSME instruction is busy due to a GPR dependency.",
+        "EventCode": "0x3209",
+        "EventName": "STALL_BACKEND_ILOCK_TO_CME_GPR",
+        "BriefDescription": "Backend stall, SME2 unit input dependency from CPU on general purpose register"
+    },
+    {
+        "PublicDescription": "The counter counts each CPU cycle counted by STALL_BACKEND_ILOCK_TO_CME when operations\nwhen oldest SME instruction is busy due to a predicate register dependency.",
+        "EventCode": "0x320A",
+        "EventName": "STALL_BACKEND_ILOCK_TO_CME_PRED",
+        "BriefDescription": "Backend stall, SME2 unit input dependency from CPU predicate register"
+    },
+    {
+        "PublicDescription": "The counter counts each CPU cycle counted by STALL_BACKEND_ILOCK_TO_CME when operations\nwhen oldest SME instruction is busy due to flags dependency.",
+        "EventCode": "0x320B",
+        "EventName": "STALL_BACKEND_ILOCK_TO_CME_FLAGS",
+        "BriefDescription": "Backend stall, SME2 unit input dependency from CPU on flags"
+    },
+    {
+        "PublicDescription": "The counter counts each CPU cycle counted by STALL_BACKEND_MEMBOUND when\nat least one Streaming SVE instruction is waiting for an entry being freed to be\nallocated into the LSRT.",
+        "EventCode": "0x320C",
+        "EventName": "STALL_BACKEND_MEM_CME_LSRT_FULL",
+        "BriefDescription": "Backend stall cycles, SME2 unit stalled on LSRT full"
+    },
+    {
+        "PublicDescription": "The counter counts each CPU cycle counted by STALL_BACKEND_MEMBOUND when a barrier instruction\nis executed and waits for completions from SME load/store transactions.\n\nThis includes effect due to store-release or load-acquire semantic.",
+        "EventCode": "0x320D",
+        "EventName": "STALL_BACKEND_MEM_CME_BARRIER",
+        "BriefDescription": "Backend stall cycles, barrier stalled by SME2 unit"
+    },
+    {
+        "PublicDescription": "The counter counts each CPU cycle counted by STALL_BACKEND_MEMBOUND when\nat least one Streaming SVE load/store instruction is waiting for resolution from an address\nhazard. This could be used to detect cases for which the CPU and SME unit are making\noverlapping accesses, that is, both are accessing the same location, and the SME unit\ncannot accept the operation to preserve the ordering of memory effects for the location\nrequired by the architecture.",
+        "EventCode": "0x320E",
+        "EventName": "STALL_BACKEND_MEM_CME_HZ_ON_CPU",
+        "BriefDescription": "Backend stall cycles, SME2 unit stalled by CPU memory hazard"
+    },
+    {
+        "PublicDescription": "The counter counts each CPU cycle counted by STALL_BACKEND_MEMBOUND when\nat least one CPU load/store instruction is waiting for resolution from an address\nhazard. This could be used to detect cases for which the CPU and SME unit are making\noverlapping accesses, that is, both are accessing the same location, and the CPU\ncannot execute the operation to preserve the ordering of memory effects for the location\nrequired by the architecture.",
+        "EventCode": "0x320F",
+        "EventName": "STALL_BACKEND_MEM_CPU_HZ_ON_CME",
+        "BriefDescription": "Backend stall cycles, CPU stalled by SME2 unit memory hazard"
+    },
+    {
+        "PublicDescription": "The counter counts each CPU cycle counted by STALL_BACKEND_MEMBOUND when\nat least one Streaming SVE instruction is waiting for an entry being freed to be\nallocated into the LSRT or an address hazard to be resolved.",
+        "EventCode": "0x3210",
+        "EventName": "STALL_BACKEND_MEM_CME",
+        "BriefDescription": "Backend stall cycles, SME2 unit stalled on memory hazard or LSRT full"
+    },
+    {
+        "PublicDescription": "The counter counts each CPU cycle counted by STALL_BACKEND_BUSY_CME_CPUBOUND while waiting for a GPR response from SME2 unit",
+        "EventCode": "0x3211",
+        "EventName": "STALL_BACKEND_BUSY_CME_GPR",
+        "BriefDescription": "Backend stall cycles, CPU waiting for SME2 unit general purpose register response"
+    },
+    {
+        "ArchStdEvent": "STALL_BACKEND_MEM",
+        "PublicDescription": "Counts cycles when the backend is stalled, and there is a demand data miss in the last level core cache."
+    },
+    {
+        "ArchStdEvent": "STALL_FRONTEND_MEMBOUND",
+        "PublicDescription": "Counts cycles when the frontend could not send any micro-operations to the dispatch logic stage due to resource constraints in the memory resources."
+    },
+    {
+        "ArchStdEvent": "STALL_FRONTEND_L1I",
+        "PublicDescription": "Counts cycles when the frontend is stalled because there is an instruction fetch request pending in the L1 instruction cache."
+    },
+    {
+        "ArchStdEvent": "STALL_FRONTEND_MEM",
+        "PublicDescription": "Counts cycles when the frontend is stalled because there is an instruction fetch request pending in the last level core cache."
+    },
+    {
+        "ArchStdEvent": "STALL_FRONTEND_TLB",
+        "PublicDescription": "Counts when the frontend is stalled on any TLB misses being handled. This event also counts the TLB accesses made by hardware prefetches."
+    },
+    {
+        "ArchStdEvent": "STALL_FRONTEND_CPUBOUND",
+        "PublicDescription": "Counts cycles when the frontend could not send any micro-operations to the dispatch stage due to resource constraints in the CPU resources excluding memory resources."
+    },
+    {
+        "ArchStdEvent": "STALL_FRONTEND_FLOW",
+        "PublicDescription": "Counts cycles when the frontend could not send any micro-operations to the dispatch stage due to resource constraints in the branch prediction unit."
+    },
+    {
+        "ArchStdEvent": "STALL_FRONTEND_FLUSH",
+        "PublicDescription": "Counts cycles when the frontend could not send any micro-operations to the dispatch stage as the frontend is recovering from a machine flush or resteer. Example scenarios that cause a flush include branch mispredictions, taken exceptions, micro-architectural flush etc."
+    },
+    {
+        "ArchStdEvent": "STALL_BACKEND_MEMBOUND",
+        "PublicDescription": "Counts cycles when the backend could not accept any micro-operations primarily due to memory pressure."
+    },
+    {
+        "ArchStdEvent": "STALL_BACKEND_L1D",
+        "PublicDescription": "Counts cycles when the backend is stalled, and there is a demand data miss in the L1 data cache."
+    },
+    {
+        "ArchStdEvent": "STALL_BACKEND_TLB",
+        "PublicDescription": "Counts cycles when the backend is stalled on any demand TLB misses being handled."
+    },
+    {
+        "ArchStdEvent": "STALL_BACKEND_ST",
+        "PublicDescription": "Counts cycles when the backend is stalled, and a store cannot be sent to the store buffer."
+    },
+    {
+        "ArchStdEvent": "STALL_BACKEND_CPUBOUND",
+        "PublicDescription": "Counts cycles when the backend could not accept any micro-operations due to any resource constraints in the CPU."
+    },
+    {
+        "ArchStdEvent": "STALL_BACKEND_BUSY",
+        "PublicDescription": "Counts cycles when the backend could not accept any micro-operations because of a lack of specific structural resources required for execution."
+    },
+    {
+        "ArchStdEvent": "STALL_BACKEND_ILOCK",
+        "PublicDescription": "Counts cycles when the backend could not accept any micro-operations because of an instruction interlock - that is, a dependency between instructions, such as a register dependency."
+    },
+    {
+        "ArchStdEvent": "STALL_BACKEND_ATOMIC",
+        "PublicDescription": "Counts cycles when the backend is stalled and an atomic operation is in progress."
+    },
+    {
+        "ArchStdEvent": "STALL_BACKEND_MEMCPYSET",
+        "PublicDescription": "The counter counts each cycle counted by STALL_BACKEND_MEMBOUND when the backend is\nprocessing an Memory Copy or Set instruction.\nThe Memory Copy instructions are CPY and CPYF. The Memory Set instructions are SET and SETG."
+    }
+]

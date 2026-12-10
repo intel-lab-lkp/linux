@@ -1,0 +1,34 @@
+[
+    {
+        "ArchStdEvent": "BUS_ACCESS",
+        "PublicDescription": "Counts memory transactions issued by the CPU to the external bus. Each beat of data is counted individually. This event is the sum of BUS_ACCESS_RD and BUS_ACCESS_WR."
+    },
+    {
+        "ArchStdEvent": "BUS_CYCLES",
+        "PublicDescription": "Counts bus cycles in the CPU. Bus cycles represent a clock cycle in which a transaction could be sent or received on the interface from the CPU to the external bus. Since that interface is driven at the same clock speed as the CPU, this event is a duplicate of CPU_CYCLES."
+    },
+    {
+        "ArchStdEvent": "BUS_ACCESS_RD",
+        "PublicDescription": "Counts memory read transactions seen on the external bus. Each beat of data is counted individually."
+    },
+    {
+        "ArchStdEvent": "BUS_ACCESS_WR",
+        "PublicDescription": "Counts memory write transactions seen on the external bus. Each beat of data is counted individually."
+    },
+    {
+        "ArchStdEvent": "BUS_REQ_RD_PERCYC",
+        "PublicDescription": "The counter counts by the number of bus read transactions counted by BUS_REQ_RD in progress on each cycle."
+    },
+    {
+        "ArchStdEvent": "BUS_REQ_RD",
+        "PublicDescription": "Counts memory read requests issued by the complex to the downstream memory system."
+    },
+    {
+        "ArchStdEvent": "BUS_REQ_WR",
+        "PublicDescription": "Counts memory write transaction requests issued by the CPU to the external bus."
+    },
+    {
+        "ArchStdEvent": "BUS_REQ",
+        "PublicDescription": "Counts memory transaction requests issued by the CPU to the external bus."
+    }
+]

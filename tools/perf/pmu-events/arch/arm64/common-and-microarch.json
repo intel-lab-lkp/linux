@@ -897,6 +897,16 @@
         "BriefDescription": "Integer Operation speculatively executed, SVE 64\u00d764 multiply high part."
     },
     {
+        "EventCode": "0x8056",
+        "EventName": "SVE_SPEC",
+        "BriefDescription": "Operation speculatively executed, SVE"
+    },
+    {
+        "EventCode": "0x8057",
+        "EventName": "ASE_SVE_SPEC",
+        "BriefDescription": "Operation speculatively executed, Advanced SIMD or SVE data processing"
+    },
+    {
         "EventCode": "0x8058",
         "EventName": "NONFP_SPEC",
         "BriefDescription": "Non-floating-point Operation speculatively executed."
@@ -986,6 +996,11 @@
         "BriefDescription": "SVE predicated operations speculatively executed with partially active predicates"
     },
     {
+        "EventCode": "0x8078",
+        "EventName": "SVE_UNPRED_SPEC",
+        "BriefDescription": "Operation speculatively executed, SVE unpredicated"
+    },
+    {
         "PublicDescription": "SVE predicated operations with empty or partially active predicates",
         "EventCode": "0x8079",
         "EventName": "SVE_PRED_NOT_FULL_SPEC",
@@ -1012,6 +1027,26 @@
         "EventCode": "0x807F",
         "EventName": "SVE_MOVPRFX_U_SPEC",
         "BriefDescription": "SVE MOVPRFX unfused Operations speculatively executed."
+    },
+    {
+        "EventCode": "0x8080",
+        "EventName": "SVE_LDST_SPEC",
+        "BriefDescription": "Operation speculatively executed, SVE load, store, or prefetch"
+    },
+    {
+        "EventCode": "0x8081",
+        "EventName": "SVE_LD_SPEC",
+        "BriefDescription": "Operation speculatively executed, SVE load"
+    },
+    {
+        "EventCode": "0x8082",
+        "EventName": "SVE_ST_SPEC",
+        "BriefDescription": "Operation speculatively executed, SVE store"
+    },
+    {
+        "EventCode": "0x8083",
+        "EventName": "SVE_PRF_SPEC",
+        "BriefDescription": "Operation speculatively executed, SVE prefetch"
     },
     {
         "PublicDescription": "Advanced SIMD and SVE load Operations speculatively executed.",
@@ -1228,6 +1263,11 @@
         "BriefDescription": "Integer Operation speculatively executed, Advanced SIMD or SVE matrix multiply."
     },
     {
+        "EventCode": "0x8107",
+        "EventName": "BR_SKIP_RETIRED",
+        "BriefDescription": "Branch instruction architecturally executed, not taken"
+    },
+    {
         "EventCode": "0x8108",
         "EventName": "BR_IMMED_TAKEN_RETIRED",
         "BriefDescription": "Branch instruction architecturally executed, immediate, taken"
@@ -1326,6 +1366,11 @@
         "EventCode": "0x8124",
         "EventName": "INST_FETCH",
         "BriefDescription": "Instruction memory access"
+    },
+    {
+        "EventCode": "0x8125",
+        "EventName": "BUS_REQ_RD_PERCYC",
+        "BriefDescription": "Bus read transactions in progress"
     },
     {
         "EventCode": "0x8128",
@@ -1503,6 +1548,11 @@
         "BriefDescription": "Level 2 data cache software preload"
     },
     {
+        "EventCode": "0x814B",
+        "EventName": "L2I_CACHE_PRFM",
+        "BriefDescription": "Level 2 instruction cache software preload"
+    },
+    {
         "EventCode": "0x814C",
         "EventName": "L2D_CACHE_MISS",
         "BriefDescription": "Level 2 data cache demand access miss."
@@ -1546,6 +1596,11 @@
         "EventCode": "0x8156",
         "EventName": "L3D_CACHE_HWPRF",
         "BriefDescription": "Level 3 data cache hardware prefetch."
+    },
+    {
+        "EventCode": "0x8157",
+        "EventName": "LL_CACHE_HWPRF",
+        "BriefDescription": "Last level cache hardware prefetch"
     },
     {
         "EventCode": "0x8158",
@@ -1648,6 +1703,11 @@
         "BriefDescription": "Backend stall cycles, Memory Copy or Set operation."
     },
     {
+        "EventCode": "0x8170",
+        "EventName": "CAS_NEAR_FAIL",
+        "BriefDescription": "Atomic memory Operation speculatively executed, Compare and Swap fail"
+    },
+    {
         "EventCode": "0x8171",
         "EventName": "CAS_NEAR_PASS",
         "BriefDescription": "Atomic memory Operation speculatively executed, Compare and Swap pass"
@@ -1661,6 +1721,91 @@
         "EventCode": "0x8173",
         "EventName": "CAS_FAR_SPEC",
         "BriefDescription": "Atomic memory Operation speculatively executed, Compare and Swap far"
+    },
+    {
+        "EventCode": "0x8174",
+        "EventName": "CAS_SPEC",
+        "BriefDescription": "Atomic memory Operation speculatively executed, Compare and Swap"
+    },
+    {
+        "EventCode": "0x8175",
+        "EventName": "LSE_LD_SPEC",
+        "BriefDescription": "Atomic memory Operation speculatively executed, load"
+    },
+    {
+        "EventCode": "0x8176",
+        "EventName": "LSE_ST_SPEC",
+        "BriefDescription": "Atomic memory Operation speculatively executed, store"
+    },
+    {
+        "EventCode": "0x8177",
+        "EventName": "LSE_LDST_SPEC",
+        "BriefDescription": "Atomic memory Operation speculatively executed, load or store"
+    },
+    {
+        "EventCode": "0x8179",
+        "EventName": "BRNL_INDNR_TAKEN_RETIRED",
+        "BriefDescription": "Branch instruction architecturally executed, indirect branch without link excluding procedure return, taken"
+    },
+    {
+        "EventCode": "0x817A",
+        "EventName": "BL_TAKEN_RETIRED",
+        "BriefDescription": "Branch instruction architecturally executed, branch with link, taken"
+    },
+    {
+        "EventCode": "0x817B",
+        "EventName": "BRNL_TAKEN_RETIRED",
+        "BriefDescription": "Branch instruction architecturally executed, branch without link, taken"
+    },
+    {
+        "EventCode": "0x817C",
+        "EventName": "BL_IND_TAKEN_RETIRED",
+        "BriefDescription": "Branch instruction architecturally executed, indirect branch with link, taken"
+    },
+    {
+        "EventCode": "0x817D",
+        "EventName": "BRNL_IND_TAKEN_RETIRED",
+        "BriefDescription": "Branch instruction architecturally executed, indirect branch without link, taken"
+    },
+    {
+        "EventCode": "0x817E",
+        "EventName": "BL_IMMED_TAKEN_RETIRED",
+        "BriefDescription": "Branch instruction architecturally executed, direct branch with link, taken"
+    },
+    {
+        "EventCode": "0x817F",
+        "EventName": "BRNL_IMMED_TAKEN_RETIRED",
+        "BriefDescription": "Branch instruction architecturally executed, direct branch without link, taken"
+    },
+    {
+        "EventCode": "0x8180",
+        "EventName": "BR_UNCOND_RETIRED",
+        "BriefDescription": "Branch instruction architecturally executed, unconditional branch"
+    },
+    {
+        "EventCode": "0x8181",
+        "EventName": "BR_COND_RETIRED",
+        "BriefDescription": "Branch instruction architecturally executed, conditional branch"
+    },
+    {
+        "EventCode": "0x8182",
+        "EventName": "BR_COND_TAKEN_RETIRED",
+        "BriefDescription": "Branch instruction architecturally executed, conditional branch, taken"
+    },
+    {
+        "EventCode": "0x8183",
+        "EventName": "BR_HINT_COND_RETIRED",
+        "BriefDescription": "Branch instruction architecturally executed, hinted conditional."
+    },
+    {
+        "EventCode": "0x8184",
+        "EventName": "BR_HINT_COND_PRED_RETIRED",
+        "BriefDescription": "Branch instruction architecturally executed, predicted hinted conditional."
+    },
+    {
+        "EventCode": "0x8185",
+        "EventName": "BR_HINT_COND_MIS_PRED_RETIRED",
+        "BriefDescription": "Branch instruction architecturally executed, mispredicted hinted conditional"
     },
     {
         "EventCode": "0x8186",
@@ -1688,6 +1833,96 @@
         "BriefDescription": "Instruction TLB page translation table walk."
     },
     {
+        "EventCode": "0x818D",
+        "EventName": "BUS_REQ_RD",
+        "BriefDescription": "Bus request, read"
+    },
+    {
+        "EventCode": "0x818E",
+        "EventName": "BUS_REQ_WR",
+        "BriefDescription": "Bus request, write"
+    },
+    {
+        "EventCode": "0x818F",
+        "EventName": "BUS_REQ",
+        "BriefDescription": "Bus request"
+    },
+    {
+        "EventCode": "0x8190",
+        "EventName": "ISNP_HIT_RD",
+        "BriefDescription": "Snoop hit, demand instruction fetch"
+    },
+    {
+        "EventCode": "0x8191",
+        "EventName": "ISNP_HIT_NEAR_RD",
+        "BriefDescription": "Snoop hit in near cache, demand instruction fetch"
+    },
+    {
+        "EventCode": "0x8192",
+        "EventName": "ISNP_HIT_FAR_RD",
+        "BriefDescription": "Snoop hit in far cache, demand instruction fetch"
+    },
+    {
+        "EventCode": "0x8194",
+        "EventName": "DSNP_HIT_RD",
+        "BriefDescription": "Snoop hit, demand data read"
+    },
+    {
+        "EventCode": "0x8195",
+        "EventName": "DSNP_HIT_NEAR_RD",
+        "BriefDescription": "Snoop hit in near cache, demand data read"
+    },
+    {
+        "EventCode": "0x8196",
+        "EventName": "DSNP_HIT_FAR_RD",
+        "BriefDescription": "Snoop hit in far cache, demand data read"
+    },
+    {
+        "EventCode": "0x8198",
+        "EventName": "DSNP_HIT_WR",
+        "BriefDescription": "Snoop hit, demand data write"
+    },
+    {
+        "EventCode": "0x8199",
+        "EventName": "DSNP_HIT_NEAR_WR",
+        "BriefDescription": "Snoop hit in near cache, demand data write"
+    },
+    {
+        "EventCode": "0x819A",
+        "EventName": "DSNP_HIT_FAR_WR",
+        "BriefDescription": "Snoop hit in far cache, demand data write"
+    },
+    {
+        "EventCode": "0x819C",
+        "EventName": "DSNP_HIT_RW",
+        "BriefDescription": "Snoop hit, demand data access"
+    },
+    {
+        "EventCode": "0x819D",
+        "EventName": "DSNP_HIT_NEAR_RW",
+        "BriefDescription": "Snoop hit in near cache, demand data access"
+    },
+    {
+        "EventCode": "0x819E",
+        "EventName": "DSNP_HIT_FAR_RW",
+        "BriefDescription": "Snoop hit in far cache, demand data access"
+    },
+    {
+        "EventCode": "0x81B4",
+        "EventName": "DSNP_HIT",
+        "BriefDescription": "Snoop hit, data"
+    },
+    {
+        "EventCode": "0x81B5",
+        "EventName": "DSNP_HIT_NEAR",
+        "BriefDescription": "Snoop hit in near cache, data"
+    },
+    {
+        "EventCode": "0x81B6",
+        "EventName": "DSNP_HIT_FAR",
+        "BriefDescription": "Snoop hit in far cache, data"
+    },
+    {
         "EventCode": "0x81B8",
         "EventName": "L1I_CACHE_REFILL_HWPRF",
         "BriefDescription": "Level 1 instruction cache refill, hardware prefetch."
@@ -1713,6 +1948,11 @@
         "BriefDescription": "Level 1 instruction cache demand fetch hit."
     },
     {
+        "EventCode": "0x81C1",
+        "EventName": "L2I_CACHE_HIT_RD",
+        "BriefDescription": "Level 2 instruction cache demand fetch hit"
+    },
+    {
         "EventCode": "0x81C4",
         "EventName": "L1D_CACHE_HIT_RD",
         "BriefDescription": "Level 1 data cache demand access hit, read."
@@ -1723,6 +1963,11 @@
         "BriefDescription": "Level 2 data cache demand access hit, read."
     },
     {
+        "EventCode": "0x81C6",
+        "EventName": "L3D_CACHE_HIT_RD",
+        "BriefDescription": "Level 3 data cache demand hit, read"
+    },
+    {
         "EventCode": "0x81C8",
         "EventName": "L1D_CACHE_HIT_WR",
         "BriefDescription": "Level 1 data cache demand access hit, write."
@@ -1731,6 +1976,16 @@
         "EventCode": "0x81C9",
         "EventName": "L2D_CACHE_HIT_WR",
         "BriefDescription": "Level 2 data cache demand access hit, write."
+    },
+    {
+        "EventCode": "0x81CC",
+        "EventName": "L1D_CACHE_HIT_RW",
+        "BriefDescription": "Level 1 data cache demand access hit"
+    },
+    {
+        "EventCode": "0x81CD",
+        "EventName": "L2D_CACHE_HIT_RW",
+        "BriefDescription": "Level 2 data cache demand access hit"
     },
     {
         "EventCode": "0x81D0",
@@ -1748,9 +2003,29 @@
         "BriefDescription": "Level 1 instruction cache demand fetch first hit, fetched by hardware prefetcher"
     },
     {
+        "EventCode": "0x81E5",
+        "EventName": "L2D_CACHE_HIT_RD_FHWPRF",
+        "BriefDescription": "Level 2 data cache demand first hit, read, fetched by hardware prefetcher"
+    },
+    {
+        "EventCode": "0x81E6",
+        "EventName": "L3D_CACHE_HIT_RD_FHWPRF",
+        "BriefDescription": "Level 3 data cache demand first hit, read, fetched by hardware prefetcher"
+    },
+    {
+        "EventCode": "0x81E9",
+        "EventName": "L2D_CACHE_HIT_WR_FHWPRF",
+        "BriefDescription": "Level 2 data cache demand access first hit, write, fetched by hardware prefetcher"
+    },
+    {
         "EventCode": "0x81EC",
         "EventName": "L1D_CACHE_HIT_RW_FHWPRF",
         "BriefDescription": "Level 1 data cache demand access first hit, fetched by hardware prefetcher."
+    },
+    {
+        "EventCode": "0x81ED",
+        "EventName": "L2D_CACHE_HIT_RW_FHWPRF",
+        "BriefDescription": "Level 2 data cache demand access first hit, fetched by hardware prefetcher"
     },
     {
         "EventCode": "0x81F0",
@@ -1768,6 +2043,11 @@
         "BriefDescription": "Level 1 instruction cache hit."
     },
     {
+        "EventCode": "0x8201",
+        "EventName": "L2I_CACHE_HIT",
+        "BriefDescription": "Level 2 instruction cache hit"
+    },
+    {
         "EventCode": "0x8204",
         "EventName": "L1D_CACHE_HIT",
         "BriefDescription": "Level 1 data cache hit."
@@ -1781,6 +2061,11 @@
         "EventCode": "0x8208",
         "EventName": "L1I_CACHE_HIT_PRFM",
         "BriefDescription": "Level 1 instruction cache software preload hit"
+    },
+    {
+        "EventCode": "0x820D",
+        "EventName": "L2D_CACHE_HIT_PRFM",
+        "BriefDescription": "Level 2 data cache software preload hit"
     },
     {
         "EventCode": "0x8240",
@@ -1808,6 +2093,16 @@
         "BriefDescription": "Level 2 data cache demand access line-fill buffer hit, write."
     },
     {
+        "EventCode": "0x824C",
+        "EventName": "L1D_LFB_HIT_RW",
+        "BriefDescription": "Level 1 data cache demand access line-fill buffer hit"
+    },
+    {
+        "EventCode": "0x824D",
+        "EventName": "L2D_LFB_HIT_RW",
+        "BriefDescription": "Level 2 data cache demand access line-fill buffer hit"
+    },
+    {
         "EventCode": "0x8250",
         "EventName": "L1I_LFB_HIT_RD_FPRFM",
         "BriefDescription": "Level 1 instruction cache demand fetch line-fill buffer first hit, recently fetched by software preload"
@@ -1823,9 +2118,34 @@
         "BriefDescription": "Level 1 instruction cache demand fetch line-fill buffer first hit, recently fetched by hardware prefetcher"
     },
     {
+        "EventCode": "0x8264",
+        "EventName": "L1D_LFB_HIT_RD_FHWPRF",
+        "BriefDescription": "Level 1 data cache demand line-fill buffer first hit, read, recently fetched by hardware prefetcher"
+    },
+    {
+        "EventCode": "0x8265",
+        "EventName": "L2D_LFB_HIT_RD_FHWPRF",
+        "BriefDescription": "Level 2 data cache demand line-fill buffer first hit, read, recently fetched by hardware prefetcher"
+    },
+    {
+        "EventCode": "0x8268",
+        "EventName": "L1D_LFB_HIT_WR_FHWPRF",
+        "BriefDescription": "Level 1 data cache demand access line-fill buffer first hit, write, recently fetched by hardware prefetcher"
+    },
+    {
+        "EventCode": "0x8269",
+        "EventName": "L2D_LFB_HIT_WR_FHWPRF",
+        "BriefDescription": "Level 2 data cache demand access line-fill buffer first hit, write, recently fetched by hardware prefetcher"
+    },
+    {
         "EventCode": "0x826C",
         "EventName": "L1D_LFB_HIT_RW_FHWPRF",
         "BriefDescription": "Level 1 data cache demand access line-fill buffer first hit, recently fetched by hardware prefetcher."
+    },
+    {
+        "EventCode": "0x826D",
+        "EventName": "L2D_LFB_HIT_RW_FHWPRF",
+        "BriefDescription": "Level 2 data cache demand access line-fill buffer first hit, recently fetched by hardware prefetcher"
     },
     {
         "EventCode": "0x827C",
@@ -1848,6 +2168,16 @@
         "BriefDescription": "Level 2 data cache, preload or prefetch hit."
     },
     {
+        "EventCode": "0x8286",
+        "EventName": "L3D_CACHE_PRF",
+        "BriefDescription": "Level 3 data cache, preload or prefetch hit"
+    },
+    {
+        "EventCode": "0x8287",
+        "EventName": "LL_CACHE_PRF",
+        "BriefDescription": "Last level cache, preload or prefetch hit"
+    },
+    {
         "EventCode": "0x8288",
         "EventName": "L1I_CACHE_REFILL_PRF",
         "BriefDescription": "Level 1 instruction cache refill, preload or prefetch hit."
@@ -1863,6 +2193,16 @@
         "BriefDescription": "Level 2 data cache refill, preload or prefetch hit."
     },
     {
+        "EventCode": "0x8298",
+        "EventName": "LL_CACHE_RW",
+        "BriefDescription": "Last level cache demand access"
+    },
+    {
+        "EventCode": "0x8299",
+        "EventName": "LL_CACHE_PRFM",
+        "BriefDescription": "Last level cache software preload"
+    },
+    {
         "EventCode": "0x829A",
         "EventName": "LL_CACHE_REFILL",
         "BriefDescription": "Last level cache refill"
@@ -1871,6 +2211,26 @@
         "EventCode": "0x828E",
         "EventName": "L3D_CACHE_REFILL_PRF",
         "BriefDescription": "Level 3 data cache refill, prefetch."
+    },
+    {
+        "EventCode": "0x82A0",
+        "EventName": "MEM_ACCESS_RW",
+        "BriefDescription": "Data memory access, demand access"
+    },
+    {
+        "EventCode": "0x82A1",
+        "EventName": "INST_FETCH_RD",
+        "BriefDescription": "Instruction memory access, demand fetch"
+    },
+    {
+        "EventCode": "0x82FA",
+        "EventName": "DTLB_WALK_HWPRF",
+        "BriefDescription": "Data TLB hardware prefetch access with at least one translation table walk"
+    },
+    {
+        "EventCode": "0x82FE",
+        "EventName": "L1D_TLB_HWPRF",
+        "BriefDescription": "Level 1 data TLB access, hardware prefetch"
     },
     {
         "EventCode": "0x8320",
@@ -1886,6 +2246,26 @@
         "EventCode": "0x8324",
         "EventName": "L1I_CACHE_REFILL_PERCYC",
         "BriefDescription": "Level 1 instruction or unified cache refills in progress."
+    },
+    {
+        "EventCode": "0x835D",
+        "EventName": "SE_SPEC",
+        "BriefDescription": "Operation speculatively executed, Advanced SIMD, SVE or SME data processing"
+    },
+    {
+        "EventCode": "0x835E",
+        "EventName": "SME_INST_SPEC",
+        "BriefDescription": "Operation speculatively executed, SME"
+    },
+    {
+        "EventCode": "0x835F",
+        "EventName": "SE_INST_SPEC",
+        "BriefDescription": "Operation speculatively executed, Advanced SIMD, SVE, SME"
+    },
+    {
+        "EventCode": "0x8380",
+        "EventName": "ZA_ACTIVE",
+        "BriefDescription": "PSTATE.ZA active cycles"
     },
     {
         "EventCode": "0x8431",

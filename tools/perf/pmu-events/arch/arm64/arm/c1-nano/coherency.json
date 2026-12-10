@@ -1,0 +1,62 @@
+[
+    {
+        "ArchStdEvent": "ISNP_HIT_RD",
+        "PublicDescription": "The counter counts each snoop generated in response to a demand Instruction memory access that hits in a cache outside of the cache hierarchy of this PE."
+    },
+    {
+        "ArchStdEvent": "ISNP_HIT_NEAR_RD",
+        "PublicDescription": "The counter counts each snoop generated in response to a demand Instruction memory access counted by ISNP_HIT_RD that hits in a cache outside of the cache hierarchy of this PE in the local PE cluster."
+    },
+    {
+        "ArchStdEvent": "ISNP_HIT_FAR_RD",
+        "PublicDescription": "The counter counts each snoop generated in response to a demand Instruction memory access counted by ISNP_HIT_RD that hits in a cache outside the local PE cluster on the same device."
+    },
+    {
+        "ArchStdEvent": "DSNP_HIT_RD",
+        "PublicDescription": "The counter counts each snoop generated in response to a demand Memory-read operation counted by DSNP_HIT_RW that hits in a cache outside of the cache hierarchy of this PE."
+    },
+    {
+        "ArchStdEvent": "DSNP_HIT_NEAR_RD",
+        "PublicDescription": "The counter counts each snoop generated in response to a demand Memory-read operation counted by DSNP_HIT_RD that hits in a cache outside of the cache hierarchy of this PE in the local PE cluster."
+    },
+    {
+        "ArchStdEvent": "DSNP_HIT_FAR_RD",
+        "PublicDescription": "The counter counts each snoop generated in response to a demand Memory-read operation counted by DSNP_HIT_RD that hits in a cache outside the local PE cluster on the same device."
+    },
+    {
+        "ArchStdEvent": "DSNP_HIT_WR",
+        "PublicDescription": "The counter counts each snoop generated in response to a demand Memory-write operation counted by DSNP_HIT_RW that hits in a cache outside of the cache hierarchy of this PE."
+    },
+    {
+        "ArchStdEvent": "DSNP_HIT_NEAR_WR",
+        "PublicDescription": "The counter counts each snoop generated in response to a demand Memory-write operation counted by DSNP_HIT_WR that hits in a cache outside of the cache hierarchy of this PE in the local PE cluster."
+    },
+    {
+        "ArchStdEvent": "DSNP_HIT_FAR_WR",
+        "PublicDescription": "The counter counts each snoop generated in response to a demand Memory-write operation counted by DSNP_HIT_WR that hits in a cache outside the local PE cluster on the same device."
+    },
+    {
+        "ArchStdEvent": "DSNP_HIT_RW",
+        "PublicDescription": "The counter counts each snoop generated in response to a demand Memory-read operation or demand Memory-write operation that hits in a cache outside of the cache hierarchy of this PE."
+    },
+    {
+        "ArchStdEvent": "DSNP_HIT_NEAR_RW",
+        "PublicDescription": "The counter counts each snoop generated in response to a demand Memory-read operation or demand Memory-write operation counted by DSNP_HIT_RW that hits in a cache outside of the cache hierarchy of this PE in the local PE cluster."
+    },
+    {
+        "ArchStdEvent": "DSNP_HIT_FAR_RW",
+        "PublicDescription": "The counter counts each snoop generated in response to a demand Memory-read operation or demand Memory-write operation counted by DSNP_HIT_RW that hits in a cache outside the local PE cluster on the same device."
+    },
+    {
+        "ArchStdEvent": "DSNP_HIT",
+        "PublicDescription": "The counter counts each snoop that hits in a cache outside of the cache hierarchy of this PE."
+    },
+    {
+        "ArchStdEvent": "DSNP_HIT_NEAR",
+        "PublicDescription": "The counter counts each snoop counted by DSNP_HIT that hits in a cache outside of the cache hierarchy of this PE in the local PE cluster."
+    },
+    {
+        "ArchStdEvent": "DSNP_HIT_FAR",
+        "PublicDescription": "The counter counts each snoop counted by DSNP_HIT that hits in a cache outside the local PE cluster on the same device."
+    }
+]
