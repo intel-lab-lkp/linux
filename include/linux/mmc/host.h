@@ -273,6 +273,33 @@ struct mmc_host_ops {
 	 * negative errno in case of a failure or zero for success.
 	 */
 	int	(*uhs2_control)(struct mmc_host *host, enum sd_uhs2_operation op);
+
+	/*
+	 * Optional ops for pstore backends that write during a panic. They are
+	 * called with interrupts disabled and other CPUs stopped, and must not
+	 * sleep or take locks that a stopped CPU may hold.
+	 *
+	 * @panic_prepare: called by mmc_panic_claim_host() before the first
+	 *	panic request. Release locks held by stopped CPUs first, then
+	 *	switch off the command queue engine, terminate or reset in-flight
+	 *	work and leave the controller ready for a new request. Returns 0,
+	 *	or a negative errno if it cannot be used, in which case the host
+	 *	is not claimed.
+	 * @panic_poll_completion: wait for @mrq, started with
+	 *	mmc_start_request(), by polling the controller, including the busy
+	 *	phase of a command with a busy response. Returns true if it
+	 *	completed without error, with the response in the command.
+	 *	Otherwise returns false and sets the error of the command and data
+	 *	of @mrq.
+	 * @panic_complete: called after @panic_poll_completion to release the
+	 *	request's DMA mapping and clear the request state so that another
+	 *	request can be started.
+	 */
+	int	(*panic_prepare)(struct mmc_host *host);
+	bool	(*panic_poll_completion)(struct mmc_host *host,
+					 struct mmc_request *mrq);
+	void	(*panic_complete)(struct mmc_host *host,
+				  struct mmc_request *mrq);
 };
 
 struct mmc_cqe_ops {
@@ -759,5 +786,7 @@ int mmc_send_tuning(struct mmc_host *host, u32 opcode, int *cmd_error);
 int mmc_send_abort_tuning(struct mmc_host *host, u32 opcode);
 int mmc_get_ext_csd(struct mmc_card *card, u8 **new_ext_csd);
 int mmc_read_tuning(struct mmc_host *host, unsigned int blksz, unsigned int blocks);
+
+int mmc_panic_claim_host(struct mmc_host *host);
 
 #endif /* LINUX_MMC_HOST_H */

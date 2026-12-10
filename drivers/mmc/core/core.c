@@ -862,6 +862,53 @@ void mmc_release_host(struct mmc_host *host)
 }
 EXPORT_SYMBOL(mmc_release_host);
 
+/**
+ * mmc_panic_claim_host - force-claim a host in panic context
+ * @host: mmc host to claim
+ *
+ * Claims @host without taking mmc_host->lock, which a stopped CPU may hold,
+ * and lets the host driver quiesce the controller through ->panic_prepare().
+ * The activity LED is detached, as triggering it may take locks too. The host
+ * is claimed only if this returns 0.
+ *
+ * Runtime PM cannot be resumed from here, so a host that is runtime
+ * suspended is refused instead. The runtime PM status is checked rather than
+ * pm_runtime_active(), which also reports true while runtime PM is disabled
+ * for the device, whatever the status says.
+ *
+ * Return: 0 on success, -EBUSY if the host is runtime suspended, or the
+ * error returned by ->panic_prepare().
+ */
+int mmc_panic_claim_host(struct mmc_host *host)
+{
+	int ret;
+
+	if (!host)
+		return -ENODEV;
+
+	if (pm_runtime_status_suspended(mmc_dev(host)))
+		return -EBUSY;
+
+	host->led = NULL;
+	host->need_retune = 0;
+	host->retune_now = 0;
+
+	if (host->ops->panic_prepare) {
+		ret = host->ops->panic_prepare(host);
+		if (ret)
+			return ret;
+	}
+
+	WRITE_ONCE(host->claimed, 1);
+	host->claimer = &host->default_ctx;
+	host->claimer->task = current;
+	WRITE_ONCE(host->claim_cnt, 1);
+	WRITE_ONCE(host->ongoing_mrq, NULL);
+
+	return 0;
+}
+EXPORT_SYMBOL(mmc_panic_claim_host);
+
 /*
  * This is a helper function, which fetches a runtime pm reference for the
  * card device and also claims the host.
