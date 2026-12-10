@@ -320,19 +320,24 @@ static unsigned int sev_get_asid(struct kvm *kvm)
 	return to_kvm_sev_info(kvm)->asid;
 }
 
-static void sev_asid_free(struct kvm_sev_info *sev)
+static void sev_clear_asid_vmcb_tracking(unsigned int asid)
 {
 	struct svm_cpu_data *sd;
 	int cpu;
 
+	for_each_possible_cpu(cpu) {
+		sd = per_cpu_ptr(&svm_data, cpu);
+		WRITE_ONCE(sd->sev_vmcbs[asid], NULL);
+	}
+}
+
+static void sev_asid_free(struct kvm_sev_info *sev)
+{
 	mutex_lock(&sev_bitmap_lock);
 
 	__set_bit(sev->asid, sev_reclaim_asid_bitmap);
 
-	for_each_possible_cpu(cpu) {
-		sd = per_cpu_ptr(&svm_data, cpu);
-		sd->sev_vmcbs[sev->asid] = NULL;
-	}
+	sev_clear_asid_vmcb_tracking(sev->asid);
 
 	mutex_unlock(&sev_bitmap_lock);
 
@@ -2128,6 +2133,8 @@ static void sev_migrate_from(struct kvm *dst_kvm, struct kvm *src_kvm)
 		src_svm->vmcb->control.vmsa_pa = INVALID_PAGE;
 		src_vcpu->arch.guest_state_protected = false;
 	}
+
+	sev_clear_asid_vmcb_tracking(dst->asid);
 }
 
 static int sev_check_source_vcpus(struct kvm *dst, struct kvm *src)
@@ -3632,11 +3639,11 @@ int pre_sev_run(struct vcpu_svm *svm, int cpu)
 	 * 1) when different VMCB for the same ASID is to be run on the same host CPU.
 	 * 2) or this VMCB was executed on different host CPU in previous VMRUNs.
 	 */
-	if (sd->sev_vmcbs[asid] == svm->vmcb &&
+	if (READ_ONCE(sd->sev_vmcbs[asid]) == svm->vmcb &&
 	    svm->vcpu.arch.last_vmentry_cpu == cpu)
 		return 0;
 
-	sd->sev_vmcbs[asid] = svm->vmcb;
+	WRITE_ONCE(sd->sev_vmcbs[asid], svm->vmcb);
 	svm->vmcb->control.tlb_ctl = TLB_CONTROL_FLUSH_ASID;
 	return 0;
 }
