@@ -404,6 +404,18 @@ struct dentry *ntfs3_get_parent(struct dentry *child)
 }
 
 /*
+ * ntfs_nls_to_utf16() cuts "file:stream" at the ':' (and zeroes it) for the
+ * lookup.  A dentry name is the whole string, as the ASCII loops below treat
+ * it, so count the stream name back in.  Otherwise two names that differ
+ * only in non-ASCII letters of the stream name hash and compare equal.
+ */
+static void ntfs_join_ads(struct cpu_str *uni)
+{
+	if (uni->ads_len)
+		uni->len += uni->ads_len + 1;
+}
+
+/*
  * dentry_operations::d_hash
  */
 static int ntfs_d_hash(const struct dentry *dentry, struct qstr *name)
@@ -451,6 +463,7 @@ static int ntfs_d_hash(const struct dentry *dentry, struct qstr *name)
 		goto out;
 	}
 
+	ntfs_join_ads(uni);
 	hash = ntfs_names_hash(uni->name, uni->len, sbi->upcase,
 			       init_name_hash(dentry));
 	name->hash = end_name_hash(hash);
@@ -523,6 +536,8 @@ static int ntfs_d_compare(const struct dentry *dentry, unsigned int len1,
 		goto out;
 	}
 
+	ntfs_join_ads(uni1);
+	ntfs_join_ads((struct cpu_str *)uni2);
 	ret = !ntfs_cmp_names_cpu(uni1, uni2, sbi->upcase, false) ? 0 : 1;
 
 out:
