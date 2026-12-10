@@ -108,9 +108,6 @@ Triggering
 
 Consumer drivers use reset_control_reset() to trigger a reset pulse on a
 self-deasserting reset control.
-In general, these resets can not be shared between multiple consumers, since
-requesting a pulse from any consumer driver will reset all connected
-peripherals.
 
 The reset controller API allows requesting self-deasserting reset controls as
 shared, but for those only the first trigger request causes an actual pulse to

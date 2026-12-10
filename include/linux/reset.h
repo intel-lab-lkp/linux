@@ -388,8 +388,7 @@ reset_control_bulk_get_optional_exclusive_released(struct device *dev, int num_r
  * about shared reset-controls in the reset_control_assert docs.
  *
  * Calling reset_control_assert without first calling reset_control_deassert
- * is not allowed on a shared reset control. Calling reset_control_reset is
- * also not allowed on a shared reset control.
+ * is not allowed on a shared reset control.
  *
  * Use of id names is optional.
  */
@@ -541,8 +540,7 @@ static inline struct reset_control *of_reset_control_get_optional_exclusive(
  * about shared reset-controls in the reset_control_assert docs.
  *
  * Calling reset_control_assert without first calling reset_control_deassert
- * is not allowed on a shared reset control. Calling reset_control_reset is
- * also not allowed on a shared reset control.
+ * is not allowed on a shared reset control.
  * Returns a struct reset_control or IS_ERR() condition containing errno.
  *
  * Use of id names is optional.
@@ -586,8 +584,7 @@ static inline struct reset_control *of_reset_control_get_exclusive_by_index(
  * about shared reset-controls in the reset_control_assert docs.
  *
  * Calling reset_control_assert without first calling reset_control_deassert
- * is not allowed on a shared reset control. Calling reset_control_reset is
- * also not allowed on a shared reset control.
+ * is not allowed on a shared reset control.
  * Returns a struct reset_control or IS_ERR() condition containing errno.
  *
  * This is to be used to perform a list of resets for a device or power domain
