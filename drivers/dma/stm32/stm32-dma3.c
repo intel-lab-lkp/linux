@@ -1921,6 +1921,7 @@ err_clk_disable:
 
 static void stm32_dma3_remove(struct platform_device *pdev)
 {
+	of_dma_controller_free(pdev->dev.of_node);
 	pm_runtime_disable(&pdev->dev);
 }
 
