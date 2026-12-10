@@ -1448,6 +1448,20 @@ static int clone_reloc_klp(struct elfs *e, struct reloc *patched_reloc,
 		sym_modname = export->mod;
 		sym_orig_name = export->sym;
 		sympos = 0;
+
+		if (patched_sym->twin) {
+			const char *modname = find_modname(e);
+
+			if (!modname)
+				return -1;
+
+			if (!strcmp(export->mod, modname)) {
+				sympos = klp_find_sympos(e->orig,
+							 patched_sym->twin);
+				if (sympos == ULONG_MAX)
+					return -1;
+			}
+		}
 	} else {
 		sym_modname = find_modname(e);
 		if (!sym_modname)

@@ -18,6 +18,7 @@ struct vmlinux_sym {
 	struct hlist_node hash;
 	const char *name;
 	u64 addr;
+	bool local;
 };
 
 struct vmlinux_symid {
@@ -167,7 +168,7 @@ static int read_orig_vmlinux(const char *filename)
 			continue;
 
 		name = elf_strptr(vmlinux.elf, strtab_idx, s.st_name);
-		if (!name)
+		if (!name || !*name)
 			continue;
 
 		vsym = calloc(1, sizeof(*vsym));
@@ -178,6 +179,7 @@ static int read_orig_vmlinux(const char *filename)
 
 		vsym->name = name;
 		vsym->addr = s.st_value;
+		vsym->local = GELF_ST_BIND(s.st_info) == STB_LOCAL;
 		hash_add(vmlinux.syms, &vsym->hash, str_hash(name));
 	}
 
@@ -289,8 +291,6 @@ static int find_vmlinux_o_symid(struct symbol *sym, u64 *id)
 		}
 	}
 
-	ERROR("no %s entry for symbol %s in orig vmlinux.o", KLP_SYMID_SEC,
-	      sym->name);
 	return -1;
 }
 
@@ -310,23 +310,33 @@ static int find_vmlinux_symid_addr(u64 id, u64 *addr)
 }
 
 /*
- * Find the sympos of a vmlinux-local symbol by ranking its final address
- * among the duplicately named symbols in the linked orig vmlinux, replicating
+ * Find the sympos of a vmlinux symbol by ranking its final address among
+ * the duplicately named symbols in the linked orig vmlinux, replicating
  * the order in which kallsyms_on_each_match_symbol() counts them.
  */
 static unsigned long find_vmlinux_sympos(struct symbol *sym)
 {
-	unsigned long nr_matches = 0, sympos = 1;
+	unsigned long nr_matches = 0, nr_nonlocal = 0, sympos = 1;
 	u32 key = str_hash(sym->name);
 	struct vmlinux_sym *vsym;
 	bool found = false;
-	u64 id, addr;
+	u64 id, addr = 0;
 
-	hash_for_each_possible(vmlinux.syms, vsym, hash, key)
-		if (!strcmp(vsym->name, sym->name))
-			nr_matches++;
+	hash_for_each_possible(vmlinux.syms, vsym, hash, key) {
+		if (strcmp(vsym->name, sym->name))
+			continue;
+
+		nr_matches++;
+		if (!vsym->local) {
+			addr = vsym->addr;
+			nr_nonlocal++;
+		}
+	}
 
 	if (!nr_matches) {
+		if (is_undef_sym(sym))
+			return 0;
+
 		ERROR("can't find symbol %s in orig vmlinux", sym->name);
 		return ULONG_MAX;
 	}
@@ -339,12 +349,15 @@ static unsigned long find_vmlinux_sympos(struct symbol *sym)
 	if (nr_matches == 1)
 		return 0;
 
-	if (find_vmlinux_o_symid(sym, &id))
-		return ULONG_MAX;
-
-	if (find_vmlinux_symid_addr(id, &addr)) {
-		ERROR("no %s entry for symbol %s in orig vmlinux", KLP_SYMID_SEC,
-		      sym->name);
+	if (!find_vmlinux_o_symid(sym, &id)) {
+		if (find_vmlinux_symid_addr(id, &addr)) {
+			ERROR("no %s entry for symbol %s in orig vmlinux",
+			      KLP_SYMID_SEC, sym->name);
+			return ULONG_MAX;
+		}
+	} else if (is_local_sym(sym) || nr_nonlocal != 1) {
+		ERROR("no %s entry for symbol %s in orig vmlinux.o",
+		      KLP_SYMID_SEC, sym->name);
 		return ULONG_MAX;
 	}
 
@@ -386,16 +399,15 @@ unsigned long klp_find_sympos(struct elf *elf, struct symbol *sym)
 		return ULONG_MAX;
 	}
 
-	if (sym->bind != STB_LOCAL)
-		return 0;
-
 	/*
 	 * vmlinux: the final link reorders symbols relative to vmlinux.o,
-	 * so the position needs to be derived from the linked orig vmlinux via
-	 * the .klp.symid table.
+	 * so the position needs to be derived from the linked orig vmlinux.
 	 */
 	if (vmlinux.elf)
 		return find_vmlinux_sympos(sym);
+
+	if (is_undef_sym(sym))
+		return 0;
 
 	/*
 	 * modules: the final .ko preserves symbol table order, so a
@@ -403,6 +415,10 @@ unsigned long klp_find_sympos(struct elf *elf, struct symbol *sym)
 	 * module_kallsyms_on_each_symbol().
 	 */
 	for_each_sym(elf, s) {
+		if (is_undef_sym(s) || is_sec_sym(s) || is_file_sym(s) ||
+		    is_init_sym(s) || !(s->sec->sh.sh_flags & SHF_ALLOC))
+			continue;
+
 		if (!strcmp(s->name, sym->name)) {
 			nr_matches++;
 			if (s == sym)

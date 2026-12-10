@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * Emit the .klp.symid table which allows "objtool klp diff" to reliably
- * disambiguate duplicate-named local symbols in vmlinux.
+ * disambiguate duplicate-named symbols in vmlinux.
  *
  * Livepatch identifies a duplicate-named symbol by its position (sympos)
  * among the same-named kallsyms entries, counted in ascending address order
@@ -52,7 +52,7 @@ static bool symid_needed(struct elf *elf, struct symbol *sym)
 {
 	struct symbol *s;
 
-	if (!is_local_sym(sym) || is_undef_sym(sym))
+	if (is_undef_sym(sym))
 		return false;
 
 	if (!is_func_sym(sym) && !is_object_sym(sym))
@@ -65,7 +65,7 @@ static bool symid_needed(struct elf *elf, struct symbol *sym)
 		return false;
 
 	for_each_sym_by_name(elf, sym->name, s) {
-		if (s == sym || is_sec_sym(s) || is_file_sym(s) || is_undef_sym(s))
+		if (s == sym || is_null_sym(s) || is_sec_sym(s) || is_file_sym(s))
 			continue;
 		return true;
 	}
