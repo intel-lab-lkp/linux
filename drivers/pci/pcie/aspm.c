@@ -1375,6 +1375,50 @@ static void pcie_update_aspm_capable(struct pcie_link_state *root)
 	}
 }
 
+/**
+ * pcie_aspm_remove_bridge - drop a bridge's link state before its bus goes
+ * @bridge: bridge whose subordinate bus is about to be released
+ *
+ * A link state normally goes away when the pci_dev of function 0 on the
+ * bus below @bridge is removed.  If that did not happen, the link state
+ * would outlive the bus it describes: it stays on the global link_list
+ * while @bridge is destroyed, and later walks of link_list dereference
+ * link->pdev->subordinate after pci_remove_bus_device() cleared it.
+ *
+ * Reap it here, while @bridge is still valid, so that no link state
+ * outlives the bridge that owns it.
+ */
+void pcie_aspm_remove_bridge(struct pci_dev *bridge)
+{
+	struct pcie_link_state *link, *root, *parent_link;
+
+	link = bridge->link_state;
+	if (!link)
+		return;
+
+	down_read(&pci_bus_sem);
+	mutex_lock(&aspm_lock);
+
+	link = bridge->link_state;
+	if (link) {
+		root = link->root;
+		parent_link = link->parent;
+
+		pci_info(bridge, "ASPM: freeing leftover link state\n");
+
+		list_del(&link->sibling);
+		free_link_state(link);
+
+		if (parent_link) {
+			pcie_update_aspm_capable(root);
+			pcie_config_aspm_path(parent_link);
+		}
+	}
+
+	mutex_unlock(&aspm_lock);
+	up_read(&pci_bus_sem);
+}
+
 /* @pdev: the endpoint device */
 void pcie_aspm_exit_link_state(struct pci_dev *pdev)
 {

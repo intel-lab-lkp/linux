@@ -104,6 +104,7 @@ static void pci_remove_bus_device(struct pci_dev *dev)
 					 &bus->devices, bus_list)
 			pci_remove_bus_device(child);
 
+		pcie_aspm_remove_bridge(dev);
 		pci_remove_bus(bus);
 		dev->subordinate = NULL;
 	}
