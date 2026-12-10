@@ -694,8 +694,9 @@ static char *__dso__get_filename(struct dso *dso, const char *root_dir,
 			/*
 			 * Use a standard errno value, not the negative custom
 			 * DSO_LOAD_ERRNO stored in dso__load_errno(dso):
-			 * __open_dso() computes fd = -errno, so a negative
-			 * errno produces a positive fd that looks valid.
+			 * dso__prepare_open_locked() computes err = -errno, so
+			 * a negative errno produces a positive fd that looks
+			 * valid.
 			 */
 			errno = EIO;
 			goto out;
@@ -742,59 +743,82 @@ void dso__put_filename(struct dso *dso __maybe_unused, char *filename, bool deco
 	free(filename);
 }
 
-static int __open_dso(struct dso *dso, struct machine *machine,
-		      enum dso_binary_type type)
-	__must_hold(&dso__data_open_lock)
-{
-	int fd = -EINVAL;
+struct dso_open_path {
 	char *name;
-	bool decomp = false;
+	struct nsinfo *nsi;
+	bool decomp;
+	int err;
+};
 
-	mutex_lock(dso__lock(dso));
+static void dso__prepare_open_locked(struct dso *dso, struct machine *machine,
+				     enum dso_binary_type type,
+				     struct dso_open_path *path)
+	__must_hold(dso__lock(dso))
+{
+	struct nscookie nsc;
+	bool nsenter = dso_binary_type__needs_ns(type);
 
+	path->nsi = nsenter ? nsinfo__get(dso__nsinfo(dso)) : NULL;
+	path->decomp = false;
+	path->err = 0;
+
+	if (path->nsi)
+		nsinfo__mountns_enter(path->nsi, &nsc);
 	errno = 0;
-	name = dso__get_filename(dso, machine ? machine->root_dir : "", &decomp,
-				 type);
-	if (name) {
-		fd = do_open(name);
-	} else {
-		if (errno == 0)
-			errno = ENOENT;
-		fd = -errno;
-	}
+	path->name = dso__get_filename(dso, machine ? machine->root_dir : "",
+				       &path->decomp, type);
+	if (!path->name)
+		path->err = errno ? -errno : -ENOENT;
+	if (path->nsi)
+		nsinfo__mountns_exit(&nsc);
+}
 
-	dso__put_filename(dso, name, decomp);
-	mutex_unlock(dso__lock(dso));
-	return fd;
+static void cleanup_open_path(struct dso *dso, struct dso_open_path *path)
+{
+	struct nscookie nsc;
+	bool nsenter = path->decomp && path->nsi != NULL;
+
+	if (nsenter)
+		nsinfo__mountns_enter(path->nsi, &nsc);
+	dso__put_filename(dso, path->name, path->decomp);
+	if (nsenter)
+		nsinfo__mountns_exit(&nsc);
+	nsinfo__zput(path->nsi);
+	path->name = NULL;
+	path->decomp = false;
 }
 
 static void check_data_close(struct dso_data_entry *keep);
 
 /**
- * open_dso - Open DSO data file
+ * open_dso_path - Open DSO data file from a resolved path
  * @dso: dso object
- * @machine: machine object
  * @entry: DSO data entry for the target binary type
+ * @path: pre-resolved filename and mount namespace snapshot
  *
- * Open @dso's data file descriptor and updates
+ * Open @dso's data file descriptor and update the
  * list/count of open DSO objects.
  */
-static int open_dso(struct dso *dso, struct machine *machine,
-		    struct dso_data_entry *entry)
+static int open_dso_path(struct dso *dso, struct dso_data_entry *entry,
+			 struct dso_open_path *path)
 	__must_hold(&dso__data_open_lock)
 {
-	int fd;
 	struct nscookie nsc;
-	bool nsenter = dso_binary_type__needs_ns(entry->type);
+	bool nsenter = path->nsi != NULL;
+	int fd;
 
-	if (nsenter) {
-		mutex_lock(dso__lock(dso));
-		nsinfo__mountns_enter(dso__nsinfo(dso), &nsc);
-		mutex_unlock(dso__lock(dso));
-	}
-	fd = __open_dso(dso, machine, entry->type);
+	if (nsenter)
+		nsinfo__mountns_enter(path->nsi, &nsc);
+	if (path->name)
+		fd = do_open(path->name);
+	else
+		fd = path->err;
+	dso__put_filename(dso, path->name, path->decomp);
 	if (nsenter)
 		nsinfo__mountns_exit(&nsc);
+	nsinfo__zput(path->nsi);
+	path->name = NULL;
+	path->decomp = false;
 
 	if (fd >= 0) {
 		entry->fd = fd;
@@ -1037,7 +1061,6 @@ open_err:
 
 #define FIND_MAX_RETRY  3
 static int __dso__find_binary_type(struct dso *dso)
-	__must_hold(&dso__data_open_lock)
 {
 	int ret;
 	int retry = 0;
@@ -1048,17 +1071,22 @@ again:
 	mutex_unlock(dso__lock(dso));
 
 	if (ret == -1 && retry++ < FIND_MAX_RETRY) {
+		mutex_lock(&dso__data_open_lock);
 		if (dso__data_open_cnt) {
 			close_first_dso(NULL);
+			mutex_unlock(&dso__data_open_lock);
 			goto again;
 		}
+		mutex_unlock(&dso__data_open_lock);
 	}
 
 	if (ret == -1) {
 		mutex_lock(dso__lock(dso));
-		dso__set_binary_type(dso, DSO_BINARY_TYPE__NOT_FOUND);
-		ret = DSO_BINARY_TYPE__NOT_FOUND;
-		dso__set_bintype_searched(dso);
+		if (!dso__bintype_searched(dso)) {
+			dso__set_binary_type(dso, DSO_BINARY_TYPE__NOT_FOUND);
+			dso__set_bintype_searched(dso);
+		}
+		ret = dso__binary_type(dso);
 		mutex_unlock(dso__lock(dso));
 	}
 
@@ -1068,29 +1096,16 @@ again:
 
 enum dso_binary_type dso__find_binary_type(struct dso *dso)
 {
-	int ret;
-
 	if (dso__bintype_searched(dso))
 		return dso__binary_type(dso);
 
-	mutex_lock(&dso__data_open_lock);
-	ret = __dso__find_binary_type(dso);
-	mutex_unlock(&dso__data_open_lock);
-
-	return ret;
+	return __dso__find_binary_type(dso);
 }
 
-static int try_to_open_dso(struct dso *dso, struct machine *machine,
-			   struct dso_data_entry *entry)
-	__must_hold(&dso__data_open_lock)
+static int set_open_status(struct dso *dso, struct dso_data_entry *entry, int fd)
 {
-	int fd;
 	enum dso_data_status status;
 
-	if (entry->fd >= 0)
-		return 0;
-
-	fd = open_dso(dso, machine, entry);
 	if (fd >= 0)
 		status = DSO_DATA_STATUS_OK;
 	else if (fd == -EMFILE)
@@ -1103,6 +1118,44 @@ static int try_to_open_dso(struct dso *dso, struct machine *machine,
 	up_write(&dso__data(dso)->lock);
 
 	return fd >= 0 ? 0 : fd;
+}
+
+static int try_to_open_dso(struct dso *dso, struct machine *machine,
+			   struct dso_data_entry *entry)
+	__must_hold(&dso__data_open_lock)
+{
+	struct dso_open_path path;
+	enum dso_data_status status;
+	int fd;
+
+	if (entry->fd >= 0)
+		return 0;
+
+	/*
+	 * Keep lock ordering as dso__lock() -> dso__data_open_lock.
+	 * Drop dso__data_open_lock while resolving the filename under
+	 * dso__lock(), then re-check status and fd after re-acquiring it.
+	 */
+	mutex_unlock(&dso__data_open_lock);
+	mutex_lock(dso__lock(dso));
+	dso__prepare_open_locked(dso, machine, entry->type, &path);
+	mutex_unlock(dso__lock(dso));
+	mutex_lock(&dso__data_open_lock);
+
+	down_read(&dso__data(dso)->lock);
+	status = entry->status;
+	up_read(&dso__data(dso)->lock);
+	if (status == DSO_DATA_STATUS_ERROR) {
+		cleanup_open_path(dso, &path);
+		return -1;
+	}
+	if (entry->fd >= 0) {
+		cleanup_open_path(dso, &path);
+		return 0;
+	}
+
+	fd = open_dso_path(dso, entry, &path);
+	return set_open_status(dso, entry, fd);
 }
 
 bool dso__data_is_open(struct dso *dso, enum dso_binary_type type)
