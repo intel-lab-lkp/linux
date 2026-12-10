@@ -22,6 +22,8 @@ properties:
   reg:
     maxItems: 1
 
+  ieee80211-freq-limit: true
+
   clocks:
     items:
       - description: XO clock used for copy engine
@@ -209,6 +211,9 @@ required:
   - qcom,rproc
   - qcom,smem-states
   - qcom,smem-state-names
+
+allOf:
+  - $ref: ieee80211.yaml#
 
 additionalProperties: false
 

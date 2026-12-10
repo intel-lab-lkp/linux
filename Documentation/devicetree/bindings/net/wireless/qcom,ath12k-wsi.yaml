@@ -52,6 +52,8 @@ properties:
   reg:
     maxItems: 1
 
+  ieee80211-freq-limit: true
+
   qcom,calibration-variant:
     $ref: /schemas/types.yaml#/definitions/string
     description:
@@ -83,6 +85,9 @@ properties:
 required:
   - compatible
   - reg
+
+allOf:
+  - $ref: ieee80211.yaml#
 
 additionalProperties: false
 

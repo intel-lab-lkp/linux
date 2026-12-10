@@ -21,6 +21,8 @@ properties:
   reg:
     maxItems: 1
 
+  ieee80211-freq-limit: true
+
   firmware-name:
     maxItems: 1
     description:
@@ -72,6 +74,9 @@ required:
   - vddrfa1p8-supply
   - vddpcie0p9-supply
   - vddpcie1p8-supply
+
+allOf:
+  - $ref: ieee80211.yaml#
 
 additionalProperties: false
 
