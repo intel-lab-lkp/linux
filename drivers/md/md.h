@@ -753,6 +753,13 @@ struct md_personality
 
 	bool __must_check (*make_request)(struct mddev *mddev, struct bio *bio);
 	/*
+	 * Map an array-relative @offset to the corresponding rdev-relative
+	 * sector on @rdev, including @rdev->data_offset. Return MaxSector if
+	 * @offset is not mapped to @rdev.
+	 */
+	sector_t (*map_sector)(struct mddev *mddev, struct md_rdev *rdev,
+			       sector_t offset);
+	/*
 	 * start up works that do NOT require md_thread. tasks that
 	 * requires md_thread should go into start()
 	 */
