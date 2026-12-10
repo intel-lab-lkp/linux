@@ -2677,7 +2677,7 @@ static void iwl_mvm_query_netdetect_reasons(struct iwl_mvm *mvm,
 
 		match = kzalloc_flex(*match, channels, n_channels);
 		if (!match)
-			goto out_report_nd;
+			break;
 		match->n_channels = n_channels;
 
 		net_detect->matches[n_matches++] = match;
