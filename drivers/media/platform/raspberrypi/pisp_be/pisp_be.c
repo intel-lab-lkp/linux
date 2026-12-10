@@ -1446,6 +1446,7 @@ static int pispbe_init_node(struct pispbe_dev *pispbe, unsigned int id)
 		goto err_unregister_queue;
 	}
 
+	video_set_drvdata(vdev, node);
 	ret = video_register_device(vdev, VFL_TYPE_VIDEO, -1);
 	if (ret) {
 		dev_err(pispbe->dev,
@@ -1453,7 +1454,6 @@ static int pispbe_init_node(struct pispbe_dev *pispbe, unsigned int id)
 			NODE_NAME(node));
 		goto err_unregister_queue;
 	}
-	video_set_drvdata(vdev, node);
 
 	if (output)
 		ret = media_create_pad_link(entity, 0, &pispbe->sd.entity,
