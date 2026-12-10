@@ -598,6 +598,7 @@ static int isl29028_probe(struct i2c_client *client)
 		dev_err(&client->dev,
 			"%s(): iio registration failed with error %d\n",
 			__func__, ret);
+		pm_runtime_disable(&client->dev);
 		return ret;
 	}
 
