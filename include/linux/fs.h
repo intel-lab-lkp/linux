@@ -1866,6 +1866,8 @@ struct dir_context {
 	int count;
 	/* @actor doesn't sleep or fault, it can be called with locks held */
 	bool atomic;
+	/* set by ->iterate_shared() when there is nothing at or after @pos */
+	bool eof;
 };
 
 /*
@@ -1984,6 +1986,10 @@ struct file_operations {
 #define FOP_DONTCACHE		((__force fop_flags_t)(1 << 7))
 /* Never changes and is never removed, readdir of a directory takes no lock */
 #define FOP_IMMUTABLE		((__force fop_flags_t)(1 << 8))
+/* Directory: parked at INT_MAX once read to its end, see dir_eof_pos() */
+#define FOP_DIR_EOF		((__force fop_flags_t)(1 << 9))
+/* Directory: parked at LLONG_MAX for callers that take 63-bit positions */
+#define FOP_DIR_EOF64		((__force fop_flags_t)(1 << 10))
 
 /* Wrap a directory iterator that needs exclusive inode access */
 int wrap_directory_iterator(struct file *, struct dir_context *,
@@ -3238,6 +3244,7 @@ const char *simple_get_link(struct dentry *, struct inode *,
 extern const struct inode_operations simple_symlink_inode_operations;
 
 extern int iterate_dir(struct file *, struct dir_context *);
+loff_t dir_eof_pos(const struct file *file);
 
 int vfs_fstatat(int dfd, const char __user *filename, struct kstat *stat,
 		int flags);
