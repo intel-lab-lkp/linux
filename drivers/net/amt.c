@@ -2157,11 +2157,45 @@ static void amt_igmpv2_leave_handler(struct amt_dev *amt, struct sk_buff *skb,
 		amt_del_group(amt, gnode);
 }
 
+/* The work one group record can cause: AMT_REC_WALKS passes over the
+ * group's buckets and sources, which add_srcs may grow by nsrcs, plus
+ * AMT_REC_LOOKUPS lookups per record source.  A record for a group the
+ * tunnel has no room for is refused by amt_add_group(), walks nothing and
+ * is charged only for the failed lookup, at most max_groups chain entries.
+ */
+static u64 amt_rec_cost(const struct amt_dev *amt,
+			const struct amt_tunnel_list *tunnel,
+			const struct amt_group_node *gnode, u16 nsrcs)
+{
+	u32 nr_sources = gnode ? gnode->nr_sources : 0;
+
+	if (!gnode && tunnel->nr_groups >= amt->max_groups)
+		return amt->max_groups;
+
+	return (u64)AMT_REC_WALKS * (amt->hash_buckets + nr_sources + nsrcs) +
+	       (u64)AMT_REC_LOOKUPS * nsrcs;
+}
+
+/* The most work one Membership Update may cause: twice what refreshing
+ * every group the tunnel may hold, with every source, costs.  The packet
+ * length used to be the only bound, and a report that names one full
+ * group many times costs far more than one that refreshes the whole
+ * tunnel.
+ */
+static u64 amt_report_budget(const struct amt_dev *amt)
+{
+	return 2 * ((u64)AMT_REC_WALKS *
+		    ((u64)amt->max_groups * amt->hash_buckets +
+		     2 * amt->max_sources) +
+		    (u64)AMT_REC_LOOKUPS * amt->max_sources);
+}
+
 static void amt_igmpv3_report_handler(struct amt_dev *amt, struct sk_buff *skb,
 				      struct amt_tunnel_list *tunnel)
 {
 	struct igmpv3_report *ihrv3 = igmpv3_report_hdr(skb);
 	int len = skb_transport_offset(skb) + sizeof(*ihrv3);
+	u64 budget = amt_report_budget(amt), work = 0;
 	void *zero_grec = (void *)&igmpv3_zero_grec;
 	struct amt_group_node *gnode;
 	union amt_addr group, host;
@@ -2194,6 +2228,13 @@ static void amt_igmpv3_report_handler(struct amt_dev *amt, struct sk_buff *skb,
 		memset(&host, 0, sizeof(union amt_addr));
 		host.ip4 = saddr;
 		gnode = amt_lookup_group(tunnel, &group, &host, false);
+		work += amt_rec_cost(amt, tunnel, gnode, nsrcs);
+		if (work > budget) {
+			netdev_dbg(amt->dev,
+				   "Membership Update over work budget, %u of %u records ignored\n",
+				   ngrec - i, ngrec);
+			break;
+		}
 		if (!gnode) {
 			gnode = amt_add_group(amt, tunnel, &group, &host,
 					      false);
@@ -2330,6 +2371,7 @@ static void amt_mldv2_report_handler(struct amt_dev *amt, struct sk_buff *skb,
 {
 	struct mld2_report *mld2r = (struct mld2_report *)icmp6_hdr(skb);
 	int len = skb_transport_offset(skb) + sizeof(*mld2r);
+	u64 budget = amt_report_budget(amt), work = 0;
 	void *zero_grec = (void *)&mldv2_zero_grec;
 	struct amt_group_node *gnode;
 	union amt_addr group, host;
@@ -2362,6 +2404,13 @@ static void amt_mldv2_report_handler(struct amt_dev *amt, struct sk_buff *skb,
 		memset(&host, 0, sizeof(union amt_addr));
 		host.ip6 = saddr;
 		gnode = amt_lookup_group(tunnel, &group, &host, true);
+		work += amt_rec_cost(amt, tunnel, gnode, nsrcs);
+		if (work > budget) {
+			netdev_dbg(amt->dev,
+				   "Membership Update over work budget, %u of %u records ignored\n",
+				   ngrec - i, ngrec);
+			break;
+		}
 		if (!gnode) {
 			gnode = amt_add_group(amt, tunnel, &group, &host,
 					      ETH_P_IPV6);
