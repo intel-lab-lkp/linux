@@ -83,10 +83,12 @@ static int test_rtc_alarm_irq_enable(struct device *dev, unsigned int enable)
 	struct rtc_test_data *rtd = dev_get_drvdata(dev);
 
 	rtd->alarm_en = enable;
-	if (enable)
-		add_timer(&rtd->alarm);
-	else
+	if (enable) {
+		if (!timer_pending(&rtd->alarm))
+			add_timer(&rtd->alarm);
+	} else {
 		timer_delete(&rtd->alarm);
+	}
 
 	return 0;
 }
