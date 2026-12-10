@@ -1116,11 +1116,12 @@ const size_t modinfo_attrs_count = ARRAY_SIZE(modinfo_attrs);
 
 static const char vermagic[] = VERMAGIC_STRING;
 
-int try_to_force_load(struct module *mod, const char *reason)
+int try_to_force_load(struct module *mod, const struct load_info *info,
+		      const char *reason)
 {
 #ifdef CONFIG_MODULE_FORCE_LOAD
 	if (!test_taint(TAINT_FORCED_MODULE))
-		pr_warn("%s: %s: kernel tainted.\n", mod->name, reason);
+		pr_warn("%s: %s: kernel tainted.\n", info->name, reason);
 	add_taint_module(mod, TAINT_FORCED_MODULE, LOCKDEP_NOW_UNRELIABLE);
 	return 0;
 #else
@@ -2663,7 +2664,7 @@ static int check_modinfo(struct module *mod, struct load_info *info, int flags)
 
 	/* This is allowed: modprobe --force will invalidate it. */
 	if (!modmagic) {
-		err = try_to_force_load(mod, "bad vermagic");
+		err = try_to_force_load(mod, info, "bad vermagic");
 		if (err)
 			return err;
 	} else if (!same_magic(modmagic, vermagic, info->index.vers)) {
@@ -2901,7 +2902,8 @@ out_err:
 	return ret;
 }
 
-static int check_export_symbol_sections(struct module *mod)
+static int check_export_symbol_sections(struct module *mod,
+					const struct load_info *info)
 {
 	if (mod->num_syms && !mod->flagstab) {
 		pr_err("%s: no flags for exported symbols\n", mod->name);
@@ -2909,7 +2911,7 @@ static int check_export_symbol_sections(struct module *mod)
 	}
 #ifdef CONFIG_MODVERSIONS
 	if (mod->num_syms && !mod->crcs) {
-		return try_to_force_load(mod,
+		return try_to_force_load(mod, info,
 					 "no versions for exported symbols");
 	}
 #endif
@@ -3528,7 +3530,7 @@ static int load_module(struct load_info *info, const char __user *uargs,
 	if (err)
 		goto free_unload;
 
-	err = check_export_symbol_sections(mod);
+	err = check_export_symbol_sections(mod, info);
 	if (err)
 		goto free_unload;
 
