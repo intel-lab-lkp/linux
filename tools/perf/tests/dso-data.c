@@ -155,8 +155,9 @@ static int test__dso_data(struct test_suite *test __maybe_unused, int subtest __
 		u8 buf[10];
 
 		memset(buf, 0, 10);
-		size = dso__data_read_offset(dso, &machine, data->offset,
-				     buf, 10);
+		size = dso__data_read_offset(dso, &machine,
+					     dso__find_binary_type(dso),
+					     data->offset, buf, 10);
 
 		TEST_ASSERT_VAL("Wrong size", size == data->size);
 		TEST_ASSERT_VAL("Wrong data", !memcmp(buf, data->data, 10));
@@ -174,8 +175,9 @@ static int test__dso_data(struct test_suite *test __maybe_unused, int subtest __
 		/* First iteration to fill caches, second one to read them. */
 		for (c = 0; c < 2; c++) {
 			memset(buf, 0, TEST_FILE_SIZE);
-			size = dso__data_read_offset(dso, &machine, 10,
-						     buf, TEST_FILE_SIZE);
+			size = dso__data_read_offset(dso, &machine,
+						     dso__find_binary_type(dso),
+						     10, buf, TEST_FILE_SIZE);
 
 			TEST_ASSERT_VAL("Wrong size",
 				size == (TEST_FILE_SIZE - 10));
@@ -291,7 +293,9 @@ static int test__dso_data_cache(struct test_suite *test __maybe_unused, int subt
 			u8 buf[BUFSIZE];
 			ssize_t n;
 
-			n = dso__data_read_offset(dso, &machine, 0, buf, BUFSIZE);
+			n = dso__data_read_offset(dso, &machine,
+						  dso__find_binary_type(dso),
+						  0, buf, BUFSIZE);
 			TEST_ASSERT_VAL("failed to read dso", n == BUFSIZE);
 		}
 	}

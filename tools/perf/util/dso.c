@@ -1659,6 +1659,7 @@ static ssize_t data_read_write_offset(struct dso *dso, struct machine *machine,
  * dso__data_read_offset - Read data from dso file offset
  * @dso: dso object
  * @machine: machine object
+ * @type: binary type of DSO data file
  * @offset: file offset
  * @data: buffer to store data
  * @size: size of the @data buffer
@@ -1667,9 +1668,10 @@ static ssize_t data_read_write_offset(struct dso *dso, struct machine *machine,
  * dso data file and use cached_read to get the data.
  */
 ssize_t dso__data_read_offset(struct dso *dso, struct machine *machine,
+			      enum dso_binary_type type,
 			      u64 offset, u8 *data, ssize_t size)
 {
-	return data_read_write_offset(dso, machine, dso__find_binary_type(dso),
+	return data_read_write_offset(dso, machine, type,
 				      offset, data, size, true);
 }
 
@@ -1833,7 +1835,8 @@ ssize_t dso__data_read_addr(struct dso *dso, struct map *map,
 {
 	u64 offset = map__map_ip(map, addr);
 
-	return dso__data_read_offset(dso, machine, offset, data, size);
+	return dso__data_read_offset(dso, machine, dso__find_binary_type(dso),
+				     offset, data, size);
 }
 
 /**

@@ -1215,7 +1215,8 @@ int symbol__strerror_disassemble(struct map_symbol *ms, int errnum, char *buf, s
 }
 
 static int symbol__disassemble_raw(char *filename, struct symbol *sym,
-					struct annotate_args *args)
+				   enum dso_binary_type dbt,
+				   struct annotate_args *args)
 {
 	struct annotation *notes = symbol__annotation(sym);
 	struct map *map = args->ms->map;
@@ -1240,7 +1241,7 @@ static int symbol__disassemble_raw(char *filename, struct symbol *sym,
 	if (buf == NULL)
 		goto err;
 
-	count = dso__data_read_offset(dso, NULL, sym->start, buf, len);
+	count = dso__data_read_offset(dso, NULL, dbt, sym->start, buf, len);
 
 	line = (u32 *)buf;
 
@@ -1586,7 +1587,7 @@ int symbol__disassemble(struct symbol *sym, struct annotate_args *args)
 		extern const char *sort_order;
 
 		if (sort_order && !strstr(sort_order, "sym")) {
-			err = symbol__disassemble_raw(symfs_filename, sym, args);
+			err = symbol__disassemble_raw(symfs_filename, sym, dbt, args);
 			if (err == 0)
 				goto out_remove_tmp;
 
