@@ -88,6 +88,8 @@ static void set_baseline_state(struct led_netdev_data *trigger_data)
 
 	/* Already validated, hw control is possible with the requested mode */
 	if (trigger_data->hw_control) {
+		led_stop_software_blink(led_cdev);
+		flush_work(&led_cdev->set_brightness_work);
 		led_cdev->hw_control_set(led_cdev, trigger_data->mode);
 
 		return;
