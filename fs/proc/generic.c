@@ -301,7 +301,7 @@ int proc_readdir_de(struct file *file, struct dir_context *ctx,
 	for (;;) {
 		if (!de) {
 			read_unlock(&proc_subdir_lock);
-			return 0;
+			return 1;
 		}
 		if (!i)
 			break;
@@ -330,13 +330,8 @@ int proc_readdir_de(struct file *file, struct dir_context *ctx,
 
 int proc_readdir(struct file *file, struct dir_context *ctx)
 {
-	struct inode *inode = file_inode(file);
-	struct proc_fs_info *fs_info = proc_sb_info(inode->i_sb);
-
-	if (fs_info->pidonly == PROC_PIDONLY_ON)
-		return 1;
-
-	return proc_readdir_de(file, ctx, PDE(inode));
+	proc_readdir_de(file, ctx, PDE(file_inode(file)));
+	return 0;
 }
 
 /*
