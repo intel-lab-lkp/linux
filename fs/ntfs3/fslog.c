@@ -695,6 +695,10 @@ static inline u32 norm_file_page(u32 page_size, u32 *l_size, bool use_default)
 static bool check_log_rec(const struct LOG_REC_HDR *lr, u32 bytes, u32 tr,
 			  u32 bytes_per_attr_entry)
 {
+	u32 redo_off = le16_to_cpu(lr->redo_off);
+	u32 redo_len = le16_to_cpu(lr->redo_len);
+	u32 undo_off = le16_to_cpu(lr->undo_off);
+	u32 undo_len = le16_to_cpu(lr->undo_len);
 	u16 t16;
 
 	if (bytes < sizeof(struct LOG_REC_HDR))
@@ -706,10 +710,18 @@ static bool check_log_rec(const struct LOG_REC_HDR *lr, u32 bytes, u32 tr,
 	    sizeof(struct TRANSACTION_ENTRY))
 		return false;
 
-	if (le16_to_cpu(lr->redo_off) & 7)
+	if ((redo_off & 7) || (undo_off & 7))
 		return false;
 
-	if (le16_to_cpu(lr->undo_off) & 7)
+	/*
+	 * Redo and undo data lives in the client data area.  log_replay()
+	 * and do_action() use both as source ranges and do not bound them
+	 * against the record size again.
+	 */
+	if (redo_off + redo_len > bytes)
+		return false;
+
+	if (undo_off + undo_len > bytes)
 		return false;
 
 	if (lr->target_attr)
