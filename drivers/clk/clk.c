@@ -2264,18 +2264,23 @@ static int __clk_set_parent(struct clk_core *core, struct clk_core *parent,
  * __clk_speculate_rates - speculate all rates in the clk subtree
  * @core: first clk in the subtree
  * @parent_rate: the "future" rate of clk's parent
+ * @msg: PRE_RATE_CHANGE, or ABORT_RATE_CHANGE to cancel the change
  *
  * Walks the subtree of clks starting with @core, speculating rates as it
- * goes and firing off PRE_RATE_CHANGE notifications as necessary.
+ * goes and firing off @msg notifications as necessary.  The whole subtree is
+ * notified even if a notifier objects, so that every notifier told about the
+ * change can be told that it was aborted, with the same rates.
  *
  * Unlike __clk_recalc_rates, __clk_speculate_rates exists only for sending
- * pre-rate change notifications and returns early if no clks in the
- * subtree have subscribed to the notifications.  Note that if a clk does not
- * implement the .recalc_rate callback then it is assumed that the clock will
- * take on the rate of its parent.
+ * notifications about a proposed change and does not update any rates.  Note
+ * that if a clk does not implement the .recalc_rate callback then it is
+ * assumed that the clock will take on the rate of its parent.
+ *
+ * Return: a notifier return value with NOTIFY_STOP_MASK set if any notifier
+ * objected.
  */
 static int __clk_speculate_rates(struct clk_core *core,
-				 unsigned long parent_rate)
+				 unsigned long parent_rate, unsigned long msg)
 {
 	struct clk_core *child;
 	unsigned long new_rate;
@@ -2287,21 +2292,19 @@ static int __clk_speculate_rates(struct clk_core *core,
 
 	/* abort rate change if a driver returns NOTIFY_BAD or NOTIFY_STOP */
 	if (core->notifier_count)
-		ret = __clk_notify(core, PRE_RATE_CHANGE, core->rate, new_rate);
+		ret = __clk_notify(core, msg, core->rate, new_rate);
 
-	if (ret & NOTIFY_STOP_MASK) {
+	if (ret & NOTIFY_STOP_MASK)
 		pr_debug("%s: clk notifier callback for clock %s aborted with error %d\n",
 				__func__, core->name, ret);
-		goto out;
-	}
 
 	hlist_for_each_entry(child, &core->children, child_node) {
-		ret = __clk_speculate_rates(child, new_rate);
-		if (ret & NOTIFY_STOP_MASK)
-			break;
+		int child_ret = __clk_speculate_rates(child, new_rate, msg);
+
+		if (child_ret & NOTIFY_STOP_MASK)
+			ret = child_ret;
 	}
 
-out:
 	return ret;
 }
 
@@ -2995,11 +2998,14 @@ static int clk_core_set_parent_nolock(struct clk_core *core,
 		return ret;
 
 	/* propagate PRE_RATE_CHANGE notifications */
-	ret = __clk_speculate_rates(core, p_rate);
+	ret = __clk_speculate_rates(core, p_rate, PRE_RATE_CHANGE);
 
 	/* abort if a driver objects */
-	if (ret & NOTIFY_STOP_MASK)
+	if (ret & NOTIFY_STOP_MASK) {
+		__clk_speculate_rates(core, p_rate, ABORT_RATE_CHANGE);
+		ret = -EBUSY;
 		goto runtime_put;
+	}
 
 	/* do the re-parent */
 	ret = __clk_set_parent(core, parent, p_index);
