@@ -1,7 +1,7 @@
 [
     {
         "ArchStdEvent": "STALL_FRONTEND",
-        "PublicDescription": "Counts cycles when frontend could not send any micro-operations to the rename stage because of frontend resource stalls caused by fetch memory latency or branch prediction flow stalls. STALL_FRONTEND_SLOTS counts SLOTS during the cycle when this event counts."
+        "PublicDescription": "Counts cycles when frontend could not send any micro-operations to the rename stage because of frontend resource stalls caused by fetch memory latency or branch prediction flow stalls. STALL_FRONTEND_SLOTS counts SLOTS during the cycle when this event counts. STALL_SLOT_FRONTEND will count SLOTS when this event is counted on this CPU."
     },
     {
         "ArchStdEvent": "STALL_BACKEND",
@@ -9,53 +9,53 @@
     },
     {
         "ArchStdEvent": "STALL",
-        "PublicDescription": "Counts cycles when no operations are sent to the rename unit from the frontend or from the rename unit to the backend for any reason (either frontend or backend stall). This event is the sum of STALL_FRONTEND and STALL_BACKEND"
+        "PublicDescription": "Counts cycles when no operations are sent to the rename unit from the frontend or from the rename unit to the backend for any reason (either frontend or backend stall). This event is the sum of STALL_FRONTEND and STALL_BACKEND STALL is a sum of STALL_FRONTEND and STALL_BACKEND on this CPU"
     },
     {
         "ArchStdEvent": "STALL_SLOT_BACKEND",
-        "PublicDescription": "Counts slots per cycle in which no operations are sent from the rename unit to the backend due to backend resource constraints. STALL_BACKEND counts during the cycle when STALL_SLOT_BACKEND counts at least 1."
+        "PublicDescription": "Counts slots per cycle in which no operations are sent from the rename unit to the backend due to backend resource constraints. STALL_BACKEND counts during the cycle when STALL_SLOT_BACKEND counts at least 1. STALL_BACKEND counts during the cycle when STALL_SLOT_BACKEND is SLOTS"
     },
     {
         "ArchStdEvent": "STALL_SLOT_FRONTEND",
-        "PublicDescription": "Counts slots per cycle in which no operations are sent to the rename unit from the frontend due to frontend resource constraints."
+        "PublicDescription": "Counts slots per cycle in which no operations are sent to the rename unit from the frontend due to frontend resource constraints. STALL_FRONTEND counts during the cycle when STALL_SLOT_FRONTEND is SLOTS"
     },
     {
         "ArchStdEvent": "STALL_SLOT",
-        "PublicDescription": "Counts slots per cycle in which no operations are sent to the rename unit from the frontend or from the rename unit to the backend for any reason (either frontend or backend stall). STALL_SLOT is the sum of STALL_SLOT_FRONTEND and STALL_SLOT_BACKEND."
+        "PublicDescription": "Counts slots per cycle in which no operations are sent to the rename unit from the frontend or from the rename unit to the backend for any reason (either frontend or backend stall). STALL_SLOT is the sum of STALL_SLOT_FRONTEND and STALL_SLOT_BACKEND. STALL_SLOT is a sum of STALL_SLOT_FRONTEND and STALL_SLOT_BACKEND on this CPU"
     },
     {
-        "PublicDescription": "Counts cycles counted by STALL_BACKEND_BUSY when the backend could not accept any micro-operations\nbecause the simple integer issue queues are full to take any operations for execution.",
+        "PublicDescription": "Counts the number of dispatch stall cycles due to simple integer issue queues (SX IQ) which cannot take any operations for execution.\nThis event counts when the oldest operation is waiting to issue to the SX IQ but it is full.",
         "EventCode": "0x15C",
-        "EventName": "DISPATCH_STALL_IQ_SX",
-        "BriefDescription": "Dispatch stalled due to IQ full,SX"
+        "EventName": "IMP_STALL_BACKEND_IQ_SX",
+        "BriefDescription": "Backend dispatch stall due to no room for operations in simple integer issue queues"
     },
     {
-        "PublicDescription": "Counts cycles counted by STALL_BACKEND_BUSY when the backend could not accept any micro-operations\nbecause the complex integer issue queues are full and can not take any operations for execution.",
+        "PublicDescription": "Counts the number of dispatch stall cycles due to complex integer issue queues (MX IQ) which cannot take any operations for execution.\nThis event counts when the oldest operation is waiting to issue to the MX IQ but it is full.",
         "EventCode": "0x15D",
-        "EventName": "DISPATCH_STALL_IQ_MX",
-        "BriefDescription": "Dispatch stalled due to IQ full,MX"
+        "EventName": "IMP_STALL_BACKEND_IQ_MX",
+        "BriefDescription": "Backend dispatch stall due to no room for operations in complex integer issue queues"
     },
     {
-        "PublicDescription": "Counts cycles when the backend could not accept any micro-operations\nbecause the load/store issue queues are full and can not take any operations for execution.",
+        "PublicDescription": "Counts the number of dispatch stall cycles due to load store issue queues (LS IQ) which cannot take any operations for execution.\nThis event counts when the oldest operation is waiting to issue to the LS IQ but it is full.",
         "EventCode": "0x15E",
-        "EventName": "DISPATCH_STALL_IQ_LS",
-        "BriefDescription": "Dispatch stalled due to IQ full,LS"
+        "EventName": "IMP_STALL_BACKEND_IQ_LS",
+        "BriefDescription": "Backend dispatch stall due to no room for operations in load store issue queues"
     },
     {
-        "PublicDescription": "Counts cycles counted by STALL_BACKEND_BUSY when the backend could not accept any micro-operations\nbecause the vector issue queues are full and can not take any operations for execution.",
+        "PublicDescription": "Counts the number of dispatch stall cycles due to vector issue queues (VX IQ) which cannot take any operations for execution.\nThis event counts when the oldest operation is waiting to issue to the VX IQ but it is full.",
         "EventCode": "0x15F",
-        "EventName": "DISPATCH_STALL_IQ_VX",
-        "BriefDescription": "Dispatch stalled due to IQ full,VX"
+        "EventName": "IMP_STALL_BACKEND_IQ_VX",
+        "BriefDescription": "Backend dispatch stall due to no room for operations in vector issue queues"
     },
     {
-        "PublicDescription": "Counts cycles counted by STALL_BACKEND_BUSY when the backend could not accept any micro-operations\nbecause the commit queue is full and can not take any operations for execution.",
+        "PublicDescription": "Counts cycles where the dispatch stage is stalled because the commit queue (MCQ) is full and cannot take any operations for execution.\nThe commit queue is responsible for managing the final stage of instruction execution, where instructions are retired in program order\nafter completing execution.",
         "EventCode": "0x160",
-        "EventName": "DISPATCH_STALL_MCQ",
-        "BriefDescription": "Dispatch stalled due to MCQ full"
+        "EventName": "IMP_STALL_BACKEND_MCQ",
+        "BriefDescription": "Backend dispatch stage stall, due to full commit queue"
     },
     {
         "ArchStdEvent": "STALL_BACKEND_MEM",
-        "PublicDescription": "Counts cycles when the backend is stalled because there is a pending demand load request in progress in the last level core cache."
+        "PublicDescription": "Counts cycles when the backend is stalled because there is a demand data miss in the last level core cache. Last level cache in this CPU is Level 2, hence this event counts in place of STALL_BACKEND_L2D"
     },
     {
         "ArchStdEvent": "STALL_FRONTEND_MEMBOUND",
@@ -67,7 +67,7 @@
     },
     {
         "ArchStdEvent": "STALL_FRONTEND_MEM",
-        "PublicDescription": "Counts cycles when the frontend is stalled because there is an instruction fetch request pending in the last level core cache."
+        "PublicDescription": "Counts cycles when the frontend is stalled because there is an instruction fetch request pending in the last level core cache. Last level cache in this CPU is Level 2, hence this event counts rather than STALL_FRONTEND_L2I"
     },
     {
         "ArchStdEvent": "STALL_FRONTEND_TLB",
@@ -91,11 +91,7 @@
     },
     {
         "ArchStdEvent": "STALL_BACKEND_L1D",
-        "PublicDescription": "Counts cycles when the backend is stalled because there is a pending demand load request in progress in the level 1 data cache."
-    },
-    {
-        "ArchStdEvent": "STALL_BACKEND_L2D",
-        "PublicDescription": "Counts cycles when the backend is stalled because there is a pending demand load request in progress in the level 2 data cache."
+        "PublicDescription": "Counts cycles when the backend is stalled because there is a demand data miss in the level 1 data cache."
     },
     {
         "ArchStdEvent": "STALL_BACKEND_TLB",
@@ -112,10 +108,6 @@
     {
         "ArchStdEvent": "STALL_BACKEND_BUSY",
         "PublicDescription": "Counts cycles when the backend could not accept any micro-operations because the issue queues are full to take any operations for execution."
-    },
-    {
-        "ArchStdEvent": "STALL_BACKEND_ILOCK",
-        "PublicDescription": "Counts cycles when the backend could not accept any micro-operations due to resource constraints imposed by input dependency."
     },
     {
         "ArchStdEvent": "STALL_BACKEND_RENAME",

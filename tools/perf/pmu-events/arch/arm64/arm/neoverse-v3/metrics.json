@@ -54,7 +54,7 @@
     {
         "MetricName": "backend_mem_store_bound",
         "MetricExpr": "STALL_BACKEND_ST / STALL_BACKEND_MEMBOUND * 100",
-        "BriefDescription": "This metric is the percentage of total cycles stalled in the frontend due to memory write pending caused by stores stalled in the pre-commit stage.",
+        "BriefDescription": "This metric is the percentage of total cycles stalled in the backend due to memory write pending caused by stores stalled in the pre-commit stage.",
         "MetricGroup": "Topdown_Backend",
         "ScaleUnit": "1percent of cycles"
     },

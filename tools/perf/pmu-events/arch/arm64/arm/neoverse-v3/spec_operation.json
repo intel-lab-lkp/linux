@@ -17,15 +17,15 @@
     },
     {
         "ArchStdEvent": "UNALIGNED_LD_SPEC",
-        "PublicDescription": "Counts unaligned memory read operations issued by the CPU. This event counts unaligned accesses (as defined by the actual instruction), even if they are subsequently issued as multiple aligned accesses. The event does not count preload operations (PLD, PLI)."
+        "PublicDescription": "Counts unaligned memory read operations issued by the CPU. This event counts unaligned accesses (as defined by the actual instruction), even if they are subsequently issued as multiple aligned accesses. The event does not count preload operations (PLD, PLI). This event is a subset of the UNALIGNED_LDST_SPEC event."
     },
     {
         "ArchStdEvent": "UNALIGNED_ST_SPEC",
-        "PublicDescription": "Counts unaligned memory write operations issued by the CPU. This event counts unaligned accesses (as defined by the actual instruction), even if they are subsequently issued as multiple aligned accesses."
+        "PublicDescription": "Counts unaligned memory write operations issued by the CPU. This event counts unaligned accesses (as defined by the actual instruction), even if they are subsequently issued as multiple aligned accesses. This event is a subset of the UNALIGNED_LDST_SPEC event."
     },
     {
         "ArchStdEvent": "UNALIGNED_LDST_SPEC",
-        "PublicDescription": "Counts unaligned memory operations issued by the CPU. This event counts unaligned accesses (as defined by the actual instruction), even if they are subsequently issued as multiple aligned accesses."
+        "PublicDescription": "Counts unaligned memory operations issued by the CPU. This event counts unaligned accesses (as defined by the actual instruction), even if they are subsequently issued as multiple aligned accesses. This event is the sum of the UNALIGNED_ST_SPEC and UNALIGNED_LD_SPEC events."
     },
     {
         "ArchStdEvent": "LDREX_SPEC",
@@ -41,7 +41,7 @@
     },
     {
         "ArchStdEvent": "STREX_SPEC",
-        "PublicDescription": "Counts store-exclusive operations that have been speculatively executed."
+        "PublicDescription": "Counts store-exclusive operations that have been speculatively executed. This event is the sum of STREX_PASS_SPEC and STREX_FAIL_SPEC events."
     },
     {
         "ArchStdEvent": "LD_SPEC",
