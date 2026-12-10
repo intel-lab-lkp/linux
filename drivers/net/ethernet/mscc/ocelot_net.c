@@ -1563,8 +1563,8 @@ ocelot_netdevice_lag_changeupper(struct net_device *dev,
 			return NOTIFY_OK;
 
 		err = ocelot_netdevice_changeupper(lower, dev, info);
-		if (err)
-			return notifier_from_errno(err);
+		if (notifier_to_errno(err))
+			return err;
 	}
 
 	return NOTIFY_DONE;
