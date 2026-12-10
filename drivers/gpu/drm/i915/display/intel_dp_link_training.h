@@ -44,6 +44,7 @@ void intel_dp_start_link_train(struct intel_atomic_state *state,
 			       const struct intel_crtc_state *crtc_state);
 void intel_dp_stop_link_train(struct intel_dp *intel_dp,
 			      const struct intel_crtc_state *crtc_state);
+void intel_dp_queue_sync_group_retries(struct intel_atomic_state *state);
 
 void
 intel_dp_dump_link_status(struct intel_dp *intel_dp, enum drm_dp_phy dp_phy,

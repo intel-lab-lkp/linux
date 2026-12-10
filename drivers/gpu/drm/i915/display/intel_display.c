@@ -7367,6 +7367,8 @@ static void skl_commit_modeset_enables(struct intel_atomic_state *state)
 		intel_enable_crtc(state, crtc);
 	}
 
+	intel_dp_queue_sync_group_retries(state);
+
 	/*
 	 * Finally we do the plane updates/etc. for all pipes that got enabled.
 	 */
