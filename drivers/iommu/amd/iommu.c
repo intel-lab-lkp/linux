@@ -2931,19 +2931,34 @@ void amd_iommu_domain_free(struct iommu_domain *dom)
 	kfree(domain);
 }
 
-/* Each IOMMU has at most one PerfOpt-eligible GPU. */
+/*
+ * PerfOpt lets the GPU in an APU bypass translation. So it must be off unless
+ * every GPU that could be that one is in identity mode.
+ */
 static int set_device_perfopt(struct iommu_dev_data *dev_data, bool enable)
 {
 	struct amd_iommu *iommu = get_amd_iommu_from_dev_data(dev_data);
+	int ret;
 
-	if (!dev_data->perfopt)
+	if (!dev_data->apu_gpu)
 		return 0;
 
 	guard(raw_spinlock_irqsave)(&iommu->lock);
-	if (iommu->perfopt_enabled == enable)
+	if (!enable && iommu->perfopt_enabled) {
+		ret = amd_iommu_perfopt_set(iommu, false);
+		if (ret)
+			return ret;
+	}
+
+	if (dev_data->blocks_perfopt == enable) {
+		dev_data->blocks_perfopt = !enable;
+		iommu->perfopt_blockers += enable ? -1 : 1;
+	}
+
+	if (iommu->perfopt_enabled || iommu->perfopt_blockers)
 		return 0;
 
-	return amd_iommu_perfopt_set(iommu, enable);
+	return amd_iommu_perfopt_set(iommu, true);
 }
 
 static int blocked_domain_attach_device(struct iommu_domain *domain,
@@ -3227,6 +3242,21 @@ static bool quirks_force_identity_mapping(struct pci_dev *pdev)
 	return true;
 }
 
+/*
+ * Discrete GPUs can pass the test above too. No APU's GPU has a device ID in
+ * these ranges.
+ */
+static bool is_apu_gpu(struct pci_dev *pdev)
+{
+	switch (pdev->device) {
+	case 0x3000 ... 0x743f:
+	case 0x9400 ... 0x95ff:
+		return false;
+	}
+
+	return true;
+}
+
 static int amd_iommu_def_domain_type(struct device *dev)
 {
 	struct iommu_dev_data *dev_data;
@@ -3254,6 +3284,8 @@ static int amd_iommu_def_domain_type(struct device *dev)
 
 		dev_data->perfopt = get_amd_iommu_from_dev_data(dev_data)->features &
 				    FEATURE_PERF_OPT;
+		dev_data->apu_gpu = dev_data->perfopt &&
+				    is_apu_gpu(to_pci_dev(dev));
 
 		return IOMMU_DOMAIN_IDENTITY;
 	}

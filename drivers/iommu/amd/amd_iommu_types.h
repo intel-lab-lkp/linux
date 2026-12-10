@@ -663,6 +663,9 @@ struct amd_iommu {
 	/* Saved PerfOpt activation state, protected by @lock. */
 	bool perfopt_enabled;
 
+	/* APU GPUs that are blocked or translated, protected by @lock. */
+	unsigned int perfopt_blockers;
+
 	/* PCI device id of the IOMMU device */
 	u16 devid;
 
@@ -824,7 +827,9 @@ struct iommu_dev_data {
 	u8 ppr          :1;		  /* Enable device PPR support */
 	bool use_vapic;			  /* Enable device to use vapic mode */
 	bool defer_attach;
-	bool perfopt;			  /* Device is eligible for PerfOpt */
+	bool perfopt;			  /* No ATS/PRI/PASID in identity */
+	bool apu_gpu;			  /* PerfOpt may affect this GPU */
+	bool blocks_perfopt;		  /* Counted in perfopt_blockers */
 
 	struct ratelimit_state rs;        /* Ratelimit IOPF messages */
 };
