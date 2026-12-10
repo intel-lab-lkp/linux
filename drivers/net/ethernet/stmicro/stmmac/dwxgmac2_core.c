@@ -1181,16 +1181,27 @@ static int dwxgmac2_flex_pps_config(void __iomem *ioaddr, int index,
 
 	/* XGMAC Core has 4 PPS outputs at most.
 	 *
-	 * Prior XGMAC Core 3.20, Fixed mode or Flexible mode are selectable for
-	 * PPS0 only via PPSEN0. PPS{1,2,3} are in Flexible mode by default,
-	 * and can not be switched to Fixed mode, since PPSEN{1,2,3} are
-	 * read-only reserved to 0.
-	 * But we always set PPSEN{1,2,3} do not make things worse ;-)
+	 * Prior XGMAC Core 3.20, only PPSEN0 is writable: PPSEN{1,2,3} are
+	 * read-only reserved to 0. PPSEN0 selects Fixed mode or Flexible mode
+	 * for every output: while it is clear, PPS{1,2,3} carry the Fixed mode
+	 * signal of PPS0 rather than their own pulse train. So set PPSEN0 for
+	 * any output, clearing the rest of the PPS0 field first so that
+	 * PPSCTRL0 is not taken as a command: PPS0 is then stopped.
+	 * Setting PPSEN{1,2,3} does not make things worse ;-)
 	 *
 	 * From XGMAC Core 3.20 and later, PPSEN{0,1,2,3} are writable and must
 	 * be set, or the PPS outputs stay in Fixed PPS mode by default.
 	 */
 	val |= XGMAC_PPSENx(index);
+	if (index && !(val & XGMAC_PPSENx(0))) {
+		u32 version = readl(ioaddr + GMAC4_VERSION);
+
+		if (FIELD_GET(DWMAC_USERVER, version) == DWXGMAC_ID &&
+		    FIELD_GET(DWMAC_SNPSVER, version) < DWXGMAC_CORE_3_20) {
+			val &= ~XGMAC_PPSx_MASK(0);
+			val |= XGMAC_PPSENx(0);
+		}
+	}
 
 	writel(cfg->start.tv_sec, ioaddr + XGMAC_PPSx_TARGET_TIME_SEC(index));
 
