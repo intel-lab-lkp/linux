@@ -2328,6 +2328,18 @@ config PCIPCWATCHDOG
 
 	  Most people will say N.
 
+config MSTAR_M7642_WDT
+	tristate "MStar M7642 watchdog"
+	depends on ARCH_MSTAR || COMPILE_TEST
+	select WATCHDOG_CORE
+	help
+	  Watchdog timer built into the MStar M7642 (MediaTek MT9652) TV SoC.
+	  It is clocked from the 12 MHz crystal and can only be kicked or
+	  programmed; the current count cannot be read back.
+
+	  To compile this driver as a module, choose M here: the module will be
+	  called mstar_wdt.
+
 config WDTPCI
 	tristate "ICS PCI-WDT500/501 Watchdog timer"
 	depends on PCI && HAS_IOPORT
