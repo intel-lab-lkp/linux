@@ -1166,6 +1166,9 @@ hlist_is_singular_node(struct hlist_node *n, struct hlist_head *h)
  *
  * Move a list from one list head to another. Fixup the pprev
  * reference of the first entry if it exists.
+ *
+ * Note: any existing entries on @new are silently discarded.
+ * This function does not free them.
  */
 static inline void hlist_move_list(struct hlist_head *old,
 				   struct hlist_head *new)
