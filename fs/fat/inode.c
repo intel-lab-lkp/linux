@@ -247,7 +247,24 @@ static int fat_write_end(const struct kiocb *iocb,
 			 struct folio *folio, void *fsdata)
 {
 	struct inode *inode = mapping->host;
+	loff_t new_size = pos + copied;
 	int err;
+
+	/*
+	 * cont_write_begin() can round mmu_private up to a block boundary
+	 * when a write extends the file. Zero the rest of that block so a
+	 * later truncate extension cannot expose data beyond the write.
+	 */
+	if (copied && new_size > i_size_read(inode)) {
+		size_t tail_start = offset_in_folio(folio, new_size);
+		size_t tail_end = round_up(tail_start, i_blocksize(inode));
+
+		if (tail_end > tail_start) {
+			folio_zero_range(folio, tail_start, tail_end - tail_start);
+			block_commit_write(folio, tail_start, tail_end);
+		}
+	}
+
 	err = generic_write_end(iocb, mapping, pos, len, copied, folio, fsdata);
 	if (err < len)
 		fat_write_failed(mapping, pos + len);
