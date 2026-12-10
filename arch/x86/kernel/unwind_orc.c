@@ -491,8 +491,13 @@ bool unwind_next_frame(struct unwind_state *state)
 	if (unwind_done(state))
 		return false;
 
-	/* Don't let modules unload while we're reading their ORC data. */
-	guard(rcu)();
+	/*
+	 * Don't let modules unload while we're reading their ORC data.
+	 * Skip this guard's lock:lock_acquire and lock:lock_release events.
+	 * Perf can re-enter the unwinder in the same context while collecting
+	 * a callchain for either event.
+	 */
+	guard(rcu_notrace)();
 
 	/* End-of-stack check for user tasks: */
 	if (state->regs && user_mode(state->regs))
