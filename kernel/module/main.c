@@ -1125,6 +1125,8 @@ int try_to_force_load(struct module *mod, const struct load_info *info,
 	add_taint_module(mod, TAINT_FORCED_MODULE, LOCKDEP_NOW_UNRELIABLE);
 	return 0;
 #else
+	pr_err("%s: %s: cannot force load: CONFIG_MODULE_FORCE_LOAD is not enabled\n",
+	       info->name, reason);
 	return -ENOEXEC;
 #endif
 }
