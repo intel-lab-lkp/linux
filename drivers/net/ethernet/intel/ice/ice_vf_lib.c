@@ -843,7 +843,7 @@ void ice_reset_all_vfs(struct ice_pf *pf)
 static void ice_notify_vf_reset(struct ice_vf *vf)
 {
 	struct ice_hw *hw = &vf->pf->hw;
-	struct virtchnl_pf_event pfe;
+	struct virtchnl_pf_event pfe = {};
 
 	/* Bail out if VF is in disabled state, neither initialized, nor active
 	 * state - otherwise proceed with notifications
