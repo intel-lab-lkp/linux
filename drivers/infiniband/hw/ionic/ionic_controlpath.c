@@ -1790,6 +1790,13 @@ static int ionic_query_qp_cmd(struct ionic_ibdev *dev,
 	if (rc)
 		goto err_hdrdma;
 
+	dma_unmap_single(dev->lif_cfg.hwdev, query_rqdma, PAGE_SIZE,
+			 DMA_FROM_DEVICE);
+	query_rqdma = DMA_MAPPING_ERROR;
+	dma_unmap_single(dev->lif_cfg.hwdev, query_sqdma, PAGE_SIZE,
+			 DMA_FROM_DEVICE);
+	query_sqdma = DMA_MAPPING_ERROR;
+
 	flags = be16_to_cpu(query_sqbuf->access_perms_flags |
 			    query_rqbuf->access_perms_flags);
 
@@ -1835,11 +1842,13 @@ err_hdrdma:
 		kfree(hdr_buf);
 	}
 err_hdrbuf:
-	dma_unmap_single(dev->lif_cfg.hwdev, query_rqdma, PAGE_SIZE,
-			 DMA_FROM_DEVICE);
+	if (query_rqdma != DMA_MAPPING_ERROR)
+		dma_unmap_single(dev->lif_cfg.hwdev, query_rqdma, PAGE_SIZE,
+				 DMA_FROM_DEVICE);
 err_rqdma:
-	dma_unmap_single(dev->lif_cfg.hwdev, query_sqdma, PAGE_SIZE,
-			 DMA_FROM_DEVICE);
+	if (query_sqdma != DMA_MAPPING_ERROR)
+		dma_unmap_single(dev->lif_cfg.hwdev, query_sqdma, PAGE_SIZE,
+				 DMA_FROM_DEVICE);
 err_sqdma:
 	kfree(query_rqbuf);
 err_rqbuf:
