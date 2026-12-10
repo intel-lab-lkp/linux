@@ -253,8 +253,9 @@ struct ntb_transport_ctx {
 	u64 msi_db_mask;
 
 	atomic_t link_is_up;
+	/* NT_LINK_DOWN: set by a link-down event, cleared by link_work */
+	unsigned long link_flags;
 	struct delayed_work link_work;
-	struct work_struct link_cleanup;
 
 	struct dentry *debugfs_node_dir;
 
@@ -291,6 +292,8 @@ enum {
 #define QP_TO_MW(nt, qp)	((qp) % nt->mw_count)
 #define NTB_QP_DEF_NUM_ENTRIES	100
 #define NTB_LINK_DOWN_TIMEOUT	10
+
+#define NT_LINK_DOWN		0
 
 static void ntb_transport_rxc_db(unsigned long data);
 static const struct ntb_ctx_ops ntb_transport_ops;
@@ -1016,16 +1019,27 @@ static void ntb_qp_link_down(struct ntb_transport_qp *qp)
 	schedule_work(&qp->link_cleanup);
 }
 
-static void ntb_transport_link_cleanup(struct ntb_transport_ctx *nt)
+/*
+ * The scratchpad registers keep the values if the remote side goes down,
+ * blast them to give them a sane value the next time they are accessed.
+ * Called from the link event callback, so it must not sleep.
+ */
+static void ntb_transport_clear_spads(struct ntb_transport_ctx *nt)
+{
+	unsigned int i, count;
+
+	count = ntb_spad_count(nt->ndev);
+	for (i = 0; i < count; i++)
+		ntb_spad_write(nt->ndev, i, 0);
+}
+
+static void ntb_transport_link_teardown(struct ntb_transport_ctx *nt)
 {
 	struct ntb_transport_qp *qp;
 	u64 qp_bitmap_alloc;
-	unsigned int i, count;
+	unsigned int i;
 
-	if (!atomic_read(&nt->link_is_up))
-		cancel_delayed_work_sync(&nt->link_work);
-
-	guard(mutex)(&nt->link_event_lock);
+	lockdep_assert_held(&nt->link_event_lock);
 
 	atomic_set(&nt->link_is_up, false);
 
@@ -1042,32 +1056,22 @@ static void ntb_transport_link_cleanup(struct ntb_transport_ctx *nt)
 
 	for (i = 0; i < nt->mw_count; i++)
 		ntb_free_mw(nt, i);
-
-	/* The scratchpad registers keep the values if the remote side
-	 * goes down, blast them now to give them a sane value the next
-	 * time they are accessed
-	 */
-	count = ntb_spad_count(nt->ndev);
-	for (i = 0; i < count; i++)
-		ntb_spad_write(nt->ndev, i, 0);
 }
 
-static void ntb_transport_link_cleanup_work(struct work_struct *work)
-{
-	struct ntb_transport_ctx *nt =
-		container_of(work, struct ntb_transport_ctx, link_cleanup);
-
-	ntb_transport_link_cleanup(nt);
-}
-
+/*
+ * Clear the scratchpads on the link-down event itself, not in the work: a
+ * late clear can wipe what the peer writes for the next link-up, and the
+ * peer does not write again once it has read ours.
+ */
 static void ntb_transport_event_callback(void *data)
 {
 	struct ntb_transport_ctx *nt = data;
 
-	if (ntb_link_is_up(nt->ndev, NULL, NULL) == 1)
-		schedule_delayed_work(&nt->link_work, 0);
-	else
-		schedule_work(&nt->link_cleanup);
+	if (ntb_link_is_up(nt->ndev, NULL, NULL) != 1) {
+		ntb_transport_clear_spads(nt);
+		set_bit(NT_LINK_DOWN, &nt->link_flags);
+	}
+	mod_delayed_work(system_percpu_wq, &nt->link_work, 0);
 }
 
 static void ntb_transport_link_work(struct work_struct *work)
@@ -1081,6 +1085,38 @@ static void ntb_transport_link_work(struct work_struct *work)
 	int rc = 0, i, spad;
 
 	guard(mutex)(&nt->link_event_lock);
+
+	/*
+	 * One work item handles both directions, so a link-down's teardown
+	 * always runs before the next link-up's setup.
+	 */
+	if (test_and_clear_bit(NT_LINK_DOWN, &nt->link_flags))
+		ntb_transport_link_teardown(nt);
+
+	if (ntb_link_is_up(ndev, NULL, NULL) != 1)
+		return;
+
+	/*
+	 * An event while the link is up. We may have missed a link-down the
+	 * peer saw: it then cleared its scratchpads, including the VERSION we
+	 * wrote, and waits for us to write them again. Otherwise leave the
+	 * live link alone.
+	 */
+	if (atomic_read(&nt->link_is_up)) {
+		if (ntb_peer_spad_read(ndev, PIDX, VERSION) ==
+		    NTB_TRANSPORT_VERSION)
+			return;
+		dev_info(&pdev->dev, "peer reset the link, setting it up again\n");
+		ntb_transport_link_teardown(nt);
+		/*
+		 * Drop what the peer wrote before its reset. VERSION is
+		 * enough for the link info: the peer rewrites the rest on
+		 * every try and writes VERSION last. It sets QP_LINKS bits
+		 * only after it has read the VERSION we write below.
+		 */
+		ntb_spad_write(ndev, VERSION, 0);
+		ntb_spad_write(ndev, QP_LINKS, 0);
+	}
 
 	/* send the local info, in the opposite order of the way we read it */
 
@@ -1443,7 +1479,13 @@ static int ntb_transport_probe(struct ntb_client *self, struct ntb_dev *ndev)
 
 	mutex_init(&nt->link_event_lock);
 	INIT_DELAYED_WORK(&nt->link_work, ntb_transport_link_work);
-	INIT_WORK(&nt->link_cleanup, ntb_transport_link_cleanup_work);
+
+	/*
+	 * Clear values left by an earlier user of the device before the link
+	 * is enabled; the link event below clears them only if the link is
+	 * down.
+	 */
+	ntb_transport_clear_spads(nt);
 
 	rc = ntb_set_ctx(ndev, nt, &ntb_transport_ops);
 	if (rc)
@@ -1487,7 +1529,6 @@ static void ntb_transport_free(struct ntb_client *self, struct ntb_dev *ndev)
 
 	/* Stop transport work before clients release their QPs. */
 	disable_delayed_work_sync(&nt->link_work);
-	disable_work_sync(&nt->link_cleanup);
 
 	ntb_bus_remove(nt);
 
@@ -1500,7 +1541,10 @@ static void ntb_transport_free(struct ntb_client *self, struct ntb_dev *ndev)
 			ntb_transport_free_queue(qp);
 	}
 
-	ntb_transport_link_cleanup(nt);
+	scoped_guard(mutex, &nt->link_event_lock) {
+		ntb_transport_link_teardown(nt);
+		ntb_transport_clear_spads(nt);
+	}
 	ntb_link_disable(ndev);
 	ntb_clear_ctx(ndev);
 
