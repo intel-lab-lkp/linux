@@ -4909,7 +4909,7 @@ static int scan_folios(unsigned long nr_to_scan, struct lruvec *lruvec,
 	int scanned = 0;
 	int isolated = 0;
 	int skipped = 0;
-	unsigned long remaining = nr_to_scan;
+	long remaining = nr_to_scan;
 	struct lru_gen_folio *lrugen = &lruvec->lrugen;
 
 	VM_WARN_ON_ONCE(nr_to_scan > MAX_LRU_BATCH);
@@ -4939,7 +4939,7 @@ static int scan_folios(unsigned long nr_to_scan, struct lruvec *lruvec,
 
 			if (sort_folio(lruvec, folio, sc, tier))
 				sorted += delta;
-			else if (isolate_folio(lruvec, folio, sc)) {
+			else if (delta <= remaining && isolate_folio(lruvec, folio, sc)) {
 				list_add(&folio->lru, list);
 				isolated += delta;
 			} else {
@@ -4947,7 +4947,8 @@ static int scan_folios(unsigned long nr_to_scan, struct lruvec *lruvec,
 				skipped_zone += delta;
 			}
 
-			if (!--remaining || max(isolated, skipped_zone) >= MIN_LRU_BATCH)
+			remaining -= delta;
+			if (remaining <= 0 || max(isolated, skipped_zone) >= MIN_LRU_BATCH)
 				break;
 		}
 
@@ -4957,7 +4958,7 @@ static int scan_folios(unsigned long nr_to_scan, struct lruvec *lruvec,
 			skipped += skipped_zone;
 		}
 
-		if (!remaining || isolated >= MIN_LRU_BATCH)
+		if (remaining <= 0 || isolated >= MIN_LRU_BATCH)
 			break;
 	}
 
@@ -4970,7 +4971,11 @@ static int scan_folios(unsigned long nr_to_scan, struct lruvec *lruvec,
 				type ? LRU_INACTIVE_FILE : LRU_INACTIVE_ANON);
 
 	*isolatedp = isolated;
-	return scanned;
+	/*
+	 * The page budget is spent without isolating anything: report no
+	 * progress so the caller stops instead of rescanning the same folios.
+	 */
+	return isolated || remaining > 0 ? scanned : 0;
 }
 
 static int get_tier_idx(struct lruvec *lruvec, int type)
