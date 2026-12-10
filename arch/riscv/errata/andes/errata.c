@@ -9,6 +9,7 @@
 
 #include <linux/memory.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/soc/andes/cache.h>
 
 #include <asm/alternative.h>
@@ -20,13 +21,11 @@
 #include <asm/vendorid_list.h>
 #include <asm/vendor_extensions.h>
 
-#define ANDES_AX45MP_MARCHID		0x8000000000008a45UL
-#define ANDES_AX45MP_MIMPID		0x500UL
 #define ANDES_SBI_EXT_ANDES		0x0900031E
 
 #define ANDES_SBI_EXT_IOCP_SW_WORKAROUND	1
 
-static long ax45mp_iocp_sw_workaround(void)
+static long r9a07g043f_iocp_sw_workaround(void)
 {
 	struct sbiret ret;
 
@@ -38,6 +37,11 @@ static long ax45mp_iocp_sw_workaround(void)
 			0, 0, 0, 0, 0, 0);
 
 	return ret.error ? 0 : ret.value;
+}
+
+static bool soc_is_r9a07g043f(void)
+{
+	return of_machine_is_compatible("renesas,r9a07g043");
 }
 
 struct errata_info_t {
@@ -57,8 +61,8 @@ static bool errata_cache_check_func(unsigned long arch_id, unsigned long impid)
 
 	done = true;
 
-	if (arch_id == ANDES_AX45MP_MARCHID && impid == ANDES_AX45MP_MIMPID) {
-		if (!ax45mp_iocp_sw_workaround())
+	if (soc_is_r9a07g043f()) {
+		if (!r9a07g043f_iocp_sw_workaround())
 			return false;
 	} else if (riscv_isa_extension_available(NULL, ZICBOM)) {
 		return false;
