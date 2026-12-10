@@ -1005,11 +1005,15 @@ static void kvm_destroy_vm_debugfs(struct kvm *kvm)
 		return;
 
 	debugfs_remove_recursive(kvm->debugfs_dentry);
+	kvm->debugfs_dentry = ERR_PTR(-ENOENT);
 
 	if (kvm->debugfs_stat_data) {
-		for (i = 0; i < kvm_debugfs_num_entries; i++)
+		for (i = 0; i < kvm_debugfs_num_entries; i++) {
 			kfree(kvm->debugfs_stat_data[i]);
+			kvm->debugfs_stat_data[i] = NULL;
+		}
 		kfree(kvm->debugfs_stat_data);
+		kvm->debugfs_stat_data = NULL;
 	}
 }
 
@@ -1058,9 +1062,6 @@ static int kvm_create_vm_debugfs(struct kvm *kvm, const char *fdname)
 		stat_data->desc = pdesc;
 		stat_data->kind = KVM_STAT_VM;
 		kvm->debugfs_stat_data[i] = stat_data;
-		debugfs_create_file(pdesc->name, kvm_stats_debugfs_mode(pdesc),
-				    kvm->debugfs_dentry, stat_data,
-				    &stat_fops_per_vm);
 	}
 
 	for (i = 0; i < kvm_vcpu_stats_header.num_desc; ++i) {
@@ -1073,7 +1074,19 @@ static int kvm_create_vm_debugfs(struct kvm *kvm, const char *fdname)
 		stat_data->desc = pdesc;
 		stat_data->kind = KVM_STAT_VCPU;
 		kvm->debugfs_stat_data[i + kvm_vm_stats_header.num_desc] = stat_data;
-		debugfs_create_file(pdesc->name, kvm_stats_debugfs_mode(pdesc),
+	}
+
+	/*
+	 * Everything below this point must not fail.  debugfs_create_file()
+	 * publishes stat_data to userspace through inode->i_private, so once
+	 * the first file exists a later failure would have to free an object
+	 * that an already open file still points at -- kvm_debugfs_release()
+	 * would then dereference freed memory.
+	 */
+	for (i = 0; i < kvm_debugfs_num_entries; i++) {
+		stat_data = kvm->debugfs_stat_data[i];
+		debugfs_create_file(stat_data->desc->name,
+				    kvm_stats_debugfs_mode(stat_data->desc),
 				    kvm->debugfs_dentry, stat_data,
 				    &stat_fops_per_vm);
 	}
