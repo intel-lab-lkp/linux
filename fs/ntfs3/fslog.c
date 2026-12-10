@@ -3326,6 +3326,9 @@ skip_load_parent:
 		break;
 
 	case CreateAttribute:
+		if (dlen < offsetof(struct ATTRIB, non_res))
+			goto dirty_vol;
+
 		attr2 = (struct ATTRIB *)data;
 		asize = le32_to_cpu(attr2->size);
 		used = le32_to_cpu(rec->used);
@@ -3479,6 +3482,9 @@ move_data:
 		break;
 
 	case SetNewAttributeSizes:
+		if (dlen < offsetof(struct NEW_ATTRIBUTE_SIZES, total_size))
+			goto dirty_vol;
+
 		new_sz = data;
 		if (!check_if_attr(rec, lrh) || !attr->non_res)
 			goto dirty_vol;
@@ -3498,6 +3504,9 @@ move_data:
 		break;
 
 	case AddIndexEntryRoot:
+		if (dlen < sizeof(e->size))
+			goto dirty_vol;
+
 		e = (struct NTFS_DE *)data;
 		esize = le16_to_cpu(e->size);
 		root = resident_data(attr);
@@ -3555,6 +3564,9 @@ move_data:
 		break;
 
 	case SetIndexEntryVcnRoot:
+		if (dlen < sizeof(__le64))
+			goto dirty_vol;
+
 		root = resident_data(attr);
 		hdr = &root->ihdr;
 
@@ -3570,6 +3582,9 @@ move_data:
 		break;
 
 	case UpdateFileNameRoot:
+		if (dlen < sizeof(fname->dup))
+			goto dirty_vol;
+
 		root = resident_data(attr);
 		hdr = &root->ihdr;
 
@@ -3631,6 +3646,9 @@ move_data:
 		break;
 
 	case AddIndexEntryAllocation:
+		if (dlen < sizeof(e->size))
+			goto dirty_vol;
+
 		ib = Add2Ptr(buffer_le, roff);
 		hdr = &ib->ihdr;
 		e = data;
@@ -3729,6 +3747,9 @@ move_data:
 		break;
 
 	case SetIndexEntryVcnAllocation:
+		if (dlen < sizeof(__le64))
+			goto dirty_vol;
+
 		ib = Add2Ptr(buffer_le, roff);
 		hdr = &ib->ihdr;
 		e = Add2Ptr(ib, aoff);
@@ -3750,6 +3771,9 @@ move_data:
 		break;
 
 	case UpdateFileNameAllocation:
+		if (dlen < sizeof(fname->dup))
+			goto dirty_vol;
+
 		ib = Add2Ptr(buffer_le, roff);
 		hdr = &ib->ihdr;
 		e = Add2Ptr(ib, aoff);
@@ -3772,6 +3796,9 @@ move_data:
 		break;
 
 	case SetBitsInNonresidentBitMap:
+		if (dlen < sizeof(struct BITMAP_RANGE))
+			goto dirty_vol;
+
 		off = le32_to_cpu(((struct BITMAP_RANGE *)data)->bitmap_off);
 		bits = le32_to_cpu(((struct BITMAP_RANGE *)data)->bits);
 
@@ -3785,6 +3812,9 @@ move_data:
 		break;
 
 	case ClearBitsInNonresidentBitMap:
+		if (dlen < sizeof(struct BITMAP_RANGE))
+			goto dirty_vol;
+
 		off = le32_to_cpu(((struct BITMAP_RANGE *)data)->bitmap_off);
 		bits = le32_to_cpu(((struct BITMAP_RANGE *)data)->bits);
 
