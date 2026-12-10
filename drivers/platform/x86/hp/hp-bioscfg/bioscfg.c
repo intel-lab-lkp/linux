@@ -53,7 +53,7 @@ int hp_get_integer_from_buffer(u8 **buffer, u32 *buffer_size, u32 *integer)
 
 int hp_get_string_from_buffer(u8 **buffer, u32 *buffer_size, char *dst, u32 dst_size)
 {
-	char utf8_buf[MAX_BUFF_SIZE];
+	char *utf8_buf;
 	u16 *src = (u16 *)*buffer;
 	int escaped_len;
 	u16 orig_size;
@@ -76,8 +76,12 @@ int hp_get_string_from_buffer(u8 **buffer, u32 *buffer_size, char *dst, u32 dst_
 	/* size value in u16 chars */
 	orig_size = src_size / sizeof(u16);
 
+	utf8_buf = kmalloc(dst_size, GFP_KERNEL);
+	if (!utf8_buf)
+		return -ENOMEM;
+
 	utf8_len = utf16s_to_utf8s(src, orig_size, UTF16_HOST_ENDIAN,
-				   utf8_buf, sizeof(utf8_buf));
+				   utf8_buf, dst_size);
 
 	escaped_len = string_escape_mem(utf8_buf, utf8_len, dst, dst_size - 1,
 					ESCAPE_SPACE | ESCAPE_SPECIAL,
@@ -86,6 +90,7 @@ int hp_get_string_from_buffer(u8 **buffer, u32 *buffer_size, char *dst, u32 dst_
 		escaped_len = dst_size - 1;
 	dst[escaped_len] = '\0';
 	strreplace(dst, '"', '\'');
+	kfree(utf8_buf);
 
 	*buffer += sizeof(u16) + src_size;
 	*buffer_size -= sizeof(u16) + src_size;

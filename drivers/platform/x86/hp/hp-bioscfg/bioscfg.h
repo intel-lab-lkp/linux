@@ -19,6 +19,7 @@
 #define DRIVER_NAME		"hp-bioscfg"
 
 #define MAX_BUFF_SIZE		512
+#define MAX_STRING_VALUE_SIZE	4096
 #define MAX_KEY_MOD_SIZE	256
 #define MAX_PASSWD_SIZE		64
 #define MAX_PREREQUISITES_SIZE	20
@@ -132,8 +133,8 @@ struct common_data {
 struct string_data {
 	struct common_data common;
 	struct kobject *attr_name_kobj;
-	u8 current_value[MAX_BUFF_SIZE];
-	u8 new_value[MAX_BUFF_SIZE];
+	u8 current_value[MAX_STRING_VALUE_SIZE];
+	u8 new_value[MAX_STRING_VALUE_SIZE];
 	u32 min_length;
 	u32 max_length;
 };
