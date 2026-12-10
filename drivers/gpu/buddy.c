@@ -602,7 +602,6 @@ static struct gpu_buddy_block *gpu_block_alloc(struct gpu_buddy *mm,
 	block->header = offset;
 	block->header |= order;
 	block->parent = parent;
-	block->subtree_max_free_order = GPU_BUDDY_NO_FREE_ORDER;
 
 	RB_CLEAR_NODE(&block->rb);
 
@@ -626,6 +625,26 @@ static struct gpu_buddy_block *
 rbtree_last_free_block(struct rb_root *root)
 {
 	return rbtree_get_free_block(rb_last(root));
+}
+
+/* Return the highest free block with low <= offset <= high. */
+static struct gpu_buddy_block *
+rbtree_last_free_block_in(struct rb_root *root, u64 low, u64 high)
+{
+	struct gpu_buddy_block *block, *last = NULL;
+	struct rb_node *node = root->rb_node;
+
+	while (node) {
+		block = rbtree_get_free_block(node);
+		if (gpu_buddy_block_offset(block) > high) {
+			node = node->rb_left;
+		} else {
+			last = block;
+			node = node->rb_right;
+		}
+	}
+
+	return last && gpu_buddy_block_offset(last) >= low ? last : NULL;
 }
 
 static struct gpu_buddy_block *
@@ -664,6 +683,55 @@ rbtree_last_clear_free_block(struct rb_root *root,
 	}
 
 	return block;
+}
+
+static struct gpu_buddy_block *
+rbtree_last_clear_free_block_in(struct rb_root *root, u64 low, u64 high,
+				enum gpu_block_state min_state)
+{
+	struct gpu_buddy_block *fallback = NULL;
+	struct rb_node *node = root->rb_node;
+	struct rb_node *prev = NULL;
+
+	while (node) {
+		struct gpu_buddy_block *block;
+		bool desc_right, desc_left;
+		struct rb_node *next;
+		bool pruned;
+		u64 offset;
+
+		block = rbtree_get_free_block(node);
+		pruned = block->subtree_block_state < min_state;
+		offset = gpu_buddy_block_offset(block);
+		desc_right = !pruned && offset <= high;
+		desc_left = !pruned && offset >= low;
+
+		if (prev == rb_parent(node) && desc_right && node->rb_right) {
+			/* Visit higher offsets first. */
+			next = node->rb_right;
+		} else if (prev && prev == node->rb_left) {
+			next = rb_parent(node);
+		} else {
+			if (!pruned && offset >= low && offset <= high &&
+			    gpu_block_cached_state(block) >= min_state) {
+				if (gpu_block_cached_state(block) == GPU_BLOCK_CLEAR)
+					return block;
+				/* Mixed: use it only if no clear block is found. */
+				fallback = block;
+				min_state = GPU_BLOCK_CLEAR;
+			}
+
+			if (desc_left && node->rb_left)
+				next = node->rb_left;
+			else
+				next = rb_parent(node);
+		}
+
+		prev = node;
+		node = next;
+	}
+
+	return fallback;
 }
 
 static void rbtree_insert(struct gpu_buddy *mm,
@@ -718,27 +786,6 @@ static void rbtree_remove(struct gpu_buddy *mm,
 	RB_CLEAR_NODE(&block->rb);
 }
 
-static void update_subtree_max_free_order(struct gpu_buddy_block *block)
-{
-	while (block) {
-		s8 max_free;
-
-		if (gpu_buddy_block_is_free(block))
-			max_free = gpu_buddy_block_order(block);
-		else if (gpu_buddy_block_is_split(block))
-			max_free = max(block->left->subtree_max_free_order,
-				       block->right->subtree_max_free_order);
-		else
-			max_free = GPU_BUDDY_NO_FREE_ORDER;
-
-		if (block->subtree_max_free_order == max_free)
-			break;
-
-		block->subtree_max_free_order = max_free;
-		block = block->parent;
-	}
-}
-
 static void mark_allocated(struct gpu_buddy *mm,
 			   struct gpu_buddy_block *block)
 {
@@ -751,7 +798,6 @@ static void mark_allocated(struct gpu_buddy *mm,
 	mm->used_scoreboard[gpu_buddy_block_order(block)]++;
 
 	rbtree_remove(mm, block);
-	update_subtree_max_free_order(block);
 }
 
 static void __mark_free(struct gpu_buddy *mm,
@@ -773,7 +819,6 @@ static void __mark_free(struct gpu_buddy *mm,
 	mm->free_scoreboard[gpu_buddy_block_order(block)]++;
 
 	rbtree_insert(mm, block);
-	update_subtree_max_free_order(block);
 }
 
 static void mark_free(struct gpu_buddy *mm,
@@ -892,8 +937,6 @@ int gpu_buddy_init(struct gpu_buddy *mm, u64 size, u64 chunk_size)
 		return -EINVAL;
 
 	size = round_down(size, chunk_size);
-
-	BUILD_BUG_ON(GPU_BUDDY_MAX_ORDER > S8_MAX);
 
 	mm->size = size;
 	mm->avail = size;
@@ -1274,94 +1317,213 @@ static bool block_incompatible(struct gpu_buddy_block *block, unsigned int flags
 }
 
 static struct gpu_buddy_block *
-__alloc_range_bias(struct gpu_buddy *mm,
-		   u64 start, u64 end,
-		   unsigned int order,
-		   unsigned long flags,
-		   bool fallback)
+__alloc_range_clear_block(struct gpu_buddy *mm,
+			  u64 start, u64 end,
+			  unsigned int order,
+			  unsigned long flags)
 {
-	u64 req_size = mm->chunk_size << order;
 	struct gpu_buddy_block *block;
-	LIST_HEAD(dfs);
+	unsigned int tmp;
 	int err;
-	int i;
 
-	end = end - 1;
+	/* Only clear, non-top-down requests benefit from class navigation. */
+	if (!(flags & GPU_BUDDY_CLEAR_ALLOCATION) ||
+	    (flags & GPU_BUDDY_TOPDOWN_ALLOCATION) ||
+	    !gpu_buddy_clear_avail(mm))
+		return NULL;
 
-	/*
-	 * This range-constrained search hands back the highest/right-most
-	 * address that satisfies the request: the roots are seeded high-to-low
-	 * and the right (higher-address) child is descended first, making
-	 * top-down the default placement here.
-	 */
-	for (i = mm->n_roots - 1; i >= 0; --i)
-		list_add_tail(&mm->roots[i]->tmp_link, &dfs);
+	for (tmp = order; tmp <= mm->max_order; ++tmp) {
+		enum gpu_block_state min_state;
+		u64 size;
 
-	do {
-		u64 block_start;
-		u64 block_end;
-
-		block = list_first_entry_or_null(&dfs,
-						 struct gpu_buddy_block,
-						 tmp_link);
-		if (!block)
+		size = mm->chunk_size << tmp;
+		if (size > end - start)
 			break;
 
-		list_del(&block->tmp_link);
+		min_state = (tmp == order) ? GPU_BLOCK_MIXED : GPU_BLOCK_CLEAR;
+		block = rbtree_last_clear_free_block_in(&mm->free_tree[tmp],
+							start, end - size,
+							min_state);
+		if (block)
+			goto split_down;
+	}
 
-		if (block->subtree_max_free_order < (int)order)
-			continue;
+	return NULL;
 
-		block_start = gpu_buddy_block_offset(block);
-		block_end = block_start + gpu_buddy_block_size(mm, block) - 1;
+split_down:
+	while (gpu_buddy_block_order(block) != order) {
+		err = split_block(mm, block);
+		if (unlikely(err))
+			goto err_undo;
 
-		if (!overlaps(start, end, block_start, block_end))
-			continue;
+		block = block->right;
+	}
 
-		if (block_start < start || block_end > end) {
-			u64 adjusted_start = max(block_start, start);
-			u64 adjusted_end = min(block_end, end);
-
-			if (round_down(adjusted_end + 1, req_size) <=
-			    round_up(adjusted_start, req_size))
-				continue;
-
-			/*
-			 * Strict pass: don't split a partially-overlapping free
-			 * block; rejecting its child would strand the split. Let
-			 * the fallback pass consume it (either class accepted).
-			 */
-			if (!fallback && gpu_buddy_block_is_free(block))
-				continue;
-		}
-
-		if (!fallback && block_incompatible(block, flags))
-			continue;
-
-		/* Not pruned at @order, so this block itself is FREE */
-		if (contains(start, end, block_start, block_end) &&
-		    order == gpu_buddy_block_order(block))
-			return block;
-
-		if (!gpu_buddy_block_is_split(block)) {
-			err = split_block(mm, block);
-			if (unlikely(err))
-				goto err_undo;
-		}
-
-		list_add(&block->left->tmp_link, &dfs);
-		list_add(&block->right->tmp_link, &dfs);
-	} while (1);
-
-	return ERR_PTR(-ENOSPC);
+	return block;
 
 err_undo:
-	/*
-	 * We really don't want to leave around a bunch of split blocks, since
-	 * bigger is better, so make sure we merge everything back before we
-	 * free the allocated blocks.
-	 */
 	__gpu_buddy_undo_splits(mm, block);
+	return ERR_PTR(err);
+}
+
+static bool
+find_class_slot(struct gpu_buddy *mm, struct gpu_buddy_block *block,
+		u64 req_size, unsigned long flags, u64 *out_offset)
+{
+	enum gpu_block_state required, state;
+	u64 offset, size;
+
+	offset = gpu_buddy_block_offset(block);
+	size = gpu_buddy_block_size(mm, block);
+	required = (flags & GPU_BUDDY_CLEAR_ALLOCATION) ? GPU_BLOCK_CLEAR :
+							  GPU_BLOCK_DIRTY;
+
+	/* Skip the block if it doesn't match the requested class. */
+	state = gpu_dirty_range_state(&mm->dirty, offset, size);
+	if (state != required && state != GPU_BLOCK_MIXED)
+		return false;
+
+	/* Halve the block and use the upper half if the class matches. */
+	while (size > req_size) {
+		size >>= 1;
+		state = gpu_dirty_range_state(&mm->dirty, offset + size, size);
+		if (state == required || state == GPU_BLOCK_MIXED)
+			offset += size;
+	}
+
+	*out_offset = offset;
+	return true;
+}
+
+static struct gpu_buddy_block *
+__alloc_range_block(struct gpu_buddy *mm, struct rb_root *root,
+		    u64 start, u64 end, u64 req_size,
+		    bool fallback, unsigned long flags,
+		    u64 *out_offset)
+{
+	struct gpu_buddy_block *last;
+	struct rb_node *node;
+
+	last = rbtree_last_free_block_in(root, 0, end - 1);
+	if (!last)
+		return NULL;
+
+	for (node = &last->rb; node; node = rb_prev(node)) {
+		u64 block_offset, block_size, block_end, low, high, offset;
+		struct gpu_buddy_block *block;
+
+		block = rbtree_get_free_block(node);
+		block_offset = gpu_buddy_block_offset(block);
+		block_size = gpu_buddy_block_size(mm, block);
+		block_end = block_offset + block_size;
+
+		if (block_end <= start)
+			break;
+
+		/* Fallback: ignore class, take the highest aligned slot in the range. */
+		if (fallback) {
+			low = max(block_offset, start);
+			high = min(block_end, end);
+			if (high < req_size)
+				continue;
+
+			offset = round_down(high - req_size, req_size);
+			if (offset < low)
+				continue;
+
+			*out_offset = offset;
+			return block;
+		}
+
+		if (block_offset < start || block_end > end)
+			continue;
+		if (block_incompatible(block, flags))
+			continue;
+		/* Find the highest req_size slot of the requested class. */
+		if (!find_class_slot(mm, block, req_size, flags, out_offset))
+			continue;
+		return block;
+	}
+
+	return NULL;
+}
+
+static struct gpu_buddy_block *
+__alloc_range_freetree(struct gpu_buddy *mm,
+		       u64 start, u64 end,
+		       unsigned int order,
+		       unsigned long flags)
+{
+	u64 req_size = mm->chunk_size << order;
+	struct gpu_buddy_block *preferred_block;
+	u64 max_offset = 0;
+	bool fallback;
+	int err;
+
+	if (start >= end)
+		return ERR_PTR(-ENOSPC);
+
+	/* A clear request first looks for clear memory. */
+	preferred_block = __alloc_range_clear_block(mm, start, end,
+						    order, flags);
+	if (preferred_block)
+		return preferred_block;
+
+	/*
+	 * First take only blocks that fit inside the range and match the
+	 * requested class, then (fallback) any block that fits. Top-down takes
+	 * the highest offset over all orders.
+	 */
+	fallback = (flags & GPU_BUDDY_TOPDOWN_ALLOCATION) ||
+		   !(gpu_buddy_clear_avail(mm) && mm->dirty.total_dirty);
+	for (;;) {
+		unsigned int tmp;
+
+		for (tmp = order; tmp <= mm->max_order; ++tmp) {
+			struct gpu_buddy_block *block;
+			u64 offset;
+
+			block = __alloc_range_block(mm, &mm->free_tree[tmp],
+						    start, end,
+						    req_size, fallback,
+						    flags, &offset);
+			if (block &&
+			    (!preferred_block || offset > max_offset)) {
+				preferred_block = block;
+				max_offset = offset;
+				if (!(flags & GPU_BUDDY_TOPDOWN_ALLOCATION))
+					break;
+			}
+		}
+
+		if (preferred_block || fallback)
+			break;
+
+		fallback = true;
+	}
+
+	if (!preferred_block)
+		return ERR_PTR(-ENOSPC);
+
+	while (gpu_buddy_block_order(preferred_block) != order) {
+		u64 mid_offset;
+
+		err = split_block(mm, preferred_block);
+		if (unlikely(err))
+			goto err_undo;
+
+		mid_offset = gpu_buddy_block_offset(preferred_block) +
+			     (gpu_buddy_block_size(mm, preferred_block) >> 1);
+		if (max_offset >= mid_offset)
+			preferred_block = preferred_block->right;
+		else
+			preferred_block = preferred_block->left;
+	}
+
+	return preferred_block;
+
+err_undo:
+	__gpu_buddy_undo_splits(mm, preferred_block);
 	return ERR_PTR(err);
 }
 
@@ -1371,18 +1533,7 @@ __gpu_buddy_alloc_range_bias(struct gpu_buddy *mm,
 			     unsigned int order,
 			     unsigned long flags)
 {
-	struct gpu_buddy_block *block;
-	bool fallback;
-
-	fallback = !(gpu_buddy_clear_avail(mm) && mm->dirty.total_dirty);
-
-	block = __alloc_range_bias(mm, start, end, order,
-				   flags, fallback);
-	if (IS_ERR(block) && !fallback)
-		return __alloc_range_bias(mm, start, end, order,
-					  flags, true);
-
-	return block;
+	return __alloc_range_freetree(mm, start, end, order, flags);
 }
 
 /* Return the highest-address free block of at least @order. */
@@ -1880,16 +2031,12 @@ int gpu_buddy_block_trim(struct gpu_buddy *mm,
 					     gpu_buddy_block_offset(block),
 					     gpu_buddy_block_size(mm, block));
 
-	/*
-	 * Detach the block to prevent recursively freeing this node, and to
-	 * keep free-order updates from propagating above it until the trim
-	 * is done.
-	 */
-	parent = block->parent;
-	block->parent = NULL;
-
 	__mark_free(mm, block, was_clear ? GPU_BLOCK_CLEAR : GPU_BLOCK_DIRTY);
 	mm->avail += gpu_buddy_block_size(mm, block);
+
+	/* Prevent recursively freeing this node */
+	parent = block->parent;
+	block->parent = NULL;
 
 	list_add(&block->tmp_link, &dfs);
 	err =  __alloc_range(mm, &dfs, new_start, new_size,
@@ -1909,7 +2056,6 @@ int gpu_buddy_block_trim(struct gpu_buddy *mm,
 	}
 
 	block->parent = parent;
-	update_subtree_max_free_order(parent);
 	return err;
 }
 EXPORT_SYMBOL(gpu_buddy_block_trim);
