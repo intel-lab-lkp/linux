@@ -21,6 +21,32 @@
 #include <asm/tlbflush.h>
 #include "hugetlb_vmemmap.h"
 
+/*
+ * Replace a live vmemmap PTE with another valid entry. The entry may be in
+ * use on other CPUs, so an override must not leave an invalid entry in
+ * between. Architectures that cannot replace a valid entry with a plain
+ * store must override it.
+ */
+#ifndef vmemmap_update_pte
+static inline void vmemmap_update_pte(unsigned long addr, pte_t *ptep, pte_t pte)
+{
+	set_pte_at(&init_mm, addr, ptep, pte);
+}
+#endif
+
+/*
+ * Replace a leaf vmemmap PMD with a page table mapping the same range. The
+ * PMD may be in use on other CPUs, so an override must not leave an invalid
+ * entry in between. Architectures that cannot replace a valid entry with a
+ * plain store must override it.
+ */
+#ifndef vmemmap_update_pmd
+static inline void vmemmap_update_pmd(unsigned long addr, pmd_t *pmdp, pte_t *ptep)
+{
+	pmd_populate_kernel(&init_mm, pmdp, ptep);
+}
+#endif
+
 /**
  * struct vmemmap_remap_walk - walk vmemmap page table
  *
@@ -79,7 +105,7 @@ static int vmemmap_split_pmd(pmd_t *pmd, struct page *head, unsigned long start,
 
 		/* Make pte visible before pmd. See comment in pmd_install(). */
 		smp_wmb();
-		pmd_populate_kernel(&init_mm, pmd, pgtable);
+		vmemmap_update_pmd(start, pmd, pgtable);
 		/*
 		 * Modern MMUs allow overlapping TLB entries with different mapping
 		 * granularities only if they map the same physical address. So
@@ -223,7 +249,7 @@ static struct page *vmemmap_dup_page_from_list(const struct page *src,
 	copy_page(page_address(dst), page_address(src));
 	ClearPageVmemmapOptimized(page_address(dst));
 
-	/* Ensure updates to @dst page are visible before set_pte_at(). */
+	/* Ensure updates to @dst page are visible before vmemmap_update_pte(). */
 	smp_wmb();
 
 	return dst;
@@ -261,7 +287,7 @@ static int vmemmap_optimize_pte(pte_t *pte, unsigned long addr,
 	 * after it. The refcount is zero, so the cmpxchg fails and leaves the
 	 * page unchanged.
 	 */
-	set_pte_at(&init_mm, addr, pte, mk_pte(dst, PAGE_KERNEL));
+	vmemmap_update_pte(addr, pte, mk_pte(dst, PAGE_KERNEL));
 
 	return 0;
 }
@@ -278,7 +304,7 @@ static int vmemmap_restore_pte(pte_t *pte, unsigned long addr,
 
 	VM_WARN_ON_ONCE(folio_vmemmap_shared_tail_page(folio) != src);
 	dst = vmemmap_dup_page_from_list(src, walk->vmemmap_pages);
-	set_pte_at(&init_mm, addr, pte, mk_pte(dst, PAGE_KERNEL));
+	vmemmap_update_pte(addr, pte, mk_pte(dst, PAGE_KERNEL));
 
 	return 0;
 }
