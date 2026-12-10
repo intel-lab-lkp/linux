@@ -404,9 +404,9 @@ int meson_encoder_hdmi_probe(struct meson_drm *priv)
 	meson_encoder_hdmi->bridge.type = DRM_MODE_CONNECTOR_HDMIA;
 	meson_encoder_hdmi->bridge.interlace_allowed = true;
 
-	drm_bridge_add(&meson_encoder_hdmi->bridge);
-
 	meson_encoder_hdmi->priv = priv;
+
+	drm_bridge_add(&meson_encoder_hdmi->bridge);
 
 	/* Encoder */
 	ret = drm_encoder_init(priv->drm, &meson_encoder_hdmi->encoder,
