@@ -347,6 +347,10 @@ static int radeon_pci_probe(struct pci_dev *pdev,
 	if (ret)
 		goto err;
 
+	drm_dev_set_dev_type(ddev, (rdev->flags & RADEON_IS_IGP) ?
+				   DRM_DEV_TYPE_INTEGRATED :
+				   DRM_DEV_TYPE_DISCRETE);
+
 	ret = drm_dev_register(ddev, flags);
 	if (ret)
 		goto err;
