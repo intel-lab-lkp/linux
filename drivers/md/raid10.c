@@ -4044,6 +4044,9 @@ static int raid10_run(struct mddev *mddev)
 	md_set_array_sectors(mddev, size);
 	mddev->resync_max_sectors = size;
 	set_bit(MD_FAILFAST_SUPPORTED, &mddev->flags);
+	assign_bit(MD_FAST_DISCARD, &mddev->flags,
+		   !mddev_is_clustered(mddev) &&
+		   conf->geo.far_copies == 1 && !conf->geo.far_offset);
 
 	if (md_integrity_register(mddev))
 		goto out_free_conf;
@@ -5053,6 +5056,29 @@ static sector_t raid10_bitmap_sync_size(struct mddev *mddev, bool previous)
 	return raid10_size(mddev, 0, conf->geo.raid_disks);
 }
 
+static sector_t raid10_map_sector(struct mddev *mddev, struct md_rdev *rdev,
+				  sector_t offset)
+{
+	struct r10conf *conf = mddev->private;
+	struct geom *geo = &conf->geo;
+	sector_t stripe = (offset >> geo->chunk_shift) * geo->near_copies;
+	int disk = rdev->raid_disk;
+	int first_disk;
+	int copy;
+
+	first_disk = sector_div(stripe, geo->raid_disks);
+	if (disk < first_disk)
+		stripe++;
+
+	copy = disk - first_disk;
+	if (copy < 0)
+		copy += geo->raid_disks;
+
+	return (stripe << geo->chunk_shift) +
+	       (copy < geo->near_copies ? offset & geo->chunk_mask : 0) +
+	       rdev->data_offset;
+}
+
 static struct md_personality raid10_personality =
 {
 	.head = {
@@ -5063,6 +5089,7 @@ static struct md_personality raid10_personality =
 	},
 
 	.make_request	= raid10_make_request,
+	.map_sector	= raid10_map_sector,
 	.run		= raid10_run,
 	.free		= raid10_free,
 	.status		= raid10_status,
