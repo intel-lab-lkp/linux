@@ -149,11 +149,31 @@ static int ucsi_psy_get_voltage_now(struct ucsi_connector *con,
 	switch (UCSI_CONSTAT(con, PWR_OPMODE)) {
 	case UCSI_CONSTAT_PWR_OPMODE_PD:
 		index = rdo_index(con->rdo);
-		if (index > 0) {
-			pdo = con->src_pdos[index - 1];
-			val->intval = pdo_fixed_voltage(pdo) * 1000;
-		} else {
+		if (!index || index > con->num_pdos) {
 			val->intval = 0;
+			break;
+		}
+
+		pdo = con->src_pdos[index - 1];
+		switch (pdo_type(pdo)) {
+		case PDO_TYPE_FIXED:
+			val->intval = pdo_fixed_voltage(pdo) * 1000;
+			break;
+		case PDO_TYPE_VAR:
+		case PDO_TYPE_BATT:
+			val->intval = pdo_min_voltage(pdo) * 1000;
+			break;
+		case PDO_TYPE_APDO:
+			if (pdo_apdo_type(pdo) == APDO_TYPE_PPS) {
+				val->intval = ((con->rdo >> RDO_PROG_VOLT_SHIFT) &
+						RDO_PROG_VOLT_MASK) *
+						RDO_PROG_VOLT_MV_STEP * 1000;
+				break;
+			}
+			fallthrough;
+		default:
+			val->intval = 0;
+			break;
 		}
 		break;
 	case UCSI_CONSTAT_PWR_OPMODE_TYPEC3_0:
@@ -212,6 +232,9 @@ static int ucsi_psy_get_current_max(struct ucsi_connector *con,
 static int ucsi_psy_get_current_now(struct ucsi_connector *con,
 				    union power_supply_propval *val)
 {
+	int index;
+	u32 pdo;
+
 	if (!UCSI_CONSTAT(con, CONNECTED)) {
 		val->intval = 0;
 		return 0;
@@ -219,7 +242,30 @@ static int ucsi_psy_get_current_now(struct ucsi_connector *con,
 
 	switch (UCSI_CONSTAT(con, PWR_OPMODE)) {
 	case UCSI_CONSTAT_PWR_OPMODE_PD:
-		val->intval = rdo_op_current(con->rdo) * 1000;
+		index = rdo_index(con->rdo);
+		if (!index || index > con->num_pdos) {
+			val->intval = rdo_op_current(con->rdo) * 1000;
+			break;
+		}
+
+		pdo = con->src_pdos[index - 1];
+		switch (pdo_type(pdo)) {
+		case PDO_TYPE_FIXED:
+		case PDO_TYPE_VAR:
+			val->intval = rdo_op_current(con->rdo) * 1000;
+			break;
+		case PDO_TYPE_APDO:
+			if (pdo_apdo_type(pdo) == APDO_TYPE_PPS) {
+				val->intval = ((con->rdo >> RDO_PROG_CURR_SHIFT) &
+						RDO_PROG_CURR_MASK) *
+						RDO_PROG_CURR_MA_STEP * 1000;
+				break;
+			}
+			fallthrough;
+		default:
+			val->intval = 0;
+			break;
+		}
 		break;
 	case UCSI_CONSTAT_PWR_OPMODE_TYPEC1_5:
 		val->intval = UCSI_TYPEC_1_5_CURRENT * 1000;
