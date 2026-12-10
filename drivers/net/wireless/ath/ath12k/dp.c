@@ -391,7 +391,11 @@ inc_ref_and_return:
 void ath12k_dp_tx_put_bank_profile(struct ath12k_dp *dp, u8 bank_id)
 {
 	spin_lock_bh(&dp->tx_bank_lock);
-	dp->bank_profiles[bank_id].num_users--;
+	/* A firmware recovery frees the profiles. If it fails they stay
+	 * freed, and the interfaces of before the crash are still there.
+	 */
+	if (dp->bank_profiles)
+		dp->bank_profiles[bank_id].num_users--;
 	spin_unlock_bh(&dp->tx_bank_lock);
 }
 
