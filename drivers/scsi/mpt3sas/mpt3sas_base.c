@@ -2346,7 +2346,7 @@ _base_build_nvme_prp(struct MPT3SAS_ADAPTER *ioc, u16 smid,
 		 * page boundary - prp_size (8 bytes).
 		 */
 		page_mask_result = (prp_entry_dma + prp_size) & page_mask;
-		if (!page_mask_result) {
+		if (!page_mask_result && length > ioc->page_size) {
 			/*
 			 * This is the last entry in a PRP List, so we need to
 			 * put a PRP list pointer here.  What this does is:
