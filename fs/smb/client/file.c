@@ -2138,6 +2138,8 @@ int cifs_closedir(struct inode *inode, struct file *file)
 	return rc;
 }
 
+static atomic64_t lock_id_seq = ATOMIC64_INIT(0);
+
 static struct cifsLockInfo *
 cifs_lock_init(__u64 offset, __u64 length, __u8 type, __u16 flags,
 	       fl_owner_t owner)
@@ -2151,6 +2153,7 @@ cifs_lock_init(__u64 offset, __u64 length, __u8 type, __u16 flags,
 	lock->type = type;
 	lock->pid = current->tgid;
 	lock->owner = owner;
+	lock->id = atomic64_inc_return(&lock_id_seq);
 	lock->flags = flags;
 	INIT_LIST_HEAD(&lock->blist);
 	init_waitqueue_head(&lock->block_q);
@@ -2341,6 +2344,48 @@ try_again:
 
 	up_write(&cinode->lock_sem);
 	return rc;
+}
+
+static bool lock_range_stacked(struct cifsFileInfo *cfile,
+			      struct cifsLockInfo *lock)
+{
+	struct cifsLockInfo *li;
+
+	list_for_each_entry(li, &cfile->llist->locks, llist) {
+		if (li != lock && li->owner == lock->owner &&
+		    li->offset == lock->offset && li->length == lock->length)
+			return true;
+	}
+	return false;
+}
+
+static void cifs_lock_undo(struct cifsFileInfo *cfile, u64 id, unsigned int xid)
+{
+	struct cifsInodeInfo *cinode = CIFS_I(d_inode(cfile->dentry));
+	struct TCP_Server_Info *server;
+	struct cifsLockInfo *li;
+	int rc;
+
+	server = tlink_tcon(cfile->tlink)->ses->server;
+	cifs_down_write(&cinode->lock_sem);
+	list_for_each_entry(li, &cfile->llist->locks, llist) {
+		if (li->id != id)
+			continue;
+		if (!cinode->can_cache_brlcks) {
+			if (lock_range_stacked(cfile, li))
+				break;
+			rc = server->ops->mand_lock(xid, cfile, li->offset,
+						    li->length, li->type, 0, 1,
+						    false);
+			if (rc)
+				break;
+		}
+		list_del(&li->llist);
+		cifs_del_lock_waiters(li);
+		kfree(li);
+		break;
+	}
+	up_write(&cinode->lock_sem);
 }
 
 #ifdef CONFIG_CIFS_ALLOW_INSECURE_LEGACY
@@ -2901,6 +2946,7 @@ cifs_setlk(struct file *file, struct file_lock *flock, __u32 type,
 	struct cifs_tcon *tcon = tlink_tcon(cfile->tlink);
 	struct TCP_Server_Info *server = tcon->ses->server;
 	struct inode *inode = d_inode(cfile->dentry);
+	u64 lock_id = 0;
 
 #ifdef CONFIG_CIFS_ALLOW_INSECURE_LEGACY
 	if (posix_lck) {
@@ -2932,6 +2978,7 @@ cifs_setlk(struct file *file, struct file_lock *flock, __u32 type,
 				      flock->c.flc_flags, flock->c.flc_owner);
 		if (!lock)
 			return -ENOMEM;
+		lock_id = lock->id;
 
 		rc = cifs_lock_add_if(cfile, lock, wait_flag, xid);
 		if (rc < 0) {
@@ -2981,6 +3028,8 @@ out:
 				return rc;
 		}
 		rc = locks_lock_file_wait(file, flock);
+		if (rc && lock_id)
+			cifs_lock_undo(cfile, lock_id, xid);
 	}
 	return rc;
 }
