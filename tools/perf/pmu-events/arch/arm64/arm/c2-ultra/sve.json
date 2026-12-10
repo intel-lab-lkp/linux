@@ -1,0 +1,84 @@
+[
+    {
+        "PublicDescription": "Counts operations counted by SVE_PRED_SPEC, but in Streaming mode only.\n\nNote: this counts SME operations requiring PSTATE.ZA to be set, including 2D operations.",
+        "EventCode": "0x3234",
+        "EventName": "SSVE_PRED_SPEC",
+        "BriefDescription": "Operation speculatively executed, Streaming SVE predicated"
+    },
+    {
+        "PublicDescription": "Counts operations counted by SVE_PRED_EMPTY_SPEC, but in Streaming mode only.",
+        "EventCode": "0x3235",
+        "EventName": "SSVE_PRED_EMPTY_SPEC",
+        "BriefDescription": "Operation speculatively executed, Streaming SVE predicated with no active predicates"
+    },
+    {
+        "PublicDescription": "Counts speculatively executed predicated SVE operations with all\npredicate elements active, specifically in Streaming mode.",
+        "EventCode": "0x3236",
+        "EventName": "SSVE_PRED_FULL_SPEC",
+        "BriefDescription": "Operation speculatively executed, Streaming SVE predicated with all active predicates"
+    },
+    {
+        "PublicDescription": "Counts speculatively executed predicated SVE operations with at least\none non active predicate elements, specifically in Streaming mode.",
+        "EventCode": "0x3237",
+        "EventName": "SSVE_PRED_NOT_FULL_SPEC",
+        "BriefDescription": "Operation speculatively executed, Streaming SVE predicated with no active or partially active predicates"
+    },
+    {
+        "PublicDescription": "Counts speculatively executed predicated SVE operations with at least\none but not all active predicate elements, specifically in streaming\nmode.",
+        "EventCode": "0x3238",
+        "EventName": "SSVE_PRED_PARTIAL_SPEC",
+        "BriefDescription": "Operation speculatively executed, Streaming SVE predicated with partially active predicates"
+    },
+    {
+        "ArchStdEvent": "SVE_INST_SPEC",
+        "PublicDescription": "The counter counts each Speculatively executed operation due to an SVE instruction.\n\nIt is IMPLEMENTATION DEFINED whether the counter counts operations due to non-SIMD SVE\ninstructions.\n\nInstructions classified as SME instructions and counted by SME_INST_SPEC are not counted\nby this event."
+    },
+    {
+        "ArchStdEvent": "SVE_PRED_SPEC",
+        "PublicDescription": "Counts speculatively executed predicated SVE operations."
+    },
+    {
+        "ArchStdEvent": "SVE_PRED_EMPTY_SPEC",
+        "PublicDescription": "Counts speculatively executed predicated SVE operations with no active predicate elements."
+    },
+    {
+        "ArchStdEvent": "SVE_PRED_FULL_SPEC",
+        "PublicDescription": "Counts speculatively executed predicated SVE operations with all predicate elements active."
+    },
+    {
+        "ArchStdEvent": "SVE_PRED_PARTIAL_SPEC",
+        "PublicDescription": "Counts speculatively executed predicated SVE operations with at least one but not all active predicate elements."
+    },
+    {
+        "ArchStdEvent": "SVE_UNPRED_SPEC",
+        "PublicDescription": "The counter counts each Speculatively executed SIMD data-processing, load, or store operation due\nto an SVE instruction without a Governing predicate operand.\n\nThis counts the SME operations requiring PSTATE.ZA to be set.  It does not count Advanced SIMD operations."
+    },
+    {
+        "ArchStdEvent": "SVE_PRED_NOT_FULL_SPEC",
+        "PublicDescription": "Counts speculatively executed predicated SVE operations with at least one non active predicate elements."
+    },
+    {
+        "ArchStdEvent": "SVE_LDFF_SPEC",
+        "PublicDescription": "Counts speculatively executed SVE first fault or non-fault load operations."
+    },
+    {
+        "ArchStdEvent": "SVE_LDFF_FAULT_SPEC",
+        "PublicDescription": "Counts speculatively executed SVE first fault or non-fault load operations that clear at least one bit in the FFR."
+    },
+    {
+        "ArchStdEvent": "ASE_SVE_INT8_SPEC",
+        "PublicDescription": "Counts speculatively executed Advanced SIMD or SVE integer operations with the largest data type an 8-bit integer."
+    },
+    {
+        "ArchStdEvent": "ASE_SVE_INT16_SPEC",
+        "PublicDescription": "Counts speculatively executed Advanced SIMD or SVE integer operations with the largest data type a 16-bit integer."
+    },
+    {
+        "ArchStdEvent": "ASE_SVE_INT32_SPEC",
+        "PublicDescription": "Counts speculatively executed Advanced SIMD or SVE integer operations with the largest data type a 32-bit integer."
+    },
+    {
+        "ArchStdEvent": "ASE_SVE_INT64_SPEC",
+        "PublicDescription": "Counts speculatively executed Advanced SIMD or SVE integer operations with the largest data type a 64-bit integer."
+    }
+]

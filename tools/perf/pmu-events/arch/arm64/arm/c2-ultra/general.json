@@ -1,0 +1,116 @@
+[
+    {
+        "ArchStdEvent": "CPU_CYCLES",
+        "PublicDescription": "Counts CPU clock cycles (not timer cycles). The clock measured by this event is defined as the physical clock driving the CPU logic."
+    },
+    {
+        "PublicDescription": "Counts the number of RXDAT or RXRSP responses received with a CBusy value of 0. Note that if an RXDAT flit and RXRSP flit,\nboth with a CBusy value of 0 arrive at the same time this event increments only once.",
+        "EventCode": "0x198",
+        "EventName": "IMP_L2_CHI_RX_CBUSY_0",
+        "BriefDescription": "Received RXDAT or RXRSP responses, with CBusy 0"
+    },
+    {
+        "PublicDescription": "Counts the number of RXDAT or RXRSP responses received with a CBusy value of 1. Note that if an RXDAT flit and RXRSP flit,\nboth with a CBusy value of 1 arrive at the same time this event increments only once.",
+        "EventCode": "0x199",
+        "EventName": "IMP_L2_CHI_RX_CBUSY_1",
+        "BriefDescription": "Received RXDAT or RXRSP responses, with CBusy 1"
+    },
+    {
+        "PublicDescription": "Counts the number of RXDAT or RXRSP responses received with a CBusy value of 2. Note that if an RXDAT flit and RXRSP flit,\nboth with a CBusy value of 2 arrive at the same time this event increments only once.",
+        "EventCode": "0x19A",
+        "EventName": "IMP_L2_CHI_RX_CBUSY_2",
+        "BriefDescription": "Received RXDAT or RXRSP responses, with CBusy 2"
+    },
+    {
+        "PublicDescription": "Counts the number of RXDAT or RXRSP responses received with a CBusy value of 3. Note that if an RXDAT flit and RXRSP flit,\nboth with a CBusy value of 3 arrive at the same time this event increments only once.",
+        "EventCode": "0x19B",
+        "EventName": "IMP_L2_CHI_RX_CBUSY_3",
+        "BriefDescription": "Received RXDAT or RXRSP responses, with CBusy 3"
+    },
+    {
+        "PublicDescription": "Counts the number of RXDAT or RXRSP responses received with CBusy multi-threaded set. Note that if an RXDAT flit and RXRSP flit,\nboth with a CBusy multi-threaded set arrive at the same time this event increments only once.",
+        "EventCode": "0x19C",
+        "EventName": "IMP_L2_CHI_RX_CBUSY_MT",
+        "BriefDescription": "Received RXDAT or RXRSP responses, with CBusy multi-threaded set"
+    },
+    {
+        "PublicDescription": "Counts cycles in WFx wait state awake handling external snoop traffic.",
+        "EventCode": "0x225",
+        "EventName": "IMP_WFX_CLOCK_CYCLES",
+        "BriefDescription": "Cycles in WFx awake handling snoop"
+    },
+    {
+        "PublicDescription": "This event counts each resolution from the branch execution pipelines.",
+        "EventCode": "0x3000",
+        "EventName": "IMP_OP_BRU_ISSUE",
+        "BriefDescription": "Branch operation issued"
+    },
+    {
+        "PublicDescription": "This event counts each resolution from the integer execution pipelines.",
+        "EventCode": "0x3001",
+        "EventName": "IMP_OP_DPU_ISSUE",
+        "BriefDescription": "Integer operation issued"
+    },
+    {
+        "PublicDescription": "This event counts each resolution from the vector execution pipelines.",
+        "EventCode": "0x3002",
+        "EventName": "IMP_OP_VPU_ISSUE",
+        "BriefDescription": "Vector/float operation issued"
+    },
+    {
+        "PublicDescription": "This event counts each resolution from the load store execution pipelines.",
+        "EventCode": "0x3003",
+        "EventName": "IMP_OP_LSU_ISSUE",
+        "BriefDescription": "Load/store operation issued"
+    },
+    {
+        "PublicDescription": "This event counts each resolution for store data operations.",
+        "EventCode": "0x3004",
+        "EventName": "IMP_OP_STD_ISSUE",
+        "BriefDescription": "Store data operation issued"
+    },
+    {
+        "PublicDescription": "The counter counts each cycle counted by CPU_CYCLES when PSTATE.SM was enabled.",
+        "EventCode": "0x3212",
+        "EventName": "SM_ACTIVE_CYCLES",
+        "BriefDescription": "Cycles PSTATE.SM enabled"
+    },
+    {
+        "PublicDescription": "The counter counts each PE cycle counted by CPU_CYCLES where the CPU had a granted\narbitration to the CME unit, such that the SME and Streaming SVE state of the CPU is held in that CME unit.\nIt does not count cycles during which a CPU has requested arbitration and is waiting for\nacknowledgement.",
+        "EventCode": "0x3213",
+        "EventName": "CYCLES_CME_ALLOC",
+        "BriefDescription": "Cycles CME unit allocated"
+    },
+    {
+        "PublicDescription": "The counter counts each PE cycle counted by CPU_CYCLES where the CPU is in waiting for arbitration\nwhile attempting to access the CME unit. It can be due to an initial arbitration request or contention.",
+        "EventCode": "0x3214",
+        "EventName": "CYCLES_ARB_PENDING_CME",
+        "BriefDescription": "Cycles CME unit arbitration pending"
+    },
+    {
+        "PublicDescription": "The counter counts each PE cycle counted by CYCLES_ARB_PENDING_CME where the CPU is in waiting for\narbitration due to contention, when it was previously arbitrated to a CME unit but arbitration was\ngranted to another CPU.",
+        "EventCode": "0x3215",
+        "EventName": "CYCLES_CME_RECONNECT_PENDING",
+        "BriefDescription": "Cycles CME unit reconnect pending"
+    },
+    {
+        "PublicDescription": "The counter counts the number of times an arbitration to CME unit is requested, either an initial\nrequest, or a reconnect request due to contention.",
+        "EventCode": "0x3216",
+        "EventName": "ARB_CME_COUNT",
+        "BriefDescription": "CME unit arbitration requests"
+    },
+    {
+        "PublicDescription": "The counter counts the number of times the CPU needs to request arbitration following a\ndisconnect due to contention.",
+        "EventCode": "0x3217",
+        "EventName": "RECONNECT_CME_COUNT",
+        "BriefDescription": "CME unit reconnect requests"
+    },
+    {
+        "ArchStdEvent": "CNT_CYCLES",
+        "PublicDescription": "Increments at a constant frequency equal to the rate of increment of the System Counter, CNTPCT_EL0."
+    },
+    {
+        "ArchStdEvent": "ZA_ACTIVE",
+        "PublicDescription": "The counter counts each cycle counted by CPU_CYCLES when PSTATE.ZA was enabled."
+    }
+]

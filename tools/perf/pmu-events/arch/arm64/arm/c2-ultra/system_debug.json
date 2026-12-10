@@ -1,0 +1,146 @@
+[
+    {
+        "PublicDescription": "Counts external snoop requests with opcode SnpDVMOp, one count per message, not one count per part.",
+        "EventCode": "0x3D00",
+        "EventName": "IMP_BUS_REQUEST_SN_DVM",
+        "BriefDescription": "External snoop with opcode SnpDVMOp"
+    },
+    {
+        "PublicDescription": "Counts external snoop requests with DVM message type TLBI, one count per message, not one count per part.",
+        "EventCode": "0x3D01",
+        "EventName": "IMP_BUS_REQUEST_SN_DVM_TLBI",
+        "BriefDescription": "External snoop with DVM message type TLBI"
+    },
+    {
+        "PublicDescription": "Counts external snoop requests with DVM message type ICI, one count per message, not one count per part.",
+        "EventCode": "0x3D02",
+        "EventName": "IMP_BUS_REQUEST_SN_DVM_ICI",
+        "BriefDescription": "External snoop with with DVM message type ICI"
+    },
+    {
+        "PublicDescription": "Counts external snoop requests for data coherency, not DVM.",
+        "EventCode": "0x3D03",
+        "EventName": "IMP_BUS_REQUEST_SN_COH",
+        "BriefDescription": "External snoop for data coherency"
+    },
+    {
+        "PublicDescription": "Counts external snoop requests for data coherency that will Invalidate PE caches (e.g. SnpUnique, SnpCleanInvalid, SnpMakeInvalid).",
+        "EventCode": "0x3D04",
+        "EventName": "IMP_BUS_REQUEST_SN_COH_INV",
+        "BriefDescription": "External snoop for data coherency, Invalidate"
+    },
+    {
+        "PublicDescription": "Counts external snoop requests for data coherency that will downgrade dirty lines to clean in PE caches (e.g. SnpCleanShared).",
+        "EventCode": "0x3D05",
+        "EventName": "IMP_BUS_REQUEST_SN_COH_CLN",
+        "BriefDescription": "External snoop for data coherency, Clean"
+    },
+    {
+        "PublicDescription": "Counts external snoop requests for data coherency that will downgrade Unique lines to Shared in PE caches (e.g SnpShared, SnpClean, SnpNotSharedDirty).",
+        "EventCode": "0x3D06",
+        "EventName": "IMP_BUS_REQUEST_SN_COH_SHD",
+        "BriefDescription": "External snoop for data coherency, Shared"
+    },
+    {
+        "PublicDescription": "Counts external snoop requests for data coherency that will not cause a state change in PE caches (e.g. SnpOnce, SnpQuery).",
+        "EventCode": "0x3D07",
+        "EventName": "IMP_BUS_REQUEST_SN_COH_NOP",
+        "BriefDescription": "External snoop for data coherency, No change"
+    },
+    {
+        "PublicDescription": "Counts external stashing snoop requests for data (e.g. SnpStashUnique).",
+        "EventCode": "0x3D08",
+        "EventName": "IMP_BUS_REQUEST_SN_COH_STASH",
+        "BriefDescription": "External snoop for data stashing"
+    },
+    {
+        "PublicDescription": "Counts external snoop requests for data coherency that will Invalidate or downgrade to Shared PE caches (e.g. SnpPreferUnique).",
+        "EventCode": "0x3D09",
+        "EventName": "IMP_BUS_REQUEST_SN_COH_PU",
+        "BriefDescription": "External snoop for data coherency, Invalidate or Share "
+    },
+    {
+        "PublicDescription": "Counts external snoop requests for data coherency with ReturnToSrc attribute set.",
+        "EventCode": "0x3D0A",
+        "EventName": "IMP_BUS_REQUEST_SN_COH_RTS",
+        "BriefDescription": "External snoop for data coherency, RTS"
+    },
+    {
+        "PublicDescription": "Counts external snoop requests for data coherency with Forwarding (e.g. SnpUniqueFwd).",
+        "EventCode": "0x3D0B",
+        "EventName": "IMP_BUS_REQUEST_SN_COH_FWD",
+        "BriefDescription": "External snoop for data coherency, Forwarding"
+    },
+    {
+        "PublicDescription": "Counts external snoop requests that caused PE to send data directly to the requesting node.",
+        "EventCode": "0x3D0C",
+        "EventName": "IMP_BUS_ACCESS_SN_COMPDATA",
+        "BriefDescription": "External snoop, Node"
+    },
+    {
+        "PublicDescription": "Counts external snoop requests that caused PE to send data to the HN.",
+        "EventCode": "0x3D0D",
+        "EventName": "IMP_BUS_ACCESS_SN_SNPRESPDATA",
+        "BriefDescription": "External snoop, HN"
+    },
+    {
+        "PublicDescription": "Counts external snoop requests that caused PE to send data to the HN due to ReturnToSrc being set.",
+        "EventCode": "0x3D0E",
+        "EventName": "IMP_BUS_ACCESS_SN_SNPRESPDATA_RTS",
+        "BriefDescription": "External snoop, HN RTS"
+    },
+    {
+        "PublicDescription": "Counts external snoop stash caused PE to send data to the HN with a DataPull indication, counts once per message, not once per FLIT.",
+        "EventCode": "0x3D0F",
+        "EventName": "IMP_BUS_ACCESS_SN_SNPRESPDATA_DATAPULL",
+        "BriefDescription": "External snoop, HN DataPull"
+    },
+    {
+        "PublicDescription": "Counts responses to external snoop requests.",
+        "EventCode": "0x3D10",
+        "EventName": "IMP_BUS_RESP_SN_SNPRESP",
+        "BriefDescription": "Response to external snoop"
+    },
+    {
+        "PublicDescription": "Counts responses to external snoop requests, data pull.",
+        "EventCode": "0x3D11",
+        "EventName": "IMP_BUS_RESP_SN_DATAPULL",
+        "BriefDescription": "Response to external snoop, data pull"
+    },
+    {
+        "PublicDescription": "Counts external snoop requests that caused an L2 data cache state change from a valid state to Invalid.",
+        "EventCode": "0x3D12",
+        "EventName": "IMP_L2D_CACHE_SNP_COH_INV",
+        "BriefDescription": "External snoop state change to invalid"
+    },
+    {
+        "PublicDescription": "Counts external snoop requests that caused an L2 data cache state change from UD or UC to SC.",
+        "EventCode": "0x3D13",
+        "EventName": "IMP_L2D_CACHE_SNP_COH_SHD",
+        "BriefDescription": "External snoop state change to shared"
+    },
+    {
+        "PublicDescription": "Counts external snoop requests that caused an L2 data cache state change from UD to UC.",
+        "EventCode": "0x3D14",
+        "EventName": "IMP_L2D_CACHE_SNP_COH_CLN",
+        "BriefDescription": "External snoop state change to clean"
+    },
+    {
+        "PublicDescription": "Counts external snoop requests that hit in L2 data cache that do not cause a state change.",
+        "EventCode": "0x3D15",
+        "EventName": "IMP_L2D_CACHE_SNP_COH_NOP",
+        "BriefDescription": "External snoop hit, no state change"
+    },
+    {
+        "PublicDescription": "Counts external snoop requests that missed in L2 data cache.",
+        "EventCode": "0x3D16",
+        "EventName": "IMP_L2D_CACHE_SNP_COH_MISS",
+        "BriefDescription": "External snoop miss"
+    },
+    {
+        "PublicDescription": "Counts external snoop requests, DVMSYNC, one count per message, not one count per part.",
+        "EventCode": "0x3D17",
+        "EventName": "IMP_BUS_REQUEST_SN_DVM_SYNC",
+        "BriefDescription": "External snoop, DVMSYNC"
+    }
+]
