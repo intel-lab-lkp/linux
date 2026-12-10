@@ -89,10 +89,9 @@ properties:
     maxItems: 1
 
   reg:
-    description: the MMIO memory window must be exactly 4KB (0x1000) and the
-      layout should provide the PrimeCell ID registers so that the device can
-      be discovered. On ST Micro variants, a second register window may be
-      defined if a delay block is present and used for tuning.
+    description:
+      The MMCI controller registers. On ST Micro variants, a second register
+      window may be defined if a delay block is present and used for tuning.
 
   interrupts:
     description: The first interrupt is the command interrupt and corresponds
