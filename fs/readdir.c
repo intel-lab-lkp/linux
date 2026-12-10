@@ -267,6 +267,7 @@ SYSCALL_DEFINE3(old_readdir, unsigned int, fd,
 	struct readdir_callback buf = {
 		.ctx.actor = fillonedir,
 		.ctx.count = 1, /* Hint to fs: just one entry. */
+		.ctx.atomic = true,
 		.dirent = kbuf,
 	};
 
@@ -310,6 +311,7 @@ static int do_getdents(unsigned int fd, void __user *dirent, unsigned int count,
 	void *kbuf __free(kfree) = NULL;
 	struct getdents_buf buf = {
 		.ctx.actor = actor,
+		.ctx.atomic = true,
 	};
 	int len, left, size, copied = 0, error;
 
@@ -552,6 +554,7 @@ COMPAT_SYSCALL_DEFINE3(old_readdir, unsigned int, fd,
 	struct compat_readdir_callback buf = {
 		.ctx.actor = compat_fillonedir,
 		.ctx.count = 1, /* Hint to fs: just one entry. */
+		.ctx.atomic = true,
 		.dirent = kbuf,
 	};
 

@@ -1864,6 +1864,8 @@ struct dir_context {
 	 * INT_MAX  unlimited
 	 */
 	int count;
+	/* @actor doesn't sleep or fault, it can be called with locks held */
+	bool atomic;
 };
 
 /*

@@ -166,6 +166,7 @@ SYSCALL_DEFINE4(osf_getdirentries, unsigned int, fd,
 
 	struct osf_dirent_callback buf = {
 		.ctx.actor = osf_filldir,
+		.ctx.atomic = true,
 		.dirent = kbuf,
 		.basep = &base,
 		.count = count,
