@@ -4928,6 +4928,14 @@ static unsigned int map_state(struct sdeb_store_info *sip, sector_t lba,
 	unsigned long index;
 	unsigned long next;
 
+	if (lba >= sdebug_store_sectors) {
+		sector_t capacity = READ_ONCE(sdebug_capacity);
+
+		*num = (capacity > lba) ?
+			min_t(sector_t, capacity - lba, U32_MAX) : 0;
+		return 0;
+	}
+
 	index = lba_to_map_index(lba);
 	mapped = test_bit(index, sip->map_storep);
 
