@@ -22,6 +22,9 @@
 #include <linux/compat.h>
 #include <linux/uaccess.h>
 #include <linux/sizes.h>
+#include <linux/unaligned.h>
+
+#include <asm/word-at-a-time.h>
 
 #define dirent_size(dirent, len) offsetof(typeof(*(dirent)), d_name[len])
 
@@ -112,6 +115,46 @@ out:
 EXPORT_SYMBOL(iterate_dir);
 
 /*
+ * Names are short and there is one per entry. Copy them inline and look for
+ * a '/' on the way, so that a name is only walked once.
+ */
+static __always_inline bool copy_dirent_name(char *dst, const char *src,
+					     unsigned int len)
+{
+	const struct word_at_a_time constants = WORD_AT_A_TIME_CONSTANTS;
+	unsigned long word, bits, slash = 0;
+
+	while (len >= sizeof(unsigned long)) {
+		word = get_unaligned((const unsigned long *)src);
+		put_unaligned(word, (unsigned long *)dst);
+		slash |= has_zero(word ^ REPEAT_BYTE('/'), &bits, &constants);
+		dst += sizeof(unsigned long);
+		src += sizeof(unsigned long);
+		len -= sizeof(unsigned long);
+	}
+	/* The bytes above a short word are zero and so not a '/'. */
+	if (len & sizeof(u32)) {
+		word = get_unaligned((const u32 *)src);
+		put_unaligned(word, (u32 *)dst);
+		slash |= has_zero(word ^ REPEAT_BYTE('/'), &bits, &constants);
+		dst += sizeof(u32);
+		src += sizeof(u32);
+	}
+	if (len & sizeof(u16)) {
+		word = get_unaligned((const u16 *)src);
+		put_unaligned(word, (u16 *)dst);
+		slash |= has_zero(word ^ REPEAT_BYTE('/'), &bits, &constants);
+		dst += sizeof(u16);
+		src += sizeof(u16);
+	}
+	if (len & sizeof(u8)) {
+		*dst = *src;
+		slash |= *src == '/';
+	}
+	return !slash;
+}
+
+/*
  * POSIX says that a dirent name cannot contain NULL or a '/'.
  *
  * It's not 100% clear what we should really do in this case.
@@ -139,12 +182,13 @@ EXPORT_SYMBOL(iterate_dir);
  * Note the PATH_MAX check - it's arbitrary but the real
  * kernel limit on a possible path component, not NAME_MAX,
  * which is the technical standard limit.
+ *
+ * The length is checked before anything is written. The '/' is
+ * looked for by copy_dirent_name() while it copies the name.
  */
-static int verify_dirent_name(const char *name, int len)
+static int verify_dirent_namelen(int len)
 {
 	if (len <= 0 || len >= PATH_MAX)
-		return -EIO;
-	if (memchr(name, '/', len))
 		return -EIO;
 	return 0;
 }
@@ -183,7 +227,7 @@ static bool fillonedir(struct dir_context *ctx, const char *name, int namlen,
 
 	if (buf->result)
 		return false;
-	buf->result = verify_dirent_name(name, namlen);
+	buf->result = verify_dirent_namelen(namlen);
 	if (buf->result)
 		return false;
 	d_ino = ino;
@@ -191,15 +235,18 @@ static bool fillonedir(struct dir_context *ctx, const char *name, int namlen,
 		buf->result = -EOVERFLOW;
 		return false;
 	}
-	buf->result++;
 	dirent = buf->dirent;
 	*dirent = (struct old_linux_dirent) {
 		.d_ino = d_ino,
 		.d_offset = offset,
 		.d_namlen = namlen,
 	};
-	memcpy(dirent->d_name, name, namlen);
+	if (unlikely(!copy_dirent_name(dirent->d_name, name, namlen))) {
+		buf->result = -EIO;
+		return false;
+	}
 	dirent->d_name[namlen] = 0;
+	buf->result++;
 	return true;
 }
 
@@ -211,7 +258,7 @@ SYSCALL_DEFINE3(old_readdir, unsigned int, fd,
 	if (fd_empty(f))
 		return -EBADF;
 
-	/* verify_dirent_name() limits the name to PATH_MAX - 1 */
+	/* verify_dirent_namelen() limits the name to PATH_MAX - 1 */
 	struct old_linux_dirent *kbuf __free(kfree) =
 		kmalloc(dirent_size(kbuf, PATH_MAX), GFP_KERNEL);
 	if (!kbuf)
@@ -331,7 +378,7 @@ static bool filldir(struct dir_context *ctx, const char *name, int namlen,
 	BUILD_BUG_ON(FILLDIR_FLAG_NOINTR & S_DT_MASK);
 	d_type &= S_DT_MASK;
 
-	buf->error = verify_dirent_name(name, namlen);
+	buf->error = verify_dirent_namelen(namlen);
 	if (unlikely(buf->error))
 		return false;
 	buf->error = -EINVAL;	/* only used if we fail.. */
@@ -354,21 +401,26 @@ static bool filldir(struct dir_context *ctx, const char *name, int namlen,
 	/* This might be 'dirent->d_off', but if so it will get overwritten */
 	prev->d_off = offset;
 
-	// Clear the padding and update for the next entry
+	// Clear the padding
 	void *end = (void *)dirent + reclen;
 	memset(end - sizeof(long), 0, sizeof(long));
-	buf->curr = end;
-	buf->prev = dirent;
-	ctx->count -= reclen;
 
 	*dirent = (struct linux_dirent) {
 		.d_ino = d_ino,
 		.d_reclen = reclen,
 	};
-	memcpy(dirent->d_name, name, namlen);
+	if (unlikely(!copy_dirent_name(dirent->d_name, name, namlen))) {
+		buf->error = -EIO;
+		return false;
+	}
 	// d_type is the last byte, so the NUL can be before the cleared word
 	dirent->d_name[namlen] = 0;
 	*(char *)(end - 1) = d_type;
+
+	// Update for the next entry
+	buf->curr = end;
+	buf->prev = dirent;
+	ctx->count -= reclen;
 	return true;
 }
 
@@ -396,7 +448,7 @@ static bool filldir64(struct dir_context *ctx, const char *name, int namlen,
 	BUILD_BUG_ON(FILLDIR_FLAG_NOINTR & S_DT_MASK);
 	d_type &= S_DT_MASK;
 
-	buf->error = verify_dirent_name(name, namlen);
+	buf->error = verify_dirent_namelen(namlen);
 	if (unlikely(buf->error))
 		return false;
 	buf->error = -EINVAL;	/* only used if we fail.. */
@@ -414,12 +466,9 @@ static bool filldir64(struct dir_context *ctx, const char *name, int namlen,
 	/* This might be 'dirent->d_off', but if so it will get overwritten */
 	prev->d_off = offset;
 
-	// Clear the padding and update for the next entry
+	// Clear the padding
 	void *end = (void *)dirent + reclen;
 	memset(end - sizeof(u64), 0, sizeof(u64));
-	buf->curr = end;
-	buf->prev = dirent;
-	ctx->count -= reclen;
 
 	// Use a structure initializer to clear and padding
 	// inside 'struct linux_dirent64'
@@ -428,7 +477,15 @@ static bool filldir64(struct dir_context *ctx, const char *name, int namlen,
 		.d_reclen = reclen,
 		.d_type = d_type,
 	};
-	memcpy(dirent->d_name, name, namlen);
+	if (unlikely(!copy_dirent_name(dirent->d_name, name, namlen))) {
+		buf->error = -EIO;
+		return false;
+	}
+
+	// Update for the next entry
+	buf->curr = end;
+	buf->prev = dirent;
+	ctx->count -= reclen;
 	return true;
 }
 
@@ -470,7 +527,7 @@ static bool compat_fillonedir(struct dir_context *ctx, const char *name,
 
 	if (buf->result)
 		return false;
-	buf->result = verify_dirent_name(name, namlen);
+	buf->result = verify_dirent_namelen(namlen);
 	if (buf->result)
 		return false;
 	d_ino = ino;
@@ -478,15 +535,18 @@ static bool compat_fillonedir(struct dir_context *ctx, const char *name,
 		buf->result = -EOVERFLOW;
 		return false;
 	}
-	buf->result++;
 	dirent = buf->dirent;
 	*dirent = (struct compat_old_linux_dirent) {
 		.d_ino = d_ino,
 		.d_offset = offset,
 		.d_namlen = namlen,
 	};
-	memcpy(dirent->d_name, name, namlen);
+	if (unlikely(!copy_dirent_name(dirent->d_name, name, namlen))) {
+		buf->result = -EIO;
+		return false;
+	}
 	dirent->d_name[namlen] = 0;
+	buf->result++;
 	return true;
 }
 
@@ -498,7 +558,7 @@ COMPAT_SYSCALL_DEFINE3(old_readdir, unsigned int, fd,
 	if (fd_empty(f))
 		return -EBADF;
 
-	/* verify_dirent_name() limits the name to PATH_MAX - 1 */
+	/* verify_dirent_namelen() limits the name to PATH_MAX - 1 */
 	struct compat_old_linux_dirent *kbuf __free(kfree) =
 		kmalloc(dirent_size(kbuf, PATH_MAX), GFP_KERNEL);
 	if (!kbuf)
@@ -541,7 +601,7 @@ static bool compat_filldir(struct dir_context *ctx, const char *name, int namlen
 	BUILD_BUG_ON(FILLDIR_FLAG_NOINTR & S_DT_MASK);
 	d_type &= S_DT_MASK;
 
-	buf->error = verify_dirent_name(name, namlen);
+	buf->error = verify_dirent_namelen(namlen);
 	if (unlikely(buf->error))
 		return false;
 	buf->error = -EINVAL;	/* only used if we fail.. */
@@ -564,21 +624,26 @@ static bool compat_filldir(struct dir_context *ctx, const char *name, int namlen
 	/* This might be 'dirent->d_off', but if so it will get overwritten */
 	prev->d_off = offset;
 
-	// Clear the padding and update for the next entry
+	// Clear the padding
 	void *end = (void *)dirent + reclen;
 	memset(end - sizeof(compat_long_t), 0, sizeof(compat_long_t));
-	buf->curr = end;
-	buf->prev = dirent;
-	ctx->count -= reclen;
 
 	*dirent = (struct compat_linux_dirent) {
 		.d_ino = d_ino,
 		.d_reclen = reclen,
 	};
-	memcpy(dirent->d_name, name, namlen);
+	if (unlikely(!copy_dirent_name(dirent->d_name, name, namlen))) {
+		buf->error = -EIO;
+		return false;
+	}
 	// d_type is the last byte, so the NUL can be before the cleared word
 	dirent->d_name[namlen] = 0;
 	*(char *)(end - 1) = d_type;
+
+	// Update for the next entry
+	buf->curr = end;
+	buf->prev = dirent;
+	ctx->count -= reclen;
 	return true;
 }
 
