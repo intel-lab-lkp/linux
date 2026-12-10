@@ -406,7 +406,10 @@ enum wq_flags {
 	/*
 	 * Per-cpu and concurrency managed like WQ_PERCPU, for users which
 	 * benefit from concurrency management but don't depend on running on
-	 * the queueing CPU for correctness. Implies WQ_PERCPU.
+	 * the queueing CPU for correctness. Work queued without a CPU from a
+	 * CPU outside wq_unbound_cpumask (e.g. an isolated CPU) runs on the
+	 * per-cpu pool of another CPU in the mask, preferring the same NUMA
+	 * node. queue_work_on() always uses the given CPU. Implies WQ_PERCPU.
 	 */
 	WQ_PREFER_PERCPU	= 1 << 10,
 

@@ -2422,6 +2422,29 @@ static int wq_select_unbound_cpu(int cpu)
 	return new_cpu;
 }
 
+/*
+ * When queueing a WQ_PREFER_PERCPU work item without a CPU, use the local CPU
+ * if it is in wq_unbound_cpumask. Otherwise, distribute among the allowed CPUs
+ * of the local NUMA node, or of the whole mask if the node has none online. The
+ * work item goes to the per-cpu pwq of the selected CPU, so it stays
+ * concurrency managed.
+ */
+static int wq_select_prefer_percpu_cpu(int cpu)
+{
+	int new_cpu;
+
+	if (likely(cpumask_test_cpu(cpu, wq_unbound_cpumask)))
+		return cpu;
+
+	new_cpu = cpumask_any_and_distribute(cpumask_of_node(cpu_to_node(cpu)),
+					     wq_unbound_cpumask);
+	if (new_cpu < nr_cpu_ids && cpu_online(new_cpu))
+		return new_cpu;
+
+	new_cpu = cpumask_any_and_distribute(wq_unbound_cpumask, cpu_online_mask);
+	return new_cpu < nr_cpu_ids ? new_cpu : cpu;
+}
+
 static void __queue_work(int cpu, struct workqueue_struct *wq,
 			 struct work_struct *work)
 {
@@ -2475,6 +2498,8 @@ retry:
 	if (req_cpu == WORK_CPU_UNBOUND) {
 		if (wq->flags & WQ_UNBOUND)
 			cpu = wq_select_unbound_cpu(raw_smp_processor_id());
+		else if (wq->flags & WQ_PREFER_PERCPU)
+			cpu = wq_select_prefer_percpu_cpu(raw_smp_processor_id());
 		else
 			cpu = raw_smp_processor_id();
 	}
