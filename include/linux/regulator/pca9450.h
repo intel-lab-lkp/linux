@@ -273,5 +273,6 @@ enum {
 
 /* PCA9450_REG_SW_RST command */
 #define SW_RST_COMMAND			0x14
+#define SW_RST_WARM_COMMAND		0x35
 
 #endif /* __LINUX_REG_PCA9450_H__ */

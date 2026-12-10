@@ -1193,9 +1193,15 @@ static int pca9450_i2c_restart_handler(struct sys_off_data *data)
 {
 	struct pca9450 *pca9450 = data->cb_data;
 	struct i2c_client *i2c = container_of(pca9450->dev, struct i2c_client, dev);
+	u8 reset_command;
 
 	dev_dbg(&i2c->dev, "Restarting device..\n");
-	if (i2c_smbus_write_byte_data(i2c, PCA9450_REG_SWRST, SW_RST_COMMAND) == 0) {
+	if (data->mode == REBOOT_WARM)
+		reset_command = SW_RST_WARM_COMMAND;
+	else
+		reset_command = SW_RST_COMMAND;
+
+	if (i2c_smbus_write_byte_data(i2c, PCA9450_REG_SWRST, reset_command) == 0) {
 		/* tRESTART is 250ms, so 300 should be enough to make sure it happened */
 		mdelay(300);
 		/* When we get here, the PMIC didn't power cycle for some reason. so warn.*/
