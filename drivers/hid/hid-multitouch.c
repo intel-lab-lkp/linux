@@ -1497,6 +1497,13 @@ static int mt_input_mapping(struct hid_device *hdev, struct hid_input *hi,
 	application = rdata->application;
 
 	/*
+	 * We don't care about output reports, as they are already filtered and
+	 * handled by hid-input.
+	 */
+	if (field->report_type == HID_OUTPUT_REPORT)
+		return 0;
+
+	/*
 	 * If mtclass.export_all_inputs is not set, only map fields from
 	 * TouchScreen or TouchPad collections. We need to ignore fields
 	 * that belong to other collections such as Mouse that might have
