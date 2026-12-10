@@ -2016,17 +2016,48 @@ static int kernfs_fop_readdir(struct file *file, struct dir_context *ctx)
 
 	/*
 	 * One buffer for the call, holding the name of the entry the listing
-	 * is on.  PATH_MAX: kernfs bounds no single name.
+	 * is on.  PATH_MAX: kernfs bounds no single name.  An actor that
+	 * doesn't sleep runs under kernfs_rwsem and has no use for it.
 	 */
-	name = kmalloc(PATH_MAX, GFP_KERNEL);
-	if (!name)
-		return -ENOMEM;
+	if (!ctx->atomic) {
+		name = kmalloc(PATH_MAX, GFP_KERNEL);
+		if (!name)
+			return -ENOMEM;
+	}
 
 	root = kernfs_root(parent);
 	down_read(&root->kernfs_rwsem);
 
 	if (kernfs_ns_enabled(parent))
 		ns = kernfs_info(dentry->d_sb)->ns;
+
+	/*
+	 * An actor that doesn't sleep is fine under kernfs_rwsem. Nothing
+	 * leaves the directory while it is held, so only the entry the
+	 * listing stops at has to be pinned.
+	 */
+	if (ctx->atomic) {
+		for (pos = kernfs_dir_pos(ns, parent, ctx->pos, pos, NULL, NULL);
+		     pos; pos = kernfs_dir_next(ns, pos)) {
+			const char *kn_name = kernfs_rcu_name(pos);
+			int len = strlen(kn_name);
+
+			/* As below, no caller can ask for a name like that. */
+			if (WARN_ON_ONCE(len >= PATH_MAX))
+				break;
+
+			ctx->pos = pos->hash;
+			if (dir_emit(ctx, kn_name, len, kernfs_ino(pos),
+				     fs_umode_to_dtype(pos->mode)))
+				continue;
+
+			kernfs_get(pos);
+			file->private_data = pos;
+			up_read(&root->kernfs_rwsem);
+			return 0;
+		}
+		goto out;
+	}
 
 	for (pos = kernfs_dir_pos(ns, parent, ctx->pos, pos, NULL, NULL);
 	     pos;
@@ -2057,6 +2088,7 @@ static int kernfs_fop_readdir(struct file *file, struct dir_context *ctx)
 			return 0;
 		down_read(&root->kernfs_rwsem);
 	}
+out:
 	up_read(&root->kernfs_rwsem);
 	file->private_data = NULL;
 	ctx->pos = INT_MAX;
