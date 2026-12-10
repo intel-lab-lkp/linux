@@ -2441,10 +2441,9 @@ update_stats_wait_end_dl(struct dl_rq *dl_rq, struct sched_dl_entity *dl_se)
 
 	/*
 	 * No start time: sysrq-n or a write to /proc/<pid>/sched cleared it,
-	 * or schedstats was disabled when the wait began. With proxy
-	 * execution, the task picked to run has none either. A task throttled
-	 * before put_prev_task_dl() starts no wait. Skip the wait, as
-	 * update_stats_wait_end_fair() does.
+	 * or schedstats was disabled when the wait began. A task picked to
+	 * run, or throttled before put_prev_task_dl(), starts no wait either.
+	 * Skip the wait, as update_stats_wait_end_fair() does.
 	 */
 	if (stats && likely(schedstat_val(stats->wait_start)))
 		__update_stats_wait_end(rq_of_dl_rq(dl_rq), dl_task_of(dl_se), stats);
@@ -2671,12 +2670,18 @@ static void enqueue_task_dl(struct rq *rq, struct task_struct *p, int flags)
 	}
 
 	check_schedstat_required();
-	update_stats_wait_start_dl(dl_rq, dl_se);
 
 	if (task_on_rq_migrating(p))
 		flags |= ENQUEUE_MIGRATING;
 
 	enqueue_dl_entity(dl_se, flags);
+
+	/*
+	 * The task picked to run (rq->donor) does not wait. A throttled task
+	 * does not wait either: enqueue_dl_entity() leaves it off the dl_rq.
+	 */
+	if (on_dl_rq(dl_se) && !task_current_donor(rq, p))
+		update_stats_wait_start_dl(dl_rq, dl_se);
 
 	if (dl_server(dl_se))
 		return;
