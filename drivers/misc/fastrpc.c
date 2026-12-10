@@ -340,6 +340,8 @@ struct fastrpc_channel_ctx {
 	atomic_t ctx_seq;
 	u64 dma_mask;
 	const struct fastrpc_soc_data *soc_data;
+	/* The DSP emits the session ID bits as part of the address */
+	bool sid_in_iova;
 };
 
 struct fastrpc_device {
@@ -377,6 +379,8 @@ static inline dma_addr_t fastrpc_ipa_to_dma_addr(struct fastrpc_channel_ctx *cct
 {
 	if (!cctx->soc_data->sid_pos)
 		return 0;
+	if (cctx->sid_in_iova)
+		return iova;
 	return iova & GENMASK_ULL(cctx->soc_data->sid_pos - 1, 0);
 }
 
@@ -387,7 +391,21 @@ static inline dma_addr_t fastrpc_ipa_to_dma_addr(struct fastrpc_channel_ctx *cct
 static inline u64 fastrpc_sid_offset(struct fastrpc_channel_ctx *cctx,
 				     struct fastrpc_session_ctx *sctx)
 {
+	if (cctx->sid_in_iova)
+		return 0;
 	return (u64)sctx->sid << cctx->soc_data->sid_pos;
+}
+
+static bool fastrpc_in_sid_window(struct fastrpc_channel_ctx *cctx,
+				  struct fastrpc_session_ctx *sctx,
+				  dma_addr_t addr, u64 size)
+{
+	u32 pos = cctx->soc_data->sid_pos;
+
+	if (!cctx->sid_in_iova)
+		return true;
+
+	return addr >> pos == sctx->sid && (addr + size - 1) >> pos == sctx->sid;
 }
 
 static void fastrpc_free_map(struct kref *ref)
@@ -532,6 +550,14 @@ static int fastrpc_buf_alloc(struct fastrpc_user *fl, struct device *dev,
 		return ret;
 
 	buf = *obuf;
+
+	if (fl->sctx && fl->sctx->sid &&
+	    !fastrpc_in_sid_window(fl->cctx, fl->sctx, buf->dma_addr, buf->size)) {
+		dev_err(dev, "buffer %pad outside session %d window\n",
+			&buf->dma_addr, fl->sctx->sid);
+		fastrpc_buf_free(buf);
+		return -ENOMEM;
+	}
 
 	if (fl->sctx && fl->sctx->sid)
 		buf->dma_addr += fastrpc_sid_offset(fl->cctx, fl->sctx);
@@ -1005,6 +1031,13 @@ static int fastrpc_map_attach(struct fastrpc_user *fl, int fd,
 		dev_dbg(sess->dev, "Bad size passed len 0x%llx map size 0x%llx\n",
 				len, map->size);
 		err = -EINVAL;
+		goto get_err;
+	}
+	if (!(attr & FASTRPC_ATTR_SECUREMAP) &&
+	    !fastrpc_in_sid_window(fl->cctx, sess, map->dma_addr, map->size)) {
+		dev_err(sess->dev, "dma-buf fd %d mapped outside session %d window\n",
+			fd, sess->sid);
+		err = -ENOMEM;
 		goto get_err;
 	}
 	map->va = sg_virt(map->table->sgl);
@@ -2495,6 +2528,16 @@ static int fastrpc_cb_init(struct platform_device *pdev)
 		dma_bits = cctx->soc_data->dma_addr_bits_cdsp;
 
 	spin_unlock_irqrestore(&cctx->lock, flags);
+
+	if (cctx->sid_in_iova && sid) {
+		u32 pos = cctx->soc_data->sid_pos;
+
+		rc = dma_set_mask_and_coherent(dev, ((u64)sid << pos) | DMA_BIT_MASK(pos));
+		if (rc)
+			dev_err(dev, "session %u DMA window setup failed\n", sid);
+		return rc;
+	}
+
 	rc = dma_set_mask(dev, DMA_BIT_MASK(dma_bits));
 	if (rc) {
 		dev_err(dev, "%u-bit DMA enable failed\n", dma_bits);
@@ -2773,6 +2816,12 @@ static int fastrpc_rpmsg_probe(struct rpmsg_device *rpdev)
 	secure_dsp = !(of_property_read_bool(rdev->of_node, "qcom,non-secure-domain"));
 	data->secure = secure_dsp;
 	data->soc_data = soc_data;
+	/*
+	 * The SDM845 SLPI picks its stream from the session ID bits but does
+	 * not strip them, so the SMMU sees them as part of the IOVA.
+	 */
+	data->sid_in_iova = domain_id == SDSP_DOMAIN_ID &&
+			    of_machine_is_compatible("qcom,sdm845");
 	data->poll_mode_supported = soc_data->poll_mode_supported ||
 		of_machine_get_match(fastrpc_poll_supported_machines);
 
