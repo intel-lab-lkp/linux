@@ -1034,6 +1034,7 @@ static int lbs_add_mesh(struct lbs_private *priv)
 	goto done;
 
 err_free_netdev:
+	priv->mesh_dev = NULL;
 	free_netdev(mesh_dev);
 
 err_free_wdev:
