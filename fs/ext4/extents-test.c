@@ -101,6 +101,9 @@ struct kunit_ext_test_param {
 	/* disable zeroout */
 	bool disable_zeroout;
 
+	/* fail the n-th __ext4_ext_dirty() call with -EIO, 0: never */
+	int dirty_fail_at;
+
 	/* no of extents expected after split */
 	int nr_exp_ext;
 
@@ -155,10 +158,23 @@ static void extents_kunit_exit(struct kunit *test)
 	kfree(k_ctx.k_data);
 }
 
+static int dirty_calls;
+
 static int __ext4_ext_dirty_stub(const char *where, unsigned int line,
 				 handle_t *handle, struct inode *inode,
 				 struct ext4_ext_path *path)
 {
+	struct kunit *test = kunit_get_current_test();
+	const struct kunit_ext_test_param *param;
+
+	if (!test)
+		return 0;
+
+	param = test->param_value;
+	dirty_calls++;
+	if (param && param->dirty_fail_at && dirty_calls == param->dirty_fail_at)
+		return -EIO;
+
 	return 0;
 }
 
@@ -314,6 +330,7 @@ static int extents_kunit_init(struct kunit *test)
 			      0);
 
 	/* Add stubs */
+	dirty_calls = 0;
 	kunit_activate_static_stub(test, __ext4_ext_dirty,
 				   __ext4_ext_dirty_stub);
 	kunit_activate_static_stub(test, ext4_ext_zeroout, ext4_ext_zeroout_stub);
@@ -990,6 +1007,59 @@ static const struct kunit_ext_test_param test_handle_unwritten_params[] = {
 				.len_blk = 1 } } },
 };
 
+static const struct kunit_ext_test_param test_split_dirty_fail_params[] = {
+	{ .desc = "split fails because the first ext4_ext_dirty() fails",
+	  .type = TEST_SPLIT_CONVERT,
+	  .is_unwrit_at_start = 1,
+	  .split_flags = EXT4_GET_BLOCKS_CONVERT,
+	  .split_map = { .m_lblk = EXT_DATA_LBLK + 1, .m_len = 1 },
+	  .dirty_fail_at = 1,
+	  .nr_exp_ext = 1,
+	  .exp_ext_state = { { .ex_lblk = EXT_DATA_LBLK,
+			       .ex_len = EXT_DATA_LEN,
+			       .is_unwrit = 1 } },
+	  .is_zeroout_test = 0 },
+};
+
+static void test_split_dirty_failure(struct kunit *test)
+{
+	const struct kunit_ext_test_param *param =
+		(const struct kunit_ext_test_param *)(test->param_value);
+	struct inode *inode = &k_ctx.k_ei->vfs_inode;
+	struct ext4_ext_path *path;
+	struct ext4_extent *ex;
+	struct ext4_map_blocks map;
+	int err;
+
+	path = ext4_find_extent(inode, EXT_DATA_LBLK, NULL, EXT4_EX_NOCACHE);
+	KUNIT_ASSERT_FALSE(test, IS_ERR(path));
+
+	map.m_lblk = param->split_map.m_lblk;
+	map.m_len = param->split_map.m_len;
+
+	/*
+	 * The first ext4_ext_dirty() fails, the second one (which restores
+	 * ee_len) succeeds.  The extent was not split, so the failure has
+	 * to be reported instead of a path to the untouched extent.
+	 */
+	path = ext4_split_convert_extents_test(NULL, inode, &map, path,
+					       EXT4_GET_BLOCKS_CONVERT, NULL);
+	err = IS_ERR(path) ? PTR_ERR(path) : 0;
+	if (!IS_ERR(path))
+		ext4_free_ext_path(path);
+
+	KUNIT_EXPECT_EQ_MSG(test, -EIO, err,
+			    "split reported success although it failed");
+
+	path = ext4_find_extent(inode, EXT_DATA_LBLK, NULL, EXT4_EX_NOCACHE);
+	KUNIT_ASSERT_FALSE(test, IS_ERR(path));
+	ex = path->p_ext;
+	KUNIT_EXPECT_EQ(test, EXT_DATA_LBLK, le32_to_cpu(ex->ee_block));
+	KUNIT_EXPECT_EQ(test, EXT_DATA_LEN, ext4_ext_get_actual_len(ex));
+	KUNIT_EXPECT_EQ(test, 1, ext4_ext_is_unwritten(ex));
+	ext4_free_ext_path(path);
+}
+
 static void ext_get_desc(struct kunit *test, const void *p, char *desc)
 
 {
@@ -1017,6 +1087,15 @@ static int test_convert_initialized_param_init(struct kunit *test)
 	return 0;
 }
 
+static int test_split_dirty_failure_init(struct kunit *test)
+{
+	size_t arr_size = ARRAY_SIZE(test_split_dirty_fail_params);
+
+	kunit_register_params_array(test, test_split_dirty_fail_params, arr_size,
+				    ext_get_desc);
+	return 0;
+}
+
 static int test_handle_unwritten_init(struct kunit *test)
 {
 	size_t arr_size = ARRAY_SIZE(test_handle_unwritten_params);
@@ -1040,6 +1119,9 @@ static struct kunit_case extents_test_cases[] = {
 				   test_convert_initialized_param_init, NULL),
 	KUNIT_CASE_PARAM_WITH_INIT(test_split_convert, kunit_array_gen_params,
 				   test_handle_unwritten_init, NULL),
+	KUNIT_CASE_PARAM_WITH_INIT(test_split_dirty_failure,
+				   kunit_array_gen_params,
+				   test_split_dirty_failure_init, NULL),
 	{}
 };
 
