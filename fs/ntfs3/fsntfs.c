@@ -2708,8 +2708,9 @@ int ntfs_set_label(struct ntfs_sb_info *sbi, u8 *label, int len)
 	/* update cached value of current label. */
 	if (len >= ARRAY_SIZE(sbi->volume.label))
 		len = ARRAY_SIZE(sbi->volume.label) - 1;
-	memcpy(sbi->volume.label, label, len);
-	sbi->volume.label[len] = 0;
+	/* FS_IOC_GETFSLABEL copies the whole array, so clear the old tail. */
+	memcpy_and_pad(sbi->volume.label, sizeof(sbi->volume.label), label,
+		       len, 0);
 	mark_inode_dirty_sync(&ni->vfs_inode);
 
 unlock_out:
