@@ -133,15 +133,14 @@ int arch_kexec_apply_relocations_add(struct purgatory_info *pi,
 				     const Elf_Shdr *relsec,
 				     const Elf_Shdr *symtab)
 {
-	const char *strtab, *name, *shstrtab;
+	const char *strtab;
 	const Elf_Shdr *sechdrs;
 	Elf64_Rela *relas;
 	int i, r_type;
 
-	/* String & section header string table */
+	/* String table */
 	sechdrs = (void *)pi->ehdr + pi->ehdr->e_shoff;
 	strtab = (char *)pi->ehdr + sechdrs[symtab->sh_link].sh_offset;
-	shstrtab = (char *)pi->ehdr + sechdrs[pi->ehdr->e_shstrndx].sh_offset;
 
 	relas = (void *)pi->ehdr + relsec->sh_offset;
 
@@ -155,23 +154,24 @@ int arch_kexec_apply_relocations_add(struct purgatory_info *pi,
 		sym = (void *)pi->ehdr + symtab->sh_offset;
 		sym += ELF64_R_SYM(relas[i].r_info);
 
-		if (sym->st_name)
-			name = strtab + sym->st_name;
-		else
-			name = shstrtab + sechdrs[sym->st_shndx].sh_name;
-
 		loc = pi->purgatory_buf;
 		loc += section->sh_offset;
 		loc += relas[i].r_offset;
 
-		if (sym->st_shndx == SHN_ABS)
+		if (sym->st_shndx == SHN_ABS) {
 			sec_base = 0;
-		else if (sym->st_shndx >= pi->ehdr->e_shnum) {
+		} else if (sym->st_shndx >= pi->ehdr->e_shnum) {
+			const char *name = "<unnamed>";
+
+			if (sym->st_name)
+				name = strtab + sym->st_name;
+
 			pr_err("Invalid section %d for symbol %s\n",
 			       sym->st_shndx, name);
 			return -ENOEXEC;
-		} else
+		} else {
 			sec_base = pi->sechdrs[sym->st_shndx].sh_addr;
+		}
 
 		val = sym->st_value;
 		val += sec_base;
