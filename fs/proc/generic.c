@@ -341,7 +341,7 @@ int proc_readdir_de(struct file *file, struct dir_context *ctx,
 
 int proc_readdir(struct file *file, struct dir_context *ctx)
 {
-	proc_readdir_de(file, ctx, PDE(file_inode(file)));
+	ctx->eof = proc_readdir_de(file, ctx, PDE(file_inode(file)));
 	return 0;
 }
 
@@ -351,6 +351,7 @@ int proc_readdir(struct file *file, struct dir_context *ctx)
  * the /proc directory.
  */
 static const struct file_operations proc_dir_operations = {
+	.fop_flags		= FOP_DIR_EOF,
 	.llseek			= generic_file_llseek,
 	.read			= generic_read_dir,
 	.iterate_shared		= proc_readdir,
