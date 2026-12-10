@@ -14,3 +14,13 @@ config MSTAR_MSC313_MPLL
 	help
 	  Support for the MPLL PLL and dividers block present on
 	  MStar/Sigmastar SoCs.
+
+config MSTAR_M7642_EMMC_PLL
+	bool "MStar M7642 eMMC PLL driver"
+	depends on ARCH_MSTAR || COMPILE_TEST
+	help
+	  Support for the eMMC PLL on the MStar M7642 SoC.  The block has no
+	  continuous frequency control: it is programmed from a table of
+	  enumerated settings.
+
+	  Say M here if you have an M7642 based board.
