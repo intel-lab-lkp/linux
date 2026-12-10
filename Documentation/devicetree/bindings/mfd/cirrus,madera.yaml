@@ -104,6 +104,9 @@ allOf:
             enum:
               - cirrus,cs47l15
     then:
+      properties:
+        cirrus,slimbus-device: false
+
       required:
         - MICVDD-supply
     else:

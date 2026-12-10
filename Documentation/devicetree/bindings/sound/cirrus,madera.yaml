@@ -31,6 +31,12 @@ properties:
       The first cell indicating the audio interface.
     const: 1
 
+  cirrus,slimbus-device:
+    description:
+      The codec's generic device on SLIMbus, device index 0, on a board
+      that connects the codec's SLIMbus audio interface.
+    $ref: /schemas/types.yaml#/definitions/phandle
+
   cirrus,inmode:
     description:
       A list of input mode settings for each input. A maximum
