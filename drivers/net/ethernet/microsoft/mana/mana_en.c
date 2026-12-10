@@ -597,11 +597,13 @@ netdev_tx_t mana_start_xmit(struct sk_buff *skb, struct net_device *ndev)
 	return __mana_start_xmit(skb, ndev, false);
 }
 
-#if (MAX_SKB_FRAGS + 2 > MANA_MAX_TX_WQE_SGL_ENTRIES)
 static netdev_features_t mana_features_check(struct sk_buff *skb,
 					     struct net_device *ndev,
 					     netdev_features_t features)
 {
+	__be16 proto;
+
+#if (MAX_SKB_FRAGS + 2 > MANA_MAX_TX_WQE_SGL_ENTRIES)
 	if (skb_shinfo(skb)->nr_frags + 2 > MAX_TX_WQE_SGL_ENTRIES) {
 		/* Exceeds HW SGE limit.
 		 * GSO case:
@@ -612,9 +614,31 @@ static netdev_features_t mana_features_check(struct sk_buff *skb,
 		 */
 		features &= ~NETIF_F_GSO_MASK;
 	}
-	return features;
-}
 #endif
+
+	if (skb_is_gso(skb)) {
+		/* The HW stops the SQ if the MSS is larger than its maximum
+		 * payload size. The MTU never exceeds that.
+		 */
+		if (skb_shinfo(skb)->gso_size > READ_ONCE(ndev->mtu))
+			features &= ~NETIF_F_GSO_MASK;
+
+		/* __mana_start_xmit() can only segment IPv4 and IPv6 skbs.
+		 * validate_xmit_vlan() runs after this, and pushes a tag the
+		 * device can't insert into the packet.
+		 */
+		if (skb_vlan_tag_present(skb) &&
+		    !vlan_hw_offload_capable(features, skb->vlan_proto))
+			proto = skb->vlan_proto;
+		else
+			proto = skb->protocol;
+
+		if (proto != htons(ETH_P_IP) && proto != htons(ETH_P_IPV6))
+			features &= ~NETIF_F_GSO_MASK;
+	}
+
+	return vlan_features_check(skb, features);
+}
 
 static void mana_get_stats64(struct net_device *ndev,
 			     struct rtnl_link_stats64 *st)
@@ -1063,9 +1087,7 @@ static const struct net_device_ops mana_devops = {
 	.ndo_open		= mana_open,
 	.ndo_stop		= mana_close,
 	.ndo_select_queue	= mana_select_queue,
-#if (MAX_SKB_FRAGS + 2 > MANA_MAX_TX_WQE_SGL_ENTRIES)
 	.ndo_features_check	= mana_features_check,
-#endif
 	.ndo_start_xmit		= mana_start_xmit,
 	.ndo_validate_addr	= eth_validate_addr,
 	.ndo_get_stats64	= mana_get_stats64,
