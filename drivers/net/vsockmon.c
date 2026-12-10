@@ -95,12 +95,37 @@ static void vsockmon_setup(struct net_device *dev)
 
 	dev->mtu = DEFAULT_MTU;
 	dev->pcpu_stat_type = NETDEV_PCPU_STAT_LSTATS;
+
+	/* A tap may only see what its creator was allowed to see; do not
+	 * let it be handed to another namespace after creation.
+	 */
+	dev->netns_immutable = true;
+}
+
+static int vsockmon_newlink(struct net_device *dev,
+			    struct rtnl_newlink_params *params,
+			    struct netlink_ext_ack *extack)
+{
+	/* vsock taps receive packets from every network namespace that can
+	 * reach the sender, and on kernels or configurations without vsock
+	 * namespace isolation that is all of them. Namespace-local
+	 * CAP_NET_ADMIN, which any user gets from a user namespace, must
+	 * not be enough to watch other namespaces' traffic.
+	 */
+	if (!capable(CAP_NET_ADMIN)) {
+		NL_SET_ERR_MSG(extack,
+			       "vsockmon requires CAP_NET_ADMIN in the initial user namespace");
+		return -EPERM;
+	}
+
+	return register_netdevice(dev);
 }
 
 static struct rtnl_link_ops vsockmon_link_ops __read_mostly = {
 	.kind			= "vsockmon",
 	.priv_size		= sizeof(struct vsockmon),
 	.setup			= vsockmon_setup,
+	.newlink		= vsockmon_newlink,
 };
 
 static __init int vsockmon_register(void)
