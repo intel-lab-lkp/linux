@@ -74,6 +74,7 @@ struct nfqnl_instance {
 	struct rhashtable nfqnl_packet_map;
 	struct rcu_work	rwork;
 
+	struct user_namespace *peer_user_ns;
 	u32 peer_portid;
 	unsigned int queue_maxlen;
 	unsigned int copy_range;
@@ -139,7 +140,8 @@ instance_lookup(struct nfnl_queue_net *q, u_int16_t queue_num)
 }
 
 static struct nfqnl_instance *
-instance_create(struct nfnl_queue_net *q, u_int16_t queue_num, u32 portid)
+instance_create(struct nfnl_queue_net *q, u_int16_t queue_num, u32 portid,
+		struct user_namespace *user_ns)
 {
 	struct nfqnl_instance *inst;
 	unsigned int h;
@@ -151,6 +153,7 @@ instance_create(struct nfnl_queue_net *q, u_int16_t queue_num, u32 portid)
 
 	inst->queue_num = queue_num;
 	inst->peer_portid = portid;
+	inst->peer_user_ns = user_ns;
 	inst->queue_maxlen = NFQNL_QMAX_DEFAULT;
 	inst->copy_range = NFQNL_MAX_COPY_RANGE;
 	inst->copy_mode = NFQNL_COPY_NONE;
@@ -576,7 +579,8 @@ nfqnl_put_packet_info(struct sk_buff *nlskb, struct sk_buff *packet,
 	return flags ? nla_put_be32(nlskb, NFQA_SKB_INFO, htonl(flags)) : 0;
 }
 
-static int nfqnl_put_sk_uidgid(struct sk_buff *skb, struct sock *sk)
+static int nfqnl_put_sk_uidgid(struct sk_buff *skb, struct sock *sk,
+			       struct user_namespace *user_ns)
 {
 	const struct socket *sock;
 	const struct file *file;
@@ -596,10 +600,10 @@ static int nfqnl_put_sk_uidgid(struct sk_buff *skb, struct sock *sk)
 	if (file) {
 		cred = file->f_cred;
 		if (nla_put_be32(skb, NFQA_UID,
-		    htonl(from_kuid_munged(&init_user_ns, cred->fsuid))))
+		    htonl(from_kuid_munged(user_ns, cred->fsuid))))
 			goto nla_put_failure;
 		if (nla_put_be32(skb, NFQA_GID,
-		    htonl(from_kgid_munged(&init_user_ns, cred->fsgid))))
+		    htonl(from_kgid_munged(user_ns, cred->fsgid))))
 			goto nla_put_failure;
 	}
 	return 0;
@@ -947,7 +951,7 @@ nfqnl_build_packet_message(struct net *net, struct nfqnl_instance *queue,
 	}
 
 	if ((queue->flags & NFQA_CFG_F_UID_GID) && entskb->sk &&
-	    nfqnl_put_sk_uidgid(skb, entskb->sk) < 0)
+	    nfqnl_put_sk_uidgid(skb, entskb->sk, queue->peer_user_ns) < 0)
 		goto nla_put_failure;
 
 	if (nfqnl_put_sk_classid(skb, entskb->sk) < 0)
@@ -2004,7 +2008,9 @@ static int nfqnl_recv_config(struct sk_buff *skb, const struct nfnl_info *info,
 		case NFQNL_CFG_CMD_BIND:
 			if (queue)
 				return -EBUSY;
-			queue = instance_create(q, queue_num, NETLINK_CB(skb).portid);
+			queue = instance_create(q, queue_num,
+						NETLINK_CB(skb).portid,
+						sk_user_ns(NETLINK_CB(skb).sk));
 			if (IS_ERR(queue))
 				return PTR_ERR(queue);
 			break;
