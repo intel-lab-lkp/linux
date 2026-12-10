@@ -143,8 +143,13 @@ static inline bool ctxt_has_accdata(struct kvm_cpu_context *ctxt)
 {
 	struct kvm_vcpu *vcpu;
 
-	/* The host never uses ACCDATA_EL1 */
-	if (!cpus_have_final_cap(ARM64_HAS_LS64_ACCDATA) || !ctxt_is_guest(ctxt))
+	/* The hardware does not support ACCDATA_EL1 */
+	if (!cpus_have_final_cap(ARM64_HAS_LS64_ACCDATA))
+		return false;
+
+	/* Host context is unused without CONFIG_ARM64_LS64_ACCDATA */
+	if (!IS_ENABLED(CONFIG_ARM64_LS64_ACCDATA) &&
+	    !ctxt_is_guest(ctxt))
 		return false;
 
 	vcpu = ctxt_to_vcpu(ctxt);
