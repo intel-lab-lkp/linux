@@ -163,7 +163,7 @@ void *xe_svm_private_page_owner(struct xe_vm *vm, bool force_smem);
 static inline bool xe_svm_range_has_dma_mapping(struct xe_svm_range *range)
 {
 	lockdep_assert_held(&range->base.gpusvm->notifier_lock);
-	return range->pages.flags.has_dma_mapping;
+	return range->pages.flags & DRM_GPUSVM_PAGES_FLAGS_HAS_DMA_MAPPING;
 }
 
 /**

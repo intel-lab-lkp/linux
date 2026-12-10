@@ -106,46 +106,35 @@ struct drm_gpusvm_notifier {
 	} flags;
 };
 
-/**
- * struct drm_gpusvm_pages_flags - Structure representing a GPU SVM pages flags
- *
- * @unmapped: Flag indicating if the pages has been unmapped
- * @has_devmem_pages: Flag indicating if the pages has devmem pages
- * @has_dma_mapping: Flag indicating if the pages has a DMA mapping
- * @inline_dma_mapping: Flag indicating if the pages have an inline DMA mapping
- * @__flags: Flags for pages in u16 form (used for READ_ONCE)
- */
-struct drm_gpusvm_pages_flags {
-	union {
-		struct {
-			/* All flags below must be set / cleared under notifier lock */
-			u16 unmapped : 1;
-			u16 has_devmem_pages : 1;
-			u16 has_dma_mapping : 1;
-			u16 inline_dma_mapping : 1;
-		};
-		u16 __flags;
-	};
-};
+/* All flags below must be set / cleared under notifier lock */
+#define DRM_GPUSVM_PAGES_FLAGS_UNMAPPED			BIT(0)
+#define DRM_GPUSVM_PAGES_FLAGS_HAS_DEVMEM_PAGES		BIT(1)
+#define DRM_GPUSVM_PAGES_FLAGS_HAS_DMA_MAPPING		BIT(2)
+#define DRM_GPUSVM_PAGES_FLAGS_INLINE_DMA_MAPPING	BIT(3)
 
 /**
  * struct drm_gpusvm_pages - Structure representing a GPU SVM mapped pages
  *
  * @drm: The DRM device that owns the dma mappings
- * @dma_addr: Device address array, valid while @flags.inline_dma_mapping is
- *            not set
+ * @dma_addr: Device address array, valid while
+ *	      @flags & DRM_GPUSVM_PAGES_FLAGS_INLINE_DMA_MAPPING is not set.
  * @inline_addr: Device address inline address, valid while
- *               @flags.inline_dma_mapping is set
+ *               @flags & DRM_GPUSVM_PAGES_FLAGS_INLINE_DMA_MAPPING is set.
  * @dpagemap: The struct drm_pagemap of the device pages we're dma-mapping.
  *            Note this is assuming only one drm_pagemap per range is allowed.
  * @state: DMA IOVA state for mapping.
  * @state_offset: DMA IOVA offset for mapping.
  * @notifier_seq: Notifier sequence number of the range's pages
- * @flags: Flags for the range; see &struct drm_gpusvm_pages_flags
+ * @flags: Flags for the range; The flags are
+ * - DRM_GPUSVM_PAGES_FLAGS_UNMAPPED: Flag indicating if the pages has been unmapped
+ * - DRM_GPUSVM_PAGES_FLAGS_HAS_DEVMEM_PAGES: Flag indicating if the pages has devmem pages
+ * - DRM_GPUSVM_PAGES_FLAGS_HAS_DMA_MAPPING: Flag indicating if the pages has a DMA mapping
+ * - DRM_GPUSVM_PAGES_FLAGS_INLINE_DMA_MAPPING: Flag indicating if the pages have an inline
+ *						DMA mapping
  *
  * @dma_addr and @inline_addr share storage, discriminated by
- * @flags.inline_dma_mapping. Driver should use drm_gpusvm_pages_first_dma()
- * to access the correct DMA address.
+ * @flags & DRM_GPUSVM_PAGES_FLAGS_INLINE_DMA_MAPPING. Driver should use
+ * drm_gpusvm_pages_first_dma() to access the correct DMA address.
  */
 struct drm_gpusvm_pages {
 	struct drm_device *drm;
@@ -157,7 +146,7 @@ struct drm_gpusvm_pages {
 	struct dma_iova_state state;
 	unsigned long state_offset;
 	unsigned long notifier_seq;
-	struct drm_gpusvm_pages_flags flags;
+	u16 flags;
 };
 
 /**
@@ -441,15 +430,13 @@ static inline const struct drm_pagemap_addr *
 drm_gpusvm_pages_first_dma(const struct drm_gpusvm_pages *svm_pages,
 			   bool *contiguous)
 {
-	struct drm_gpusvm_pages_flags flags = {
-		/* READ_ONCE pairs with the WRITE_ONCE of the flag writers */
-		.__flags = READ_ONCE(svm_pages->flags.__flags),
-	};
+	/* READ_ONCE pairs with the WRITE_ONCE of the flag writers */
+	u16 flags = READ_ONCE(svm_pages->flags);
 
 	if (contiguous)
-		*contiguous = flags.inline_dma_mapping;
+		*contiguous = flags & DRM_GPUSVM_PAGES_FLAGS_INLINE_DMA_MAPPING;
 
-	if (flags.inline_dma_mapping)
+	if (flags & DRM_GPUSVM_PAGES_FLAGS_INLINE_DMA_MAPPING)
 		return &svm_pages->inline_addr;
 
 	return READ_ONCE(svm_pages->dma_addr);

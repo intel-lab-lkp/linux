@@ -66,13 +66,7 @@ static bool xe_svm_range_in_vram(struct xe_svm_range *range)
 	 * Advisory only check whether the range is currently backed by VRAM
 	 * memory.
 	 */
-
-	struct drm_gpusvm_pages_flags flags = {
-		/* Pairs with WRITE_ONCE in drm_gpusvm.c */
-		.__flags = READ_ONCE(range->pages.flags.__flags),
-	};
-
-	return flags.has_devmem_pages;
+	return READ_ONCE(range->pages.flags) & DRM_GPUSVM_PAGES_FLAGS_HAS_DEVMEM_PAGES;
 }
 
 static bool xe_svm_range_has_vram_binding(struct xe_svm_range *range)

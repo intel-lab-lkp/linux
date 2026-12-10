@@ -248,7 +248,8 @@ static bool amdxdna_hmm_invalidate(struct mmu_interval_notifier *mni,
 	 * Flag the mapping as gone before the wait below, so that a submission
 	 * racing with the unmap does not try to fault it in again.
 	 */
-	unreg = !mapp->pages.flags.unmapped && range->event == MMU_NOTIFY_UNMAP;
+	unreg = !(mapp->pages.flags & DRM_GPUSVM_PAGES_FLAGS_UNMAPPED) &&
+		range->event == MMU_NOTIFY_UNMAP;
 	if (unreg)
 		drm_gpusvm_pages_set_unmapped(&xdna->gpusvm, &mapp->pages, 1);
 	up_write(&xdna->gpusvm.notifier_lock);
@@ -285,7 +286,8 @@ static bool amdxdna_umap_match(struct amdxdna_umap *mapp,
 			       struct mm_struct *mm,
 			       unsigned long start, unsigned long end)
 {
-	return !mapp->pages.flags.unmapped && mapp->notifier.mm == mm &&
+	return !(mapp->pages.flags & DRM_GPUSVM_PAGES_FLAGS_UNMAPPED) &&
+		mapp->notifier.mm == mm &&
 		mapp->start == start && mapp->end == end;
 }
 
@@ -298,7 +300,8 @@ static bool amdxdna_umap_stale(struct drm_gpusvm *gpusvm,
 	 * accesses through it are rejected by the IOMMU, so there is nothing
 	 * to fault in for it.
 	 */
-	return mapp->abo->mem.map_invalid && !mapp->pages.flags.unmapped &&
+	return mapp->abo->mem.map_invalid &&
+		!(mapp->pages.flags & DRM_GPUSVM_PAGES_FLAGS_UNMAPPED) &&
 		drm_gpusvm_pages_read_retry(gpusvm, &mapp->pages, &mapp->notifier);
 }
 
@@ -340,7 +343,7 @@ void amdxdna_hmm_unreg_umaps(struct amdxdna_gem_obj *abo, bool force)
 
 	down_write(&xdna->gpusvm.notifier_lock);
 	list_for_each_entry_safe(mapp, tmp, &abo->mem.umap_list, node) {
-		if (!force && !mapp->pages.flags.unmapped)
+		if (!force && !(mapp->pages.flags & DRM_GPUSVM_PAGES_FLAGS_UNMAPPED))
 			continue;
 
 		drm_gpusvm_pages_set_unmapped(&xdna->gpusvm, &mapp->pages, 1);
@@ -418,7 +421,7 @@ int amdxdna_gem_umap_populate(struct amdxdna_gem_obj *abo,
 					   mapp->start, mapp->end, &ctx);
 		if (ret == -EFAULT) {
 			drm_gpusvm_notifier_lock(gpusvm);
-			unmapped = mapp->pages.flags.unmapped;
+			unmapped = mapp->pages.flags & DRM_GPUSVM_PAGES_FLAGS_UNMAPPED;
 			drm_gpusvm_notifier_unlock(gpusvm);
 			if (unmapped)
 				ret = 0;
