@@ -1817,6 +1817,7 @@ static void __init ppc4xx_pciex_port_setup_hose(struct ppc4xx_pciex_port *port)
 	struct pci_controller *hose = NULL;
 	const int *bus_range;
 	int primary, busses;
+	int len;
 	void __iomem *mbase = NULL, *cfg_data = NULL;
 	const u32 *pval;
 	u32 val;
@@ -1825,7 +1826,11 @@ static void __init ppc4xx_pciex_port_setup_hose(struct ppc4xx_pciex_port *port)
 	primary = of_property_read_bool(port->node, "primary");
 
 	/* Get bus range if any */
-	bus_range = of_get_property(port->node, "bus-range", NULL);
+	bus_range = of_get_property(port->node, "bus-range", &len);
+	if (bus_range && len < 2 * sizeof(*bus_range)) {
+		pr_warn("%pOF: truncated bus-range, using default\n", port->node);
+		bus_range = NULL;
+	}
 
 	/* Allocate the host controller data structure */
 	hose = pcibios_alloc_controller(port->node);
