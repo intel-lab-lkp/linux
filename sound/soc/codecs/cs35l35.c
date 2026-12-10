@@ -1318,15 +1318,7 @@ static int cs35l35_handle_of_data(struct i2c_client *i2c_client,
 
 	if (classh_config->classh_algo_enable) {
 		classh_config->classh_bst_override =
-			of_property_read_bool(np, "cirrus,classh-bst-overide");
-
-		ret = of_property_read_u32(classh,
-					   "cirrus,classh-bst-max-limit",
-					   &val32);
-		if (ret >= 0) {
-			val32 |= CS35L35_VALID_PDATA;
-			classh_config->classh_bst_max_limit = val32;
-		}
+			of_property_read_bool(classh, "cirrus,classh-bst-overide");
 
 		ret = of_property_read_u32(classh,
 					   "cirrus,classh-bst-max-limit",
