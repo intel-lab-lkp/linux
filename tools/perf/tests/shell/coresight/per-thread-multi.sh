@@ -1,5 +1,5 @@
 #!/bin/bash -e
-# CoreSight per-thread multiple threads (exclusive)
+# CoreSight per-thread multiple threads
 
 # SPDX-License-Identifier: GPL-2.0
 
