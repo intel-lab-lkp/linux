@@ -400,6 +400,16 @@ All md devices contain:
      llbitmap
          The lockless internal bitmap
 
+   bitmap_dev
+     [WO] Attach a bitmap device to an array that is not yet running,
+     in the form ``MAJ:MIN``.  ``bitmap/location`` does not exist until
+     a bitmap has been created, so this is the only way to configure a
+     bitmap device before the array is started.  Writing fails with
+     ``-EBUSY`` if the array is running or a bitmap is already
+     configured.  The bitmap is created and loaded from the device when
+     the array is started, and the array fails to start if the bitmap
+     superblock is invalid.  See ``dev:MAJ:MIN`` in ``bitmap/location``.
+
 If bitmap_type is not none, then additional bitmap attributes bitmap/xxx or
 llbitmap/xxx will be created after md device KOBJ_CHANGE event.
 
@@ -409,13 +419,25 @@ If bitmap_type is bitmap, then the md device will also contain:
      This indicates where the write-intent bitmap for the array is
      stored.
 
-     It can be one of ``none``, ``file`` or ``[+-]N``.
+     It can be one of ``none``, ``file``, ``dev:MAJ:MIN`` or ``[+-]N``.
      ``file`` may later be extended to ``file:/file/name``
      ``[+-]N`` means that many sectors from the start of the metadata.
+     ``dev:MAJ:MIN`` means that the bitmap is stored on a separate
+     block device.  The bitmap superblock is located 4KiB from the
+     start of that device, followed by the bitmap bits; the first 4KiB
+     is not used.  The device must already contain a valid bitmap
+     superblock written by user space (e.g. mdadm); the kernel never
+     initialises it, and the write fails with ``-EINVAL`` if the
+     superblock is invalid.  The device is opened exclusively and is
+     released when ``none`` is written or the array is stopped.
 
-     This is replicated on all devices.  For arrays with externally
-     managed metadata, the offset is from the beginning of the
-     device.
+     When the array has no persistent metadata (for example one created
+     with ``mdadm --build``), the UUID and event counters in the
+     bitmap superblock cannot be checked against the array, so user
+     space is responsible for pairing the bitmap device with the
+     correct array and members.  If such an array is started degraded,
+     dirty bits are preserved so that a missing device can later be
+     re-added and resynced using the bitmap.
 
   bitmap/chunksize
      The size, in bytes, of the chunk which will be represented by a

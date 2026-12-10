@@ -588,6 +588,7 @@ struct mddev {
 						 * For external metadata, offset
 						 * from start of device.
 						 */
+		struct file		*ext_bdev_file; /* the bitmap dev */
 		unsigned long		space; /* space available at this offset */
 		loff_t			default_offset; /* this is the offset to use when
 							 * hot-adding a bitmap.  It should
@@ -974,6 +975,9 @@ extern void mddev_destroy_serial_pool(struct mddev *mddev,
 				      struct md_rdev *rdev);
 struct md_rdev *md_find_rdev_nr_rcu(struct mddev *mddev, int nr);
 struct md_rdev *md_find_rdev_rcu(struct mddev *mddev, dev_t dev);
+
+extern int md_bitmap_set_ext_bdev(struct mddev *mddev, const char *spec);
+extern void md_bitmap_clear_ext_bdev(struct mddev *mddev);
 
 static inline bool is_rdev_broken(struct md_rdev *rdev)
 {
