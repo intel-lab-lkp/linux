@@ -2050,8 +2050,9 @@ int __mm_populate(unsigned long start, unsigned long len, int ignore_errors)
 		 * Find first corresponding VMA.
 		 */
 		if (!locked) {
+			if (mmap_read_lock_killable(mm))
+				return -EINTR;
 			locked = 1;
-			mmap_read_lock(mm);
 			vma = find_vma_intersection(mm, nstart, end);
 		} else if (nstart >= vma->vm_end)
 			vma = find_vma_intersection(mm, vma->vm_end, end);
