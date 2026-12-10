@@ -1829,6 +1829,17 @@ static void ath12k_core_reset(struct work_struct *work)
 			return;
 		}
 
+		/* The recovery this worker waited for may have failed in the
+		 * meantime. Then it has shut the firmware down and freed the
+		 * HAL memory, and the device cannot be reset from that state.
+		 */
+		if (!test_bit(ATH12K_FLAG_QMI_FW_READY_COMPLETE, &ab->dev_flags)) {
+			ath12k_warn(ab, "ignore reset dev flags 0x%lx\n",
+				    ab->dev_flags);
+			atomic_dec(&ab->reset_count);
+			return;
+		}
+
 		ab->reset_fail_timeout = jiffies + ATH12K_RESET_FAIL_TIMEOUT_HZ;
 		/* Record the continuous recovery fail count when recovery failed*/
 		fail_cont_count = atomic_inc_return(&ab->fail_cont_count);
