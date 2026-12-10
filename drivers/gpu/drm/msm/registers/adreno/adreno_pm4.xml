@@ -2454,5 +2454,33 @@ opcode: CP_LOAD_STATE4 (30) (4 dwords)
 	</reg64>
 </domain>
 
+<domain name="CP_ME_INIT" width="32">
+	<doc>
+		Feature/ordinal 1 of CP_ME_INIT.
+	</doc>
+	<reg32 offset="0" name="0">
+		<doc>Select whether multiple hardware contexts can run at once or are serialized</doc>
+		<bitfield name="MAX_CONTEXT" pos="0" type="boolean"/>
+		<doc>Enable register protection mode</doc>
+		<bitfield name="ERROR_DETECTION_CONTROL" pos="1" type="boolean"/>
+		<doc>Header dump information, reserved</doc>
+		<bitfield name="HEADER_DUMP" pos="2" type="boolean"/>
+		<doc>Default Reset states enabled for PFP and ME</doc>
+		<bitfield name="DEFAULT_RESET_STATE" pos="3" type="boolean"/>
+		<doc>Drawcall filter range</doc>
+		<bitfield name="DRAWCALL_FILTER_RANGE" pos="4" type="boolean"/>
+		<doc>Ucode workaround masks</doc>
+		<bitfield name="UCODE_WORKAROUND_MASK" pos="5" type="boolean"/>
+		<doc>Disable the save/restore of performance counters across preemption.</doc>
+		<bitfield name="OPERATION_MODE_MASK" pos="6" type="boolean"/>
+		<doc>Register initialization list</doc>
+		<bitfield name="REGISTER_INIT_LIST" pos="7" type="boolean"/>
+		<doc>Register initialization list with spinlock</doc>
+		<bitfield name="REGISTER_INIT_LIST_WITH_SPINLOCK" pos="8" type="boolean"/>
+		<doc>Disable DMS</doc>
+		<bitfield name="DMS_DISABLE" pos="11" type="boolean"/>
+	</reg32>
+</domain>
+
 </database>
 

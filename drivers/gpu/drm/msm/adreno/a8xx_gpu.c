@@ -515,7 +515,6 @@ static int a8xx_cp_init(struct msm_gpu *gpu)
 	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
 	struct a6xx_gpu *a6xx_gpu = to_a6xx_gpu(adreno_gpu);
 	struct msm_ringbuffer *ring = gpu->rb[0];
-	u32 mask;
 
 	/* Disable concurrent binning before sending CP init */
 	OUT_PKT7(ring, CP_THREAD_CONTROL, 1);
@@ -523,22 +522,11 @@ static int a8xx_cp_init(struct msm_gpu *gpu)
 
 	OUT_PKT7(ring, CP_ME_INIT, 7);
 
-	/* Use multiple HW contexts */
-	mask = BIT(0);
-
-	/* Enable error detection */
-	mask |= BIT(1);
-
-	/* Set default reset state */
-	mask |= BIT(3);
-
-	/* Disable save/restore of performance counters across preemption */
-	mask |= BIT(6);
-
-	/* Enable the register init list with the spinlock */
-	mask |= BIT(8);
-
-	OUT_RING(ring, mask);
+	OUT_RING(ring, CP_ME_INIT_0_MAX_CONTEXT |
+		       CP_ME_INIT_0_ERROR_DETECTION_CONTROL |
+		       CP_ME_INIT_0_DEFAULT_RESET_STATE |
+		       CP_ME_INIT_0_OPERATION_MODE_MASK |
+		       CP_ME_INIT_0_REGISTER_INIT_LIST_WITH_SPINLOCK);
 
 	/* Enable multiple hardware contexts */
 	OUT_RING(ring, 0x00000003);
