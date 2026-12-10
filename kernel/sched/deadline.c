@@ -2440,9 +2440,9 @@ update_stats_wait_end_dl(struct dl_rq *dl_rq, struct sched_dl_entity *dl_se)
 	struct sched_statistics *stats = __schedstats_from_dl_se(dl_se);
 
 	/*
-	 * No start time: sysrq-n or a write to /proc/<pid>/sched cleared it,
-	 * or schedstats was disabled when the wait began. A task picked to
-	 * run or throttled starts no wait either. Skip the wait, as
+	 * No start time: schedstats was disabled when the wait began, or a
+	 * write to /proc/<pid>/sched cleared it. A task picked to run or
+	 * throttled starts no wait either. Skip the wait, as
 	 * update_stats_wait_end_fair() does.
 	 */
 	if (stats && likely(schedstat_val(stats->wait_start)))
