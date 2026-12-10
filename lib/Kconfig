@@ -199,6 +199,21 @@ config LZ4HC_COMPRESS
 config LZ4_DECOMPRESS
 	tristate
 
+config LZ4_KUNIT_TEST
+	tristate "KUnit tests for the LZ4 compression library" if !KUNIT_ALL_TESTS
+	depends on KUNIT && LZ4_COMPRESS && LZ4_DECOMPRESS
+	default KUNIT_ALL_TESTS
+	help
+	  KUnit tests for lib/lz4: block round-trips, malformed and over-long
+	  input, in-place decompression within LZ4_DECOMPRESS_INPLACE_MARGIN(),
+	  the dictionary paths zram uses and, when LZ4HC_COMPRESS is enabled,
+	  the HC compressor.
+
+	  For more information on KUnit and unit tests in general,
+	  please refer to the KUnit documentation in Documentation/dev-tools/kunit/.
+
+	  If unsure, say N.
+
 config ZSTD_COMMON
 	select XXHASH
 	tristate
