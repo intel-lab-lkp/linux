@@ -1934,6 +1934,7 @@ enum netdev_reg_state {
  *	@tx_extra_headroom: Extra headroom for locally generated packets, for
  *			    headers pushed after the allocation, in units
  *			    of 4 bytes
+ *	@xdp_headroom: Headroom that XDP on the peer needs, in units of 4 bytes
  *	@needed_tailroom: Extra tailroom the hardware may need, but not in all
  *			  cases can this be guaranteed. Some cases also use
  *			  LL_MAX_HEADER instead to allocate the skb
@@ -2198,6 +2199,7 @@ struct net_device {
 	unsigned short		needed_headroom;
 #define NETDEV_TX_EXTRA_HEADROOM_MAX	512
 	unsigned char		tx_extra_headroom;
+	unsigned char		xdp_headroom;
 	struct netdev_tc_txq	tc_to_txq[TC_MAX_QUEUE];
 #ifdef CONFIG_XPS
 	struct xps_dev_maps __rcu *xps_maps[XPS_MAPS_MAX];
@@ -2783,7 +2785,13 @@ struct netdev_queue *netdev_core_pick_tx(struct net_device *dev,
 static inline unsigned int
 netdev_get_tx_extra_headroom(const struct net_device *dev)
 {
-	return READ_ONCE(dev->tx_extra_headroom) * 4;
+	unsigned int needed_headroom = READ_ONCE(dev->needed_headroom);
+	unsigned int xdp_headroom = READ_ONCE(dev->xdp_headroom) * 4;
+	unsigned int headroom = READ_ONCE(dev->tx_extra_headroom) * 4;
+
+	if (needed_headroom < xdp_headroom)
+		headroom += xdp_headroom - needed_headroom;
+	return min(headroom, NETDEV_TX_EXTRA_HEADROOM_MAX);
 }
 
 /* Headroom to reserve when allocating a locally generated packet for dev.

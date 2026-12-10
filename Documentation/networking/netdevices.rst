@@ -458,6 +458,17 @@ Packets built by ``__ip_append_data()`` or ``__ip6_append_data()``, raw
 packets with ``IP_HDRINCL``, AF_PACKET and AF_XDP copy-mode packets reserve
 ``tx_extra_headroom``.
 
+When the peer of a veth or netkit device has an XDP program, these
+packets also reserve the part of ``XDP_PACKET_HEADROOM`` (256 bytes) that
+``needed_headroom`` does not cover. The kernel sets ``xdp_headroom`` of the
+device to ``XDP_PACKET_HEADROOM`` when an XDP program is attached to the
+peer, and to 0 when it is detached. Stacked devices do not inherit
+``xdp_headroom`` either. This part is computed at each allocation, so
+after a bridge or openvswitch changes ``needed_headroom``, the next
+allocation uses the new value. Together with ``tx_extra_headroom``, this
+part is at most 512 bytes. Native XDP on veth still copies locally
+generated packets, because their head is not a page fragment.
+
 NETDEV_INTERNAL symbol namespace
 ================================
 
