@@ -2723,6 +2723,7 @@ err_clk_enable:
 err_pm_get:
 	v4l2_fh_del(&ctx->fh, file);
 	v4l2_fh_exit(&ctx->fh);
+	debugfs_remove_recursive(ctx->debugfs_entry);
 err_coda_name_init:
 	ida_free(&dev->ida, ctx->idx);
 err_coda_max:
