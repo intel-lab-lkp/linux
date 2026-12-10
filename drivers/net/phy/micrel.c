@@ -412,10 +412,12 @@ struct kszphy_type {
 
 /* Shared structure between the PHYs of the same package. */
 struct lan8814_shared_priv {
+	/* MDIO addresses of successfully probed ports, under phy_package_lock(). */
+	unsigned long ports;
 	struct phy_device *phydev;
 	struct ptp_clock *ptp_clock;
 	struct ptp_clock_info ptp_clock_info;
-	struct ptp_pin_desc *pin_config;
+	struct ptp_pin_desc pin_config[LAN8814_PTP_GPIO_NUM];
 
 	/* Lock for ptp_clock */
 	struct mutex shared_lock;
@@ -3539,11 +3541,12 @@ static int lan8814_ptpci_gettime64(struct ptp_clock_info *ptpci,
 {
 	struct lan8814_shared_priv *shared = container_of(ptpci, struct lan8814_shared_priv,
 							  ptp_clock_info);
-	struct phy_device *phydev = shared->phydev;
+	struct phy_device *phydev;
 	u32 nano_seconds;
 	time64_t seconds;
 
 	mutex_lock(&shared->shared_lock);
+	phydev = shared->phydev;
 	lan8814_ptp_clock_get(phydev, &seconds, &nano_seconds);
 	mutex_unlock(&shared->shared_lock);
 	ts->tv_sec = seconds;
@@ -3557,9 +3560,10 @@ static int lan8814_ptpci_settime64(struct ptp_clock_info *ptpci,
 {
 	struct lan8814_shared_priv *shared = container_of(ptpci, struct lan8814_shared_priv,
 							  ptp_clock_info);
-	struct phy_device *phydev = shared->phydev;
+	struct phy_device *phydev;
 
 	mutex_lock(&shared->shared_lock);
+	phydev = shared->phydev;
 	lan8814_ptp_clock_set(phydev, ts->tv_sec, ts->tv_nsec);
 	mutex_unlock(&shared->shared_lock);
 
@@ -3739,9 +3743,10 @@ static int lan8814_ptpci_adjtime(struct ptp_clock_info *ptpci, s64 delta)
 {
 	struct lan8814_shared_priv *shared = container_of(ptpci, struct lan8814_shared_priv,
 							  ptp_clock_info);
-	struct phy_device *phydev = shared->phydev;
+	struct phy_device *phydev;
 
 	mutex_lock(&shared->shared_lock);
+	phydev = shared->phydev;
 	lan8814_ptp_clock_step(phydev, delta);
 	mutex_unlock(&shared->shared_lock);
 
@@ -3752,7 +3757,7 @@ static int lan8814_ptpci_adjfine(struct ptp_clock_info *ptpci, long scaled_ppm)
 {
 	struct lan8814_shared_priv *shared = container_of(ptpci, struct lan8814_shared_priv,
 							  ptp_clock_info);
-	struct phy_device *phydev = shared->phydev;
+	struct phy_device *phydev;
 	u16 kszphy_rate_adj_lo, kszphy_rate_adj_hi;
 	bool positive = true;
 	u32 kszphy_rate_adj;
@@ -3772,6 +3777,7 @@ static int lan8814_ptpci_adjfine(struct ptp_clock_info *ptpci, long scaled_ppm)
 		kszphy_rate_adj_hi |= PTP_CLOCK_RATE_ADJ_DIR_;
 
 	mutex_lock(&shared->shared_lock);
+	phydev = shared->phydev;
 	lanphy_write_page_reg(phydev, LAN8814_PAGE_COMMON_REGS, PTP_CLOCK_RATE_ADJ_HI,
 			      kszphy_rate_adj_hi);
 	lanphy_write_page_reg(phydev, LAN8814_PAGE_COMMON_REGS, PTP_CLOCK_RATE_ADJ_LO,
@@ -3875,13 +3881,14 @@ static int lan8814_ptp_perout(struct ptp_clock_info *ptpci,
 {
 	struct lan8814_shared_priv *shared = container_of(ptpci, struct lan8814_shared_priv,
 							  ptp_clock_info);
-	struct phy_device *phydev = shared->phydev;
+	struct phy_device *phydev;
 	struct timespec64 ts_on, ts_period;
 	s64 on_nsec, period_nsec;
 	int pulse_width;
 	int pin, event;
 
 	mutex_lock(&shared->shared_lock);
+	phydev = shared->phydev;
 	event = rq->perout.index;
 	pin = ptp_find_pin(shared->ptp_clock, PTP_PF_PEROUT, event);
 	if (pin < 0 || pin >= LAN8814_PTP_PEROUT_NUM) {
@@ -4047,7 +4054,7 @@ static int lan8814_ptp_extts(struct ptp_clock_info *ptpci,
 {
 	struct lan8814_shared_priv *shared = container_of(ptpci, struct lan8814_shared_priv,
 							  ptp_clock_info);
-	struct phy_device *phydev = shared->phydev;
+	struct phy_device *phydev;
 	int pin;
 
 	pin = ptp_find_pin(shared->ptp_clock, PTP_PF_EXTTS,
@@ -4056,6 +4063,7 @@ static int lan8814_ptp_extts(struct ptp_clock_info *ptpci,
 		return -EINVAL;
 
 	mutex_lock(&shared->shared_lock);
+	phydev = shared->phydev;
 	if (on)
 		lan8814_ptp_extts_on(phydev, pin, rq->extts.flags);
 	else
@@ -4569,11 +4577,6 @@ static int __lan8814_ptp_probe_once(struct phy_device *phydev, char *pin_name,
 	/* Initialise shared lock for clock*/
 	mutex_init(&shared->shared_lock);
 
-	shared->pin_config = devm_kmalloc_objs(&phydev->mdio.dev,
-					       *shared->pin_config, gpios);
-	if (!shared->pin_config)
-		return -ENOMEM;
-
 	for (int i = 0; i < gpios; i++) {
 		struct ptp_pin_desc *ptp_pin = &shared->pin_config[i];
 
@@ -4610,6 +4613,7 @@ static int __lan8814_ptp_probe_once(struct phy_device *phydev, char *pin_name,
 	if (IS_ERR(shared->ptp_clock)) {
 		phydev_err(phydev, "ptp_clock_register failed %pe\n",
 			   shared->ptp_clock);
+		shared->ptp_clock = NULL;
 		return -EINVAL;
 	}
 
@@ -4742,8 +4746,36 @@ static void lan8814_update_meas_time(struct phy_device *phydev)
 			       LAN8814_PD_CONTROLS_PD_MEAS_TIME_VAL);
 }
 
+static void lan8814_remove(struct phy_device *phydev)
+{
+	struct lan8814_shared_priv *shared;
+
+	/* LAN8832 skips package setup. */
+	if (!phydev->shared)
+		return;
+
+	shared = phy_package_get_priv(phydev);
+	phy_package_lock(phydev);
+	shared->ports &= ~BIT(phydev->mdio.addr);
+	if (!shared->ports) {
+		/* Unregister can call back into the clock operations. */
+		if (shared->ptp_clock)
+			ptp_clock_unregister(shared->ptp_clock);
+		shared->ptp_clock = NULL;
+		shared->phydev = NULL;
+	} else if (shared->phydev == phydev) {
+		/* All ports can access the common registers. */
+		mutex_lock(&shared->shared_lock);
+		shared->phydev = mdiobus_get_phy(phydev->mdio.bus,
+						 __ffs(shared->ports));
+		mutex_unlock(&shared->shared_lock);
+	}
+	phy_package_unlock(phydev);
+}
+
 static int lan8814_probe(struct phy_device *phydev)
 {
+	struct lan8814_shared_priv *shared;
 	const struct kszphy_type *type = phydev->drv->driver_data;
 	struct kszphy_priv *priv;
 	u16 addr;
@@ -4762,9 +4794,14 @@ static int lan8814_probe(struct phy_device *phydev)
 	/* Strap-in value for PHY address, below register read gives starting
 	 * phy address value
 	 */
-	addr = lanphy_read_page_reg(phydev, LAN8814_PAGE_COMMON_REGS, 0) & 0x1F;
-	devm_phy_package_join(&phydev->mdio.dev, phydev,
-			      addr, sizeof(struct lan8814_shared_priv));
+	err = lanphy_read_page_reg(phydev, LAN8814_PAGE_COMMON_REGS, 0);
+	if (err < 0)
+		return err;
+	addr = err & 0x1f;
+	err = devm_phy_package_join(&phydev->mdio.dev, phydev, addr,
+				    sizeof(*shared));
+	if (err)
+		return err;
 
 	/* There are lan8814 SKUs that don't support PTP. Make sure that for
 	 * those skus no PTP device is created. Here we check if the SKU
@@ -4778,15 +4815,19 @@ static int lan8814_probe(struct phy_device *phydev)
 	priv->is_ptp_available = err == LAN8814_REV_LAN8814 ||
 				 err == LAN8814_REV_LAN8818;
 
-	if (phy_package_probe_once(phydev)) {
+	shared = phy_package_get_priv(phydev);
+	phy_package_lock(phydev);
+	err = 0;
+	if (!shared->ports) {
 		err = lan8814_release_coma_mode(phydev);
-		if (err)
-			return err;
-
-		err = lan8814_ptp_probe_once(phydev);
-		if (err)
-			return err;
+		if (!err)
+			err = lan8814_ptp_probe_once(phydev);
 	}
+	if (!err)
+		shared->ports |= BIT(phydev->mdio.addr);
+	phy_package_unlock(phydev);
+	if (err)
+		return err;
 
 	lan8814_ptp_init(phydev);
 
@@ -6155,6 +6196,7 @@ static int lan8842_ptp_probe_once(struct phy_device *phydev)
 
 static int lan8842_probe(struct phy_device *phydev)
 {
+	struct lan8814_shared_priv *shared;
 	struct lan8842_priv *priv;
 	int addr;
 	int ret;
@@ -6210,11 +6252,15 @@ static int lan8842_probe(struct phy_device *phydev)
 	if (ret)
 		return ret;
 
-	if (phy_package_init_once(phydev)) {
+	shared = phy_package_get_priv(phydev);
+	phy_package_lock(phydev);
+	if (!shared->ports)
 		ret = lan8842_ptp_probe_once(phydev);
-		if (ret)
-			return ret;
-	}
+	if (!ret)
+		shared->ports |= BIT(phydev->mdio.addr);
+	phy_package_unlock(phydev);
+	if (ret)
+		return ret;
 
 	lan8814_ptp_init(phydev);
 
@@ -6952,6 +6998,7 @@ static struct phy_driver ksphy_driver[] = {
 	.config_init	= lan8814_config_init,
 	.driver_data	= &lan8814_type,
 	.probe		= lan8814_probe,
+	.remove		= lan8814_remove,
 	.soft_reset	= genphy_soft_reset,
 	.read_status	= ksz9031_read_status,
 	.get_sset_count	= kszphy_get_sset_count,
@@ -7003,6 +7050,7 @@ static struct phy_driver ksphy_driver[] = {
 	.flags		= PHY_POLL_CABLE_TEST,
 	.driver_data	= &lan8814_type,
 	.probe		= lan8842_probe,
+	.remove		= lan8814_remove,
 	.config_init	= lan8842_config_init,
 	.config_intr	= lan8842_config_intr,
 	.inband_caps	= lan8842_inband_caps,
