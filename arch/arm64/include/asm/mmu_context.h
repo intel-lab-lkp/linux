@@ -313,11 +313,22 @@ static inline bool arch_vma_access_permitted(struct vm_area_struct *vma,
 	return por_el0_allows_pkey(vma_pkey(vma), write, execute);
 }
 
+static inline void deactivate_ls64_accdata(struct task_struct *tsk)
+{
+	if (!IS_ENABLED(CONFIG_ARM64_LS64_ACCDATA))
+		return;
+
+	preempt_disable();
+	tsk->thread.sctlr_user &= ~SCTLR_EL1_EnAS0;
+	preempt_enable();
+}
+
 #define deactivate_mm deactivate_mm
 static inline void deactivate_mm(struct task_struct *tsk,
 			struct mm_struct *mm)
 {
 	gcs_free(tsk);
+	deactivate_ls64_accdata(tsk);
 }
 
 
