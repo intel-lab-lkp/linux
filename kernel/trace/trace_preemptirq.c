@@ -134,6 +134,13 @@ NOKPROBE_SYMBOL(trace_hardirqs_off);
 
 #ifdef CONFIG_TRACE_PREEMPT_TOGGLE
 
+bool trace_preempt_active(void)
+{
+	return __trace_preempt_enable_enabled() ||
+	       __trace_preempt_disable_enabled() ||
+	       tracer_preempt_active();
+}
+
 void trace_preempt_on(unsigned long a0, unsigned long a1)
 {
 	trace(preempt_enable, TP_ARGS(a0, a1));

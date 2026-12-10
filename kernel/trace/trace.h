@@ -2362,15 +2362,22 @@ static inline void do_allocate_snapshot(const char *name) { }
 static inline int register_snapshot_cmd(void) { return 0; }
 #endif /* CONFIG_TRACER_SNAPSHOT */
 
+#if defined(CONFIG_IRQSOFF_TRACER) || defined(CONFIG_PREEMPT_TRACER)
+extern int irqsoff_tracer_enabled;
+#endif
 #ifdef CONFIG_PREEMPT_TRACER
+static inline bool tracer_preempt_active(void)
+{
+	return READ_ONCE(irqsoff_tracer_enabled);
+}
 void tracer_preempt_on(unsigned long a0, unsigned long a1);
 void tracer_preempt_off(unsigned long a0, unsigned long a1);
 #else
+static inline bool tracer_preempt_active(void) { return false; }
 static inline void tracer_preempt_on(unsigned long a0, unsigned long a1) { }
 static inline void tracer_preempt_off(unsigned long a0, unsigned long a1) { }
 #endif
 #ifdef CONFIG_IRQSOFF_TRACER
-extern int irqsoff_tracer_enabled;
 static inline bool tracer_hardirqs_active(void)
 {
 	return READ_ONCE(irqsoff_tracer_enabled);
