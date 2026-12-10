@@ -14,6 +14,7 @@ struct tcx_entry {
 	struct mini_Qdisc __rcu *miniq;
 	struct bpf_mprog_bundle bundle;
 	u32 miniq_active;
+	u8 tx_extra_headroom;
 	struct rcu_head rcu;
 };
 

@@ -7,6 +7,28 @@
 
 #include <net/tcx.h>
 
+static void tcx_set_tx_extra_headroom(struct net_device *dev,
+				      struct bpf_mprog_entry *entry,
+				      struct bpf_mprog_entry *entry_new,
+				      bool ingress)
+{
+	struct tcx_entry *tcx = tcx_entry(entry);
+	unsigned int base = dev->tx_extra_headroom - tcx->tx_extra_headroom;
+	unsigned int headroom = 0;
+	struct bpf_mprog_fp *fp;
+	struct bpf_prog *prog;
+
+	if (ingress)
+		return;
+	if (entry_new)
+		bpf_mprog_foreach_prog(entry_new, fp, prog)
+			headroom += prog->aux->tx_extra_headroom;
+	headroom = min(DIV_ROUND_UP(headroom, 4),
+		       NETDEV_TX_EXTRA_HEADROOM_MAX / 4 - base);
+	tcx->tx_extra_headroom = headroom;
+	WRITE_ONCE(dev->tx_extra_headroom, base + headroom);
+}
+
 int tcx_prog_attach(const union bpf_attr *attr, struct bpf_prog *prog)
 {
 	bool created, ingress = attr->attach_type == BPF_TCX_INGRESS;
@@ -46,6 +68,7 @@ int tcx_prog_attach(const union bpf_attr *attr, struct bpf_prog *prog)
 			tcx_skeys_inc(ingress);
 		}
 		bpf_mprog_commit(entry);
+		tcx_set_tx_extra_headroom(dev, entry, entry_new, ingress);
 	} else if (created) {
 		tcx_entry_free(entry);
 	}
@@ -84,6 +107,7 @@ int tcx_prog_detach(const union bpf_attr *attr, struct bpf_prog *prog)
 		tcx_entry_sync();
 		tcx_skeys_dec(ingress);
 		bpf_mprog_commit(entry);
+		tcx_set_tx_extra_headroom(dev, entry, entry_new, ingress);
 		if (!entry_new)
 			tcx_entry_free(entry);
 	}
@@ -160,6 +184,7 @@ static int tcx_link_prog_attach(struct bpf_link *link, u32 flags, u32 id_or_fd,
 			tcx_skeys_inc(ingress);
 		}
 		bpf_mprog_commit(entry);
+		tcx_set_tx_extra_headroom(dev, entry, entry_new, ingress);
 	} else if (created) {
 		tcx_entry_free(entry);
 	}
@@ -191,6 +216,7 @@ static void tcx_link_release(struct bpf_link *link)
 		tcx_entry_sync();
 		tcx_skeys_dec(ingress);
 		bpf_mprog_commit(entry);
+		tcx_set_tx_extra_headroom(dev, entry, entry_new, ingress);
 		if (!entry_new)
 			tcx_entry_free(entry);
 		tcx->dev = NULL;
@@ -237,6 +263,7 @@ static int tcx_link_update(struct bpf_link *link, struct bpf_prog *nprog,
 		oprog = xchg(&link->prog, nprog);
 		bpf_prog_put(oprog);
 		bpf_mprog_commit(entry);
+		tcx_set_tx_extra_headroom(dev, entry, entry_new, ingress);
 	}
 out:
 	rtnl_unlock();

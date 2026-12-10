@@ -469,6 +469,32 @@ allocation uses the new value. Together with ``tx_extra_headroom``, this
 part is at most 512 bytes. Native XDP on veth still copies locally
 generated packets, because their head is not a page fragment.
 
+The kernel sets ``tx_extra_headroom`` of a device to the sum of these
+values, each rounded up to a multiple of 4 bytes:
+
+* the headroom that each program at tcx egress of the device declares,
+  added up
+
+The headroom of the tcx programs is limited so that the sum stays at
+most 512 bytes.
+
+AF_XDP and AF_PACKET with ``PACKET_QDISC_BYPASS`` skip TC egress, so their
+packets do not use the headroom of the tcx programs.
+
+A program at tcx egress declares its headroom with a BTF decl tag on its
+main function. The value is a decimal number of bytes:
+
+.. code-block:: c
+
+  SEC("tcx/egress")
+  __attribute__((btf_decl_tag("tx_extra_headroom:64")))
+  int prog(struct __sk_buff *skb)
+
+The tag of the attached program covers the whole tail call chain. Tags on
+tail call targets, freplace programs and programs at tcx ingress are
+ignored. Loading a program whose tag is above 512 or does not parse fails
+with ``-EINVAL``. Loading a program with two tags fails with ``-EEXIST``.
+
 NETDEV_INTERNAL symbol namespace
 ================================
 
