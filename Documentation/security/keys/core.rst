@@ -502,6 +502,10 @@ The keyctl syscall functions are:
      The payload is of length plen, and may be absent or empty as for
      add_key().
 
+     Updating an unexpired user or logon key through this operation or
+     add_key() retains its finite expiry, while updating after expiry restores
+     the key without an expiry.
+
 
   *  Revoke a key::
 
