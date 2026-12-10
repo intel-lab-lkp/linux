@@ -8,6 +8,7 @@
 
 /dts-v1/;
 
+#include <dt-bindings/leds/common.h>
 #include <dt-bindings/net/ti-dp83867.h>
 #include <dt-bindings/phy/phy.h>
 #include "k3-j722s.dtsi"
@@ -233,6 +234,19 @@
 		mux-gpios = <&exp1 7 GPIO_ACTIVE_HIGH>;
 		idle-state = <0>;
 	};
+
+	leds {
+		compatible = "gpio-leds";
+		pinctrl-0 = <&led_pins_default>;
+		pinctrl-names = "default";
+
+		led-0 {
+			gpios = <&main_gpio1 49 GPIO_ACTIVE_HIGH>;
+			color = <LED_COLOR_ID_RED>;
+			function = LED_FUNCTION_HEARTBEAT;
+			linux,default-trigger = "heartbeat";
+		};
+	};
 };
 
 &cpsw_mac_syscon {
@@ -300,6 +314,12 @@
 			J722S_IOPAD(0x0240, PIN_INPUT, 0) /* (B24) MMC1_SDCD */
 		>;
 		bootph-all;
+	};
+
+	led_pins_default: led-default-pins {
+		pinctrl-single,pins = <
+			J722S_IOPAD(0x0244, PIN_OUTPUT, 7) /* (A24) MMC1_SDWP.GPIO1_49 */
+		>;
 	};
 
 	mdio_pins_default: mdio-default-pins {
