@@ -501,6 +501,7 @@ bcm2835_init_power_domain(struct bcm2835_power *power,
 {
 	struct device *dev = power->dev;
 	struct bcm2835_power_domain *dom = &power->domains[pd_xlate_index];
+	int ret;
 
 	dom->clk = devm_clk_get_optional(dev->parent, name);
 	if (IS_ERR(dom->clk))
@@ -516,7 +517,9 @@ bcm2835_init_power_domain(struct bcm2835_power *power,
 	dom->power = power;
 
 	/* XXX: on/off at boot? */
-	pm_genpd_init(&dom->base, NULL, true);
+	ret = pm_genpd_init(&dom->base, NULL, true);
+	if (ret)
+		return ret;
 
 	power->pd_xlate.domains[pd_xlate_index] = &dom->base;
 
@@ -601,6 +604,21 @@ static const char *const power_domain_names[] = {
 	[BCM2835_POWER_DOMAIN_CCP2TX] = "ccp2tx",
 	[BCM2835_POWER_DOMAIN_HDMI] = "hdmi",
 };
+
+static void bcm2835_power_remove_domains(struct bcm2835_power *power)
+{
+	int i;
+
+	for (i = power->pd_xlate.num_domains - 1; i >= 0; i--)
+		if (power->pd_xlate.domains[i])
+			pm_genpd_remove(power->pd_xlate.domains[i]);
+}
+
+static void bcm2835_power_remove(struct platform_device *pdev)
+{
+	of_genpd_del_provider(pdev->dev.parent->of_node);
+	bcm2835_power_remove_domains(platform_get_drvdata(pdev));
+}
 
 static int bcm2835_power_probe(struct platform_device *pdev)
 {
@@ -687,17 +705,13 @@ static int bcm2835_power_probe(struct platform_device *pdev)
 	return 0;
 
 fail:
-	for (i = 0; i < ARRAY_SIZE(power_domain_names); i++) {
-		struct generic_pm_domain *dom = &power->domains[i].base;
-
-		if (dom->name)
-			pm_genpd_remove(dom);
-	}
+	bcm2835_power_remove_domains(power);
 	return ret;
 }
 
 static struct platform_driver bcm2835_power_driver = {
 	.probe		= bcm2835_power_probe,
+	.remove		= bcm2835_power_remove,
 	.driver = {
 		.name =	"bcm2835-power",
 	},
