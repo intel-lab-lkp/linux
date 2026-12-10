@@ -8,10 +8,12 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <sched.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
@@ -21,6 +23,9 @@
 
 /* enough for a read with a small buffer to need many calls */
 #define NR_FILES	600
+
+/* where tmpfs, procfs and sysfs park a directory read to its end */
+#define END_POS		((off_t)INT_MAX)
 
 struct listing {
 	int nr;
@@ -173,6 +178,63 @@ TEST_F(readdir_eof, tell_at_the_end)
 	EXPECT_EQ(self->again.nr, self->first.nr);
 }
 
+TEST_F(readdir_eof, end_position)
+{
+	ASSERT_EQ(LIST(self->dfd, &self->first), 0);
+	ASSERT_EQ(self->first.nr, NR_FILES + 2);
+
+	/* the last entry and telldir() say where the end is */
+	EXPECT_EQ(self->first.offs[self->first.nr - 1], END_POS);
+	EXPECT_EQ(lseek(self->dfd, 0, SEEK_CUR), END_POS);
+}
+
+TEST_F(readdir_eof, seek_to_the_end)
+{
+	ASSERT_EQ(LIST(self->dfd, &self->first), 0);
+
+	/* seekdir() to the end from the start */
+	ASSERT_EQ(lseek(self->dfd, 0, SEEK_SET), 0);
+	ASSERT_EQ(lseek(self->dfd, END_POS, SEEK_SET), END_POS);
+	EXPECT_EQ(GETDENTS(self->dfd), 0);
+	EXPECT_EQ(GETDENTS(self->dfd), 0);
+	EXPECT_EQ(lseek(self->dfd, 0, SEEK_CUR), END_POS);
+
+	ASSERT_EQ(lseek(self->dfd, 0, SEEK_SET), 0);
+	ASSERT_EQ(LIST(self->dfd, &self->again), 0);
+	EXPECT_EQ(self->again.nr, NR_FILES + 2);
+}
+
+TEST_F(readdir_eof, dir_stream)
+{
+	struct dirent *d;
+	long end;
+	DIR *dir;
+	int fd, nr = 0;
+
+	fd = dup(self->dfd);
+	ASSERT_GE(fd, 0);
+	dir = fdopendir(fd);
+	ASSERT_TRUE(dir != NULL);
+
+	errno = 0;
+	while (readdir(dir))
+		nr++;
+	ASSERT_EQ(errno, 0);
+	ASSERT_EQ(nr, NR_FILES + 2);
+	end = telldir(dir);
+
+	/* seekdir() to what telldir() said at the end, after a rewind */
+	rewinddir(dir);
+	ASSERT_TRUE(readdir(dir) != NULL);
+	seekdir(dir, end);
+	errno = 0;
+	d = readdir(dir);
+	EXPECT_TRUE(d == NULL);
+	EXPECT_EQ(errno, 0);
+	EXPECT_EQ(lseek(fd, 0, SEEK_CUR), END_POS);
+	closedir(dir);
+}
+
 TEST_F(readdir_eof, shared_with_a_dup)
 {
 	int fd;
@@ -205,6 +267,111 @@ TEST_F(readdir_eof, removed_directory)
 	ASSERT_EQ(unlinkat(self->dfd, "sub", AT_REMOVEDIR), 0);
 	EXPECT_EQ(GETDENTS(fd), -1);
 	EXPECT_EQ(errno, ENOENT);
+	close(fd);
+}
+
+/* Read @fd to its end. Returns the number of entries, looks for @name. */
+static long read_to_end(int fd, char *buf, size_t bufsz, off_t *last,
+			const char *name, bool *found)
+{
+	struct dirent64 *d;
+	long ret, pos, nr = 0;
+
+	for (;;) {
+		ret = syscall(__NR_getdents64, fd, buf, bufsz);
+		if (ret < 0)
+			return ret;
+		if (!ret)
+			return nr;
+		for (pos = 0; pos < ret; pos += d->d_reclen) {
+			d = (struct dirent64 *)(buf + pos);
+			if (name && !strcmp(d->d_name, name))
+				*found = true;
+			*last = d->d_off;
+			nr++;
+		}
+	}
+}
+
+/* directories that had no end position of their own */
+FIXTURE(readdir_eof_pseudo) {
+	int dfd;
+	char buf[32768];
+};
+
+FIXTURE_VARIANT(readdir_eof_pseudo) {
+	const char *path;
+};
+
+/* procfs, a generic directory */
+FIXTURE_VARIANT_ADD(readdir_eof_pseudo, proc_net) {
+	.path = "/proc/self/net",
+};
+
+/* procfs, its entries and then the pids */
+FIXTURE_VARIANT_ADD(readdir_eof_pseudo, proc) {
+	.path = "/proc",
+};
+
+/* kernfs */
+FIXTURE_VARIANT_ADD(readdir_eof_pseudo, sysfs) {
+	.path = "/sys/kernel",
+};
+
+FIXTURE_SETUP(readdir_eof_pseudo)
+{
+	self->dfd = open(variant->path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (self->dfd < 0)
+		SKIP(return, "%s: %s", variant->path, strerror(errno));
+}
+
+FIXTURE_TEARDOWN(readdir_eof_pseudo)
+{
+	if (self->dfd >= 0)
+		close(self->dfd);
+}
+
+TEST_F(readdir_eof_pseudo, end_position)
+{
+	off_t last = 0;
+
+	ASSERT_GT(read_to_end(self->dfd, self->buf, sizeof(self->buf), &last,
+			      NULL, NULL), 2);
+	EXPECT_EQ(last, END_POS);
+	EXPECT_EQ(lseek(self->dfd, 0, SEEK_CUR), END_POS);
+}
+
+TEST_F(readdir_eof_pseudo, seek_to_the_end)
+{
+	off_t last = 0;
+
+	ASSERT_EQ(lseek(self->dfd, END_POS, SEEK_SET), END_POS);
+	EXPECT_EQ(read_to_end(self->dfd, self->buf, sizeof(self->buf), &last,
+			      NULL, NULL), 0);
+	EXPECT_EQ(lseek(self->dfd, 0, SEEK_CUR), END_POS);
+
+	ASSERT_EQ(lseek(self->dfd, 0, SEEK_SET), 0);
+	EXPECT_GT(read_to_end(self->dfd, self->buf, sizeof(self->buf), &last,
+			      NULL, NULL), 2);
+}
+
+/* /proc lists its pids from 256 on, after its own entries */
+TEST(proc_pids_behind_the_entries)
+{
+	char buf[32768], pid[16];
+	bool found = false;
+	off_t last = 0;
+	int fd;
+
+	fd = open("/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (fd < 0)
+		SKIP(return, "/proc: %s", strerror(errno));
+	snprintf(pid, sizeof(pid), "%d", getpid());
+
+	/* a position between the two still gets the pids */
+	ASSERT_EQ(lseek(fd, 255, SEEK_SET), 255);
+	EXPECT_GT(read_to_end(fd, buf, sizeof(buf), &last, pid, &found), 0);
+	EXPECT_TRUE(found);
 	close(fd);
 }
 
