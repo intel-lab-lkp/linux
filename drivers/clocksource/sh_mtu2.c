@@ -462,14 +462,16 @@ static int sh_mtu2_probe(struct platform_device *pdev)
 	}
 
 	mtu = kzalloc_obj(*mtu);
-	if (mtu == NULL)
-		return -ENOMEM;
+	if (!mtu) {
+		ret = -ENOMEM;
+		goto err_pm_disable;
+	}
 
 	ret = sh_mtu2_setup(mtu, pdev);
 	if (ret) {
 		kfree(mtu);
 		pm_runtime_idle(&pdev->dev);
-		return ret;
+		goto err_pm_disable;
 	}
 	if (is_sh_early_platform_device(pdev))
 		return 0;
@@ -481,6 +483,11 @@ static int sh_mtu2_probe(struct platform_device *pdev)
 		pm_runtime_idle(&pdev->dev);
 
 	return 0;
+
+err_pm_disable:
+	if (!is_sh_early_platform_device(pdev))
+		pm_runtime_disable(&pdev->dev);
+	return ret;
 }
 
 static const struct platform_device_id sh_mtu2_id_table[] = {
