@@ -4,7 +4,6 @@
 #include <linux/extable.h>
 #include <linux/kprobes.h>
 #include <linux/mmu_context.h>
-#include <linux/perf_event.h>
 
 int fixup_exception(struct pt_regs *regs)
 {
@@ -231,8 +230,6 @@ asmlinkage void do_page_fault(struct pt_regs *regs)
 
 	if (user_mode(regs))
 		flags |= FAULT_FLAG_USER;
-
-	perf_sw_event(PERF_COUNT_SW_PAGE_FAULTS, 1, regs, addr);
 
 	if (is_write(regs))
 		flags |= FAULT_FLAG_WRITE;

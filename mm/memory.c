@@ -6825,9 +6825,7 @@ fallback:
  * @ret: the fault retcode.
  *
  * This will take care of most of the page fault accounting.  Meanwhile, it
- * will also include the PERF_COUNT_SW_PAGE_FAULTS_[MAJ|MIN] perf counter
- * updates.  However, note that the handling of PERF_COUNT_SW_PAGE_FAULTS should
- * still be in per-arch page fault handlers at the entry of page fault.
+ * will also include the PERF_COUNT_SW_PAGE_FAULTS* perf counter updates.
  */
 static inline void mm_account_fault(struct mm_struct *mm, struct pt_regs *regs,
 				    unsigned long address, unsigned int flags,
@@ -6875,6 +6873,8 @@ static inline void mm_account_fault(struct mm_struct *mm, struct pt_regs *regs,
 	 */
 	if (!regs)
 		return;
+
+	perf_sw_event(PERF_COUNT_SW_PAGE_FAULTS, 1, regs, address);
 
 	if (major)
 		perf_sw_event(PERF_COUNT_SW_PAGE_FAULTS_MAJ, 1, regs, address);

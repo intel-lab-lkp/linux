@@ -10,7 +10,6 @@
 #include <linux/mm.h>
 #include <linux/kernel.h>
 #include <linux/interrupt.h>
-#include <linux/perf_event.h>
 #include <linux/signal.h>
 #include <linux/uaccess.h>
 #include <linux/kprobes.h>
@@ -337,8 +336,6 @@ void handle_page_fault(struct pt_regs *regs)
 
 		die_kernel_fault("access to user memory without uaccess routines", addr, regs);
 	}
-
-	perf_sw_event(PERF_COUNT_SW_PAGE_FAULTS, 1, regs, addr);
 
 	if (cause == EXC_STORE_PAGE_FAULT)
 		flags |= FAULT_FLAG_WRITE;

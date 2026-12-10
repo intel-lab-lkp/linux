@@ -18,7 +18,6 @@
 #include <linux/mm.h>
 #include <linux/extable.h>
 #include <linux/init.h>
-#include <linux/perf_event.h>
 #include <linux/interrupt.h>
 #include <linux/kprobes.h>
 #include <linux/kdebug.h>
@@ -318,8 +317,6 @@ asmlinkage void __kprobes do_sparc64_fault(struct pt_regs *regs)
 	 */
 	if (faulthandler_disabled() || !mm)
 		goto intr_or_no_mm;
-
-	perf_sw_event(PERF_COUNT_SW_PAGE_FAULTS, 1, regs, address);
 
 	if (!mmap_read_trylock(mm)) {
 		if ((regs->tstate & TSTATE_PRIV) &&

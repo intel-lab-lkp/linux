@@ -11,7 +11,6 @@
 #include <linux/ptrace.h>
 #include <linux/uaccess.h>
 #include <linux/kdebug.h>
-#include <linux/perf_event.h>
 #include <linux/mm_types.h>
 #include <asm/entry.h>
 #include <asm/mmu.h>
@@ -112,7 +111,6 @@ void do_page_fault(unsigned long address, struct pt_regs *regs)
 	if (write)
 		flags |= FAULT_FLAG_WRITE;
 
-	perf_sw_event(PERF_COUNT_SW_PAGE_FAULTS, 1, regs, address);
 retry:
 	vma = lock_mm_and_find_vma(mm, address, regs);
 	if (!vma)

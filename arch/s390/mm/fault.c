@@ -12,7 +12,6 @@
 #include <linux/kernel_stat.h>
 #include <linux/mmu_context.h>
 #include <linux/cpufeature.h>
-#include <linux/perf_event.h>
 #include <linux/signal.h>
 #include <linux/sched.h>
 #include <linux/sched/debug.h>
@@ -284,7 +283,6 @@ static void do_exception(struct pt_regs *regs, int access)
 	is_write = fault_is_write(regs);
 	if (is_kernel_fault(regs) || faulthandler_disabled() || !mm)
 		return handle_fault_error_nolock(regs, 0);
-	perf_sw_event(PERF_COUNT_SW_PAGE_FAULTS, 1, regs, address);
 	flags = FAULT_FLAG_DEFAULT;
 	if (user_mode(regs))
 		flags |= FAULT_FLAG_USER;
