@@ -611,6 +611,7 @@ static int nix_bp_disable(struct rvu *rvu,
 	struct nix_bp *bp;
 	u16 chan_v;
 	u64 cfg;
+	int i;
 
 	pf = rvu_get_pf(rvu->pdev, pcifunc);
 	type = is_lbk_vf(rvu, pcifunc) ? NIX_INTF_TYPE_LBK : NIX_INTF_TYPE_CGX;
@@ -630,7 +631,8 @@ static int nix_bp_disable(struct rvu *rvu,
 
 	bp = &nix_hw->bp;
 	chan_base = pfvf->rx_chan_base + req->chan_base;
-	for (chan = chan_base; chan < (chan_base + req->chan_cnt); chan++) {
+	for (i = 0; i < req->chan_cnt; i++) {
+		chan = chan_base + i;
 		chan_v = nix_get_channel(chan, cpt_link);
 		cfg = rvu_read64(rvu, blkaddr, NIX_AF_RX_CHANX_CFG(chan_v));
 		rvu_write64(rvu, blkaddr, NIX_AF_RX_CHANX_CFG(chan_v),
@@ -759,6 +761,7 @@ static int nix_bp_enable(struct rvu *rvu,
 	u16 chan_v;
 	u64 cfg;
 	int err;
+	int i;
 
 	pf = rvu_get_pf(rvu->pdev, pcifunc);
 	type = is_lbk_vf(rvu, pcifunc) ? NIX_INTF_TYPE_LBK : NIX_INTF_TYPE_CGX;
@@ -782,7 +785,8 @@ static int nix_bp_enable(struct rvu *rvu,
 	chan_base = pfvf->rx_chan_base + req->chan_base;
 	bpid = bpid_base;
 
-	for (chan = chan_base; chan < (chan_base + req->chan_cnt); chan++) {
+	for (i = 0; i < req->chan_cnt; i++) {
+		chan = chan_base + i;
 		if (bpid < 0) {
 			dev_warn(rvu->dev, "Fail to enable backpressure\n");
 			return -EINVAL;
