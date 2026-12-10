@@ -622,8 +622,21 @@ static int f2fs_unlink(struct inode *dir, struct dentry *dentry)
 	if (IS_ENABLED(CONFIG_UNICODE) && IS_CASEFOLDED(dir))
 		d_invalidate(dentry);
 
-	if (IS_DIRSYNC(dir))
-		f2fs_sync_fs(sbi->sb, 1);
+	if (IS_DIRSYNC(dir)) {
+		int ret = f2fs_sync_fs(sbi->sb, 1);
+
+		/*
+		 * The entry is already gone, so ->unlink() must not fail: on
+		 * error vfs_unlink() skips dont_mount(), detach_mounts(),
+		 * fsnotify_link_count() and d_delete(), leaving a dentry in the
+		 * cache that no longer matches the directory.  Report the failed
+		 * sync instead of returning an error.
+		 */
+		if (ret)
+			f2fs_err_ratelimited(sbi,
+					     "%s: failed to sync after unlink (ino=%llx, err=%d)",
+					     __func__, dir->i_ino, ret);
+	}
 
 	goto out;
 corrupted:
