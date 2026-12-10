@@ -115,6 +115,10 @@ static ssize_t multi_intensity_show(struct device *dev,
 	int len = 0;
 	int i;
 
+	guard(mutex)(&led_cdev->led_access);
+
+	led_update_brightness(led_cdev);
+
 	for (i = 0; i < mcled_cdev->num_colors; i++)
 		len += sysfs_emit_at(buf, len, "%u ", mcled_cdev->subled_info[i].intensity);
 
