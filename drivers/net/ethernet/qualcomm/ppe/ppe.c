@@ -20,11 +20,14 @@
 
 #define IPQ9574_PPE_CLK_RATE	353000000
 #define IPQ5424_PPE_CLK_RATE	375000000
+#define IPQ5332_PPE_CLK_RATE	200000000
 
 /* 6 physical ports, 1 EDMA FIFO and 1 EIP FIFO. */
 #define IPQ9574_PPE_PORT_MAX		8
 /* 3 physical ports and 1 EDMA FIFO. */
 #define IPQ5424_PPE_PORT_MAX		4
+/* 2 physical ports and 1 EDMA FIFO. */
+#define IPQ5332_PPE_PORT_MAX		3
 
 /**
  * struct ppe_of_data - PPE private data of IPQ SoC
@@ -113,6 +116,29 @@ static const struct icc_bulk_data ipq5424_ppe_icc_data[] = {
 	},
 };
 
+static const struct icc_bulk_data ipq5332_ppe_icc_data[] = {
+	{
+		.name = "ppe",
+		.avg_bw = 0,
+		.peak_bw = 0,
+	},
+	{
+		.name = "ppe_cfg",
+		.avg_bw = 0,
+		.peak_bw = 0,
+	},
+	{
+		.name = "qos_gen",
+		.avg_bw = 6000,
+		.peak_bw = 6000,
+	},
+	{
+		.name = "timeout_ref",
+		.avg_bw = 6000,
+		.peak_bw = 6000,
+	},
+};
+
 static const struct regmap_range ppe_readable_ranges[] = {
 	regmap_reg_range(0x0, 0x1ff),		/* Global */
 	regmap_reg_range(0x400, 0x5ff),		/* LPI CSR */
@@ -187,6 +213,36 @@ static const struct regmap_config regmap_config_ipq5424 = {
 	.max_register = 0xbef800,
 };
 
+/* For IPQ5332, there are only two Ethernet ports, the register space of
+ * GMAC/XGMAC 2-5 is unavailable.
+ */
+static const struct regmap_range ppe_reserved_ranges_ipq5332[] = {
+	regmap_reg_range(0x1400, 0x15ff),	/* GMAC2 */
+	regmap_reg_range(0x1600, 0x17ff),	/* GMAC3 */
+	regmap_reg_range(0x1800, 0x19ff),	/* GMAC4 */
+	regmap_reg_range(0x1a00, 0x1bff),	/* GMAC5 */
+	regmap_reg_range(0x508000, 0x50bfff),	/* XGMAC2 */
+	regmap_reg_range(0x50c000, 0x50ffff),	/* XGMAC3 */
+	regmap_reg_range(0x510000, 0x513fff),	/* XGMAC4 */
+	regmap_reg_range(0x514000, 0x517fff),	/* XGMAC5 */
+};
+
+static const struct regmap_access_table ppe_reg_table_ipq5332 = {
+	.yes_ranges = ppe_readable_ranges,
+	.n_yes_ranges = ARRAY_SIZE(ppe_readable_ranges),
+	.no_ranges = ppe_reserved_ranges_ipq5332,
+	.n_no_ranges = ARRAY_SIZE(ppe_reserved_ranges_ipq5332),
+};
+
+static const struct regmap_config regmap_config_ipq5332 = {
+	.reg_bits = 32,
+	.reg_stride = 4,
+	.val_bits = 32,
+	.rd_table = &ppe_reg_table_ipq5332,
+	.wr_table = &ppe_reg_table_ipq5332,
+	.max_register = 0xbef800,
+};
+
 static int ppe_clock_init_and_reset(struct ppe_device *ppe_dev,
 				    const struct ppe_of_data *data)
 {
@@ -219,9 +275,9 @@ static int ppe_clock_init_and_reset(struct ppe_device *ppe_dev,
 	if (ret)
 		return ret;
 
-	/* The PPE clocks have a common parent clock. Setting the clock
-	 * rate of "ppe" ensures the clock rate of all PPE clocks is
-	 * configured to the same rate.
+	/* The NSSCC PPE clocks (ppe, apb, ipe and btq) share a parent.
+	 * Setting the "ppe" rate also sets the rate of the other NSSCC
+	 * PPE clocks. The optional GCC sleep clock has a separate parent.
 	 */
 	clk = devm_clk_get(dev, "ppe");
 	if (IS_ERR(clk))
@@ -321,9 +377,19 @@ static const struct ppe_of_data ipq5424_data = {
 	.num_icc_paths = ARRAY_SIZE(ipq5424_ppe_icc_data),
 };
 
+static const struct ppe_of_data ipq5332_data = {
+	.type = IPQ5332_PPE,
+	.ppe_rate = IPQ5332_PPE_CLK_RATE,
+	.num_ports = IPQ5332_PPE_PORT_MAX,
+	.regmap_config = &regmap_config_ipq5332,
+	.icc_paths = ipq5332_ppe_icc_data,
+	.num_icc_paths = ARRAY_SIZE(ipq5332_ppe_icc_data),
+};
+
 static const struct of_device_id qcom_ppe_of_match[] = {
 	{ .compatible = "qcom,ipq9574-ppe", .data = &ipq9574_data },
 	{ .compatible = "qcom,ipq5424-ppe", .data = &ipq5424_data },
+	{ .compatible = "qcom,ipq5332-ppe", .data = &ipq5332_data },
 	{}
 };
 MODULE_DEVICE_TABLE(of, qcom_ppe_of_match);

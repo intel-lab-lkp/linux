@@ -17,6 +17,7 @@ struct dentry;
  * enum ppe_type - PPE device type.
  * @IPQ9574_PPE: PPE device of IPQ9574.
  * @IPQ5424_PPE: PPE device of IPQ5424.
+ * @IPQ5332_PPE: PPE device of IPQ5332.
  *
  * PPE type is used to identify the PPE device of the different
  * IPQ platform.
@@ -24,6 +25,7 @@ struct dentry;
 enum ppe_type {
 	IPQ9574_PPE,
 	IPQ5424_PPE,
+	IPQ5332_PPE,
 };
 
 /**
