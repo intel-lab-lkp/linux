@@ -537,6 +537,9 @@ EXPORT_SYMBOL_GPL(qcom_add_ssr_subdev);
  */
 void qcom_remove_ssr_subdev(struct rproc *rproc, struct qcom_rproc_ssr *ssr)
 {
+	if (!ssr->info)
+		return;
+
 	rproc_remove_subdev(rproc, &ssr->subdev);
 	ssr->info = NULL;
 }
