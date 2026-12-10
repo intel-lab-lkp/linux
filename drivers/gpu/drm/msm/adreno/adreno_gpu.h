@@ -292,11 +292,12 @@ static inline uint8_t adreno_patchid(const struct adreno_gpu *gpu)
 	return gpu->chip_id & 0xff;
 }
 
-static inline bool adreno_is_revn(const struct adreno_gpu *gpu, uint32_t revn)
+static inline bool adreno_is_chip_id(const struct adreno_gpu *gpu,
+				     uint32_t chip_id)
 {
 	if (WARN_ON_ONCE(!gpu->info))
 		return false;
-	return gpu->info->revn == revn;
+	return gpu->chip_id == chip_id;
 }
 
 static inline bool adreno_has_gmu_wrapper(const struct adreno_gpu *gpu)
@@ -320,39 +321,43 @@ static inline bool adreno_is_a20x(const struct adreno_gpu *gpu)
 
 static inline bool adreno_is_a225(const struct adreno_gpu *gpu)
 {
-	return adreno_is_revn(gpu, 225);
+	return adreno_is_chip_id(gpu, 0x02020506);
 }
 
 static inline bool adreno_is_a305(const struct adreno_gpu *gpu)
 {
-	return adreno_is_revn(gpu, 305);
+	return adreno_is_chip_id(gpu, 0x03000520);
 }
 
 static inline bool adreno_is_a305b(const struct adreno_gpu *gpu)
 {
-	return gpu->info->chip_ids[0] == 0x03000512;
+	return adreno_is_chip_id(gpu, 0x03000512);
 }
 
 static inline bool adreno_is_a306(const struct adreno_gpu *gpu)
 {
 	/* yes, 307, because a305c is 306 */
-	return adreno_is_revn(gpu, 307);
+	return adreno_is_chip_id(gpu, 0x03000600);
 }
 
 static inline bool adreno_is_a306a(const struct adreno_gpu *gpu)
 {
 	/* a306a (marketing name is a308) */
-	return adreno_is_revn(gpu, 308);
+	return adreno_is_chip_id(gpu, 0x03000620);
 }
 
 static inline bool adreno_is_a320(const struct adreno_gpu *gpu)
 {
-	return adreno_is_revn(gpu, 320);
+	return adreno_is_chip_id(gpu, 0x03020000) ||
+	       adreno_is_chip_id(gpu, 0x03020001) ||
+	       adreno_is_chip_id(gpu, 0x03020002);
 }
 
 static inline bool adreno_is_a330(const struct adreno_gpu *gpu)
 {
-	return adreno_is_revn(gpu, 330);
+	return adreno_is_chip_id(gpu, 0x03030000) ||
+	       adreno_is_chip_id(gpu, 0x03030001) ||
+	       adreno_is_chip_id(gpu, 0x03030002);
 }
 
 static inline bool adreno_is_a330v2(const struct adreno_gpu *gpu)
@@ -362,67 +367,73 @@ static inline bool adreno_is_a330v2(const struct adreno_gpu *gpu)
 
 static inline int adreno_is_a405(const struct adreno_gpu *gpu)
 {
-	return adreno_is_revn(gpu, 405);
+	return adreno_is_chip_id(gpu, 0x04000500);
 }
 
 static inline int adreno_is_a420(const struct adreno_gpu *gpu)
 {
-	return adreno_is_revn(gpu, 420);
+	return adreno_is_chip_id(gpu, 0x04020000);
 }
 
 static inline int adreno_is_a430(const struct adreno_gpu *gpu)
 {
-	return adreno_is_revn(gpu, 430);
+	return adreno_is_chip_id(gpu, 0x04030002);
 }
 
 static inline int adreno_is_a505(const struct adreno_gpu *gpu)
 {
-	return adreno_is_revn(gpu, 505);
+	return adreno_is_chip_id(gpu, 0x05000500);
 }
 
 static inline int adreno_is_a506(const struct adreno_gpu *gpu)
 {
-	return adreno_is_revn(gpu, 506);
+	return adreno_is_chip_id(gpu, 0x05000600);
 }
 
 static inline int adreno_is_a508(const struct adreno_gpu *gpu)
 {
-	return adreno_is_revn(gpu, 508);
+	return adreno_is_chip_id(gpu, 0x05000800);
 }
 
 static inline int adreno_is_a509(const struct adreno_gpu *gpu)
 {
-	return adreno_is_revn(gpu, 509);
+	return adreno_is_chip_id(gpu, 0x05000900);
 }
 
 static inline int adreno_is_a510(const struct adreno_gpu *gpu)
 {
-	return adreno_is_revn(gpu, 510);
+	return adreno_is_chip_id(gpu, 0x05010000);
 }
 
 static inline int adreno_is_a512(const struct adreno_gpu *gpu)
 {
-	return adreno_is_revn(gpu, 512);
+	return adreno_is_chip_id(gpu, 0x05010200);
 }
 
 static inline int adreno_is_a530(const struct adreno_gpu *gpu)
 {
-	return adreno_is_revn(gpu, 530);
+	return adreno_is_chip_id(gpu, 0x05030002) ||
+	       adreno_is_chip_id(gpu, 0x05030004);
 }
 
 static inline int adreno_is_a540(const struct adreno_gpu *gpu)
 {
-	return adreno_is_revn(gpu, 540);
+	return adreno_is_chip_id(gpu, 0x05040001);
 }
 
 static inline int adreno_is_a610(const struct adreno_gpu *gpu)
 {
-	return adreno_is_revn(gpu, 610);
+	return adreno_is_chip_id(gpu, 0x06010000);
 }
 
 static inline int adreno_is_a612(const struct adreno_gpu *gpu)
 {
-	return gpu->info->chip_ids[0] == 0x06010200;
+	return adreno_is_chip_id(gpu, 0x06010200);
+}
+
+static inline int adreno_is_a615(const struct adreno_gpu *gpu)
+{
+	return adreno_is_chip_id(gpu, 0x06010500);
 }
 
 static inline bool adreno_has_rgmu(const struct adreno_gpu *gpu)
@@ -432,12 +443,13 @@ static inline bool adreno_has_rgmu(const struct adreno_gpu *gpu)
 
 static inline int adreno_is_a618(const struct adreno_gpu *gpu)
 {
-	return adreno_is_revn(gpu, 618);
+	return adreno_is_chip_id(gpu, 0x06010800);
 }
 
 static inline int adreno_is_a619(const struct adreno_gpu *gpu)
 {
-	return adreno_is_revn(gpu, 619);
+	return adreno_is_chip_id(gpu, 0x06010900) ||
+	       adreno_is_chip_id(gpu, 0x06010901);
 }
 
 static inline int adreno_is_a619_holi(const struct adreno_gpu *gpu)
@@ -447,57 +459,58 @@ static inline int adreno_is_a619_holi(const struct adreno_gpu *gpu)
 
 static inline int adreno_is_a621(const struct adreno_gpu *gpu)
 {
-	return gpu->info->chip_ids[0] == 0x06020100;
+	return adreno_is_chip_id(gpu, 0x06020100);
 }
 
 static inline int adreno_is_a623(const struct adreno_gpu *gpu)
 {
-	return gpu->info->chip_ids[0] == 0x06020300;
+	return adreno_is_chip_id(gpu, 0x06020300);
 }
 
 static inline int adreno_is_a630(const struct adreno_gpu *gpu)
 {
-	return adreno_is_revn(gpu, 630);
+	return adreno_is_chip_id(gpu, 0x06030001) ||
+	       adreno_is_chip_id(gpu, 0x06030002);
 }
 
 static inline int adreno_is_a640(const struct adreno_gpu *gpu)
 {
-	return adreno_is_revn(gpu, 640);
+	return adreno_is_chip_id(gpu, 0x06040001);
 }
 
 static inline int adreno_is_a650(const struct adreno_gpu *gpu)
 {
-	return adreno_is_revn(gpu, 650);
+	return adreno_is_chip_id(gpu, 0x06050002);
 }
 
 static inline int adreno_is_7c3(const struct adreno_gpu *gpu)
 {
-	return gpu->info->chip_ids[0] == 0x06030500;
+	return adreno_is_chip_id(gpu, 0x06030500);
 }
 
 static inline int adreno_is_a660(const struct adreno_gpu *gpu)
 {
-	return adreno_is_revn(gpu, 660);
+	return adreno_is_chip_id(gpu, 0x06060001);
 }
 
 static inline int adreno_is_a680(const struct adreno_gpu *gpu)
 {
-	return adreno_is_revn(gpu, 680);
+	return adreno_is_chip_id(gpu, 0x06080001);
 }
 
 static inline int adreno_is_a663(const struct adreno_gpu *gpu)
 {
-	return gpu->info->chip_ids[0] == 0x06060300;
+	return adreno_is_chip_id(gpu, 0x06060300);
 }
 
 static inline int adreno_is_a690(const struct adreno_gpu *gpu)
 {
-	return gpu->info->chip_ids[0] == 0x06090000;
+	return adreno_is_chip_id(gpu, 0x06090000);
 }
 
 static inline int adreno_is_a702(const struct adreno_gpu *gpu)
 {
-	return gpu->info->chip_ids[0] == 0x07000200;
+	return adreno_is_chip_id(gpu, 0x07000200);
 }
 
 static inline int adreno_is_a610_family(const struct adreno_gpu *gpu)
@@ -509,10 +522,10 @@ static inline int adreno_is_a610_family(const struct adreno_gpu *gpu)
 	       adreno_is_a702(gpu);
 }
 
-/* TODO: 615/616 */
 static inline int adreno_is_a615_family(const struct adreno_gpu *gpu)
 {
-	return adreno_is_a618(gpu) ||
+	return adreno_is_a615(gpu) ||
+	       adreno_is_a618(gpu) ||
 	       adreno_is_a619(gpu);
 }
 
@@ -548,32 +561,32 @@ static inline int adreno_is_a640_family(const struct adreno_gpu *gpu)
 
 static inline int adreno_is_a730(struct adreno_gpu *gpu)
 {
-	return gpu->info->chip_ids[0] == 0x07030001;
+	return adreno_is_chip_id(gpu, 0x07030001);
 }
 
 static inline int adreno_is_a740(struct adreno_gpu *gpu)
 {
-	return gpu->info->chip_ids[0] == 0x43050a01;
+	return adreno_is_chip_id(gpu, 0x43050a01);
 }
 
 static inline int adreno_is_a750(struct adreno_gpu *gpu)
 {
-	return gpu->info->chip_ids[0] == 0x43051401;
+	return adreno_is_chip_id(gpu, 0x43051401);
 }
 
 static inline int adreno_is_a753(struct adreno_gpu *gpu)
 {
-	return gpu->info->chip_ids[0] == 0x43051701;
+	return adreno_is_chip_id(gpu, 0x43051701);
 }
 
 static inline int adreno_is_x185(struct adreno_gpu *gpu)
 {
-	return gpu->info->chip_ids[0] == 0x43050c01;
+	return adreno_is_chip_id(gpu, 0x43050c01);
 }
 
 static inline int adreno_is_a722(struct adreno_gpu *gpu)
 {
-	return gpu->info->chip_ids[0] == 0x43020100;
+	return adreno_is_chip_id(gpu, 0x43020100);
 }
 
 static inline int adreno_is_a740_family(struct adreno_gpu *gpu)
@@ -608,40 +621,40 @@ static inline int adreno_is_a8xx(struct adreno_gpu *gpu)
 
 static inline int adreno_is_a810(struct adreno_gpu *gpu)
 {
-	return gpu->info->chip_ids[0] == 0x44010000;
+	return adreno_is_chip_id(gpu, 0x44010000);
 }
 
 static inline int adreno_is_x285_family(const struct adreno_gpu *gpu)
 {
 	if (WARN_ON_ONCE(!gpu->info))
 		return false;
-	return gpu->info->chip_ids[0] == 0x44060000 ||
-	       gpu->info->chip_ids[0] == 0x44070001;
+	return adreno_is_chip_id(gpu, 0x44060000) ||
+	       adreno_is_chip_id(gpu, 0x44070001);
 }
 
 static inline int adreno_is_a829(struct adreno_gpu *gpu)
 {
-	return gpu->info->chip_ids[0] == 0x44030a00;
+	return adreno_is_chip_id(gpu, 0x44030a00);
 }
 
 static inline int adreno_is_a830(struct adreno_gpu *gpu)
 {
-	return gpu->info->chip_ids[0] == 0x44050001;
+	return adreno_is_chip_id(gpu, 0x44050001);
 }
 
 static inline int adreno_is_a840(struct adreno_gpu *gpu)
 {
-	return gpu->info->chip_ids[0] == 0x44050a01;
+	return adreno_is_chip_id(gpu, 0x44050a01);
 }
 
 static inline int adreno_is_a845(struct adreno_gpu *gpu)
 {
-	return gpu->info->chip_ids[0] == 0x44041400;
+	return adreno_is_chip_id(gpu, 0x44041400);
 }
 
 static inline int adreno_is_a850(struct adreno_gpu *gpu)
 {
-	return gpu->info->chip_ids[0] == 0x44051401;
+	return adreno_is_chip_id(gpu, 0x44051401);
 }
 
 static inline int adreno_is_a850_family(struct adreno_gpu *gpu)
