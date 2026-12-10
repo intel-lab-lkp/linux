@@ -706,6 +706,7 @@ xfs_file_dio_write_aligned(
 {
 	unsigned int		iolock = XFS_IOLOCK_SHARED;
 	unsigned int		dio_flags = 0;
+	size_t			count;
 	ssize_t			ret;
 
 	ret = xfs_ilock_iocb_for_write(iocb, &iolock);
@@ -746,8 +747,18 @@ xfs_file_dio_write_aligned(
 		dio_flags |= IOMAP_DIO_FSBLOCK_ALIGNED;
 	if (mapping_stable_writes(iocb->ki_filp->f_mapping))
 		dio_flags |= IOMAP_DIO_BOUNCE;
+
+	count = iov_iter_count(from);
 	trace_xfs_file_direct_write(iocb, from);
 	ret = iomap_dio_rw(iocb, from, next, dops, dio_flags, ac, 0);
+
+	/*
+	 * xfs_file_dio_write() starts a blocking write over on -EAGAIN.  That
+	 * only works if no data has been used yet, so return -EIO otherwise.
+	 */
+	if (ret == -EAGAIN && !(iocb->ki_flags & IOCB_NOWAIT) &&
+	    iov_iter_count(from) != count)
+		ret = -EIO;
 out_unlock:
 	if (iolock)
 		xfs_iunlock(ip, iolock);
