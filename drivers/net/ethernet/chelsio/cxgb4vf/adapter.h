@@ -379,7 +379,7 @@ struct adapter {
 	/* queue and interrupt resources */
 	struct {
 		unsigned short vec;
-		char desc[22];
+		char desc[IFNAMSIZ + 13];
 	} msix_info[MSIX_ENTRIES];
 	struct sge sge;
 
