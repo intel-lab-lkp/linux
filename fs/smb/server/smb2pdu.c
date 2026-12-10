@@ -1101,12 +1101,21 @@ int smb2_check_user_session(struct ksmbd_work *work)
 
 	sess_id = le64_to_cpu(req_hdr->SessionId);
 	if (cmd == SMB2_ECHO_HE) {
+		bool related = work->next_smb2_rcv_hdr_off &&
+			       (req_hdr->Flags & SMB2_FLAGS_RELATED_OPERATIONS);
+
 		/*
 		 * ECHO remains valid without a live session, including after
 		 * LOGOFF. Attach an existing session only to authenticate a signed
 		 * ECHO and sign its response; a stale SessionId is not an error.
+		 * Unless it is related, an ECHO later in a compound names its own
+		 * session, not the one of the operation before it.
 		 */
-		if (!work->next_smb2_rcv_hdr_off && sess_id)
+		if (!related && work->sess && work->sess->id != sess_id) {
+			ksmbd_user_session_put(work->sess);
+			work->sess = NULL;
+		}
+		if (!related && !work->sess && sess_id)
 			work->sess = ksmbd_session_lookup_all_states(conn, sess_id);
 		if (work->sess && !smb2_session_kerberos_expired(work->sess)) {
 			/* Pairs with smp_store_release() in smb2_sess_setup(). */
@@ -2448,9 +2457,13 @@ static int ntlm_authenticate(struct ksmbd_work *work,
 		return 0;
 	}
 
-	if ((rsp->SessionFlags != SMB2_SESSION_FLAG_IS_GUEST_LE &&
-	     (conn->sign || server_conf.enforced_signing)) ||
-	    (req->SecurityMode & SMB2_NEGOTIATE_SIGNING_REQUIRED)) {
+	/*
+	 * A guest or anonymous session has no key that the client could sign
+	 * with, so it is never required to sign, whatever the client asks for.
+	 */
+	if (ksmbd_user_authenticated(sess->user) &&
+	    (conn->sign || server_conf.enforced_signing ||
+	     (req->SecurityMode & SMB2_NEGOTIATE_SIGNING_REQUIRED))) {
 		sess->sign = true;
 		sess->sign_required = true;
 	}
@@ -2554,9 +2567,13 @@ static int krb5_authenticate(struct ksmbd_work *work,
 		goto out;
 	}
 
-	if ((rsp->SessionFlags != SMB2_SESSION_FLAG_IS_GUEST_LE &&
-	    (conn->sign || server_conf.enforced_signing)) ||
-	    (req->SecurityMode & SMB2_NEGOTIATE_SIGNING_REQUIRED)) {
+	/*
+	 * A guest or anonymous session has no key that the client could sign
+	 * with, so it is never required to sign, whatever the client asks for.
+	 */
+	if (ksmbd_user_authenticated(sess->user) &&
+	    (conn->sign || server_conf.enforced_signing ||
+	     (req->SecurityMode & SMB2_NEGOTIATE_SIGNING_REQUIRED))) {
 		sess->sign = true;
 		sess->sign_required = true;
 	}
