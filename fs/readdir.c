@@ -181,7 +181,7 @@ struct old_linux_dirent {
 
 struct readdir_callback {
 	struct dir_context ctx;
-	struct old_linux_dirent __user * dirent;
+	struct old_linux_dirent *dirent;
 	int result;
 };
 
@@ -190,7 +190,7 @@ static bool fillonedir(struct dir_context *ctx, const char *name, int namlen,
 {
 	struct readdir_callback *buf =
 		container_of(ctx, struct readdir_callback, ctx);
-	struct old_linux_dirent __user * dirent;
+	struct old_linux_dirent *dirent;
 	unsigned long d_ino;
 
 	if (buf->result)
@@ -205,37 +205,46 @@ static bool fillonedir(struct dir_context *ctx, const char *name, int namlen,
 	}
 	buf->result++;
 	dirent = buf->dirent;
-	scoped_user_write_access_size(dirent, dirent_size(dirent, namlen + 1), efault) {
-		unsafe_put_user(d_ino, &dirent->d_ino, efault);
-		unsafe_put_user(offset, &dirent->d_offset, efault);
-		unsafe_put_user(namlen, &dirent->d_namlen, efault);
-		unsafe_copy_dirent_name(dirent->d_name, name, namlen, efault);
-	}
+	*dirent = (struct old_linux_dirent) {
+		.d_ino = d_ino,
+		.d_offset = offset,
+		.d_namlen = namlen,
+	};
+	memcpy(dirent->d_name, name, namlen);
+	dirent->d_name[namlen] = 0;
 	return true;
-efault:
-	buf->result = -EFAULT;
-	return false;
 }
 
 SYSCALL_DEFINE3(old_readdir, unsigned int, fd,
 		struct old_linux_dirent __user *, dirent, unsigned int, count)
 {
-	int error;
 	CLASS(fd_pos, f)(fd);
-	struct readdir_callback buf = {
-		.ctx.actor = fillonedir,
-		.ctx.count = 1, /* Hint to fs: just one entry. */
-		.dirent = dirent
-	};
 
 	if (fd_empty(f))
 		return -EBADF;
 
-	error = iterate_dir(fd_file(f), &buf.ctx);
-	if (buf.result)
-		error = buf.result;
+	/* verify_dirent_name() limits the name to PATH_MAX - 1 */
+	struct old_linux_dirent *kbuf __free(kfree) =
+		kmalloc(dirent_size(kbuf, PATH_MAX), GFP_KERNEL);
+	if (!kbuf)
+		return -ENOMEM;
 
-	return error;
+	struct readdir_callback buf = {
+		.ctx.actor = fillonedir,
+		.ctx.count = 1, /* Hint to fs: just one entry. */
+		.dirent = kbuf,
+	};
+
+	int error = iterate_dir(fd_file(f), &buf.ctx);
+	if (buf.result < 0)
+		return buf.result;
+	/* No entry, even if ->iterate_shared() returned > 0 */
+	if (!buf.result)
+		return min(error, 0);
+
+	if (copy_to_user(dirent, kbuf, dirent_size(kbuf, kbuf->d_namlen + 1)))
+		return -EFAULT;
+	return 1;
 }
 
 #endif /* __ARCH_WANT_OLD_READDIR */
