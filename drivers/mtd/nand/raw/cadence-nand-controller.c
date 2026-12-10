@@ -2976,13 +2976,17 @@ static int cadence_nand_attach_chip(struct nand_chip *chip)
 	if ((mtd->writesize + mtd->oobsize) > cdns_ctrl->buf_size) {
 		u8 *buf;
 
+		mutex_lock(&cdns_ctrl->controller.lock);
 		buf = krealloc(cdns_ctrl->buf, mtd->writesize + mtd->oobsize,
 			       GFP_KERNEL);
+		if (buf) {
+			cdns_ctrl->buf = buf;
+			cdns_ctrl->buf_size = mtd->writesize + mtd->oobsize;
+		}
+		mutex_unlock(&cdns_ctrl->controller.lock);
+
 		if (!buf)
 			return -ENOMEM;
-
-		cdns_ctrl->buf = buf;
-		cdns_ctrl->buf_size = mtd->writesize + mtd->oobsize;
 	}
 
 	/* Is 32-bit DMA supported? */
