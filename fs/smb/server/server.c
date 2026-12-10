@@ -170,6 +170,20 @@ static int ksmbd_set_failed_rsp_credits(struct ksmbd_work *work)
 #define SERVER_HANDLER_CONTINUE		0
 #define SERVER_HANDLER_ABORT		1
 
+/*
+ * An ECHO is verified only against a session it names, in its own
+ * SessionId or, when it is related, as the previous operation's (MS-SMB2
+ * 3.3.5.17, 3.3.5.2.7.2): smb2_check_user_session() does not look up the
+ * session of a later ECHO in a compound, so work->sess may be another one.
+ */
+static bool ksmbd_echo_names_sess(struct ksmbd_work *work)
+{
+	struct smb2_hdr *hdr = ksmbd_req_buf_next(work);
+
+	return (hdr->Flags & SMB2_FLAGS_RELATED_OPERATIONS) ||
+	       le64_to_cpu(hdr->SessionId) == work->sess->id;
+}
+
 static int __process_request(struct ksmbd_work *work, struct ksmbd_conn *conn,
 			     u16 *cmd)
 {
@@ -203,7 +217,15 @@ andx_again:
 	}
 
 	signed_req = conn->ops->is_sign_req && conn->ops->is_sign_req(work, command);
-	if (work->sess && work->sess->sign &&
+	/*
+	 * sess->sign is cleared once encryption is negotiated, even when the
+	 * client does not encrypt, so check sess->sign_required as well. A
+	 * CANCEL is not verified unless it is signed (MS-SMB2 3.3.5.16), nor
+	 * an ECHO that names no session.
+	 */
+	if (work->sess && (work->sess->sign || work->sess->sign_required) &&
+	    command != SMB2_CANCEL_HE &&
+	    (command != SMB2_ECHO_HE || ksmbd_echo_names_sess(work)) &&
 	    !smb2_sess_encrypted_req(work, work->sess) && !signed_req) {
 		conn->ops->set_rsp_status(work, STATUS_ACCESS_DENIED);
 		return SERVER_HANDLER_ABORT;
