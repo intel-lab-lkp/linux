@@ -318,6 +318,8 @@ compress_algorithm=%s:%d Control compress algorithm and its compress level, now,
 				 zstd           1 - 22
 				 =========      ===========
 
+			 lz4 levels above 12 compress as level 12.
+
 compress_log_size=%u	 Support configuring compress cluster size. The size will
 			 be block size * (1 << %u). The default and minimum sizes
 			 are four blocks, i.e. 16KB with 4KB blocks. A cluster has
