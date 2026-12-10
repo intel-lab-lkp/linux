@@ -17,6 +17,7 @@
 #include <linux/pci.h>
 #include <linux/platform_device.h>
 #include <linux/platform_data/x86/clk-lpss.h>
+#include <linux/platform_data/x86/lpss.h>
 #include <linux/platform_data/x86/pmc_atom.h>
 #include <linux/pm_domain.h>
 #include <linux/pm_runtime.h>
@@ -40,9 +41,6 @@
 
 /* Offsets relative to LPSS_PRIVATE_OFFSET */
 #define LPSS_CLK_DIVIDER_DEF_MASK	(BIT(1) | BIT(16))
-#define LPSS_RESETS			0x04
-#define LPSS_RESETS_RESET_FUNC		BIT(0)
-#define LPSS_RESETS_RESET_APB		BIT(1)
 #define LPSS_GENERAL			0x08
 #define LPSS_GENERAL_LTR_MODE_SW	BIT(2)
 #define LPSS_GENERAL_UART_RTS_OVRD	BIT(3)
@@ -57,8 +55,6 @@
 #define LPSS_LTR_MAX_VAL		0x3FF
 #define LPSS_TX_INT			0x20
 #define LPSS_TX_INT_MASK		BIT(1)
-
-#define LPSS_PRV_REG_COUNT		9
 
 /* LPSS Flags */
 #define LPSS_CLK			BIT(0)
@@ -144,15 +140,9 @@ static void lpss_uart_setup(struct lpss_private_data *pdata)
 	}
 }
 
-static void lpss_deassert_reset(struct lpss_private_data *pdata)
+static void acpi_lpss_deassert_reset(struct lpss_private_data *pdata)
 {
-	unsigned int offset;
-	u32 val;
-
-	offset = pdata->dev_desc->prv_offset + LPSS_RESETS;
-	val = readl(pdata->mmio_base + offset);
-	val |= LPSS_RESETS_RESET_APB | LPSS_RESETS_RESET_FUNC;
-	writel(val, pdata->mmio_base + offset);
+	lpss_deassert_reset(pdata->mmio_base + pdata->dev_desc->prv_offset);
 }
 
 /*
@@ -189,7 +179,7 @@ static void byt_i2c_setup(struct lpss_private_data *pdata)
 			pmc_atom_d3_mask &= ~(BIT_LPSS2_F1_I2C1 << (uid - 1));
 	}
 
-	lpss_deassert_reset(pdata);
+	acpi_lpss_deassert_reset(pdata);
 
 	if (readl(pdata->mmio_base + pdata->dev_desc->prv_offset))
 		pdata->fixed_clk_rate = 133000000;
@@ -333,7 +323,7 @@ static const struct lpss_device_desc bsw_spi_dev_desc = {
 	.flags = LPSS_CLK | LPSS_CLK_GATE | LPSS_CLK_DIVIDER | LPSS_SAVE_CTX
 			| LPSS_NO_D3_DELAY,
 	.prv_offset = 0x400,
-	.setup = lpss_deassert_reset,
+	.setup = acpi_lpss_deassert_reset,
 	.properties = bsw_spi_properties,
 };
 
@@ -816,15 +806,8 @@ static void acpi_lpss_set_ltr(struct device *dev, s32 val)
 static void acpi_lpss_save_ctx(struct device *dev,
 			       struct lpss_private_data *pdata)
 {
-	unsigned int i;
-
-	for (i = 0; i < LPSS_PRV_REG_COUNT; i++) {
-		unsigned long offset = i * sizeof(u32);
-
-		pdata->prv_reg_ctx[i] = __lpss_reg_read(pdata, offset);
-		dev_dbg(dev, "saving 0x%08x from LPSS reg at offset 0x%02lx\n",
-			pdata->prv_reg_ctx[i], offset);
-	}
+	lpss_save_ctx(dev, pdata->mmio_base + pdata->dev_desc->prv_offset,
+		      pdata->prv_reg_ctx);
 }
 
 /**
@@ -837,15 +820,8 @@ static void acpi_lpss_save_ctx(struct device *dev,
 static void acpi_lpss_restore_ctx(struct device *dev,
 				  struct lpss_private_data *pdata)
 {
-	unsigned int i;
-
-	for (i = 0; i < LPSS_PRV_REG_COUNT; i++) {
-		unsigned long offset = i * sizeof(u32);
-
-		__lpss_reg_write(pdata->prv_reg_ctx[i], pdata, offset);
-		dev_dbg(dev, "restoring 0x%08x to LPSS reg at offset 0x%02lx\n",
-			pdata->prv_reg_ctx[i], offset);
-	}
+	lpss_restore_ctx(dev, pdata->mmio_base + pdata->dev_desc->prv_offset,
+			 pdata->prv_reg_ctx);
 }
 
 static void acpi_lpss_d3_to_d0_delay(struct lpss_private_data *pdata)
@@ -882,7 +858,7 @@ static int acpi_lpss_activate(struct device *dev)
 	 * recognize the device.
 	 */
 	if (pdata->dev_desc->flags & (LPSS_SAVE_CTX | LPSS_SAVE_CTX_ONCE))
-		lpss_deassert_reset(pdata);
+		acpi_lpss_deassert_reset(pdata);
 
 	if (pdata->dev_desc->flags & LPSS_SAVE_CTX_ONCE)
 		acpi_lpss_save_ctx(dev, pdata);
