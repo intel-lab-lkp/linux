@@ -822,6 +822,10 @@ static inline int audit_dupe_lsm_field(struct audit_field *df,
 	int ret;
 	char *lsm_str;
 
+	/* the copy owns these; audit_free_rule() frees them on error */
+	df->lsm_str = NULL;
+	df->lsm_rule = NULL;
+
 	/* our own copy of lsm_str */
 	lsm_str = kstrdup(sf->lsm_str, GFP_KERNEL);
 	if (unlikely(!lsm_str))
@@ -881,11 +885,11 @@ struct audit_entry *audit_dupe_rule(struct audit_krule *old,
 	 * the beginning of list scan.
 	 */
 	new->tree = old->tree;
-	memcpy(new->fields, old->fields, sizeof(struct audit_field) * fcount);
 
 	/* deep copy this information, updating the lsm_rule fields, because
 	 * the originals will all be freed when the old rule is freed. */
 	for (i = 0; i < fcount; i++) {
+		new->fields[i] = old->fields[i];
 		switch (new->fields[i].type) {
 		case AUDIT_SUBJ_USER:
 		case AUDIT_SUBJ_ROLE:
