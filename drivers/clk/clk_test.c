@@ -2364,6 +2364,8 @@ struct clk_mux_notifier_ctx {
 	struct notifier_block clk_nb;
 	struct clk_mux_notifier_rate_change pre_rate_change;
 	struct clk_mux_notifier_rate_change post_rate_change;
+	struct clk_mux_notifier_rate_change abort_rate_change;
+	bool veto;
 };
 
 #define NOTIFIER_TIMEOUT_MS 100
@@ -2381,6 +2383,8 @@ static int clk_mux_notifier_callback(struct notifier_block *nb,
 		ctx->pre_rate_change.new_rate = clk_data->new_rate;
 		ctx->pre_rate_change.done = true;
 		wake_up_interruptible(&ctx->pre_rate_change.wq);
+		if (ctx->veto)
+			return NOTIFY_BAD;
 	}
 
 	if (action & POST_RATE_CHANGE) {
@@ -2388,6 +2392,13 @@ static int clk_mux_notifier_callback(struct notifier_block *nb,
 		ctx->post_rate_change.new_rate = clk_data->new_rate;
 		ctx->post_rate_change.done = true;
 		wake_up_interruptible(&ctx->post_rate_change.wq);
+	}
+
+	if (action & ABORT_RATE_CHANGE) {
+		ctx->abort_rate_change.old_rate = clk_data->old_rate;
+		ctx->abort_rate_change.new_rate = clk_data->new_rate;
+		ctx->abort_rate_change.done = true;
+		wake_up_interruptible(&ctx->abort_rate_change.wq);
 	}
 
 	return 0;
@@ -2406,6 +2417,7 @@ static int clk_mux_notifier_test_init(struct kunit *test)
 	ctx->clk_nb.notifier_call = clk_mux_notifier_callback;
 	init_waitqueue_head(&ctx->pre_rate_change.wq);
 	init_waitqueue_head(&ctx->post_rate_change.wq);
+	init_waitqueue_head(&ctx->abort_rate_change.wq);
 
 	ctx->mux_ctx.parents_ctx[0].hw.init = CLK_HW_INIT_NO_PARENT("parent-0",
 								    &clk_dummy_rate_ops,
@@ -2488,8 +2500,161 @@ static void clk_mux_notifier_set_parent_test(struct kunit *test)
 	clk_put(clk);
 }
 
+/*
+ * Check that a vetoed parent change was cancelled: clk_set_parent()
+ * returned -EBUSY, the notifier was told about the proposed change and
+ * then that it was aborted, with the same rates, and the mux kept its
+ * parent and rate.
+ */
+static void clk_mux_notifier_expect_vetoed(struct kunit *test, int ret)
+{
+	struct clk_mux_notifier_ctx *ctx = test->priv;
+
+	KUNIT_EXPECT_EQ(test, ret, -EBUSY);
+
+	KUNIT_EXPECT_TRUE(test, ctx->pre_rate_change.done);
+	KUNIT_EXPECT_EQ(test, ctx->pre_rate_change.old_rate, DUMMY_CLOCK_RATE_1);
+	KUNIT_EXPECT_EQ(test, ctx->pre_rate_change.new_rate, DUMMY_CLOCK_RATE_2);
+
+	KUNIT_EXPECT_TRUE(test, ctx->abort_rate_change.done);
+	KUNIT_EXPECT_EQ(test, ctx->abort_rate_change.old_rate, DUMMY_CLOCK_RATE_1);
+	KUNIT_EXPECT_EQ(test, ctx->abort_rate_change.new_rate, DUMMY_CLOCK_RATE_2);
+
+	KUNIT_EXPECT_FALSE(test, ctx->post_rate_change.done);
+	KUNIT_EXPECT_EQ(test, clk_get_rate(ctx->clk), DUMMY_CLOCK_RATE_1);
+	KUNIT_EXPECT_EQ(test, ctx->mux_ctx.current_parent, 0);
+}
+
+/*
+ * Test that if the notifier registered on a mux vetoes a parent change,
+ * the core aborts the change and tells the notifier.
+ */
+static void clk_mux_notifier_set_parent_veto_test(struct kunit *test)
+{
+	struct clk_mux_notifier_ctx *ctx = test->priv;
+	struct clk *new_parent;
+	int ret;
+
+	new_parent = clk_hw_get_clk_kunit(test, &ctx->mux_ctx.parents_ctx[1].hw, NULL);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, new_parent);
+
+	ctx->veto = true;
+	ret = clk_set_parent(ctx->clk, new_parent);
+
+	clk_mux_notifier_expect_vetoed(test, ret);
+}
+
+static int clk_mux_notifier_veto_callback(struct notifier_block *nb,
+					  unsigned long action, void *data)
+{
+	return action == PRE_RATE_CHANGE ? NOTIFY_BAD : NOTIFY_DONE;
+}
+
+/*
+ * Test that a notifier which accepted a parent change is told that the
+ * change was aborted when a notifier called after it vetoes the change.
+ */
+static void clk_mux_notifier_set_parent_veto_later_test(struct kunit *test)
+{
+	struct clk_mux_notifier_ctx *ctx = test->priv;
+	struct notifier_block veto_nb = {
+		.notifier_call = clk_mux_notifier_veto_callback,
+	};
+	struct clk *new_parent;
+	int ret;
+
+	new_parent = clk_hw_get_clk_kunit(test, &ctx->mux_ctx.parents_ctx[1].hw, NULL);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, new_parent);
+
+	/* Registered after the test notifier, so it is called after it. */
+	ret = clk_notifier_register(ctx->clk, &veto_nb);
+	KUNIT_ASSERT_EQ(test, ret, 0);
+
+	ret = clk_set_parent(ctx->clk, new_parent);
+	clk_notifier_unregister(ctx->clk, &veto_nb);
+
+	clk_mux_notifier_expect_vetoed(test, ret);
+}
+
+struct clk_mux_notifier_child_ctx {
+	struct clk_hw hw;
+	struct notifier_block nb;
+	struct clk_mux_notifier_rate_change pre_rate_change;
+	struct clk_mux_notifier_rate_change abort_rate_change;
+};
+
+static int clk_mux_notifier_child_callback(struct notifier_block *nb,
+					   unsigned long action, void *data)
+{
+	struct clk_mux_notifier_child_ctx *child =
+		container_of(nb, struct clk_mux_notifier_child_ctx, nb);
+	struct clk_notifier_data *clk_data = data;
+	struct clk_mux_notifier_rate_change *change;
+
+	if (action == PRE_RATE_CHANGE)
+		change = &child->pre_rate_change;
+	else if (action == ABORT_RATE_CHANGE)
+		change = &child->abort_rate_change;
+	else
+		return NOTIFY_DONE;
+
+	change->old_rate = clk_data->old_rate;
+	change->new_rate = clk_data->new_rate;
+	change->done = true;
+
+	return NOTIFY_OK;
+}
+
+/*
+ * Test that when the notifier on a mux vetoes a parent change, a notifier
+ * on a child of the mux is told about the change and then that it was
+ * aborted, with the same rates.
+ */
+static void clk_mux_notifier_set_parent_veto_child_test(struct kunit *test)
+{
+	struct clk_mux_notifier_ctx *ctx = test->priv;
+	struct clk_mux_notifier_child_ctx *child;
+	struct clk *child_clk, *new_parent;
+	int ret;
+
+	child = kunit_kzalloc(test, sizeof(*child), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, child);
+
+	child->hw.init = CLK_HW_INIT_HW("test-mux-child", &ctx->mux_ctx.hw,
+					&empty_clk_ops, 0);
+	ret = clk_hw_register_kunit(test, NULL, &child->hw);
+	KUNIT_ASSERT_EQ(test, ret, 0);
+
+	child_clk = clk_hw_get_clk_kunit(test, &child->hw, NULL);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, child_clk);
+
+	new_parent = clk_hw_get_clk_kunit(test, &ctx->mux_ctx.parents_ctx[1].hw, NULL);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, new_parent);
+
+	child->nb.notifier_call = clk_mux_notifier_child_callback;
+	ret = clk_notifier_register(child_clk, &child->nb);
+	KUNIT_ASSERT_EQ(test, ret, 0);
+
+	ctx->veto = true;
+	ret = clk_set_parent(ctx->clk, new_parent);
+	clk_notifier_unregister(child_clk, &child->nb);
+
+	clk_mux_notifier_expect_vetoed(test, ret);
+
+	KUNIT_EXPECT_TRUE(test, child->pre_rate_change.done);
+	KUNIT_EXPECT_EQ(test, child->pre_rate_change.old_rate, DUMMY_CLOCK_RATE_1);
+	KUNIT_EXPECT_EQ(test, child->pre_rate_change.new_rate, DUMMY_CLOCK_RATE_2);
+
+	KUNIT_EXPECT_TRUE(test, child->abort_rate_change.done);
+	KUNIT_EXPECT_EQ(test, child->abort_rate_change.old_rate, DUMMY_CLOCK_RATE_1);
+	KUNIT_EXPECT_EQ(test, child->abort_rate_change.new_rate, DUMMY_CLOCK_RATE_2);
+}
+
 static struct kunit_case clk_mux_notifier_test_cases[] = {
 	KUNIT_CASE(clk_mux_notifier_set_parent_test),
+	KUNIT_CASE(clk_mux_notifier_set_parent_veto_test),
+	KUNIT_CASE(clk_mux_notifier_set_parent_veto_later_test),
+	KUNIT_CASE(clk_mux_notifier_set_parent_veto_child_test),
 	{}
 };
 
