@@ -238,6 +238,57 @@ SYSCALL_DEFINE3(old_readdir, unsigned int, fd,
 
 #define GETDENTS_BUFSIZE PAGE_SIZE
 
+/* What a call of the getdents family collects its entries in. */
+struct getdents_buf {
+	struct dir_context ctx;
+	void *curr;	/* where the next entry goes */
+	void *prev;	/* the last entry, @curr if there is none */
+	int error;
+};
+
+/*
+ * getdents(), getdents64() and the compat getdents() only differ in the
+ * layout of their entries: @actor writes one into the kernel buffer and
+ * @set_off sets the offset in the last one.
+ */
+static int do_getdents(unsigned int fd, void __user *dirent, unsigned int count,
+		       filldir_t actor, void (*set_off)(void *last, loff_t off))
+{
+	CLASS(fd_pos, f)(fd);
+	void *kbuf __free(kfree) = NULL;
+	struct getdents_buf buf = {
+		.ctx.actor = actor,
+		.ctx.dt_flags_mask = FILLDIR_FLAG_NOINTR,
+	};
+	int error;
+
+	if (fd_empty(f))
+		return -EBADF;
+
+	if (count > GETDENTS_BUFSIZE)
+		count = GETDENTS_BUFSIZE;
+	kbuf = kmalloc(count, GFP_KERNEL);
+	if (!kbuf)
+		return -ENOMEM;
+
+	buf.ctx.count = count;
+	buf.curr = kbuf;
+	buf.prev = kbuf;
+
+	error = iterate_dir(fd_file(f), &buf.ctx);
+	if (error >= 0)
+		error = buf.error;
+
+	count -= buf.ctx.count;
+	if (!count)
+		return error;
+
+	set_off(buf.prev, buf.ctx.pos);
+	if (copy_to_user(dirent, kbuf, count))
+		return -EFAULT;
+	return count;
+}
+
 /*
  * New, all-improved, singing, dancing, iBCS2-compliant getdents()
  * interface. 
@@ -249,18 +300,11 @@ struct linux_dirent {
 	char		d_name[];
 };
 
-struct getdents_callback {
-	struct dir_context ctx;
-	struct linux_dirent *curr, *prev;
-	int error;
-};
-
 static bool filldir(struct dir_context *ctx, const char *name, int namlen,
 		   loff_t offset, u64 ino, unsigned int d_type)
 {
 	struct linux_dirent *dirent, *prev;
-	struct getdents_callback *buf =
-		container_of(ctx, struct getdents_callback, ctx);
+	struct getdents_buf *buf = container_of(ctx, struct getdents_buf, ctx);
 	unsigned long d_ino;
 	int reclen = ALIGN(dirent_size(dirent, namlen + 2), sizeof(long));
 	unsigned int flags = d_type;
@@ -307,55 +351,24 @@ static bool filldir(struct dir_context *ctx, const char *name, int namlen,
 	return true;
 }
 
+static void filldir_set_off(void *last, loff_t off)
+{
+	struct linux_dirent *dirent = last;
+
+	dirent->d_off = off;
+}
+
 SYSCALL_DEFINE3(getdents, unsigned int, fd,
 		struct linux_dirent __user *, dirent, unsigned int, count)
 {
-	CLASS(fd_pos, f)(fd);
-
-	if (fd_empty(f))
-		return -EBADF;
-
-	if (count > GETDENTS_BUFSIZE)
-		count = GETDENTS_BUFSIZE;
-	void *kbuf __free(kfree) = kmalloc(count, GFP_KERNEL);
-	if (!kbuf)
-		return -ENOMEM;
-
-	struct getdents_callback buf = {
-		.ctx.actor = filldir,
-		.ctx.count = count,
-		.ctx.dt_flags_mask = FILLDIR_FLAG_NOINTR,
-		.curr = kbuf,
-		.prev = kbuf,
-		.error = 0,
-	};
-
-	int error = iterate_dir(fd_file(f), &buf.ctx);
-	if (error >= 0)
-		error = buf.error;
-
-	count -= buf.ctx.count;
-	if (!count)
-		return error;
-
-	buf.prev->d_off = buf.ctx.pos;
-	if (copy_to_user(dirent, kbuf, count))
-		return -EFAULT;
-	return count;
+	return do_getdents(fd, dirent, count, filldir, filldir_set_off);
 }
-
-struct getdents_callback64 {
-	struct dir_context ctx;
-	struct linux_dirent64 *curr, *prev;
-	int error;
-};
 
 static bool filldir64(struct dir_context *ctx, const char *name, int namlen,
 		     loff_t offset, u64 ino, unsigned int d_type)
 {
 	struct linux_dirent64 *dirent, *prev;
-	struct getdents_callback64 *buf =
-		container_of(ctx, struct getdents_callback64, ctx);
+	struct getdents_buf *buf = container_of(ctx, struct getdents_buf, ctx);
 	int reclen = ALIGN(dirent_size(dirent, namlen + 1), sizeof(u64));
 	unsigned int flags = d_type;
 
@@ -396,41 +409,17 @@ static bool filldir64(struct dir_context *ctx, const char *name, int namlen,
 	return true;
 }
 
+static void filldir64_set_off(void *last, loff_t off)
+{
+	struct linux_dirent64 *dirent = last;
+
+	dirent->d_off = off;
+}
+
 SYSCALL_DEFINE3(getdents64, unsigned int, fd,
 		struct linux_dirent64 __user *, dirent, unsigned int, count)
 {
-	CLASS(fd_pos, f)(fd);
-
-	if (fd_empty(f))
-		return -EBADF;
-
-	if (count > GETDENTS_BUFSIZE)
-		count = GETDENTS_BUFSIZE;
-	void *kbuf __free(kfree) = kmalloc(count, GFP_KERNEL);
-	if (!kbuf)
-		return -ENOMEM;
-
-	struct getdents_callback64 buf = {
-		.ctx.actor = filldir64,
-		.ctx.count = count,
-		.ctx.dt_flags_mask = FILLDIR_FLAG_NOINTR,
-		.curr = kbuf,
-		.prev = kbuf,
-		.error = 0,
-	};
-
-	int error = iterate_dir(fd_file(f), &buf.ctx);
-	if (error >= 0)
-		error = buf.error;
-
-	count -= buf.ctx.count;
-	if (!count)
-		return error;
-
-	buf.prev->d_off = buf.ctx.pos;
-	if (copy_to_user(dirent, kbuf, count))
-		return -EFAULT;
-	return count;
+	return do_getdents(fd, dirent, count, filldir64, filldir64_set_off);
 }
 
 #ifdef CONFIG_COMPAT
@@ -517,18 +506,11 @@ struct compat_linux_dirent {
 	char		d_name[];
 };
 
-struct compat_getdents_callback {
-	struct dir_context ctx;
-	struct compat_linux_dirent *curr, *prev;
-	int error;
-};
-
 static bool compat_filldir(struct dir_context *ctx, const char *name, int namlen,
 		loff_t offset, u64 ino, unsigned int d_type)
 {
 	struct compat_linux_dirent *dirent, *prev;
-	struct compat_getdents_callback *buf =
-		container_of(ctx, struct compat_getdents_callback, ctx);
+	struct getdents_buf *buf = container_of(ctx, struct getdents_buf, ctx);
 	compat_ulong_t d_ino;
 	int reclen = ALIGN(dirent_size(dirent, namlen + 2), sizeof(compat_long_t));
 	unsigned int flags = d_type;
@@ -575,40 +557,17 @@ static bool compat_filldir(struct dir_context *ctx, const char *name, int namlen
 	return true;
 }
 
+static void compat_filldir_set_off(void *last, loff_t off)
+{
+	struct compat_linux_dirent *dirent = last;
+
+	dirent->d_off = off;
+}
+
 COMPAT_SYSCALL_DEFINE3(getdents, unsigned int, fd,
 		struct compat_linux_dirent __user *, dirent, unsigned int, count)
 {
-	CLASS(fd_pos, f)(fd);
-
-	if (fd_empty(f))
-		return -EBADF;
-
-	if (count > GETDENTS_BUFSIZE)
-		count = GETDENTS_BUFSIZE;
-	void *kbuf __free(kfree) = kmalloc(count, GFP_KERNEL);
-	if (!kbuf)
-		return -ENOMEM;
-
-	struct compat_getdents_callback buf = {
-		.ctx.actor = compat_filldir,
-		.ctx.count = count,
-		.ctx.dt_flags_mask = FILLDIR_FLAG_NOINTR,
-		.curr = kbuf,
-		.prev = kbuf,
-		.error = 0,
-	};
-
-	int error = iterate_dir(fd_file(f), &buf.ctx);
-	if (error >= 0)
-		error = buf.error;
-
-	count -= buf.ctx.count;
-	if (!count)
-		return error;
-
-	buf.prev->d_off = buf.ctx.pos;
-	if (copy_to_user(dirent, kbuf, count))
-		return -EFAULT;
-	return count;
+	return do_getdents(fd, dirent, count, compat_filldir,
+			   compat_filldir_set_off);
 }
 #endif
