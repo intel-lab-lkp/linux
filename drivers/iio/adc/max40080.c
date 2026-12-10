@@ -41,6 +41,8 @@
 #define  MAX40080_IV_V_MAG_MSK		GENMASK(27, 16)
 #define  MAX40080_IV_VALID_MSK		BIT(31)
 
+#define MAX40080_REG_INT_EN		0x14
+
 /* CFG.mode field values. */
 #define MAX40080_CFG_MODE_STDBY		0x00
 #define MAX40080_CFG_MODE_SINGLE	0x02
@@ -470,6 +472,16 @@ static int max40080_init(struct max40080_state *st)
 	fifo_cfg = FIELD_PREP(MAX40080_FIFO_CFG_STORE_IV_MSK, MAX40080_FIFO_CFG_STORE_IV);
 	ret = i2c_smbus_write_word_data(st->client, MAX40080_REG_FIFO_CFG,
 					fifo_cfg);
+	if (ret)
+		return ret;
+
+	/*
+	 * The driver does not use the ALERT_ output. Mask every alert source
+	 * (they are enabled at power-on): a chip with ALERT_ asserted answers
+	 * the SMBus Alert Response Address (0x0c), which can be another
+	 * device's address on the same bus.
+	 */
+	ret = i2c_smbus_write_byte_data(st->client, MAX40080_REG_INT_EN, 0);
 	if (ret)
 		return ret;
 
