@@ -148,6 +148,11 @@ static const struct thermal_profile_params omen_v1_no_ec_thermal_params = {
 
 struct hp_wmi_fan_profile_params {
 	int (*get_fan_speed)(int fan);
+	/*
+	 * Target passed to SET_FAN_SPEED (0x2E) when returning to automatic
+	 * fan control. Zero uses HP_FAN_SPEED_AUTOMATIC (0x00).
+	 */
+	u8 fan_auto_speed;
 	bool fan_table;
 };
 
@@ -197,6 +202,20 @@ static const struct thermal_profile_params *hp_wmi_thermal_profile(void)
 		return NULL;
 
 	return active_board_params->thermal_profile;
+}
+
+static u8 hp_wmi_fan_auto_speed(void)
+{
+	const struct hp_wmi_fan_profile_params *params;
+
+	if (!active_board_params)
+		return HP_FAN_SPEED_AUTOMATIC;
+
+	params = active_board_params->fan_profile;
+	if (!params || !params->fan_auto_speed)
+		return HP_FAN_SPEED_AUTOMATIC;
+
+	return params->fan_auto_speed;
 }
 
 /* DMI board names of devices that should use the omen specific path for
@@ -1197,16 +1216,17 @@ static int hp_wmi_fan_speed_max_set(int enabled)
 
 static int hp_wmi_fan_speed_set(struct hp_wmi_hwmon_priv *priv)
 {
+	u8 auto_speed = hp_wmi_fan_auto_speed();
 	u8 fan_speed[2];
 	int ret;
 
 	if (priv->cpu_pwm == HP_FAN_SPEED_AUTOMATIC)
-		fan_speed[CPU_FAN] = HP_FAN_SPEED_AUTOMATIC;
+		fan_speed[CPU_FAN] = auto_speed;
 	else
 		fan_speed[CPU_FAN] = pwm_to_rpm(priv->cpu_pwm, priv);
 
 	if (priv->gpu_pwm == HP_FAN_SPEED_AUTOMATIC)
-		fan_speed[GPU_FAN] = HP_FAN_SPEED_AUTOMATIC;
+		fan_speed[GPU_FAN] = auto_speed;
 	else
 		fan_speed[GPU_FAN] = pwm_to_rpm(priv->gpu_pwm, priv);
 
