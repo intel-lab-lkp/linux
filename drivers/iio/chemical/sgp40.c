@@ -187,6 +187,8 @@ static int sgp40_measure_resistance_raw(struct sgp40_data *data, u16 *resistance
 	mutex_unlock(&data->lock);
 
 	ret = i2c_master_send(client, (const char *)&tg, sizeof(tg));
+	if (ret < 0)
+		return ret;
 	if (ret != sizeof(tg)) {
 		dev_warn(data->dev, "i2c_master_send ret: %d sizeof: %zu\n", ret, sizeof(tg));
 		return -EIO;
