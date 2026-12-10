@@ -344,7 +344,6 @@ pub(crate) struct Transaction {
     pub(crate) flags: TransactionFlags,
     data_size: usize,
     offsets_size: usize,
-    data_address: usize,
     sender_euid: Kuid,
     txn_security_ctx_off: Option<usize>,
     start_time: Instant<Monotonic>,
@@ -384,7 +383,6 @@ impl Transaction {
         }
         let target_node = node_ref.node.clone();
         alloc.set_info_target_node(node_ref);
-        let data_address = alloc.ptr;
 
         Ok(DTRWrap::arc_pin_init(pin_init!(Transaction {
             debug_id: info.debug_id,
@@ -397,7 +395,6 @@ impl Transaction {
             flags: info.flags,
             data_size: info.data_size,
             offsets_size: info.offsets_size,
-            data_address,
             allocation <- kernel::new_spinlock!(Some(alloc.success()), "Transaction::new"),
             is_outstanding: Atomic::new(false),
             txn_security_ctx_off,
@@ -427,7 +424,6 @@ impl Transaction {
             flags: info.flags,
             data_size: info.data_size,
             offsets_size: info.offsets_size,
-            data_address: alloc.ptr,
             allocation <- kernel::new_spinlock!(Some(alloc.success()), "Transaction::new"),
             is_outstanding: Atomic::new(false),
             txn_security_ctx_off: None,
@@ -626,53 +622,13 @@ impl Transaction {
         self.code == old.code && self.flags == old.flags && target_node_match
     }
 
-    fn prepare_file_list(&self) -> Result<TranslatedFds> {
+    fn take_allocation(&self) -> Result<(Allocation, TranslatedFds)> {
         let mut alloc = self.allocation.lock().take().ok_or(ESRCH)?;
-
-        match alloc.translate_fds() {
-            Ok(translated) => {
-                *self.allocation.lock() = Some(alloc);
-                Ok(translated)
-            }
-            Err(err) => {
-                // Free the allocation eagerly.
-                drop(alloc);
-                Err(err)
-            }
-        }
+        let files = alloc.translate_fds()?;
+        Ok((alloc, files))
     }
-}
 
-impl DeliverToRead for Transaction {
-    fn do_work(
-        self: DArc<Self>,
-        thread: &Thread,
-        writer: &mut BinderReturnWriter<'_>,
-    ) -> Result<bool> {
-        let send_failed_reply = ScopeGuard::new(|| {
-            if self.target_node.is_some() && !self.flags.is_oneway() {
-                let reply = Err(BR_FAILED_REPLY);
-                self.from.deliver_reply(reply, &self, None);
-            }
-            self.drop_outstanding_txn();
-        });
-
-        let files = if let Ok(list) = self.prepare_file_list() {
-            list
-        } else {
-            // On failure to process the list, we send a reply back to the sender and ignore the
-            // transaction on the recipient.
-            binder_debug!(
-                FailedTransaction,
-                "transaction {} to {} failed, fd fixups failed, size {}-{}",
-                self.debug_id,
-                self.to.task.pid(),
-                self.data_size,
-                self.offsets_size
-            );
-            return Ok(true);
-        };
-
+    fn write_to_user(&self, writer: &mut BinderReturnWriter<'_>, data_address: usize) -> Result {
         let mut tr_sec = BinderTransactionDataSecctx::default();
         let tr = tr_sec.tr_data();
         if let Some(target_node) = &self.target_node {
@@ -683,11 +639,11 @@ impl DeliverToRead for Transaction {
         tr.code = self.code;
         tr.flags = u32::from(self.flags);
         tr.data_size = self.data_size as uapi::binder_size_t;
-        tr.data.ptr.buffer = self.data_address as uapi::binder_uintptr_t;
+        tr.data.ptr.buffer = data_address as uapi::binder_uintptr_t;
         tr.offsets_size = self.offsets_size as uapi::binder_size_t;
         if tr.offsets_size > 0 {
             tr.data.ptr.offsets =
-                (self.data_address + ptr_align(self.data_size).unwrap()) as uapi::binder_uintptr_t;
+                (data_address + ptr_align(self.data_size).unwrap()) as uapi::binder_uintptr_t;
         }
         tr.sender_euid = self.sender_euid.into_uid_in_current_ns();
         tr.sender_pid = 0;
@@ -706,13 +662,49 @@ impl DeliverToRead for Transaction {
         // Write the transaction code and data to the user buffer.
         writer.write_code(code)?;
         if let Some(off) = self.txn_security_ctx_off {
-            tr_sec.secctx = (self.data_address + off) as u64;
-            writer.write_payload(&tr_sec)?;
+            tr_sec.secctx = (data_address + off) as u64;
+            writer.write_payload(&tr_sec)
         } else {
-            writer.write_payload(&*tr)?;
+            writer.write_payload(&*tr)
         }
+    }
+}
 
-        let mut alloc = self.allocation.lock().take().ok_or(ESRCH)?;
+impl DeliverToRead for Transaction {
+    fn do_work(
+        self: DArc<Self>,
+        thread: &Thread,
+        writer: &mut BinderReturnWriter<'_>,
+    ) -> Result<bool> {
+        let send_failed_reply = ScopeGuard::new(|| {
+            if self.target_node.is_some() && !self.flags.is_oneway() {
+                let reply = Err(BR_FAILED_REPLY);
+                self.from.deliver_reply(reply, &self, None);
+            }
+            self.drop_outstanding_txn();
+        });
+
+        let (mut alloc, files) = if let Ok(prepared) = self.take_allocation() {
+            prepared
+        } else {
+            // On failure to process the list, we send a reply back to the sender and ignore the
+            // transaction on the recipient.
+            binder_debug!(
+                FailedTransaction,
+                "transaction {} to {} failed, fd fixups failed, size {}-{}",
+                self.debug_id,
+                self.to.task.pid(),
+                self.data_size,
+                self.offsets_size
+            );
+            return Ok(true);
+        };
+
+        if let Err(err) = self.write_to_user(writer, alloc.ptr) {
+            // A failed userspace write leaves the transaction responsible for the allocation.
+            *self.allocation.lock() = Some(alloc);
+            return Err(err);
+        }
 
         // Dismiss the completion of transaction with a failure. No failure paths are allowed from
         // here on out.
@@ -731,7 +723,7 @@ impl DeliverToRead for Transaction {
 
         // When this is not a reply and not a oneway transaction, update `current_transaction`. If
         // it's a reply, `current_transaction` has already been updated appropriately.
-        if self.target_node.is_some() && tr_sec.transaction_data.flags & TF_ONE_WAY == 0 {
+        if self.target_node.is_some() && !self.flags.is_oneway() {
             thread.set_current_transaction(self);
         }
 
