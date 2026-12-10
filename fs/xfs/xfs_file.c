@@ -920,19 +920,31 @@ retry_exclusive:
 	if (mapping_stable_writes(iocb->ki_filp->f_mapping))
 		flags |= IOMAP_DIO_BOUNCE;
 
+	/* xfs_file_write_checks() can shorten the write. */
+	count = iov_iter_count(from);
+
 	trace_xfs_file_direct_write(iocb, from);
 	ret = iomap_dio_rw(iocb, from, xfs_direct_write_iomap_next,
 			   &xfs_dio_write_ops, flags, NULL, 0);
 
 	/*
 	 * Retry unaligned I/O with exclusive blocking semantics if the DIO
-	 * layer rejected it for mapping or locking reasons. If we are doing
+	 * layer rejected it for mapping or locking reasons.  It only rejects
+	 * IOMAP_DIO_OVERWRITE_ONLY I/O, and that can only start over if it has
+	 * not used any data yet.
+	 *
+	 * Any other -EAGAIN is an error.  For example, GUP can return it if the
+	 * task is being killed.  Return -EIO instead, because io_uring can
+	 * repeat a write for as long as it gets -EAGAIN.  If we are doing
 	 * nonblocking user I/O, propagate the error.
 	 */
 	if (ret == -EAGAIN && !(iocb->ki_flags & IOCB_NOWAIT)) {
-		ASSERT(flags & IOMAP_DIO_OVERWRITE_ONLY);
-		xfs_iunlock(ip, iolock);
-		goto retry_exclusive;
+		if ((flags & IOMAP_DIO_OVERWRITE_ONLY) &&
+		    iov_iter_count(from) == count) {
+			xfs_iunlock(ip, iolock);
+			goto retry_exclusive;
+		}
+		ret = -EIO;
 	}
 
 out_unlock:
