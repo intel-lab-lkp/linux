@@ -598,7 +598,7 @@ static int helene_set_params_s(struct dvb_frontend *fe)
 	/* Setting for LPF cutoff frequency (0x0F) */
 	switch (tv_system) {
 	case SONY_HELENE_STV_ISDBS:
-		data[11] = 0x22; /* 22MHz */
+		data[11] = 22; /* 22MHz */
 		break;
 	case SONY_HELENE_STV_DVBS:
 		if (symbol_rate <= 4000)
