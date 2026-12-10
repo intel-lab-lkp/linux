@@ -915,7 +915,7 @@ static int vop2_enable(struct vop2 *vop2)
 
 	ret = rockchip_drm_dma_attach_device(vop2->drm, vop2->dev);
 	if (ret) {
-		drm_err(vop2->drm, "failed to attach dma mapping: %d\n", ret);
+		drm_err(vop2->drm, "failed to attach DMA domain: %d\n", ret);
 		goto err_disable_clks;
 	}
 
@@ -923,7 +923,7 @@ static int vop2_enable(struct vop2 *vop2)
 	if (version != vop2->version) {
 		drm_err(vop2->drm, "Hardware version(0x%08x) mismatch\n", version);
 		ret = -EINVAL;
-		goto err_detach_dma;
+		goto err_disable_clks;
 	}
 
 	/*
@@ -961,8 +961,6 @@ static int vop2_enable(struct vop2 *vop2)
 
 	return 0;
 
-err_detach_dma:
-	rockchip_drm_dma_detach_device(vop2->drm, vop2->dev);
 err_disable_clks:
 	vop2_core_clks_disable_unprepare(vop2);
 err_put_pm:
@@ -973,9 +971,17 @@ err_put_pm:
 
 static void vop2_disable(struct vop2 *vop2)
 {
-	vop2_reset_assert_deassert(vop2, vop2->axi_rst);
+	int ret;
 
-	rockchip_drm_dma_detach_device(vop2->drm, vop2->dev);
+	/*
+	 * The AXI reset also resets the IOMMU. Switch to an empty domain first
+	 * so that no stale DMA translations are used after the reset.
+	 */
+	ret = rockchip_drm_dma_detach_device(vop2->drm, vop2->dev);
+	if (ret)
+		drm_err(vop2->drm, "failed to attach empty IOMMU domain: %d\n", ret);
+	else
+		vop2_reset_assert_deassert(vop2, vop2->axi_rst);
 
 	regcache_drop_region(vop2->map, 0, vop2_regmap_config.max_register);
 
@@ -2985,7 +2991,15 @@ static int vop2_bind(struct device *dev, struct device *master, void *data)
 		return dev_err_probe(drm->dev, PTR_ERR(vop2->axi_rst),
 				     "failed to get axi reset\n");
 
+	ret = rockchip_drm_dma_init_device(vop2->drm, vop2->dev);
+	if (ret)
+		return ret;
+	ret = rockchip_drm_dma_detach_device(vop2->drm, vop2->dev);
+	if (ret)
+		return dev_err_probe(vop2->dev, ret,
+				     "failed to switch to empty IOMMU domain\n");
 	vop2_reset_assert_deassert(vop2, vop2->axi_rst);
+	rockchip_drm_dma_attach_device(vop2->drm, vop2->dev);
 
 	vop2->irq = platform_get_irq(pdev, 0);
 	if (vop2->irq < 0)
@@ -3039,17 +3053,10 @@ static int vop2_bind(struct device *dev, struct device *master, void *data)
 		}
 	}
 
-	ret = rockchip_drm_dma_init_device(vop2->drm, vop2->dev);
-	if (ret)
-		goto err_rgb;
-
 	pm_runtime_enable(&pdev->dev);
 
 	return 0;
 
-err_rgb:
-	if (vop2->rgb)
-		rockchip_rgb_fini(vop2->rgb);
 err_crtcs:
 	vop2_destroy_crtcs(vop2);
 

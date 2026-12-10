@@ -39,41 +39,80 @@ static const struct drm_driver rockchip_drm_driver;
 struct rockchip_drm_dma_device {
 	struct device *dev;
 	struct list_head list;
+	struct iommu_domain *empty_domain;
 	bool attached;
 };
 
-/*
- * Attach a (component) device to the shared drm dma mapping from master drm
- * device.  This is used by the VOPs to map GEM buffers to a common DMA
- * mapping.
- */
+static struct rockchip_drm_dma_device *
+rockchip_drm_dma_device_find(struct rockchip_drm_private *private,
+			     struct device *dev)
+{
+	struct rockchip_drm_dma_device *dma_dev;
+
+	list_for_each_entry(dma_dev, &private->iommu_devs, list) {
+		if (dma_dev->dev == dev)
+			return dma_dev;
+	}
+
+	return NULL;
+}
+
 int rockchip_drm_dma_attach_device(struct drm_device *drm_dev,
 				   struct device *dev)
 {
 	struct rockchip_drm_private *private = drm_dev->dev_private;
-	int ret;
+	struct rockchip_drm_dma_device *dma_dev;
 
-	if (!private->domain)
+	dma_dev = rockchip_drm_dma_device_find(private, dev);
+	if (dma_dev && dma_dev->empty_domain &&
+	    iommu_get_domain_for_dev(dev) == dma_dev->empty_domain)
+		iommu_detach_device(dma_dev->empty_domain, dev);
+
+	if (!private->domain ||
+	    iommu_get_domain_for_dev(dev) == private->domain)
 		return 0;
 
-	ret = iommu_attach_device(private->domain, dev);
-	if (ret) {
-		DRM_DEV_ERROR(dev, "Failed to attach iommu device\n");
-		return ret;
-	}
-
-	return 0;
+	return iommu_attach_device(private->domain, dev);
 }
 
-void rockchip_drm_dma_detach_device(struct drm_device *drm_dev,
-				    struct device *dev)
+int rockchip_drm_dma_detach_device(struct drm_device *drm_dev,
+				   struct device *dev)
 {
 	struct rockchip_drm_private *private = drm_dev->dev_private;
+	struct rockchip_drm_dma_device *dma_dev;
+	struct iommu_domain *domain;
 
-	if (!private->domain)
-		return;
+	/*
+	 * Before rockchip_drm_init_iommu() is called,
+	 * the private->domain may not yet be ready.
+	 */
+	domain = private->domain ?: iommu_get_domain_for_dev(dev);
+	if (!domain)
+		return 0;
 
-	iommu_detach_device(private->domain, dev);
+	dma_dev = rockchip_drm_dma_device_find(private, dev);
+	if (!dma_dev)
+		return 0;
+
+	/* Try to alloc a empty paging domain */
+	if (!dma_dev->empty_domain &&
+	    domain->type != IOMMU_DOMAIN_IDENTITY) {
+		dma_dev->empty_domain = iommu_paging_domain_alloc(dev);
+		if (IS_ERR(dma_dev->empty_domain)) {
+			int ret = PTR_ERR(dma_dev->empty_domain);
+
+			dma_dev->empty_domain = NULL;
+			return ret;
+		}
+	}
+
+	if (iommu_get_domain_for_dev(dev) == domain)
+		iommu_detach_device(domain, dev);
+
+	if (dma_dev->empty_domain)
+		return iommu_attach_device(dma_dev->empty_domain, dev);
+
+	return 0;
 }
 
 int rockchip_drm_dma_init_device(struct drm_device *drm_dev,
@@ -155,10 +194,20 @@ static void rockchip_iommu_cleanup(struct drm_device *drm_dev)
 		return;
 
 	list_for_each_entry_reverse(dma_dev, &private->iommu_devs, list) {
-		if (dma_dev->attached &&
+		if (dma_dev->empty_domain &&
+		    iommu_get_domain_for_dev(dma_dev->dev) == dma_dev->empty_domain)
+			iommu_detach_device(dma_dev->empty_domain, dma_dev->dev);
+
+		if (dma_dev->attached && private->domain &&
 		    iommu_get_domain_for_dev(dma_dev->dev) == private->domain)
 			iommu_detach_device(private->domain, dma_dev->dev);
+
 		dma_dev->attached = false;
+
+		if (dma_dev->empty_domain) {
+			iommu_domain_free(dma_dev->empty_domain);
+			dma_dev->empty_domain = NULL;
+		}
 	}
 	private->domain = NULL;
 }
