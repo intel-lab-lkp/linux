@@ -12,4 +12,8 @@ DEFINE_EVENT(event_da_monitor_id, event_nrp,
 DEFINE_EVENT(error_da_monitor_id, error_nrp,
 	     TP_PROTO(int id, char *state, char *event),
 	     TP_ARGS(id, state, event));
+
+DEFINE_EVENT(error_env_da_monitor_id, error_env_nrp,
+	     TP_PROTO(int id, char *state, char *event, char *env),
+	     TP_ARGS(id, state, event, env));
 #endif /* CONFIG_RV_MON_NRP */

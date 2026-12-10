@@ -16,14 +16,45 @@
 
 #define RV_MON_TYPE RV_MON_PER_TASK
 #include "nrp.h"
-#include <rv/da_monitor.h>
+#include <rv/ha_monitor.h>
+
+static u64 ha_get_env(struct ha_monitor *ha_mon, enum envs_nrp env, u64 time_ns)
+{
+	if (env == need_resched_nrp)
+		return test_tsk_need_resched(ha_get_target(ha_mon));
+	return ENV_INVALID_VALUE;
+}
+
+static inline bool ha_verify_guards(struct ha_monitor *ha_mon,
+				    enum states curr_state, enum events event,
+				    enum states next_state, u64 time_ns)
+{
+	bool res = true;
+
+	if (curr_state == any_thread_running_nrp && event == schedule_entry_preempt_nrp)
+		res = ha_get_env(ha_mon, need_resched_nrp, time_ns) == 1ull;
+	else if (curr_state == rescheduling_nrp && event == schedule_entry_preempt_nrp)
+		res = ha_get_env(ha_mon, need_resched_nrp, time_ns) == 1ull;
+	return res;
+}
+
+static bool ha_verify_constraint(struct ha_monitor *ha_mon,
+				 enum states curr_state, enum events event,
+				 enum states next_state, u64 time_ns)
+{
+	if (!ha_verify_guards(ha_mon, curr_state, event, next_state, time_ns))
+		return false;
+
+	return true;
+}
 
 #ifdef CONFIG_X86_LOCAL_APIC
 #include <asm/trace/irq_vectors.h>
 
 static void handle_vector_irq_entry(void *data, int vector)
 {
-	da_handle_event(current, irq_entry_nrp);
+	if (test_tsk_need_resched(current))
+		da_handle_event(current, irq_entry_preempt_nrp);
 }
 
 static void attach_vector_irq(void)
@@ -58,7 +89,8 @@ static void detach_vector_irq(void) { }
 
 static void handle_irq_entry(void *data, int irq, struct irqaction *action)
 {
-	da_handle_event(current, irq_entry_nrp);
+	if (test_tsk_need_resched(current))
+		da_handle_event(current, irq_entry_preempt_nrp);
 }
 
 static void handle_sched_need_resched(void *data, struct task_struct *tsk,
@@ -73,6 +105,15 @@ static void handle_sched_need_resched(void *data, struct task_struct *tsk,
 		da_handle_start_event(tsk, sched_need_resched_nrp);
 }
 
+static void handle_sched_switch(void *data, bool preempt,
+				struct task_struct *prev,
+				struct task_struct *next,
+				unsigned int prev_state)
+{
+	if (preempt)
+		da_handle_event(prev, sched_switch_preempt_nrp);
+}
+
 static void handle_schedule_entry(void *data, bool preempt)
 {
 	if (preempt)
@@ -81,17 +122,25 @@ static void handle_schedule_entry(void *data, bool preempt)
 		da_handle_event(current, schedule_entry_nrp);
 }
 
+static void handle_schedule_exit(void *data, bool is_switch)
+{
+	if (!is_switch)
+		da_handle_event(current, schedule_exit_vain_nrp);
+}
+
 static int enable_nrp(void)
 {
 	int retval;
 
-	retval = da_monitor_init();
+	retval = ha_monitor_init();
 	if (retval)
 		return retval;
 
 	rv_attach_trace_probe("nrp", irq_handler_entry, handle_irq_entry);
 	rv_attach_trace_probe("nrp", sched_set_need_resched_tp, handle_sched_need_resched);
+	rv_attach_trace_probe("nrp", sched_switch, handle_sched_switch);
 	rv_attach_trace_probe("nrp", sched_entry_tp, handle_schedule_entry);
+	rv_attach_trace_probe("nrp", sched_exit_tp, handle_schedule_exit);
 	attach_vector_irq();
 
 	return 0;
@@ -103,10 +152,12 @@ static void disable_nrp(void)
 
 	rv_detach_trace_probe("nrp", irq_handler_entry, handle_irq_entry);
 	rv_detach_trace_probe("nrp", sched_set_need_resched_tp, handle_sched_need_resched);
+	rv_detach_trace_probe("nrp", sched_switch, handle_sched_switch);
 	rv_detach_trace_probe("nrp", sched_entry_tp, handle_schedule_entry);
+	rv_detach_trace_probe("nrp", sched_exit_tp, handle_schedule_exit);
 	detach_vector_irq();
 
-	da_monitor_destroy();
+	ha_monitor_destroy();
 }
 
 static struct rv_monitor rv_this = {
