@@ -852,4 +852,25 @@ config IRQCHIP_XILINX_SMMU_CSR
 	  ZynqMP-class platforms where a vendor CSR block mediates SMMU
 	  interrupts.
 
+config NXP_MRU_MSI
+	bool "NXP S32N79 MRU MSI controller"
+	depends on ARCH_S32 || COMPILE_TEST
+	depends on OF && PCI_MSI
+	default ARCH_S32
+	select GENERIC_IRQ_EFFECTIVE_AFF_MASK if SMP
+	select IRQ_DOMAIN_HIERARCHY
+	select IRQ_MSI_IOMMU
+	select IRQ_MSI_LIB
+	help
+	  Support for the Message Receive Unit (MRU) block of the NXP S32N79
+	  used as an MSI and MSI-X controller. The mailboxes of the MRU
+	  instances are the targets of the MSI writes of PCI devices, and
+	  the channel interrupts are forwarded to the GIC as SPIs.
+
+	  The integrated NETC endpoints of the S32N79 need it, because
+	  their MSI writes do not reach the GIC ITS.
+
+	  This driver cannot be built as a module because the IOMMU MSI
+	  mapping helper it calls is not exported.
+
 endmenu
