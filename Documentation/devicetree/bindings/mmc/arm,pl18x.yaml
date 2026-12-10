@@ -29,6 +29,19 @@ allOf:
     then:
       required:
         - arm,primecell-periphid
+    else:
+      properties:
+        reg:
+          maxItems: 1
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: st,stm32mp21-sdmmc2
+    then:
+      properties:
+        reg:
+          minItems: 2
 
 # We need a select here so we don't match all nodes with 'arm,primecell'
 select:
@@ -70,6 +83,12 @@ properties:
               - st,stm32mp25-sdmmc2
           - const: arm,pl18x
           - const: arm,primecell
+      - description: Entries for STMicroelectronics STM32MP21 variant of PL18x.
+        items:
+          - const: st,stm32mp21-sdmmc2
+          - const: st,stm32mp25-sdmmc2
+          - const: arm,pl18x
+          - const: arm,primecell
 
   clocks:
     description: One or two clocks, the "apb_pclk" and the "MCLK"
@@ -99,9 +118,15 @@ properties:
     maxItems: 1
 
   reg:
-    description:
-      The MMCI controller registers. On ST Micro variants, a second register
-      window may be defined if a delay block is present and used for tuning.
+    items:
+      - description:
+          The MMCI controller registers.
+      - description:
+          Delay block registers, or SYSCFG area dedicated to the instance
+          embedding them and, on STM32MP21, the address remapping register.
+          On STM32MP21, it must be at least 0x10 bytes long to cover the
+          address remapping register. ST Micro variants only.
+    minItems: 1
 
   interrupts:
     description: The first interrupt is the command interrupt and corresponds
