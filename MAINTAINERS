@@ -31186,6 +31186,14 @@ F:	fs/xfs/
 F:	include/uapi/linux/dqblk_xfs.h
 F:	include/uapi/linux/fsmap.h
 
+XIAOMI ELISH DETACHABLE KEYBOARD
+M:	Jianfeng Liu <liujianfeng1994@gmail.com>
+L:	linux-input@vger.kernel.org
+S:	Maintained
+F:	Documentation/devicetree/bindings/usb/xiaomi,elish-keyboard-mcu.yaml
+F:	drivers/hid/hid-xiaomi-elish.c
+F:	drivers/hid/hid-xiaomi-elish.h
+
 XIAOMI WMI KEYS DRIVER
 M:	Lucy Wong <lucywong2778@gmail.com>
 L:	platform-driver-x86@vger.kernel.org

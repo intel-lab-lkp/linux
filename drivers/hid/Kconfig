@@ -559,6 +559,18 @@ config HID_XIAOMI
 	  Adds support for side buttons of Xiaomi Mi Dual Mode Wireless
 	  Mouse Silent Edition.
 
+config HID_XIAOMI_ELISH
+	tristate "Xiaomi Elish detachable keyboard"
+	depends on USB_HID
+	select HID_MULTITOUCH
+	help
+	  Register Elish keyboard input after validating an MCU connection reply.
+	  The internal USB MCU remains present with the cover detached.
+	  MCU notifications trigger connection queries. Confirmed cover removal
+	  unregisters input devices; periodic queries recover missed events.
+
+	  The module is called hid-xiaomi-elish.
+
 config HID_GYRATION
 	tristate "Gyration remote control"
 	help
