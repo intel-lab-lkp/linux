@@ -102,6 +102,14 @@ struct panthor_mmu {
 		/** @vm.list: List containing all VMs. */
 		struct list_head list;
 
+		/**
+		 * @vm.op_sem: Serialize VM_BIND operations against AS teardown.
+		 *
+		 * Take the read side before the per-VM op_lock and the write
+		 * side before as.slots_lock in suspend.
+		 */
+		struct rw_semaphore op_sem;
+
 		/** @vm.reset_in_progress: True if a reset is in progress. */
 		bool reset_in_progress;
 
@@ -1930,10 +1938,15 @@ static irqreturn_t panthor_mmu_irq_threaded_handler(int irq, void *data)
  * get flushed to the main memory, and no further access to these VMs are
  * possible.
  *
+ * Serialize AS teardown with both synchronous and asynchronous VM_BIND
+ * operations. Once the slots are released, VM_BIND can update software page
+ * tables without waking the GPU.
+ *
  * We also suspend the MMU IRQ.
  */
 void panthor_mmu_suspend(struct panthor_device *ptdev)
 {
+	down_write(&ptdev->mmu->vm.op_sem);
 	mutex_lock(&ptdev->mmu->as.slots_lock);
 	for (u32 i = 0; i < ARRAY_SIZE(ptdev->mmu->as.slots); i++) {
 		struct panthor_vm *vm = ptdev->mmu->as.slots[i].vm;
@@ -1945,6 +1958,7 @@ void panthor_mmu_suspend(struct panthor_device *ptdev)
 		}
 	}
 	mutex_unlock(&ptdev->mmu->as.slots_lock);
+	up_write(&ptdev->mmu->vm.op_sem);
 
 	panthor_irq_suspend(&ptdev->mmu->irq);
 }
@@ -2759,6 +2773,7 @@ panthor_vm_exec_op(struct panthor_vm *vm, struct panthor_vm_op_ctx *op,
 	if (op_type == DRM_PANTHOR_VM_BIND_OP_TYPE_SYNC_ONLY)
 		return 0;
 
+	down_read(&vm->ptdev->mmu->vm.op_sem);
 	mutex_lock(&vm->op_lock);
 	vm->op_ctx = op;
 
@@ -2801,6 +2816,7 @@ out:
 
 	vm->op_ctx = NULL;
 	mutex_unlock(&vm->op_lock);
+	up_read(&vm->ptdev->mmu->vm.op_sem);
 
 	return ret;
 }
@@ -3443,6 +3459,7 @@ int panthor_mmu_init(struct panthor_device *ptdev)
 		return ret;
 
 	INIT_LIST_HEAD(&mmu->vm.list);
+	init_rwsem(&mmu->vm.op_sem);
 	ret = drmm_mutex_init(&ptdev->base, &mmu->vm.lock);
 	if (ret)
 		return ret;
