@@ -2764,8 +2764,9 @@ static sector_t raid1_sync_request(struct mddev *mddev, sector_t sector_nr,
 		*skipped = 1;
 		return max_sector - sector_nr;
 	}
-	/* before building a request, check if we can skip these blocks..
-	 * This call the bitmap_start_sync doesn't actually record anything
+	/*
+	 * Before building a request, check whether this bitmap range needs
+	 * synchronization. The bitmap implementation may update its state here.
 	 */
 	if (!md_bitmap_start_sync(mddev, sector_nr, &sync_blocks, true) &&
 	    !conf->fullsync && !test_bit(MD_RECOVERY_REQUESTED, &mddev->recovery)) {
@@ -2913,16 +2914,24 @@ static sector_t raid1_sync_request(struct mddev *mddev, sector_t sector_nr,
 		write_targets += read_targets-1;
 
 	if (write_targets == 0 || read_targets == 0) {
-		/* There is nowhere to write, so all non-sync
-		 * drives must be failed - so we are finished
+		sector_t blocks = max_sector - sector_nr;
+
+		/*
+		 * There is no valid read/write target pair, either because
+		 * non-sync drives failed or the array has only one data disk.
+		 * No I/O is needed.
 		 */
-		sector_t rv;
-		if (min_bad > 0)
-			max_sector = sector_nr + min_bad;
-		rv = max_sector - sector_nr;
+		if (md_bitmap_enabled(mddev, false) &&
+		    mddev->bitmap_id == ID_LLBITMAP) {
+			blocks = sync_blocks;
+			if (min_bad > 0 && min_bad < blocks)
+				blocks = min_bad;
+		} else if (min_bad > 0) {
+			blocks = min_bad;
+		}
 		*skipped = 1;
 		put_buf(r1_bio);
-		return rv;
+		return blocks;
 	}
 
 	if (max_sector > mddev->resync_max)
