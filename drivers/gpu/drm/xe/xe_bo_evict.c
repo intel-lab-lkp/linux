@@ -107,12 +107,14 @@ void xe_bo_notifier_unprepare_all_pinned(struct xe_device *xe)
 /**
  * xe_bo_evict_all_user - evict all non-pinned user BOs from VRAM
  * @xe: xe device
+ * @s2idle: entering suspend-to-idle, so igpu flat CCS state survives and
+ *          user BOs in TT do not need to be evicted
  *
  * Evict non-pinned user BOs (via GPU).
  *
  * Evict == move VRAM BOs to temporary (typically system) memory.
  */
-int xe_bo_evict_all_user(struct xe_device *xe)
+int xe_bo_evict_all_user(struct xe_device *xe, bool s2idle)
 {
 	struct ttm_device *bdev = &xe->ttm;
 	u32 mem_type;
@@ -130,8 +132,13 @@ int xe_bo_evict_all_user(struct xe_device *xe)
 		 *
 		 * This can be further improved by only evicting objects that we know have actually
 		 * used a compression enabled PAT index.
+		 *
+		 * During suspend-to-idle all system memory, including stolen memory, keeps its
+		 * contents, so the CCS state survives. Evicting there only costs time on suspend
+		 * and stalls userspace on resume, when every BO has to be moved back on next use.
 		 */
-		if (mem_type == XE_PL_TT && (IS_DGFX(xe) || !xe_device_has_flat_ccs(xe)))
+		if (mem_type == XE_PL_TT &&
+		    (IS_DGFX(xe) || !xe_device_has_flat_ccs(xe) || s2idle))
 			continue;
 
 		if (man) {
@@ -147,6 +154,8 @@ int xe_bo_evict_all_user(struct xe_device *xe)
 /**
  * xe_bo_evict_all - evict all BOs from VRAM
  * @xe: xe device
+ * @s2idle: entering suspend-to-idle, so igpu flat CCS state survives and
+ *          user BOs in TT do not need to be evicted
  *
  * Evict non-pinned user BOs first (via GPU), evict pinned external BOs next
  * (via GPU), wait for evictions, and finally evict pinned kernel BOs via CPU.
@@ -157,13 +166,13 @@ int xe_bo_evict_all_user(struct xe_device *xe)
  * This function should be called before the device goes into a suspend state
  * where the VRAM loses power.
  */
-int xe_bo_evict_all(struct xe_device *xe)
+int xe_bo_evict_all(struct xe_device *xe, bool s2idle)
 {
 	struct xe_tile *tile;
 	u8 id;
 	int ret;
 
-	ret = xe_bo_evict_all_user(xe);
+	ret = xe_bo_evict_all_user(xe, s2idle);
 	if (ret)
 		return ret;
 

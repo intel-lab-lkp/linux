@@ -194,7 +194,7 @@ int xe_pm_suspend(struct xe_device *xe)
 	xe_display_pm_suspend(xe);
 
 	/* FIXME: Super racey... */
-	err = xe_bo_evict_all(xe);
+	err = xe_bo_evict_all(xe, pm_suspend_target_state == PM_SUSPEND_TO_IDLE);
 	if (err)
 		goto err_display;
 
@@ -460,12 +460,21 @@ static int xe_pm_notifier_callback(struct notifier_block *nb,
 	{
 		struct xe_validation_ctx ctx;
 
+		/*
+		 * The target sleep state is not known yet at this point, so
+		 * assume the default one. If that guess is wrong and eviction
+		 * is skipped here, xe_pm_suspend() still evicts, since
+		 * pm_suspend_target_state is accurate by then.
+		 */
+		bool s2idle = action == PM_SUSPEND_PREPARE &&
+			      pm_suspend_default_s2idle();
+
 		reinit_completion(&xe->pm_block);
 		xe_pm_block_begin_signalling();
 		xe_pm_runtime_get(xe);
 		(void)xe_validation_ctx_init(&ctx, &xe->val, NULL,
 					     (struct xe_val_flags) {.exclusive = true});
-		err = xe_bo_evict_all_user(xe);
+		err = xe_bo_evict_all_user(xe, s2idle);
 		xe_validation_ctx_fini(&ctx);
 		if (err)
 			drm_dbg(&xe->drm, "Notifier evict user failed (%d)\n", err);
@@ -648,7 +657,7 @@ int xe_pm_runtime_suspend(struct xe_device *xe)
 	xe_display_pm_runtime_suspend(xe);
 
 	if (xe->d3cold.allowed) {
-		err = xe_bo_evict_all(xe);
+		err = xe_bo_evict_all(xe, false);
 		if (err)
 			goto out_resume;
 	}

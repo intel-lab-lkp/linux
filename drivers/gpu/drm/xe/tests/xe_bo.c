@@ -469,7 +469,7 @@ static int evict_test_run_tile(struct xe_device *xe, struct xe_tile *tile, struc
 			goto cleanup_external;
 		}
 
-		err = xe_bo_evict_all(xe);
+		err = xe_bo_evict_all(xe, false);
 		if (err) {
 			KUNIT_FAIL(test, "evict err=%pe\n", ERR_PTR(err));
 			goto cleanup_all;
