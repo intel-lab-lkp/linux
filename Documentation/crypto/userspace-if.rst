@@ -432,9 +432,9 @@ mentioned optname:
    data is copied from a keyring key, and uses that data as the
    key for symmetric encryption.
 
-   The passed in key_serial_t must have the KEY_(POS|USR|GRP|OTH)_SEARCH
-   permission set, otherwise -EPERM is returned. Supports key types: user,
-   logon, encrypted, and trusted.
+   Hash sockets require Read permission and support only user keys. Skcipher,
+   AEAD, and RNG sockets require Search permission and support user, logon,
+   encrypted, and trusted keys.
 
 -  ALG_SET_AEAD_AUTHSIZE -- Setting the authentication tag size for
    AEAD ciphers. For a encryption operation, the authentication tag of
