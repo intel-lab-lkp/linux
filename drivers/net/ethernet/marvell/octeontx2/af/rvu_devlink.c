@@ -581,7 +581,7 @@ static void rvu_nix_health_reporters_destroy(struct rvu_devlink *rvu_dl)
 
 	nix_reporters = rvu_dl->rvu_nix_health_reporter;
 
-	if (!nix_reporters->rvu_hw_nix_ras_reporter)
+	if (!nix_reporters || !nix_reporters->rvu_hw_nix_ras_reporter)
 		return;
 
 	rvu_nix_unregister_interrupts(rvu);
@@ -1142,7 +1142,7 @@ static void rvu_npa_health_reporters_destroy(struct rvu_devlink *rvu_dl)
 
 	npa_reporters = rvu_dl->rvu_npa_health_reporter;
 
-	if (!npa_reporters->rvu_hw_npa_ras_reporter)
+	if (!npa_reporters || !npa_reporters->rvu_hw_npa_ras_reporter)
 		return;
 
 	rvu_npa_unregister_interrupts(rvu);
