@@ -622,8 +622,15 @@ static void __init _ti_omap4_clkctrl_setup(struct device_node *node)
 
 		/*
 		 * Create default clkdm name, replace _clkctrl from end of
-		 * node name with _clkdm
+		 * node name with _clkdm. Without the _clkctrl suffix, there
+		 * is no clkdm name.
 		 */
+		if (!strends(provider->clkdm_name, "clkctrl")) {
+			kfree(provider->clkdm_name);
+			provider->clkdm_name = NULL;
+			goto clkdm_found;
+		}
+
 		provider->clkdm_name[strlen(provider->clkdm_name) - 7] = 0;
 	}
 
