@@ -165,6 +165,11 @@ struct hp_wmi_board_params {
 	 * limits must not be refreshed on AC/battery transitions.
 	 */
 	bool no_power_limit_reset;
+	/*
+	 * Set when EC firmware reverts non-balanced thermal profiles after its
+	 * countdown expires, requiring periodic profile re-application.
+	 */
+	bool profile_keepalive;
 };
 
 static int hp_wmi_get_fan_speed_victus_s(int fan);
@@ -2517,6 +2522,39 @@ static int platform_profile_victus_s_set_ec(enum platform_profile_option profile
 	return 0;
 }
 
+static struct delayed_work profile_keep_alive_dwork;
+
+static void hp_wmi_profile_keep_alive_handler(struct work_struct *work)
+{
+	int err;
+
+	guard(mutex)(&active_platform_profile_lock);
+
+	if (!active_board_params || !active_board_params->profile_keepalive ||
+	    active_platform_profile == PLATFORM_PROFILE_BALANCED)
+		return;
+
+	err = platform_profile_victus_s_set_ec(active_platform_profile);
+	if (err < 0)
+		pr_warn_ratelimited("Failed to refresh platform profile: %d\n",
+				    err);
+
+	mod_delayed_work(system_dfl_wq, &profile_keep_alive_dwork,
+			 secs_to_jiffies(KEEP_ALIVE_DELAY_SECS));
+}
+
+static void hp_wmi_update_profile_keep_alive(enum platform_profile_option profile)
+{
+	if (!active_board_params || !active_board_params->profile_keepalive)
+		return;
+
+	if (profile != PLATFORM_PROFILE_BALANCED)
+		mod_delayed_work(system_dfl_wq, &profile_keep_alive_dwork,
+				 secs_to_jiffies(KEEP_ALIVE_DELAY_SECS));
+	else
+		cancel_delayed_work(&profile_keep_alive_dwork);
+}
+
 static int platform_profile_victus_s_set(struct device *dev,
 					 enum platform_profile_option profile)
 {
@@ -2529,6 +2567,7 @@ static int platform_profile_victus_s_set(struct device *dev,
 		return err;
 
 	active_platform_profile = profile;
+	hp_wmi_update_profile_keep_alive(profile);
 
 	return 0;
 }
@@ -2796,6 +2835,14 @@ static int thermal_profile_setup(struct platform_device *device)
 		if (err < 0)
 			return err;
 
+		if (active_board_params && active_board_params->profile_keepalive) {
+			err = devm_delayed_work_autocancel(&device->dev,
+							   &profile_keep_alive_dwork,
+							   hp_wmi_profile_keep_alive_handler);
+			if (err)
+				return err;
+		}
+
 		ops = &platform_profile_victus_s_ops;
 	} else {
 		tp = thermal_profile_get();
@@ -2818,6 +2865,8 @@ static int thermal_profile_setup(struct platform_device *device)
 								 NULL, ops);
 	if (IS_ERR(platform_profile_device))
 		return PTR_ERR(platform_profile_device);
+
+	hp_wmi_update_profile_keep_alive(active_platform_profile);
 
 	pr_info("Registered as platform profile handler\n");
 
@@ -2916,6 +2965,10 @@ static int hp_wmi_resume_handler(struct device *device)
 		rfkill_set_states(wwan_rfkill,
 				  hp_wmi_get_sw_state(HPWMI_WWAN),
 				  hp_wmi_get_hw_state(HPWMI_WWAN));
+
+	if (!IS_ERR_OR_NULL(platform_profile_device) && active_board_params &&
+	    active_board_params->profile_keepalive)
+		mod_delayed_work(system_dfl_wq, &profile_keep_alive_dwork, 0);
 
 	return 0;
 }
