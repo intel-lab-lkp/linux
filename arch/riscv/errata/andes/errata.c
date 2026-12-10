@@ -9,6 +9,7 @@
 
 #include <linux/memory.h>
 #include <linux/module.h>
+#include <linux/soc/andes/cache.h>
 
 #include <asm/alternative.h>
 #include <asm/cacheflush.h>
@@ -57,8 +58,11 @@ static void errata_probe_iocp(unsigned int stage, unsigned long arch_id, unsigne
 	if (!ax45mp_iocp_sw_workaround())
 		return;
 
-	/* Set this just to make core cbo code happy */
-	riscv_cbom_block_size = 1;
+	/*
+	 * riscv_noncoherent_supported() needs a non-zero riscv_cbom_block_size,
+	 * which andes_set_cctl_cmo_needed() sets.
+	 */
+	andes_set_cctl_cmo_needed();
 	riscv_noncoherent_supported();
 }
 
