@@ -2013,12 +2013,24 @@ ath5k_beacon_send(struct ath5k_hw *ah)
 			ah->num_mesh_vifs > 1) ||
 			ah->opmode == NL80211_IFTYPE_MESH_POINT) {
 		u64 tsf = ath5k_hw_get_tsf64(ah);
-		u32 tsftu = TSF_TO_TU(tsf);
-		int slot = ((tsftu % ah->bintval) * ATH_BCBUF) / ah->bintval;
+		/*
+		 * Use the full 64-bit TU value instead of TSF_TO_TU(),
+		 * which truncates to 32 bits and wraps every 2^42 us
+		 * (~50.9 days). The modulo must be taken on the
+		 * untruncated value, otherwise the slot can be
+		 * miscomputed around the wrap.
+		 */
+		u64 tsftu = tsf >> 10;
+		u32 offset;
+		int slot;
+
+		div_u64_rem(tsftu, ah->bintval, &offset);
+		slot = (offset * ATH_BCBUF) / ah->bintval;
 		vif = ah->bslot[(slot + 1) % ATH_BCBUF];
 		ATH5K_DBG(ah, ATH5K_DEBUG_BEACON,
-			"tsf %llx tsftu %x intval %u slot %u vif %p\n",
-			(unsigned long long)tsf, tsftu, ah->bintval, slot, vif);
+			"tsf %llx tsftu %llx offset %x intval %u slot %u vif %p\n",
+			(unsigned long long)tsf, (unsigned long long)tsftu,
+			offset, ah->bintval, slot, vif);
 	} else /* only one interface */
 		vif = ah->bslot[0];
 
