@@ -47,8 +47,8 @@ Boot Memory Regions
 
 To boot into kexec, we need to have a physically contiguous memory range that
 contains no handed over memory. Kexec then places the target kernel and initrd
-into that region. The new kernel exclusively uses this region for memory
-allocations before during boot up to the initialization of the page allocator.
+into that region. The new kernel uses this region for memory allocations
+during boot up to the initialization of the page allocator.
 
 We guarantee that we always have such regions through the boot memory regions:
 On first boot KHO allocates several physically contiguous memory regions. Since
@@ -63,9 +63,19 @@ Regions that would be empty are not allocated. For example, there is no low
 memory region when ``ARCH_LOW_ADDRESS_LIMIT`` covers all memory, and there is
 no global region when ``CONFIG_NUMA`` is disabled.
 
+The boot memory regions are not the only memory that early allocations can use
+after kexec. Right after ``setup_arch()``, the new kernel finds every 1 GiB
+block that holds no preserved memory and marks it ``MEMBLOCK_KHO_NOPRSRV``.
+From then on, memblock allocates from these blocks as well as from the boot
+memory regions. HugeTLB pages that memblock allocates during boot only come from
+these blocks and never from the boot memory regions, because they can be
+preserved. Allocations made from ``setup_arch()``, such as the area reserved for
+``cma=``, happen before this and can only use the boot memory regions.
+
 By default, the size of the boot memory regions is calculated based on the
-amount of memory allocated during boot. The ``kho_bootmem`` kernel command line
-option may be used to explicitly define the size of the boot memory regions.
+amount of memory allocated during boot, not counting those HugeTLB pages. The
+``kho_bootmem`` kernel command line option may be used to explicitly define the
+size of the boot memory regions.
 
 The boot memory regions are declared as CMA when the page allocator is
 initialized so that their memory can be used during system lifetime. CMA gives
