@@ -2469,6 +2469,101 @@ static int parse_tpebs_mode(const struct option *opt, const char *str,
 }
 #endif // HAVE_ARCH_X86_64_SUPPORT
 
+/*
+ * An event perf does not open with perf_event_open has no event in the
+ * kernel: a tool event like user_time is read from a file such as
+ * /proc/stat or computed in perf itself, hwmon reads a sysfs file, and
+ * drm reads /proc/<pid>/fdinfo.  A group that mixes one with an event
+ * the kernel opens cannot be counted.  get_group_fd() has no group fd to
+ * hand to the members when the leader is such an event, so the members
+ * cannot be in a kernel group with it; with a kernel event as the leader
+ * the members do open, but the group read is rejected as the kernel
+ * knows only the members it opened.  perf stat used to leave the rest of
+ * the group uncounted in both cases, when the CPU maps had not split the
+ * group first; refuse the group instead.  A group with no event the
+ * kernel opens is left alone, as perf reads each event in it.  A weak
+ * group led by such an event is left to the weak group handling in the
+ * open loop, which splits it when a member fails to open; any other weak
+ * group is refused like a strong one.
+ */
+static int check_unopened_in_group(struct evlist *evlist)
+{
+	struct evsel *leader = NULL, *evsel, *unopened = NULL;
+	bool has_kernel = false, weak = false;
+
+	/*
+	 * Pick the first group led by an event perf does not open with
+	 * perf_event_open(), and refuse that group if a member is opened by
+	 * the kernel.  This costs one pass over the evlist when every event
+	 * is opened by the kernel, and one more pass for that first group,
+	 * so a workload that groups events does not rescan the whole evlist
+	 * for every group.  A kernel-led group is not reached: the parser
+	 * splits it, because the software member takes the PMU name of the
+	 * leader.
+	 *
+	 * The members of a group are not necessarily adjacent in the evlist:
+	 * evlist__check_cpu_maps() makes a removed member a leader of its own
+	 * without moving it, so the group has to be found through its leader.
+	 *
+	 * Checking the first such group is enough: a group is refused as a
+	 * whole, and the message names the event in it that could not be
+	 * counted.
+	 */
+	evlist__for_each_entry(evlist, evsel) {
+		if (!evsel__is_non_perf_event_open_pmu(evsel) ||
+		    !evsel__is_group_leader(evsel) || evsel->core.nr_members < 2)
+			continue;
+
+		leader = evsel;
+		break;
+	}
+	if (!leader)
+		return 0;
+
+	/*
+	 * Classify the leader and its members in evlist order.  The leader
+	 * itself is included: it may be the event the message names.
+	 */
+	evlist__for_each_entry(evlist, evsel) {
+		if (evsel != leader && !evsel__has_leader(evsel, leader))
+			continue;
+		if (evsel__is_non_perf_event_open_pmu(evsel)) {
+			if (!unopened)
+				unopened = evsel;
+		} else {
+			has_kernel = true;
+		}
+		weak |= evsel->weak_group;
+	}
+
+	if (!unopened)
+		unopened = leader;
+	weak |= leader->weak_group;
+
+	if (!has_kernel)
+		return 0;
+
+	/*
+	 * A weak group led by an event perf does not open is left to the
+	 * weak group handling in the open loop for the kernel events in it:
+	 * get_group_fd() returns -2 for such a leader, the open fails with
+	 * EINVAL, and that is what splits the group.  Any other weak group
+	 * does not get that far, so it is refused like a strong one.
+	 */
+	if (weak && evsel__is_non_perf_event_open_pmu(leader))
+		return 0;
+
+	if (evsel__is_tool(unopened)) {
+		pr_err("A tool event cannot be grouped with kernel events: %s\n",
+		       evsel__name(unopened));
+	} else {
+		pr_err("An event perf does not open cannot be grouped with kernel events: %s\n",
+		       evsel__name(unopened));
+	}
+	pr_err("Put it outside the braces, as in -e '{cycles,instructions},duration_time'.\n");
+	return -EINVAL;
+}
+
 int cmd_stat(int argc, const char **argv)
 {
 	struct opt_aggr_mode opt_mode = {};
@@ -2946,6 +3041,11 @@ int cmd_stat(int argc, const char **argv)
 	}
 
 	evlist__check_cpu_maps(evsel_list);
+
+	if (check_unopened_in_group(evsel_list)) {
+		status = -EINVAL;
+		goto out;
+	}
 
 	/*
 	 * Initialize thread_map with comm names,
