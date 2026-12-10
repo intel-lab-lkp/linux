@@ -362,7 +362,7 @@ static int mt798x_2p5ge_phy_probe(struct phy_device *phydev)
 
 	/* Switch pinctrl after setting polarity to avoid bogus blinking */
 	pinctrl = devm_pinctrl_get_select(&phydev->mdio.dev, "i2p5gbe-led");
-	if (IS_ERR(pinctrl))
+	if (IS_ERR(pinctrl) && PTR_ERR(pinctrl) != -ENODEV)
 		dev_err(&phydev->mdio.dev, "Fail to set LED pins!\n");
 
 	priv = devm_kzalloc_obj(&phydev->mdio.dev, struct mtk_socphy_priv);
