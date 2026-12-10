@@ -82,6 +82,8 @@ config NET_DSA_MV88E6060
 
 source "drivers/net/dsa/microchip/Kconfig"
 
+source "drivers/net/dsa/microchip/lan9303/Kconfig"
+
 source "drivers/net/dsa/microchip/lan9645x/Kconfig"
 
 source "drivers/net/dsa/motorcomm/Kconfig"
@@ -121,42 +123,6 @@ config NET_DSA_KS8995
 	  enabled. It automatically enables the new NET_DSA_MICROCHIP_KSZ_SPI
 	  driver which supersedes it. This option will be removed in a future
 	  kernel release.
-
-config NET_DSA_SMSC_LAN9303
-	tristate
-	select NET_DSA_TAG_LAN9303
-	select REGMAP
-	imply SMSC_PHY
-	help
-	  This enables support for the Microchip LAN9303/LAN9354 3 port ethernet
-	  switch chips.
-
-config NET_DSA_SMSC_LAN9303_LEDS
-	bool "LED support for Microchip LAN9303/LAN9354"
-	default y
-	depends on NET_DSA_SMSC_LAN9303
-	depends on LEDS_CLASS=y
-	help
-	  This enables support for the LEDs connected to the Microchip
-	  LAN9303/LAN9354 switch.
-
-config NET_DSA_SMSC_LAN9303_I2C
-	tristate "SMSC/Microchip LAN9303 3-ports 10/100 ethernet switch in I2C managed mode"
-	depends on I2C
-	depends on VLAN_8021Q || VLAN_8021Q=n
-	select NET_DSA_SMSC_LAN9303
-	select REGMAP_I2C
-	help
-	  Enable access functions if the SMSC/Microchip LAN9303 is configured
-	  for I2C managed mode.
-
-config NET_DSA_SMSC_LAN9303_MDIO
-	tristate "Microchip LAN9303/LAN9354 3-ports 10/100 ethernet switch in MDIO managed mode"
-	select NET_DSA_SMSC_LAN9303
-	depends on VLAN_8021Q || VLAN_8021Q=n
-	help
-	  Enable access functions if the Microchip LAN9303/LAN9354 is configured
-	  for MDIO managed mode.
 
 config NET_DSA_VITESSE_VSC73XX
 	tristate

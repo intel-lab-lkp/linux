@@ -1,4 +1,7 @@
-/* Included by drivers/net/dsa/lan9303.h and net/dsa/tag_lan9303.c */
+/*
+ * Included by drivers/net/dsa/microchip/lan9303/lan9303.h and
+ * net/dsa/tag_lan9303.c
+ */
 #include <linux/leds.h>
 #include <linux/if_ether.h>
 
