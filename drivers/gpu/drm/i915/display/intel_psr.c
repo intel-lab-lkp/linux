@@ -51,6 +51,7 @@
 #include "intel_dsb.h"
 #include "intel_frontbuffer.h"
 #include "intel_hdmi.h"
+#include "intel_pipelock.h"
 #include "intel_psr.h"
 #include "intel_psr_regs.h"
 #include "intel_quirks.h"
@@ -851,16 +852,19 @@ static void intel_psr_enable_sink(struct intel_dp *intel_dp,
 		drm_dp_dpcd_write_byte(&intel_dp->aux, DP_SET_POWER, DP_SET_POWER_D0);
 }
 
-void intel_psr_panel_replay_enable_sink(struct intel_dp *intel_dp)
+void intel_psr_panel_replay_enable_sink(struct intel_dp *intel_dp,
+					const struct intel_crtc_state *crtc_state)
 {
 	/*
 	 * NOTE: We might want to trigger mode set when
 	 * disabling/enabling Panel Replay via debugfs interface to
 	 * ensure this bit is cleared/set accordingly.
 	 */
-	if (CAN_PANEL_REPLAY(intel_dp) && panel_replay_global_enabled(intel_dp))
-		drm_dp_dpcd_write_byte(&intel_dp->aux, PANEL_REPLAY_CONFIG,
-				       DP_PANEL_REPLAY_ENABLE);
+	if (!CAN_PANEL_REPLAY(intel_dp) || !panel_replay_global_enabled(intel_dp))
+		return;
+
+	drm_dp_dpcd_write_byte(&intel_dp->aux, PANEL_REPLAY_CONFIG,
+			       intel_pipelock_enabled(crtc_state) ? 0 : DP_PANEL_REPLAY_ENABLE);
 }
 
 static u32 intel_psr1_get_tp_time(struct intel_dp *intel_dp)
@@ -4726,6 +4730,16 @@ void intel_psr_compute_config_late(struct intel_dp *intel_dp,
 	struct intel_display *display = to_intel_display(intel_dp);
 	int vblank = intel_crtc_vblank_length(crtc_state);
 	int wake_lines;
+
+	if (intel_pipelock_enabled(crtc_state) &&
+	    (crtc_state->has_psr || crtc_state->has_panel_replay)) {
+		drm_dbg_kms(display->drm, "PSR condition failed: Tiled display with pipelock\n");
+		crtc_state->has_psr = false;
+		crtc_state->has_panel_replay = false;
+		crtc_state->has_sel_update = false;
+		crtc_state->enable_psr2_su_region_et = false;
+		crtc_state->enable_psr2_sel_fetch = false;
+	}
 
 	if (intel_psr_needs_alpm_aux_less(intel_dp, crtc_state))
 		wake_lines = crtc_state->alpm_state.aux_less_wake_lines;
