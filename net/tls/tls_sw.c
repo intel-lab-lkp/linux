@@ -40,6 +40,7 @@
 #include <linux/module.h>
 #include <linux/kernel.h>
 #include <linux/splice.h>
+#include <linux/unaligned.h>
 #include <crypto/aead.h>
 
 #include <net/strparser.h>
@@ -785,6 +786,8 @@ static int tls_sw_sendmsg_splice(struct sock *sk, struct msghdr *msg,
 	return 0;
 }
 
+static int tls_tx_maybe_update_key(struct sock *sk, int flags);
+
 static int tls_sw_sendmsg_locked(struct sock *sk, struct msghdr *msg,
 				 size_t size)
 {
@@ -825,6 +828,21 @@ static int tls_sw_sendmsg_locked(struct sock *sk, struct msghdr *msg,
 		if (sk->sk_err) {
 			ret = -sk->sk_err;
 			goto send_end;
+		}
+
+		/* Send a due KeyUpdate before the next data record. Check
+		 * at every record boundary, because one call can write many
+		 * records. A boundary is no open record, or an open record
+		 * without data: a send that fails before it copies data
+		 * leaves such a record. The KeyUpdate itself is sent
+		 * through this function as a handshake record: do not check
+		 * for it.
+		 */
+		if ((!ctx->open_rec || !ctx->open_rec->msg_plaintext.sg.size) &&
+		    record_type == TLS_RECORD_TYPE_DATA) {
+			ret = tls_tx_maybe_update_key(sk, msg->msg_flags);
+			if (ret)
+				goto send_end;
 		}
 
 		if (ctx->open_rec)
@@ -1025,6 +1043,131 @@ send_end:
 end:
 	ret = sk_stream_error(sk, msg->msg_flags, ret);
 	return copied > 0 ? copied : ret;
+}
+
+/* Install the next key of one direction, from the handshake handler.
+ * The record sequence number restarts at zero.
+ */
+static int tls_hs_rekey(struct sock *sk, bool tx)
+{
+	struct tls_context *ctx = tls_get_ctx(sk);
+	const struct tls_cipher_desc *cipher_desc;
+	u8 iv[TLS_MAX_SALT_SIZE + TLS_MAX_IV_SIZE];
+	union tls_crypto_context tmp;
+	struct tls_crypto_info *info = (void *)&tmp;
+	int rc;
+
+	cipher_desc = get_cipher_desc(ctx->prot_info.cipher_type);
+	if (!cipher_desc || cipher_desc->salt + cipher_desc->iv > sizeof(iv))
+		return -EINVAL;
+
+	/* version and cipher_type; the rest of tmp stays zero */
+	memset(&tmp, 0, sizeof(tmp));
+	*info = tx ? ctx->crypto_send.info : ctx->crypto_recv.info;
+
+	rc = ctx->hs_ops->next_key(ctx->hs_priv, tx,
+				   crypto_info_key(info, cipher_desc),
+				   cipher_desc->key, iv,
+				   cipher_desc->salt + cipher_desc->iv);
+	if (rc)
+		goto out;
+
+	memcpy(crypto_info_salt(info, cipher_desc), iv, cipher_desc->salt);
+	memcpy(crypto_info_iv(info, cipher_desc), iv + cipher_desc->salt,
+	       cipher_desc->iv);
+
+	rc = tls_install_crypto_info(sk, info, tx, true);
+
+out:
+	memzero_explicit(iv, sizeof(iv));
+	memzero_explicit(&tmp, sizeof(tmp));
+
+	return rc;
+}
+
+/* Send the handler's KeyUpdate with the current key, then install the
+ * next TX key. Called with tx_lock held and the socket locked.
+ */
+static int tls_tx_key_update(struct sock *sk, bool limit, int flags)
+{
+	struct tls_context *tls_ctx = tls_get_ctx(sk);
+	struct tls_sw_context_tx *ctx = tls_sw_ctx_tx(tls_ctx);
+	u8 record_type = TLS_RECORD_TYPE_HANDSHAKE;
+	u8 body[TLS_HS_RECORD_MAX];
+	union {
+		struct cmsghdr cmsg;
+		u8 buf[CMSG_SPACE(sizeof(record_type))];
+	} ctrl = {};
+	struct msghdr msg = {};
+	struct cmsghdr *cmsg;
+	struct kvec iov;
+	int len, ret;
+
+	len = tls_ctx->hs_ops->tx_record(tls_ctx->hs_priv, body, sizeof(body),
+					 limit);
+	if (len <= 0) {
+		tls_ctx->tx_hs_pending = false;
+		return len;
+	}
+	if (len > sizeof(body))
+		return -EINVAL;
+
+	msg.msg_control = &ctrl;
+	msg.msg_controllen = sizeof(ctrl);
+	msg.msg_flags = flags & (MSG_DONTWAIT | MSG_NOSIGNAL);
+
+	cmsg = CMSG_FIRSTHDR(&msg);
+	cmsg->cmsg_level = SOL_TLS;
+	cmsg->cmsg_type = TLS_SET_RECORD_TYPE;
+	cmsg->cmsg_len = CMSG_LEN(sizeof(record_type));
+	memcpy(CMSG_DATA(cmsg), &record_type, sizeof(record_type));
+
+	iov.iov_base = body;
+	iov.iov_len = len;
+	iov_iter_kvec(&msg.msg_iter, ITER_SOURCE, &iov, 1, len);
+
+	/* A control record closes the open record first, so all data
+	 * written so far goes out with the current key, ahead of it.
+	 */
+	ret = tls_sw_sendmsg_locked(sk, &msg, len);
+	if (ret < 0)
+		return ret;
+
+	/* Nothing may be encrypted with the next key before this record
+	 * is encrypted with the current one.
+	 */
+	ret = tls_encrypt_async_wait(ctx);
+	if (!ret)
+		ret = tls_hs_rekey(sk, true);
+	if (ret) {
+		/* The peer expects the next key: the connection is lost */
+		TLS_INC_STATS(sock_net(sk), LINUX_MIB_TLSTXREKEYERROR);
+		tls_err_abort(sk, ret);
+		return ret;
+	}
+
+	tls_ctx->tx_hs_pending = false;
+
+	return 0;
+}
+
+/* Before a new data record: send the handler's record if one is pending
+ * or the TX key reached the handler's record limit.
+ */
+static int tls_tx_maybe_update_key(struct sock *sk, int flags)
+{
+	struct tls_context *ctx = tls_get_ctx(sk);
+	bool limit;
+
+	if (likely(!ctx->hs_ops))
+		return 0;
+
+	limit = ctx->tx_rec_limit &&
+		get_unaligned_be64(ctx->tx.rec_seq) >= ctx->tx_rec_limit;
+	if (!limit && !ctx->tx_hs_pending)
+		return 0;
+
+	return tls_tx_key_update(sk, limit, flags);
 }
 
 int tls_sw_sendmsg(struct sock *sk, struct msghdr *msg, size_t size)
@@ -1551,6 +1694,40 @@ tls_decrypt_device(struct sock *sk, struct msghdr *msg,
 	return 1;
 }
 
+/* Pass a received handshake record to the handshake handler. Return 1
+ * if the handler consumed it, 0 to pass it to the user, or a negative
+ * errno.
+ */
+static int tls_rx_handshake(struct sock *sk, struct tls_context *ctx,
+			    struct sk_buff *skb)
+{
+	const struct strp_msg *rxm = strp_msg(skb);
+	u8 data[TLS_HS_RECORD_MAX];
+	unsigned int len = min_t(unsigned int, rxm->full_len, sizeof(data));
+	int rc;
+
+	if (skb_copy_bits(skb, rxm->offset, data, len))
+		return -EBADMSG;
+
+	rc = ctx->hs_ops->rx_record(ctx->hs_priv, data, len, rxm->full_len);
+	memzero_explicit(data, sizeof(data));
+	if (rc < 0)
+		return rc;
+
+	if (rc & TLS_HS_RX_REKEY) {
+		int err = tls_hs_rekey(sk, false);
+
+		if (err) {
+			TLS_INC_STATS(sock_net(sk), LINUX_MIB_TLSRXREKEYERROR);
+			return err;
+		}
+	}
+	if (rc & TLS_HS_TX_PENDING)
+		ctx->tx_hs_pending = true;
+
+	return rc & TLS_HS_CONSUMED ? 1 : 0;
+}
+
 static int tls_check_pending_rekey(struct sock *sk, struct tls_context *ctx,
 				   struct sk_buff *skb)
 {
@@ -1571,18 +1748,33 @@ static int tls_check_pending_rekey(struct sock *sk, struct tls_context *ctx,
 		return err;
 	}
 
+	if (hs_type == TLS_HANDSHAKE_KEYUPDATE)
+		TLS_INC_STATS(sock_net(sk), LINUX_MIB_TLSRXREKEYRECEIVED);
+
+	if (ctx->hs_ops) {
+		err = tls_rx_handshake(sk, ctx, skb);
+		if (err < 0) {
+			tls_err_abort(sk, err);
+			/* callers free the record only on success */
+			consume_skb(skb);
+			return err;
+		}
+		if (err)
+			return 1;
+	}
+
 	if (hs_type == TLS_HANDSHAKE_KEYUPDATE) {
 		struct tls_sw_context_rx *rx_ctx = ctx->priv_ctx_rx;
 
 		WRITE_ONCE(rx_ctx->key_update_pending, true);
-		TLS_INC_STATS(sock_net(sk), LINUX_MIB_TLSRXREKEYRECEIVED);
 	}
 
 	return 0;
 }
 
 /* On decrypt failure the connection is aborted (sk_err set) before
- * returning a negative errno.
+ * returning a negative errno. Return 1 for a record the kernel consumed
+ * (a KeyUpdate): the caller frees it and does not pass it to the user.
  */
 static int tls_rx_one_record(struct sock *sk, struct msghdr *msg,
 			     struct tls_decrypt_arg *darg)
@@ -1923,6 +2115,11 @@ int tls_sw_recvmsg(struct sock *sk,
 		err = tls_rx_one_record(sk, msg, &darg);
 		if (err < 0)
 			goto recv_end;
+		if (err > 0) {
+			tls_rx_rec_done(ctx);
+			consume_skb(darg.skb);
+			continue;
+		}
 
 		async |= darg.async;
 
@@ -2083,6 +2280,11 @@ ssize_t tls_sw_splice_read(struct socket *sock,  loff_t *ppos,
 				goto splice_read_end;
 
 			tls_rx_rec_done(ctx);
+			if (err > 0) {
+				/* consumed by the handshake handler */
+				consume_skb(darg.skb);
+				continue;
+			}
 			skb = darg.skb;
 		}
 
@@ -2172,6 +2374,11 @@ int tls_sw_read_sock(struct sock *sk, read_descriptor_t *desc,
 			err = tls_rx_one_record(sk, NULL, &darg);
 			if (err < 0)
 				goto read_sock_end;
+			if (err > 0) {
+				tls_rx_rec_done(ctx);
+				consume_skb(darg.skb);
+				continue;
+			}
 
 			released = tls_read_flush_backlog(sk, prot, INT_MAX,
 							  0, decrypted,
@@ -2570,6 +2777,12 @@ int init_prot_info(struct tls_prot_info *prot,
 static void tls_finish_key_update(struct sock *sk, struct tls_context *tls_ctx)
 {
 	struct tls_sw_context_rx *ctx = tls_ctx->priv_ctx_rx;
+
+	/* Only a pending KeyUpdate holds poll() back. The in-kernel rekey
+	 * runs while the KeyUpdate record is still queued.
+	 */
+	if (!READ_ONCE(ctx->key_update_pending))
+		return;
 
 	WRITE_ONCE(ctx->key_update_pending, false);
 	/* wake-up pre-existing poll() */

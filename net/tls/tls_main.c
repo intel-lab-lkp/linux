@@ -310,6 +310,17 @@ static void tls_write_space(struct sock *sk)
 	ctx->sk_write_space(sk);
 }
 
+static void tls_clear_handshake_ops(struct tls_context *ctx)
+{
+	if (!ctx->hs_ops)
+		return;
+
+	ctx->hs_ops->release(ctx->hs_priv);
+	ctx->hs_ops = NULL;
+	ctx->hs_priv = NULL;
+	ctx->tx_hs_pending = false;
+}
+
 /**
  * tls_ctx_free() - free TLS ULP context
  * @sk:  socket to with @ctx is attached
@@ -325,6 +336,7 @@ void tls_ctx_free(struct sock *sk, struct tls_context *ctx)
 
 	memzero_explicit(&ctx->crypto_send, sizeof(ctx->crypto_send));
 	memzero_explicit(&ctx->crypto_recv, sizeof(ctx->crypto_recv));
+	tls_clear_handshake_ops(ctx);
 	mutex_destroy(&ctx->tx_lock);
 
 	if (sk)
@@ -776,8 +788,11 @@ static int do_tls_setsockopt_conf(struct sock *sk, sockptr_t optval,
 		goto err_crypto_info;
 
 
-	if (update)
+	if (update) {
+		/* The handler's secrets no longer match the key */
+		tls_clear_handshake_ops(ctx);
 		return 0;
+	}
 
 	if (tx) {
 		ctx->sk_write_space = sk->sk_write_space;
