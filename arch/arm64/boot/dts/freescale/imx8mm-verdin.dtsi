@@ -226,6 +226,9 @@
 	temperature = <105000>;
 };
 
+/* Verdin CSI_1 */
+verdin_csi_1_capture: &csi {};
+
 &ddrc {
 	operating-points-v2 = <&ddrc_opp_table>;
 
@@ -598,7 +601,7 @@
 /* Verdin I2C_3_HDMI N/A */
 
 /* Verdin I2C_4_CSI */
-&i2c3 {
+verdin_i2c_4_csi: &i2c3 {
 	clock-frequency = <400000>;
 	pinctrl-names = "default", "gpio";
 	pinctrl-0 = <&pinctrl_i2c3>;
@@ -694,6 +697,13 @@
 		pagesize = <16>;
 		reg = <0x57>;
 		status = "disabled";
+	};
+};
+
+/* Verdin CSI_1 */
+verdin_csi_1_rx: &mipi_csi {
+	ports {
+		verdin_csi_1_rx_port: port@0 {};
 	};
 };
 
