@@ -7194,6 +7194,10 @@ static void tcpm_pd_event_handler(struct kthread_work *work)
 			    port->state == FR_SWAP_SNK_SRC_SOURCE_VBUS_APPLIED) {
 				tcpm_log(port, "sourcing vbus");
 				port->vbus_source = true;
+				if (port->vbus_charge) {
+					port->vbus_charge = false;
+					power_supply_changed(port->psy);
+				}
 				_tcpm_pd_vbus_on(port);
 			} else {
 				tcpm_log(port, "Discarding sourcing vbus! Invalid state %s",
