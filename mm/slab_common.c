@@ -1036,7 +1036,7 @@ new_kmalloc_cache(int idx, enum kmalloc_cache_type type)
 	if (!mem_cgroup_kmem_disabled()) {
 		if (type >= KMALLOC_PARTITION_START &&
 		    type <= KMALLOC_PARTITION_END &&
-		    !slab_tiny_enabled)
+		    (!slab_tiny_enabled || type != KMALLOC_NORMAL))
 			flags |= SLAB_NO_MERGE;
 		else if (!(flags & SLAB_NO_OBJ_EXT))
 			flags |= SLAB_MAY_ACCOUNT;
