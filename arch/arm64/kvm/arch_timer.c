@@ -21,6 +21,10 @@
 #include <kvm/arm_vgic.h>
 #include <kvm/arm_arch_timer.h>
 
+#if IS_ENABLED(CONFIG_KVM_ARM_TIMER_KUNIT_TEST)
+#include <kunit/test.h>
+#endif
+
 #include "trace.h"
 
 static struct timecounter *timecounter;
@@ -1827,3 +1831,64 @@ int kvm_vm_ioctl_set_counter_offset(struct kvm *kvm,
 
 	return ret;
 }
+
+#if IS_ENABLED(CONFIG_KVM_ARM_TIMER_KUNIT_TEST)
+static void kvm_timer_cycles_to_ns_test(struct kunit *test)
+{
+	struct cyclecounter cc = { .mult = BIT(31), .shift = 30 };
+	struct timecounter tc = { .cc = &cc, .mask = BIT_ULL(30) - 1 };
+	struct arch_timer_context ctx = {};
+	u64 max_cycles = div_u64(U64_MAX - tc.mask, cc.mult);
+	u64 ns;
+
+	ns = kvm_counter_cycles_to_ns(&ctx, 123, &tc, max_cycles);
+	KUNIT_EXPECT_EQ(test, ns, 246ULL);
+	ns = kvm_counter_cycles_to_ns(&ctx, max_cycles, &tc, max_cycles);
+	KUNIT_EXPECT_EQ(test, ns, max_cycles * 2);
+	ns = kvm_counter_cycles_to_ns(&ctx, max_cycles + 1, &tc, max_cycles);
+	KUNIT_EXPECT_EQ(test, ns, (max_cycles + 1) * 2);
+	ns = kvm_counter_cycles_to_ns(&ctx, U64_MAX, &tc, max_cycles);
+	KUNIT_EXPECT_EQ(test, ns, (u64)KTIME_MAX / 2);
+
+	cc.mult = 1;
+	cc.shift = 3;
+	tc.mask = 7;
+	max_cycles = div_u64(U64_MAX - tc.mask, cc.mult);
+	ctx.ns_frac = 0;
+	ns = kvm_counter_cycles_to_ns(&ctx, 1, &tc, max_cycles);
+	KUNIT_EXPECT_EQ(test, ns, 1ULL);
+}
+
+static void kvm_timer_hw_cval_test(struct kunit *test)
+{
+	const u64 now = 123;
+	const u64 limit = BIT_ULL(63);
+
+	KUNIT_EXPECT_EQ(test, timer_hw_cval(now, now), now);
+	KUNIT_EXPECT_EQ(test, timer_hw_cval(now - 1, now), now);
+	KUNIT_EXPECT_EQ(test, timer_hw_cval(0, limit), limit);
+	KUNIT_EXPECT_EQ(test, timer_hw_cval(now + 1, now), now + 1);
+	KUNIT_EXPECT_EQ(test, timer_hw_cval(now + BIT_ULL(62) + 1, now),
+			now + BIT_ULL(62) + 1);
+	KUNIT_EXPECT_EQ(test, timer_hw_cval(now + limit - 1, now),
+			now + limit - 1);
+	KUNIT_EXPECT_EQ(test, timer_hw_cval(now + limit, now),
+			now + limit - 1);
+	KUNIT_EXPECT_EQ(test, timer_hw_cval(U64_MAX, now),
+			now + limit - 1);
+	KUNIT_EXPECT_EQ(test, timer_hw_cval(U64_MAX, U64_MAX - 1), U64_MAX);
+}
+
+static struct kunit_case kvm_timer_test_cases[] = {
+	KUNIT_CASE(kvm_timer_cycles_to_ns_test),
+	KUNIT_CASE(kvm_timer_hw_cval_test),
+	{}
+};
+
+static struct kunit_suite kvm_timer_test_suite = {
+	.name = "kvm-arm64-timer",
+	.test_cases = kvm_timer_test_cases,
+};
+
+kunit_test_suite(kvm_timer_test_suite);
+#endif
