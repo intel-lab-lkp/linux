@@ -2440,9 +2440,10 @@ update_stats_wait_end_dl(struct dl_rq *dl_rq, struct sched_dl_entity *dl_se)
 	struct sched_statistics *stats = __schedstats_from_dl_se(dl_se);
 
 	/*
-	 * No start time: schedstats was disabled when the wait began, or a
-	 * write to /proc/<pid>/sched cleared it. With proxy execution, the
-	 * task picked to run has none either. Skip the wait, as
+	 * No start time: sysrq-n or a write to /proc/<pid>/sched cleared it,
+	 * or schedstats was disabled when the wait began. With proxy
+	 * execution, the task picked to run has none either. A task throttled
+	 * before put_prev_task_dl() starts no wait. Skip the wait, as
 	 * update_stats_wait_end_fair() does.
 	 */
 	if (stats && likely(schedstat_val(stats->wait_start)))
@@ -2697,6 +2698,7 @@ static bool dequeue_task_dl(struct rq *rq, struct task_struct *p, int flags)
 	if (task_on_rq_migrating(p))
 		flags |= DEQUEUE_MIGRATING;
 
+	update_stats_dequeue_dl(&rq->dl, &p->dl, flags);
 	dequeue_dl_entity(&p->dl, flags);
 	if (!p->dl.dl_throttled && !dl_server(&p->dl))
 		dequeue_pushable_dl_task(rq, p);
