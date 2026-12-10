@@ -217,6 +217,8 @@ enum libbpf_tristate {
 #define __arg_trusted __attribute((btf_decl_tag("arg:trusted")))
 #define __arg_untrusted __attribute((btf_decl_tag("arg:untrusted")))
 #define __arg_arena __attribute((btf_decl_tag("arg:arena")))
+#define __tx_extra_headroom(bytes) \
+	__attribute__((btf_decl_tag("tx_extra_headroom:" #bytes)))
 
 #ifndef ___bpf_concat
 #define ___bpf_concat(a, b) a ## b

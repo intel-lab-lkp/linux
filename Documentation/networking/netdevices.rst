@@ -490,6 +490,8 @@ main function. The value is a decimal number of bytes:
   __attribute__((btf_decl_tag("tx_extra_headroom:64")))
   int prog(struct __sk_buff *skb)
 
+libbpf provides ``__tx_extra_headroom(64)`` for this tag.
+
 The tag of the attached program covers the whole tail call chain. Tags on
 tail call targets, freplace programs and programs at tcx ingress are
 ignored. Loading a program whose tag is above 512 or does not parse fails
