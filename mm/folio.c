@@ -396,10 +396,7 @@ void folio_mark_accessed(struct folio *folio)
 	if (lru_gen_enabled()) {
 		if (!folio_test_unevictable(folio))
 			folio_inc_lru_refs(folio, 0);
-		return;
-	}
-
-	if (!folio_test_referenced(folio)) {
+	} else if (!folio_test_referenced(folio)) {
 		folio_inc_lru_refs_fast(folio);
 	} else if (folio_test_unevictable(folio)) {
 		/*
