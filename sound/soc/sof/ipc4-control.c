@@ -628,29 +628,30 @@ static int sof_ipc4_bytes_ext_put(struct snd_sof_control *scontrol,
 	struct snd_soc_component *scomp = scontrol->scomp;
 	struct snd_sof_dev *sdev = snd_soc_component_get_drvdata(scomp);
 	struct sof_abi_hdr *data = cdata->data;
-	struct sof_abi_hdr abi_hdr;
 	struct snd_ctl_tlv header;
+	struct sof_abi_hdr *new_data;
+	int ret;
 
 	/*
 	 * The beginning of bytes data contains a header from where
 	 * the length (as bytes) is needed to know the correct copy
 	 * length of data from tlvd->tlv.
 	 */
-	if (copy_from_user(&header, tlvd, sizeof(struct snd_ctl_tlv)))
+	if (copy_from_user(&header, tlvd, sizeof(header)))
 		return -EFAULT;
 
 	/* make sure TLV info is consistent */
-	if (header.length + sizeof(struct snd_ctl_tlv) > size) {
+	if (size < sizeof(header) || header.length > size - sizeof(header)) {
 		dev_err_ratelimited(scomp->dev,
-				    "Inconsistent TLV, data %d + header %zu > %d\n",
-				    header.length, sizeof(struct snd_ctl_tlv), size);
+				    "Inconsistent TLV, data %u + header %zu > %u\n",
+				    header.length, sizeof(header), size);
 		return -EINVAL;
 	}
 
 	/* be->max is coming from topology */
 	if (header.length > scontrol->max_size) {
 		dev_err_ratelimited(scomp->dev,
-				    "Bytes data size %d exceeds max %zu\n",
+				    "Bytes data size %u exceeds max %zu\n",
 				    header.length, scontrol->max_size);
 		return -EINVAL;
 	}
@@ -658,49 +659,52 @@ static int sof_ipc4_bytes_ext_put(struct snd_sof_control *scontrol,
 	/* Check header id */
 	if (header.numid != SOF_CTRL_CMD_BINARY) {
 		dev_err_ratelimited(scomp->dev,
-				    "Incorrect numid for bytes put %d\n",
+				    "Incorrect numid for bytes put %u\n",
 				    header.numid);
 		return -EINVAL;
 	}
 
-	/* Verify the ABI header first */
-	if (copy_from_user(&abi_hdr, tlvd->tlv, sizeof(abi_hdr)))
-		return -EFAULT;
-
-	if (abi_hdr.magic != SOF_IPC4_ABI_MAGIC) {
-		dev_err_ratelimited(scomp->dev, "Wrong ABI magic 0x%08x\n",
-				    abi_hdr.magic);
+	if (header.length < sizeof(*new_data)) {
+		dev_err_ratelimited(scomp->dev,
+				    "Bytes data size %u is too small for header\n",
+				    header.length);
 		return -EINVAL;
 	}
 
-	if (abi_hdr.size > scontrol->max_size - sizeof(abi_hdr)) {
-		dev_err_ratelimited(scomp->dev,
-				    "%u bytes of control data is invalid, max is %zu\n",
-				    abi_hdr.size, scontrol->max_size - sizeof(abi_hdr));
-		return -EINVAL;
+	new_data = memdup_user(tlvd->tlv, header.length);
+	if (IS_ERR(new_data))
+		return PTR_ERR(new_data);
+
+	if (new_data->magic != SOF_IPC4_ABI_MAGIC) {
+		dev_err_ratelimited(scomp->dev, "Wrong ABI magic 0x%08x\n",
+				    new_data->magic);
+		ret = -EINVAL;
+		goto free_new_data;
 	}
 
 	if (!scontrol->old_ipc_control_data) {
 		/* Create a backup of the current, valid bytes control */
 		scontrol->old_ipc_control_data = kmemdup(scontrol->ipc_control_data,
 							 scontrol->size, GFP_KERNEL);
-		if (!scontrol->old_ipc_control_data)
-			return -ENOMEM;
+		if (!scontrol->old_ipc_control_data) {
+			ret = -ENOMEM;
+			goto free_new_data;
+		}
 	}
 
 	/* Copy the whole binary data which includes the ABI header and the payload */
-	if (copy_from_user(data, tlvd->tlv, header.length)) {
-		memcpy(scontrol->ipc_control_data, scontrol->old_ipc_control_data,
-		       scontrol->size);
-		kfree(scontrol->old_ipc_control_data);
-		scontrol->old_ipc_control_data = NULL;
-		return -EFAULT;
-	}
+	memcpy(data, new_data, header.length);
+	kfree(new_data);
 
-	/* Update the cdata size */
-	scontrol->size = sizeof(*cdata) + header.length;
+	ret = sof_ipc4_set_get_bytes_data(sdev, scontrol, true, true);
+	if (!ret)
+		scontrol->size = sizeof(*cdata) + header.length;
 
-	return sof_ipc4_set_get_bytes_data(sdev, scontrol, true, true);
+	return ret;
+
+free_new_data:
+	kfree(new_data);
+	return ret;
 }
 
 static int _sof_ipc4_bytes_ext_get(struct snd_sof_control *scontrol,
