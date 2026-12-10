@@ -41,6 +41,7 @@
 0x00000000410fd870,v1,arm/neoverse-n3,core
 0x00000000410fd8a0,v1,arm/c1-nano,core
 0x00000000410fd8b0,v1,arm/c1-pro,core
+0x00000000410fd8c0,v1,arm/c1-ultra,core
 0x00000000410fd8e0,v1,arm/neoverse-n3,core
 0x00000000410fd900,v1,arm/c1-premium,core
 0x00000000420f5160,v1,cavium/thunderx2,core
