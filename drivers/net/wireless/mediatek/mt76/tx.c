@@ -592,8 +592,15 @@ mt76_txq_schedule_list(struct mt76_phy *phy, enum mt76_txq_id qid)
 			continue;
 
 		phy = mt76_dev_phy(dev, wcid->phy_idx);
-		if (test_bit(MT76_RESET, &phy->state) || phy->offchannel)
+		if (test_bit(MT76_RESET, &phy->state) || phy->offchannel) {
+			/* ieee80211_next_txq() took the txq off the schedule:
+			 * put it back, or the frames it holds wait for the
+			 * next frame queued to it once the phy is back on its
+			 * channel.
+			 */
+			ieee80211_return_txq(phy->hw, txq, false);
 			continue;
+		}
 
 		q = phy->q_tx[qid];
 
