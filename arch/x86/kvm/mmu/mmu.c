@@ -1345,8 +1345,9 @@ static u64 *rmap_get_next(struct rmap_iterator *iter)
 
 #define for_each_rmap_spte_lockless(_rmap_val_, _iter_, _sptep_, _spte_)	\
 	for (_sptep_ = __rmap_get_first(_rmap_val_, _iter_);			\
-	     _sptep_; _sptep_ = rmap_get_next(_iter_))				\
-		if (is_shadow_present_pte(_spte_ = mmu_spte_get_lockless(sptep)))
+	     _sptep_ && ({ _spte_ = mmu_spte_get_lockless(_sptep_); 1; });	\
+	     _sptep_ = rmap_get_next(_iter_))					\
+		if (is_shadow_present_pte(_spte_))
 
 static void drop_spte(struct kvm *kvm, u64 *sptep)
 {
