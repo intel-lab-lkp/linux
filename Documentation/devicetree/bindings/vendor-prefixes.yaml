@@ -1865,6 +1865,8 @@ patternProperties:
     description: Used for virtual device without specific vendor.
   "^vishay,.*":
     description: Vishay Intertechnology, Inc
+  "^vision-components,.*":
+    description: Vision Components GmbH
   "^visionox,.*":
     description: Visionox
   "^vitesse,.*":
