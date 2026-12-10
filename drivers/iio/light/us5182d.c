@@ -874,10 +874,13 @@ static int us5182d_probe(struct i2c_client *client)
 
 	ret = iio_device_register(indio_dev);
 	if (ret < 0)
-		goto out_err;
+		goto out_pm_disable;
 
 	return 0;
 
+out_pm_disable:
+	pm_runtime_disable(&client->dev);
+	pm_runtime_set_suspended(&client->dev);
 out_err:
 	us5182d_shutdown_en(data, US5182D_CFG0_SHUTDOWN_EN);
 	return ret;
