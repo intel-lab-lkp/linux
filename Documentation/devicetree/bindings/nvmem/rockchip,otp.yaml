@@ -11,14 +11,18 @@ maintainers:
 
 properties:
   compatible:
-    enum:
-      - rockchip,px30-otp
-      - rockchip,rk3308-otp
-      - rockchip,rk3528-otp
-      - rockchip,rk3562-otp
-      - rockchip,rk3568-otp
-      - rockchip,rk3576-otp
-      - rockchip,rk3588-otp
+    oneOf:
+      - enum:
+          - rockchip,px30-otp
+          - rockchip,rk3308-otp
+          - rockchip,rk3528-otp
+          - rockchip,rk3562-otp
+          - rockchip,rk3568-otp
+          - rockchip,rk3576-otp
+          - rockchip,rk3588-otp
+      - items:
+          - const: rockchip,rv1106-otp
+          - const: rockchip,rk3528-otp
 
   reg:
     maxItems: 1
