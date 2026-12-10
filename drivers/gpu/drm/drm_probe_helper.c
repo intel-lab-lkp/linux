@@ -264,11 +264,12 @@ static bool drm_kms_helper_enable_hpd(struct drm_device *dev)
 }
 
 #define DRM_OUTPUT_POLL_PERIOD (10*HZ)
+#define DRM_OUTPUT_POLL_PERIOD_QUICK msecs_to_jiffies(10)
 static void reschedule_output_poll_work(struct drm_device *dev)
 {
 	unsigned long delay = DRM_OUTPUT_POLL_PERIOD;
 
-	if (dev->mode_config.delayed_event)
+	if (READ_ONCE(dev->mode_config.delayed_event))
 		/*
 		 * FIXME:
 		 *
@@ -309,7 +310,7 @@ void drm_kms_helper_poll_enable(struct drm_device *dev)
 		return;
 
 	if (drm_kms_helper_enable_hpd(dev) ||
-	    dev->mode_config.delayed_event)
+	    READ_ONCE(dev->mode_config.delayed_event))
 		reschedule_output_poll_work(dev);
 
 	dev->mode_config.poll_running = true;
@@ -637,7 +638,7 @@ retry:
 		 * locks. Fire up the poll struct instead, it will
 		 * disable itself again.
 		 */
-		dev->mode_config.delayed_event = true;
+		WRITE_ONCE(dev->mode_config.delayed_event, true);
 		if (dev->mode_config.poll_enabled)
 			mod_delayed_work(system_percpu_wq,
 					 &dev->mode_config.output_poll_work,
@@ -787,7 +788,7 @@ static void output_poll_execute(struct work_struct *work)
 
 		scoped_guard(mutex, &dev->mode_config.mutex) {
 			changed = dev->mode_config.delayed_event;
-			dev->mode_config.delayed_event = false;
+			WRITE_ONCE(dev->mode_config.delayed_event, false);
 		}
 
 		if (changed)
@@ -797,7 +798,15 @@ static void output_poll_execute(struct work_struct *work)
 	}
 
 	if (!mutex_trylock(&dev->mode_config.mutex)) {
-		schedule_delayed_work(delayed_work, DRM_OUTPUT_POLL_PERIOD);
+		/*
+		 * Cannot get the lock: reschedule after the default
+		 * interval, or "very soon" if a delayed event is pending
+		 */
+		if (READ_ONCE(dev->mode_config.delayed_event))
+			mod_delayed_work(system_percpu_wq, delayed_work,
+					 DRM_OUTPUT_POLL_PERIOD_QUICK);
+		else
+			schedule_delayed_work(delayed_work, DRM_OUTPUT_POLL_PERIOD);
 		return;
 	}
 
@@ -862,7 +871,7 @@ static void output_poll_execute(struct work_struct *work)
 
 	/* Pick up any changes detected by the probe functions. */
 	if (dev->mode_config.delayed_event) {
-		dev->mode_config.delayed_event = false;
+		WRITE_ONCE(dev->mode_config.delayed_event, false);
 		changed = true;
 		drm_sysfs_hotplug_event(dev);
 	}
