@@ -1118,7 +1118,7 @@ static int __snd_usb_parse_audio_interface(struct snd_usb_audio *chip,
 	struct usb_host_interface *alts;
 	struct usb_interface_descriptor *altsd;
 	int i, altno, err, stream;
-	struct audioformat *fp = NULL;
+	struct audioformat *fp = NULL, *dsd_fp;
 	bool set_iface_first;
 	int num, protocol;
 
@@ -1232,6 +1232,18 @@ static int __snd_usb_parse_audio_interface(struct snd_usb_audio *chip,
 		if (err < 0) {
 			audioformat_free(fp);
 			return err;
+		}
+
+		dsd_fp = snd_usb_dsd_audioformat_quirk(chip, fp);
+		if (IS_ERR(dsd_fp))
+			return PTR_ERR(dsd_fp);
+		if (dsd_fp) {
+			err = snd_usb_add_audio_stream(chip, stream, dsd_fp,
+						       NULL);
+			if (err < 0) {
+				audioformat_free(dsd_fp);
+				return err;
+			}
 		}
 
 		/* add endpoints */

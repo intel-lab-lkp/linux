@@ -2155,11 +2155,146 @@ void snd_usb_set_pkt_offset_quirk(struct snd_usb_substream *subs)
 	}
 }
 
+/*
+ * Creative Sound Blaster AE-X: altsetting 3 of the front panel (4) and
+ * rear (5) playback interfaces takes native DSD as well as S32_LE PCM, in
+ * 32-bit words at the DSD bit rate / 32.  A vendor request selects PCM or
+ * DSD64/128/256 mode; it carries one mode byte for each of the interfaces
+ * 4, 5 and 6 plus an unused one, and 0xff leaves an interface unchanged.
+ */
+#define AEX_REQ_DSD_MODE	0x6c
+#define AEX_DSD_MODE_PCM	0
+
+static bool creative_aex_dsd_iface(struct snd_usb_audio *chip, int iface)
+{
+	return chip->usb_id == USB_ID(0x041e, 0x32b6) &&
+	       (iface == 4 || iface == 5);
+}
+
+static int creative_aex_set_dsd_mode(struct snd_usb_audio *chip, int iface,
+				     u8 mode)
+{
+	u8 buf[4] = { 0xff, 0xff, 0xff, 0xff };
+	int err;
+
+	buf[iface - 4] = mode;
+	err = snd_usb_ctl_msg(chip->dev, usb_sndctrlpipe(chip->dev, 0),
+			      AEX_REQ_DSD_MODE,
+			      USB_DIR_OUT | USB_TYPE_VENDOR | USB_RECIP_DEVICE,
+			      0, 0, buf, sizeof(buf));
+	if (err < 0)
+		return err;
+	/* the vendor driver waits as long before it sets up the stream */
+	msleep(50);
+	return 0;
+}
+
+static int creative_aex_select_mode(struct snd_usb_audio *chip,
+				    const struct audioformat *fmt)
+{
+	const struct snd_usb_endpoint *ep;
+	u8 mode = AEX_DSD_MODE_PCM;
+
+	/* the mode depends on the rate, which only the endpoint knows */
+	ep = snd_usb_get_endpoint(chip, fmt->endpoint);
+	if (!ep)
+		return -EINVAL;
+
+	if (ep->cur_format == SNDRV_PCM_FORMAT_DSD_U32_LE) {
+		switch (ep->cur_rate) {
+		case 88200:	/* DSD64 */
+			mode = 1;
+			break;
+		case 176400:	/* DSD128 */
+			mode = 2;
+			break;
+		case 352800:	/* DSD256 */
+			mode = 3;
+			break;
+		default:
+			return -EINVAL;
+		}
+	}
+	return creative_aex_set_dsd_mode(chip, fmt->iface, mode);
+}
+
+/* don't leave the interface in DSD mode for the next user */
+static void creative_aex_endpoint_close(struct snd_usb_endpoint *ep)
+{
+	struct snd_usb_audio *chip = ep->chip;
+
+	if (ep->cur_format == SNDRV_PCM_FORMAT_DSD_U32_LE &&
+	    !atomic_read(&chip->shutdown))
+		creative_aex_set_dsd_mode(chip, ep->iface, AEX_DSD_MODE_PCM);
+}
+
+/*
+ * The altsetting still has to carry S32_LE PCM at all of its rates, so
+ * return a DSD_U32_LE copy of its audioformat with only the DSD rates
+ * that the interface takes.
+ */
+static struct audioformat *
+creative_aex_dsd_audioformat(const struct audioformat *fp)
+{
+	static const unsigned int aex_dsd_rates[] = { 88200, 176400, 352800 };
+	struct audioformat *dsd, *ret = ERR_PTR(-ENOMEM);
+	unsigned int i, j, rate;
+
+	if (fp->altsetting != 3 || !(fp->formats & SNDRV_PCM_FMTBIT_S32_LE))
+		return NULL;
+
+	dsd = kmemdup(fp, sizeof(*fp), GFP_KERNEL);
+	if (!dsd)
+		return ret;
+	INIT_LIST_HEAD(&dsd->list);
+	dsd->chmap = NULL;
+	dsd->rate_table = kcalloc(ARRAY_SIZE(aex_dsd_rates),
+				  sizeof(*dsd->rate_table), GFP_KERNEL);
+	if (!dsd->rate_table)
+		goto error;
+	if (fp->chmap) {
+		dsd->chmap = kmemdup(fp->chmap, sizeof(*fp->chmap), GFP_KERNEL);
+		if (!dsd->chmap)
+			goto error;
+	}
+
+	dsd->formats = SNDRV_PCM_FMTBIT_DSD_U32_LE;
+	dsd->nr_rates = 0;
+	dsd->rates = 0;
+	for (i = 0; i < ARRAY_SIZE(aex_dsd_rates); i++) {
+		rate = aex_dsd_rates[i];
+		for (j = 0; j < fp->nr_rates; j++) {
+			if (fp->rate_table[j] == rate)
+				break;
+		}
+		if (j == fp->nr_rates)
+			continue;
+		dsd->rate_table[dsd->nr_rates++] = rate;
+		dsd->rates |= snd_pcm_rate_to_rate_bit(rate);
+	}
+	if (!dsd->nr_rates) {
+		ret = NULL;
+		goto error;
+	}
+	dsd->rate_min = dsd->rate_table[0];
+	dsd->rate_max = dsd->rate_table[dsd->nr_rates - 1];
+	return dsd;
+
+ error:
+	kfree(dsd->chmap);
+	kfree(dsd->rate_table);
+	kfree(dsd);
+	return ret;
+}
+
 int snd_usb_select_mode_quirk(struct snd_usb_audio *chip,
 			      const struct audioformat *fmt)
 {
 	struct usb_device *dev = chip->dev;
 	int err;
+
+	if (creative_aex_dsd_iface(chip, fmt->iface))
+		return creative_aex_select_mode(chip, fmt);
 
 	if (chip->quirk_flags & QUIRK_FLAG_ITF_USB_DSD_DAC) {
 		/* First switch to alt set 0, otherwise the mode switch cmd
@@ -2232,6 +2367,13 @@ void snd_usb_endpoint_start_quirk(struct snd_usb_endpoint *ep)
 	if (ep->chip->usb_id == USB_ID(0x0493, 0x4170) &&
 	    ep->type == SND_USB_ENDPOINT_TYPE_SYNC)
 		ep->snap_fb_quirk = 1;
+}
+
+/* called when the last endpoint of an interface has been closed */
+void snd_usb_endpoint_close_quirk(struct snd_usb_endpoint *ep)
+{
+	if (creative_aex_dsd_iface(ep->chip, ep->iface))
+		creative_aex_endpoint_close(ep);
 }
 
 /* quirk applied after snd_usb_ctl_msg(); not applied during boot quirks */
@@ -2359,6 +2501,21 @@ u64 snd_usb_interface_dsd_format_quirks(struct snd_usb_audio *chip,
 		return SNDRV_PCM_FMTBIT_DSD_U32_BE;
 
 	return 0;
+}
+
+/*
+ * snd_usb_dsd_audioformat_quirk() is called from stream.c for devices that
+ * take native DSD on an altsetting that carries PCM as well, but only at
+ * some of its rates.  It returns an extra audioformat for DSD, NULL if
+ * there is none, or an error pointer.
+ */
+struct audioformat *
+snd_usb_dsd_audioformat_quirk(struct snd_usb_audio *chip,
+			      const struct audioformat *fp)
+{
+	if (creative_aex_dsd_iface(chip, fp->iface))
+		return creative_aex_dsd_audioformat(fp);
+	return NULL;
 }
 
 void snd_usb_audioformat_attributes_quirk(struct snd_usb_audio *chip,
