@@ -189,6 +189,18 @@ resources, scheduled and executed.
 
   This flag is the complement of ``WQ_UNBOUND``.
 
+``WQ_PREFER_PERCPU``
+  Implies ``WQ_PERCPU``: the workqueue is per-cpu and its work items are
+  concurrency managed. Use it for work which benefits from concurrency
+  management but doesn't depend on running on the queueing CPU for
+  correctness.
+
+  A work item queued without a specific CPU, from a CPU which is not in
+  the workqueue cpumask, runs on the per-cpu pool of another CPU in the
+  mask, preferably on the same NUMA node. This is the case, for example,
+  for CPUs isolated with ``isolcpus=domain`` or with a cgroup v2 isolated
+  partition. ``queue_work_on()`` always uses the given CPU.
+
 ``WQ_UNBOUND``
   Workqueues without ``WQ_PERCPU`` are unbound by default, except for
   ``WQ_BH`` workqueues, which are always per-CPU.
