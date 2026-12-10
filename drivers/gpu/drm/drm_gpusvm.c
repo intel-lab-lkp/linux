@@ -1236,10 +1236,8 @@ static void __drm_gpusvm_unmap_pages(struct drm_gpusvm *gpusvm,
 
 	dev = svm_pages->drm->dev;
 
-	if (svm_pages->flags.has_dma_mapping) {
-		struct drm_gpusvm_pages_flags flags = {
-			.__flags = svm_pages->flags.__flags,
-		};
+	if (svm_pages->flags & DRM_GPUSVM_PAGES_FLAGS_HAS_DMA_MAPPING) {
+		u16 flags = svm_pages->flags;
 		const struct drm_pagemap_addr *addrs =
 			drm_gpusvm_pages_first_dma(svm_pages, NULL);
 		bool use_iova = dma_use_iova(&svm_pages->state);
@@ -1287,9 +1285,9 @@ static void __drm_gpusvm_unmap_pages(struct drm_gpusvm *gpusvm,
 		}
 
 		/* WRITE_ONCE pairs with READ_ONCE for opportunistic checks */
-		flags.has_devmem_pages = false;
-		flags.has_dma_mapping = false;
-		WRITE_ONCE(svm_pages->flags.__flags, flags.__flags);
+		flags &= ~(DRM_GPUSVM_PAGES_FLAGS_HAS_DEVMEM_PAGES |
+			   DRM_GPUSVM_PAGES_FLAGS_HAS_DMA_MAPPING);
+		WRITE_ONCE(svm_pages->flags, flags);
 
 		drm_pagemap_put(svm_pages->dpagemap);
 		svm_pages->dpagemap = NULL;
@@ -1308,15 +1306,12 @@ static void __drm_gpusvm_free_pages(struct drm_gpusvm *gpusvm,
 {
 	lockdep_assert_held(&gpusvm->notifier_lock);
 
-	if (svm_pages->flags.inline_dma_mapping) {
-		struct drm_gpusvm_pages_flags flags = {
-			.__flags = svm_pages->flags.__flags,
-		};
+	if (svm_pages->flags & DRM_GPUSVM_PAGES_FLAGS_INLINE_DMA_MAPPING) {
+		u16 flags = svm_pages->flags & ~DRM_GPUSVM_PAGES_FLAGS_INLINE_DMA_MAPPING;
 
 		svm_pages->inline_addr = (struct drm_pagemap_addr){};
-		flags.inline_dma_mapping = false;
 		/* WRITE_ONCE pairs with READ_ONCE for opportunistic checks */
-		WRITE_ONCE(svm_pages->flags.__flags, flags.__flags);
+		WRITE_ONCE(svm_pages->flags, flags);
 		return;
 	}
 
@@ -1460,7 +1455,8 @@ bool drm_gpusvm_pages_valid(struct drm_gpusvm *gpusvm,
 {
 	lockdep_assert_held(&gpusvm->notifier_lock);
 
-	return svm_pages->flags.has_devmem_pages || svm_pages->flags.has_dma_mapping;
+	return svm_pages->flags & (DRM_GPUSVM_PAGES_FLAGS_HAS_DEVMEM_PAGES |
+				   DRM_GPUSVM_PAGES_FLAGS_HAS_DMA_MAPPING);
 }
 EXPORT_SYMBOL_GPL(drm_gpusvm_pages_valid);
 
@@ -1598,7 +1594,7 @@ static int drm_gpusvm_dma_map_pages(struct drm_gpusvm *gpusvm,
 	int err = 0;
 	struct dev_pagemap *pagemap = NULL;
 	struct drm_pagemap *dpagemap;
-	struct drm_gpusvm_pages_flags flags;
+	u16 flags;
 	struct dma_iova_state *state = &svm_pages->state;
 
 	lockdep_assert_held(&gpusvm->notifier_lock);
@@ -1606,7 +1602,7 @@ static int drm_gpusvm_dma_map_pages(struct drm_gpusvm *gpusvm,
 	*state = (struct dma_iova_state){};
 	svm_pages->state_offset = 0;
 
-	flags.__flags = svm_pages->flags.__flags;
+	flags = svm_pages->flags;
 
 	for (i = 0, j = 0; i < npages; ++j) {
 		struct page *page = hmm_pfn_to_page(pfns[i]);
@@ -1707,7 +1703,7 @@ static int drm_gpusvm_dma_map_pages(struct drm_gpusvm *gpusvm,
 		}
 		i += 1 << order;
 		num_dma_mapped = i;
-		flags.has_dma_mapping = true;
+		flags |= DRM_GPUSVM_PAGES_FLAGS_HAS_DMA_MAPPING;
 	}
 
 	if (dma_use_iova(state)) {
@@ -1718,23 +1714,23 @@ static int drm_gpusvm_dma_map_pages(struct drm_gpusvm *gpusvm,
 	}
 
 	if (pagemap)
-		flags.has_devmem_pages = true;
+		flags |= DRM_GPUSVM_PAGES_FLAGS_HAS_DEVMEM_PAGES;
 
 	if (drm_gpusvm_pages_inlinable(svm_pages, j, npages)) {
 		struct drm_pagemap_addr addr = svm_pages->dma_addr[0];
 
 		kvfree(svm_pages->dma_addr);
 		svm_pages->inline_addr = addr;
-		flags.inline_dma_mapping = true;
+		flags |= DRM_GPUSVM_PAGES_FLAGS_INLINE_DMA_MAPPING;
 	}
 
 	/* WRITE_ONCE pairs with READ_ONCE for opportunistic checks */
-	WRITE_ONCE(svm_pages->flags.__flags, flags.__flags);
+	WRITE_ONCE(svm_pages->flags, flags);
 
 	return 0;
 
 err_unmap:
-	svm_pages->flags.has_dma_mapping = true;
+	svm_pages->flags |= DRM_GPUSVM_PAGES_FLAGS_HAS_DMA_MAPPING;
 	__drm_gpusvm_unmap_pages(gpusvm, svm_pages, num_dma_mapped);
 	return err;
 }
@@ -1868,7 +1864,7 @@ retry:
 	 * drm_gpusvm_range_set_unmapped() flags the whole array in one go under
 	 * the write lock, so any instance answers for all of them here.
 	 */
-	if (svm_pages[0].flags.unmapped) {
+	if (svm_pages[0].flags & DRM_GPUSVM_PAGES_FLAGS_UNMAPPED) {
 		drm_gpusvm_notifier_unlock(gpusvm);
 		err = -EFAULT;
 		goto err_free;
@@ -2041,13 +2037,9 @@ void drm_gpusvm_pages_set_unmapped(struct drm_gpusvm *gpusvm,
 	lockdep_assert_held_write(&gpusvm->notifier_lock);
 
 	for (i = 0; i < pages_count; ++i) {
-		struct drm_gpusvm_pages_flags flags = {
-			.__flags = pages[i].flags.__flags,
-		};
-
-		flags.unmapped = true;
+		u16 flags = pages[i].flags | DRM_GPUSVM_PAGES_FLAGS_UNMAPPED;
 		/* WRITE_ONCE pairs with READ_ONCE for opportunistic checks */
-		WRITE_ONCE(pages[i].flags.__flags, flags.__flags);
+		WRITE_ONCE(pages[i].flags, flags);
 	}
 }
 EXPORT_SYMBOL_GPL(drm_gpusvm_pages_set_unmapped);
