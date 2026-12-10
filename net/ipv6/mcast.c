@@ -846,6 +846,19 @@ static void mld_del_delrec(struct inet6_dev *idev, struct ifmcaddr6 *im)
 	kfree_rcu(pmc, rcu);
 }
 
+static void ip6_sf_list_clear_all(struct ip6_sf_list __rcu **ppsf,
+				  struct inet6_dev *idev)
+{
+	struct ip6_sf_list *psf, *nextpsf;
+
+	psf = mc_dereference(*ppsf, idev);
+	RCU_INIT_POINTER(*ppsf, NULL);
+	for (; psf; psf = nextpsf) {
+		nextpsf = mc_dereference(psf->sf_next, idev);
+		kfree_rcu(psf, rcu);
+	}
+}
+
 static void mld_clear_delrec(struct inet6_dev *idev)
 {
 	struct ifmcaddr6 *pmc, *nextpmc;
@@ -863,16 +876,8 @@ static void mld_clear_delrec(struct inet6_dev *idev)
 	}
 
 	/* clear dead sources, too */
-	for_each_mc_mclock(idev, pmc) {
-		struct ip6_sf_list *psf, *psf_next;
-
-		psf = mc_dereference(pmc->mca_tomb, idev);
-		RCU_INIT_POINTER(pmc->mca_tomb, NULL);
-		for (; psf; psf = psf_next) {
-			psf_next = mc_dereference(psf->sf_next, idev);
-			kfree_rcu(psf, rcu);
-		}
-	}
+	for_each_mc_mclock(idev, pmc)
+		ip6_sf_list_clear_all(&pmc->mca_tomb, idev);
 }
 
 static void mld_clear_query(struct inet6_dev *idev)
@@ -2637,24 +2642,10 @@ static int ip6_mc_add_src(struct inet6_dev *idev, const struct in6_addr *pmca,
 
 static void ip6_mc_clear_src(struct ifmcaddr6 *pmc)
 {
-	struct ip6_sf_list *psf, *nextpsf;
-
 	mc_assert_locked(pmc->idev);
 
-	for (psf = mc_dereference(pmc->mca_tomb, pmc->idev);
-	     psf;
-	     psf = nextpsf) {
-		nextpsf = mc_dereference(psf->sf_next, pmc->idev);
-		kfree_rcu(psf, rcu);
-	}
-	RCU_INIT_POINTER(pmc->mca_tomb, NULL);
-	for (psf = mc_dereference(pmc->mca_sources, pmc->idev);
-	     psf;
-	     psf = nextpsf) {
-		nextpsf = mc_dereference(psf->sf_next, pmc->idev);
-		kfree_rcu(psf, rcu);
-	}
-	RCU_INIT_POINTER(pmc->mca_sources, NULL);
+	ip6_sf_list_clear_all(&pmc->mca_tomb, pmc->idev);
+	ip6_sf_list_clear_all(&pmc->mca_sources, pmc->idev);
 	pmc->mca_sfmode = MCAST_EXCLUDE;
 	pmc->mca_sfcount[MCAST_INCLUDE] = 0;
 	/* Paired with the READ_ONCE() from ipv6_chk_mcast_addr() */
