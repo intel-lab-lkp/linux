@@ -478,6 +478,15 @@ HWCAP3_SVE_LUT6
     Functionality implied by ID_AA64PFR0_EL1.SVE == 0b0001 and
     ID_AA64ISAR2_EL1.LUT == 0b0010.
 
+HWCAP3_LS64_ACCDATA
+    Functionality implied by ID_AA64ISAR1_EL1.LS64 == 0b0011.
+    Note that the function of instruction st64bv0 requires support
+    by CPU, system and target (device) memory location and a matching
+    device driver.  HWCAP3_LS64_ACCDATA implies only the support in
+    CPU and the kernel.
+    If HWCAP3_LS64_ACCDATA is available but the current task
+    has never mmapped an corresponding device, st64bv0 signals
+    SIGBUS instead of writing the status to the result register.
 
 4. Unused AT_HWCAP bits
 -----------------------
