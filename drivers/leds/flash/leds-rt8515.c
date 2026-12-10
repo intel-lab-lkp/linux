@@ -371,7 +371,8 @@ static void rt8515_remove(struct platform_device *pdev)
 	struct rt8515 *rt = platform_get_drvdata(pdev);
 
 	rt8515_v4l2_flash_release(rt);
-	timer_delete_sync(&rt->powerdown_timer);
+	devm_led_classdev_flash_unregister(rt->dev, &rt->fled);
+	timer_shutdown_sync(&rt->powerdown_timer);
 	mutex_destroy(&rt->lock);
 }
 
