@@ -280,6 +280,37 @@ static const struct ppe_bm_port_config ipq5424_ppe_bm_port_config[] = {
 	},
 };
 
+/* IPQ5332 BM group0 shared buffer limit. */
+static const int ipq5332_ppe_bm_group_config = 360;
+
+/* IPQ5332: BM ports 0-7 serve EDMA, ports 8-9 serve ports 1-2. */
+static const struct ppe_bm_port_config ipq5332_ppe_bm_port_config[] = {
+	{
+		/* Buffer configuration for the BM port ID 0-7 of EDMA. */
+		.port_id_start	= 0,
+		.port_id_end	= 7,
+		.pre_alloc	= 12,
+		.in_fly_buf	= 40,
+		.ceil		= 30,
+		.weight		= 7,
+		.resume_offset	= 5,
+		.resume_ceil	= 20,
+		.dynamic	= true,
+	},
+	{
+		/* Buffer configuration for the BM port ID 8-9 of PPE ports. */
+		.port_id_start	= 8,
+		.port_id_end	= 9,
+		.pre_alloc	= 12,
+		.in_fly_buf	= 128,
+		.ceil		= 48,
+		.weight		= 7,
+		.resume_offset	= 5,
+		.resume_ceil	= 20,
+		.dynamic	= true,
+	},
+};
+
 /* QM fetches the packet from PPE buffer management for transmitting the
  * packet out. The QM group configuration limits the total number of buffers
  * enqueued by all PPE hardware queues.
@@ -1805,6 +1836,11 @@ static int ppe_config_bm(struct ppe_device *ppe_dev)
 		port_cfg = ipq5424_ppe_bm_port_config;
 		port_cfg_cnt = ARRAY_SIZE(ipq5424_ppe_bm_port_config);
 		group_cfg = ipq5424_ppe_bm_group_config;
+		break;
+	case IPQ5332_PPE:
+		port_cfg = ipq5332_ppe_bm_port_config;
+		port_cfg_cnt = ARRAY_SIZE(ipq5332_ppe_bm_port_config);
+		group_cfg = ipq5332_ppe_bm_group_config;
 		break;
 	default:
 		dev_err(ppe_dev->dev, "Invalid PPE type %d\n", ppe_dev->type);
