@@ -205,24 +205,24 @@ static void get_drvinfo(struct net_device *dev, struct ethtool_drvinfo *info)
 	info->regdump_len = get_regs_len(dev);
 
 	if (adapter->params.fw_vers)
-		snprintf(info->fw_version, sizeof(info->fw_version),
-			 "%u.%u.%u.%u, TP %u.%u.%u.%u",
-			 FW_HDR_FW_VER_MAJOR_G(adapter->params.fw_vers),
-			 FW_HDR_FW_VER_MINOR_G(adapter->params.fw_vers),
-			 FW_HDR_FW_VER_MICRO_G(adapter->params.fw_vers),
-			 FW_HDR_FW_VER_BUILD_G(adapter->params.fw_vers),
-			 FW_HDR_FW_VER_MAJOR_G(adapter->params.tp_vers),
-			 FW_HDR_FW_VER_MINOR_G(adapter->params.tp_vers),
-			 FW_HDR_FW_VER_MICRO_G(adapter->params.tp_vers),
-			 FW_HDR_FW_VER_BUILD_G(adapter->params.tp_vers));
+		scnprintf(info->fw_version, sizeof(info->fw_version),
+			  "%u.%u.%u.%u, TP %u.%u.%u.%u",
+			  FW_HDR_FW_VER_MAJOR_G(adapter->params.fw_vers),
+			  FW_HDR_FW_VER_MINOR_G(adapter->params.fw_vers),
+			  FW_HDR_FW_VER_MICRO_G(adapter->params.fw_vers),
+			  FW_HDR_FW_VER_BUILD_G(adapter->params.fw_vers),
+			  FW_HDR_FW_VER_MAJOR_G(adapter->params.tp_vers),
+			  FW_HDR_FW_VER_MINOR_G(adapter->params.tp_vers),
+			  FW_HDR_FW_VER_MICRO_G(adapter->params.tp_vers),
+			  FW_HDR_FW_VER_BUILD_G(adapter->params.tp_vers));
 
 	if (!t4_get_exprom_version(adapter, &exprom_vers))
 		snprintf(info->erom_version, sizeof(info->erom_version),
 			 "%u.%u.%u.%u",
-			 FW_HDR_FW_VER_MAJOR_G(exprom_vers),
-			 FW_HDR_FW_VER_MINOR_G(exprom_vers),
-			 FW_HDR_FW_VER_MICRO_G(exprom_vers),
-			 FW_HDR_FW_VER_BUILD_G(exprom_vers));
+			  FW_HDR_FW_VER_MAJOR_G(exprom_vers),
+			  FW_HDR_FW_VER_MINOR_G(exprom_vers),
+			  FW_HDR_FW_VER_MICRO_G(exprom_vers),
+			  FW_HDR_FW_VER_BUILD_G(exprom_vers));
 	info->n_priv_flags = ARRAY_SIZE(cxgb4_priv_flags_strings);
 }
 
