@@ -52,6 +52,8 @@ properties:
     description:
       phandle of an usb hub connected via i2c bus.
 
+  post-init-providers: true
+
 required:
   - compatible
   - reg
@@ -106,5 +108,6 @@ examples:
             peer-hub = <&hub_2_0>;
             i2c-bus = <&hub>;
             reset-gpios = <&gpio 3 GPIO_ACTIVE_LOW>;
+            post-init-providers = <&gpio>;
         };
     };
