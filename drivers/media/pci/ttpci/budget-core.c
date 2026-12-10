@@ -360,13 +360,17 @@ static int budget_register(struct budget *budget)
 	dvbdemux->dmx.capabilities = (DMX_TS_FILTERING | DMX_SECTION_FILTERING |
 				      DMX_MEMORY_BASED_FILTERING);
 
-	dvb_dmx_init(&budget->demux);
+	ret = dvb_dmx_init(&budget->demux);
+	if (ret)
+		return ret;
 
 	budget->dmxdev.filternum = 256;
 	budget->dmxdev.demux = &dvbdemux->dmx;
 	budget->dmxdev.capabilities = 0;
 
-	dvb_dmxdev_init(&budget->dmxdev, &budget->dvb_adapter);
+	ret = dvb_dmxdev_init(&budget->dmxdev, &budget->dvb_adapter);
+	if (ret)
+		goto err_release_demux;
 
 	budget->hw_frontend.source = DMX_FRONTEND_0;
 
@@ -390,6 +394,7 @@ static int budget_register(struct budget *budget)
 
 err_release_dmx:
 	dvb_dmxdev_release(&budget->dmxdev);
+err_release_demux:
 	dvb_dmx_release(&budget->demux);
 	return ret;
 }
