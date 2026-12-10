@@ -29,7 +29,7 @@ adreno-y := \
 	adreno/a8xx_gpu.o \
 	adreno/a8xx_preempt.o \
 
-adreno-$(CONFIG_DEBUG_FS) += adreno/a5xx_debugfs.o \
+adreno-$(CONFIG_DEBUG_FS) += adreno/a5xx_debugfs.o
 
 adreno-$(CONFIG_DRM_MSM_GPU_STATE) += \
 	adreno/a6xx_gpu_state.o \
