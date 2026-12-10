@@ -138,8 +138,12 @@ static int memfd_luo_migrate_folio(struct folio *folio)
 {
 	struct migration_target_control mtc = {
 		.nid = NUMA_NO_NODE,
-		/* Not movable, so the target is neither in ZONE_MOVABLE nor CMA. */
-		.gfp_mask = GFP_USER | __GFP_NOWARN,
+		/*
+		 * Not movable, so the target is neither in ZONE_MOVABLE nor
+		 * CMA. Exhaust reclaim and compaction, but fail with -ENOMEM
+		 * instead of invoking the OOM killer.
+		 */
+		.gfp_mask = GFP_USER | __GFP_NOWARN | __GFP_RETRY_MAYFAIL,
 		.reason = MR_LONGTERM_PIN,
 	};
 	LIST_HEAD(source);
