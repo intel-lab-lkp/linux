@@ -8,8 +8,10 @@
 #include <unistd.h>
 #include <stdio.h>
 #include <errno.h>
+#include <poll.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <sys/wait.h>
 
 #include "kselftest.h"
@@ -54,35 +56,67 @@ static int cg_freeze_nowait(const char *cgroup, bool freeze)
 }
 
 /*
- * Attach a task to the given cgroup and wait for a cgroup frozen event.
- * All transient events (e.g. populated) are ignored.
+ * Attach a task to the given cgroup and wait for the expected frozen state.
+ * Consume notifications so a change to populated cannot wake every poll.
  */
 static int cg_enter_and_wait_for_frozen(const char *cgroup, int pid,
 					bool frozen)
 {
-	int fd, ret = -1;
-	int attempts;
+	struct pollfd pfd = { .events = POLLIN };
+	struct timespec start, now;
+	char events[4096];
+	long remaining;
+	s64 state;
+	int ret;
 
-	fd = cg_prepare_for_wait(cgroup);
-	if (fd < 0)
-		return fd;
+	pfd.fd = cg_prepare_for_wait(cgroup);
+	if (pfd.fd < 0)
+		return pfd.fd;
 
 	ret = cg_enter(cgroup, pid);
 	if (ret)
 		goto out;
+	ret = clock_gettime(CLOCK_MONOTONIC, &start);
+	if (ret)
+		goto out;
 
-	for (attempts = 0; attempts < 10; attempts++) {
-		ret = cg_wait_for(fd);
+	for (;;) {
+		state = cg_read_key_s64(cgroup, "cgroup.events", "frozen ");
+		if (state < 0 || state == frozen) {
+			ret = state < 0 ? state : 0;
+			break;
+		}
+
+		ret = clock_gettime(CLOCK_MONOTONIC, &now);
 		if (ret)
 			break;
+		remaining = 10000 - (now.tv_sec - start.tv_sec) * 1000 -
+			    (now.tv_nsec - start.tv_nsec) / 1000000;
+		if (remaining <= 0) {
+			ret = -ETIMEDOUT;
+			break;
+		}
 
-		ret = cg_check_frozen(cgroup, frozen);
-		if (ret)
+		ret = poll(&pfd, 1, remaining);
+		if (!ret || (ret < 0 && errno == EINTR))
 			continue;
+		if (ret < 0)
+			break;
+		if (!(pfd.revents & POLLIN)) {
+			ret = -EIO;
+			break;
+		}
+		ret = read(pfd.fd, events, sizeof(events));
+		if (ret < 0 && errno == EINTR)
+			continue;
+		if (ret <= 0) {
+			ret = -EIO;
+			break;
+		}
 	}
 
 out:
-	close(fd);
+	close(pfd.fd);
 	return ret;
 }
 
