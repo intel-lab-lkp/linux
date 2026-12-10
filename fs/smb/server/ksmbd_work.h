@@ -35,6 +35,8 @@ struct ksmbd_work {
 	struct ksmbd_conn               *conn;
 	struct ksmbd_session            *sess;
 	struct ksmbd_tree_connect       *tcon;
+	/* Session whose key decrypted the request, held until it is handled */
+	struct ksmbd_session            *tr_sess;
 
 	/* Pointer to received SMB header */
 	void                            *request_buf;
