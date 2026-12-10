@@ -4544,7 +4544,7 @@ static void rtl8xxxu_sw_scan_complete(struct ieee80211_hw *hw,
 
 void rtl8xxxu_update_rate_mask(struct rtl8xxxu_priv *priv,
 			       u32 ramask, u8 rateid, int sgi, int txbw_40mhz,
-			       u8 macid)
+			       struct ieee80211_sta *sta)
 {
 	struct h2c_cmd h2c;
 
@@ -4564,9 +4564,10 @@ void rtl8xxxu_update_rate_mask(struct rtl8xxxu_priv *priv,
 }
 
 void rtl8xxxu_gen2_update_rate_mask(struct rtl8xxxu_priv *priv,
-				    u32 ramask, u8 rateid, int sgi, int txbw_40mhz,
-				    u8 macid)
+				    u32 ramask, u8 rateid, int sgi,
+				    int txbw_40mhz, struct ieee80211_sta *sta)
 {
+	u8 macid = rtl8xxxu_get_macid(priv, sta);
 	struct h2c_cmd h2c;
 	u8 bw;
 
@@ -4635,8 +4636,10 @@ void rtl8xxxu_gen2_report_connect(struct rtl8xxxu_priv *priv,
 	rtl8xxxu_gen2_h2c_cmd(priv, &h2c, sizeof(h2c.media_status_rpt));
 }
 
-void rtl8xxxu_gen1_report_rssi(struct rtl8xxxu_priv *priv, u8 macid, u8 rssi)
+void rtl8xxxu_gen1_report_rssi(struct rtl8xxxu_priv *priv,
+			       struct ieee80211_sta *sta, u8 rssi)
 {
+	u8 macid = rtl8xxxu_get_macid(priv, sta);
 	struct h2c_cmd h2c;
 	const int h2c_size = 4;
 
@@ -4649,8 +4652,10 @@ void rtl8xxxu_gen1_report_rssi(struct rtl8xxxu_priv *priv, u8 macid, u8 rssi)
 	rtl8xxxu_gen1_h2c_cmd(priv, &h2c, h2c_size);
 }
 
-void rtl8xxxu_gen2_report_rssi(struct rtl8xxxu_priv *priv, u8 macid, u8 rssi)
+void rtl8xxxu_gen2_report_rssi(struct rtl8xxxu_priv *priv,
+			       struct ieee80211_sta *sta, u8 rssi)
 {
+	u8 macid = rtl8xxxu_get_macid(priv, sta);
 	struct h2c_cmd h2c;
 	int h2c_size = sizeof(h2c.rssi_report);
 
@@ -4892,7 +4897,7 @@ rtl8xxxu_bss_info_changed(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	struct rtl8xxxu_sta_info *sta_info;
 	struct ieee80211_sta *sta;
 	struct rtl8xxxu_ra_report *rarpt;
-	u8 val8, macid;
+	u8 val8;
 	u32 val32;
 
 	rarpt = &priv->ra_report;
@@ -4916,8 +4921,6 @@ rtl8xxxu_bss_info_changed(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 				rcu_read_unlock();
 				goto error;
 			}
-			macid = rtl8xxxu_get_macid(priv, sta);
-
 			if (sta->deflink.ht_cap.ht_supported)
 				dev_info(dev, "%s: HT supported\n", __func__);
 			if (sta->deflink.vht_cap.vht_supported)
@@ -4944,7 +4947,8 @@ rtl8xxxu_bss_info_changed(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 			rtl8xxxu_update_ra_report(rarpt, highest_rate, sgi, bw);
 
 			priv->fops->update_rate_mask(priv, ramask, 0, sgi,
-						     bw == RATE_INFO_BW_40, macid);
+						     bw == RATE_INFO_BW_40,
+						     sta);
 
 			rtl8xxxu_write8(priv, REG_BCN_MAX_ERR, 0xff);
 
@@ -5383,7 +5387,7 @@ rtl8xxxu_fill_txdesc_v1(struct ieee80211_hw *hw, struct ieee80211_hdr *hdr,
 			struct ieee80211_tx_info *tx_info,
 			struct rtl8xxxu_txdesc32 *tx_desc, bool sgi,
 			bool short_preamble, bool ampdu_enable, u32 rts_rate,
-			u8 macid)
+			u8 macid, struct ieee80211_sta *sta)
 {
 	struct rtl8xxxu_priv *priv = hw->priv;
 	struct device *dev = &priv->udev->dev;
@@ -5477,7 +5481,7 @@ rtl8xxxu_fill_txdesc_v2(struct ieee80211_hw *hw, struct ieee80211_hdr *hdr,
 			struct ieee80211_tx_info *tx_info,
 			struct rtl8xxxu_txdesc32 *tx_desc32, bool sgi,
 			bool short_preamble, bool ampdu_enable, u32 rts_rate,
-			u8 macid)
+			u8 macid, struct ieee80211_sta *sta)
 {
 	struct rtl8xxxu_priv *priv = hw->priv;
 	struct device *dev = &priv->udev->dev;
@@ -5549,7 +5553,7 @@ rtl8xxxu_fill_txdesc_v3(struct ieee80211_hw *hw, struct ieee80211_hdr *hdr,
 			struct ieee80211_tx_info *tx_info,
 			struct rtl8xxxu_txdesc32 *tx_desc, bool sgi,
 			bool short_preamble, bool ampdu_enable, u32 rts_rate,
-			u8 macid)
+			u8 macid, struct ieee80211_sta *sta)
 {
 	struct rtl8xxxu_priv *priv = hw->priv;
 	struct device *dev = &priv->udev->dev;
@@ -5753,7 +5757,7 @@ static void rtl8xxxu_tx(struct ieee80211_hw *hw,
 		rts_rate = 0;
 
 	priv->fops->fill_txdesc(hw, hdr, tx_info, tx_desc, sgi, short_preamble,
-				ampdu_enable, rts_rate, macid);
+				ampdu_enable, rts_rate, macid, sta);
 
 	if (rtl8xxxu_tx_report_claim(priv, skb))
 		tx_desc->txdw2 |= cpu_to_le32(TXDESC32_ACK_REPORT);
@@ -7347,7 +7351,6 @@ static void rtl8xxxu_refresh_rate_mask(struct rtl8xxxu_priv *priv,
 	u8 txbw_40mhz;
 	u8 snr, snr_thresh_high, snr_thresh_low;
 	u8 go_up_gap = 5;
-	u8 macid = rtl8xxxu_get_macid(priv, sta);
 
 	rssi_level = sta_info->rssi_level;
 	snr = rtl8xxxu_signal_to_snr(signal);
@@ -7465,7 +7468,8 @@ static void rtl8xxxu_refresh_rate_mask(struct rtl8xxxu_priv *priv,
 		}
 
 		sta_info->rssi_level = rssi_level;
-		priv->fops->update_rate_mask(priv, rate_bitmap, ratr_idx, sgi, txbw_40mhz, macid);
+		priv->fops->update_rate_mask(priv, rate_bitmap, ratr_idx, sgi,
+					     txbw_40mhz, sta);
 	}
 }
 
@@ -7563,8 +7567,7 @@ static void rtl8xxxu_ra_iter(void *data, struct ieee80211_sta *sta)
 	struct rtl8xxxu_priv *priv = data;
 	int signal = -ewma_rssi_read(&sta_info->avg_rssi);
 
-	priv->fops->report_rssi(priv, rtl8xxxu_get_macid(priv, sta),
-				rtl8xxxu_signal_to_snr(signal));
+	priv->fops->report_rssi(priv, sta, rtl8xxxu_signal_to_snr(signal));
 	rtl8xxxu_refresh_rate_mask(priv, signal, sta, false);
 }
 
