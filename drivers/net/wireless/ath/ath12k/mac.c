@@ -6916,12 +6916,22 @@ static void ath12k_sta_rc_update_wk(struct wiphy *wiphy, struct wiphy_work *wk)
 					    "failed to disable peer fixed rate for STA %pM ret %d\n",
 					    arsta->addr, err);
 
-			ath12k_peer_assoc_prepare(ar, arvif, arsta,
-						  peer_arg, true);
+			if (arsta->ahsta->is_authorized) {
+				ath12k_peer_assoc_prepare(ar, arvif, arsta,
+							  peer_arg, true);
 
-			peer_arg->is_assoc = false;
+				peer_arg->is_assoc = false;
 
-			ath12k_mac_peer_assoc(ar, peer_arg);
+				ath12k_mac_peer_assoc(ar, peer_arg);
+			} else {
+				/* Calling the code above before STA is authorized will cause
+				 * the 4/4 eapol message to not be sent (and maybe other problems)
+				 * so we just don't allow it.
+				 */
+				ath12k_warn(ar->ab,
+					    "Skip setting ratemask in firmware, STA %pM not authorized\n",
+					    arsta->addr);
+			}
 		}
 	}
 }
