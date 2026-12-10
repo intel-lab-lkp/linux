@@ -18,3 +18,4 @@ Runtime Verification
    monitor_rtapp.rst
    monitor_stall.rst
    monitor_deadline.rst
+   monitor_tracing.rst

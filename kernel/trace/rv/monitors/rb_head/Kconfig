@@ -13,4 +13,4 @@ config RV_MON_RB_HEAD
 	  This monitor is part of the tracing monitors collection.
 
 	  For further information, see:
-	    Documentation/trace/rv/runtime-verification.rst
+	    Documentation/trace/rv/monitor_tracing.rst
