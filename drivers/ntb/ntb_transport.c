@@ -255,6 +255,8 @@ struct ntb_transport_ctx {
 	atomic_t link_is_up;
 	/* NT_LINK_DOWN: set by a link-down event, cleared by link_work */
 	unsigned long link_flags;
+	/* Reading back the peer's VERSION works on this device */
+	bool peer_check;
 	struct delayed_work link_work;
 
 	struct dentry *debugfs_node_dir;
@@ -292,6 +294,8 @@ enum {
 #define QP_TO_MW(nt, qp)	((qp) % nt->mw_count)
 #define NTB_QP_DEF_NUM_ENTRIES	100
 #define NTB_LINK_DOWN_TIMEOUT	10
+/* How often a live link checks that the peer still holds our VERSION */
+#define NTB_LINK_CHECK_MS	1000
 
 #define NT_LINK_DOWN		0
 
@@ -1097,15 +1101,21 @@ static void ntb_transport_link_work(struct work_struct *work)
 		return;
 
 	/*
-	 * An event while the link is up. We may have missed a link-down the
-	 * peer saw: it then cleared its scratchpads, including the VERSION we
-	 * wrote, and waits for us to write them again. Otherwise leave the
-	 * live link alone.
+	 * An event or the periodic check while the link is up. The peer
+	 * clears its scratchpads, including the VERSION we wrote, only when
+	 * it starts a new handshake: on a link-down we may have missed, or
+	 * one it saw later than we did, after it had already read our info.
+	 * It then waits for us to write ours again. Otherwise leave the live
+	 * link alone and check again later.
 	 */
 	if (atomic_read(&nt->link_is_up)) {
-		if (ntb_peer_spad_read(ndev, PIDX, VERSION) ==
-		    NTB_TRANSPORT_VERSION)
+		if (!nt->peer_check ||
+		    ntb_peer_spad_read(ndev, PIDX, VERSION) ==
+		    NTB_TRANSPORT_VERSION) {
+			schedule_delayed_work(&nt->link_work,
+					      msecs_to_jiffies(NTB_LINK_CHECK_MS));
 			return;
+		}
 		dev_info(&pdev->dev, "peer reset the link, setting it up again\n");
 		ntb_transport_link_teardown(nt);
 		/*
@@ -1151,6 +1161,14 @@ static void ntb_transport_link_work(struct work_struct *work)
 	ntb_peer_spad_write(ndev, PIDX, NUM_QPS, nt->qp_count);
 
 	ntb_peer_spad_write(ndev, PIDX, VERSION, NTB_TRANSPORT_VERSION);
+
+	/*
+	 * The live-link check needs a peer scratchpad read that returns what
+	 * we wrote. Without one, a check would tear down a healthy link.
+	 */
+	nt->peer_check = ndev->ops->peer_spad_read &&
+			 ntb_peer_spad_read(ndev, PIDX, VERSION) ==
+			 NTB_TRANSPORT_VERSION;
 
 	/* Query the remote side for its info */
 	val = ntb_spad_read(ndev, VERSION);
@@ -1208,6 +1226,8 @@ static void ntb_transport_link_work(struct work_struct *work)
 			ntb_transport_schedule_qp_link(qp, 0);
 	}
 
+	schedule_delayed_work(&nt->link_work,
+			      msecs_to_jiffies(NTB_LINK_CHECK_MS));
 	return;
 
 out1:
