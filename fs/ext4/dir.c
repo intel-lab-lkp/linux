@@ -639,6 +639,7 @@ static int ext4_dx_readdir(struct file *file, struct dir_context *ctx)
 	}
 finished:
 	info->last_pos = ctx->pos;
+	ctx->eof = ctx->pos == ext4_get_htree_eof(file);
 	return ret < 0 ? ret : 0;
 }
 
@@ -687,6 +688,7 @@ static int ext4_dir_open(struct inode *inode, struct file *file)
 }
 
 const struct file_operations ext4_dir_operations = {
+	.fop_flags	= FOP_DIR_EOF | FOP_DIR_EOF64,
 	.open		= ext4_dir_open,
 	.llseek		= ext4_dir_llseek,
 	.read		= generic_read_dir,
