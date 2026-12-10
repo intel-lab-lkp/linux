@@ -4,8 +4,8 @@
  *
  * Limitations:
  * - The PWM controller has no publicly available datasheet.
- * - Each of the four channels is programmed via two 32-bit registers
- *   (REG0 and REG1 at 8-byte stride).
+ * - The controller has up to six channels, each programmed via two
+ *   32-bit registers (REG0 and REG1 at 8-byte stride).
  * - Period and duty-cycle reconfiguration is fully atomic: new divider,
  *   pre-divider, and high-duration values are latched by setting the
  *   UPDATE bit (bit 30 in REG1). The hardware applies the new settings
@@ -27,6 +27,7 @@
 #include <linux/of.h>
 #include <linux/math64.h>
 #include <linux/of_device.h>
+#include <linux/property.h>
 #include <linux/bitfield.h>
 #include <linux/units.h>
 
@@ -57,6 +58,10 @@
  * in the pwm control register for that field (16-bit)
  */
 #define IPQ_PWM_MAX_DIV			FIELD_MAX(IPQ_PWM_REG0_PWM_DIV)
+
+struct ipq_pwm_data {
+	unsigned int npwm;
+};
 
 struct ipq_pwm_chip {
 	void __iomem *mem;
@@ -207,12 +212,17 @@ static const struct pwm_ops ipq_pwm_ops = {
 static int ipq_pwm_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
+	const struct ipq_pwm_data *data;
 	struct ipq_pwm_chip *pwm;
 	struct pwm_chip *chip;
 	struct clk *clk;
 	int ret;
 
-	chip = devm_pwmchip_alloc(dev, 4, sizeof(*pwm));
+	data = device_get_match_data(dev);
+	if (!data)
+		return -ENODEV;
+
+	chip = devm_pwmchip_alloc(dev, data->npwm, sizeof(*pwm));
 	if (IS_ERR(chip))
 		return PTR_ERR(chip);
 	pwm = ipq_pwm_from_chip(chip);
@@ -244,8 +254,17 @@ static int ipq_pwm_probe(struct platform_device *pdev)
 	return 0;
 }
 
+static const struct ipq_pwm_data ipq6018_pwm_data = {
+	.npwm = 4,
+};
+
+static const struct ipq_pwm_data ipq9650_pwm_data = {
+	.npwm = 6,
+};
+
 static const struct of_device_id pwm_ipq_dt_match[] = {
-	{ .compatible = "qcom,ipq6018-pwm" },
+	{ .compatible = "qcom,ipq6018-pwm", .data = &ipq6018_pwm_data },
+	{ .compatible = "qcom,ipq9650-pwm", .data = &ipq9650_pwm_data },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, pwm_ipq_dt_match);
