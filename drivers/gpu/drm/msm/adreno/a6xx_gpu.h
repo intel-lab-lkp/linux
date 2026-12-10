@@ -122,9 +122,9 @@ struct a6xx_gpu {
 	bool pwrup_reglist_emitted;
 
 	/*
-	 * Offset of start of SEL regs appended to pwrup_reglist.  This
-	 * is equal to lock->dynamic_list_len if no SEL regs are appended
-	 * to the end of the dynamic reglist.
+	 * Offset of SEL registers appended to pwrup_reglist. This is measured
+	 * in u32 words on A6xx and triplets on A7xx. For A7xx, it is equal to
+	 * lock->dynamic_list_len when no SEL regs are appended.
 	 */
 	uint16_t dynamic_sel_reglist_offset;
 

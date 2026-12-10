@@ -939,6 +939,8 @@ static void a6xx_patch_pwrup_reglist(struct msm_gpu *gpu)
 		}
 		lock->list_length += reglist->count * 2;
 	}
+
+	a6xx_gpu->dynamic_sel_reglist_offset = lock->list_length;
 }
 
 static int a7xx_preempt_start(struct msm_gpu *gpu)
@@ -2617,6 +2619,8 @@ perfcntr_select(struct msm_ringbuffer *ring, enum adreno_pipe pipe,
 		uint32_t regidx, uint32_t *countables, uint32_t nr,
 		uint32_t **reglist)
 {
+	struct adreno_gpu *adreno_gpu = to_adreno_gpu(ring->gpu);
+
 	OUT_PKT4(ring, regidx, nr);
 	for (unsigned i = 0; i < nr; i++)
 		OUT_RING(ring, countables[i]);
@@ -2625,13 +2629,18 @@ perfcntr_select(struct msm_ringbuffer *ring, enum adreno_pipe pipe,
 		return;
 
 	for (unsigned i = 0; i < nr; i++) {
-		/*
-		 * Bitfield is in same position on a7xx, but only 2 bits..
-		 * which is sufficient for NONE/BR/BV:
-		 */
-		*(*reglist)++ = A8XX_CP_APERTURE_CNTL_HOST_PIPEID(pipe);
-		*(*reglist)++ = regidx + i;
-		*(*reglist)++ = countables[i];
+		if (adreno_is_a7xx(adreno_gpu) || adreno_is_a8xx(adreno_gpu)) {
+			/*
+			 * Bitfield is in same position on a7xx, but only 2 bits..
+			 * which is sufficient for NONE/BR/BV:
+			 */
+			*(*reglist)++ = A8XX_CP_APERTURE_CNTL_HOST_PIPEID(pipe);
+			*(*reglist)++ = regidx + i;
+			*(*reglist)++ = countables[i];
+		} else {
+			*(*reglist)++ = regidx + i;
+			*(*reglist)++ = countables[i];
+		}
 	}
 }
 
@@ -2642,10 +2651,10 @@ a6xx_perfcntr_configure(struct msm_gpu *gpu, struct msm_ringbuffer *ring,
 	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
 	struct a6xx_gpu *a6xx_gpu = to_a6xx_gpu(adreno_gpu);
 	enum adreno_pipe pipe = PIPE_NONE;
-	uint32_t *reglist = NULL;
-	uint32_t *reglist_sel_start;
+	u32 *reglist_sel_start = NULL;
+	u32 *reglist = NULL;
 
-	if (to_adreno_gpu(gpu)->info->family >= ADRENO_7XX_GEN1) {
+	if (adreno_is_a7xx(adreno_gpu) || adreno_is_a8xx(adreno_gpu)) {
 		WARN_ON(!a6xx_gpu->pwrup_reglist_emitted);
 
 		struct cpu_gpu_lock *lock = a6xx_gpu->pwrup_reglist_ptr;
@@ -2664,6 +2673,18 @@ a6xx_perfcntr_configure(struct msm_gpu *gpu, struct msm_ringbuffer *ring,
 		 * Ensure CP sees the dynamic_list_len update before we
 		 * start modifying the SEL entries:
 		 */
+		dma_wmb();
+	} else if (adreno_gpu->info->quirks & ADRENO_QUIRK_IFPC) {
+		WARN_ON(!a6xx_gpu->pwrup_reglist_emitted);
+
+		struct cpu_gpu_lock *lock = a6xx_gpu->pwrup_reglist_ptr;
+
+		reglist = (uint32_t *)&lock->regs[0] +
+			a6xx_gpu->dynamic_sel_reglist_offset;
+		reglist_sel_start = reglist;
+
+		/* Remove any previous SEL entries before updating the list. */
+		lock->list_length = a6xx_gpu->dynamic_sel_reglist_offset;
 		dma_wmb();
 	}
 
@@ -2725,7 +2746,12 @@ a6xx_perfcntr_configure(struct msm_gpu *gpu, struct msm_ringbuffer *ring,
 	 */
 	if (reglist) {
 		struct cpu_gpu_lock *lock = a6xx_gpu->pwrup_reglist_ptr;
-		unsigned nr_regs = (reglist - reglist_sel_start) / 3;
+		unsigned int nr_regs = (reglist - reglist_sel_start);
+
+		if (adreno_is_a7xx(adreno_gpu) || adreno_is_a8xx(adreno_gpu))
+			nr_regs /= 3;
+		else
+			nr_regs /= 2;
 
 		/*
 		 * Ensure CP sees updates to the pwrup_reglist before it
@@ -2733,8 +2759,11 @@ a6xx_perfcntr_configure(struct msm_gpu *gpu, struct msm_ringbuffer *ring,
 		 */
 		dma_wmb();
 
-		/* Update dynamic reglist len to include new SEL reg programming: */
-		lock->dynamic_list_len = a6xx_gpu->dynamic_sel_reglist_offset + nr_regs;
+		/* Include the new SEL register entries in the restore list. */
+		if (adreno_is_a7xx(adreno_gpu) || adreno_is_a8xx(adreno_gpu))
+			lock->dynamic_list_len = a6xx_gpu->dynamic_sel_reglist_offset + nr_regs;
+		else
+			lock->list_length = a6xx_gpu->dynamic_sel_reglist_offset + 2 * nr_regs;
 
 		WARN_ON_ONCE(reglist > (uint32_t *)((uint8_t *)lock + PWRUP_REGLIST_SIZE));
 	}
