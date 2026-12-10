@@ -567,6 +567,8 @@ struct workqueue_struct *system_bh_highpri_wq;
 EXPORT_SYMBOL_GPL(system_bh_highpri_wq);
 struct workqueue_struct *system_dfl_long_wq __ro_after_init;
 EXPORT_SYMBOL_GPL(system_dfl_long_wq);
+struct workqueue_struct *system_prefer_percpu_wq __ro_after_init;
+EXPORT_SYMBOL_GPL(system_prefer_percpu_wq);
 
 static int worker_thread(void *__worker);
 static void workqueue_sysfs_unregister(struct workqueue_struct *wq);
@@ -6186,6 +6188,10 @@ static struct workqueue_struct *__alloc_workqueue(const char *fmt,
 		flags |= WQ_PERCPU;
 	}
 
+	/* WQ_PREFER_PERCPU starts as a per-cpu workqueue */
+	if (flags & WQ_PREFER_PERCPU)
+		flags |= WQ_PERCPU;
+
 	/*
 	 * Default to WQ_UNBOUND if neither WQ_PERCPU nor WQ_UNBOUND is set,
 	 * and drop WQ_PERCPU if both are. This must happen before the WQ_RT
@@ -6209,6 +6215,10 @@ static struct workqueue_struct *__alloc_workqueue(const char *fmt,
 	/* see the comment above the definition of WQ_POWER_EFFICIENT */
 	if ((flags & WQ_POWER_EFFICIENT) && wq_power_efficient)
 		flags = (flags & ~WQ_PERCPU) | WQ_UNBOUND;
+
+	/* WQ_PREFER_PERCPU is meaningless on an unbound workqueue */
+	if (flags & WQ_UNBOUND)
+		flags &= ~WQ_PREFER_PERCPU;
 
 	/* allocate wq and format name */
 	if (flags & WQ_UNBOUND)
@@ -8539,11 +8549,14 @@ void __init workqueue_init_early(void)
 	system_bh_highpri_wq = alloc_workqueue("events_bh_highpri",
 					       WQ_BH | WQ_HIGHPRI | WQ_PERCPU, 0);
 	system_dfl_long_wq = alloc_workqueue("events_dfl_long", WQ_UNBOUND, WQ_MAX_ACTIVE);
+	system_prefer_percpu_wq = alloc_workqueue("events_prefer_percpu",
+						  WQ_PERCPU | WQ_PREFER_PERCPU, 0);
 	BUG_ON(!system_wq || !system_percpu_wq|| !system_highpri_wq || !system_long_wq ||
 	       !system_unbound_wq || !system_freezable_wq || !system_dfl_wq ||
 	       !system_power_efficient_wq ||
 	       !system_freezable_power_efficient_wq ||
-	       !system_bh_wq || !system_bh_highpri_wq || !system_dfl_long_wq);
+	       !system_bh_wq || !system_bh_highpri_wq || !system_dfl_long_wq ||
+	       !system_prefer_percpu_wq);
 }
 
 static void __init wq_cpu_intensive_thresh_init(void)

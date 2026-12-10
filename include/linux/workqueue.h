@@ -403,6 +403,13 @@ enum wq_flags {
 	WQ_PERCPU		= 1 << 8, /* bound to a specific cpu */
 	WQ_RT			= 1 << 9, /* real-time priority, invalid with WQ_PERCPU */
 
+	/*
+	 * Per-cpu and concurrency managed like WQ_PERCPU, for users which
+	 * benefit from concurrency management but don't depend on running on
+	 * the queueing CPU for correctness. Implies WQ_PERCPU.
+	 */
+	WQ_PREFER_PERCPU	= 1 << 10,
+
 	__WQ_DESTROYING		= 1 << 15, /* internal: workqueue is destroying */
 	__WQ_DRAINING		= 1 << 16, /* internal: workqueue is draining */
 	__WQ_ORDERED		= 1 << 17, /* internal: workqueue is ordered */
@@ -459,6 +466,9 @@ enum wq_consts {
  *
  * system_bh[_highpri]_wq are convenience interface to softirq. BH work items
  * are executed in the queueing CPU's BH context in the queueing order.
+ *
+ * system_prefer_percpu_wq is for work items which benefit from concurrency
+ * management but don't need to run on the queueing CPU; see WQ_PREFER_PERCPU.
  */
 extern struct workqueue_struct *system_wq; /* use system_percpu_wq, this will be removed */
 extern struct workqueue_struct *system_percpu_wq;
@@ -472,6 +482,7 @@ extern struct workqueue_struct *system_freezable_power_efficient_wq;
 extern struct workqueue_struct *system_bh_wq;
 extern struct workqueue_struct *system_bh_highpri_wq;
 extern struct workqueue_struct *system_dfl_long_wq;
+extern struct workqueue_struct *system_prefer_percpu_wq;
 
 void workqueue_softirq_action(bool highpri);
 void workqueue_softirq_dead(unsigned int cpu);
@@ -821,7 +832,9 @@ extern void __warn_flushing_systemwide_wq(void)
 	    (__builtin_constant_p(_wq == system_power_efficient_wq) &&	\
 	     _wq == system_power_efficient_wq) ||			\
 	    (__builtin_constant_p(_wq == system_freezable_power_efficient_wq) && \
-	     _wq == system_freezable_power_efficient_wq))		\
+	     _wq == system_freezable_power_efficient_wq) ||		\
+	    (__builtin_constant_p(_wq == system_prefer_percpu_wq) &&	\
+	     _wq == system_prefer_percpu_wq))				\
 		__warn_flushing_systemwide_wq();			\
 	__flush_workqueue(_wq);						\
 })
