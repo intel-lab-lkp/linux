@@ -1388,6 +1388,86 @@ out:
 }
 
 /*
+ * ntfs_symlink_to_dir - Does a new symlink point to a directory?
+ *
+ * Windows opens a symlink to a directory only if the link itself is a
+ * directory with a reparse point, and one to a file only if it is not.
+ * Resolve a relative target inside this volume with the index alone:
+ * @dir is locked by the VFS, so a path lookup through it would hang.
+ * Leading ".." go up the dentries above @dentry.  Anything else - an
+ * absolute target, a target that is missing, a stream, or one that
+ * passes through another symlink - is taken to be a file, as before.
+ */
+static bool ntfs_symlink_to_dir(struct inode *dir, struct dentry *dentry,
+				const char *symname)
+{
+	struct ntfs_sb_info *sbi = dir->i_sb->s_fs_info;
+	struct dentry *parent = dget_parent(dentry);
+	struct inode *cur = igrab(dir);
+	struct inode *next;
+	struct cpu_str *uni;
+	const char *p = symname, *end;
+	bool down = false, ret = false;
+	int err;
+
+	uni = kmalloc(PATH_MAX, GFP_KERNEL);
+	if (!uni || !cur || *p == '/')
+		goto out;
+
+	for (; *p; p = end) {
+		while (*p == '/')
+			p++;
+		if (!*p)
+			break;
+		end = strchrnul(p, '/');
+
+		if (end - p == 1 && p[0] == '.')
+			continue;
+
+		if (end - p == 2 && p[0] == '.' && p[1] == '.') {
+			struct dentry *up;
+
+			if (down || IS_ROOT(parent))
+				goto out;
+			up = dget_parent(parent);
+			dput(parent);
+			parent = up;
+			iput(cur);
+			cur = igrab(d_inode(parent));
+			if (!cur)
+				goto out;
+			continue;
+		}
+
+		/* "name:stream" names a stream, never a directory. */
+		if (!S_ISDIR(cur->i_mode) || memchr(p, ':', end - p))
+			goto out;
+
+		err = ntfs_nls_to_utf16(sbi, p, end - p, uni, NTFS_NAME_LEN,
+					UTF16_HOST_ENDIAN);
+		if (err < 0)
+			goto out;
+
+		ni_lock_dir(ntfs_i(cur));
+		next = dir_search(cur, uni);
+		ni_unlock(ntfs_i(cur));
+		if (IS_ERR_OR_NULL(next))
+			goto out;
+
+		iput(cur);
+		cur = next;
+		down = true;
+	}
+
+	ret = S_ISDIR(cur->i_mode);
+out:
+	kfree(uni);
+	iput(cur);
+	dput(parent);
+	return ret;
+}
+
+/*
  * ntfs_create_inode
  *
  * Helper function for:
@@ -1426,11 +1506,15 @@ int ntfs_create_inode(const struct mnt_idmap *idmap, struct inode *dir,
 	struct NTFS_DE *e, *new_de = NULL;
 	struct REPARSE_DATA_BUFFER *rp = NULL;
 	bool rp_inserted = false;
+	bool link_to_dir;
 
 	/* New file will be resident or non resident. */
 	const bool new_file_resident = 1;
 
 	trace_ntfs3_create_inode(dir, dentry);
+
+	/* Before @dir_ni is locked: this searches it. */
+	link_to_dir = S_ISLNK(mode) && ntfs_symlink_to_dir(dir, dentry, symname);
 
 	if (!fnd)
 		ni_lock_dir(dir_ni);
@@ -1462,33 +1546,13 @@ int ntfs_create_inode(const struct mnt_idmap *idmap, struct inode *dir,
 		if (dir->i_ino == MFT_REC_ROOT)
 			fa &= ~(FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM);
 	} else if (S_ISLNK(mode)) {
-		/* It is good idea that link should be the same type (file/dir) as target */
+		/*
+		 * NTFS: symlinks are "dir + reparse" or "file + reparse",
+		 * the same type as the target.
+		 */
 		fa = FILE_ATTRIBUTE_REPARSE_POINT;
-
-		/*
-		 * Linux: there are dir/file/symlink and so on.
-		 * NTFS: symlinks are "dir + reparse" or "file + reparse"
-		 * It is good idea to create:
-		 * dir + reparse if 'symname' points to directory
-		 * or
-		 * file + reparse if 'symname' points to file
-		 * Unfortunately kern_path hangs if symname contains 'dir'.
-		 */
-
-		/*
-		 *	struct path path;
-		 *
-		 *	if (!kern_path(symname, LOOKUP_FOLLOW, &path)){
-		 *		struct inode *target = d_inode(path.dentry);
-		 *
-		 *		if (S_ISDIR(target->i_mode))
-		 *			fa |= FILE_ATTRIBUTE_DIRECTORY;
-		 *		// if ( target->i_sb == sb ){
-		 *		//	use relative path?
-		 *		// }
-		 *		path_put(&path);
-		 *	}
-		 */
+		if (link_to_dir)
+			fa |= FILE_ATTRIBUTE_DIRECTORY;
 	} else if (S_ISREG(mode)) {
 		if (sbi->options->sparse) {
 			/* Sparsed regular file, cause option 'sparse'. */
@@ -1537,7 +1601,8 @@ int ntfs_create_inode(const struct mnt_idmap *idmap, struct inode *dir,
 	if (err)
 		goto out2;
 
-	ni = ntfs_new_inode(sbi, ino, S_ISDIR(mode) ? RECORD_FLAG_DIR : 0);
+	ni = ntfs_new_inode(sbi, ino,
+			    (fa & FILE_ATTRIBUTE_DIRECTORY) ? RECORD_FLAG_DIR : 0);
 	if (IS_ERR(ni)) {
 		err = PTR_ERR(ni);
 		ni = NULL;
