@@ -602,6 +602,14 @@ looped_back:
 	memmove(ipv6_hdr(skb), oldhdr, sizeof(struct ipv6hdr));
 	memcpy(skb_transport_header(skb), chdr, (chdr->hdrlen + 1) << 3);
 
+	/* the rebase changed the header layout; recompute the IP6CB offsets */
+	chdr = (struct ipv6_rpl_sr_hdr *)skb_transport_header(skb);
+	opt->nhoff = (&chdr->nexthdr) - skb_network_header(skb);
+	opt->srcrt = skb_network_header_len(skb);
+	opt->lastopt = opt->srcrt;
+	opt->dst0 = 0;
+	opt->dst1 = 0;
+
 	ipv6_hdr(skb)->daddr = addr;
 	ipv6_hdr(skb)->payload_len = htons(skb->len - sizeof(struct ipv6hdr));
 	skb_postpush_rcsum(skb, ipv6_hdr(skb),
