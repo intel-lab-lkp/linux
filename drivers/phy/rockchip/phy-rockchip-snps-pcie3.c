@@ -59,6 +59,9 @@
 #define RK3588_RX_CMN_REFCLK_MODE_DIS		(BIT(7) << 16)
 #define RK3588_PCIE1LN_SEL_EN			(GENMASK(1, 0) << 16)
 #define RK3588_PCIE30_PHY_MODE_EN		(GENMASK(2, 0) << 16)
+#define RK3588_PCIE3PHY_GRF_PHY0_CON6		0x118
+#define RK3588_PCIE3PHY_GRF_PHY1_CON6		0x218
+#define RK3588_PHY_CON6_REF_USE_PAD_DIS		(BIT(2) << 16)
 
 struct rockchip_p3phy_ops;
 
@@ -79,6 +82,8 @@ struct rockchip_p3phy_priv {
 	int num_lanes;
 	u32 lanes[4];
 	u32 rx_cmn_refclk_mode[4];
+	bool port0_use_internal_refclk;
+	bool port1_use_internal_refclk;
 	const struct firmware *fw;
 };
 
@@ -206,6 +211,14 @@ static int rockchip_p3phy_rk3588_init(struct rockchip_p3phy_priv *priv)
 	u32 reg = 0;
 	u8 mode = RK3588_LANE_AGGREGATION; /* default */
 	int ret;
+
+	if (priv->port0_use_internal_refclk)
+		regmap_write(priv->phy_grf, RK3588_PCIE3PHY_GRF_PHY0_CON6,
+			     RK3588_PHY_CON6_REF_USE_PAD_DIS);
+
+	if (priv->port1_use_internal_refclk)
+		regmap_write(priv->phy_grf, RK3588_PCIE3PHY_GRF_PHY1_CON6,
+			     RK3588_PHY_CON6_REF_USE_PAD_DIS);
 
 	regmap_write(priv->phy_grf, RK3588_PCIE3PHY_GRF_PHY0_LN0_CON1,
 		     priv->rx_cmn_refclk_mode[0] ? RK3588_RX_CMN_REFCLK_MODE_EN :
@@ -400,6 +413,30 @@ static int rockchip_p3phy_probe(struct platform_device *pdev)
 			ret);
 		return ret;
 	}
+
+	/*
+	 * A port has a single reference-clock source selection, so the two
+	 * lanes of a port must agree on the RX common-refclk mode.  Reject a
+	 * mixed configuration instead of guessing which lane wins.
+	 */
+	if (priv->rx_cmn_refclk_mode[0] != priv->rx_cmn_refclk_mode[1] ||
+	    priv->rx_cmn_refclk_mode[2] != priv->rx_cmn_refclk_mode[3]) {
+		dev_err(dev, "rockchip,rx-common-refclk-mode must match for the two lanes of a port\n");
+		return -EINVAL;
+	}
+
+	/*
+	 * An internal reference clock only makes sense together with a
+	 * separate-reference-clock (SRNS) architecture, i.e. when both lanes
+	 * of the port are out of RX common-refclk mode.
+	 */
+	if (!priv->rx_cmn_refclk_mode[0] && !priv->rx_cmn_refclk_mode[1] &&
+	    of_property_read_bool(np, "rockchip,port0-use-internal-refclk"))
+		priv->port0_use_internal_refclk = true;
+
+	if (!priv->rx_cmn_refclk_mode[2] && !priv->rx_cmn_refclk_mode[3] &&
+	    of_property_read_bool(np, "rockchip,port1-use-internal-refclk"))
+		priv->port1_use_internal_refclk = true;
 
 	priv->phy = devm_phy_create(dev, NULL, &rockchip_p3phy_ops);
 	if (IS_ERR(priv->phy)) {
