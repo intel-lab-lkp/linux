@@ -376,6 +376,33 @@ static const struct ppe_qm_queue_config ipq5424_ppe_qm_queue_config[] = {
 	},
 };
 
+/* IPQ5332 QM group0 buffer limit. */
+static const int ipq5332_ppe_qm_group_config = 500;
+
+/* IPQ5332 unicast and multicast queue thresholds. */
+static const struct ppe_qm_queue_config ipq5332_ppe_qm_queue_config[] = {
+	{
+		/* QM settings for unicast queues 0 to 255. */
+		.queue_start	= 0,
+		.queue_end	= 255,
+		.prealloc_buf	= 0,
+		.ceil		= 300,
+		.weight		= 7,
+		.resume_offset	= 18,
+		.dynamic	= true,
+	},
+	{
+		/* QM settings for multicast queues 256 to 299. */
+		.queue_start	= 256,
+		.queue_end	= 299,
+		.prealloc_buf	= 0,
+		.ceil		= 50,
+		.weight		= 0,
+		.resume_offset	= 18,
+		.dynamic	= false,
+	},
+};
+
 /* PPE scheduler configuration for BM includes multiple entries. Each entry
  * indicates the primary port to be assigned the buffers for the ingress or
  * to release the buffers for the egress. Backup port ID will be used when
@@ -1898,6 +1925,11 @@ static int ppe_config_qm(struct ppe_device *ppe_dev)
 		group_buffer_cfg = ipq5424_ppe_qm_group_config;
 		queue_cfg = ipq5424_ppe_qm_queue_config;
 		queue_cfg_count = ARRAY_SIZE(ipq5424_ppe_qm_queue_config);
+		break;
+	case IPQ5332_PPE:
+		group_buffer_cfg = ipq5332_ppe_qm_group_config;
+		queue_cfg = ipq5332_ppe_qm_queue_config;
+		queue_cfg_count = ARRAY_SIZE(ipq5332_ppe_qm_queue_config);
 		break;
 	default:
 		dev_err(ppe_dev->dev, "Invalid PPE type %d\n", ppe_dev->type);
