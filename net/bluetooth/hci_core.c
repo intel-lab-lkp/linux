@@ -3027,14 +3027,16 @@ int hci_resume_dev(struct hci_dev *hdev)
 
 	bt_dev_dbg(hdev, "");
 
-	/* Resume should only act on when powered. */
-	if (!hdev_is_powered(hdev) ||
-	    hci_dev_test_flag(hdev, HCI_UNREGISTER))
+	if (hci_dev_test_flag(hdev, HCI_UNREGISTER))
 		return 0;
+
+	/* Resume should only act on when powered. */
+	if (!hdev_is_powered(hdev))
+		goto skipped;
 
 	/* If powering down don't attempt to resume */
 	if (mgmt_powering_down(hdev))
-		return 0;
+		goto skipped;
 
 	hci_req_sync_lock(hdev);
 	ret = hci_resume_sync(hdev);
@@ -3045,6 +3047,12 @@ int hci_resume_dev(struct hci_dev *hdev)
 
 	hci_sock_dev_event(hdev, HCI_DEV_RESUME);
 	return ret;
+
+skipped:
+	hci_req_sync_lock(hdev);
+	hci_resume_skipped_sync(hdev);
+	hci_req_sync_unlock(hdev);
+	return 0;
 }
 EXPORT_SYMBOL(hci_resume_dev);
 
