@@ -170,6 +170,27 @@
 		regulator-max-microvolt = <3700000>;
 	};
 
+	/* Both MCU supplies use the same KB_3P3_EN signal. */
+	vreg_kb_3p3: regulator-kb-3p3 {
+		compatible = "regulator-fixed";
+		regulator-name = "vreg_kb_3p3";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		enable-active-high;
+		gpios = <&tlmm 127 GPIO_ACTIVE_HIGH>;
+		pinctrl-0 = <&keyboard_mcu_supply_en>;
+		pinctrl-names = "default";
+		vin-supply = <&vph_pwr>;
+	};
+
+	vreg_s4a_1p8_mcu: regulator-s4a-1p8-mcu {
+		compatible = "regulator-fixed";
+		regulator-name = "vreg_s4a_1p8_mcu";
+		enable-active-high;
+		gpios = <&tlmm 127 GPIO_ACTIVE_HIGH>;
+		vin-supply = <&vreg_s4a_1p8>;
+	};
+
 	/* S6c is really ebi.lvl but it's there for supply map completeness sake. */
 	vreg_s6c_0p88: smpc6-regulator {
 		compatible = "regulator-fixed";
@@ -954,6 +975,20 @@
 		bias-disable;
 	};
 
+	keyboard_mcu_default: keyboard-mcu-default-state {
+		pins = "gpio155";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-pull-up;
+	};
+
+	keyboard_mcu_supply_en: keyboard-mcu-supply-en-state {
+		pins = "gpio127";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
 	wlan_en_state: wlan-default-state {
 		pins = "gpio20";
 		function = "gpio";
@@ -1002,6 +1037,40 @@
 
 &usb_1_dwc3_hs_out {
 	remote-endpoint = <&pm8150b_hs_in>;
+};
+
+&usb_2 {
+	/* USB 2.0 only */
+	qcom,select-utmi-as-pipe-clk;
+	status = "okay";
+};
+
+&usb_2_dwc3 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	dr_mode = "host";
+	maximum-speed = "high-speed";
+	phys = <&usb_2_hsphy>;
+	phy-names = "usb2-phy";
+
+	keyboard@1 {
+		compatible = "usb3206,3ffc";
+		reg = <1>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <83 IRQ_TYPE_EDGE_RISING>;
+		vddh-supply = <&vreg_kb_3p3>;
+		dvddh-supply = <&vreg_s4a_1p8_mcu>;
+		pinctrl-0 = <&keyboard_mcu_default>;
+		pinctrl-names = "default";
+	};
+};
+
+&usb_2_hsphy {
+	vdda-pll-supply = <&vreg_l5a_0p88>;
+	vdda18-supply = <&vreg_l12a_1p8>;
+	vdda33-supply = <&vreg_l2a_3p1>;
+
+	status = "okay";
 };
 
 &ufs_mem_hc {
