@@ -15113,16 +15113,20 @@ static __latent_entropy void sched_balance_softirq(void)
 }
 
 /*
- * Trigger the SCHED_SOFTIRQ if it is time to do periodic load balancing.
+ * Trigger the SCHED_SOFTIRQ for periodic balancing or blocked load updates.
  */
 void sched_balance_trigger(struct rq *rq)
 {
-	/*
-	 * Don't need to rebalance while attached to NULL domain or
-	 * runqueue CPU is not active
-	 */
-	if (unlikely(on_null_domain(rq) || !cpu_active(cpu_of(rq))))
+	if (unlikely(!cpu_active(cpu_of(rq))))
 		return;
+
+	if (unlikely(on_null_domain(rq))) {
+		if (time_after_eq(jiffies, rq->next_balance)) {
+			rq->next_balance = jiffies + msecs_to_jiffies(LOAD_AVG_PERIOD);
+			raise_softirq(SCHED_SOFTIRQ);
+		}
+		return;
+	}
 
 	if (time_after_eq(jiffies, rq->next_balance))
 		raise_softirq(SCHED_SOFTIRQ);
