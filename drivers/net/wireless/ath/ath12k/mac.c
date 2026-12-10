@@ -13868,6 +13868,12 @@ ath12k_mac_update_bss_chan_survey(struct ath12k *ar,
 		return;
 	}
 
+	/* The firmware cannot answer while the hardware is restarted after a
+	 * firmware crash. Keep the last survey data until it is on again.
+	 */
+	if (ath12k_ar_to_ah(ar)->state != ATH12K_HW_STATE_ON)
+		return;
+
 	reinit_completion(&ar->bss_survey_done);
 
 	ret = ath12k_wmi_pdev_bss_chan_info_request(ar, type);
