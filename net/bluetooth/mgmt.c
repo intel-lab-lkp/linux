@@ -130,6 +130,7 @@ static const u16 mgmt_commands[] = {
 	MGMT_OP_MESH_SEND,
 	MGMT_OP_MESH_SEND_CANCEL,
 	MGMT_OP_HCI_CMD_SYNC,
+	MGMT_OP_ADD_PERIODIC_ADV_PARAMS,
 };
 
 static const u16 mgmt_events[] = {
@@ -2241,6 +2242,11 @@ static int set_le_sync(struct hci_dev *hdev, void *data)
 	mutex_unlock(&hdev->mgmt_pending_lock);
 
 	if (!val) {
+		/* The instances are forgotten here, and with them which
+		 * advertising sets have a train that was set up over MGMT.
+		 */
+		hci_disable_per_adv_instances_sync(hdev);
+
 		hci_clear_adv_instance_sync(hdev, NULL, 0x00, true);
 
 		if (hci_dev_test_flag(hdev, HCI_LE_ADV))
@@ -6910,6 +6916,18 @@ static int set_advertising(struct sock *sk, struct hci_dev *hdev, void *data,
 
 	val = !!cp->val;
 
+	/* Global advertising uses the advertising set with handle 0x00. It
+	 * cannot take it from an instance which is periodic over MGMT, or
+	 * about to be, on a controller with a single set: the controller
+	 * refuses legacy advertising on a set with periodic advertising.
+	 * Add Periodic Advertising Parameters checks the other way round.
+	 */
+	if (val && ext_adv_capable(hdev) && hci_adv_set_0_periodic(hdev)) {
+		err = mgmt_cmd_status(sk, hdev->id, MGMT_OP_SET_ADVERTISING,
+				      MGMT_STATUS_BUSY);
+		goto unlock;
+	}
+
 	/* The following conditions are ones which mean that we should
 	 * not do any HCI communication but directly send a mgmt
 	 * response to user space (after toggling the flag if
@@ -9227,6 +9245,20 @@ static bool adv_overridden_by_global(struct hci_dev *hdev,
 	return !ext_adv_capable(hdev) || !adv->handle;
 }
 
+/* Adding an instance again makes a new instance of it, with the same
+ * advertising set. A periodic instance would lose its train, which nothing
+ * would stop any more, and the controller refuses most changes to its set: it
+ * has to be removed first. The same holds while Add Periodic Advertising
+ * Parameters waits for its turn, which makes the instance periodic as it was
+ * when the command was accepted. The instance of a BIG is not meant.
+ */
+static bool adv_periodic(struct hci_dev *hdev, u8 instance)
+{
+	struct adv_info *adv = hci_find_adv_instance(hdev, instance);
+
+	return adv && (hci_adv_per_adv_params_set(adv) || adv->per_adv_cmd);
+}
+
 static void add_adv_complete(struct hci_dev *hdev, struct sock *sk, u8 instance,
 			     int err)
 {
@@ -9284,8 +9316,39 @@ static int add_advertising_sync(struct hci_dev *hdev, void *data)
 {
 	struct mgmt_pending_cmd *cmd = data;
 	u8 instance = PTR_UINT(cmd->user_data);
+	struct adv_info *adv;
+	int err;
 
-	return hci_schedule_adv_instance_sync(hdev, instance, true);
+	/* The command is not queued any more, so Add Periodic Advertising
+	 * Parameters is refused by the flag, see adv_cmd_pending(). One which
+	 * came after the command left the queue and before this has marked
+	 * the instance, which this command refuses as it does in
+	 * add_advertising(): the step would not set the instance up.
+	 */
+	hci_dev_lock(hdev);
+
+	adv = hci_find_adv_instance(hdev, instance);
+	if (adv && adv->per_adv_cmd) {
+		hci_dev_unlock(hdev);
+		return -EBUSY;
+	}
+
+	if (adv)
+		adv->adv_cmd_running = true;
+
+	hci_dev_unlock(hdev);
+
+	err = hci_schedule_adv_instance_sync(hdev, instance, true);
+
+	hci_dev_lock(hdev);
+
+	adv = hci_find_adv_instance(hdev, instance);
+	if (adv)
+		adv->adv_cmd_running = false;
+
+	hci_dev_unlock(hdev);
+
+	return err;
 }
 
 static int add_advertising(struct sock *sk, struct hci_dev *hdev,
@@ -9333,7 +9396,7 @@ static int add_advertising(struct sock *sk, struct hci_dev *hdev,
 		goto unlock;
 	}
 
-	if (adv_busy(hdev)) {
+	if (adv_busy(hdev) || adv_periodic(hdev, cp->instance)) {
 		err = mgmt_cmd_status(sk, hdev->id, MGMT_OP_ADD_ADVERTISING,
 				      MGMT_STATUS_BUSY);
 		goto unlock;
@@ -9538,7 +9601,7 @@ static int add_ext_adv_params(struct sock *sk, struct hci_dev *hdev,
 		goto unlock;
 	}
 
-	if (adv_busy(hdev)) {
+	if (adv_busy(hdev) || adv_periodic(hdev, cp->instance)) {
 		err = mgmt_cmd_status(sk, hdev->id, MGMT_OP_ADD_EXT_ADV_PARAMS,
 				      MGMT_STATUS_BUSY);
 		goto unlock;
@@ -9659,7 +9722,14 @@ static int add_ext_adv_data_sync(struct hci_dev *hdev, void *data)
 		if (err)
 			return err;
 
-		return hci_enable_ext_advertising_sync(hdev, cp->instance);
+		err = hci_enable_ext_advertising_sync(hdev, cp->instance);
+
+		/* Starts the train of a periodic instance */
+		if (!err)
+			err = hci_enable_per_adv_instance_sync(hdev,
+							       cp->instance);
+
+		return err;
 	}
 
 	return hci_schedule_adv_instance_sync(hdev, instance, true);
@@ -9708,11 +9778,12 @@ static int add_ext_adv_data(struct sock *sk, struct hci_dev *hdev, void *data,
 		goto clear_new_instance;
 	}
 
-	/* Validate new data */
+	/* Validate new data. A periodic instance cannot be scannable. */
 	if (!tlv_data_is_valid(hdev, adv_instance->flags, cp->data,
 			       cp->adv_data_len, true) ||
 	    !tlv_data_is_valid(hdev, adv_instance->flags, cp->data +
-			       cp->adv_data_len, cp->scan_rsp_len, false)) {
+			       cp->adv_data_len, cp->scan_rsp_len, false) ||
+	    (adv_periodic(hdev, cp->instance) && cp->scan_rsp_len)) {
 		err = mgmt_cmd_status(sk, hdev->id, MGMT_OP_ADD_EXT_ADV_DATA,
 				      MGMT_STATUS_INVALID_PARAMS);
 		goto clear_new_instance;
@@ -9788,7 +9859,432 @@ static int add_ext_adv_data(struct sock *sk, struct hci_dev *hdev, void *data,
 	goto unlock;
 
 clear_new_instance:
-	hci_remove_adv_instance(hdev, cp->instance);
+	/* A periodic instance stays: it may have a train, which nothing would
+	 * stop any more. So does one which is about to be made periodic.
+	 */
+	if (!adv_periodic(hdev, cp->instance))
+		hci_remove_adv_instance(hdev, cp->instance);
+
+unlock:
+	hci_dev_unlock(hdev);
+
+	return err;
+}
+
+/* A BIS of a BIG which this controller sends, in any state */
+static bool adv_has_big(struct hci_dev *hdev)
+{
+	struct hci_conn *conn;
+	bool found = false;
+
+	rcu_read_lock();
+
+	list_for_each_entry_rcu(conn, &hdev->conn_hash.list, list) {
+		if (conn->type == BIS_LINK && conn->role == HCI_ROLE_MASTER) {
+			found = true;
+			break;
+		}
+	}
+
+	rcu_read_unlock();
+
+	return found;
+}
+
+/* The ranges of LE Set Periodic Advertising Parameters, for an instance with
+ * subevents those of its [v2] (Core Specification, Vol 4, Part E, 7.8.61):
+ * intervals and response slot delay in units of 1.25 ms, response slot
+ * spacing in units of 0.125 ms.
+ */
+static bool per_adv_params_valid(struct mgmt_cp_add_periodic_adv_params *cp)
+{
+	u16 min_interval = __le16_to_cpu(cp->min_interval);
+	u16 max_interval = __le16_to_cpu(cp->max_interval);
+	u16 subevent_interval = cp->subevent_interval;
+
+	if (min_interval < 0x0006 || min_interval > max_interval ||
+	    cp->num_subevents > 0x80)
+		return false;
+
+	/* Without subevents it is plain periodic advertising */
+	if (!cp->num_subevents)
+		return !cp->subevent_interval && !cp->response_slot_delay &&
+		       !cp->response_slot_spacing && !cp->num_response_slots;
+
+	/* The subevents fit into the periodic advertising interval, whichever
+	 * the controller selects: "The Subevent_Interval shall be less than
+	 * or equal to the Periodic_Advertising_Interval_Min divided by the
+	 * Num_Subevents". A single subevent has no interval of its own: the
+	 * controller ignores the value, which still has to be in its range,
+	 * and its response slots are checked against
+	 * Periodic_Advertising_Interval_Max instead.
+	 */
+	if (subevent_interval < 0x06)
+		return false;
+
+	if (cp->num_subevents == 1)
+		subevent_interval = max_interval;
+	else if (cp->num_subevents * subevent_interval > min_interval)
+		return false;
+
+	/* There is at least one response slot. The spacing of a single one
+	 * is ignored as well, and is in its range all the same.
+	 */
+	if (!cp->num_response_slots || cp->response_slot_spacing < 0x02)
+		return false;
+
+	/* The response slots follow the subevent packet and end with the
+	 * subevent.
+	 */
+	if (!cp->response_slot_delay || cp->response_slot_delay > 0xfe ||
+	    cp->response_slot_delay >= subevent_interval)
+		return false;
+
+	/* "The Response_Slot_Spacing shall be less than or equal to 10 x
+	 * (Subevent_Interval - Response_Slot_Delay) / Num_Response_Slots"
+	 * (Core Vol 4 Part E 7.8.61), the spacing in units of 0.125 ms, the
+	 * subevent interval and the delay in units of 1.25 ms. Each response
+	 * slot takes one spacing, the last one included, and all of them end
+	 * before the next subevent.
+	 */
+	if (cp->num_response_slots > 1 &&
+	    cp->response_slot_spacing * cp->num_response_slots >
+	    10 * (subevent_interval - cp->response_slot_delay))
+		return false;
+
+	return true;
+}
+
+/* A connection attempt as peripheral, which advertises directed on the set
+ * with handle 0x00 until it ends. Requires hdev->lock.
+ */
+static bool le_peripheral_connecting(struct hci_dev *hdev)
+{
+	struct hci_conn *conn;
+	bool found = false;
+
+	rcu_read_lock();
+
+	list_for_each_entry_rcu(conn, &hdev->conn_hash.list, list) {
+		if (conn->type == LE_LINK && conn->role == HCI_ROLE_SLAVE &&
+		    conn->state == BT_CONNECT) {
+			found = true;
+			break;
+		}
+	}
+
+	rcu_read_unlock();
+
+	return found;
+}
+
+/* Add Advertising, Add Extended Advertising Parameters or Add Extended
+ * Advertising Data is still to set up or enable the instance: queued, or, for
+ * Add Advertising, already on its way. The instance is pending meanwhile, as
+ * one which waits for its data, and a periodic one is not advertised by the
+ * step of Add Advertising. The instance is made periodic once these commands
+ * are answered: then it is as they left it. Of the other two, one which has
+ * left the queue leaves the instance as the check of
+ * add_periodic_adv_params_sync() expects it, or advertises it, which that
+ * check refuses.
+ */
+static bool adv_cmd_pending(struct hci_dev *hdev, struct adv_info *adv)
+{
+	struct hci_cmd_sync_work_entry *entry;
+	struct mgmt_pending_cmd *cmd;
+	bool found = adv->adv_cmd_running;
+
+	/* The instance is the first field of the three commands */
+	BUILD_BUG_ON(offsetof(struct mgmt_cp_add_advertising, instance) ||
+		     offsetof(struct mgmt_cp_add_ext_adv_params, instance) ||
+		     offsetof(struct mgmt_cp_add_ext_adv_data, instance));
+
+	mutex_lock(&hdev->cmd_sync_work_lock);
+
+	list_for_each_entry(entry, &hdev->cmd_sync_work_list, list) {
+		if (found)
+			break;
+
+		if (entry->func != add_advertising_sync &&
+		    entry->func != add_ext_adv_params_sync &&
+		    entry->func != add_ext_adv_data_sync)
+			continue;
+
+		cmd = entry->data;
+		found = *(u8 *)cmd->param == adv->instance;
+	}
+
+	mutex_unlock(&hdev->cmd_sync_work_lock);
+
+	return found;
+}
+
+/* Periodic advertising needs an advertising set which uses the extended PDUs
+ * and is neither connectable nor scannable. Its parameters are set before the
+ * instance is advertised: not while its advertising or its train runs. On a
+ * controller with a single advertising set the instance shares the set with
+ * global advertising and directed advertising, and only one of them has it:
+ * not while Set Advertising is on or is being switched, nor while a
+ * connection as peripheral is set up.
+ */
+static int per_adv_params_allowed(struct hci_dev *hdev, struct adv_info *adv)
+{
+	if (!adv || !(adv->flags & MGMT_ADV_FLAG_SEC_MASK) ||
+	    (adv->flags & (MGMT_ADV_FLAG_CONNECTABLE |
+			   MGMT_ADV_PARAM_SCAN_RSP)) ||
+	    hci_adv_instance_is_scannable(hdev, adv->instance))
+		return -EINVAL;
+
+	/* When the timeout of an instance ends, the controller stops only
+	 * the advertising of its set and goes on with the train, which
+	 * nothing would stop then: no train for an instance with a timeout.
+	 */
+	if (adv->timeout)
+		return -EINVAL;
+
+	/* An instance which has been advertised is busy also while its
+	 * advertising is paused. One which is not advertised yet may have
+	 * been enabled all the same, when advertising was resumed after a
+	 * pause: setting its parameters disables it again.
+	 */
+	if (!adv->pending || adv->periodic_enabled)
+		return -EBUSY;
+
+	/* On a controller with a single set, the set with handle 0x00 is also
+	 * that of global advertising and of directed advertising, which a
+	 * connection attempt as peripheral uses.
+	 */
+	if (!adv->handle && (hci_dev_test_flag(hdev, HCI_ADVERTISING) ||
+			     hci_dev_test_flag(hdev, HCI_LE_ADV_0) ||
+			     le_peripheral_connecting(hdev)))
+		return -EBUSY;
+
+	return 0;
+}
+
+/* An advertising SID which no other instance uses at this time, so that a
+ * scanner can tell two trains from the same address apart. The SID of the
+ * instance is kept if no other instance has it. An instance which is added
+ * later has the SID 0, as every instance without a train.
+ */
+static u8 per_adv_sid(struct hci_dev *hdev, struct adv_info *adv)
+{
+	struct adv_info *tmp;
+	u16 used = 0;
+
+	list_for_each_entry(tmp, &hdev->adv_instances, list) {
+		if (tmp != adv && tmp->sid <= 0x0f)
+			used |= BIT(tmp->sid);
+	}
+
+	if (adv->sid > 0x0f || !(used & BIT(adv->sid)) || used == 0xffff)
+		return adv->sid;
+
+	return ffz(used);
+}
+
+static void add_periodic_adv_params_complete(struct hci_dev *hdev, void *data,
+					     int err)
+{
+	struct mgmt_pending_cmd *cmd = data;
+	struct mgmt_cp_add_periodic_adv_params *cp = cmd->param;
+	struct mgmt_rp_add_periodic_adv_params rp;
+	struct adv_info *adv;
+
+	bt_dev_dbg(hdev, "err %d", err);
+
+	/* Here also if the command was cancelled before its turn */
+	hci_dev_lock(hdev);
+
+	adv = hci_find_adv_instance(hdev, cp->instance);
+	if (adv && adv->per_adv_cmd == cmd)
+		adv->per_adv_cmd = NULL;
+
+	hci_dev_unlock(hdev);
+
+	if (err) {
+		mgmt_cmd_status(cmd->sk, hdev->id, cmd->opcode,
+				mgmt_status(err));
+	} else {
+		rp.instance = cp->instance;
+		mgmt_cmd_complete(cmd->sk, hdev->id, cmd->opcode,
+				  MGMT_STATUS_SUCCESS, &rp, sizeof(rp));
+	}
+
+	mgmt_pending_free(cmd);
+}
+
+static int add_periodic_adv_params_sync(struct hci_dev *hdev, void *data)
+{
+	struct mgmt_pending_cmd *cmd = data;
+	struct mgmt_cp_add_periodic_adv_params *cp = cmd->param;
+	struct hci_per_adv_params old;
+	struct adv_info *adv;
+	bool periodic;
+	u8 sid, new_sid;
+	int err;
+
+	hci_dev_lock(hdev);
+
+	/* The instance may have changed since the command was queued, or
+	 * have been removed and added again: that one is not marked for this
+	 * command.
+	 */
+	adv = hci_find_adv_instance(hdev, cp->instance);
+	err = per_adv_params_allowed(hdev, adv);
+	if (!err && adv->per_adv_cmd != cmd)
+		err = -EINVAL;
+	if (err) {
+		hci_dev_unlock(hdev);
+		return err;
+	}
+
+	periodic = adv->periodic;
+	old = adv->per_adv;
+	sid = adv->sid;
+
+	adv->periodic = true;
+	adv->per_adv.min_interval = __le16_to_cpu(cp->min_interval);
+	adv->per_adv.max_interval = __le16_to_cpu(cp->max_interval);
+	adv->per_adv.num_subevents = cp->num_subevents;
+	adv->per_adv.subevent_interval = cp->subevent_interval;
+	adv->per_adv.response_slot_delay = cp->response_slot_delay;
+	adv->per_adv.response_slot_spacing = cp->response_slot_spacing;
+	adv->per_adv.num_response_slots = cp->num_response_slots;
+	adv->sid = per_adv_sid(hdev, adv);
+	new_sid = adv->sid;
+
+	hci_dev_unlock(hdev);
+
+	/* The extended advertising parameters of the set were chosen before
+	 * the instance was periodic. Set them again: a periodic instance is
+	 * not connectable, whatever the global setting, does not use a
+	 * non-resolvable private address, and has its SID.
+	 */
+	err = hci_setup_ext_adv_instance_sync(hdev, cp->instance);
+	if (!err)
+		err = hci_set_per_adv_instance_params_sync(hdev, cp->instance);
+	if (!err)
+		return 0;
+
+	/* Leave the instance as it was, unless it is another one by now */
+	hci_dev_lock(hdev);
+
+	adv = hci_find_adv_instance(hdev, cp->instance);
+	if (adv && adv->per_adv_cmd != cmd)
+		adv = NULL;
+	if (adv) {
+		adv->periodic = periodic;
+		adv->per_adv = old;
+		adv->sid = sid;
+	}
+
+	hci_dev_unlock(hdev);
+
+	/* The set has the parameters of a periodic instance, or a new SID.
+	 * Not after a command which did not get through: this one would wait
+	 * for the same.
+	 */
+	if (adv && (!periodic || new_sid != sid) && !hci_cmd_sync_lost(err))
+		hci_setup_ext_adv_instance_sync(hdev, cp->instance);
+
+	return err;
+}
+
+static int add_periodic_adv_params(struct sock *sk, struct hci_dev *hdev,
+				   void *data, u16 data_len)
+{
+	struct mgmt_cp_add_periodic_adv_params *cp = data;
+	struct mgmt_pending_cmd *cmd;
+	struct adv_info *adv;
+	u8 status;
+	int err;
+
+	bt_dev_dbg(hdev, "sock %p", sk);
+
+	status = mgmt_le_support(hdev);
+	if (status)
+		return mgmt_cmd_status(sk, hdev->id,
+				       MGMT_OP_ADD_PERIODIC_ADV_PARAMS, status);
+
+	if (!ext_adv_capable(hdev) || !per_adv_capable(hdev) ||
+	    (cp->num_subevents && !pawr_adv_capable(hdev)))
+		return mgmt_cmd_status(sk, hdev->id,
+				       MGMT_OP_ADD_PERIODIC_ADV_PARAMS,
+				       MGMT_STATUS_NOT_SUPPORTED);
+
+	/* As for Add Extended Advertising Parameters, the command may be
+	 * longer than what is known here, so that parameters can be added to
+	 * it. What follows has to be 0: a parameter which is not known here
+	 * is refused unless it has the value which leaves all as it is.
+	 */
+	if (!per_adv_params_valid(cp) ||
+	    memchr_inv(data + sizeof(*cp), 0, data_len - sizeof(*cp)))
+		return mgmt_cmd_status(sk, hdev->id,
+				       MGMT_OP_ADD_PERIODIC_ADV_PARAMS,
+				       MGMT_STATUS_INVALID_PARAMS);
+
+	hci_dev_lock(hdev);
+
+	if (!hdev_is_powered(hdev)) {
+		err = mgmt_cmd_status(sk, hdev->id,
+				      MGMT_OP_ADD_PERIODIC_ADV_PARAMS,
+				      MGMT_STATUS_REJECTED);
+		goto unlock;
+	}
+
+	if (adv_busy(hdev)) {
+		err = mgmt_cmd_status(sk, hdev->id,
+				      MGMT_OP_ADD_PERIODIC_ADV_PARAMS,
+				      MGMT_STATUS_BUSY);
+		goto unlock;
+	}
+
+	/* Not while another command for the instance is pending, in either
+	 * order: a command which adds the instance or sets it up, queued
+	 * before this one, is refused here, and one which follows is refused
+	 * by the mark. Other commands queued before this one may still change
+	 * the instance: the check is done again, and the instance made
+	 * periodic, when the turn of this one has come.
+	 */
+	adv = hci_find_adv_instance(hdev, cp->instance);
+	err = per_adv_params_allowed(hdev, adv);
+	if (!err && (adv->per_adv_cmd || adv_cmd_pending(hdev, adv)))
+		err = -EBUSY;
+
+	/* Set Advertising which is being switched on takes the set with
+	 * handle 0x00 when its turn has come. One which follows this command
+	 * is refused.
+	 */
+	if (!err && !adv->handle && pending_find(MGMT_OP_SET_ADVERTISING, hdev))
+		err = -EBUSY;
+
+	/* Not while the controller has a BIG, or one is being set up: its
+	 * periodic advertising is that of the BIG then. A BIG which follows
+	 * this command is refused, see hci_bind_bis().
+	 */
+	if (!err && adv_has_big(hdev))
+		err = -EBUSY;
+	if (err) {
+		err = mgmt_cmd_status(sk, hdev->id,
+				      MGMT_OP_ADD_PERIODIC_ADV_PARAMS,
+				      mgmt_status(err));
+		goto unlock;
+	}
+
+	cmd = mgmt_pending_new(sk, MGMT_OP_ADD_PERIODIC_ADV_PARAMS, hdev, data,
+			       sizeof(*cp));
+	if (!cmd) {
+		err = -ENOMEM;
+		goto unlock;
+	}
+
+	err = hci_cmd_sync_queue(hdev, add_periodic_adv_params_sync, cmd,
+				 add_periodic_adv_params_complete);
+	if (err < 0)
+		mgmt_pending_free(cmd);
+	else
+		adv->per_adv_cmd = cmd;
 
 unlock:
 	hci_dev_unlock(hdev);
@@ -10056,6 +10552,8 @@ static const struct hci_mgmt_handler mgmt_handlers[] = {
 	{ mesh_send_cancel,        MGMT_MESH_SEND_CANCEL_SIZE },
 	{ mgmt_hci_cmd_sync,       MGMT_HCI_CMD_SYNC_SIZE, HCI_MGMT_VAR_LEN },
 	{ load_conn_subrate,       MGMT_LOAD_CONN_SUBRATE_SIZE,
+						HCI_MGMT_VAR_LEN },
+	{ add_periodic_adv_params, MGMT_ADD_PERIODIC_ADV_PARAMS_SIZE,
 						HCI_MGMT_VAR_LEN },
 };
 
