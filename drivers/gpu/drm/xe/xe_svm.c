@@ -169,7 +169,7 @@ xe_svm_range_notifier_event_begin(struct xe_vm *vm, struct drm_gpusvm_range *r,
 	range_debug(range, "NOTIFIER");
 
 	/* Skip if already unmapped or if no binding exist */
-	if (range->base.flags.unmapped || !range->tile_present)
+	if ((range->base.flags & DRM_GPUSVM_RANGE_FLAGS_UNMAPPED) || !range->tile_present)
 		return 0;
 
 	range_debug(range, "NOTIFIER - EXECUTE");
@@ -1188,12 +1188,9 @@ bool xe_svm_range_needs_migrate_to_vram(struct xe_svm_range *range, struct xe_vm
 {
 	struct xe_vm *vm = range_to_vm(&range->base);
 	u64 range_size = xe_svm_range_size(range);
-	struct drm_gpusvm_range_flags flags = {
-		/* READ_ONCE pairs with WRITE_ONCE in drm_gpusvm_range_set_unmapped() */
-		.__flags = READ_ONCE(range->base.flags.__flags),
-	};
+	u16 range_flags = READ_ONCE(range->base.flags);
 
-	if (!flags.migrate_devmem || !dpagemap)
+	if (!(range_flags & DRM_GPUSVM_RANGE_FLAGS_MIGRATE_DEVMEM) || !dpagemap)
 		return false;
 
 	xe_assert(vm->xe, IS_DGFX(vm->xe));
@@ -1277,12 +1274,12 @@ static int __xe_svm_handle_pagefault(struct xe_vm *vm, struct xe_vma *vma,
 	struct xe_validation_ctx vctx;
 	struct drm_exec exec;
 	struct xe_svm_range *range = NULL;
-	struct drm_gpusvm_range_flags range_flags;
 	struct dma_fence *fence;
 	struct drm_pagemap *dpagemap;
 	struct xe_tile *tile = gt_to_tile(gt);
 	int migrate_try_count = ctx.devmem_only ? 3 : 1;
 	ktime_t start = xe_gt_stats_ktime_get(), bind_start, get_pages_start;
+	u16 range_flags;
 	int err = 0;
 
 	lockdep_assert_held(&vm->lock);
@@ -1322,8 +1319,9 @@ retry:
 		goto retry;
 
 	/* READ_ONCE pairs with WRITE_ONCE in drm_gpusvm_range_set_unmapped() */
-	range_flags.__flags = READ_ONCE(range->base.flags.__flags);
-	if (ctx.devmem_only && !range_flags.migrate_devmem) {
+	range_flags = READ_ONCE(range->base.flags);
+	if (ctx.devmem_only &&
+	    !(range_flags & DRM_GPUSVM_RANGE_FLAGS_MIGRATE_DEVMEM)) {
 		err = -EACCES;
 		goto err_out;
 	}
@@ -1793,13 +1791,12 @@ int xe_svm_alloc_vram(struct xe_svm_range *range, const struct drm_gpusvm_ctx *c
 	struct xe_device *xe = vm->xe;
 	int err, retries = 1;
 	bool write_locked = false;
-	struct drm_gpusvm_range_flags flags = {
-		/* READ_ONCE pairs with WRITE_ONCE in drm_gpusvm_range_set_unmapped() */
-		.__flags = READ_ONCE(range->base.flags.__flags),
-	};
+	/* READ_ONCE pairs with WRITE_ONCE in drm_gpusvm_range_set_unmapped() */
+	u16 range_flags = READ_ONCE(range->base.flags);
 
 	lockdep_assert_held(&range->lock);
-	xe_assert(range_to_vm(&range->base)->xe, flags.migrate_devmem);
+	xe_assert(range_to_vm(&range->base)->xe,
+		  range_flags & DRM_GPUSVM_RANGE_FLAGS_MIGRATE_DEVMEM);
 	range_debug(range, "ALLOCATE VRAM");
 
 	migration_state = drm_gpusvm_scan_mm(&range->base,
