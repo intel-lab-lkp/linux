@@ -190,6 +190,14 @@ static int apple_pmgr_reset_xlate(struct reset_controller_dev *rcdev,
 	return 0;
 }
 
+static void apple_pmgr_ps_remove_domain(void *data)
+{
+	struct apple_pmgr_ps *ps = data;
+
+	of_genpd_del_provider(ps->dev->of_node);
+	pm_genpd_remove(&ps->genpd);
+}
+
 static int apple_pmgr_ps_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -258,8 +266,13 @@ static int apple_pmgr_ps_probe(struct platform_device *pdev)
 	ret = of_genpd_add_provider_simple(node, &ps->genpd);
 	if (ret < 0) {
 		dev_err(dev, "of_genpd_add_provider_simple failed\n");
+		pm_genpd_remove(&ps->genpd);
 		return ret;
 	}
+
+	ret = devm_add_action_or_reset(dev, apple_pmgr_ps_remove_domain, ps);
+	if (ret)
+		return ret;
 
 	of_for_each_phandle(&it, ret, node, "power-domains", "#power-domain-cells", -1) {
 		struct of_phandle_args parent, child;
@@ -272,12 +285,12 @@ static int apple_pmgr_ps_probe(struct platform_device *pdev)
 
 		if (ret == -EPROBE_DEFER) {
 			of_node_put(parent.np);
-			goto err_remove;
+			return ret;
 		} else if (ret < 0) {
 			dev_err(dev, "failed to add to parent domain: %d (%s -> %s)\n",
 				ret, it.node->name, node->name);
 			of_node_put(parent.np);
-			goto err_remove;
+			return ret;
 		}
 	}
 
@@ -294,15 +307,7 @@ static int apple_pmgr_ps_probe(struct platform_device *pdev)
 	ps->rcdev.of_reset_n_cells = 0;
 	ps->rcdev.of_xlate = apple_pmgr_reset_xlate;
 
-	ret = devm_reset_controller_register(dev, &ps->rcdev);
-	if (ret < 0)
-		goto err_remove;
-
-	return 0;
-err_remove:
-	of_genpd_del_provider(node);
-	pm_genpd_remove(&ps->genpd);
-	return ret;
+	return devm_reset_controller_register(dev, &ps->rcdev);
 }
 
 static const struct of_device_id apple_pmgr_ps_of_match[] = {
