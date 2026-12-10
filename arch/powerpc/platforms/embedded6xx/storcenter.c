@@ -50,6 +50,11 @@ static int __init storcenter_add_bridge(struct device_node *dev)
 		return -ENOMEM;
 
 	bus_range = of_get_property(dev, "bus-range", &len);
+	if (bus_range && len < 2 * sizeof(*bus_range)) {
+		pr_warn("%pOF: truncated bus-range, using default\n", dev);
+		bus_range = NULL;
+	}
+
 	hose->first_busno = bus_range ? bus_range[0] : 0;
 	hose->last_busno = bus_range ? bus_range[1] : 0xff;
 
