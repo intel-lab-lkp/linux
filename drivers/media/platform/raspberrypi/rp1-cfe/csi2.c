@@ -304,9 +304,9 @@ void csi2_set_compression(struct csi2_device *csi2, unsigned int channel,
 {
 	u32 compression = 0;
 
-	set_field(&compression, CSI2_CH_COMP_CTRL_OFFSET_MASK, offset);
-	set_field(&compression, CSI2_CH_COMP_CTRL_SHIFT_MASK, shift);
-	set_field(&compression, CSI2_CH_COMP_CTRL_MODE_MASK, mode);
+	set_field(&compression, offset, CSI2_CH_COMP_CTRL_OFFSET_MASK);
+	set_field(&compression, shift, CSI2_CH_COMP_CTRL_SHIFT_MASK);
+	set_field(&compression, mode, CSI2_CH_COMP_CTRL_MODE_MASK);
 	csi2_reg_write(csi2, CSI2_CH_COMP_CTRL(channel), compression);
 }
 
