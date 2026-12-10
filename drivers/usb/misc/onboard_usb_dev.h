@@ -142,6 +142,13 @@ static const struct onboard_dev_pdata usb_a_conn_data = {
 	.supply_names = { "vbus" },
 };
 
+static const struct onboard_dev_pdata jmicron_jms581_data = {
+	.reset_us = 10000,
+	.num_supplies = 1,
+	.supply_names = { "vdd" },
+	.is_hub = false,
+};
+
 static const struct onboard_dev_pdata vialab_vl817_data = {
 	.reset_us = 10,
 	.num_supplies = 1,
@@ -208,6 +215,7 @@ static const struct of_device_id onboard_dev_match[] = {
 	{ .compatible = "usbbda,5411", .data = &realtek_rts5411_data, },
 	{ .compatible = "usbbda,414", .data = &realtek_rts5411_data, },
 	{ .compatible = "usbbda,5414", .data = &realtek_rts5411_data, },
+	{ .compatible = "usb152d,581", .data = &jmicron_jms581_data, },
 	{ .compatible = "usb1a40,0101", .data = &vialab_vl817_data, },
 	{ .compatible = "usb1a86,8091", .data = &wch_ch334_data, },
 	{ .compatible = "usb1da0,5511", .data = &parade_ps5511_data, },
