@@ -11,6 +11,7 @@
 #include <linux/mount.h>
 #include <linux/memfd.h>
 #include <linux/bitops.h>
+#include <linux/mutex.h>
 #include <linux/printk.h>
 #include <linux/pagemap.h>
 #include <linux/syscalls.h>
@@ -52,6 +53,8 @@ bool secretmem_active(void)
 struct secretmem_inode_state {
 	struct user_struct	*user;
 	atomic_long_t		nr_pages_accounted;
+	/* Serialises allocation, charging and insertion in secretmem_fault(). */
+	struct mutex		alloc_lock;
 };
 
 static bool __secretmem_account_pages(struct user_struct *user,
@@ -127,14 +130,41 @@ static vm_fault_t secretmem_fault(struct vm_fault *vmf)
 retry:
 	folio = filemap_lock_folio(mapping, offset);
 	if (IS_ERR(folio)) {
+		/*
+		 * Serialise allocation, charging and insertion against other
+		 * faults on this inode.  The page cache only serialises the
+		 * insertion itself, so without this a fault that looks up the
+		 * cache while another fault sits between charging the
+		 * allowance and adding its folio finds nothing, charges a
+		 * folio of its own, fails and reports SIGBUS, even though both
+		 * faults only ever need a single page of allowance.
+		 *
+		 * Faults that find a folio already in the page cache never
+		 * take this lock, so re-faulting an existing offset stays
+		 * parallel.
+		 */
+		mutex_lock(&state->alloc_lock);
+
+		/*
+		 * Another fault may have inserted a folio while we waited,
+		 * in which case it charged the allowance already.
+		 */
+		folio = filemap_lock_folio(mapping, offset);
+		if (!IS_ERR(folio)) {
+			mutex_unlock(&state->alloc_lock);
+			goto mapped;
+		}
+
 		folio = folio_alloc(gfp | __GFP_ZERO, 0);
 		if (!folio) {
+			mutex_unlock(&state->alloc_lock);
 			ret = VM_FAULT_OOM;
 			goto out;
 		}
 
 		if (!secretmem_account_folio(state, folio)) {
 			folio_put(folio);
+			mutex_unlock(&state->alloc_lock);
 			ret = VM_FAULT_SIGBUS;
 			goto out;
 		}
@@ -143,6 +173,7 @@ retry:
 		if (err) {
 			secretmem_unaccount_folio(state, folio);
 			folio_put(folio);
+			mutex_unlock(&state->alloc_lock);
 			ret = vmf_error(err);
 			goto out;
 		}
@@ -158,6 +189,7 @@ retry:
 			 */
 			set_direct_map_default_noflush(folio_page(folio, 0), 1);
 			folio_put(folio);
+			mutex_unlock(&state->alloc_lock);
 			if (err == -EEXIST)
 				goto retry;
 
@@ -167,8 +199,10 @@ retry:
 
 		addr = (unsigned long)folio_address(folio);
 		flush_tlb_kernel_range(addr, addr + PAGE_SIZE);
+		mutex_unlock(&state->alloc_lock);
 	}
 
+mapped:
 	vmf->page = folio_file_page(folio, vmf->pgoff);
 	ret = VM_FAULT_LOCKED;
 
@@ -273,6 +307,7 @@ static int secretmem_init_inode_priv(struct inode *inode)
 		return -ENOMEM;
 
 	state->user = get_uid(current_user());
+	mutex_init(&state->alloc_lock);
 	inode->i_private = state;
 	return 0;
 }
