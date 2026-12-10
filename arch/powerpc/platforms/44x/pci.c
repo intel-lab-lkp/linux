@@ -322,6 +322,7 @@ static void __init ppc4xx_probe_pci_bridge(struct device_node *np)
 	void __iomem *reg = NULL;
 	const int *bus_range;
 	int primary = 0;
+	int len;
 
 	/* Check if device is enabled */
 	if (!of_device_is_available(np)) {
@@ -347,7 +348,11 @@ static void __init ppc4xx_probe_pci_bridge(struct device_node *np)
 		primary = 1;
 
 	/* Get bus range if any */
-	bus_range = of_get_property(np, "bus-range", NULL);
+	bus_range = of_get_property(np, "bus-range", &len);
+	if (bus_range && len < 2 * sizeof(*bus_range)) {
+		pr_warn("%pOF: truncated bus-range, using default\n", np);
+		bus_range = NULL;
+	}
 
 	/* Map registers */
 	reg = ioremap(rsrc_reg.start, resource_size(&rsrc_reg));
