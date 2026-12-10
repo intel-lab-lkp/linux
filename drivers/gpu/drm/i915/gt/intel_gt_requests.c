@@ -256,6 +256,9 @@ void intel_gt_watchdog_work(struct work_struct *work)
 			const char __rcu *timeline;
 			const char __rcu *driver;
 
+			if (i915_request_watchdog_extend(rq))
+				continue;
+
 			rcu_read_lock();
 			driver = dma_fence_driver_name(f);
 			timeline = dma_fence_timeline_name(f);

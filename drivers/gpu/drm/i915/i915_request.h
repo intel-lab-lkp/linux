@@ -433,6 +433,7 @@ void __i915_request_unsubmit(struct i915_request *request);
 void i915_request_unsubmit(struct i915_request *request);
 
 void i915_request_cancel(struct i915_request *rq, int error);
+bool i915_request_watchdog_extend(struct i915_request *rq);
 
 long i915_request_wait_timeout(struct i915_request *rq,
 			       unsigned int flags,

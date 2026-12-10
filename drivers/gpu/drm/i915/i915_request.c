@@ -40,6 +40,8 @@
 #include "gt/intel_engine_heartbeat.h"
 #include "gt/intel_engine_regs.h"
 #include "gt/intel_gpu_commands.h"
+#include "gt/intel_gt_clock_utils.h"
+#include "gt/intel_gt_pm.h"
 #include "gt/intel_reset.h"
 #include "gt/intel_ring.h"
 #include "gt/intel_rps.h"
@@ -313,6 +315,54 @@ static void __rq_arm_watchdog(struct i915_request *rq)
 					   NSEC_PER_USEC),
 			       NSEC_PER_MSEC,
 			       HRTIMER_MODE_REL);
+}
+
+static bool watchdog_running_ns(struct i915_request *rq, u64 *running)
+{
+	struct intel_engine_cs *engine = rq->engine;
+	intel_wakeref_t wf;
+	u32 start, now;
+
+	wf = intel_gt_pm_get_if_awake(engine->gt);
+	if (!wf)
+		return false;
+
+	start = READ_ONCE(rq->hwsp_seqno)[1];
+	now = intel_uncore_read(engine->uncore, RING_TIMESTAMP(engine->mmio_base));
+	intel_gt_pm_put_async(engine->gt, wf);
+
+	*running = intel_gt_clock_interval_to_ns(engine->gt, now - start);
+	return true;
+}
+
+/*
+ * Don't count the time a request spent queued behind others, only the time
+ * since it started. It stays bounded, since the requests ahead of it are.
+ */
+bool i915_request_watchdog_extend(struct i915_request *rq)
+{
+	u64 timeout = rq->context->watchdog.timeout_us * NSEC_PER_USEC;
+	u64 running = 0;
+
+	if (GRAPHICS_VER(rq->i915) < 11 ||
+	    intel_engine_is_virtual(rq->engine) ||
+	    !i915_request_has_initial_breadcrumb(rq))
+		return false;
+
+	if (i915_request_started(rq)) {
+		/* The 32b timestamp must not wrap within the timeout */
+		if (timeout > intel_gt_clock_interval_to_ns(rq->engine->gt, S32_MAX))
+			return false;
+
+		if (!watchdog_running_ns(rq, &running) || running >= timeout)
+			return false;
+	}
+
+	hrtimer_start_range_ns(&rq->watchdog.timer,
+			       ns_to_ktime(timeout - running),
+			       NSEC_PER_MSEC,
+			       HRTIMER_MODE_REL);
+	return true;
 }
 
 static void __rq_cancel_watchdog(struct i915_request *rq)
