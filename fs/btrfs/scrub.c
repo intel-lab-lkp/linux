@@ -447,15 +447,29 @@ static void scrub_pause_off(struct btrfs_fs_info *fs_info)
 	wake_up(&fs_info->scrub_pause_wait);
 }
 
-static int scrub_blocked_if_needed(struct scrub_ctx *sctx)
+/*
+ * Pause for as long as a commit wants the scrub paused, and at least until
+ * @deadline if it is not 0.  Scrub cancel interrupts the wait for @deadline.
+ */
+static int scrub_pause_sleep(struct scrub_ctx *sctx, ktime_t deadline)
 {
+	struct btrfs_fs_info *fs_info = sctx->fs_info;
 	int ret;
 
 	ret = flush_scrub_stripes(sctx);
 	if (ret < 0)
 		return ret;
 	scrub_pause_on(sctx);
-	scrub_pause_off(sctx->fs_info);
+	if (deadline) {
+		const ktime_t timeout = ktime_sub(deadline, ktime_get());
+
+		if (timeout > 0)
+			wait_event_interruptible_hrtimeout(fs_info->scrub_pause_wait,
+					atomic_read(&fs_info->scrub_cancel_req) ||
+					atomic_read(&sctx->cancel_req),
+					timeout);
+	}
+	scrub_pause_off(fs_info);
 	return 0;
 }
 
@@ -1406,18 +1420,18 @@ static void scrub_write_sectors(struct scrub_ctx *sctx, struct scrub_stripe *str
  * Throttling of IO submission, bandwidth-limit based, the timeslice is 1
  * second.  Limit can be set via /sys/fs/UUID/devinfo/devid/scrub_speed_max.
  */
-static void scrub_throttle_dev_io(struct scrub_ctx *sctx, struct btrfs_device *device,
-				  unsigned int bio_size)
+static int scrub_throttle_dev_io(struct scrub_ctx *sctx, struct btrfs_device *device,
+				 unsigned int bio_size)
 {
 	const int time_slice = 1000;
-	s64 delta;
 	ktime_t now;
 	u32 div;
 	u64 bwlimit;
+	int ret;
 
 	bwlimit = READ_ONCE(device->scrub_speed_max);
 	if (bwlimit == 0)
-		return;
+		return 0;
 
 	/*
 	 * Slice is divided into intervals when the IO is submitted, adjust by
@@ -1437,24 +1451,17 @@ static void scrub_throttle_dev_io(struct scrub_ctx *sctx, struct btrfs_device *d
 		/* If current bio is within the limit, send it */
 		sctx->throttle_sent += bio_size;
 		if (sctx->throttle_sent <= div_u64(bwlimit, div))
-			return;
+			return 0;
 
 		/* We're over the limit, sleep until the rest of the slice */
-		delta = ktime_ms_delta(sctx->throttle_deadline, now);
-	} else {
-		/* New request after deadline, start new epoch */
-		delta = 0;
-	}
-
-	if (delta) {
-		long timeout;
-
-		timeout = div_u64(delta * HZ, 1000);
-		schedule_timeout_interruptible(timeout);
+		ret = scrub_pause_sleep(sctx, sctx->throttle_deadline);
+		if (ret < 0)
+			return ret;
 	}
 
 	/* Next call will start the deadline period */
 	sctx->throttle_deadline = 0;
+	return 0;
 }
 
 /*
@@ -1983,9 +1990,6 @@ static void submit_initial_group_read(struct scrub_ctx *sctx,
 	ASSERT(first_slot < SCRUB_TOTAL_STRIPES);
 	ASSERT(first_slot + nr_stripes <= SCRUB_TOTAL_STRIPES);
 
-	scrub_throttle_dev_io(sctx, sctx->stripes[0].dev,
-			      btrfs_stripe_nr_to_offset(nr_stripes,
-						sctx->stripes[0].stripe_len));
 	blk_start_plug(&plug);
 	for (int i = 0; i < nr_stripes; i++) {
 		struct scrub_stripe *stripe = &sctx->stripes[first_slot + i];
@@ -2103,6 +2107,11 @@ static int queue_scrub_stripe(struct scrub_ctx *sctx, struct btrfs_block_group *
 		const int first_slot = sctx->cur_stripe - SCRUB_STRIPES_PER_GROUP;
 
 		submit_initial_group_read(sctx, first_slot, SCRUB_STRIPES_PER_GROUP);
+		ret = scrub_throttle_dev_io(sctx, dev,
+				btrfs_stripe_nr_to_offset(SCRUB_STRIPES_PER_GROUP,
+							  stripe->stripe_len));
+		if (ret < 0)
+			return ret;
 	}
 
 	/* Last slot used, flush them all. */
@@ -2223,7 +2232,7 @@ static int scrub_raid56_parity_stripe(struct scrub_ctx *sctx,
 		return ret;
 
 	if (atomic_read(&fs_info->scrub_pause_req)) {
-		ret = scrub_blocked_if_needed(sctx);
+		ret = scrub_pause_sleep(sctx, 0);
 		if (ret < 0)
 			return ret;
 	}
@@ -2372,7 +2381,7 @@ static int scrub_simple_mirror(struct scrub_ctx *sctx,
 			break;
 
 		if (atomic_read(&fs_info->scrub_pause_req)) {
-			ret = scrub_blocked_if_needed(sctx);
+			ret = scrub_pause_sleep(sctx, 0);
 			if (ret < 0)
 				break;
 		}
@@ -2517,7 +2526,7 @@ static noinline_for_stack int scrub_stripe(struct scrub_ctx *sctx,
 	/* Extent_path should be released by now. */
 	ASSERT(sctx->extent_path.nodes[0] == NULL);
 
-	ret = scrub_blocked_if_needed(sctx);
+	ret = scrub_pause_sleep(sctx, 0);
 	if (ret < 0)
 		return ret;
 
@@ -3353,6 +3362,7 @@ int btrfs_scrub_cancel(struct btrfs_fs_info *fs_info)
 	}
 
 	atomic_inc(&fs_info->scrub_cancel_req);
+	wake_up(&fs_info->scrub_pause_wait);
 	while (atomic_read(&fs_info->scrubs_running)) {
 		mutex_unlock(&fs_info->scrub_lock);
 		wait_event(fs_info->scrub_pause_wait,
@@ -3377,6 +3387,7 @@ int btrfs_scrub_cancel_dev(struct btrfs_device *dev)
 		return -ENOTCONN;
 	}
 	atomic_inc(&sctx->cancel_req);
+	wake_up(&fs_info->scrub_pause_wait);
 	while (dev->scrub_ctx) {
 		mutex_unlock(&fs_info->scrub_lock);
 		wait_event(fs_info->scrub_pause_wait,
