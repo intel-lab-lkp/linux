@@ -31,7 +31,26 @@ static unsigned int dw8250_get_divisor(struct uart_port *p, unsigned int baud,
 
 	quot = p->uartclk / base_baud;
 	rem = p->uartclk % base_baud;
+
+	/*
+	 * Rounding can produce 2^dlf_size, e.g. 64 for a 6-bit DLF.
+	 * Only the low dlf_size bits are stored, so this would become zero.
+	 * Carry the extra bit into the integer divisor instead.
+	 */
 	*frac = DIV_ROUND_CLOSEST(rem << d->dlf_size, base_baud);
+	if (*frac == BIT(d->dlf_size)) {
+		*frac = 0;
+		quot++;
+	}
+
+	/*
+	 * DLL/DLH hold 16 bits, so a divisor of 0x10000 would become zero.
+	 * Clamp both parts to the largest supported divisor.
+	 */
+	if (quot > UART_DIV_MAX) {
+		quot = UART_DIV_MAX;
+		*frac = BIT(d->dlf_size) - 1;
+	}
 
 	return quot;
 }
