@@ -5954,8 +5954,10 @@ int apply_workqueue_attrs(struct workqueue_struct *wq,
  * may execute on any CPU. This is similar to how per-cpu workqueues behave on
  * CPU_DOWN. If a workqueue user wants strict affinity, it's the user's
  * responsibility to flush the work item from CPU_DOWN_PREPARE.
+ *
+ * Return: %true if the pwq of @cpu did not need an update.
  */
-static void unbound_wq_update_pwq(struct workqueue_struct *wq, int cpu)
+static bool unbound_wq_update_pwq(struct workqueue_struct *wq, int cpu)
 {
 	struct pool_workqueue *old_pwq = NULL, *pwq;
 	struct workqueue_attrs *target_attrs;
@@ -5963,7 +5965,7 @@ static void unbound_wq_update_pwq(struct workqueue_struct *wq, int cpu)
 	lockdep_assert_held(&wq_pool_mutex);
 
 	if (!(wq->flags & WQ_UNBOUND) || wq->attrs->ordered)
-		return;
+		return true;
 
 	/*
 	 * We don't wanna alloc/free wq_attrs for each wq for each CPU.
@@ -5978,7 +5980,7 @@ static void unbound_wq_update_pwq(struct workqueue_struct *wq, int cpu)
 	/* nothing to do if the target cpumask matches the current pwq */
 	wq_calc_pod_cpumask(target_attrs, cpu);
 	if (wqattrs_equal(target_attrs, installed_pwq(wq, cpu)->pool->attrs))
-		return;
+		return true;
 
 	/* create a new pwq */
 	pwq = alloc_unbound_pwq(wq, target_attrs);
@@ -6003,6 +6005,7 @@ use_dfl_pwq:
 out_unlock:
 	mutex_unlock(&wq->mutex);
 	put_pwq_unlocked(old_pwq);
+	return false;
 }
 
 static int alloc_and_link_pwqs(struct workqueue_struct *wq)
@@ -7239,6 +7242,26 @@ static void restore_unbound_workers_cpumask(struct worker_pool *pool, int cpu)
 		WARN_ON_ONCE(set_cpus_allowed_ptr(worker->task, &cpumask) < 0);
 }
 
+/*
+ * Update the pwqs of the CPUs in @cpu's pod. Every CPU of a pod has the same
+ * target, and wq_pool_mutex keeps it stable across the loop, so a slot whose
+ * pool already matched it for another CPU of the pod is current. Unbound pool
+ * attrs do not change after the pool is created.
+ */
+static void unbound_wq_update_pod(struct workqueue_struct *wq, int cpu)
+{
+	const struct wq_pod_type *pt = wqattrs_pod_type(wq->attrs);
+	struct worker_pool *match = NULL;
+	int tcpu;
+
+	for_each_cpu(tcpu, pt->pod_cpus[pt->cpu_pod[cpu]]) {
+		struct worker_pool *pool = installed_pwq(wq, tcpu)->pool;
+
+		if (pool != match && unbound_wq_update_pwq(wq, tcpu))
+			match = pool;
+	}
+}
+
 int workqueue_prepare_cpu(unsigned int cpu)
 {
 	struct worker_pool *pool;
@@ -7280,14 +7303,8 @@ int workqueue_online_cpu(unsigned int cpu)
 
 	/* update pod affinity of unbound workqueues */
 	list_for_each_entry(wq, &workqueues, list) {
-		struct workqueue_attrs *attrs = wq->attrs;
-
 		if (wq->flags & WQ_UNBOUND) {
-			const struct wq_pod_type *pt = wqattrs_pod_type(attrs);
-			int tcpu;
-
-			for_each_cpu(tcpu, pt->pod_cpus[pt->cpu_pod[cpu]])
-				unbound_wq_update_pwq(wq, tcpu);
+			unbound_wq_update_pod(wq, cpu);
 
 			mutex_lock(&wq->mutex);
 			wq_update_node_max_active(wq, -1);
@@ -7316,14 +7333,8 @@ int workqueue_offline_cpu(unsigned int cpu)
 	cpumask_clear_cpu(cpu, wq_online_cpumask);
 
 	list_for_each_entry(wq, &workqueues, list) {
-		struct workqueue_attrs *attrs = wq->attrs;
-
 		if (wq->flags & WQ_UNBOUND) {
-			const struct wq_pod_type *pt = wqattrs_pod_type(attrs);
-			int tcpu;
-
-			for_each_cpu(tcpu, pt->pod_cpus[pt->cpu_pod[cpu]])
-				unbound_wq_update_pwq(wq, tcpu);
+			unbound_wq_update_pod(wq, cpu);
 
 			mutex_lock(&wq->mutex);
 			wq_update_node_max_active(wq, cpu);
