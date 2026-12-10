@@ -198,6 +198,19 @@ static void pm8001_free(struct pm8001_hba_info *pm8001_ha)
 	}
 	PM8001_CHIP_DISP->chip_iounmap(pm8001_ha);
 	flush_workqueue(pm8001_wq);
+	if (pm8001_ha->ccb_info) {
+		size_t prd_size = sizeof(struct pm8001_prd) * PM8001_MAX_DMA_SG;
+
+		for (i = 0; i < pm8001_ha->ccb_count; i++) {
+			struct pm8001_ccb_info *ccb = &pm8001_ha->ccb_info[i];
+
+			if (ccb->buf_prd)
+				dma_free_coherent(&pm8001_ha->pdev->dev, prd_size,
+						  ccb->buf_prd, ccb->ccb_dma_handle);
+		}
+		kfree(pm8001_ha->ccb_info);
+	}
+	kfree(pm8001_ha->devices);
 	bitmap_free(pm8001_ha->rsvd_tags);
 	kfree(pm8001_ha);
 }
@@ -1178,7 +1191,7 @@ static int pm8001_pci_probe(struct pci_dev *pdev,
 
 	rc = pm8001_init_ccb_tag(pm8001_ha);
 	if (rc)
-		goto err_out_enable;
+		goto err_out_ha_free;
 
 
 	PM8001_CHIP_DISP->chip_post_init(pm8001_ha);
@@ -1228,7 +1241,13 @@ static int pm8001_pci_probe(struct pci_dev *pdev,
 err_out_shost:
 	scsi_remove_host(pm8001_ha->shost);
 err_out_ha_free:
+	PM8001_CHIP_DISP->interrupt_disable(pm8001_ha, 0xFF);
+	PM8001_CHIP_DISP->chip_soft_rst(pm8001_ha);
+	pm8001_free_irq(pm8001_ha);
+	pm8001_kill_tasklet(pm8001_ha);
 	pm8001_free(pm8001_ha);
+	kfree(sha->sas_phy);
+	kfree(sha->sas_port);
 err_out_free:
 	kfree(sha);
 err_out_free_host:
@@ -1268,7 +1287,7 @@ static int pm8001_init_ccb_tag(struct pm8001_hba_info *pm8001_ha)
 	if (!pm8001_ha->ccb_info) {
 		pm8001_dbg(pm8001_ha, FAIL,
 			   "Unable to allocate memory for ccb\n");
-		goto err_out_noccb;
+		goto err_out;
 	}
 	for (i = 0; i < ccb_count; i++) {
 		pm8001_ha->ccb_info[i].buf_prd = dma_alloc_coherent(dev,
@@ -1287,8 +1306,6 @@ static int pm8001_init_ccb_tag(struct pm8001_hba_info *pm8001_ha)
 
 	return 0;
 
-err_out_noccb:
-	kfree(pm8001_ha->devices);
 err_out:
 	return -ENOMEM;
 }
@@ -1297,7 +1314,6 @@ static void pm8001_pci_remove(struct pci_dev *pdev)
 {
 	struct sas_ha_struct *sha = pci_get_drvdata(pdev);
 	struct pm8001_hba_info *pm8001_ha = sha->lldd_ha;
-	int i;
 
 	sas_unregister_ha(sha);
 	sas_remove_host(pm8001_ha->shost);
@@ -1308,15 +1324,6 @@ static void pm8001_pci_remove(struct pci_dev *pdev)
 	pm8001_free_irq(pm8001_ha);
 	pm8001_kill_tasklet(pm8001_ha);
 	scsi_host_put(pm8001_ha->shost);
-
-	for (i = 0; i < pm8001_ha->ccb_count; i++) {
-		dma_free_coherent(&pm8001_ha->pdev->dev,
-			sizeof(struct pm8001_prd) * PM8001_MAX_DMA_SG,
-			pm8001_ha->ccb_info[i].buf_prd,
-			pm8001_ha->ccb_info[i].ccb_dma_handle);
-	}
-	kfree(pm8001_ha->ccb_info);
-	kfree(pm8001_ha->devices);
 
 	pm8001_free(pm8001_ha);
 	kfree(sha->sas_phy);
