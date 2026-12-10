@@ -12,6 +12,7 @@
 #include <linux/bitmap.h>
 #include <linux/gfp.h>
 #include <linux/sbitmap.h>
+#include <linux/string.h>
 
 #include <kunit/test.h>
 
@@ -45,6 +46,7 @@ static void sbitmap_test_init(struct kunit *test)
 	KUNIT_EXPECT_FALSE(test, sbitmap_any_bit_set(&sb));
 	KUNIT_EXPECT_EQ(test, sbitmap_weight(&sb), 0U);
 	sbitmap_free(&sb);
+	KUNIT_EXPECT_FALSE(test, sb.alloc_hint);
 
 	/* An explicitly requested shift is honoured. */
 	ret = sbitmap_init_node(&sb, depth, 3, GFP_KERNEL, NUMA_NO_NODE,
@@ -66,6 +68,24 @@ static void sbitmap_test_init(struct kunit *test)
 	ret = sbitmap_init_node(&sb, depth, ilog2(BITS_PER_LONG) + 1,
 				GFP_KERNEL, NUMA_NO_NODE, false, true);
 	KUNIT_EXPECT_EQ(test, ret, -EINVAL);
+}
+
+/*
+ * A zero depth takes an early return in sbitmap_init_node().  Poison the
+ * struct first so that leftover pointers are caught: both map and
+ * alloc_hint must be cleared before the return makes a later free safe.
+ */
+static void sbitmap_test_init_zero_depth(struct kunit *test)
+{
+	struct sbitmap sb;
+
+	memset(&sb, 0x5a, sizeof(sb));
+	KUNIT_ASSERT_EQ(test, sbitmap_init_node(&sb, 0, -1, GFP_KERNEL,
+						NUMA_NO_NODE, false, true), 0);
+	KUNIT_ASSERT_NULL(test, sb.map);
+	/* alloc_hint is __percpu: test it as a boolean, as above. */
+	KUNIT_ASSERT_FALSE(test, sb.alloc_hint);
+	sbitmap_free(&sb);
 }
 
 static void sbitmap_test_calculate_shift(struct kunit *test)
@@ -285,8 +305,61 @@ static void sbitmap_test_iterate_set(struct kunit *test)
 	sbitmap_free(&sb);
 }
 
+static void sbitmap_test_free_clears_alloc_hint(struct kunit *test)
+{
+	struct sbitmap sb;
+
+	KUNIT_ASSERT_EQ(test, sbitmap_init_node(&sb, BITS_PER_LONG, -1,
+						GFP_KERNEL, NUMA_NO_NODE,
+						false, true), 0);
+	KUNIT_EXPECT_TRUE(test, sb.alloc_hint);
+	KUNIT_EXPECT_NOT_NULL(test, sb.map);
+
+	sbitmap_free(&sb);
+
+	/*
+	 * alloc_hint is a __percpu pointer, so test it as a boolean, as in
+	 * sbitmap_test_init().  Use ASSERT before freeing again so that a
+	 * failure stops the test instead of passing a stale pointer to
+	 * free_percpu() or kvfree().
+	 */
+	KUNIT_ASSERT_FALSE(test, sb.alloc_hint);
+	KUNIT_ASSERT_NULL(test, sb.map);
+	sbitmap_free(&sb);
+	KUNIT_EXPECT_FALSE(test, sb.alloc_hint);
+	KUNIT_EXPECT_NULL(test, sb.map);
+}
+
+static void sbitmap_test_queue_free_clears_ws(struct kunit *test)
+{
+	struct sbitmap_queue sbq;
+
+	KUNIT_ASSERT_EQ(test, sbitmap_queue_init_node(&sbq, BITS_PER_LONG, -1,
+						      false, GFP_KERNEL,
+						      NUMA_NO_NODE), 0);
+	KUNIT_EXPECT_NOT_NULL(test, sbq.ws);
+	KUNIT_EXPECT_TRUE(test, sbq.sb.alloc_hint);
+	KUNIT_EXPECT_NOT_NULL(test, sbq.sb.map);
+
+	sbitmap_queue_free(&sbq);
+
+	/*
+	 * sbitmap_queue_free() also calls sbitmap_free() on the embedded
+	 * sbitmap.  Assert before freeing again so no stale pointer reaches
+	 * kfree(), free_percpu() or kvfree().
+	 */
+	KUNIT_ASSERT_NULL(test, sbq.ws);
+	KUNIT_ASSERT_FALSE(test, sbq.sb.alloc_hint);
+	KUNIT_ASSERT_NULL(test, sbq.sb.map);
+	sbitmap_queue_free(&sbq);
+	KUNIT_EXPECT_NULL(test, sbq.ws);
+	KUNIT_EXPECT_FALSE(test, sbq.sb.alloc_hint);
+	KUNIT_EXPECT_NULL(test, sbq.sb.map);
+}
+
 static struct kunit_case sbitmap_test_cases[] = {
 	KUNIT_CASE(sbitmap_test_init),
+	KUNIT_CASE(sbitmap_test_init_zero_depth),
 	KUNIT_CASE(sbitmap_test_calculate_shift),
 	KUNIT_CASE(sbitmap_test_get_exhaust),
 	KUNIT_CASE(sbitmap_test_put_reuse),
@@ -294,6 +367,8 @@ static struct kunit_case sbitmap_test_cases[] = {
 	KUNIT_CASE(sbitmap_test_resize),
 	KUNIT_CASE(sbitmap_test_set_clear_bit),
 	KUNIT_CASE(sbitmap_test_iterate_set),
+	KUNIT_CASE(sbitmap_test_free_clears_alloc_hint),
+	KUNIT_CASE(sbitmap_test_queue_free_clears_ws),
 	{}
 };
 
