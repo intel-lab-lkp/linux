@@ -2009,6 +2009,7 @@ static void ucsi_unregister_port(struct ucsi_connector *con)
 
 	if (con->wq) {
 		mutex_lock(&con->lock);
+		WRITE_ONCE(con->unregistering, true);
 		ucsi_unregister_partner(con);
 		/*
 		 * queue delayed items immediately so they can execute
@@ -2327,7 +2328,8 @@ EXPORT_SYMBOL_GPL(ucsi_set_drvdata);
  * ucsi_con_mutex_lock - Acquire the connector mutex
  * @con: The connector interface to lock
  *
- * Returns true on success, false if the connector is disconnected
+ * Returns true on success, false if the connector is disconnected or
+ * being unregistered
  */
 bool ucsi_con_mutex_lock(struct ucsi_connector *con)
 {
@@ -2336,7 +2338,8 @@ bool ucsi_con_mutex_lock(struct ucsi_connector *con)
 
 	while (connected && !mutex_locked) {
 		mutex_locked = mutex_trylock(&con->lock) != 0;
-		connected = UCSI_CONSTAT(con, CONNECTED);
+		connected = UCSI_CONSTAT(con, CONNECTED) &&
+			    !READ_ONCE(con->unregistering);
 		if (connected && !mutex_locked)
 			msleep(20);
 	}
