@@ -101,6 +101,7 @@ extern int __key_move_lock(struct key *l_keyring, struct key *u_keyring,
 extern int __key_link_begin(struct key *keyring,
 			    const struct keyring_index_key *index_key,
 			    struct assoc_array_edit **_edit);
+extern int __key_link_check_restriction(struct key *keyring, struct key *key);
 extern int __key_link_check_live_key(struct key *keyring, struct key *key);
 extern void __key_link(struct key *keyring, struct key *key,
 		       struct assoc_array_edit **_edit);
