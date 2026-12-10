@@ -1871,9 +1871,11 @@ static int ucsi_register_port(struct ucsi *ucsi, struct ucsi_connector *con)
 	if (UCSI_CONCAP(con, OPMODE_DRP))
 		cap->data = TYPEC_PORT_DRD;
 	else if (UCSI_CONCAP(con, OPMODE_DFP))
-		cap->data = TYPEC_PORT_DFP;
+		cap->data = UCSI_CONCAP(con, SWAP_TO_UFP) ?
+			    TYPEC_PORT_DRD : TYPEC_PORT_DFP;
 	else if (UCSI_CONCAP(con, OPMODE_UFP))
-		cap->data = TYPEC_PORT_UFP;
+		cap->data = UCSI_CONCAP(con, SWAP_TO_DFP) ?
+			    TYPEC_PORT_DRD : TYPEC_PORT_UFP;
 
 	if (UCSI_CONCAP(con, PROVIDER) && UCSI_CONCAP(con, CONSUMER))
 		cap->type = TYPEC_PORT_DRP;
