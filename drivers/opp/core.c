@@ -1196,6 +1196,28 @@ static int _set_opp_level(struct device *dev, struct dev_pm_opp *opp)
 	return ret;
 }
 
+/*
+ * With a single PM domain, genpd makes the device its own required device
+ * (see genpd_set_required_opp_dev()), so the performance state of that domain
+ * is set from the required OPP. The device's own opp-level must not be written
+ * to the same domain as well: whichever is set last wins.
+ */
+static bool _opp_is_required_dev(struct device *dev,
+				 struct opp_table *opp_table)
+{
+	int i;
+
+	if (!opp_table->required_devs)
+		return false;
+
+	for (i = 0; i < opp_table->required_opp_count; i++) {
+		if (opp_table->required_devs[i] == dev)
+			return true;
+	}
+
+	return false;
+}
+
 /* This is only called for PM domain for now */
 static int _set_required_opps(struct device *dev, struct opp_table *opp_table,
 			      struct dev_pm_opp *opp, bool up)
@@ -1332,9 +1354,11 @@ static int _set_opp(struct device *dev, struct opp_table *opp_table,
 			return ret;
 		}
 
-		ret = _set_opp_level(dev, opp);
-		if (ret)
-			return ret;
+		if (!_opp_is_required_dev(dev, opp_table)) {
+			ret = _set_opp_level(dev, opp);
+			if (ret)
+				return ret;
+		}
 
 		ret = _set_opp_bw(opp_table, opp, dev);
 		if (ret) {
@@ -1379,9 +1403,11 @@ static int _set_opp(struct device *dev, struct opp_table *opp_table,
 			return ret;
 		}
 
-		ret = _set_opp_level(dev, opp);
-		if (ret)
-			return ret;
+		if (!_opp_is_required_dev(dev, opp_table)) {
+			ret = _set_opp_level(dev, opp);
+			if (ret)
+				return ret;
+		}
 
 		ret = _set_required_opps(dev, opp_table, opp, false);
 		if (ret) {
