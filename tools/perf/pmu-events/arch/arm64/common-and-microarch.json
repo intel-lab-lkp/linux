@@ -2058,6 +2058,16 @@
         "BriefDescription": "Level 2 data cache hit."
     },
     {
+        "EventCode": "0x8206",
+        "EventName": "L3D_CACHE_HIT",
+        "BriefDescription": "Level 3 data cache hit"
+    },
+    {
+        "EventCode": "0x8207",
+        "EventName": "LL_CACHE_HIT",
+        "BriefDescription": "Last level cache hit"
+    },
+    {
         "EventCode": "0x8208",
         "EventName": "L1I_CACHE_HIT_PRFM",
         "BriefDescription": "Level 1 instruction cache software preload hit"

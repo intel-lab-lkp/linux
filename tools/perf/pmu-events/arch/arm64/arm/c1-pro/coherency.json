@@ -1,0 +1,10 @@
+[
+    {
+        "ArchStdEvent": "ISNP_HIT_RD",
+        "PublicDescription": "Counts each instruction access that is satisfied by a snoop request that hits in a cache outside of the cache hierarchy of this PE"
+    },
+    {
+        "ArchStdEvent": "DSNP_HIT",
+        "PublicDescription": "Counts each data access that is satisfied by a snoop request that hits in a cache outside of the cache hierarchy of this PE."
+    }
+]

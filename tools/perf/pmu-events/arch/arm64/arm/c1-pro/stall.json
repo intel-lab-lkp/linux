@@ -1,0 +1,224 @@
+[
+    {
+        "ArchStdEvent": "STALL_FRONTEND",
+        "PublicDescription": "Counts cycles when frontend could not send any micro-operations to the rename stage because of frontend resource stalls caused by fetch memory latency or branch prediction flow stalls. STALL_FRONTEND_SLOTS counts SLOTS during the cycle when this event counts."
+    },
+    {
+        "ArchStdEvent": "STALL_BACKEND",
+        "PublicDescription": "Counts cycles whenever the rename unit is unable to send any micro-operations to the backend of the pipeline because of backend resource constraints. Backend resource constraints can include issue stage fullness, execution stage fullness, or other internal pipeline resource fullness. All the backend slots were empty during the cycle when this event counts."
+    },
+    {
+        "ArchStdEvent": "STALL",
+        "PublicDescription": "Counts cycles when no operations are sent to the rename unit from the frontend or from the rename unit to the backend for any reason (either frontend or backend stall). This event is the sum of STALL_FRONTEND and STALL_BACKEND"
+    },
+    {
+        "ArchStdEvent": "STALL_SLOT_BACKEND",
+        "PublicDescription": "Counts slots per cycle in which no operations are sent from the rename unit to the backend due to backend resource constraints. STALL_BACKEND counts during the cycle when STALL_SLOT_BACKEND counts at least 1."
+    },
+    {
+        "ArchStdEvent": "STALL_SLOT_FRONTEND",
+        "PublicDescription": "Counts slots per cycle in which no operations are sent to the rename unit from the frontend due to frontend resource constraints."
+    },
+    {
+        "ArchStdEvent": "STALL_SLOT",
+        "PublicDescription": "Counts slots per cycle in which no operations are sent to the rename unit from the frontend or from the rename unit to the backend for any reason (either frontend or backend stall). STALL_SLOT is the sum of STALL_SLOT_FRONTEND and STALL_SLOT_BACKEND."
+    },
+    {
+        "PublicDescription": "Counts the number of backend rename stall cycles due to the flag registers being full (FRF), that is, no flag registers are available.\nThis event counts when an operation is available to be sent to the backend but cannot be sent because all physical flag registers are in use.\nFlag registers store condition codes such as zero, carry, overflow, and negative flags. These registers are used for conditional execution,\ncomparisons, and arithmetic operations.",
+        "EventCode": "0x158",
+        "EventName": "IMP_STALL_BACKEND_RENAME_FRF",
+        "BriefDescription": "Backend rename stall due to no available flag registers"
+    },
+    {
+        "PublicDescription": "Counts the number of backend rename stall cycles due to the general purpose registers being full (GRF), that is, no general purpose registers are available.\nThis event counts when an operation is available to be sent to the backend but cannot be sent because all physical general purpose registers are in use.i\nThese registers store temporary data operands and computational results. Their availability is crucial to sustain instruction throughput.",
+        "EventCode": "0x159",
+        "EventName": "IMP_STALL_BACKEND_RENAME_GRF",
+        "BriefDescription": "Backend rename stall due to no available general purpose registers"
+    },
+    {
+        "PublicDescription": "Counts the number of backend rename stall cycles due to the vector registers being full (VRF), that is, no vector registers are available.\nThis event counts when an operation is available to be sent to the backend but cannot be sent because all physical vector registers are in use.\nVector registers store Single Instruction, Multiple DATA (SIMD) and Scalable Vector Extension (SVE) operations.\nTheir availability is critical to accelerate parallel computations.",
+        "EventCode": "0x15A",
+        "EventName": "IMP_STALL_BACKEND_RENAME_VRF",
+        "BriefDescription": "Backend rename stall due to no available vector registers"
+    },
+    {
+        "PublicDescription": "Counts the number of dispatch stall cycles due to simple integer issue queues (SX IQ) which cannot take any operations for execution.\nThis event counts when the oldest operation is waiting to issue to the SX IQ but it is full.",
+        "EventCode": "0x15C",
+        "EventName": "IMP_STALL_BACKEND_IQ_SX",
+        "BriefDescription": "Backend dispatch stall due to no room for operations in simple integer issue queues"
+    },
+    {
+        "PublicDescription": "Counts the number of dispatch stall cycles due to complex integer issue queues (MX IQ) which cannot take any operations for execution.\nThis event counts when the oldest operation is waiting to issue to the MX IQ but it is full.",
+        "EventCode": "0x15D",
+        "EventName": "IMP_STALL_BACKEND_IQ_MX",
+        "BriefDescription": "Backend dispatch stall due to no room for operations in complex integer issue queues"
+    },
+    {
+        "PublicDescription": "Counts the number of dispatch stall cycles due to load store issue queues (LS IQ) which cannot take any operations for execution.\nThis event counts when the oldest operation is waiting to issue to the LS IQ but it is full.",
+        "EventCode": "0x15E",
+        "EventName": "IMP_STALL_BACKEND_IQ_LS",
+        "BriefDescription": "Backend dispatch stall due to no room for operations in load store issue queues"
+    },
+    {
+        "PublicDescription": "Counts the number of dispatch stall cycles due to vector issue queues (VX IQ) which cannot take any operations for execution.\nThis event counts when the oldest operation is waiting to issue to the VX IQ but it is full.",
+        "EventCode": "0x15F",
+        "EventName": "IMP_STALL_BACKEND_IQ_VX",
+        "BriefDescription": "Backend dispatch stall due to no room for operations in vector issue queues"
+    },
+    {
+        "PublicDescription": "Counts cycles where the dispatch stage is stalled because the commit queue (MCQ) is full and cannot take any operations for execution.\nThe commit queue is responsible for managing the final stage of instruction execution, where instructions are retired in program order\nafter completing execution.",
+        "EventCode": "0x160",
+        "EventName": "IMP_STALL_BACKEND_MCQ",
+        "BriefDescription": "Backend dispatch stage stall, due to full commit queue"
+    },
+    {
+        "PublicDescription": "Counts the number of backend rename stall cycles due to the predicate registers being full (PDRF), that is, no predicate registers are available.",
+        "EventCode": "0x170",
+        "EventName": "IMP_STALL_BACKEND_RENAME_PDRF",
+        "BriefDescription": "Backend rename stall due to no available predicate registers"
+    },
+    {
+        "PublicDescription": "Counts each cycle counted by STALL_BACKEND_CPUBOUND where the backend is stalled due to the PCRF being full",
+        "EventCode": "0x1003",
+        "EventName": "IMP_STALL_BACKEND_PCRF",
+        "BriefDescription": "Backend stall cycles, PCRF full"
+    },
+    {
+        "PublicDescription": "Counts each cycle counted by STALL_BACKEND_CPUBOUND where the backend is stalled due to the return stack being full",
+        "EventCode": "0x1005",
+        "EventName": "IMP_STALL_BACKEND_RSTACK",
+        "BriefDescription": "Backend stall cycles, return stack full"
+    },
+    {
+        "PublicDescription": "Counts cycles when the frontend did not send any micro-operations\nto the rename stage as the frontend is actively throttle throughput based on speculation around low confidence branches",
+        "EventCode": "0x3005",
+        "EventName": "IMP_STALL_FRONTEND_SPEC_THROT",
+        "BriefDescription": "Stall frontend cycles due to power throttling linked to low confidence branches"
+    },
+    {
+        "PublicDescription": "Counts cycles when the frontend could not send any micro-operations\nto the rename stage as the frontend is recovering from a machine flush due to taken exceptions or other micro-architectural flushes\nnot related to branch mispredictions.",
+        "EventCode": "0x3006",
+        "EventName": "IMP_STALL_FRONTEND_FLUSH_CLEAR",
+        "BriefDescription": "Stall frontend flush cycles due to architectural or microarchitectural flushes"
+    },
+    {
+        "PublicDescription": "Counts cycles when the frontend could not send any micro-operations\nto the rename stage as the frontend is recovering from a resteer due to branch mispredictions.",
+        "EventCode": "0x3007",
+        "EventName": "IMP_STALL_FRONTEND_FLUSH_RESTEER",
+        "BriefDescription": "Stall frontend flush cycles due to flush for branch mispredictions"
+    },
+    {
+        "PublicDescription": "The counter counts each PE cycle counted by STALL_BACKEND_CPUBOUND when the PEs backend was stalled\ndue SME instructions not able to progress, typically:\n\n- When waiting for SME2 unit arbitration\n- Because of SME2 unit backpressure\n- Because instructions cannot be sent to the SME2 unit due to dependencies, commit, etc.",
+        "EventCode": "0x3200",
+        "EventName": "STALL_BACKEND_BUSY_CME",
+        "BriefDescription": "Backend stall cycles, SME2 unit busy"
+    },
+    {
+        "PublicDescription": "The counter counts each CPU cycle counted by STALL_BACKEND_BUSY_CME when the SME2 unit\ncauses backpressure and does not accept instructions.\n\nNotes:\n\n- This event counts independently of oldest instruction being ready to be sent\n  to the SME2 unit\n- This event does not count when the CPU is waiting for arbitration, and\n  STALL_BACKEND_BUSY_CME_ARB is counting.",
+        "EventCode": "0x3201",
+        "EventName": "STALL_BACKEND_BUSY_CMEBOUND",
+        "BriefDescription": "Backend stall cycles, SME2 unit backpressure"
+    },
+    {
+        "PublicDescription": "The counter counts each CPU cycle counted by STALL_BACKEND_BUSY_CME when oldest SME\ninstruction cannot be sent because it is waiting for arbitration.",
+        "EventCode": "0x3202",
+        "EventName": "STALL_BACKEND_BUSY_CME_ARB",
+        "BriefDescription": "Backend stall cycles, SME2 unit arbitration"
+    },
+    {
+        "PublicDescription": "The counter counts each PE cycle counted by STALL_BACKEND_BUSY_CME when not\ncounted by STALL_BACKEND_BUSY_CME_BOUND or STALL_BACKEND_BUSY_CME_ARB.\n\nThis can typically be due to:\n\n- Instruction waiting for commit point being reached\n- A register dependency prevents the SSVE oldest instruction to be sent\n- A control packet needs to be sent",
+        "EventCode": "0x3203",
+        "EventName": "STALL_BACKEND_BUSY_CME_CPUBOUND",
+        "BriefDescription": "Backend stall cycles, SME2 unit stalled by CPU"
+    },
+    {
+        "PublicDescription": "The counter counts each CPU cycle counted by STALL_BACKEND_MEMBOUND when\nat least one Streaming SVE instruction is waiting for an entry being freed to be\nallocated into the LSRT.",
+        "EventCode": "0x320C",
+        "EventName": "STALL_BACKEND_MEM_CME_LSRT_FULL",
+        "BriefDescription": "Backend stall cycles, SME2 unit stalled on LSRT full"
+    },
+    {
+        "PublicDescription": "The counter counts each CPU cycle counted by STALL_BACKEND_MEMBOUND when a barrier instruction\nis executed and waits for completions from SME load/store transactions.\n\nThis includes effect due to store-release or load-acquire semantic.",
+        "EventCode": "0x320D",
+        "EventName": "STALL_BACKEND_MEM_CME_BARRIER",
+        "BriefDescription": "Backend stall cycles, barrier stalled by SME2 unit"
+    },
+    {
+        "PublicDescription": "The counter counts each CPU cycle counted by STALL_BACKEND_MEMBOUND when\nat least one Streaming SVE load/store instruction is waiting for resolution from an address\nhazard. This could be used to detect cases for which the CPU and SME2 unit are making\noverlapping accesses, that is, both are accessing the same location, and the SME2 unit\ncannot accept the operation to preserve the ordering of memory effects for the location\nrequired by the architecture.",
+        "EventCode": "0x320E",
+        "EventName": "STALL_BACKEND_MEM_CME_HZ_ON_CPU",
+        "BriefDescription": "Backend stall cycles, SME2 unit stalled by CPU memory hazard"
+    },
+    {
+        "PublicDescription": "The counter counts each CPU cycle counted by STALL_BACKEND_MEMBOUND when\nat least one CPU load/store instruction is waiting for resolution from an address\nhazard. This could be used to detect cases for which the CPU and SME2 unit are making\noverlapping accesses, that is, both are accessing the same location, and the CPU\ncannot execute the operation to preserve the ordering of memory effects for the location\nrequired by the architecture.",
+        "EventCode": "0x320F",
+        "EventName": "STALL_BACKEND_MEM_CPU_HZ_ON_CME",
+        "BriefDescription": "Backend stall cycles, CPU stalled by SME2 unit memory hazard"
+    },
+    {
+        "PublicDescription": "The counter counts each CPU cycle counted by STALL_BACKEND_MEMBOUND when\nat least one Streaming SVE instruction is waiting for an entry being freed to be\nallocated into the LSRT or an address hazard to be resolved, or at least one CPU load/store instruction is waiting for resolution from an address\nhazard caused by Streaming SVE instruction.",
+        "EventCode": "0x3210",
+        "EventName": "STALL_BACKEND_MEM_CME",
+        "BriefDescription": "Backend stall cycles, SME2 unit stalled on memory hazard or LSRT full"
+    },
+    {
+        "ArchStdEvent": "STALL_BACKEND_MEM",
+        "PublicDescription": "Counts cycles when the backend is stalled because there is a demand data miss in the last level core cache."
+    },
+    {
+        "ArchStdEvent": "STALL_FRONTEND_MEMBOUND",
+        "PublicDescription": "Counts cycles when the frontend could not send any micro-operations to the rename stage due to resource constraints in the memory resources."
+    },
+    {
+        "ArchStdEvent": "STALL_FRONTEND_L1I",
+        "PublicDescription": "Counts cycles when the frontend is stalled because there is an instruction fetch request pending in the level 1 instruction cache."
+    },
+    {
+        "ArchStdEvent": "STALL_FRONTEND_MEM",
+        "PublicDescription": "Counts cycles when the frontend is stalled because there is an instruction fetch request pending in the last level core cache."
+    },
+    {
+        "ArchStdEvent": "STALL_FRONTEND_TLB",
+        "PublicDescription": "Counts when the frontend is stalled on any TLB misses being handled. This event also counts the TLB accesses made by hardware prefetches."
+    },
+    {
+        "ArchStdEvent": "STALL_FRONTEND_CPUBOUND",
+        "PublicDescription": "Counts cycles when the frontend could not send any micro-operations to the rename stage due to resource constraints in the CPU resources excluding memory resources."
+    },
+    {
+        "ArchStdEvent": "STALL_FRONTEND_FLOW",
+        "PublicDescription": "Counts cycles when the frontend could not send any micro-operations to the rename stage due to resource constraints in the branch prediction unit."
+    },
+    {
+        "ArchStdEvent": "STALL_FRONTEND_FLUSH",
+        "PublicDescription": "Counts cycles when the frontend could not send any micro-operations to the rename stage as the frontend is recovering from a machine flush or resteer. Example scenarios that cause a flush include branch mispredictions, taken exceptions, micro-architectural flush etc."
+    },
+    {
+        "ArchStdEvent": "STALL_BACKEND_MEMBOUND",
+        "PublicDescription": "Counts cycles when the backend could not accept any micro-operations due to resource constraints in the memory resources."
+    },
+    {
+        "ArchStdEvent": "STALL_BACKEND_L1D",
+        "PublicDescription": "Counts cycles when the backend is stalled because there is a demand data miss in the level 1 data cache."
+    },
+    {
+        "ArchStdEvent": "STALL_BACKEND_TLB",
+        "PublicDescription": "Counts cycles when the backend is stalled on any demand TLB misses being handled."
+    },
+    {
+        "ArchStdEvent": "STALL_BACKEND_ST",
+        "PublicDescription": "Counts cycles when the backend is stalled and there is a store that has not reached the pre-commit stage."
+    },
+    {
+        "ArchStdEvent": "STALL_BACKEND_CPUBOUND",
+        "PublicDescription": "Counts cycles when the backend could not accept any micro-operations due to any resource constraints in the CPU excluding memory resources."
+    },
+    {
+        "ArchStdEvent": "STALL_BACKEND_BUSY",
+        "PublicDescription": "Counts cycles when the backend could not accept any micro-operations because the issue queues are full to take any operations for execution."
+    },
+    {
+        "ArchStdEvent": "STALL_BACKEND_RENAME",
+        "PublicDescription": "Counts cycles when backend is stalled even when operations are available from the frontend but at least one is not ready to be sent to the backend because no rename register is available."
+    }
+]
