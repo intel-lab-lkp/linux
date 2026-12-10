@@ -7,6 +7,7 @@
 #include <linux/dma-buf.h>
 #include <linux/dma-mapping.h>
 #include <linux/dma-resv.h>
+#include <linux/file.h>
 #include <linux/idr.h>
 #include <linux/list.h>
 #include <linux/miscdevice.h>
@@ -128,6 +129,7 @@
 #define FASTRPC_RMID_INIT_CREATE_STATIC	8
 #define FASTRPC_RMID_INIT_MEM_MAP      10
 #define FASTRPC_RMID_INIT_MEM_UNMAP    11
+#define FASTRPC_RMID_INIT_MDCTX_MANAGE 12
 
 /* Protection Domain(PD) ids */
 #define ROOT_PD		(0)
@@ -357,6 +359,8 @@ struct fastrpc_user {
 	struct list_head pending;
 	struct list_head interrupted;
 	struct list_head mmaps;
+	/* Multi-domain contexts created through this fd */
+	struct list_head mdctxs;
 
 	struct fastrpc_channel_ctx *cctx;
 	struct fastrpc_session_ctx *sctx;
@@ -374,6 +378,38 @@ struct fastrpc_user {
 	/* Reference count */
 	struct kref refcount;
 };
+
+/* Multi-domain context ids: allocated in [1, FASTRPC_MDCTX_ID_MAX) to match the DSP */
+#define FASTRPC_MDCTX_ID_MAX		(1 << 10)
+/*
+ * Upper bound on members of one context: at most every domain contributing a
+ * full session table. Used as a host-side sanity cap on the ioctl input.
+ */
+#define FASTRPC_MDCTX_MAX_MEMBERS	((GDSP_DOMAIN_ID + 1) * FASTRPC_MAX_SESSIONS)
+/*
+ * A multi-domain context: the kernel-allocated id and the per-session peer
+ * info registered with each DSP. Lives on the owning fd's mdctxs list and
+ * pins each member fd so it survives the client closing it.
+ */
+struct fastrpc_mdctx {
+	struct list_head node;
+	u64 ctx;
+	u32 num_members;
+	bool single_domain;	/* all members on one domain (vs one each) */
+	struct fastrpc_user *owner;	/* fd that owns the context (not pinned) */
+	struct file **files;	/* pinned member fds, or NULL for the owner */
+	u32 *instance_ids;
+	u32 *phys_ids;
+	s32 *client_ids;
+};
+
+static DEFINE_IDA(fastrpc_mdctx_ida);
+
+/* Scale factor the DSP firmware uses to combine a dsp_type and instance_id into one phys_id */
+#define FASTRPC_UNIQUE_ID_CONST	1000
+
+static u32 fastrpc_get_dsp_type(const char *domain);
+static int fastrpc_mdctx_destroy(struct fastrpc_mdctx *mdctx);
 
 /* Extract SMMU PA from consolidated IOVA */
 static inline dma_addr_t fastrpc_ipa_to_dma_addr(struct fastrpc_channel_ctx *cctx, dma_addr_t iova)
@@ -1863,6 +1899,21 @@ static int fastrpc_device_release(struct inode *inode, struct file *file)
 	}
 	spin_unlock(&fl->lock);
 
+	/* Tear down any multi-domain contexts this fd still owns. */
+	do {
+		struct fastrpc_mdctx *mdctx;
+
+		spin_lock(&fl->lock);
+		mdctx = list_first_entry_or_null(&fl->mdctxs,
+						 struct fastrpc_mdctx, node);
+		if (mdctx)
+			list_del(&mdctx->node);
+		spin_unlock(&fl->lock);
+		if (!mdctx)
+			break;
+		fastrpc_mdctx_destroy(mdctx);
+	} while (1);
+
 	fastrpc_session_free(cctx, fl->sctx);
 	file->private_data = NULL;
 	/* Release the reference taken in fastrpc_device_open */
@@ -1896,6 +1947,7 @@ static int fastrpc_device_open(struct inode *inode, struct file *filp)
 	INIT_LIST_HEAD(&fl->maps);
 	INIT_LIST_HEAD(&fl->mmaps);
 	INIT_LIST_HEAD(&fl->user);
+	INIT_LIST_HEAD(&fl->mdctxs);
 	fl->cctx = cctx;
 	fl->is_secure_dev = fdevice->secure;
 
@@ -2405,6 +2457,8 @@ err_invoke:
 	return err;
 }
 
+static int fastrpc_mdctx_manage(struct fastrpc_user *fl, char __user *argp);
+
 static long fastrpc_device_ioctl(struct file *file, unsigned int cmd,
 				 unsigned long arg)
 {
@@ -2449,6 +2503,9 @@ static long fastrpc_device_ioctl(struct file *file, unsigned int cmd,
 	case FASTRPC_IOCTL_GET_DSP_INFO:
 		err = fastrpc_get_dsp_info(fl, argp);
 		break;
+	case FASTRPC_IOCTL_MDCTX_MANAGE:
+		err = fastrpc_mdctx_manage(fl, argp);
+		break;
 	default:
 		err = -ENOTTY;
 		break;
@@ -2463,6 +2520,327 @@ static const struct file_operations fastrpc_fops = {
 	.unlocked_ioctl = fastrpc_device_ioctl,
 	.compat_ioctl = fastrpc_device_ioctl,
 };
+
+/*
+ * Register or deregister a multi-domain context on one DSP. The context id and
+ * the peer info (instance, physical and client ids of every session in the
+ * context) are handed to the root PD, which registers them with the secure
+ * resource manager. Sent on the member's own session @fl (the caller holds
+ * its fd).
+ */
+static int fastrpc_mdctx_rpc(struct fastrpc_user *fl, u32 req, u64 ctx,
+			     u32 id, u32 *instance_ids, u32 *phys_ids,
+			     s32 *client_ids, u32 num)
+{
+	struct fastrpc_invoke_args args[5] = { 0 };
+	struct {
+		u32 req;
+		u32 pad;
+		u64 ctx;
+		u32 id;
+		u32 num_domains;
+		u32 num_phy_ids;
+		u32 num_tgids;
+		u32 rsvd_len;
+	} inargs = { 0 };
+
+	inargs.req = req;
+	inargs.ctx = ctx;
+	inargs.id = id;
+	inargs.num_domains = num;
+	inargs.num_phy_ids = num;
+	inargs.num_tgids = num;
+
+	args[0].ptr = (u64)(uintptr_t)&inargs;
+	args[0].length = sizeof(inargs);
+	args[0].fd = -1;
+	args[1].ptr = (u64)(uintptr_t)instance_ids;
+	args[1].length = num * sizeof(*instance_ids);
+	args[1].fd = -1;
+	args[2].ptr = (u64)(uintptr_t)phys_ids;
+	args[2].length = num * sizeof(*phys_ids);
+	args[2].fd = -1;
+	args[3].ptr = (u64)(uintptr_t)client_ids;
+	args[3].length = num * sizeof(*client_ids);
+	args[3].fd = -1;
+	/* args[4]: reserved empty scalar the DSP mdctx ABI expects */
+	args[4].fd = -1;
+
+	return fastrpc_internal_invoke(fl, true, FASTRPC_INIT_HANDLE,
+			FASTRPC_SCALARS(FASTRPC_RMID_INIT_MDCTX_MANAGE, 5, 0),
+			args);
+}
+
+/*
+ * Session a member drives its RPC on. Non-owner members are pinned via their
+ * file; the owner is used directly (never pinned, else its own release -- which
+ * is what tears the context down -- could never run).
+ */
+static struct fastrpc_user *fastrpc_mdctx_member_fl(struct fastrpc_mdctx *mdctx,
+						    u32 i)
+{
+	return mdctx->files[i] ? mdctx->files[i]->private_data : mdctx->owner;
+}
+
+static struct fastrpc_channel_ctx *fastrpc_mdctx_member_cctx(struct fastrpc_mdctx *mdctx,
+							     u32 i)
+{
+	return fastrpc_mdctx_member_fl(mdctx, i)->cctx;
+}
+
+static void fastrpc_mdctx_free(struct fastrpc_mdctx *mdctx)
+{
+	u32 i;
+
+	if (mdctx->files) {
+		for (i = 0; i < mdctx->num_members; i++)
+			if (mdctx->files[i])
+				fput(mdctx->files[i]);
+	}
+	kfree(mdctx->files);
+	kfree(mdctx->instance_ids);
+	kfree(mdctx->phys_ids);
+	kfree(mdctx->client_ids);
+	kfree(mdctx);
+}
+
+/*
+ * Deregister from every DSP and free. Deregistration is best effort so a DSP
+ * stuck in SSR cannot block teardown; the first error seen is returned.
+ */
+static int fastrpc_mdctx_destroy(struct fastrpc_mdctx *mdctx)
+{
+	int err = 0, ret;
+	u32 i;
+
+	for (i = 0; i < mdctx->num_members; i++) {
+		ret = fastrpc_mdctx_rpc(fastrpc_mdctx_member_fl(mdctx, i),
+					FASTRPC_MDCTX_REMOVE, mdctx->ctx, i,
+					mdctx->instance_ids, mdctx->phys_ids,
+					mdctx->client_ids, mdctx->num_members);
+		if (ret && !err)
+			err = ret;
+		if (mdctx->single_domain)
+			break;
+	}
+
+	ida_free(&fastrpc_mdctx_ida, (unsigned int)mdctx->ctx);
+	fastrpc_mdctx_free(mdctx);
+	return err;
+}
+
+static int fastrpc_create_context(struct fastrpc_user *fl,
+				  struct fastrpc_ioctl_mdctx_manage *manage)
+{
+	struct fastrpc_mdctx *mdctx;
+	s32 *fds;
+	u32 i, num;
+	int err, id, registered = 0;
+
+	/*
+	 * Each member is a distinct session; the most a context can group is
+	 * every domain contributing a full session table. Bound the count by
+	 * that to cap the array allocations below, without a magic maximum.
+	 */
+	if (!manage->num_client_fds || manage->num_client_fds > FASTRPC_MDCTX_MAX_MEMBERS)
+		return -EINVAL;
+	num = manage->num_client_fds;
+
+	fds = kmalloc_array(num, sizeof(*fds), GFP_KERNEL);
+	if (!fds)
+		return -ENOMEM;
+	if (copy_from_user(fds, u64_to_user_ptr(manage->client_fds),
+			   num * sizeof(*fds))) {
+		kfree(fds);
+		return -EFAULT;
+	}
+
+	mdctx = kzalloc(sizeof(*mdctx), GFP_KERNEL);
+	if (!mdctx) {
+		kfree(fds);
+		return -ENOMEM;
+	}
+	mdctx->num_members = num;
+	mdctx->owner = fl;
+	mdctx->files = kcalloc(num, sizeof(*mdctx->files), GFP_KERNEL);
+	mdctx->instance_ids = kcalloc(num, sizeof(*mdctx->instance_ids), GFP_KERNEL);
+	mdctx->phys_ids = kcalloc(num, sizeof(*mdctx->phys_ids), GFP_KERNEL);
+	mdctx->client_ids = kcalloc(num, sizeof(*mdctx->client_ids), GFP_KERNEL);
+	if (!mdctx->files || !mdctx->instance_ids || !mdctx->phys_ids ||
+	    !mdctx->client_ids) {
+		err = -ENOMEM;
+		goto err_free;
+	}
+
+	/*
+	 * Resolve each session fd; fd ownership is the capability to group it.
+	 * Keep a reference on each file for the context's lifetime: its session
+	 * carries the registration RPC now and the deregistration at teardown.
+	 */
+	for (i = 0; i < num; i++) {
+		struct file *file = fget(fds[i]);
+		struct fastrpc_user *mfl;
+
+		if (!file) {
+			err = -EBADF;
+			goto err_free;
+		}
+		if (file->f_op != &fastrpc_fops) {
+			fput(file);
+			err = -EINVAL;
+			goto err_free;
+		}
+		mfl = file->private_data;
+		if (mfl->cctx->phys_id < FASTRPC_UNIQUE_ID_CONST) {
+			/* Domain has no DSP type the resource manager knows */
+			fput(file);
+			err = -EINVAL;
+			goto err_free;
+		}
+		mdctx->instance_ids[i] = mfl->cctx->instance_id;
+		mdctx->phys_ids[i] = mfl->cctx->phys_id;
+		mdctx->client_ids[i] = mfl->client_id;
+		/*
+		 * Pin every member except the owning fd. Pinning the owner would
+		 * keep its refcount above zero, so its release -- which drains and
+		 * tears this context down -- could never run, leaking the context.
+		 * The owner stays live on its own while the context is operated on.
+		 */
+		if (mfl == fl)
+			fput(file);
+		else
+			mdctx->files[i] = file;
+	}
+
+	/*
+	 * A context groups either several sessions on one domain or one session
+	 * on each of several distinct domains, never a mix: the DSP resource
+	 * manager tells the two apart by comparing the first two members, so
+	 * reject anything else here rather than let it misregister.
+	 */
+	mdctx->single_domain = true;
+	for (i = 1; i < num; i++)
+		if (fastrpc_mdctx_member_cctx(mdctx, i) !=
+		    fastrpc_mdctx_member_cctx(mdctx, 0))
+			mdctx->single_domain = false;
+	if (!mdctx->single_domain) {
+		u32 j;
+
+		for (i = 0; i < num; i++)
+			for (j = i + 1; j < num; j++)
+				if (fastrpc_mdctx_member_cctx(mdctx, i) ==
+				    fastrpc_mdctx_member_cctx(mdctx, j)) {
+					err = -EINVAL;
+					goto err_free;
+				}
+	}
+
+	id = ida_alloc_range(&fastrpc_mdctx_ida, 1, FASTRPC_MDCTX_ID_MAX - 1,
+			     GFP_KERNEL);
+	if (id < 0) {
+		err = id;
+		goto err_free;
+	}
+	mdctx->ctx = id;
+
+	/*
+	 * Register once per DSP. For a single-domain context every member is on
+	 * the same DSP, which would reject a second register for the same id, so
+	 * one call carries the whole peer list.
+	 */
+	for (i = 0; i < num; i++) {
+		err = fastrpc_mdctx_rpc(fastrpc_mdctx_member_fl(mdctx, i),
+					FASTRPC_MDCTX_SETUP, mdctx->ctx, i,
+					mdctx->instance_ids, mdctx->phys_ids,
+					mdctx->client_ids, num);
+		if (err)
+			goto err_dereg;
+		registered = i + 1;
+		if (mdctx->single_domain)
+			break;
+	}
+
+	manage->ctx = mdctx->ctx;
+
+	spin_lock(&fl->lock);
+	list_add_tail(&mdctx->node, &fl->mdctxs);
+	spin_unlock(&fl->lock);
+
+	kfree(fds);
+	return 0;
+
+err_dereg:
+	for (i = 0; i < registered; i++)
+		fastrpc_mdctx_rpc(fastrpc_mdctx_member_fl(mdctx, i),
+				  FASTRPC_MDCTX_REMOVE, mdctx->ctx, i,
+				  mdctx->instance_ids, mdctx->phys_ids,
+				  mdctx->client_ids, num);
+	ida_free(&fastrpc_mdctx_ida, (unsigned int)mdctx->ctx);
+err_free:
+	fastrpc_mdctx_free(mdctx);
+	kfree(fds);
+	return err;
+}
+
+static int fastrpc_delete_context(struct fastrpc_user *fl, u64 ctx)
+{
+	struct fastrpc_mdctx *mdctx = NULL, *iter;
+
+	/*
+	 * Only this fd's own contexts are searched, so a client cannot
+	 * destroy another client's context.
+	 */
+	spin_lock(&fl->lock);
+	list_for_each_entry(iter, &fl->mdctxs, node) {
+		if (iter->ctx == ctx) {
+			mdctx = iter;
+			list_del(&mdctx->node);
+			break;
+		}
+	}
+	spin_unlock(&fl->lock);
+
+	if (!mdctx)
+		return -EINVAL;
+
+	return fastrpc_mdctx_destroy(mdctx);
+}
+
+static int fastrpc_mdctx_manage(struct fastrpc_user *fl, char __user *argp)
+{
+	struct fastrpc_ioctl_mdctx_manage manage;
+	u32 i;
+	int err;
+
+	if (copy_from_user(&manage, argp, sizeof(manage)))
+		return -EFAULT;
+	for (i = 0; i < ARRAY_SIZE(manage.reserved); i++)
+		if (manage.reserved[i])
+			return -EINVAL;
+
+	switch (manage.req) {
+	case FASTRPC_MDCTX_SETUP:
+		err = fastrpc_create_context(fl, &manage);
+		if (!err && copy_to_user(argp, &manage, sizeof(manage))) {
+			/*
+			 * Userspace never received the context id and so can never
+			 * remove it; tear it down here rather than leak it until
+			 * this fd is closed.
+			 */
+			fastrpc_delete_context(fl, manage.ctx);
+			err = -EFAULT;
+		}
+		break;
+	case FASTRPC_MDCTX_REMOVE:
+		err = fastrpc_delete_context(fl, manage.ctx);
+		break;
+	default:
+		err = -EINVAL;
+		break;
+	}
+
+	return err;
+}
 
 static int fastrpc_cb_init(struct platform_device *pdev)
 {
@@ -2630,9 +3008,6 @@ enum fastrpc_dsp_type {
 	FASTRPC_SDSP,
 	FASTRPC_MAX_DSP_TYPE,
 };
-
-/* Scale factor the DSP firmware uses to combine a dsp_type and instance_id into one phys_id */
-#define FASTRPC_UNIQUE_ID_CONST	1000
 
 static u32 fastrpc_get_dsp_type(const char *domain)
 {

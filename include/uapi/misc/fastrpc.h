@@ -18,6 +18,7 @@
 #define FASTRPC_IOCTL_MEM_UNMAP		_IOWR('R', 11, struct fastrpc_mem_unmap)
 #define FASTRPC_IOCTL_SET_OPTION	_IOWR('R', 12, struct fastrpc_ioctl_set_option)
 #define FASTRPC_IOCTL_GET_DSP_INFO	_IOWR('R', 13, struct fastrpc_ioctl_capability)
+#define FASTRPC_IOCTL_MDCTX_MANAGE	_IOWR('R', 14, struct fastrpc_ioctl_mdctx_manage)
 
 /**
  * enum fastrpc_map_flags - control flags for mapping memory on DSP user process
@@ -167,6 +168,27 @@ struct fastrpc_ioctl_capability {
 	__u32 attribute_id;
 	__u32 capability;   /* dsp capability */
 	__u32 reserved[4];
+};
+
+/* "req" values for struct fastrpc_ioctl_mdctx_manage */
+#define FASTRPC_MDCTX_SETUP	0	/* create a multi-domain context */
+#define FASTRPC_MDCTX_REMOVE	1	/* destroy a multi-domain context */
+
+/*
+ * Manage a multi-domain context, which groups remote sessions so they can be
+ * driven together (for example multi-core inferencing). A context is either
+ * several sessions on the same DSP or one session on each of several distinct
+ * DSPs, never a mix. On FASTRPC_MDCTX_SETUP the caller passes, in @client_fds,
+ * the fds returned by open() on the fastrpc device nodes of the sessions to
+ * group, and the kernel returns a context id in @ctx. On FASTRPC_MDCTX_REMOVE
+ * the caller passes that context id in @ctx.
+ */
+struct fastrpc_ioctl_mdctx_manage {
+	__u32 req;		/* in: FASTRPC_MDCTX_SETUP or FASTRPC_MDCTX_REMOVE */
+	__u32 num_client_fds;	/* in (setup): number of fds in @client_fds */
+	__u64 client_fds;	/* in (setup): pointer to __s32[num_client_fds] */
+	__u64 ctx;		/* setup: [out] created id; remove: [in] id to destroy */
+	__u32 reserved[8];
 };
 
 #endif /* __QCOM_FASTRPC_H__ */
