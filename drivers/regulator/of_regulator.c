@@ -947,6 +947,9 @@ int of_regulator_bulk_get_all(struct device *dev, struct device_node *np,
 	char *names;
 	int i, n = 0, ret;
 
+	if (!np)
+		return 0;
+
 	/*
 	 * first pass: get numbers of xxx-supply and the room their names take
 	 * second pass: fill consumers
