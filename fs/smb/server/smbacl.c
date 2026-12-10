@@ -1131,12 +1131,14 @@ int smb_check_perm_dacl(struct ksmbd_conn *conn, const struct path *path,
 	bool is_owner, owner_rights = false;
 	bool maximal = *pdaccess & FILE_MAXIMAL_ACCESS_LE;
 	/*
-	 * MAXIMUM_ALLOWED requests that are not strict match every session
-	 * against Authenticated Users and do not count ACEs for the
-	 * caller's groups. Strict ones match SIDs as explicit requests do.
+	 * MAXIMUM_ALLOWED requests that are not strict do not count ACEs for
+	 * the caller's groups. Strict ones match SIDs as explicit requests do.
+	 * Authenticated Users matches only authenticated sessions, whatever
+	 * the request: a guest or anonymous session must not get its rights
+	 * by asking for MAXIMUM_ALLOWED.
 	 */
 	bool open_max = maximal && !strict;
-	bool authusers = authenticated || open_max;
+	bool authusers = authenticated;
 	vfsuid_t vfsuid;
 
 	ksmbd_debug(SMB, "check permission using windows acl\n");
