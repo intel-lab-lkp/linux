@@ -19,6 +19,16 @@ description:
 allOf:
   - $ref: /schemas/arm/primecell.yaml#
   - $ref: mmc-controller.yaml#
+  - if:
+      properties:
+        compatible:
+          contains:
+            enum:
+              - st,stm32-sdmmc2
+              - st,stm32mp25-sdmmc2
+    then:
+      required:
+        - arm,primecell-periphid
 
 # We need a select here so we don't match all nodes with 'arm,primecell'
 select:
