@@ -649,6 +649,7 @@ static void acpi_device_del_work_fn(struct work_struct *work_not_used)
 		blocking_notifier_call_chain(&acpi_reconfig_chain,
 					     ACPI_RECONFIG_DEVICE_REMOVE, adev);
 
+		acpi_dev_remove_clocks(adev);
 		acpi_device_del(adev);
 		/*
 		 * Drop references to all power resources that might have been
@@ -1882,6 +1883,7 @@ void acpi_init_device_object(struct acpi_device *device, acpi_handle handle,
 	struct acpi_device *parent = acpi_find_parent_acpi_dev(handle);
 
 	INIT_LIST_HEAD(&device->pnp.ids);
+	INIT_LIST_HEAD(&device->clk_list);
 	device->device_type = type;
 	device->handle = handle;
 	device->dev.parent = parent ? &parent->dev : NULL;
@@ -2443,6 +2445,10 @@ static int acpi_bus_attach(struct acpi_device *device, void *first_pass)
 		acpi_device_clear_enumerated(device);
 		return 0;
 	}
+
+	if (!device->flags.visited &&
+	    device->device_type == ACPI_BUS_TYPE_DEVICE)
+		acpi_dev_init_clocks(device);
 
 	if (device->handler)
 		goto ok;
