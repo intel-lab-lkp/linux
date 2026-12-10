@@ -436,6 +436,14 @@ int ath12k_wmi_cmd_send(struct ath12k_wmi_pdev *wmi, struct sk_buff *skb,
 
 	might_sleep();
 
+	/* Before its ready event the firmware takes the init command only.
+	 * That holds again while the driver sets the firmware up after a
+	 * firmware crash, when mac80211 does not know of the restart yet.
+	 */
+	if (cmd_id != WMI_INIT_CMDID &&
+	    !test_bit(ATH12K_FLAG_WMI_READY, &wmi_ab->ab->dev_flags))
+		return -ESHUTDOWN;
+
 	wait_event_timeout(wmi_ab->tx_credits_wq, ({
 		ret = ath12k_wmi_cmd_send_nowait(wmi, skb, cmd_id);
 
@@ -7398,6 +7406,7 @@ static int ath12k_ready_event(struct ath12k_base *ab, struct sk_buff *skb)
 		return ret;
 	}
 
+	set_bit(ATH12K_FLAG_WMI_READY, &ab->dev_flags);
 	complete(&ab->wmi_ab.unified_ready);
 	return 0;
 }
@@ -11230,6 +11239,8 @@ int ath12k_wmi_attach(struct ath12k_base *ab)
 void ath12k_wmi_detach(struct ath12k_base *ab)
 {
 	int i;
+
+	clear_bit(ATH12K_FLAG_WMI_READY, &ab->dev_flags);
 
 	/* TODO: Deinit wmi resource specific to SOC as required */
 
