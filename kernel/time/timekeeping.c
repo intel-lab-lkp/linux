@@ -1305,6 +1305,8 @@ void ktime_get_snapshot_id(clockid_t clock_id, struct system_time_snapshot *syst
 
 		now = tk_clock_read_snapshot(&tk->tkr_mono, &chs);
 		systime_snapshot->cs_id = tk->tkr_mono.clock->id;
+		systime_snapshot->mult = tk->tkr_mono.clock->mult;
+		systime_snapshot->shift = tk->tkr_mono.clock->shift;
 
 		systime_snapshot->hw_cycles = chs.hw_cycles;
 		systime_snapshot->hw_csid = chs.hw_csid;

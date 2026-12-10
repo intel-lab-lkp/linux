@@ -19,6 +19,8 @@
 #include <linux/bitmap.h>
 #include <linux/debugfs.h>
 
+struct ptp_mmap;
+
 #define PTP_MAX_TIMESTAMPS 128
 #define PTP_BUF_TIMESTAMPS 30
 #define PTP_DEFAULT_MAX_VCLOCKS 20
@@ -68,6 +70,7 @@ struct ptp_clock {
 	bool is_virtual_clock;
 	bool has_cycles;
 	struct dentry *debugfs_root;
+	struct ptp_mmap *mmap;	/* shared-memory vmclock_abi page */
 };
 
 #define info_to_vclock(d) container_of((d), struct ptp_vclock, info)

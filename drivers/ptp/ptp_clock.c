@@ -21,6 +21,7 @@
 #include <uapi/linux/sched/types.h>
 
 #include "ptp_private.h"
+#include "ptp_mmap.h"
 
 #define PTP_MAX_ALARMS 4
 #define PTP_PPS_DEFAULTS (PPS_CAPTUREASSERT | PPS_OFFSETASSERT)
@@ -473,6 +474,12 @@ struct ptp_clock *ptp_clock_register(struct ptp_clock_info *info,
 				    ptp, &ptp_perout_loopback_ops);
 	}
 
+	if (info->has_mmap) {
+		err = ptp_mmap_init(ptp);
+		if (err)
+			pr_warn("failed to initialize PHC mmap (%d)\n", err);
+	}
+
 	return ptp;
 
 no_pps:
@@ -540,6 +547,8 @@ int ptp_clock_unregister(struct ptp_clock *ptp)
 	/* Release the clock's resources. */
 	if (ptp->pps_source)
 		pps_unregister_source(ptp->pps_source);
+
+	ptp_mmap_exit(ptp);
 
 	/* The final put, normally here, will invoke ptp_clock_release(). */
 	put_device(&ptp->dev);

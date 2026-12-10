@@ -288,6 +288,8 @@ static inline bool __must_check ktime_get_aux_ts64(clockid_t id, struct timespec
  * @cs_id:		Clocksource ID
  * @hw_csid:		Clocksource ID of the underlying hardware counter for derived
  *			clocksources which implement the read_snapshot() callback.
+ * @mult:		Cycle to nanosecond multiplier of the monotonic clocksource
+ * @shift:		Cycle to nanosecond divisor (power of two)
  * @clock_was_set_seq:	The sequence number of clock-was-set events
  * @cs_was_changed_seq:	The sequence number of clocksource change events
  * @valid:		True if the snapshot is valid
@@ -303,6 +305,8 @@ struct system_time_snapshot {
 	ktime_t			monoraw;
 	enum clocksource_ids	cs_id;
 	enum clocksource_ids	hw_csid;
+	u32			mult;
+	u32			shift;
 	u32			clock_was_set_seq;
 	u8			cs_was_changed_seq;
 	u8			valid;
@@ -365,6 +369,19 @@ extern int get_device_system_crosststamp(
  * clocksource counter value.
  */
 extern void ktime_get_snapshot_id(clockid_t clock_id, struct system_time_snapshot *systime_snapshot);
+
+/* Recover the frequency of the monotonic clocksource from its cycle-to-ns
+ * factors, as returned in struct system_time_snapshot.  Returns 0 if it
+ * cannot be determined.
+ */
+static inline u64 ktime_get_system_counter_freq_hz(u32 mult, u32 shift)
+{
+	if (!mult)
+		return 0;
+
+	/* ns = cycles * mult >> shift  =>  freq = NSEC_PER_SEC * 2^shift / mult */
+	return ((u64)NSEC_PER_SEC << shift) / mult;
+}
 
 /*
  * Persistent clock related interfaces

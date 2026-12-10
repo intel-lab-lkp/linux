@@ -224,6 +224,11 @@ struct ptp_clock_info {
 	long (*do_aux_work)(struct ptp_clock_info *ptp);
 	int (*perout_loopback)(struct ptp_clock_info *ptp, unsigned int index,
 			       int on);
+	/* If set, the PTP core exposes /dev/ptp_mmapN and calls
+	 * getcrosststamp() periodically from an hrtimer (softirq
+	 * context), so that callback must not sleep.
+	 */
+	bool has_mmap;
 };
 
 struct ptp_clock;
