@@ -19,6 +19,8 @@
  * - sysrq_running_owner: a deadline waiter boosts a running SCHED_OTHER
  *   owner. sysrq-n clears the waiter's parameters before it ends the
  *   boost. The owner must keep running until then.
+ * - sysrq_running_task: sysrq-n takes a running deadline task out of the
+ *   class. Its bandwidth must leave the root domain by its 0-lag time.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -65,7 +67,7 @@ struct dl_attr {
 /* Written by the child, read by the parent. */
 struct shared {
 	uint64_t stamp;		/* last time the child ran */
-	uint64_t run_start;	/* when it last resumed after a throttle */
+	uint64_t run_start;	/* when it entered the class or last resumed */
 	uint64_t runs;		/* resumptions after a throttle */
 	uint64_t sleeps;	/* sleeps begun */
 };
@@ -1081,6 +1083,220 @@ out_free:
 	return ret;
 }
 
+/*
+ * Read dl_bw->total_bw of @cpu from sched_debug: the bandwidth admitted
+ * in the root domain of @cpu. Return -1 if sched_debug cannot be read or
+ * shows none.
+ */
+static long long total_bw_of(int cpu)
+{
+	char line[256], want[32];
+	FILE *f = fopen("/sys/kernel/debug/sched/debug", "r");
+	long long bw = -1;
+	int in = 0;
+
+	if (!f)
+		return -1;
+	snprintf(want, sizeof(want), "dl_rq[%d]:", cpu);
+	while (fgets(line, sizeof(line), f)) {
+		char *val = strchr(line, ':');
+
+		if (!strncmp(line, want, strlen(want)))
+			in = 1;
+		else if (in && !strncmp(line, "dl_rq[", 6))
+			break;			/* the next CPU's */
+		else if (in && val && strstr(line, ".dl_bw->total_bw") &&
+			 sscanf(val + 1, "%lld", &bw) == 1)
+			break;
+	}
+	fclose(f);
+	return bw;
+}
+
+/*
+ * Return KSFT_PASS if the child @pid has not exited. Otherwise reap it.
+ * Return gone() if it exited, and KSFT_FAIL if waitpid() failed.
+ */
+static int check_alive(pid_t pid)
+{
+	int status;
+	pid_t w;
+
+	do
+		w = waitpid(pid, &status, WNOHANG);
+	while (w < 0 && errno == EINTR);
+	if (!w)
+		return KSFT_PASS;
+	if (w == pid)
+		return gone(status);
+	ksft_print_msg("waitpid %d: %s\n", pid, strerror(errno));
+	reap(pid);
+	return KSFT_FAIL;
+}
+
+#define RUNNING_RUNTIME	(50 * NSEC_PER_MSEC)
+#define RUNNING_PERIOD	(100 * NSEC_PER_MSEC)
+#define RUNNING_ROUNDS	5
+
+/*
+ * In each round, the parent forks a child. The child is a deadline task
+ * of 50ms every 100ms, and spins. The parent writes "n" to sysrq-trigger
+ * 5ms after the child entered SCHED_DEADLINE. A round counts only if the
+ * write comes within 40ms of the entry. The child then still has runtime
+ * left, so it is running. A child on the parent's CPU can keep the parent
+ * from running until it used its 50ms. Such a round does not count.
+ *
+ * sysrq-n switches the child to SCHED_OTHER. Its 0-lag time must then be
+ * at most one period after the write. Three periods later, total_bw must
+ * not be above its value before the child entered SCHED_DEADLINE. It can
+ * be below: sysrq-n also takes any other user deadline task out of the
+ * class. Without "sched: Keep the exec_start of a running task in
+ * normalize_rt_tasks()", total_bw stays higher by the bandwidth of the
+ * child. Another user deadline task which leaves at sysrq-n can hide
+ * that.
+ *
+ * The case is skipped if no round counts. Run it only if sysrq_normalize
+ * passed. @normalized is its result.
+ */
+static int test_sysrq_running_task(int normalized)
+{
+	int fd, i, counted = 0, ret = KSFT_PASS, cpu, counts, policy;
+	long long base, bw;
+	uint64_t t, entry;
+	pid_t pid;
+
+	if (!getenv("DEADLINE_TEST_SYSRQ")) {
+		ksft_print_msg("sysrq-n renices every real-time task: set DEADLINE_TEST_SYSRQ=1\n");
+		return KSFT_SKIP;
+	}
+	if (normalized != KSFT_PASS) {
+		ksft_print_msg("sysrq_normalize did not pass: sched_setattr() may block\n");
+		return KSFT_SKIP;
+	}
+	if (get_nprocs() < 2) {
+		ksft_print_msg("needs 2 CPUs\n");
+		return KSFT_SKIP;
+	}
+	cpu = sched_getcpu();
+	if (cpu < 0 || total_bw_of(cpu) < 0) {
+		ksft_print_msg("sched_debug shows no total_bw\n");
+		return KSFT_SKIP;
+	}
+	/*
+	 * Let the 0-lag times of the earlier cases pass. Their longest period
+	 * is 2s.
+	 */
+	sleep_ns(5 * NSEC_PER_SEC / 2);
+	for (i = 0; i < RUNNING_ROUNDS && ret == KSFT_PASS; i++) {
+		fd = open("/proc/sysrq-trigger", O_WRONLY);
+		if (fd < 0) {
+			ksft_print_msg("/proc/sysrq-trigger: %s\n", strerror(errno));
+			return KSFT_SKIP;
+		}
+		base = total_bw_of(cpu);
+		if (base < 0) {
+			ksft_print_msg("round %d: cannot read total_bw\n", i);
+			close(fd);
+			return KSFT_SKIP;
+		}
+		__atomic_store_n(&sh->run_start, 0, __ATOMIC_RELAXED);
+		pid = fork_child();
+		if (pid < 0) {
+			ksft_print_msg("fork: %s\n", strerror(errno));
+			close(fd);
+			return KSFT_FAIL;
+		}
+		if (!pid) {
+			if (set_deadline(0, RUNNING_RUNTIME, RUNNING_PERIOD))
+				_exit(KSFT_SKIP);
+			__atomic_store_n(&sh->run_start, now_ns(), __ATOMIC_RELEASE);
+			for (;;)
+				__atomic_store_n(&sh->stamp, now_ns(), __ATOMIC_RELAXED);
+		}
+		t = now_ns();
+		while (!(entry = __atomic_load_n(&sh->run_start, __ATOMIC_ACQUIRE))) {
+			ret = check_alive(pid);
+			if (ret != KSFT_PASS) {
+				close(fd);
+				return ret;
+			}
+			if (now_ns() - t > NSEC_PER_SEC) {
+				ksft_print_msg("the task did not enter SCHED_DEADLINE within 1s\n");
+				close(fd);
+				reap(pid);
+				return KSFT_FAIL;
+			}
+		}
+		sleep_until(entry + 5 * NSEC_PER_MSEC);
+		counts = now_ns() - entry < 40 * NSEC_PER_MSEC;
+		if (counts) {
+			/* A child which exited is not running at sysrq-n. */
+			ret = check_alive(pid);
+			if (ret != KSFT_PASS) {
+				close(fd);
+				return ret;
+			}
+			if (write(fd, "n", 1) != 1) {
+				ksft_print_msg("sysrq-n: %s\n", strerror(errno));
+				close(fd);
+				reap(pid);
+				return KSFT_SKIP;
+			}
+			/*
+			 * The parent can be preempted after the 40ms check
+			 * above. A late write can find the child throttled.
+			 * Check the time again: a late round does not count.
+			 */
+			counts = now_ns() - entry < 40 * NSEC_PER_MSEC;
+			policy = sched_getscheduler(pid);
+			if (policy != SCHED_OTHER) {
+				if (policy < 0)
+					ksft_print_msg("round %d: sched_getscheduler: %s\n",
+						       i, strerror(errno));
+				else
+					ksft_print_msg("round %d: policy %d after sysrq-n\n",
+						       i, policy);
+				close(fd);
+				reap(pid);
+				return KSFT_FAIL;
+			}
+		}
+		if (counts) {
+			counted++;
+			sleep_ns(3 * RUNNING_PERIOD);
+			ret = check_alive(pid);
+			if (ret != KSFT_PASS) {
+				close(fd);
+				return ret;
+			}
+			bw = total_bw_of(cpu);
+			if (bw < 0) {
+				ksft_print_msg("round %d: cannot read total_bw\n", i);
+				ret = KSFT_SKIP;
+			} else if (bw > base) {
+				ksft_print_msg("round %d: total_bw %lld, at most %lld expected\n",
+					       i, bw, base);
+				ret = KSFT_FAIL;
+			}
+		}
+		close(fd);
+		reap(pid);
+		/*
+		 * The child of a round which did not count left SCHED_DEADLINE
+		 * at a late sysrq-n or in reap(). The root domain keeps its
+		 * bandwidth until its 0-lag time, at most about one period
+		 * later. Wait for it before the next base.
+		 */
+		if (!counts)
+			sleep_ns(2 * RUNNING_PERIOD);
+	}
+	if (ret == KSFT_PASS && !counted) {
+		ksft_print_msg("no round wrote sysrq-n while the task had runtime\n");
+		return KSFT_SKIP;
+	}
+	return ret;
+}
+
 static void report(const char *name, int ret)
 {
 	if (ret == KSFT_PASS)
@@ -1099,11 +1315,11 @@ int main(void)
 	if (sh == MAP_FAILED)
 		ksft_exit_fail_msg("mmap: %s\n", strerror(errno));
 	ksft_print_header();
-	ksft_set_plan(5);
+	ksft_set_plan(6);
 	/*
 	 * Keep this order. On a kernel with the bugs, asleep_round_trip fills
 	 * the root domain, and sysrq_normalize blocks every later admission.
-	 * So sysrq_boosted_owner runs only if sysrq_normalize passed.
+	 * So the later sysrq cases run only if sysrq_normalize passed.
 	 */
 	report("throttled_round_trip", test_throttled_round_trip());
 	report("asleep_round_trip", test_asleep_round_trip());
@@ -1111,5 +1327,6 @@ int main(void)
 	report("sysrq_normalize", ret);
 	report("sysrq_boosted_owner", test_sysrq_boosted_owner(ret));
 	report("sysrq_running_owner", test_sysrq_running_owner(ret));
+	report("sysrq_running_task", test_sysrq_running_task(ret));
 	ksft_finished();
 }
