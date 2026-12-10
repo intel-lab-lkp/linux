@@ -4047,6 +4047,26 @@ static int wait_dev_supers(struct btrfs_device *device, int max_mirrors)
 	return errors < i ? 0 : -1;
 }
 
+static int wait_all_dev_supers(struct btrfs_fs_info *fs_info, int max_mirrors)
+{
+	struct btrfs_device *dev;
+	int total_errors = 0;
+
+	lockdep_assert_held(&fs_info->fs_devices->device_list_mutex);
+
+	list_for_each_entry(dev, &fs_info->fs_devices->devices, dev_list) {
+		if (unlikely(!dev->bdev))
+			continue;
+		if (!test_bit(BTRFS_DEV_STATE_IN_FS_METADATA, &dev->dev_state) ||
+		    !test_bit(BTRFS_DEV_STATE_WRITEABLE, &dev->dev_state))
+			continue;
+
+		if (unlikely(wait_dev_supers(dev, max_mirrors)))
+			total_errors++;
+	}
+	return total_errors;
+}
+
 /*
  * endio for the write_dev_flush, this will wake anyone waiting
  * for the barrier when it is done
@@ -4261,6 +4281,12 @@ int write_all_supers(struct btrfs_trans_handle *trans)
 			total_errors++;
 	}
 	if (unlikely(total_errors > max_errors)) {
+		/*
+		 * A failed write_dev_supers() may still have a bio in flight,
+		 * which references the device. Wait for it before the device
+		 * can be removed and freed once the mutex is dropped.
+		 */
+		wait_all_dev_supers(fs_info, max_mirrors);
 		mutex_unlock(&fs_info->fs_devices->device_list_mutex);
 
 		/* FUA is masked off if unsupported and can't be the reason */
@@ -4269,18 +4295,7 @@ int write_all_supers(struct btrfs_trans_handle *trans)
 		return -EIO;
 	}
 
-	total_errors = 0;
-	list_for_each_entry(dev, head, dev_list) {
-		if (unlikely(!dev->bdev))
-			continue;
-		if (!test_bit(BTRFS_DEV_STATE_IN_FS_METADATA, &dev->dev_state) ||
-		    !test_bit(BTRFS_DEV_STATE_WRITEABLE, &dev->dev_state))
-			continue;
-
-		ret = wait_dev_supers(dev, max_mirrors);
-		if (unlikely(ret))
-			total_errors++;
-	}
+	total_errors = wait_all_dev_supers(fs_info, max_mirrors);
 	mutex_unlock(&fs_info->fs_devices->device_list_mutex);
 	if (unlikely(total_errors > max_errors)) {
 		btrfs_abort_transaction(trans, -EIO);
