@@ -108,8 +108,12 @@ int user_update(struct key *key, struct key_preparsed_payload *prep)
 	if (ret < 0)
 		return ret;
 
-	/* attach the new data, displacing the old */
-	key->expiry = prep->expiry;
+	/*
+	 * Attach the new data, displacing the old.  Preserve a positive key's
+	 * expiry unless preparse supplied one.
+	 */
+	if (!key_is_positive(key) || prep->expiry != TIME64_MAX)
+		key->expiry = prep->expiry;
 	if (key_is_positive(key))
 		zap = dereference_key_locked(key);
 	rcu_assign_keypointer(key, prep->payload.data[0]);
