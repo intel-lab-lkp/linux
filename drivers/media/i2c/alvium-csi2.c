@@ -2364,6 +2364,8 @@ static int alvium_get_dt_data(struct alvium_dev *alvium)
 		goto error_out;
 	}
 
+	fwnode_handle_put(endpoint);
+
 	return 0;
 
 error_out:
