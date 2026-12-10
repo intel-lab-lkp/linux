@@ -61,6 +61,48 @@ void nf_ct_expectation_gc(struct nf_conn_help *master_help)
 	spin_unlock_bh(&nf_conntrack_expect_lock);
 }
 
+/* Expired expectations are not unlinked from a timer, they are reaped by
+ * the conntrack gc, hash lookups and insertions.  Those only visit parts
+ * of the table, so expired entries can still count against
+ * nf_ct_expect_max.  When the limit is hit, reap the whole expectation
+ * hash from process context: walking it from the packet path is too
+ * expensive.
+ */
+static void nf_ct_expect_gc_worker(struct work_struct *work)
+{
+	struct nf_conntrack_expect *exp;
+	struct hlist_node *next;
+	unsigned int i;
+
+	for (i = 0; i < nf_ct_expect_hsize; i++) {
+		spin_lock_bh(&nf_conntrack_expect_lock);
+		hlist_for_each_entry_safe(exp, next, &nf_ct_expect_hash[i], hnode) {
+			if (nf_ct_exp_is_expired(exp))
+				nf_ct_unlink_expect(exp);
+		}
+		spin_unlock_bh(&nf_conntrack_expect_lock);
+		cond_resched();
+	}
+}
+
+static DECLARE_WORK(nf_ct_expect_gc_work, nf_ct_expect_gc_worker);
+
+static void nf_ct_expect_gc_kick(void)
+{
+	/* jiffies64: a 32-bit jiffies timestamp can wrap and suppress kicks,
+	 * and a zero initial value is "in the future" after boot there.
+	 */
+	static atomic64_t last_kick = ATOMIC64_INIT(0);
+	u64 now = get_jiffies_64();
+
+	/* called from packet path on every insertion that hits the limit */
+	if (time_before64(now, (u64)atomic64_read(&last_kick) + HZ))
+		return;
+
+	atomic64_set(&last_kick, now);
+	schedule_work(&nf_ct_expect_gc_work);
+}
+
 /* nf_conntrack_expect helper functions */
 void nf_ct_unlink_expect_report(struct nf_conntrack_expect *exp,
 				u32 portid, int report)
@@ -519,6 +561,7 @@ static inline int __nf_ct_expect_check(struct nf_conntrack_expect *expect,
 
 	cnet = nf_ct_pernet(net);
 	if (cnet->expect_count >= nf_ct_expect_max) {
+		nf_ct_expect_gc_kick();
 		net_warn_ratelimited("nf_conntrack: expectation table full\n");
 		ret = -EMFILE;
 	}
@@ -819,6 +862,7 @@ int nf_conntrack_expect_init(void)
 
 void nf_conntrack_expect_fini(void)
 {
+	cancel_work_sync(&nf_ct_expect_gc_work);
 	rcu_barrier(); /* Wait for call_rcu() before destroy */
 	kmem_cache_destroy(nf_ct_expect_cachep);
 	kvfree(nf_ct_expect_hash);
