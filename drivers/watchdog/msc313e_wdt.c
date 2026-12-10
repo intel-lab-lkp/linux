@@ -100,8 +100,13 @@ static int msc313e_wdt_settimeout(struct watchdog_device *wdev, unsigned int new
 	return 0;
 }
 
+static bool nowayout = WATCHDOG_NOWAYOUT;
+module_param(nowayout, bool, 0);
+MODULE_PARM_DESC(nowayout, "Watchdog cannot be stopped once started (default="
+		 __MODULE_STRING(WATCHDOG_NOWAYOUT) ")");
+
 static const struct watchdog_info msc313e_wdt_ident = {
-	.identity = "MSC313e watchdog",
+	.identity = "MStar watchdog",
 	.options = WDIOF_MAGICCLOSE | WDIOF_KEEPALIVEPING | WDIOF_SETTIMEOUT,
 };
 
@@ -115,6 +120,7 @@ static const struct watchdog_ops msc313e_wdt_ops = {
 
 static const struct of_device_id msc313e_wdt_of_match[] = {
 	{ .compatible = "mstar,msc313e-wdt", },
+	{ .compatible = "mstar,m7642-wdt", },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, msc313e_wdt_of_match);
@@ -154,6 +160,7 @@ static int msc313e_wdt_probe(struct platform_device *pdev)
 	platform_set_drvdata(pdev, priv);
 
 	watchdog_init_timeout(&priv->wdev, timeout, dev);
+	watchdog_set_nowayout(&priv->wdev, nowayout);
 	watchdog_stop_on_reboot(&priv->wdev);
 	watchdog_stop_on_unregister(&priv->wdev);
 	watchdog_stop_ping_on_suspend(&priv->wdev);
@@ -221,5 +228,5 @@ static struct platform_driver msc313e_wdt_driver = {
 module_platform_driver(msc313e_wdt_driver);
 
 MODULE_AUTHOR("Daniel Palmer <daniel@thingy.jp>");
-MODULE_DESCRIPTION("Watchdog driver for MStar MSC313e");
+MODULE_DESCRIPTION("Watchdog driver for MStar SoCs");
 MODULE_LICENSE("GPL v2");

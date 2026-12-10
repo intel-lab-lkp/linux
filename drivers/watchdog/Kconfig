@@ -1150,7 +1150,7 @@ config VISCONTI_WATCHDOG
 
 config MSC313E_WATCHDOG
 	tristate "MStar MSC313e watchdog"
-	depends on ARCH_MSTARV7 || COMPILE_TEST
+	depends on ARCH_MSTARV7 || ARCH_MSTAR || COMPILE_TEST
 	select WATCHDOG_CORE
 	help
 	  Say Y here to include support for the Watchdog timer embedded
