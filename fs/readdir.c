@@ -21,6 +21,7 @@
 #include <linux/unistd.h>
 #include <linux/compat.h>
 #include <linux/uaccess.h>
+#include <linux/sizes.h>
 
 #define dirent_size(dirent, len) offsetof(typeof(*(dirent)), d_name[len])
 
@@ -236,13 +237,17 @@ SYSCALL_DEFINE3(old_readdir, unsigned int, fd,
 
 #endif /* __ARCH_WANT_OLD_READDIR */
 
-#define GETDENTS_BUFSIZE PAGE_SIZE
+/* What glibc reads at a time. The entry with the longest name has to fit. */
+#define GETDENTS_BUFSIZE	SZ_32K
+static_assert(GETDENTS_BUFSIZE >=
+	      ALIGN(sizeof(struct linux_dirent64) + PATH_MAX, sizeof(u64)));
 
 /* What a call of the getdents family collects its entries in. */
 struct getdents_buf {
 	struct dir_context ctx;
 	void *curr;	/* where the next entry goes */
 	void *prev;	/* the last entry, @curr if there is none */
+	int need;	/* size of the entry that didn't fit anymore */
 	int error;
 };
 
@@ -260,33 +265,47 @@ static int do_getdents(unsigned int fd, void __user *dirent, unsigned int count,
 		.ctx.actor = actor,
 		.ctx.dt_flags_mask = FILLDIR_FLAG_NOINTR,
 	};
-	int error;
+	int len, left, size, copied = 0, error;
 
 	if (fd_empty(f))
 		return -EBADF;
 
-	if (count > GETDENTS_BUFSIZE)
-		count = GETDENTS_BUFSIZE;
-	kbuf = kmalloc(count, GFP_KERNEL);
+	left = min_t(unsigned int, count, INT_MAX);
+	size = min(left, GETDENTS_BUFSIZE);
+	kbuf = kmalloc(size, GFP_KERNEL);
 	if (!kbuf)
 		return -ENOMEM;
 
-	buf.ctx.count = count;
-	buf.curr = kbuf;
-	buf.prev = kbuf;
+	for (;;) {
+		buf.curr = kbuf;
+		buf.prev = kbuf;
+		buf.need = 0;
+		buf.error = 0;
+		buf.ctx.count = min(left, size);
 
-	error = iterate_dir(fd_file(f), &buf.ctx);
-	if (error >= 0)
-		error = buf.error;
+		error = iterate_dir(fd_file(f), &buf.ctx);
+		if (error >= 0)
+			error = buf.error;
+		len = buf.curr - kbuf;
+		if (!len)
+			break;
 
-	count -= buf.ctx.count;
-	if (!count)
-		return error;
+		set_off(buf.prev, buf.ctx.pos);
+		/* These entries are gone, don't report the ones before. */
+		if (copy_to_user(dirent + copied, kbuf, len))
+			return -EFAULT;
+		copied += len;
+		left -= len;
 
-	set_off(buf.prev, buf.ctx.pos);
-	if (copy_to_user(dirent, kbuf, count))
-		return -EFAULT;
-	return count;
+		/* Go on if @kbuf was full and the caller has room for the entry. */
+		if (!buf.need || buf.need > left)
+			break;
+		if (signal_pending(current))
+			break;
+	}
+	if (copied)
+		return copied;
+	return error;
 }
 
 /*
@@ -316,8 +335,10 @@ static bool filldir(struct dir_context *ctx, const char *name, int namlen,
 	if (unlikely(buf->error))
 		return false;
 	buf->error = -EINVAL;	/* only used if we fail.. */
-	if (reclen > ctx->count)
+	if (reclen > ctx->count) {
+		buf->need = reclen;
 		return false;
+	}
 	d_ino = ino;
 	if (sizeof(d_ino) < sizeof(ino) && d_ino != ino) {
 		buf->error = -EOVERFLOW;
@@ -379,8 +400,10 @@ static bool filldir64(struct dir_context *ctx, const char *name, int namlen,
 	if (unlikely(buf->error))
 		return false;
 	buf->error = -EINVAL;	/* only used if we fail.. */
-	if (reclen > ctx->count)
+	if (reclen > ctx->count) {
+		buf->need = reclen;
 		return false;
+	}
 
 	dirent = buf->curr;
 	prev = buf->prev;
@@ -522,8 +545,10 @@ static bool compat_filldir(struct dir_context *ctx, const char *name, int namlen
 	if (unlikely(buf->error))
 		return false;
 	buf->error = -EINVAL;	/* only used if we fail.. */
-	if (reclen > ctx->count)
+	if (reclen > ctx->count) {
+		buf->need = reclen;
 		return false;
+	}
 	d_ino = ino;
 	if (sizeof(d_ino) < sizeof(ino) && d_ino != ino) {
 		buf->error = -EOVERFLOW;
