@@ -2691,6 +2691,7 @@ static inline void ceph_zero_partial_page(struct inode *inode,
 
 	folio_wait_writeback(folio);
 	folio_zero_range(folio, offset_in_folio(folio, offset), size);
+	ceph_folio_zero_kept(folio, offset_in_folio(folio, offset), size);
 	folio_unlock(folio);
 	folio_put(folio);
 }
