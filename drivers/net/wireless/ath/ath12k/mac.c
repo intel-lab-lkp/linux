@@ -14356,10 +14356,74 @@ void ath12k_mac_op_set_rekey_data(struct ieee80211_hw *hw,
 }
 EXPORT_SYMBOL(ath12k_mac_op_set_rekey_data);
 
+/* The DT node of a device can limit it to the frequencies its front end
+ * serves, with ieee80211-freq-limit. wiphy_read_of_freq_limits() is not
+ * used for that: it reads the node of the wiphy's device and limits every
+ * band of the wiphy, and a wiphy can hold the radios of several devices.
+ */
+static bool ath12k_mac_of_freq_limit_chan(struct ath12k_base *ab,
+					  u32 center_freq)
+{
+	const struct ieee80211_freq_range *limit;
+	u32 start = MHZ_TO_KHZ(center_freq - 10);
+	u32 end = MHZ_TO_KHZ(center_freq + 10);
+	int i;
+
+	if (!ab->n_of_freq_limits)
+		return true;
+
+	/* As in cfg80211: the 20 MHz channel has to fit in one range */
+	for (i = 0; i < ab->n_of_freq_limits; i++) {
+		limit = &ab->of_freq_limits[i];
+
+		if (start >= limit->start_freq_khz &&
+		    end <= limit->end_freq_khz)
+			return true;
+	}
+
+	return false;
+}
+
+/* Clip freq_low..freq_high (MHz) to what the limit leaves of it. Returns
+ * false if that is nothing.
+ */
+static bool ath12k_mac_of_freq_limit_range(struct ath12k_base *ab,
+					   u32 *freq_low, u32 *freq_high)
+{
+	const struct ieee80211_freq_range *limit;
+	u32 low = U32_MAX, high = 0, start, end;
+	int i;
+
+	if (!ab->n_of_freq_limits)
+		return true;
+
+	for (i = 0; i < ab->n_of_freq_limits; i++) {
+		limit = &ab->of_freq_limits[i];
+		start = max(*freq_low, KHZ_TO_MHZ(limit->start_freq_khz));
+		end = min(*freq_high, KHZ_TO_MHZ(limit->end_freq_khz));
+		if (start >= end)
+			continue;
+
+		low = min(low, start);
+		high = max(high, end);
+	}
+
+	if (low >= high)
+		return false;
+
+	*freq_low = low;
+	*freq_high = high;
+
+	return true;
+}
+
 void ath12k_mac_update_freq_range(struct ath12k *ar,
 				  u32 freq_low, u32 freq_high)
 {
 	if (!(freq_low && freq_high))
+		return;
+
+	if (!ath12k_mac_of_freq_limit_range(ar->ab, &freq_low, &freq_high))
 		return;
 
 	if (ar->freq_range.start_freq || ar->freq_range.end_freq) {
@@ -14383,6 +14447,12 @@ static void ath12k_mac_update_ch_list(struct ath12k *ar,
 				      u32 freq_low, u32 freq_high)
 {
 	int i;
+
+	for (i = 0; i < band->n_channels; i++) {
+		if (!ath12k_mac_of_freq_limit_chan(ar->ab,
+						   band->channels[i].center_freq))
+			band->channels[i].flags |= IEEE80211_CHAN_DISABLED;
+	}
 
 	if (!(freq_low && freq_high))
 		return;

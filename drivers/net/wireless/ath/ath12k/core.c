@@ -2313,10 +2313,57 @@ void ath12k_core_hw_group_set_mlo_capable(struct ath12k_hw_group *ag)
 	}
 }
 
+static int ath12k_core_read_of_freq_limits(struct ath12k_base *ab)
+{
+	const char *prop = "ieee80211-freq-limit";
+	struct device_node *np = ab->dev->of_node;
+	struct ieee80211_freq_range *limits;
+	int n, i;
+
+	if (!of_property_present(np, prop))
+		return 0;
+
+	n = of_property_count_u32_elems(np, prop);
+	if (n <= 0 || n % 2)
+		goto err_format;
+
+	n /= 2;
+	limits = kzalloc_objs(*limits, n);
+	if (!limits)
+		return -ENOMEM;
+
+	for (i = 0; i < n; i++) {
+		of_property_read_u32_index(np, prop, 2 * i,
+					   &limits[i].start_freq_khz);
+		of_property_read_u32_index(np, prop, 2 * i + 1,
+					   &limits[i].end_freq_khz);
+
+		if (!limits[i].start_freq_khz ||
+		    limits[i].start_freq_khz >= limits[i].end_freq_khz) {
+			kfree(limits);
+			goto err_format;
+		}
+	}
+
+	ab->of_freq_limits = limits;
+	ab->n_of_freq_limits = n;
+
+	return 0;
+
+err_format:
+	ath12k_warn(ab, "ignoring the %s property: wrong format\n", prop);
+
+	return 0;
+}
+
 int ath12k_core_init(struct ath12k_base *ab)
 {
 	struct ath12k_hw_group *ag;
 	int ret;
+
+	ret = ath12k_core_read_of_freq_limits(ab);
+	if (ret)
+		return ret;
 
 	mutex_lock(&ath12k_hw_group_mutex);
 
@@ -2365,6 +2412,7 @@ void ath12k_core_free(struct ath12k_base *ab)
 	ath12k_wmi_free();
 	destroy_workqueue(ab->workqueue_aux);
 	destroy_workqueue(ab->workqueue);
+	kfree(ab->of_freq_limits);
 	kfree(ab);
 }
 
