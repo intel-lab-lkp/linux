@@ -131,8 +131,14 @@ ae4_error:
 static void ae4_pci_remove(struct pci_dev *pdev)
 {
 	struct ae4_device *ae4 = dev_get_drvdata(&pdev->dev);
+	struct pt_device *pt = &ae4->pt;
 
+	dma_async_device_unregister(&pt->dma_dev);
+
+	/* Completion processing frees descriptors into the cache, so stop it first */
 	ae4_destroy_work(ae4);
+	kmem_cache_destroy(pt->dma_desc_cache);
+
 	ae4_deinit(ae4);
 }
 
