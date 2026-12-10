@@ -508,7 +508,7 @@ static int s3c64xx_eint_gpio_init(struct samsung_pinctrl_drv_data *d)
 		data->domains[nr_domains++] = bank->irq_domain;
 	}
 
-	irq_set_chained_handler_and_data(d->irq, s3c64xx_eint_gpio_irq, data);
+	samsung_eint_set_handler(d, d->irq, s3c64xx_eint_gpio_irq, data);
 
 	return 0;
 }
@@ -701,6 +701,7 @@ static int s3c64xx_eint_eint0_init(struct samsung_pinctrl_drv_data *d)
 	struct device_node *np;
 	struct samsung_pin_bank *bank;
 	struct s3c64xx_eint0_data *data;
+	unsigned int irqs[NUM_EINT0_IRQ];
 	unsigned int i;
 
 	for_each_child_of_node(dev->of_node, np) {
@@ -720,18 +721,12 @@ static int s3c64xx_eint_eint0_init(struct samsung_pinctrl_drv_data *d)
 	data->drvdata = d;
 
 	for (i = 0; i < NUM_EINT0_IRQ; ++i) {
-		unsigned int irq;
-
-		irq = irq_of_parse_and_map(eint0_np, i);
-		if (!irq) {
+		irqs[i] = irq_of_parse_and_map(eint0_np, i);
+		if (!irqs[i]) {
 			dev_err(dev, "failed to get wakeup EINT IRQ %d\n", i);
 			of_node_put(eint0_np);
 			return -ENXIO;
 		}
-
-		irq_set_chained_handler_and_data(irq,
-						 s3c64xx_eint0_handlers[i],
-						 data);
 	}
 	of_node_put(eint0_np);
 
@@ -773,6 +768,9 @@ static int s3c64xx_eint_eint0_init(struct samsung_pinctrl_drv_data *d)
 			++irq;
 		}
 	}
+
+	for (i = 0; i < NUM_EINT0_IRQ; ++i)
+		samsung_eint_set_handler(d, irqs[i], s3c64xx_eint0_handlers[i], data);
 
 	return 0;
 }

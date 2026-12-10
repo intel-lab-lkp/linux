@@ -20,10 +20,12 @@
 #include <linux/gpio/driver.h>
 #include <linux/init.h>
 #include <linux/io.h>
+#include <linux/irq.h>
 #include <linux/irqdomain.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/property.h>
+#include <linux/rcupdate.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
@@ -1253,6 +1255,37 @@ samsung_pinctrl_get_soc_data(struct samsung_pinctrl_drv_data *d,
 	return ctrl;
 }
 
+struct samsung_eint_handlers {
+	unsigned int count;
+	unsigned int irqs[];
+};
+
+void samsung_eint_set_handler(struct samsung_pinctrl_drv_data *d, unsigned int irq,
+			      irq_flow_handler_t handler, void *data)
+{
+	struct samsung_eint_handlers *handlers = d->eint_handlers;
+
+	if (WARN_ON_ONCE(handlers->count >= d->nr_pins))
+		return;
+
+	handlers->irqs[handlers->count++] = irq;
+	irq_set_chained_handler_and_data(irq, handler, data);
+}
+
+static void samsung_eint_release(struct device *dev, void *res)
+{
+	struct samsung_eint_handlers *handlers = res;
+	unsigned int i;
+
+	for (i = 0; i < handlers->count; i++)
+		irq_set_chained_handler(handlers->irqs[i], NULL);
+
+	/* Chained handlers run in hard IRQ context without IRQD_IRQ_INPROGRESS. */
+	synchronize_rcu();
+	for (i = 0; i < handlers->count; i++)
+		irq_set_handler_data(handlers->irqs[i], NULL);
+}
+
 static int samsung_pinctrl_probe(struct platform_device *pdev)
 {
 	struct samsung_pinctrl_drv_data *drvdata;
@@ -1296,10 +1329,31 @@ static int samsung_pinctrl_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_put_banks;
 
-	if (ctrl->eint_gpio_init)
-		ctrl->eint_gpio_init(drvdata);
-	if (ctrl->eint_wkup_init)
-		ctrl->eint_wkup_init(drvdata);
+	if (ctrl->eint_gpio_init || ctrl->eint_wkup_init) {
+		struct samsung_eint_handlers *handlers;
+
+		/* Each parent handles one or more pins. */
+		handlers = devres_alloc(samsung_eint_release,
+					struct_size(handlers, irqs, drvdata->nr_pins),
+					GFP_KERNEL);
+		if (!handlers) {
+			ret = -ENOMEM;
+			goto err_put_banks;
+		}
+		drvdata->eint_handlers = handlers;
+
+		if (ctrl->eint_gpio_init)
+			ctrl->eint_gpio_init(drvdata);
+		if (ctrl->eint_wkup_init)
+			ctrl->eint_wkup_init(drvdata);
+
+		/* Detach the handlers before releasing any of their data. */
+		if (handlers->count)
+			devres_add(dev, handlers);
+		else
+			devres_free(handlers);
+		drvdata->eint_handlers = NULL;
+	}
 
 	if (ctrl->pud_value_init)
 		ctrl->pud_value_init(drvdata);

@@ -302,6 +302,7 @@ struct samsung_pin_ctrl {
  *             through samsung_pinctrl_drv_data, not samsung_pin_bank).
  * @dev: device instance representing the controller.
  * @irq: interrpt number used by the controller to notify gpio interrupts.
+ * @eint_handlers: chained interrupt handlers installed during EINT setup.
  * @pclk: optional bus clock if required for accessing registers
  * @ctrl: pin controller instance managed by the driver.
  * @pctl: pin controller descriptor registered with the pinctrl subsystem.
@@ -322,6 +323,7 @@ struct samsung_pinctrl_drv_data {
 	void __iomem			*virt_base;
 	struct device			*dev;
 	int				irq;
+	struct samsung_eint_handlers	*eint_handlers;
 	struct clk			*pclk;
 
 	struct pinctrl_desc		pctl;
@@ -379,6 +381,9 @@ struct samsung_pmx_func {
 	u8			num_groups;
 	u32			val;
 };
+
+void samsung_eint_set_handler(struct samsung_pinctrl_drv_data *d, unsigned int irq,
+			      irq_flow_handler_t handler, void *data);
 
 /* list of all exported SoC specific data */
 extern const struct samsung_pinctrl_of_match_data artpec8_of_data;
