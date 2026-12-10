@@ -2359,7 +2359,7 @@ _base_build_nvme_prp(struct MPT3SAS_ADAPTER *ioc, u16 smid,
 			 *     contiguous, no need to get a new page - it's
 			 *     just the next address.
 			 */
-			prp_entry_dma++;
+			prp_entry_dma += prp_size;
 			*prp_entry = cpu_to_le64(prp_entry_dma);
 			prp_entry++;
 		}
@@ -2417,7 +2417,7 @@ _base_build_nvme_prp(struct MPT3SAS_ADAPTER *ioc, u16 smid,
 			 */
 			*prp_entry = cpu_to_le64(dma_addr);
 			prp_entry++;
-			prp_entry_dma++;
+			prp_entry_dma += prp_size;
 		}
 
 		/*
