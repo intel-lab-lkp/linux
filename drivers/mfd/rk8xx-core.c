@@ -761,8 +761,10 @@ void rk8xx_shutdown(struct device *dev)
 }
 EXPORT_SYMBOL_GPL(rk8xx_shutdown);
 
-int rk8xx_probe(struct device *dev, int variant, unsigned int irq, struct regmap *regmap)
+int rk8xx_probe(struct device *dev, int variant, unsigned int irq, struct regmap *regmap,
+		bool is_spi)
 {
+	enum sys_off_mode pwr_off_mode = SYS_OFF_MODE_POWER_OFF;
 	struct rk808 *rk808;
 	const struct rk808_reg_data *pre_init_reg;
 	const struct mfd_cell *cells;
@@ -874,8 +876,18 @@ int rk8xx_probe(struct device *dev, int variant, unsigned int irq, struct regmap
 
 	if (device_property_read_bool(dev, "system-power-controller") ||
 	    device_property_read_bool(dev, "rockchip,system-power-controller")) {
+		/*
+		 * The power-off stage runs with interrupts disabled. The
+		 * Rockchip I2C driver has atomic transfers for it; the
+		 * Rockchip SPI driver always sleeps, so an SPI-attached PMIC
+		 * (RK806) is turned off from the prepare stage, which may
+		 * sleep. Drop this once the SPI driver can transfer atomically.
+		 */
+		if (is_spi)
+			pwr_off_mode = SYS_OFF_MODE_POWER_OFF_PREPARE;
+
 		ret = devm_register_sys_off_handler(dev,
-				    SYS_OFF_MODE_POWER_OFF, SYS_OFF_PRIO_HIGH,
+				    pwr_off_mode, SYS_OFF_PRIO_HIGH,
 				    &rk808_power_off, rk808);
 		if (ret)
 			return dev_err_probe(dev, ret,
