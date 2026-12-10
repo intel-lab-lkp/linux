@@ -1624,7 +1624,8 @@ int smb_check_perm_dacl(struct ksmbd_conn *conn, const struct path *path,
 			obj_deny = true;
 
 		if (!compare_sids(&sid_owner_rights, &ace->sid)) {
-			owner_rights = true;
+			if (!(ace->flags & INHERIT_ONLY_ACE))
+				owner_rights = true;
 			if (!is_owner)
 				goto next_ace;
 		}
@@ -1842,8 +1843,11 @@ check_access_bits:
 	if (strict) {
 		access_bits &= granted;
 	} else {
-		access_bits |= FILE_READ_ATTRIBUTES | READ_CONTROL |
-			WRITE_DAC | DELETE;
+		access_bits |= smb_parent_derived_rights(conn, path, uid,
+							 authenticated,
+							 granted & ~access_bits);
+		if (is_owner && !owner_rights)
+			access_bits |= READ_CONTROL | WRITE_DAC;
 	}
 
 	if (granted & ~access_bits) {
