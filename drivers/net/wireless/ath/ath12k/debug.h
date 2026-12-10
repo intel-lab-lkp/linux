@@ -65,9 +65,9 @@ static inline void ath12k_dbg_dump(struct ath12k_base *ab,
 
 #define ath12k_dbg(ab, dbg_mask, fmt, ...)			\
 do {								\
-	typeof(dbg_mask) mask = (dbg_mask);			\
-	if (ath12k_debug_mask & mask)				\
-		__ath12k_dbg(ab, mask, fmt, ##__VA_ARGS__);	\
+	typeof(dbg_mask) __mask = (dbg_mask);			\
+	if (ath12k_debug_mask & __mask)				\
+		__ath12k_dbg(ab, __mask, fmt, ##__VA_ARGS__);	\
 } while (0)
 
 #define ath12k_generic_dbg(dbg_mask, fmt, ...)			\
