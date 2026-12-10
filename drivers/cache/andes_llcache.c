@@ -38,6 +38,7 @@
 
 #define ANDES_LLC_REG_CCTL_CORE_OFFSET		0x10
 #define ANDES_LLC_CCTL_STATUS_MASK_CORE_OFFSET	0x4
+#define ANDES_LLC_CCTL_MAX_CORES		4
 
 #define ANDES_LLC_REG_CCTL_CMD_OFFSET_BY_CORE(n)	\
 	(ANDES_LLC_REG_CCTL_CMD_OFFSET_C0 + ((n) * ANDES_LLC_REG_CCTL_CORE_OFFSET))
@@ -66,7 +67,7 @@ static void andes_cpu_cache_operation(unsigned long start, unsigned long end,
 {
 	unsigned long line_size = andes_priv.andes_cache_line_size;
 	void __iomem *base = andes_priv.llc_base;
-	int mhartid = smp_processor_id();
+	unsigned long hartid = cpuid_to_hartid_map(smp_processor_id());
 	phys_addr_t pa;
 
 	while (end > start) {
@@ -75,10 +76,10 @@ static void andes_cpu_cache_operation(unsigned long start, unsigned long end,
 
 		pa = virt_to_phys((void *)start);
 		/* The access line register is 64 bits; written lo-hi on RV32 */
-		writeq(pa, base + ANDES_LLC_REG_CCTL_ACC_OFFSET_BY_CORE(mhartid));
-		writel(llc_op, base + ANDES_LLC_REG_CCTL_CMD_OFFSET_BY_CORE(mhartid));
+		writeq(pa, base + ANDES_LLC_REG_CCTL_ACC_OFFSET_BY_CORE(hartid));
+		writel(llc_op, base + ANDES_LLC_REG_CCTL_CMD_OFFSET_BY_CORE(hartid));
 		while ((andes_cpu_llc_get_cctl_status() &
-			ANDES_LLC_CCTL_STATUS_MASK_BY_CORE(mhartid)) !=
+			ANDES_LLC_CCTL_STATUS_MASK_BY_CORE(hartid)) !=
 			ANDES_LLC_CCTL_STATUS_IDLE)
 			;
 
@@ -161,6 +162,22 @@ static int andes_get_llc_line_size(struct device_node *np)
 	return 0;
 }
 
+static int __init andes_check_llc_hartids(unsigned long num_cores)
+{
+	unsigned long hartid;
+	unsigned int cpu;
+
+	for_each_possible_cpu(cpu) {
+		hartid = cpuid_to_hartid_map(cpu);
+		if (hartid >= num_cores) {
+			pr_err("No LLC CCTL registers for hart %lu\n", hartid);
+			return -EINVAL;
+		}
+	}
+
+	return 0;
+}
+
 static const struct riscv_nonstd_cache_ops andes_cmo_ops __initconst = {
 	.wback = &andes_dma_cache_wback,
 	.inv = &andes_dma_cache_inv,
@@ -195,7 +212,9 @@ static int __init andes_cache_init(void)
 	if (!andes_priv.llc_base)
 		return -ENOMEM;
 
-	ret = andes_get_llc_line_size(np);
+	ret = andes_check_llc_hartids(ANDES_LLC_CCTL_MAX_CORES);
+	if (!ret)
+		ret = andes_get_llc_line_size(np);
 	if (ret) {
 		iounmap(andes_priv.llc_base);
 		return ret;
