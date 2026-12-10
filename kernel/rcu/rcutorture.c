@@ -4141,6 +4141,10 @@ rcu_torture_cleanup(void)
 	if (rcu_torture_can_boost() && rcutor_hp >= 0)
 		cpuhp_remove_state(rcutor_hp);
 
+	// Wait for running cur_ops->deferred_free() callbacks.
+	if (cur_ops->deferred_free)
+		synchronize_rcu();
+
 	/*
 	 * Wait for all RCU callbacks to fire, then do torture-type-specific
 	 * cleanup operations.
