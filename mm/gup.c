@@ -1886,11 +1886,12 @@ retry:
 }
 
 /**
- * populate_vma_page_range() -  populate a range of pages in the vma.
+ * __populate_vma_page_range() -  populate a range of pages in the vma.
  * @vma:   target vma
  * @start: start address
  * @end:   end address
  * @locked: whether the mmap_lock is still held
+ * @retry: whether retry or not
  *
  * This takes care of mlocking the pages too if VM_LOCKED is set.
  *
@@ -1905,8 +1906,8 @@ retry:
  * If @locked is non-NULL, it must held for read only and may be
  * released.  If it's released, *@locked will be set to 0.
  */
-long populate_vma_page_range(struct vm_area_struct *vma,
-		unsigned long start, unsigned long end, int *locked)
+static long __populate_vma_page_range(struct vm_area_struct *vma,
+		unsigned long start, unsigned long end, int *locked, bool retry)
 {
 	struct mm_struct *mm = vma->vm_mm;
 	unsigned long nr_pages = (end - start) / PAGE_SIZE;
@@ -1916,6 +1917,7 @@ long populate_vma_page_range(struct vm_area_struct *vma,
 
 	VM_WARN_ON_ONCE(!PAGE_ALIGNED(start));
 	VM_WARN_ON_ONCE(!PAGE_ALIGNED(end));
+	VM_WARN_ON_ONCE(retry && (end - start) != PAGE_SIZE);
 	VM_WARN_ON_ONCE_VMA(start < vma->vm_start, vma);
 	VM_WARN_ON_ONCE_VMA(end   > vma->vm_end, vma);
 	mmap_assert_locked(mm);
@@ -1952,6 +1954,9 @@ long populate_vma_page_range(struct vm_area_struct *vma,
 	if (locked)
 		gup_flags |= FOLL_UNLOCKABLE;
 
+	if (locked && retry)
+		gup_flags |= FOLL_TRIED;
+
 	/*
 	 * We made sure addr is within a VMA, so the following will
 	 * not result in a stack expansion that recurses back here.
@@ -1960,6 +1965,12 @@ long populate_vma_page_range(struct vm_area_struct *vma,
 			       NULL, locked ? locked : &local_locked);
 	lru_add_drain();
 	return ret;
+}
+
+long populate_vma_page_range(struct vm_area_struct *vma,
+		unsigned long start, unsigned long end, int *locked)
+{
+	return __populate_vma_page_range(vma, start, end, locked, false);
 }
 
 /*
@@ -2028,10 +2039,12 @@ int __mm_populate(unsigned long start, unsigned long len, int ignore_errors)
 	struct vm_area_struct *vma = NULL;
 	int locked = 0;
 	long ret = 0;
+	bool retry = false;
 
 	end = start + len;
 
 	for (nstart = start; nstart < end; nstart = nend) {
+		unsigned long populate_end;
 		/*
 		 * We want to fault in pages for [nstart; end) address range.
 		 * Find first corresponding VMA.
@@ -2050,16 +2063,31 @@ int __mm_populate(unsigned long start, unsigned long len, int ignore_errors)
 		 * range with the first VMA. Also, skip undesirable VMA types.
 		 */
 		nend = min(end, vma->vm_end);
-		if (vma_test_any(vma, VMA_IO_BIT, VMA_PFNMAP_BIT))
+		if (vma_test_any(vma, VMA_IO_BIT, VMA_PFNMAP_BIT)) {
+			retry = false;
 			continue;
-		if (nstart < vma->vm_start)
+		}
+		if (nstart < vma->vm_start) {
 			nstart = vma->vm_start;
+			retry = false;
+		}
 		/*
-		 * Now fault in a range of pages. populate_vma_page_range()
+		 * Now fault in a range of pages. __populate_vma_page_range()
 		 * double checks the vma flags, so that it won't mlock pages
 		 * if the vma was already munlocked.
+		 *
+		 * If we dropped the mmap_lock due to VM_FAULT_RETRY, retry only
+		 * the faulting page with FOLL_TRIED, so the fault handler
+		 * reports errors instead of making us retry forever.
+		 *
+		 * The VMA may have changed while mmap_lock was dropped.
+		 * This is acceptable since this function looks it up again
+		 * and populates the mappings currently covering the
+		 * requested range, rather than preserving the original VMA.
 		 */
-		ret = populate_vma_page_range(vma, nstart, nend, &locked);
+		populate_end = (retry) ? nstart + PAGE_SIZE : nend;
+		ret = __populate_vma_page_range(vma, nstart, populate_end, &locked, retry);
+		retry = !locked;
 		if (ret < 0) {
 			if (ignore_errors) {
 				ret = 0;
