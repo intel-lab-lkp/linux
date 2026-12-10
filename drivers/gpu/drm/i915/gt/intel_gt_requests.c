@@ -7,11 +7,13 @@
 
 #include "i915_drv.h" /* for_each_engine() */
 #include "i915_request.h"
+#include "intel_context.h"
 #include "intel_engine_heartbeat.h"
 #include "intel_execlists_submission.h"
 #include "intel_gt.h"
 #include "intel_gt_pm.h"
 #include "intel_gt_requests.h"
+#include "intel_reset.h"
 #include "intel_timeline.h"
 
 static bool retire_requests(struct intel_timeline *tl)
@@ -242,6 +244,7 @@ void intel_gt_watchdog_work(struct work_struct *work)
 		container_of(work, typeof(*gt), watchdog.work);
 	struct i915_request *rq, *rn;
 	struct llist_node *first;
+	bool banned;
 
 	first = llist_del_all(&gt->watchdog.list);
 	if (!first)
@@ -261,7 +264,16 @@ void intel_gt_watchdog_work(struct work_struct *work)
 				  rcu_dereference(timeline),
 				  f->seqno);
 			rcu_read_unlock();
+
+			banned = false;
+			if (!READ_ONCE(rq->fence.error) &&
+			    !intel_context_is_banned(rq->context))
+				banned = __i915_request_watchdog_reset(rq);
+
 			i915_request_cancel(rq, -EINTR);
+
+			if (banned)
+				intel_context_ban(rq->context, NULL);
 		}
 		i915_request_put(rq);
 	}
