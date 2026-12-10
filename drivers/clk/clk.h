@@ -19,7 +19,13 @@ static inline struct clk_hw *of_clk_get_hw(struct device_node *np,
 }
 #endif
 
-struct clk_hw *clk_find_hw(const char *dev_id, const char *con_id);
+struct clk_hw *clk_find_hw_dev(struct device *dev, const char *dev_id,
+			       const char *con_id);
+
+static inline struct clk_hw *clk_find_hw(const char *dev_id, const char *con_id)
+{
+	return clk_find_hw_dev(NULL, dev_id, con_id);
+}
 
 #ifdef CONFIG_COMMON_CLK
 struct clk *clk_hw_create_clk(struct device *dev, struct clk_hw *hw,
