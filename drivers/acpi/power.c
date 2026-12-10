@@ -68,6 +68,13 @@ static bool unused_power_resources_quirk;
 static LIST_HEAD(acpi_power_resource_list);
 static DEFINE_MUTEX(power_resource_list_lock);
 
+/*
+ * Power resource _ON/_OFF methods may update hardware registers shared with
+ * other power resources without any locking in AML, and sleep in the middle
+ * of the update, so do not let them interleave with each other.
+ */
+static DEFINE_MUTEX(power_method_lock);
+
 /* --------------------------------------------------------------------------
                              Power Resource Management
    -------------------------------------------------------------------------- */
@@ -362,13 +369,20 @@ void acpi_device_power_remove_dependent(struct acpi_device *adev,
 		acpi_power_resource_remove_dependent(entry->resource, dev);
 }
 
+static acpi_status acpi_power_evaluate(acpi_handle handle, char *method)
+{
+	guard(mutex)(&power_method_lock);
+
+	return acpi_evaluate_object(handle, method, NULL, NULL);
+}
+
 static int __acpi_power_on(struct acpi_power_resource *resource)
 {
 	acpi_handle handle = resource->device.handle;
 	struct acpi_power_dependent_device *dep;
 	acpi_status status = AE_OK;
 
-	status = acpi_evaluate_object(handle, "_ON", NULL, NULL);
+	status = acpi_power_evaluate(handle, "_ON");
 	if (ACPI_FAILURE(status)) {
 		resource->state = ACPI_POWER_RESOURCE_STATE_UNKNOWN;
 		return -ENODEV;
@@ -426,7 +440,7 @@ static int __acpi_power_off(struct acpi_power_resource *resource)
 	acpi_handle handle = resource->device.handle;
 	acpi_status status;
 
-	status = acpi_evaluate_object(handle, "_OFF", NULL, NULL);
+	status = acpi_power_evaluate(handle, "_OFF");
 	if (ACPI_FAILURE(status)) {
 		resource->state = ACPI_POWER_RESOURCE_STATE_UNKNOWN;
 		return -ENODEV;
