@@ -60,6 +60,7 @@ struct ae4_cmd_queue {
 	u32 dridx;
 	u32 tail_wi;
 	u32 id;
+	bool stop;
 };
 
 union dwou {
