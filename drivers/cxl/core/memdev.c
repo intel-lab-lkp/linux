@@ -901,7 +901,8 @@ static int cxl_memdev_release_file(struct inode *inode, struct file *file)
  *
  * Retrieve firmware info for the device specified.
  *
- * Return: 0 if no error: or the result of the mailbox command.
+ * Return: 0 on success, -ENXIO if the device reports fewer than two FW slots,
+ * or a negative error code from the mailbox command.
  *
  * See CXL-3.0 8.2.9.3.1 Get FW Info
  */
@@ -921,6 +922,14 @@ static int cxl_mem_get_fw_info(struct cxl_memdev_state *mds)
 	rc = cxl_internal_send_cmd(cxl_mbox, &mbox_cmd);
 	if (rc < 0)
 		return rc;
+
+	/* The spec requires an active slot plus one to stage an update */
+	if (info.num_slots < 2) {
+		dev_err(&mds->cxlds.cxlmd->dev,
+			"device reports %u FW slots, minimum is 2\n",
+			info.num_slots);
+		return -ENXIO;
+	}
 
 	mds->fw.num_slots = info.num_slots;
 	mds->fw.cur_slot = FIELD_GET(CXL_FW_INFO_SLOT_INFO_CUR_MASK,
