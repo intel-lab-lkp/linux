@@ -229,6 +229,12 @@ static int mctp_rtm_newaddr(struct sk_buff *skb, struct nlmsghdr *nlh,
 	memcpy(tmp_addrs, mdev->addrs, mdev->num_addrs);
 	tmp_addrs[mdev->num_addrs] = addr->s_addr;
 
+	rc = mctp_route_add_local(mdev, addr->s_addr);
+	if (rc && rc != -EEXIST) {
+		kfree(tmp_addrs);
+		return rc;
+	}
+
 	/* Lock to write */
 	spin_lock_irqsave(&mdev->addrs_lock, flags);
 	mdev->num_addrs++;
@@ -238,7 +244,6 @@ static int mctp_rtm_newaddr(struct sk_buff *skb, struct nlmsghdr *nlh,
 	kfree(tmp_addrs);
 
 	mctp_addr_notify(mdev, addr->s_addr, RTM_NEWADDR, skb, nlh);
-	mctp_route_add_local(mdev, addr->s_addr);
 
 	return 0;
 }
