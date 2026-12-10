@@ -1740,11 +1740,14 @@ void rtl8188e_handle_ra_tx_report2(struct rtl8xxxu_priv *priv, struct sk_buff *s
 		.macid_valid = ((u64)_rx_desc[5] << 32) | _rx_desc[4],
 		.min_rpt_time = 0x927c,
 	};
+	bool sta_mode;
 
 	dev_dbg(dev, "%s: len: %d items: %d\n", __func__, tx_rpt_len,
 		tx_rpt.items);
 
-	if (tx_rpt.items && !(tx_rpt.macid_valid & BIT(0)))
+	sta_mode = !priv->vifs[0] ||
+		   priv->vifs[0]->type == NL80211_IFTYPE_STATION;
+	if (sta_mode && tx_rpt.items && !(tx_rpt.macid_valid & BIT(0)))
 		dev_warn(dev, "%s: TX report item 0 not valid\n", __func__);
 
 	ieee80211_iterate_stations_atomic(priv->hw,
