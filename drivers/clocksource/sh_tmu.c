@@ -542,7 +542,7 @@ static int sh_tmu_setup(struct sh_tmu_device *tmu, struct platform_device *pdev)
 	ret = sh_tmu_map_memory(tmu);
 	if (ret < 0) {
 		dev_err(&tmu->pdev->dev, "failed to remap I/O memory\n");
-		goto err_clk_unprepare;
+		goto err_clk_disable;
 	}
 
 	/* Allocate and setup the channels. */
@@ -570,6 +570,8 @@ static int sh_tmu_setup(struct sh_tmu_device *tmu, struct platform_device *pdev)
 err_unmap:
 	kfree(tmu->channels);
 	iounmap(tmu->mapbase);
+err_clk_disable:
+	clk_disable(tmu->clk);
 err_clk_unprepare:
 	clk_unprepare(tmu->clk);
 err_clk_put:
