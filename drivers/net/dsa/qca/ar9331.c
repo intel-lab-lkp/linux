@@ -240,6 +240,7 @@ struct ar9331_sw_priv {
 	struct dsa_switch ds;
 	struct dsa_switch_ops ops;
 	struct irq_domain *irqdomain;
+	int irq;
 	u32 irq_mask;
 	struct mutex lock_irq;
 	struct mii_bus *mbus; /* mdio master */
@@ -814,14 +815,8 @@ static int ar9331_sw_irq_init(struct ar9331_sw_priv *priv)
 	}
 
 	mutex_init(&priv->lock_irq);
-	ret = devm_request_threaded_irq(dev, irq, NULL, ar9331_sw_irq,
-					IRQF_ONESHOT, AR9331_SW_NAME, priv);
-	if (ret) {
-		dev_err(dev, "unable to request irq: %d\n", ret);
-		return ret;
-	}
-
-	priv->irqdomain = irq_domain_create_linear(dev_fwnode(dev), 1, &ar9331_sw_irqdomain_ops,
+	priv->irqdomain = irq_domain_create_linear(dev_fwnode(dev), 1,
+						   &ar9331_sw_irqdomain_ops,
 						   priv);
 	if (!priv->irqdomain) {
 		dev_err(dev, "failed to create IRQ domain\n");
@@ -829,6 +824,16 @@ static int ar9331_sw_irq_init(struct ar9331_sw_priv *priv)
 	}
 
 	irq_set_parent(irq_create_mapping(priv->irqdomain, 0), irq);
+
+	ret = devm_request_threaded_irq(dev, irq, NULL, ar9331_sw_irq,
+					IRQF_ONESHOT, AR9331_SW_NAME, priv);
+	if (ret) {
+		dev_err(dev, "unable to request irq: %d\n", ret);
+		irq_domain_remove(priv->irqdomain);
+		return ret;
+	}
+
+	priv->irq = irq;
 
 	return 0;
 }
@@ -1083,6 +1088,7 @@ static int ar9331_sw_probe(struct mdio_device *mdiodev)
 	return 0;
 
 err_remove_irq:
+	devm_free_irq(&mdiodev->dev, priv->irq, priv);
 	irq_domain_remove(priv->irqdomain);
 
 	return ret;
@@ -1096,14 +1102,16 @@ static void ar9331_sw_remove(struct mdio_device *mdiodev)
 	if (!priv)
 		return;
 
+	dsa_unregister_switch(&priv->ds);
+
 	for (i = 0; i < ARRAY_SIZE(priv->port); i++) {
 		struct ar9331_sw_port *port = &priv->port[i];
 
-		cancel_delayed_work_sync(&port->mib_read);
+		disable_delayed_work_sync(&port->mib_read);
 	}
 
+	devm_free_irq(priv->dev, priv->irq, priv);
 	irq_domain_remove(priv->irqdomain);
-	dsa_unregister_switch(&priv->ds);
 
 	reset_control_assert(priv->sw_reset);
 }
