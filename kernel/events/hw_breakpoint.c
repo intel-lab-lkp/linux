@@ -645,15 +645,6 @@ static int __modify_bp_slot(struct perf_event *bp, u64 old_type, u64 new_type)
 	return err;
 }
 
-static int modify_bp_slot(struct perf_event *bp, u64 old_type, u64 new_type)
-{
-	struct mutex *mtx = bp_constraints_lock(bp);
-	int ret = __modify_bp_slot(bp, old_type, new_type);
-
-	bp_constraints_unlock(mtx);
-	return ret;
-}
-
 /*
  * Allow the kernel debugger to reserve breakpoint slots without
  * taking a lock using the dbg_* variant of for the reserve and
@@ -779,9 +770,15 @@ modify_user_hw_breakpoint_check(struct perf_event *bp, struct perf_event_attr *a
 	}
 
 	if (bp->attr.bp_type != attr->bp_type) {
-		err = modify_bp_slot(bp, bp->attr.bp_type, attr->bp_type);
-		if (err)
-			return err;
+		struct mutex *mtx = bp_constraints_lock(bp);
+
+		err = __modify_bp_slot(bp, bp->attr.bp_type, attr->bp_type);
+		if (!err) {
+			hw_breakpoint_copy_attr(&bp->attr, attr);
+			bp->hw.info = hw;
+		}
+		bp_constraints_unlock(mtx);
+		return err;
 	}
 
 	hw_breakpoint_copy_attr(&bp->attr, attr);
