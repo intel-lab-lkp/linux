@@ -884,6 +884,12 @@ static int refresh_signalling_expectation(struct nf_conn *ct,
 	if (!help)
 		return 0;
 
+	/* 'expires' is supplied by the peer.  Keep the lifetime within what
+	 * the signed jiffies delta check in nf_ct_exp_is_expired() can
+	 * represent.
+	 */
+	expires = min_t(unsigned int, expires, S32_MAX / HZ);
+
 	spin_lock_bh(&nf_conntrack_expect_lock);
 	hlist_for_each_entry_safe(exp, next, &help->expectations, lnode) {
 		if (exp->class != SIP_EXPECT_SIGNALLING ||
