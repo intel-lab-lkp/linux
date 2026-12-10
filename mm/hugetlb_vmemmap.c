@@ -587,21 +587,31 @@ void hugetlb_vmemmap_optimize_folio(struct folio *folio)
 void hugetlb_vmemmap_optimize_folios(struct hstate *h, struct list_head *folio_list)
 {
 	struct folio *folio;
+	unsigned long nr_to_optimize = 0;
 	LIST_HEAD(vmemmap_pages);
 	unsigned long flags = VMEMMAP_DEFER_TLB_FLUSH;
 
 	if (!READ_ONCE(vmemmap_optimize_enabled))
 		return;
 
-	if (!hugetlb_vmemmap_optimizable(h))
+	/* @h is NULL if there are no bootmem folios on a node. */
+	if (list_empty(folio_list))
 		return;
 
-	if (list_empty(folio_list))
+	if (!hugetlb_vmemmap_optimizable(h))
 		return;
 
 	down_write(&vmemmap_remap_rwsem);
 	list_for_each_entry(folio, folio_list, lru) {
-		int ret = vmemmap_pteify_folio(folio, flags);
+		int ret;
+
+		/* Bootmem folios may already be optimized. */
+		if (folio_test_hugetlb_vmemmap_optimized(folio))
+			continue;
+
+		nr_to_optimize++;
+
+		ret = vmemmap_pteify_folio(folio, flags);
 
 		/*
 		 * Splitting the PMD requires allocating a page, thus let's fail
@@ -613,11 +623,19 @@ void hugetlb_vmemmap_optimize_folios(struct hstate *h, struct list_head *folio_l
 			break;
 	}
 
+	if (!nr_to_optimize) {
+		up_write(&vmemmap_remap_rwsem);
+		return;
+	}
+
 	flush_tlb_all();
 	downgrade_write(&vmemmap_remap_rwsem);
 
 	list_for_each_entry(folio, folio_list, lru) {
 		int ret;
+
+		if (folio_test_hugetlb_vmemmap_optimized(folio))
+			continue;
 
 		ret = __hugetlb_vmemmap_optimize_folio(folio, &vmemmap_pages, flags);
 
