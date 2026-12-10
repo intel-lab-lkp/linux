@@ -68,6 +68,10 @@ struct gpio_desc;
  *	minimum interval after transmitter-empty. The choice must remain stable
  *	while the TTY port mutex is held. Without this hook, supply a timestamp.
  *
+ * @sync_frame_tx: Drain outstanding ordinary TX callbacks after the framed
+ *	writer claims the transmitter and before timing the first idle guard.
+ *	Called once per message with the port mutex held; may sleep.
+ *
  * @write_frame: ``int ()(struct uart_port *port, const u8 *buf, size_t len,
  *			     ktime_t *start)``
  *
@@ -430,6 +434,7 @@ struct uart_ops {
 	int		(*handoff_frame_tx)(struct uart_port *port, bool synced);
 	void		(*release_frame_tx)(struct uart_port *port);
 	bool		(*frame_start_at_temt)(struct uart_port *port, size_t len);
+	int		(*sync_frame_tx)(struct uart_port *port);
 	unsigned int	(*tx_empty)(struct uart_port *);
 	int		(*write_frame)(struct uart_port *port, const u8 *buf,
 				       size_t len, ktime_t *start);
@@ -635,7 +640,7 @@ struct uart_port {
 	bool			cons_flow;		/* user specified console flow control */
 	unsigned int		mctrl;			/* current modem ctrl settings */
 	unsigned int		frame_time;		/* frame timing in ns */
-	unsigned int		framed_tx_max;		/* maximum atomic TX frame */
+	unsigned int		framed_tx_max;		/* maximum PIO frame size */
 	unsigned int		type;			/* port type */
 	const struct uart_ops	*ops;
 	unsigned int		custom_divisor;
@@ -662,6 +667,7 @@ struct uart_port {
 	struct gpio_desc	*rs485_rx_during_tx_gpio; /* Output GPIO that sets the state of RS485 RX during TX */
 	struct serial_iso7816   iso7816;
 	bool			framed_tx_active;	/* protected by port lock */
+	bool			framed_tx_dma;		/* reserve TX storage beyond the TTY FIFO */
 	bool			framed_tx_failed;	/* last close resets the transmitter */
 	unsigned char		framed_tx_x_char;	/* deferred priority char */
 	void			*private_data;		/* generic platform data pointer */
@@ -897,6 +903,7 @@ enum uart_pm_state {
  */
 struct uart_state {
 	struct tty_port		port;
+	unsigned int		xmit_buf_size;	/* allocation, including any framed TX space */
 
 	enum uart_pm_state	pm_state;
 

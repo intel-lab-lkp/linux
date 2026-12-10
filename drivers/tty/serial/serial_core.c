@@ -256,26 +256,31 @@ static void uart_change_line_settings(struct tty_struct *tty, struct uart_state 
 	}
 }
 
-static int uart_alloc_xmit_buf(struct tty_port *port)
+static int uart_alloc_xmit_buf(struct uart_port *uport)
 {
-	struct uart_state *state = container_of(port, struct uart_state, port);
-	struct uart_port *uport;
+	struct uart_state *state = uport->state;
+	unsigned int size = UART_XMIT_SIZE;
 	unsigned long flags;
-	u8 *buf;
+	u8 *buf = NULL;
 
-	/*
-	 * Initialise and allocate the transmit and temporary
-	 * buffer.
-	 */
-	buf = kzalloc(PAGE_SIZE, GFP_KERNEL);
+	/* Leave the TTY FIFO available for ordinary output during a frame. */
+	if (uport->framed_tx_dma) {
+		size += UART_MSG_MAX_BYTES;
+		buf = kzalloc(size, GFP_KERNEL | __GFP_NORETRY | __GFP_NOWARN);
+	}
+	if (!buf) {
+		size = UART_XMIT_SIZE;
+		buf = kzalloc(size, GFP_KERNEL);
+	}
 	if (!buf)
 		return -ENOMEM;
 
 	uport = uart_port_ref_lock(state, &flags);
 	if (!state->port.xmit_buf) {
 		state->port.xmit_buf = buf;
+		state->xmit_buf_size = size;
 		kfifo_init(&state->port.xmit_fifo, state->port.xmit_buf,
-				PAGE_SIZE);
+			   UART_XMIT_SIZE);
 		uart_port_unlock_deref(uport, flags);
 	} else {
 		uart_port_unlock_deref(uport, flags);
@@ -305,6 +310,7 @@ static void uart_free_xmit_buf(struct tty_port *port)
 	uport = uart_port_ref_lock(state, &flags);
 	xmit_buf = port->xmit_buf;
 	port->xmit_buf = NULL;
+	state->xmit_buf_size = 0;
 	INIT_KFIFO(port->xmit_fifo);
 	uart_port_unlock_deref(uport, flags);
 
@@ -329,7 +335,7 @@ static int uart_port_startup(struct tty_struct *tty, struct uart_state *state,
 	 */
 	uart_change_pm(state, UART_PM_STATE_ON);
 
-	retval = uart_alloc_xmit_buf(&state->port);
+	retval = uart_alloc_xmit_buf(uport);
 	if (retval)
 		return retval;
 
@@ -1234,6 +1240,8 @@ static int uart_framed_wait_empty(struct uart_port *uport, ktime_t deadline,
 		if (!queued && (uport->ops->tx_empty(uport) & TIOCSER_TEMT)) {
 			int ret = 0;
 
+			if (READ_ONCE(uport->framed_tx_failed))
+				return -EIO;
 			if (stage == UART_FRAMED_RESERVE) {
 				ret = uart_framed_begin(uport);
 			} else if (stage == UART_FRAMED_HANDOFF &&
@@ -1419,7 +1427,14 @@ static int uart_framed_send(struct uart_port *uport,
 	unsigned int i;
 	int ret;
 
-	/* Close the race between observing TEMT and claiming the port. */
+	/* A flushed DMA descriptor may still write to the ostensibly empty UART. */
+	if (uport->ops->sync_frame_tx) {
+		ret = uport->ops->sync_frame_tx(uport);
+		if (ret) {
+			*safe_boundary = false;
+			return ret;
+		}
+	}
 	ret = uart_framed_wait_empty(uport, deadline, UART_FRAMED_HANDOFF);
 	if (ret)
 		return ret;

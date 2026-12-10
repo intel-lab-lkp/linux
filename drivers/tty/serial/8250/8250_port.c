@@ -1925,9 +1925,10 @@ static int serial8250_tx_threshold_handle_irq(struct uart_port *port)
 static unsigned int serial8250_frame_limit(struct uart_port *port)
 {
 	struct uart_8250_port *up = up_to_u8250p(port);
+	unsigned int limit;
 
 	lockdep_assert_held_once(&port->lock);
-	if (up->dma || port->type == PORT_16C950 ||
+	if (port->type == PORT_16C950 ||
 	    !(up->capabilities & UART_CAP_FIFO) ||
 	    !(up->fcr & UART_FCR_ENABLE_FIFO) ||
 	    (up->capabilities & (UART_CAP_HFIFO | UART_CAP_MINI |
@@ -1936,7 +1937,12 @@ static unsigned int serial8250_frame_limit(struct uart_port *port)
 	    (up->lcr & UART_LCR_SBC))
 		return 0;
 
-	return min3(port->framed_tx_max, port->fifosize, up->tx_loadsz);
+	limit = min3(port->framed_tx_max, port->fifosize, up->tx_loadsz);
+	if (!limit || !up->dma)
+		return limit;
+	if (!port->framed_tx_dma)
+		return 0;
+	return max_t(unsigned int, limit, up->dma->framed_tx_size);
 }
 
 static int serial8250_handoff_frame_tx(struct uart_port *port, bool synced)
@@ -1947,7 +1953,7 @@ static int serial8250_handoff_frame_tx(struct uart_port *port, bool synced)
 	lockdep_assert_held_once(&port->lock);
 	if (!serial8250_frame_limit(port))
 		return -EOPNOTSUPP;
-	if (!uart_lsr_tx_empty(serial_lsr_in(up)))
+	if (serial8250_tx_dma_running(up) || !uart_lsr_tx_empty(serial_lsr_in(up)))
 		return -EAGAIN;
 	if (em485 && (!up->rs485_start_tx || !up->rs485_stop_tx))
 		return -EBUSY;
@@ -1981,6 +1987,13 @@ static void serial8250_release_frame_tx(struct uart_port *port)
 	}
 }
 
+static bool serial8250_frame_uses_dma(struct uart_port *port, size_t len)
+{
+	struct uart_8250_dma *dma = up_to_u8250p(port)->dma;
+
+	return dma && dma->txchan && len && len <= dma->framed_tx_size;
+}
+
 static int serial8250_write_frame(struct uart_port *port, const u8 *buf,
 				  size_t len, ktime_t *start)
 {
@@ -1992,8 +2005,15 @@ static int serial8250_write_frame(struct uart_port *port, const u8 *buf,
 		return -EOPNOTSUPP;
 	if (!len || len > limit)
 		return -EMSGSIZE;
-	if (port->x_char || !uart_lsr_tx_empty(serial_lsr_in(up)))
+	if (serial8250_tx_dma_running(up) || port->x_char ||
+	    !uart_lsr_tx_empty(serial_lsr_in(up)))
 		return -EBUSY;
+
+	/* Prefer DMA; frames that it cannot take are written to the FIFO. */
+	if (serial8250_frame_uses_dma(port, len))
+		return serial8250_tx_dma_frame(up, buf, len, start);
+	if (len > min3(port->framed_tx_max, port->fifosize, up->tx_loadsz))
+		return -EMSGSIZE;
 
 	serial_out(up, UART_TX, buf[0]);
 	*start = ktime_get();
@@ -2510,6 +2530,7 @@ int serial8250_do_startup(struct uart_port *port)
 		if (msg) {
 			dev_warn_ratelimited(port->dev, "%s\n", msg);
 			up->dma = NULL;
+			port->framed_tx_dma = false;
 		}
 	}
 
@@ -3317,9 +3338,11 @@ static const char *serial8250_type(struct uart_port *port)
 
 static const struct uart_ops serial8250_pops = {
 	.tx_empty	= serial8250_tx_empty,
+	.sync_frame_tx	= serial8250_sync_frame_tx,
 	.frame_limit	= serial8250_frame_limit,
 	.handoff_frame_tx = serial8250_handoff_frame_tx,
 	.release_frame_tx = serial8250_release_frame_tx,
+	.frame_start_at_temt = serial8250_frame_uses_dma,
 	.write_frame	= serial8250_write_frame,
 	.prepare_frame	= serial8250_prepare_frame,
 	.finish_frame	= serial8250_finish_frame,
@@ -3387,6 +3410,10 @@ void serial8250_set_defaults(struct uart_8250_port *up)
 		if (!up->dma->rx_dma)
 			up->dma->rx_dma = serial8250_rx_dma;
 	}
+	port->framed_tx_dma = IS_ENABLED(CONFIG_SERIAL_8250_DMA) &&
+			      port->framed_tx_max && up->dma &&
+			      up->dma->tx_dma == serial8250_tx_dma &&
+			      !up->dma->prepare_tx_dma;
 }
 EXPORT_SYMBOL_GPL(serial8250_set_defaults);
 

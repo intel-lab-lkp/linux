@@ -957,8 +957,10 @@ void serial8250_unregister_port(struct uart_8250_port *uart)
 	/* Finish any framed message before removing its direction control. */
 	if (uart->port.state) {
 		guard(mutex)(&uart->port.state->port.mutex);
-		scoped_guard(uart_port_lock_irqsave, &uart->port)
+		scoped_guard(uart_port_lock_irqsave, &uart->port) {
 			uart->port.framed_tx_max = 0;
+			uart->port.framed_tx_dma = false;
+		}
 	}
 	scoped_guard(uart_port_lock_irqsave, &uart->port)
 		serial8250_em485_destroy(uart);

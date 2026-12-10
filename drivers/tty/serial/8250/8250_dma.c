@@ -4,12 +4,24 @@
  *
  * Copyright (C) 2013 Intel Corporation
  */
+#include <linux/dma-mapping.h>
+#include <linux/serial_reg.h>
+#include <linux/string.h>
 #include <linux/tty.h>
 #include <linux/tty_flip.h>
-#include <linux/serial_reg.h>
-#include <linux/dma-mapping.h>
 
 #include "8250.h"
+
+static void serial8250_tx_frame_complete(void *param,
+					 const struct dmaengine_result *result)
+{
+	struct uart_8250_port *p = param;
+
+	guard(uart_port_lock_irqsave)(&p->port);
+	if (result->result != DMA_TRANS_NOERROR || result->residue)
+		WRITE_ONCE(p->port.framed_tx_failed, true);
+	p->dma->framed_tx_running = false;
+}
 
 static void __dma_tx_complete(void *param)
 {
@@ -25,6 +37,10 @@ static void __dma_tx_complete(void *param)
 	uart_port_lock_irqsave(&p->port, &flags);
 
 	dma->tx_running = 0;
+	if (p->port.framed_tx_active) {
+		uart_port_unlock_irqrestore(&p->port, flags);
+		return;
+	}
 
 	uart_xmit_advance(&p->port, dma->tx_size);
 
@@ -149,6 +165,64 @@ err:
 	return ret;
 }
 
+int serial8250_sync_frame_tx(struct uart_port *port)
+{
+	struct uart_8250_dma *dma = up_to_u8250p(port)->dma;
+	int ret;
+
+	/* No ordinary TX can be submitted between termination and drain. */
+	scoped_guard(uart_port_lock_irqsave, port) {
+		if (!dma || !dma->framed_tx_needs_sync)
+			return 0;
+	}
+	ret = dmaengine_terminate_sync(dma->txchan);
+	if (!ret) {
+		guard(uart_port_lock_irqsave)(port);
+		dma->framed_tx_needs_sync = false;
+	}
+	return ret;
+}
+
+int serial8250_tx_dma_frame(struct uart_8250_port *p, const u8 *buf,
+			    size_t len, ktime_t *start)
+{
+	struct uart_8250_dma *dma = p->dma;
+	struct dma_async_tx_descriptor *desc;
+	struct device *dev;
+	dma_cookie_t cookie;
+
+	lockdep_assert_held_once(&p->port.lock);
+
+	dev = dmaengine_get_dma_device(dma->txchan);
+	dma_sync_single_range_for_cpu(dev, dma->tx_addr, UART_XMIT_SIZE,
+				      len, DMA_TO_DEVICE);
+	memcpy(p->port.state->port.xmit_buf + UART_XMIT_SIZE, buf, len);
+	dma_sync_single_range_for_device(dev, dma->tx_addr, UART_XMIT_SIZE,
+					 len, DMA_TO_DEVICE);
+
+	/* One descriptor owns the complete frame; no callback refills it. */
+	desc = dmaengine_prep_slave_single(dma->txchan,
+					   dma->tx_addr + UART_XMIT_SIZE,
+					   len, DMA_MEM_TO_DEV,
+					   DMA_PREP_INTERRUPT | DMA_CTRL_ACK);
+	if (!desc)
+		return -EBUSY;
+
+	desc->callback_result = serial8250_tx_frame_complete;
+	desc->callback_param = p;
+	cookie = dmaengine_submit(desc);
+	if (dma_submit_error(cookie))
+		return cookie;
+
+	dma->framed_tx_running = true;
+	p->port.icount.tx += len;
+	dma_async_issue_pending(dma->txchan);
+	/* DMAengine does not report when the first byte reaches the UART. */
+	*start = 0;
+
+	return 0;
+}
+
 void serial8250_tx_dma_flush(struct uart_8250_port *p)
 {
 	struct uart_8250_dma *dma = p->dma;
@@ -166,6 +240,8 @@ void serial8250_tx_dma_flush(struct uart_8250_port *p)
 	 * We can't use `dmaengine_terminate_sync` because `uart_flush_buffer` is
 	 * holding the uart port spinlock.
 	 */
+	if (p->port.framed_tx_max)
+		dma->framed_tx_needs_sync = true;
 	dmaengine_terminate_async(dma->txchan);
 
 	/*
@@ -219,6 +295,39 @@ void serial8250_rx_dma_flush(struct uart_8250_port *p)
 	dmaengine_terminate_async(dma->rxchan);
 }
 EXPORT_SYMBOL_GPL(serial8250_rx_dma_flush);
+
+static int serial8250_map_tx_buf(struct uart_8250_port *p, struct device *dev)
+{
+	struct uart_8250_dma *dma = p->dma;
+	struct uart_state *state = p->port.state;
+	size_t size = min_t(size_t, state->xmit_buf_size, dma_max_mapping_size(dev));
+
+	dma->framed_tx_size = 0;
+	if (p->port.framed_tx_dma && size > UART_XMIT_SIZE) {
+		size_t extra = min_t(size_t, size - UART_XMIT_SIZE,
+				     dma_get_max_seg_size(dev));
+		dma_addr_t addr;
+
+		addr = dma_map_single(dev, state->port.xmit_buf,
+				      UART_XMIT_SIZE + extra, DMA_TO_DEVICE);
+		if (!dma_mapping_error(dev, addr)) {
+			dma_addr_t frame = addr + UART_XMIT_SIZE;
+			unsigned long mask = dma_get_seg_boundary(dev);
+
+			dma->tx_addr = addr;
+			dma->tx_map_size = UART_XMIT_SIZE + extra;
+			/* Limit the last byte to this segment's boundary. */
+			dma->framed_tx_size = 1 + min_t(size_t, extra - 1, mask & ~frame);
+			return 0;
+		}
+	}
+
+	/* An unavailable frame area must not disable ordinary TX DMA. */
+	dma->tx_map_size = UART_XMIT_SIZE;
+	dma->tx_addr = dma_map_single(dev, state->port.xmit_buf,
+				      UART_XMIT_SIZE, DMA_TO_DEVICE);
+	return dma_mapping_error(dev, dma->tx_addr) ? -ENOMEM : 0;
+}
 
 int serial8250_request_dma(struct uart_8250_port *p)
 {
@@ -298,13 +407,12 @@ int serial8250_request_dma(struct uart_8250_port *p)
 		goto err;
 	}
 
-	/* TX buffer */
-	dma->tx_addr = dma_map_single(tx_dev, p->port.state->port.xmit_buf,
-				      UART_XMIT_SIZE, DMA_TO_DEVICE);
-	if (dma_mapping_error(tx_dev, dma->tx_addr)) {
+	dma->framed_tx_running = false;
+	dma->framed_tx_needs_sync = false;
+	ret = serial8250_map_tx_buf(p, tx_dev);
+	if (ret) {
 		dma_free_coherent(rx_dev, dma->rx_size,
 				  dma->rx_buf, dma->rx_addr);
-		ret = -ENOMEM;
 		goto err;
 	}
 
@@ -337,7 +445,9 @@ void serial8250_release_dma(struct uart_8250_port *p)
 	/* Release TX resources */
 	dmaengine_terminate_sync(dma->txchan);
 	dma_unmap_single(dmaengine_get_dma_device(dma->txchan), dma->tx_addr,
-			 UART_XMIT_SIZE, DMA_TO_DEVICE);
+			 dma->tx_map_size, DMA_TO_DEVICE);
+	dma->framed_tx_size = 0;
+	dma->framed_tx_running = false;
 	dma_release_channel(dma->txchan);
 	dma->txchan = NULL;
 	dma->tx_running = 0;
