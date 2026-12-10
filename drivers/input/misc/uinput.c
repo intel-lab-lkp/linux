@@ -358,7 +358,16 @@ static int uinput_create_device(struct uinput_device *udev)
 		goto fail1;
 	}
 
+	dev->event = uinput_dev_event;
+
 	if (udev->ff_effects_max) {
+		/*
+		 * The standard input_ff_flush() implementation does
+		 * not quite work for uinput as we can't reasonably
+		 * handle FF requests during device teardown.
+		 */
+		dev->flush = uinput_dev_flush;
+
 		error = input_ff_create(dev, udev->ff_effects_max);
 		if (error)
 			goto fail1;
@@ -368,15 +377,7 @@ static int uinput_create_device(struct uinput_device *udev)
 		dev->ff->playback = uinput_dev_playback;
 		dev->ff->set_gain = uinput_dev_set_gain;
 		dev->ff->set_autocenter = uinput_dev_set_autocenter;
-		/*
-		 * The standard input_ff_flush() implementation does
-		 * not quite work for uinput as we can't reasonably
-		 * handle FF requests during device teardown.
-		 */
-		dev->flush = uinput_dev_flush;
 	}
-
-	dev->event = uinput_dev_event;
 
 	input_set_drvdata(udev->dev, udev);
 

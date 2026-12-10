@@ -283,7 +283,9 @@ EXPORT_SYMBOL_GPL(input_ff_event);
  * @max_effects: maximum number of effects supported by the device
  *
  * This function allocates all necessary memory for a force feedback
- * portion of an input device and installs all default handlers.
+ * portion of an input device and installs the default event and flush
+ * handlers if the device did not provide its own, otherwise the
+ * device's own handlers must call the corresponding ff ones.
  * @dev->ffbit should be already set up before calling this function.
  * Once ff device is created you need to setup its upload, erase,
  * playback and other handlers before registering input device
@@ -314,8 +316,10 @@ int input_ff_create(struct input_dev *dev, unsigned int max_effects)
 	ff->max_effects = max_effects;
 	mutex_init(&ff->mutex);
 
-	dev->flush = input_ff_flush;
-	dev->event = input_ff_event;
+	if (!dev->flush)
+		dev->flush = input_ff_flush;
+	if (!dev->event)
+		dev->event = input_ff_event;
 	__set_bit(EV_FF, dev->evbit);
 
 	/* Copy "true" bits into ff device bitmap */
