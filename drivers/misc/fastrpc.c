@@ -1157,6 +1157,56 @@ static struct fastrpc_phy_page *fastrpc_phy_page_start(struct fastrpc_invoke_buf
 	return (struct fastrpc_phy_page *)(&buf[len]);
 }
 
+static u64 fastrpc_map_offset(u64 ptr)
+{
+	struct vm_area_struct *vma;
+	u64 off = 0;
+
+	mmap_read_lock(current->mm);
+	vma = vma_lookup(current->mm, ptr);
+	if (vma)
+		off = (ptr & PAGE_MASK) - vma->vm_start;
+	mmap_read_unlock(current->mm);
+
+	return off;
+}
+
+static void fastrpc_map_sync(struct fastrpc_map *map, u64 start, u64 len,
+			     enum dma_data_direction dir, bool for_device)
+{
+	struct device *dev = map->attach->dev;
+	struct scatterlist *sg;
+	u64 end, pos = 0;
+	unsigned int i;
+
+	if (map->attr & FASTRPC_ATTR_SECUREMAP)
+		return;
+
+	if (start >= map->size)
+		return;
+	end = min(start + len, map->size);
+
+	for_each_sgtable_dma_sg(map->table, sg, i) {
+		u64 seg_start = pos, seg_end = pos + sg_dma_len(sg);
+		u64 a, b;
+
+		pos = seg_end;
+		if (seg_end <= start)
+			continue;
+		if (seg_start >= end)
+			break;
+
+		a = max(seg_start, start);
+		b = min(seg_end, end);
+		if (for_device)
+			dma_sync_single_range_for_device(dev, sg_dma_address(sg),
+							 a - seg_start, b - a, dir);
+		else
+			dma_sync_single_range_for_cpu(dev, sg_dma_address(sg),
+						      a - seg_start, b - a, dir);
+	}
+}
+
 static int fastrpc_get_args(u32 kernel, struct fastrpc_invoke_ctx *ctx)
 {
 	struct device *dev = ctx->fl->sctx->dev;
@@ -1213,17 +1263,15 @@ static int fastrpc_get_args(u32 kernel, struct fastrpc_invoke_ctx *ctx)
 			continue;
 
 		if (ctx->maps[i]) {
-			struct vm_area_struct *vma = NULL;
+			u64 off = fastrpc_map_offset(ctx->args[i].ptr);
 
 			rpra[i].buf.pv = (u64) ctx->args[i].ptr;
-			pages[i].addr = ctx->maps[i]->dma_addr;
+			pages[i].addr = ctx->maps[i]->dma_addr + off;
 
-			mmap_read_lock(current->mm);
-			vma = vma_lookup(current->mm, ctx->args[i].ptr);
-			if (vma)
-				pages[i].addr += (ctx->args[i].ptr & PAGE_MASK) -
-						 vma->vm_start;
-			mmap_read_unlock(current->mm);
+			fastrpc_map_sync(ctx->maps[i],
+					 off + (ctx->args[i].ptr & ~PAGE_MASK), len,
+					 i < inbufs ? DMA_TO_DEVICE : DMA_FROM_DEVICE,
+					 true);
 
 			pg_start = (ctx->args[i].ptr & PAGE_MASK) >> PAGE_SHIFT;
 			pg_end = ((ctx->args[i].ptr + len - 1) & PAGE_MASK) >>
@@ -1313,7 +1361,15 @@ static int fastrpc_put_args(struct fastrpc_invoke_ctx *ctx,
 	inbufs = REMOTE_SCALARS_INBUFS(ctx->sc);
 
 	for (i = inbufs; i < ctx->nbufs; ++i) {
-		if (!ctx->maps[i]) {
+		if (ctx->maps[i]) {
+			u64 ptr = ctx->args[i].ptr;
+
+			if (ctx->args[i].length)
+				fastrpc_map_sync(ctx->maps[i],
+						 fastrpc_map_offset(ptr) + (ptr & ~PAGE_MASK),
+						 ctx->args[i].length,
+						 DMA_FROM_DEVICE, false);
+		} else {
 			void *src = (void *)(uintptr_t)rpra[i].buf.pv;
 			void *dst = (void *)(uintptr_t)ctx->args[i].ptr;
 			u64 len = rpra[i].buf.len;
