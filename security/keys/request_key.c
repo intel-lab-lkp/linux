@@ -376,6 +376,7 @@ static int construct_alloc_key(struct keyring_search_context *ctx,
 	struct key *key;
 	key_perm_t perm;
 	key_ref_t key_ref;
+	bool link_on_instantiation = false;
 	int ret;
 
 	kenter("%s,%s,,,",
@@ -404,6 +405,10 @@ static int construct_alloc_key(struct keyring_search_context *ctx,
 		ret = __key_link_lock(dest_keyring, &key->index_key);
 		if (ret < 0)
 			goto link_lock_failed;
+		if (dest_keyring->restrict_link) {
+			link_on_instantiation = true;
+			__key_link_end(dest_keyring, &key->index_key, NULL);
+		}
 	}
 
 	/*
@@ -424,7 +429,7 @@ static int construct_alloc_key(struct keyring_search_context *ctx,
 	if (!IS_ERR(key_ref))
 		goto key_already_present;
 
-	if (dest_keyring) {
+	if (dest_keyring && !link_on_instantiation) {
 		ret = __key_link_begin(dest_keyring, &key->index_key, &edit);
 		if (ret < 0)
 			goto link_alloc_failed;
@@ -432,7 +437,7 @@ static int construct_alloc_key(struct keyring_search_context *ctx,
 	}
 
 	mutex_unlock(&key_construction_mutex);
-	if (dest_keyring)
+	if (dest_keyring && !link_on_instantiation)
 		__key_link_end(dest_keyring, &key->index_key, edit);
 	mutex_unlock(&user->cons_lock);
 	*_key = key;
@@ -445,7 +450,7 @@ key_already_present:
 	key_put(key);
 	mutex_unlock(&key_construction_mutex);
 	key = key_ref_to_ptr(key_ref);
-	if (dest_keyring) {
+	if (dest_keyring && !link_on_instantiation) {
 		ret = __key_link_begin(dest_keyring, &key->index_key, &edit);
 		if (ret < 0)
 			goto link_alloc_failed_unlocked;
@@ -457,6 +462,16 @@ key_already_present:
 			goto link_check_failed;
 	}
 	mutex_unlock(&user->cons_lock);
+	if (link_on_instantiation) {
+		ret = wait_for_key_construction(key, false);
+		if (ret == 0)
+			ret = key_link(dest_keyring, key);
+		if (ret < 0) {
+			key_put(key);
+			kleave(" = %d [linkcheck]", ret);
+			return ret;
+		}
+	}
 	*_key = key;
 	kleave(" = -EINPROGRESS [%d]", key_serial(key));
 	return -EINPROGRESS;
@@ -636,6 +651,14 @@ struct key *request_key_and_link(struct key_type *type,
 
 		key = key_ref_to_ptr(key_ref);
 		if (dest_keyring) {
+			if (READ_ONCE(dest_keyring->restrict_link)) {
+				ret = wait_for_key_construction(key, false);
+				if (ret < 0) {
+					key_put(key);
+					key = ERR_PTR(ret);
+					goto error_free;
+				}
+			}
 			ret = key_link(dest_keyring, key);
 			if (ret < 0) {
 				key_put(key);
