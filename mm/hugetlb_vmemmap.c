@@ -576,6 +576,9 @@ void hugetlb_vmemmap_optimize_folio(struct folio *folio)
 	if (!READ_ONCE(vmemmap_optimize_enabled))
 		return;
 
+	if (!arch_supports_vmemmap_remap())
+		return;
+
 	guard(rwsem_read)(&vmemmap_remap_rwsem);
 	__hugetlb_vmemmap_optimize_folio(folio, &vmemmap_pages, 0);
 	free_vmemmap_page_list(&vmemmap_pages);
