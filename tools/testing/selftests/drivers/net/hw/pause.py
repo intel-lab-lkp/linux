@@ -6,15 +6,15 @@ Driver-related behavior tests for Pause-based Flow Control.
 """
 
 import errno
-import json
-import os
-import time
 
 from lib.py import KsftFailEx, KsftNamedVariant, KsftSkipEx
 from lib.py import NetDrvEpEnv
-from lib.py import cmd, defer, ethtool, ip, wait_file
+from lib.py import cmd, defer, ethtool, ip
 from lib.py import ksft_disruptive, ksft_variants, ksft_run
 from lib.py import ksft_eq, ksft_exit, ksft_in, ksft_not_in, ksft_pr
+from lib.py import controllable_lp, ethtool_ret, forced_link_settings, onoff
+from lib.py import require_controllable_lp, require_link_autoneg
+from lib.py import wait_for_aneg, wait_for_link
 
 # Linkmodes to Pause params :
 # Pause bit is set if rx == 1
@@ -26,129 +26,10 @@ pauseparams_to_linkmodes = {
         1: {"rx": 1, "tx": 1, "linkmodes": ["Pause"]}},
 }
 
-def onoff(val):
-    """ Convert a bool to on/off """
-    return "on" if val else "off"
-
 pauseparams_variants = [
     KsftNamedVariant(f"RX {onoff(p['rx'])} TX {onoff(p['tx'])}", p)
     for by_tx in pauseparams_to_linkmodes.values() for p in by_tx.values()
 ]
-
-_strerrors = {os.strerror(e): e for e in errno.errorcode}
-
-def ethtool_ret(command, is_get=True, host=None):
-    """ Execute an ethtool command, returns the return code and JSON content
-
-    :param command: the ethtool arguments
-    :param is_get: Is the command a get or a set. Get commands return the loaded
-                   JSON attributes
-    :param host: The host on which to run the command on. None means local host.
-    """
-    json_flag = "--json" if is_get else ""
-    cmd_res = cmd(f"ethtool {json_flag} {command}", host=host, fail=False)
-
-    if cmd_res.ret != 0:
-        # ethtool returns 1 upon error, not the netlink errcode. Try to get it
-        # by parsing the stderr output, which looks like :
-        # "netlink error: Operation not supported"
-        for line in cmd_res.stderr.splitlines():
-            err = _strerrors.get(line.rsplit(": ", 1)[-1].strip())
-            if err:
-                return err, None
-        return cmd_res.ret, None
-
-    # Not a get operation, we don't have any JSON output to parse
-    if not is_get:
-        return 0, None
-
-    return 0, json.loads(cmd_res.stdout)[0]
-
-def wait_for_link(cfg, timeout=15):
-    """ Wait for the link to come up """
-
-    wait_file(f"/sys/class/net/{cfg.ifname}/carrier",
-              lambda x: x.strip() == "1", deadline=timeout)
-
-def wait_for_aneg(cfg, link_drop=False, timeout=15):
-    """ Wait for a renegotiation to complete
-
-    :param link_drop: Set to true if the link HAS to flap.
-    """
-    try:
-        wait_file(f"/sys/class/net/{cfg.ifname}/carrier",
-                  lambda x: x.strip() == "0",
-                  deadline=timeout if link_drop else 2)
-    except TimeoutError:
-        if link_drop:
-            raise
-
-    wait_for_link(cfg, timeout)
-
-def controllable_lp(cfg):
-    """ Whether the remote interface is the link partner of the local one.
-
-    For low level ethtool tests, we need to have the remote directly connected
-    to the local host (i.e. not through a switch).
-
-    This is tested by taking triggering a link renegotiation and checking the
-    carrier_changes counter on the partner.
-
-    :returns: True if the remote is our link partner
-    """
-    controllable = getattr(cfg, "lp_controllable", None)
-    if controllable is not None:
-        return controllable
-
-    carrier_changes_cmd = f"cat /sys/class/net/{cfg.remote_ifname}/carrier_changes"
-    before = int(cmd(carrier_changes_cmd, host=cfg.remote).stdout)
-
-    ret, _ = ethtool_ret(f"-r {cfg.ifname}", is_get=False)
-    if ret != 0:
-        raise KsftSkipEx(f"ethtool -r {cfg.ifname} failed: {errno.errorcode.get(ret, ret)}")
-
-    wait_for_aneg(cfg, link_drop=True)
-
-    link_changed = False
-    end = time.monotonic() + 5
-    while not link_changed and time.monotonic() < end:
-        time.sleep(0.1)
-        after = int(cmd(carrier_changes_cmd, host=cfg.remote).stdout)
-        link_changed = after > before
-
-    cfg.lp_controllable = link_changed
-    return cfg.lp_controllable
-
-def require_controllable_lp(cfg):
-    """ Skip if the remote isn't directly controllable, e.g. accessed through
-        a switch
-    """
-    if not controllable_lp(cfg):
-        raise KsftSkipEx(f"{cfg.remote_ifname} is not directly connected to {cfg.ifname}")
-
-def require_link_autoneg(cfg):
-    """ Skip if local or remote device don't support link aneg """
-    # Does local device support link aneg
-    if not ethtool(f"{cfg.ifname}", json=True)[0]["supports-auto-negotiation"]:
-        raise KsftSkipEx(f"{cfg.ifname} doesn't support link autoneg")
-
-    # Does remote device support link aneg
-    if not ethtool(f"{cfg.remote_ifname}",
-                   json=True, host=cfg.remote)[0]["supports-auto-negotiation"]:
-        raise KsftSkipEx(f"Remote {cfg.remote_ifname} doesn't support link autoneg")
-
-def forced_link_settings(cfg):
-    """ Returns a string to pass to ethtool -s with speed/duplex corresponding
-        to the current settings.
-
-        Note that some devices don't return duplex info, so assume full duplex
-        in that case.
-    """
-    link = ethtool(f"{cfg.ifname}", json=True)[0]
-    if "speed" not in link:
-        return ""
-
-    return f"speed {link['speed']} duplex {link.get('duplex', 'Full').lower()}"
 
 def _ethtool_pause_use_to_linkmodes(use):
     """ Convert the ethtool output for pause modes into pause linkmodes """

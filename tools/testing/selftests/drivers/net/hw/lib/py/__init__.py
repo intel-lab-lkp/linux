@@ -34,6 +34,10 @@ try:
     from drivers.net.lib.py import set_ethtool_feat
     from drivers.net.lib.py import GenerateTraffic, Remote, Iperf3Runner
     from drivers.net.lib.py import NetDrvEnv, NetDrvEpEnv, NetDrvContEnv
+    from .link import controllable_lp, ethtool_ret, forced_link_settings, \
+        onoff, peer_carrier_changes, require_controllable_lp, \
+        require_link_autoneg, wait_for_aneg, wait_for_link, \
+        wait_for_peer_link_change
 
     __all__ = ["NetNS", "NetNSEnter", "NetdevSimDev", "UserNetNS",
                "EthtoolFamily", "NetdevFamily", "NetshaperFamily",
@@ -50,7 +54,11 @@ try:
                "ksft_ne", "ksft_not_in", "ksft_raises", "ksft_true", "ksft_gt",
                "ksft_not_none", "ksft_not_none",
                "NetDrvEnv", "NetDrvEpEnv", "NetDrvContEnv", "GenerateTraffic",
-               "Remote", "Iperf3Runner", "set_ethtool_feat"]
+               "Remote", "Iperf3Runner", "set_ethtool_feat",
+               "controllable_lp", "ethtool_ret", "forced_link_settings",
+               "onoff", "peer_carrier_changes", "require_controllable_lp",
+               "require_link_autoneg", "wait_for_aneg", "wait_for_link",
+               "wait_for_peer_link_change"]
 except ModuleNotFoundError as e:
     print("Failed importing `net` library from kernel sources")
     print(str(e))
