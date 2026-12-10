@@ -1395,8 +1395,11 @@ struct intel_crtc_state {
 	/* Bitmask of secondary transcoders synced to this one */
 	u16 sync_secondaries_mask;
 
-	/* Only valid on a pipelock secondary */
 	struct {
+		/* Valid on every tile that can be pipelocked */
+		bool tbt_alt_mode;
+
+		/* Only valid on a pipelock secondary */
 		bool enable;
 		u16 tg_start_delay;
 		bool per_frame_sync;

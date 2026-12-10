@@ -1701,6 +1701,27 @@ void intel_tc_port_sanitize_mode(struct intel_digital_port *dig_port,
 	mutex_unlock(&tc->lock);
 }
 
+/**
+ * intel_tc_port_link_in_tbt_alt_mode - check if a link on the port uses TBT-alt mode
+ * @dig_port: digital port
+ *
+ * Unlike intel_tc_port_in_tbt_alt_mode() this also works for a port without an
+ * enabled link, as the PHY gets connected first in the mode a link would use.
+ */
+bool intel_tc_port_link_in_tbt_alt_mode(struct intel_digital_port *dig_port)
+{
+	bool tbt_alt;
+
+	if (!intel_encoder_is_tc(&dig_port->base))
+		return false;
+
+	intel_tc_port_lock(dig_port);
+	tbt_alt = intel_tc_port_in_tbt_alt_mode(dig_port);
+	intel_tc_port_unlock(dig_port);
+
+	return tbt_alt;
+}
+
 void intel_tc_info(struct drm_printer *p,  struct intel_digital_port *dig_port)
 {
 	struct intel_tc_port *tc = to_tc_port(dig_port);
