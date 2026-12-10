@@ -26,6 +26,7 @@
 #include <linux/reboot.h>
 #include <linux/interrupt.h>
 #include <linux/init.h>
+#include <linux/iommu.h>
 #include <linux/cpumask.h>
 #include <linux/cpu.h>
 #include <linux/elfcore.h>
@@ -340,6 +341,44 @@ static int copy_thread_gcs(struct task_struct *p,
 
 #endif
 
+#ifdef CONFIG_ARM64_LS64_ACCDATA
+static void flush_ls64_accdata(void)
+{
+	if (!system_supports_ls64_accdata() ||
+	    !(current->thread.sctlr_user & SCTLR_EL1_EnAS0))
+		return;
+
+	preempt_disable();
+	current->thread.sctlr_user &= ~SCTLR_EL1_EnAS0;
+	update_sctlr_el1(current->thread.sctlr_user);
+	preempt_enable();
+}
+
+static void copy_thread_ls64_accdata(struct task_struct *p)
+{
+	/* Turn off ls64_accdata for new thread */
+	p->thread.sctlr_user &= ~SCTLR_EL1_EnAS0;
+}
+
+/* switch to PASID if new task has enabled st64bv0 */
+static void ls64_accdata_thread_switch(struct task_struct *next)
+{
+	u32 pasid;
+
+	if (!(next->thread.sctlr_user & SCTLR_EL1_EnAS0))
+		return;
+
+	pasid = mm_get_enqcmd_pasid(next->mm);
+	if (pasid != IOMMU_PASID_INVALID)
+		write_sysreg_s(pasid, SYS_ACCDATA_EL1);
+}
+
+#else
+static void flush_ls64_accdata(void) { }
+static void copy_thread_ls64_accdata(struct task_struct *p) { }
+static void ls64_accdata_thread_switch(struct task_struct *next) { }
+#endif
+
 void flush_thread(void)
 {
 	fpsimd_flush_thread();
@@ -348,6 +387,7 @@ void flush_thread(void)
 	flush_tagged_addr_state();
 	flush_poe();
 	flush_gcs();
+	flush_ls64_accdata();
 }
 
 void exit_thread(struct task_struct *tsk)
@@ -524,6 +564,7 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 		if (system_supports_poe())
 			p->thread.por_el0 = POR_EL0_INIT;
 	}
+	copy_thread_ls64_accdata(p);
 	p->thread.cpu_context.pc = (unsigned long)ret_from_fork;
 	p->thread.cpu_context.sp = (unsigned long)childregs;
 	/*
@@ -762,6 +803,7 @@ struct task_struct *__switch_to(struct task_struct *prev,
 	ptrauth_thread_switch_user(next);
 	permission_overlay_switch(next);
 	gcs_thread_switch(next);
+	ls64_accdata_thread_switch(next);
 
 	/*
 	 * Complete any pending TLB or cache maintenance on this CPU in case the
