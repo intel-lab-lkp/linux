@@ -79,6 +79,8 @@ separated by spaces:
 	test transparent huge pages
 - hugetlb
 	test hugetlbfs huge pages
+- mempolicy
+	test NUMA memory policies
 - migration
 	invoke move_pages(2) to exercise the migration entry code
 	paths in the kernel
@@ -451,6 +453,8 @@ fi
 CATEGORY="thp" run_test ./transhuge-stress -d 20
 
 CATEGORY="thp" run_test ./folio_split_race_test
+
+CATEGORY="mempolicy" run_test ./mempolicy
 
 CATEGORY="migration" run_test ./migration
 

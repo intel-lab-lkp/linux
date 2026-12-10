@@ -17763,6 +17763,7 @@ F:	include/linux/mempolicy.h
 F:	include/uapi/linux/mempolicy.h
 F:	mm/memory-tiers.c
 F:	mm/mempolicy.c
+F:	tools/testing/selftests/mm/mempolicy.c
 
 MEMORY MANAGEMENT - OOM KILLER
 M:	Michal Hocko <mhocko@suse.com>
