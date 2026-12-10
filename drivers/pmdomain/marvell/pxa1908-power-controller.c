@@ -191,7 +191,7 @@ static struct pxa1908_pd domains[NR_DOMAINS] = {
 	},
 };
 
-static void pxa1908_pd_remove(struct auxiliary_device *auxdev)
+static void pxa1908_pd_remove_domains(struct auxiliary_device *auxdev)
 {
 	struct pxa1908_pd *pd;
 	int ret;
@@ -209,7 +209,15 @@ static void pxa1908_pd_remove(struct auxiliary_device *auxdev)
 		if (ret)
 			dev_err(&auxdev->dev, "failed to remove domain '%s': %d\n",
 				pd->genpd.name, ret);
+		else
+			pd->initialized = false;
 	}
+}
+
+static void pxa1908_pd_remove(struct auxiliary_device *auxdev)
+{
+	of_genpd_del_provider(auxdev->dev.parent->of_node);
+	pxa1908_pd_remove_domains(auxdev);
 }
 
 static int
@@ -279,10 +287,12 @@ pxa1908_pd_probe(struct auxiliary_device *auxdev, const struct auxiliary_device_
 			goto err;
 	}
 
-	return of_genpd_add_provider_onecell(dev->parent->of_node, &ctrl->onecell_data);
+	ret = of_genpd_add_provider_onecell(dev->parent->of_node, &ctrl->onecell_data);
+	if (!ret)
+		return 0;
 
 err:
-	pxa1908_pd_remove(auxdev);
+	pxa1908_pd_remove_domains(auxdev);
 	return ret;
 }
 
