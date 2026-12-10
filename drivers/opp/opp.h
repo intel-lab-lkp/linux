@@ -182,7 +182,8 @@ enum opp_table_access {
  * @supported_hw_count: Number of elements in supported_hw array.
  * @prop_name: A name to postfix to many DT properties, while parsing them.
  * @config_clks: Platform specific config_clks() callback.
- * @clks: Device's clock handles, for multiple clocks.
+ * @clks: Device's clock handles, for multiple clocks. The first clock is
+ *        used as the primary clock for frequency-based OPP lookup
  * @clk: Device's clock handle, for single clock.
  * @clk_count: Number of clocks.
  * @config_regulators: Platform specific config_regulators() callback.
