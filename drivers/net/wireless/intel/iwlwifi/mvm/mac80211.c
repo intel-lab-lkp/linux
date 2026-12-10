@@ -908,7 +908,7 @@ void iwl_mvm_mac_itxq_xmit(struct ieee80211_hw *hw, struct ieee80211_txq *txq)
 			      !test_bit(IWL_MVM_TXQ_STATE_STOP_AP_CSA,
 					&mvmtxq->state) &&
 			      !test_bit(IWL_MVM_STATUS_IN_D3, &mvm->status))) {
-			skb = ieee80211_tx_dequeue(hw, txq);
+			skb = ieee80211_tx_dequeue_ni(hw, txq);
 
 			if (!skb) {
 				if (txq->sta)
