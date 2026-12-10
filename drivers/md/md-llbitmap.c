@@ -1428,6 +1428,48 @@ static int llbitmap_create(struct mddev *mddev)
 	return ret;
 }
 
+static void llbitmap_resize_merge(struct llbitmap *llbitmap,
+				  unsigned long chunksize, unsigned long chunks)
+{
+	unsigned long ratio = chunksize / llbitmap->chunksize;
+	unsigned long chunk;
+	bool level_456 = raid_is_456(llbitmap->mddev);
+
+	/*
+	 * Larger chunks allow forward compaction without overwriting unread
+	 * source entries. Destinations beyond the old coverage stay unwritten.
+	 */
+	for (chunk = 0; chunk < chunks; chunk++) {
+		unsigned long first = chunk * ratio;
+		unsigned long end = min(first + ratio, llbitmap->chunks);
+		unsigned long source;
+		enum llbitmap_state state = BitUnwritten;
+
+		for (source = first; source < end; source++) {
+			enum llbitmap_state next = llbitmap_read(llbitmap, source);
+
+			/* Preserve pending resync across the geometry change. */
+			if (next == BitSyncing || next == BitNeedSyncUnwritten ||
+			    next == BitSyncingUnwritten)
+				next = BitNeedSync;
+			/*
+			 * Unlike a reshape, resizing does not initialize unwritten
+			 * parity, so mixed parity states need resynchronization.
+			 */
+			if (source == first)
+				state = next;
+			else if (state != next)
+				state = level_456 ? BitNeedSync :
+					llbitmap_rmerge_state(llbitmap, state, next);
+		}
+		/* A merged written chunk may cover new, uninitialized parity. */
+		if (level_456 && state != BitUnwritten &&
+		    (sector_t)(chunk + 1) * chunksize > llbitmap->sync_size)
+			state = BitNeedSync;
+		llbitmap_write(llbitmap, state, chunk);
+	}
+}
+
 static int llbitmap_resize(struct mddev *mddev, sector_t blocks, int chunksize)
 {
 	struct llbitmap *llbitmap = mddev->bitmap;
@@ -1449,9 +1491,10 @@ static int llbitmap_resize(struct mddev *mddev, sector_t blocks, int chunksize)
 	reshape = mddev->delta_disks || mddev->new_level != mddev->level ||
 		mddev->new_layout != mddev->layout ||
 		mddev->new_chunk_sectors != mddev->chunk_sectors;
-	if (!reshape && bitmap_chunksize != llbitmap->chunksize)
+	if (!reshape && bitmap_chunksize < llbitmap->chunksize)
 		return -EOPNOTSUPP;
-	if (blocks == old_blocks && chunks == llbitmap->chunks)
+	if (blocks == old_blocks && chunks == llbitmap->chunks &&
+	    bitmap_chunksize == llbitmap->chunksize)
 		return 0;
 
 	if (mddev->pers->quiesce) {
@@ -1471,10 +1514,14 @@ static int llbitmap_resize(struct mddev *mddev, sector_t blocks, int chunksize)
 		llbitmap->reshape_chunks = chunks;
 		llbitmap->chunks = max(old_chunks, chunks);
 	} else {
+		if (bitmap_chunksize > llbitmap->chunksize)
+			llbitmap_resize_merge(llbitmap, bitmap_chunksize, chunks);
 		if (blocks < old_blocks && chunks < old_chunks)
 			llbitmap_mark_range(llbitmap, chunks, old_chunks - 1,
 					    BitUnwritten);
 		mddev->bitmap_info.chunksize = bitmap_chunksize;
+		llbitmap->chunksize = bitmap_chunksize;
+		llbitmap->chunkshift = ffz(~bitmap_chunksize);
 		llbitmap->chunks = chunks;
 		llbitmap->sync_size = blocks;
 		llbitmap_refresh_reshape(llbitmap);
