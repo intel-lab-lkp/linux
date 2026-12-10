@@ -12513,6 +12513,18 @@ static void perf_swevent_cancel_hrtimer(struct perf_event *event)
 	}
 }
 
+/*
+ * An NMI can throttle the event's group, so a throttle leaves the hrtimer
+ * queued. Cancel it when the event leaves this CPU. Otherwise, it can expire
+ * while the event starts on another CPU, and hrtimer_start() then queues it
+ * here again. Interrupts are disabled, so its handler can't be running here.
+ */
+static void perf_swevent_del_hrtimer(struct perf_event *event)
+{
+	if (is_sampling_event(event))
+		hrtimer_try_to_cancel(&event->hw.hrtimer);
+}
+
 static void perf_swevent_destroy_hrtimer(struct perf_event *event)
 {
 	hrtimer_cancel(&event->hw.hrtimer);
@@ -12584,6 +12596,7 @@ static int cpu_clock_event_add(struct perf_event *event, int flags)
 static void cpu_clock_event_del(struct perf_event *event, int flags)
 {
 	cpu_clock_event_stop(event, PERF_EF_UPDATE);
+	perf_swevent_del_hrtimer(event);
 }
 
 static void cpu_clock_event_read(struct perf_event *event)
@@ -12665,6 +12678,7 @@ static int task_clock_event_add(struct perf_event *event, int flags)
 static void task_clock_event_del(struct perf_event *event, int flags)
 {
 	task_clock_event_stop(event, PERF_EF_UPDATE);
+	perf_swevent_del_hrtimer(event);
 }
 
 static void task_clock_event_read(struct perf_event *event)
