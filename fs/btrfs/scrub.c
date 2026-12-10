@@ -407,6 +407,7 @@ static void wait_scrub_stripe_io(struct scrub_stripe *stripe)
 }
 
 static void scrub_put_ctx(struct scrub_ctx *sctx);
+static int flush_scrub_stripes(struct scrub_ctx *sctx);
 
 static void __scrub_blocked_if_needed(struct btrfs_fs_info *fs_info)
 {
@@ -423,9 +424,13 @@ static void scrub_pause_on(struct scrub_ctx *sctx)
 	struct btrfs_fs_info *fs_info = sctx->fs_info;
 
 	/*
-	 * These paths are populated from the commit root without using
-	 * commit_root_sem so they are not valid across pauses.
+	 * Transaction commit initiates a pause before freeing the commit root
+	 * and triggering synchronous discard. Therefore, the scrub stripes are
+	 * not valid across pauses. This means two things: we must not have any
+	 * stripe IO in flight when pausing and we must drop any paths referring
+	 * to the commit root that is about to be dropped before pausing.
 	 */
+	ASSERT(sctx->cur_stripe == 0);
 	btrfs_release_path(&sctx->extent_path);
 	btrfs_release_path(&sctx->csum_path);
 	atomic_inc(&fs_info->scrubs_paused);
@@ -442,10 +447,16 @@ static void scrub_pause_off(struct btrfs_fs_info *fs_info)
 	wake_up(&fs_info->scrub_pause_wait);
 }
 
-static void scrub_blocked_if_needed(struct scrub_ctx *sctx)
+static int scrub_blocked_if_needed(struct scrub_ctx *sctx)
 {
+	int ret;
+
+	ret = flush_scrub_stripes(sctx);
+	if (ret < 0)
+		return ret;
 	scrub_pause_on(sctx);
 	scrub_pause_off(sctx->fs_info);
+	return 0;
 }
 
 static noinline_for_stack void scrub_free_ctx(struct scrub_ctx *sctx)
@@ -2211,8 +2222,11 @@ static int scrub_raid56_parity_stripe(struct scrub_ctx *sctx,
 	if (ret < 0)
 		return ret;
 
-	if (atomic_read(&fs_info->scrub_pause_req))
-		scrub_blocked_if_needed(sctx);
+	if (atomic_read(&fs_info->scrub_pause_req)) {
+		ret = scrub_blocked_if_needed(sctx);
+		if (ret < 0)
+			return ret;
+	}
 
 	spin_lock(&bg->lock);
 	if (test_bit(BLOCK_GROUP_FLAG_REMOVED, &bg->runtime_flags)) {
@@ -2357,8 +2371,11 @@ static int scrub_simple_mirror(struct scrub_ctx *sctx,
 		if (ret < 0)
 			break;
 
-		if (atomic_read(&fs_info->scrub_pause_req))
-			scrub_blocked_if_needed(sctx);
+		if (atomic_read(&fs_info->scrub_pause_req)) {
+			ret = scrub_blocked_if_needed(sctx);
+			if (ret < 0)
+				break;
+		}
 
 		spin_lock(&bg->lock);
 		if (test_bit(BLOCK_GROUP_FLAG_REMOVED, &bg->runtime_flags)) {
@@ -2500,7 +2517,9 @@ static noinline_for_stack int scrub_stripe(struct scrub_ctx *sctx,
 	/* Extent_path should be released by now. */
 	ASSERT(sctx->extent_path.nodes[0] == NULL);
 
-	scrub_blocked_if_needed(sctx);
+	ret = scrub_blocked_if_needed(sctx);
+	if (ret < 0)
+		return ret;
 
 	if (sctx->is_dev_replace &&
 	    btrfs_dev_is_sequential(sctx->wr_tgtdev, physical)) {
