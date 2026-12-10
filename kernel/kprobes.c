@@ -66,7 +66,7 @@ static int kprobes_initialized;
 static struct hlist_head kprobe_table[KPROBE_TABLE_SIZE];
 
 /* NOTE: change this value only with 'kprobe_mutex' held */
-static bool kprobes_all_disarmed;
+static bool kprobes_all_disarmed __read_mostly;
 
 /* This protects 'kprobe_table' and 'optprobe_gens' */
 static DEFINE_MUTEX(kprobe_mutex);
@@ -431,6 +431,15 @@ void opt_pre_handler(struct kprobe *p, struct pt_regs *regs)
 
 	list_for_each_entry_rcu(kp, &p->list, list) {
 		if (kp->pre_handler && likely(!kprobe_disabled(kp))) {
+			/*
+			 * Pair with disarm_all_kprobes() releasing kprobe_mutex
+			 * after setting kprobes_all_disarmed and enable_kprobe()
+			 * acquiring it before clearing KPROBE_FLAG_DISABLED.
+			 */
+			smp_rmb();
+			if (unlikely(READ_ONCE(kprobes_all_disarmed) &&
+				     !arch_trampoline_kprobe(p)))
+				continue;
 			set_kprobe_instance(kp);
 			kp->pre_handler(kp, regs);
 		}
@@ -2876,13 +2885,15 @@ int enable_kprobe(struct kprobe *kp)
 	if (p != kp)
 		kp->flags &= ~KPROBE_FLAG_DISABLED;
 
-	if (!kprobes_all_disarmed && kprobe_disabled(p)) {
+	if (kprobe_disabled(p)) {
 		p->flags &= ~KPROBE_FLAG_DISABLED;
-		ret = arm_kprobe(p);
-		if (ret) {
-			p->flags |= KPROBE_FLAG_DISABLED;
-			if (p != kp)
-				kp->flags |= KPROBE_FLAG_DISABLED;
+		if (!kprobes_all_disarmed) {
+			ret = arm_kprobe(p);
+			if (ret) {
+				p->flags |= KPROBE_FLAG_DISABLED;
+				if (p != kp)
+					kp->flags |= KPROBE_FLAG_DISABLED;
+			}
 		}
 	}
 	return ret;
@@ -3173,7 +3184,7 @@ static int __init init_kprobes(void)
 	}
 
 	/* By default, kprobes are armed */
-	kprobes_all_disarmed = false;
+	WRITE_ONCE(kprobes_all_disarmed, false);
 
 	/* Initialize the optimization infrastructure */
 	init_optprobe();
@@ -3349,7 +3360,7 @@ static int arm_all_kprobes(void)
 	 * kprobes_all_disarmed, so set kprobes_all_disarmed before
 	 * arm_kprobe.
 	 */
-	kprobes_all_disarmed = false;
+	WRITE_ONCE(kprobes_all_disarmed, false);
 	/* Arming kprobes doesn't optimize kprobe itself */
 	for (i = 0; i < KPROBE_TABLE_SIZE; i++) {
 		head = &kprobe_table[i];
@@ -3388,7 +3399,7 @@ static int disarm_all_kprobes(void)
 	if (kprobes_all_disarmed)
 		return 0;
 
-	kprobes_all_disarmed = true;
+	WRITE_ONCE(kprobes_all_disarmed, true);
 
 	for (i = 0; i < KPROBE_TABLE_SIZE; i++) {
 		head = &kprobe_table[i];
