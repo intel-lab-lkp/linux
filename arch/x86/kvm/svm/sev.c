@@ -320,14 +320,14 @@ static unsigned int sev_get_asid(struct kvm *kvm)
 	return to_kvm_sev_info(kvm)->asid;
 }
 
-static void sev_clear_asid_vmcb_tracking(unsigned int asid)
+static void sev_clear_asid_vcpu_tracking(unsigned int asid)
 {
 	struct svm_cpu_data *sd;
 	int cpu;
 
 	for_each_possible_cpu(cpu) {
 		sd = per_cpu_ptr(&svm_data, cpu);
-		WRITE_ONCE(sd->sev_vmcbs[asid], NULL);
+		WRITE_ONCE(sd->sev_vcpus[asid], NULL);
 	}
 }
 
@@ -2132,7 +2132,7 @@ static void sev_migrate_from(struct kvm *dst_kvm, struct kvm *src_kvm)
 		src_vcpu->arch.guest_state_protected = false;
 	}
 
-	sev_clear_asid_vmcb_tracking(dst->asid);
+	sev_clear_asid_vcpu_tracking(dst->asid);
 }
 
 static int sev_check_source_vcpus(struct kvm *dst, struct kvm *src)
@@ -3003,10 +3003,10 @@ void sev_vm_pre_destroy(struct kvm *kvm)
 		return;
 
 	/*
-	 * Clear the ASID->VMCB tracking before destroying vCPUs, to avoid
-	 * leaving a dangling VMCB reference from the VM being destroyed.
+	 * Clear the ASID->vCPU tracking before destroying vCPUs, to avoid
+	 * leaving a dangling vCPU reference from the VM being destroyed.
 	 */
-	sev_clear_asid_vmcb_tracking(sev_get_asid(kvm));
+	sev_clear_asid_vcpu_tracking(sev_get_asid(kvm));
 }
 
 void sev_vm_destroy(struct kvm *kvm)
@@ -3322,8 +3322,8 @@ int sev_cpu_init(struct svm_cpu_data *sd)
 	if (!sev_enabled)
 		return 0;
 
-	sd->sev_vmcbs = kcalloc(nr_asids, sizeof(void *), GFP_KERNEL);
-	if (!sd->sev_vmcbs)
+	sd->sev_vcpus = kcalloc(nr_asids, sizeof(void *), GFP_KERNEL);
+	if (!sd->sev_vcpus)
 		return -ENOMEM;
 
 	return 0;
@@ -3646,14 +3646,14 @@ int pre_sev_run(struct vcpu_svm *svm, int cpu)
 	/*
 	 * Flush guest TLB:
 	 *
-	 * 1) when different VMCB for the same ASID is to be run on the same host CPU.
-	 * 2) or this VMCB was executed on different host CPU in previous VMRUNs.
+	 * 1) When a different vCPU for the same ASID is to be run on the same host CPU.
+	 * 2) When this vCPU was executed on different host CPU in previous VMRUNs.
 	 */
-	if (READ_ONCE(sd->sev_vmcbs[asid]) == svm->vmcb &&
-	    svm->vcpu.arch.last_vmentry_cpu == cpu)
+	if (READ_ONCE(sd->sev_vcpus[asid]) == vcpu &&
+	    vcpu->arch.last_vmentry_cpu == cpu)
 		return 0;
 
-	WRITE_ONCE(sd->sev_vmcbs[asid], svm->vmcb);
+	WRITE_ONCE(sd->sev_vcpus[asid], vcpu);
 	svm->vmcb->control.tlb_ctl = TLB_CONTROL_FLUSH_ASID;
 	return 0;
 }
