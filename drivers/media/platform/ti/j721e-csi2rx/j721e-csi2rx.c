@@ -1290,12 +1290,11 @@ static void ti_csi2rx_cleanup_notifier(struct ti_csi2rx_dev *csi)
 
 static void ti_csi2rx_cleanup_ctx(struct ti_csi2rx_ctx *ctx)
 {
-	if (!pm_runtime_status_suspended(ctx->csi->dev))
-		dma_release_channel(ctx->dma.chan);
-
+	video_unregister_device(&ctx->vdev);
 	vb2_queue_release(&ctx->vidq);
 
-	video_unregister_device(&ctx->vdev);
+	if (!pm_runtime_status_suspended(ctx->csi->dev))
+		dma_release_channel(ctx->dma.chan);
 
 	mutex_destroy(&ctx->mutex);
 }
@@ -1792,14 +1791,14 @@ static void ti_csi2rx_remove(struct platform_device *pdev)
 {
 	struct ti_csi2rx_dev *csi = platform_get_drvdata(pdev);
 
-	if (!pm_runtime_status_suspended(&pdev->dev))
-		pm_runtime_set_suspended(&pdev->dev);
+	unregister_pm_notifier(&csi->pm_notifier);
+	ti_csi2rx_cleanup_notifier(csi);
 
 	for (unsigned int i = 0; i < csi->num_ctx; i++)
 		ti_csi2rx_cleanup_ctx(&csi->ctx[i]);
 
-	ti_csi2rx_cleanup_notifier(csi);
-	unregister_pm_notifier(&csi->pm_notifier);
+	if (!pm_runtime_status_suspended(&pdev->dev))
+		pm_runtime_set_suspended(&pdev->dev);
 
 	ti_csi2rx_cleanup_v4l2(csi);
 	dma_free_coherent(csi->dev, csi->drain.len, csi->drain.vaddr,
