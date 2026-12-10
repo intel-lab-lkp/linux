@@ -16,6 +16,7 @@
 #include <linux/console.h>
 #include <linux/ctype.h>
 #include <linux/gpio/consumer.h>
+#include <linux/hrtimer.h>
 #include <linux/kernel.h>
 #include <linux/of.h>
 #include <linux/pm_runtime.h>
@@ -52,6 +53,15 @@ static struct lock_class_key port_lock_key;
  * Max time with active RTS before/after data is sent.
  */
 #define RS485_MAX_RTS_DELAY	100 /* msecs */
+
+#define UART_MSG_MAX_TRANSFERS		64U
+#define UART_MSG_MAX_BYTES		SZ_4K
+#define UART_MSG_MAX_DELAY_NS		NSEC_PER_SEC
+#define UART_MSG_MAX_TIMEOUT_NS		(2ULL * NSEC_PER_SEC)
+#define UART_MSG_SLACK_NS		(100ULL * NSEC_PER_MSEC)
+#define UART_MSG_BUSY_WAIT_NS		(10ULL * NSEC_PER_USEC)
+#define UART_MSG_FAST_POLL_NS		(50ULL * NSEC_PER_USEC)
+#define UART_MSG_MAX_POLL_NS		NSEC_PER_MSEC
 
 static void uart_change_pm(struct uart_state *state,
 			   enum uart_pm_state pm_state);
@@ -130,7 +140,7 @@ static void uart_stop(struct tty_struct *tty)
 	unsigned long flags;
 
 	port = uart_port_ref_lock(state, &flags);
-	if (port)
+	if (port && !port->framed_tx_active)
 		port->ops->stop_tx(port);
 	uart_port_unlock_deref(port, flags);
 }
@@ -238,7 +248,7 @@ static void uart_change_line_settings(struct tty_struct *tty, struct uart_state 
 	old_hw_stopped = uport->hw_stopped;
 	uport->hw_stopped = uart_softcts_mode(uport) &&
 			    !(uport->ops->get_mctrl(uport) & TIOCM_CTS);
-	if (uport->hw_stopped != old_hw_stopped) {
+	if (uport->hw_stopped != old_hw_stopped && !uport->framed_tx_active) {
 		if (!old_hw_stopped)
 			uport->ops->stop_tx(uport);
 		else
@@ -322,6 +332,13 @@ static int uart_port_startup(struct tty_struct *tty, struct uart_state *state,
 	retval = uart_alloc_xmit_buf(&state->port);
 	if (retval)
 		return retval;
+
+	/* Release a port kept by a framed message that failed to finish. */
+	scoped_guard(uart_port_lock_irqsave, uport) {
+		uport->framed_tx_active = false;
+		WRITE_ONCE(uport->framed_tx_failed, false);
+		uport->framed_tx_x_char = 0;
+	}
 
 	retval = uport->ops->startup(uport);
 	if (retval == 0) {
@@ -660,7 +677,7 @@ static unsigned int uart_chars_in_buffer(struct tty_struct *tty)
 	unsigned int ret;
 
 	port = uart_port_ref_lock(state, &flags);
-	ret = kfifo_len(&state->port.xmit_fifo);
+	ret = port && port->framed_tx_failed ? 0 : kfifo_len(&state->port.xmit_fifo);
 	uart_port_unlock_deref(port, flags);
 	return ret;
 }
@@ -684,7 +701,8 @@ static void uart_flush_buffer(struct tty_struct *tty)
 	if (!port)
 		return;
 	kfifo_reset(&state->port.xmit_fifo);
-	if (port->ops->flush_buffer)
+	/* A flush must not truncate a frame already committed to hardware. */
+	if (port->ops->flush_buffer && !port->framed_tx_active)
 		port->ops->flush_buffer(port);
 	uart_port_unlock_deref(port, flags);
 	tty_port_tty_wakeup(&state->port);
@@ -717,14 +735,18 @@ static void uart_send_xchar(struct tty_struct *tty, u8 ch)
 	if (!port)
 		return;
 
-	if (port->ops->send_xchar)
+	if (port->ops->send_xchar) {
 		port->ops->send_xchar(port, ch);
-	else {
+	} else {
 		guard(uart_port_lock_irqsave)(port);
-		port->x_char = ch;
-		/* It goes out even if the transmission is stopped */
-		if (ch && !(port->flags & UPF_DEAD))
-			uart_port_start_tx(port);
+		if (port->framed_tx_active) {
+			port->framed_tx_x_char = ch;
+		} else {
+			port->x_char = ch;
+			/* It goes out even if the transmission is stopped */
+			if (ch && !(port->flags & UPF_DEAD))
+				uart_port_start_tx(port);
+		}
 	}
 	uart_port_deref(port);
 }
@@ -1055,6 +1077,577 @@ static int uart_set_info_user(struct tty_struct *tty, struct serial_struct *ss)
 	 */
 	guard(mutex)(&port->mutex);
 	return uart_set_info(tty, port, state, ss);
+}
+
+struct uart_framed_message {
+	struct serial_ioc_message header;
+	struct serial_ioc_transfer *transfers;
+	u8 *tx_buf;
+	size_t total_bytes;
+};
+
+static void uart_framed_message_free(struct uart_framed_message *message)
+{
+	kfree(message->tx_buf);
+	kfree(message->transfers);
+}
+
+static int uart_framed_copy_header(struct serial_ioc_message __user *user,
+				   struct serial_ioc_message *header)
+{
+	if (copy_from_user(header, user, sizeof(*header)))
+		return -EFAULT;
+
+	if (header->flags ||
+	    memchr_inv(header->reserved, 0, sizeof(header->reserved)))
+		return -EINVAL;
+	if (!header->transfers || !header->transfer_count)
+		return -EINVAL;
+	if (header->transfer_count > UART_MSG_MAX_TRANSFERS)
+		return -EMSGSIZE;
+	if (header->initial_guard_ns > UART_MSG_MAX_DELAY_NS ||
+	    header->timeout_ns > UART_MSG_MAX_TIMEOUT_NS)
+		return -EINVAL;
+
+	header->completed_transfers = 0;
+	header->completed_bytes = 0;
+
+	return 0;
+}
+
+static int uart_framed_copy_transfers(struct uart_framed_message *message)
+{
+	unsigned int count = message->header.transfer_count;
+	struct serial_ioc_transfer *transfers;
+	size_t total = 0;
+	unsigned int i;
+	u8 *buf;
+
+	transfers = memdup_array_user(u64_to_user_ptr(message->header.transfers),
+				      count, sizeof(*transfers));
+	if (IS_ERR(transfers))
+		return PTR_ERR(transfers);
+	message->transfers = transfers;
+
+	for (i = 0; i < count; i++) {
+		const struct serial_ioc_transfer *transfer = &transfers[i];
+
+		if (!transfer->tx_buf || !transfer->len || transfer->flags ||
+		    transfer->guard_ns > UART_MSG_MAX_DELAY_NS ||
+		    transfer->min_interval_ns > UART_MSG_MAX_DELAY_NS ||
+		    memchr_inv(transfer->reserved, 0, sizeof(transfer->reserved)))
+			return -EINVAL;
+		if (transfer->len > UART_MSG_MAX_BYTES - total)
+			return -EMSGSIZE;
+		total += transfer->len;
+	}
+
+	buf = kmalloc(total, GFP_KERNEL_ACCOUNT);
+	if (!buf)
+		return -ENOMEM;
+	message->tx_buf = buf;
+	message->total_bytes = total;
+
+	for (i = 0; i < count; i++) {
+		if (copy_from_user(buf, u64_to_user_ptr(transfers[i].tx_buf),
+				   transfers[i].len))
+			return -EFAULT;
+		buf += transfers[i].len;
+	}
+
+	return 0;
+}
+
+static int uart_framed_sleep_until(ktime_t expires, bool interruptible)
+{
+	for (;;) {
+		s64 remaining_ns = ktime_to_ns(ktime_sub(expires, ktime_get()));
+
+		if (remaining_ns <= 0)
+			return 0;
+		if (interruptible && signal_pending(current))
+			return -ERESTARTSYS;
+
+		if (remaining_ns <= UART_MSG_BUSY_WAIT_NS) {
+			ndelay(remaining_ns);
+			continue;
+		}
+
+		/* A pending signal makes an interruptible sleep return at once. */
+		set_current_state(interruptible ? TASK_INTERRUPTIBLE :
+						  TASK_UNINTERRUPTIBLE);
+		schedule_hrtimeout(&expires, HRTIMER_MODE_ABS);
+	}
+}
+
+static int uart_framed_queued(struct uart_port *uport)
+{
+	guard(uart_port_lock_irqsave)(uport);
+
+	if (uart_tx_stopped(uport))
+		return -EBUSY;
+	return kfifo_len(&uport->state->port.xmit_fifo) + !!uport->x_char;
+}
+
+static int uart_framed_begin(struct uart_port *uport)
+{
+	int ret;
+
+	guard(uart_port_lock_irqsave)(uport);
+
+	if (uart_tx_stopped(uport))
+		return -EBUSY;
+	if (uport->x_char || !kfifo_is_empty(&uport->state->port.xmit_fifo))
+		return -EAGAIN;
+	if (uport->ops->handoff_frame_tx) {
+		ret = uport->ops->handoff_frame_tx(uport, false);
+		if (ret)
+			return ret;
+	}
+	uport->framed_tx_active = true;
+	return 0;
+}
+
+enum uart_framed_wait {
+	UART_FRAMED_RESERVE,
+	UART_FRAMED_HANDOFF,
+	UART_FRAMED_COMPLETE,
+};
+
+static int uart_framed_wait_empty(struct uart_port *uport, ktime_t deadline,
+				  enum uart_framed_wait stage)
+{
+	ktime_t fast_poll_end = ktime_add_ns(ktime_get(),
+					    UART_MSG_FAST_POLL_NS);
+
+	for (;;) {
+		int queued = 0;
+		s64 remaining_ns;
+		u64 min_poll_ns;
+		u64 poll_ns;
+		ktime_t now;
+
+		if (stage == UART_FRAMED_RESERVE)
+			queued = uart_framed_queued(uport);
+		if (queued < 0)
+			return queued;
+		if (!queued && (uport->ops->tx_empty(uport) & TIOCSER_TEMT)) {
+			int ret = 0;
+
+			if (stage == UART_FRAMED_RESERVE) {
+				ret = uart_framed_begin(uport);
+			} else if (stage == UART_FRAMED_HANDOFF &&
+				   uport->ops->handoff_frame_tx) {
+				guard(uart_port_lock_irqsave)(uport);
+				ret = uport->ops->handoff_frame_tx(uport, true);
+			}
+			if (ret != -EAGAIN)
+				return ret;
+		}
+
+		now = ktime_get();
+		remaining_ns = ktime_to_ns(ktime_sub(deadline, now));
+		if (remaining_ns <= 0)
+			return -ETIMEDOUT;
+
+		min_poll_ns = stage == UART_FRAMED_COMPLETE &&
+			      ktime_before(now, fast_poll_end) ? 1 :
+			      UART_MSG_FAST_POLL_NS;
+		if (queued)
+			poll_ns = clamp_t(u64, (u64)uport->frame_time * queued,
+					  min_poll_ns, 20 * NSEC_PER_MSEC);
+		else
+			poll_ns = clamp_t(u64, uport->frame_time, min_poll_ns,
+					  UART_MSG_MAX_POLL_NS);
+		if (uart_framed_sleep_until(ktime_add_ns(now,
+							 min_t(u64, poll_ns,
+							       remaining_ns)),
+					    stage != UART_FRAMED_COMPLETE))
+			return -ERESTARTSYS;
+	}
+}
+
+static void uart_framed_rs485_delays(const struct uart_port *uport,
+				     u64 *before_ns, u64 *after_ns)
+{
+	*before_ns = 0;
+	*after_ns = 0;
+	if (!(uport->rs485.flags & SER_RS485_ENABLED))
+		return;
+
+	*before_ns = (u64)uport->rs485.delay_rts_before_send * NSEC_PER_MSEC;
+	*after_ns = (u64)uport->rs485.delay_rts_after_send * NSEC_PER_MSEC;
+}
+
+static u64 uart_framed_duration(struct uart_port *uport,
+				const struct serial_ioc_transfer *transfer,
+				u64 wire_ns, u64 after_ns)
+{
+	u64 guard_ns = max(transfer->guard_ns, after_ns);
+
+	if (uport->ops->frame_start_at_temt &&
+	    uport->ops->frame_start_at_temt(uport, transfer->len))
+		return wire_ns + max(guard_ns, transfer->min_interval_ns);
+	return max(wire_ns + guard_ns, transfer->min_interval_ns);
+}
+
+static u64 uart_framed_default_timeout(struct uart_port *uport,
+				       const struct uart_framed_message *message)
+{
+	u64 timeout_ns = message->header.initial_guard_ns + UART_MSG_SLACK_NS;
+	u64 before_ns;
+	u64 after_ns;
+	unsigned int i;
+
+	uart_framed_rs485_delays(uport, &before_ns, &after_ns);
+
+	/* The validated limits keep this sum far below U64_MAX. */
+	for (i = 0; i < message->header.transfer_count; i++) {
+		const struct serial_ioc_transfer *transfer =
+			&message->transfers[i];
+		u64 wire_ns = (u64)uport->frame_time * transfer->len;
+
+		timeout_ns += before_ns + uart_framed_duration(uport, transfer,
+							       wire_ns, after_ns);
+	}
+
+	return min(timeout_ns, UART_MSG_MAX_TIMEOUT_NS);
+}
+
+static unsigned int uart_framed_limit(struct uart_port *uport)
+{
+	lockdep_assert_held_once(&uport->lock);
+	if (uport->type == PORT_UNKNOWN || !uport->framed_tx_max ||
+	    !uport->ops->frame_limit || !uport->ops->write_frame ||
+	    !uport->ops->tx_empty || uport->ops->send_xchar)
+		return 0;
+
+	return min_t(unsigned int, uport->ops->frame_limit(uport), UART_MSG_MAX_BYTES);
+}
+
+static bool uart_framed_rs485_supported(const struct uart_port *uport)
+{
+	return uport->ops->prepare_frame && uport->ops->finish_frame;
+}
+
+static int uart_framed_preflight(struct tty_struct *tty,
+				 struct uart_port *uport,
+				 const struct uart_framed_message *message)
+{
+	unsigned int i, limit;
+	bool stopped;
+
+	if (!tty_port_initialized(&uport->state->port) || !uport->port_dev ||
+	    uport->suspended || uport->flags & UPF_DEAD)
+		return -EIO;
+	if (uart_console_registered(uport) ||
+	    uport->iso7816.flags & SER_ISO7816_ENABLED)
+		return -EOPNOTSUPP;
+	if (uport->rs485.flags & SER_RS485_ENABLED) {
+		if (!uart_framed_rs485_supported(uport) ||
+		    uport->rs485.flags & SER_RS485_ADDRB)
+			return -EOPNOTSUPP;
+	}
+	if ((tty->termios.c_iflag & (IXON | IXOFF)) ||
+	    (tty->termios.c_cflag & CRTSCTS) || !uport->frame_time)
+		return -EOPNOTSUPP;
+
+	scoped_guard(spinlock_irqsave, &tty->flow.lock)
+		stopped = tty->flow.stopped;
+	if (stopped)
+		return -EBUSY;
+
+	scoped_guard(uart_port_lock_irqsave, uport) {
+		limit = uart_framed_limit(uport);
+		if (!limit)
+			return -EOPNOTSUPP;
+		if (uport->hw_stopped || uport->framed_tx_active)
+			return -EBUSY;
+	}
+	for (i = 0; i < message->header.transfer_count; i++)
+		if (message->transfers[i].len > limit)
+			return -EMSGSIZE;
+
+	return 0;
+}
+
+static int uart_framed_finish_frame(struct uart_port *uport)
+{
+	if (!(uport->rs485.flags & SER_RS485_ENABLED))
+		return 0;
+
+	return uport->ops->finish_frame(uport);
+}
+
+static void uart_framed_end(struct uart_port *uport, bool safe_boundary)
+{
+	guard(uart_port_lock_irqsave)(uport);
+
+	/*
+	 * Keep the port exclusively owned if the transmitter failed to reach a
+	 * physical boundary. Closing and reopening the port performs recovery;
+	 * allowing normal output here could append it to an incomplete frame.
+	 */
+	if (!safe_boundary) {
+		WRITE_ONCE(uport->framed_tx_failed, true);
+		return;
+	}
+
+	uport->framed_tx_active = false;
+	if (uport->ops->release_frame_tx)
+		uport->ops->release_frame_tx(uport);
+	if (uport->framed_tx_x_char) {
+		uport->x_char = uport->framed_tx_x_char;
+		uport->framed_tx_x_char = 0;
+	}
+
+	if (uport->x_char)
+		uport->ops->start_tx(uport);
+	else if (uart_tx_stopped(uport))
+		uport->ops->stop_tx(uport);
+	else if (!kfifo_is_empty(&uport->state->port.xmit_fifo))
+		uport->ops->start_tx(uport);
+}
+
+static int uart_framed_send(struct uart_port *uport,
+			    struct uart_framed_message *message,
+			    ktime_t deadline, bool *safe_boundary)
+{
+	ktime_t boundary;
+	u64 before_ns;
+	u64 after_ns;
+	unsigned int i;
+	int ret;
+
+	/* Close the race between observing TEMT and claiming the port. */
+	ret = uart_framed_wait_empty(uport, deadline, UART_FRAMED_HANDOFF);
+	if (ret)
+		return ret;
+
+	boundary = ktime_add_ns(ktime_get(), message->header.initial_guard_ns);
+	if (ktime_after(boundary, deadline))
+		return -ETIMEDOUT;
+	ret = uart_framed_sleep_until(boundary, true);
+	if (ret)
+		return ret;
+
+	uart_framed_rs485_delays(uport, &before_ns, &after_ns);
+
+	for (i = 0; i < message->header.transfer_count; i++) {
+		const struct serial_ioc_transfer *transfer =
+			&message->transfers[i];
+		const u8 *buf = message->tx_buf +
+				message->header.completed_bytes;
+		u64 wire_ns = (u64)uport->frame_time * transfer->len;
+		u64 frame_ns = uart_framed_duration(uport, transfer, wire_ns,
+						    after_ns);
+		ktime_t latest = ktime_sub_ns(deadline, before_ns + frame_ns);
+		ktime_t estimate;
+		ktime_t start = 0;
+		ktime_t temt;
+
+		if (signal_pending(current)) {
+			ret = -ERESTARTSYS;
+			break;
+		}
+
+		cond_resched();
+		if (ktime_after(ktime_get(), latest)) {
+			ret = -ETIMEDOUT;
+			break;
+		}
+		if (uport->ops->prepare_frame) {
+			ret = uport->ops->prepare_frame(uport);
+			if (ret)
+				break;
+		}
+
+		ret = uart_framed_sleep_until(ktime_add_ns(ktime_get(),
+							   before_ns), true);
+		if (!ret) {
+			guard(uart_port_lock_irqsave)(uport);
+
+			if (ktime_after(ktime_get(), ktime_sub_ns(deadline, frame_ns)))
+				ret = -ETIMEDOUT;
+			else
+				ret = uport->ops->write_frame(uport, buf,
+							      transfer->len, &start);
+		}
+		if (ret) {
+			int err = uart_framed_finish_frame(uport);
+
+			if (err) {
+				ret = err;
+				*safe_boundary = false;
+			}
+			break;
+		}
+
+		/* A started frame always reaches its safe boundary before return. */
+		estimate = ktime_add_ns(start ?: ktime_get(), wire_ns);
+		uart_framed_sleep_until(estimate, false);
+		ret = uart_framed_wait_empty(uport,
+					     ktime_add_ns(estimate,
+							  UART_MSG_SLACK_NS),
+					     UART_FRAMED_COMPLETE);
+		if (ret) {
+			*safe_boundary = false;
+			break;
+		}
+
+		temt = ktime_get();
+		if (!start)
+			start = temt;
+		uart_framed_sleep_until(ktime_add_ns(temt, after_ns), false);
+		ret = uart_framed_finish_frame(uport);
+		if (ret) {
+			*safe_boundary = false;
+			break;
+		}
+
+		boundary = ktime_add_ns(temt, max(transfer->guard_ns, after_ns));
+		boundary = max_t(ktime_t, boundary,
+				 ktime_add_ns(start, transfer->min_interval_ns));
+		if (uport->rs485.flags & SER_RS485_ENABLED)
+			boundary = max(boundary, ktime_get());
+		uart_framed_sleep_until(boundary, false);
+
+		message->header.completed_transfers++;
+		message->header.completed_bytes += transfer->len;
+	}
+
+	if (i == message->header.transfer_count)
+		return message->total_bytes;
+	if (ret == -ERESTARTSYS && message->header.completed_transfers)
+		return -EINTR;
+	return ret;
+}
+
+static int uart_framed_execute(struct uart_port *uport,
+			       struct uart_framed_message *message)
+{
+	u64 timeout_ns = message->header.timeout_ns ?:
+			 uart_framed_default_timeout(uport, message);
+	ktime_t deadline = ktime_add_ns(ktime_get(), timeout_ns);
+	bool safe_boundary = true;
+	int ret;
+
+	/* Drain earlier output, then claim the port once none is queued. */
+	ret = uart_framed_wait_empty(uport, deadline, UART_FRAMED_RESERVE);
+	if (ret)
+		return ret;
+
+	ret = uart_framed_send(uport, message, deadline, &safe_boundary);
+	uart_framed_end(uport, safe_boundary);
+
+	return ret;
+}
+
+static int uart_get_framed_caps(struct tty_struct *tty, void __user *user)
+{
+	struct uart_state *state = tty->driver_data;
+	struct serial_ioc_message_caps caps = {
+		.max_transfers = UART_MSG_MAX_TRANSFERS,
+		.max_message_bytes = UART_MSG_MAX_BYTES,
+		.max_guard_ns = UART_MSG_MAX_DELAY_NS,
+		.max_interval_ns = UART_MSG_MAX_DELAY_NS,
+		.max_timeout_ns = UART_MSG_MAX_TIMEOUT_NS,
+	};
+	struct uart_port *uport;
+
+	scoped_guard(mutex, &state->port.mutex) {
+		uport = uart_port_check(state);
+		if (!uport || tty_io_error(tty))
+			return -EIO;
+		scoped_guard(uart_port_lock_irqsave, uport)
+			caps.max_frame_bytes = uart_framed_limit(uport);
+		if (!caps.max_frame_bytes)
+			return -EOPNOTSUPP;
+		if (uart_framed_rs485_supported(uport) &&
+		    uport->rs485_supported.flags & SER_RS485_ENABLED)
+			caps.flags |= SERIAL_MSG_CAP_RS485;
+	}
+
+	return copy_to_user(user, &caps, sizeof(caps)) ? -EFAULT : 0;
+}
+
+static int uart_framed_run(struct tty_struct *tty,
+			   struct uart_framed_message *message)
+{
+	struct uart_state *state = tty->driver_data;
+	struct uart_port *uport;
+	int ret;
+
+	ACQUIRE(rwsem_read_intr, termios)(&tty->termios_rwsem);
+	if (ACQUIRE_ERR(rwsem_read_intr, &termios))
+		return -ERESTARTSYS;
+	ACQUIRE(mutex_intr, port_lock)(&state->port.mutex);
+	if (ACQUIRE_ERR(mutex_intr, &port_lock))
+		return -ERESTARTSYS;
+
+	uport = uart_port_check(state);
+	if (!uport || tty_io_error(tty))
+		return -EIO;
+	ret = uart_framed_preflight(tty, uport, message);
+	if (ret)
+		return ret;
+
+	PM_RUNTIME_ACQUIRE_IF_ENABLED_AUTOSUSPEND(&uport->port_dev->dev, pm);
+	ret = PM_RUNTIME_ACQUIRE_ERR(&pm);
+	if (ret)
+		return ret;
+
+	ret = uart_framed_execute(uport, message);
+	if (READ_ONCE(uport->framed_tx_failed))
+		set_bit(TTY_IO_ERROR, &tty->flags);
+	return ret;
+}
+
+static int uart_framed_write(struct tty_struct *tty,
+			     struct uart_framed_message *message)
+{
+	struct tty_ldisc *ld;
+	int ret;
+
+	ld = tty_ldisc_ref_wait(tty);
+	if (!ld)
+		return -EIO;
+	if (ld->ops->num != N_TTY) {
+		tty_ldisc_deref(ld);
+		return -EOPNOTSUPP;
+	}
+
+	ret = tty_write_lock(tty, false);
+	if (!ret) {
+		ret = uart_framed_run(tty, message);
+		tty_write_unlock(tty);
+	}
+	tty_ldisc_deref(ld);
+
+	return ret;
+}
+
+static int uart_write_framed_message(struct tty_struct *tty,
+				     struct serial_ioc_message __user *user)
+{
+	struct uart_framed_message message = {};
+	int ret;
+
+	ret = L_TOSTOP(tty) ? tty_check_change(tty) : 0;
+	if (ret)
+		return ret;
+	ret = uart_framed_copy_header(user, &message.header);
+	if (ret)
+		return ret;
+
+	ret = uart_framed_copy_transfers(&message);
+	if (!ret)
+		ret = uart_framed_write(tty, &message);
+	if (copy_to_user(user, &message.header, sizeof(message.header)))
+		ret = -EFAULT;
+	uart_framed_message_free(&message);
+
+	return ret;
 }
 
 /**
@@ -1598,6 +2191,10 @@ uart_ioctl(struct tty_struct *tty, unsigned int cmd, unsigned long arg)
 
 	if (tty_io_error(tty))
 		return -EIO;
+	if (cmd == TIOCGSERMSGCAPS)
+		return uart_get_framed_caps(tty, uarg);
+	if (cmd == TIOCSERWRITEMSG)
+		return uart_write_framed_message(tty, uarg);
 
 	/* This should only be used when the hardware is present. */
 	if (cmd == TIOCMIWAIT)
@@ -1788,7 +2385,8 @@ static void uart_wait_until_sent(struct tty_struct *tty, int timeout)
 	if (!port)
 		return;
 
-	if (port->type == PORT_UNKNOWN || port->fifosize == 0) {
+	if (port->type == PORT_UNKNOWN || port->fifosize == 0 ||
+	    READ_ONCE(port->framed_tx_failed)) {
 		uart_port_deref(port);
 		return;
 	}
@@ -2508,7 +3106,8 @@ int uart_resume_port(struct uart_driver *drv, struct uart_port *uport)
 				scoped_guard(uart_port_lock_irq, uport) {
 					if (!(uport->rs485.flags & SER_RS485_ENABLED))
 						ops->set_mctrl(uport, uport->mctrl);
-					ops->start_tx(uport);
+					if (!uport->framed_tx_active)
+						ops->start_tx(uport);
 				}
 				tty_port_set_initialized(port, true);
 			} else {
@@ -3473,13 +4072,15 @@ void uart_handle_cts_change(struct uart_port *uport, bool active)
 		if (uport->hw_stopped) {
 			if (active) {
 				uport->hw_stopped = false;
-				uport->ops->start_tx(uport);
+				if (!uport->framed_tx_active)
+					uport->ops->start_tx(uport);
 				uart_write_wakeup(uport);
 			}
 		} else {
 			if (!active) {
 				uport->hw_stopped = true;
-				uport->ops->stop_tx(uport);
+				if (!uport->framed_tx_active)
+					uport->ops->stop_tx(uport);
 			}
 		}
 
