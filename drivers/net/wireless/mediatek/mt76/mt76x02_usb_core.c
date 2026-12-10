@@ -253,6 +253,20 @@ static void mt76x02u_beacon_enable(struct mt76x02_dev *dev, bool en)
 		mt76x02u_start_pre_tbtt_timer(dev);
 }
 
+/* Called when a control request has timed out on every retry. mt76u has
+ * already set bus_hung, so further register and MCU accesses fail at once
+ * instead of taking seconds each while holding the driver and wiphy locks.
+ * Reset the device: that unbinds and probes it again, or drops it if it is
+ * gone for good.
+ */
+void mt76x02u_ctrl_timeout(struct mt76_dev *mdev, int err)
+{
+	dev_warn(mdev->dev, "device stopped responding (%d), resetting it\n",
+		 err);
+	usb_queue_reset_device(to_usb_interface(mdev->dev));
+}
+EXPORT_SYMBOL_GPL(mt76x02u_ctrl_timeout);
+
 void mt76x02u_init_beacon_config(struct mt76x02_dev *dev)
 {
 	static const struct mt76x02_beacon_ops beacon_ops = {

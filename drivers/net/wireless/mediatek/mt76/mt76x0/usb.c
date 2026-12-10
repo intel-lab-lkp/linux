@@ -279,6 +279,8 @@ static int mt76x0u_probe(struct usb_interface *usb_intf,
 	if (ret < 0)
 		goto err;
 
+	mdev->usb.ctrl_timeout = mt76x02u_ctrl_timeout;
+
 	return 0;
 
 err:

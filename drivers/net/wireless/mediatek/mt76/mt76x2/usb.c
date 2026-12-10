@@ -123,6 +123,8 @@ static int __maybe_unused mt76x2u_resume(struct usb_interface *intf)
 	if (err < 0)
 		goto err;
 
+	mdev->usb.ctrl_timeout = mt76x02u_ctrl_timeout;
+
 	return 0;
 
 err:
