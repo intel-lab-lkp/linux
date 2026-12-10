@@ -3430,9 +3430,14 @@ EXPORT_SYMBOL_GPL(rpc_clnt_xprt_switch_has_addr);
 #if IS_ENABLED(CONFIG_SUNRPC_DEBUG)
 static void rpc_show_header(struct rpc_clnt *clnt)
 {
+	struct rpc_xprt *xprt;
+
+	rcu_read_lock();
+	xprt = rcu_dereference(clnt->cl_xprt);
 	printk(KERN_INFO "clnt[%pISpc] RPC tasks[%d]\n",
-	       (struct sockaddr *)&clnt->cl_xprt->addr,
+	       (struct sockaddr *)&xprt->addr,
 	       atomic_read(&clnt->cl_task_count));
+	rcu_read_unlock();
 	printk(KERN_INFO "-pid- flgs status -client- --rqstp- "
 		"-timeout ---ops--\n");
 }

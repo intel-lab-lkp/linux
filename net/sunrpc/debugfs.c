@@ -73,10 +73,15 @@ tasks_stop(struct seq_file *f, void *v)
 	__releases(&clnt->cl_lock)
 {
 	struct rpc_clnt *clnt = f->private;
+	struct rpc_xprt *xprt;
+
 	spin_unlock(&clnt->cl_lock);
+	rcu_read_lock();
+	xprt = rcu_dereference(clnt->cl_xprt);
 	seq_printf(f, "clnt[%pISpc] RPC tasks[%d]\n",
-		   (struct sockaddr *)&clnt->cl_xprt->addr,
+		   (struct sockaddr *)&xprt->addr,
 		   atomic_read(&clnt->cl_task_count));
+	rcu_read_unlock();
 }
 
 static const struct seq_operations tasks_seq_operations = {
