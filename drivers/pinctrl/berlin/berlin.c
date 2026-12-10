@@ -453,6 +453,7 @@ static const struct pinctrl_desc berlin_pctrl_desc = {
 	.pmxops		= &berlin_pinmux_ops,
 	.confops	= &berlin_confops,
 	.owner		= THIS_MODULE,
+	.link_consumers	= true,
 };
 
 int berlin_pinctrl_probe_regmap(struct platform_device *pdev,
