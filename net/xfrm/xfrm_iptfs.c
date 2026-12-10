@@ -1147,6 +1147,13 @@ static bool __input_process_payload(struct xfrm_state *x, u32 data,
 			skb->protocol = protocol;
 			if (old_mac) {
 				/* rebuild the mac header */
+				if (skb_cow_head(skb, first_skb->mac_len)) {
+					XFRM_INC_STATS(net,
+						       LINUX_MIB_XFRMINBUFFERERROR);
+					kfree_skb(skb);
+					data += capturelen;
+					continue;
+				}
 				skb_set_mac_header(skb, -first_skb->mac_len);
 				memcpy(skb_mac_header(skb), old_mac, first_skb->mac_len);
 				eth_hdr(skb)->h_proto = skb->protocol;
