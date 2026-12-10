@@ -6156,17 +6156,17 @@ static struct dentry *btrfs_lookup(struct inode *dir, struct dentry *dentry,
 	return d_splice_alias(inode, dentry);
 }
 
-/*
- * Find the highest existing sequence number in a directory and then set the
- * in-memory index_cnt variable to the first free sequence number.
- */
-static int btrfs_set_inode_index_count(struct btrfs_inode *inode)
+static int find_next_dir_index(struct btrfs_inode *inode, bool commit_root,
+			       u64 *next)
 {
 	struct btrfs_root *root = inode->root;
 	struct btrfs_key key, found_key;
 	BTRFS_PATH_AUTO_FREE(path);
 	struct extent_buffer *leaf;
 	int ret;
+
+	if (commit_root)
+		lockdep_assert_held_read(&root->fs_info->commit_root_sem);
 
 	key.objectid = btrfs_ino(inode);
 	key.type = BTRFS_DIR_INDEX_KEY;
@@ -6175,6 +6175,8 @@ static int btrfs_set_inode_index_count(struct btrfs_inode *inode)
 	path = btrfs_alloc_path();
 	if (!path)
 		return -ENOMEM;
+	path->search_commit_root = commit_root;
+	path->skip_locking = commit_root;
 
 	ret = btrfs_search_slot(NULL, root, &key, path, 0, 0);
 	if (ret < 0)
@@ -6193,7 +6195,7 @@ static int btrfs_set_inode_index_count(struct btrfs_inode *inode)
 	}
 
 	if (path->slots[0] == 0) {
-		inode->index_cnt = BTRFS_DIR_START_INDEX;
+		*next = BTRFS_DIR_START_INDEX;
 		return 0;
 	}
 
@@ -6204,11 +6206,53 @@ static int btrfs_set_inode_index_count(struct btrfs_inode *inode)
 
 	if (found_key.objectid != btrfs_ino(inode) ||
 	    found_key.type != BTRFS_DIR_INDEX_KEY) {
-		inode->index_cnt = BTRFS_DIR_START_INDEX;
+		*next = BTRFS_DIR_START_INDEX;
 		return 0;
 	}
 
-	inode->index_cnt = found_key.offset + 1;
+	*next = found_key.offset + 1;
+
+	return 0;
+}
+
+/*
+ * Find the highest existing sequence number in a directory and then set the
+ * in-memory index_cnt variable to the first free sequence number.
+ */
+static int btrfs_set_inode_index_count(struct btrfs_inode *inode)
+{
+	struct btrfs_fs_info *fs_info = inode->root->fs_info;
+	u64 next;
+	int ret;
+
+	ret = find_next_dir_index(inode, false, &next);
+	if (ret)
+		return ret;
+
+	/*
+	 * If the directory was changed in the current transaction, it is
+	 * possible that change was the deletion of an entry whose index was
+	 * the maximum index for the directory and that entry would then still
+	 * be in the commit root. If we re-use the index and log it with fsync,
+	 * then crash and mount the commit root, the log would have a duplicate
+	 * index.
+	 *
+	 * So to be safe, if the directory has changed, we have to check the
+	 * commit root for a higher index than what we found in the current
+	 * transaction root.
+	 */
+	if (inode->last_trans == btrfs_get_fs_generation(fs_info)) {
+		u64 commit_next;
+
+		down_read(&fs_info->commit_root_sem);
+		ret = find_next_dir_index(inode, true, &commit_next);
+		up_read(&fs_info->commit_root_sem);
+		if (ret)
+			return ret;
+		next = max(next, commit_next);
+	}
+
+	inode->index_cnt = next;
 
 	return 0;
 }
