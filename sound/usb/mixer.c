@@ -30,8 +30,10 @@
 #include <linux/bitops.h>
 #include <linux/glob.h>
 #include <linux/init.h>
+#include <linux/kstrtox.h>
 #include <linux/list.h>
 #include <linux/log2.h>
+#include <linux/moduleparam.h>
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/usb.h>
@@ -63,9 +65,11 @@ enum {
 #define USB_MIXER_RANGE_ALL (USB_MIXER_RANGE_MIN | USB_MIXER_RANGE_MAX | USB_MIXER_RANGE_RES)
 
 struct usb_mixer_range {
-	const char *name;	/* ALSA control name pattern */
+	const char *name;	/* ALSA control name pattern, otherwise iface/unit */
 	unsigned int flags;
 	int min, max, res;
+	u8 iface;
+	u8 unit;
 };
 
 struct usb_mixer_range_map {
@@ -172,9 +176,108 @@ static const struct usb_mixer_range_map mixer_range_quirks[] = {
 	    .min = -10880 } }, /* Mute below this value */
 	/* TTGK Technology ECHO-A */
 	{ USB_ID(0x3302, 0x12c5),
-	  { .name = "PCM Playback Volume", .flags = USB_MIXER_RANGE_MIN,
+	  { .iface = 0, .unit = 16, .flags = USB_MIXER_RANGE_MIN,
 	    .min = -14464 } }, /* Mute below -56.5 dB */
+	{ USB_ID(0x3302, 0x12c5),
+	  { .name = "PCM Playback Volume", .flags = USB_MIXER_RANGE_MIN,
+	    .min = -14464 } }, /* Preserve the legacy name match */
 };
+
+static char *mixer_range = "";
+module_param(mixer_range, charp, 0444);
+MODULE_PARM_DESC(mixer_range, "Override USB mixer ranges (VID:PID:IFACE:UNIT:min=VALUE)");
+
+static int parse_mixer_range_id(const char *str, u16 *id)
+{
+	if (!str)
+		return -EINVAL;
+	if (strstarts(str, "0x") || strstarts(str, "0X"))
+		str += 2;
+	if (strlen(str) != 4 ||
+	    strspn(str, "0123456789abcdefABCDEF") != 4)
+		return -EINVAL;
+
+	return kstrtou16(str, 16, id);
+}
+
+static int parse_mixer_range(char *p, u32 *usb_id,
+			     struct usb_mixer_range *range)
+{
+	char *field;
+	u16 vid, pid;
+	u8 iface, unit;
+	s16 min;
+
+	field = strsep(&p, ":");
+	if (parse_mixer_range_id(field, &vid))
+		return -EINVAL;
+	field = strsep(&p, ":");
+	if (parse_mixer_range_id(field, &pid))
+		return -EINVAL;
+	field = strsep(&p, ":");
+	if (!field || kstrtou8(field, 10, &iface))
+		return -EINVAL;
+	field = strsep(&p, ":");
+	if (!field || kstrtou8(field, 10, &unit) || !unit)
+		return -EINVAL;
+	field = strsep(&p, "=");
+	if (!p || strcmp(field, "min") || kstrtos16(p, 10, &min))
+		return -EINVAL;
+
+	*usb_id = USB_ID(vid, pid);
+	*range = (struct usb_mixer_range) {
+		.iface = iface,
+		.unit = unit,
+		.flags = USB_MIXER_RANGE_MIN,
+		.min = min,
+	};
+	return 0;
+}
+
+/* Parse the read-only module parameter once for each mixer interface. */
+static int parse_mixer_ranges(struct usb_mixer_interface *mixer, int ctrlif)
+{
+	struct snd_usb_audio *chip = mixer->chip;
+	struct usb_mixer_range range;
+	unsigned int count = 1, i = 0;
+	u32 usb_id;
+	char *p, *entry;
+
+	char *options __free(kfree) = NULL;
+
+	if (!*mixer_range)
+		return 0;
+
+	for (p = mixer_range; *p; p++)
+		if (*p == ',')
+			count++;
+
+	options = kstrdup(mixer_range, GFP_KERNEL);
+	if (!options)
+		return -ENOMEM;
+
+	mixer->range_overrides = kcalloc(count, sizeof(range), GFP_KERNEL);
+	if (!mixer->range_overrides)
+		return -ENOMEM;
+
+	p = options;
+	while ((entry = strsep(&p, ","))) {
+		i++;
+		if (parse_mixer_range(entry, &usb_id, &range)) {
+			usb_audio_warn(chip, "ignoring invalid mixer_range entry %u\n", i);
+			continue;
+		}
+		if (usb_id != chip->usb_id || range.iface != ctrlif)
+			continue;
+		mixer->range_overrides[mixer->num_range_overrides++] = range;
+	}
+
+	if (!mixer->num_range_overrides) {
+		kfree(mixer->range_overrides);
+		mixer->range_overrides = NULL;
+	}
+	return 0;
+}
 
 struct usb_audio_term {
 	int id;
@@ -1271,6 +1374,19 @@ void snd_usb_mixer_elem_free(struct snd_kcontrol *kctl)
  * interface to ALSA control for feature/mixer units
  */
 
+static bool mixer_range_matches(struct usb_mixer_elem_info *cval,
+				struct snd_kcontrol *kctl,
+				const struct usb_mixer_range *range)
+{
+	if (range->name)
+		return glob_match(range->name, kctl->id.name);
+
+	return cval->is_feature_unit && cval->control == UAC_FU_VOLUME &&
+	       cval->val_type == USB_MIXER_S16 &&
+	       cval->head.id == range->unit &&
+	       mixer_ctrl_intf(cval->head.mixer) == range->iface;
+}
+
 static void set_mixer_range(struct usb_mixer_elem_info *cval,
 			    const struct usb_mixer_range *range)
 {
@@ -1333,15 +1449,97 @@ static bool apply_mixer_range_table(struct usb_mixer_elem_info *cval,
 		if (mixer_range_quirks[i].usb_id != chip->usb_id)
 			continue;
 		range = &mixer_range_quirks[i].range;
-		if (!glob_match(range->name, kctl->id.name))
+		if (!mixer_range_matches(cval, kctl, range))
 			continue;
 		set_mixer_range(cval, range);
+		/* Keep the cache handling of the legacy name-based quirks. */
+		if (!range->name)
+			cval->max_exposed = 0;
 		usb_audio_dbg(chip, "%d:%d: %s range quirk: %d/%d/%d\n",
 			      cval->head.id, mixer_ctrl_intf(cval->head.mixer),
 			      kctl->id.name, cval->min, cval->max, cval->res);
 		return true;
 	}
 	return false;
+}
+
+static const struct usb_mixer_range *
+find_mixer_range_override(struct usb_mixer_elem_info *cval,
+			   struct snd_kcontrol *kctl, unsigned int field)
+{
+	struct usb_mixer_interface *mixer = cval->head.mixer;
+	const struct usb_mixer_range *range;
+	unsigned int i = mixer->num_range_overrides;
+
+	/* The last matching user entry for each range field takes precedence. */
+	while (i) {
+		range = &mixer->range_overrides[--i];
+		if ((range->flags & field) && mixer_range_matches(cval, kctl, range))
+			return range;
+	}
+	return NULL;
+}
+
+static bool mixer_has_standard_tlv(struct snd_kcontrol *kctl)
+{
+	return (kctl->vd[0].access & SNDRV_CTL_ELEM_ACCESS_TLV_CALLBACK) &&
+	       kctl->tlv.c == snd_usb_mixer_vol_tlv;
+}
+
+static void set_mixer_volume_tlv(struct usb_mixer_elem_info *cval,
+				 struct snd_kcontrol *kctl)
+{
+	if (cval->dBmin < cval->dBmax || !cval->initialized) {
+		kctl->tlv.c = snd_usb_mixer_vol_tlv;
+		kctl->vd[0].access |= SNDRV_CTL_ELEM_ACCESS_TLV_READ |
+				      SNDRV_CTL_ELEM_ACCESS_TLV_CALLBACK;
+	} else {
+		kctl->vd[0].access &= ~(SNDRV_CTL_ELEM_ACCESS_TLV_READ |
+				       SNDRV_CTL_ELEM_ACCESS_TLV_CALLBACK);
+	}
+}
+
+static void apply_mixer_range_override(struct usb_mixer_elem_info *cval,
+				       struct snd_kcontrol *kctl,
+				       const struct usbmix_name_map *map,
+				       const struct usb_mixer_range *reported)
+{
+	struct usb_mixer_interface *mixer = cval->head.mixer;
+	struct snd_usb_audio *chip = mixer->chip;
+	const struct usb_mixer_range *range;
+	int max;
+
+	range = find_mixer_range_override(cval, kctl, USB_MIXER_RANGE_MIN);
+	if (!range)
+		return;
+
+	if (!reported || (map && map->dB) || cval->min_mute ||
+	    !mixer_has_standard_tlv(kctl) ||
+	    cval->min != convert_signed_value(cval, cval->min) ||
+	    cval->max != convert_signed_value(cval, cval->max)) {
+		usb_audio_warn(chip, "%d:%d: ignoring %s minimum override on non-standard volume control\n",
+			       cval->head.id, mixer_ctrl_intf(mixer), kctl->id.name);
+		return;
+	}
+
+	max = min(reported->max, cval->max);
+	if (range->min < reported->min || range->min >= max ||
+	    cval->res <= 0 || (range->min - reported->min) % cval->res) {
+		usb_audio_warn(chip,
+			       "%d:%d: ignoring %s minimum override %d (range %d/%d/%d)\n",
+			       cval->head.id, mixer_ctrl_intf(mixer),
+			       kctl->id.name, range->min, reported->min, max,
+			       cval->res);
+		return;
+	}
+
+	usb_audio_info(chip, "%d:%d: overriding %s minimum from %d to %d\n",
+		       cval->head.id, mixer_ctrl_intf(mixer), kctl->id.name,
+		       cval->min, range->min);
+	set_mixer_range(cval, range);
+	cval->max_exposed = 0;
+	cval->dBmin = (cval->min * 100) / 256;
+	set_mixer_volume_tlv(cval, kctl);
 }
 
 /* forcibly initialize the current mixer value; if GET_CUR fails, set to
@@ -1447,10 +1645,9 @@ static void check_volume_control_res(struct usb_mixer_elem_info *cval,
 /*
  * retrieve the minimum and maximum values for the specified control
  */
-static int get_min_max_with_quirks(struct usb_mixer_elem_info *cval,
-				   int default_min, struct snd_kcontrol *kctl)
+static int read_mixer_range(struct usb_mixer_elem_info *cval, int default_min)
 {
-	int i, idx, ret = 0;
+	int i, ret = 0;
 
 	/* for failsafe */
 	cval->min = default_min;
@@ -1508,11 +1705,11 @@ no_checks:
 		cval->initialized = 1;
 	}
 
-	if (kctl) {
-		volume_control_quirks(cval, kctl);
-		apply_mixer_range_table(cval, kctl);
-	}
+	return 0;
+}
 
+static int update_mixer_db_range(struct usb_mixer_elem_info *cval)
+{
 	/* USB descriptions contain the dB scale in 1/256 dB unit
 	 * while ALSA TLV contains in 1/100 dB unit
 	 */
@@ -1541,6 +1738,13 @@ no_checks:
 		}
 	}
 
+	return 0;
+}
+
+static void init_mixer_values(struct usb_mixer_elem_info *cval)
+{
+	int i, idx;
+
 	/* initialize all elements */
 	if (!cval->cmask) {
 		init_cur_mix_raw(cval, 0, 0);
@@ -1561,7 +1765,86 @@ no_checks:
 	 */
 	if (cval->head.mixer->chip->quirk_flags & QUIRK_FLAG_MIXER_GET_CUR_OK)
 		cval->get_cur_broken = 0;
+}
 
+static int get_min_max_with_quirks(struct usb_mixer_elem_info *cval,
+				   int default_min, struct snd_kcontrol *kctl)
+{
+	int ret;
+
+	ret = read_mixer_range(cval, default_min);
+	if (ret < 0)
+		return ret;
+	if (kctl) {
+		volume_control_quirks(cval, kctl);
+		apply_mixer_range_table(cval, kctl);
+	}
+	ret = update_mixer_db_range(cval);
+	if (ret < 0)
+		return ret;
+	init_mixer_values(cval);
+	return 0;
+}
+
+/*
+ * Feature Unit quirks may provide their own TLV information or adjust the
+ * range used by the mixer.  Apply them before the static and user rules.
+ */
+static int get_feature_range(struct usb_mixer_elem_info *cval,
+			      struct snd_kcontrol *kctl,
+			      const struct usbmix_name_map *map)
+{
+	struct usb_mixer_interface *mixer = cval->head.mixer;
+	struct usb_mixer_range reported;
+	bool had_standard_tlv = false, special_tlv;
+	int ret, db_ret = 0;
+
+	ret = read_mixer_range(cval, 0);
+	if (ret < 0 && (ret != -EAGAIN || cval->max <= cval->min))
+		return ret;
+
+	if (!ret) {
+		reported.min = cval->min;
+		reported.max = cval->max;
+		volume_control_quirks(cval, kctl);
+		db_ret = update_mixer_db_range(cval);
+	}
+
+	if (cval->control == UAC_FU_VOLUME) {
+		check_mapped_dB(map, cval);
+		set_mixer_volume_tlv(cval, kctl);
+		had_standard_tlv = mixer_has_standard_tlv(kctl);
+	}
+
+	snd_usb_mixer_fu_apply_quirk(mixer, cval, cval->head.id, kctl);
+
+	if (ret < 0) {
+		apply_mixer_range_override(cval, kctl, map, NULL);
+		return ret;
+	}
+
+	/* Don't replace a device-specific TLV or re-enable one it disabled. */
+	special_tlv = !mixer_has_standard_tlv(kctl) &&
+		      (had_standard_tlv ||
+		       (kctl->vd[0].access & SNDRV_CTL_ELEM_ACCESS_TLV_READ));
+
+	if (apply_mixer_range_table(cval, kctl)) {
+		int dbmin = cval->dBmin, dbmax = cval->dBmax;
+
+		db_ret = update_mixer_db_range(cval);
+		if (cval->control == UAC_FU_VOLUME && map && map->dB) {
+			cval->dBmin = dbmin;
+			cval->dBmax = dbmax;
+		}
+		if (cval->control == UAC_FU_VOLUME && !special_tlv)
+			set_mixer_volume_tlv(cval, kctl);
+	}
+
+	if (db_ret < 0)
+		return db_ret;
+
+	apply_mixer_range_override(cval, kctl, map, &reported);
+	init_mixer_values(cval);
 	return 0;
 }
 
@@ -1969,6 +2252,7 @@ static void __build_feature_ctl(struct usb_mixer_interface *mixer,
 	if (!cval)
 		return;
 	snd_usb_mixer_elem_init_std(&cval->head, mixer, unitid);
+	cval->is_feature_unit = true;
 	cval->control = control;
 	cval->cmask = ctl_mask;
 
@@ -2067,8 +2351,8 @@ static void __build_feature_ctl(struct usb_mixer_interface *mixer,
 		break;
 	}
 
-	/* get min/max values */
-	ret = get_min_max_with_quirks(cval, 0, kctl);
+	/* get min/max values and apply quirks */
+	ret = get_feature_range(cval, kctl, map);
 
 	/* skip a bogus volume range */
 	if ((ret < 0 && ret != -EAGAIN) || cval->max <= cval->min) {
@@ -2078,19 +2362,6 @@ static void __build_feature_ctl(struct usb_mixer_interface *mixer,
 		snd_ctl_free_one(kctl);
 		return;
 	}
-
-
-	if (control == UAC_FU_VOLUME) {
-		check_mapped_dB(map, cval);
-		if (cval->dBmin < cval->dBmax || !cval->initialized) {
-			kctl->tlv.c = snd_usb_mixer_vol_tlv;
-			kctl->vd[0].access |=
-				SNDRV_CTL_ELEM_ACCESS_TLV_READ |
-				SNDRV_CTL_ELEM_ACCESS_TLV_CALLBACK;
-		}
-	}
-
-	snd_usb_mixer_fu_apply_quirk(mixer, cval, unitid, kctl);
 
 	if (check_insane_volume_range(mixer, kctl, cval)) {
 		usb_audio_warn(mixer->chip, "[%d] FU [%s] ch = %d, val = %d/%d/%d\n",
@@ -3332,6 +3603,7 @@ static void snd_usb_mixer_free(struct usb_mixer_interface *mixer)
 	}
 	usb_free_urb(mixer->rc_urb);
 	kfree(mixer->rc_setup_packet);
+	kfree(mixer->range_overrides);
 	mutex_destroy(&mixer->lock);
 	kfree(mixer);
 }
@@ -3985,6 +4257,11 @@ int snd_usb_create_mixer(struct snd_usb_audio *chip, int ctrlif)
 	mutex_init(&mixer->lock);
 
 	mixer->hostif = &usb_ifnum_to_if(chip->dev, ctrlif)->altsetting[0];
+
+	err = parse_mixer_ranges(mixer, ctrlif);
+	if (err < 0)
+		goto _error;
+
 	switch (get_iface_desc(mixer->hostif)->bInterfaceProtocol) {
 	case UAC_VERSION_1:
 	default:

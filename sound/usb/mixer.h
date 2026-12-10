@@ -5,6 +5,7 @@
 #include <sound/info.h>
 
 struct media_mixer_ctl;
+struct usb_mixer_range;
 
 struct usbmix_connector_map {
 	u8 id;
@@ -26,6 +27,10 @@ struct usb_mixer_interface {
 
 	/* the usb audio specification version this interface complies to */
 	int protocol;
+
+	/* parsed mixer range overrides for this interface */
+	struct usb_mixer_range *range_overrides;
+	unsigned int num_range_overrides;
 
 	/* optional connector delegation map */
 	const struct usbmix_connector_map *connector_map;
@@ -100,6 +105,7 @@ struct usb_mixer_elem_info {
 	u8 get_cur_broken;
 	u8 num_outputs;
 	bool v2_mixer;
+	bool is_feature_unit;
 	void *private_data;
 };
 
