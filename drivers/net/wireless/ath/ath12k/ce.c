@@ -539,8 +539,12 @@ void ath12k_ce_cleanup_pipes(struct ath12k_base *ab)
 		pipe = &ab->ce.ce_pipe[pipe_num];
 		ath12k_ce_rx_pipe_cleanup(pipe);
 
-		/* Cleanup any src CE's which have interrupts disabled */
-		ath12k_ce_poll_send_completed(ab, pipe_num);
+		/* Cleanup any src CE's which have interrupts disabled. Not
+		 * after a firmware recovery that failed: it has freed the
+		 * HAL memory, and the rings still point into it.
+		 */
+		if (ab->hal.rdp.vaddr)
+			ath12k_ce_poll_send_completed(ab, pipe_num);
 
 		/* NOTE: Should we also clean up tx buffer in all pipes? */
 	}
