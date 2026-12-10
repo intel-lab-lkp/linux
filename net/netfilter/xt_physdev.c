@@ -134,6 +134,21 @@ static int physdev_mt_check(const struct xt_mtchk_param *par)
 
 	if (!brnf_probed) {
 		brnf_probed = true;
+
+		/*
+		 * The nftables compat layer runs ->checkentry() with the
+		 * nf_tables commit_mutex held.  Waiting for modprobe there
+		 * deadlocks: br_netfilter_init() takes rtnl_lock(), while a
+		 * concurrent netdevice event holds rtnl_lock() and waits for
+		 * the same commit_mutex.  Return -ENOENT so that nft_compat
+		 * defers the module request to the nfnetlink autoload path,
+		 * which drops commit_mutex, loads the module and replays the
+		 * batch.  brnf_probed must be set first: the replay calls us
+		 * again and has to let the rule through.
+		 */
+		if (IS_MODULE(CONFIG_BRIDGE_NETFILTER) && par->nft_compat)
+			return -ENOENT;
+
 		request_module("br_netfilter");
 	}
 
