@@ -31,6 +31,7 @@
 #include "xe_amc.h"
 #include "xe_device.h"
 #include "xe_i2c.h"
+#include "xe_irq.h"
 #include "xe_mmio.h"
 #include "xe_sriov.h"
 #include "xe_survivability_mode.h"
@@ -322,6 +323,7 @@ static void xe_i2c_remove(void *data)
 	unsigned int i;
 
 	xe_i2c_irq_reset(xe);
+	xe_irq_synchronize_irq(xe);
 	xe_amc_exit(i2c);
 
 	/* Stop the notifier from arming the client work before teardown. */
