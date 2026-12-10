@@ -474,6 +474,7 @@ values, each rounded up to a multiple of 4 bytes:
 
 * the headroom that each program at tcx egress of the device declares,
   added up
+* ``VETH_INFO_TX_EXTRA_HEADROOM`` of a veth device
 
 The headroom of the tcx programs is limited so that the sum stays at
 most 512 bytes.
@@ -496,6 +497,11 @@ The tag of the attached program covers the whole tail call chain. Tags on
 tail call targets, freplace programs and programs at tcx ingress are
 ignored. Loading a program whose tag is above 512 or does not parse fails
 with ``-EINVAL``. Loading a program with two tags fails with ``-EEXIST``.
+
+``VETH_INFO_TX_EXTRA_HEADROOM`` is for headers that are pushed on another
+device, for example at TC egress of the uplink. It is set for both
+devices of a veth pair when the pair is created. The kernel reports the
+value rounded up to a multiple of 4 bytes.
 
 NETDEV_INTERNAL symbol namespace
 ================================

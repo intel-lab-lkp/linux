@@ -82,6 +82,7 @@ struct veth_priv {
 	struct bpf_prog		*_xdp_prog;
 	struct veth_rq		*rq;
 	unsigned int		requested_headroom;
+	u8			tx_extra_headroom; /* in units of 4 bytes */
 	netdevice_tracker	peer_tracker;
 };
 
@@ -1836,6 +1837,7 @@ static int veth_newlink(struct net_device *dev,
 	struct net *peer_net = rtnl_newlink_peer_net(params);
 	struct nlattr **data = params->data;
 	struct nlattr **tb = params->tb;
+	u8 tx_extra_headroom = 0;
 	int err;
 	struct net_device *peer;
 	struct veth_priv *priv;
@@ -1858,6 +1860,12 @@ static int veth_newlink(struct net_device *dev,
 		tbp = tb;
 	}
 
+	if (data && data[VETH_INFO_TX_EXTRA_HEADROOM]) {
+		u32 headroom = nla_get_uint(data[VETH_INFO_TX_EXTRA_HEADROOM]);
+
+		tx_extra_headroom = DIV_ROUND_UP(headroom, 4);
+	}
+
 	if (ifmp && tbp[IFLA_IFNAME]) {
 		nla_strscpy(ifname, tbp[IFLA_IFNAME], IFNAMSIZ);
 		name_assign_type = NET_NAME_USER;
@@ -1878,6 +1886,10 @@ static int veth_newlink(struct net_device *dev,
 		peer->ifindex = ifmp->ifi_index;
 
 	netif_inherit_tso_max(peer, dev);
+
+	priv = netdev_priv(peer);
+	priv->tx_extra_headroom = tx_extra_headroom;
+	peer->tx_extra_headroom = tx_extra_headroom;
 
 	err = veth_init_queues(peer, tbp);
 	if (err)
@@ -1911,6 +1923,10 @@ static int veth_newlink(struct net_device *dev,
 		nla_strscpy(dev->name, tb[IFLA_IFNAME], IFNAMSIZ);
 	else
 		snprintf(dev->name, IFNAMSIZ, DRV_NAME "%%d");
+
+	priv = netdev_priv(dev);
+	priv->tx_extra_headroom = tx_extra_headroom;
+	dev->tx_extra_headroom = tx_extra_headroom;
 
 	err = veth_init_queues(dev, tb);
 	if (err)
@@ -1976,8 +1992,28 @@ static void veth_dellink(struct net_device *dev, struct list_head *head)
 }
 
 static const struct nla_policy veth_policy[VETH_INFO_MAX + 1] = {
+	[VETH_INFO_UNSPEC]	= { .strict_start_type =
+				  VETH_INFO_TX_EXTRA_HEADROOM },
 	[VETH_INFO_PEER]	= { .len = sizeof(struct ifinfomsg) },
+	[VETH_INFO_TX_EXTRA_HEADROOM] =
+		NLA_POLICY_MAX(NLA_UINT, NETDEV_TX_EXTRA_HEADROOM_MAX),
 };
+
+static size_t veth_get_size(const struct net_device *dev)
+{
+	return nla_total_size(sizeof(u64)); /* VETH_INFO_TX_EXTRA_HEADROOM */
+}
+
+static int veth_fill_info(struct sk_buff *skb, const struct net_device *dev)
+{
+	const struct veth_priv *priv = netdev_priv(dev);
+
+	if (nla_put_uint(skb, VETH_INFO_TX_EXTRA_HEADROOM,
+			 priv->tx_extra_headroom * 4))
+		return -EMSGSIZE;
+
+	return 0;
+}
 
 static struct net *veth_get_link_net(const struct net_device *dev)
 {
@@ -2007,6 +2043,8 @@ static struct rtnl_link_ops veth_link_ops = {
 	.policy		= veth_policy,
 	.peer_type	= VETH_INFO_PEER,
 	.maxtype	= VETH_INFO_MAX,
+	.get_size	= veth_get_size,
+	.fill_info	= veth_fill_info,
 	.get_link_net	= veth_get_link_net,
 	.get_num_tx_queues	= veth_get_num_queues,
 	.get_num_rx_queues	= veth_get_num_queues,
