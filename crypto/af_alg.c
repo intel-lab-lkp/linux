@@ -328,11 +328,11 @@ static const u8 *key_data_ptr_trusted(const struct key *key,
 	return tkp->key;
 }
 
-static struct key *lookup_key(key_serial_t serial)
+static struct key *lookup_key(key_serial_t serial, enum key_need_perm need_perm)
 {
 	key_ref_t key_ref;
 
-	key_ref = lookup_user_key(serial, 0, KEY_NEED_SEARCH);
+	key_ref = lookup_user_key(serial, 0, need_perm);
 	if (IS_ERR(key_ref))
 		return ERR_CAST(key_ref);
 
@@ -348,6 +348,7 @@ static int alg_setkey_by_key_serial(struct alg_sock *ask, sockptr_t optval,
 	key_serial_t serial;
 	struct key *key;
 	const u8 *ret;
+	enum key_need_perm need_perm = KEY_NEED_SEARCH;
 	int err;
 
 	if (optlen != sizeof(serial))
@@ -356,14 +357,20 @@ static int alg_setkey_by_key_serial(struct alg_sock *ask, sockptr_t optval,
 	if (copy_from_sockptr(&serial, optval, optlen))
 		return -EFAULT;
 
-	key = lookup_key(serial);
+	if (!strcmp(type->name, "hash"))
+		need_perm = KEY_NEED_READ;
+
+	key = lookup_key(serial, need_perm);
 	if (IS_ERR(key))
 		return PTR_ERR(key);
 
 	down_read(&key->sem);
 
 	ret = ERR_PTR(-ENOPROTOOPT);
-	if (!strcmp(key->type->name, "user") ||
+	if (!strcmp(type->name, "hash") &&
+	    strcmp(key->type->name, "user")) {
+		ret = ERR_PTR(-EOPNOTSUPP);
+	} else if (!strcmp(key->type->name, "user") ||
 	    !strcmp(key->type->name, "logon")) {
 		ret = key_data_ptr_user(key, &key_datalen);
 	} else if (IS_REACHABLE(CONFIG_ENCRYPTED_KEYS) &&
