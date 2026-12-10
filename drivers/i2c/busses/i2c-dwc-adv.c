@@ -267,6 +267,12 @@ struct dwc_adv_i2c_match_data {
 	unsigned int clk_khz;
 };
 
+static const struct dwc_adv_i2c_match_data arm_agi_i2c_match_data = {
+	.tx_fifo_depth = 256,
+	.rx_fifo_depth = 256,
+	.clk_khz       = 250000,
+};
+
 static const struct dwc_adv_i2c_match_data tda54_i2c_match_data = {
 	.tx_fifo_depth = 32,
 	.rx_fifo_depth = 32,
@@ -1378,6 +1384,12 @@ static int dwc_adv_i2c_probe(struct platform_device *pdev)
 	return devm_i2c_add_adapter(device, &dev->adap);
 }
 
+static const struct acpi_device_id dwc_adv_i2c_acpi_match[] = {
+	{ "ARMH6990", .driver_data = (kernel_ulong_t)&arm_agi_i2c_match_data },
+	{ },
+};
+MODULE_DEVICE_TABLE(acpi, dwc_adv_i2c_acpi_match);
+
 static const struct of_device_id dwc_adv_i2c_of_match[] = {
 	{ .compatible = "ti,tda54-i2c", .data = &tda54_i2c_match_data },
 	{ }
@@ -1388,6 +1400,7 @@ static struct platform_driver dwc_adv_i2c_driver = {
 	.probe = dwc_adv_i2c_probe,
 	.driver = {
 		.name = "i2c-dwc-adv",
+		.acpi_match_table = dwc_adv_i2c_acpi_match,
 		.of_match_table = dwc_adv_i2c_of_match,
 		.pm = pm_ptr(&dwc_adv_i2c_pm_ops),
 	},

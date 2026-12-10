@@ -651,7 +651,7 @@ config I2C_DIGICOLOR
 
 config I2C_DWC_ADV
 	tristate "Synopsys Advanced I2C (DWC_i2c) driver"
-	depends on ARCH_K3 || COMPILE_TEST
+	depends on ARCH_K3 || ACPI || COMPILE_TEST
 	help
 	  If you say yes to this option, support will be included for the
 	  Synopsys Advanced I2C controller (DWC_i2c) driver. Only controller
