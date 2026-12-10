@@ -1860,6 +1860,43 @@ err_out:
 }
 EXPORT_SYMBOL_IF_KUNIT(smb_check_perm_dacl);
 
+int smb_check_set_sec_access(__le32 daccess, int addition_info,
+			     const struct smb_ntsd *pntsd, int ntsd_len)
+{
+	const int dacl_info = DACL_SECINFO | PROTECTED_DACL_SECINFO |
+		UNPROTECTED_DACL_SECINFO;
+	const int owner_info = OWNER_SECINFO | GROUP_SECINFO;
+	bool need_write_dac, need_write_owner;
+	unsigned int dacl_offset, owner_offset, group_offset;
+	int sd_type;
+
+	if (!pntsd || ntsd_len < (int)sizeof(*pntsd))
+		return -EINVAL;
+
+	need_write_dac = addition_info & dacl_info;
+	need_write_owner = addition_info & owner_info;
+	sd_type = le16_to_cpu(pntsd->type);
+	dacl_offset = le32_to_cpu(pntsd->dacloffset);
+	owner_offset = le32_to_cpu(pntsd->osidoffset);
+	group_offset = le32_to_cpu(pntsd->gsidoffset);
+
+	/* The descriptor parser may consume fields irrespective of these flags. */
+	need_write_dac |= dacl_offset || (sd_type & DACL_PRESENT);
+	need_write_owner |= owner_offset || group_offset;
+
+	if (!need_write_dac && !need_write_owner)
+		return -EACCES;
+
+	if (need_write_dac && !(daccess & FILE_WRITE_DAC_LE))
+		return -EACCES;
+
+	if (need_write_owner && !(daccess & FILE_WRITE_OWNER_LE))
+		return -EACCES;
+
+	return 0;
+}
+EXPORT_SYMBOL_IF_KUNIT(smb_check_set_sec_access);
+
 /*
  * Return the rights in @want that @path gets from its parent directory:
  * DELETE if the parent's DACL grants FILE_DELETE_CHILD, and

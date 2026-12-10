@@ -9257,11 +9257,14 @@ static int smb2_set_info_sec(struct ksmbd_file *fp, int addition_info,
 			     char *buffer, int buf_len)
 {
 	struct smb_ntsd *pntsd = (struct smb_ntsd *)buffer;
+	int rc;
 
 	fp->saccess |= FILE_SHARE_DELETE_LE;
 
-	if (!(fp->daccess & (FILE_WRITE_DAC_LE | FILE_WRITE_OWNER_LE)))
-		return -EACCES;
+	rc = smb_check_set_sec_access(fp->daccess, addition_info, pntsd,
+				      buf_len);
+	if (rc)
+		return rc;
 
 	return set_info_sec(fp->conn, fp->tcon, &fp->filp->f_path, pntsd,
 			buf_len, false, true,
