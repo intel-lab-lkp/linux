@@ -18,6 +18,7 @@ properties:
       - mps,mpm3695
       - mps,mpm3695-25
       - mps,mpm82504
+      - mps,mpq8645p
       - mps,mpq8646
       - mps,mpq8785
 
@@ -45,6 +46,7 @@ allOf:
           enum:
             - mps,mpm3695
             - mps,mpm82504
+            - mps,mpq8645p
     then:
       properties:
         mps,vout-fb-divider-ratio-permille:
