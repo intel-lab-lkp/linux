@@ -84,7 +84,7 @@ void vma_set_page_prot(struct vm_area_struct *vma)
 	pgprot_t vm_page_prot;
 
 	vm_page_prot = vma_pgprot_modify(vma->vm_page_prot, vma_flags);
-	if (vma_wants_writenotify(vma, vm_page_prot)) {
+	if (vma_wants_writenotify(vma)) {
 		vma_flags_clear(&vma_flags, VMA_SHARED_BIT);
 		vm_page_prot = vma_pgprot_modify(vm_page_prot, vma_flags);
 	}

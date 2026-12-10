@@ -568,7 +568,7 @@ struct vm_area_struct *copy_vma(struct vm_area_struct **vmap,
 struct anon_vma *find_mergeable_anon_vma(struct vm_area_struct *vma);
 
 bool vma_needs_dirty_tracking(struct vm_area_struct *vma);
-bool vma_wants_writenotify(struct vm_area_struct *vma, pgprot_t vm_page_prot);
+bool vma_wants_writenotify(struct vm_area_struct *vma);
 
 int mm_take_all_locks(struct mm_struct *mm);
 void mm_drop_all_locks(struct mm_struct *mm);
@@ -598,7 +598,7 @@ static inline bool vma_wants_manual_pte_write_upgrade(struct vm_area_struct *vma
 	 * permissions as we properly have to handle COW.
 	 */
 	if (vma->vm_flags & VM_SHARED)
-		return vma_wants_writenotify(vma, vma->vm_page_prot);
+		return vma_wants_writenotify(vma);
 	return !!(vma->vm_flags & VM_WRITE);
 }
 

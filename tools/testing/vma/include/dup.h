@@ -1484,7 +1484,7 @@ struct vm_area_struct *vma_iter_next_range(struct vma_iterator *vmi)
 	return mas_next_range(&vmi->mas, ULONG_MAX);
 }
 
-bool vma_wants_writenotify(struct vm_area_struct *vma, pgprot_t vm_page_prot);
+bool vma_wants_writenotify(struct vm_area_struct *vma);
 
 /* Update vma->vm_page_prot to reflect vma->vm_flags. */
 static inline void vma_set_page_prot(struct vm_area_struct *vma)
@@ -1495,7 +1495,7 @@ static inline void vma_set_page_prot(struct vm_area_struct *vma)
 	/* testing: we inline vm_pgprot_modify() to avoid clash with vma.h. */
 	vm_page_prot = pgprot_modify(vma->vm_page_prot, vm_get_page_prot(vm_flags));
 
-	if (vma_wants_writenotify(vma, vm_page_prot)) {
+	if (vma_wants_writenotify(vma)) {
 		vm_flags &= ~VM_SHARED;
 		/* testing: we inline vm_pgprot_modify() to avoid clash with vma.h. */
 		vm_page_prot = pgprot_modify(vm_page_prot, vm_get_page_prot(vm_flags));
