@@ -671,17 +671,23 @@ int drm_bridge_attach(struct drm_encoder *encoder, struct drm_bridge *bridge,
 		list_add(&bridge->chain_node, &encoder->bridge_chain);
 	mutex_unlock(&encoder->bridge_chain_mutex);
 
+	/* The bridge must have a state before its attach hook runs. */
+	ret = drm_atomic_private_obj_init(bridge->dev, &bridge->base,
+					  bridge->name,
+					  &drm_bridge_priv_state_funcs);
+	if (ret)
+		goto err_reset_bridge;
+
 	if (bridge->funcs->attach) {
 		ret = bridge->funcs->attach(bridge, encoder, flags);
 		if (ret < 0)
-			goto err_reset_bridge;
+			goto err_fini_private_obj;
 	}
-
-	drm_atomic_private_obj_init(bridge->dev, &bridge->base, bridge->name,
-				    &drm_bridge_priv_state_funcs);
 
 	return 0;
 
+err_fini_private_obj:
+	drm_atomic_private_obj_fini(&bridge->base);
 err_reset_bridge:
 	bridge->dev = NULL;
 	bridge->encoder = NULL;
