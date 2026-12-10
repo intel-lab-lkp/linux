@@ -232,6 +232,13 @@ mlx5e_accel_shampo_can_merge(struct sk_buff *skb, struct mlx5_cqe64 *cqe)
 	       mlx5e_ktls_shampo_can_merge(cqe);
 }
 
+/* Whether the packet of this CQE must not open or join a SHAMPO session */
+static inline bool mlx5e_accel_shampo_must_flush(struct mlx5_cqe64 *cqe)
+{
+	/* PSP headers stripped in SW, HW-GRO state doesn't apply. */
+	return mlx5e_psp_is_rx_flow(cqe) && !mlx5e_psp_is_decap(cqe);
+}
+
 static inline int mlx5e_accel_block_tc_offload(struct mlx5_core_dev *mdev)
 {
 	int ret = 0;
