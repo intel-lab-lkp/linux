@@ -13796,13 +13796,27 @@ ath12k_mac_op_reconfig_complete(struct ieee80211_hw *hw,
 		ath12k_warn(ar->ab, "pdev %d successfully recovered\n",
 			    ar->pdev->pdev_id);
 
-		if (ar->ab->hw_params->current_cc_support &&
-		    ar->alpha2[0] != 0 && ar->alpha2[1] != 0) {
-			struct wmi_set_current_country_arg arg = {};
-
-			memcpy(&arg.alpha2, ar->alpha2, 2);
+		if (ar->alpha2[0] != 0 && ar->alpha2[1] != 0) {
 			reinit_completion(&ar->regd_update_completed);
-			ath12k_wmi_send_set_current_country_cmd(ar, &arg);
+
+			if (ar->ab->hw_params->current_cc_support) {
+				struct wmi_set_current_country_arg arg = {};
+
+				memcpy(&arg.alpha2, ar->alpha2, 2);
+				ath12k_wmi_send_set_current_country_cmd(ar, &arg);
+			} else {
+				struct ath12k_wmi_init_country_arg arg = {};
+
+				/* Let the regd of this country replace the
+				 * one of the default country.
+				 */
+				ah->regd_updated = false;
+
+				arg.flags = ALPHA_IS_SET;
+				memcpy(&arg.cc_info.alpha2, ar->alpha2, 2);
+				arg.cc_info.alpha2[2] = 0;
+				ath12k_wmi_send_init_country_cmd(ar, &arg);
+			}
 		}
 
 		if (ab->is_reset) {
