@@ -1563,6 +1563,11 @@
         "BriefDescription": "Level 2 data cache refill, software preload"
     },
     {
+        "EventCode": "0x814F",
+        "EventName": "L2I_CACHE_REFILL_PRFM",
+        "BriefDescription": "Level 2 instruction cache refill, software preload"
+    },
+    {
         "EventCode": "0x8150",
         "EventName": "L3D_CACHE_RW",
         "BriefDescription": "Level 3 data cache demand access."
@@ -1908,6 +1913,11 @@
         "BriefDescription": "Snoop hit in far cache, demand data access"
     },
     {
+        "EventCode": "0x81A4",
+        "EventName": "DSNP_HIT_HWPRF",
+        "BriefDescription": "Snoop hit, hardware data prefetch"
+    },
+    {
         "EventCode": "0x81B4",
         "EventName": "DSNP_HIT",
         "BriefDescription": "Snoop hit, data"
@@ -2071,6 +2081,11 @@
         "EventCode": "0x8208",
         "EventName": "L1I_CACHE_HIT_PRFM",
         "BriefDescription": "Level 1 instruction cache software preload hit"
+    },
+    {
+        "EventCode": "0x8209",
+        "EventName": "L2I_CACHE_HIT_PRFM",
+        "BriefDescription": "Level 2 instruction cache software preload hit"
     },
     {
         "EventCode": "0x820D",

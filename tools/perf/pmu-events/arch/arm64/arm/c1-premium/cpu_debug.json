@@ -1,0 +1,44 @@
+[
+    {
+        "PublicDescription": "Counts the number of pipeline flushes in the commit unit. These flushes refer to architectural and microarchitectural\nflushes that are resolved when an instruction is no longer speculative. It also includes speculative branch redirects\nfor mispredicted branches. These redirects are not necessarily full pipeline flushes, and they may occur before the\nbranch is the oldest instruction in flight.",
+        "EventCode": "0x120",
+        "EventName": "IMP_CT_FLUSH",
+        "BriefDescription": "Pipeline flushes in the commit unit"
+    },
+    {
+        "PublicDescription": "Counts the number of non-speculative pipeline flushes in the commit unit caused by memory hazards, including Read-After-Write,\nWrite-After- Read, and Write-After-Write hazards.",
+        "EventCode": "0x121",
+        "EventName": "IMP_CT_FLUSH_MEM_HAZARD",
+        "BriefDescription": "Non-speculative pipeline flushes in the commit unit due to memory hazards"
+    },
+    {
+        "PublicDescription": "Counts the number of pipeline flushes in the commit unit caused by a non-branch instruction predicted as a branch.\nThis type of flush occurs when the branch predictor incorrectly identifies a regular instruction as a branch,\nwhich causes speculative execution to follow an incorrect control flow path. When the CPU later detects this\nmisprediction, it must flush the pipeline and restart execution from the correct instruction.Counts flushes due\nto non-branch instructions predicted as a branch.",
+        "EventCode": "0x122",
+        "EventName": "IMP_CT_FLUSH_BAD_BRANCH",
+        "BriefDescription": "Pipeline flushes in the commit unit due to non-branch instructions predicted as branch"
+    },
+    {
+        "PublicDescription": "Counts the number of pipeline flushes in the commit unit caused by an Instruction Synchronization Barrier (ISB) or an instruction\nthat causes similar side effects. An ISB is a barrier instruction used to ensure that all previous instructions have completed before\nany subsequent instructions are fetched and executed. It is commonly used when switching execution contexts, modifying system registers,\nor updating the instruction-related state, for example, after self-modifying code. ISBs are necessary for correctness. However, they\nintroduce pipeline stalls, because they force instruction fetch and decode stages to restart.",
+        "EventCode": "0x124",
+        "EventName": "IMP_CT_FLUSH_ISB",
+        "BriefDescription": "Pipeline flushes in the commit unit due to Instruction Synchronization Barrier or similar"
+    },
+    {
+        "PublicDescription": "Counts the number of pipeline flushes in the commit unit that are caused by rare instruction sequences or microarchitecture states.",
+        "EventCode": "0x125",
+        "EventName": "IMP_CT_FLUSH_OTHER",
+        "BriefDescription": "Pipeline flushes in the commit unit due to other hazards"
+    },
+    {
+        "PublicDescription": "Counts any load store detected hazards that are generated due to a Read-After-Read (RAR) ordering hazard. This hazard occurs when a load\noperation is incorrectly speculated or executed out-of-order relative to an earlier load. It leads to potential data inconsistencies. To\nmaintain memory ordering correctness, the CPU invalidates the speculatively executed load instructions and reissues them in the correct order.\nIt flushes the pipeline and execution stalls.",
+        "EventCode": "0x127",
+        "EventName": "IMP_LS_RAR_HAZARD",
+        "BriefDescription": "Generated load store hazards due to a Read-After-Read ordering hazard"
+    },
+    {
+        "PublicDescription": "Counts any load store detected hazards that are generated due to a Read-After-Write (RAW) ordering hazard. This hazard occurs when a younger\nload instruction executes before an older store to the same memory location. It leads to incorrect data being read. The CPU detects such violations\nand triggers a load store flush. It clears the pipeline and re-executes affected instructions to ensure a correct execution order.",
+        "EventCode": "0x128",
+        "EventName": "IMP_LS_RAW_HAZARD",
+        "BriefDescription": "Generated load store hazards due to a Read-After-Write ordering hazard"
+    }
+]

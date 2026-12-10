@@ -1,0 +1,216 @@
+[
+    {
+        "ArchStdEvent": "BR_MIS_PRED",
+        "PublicDescription": "Counts branches which are speculatively executed and mispredicted."
+    },
+    {
+        "ArchStdEvent": "BR_PRED",
+        "PublicDescription": "Counts all speculatively executed branches."
+    },
+    {
+        "ArchStdEvent": "INST_SPEC",
+        "PublicDescription": "Counts operations that have been speculatively executed."
+    },
+    {
+        "ArchStdEvent": "OP_SPEC",
+        "PublicDescription": "Counts micro-operations speculatively executed. This is the count of the number of micro-operations dispatched in a cycle."
+    },
+    {
+        "ArchStdEvent": "UNALIGNED_LD_SPEC",
+        "PublicDescription": "Counts unaligned memory read operations issued by the CPU. This event counts unaligned accesses (as defined by the actual instruction), even if they are subsequently issued as multiple aligned accesses. The event does not count preload operations (PLD, PLI). This event is a subset of the UNALIGNED_LDST_SPEC event."
+    },
+    {
+        "ArchStdEvent": "UNALIGNED_ST_SPEC",
+        "PublicDescription": "Counts unaligned memory write operations issued by the CPU. This event counts unaligned accesses (as defined by the actual instruction), even if they are subsequently issued as multiple aligned accesses. This event is a subset of the UNALIGNED_LDST_SPEC event."
+    },
+    {
+        "ArchStdEvent": "UNALIGNED_LDST_SPEC",
+        "PublicDescription": "Counts unaligned memory operations issued by the CPU. This event counts unaligned accesses (as defined by the actual instruction), even if they are subsequently issued as multiple aligned accesses. This event is the sum of the UNALIGNED_ST_SPEC and UNALIGNED_LD_SPEC events."
+    },
+    {
+        "ArchStdEvent": "LDREX_SPEC",
+        "PublicDescription": "Counts Load-Exclusive operations that have been speculatively executed. For example: LDREX, LDX"
+    },
+    {
+        "ArchStdEvent": "STREX_PASS_SPEC",
+        "PublicDescription": "Counts store-exclusive operations that have been speculatively executed and have successfully completed the store operation."
+    },
+    {
+        "ArchStdEvent": "STREX_FAIL_SPEC",
+        "PublicDescription": "Counts store-exclusive operations that have been speculatively executed and have not successfully completed the store operation."
+    },
+    {
+        "ArchStdEvent": "STREX_SPEC",
+        "PublicDescription": "Counts store-exclusive operations that have been speculatively executed. This event is the sum of STREX_PASS_SPEC and STREX_FAIL_SPEC events."
+    },
+    {
+        "ArchStdEvent": "LD_SPEC",
+        "PublicDescription": "Counts speculatively executed load operations including Single Instruction Multiple Data (SIMD) load operations."
+    },
+    {
+        "ArchStdEvent": "ST_SPEC",
+        "PublicDescription": "Counts speculatively executed store operations including Single Instruction Multiple Data (SIMD) store operations."
+    },
+    {
+        "ArchStdEvent": "LDST_SPEC",
+        "PublicDescription": "Counts load and store operations that have been speculatively executed. Operations that perform a load and a store operation are counted only once in this counter"
+    },
+    {
+        "ArchStdEvent": "DP_SPEC",
+        "PublicDescription": "Counts speculatively executed logical or arithmetic instructions such as MOV/MVN operations."
+    },
+    {
+        "ArchStdEvent": "ASE_SPEC",
+        "PublicDescription": "The counter counts each operation counted by INST_SPEC that is an Advanced SIMD data-processing\noperation. It does not count SVE operations counted by SVE_SPEC, or SME operations counted by\nSME_SPEC."
+    },
+    {
+        "ArchStdEvent": "VFP_SPEC",
+        "PublicDescription": "Counts speculatively executed floating point operations. This event does not count operations that move data to or from floating point (vector) registers."
+    },
+    {
+        "ArchStdEvent": "PC_WRITE_SPEC",
+        "PublicDescription": "Counts speculatively executed operations which cause software changes of the PC. Those operations include all taken branch operations."
+    },
+    {
+        "ArchStdEvent": "CRYPTO_SPEC",
+        "PublicDescription": "Counts speculatively executed cryptographic operations except for PMULL and VMULL operations."
+    },
+    {
+        "ArchStdEvent": "BR_IMMED_SPEC",
+        "PublicDescription": "Counts direct branch operations which are speculatively executed."
+    },
+    {
+        "ArchStdEvent": "BR_RETURN_SPEC",
+        "PublicDescription": "Counts procedure return operations (RET, RETAA and RETAB) which are speculatively executed."
+    },
+    {
+        "ArchStdEvent": "BR_INDIRECT_SPEC",
+        "PublicDescription": "Counts indirect branch operations including procedure returns, which are speculatively executed. This includes operations that force a software change of the PC, other than exception-generating operations and direct branch instructions. Some examples of the instructions counted by this event include BR Xn, RET, etc..."
+    },
+    {
+        "ArchStdEvent": "ISB_SPEC",
+        "PublicDescription": "Counts ISB operations that are executed."
+    },
+    {
+        "ArchStdEvent": "DSB_SPEC",
+        "PublicDescription": "Counts DSB operations that are speculatively issued to Load/Store unit in the CPU."
+    },
+    {
+        "ArchStdEvent": "DMB_SPEC",
+        "PublicDescription": "Counts DMB operations that are speculatively issued to the Load/Store unit in the CPU. This event does not count implied barriers from load acquire/store release operations."
+    },
+    {
+        "ArchStdEvent": "CSDB_SPEC",
+        "PublicDescription": "Counts CDSB operations that are speculatively issued to the Load/Store unit in the CPU. This event does not count implied barriers from load acquire/store release operations."
+    },
+    {
+        "ArchStdEvent": "RC_LD_SPEC",
+        "PublicDescription": "Counts any load acquire operations that are speculatively executed. For example: LDAR, LDARH, LDARB"
+    },
+    {
+        "ArchStdEvent": "RC_ST_SPEC",
+        "PublicDescription": "Counts any store release operations that are speculatively executed. For example: STLR, STLRH, STLRB"
+    },
+    {
+        "PublicDescription": "The counter counts each operation that was issued to a streaming mode compute unit.\n\nThe definition of which operations are issued to an SME2 unit is IMPLEMENTATION DEFINED.\nThe maximum value by which the counter could increment by in a single cycle is IMPLEMENTATION\nDEFINED.",
+        "EventCode": "0x3218",
+        "EventName": "OP_CME_ISSUE",
+        "BriefDescription": "SME operation issued"
+    },
+    {
+        "PublicDescription": "The counter counts each instruction counted by SVE_INST_SPEC when the CPU executes in\nStreaming mode.",
+        "EventCode": "0x3219",
+        "EventName": "SSVE_INST_SPEC",
+        "BriefDescription": "Operation speculatively executed, Streaming SVE, including load and store"
+    },
+    {
+        "PublicDescription": "The counter counts each operation counted by SVE_SPEC specifically in Streaming\nmode.",
+        "EventCode": "0x321A",
+        "EventName": "SSVE_SPEC",
+        "BriefDescription": "Operation speculatively executed, Streaming SVE"
+    },
+    {
+        "ArchStdEvent": "SIMD_INST_SPEC",
+        "PublicDescription": "Counts speculatively executed operations that are SIMD or SVE vector operations or Advanced SIMD non-scalar operations."
+    },
+    {
+        "ArchStdEvent": "ASE_INST_SPEC",
+        "PublicDescription": "The counter counts each Speculatively executed operation due to an A64 Advanced SIMD\ninstruction.\n\nIt is IMPLEMENTATION DEFINED whether the counter counts operations due to Advanced SIMD\nscalar instructions."
+    },
+    {
+        "ArchStdEvent": "INT_SPEC",
+        "PublicDescription": "Counts speculatively executed integer arithmetic operations."
+    },
+    {
+        "ArchStdEvent": "SVE_SPEC",
+        "PublicDescription": "The counter counts each operation counted by INST_SPEC that is a scalable vector\ndata processing operation.\n\nIt does not count:\n\n- SME operations counted by SME_SPEC.\n- Neon operation counted by ASE_SPEC\n- Load/store operations"
+    },
+    {
+        "ArchStdEvent": "ASE_SVE_SPEC",
+        "PublicDescription": "The counter counts each operation counted by INST_SPEC that is an Advanced SIMD or scalable vector\ndata processing operation.\n\nIt does not count:\n\n- SME operations counted by SME_SPEC.\n- Load/store operations\n\nSee ASE_SPEC and SVE_SPEC for these classifications."
+    },
+    {
+        "ArchStdEvent": "SVE_LDST_SPEC",
+        "PublicDescription": "The counter counts each Speculatively executed load, store, or prefetch operation counted by any\nof SVE_LD_SPEC, SVE_PRF_SPEC, or SVE_ST_SPEC.\n\nThis includes Load/Store operations to Z register but does not count Load/Store operations to\nZT and ZA registers."
+    },
+    {
+        "ArchStdEvent": "SVE_LD_SPEC",
+        "PublicDescription": "The counter counts each Speculatively executed operation that reads from memory due to an SVE\nload instruction."
+    },
+    {
+        "ArchStdEvent": "SVE_ST_SPEC",
+        "PublicDescription": "The counter counts each Speculatively executed operation that writes to memory due to an SVE\nstore instruction."
+    },
+    {
+        "ArchStdEvent": "SVE_PRF_SPEC",
+        "PublicDescription": "The counter counts each Speculatively executed prefetch operation due to any of the following A64\ninstructions:\n\n- SVE: PRFB, PRFD, PRFH, or PRFW."
+    },
+    {
+        "ArchStdEvent": "PRF_SPEC",
+        "PublicDescription": "Counts speculatively executed operations that prefetch memory. For example: Scalar: PRFM, SVE: PRFB, PRFD, PRFH, or PRFW."
+    },
+    {
+        "ArchStdEvent": "CAS_NEAR_FAIL",
+        "PublicDescription": "Counts compare and swap instructions that executed locally to the PE and did not update the location accessed."
+    },
+    {
+        "ArchStdEvent": "CAS_NEAR_PASS",
+        "PublicDescription": "Counts compare and swap instructions that executed locally to the PE and updated the location accessed."
+    },
+    {
+        "ArchStdEvent": "CAS_NEAR_SPEC",
+        "PublicDescription": "Counts compare and swap instructions that executed locally to the PE."
+    },
+    {
+        "ArchStdEvent": "CAS_FAR_SPEC",
+        "PublicDescription": "Counts compare and swap instructions that did not execute locally to the PE."
+    },
+    {
+        "ArchStdEvent": "CAS_SPEC",
+        "PublicDescription": "Counts the total compare and swap instructions that were executed."
+    },
+    {
+        "ArchStdEvent": "LSE_LD_SPEC",
+        "PublicDescription": "Counts the total atomic memory instructions that return a value that were speculatively executed."
+    },
+    {
+        "ArchStdEvent": "LSE_ST_SPEC",
+        "PublicDescription": "Counts the total atomic memory instructions that do not return a value that were speculatively executed."
+    },
+    {
+        "ArchStdEvent": "LSE_LDST_SPEC",
+        "PublicDescription": "Counts the total atomic memory instructions that were speculatively executed."
+    },
+    {
+        "ArchStdEvent": "SE_SPEC",
+        "PublicDescription": "The counter counts each operation counted by INST_SPEC that is an Advanced SIMD, scalable vector\nextension, or scalable matrix extension data-processing operation.\n\nSee ASE_SVE_SPEC and SME_SPEC for these classifications."
+    },
+    {
+        "ArchStdEvent": "SME_INST_SPEC",
+        "PublicDescription": "The counter counts each speculatively executed operation counted by SE_INST_SPEC that is classified as an\nSME operation.\n\nOperations due to the following instructions are counted as SME operations:\n\n- Data-processing operations involving the ZA and ZT registers.\n- Load and store operations involving the ZA and ZT registers.\n\nOperations due to instructions added by FEAT_SME which involve the SVE registers but do not involve any\nZA or ZT registers are counted as SVE data-processing operations."
+    },
+    {
+        "ArchStdEvent": "SE_INST_SPEC",
+        "PublicDescription": "The counter counts each speculatively executed operation counted by INST_SPEC that is classified as an\nAdvanced SIMD, scalable vector extension, or scalable matrix extension operation.\n\nSee ASE_SVE_INST_SPEC and SME_INST_SPEC for these classifications"
+    }
+]
