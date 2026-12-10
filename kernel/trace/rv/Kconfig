@@ -84,6 +84,10 @@ source "kernel/trace/rv/monitors/deadline/Kconfig"
 source "kernel/trace/rv/monitors/nomiss/Kconfig"
 # Add new deadline monitors here
 
+source "kernel/trace/rv/monitors/tracing/Kconfig"
+source "kernel/trace/rv/monitors/rb_head/Kconfig"
+# Add new tracing monitors here
+
 # Add new monitors here
 
 config RV_REACTORS

@@ -39,6 +39,12 @@
 
 #include "trace.h"
 
+#ifdef CONFIG_RV_MON_RB_HEAD
+#define CREATE_TRACE_POINTS
+#include <trace/events/ring_buffer.h>
+#undef CREATE_TRACE_POINTS
+#endif
+
 /*
  * The "absolute" timestamp in the buffer is only 59 bits.
  * If a clock has the 5 MSBs set, it needs to be saved and
@@ -1415,6 +1421,15 @@ rb_head_page_deactivate(struct ring_buffer_per_cpu *cpu_buffer)
 		rb_list_head_clear(hd);
 }
 
+#ifdef CONFIG_RV_MON_RB_HEAD
+struct rb_head_page_set_tp_state {
+	local_t	active;
+	local_t	missed;
+};
+
+static DEFINE_PER_CPU(struct rb_head_page_set_tp_state, rb_head_page_set_tp_state);
+#endif
+
 static int rb_head_page_set(struct ring_buffer_per_cpu *cpu_buffer,
 			    struct buffer_page *head,
 			    struct buffer_page *prev,
@@ -1428,8 +1443,46 @@ static int rb_head_page_set(struct ring_buffer_per_cpu *cpu_buffer,
 
 	val &= ~RB_FLAG_MASK;
 
-	ret = cmpxchg((unsigned long *)&list->next,
-		      val | old_flag, val | new_flag);
+#ifdef CONFIG_RV_MON_RB_HEAD
+	if (__trace_rb_head_page_set_tp_enabled()) {
+		struct rb_head_page_set_tp_state *state;
+		unsigned long flags;
+		bool interrupted;
+
+		/*
+		 * The tracepoint must always be paired with the cmpxchg.
+		 * Disable interrupts and defer resets if the pairing breaks
+		 * (NMIs, recursive tracing or extended RCU quiescent states).
+		 */
+		raw_local_irq_save(flags);
+		state = this_cpu_ptr(&rb_head_page_set_tp_state);
+		interrupted = local_inc_return(&state->active) > 1;
+
+		ret = cmpxchg((unsigned long *)&list->next,
+			      val | old_flag, val | new_flag);
+
+		if (ret == (val | old_flag)) {
+			if (unlikely(interrupted || !rcu_is_watching())) {
+				local_set(&state->missed, 1);
+			} else {
+				/* Hide unannotated raw_local_irq_save() */
+				lockdep_off();
+				trace_call__rb_head_page_set_tp(cpu_buffer, old_flag, new_flag,
+								local_read(&cpu_buffer->committing),
+								local_xchg(&state->missed, 0));
+				lockdep_on();
+			}
+		}
+
+		barrier();
+		local_dec(&state->active);
+		raw_local_irq_restore(flags);
+	} else
+#endif
+	{
+		ret = cmpxchg((unsigned long *)&list->next,
+			      val | old_flag, val | new_flag);
+	}
 
 	/* check if the reader took the page */
 	if ((ret & ~RB_FLAG_MASK) != val)

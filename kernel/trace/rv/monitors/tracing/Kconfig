@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+config RV_MON_TRACING
+	depends on RV
+	bool "tracing monitor"
+	help
+	  Collection of monitors to check that the tracing subsystem behaves
+	  according to its specifications. Enable this container to enable
+	  tracing runtime verification monitors supported by the current
+	  kernel configuration.
