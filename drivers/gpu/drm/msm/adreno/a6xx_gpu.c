@@ -1335,6 +1335,11 @@ static int hw_init(struct msm_gpu *gpu)
 		gpu_write(gpu, REG_A6XX_PC_DBG_ECO_CNTL,
 			  adreno_gpu->info->a6xx->prim_fifo_threshold);
 
+	/* Fixup for SP instruction fetching */
+	if (adreno_is_7c3(adreno_gpu))
+		gpu_rmw(gpu, REG_A6XX_SP_DBG_ECO_CNTL, GENMASK(2, 1),
+			FIELD_PREP(GENMASK(2, 1), 0x3));
+
 	/* Set the AHB default slave response to "ERROR" */
 	gpu_write(gpu, REG_A6XX_CP_AHB_CNTL, 0x1);
 
