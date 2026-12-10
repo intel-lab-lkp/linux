@@ -2263,10 +2263,15 @@ static int vop_bind(struct device *dev, struct device *master, void *data)
 		}
 	}
 
-	rockchip_drm_dma_init_device(drm_dev, dev);
+	ret = rockchip_drm_dma_init_device(drm_dev, dev);
+	if (ret)
+		goto err_rgb_fini;
 
 	return 0;
 
+err_rgb_fini:
+	if (vop->rgb)
+		rockchip_rgb_fini(vop->rgb);
 err_disable_pm_runtime:
 	pm_runtime_disable(&pdev->dev);
 	vop_destroy_crtc(vop);

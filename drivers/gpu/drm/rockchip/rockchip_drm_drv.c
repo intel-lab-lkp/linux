@@ -7,7 +7,6 @@
  */
 
 #include <linux/aperture.h>
-#include <linux/dma-mapping.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/module.h>
@@ -26,14 +25,6 @@
 #include <drm/drm_probe_helper.h>
 #include <drm/drm_vblank.h>
 
-#if defined(CONFIG_ARM_DMA_USE_IOMMU)
-#include <asm/dma-iommu.h>
-#else
-#define arm_iommu_detach_device(...)	({ })
-#define arm_iommu_release_mapping(...)	({ })
-#define to_dma_iommu_mapping(dev) NULL
-#endif
-
 #include "rockchip_drm_drv.h"
 #include "rockchip_drm_fb.h"
 #include "rockchip_drm_gem.h"
@@ -44,6 +35,12 @@
 #define DRIVER_MINOR	0
 
 static const struct drm_driver rockchip_drm_driver;
+
+struct rockchip_drm_dma_device {
+	struct device *dev;
+	struct list_head list;
+	bool attached;
+};
 
 /*
  * Attach a (component) device to the shared drm dma mapping from master drm
@@ -58,15 +55,6 @@ int rockchip_drm_dma_attach_device(struct drm_device *drm_dev,
 
 	if (!private->domain)
 		return 0;
-
-	if (IS_ENABLED(CONFIG_ARM_DMA_USE_IOMMU)) {
-		struct dma_iommu_mapping *mapping = to_dma_iommu_mapping(dev);
-
-		if (mapping) {
-			arm_iommu_detach_device(dev);
-			arm_iommu_release_mapping(mapping);
-		}
-	}
 
 	ret = iommu_attach_device(private->domain, dev);
 	if (ret) {
@@ -88,58 +76,91 @@ void rockchip_drm_dma_detach_device(struct drm_device *drm_dev,
 	iommu_detach_device(private->domain, dev);
 }
 
-void rockchip_drm_dma_init_device(struct drm_device *drm_dev,
-				  struct device *dev)
+int rockchip_drm_dma_init_device(struct drm_device *drm_dev,
+				 struct device *dev)
 {
 	struct rockchip_drm_private *private = drm_dev->dev_private;
+	struct rockchip_drm_dma_device *dma_dev;
 
-	if (!device_iommu_mapped(dev))
+	if (!device_iommu_mapped(dev)) {
 		private->iommu_dev = ERR_PTR(-ENODEV);
-	else if (!private->iommu_dev)
+		drm_dev_set_dma_dev(drm_dev, NULL);
+		return 0;
+	}
+
+	if (IS_ERR(private->iommu_dev))
+		return 0;
+
+	dma_dev = devm_kzalloc_obj(drm_dev->dev, *dma_dev);
+	if (!dma_dev)
+		return -ENOMEM;
+
+	dma_dev->dev = dev;
+	list_add_tail(&dma_dev->list, &private->iommu_devs);
+
+	if (!private->iommu_dev)
 		private->iommu_dev = dev;
 
-	if (!IS_ERR(private->iommu_dev))
-		drm_dev_set_dma_dev(drm_dev, private->iommu_dev);
+	drm_dev_set_dma_dev(drm_dev, private->iommu_dev);
+
+	return 0;
 }
 
 static int rockchip_drm_init_iommu(struct drm_device *drm_dev)
 {
 	struct rockchip_drm_private *private = drm_dev->dev_private;
-	struct iommu_domain_geometry *geometry;
-	u64 start, end;
+	struct rockchip_drm_dma_device *dma_dev;
 	int ret;
 
 	if (IS_ERR_OR_NULL(private->iommu_dev))
 		return 0;
 
-	private->domain = iommu_paging_domain_alloc(private->iommu_dev);
-	if (IS_ERR(private->domain)) {
-		ret = PTR_ERR(private->domain);
-		private->domain = NULL;
-		return ret;
+	private->domain = iommu_get_domain_for_dev(private->iommu_dev);
+	if (!private->domain)
+		return 0;
+
+	list_for_each_entry(dma_dev, &private->iommu_devs, list) {
+		if (iommu_get_domain_for_dev(dma_dev->dev) == private->domain)
+			continue;
+
+		ret = iommu_attach_device(private->domain, dma_dev->dev);
+		if (ret) {
+			DRM_DEV_ERROR(dma_dev->dev,
+				      "Failed to attach IOMMU device: %d\n", ret);
+			goto err_detach;
+		}
+		dma_dev->attached = true;
 	}
 
-	geometry = &private->domain->geometry;
-	start = geometry->aperture_start;
-	end = geometry->aperture_end;
-
-	DRM_DEBUG("IOMMU context initialized (aperture: %#llx-%#llx)\n",
-		  start, end);
-	drm_mm_init(&private->mm, start, end - start + 1);
-	mutex_init(&private->mm_lock);
-
 	return 0;
+
+err_detach:
+	list_for_each_entry_reverse(dma_dev, &private->iommu_devs, list) {
+		if (dma_dev->attached &&
+		    iommu_get_domain_for_dev(dma_dev->dev) == private->domain)
+			iommu_detach_device(private->domain, dma_dev->dev);
+		dma_dev->attached = false;
+	}
+	private->domain = NULL;
+
+	return ret;
 }
 
 static void rockchip_iommu_cleanup(struct drm_device *drm_dev)
 {
 	struct rockchip_drm_private *private = drm_dev->dev_private;
+	struct rockchip_drm_dma_device *dma_dev;
 
 	if (!private->domain)
 		return;
 
-	drm_mm_takedown(&private->mm);
-	iommu_domain_free(private->domain);
+	list_for_each_entry_reverse(dma_dev, &private->iommu_devs, list) {
+		if (dma_dev->attached &&
+		    iommu_get_domain_for_dev(dma_dev->dev) == private->domain)
+			iommu_detach_device(private->domain, dma_dev->dev);
+		dma_dev->attached = false;
+	}
+	private->domain = NULL;
 }
 
 static int rockchip_drm_bind(struct device *dev)
@@ -170,6 +191,7 @@ static int rockchip_drm_bind(struct device *dev)
 	}
 
 	drm_dev->dev_private = private;
+	INIT_LIST_HEAD(&private->iommu_devs);
 
 	ret = drmm_mode_config_init(drm_dev);
 	if (ret)

@@ -3039,12 +3039,17 @@ static int vop2_bind(struct device *dev, struct device *master, void *data)
 		}
 	}
 
-	rockchip_drm_dma_init_device(vop2->drm, vop2->dev);
+	ret = rockchip_drm_dma_init_device(vop2->drm, vop2->dev);
+	if (ret)
+		goto err_rgb;
 
 	pm_runtime_enable(&pdev->dev);
 
 	return 0;
 
+err_rgb:
+	if (vop2->rgb)
+		rockchip_rgb_fini(vop2->rgb);
 err_crtcs:
 	vop2_destroy_crtcs(vop2);
 
