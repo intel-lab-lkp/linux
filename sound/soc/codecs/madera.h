@@ -10,6 +10,7 @@
 #define ASOC_MADERA_H
 
 #include <linux/completion.h>
+#include <linux/slimbus.h>
 #include <sound/soc.h>
 #include <sound/madera-pdata.h>
 
@@ -107,14 +108,72 @@
 struct madera;
 struct wm_adsp;
 
+#define madera_aif_err(_dai, fmt, ...) \
+	dev_err(_dai->dev, "AIF%d: " fmt, _dai->id, ##__VA_ARGS__)
+#define madera_aif_warn(_dai, fmt, ...) \
+	dev_warn(_dai->dev, "AIF%d: " fmt, _dai->id, ##__VA_ARGS__)
+#define madera_aif_dbg(_dai, fmt, ...) \
+	dev_dbg(_dai->dev, "AIF%d: " fmt, _dai->id, ##__VA_ARGS__)
+
 struct madera_voice_trigger_info {
 	/** Which core triggered, 1-based (1 = DSP1, ...) */
 	int core_num;
 };
 
+#define MADERA_MAX_SLIM_CHANNELS		4
+
+/**
+ * struct madera_slim_stream - One direction of a SLIMbus DAI
+ * @priv: The codec the DAI belongs to
+ * @port: First of the codec's SLIMbus ports the direction uses
+ * @num_chs: Number of entries in @chs
+ * @chs: SLIMbus channel numbers, from the DAI's channel map
+ * @dev: The codec's SLIMbus device, a reference held while @runtime is set
+ * @runtime: SLIMbus stream, allocated on @dev by hw_params
+ * @cfg: Configuration @runtime is prepared with
+ * @node: Entry in the list of the streams that have a @runtime
+ * @enabled: @runtime is prepared and enabled
+ *
+ * @dev, @runtime, @node and @enabled are protected by madera_slim_lock, which
+ * is taken inside the device lock of @dev.
+ */
+struct madera_slim_stream {
+	struct madera_priv *priv;
+	unsigned int port;
+	unsigned int num_chs;
+	unsigned int chs[MADERA_MAX_SLIM_CHANNELS];
+	struct slim_device *dev;
+	struct slim_stream_runtime *runtime;
+	struct slim_stream_config cfg;
+	struct list_head node;
+	bool enabled;
+};
+
+/**
+ * struct madera_slim_clk - The SLIMbus clock as the reference of an FLL
+ * @fll: FLL that takes the SLIMbus clock while it runs with a SLIMbus stream
+ *	 enabled; none if NULL
+ * @ref_src: Reference the machine driver set for @fll
+ * @ref_freq: Rate of @ref_src
+ * @fout: Output rate the machine driver set for @fll, 0 if stopped
+ * @users: Number of enabled SLIMbus streams
+ *
+ * Protected by madera_slim_lock, as is every change of @fll's references.
+ */
+struct madera_slim_clk {
+	struct madera_fll *fll;
+	int ref_src;
+	unsigned int ref_freq;
+	unsigned int fout;
+	unsigned int users;
+};
+
 struct madera_dai_priv {
 	int clk;
 	struct snd_pcm_hw_constraint_list constraint;
+
+	/* SLIMbus stream of each direction, by SNDRV_PCM_STREAM_* */
+	struct madera_slim_stream slim[2];
 };
 
 struct madera_priv {
@@ -143,6 +202,8 @@ struct madera_priv {
 	int tdm_slots[MADERA_MAX_AIF];
 
 	int domain_group_ref[MADERA_N_DOM_GRPS];
+
+	struct madera_slim_clk slim_clk;
 };
 
 struct madera_fll_cfg {
@@ -324,6 +385,11 @@ extern const unsigned int madera_mixer_values[MADERA_NUM_MIXER_INPUTS];
 
 extern const struct snd_soc_dai_ops madera_dai_ops;
 extern const struct snd_soc_dai_ops madera_simple_dai_ops;
+#if IS_ENABLED(CONFIG_SND_SOC_MADERA_SLIMBUS)
+extern const struct snd_soc_dai_ops madera_slim_dai_ops;
+#else
+#define madera_slim_dai_ops madera_simple_dai_ops
+#endif
 
 extern const struct snd_kcontrol_new madera_inmux[];
 extern const struct snd_kcontrol_new madera_inmode[];
@@ -430,7 +496,44 @@ int madera_init_bus_error_irq(struct madera_priv *priv, int dsp_num,
 			      irq_handler_t handler);
 void madera_free_bus_error_irq(struct madera_priv *priv, int dsp_num);
 
+int madera_startup(struct snd_pcm_substream *substream,
+		   struct snd_soc_dai *dai);
+int madera_hw_params_rate(struct snd_pcm_substream *substream,
+			  struct snd_pcm_hw_params *params,
+			  struct snd_soc_dai *dai);
+int madera_dai_set_sysclk(struct snd_soc_dai *dai,
+			  int clk_id, unsigned int freq, int dir);
+
 int madera_init_dai(struct madera_priv *priv, int id);
+#if IS_ENABLED(CONFIG_SND_SOC_MADERA_SLIMBUS)
+void madera_init_slim_dai(struct madera_priv *priv, int id,
+			  unsigned int rx_port, unsigned int tx_port);
+int madera_slim_set_fll_refclk(struct madera_priv *priv, struct madera_fll *fll,
+			       int source, unsigned int fref, unsigned int fout);
+int madera_slim_set_fll_syncclk(struct madera_fll *fll, int source,
+				unsigned int fref, unsigned int fout);
+#else
+static inline void madera_init_slim_dai(struct madera_priv *priv, int id,
+					unsigned int rx_port,
+					unsigned int tx_port)
+{
+}
+
+static inline int madera_slim_set_fll_refclk(struct madera_priv *priv,
+					     struct madera_fll *fll, int source,
+					     unsigned int fref,
+					     unsigned int fout)
+{
+	return madera_set_fll_refclk(fll, source, fref, fout);
+}
+
+static inline int madera_slim_set_fll_syncclk(struct madera_fll *fll,
+					      int source, unsigned int fref,
+					      unsigned int fout)
+{
+	return madera_set_fll_syncclk(fll, source, fref, fout);
+}
+#endif
 
 int madera_set_output_mode(struct snd_soc_component *component, int output,
 			   bool differential);

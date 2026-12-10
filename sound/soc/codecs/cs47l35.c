@@ -1339,11 +1339,11 @@ static int cs47l35_set_fll(struct snd_soc_component *component, int fll_id,
 
 	switch (fll_id) {
 	case MADERA_FLL1_REFCLK:
-		return madera_set_fll_refclk(&cs47l35->fll, source, fref,
-					     fout);
+		return madera_slim_set_fll_refclk(&cs47l35->core, &cs47l35->fll,
+						  source, fref, fout);
 	case MADERA_FLL1_SYNCCLK:
-		return madera_set_fll_syncclk(&cs47l35->fll, source, fref,
-					      fout);
+		return madera_slim_set_fll_syncclk(&cs47l35->fll, source, fref,
+						   fout);
 	default:
 		return -EINVAL;
 	}
@@ -1437,7 +1437,7 @@ static struct snd_soc_dai_driver cs47l35_dai[] = {
 			.rates = MADERA_RATES,
 			.formats = MADERA_FORMATS,
 		 },
-		.ops = &madera_simple_dai_ops,
+		.ops = &madera_slim_dai_ops,
 	},
 	{
 		.name = "cs47l35-slim2",
@@ -1456,7 +1456,7 @@ static struct snd_soc_dai_driver cs47l35_dai[] = {
 			.rates = MADERA_RATES,
 			.formats = MADERA_FORMATS,
 		 },
-		.ops = &madera_simple_dai_ops,
+		.ops = &madera_slim_dai_ops,
 	},
 	{
 		.name = "cs47l35-cpu-voicectrl",
@@ -1712,6 +1712,9 @@ static int cs47l35_probe(struct platform_device *pdev)
 
 	for (i = 0; i < ARRAY_SIZE(cs47l35_dai); i++)
 		madera_init_dai(&cs47l35->core, i);
+
+	madera_init_slim_dai(&cs47l35->core, 3, 0, 8);
+	madera_init_slim_dai(&cs47l35->core, 4, 4, 12);
 
 	/* Latch volume update bits */
 	for (i = 0; i < ARRAY_SIZE(cs47l35_digital_vu); i++)
