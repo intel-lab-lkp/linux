@@ -3174,6 +3174,10 @@ static void resctrl_unmount(void)
 		resctrl_arch_disable_mon();
 	resctrl_mounted = false;
 	mutex_unlock(&rdtgroup_mutex);
+
+	/* The worker takes rdtgroup_mutex, so wait for it without it. */
+	cqm_drain_limbo_handler();
+
 	cpus_read_unlock();
 	mutex_unlock(&resctrl_mount_lock);
 }
@@ -3273,6 +3277,8 @@ static int rdt_get_tree(struct fs_context *fc)
 			mbm_setup_overflow_handler(dom, MBM_OVERFLOW_INTERVAL,
 						   RESCTRL_PICK_ANY_CPU);
 	}
+
+	cqm_resume_limbo_handler();
 
 	/*
 	 * Ensure root remains accessible after mutex is unlocked so that
