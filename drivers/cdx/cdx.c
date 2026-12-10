@@ -790,6 +790,7 @@ int cdx_device_add(struct cdx_dev_params *dev_params)
 	cdx_dev->dev.parent = dev_params->parent;
 	cdx_dev->dev.bus = &cdx_bus_type;
 	cdx_dev->dev.dma_mask = &cdx_dev->dma_mask;
+	cdx_dev->dev.dma_parms = &cdx_dev->dma_parms;
 	cdx_dev->dev.release = cdx_device_release;
 	cdx_dev->msi_write_pending = false;
 	mutex_init(&cdx_dev->irqchip_lock);

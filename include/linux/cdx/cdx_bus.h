@@ -131,6 +131,7 @@ struct cdx_controller {
  * @debugfs_dir: debugfs directory for this device
  * @res_count: number of valid MMIO regions
  * @dma_mask: Default DMA mask
+ * @dma_parms: DMA parameters, such as the maximum segment size
  * @flags: CDX device flags
  * @req_id: Requestor ID associated with CDX device
  * @is_bus: Is this bus device
@@ -156,6 +157,7 @@ struct cdx_device {
 	struct dentry *debugfs_dir;
 	u8 res_count;
 	u64 dma_mask;
+	struct device_dma_parameters dma_parms;
 	u16 flags;
 	u32 req_id;
 	bool is_bus;
