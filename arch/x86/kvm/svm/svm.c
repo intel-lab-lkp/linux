@@ -5427,6 +5427,7 @@ static void svm_vcpu_deliver_sipi_vector(struct kvm_vcpu *vcpu, u8 vector)
 static void svm_vm_pre_destroy(struct kvm *kvm)
 {
 	avic_vm_pre_destroy(kvm);
+	sev_vm_pre_destroy(kvm);
 }
 
 static void svm_vm_destroy(struct kvm *kvm)

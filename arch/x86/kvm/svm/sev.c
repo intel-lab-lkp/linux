@@ -337,8 +337,6 @@ static void sev_asid_free(struct kvm_sev_info *sev)
 
 	__set_bit(sev->asid, sev_reclaim_asid_bitmap);
 
-	sev_clear_asid_vmcb_tracking(sev->asid);
-
 	mutex_unlock(&sev_bitmap_lock);
 
 	sev_misc_cg_uncharge(sev);
@@ -2997,6 +2995,18 @@ void sev_vm_init(struct kvm *kvm)
 		WARN_ONCE(1, "Unsupported VM type %u", kvm->arch.vm_type);
 		break;
 	}
+}
+
+void sev_vm_pre_destroy(struct kvm *kvm)
+{
+	if (!sev_guest(kvm))
+		return;
+
+	/*
+	 * Clear the ASID->VMCB tracking before destroying vCPUs, to avoid
+	 * leaving a dangling VMCB reference from the VM being destroyed.
+	 */
+	sev_clear_asid_vmcb_tracking(sev_get_asid(kvm));
 }
 
 void sev_vm_destroy(struct kvm *kvm)
