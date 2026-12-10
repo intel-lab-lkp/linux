@@ -5736,10 +5736,14 @@ static int resp_comp_write(struct scsi_cmnd *scp,
 	if (ret == -1) {
 		retval = DID_ERROR << 16;
 		goto cleanup_free;
-	} else if (sdebug_verbose && (ret < (dnum * lb_size)))
-		sdev_printk(KERN_INFO, scp->device, "%s: compare_write: cdb "
-			    "indicated=%u, IO sent=%d bytes\n", my_name,
-			    dnum * lb_size, ret);
+	} else if (ret < (dnum * lb_size)) {
+		if (sdebug_verbose)
+			sdev_printk(KERN_INFO, scp->device,
+				    "%s: compare_write: cdb indicated=%u, IO sent=%d bytes\n",
+				    my_name, dnum * lb_size, ret);
+		retval = DID_ERROR << 16;
+		goto cleanup_free;
+	}
 
 	sdeb_meta_write_lock(sip);
 	retval = check_device_access_params(scp, lba, num, true);
