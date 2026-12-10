@@ -370,7 +370,7 @@ void avic_vm_pre_destroy(struct kvm *kvm)
 {
 	struct kvm_svm *kvm_svm = to_kvm_svm(kvm);
 
-	if (WARN_ON_ONCE(!enable_apicv) || !kvm_svm->avic_vm_id)
+	if (!enable_apicv || !kvm_svm->avic_vm_id)
 		return;
 
 	guard(spinlock_irqsave)(&svm_vm_data_hash_lock);
