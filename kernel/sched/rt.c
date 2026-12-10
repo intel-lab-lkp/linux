@@ -1301,6 +1301,15 @@ update_stats_wait_end_rt(struct rt_rq *rt_rq, struct sched_rt_entity *rt_se)
 	if (!stats)
 		return;
 
+	/*
+	 * No start time: the wait began while schedstats was disabled, or
+	 * sysrq-n or a write to /proc/<pid>/sched cleared it. With proxy
+	 * execution, the task picked to run has none either. Skip the wait,
+	 * as update_stats_wait_end_fair() does.
+	 */
+	if (unlikely(!schedstat_val(stats->wait_start)))
+		return;
+
 	__update_stats_wait_end(rq_of_rt_rq(rt_rq), p, stats);
 }
 

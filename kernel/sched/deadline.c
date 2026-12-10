@@ -2438,7 +2438,14 @@ static inline void
 update_stats_wait_end_dl(struct dl_rq *dl_rq, struct sched_dl_entity *dl_se)
 {
 	struct sched_statistics *stats = __schedstats_from_dl_se(dl_se);
-	if (stats)
+
+	/*
+	 * No start time: schedstats was disabled when the wait began, or a
+	 * write to /proc/<pid>/sched cleared it. With proxy execution, the
+	 * task picked to run has none either. Skip the wait, as
+	 * update_stats_wait_end_fair() does.
+	 */
+	if (stats && likely(schedstat_val(stats->wait_start)))
 		__update_stats_wait_end(rq_of_dl_rq(dl_rq), dl_task_of(dl_se), stats);
 }
 
