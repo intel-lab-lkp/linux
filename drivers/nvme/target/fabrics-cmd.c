@@ -189,12 +189,6 @@ static u16 nvmet_install_queue(struct nvmet_ctrl *ctrl, struct nvmet_req *req)
 		return NVME_SC_CONNECT_INVALID_PARAM | NVME_STATUS_DNR;
 	}
 
-	if (ctrl->sqs[qid] != NULL) {
-		pr_warn("qid %u has already been created\n", qid);
-		req->error_loc = offsetof(struct nvmf_connect_command, qid);
-		return NVME_SC_CMD_SEQ_ERROR | NVME_STATUS_DNR;
-	}
-
 	/* for fabrics, this value applies to only the I/O Submission Queues */
 	if (qid && sqsize > mqes) {
 		pr_warn("sqsize %u is larger than MQES supported %u cntlid %d\n",
@@ -204,8 +198,17 @@ static u16 nvmet_install_queue(struct nvmet_ctrl *ctrl, struct nvmet_req *req)
 		return NVME_SC_CONNECT_INVALID_PARAM | NVME_STATUS_DNR;
 	}
 
+	mutex_lock(&ctrl->lock);
+	if (ctrl->sqs[qid] || ctrl->cqs[qid]) {
+		mutex_unlock(&ctrl->lock);
+		pr_warn("qid %u has already been created\n", qid);
+		req->error_loc = offsetof(struct nvmf_connect_command, qid);
+		return NVME_SC_CMD_SEQ_ERROR | NVME_STATUS_DNR;
+	}
+
 	old = cmpxchg(&req->sq->ctrl, NULL, ctrl);
 	if (old) {
+		mutex_unlock(&ctrl->lock);
 		pr_warn("queue already connected!\n");
 		req->error_loc = offsetof(struct nvmf_connect_command, opcode);
 		return NVME_SC_CONNECT_CTRL_BUSY | NVME_STATUS_DNR;
@@ -214,6 +217,7 @@ static u16 nvmet_install_queue(struct nvmet_ctrl *ctrl, struct nvmet_req *req)
 	kref_get(&ctrl->ref);
 	old = cmpxchg(&req->cq->ctrl, NULL, ctrl);
 	if (old) {
+		mutex_unlock(&ctrl->lock);
 		pr_warn("queue already connected!\n");
 		req->error_loc = offsetof(struct nvmf_connect_command, opcode);
 		req->sq->ctrl = NULL;
@@ -224,6 +228,7 @@ static u16 nvmet_install_queue(struct nvmet_ctrl *ctrl, struct nvmet_req *req)
 	/* note: convert queue size from 0's-based value to 1's-based value */
 	nvmet_cq_setup(ctrl, req->cq, qid, sqsize + 1);
 	nvmet_sq_setup(ctrl, req->sq, qid, sqsize + 1);
+	mutex_unlock(&ctrl->lock);
 
 	if (c->cattr & NVME_CONNECT_DISABLE_SQFLOW) {
 		req->sq->sqhd_disabled = true;
@@ -235,7 +240,10 @@ static u16 nvmet_install_queue(struct nvmet_ctrl *ctrl, struct nvmet_req *req)
 		if (ret) {
 			pr_err("failed to install queue %d cntlid %d ret %x\n",
 				qid, ctrl->cntlid, ret);
-			ctrl->sqs[qid] = NULL;
+			mutex_lock(&ctrl->lock);
+			if (ctrl->sqs[qid] == req->sq)
+				ctrl->sqs[qid] = NULL;
+			mutex_unlock(&ctrl->lock);
 			goto err;
 		}
 	}

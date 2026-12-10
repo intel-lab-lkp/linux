@@ -871,8 +871,11 @@ void nvmet_cq_destroy(struct nvmet_cq *cq)
 	struct nvmet_ctrl *ctrl = cq->ctrl;
 
 	if (ctrl) {
-		ctrl->cqs[cq->qid] = NULL;
-		nvmet_ctrl_put(cq->ctrl);
+		mutex_lock(&ctrl->lock);
+		if (ctrl->cqs[cq->qid] == cq)
+			ctrl->cqs[cq->qid] = NULL;
+		mutex_unlock(&ctrl->lock);
+		nvmet_ctrl_put(ctrl);
 		cq->ctrl = NULL;
 	}
 }
@@ -1021,7 +1024,10 @@ void nvmet_sq_destroy(struct nvmet_sq *sq)
 		 * controller teardown as a result of a keep-alive expiration.
 		 */
 		ctrl->reset_tbkas = true;
-		sq->ctrl->sqs[sq->qid] = NULL;
+		mutex_lock(&ctrl->lock);
+		if (ctrl->sqs[sq->qid] == sq)
+			ctrl->sqs[sq->qid] = NULL;
+		mutex_unlock(&ctrl->lock);
 		nvmet_ctrl_put(ctrl);
 		sq->ctrl = NULL; /* allows reusing the queue later */
 	}
@@ -1833,12 +1839,18 @@ EXPORT_SYMBOL_GPL(nvmet_ctrl_fatal_error);
 ssize_t nvmet_ctrl_host_traddr(struct nvmet_ctrl *ctrl,
 		char *traddr, size_t traddr_len)
 {
+	ssize_t ret;
+
 	if (!ctrl->ops->host_traddr)
 		return -EOPNOTSUPP;
+	mutex_lock(&ctrl->lock);
 	/* They all take the address from the admin queue */
 	if (!ctrl->sqs[0])
-		return -ENOTCONN;
-	return ctrl->ops->host_traddr(ctrl, traddr, traddr_len);
+		ret = -ENOTCONN;
+	else
+		ret = ctrl->ops->host_traddr(ctrl, traddr, traddr_len);
+	mutex_unlock(&ctrl->lock);
+	return ret;
 }
 
 static struct nvmet_subsys *nvmet_find_get_subsys(struct nvmet_port *port,
