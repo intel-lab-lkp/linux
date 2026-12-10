@@ -1318,7 +1318,7 @@ static void __cold try_to_generate_entropy(void)
 			num_cpus = cpumask_weight(timer_cpus);
 			/* In very bizarre case of misconfiguration, fallback to all online. */
 			if (unlikely(num_cpus == 0)) {
-				*timer_cpus = *cpu_online_mask;
+				cpumask_copy(timer_cpus, cpu_online_mask);
 				num_cpus = cpumask_weight(timer_cpus);
 			}
 
