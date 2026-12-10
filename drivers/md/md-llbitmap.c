@@ -1509,7 +1509,8 @@ static int llbitmap_load(struct mddev *mddev)
 		mutex_unlock(&mddev->bitmap_info.mutex);
 		return ret;
 	}
-	llbitmap_state_machine(llbitmap, 0, llbitmap->chunks - 1, action);
+	if (mddev->level != ID_RAID1 || mddev->raid_disks != 1)
+		llbitmap_state_machine(llbitmap, 0, llbitmap->chunks - 1, action);
 	mutex_unlock(&mddev->bitmap_info.mutex);
 	return 0;
 }
