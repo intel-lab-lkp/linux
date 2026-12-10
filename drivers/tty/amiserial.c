@@ -974,8 +974,12 @@ check_and_exit:
 				dev_warn_ratelimited(tty->dev, "use of SPD flags is deprecated\n");
 			change_speed(tty, state, NULL);
 		}
-	} else
+	} else if (!port->tty) {
+		/* closed or hung up meanwhile? */
+		retval = -EIO;
+	} else {
 		retval = rs_startup(tty, state);
+	}
 	tty_unlock(tty);
 	return retval;
 }
