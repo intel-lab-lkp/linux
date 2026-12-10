@@ -658,9 +658,12 @@ static int gred_change(struct Qdisc *sch, struct nlattr *opt,
 		return err;
 
 	if (tb[TCA_GRED_PARMS] == NULL && tb[TCA_GRED_STAB] == NULL) {
+		err = gred_change_table_def(sch, tb[TCA_GRED_DPS], extack);
+		if (err)
+			return err;
 		if (tb[TCA_GRED_LIMIT] != NULL)
 			sch->limit = nla_get_u32(tb[TCA_GRED_LIMIT]);
-		return gred_change_table_def(sch, tb[TCA_GRED_DPS], extack);
+		return 0;
 	}
 
 	if (tb[TCA_GRED_PARMS] == NULL ||
