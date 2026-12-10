@@ -15,6 +15,7 @@
 #include <linux/module.h>
 
 #include "hid-haptic.h"
+#include "hid-ids.h"
 
 static bool hid_haptic_report_seen(struct hid_haptic_device *haptic, struct hid_report *report)
 {
@@ -40,6 +41,15 @@ static void hid_haptic_get_report(struct hid_device *hdev, struct hid_haptic_dev
 }
 
 static const struct hid_device_id hid_haptic_quirks[] = {
+	/*
+	 * Logitech Bolt receiver. No device other than Logitech MX Master 4
+	 * supports HID haptic, so we can safely match the receiver.
+	 */
+	{ HID_USB_DEVICE(USB_VENDOR_ID_LOGITECH, USB_DEVICE_ID_LOGITECH_BOLT_RECEIVER),
+		.driver_data = HID_HAPTIC_QUIRK_NO_RETRIGGER },
+	/* Logitech MX Master 4 over Bluetooth */
+	{ HID_BLUETOOTH_DEVICE(USB_VENDOR_ID_LOGITECH, 0xb042),
+		.driver_data = HID_HAPTIC_QUIRK_NO_RETRIGGER },
 	{ }
 };
 
