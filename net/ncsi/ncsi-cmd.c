@@ -321,6 +321,7 @@ int ncsi_xmit_cmd(struct ncsi_cmd_arg *nca)
 {
 	struct ncsi_cmd_handler *nch = NULL;
 	struct ncsi_request *nr;
+	struct sk_buff *skb;
 	unsigned char type;
 	struct ethhdr *eh;
 	int i, ret;
@@ -389,6 +390,12 @@ int ncsi_xmit_cmd(struct ncsi_cmd_arg *nca)
 	else
 		eth_broadcast_addr(eh->h_source);
 
+	/* Take a reference before the timer is armed: the timeout handler
+	 * frees the request and clears nr->cmd, so it cannot be re-read.
+	 */
+	skb = nr->cmd;
+	skb_get(skb);
+
 	/* Start the timer for the request that might not have
 	 * corresponding response. Given NCSI is an internal
 	 * connection a 1 second delay should be sufficient.
@@ -397,8 +404,7 @@ int ncsi_xmit_cmd(struct ncsi_cmd_arg *nca)
 	mod_timer(&nr->timer, jiffies + 1 * HZ);
 
 	/* Send NCSI packet */
-	skb_get(nr->cmd);
-	ret = dev_queue_xmit(nr->cmd);
+	ret = dev_queue_xmit(skb);
 	if (ret < 0) {
 		ncsi_free_request(nr);
 		return ret;
