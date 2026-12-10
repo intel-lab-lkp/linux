@@ -1454,6 +1454,9 @@ static void a6xx_gmu_shutdown(struct a6xx_gmu *gmu)
 			goto force_off;
 
 		a6xx_gmu_clear_oob(&a6xx_gpu->gmu, GMU_OOB_GPU_SET);
+
+		if (gmu->legacy)
+			a6xx_gmu_clear_oob(gmu, GMU_OOB_BOOT_SLUMBER);
 	}
 
 	if (test_and_clear_bit(GMU_STATUS_OOB_PERF_SET, &gmu->status))
