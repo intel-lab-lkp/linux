@@ -435,15 +435,27 @@ static u32 hwsp_offset(const struct i915_request *rq)
 
 int gen8_emit_init_breadcrumb(struct i915_request *rq)
 {
+	bool start_ts = GRAPHICS_VER(rq->i915) >= 11 &&
+			rq->context->watchdog.timeout_us;
 	u32 *cs;
 
 	GEM_BUG_ON(i915_request_has_initial_breadcrumb(rq));
 	if (!i915_request_timeline(rq)->has_initial_breadcrumb)
 		return 0;
 
-	cs = intel_ring_begin(rq, 6);
+	cs = intel_ring_begin(rq, start_ts ? 10 : 6);
 	if (IS_ERR(cs))
 		return PTR_ERR(cs);
+
+	/* Start time for the request watchdog */
+	if (start_ts) {
+		*cs++ = MI_STORE_REGISTER_MEM_GEN8 |
+			MI_SRM_LRM_GLOBAL_GTT |
+			MI_LRI_LRM_CS_MMIO;
+		*cs++ = i915_mmio_reg_offset(RING_TIMESTAMP(0));
+		*cs++ = hwsp_offset(rq) + sizeof(u32);
+		*cs++ = 0;
+	}
 
 	*cs++ = MI_STORE_DWORD_IMM_GEN4 | MI_USE_GGTT;
 	*cs++ = hwsp_offset(rq);
