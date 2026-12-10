@@ -268,7 +268,7 @@ static int clk_imx8mp_audiomix_reset_controller_register(struct device *dev,
 
 	ret = auxiliary_device_add(adev);
 	if (ret) {
-		auxiliary_device_uninit(adev);
+		auxiliary_device_uninit(no_free_ptr(adev));
 		return ret;
 	}
 
