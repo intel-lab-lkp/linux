@@ -6216,7 +6216,11 @@ static loff_t btrfs_dir_llseek(struct file *file, loff_t offset, int whence)
 	if (ret)
 		return ret;
 
-	return generic_file_llseek(file, offset, whence);
+	/* nfsd's files are parked at LLONG_MAX, above s_maxbytes on 32-bit. */
+	return generic_file_llseek_size(file, offset, whence,
+					max(file_inode(file)->i_sb->s_maxbytes,
+					    dir_eof_pos(file)),
+					i_size_read(file_inode(file)));
 }
 
 struct dir_entry {
@@ -6375,6 +6379,7 @@ again:
 		ctx->pos = LLONG_MAX;
 	else
 		ctx->pos = INT_MAX;
+	ctx->eof = true;
 nopos:
 	ret = 0;
 err:
@@ -10713,6 +10718,7 @@ static const struct inode_operations btrfs_dir_inode_operations = {
 };
 
 static const struct file_operations btrfs_dir_file_operations = {
+	.fop_flags	= FOP_DIR_EOF64,
 	.llseek		= btrfs_dir_llseek,
 	.read		= generic_read_dir,
 	.iterate_shared	= btrfs_real_readdir,
