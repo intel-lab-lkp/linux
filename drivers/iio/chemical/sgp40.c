@@ -29,12 +29,23 @@
  * by writing to the out values of temp and humidityrelative.
  */
 
-#include <linux/delay.h>
+#include <asm/byteorder.h>
+#include <linux/array_size.h>
+#include <linux/bits.h>
+#include <linux/compiler_attributes.h>
 #include <linux/crc8.h>
-#include <linux/module.h>
-#include <linux/mutex.h>
+#include <linux/delay.h>
+#include <linux/dev_printk.h>
+#include <linux/device-id/i2c.h>
+#include <linux/device-id/of.h>
+#include <linux/device.h>
+#include <linux/errno.h>
 #include <linux/i2c.h>
 #include <linux/iio/iio.h>
+#include <linux/minmax.h>
+#include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/types.h>
 
 /*
  * floating point calculation of voc is done as integer
