@@ -678,6 +678,7 @@ struct igb_adapter {
 	spinlock_t vfs_lock;
 
 	struct work_struct rpm_retry_task;
+	struct work_struct rtnl_resume_task;
 };
 
 /* flags controlling PTP/1588 function */
