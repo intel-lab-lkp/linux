@@ -19,6 +19,7 @@
 #include <fcntl.h>
 #include <linux/falloc.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdint.h>
 #include <string.h>
 #include <unistd.h>
@@ -27,6 +28,7 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
+#include <sys/wait.h>
 #include <linux/fuse.h>
 
 #include "../../kselftest_harness.h"
@@ -121,7 +123,7 @@ static void *server_thread(void *arg)
 			out.max_write = MAX_WRITE;
 			out.max_background = 16;
 			out.congestion_threshold = 12;
-			out.flags = FUSE_MAX_PAGES;
+			out.flags = FUSE_MAX_PAGES | FUSE_BIG_WRITES;
 			out.max_pages = MAX_WRITE / sysconf(_SC_PAGESIZE);
 			reply(s->fd, ih->unique, 0, &out, sizeof(out));
 			break;
@@ -541,6 +543,108 @@ TEST_F(fuse, extend_beside_writeback)
 	ASSERT_EQ(0, fsync(self->fd));
 	ASSERT_EQ(wr + 4, self->srv->file[0].size);
 	ASSERT_EQ(0, memcmp(self->srv->file[0].data + wr, "data", 4));
+}
+
+struct hammer_args {
+	int fd;
+	char *map;		/* the page before the EOF page, and the EOF page */
+	long page;
+	off_t base;		/* start of the page before the EOF page */
+	int stop;
+};
+
+static void *hammer_writeback(void *arg)
+{
+	struct hammer_args *a = arg;
+
+	while (!__atomic_load_n(&a->stop, __ATOMIC_SEQ_CST)) {
+		a->map[0] = 1;
+		a->map[a->page] = 1;
+		sync_file_range(a->fd, a->base, 2 * a->page,
+				SYNC_FILE_RANGE_WRITE);
+	}
+	return NULL;
+}
+
+/*
+ * A multi-page write that extends the file inside the EOF page, beside
+ * writeback of both pages, must not deadlock: the write may keep the EOF
+ * page locked over the request while writeback holds the preceding page
+ * under writeback and waits for the EOF page's lock.
+ */
+TEST_F(fuse, extend_beside_writeback_multipage)
+{
+	struct hammer_args a;
+	off_t base, eof, len;
+	char *buf;
+	pid_t pid;
+	int status, i;
+
+	pollute_eof_tail(_metadata, self);
+	eof = self->eof;
+	base = (eof & ~(self->page - 1)) - self->page;
+	len = self->page + self->page / 4;	/* ends in the EOF page */
+	ASSERT_LT(eof, base + 100 + len);
+	ASSERT_LT(base + 100 + len, base + 2 * self->page);
+
+	buf = malloc(len);
+	ASSERT_NE(NULL, buf);
+	memset(buf, 'B', len);
+
+	a.fd = self->fd;
+	a.page = self->page;
+	a.base = base;
+	a.stop = 0;
+	a.map = mmap(NULL, 2 * self->page, PROT_READ | PROT_WRITE, MAP_SHARED,
+		     self->fd, base);
+	ASSERT_NE(MAP_FAILED, a.map);
+
+	/*
+	 * In a child, so that a deadlock (tasks stuck in D state) leaves
+	 * the child behind and fails this test instead of hanging it.
+	 */
+	pid = fork();
+	ASSERT_GE(pid, 0);
+	if (pid == 0) {
+		pthread_t t;
+
+		if (pthread_create(&t, NULL, hammer_writeback, &a))
+			_exit(2);
+		for (i = 0; i < 4000; i++) {
+			a.map[1] = 2;
+			a.map[a.page + 1] = 2;
+			if (pwrite(a.fd, buf, len, base + 100) != len)
+				_exit(3);
+			if (ftruncate(a.fd, eof))
+				_exit(4);
+		}
+		__atomic_store_n(&a.stop, 1, __ATOMIC_SEQ_CST);
+		pthread_join(t, NULL);
+		_exit(0);
+	}
+
+	for (i = 0; i < 3000; i++) {	/* 30 s */
+		if (waitpid(pid, &status, WNOHANG) == pid)
+			break;
+		usleep(10 * 1000);
+	}
+	munmap(a.map, 2 * self->page);
+	free(buf);
+	if (i == 3000) {
+		kill(pid, SIGKILL);
+		ASSERT_TRUE(0) TH_LOG("write beside writeback did not finish in 30 s (deadlock?)");
+	}
+	ASSERT_EQ(1, WIFEXITED(status));
+	ASSERT_EQ(0, WEXITSTATUS(status));
+
+	/* The last write's data, but for the two bytes the stores race on. */
+	ASSERT_EQ(0, fsync(self->fd));
+	ASSERT_EQ(eof, self->srv->file[0].size);
+	for (i = base + 100; i < eof; i++) {
+		if (i == base + self->page || i == base + self->page + 1)
+			continue;
+		ASSERT_EQ('B', self->srv->file[0].data[i]) TH_LOG("at %d", i);
+	}
 }
 
 TEST_HARNESS_MAIN
