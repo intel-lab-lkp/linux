@@ -109,6 +109,13 @@ properties:
 
       - items:
           - enum:
+              - samsung,xrvst2-rev22
+              - samsung,xrvst2-rev25
+          - const: samsung,xrvst2
+          - const: qcom,halliday
+
+      - items:
+          - enum:
               - 8dev,jalapeno
               - alfa-network,ap120c-ac
           - const: qcom,ipq4018
