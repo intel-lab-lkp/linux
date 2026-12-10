@@ -210,6 +210,7 @@ void dev_pm_opp_clear_config(int token);
 int dev_pm_opp_config_clks_simple(struct device *dev,
 		struct opp_table *opp_table, struct dev_pm_opp *opp, void *data,
 		bool scaling_down);
+int dev_pm_opp_get_clk_count(struct device *dev);
 
 struct dev_pm_opp *dev_pm_opp_xlate_required_opp(struct opp_table *src_table, struct opp_table *dst_table, struct dev_pm_opp *src_opp);
 int dev_pm_opp_xlate_performance_state(struct opp_table *src_table, struct opp_table *dst_table, unsigned int pstate);
@@ -444,6 +445,11 @@ static inline void dev_pm_opp_clear_config(int token) {}
 static inline int dev_pm_opp_config_clks_simple(struct device *dev,
 		struct opp_table *opp_table, struct dev_pm_opp *opp, void *data,
 		bool scaling_down)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int dev_pm_opp_get_clk_count(struct device *dev)
 {
 	return -EOPNOTSUPP;
 }
