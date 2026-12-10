@@ -2086,12 +2086,11 @@ static int queue_scrub_stripe(struct scrub_ctx *sctx, struct btrfs_block_group *
 		const int first_slot = sctx->cur_stripe - SCRUB_STRIPES_PER_GROUP;
 
 		submit_initial_group_read(sctx, first_slot, SCRUB_STRIPES_PER_GROUP);
-		ret = scrub_throttle_dev_io(sctx, dev,
-				btrfs_stripe_nr_to_offset(SCRUB_STRIPES_PER_GROUP,
-							  stripe->stripe_len));
-		if (ret < 0)
-			return ret;
 	}
+
+	ret = scrub_throttle_dev_io(sctx, dev, stripe->stripe_len);
+	if (ret < 0)
+		return ret;
 
 	/* Last slot used, flush them all. */
 	if (sctx->cur_stripe == SCRUB_TOTAL_STRIPES)
