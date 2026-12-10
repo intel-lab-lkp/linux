@@ -560,7 +560,14 @@ static u64 __of_translate_address(struct device_node *node,
 			return OF_BAD_ADDR;
 		pbus->count_cells(dev, &pna, &pns);
 		if (!OF_CHECK_COUNTS(pna, pns)) {
-			pr_err("Bad cell count for %pOF\n", dev);
+			/*
+			 * #size-cells = <0> (I2C, SPI, ...) is valid, it just
+			 * means that the address is not translatable.
+			 */
+			if (OF_CHECK_ADDR_COUNT(pna) && !pns)
+				pr_debug("Bad cell count for %pOF\n", dev);
+			else
+				pr_err("Bad cell count for %pOF\n", dev);
 			return OF_BAD_ADDR;
 		}
 
