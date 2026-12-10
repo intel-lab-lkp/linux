@@ -1051,21 +1051,23 @@ efct_hw_init(struct efct_hw *hw)
 	rc = efct_hw_setup_io(hw);
 	if (rc) {
 		efc_log_err(hw->os, "IO allocation failure\n");
-		return rc;
+		goto free_reqtag_pool;
 	}
 
 	rc = efct_hw_init_io(hw);
 	if (rc) {
 		efc_log_err(hw->os, "IO initialization failure\n");
-		return rc;
+		goto free_reqtag_pool;
 	}
 
 	dma = &hw->loop_map;
 	dma->size = SLI4_MIN_LOOP_MAP_BYTES;
 	dma->virt = dma_alloc_coherent(&hw->os->pci->dev, dma->size, &dma->phys,
 				       GFP_KERNEL);
-	if (!dma->virt)
-		return -EIO;
+	if (!dma->virt) {
+		rc = -EIO;
+		goto free_reqtag_pool;
+	}
 
 	/*
 	 * Arming the EQ allows (e.g.) interrupts when CQ completions write EQ
@@ -1114,6 +1116,10 @@ efct_hw_init(struct efct_hw *hw)
 	atomic_set(&hw->send_frame_seq_id, 0);
 
 	return 0;
+
+free_reqtag_pool:
+	efct_hw_reqtag_pool_free(hw);
+	return rc;
 }
 
 int
