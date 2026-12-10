@@ -1663,8 +1663,26 @@ alloc_new_skb:
 			 */
 			datalen = length + fraggap;
 
-			if (datalen > (cork->length <= mtu ? mtu : maxfraglen) - fragheaderlen)
-				datalen = maxfraglen - fragheaderlen - rt->dst.trailer_len;
+			/* mtu - fragheaderlen in [1,7]: maxfraglen ends up smaller
+			 * than fragheaderlen, so the clamp condition below wraps and
+			 * is skipped entirely.  Nothing can be sent in that case.
+			 */
+			if (maxfraglen < fragheaderlen) {
+				err = -EMSGSIZE;
+				goto error;
+			}
+
+			if (datalen > (cork->length <= mtu ? mtu : maxfraglen) - fragheaderlen) {
+				unsigned int need = (unsigned int)transhdrlen + fraggap;
+				unsigned int room = maxfraglen - fragheaderlen;
+				unsigned int trailer = (unsigned int)rt->dst.trailer_len;
+
+				if (room <= trailer || room - trailer < need) {
+					err = -EMSGSIZE;
+					goto error;
+				}
+				datalen = room - trailer;
+			}
 			fraglen = datalen + fragheaderlen;
 			pagedlen = 0;
 
