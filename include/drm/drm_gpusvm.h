@@ -149,26 +149,11 @@ struct drm_gpusvm_pages {
 	u16 flags;
 };
 
-/**
- * struct drm_gpusvm_range_flags - Range-level GPU SVM flags
- *
- * @migrate_devmem: Flag indicating whether the range can be migrated to device memory
- * @unmapped: Flag indicating if the range has been unmapped
- * @partial_unmap: Flag indicating if the range has been partially unmapped
- * @__flags: All flags in u16 form (used for READ_ONCE)
- */
-struct drm_gpusvm_range_flags {
-	union {
-		struct {
-			/* All flags below must be set upon creation */
-			u16 migrate_devmem	: 1;
-			/* All flags below must be set / cleared under notifier lock */
-			u16 unmapped		: 1;
-			u16 partial_unmap	: 1;
-		};
-		u16 __flags;
-	};
-};
+/* Migrate devmem flag must be set upon creation */
+#define DRM_GPUSVM_RANGE_FLAGS_MIGRATE_DEVMEM	BIT(0)
+/* All other flags must be set/cleared under notifier lock */
+#define DRM_GPUSVM_RANGE_FLAGS_UNMAPPED		BIT(1)
+#define DRM_GPUSVM_RANGE_FLAGS_PARTIAL_UNMAP	BIT(2)
 
 /**
  * struct drm_gpusvm_range - Structure representing a GPU SVM range
@@ -178,7 +163,12 @@ struct drm_gpusvm_range_flags {
  * @refcount: Reference count for the range
  * @itree: Interval tree node for the range (inserted in GPU SVM notifier)
  * @entry: List entry to fast interval tree traversal
- * @flags: Flags for range see &struct drm_gpusvm_range_flags
+ * @flags: Flags for range; The flags are
+ * - DRM_GPUSVM_RANGE_FLAGS_MIGRATE_DEVMEM: Flag indicating whether the range can be
+ *					    migrated to device memory
+ * - DRM_GPUSVM_RANGE_FLAGS_UNMAPPED: Flag indicating if the range has been unmapped
+ * - DRM_GPUSVM_RANGE_FLAGS_PARTIAL_UNMAP: Flag indicating if the range has been
+ *					   partially unmapped
  *
  * This structure represents a GPU SVM range used for tracking memory ranges
  * mapped in a DRM device.
@@ -189,7 +179,7 @@ struct drm_gpusvm_range {
 	struct kref refcount;
 	struct interval_tree_node itree;
 	struct list_head entry;
-	struct drm_gpusvm_range_flags flags;
+	u16 flags;
 };
 
 /**

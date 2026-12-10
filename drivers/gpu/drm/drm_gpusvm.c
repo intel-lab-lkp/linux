@@ -307,7 +307,7 @@
  *		assert_driver_svm_locked(gpusvm);
  *
  *		// Partial unmap, migrate any remaining device memory pages back to RAM
- *		if (range->flags.partial_unmap)
+ *		if (range->flags & DRM_GPUSVM_RANGE_FLAGS_PARTIAL_UNMAP)
  *			drm_gpusvm_range_evict(gpusvm, range);
  *
  *		driver_unbind_range(range);
@@ -749,7 +749,7 @@ drm_gpusvm_range_alloc(struct drm_gpusvm *gpusvm,
 	range->itree.start = ALIGN_DOWN(fault_addr, chunk_size);
 	range->itree.last = ALIGN(fault_addr + 1, chunk_size) - 1;
 	INIT_LIST_HEAD(&range->entry);
-	range->flags.migrate_devmem = migrate_devmem ? 1 : 0;
+	range->flags |= migrate_devmem ? DRM_GPUSVM_RANGE_FLAGS_MIGRATE_DEVMEM : 0;
 
 	return range;
 }
@@ -2059,18 +2059,16 @@ void drm_gpusvm_range_set_unmapped(struct drm_gpusvm_range *range,
 				   unsigned int pages_count,
 				   const struct mmu_notifier_range *mmu_range)
 {
-	struct drm_gpusvm_range_flags range_flags = {
-		.__flags = range->flags.__flags,
-	};
+	u16 flags = range->flags;
 
 	drm_gpusvm_pages_set_unmapped(range->gpusvm, pages, pages_count);
 
-	range_flags.unmapped = true;
+	flags |= DRM_GPUSVM_RANGE_FLAGS_UNMAPPED;
 	if (drm_gpusvm_range_start(range) < mmu_range->start ||
 	    drm_gpusvm_range_end(range) > mmu_range->end)
-		range_flags.partial_unmap = true;
+		flags |= DRM_GPUSVM_RANGE_FLAGS_PARTIAL_UNMAP;
 	/* WRITE_ONCE pairs with READ_ONCE for opportunistic checks */
-	WRITE_ONCE(range->flags.__flags, range_flags.__flags);
+	WRITE_ONCE(range->flags, flags);
 }
 EXPORT_SYMBOL_GPL(drm_gpusvm_range_set_unmapped);
 
