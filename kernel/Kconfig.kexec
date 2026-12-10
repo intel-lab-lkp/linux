@@ -130,14 +130,15 @@ config KEXEC_ZBOOT
 	depends on KEXEC_FILE
 	select CRC32
 	select ZLIB_INFLATE
+	select ZSTD_DECOMPRESS
 	help
 	  Let kexec_file_load() accept an EFI zboot image (vmlinuz.efi): the
-	  PE/COFF wrapper around a gzip-compressed Image that distributions sign
-	  for Secure Boot. When kernel image signature verification is enabled,
-	  the signature is verified over the whole file, and the payload is
-	  decompressed in the kernel, so the signed kernel image a distribution
-	  ships can be kexec'ed, and used for kdump, without user space first
-	  unwrapping an unsigned Image.
+	  PE/COFF wrapper around a gzip- or zstd-compressed Image that
+	  distributions sign for Secure Boot. When kernel image signature
+	  verification is enabled, the signature is verified over the whole
+	  file, and the payload is decompressed in the kernel, so the signed
+	  kernel image a distribution ships can be kexec'ed, and used for
+	  kdump, without user space first unwrapping an unsigned Image.
 
 config ARCH_SUPPORTS_KEXEC_JUMP
 	bool
