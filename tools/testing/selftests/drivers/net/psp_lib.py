@@ -6,7 +6,7 @@ import errno
 import socket
 
 from contextlib import contextmanager
-from lib.py import defer
+from lib.py import defer, ethtool, set_ethtool_feat
 from lib.py import ksft_eq, ksft_raises
 from lib.py import KsftSkipEx
 from lib.py import NlError
@@ -65,6 +65,11 @@ def init_psp_dev(cfg, use_psp_ifindex=False):
     cap = cfg.psp_info['psp-versions-cap']
     ena = cfg.psp_info['psp-versions-ena']
     if cap != ena:
+        # Devices decapsulating PSP in HW may not support LRO. Disable LRO
+        # before enabling PSP, so that LRO is restored after PSP is disabled.
+        ifname = cfg.psp_ifname if use_psp_ifindex else cfg.ifname
+        feat = ethtool(f"-k {ifname}", json=True)[0]
+        set_ethtool_feat(ifname, feat, {"large-receive-offload": False})
         cfg.pspnl.dev_set({'id': cfg.psp_dev_id, 'psp-versions-ena': cap})
         defer(cfg.pspnl.dev_set, {'id': cfg.psp_dev_id,
                                   'psp-versions-ena': ena})
