@@ -340,6 +340,9 @@ struct fastrpc_channel_ctx {
 	atomic_t ctx_seq;
 	u64 dma_mask;
 	const struct fastrpc_soc_data *soc_data;
+	/* DSP identity used as multi-domain context peer-info, derived from the DT label */
+	u32 instance_id;
+	u32 phys_id;
 };
 
 struct fastrpc_device {
@@ -2620,6 +2623,42 @@ static int fastrpc_get_domain_id(const char *domain)
 	return -EINVAL;
 }
 
+/* DSP types as defined by the DSP firmware; used to build a context member's phys id */
+enum fastrpc_dsp_type {
+	FASTRPC_CDSP = 1,
+	FASTRPC_ADSP,
+	FASTRPC_SDSP,
+	FASTRPC_MAX_DSP_TYPE,
+};
+
+/* Scale factor the DSP firmware uses to combine a dsp_type and instance_id into one phys_id */
+#define FASTRPC_UNIQUE_ID_CONST	1000
+
+static u32 fastrpc_get_dsp_type(const char *domain)
+{
+	if (!strncmp(domain, "cdsp", 4))
+		return FASTRPC_CDSP;
+	else if (!strncmp(domain, "adsp", 4))
+		return FASTRPC_ADSP;
+	else if (!strncmp(domain, "sdsp", 4))
+		return FASTRPC_SDSP;
+
+	return 0;
+}
+
+/* Instance id is the numeric suffix of the label: "cdsp" -> 0, "cdsp1" -> 1 */
+static u32 fastrpc_get_instance_id(const char *domain)
+{
+	u32 instance = 0;
+
+	/* Skip the alphabetic type prefix, then parse the trailing number. */
+	domain += strcspn(domain, "0123456789");
+	if (*domain && kstrtou32(domain, 10, &instance))
+		instance = 0;
+
+	return instance;
+}
+
 static const struct fastrpc_soc_data kaanapali_soc_data = {
 	.sid_pos = 56,
 	.dma_addr_bits_cdsp = 34,
@@ -2785,6 +2824,9 @@ static int fastrpc_rpmsg_probe(struct rpmsg_device *rpdev)
 	spin_lock_init(&data->lock);
 	idr_init(&data->ctx_idr);
 	data->domain_id = domain_id;
+	data->instance_id = fastrpc_get_instance_id(domain);
+	data->phys_id = fastrpc_get_dsp_type(domain) * FASTRPC_UNIQUE_ID_CONST +
+			data->instance_id;
 	data->rpdev = rpdev;
 	dev_set_drvdata(&rpdev->dev, data);
 
