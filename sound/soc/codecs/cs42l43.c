@@ -2724,6 +2724,15 @@ static int cs42l43_request_irq(struct cs42l43_codec *priv,
 	return 0;
 }
 
+static void cs42l43_quiesce_works(void *data)
+{
+	struct cs42l43_codec *priv = data;
+
+	cancel_delayed_work_sync(&priv->bias_sense_timeout);
+	cancel_delayed_work_sync(&priv->tip_sense_work);
+	cancel_delayed_work_sync(&priv->hp_ilimit_clear_work);
+}
+
 static void cs42l43_disable_irq(struct cs42l43_codec *priv, unsigned int irq)
 {
 	int ret;
@@ -2819,6 +2828,10 @@ static int cs42l43_codec_probe(struct platform_device *pdev)
 	pm_runtime_get_noresume(priv->dev);
 
 	ret = devm_pm_runtime_enable(priv->dev);
+	if (ret)
+		goto err_pm;
+
+	ret = devm_add_action_or_reset(priv->dev, cs42l43_quiesce_works, priv);
 	if (ret)
 		goto err_pm;
 
