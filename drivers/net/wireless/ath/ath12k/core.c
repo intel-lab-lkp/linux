@@ -1431,6 +1431,12 @@ int ath12k_core_qmi_firmware_ready(struct ath12k_base *ab)
 		goto err_firmware_stop;
 	}
 
+	/* After a firmware crash the CE rings kept pointing into the HAL
+	 * memory that ath12k_hal_srng_deinit() freed. They are valid again
+	 * from here on, so ath12k_ce_send() may use them.
+	 */
+	clear_bit(ATH12K_FLAG_CRASH_FLUSH, &ab->dev_flags);
+
 	ret = ath12k_dp_cmn_device_init(ath12k_ab_to_dp(ab));
 	if (ret) {
 		ath12k_err(ab, "failed to init DP: %d\n", ret);
@@ -1509,8 +1515,6 @@ static int ath12k_core_reconfigure_on_crash(struct ath12k_base *ab)
 	ret = ath12k_hal_srng_init(ab);
 	if (ret)
 		return ret;
-
-	clear_bit(ATH12K_FLAG_CRASH_FLUSH, &ab->dev_flags);
 
 	ret = ath12k_core_qmi_firmware_ready(ab);
 	if (ret)
