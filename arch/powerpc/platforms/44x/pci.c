@@ -531,6 +531,7 @@ static void __init ppc4xx_probe_pcix_bridge(struct device_node *np)
 	void __iomem *reg = NULL;
 	const int *bus_range;
 	int big_pim, msi, primary;
+	int len;
 
 	/* Fetch config space registers address */
 	if (of_address_to_resource(np, 0, &rsrc_cfg)) {
@@ -555,7 +556,11 @@ static void __init ppc4xx_probe_pcix_bridge(struct device_node *np)
 	primary = of_property_read_bool(np, "primary");
 
 	/* Get bus range if any */
-	bus_range = of_get_property(np, "bus-range", NULL);
+	bus_range = of_get_property(np, "bus-range", &len);
+	if (bus_range && len < 2 * sizeof(*bus_range)) {
+		pr_warn("%pOF: truncated bus-range, using default\n", np);
+		bus_range = NULL;
+	}
 
 	/* Map registers */
 	reg = ioremap(rsrc_reg.start, resource_size(&rsrc_reg));
