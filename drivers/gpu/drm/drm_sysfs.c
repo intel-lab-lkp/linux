@@ -543,8 +543,51 @@ static const struct attribute_group display_attr_group = {
 	.is_visible = boot_display_visible,
 };
 
+static ssize_t dev_type_show(struct device *dev, struct device_attribute *attr,
+			     char *buf)
+{
+	struct drm_minor *minor = dev_get_drvdata(dev);
+
+	switch (minor->dev->dev_type) {
+	case DRM_DEV_TYPE_INTEGRATED:
+		return sysfs_emit(buf, "integrated\n");
+	case DRM_DEV_TYPE_DISCRETE:
+		return sysfs_emit(buf, "discrete\n");
+	default:
+		return -ENODEV;
+	}
+}
+static DEVICE_ATTR_RO(dev_type);
+
+static struct attribute *dev_type_attrs[] = {
+	&dev_attr_dev_type.attr,
+	NULL
+};
+
+static umode_t dev_type_visible(struct kobject *kobj, struct attribute *a,
+				int n)
+{
+	struct drm_minor *minor = dev_get_drvdata(kobj_to_dev(kobj));
+
+	if (minor->dev->dev_type == DRM_DEV_TYPE_UNKNOWN)
+		return 0;
+
+	return a->mode;
+}
+
+static const struct attribute_group dev_type_attr_group = {
+	.attrs = dev_type_attrs,
+	.is_visible = dev_type_visible,
+};
+
+static const struct attribute_group *accel_dev_groups[] = {
+	&dev_type_attr_group,
+	NULL
+};
+
 static const struct attribute_group *card_dev_groups[] = {
 	&display_attr_group,
+	&dev_type_attr_group,
 	NULL
 };
 
@@ -563,6 +606,7 @@ struct device *drm_sysfs_minor_alloc(struct drm_minor *minor)
 	if (minor->type == DRM_MINOR_ACCEL) {
 		minor_str = "accel%d";
 		accel_set_device_instance_params(kdev, minor->index);
+		kdev->groups = accel_dev_groups;
 	} else {
 		if (minor->type == DRM_MINOR_RENDER)
 			minor_str = "renderD%d";
