@@ -2101,6 +2101,31 @@ void blkcg_add_delay(struct blkcg_gq *blkg, u64 now, u64 delta)
 	atomic64_add(delta, &blkg->delay_nsec);
 }
 
+/*
+ * blkg_destroy() clears blkcg->blkg_hint under queue_lock, so only set it
+ * under queue_lock while @blkg is online.  Called from the I/O path (possibly
+ * under bfqd->lock), so use trylock and rate-limit updates to avoid bouncing
+ * the hint and lock when a cgroup interleaves across multiple disks.
+ */
+static noinline void blkg_update_hint(struct blkcg_gq *blkg)
+{
+	struct blkcg *blkcg = blkg->blkcg;
+	unsigned long last = READ_ONCE(blkcg->blkg_hint_jiffies);
+	unsigned long flags;
+
+	if (rcu_access_pointer(blkcg->blkg_hint) &&
+	    time_in_range_open(jiffies, last, last + HZ / 10))
+		return;
+
+	if (!spin_trylock_irqsave(&blkg->q->queue_lock, flags))
+		return;
+	if (blkg->online) {
+		rcu_assign_pointer(blkcg->blkg_hint, blkg);
+		WRITE_ONCE(blkcg->blkg_hint_jiffies, jiffies);
+	}
+	spin_unlock_irqrestore(&blkg->q->queue_lock, flags);
+}
+
 /**
  * blkg_tryget_closest - try and get a blkg ref on the closest blkg
  * @bio: target bio
@@ -2121,6 +2146,9 @@ blkg_tryget_closest(struct bio *bio, struct blkcg *blkcg)
 		if (blkcg == &blkcg_root)
 			return NULL;
 		blkg = blkg_lookup_create(blkcg, bio->bi_bdev->bd_disk);
+	} else if (blkcg != &blkcg_root &&
+		   unlikely(blkg != rcu_access_pointer(blkcg->blkg_hint))) {
+		blkg_update_hint(blkg);
 	}
 	while (blkg && !percpu_ref_tryget_live_rcu(&blkg->refcnt))
 		blkg = blkg->parent;
