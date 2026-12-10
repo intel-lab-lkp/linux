@@ -3631,8 +3631,10 @@ cifs_strict_writev(struct kiocb *iocb, struct iov_iter *from)
 	 * affected pages because it may cause a error with mandatory locks on
 	 * these pages but not on the region from pos to ppos+len-1.
 	 */
-	written = netfs_file_write_iter(iocb, from);
+	written = netfs_unbuffered_write_iter(iocb, from);
 	cifs_update_i_blocks_after_write(iocb, written);
+	if (written > 0)
+		written = generic_write_sync(iocb, written);
 	if (CIFS_CACHE_READ(cinode)) {
 		/*
 		 * We have read level caching and we have just sent a write
