@@ -12,17 +12,22 @@
 #include <linux/soundwire/sdw.h>
 #include <sound/jack.h>
 #include <linux/input-event-codes.h>
+#include <linux/mfd/madera/core.h>
 #include "qdsp6/q6afe.h"
 #include "common.h"
 #include "usb_offload_utils.h"
 #include "sdw.h"
+#include "../codecs/madera.h"
 
 #define SLIM_MAX_TX_PORTS	16
 #define SLIM_MAX_RX_PORTS	16
+#define MADERA_MCLK2_RATE	32768
+#define MADERA_SYSCLK_RATE	98304000
 
 struct sm8250_snd_data {
 	bool stream_prepared[AFE_PORT_MAX];
 	struct snd_soc_card *card;
+	struct snd_soc_component *madera;
 	struct snd_soc_jack jack;
 	struct snd_soc_jack usb_offload_jack;
 	bool usb_offload_jack_setup;
@@ -57,6 +62,64 @@ static int sm8250_madera_set_channel_map(struct snd_soc_dai *codec_dai)
 	return ret == -ENOTSUPP ? 0 : ret;
 }
 
+/*
+ * The codec's FLL runs from the 32 kHz clock on MCLK2 while the codec is in
+ * use. The codec's driver gives it the SLIMbus clock while a stream runs.
+ */
+static int sm8250_madera_set_bias_level(struct snd_soc_card *card,
+					struct snd_soc_dapm_context *dapm,
+					enum snd_soc_bias_level level)
+{
+	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(card);
+
+	if (!data->madera || snd_soc_dapm_to_dev(dapm) != data->madera->dev)
+		return 0;
+
+	if (level != SND_SOC_BIAS_PREPARE ||
+	    snd_soc_dapm_get_bias_level(dapm) != SND_SOC_BIAS_STANDBY)
+		return 0;
+
+	return snd_soc_component_set_pll(data->madera, MADERA_FLL1_REFCLK,
+					 MADERA_FLL_SRC_MCLK2,
+					 MADERA_MCLK2_RATE, MADERA_SYSCLK_RATE);
+}
+
+static int sm8250_madera_set_bias_level_post(struct snd_soc_card *card,
+					     struct snd_soc_dapm_context *dapm,
+					     enum snd_soc_bias_level level)
+{
+	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(card);
+
+	if (!data->madera || snd_soc_dapm_to_dev(dapm) != data->madera->dev)
+		return 0;
+
+	if (level != SND_SOC_BIAS_STANDBY)
+		return 0;
+
+	return snd_soc_component_set_pll(data->madera, MADERA_FLL1_REFCLK,
+					 MADERA_FLL_SRC_MCLK2,
+					 MADERA_MCLK2_RATE, 0);
+}
+
+static void sm8250_madera_stop_clocks(struct snd_soc_card *card)
+{
+	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(card);
+
+	/* The bias level callbacks read data->madera under this lock */
+	snd_soc_dapm_mutex_lock(card);
+
+	if (data->madera) {
+		snd_soc_component_set_sysclk(data->madera, MADERA_CLK_SYSCLK_1,
+					     MADERA_CLK_SRC_FLL1, 0,
+					     SND_SOC_CLOCK_IN);
+		snd_soc_component_set_pll(data->madera, MADERA_FLL1_REFCLK,
+					  MADERA_FLL_SRC_NONE, 0, 0);
+		data->madera = NULL;
+	}
+
+	snd_soc_dapm_mutex_unlock(card);
+}
+
 static struct snd_soc_dai *sm8250_madera_dai(struct snd_soc_pcm_runtime *rtd)
 {
 	struct snd_soc_dai *codec_dai;
@@ -72,7 +135,27 @@ static struct snd_soc_dai *sm8250_madera_dai(struct snd_soc_pcm_runtime *rtd)
 static int sm8250_madera_init(struct snd_soc_pcm_runtime *rtd,
 			      struct snd_soc_dai *codec_dai)
 {
-	return sm8250_madera_set_channel_map(codec_dai);
+	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
+	int ret;
+
+	ret = sm8250_madera_set_channel_map(codec_dai);
+	if (ret)
+		return ret;
+
+	/* Once for the codec, whichever of its links comes first */
+	if (data->madera)
+		return 0;
+
+	ret = snd_soc_component_set_sysclk(codec_dai->component,
+					   MADERA_CLK_SYSCLK_1,
+					   MADERA_CLK_SRC_FLL1,
+					   MADERA_SYSCLK_RATE, SND_SOC_CLOCK_IN);
+	if (ret)
+		return ret;
+
+	data->madera = codec_dai->component;
+
+	return 0;
 }
 
 static int sm8250_snd_init(struct snd_soc_pcm_runtime *rtd)
@@ -109,6 +192,9 @@ static void sm8250_snd_exit(struct snd_soc_pcm_runtime *rtd)
 {
 	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
 	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+
+	if (sm8250_madera_dai(rtd))
+		sm8250_madera_stop_clocks(rtd->card);
 
 	if (cpu_dai->id == USB_RX)
 		qcom_snd_usb_offload_jack_remove(rtd,
@@ -317,6 +403,8 @@ static int sm8250_platform_probe(struct platform_device *pdev)
 
 	card->driver_name = of_device_get_match_data(dev);
 	sm8250_add_be_ops(card);
+	card->set_bias_level = sm8250_madera_set_bias_level;
+	card->set_bias_level_post = sm8250_madera_set_bias_level_post;
 	return devm_snd_soc_register_card(dev, card);
 }
 
