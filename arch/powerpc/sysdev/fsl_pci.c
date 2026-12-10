@@ -862,6 +862,7 @@ int __init mpc83xx_add_bridge(struct device_node *dev)
 	if (bus_range == NULL || len < 2 * sizeof(int)) {
 		printk(KERN_WARNING "Can't get bus-range for %pOF, assume"
 		       " bus 0\n", dev);
+		bus_range = NULL;
 	}
 
 	pci_add_flags(PCI_REASSIGN_ALL_BUS);
