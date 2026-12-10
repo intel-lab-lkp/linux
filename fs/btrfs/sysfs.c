@@ -1328,6 +1328,16 @@ static ssize_t btrfs_read_policy_store(struct kobject *kobj,
 		if (value != -1) {
 			const u32 sectorsize = fs_devices->fs_info->sectorsize;
 
+			/*
+			 * rr_min_contig_read is a u32; a larger value would be
+			 * truncated (4G becomes 0) and btrfs_read_rr() would
+			 * divide by zero. Anything up to this limit rounds up
+			 * to at most U32_MAX, and checking before round_up()
+			 * keeps it from overflowing near S64_MAX.
+			 */
+			if (value > round_down(U32_MAX, sectorsize))
+				return -EINVAL;
+
 			if (!IS_ALIGNED(value, sectorsize)) {
 				u64 temp_value = round_up(value, sectorsize);
 
