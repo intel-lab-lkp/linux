@@ -2176,6 +2176,9 @@ int io_submit_sqes(struct io_ring_ctx *ctx, unsigned int nr)
 		const struct io_uring_sqe *sqe;
 		struct io_kiocb *req;
 
+		if (unlikely(READ_ONCE(ctx->submission_stopped)))
+			break;
+
 		if (unlikely(!io_alloc_req(ctx, &req)))
 			break;
 		if (unlikely(!io_get_sqe(ctx, &sqe))) {
@@ -2660,6 +2663,8 @@ static __cold void io_ring_ctx_wait_and_kill(struct io_ring_ctx *ctx)
 	unsigned long index;
 	struct cred *creds;
 
+	/* stop SQPOLL submission before blocking on ->uring_lock */
+	WRITE_ONCE(ctx->submission_stopped, true);
 	mutex_lock(&ctx->uring_lock);
 	percpu_ref_kill(&ctx->refs);
 	xa_for_each(&ctx->personalities, index, creds)

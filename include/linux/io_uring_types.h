@@ -340,6 +340,9 @@ struct io_ring_ctx {
 		/* internal state flags IO_RING_F_* flags , mostly read-only */
 		unsigned int		int_flags;
 
+		/* sqpoll stop-submitting flag, set on teardown */
+		bool			submission_stopped;
+
 		struct task_struct	*submitter_task;
 		struct io_rings		*rings;
 		/* cache of ->restrictions.bpf_filters->filters */

@@ -231,6 +231,10 @@ static int __io_sq_thread(struct io_ring_ctx *ctx, struct io_sq_data *sqd,
 	if (cap_entries && to_submit > IORING_SQPOLL_CAP_ENTRIES_VALUE)
 		to_submit = IORING_SQPOLL_CAP_ENTRIES_VALUE;
 
+	/* stop submitting, but keep draining ->iopoll_list below */
+	if (READ_ONCE(ctx->submission_stopped))
+		to_submit = 0;
+
 	if (to_submit || !list_empty(&ctx->iopoll_list)) {
 		const struct cred *creds = NULL;
 
