@@ -676,6 +676,8 @@ struct igb_adapter {
 	struct vf_mac_filter *vf_mac_list;
 	/* lock for VF resources */
 	spinlock_t vfs_lock;
+
+	struct work_struct rpm_retry_task;
 };
 
 /* flags controlling PTP/1588 function */
