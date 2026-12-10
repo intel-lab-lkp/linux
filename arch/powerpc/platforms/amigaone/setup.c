@@ -45,9 +45,11 @@ static int __init amigaone_add_bridge(struct device_node *dev)
 		return -ENODEV;
 
 	bus_range = of_get_property(dev, "bus-range", &len);
-	if ((bus_range == NULL) || (len < 2 * sizeof(int)))
+	if (!bus_range || len < 2 * sizeof(*bus_range)) {
 		printk(KERN_WARNING "Can't get bus-range for %pOF, assume"
 		       " bus 0\n", dev);
+		bus_range = NULL;
+	}
 
 	hose = pcibios_alloc_controller(dev);
 	if (hose == NULL)
