@@ -85,6 +85,30 @@ static void tls_handshake_remote_peerids(struct tls_handshake_req *treq,
 	}
 }
 
+/* The handshake agent passed the TLS 1.3 traffic secrets: let
+ * net/handshake perform KeyUpdate. Without them, or on error, the
+ * session works as before.
+ */
+static void tls_handshake_keyupdate(struct sock *sk, struct genl_info *info)
+{
+	struct nlattr *tx = info->attrs[HANDSHAKE_A_DONE_TX_SECRET];
+	struct nlattr *rx = info->attrs[HANDSHAKE_A_DONE_RX_SECRET];
+	int rc;
+
+	if (!tx || !rx)
+		return;
+	if (nla_len(tx) != nla_len(rx)) {
+		pr_warn_ratelimited("handshake: TX and RX secret lengths differ\n");
+		return;
+	}
+
+	rc = handshake_keyupdate_attach(sk, nla_data(tx), nla_data(rx),
+					nla_len(tx));
+	if (rc)
+		pr_warn_ratelimited("handshake: KeyUpdate not available (%d)\n",
+				    rc);
+}
+
 /**
  * tls_handshake_done - callback to handle a CMD_DONE request
  * @req: socket on which the handshake was performed
@@ -101,8 +125,11 @@ static void tls_handshake_done(struct handshake_req *req,
 	if (info)
 		tls_handshake_remote_peerids(treq, info);
 
-	if (!status)
+	if (!status) {
 		set_bit(HANDSHAKE_F_REQ_SESSION, &req->hr_flags);
+		if (info)
+			tls_handshake_keyupdate(req->hr_sk, info);
+	}
 
 	treq->th_consumer_done(treq->th_consumer_data, status,
 			       treq->th_peerid[0]);

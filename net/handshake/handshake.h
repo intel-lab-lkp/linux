@@ -82,6 +82,8 @@ struct handshake_net *handshake_pernet(struct net *net);
 struct handshake_req *handshake_req_alloc(const struct handshake_proto *proto,
 					  gfp_t flags);
 int handshake_req_hash_init(void);
+int handshake_keyupdate_attach(struct sock *sk, const u8 *tx, const u8 *rx,
+			       unsigned int len);
 void handshake_req_hash_destroy(void);
 void *handshake_req_private(struct handshake_req *req);
 struct handshake_req *handshake_req_hash_lookup(struct sock *sk);
