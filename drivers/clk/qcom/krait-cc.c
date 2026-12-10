@@ -323,7 +323,7 @@ err:
 	return pri_mux;
 }
 
-static struct clk *krait_of_get(struct of_phandle_args *clkspec, void *data)
+static struct clk_hw *krait_of_get(struct of_phandle_args *clkspec, void *data)
 {
 	unsigned int idx = clkspec->args[0];
 	struct clk **clks = data;
@@ -333,7 +333,7 @@ static struct clk *krait_of_get(struct of_phandle_args *clkspec, void *data)
 		return ERR_PTR(-EINVAL);
 	}
 
-	return clks[idx] ? : ERR_PTR(-ENODEV);
+	return clks[idx] ? __clk_get_hw(clks[idx]) : ERR_PTR(-ENODEV);
 }
 
 static const struct of_device_id krait_cc_match_table[] = {
@@ -429,9 +429,7 @@ static int krait_cc_probe(struct platform_device *pdev)
 		pr_info("CPU%d @ %lu KHz\n", cpu, clk_get_rate(clk) / 1000);
 	}
 
-	of_clk_add_provider(dev->of_node, krait_of_get, clks);
-
-	return 0;
+	return devm_of_clk_add_hw_provider(dev, krait_of_get, clks);
 }
 
 static struct platform_driver krait_cc_driver = {
