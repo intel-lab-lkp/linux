@@ -42,6 +42,13 @@ void init_cma_reserved_pageblock(struct page *page);
 
 #ifdef CONFIG_CMA
 void init_cma_pageblock(struct page *page);
+
+struct cma_pageblocks;
+struct cma_pageblocks *cma_pageblocks_init_reserved(unsigned long start_pfn,
+						   unsigned long nr_pages);
+struct cma_pageblocks *cma_pageblocks_claim(unsigned long start_pfn,
+					    unsigned long nr_pages);
+unsigned long cma_pageblocks_release(struct cma_pageblocks *cpb);
 #else
 static inline void init_cma_pageblock(struct page *page)
 {

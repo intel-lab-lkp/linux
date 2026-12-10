@@ -33,6 +33,7 @@
 #include <linux/cpuset.h>
 #include <linux/folio_batch.h>
 #include <linux/memory_hotplug.h>
+#include <linux/cma.h>
 #include <linux/nodemask.h>
 #include <linux/vmstat.h>
 #include <linux/fault-inject.h>
@@ -2051,6 +2052,200 @@ static int move_freepages_block(struct zone *zone, struct page *page,
 	return res;
 
 }
+
+#ifdef CONFIG_CMA
+/*
+ * A range of MIGRATE_CMA pageblocks that only ever holds movable
+ * allocations, set up at boot and owned by the page allocator.
+ *
+ * Pageblocks of the range that belong to CMA areas managed by mm/cma.c are
+ * left to mm/cma.c. Free buddies can span several pageblocks up to
+ * MAX_PAGE_ORDER, so the range is released in MAX_PAGE_ORDER chunks;
+ * @releasable records the chunks that lie within a single zone and do not
+ * intersect a CMA area.
+ */
+struct cma_pageblocks {
+	unsigned long start_pfn;
+	unsigned long nr_chunks;
+	unsigned long releasable[];
+};
+
+struct cma_pfn_range {
+	unsigned long pfn;
+	unsigned long nr_pages;
+};
+
+static int __init cma_area_intersects(struct cma *cma, void *data)
+{
+	struct cma_pfn_range *range = data;
+
+	return cma_intersects(cma, PFN_PHYS(range->pfn),
+			      PFN_PHYS(range->pfn + range->nr_pages) - 1);
+}
+
+static bool __init cma_areas_intersect(unsigned long pfn,
+				       unsigned long nr_pages)
+{
+	struct cma_pfn_range range = { .pfn = pfn, .nr_pages = nr_pages };
+
+	return cma_for_each_area(cma_area_intersects, &range);
+}
+
+static struct cma_pageblocks *__init cma_pageblocks_init(unsigned long start_pfn,
+							 unsigned long nr_pages,
+							 bool free)
+{
+	unsigned long i, pfn, nr_chunks = nr_pages / MAX_ORDER_NR_PAGES;
+	struct cma_pageblocks *cpb = NULL;
+
+	if (!WARN_ON_ONCE(!IS_ALIGNED(start_pfn | nr_pages, MAX_ORDER_NR_PAGES)))
+		cpb = kzalloc(struct_size(cpb, releasable,
+					  BITS_TO_LONGS(nr_chunks)),
+			      GFP_KERNEL);
+
+	for (pfn = start_pfn; pfn < start_pfn + nr_pages;
+	     pfn += pageblock_nr_pages) {
+		struct page *page = pfn_to_page(pfn);
+
+		/* Pageblocks of CMA areas are set up by mm/cma.c. */
+		if (cma_areas_intersect(pfn, pageblock_nr_pages))
+			continue;
+
+		if (free)
+			init_cma_reserved_pageblock(page);
+		else
+			page_zone(page)->cma_pages += pageblock_nr_pages;
+		totalcma_pages += pageblock_nr_pages;
+	}
+
+	if (!cpb)
+		return NULL;
+
+	cpb->start_pfn = start_pfn;
+	cpb->nr_chunks = nr_chunks;
+	for (i = 0; i < nr_chunks; i++) {
+		pfn = start_pfn + i * MAX_ORDER_NR_PAGES;
+		if (!pfn_range_intersects_zones(NUMA_NO_NODE, pfn,
+						MAX_ORDER_NR_PAGES) &&
+		    !cma_areas_intersect(pfn, MAX_ORDER_NR_PAGES))
+			__set_bit(i, cpb->releasable);
+	}
+	return cpb;
+}
+
+/**
+ * cma_pageblocks_init_reserved - hand reserved memory to the page allocator
+ *				  as MIGRATE_CMA
+ * @start_pfn: first pfn of the range, aligned to MAX_ORDER_NR_PAGES
+ * @nr_pages: size of the range, a multiple of MAX_ORDER_NR_PAGES
+ *
+ * Free a memblock-reserved range to the page allocator as MIGRATE_CMA, so
+ * that it only holds movable allocations, and account it in totalcma_pages.
+ *
+ * Return: a handle that can be passed to cma_pageblocks_release(), or NULL
+ * if the range was freed but cannot be released later.
+ */
+struct cma_pageblocks *__init cma_pageblocks_init_reserved(unsigned long start_pfn,
+							   unsigned long nr_pages)
+{
+	return cma_pageblocks_init(start_pfn, nr_pages, true);
+}
+
+/**
+ * cma_pageblocks_claim - take over MIGRATE_CMA pageblocks set up at boot
+ * @start_pfn: first pfn of the range, aligned to MAX_ORDER_NR_PAGES
+ * @nr_pages: size of the range, a multiple of MAX_ORDER_NR_PAGES
+ *
+ * Account a range whose pageblocks were made MIGRATE_CMA when the memory
+ * map was initialized in zone->cma_pages and totalcma_pages.
+ *
+ * Return: a handle that can be passed to cma_pageblocks_release(), or NULL
+ * if the range cannot be released later.
+ */
+struct cma_pageblocks *__init cma_pageblocks_claim(unsigned long start_pfn,
+						   unsigned long nr_pages)
+{
+	return cma_pageblocks_init(start_pfn, nr_pages, false);
+}
+
+/**
+ * cma_pageblocks_release - convert a range of MIGRATE_CMA pageblocks to
+ *			    MIGRATE_MOVABLE
+ * @cpb: handle returned by cma_pageblocks_init_reserved() or
+ *	 cma_pageblocks_claim(), freed by this function
+ *
+ * Give the pageblocks that were set up as MIGRATE_CMA back to the page
+ * allocator for general use. Free pages are moved to the movable free lists;
+ * allocated pages stay where they are and will be freed as movable.
+ * Pageblocks that are offline, or that could not be released safely when
+ * the range was set up, stay MIGRATE_CMA.
+ *
+ * Return: the number of pages converted.
+ */
+unsigned long cma_pageblocks_release(struct cma_pageblocks *cpb)
+{
+	unsigned long i, pfn, flags, released = 0;
+	int new_mt;
+
+	if (!cpb)
+		return 0;
+
+	get_online_mems();
+	/* Read under mem_hotplug_lock, which build_all_zonelists() runs under. */
+	new_mt = page_group_by_mobility_disabled ? MIGRATE_UNMOVABLE :
+						   MIGRATE_MOVABLE;
+
+	for_each_set_bit(i, cpb->releasable, cpb->nr_chunks) {
+		unsigned long chunk = cpb->start_pfn + i * MAX_ORDER_NR_PAGES;
+		/* A MAX_PAGE_ORDER chunk is never larger than a section. */
+		struct page *page = pfn_to_online_page(chunk);
+		struct zone *zone;
+
+		if (!page)
+			continue;
+
+		/*
+		 * Convert the whole chunk under a single hold of zone->lock,
+		 * so that no free buddy ever straddles pageblocks of
+		 * different migratetypes. The chunk lies within this zone.
+		 */
+		zone = page_zone(page);
+		spin_lock_irqsave(&zone->lock, flags);
+		for (pfn = chunk; pfn < chunk + MAX_ORDER_NR_PAGES;
+		     pfn += pageblock_nr_pages) {
+			page = pfn_to_page(pfn);
+
+			/* Re-onlined memory is not necessarily MIGRATE_CMA. */
+			if (__get_pfnblock_flags_mask(page, pfn,
+					PAGEBLOCK_MIGRATETYPE_MASK) != MIGRATE_CMA)
+				continue;
+
+			if (get_pageblock_isolate(page)) {
+				/*
+				 * Free pages sit on the isolate free list and
+				 * will be moved to the pageblock's (new)
+				 * migratetype on unisolation.
+				 */
+				__set_pfnblock_flags_mask(page, pfn, new_mt,
+						PAGEBLOCK_MIGRATETYPE_MASK);
+			} else if (WARN_ON_ONCE(move_freepages_block(zone, page,
+						MIGRATE_CMA, new_mt) < 0)) {
+				continue;
+			}
+			WRITE_ONCE(zone->cma_pages,
+				   zone->cma_pages - pageblock_nr_pages);
+			released += pageblock_nr_pages;
+		}
+		spin_unlock_irqrestore(&zone->lock, flags);
+		cond_resched();
+	}
+	put_online_mems();
+
+	WRITE_ONCE(totalcma_pages, totalcma_pages - released);
+	kfree(cpb);
+	return released;
+}
+#endif /* CONFIG_CMA */
 
 #ifdef CONFIG_MEMORY_ISOLATION
 /* Look for a buddy that straddles start_pfn */
