@@ -2442,8 +2442,8 @@ update_stats_wait_end_dl(struct dl_rq *dl_rq, struct sched_dl_entity *dl_se)
 	/*
 	 * No start time: sysrq-n or a write to /proc/<pid>/sched cleared it,
 	 * or schedstats was disabled when the wait began. A task picked to
-	 * run, or throttled before put_prev_task_dl(), starts no wait either.
-	 * Skip the wait, as update_stats_wait_end_fair() does.
+	 * run or throttled starts no wait either. Skip the wait, as
+	 * update_stats_wait_end_fair() does.
 	 */
 	if (stats && likely(schedstat_val(stats->wait_start)))
 		__update_stats_wait_end(rq_of_dl_rq(dl_rq), dl_task_of(dl_se), stats);
@@ -3009,10 +3009,11 @@ static void put_prev_task_dl(struct rq *rq, struct task_struct *p, struct task_s
 	struct sched_dl_entity *dl_se = &p->dl;
 	struct dl_rq *dl_rq = &rq->dl;
 
+	update_curr_dl(rq);
+
+	/* update_curr_dl() may have throttled @p and taken it off the dl_rq. */
 	if (on_dl_rq(dl_se))
 		update_stats_wait_start_dl(dl_rq, dl_se);
-
-	update_curr_dl(rq);
 
 	update_dl_rq_load_avg(rq_clock_pelt(rq), rq, 1);
 
