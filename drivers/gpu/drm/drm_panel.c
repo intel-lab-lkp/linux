@@ -96,21 +96,25 @@ static int panel_bridge_attach(struct drm_bridge *bridge,
 
 	drm_connector_attach_encoder(connector, encoder);
 
-	if (bridge->dev->registered) {
-		if (connector->funcs->atomic_create_state) {
-			struct drm_connector_state *conn_state;
+	/*
+	 * The attach can happen after drm_mode_config_create_initial_state()
+	 * ran but before the device is registered, so always make sure the
+	 * connector has a state, not only when the device is registered.
+	 */
+	if (!connector->state && connector->funcs->atomic_create_state) {
+		struct drm_connector_state *conn_state;
 
-			conn_state = connector->funcs->atomic_create_state(connector);
-			if (IS_ERR(conn_state)) {
-				drm_connector_cleanup(connector);
-				return PTR_ERR(conn_state);
-			}
-
-			connector->state = conn_state;
+		conn_state = connector->funcs->atomic_create_state(connector);
+		if (IS_ERR(conn_state)) {
+			drm_connector_cleanup(connector);
+			return PTR_ERR(conn_state);
 		}
 
-		drm_connector_register(connector);
+		connector->state = conn_state;
 	}
+
+	if (bridge->dev->registered)
+		drm_connector_register(connector);
 
 	return 0;
 }
