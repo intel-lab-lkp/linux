@@ -28,10 +28,11 @@ SYM_CODE_START(purgatory_start)
 	jr	a2
 SYM_CODE_END(purgatory_start)
 
-.align 4
-	.rept	256
-	.quad	0
-	.endr
+/* Not in .text: .align there relies on R_RISCV_ALIGN, never resolved here */
+.bss
+
+.balign 16
+	.skip	2048
 .Lstack:
 
 .data
