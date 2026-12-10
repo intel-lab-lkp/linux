@@ -216,7 +216,10 @@ static inline void dev_requeue_skb(struct sk_buff *skb, struct Qdisc *q)
 			qdisc_qstats_cpu_qlen_inc(q);
 		} else {
 			q->qstats.requeues++;
-			qdisc_qstats_backlog_inc(q, skb);
+			/* A segment list re-adds pkt_len per segment, past what
+			 * the enqueue guard bounded; do not let it wrap.
+			 */
+			qstats_backlog_add_saturating(q, qdisc_pkt_len(skb));
 			qdisc_qlen_inc(q);
 		}
 
@@ -823,6 +826,15 @@ static int pfifo_fast_enqueue(struct sk_buff *skb, struct Qdisc *qdisc,
 	struct skb_array *q = band2list(priv, band);
 	unsigned int pkt_len = qdisc_pkt_len(skb);
 	int err;
+
+	/* qdisc_clear_nolock() can strip TCQ_F_CPUSTATS on graft, after which
+	 * this books the shared (u32) backlog; guard it like the others.
+	 */
+	if (unlikely(qdisc_backlog_overflow(qdisc, skb))) {
+		qdisc_qstats_overlimit(qdisc);
+		return qdisc_drop_reason(skb, qdisc, to_free,
+					 QDISC_DROP_OVERLIMIT);
+	}
 
 	err = skb_array_produce(q, skb);
 

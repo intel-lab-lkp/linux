@@ -446,8 +446,37 @@ static struct sk_buff *netem_segment(struct sk_buff *skb, struct Qdisc *sch,
 		qdisc_drop(skb, sch, to_free);
 		return NULL;
 	}
+
 	consume_skb(skb);
 	return segs;
+}
+
+static void netem_mark_overlimit(struct sk_buff *skb)
+{
+	tcf_set_qdisc_drop_reason(skb, QDISC_DROP_OVERLIMIT);
+}
+
+/* The split replicates headers per segment, so the sum outgrows what the
+ * guard admitted; refuse it if an ancestor has no room.
+ */
+static bool netem_split_over_ceiling(struct Qdisc *sch,
+				     const struct sk_buff *skb,
+				     const struct sk_buff *segs,
+				     unsigned int prev_len)
+{
+	const struct sk_buff *seg;
+	u64 slen, reserve;
+
+	slen = skb ? skb->len : 0;
+	for (seg = segs; seg; seg = seg->next)
+		slen += seg->len;
+
+	/* The original was not booked on the ancestors yet, and a
+	 * duplicate can book a second copy of the segment sum.
+	 */
+	reserve = 2 * max_t(u64, slen, prev_len);
+	return (u64)READ_ONCE(sch->qstats.backlog) + reserve > U32_MAX ||
+	       !qdisc_ancestors_backlog_room(sch, reserve);
 }
 
 /*
@@ -466,6 +495,12 @@ static int netem_enqueue(struct sk_buff *skb, struct Qdisc *sch,
 	struct sk_buff *segs = NULL;
 	unsigned int prev_len = qdisc_pkt_len(skb);
 	int count = 1;
+
+	if (unlikely(qdisc_backlog_overflow(sch, skb))) {
+		qdisc_qstats_overlimit(sch);
+		return qdisc_drop_reason(skb, sch, to_free,
+					 QDISC_DROP_OVERLIMIT);
+	}
 
 	/* Do not fool qdisc_drop_all() */
 	skb->prev = NULL;
@@ -517,6 +552,8 @@ static int netem_enqueue(struct sk_buff *skb, struct Qdisc *sch,
 	 */
 	if (q->corrupt && q->corrupt >= get_crandom(&q->corrupt_cor, &q->prng)) {
 		if (skb_is_gso(skb)) {
+			struct sk_buff *seg;
+
 			skb = netem_segment(skb, sch, to_free);
 			if (!skb) {
 				WRITE_ONCE(q->allocation_errors, q->allocation_errors + 1);
@@ -526,6 +563,25 @@ static int netem_enqueue(struct sk_buff *skb, struct Qdisc *sch,
 			segs = skb->next;
 			skb_mark_not_on_list(skb);
 			qdisc_skb_cb(skb)->pkt_len = skb->len;
+
+			if (unlikely(netem_split_over_ceiling(sch, skb, segs,
+							      prev_len))) {
+				if (skb2) {
+					netem_mark_overlimit(skb2);
+					__qdisc_drop(skb2, to_free);
+				}
+				qdisc_qstats_overlimit(sch);
+				qdisc_drop_reason(skb, sch, to_free,
+						  QDISC_DROP_OVERLIMIT);
+				while (segs) {
+					seg = segs->next;
+					skb_mark_not_on_list(segs);
+					qdisc_drop_reason(segs, sch, to_free,
+							  QDISC_DROP_OVERLIMIT);
+					segs = seg;
+				}
+				return NET_XMIT_DROP;
+			}
 		}
 
 		skb = skb_unclone_full(skb, GFP_ATOMIC);
@@ -537,7 +593,8 @@ static int netem_enqueue(struct sk_buff *skb, struct Qdisc *sch,
 		if (skb_linearize(skb) ||
 		    (skb->ip_summed == CHECKSUM_PARTIAL && skb_checksum_help(skb))) {
 			WRITE_ONCE(q->allocation_errors, q->allocation_errors + 1);
-			qdisc_drop(skb, sch, to_free);
+			qdisc_drop_reason(skb, sch, to_free,
+					  QDISC_DROP_GENERIC);
 			skb = NULL;
 			goto finish_segs;
 		}
@@ -550,11 +607,17 @@ static int netem_enqueue(struct sk_buff *skb, struct Qdisc *sch,
 	}
 
 	if (unlikely(sch->q.qlen >= sch->limit)) {
+		struct sk_buff *seg;
+
 		/* re-link segs, so that qdisc_drop_all() frees them all */
 		skb->next = segs;
+		for (seg = skb; seg; seg = seg->next)
+			tcf_set_qdisc_drop_reason(seg, QDISC_DROP_OVERLIMIT);
 		qdisc_drop_all(skb, sch, to_free);
-		if (skb2)
+		if (skb2) {
+			tcf_set_qdisc_drop_reason(skb2, QDISC_DROP_OVERLIMIT);
 			__qdisc_drop(skb2, to_free);
+		}
 		return NET_XMIT_DROP;
 	}
 
@@ -567,8 +630,25 @@ static int netem_enqueue(struct sk_buff *skb, struct Qdisc *sch,
 		struct Qdisc *rootq = qdisc_root_bh(sch);
 
 		skb2->tc_depth++; /* prevent duplicating a dup... */
-		rootq->enqueue(skb2, rootq, to_free);
-		skb2 = NULL;
+		/* The clone re-enters before this packet is booked; pre-book
+		 * it so a guard cannot admit two, and undo below.  The
+		 * reservation must not push an ancestor past the ceiling.
+		 */
+		if (unlikely(!qdisc_ancestors_backlog_room(sch, prev_len))) {
+			netem_mark_overlimit(skb2);
+			__qdisc_drop(skb2, to_free);
+			qdisc_qstats_overlimit(sch);
+			skb2 = NULL;
+		} else {
+			qstats_backlog_add_saturating(sch, prev_len);
+			qdisc_qlen_inc(sch);
+			qdisc_tree_reduce_backlog(sch, 0, -(s64)prev_len);
+			rootq->enqueue(skb2, rootq, to_free);
+			qdisc_tree_reduce_backlog(sch, 0, prev_len);
+			qstats_backlog_sub(sch, prev_len);
+			qdisc_qlen_dec(sch);
+			skb2 = NULL;
+		}
 	}
 
 	qdisc_qstats_backlog_inc(sch, skb);
@@ -643,8 +723,10 @@ static int netem_enqueue(struct sk_buff *skb, struct Qdisc *sch,
 	}
 
 finish_segs:
-	if (skb2)
+	if (skb2) {
+		tcf_set_qdisc_drop_reason(skb2, QDISC_DROP_GENERIC);
 		__qdisc_drop(skb2, to_free);
+	}
 
 	if (segs) {
 		unsigned int len, last_len;
@@ -656,6 +738,13 @@ finish_segs:
 		while (segs) {
 			skb2 = segs->next;
 			skb_mark_not_on_list(segs);
+			/* Only a re-entering segment has to be marked a
+			 * duplicate, and tc_depth is shared with
+			 * act_mirred's recursion budget, so spend just one
+			 * and only when duplication is armed.
+			 */
+			if (q->duplicate && !segs->tc_depth)
+				segs->tc_depth = 1;
 			qdisc_skb_cb(segs)->pkt_len = segs->len;
 			last_len = segs->len;
 			rc = qdisc_enqueue(segs, sch, to_free);
@@ -669,7 +758,8 @@ finish_segs:
 			segs = skb2;
 		}
 		/* Parent qdiscs accounted for 1 skb of size @prev_len */
-		qdisc_tree_reduce_backlog(sch, -(nb - 1), -(len - prev_len));
+		qdisc_tree_reduce_backlog(sch, -(nb - 1),
+					  -((s64)len - (s64)prev_len));
 	} else if (!skb) {
 		return NET_XMIT_DROP;
 	}
@@ -726,6 +816,17 @@ static void netem_erase_head(struct netem_sched_data *q, struct sk_buff *skb)
 	}
 }
 
+/* A child returns NET_XMIT_CN after evicting a packet; its modular reduce can
+ * leave this counter temporarily wrapped, so unwind it the same way instead
+ * of clamping (a clamp would lose the cancellation).
+ */
+static void netem_unbook_cn(struct Qdisc *sch, unsigned int pkt_len)
+{
+	qdisc_qstats_backlog_apply(sch, pkt_len);
+	qdisc_qlen_dec(sch);
+	qdisc_tree_reduce_backlog(sch, 1, pkt_len);
+}
+
 static struct sk_buff *netem_dequeue(struct Qdisc *sch)
 {
 	struct netem_sched_data *q = qdisc_priv(sch);
@@ -777,9 +878,7 @@ deliver:
 				if (err != NET_XMIT_SUCCESS) {
 					if (net_xmit_drop_count(err))
 						qdisc_qstats_drop(sch);
-					qstats_backlog_sub(sch, pkt_len);
-					qdisc_qlen_dec(sch);
-					qdisc_tree_reduce_backlog(sch, 1, pkt_len);
+					netem_unbook_cn(sch, pkt_len);
 				}
 				goto tfifo_dequeue;
 			}

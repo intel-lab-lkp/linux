@@ -351,6 +351,12 @@ sfq_enqueue(struct sk_buff *skb, struct Qdisc *sch, struct sk_buff **to_free)
 	struct sk_buff *head;
 	int delta;
 
+	if (unlikely(qdisc_backlog_overflow(sch, skb))) {
+		qdisc_qstats_overlimit(sch);
+		return qdisc_drop_reason(skb, sch, to_free,
+					 QDISC_DROP_OVERLIMIT);
+	}
+
 	hash = sfq_classify(skb, sch, &ret);
 	if (hash == 0) {
 		if (ret & __NET_XMIT_BYPASS)
@@ -426,8 +432,8 @@ congestion_drop:
 
 		/* We know we have at least one packet in queue */
 		head = slot_dequeue_head(slot);
-		delta = qdisc_pkt_len(head) - qdisc_pkt_len(skb);
-		qstats_backlog_sub(sch, delta);
+		delta = (s64)qdisc_pkt_len(head) - (s64)qdisc_pkt_len(skb);
+		qdisc_qstats_backlog_apply(sch, delta);
 		WRITE_ONCE(slot->backlog, slot->backlog - delta);
 		qdisc_drop_reason(head, sch, to_free, QDISC_DROP_FLOW_LIMIT);
 
@@ -466,7 +472,9 @@ enqueue:
 	 * from this flow.
 	 */
 	if (qlen != slot->qlen) {
-		qdisc_tree_reduce_backlog(sch, 0, dropped - qdisc_pkt_len(skb));
+		qdisc_tree_reduce_backlog(sch, 0,
+					  (s64)dropped -
+					  (s64)qdisc_pkt_len(skb));
 		return NET_XMIT_CN;
 	}
 
