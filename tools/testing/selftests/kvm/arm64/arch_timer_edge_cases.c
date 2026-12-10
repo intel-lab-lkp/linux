@@ -587,6 +587,102 @@ static void test_timers_sanity_checks(enum arch_timer timer)
 	timers_sanity_checks(timer, true);
 }
 
+static void check_far_deadline(enum arch_timer timer, uint64_t cval)
+{
+	uint32_t ctl = timer_get_ctl(timer);
+
+	GUEST_ASSERT_EQ(timer_get_cval(timer), cval);
+	GUEST_ASSERT_EQ(ctl & (CTL_ENABLE | CTL_IMASK | CTL_ISTATUS), CTL_ENABLE);
+}
+
+/*
+ * A deadline 2^63 counts or more away must not be met, and must not
+ * signal anything, whatever the counter. Some HW (AmpereOne AC04_CPU_14)
+ * gets this wrong. Deadlines are relative to the counter, and on both
+ * sides of the limit.
+ */
+static void test_far_deadlines(enum arch_timer timer)
+{
+	uint64_t slack = msec_to_cycles(100);
+	uint64_t fine = msec_to_cycles(1);
+	uint64_t cnts[] = { 0, BIT_ULL(62) };
+	/*
+	 * Counts from the counter, read before CVAL is written: the counter moves
+	 * on in between, so the exact limits cannot be hit and the deadlines stay
+	 * clear of them. UINT64_MAX stands for an absolute deadline.
+	 */
+	uint64_t deltas[] = {
+		UINT64_MAX,
+		BIT_ULL(63) + slack,
+		BIT_ULL(63) + fine,
+		BIT_ULL(63) - fine,
+		BIT_ULL(63) - slack,
+		BIT_ULL(62) + fine,
+	};
+	uint64_t cval;
+	int i, j;
+
+	for (i = 0; i < ARRAY_SIZE(cnts); i++) {
+		for (j = 0; j < ARRAY_SIZE(deltas); j++) {
+			local_irq_disable();
+			reset_timer_state(timer, cnts[i]);
+
+			cval = deltas[j];
+			if (cval != UINT64_MAX)
+				cval += timer_get_cntct(timer);
+
+			set_cval_irq(timer, cval, CTL_ENABLE);
+			local_irq_enable();
+			isb();
+
+			check_far_deadline(timer, cval);
+			userspace_migrate_vcpu();
+			check_far_deadline(timer, cval);
+
+			/* An unmasked timer that fires early shows up as an IRQ */
+			sleep_poll(timer, TIMEOUT_NO_IRQ_US);
+			check_far_deadline(timer, cval);
+			assert_irqs_handled(0);
+
+			timer_set_ctl(timer, CTL_IMASK);
+		}
+	}
+}
+
+/*
+ * A vcpu that waits for an interrupt with a far deadline on one timer and a
+ * near one on the other must eventually receive the near interrupt, not the
+ * far one. This does not prove that the vCPU blocked or that its background
+ * timer was never rearmed early.
+ */
+static void test_far_deadline_wfi(enum arch_timer timer)
+{
+	enum arch_timer near_timer = timer == VIRTUAL ? PHYSICAL : VIRTUAL;
+	uint64_t delay = msec_to_cycles(30);
+	uint64_t start;
+
+	local_irq_disable();
+	atomic_set(&shared_data.handled, 0);
+	atomic_set(&shared_data.spurious, 0);
+
+	timer_set_cval(timer, UINT64_MAX);
+	timer_set_ctl(timer, CTL_ENABLE);
+
+	start = timer_get_cntct(near_timer);
+	timer_set_cval(near_timer, start + delay);
+	timer_set_ctl(near_timer, CTL_ENABLE);
+
+	wait_for_non_spurious_irq();
+
+	GUEST_ASSERT(timer_get_cntct(near_timer) - start >= delay);
+	assert_irqs_handled(1);
+	check_far_deadline(timer, UINT64_MAX);
+
+	timer_set_ctl(timer, CTL_IMASK);
+	timer_set_ctl(near_timer, CTL_IMASK);
+	local_irq_enable();
+}
+
 static void test_set_cnt_after_tval_max(enum arch_timer timer, irq_wait_method_t wm)
 {
 	local_irq_disable();
@@ -863,6 +959,9 @@ static void guest_code(enum arch_timer timer)
 		GUEST_SYNC(i);
 		guest_run_iteration(timer);
 	}
+
+	test_far_deadlines(timer);
+	test_far_deadline_wfi(timer);
 
 	test_long_timer_delays(timer);
 	GUEST_DONE();
