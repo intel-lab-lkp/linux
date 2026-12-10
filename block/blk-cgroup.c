@@ -486,22 +486,23 @@ err_free_blkg:
  * Returns the blkg or the closest blkg if blkg_create() fails as it walks
  * down from root.
  */
-static struct blkcg_gq *blkg_lookup_create(struct blkcg *blkcg,
-		struct gendisk *disk)
+static noinline struct blkcg_gq *
+blkg_lookup_create(struct blkcg *blkcg, struct gendisk *disk)
 {
 	struct request_queue *q = disk->queue;
 	struct blkcg_gq *blkg;
+	unsigned long flags;
 
-	rcu_read_lock();
+	lockdep_assert_in_rcu_read_lock();
+
+	spin_lock_irqsave(&q->queue_lock, flags);
 	blkg = blkg_lookup(blkcg, q);
 	if (blkg) {
 		if (blkcg != &blkcg_root &&
-		    blkg != rcu_dereference(blkcg->blkg_hint))
+		    blkg != rcu_access_pointer(blkcg->blkg_hint))
 			rcu_assign_pointer(blkcg->blkg_hint, blkg);
-		rcu_read_unlock();
-		return blkg;
+		goto out_unlock;
 	}
-	rcu_read_unlock();
 
 	/*
 	 * Create blkgs walking down from blkcg_root to @blkcg, so that all
@@ -533,6 +534,8 @@ static struct blkcg_gq *blkg_lookup_create(struct blkcg *blkcg,
 			break;
 	}
 
+out_unlock:
+	spin_unlock_irqrestore(&q->queue_lock, flags);
 	return blkg;
 }
 
@@ -2098,53 +2101,29 @@ void blkcg_add_delay(struct blkcg_gq *blkg, u64 now, u64 delta)
 	atomic64_add(delta, &blkg->delay_nsec);
 }
 
-static inline struct blkcg_gq *blkg_lookup_tryget(struct blkcg_gq *blkg)
-{
-retry:
-	if (blkg_tryget(blkg))
-		return blkg;
-
-	blkg = blkg->parent;
-	if (blkg)
-		goto retry;
-
-	return NULL;
-}
 /**
- * blkg_tryget_closest - try and get a blkg ref on the closet blkg
+ * blkg_tryget_closest - try and get a blkg ref on the closest blkg
  * @bio: target bio
- * @css: target css
+ * @blkcg: target blkcg
  *
- * As the failure mode here is to walk up the blkg tree, this ensure that the
- * blkg->parent pointers are always valid.  This returns the blkg that it ended
- * up taking a reference on or %NULL if no reference was taken.
+ * Look up (or create) the blkg for (@blkcg, @bio) and take a live reference on
+ * it or the closest live ancestor.  Must be called under rcu_read_lock().
+ * Returns the blkg that it ended up taking a reference on or %NULL.
  */
-static inline struct blkcg_gq *blkg_tryget_closest(struct bio *bio,
-		struct cgroup_subsys_state *css)
+static __always_inline struct blkcg_gq *
+blkg_tryget_closest(struct bio *bio, struct blkcg *blkcg)
 {
 	struct request_queue *q = bio->bi_bdev->bd_queue;
-	struct blkcg *blkcg = css_to_blkcg(css);
 	struct blkcg_gq *blkg;
-	unsigned long flags;
 
-	rcu_read_lock();
 	blkg = blkg_lookup(blkcg, q);
-	if (likely(blkg))
-		blkg = blkg_lookup_tryget(blkg);
-	rcu_read_unlock();
-
-	if (blkg)
-		return blkg;
-
-	/*
-	 * Fast path failed, we're probably issuing IO in this cgroup the first
-	 * time, hold lock to create new blkg.
-	 */
-	spin_lock_irqsave(&q->queue_lock, flags);
-	blkg = blkg_lookup_create(blkcg, bio->bi_bdev->bd_disk);
-	if (blkg)
-		blkg = blkg_lookup_tryget(blkg);
-	spin_unlock_irqrestore(&q->queue_lock, flags);
+	if (unlikely(!blkg)) {
+		if (blkcg == &blkcg_root)
+			return NULL;
+		blkg = blkg_lookup_create(blkcg, bio->bi_bdev->bd_disk);
+	}
+	while (blkg && !percpu_ref_tryget_live_rcu(&blkg->refcnt))
+		blkg = blkg->parent;
 
 	return blkg;
 }
@@ -2167,17 +2146,18 @@ static inline struct blkcg_gq *blkg_tryget_closest(struct bio *bio,
 void bio_associate_blkg_from_css(struct bio *bio,
 				 struct cgroup_subsys_state *css)
 {
-	struct blkcg_gq *old_blkg = bio->bi_blkg;
+	struct blkcg_gq *old_blkg;
+	struct blkcg *blkcg;
 
 	if (!static_branch_likely(&blkcg_active_key))
 		return;
 
-	if (css && css->parent) {
-		bio->bi_blkg = blkg_tryget_closest(bio, css);
-	} else {
-		blkg_get(bdev_get_queue(bio->bi_bdev)->root_blkg);
-		bio->bi_blkg = bdev_get_queue(bio->bi_bdev)->root_blkg;
-	}
+	old_blkg = bio->bi_blkg;
+	blkcg = css ? css_to_blkcg(css) : &blkcg_root;
+
+	rcu_read_lock();
+	bio->bi_blkg = blkg_tryget_closest(bio, blkcg);
+	rcu_read_unlock();
 
 	/* @old_blkg may be the only thing which pins @css */
 	if (old_blkg)
@@ -2190,31 +2170,27 @@ EXPORT_SYMBOL_GPL(bio_associate_blkg_from_css);
  * @bio: target bio
  *
  * Associate @bio with the blkg found from the bio's css and request_queue.
- * If one is not found, bio_lookup_blkg() creates the blkg.  If a blkg is
+ * If one is not found, blkg_lookup_create() creates the blkg.  If a blkg is
  * already associated, the css is reused and association redone as the
  * request_queue may have changed.
  */
 void bio_associate_blkg(struct bio *bio)
 {
-	struct cgroup_subsys_state *css;
-
 	if (!static_branch_likely(&blkcg_active_key) ||
 	    blk_op_is_passthrough(bio->bi_opf))
 		return;
 
-	if (bio->bi_blkg) {
-		css = bio_blkcg_css(bio);
-		bio_associate_blkg_from_css(bio, css);
+	if (unlikely(bio->bi_blkg)) {
+		bio_associate_blkg_from_css(bio, bio_blkcg_css(bio));
 	} else {
-		rcu_read_lock();
-		css = blkcg_css();
-		if (!css_tryget_online(css))
-			css = NULL;
-		rcu_read_unlock();
+		struct blkcg *blkcg;
 
-		bio_associate_blkg_from_css(bio, css);
-		if (css)
-			css_put(css);
+		rcu_read_lock();
+		blkcg = css_to_blkcg(blkcg_css());
+		if (blkcg != &blkcg_root && unlikely(css_is_dying(&blkcg->css)))
+			blkcg = &blkcg_root;
+		bio->bi_blkg = blkg_tryget_closest(bio, blkcg);
+		rcu_read_unlock();
 	}
 }
 EXPORT_SYMBOL_GPL(bio_associate_blkg);
