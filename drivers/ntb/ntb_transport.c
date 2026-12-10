@@ -257,6 +257,7 @@ struct ntb_transport_ctx {
 	unsigned long link_flags;
 	/* Reading back the peer's VERSION works on this device */
 	bool peer_check;
+	unsigned int peer_check_tries;
 	struct delayed_work link_work;
 
 	struct dentry *debugfs_node_dir;
@@ -296,6 +297,8 @@ enum {
 #define NTB_LINK_DOWN_TIMEOUT	10
 /* How often a live link checks that the peer still holds our VERSION */
 #define NTB_LINK_CHECK_MS	1000
+/* Setup retries per link while the VERSION read-back does not match */
+#define NTB_PEER_CHECK_TRIES	3
 
 #define NT_LINK_DOWN		0
 
@@ -1046,6 +1049,7 @@ static void ntb_transport_link_teardown(struct ntb_transport_ctx *nt)
 	lockdep_assert_held(&nt->link_event_lock);
 
 	atomic_set(&nt->link_is_up, false);
+	nt->peer_check_tries = 0;
 
 	qp_bitmap_alloc = nt->qp_bitmap & ~nt->qp_bitmap_free;
 
@@ -1076,6 +1080,13 @@ static void ntb_transport_event_callback(void *data)
 		set_bit(NT_LINK_DOWN, &nt->link_flags);
 	}
 	mod_delayed_work(system_percpu_wq, &nt->link_work, 0);
+}
+
+static void ntb_transport_schedule_link_check(struct ntb_transport_ctx *nt)
+{
+	unsigned long delay = msecs_to_jiffies(NTB_LINK_CHECK_MS);
+
+	schedule_delayed_work(&nt->link_work, round_jiffies_relative(delay));
 }
 
 static void ntb_transport_link_work(struct work_struct *work)
@@ -1109,11 +1120,11 @@ static void ntb_transport_link_work(struct work_struct *work)
 	 * link alone and check again later.
 	 */
 	if (atomic_read(&nt->link_is_up)) {
-		if (!nt->peer_check ||
-		    ntb_peer_spad_read(ndev, PIDX, VERSION) ==
+		if (!nt->peer_check)
+			return;
+		if (ntb_peer_spad_read(ndev, PIDX, VERSION) ==
 		    NTB_TRANSPORT_VERSION) {
-			schedule_delayed_work(&nt->link_work,
-					      msecs_to_jiffies(NTB_LINK_CHECK_MS));
+			ntb_transport_schedule_link_check(nt);
 			return;
 		}
 		dev_info(&pdev->dev, "peer reset the link, setting it up again\n");
@@ -1164,11 +1175,21 @@ static void ntb_transport_link_work(struct work_struct *work)
 
 	/*
 	 * The live-link check needs a peer scratchpad read that returns what
-	 * we wrote. Without one, a check would tear down a healthy link.
+	 * we wrote. Without one, a check would tear down a healthy link. A
+	 * mismatch can also be the peer clearing its scratchpads for a new
+	 * handshake, the case the check is for: try again a few times before
+	 * going on without the check, and once a read has returned what we
+	 * wrote, keep the check on.
 	 */
-	nt->peer_check = ndev->ops->peer_spad_read &&
-			 ntb_peer_spad_read(ndev, PIDX, VERSION) ==
-			 NTB_TRANSPORT_VERSION;
+	if (!nt->peer_check && ndev->ops->peer_spad_read) {
+		if (ntb_peer_spad_read(ndev, PIDX, VERSION) ==
+		    NTB_TRANSPORT_VERSION)
+			nt->peer_check = true;
+		else if (nt->peer_check_tries < NTB_PEER_CHECK_TRIES) {
+			nt->peer_check_tries++;
+			goto out;
+		}
+	}
 
 	/* Query the remote side for its info */
 	val = ntb_spad_read(ndev, VERSION);
@@ -1226,8 +1247,8 @@ static void ntb_transport_link_work(struct work_struct *work)
 			ntb_transport_schedule_qp_link(qp, 0);
 	}
 
-	schedule_delayed_work(&nt->link_work,
-			      msecs_to_jiffies(NTB_LINK_CHECK_MS));
+	if (nt->peer_check)
+		ntb_transport_schedule_link_check(nt);
 	return;
 
 out1:
