@@ -57,6 +57,8 @@ static int ceph_encode_snapfh(struct inode *inode, u32 *rawfh, int *max_len,
 		goto out;
 	}
 
+	memset(sfh, 0, sizeof(*sfh));
+
 	ret =  -EINVAL;
 	if (snapid != CEPH_SNAPDIR) {
 		struct inode *dir;
@@ -75,12 +77,8 @@ static int ceph_encode_snapfh(struct inode *inode, u32 *rawfh, int *max_len,
 		dput(dentry);
 	}
 
-	if (no_parent) {
-		if (!S_ISDIR(inode->i_mode))
-			goto out;
-		sfh->parent_ino = sfh->ino;
-		sfh->hash = 0;
-	}
+	if (no_parent && !S_ISDIR(inode->i_mode))
+		goto out;
 	sfh->ino = ceph_ino(inode);
 	sfh->snapid = snapid;
 
