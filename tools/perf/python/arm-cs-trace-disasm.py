@@ -381,12 +381,18 @@ class TraceDisasm:
                 "sample": self.process_event,
                 "itrace": self.options.itrace,
             }
-            if self.options.vmlinux:
+            if self.options.vmlinux and path.basename(self.options.vmlinux) == "kcore":
+                # Perf can't load kcore as a vmlinux. Pass the kallsyms next
+                # to it instead and Perf will use the kcore for decoding.
+                session_kwargs["kallsyms"] = path.join(path.dirname(self.options.vmlinux),
+                                                       "kallsyms")
+            elif self.options.vmlinux:
                 session_kwargs["vmlinux"] = self.options.vmlinux
             try:
                 self.session = perf.session(perf.data(input_file), **session_kwargs)
             except TypeError:
                 session_kwargs.pop("vmlinux", None)
+                session_kwargs.pop("kallsyms", None)
                 self.session = perf.session(perf.data(input_file), **session_kwargs)
         except (OSError, ValueError, KeyError, RuntimeError, TypeError, AttributeError) as e:
             print(f"Error opening session: {e}", file=sys.stderr)
