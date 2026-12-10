@@ -76,9 +76,9 @@ static int property_show(struct seq_file *f, void *v)
 
 	if (is_string(pval, len)) {
 		while (len > 0) {
-			int n = strlen(pval);
+			int n = strnlen(pval, len);
 
-			seq_printf(f, "%s", (char *) pval);
+			seq_printf(f, "%.*s", n, (char *) pval);
 
 			/* Skip over the NULL byte too.  */
 			pval += n + 1;
