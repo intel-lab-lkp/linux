@@ -146,7 +146,11 @@ static void sun6i_msgbox_shutdown(struct mbox_chan *chan)
 		spin_lock(&mbox->lock);
 		writel(readl(mbox->regs + LOCAL_IRQ_EN_REG) & ~RX_IRQ(n),
 		       mbox->regs + LOCAL_IRQ_EN_REG);
+		readl(mbox->regs + LOCAL_IRQ_EN_REG);
 		spin_unlock(&mbox->lock);
+
+		/* Wait for any in-flight ISR to finish before flushing. */
+		synchronize_irq(mbox->irq);
 
 		/* Attempt to flush the FIFO until the IRQ is cleared. */
 		do {
