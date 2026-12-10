@@ -19,7 +19,7 @@ BPF_OBJ = Path(__file__).parent / "tx_extra_headroom.bpf.o"
 XDP_OBJ = Path(__file__).parent / "lib/xdp_dummy.bpf.o"
 XDP_HELPER = Path(__file__).parent / "lib/xdp_helper"
 PIN_DIR = Path("/sys/fs/bpf/tx_extra_headroom")
-PORT = 9999  # UDP_TEST_PORT in tx_extra_headroom.bpf.c
+PORT = 9999  # TEST_PORT in tx_extra_headroom.bpf.c
 PUSH_LEN = 20  # PUSH_LEN in tx_extra_headroom.bpf.c
 PUSH_LONG_LEN = 102  # PUSH_LONG_LEN in tx_extra_headroom.bpf.c
 ETH_P_ALL = 0x0003
@@ -110,6 +110,20 @@ def _send_udp6():
     """Send one UDP packet from veth0 to veth1 over IPv6."""
     with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as s:
         s.sendto(b"x", ("2001:db8::2", PORT))
+
+
+def _send_tcp4():
+    """Send one TCP SYN from veth0 to veth1."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.setblocking(False)
+        s.connect_ex(("192.0.2.2", PORT))
+
+
+def _send_tcp6():
+    """Send one TCP SYN from veth0 to veth1 over IPv6."""
+    with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as s:
+        s.setblocking(False)
+        s.connect_ex(("2001:db8::2", PORT))
 
 
 def _csum(data):
@@ -388,6 +402,26 @@ def test_tag_max() -> None:
     ksft_eq(bss_xdp["headroom"], bss["headroom"])
 
 
+@ksft_variants([
+    KsftNamedVariant("tcp4", _send_tcp4),
+    KsftNamedVariant("tcp6", _send_tcp6),
+])
+def test_tcp(send) -> None:
+    """Check that tx_extra_headroom does not change the headroom of TCP."""
+    with NetNS() as send_ns, NetNS() as peer_ns, NetNSEnter(str(send_ns)):
+        _setup_veth(peer_ns)
+        map_id = _load_progs()
+        _attach_tcx("veth0", "egress", "record")
+        send()
+        headroom = _read_bss(map_id)["headroom"]
+        _attach_tcx("veth0", "egress", "tag_max")
+        send()
+        bss = _read_bss(map_id)
+
+    ksft_eq(bss["tx_extra_headroom"], TX_EXTRA_HEADROOM_MAX)
+    ksft_eq(bss["headroom"], headroom)
+
+
 def test_veth_info() -> None:
     """Check VETH_INFO_TX_EXTRA_HEADROOM on both devices of the pair."""
     with NetNS() as send_ns, NetNS() as peer_ns, NetNSEnter(str(send_ns)):
@@ -475,6 +509,7 @@ def main() -> None:
               test_push_peer_xdp,
               test_push_two_progs,
               test_tag_max,
+              test_tcp,
               test_veth_info,
               test_veth_info_tag,
               test_veth_info_forward,

@@ -10,7 +10,7 @@
 #include <bpf/bpf_endian.h>
 #include <bpf/bpf_helpers.h>
 
-#define UDP_TEST_PORT 9999
+#define TEST_PORT 9999
 #define PUSH_LEN 20
 #define PUSH_LONG_LEN 102
 #define PUSH_MARK 0x1d
@@ -49,23 +49,24 @@ static bool is_test_packet(struct __sk_buff *skb)
 	if (skb->protocol == bpf_htons(ETH_P_IP)) {
 		if (bpf_skb_load_bytes(skb, ETH_HLEN, &iph, sizeof(iph)))
 			return false;
-		if (iph.protocol != IPPROTO_UDP)
+		if (iph.protocol != IPPROTO_UDP && iph.protocol != IPPROTO_TCP)
 			return false;
 		off = ETH_HLEN + sizeof(iph);
 	} else if (skb->protocol == bpf_htons(ETH_P_IPV6)) {
 		if (bpf_skb_load_bytes(skb, ETH_HLEN, &ip6h, sizeof(ip6h)))
 			return false;
-		if (ip6h.nexthdr != IPPROTO_UDP)
+		if (ip6h.nexthdr != IPPROTO_UDP && ip6h.nexthdr != IPPROTO_TCP)
 			return false;
 		off = ETH_HLEN + sizeof(ip6h);
 	} else {
 		return false;
 	}
 
+	/* TCP has the destination port at the same offset as UDP. */
 	if (bpf_skb_load_bytes(skb, off, &udph, sizeof(udph)))
 		return false;
 
-	return udph.dest == bpf_htons(UDP_TEST_PORT);
+	return udph.dest == bpf_htons(TEST_PORT);
 }
 
 /* Attached at tcx ingress and at tcx egress. */
