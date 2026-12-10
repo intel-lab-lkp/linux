@@ -689,7 +689,10 @@ static void rtl8821ae_dm_dig(struct ieee80211_hw *hw)
 			dig_min_0 = dm_dig_min;
 		}
 	} else {
-		dm_digtable->rx_gain_max = dm_dig_max;
+		if (rtlhal->hw_type == HARDWARE_TYPE_RTL8821AE)
+			dm_digtable->rx_gain_max = DM_DIG_MAX_UNLINKED_8821A;
+		else
+			dm_digtable->rx_gain_max = dm_dig_max;
 		dig_min_0 = dm_dig_min;
 		rtl_dbg(rtlpriv, COMP_DIG, DBG_LOUD, "No Link\n");
 	}

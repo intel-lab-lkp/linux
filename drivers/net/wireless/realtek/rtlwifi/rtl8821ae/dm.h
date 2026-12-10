@@ -156,6 +156,9 @@
 #define HAL_DM_DIG_DISABLE			BIT(0)
 #define HAL_DM_HIPWR_DISABLE		BIT(1)
 
+/* Cap unlinked DIG on RTL8821AE above its 0x1c floor so auth frames decode */
+#define DM_DIG_MAX_UNLINKED_8821A	0x20
+
 #define OFDM_TABLE_LENGTH			43
 #define CCK_TABLE_LENGTH			33
 

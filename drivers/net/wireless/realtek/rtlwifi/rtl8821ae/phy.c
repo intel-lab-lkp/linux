@@ -4635,6 +4635,7 @@ static void rtl8821ae_phy_set_io(struct ieee80211_hw *hw)
 	struct rtl_priv *rtlpriv = rtl_priv(hw);
 	struct dig_t *dm_digtable = &rtlpriv->dm_digtable;
 	struct rtl_phy *rtlphy = &rtlpriv->phy;
+	u8 igi;
 
 	rtl_dbg(rtlpriv, COMP_CMD, DBG_TRACE,
 		"--->Cmd(%#x), set_io_inprogress(%d)\n",
@@ -4643,7 +4644,11 @@ static void rtl8821ae_phy_set_io(struct ieee80211_hw *hw)
 	case IO_CMD_RESUME_DM_BY_SCAN:
 		if (rtlpriv->mac80211.opmode == NL80211_IFTYPE_ADHOC)
 			_rtl8821ae_resume_tx_beacon(hw);
-		rtl8821ae_dm_write_dig(hw, rtlphy->initgain_backup.xaagccore1);
+		igi = rtlphy->initgain_backup.xaagccore1;
+		if (rtlpriv->rtlhal.hw_type == HARDWARE_TYPE_RTL8821AE &&
+		    rtl_mac(rtlpriv)->link_state < MAC80211_LINKED)
+			igi = min_t(u8, igi, DM_DIG_MAX_UNLINKED_8821A);
+		rtl8821ae_dm_write_dig(hw, igi);
 		rtl8821ae_dm_write_cck_cca_thres(hw,
 						 rtlphy->initgain_backup.cca);
 		break;
