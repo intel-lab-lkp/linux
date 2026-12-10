@@ -102,6 +102,7 @@ struct ma35_nand_info {
 	struct list_head chips;
 
 	u8 *buffer;
+	u32 buffer_size;
 	unsigned long assigned_cs;
 };
 
@@ -238,9 +239,19 @@ static int ma35_nand_hwecc_init(struct nand_chip *chip, struct ma35_nand_info *n
 	struct device *dev = mtd->dev.parent;
 	u32 reg;
 
-	nand->buffer = devm_kzalloc(dev, mtd->writesize, GFP_KERNEL);
-	if (!nand->buffer)
-		return -ENOMEM;
+	mutex_lock(&nand->controller.lock);
+	if (mtd->writesize > nand->buffer_size) {
+		u8 *buf;
+
+		buf = devm_krealloc(dev, nand->buffer, mtd->writesize, GFP_KERNEL);
+		if (!buf) {
+			mutex_unlock(&nand->controller.lock);
+			return -ENOMEM;
+		}
+		nand->buffer = buf;
+		nand->buffer_size = mtd->writesize;
+	}
+	mutex_unlock(&nand->controller.lock);
 
 	/* Redundant area size */
 	writel(mtd->oobsize, nand->regs + MA35_NFI_REG_NANDRACTL);
