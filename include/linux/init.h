@@ -308,6 +308,19 @@ extern struct module __this_module;
 #define late_initcall(fn)		__define_initcall(fn, 7)
 #define late_initcall_sync(fn)		__define_initcall(fn, 7s)
 
+/*
+ * For initcalls that select optimized code based on the CPU features, e.g.
+ * by enabling static keys or updating static calls. They are early initcalls
+ * if the architecture knows the CPU features before SMP bringup, as patching
+ * code is much cheaper while only one CPU is online. So the only initcalls
+ * they can depend on are other cpu_feature_initcall()s linked before them.
+ */
+#ifdef CONFIG_ARCH_HAS_EARLY_CPU_FEATURES
+#define cpu_feature_initcall(fn)	early_initcall(fn)
+#else
+#define cpu_feature_initcall(fn)	subsys_initcall(fn)
+#endif
+
 #define __initcall(fn) device_initcall(fn)
 
 #define __exitcall(fn)						\

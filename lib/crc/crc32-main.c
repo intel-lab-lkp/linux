@@ -93,7 +93,7 @@ static int __init crc32_mod_init(void)
 	crc32_mod_init_arch();
 	return 0;
 }
-subsys_initcall(crc32_mod_init);
+cpu_feature_initcall(crc32_mod_init);
 
 static void __exit crc32_mod_exit(void)
 {

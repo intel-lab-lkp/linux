@@ -231,7 +231,7 @@ static int __init sm3_mod_init(void)
 	sm3_mod_init_arch();
 	return 0;
 }
-subsys_initcall(sm3_mod_init);
+cpu_feature_initcall(sm3_mod_init);
 
 static void __exit sm3_mod_exit(void)
 {

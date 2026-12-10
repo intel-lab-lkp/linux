@@ -324,7 +324,7 @@ static int __init sha1_mod_init(void)
 	}
 	return 0;
 }
-subsys_initcall(sha1_mod_init);
+cpu_feature_initcall(sha1_mod_init);
 
 static void __exit sha1_mod_exit(void)
 {

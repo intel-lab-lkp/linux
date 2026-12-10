@@ -77,7 +77,7 @@ static int __init crc_t10dif_mod_init(void)
 	crc_t10dif_mod_init_arch();
 	return 0;
 }
-subsys_initcall(crc_t10dif_mod_init);
+cpu_feature_initcall(crc_t10dif_mod_init);
 
 static void __exit crc_t10dif_mod_exit(void)
 {

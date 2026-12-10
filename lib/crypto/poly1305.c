@@ -88,7 +88,7 @@ static int __init poly1305_mod_init(void)
 	poly1305_mod_init_arch();
 	return 0;
 }
-subsys_initcall(poly1305_mod_init);
+cpu_feature_initcall(poly1305_mod_init);
 
 static void __exit poly1305_mod_exit(void)
 {

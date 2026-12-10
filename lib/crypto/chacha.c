@@ -58,7 +58,7 @@ static int __init chacha_mod_init(void)
 	chacha_mod_init_arch();
 	return 0;
 }
-subsys_initcall(chacha_mod_init);
+cpu_feature_initcall(chacha_mod_init);
 
 static void __exit chacha_mod_exit(void)
 {

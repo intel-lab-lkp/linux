@@ -81,7 +81,7 @@ static int __init crc64_mod_init(void)
 	crc64_mod_init_arch();
 	return 0;
 }
-subsys_initcall(crc64_mod_init);
+cpu_feature_initcall(crc64_mod_init);
 
 static void __exit crc64_mod_exit(void)
 {

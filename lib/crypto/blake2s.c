@@ -152,7 +152,7 @@ static int __init blake2s_mod_init(void)
 	blake2s_mod_init_arch();
 	return 0;
 }
-subsys_initcall(blake2s_mod_init);
+cpu_feature_initcall(blake2s_mod_init);
 #endif
 
 MODULE_DESCRIPTION("BLAKE2s hash function");

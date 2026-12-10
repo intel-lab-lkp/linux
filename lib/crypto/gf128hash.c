@@ -431,7 +431,7 @@ static int __init gf128hash_mod_init(void)
 	gf128hash_mod_init_arch();
 	return 0;
 }
-subsys_initcall(gf128hash_mod_init);
+cpu_feature_initcall(gf128hash_mod_init);
 
 static void __exit gf128hash_mod_exit(void)
 {

@@ -501,7 +501,7 @@ static int __init sha256_mod_init(void)
 	}
 	return 0;
 }
-subsys_initcall(sha256_mod_init);
+cpu_feature_initcall(sha256_mod_init);
 
 static void __exit sha256_mod_exit(void)
 {

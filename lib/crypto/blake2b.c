@@ -158,7 +158,7 @@ static int __init blake2b_mod_init(void)
 	blake2b_mod_init_arch();
 	return 0;
 }
-subsys_initcall(blake2b_mod_init);
+cpu_feature_initcall(blake2b_mod_init);
 
 static void __exit blake2b_mod_exit(void)
 {

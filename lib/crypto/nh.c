@@ -70,7 +70,7 @@ static int __init nh_mod_init(void)
 	nh_mod_init_arch();
 	return 0;
 }
-subsys_initcall(nh_mod_init);
+cpu_feature_initcall(nh_mod_init);
 
 static void __exit nh_mod_exit(void)
 {

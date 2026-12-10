@@ -2204,7 +2204,7 @@ static int __init aes_mod_init(void)
 	}
 	return 0;
 }
-subsys_initcall(aes_mod_init);
+cpu_feature_initcall(aes_mod_init);
 
 static void __exit aes_mod_exit(void)
 {

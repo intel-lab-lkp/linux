@@ -399,7 +399,7 @@ static int __init sha3_mod_init(void)
 	}
 	return 0;
 }
-subsys_initcall(sha3_mod_init);
+cpu_feature_initcall(sha3_mod_init);
 
 static void __exit sha3_mod_exit(void)
 {

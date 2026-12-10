@@ -65,7 +65,7 @@ static int __init curve25519_mod_init(void)
 	curve25519_mod_init_arch();
 	return 0;
 }
-subsys_initcall(curve25519_mod_init);
+cpu_feature_initcall(curve25519_mod_init);
 
 static void __exit curve25519_mod_exit(void)
 {
