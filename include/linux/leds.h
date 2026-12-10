@@ -468,11 +468,12 @@ const char *led_get_color_name(u8 color_id);
  * led_sysfs_is_disabled - check if LED sysfs interface is disabled
  * @led_cdev: the LED to query
  *
- * Returns: true if the led_cdev's sysfs interface is disabled.
+ * Returns: true if the led_cdev's sysfs interface is disabled, or if the
+ * led_cdev is being unregistered.
  */
 static inline bool led_sysfs_is_disabled(struct led_classdev *led_cdev)
 {
-	return led_cdev->flags & LED_SYSFS_DISABLE;
+	return led_cdev->flags & (LED_SYSFS_DISABLE | LED_UNREGISTERING);
 }
 
 /*
