@@ -740,6 +740,8 @@ static int otx2vf_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	if (err)
 		goto err_ipsec_clean;
 
+	otx2_qos_init(vf, qos_txqs);
+
 	err = register_netdev(netdev);
 	if (err) {
 		dev_err(dev, "Failed to register netdevice\n");
@@ -774,7 +776,6 @@ static int otx2vf_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 			goto err_free_zc_bmap;
 	}
 #endif
-	otx2_qos_init(vf, qos_txqs);
 
 	return 0;
 
