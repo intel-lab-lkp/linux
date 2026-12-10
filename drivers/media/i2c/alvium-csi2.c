@@ -2445,9 +2445,11 @@ static int alvium_probe(struct i2c_client *client)
 		return ret;
 
 	alvium->reg_vcc = devm_regulator_get_optional(dev, "vcc-ext-in");
-	if (IS_ERR(alvium->reg_vcc))
-		return dev_err_probe(dev, PTR_ERR(alvium->reg_vcc),
-				     "no vcc-ext-in regulator provided\n");
+	if (IS_ERR(alvium->reg_vcc)) {
+		ret = dev_err_probe(dev, PTR_ERR(alvium->reg_vcc),
+				    "no vcc-ext-in regulator provided\n");
+		goto err_free_ep;
+	}
 
 	ret = alvium_set_power(alvium, true);
 	if (ret)
@@ -2510,6 +2512,8 @@ err_pm:
 	kfree(alvium->alvium_csi2_fmt);
 err_powerdown:
 	alvium_set_power(alvium, false);
+err_free_ep:
+	v4l2_fwnode_endpoint_free(&alvium->ep);
 
 	return ret;
 }
