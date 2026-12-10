@@ -268,6 +268,9 @@ static int ice_vf_reconfig_vsi(struct ice_vf *vf)
 
 	vsi->flags = ICE_VSI_FLAG_NO_INIT;
 
+	if (test_bit(ICE_VSI_RX_LLDP_AQ, vsi->state))
+		ice_vsi_cfg_sw_lldp(vsi, false, false);
+
 	ice_vsi_decfg(vsi);
 	ice_fltr_remove_all(vsi);
 
@@ -298,6 +301,8 @@ static int ice_vf_rebuild_vsi(struct ice_vf *vf)
 
 	if (WARN_ON(!vsi))
 		return -EINVAL;
+
+	clear_bit(ICE_VSI_RX_LLDP_AQ, vsi->state);
 
 	if (ice_vsi_rebuild(vsi, ICE_VSI_FLAG_INIT)) {
 		dev_err(ice_pf_to_dev(pf), "failed to rebuild VF %d VSI\n",

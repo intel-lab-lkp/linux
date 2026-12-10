@@ -2176,7 +2176,14 @@ void ice_vsi_cfg_sw_lldp(struct ice_vsi *vsi, bool tx, bool create)
 		status = eth_fltr(vsi, ETH_P_LLDP, ICE_FLTR_TX,
 				  ICE_DROP_PACKET);
 	} else {
-		if (!test_bit(ICE_FLAG_LLDP_AQ_FLTR, pf->flags)) {
+		bool use_aq;
+
+		if (create)
+			use_aq = test_bit(ICE_FLAG_LLDP_AQ_FLTR, pf->flags);
+		else
+			use_aq = test_bit(ICE_VSI_RX_LLDP_AQ, vsi->state);
+
+		if (!use_aq) {
 			status = eth_fltr(vsi, ETH_P_LLDP, ICE_FLTR_RX,
 					  ICE_FWD_TO_VSI);
 			if (!status || !create)
@@ -2188,9 +2195,10 @@ void ice_vsi_cfg_sw_lldp(struct ice_vsi *vsi, bool tx, bool create)
 		}
 
 		status = ice_lldp_fltr_add_remove(&pf->hw, vsi, create);
-		if (!status)
+		if (!status) {
 			set_bit(ICE_FLAG_LLDP_AQ_FLTR, pf->flags);
-
+			assign_bit(ICE_VSI_RX_LLDP_AQ, vsi->state, create);
+		}
 	}
 
 report:

@@ -462,6 +462,7 @@ static void ice_devlink_reinit_down(struct ice_pf *pf)
 	ice_deinit_pf(pf);
 	ice_deinit_hw(&pf->hw);
 	ice_deinit_dev(pf);
+	clear_bit(ICE_VSI_RX_LLDP_AQ, ice_get_main_vsi(pf)->state);
 }
 
 /**
