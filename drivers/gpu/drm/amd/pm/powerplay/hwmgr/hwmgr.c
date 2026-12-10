@@ -265,19 +265,21 @@ int hwmgr_hw_init(struct pp_hwmgr *hwmgr)
 
 	ret = phm_setup_asic(hwmgr);
 	if (ret)
-		goto err2;
+		goto err_psm;
 
 	ret = phm_enable_dynamic_state_management(hwmgr);
 	if (ret)
-		goto err2;
+		goto err_psm;
 	ret = phm_start_thermal_controller(hwmgr);
 	ret |= psm_set_performance_states(hwmgr);
 	if (ret)
-		goto err2;
+		goto err_psm;
 
 	((struct amdgpu_device *)hwmgr->adev)->pm.dpm_enabled = true;
 
 	return 0;
+err_psm:
+	psm_fini_power_state_table(hwmgr);
 err2:
 	if (hwmgr->hwmgr_func->backend_fini)
 		hwmgr->hwmgr_func->backend_fini(hwmgr);
