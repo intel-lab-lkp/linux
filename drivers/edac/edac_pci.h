@@ -85,6 +85,7 @@ struct edac_pci_ctl_info {
 	 * device this structure controls
 	 */
 	struct kobject kobj;
+	bool sysfs_created;
 };
 
 #define to_edac_pci_ctl_work(w) \
@@ -246,6 +247,8 @@ extern struct edac_pci_ctl_info *edac_pci_create_generic_ctl(
  * @pci: pointer to struct &edac_pci_ctl_info
  */
 extern void edac_pci_release_generic_ctl(struct edac_pci_ctl_info *pci);
+
+void edac_pci_init_kobj(struct edac_pci_ctl_info *pci);
 
 /**
  * edac_pci_create_sysfs
