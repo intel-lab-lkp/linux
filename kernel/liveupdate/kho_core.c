@@ -19,12 +19,16 @@
 #include <linux/kexec.h>
 #include <linux/kexec_handover.h>
 #include <linux/kho/radix_tree.h>
+#include <linux/kobject.h>
+#include <linux/liveupdate.h>
+#include <linux/sysfs.h>
 #include <linux/utsname.h>
 #include <linux/kho/abi/kexec_handover.h>
 #include <linux/kho/abi/kexec_metadata.h>
 #include <linux/libfdt.h>
 #include <linux/list.h>
 #include <linux/memblock.h>
+#include <linux/mutex.h>
 #include <linux/page-isolation.h>
 #include <linux/sort.h>
 #include <linux/unaligned.h>
@@ -68,11 +72,11 @@ union kho_page_info {
 
 static_assert(sizeof(union kho_page_info) == sizeof(((struct page *)0)->private));
 
-static bool kho_enable __ro_after_init = IS_ENABLED(CONFIG_KEXEC_HANDOVER_ENABLE_DEFAULT);
+static bool kho_enable __read_mostly = IS_ENABLED(CONFIG_KEXEC_HANDOVER_ENABLE_DEFAULT);
 
 bool kho_is_enabled(void)
 {
-	return kho_enable;
+	return READ_ONCE(kho_enable);
 }
 EXPORT_SYMBOL_GPL(kho_is_enabled);
 
@@ -833,10 +837,10 @@ static void __init bootmem_size_update(void)
 
 bool kho_bootmem_overlap(phys_addr_t phys, size_t size)
 {
+	unsigned int i, cnt = READ_ONCE(kho_bootmem_cnt);
 	phys_addr_t bootmem_start, bootmem_end;
-	unsigned int i;
 
-	for (i = 0; i < kho_bootmem_cnt; i++) {
+	for (i = 0; i < cnt; i++) {
 		bootmem_start = kho_bootmem[i].addr;
 		bootmem_end = kho_bootmem[i].addr + kho_bootmem[i].size;
 
@@ -1860,38 +1864,32 @@ static int __init kho_kexec_metadata_init(const void *fdt)
 	return err;
 }
 
-static int __init kho_cma_area_intersects(struct cma *cma, void *data)
-{
-	phys_addr_t start = *(phys_addr_t *)data;
+/* Handles to release the bootmem areas when KHO is disabled at runtime. */
+static struct cma_pageblocks **kho_bootmem_cpb;
 
-	return cma_intersects(cma, start,
-			      start + pageblock_nr_pages * PAGE_SIZE - 1);
+static void __init kho_alloc_bootmem_cpb(void)
+{
+	kho_bootmem_cpb = kcalloc(kho_bootmem_cnt, sizeof(*kho_bootmem_cpb),
+				  GFP_KERNEL);
+	if (!kho_bootmem_cpb)
+		pr_warn("bootmem areas cannot be released at runtime\n");
 }
 
-static void __init kho_account_incoming_bootmem(void)
+static void __init kho_claim_incoming_bootmem(void)
 {
+	kho_alloc_bootmem_cpb();
+
 	for (int i = 0; i < kho_bootmem_cnt; i++) {
-		unsigned long base_pfn = PHYS_PFN(kho_bootmem[i].addr);
-		unsigned long count = kho_bootmem[i].size >> PAGE_SHIFT;
-		unsigned long pfn;
+		/*
+		 * A KHO boot can reserve CMA areas inside bootmem; those are
+		 * left to mm/cma.c.
+		 */
+		struct cma_pageblocks *cpb =
+			cma_pageblocks_claim(PHYS_PFN(kho_bootmem[i].addr),
+					     PHYS_PFN(kho_bootmem[i].size));
 
-		for (pfn = base_pfn; pfn < base_pfn + count;
-		     pfn += pageblock_nr_pages) {
-			struct page *page = pfn_to_page(pfn);
-			phys_addr_t start = PFN_PHYS(pfn);
-
-			if (!is_migrate_cma_page(page))
-				continue;
-			/*
-			 * A KHO boot can reserve CMA areas inside bootmem, and
-			 * those are already counted as part of their CMA area.
-			 */
-			if (cma_for_each_area(kho_cma_area_intersects, &start))
-				continue;
-
-			page_zone(page)->cma_pages += pageblock_nr_pages;
-			totalcma_pages += pageblock_nr_pages;
-		}
+		if (kho_bootmem_cpb)
+			kho_bootmem_cpb[i] = cpb;
 	}
 }
 
@@ -1902,7 +1900,7 @@ static __init int kho_init(void)
 	int err = 0;
 
 	if (is_kho_boot())
-		kho_account_incoming_bootmem();
+		kho_claim_incoming_bootmem();
 
 	if (!kho_enable)
 		return 0;
@@ -1933,10 +1931,9 @@ static __init int kho_init(void)
 		return 0;
 	}
 
+	kho_alloc_bootmem_cpb();
 	for (int i = 0; i < kho_bootmem_cnt; i++) {
-		unsigned long base_pfn = PHYS_PFN(kho_bootmem[i].addr);
-		unsigned long count = kho_bootmem[i].size >> PAGE_SHIFT;
-		unsigned long pfn;
+		struct cma_pageblocks *cpb;
 
 		/*
 		 * When debug_pagealloc is enabled, __free_pages() clears the
@@ -1947,10 +1944,10 @@ static __init int kho_init(void)
 		 * them from kmemleak scanning.
 		 */
 		kmemleak_ignore_phys(kho_bootmem[i].addr);
-		for (pfn = base_pfn; pfn < base_pfn + count;
-		     pfn += pageblock_nr_pages)
-			init_cma_reserved_pageblock(pfn_to_page(pfn));
-		totalcma_pages += count;
+		cpb = cma_pageblocks_init_reserved(PHYS_PFN(kho_bootmem[i].addr),
+						   PHYS_PFN(kho_bootmem[i].size));
+		if (kho_bootmem_cpb)
+			kho_bootmem_cpb[i] = cpb;
 	}
 
 	WARN_ON_ONCE(kho_debugfs_blob_add(&kho_out.dbg, "fdt",
@@ -2205,3 +2202,138 @@ int kho_locate_mem_hole(struct kexec_buf *kbuf,
 
 	return ret == 1 ? 0 : -EADDRNOTAVAIL;
 }
+
+static DEFINE_MUTEX(kho_disable_lock);
+
+/**
+ * kho_disable - Disable KHO at runtime and release the bootmem areas
+ *
+ * The bootmem areas are kept as MIGRATE_CMA so that they can only hold
+ * movable allocations, which leaves less memory for unmovable kernel
+ * allocations. This hurts workloads that mlock() most of memory. Users that
+ * do not need kexec handover can give that memory back to general use here.
+ *
+ * KHO cannot be re-enabled afterwards, since unmovable allocations may land
+ * in the former bootmem areas.
+ *
+ * Return: 0 on success, -EBUSY if a kexec image is loaded or live update is
+ * enabled.
+ */
+static int kho_disable(void)
+{
+	unsigned long released = 0;
+	unsigned int i, cnt;
+	int err = 0;
+
+	/*
+	 * Held across the release of the bootmem areas, so that a concurrent
+	 * disable or a read of the enabled attribute only completes once the
+	 * bootmem areas are fully released.
+	 */
+	guard(mutex)(&kho_disable_lock);
+
+	if (!kho_enable)
+		return 0;
+
+	/*
+	 * Holding the kexec lock serializes against kexec_file_load(), which
+	 * places segments into bootmem and skips checksum verification based
+	 * on kho_is_enabled().
+	 */
+	if (!kexec_trylock())
+		return -EBUSY;
+
+	/*
+	 * A loaded image may have segments in bootmem and no checksums, and
+	 * live update relies on KHO to carry its state over.
+	 */
+	if (kexec_image || liveupdate_enabled()) {
+		err = -EBUSY;
+		goto out_unlock;
+	}
+
+	WRITE_ONCE(kho_enable, false);
+
+	/*
+	 * Stop treating the former bootmem areas specially: preservations
+	 * there are now allowed and hotplugged memory is not made CMA.
+	 */
+	cnt = kho_bootmem_cnt;
+	WRITE_ONCE(kho_bootmem_cnt, 0);
+
+	/*
+	 * kexec_file_load() now sees KHO disabled, so drop the kexec lock
+	 * rather than hold it across memory hotplug locking and the long
+	 * bootmem scan below, where it would make crash kexec and crash
+	 * hotplug updates fail their trylock.
+	 */
+	kexec_unlock();
+
+	for (i = 0; kho_bootmem_cpb && i < cnt; i++) {
+		released += cma_pageblocks_release(kho_bootmem_cpb[i]);
+		kho_bootmem_cpb[i] = NULL;
+	}
+
+	pr_info("disabled, released %lu pages from %u bootmem areas\n",
+		released, cnt);
+	return 0;
+
+out_unlock:
+	kexec_unlock();
+	return err;
+}
+
+static ssize_t enabled_show(struct kobject *kobj, struct kobj_attribute *attr,
+			    char *buf)
+{
+	/* Do not report KHO as disabled while bootmem is being released. */
+	guard(mutex)(&kho_disable_lock);
+
+	return sysfs_emit(buf, "%d\n", kho_is_enabled());
+}
+
+static ssize_t enabled_store(struct kobject *kobj, struct kobj_attribute *attr,
+			     const char *buf, size_t count)
+{
+	bool enable;
+	int err;
+
+	err = kstrtobool(buf, &enable);
+	if (err)
+		return err;
+
+	if (enable)
+		return kho_is_enabled() ? count : -EINVAL;
+
+	err = kho_disable();
+
+	return err ? err : count;
+}
+
+static struct kobj_attribute kho_enabled_attr = __ATTR_RW_MODE(enabled, 0600);
+
+static struct attribute *kho_attrs[] = {
+	&kho_enabled_attr.attr,
+	NULL,
+};
+
+static const struct attribute_group kho_attr_group = {
+	.attrs = kho_attrs,
+};
+
+static int __init kho_sysfs_init(void)
+{
+	struct kobject *kobj;
+	int err;
+
+	kobj = kobject_create_and_add("kho", kernel_kobj);
+	if (!kobj)
+		return -ENOMEM;
+
+	err = sysfs_create_group(kobj, &kho_attr_group);
+	if (err)
+		kobject_put(kobj);
+
+	return err;
+}
+late_initcall(kho_sysfs_init);
