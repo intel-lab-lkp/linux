@@ -9,6 +9,7 @@
 #include <linux/fs.h>
 #include <linux/slab.h>
 #include <linux/kernel.h>
+#include <linux/overflow.h>
 
 #include "debug.h"
 #include "ntfs.h"
@@ -1590,7 +1591,10 @@ int attr_wof_frame_info(struct ntfs_inode *ni, struct ATTRIB *attr,
 	 * Read 4/8 bytes at [vbo] == offset where compressed frame ends.
 	 */
 	if (!attr->non_res) {
-		if (vbo[1] + bytes_per_off > le32_to_cpu(attr->res.data_size)) {
+		u64 frame_offset, frame_size, end;
+		u32 resident_size = le32_to_cpu(attr->res.data_size);
+
+		if (vbo[1] + bytes_per_off > resident_size) {
 			_ntfs_bad_inode(&ni->vfs_inode);
 			return -EINVAL;
 		}
@@ -1606,8 +1610,18 @@ int attr_wof_frame_info(struct ntfs_inode *ni, struct ATTRIB *attr,
 			off[1] = le64_to_cpu(off64[0]);
 		}
 
-		*vbo_data += off[0];
-		*ondisk_size = off[1] - off[0];
+		if (off[1] < off[0])
+			return -EINVAL;
+
+		frame_size = off[1] - off[0];
+		if (frame_size > U32_MAX ||
+		    check_add_overflow(*vbo_data, off[0], &frame_offset) ||
+		    check_add_overflow(frame_offset, frame_size, &end) ||
+		    end > resident_size)
+			return -EINVAL;
+
+		*vbo_data = frame_offset;
+		*ondisk_size = frame_size;
 		return 0;
 	}
 
