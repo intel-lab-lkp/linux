@@ -17,6 +17,7 @@ struct sch_frag_data {
 	unsigned int l2_len;
 	u8 l2_data[VLAN_ETH_HLEN];
 	int (*xmit)(struct sk_buff *skb);
+	struct task_struct *owner;
 	local_lock_t bh_lock;
 };
 
@@ -75,6 +76,19 @@ static void sch_frag_prepare_frag(struct sk_buff *skb,
 	skb_pull(skb, hlen);
 }
 
+static void sch_frag_copy_state(struct sch_frag_data *to,
+				const struct sch_frag_data *from)
+{
+	to->dst = from->dst;
+	to->cb = from->cb;
+	to->inner_protocol = from->inner_protocol;
+	to->vlan_tci = from->vlan_tci;
+	to->vlan_proto = from->vlan_proto;
+	to->l2_len = from->l2_len;
+	memcpy(to->l2_data, from->l2_data, sizeof(to->l2_data));
+	to->xmit = from->xmit;
+}
+
 static unsigned int
 sch_frag_dst_get_mtu(const struct dst_entry *dst)
 {
@@ -98,9 +112,20 @@ static int sch_fragment(struct net *net, struct sk_buff *skb,
 
 	if (skb_protocol(skb, true) == htons(ETH_P_IP)) {
 		struct rtable sch_frag_rt = { 0 };
+		struct sch_frag_data *data;
+		struct sch_frag_data saved;
 		unsigned long orig_dst;
+		bool nested;
 
-		local_lock_nested_bh(&sch_frag_data_storage.bh_lock);
+		data = this_cpu_ptr(&sch_frag_data_storage);
+		nested = READ_ONCE(data->owner) == current;
+		if (!nested) {
+			__local_lock_nested_bh(&data->bh_lock);
+			data = this_cpu_ptr(&sch_frag_data_storage);
+			WRITE_ONCE(data->owner, current);
+		}
+
+		sch_frag_copy_state(&saved, data);
 		sch_frag_prepare_frag(skb, xmit);
 		dst_init(&sch_frag_rt.dst, &sch_frag_dst_ops, NULL,
 			 DST_OBSOLETE_NONE, DST_NOCOUNT);
@@ -111,13 +136,28 @@ static int sch_fragment(struct net *net, struct sk_buff *skb,
 		IPCB(skb)->frag_max_size = mru;
 
 		ret = ip_do_fragment(net, skb->sk, skb, sch_frag_xmit);
-		local_unlock_nested_bh(&sch_frag_data_storage.bh_lock);
+		sch_frag_copy_state(data, &saved);
+		if (!nested) {
+			WRITE_ONCE(data->owner, NULL);
+			__local_unlock_nested_bh(&data->bh_lock);
+		}
 		refdst_drop(orig_dst);
 	} else if (skb_protocol(skb, true) == htons(ETH_P_IPV6)) {
-		unsigned long orig_dst;
 		struct rt6_info sch_frag_rt;
+		struct sch_frag_data *data;
+		struct sch_frag_data saved;
+		unsigned long orig_dst;
+		bool nested;
 
-		local_lock_nested_bh(&sch_frag_data_storage.bh_lock);
+		data = this_cpu_ptr(&sch_frag_data_storage);
+		nested = READ_ONCE(data->owner) == current;
+		if (!nested) {
+			__local_lock_nested_bh(&data->bh_lock);
+			data = this_cpu_ptr(&sch_frag_data_storage);
+			WRITE_ONCE(data->owner, current);
+		}
+
+		sch_frag_copy_state(&saved, data);
 		sch_frag_prepare_frag(skb, xmit);
 		memset(&sch_frag_rt, 0, sizeof(sch_frag_rt));
 		dst_init(&sch_frag_rt.dst, &sch_frag_dst_ops, NULL,
@@ -129,7 +169,11 @@ static int sch_fragment(struct net *net, struct sk_buff *skb,
 		IP6CB(skb)->frag_max_size = mru;
 
 		ret = ip6_fragment(net, skb->sk, skb, sch_frag_xmit);
-		local_unlock_nested_bh(&sch_frag_data_storage.bh_lock);
+		sch_frag_copy_state(data, &saved);
+		if (!nested) {
+			WRITE_ONCE(data->owner, NULL);
+			__local_unlock_nested_bh(&data->bh_lock);
+		}
 		refdst_drop(orig_dst);
 	} else {
 		net_warn_ratelimited("Fail frag %s: eth=%x, MRU=%d, MTU=%d\n",
