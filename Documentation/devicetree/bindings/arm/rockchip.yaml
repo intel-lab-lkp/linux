@@ -866,6 +866,11 @@ properties:
           - const: lckfb,tspi-3m-rk3576
           - const: rockchip,rk3576
 
+      - description: LCKFB Taishan Pi 4M RK3588
+        items:
+          - const: lckfb,tspi-4m-rk3588
+          - const: rockchip,rk3588
+
       - description: LincPlus LincStation E1
         items:
           - const: techvision,tvd8322r
