@@ -99,6 +99,9 @@ void nvmet_execute_get_log_page_resv(struct nvmet_req *req)
 	u64 cur_count;
 	u64 next_count;
 
+	if (!nvmet_check_data_len_lte(req, sizeof(log)))
+		return;
+
 	status = nvmet_zero_sgl(req, 0, req->transfer_len);
 	if (status) {
 		nvmet_req_complete(req, status);
