@@ -3,15 +3,17 @@
 
 """Tests for tx_extra_headroom."""
 
+import errno
 import socket
 import struct
 from pathlib import Path
 
-from lib.py import ksft_run, ksft_exit, ksft_eq, ksft_ge, ksft_gt
+from lib.py import ksft_run, ksft_exit, ksft_eq, ksft_ge, ksft_gt, ksft_raises
 from lib.py import KsftSkipEx, KsftFailEx
 from lib.py import ksft_busy_wait, ksft_variants, KsftNamedVariant
 from lib.py import cmd, defer, ip, bpftool, bpf_prog_map_ids
 from lib.py import NetNS, NetNSEnter
+from lib.py import Netlink, NlError, RtnlFamily
 
 BPF_OBJ = Path(__file__).parent / "tx_extra_headroom.bpf.o"
 XDP_OBJ = Path(__file__).parent / "lib/xdp_dummy.bpf.o"
@@ -38,9 +40,34 @@ def _setup_addrs(peer_ns, dev, peer):
         ip(f"neigh replace {addr} lladdr {peer_mac} dev {dev} nud permanent")
 
 
-def _setup_veth(peer_ns):
+def _add_veth(tx_extra_headroom):
+    """Create veth0 and veth1 with VETH_INFO_TX_EXTRA_HEADROOM through YNL."""
+    # Without names, the peer is created first and becomes veth0.
+    rtnl = RtnlFamily()
+    rtnl.newlink(
+        {
+            "linkinfo": {
+                "kind": "veth",
+                "data": {"tx-extra-headroom": tx_extra_headroom},
+            },
+        },
+        flags=[Netlink.NLM_F_CREATE, Netlink.NLM_F_EXCL],
+    )
+
+
+def _veth_tx_extra_headroom(name):
+    """Return VETH_INFO_TX_EXTRA_HEADROOM of veth device name."""
+    rtnl = RtnlFamily()
+    link = rtnl.getlink({"ifname": name})
+    return link["linkinfo"]["data"]["tx-extra-headroom"]
+
+
+def _setup_veth(peer_ns, tx_extra_headroom=None):
     """Create veth0 in the current netns and its peer veth1 in peer_ns."""
-    ip("link add veth0 type veth peer name veth1")
+    if tx_extra_headroom is None:
+        ip("link add veth0 type veth peer name veth1")
+    else:
+        _add_veth(tx_extra_headroom)
     ip(f"link set veth1 netns {peer_ns}")
     _setup_addrs(peer_ns, "veth0", "veth1")
 
@@ -361,6 +388,78 @@ def test_tag_max() -> None:
     ksft_eq(bss_xdp["headroom"], bss["headroom"])
 
 
+def test_veth_info() -> None:
+    """Check VETH_INFO_TX_EXTRA_HEADROOM on both devices of the pair."""
+    with NetNS() as send_ns, NetNS() as peer_ns, NetNSEnter(str(send_ns)):
+        _setup_veth(peer_ns, 62)
+        map_id = _load_progs()
+        # 62 is rounded up to 4 bytes.
+        ksft_eq(_veth_tx_extra_headroom("veth0"), 64)
+        with NetNSEnter(str(peer_ns)):
+            ksft_eq(_veth_tx_extra_headroom("veth1"), 64)
+            _attach_tcx("veth1", "ingress", "record")
+        _send_udp4()
+        ksft_busy_wait(lambda: _read_bss(map_id)["count"] == 1)
+        bss = _read_bss(map_id)
+
+    ksft_eq(bss["tx_extra_headroom"], 64)
+
+
+@ksft_variants([
+    KsftNamedVariant("sum", "push_tagged", 64 + PUSH_LEN),
+    KsftNamedVariant("limit", "tag_max", TX_EXTRA_HEADROOM_MAX),
+])
+def test_veth_info_tag(prog, tx_extra_headroom) -> None:
+    """Check that a tag adds to VETH_INFO_TX_EXTRA_HEADROOM until detach."""
+    with NetNS() as send_ns, NetNS() as peer_ns, NetNSEnter(str(send_ns)):
+        _setup_veth(peer_ns, 62)
+        map_id = _load_progs()
+        _attach_tcx("veth0", "egress", "record")
+        _attach_tcx("veth0", "egress", prog)
+        _send_udp4()
+        ksft_eq(_read_bss(map_id)["tx_extra_headroom"], tx_extra_headroom)
+        bpftool("net detach tcx_egress dev veth0")
+        _send_udp4()
+        ksft_eq(_read_bss(map_id)["tx_extra_headroom"], 64)
+
+
+@ksft_variants([
+    KsftNamedVariant("default", None, True),
+    KsftNamedVariant("attribute", PUSH_LEN, False),
+])
+def test_veth_info_forward(tx_extra_headroom, reallocated) -> None:
+    """Check that the attribute leaves room for a push on another device."""
+    with NetNS() as send_ns, NetNS() as fwd_ns, NetNSEnter(str(send_ns)):
+        _setup_veth(fwd_ns, tx_extra_headroom)
+        ip("route add 198.51.100.0/24 via 192.0.2.2")
+        map_id = _load_progs()
+        with NetNSEnter(str(fwd_ns)):
+            with open("/proc/sys/net/ipv4/ip_forward", "w",
+                      encoding="utf-8") as f:
+                f.write("1")
+            ip("link add veth2 type veth peer name veth3")
+            ip("addr add 198.51.100.1/24 dev veth2")
+            ip("link set veth2 up")
+            ip("link set veth3 up")
+            ip("neigh add 198.51.100.2 lladdr 02:00:00:00:00:03 dev veth2 "
+               "nud permanent")
+            _attach_tcx("veth2", "egress", "push_untagged")
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.sendto(b"x", ("198.51.100.2", PORT))
+        ksft_busy_wait(lambda: _read_bss(map_id)["pushes"] == 1)
+        bss = _read_bss(map_id)
+
+    ksft_eq(bss["pushes"], 1)
+    ksft_eq(bss["reallocated"], reallocated)
+
+
+def test_veth_info_above_max() -> None:
+    """Check that a value above the maximum is rejected."""
+    with NetNS() as ns, NetNSEnter(str(ns)), ksft_raises(NlError) as cm:
+        _add_veth(TX_EXTRA_HEADROOM_MAX + 1)
+    ksft_eq(cm.exception.error, errno.ERANGE)
+
+
 def main() -> None:
     """Run all test cases."""
     if "/sys/fs/bpf type bpf" not in cmd("mount").stdout:
@@ -375,7 +474,11 @@ def main() -> None:
               test_push_detach,
               test_push_peer_xdp,
               test_push_two_progs,
-              test_tag_max])
+              test_tag_max,
+              test_veth_info,
+              test_veth_info_tag,
+              test_veth_info_forward,
+              test_veth_info_above_max])
     ksft_exit()
 
 
