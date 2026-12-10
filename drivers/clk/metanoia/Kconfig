@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+config CLK_MT2824_PLL
+	tristate "Metanoia MT2824 PLL clock support"
+	depends on COMMON_CLK
+	depends on ARCH_METANOIA || COMPILE_TEST
+	default ARCH_METANOIA
+	help
+	  This driver supports the PLL clock controller on the Metanoia
+	  MT2824 SoC. It provides the platform clocks derived from the
+	  external reference and reports their rates from the hardware
+	  configuration programmed by the boot firmware.
