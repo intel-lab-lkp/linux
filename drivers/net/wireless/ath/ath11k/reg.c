@@ -3,8 +3,6 @@
  * Copyright (c) 2018-2019 The Linux Foundation. All rights reserved.
  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
-#include <linux/rtnetlink.h>
-
 #include "core.h"
 #include "debug.h"
 
@@ -56,19 +54,6 @@ ath11k_reg_notifier(struct wiphy *wiphy, struct regulatory_request *request)
 
 	ath11k_dbg(ar->ab, ATH11K_DBG_REG,
 		   "Regulatory Notification received for %s\n", wiphy_name(wiphy));
-
-	if (request->initiator == NL80211_REGDOM_SET_BY_DRIVER) {
-		ath11k_dbg(ar->ab, ATH11K_DBG_REG,
-			   "driver initiated regd update\n");
-		if (ar->state != ATH11K_STATE_ON)
-			return;
-
-		ret = ath11k_reg_update_chan_list(ar, true);
-		if (ret)
-			ath11k_warn(ar->ab, "failed to update channel list: %d\n", ret);
-
-		return;
-	}
 
 	/* Currently supporting only General User Hints. Cell base user
 	 * hints to be handled later.
@@ -146,7 +131,7 @@ static void ath11k_reg_fill_chan_param(struct channel_param *ch,
 		ch->psc_channel = true;
 }
 
-int ath11k_reg_update_chan_list(struct ath11k *ar, bool wait)
+int ath11k_reg_update_chan_list(struct ath11k *ar)
 {
 	struct ieee80211_supported_band **bands;
 	struct scan_chan_list_params *params;
@@ -157,8 +142,7 @@ int ath11k_reg_update_chan_list(struct ath11k *ar, bool wait)
 	int num_channels = 0;
 	int i, ret = 0;
 
-	if (ar->state == ATH11K_STATE_RESTARTING)
-		return 0;
+	lockdep_assert_wiphy(hw->wiphy);
 
 	bands = hw->wiphy->bands;
 	for (band = 0; band < NUM_NL80211_BANDS; band++) {
@@ -211,20 +195,40 @@ int ath11k_reg_update_chan_list(struct ath11k *ar, bool wait)
 		}
 	}
 
-	if (wait) {
-		spin_lock_bh(&ar->data_lock);
-		list_add_tail(&params->list, &ar->channel_update_queue);
-		spin_unlock_bh(&ar->data_lock);
-
-		queue_work(ar->ab->workqueue, &ar->channel_update_work);
-
-		return 0;
-	}
-
 	ret = ath11k_wmi_send_scan_chan_list_cmd(ar, params);
 	kfree(params);
 
 	return ret;
+}
+
+static void ath11k_reg_wait_scan_done(struct ath11k *ar)
+{
+	int left;
+
+	if (ar->state_11d != ATH11K_11D_IDLE) {
+		left = wait_for_completion_timeout(&ar->completed_11d_scan,
+						   ATH11K_SCAN_TIMEOUT_HZ);
+		if (!left) {
+			ath11k_dbg(ar->ab, ATH11K_DBG_REG,
+				   "failed to receive 11d scan complete: timed out\n");
+			ar->state_11d = ATH11K_11D_IDLE;
+		}
+
+		ath11k_dbg(ar->ab, ATH11K_DBG_REG,
+			   "reg 11d scan wait left time %d\n", left);
+	}
+
+	if ((ar->scan.state == ATH11K_SCAN_STARTING ||
+	     ar->scan.state == ATH11K_SCAN_RUNNING)) {
+		left = wait_for_completion_timeout(&ar->scan.completed,
+						   ATH11K_SCAN_TIMEOUT_HZ);
+		if (!left)
+			ath11k_dbg(ar->ab, ATH11K_DBG_REG,
+				   "failed to receive hw scan complete: timed out\n");
+
+		ath11k_dbg(ar->ab, ATH11K_DBG_REG,
+			   "reg hw scan wait left time %d\n", left);
+	}
 }
 
 static struct ieee80211_regdomain *ath11k_reg_dup_regd(struct ath11k *ar)
@@ -251,26 +255,50 @@ static struct ieee80211_regdomain *ath11k_reg_dup_regd(struct ath11k *ar)
 int ath11k_reg_set_regd(struct ath11k *ar)
 {
 	struct ieee80211_regdomain *regd;
+	struct wiphy *wiphy = ar->hw->wiphy;
 	struct ath11k_base *ab = ar->ab;
 	int ret;
 
 	regd = ath11k_reg_dup_regd(ar);
-	if (!regd) {
-		ret = -ENOMEM;
-		goto err;
+	if (!regd)
+		return -ENOMEM;
+
+	/*
+	 * Firmware cancels a running scan when it gets a new channel list,
+	 * so wait for it to finish before sending the command (see commit
+	 * 1f682dc9fb37).
+	 *
+	 * Besides, the scan state is driven by mac80211 ops, which run with
+	 * the wiphy lock held, so wait outside to reduce risk.
+	 */
+	ath11k_reg_wait_scan_done(ar);
+
+	/*
+	 * Hold the wiphy lock from applying the regd to sending the channel
+	 * list, so cfg80211 can not change the channels in between and the
+	 * radio can not be started or stopped. If the radio is not started,
+	 * ath11k_mac_op_start() can still do the update once the radio is up.
+	 */
+	scoped_guard(wiphy, wiphy) {
+		ret = regulatory_set_wiphy_regd_sync(wiphy, regd);
+		kfree(regd);
+		if (ret)
+			return ret;
+
+		mutex_lock(&ar->conf_mutex);
+		if (ar->state == ATH11K_STATE_ON) {
+			ret = ath11k_reg_update_chan_list(ar);
+			if (ret) {
+				ath11k_warn(ab, "failed to update channel list: %d\n",
+					    ret);
+				mutex_unlock(&ar->conf_mutex);
+				return ret;
+			}
+		}
+		mutex_unlock(&ar->conf_mutex);
 	}
 
-	ret = regulatory_set_wiphy_regd(ar->hw->wiphy, regd);
-
-	kfree(regd);
-
-	if (ret)
-		goto err;
-
 	return 0;
-err:
-	ath11k_warn(ab, "failed to perform regd update : %d\n", ret);
-	return ret;
 }
 
 static enum nl80211_dfs_regions
@@ -772,54 +800,6 @@ ret:
 	return new_regd;
 }
 
-void ath11k_regd_update_chan_list_work(struct work_struct *work)
-{
-	struct ath11k *ar = container_of(work, struct ath11k,
-					 channel_update_work);
-	struct scan_chan_list_params *params;
-	struct list_head local_update_list;
-	int left;
-
-	INIT_LIST_HEAD(&local_update_list);
-
-	spin_lock_bh(&ar->data_lock);
-	list_splice_tail_init(&ar->channel_update_queue, &local_update_list);
-	spin_unlock_bh(&ar->data_lock);
-
-	while ((params = list_first_entry_or_null(&local_update_list,
-						  struct scan_chan_list_params,
-						  list))) {
-		if (ar->state_11d != ATH11K_11D_IDLE) {
-			left = wait_for_completion_timeout(&ar->completed_11d_scan,
-							   ATH11K_SCAN_TIMEOUT_HZ);
-			if (!left) {
-				ath11k_dbg(ar->ab, ATH11K_DBG_REG,
-					   "failed to receive 11d scan complete: timed out\n");
-				ar->state_11d = ATH11K_11D_IDLE;
-			}
-
-			ath11k_dbg(ar->ab, ATH11K_DBG_REG,
-				   "reg 11d scan wait left time %d\n", left);
-		}
-
-		if ((ar->scan.state == ATH11K_SCAN_STARTING ||
-		     ar->scan.state == ATH11K_SCAN_RUNNING)) {
-			left = wait_for_completion_timeout(&ar->scan.completed,
-							   ATH11K_SCAN_TIMEOUT_HZ);
-			if (!left)
-				ath11k_dbg(ar->ab, ATH11K_DBG_REG,
-					   "failed to receive hw scan complete: timed out\n");
-
-			ath11k_dbg(ar->ab, ATH11K_DBG_REG,
-				   "reg hw scan wait left time %d\n", left);
-		}
-
-		ath11k_wmi_send_scan_chan_list_cmd(ar, params);
-		list_del(&params->list);
-		kfree(params);
-	}
-}
-
 static bool ath11k_reg_is_world_alpha(char *alpha)
 {
 	if (alpha[0] == '0' && alpha[1] == '0')
@@ -948,7 +928,7 @@ int ath11k_reg_handle_chan_list(struct ath11k_base *ab,
 		ar = ab->pdevs[pdev_idx].ar;
 		kfree(ab->new_regd[pdev_idx]);
 		ab->new_regd[pdev_idx] = regd;
-		queue_work(ab->workqueue, &ar->regd_update_work);
+		queue_work(system_dfl_long_wq, &ar->regd_update_work);
 	} else {
 		/* This regd would be applied during mac registration and is
 		 * held constant throughout for regd intersection purpose
@@ -984,6 +964,8 @@ void ath11k_regd_update_work(struct work_struct *work)
 
 	ret = ath11k_reg_set_regd(ar);
 	if (ret) {
+		ath11k_warn(ar->ab, "failed to set regd: %d\n", ret);
+
 		/* Firmware has already moved to the new regd. We need
 		 * to maintain channel consistency across FW, Host driver
 		 * and userspace. Hence as a fallback mechanism we can set
@@ -996,7 +978,6 @@ void ath11k_regd_update_work(struct work_struct *work)
 void ath11k_reg_init(struct ath11k *ar)
 {
 	ar->hw->wiphy->regulatory_flags = REGULATORY_WIPHY_SELF_MANAGED;
-	ar->hw->wiphy->flags |= WIPHY_FLAG_NOTIFY_REGDOM_BY_DRIVER;
 	ar->hw->wiphy->reg_notifier = ath11k_reg_notifier;
 }
 
