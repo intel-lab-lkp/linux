@@ -3472,6 +3472,21 @@ config UUID_KUNIT_TEST
 
 	  If unsure, say N.
 
+config WIN_MINMAX_KUNIT_TEST
+	tristate "KUnit test for windowed min/max tracker" if !KUNIT_ALL_TESTS
+	depends on KUNIT
+	default KUNIT_ALL_TESTS
+	help
+	  This option enables the KUnit test suite for the windowed min/max
+	  tracker (lib/win_minmax.c). It tests minmax_reset(), minmax_get(),
+	  minmax_running_max(), and minmax_running_min(), including sub-window
+	  promotion, window expiry, 32-bit timestamp wraparound, and invariants.
+
+	  For more information on KUnit and unit tests in general please refer
+	  to the KUnit documentation in Documentation/dev-tools/kunit/.
+
+	  If unsure, say N.
+
 config INT_POW_KUNIT_TEST
 	tristate "Integer exponentiation (int_pow) test" if !KUNIT_ALL_TESTS
 	depends on KUNIT
