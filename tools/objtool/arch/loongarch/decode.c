@@ -84,7 +84,7 @@ static bool is_loongarch(const struct elf *elf)
 		return -1; \
 	else for (*ops_list = op, ops_list = &op->next; op; op = NULL)
 
-static bool decode_insn_reg0i26_fomat(union loongarch_instruction inst,
+static bool decode_insn_reg0i26_format(union loongarch_instruction inst,
 				      struct instruction *insn)
 {
 	switch (inst.reg0i26_format.opcode) {
@@ -105,7 +105,7 @@ static bool decode_insn_reg0i26_fomat(union loongarch_instruction inst,
 	return true;
 }
 
-static bool decode_insn_reg1i21_fomat(union loongarch_instruction inst,
+static bool decode_insn_reg1i21_format(union loongarch_instruction inst,
 				      struct instruction *insn)
 {
 	switch (inst.reg1i21_format.opcode) {
@@ -123,7 +123,7 @@ static bool decode_insn_reg1i21_fomat(union loongarch_instruction inst,
 	return true;
 }
 
-static bool decode_insn_reg2i12_fomat(union loongarch_instruction inst,
+static bool decode_insn_reg2i12_format(union loongarch_instruction inst,
 				      struct instruction *insn,
 				      struct stack_op **ops_list,
 				      struct stack_op *op)
@@ -191,7 +191,7 @@ static bool decode_insn_reg2i12_fomat(union loongarch_instruction inst,
 	return true;
 }
 
-static bool decode_insn_reg2i14_fomat(union loongarch_instruction inst,
+static bool decode_insn_reg2i14_format(union loongarch_instruction inst,
 				      struct instruction *insn,
 				      struct stack_op **ops_list,
 				      struct stack_op *op)
@@ -235,7 +235,7 @@ static bool decode_insn_reg2i14_fomat(union loongarch_instruction inst,
 	return true;
 }
 
-static bool decode_insn_reg2i16_fomat(union loongarch_instruction inst,
+static bool decode_insn_reg2i16_format(union loongarch_instruction inst,
 				      struct instruction *insn)
 {
 	switch (inst.reg2i16_format.opcode) {
@@ -290,7 +290,7 @@ static bool decode_insn_reg2i16_fomat(union loongarch_instruction inst,
 	return true;
 }
 
-static bool decode_insn_reg3_fomat(union loongarch_instruction inst,
+static bool decode_insn_reg3_format(union loongarch_instruction inst,
 				   struct instruction *insn)
 {
 	switch (inst.reg3_format.opcode) {
@@ -330,17 +330,17 @@ int arch_decode_instruction(struct objtool_file *file, const struct section *sec
 
 	inst = *(union loongarch_instruction *)(sec->data->d_buf + offset);
 
-	if (decode_insn_reg0i26_fomat(inst, insn))
+	if (decode_insn_reg0i26_format(inst, insn))
 		return 0;
-	if (decode_insn_reg1i21_fomat(inst, insn))
+	if (decode_insn_reg1i21_format(inst, insn))
 		return 0;
-	if (decode_insn_reg2i12_fomat(inst, insn, ops_list, op))
+	if (decode_insn_reg2i12_format(inst, insn, ops_list, op))
 		return 0;
-	if (decode_insn_reg2i14_fomat(inst, insn, ops_list, op))
+	if (decode_insn_reg2i14_format(inst, insn, ops_list, op))
 		return 0;
-	if (decode_insn_reg2i16_fomat(inst, insn))
+	if (decode_insn_reg2i16_format(inst, insn))
 		return 0;
-	if (decode_insn_reg3_fomat(inst, insn))
+	if (decode_insn_reg3_format(inst, insn))
 		return 0;
 
 	if (inst.word == 0) {
