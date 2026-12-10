@@ -176,9 +176,9 @@ struct backlight_properties {
 	/**
 	 * @max_brightness: The maximum brightness value.
 	 *
-	 * This value must be set in the backlight_properties passed to
-	 * devm_backlight_device_register() and shall not be modified by the
-	 * driver after registration.
+	 * This value must be non-negative and must be set in the
+	 * backlight_properties passed to devm_backlight_device_register().
+	 * It shall not be modified by the driver after registration.
 	 */
 	int max_brightness;
 

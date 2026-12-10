@@ -371,6 +371,12 @@ struct backlight_device *backlight_device_register(const char *name,
 
 	pr_debug("backlight_device_register: name=%s\n", name);
 
+	if (props && props->max_brightness < 0) {
+		dev_err(parent, "%s: invalid negative max_brightness: %d\n",
+			name, props->max_brightness);
+		return ERR_PTR(-EINVAL);
+	}
+
 	new_bd = kzalloc_obj(struct backlight_device);
 	if (!new_bd)
 		return ERR_PTR(-ENOMEM);
@@ -522,7 +528,8 @@ static int devm_backlight_device_match(struct device *dev, void *res,
  *
  * RETURNS:
  *
- * struct backlight on success, or an ERR_PTR on error
+ * A backlight device on success, or an ERR_PTR on error.
+ * Returns ERR_PTR(-EINVAL) if @props has a negative max_brightness.
  */
 struct backlight_device *devm_backlight_device_register(struct device *dev,
 	const char *name, struct device *parent, void *devdata,
