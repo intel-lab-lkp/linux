@@ -2059,4 +2059,18 @@ extern pte_t *vmem_get_alloc_pte(unsigned long addr, bool alloc);
 #define pmd_pgtable(pmd) \
 	((pgtable_t)__va(pmd_val(pmd) & -sizeof(pte_t)*PTRS_PER_PTE))
 
+#define vmemmap_update_pte vmemmap_update_pte
+static inline void vmemmap_update_pte(unsigned long addr, pte_t *ptep, pte_t pte)
+{
+	ptep_replace_kernel(ptep, pte, addr);
+}
+
+#define vmemmap_update_pmd vmemmap_update_pmd
+static inline void vmemmap_update_pmd(unsigned long addr, pmd_t *pmdp, pte_t *ptep)
+{
+	pmd_t pmd = __pmd(_SEGMENT_ENTRY | __pa(ptep));
+
+	pmdp_replace_kernel(pmdp, pmd, addr);
+}
+
 #endif /* _S390_PAGE_H */
