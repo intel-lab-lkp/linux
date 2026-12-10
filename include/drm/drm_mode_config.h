@@ -563,6 +563,14 @@ struct drm_mode_config {
 	struct delayed_work output_poll_work;
 
 	/**
+	 * @poll_work_lock:
+	 *
+	 * Spinlock protecting @output_poll_work scheduling and @poll_enabled /
+	 * @poll_running state transitions.
+	 */
+	spinlock_t poll_work_lock;
+
+	/**
 	 * @blob_lock:
 	 *
 	 * Mutex for blob property allocation and management, protects
