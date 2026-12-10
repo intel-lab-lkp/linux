@@ -1152,24 +1152,46 @@ static void dwc_adv_i2c_configure_controller(struct dwc_adv_i2c_dev *dev)
 	}
 }
 
+static u32 dwc_adv_i2c_round_bus_speed(u32 speed)
+{
+	static const u32 speeds[] = {
+		I2C_MAX_HIGH_SPEED_MODE_FREQ,
+		I2C_MAX_FAST_MODE_PLUS_FREQ,
+		I2C_MAX_FAST_MODE_FREQ,
+		I2C_MAX_STANDARD_MODE_FREQ,
+	};
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(speeds); i++)
+		if (speeds[i] <= speed)
+			return speeds[i];
+
+	return 0;
+}
+
 static int dwc_adv_i2c_parse_fw(struct dwc_adv_i2c_dev *dev)
 {
+	struct i2c_timings *t = &dev->timings;
 	struct device *device = dev->dev;
+	u32 acpi_limit, acpi_speed;
 
-	i2c_parse_fw_timings(device, &dev->timings, false);
-	if (!dev->timings.bus_freq_hz)
-		dev->timings.bus_freq_hz = I2C_MAX_FAST_MODE_FREQ;
+	i2c_parse_fw_timings(device, t, false);
+	if (dwc_adv_i2c_round_bus_speed(t->bus_freq_hz) != t->bus_freq_hz)
+		return dev_err_probe(device, -EINVAL,
+				     "invalid clock-frequency %u\n", t->bus_freq_hz);
 
-	switch (dev->timings.bus_freq_hz) {
-	case I2C_MAX_STANDARD_MODE_FREQ:
-	case I2C_MAX_FAST_MODE_FREQ:
-	case I2C_MAX_FAST_MODE_PLUS_FREQ:
-	case I2C_MAX_HIGH_SPEED_MODE_FREQ:
-		break;
-	default:
-		return dev_err_probe(device, -EINVAL, "invalid clock-frequency %u\n",
-				     dev->timings.bus_freq_hz);
-	}
+	acpi_limit = i2c_acpi_find_bus_speed(device);
+	acpi_speed = dwc_adv_i2c_round_bus_speed(acpi_limit);
+	if (acpi_limit && !acpi_speed)
+		return dev_err_probe(device, -EINVAL,
+				     "unsupported ACPI bus speed %u\n", acpi_limit);
+
+	if (acpi_speed && t->bus_freq_hz)
+		t->bus_freq_hz = min(t->bus_freq_hz, acpi_speed);
+	else if (acpi_speed || t->bus_freq_hz)
+		t->bus_freq_hz = max(t->bus_freq_hz, acpi_speed);
+	else
+		t->bus_freq_hz = I2C_MAX_FAST_MODE_FREQ;
 
 	return 0;
 }
