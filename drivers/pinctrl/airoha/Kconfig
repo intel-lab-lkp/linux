@@ -34,6 +34,7 @@ config PINCTRL_AIROHA_AN7581
 	tristate "AN7581 pinctrl"
 	depends on ARM64 || COMPILE_TEST
 	depends on PINCTRL_AIROHA
+	select MFD_AIROHA_EN7581
 	help
 	  Say yes here to support pin controller and gpio driver
 	  on Airoha AN7581, AN7566, AN7551 and other compatible SoCs.
