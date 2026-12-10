@@ -1,0 +1,40 @@
+[
+    {
+        "ArchStdEvent": "CPU_CYCLES",
+        "PublicDescription": "Counts CPU clock cycles (not timer cycles). The clock measured by this event is defined as the physical clock driving the CPU logic."
+    },
+    {
+        "PublicDescription": "Counts the number of RXDAT or RXRSP responses received with a CBusy value of 0. Note that if an RXDAT flit and RXRSP flit,\nboth with a CBusy value of 0 arrive at the same time this event increments only once.",
+        "EventCode": "0x198",
+        "EventName": "IMP_L2_CHI_RX_CBUSY_0",
+        "BriefDescription": "Received RXDAT or RXRSP responses, with CBusy 0"
+    },
+    {
+        "PublicDescription": "Counts the number of RXDAT or RXRSP responses received with a CBusy value of 1. Note that if an RXDAT flit and RXRSP flit,\nboth with a CBusy value of 1 arrive at the same time this event increments only once.",
+        "EventCode": "0x199",
+        "EventName": "IMP_L2_CHI_RX_CBUSY_1",
+        "BriefDescription": "Received RXDAT or RXRSP responses, with CBusy 1"
+    },
+    {
+        "PublicDescription": "Counts the number of RXDAT or RXRSP responses received with a CBusy value of 2. Note that if an RXDAT flit and RXRSP flit,\nboth with a CBusy value of 2 arrive at the same time this event increments only once.",
+        "EventCode": "0x19A",
+        "EventName": "IMP_L2_CHI_RX_CBUSY_2",
+        "BriefDescription": "Received RXDAT or RXRSP responses, with CBusy 2"
+    },
+    {
+        "PublicDescription": "Counts the number of RXDAT or RXRSP responses received with a CBusy value of 3. Note that if an RXDAT flit and RXRSP flit,\nboth with a CBusy value of 3 arrive at the same time this event increments only once.",
+        "EventCode": "0x19B",
+        "EventName": "IMP_L2_CHI_RX_CBUSY_3",
+        "BriefDescription": "Received RXDAT or RXRSP responses, with CBusy 3"
+    },
+    {
+        "PublicDescription": "Counts the number of RXDAT or RXRSP responses received with CBusy multi-threaded set. Note that if an RXDAT flit and RXRSP flit,\nboth with a CBusy multi-threaded set arrive at the same time this event increments only once.",
+        "EventCode": "0x19C",
+        "EventName": "IMP_L2_CHI_RX_CBUSY_MT",
+        "BriefDescription": "Received RXDAT or RXRSP responses, with CBusy multi-threaded set"
+    },
+    {
+        "ArchStdEvent": "CNT_CYCLES",
+        "PublicDescription": "Increments at a constant frequency equal to the rate of increment of the System Counter, CNTPCT_EL0."
+    }
+]
