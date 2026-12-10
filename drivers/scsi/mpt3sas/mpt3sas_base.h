@@ -989,7 +989,7 @@ typedef void (*MPT_BUILD_ZERO_LEN_SGE)(struct MPT3SAS_ADAPTER *ioc,
 		void *paddr);
 
 /* SAS3.5 support */
-typedef void (*NVME_BUILD_PRP)(struct MPT3SAS_ADAPTER *ioc, u16 smid,
+typedef int (*NVME_BUILD_PRP)(struct MPT3SAS_ADAPTER *ioc, u16 smid,
 	Mpi26NVMeEncapsulatedRequest_t *nvme_encap_request,
 	dma_addr_t data_out_dma, size_t data_out_sz, dma_addr_t data_in_dma,
 	size_t data_in_sz);
@@ -1519,6 +1519,7 @@ struct MPT3SAS_ADAPTER {
 
 	/* PCIe SGL */
 	struct dma_pool *pcie_sgl_dma_pool;
+	u32		pcie_sgl_sz;
 	/* Host Page Size */
 	u32		page_size;
 

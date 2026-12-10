@@ -2280,7 +2280,7 @@ _base_build_sg(struct MPT3SAS_ADAPTER *ioc, void *psge,
  * is used to determine where the end of the data memory buffer is located, and
  * how many PRP entries are required to describe it.
  */
-static void
+static int
 _base_build_nvme_prp(struct MPT3SAS_ADAPTER *ioc, u16 smid,
 	Mpi26NVMeEncapsulatedRequest_t *nvme_encap_request,
 	dma_addr_t data_out_dma, size_t data_out_sz, dma_addr_t data_in_dma,
@@ -2289,6 +2289,7 @@ _base_build_nvme_prp(struct MPT3SAS_ADAPTER *ioc, u16 smid,
 	int		prp_size = NVME_PRP_SIZE;
 	__le64		*prp_entry, *prp1_entry, *prp2_entry;
 	__le64		*prp_page;
+	u8		*prp_page_end;
 	dma_addr_t	prp_entry_dma, prp_page_dma, dma_addr;
 	u32		offset, entry_len;
 	u32		page_mask_result, page_mask;
@@ -2301,7 +2302,7 @@ _base_build_nvme_prp(struct MPT3SAS_ADAPTER *ioc, u16 smid,
 	 * without constructing any PRP.
 	 */
 	if (!data_in_sz && !data_out_sz)
-		return;
+		return 0;
 	prp1_entry = &nvme_cmd->prp1;
 	prp2_entry = &nvme_cmd->prp2;
 	prp_entry = prp1_entry;
@@ -2310,6 +2311,7 @@ _base_build_nvme_prp(struct MPT3SAS_ADAPTER *ioc, u16 smid,
 	 * contiguous memory.
 	 */
 	prp_page = (__le64 *)mpt3sas_base_get_pcie_sgl(ioc, smid);
+	prp_page_end = (u8 *)prp_page + ioc->pcie_sgl_sz;
 	prp_page_dma = mpt3sas_base_get_pcie_sgl_dma(ioc, smid);
 
 	/*
@@ -2347,6 +2349,8 @@ _base_build_nvme_prp(struct MPT3SAS_ADAPTER *ioc, u16 smid,
 		 */
 		page_mask_result = (prp_entry_dma + prp_size) & page_mask;
 		if (!page_mask_result && length > ioc->page_size) {
+			if ((u8 *)prp_entry + 2 * prp_size > prp_page_end)
+				return -EINVAL;
 			/*
 			 * This is the last entry in a PRP List, so we need to
 			 * put a PRP list pointer here.  What this does is:
@@ -2416,6 +2420,8 @@ _base_build_nvme_prp(struct MPT3SAS_ADAPTER *ioc, u16 smid,
 			 * all remaining PRP entries in a PRP List, one per
 			 * each time through the loop.
 			 */
+			if ((u8 *)prp_entry + prp_size > prp_page_end)
+				return -EINVAL;
 			*prp_entry = cpu_to_le64(dma_addr);
 			prp_entry++;
 			prp_entry_dma += prp_size;
@@ -2433,6 +2439,8 @@ _base_build_nvme_prp(struct MPT3SAS_ADAPTER *ioc, u16 smid,
 		else
 			length -= entry_len;
 	}
+
+	return 0;
 }
 
 /**
@@ -6619,6 +6627,7 @@ _base_allocate_memory_pools(struct MPT3SAS_ADAPTER *ioc)
 			goto out;
 		}
 		sz = nvme_blocks_needed * ioc->page_size;
+		ioc->pcie_sgl_sz = sz;
 		rc = _base_allocate_pcie_sgl_pool(ioc, sz);
 		if (rc == -ENOMEM)
 			return -ENOMEM;
