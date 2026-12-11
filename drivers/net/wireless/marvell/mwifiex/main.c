@@ -583,18 +583,19 @@ static int _mwifiex_fw_dpc(const struct firmware *firmware, void *context)
 
 	maybe_quirk_fw_disable_ds(adapter);
 
+	if (mwifiex_init_channel_scan_gap(adapter)) {
+		mwifiex_dbg(adapter, ERROR,
+			    "could not init channel stats table\n");
+		goto err_init_fw;
+	}
+
 	if (!adapter->wiphy) {
 		if (mwifiex_register_cfg80211(adapter)) {
 			mwifiex_dbg(adapter, ERROR,
 				    "cannot register with cfg80211\n");
+			kfree(adapter->chan_stats);
 			goto err_init_fw;
 		}
-	}
-
-	if (mwifiex_init_channel_scan_gap(adapter)) {
-		mwifiex_dbg(adapter, ERROR,
-			    "could not init channel stats table\n");
-		goto err_init_chan_scan;
 	}
 
 	if (driver_mode) {
@@ -648,7 +649,6 @@ static int _mwifiex_fw_dpc(const struct firmware *firmware, void *context)
 
 err_add_intf:
 	kfree(adapter->chan_stats);
-err_init_chan_scan:
 	wiphy_unregister(adapter->wiphy);
 	wiphy_free(adapter->wiphy);
 err_init_fw:
