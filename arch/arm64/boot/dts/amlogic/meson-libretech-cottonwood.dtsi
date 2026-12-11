@@ -369,9 +369,18 @@
 	#address-cells = <1>;
 	#size-cells = <0>;
 
-	hub: hub@1 {
-		compatible = "usb5e3,626";
+	hub_2_0: hub@1 {
+		compatible = "usb5e3,610";
 		reg = <1>;
+		peer-hub = <&hub_3_0>;
+		reset-gpios = <&gpio GPIOC_7 (GPIO_ACTIVE_LOW | GPIO_OPEN_DRAIN)>;
+		vdd-supply = <&vcc_5v>;
+	};
+
+	hub_3_0: hub@3 {
+		compatible = "usb5e3,626";
+		reg = <3>;
+		peer-hub = <&hub_2_0>;
 		reset-gpios = <&gpio GPIOC_7 (GPIO_ACTIVE_LOW | GPIO_OPEN_DRAIN)>;
 		vdd-supply = <&vcc_5v>;
 	};
