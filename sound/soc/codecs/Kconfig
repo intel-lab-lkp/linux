@@ -679,7 +679,6 @@ config SND_SOC_AW88461
 	depends on I2C
 	select REGMAP_I2C
 	select GPIOLIB
-	select FW_LOADER
 	select SND_SOC_AW88395_LIB
 	help
 	  Enable playback through the Awinic AW88461 amplifier, using the
