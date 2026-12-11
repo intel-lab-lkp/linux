@@ -235,6 +235,9 @@ struct ksz_device {
 	bool synclko_disable;
 	bool wakeup_source;
 	bool pme_active_high;
+	bool iba_off;
+	bool no_reset;
+	bool suspending;
 	/* Optional sleepable transport setup before switch configuration. */
 	int (*prepare_setup)(struct ksz_device *dev);
 	/* Optional softirq handler that consumes recognised management skbs. */

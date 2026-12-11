@@ -2,7 +2,7 @@
 /*
  * Microchip switch driver main logic
  *
- * Copyright (C) 2017-2025 Microchip Technology Inc.
+ * Copyright (C) 2017-2026 Microchip Technology Inc.
  */
 
 #include <linux/delay.h>
@@ -2518,10 +2518,15 @@ void ksz_irq_bus_sync_unlock(struct irq_data *d)
 	struct ksz_device *dev = kirq->dev;
 	int ret;
 
+	/* If IBA is used and is off then access cannot be done. */
+	if (dev->iba_off)
+		goto done;
+
 	ret = ksz_write8(dev, kirq->reg_mask, kirq->masked);
 	if (ret)
 		dev_err(dev->dev, "failed to change IRQ mask\n");
 
+done:
 	mutex_unlock(&dev->lock_irq);
 }
 
@@ -2758,6 +2763,13 @@ void ksz_phylink_mac_link_down(struct phylink_config *config,
 	struct dsa_port *dp = dsa_phylink_to_port(config);
 	struct ksz_device *dev = dp->ds->priv;
 
+	/* This is called during system suspend where mib_read_interval is not
+	 * empty.  Even though the subsequent call will cancel the task, it is
+	 * better not to start it here.
+	 */
+	if (dev->suspending)
+		return;
+
 	/* Read all MIB counters when the link is going down. */
 	dev->ports[dp->index].read = true;
 	/* timer started */
@@ -2828,6 +2840,10 @@ void ksz_port_stp_state_set(struct dsa_switch *ds, int port, u8 state)
 	struct ksz_port *p;
 	const u16 *regs;
 	u8 data;
+
+	/* If IBA is used and is off then access cannot be done. */
+	if (dev->iba_off)
+		return;
 
 	regs = dev->info->regs;
 
@@ -2980,6 +2996,10 @@ bool ksz_phylink_need_config(struct phylink_config *config,
 
 	/* No need to configure XMII control register when using SGMII. */
 	if (ksz_is_sgmii_port(dev, port))
+		return false;
+
+	/* No need to change for IBA. */
+	if ((dev->no_reset && port == dev->cpu_port) || dev->iba_off)
 		return false;
 
 	if (phylink_autoneg_inband(mode)) {
@@ -3759,7 +3779,24 @@ int ksz_resume(struct dsa_switch *ds)
 {
 	struct ksz_device *dev = ds->priv;
 
-	if (dev->mib_read_interval)
+	/* IBA needs to wait for link up and tx queue ready to be able to
+	 * send.  Note the suspending indication is false in normal suspend
+	 * but is true when called by IBA driver as waiting is already done to
+	 * get the variable iba_off to turn off.
+	 */
+	if (dev->management_rcv && !dev->iba_off && !dev->suspending) {
+		struct dsa_port *dp = dsa_to_port(ds, dev->cpu_port);
+		int timeout = 200;
+
+		/* For USB MAC driver like LAN78XX using old PHY model there
+		 * is no wait to get transmit queue ready, but for new driver
+		 * using phylink model the wait can be up to 200 ms.
+		 */
+		while ((!netif_carrier_ok(dp->conduit) ||
+			qdisc_tx_is_noop(dp->conduit)) && timeout--)
+			usleep_range(1000, 1100);
+	}
+	if (dev->mib_read_interval && !dev->iba_off)
 		schedule_delayed_work(&dev->mib_read, dev->mib_read_interval);
 	return 0;
 }
@@ -4186,6 +4223,7 @@ int ksz_switch_suspend(struct device *dev)
 {
 	struct ksz_device *priv = dev_get_drvdata(dev);
 
+	priv->suspending = true;
 	return dsa_switch_suspend(priv->ds);
 }
 EXPORT_SYMBOL(ksz_switch_suspend);
@@ -4194,6 +4232,7 @@ int ksz_switch_resume(struct device *dev)
 {
 	struct ksz_device *priv = dev_get_drvdata(dev);
 
+	priv->suspending = false;
 	return dsa_switch_resume(priv->ds);
 }
 EXPORT_SYMBOL(ksz_switch_resume);

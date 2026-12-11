@@ -200,6 +200,10 @@ static int ksz9477_pcs_read(struct mii_bus *bus, int phy, int mmd, int reg)
 	int port = ksz_get_sgmii_port(dev);
 	u16 val;
 
+	/* If IBA is used and is off then access cannot be done. */
+	if (dev->iba_off)
+		return 0;
+
 	port_sgmii_r(dev, port, mmd, reg, &val);
 
 	/* Simulate a value to activate special code in the XPCS driver if
@@ -265,6 +269,10 @@ static int ksz9477_pcs_write(struct mii_bus *bus, int phy, int mmd, int reg,
 {
 	struct ksz_device *dev = bus->priv;
 	int port = ksz_get_sgmii_port(dev);
+
+	/* If IBA is used and is off then access cannot be done. */
+	if (dev->iba_off)
+		return 0;
 
 	if (mmd == MDIO_MMD_VEND2) {
 		struct ksz_port *p = &dev->ports[port];
@@ -357,11 +365,14 @@ static int ksz9477_reset_switch(struct ksz_device *dev)
 	u32 data32;
 
 	/* reset switch */
-	ksz_cfg(dev, REG_SW_OPERATION, SW_RESET, true);
+	if (!dev->no_reset) {
+		ksz_cfg(dev, REG_SW_OPERATION, SW_RESET, true);
 
-	/* turn off SPI DO Edge select */
-	regmap_update_bits(ksz_regmap_8(dev), REG_SW_GLOBAL_SERIAL_CTRL_0,
-			   SPI_AUTO_EDGE_DETECTION, 0);
+		/* turn off SPI DO Edge select */
+		regmap_update_bits(ksz_regmap_8(dev),
+				   REG_SW_GLOBAL_SERIAL_CTRL_0,
+				   SPI_AUTO_EDGE_DETECTION, 0);
+	}
 
 	/* default configuration */
 	ksz_write8(dev, REG_SW_LUE_CTRL_1,
@@ -588,6 +599,11 @@ static int ksz9477_r_phy(struct ksz_device *dev, u16 addr, u16 reg, u16 *data)
 			break;
 		}
 	} else {
+		/* If IBA is used and is off then access cannot be done. */
+		if (dev->iba_off) {
+			*data = 0;
+			return 0;
+		}
 		ret = ksz_pread16(dev, addr, 0x100 + (reg << 1), &val);
 		if (ret)
 			return ret;
@@ -619,6 +635,10 @@ static int ksz9477_w_phy(struct ksz_device *dev, u16 addr, u16 reg, u16 val)
 
 	/* No real PHY after this. */
 	if (!dev->info->internal_phy[addr])
+		return 0;
+
+	/* If IBA is used and is off then access cannot be done. */
+	if (dev->iba_off)
 		return 0;
 
 	if (reg < 0x10)
@@ -660,6 +680,10 @@ void ksz9477_flush_dyn_mac_table(struct dsa_switch *ds, int port)
 	struct ksz_device *dev = ds->priv;
 	const u16 *regs = dev->info->regs;
 	u8 data;
+
+	/* If IBA is used and is off then access cannot be done. */
+	if (dev->iba_off)
+		return;
 
 	regmap_update_bits(ksz_regmap_8(dev), REG_SW_LUE_CTRL_2,
 			   SW_FLUSH_OPTION_M << SW_FLUSH_OPTION_S,
@@ -858,6 +882,10 @@ int ksz9477_fdb_del(struct dsa_switch *ds, int port,
 
 	/* never written, see ksz9477_link_local_entry_ret() */
 	if (ksz9477_link_local_is_trapped(dev, addr))
+		return 0;
+
+	/* If IBA is used and is off then access cannot be done. */
+	if (dev->iba_off)
 		return 0;
 
 	mutex_lock(&dev->alu_mutex);
@@ -1094,6 +1122,10 @@ int ksz9477_mdb_del(struct dsa_switch *ds, int port,
 
 	/* never written, see ksz9477_link_local_entry_ret() */
 	if (ksz9477_link_local_is_trapped(dev, mdb->addr))
+		return 0;
+
+	/* If IBA is used and is off then access cannot be done. */
+	if (dev->iba_off)
 		return 0;
 
 	shifts = dev->info->shifts;
@@ -2214,6 +2246,10 @@ static void ksz9477_port_teardown(struct dsa_switch *ds, int port)
 {
 	struct ksz_device *dev = ds->priv;
 
+	/* If IBA is used and is off then access cannot be done. */
+	if (dev->iba_off)
+		return;
+
 	if (dsa_is_user_port(ds, port))
 		ksz9477_port_acl_free(dev, port);
 }
@@ -2237,6 +2273,10 @@ void ksz9477_phylink_mac_link_up(struct phylink_config *config,
 		return;
 
 	p->speed = speed;
+
+	/* No need to change for IBA. */
+	if ((dev->no_reset && port == dev->cpu_port) || dev->iba_off)
+		return;
 
 	ksz9477_port_set_xmii_speed(dev, port, speed);
 
