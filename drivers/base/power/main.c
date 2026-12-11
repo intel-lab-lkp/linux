@@ -1944,6 +1944,10 @@ static void dpm_clear_superiors_direct_complete(struct device *dev)
 	idx = device_links_read_lock();
 
 	dev_for_each_link_to_supplier(link, dev) {
+		if (READ_ONCE(link->status) == DL_STATE_DORMANT ||
+		    device_link_flag_is_sync_state_only(link->flags))
+			continue;
+
 		spin_lock_irq(&link->supplier->power.lock);
 		link->supplier->power.direct_complete = false;
 		spin_unlock_irq(&link->supplier->power.lock);
