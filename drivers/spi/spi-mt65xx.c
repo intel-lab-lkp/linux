@@ -5,11 +5,14 @@
  */
 
 #include <linux/clk.h>
+#include <linux/cpu.h>
+#include <linux/cpumask.h>
 #include <linux/device.h>
 #include <linux/err.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/ioport.h>
+#include <linux/irq.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/gpio/consumer.h>
@@ -112,6 +115,8 @@
 #define DMA_ADDR_EXT_BITS		(36)
 #define DMA_ADDR_DEF_BITS		(32)
 
+#define MTK_SPI_CPU_LATENCY_US		500
+
 /**
  * struct mtk_spi_compatible - device data structure
  * @need_pad_sel:	Enable pad (pins) selection in SPI controller
@@ -148,7 +153,9 @@ struct mtk_spi_compatible {
  * @tx_sgl_len:		Size of TX DMA transfer
  * @rx_sgl_len:		Size of RX DMA transfer
  * @dev_comp:		Device data structure
- * @qos_request:	QoS request
+ * @irq:		SPI controller IRQ number
+ * @cpu_qos_req:	Resume latency requests, one per possible CPU
+ * @qos_cpumask:	CPUs with an active resume latency constraint
  * @spi_clk_hz:		Current SPI clock in Hz
  * @spimem_done:	SPI-MEM operation completion
  * @use_spimem:		Enables SPI-MEM
@@ -168,7 +175,9 @@ struct mtk_spi {
 	struct scatterlist *tx_sgl, *rx_sgl;
 	u32 tx_sgl_len, rx_sgl_len;
 	const struct mtk_spi_compatible *dev_comp;
-	struct pm_qos_request qos_request;
+	int irq;
+	struct dev_pm_qos_request *cpu_qos_req;
+	cpumask_var_t qos_cpumask;
 	u32 spi_clk_hz;
 	struct completion spimem_done;
 	bool use_spimem;
@@ -362,6 +371,93 @@ static int mtk_spi_set_hw_cs_timing(struct spi_device *spi)
 	return 0;
 }
 
+/*
+ * Constrain only the SPI IRQ target CPU(s) via per-CPU dev_pm_qos; global
+ * cpu_latency_qos wakes all idle CPUs on every update.
+ */
+static void mtk_spi_update_cpu_latency(struct mtk_spi *mdata, s32 latency_us)
+{
+	int cpu;
+
+	for_each_cpu(cpu, mdata->qos_cpumask) {
+		struct dev_pm_qos_request *req = &mdata->cpu_qos_req[cpu];
+
+		if (dev_pm_qos_request_active(req))
+			dev_pm_qos_update_request(req, latency_us);
+	}
+}
+
+static void mtk_spi_set_cpu_latency(struct mtk_spi *mdata)
+{
+	const struct cpumask *mask;
+
+	mask = irq_get_effective_affinity_mask(mdata->irq);
+	if (!mask || cpumask_empty(mask))
+		mask = irq_get_affinity_mask(mdata->irq);
+	if (!mask || cpumask_empty(mask))
+		mask = cpu_possible_mask;
+
+	/*
+	 * Snapshot the target CPUs so clearing releases the same set even if
+	 * IRQ affinity changes mid-transfer.
+	 */
+	cpumask_and(mdata->qos_cpumask, mask, cpu_possible_mask);
+	mtk_spi_update_cpu_latency(mdata, MTK_SPI_CPU_LATENCY_US);
+}
+
+static void mtk_spi_clear_cpu_latency(struct mtk_spi *mdata)
+{
+	mtk_spi_update_cpu_latency(mdata, PM_QOS_RESUME_LATENCY_NO_CONSTRAINT);
+	cpumask_clear(mdata->qos_cpumask);
+}
+
+static void mtk_spi_remove_cpu_latency(void *data)
+{
+	struct mtk_spi *mdata = data;
+	int cpu;
+
+	for_each_possible_cpu(cpu) {
+		struct dev_pm_qos_request *req = &mdata->cpu_qos_req[cpu];
+
+		if (dev_pm_qos_request_active(req))
+			dev_pm_qos_remove_request(req);
+	}
+
+	free_cpumask_var(mdata->qos_cpumask);
+}
+
+static int mtk_spi_add_cpu_latency(struct device *dev, struct mtk_spi *mdata)
+{
+	int cpu, ret;
+
+	mdata->cpu_qos_req = devm_kzalloc_objs(dev, *mdata->cpu_qos_req,
+					       nr_cpu_ids);
+	if (!mdata->cpu_qos_req)
+		return -ENOMEM;
+
+	if (!zalloc_cpumask_var(&mdata->qos_cpumask, GFP_KERNEL))
+		return -ENOMEM;
+
+	ret = devm_add_action_or_reset(dev, mtk_spi_remove_cpu_latency, mdata);
+	if (ret)
+		return ret;
+
+	for_each_possible_cpu(cpu) {
+		struct device *cpu_dev = get_cpu_device(cpu);
+
+		if (!cpu_dev)
+			continue;
+
+		ret = dev_pm_qos_add_request(cpu_dev, &mdata->cpu_qos_req[cpu],
+					     DEV_PM_QOS_RESUME_LATENCY,
+					     PM_QOS_RESUME_LATENCY_NO_CONSTRAINT);
+		if (ret < 0)
+			return ret;
+	}
+
+	return 0;
+}
+
 static int mtk_spi_hw_init(struct spi_controller *host,
 			   struct spi_device *spi)
 {
@@ -370,7 +466,6 @@ static int mtk_spi_hw_init(struct spi_controller *host,
 	struct mtk_chip_config *chip_config = spi->controller_data;
 	struct mtk_spi *mdata = spi_controller_get_devdata(host);
 
-	cpu_latency_qos_update_request(&mdata->qos_request, 500);
 	cpha = spi->mode & SPI_CPHA ? 1 : 0;
 	cpol = spi->mode & SPI_CPOL ? 1 : 0;
 
@@ -465,6 +560,7 @@ static int mtk_spi_hw_init(struct spi_controller *host,
 
 	/* set hw cs timing */
 	mtk_spi_set_hw_cs_timing(spi);
+	mtk_spi_set_cpu_latency(mdata);
 	return 0;
 }
 
@@ -479,7 +575,7 @@ static int mtk_spi_unprepare_message(struct spi_controller *host,
 {
 	struct mtk_spi *mdata = spi_controller_get_devdata(host);
 
-	cpu_latency_qos_update_request(&mdata->qos_request, PM_QOS_DEFAULT_VALUE);
+	mtk_spi_clear_cpu_latency(mdata);
 	return 0;
 }
 
@@ -1066,8 +1162,8 @@ static int mtk_spi_mem_exec_op(struct spi_mem *mem,
 
 	tx_tmp_buf = kzalloc(tx_size, GFP_KERNEL | GFP_DMA);
 	if (!tx_tmp_buf) {
-		mdata->use_spimem = false;
-		return -ENOMEM;
+		ret = -ENOMEM;
+		goto err_exit;
 	}
 
 	tx_tmp_buf[0] = op->cmd.opcode;
@@ -1157,6 +1253,7 @@ unmap_tx_dma:
 			 tx_size, DMA_TO_DEVICE);
 err_exit:
 	kfree(tx_tmp_buf);
+	mtk_spi_clear_cpu_latency(mdata);
 	mdata->use_spimem = false;
 
 	return ret;
@@ -1244,6 +1341,7 @@ static int mtk_spi_probe(struct platform_device *pdev)
 	irq = platform_get_irq(pdev, 0);
 	if (irq < 0)
 		return irq;
+	mdata->irq = irq;
 
 	if (!dev->dma_mask)
 		dev->dma_mask = &dev->coherent_dma_mask;
@@ -1320,13 +1418,16 @@ static int mtk_spi_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to register irq\n");
 
-	cpu_latency_qos_add_request(&mdata->qos_request, PM_QOS_DEFAULT_VALUE);
+	ret = mtk_spi_add_cpu_latency(dev, mdata);
+	if (ret)
+		return dev_err_probe(dev, ret,
+				     "failed to add CPU latency requests\n");
+
 	pm_runtime_enable(dev);
 
 	ret = spi_register_controller(host);
 	if (ret) {
 		pm_runtime_disable(dev);
-		cpu_latency_qos_remove_request(&mdata->qos_request);
 		return dev_err_probe(dev, ret, "failed to register host\n");
 	}
 
@@ -1341,7 +1442,6 @@ static void mtk_spi_remove(struct platform_device *pdev)
 
 	spi_unregister_controller(host);
 
-	cpu_latency_qos_remove_request(&mdata->qos_request);
 	if (mdata->use_spimem && !completion_done(&mdata->spimem_done))
 		complete(&mdata->spimem_done);
 
