@@ -7,6 +7,7 @@
  * Authors: Joao Pinto <jpinto@synopsys.com>
  */
 
+#include <linux/iopoll.h>
 #include <linux/module.h>
 
 #include <ufs/ufshcd.h>
@@ -14,6 +15,9 @@
 
 #include "ufshcd-dwc.h"
 #include "ufshci-dwc.h"
+
+#define DWC_PHY_RX_ACK_POLL_US		10
+#define DWC_PHY_RX_ACK_TIMEOUT_US	USEC_PER_SEC
 
 int ufshcd_dwc_dme_set_attrs(struct ufs_hba *hba,
 				const struct ufshcd_dme_attr_val *v, int n)
@@ -214,6 +218,111 @@ int ufshcd_dwc_phy_reg_read(struct ufs_hba *hba, u32 addr, u32 *val)
 	return 0;
 }
 EXPORT_SYMBOL(ufshcd_dwc_phy_reg_read);
+
+/**
+ * ufshcd_dwc_phy_rx_ack() - Read the rx_ack level of an M-PHY RX lane
+ * @hba: private structure pointer
+ * @lane: RX lane index
+ *
+ * Return: the rx_ack level (0 or 1) on success, a negative errno on failure.
+ */
+static int ufshcd_dwc_phy_rx_ack(struct ufs_hba *hba, u32 lane)
+{
+	u32 reg;
+	int ret;
+
+	ret = ufshcd_dwc_phy_reg_read(hba, RX_PCS_OUT(lane), &reg);
+	if (ret)
+		/* A positive value is a UIC result code, not an errno. */
+		return ret > 0 ? -EIO : ret;
+
+	return reg & MPHY_RX_ACK_MASK;
+}
+
+/**
+ * ufshcd_dwc_phy_rx_req() - Drive rx_req on the active lanes and wait for rx_ack
+ * @hba: private structure pointer
+ * @lanes: number of M-PHY lanes to handle
+ * @rx_req: rx_req level to drive, 1 to assert and 0 to deassert
+ *
+ * Return: 0 on success, non-zero value on failure.
+ */
+static int ufshcd_dwc_phy_rx_req(struct ufs_hba *hba, u32 lanes, u32 rx_req)
+{
+	u32 reg, lane;
+	int ret, ack;
+
+	for (lane = 0; lane < lanes; lane++) {
+		ret = ufshcd_dwc_phy_reg_read(hba, RX_OVRD_IN_1(lane), &reg);
+		if (ret)
+			return ret;
+
+		reg |= MPHY_RX_OVRD_EN;
+		if (rx_req)
+			reg |= MPHY_RX_OVRD_VAL;
+		else
+			reg &= ~MPHY_RX_OVRD_VAL;
+
+		ret = ufshcd_dwc_phy_reg_write(hba, RX_OVRD_IN_1(lane), reg);
+		if (ret)
+			return ret;
+
+		ret = read_poll_timeout(ufshcd_dwc_phy_rx_ack, ack,
+					ack < 0 || ack == rx_req,
+					DWC_PHY_RX_ACK_POLL_US,
+					DWC_PHY_RX_ACK_TIMEOUT_US, false,
+					hba, lane);
+		if (ack < 0)
+			return ack;
+
+		if (ret) {
+			dev_err(hba->dev, "lane %u: rx_ack did not reach %u\n",
+				lane, rx_req);
+			return ret;
+		}
+	}
+
+	return 0;
+}
+
+/**
+ * ufshcd_dwc_phy_rx_ratesel() - Run the M-PHY RX rate-select handshake
+ * @hba: private structure pointer
+ * @lanes: number of M-PHY lanes to handle
+ *
+ * Assert rx_req and wait for rx_ack, deassert rx_req and wait for rx_ack
+ * to drop, then release the rx_req override on every lane.
+ *
+ * Return: 0 on success, non-zero value on failure.
+ */
+int ufshcd_dwc_phy_rx_ratesel(struct ufs_hba *hba, u32 lanes)
+{
+	u32 lane, reg;
+	int ret;
+
+	ret = ufshcd_dwc_phy_rx_req(hba, lanes, 1);
+	if (ret)
+		return ret;
+
+	ret = ufshcd_dwc_phy_rx_req(hba, lanes, 0);
+	if (ret)
+		return ret;
+
+	/* Remove rx_req override */
+	for (lane = 0; lane < lanes; lane++) {
+		ret = ufshcd_dwc_phy_reg_read(hba, RX_OVRD_IN_1(lane), &reg);
+		if (ret)
+			return ret;
+
+		reg &= ~MPHY_RX_OVRD_EN;
+		ret = ufshcd_dwc_phy_reg_write(hba, RX_OVRD_IN_1(lane), reg);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
+}
+EXPORT_SYMBOL(ufshcd_dwc_phy_rx_ratesel);
 
 MODULE_AUTHOR("Joao Pinto <Joao.Pinto@synopsys.com>");
 MODULE_DESCRIPTION("UFS Host driver for Synopsys Designware Core");
