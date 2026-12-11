@@ -550,24 +550,45 @@ static int ioctl_get_info(struct client *client, union ioctl_arg *arg)
 	return 0;
 }
 
-static int add_client_resource(struct client *client, struct client_resource *resource,
-			       client_resource_release_fn_t release)
+static int add_client_resource_locked(struct client *client,
+				      struct client_resource *resource,
+				      client_resource_release_fn_t release)
 {
-	scoped_guard(mutex, &client->mutex) {
-		u32 index;
-		int ret;
+	u32 index;
+	int ret;
 
-		if (client->in_shutdown)
-			return  -ECANCELED;
+	lockdep_assert_held(&client->mutex);
 
-		ret = xa_alloc(&client->resource_xa, &index, resource, xa_limit_32b, GFP_KERNEL);
-		if (ret < 0)
-			return ret;
+	if (client->in_shutdown)
+		return -ECANCELED;
 
-		resource->handle = index;
-		resource->release = release;
-		client_get(client);
-	}
+	ret = xa_alloc(&client->resource_xa, &index, resource, xa_limit_32b,
+		       GFP_KERNEL);
+	if (ret < 0)
+		return ret;
+
+	resource->handle = index;
+	resource->release = release;
+	client_get(client);
+
+	return 0;
+}
+
+static int add_client_resource(struct client *client,
+			       struct client_resource *resource,
+			       client_resource_release_fn_t release,
+			       u32 *handle)
+{
+	int ret;
+
+	guard(mutex)(&client->mutex);
+
+	ret = add_client_resource_locked(client, resource, release);
+	if (ret)
+		return ret;
+
+	if (handle)
+		*handle = resource->handle;
 
 	return 0;
 }
@@ -707,7 +728,7 @@ static int init_request(struct client *client,
 	if (request->data && copy_from_user(payload, u64_to_uptr(request->data), request->length))
 		return -EFAULT;
 
-	int ret = add_client_resource(client, &e->r.resource, release_transaction);
+	int ret = add_client_resource(client, &e->r.resource, release_transaction, NULL);
 	if (ret < 0)
 		return ret;
 
@@ -787,8 +808,12 @@ static void handle_request(struct fw_card *card, struct fw_request *request,
 	r->data    = payload;
 	r->length  = length;
 
-	ret = add_client_resource(handler->client, &r->resource, release_request);
-	if (ret < 0)
+	u32 tstamp = fw_request_get_timestamp(request);
+	u32 handle;
+
+	ret = add_client_resource(handler->client, &r->resource, release_request,
+				  &handle);
+	if (ret)
 		goto failed;
 
 	if (handler->client->version < FW_CDEV_VERSION_EVENT_REQUEST2) {
@@ -801,7 +826,7 @@ static void handle_request(struct fw_card *card, struct fw_request *request,
 		req->tcode	= tcode;
 		req->offset	= offset;
 		req->length	= length;
-		req->handle	= r->resource.handle;
+		req->handle	= handle;
 		req->closure	= handler->closure;
 		event_size0	= sizeof(*req);
 	} else if (handler->client->version < FW_CDEV_VERSION_EVENT_ASYNC_TSTAMP) {
@@ -815,7 +840,7 @@ static void handle_request(struct fw_card *card, struct fw_request *request,
 		req->card	= card->index;
 		req->generation	= generation;
 		req->length	= length;
-		req->handle	= r->resource.handle;
+		req->handle	= handle;
 		req->closure	= handler->closure;
 		event_size0	= sizeof(*req);
 	} else {
@@ -829,14 +854,14 @@ static void handle_request(struct fw_card *card, struct fw_request *request,
 		req->card	= card->index;
 		req->generation	= generation;
 		req->length	= length;
-		req->handle	= r->resource.handle;
+		req->handle	= handle;
 		req->closure	= handler->closure;
-		req->tstamp	= fw_request_get_timestamp(request);
+		req->tstamp	= tstamp;
 		event_size0	= sizeof(*req);
 	}
 
 	queue_event(handler->client, &e->event,
-		    &e->req, event_size0, r->data, length);
+		    &e->req, event_size0, payload, length);
 	return;
 
  failed:
@@ -890,12 +915,12 @@ static int ioctl_allocate(struct client *client, union ioctl_arg *arg)
 	}
 	a->offset = r->handler.offset;
 
-	ret = add_client_resource(client, &r->resource, release_address_handler);
+	ret = add_client_resource(client, &r->resource, release_address_handler,
+				  &a->handle);
 	if (ret < 0) {
 		release_address_handler(client, &r->resource);
 		return ret;
 	}
-	a->handle = r->resource.handle;
 
 	return 0;
 }
@@ -986,12 +1011,13 @@ static int ioctl_add_descriptor(struct client *client, union ioctl_arg *arg)
 	if (ret < 0)
 		return ret;
 
-	ret = add_client_resource(client, &r->resource, release_descriptor);
+	ret = add_client_resource(client, &r->resource, release_descriptor,
+				  &a->handle);
 	if (ret < 0) {
 		fw_core_remove_descriptor(&r->descriptor);
 		return ret;
 	}
-	a->handle = no_free_ptr(r)->resource.handle;
+	retain_and_null_ptr(r);
 
 	return 0;
 }
@@ -1464,7 +1490,7 @@ static int ioctl_allocate_iso_resource(struct client *client, union ioctl_arg *a
 	e2->iso_resource.closure = request->closure;
 	e2->iso_resource.type = FW_CDEV_EVENT_ISO_RESOURCE_DEALLOCATED;
 
-	err = add_client_resource(client, &r->resource, release_iso_resource_auto);
+	err = add_client_resource(client, &r->resource, release_iso_resource_auto, NULL);
 	if (err < 0)
 		return err;
 	request->handle = r->resource.handle;
