@@ -1018,6 +1018,7 @@ free_coherent:
 	dma_free_coherent(vdev->dev.parent, total_buf_space,
 			  bufs_va, vrp->bufs_dma);
 vqs_del:
+	virtio_reset_device(vdev);
 	vdev->config->del_vqs(vrp->vdev);
 free_vrp:
 	kfree(vrp);
