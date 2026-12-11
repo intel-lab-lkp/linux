@@ -451,6 +451,9 @@ static efi_status_t gsmi_set_variable(efi_char16_t *name,
 	if (name_len >= GSMI_BUF_SIZE / 2)
 		return EFI_BAD_BUFFER_SIZE;
 
+	if (data_size > gsmi_dev.data_buf->length)
+		return EFI_BAD_BUFFER_SIZE;
+
 	spin_lock_irqsave(&gsmi_dev.lock, flags);
 
 	/* guid */
