@@ -182,6 +182,15 @@ static void set_slot_size(struct zram *zram, unsigned long index, size_t size)
 	zram->table[index].attr.flags = (flags << ZRAM_FLAG_SHIFT) | size;
 }
 
+/* Clear the size, every flag and ac_time; only the lock bit is kept. */
+static void clear_slot_attr(struct zram *zram, unsigned long index)
+{
+	zram->table[index].__lock &= BIT(ZRAM_ENTRY_LOCK_BIT);
+#if defined(CONFIG_ZRAM_TRACK_ENTRY_ACTIME) && BITS_PER_LONG == 32
+	zram->table[index].attr.ac_time = 0;
+#endif
+}
+
 static inline bool slot_allocated(struct zram *zram, unsigned long index)
 {
 	return get_slot_size(zram, index) ||
@@ -2088,32 +2097,45 @@ static bool zram_meta_alloc(struct zram *zram, u64 disksize)
 	return true;
 }
 
-static __always_inline struct zs_handle *
-__slot_free(struct zram *zram, unsigned long index)
+/* Statistics changes owed by slots cleared with __slot_free(). */
+struct slot_free_acct {
+	u64 bytes;		/* compr_data_size */
+	unsigned int pages;	/* pages_stored */
+	unsigned int same;	/* same_pages */
+	unsigned int huge;	/* huge_pages */
+};
+
+static __always_inline void
+slot_free_acct_commit(struct zram *zram, const struct slot_free_acct *acct)
 {
-	struct zs_handle *handle;
+	if (acct->bytes)
+		zram_stat_sub(zram, ZRAM_STAT_COMPR_DATA_SIZE, acct->bytes);
+	if (acct->pages)
+		zram_stat_sub(zram, ZRAM_STAT_PAGES_STORED, acct->pages);
+	if (acct->same)
+		zram_stat_sub(zram, ZRAM_STAT_SAME_PAGES, acct->same);
+	if (acct->huge)
+		zram_stat_sub(zram, ZRAM_STAT_HUGE_PAGES, acct->huge);
+}
 
-#ifdef CONFIG_ZRAM_TRACK_ENTRY_ACTIME
-	zram->table[index].attr.ac_time = 0;
-#endif
+static __always_inline struct zs_handle *
+__slot_free(struct zram *zram, unsigned long index, struct slot_free_acct *acct)
+{
+	struct zs_handle *handle = &zram->table[index].handle;
+	u32 flags = zram->table[index].attr.flags;
 
-	clear_slot_flag(zram, index, ZRAM_IDLE);
-	clear_slot_flag(zram, index, ZRAM_INCOMPRESSIBLE);
-	clear_slot_flag(zram, index, ZRAM_PP_SLOT);
-	set_slot_comp_priority(zram, index, 0);
+	clear_slot_attr(zram, index);
 
-	if (test_slot_flag(zram, index, ZRAM_HUGE)) {
+	if (flags & BIT(ZRAM_HUGE)) {
 		/*
 		 * Writeback completion decrements ->huge_pages but keeps
 		 * ZRAM_HUGE flag for deferred decompression path.
 		 */
-		if (!test_slot_flag(zram, index, ZRAM_WB))
-			zram_stat_sub(zram, ZRAM_STAT_HUGE_PAGES, 1);
-		clear_slot_flag(zram, index, ZRAM_HUGE);
+		if (!(flags & BIT(ZRAM_WB)))
+			acct->huge++;
 	}
 
-	if (test_slot_flag(zram, index, ZRAM_WB)) {
-		clear_slot_flag(zram, index, ZRAM_WB);
+	if (flags & BIT(ZRAM_WB)) {
 		zram_release_bdev_block(zram, zram->table[index].blk_idx);
 		goto out;
 	}
@@ -2122,34 +2144,32 @@ __slot_free(struct zram *zram, unsigned long index)
 	 * No memory is allocated for same element filled pages.
 	 * Simply clear same page flag.
 	 */
-	if (test_slot_flag(zram, index, ZRAM_SAME)) {
-		clear_slot_flag(zram, index, ZRAM_SAME);
-		zram_stat_sub(zram, ZRAM_STAT_SAME_PAGES, 1);
+	if (flags & BIT(ZRAM_SAME)) {
+		acct->same++;
 		goto out;
 	}
 
-	handle = &zram->table[index].handle;
 	if (!zs_handle_is_allocated(handle))
 		return NULL;
 
-	zram_stat_sub(zram, ZRAM_STAT_COMPR_DATA_SIZE,
-		      get_slot_size(zram, index));
-	zram_stat_sub(zram, ZRAM_STAT_PAGES_STORED, 1);
-	set_slot_size(zram, index, 0);
+	acct->bytes += flags & (BIT(ZRAM_FLAG_SHIFT) - 1);
+	acct->pages++;
 	return handle;
 out:
-	zram_stat_sub(zram, ZRAM_STAT_PAGES_STORED, 1);
 	zram->table[index].element = 0;
-	set_slot_size(zram, index, 0);
+	acct->pages++;
 	return NULL;
 }
 
 static void slot_free(struct zram *zram, unsigned long index)
 {
-	struct zs_handle *handle = __slot_free(zram, index);
+	struct slot_free_acct acct = {};
+	struct zs_handle *handle;
 
+	handle = __slot_free(zram, index, &acct);
 	if (handle)
 		zs_free(zram->mem_pool, handle);
+	slot_free_acct_commit(zram, &acct);
 }
 
 static int read_same_filled_page(struct zram *zram, struct page *page,
@@ -2875,6 +2895,7 @@ static noinline void zram_slot_free_range(struct zram *zram,
 					  unsigned long offset, unsigned int nr)
 {
 	struct zs_handle *handles[ZS_FREE_BATCH_MAX] __uninitialized;
+	struct slot_free_acct acct = {};
 	unsigned int i, n = 0;
 
 	zram_stat_add(zram, ZRAM_STAT_NOTIFY_FREE, nr);
@@ -2887,7 +2908,7 @@ static noinline void zram_slot_free_range(struct zram *zram,
 			continue;
 		}
 
-		handle = __slot_free(zram, index);
+		handle = __slot_free(zram, index, &acct);
 		slot_unlock(zram, index);
 		if (!handle)
 			continue;
@@ -2901,6 +2922,7 @@ static noinline void zram_slot_free_range(struct zram *zram,
 		zs_free(zram->mem_pool, handles[0]);
 	else if (n)
 		zs_free_batch(zram->mem_pool, handles, n);
+	slot_free_acct_commit(zram, &acct);
 }
 
 static void zram_slot_free_notify(struct block_device *bdev,
