@@ -3120,8 +3120,14 @@ init_vbt_missing_defaults(struct intel_display *display)
 {
 	unsigned int ports = DISPLAY_RUNTIME_INFO(display)->port_mask;
 	enum port port;
+	bool fake_child_devices;
 
-	if (!HAS_DDI(display) && !display->platform.cherryview)
+	fake_child_devices = HAS_DDI(display) || display->platform.cherryview;
+
+	drm_dbg_kms(display->drm, "Creating fake child devices on this platform: %s\n",
+		    str_yes_no(fake_child_devices));
+
+	if (!fake_child_devices)
 		return;
 
 	for_each_port_masked(port, ports) {
