@@ -189,7 +189,7 @@ struct runlist_element *ntfs_cluster_alloc(struct ntfs_volume *vol, const s64 st
 {
 	s64 zone_start, zone_end, bmp_pos, bmp_initial_pos, last_read_pos, lcn;
 	s64 prev_lcn = 0, prev_run_len = 0, mft_zone_size;
-	s64 clusters, free_clusters;
+	s64 clusters, taken = 0;
 	loff_t i_size;
 	struct inode *lcnbmp_vi;
 	struct runlist_element *rl = NULL;
@@ -219,14 +219,20 @@ struct runlist_element *ntfs_cluster_alloc(struct ntfs_volume *vol, const s64 st
 
 	if (!NVolFreeClusterKnown(vol))
 		wait_event(vol->free_waitq, NVolFreeClusterKnown(vol));
-	free_clusters = atomic64_read(&vol->free_clusters);
+
+	/*
+	 * Delayed allocation has reserved its clusters already. Reserve the
+	 * others here, so that a buffered write cannot reserve the same free
+	 * clusters while the bitmap search below takes them.
+	 */
+	if (!is_dealloc && ntfs_reserve_clusters(vol, count, false) < 0) {
+		memalloc_nofs_restore(memalloc_flags);
+		return ERR_PTR(-ENOSPC);
+	}
 
 	/* Take the lcnbmp lock for writing. */
 	down_write(&vol->lcnbmp_lock);
-	if (is_dealloc == false)
-		free_clusters -= atomic64_read(&vol->dirty_clusters);
-
-	if (free_clusters < count) {
+	if (is_dealloc && atomic64_read(&vol->free_clusters) < count) {
 		err = -ENOSPC;
 		goto out_restore;
 	}
@@ -416,7 +422,12 @@ struct runlist_element *ntfs_cluster_alloc(struct ntfs_volume *vol, const s64 st
 			need_writeback = 1;
 			ntfs_debug("*byte 0x%x, need_writeback is set.",
 					(unsigned int)*byte);
-			ntfs_dec_free_clusters(vol, 1);
+			if (is_dealloc) {
+				ntfs_dec_free_clusters(vol, 1);
+			} else {
+				ntfs_take_reserved_clusters(vol, 1);
+				taken++;
+			}
 			ntfs_set_lcn_empty_bits(vol, index, 1, 1);
 
 			/*
@@ -801,6 +812,9 @@ out:
 				vol->data1_zone_pos);
 
 out_restore:
+	/* Release what the bitmap search did not take. */
+	if (!is_dealloc)
+		ntfs_release_dirty_clusters(vol, count - taken);
 	up_write(&vol->lcnbmp_lock);
 	memalloc_nofs_restore(memalloc_flags);
 
@@ -1005,8 +1019,12 @@ s64 __ntfs_cluster_free(struct ntfs_inode *ni, const s64 start_vcn, s64 count,
 		/* Update the total done clusters. */
 		total_freed += to_free;
 	}
-	ntfs_inc_free_clusters(vol, real_freed);
+	/*
+	 * A rollback marks clusters in use again that the failed free has
+	 * cleared but not counted as free yet, so the count stays as it is.
+	 */
 	if (likely(!is_rollback)) {
+		ntfs_inc_free_clusters(vol, real_freed);
 		up_write(&vol->lcnbmp_lock);
 		memalloc_nofs_restore(memalloc_flags);
 	}
@@ -1073,8 +1091,6 @@ err_out:
 			"Failed to rollback (error %i).  Leaving inconsistent metadata!  Unmount and run chkdsk.",
 			(int)delta);
 		NVolSetErrors(vol);
-	} else {
-		ntfs_dec_free_clusters(vol, delta);
 	}
 	up_write(&vol->lcnbmp_lock);
 	memalloc_nofs_restore(memalloc_flags);

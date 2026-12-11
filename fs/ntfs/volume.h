@@ -89,6 +89,8 @@
  * @bad_clusters: Number of clusters recorded in $BadClus:$Bad.
  * @free_mft_records: Track the free mft records.
  * @dirty_clusters: Number of clusters that are dirty.
+ * @cluster_count_lock: Serializes changes of @free_clusters and
+ *		@dirty_clusters, so that a reservation sees both in one state.
  * @sparse_compression_unit: Size of compression/sparse unit in clusters.
  * @lcn_empty_bits_per_page: Number of empty bits per page in the LCN bitmap.
  * @precalc_work: Work structure for background pre-calculation tasks.
@@ -163,6 +165,7 @@ struct ntfs_volume {
 	atomic64_t free_clusters;
 	atomic64_t free_mft_records;
 	atomic64_t dirty_clusters;
+	spinlock_t cluster_count_lock;	/* free_clusters, dirty_clusters */
 	u8 sparse_compression_unit;
 	unsigned int *lcn_empty_bits_per_page;
 	struct work_struct precalc_work;
@@ -266,14 +269,18 @@ static inline void ntfs_inc_free_clusters(struct ntfs_volume *vol, s64 nr)
 {
 	if (!NVolFreeClusterKnown(vol))
 		wait_event(vol->free_waitq, NVolFreeClusterKnown(vol));
+	spin_lock(&vol->cluster_count_lock);
 	atomic64_add(nr, &vol->free_clusters);
+	spin_unlock(&vol->cluster_count_lock);
 }
 
 static inline void ntfs_dec_free_clusters(struct ntfs_volume *vol, s64 nr)
 {
 	if (!NVolFreeClusterKnown(vol))
 		wait_event(vol->free_waitq, NVolFreeClusterKnown(vol));
+	spin_lock(&vol->cluster_count_lock);
 	atomic64_sub(nr, &vol->free_clusters);
+	spin_unlock(&vol->cluster_count_lock);
 }
 
 static inline void ntfs_inc_free_mft_records(struct ntfs_volume *vol, s64 nr)
@@ -300,17 +307,35 @@ static inline void ntfs_set_lcn_empty_bits(struct ntfs_volume *vol, unsigned lon
 
 static __always_inline void ntfs_hold_dirty_clusters(struct ntfs_volume *vol, s64 nr_clusters)
 {
+	spin_lock(&vol->cluster_count_lock);
 	atomic64_add(nr_clusters, &vol->dirty_clusters);
+	spin_unlock(&vol->cluster_count_lock);
 }
 
 static __always_inline void ntfs_release_dirty_clusters(struct ntfs_volume *vol, s64 nr_clusters)
 {
+	spin_lock(&vol->cluster_count_lock);
 	if (atomic64_read(&vol->dirty_clusters) < nr_clusters)
 		atomic64_set(&vol->dirty_clusters, 0);
 	else
 		atomic64_sub(nr_clusters, &vol->dirty_clusters);
+	spin_unlock(&vol->cluster_count_lock);
 }
 
-s64 ntfs_available_clusters_count(struct ntfs_volume *vol, s64 nr_clusters);
+/*
+ * Allocate reserved clusters: they stop being free and reserved in one
+ * step, so the free clusters others see do not drop meanwhile.
+ */
+static inline void ntfs_take_reserved_clusters(struct ntfs_volume *vol,
+					       s64 nr_clusters)
+{
+	spin_lock(&vol->cluster_count_lock);
+	atomic64_sub(nr_clusters, &vol->free_clusters);
+	atomic64_sub(nr_clusters, &vol->dirty_clusters);
+	spin_unlock(&vol->cluster_count_lock);
+}
+
+s64 ntfs_reserve_clusters(struct ntfs_volume *vol, s64 nr_clusters,
+			  bool partial);
 s64 get_nr_free_clusters(struct ntfs_volume *vol);
 #endif /* _LINUX_NTFS_VOLUME_H */
