@@ -437,7 +437,7 @@ static void sbp2_status_write(struct fw_card *card, struct fw_request *request,
 		if (STATUS_GET_ORB_HIGH(status) == 0 &&
 		    STATUS_GET_ORB_LOW(status) == iter->request_bus) {
 			iter->rcode = RCODE_COMPLETE;
-			list_del(&iter->link);
+			list_del_init(&iter->link);
 			orb = iter;
 			break;
 		}
@@ -473,8 +473,8 @@ static void complete_transaction(struct fw_card *card, int rcode,
 
 	if (orb->rcode == -1)
 		orb->rcode = rcode;
-	if (orb->rcode != RCODE_COMPLETE) {
-		list_del(&orb->link);
+	if (orb->rcode != RCODE_COMPLETE && !list_empty(&orb->link)) {
+		list_del_init(&orb->link);
 		spin_unlock_irqrestore(&orb->lu->tgt->lock, flags);
 
 		orb->callback(orb, NULL);
@@ -512,24 +512,26 @@ static void sbp2_send_orb(struct sbp2_orb *orb, struct sbp2_logical_unit *lu,
 static int sbp2_cancel_orbs(struct sbp2_logical_unit *lu)
 {
 	struct fw_device *device = target_parent_device(lu->tgt);
-	struct sbp2_orb *orb, *next;
-	struct list_head list;
+	struct sbp2_orb *orb;
 	int retval = -ENOENT;
 
-	INIT_LIST_HEAD(&list);
 	spin_lock_irq(&lu->tgt->lock);
-	list_splice_init(&lu->orb_list, &list);
-	spin_unlock_irq(&lu->tgt->lock);
-
-	list_for_each_entry_safe(orb, next, &list, link) {
-		retval = 0;
-		if (fw_cancel_transaction(device->card, &orb->t) == 0)
-			continue;
-
+	while ((orb = list_first_entry_or_null(&lu->orb_list,
+					       struct sbp2_orb, link))) {
+		list_del_init(&orb->link);
 		orb->rcode = RCODE_CANCELLED;
+		kref_get(&orb->kref);
+		spin_unlock_irq(&lu->tgt->lock);
+
+		retval = 0;
+		fw_cancel_transaction(device->card, &orb->t);
 		orb->callback(orb, NULL);
 		kref_put(&orb->kref, free_orb); /* orb callback reference */
+		kref_put(&orb->kref, free_orb); /* temporary reference */
+
+		spin_lock_irq(&lu->tgt->lock);
 	}
+	spin_unlock_irq(&lu->tgt->lock);
 
 	return retval;
 }
