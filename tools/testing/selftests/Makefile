@@ -145,6 +145,7 @@ TARGETS += tty
 TARGETS += ublk
 TARGETS += uevent
 TARGETS += user_events
+TARGETS += wait_batch
 TARGETS += vDSO
 TARGETS += mm
 TARGETS += vfio
