@@ -17,6 +17,7 @@
 #define SYS_INFO_ALL_BT			0x00000040
 #define SYS_INFO_BLOCKED_TASKS		0x00000080
 
+unsigned long sys_info_get_mask(unsigned long si_mask);
 void sys_info(unsigned long si_mask);
 unsigned long sys_info_parse_param(char *str);
 
