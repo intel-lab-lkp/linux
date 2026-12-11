@@ -1024,11 +1024,16 @@ int nfs_getattr(const struct mnt_idmap *idmap, const struct path *path,
 		goto out_no_revalidate;
 	}
 
-	/* Flush out writes to the server in order to update c/mtime/version.  */
+	/*
+	 * Flush out writes to the server in order to update c/mtime/version.
+	 * With a delegated mtime the client keeps the timestamps itself, so
+	 * the flush is only opportunistic: start it, but don't wait for it
+	 * or for write congestion.
+	 */
 	if ((request_mask & (STATX_CTIME | STATX_MTIME | STATX_CHANGE_COOKIE)) &&
 	    S_ISREG(inode->i_mode)) {
 		if (nfs_have_delegated_mtime(inode))
-			filemap_fdatawrite(inode->i_mapping);
+			nfs_flush_nowait(inode->i_mapping);
 		else
 			filemap_write_and_wait(inode->i_mapping);
 	}
