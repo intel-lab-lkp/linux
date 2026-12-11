@@ -47,8 +47,8 @@ static int t7xx_dpmaif_init_intr(struct dpmaif_hw_info *hw_info)
 
 	/* Check mask status */
 	ret = ioread32_poll_timeout_atomic(hw_info->pcie_base + DPMAIF_AO_UL_AP_L2TIMR0,
-					   value, (value & ul_intr_enable) != ul_intr_enable, 0,
-					   DPMAIF_CHECK_INIT_TIMEOUT_US);
+					   value, (value & ul_intr_enable) != ul_intr_enable,
+					   DPMAIF_CHECK_DELAY_US, DPMAIF_CHECK_INIT_TIMEOUT_US);
 	if (ret)
 		return ret;
 
@@ -62,8 +62,8 @@ static int t7xx_dpmaif_init_intr(struct dpmaif_hw_info *hw_info)
 	/* Set DL ISR PD enable mask */
 	iowrite32(~ul_intr_enable, hw_info->pcie_base + DPMAIF_AO_UL_APDL_L2TIMSR0);
 	ret = ioread32_poll_timeout_atomic(hw_info->pcie_base + DPMAIF_AO_UL_APDL_L2TIMR0,
-					   value, (value & ul_intr_enable) != ul_intr_enable, 0,
-					   DPMAIF_CHECK_INIT_TIMEOUT_US);
+					   value, (value & ul_intr_enable) != ul_intr_enable,
+					   DPMAIF_CHECK_DELAY_US, DPMAIF_CHECK_INIT_TIMEOUT_US);
 	if (ret)
 		return ret;
 
@@ -91,8 +91,8 @@ static void t7xx_dpmaif_mask_ulq_intr(struct dpmaif_hw_info *hw_info, unsigned i
 	iowrite32(ul_int_que_done, hw_info->pcie_base + DPMAIF_AO_UL_AP_L2TIMSR0);
 
 	ret = ioread32_poll_timeout_atomic(hw_info->pcie_base + DPMAIF_AO_UL_AP_L2TIMR0,
-					   value, (value & ul_int_que_done) == ul_int_que_done, 0,
-					   DPMAIF_CHECK_TIMEOUT_US);
+					   value, (value & ul_int_que_done) == ul_int_que_done,
+					   DPMAIF_CHECK_DELAY_US, DPMAIF_CHECK_TIMEOUT_US);
 	if (ret)
 		dev_err(hw_info->dev,
 			"Could not mask the UL interrupt. DPMAIF_AO_UL_AP_L2TIMR0 is 0x%x\n",
@@ -145,7 +145,8 @@ static int t7xx_mask_dlq_intr(struct dpmaif_hw_info *hw_info, unsigned int qno)
 	iowrite32(q_done, hw_info->pcie_base + DPMAIF_AO_UL_APDL_L2TIMSR0);
 
 	ret = read_poll_timeout_atomic(t7xx_update_dlq_intr, value, value & q_done,
-				       0, DPMAIF_CHECK_TIMEOUT_US, false, hw_info, q_done);
+				       DPMAIF_CHECK_DELAY_US, DPMAIF_CHECK_TIMEOUT_US,
+				       false, hw_info, q_done);
 	if (ret) {
 		dev_err(hw_info->dev,
 			"Could not mask the DL interrupt. DPMAIF_AO_UL_AP_L2TIMR0 is 0x%x\n",
@@ -396,8 +397,8 @@ static int t7xx_dpmaif_sram_init(struct dpmaif_hw_info *hw_info)
 	iowrite32(value, hw_info->pcie_base + DPMAIF_AP_MEM_CLR);
 
 	return ioread32_poll_timeout_atomic(hw_info->pcie_base + DPMAIF_AP_MEM_CLR,
-					    value, !(value & DPMAIF_MEM_CLR), 0,
-					    DPMAIF_CHECK_INIT_TIMEOUT_US);
+					    value, !(value & DPMAIF_MEM_CLR),
+					    DPMAIF_CHECK_DELAY_US, DPMAIF_CHECK_INIT_TIMEOUT_US);
 }
 
 static void t7xx_dpmaif_hw_reset(struct dpmaif_hw_info *hw_info)
@@ -520,8 +521,8 @@ static int t7xx_dpmaif_dl_bat_init_done(struct dpmaif_hw_info *hw_info, bool frg
 	dl_bat_init |= DPMAIF_DL_BAT_INIT_EN;
 
 	ret = ioread32_poll_timeout_atomic(hw_info->pcie_base + DPMAIF_DL_BAT_INIT,
-					   value, !(value & DPMAIF_DL_BAT_INIT_NOT_READY), 0,
-					   DPMAIF_CHECK_INIT_TIMEOUT_US);
+					   value, !(value & DPMAIF_DL_BAT_INIT_NOT_READY),
+					   DPMAIF_CHECK_DELAY_US, DPMAIF_CHECK_INIT_TIMEOUT_US);
 	if (ret) {
 		dev_err(hw_info->dev, "Data plane modem DL BAT is not ready\n");
 		return ret;
@@ -530,8 +531,8 @@ static int t7xx_dpmaif_dl_bat_init_done(struct dpmaif_hw_info *hw_info, bool frg
 	iowrite32(dl_bat_init, hw_info->pcie_base + DPMAIF_DL_BAT_INIT);
 
 	ret = ioread32_poll_timeout_atomic(hw_info->pcie_base + DPMAIF_DL_BAT_INIT,
-					   value, !(value & DPMAIF_DL_BAT_INIT_NOT_READY), 0,
-					   DPMAIF_CHECK_INIT_TIMEOUT_US);
+					   value, !(value & DPMAIF_DL_BAT_INIT_NOT_READY),
+					   DPMAIF_CHECK_DELAY_US, DPMAIF_CHECK_INIT_TIMEOUT_US);
 	if (ret)
 		dev_err(hw_info->dev, "Data plane modem DL BAT initialization failed\n");
 
@@ -793,15 +794,15 @@ static void t7xx_dpmaif_dl_all_q_en(struct dpmaif_hw_info *hw_info, bool enable)
 	dl_bat_init |= DPMAIF_DL_BAT_INIT_EN;
 
 	timeout = ioread32_poll_timeout_atomic(hw_info->pcie_base + DPMAIF_DL_BAT_INIT,
-					       value, !(value & DPMAIF_DL_BAT_INIT_NOT_READY), 0,
-					       DPMAIF_CHECK_TIMEOUT_US);
+					       value, !(value & DPMAIF_DL_BAT_INIT_NOT_READY),
+					       DPMAIF_CHECK_DELAY_US, DPMAIF_CHECK_TIMEOUT_US);
 	if (timeout)
 		dev_err(hw_info->dev, "Timeout updating BAT setting to HW\n");
 
 	iowrite32(dl_bat_init, hw_info->pcie_base + DPMAIF_DL_BAT_INIT);
 	timeout = ioread32_poll_timeout_atomic(hw_info->pcie_base + DPMAIF_DL_BAT_INIT,
-					       value, !(value & DPMAIF_DL_BAT_INIT_NOT_READY), 0,
-					       DPMAIF_CHECK_TIMEOUT_US);
+					       value, !(value & DPMAIF_DL_BAT_INIT_NOT_READY),
+					       DPMAIF_CHECK_DELAY_US, DPMAIF_CHECK_TIMEOUT_US);
 	if (timeout)
 		dev_err(hw_info->dev, "Data plane modem DL BAT is not ready\n");
 }
@@ -930,8 +931,8 @@ static int t7xx_dpmaif_hw_init_done(struct dpmaif_hw_info *hw_info)
 	iowrite32(ap_cfg, hw_info->pcie_base + DPMAIF_AP_OVERWRITE_CFG);
 
 	ret = ioread32_poll_timeout_atomic(hw_info->pcie_base + DPMAIF_AP_OVERWRITE_CFG,
-					   ap_cfg, !(ap_cfg & DPMAIF_SRAM_SYNC), 0,
-					   DPMAIF_CHECK_TIMEOUT_US);
+					   ap_cfg, !(ap_cfg & DPMAIF_SRAM_SYNC),
+					   DPMAIF_CHECK_DELAY_US, DPMAIF_CHECK_TIMEOUT_US);
 	if (ret)
 		return ret;
 
@@ -976,8 +977,8 @@ void t7xx_dpmaif_ul_update_hw_drb_cnt(struct dpmaif_hw_info *hw_info, unsigned i
 	ul_update |= DPMAIF_UL_ADD_UPDATE;
 
 	err = ioread32_poll_timeout_atomic(hw_info->pcie_base + DPMAIF_ULQ_ADD_DESC_CH_n(q_num),
-					   value, !(value & DPMAIF_UL_ADD_NOT_READY), 0,
-					   DPMAIF_CHECK_TIMEOUT_US);
+					   value, !(value & DPMAIF_UL_ADD_NOT_READY),
+					   DPMAIF_CHECK_ADD_DELAY_US, DPMAIF_CHECK_TIMEOUT_US);
 	if (err) {
 		dev_err(hw_info->dev, "UL add is not ready\n");
 		return;
@@ -986,8 +987,8 @@ void t7xx_dpmaif_ul_update_hw_drb_cnt(struct dpmaif_hw_info *hw_info, unsigned i
 	iowrite32(ul_update, hw_info->pcie_base + DPMAIF_ULQ_ADD_DESC_CH_n(q_num));
 
 	err = ioread32_poll_timeout_atomic(hw_info->pcie_base + DPMAIF_ULQ_ADD_DESC_CH_n(q_num),
-					   value, !(value & DPMAIF_UL_ADD_NOT_READY), 0,
-					   DPMAIF_CHECK_TIMEOUT_US);
+					   value, !(value & DPMAIF_UL_ADD_NOT_READY),
+					   DPMAIF_CHECK_ADD_DELAY_US, DPMAIF_CHECK_TIMEOUT_US);
 	if (err)
 		dev_err(hw_info->dev, "Timeout updating UL add\n");
 }
@@ -1009,8 +1010,8 @@ int t7xx_dpmaif_dlq_add_pit_remain_cnt(struct dpmaif_hw_info *hw_info, unsigned 
 	dl_update |= DPMAIF_DL_ADD_UPDATE | (dlq_pit_idx << DPMAIF_ADD_DLQ_PIT_CHAN_OFS);
 
 	ret = ioread32_poll_timeout_atomic(hw_info->pcie_base + DPMAIF_DL_DLQPIT_ADD,
-					   value, !(value & DPMAIF_DL_ADD_NOT_READY), 0,
-					   DPMAIF_CHECK_TIMEOUT_US);
+					   value, !(value & DPMAIF_DL_ADD_NOT_READY),
+					   DPMAIF_CHECK_ADD_DELAY_US, DPMAIF_CHECK_TIMEOUT_US);
 	if (ret) {
 		dev_err(hw_info->dev, "Data plane modem is not ready to add dlq\n");
 		return ret;
@@ -1019,8 +1020,8 @@ int t7xx_dpmaif_dlq_add_pit_remain_cnt(struct dpmaif_hw_info *hw_info, unsigned 
 	iowrite32(dl_update, hw_info->pcie_base + DPMAIF_DL_DLQPIT_ADD);
 
 	ret = ioread32_poll_timeout_atomic(hw_info->pcie_base + DPMAIF_DL_DLQPIT_ADD,
-					   value, !(value & DPMAIF_DL_ADD_NOT_READY), 0,
-					   DPMAIF_CHECK_TIMEOUT_US);
+					   value, !(value & DPMAIF_DL_ADD_NOT_READY),
+					   DPMAIF_CHECK_ADD_DELAY_US, DPMAIF_CHECK_TIMEOUT_US);
 	if (ret) {
 		dev_err(hw_info->dev, "Data plane modem add dlq failed\n");
 		return ret;
@@ -1044,8 +1045,8 @@ static int t7xx_dl_add_timedout(struct dpmaif_hw_info *hw_info)
 	u32 value;
 
 	return ioread32_poll_timeout_atomic(hw_info->pcie_base + DPMAIF_DL_BAT_ADD,
-					   value, !(value & DPMAIF_DL_ADD_NOT_READY), 0,
-					   DPMAIF_CHECK_TIMEOUT_US);
+					   value, !(value & DPMAIF_DL_ADD_NOT_READY),
+					   DPMAIF_CHECK_ADD_DELAY_US, DPMAIF_CHECK_TIMEOUT_US);
 }
 
 int t7xx_dpmaif_dl_snd_hw_bat_cnt(struct dpmaif_hw_info *hw_info, unsigned int bat_entry_cnt)
