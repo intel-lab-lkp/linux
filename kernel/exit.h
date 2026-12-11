@@ -9,6 +9,8 @@ struct waitid_info {
 	int cause;
 };
 
+struct wait_batch_event;
+
 struct wait_opts {
 	enum pid_type		wo_type;
 	int			wo_flags;
@@ -20,6 +22,9 @@ struct wait_opts {
 
 	wait_queue_entry_t		child_wait;
 	int			notask_error;
+	struct wait_batch_event *wo_events;
+	unsigned int		wo_max_events;
+	unsigned int		wo_nr_events;
 };
 
 bool pid_child_should_wake(struct wait_opts *wo, struct task_struct *p);

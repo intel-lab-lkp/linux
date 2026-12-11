@@ -1211,17 +1211,16 @@ eligible_child(struct wait_opts *wo, bool ptrace, struct task_struct *p)
 }
 
 /*
- * Handle sys_wait4 work for one task in state EXIT_ZOMBIE.  We hold
- * read_lock(&tasklist_lock) on entry.  If we return zero, we still hold
- * the lock and this task is uninteresting.  If we return nonzero, we have
- * released the lock and the system call should return.
+ * Claim sys_wait4 work for one task in state EXIT_ZOMBIE.  Caller
+ * holds read_lock(&tasklist_lock) and keeps holding it, event is
+ * finished after the lock is dropped.  Returns pid if claimed.
  */
-static int wait_task_zombie(struct wait_opts *wo, struct task_struct *p)
+static int wait_task_zombie(struct wait_opts *wo, struct task_struct *p,
+			    struct wait_batch_event *event)
 {
 	int state, status;
 	pid_t pid = task_pid_vnr(p);
 	uid_t uid = from_kuid_munged(current_user_ns(), task_uid(p));
-	struct waitid_info *infop;
 
 	if (!likely(wo->wo_flags & WEXITED))
 		return 0;
@@ -1230,11 +1229,7 @@ static int wait_task_zombie(struct wait_opts *wo, struct task_struct *p)
 		status = (p->signal->flags & SIGNAL_GROUP_EXIT)
 			? p->signal->group_exit_code : p->exit_code;
 		get_task_struct(p);
-		read_unlock(&tasklist_lock);
-		sched_annotate_sleep();
-		if (wo->wo_rusage)
-			getrusage(p, RUSAGE_BOTH, wo->wo_rusage);
-		put_task_struct(p);
+		event->state = 0;
 		goto out_info;
 	}
 	/*
@@ -1247,99 +1242,113 @@ static int wait_task_zombie(struct wait_opts *wo, struct task_struct *p)
 	/*
 	 * We own this thread, nobody else can reap it.
 	 */
-	read_unlock(&tasklist_lock);
-	sched_annotate_sleep();
-
-	/*
-	 * Check thread_group_leader() to exclude the traced sub-threads.
-	 */
-	if (state == EXIT_DEAD && thread_group_leader(p)) {
-		struct signal_struct *sig = p->signal;
-		struct signal_struct *psig = current->signal;
-		unsigned long maxrss;
-		u64 tgutime, tgstime;
-
-		/*
-		 * The resource counters for the group leader are in its
-		 * own task_struct.  Those for dead threads in the group
-		 * are in its signal_struct, as are those for the child
-		 * processes it has previously reaped.  All these
-		 * accumulate in the parent's signal_struct c* fields.
-		 *
-		 * We don't bother to take a lock here to protect these
-		 * p->signal fields because the whole thread group is dead
-		 * and nobody can change them.
-		 *
-		 * psig->stats_lock also protects us from our sub-threads
-		 * which can reap other children at the same time.
-		 *
-		 * We use thread_group_cputime_adjusted() to get times for
-		 * the thread group, which consolidates times for all threads
-		 * in the group including the group leader.
-		 */
-		thread_group_cputime_adjusted(p, &tgutime, &tgstime);
-		write_seqlock_irq(&psig->stats_lock);
-		psig->cutime += tgutime + sig->cutime;
-		psig->cstime += tgstime + sig->cstime;
-		psig->cgtime += task_gtime(p) + sig->gtime + sig->cgtime;
-		psig->cmin_flt +=
-			p->min_flt + sig->min_flt + sig->cmin_flt;
-		psig->cmaj_flt +=
-			p->maj_flt + sig->maj_flt + sig->cmaj_flt;
-		psig->cnvcsw +=
-			p->nvcsw + sig->nvcsw + sig->cnvcsw;
-		psig->cnivcsw +=
-			p->nivcsw + sig->nivcsw + sig->cnivcsw;
-		psig->cinblock +=
-			task_io_get_inblock(p) +
-			sig->inblock + sig->cinblock;
-		psig->coublock +=
-			task_io_get_oublock(p) +
-			sig->oublock + sig->coublock;
-		maxrss = max(sig->maxrss, sig->cmaxrss);
-		if (psig->cmaxrss < maxrss)
-			psig->cmaxrss = maxrss;
-		task_io_accounting_add(&psig->ioac, &p->ioac);
-		task_io_accounting_add(&psig->ioac, &sig->ioac);
-		write_sequnlock_irq(&psig->stats_lock);
-	}
-
-	if (wo->wo_rusage)
-		getrusage(p, RUSAGE_BOTH, wo->wo_rusage);
+	event->state = state;
 	status = (p->signal->flags & SIGNAL_GROUP_EXIT)
 		? p->signal->group_exit_code : p->exit_code;
-	wo->wo_stat = status;
-
-	if (state == EXIT_TRACE) {
-		write_lock_irq(&tasklist_lock);
-		/* We dropped tasklist, ptracer could die and untrace */
-		ptrace_unlink(p);
-
-		/* If parent wants a zombie, don't release it now */
-		state = EXIT_ZOMBIE;
-		if (do_notify_parent(p, p->exit_signal))
-			state = EXIT_DEAD;
-		p->exit_state = state;
-		write_unlock_irq(&tasklist_lock);
-	}
-	if (state == EXIT_DEAD)
-		release_task(p);
+	event->wo_stat = status;
 
 out_info:
-	infop = wo->wo_info;
-	if (infop) {
-		if ((status & 0x7f) == 0) {
-			infop->cause = CLD_EXITED;
-			infop->status = status >> 8;
-		} else {
-			infop->cause = (status & 0x80) ? CLD_DUMPED : CLD_KILLED;
-			infop->status = status & 0x7f;
-		}
-		infop->pid = pid;
-		infop->uid = uid;
+	event->task = p;
+	if ((status & 0x7f) == 0) {
+		event->info.cause = CLD_EXITED;
+		event->info.status = status >> 8;
+	} else {
+		event->info.cause = (status & 0x80) ? CLD_DUMPED : CLD_KILLED;
+		event->info.status = status & 0x7f;
 	}
-
+	event->info.pid = pid;
+	event->info.uid = uid;
 	return pid;
+}
+
+/* Parent accounting for a batch, added under stats_lock once. */
+struct wait_batch_account {
+	u64 cutime;
+	u64 cstime;
+	u64 cgtime;
+	unsigned long cmin_flt;
+	unsigned long cmaj_flt;
+	unsigned long cnvcsw;
+	unsigned long cnivcsw;
+	unsigned long cinblock;
+	unsigned long coublock;
+	unsigned long cmaxrss;
+	struct task_io_accounting ioac;
+	bool any;
+};
+
+static void wait_zombie_account(struct wait_batch_event *event,
+				struct wait_batch_account *account)
+{
+	struct task_struct *p = event->task;
+	struct signal_struct *sig = p->signal;
+	unsigned long maxrss;
+
+	if (event->state != EXIT_DEAD || !thread_group_leader(p))
+		return;
+
+	/*
+	 * The resource counters for the group leader are in its
+	 * own task_struct.  Those for dead threads in the group
+	 * are in its signal_struct, as are those for the child
+	 * processes it has previously reaped.  All these
+	 * accumulate in the parent's signal_struct c* fields.
+	 *
+	 * We don't bother to take a lock here to protect these
+	 * p->signal fields because the whole thread group is dead
+	 * and nobody can change them.
+	 *
+	 * thread_group_cputime_adjusted() consolidates times for
+	 * all threads in the group including the group leader.
+	 * Compute it once, rusage below reuses the same numbers.
+	 */
+	thread_group_cputime_adjusted(p, &event->tgutime, &event->tgstime);
+	event->have_cputime = true;
+
+	account->cutime += event->tgutime + sig->cutime;
+	account->cstime += event->tgstime + sig->cstime;
+	account->cgtime += task_gtime(p) + sig->gtime + sig->cgtime;
+	account->cmin_flt += p->min_flt + sig->min_flt + sig->cmin_flt;
+	account->cmaj_flt += p->maj_flt + sig->maj_flt + sig->cmaj_flt;
+	account->cnvcsw += p->nvcsw + sig->nvcsw + sig->cnvcsw;
+	account->cnivcsw += p->nivcsw + sig->nivcsw + sig->cnivcsw;
+	account->cinblock += task_io_get_inblock(p) +
+		sig->inblock + sig->cinblock;
+	account->coublock += task_io_get_oublock(p) +
+		sig->oublock + sig->coublock;
+	maxrss = max(sig->maxrss, sig->cmaxrss);
+	if (account->cmaxrss < maxrss)
+		account->cmaxrss = maxrss;
+	task_io_accounting_add(&account->ioac, &p->ioac);
+	task_io_accounting_add(&account->ioac, &sig->ioac);
+	account->any = true;
+}
+
+static void wait_account_flush(struct wait_batch_account *account)
+{
+	struct signal_struct *psig = current->signal;
+
+	if (!account->any)
+		return;
+
+	/*
+	 * psig->stats_lock also protects us from our sub-threads
+	 * which can reap other children at the same time.
+	 */
+	write_seqlock_irq(&psig->stats_lock);
+	psig->cutime += account->cutime;
+	psig->cstime += account->cstime;
+	psig->cgtime += account->cgtime;
+	psig->cmin_flt += account->cmin_flt;
+	psig->cmaj_flt += account->cmaj_flt;
+	psig->cnvcsw += account->cnvcsw;
+	psig->cnivcsw += account->cnivcsw;
+	psig->cinblock += account->cinblock;
+	psig->coublock += account->coublock;
+	if (psig->cmaxrss < account->cmaxrss)
+		psig->cmaxrss = account->cmaxrss;
+	task_io_accounting_add(&psig->ioac, &account->ioac);
+	write_sequnlock_irq(&psig->stats_lock);
 }
 
 static int *task_stopped_code(struct task_struct *p, bool ptrace)
@@ -1355,30 +1364,25 @@ static int *task_stopped_code(struct task_struct *p, bool ptrace)
 }
 
 /**
- * wait_task_stopped - Wait for %TASK_STOPPED or %TASK_TRACED
+ * wait_task_stopped - Claim %TASK_STOPPED or %TASK_TRACED work
  * @wo: wait options
  * @ptrace: is the wait for ptrace
  * @p: task to wait for
- *
- * Handle sys_wait4() work for %p in state %TASK_STOPPED or %TASK_TRACED.
+ * @event: claimed event, finished after tasklist_lock is dropped
  *
  * CONTEXT:
- * read_lock(&tasklist_lock), which is released if return value is
- * non-zero.  Also, grabs and releases @p->sighand->siglock.
+ * read_lock(&tasklist_lock), kept held.  Also grabs and
+ * releases @p->sighand->siglock.
  *
  * RETURNS:
- * 0 if wait condition didn't exist and search for other wait conditions
- * should continue.  Non-zero return, -errno on failure and @p's pid on
- * success, implies that tasklist_lock is released and wait condition
- * search should terminate.
+ * 0 if wait condition didn't exist, pid if claimed.
  */
 static int wait_task_stopped(struct wait_opts *wo,
-				int ptrace, struct task_struct *p)
+				int ptrace, struct task_struct *p,
+				struct wait_batch_event *event)
 {
-	struct waitid_info *infop;
 	int exit_code, *p_code, why;
 	uid_t uid = 0; /* unneeded, required by compiler */
-	pid_t pid;
 
 	/*
 	 * Traditionally we see ptrace'd stopped tasks regardless of options.
@@ -1410,44 +1414,29 @@ unlock_sig:
 		return 0;
 
 	/*
-	 * Now we are pretty sure this task is interesting.
-	 * Make sure it doesn't get reaped out from under us while we
-	 * give up the lock and then examine it below.  We don't want to
-	 * keep holding onto the tasklist_lock while we call getrusage and
-	 * possibly take page faults for user memory.
+	 * Pin it, rusage is read after tasklist_lock is dropped
+	 * and it must not be reaped out from under us first.
 	 */
 	get_task_struct(p);
-	pid = task_pid_vnr(p);
 	why = ptrace ? CLD_TRAPPED : CLD_STOPPED;
-	read_unlock(&tasklist_lock);
-	sched_annotate_sleep();
-	if (wo->wo_rusage)
-		getrusage(p, RUSAGE_BOTH, wo->wo_rusage);
-	put_task_struct(p);
-
+	event->task = p;
+	event->state = 0;
 	if (likely(!(wo->wo_flags & WNOWAIT)))
-		wo->wo_stat = (exit_code << 8) | 0x7f;
-
-	infop = wo->wo_info;
-	if (infop) {
-		infop->cause = why;
-		infop->status = exit_code;
-		infop->pid = pid;
-		infop->uid = uid;
-	}
-	return pid;
+		event->wo_stat = (exit_code << 8) | 0x7f;
+	event->info.cause = why;
+	event->info.status = exit_code;
+	event->info.pid = task_pid_vnr(p);
+	event->info.uid = uid;
+	return event->info.pid;
 }
 
 /*
- * Handle do_wait work for one task in a live, non-stopped state.
- * read_lock(&tasklist_lock) on entry.  If we return zero, we still hold
- * the lock and this task is uninteresting.  If we return nonzero, we have
- * released the lock and the system call should return.
+ * Claim do_wait work for one task in a live, non-stopped state.
+ * Caller holds read_lock(&tasklist_lock) and keeps holding it.
  */
-static int wait_task_continued(struct wait_opts *wo, struct task_struct *p)
+static int wait_task_continued(struct wait_opts *wo, struct task_struct *p,
+			       struct wait_batch_event *event)
 {
-	struct waitid_info *infop;
-	pid_t pid;
 	uid_t uid;
 
 	if (!unlikely(wo->wo_flags & WCONTINUED))
@@ -1467,34 +1456,70 @@ static int wait_task_continued(struct wait_opts *wo, struct task_struct *p)
 	uid = from_kuid_munged(current_user_ns(), task_uid(p));
 	spin_unlock_irq(&p->sighand->siglock);
 
-	pid = task_pid_vnr(p);
 	get_task_struct(p);
-	read_unlock(&tasklist_lock);
-	sched_annotate_sleep();
-	if (wo->wo_rusage)
-		getrusage(p, RUSAGE_BOTH, wo->wo_rusage);
-	put_task_struct(p);
+	event->task = p;
+	event->state = 0;
+	event->wo_stat = 0xffff;
+	event->info.cause = CLD_CONTINUED;
+	event->info.pid = task_pid_vnr(p);
+	event->info.uid = uid;
+	event->info.status = SIGCONT;
+	return event->info.pid;
+}
 
-	infop = wo->wo_info;
-	if (!infop) {
-		wo->wo_stat = 0xffff;
-	} else {
-		infop->cause = CLD_CONTINUED;
-		infop->pid = pid;
-		infop->uid = uid;
-		infop->status = SIGCONT;
+/*
+ * Finish one claimed event, tasklist_lock dropped.  Rusage is
+ * read here, accounting was accumulated by the caller, release
+ * is deferred to the batch when defer_release is set.
+ */
+static void wait_event_finish(struct wait_opts *wo,
+			      struct wait_batch_event *event)
+{
+	struct task_struct *p = event->task;
+
+	sched_annotate_sleep();
+	if (event->rusage) {
+		if (event->have_cputime)
+			getrusage_cputime(p, RUSAGE_BOTH, event->rusage,
+					  event->tgutime, event->tgstime);
+		else
+			getrusage(p, RUSAGE_BOTH, event->rusage);
 	}
-	return pid;
+
+	if (event->state == EXIT_TRACE) {
+		int state;
+
+		write_lock_irq(&tasklist_lock);
+		/* We dropped tasklist, ptracer could die and untrace */
+		ptrace_unlink(p);
+
+		/* If parent wants a zombie, don't release it now */
+		state = EXIT_ZOMBIE;
+		if (do_notify_parent(p, p->exit_signal))
+			state = EXIT_DEAD;
+		p->exit_state = state;
+		write_unlock_irq(&tasklist_lock);
+		if (state == EXIT_DEAD)
+			release_task(p);
+	} else if (event->state == EXIT_DEAD) {
+		if (!event->defer_release)
+			release_task(p);
+	} else {
+		/* Stopped, continued or WNOWAIT, claim took a reference. */
+		put_task_struct(p);
+	}
 }
 
 /*
  * Consider @p for a wait by @parent.
  *
  * -ECHILD should be in ->notask_error before the first call.
- * Returns nonzero for a final return, when we have unlocked tasklist_lock.
- * Returns zero if the search for a child should continue;
- * then ->notask_error is 0 if @p is an eligible child,
- * or still -ECHILD.
+ * Caller holds tasklist_lock for reading and keeps holding it.
+ * Returns pid if an event was claimed into the next batch slot,
+ * zero if the search for a child should continue; then
+ * ->notask_error is 0 if @p is an eligible child, or still
+ * -ECHILD.  One entry per child per call, a child seen again
+ * through the ptrace list is not reported twice.
  */
 static int wait_consider_task(struct wait_opts *wo, int ptrace,
 				struct task_struct *p)
@@ -1505,6 +1530,7 @@ static int wait_consider_task(struct wait_opts *wo, int ptrace,
 	 * can't confuse the checks below.
 	 */
 	int exit_state = READ_ONCE(p->exit_state);
+	struct wait_batch_event *event;
 	int ret;
 
 	if (unlikely(exit_state == EXIT_DEAD))
@@ -1513,6 +1539,20 @@ static int wait_consider_task(struct wait_opts *wo, int ptrace,
 	ret = eligible_child(wo, ptrace, p);
 	if (!ret)
 		return ret;
+
+	/* Same child through the ptrace list, already claimed. */
+	if (unlikely(ptrace && wo->wo_nr_events)) {
+		unsigned int i;
+
+		for (i = 0; i < wo->wo_nr_events; i++) {
+			if (wo->wo_events[i].task != p)
+				continue;
+			wo->notask_error = 0;
+			return 0;
+		}
+	}
+
+	event = &wo->wo_events[wo->wo_nr_events];
 
 	if (unlikely(exit_state == EXIT_TRACE)) {
 		/*
@@ -1549,8 +1589,12 @@ static int wait_consider_task(struct wait_opts *wo, int ptrace,
 			 * Notification and reaping will be cascaded to the
 			 * real parent when the ptracer detaches.
 			 */
-			if (unlikely(ptrace) || likely(!p->ptrace))
-				return wait_task_zombie(wo, p);
+			if (unlikely(ptrace) || likely(!p->ptrace)) {
+				ret = wait_task_zombie(wo, p, event);
+				if (ret)
+					wo->wo_nr_events++;
+				return ret;
+			}
 		}
 
 		/*
@@ -1587,53 +1631,50 @@ static int wait_consider_task(struct wait_opts *wo, int ptrace,
 	 * Wait for stopped.  Depending on @ptrace, different stopped state
 	 * is used and the two don't interact with each other.
 	 */
-	ret = wait_task_stopped(wo, ptrace, p);
-	if (ret)
+	ret = wait_task_stopped(wo, ptrace, p, event);
+	if (ret) {
+		wo->wo_nr_events++;
 		return ret;
+	}
 
 	/*
 	 * Wait for continued.  There's only one continued state and the
 	 * ptracer can consume it which can confuse the real parent.  Don't
 	 * use WCONTINUED from ptracer.  You don't need or want it.
 	 */
-	return wait_task_continued(wo, p);
+	ret = wait_task_continued(wo, p, event);
+	if (ret)
+		wo->wo_nr_events++;
+	return ret;
 }
 
 /*
  * Do the work of do_wait() for one thread in the group, @tsk.
  *
  * -ECHILD should be in ->notask_error before the first call.
- * Returns nonzero for a final return, when we have unlocked tasklist_lock.
- * Returns zero if the search for a child should continue; then
- * ->notask_error is 0 if there were any eligible children,
- * or still -ECHILD.
+ * Claims events until the batch is full or the list ends,
+ * tasklist_lock held for reading throughout.
  */
-static int do_wait_thread(struct wait_opts *wo, struct task_struct *tsk)
+static void do_wait_thread(struct wait_opts *wo, struct task_struct *tsk)
 {
 	struct task_struct *p;
 
 	list_for_each_entry(p, &tsk->children, sibling) {
-		int ret = wait_consider_task(wo, 0, p);
-
-		if (ret)
-			return ret;
+		if (wo->wo_nr_events >= wo->wo_max_events)
+			return;
+		wait_consider_task(wo, 0, p);
 	}
-
-	return 0;
 }
 
-static int ptrace_do_wait(struct wait_opts *wo, struct task_struct *tsk)
+static void ptrace_do_wait(struct wait_opts *wo, struct task_struct *tsk)
 {
 	struct task_struct *p;
 
 	list_for_each_entry(p, &tsk->ptraced, ptrace_entry) {
-		int ret = wait_consider_task(wo, 1, p);
-
-		if (ret)
-			return ret;
+		if (wo->wo_nr_events >= wo->wo_max_events)
+			return;
+		wait_consider_task(wo, 1, p);
 	}
-
-	return 0;
 }
 
 bool pid_child_should_wake(struct wait_opts *wo, struct task_struct *p)
@@ -1706,51 +1747,66 @@ static int do_wait_pid(struct wait_opts *wo)
 	return 0;
 }
 
-long __do_wait(struct wait_opts *wo)
+/*
+ * One scan under one tasklist_lock read hold, claiming up to
+ * wo_max_events events.  Returns events claimed, or
+ * notask_error, 0 if a matching child exists but no event is
+ * ready yet.  Events are finished by the caller after the
+ * lock is dropped, except the single wait path in __do_wait().
+ */
+static long do_wait_scan(struct wait_opts *wo)
 {
-	long retval;
-
-	/*
-	 * If there is nothing that can match our criteria, just get out.
-	 * We will clear ->notask_error to zero if we see any child that
-	 * might later match our criteria, even if we are not able to reap
-	 * it yet.
-	 */
 	wo->notask_error = -ECHILD;
+	wo->wo_nr_events = 0;
 	if ((wo->wo_type < PIDTYPE_MAX) &&
 	   (!wo->wo_pid || !pid_has_task(wo->wo_pid, wo->wo_type)))
-		goto notask;
+		return wo->notask_error;
 
 	read_lock(&tasklist_lock);
-
 	if (wo->wo_type == PIDTYPE_PID) {
-		retval = do_wait_pid(wo);
-		if (retval)
-			return retval;
+		do_wait_pid(wo);
 	} else {
 		struct task_struct *tsk = current;
 
 		do {
-			retval = do_wait_thread(wo, tsk);
-			if (retval)
-				return retval;
-
-			retval = ptrace_do_wait(wo, tsk);
-			if (retval)
-				return retval;
-
+			do_wait_thread(wo, tsk);
+			if (wo->wo_nr_events < wo->wo_max_events)
+				ptrace_do_wait(wo, tsk);
+			if (wo->wo_nr_events >= wo->wo_max_events)
+				break;
 			if (wo->wo_flags & __WNOTHREAD)
 				break;
 		} while_each_thread(current, tsk);
 	}
 	read_unlock(&tasklist_lock);
 
-notask:
-	retval = wo->notask_error;
-	if (!retval && !(wo->wo_flags & WNOHANG))
-		return -ERESTARTSYS;
+	if (wo->wo_nr_events)
+		return wo->wo_nr_events;
+	return wo->notask_error;
+}
 
-	return retval;
+long __do_wait(struct wait_opts *wo)
+{
+	struct wait_batch_event event = { .rusage = wo->wo_rusage };
+	struct wait_batch_account account = { };
+	long retval;
+
+	wo->wo_events = &event;
+	wo->wo_max_events = 1;
+	retval = do_wait_scan(wo);
+	if (retval <= 0) {
+		if (!retval && !(wo->wo_flags & WNOHANG))
+			return -ERESTARTSYS;
+		return retval;
+	}
+
+	wait_zombie_account(&event, &account);
+	wait_account_flush(&account);
+	wait_event_finish(wo, &event);
+	if (wo->wo_info)
+		*wo->wo_info = event.info;
+	wo->wo_stat = event.wo_stat;
+	return event.info.pid;
 }
 
 static long do_wait(struct wait_opts *wo)
@@ -1832,6 +1888,9 @@ int kernel_waitid_prepare(struct wait_opts *wo, int which, pid_t upid,
 	wo->wo_flags	= options;
 	wo->wo_info	= infop;
 	wo->wo_rusage	= ru;
+	wo->wo_events	= NULL;
+	wo->wo_max_events = 0;
+	wo->wo_nr_events = 0;
 	if (f_flags & O_NONBLOCK)
 		wo->wo_flags |= WNOHANG;
 
@@ -1924,6 +1983,9 @@ long kernel_wait4(pid_t upid, int __user *stat_addr, int options,
 	wo.wo_info	= NULL;
 	wo.wo_stat	= 0;
 	wo.wo_rusage	= ru;
+	wo.wo_events	= NULL;
+	wo.wo_max_events = 0;
+	wo.wo_nr_events = 0;
 	ret = do_wait(&wo);
 	put_pid(pid);
 	if (ret > 0 && stat_addr && put_user(wo.wo_stat, stat_addr))
