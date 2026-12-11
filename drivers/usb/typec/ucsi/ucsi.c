@@ -2009,6 +2009,13 @@ static void ucsi_unregister_port(struct ucsi_connector *con)
 
 	if (con->wq) {
 		mutex_lock(&con->lock);
+		/*
+		 * Clear the cached connected state so that the
+		 * ucsi_con_mutex_lock() callers (e.g. the DP altmode work)
+		 * give up instead of spinning while the partner teardown
+		 * below waits for them in cancel_work_sync().
+		 */
+		clear_bit(UCSI_CONSTAT_CONNECTED.offset, con->status);
 		ucsi_unregister_partner(con);
 		/*
 		 * queue delayed items immediately so they can execute
