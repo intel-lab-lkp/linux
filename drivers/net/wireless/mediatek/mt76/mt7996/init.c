@@ -1302,6 +1302,7 @@ static int mt7996_init_hardware(struct mt7996_dev *dev)
 	for (i = 0; i < ARRAY_SIZE(dev->wed_rro.page_map); i++)
 		INIT_LIST_HEAD(&dev->wed_rro.page_map[i]);
 	spin_lock_init(&dev->wed_rro.lock);
+	spin_lock_init(&dev->spectrum.lock);
 
 	ret = mt7996_variant_type_init(dev);
 	if (ret)
@@ -1832,6 +1833,8 @@ int mt7996_register_device(struct mt7996_dev *dev)
 	if (ret)
 		goto unregister;
 
+	mt7996_spectrum_init(dev);
+
 	return 0;
 
 unregister:
@@ -1851,6 +1854,7 @@ stop_hw:
 void mt7996_unregister_device(struct mt7996_dev *dev)
 {
 	mt7996_set_hw_init_done(dev, false);
+	mt7996_spectrum_free(dev);
 	cancel_work_sync(&dev->dump_work);
 	cancel_work_sync(&dev->wed_rro.work);
 	cancel_work_sync(&dev->reset_work);

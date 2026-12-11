@@ -8,8 +8,10 @@
 
 #include <linux/interrupt.h>
 #include <linux/ktime.h>
+#include <linux/completion.h>
 #include "../mt76_connac.h"
 #include "regs.h"
+#include "spectrum.h"
 
 #define MT7996_MAX_RADIOS		3
 #define MT7996_MAX_INTERFACES		19	/* per-band */
@@ -546,6 +548,120 @@ struct mt7996_dev {
 		u8 type:4;
 		u8 fem:4;
 	} var;
+
+	struct {
+		/** @mutex: must be hold throughout a complete capture */
+		struct mutex mutex;
+
+		/** @rearm_work: captures and emits data */
+		struct delayed_work rearm_work;
+
+		/** @relay: capture data output */
+		struct rchan *relay __guarded_by(&mutex);
+
+		/** @relay_full: set to %true if relay had become full.
+		 *               reset to %false manually.
+		 */
+		bool relay_full __guarded_by(&mutex);
+
+		/** @dead: %true if setting trigger is deactivated */
+		bool dead __guarded_by(&mutex);
+
+		/**
+		 * @trigger: current trigger state which controls the behavior
+		 *           of @rearm_work
+		 */
+		enum mt7996_spectrum_trigger trigger __guarded_by(&mutex);
+
+		/** @lock: serializes spectrum event handling */
+		spinlock_t lock;
+
+		/**
+		 * @capture: relay channel staging area for stitching together a
+		 *           single capture (header and received data events)
+		 */
+		struct mt7996_spectrum_capture *capture __pt_guarded_by(&lock);
+
+		/**
+		 * @all_data_arrived: completes after receiving the
+		 *                    finishing spectrum data event
+		 */
+		struct completion all_data_arrived;
+
+		/** @run: state of the current run */
+		struct {
+			/**
+			 * @seq: sequence number of the current capture since
+			 *       the last restart of @rearm_work
+			 */
+			u32 seq;
+
+			/**
+			 * @retries: consecutive failed attempts before stopping
+			 */
+			u32 retries;
+		} run __guarded_by(&mutex);
+
+		/**
+		 * @rx: state of the current spectrum data request and its
+		 *      spectrum data event responses
+		 */
+		struct {
+			/**
+			 * @data_requested: %true if spectrum data events are
+			 *                  currently expected to arrive. While
+			 *                  %false, all spectrum data events
+			 *                  will be ignored.
+			 */
+			bool data_requested:1;
+
+			/** @invalid_event: unreconcilably invalid data event */
+			bool invalid_event:1;
+
+			/**
+			 * @pkt_mask: data events (by pkt_num) seen for this
+			 *            request
+			 */
+			u32 pkt_mask;
+
+			/**
+			 * @received: number of I/Q values copied for this
+			 *            request
+			 */
+			u32 received;
+
+			/**
+			 * @expected: number of I/Q values expected to be
+			 *            received for this request
+			 */
+			u32 expected;
+		} rx __guarded_by(&lock);
+
+		/** @curr: committed parameters of the current request */
+		struct {
+			u64 timestamp;
+			u32 capture_node;
+			u32 center_freq;
+			u32 samples;
+			enum nl80211_band band;
+			enum mt76_band_id band_idx;
+			enum mt7996_spectrum_bw bw;
+			u8 gain;
+		} curr __guarded_by(&mutex);
+
+		/**
+		 * @user: parameters exposed through debugfs
+		 *
+		 * Must be accessed through READ_ONCE()/WRITE_ONCE().
+		 */
+		struct {
+			u32 repeat;
+			u32 samples;
+			enum nl80211_band band;
+			enum mt7996_spectrum_bw bw;
+			u8 gain;
+		} user;
+	} spectrum;
 };
 
 enum {
@@ -985,6 +1101,9 @@ int mt7996_dfs_init_radar_detector(struct mt7996_phy *phy);
 void mt7996_set_stream_he_eht_caps(struct mt7996_phy *phy);
 void mt7996_set_stream_vht_txbf_caps(struct mt7996_phy *phy);
 void mt7996_update_channel(struct mt76_phy *mphy);
+int mt7996_mcu_spectrum_capture(struct mt7996_dev *dev) __must_hold(&dev->spectrum.mutex);
+void mt7996_spectrum_init(struct mt7996_dev *dev);
+void mt7996_spectrum_free(struct mt7996_dev *dev);
 int mt7996_init_debugfs(struct mt7996_dev *dev);
 void mt7996_debugfs_rx_fw_monitor(struct mt7996_dev *dev, const void *data, int len);
 bool mt7996_debugfs_rx_log(struct mt7996_dev *dev, const void *data, int len);

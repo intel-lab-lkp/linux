@@ -1198,4 +1198,99 @@ struct fixed_rate_table_ctrl {
 	u8 _rsv2;
 } __packed;
 
+enum {
+	UNI_CMD_SPECTRUM_SET_PARAM,
+	UNI_CMD_SPECTRUM_GET_STATUS,
+	UNI_CMD_SPECTRUM_GET_DATA,
+};
+
+enum {
+	UNI_EVENT_SPECTRUM_STATUS,
+	UNI_EVENT_SPECTRUM_DATA,
+};
+
+#define MT7996_SPECTRUM_CAP_NODE_WF0	0x10504000	/* available on all chips */
+#define MT7996_SPECTRUM_CAP_96_BIT	1
+#define MT7996_SPECTRUM_CAP_ON_CHIP	0
+
+struct mt7996_mcu_spectrum_set_param {
+	u8 _rsv[4];
+
+	__le16 tag;
+	__le16 len;
+
+	__le32 trigger;
+	__le32 ring_cap_en;
+	__le32 trigger_event;
+	__le32 capture_node;
+	__le32 capture_len;
+	__le32 cap_stop_cycle;
+	__le32 mac_trigger_event;
+	__le32 source_addr_lsb;
+	__le32 source_addr_msb;
+	__le32 band_idx;
+	__le32 bw;
+	__le32 en_bit_width;
+	__le32 architech;
+	__le32 phy_idx;
+	__le32 emi_start_addr;
+	__le32 emi_end_addr;
+	__le32 emi_msb_addr;
+	__le32 cap_source;
+	__le32 wifi_path;
+	__le32 fix_rx_gain;
+	__le32 rsv[2];
+} __packed;
+
+struct mt7996_mcu_spectrum_get_data {
+	u8 _rsv[4];
+
+	__le16 tag;
+	__le16 len;
+
+	__le32 addr;
+	__le32 addr_offset;
+	__le32 bank;
+	__le32 bank_size;
+	__le32 wf_num;
+	__le32 iq_type;
+	__le32 rsv[6];
+} __packed;
+
+struct mt7996_mcu_spectrum_event {
+	u8 _rsv[4];
+
+	__le16 tag;
+	__le16 len;
+} __packed;
+
+struct mt7996_mcu_spectrum_status_event {
+	u8 _rsv[4];
+
+	__le16 tag;
+	__le16 len;
+
+	__le32 func_index;
+	__le32 cap_done;
+	__le32 _rsv2[15];
+} __packed;
+
+#define MT7996_SPECTRUM_EVENT_DATA_LEN	256
+
+struct mt7996_mcu_spectrum_data_event {
+	u8 _rsv[4];
+
+	__le16 tag;
+	__le16 len;
+
+	__le32 func_index;
+	__le32 pkt_num;
+	__le32 bank;
+	__le32 data_len;	/* 2 * number of samples */
+	__le32 wf_cnt;
+	__le32 samp_cnt;	/* not the sample count, despite the name */
+	__le32 _rsv2[6];
+	__le32 data[MT7996_SPECTRUM_EVENT_DATA_LEN];
+} __packed;
+
 #endif

@@ -15,6 +15,7 @@ enum spectrum_capture_type {
 	ATH_FFT_SAMPLE_HT20_40,
 	ATH_FFT_SAMPLE_ATH10K,
 	ATH_FFT_SAMPLE_ATH11K,
+	MT7996_SPECTRUM_CAPTURE_TYPE,
 };
 
 struct spectrum_capture_tlv {

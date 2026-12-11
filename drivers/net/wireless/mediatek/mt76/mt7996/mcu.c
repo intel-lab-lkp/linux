@@ -1040,6 +1040,109 @@ mt7996_mcu_rx_ps_sync(struct mt7996_dev *dev, struct sk_buff *skb)
 }
 
 static void
+mt7996_spectrum_copy_samples(struct mt7996_dev *dev,
+			     struct mt7996_mcu_spectrum_data_event *event)
+	__must_hold(&dev->spectrum.lock)
+{
+	u32 data_len, pkt_num, base, end;
+
+	data_len = le32_to_cpu(event->data_len);
+	pkt_num = le32_to_cpu(event->pkt_num);
+
+	if (check_mul_overflow(pkt_num, MT7996_SPECTRUM_EVENT_DATA_LEN, &base) ||
+	    check_add_overflow(base, data_len, &end) ||
+	    end > dev->spectrum.rx.expected) {
+		dev->spectrum.rx.invalid_event = true;
+		return;
+	}
+
+	static_assert(MT7996_SPECTRUM_MAX_SAMPLES * 2 <=
+		      MT7996_SPECTRUM_EVENT_DATA_LEN * BITS_PER_TYPE(u32));
+	if (dev->spectrum.rx.pkt_mask & BIT(pkt_num)) {
+		dev->spectrum.rx.invalid_event = true;
+		return;
+	}
+
+	dev->spectrum.rx.pkt_mask |= BIT(pkt_num);
+	dev->spectrum.rx.received += data_len;
+
+	memcpy(&dev->spectrum.capture->data[base], &event->data,
+	       array_size(data_len, sizeof(event->data[0])));
+}
+
+static void
+mt7996_mcu_rx_spectrum_data_event(struct mt7996_dev *dev,
+				  struct mt7996_mcu_spectrum_data_event *event)
+{
+	u32 data_len = le32_to_cpu(event->data_len);
+
+	/* Data events have to be checked to have occurred while the mutex is
+	 * held while mt7996_mcu_spectrum_get_data() is waiting for events. This
+	 * is facilitated by the spinlock, data_requested flag and
+	 * all_data_arrived completion.
+	 */
+	spin_lock(&dev->spectrum.lock);
+	if (!dev->spectrum.rx.data_requested)
+		goto out;
+
+	/* MT7996_SPECTRUM_EVENT_DATA_LEN __le32 values (alternating I and Q)
+	 * per event. data_len == 0 marks end of dump.
+	 */
+	if (data_len) {
+		mt7996_spectrum_copy_samples(dev, event);
+	} else {
+		dev->spectrum.rx.data_requested = false;
+		complete(&dev->spectrum.all_data_arrived);
+	}
+
+out:
+	spin_unlock(&dev->spectrum.lock);
+}
+
+static void
+mt7996_mcu_rx_spectrum_data_event_check(struct mt7996_dev *dev,
+					struct sk_buff *skb)
+{
+	const size_t header_size = offsetof(struct mt7996_mcu_spectrum_data_event, data);
+	struct mt7996_mcu_spectrum_data_event *e;
+	u32 avail_len, data_len;
+
+	if (skb->len < header_size)
+		return;
+
+	e = (struct mt7996_mcu_spectrum_data_event *)skb->data;
+
+	data_len = le32_to_cpu(e->data_len);
+	avail_len = (skb->len - header_size) / sizeof(__le32);
+	if (data_len > avail_len || data_len > MT7996_SPECTRUM_EVENT_DATA_LEN)
+		return;
+
+	mt7996_mcu_rx_spectrum_data_event(dev, e);
+}
+
+static void
+mt7996_mcu_rx_spectrum_event(struct mt7996_dev *dev, struct sk_buff *skb)
+{
+	struct mt7996_mcu_spectrum_event *event;
+	u16 tag;
+
+	skb_pull(skb, sizeof(struct mt7996_mcu_rxd));
+	if (skb->len < sizeof(struct mt7996_mcu_spectrum_event))
+		return;
+
+	event = (struct mt7996_mcu_spectrum_event *)skb->data;
+	tag = le16_to_cpu(event->tag);
+
+	switch (tag) {
+	case UNI_EVENT_SPECTRUM_DATA:
+		mt7996_mcu_rx_spectrum_data_event_check(dev, skb);
+		break;
+	default:
+		break;
+	}
+}
+
+static void
 mt7996_mcu_uni_rx_unsolicited_event(struct mt7996_dev *dev, struct sk_buff *skb)
 {
 	struct mt7996_mcu_rxd *rxd = (struct mt7996_mcu_rxd *)skb->data;
@@ -1062,6 +1165,9 @@ mt7996_mcu_uni_rx_unsolicited_event(struct mt7996_dev *dev, struct sk_buff *skb)
 		break;
 	case MCU_UNI_EVENT_PS_SYNC:
 		mt7996_mcu_rx_ps_sync(dev, skb);
+		break;
+	case MCU_UNI_EVENT_SPECTRUM:
+		mt7996_mcu_rx_spectrum_event(dev, skb);
 		break;
 	default:
 		break;
@@ -6063,4 +6169,249 @@ int mt7996_mcu_set_dup_wtbl(struct mt7996_dev *dev)
 
 	return mt76_mcu_send_msg(&dev->mt76, MCU_WM_UNI_CMD(CHIP_CONFIG), &req,
 				 sizeof(req), true);
+}
+
+static int mt7996_spectrum_chan_bw(struct cfg80211_chan_def *chandef,
+				   enum mt7996_spectrum_bw *bw)
+{
+	u8 chan_bw = mt76_connac_chan_bw(chandef);
+
+	switch (chan_bw) {
+	case CMD_CBW_20MHZ:
+		*bw = MT7996_SPECTRUM_BW_20;
+		break;
+	case CMD_CBW_40MHZ:
+		*bw = MT7996_SPECTRUM_BW_40;
+		break;
+	case CMD_CBW_80MHZ:
+		*bw = MT7996_SPECTRUM_BW_80;
+		break;
+	case CMD_CBW_160MHZ:
+		*bw = MT7996_SPECTRUM_BW_160;
+		break;
+	case CMD_CBW_320MHZ:
+		*bw = MT7996_SPECTRUM_BW_320;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
+static int mt7996_spectrum_prepare_params(struct mt7996_dev *dev)
+	__must_hold(&dev->mt76.mutex)
+	__must_hold(&dev->spectrum.mutex)
+{
+	enum mt7996_spectrum_bw bw, chandef_bw;
+	enum nl80211_band band;
+	struct mt7996_phy *phy;
+	u32 samples;
+	int ret = 0;
+	u8 gain;
+
+	samples = READ_ONCE(dev->spectrum.user.samples);
+	band = READ_ONCE(dev->spectrum.user.band);
+	bw = READ_ONCE(dev->spectrum.user.bw);
+	gain = READ_ONCE(dev->spectrum.user.gain);
+
+	phy = mt7996_band_phy(dev, band);
+	if (!phy)
+		return -EINVAL;
+
+	if (!test_bit(MT76_STATE_RUNNING, &phy->mt76->state))
+		return -ENETDOWN;
+
+	/* setting the capture bandwidth higher than the bandwidth the
+	 * channel is configured with results in invalid data (every
+	 * sample duplicated)
+	 */
+
+	ret = mt7996_spectrum_chan_bw(&phy->mt76->chandef, &chandef_bw);
+	if (ret)
+		return ret;
+
+	if (bw == MT7996_SPECTRUM_BW_AUTO)
+		bw = chandef_bw;
+	else if (bw > chandef_bw)
+		return -EINVAL;
+
+	dev->spectrum.curr.timestamp    = ktime_get_boottime_ns();
+	dev->spectrum.curr.capture_node = MT7996_SPECTRUM_CAP_NODE_WF0;
+	dev->spectrum.curr.center_freq  = phy->mt76->chandef.center_freq1;
+	dev->spectrum.curr.samples      = min(samples,
+					      MT7996_SPECTRUM_MAX_SAMPLES);
+	dev->spectrum.curr.band         = band;
+	dev->spectrum.curr.bw           = bw;
+	dev->spectrum.curr.gain         = gain;
+	dev->spectrum.curr.band_idx     = phy->mt76->band_idx;
+
+	spin_lock_bh(&dev->spectrum.lock);
+	dev->spectrum.rx.expected = dev->spectrum.curr.samples * 2;
+	spin_unlock_bh(&dev->spectrum.lock);
+
+	return ret;
+}
+
+/**
+ * mt7996_mcu_spectrum_set_param() - request and execute a spectrum capture
+ * @dev: mt7996 device
+ *
+ * This waits on the MCU to finish the capture. On success, the MCU filled its
+ * internal capture buffer.
+ *
+ * If called consecutively without reading the buffer, the unread data gets
+ * lost.
+ *
+ * Context: Takes and releases @dev->mt76.mutex.
+ *
+ * Return: %0 on success, %-Exxx on error
+ */
+static int mt7996_mcu_spectrum_set_param(struct mt7996_dev *dev)
+	__must_hold(&dev->spectrum.mutex)
+{
+	struct mt7996_mcu_spectrum_status_event *event;
+	struct mt7996_mcu_spectrum_set_param req = {
+		.tag = cpu_to_le16(UNI_CMD_SPECTRUM_SET_PARAM),
+		.len = cpu_to_le16(sizeof(req) - 4),
+
+		.trigger = cpu_to_le32(1),
+		.en_bit_width = cpu_to_le32(MT7996_SPECTRUM_CAP_96_BIT),
+		.architech = cpu_to_le32(MT7996_SPECTRUM_CAP_ON_CHIP),
+	};
+	struct sk_buff *skb;
+	int ret;
+
+	/* channel must not switch between preparing the parameters and
+	 * executing the capture command
+	 */
+
+	mutex_lock(&dev->mt76.mutex);
+
+	ret = mt7996_spectrum_prepare_params(dev);
+	if (ret)
+		goto out;
+
+	req.capture_node = cpu_to_le32(dev->spectrum.curr.capture_node);
+	req.capture_len = cpu_to_le32(dev->spectrum.curr.samples);
+	/* because of DBDC: firmware wants 0 in band_idx, actual band in phy_idx */
+	req.band_idx = cpu_to_le32(0);
+	req.phy_idx = cpu_to_le32(dev->spectrum.curr.band_idx);
+	req.bw = cpu_to_le32(dev->spectrum.curr.bw);
+	req.fix_rx_gain = cpu_to_le32(dev->spectrum.curr.gain);
+
+	ret = mt76_mcu_send_and_get_msg(&dev->mt76, MCU_WM_UNI_CMD(SPECTRUM),
+					&req, sizeof(req), true, &skb);
+	if (ret)
+		goto out_print;
+
+	if (skb->len < sizeof(struct mt7996_mcu_spectrum_status_event)) {
+		ret = -EPROTO;
+		goto out_free_skb;
+	}
+
+	event = (struct mt7996_mcu_spectrum_status_event *)skb->data;
+	if (!le32_to_cpu(event->cap_done)) {
+		ret = -EIO;
+		goto out_free_skb;
+	}
+
+out_free_skb:
+	dev_kfree_skb(skb);
+
+out_print:
+	dev_dbg(dev->mt76.dev,
+		"spectrum: SET_PARAM(node = %u, len = %u, band = %u, bw = %u, gain = %u) -> %d\n",
+		dev->spectrum.curr.capture_node, dev->spectrum.curr.samples,
+		dev->spectrum.curr.band_idx, dev->spectrum.curr.bw,
+		dev->spectrum.curr.gain, ret);
+
+out:
+	mutex_unlock(&dev->mt76.mutex);
+	return ret;
+}
+
+/**
+ * mt7996_mcu_spectrum_get_data() - process latest capture data
+ * @dev: mt7996 device
+ *
+ * Return: %0 on success, %-EAGAIN on invalid/incomplete response,
+ *         %-Exxx on error
+ */
+static int mt7996_mcu_spectrum_get_data(struct mt7996_dev *dev)
+	__must_hold(&dev->spectrum.mutex)
+{
+	struct mt7996_mcu_spectrum_get_data req = {
+		.tag = cpu_to_le16(UNI_CMD_SPECTRUM_GET_DATA),
+		.len = cpu_to_le16(sizeof(req) - 4),
+	};
+	unsigned long completed = 0;
+	int ret;
+
+	reinit_completion(&dev->spectrum.all_data_arrived);
+
+	spin_lock_bh(&dev->spectrum.lock);
+	memset(dev->spectrum.capture, 0,
+	       struct_size(dev->spectrum.capture, data, MT7996_SPECTRUM_MAX_SAMPLES));
+	dev->spectrum.rx.data_requested = true;
+	dev->spectrum.rx.invalid_event = false;
+	dev->spectrum.rx.pkt_mask = 0;
+	dev->spectrum.rx.received = 0;
+	spin_unlock_bh(&dev->spectrum.lock);
+
+	ret = mt76_mcu_send_msg(&dev->mt76, MCU_WM_UNI_CMD(SPECTRUM),
+				&req, sizeof(req), false);
+	if (ret)
+		goto out;
+
+	completed = wait_for_completion_timeout(&dev->spectrum.all_data_arrived,
+						msecs_to_jiffies(100));
+
+out:
+	spin_lock_bh(&dev->spectrum.lock);
+	dev->spectrum.rx.data_requested = false;
+	/* Not every corner case of invalid data events can ever be handled
+	 * because there is no identifier from GET_DATA preserved in the data
+	 * events. After having checked most invalid states, arriving events
+	 * have to be assumed to be valid. Invalid firmware behavior regarding
+	 * spectrum data events hasn't been observed yet.
+	 */
+	if (!ret && (!completed ||
+		     dev->spectrum.rx.invalid_event ||
+		     dev->spectrum.rx.received != dev->spectrum.curr.samples * 2))
+		ret = -EAGAIN;
+	spin_unlock_bh(&dev->spectrum.lock);
+
+	dev_dbg(dev->mt76.dev, "spectrum: GET_DATA -> %d\n", ret);
+	return ret;
+}
+
+/**
+ * mt7996_mcu_spectrum_capture() - do a spectrum capture
+ * @dev: mt7996 device
+ *
+ * Captures spectrum data and waits until all data has been received and
+ * processed.
+ *
+ * Context: Sleeps. Must hold @dev->spectrum.mutex.
+ *
+ * Return: %0 on success, %-EAGAIN on invalid/incomplete response,
+ *         %-Exxx on error
+ *
+ * After an %-EAGAIN error, before calling mt7996_mcu_spectrum_capture() again,
+ * caller should wait some time to make %-EAGAIN reappearing less likely.
+ * %-EAGAIN may be returned indefinitely.
+ */
+int mt7996_mcu_spectrum_capture(struct mt7996_dev *dev)
+	__must_hold(&dev->spectrum.mutex)
+{
+	int ret;
+
+	ret = mt7996_mcu_spectrum_set_param(dev);
+	if (ret)
+		return ret;
+
+	ret = mt7996_mcu_spectrum_get_data(dev);
+
+	return ret;
 }
