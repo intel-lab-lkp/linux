@@ -9,6 +9,7 @@
 #include <linux/types.h>
 
 struct work_struct;
+struct workqueue_struct;
 
 /* Module modprobe variables */
 struct xe_modparam {
@@ -30,6 +31,7 @@ struct xe_modparam {
 extern struct xe_modparam xe_modparam;
 
 bool xe_destroy_wq_queue(struct work_struct *work);
+struct workqueue_struct *xe_destroy_wq_get(void);
 void xe_destroy_wq_flush(void);
 
 #endif

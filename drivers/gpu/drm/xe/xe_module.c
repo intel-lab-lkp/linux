@@ -128,6 +128,19 @@ bool xe_destroy_wq_queue(struct work_struct *work)
 }
 
 /**
+ * xe_destroy_wq_get() - Get the destroy workqueue
+ *
+ * See xe_destroy_wq_queue() for the lifetime guarantees of the returned
+ * workqueue.
+ *
+ * Return: the module-wide destroy workqueue.
+ */
+struct workqueue_struct *xe_destroy_wq_get(void)
+{
+	return xe_destroy_wq;
+}
+
+/**
  * xe_destroy_wq_flush() - Flush the destroy workqueue
  *
  * Drains all pending destroy work. Called from PCI remove to ensure
