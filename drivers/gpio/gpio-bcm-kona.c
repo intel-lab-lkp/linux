@@ -639,7 +639,8 @@ static int bcm_kona_gpio_probe(struct platform_device *pdev)
 
 	bcm_kona_gpio_reset(kona_gpio);
 
-	ret = devm_gpiochip_add_data(dev, chip, kona_gpio);
+	raw_spin_lock_init(&kona_gpio->lock);
+	ret = gpiochip_add_data(chip, kona_gpio);
 	if (ret < 0) {
 		dev_err(dev, "Couldn't add GPIO chip -- %d\n", ret);
 		goto err_irq_domain;
@@ -651,7 +652,7 @@ static int bcm_kona_gpio_probe(struct platform_device *pdev)
 						 bank);
 	}
 
-	raw_spin_lock_init(&kona_gpio->lock);
+	platform_set_drvdata(pdev, kona_gpio);
 
 	return 0;
 
@@ -661,11 +662,27 @@ err_irq_domain:
 	return ret;
 }
 
+static void bcm_kona_gpio_remove(struct platform_device *pdev)
+{
+	struct bcm_kona_gpio *kona_gpio = platform_get_drvdata(pdev);
+	unsigned int i;
+
+	for (i = 0; i < kona_gpio->num_bank; i++)
+		irq_set_chained_handler_and_data(kona_gpio->banks[i].irq, NULL, NULL);
+
+	gpiochip_remove(&kona_gpio->gpio_chip);
+	for (i = 0; i < kona_gpio->gpio_chip.ngpio; i++)
+		irq_dispose_mapping(irq_find_mapping(kona_gpio->irq_domain, i));
+
+	irq_domain_remove(kona_gpio->irq_domain);
+}
+
 static struct platform_driver bcm_kona_gpio_driver = {
 	.driver = {
 			.name = "bcm-kona-gpio",
 			.of_match_table = bcm_kona_gpio_of_match,
 	},
 	.probe = bcm_kona_gpio_probe,
+	.remove = bcm_kona_gpio_remove,
 };
 builtin_platform_driver(bcm_kona_gpio_driver);
