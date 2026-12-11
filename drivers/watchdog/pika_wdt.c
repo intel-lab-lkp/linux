@@ -196,6 +196,9 @@ static long pikawdt_ioctl(struct file *file,
 		if (get_user(new_value, p))
 			return -EFAULT;
 
+		if (new_value < 1 || new_value > WDT_HW_TIMEOUT)
+			return -EINVAL;
+
 		heartbeat = new_value;
 		pikawdt_keepalive();
 
