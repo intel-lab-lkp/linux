@@ -1625,6 +1625,34 @@ static struct stm32_desc_pin *stm32_pctrl_get_desc_pin_from_gpio(struct stm32_pi
 	return NULL;
 }
 
+static void stm32_gpiolib_release_bank(struct stm32_pinctrl *pctl,
+				       struct stm32_gpio_bank *bank)
+{
+	unsigned int i;
+
+	if (bank->range.gc)
+		pinctrl_remove_gpio_range(pctl->pctl_dev, &bank->range);
+
+	if (bank->domain) {
+		for (i = 0; i < STM32_GPIO_IRQ_LINE; i++)
+			irq_dispose_mapping(irq_find_mapping(bank->domain, i));
+		irq_domain_remove(bank->domain);
+	}
+}
+
+static void stm32_gpiolib_unregister_banks(void *data)
+{
+	struct stm32_pinctrl *pctl = data;
+	unsigned int i = pctl->nbanks;
+
+	while (i--) {
+		struct stm32_gpio_bank *bank = &pctl->banks[i];
+
+		gpiochip_remove(&bank->gpio_chip);
+		stm32_gpiolib_release_bank(pctl, bank);
+	}
+}
+
 static int stm32_gpiolib_register_bank(struct stm32_pinctrl *pctl, struct fwnode_handle *fwnode)
 {
 	struct stm32_gpio_bank *bank = &pctl->banks[pctl->nbanks];
@@ -1673,8 +1701,6 @@ static int stm32_gpiolib_register_bank(struct stm32_pinctrl *pctl, struct fwnode
 		range->base = range->id * STM32_GPIO_PINS_PER_BANK;
 		range->npins = npins;
 		range->gc = &bank->gpio_chip;
-		pinctrl_add_gpio_range(pctl->pctl_dev,
-				       &pctl->banks[bank_nr].range);
 	}
 
 	if (fwnode_property_read_u32(fwnode, "st,bank-ioport", &bank_ioport_nr))
@@ -1691,18 +1717,6 @@ static int stm32_gpiolib_register_bank(struct stm32_pinctrl *pctl, struct fwnode
 	bank->io_sync_control = pctl->match_data->io_sync_control;
 	bank->rif_control = pctl->match_data->rif_control;
 	spin_lock_init(&bank->lock);
-
-	if (pctl->domain) {
-		/* create irq hierarchical domain */
-		bank->fwnode = fwnode;
-
-		bank->domain = irq_domain_create_hierarchy(pctl->domain, 0, STM32_GPIO_IRQ_LINE,
-							   bank->fwnode, &stm32_gpio_domain_ops,
-							   bank);
-
-		if (!bank->domain)
-			return -ENODEV;
-	}
 
 	names = devm_kcalloc(dev, npins, sizeof(char *), GFP_KERNEL);
 	if (!names)
@@ -1721,8 +1735,24 @@ static int stm32_gpiolib_register_bank(struct stm32_pinctrl *pctl, struct fwnode
 
 	bank->gpio_chip.names = (const char * const *)names;
 
+	if (pctl->domain) {
+		/* create irq hierarchical domain */
+		bank->fwnode = fwnode;
+
+		bank->domain = irq_domain_create_hierarchy(pctl->domain, 0, STM32_GPIO_IRQ_LINE,
+							   bank->fwnode, &stm32_gpio_domain_ops,
+							   bank);
+
+		if (!bank->domain)
+			return -ENODEV;
+	}
+
+	if (range->gc)
+		pinctrl_add_gpio_range(pctl->pctl_dev, range);
+
 	err = gpiochip_add_data(&bank->gpio_chip, bank);
 	if (err) {
+		stm32_gpiolib_release_bank(pctl, bank);
 		dev_err(dev, "Failed to add gpiochip(%d)!\n", bank_nr);
 		return err;
 	}
@@ -1994,15 +2024,15 @@ int stm32_pctl_probe(struct platform_device *pdev)
 		pctl->nbanks++;
 	}
 
+	ret = devm_add_action(dev, stm32_gpiolib_unregister_banks, pctl);
+	if (ret)
+		goto err_register;
+
 	dev_info(dev, "Pinctrl STM32 initialized\n");
 
 	return 0;
 err_register:
-	for (i = 0; i < pctl->nbanks; i++) {
-		struct stm32_gpio_bank *bank = &pctl->banks[i];
-
-		gpiochip_remove(&bank->gpio_chip);
-	}
+	stm32_gpiolib_unregister_banks(pctl);
 
 	clk_bulk_disable_unprepare(banks, pctl->clks);
 	clk_bulk_put(banks, pctl->clks);
