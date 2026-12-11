@@ -98,6 +98,8 @@ static int sp_platform_probe(struct platform_device *pdev)
 {
 	struct sp_device *sp;
 	struct sp_platform *sp_platform;
+	const struct ccp_vdata *ccp_vdata;
+	struct resource *res;
 	struct device *dev = &pdev->dev;
 	enum dev_dma_attr attr;
 	int ret;
@@ -120,7 +122,17 @@ static int sp_platform_probe(struct platform_device *pdev)
 		goto e_err;
 	}
 
-	sp->io_map = devm_platform_ioremap_resource(pdev, 0);
+	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+	ccp_vdata = sp->dev_vdata->ccp_vdata;
+	if (res && ccp_vdata &&
+	    resource_size(res) < (resource_size_t)ccp_vdata->offset +
+				 ccp_vdata->io_regs_size) {
+		dev_err(dev, "MMIO resource is too small for CCP registers\n");
+		ret = -ENODEV;
+		goto e_err;
+	}
+
+	sp->io_map = devm_ioremap_resource(dev, res);
 	if (IS_ERR(sp->io_map)) {
 		ret = PTR_ERR(sp->io_map);
 		goto e_err;
