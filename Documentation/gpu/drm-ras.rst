@@ -32,7 +32,8 @@ Nodes
 Nodes are logical abstractions representing an error type or error source within
 the device. Each node has a type, such as error counter or retired pages.
 Retired-pages nodes list the memory pages that the device has taken out of
-service, with their address, size and status.
+service, with their address, size and status. A retired page is a page that
+has been offlined for good: the device does not use it again.
 
 Drivers are responsible for registering and unregistering nodes via the
 `drm_ras_node_register()` and `drm_ras_node_unregister()` APIs.
