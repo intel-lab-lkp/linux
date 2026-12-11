@@ -1069,6 +1069,7 @@ __compound_send_recv(const unsigned int xid, struct cifs_ses *ses,
 		{ .value = 0, .instance = 0 }
 	};
 	unsigned int instance;
+	bool handed_over = false;
 	char *buf;
 
 	optype = flags & CIFS_OP_MASK;
@@ -1161,11 +1162,40 @@ __compound_send_recv(const unsigned int xid, struct cifs_ses *ses,
 		cifs_save_when_sent(mid[i]);
 
 	if (rc < 0) {
-		revert_current_mid(server, num_rqst);
-		server->sequence_number -= 2;
+		/*
+		 * Like in __cifs_call_async(), the send may fail after
+		 * the requests reached the server, then the demultiplex
+		 * thread may already have found or dequeued a mid and
+		 * called its callback, which returns the credits of the
+		 * response. Only if that didn't happen for any of them,
+		 * we remove them and return the credits below. Otherwise
+		 * we wait for the responses like after a successful send,
+		 * the reconnect that follows the failed send completes
+		 * the remaining mids.
+		 */
+		spin_lock(&server->mid_queue_lock);
 		for (i = 0; i < num_rqst; i++) {
-			delete_mid(server, mid[i]);
-			cancelled_mid[i] = true;
+			/* only the reference of the request */
+			if (cifs_mid_handed_over_locked(server, mid[i], 1))
+				handed_over = true;
+		}
+		if (!handed_over) {
+			for (i = 0; i < num_rqst; i++)
+				__delete_mid_locked(server, mid[i]);
+		}
+		spin_unlock(&server->mid_queue_lock);
+
+		if (handed_over) {
+			cifs_server_dbg(FYI, "send failed with %d, but a mid was already handed over\n",
+					rc);
+			rc = 0;
+		} else {
+			revert_current_mid(server, num_rqst);
+			server->sequence_number -= 2;
+			for (i = 0; i < num_rqst; i++) {
+				release_mid(server, mid[i]);
+				cancelled_mid[i] = true;
+			}
 		}
 		cond_sock_shutdown(server);
 	}
@@ -1177,8 +1207,11 @@ __compound_send_recv(const unsigned int xid, struct cifs_ses *ses,
 	 * will not receive a response to - return credits back
 	 */
 	if (rc < 0 || (flags & CIFS_NO_SRV_RSP)) {
-		for (i = 0; i < num_rqst; i++)
-			add_credits(server, &credits[i], optype);
+		/* the callbacks of handed over mids already returned them */
+		if (!handed_over) {
+			for (i = 0; i < num_rqst; i++)
+				add_credits(server, &credits[i], optype);
+		}
 		goto out;
 	}
 
