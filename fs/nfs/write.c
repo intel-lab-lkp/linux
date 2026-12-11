@@ -843,7 +843,8 @@ static void nfs_io_completion_commit(void *inode)
 
 /*
  * A flush that stops at write congestion instead of waiting for it:
- * nfs_flush_nowait(), and the work items that finish what it leaves.
+ * nfs_flush_nowait(), and the work items that finish what it leaves. With
+ * @unthrottled, it neither waits nor stops.
  * Writeback has to go through do_writepages(), which maintains the bdi's
  * bandwidth estimate, so nfs_flush_mapping() can only hand this to
  * nfs_writepages() through the inode. It is found by task.
@@ -852,6 +853,7 @@ struct nfs_flush_ctx {
 	struct list_head	list;		/* on nfs_inode->flush_ctxs */
 	struct task_struct	*task;		/* task doing the flush */
 	int			how;		/* FLUSH_* flags to add, as wb_priority() */
+	bool			unthrottled;	/* ignore congestion */
 	struct nfs_client	*congested_clp;	/* set if the flush stopped */
 };
 
@@ -930,7 +932,7 @@ int nfs_writepages(struct address_space *mapping, struct writeback_control *wbc)
 		nfs_pageio_init_write(&pgio, inode, priority, false,
 				      &nfs_async_write_completion_ops);
 		pgio.pg_io_completion = ioc;
-		pgio.pg_throttle = 1;
+		pgio.pg_throttle = !(ctx && ctx->unthrottled);
 		while ((folio = writeback_iter(mapping, wbc, folio, &err))) {
 			err = nfs_do_writepage(folio, wbc, &pgio);
 			folio_unlock(folio);
@@ -1106,6 +1108,8 @@ static void nfs_flush_async_work(struct work_struct *work)
 		 * lookup is seen by the check below.
 		 */
 		smp_mb__after_atomic();
+		/* A recalled delegation's return waits for this */
+		ctx.unthrottled = test_bit(NFS_INO_FLUSH_UNTHROTTLED, flags);
 		ret = nfs_flush_mapping(inode->i_mapping, &ctx);
 		trace_nfs_flush_async_done(inode, ret);
 		/*

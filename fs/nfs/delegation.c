@@ -672,6 +672,7 @@ static void nfs_delegation_wb_work(struct work_struct *work)
 	spin_lock(&delegation->lock);
 	delegation->return_wb = NULL;
 	clear_bit(NFS_DELEGATION_RETURN_PENDING, &delegation->flags);
+	clear_bit(NFS_INO_FLUSH_UNTHROTTLED, &NFS_I(inode)->flags);
 	done = wb->done;
 	detached = !delegation->inode;
 	spin_unlock(&delegation->lock);
@@ -740,11 +741,32 @@ nfs_delegation_start_return_clock(struct nfs_server *server,
 	return deadline;
 }
 
-/* A CB_RECALL came in: the server's clock for revoking it is running */
+/*
+ * A CB_RECALL came in: the server's clock for revoking it is running, and
+ * another client is waiting for the return.
+ */
 static void nfs_delegation_recalled(struct nfs_server *server,
 				    struct nfs_delegation *delegation)
 {
 	nfs_delegation_start_return_clock(server, delegation);
+	set_bit(NFS_DELEGATION_RECALLED, &delegation->flags);
+}
+
+/*
+ * A recalled delegation's return has a client waiting for it, so don't
+ * throttle the writeback that the return waits for. If a recall comes in
+ * while an LRU return is pending, switch its writeback over. A pass that
+ * is waiting for congestion to clear when that happens carries on once it
+ * has. Called with delegation->lock held, and return_wb set.
+ */
+static bool nfs_delegation_unthrottle(struct inode *inode,
+				      struct nfs_delegation *delegation)
+{
+	lockdep_assert_held(&delegation->lock);
+	if (!test_bit(NFS_DELEGATION_RECALLED, &delegation->flags))
+		return false;
+	return !test_and_set_bit(NFS_INO_FLUSH_UNTHROTTLED,
+				 &NFS_I(inode)->flags);
 }
 
 /*
@@ -760,9 +782,17 @@ static bool nfs_delegation_defer_return(struct nfs_server *server,
 {
 	struct nfs_delegation_wb *wb;
 	unsigned long deadline, now;
+	bool start = false;
 
-	if (test_bit(NFS_DELEGATION_RETURN_PENDING, &delegation->flags))
+	if (test_bit(NFS_DELEGATION_RETURN_PENDING, &delegation->flags)) {
+		spin_lock(&delegation->lock);
+		if (delegation->return_wb)
+			start = nfs_delegation_unthrottle(inode, delegation);
+		spin_unlock(&delegation->lock);
+		if (start)
+			nfs_flush_async_start(inode);
 		return true;
+	}
 	deadline = nfs_delegation_start_return_clock(server, delegation);
 	now = jiffies;
 	if (time_after_eq(now, deadline))
@@ -797,6 +827,7 @@ static bool nfs_delegation_defer_return(struct nfs_server *server,
 	delegation->return_wb = wb;
 	/* No new opens under this delegation: it would collect more data */
 	set_bit(NFS_DELEGATION_RETURN_PENDING, &delegation->flags);
+	nfs_delegation_unthrottle(inode, delegation);
 	/* The allocation may have slept */
 	now = jiffies;
 	queue_delayed_work(nfsiod_workqueue, &wb->work,
