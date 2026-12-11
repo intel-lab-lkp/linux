@@ -4660,7 +4660,9 @@ void phylink_replay_link_end(struct phylink *pl)
 		 __func__))
 		return;
 
-	pl->force_major_config = true;
+	if (!test_bit(PHYLINK_DISABLE_STOPPED, &pl->phylink_disable_state))
+		pl->force_major_config = true;
+
 	phylink_enable_and_run_resolve(pl, PHYLINK_DISABLE_REPLAY);
 	flush_work(&pl->resolve);
 }
