@@ -37,6 +37,13 @@ int __init __efi_memmap_init(struct efi_memory_map_data *data)
 
 	phys_map = data->phys_map;
 
+	/* The number of descriptors is computed from the size of one */
+	if (!data->desc_size) {
+		pr_err("Memory map has no descriptor size! phys_map=%pa, size=0x%lx\n",
+		       &phys_map, data->size);
+		return -EINVAL;
+	}
+
 	if (data->flags & EFI_MEMMAP_LATE)
 		map.map = memremap(phys_map, data->size, MEMREMAP_WB);
 	else
