@@ -1115,6 +1115,18 @@ nfs_local_iocb_init(struct nfs_pgio_header *hdr, struct nfsd_file *localio)
 	return iocb;
 }
 
+/**
+ * nfs_local_doio - start a READ or WRITE through the local server
+ * @clp: client the I/O is for
+ * @localio: local file, whose reference passes to this function
+ * @hdr: the I/O to start
+ * @call_ops: completion callbacks for @hdr
+ *
+ * Return: 0 if the I/O was started, or -EAGAIN if it could not be. In the
+ * latter case @localio has been released, and @hdr is ready for the caller
+ * to send over the wire instead (a WRITE is made NFS_FILE_SYNC). Any other
+ * error means that @hdr has already been completed with that error.
+ */
 int nfs_local_doio(struct nfs_client *clp, struct nfsd_file *localio,
 		   struct nfs_pgio_header *hdr,
 		   const struct rpc_call_ops *call_ops)
@@ -1123,11 +1135,11 @@ int nfs_local_doio(struct nfs_client *clp, struct nfsd_file *localio,
 	int status = 0;
 
 	if (!hdr->args.count)
-		return 0;
+		goto out_fallback;
 
 	iocb = nfs_local_iocb_init(hdr, localio);
 	if (IS_ERR(iocb))
-		return PTR_ERR(iocb);
+		goto out_fallback;
 
 	switch (hdr->rw_mode) {
 	case FMODE_READ:
@@ -1148,6 +1160,17 @@ int nfs_local_doio(struct nfs_client *clp, struct nfsd_file *localio,
 		nfs_local_hdr_release(hdr, call_ops);
 	}
 	return status;
+
+out_fallback:
+	nfs_local_file_put(localio);
+	/*
+	 * A COMMIT may still go through LOCALIO, and would return the
+	 * client's boot verifier rather than the one nfsd gives this WRITE.
+	 * Make the WRITE stable so that it doesn't need a COMMIT.
+	 */
+	if (hdr->rw_mode == FMODE_WRITE)
+		hdr->args.stable = NFS_FILE_SYNC;
+	return -EAGAIN;
 }
 
 static void
