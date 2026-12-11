@@ -1166,14 +1166,21 @@ static int ioctl_queue_iso(struct client *client, union ioctl_arg *arg)
 {
 	struct fw_cdev_queue_iso *a = &arg->queue_iso;
 	struct fw_cdev_iso_packet __user *p, *end, *next;
-	struct fw_iso_context *ctx = client->iso_context;
-	unsigned long payload, buffer_end, transmit_header_bytes = 0;
+	struct fw_iso_context *ctx;
+	unsigned long vm_start, payload, buffer_end, transmit_header_bytes = 0;
 	u32 control;
 	int count;
 	DEFINE_RAW_FLEX(struct fw_iso_packet, u, header, 64);
 
-	if (ctx == NULL || a->handle != 0)
-		return -EINVAL;
+	scoped_guard(mutex, &client->iso_context_mutex) {
+		ctx = client->iso_context;
+		if (!ctx || a->handle != 0)
+			return -EINVAL;
+
+		vm_start = client->vm_start;
+		buffer_end = client->buffer.pages ?
+			client->buffer.page_count << PAGE_SHIFT : 0;
+	}
 
 	/*
 	 * If the user passes a non-NULL data pointer, has mmap()'ed
@@ -1184,10 +1191,8 @@ static int ioctl_queue_iso(struct client *client, union ioctl_arg *arg)
 	 * use the indirect payload, the iso buffer need not be mapped
 	 * and the a->data pointer is ignored.
 	 */
-	payload = (unsigned long)a->data - client->vm_start;
-	buffer_end = client->buffer.page_count << PAGE_SHIFT;
-	if (a->data == 0 || client->buffer.pages == NULL ||
-	    payload >= buffer_end) {
+	payload = (unsigned long)a->data - vm_start;
+	if (a->data == 0 || !buffer_end || payload >= buffer_end) {
 		payload = 0;
 		buffer_end = 0;
 	}
@@ -1253,7 +1258,7 @@ static int ioctl_queue_iso(struct client *client, union ioctl_arg *arg)
 
 	a->size    -= uptr_to_u64(p) - a->packets;
 	a->packets  = uptr_to_u64(p);
-	a->data     = client->vm_start + payload;
+	a->data     = vm_start + payload;
 
 	return count;
 }
@@ -1885,15 +1890,12 @@ static long fw_device_op_ioctl(struct file *file,
 static int fw_device_op_mmap(struct file *file, struct vm_area_struct *vma)
 {
 	struct client *client = file->private_data;
+	struct fw_iso_buffer buffer = {};
 	unsigned long size;
 	int page_count, ret;
 
 	if (fw_device_is_shutdown(client->device))
 		return -ENODEV;
-
-	/* FIXME: We could support multiple buffers, but we don't. */
-	if (client->buffer.pages != NULL)
-		return -EBUSY;
 
 	if (!(vma->vm_flags & VM_SHARED))
 		return -EINVAL;
@@ -1901,35 +1903,40 @@ static int fw_device_op_mmap(struct file *file, struct vm_area_struct *vma)
 	if (vma->vm_start & ~PAGE_MASK)
 		return -EINVAL;
 
-	client->vm_start = vma->vm_start;
 	size = vma->vm_end - vma->vm_start;
 	page_count = size >> PAGE_SHIFT;
 	if (size & ~PAGE_MASK)
 		return -EINVAL;
 
-	ret = fw_iso_buffer_alloc(&client->buffer, page_count);
+	guard(mutex)(&client->iso_context_mutex);
+
+	/* FIXME: We could support multiple buffers, but we don't. */
+	if (client->buffer.pages)
+		return -EBUSY;
+
+	ret = fw_iso_buffer_alloc(&buffer, page_count);
 	if (ret < 0)
 		return ret;
 
-	scoped_guard(mutex, &client->iso_context_mutex) {
-		// The direction of DMA can be determined if the isochronous context is already
-		// allocated. If not, the DMA mapping operation is postponed after the allocation.
-		if (client->iso_context) {
-			ret = fw_iso_buffer_map_dma(&client->buffer, client->device->card,
-						    iso_dma_direction(client->iso_context));
-			if (ret < 0)
-				goto fail;
-		}
+	// The direction of DMA can be determined if the isochronous context is already
+	// allocated. If not, the DMA mapping operation is postponed after the allocation.
+	if (client->iso_context) {
+		ret = fw_iso_buffer_map_dma(&buffer, client->device->card,
+					    iso_dma_direction(client->iso_context));
+		if (ret < 0)
+			goto fail;
 	}
 
-	ret = vm_map_pages_zero(vma, client->buffer.pages,
-				client->buffer.page_count);
+	ret = vm_map_pages_zero(vma, buffer.pages, buffer.page_count);
 	if (ret < 0)
 		goto fail;
 
+	client->vm_start = vma->vm_start;
+	client->buffer = buffer;
+
 	return 0;
  fail:
-	fw_iso_buffer_destroy(&client->buffer, client->device->card);
+	fw_iso_buffer_destroy(&buffer, client->device->card);
 	return ret;
 }
 
