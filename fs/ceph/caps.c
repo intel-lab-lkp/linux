@@ -2589,6 +2589,16 @@ static int flush_mdlog_and_wait_inode_unsafe_requests(struct inode *inode)
 		unsigned int max_sessions;
 		int i;
 
+		/*
+		 * r_session is set before the message is built and queued
+		 * without mdsc->mutex.  Let the newest requests be queued
+		 * first, so the flush does not overtake them.
+		 */
+		if (req1)
+			ceph_mdsc_wait_for_dispatch(req1);
+		if (req2)
+			ceph_mdsc_wait_for_dispatch(req2);
+
 		mutex_lock(&mdsc->mutex);
 		max_sessions = mdsc->max_sessions;
 

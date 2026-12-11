@@ -375,6 +375,34 @@ struct ceph_mds_request {
  * route: it is set before the message is built.
  */
 #define CEPH_MDS_R_QUEUED		(12)
+/*
+ * A dispatch owner has claimed the right to rebuild and send
+ * req->r_request.  Claimed under mdsc->mutex by the context that
+ * decides the request needs a dispatch, in the same critical section
+ * (ceph_mdsc_submit_request(), handle_forward(), kick_requests(),
+ * __wake_requests() via claim_dispatch(), or replay_unsafe_requests()),
+ * and handed over to __do_request() or the replay send; held across
+ * the unlocked send window and released under mdsc->mutex with
+ * release_dispatch().  replay_unsafe_requests() and ceph_mdsc_sync()
+ * wait for it with wait_for_dispatch() instead of skipping a request
+ * in flight.
+ */
+#define CEPH_MDS_R_DISPATCHING		(13)
+/*
+ * Another context observed a session/request state change while a
+ * dispatch owner held the request and wants a re-evaluation.  It is a
+ * request to re-evaluate, not a guarantee that a resend is still
+ * needed: __do_request() drops a request that is no longer registered
+ * or whose r_attempts nobody has zeroed.
+ *
+ * Set under mdsc->mutex, and only while DISPATCHING is held; the owner
+ * consumes it under mdsc->mutex before it releases DISPATCHING and
+ * re-evaluates without releasing.  A producer that finds DISPATCHING
+ * clear claims the dispatch itself instead (handle_forward()), or
+ * leaves it to the kick_requests() that follows
+ * (cleanup_session_requests()).
+ */
+#define CEPH_MDS_R_RESEND		(14)
 	unsigned long	r_req_flags;
 
 	struct mutex r_fill_mutex;
@@ -436,6 +464,31 @@ struct ceph_mds_request {
 	int               r_attempts;   /* resend attempts */
 	int               r_num_fwd;    /* number of forward attempts */
 	int               r_resend_mds; /* mds to resend to next, if any*/
+	u32               r_send_mdsmap_epoch; /* mdsmap epoch to encode */
+	/*
+	 * Copies of r_attempts and r_num_fwd taken under mdsc->mutex by
+	 * the dispatch owner when it claims a send.  The owner encodes
+	 * the message from these in the unlocked send window, while
+	 * cleanup_session_requests() and handle_forward() may rewrite
+	 * r_attempts and r_num_fwd under mdsc->mutex.  Written and read
+	 * only by the CEPH_MDS_R_DISPATCHING owner.
+	 */
+	int               r_send_attempts;
+	int               r_send_num_fwd;
+	/*
+	 * r_resend_mds as it was before the owner cleared it to send.
+	 * An attempt parked for a reconnect never left, and puts it back.
+	 */
+	int               r_send_resend_mds;
+	/*
+	 * Number of wait_for_dispatch() callers (replay on reconnect,
+	 * syncfs) waiting for CEPH_MDS_R_DISPATCHING to be released.  Lets release_dispatch()
+	 * skip wake_up_bit(), and its lookup in the shared bit_wait_table,
+	 * in the common case where nobody waits.  Changed only by the
+	 * waiters, so it stays raised across a release that is followed
+	 * by a new claim, and the next release still wakes them up.
+	 */
+	atomic_t          r_dispatch_waiters;
 	u64		  r_deleg_ino;
 
 	struct list_head  r_wait;
@@ -443,6 +496,13 @@ struct ceph_mds_request {
 	struct completion r_safe_completion;
 	ceph_mds_request_callback_t r_callback;
 	struct list_head  r_unsafe_item;  /* per-session unsafe list item */
+	/*
+	 * Auxiliary walk list for the dispatch collectors; doubles as
+	 * the collector-ownership token.  INIT_LIST_HEAD() is done
+	 * before publication; afterwards, all accesses are serialized
+	 * by mdsc->mutex.
+	 */
+	struct list_head  r_aux_item;
 
 	long long	  r_dir_release_cnt;
 	long long	  r_dir_ordered_cnt;
@@ -666,6 +726,7 @@ extern int ceph_mdsc_do_request(struct ceph_mds_client *mdsc,
 				struct inode *dir,
 				struct ceph_mds_request *req);
 extern void ceph_mdsc_release_dir_caps(struct ceph_mds_request *req);
+extern void ceph_mdsc_wait_for_dispatch(struct ceph_mds_request *req);
 extern void ceph_mdsc_release_dir_caps_async(struct ceph_mds_request *req);
 static inline void ceph_mdsc_get_request(struct ceph_mds_request *req)
 {
