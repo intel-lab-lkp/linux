@@ -1498,10 +1498,15 @@ static inline pmd_t pmdp_establish(struct vm_area_struct *vma,
 extern int arch_prepare_to_swap(struct folio *folio);
 
 #define __HAVE_ARCH_SWAP_INVALIDATE
-static inline void arch_swap_invalidate_page(int type, pgoff_t offset)
+static inline void arch_swap_invalidate_range(int type, pgoff_t offset,
+					      unsigned int nr)
 {
-	if (system_supports_mte())
+	if (!system_supports_mte())
+		return;
+	if (nr == 1)
 		mte_invalidate_tags(type, offset);
+	else
+		mte_invalidate_tags_range(type, offset, nr);
 }
 
 static inline void arch_swap_invalidate_area(int type)

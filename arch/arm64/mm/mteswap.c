@@ -63,6 +63,21 @@ void mte_invalidate_tags(int type, pgoff_t offset)
 	mte_free_tag_storage(tags);
 }
 
+void mte_invalidate_tags_range(int type, pgoff_t offset, unsigned int nr)
+{
+	swp_entry_t entry = swp_entry(type, offset);
+	void *tags;
+
+	XA_STATE(xa_state, &mte_pages, entry.val);
+
+	xa_lock(&mte_pages);
+	xas_for_each(&xa_state, tags, entry.val + nr - 1) {
+		xas_store(&xa_state, NULL);
+		mte_free_tag_storage(tags);
+	}
+	xa_unlock(&mte_pages);
+}
+
 void mte_invalidate_tags_area(int type)
 {
 	swp_entry_t entry = swp_entry(type, 0);
