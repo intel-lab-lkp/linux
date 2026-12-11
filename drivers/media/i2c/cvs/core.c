@@ -41,21 +41,6 @@
 #define ICVS_NVM_MIN_SIZE	SZ_4K
 #define ICVS_NVM_MAX_SIZE	SZ_4M
 
-#define PCI_DEVICE_ID_INTEL_IPU7		0x645d	/* MTL / LNL */
-#define PCI_DEVICE_ID_INTEL_IPU7P5		0xb05d	/* ARL / PTL */
-#define PCI_DEVICE_ID_INTEL_IPU8		0xd719	/* NVL */
-
-/*
- * IPU7 PCI device IDs not covered by ipu6_pci_tbl in ipu6-pci-table.h.
- * Once the IPU6 driver gains support for IPU7, this table can be dropped.
- */
-static const struct pci_device_id icvs_ipu7_tbl[] = {
-	{ PCI_VDEVICE(INTEL, PCI_DEVICE_ID_INTEL_IPU7) },
-	{ PCI_VDEVICE(INTEL, PCI_DEVICE_ID_INTEL_IPU7P5) },
-	{ PCI_VDEVICE(INTEL, PCI_DEVICE_ID_INTEL_IPU8) },
-	{ }
-};
-
 static const struct acpi_gpio_params gpio_wake = { 0, 0, false };
 static const struct acpi_gpio_params gpio_rst  = { 1, 0, false };
 static const struct acpi_gpio_params gpio_req  = { 2, 0, false };
@@ -1116,9 +1101,6 @@ static int cvs_core_probe(struct device *dev, struct i2c_client *i2c)
 
 	/* Locate IPU device */
 	ipu = ipu_bridge_get_ipu6();
-	for (unsigned int i = 0; !ipu && icvs_ipu7_tbl[i].vendor; i++)
-		ipu = pci_get_device(icvs_ipu7_tbl[i].vendor,
-				     icvs_ipu7_tbl[i].device, NULL);
 	if (!ipu)
 		return -ENODEV;
 
