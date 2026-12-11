@@ -338,7 +338,10 @@ static void process_evl_entry(struct idxd_device *idxd,
 			 * PASID xarray, which is populated by cdev opens
 			 * alone. A kernel WQ, or a user WQ whose cdev driver
 			 * is not bound, has no fault workqueue to queue the
-			 * work on. Note it and move on.
+			 * work on. Note it and move on. The user driver
+			 * detaches the workqueue under evl->lock, which this
+			 * walk holds, so the one tested here is the one
+			 * queued on.
 			 */
 			if (!is_idxd_wq_user(wq) || !wq->wq) {
 				dev_warn_ratelimited(dev,
