@@ -855,6 +855,21 @@ xfs_mount_free(
 	kfree(mp);
 }
 
+/* Flush the write caches of the devices that can hold file data. */
+static int
+xfs_flush_data_devices(
+	struct xfs_mount	*mp)
+{
+	int			error;
+
+	error = blkdev_issue_flush(mp->m_ddev_targp->bt_bdev);
+	if (error)
+		return error;
+	if (mp->m_rtdev_targp && mp->m_rtdev_targp != mp->m_ddev_targp)
+		return blkdev_issue_flush(mp->m_rtdev_targp->bt_bdev);
+	return 0;
+}
+
 STATIC int
 xfs_fs_sync_fs(
 	struct super_block	*sb,
@@ -874,6 +889,19 @@ xfs_fs_sync_fs(
 	error = xfs_log_force(mp, XFS_LOG_SYNC);
 	if (error)
 		return error;
+
+	/*
+	 * The log force only flushes the device caches if it has something to
+	 * write, and writing back an in-place overwrite doesn't dirty the log.
+	 *
+	 * Skip this once the filesystem is frozen.  The freeze has flushed
+	 * everything, and the devices may have been suspended since.
+	 */
+	if (sb->s_writers.frozen != SB_FREEZE_COMPLETE) {
+		error = xfs_flush_data_devices(mp);
+		if (error)
+			return error;
+	}
 
 	/*
 	 * If we are called with page faults frozen out, it means we are about
