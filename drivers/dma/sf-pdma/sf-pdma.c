@@ -532,11 +532,11 @@ static int sf_pdma_probe(struct platform_device *pdev)
 	if (IS_ERR(pdma->membase))
 		return PTR_ERR(pdma->membase);
 
+	sf_pdma_setup_chans(pdma);
+
 	ret = sf_pdma_irq_init(pdev, pdma);
 	if (ret)
 		return ret;
-
-	sf_pdma_setup_chans(pdma);
 
 	pdma->dma_dev.dev = &pdev->dev;
 
