@@ -161,16 +161,6 @@ struct dma_interleaved_template {
 };
 
 /**
- * struct dma_vec - DMA vector
- * @addr: Bus address of the start of the vector
- * @len: Length in bytes of the DMA vector
- */
-struct dma_vec {
-	dma_addr_t addr;
-	size_t len;
-};
-
-/**
  * enum dma_ctrl_flags - DMA flags to augment operation preparation,
  *  control completion, and communicate status.
  * @DMA_PREP_INTERRUPT - trigger an interrupt (callback) upon completion of
