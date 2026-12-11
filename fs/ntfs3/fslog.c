@@ -2920,6 +2920,20 @@ static inline bool check_if_attr(const struct MFT_REC *rec,
 	return o == ro;
 }
 
+/*
+ * check_if_attr() also accepts a record_off that points at the ATTR_END
+ * marker, which is how CreateAttribute appends.  Operations that modify an
+ * existing attribute must not accept that: the bytes after the marker are
+ * not an attribute and check_attr() never validated them.
+ */
+static inline bool check_if_attr_exist(const struct MFT_REC *rec,
+				       const struct LOG_REC_HDR *lrh)
+{
+	const struct ATTRIB *attr = Add2Ptr(rec, le16_to_cpu(lrh->record_off));
+
+	return check_if_attr(rec, lrh) && attr->type != ATTR_END;
+}
+
 static inline bool check_if_index_root(const struct MFT_REC *rec,
 				       const struct LOG_REC_HDR *lrh)
 {
@@ -3378,7 +3392,7 @@ skip_load_parent:
 	case UpdateResidentValue:
 		nsize = aoff + dlen;
 
-		if (!check_if_attr(rec, lrh))
+		if (!check_if_attr_exist(rec, lrh))
 			goto dirty_vol;
 
 		asize = le32_to_cpu(attr->size);
@@ -3431,11 +3445,14 @@ move_data:
 		break;
 
 	case UpdateMappingPairs:
+		if (!check_if_attr_exist(rec, lrh))
+			goto dirty_vol;
+
 		nsize = aoff + dlen;
 		asize = le32_to_cpu(attr->size);
 		used = le32_to_cpu(rec->used);
 
-		if (!check_if_attr(rec, lrh) || !attr->non_res ||
+		if (!attr->non_res ||
 		    aoff < le16_to_cpu(attr->nres.run_off) || aoff > asize ||
 		    (nsize > asize &&
 		     ALIGN(nsize, 8) - asize > record_size - used)) {
@@ -3468,7 +3485,7 @@ move_data:
 
 	case SetNewAttributeSizes:
 		new_sz = data;
-		if (!check_if_attr(rec, lrh) || !attr->non_res)
+		if (!check_if_attr_exist(rec, lrh) || !attr->non_res)
 			goto dirty_vol;
 
 		attr->nres.alloc_size = new_sz->alloc_size;
