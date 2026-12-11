@@ -306,10 +306,6 @@ static void mon_bus0_init(void)
 {
 	struct mon_bus *mbus = &mon_bus0;
 
-	kref_init(&mbus->ref);
-	spin_lock_init(&mbus->lock);
-	INIT_LIST_HEAD(&mbus->r_list);
-
 	mbus->text_inited = mon_text_add(mbus, NULL);
 	mbus->bin_inited = mon_bin_add(mbus, NULL);
 }
@@ -341,6 +337,10 @@ static int __init mon_init(void)
 {
 	struct usb_bus *ubus;
 	int rc, id;
+
+	kref_init(&mon_bus0.ref);
+	spin_lock_init(&mon_bus0.lock);
+	INIT_LIST_HEAD(&mon_bus0.r_list);
 
 	if ((rc = mon_text_init()) != 0)
 		goto err_text;
