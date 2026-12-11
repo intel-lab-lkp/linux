@@ -57,6 +57,10 @@ int xe_device_suspend(struct xe_device *xe, bool hibernate, bool flr);
 
 void xe_device_wmb(struct xe_device *xe);
 
+#if IS_ENABLED(CONFIG_DEBUG_FS)
+long xe_device_dma_mapped_pages_sum(long __percpu *counters, unsigned int order);
+#endif
+
 static inline struct xe_file *to_xe_file(const struct drm_file *file)
 {
 	return file->driver_priv;

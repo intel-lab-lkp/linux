@@ -8,7 +8,9 @@
 #include <linux/aperture.h>
 #include <linux/delay.h>
 #include <linux/error-injection.h>
+#include <linux/mmzone.h>
 #include <linux/nodemask.h>
+#include <linux/percpu.h>
 #include <linux/units.h>
 #include <linux/workqueue.h>
 
@@ -382,6 +384,80 @@ bool xe_device_is_admin_only(const struct xe_device *xe)
 /* Number of allocated struct xe_device */
 static atomic_t xe_device_count;
 
+#if IS_ENABLED(CONFIG_DEBUG_FS)
+/**
+ * xe_device_dma_mapped_pages_sum() - Sum a per-CPU DMA-mapped pages counter
+ * @counters: The per-CPU counter array, &xe_device.mem.dma_mapped_pages or
+ * &xe_device.mem.dma_mapped_pages_svm
+ * @order: The page order to sum
+ *
+ * Not synchronized against concurrent updates, so the result is a snapshot.
+ *
+ * Return: The number of DMA-mapped pages of @order over all CPUs.
+ */
+long xe_device_dma_mapped_pages_sum(long __percpu *counters, unsigned int order)
+{
+	long sum = 0;
+	int cpu;
+
+	for_each_possible_cpu(cpu)
+		sum += per_cpu_ptr(counters, cpu)[order];
+
+	return sum;
+}
+
+static void xe_device_dma_mapped_pages_fini(struct drm_device *dev, void *dummy)
+{
+	struct xe_device *xe = to_xe_device(dev);
+
+	free_percpu(xe->mem.dma_mapped_pages);
+	free_percpu(xe->mem.dma_mapped_pages_svm);
+}
+
+static int xe_device_dma_mapped_pages_init(struct xe_device *xe)
+{
+	size_t size = array_size(NR_PAGE_ORDERS, sizeof(long));
+
+	xe->mem.dma_mapped_pages = __alloc_percpu(size, __alignof__(long));
+	xe->mem.dma_mapped_pages_svm = __alloc_percpu(size, __alignof__(long));
+	if (!xe->mem.dma_mapped_pages || !xe->mem.dma_mapped_pages_svm) {
+		xe_device_dma_mapped_pages_fini(&xe->drm, NULL);
+		return -ENOMEM;
+	}
+
+	/* Registered first, so released after xe_device_destroy() */
+	return drmm_add_action_or_reset(&xe->drm,
+					xe_device_dma_mapped_pages_fini, NULL);
+}
+
+static void xe_device_assert_dma_pages_zero(struct xe_device *xe)
+{
+	unsigned int i;
+
+	/*
+	 * All BOs, userptr VMAs and SVM ranges must have been torn down by the
+	 * time the device is destroyed, so every DMA-mapped-pages counter must
+	 * have returned to zero. A non-zero value indicates unbalanced
+	 * accounting, i.e. a missing unmap-side decrement.
+	 */
+	for (i = 0; i < NR_PAGE_ORDERS; i++) {
+		xe_assert(xe, !xe_device_dma_mapped_pages_sum
+			  (xe->mem.dma_mapped_pages, i));
+		xe_assert(xe, !xe_device_dma_mapped_pages_sum
+			  (xe->mem.dma_mapped_pages_svm, i));
+	}
+}
+#else
+static int xe_device_dma_mapped_pages_init(struct xe_device *xe)
+{
+	return 0;
+}
+
+static void xe_device_assert_dma_pages_zero(struct xe_device *xe)
+{
+}
+#endif
+
 static void xe_device_destroy(struct drm_device *dev, void *dummy)
 {
 	struct xe_device *xe = to_xe_device(dev);
@@ -404,6 +480,8 @@ static void xe_device_destroy(struct drm_device *dev, void *dummy)
 		destroy_workqueue(xe->destroy_wq);
 
 	ttm_device_fini(&xe->ttm);
+
+	xe_device_assert_dma_pages_zero(xe);
 
 	if (atomic_dec_and_test(&xe_device_count))
 		wake_up_var(&xe_device_count);
@@ -472,6 +550,10 @@ static void xe_device_parse_modparam(struct xe_device *xe)
 int xe_device_init_early(struct xe_device *xe)
 {
 	int err;
+
+	err = xe_device_dma_mapped_pages_init(xe);
+	if (err)
+		return err;
 
 	err = ttm_device_init(&xe->ttm, &xe_ttm_funcs, xe->drm.dev,
 			      xe->drm.anon_inode->i_mapping,
