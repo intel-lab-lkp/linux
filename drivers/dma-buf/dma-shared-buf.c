@@ -11,6 +11,7 @@
 #include <linux/pci-p2pdma.h>
 #include <linux/scatterlist.h>
 #include <linux/slab.h>
+#include <linux/string.h>
 
 #include "dma-shared-buf-priv.h"
 
@@ -23,6 +24,8 @@
  *         sg_table types
  * @sgt: Only for the sg_table types, dma_shared_buf_map_sgt() and
  *       dma_shared_buf_map_p2p_sgt()
+ * @phys: A copy of the physical ranges of the buffer, used by the
+ *        DMA_SHARED_BUF_IOMMUFD type
  *
  * Represents a mapping for use with the dma-shared-buf API. Allocated by an
  * exporter when a mapping is created for a specific @type and freed by the
@@ -38,6 +41,7 @@ struct dma_shared_buf {
 	enum dma_data_direction dir;
 	struct dma_addr_list *addrs;
 	struct sg_table sgt;
+	struct dma_buf_iommufd_mapping *phys;
 };
 
 /**
@@ -455,6 +459,69 @@ dma_shared_buf_map_p2p_sgt(struct device *dev, enum dma_data_direction dir,
 }
 EXPORT_SYMBOL_NS_GPL(dma_shared_buf_map_p2p_sgt, "DMA_BUF");
 
+static struct dma_shared_buf *
+dma_shared_buf_copy_ranges(enum dma_shared_buf_type type,
+			   struct p2pdma_provider *provider,
+			   const struct phys_vec *ranges, size_t nr_ranges)
+{
+	struct dma_shared_buf *shared_buf;
+	struct dma_buf_iommufd_mapping *phys;
+	size_t size;
+	int ret;
+
+	if (WARN_ON(!nr_ranges))
+		return ERR_PTR(-EINVAL);
+
+	ret = phys_vec_size(ranges, nr_ranges, &size);
+	if (ret)
+		return ERR_PTR(ret);
+
+	shared_buf = dma_shared_buf_alloc(type, NULL, DMA_NONE);
+	if (IS_ERR(shared_buf))
+		return shared_buf;
+
+	phys = kvmalloc(struct_size(phys, ranges, nr_ranges), GFP_KERNEL);
+	if (!phys) {
+		kfree(shared_buf);
+		return ERR_PTR(-ENOMEM);
+	}
+
+	phys->size = size;
+	phys->nr_ranges = nr_ranges;
+	phys->mmio = !!provider;
+	memcpy(phys->ranges, ranges,
+	       array_size(nr_ranges, sizeof(phys->ranges[0])));
+	shared_buf->phys = phys;
+	return shared_buf;
+}
+
+/**
+ * dma_shared_buf_map_iommufd - Give iommufd the physical ranges of a buffer
+ * @provider: The p2pdma provider of all of @ranges when they are PCI MMIO,
+ *            NULL for system memory
+ * @ranges: The physical ranges iommufd is to map, in order
+ * @nr_ranges: Number of entries in @ranges
+ *
+ * Only for use by the IOMMUFD importer.
+ *
+ * An IOMMUFD IOAS maps the buffer into every IOMMU domain attached to it, and
+ * domains can be attached and detached as dictated by user-space for as long
+ * as the buffer is mapped.
+ *
+ * The copy is good until the exporter invalidates the importer's mappings, at
+ * which point iommufd unmaps it from all IOMMU domains in the IOAS.
+ *
+ * Returns: the mapping to return to an importer or an ERR_PTR on error.
+ */
+struct dma_shared_buf *
+dma_shared_buf_map_iommufd(struct p2pdma_provider *provider,
+			   const struct phys_vec *ranges, size_t nr_ranges)
+{
+	return dma_shared_buf_copy_ranges(DMA_SHARED_BUF_IOMMUFD, provider,
+					  ranges, nr_ranges);
+}
+EXPORT_SYMBOL_NS_GPL(dma_shared_buf_map_iommufd, "DMA_BUF");
+
 /**
  * dma_shared_buf_unmap - Unmap and free a mapping
  * @shared_buf: The mapping to unmap
@@ -470,6 +537,9 @@ EXPORT_SYMBOL_NS_GPL(dma_shared_buf_map_p2p_sgt, "DMA_BUF");
 void dma_shared_buf_unmap(struct dma_shared_buf *shared_buf, bool skip_cpu_sync)
 {
 	switch (shared_buf->type) {
+	case DMA_SHARED_BUF_IOMMUFD:
+		kvfree(shared_buf->phys);
+		break;
 	case DMA_SHARED_BUF_SGT:
 	case DMA_SHARED_BUF_P2P_SGT:
 		dma_addr_list_free_sgt(&shared_buf->sgt);
@@ -572,3 +642,27 @@ dma_shared_buf_dma_list(const struct dma_shared_buf *shared_buf)
 	return shared_buf->addrs;
 }
 EXPORT_SYMBOL_NS_GPL(dma_shared_buf_dma_list, "DMA_BUF");
+
+/**
+ * dma_shared_buf_iommufd_mapping - Get the physical ranges of a mapping
+ * @shared_buf: A DMA_SHARED_BUF_IOMMUFD mapping returned by
+ *              dma_buf_map_shared_buf()
+ *
+ * Only for use by the IOMMUFD importer, which maps the ranges into its IOMMU
+ * domains.
+ *
+ * The ranges are valid until the exporter calls the invalidate_mappings()
+ * callback. IOMMUFD must unmap the ranges from every IOMMU domain and unmap
+ * @shared_buf before the callback returns.
+ *
+ * Returns: the physical ranges.
+ */
+const struct dma_buf_iommufd_mapping *
+dma_shared_buf_iommufd_mapping(const struct dma_shared_buf *shared_buf)
+{
+	if (WARN_ON(shared_buf->type != DMA_SHARED_BUF_IOMMUFD))
+		return NULL;
+
+	return shared_buf->phys;
+}
+EXPORT_SYMBOL_FOR_MODULES(dma_shared_buf_iommufd_mapping, "iommufd");

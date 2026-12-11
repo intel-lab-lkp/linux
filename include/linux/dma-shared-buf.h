@@ -40,6 +40,23 @@ struct dma_addr_list {
 };
 
 /**
+ * struct dma_buf_iommufd_mapping - The physical ranges of a buffer
+ * @size: Sum of the range lengths
+ * @nr_ranges: Number of entries in @ranges
+ * @mmio: True when @ranges are MMIO rather than system memory
+ * @ranges: The physical ranges, in order
+ *
+ * Represents a buffer to map into IOMMU domains. Only for use by the IOMMUFD
+ * importer, which obtains it with dma_shared_buf_iommufd_mapping().
+ */
+struct dma_buf_iommufd_mapping {
+	size_t size;
+	size_t nr_ranges;
+	bool mmio;
+	struct phys_vec ranges[] __counted_by(nr_ranges);
+};
+
+/**
  * enum dma_shared_buf_type - The types a buffer can be mapped as
  * @DMA_SHARED_BUF_DMA_LIST: System memory mapped as a struct dma_addr_list
  *                            for the importing device. Mapped by exporters
@@ -57,6 +74,11 @@ struct dma_addr_list {
  * @DMA_SHARED_BUF_P2P_SGT: The P2P version of DMA_SHARED_BUF_SGT for PCI
  *                           MMIO. Mapped by exporters with
  *                           dma_shared_buf_map_p2p_sgt().
+ * @DMA_SHARED_BUF_IOMMUFD: The physical ranges of the buffer. Only for use by
+ *                           the IOMMUFD importer, which maps them into its
+ *                           IOMMU domains. Mapped by exporters with
+ *                           dma_shared_buf_map_iommufd() and accessed by
+ *                           IOMMUFD with dma_shared_buf_iommufd_mapping().
  *
  * Each type is a separate bit so importers can pass a mask of the types they
  * accept to dma_buf_map_shared_buf(). The exporter maps one of the accepted
@@ -72,6 +94,7 @@ enum dma_shared_buf_type {
 	DMA_SHARED_BUF_SGT		= BIT(1),
 	DMA_SHARED_BUF_P2P_DMA_LIST	= BIT(2),
 	DMA_SHARED_BUF_P2P_SGT		= BIT(3),
+	DMA_SHARED_BUF_IOMMUFD		= BIT(4),
 };
 
 /* Helpers for exporters to map a buffer from their map() callback */
@@ -91,6 +114,9 @@ struct dma_shared_buf *
 dma_shared_buf_map_p2p_sgt(struct device *dev, enum dma_data_direction dir,
 			   struct p2pdma_provider *provider,
 			   const struct phys_vec *ranges, size_t nr_ranges);
+struct dma_shared_buf *
+dma_shared_buf_map_iommufd(struct p2pdma_provider *provider,
+			   const struct phys_vec *ranges, size_t nr_ranges);
 void dma_shared_buf_unmap(struct dma_shared_buf *shared_buf,
 			  bool skip_cpu_sync);
 struct phys_vec *dma_shared_buf_ranges_from_pages(struct page **pages,
@@ -102,5 +128,7 @@ enum dma_shared_buf_type
 dma_shared_buf_type(const struct dma_shared_buf *shared_buf);
 const struct dma_addr_list *
 dma_shared_buf_dma_list(const struct dma_shared_buf *shared_buf);
+const struct dma_buf_iommufd_mapping *
+dma_shared_buf_iommufd_mapping(const struct dma_shared_buf *shared_buf);
 
 #endif /* _LINUX_DMA_SHARED_BUF_H */
