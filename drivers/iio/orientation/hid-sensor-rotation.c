@@ -248,19 +248,23 @@ static int dev_rot_capture_sample(struct hid_sensor_hub_device *hsdev,
 	struct dev_rot_state *rot_state = iio_priv(indio_dev);
 
 	if (usage_id == HID_USAGE_SENSOR_ORIENT_QUATERNION) {
-		if (raw_len / 4 == sizeof(s16)) {
+		if (raw_len == 4 * sizeof(s16)) {
 			rot_state->scan.sampled_vals[0] = ((s16 *)raw_data)[0];
 			rot_state->scan.sampled_vals[1] = ((s16 *)raw_data)[1];
 			rot_state->scan.sampled_vals[2] = ((s16 *)raw_data)[2];
 			rot_state->scan.sampled_vals[3] = ((s16 *)raw_data)[3];
-		} else {
+		} else if (raw_len >= sizeof(rot_state->scan.sampled_vals)) {
 			memcpy(&rot_state->scan.sampled_vals, raw_data,
 			       sizeof(rot_state->scan.sampled_vals));
+		} else {
+			return -EINVAL;
 		}
 
 		dev_dbg(&indio_dev->dev, "Recd Quat len:%zu::%zu\n", raw_len,
 			sizeof(rot_state->scan.sampled_vals));
 	} else if (usage_id == HID_USAGE_SENSOR_TIME_TIMESTAMP) {
+		if (raw_len < sizeof(s64))
+			return -EINVAL;
 		rot_state->timestamp = hid_sensor_convert_timestamp(&rot_state->common_attributes,
 								    *(s64 *)raw_data);
 	}
