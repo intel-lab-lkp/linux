@@ -3211,7 +3211,7 @@ static int hl_cs_wait_ioctl(struct hl_fpriv *hpriv, void *data)
 }
 
 static inline void set_record_cq_info(struct hl_user_pending_interrupt *record,
-					struct hl_cb *cq_cb, u32 cq_offset, u32 target_value)
+					struct hl_cb *cq_cb, u64 cq_offset, u32 target_value)
 {
 	record->ts_reg_info.cq_cb = cq_cb;
 	record->cq_kernel_addr = (u64 *) cq_cb->kernel_address + cq_offset;
@@ -3222,19 +3222,18 @@ static int validate_and_get_ts_record(struct device *dev,
 					struct hl_ts_buff *ts_buff, u64 ts_offset,
 					struct hl_user_pending_interrupt **req_event_record)
 {
-	struct hl_user_pending_interrupt *ts_cb_last;
+	u64 max_ts_offset = ts_buff->kernel_buff_size /
+				sizeof(struct hl_user_pending_interrupt);
+
+	/* Validate ts_offset not exceeding last max */
+	if (ts_offset >= max_ts_offset) {
+		dev_err(dev, "Ts offset(%llu) exceeds max CB offset(%llu)\n",
+			ts_offset, max_ts_offset);
+		return -EINVAL;
+	}
 
 	*req_event_record = (struct hl_user_pending_interrupt *)ts_buff->kernel_buff_address +
 						ts_offset;
-	ts_cb_last = (struct hl_user_pending_interrupt *)ts_buff->kernel_buff_address +
-			(ts_buff->kernel_buff_size / sizeof(struct hl_user_pending_interrupt));
-
-	/* Validate ts_offset not exceeding last max */
-	if (*req_event_record >= ts_cb_last) {
-		dev_err(dev, "Ts offset(%llu) exceeds max CB offset(0x%llx)\n",
-				ts_offset, (u64)(uintptr_t)ts_cb_last);
-		return -EINVAL;
-	}
 
 	return 0;
 }
@@ -3330,8 +3329,7 @@ static int _hl_interrupt_ts_reg_ioctl(struct hl_device *hdev, struct hl_ctx *ctx
 	}
 
 	/* Validate the cq offset */
-	if (((u64 *) data->cq_cb->kernel_address + data->cq_offset) >=
-			((u64 *) data->cq_cb->kernel_address + (data->cq_cb->size / sizeof(u64)))) {
+	if (data->cq_offset >= data->cq_cb->size / sizeof(u64)) {
 		rc = -EINVAL;
 		goto put_cq_cb;
 	}
@@ -3403,8 +3401,7 @@ static int _hl_interrupt_wait_ioctl(struct hl_device *hdev, struct hl_ctx *ctx,
 	}
 
 	/* Validate the cq offset */
-	if (((u64 *) data->cq_cb->kernel_address + data->cq_offset) >=
-			((u64 *) data->cq_cb->kernel_address + (data->cq_cb->size / sizeof(u64)))) {
+	if (data->cq_offset >= data->cq_cb->size / sizeof(u64)) {
 		rc = -EINVAL;
 		goto put_cq_cb;
 	}
