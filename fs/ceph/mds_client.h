@@ -361,6 +361,13 @@ struct ceph_mds_request {
 #define CEPH_MDS_R_ASYNC		(8) /* async request */
 #define CEPH_MDS_R_FSCRYPT_FILE		(9) /* must marshal fscrypt_file field */
 #define CEPH_MDS_R_LOOKUP_HANDOFF	(10) /* r_dentry in-lookup, owned by the reply */
+/*
+ * Set by ceph_mdsc_submit_request() once the request has been
+ * registered and handed to the dispatch path, which from then on
+ * completes it, and runs r_callback, on every outcome.  Without it the
+ * submitter still owns whatever r_callback would have released.
+ */
+#define CEPH_MDS_R_SUBMITTED		(11)
 	unsigned long	r_req_flags;
 
 	struct mutex r_fill_mutex;

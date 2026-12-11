@@ -1468,6 +1468,17 @@ retry:
 			di->flags &= ~CEPH_DENTRY_ASYNC_UNLINK;
 			spin_unlock(&dentry->d_lock);
 
+			/*
+			 * ceph_async_unlink_cb() drops the r_old_inode
+			 * reference, but it only runs for a request that
+			 * reached the dispatch path.
+			 */
+			if (!test_bit(CEPH_MDS_R_SUBMITTED,
+				      &req->r_req_flags)) {
+				iput(req->r_old_inode);
+				req->r_old_inode = NULL;
+			}
+
 			if (err == -EJUKEBOX) {
 				try_async = false;
 				ceph_mdsc_put_request(req);
