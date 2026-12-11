@@ -145,6 +145,16 @@ struct posix_acl;
 struct nfs4_xattr_cache;
 
 /*
+ * A work item that finishes a flush stopped at write congestion. It waits
+ * for the congestion to clear on the client's waitqueue, not in a worker.
+ */
+struct nfs_flush_async {
+	struct work_struct	work;
+	struct wait_queue_entry	wait;		/* on wait_clp's waitqueue */
+	struct nfs_client	*wait_clp;	/* client whose congestion we wait out */
+};
+
+/*
  * nfs fs inode data in memory
  */
 struct nfs_inode {
@@ -219,6 +229,10 @@ struct nfs_inode {
 
 	/* Open contexts for shared mmap writes */
 	struct list_head	open_files;
+	/* flushes that stop at write congestion, see nfs_flush_mapping() */
+	struct list_head	flush_ctxs;
+	/* nfs_flush_async() work item, owned by NFS_INO_FLUSH_ASYNC */
+	struct nfs_flush_async	flush_async;
 
 	/* Keep track of out-of-order replies.
 	 * The ooo array contains start/end pairs of
@@ -347,6 +361,8 @@ struct nfs4_copy_state {
 #define NFS_INO_LAYOUTSTATS	(11)		/* layoutstats inflight */
 #define NFS_INO_ODIRECT		(12)		/* I/O setting is O_DIRECT */
 #define NFS_INO_REQ_DIR_DELEG	(13)		/* Request a directory delegation */
+#define NFS_INO_FLUSH_ASYNC	(14)		/* async flush queued or running */
+#define NFS_INO_FLUSH_ASYNC_AGAIN (15)		/* async flush requested again */
 
 static inline struct nfs_inode *NFS_I(const struct inode *inode)
 {

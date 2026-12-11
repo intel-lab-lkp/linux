@@ -780,13 +780,69 @@ static void nfs_io_completion_commit(void *inode)
 	nfs_commit_inode(inode, 0);
 }
 
+/*
+ * A flush that stops at write congestion instead of waiting for it:
+ * nfs_flush_nowait(), and the work items that finish what it leaves.
+ * Writeback has to go through do_writepages(), which maintains the bdi's
+ * bandwidth estimate, so nfs_flush_mapping() can only hand this to
+ * nfs_writepages() through the inode. It is found by task.
+ */
+struct nfs_flush_ctx {
+	struct list_head	list;		/* on nfs_inode->flush_ctxs */
+	struct task_struct	*task;		/* task doing the flush */
+	int			how;		/* FLUSH_* flags to add, as wb_priority() */
+	struct nfs_client	*congested_clp;	/* set if the flush stopped */
+};
+
+/* Find the flush context that the current task set up for @inode, if any */
+static struct nfs_flush_ctx *nfs_flush_ctx_find(struct inode *inode)
+{
+	struct nfs_inode *nfsi = NFS_I(inode);
+	struct nfs_flush_ctx *pos, *ctx = NULL;
+
+	/* A task adds its own context before it gets here */
+	if (list_empty(&nfsi->flush_ctxs))
+		return NULL;
+	spin_lock(&inode->i_lock);
+	list_for_each_entry(pos, &nfsi->flush_ctxs, list) {
+		if (pos->task == current) {
+			ctx = pos;
+			break;
+		}
+	}
+	spin_unlock(&inode->i_lock);
+	return ctx;
+}
+
+/*
+ * Stop instead of waiting for congestion, and pass the reference to the
+ * congested client on to @ctx, so that the caller can wait for it.
+ */
+static void nfs_writepages_stop(struct nfs_pageio_descriptor *pgio,
+				struct writeback_control *wbc,
+				struct nfs_flush_ctx *ctx)
+{
+	struct nfs_client *clp = pgio->pg_congested_clp;
+
+	trace_nfs_write_congestion_stop(clp, nfs_write_inflight(clp),
+					nfs_congestion_on_thresh());
+	if (!ctx->congested_clp) {
+		ctx->congested_clp = clp;
+		pgio->pg_congested_clp = NULL;
+	} else {
+		nfs_pageio_clear_congested(pgio);
+	}
+	wbc->nr_to_write = 0;
+}
+
 int nfs_writepages(struct address_space *mapping, struct writeback_control *wbc)
 {
 	struct inode *inode = mapping->host;
+	struct nfs_flush_ctx *ctx = nfs_flush_ctx_find(inode);
 	struct nfs_pageio_descriptor pgio;
 	struct nfs_io_completion *ioc = NULL;
 	unsigned int mntflags = NFS_SERVER(inode)->flags;
-	bool killed = false;
+	bool killed = false, stopped = false;
 	int priority = 0;
 	int err;
 
@@ -800,8 +856,12 @@ int nfs_writepages(struct address_space *mapping, struct writeback_control *wbc)
 		if (ioc)
 			nfs_io_completion_init(ioc, nfs_io_completion_commit,
 					       inode);
-		priority = wb_priority(wbc);
+		priority = wb_priority(wbc) | (ctx ? ctx->how : 0);
 	}
+
+	/* A flush through nfs_flush_mapping() doesn't chase new folios */
+	if (ctx)
+		wbc->tagged_writepages = 1;
 
 	do {
 		struct folio *folio = NULL;
@@ -815,6 +875,16 @@ int nfs_writepages(struct address_space *mapping, struct writeback_control *wbc)
 			folio_unlock(folio);
 			if (!pgio.pg_congested_clp)
 				continue;
+			/*
+			 * Stop instead of waiting: with nr_to_write at zero,
+			 * writeback_iter() releases its batch and returns
+			 * NULL. Folios not reached stay dirty.
+			 */
+			if (ctx) {
+				nfs_writepages_stop(&pgio, wbc, ctx);
+				stopped = true;
+				continue;
+			}
 			/*
 			 * Throttle before sending more. On a fatal signal,
 			 * stop waiting and let writeback_iter() see the
@@ -839,14 +909,14 @@ int nfs_writepages(struct address_space *mapping, struct writeback_control *wbc)
 		 * other files' as well. Nor wait if the final send failed,
 		 * just as nfs_writepages_throttle() doesn't.
 		 */
-		if (pgio.pg_congested_clp && wbc->sync_mode == WB_SYNC_NONE &&
-		    !killed && !pgio.pg_error &&
+		if (pgio.pg_congested_clp && !ctx &&
+		    wbc->sync_mode == WB_SYNC_NONE && !killed && !pgio.pg_error &&
 		    nfs_pageio_wait_congested(&pgio))
 			killed = true;
 		nfs_pageio_clear_congested(&pgio);
 		if (err == -EAGAIN && mntflags & NFS_MOUNT_SOFTERR)
 			break;
-	} while (err < 0 && !nfs_error_is_fatal(err) && !killed);
+	} while (err < 0 && !nfs_error_is_fatal(err) && !killed && !stopped);
 	nfs_io_completion_put(ioc);
 
 	/*
@@ -861,6 +931,241 @@ int nfs_writepages(struct address_space *mapping, struct writeback_control *wbc)
 	trace_nfs_writepages_done(inode, wbc->range_start, wbc->range_end - wbc->range_start, err);
 	return err;
 }
+
+/*
+ * WB_SYNC_NONE writeback of the whole of @mapping, which stops, instead
+ * of waiting, once a WRITE goes to a congested client. If it stops, it
+ * leaves a reference to that client in @ctx->congested_clp.
+ */
+static int nfs_flush_mapping(struct address_space *mapping,
+			     struct nfs_flush_ctx *ctx)
+{
+	struct inode *inode = mapping->host;
+	int ret;
+
+	ctx->congested_clp = NULL;
+	if (!mapping_tagged(mapping, PAGECACHE_TAG_DIRTY))
+		return 0;
+
+	ctx->task = current;
+	spin_lock(&inode->i_lock);
+	list_add(&ctx->list, &NFS_I(inode)->flush_ctxs);
+	spin_unlock(&inode->i_lock);
+
+	ret = filemap_flush(mapping);
+
+	spin_lock(&inode->i_lock);
+	list_del(&ctx->list);
+	spin_unlock(&inode->i_lock);
+	return ret;
+}
+
+/*
+ * nfs_flush_async() work items can run long writeback passes. Keep them
+ * off the system workqueues, and let module exit wait for them. They
+ * write back dirty data, which reclaim may be waiting for, so give the
+ * workqueue a rescuer, as bdi_wq has.
+ */
+static struct workqueue_struct *nfs_flush_wq;
+
+static struct inode *nfs_flush_async_inode(struct nfs_flush_async *fa)
+{
+	return &container_of(fa, struct nfs_inode, flush_async)->vfs_inode;
+}
+
+/* The congestion on fa->wait_clp has cleared: run the work item again */
+static int nfs_flush_async_wake(struct wait_queue_entry *wait,
+				unsigned int mode, int sync, void *key)
+{
+	struct nfs_flush_async *fa =
+		container_of(wait, struct nfs_flush_async, wait);
+
+	list_del_init(&wait->entry);
+	queue_work(nfs_flush_wq, &fa->work);
+	return 1;
+}
+
+/*
+ * Wait for the congestion on @clp to clear without tying up a worker: put
+ * @fa on the client's waitqueue, and let the wakeup queue the work item.
+ * Takes over the caller's reference to @clp. Once this returns true, the
+ * caller must not touch @fa again, except to return from the work item.
+ *
+ * Return: true if @fa waits for the wakeup, false if the congestion has
+ * already cleared.
+ */
+static bool nfs_flush_async_park(struct nfs_flush_async *fa,
+				 struct nfs_client *clp)
+{
+	struct wait_queue_head *wq = &clp->cl_wcong.wait;
+
+	/*
+	 * Check and add under the waitqueue lock: once @fa is on the queue,
+	 * a wakeup can run the work item, which may drop the last reference
+	 * to @clp, and to the inode that holds @fa.
+	 * nfs_write_congestion_uncharge() clears the flag before it takes
+	 * the lock to wake us, so either we see the flag clear or the wakeup
+	 * sees the entry.
+	 */
+	spin_lock_irq(&wq->lock);
+	if (nfs_write_congested(clp)) {
+		fa->wait_clp = clp;
+		__add_wait_queue_entry_tail(wq, &fa->wait);
+		spin_unlock_irq(&wq->lock);
+		return true;
+	}
+	spin_unlock_irq(&wq->lock);
+	nfs_put_client(clp);
+	return false;
+}
+
+static void nfs_flush_async_work(struct work_struct *work)
+{
+	struct nfs_flush_async *fa =
+		container_of(work, struct nfs_flush_async, work);
+	struct inode *inode = nfs_flush_async_inode(fa);
+	struct super_block *sb = inode->i_sb;
+	unsigned long *flags = &NFS_I(inode)->flags;
+	struct nfs_flush_ctx ctx = { };
+	int ret;
+
+	/* Queued by nfs_flush_async_wake(), which can't drop the reference */
+	if (fa->wait_clp) {
+		nfs_put_client(fa->wait_clp);
+		fa->wait_clp = NULL;
+	}
+
+	for (;;) {
+		clear_bit(NFS_INO_FLUSH_ASYNC_AGAIN, flags);
+		/*
+		 * Clear the bit before looking for dirty folios, so that a
+		 * request for data dirtied after this pass started its
+		 * lookup is seen by the check below.
+		 */
+		smp_mb__after_atomic();
+		ret = nfs_flush_mapping(inode->i_mapping, &ctx);
+		trace_nfs_flush_async_done(inode, ret);
+		/*
+		 * Stopped at congestion: carry on when it clears. Requests
+		 * made meanwhile find NFS_INO_FLUSH_ASYNC still set.
+		 */
+		if (ctx.congested_clp) {
+			if (nfs_flush_async_park(fa, ctx.congested_clp))
+				return;
+			continue;
+		}
+		if (test_bit(NFS_INO_FLUSH_ASYNC_AGAIN, flags))
+			continue;
+		/*
+		 * Give up ownership, then look again: a request that set
+		 * the AGAIN bit before we cleared NFS_INO_FLUSH_ASYNC found
+		 * it set and relies on us. If someone else has already taken
+		 * NFS_INO_FLUSH_ASYNC, they will do it.
+		 */
+		clear_bit(NFS_INO_FLUSH_ASYNC, flags);
+		/* Pairs with set_bit() + test_and_set_bit() in nfs_flush_async() */
+		smp_mb__after_atomic();
+		if (!test_bit(NFS_INO_FLUSH_ASYNC_AGAIN, flags) ||
+		    test_and_set_bit(NFS_INO_FLUSH_ASYNC, flags))
+			break;
+	}
+	/*
+	 * @fa may be gone after the iput(). If NFS_INO_FLUSH_ASYNC has been
+	 * taken again, the new owner holds its own reference, and its run
+	 * of the work item waits until this one returns.
+	 */
+	iput(inode);
+	nfs_sb_deactive(sb);
+}
+
+/*
+ * nfs_flush_async - finish a stopped flush from a work item
+ * @inode: inode to write back
+ * @clp: congested client that stopped the flush; its reference passes
+ *	to this function
+ *
+ * Once the congestion on @clp clears, write back the whole file from a
+ * work item. Like nfs_flush_nowait(), the work item stops when a WRITE
+ * goes to a congested client, and then waits for that congestion to clear
+ * on the client's waitqueue rather than in a worker, so that an
+ * unreachable server can't tie up the workqueue. Each inode has at most
+ * one such work item; a request made while one is queued, running or
+ * waiting makes it go round again instead of queueing another.
+ *
+ * The work item is embedded in the nfs_inode, so that queueing it needs
+ * no allocation: a return of a write delegation waits for this writeback.
+ * It fails only if the inode or the superblock is going away. The caller
+ * must hold a reference to @inode.
+ */
+static void nfs_flush_async(struct inode *inode, struct nfs_client *clp)
+{
+	unsigned long *flags = &NFS_I(inode)->flags;
+	struct nfs_flush_async *fa = &NFS_I(inode)->flush_async;
+
+	if (!S_ISREG(inode->i_mode) ||
+	    !mapping_tagged(inode->i_mapping, PAGECACHE_TAG_DIRTY))
+		goto out_put;
+
+	set_bit(NFS_INO_FLUSH_ASYNC_AGAIN, flags);
+	if (test_and_set_bit(NFS_INO_FLUSH_ASYNC, flags))
+		goto out_put;
+
+	/* The caller holds a reference, so an iput() here can't be the last */
+	if (!igrab(inode))
+		goto out_clear;
+	/* Keep the superblock alive too: an inode reference doesn't */
+	if (!nfs_sb_active(inode->i_sb))
+		goto out_iput;
+	trace_nfs_flush_async_queue(inode, 0);
+	if (!nfs_flush_async_park(fa, clp))
+		queue_work(nfs_flush_wq, &fa->work);
+	return;
+
+out_iput:
+	iput(inode);
+out_clear:
+	clear_bit(NFS_INO_FLUSH_ASYNC, flags);
+out_put:
+	nfs_put_client(clp);
+}
+
+/* Set up an nfs_inode's nfs_flush_async() work item */
+void nfs_flush_async_init(struct nfs_inode *nfsi)
+{
+	struct nfs_flush_async *fa = &nfsi->flush_async;
+
+	INIT_WORK(&fa->work, nfs_flush_async_work);
+	init_waitqueue_func_entry(&fa->wait, nfs_flush_async_wake);
+	INIT_LIST_HEAD(&fa->wait.entry);
+	fa->wait_clp = NULL;
+}
+
+/**
+ * nfs_flush_nowait - start writeback without waiting on congestion
+ * @mapping: address space to flush
+ *
+ * Start writeback of all dirty data in @mapping, like filemap_flush(),
+ * but never wait for write congestion to clear. Once a WRITE goes to a
+ * congested client, stop, and leave the folios not yet reached to a work
+ * item that writes them back once the congestion has cleared.
+ *
+ * A file that fits in one WRITE is sent FILE_SYNC, as WB_SYNC_ALL
+ * writeback would, so that it needs no COMMIT, except on a mount with
+ * write=eager or write=wait, where it is sent UNSTABLE.
+ *
+ * Return: 0, or a negative errno if starting writeback failed.
+ */
+int nfs_flush_nowait(struct address_space *mapping)
+{
+	struct nfs_flush_ctx ctx = { .how = FLUSH_COND_STABLE };
+	int ret;
+
+	ret = nfs_flush_mapping(mapping, &ctx);
+	if (ctx.congested_clp)
+		nfs_flush_async(mapping->host, ctx.congested_clp);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(nfs_flush_nowait);
 
 /*
  * Insert a write request into an inode
@@ -2324,6 +2629,11 @@ int __init nfs_init_writepagecache(void)
 	if (nfs_commit_mempool == NULL)
 		goto out_destroy_commit_cache;
 
+	nfs_flush_wq = alloc_workqueue("nfs_flush",
+				       WQ_UNBOUND | WQ_MEM_RECLAIM, 0);
+	if (!nfs_flush_wq)
+		goto out_destroy_commit_mempool;
+
 	/*
 	 * NFS congestion size, scale with available memory.
 	 *
@@ -2346,6 +2656,8 @@ int __init nfs_init_writepagecache(void)
 
 	return 0;
 
+out_destroy_commit_mempool:
+	mempool_destroy(nfs_commit_mempool);
 out_destroy_commit_cache:
 	kmem_cache_destroy(nfs_cdata_cachep);
 out_destroy_write_mempool:
@@ -2357,6 +2669,8 @@ out_destroy_write_cache:
 
 void nfs_destroy_writepagecache(void)
 {
+	/* Waits for a work item that dropped the last superblock reference */
+	destroy_workqueue(nfs_flush_wq);
 	mempool_destroy(nfs_commit_mempool);
 	kmem_cache_destroy(nfs_cdata_cachep);
 	mempool_destroy(nfs_wdata_mempool);

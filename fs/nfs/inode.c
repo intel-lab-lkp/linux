@@ -2605,6 +2605,7 @@ struct inode *nfs_alloc_inode(struct super_block *sb)
 	nfsi->xattr_cache = NULL;
 #endif
 	nfs_netfs_inode_init(nfsi);
+	nfs_flush_async_init(nfsi);
 
 	return &nfsi->vfs_inode;
 }
@@ -2633,6 +2634,7 @@ static void init_once(void *foo)
 
 	inode_init_once(&nfsi->vfs_inode);
 	INIT_LIST_HEAD(&nfsi->open_files);
+	INIT_LIST_HEAD(&nfsi->flush_ctxs);
 	INIT_LIST_HEAD(&nfsi->access_cache_entry_lru);
 	INIT_LIST_HEAD(&nfsi->access_cache_inode_lru);
 	nfs4_init_once(nfsi);
