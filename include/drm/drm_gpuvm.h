@@ -30,6 +30,7 @@
 #include <linux/llist.h>
 #include <linux/rbtree.h>
 #include <linux/types.h>
+#include <linux/workqueue.h>
 
 #include <drm/drm_device.h>
 #include <drm/drm_gem.h>
@@ -348,6 +349,23 @@ struct drm_gpuvm {
 	 * @bo_defer: structure holding vm_bos that need to be destroyed
 	 */
 	struct llist_head bo_defer;
+
+	/**
+	 * @free: structure holding the deferred free state
+	 */
+	struct {
+		/**
+		 * @free.wq: optional driver provided workqueue the final
+		 * teardown of the GPUVM is deferred to, see
+		 * drm_gpuvm_set_free_wq()
+		 */
+		struct workqueue_struct *wq;
+
+		/**
+		 * @free.work: work item used to run the deferred teardown
+		 */
+		struct work_struct work;
+	} free;
 };
 
 void drm_gpuvm_init(struct drm_gpuvm *gpuvm, const char *name,
@@ -376,6 +394,8 @@ drm_gpuvm_get(struct drm_gpuvm *gpuvm)
 }
 
 void drm_gpuvm_put(struct drm_gpuvm *gpuvm);
+void drm_gpuvm_set_free_wq(struct drm_gpuvm *gpuvm,
+			   struct workqueue_struct *wq);
 
 bool drm_gpuvm_range_valid(struct drm_gpuvm *gpuvm, u64 addr, u64 range);
 bool drm_gpuvm_interval_empty(struct drm_gpuvm *gpuvm, u64 addr, u64 range);
@@ -1274,7 +1294,7 @@ static inline void drm_gpuva_init_from_op(struct drm_gpuva *va,
 struct drm_gpuvm_ops {
 	/**
 	 * @vm_free: called when the last reference of a struct drm_gpuvm is
-	 * dropped
+	 * dropped, or from the workqueue set with drm_gpuvm_set_free_wq()
 	 *
 	 * This callback is mandatory.
 	 */

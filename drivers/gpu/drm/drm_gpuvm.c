@@ -1246,9 +1246,8 @@ drm_gpuvm_fini(struct drm_gpuvm *gpuvm)
 }
 
 static void
-drm_gpuvm_free(struct kref *kref)
+__drm_gpuvm_free(struct drm_gpuvm *gpuvm)
 {
-	struct drm_gpuvm *gpuvm = container_of(kref, struct drm_gpuvm, kref);
 	struct drm_device *drm = gpuvm->drm;
 
 	drm_gpuvm_fini(gpuvm);
@@ -1260,11 +1259,61 @@ drm_gpuvm_free(struct kref *kref)
 	drm_dev_put(drm);
 }
 
+static void
+drm_gpuvm_free_work_func(struct work_struct *work)
+{
+	struct drm_gpuvm *gpuvm = container_of(work, struct drm_gpuvm,
+					       free.work);
+
+	__drm_gpuvm_free(gpuvm);
+}
+
+static void
+drm_gpuvm_free(struct kref *kref)
+{
+	struct drm_gpuvm *gpuvm = container_of(kref, struct drm_gpuvm, kref);
+
+	if (gpuvm->free.wq)
+		queue_work(gpuvm->free.wq, &gpuvm->free.work);
+	else
+		__drm_gpuvm_free(gpuvm);
+}
+
+/**
+ * drm_gpuvm_set_free_wq() - defer the final teardown of a &drm_gpuvm
+ * @gpuvm: the &drm_gpuvm
+ * @wq: the workqueue to run the final teardown on
+ *
+ * Opt-in mode in which dropping the last reference of @gpuvm does not tear
+ * it down synchronously. Instead, the teardown of @gpuvm, including the call
+ * to &drm_gpuvm_ops.vm_free and the release of the &drm_device reference
+ * taken in drm_gpuvm_init(), is executed from a work item queued on @wq.
+ *
+ * This allows &drm_gpuvm_ops.vm_free to sleep regardless of the context the
+ * last reference is dropped from, and guarantees the &drm_device outlives
+ * &drm_gpuvm_ops.vm_free.
+ *
+ * Since the final drm_dev_put() is executed from @wq, @wq must not be a
+ * workqueue that is destroyed or flushed from the &drm_device release path,
+ * and must outlive all &drm_gpuvm instances using it.
+ *
+ * Must be called after drm_gpuvm_init() and before the last reference to
+ * @gpuvm can be dropped.
+ */
+void
+drm_gpuvm_set_free_wq(struct drm_gpuvm *gpuvm, struct workqueue_struct *wq)
+{
+	INIT_WORK(&gpuvm->free.work, drm_gpuvm_free_work_func);
+	gpuvm->free.wq = wq;
+}
+EXPORT_SYMBOL_GPL(drm_gpuvm_set_free_wq);
+
 /**
  * drm_gpuvm_put() - drop a struct drm_gpuvm reference
  * @gpuvm: the &drm_gpuvm to release the reference of
  *
- * This releases a reference to @gpuvm.
+ * This releases a reference to @gpuvm. If a free workqueue was set with
+ * drm_gpuvm_set_free_wq(), the final teardown is deferred to that workqueue.
  *
  * This function may be called from atomic context.
  */
