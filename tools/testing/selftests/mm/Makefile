@@ -76,6 +76,7 @@ ifneq (,$(filter $(ARCH),arm64 riscv riscv64 x86 x86_64 loongarch32 loongarch64)
 TEST_GEN_FILES += memfd_secret
 endif
 TEST_GEN_FILES += memory-failure
+TEST_GEN_FILES += mempolicy
 TEST_GEN_FILES += migration
 TEST_GEN_FILES += mkdirty
 TEST_GEN_FILES += mlock-random-test
@@ -127,6 +128,7 @@ endif
 
 ifeq ($(CAN_BUILD_I386),1)
 TEST_GEN_FILES += $(BINARIES_32)
+TEST_GEN_FILES += mempolicy_32
 endif
 
 ifeq ($(CAN_BUILD_X86_64),1)
@@ -200,6 +202,11 @@ $(OUTPUT)/uffd-unit-tests: uffd-common.c
 $(OUTPUT)/uffd-wp-mremap: uffd-common.c
 $(OUTPUT)/protection_keys: pkey_util.c
 $(OUTPUT)/pkey_sighandler_tests: pkey_util.c
+
+$(OUTPUT)/mempolicy_32: CFLAGS += -m32
+$(OUTPUT)/mempolicy_32: mempolicy.c
+	$(call msg,CC,,$@)
+	$(Q)$(CC) $(CFLAGS) $^ $(LDLIBS) -o $@
 
 ifeq ($(ARCH),x86_64)
 BINARIES_32 := $(patsubst %,$(OUTPUT)/%,$(BINARIES_32))

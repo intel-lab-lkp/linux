@@ -453,6 +453,10 @@ CATEGORY="thp" run_test ./transhuge-stress -d 20
 CATEGORY="thp" run_test ./folio_split_race_test
 
 CATEGORY="migration" run_test ./migration
+CATEGORY="migration" run_test ./mempolicy
+if [ -x ./mempolicy_32 ]; then
+	CATEGORY="migration" run_test ./mempolicy_32
+fi
 
 CATEGORY="mkdirty" run_test ./mkdirty
 
