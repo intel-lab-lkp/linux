@@ -103,9 +103,17 @@ static void panthor_gpu_irq_handler(struct panthor_irq *pirq, u32 status)
 	if (status & GPU_IRQ_FAULT) {
 		u32 fault_status = gpu_read(gpu->iomem, GPU_FAULT_STATUS);
 		u64 address = gpu_read64(gpu->iomem, GPU_FAULT_ADDR);
+		u32 exception_type = fault_status & 0xFF;
 
+		/*
+		 * For GPU_SHAREABILITY_FAULT and GPU_CACHEABILITY_FAULT
+		 * address data is corrupted and cannot be trusted
+		 */
+		if (exception_type == DRM_PANTHOR_EXCEPTION_GPU_SHAREABILITY_FAULT ||
+		    exception_type == DRM_PANTHOR_EXCEPTION_GPU_CACHEABILITY_FAULT)
+			address = 0;
 		drm_warn(&ptdev->base, "GPU Fault 0x%08x (%s) at 0x%016llx\n",
-			 fault_status, panthor_exception_name(ptdev, fault_status & 0xFF),
+			 fault_status, panthor_exception_name(ptdev, exception_type),
 			 address);
 	}
 	if (status & GPU_IRQ_PROTM_FAULT)
