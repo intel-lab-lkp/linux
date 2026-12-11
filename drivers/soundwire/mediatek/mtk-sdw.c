@@ -13,6 +13,7 @@
 #include <sound/soc.h>
 #include <sound/soc-acpi.h>
 #include "mtk-sdw.h"
+#include "mtk-sdw-clk.h"
 #include "mtk-sdw-mach.h"
 #include "bus.h"
 
@@ -109,11 +110,15 @@ static int mtk_sdw_link_init(struct mtk_sdw *mst, int idx)
 	if (ret)
 		return ret;
 
+	ret = mtk_sdw_enable_top_clock(mst, idx);
+	if (ret)
+		return ret;
+
 	ret = sdw_bus_master_add(&core->bus, mst->dev, mst->dev->fwnode);
 	if (ret) {
 		dev_err(mst->dev, "IP%d: bus_master_add failed: %d\n",
 			idx, ret);
-		return ret;
+		goto err_bus;
 	}
 
 	mtk_sdw_enable_irq(core, true);
@@ -122,11 +127,16 @@ static int mtk_sdw_link_init(struct mtk_sdw *mst, int idx)
 	if (ret) {
 		mtk_sdw_enable_irq(core, false);
 		sdw_bus_master_delete(&core->bus);
-		return ret;
+		goto err_bus;
 	}
 
 	dev_info(mst->dev, "IP%d: SoundWire bus ready\n", idx);
 	return 0;
+
+err_bus:
+	mtk_sdw_disable_top_clock(mst, idx);
+
+	return ret;
 }
 
 static void mtk_sdw_link_deinit(struct mtk_sdw *mst, int idx)
@@ -135,6 +145,7 @@ static void mtk_sdw_link_deinit(struct mtk_sdw *mst, int idx)
 
 	mtk_sdw_enable_irq(core, false);
 	sdw_bus_master_delete(&core->bus);
+	mtk_sdw_disable_top_clock(mst, idx);
 }
 
 static void mtk_init_sdw_master(struct mtk_sdw *mst)

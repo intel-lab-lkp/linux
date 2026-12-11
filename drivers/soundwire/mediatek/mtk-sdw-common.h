@@ -15,6 +15,7 @@
 struct regmap;
 struct mtk_sdw;
 struct mtk_sdw_dai;
+struct mtk_sdw_clk_ops;
 
 enum mtk_sdw_sample_rate {
 	RATE_384000 = 384000,
@@ -72,7 +73,11 @@ struct mtk_sdw {
 	u32 controller_list;
 	u32 controller_en_list;
 	struct mtk_sdw_top top;
+	const struct mtk_sdw_clk_ops *clk_ops;
 	u32 hw_ver;
+	/* afe_lock: serializes afe_on_refcnt for afe on/off */
+	struct mutex afe_lock;
+	int afe_on_refcnt;
 	struct mtk_sdw_dai *dais;
 	int num_dais;
 	u16 dp_pdi_mask[MTK_SDW_MAX_DP];
