@@ -12,6 +12,7 @@
 #include <linux/bitops.h>
 #include <linux/cleanup.h>
 #include <linux/i2c.h>
+#include <linux/interrupt.h>
 #include <linux/iopoll.h>
 #include <linux/math64.h>
 #include <linux/module.h>
@@ -23,7 +24,11 @@
 
 #include <asm/byteorder.h>
 
+#include <linux/iio/buffer.h>
 #include <linux/iio/iio.h>
+#include <linux/iio/trigger.h>
+#include <linux/iio/trigger_consumer.h>
+#include <linux/iio/triggered_buffer.h>
 
 #define MAX40080_REG_CFG		0x00
 #define  MAX40080_CFG_MODE_MSK		GENMASK(2, 0)
@@ -292,17 +297,26 @@ static int max40080_read_raw(struct iio_dev *indio_dev,
 	int ret;
 
 	switch (mask) {
-	case IIO_CHAN_INFO_RAW:
-		if (chan->type == IIO_CURRENT) {
+	case IIO_CHAN_INFO_RAW: {
+		IIO_DEV_ACQUIRE_DIRECT_MODE(indio_dev, claim);
+		if (IIO_DEV_ACQUIRE_FAILED(claim))
+			return -EBUSY;
+
+		switch (chan->type) {
+		case IIO_CURRENT:
 			ret = max40080_get_current(st, val);
-			if (ret)
-				return ret;
-		} else if (chan->type == IIO_VOLTAGE) {
+			break;
+		case IIO_VOLTAGE:
 			ret = max40080_get_voltage(st, val);
-			if (ret)
-				return ret;
+			break;
+		default:
+			return -EINVAL;
 		}
+		if (ret)
+			return ret;
+
 		return IIO_VAL_INT;
+	}
 	case IIO_CHAN_INFO_SCALE:
 		if (chan->type == IIO_CURRENT) {
 			/*
@@ -337,6 +351,11 @@ static int max40080_write_raw(struct iio_dev *indio_dev,
 			      int val, int val2, long mask)
 {
 	struct max40080_state *st = iio_priv(indio_dev);
+
+	/* The range and the averaging must not change during a capture. */
+	IIO_DEV_ACQUIRE_DIRECT_MODE(indio_dev, claim);
+	if (IIO_DEV_ACQUIRE_FAILED(claim))
+		return -EBUSY;
 
 	guard(mutex)(&st->lock);
 
@@ -425,11 +444,24 @@ static const struct iio_info max40080_info = {
 	.debugfs_reg_access = &max40080_reg_access,
 };
 
+enum max40080_scan_index {
+	MAX40080_SCAN_CURRENT,
+	MAX40080_SCAN_VOLTAGE,
+	MAX40080_SCAN_TIMESTAMP,
+};
+
 static const struct iio_chan_spec max40080_channels[] = {
 	{
 		.type = IIO_CURRENT,
 		.indexed = 1,
 		.channel = 0,
+		.scan_index = MAX40080_SCAN_CURRENT,
+		.scan_type = {
+			.sign = 's',
+			.realbits = MAX40080_IV_I_SIGN_BIT + 1,
+			.storagebits = 16,
+			.endianness = IIO_CPU,
+		},
 		.info_mask_separate = BIT(IIO_CHAN_INFO_RAW) |
 				      BIT(IIO_CHAN_INFO_SCALE),
 		.info_mask_separate_available = BIT(IIO_CHAN_INFO_SCALE),
@@ -441,13 +473,61 @@ static const struct iio_chan_spec max40080_channels[] = {
 		.type = IIO_VOLTAGE,
 		.indexed = 1,
 		.channel = 0,
+		.scan_index = MAX40080_SCAN_VOLTAGE,
+		.scan_type = {
+			.sign = 's',
+			.realbits = MAX40080_IV_V_SIGN_BIT + 1,
+			.storagebits = 16,
+			.endianness = IIO_CPU,
+		},
 		.info_mask_separate = BIT(IIO_CHAN_INFO_RAW) |
 				      BIT(IIO_CHAN_INFO_SCALE),
 		.info_mask_shared_by_all = BIT(IIO_CHAN_INFO_OVERSAMPLING_RATIO),
 		.info_mask_shared_by_all_available =
 			BIT(IIO_CHAN_INFO_OVERSAMPLING_RATIO),
 	},
+	IIO_CHAN_SOFT_TIMESTAMP(MAX40080_SCAN_TIMESTAMP),
 };
+
+/*
+ * One measurement always converts both the current and the voltage, so both
+ * are captured on every trigger and the core hands out the enabled ones.
+ */
+static const unsigned long max40080_scan_masks[] = {
+	BIT(MAX40080_SCAN_CURRENT) | BIT(MAX40080_SCAN_VOLTAGE),
+	0
+};
+
+/* One single measurement per trigger: a matched current/voltage pair. */
+static irqreturn_t max40080_trigger_handler(int irq, void *p)
+{
+	struct iio_poll_func *pf = p;
+	struct iio_dev *indio_dev = pf->indio_dev;
+	struct max40080_state *st = iio_priv(indio_dev);
+	struct {
+		s16 current_raw;
+		s16 voltage_raw;
+		aligned_s64 timestamp;
+	} scan = { };
+	u32 iv;
+	int ret;
+
+	ret = max40080_read_iv(st, &iv);
+	if (ret)
+		goto out;
+
+	scan.current_raw = sign_extend32(FIELD_GET(MAX40080_IV_I_MSK, iv),
+					 MAX40080_IV_I_SIGN_BIT);
+	scan.voltage_raw = sign_extend32(FIELD_GET(MAX40080_IV_V_MSK, iv),
+					 MAX40080_IV_V_SIGN_BIT);
+
+	iio_push_to_buffers_with_ts(indio_dev, &scan, sizeof(scan),
+				    pf->timestamp);
+out:
+	iio_trigger_notify_done(indio_dev->trig);
+
+	return IRQ_HANDLED;
+}
 
 /*
  * Configure the device from the cached state. The device powers up in standby
@@ -545,8 +625,15 @@ static int max40080_probe(struct i2c_client *client)
 	indio_dev->modes = INDIO_DIRECT_MODE;
 	indio_dev->channels = max40080_channels;
 	indio_dev->num_channels = ARRAY_SIZE(max40080_channels);
+	indio_dev->available_scan_masks = max40080_scan_masks;
 
 	ret = max40080_init(st);
+	if (ret)
+		return ret;
+
+	ret = devm_iio_triggered_buffer_setup(dev, indio_dev,
+					      iio_pollfunc_store_time,
+					      max40080_trigger_handler, NULL);
 	if (ret)
 		return ret;
 

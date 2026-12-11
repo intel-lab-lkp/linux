@@ -1199,6 +1199,8 @@ config MAX34417
 config MAX40080
 	tristate "Analog Devices MAX40080 Current Sense Amplifier"
 	depends on I2C
+	select IIO_BUFFER
+	select IIO_TRIGGERED_BUFFER
 	help
 	  Say yes here to build support for the Analog Devices MAX40080
 	  bidirectional current-sense amplifier with a 12-bit ADC and an I2C
