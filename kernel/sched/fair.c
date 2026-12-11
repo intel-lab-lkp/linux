@@ -4630,8 +4630,9 @@ static inline bool entity_is_long_sleeper(struct sched_entity *se)
 	struct cfs_rq *cfs_rq;
 	u64 sleep_time;
 
+	/* Place a group without execution history at the wakeup base. */
 	if (se->exec_start == 0)
-		return false;
+		return !entity_is_task(se);
 
 	cfs_rq = cfs_rq_of(se);
 
