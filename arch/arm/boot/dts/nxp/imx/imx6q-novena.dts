@@ -231,8 +231,9 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 
-		ethphy: ethernet-phy {
+		ethphy: ethernet-phy@7 {
 			compatible = "ethernet-phy-ieee802.3-c22";
+			reg = <7>;
 			rxc-skew-ps = <3000>;
 			rxdv-skew-ps = <0>;
 			txc-skew-ps = <3000>;
