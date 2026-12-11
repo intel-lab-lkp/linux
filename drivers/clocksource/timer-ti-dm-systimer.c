@@ -339,12 +339,15 @@ static int __init dmtimer_systimer_init_clock(struct dmtimer_systimer *t,
 		return PTR_ERR(clock);
 
 	error = clk_prepare_enable(clock);
-	if (error)
+	if (error) {
+		clk_put(clock);
 		return error;
+	}
 
 	r = clk_get_rate(clock);
 	if (!r) {
 		clk_disable_unprepare(clock);
+		clk_put(clock);
 		return -ENODEV;
 	}
 
