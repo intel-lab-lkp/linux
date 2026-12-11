@@ -1168,7 +1168,7 @@ static void veth_napi_del(struct net_device *dev)
 
 static bool veth_gro_requested(const struct net_device *dev)
 {
-	return !!(dev->wanted_features & NETIF_F_GRO);
+	return !!(dev->features & NETIF_F_GRO);
 }
 
 static int veth_enable_xdp_range(struct net_device *dev, int start, int end)
