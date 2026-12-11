@@ -89,17 +89,19 @@ static enum symbol_class symbol_classify(struct module *mod,
 {
 	const Elf_Shdr *sec;
 	enum mod_mem_type type;
+	enum symbol_class lp_or_ignored =
+		is_livepatch_module(mod) ? SYM_CORE_OTHER : SYM_IGNORED;
 
-	if (symnum == 0 || is_livepatch_module(mod))
+	if (symnum == 0)
 		return SYM_CORE_OTHER;
 
 	if (src->st_shndx == SHN_UNDEF ||
 	    src->st_shndx >= info->hdr->e_shnum ||
 	    !src->st_name)
-		return SYM_IGNORED;
+		return lp_or_ignored;
 
 	if (is_ignored_kernel_symbol(&info->strtab[src->st_name]))
-		return SYM_IGNORED;
+		return lp_or_ignored;
 
 #ifdef CONFIG_KALLSYMS_ALL
 	if (src->st_shndx == info->index.pcpu)
@@ -113,7 +115,7 @@ static enum symbol_class symbol_classify(struct module *mod,
 	    || !(sec->sh_flags & SHF_EXECINSTR)
 #endif
 	    || mod_mem_type_is_init(type))
-		return SYM_IGNORED;
+		return lp_or_ignored;
 
 	return (type == MOD_TEXT) ? SYM_CORE_TEXT : SYM_CORE_OTHER;
 }
