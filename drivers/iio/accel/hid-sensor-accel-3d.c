@@ -8,6 +8,7 @@
 #include <linux/platform_device.h>
 #include <linux/module.h>
 #include <linux/slab.h>
+#include <linux/unaligned.h>
 #include <linux/hid-sensor-hub.h>
 #include <linux/iio/iio.h>
 #include <linux/iio/buffer.h>
@@ -254,19 +255,37 @@ static int accel_3d_capture_sample(struct hid_sensor_hub_device *hsdev,
 	switch (usage_id) {
 	case HID_USAGE_SENSOR_ACCEL_X_AXIS:
 	case HID_USAGE_SENSOR_ACCEL_Y_AXIS:
-	case HID_USAGE_SENSOR_ACCEL_Z_AXIS:
+	case HID_USAGE_SENSOR_ACCEL_Z_AXIS: {
+		u32 sample_data;
+
+		switch (raw_len) {
+		case 1:
+			sample_data = *(u8 *)raw_data;
+			break;
+		case 2:
+			sample_data = get_unaligned_le16(raw_data);
+			break;
+		default:
+			if (raw_len < sizeof(u32))
+				return -EINVAL;
+			sample_data = get_unaligned_le32(raw_data);
+			break;
+		}
 		offset = usage_id - HID_USAGE_SENSOR_ACCEL_X_AXIS;
 		accel_state->scan.accel_val[CHANNEL_SCAN_INDEX_X + offset] =
-						*(u32 *)raw_data;
+			sample_data;
 		ret = 0;
-	break;
+		break;
+	}
 	case HID_USAGE_SENSOR_TIME_TIMESTAMP:
+		if (raw_len < sizeof(int64_t))
+			return -EINVAL;
 		accel_state->timestamp =
 			hid_sensor_convert_timestamp(
 					&accel_state->common_attributes,
-					*(int64_t *)raw_data);
+					get_unaligned_le64(raw_data));
 		ret = 0;
-	break;
+		break;
 	default:
 		break;
 	}
