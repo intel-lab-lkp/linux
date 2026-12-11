@@ -102,21 +102,17 @@ static void t7xx_dpmaif_mask_ulq_intr(struct dpmaif_hw_info *hw_info, unsigned i
 void t7xx_dpmaif_unmask_ulq_intr(struct dpmaif_hw_info *hw_info, unsigned int q_num)
 {
 	struct dpmaif_isr_en_mask *isr_en_msk;
-	u32 value, ul_int_que_done;
-	int ret;
+	u32 ul_int_que_done;
 
 	isr_en_msk = &hw_info->isr_en_mask;
 	ul_int_que_done = BIT(q_num + DP_UL_INT_DONE_OFFSET) & DP_UL_INT_QDONE_MSK;
 	isr_en_msk->ap_ul_l2intr_en_msk |= ul_int_que_done;
 	iowrite32(ul_int_que_done, hw_info->pcie_base + DPMAIF_AO_UL_AP_L2TIMCR0);
 
-	ret = ioread32_poll_timeout_atomic(hw_info->pcie_base + DPMAIF_AO_UL_AP_L2TIMR0,
-					   value, (value & ul_int_que_done) != ul_int_que_done, 0,
-					   DPMAIF_CHECK_TIMEOUT_US);
-	if (ret)
-		dev_err(hw_info->dev,
-			"Could not unmask the UL interrupt. DPMAIF_AO_UL_AP_L2TIMR0 is 0x%x\n",
-			value);
+	/* Flush the posted write, but don't wait for the bit to read back as
+	 * clear: a pending UL done interrupt makes the IRQ thread mask it again.
+	 */
+	ioread32(hw_info->pcie_base + DPMAIF_AO_UL_AP_L2TIMR0);
 }
 
 void t7xx_dpmaif_dl_unmask_batcnt_len_err_intr(struct dpmaif_hw_info *hw_info)
