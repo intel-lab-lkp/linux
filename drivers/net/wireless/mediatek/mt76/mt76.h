@@ -424,6 +424,7 @@ struct mt76_wcid {
 };
 
 struct mt76_txq {
+	struct list_head skip_list;
 	u16 wcid;
 
 	u16 agg_ssn;
