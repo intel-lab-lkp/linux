@@ -2088,7 +2088,8 @@ static bool zram_meta_alloc(struct zram *zram, u64 disksize)
 	return true;
 }
 
-static void slot_free(struct zram *zram, unsigned long index)
+static __always_inline struct zs_handle *
+__slot_free(struct zram *zram, unsigned long index)
 {
 	struct zs_handle *handle;
 
@@ -2129,16 +2130,26 @@ static void slot_free(struct zram *zram, unsigned long index)
 
 	handle = &zram->table[index].handle;
 	if (!zs_handle_is_allocated(handle))
-		return;
-
-	zs_free(zram->mem_pool, handle);
+		return NULL;
 
 	zram_stat_sub(zram, ZRAM_STAT_COMPR_DATA_SIZE,
 		      get_slot_size(zram, index));
+	zram_stat_sub(zram, ZRAM_STAT_PAGES_STORED, 1);
+	set_slot_size(zram, index, 0);
+	return handle;
 out:
 	zram_stat_sub(zram, ZRAM_STAT_PAGES_STORED, 1);
 	zram->table[index].element = 0;
 	set_slot_size(zram, index, 0);
+	return NULL;
+}
+
+static void slot_free(struct zram *zram, unsigned long index)
+{
+	struct zs_handle *handle = __slot_free(zram, index);
+
+	if (handle)
+		zs_free(zram->mem_pool, handle);
 }
 
 static int read_same_filled_page(struct zram *zram, struct page *page,
@@ -2860,12 +2871,49 @@ static void zram_submit_bio(struct bio *bio)
 	}
 }
 
+static noinline void zram_slot_free_range(struct zram *zram,
+					  unsigned long offset, unsigned int nr)
+{
+	struct zs_handle *handles[ZS_FREE_BATCH_MAX] __uninitialized;
+	unsigned int i, n = 0;
+
+	zram_stat_add(zram, ZRAM_STAT_NOTIFY_FREE, nr);
+	for (i = 0; i < nr; i++) {
+		unsigned long index = offset + i;
+		struct zs_handle *handle;
+
+		if (!slot_trylock(zram, index)) {
+			atomic64_inc(&zram->stats.miss_free);
+			continue;
+		}
+
+		handle = __slot_free(zram, index);
+		slot_unlock(zram, index);
+		if (!handle)
+			continue;
+		handles[n++] = handle;
+		if (n == ZS_FREE_BATCH_MAX) {
+			zs_free_batch(zram->mem_pool, handles, n);
+			n = 0;
+		}
+	}
+	if (n == 1)
+		zs_free(zram->mem_pool, handles[0]);
+	else if (n)
+		zs_free_batch(zram->mem_pool, handles, n);
+}
+
 static void zram_slot_free_notify(struct block_device *bdev,
-				unsigned long index)
+				  unsigned long index, unsigned int nr)
 {
 	struct zram *zram;
 
 	zram = bdev->bd_disk->private_data;
+
+	if (nr > 1) {
+		zram_slot_free_range(zram, index, nr);
+		return;
+	}
 
 	zram_stat_add(zram, ZRAM_STAT_NOTIFY_FREE, 1);
 	if (!slot_trylock(zram, index)) {
