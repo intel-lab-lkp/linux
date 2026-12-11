@@ -11,6 +11,7 @@
 #include <linux/serial_8250.h>
 #include <linux/serial_core.h>
 #include <linux/dmaengine.h>
+#include <linux/timer.h>
 
 #include "../serial_mctrl_gpio.h"
 
@@ -47,6 +48,11 @@ struct uart_8250_dma {
 
 	size_t			rx_size;
 	size_t			tx_size;
+
+	struct timer_list	rx_timer;
+	struct uart_8250_port	*rx_timer_port;
+	u32			rx_last_residue;
+	bool			rx_dma_timeout;
 
 	unsigned char		tx_running;
 	unsigned char		tx_err;

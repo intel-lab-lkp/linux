@@ -38,13 +38,25 @@ static void __dma_tx_complete(void *param)
 	uart_port_unlock_irqrestore(&p->port, flags);
 }
 
+static void serial8250_rx_dma_push(struct uart_8250_port *p, size_t count)
+{
+	struct uart_8250_dma *dma = p->dma;
+	struct tty_port *tty_port = &p->port.state->port;
+
+	tty_insert_flip_string(tty_port, dma->rx_buf, count);
+	p->port.icount.rx += count;
+	dma->rx_running = 0;
+	if (dma->rx_timer_port)
+		timer_delete(&dma->rx_timer);
+
+	tty_flip_buffer_push(tty_port);
+}
+
 static void __dma_rx_complete(struct uart_8250_port *p)
 {
 	struct uart_8250_dma	*dma = p->dma;
-	struct tty_port		*tty_port = &p->port.state->port;
 	struct dma_tx_state	state;
 	enum dma_status		dma_status;
-	int			count;
 
 	/*
 	 * New DMA Rx can be started during the completion handler before it
@@ -55,13 +67,7 @@ static void __dma_rx_complete(struct uart_8250_port *p)
 	if (dma_status == DMA_IN_PROGRESS)
 		return;
 
-	count = dma->rx_size - state.residue;
-
-	tty_insert_flip_string(tty_port, dma->rx_buf, count);
-	p->port.icount.rx += count;
-	dma->rx_running = 0;
-
-	tty_flip_buffer_push(tty_port);
+	serial8250_rx_dma_push(p, dma->rx_size - state.residue);
 }
 
 static void dma_rx_complete(void *param)
@@ -180,6 +186,65 @@ void serial8250_tx_dma_flush(struct uart_8250_port *p)
 	dma->tx_running = 0;
 }
 
+static void serial8250_rx_dma_arm_timer(struct uart_8250_port *p)
+{
+	u64 timeout_ns = 4ULL * p->port.frame_time;
+	unsigned long delay = max(nsecs_to_jiffies(timeout_ns), msecs_to_jiffies(20));
+
+	mod_timer(&p->dma->rx_timer, jiffies + delay);
+}
+
+static void serial8250_rx_dma_timeout(struct timer_list *timer)
+{
+	struct uart_8250_dma *dma = timer_container_of(dma, timer, rx_timer);
+	struct uart_8250_port *p = dma->rx_timer_port;
+	struct dma_tx_state state;
+	unsigned long flags;
+	enum dma_status status;
+
+	uart_port_lock_irqsave(&p->port, &flags);
+	/* A new descriptor may have rearmed the timer while we took the lock. */
+	if (!dma->rx_running || timer_pending(timer))
+		goto unlock;
+
+	status = dmaengine_tx_status(dma->rxchan, dma->rx_cookie, &state);
+	if (status == DMA_IN_PROGRESS) {
+		if (state.residue != dma->rx_last_residue) {
+			dma->rx_last_residue = state.residue;
+			goto rearm;
+		}
+
+		/* An empty UART FIFO cannot signal the end of this burst. */
+		if (dmaengine_pause(dma->rxchan))
+			goto rearm;
+
+		status = dmaengine_tx_status(dma->rxchan, dma->rx_cookie, &state);
+		if (status == DMA_IN_PROGRESS)
+			goto rearm;
+		dma->rx_last_residue = state.residue;
+	}
+	/* A descriptor that completed during the pause has its own callback. */
+	if (status != DMA_PAUSED)
+		goto unlock;
+
+	if (dma->rx_last_residue > dma->rx_size) {
+		dma->rx_last_residue = state.residue;
+		goto rearm;
+	}
+
+	/* A stop can change the hardware residue. Keep the paused snapshot. */
+	if (dmaengine_terminate_async(dma->rxchan))
+		goto rearm;
+
+	serial8250_rx_dma_push(p, dma->rx_size - dma->rx_last_residue);
+	goto unlock;
+
+rearm:
+	serial8250_rx_dma_arm_timer(p);
+unlock:
+	uart_port_unlock_irqrestore(&p->port, flags);
+}
+
 int serial8250_rx_dma(struct uart_8250_port *p)
 {
 	struct uart_8250_dma		*dma = p->dma;
@@ -203,6 +268,11 @@ int serial8250_rx_dma(struct uart_8250_port *p)
 	dma->rx_cookie = dmaengine_submit(desc);
 
 	dma_async_issue_pending(dma->rxchan);
+
+	if (dma->rx_timer_port) {
+		dma->rx_last_residue = dma->rx_size;
+		serial8250_rx_dma_arm_timer(p);
+	}
 
 	return 0;
 }
@@ -231,6 +301,7 @@ int serial8250_request_dma(struct uart_8250_port *p)
 				  dma->tx_dma_addr : p->port.mapbase;
 	dma_cap_mask_t		mask;
 	struct dma_slave_caps	caps;
+	bool			use_rx_timer;
 	int			ret;
 
 	/* Default slave configuration parameters */
@@ -261,6 +332,10 @@ int serial8250_request_dma(struct uart_8250_port *p)
 		ret = -EINVAL;
 		goto release_rx;
 	}
+
+	/* We need progress within the single RX DMA buffer. */
+	use_rx_timer = dma->rx_dma_timeout && dma->rxchan->device->device_tx_status &&
+		       caps.residue_granularity == DMA_RESIDUE_GRANULARITY_BURST;
 
 	dmaengine_slave_config(dma->rxchan, &dma->rxconf);
 
@@ -310,6 +385,11 @@ int serial8250_request_dma(struct uart_8250_port *p)
 
 	dev_dbg_ratelimited(p->port.dev, "got both dma channels\n");
 
+	if (use_rx_timer) {
+		dma->rx_timer_port = p;
+		timer_setup(&dma->rx_timer, serial8250_rx_dma_timeout, 0);
+	}
+
 	return 0;
 err:
 	dma_release_channel(dma->txchan);
@@ -326,9 +406,13 @@ void serial8250_release_dma(struct uart_8250_port *p)
 	if (!dma)
 		return;
 
+	if (dma->rx_timer_port)
+		timer_shutdown_sync(&dma->rx_timer);
+
 	/* Release RX resources */
 	dmaengine_terminate_sync(dma->rxchan);
 	dma->rx_running = 0;
+	dma->rx_timer_port = NULL;
 	dma_free_coherent(dmaengine_get_dma_device(dma->rxchan), dma->rx_size,
 			  dma->rx_buf, dma->rx_addr);
 	dma_release_channel(dma->rxchan);

@@ -770,9 +770,16 @@ static int dw8250_probe(struct platform_device *pdev)
 
 	/* If we have a valid fifosize, try hooking up DMA */
 	if (p->fifosize) {
-		data->data.dma.rxconf.src_maxburst = p->fifosize / 4;
-		data->data.dma.txconf.dst_maxburst = p->fifosize / 4;
-		up->dma = &data->data.dma;
+		struct uart_8250_dma *dma = &data->data.dma;
+
+		dma->rxconf.src_maxburst = p->fifosize / 4;
+		dma->txconf.dst_maxburst = p->fifosize / 4;
+		/*
+		 * UART-side flow control has its own RX DMA abort sequence.
+		 * Use the software timer with DMA-controller flow control.
+		 */
+		dma->rx_dma_timeout = !dma->rxconf.device_fc;
+		up->dma = dma;
 	}
 
 	data->data.uport = serial8250_register_8250_port(up);
