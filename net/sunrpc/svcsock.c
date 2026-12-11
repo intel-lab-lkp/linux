@@ -1319,61 +1319,56 @@ err_noclose:
 #define SVC_TCP_MARKER_BVECS	1
 
 /*
- * MSG_SPLICE_PAGES is used exclusively to reduce the number of
- * copy operations in this path. Therefore the caller must ensure
- * that the pages backing rq_res are unchanging.
+ * The stream record marker is copied into a temporary page fragment
+ * buffer so that it can be included in @bvec. sk_frag_cache has no
+ * lock of its own; the caller serializes access to it.
  */
-static int svc_tcp_sendmsg(struct svc_sock *svsk, struct svc_rqst *rqstp,
-			   rpc_fraghdr marker, unsigned int count)
+static void *svc_tcp_set_marker(struct svc_sock *svsk, struct bio_vec *bvec,
+				rpc_fraghdr marker, gfp_t gfp)
 {
-	struct msghdr msg = {
-		.msg_flags	= MSG_SPLICE_PAGES,
-	};
 	void *buf;
-	int ret;
 
-	/* The stream record marker is copied into a temporary page
-	 * fragment buffer so that it can be included in rq_bvec.
-	 */
-	buf = page_frag_alloc(&svsk->sk_frag_cache, sizeof(marker),
-			      GFP_KERNEL);
-	if (!buf)
-		return -ENOMEM;
-	memcpy(buf, &marker, sizeof(marker));
-	bvec_set_virt(rqstp->rq_bvec, buf, sizeof(marker));
-
-	iov_iter_bvec(&msg.msg_iter, ITER_SOURCE, rqstp->rq_bvec,
-		      SVC_TCP_MARKER_BVECS + count,
-		      sizeof(marker) + rqstp->rq_res.len);
-	ret = sock_sendmsg(svsk->sk_sock, &msg);
-	page_frag_free(buf);
-	return ret;
+	buf = page_frag_alloc(&svsk->sk_frag_cache, sizeof(marker), gfp);
+	if (buf) {
+		memcpy(buf, &marker, sizeof(marker));
+		bvec_set_virt(bvec, buf, sizeof(marker));
+	}
+	return buf;
 }
 
-/**
- * svc_tcp_sendto - Send out a reply on a TCP socket
- * @rqstp: completed svc_rqst
- *
- * xpt_mutex ensures @rqstp's whole message is written to the socket
- * without interruption.
- *
- * Returns the number of bytes sent, or a negative errno.
+/*
+ * @bvec holds the record marker ahead of the @count entries describing
+ * the record. With MSG_SPLICE_PAGES, the caller must ensure that the
+ * pages backing the record are unchanging.
  */
-static int svc_tcp_sendto(struct svc_rqst *rqstp)
+static int svc_tcp_sendmsg(struct svc_sock *svsk, struct bio_vec *bvec,
+			   unsigned int count, size_t len,
+			   unsigned int msg_flags)
 {
-	struct svc_xprt *xprt = rqstp->rq_xprt;
-	struct svc_sock	*svsk = container_of(xprt, struct svc_sock, sk_xprt);
-	struct xdr_buf *xdr = &rqstp->rq_res;
-	rpc_fraghdr marker = cpu_to_be32(RPC_LAST_STREAM_FRAGMENT |
-					 (u32)xdr->len);
+	struct msghdr msg = {
+		.msg_flags	= msg_flags,
+	};
+
+	iov_iter_bvec(&msg.msg_iter, ITER_SOURCE, bvec,
+		      SVC_TCP_MARKER_BVECS + count, sizeof(rpc_fraghdr) + len);
+	return sock_sendmsg(svsk->sk_sock, &msg);
+}
+
+/*
+ * @bvec has room for SVC_TCP_MARKER_BVECS + @nr entries. @rqstp is NULL
+ * for a backchannel Call, which skips the reply checks for TLS.
+ */
+static int svc_tcp_send_bvec(struct svc_sock *svsk, struct svc_rqst *rqstp,
+			     struct bio_vec *bvec, unsigned int nr,
+			     struct xdr_buf *xdr, rpc_fraghdr marker,
+			     unsigned int msg_flags, ktime_t *xtime)
+{
+	struct svc_xprt *xprt = &svsk->sk_xprt;
 	unsigned long xpt_flags;
 	int count, sent;
+	void *buf;
 
-	svc_sock_release_ctxt(xprt, rqstp->rq_xprt_ctxt);
-	rqstp->rq_xprt_ctxt = NULL;
-
-	BUILD_BUG_ON(SVC_TCP_MARKER_BVECS > RPCSVC_BVEC_HEADROOM);
-	count = svc_rqst_res_to_bvec(rqstp, SVC_TCP_MARKER_BVECS);
+	count = xdr_buf_to_bvec(bvec + SVC_TCP_MARKER_BVECS, nr, xdr);
 
 	mutex_lock(&xprt->xpt_mutex);
 	/* RFC 9289 Section 5.1.1: a plaintext reply does not go out once the
@@ -1385,20 +1380,36 @@ static int svc_tcp_sendto(struct svc_rqst *rqstp)
 	xpt_flags = READ_ONCE(xprt->xpt_flags);
 	if (xpt_flags & (BIT(XPT_DEAD) | BIT(XPT_CLOSE)))
 		goto out_notconn;
-	if (!test_bit(RQ_TLS_SESSION, &rqstp->rq_flags) &&
-	    (xpt_flags & BIT(XPT_TLS_SESSION) ||
-	     (xpt_flags & BIT(XPT_HANDSHAKE) &&
-	      !test_bit(RQ_TLS_PROBE, &rqstp->rq_flags))))
-		goto out_spurious;
-	/* Clear XPT_TLS_PROBE before sending a reply without STARTTLS. The
-	 * client can send plaintext Calls as soon as the reply arrives.
-	 */
-	if (test_bit(RQ_TLS_PROBE_RECV, &rqstp->rq_flags) &&
-	    !test_bit(RQ_TLS_PROBE, &rqstp->rq_flags))
-		clear_bit(XPT_TLS_PROBE, &xprt->xpt_flags);
+	if (rqstp) {
+		if (!test_bit(RQ_TLS_SESSION, &rqstp->rq_flags) &&
+		    (xpt_flags & BIT(XPT_TLS_SESSION) ||
+		     (xpt_flags & BIT(XPT_HANDSHAKE) &&
+		      !test_bit(RQ_TLS_PROBE, &rqstp->rq_flags))))
+			goto out_spurious;
+		/* Clear XPT_TLS_PROBE before sending a reply without
+		 * STARTTLS. The client can send plaintext Calls as soon
+		 * as the reply arrives.
+		 */
+		if (test_bit(RQ_TLS_PROBE_RECV, &rqstp->rq_flags) &&
+		    !test_bit(RQ_TLS_PROBE, &rqstp->rq_flags))
+			clear_bit(XPT_TLS_PROBE, &xprt->xpt_flags);
+	}
+	if (xtime)
+		*xtime = ktime_get();
 	sent = count;
-	if (count >= 0)
-		sent = svc_tcp_sendmsg(svsk, rqstp, marker, count);
+	if (count >= 0) {
+		buf = svc_tcp_set_marker(svsk, bvec, marker,
+					 rpc_task_gfp_mask());
+		/* svc_send() does not retry a reply that fails with -ENOMEM. */
+		if (!buf && !rqstp)
+			goto out_nomem;
+		sent = -ENOMEM;
+		if (buf) {
+			sent = svc_tcp_sendmsg(svsk, bvec, count, xdr->len,
+					       msg_flags);
+			page_frag_free(buf);
+		}
+	}
 	trace_svcsock_tcp_send(xprt, sent);
 	if (sent < 0 || sent != (xdr->len + sizeof(marker)))
 		goto out_close;
@@ -1413,6 +1424,10 @@ out_spurious:
 	svc_xprt_deferred_close(xprt);
 	mutex_unlock(&xprt->xpt_mutex);
 	return -ENOTCONN;
+out_nomem:
+	/* Nothing reached the socket, so the record stream is intact. */
+	mutex_unlock(&xprt->xpt_mutex);
+	return -ENOMEM;
 out_close:
 	pr_notice("rpc-srv/tcp: %s: %s %d when sending %zu bytes - shutting down socket\n",
 		  xprt->xpt_server->sv_name,
@@ -1421,6 +1436,67 @@ out_close:
 	svc_xprt_deferred_close(xprt);
 	mutex_unlock(&xprt->xpt_mutex);
 	return -EAGAIN;
+}
+
+/**
+ * svc_tcp_send - Send an RPC record on a TCP socket
+ * @xprt: the transport to send on
+ * @xdr: the XDR buffer to send
+ * @marker: RPC record marker
+ * @msg_flags: MSG_* flags for the socket write; with MSG_SPLICE_PAGES,
+ *	TCP references the pages behind @xdr until the peer acknowledges
+ *	them, so they stay unchanged until then
+ * @xtime: where to record the time of the socket write, or NULL
+ *
+ * The record is written whole; records from other senders on @xprt
+ * do not interleave with it.
+ *
+ * Context: Process context. May sleep.
+ * Return: the number of bytes sent, or a negative errno.
+ */
+int svc_tcp_send(struct svc_xprt *xprt, struct xdr_buf *xdr,
+		 rpc_fraghdr marker, unsigned int msg_flags, ktime_t *xtime)
+{
+	struct svc_sock *svsk = container_of(xprt, struct svc_sock, sk_xprt);
+	/* head, pages, and tail */
+	unsigned int nr = xdr_buf_pagecount(xdr) + 2;
+
+	/* The backchannel has no svc_rqst, so the bvec array is private
+	 * to each record rather than borrowed from rq_bvec.
+	 */
+	struct bio_vec *bvec __free(kfree) =
+		kmalloc_array(SVC_TCP_MARKER_BVECS + nr, sizeof(*bvec),
+			      rpc_task_gfp_mask());
+
+	if (!bvec)
+		return -ENOMEM;
+	return svc_tcp_send_bvec(svsk, NULL, bvec, nr, xdr, marker,
+				 msg_flags, xtime);
+}
+
+/**
+ * svc_tcp_sendto - Send out a reply on a TCP socket
+ * @rqstp: completed svc_rqst
+ *
+ * Returns the number of bytes sent, or a negative errno.
+ */
+static int svc_tcp_sendto(struct svc_rqst *rqstp)
+{
+	struct svc_xprt *xprt = rqstp->rq_xprt;
+	struct svc_sock *svsk = container_of(xprt, struct svc_sock, sk_xprt);
+	struct xdr_buf *xdr = &rqstp->rq_res;
+	rpc_fraghdr marker = cpu_to_be32(RPC_LAST_STREAM_FRAGMENT |
+					 (u32)xdr->len);
+
+	BUILD_BUG_ON(SVC_TCP_MARKER_BVECS > RPCSVC_BVEC_HEADROOM);
+
+	svc_sock_release_ctxt(xprt, rqstp->rq_xprt_ctxt);
+	rqstp->rq_xprt_ctxt = NULL;
+
+	return svc_tcp_send_bvec(svsk, rqstp, rqstp->rq_bvec,
+				 rqstp->rq_maxpages + RPCSVC_BVEC_HEADROOM -
+				 SVC_TCP_MARKER_BVECS,
+				 xdr, marker, MSG_SPLICE_PAGES, NULL);
 }
 
 static struct svc_xprt *svc_tcp_create(struct svc_serv *serv,
