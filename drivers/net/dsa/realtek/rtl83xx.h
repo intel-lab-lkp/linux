@@ -33,6 +33,7 @@ int rtl83xx_port_bridge_flags(struct dsa_switch *ds, int port,
 int rtl83xx_setup_port_flood_control(struct realtek_priv *priv, int port);
 
 void rtl83xx_port_fast_age(struct dsa_switch *ds, int port);
+int rtl83xx_port_fast_age_checked(struct dsa_switch *ds, int port);
 int rtl83xx_port_fdb_add(struct dsa_switch *ds, int port,
 			 const unsigned char *addr, u16 vid,
 			 struct dsa_db db);

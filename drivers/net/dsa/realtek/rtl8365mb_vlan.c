@@ -47,14 +47,20 @@
  */
 
 #include "rtl8365mb_vlan.h"
+#include "rtl83xx.h"
 #include "rtl8365mb_table.h"
 #include "rtl8365mb.h"
 #include <linux/if_bridge.h>
+#include <linux/if_vlan.h>
 #include <linux/lockdep.h>
 #include <linux/regmap.h>
+#include <linux/sched.h>
 
-/* CVLAN (i.e. VLAN4k) table entry layout, u16[3] */
+/* CVLAN (i.e. VLAN4k) table entry layout: u16[3] on family C, u16[2] on
+ * family D
+ */
 #define RTL8365MB_C_CVLAN_ENTRY_SIZE			3 /* 48-bits */
+#define RTL8365MB_D_CVLAN_ENTRY_SIZE			2 /* 32-bits */
 #define RTL8365MB_CVLAN_ENTRY_D0_MBR_MASK		GENMASK(7, 0)
 #define   RTL8365MB_CVLAN_MBR_LO_MASK			GENMASK(7, 0)
 #define RTL8365MB_CVLAN_ENTRY_D0_UNTAG_MASK		GENMASK(15, 8)
@@ -66,6 +72,10 @@
 #define RTL8365MB_CVLAN_ENTRY_D1_METERIDX_MASK		GENMASK(13, 9)
 #define   RTL8365MB_CVLAN_METERIDX_LO_MASK		GENMASK(4, 0)
 #define RTL8365MB_CVLAN_ENTRY_D1_IVL_SVL_MASK		GENMASK(14, 14)
+/* Family D CVLAN entry, word 1 (family D has no word 2) */
+#define RTL8365MB_D_CVLAN_ENTRY_D1_IVL_EN_MASK		GENMASK(3, 3)
+/* FID_MSTI in the vendor API: the same bits hold the FID or the MSTI */
+#define RTL8365MB_D_CVLAN_ENTRY_D1_FID_MASK		GENMASK(1, 0)
 /* extends RTL8365MB_CVLAN_ENTRY_D0_MBR_MASK */
 #define RTL8365MB_CVLAN_ENTRY_D2_MBR_EXT_MASK		GENMASK(2, 0)
 #define   RTL8365MB_CVLAN_MBR_HI_MASK			GENMASK(10, 8)
@@ -231,6 +241,45 @@ int rtl8365mb_c_vlan_4k_read(struct realtek_priv *priv, u16 vid,
 	return 0;
 }
 
+int rtl8365mb_d_vlan_4k_read(struct realtek_priv *priv, u16 vid,
+			     struct rtl8365mb_vlan4k *vlan4k)
+{
+	u16 data[RTL8365MB_D_CVLAN_ENTRY_SIZE];
+	int val;
+	int ret;
+
+	ret = rtl8365mb_table_query(priv, RTL8365MB_TABLE_CVLAN,
+				    RTL8365MB_TABLE_OP_READ, &vid, 0, 0,
+				    data, RTL8365MB_D_CVLAN_ENTRY_SIZE);
+	if (ret)
+		return ret;
+
+	/* Unpack table entry */
+	memset(vlan4k, 0, sizeof(*vlan4k));
+	vlan4k->vid = vid;
+
+	/* member/untag: d0[7:0]/d0[15:8] on both families. Family C
+	 * extends these into data[2] bits [2:0]/[5:3] for its 9th-11th
+	 * ports; family D represents ports 0-7 in the first word and has
+	 * no third table word, so data[2] must not be read.
+	 */
+	val = FIELD_GET(RTL8365MB_CVLAN_ENTRY_D0_MBR_MASK, data[0]);
+	vlan4k->member = FIELD_PREP(RTL8365MB_CVLAN_MBR_LO_MASK, val);
+
+	val = FIELD_GET(RTL8365MB_CVLAN_ENTRY_D0_UNTAG_MASK, data[0]);
+	vlan4k->untag = FIELD_PREP(RTL8365MB_CVLAN_UNTAG_LO_MASK, val);
+
+	vlan4k->fid = FIELD_GET(RTL8365MB_D_CVLAN_ENTRY_D1_FID_MASK,
+				data[1]);
+	/* Family D has no priority/meter fields in this entry -
+	 * left zeroed by the memset() above.
+	 */
+	vlan4k->ivl_en = FIELD_GET(RTL8365MB_D_CVLAN_ENTRY_D1_IVL_EN_MASK,
+				   data[1]);
+
+	return 0;
+}
+
 int rtl8365mb_c_vlan_4k_write(struct realtek_priv *priv,
 			      const struct rtl8365mb_vlan4k *vlan4k)
 {
@@ -277,6 +326,179 @@ int rtl8365mb_c_vlan_4k_write(struct realtek_priv *priv,
 				     data, ARRAY_SIZE(data));
 }
 
+int rtl8365mb_d_vlan_4k_write(struct realtek_priv *priv,
+			      const struct rtl8365mb_vlan4k *vlan4k)
+{
+	/* Bit 2 of word 1 is SVLAN_CHK_IVL_SVL in the vendor API; like
+	 * the other bits not described above, it is written as zero, as
+	 * the vendor API does for this chip family.
+	 */
+	u16 data[RTL8365MB_D_CVLAN_ENTRY_SIZE] = { 0 };
+	u16 vid;
+	int val;
+
+	/* Pack table entry value */
+	val = FIELD_GET(RTL8365MB_CVLAN_MBR_LO_MASK, vlan4k->member);
+	data[0] |= FIELD_PREP(RTL8365MB_CVLAN_ENTRY_D0_MBR_MASK, val);
+
+	val = FIELD_GET(RTL8365MB_CVLAN_UNTAG_LO_MASK, vlan4k->untag);
+	data[0] |= FIELD_PREP(RTL8365MB_CVLAN_ENTRY_D0_UNTAG_MASK, val);
+
+	data[1] |= FIELD_PREP(RTL8365MB_D_CVLAN_ENTRY_D1_IVL_EN_MASK,
+			      vlan4k->ivl_en);
+	data[1] |= FIELD_PREP(RTL8365MB_D_CVLAN_ENTRY_D1_FID_MASK,
+			      vlan4k->fid);
+	/* No priority/meter/member-untag-extension fields exist in
+	 * family D's 2-word entry - data[1] and data[0] above are
+	 * the whole entry, and data[2] is not part of it at all.
+	 */
+
+	vid = vlan4k->vid;
+	return rtl8365mb_table_query(priv, RTL8365MB_TABLE_CVLAN,
+				     RTL8365MB_TABLE_OP_WRITE, &vid, 0, 0,
+				     data, RTL8365MB_D_CVLAN_ENTRY_SIZE);
+}
+
+/* Family D has no EFID. Use IVL while at least one user port is VLAN
+ * filtering and SVL otherwise. The family D L2 helpers use the matching
+ * key for static FDB/MDB entries. @port/@filtering override the state of
+ * the port being changed, giving the target state both on normal calls
+ * and on DSA's error-restore path. The policy is switch-wide, but family
+ * D allows at most one offloaded bridge, so all its offloaded ports share
+ * the same VLAN filtering mode.
+ */
+static bool rtl8365mb_d_want_ivl(struct dsa_switch *ds, int port,
+				 bool filtering)
+{
+	struct dsa_port *dp;
+
+	dsa_switch_for_each_user_port(dp, ds) {
+		if (dp->index == port ? filtering :
+					dsa_port_is_vlan_filtering(dp))
+			return true;
+	}
+
+	return false;
+}
+
+/* Set IVL_EN of every 4K entry in use to @want_ivl. If the current state is
+ * known, a failed update is rolled back to it. If it is unknown after an
+ * earlier rollback failure, leave it invalid on error so a later call retries
+ * the complete scan. Must be called with &priv->vlan_lock held.
+ */
+static int rtl8365mb_d_vlan_4k_set_ivl(struct dsa_switch *ds, bool want_ivl)
+{
+	const struct rtl8365mb_family_info *fi;
+	struct realtek_priv *priv = ds->priv;
+	struct rtl8365mb_vlan4k vlan4k;
+	bool can_rollback;
+	struct dsa_port *dp;
+	unsigned int failed;
+	unsigned int vid;
+	int ret;
+
+	lockdep_assert_held(&priv->vlan_lock);
+
+	fi = rtl8365mb_get_family_info(priv);
+	can_rollback = priv->vlan_4k_ivl_valid;
+
+	for_each_set_bit(vid, priv->vlan_4k_used, VLAN_N_VID) {
+		cond_resched();
+
+		ret = fi->vlan_4k_read(priv, vid, &vlan4k);
+		if (ret) {
+			failed = vid;
+			goto rollback;
+		}
+		if (!vlan4k.member || vlan4k.ivl_en == want_ivl)
+			continue;
+
+		vlan4k.ivl_en = want_ivl;
+		ret = fi->vlan_4k_write(priv, &vlan4k);
+		if (ret) {
+			failed = vid + 1;
+			goto rollback;
+		}
+	}
+
+	/* Dynamic entries were learned with the previous IVL/SVL key and must
+	 * be discarded. Static entries are intentionally kept: their key is
+	 * derived from the VID, so VID 0 stays in SVL/FID 1 and a non-zero VID
+	 * stays in IVL.
+	 */
+	dsa_switch_for_each_user_port(dp, ds) {
+		ret = rtl83xx_port_fast_age_checked(ds, dp->index);
+		if (ret) {
+			dev_err(priv->dev,
+				"failed to fast age port %d after IVL_EN update: %pe\n",
+				dp->index, ERR_PTR(ret));
+			failed = VLAN_N_VID;
+			goto rollback;
+		}
+	}
+
+	return 0;
+
+rollback:
+	/* Even a successful table rollback cannot rule out dynamic entries
+	 * learned with the temporary IVL/SVL key. Force the next filtering
+	 * operation (including DSA's error restore) to rescan the table and
+	 * retry the L2 flush instead of accepting the cached state.
+	 */
+	priv->vlan_4k_ivl_valid = false;
+
+	if (!can_rollback)
+		return ret;
+
+	/* Best effort: restore IVL_EN on the entries rewritten so far (without
+	 * flushing L2 entries). IVL_EN is switch-wide, so before the scan
+	 * every entry in use had the old value (!want_ivl) and every entry
+	 * below @failed that now has want_ivl was rewritten above. An entry
+	 * whose write failed is included because the write may have reached the
+	 * chip; an entry whose read failed is excluded because it was not
+	 * rewritten. A failed L2 flush sets @failed to VLAN_N_VID because the
+	 * forward scan completed and every used entry may need restoring.
+	 */
+	for_each_set_bit(vid, priv->vlan_4k_used, failed) {
+		cond_resched();
+
+		if (fi->vlan_4k_read(priv, vid, &vlan4k)) {
+			dev_warn(priv->dev, "VID %u: IVL_EN rollback read failed\n",
+				 vid);
+			continue;
+		}
+		if (!vlan4k.member || vlan4k.ivl_en != want_ivl)
+			continue;
+		vlan4k.ivl_en = !want_ivl;
+		if (fi->vlan_4k_write(priv, &vlan4k)) {
+			dev_warn(priv->dev, "VID %u: IVL_EN rollback failed\n",
+				 vid);
+		}
+	}
+	return ret;
+}
+
+/* Must be called with &priv->vlan_lock held. */
+int rtl8365mb_d_vlan_4k_refresh_ivl(struct dsa_switch *ds, int port,
+				    bool filtering)
+{
+	struct realtek_priv *priv = ds->priv;
+	bool want_ivl = rtl8365mb_d_want_ivl(ds, port, filtering);
+	int ret;
+
+	/* Avoid a full scan only when the cached hardware state is reliable. */
+	if (priv->vlan_4k_ivl_valid && want_ivl == priv->vlan_4k_ivl)
+		return 0;
+
+	ret = rtl8365mb_d_vlan_4k_set_ivl(ds, want_ivl);
+	if (!ret) {
+		priv->vlan_4k_ivl = want_ivl;
+		priv->vlan_4k_ivl_valid = true;
+	}
+
+	return ret;
+}
+
 static int
 rtl8365mb_vlan_4k_port_set(struct dsa_switch *ds, int port,
 			   const struct switchdev_obj_port_vlan *vlan,
@@ -285,7 +507,9 @@ rtl8365mb_vlan_4k_port_set(struct dsa_switch *ds, int port,
 {
 	const struct rtl8365mb_family_info *fi;
 	struct realtek_priv *priv = ds->priv;
+	struct rtl8365mb_vlan4k old_vlan4k;
 	struct rtl8365mb_vlan4k vlan4k = {0};
+	int rollback_ret;
 	int ret;
 
 	dev_dbg(priv->dev, "%s VLAN %d 4K on port %d\n",
@@ -304,6 +528,7 @@ rtl8365mb_vlan_4k_port_set(struct dsa_switch *ds, int port,
 		dev_err(priv->dev, "Failed to read VLAN 4k table\n");
 		return ret;
 	}
+	old_vlan4k = vlan4k;
 
 	if (include)
 		vlan4k.member |= BIT(port);
@@ -314,13 +539,47 @@ rtl8365mb_vlan_4k_port_set(struct dsa_switch *ds, int port,
 		vlan4k.untag |= BIT(port);
 	else
 		vlan4k.untag &= ~BIT(port);
-	vlan4k.ivl_en = true; /* always use Independent VLAN Learning */
+
+	if (!rtl8365mb_is_d(priv))
+		vlan4k.ivl_en = true;
+	else
+		/* An emptied entry goes back to its reset state, so that
+		 * it is not left in IVL after it leaves vlan_4k_used. If the
+		 * cached state is invalid after a rollback failure, use the last
+		 * known state here; the next refresh will rescan every used VID.
+		 */
+		vlan4k.ivl_en = vlan4k.member && priv->vlan_4k_ivl;
+
+	/* The write may reach the chip even if an error is reported. Keep the
+	 * VID in the conservative used set while either the old or requested
+	 * entry is populated.
+	 */
+	if (rtl8365mb_is_d(priv) &&
+	    (old_vlan4k.member || vlan4k.member))
+		set_bit(vlan->vid, priv->vlan_4k_used);
 
 	ret = fi->vlan_4k_write(priv, &vlan4k);
 	if (ret) {
 		dev_err(priv->dev, "Failed to write VLAN 4k table\n");
+
+		/* The failed write may have reached the table. Restore the complete
+		 * old entry, not only membership, so untag and IVL_EN remain atomic
+		 * from the caller's point of view.
+		 */
+		rollback_ret = fi->vlan_4k_write(priv, &old_vlan4k);
+		if (rollback_ret) {
+			dev_err(priv->dev,
+				"VID %u: failed to restore VLAN 4k entry: %pe\n",
+				vlan->vid, ERR_PTR(rollback_ret));
+		} else if (rtl8365mb_is_d(priv) && !old_vlan4k.member) {
+			clear_bit(vlan->vid, priv->vlan_4k_used);
+		}
+
 		return ret;
 	}
+
+	if (rtl8365mb_is_d(priv) && !vlan4k.member)
+		clear_bit(vlan->vid, priv->vlan_4k_used);
 
 	return 0;
 }
