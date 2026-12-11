@@ -7954,6 +7954,17 @@ F:	include/linux/dma-heap.h
 F:	include/uapi/linux/dma-heap.h
 F:	tools/testing/selftests/dmabuf-heaps/
 
+DMA-BUF SHARED BUFFER HELPERS
+M:	Alistair Popple <apopple@nvidia.com>
+L:	dri-devel@lists.freedesktop.org
+L:	linux-media@vger.kernel.org
+L:	linaro-mm-sig@lists.linaro.org (moderated for non-subscribers)
+S:	Maintained
+T:	git https://gitlab.freedesktop.org/drm/misc/kernel.git
+F:	drivers/dma-buf/dma-shared-buf-priv.h
+F:	drivers/dma-buf/dma-shared-buf.c
+F:	include/linux/dma-shared-buf.h
+
 DMC FREQUENCY DRIVER FOR SAMSUNG EXYNOS5422
 M:	Lukasz Luba <lukasz.luba@arm.com>
 L:	linux-pm@vger.kernel.org
