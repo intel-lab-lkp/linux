@@ -8,6 +8,7 @@ import importlib
 import json
 import metric
 import os
+import subprocess
 import sys
 from typing import (Callable, Dict, NamedTuple, Optional, Sequence, Set, TextIO,
                     Tuple)
@@ -90,6 +91,46 @@ _valid_keys: Set[str] = {
     'RetirementLatencyMin', 'SampleAfterValue', 'ScaleUnit', 'SliceId',
     'ThreadMask', 'UMask', 'Unit',
 }
+
+
+def _warn_untracked_files(starting_dir: str, archs: Sequence[str]) -> None:
+  """Warn on stderr if starting_dir is in a git worktree with untracked JSON/CSV files."""
+  if not archs:
+    return
+  try:
+    result = subprocess.run(
+        ['git', '-C', os.path.abspath(starting_dir), 'ls-files',
+         '--others', '--exclude-standard', '-z', '--', *archs],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+  except OSError:
+    return
+  if result.returncode != 0 or not result.stdout:
+    return
+  untracked = []
+  for raw in result.stdout.split(b'\0'):
+    if not raw:
+      continue
+    rel = raw.decode('utf-8', errors='replace')
+    parts = rel.split('/')
+    if any(not metric.IsValidDirName(p) for p in parts[:-1]):
+      continue
+    filename = parts[-1]
+    if (metric.IsValidJsonFilename(filename, skip_generated=True) or
+        (not filename.startswith('.') and filename.endswith('.csv'))):
+      untracked.append(rel)
+  if untracked:
+    shown = ', '.join(untracked[:5])
+    extra = f' (and {len(untracked) - 5} more)' if len(untracked) > 5 else ''
+    print(
+        f'Warning: untracked files in {starting_dir} included in '
+        f'pmu-events.c:\n'
+        f'  {shown}{extra}\n'
+        f"  Remove stray/backup files or 'git add' new ones.",
+        file=sys.stderr,
+    )
 
 
 def _parents_match_model(parents: Sequence[str], model_arg: str) -> bool:
@@ -2280,6 +2321,8 @@ struct pmu_table_entry {
     raise IOError(f'Missing architecture directory \'{_args.arch}\'')
 
   archs.sort()
+  if _args.arch != 'none':
+    _warn_untracked_files(_args.starting_dir, archs)
   arch_std_files: Dict[str, Dict[str, str]] = {arch: {} for arch in archs}
   arch_model_files: Dict[str, Dict[Tuple[str, ...], Dict[str, str]]] = {
       arch: collections.defaultdict(dict) for arch in archs
