@@ -17,6 +17,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
+#include <linux/platform_profile.h>
 #include <linux/power_supply.h>
 #include <linux/sysfs.h>
 #include <linux/wmi.h>
@@ -41,6 +42,8 @@ enum {
 	FN_LOCK_SET			= 0x00000704, /* \SFRS */
 	FAN_SPEED_GET			= 0x00000802, /* \GFNS */
 	MICMUTE_LED_SET			= 0x00000b04, /* \SMLS */
+	PERF_MODE_GET			= 0x00000e04, /* \STUB */
+	PERF_MODE_SET			= 0x00000f04, /* \STUB */
 	KBDLIGHT_TIMEOUT_SET		= 0x00001106, /* \SKBT */
 	KBDLIGHT_TIMEOUT_GET		= 0x00001206, /* \GKBT */
 	KBDLIGHT_MODE_GET		= 0x00001306, /* \GKBM */
@@ -76,6 +79,7 @@ struct huawei_wmi {
 	bool kbd_available;
 	u8 kbd_saved_mode;
 	struct device *dev;
+	struct device *pp_dev;
 
 	struct mutex wmi_lock;
 };
@@ -102,6 +106,9 @@ static const struct key_entry huawei_wmi_keymap[] = {
 	{ KE_IGNORE, 0x293, { KEY_KBDILLUMTOGGLE } },
 	{ KE_IGNORE, 0x294, { KEY_KBDILLUMUP } },
 	{ KE_IGNORE, 0x295, { KEY_KBDILLUMUP } },
+	/* Performance mode changed by the EC (Fn+P): smart/performance */
+	{ KE_IGNORE, 0x2a0, { KEY_RESERVED } },
+	{ KE_IGNORE, 0x2a1, { KEY_RESERVED } },
 	/* Touchpad disabled by the EC, see 0x283 */
 	{ KE_KEY,    0x2a3, { KEY_TOUCHPAD_OFF } },
 	{ KE_KEY,    0x2a7, { KEY_REFRESH_RATE_TOGGLE } },
@@ -1090,6 +1097,8 @@ static void huawei_wmi_process_key(struct input_dev *idev, int code)
 
 	if (code >= 0x2b1 && code <= 0x2b4)
 		huawei_wmi_kbd_led_notify(code);
+	if ((code == 0x2a0 || code == 0x2a1) && huawei_wmi->pp_dev)
+		platform_profile_notify(huawei_wmi->pp_dev);
 
 	key = sparse_keymap_entry_from_scancode(idev, code);
 	if (!key) {
@@ -1250,6 +1259,89 @@ static void huawei_wmi_hwmon_setup(struct device *dev)
 			 PTR_ERR(hwmon));
 }
 
+/* Platform profile (\STUB / 0x0E04 get, 0x0F04 set) */
+
+static int huawei_wmi_pp_probe(void *drvdata, unsigned long *choices)
+{
+	set_bit(PLATFORM_PROFILE_BALANCED, choices);
+	set_bit(PLATFORM_PROFILE_PERFORMANCE, choices);
+	return 0;
+}
+
+static int huawei_wmi_pp_get(struct device *dev,
+			     enum platform_profile_option *profile)
+{
+	u8 ret[0x100] = { 0 };
+	int err;
+
+	err = huawei_wmi_cmd(PERF_MODE_GET, ret, sizeof(ret));
+	if (err)
+		return err;
+
+	switch (ret[1]) {
+	case 0:
+		*profile = PLATFORM_PROFILE_BALANCED;
+		break;
+	case 1:
+	case 3:
+		*profile = PLATFORM_PROFILE_PERFORMANCE;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
+static int huawei_wmi_pp_set(struct device *dev,
+			     enum platform_profile_option profile)
+{
+	u64 mode;
+
+	switch (profile) {
+	case PLATFORM_PROFILE_BALANCED:
+		mode = 0;
+		break;
+	case PLATFORM_PROFILE_PERFORMANCE:
+		mode = 1;
+		break;
+	default:
+		return -EOPNOTSUPP;
+	}
+
+	return huawei_wmi_cmd(PERF_MODE_SET | (mode << 16), NULL, 0);
+}
+
+static const struct platform_profile_ops huawei_wmi_pp_ops = {
+	.probe = huawei_wmi_pp_probe,
+	.profile_get = huawei_wmi_pp_get,
+	.profile_set = huawei_wmi_pp_set,
+};
+
+static void huawei_wmi_pp_setup(struct device *dev)
+{
+	enum platform_profile_option profile;
+	struct device *pp;
+	int err;
+
+	huawei_wmi->pp_dev = NULL;
+
+	if (!acpi_has_method(NULL, "\\STUB"))
+		return;
+
+	err = huawei_wmi_pp_get(dev, &profile);
+	if (err)
+		return;
+
+	pp = devm_platform_profile_register(dev, "huawei-wmi", huawei_wmi,
+					    &huawei_wmi_pp_ops);
+	if (IS_ERR(pp))
+		dev_warn(dev, "Failed to register platform_profile: %ld\n",
+			 PTR_ERR(pp));
+	else
+		huawei_wmi->pp_dev = pp;
+}
+
 /* Huawei driver */
 
 static const struct wmi_device_id huawei_wmi_events_id_table[] = {
@@ -1274,6 +1366,7 @@ static int huawei_wmi_probe(struct platform_device *pdev)
 		huawei_wmi_fn_lock_setup(&pdev->dev);
 		huawei_wmi_battery_setup(&pdev->dev);
 		huawei_wmi_hwmon_setup(&pdev->dev);
+		huawei_wmi_pp_setup(&pdev->dev);
 		huawei_wmi_debugfs_setup(&pdev->dev);
 	}
 
@@ -1299,6 +1392,7 @@ err_input:
 	}
 
 	huawei_wmi->kbd_available = false;
+	huawei_wmi->pp_dev = NULL;
 
 	if (wmi_has_guid(HWMI_METHOD_GUID)) {
 		huawei_wmi_debugfs_exit(&pdev->dev);
@@ -1321,6 +1415,7 @@ static void huawei_wmi_remove(struct platform_device *pdev)
 	}
 
 	huawei_wmi->kbd_available = false;
+	huawei_wmi->pp_dev = NULL;
 
 	if (wmi_has_guid(HWMI_METHOD_GUID)) {
 		huawei_wmi_debugfs_exit(&pdev->dev);

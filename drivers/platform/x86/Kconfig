@@ -26,6 +26,7 @@ config HUAWEI_WMI
 	select INPUT_SPARSEKMAP
 	select LEDS_CLASS
 	select NEW_LEDS
+	select ACPI_PLATFORM_PROFILE
 	help
 	  This driver provides support for Huawei WMI hotkeys, battery charge
 	  control, fn-lock, mic-mute LED, and other extra features.
