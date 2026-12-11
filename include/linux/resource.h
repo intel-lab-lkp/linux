@@ -8,5 +8,7 @@
 struct task_struct;
 
 void getrusage(struct task_struct *p, int who, struct rusage *ru);
+void getrusage_cputime(struct task_struct *p, int who, struct rusage *ru,
+		       u64 tgutime, u64 tgstime);
 
 #endif

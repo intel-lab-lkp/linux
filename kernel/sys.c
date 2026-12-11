@@ -1846,11 +1846,12 @@ static void accumulate_thread_rusage(struct task_struct *t, struct rusage *r)
 	r->ru_oublock += task_io_get_oublock(t);
 }
 
-void getrusage(struct task_struct *p, int who, struct rusage *r)
+static void __getrusage(struct task_struct *p, int who, struct rusage *r,
+			u64 tgutime, u64 tgstime, bool have_cputime)
 {
 	struct task_struct *t;
 	unsigned long flags;
-	u64 tgutime, tgstime, utime, stime;
+	u64 utime, stime;
 	unsigned long maxrss;
 	struct mm_struct *mm;
 	struct signal_struct *sig = p->signal;
@@ -1917,7 +1918,8 @@ retry:
 	if (who == RUSAGE_CHILDREN)
 		goto out_children;
 
-	thread_group_cputime_adjusted(p, &tgutime, &tgstime);
+	if (!have_cputime)
+		thread_group_cputime_adjusted(p, &tgutime, &tgstime);
 	utime += tgutime;
 	stime += tgstime;
 
@@ -1932,6 +1934,17 @@ out_children:
 	r->ru_maxrss = maxrss * (PAGE_SIZE / 1024); /* convert pages to KBs */
 	r->ru_utime = ns_to_kernel_old_timeval(utime);
 	r->ru_stime = ns_to_kernel_old_timeval(stime);
+}
+
+void getrusage(struct task_struct *p, int who, struct rusage *r)
+{
+	__getrusage(p, who, r, 0, 0, false);
+}
+
+void getrusage_cputime(struct task_struct *p, int who, struct rusage *r,
+		       u64 tgutime, u64 tgstime)
+{
+	__getrusage(p, who, r, tgutime, tgstime, true);
 }
 
 SYSCALL_DEFINE2(getrusage, int, who, struct rusage __user *, ru)
