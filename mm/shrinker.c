@@ -11,6 +11,17 @@ LIST_HEAD(shrinker_list);
 DEFINE_MUTEX(shrinker_mutex);
 
 #ifdef CONFIG_MEMCG
+#define SHRINKER_UNIT_BITS	BITS_PER_LONG
+
+/*
+ * Bitmap and deferred work of shrinker::id corresponding to memcg-aware
+ * shrinkers, which have elements charged to the memcg.
+ */
+struct shrinker_info_unit {
+	atomic_long_t nr_deferred[SHRINKER_UNIT_BITS];
+	DECLARE_BITMAP(map, SHRINKER_UNIT_BITS);
+};
+
 static int shrinker_nr_max;
 static struct kmem_cache *shrinker_unit_cachep;
 

@@ -7,17 +7,6 @@
 #include <linux/refcount.h>
 #include <linux/completion.h>
 
-#define SHRINKER_UNIT_BITS	BITS_PER_LONG
-
-/*
- * Bitmap and deferred work of shrinker::id corresponding to memcg-aware
- * shrinkers, which have elements charged to the memcg.
- */
-struct shrinker_info_unit {
-	atomic_long_t nr_deferred[SHRINKER_UNIT_BITS];
-	DECLARE_BITMAP(map, SHRINKER_UNIT_BITS);
-};
-
 /*
  * This struct is used to pass information from page reclaim to the shrinkers.
  * We consolidate the values for easier extension later.
