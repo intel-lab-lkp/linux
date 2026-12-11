@@ -21,6 +21,7 @@ config HUAWEI_WMI
 	depends on ACPI_BATTERY
 	depends on ACPI_EC
 	depends on ACPI_WMI
+	depends on HWMON || HWMON = n
 	depends on INPUT
 	select INPUT_SPARSEKMAP
 	select LEDS_CLASS
