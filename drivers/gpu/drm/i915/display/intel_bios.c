@@ -3122,7 +3122,8 @@ init_vbt_missing_defaults(struct intel_display *display)
 	enum port port;
 	bool fake_child_devices;
 
-	fake_child_devices = HAS_DDI(display) || display->platform.cherryview;
+	fake_child_devices = (HAS_DDI(display) || display->platform.cherryview) &&
+		DISPLAY_VER(display) < 10;
 
 	drm_dbg_kms(display->drm, "Creating fake child devices on this platform: %s\n",
 		    str_yes_no(fake_child_devices));
