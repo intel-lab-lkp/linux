@@ -627,6 +627,26 @@ void __kasan_vrealloc(const void *addr, const struct vm_struct *vm,
 	unsigned long old_size = vm->requested_size;
 
 	if (new_size < old_size) {
+		if (IS_ENABLED(CONFIG_KASAN_HW_TAGS)) {
+			unsigned long poison_start, poison_end;
+
+			if (!kasan_vmalloc_enabled())
+				return;
+			if (!(vm->flags & VM_ALLOC))
+				return;
+			if (get_tag(addr) == KASAN_TAG_KERNEL)
+				return;
+
+			poison_start = round_up(new_size, KASAN_GRANULE_SIZE);
+			poison_end = min(round_up(old_size, KASAN_GRANULE_SIZE),
+					 vm->nr_pages << PAGE_SHIFT);
+			if (poison_start < poison_end)
+				kasan_poison(addr + poison_start,
+					     poison_end - poison_start,
+					     KASAN_TAG_INVALID, false);
+			return;
+		}
+
 		kasan_poison_last_granule(addr, new_size);
 
 		new_size = round_up(new_size, KASAN_GRANULE_SIZE);
