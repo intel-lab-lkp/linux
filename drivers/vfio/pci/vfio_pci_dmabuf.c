@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Copyright (c) 2025, NVIDIA CORPORATION & AFFILIATES.
  */
-#include <linux/dma-buf-mapping.h>
+#include <linux/dma-buf.h>
 #include <linux/pci-p2pdma.h>
 #include <linux/dma-resv.h>
 
@@ -47,37 +47,37 @@ static void vfio_pci_dma_buf_done(struct kref *kref)
 	complete(&priv->comp);
 }
 
-static struct sg_table *
-vfio_pci_dma_buf_map(struct dma_buf_attachment *attachment,
+static struct dma_shared_buf *
+vfio_pci_dma_buf_map(struct dma_buf_attachment *attachment, unsigned int types,
 		     enum dma_data_direction dir)
 {
 	struct vfio_pci_dma_buf *priv = attachment->dmabuf->priv;
-	struct sg_table *ret;
+	struct dma_shared_buf *shared_buf;
 
 	dma_resv_assert_held(priv->dmabuf->resv);
 
 	if (priv->revoked)
 		return ERR_PTR(-ENODEV);
 
-	ret = dma_buf_phys_vec_to_sgt(attachment, priv->provider,
-				      priv->phys_vec, priv->nr_ranges,
-				      priv->size, dir);
-	if (IS_ERR(ret))
-		return ret;
-
-	kref_get(&priv->kref);
-	return ret;
+	/* The buffer is MMIO so the system memory types can't be mapped */
+	types &= DMA_SHARED_BUF_IOMMUFD | DMA_SHARED_BUF_P2P_DMA_LIST |
+		 DMA_SHARED_BUF_P2P_SGT;
+	shared_buf = dma_shared_buf_map(attachment->dev, dir, types,
+					priv->provider, priv->phys_vec,
+					priv->nr_ranges, 0);
+	if (!IS_ERR(shared_buf))
+		kref_get(&priv->kref);
+	return shared_buf;
 }
 
 static void vfio_pci_dma_buf_unmap(struct dma_buf_attachment *attachment,
-				   struct sg_table *sgt,
-				   enum dma_data_direction dir)
+				   struct dma_shared_buf *shared_buf)
 {
 	struct vfio_pci_dma_buf *priv = attachment->dmabuf->priv;
 
 	dma_resv_assert_held(priv->dmabuf->resv);
 
-	dma_buf_free_sgt(attachment, sgt, dir);
+	dma_shared_buf_unmap(shared_buf, false);
 	kref_put(&priv->kref, vfio_pci_dma_buf_done);
 }
 
@@ -101,8 +101,8 @@ static void vfio_pci_dma_buf_release(struct dma_buf *dmabuf)
 
 static const struct dma_buf_ops vfio_pci_dmabuf_ops = {
 	.attach = vfio_pci_dma_buf_attach,
-	.map_dma_buf = vfio_pci_dma_buf_map,
-	.unmap_dma_buf = vfio_pci_dma_buf_unmap,
+	.map = vfio_pci_dma_buf_map,
+	.unmap = vfio_pci_dma_buf_unmap,
 	.release = vfio_pci_dma_buf_release,
 };
 
