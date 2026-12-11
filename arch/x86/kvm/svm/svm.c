@@ -1133,6 +1133,13 @@ static void svm_recalc_intercepts(struct kvm_vcpu *vcpu)
 {
 	svm_recalc_instruction_intercepts(vcpu);
 	svm_recalc_msr_intercepts(vcpu);
+
+	/*
+	 * Re-merge L2's MSRPM if it was built before this recalc, e.g. the
+	 * deferred recalc processed after KVM_SET_NESTED_STATE on restore.
+	 */
+	if (is_guest_mode(vcpu) && nested_svm_merge_msrpm(vcpu))
+		vmcb_mark_dirty(to_svm(vcpu)->vmcb, VMCB_PERM_MAP);
 }
 
 static void init_vmcb(struct kvm_vcpu *vcpu, bool init_event)

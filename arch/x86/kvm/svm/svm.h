@@ -547,6 +547,7 @@ static inline bool vmcb12_is_intercept(struct vmcb_ctrl_area_cached *control, u3
 }
 
 void nested_vmcb02_recalc_intercepts(struct vcpu_svm *svm);
+bool nested_svm_merge_msrpm(struct kvm_vcpu *vcpu);
 
 static inline void svm_mark_intercepts_dirty(struct vcpu_svm *svm)
 {
