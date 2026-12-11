@@ -246,6 +246,14 @@ static int sp_rtc_probe(struct platform_device *plat_dev)
 	if (sp_rtc->irq < 0)
 		return sp_rtc->irq;
 
+	sp_rtc->rtc = devm_rtc_allocate_device(&plat_dev->dev);
+	if (IS_ERR(sp_rtc->rtc)) {
+		ret = PTR_ERR(sp_rtc->rtc);
+		goto free_reset_assert;
+	}
+
+	dev_set_drvdata(&plat_dev->dev, sp_rtc);
+
 	ret = devm_request_irq(&plat_dev->dev, sp_rtc->irq, sp_rtc_irq_handler,
 			       IRQF_TRIGGER_RISING, "rtc irq", plat_dev);
 	if (ret)
@@ -270,13 +278,6 @@ static int sp_rtc_probe(struct platform_device *plat_dev)
 		goto free_reset_assert;
 
 	device_init_wakeup(&plat_dev->dev, true);
-	dev_set_drvdata(&plat_dev->dev, sp_rtc);
-
-	sp_rtc->rtc = devm_rtc_allocate_device(&plat_dev->dev);
-	if (IS_ERR(sp_rtc->rtc)) {
-		ret = PTR_ERR(sp_rtc->rtc);
-		goto free_reset_assert;
-	}
 
 	sp_rtc->rtc->range_max = U32_MAX;
 	sp_rtc->rtc->range_min = 0;
