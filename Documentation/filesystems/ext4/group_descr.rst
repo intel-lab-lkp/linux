@@ -170,3 +170,6 @@ Block group flags can be any combination of the following:
      - block bitmap is not initialized (EXT4_BG_BLOCK_UNINIT).
    * - 0x4
      - inode table is zeroed (EXT4_BG_INODE_ZEROED).
+   * - 0x10
+     - block group is on fast (IOPS) storage, for example flash in a hybrid
+       device (EXT4_BG_IOPS). Reserved, ext4 does not use it.
