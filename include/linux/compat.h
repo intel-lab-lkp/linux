@@ -314,6 +314,8 @@ struct compat_rusage {
 
 extern int put_compat_rusage(const struct rusage *,
 			     struct compat_rusage __user *);
+void compat_rusage_convert(struct compat_rusage *dst,
+			   const struct rusage *src);
 
 struct compat_siginfo;
 struct __compat_aio_sigset;
