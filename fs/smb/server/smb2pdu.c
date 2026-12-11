@@ -5261,6 +5261,47 @@ resolve_path:
 		if (rc)
 			goto err_out;
 
+		/*
+		 * The DACL can give MAXIMUM_ALLOWED read, write, execute or
+		 * DELETE rights that the VFS does not, for example through a
+		 * group ACE. Unless one of them was requested explicitly, drop
+		 * those the VFS does not allow, so that the inode_permission()
+		 * checks below do not fail the open on them. Refuse the open
+		 * if the result has no right.
+		 */
+		if (req->DesiredAccess & FILE_MAXIMAL_ACCESS_LE &&
+		    !(daccess & FILE_MAXIMAL_ACCESS_LE)) {
+			__le32 checked = FILE_READ_DESIRED_ACCESS_LE |
+					 FILE_WRITE_DESIRE_ACCESS_LE |
+					 FILE_EXECUTE_LE | FILE_DELETE_LE;
+			__le32 asked, data, vfs_access;
+
+			asked = smb_map_generic_desired_access(req->DesiredAccess);
+			ksmbd_vfs_query_maximal_access(idmap, path.dentry,
+						       &vfs_access);
+			if (!(asked & checked & ~vfs_access)) {
+				daccess &= vfs_access | ~checked;
+				/*
+				 * Without a read right, or a write right on a file,
+				 * any right besides FILE_READ_ATTRIBUTES and
+				 * READ_CONTROL makes the open check MAY_READ. If the
+				 * VFS refuses it, keep only those two and the rights
+				 * requested explicitly.
+				 */
+				data = FILE_READ_DESIRED_ACCESS_LE;
+				if (!S_ISDIR(d_inode(path.dentry)->i_mode))
+					data |= FILE_WRITE_DESIRE_ACCESS_LE;
+				if (!(daccess & data) &&
+				    !(vfs_access & FILE_READ_DATA_LE))
+					daccess &= FILE_READ_ATTRIBUTES_LE |
+						   FILE_READ_CONTROL_LE | asked;
+				if (!daccess) {
+					rc = -EACCES;
+					goto err_out;
+				}
+			}
+		}
+
 		if (maximal_access_ctxt) {
 			maximal_access = FILE_MAXIMAL_ACCESS_LE;
 			rc = smb_check_perm_dacl(conn, &path, &maximal_access,
