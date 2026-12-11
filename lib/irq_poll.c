@@ -11,10 +11,18 @@
 #include <linux/cpu.h>
 #include <linux/irq_poll.h>
 #include <linux/delay.h>
+#include <linux/local_lock.h>
 
 static unsigned int irq_poll_budget __read_mostly = 256;
 
 static DEFINE_PER_CPU(struct list_head, blk_cpu_iopoll);
+/*
+ * On PREEMPT_RT without CONFIG_PREEMPT_RT_NEEDS_BH_LOCK, softirq
+ * processing is preemptible and two tasks on one CPU could otherwise
+ * run irq_poll_softirq at the same time and both poll the head entry.
+ */
+static DEFINE_PER_CPU(local_lock_t, blk_cpu_iopoll_lock) =
+	INIT_LOCAL_LOCK(blk_cpu_iopoll_lock);
 
 /**
  * irq_poll_sched - Schedule a run of the iopoll handler
@@ -77,10 +85,13 @@ EXPORT_SYMBOL(irq_poll_complete);
 
 static void __latent_entropy irq_poll_softirq(void)
 {
-	struct list_head *list = this_cpu_ptr(&blk_cpu_iopoll);
+	struct list_head *list;
 	int rearm = 0, budget = irq_poll_budget;
-	unsigned long start_time = jiffies;
+	unsigned long start_time;
 
+	local_lock_nested_bh(&blk_cpu_iopoll_lock);
+	start_time = jiffies;
+	list = this_cpu_ptr(&blk_cpu_iopoll);
 	local_irq_disable();
 
 	while (!list_empty(list)) {
@@ -133,6 +144,7 @@ static void __latent_entropy irq_poll_softirq(void)
 		__raise_softirq_irqoff(IRQ_POLL_SOFTIRQ);
 
 	local_irq_enable();
+	local_unlock_nested_bh(&blk_cpu_iopoll_lock);
 }
 
 /**
