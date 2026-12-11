@@ -231,9 +231,12 @@ static int igb_ptp_adjtime_82576(struct ptp_clock_info *ptp, s64 delta)
 					       ptp_caps);
 	unsigned long flags;
 
+	/* A reset restores the PHC time it saved, wait for it */
+	mutex_lock(&igb->reset_lock);
 	spin_lock_irqsave(&igb->tmreg_lock, flags);
 	timecounter_adjtime(&igb->tc, delta);
 	spin_unlock_irqrestore(&igb->tmreg_lock, flags);
+	mutex_unlock(&igb->reset_lock);
 
 	return 0;
 }
@@ -245,6 +248,7 @@ static int igb_ptp_adjtime_i210(struct ptp_clock_info *ptp, s64 delta)
 	unsigned long flags;
 	struct timespec64 now, then = ns_to_timespec64(delta);
 
+	mutex_lock(&igb->reset_lock);
 	spin_lock_irqsave(&igb->tmreg_lock, flags);
 
 	igb_ptp_read_i210(igb, &now);
@@ -252,6 +256,7 @@ static int igb_ptp_adjtime_i210(struct ptp_clock_info *ptp, s64 delta)
 	igb_ptp_write_i210(igb, (const struct timespec64 *)&now);
 
 	spin_unlock_irqrestore(&igb->tmreg_lock, flags);
+	mutex_unlock(&igb->reset_lock);
 
 	return 0;
 }
@@ -343,11 +348,13 @@ static int igb_ptp_settime_82576(struct ptp_clock_info *ptp,
 
 	ns = timespec64_to_ns(ts);
 
+	mutex_lock(&igb->reset_lock);
 	spin_lock_irqsave(&igb->tmreg_lock, flags);
 
 	timecounter_init(&igb->tc, &igb->cc, ns);
 
 	spin_unlock_irqrestore(&igb->tmreg_lock, flags);
+	mutex_unlock(&igb->reset_lock);
 
 	return 0;
 }
@@ -359,11 +366,13 @@ static int igb_ptp_settime_i210(struct ptp_clock_info *ptp,
 					       ptp_caps);
 	unsigned long flags;
 
+	mutex_lock(&igb->reset_lock);
 	spin_lock_irqsave(&igb->tmreg_lock, flags);
 
 	igb_ptp_write_i210(igb, ts);
 
 	spin_unlock_irqrestore(&igb->tmreg_lock, flags);
+	mutex_unlock(&igb->reset_lock);
 
 	return 0;
 }
@@ -840,9 +849,12 @@ static void igb_ptp_overflow_check(struct work_struct *work)
 	struct igb_adapter *igb =
 		container_of(work, struct igb_adapter, ptp_overflow_work.work);
 	struct timespec64 ts;
+	unsigned long flags;
 
 	/* Update the timecounter */
+	spin_lock_irqsave(&igb->tmreg_lock, flags);
 	ts = ns_to_timespec64(timecounter_read(&igb->tc));
+	spin_unlock_irqrestore(&igb->tmreg_lock, flags);
 
 	pr_debug("igb overflow check at %ptSp\n", &ts);
 
@@ -1408,7 +1420,9 @@ void igb_ptp_init(struct igb_adapter *adapter)
 	adapter->tstamp_config.rx_filter = HWTSTAMP_FILTER_NONE;
 	adapter->tstamp_config.tx_type = HWTSTAMP_TX_OFF;
 
+	mutex_lock(&adapter->reset_lock);
 	igb_ptp_reset(adapter);
+	mutex_unlock(&adapter->reset_lock);
 
 	adapter->ptp_clock = ptp_clock_register(&adapter->ptp_caps,
 						&adapter->pdev->dev);
@@ -1422,7 +1436,10 @@ void igb_ptp_init(struct igb_adapter *adapter)
 	} else if (adapter->ptp_clock) {
 		dev_info(&adapter->pdev->dev, "added PHC on %s\n",
 			 adapter->netdev->name);
+		/* A reset that sees the flag also sees the initialized state */
+		mutex_lock(&adapter->reset_lock);
 		adapter->ptp_flags |= IGB_PTP_ENABLED;
+		mutex_unlock(&adapter->reset_lock);
 	}
 }
 
@@ -1452,11 +1469,22 @@ void igb_ptp_sdp_init(struct igb_adapter *adapter)
  */
 void igb_ptp_suspend(struct igb_adapter *adapter)
 {
+	unsigned long flags;
+
 	if (!(adapter->ptp_flags & IGB_PTP_ENABLED))
 		return;
 
+	/* No reset can re-arm the overflow work while it is cancelled.
+	 * Without the work the timecounter read after resume can be off.
+	 */
+	mutex_lock(&adapter->reset_lock);
+	spin_lock_irqsave(&adapter->tmreg_lock, flags);
+	adapter->ptp_time_stale = true;
+	spin_unlock_irqrestore(&adapter->tmreg_lock, flags);
+
 	if (adapter->ptp_flags & IGB_PTP_OVERFLOW_CHECK)
 		cancel_delayed_work_sync(&adapter->ptp_overflow_work);
+	mutex_unlock(&adapter->reset_lock);
 
 	cancel_work_sync(&adapter->ptp_tx_work);
 	if (adapter->ptp_tx_skb) {
@@ -1476,12 +1504,78 @@ void igb_ptp_stop(struct igb_adapter *adapter)
 {
 	igb_ptp_suspend(adapter);
 
+	/* A reset that ran after the suspend can have re-armed the work */
+	mutex_lock(&adapter->reset_lock);
+	adapter->ptp_flags &= ~IGB_PTP_ENABLED;
+	if (adapter->ptp_flags & IGB_PTP_OVERFLOW_CHECK)
+		cancel_delayed_work_sync(&adapter->ptp_overflow_work);
+	mutex_unlock(&adapter->reset_lock);
+
 	if (adapter->ptp_clock) {
 		ptp_clock_unregister(adapter->ptp_clock);
 		dev_info(&adapter->pdev->dev, "removed PHC on %s\n",
 			 adapter->netdev->name);
-		adapter->ptp_flags &= ~IGB_PTP_ENABLED;
 	}
+}
+
+/* igb_ptp_reset() programs TIMINCA (82576) or TSIM, which a reset that the
+ * driver did not run, e.g. FLR or a global reset by another port, clears
+ * together with SYSTIM.
+ */
+static bool igb_ptp_hw_state_lost(struct igb_adapter *adapter)
+{
+	struct e1000_hw *hw = &adapter->hw;
+	u32 val;
+
+	if (hw->mac.type == e1000_82576) {
+		val = rd32(E1000_TIMINCA);
+		return !val || val == U32_MAX;
+	}
+
+	val = rd32(E1000_TSIM);
+	return val == U32_MAX || !(val & TSYNC_INTERRUPTS);
+}
+
+/**
+ * igb_ptp_save_time - Remember the current PHC time before it is lost
+ * @adapter: Board private structure.
+ *
+ * igb_ptp_reset() restores the saved time, advanced by the time elapsed since.
+ * The time is not saved if the device lost its PTP state or was suspended.
+ **/
+void igb_ptp_save_time(struct igb_adapter *adapter)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&adapter->tmreg_lock, flags);
+
+	if (adapter->ptp_time_stale || igb_ptp_hw_state_lost(adapter))
+		goto out;
+
+	switch (adapter->hw.mac.type) {
+	case e1000_82576:
+	case e1000_82580:
+	case e1000_i354:
+	case e1000_i350:
+		adapter->ptp_saved_ns = timecounter_read(&adapter->tc);
+		break;
+	case e1000_i210:
+	case e1000_i211: {
+		struct timespec64 ts;
+
+		igb_ptp_read_i210(adapter, &ts);
+		adapter->ptp_saved_ns = timespec64_to_ns(&ts);
+		break;
+	}
+	default:
+		goto out;
+	}
+
+	adapter->ptp_saved_boot_ns = ktime_get_boottime_ns();
+	adapter->ptp_time_saved = true;
+
+out:
+	spin_unlock_irqrestore(&adapter->tmreg_lock, flags);
 }
 
 /**
@@ -1494,6 +1588,7 @@ void igb_ptp_reset(struct igb_adapter *adapter)
 {
 	struct e1000_hw *hw = &adapter->hw;
 	unsigned long flags;
+	u64 ns;
 
 	/* reset the tstamp_config */
 	igb_ptp_set_timestamp_mode(adapter, &adapter->tstamp_config);
@@ -1522,15 +1617,24 @@ void igb_ptp_reset(struct igb_adapter *adapter)
 		goto out;
 	}
 
-	/* Re-initialize the timer. */
-	if ((hw->mac.type == e1000_i210) || (hw->mac.type == e1000_i211)) {
-		struct timespec64 ts;
+	/* Continue from the saved PHC time, use the system time if there is none:
+	 * at probe and when the device lost its state
+	 */
+	if (adapter->ptp_time_saved) {
+		ns = adapter->ptp_saved_ns +
+		     ktime_get_boottime_ns() - adapter->ptp_saved_boot_ns;
+		adapter->ptp_time_saved = false;
+	} else {
+		ns = ktime_get_real_ns();
+	}
+	adapter->ptp_time_stale = false;
 
-		ktime_get_real_ts64(&ts);
+	if ((hw->mac.type == e1000_i210) || (hw->mac.type == e1000_i211)) {
+		struct timespec64 ts = ns_to_timespec64(ns);
+
 		igb_ptp_write_i210(adapter, &ts);
 	} else {
-		timecounter_init(&adapter->tc, &adapter->cc,
-				 ktime_get_real_ns());
+		timecounter_init(&adapter->tc, &adapter->cc, ns);
 	}
 out:
 	spin_unlock_irqrestore(&adapter->tmreg_lock, flags);

@@ -646,8 +646,16 @@ struct igb_adapter {
 	unsigned long last_rx_timestamp;
 	unsigned int ptp_flags;
 	spinlock_t tmreg_lock;
+	/* One reset at a time, PHC steps wait for it: the time saved in a reset
+	 * is restored by it
+	 */
+	struct mutex reset_lock;
 	struct cyclecounter cc;
 	struct timecounter tc;
+	bool ptp_time_saved;
+	bool ptp_time_stale;
+	u64 ptp_saved_ns;
+	u64 ptp_saved_boot_ns;
 	u32 tx_hwtstamp_timeouts;
 	u32 tx_hwtstamp_skipped;
 	u32 rx_hwtstamp_cleared;
@@ -781,6 +789,7 @@ void igb_set_fw_version(struct igb_adapter *);
 void igb_ptp_init(struct igb_adapter *adapter);
 void igb_ptp_stop(struct igb_adapter *adapter);
 void igb_ptp_reset(struct igb_adapter *adapter);
+void igb_ptp_save_time(struct igb_adapter *adapter);
 void igb_ptp_suspend(struct igb_adapter *adapter);
 void igb_ptp_rx_hang(struct igb_adapter *adapter);
 void igb_ptp_tx_hang(struct igb_adapter *adapter);

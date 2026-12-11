@@ -2343,7 +2343,8 @@ static void igb_set_i2c_bb(struct e1000_hw *hw)
 }
 #endif
 
-void igb_reset(struct igb_adapter *adapter)
+/* The caller holds reset_lock */
+static void __igb_reset(struct igb_adapter *adapter)
 {
 	struct pci_dev *pdev = adapter->pdev;
 	struct e1000_hw *hw = &adapter->hw;
@@ -2449,6 +2450,10 @@ void igb_reset(struct igb_adapter *adapter)
 		wr32(E1000_VFTE, 0);
 	}
 
+	/* The reset clears SYSTIM; keep the PHC time so igb_ptp_reset() can restore it */
+	if (adapter->ptp_flags & IGB_PTP_ENABLED)
+		igb_ptp_save_time(adapter);
+
 	/* Allow time for pending master requests to run */
 	hw->mac.ops.reset_hw(hw);
 	wr32(E1000_WUC, 0);
@@ -2520,6 +2525,14 @@ void igb_reset(struct igb_adapter *adapter)
 		igb_ptp_reset(adapter);
 
 	igb_get_phy_info(hw);
+}
+
+/* One reset at a time: the PHC time saved by a reset is restored by it */
+void igb_reset(struct igb_adapter *adapter)
+{
+	mutex_lock(&adapter->reset_lock);
+	__igb_reset(adapter);
+	mutex_unlock(&adapter->reset_lock);
 }
 
 static netdev_features_t igb_fix_features(struct net_device *netdev,
@@ -4207,6 +4220,7 @@ static int igb_sw_init(struct igb_adapter *adapter)
 
 	spin_lock_init(&adapter->nfc_lock);
 	spin_lock_init(&adapter->stats64_lock);
+	mutex_init(&adapter->reset_lock);
 
 	/* init spinlock to avoid concurrency of VF resources */
 	spin_lock_init(&adapter->vfs_lock);
