@@ -84,6 +84,17 @@ static const struct reg_ftr_bits ftr_id_aa64dfr0_el1[] = {
 	REG_FTR_END,
 };
 
+/*
+ * The NV handling of this register accepts an invalid value for
+ * DoubleLock, as per 49da9872a6a6fa. Don't test this field.
+ */
+static const struct reg_ftr_bits ftr_id_aa64dfr0_el1_nv[] = {
+	REG_FTR_BITS(FTR_LOWER_SAFE, ID_AA64DFR0_EL1, WRPs, 0),
+	S_REG_FTR_BITS(FTR_LOWER_SAFE, ID_AA64DFR0_EL1, PMUVer, 0),
+	REG_FTR_BITS(FTR_LOWER_SAFE, ID_AA64DFR0_EL1, DebugVer, ID_AA64DFR0_EL1_DebugVer_IMP),
+	REG_FTR_END,
+};
+
 static const struct reg_ftr_bits ftr_id_dfr0_el1[] = {
 	S_REG_FTR_BITS(FTR_LOWER_SAFE, ID_DFR0_EL1, PerfMon, ID_DFR0_EL1_PerfMon_PMUv3),
 	REG_FTR_BITS(FTR_LOWER_SAFE, ID_DFR0_EL1, CopDbg, ID_DFR0_EL1_CopDbg_Armv8),
@@ -232,7 +243,7 @@ static const struct reg_ftr_bits ftr_id_aa64zfr0_el1[] = {
 		.ftr_bits = &((table)[0]),	\
 	}
 
-static struct test_feature_reg test_regs[] = {
+static struct test_feature_reg test_regs_el1[] = {
 	TEST_REG(SYS_ID_AA64DFR0_EL1, ftr_id_aa64dfr0_el1),
 	TEST_REG(SYS_ID_DFR0_EL1, ftr_id_dfr0_el1),
 	TEST_REG(SYS_ID_AA64ISAR0_EL1, ftr_id_aa64isar0_el1),
@@ -247,6 +258,24 @@ static struct test_feature_reg test_regs[] = {
 	TEST_REG(SYS_ID_AA64MMFR3_EL1, ftr_id_aa64mmfr3_el1),
 	TEST_REG(SYS_ID_AA64ZFR0_EL1, ftr_id_aa64zfr0_el1),
 };
+
+static struct test_feature_reg test_regs_el2[] = {
+	TEST_REG(SYS_ID_AA64DFR0_EL1, ftr_id_aa64dfr0_el1_nv),
+	TEST_REG(SYS_ID_AA64ISAR0_EL1, ftr_id_aa64isar0_el1),
+	TEST_REG(SYS_ID_AA64ISAR1_EL1, ftr_id_aa64isar1_el1),
+	TEST_REG(SYS_ID_AA64ISAR2_EL1, ftr_id_aa64isar2_el1),
+	TEST_REG(SYS_ID_AA64ISAR3_EL1, ftr_id_aa64isar3_el1),
+	TEST_REG(SYS_ID_AA64PFR0_EL1, ftr_id_aa64pfr0_el1),
+	TEST_REG(SYS_ID_AA64PFR1_EL1, ftr_id_aa64pfr1_el1),
+	TEST_REG(SYS_ID_AA64MMFR0_EL1, ftr_id_aa64mmfr0_el1),
+	TEST_REG(SYS_ID_AA64MMFR1_EL1, ftr_id_aa64mmfr1_el1),
+	TEST_REG(SYS_ID_AA64MMFR2_EL1, ftr_id_aa64mmfr2_el1),
+	TEST_REG(SYS_ID_AA64MMFR3_EL1, ftr_id_aa64mmfr3_el1),
+	TEST_REG(SYS_ID_AA64ZFR0_EL1, ftr_id_aa64zfr0_el1),
+};
+
+static struct test_feature_reg *test_regs;
+static int nregs;
 
 #define GUEST_REG_SYNC(id) GUEST_SYNC_ARGS(0, id, read_sysreg_s(id), 0, 0);
 
@@ -457,7 +486,7 @@ static void test_vm_ftr_id_regs(struct kvm_vcpu *vcpu, bool aarch64_only)
 	memset(range.reserved, 0, sizeof(range.reserved));
 	vm_ioctl(vcpu->vm, KVM_ARM_GET_REG_WRITABLE_MASKS, &range);
 
-	for (int i = 0; i < ARRAY_SIZE(test_regs); i++) {
+	for (int i = 0; i < nregs; i++) {
 		const struct reg_ftr_bits *ftr_bits = test_regs[i].ftr_bits;
 		u32 reg_id = test_regs[i].reg;
 		u64 reg = KVM_ARM64_SYS_REG(reg_id);
@@ -649,7 +678,7 @@ static u64 reset_mutable_bits(u32 id, u64 val)
 {
 	struct test_feature_reg *reg = NULL;
 
-	for (int i = 0; i < ARRAY_SIZE(test_regs); i++) {
+	for (int i = 0; i < nregs; i++) {
 		if (test_regs[i].reg == id) {
 			reg = &test_regs[i];
 			break;
@@ -791,7 +820,7 @@ static void test_reset_preserves_id_regs(struct kvm_vcpu *vcpu)
 	 */
 	aarch64_vcpu_setup(vcpu, NULL);
 
-	for (int i = 0; i < ARRAY_SIZE(test_regs); i++)
+	for (int i = 0; i < nregs; i++)
 		test_assert_id_reg_unchanged(vcpu, test_regs[i].reg);
 
 	test_assert_id_reg_unchanged(vcpu, SYS_MPIDR_EL1);
@@ -855,7 +884,7 @@ static void test_idreg_frozen_after_failed_run(void)
 	 * finalization, so that a rejection means the registers are final
 	 * rather than the value being invalid.
 	 */
-	for (int i = 0; i < ARRAY_SIZE(test_regs); i++) {
+	for (int i = 0; i < nregs; i++) {
 		const struct reg_ftr_bits *ftr_bits = test_regs[i].ftr_bits;
 		u32 reg_id = test_regs[i].reg;
 		u64 reg = KVM_ARM64_SYS_REG(reg_id);
@@ -934,6 +963,14 @@ int main(void)
 	vcpu = vm_vcpu_add(vm, 0, guest_code);
 	kvm_arch_vm_finalize_vcpus(vm);
 
+	if (vm_supports_el2(vm)) {
+		test_regs = test_regs_el2;
+		nregs = ARRAY_SIZE(test_regs_el2);
+	} else {
+		test_regs = test_regs_el1;
+		nregs = ARRAY_SIZE(test_regs_el1);
+	}
+
 	/* Check for AARCH64 only system */
 	val = vcpu_get_reg(vcpu, KVM_ARM64_SYS_REG(SYS_ID_AA64PFR0_EL1));
 	el0 = FIELD_GET(ID_AA64PFR0_EL1_EL0, val);
@@ -942,7 +979,7 @@ int main(void)
 	ksft_print_header();
 
 	test_cnt = 4 + MPAM_IDREG_TEST + MTE_IDREG_TEST;
-	for (i = 0; i < ARRAY_SIZE(test_regs); i++)
+	for (i = 0; i < nregs; i++)
 		for (j = 0; test_regs[i].ftr_bits[j].type != FTR_END; j++)
 			test_cnt++;
 
