@@ -826,6 +826,7 @@ static int f81604_start(struct net_device *netdev)
 	ret = f81604_set_normal_mode(priv);
 	if (ret) {
 		f81604_unregister_urbs(priv);
+		cancel_work_sync(&priv->clear_reg_work);
 		return ret;
 	}
 
