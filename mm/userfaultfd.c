@@ -2683,7 +2683,7 @@ static inline bool userfaultfd_huge_must_wait(struct userfaultfd_ctx *ctx,
 	/*
 	 * Concurrent migration may have replaced the present PTE with a
 	 * non-marker swap entry between fault delivery and this lockless
-	 * re-check. huge_pte_write() on a swap entry decodes random offset
+	 * re-check. huge_pte_uffd() on a swap entry decodes random offset
 	 * bits, so gate it on pte_present(). The migration completion path
 	 * will re-deliver the fault if it still needs userspace.
 	 */
@@ -2693,7 +2693,7 @@ static inline bool userfaultfd_huge_must_wait(struct userfaultfd_ctx *ctx,
 	 * If VMA has UFFD WP faults enabled and WP fault, wait for userspace to
 	 * resolve the fault.
 	 */
-	if (!huge_pte_write(pte) && (reason & VM_UFFD_WP))
+	if (huge_pte_uffd(pte) && (reason & VM_UFFD_WP))
 		return true;
 	/*
 	 * PTE is still RW-protected (protnone with uffd bit), wait for
@@ -2762,7 +2762,7 @@ again:
 		return false;
 
 	if (pmd_trans_huge(_pmd)) {
-		if (!pmd_write(_pmd) && (reason & VM_UFFD_WP))
+		if (pmd_uffd(_pmd) && (reason & VM_UFFD_WP))
 			return true;
 		if (pmd_protnone(_pmd) && pmd_uffd(_pmd) &&
 		    (reason & VM_UFFD_RWP))
@@ -2790,7 +2790,7 @@ again:
 	/*
 	 * Concurrent swap-out / migration may have replaced the present PTE
 	 * with a non-marker swap entry between fault delivery and this
-	 * lockless re-check. pte_write() on a swap entry decodes random
+	 * lockless re-check. pte_uffd() on a swap entry decodes random
 	 * offset bits, so gate it on pte_present(). The page-in path will
 	 * re-deliver the fault if it still needs userspace.
 	 */
@@ -2802,7 +2802,7 @@ again:
 	 * If VMA has UFFD WP faults enabled and WP fault, wait for userspace to
 	 * resolve the fault.
 	 */
-	if (!pte_write(ptent) && (reason & VM_UFFD_WP))
+	if (pte_uffd(ptent) && (reason & VM_UFFD_WP))
 		goto out;
 	/*
 	 * PTE is still RW-protected (protnone with uffd bit), wait for
