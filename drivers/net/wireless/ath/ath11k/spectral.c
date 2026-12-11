@@ -646,7 +646,7 @@ int ath11k_spectral_process_fft(struct ath11k *ar,
 		return -EINVAL;
 	}
 
-	length = sizeof(*fft_sample) - sizeof(struct fft_sample_tlv) + num_bins;
+	length = sizeof(*fft_sample) - sizeof(struct spectrum_capture_tlv) + num_bins;
 	fft_sample->tlv.type = ATH_FFT_SAMPLE_ATH11K;
 	fft_sample->tlv.length = __cpu_to_be16(length);
 
@@ -686,7 +686,7 @@ int ath11k_spectral_process_fft(struct ath11k *ar,
 
 	if (ar->spectral.rfs_scan)
 		relay_write(ar->spectral.rfs_scan, fft_sample,
-			    length + sizeof(struct fft_sample_tlv));
+			    length + sizeof(struct spectrum_capture_tlv));
 
 	return 0;
 }

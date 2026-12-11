@@ -22,7 +22,7 @@
 
 struct ath_txq;
 struct ath_buf;
-struct fft_sample_tlv;
+struct spectrum_capture_tlv;
 
 #ifdef CONFIG_ATH9K_DEBUGFS
 #define TX_STAT_INC(sc, q, c)	 do { (sc)->debug.stats.txstats[q].c++; } while (0)

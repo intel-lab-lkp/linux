@@ -123,6 +123,7 @@ F:	include/linux/ieee80211.h
 F:	include/net/cfg80211.h
 F:	include/net/ieee80211_radiotap.h
 F:	include/net/iw_handler.h
+F:	include/net/spectrum.h
 F:	include/net/wext.h
 F:	include/uapi/linux/nl80211.h
 N:	include/uapi/linux/nl80211-.*
@@ -19639,6 +19640,7 @@ X:	include/net/cfg80211.h
 X:	include/net/ieee80211_radiotap.h
 X:	include/net/iw_handler.h
 X:	include/net/mac80211.h
+X:	include/net/spectrum.h
 X:	include/net/wext.h
 X:	net/9p/
 X:	net/batman-adv/
