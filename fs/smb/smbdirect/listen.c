@@ -91,12 +91,6 @@ int smbdirect_socket_listen(struct smbdirect_socket *sc, int backlog)
 	if (!backlog)
 		backlog = 1; /* use 1 as default for now */
 
-	if (sc->first_error)
-		return -EINVAL;
-
-	if (sc->status != SMBDIRECT_SOCKET_CREATED)
-		return -EINVAL;
-
 	if (WARN_ON_ONCE(!sc->rdma.cm_id))
 		return -EINVAL;
 
@@ -111,11 +105,24 @@ int smbdirect_socket_listen(struct smbdirect_socket *sc, int backlog)
 			"try to listen on addr: %pISpsfc\n",
 			&sc->rdma.cm_id->route.addr.src_addr);
 
-	if (!smbdirect_socket_set_status(sc, SMBDIRECT_SOCKET_CREATED,
-					 SMBDIRECT_SOCKET_LISTENING))
-		return sc->first_error;
-	sc->rdma.expected_event = RDMA_CM_EVENT_CONNECT_REQUEST;
+	/*
+	 * The initial rdma_cm handler runs under the handler lock, it may
+	 * have recorded an error and changed the status, e.g. for a device
+	 * removal after smbdirect_socket_bind(), so check both and replace
+	 * it under the same lock.
+	 */
 	rdma_lock_handler(sc->rdma.cm_id);
+	if (sc->first_error || sc->status != SMBDIRECT_SOCKET_CREATED) {
+		ret = sc->first_error ?: -EINVAL;
+		rdma_unlock_handler(sc->rdma.cm_id);
+		return ret;
+	}
+	if (!smbdirect_socket_set_status(sc, SMBDIRECT_SOCKET_CREATED,
+					 SMBDIRECT_SOCKET_LISTENING)) {
+		rdma_unlock_handler(sc->rdma.cm_id);
+		return sc->first_error;
+	}
+	sc->rdma.expected_event = RDMA_CM_EVENT_CONNECT_REQUEST;
 	sc->rdma.cm_id->event_handler = smbdirect_listen_rdma_event_handler;
 	rdma_unlock_handler(sc->rdma.cm_id);
 
@@ -136,6 +143,12 @@ int smbdirect_socket_listen(struct smbdirect_socket *sc, int backlog)
 
 	ret = rdma_listen(sc->rdma.cm_id, backlog);
 	if (ret) {
+		/*
+		 * A recorded event, e.g. a device removal, is the
+		 * reason rdma_listen() failed, return its error.
+		 */
+		ret = smbdirect_socket_wait_handler_error(sc, ret);
+
 		/*
 		 * This sets first_error under cleanup_lock,
 		 * changes the status to SMBDIRECT_SOCKET_DISCONNECTED
@@ -180,6 +193,14 @@ int smbdirect_socket_listen(struct smbdirect_socket *sc, int backlog)
 		smbdirect_log_rdma_event(sc, SMBDIRECT_LOG_INFO,
 			"listening on addr: %pISpsfc\n",
 			&sc->rdma.cm_id->route.addr.src_addr);
+
+	/*
+	 * An event after the handler was replaced, e.g. an address
+	 * change of a bound listener, may already have torn it down,
+	 * while rdma_listen() still succeeded.
+	 */
+	if (READ_ONCE(sc->first_error))
+		return sc->first_error;
 
 	/*
 	 * The rest happens async via smbdirect_listen_rdma_event_handler()

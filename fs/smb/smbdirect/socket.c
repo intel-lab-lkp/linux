@@ -28,27 +28,63 @@ static int smbdirect_socket_rdma_event_handler(struct rdma_cm_id *id,
 					       struct rdma_cm_event *event)
 {
 	struct smbdirect_socket *sc = id->context;
-	int ret = -ESTALE;
+	unsigned int lvl = SMBDIRECT_LOG_INFO;
+	int ret = -ECONNABORTED;
 
 	/*
-	 * This should be replaced before any real work
-	 * starts! So it should never be called!
+	 * This is the handler until the connect, listen or accept
+	 * replaces it.
+	 * After smbdirect_socket_bind() a device removal or an address
+	 * change can already arrive here. The cm_id still belongs to the
+	 * socket, which destroys it when it's released, so it must not
+	 * be cleared and 0 must be returned, any other value would let
+	 * the rdma_cm destroy the cm_id while the socket still uses it.
+	 * The error is recorded, so that the following connect fails.
 	 */
 
-	if (event->event == RDMA_CM_EVENT_DEVICE_REMOVAL)
+	switch (event->event) {
+	case RDMA_CM_EVENT_DEVICE_REMOVAL:
 		ret = -ENETDOWN;
-	if (IS_ERR(SMBDIRECT_DEBUG_ERR_PTR(event->status)))
-		ret = event->status;
-	pr_err("%s (first_error=%1pe, expected=%s) => event=%s status=%d => ret=%1pe\n",
+		break;
+	case RDMA_CM_EVENT_ADDR_CHANGE:
+		/* the same as the connect and listen handlers */
+		break;
+	default:
+		if (IS_ERR(SMBDIRECT_DEBUG_ERR_PTR(event->status)))
+			ret = event->status;
+		WARN_ONCE(1, "%s: unexpected event %s\n",
+			  __func__, rdma_event_msg(event->event));
+		lvl = SMBDIRECT_LOG_ERR;
+		break;
+	}
+
+	smbdirect_log_rdma_event(sc, lvl,
+		"%s (first_error=%1pe, expected=%s) => event=%s status=%d => ret=%1pe\n",
 		smbdirect_socket_status_string(sc->status),
 		SMBDIRECT_DEBUG_ERR_PTR(sc->first_error),
 		rdma_event_msg(sc->rdma.expected_event),
 		rdma_event_msg(event->event),
 		event->status,
 		SMBDIRECT_DEBUG_ERR_PTR(ret));
-	WARN_ONCE(1, "%s should not be called!\n", __func__);
-	sc->rdma.cm_id = NULL;
-	return -ESTALE;
+	smbdirect_socket_schedule_cleanup_lvl(sc, lvl, ret);
+	return 0;
+}
+
+/*
+ * The rdma_cm changes the state of the cm_id under the handler lock
+ * before it calls the event handler, which records the error only
+ * after that. So after an rdma_cm call failed, e.g. because of a
+ * device removal, wait for such a handler under the same lock and
+ * return the error it recorded instead of the one of the call.
+ */
+int smbdirect_socket_wait_handler_error(struct smbdirect_socket *sc, int error)
+{
+	rdma_lock_handler(sc->rdma.cm_id);
+	if (sc->first_error)
+		error = sc->first_error;
+	rdma_unlock_handler(sc->rdma.cm_id);
+
+	return error;
 }
 
 int smbdirect_socket_init_new(struct net *net, struct smbdirect_socket *sc)
@@ -154,14 +190,19 @@ int smbdirect_socket_set_initial_parameters(struct smbdirect_socket *sc,
 					    const struct smbdirect_socket_parameters *sp)
 {
 	/*
-	 * This is only allowed before connect or accept
+	 * This is only allowed before connect or accept, it's not a
+	 * warning, as the initial rdma_cm handler changes the status of
+	 * a bound socket, e.g. for a device removal, then return the
+	 * error it recorded.
 	 */
-	WARN_ONCE(sc->status != SMBDIRECT_SOCKET_CREATED,
-		  "status=%s first_error=%1pe",
-		  smbdirect_socket_status_string(sc->status),
-		  SMBDIRECT_DEBUG_ERR_PTR(sc->first_error));
-	if (sc->status != SMBDIRECT_SOCKET_CREATED)
-		return -EINVAL;
+	if (sc->status != SMBDIRECT_SOCKET_CREATED) {
+		/*
+		 * first_error is set before the status, pairs with the
+		 * smp_wmb() in __smbdirect_socket_schedule_cleanup().
+		 */
+		smp_rmb();
+		return READ_ONCE(sc->first_error) ?: -EINVAL;
+	}
 
 	if (sp->flags & ~SMBDIRECT_FLAG_PORT_RANGE_MASK)
 		return -EINVAL;
@@ -203,14 +244,19 @@ int smbdirect_socket_set_kernel_settings(struct smbdirect_socket *sc,
 					 gfp_t gfp_mask)
 {
 	/*
-	 * This is only allowed before connect or accept
+	 * This is only allowed before connect or accept, it's not a
+	 * warning, as the initial rdma_cm handler changes the status of
+	 * a bound socket, e.g. for a device removal, then return the
+	 * error it recorded.
 	 */
-	WARN_ONCE(sc->status != SMBDIRECT_SOCKET_CREATED,
-		  "status=%s first_error=%1pe",
-		  smbdirect_socket_status_string(sc->status),
-		  SMBDIRECT_DEBUG_ERR_PTR(sc->first_error));
-	if (sc->status != SMBDIRECT_SOCKET_CREATED)
-		return -EINVAL;
+	if (sc->status != SMBDIRECT_SOCKET_CREATED) {
+		/*
+		 * first_error is set before the status, pairs with the
+		 * smp_wmb() in __smbdirect_socket_schedule_cleanup().
+		 */
+		smp_rmb();
+		return READ_ONCE(sc->first_error) ?: -EINVAL;
+	}
 
 	sc->ib.poll_ctx = poll_ctx;
 
