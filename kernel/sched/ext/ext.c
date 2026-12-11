@@ -7631,8 +7631,13 @@ static void scx_root_disable(struct scx_sched *sch)
 	 * Tasks fall back to fair from here on. Attach fair_server now, or an
 	 * RT task can starve them while we wait for RCU grace periods below.
 	 * If its bandwidth doesn't fit, the swap at the end attaches it.
+	 *
+	 * The attach is an admission: keep it out of a rebuild of the root
+	 * domains' accounting, as the enable path does.
 	 */
 	if (was_switched_all) {
+		cpuset_lock();
+		dl_accounting_lock();
 		for_each_possible_cpu(cpu) {
 			struct rq *rq = cpu_rq(cpu);
 
@@ -7640,6 +7645,8 @@ static void scx_root_disable(struct scx_sched *sch)
 			update_rq_clock(rq);
 			dl_server_attach_bw(&rq->fair_server);
 		}
+		dl_accounting_unlock();
+		cpuset_unlock();
 	}
 
 	static_branch_disable(&__scx_switched_all);
@@ -7702,7 +7709,16 @@ static void scx_root_disable(struct scx_sched *sch)
 	 * The swap can still fail with -EBUSY if someone bumped ext_server's
 	 * runtime via debugfs between enable and disable; in that narrow case
 	 * both servers end up detached and we just WARN.
+	 *
+	 * The swap is an admission too. Take cpuset_lock(), then
+	 * dl_accounting_lock(), as the enable path does. Inside a rebuild,
+	 * the CPU can sit in a root domain it is only passing through, and
+	 * the swap would be tested there. This disable holds
+	 * scx_enable_mutex. Only the enable and disable works take it, and
+	 * no holder of cpuset_mutex waits for them.
 	 */
+	cpuset_lock();
+	dl_accounting_lock();
 	for_each_possible_cpu(cpu) {
 		struct rq *rq = cpu_rq(cpu);
 
@@ -7717,6 +7733,8 @@ static void scx_root_disable(struct scx_sched *sch)
 			}
 		}
 	}
+	dl_accounting_unlock();
+	cpuset_unlock();
 
 	scx_ops_cid_sched_updated_disable(sch);
 
@@ -8910,7 +8928,15 @@ static void scx_root_enable_workfn(struct kthread_work *work)
 	 * On failure, err_disable funnels into scx_root_disable() which
 	 * detaches ext_server, so partially-attached state is cleaned up
 	 * automatically.
+	 *
+	 * The attach is an admission. Keep it out of a rebuild of the root
+	 * domains' accounting, as a debugfs write to a server does: take
+	 * cpuset_lock(), then dl_accounting_lock(). A rebuild clears total_bw
+	 * before it counts the tasks again, and an attach in between would
+	 * be tested without them.
 	 */
+	cpuset_lock();
+	dl_accounting_lock();
 	for_each_possible_cpu(cpu) {
 		struct rq *rq = cpu_rq(cpu);
 
@@ -8918,11 +8944,15 @@ static void scx_root_enable_workfn(struct kthread_work *work)
 			update_rq_clock(rq);
 			ret = dl_server_attach_bw(&rq->ext_server);
 		}
-		if (ret) {
-			pr_warn("sched_ext: failed to attach ext_server on CPU %d (%d)\n",
-				cpu, ret);
-			goto err_disable;
-		}
+		if (ret)
+			break;
+	}
+	dl_accounting_unlock();
+	cpuset_unlock();
+	if (ret) {
+		pr_warn("sched_ext: failed to attach ext_server on CPU %d (%d)\n",
+			cpu, ret);
+		goto err_disable;
 	}
 
 	/*
