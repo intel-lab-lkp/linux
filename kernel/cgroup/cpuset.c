@@ -1000,6 +1000,7 @@ void dl_rebuild_rd_accounting(void)
 
 		dl_clear_root_domain_cpu(cpu);
 	}
+	dl_clear_def_root_domain(cookie);
 
 	cpuset_for_each_descendant_pre(cs, pos_css, &top_cpuset) {
 
