@@ -1442,13 +1442,18 @@ static void xennet_release_tx_bufs(struct netfront_queue *queue)
 
 		skb = queue->tx_skbs[i];
 		queue->tx_skbs[i] = NULL;
-		get_page(queue->grant_tx_page[i]);
-		gnttab_end_foreign_access(queue->grant_tx_ref[i],
-					  queue->grant_tx_page[i]);
+		/*
+		 * The skb head is usually slab memory, which get_page() cannot
+		 * pin, so leak the skb if the backend still uses the grant.
+		 */
+		if (gnttab_try_end_foreign_access(queue->grant_tx_ref[i]))
+			dev_kfree_skb_irq(skb);
+		else
+			dev_alert_once(&queue->info->netdev->dev,
+				       "Grant still in use by backend domain, leaking skb\n");
 		queue->grant_tx_page[i] = NULL;
 		queue->grant_tx_ref[i] = INVALID_GRANT_REF;
 		add_id_to_list(&queue->tx_skb_freelist, queue->tx_link, i);
-		dev_kfree_skb_irq(skb);
 	}
 }
 
