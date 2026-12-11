@@ -15497,7 +15497,7 @@ void __init perf_event_init(void)
 	ret = init_hw_breakpoint();
 	WARN(ret, "hw_breakpoint initialization failed with: %d", ret);
 
-	perf_event_cache = KMEM_CACHE(perf_event, SLAB_PANIC);
+	perf_event_cache = KMEM_CACHE(perf_event, SLAB_PANIC | SLAB_ACCOUNT);
 
 	/*
 	 * Build time assertion that we keep the data_head at the intended
