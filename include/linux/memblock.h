@@ -336,10 +336,14 @@ void __next_mem_pfn_range(int *idx, int nid, unsigned long *out_start_pfn,
  *
  * Walks over free (memory && !reserved) areas of memblock.  Available as
  * soon as memblock is initialized.
+ *
+ * The walk only covers memory that memblock itself can allocate.
  */
 #define for_each_free_mem_range(i, nid, flags, p_start, p_end, p_nid)	\
 	__for_each_mem_range(i, &memblock.memory, &memblock.reserved,	\
-			     nid, flags, p_start, p_end, p_nid)
+			     nid,					\
+			     (flags) | memblock_free_range_flags(),	\
+			     p_start, p_end, p_nid)
 
 /**
  * for_each_free_mem_range_reverse - rev-iterate through free memblock areas
@@ -352,11 +356,14 @@ void __next_mem_pfn_range(int *idx, int nid, unsigned long *out_start_pfn,
  *
  * Walks over free (memory && !reserved) areas of memblock in reverse
  * order.  Available as soon as memblock is initialized.
+ *
+ * The walk only covers memory that memblock itself can allocate.
  */
 #define for_each_free_mem_range_reverse(i, nid, flags, p_start, p_end,	\
 					p_nid)				\
 	__for_each_mem_range_rev(i, &memblock.memory, &memblock.reserved, \
-				 nid, flags, p_start, p_end, p_nid)
+				 nid, (flags) | memblock_free_range_flags(), \
+				 p_start, p_end, p_nid)
 
 int memblock_set_node(phys_addr_t base, phys_addr_t size,
 		      struct memblock_type *type, int nid);
@@ -613,9 +620,14 @@ static inline void memtest_report_meminfo(struct seq_file *m) { }
 #ifdef CONFIG_KEXEC_HANDOVER
 void memblock_set_kho_noprsrv_only(void);
 void memblock_clear_kho_noprsrv_only(void);
+enum memblock_flags memblock_free_range_flags(void);
 #else
 static inline void memblock_set_kho_noprsrv_only(void) { }
 static inline void memblock_clear_kho_noprsrv_only(void) { }
+static inline enum memblock_flags memblock_free_range_flags(void)
+{
+	return MEMBLOCK_NONE;
+}
 #endif
 
 #endif /* _LINUX_MEMBLOCK_H */

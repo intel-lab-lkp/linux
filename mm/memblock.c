@@ -2573,6 +2573,15 @@ __init void memblock_clear_kho_noprsrv_only(void)
 {
 	kho_noprsrv_only = false;
 }
+
+/*
+ * The memory that the previous kernel preserved is not in memblock.reserved
+ * until kho_memory_init(), so we need to skip it until then
+ */
+enum memblock_flags __init_memblock memblock_free_range_flags(void)
+{
+	return kho_noprsrv_only ? MEMBLOCK_KHO_NOPRSRV : MEMBLOCK_NONE;
+}
 #endif
 
 #ifdef CONFIG_KEXEC_HANDOVER

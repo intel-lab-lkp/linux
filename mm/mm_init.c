@@ -1342,7 +1342,9 @@ static void __init calc_nr_kernel_pages(void)
 	unsigned long high_zone_low = arch_zone_lowest_possible_pfn[ZONE_HIGHMEM];
 #endif
 
-	for_each_free_mem_range(u, NUMA_NO_NODE, MEMBLOCK_NONE, &start_addr, &end_addr, NULL) {
+	__for_each_mem_range(u, &memblock.memory, &memblock.reserved,
+			     NUMA_NO_NODE, MEMBLOCK_NONE, &start_addr,
+			     &end_addr, NULL) {
 		start_pfn = PFN_UP(start_addr);
 		end_pfn   = PFN_DOWN(end_addr);
 
