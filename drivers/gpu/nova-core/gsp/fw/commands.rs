@@ -449,6 +449,9 @@ nvkv_encode! {
         gpu_phys_addr: Key<u64, 0x1010>,
         gpu_phys_fb_addr: Key<u64, 0x1011>,
         gpu_phys_inst_addr: Key<u64, 0x1012>,
+        default_timeout_us_vgpu: Key<u32, 0x00a0>,
+        default_timeout_us_graphics_mode: Key<u32, 0x00a1>,
+        default_timeout_us_compute_mode: Key<u32, 0x00a2>,
         bus_device_func: Key<u64, 0x1020>,
         max_user_va: Key<u64, 0x1032>,
         sys_timer_offset_ns: Key<u64, 0x1040>,
@@ -498,6 +501,11 @@ const REGISTRY_ENTRIES: [RegKey; 3] = [
 impl GspInitRequest {
     /// Host OS type value identifying Unix/Linux systems.
     const HOST_OS_TYPE_UNIX: u32 = 1;
+
+    // GPU timeout defaults in microseconds. All three values must be nonzero in GSP_INIT.
+    const DEFAULT_TIMEOUT_US_VGPU: u32 = 1_800_000;
+    const DEFAULT_TIMEOUT_US_GRAPHICS_MODE: u32 = 4_000_000;
+    const DEFAULT_TIMEOUT_US_COMPUTE_MODE: u32 = 30_000_000;
 
     fn build_vf_info(dev: &pci::Device<device::Bound>, total_vfs: NonZero<u16>) -> Result<VfInfo> {
         let sriov = dev
@@ -570,6 +578,9 @@ impl GspInitRequest {
             gpu_phys_addr: dev.resource_start(0)?.into(),
             gpu_phys_fb_addr: dev.resource_start(1)?.into(),
             gpu_phys_inst_addr: dev.resource_start(3)?.into(),
+            default_timeout_us_vgpu: Self::DEFAULT_TIMEOUT_US_VGPU.into(),
+            default_timeout_us_graphics_mode: Self::DEFAULT_TIMEOUT_US_GRAPHICS_MODE.into(),
+            default_timeout_us_compute_mode: Self::DEFAULT_TIMEOUT_US_COMPUTE_MODE.into(),
             bus_device_func: u64::from(DomainBusDevice::new(dev)).into(),
             // Using TASK_SIZE in r535_gsp_rpc_set_system_info() seems wrong because
             // TASK_SIZE is per-task. That's probably a design issue in GSP-RM though.
