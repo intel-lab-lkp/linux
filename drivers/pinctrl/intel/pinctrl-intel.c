@@ -1406,16 +1406,6 @@ static int intel_gpio_probe(struct intel_pinctrl *pctrl, int irq)
 	pctrl->chip.add_pin_ranges = intel_gpio_add_pin_ranges;
 	pctrl->irq = irq;
 
-	/*
-	 * On some platforms several GPIO controllers share the same interrupt
-	 * line.
-	 */
-	ret = devm_request_irq(pctrl->dev, irq, intel_gpio_irq,
-			       IRQF_SHARED | IRQF_NO_THREAD,
-			       dev_name(pctrl->dev), pctrl);
-	if (ret)
-		return ret;
-
 	/* Setup IRQ chip */
 	girq = &pctrl->chip.irq;
 	gpio_irq_chip_set_chip(girq, &intel_gpio_irq_chip);
@@ -1430,7 +1420,17 @@ static int intel_gpio_probe(struct intel_pinctrl *pctrl, int irq)
 	if (ret)
 		return dev_err_probe(pctrl->dev, ret, "failed to register gpiochip\n");
 
-	return 0;
+	/*
+	 * Request the interrupt only now, when the IRQ domain exists and
+	 * ->init_hw() has masked and cleared any pad interrupts left enabled
+	 * by firmware.
+	 *
+	 * On some platforms several GPIO controllers share the same interrupt
+	 * line.
+	 */
+	return devm_request_irq(pctrl->dev, irq, intel_gpio_irq,
+				IRQF_SHARED | IRQF_NO_THREAD,
+				dev_name(pctrl->dev), pctrl);
 }
 
 static int intel_pinctrl_add_padgroups_by_gpps(struct intel_pinctrl *pctrl,
