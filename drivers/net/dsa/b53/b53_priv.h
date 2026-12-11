@@ -118,12 +118,19 @@ struct b53_pcs {
 #define B53_N_PORTS_25	6
 #define B53_N_PCS	2
 
+#define B53_LEDS_PER_PORT	4
+#define B53_LED_PORTS		6
+
+struct b53_led;
+
 struct b53_port {
 	/* References to each egress/ingress mirror source mask bit. */
 	unsigned int mirror_count[2];
 	u16		vlan_ctl_mask;
 	u16		pvid;
 	struct ethtool_keee eee;
+	struct b53_led	*leds[B53_LEDS_PER_PORT];
+	u8		num_leds;
 };
 
 struct b53_vlan {
@@ -140,6 +147,8 @@ struct b53_device {
 	struct mutex reg_mutex;
 	struct mutex stats_mutex;
 	struct mutex arl_mutex;
+	/* LED function words and maps, shared by all ports */
+	struct mutex led_mutex;
 	const struct b53_io_ops *ops;
 	const struct b53_arl_ops *arl_ops;
 
@@ -158,6 +167,9 @@ struct b53_device {
 
 	/* used ports mask */
 	u16 enabled_ports;
+	/* LED controller of the BCM53125 layout, and ports with LEDs */
+	bool has_leds;
+	u16 led_ports;
 	unsigned int imp_port;
 
 	/* connect specific data */

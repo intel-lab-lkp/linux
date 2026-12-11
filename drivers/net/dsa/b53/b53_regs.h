@@ -109,6 +109,27 @@
 /* Bit 0 also powers down the switch. */
 #define  PD_MODE_POWER_DOWN_PORT(i)	BIT(i)
 
+/* LED controller of the BCM53125 (16 bit, one bit per port in the maps) */
+#define B53_LED_FUNC_CTL(i)		(0x10 + 2 * (i))
+#define  B53_LED_PHYLED4		BIT(0)
+#define  B53_LED_LNK			BIT(1)
+#define  B53_LED_DPX			BIT(2)
+#define  B53_LED_ACT			BIT(3)
+#define  B53_LED_COL			BIT(4)
+#define  B53_LED_LNK_ACT		BIT(5)
+#define  B53_LED_DPX_COL		BIT(6)
+#define  B53_LED_SPD10M		BIT(7)
+#define  B53_LED_SPD100M		BIT(8)
+#define  B53_LED_SPD1G			BIT(9)
+#define  B53_LED_10M_ACT		BIT(10)
+#define  B53_LED_100M_ACT		BIT(11)
+#define  B53_LED_10_100M_ACT		BIT(12)
+#define  B53_LED_1G_ACT		BIT(13)
+#define  B53_LED_PHYLED3		BIT(15)
+#define B53_LED_FUNC_MAP		0x14
+#define B53_LED_EN_MAP			0x16
+#define B53_LED_MODE_MAP(i)		(0x18 + 2 * (i))
+
 /* IP Multicast control (8 bit) */
 #define B53_IP_MULTICAST_CTRL		0x21
 #define  B53_IP_MC			BIT(0)
