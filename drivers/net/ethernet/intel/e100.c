@@ -1340,7 +1340,12 @@ static inline int e100_load_ucode_wait(struct nic *nic)
 {
 	const struct firmware *fw;
 	int err = 0, counter = 50;
-	struct cb *cb = nic->cb_to_clean;
+	unsigned long flags;
+	struct cb *cb;
+
+	spin_lock_irqsave(&nic->cb_lock, flags);
+	cb = nic->cb_to_clean;
+	spin_unlock_irqrestore(&nic->cb_lock, flags);
 
 	fw = e100_request_firmware(nic);
 	/* If it's NULL, then no ucode is required */
@@ -1352,7 +1357,9 @@ static inline int e100_load_ucode_wait(struct nic *nic)
 			  "ucode cmd failed with error %d\n", err);
 
 	/* must restart cuc */
+	spin_lock_irqsave(&nic->cb_lock, flags);
 	nic->cuc_cmd = cuc_start;
+	spin_unlock_irqrestore(&nic->cb_lock, flags);
 
 	/* wait for completion */
 	e100_write_flush(nic);
@@ -1849,6 +1856,9 @@ static int e100_tx_clean(struct nic *nic)
 
 static void e100_clean_cbs(struct nic *nic)
 {
+	unsigned long flags;
+
+	spin_lock_irqsave(&nic->cb_lock, flags);
 	if (nic->cbs) {
 		while (nic->cbs_avail != nic->params.cbs.count) {
 			struct cb *cb = nic->cb_to_clean;
@@ -1857,7 +1867,7 @@ static void e100_clean_cbs(struct nic *nic)
 						 le32_to_cpu(cb->u.tcb.tbd.buf_addr),
 						 le16_to_cpu(cb->u.tcb.tbd.size),
 						 DMA_TO_DEVICE);
-				dev_kfree_skb(cb->skb);
+				dev_consume_skb_any(cb->skb);
 			}
 			nic->cb_to_clean = nic->cb_to_clean->next;
 			nic->cbs_avail++;
@@ -1869,16 +1879,14 @@ static void e100_clean_cbs(struct nic *nic)
 	nic->cuc_cmd = cuc_start;
 	nic->cb_to_use = nic->cb_to_send = nic->cb_to_clean =
 		nic->cbs;
+	spin_unlock_irqrestore(&nic->cb_lock, flags);
 }
 
 static int e100_alloc_cbs(struct nic *nic)
 {
 	struct cb *cb;
 	unsigned int i, count = nic->params.cbs.count;
-
-	nic->cuc_cmd = cuc_start;
-	nic->cb_to_use = nic->cb_to_send = nic->cb_to_clean = NULL;
-	nic->cbs_avail = 0;
+	unsigned long flags;
 
 	nic->cbs = dma_pool_zalloc(nic->cbs_pool, GFP_KERNEL,
 				   &nic->cbs_dma_addr);
@@ -1894,8 +1902,11 @@ static int e100_alloc_cbs(struct nic *nic)
 			((i+1) % count) * sizeof(struct cb));
 	}
 
+	spin_lock_irqsave(&nic->cb_lock, flags);
+	nic->cuc_cmd = cuc_start;
 	nic->cb_to_use = nic->cb_to_send = nic->cb_to_clean = nic->cbs;
 	nic->cbs_avail = count;
+	spin_unlock_irqrestore(&nic->cb_lock, flags);
 
 	return 0;
 }
