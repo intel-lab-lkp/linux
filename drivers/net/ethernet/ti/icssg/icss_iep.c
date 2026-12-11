@@ -853,6 +853,10 @@ static int icss_iep_probe(struct platform_device *pdev)
 	if (IS_ERR(iep->base))
 		return -ENODEV;
 
+	iep->plat_data = device_get_match_data(dev);
+	if (!iep->plat_data)
+		return -EINVAL;
+
 	irq = platform_get_irq_byname_optional(pdev, "iep_cap_cmp");
 	if (irq == -EPROBE_DEFER)
 		return irq;
@@ -881,10 +885,6 @@ static int icss_iep_probe(struct platform_device *pdev)
 			iep->def_inc);
 		return -EINVAL;
 	}
-
-	iep->plat_data = device_get_match_data(dev);
-	if (!iep->plat_data)
-		return -EINVAL;
 
 	iep->map = devm_regmap_init(dev, NULL, iep, iep->plat_data->config);
 	if (IS_ERR(iep->map)) {
