@@ -1314,12 +1314,6 @@ static int ngene_start(struct ngene *dev)
 	pci_set_master(dev->pci_dev);
 	ngene_init(dev);
 
-	stat = request_irq(dev->pci_dev->irq, irq_handler,
-			   IRQF_SHARED, "nGene",
-			   (void *)dev);
-	if (stat < 0)
-		return stat;
-
 	init_waitqueue_head(&dev->cmd_wq);
 	init_waitqueue_head(&dev->tx_wq);
 	init_waitqueue_head(&dev->rx_wq);
@@ -1330,6 +1324,12 @@ static int ngene_start(struct ngene *dev)
 	spin_lock_init(&dev->cmd_lock);
 	for (i = 0; i < MAX_STREAM; i++)
 		spin_lock_init(&dev->channel[i].state_lock);
+	stat = request_irq(dev->pci_dev->irq, irq_handler,
+			   IRQF_SHARED, "nGene",
+			   (void *)dev);
+	if (stat < 0)
+		return stat;
+
 	ngwritel(1, TIMESTAMPS);
 
 	ngwritel(1, NGENE_INT_ENABLE);
