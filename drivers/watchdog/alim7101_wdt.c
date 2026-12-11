@@ -256,6 +256,8 @@ static long fop_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		if (get_user(new_options, p))
 			return -EFAULT;
 		if (new_options & WDIOS_DISABLECARD) {
+			if (nowayout)
+				return -EINVAL;
 			wdt_turnoff();
 			retval = 0;
 		}
