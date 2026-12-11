@@ -216,6 +216,30 @@ static unsigned long qat_dh_fn_id(unsigned int len, bool g2)
 	}
 }
 
+static int qat_dh_peer_pubkey_valid(struct qat_dh_ctx *ctx,
+				    struct scatterlist *src,
+				    unsigned int src_len, gfp_t flags)
+{
+	unsigned int p_size = ctx->p_size;
+	u8 *y;
+	int ret = 0;
+
+	if (!src_len || src_len > p_size)
+		return -EINVAL;
+
+	y = kzalloc(p_size, flags);
+	if (!y)
+		return -ENOMEM;
+
+	scatterwalk_map_and_copy(y + (p_size - src_len), src, 0, src_len, 0);
+
+	if (!crypto_dh_pubkey_in_range(y, ctx->p, p_size))
+		ret = -EINVAL;
+
+	kfree_sensitive(y);
+	return ret;
+}
+
 static int qat_dh_compute_value(struct kpp_request *req)
 {
 	struct crypto_kpp *tfm = crypto_kpp_reqtfm(req);
@@ -240,6 +264,12 @@ static int qat_dh_compute_value(struct kpp_request *req)
 
 	if (req->src_len > ctx->p_size)
 		return -EINVAL;
+
+	if (req->src) {
+		ret = qat_dh_peer_pubkey_valid(ctx, req->src, req->src_len, flags);
+		if (unlikely(ret))
+			return ret;
+	}
 
 	memset(msg, '\0', sizeof(*msg));
 	ICP_QAT_FW_PKE_HDR_VALID_FLAG_SET(msg->pke_hdr,
