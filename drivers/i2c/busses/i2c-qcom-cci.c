@@ -805,6 +805,14 @@ error_i2c:
 		if (cci->master[i].cci)
 			i2c_del_adapter(&cci->master[i].adap);
 	}
+
+	/*
+	 * Runtime PM owns the clocks from here on and releases them from its
+	 * devres cleanup, unless runtime PM is not built in.
+	 */
+	if (IS_ENABLED(CONFIG_PM))
+		return ret;
+
 disable_clocks:
 	cci_disable_clocks(cci);
 
