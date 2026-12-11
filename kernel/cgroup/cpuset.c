@@ -511,7 +511,8 @@ static inline bool partition_is_populated(struct cpuset *cs,
  * One way or another, we guarantee to return some non-empty subset
  * of cpu_active_mask.
  *
- * Call with callback_lock or cpuset_mutex held.
+ * Call with callback_lock or cpuset_mutex held. Or call it under RCU
+ * alone, and accept a stale mask, as cpuset_cpus_allowed_rcu() does.
  */
 static void guarantee_active_cpus(struct cpuset *cs, struct task_struct *tsk,
 				  struct cpumask *pmask)
@@ -4859,6 +4860,23 @@ void cpuset_cpus_allowed(struct task_struct *tsk, struct cpumask *pmask)
 	spin_lock_irqsave(&callback_lock, flags);
 	__cpuset_cpus_allowed_locked(tsk, pmask);
 	spin_unlock_irqrestore(&callback_lock, flags);
+}
+
+/**
+ * cpuset_cpus_allowed_rcu - return cpus_allowed mask from a task's cpuset.
+ * @tsk: pointer to task_struct from which to obtain cpuset->cpus_allowed.
+ * @pmask: pointer to struct cpumask variable to receive cpus_allowed set.
+ *
+ * Similar to cpuset_cpus_allowed(), but read the cpusets under RCU
+ * alone, so that a caller can hold a raw spinlock. RCU keeps the cpusets
+ * from being freed. Without cpuset_mutex or callback_lock, a change of
+ * the cpusets in progress can make the mask stale. The caller must
+ * accept a stale mask.
+ */
+void cpuset_cpus_allowed_rcu(struct task_struct *tsk, struct cpumask *pmask)
+{
+	guard(rcu)();
+	__cpuset_cpus_allowed_locked(tsk, pmask);
 }
 
 /*

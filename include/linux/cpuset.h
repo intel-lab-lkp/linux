@@ -79,6 +79,7 @@ extern void cpuset_unlock(void);
 extern void lockdep_assert_cpuset_lock_held(void);
 extern void cpuset_cpus_allowed_locked(struct task_struct *p, struct cpumask *mask);
 extern void cpuset_cpus_allowed(struct task_struct *p, struct cpumask *mask);
+extern void cpuset_cpus_allowed_rcu(struct task_struct *p, struct cpumask *mask);
 extern bool cpuset_cpus_allowed_fallback(struct task_struct *p);
 extern bool cpuset_cpus_allowed_without(struct task_struct *p, int cpu,
 					struct cpumask *mask);
@@ -209,6 +210,12 @@ static inline void cpuset_cpus_allowed_locked(struct task_struct *p,
 
 static inline void cpuset_cpus_allowed(struct task_struct *p,
 				       struct cpumask *mask)
+{
+	cpuset_cpus_allowed_locked(p, mask);
+}
+
+static inline void cpuset_cpus_allowed_rcu(struct task_struct *p,
+					   struct cpumask *mask)
 {
 	cpuset_cpus_allowed_locked(p, mask);
 }
