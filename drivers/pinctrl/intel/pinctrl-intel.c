@@ -1407,6 +1407,14 @@ static int intel_gpio_probe(struct intel_pinctrl *pctrl, int irq)
 	pctrl->irq = irq;
 
 	/*
+	 * Firmware may leave GPIO interrupts enabled and pending, e.g. across
+	 * a warm reboot. Mask and clear them before requesting the interrupt:
+	 * the IRQ domain does not exist until the GPIO chip is registered, so
+	 * the handler cannot dispatch them to the right IRQ yet.
+	 */
+	intel_gpio_irq_init(pctrl);
+
+	/*
 	 * On some platforms several GPIO controllers share the same interrupt
 	 * line.
 	 */
