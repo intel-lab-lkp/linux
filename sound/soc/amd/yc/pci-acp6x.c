@@ -11,6 +11,7 @@
 #include <linux/delay.h>
 #include <linux/platform_device.h>
 #include <linux/interrupt.h>
+#include <linux/dmi.h>
 #include <sound/pcm_params.h>
 #include <linux/pm_runtime.h>
 
@@ -141,6 +142,26 @@ static irqreturn_t acp6x_irq_handler(int irq, void *dev_id)
 	return IRQ_NONE;
 }
 
+/*
+ * ACP rev 0x63 (Phoenix) machines are normally served by the Pink Sardine
+ * stack (snd_pci_ps + snd_soc_ps_mach). On HP Victus 15-fb3xxx that stack
+ * registers the DMIC PCM but captures invalid, non-audio data, while the
+ * legacy Yellow Carp PDM path captures valid audio. The machine firmware
+ * enables the DMIC (_WOV returns 1 under the ACP ACPI node). Take over the
+ * device only on the systems listed below; the WOV/PDM register block is
+ * identical between ACP 6.2 and 6.3 (acp6x_chip_offset_byte.h vs
+ * include/sound/acp63_chip_offset_byte.h, offsets 0x2C04 through 0x2C60).
+ */
+static const struct dmi_system_id acp63_pdm_override_table[] = {
+	{
+		.matches = {
+			DMI_MATCH(DMI_BOARD_VENDOR, "HP"),
+			DMI_MATCH(DMI_PRODUCT_NAME, "Victus by HP Gaming Laptop 15-fb3xxx"),
+		},
+	},
+	{}
+};
+
 static int snd_acp6x_probe(struct pci_dev *pci,
 			   const struct pci_device_id *pci_id)
 {
@@ -164,6 +185,12 @@ static int snd_acp6x_probe(struct pci_dev *pci,
 	case 0x60:
 	case 0x6f:
 	case 0x62: /* RPL */
+		break;
+	case 0x63:
+		if (!dmi_first_match(acp63_pdm_override_table)) {
+			dev_dbg(&pci->dev, "acp6x rev 0x63 not overridden\n");
+			return -ENODEV;
+		}
 		break;
 	default:
 		dev_dbg(&pci->dev, "acp6x pci device not found\n");
