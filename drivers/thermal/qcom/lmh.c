@@ -94,6 +94,11 @@ static const struct irq_domain_ops lmh_irq_ops = {
 	.xlate = irq_domain_xlate_onecell,
 };
 
+static void lmh_remove_irq_domain(void *data)
+{
+	irq_domain_remove(data);
+}
+
 static int lmh_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -217,17 +222,16 @@ static int lmh_probe(struct platform_device *pdev)
 		return -EINVAL;
 	}
 
+	ret = devm_add_action_or_reset(dev, lmh_remove_irq_domain, lmh_data->domain);
+	if (ret)
+		return ret;
+
 	/* Disable the irq and let cpufreq enable it when ready to handle the interrupt */
 	irq_set_status_flags(lmh_data->irq, IRQ_NOAUTOEN);
 	ret = devm_request_irq(dev, lmh_data->irq, lmh_handle_irq,
 			       IRQF_NO_THREAD | IRQF_NO_SUSPEND,
 			       "lmh-irq", lmh_data);
-	if (ret) {
-		irq_domain_remove(lmh_data->domain);
-		return ret;
-	}
-
-	return 0;
+	return ret;
 }
 
 static const struct of_device_id lmh_table[] = {
