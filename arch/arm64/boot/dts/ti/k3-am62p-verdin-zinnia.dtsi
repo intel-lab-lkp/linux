@@ -146,7 +146,7 @@
 &mcu_pmx0 {
 	pinctrl_zinnia_spi1_cs0_gpio: mcu-gpio0-11-default-pins {
 		pinctrl-single,pins = <
-			AM62PX_MCU_IOPAD(0x002c, PIN_INPUT,  7) /* (C7) WKUP_UART0_CTSn.GPIO0_11 */ /* SODIMM 143 */
+			AM62PX_MCU_IOPAD(0x002c, PIN_INPUT,  7) /* (C7) WKUP_UART0_CTSn.MCU_GPIO0_11 */ /* SODIMM 143 */
 		>;
 	};
 };
