@@ -661,7 +661,7 @@ static void qcomtee_cb_object_invoke(struct qcomtee_object_invoke_ctx *oic,
 		errno = qcomtee_prepare_args(oic);
 		if (errno) {
 			/* Release any object that arrived as input. */
-			qcomtee_arg_for_each_input_buffer(i, oic->u)
+			qcomtee_arg_for_each_input_object(i, oic->u)
 				qcomtee_object_put(oic->u[i].o);
 
 			break;
