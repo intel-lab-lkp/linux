@@ -456,16 +456,6 @@ struct ceph_cap *__get_cap_for_mds(struct ceph_inode_info *ci, int mds)
 	return NULL;
 }
 
-struct ceph_cap *ceph_get_cap_for_mds(struct ceph_inode_info *ci, int mds)
-{
-	struct ceph_cap *cap;
-
-	spin_lock(&ci->i_ceph_lock);
-	cap = __get_cap_for_mds(ci, mds);
-	spin_unlock(&ci->i_ceph_lock);
-	return cap;
-}
-
 /*
  * Called under i_ceph_lock.
  */

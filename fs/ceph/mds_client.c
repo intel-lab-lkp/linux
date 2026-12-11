@@ -3568,7 +3568,6 @@ static int __prepare_send_request(struct ceph_mds_session *session,
 				  struct ceph_mds_request *req,
 				  bool drop_cap_releases)
 {
-	int mds = session->s_mds;
 	struct ceph_mds_client *mdsc = session->s_mdsc;
 	struct ceph_client *cl = mdsc->fsc->client;
 	struct ceph_mds_request_head_legacy *lhead;
@@ -3596,15 +3595,6 @@ static int __prepare_send_request(struct ceph_mds_session *session,
 	}
 
 	req->r_attempts++;
-	if (req->r_inode) {
-		struct ceph_cap *cap =
-			ceph_get_cap_for_mds(ceph_inode(req->r_inode), mds);
-
-		if (cap)
-			req->r_sent_on_mseq = cap->mseq;
-		else
-			req->r_sent_on_mseq = -1;
-	}
 	doutc(cl, "%p tid %lld %s (attempt %d)\n", req, req->r_tid,
 	      ceph_mds_op_name(req->r_op), req->r_attempts);
 
