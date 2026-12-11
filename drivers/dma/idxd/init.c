@@ -947,8 +947,17 @@ static void idxd_device_config_restore(struct idxd_device *idxd,
 
 	idxd->rdbuf_limit = idxd_saved->saved_idxd.rdbuf_limit;
 
-	if (idxd->evl)
-		idxd->evl->size = saved_evl->size;
+	if (idxd->evl) {
+		/*
+		 * Write the size as event_log_size_store() does, under the
+		 * lock and only while there is no log. A log that a bind has
+		 * set up meanwhile keeps the size it was allocated by.
+		 */
+		mutex_lock(&idxd->evl->lock);
+		if (!idxd->evl->log)
+			idxd->evl->size = saved_evl->size;
+		mutex_unlock(&idxd->evl->lock);
+	}
 
 	for (i = 0; i < idxd->max_groups; i++) {
 		struct idxd_group *saved_group, *group;
