@@ -131,6 +131,23 @@ struct release_task_post {
 	struct pid *pids[PIDTYPE_MAX];
 };
 
+/* One claimed wait event, finished after tasklist_lock is dropped. */
+struct wait_batch_event {
+	struct task_struct *task;
+	struct waitid_info info;
+	struct rusage *rusage;
+	struct release_task_post post;
+	struct pid *thread_pid;
+	struct task_struct *leader;
+	u64 tgutime;
+	u64 tgstime;
+	int state;
+	int wo_stat;
+	bool have_cputime;
+	bool zap_leader;
+	bool defer_release;
+};
+
 static void __unhash_process(struct release_task_post *post, struct task_struct *p,
 			     bool group_dead)
 {
@@ -240,14 +257,12 @@ void __weak release_thread(struct task_struct *dead_task)
 {
 }
 
-void release_task(struct task_struct *p)
+static void release_task_pre(struct wait_batch_event *event)
 {
-	struct release_task_post post;
-	struct task_struct *leader;
-	struct pid *thread_pid;
-	int zap_leader;
-repeat:
-	memset(&post, 0, sizeof(post));
+	struct task_struct *p = event->task;
+
+	memset(&event->post, 0, sizeof(event->post));
+	event->zap_leader = false;
 
 	/* don't need to get the RCU readlock here - the process is dead and
 	 * can't be modifying its own credentials. */
@@ -260,19 +275,25 @@ repeat:
 	 * Pin @thread_pid before __unhash_process() clears it. The last
 	 * PIDTYPE detach can otherwise free it before proc_flush_pid().
 	 */
-	thread_pid = get_pid(task_pid(p));
+	event->thread_pid = get_pid(task_pid(p));
+}
 
-	write_lock_irq(&tasklist_lock);
+/* Caller holds tasklist_lock for writing. */
+static void release_task_locked(struct wait_batch_event *event)
+{
+	struct task_struct *p = event->task;
+	struct task_struct *leader;
+
 	ptrace_release_task(p);
-	__exit_signal(&post, p);
+	__exit_signal(&event->post, p);
 
 	/*
 	 * If we are the last non-leader member of the thread
 	 * group, and the leader is zombie, then notify the
 	 * group leader's parent process. (if it wants notification.)
 	 */
-	zap_leader = 0;
 	leader = p->group_leader;
+	event->leader = leader;
 	if (leader != p && thread_group_empty(leader)
 			&& leader->exit_state == EXIT_ZOMBIE) {
 		/* for pidfs_exit() and do_notify_parent() */
@@ -283,18 +304,25 @@ repeat:
 		 * exited already, and the leader's parent ignores SIGCHLD,
 		 * then we are the one who should release the leader.
 		 */
-		zap_leader = do_notify_parent(leader, leader->exit_signal);
-		if (zap_leader)
+		event->zap_leader = do_notify_parent(leader,
+						     leader->exit_signal);
+		if (event->zap_leader)
 			leader->exit_state = EXIT_DEAD;
 	}
+}
 
-	write_unlock_irq(&tasklist_lock);
-	proc_flush_pid(thread_pid);
-	put_pid(thread_pid);
+static void release_task_post_work(struct wait_batch_event *event,
+				   bool free_pids_now)
+{
+	struct task_struct *p = event->task;
+
+	proc_flush_pid(event->thread_pid);
+	put_pid(event->thread_pid);
 	exit_cred_namespaces(p);
 	add_device_randomness(&p->se.sum_exec_runtime,
 			      sizeof(p->se.sum_exec_runtime));
-	free_pids(post.pids);
+	if (free_pids_now)
+		free_pids(event->post.pids);
 	release_thread(p);
 	/*
 	 * This task was already removed from the process/thread/pid lists and
@@ -308,10 +336,23 @@ repeat:
 		flush_sigqueue(&p->signal->shared_pending);
 
 	put_task_struct_rcu_user(p);
+}
 
-	p = leader;
-	if (unlikely(zap_leader))
+void release_task(struct task_struct *p)
+{
+	struct wait_batch_event event = { .task = p };
+
+repeat:
+	release_task_pre(&event);
+	write_lock_irq(&tasklist_lock);
+	release_task_locked(&event);
+	write_unlock_irq(&tasklist_lock);
+	release_task_post_work(&event, true);
+
+	if (unlikely(event.zap_leader)) {
+		event.task = event.leader;
 		goto repeat;
+	}
 }
 
 int rcuwait_wake_up(struct rcuwait *w)
