@@ -182,6 +182,16 @@ out_remove_pds:
 	return ret;
 }
 
+static void sun50i_h6_ppu_remove(struct platform_device *pdev)
+{
+	struct genpd_onecell_data *ppu = platform_get_drvdata(pdev);
+	int i;
+
+	of_genpd_del_provider(pdev->dev.of_node);
+	for (i = ppu->num_domains - 1; i >= 0; i--)
+		pm_genpd_remove(ppu->domains[i]);
+}
+
 static const struct of_device_id sun50i_h6_ppu_of_match[] = {
 	{ .compatible	= "allwinner,sun50i-h6-prcm-ppu",
 	  .data		= &sun50i_h6_ppu_data },
@@ -193,6 +203,7 @@ MODULE_DEVICE_TABLE(of, sun50i_h6_ppu_of_match);
 
 static struct platform_driver sun50i_h6_ppu_driver = {
 	.probe	= sun50i_h6_ppu_probe,
+	.remove	= sun50i_h6_ppu_remove,
 	.driver	= {
 		.name			= "sun50i-h6-prcm-ppu",
 		.of_match_table		= sun50i_h6_ppu_of_match,
