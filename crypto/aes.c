@@ -612,6 +612,7 @@ static struct skcipher_alg skcipher_algs[] = {
 		.base.cra_driver_name = "ecb-aes-lib",
 		.base.cra_priority = (IS_ENABLED(CONFIG_RISCV) ||
 				      IS_ENABLED(CONFIG_X86)) ? 500 : 110,
+		.base.cra_flags = CRYPTO_ALG_SKCIPHER_CONT,
 		.base.cra_blocksize = AES_BLOCK_SIZE,
 		.base.cra_ctxsize = sizeof(struct aes_key),
 		.base.cra_module = THIS_MODULE,
@@ -628,6 +629,7 @@ static struct skcipher_alg skcipher_algs[] = {
 		.base.cra_driver_name = "cbc-aes-lib",
 		.base.cra_priority = (IS_ENABLED(CONFIG_RISCV) ||
 				      IS_ENABLED(CONFIG_X86)) ? 500 : 110,
+		.base.cra_flags = CRYPTO_ALG_SKCIPHER_CONT,
 		.base.cra_blocksize = AES_BLOCK_SIZE,
 		.base.cra_ctxsize = sizeof(struct aes_key),
 		.base.cra_module = THIS_MODULE,
@@ -673,6 +675,7 @@ static struct skcipher_alg skcipher_algs[] = {
 		.base.cra_driver_name = "ctr-aes-lib",
 		.base.cra_priority = (IS_ENABLED(CONFIG_RISCV) ||
 				      IS_ENABLED(CONFIG_X86)) ? 500 : 110,
+		.base.cra_flags = CRYPTO_ALG_SKCIPHER_CONT,
 		.base.cra_blocksize = 1,
 		.base.cra_ctxsize = sizeof(struct aes_enckey),
 		.base.cra_module = THIS_MODULE,

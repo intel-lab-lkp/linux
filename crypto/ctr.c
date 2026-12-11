@@ -147,6 +147,7 @@ static int crypto_ctr_create(struct crypto_template *tmpl, struct rtattr **tb)
 
 	/* CTR mode is a stream cipher. */
 	inst->alg.base.cra_blocksize = 1;
+	inst->alg.base.cra_flags |= CRYPTO_ALG_SKCIPHER_CONT;
 
 	/*
 	 * To simplify the implementation, configure the skcipher walk to only

@@ -138,6 +138,11 @@ static int _skcipher_recvmsg(struct socket *sock, struct msghdr *msg,
 	if (ctx->more || len < ctx->used) {
 		size_t excess = len % bs;
 
+		if (!crypto_skcipher_supports_cont(tfm)) {
+			err = -EOPNOTSUPP;
+			goto free;
+		}
+
 		len -= excess;
 		iov_iter_revert(&msg->msg_iter, excess);
 

@@ -26,6 +26,12 @@
 /* Set this bit if the skcipher operation is not final. */
 #define CRYPTO_SKCIPHER_REQ_NOTFINAL	0x00000002
 
+/*
+ * Set if the skcipher algorithm supports non-final and continuation
+ * requests.  lskcipher algorithms support them by construction.
+ */
+#define CRYPTO_ALG_SKCIPHER_CONT	0x80000000
+
 struct scatterlist;
 
 /**
@@ -375,6 +381,21 @@ static inline struct skcipher_alg_common *crypto_skcipher_alg_common(
 {
 	return container_of(crypto_skcipher_tfm(tfm)->__crt_alg,
 			    struct skcipher_alg_common, base);
+}
+
+/**
+ * crypto_skcipher_supports_cont() - check partial request support
+ * @tfm: cipher handle
+ *
+ * Return: true if @tfm supports non-final and continuation requests.
+ */
+static inline bool crypto_skcipher_supports_cont(struct crypto_skcipher *tfm)
+{
+	const struct skcipher_alg_common *alg = crypto_skcipher_alg_common(tfm);
+
+	return (alg->base.cra_flags & CRYPTO_ALG_TYPE_MASK) ==
+			CRYPTO_ALG_TYPE_LSKCIPHER ||
+	       (alg->base.cra_flags & CRYPTO_ALG_SKCIPHER_CONT);
 }
 
 static inline struct skcipher_alg *crypto_skcipher_alg(
