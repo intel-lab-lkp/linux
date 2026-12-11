@@ -767,6 +767,9 @@ next_sg:
 	consumed = ap->ops->sff_data_xfer(qc, buf + offset, count, rw);
 	kunmap_local(buf);
 
+	if (rw == READ && !PageSlab(page))
+		flush_dcache_page(page);
+
 	bytes -= min(bytes, consumed);
 	qc->curbytes += count;
 	qc->cursg_ofs += count;
