@@ -882,6 +882,28 @@ static inline void rcu_read_unlock(void)
 	__rcu_read_unlock();
 }
 
+/*
+ * These helpers provide the usual RCU read-side protection without
+ * recording the section in rcu_lock_map or emitting the associated
+ * lock:lock_acquire and lock:lock_release events.
+ *
+ * Use them while RCU is watching and only when callers and their callees
+ * can run without observing this section through rcu_lock_map.
+ */
+static inline notrace void rcu_read_lock_notrace(void)
+	__acquires_shared(RCU)
+{
+	__rcu_read_lock();
+	__acquire_shared(RCU);
+}
+
+static inline notrace void rcu_read_unlock_notrace(void)
+	__releases_shared(RCU)
+{
+	__release_shared(RCU);
+	__rcu_read_unlock();
+}
+
 /**
  * rcu_read_lock_bh() - mark the beginning of an RCU-bh critical section
  *
@@ -1215,5 +1237,7 @@ extern int rcu_normal;
 
 DEFINE_LOCK_GUARD_0(rcu, rcu_read_lock(), rcu_read_unlock())
 DECLARE_LOCK_GUARD_0_ATTRS(rcu, __acquires_shared(RCU), __releases_shared(RCU))
+DEFINE_LOCK_GUARD_0(rcu_notrace, rcu_read_lock_notrace(), rcu_read_unlock_notrace())
+DECLARE_LOCK_GUARD_0_ATTRS(rcu_notrace, __acquires_shared(RCU), __releases_shared(RCU))
 
 #endif /* __LINUX_RCUPDATE_H */
