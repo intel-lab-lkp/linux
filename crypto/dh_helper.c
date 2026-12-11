@@ -91,6 +91,50 @@ int __crypto_dh_decode_key(const char *buf, unsigned int len, struct dh *params)
 	return 0;
 }
 
+/*
+ * Partial public key validation check from SP800-56A rev3 section
+ * 5.6.2.3.2: a DH public value is invalid unless 2 <= y <= p - 2.
+ * Does not depend on FIPS mode.
+ *
+ * @y must already be exactly @p_size bytes, big-endian; callers are
+ * responsible for zero-extending a shorter public value before
+ * calling this function. @y is used as scratch space and is left
+ * modified on return; callers must not rely on its value afterward.
+ */
+bool crypto_dh_pubkey_in_range(u8 *y, const u8 *p, unsigned int p_size)
+{
+	bool is_zero_or_one = true;
+	bool overflowed = true;
+	unsigned int i;
+
+	if (!p_size)
+		return false;
+
+	for (i = 0; i < p_size - 1; i++) {
+		if (y[i]) {
+			is_zero_or_one = false;
+			break;
+		}
+	}
+
+	if (is_zero_or_one && y[p_size - 1] <= 1)
+		return false;
+
+	/* y <= p - 2 iff y + 1 < p. */
+	for (i = p_size; i-- > 0;) {
+		if (++y[i]) {
+			overflowed = false;
+			break;
+		}
+	}
+
+	if (overflowed)
+		return false;
+
+	return memcmp(y, p, p_size) < 0;
+}
+EXPORT_SYMBOL_GPL(crypto_dh_pubkey_in_range);
+
 int crypto_dh_decode_key(const char *buf, unsigned int len, struct dh *params)
 {
 	int err;
