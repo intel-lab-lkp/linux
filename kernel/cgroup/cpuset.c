@@ -379,6 +379,34 @@ static void wait_attach_done_lock(void)
 	}
 }
 
+/**
+ * cpuset_lock_no_attach - Acquire cpuset_mutex with no task attach in progress
+ * @killable: let a fatal signal end the wait for the attach
+ *
+ * A task attach drops cpuset_mutex between cpuset_can_attach() and
+ * cpuset_attach(). Use this to keep a change out of that window.
+ * Release cpuset_mutex with cpuset_unlock().
+ *
+ * Return: 0 with cpuset_mutex held, or -EINTR without it if @killable is
+ * set and a fatal signal ended the wait.
+ */
+int cpuset_lock_no_attach(bool killable)
+{
+	if (!killable) {
+		wait_attach_done_lock();
+		return 0;
+	}
+	for (;;) {
+		mutex_lock(&cpuset_mutex);
+		if (!attach_ctx.in_progress)
+			return 0;
+		mutex_unlock(&cpuset_mutex);
+		if (wait_event_killable(cpuset_attach_wq,
+					attach_ctx.in_progress == 0))
+			return -EINTR;
+	}
+}
+
 static inline void check_insane_mems_config(nodemask_t *nodes)
 {
 	if (!cpusets_insane_config() &&
