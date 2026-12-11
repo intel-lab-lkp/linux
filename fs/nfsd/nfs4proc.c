@@ -1563,8 +1563,15 @@ static void nfsd4_file_mark_deleg_written(struct nfs4_file *fi)
 		struct nfs4_delegation *dp = list_first_entry(&fi->fi_delegations,
 							      struct nfs4_delegation, dl_perfile);
 
-		if (dp->dl_type == OPEN_DELEGATE_WRITE_ATTRS_DELEG)
-			dp->dl_written = true;
+		if (dp->dl_type == OPEN_DELEGATE_WRITE_ATTRS_DELEG) {
+			WRITE_ONCE(dp->dl_written, true);
+			/*
+			 * Order the mark before the write tests
+			 * FMODE_NOCMTIME. Pairs with the smp_mb() in
+			 * nfsd4_finalize_deleg_timestamps().
+			 */
+			smp_mb();
+		}
 	}
 	spin_unlock(&fi->fi_lock);
 }
