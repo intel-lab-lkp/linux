@@ -1122,7 +1122,10 @@ static int macb_mii_probe(struct net_device *netdev)
 		bp->phylink_config.default_an_inband = true;
 	}
 
-	bp->phylink_config.mac_capabilities = MAC_ASYM_PAUSE |
+	/* MAC cannot send PAUSE frames so the correct advertisement is
+	 * MAC_SYM_PAUSE | MAC_ASYM_PAUSE.
+	 */
+	bp->phylink_config.mac_capabilities = MAC_ASYM_PAUSE | MAC_SYM_PAUSE |
 		MAC_10 | MAC_100;
 
 	__set_bit(PHY_INTERFACE_MODE_MII,
