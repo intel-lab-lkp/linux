@@ -582,8 +582,12 @@ static int f2fs_unlink(struct inode *dir, struct dentry *dentry)
 
 	de = f2fs_find_entry(dir, &dentry->d_name, &folio);
 	if (!de) {
-		if (IS_ERR(folio))
-			err = PTR_ERR(folio);
+		/*
+		 * f2fs_symlink() uses this function to roll back a name it has
+		 * just created, so a missing entry means the removal did not
+		 * happen and must not be reported as success.
+		 */
+		err = IS_ERR(folio) ? PTR_ERR(folio) : -ENOENT;
 		goto out;
 	}
 
