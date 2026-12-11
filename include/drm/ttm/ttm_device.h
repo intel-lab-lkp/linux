@@ -208,6 +208,41 @@ struct ttm_device_funcs {
 	 * adding fences that may force a delayed delete
 	 */
 	void (*release_notify)(struct ttm_buffer_object *bo);
+
+	/**
+	 * @defrag: Switch a buffer object over to a defragmented tt.
+	 *
+	 * @bo: The buffer object. @bo->ttm already points at the new,
+	 * populated tt.
+	 * @old_tt: The tt @bo was backed by. Chunks shared between @old_tt and
+	 * @bo->ttm (the same struct page at the same index) already hold the
+	 * right content and need no copy.
+	 * @ctx: The operation context.
+	 *
+	 * Called by ttm_bo_defrag() with @bo's dma-resv lock held. The driver
+	 * must copy the content of every chunk of @old_tt that is not shared
+	 * into @bo->ttm, ordered after all existing accesses to @bo, add a
+	 * DMA_RESV_USAGE_KERNEL fence covering the copy to @bo's dma-resv, and
+	 * point all device mappings of @bo at @bo->ttm. @old_tt is kept
+	 * populated until @bo's kernel fences signal.
+	 *
+	 * On error the driver must leave no device mapping referencing, and
+	 * nothing in flight writing to, @bo->ttm; TTM then restores @old_tt.
+	 *
+	 * Chunks are shared between @old_tt and @bo->ttm until ttm_bo_defrag()
+	 * hands each chunk to exactly one of them by clearing its slots in the
+	 * other's &ttm_tt.pages. Drivers supporting defrag must therefore:
+	 *
+	 * - tolerate NULL entries in &ttm_tt.pages of a populated tt in their
+	 *   &ttm_device_funcs.ttm_tt_unpopulate hook, and
+	 * - not call ttm_pool_free() to unwind a failure in their
+	 *   &ttm_device_funcs.ttm_tt_populate hook after ttm_pool_alloc() has
+	 *   succeeded, as that would free chunks still owned by @old_tt.
+	 *
+	 * Optional. Without it ttm_bo_defrag() returns -EOPNOTSUPP.
+	 */
+	int (*defrag)(struct ttm_buffer_object *bo, struct ttm_tt *old_tt,
+		      struct ttm_operation_ctx *ctx);
 };
 
 /**
