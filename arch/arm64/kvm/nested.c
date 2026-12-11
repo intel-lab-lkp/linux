@@ -2264,16 +2264,51 @@ void kvm_nested_setup_mdcr_el2(struct kvm_vcpu *vcpu)
 {
 	u64 guest_mdcr = __vcpu_sys_reg(vcpu, MDCR_EL2);
 
-	if (is_nested_ctxt(vcpu))
+	if (is_nested_ctxt(vcpu)) {
 		vcpu->arch.mdcr_el2 |= (guest_mdcr & NV_MDCR_GUEST_INCLUDE);
-	/*
-	 * In yet another example where FEAT_NV2 is fscking broken, accesses
-	 * to MDSCR_EL1 are redirected to the VNCR despite having an effect
-	 * at EL2. Use a big hammer to apply sanity.
-	 *
-	 * Unless of course we have FEAT_FGT, in which case we can precisely
-	 * trap MDSCR_EL1.
-	 */
-	else if (!cpus_have_final_cap(ARM64_HAS_FGT))
-		vcpu->arch.mdcr_el2 |= MDCR_EL2_TDA;
+		/*
+		 * MDCR_EL2.HPMN does not nest in hardware. When L1
+		 * sub-partitions its counters (vHPMN < nr_pmu_counters),
+		 * physical MDCR_EL2.HPMN stays at nr_pmu_counters, so force
+		 * TPM and TPMCR to trap L2 accesses and emulate L1's virtual
+		 * HPMN boundary (handling 0..vHPMN-1 locally and forwarding
+		 * hypervisor counters vHPMN..nr_pmu_counters-1 to L1).
+		 */
+		if (kvm_pmu_is_partitioned(vcpu->kvm) &&
+		    kvm_pmu_hyp_counter_mask(vcpu))
+			vcpu->arch.mdcr_el2 |= MDCR_EL2_TPM | MDCR_EL2_TPMCR;
+	} else {
+		/*
+		 * In yet another example where FEAT_NV2 is fscking broken,
+		 * accesses to MDSCR_EL1 are redirected to the VNCR despite
+		 * having an effect at EL2. Use a big hammer to apply sanity.
+		 *
+		 * Unless of course we have FEAT_FGT, in which case we can
+		 * precisely trap MDSCR_EL1.
+		 */
+		if (!cpus_have_final_cap(ARM64_HAS_FGT))
+			vcpu->arch.mdcr_el2 |= MDCR_EL2_TDA;
+
+		/*
+		 * Under VHE (E2H && TGE), is_hyp_ctxt(vcpu) covers both L1
+		 * vEL2 and L1's userspace (EL0 with HCR_EL2.TGE=1), and L1 can
+		 * switch between them without exiting to L0 (via
+		 * kvm_hyp_handle_eret() or FEAT_NV3 on ERET, and natively on
+		 * SVC). When PMUSERENR_EL0 is 0, hardware traps EL0 PMU
+		 * accesses directly to L1 vEL2; once L1 enables EL0 access in
+		 * PMUSERENR_EL0, propagate L1's virtual TPM/TPMCR (and force
+		 * TPM/TPMCR if L1 sub-partitions counters) so L1's userspace
+		 * cannot bypass L1's traps (BEHAVE_FORWARD_IN_HOST_EL0) or
+		 * virtual HPMN boundary.
+		 */
+		if (kvm_pmu_is_partitioned(vcpu->kvm) &&
+		    (__vcpu_sys_reg(vcpu, PMUSERENR_EL0) &
+		     ARMV8_PMU_USERENR_MASK)) {
+			vcpu->arch.mdcr_el2 |= guest_mdcr &
+					       (MDCR_EL2_TPM | MDCR_EL2_TPMCR);
+			if (kvm_pmu_hyp_counter_mask(vcpu))
+				vcpu->arch.mdcr_el2 |= MDCR_EL2_TPM |
+						       MDCR_EL2_TPMCR;
+		}
+	}
 }

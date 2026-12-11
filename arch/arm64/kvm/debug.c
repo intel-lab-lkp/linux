@@ -11,6 +11,7 @@
 #include <linux/hw_breakpoint.h>
 
 #include <asm/arm_pmuv3.h>
+#include <asm/daifflags.h>
 #include <asm/debug-monitors.h>
 #include <asm/kvm_asm.h>
 #include <asm/kvm_arm.h>
@@ -37,7 +38,14 @@ static int cpu_has_spe(u64 dfr0)
  */
 static void kvm_arm_setup_mdcr_el2(struct kvm_vcpu *vcpu)
 {
-	preempt_disable();
+	bool mask_daif = has_vhe() && kvm_pmu_is_partitioned(vcpu->kvm);
+	bool bugged = false;
+	unsigned long daif = 0;
+
+	if (mask_daif)
+		daif = local_daif_save();
+	else
+		preempt_disable();
 
 	/*
 	 * This also clears MDCR_EL2_E2PB_MASK and MDCR_EL2_E2TB_MASK
@@ -51,6 +59,38 @@ static void kvm_arm_setup_mdcr_el2(struct kvm_vcpu *vcpu)
 				MDCR_EL2_TPMCR |
 				MDCR_EL2_TDRA |
 				MDCR_EL2_TDOSA);
+
+	if (kvm_pmu_is_partitioned(vcpu->kvm) &&
+	    cpumask_test_cpu(smp_processor_id(),
+			     vcpu->kvm->arch.supported_cpus)) {
+		u8 nr_host_cntr = *host_data_ptr(nr_event_counters);
+		u8 nr_guest_cntr = vcpu->kvm->arch.nr_pmu_counters;
+
+		if (nr_guest_cntr >= nr_host_cntr) {
+			bugged = true;
+		} else if (cpus_have_final_cap(ARM64_HAS_HPMN0) ||
+			   nr_guest_cntr > 0) {
+			vcpu->arch.mdcr_el2 |= MDCR_EL2_HPMD;
+			if (host_data_test_flag(HAS_PMUV3P5))
+				vcpu->arch.mdcr_el2 |= MDCR_EL2_HLP |
+						       MDCR_EL2_HCCD;
+			if (host_data_test_flag(HOST_PMU_ENABLED))
+				vcpu->arch.mdcr_el2 |= MDCR_EL2_HPME;
+
+			/*
+			 * Take out the coarse grain traps if we are using
+			 * fine grain traps and enforce counter access with
+			 * HPMN.
+			 */
+			vcpu->arch.mdcr_el2 &= ~MDCR_EL2_HPMN;
+			vcpu->arch.mdcr_el2 |= FIELD_PREP(MDCR_EL2_HPMN,
+							  nr_guest_cntr);
+
+			if (cpus_have_final_cap(ARM64_HAS_FGT))
+				vcpu->arch.mdcr_el2 &= ~(MDCR_EL2_TPM |
+							 MDCR_EL2_TPMCR);
+		}
+	}
 
 	/* Is the VM being debugged by userspace? */
 	if (vcpu->guest_debug)
@@ -70,7 +110,12 @@ static void kvm_arm_setup_mdcr_el2(struct kvm_vcpu *vcpu)
 	if (has_vhe())
 		write_sysreg(vcpu->arch.mdcr_el2, mdcr_el2);
 
-	preempt_enable();
+	if (mask_daif)
+		local_daif_restore(daif);
+	else
+		preempt_enable();
+
+	KVM_BUG_ON(bugged, vcpu->kvm);
 }
 
 void kvm_init_host_debug_data(void)
@@ -79,9 +124,12 @@ void kvm_init_host_debug_data(void)
 	unsigned int pmuver = cpuid_feature_extract_unsigned_field(dfr0,
 								   ID_AA64DFR0_EL1_PMUVer_SHIFT);
 
-	if (pmuv3_implemented(pmuver))
+	if (pmuv3_implemented(pmuver)) {
 		*host_data_ptr(nr_event_counters) = FIELD_GET(ARMV8_PMU_PMCR_N,
 							      read_sysreg(pmcr_el0));
+		if (is_pmuv3p5(pmuver))
+			host_data_set_flag(HAS_PMUV3P5);
+	}
 
 	*host_data_ptr(debug_brps) = SYS_FIELD_GET(ID_AA64DFR0_EL1, BRPs, dfr0);
 	*host_data_ptr(debug_wrps) = SYS_FIELD_GET(ID_AA64DFR0_EL1, WRPs, dfr0);

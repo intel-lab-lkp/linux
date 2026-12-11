@@ -11,6 +11,7 @@
 #include <linux/perf/arm_pmuv3.h>
 
 #include <asm/arm_pmuv3.h>
+#include <asm/daifflags.h>
 #include <asm/kvm_emulate.h>
 #include <asm/virt.h>
 
@@ -362,4 +363,94 @@ void kvm_pmu_direct_reg_write(struct kvm_vcpu *vcpu, unsigned int reg,
 u64 kvm_pmu_guest_counter_mask(void)
 {
 	return kvm_vcpu_pmu_guest_counter_mask(kvm_get_running_vcpu());
+}
+
+/**
+ * kvm_pmu_host_start() - Publish host PMU enablement and enable host counters
+ *
+ * On VHE hosts, record per-CPU host PMU enablement in kvm_host_data and enable
+ * host counters atomically under DAIF masking so GICv3 pseudo-NMIs cannot leave
+ * HOST_PMU_ENABLED out of sync with hardware. Toggle MDCR_EL2.HPME when a
+ * partitioned guest owns the PMU on this CPU, or PMCR_EL0.E otherwise.
+ *
+ * Return: True if handled by KVM, false if caller should update PMCR_EL0.E
+ */
+bool kvm_pmu_host_start(void)
+{
+	struct kvm_vcpu *vcpu;
+	unsigned long daif = 0;
+	bool nmi;
+
+	if (!has_vhe())
+		return false;
+
+	nmi = in_nmi();
+	if (!nmi)
+		daif = local_daif_save();
+
+	host_data_set_flag(HOST_PMU_ENABLED);
+
+	vcpu = kvm_get_running_vcpu();
+	if (vcpu && kvm_pmu_part_on_cpu(vcpu)) {
+		vcpu->arch.mdcr_el2 |= MDCR_EL2_HPME;
+		isb();
+		write_sysreg(vcpu->arch.mdcr_el2, mdcr_el2);
+		isb();
+	} else {
+		u64 pmcr = (read_pmcr() & ARMV8_PMU_PMCR_MASK) |
+			   ARMV8_PMU_PMCR_E;
+
+		isb();
+		write_pmcr(pmcr);
+		isb();
+	}
+
+	if (!nmi)
+		local_daif_restore(daif);
+	return true;
+}
+
+/**
+ * kvm_pmu_host_stop() - Clear host PMU enablement and disable host counters
+ *
+ * On VHE hosts, clear per-CPU host PMU enablement in kvm_host_data and disable
+ * host counters atomically under DAIF masking so GICv3 pseudo-NMIs cannot leave
+ * HOST_PMU_ENABLED out of sync with hardware. Clear MDCR_EL2.HPME when a
+ * partitioned guest owns the PMU on this CPU, or PMCR_EL0.E otherwise.
+ *
+ * Return: True if handled by KVM, false if caller should update PMCR_EL0.E
+ */
+bool kvm_pmu_host_stop(void)
+{
+	struct kvm_vcpu *vcpu;
+	unsigned long daif = 0;
+	bool nmi;
+
+	if (!has_vhe())
+		return false;
+
+	nmi = in_nmi();
+	if (!nmi)
+		daif = local_daif_save();
+
+	host_data_clear_flag(HOST_PMU_ENABLED);
+
+	vcpu = kvm_get_running_vcpu();
+	if (vcpu && kvm_pmu_part_on_cpu(vcpu)) {
+		vcpu->arch.mdcr_el2 &= ~MDCR_EL2_HPME;
+		isb();
+		write_sysreg(vcpu->arch.mdcr_el2, mdcr_el2);
+		isb();
+	} else {
+		u64 pmcr = (read_pmcr() & ARMV8_PMU_PMCR_MASK) &
+			   ~ARMV8_PMU_PMCR_E;
+
+		isb();
+		write_pmcr(pmcr);
+		isb();
+	}
+
+	if (!nmi)
+		local_daif_restore(daif);
+	return true;
 }
