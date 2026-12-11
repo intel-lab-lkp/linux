@@ -46,6 +46,7 @@
  * ULONG_MAX so last_index + 1 cannot overflow.
  */
 #include <linux/dma-buf.h>
+#include <linux/dma-shared-buf.h>
 #include <linux/dma-resv.h>
 #include <linux/file.h>
 #include <linux/highmem.h>
@@ -55,7 +56,6 @@
 #include <linux/overflow.h>
 #include <linux/slab.h>
 #include <linux/sched/mm.h>
-#include <linux/vfio_pci_core.h>
 
 #include "double_span.h"
 #include "io_pagetable.h"
@@ -250,6 +250,95 @@ static void iopt_area_unmap_domain_range(struct iopt_area *area,
 				   start_iova + 1);
 }
 
+/*
+ * Map the whole area into @domain using the physical ranges of the dmabuf.
+ * The caller must hold the pages mutex to prevent the ranges being revoked.
+ */
+static int iopt_area_fill_domain_dmabuf(struct iopt_area *area,
+					struct iopt_pages *pages,
+					struct iommu_domain *domain)
+{
+	const struct dma_buf_iommufd_mapping *phys =
+		dma_shared_buf_iommufd_mapping(pages->dmabuf.shared_buf);
+	unsigned long start_iova = iopt_area_iova(area);
+	unsigned long iova = start_iova;
+	size_t offset = pages->dmabuf.start +
+			iopt_area_start_byte(area, start_iova);
+	size_t size = iopt_area_length(area);
+	int iommu_prot = area->iommu_prot;
+	const struct phys_vec *vec;
+	size_t i;
+	int rc;
+
+	if (offset >= phys->size || size > phys->size - offset)
+		return -EINVAL;
+
+	if (phys->mmio) {
+		iommu_prot &= ~IOMMU_CACHE;
+		iommu_prot |= IOMMU_MMIO;
+	}
+
+	/* Seek to the range holding offset, then map up to size bytes */
+	for (i = 0, vec = phys->ranges; i < phys->nr_ranges && size;
+	     i++, vec++) {
+		size_t len;
+
+		if (offset >= vec->len) {
+			offset -= vec->len;
+			continue;
+		}
+
+		len = min(size, vec->len - offset);
+		rc = iommu_map(domain, iova, vec->paddr + offset, len,
+			       iommu_prot, GFP_KERNEL_ACCOUNT);
+		if (rc)
+			goto err_unmap;
+		iova += len;
+		size -= len;
+		offset = 0;
+	}
+	if (WARN_ON(size)) {
+		rc = -EINVAL;
+		goto err_unmap;
+	}
+	return 0;
+
+err_unmap:
+	if (iova != start_iova)
+		iommu_unmap_nofail(domain, start_iova, iova - start_iova);
+	return rc;
+}
+
+/* Map the whole area into every domain of its iopt, or into none of them */
+static int iopt_area_fill_domains_dmabuf(struct iopt_area *area,
+					 struct iopt_pages *pages)
+{
+	struct iommu_domain *domain;
+	unsigned long unmap_index;
+	unsigned long index;
+	int rc;
+
+	if (iopt_dmabuf_revoked(pages))
+		return 0;
+
+	xa_for_each(&area->iopt->domains, index, domain) {
+		rc = iopt_area_fill_domain_dmabuf(area, pages, domain);
+		if (rc)
+			goto err_unmap;
+	}
+	return 0;
+
+err_unmap:
+	xa_for_each(&area->iopt->domains, unmap_index, domain) {
+		if (unmap_index >= index)
+			break;
+		iopt_area_unmap_domain_range(area, domain,
+					     iopt_area_index(area),
+					     iopt_area_last_index(area));
+	}
+	return rc;
+}
+
 static struct iopt_area *iopt_pages_find_domain_area(struct iopt_pages *pages,
 						     unsigned long index)
 {
@@ -260,11 +349,6 @@ static struct iopt_area *iopt_pages_find_domain_area(struct iopt_pages *pages,
 		return NULL;
 	return container_of(node, struct iopt_area, pages_node);
 }
-
-enum batch_kind {
-	BATCH_CPU_MEMORY = 0,
-	BATCH_MMIO,
-};
 
 /*
  * A simple datastructure to hold a vector of PFNs, optimized for contiguous
@@ -279,7 +363,6 @@ struct pfn_batch {
 	unsigned int array_size;
 	unsigned int end;
 	unsigned int total_pfns;
-	enum batch_kind kind;
 };
 enum { MAX_NPFNS = type_max(typeof(((struct pfn_batch *)0)->npfns[0])) };
 
@@ -289,7 +372,6 @@ static void batch_clear(struct pfn_batch *batch)
 	batch->end = 0;
 	batch->pfns[0] = 0;
 	batch->npfns[0] = 0;
-	batch->kind = 0;
 }
 
 /*
@@ -359,16 +441,9 @@ static void batch_destroy(struct pfn_batch *batch, void *backup)
 }
 
 static bool batch_add_pfn_num(struct pfn_batch *batch, unsigned long pfn,
-			      u32 nr, enum batch_kind kind)
+			      u32 nr)
 {
 	unsigned int end = batch->end;
-
-	if (batch->kind != kind) {
-		/* One kind per batch */
-		if (batch->end != 0)
-			return false;
-		batch->kind = kind;
-	}
 
 	if (end && pfn == batch->pfns[end - 1] + batch->npfns[end - 1] &&
 	    nr <= MAX_NPFNS - batch->npfns[end - 1]) {
@@ -396,7 +471,7 @@ static void batch_remove_pfn_num(struct pfn_batch *batch, unsigned long nr)
 /* true if the pfn was added, false otherwise */
 static bool batch_add_pfn(struct pfn_batch *batch, unsigned long pfn)
 {
-	return batch_add_pfn_num(batch, pfn, 1, BATCH_CPU_MEMORY);
+	return batch_add_pfn_num(batch, pfn, 1);
 }
 
 /*
@@ -516,11 +591,6 @@ static int batch_to_domain(struct pfn_batch *batch, struct iommu_domain *domain,
 	unsigned int cur = 0;
 	unsigned long iova;
 	int rc;
-
-	if (batch->kind == BATCH_MMIO) {
-		iommu_prot &= ~IOMMU_CACHE;
-		iommu_prot |= IOMMU_MMIO;
-	}
 
 	/* The first index might be a partial page */
 	if (start_index == iopt_area_index(area))
@@ -675,7 +745,7 @@ static int batch_from_folios(struct pfn_batch *batch, struct folio ***folios_p,
 		nr = min(nr, npages);
 		npages -= nr;
 
-		if (!batch_add_pfn_num(batch, pfn, nr, BATCH_CPU_MEMORY))
+		if (!batch_add_pfn_num(batch, pfn, nr))
 			break;
 		if (nr > 1) {
 			rc = folio_add_pins(folio, nr - 1);
@@ -1084,41 +1154,6 @@ static int pfn_reader_user_update_pinned(struct pfn_reader_user *user,
 	return iopt_pages_update_pinned(pages, npages, inc, user);
 }
 
-struct pfn_reader_dmabuf {
-	struct phys_vec phys;
-	unsigned long start_offset;
-};
-
-static int pfn_reader_dmabuf_init(struct pfn_reader_dmabuf *dmabuf,
-				  struct iopt_pages *pages)
-{
-	/* Callers must not get here if the dmabuf was already revoked */
-	if (WARN_ON(iopt_dmabuf_revoked(pages)))
-		return -EINVAL;
-
-	dmabuf->phys = pages->dmabuf.phys;
-	dmabuf->start_offset = pages->dmabuf.start;
-	return 0;
-}
-
-static int pfn_reader_fill_dmabuf(struct pfn_reader_dmabuf *dmabuf,
-				  struct pfn_batch *batch,
-				  unsigned long start_index,
-				  unsigned long last_index)
-{
-	unsigned long start = dmabuf->start_offset + start_index * PAGE_SIZE;
-
-	/*
-	 * start/last_index and start are all PAGE_SIZE aligned, the batch is
-	 * always filled using page size aligned PFNs just like the other types.
-	 * If the dmabuf has been sliced on a sub page offset then the common
-	 * batch to domain code will adjust it before mapping to the domain.
-	 */
-	batch_add_pfn_num(batch, PHYS_PFN(dmabuf->phys.paddr + start),
-			  last_index - start_index + 1, BATCH_MMIO);
-	return 0;
-}
-
 /*
  * PFNs are stored in three places, in order of preference:
  * - The iopt_pages xarray. This is only populated if there is a
@@ -1137,10 +1172,7 @@ struct pfn_reader {
 	unsigned long batch_end_index;
 	unsigned long last_index;
 
-	union {
-		struct pfn_reader_user user;
-		struct pfn_reader_dmabuf dmabuf;
-	};
+	struct pfn_reader_user user;
 };
 
 static int pfn_reader_update_pinned(struct pfn_reader *pfns)
@@ -1184,15 +1216,6 @@ static int pfn_reader_fill_span(struct pfn_reader *pfns)
 	if (IS_ENABLED(CONFIG_IOMMUFD_TEST) &&
 	    WARN_ON(span->last_used < start_index))
 		return -EINVAL;
-
-	/*
-	 * Always read a dmabuf from its phys, even where a domain already
-	 * maps it: a domain can only report CPU memory PFNs, losing
-	 * BATCH_MMIO. last_hole aliases last_used, so this covers any span.
-	 */
-	if (iopt_is_dmabuf(pfns->pages))
-		return pfn_reader_fill_dmabuf(&pfns->dmabuf, &pfns->batch,
-					      start_index, span->last_hole);
 
 	if (span->is_used == 1) {
 		batch_from_xarray(&pfns->batch, &pfns->pages->pinned_pfns,
@@ -1283,14 +1306,15 @@ static int pfn_reader_init(struct pfn_reader *pfns, struct iopt_pages *pages,
 
 	lockdep_assert_held(&pages->mutex);
 
+	/* dmabufs are mapped from their physical ranges, not read as PFNs */
+	if (WARN_ON(iopt_is_dmabuf(pages)))
+		return -EINVAL;
+
 	pfns->pages = pages;
 	pfns->batch_start_index = start_index;
 	pfns->batch_end_index = start_index;
 	pfns->last_index = last_index;
-	if (iopt_is_dmabuf(pages))
-		pfn_reader_dmabuf_init(&pfns->dmabuf, pages);
-	else
-		pfn_reader_user_init(&pfns->user, pages);
+	pfn_reader_user_init(&pfns->user, pages);
 	rc = batch_init(&pfns->batch, last_index - start_index + 1);
 	if (rc)
 		return rc;
@@ -1311,12 +1335,8 @@ static int pfn_reader_init(struct pfn_reader *pfns, struct iopt_pages *pages,
 static void pfn_reader_release_pins(struct pfn_reader *pfns)
 {
 	struct iopt_pages *pages = pfns->pages;
-	struct pfn_reader_user *user;
+	struct pfn_reader_user *user = &pfns->user;
 
-	if (iopt_is_dmabuf(pages))
-		return;
-
-	user = &pfns->user;
 	if (user->upages_end > pfns->batch_end_index) {
 		/* Any pages not transferred to the batch are just unpinned */
 
@@ -1346,8 +1366,7 @@ static void pfn_reader_destroy(struct pfn_reader *pfns)
 	struct iopt_pages *pages = pfns->pages;
 
 	pfn_reader_release_pins(pfns);
-	if (!iopt_is_dmabuf(pfns->pages))
-		pfn_reader_user_destroy(&pfns->user, pfns->pages);
+	pfn_reader_user_destroy(&pfns->user, pfns->pages);
 	batch_destroy(&pfns->batch, NULL);
 	WARN_ON(pages->last_npinned != pages->npinned);
 }
@@ -1459,7 +1478,10 @@ static void iopt_revoke_notify(struct dma_buf_attachment *attach)
 					     iopt_area_index(area),
 					     iopt_area_last_index(area));
 	}
-	pages->dmabuf.phys.len = 0;
+
+	/* Every domain has been unmapped so the mapping can be released */
+	dma_buf_unmap_shared_buf(attach, pages->dmabuf.shared_buf);
+	pages->dmabuf.shared_buf = NULL;
 }
 
 static const struct dma_buf_attach_ops iopt_dmabuf_attach_revoke_ops = {
@@ -1467,36 +1489,12 @@ static const struct dma_buf_attach_ops iopt_dmabuf_attach_revoke_ops = {
 	.invalidate_mappings = iopt_revoke_notify,
 };
 
-/*
- * iommufd and vfio have a circular dependency. Future work for a phys
- * based private interconnect will remove this.
- */
-static int
-sym_vfio_pci_dma_buf_iommufd_map(struct dma_buf_attachment *attachment,
-				 struct phys_vec *phys)
-{
-	typeof(&vfio_pci_dma_buf_iommufd_map) fn;
-	int rc;
-
-	rc = iommufd_test_dma_buf_iommufd_map(attachment, phys);
-	if (rc != -EOPNOTSUPP)
-		return rc;
-
-	if (!IS_ENABLED(CONFIG_VFIO_PCI_DMABUF))
-		return -EOPNOTSUPP;
-
-	fn = symbol_get(vfio_pci_dma_buf_iommufd_map);
-	if (!fn)
-		return -EOPNOTSUPP;
-	rc = fn(attachment, phys);
-	symbol_put(vfio_pci_dma_buf_iommufd_map);
-	return rc;
-}
-
 static int iopt_map_dmabuf(struct iommufd_ctx *ictx, struct iopt_pages *pages,
 			   struct dma_buf *dmabuf)
 {
 	struct dma_buf_attachment *attach;
+	struct dma_shared_buf *shared_buf;
+	long wait;
 	int rc;
 
 	attach = dma_buf_dynamic_attach(dmabuf, iommufd_global_device(),
@@ -1518,9 +1516,30 @@ static int iopt_map_dmabuf(struct iommufd_ctx *ictx, struct iopt_pages *pages,
 	if (rc)
 		goto err_detach;
 
-	rc = sym_vfio_pci_dma_buf_iommufd_map(attach, &pages->dmabuf.phys);
-	if (rc)
+	/*
+	 * The exporter may still be moving the buffer after pinning it. Wait
+	 * for the move to finish before mapping, as it isn't possible to wait
+	 * once the buffer is mapped into a domain.
+	 */
+	wait = dma_resv_wait_timeout(dmabuf->resv, DMA_RESV_USAGE_KERNEL, true,
+				     MAX_SCHEDULE_TIMEOUT);
+	if (wait < 0) {
+		rc = wait;
 		goto err_unpin;
+	}
+
+	/*
+	 * Get the physical ranges used to fill every domain. The mapping must
+	 * be stored before the reservation is unlocked so that
+	 * iopt_revoke_notify() can unmap it.
+	 */
+	shared_buf = dma_buf_map_shared_buf(attach, DMA_SHARED_BUF_IOMMUFD,
+					    DMA_NONE);
+	if (IS_ERR(shared_buf)) {
+		rc = PTR_ERR(shared_buf);
+		goto err_unpin;
+	}
+	pages->dmabuf.shared_buf = shared_buf;
 
 	dma_resv_unlock(dmabuf->resv);
 
@@ -1672,6 +1691,11 @@ void iopt_release_pages(struct kref *kref)
 		struct dma_buf *dmabuf = pages->dmabuf.attach->dmabuf;
 
 		dma_resv_lock(dmabuf->resv, NULL);
+		if (pages->dmabuf.shared_buf) {
+			dma_buf_unmap_shared_buf(pages->dmabuf.attach,
+						 pages->dmabuf.shared_buf);
+			pages->dmabuf.shared_buf = NULL;
+		}
 		dma_buf_unpin(pages->dmabuf.attach);
 		dma_resv_unlock(dmabuf->resv);
 		dma_buf_detach(dmabuf, pages->dmabuf.attach);
@@ -1870,6 +1894,9 @@ int iopt_area_fill_domain(struct iopt_area *area, struct iommu_domain *domain)
 	if (iopt_dmabuf_revoked(area->pages))
 		return 0;
 
+	if (iopt_is_dmabuf(area->pages))
+		return iopt_area_fill_domain_dmabuf(area, area->pages, domain);
+
 	rc = pfn_reader_first(&pfns, area->pages, iopt_area_index(area),
 			      iopt_area_last_index(area));
 	if (rc)
@@ -1933,9 +1960,10 @@ int iopt_area_fill_domains(struct iopt_area *area, struct iopt_pages *pages)
 		rc = iopt_dmabuf_track_all_domains(area, pages);
 		if (rc)
 			goto out_unlock;
-	}
-
-	if (!iopt_dmabuf_revoked(pages)) {
+		rc = iopt_area_fill_domains_dmabuf(area, pages);
+		if (rc)
+			goto out_untrack;
+	} else {
 		rc = pfn_reader_first(&pfns, pages, iopt_area_index(area),
 				      iopt_area_last_index(area));
 		if (rc)

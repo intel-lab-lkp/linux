@@ -1959,27 +1959,19 @@ struct iommufd_test_dma_buf {
 	bool revoked;
 };
 
+/* Fail attach for a revoked buffer in the same way as vfio */
 static int iommufd_test_dma_buf_attach(struct dma_buf *dmabuf,
 				       struct dma_buf_attachment *attachment)
 {
+	struct iommufd_test_dma_buf *priv = dmabuf->priv;
+
+	if (priv->revoked)
+		return -ENODEV;
 	return 0;
 }
 
 static void iommufd_test_dma_buf_detach(struct dma_buf *dmabuf,
 					struct dma_buf_attachment *attachment)
-{
-}
-
-static struct sg_table *
-iommufd_test_dma_buf_map(struct dma_buf_attachment *attachment,
-			 enum dma_data_direction dir)
-{
-	return ERR_PTR(-EOPNOTSUPP);
-}
-
-static void iommufd_test_dma_buf_unmap(struct dma_buf_attachment *attachment,
-				       struct sg_table *sgt,
-				       enum dma_data_direction dir)
 {
 }
 
@@ -1991,31 +1983,42 @@ static void iommufd_test_dma_buf_release(struct dma_buf *dmabuf)
 	kfree(priv);
 }
 
-static const struct dma_buf_ops iommufd_test_dmabuf_ops = {
-	.attach = iommufd_test_dma_buf_attach,
-	.detach = iommufd_test_dma_buf_detach,
-	.map_dma_buf = iommufd_test_dma_buf_map,
-	.release = iommufd_test_dma_buf_release,
-	.unmap_dma_buf = iommufd_test_dma_buf_unmap,
-};
-
-int iommufd_test_dma_buf_iommufd_map(struct dma_buf_attachment *attachment,
-				     struct phys_vec *phys)
+/* Only supports DMA_SHARED_BUF_IOMMUFD as iommufd is the only importer */
+static struct dma_shared_buf *
+iommufd_test_dma_buf_map(struct dma_buf_attachment *attachment,
+			 unsigned int types, enum dma_data_direction dir)
 {
 	struct iommufd_test_dma_buf *priv = attachment->dmabuf->priv;
+	struct phys_vec vec;
 
 	dma_resv_assert_held(attachment->dmabuf->resv);
 
-	if (attachment->dmabuf->ops != &iommufd_test_dmabuf_ops)
-		return -EOPNOTSUPP;
-
 	if (priv->revoked)
-		return -ENODEV;
+		return ERR_PTR(-ENODEV);
 
-	phys->paddr = virt_to_phys(priv->memory);
-	phys->len = priv->length;
-	return 0;
+	if (!(types & DMA_SHARED_BUF_IOMMUFD))
+		return ERR_PTR(-EOPNOTSUPP);
+
+	vec.paddr = virt_to_phys(priv->memory);
+	vec.len = priv->length;
+
+	/* The buffer is system memory so there is no provider */
+	return dma_shared_buf_map_iommufd(NULL, &vec, 1);
 }
+
+static void iommufd_test_dma_buf_unmap(struct dma_buf_attachment *attach,
+				       struct dma_shared_buf *shared_buf)
+{
+	dma_shared_buf_unmap(shared_buf, false);
+}
+
+static const struct dma_buf_ops iommufd_test_dmabuf_ops = {
+	.attach = iommufd_test_dma_buf_attach,
+	.detach = iommufd_test_dma_buf_detach,
+	.release = iommufd_test_dma_buf_release,
+	.map = iommufd_test_dma_buf_map,
+	.unmap = iommufd_test_dma_buf_unmap,
+};
 
 static int iommufd_test_dmabuf_get(struct iommufd_ucmd *ucmd,
 				   unsigned int open_flags,

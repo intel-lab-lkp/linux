@@ -202,7 +202,12 @@ struct iopt_pages_dmabuf_track {
 
 struct iopt_pages_dmabuf {
 	struct dma_buf_attachment *attach;
-	struct phys_vec phys;
+	/*
+	 * The mapping holding the physical ranges used to fill domains.
+	 * Unmapped and set to NULL when the exporter calls
+	 * invalidate_mappings().
+	 */
+	struct dma_shared_buf *shared_buf;
 	/* Always PAGE_SIZE aligned */
 	unsigned long start;
 	struct list_head tracker;
@@ -259,7 +264,7 @@ static inline bool iopt_dmabuf_revoked(struct iopt_pages *pages)
 {
 	lockdep_assert_held(&pages->mutex);
 	if (iopt_is_dmabuf(pages))
-		return pages->dmabuf.phys.len == 0;
+		return !pages->dmabuf.shared_buf;
 	return false;
 }
 
