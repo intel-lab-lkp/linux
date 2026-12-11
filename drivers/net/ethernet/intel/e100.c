@@ -2234,7 +2234,8 @@ static int e100_poll(struct napi_struct *napi, int budget)
 	struct nic *nic = container_of(napi, struct nic, napi);
 	unsigned int work_done = 0;
 
-	e100_rx_clean(nic, &work_done, budget);
+	if (budget)
+		e100_rx_clean(nic, &work_done, budget);
 	e100_tx_clean(nic);
 
 	/* If budget fully consumed, continue polling */
@@ -2247,18 +2248,6 @@ static int e100_poll(struct napi_struct *napi, int budget)
 
 	return work_done;
 }
-
-#ifdef CONFIG_NET_POLL_CONTROLLER
-static void e100_netpoll(struct net_device *netdev)
-{
-	struct nic *nic = netdev_priv(netdev);
-
-	e100_disable_irq(nic);
-	e100_intr(nic->pdev->irq, netdev);
-	e100_tx_clean(nic);
-	e100_enable_irq(nic);
-}
-#endif
 
 static int e100_set_mac_address(struct net_device *netdev, void *p)
 {
@@ -2832,9 +2821,6 @@ static const struct net_device_ops e100_netdev_ops = {
 	.ndo_set_mac_address	= e100_set_mac_address,
 	.ndo_eth_ioctl		= e100_do_ioctl,
 	.ndo_tx_timeout		= e100_tx_timeout,
-#ifdef CONFIG_NET_POLL_CONTROLLER
-	.ndo_poll_controller	= e100_netpoll,
-#endif
 	.ndo_set_features	= e100_set_features,
 };
 
