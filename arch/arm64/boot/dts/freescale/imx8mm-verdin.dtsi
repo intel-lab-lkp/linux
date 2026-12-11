@@ -776,7 +776,7 @@
 
 /*
  * Verdin UART_4
- * Resource allocated to M4 by default, must not be accessed from Cortex-A35 or you get an OOPS
+ * Resource allocated to M4 by default, must not be accessed from Cortex-A53 or you get an OOPS
  */
 uart_mcu: &uart4 {
 	pinctrl-names = "default";
