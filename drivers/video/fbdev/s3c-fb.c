@@ -1180,8 +1180,6 @@ static int s3c_fb_probe_win(struct s3c_fb *sfb, unsigned int win_no,
 
 	dev_dbg(sfb->dev, "probing window %d, variant %p\n", win_no, variant);
 
-	init_waitqueue_head(&sfb->vsync_info.wait);
-
 	palette_size = variant->palette_sz * 4;
 
 	fbinfo = framebuffer_alloc(sizeof(struct s3c_fb_win) +
@@ -1428,6 +1426,8 @@ static int s3c_fb_probe(struct platform_device *pdev)
 		ret = -ENOENT;
 		goto err_lcd_clk;
 	}
+
+	init_waitqueue_head(&sfb->vsync_info.wait);
 
 	ret = devm_request_irq(dev, sfb->irq_no, s3c_fb_irq,
 			  0, "s3c_fb", sfb);
