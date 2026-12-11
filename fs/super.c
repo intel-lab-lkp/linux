@@ -48,6 +48,8 @@ static int thaw_super_locked(struct super_block *sb, enum freeze_holder who,
 static LIST_HEAD(super_blocks);
 static DEFINE_SPINLOCK(sb_lock);
 
+#define SB_SHRINK_BATCH 1024
+
 static char *sb_writers_name[SB_FREEZE_LEVELS] = {
 	"sb_writers",
 	"sb_pagefaults",
@@ -178,17 +180,14 @@ static void super_wake(struct super_block *sb, unsigned int flag)
  * shrinker path and that leads to deadlock on the shrinker_mutex. Hence we
  * take a passive reference to the superblock to avoid this from occurring.
  */
-static unsigned long super_cache_scan(struct shrinker *shrink,
-				      struct shrink_control *sc)
+static unsigned long super_cache_scan_sb(struct super_block *sb,
+					 struct shrink_control *sc)
 {
-	struct super_block *sb;
 	long	fs_objects = 0;
 	long	total_objects;
 	long	freed = 0;
 	long	dentries;
 	long	inodes;
-
-	sb = shrink->private_data;
 
 	/*
 	 * Deadlock avoidance.  We may hold various FS locks, and we don't want
@@ -234,6 +233,63 @@ static unsigned long super_cache_scan(struct shrinker *shrink,
 	super_unlock_shared(sb);
 	return freed;
 }
+
+static unsigned long super_cache_scan(struct shrinker *shrink,
+				      struct shrink_control *sc)
+{
+	return super_cache_scan_sb(shrink->private_data, sc);
+}
+
+/**
+ * super_reclaim_cached_objects - scan unused objects on one superblock
+ * @sb: superblock whose lifetime the caller protects
+ * @remaining: returns the current scan target, or zero to stop
+ * @data: private argument for @remaining
+ *
+ * Consult the caller between nodes and memory cgroups. Each domain gets
+ * at most the ordinary superblock scan batch per request. Each scan tries
+ * the shared superblock lock and gives way to unmount. The caller must
+ * be in sleepable filesystem context.
+ *
+ * Return: true if VFS reported scan progress. Progress can include
+ * entries taken off a cache LRU without freeing a guest inode.
+ */
+bool super_reclaim_cached_objects(struct super_block *sb,
+				  unsigned long (*remaining)(void *), void *data)
+{
+	struct mem_cgroup *memcg = NULL;
+	bool progress = false;
+	int nid;
+
+	if (memcg_kmem_online())
+		memcg = mem_cgroup_iter(NULL, NULL, NULL);
+	do {
+		for_each_node_state(nid, N_NORMAL_MEMORY) {
+			struct shrink_control sc = {
+				.gfp_mask = GFP_KERNEL,
+				.nid = nid,
+				.memcg = memcg,
+				.nr_to_scan = min_t(unsigned long,
+						    remaining(data), SB_SHRINK_BATCH),
+			};
+			unsigned long ret;
+
+			if (!sc.nr_to_scan)
+				goto out;
+			ret = super_cache_scan_sb(sb, &sc);
+			if (ret == SHRINK_STOP)
+				goto out;
+			if (ret)
+				progress = true;
+			cond_resched();
+		}
+	} while (memcg && (memcg = mem_cgroup_iter(NULL, memcg, NULL)));
+	return progress;
+out:
+	mem_cgroup_iter_break(NULL, memcg);
+	return progress;
+}
+EXPORT_SYMBOL_FOR_MODULES(super_reclaim_cached_objects, "fuse");
 
 static unsigned long super_cache_count(struct shrinker *shrink,
 				       struct shrink_control *sc)
@@ -387,7 +443,7 @@ static struct super_block *alloc_super(struct file_system_type *type, int flags,
 
 	s->s_shrink->scan_objects = super_cache_scan;
 	s->s_shrink->count_objects = super_cache_count;
-	s->s_shrink->batch = 1024;
+	s->s_shrink->batch = SB_SHRINK_BATCH;
 	s->s_shrink->private_data = s;
 
 	if (list_lru_init_memcg(&s->s_dentry_lru, s->s_shrink))

@@ -81,6 +81,25 @@ out_free:
 	return NULL;
 }
 
+/*
+ * Count an inode in, and queue the budget's eviction when this one crosses it.
+ * After a pass that could not get under the budget, wait for an eighth of the
+ * budget more: a mount with more inodes in use than its budget does not run
+ * the shrinker for every lookup.
+ */
+static void fuse_budget_count(struct fuse_conn *fc)
+{
+	unsigned long n = atomic_long_inc_return(&fc->num_inodes);
+	u32 budget = READ_ONCE(fc->inode_budget);
+	unsigned long floor;
+
+	if (!budget || n <= budget)
+		return;
+	floor = atomic_long_read(&fc->budget_floor);
+	if (n > floor && n - floor > budget / 8)
+		queue_work(system_dfl_wq, &fc->budget_work);
+}
+
 static struct inode *fuse_alloc_inode(struct super_block *sb)
 {
 	struct fuse_inode *fi;
@@ -106,6 +125,7 @@ static struct inode *fuse_alloc_inode(struct super_block *sb)
 	if (IS_ENABLED(CONFIG_FUSE_PASSTHROUGH))
 		fuse_inode_backing_set(fi, NULL);
 
+	fuse_budget_count(get_fuse_conn_super(sb));
 	return &fi->inode;
 
 out_free_forget:
@@ -113,6 +133,26 @@ out_free_forget:
 out_free:
 	kmem_cache_free(fuse_inode_cachep, fi);
 	return NULL;
+}
+
+static void fuse_lower_budget_floor(struct fuse_conn *fc, long n)
+{
+	long floor = atomic_long_read(&fc->budget_floor);
+
+	if (!floor)
+		return;
+	if ((unsigned long)n <= READ_ONCE(fc->inode_budget))
+		n = 0;
+	while (n < floor && !atomic_long_try_cmpxchg(&fc->budget_floor, &floor, n))
+		cpu_relax();
+}
+
+static void fuse_destroy_inode(struct inode *inode)
+{
+	struct fuse_conn *fc = get_fuse_conn(inode);
+	long n = atomic_long_dec_return(&fc->num_inodes);
+
+	fuse_lower_budget_floor(fc, n);
 }
 
 static void fuse_free_inode(struct inode *inode)
@@ -965,6 +1005,7 @@ static int fuse_show_options(struct seq_file *m, struct dentry *root)
 {
 	struct super_block *sb = root->d_sb;
 	struct fuse_conn *fc = get_fuse_conn_super(sb);
+	u32 budget = READ_ONCE(fc->inode_budget);
 
 	if (fc->legacy_opts_show) {
 		seq_printf(m, ",user_id=%u",
@@ -988,9 +1029,89 @@ static int fuse_show_options(struct seq_file *m, struct dentry *root)
 	else if (fc->vdax_mode == FUSE_VDAX_INODE_USER)
 		seq_puts(m, ",dax=inode");
 #endif
+	if (budget)
+		seq_printf(m, ",inode_budget=%u", budget);
 
 	return 0;
 }
+
+struct fuse_budget_scan {
+	struct fuse_conn *fc;
+	u32 budget;
+};
+
+static unsigned long fuse_budget_remaining(void *data)
+{
+	struct fuse_budget_scan *scan = data;
+	unsigned long n = atomic_long_read(&scan->fc->num_inodes);
+	unsigned long target = scan->budget - scan->budget / 8;
+
+	if (READ_ONCE(scan->fc->inode_budget) != scan->budget || n <= target)
+		return 0;
+	return n - target;
+}
+
+/* Recheck the live inode count even when VFS reported progress on dentries. */
+static void fuse_budget_work(struct work_struct *work)
+{
+	struct fuse_conn *fc = container_of(work, struct fuse_conn, budget_work);
+	u32 budget = READ_ONCE(fc->inode_budget);
+	struct fuse_budget_scan scan = { .fc = fc, .budget = budget };
+	unsigned long before = atomic_long_read(&fc->num_inodes), n;
+	struct fuse_mount *fm;
+	int round;
+
+	if (!budget || before <= budget)
+		return;
+	for (round = 0; round < 8; round++) {
+		bool progress = false;
+
+		if (!down_read_trylock(&fc->killsb))
+			return;
+		list_for_each_entry(fm, &fc->mounts, fc_entry) {
+			if (!fuse_budget_remaining(&scan))
+				break;
+			if (fm->sb && super_reclaim_cached_objects(fm->sb,
+								   fuse_budget_remaining, &scan))
+				progress = true;
+		}
+		up_read(&fc->killsb);
+		if (!progress || !fuse_budget_remaining(&scan))
+			break;
+	}
+	spin_lock(&fc->lock);
+	if (fc->inode_budget == budget) {
+		n = atomic_long_read(&fc->num_inodes);
+		if (n > budget && round == 8 && n < before) {
+			/* More to do. Give unmount a turn between work items. */
+			atomic_long_set(&fc->budget_floor, 0);
+			queue_work(system_dfl_wq, &fc->budget_work);
+		} else if (n > budget) {
+			/*
+			 * Publish the floor before resampling the count. A
+			 * concurrent destroy either sees this floor or is
+			 * accounted for by the read after the exchange.
+			 */
+			atomic_long_xchg(&fc->budget_floor, n);
+			fuse_lower_budget_floor(fc, atomic_long_read(&fc->num_inodes));
+		} else {
+			atomic_long_set(&fc->budget_floor, 0);
+		}
+	}
+	spin_unlock(&fc->lock);
+}
+
+void fuse_set_inode_budget(struct fuse_conn *fc, u32 budget)
+{
+	spin_lock(&fc->lock);
+	WRITE_ONCE(fc->inode_budget, budget);
+	atomic_long_set(&fc->budget_floor, 0);
+	spin_unlock(&fc->lock);
+	/* A concurrent allocation can already have sampled the old policy. */
+	if (budget)
+		queue_work(system_dfl_wq, &fc->budget_work);
+}
+EXPORT_SYMBOL_FOR_MODULES(fuse_set_inode_budget, "virtiofs");
 
 void fuse_conn_init(struct fuse_conn *fc, struct fuse_mount *fm,
 		    struct user_namespace *user_ns, struct fuse_chan *fch)
@@ -1001,6 +1122,7 @@ void fuse_conn_init(struct fuse_conn *fc, struct fuse_mount *fm,
 	refcount_set(&fc->count, 1);
 	atomic_set(&fc->epoch, 1);
 	INIT_WORK(&fc->epoch_work, fuse_epoch_work);
+	INIT_WORK(&fc->budget_work, fuse_budget_work);
 	INIT_LIST_HEAD(&fc->entry);
 	fc->congestion_threshold = FUSE_DEFAULT_CONGESTION_THRESHOLD;
 	atomic64_set(&fc->khctr, 0);
@@ -1046,6 +1168,7 @@ void fuse_conn_put(struct fuse_conn *fc)
 	if (IS_ENABLED(CONFIG_FUSE_VDAX))
 		fuse_vdax_conn_free(fc);
 	cancel_work_sync(&fc->epoch_work);
+	cancel_work_sync(&fc->budget_work);
 	fuse_chan_release(fc->chan);
 	put_pid_ns(fc->pid_ns);
 	bucket = rcu_dereference_protected(fc->curr_bucket, 1);
@@ -1235,6 +1358,7 @@ static const struct export_operations fuse_export_operations = {
 
 static const struct super_operations fuse_super_operations = {
 	.alloc_inode    = fuse_alloc_inode,
+	.destroy_inode	= fuse_destroy_inode,
 	.free_inode     = fuse_free_inode,
 	.evict_inode	= fuse_evict_inode,
 	.write_inode	= fuse_write_inode,
@@ -2037,6 +2161,8 @@ EXPORT_SYMBOL_GPL(fuse_mount_remove);
 void fuse_conn_destroy(struct fuse_mount *fm)
 {
 	struct fuse_conn *fc = fm->fc;
+
+	cancel_work_sync(&fc->budget_work);
 
 	if (fc->destroy)
 		fuse_send_destroy(fm);

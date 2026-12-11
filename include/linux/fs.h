@@ -2344,6 +2344,8 @@ static inline bool is_mgtime(const struct inode *inode)
 
 extern struct dentry *mount_subtree(struct vfsmount *mnt, const char *path);
 void retire_super(struct super_block *sb);
+bool super_reclaim_cached_objects(struct super_block *sb,
+				  unsigned long (*remaining)(void *), void *data);
 void generic_shutdown_super(struct super_block *sb);
 void kill_block_super(struct super_block *sb);
 void kill_anon_super(struct super_block *sb);

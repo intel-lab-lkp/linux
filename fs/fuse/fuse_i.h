@@ -798,6 +798,27 @@ struct fuse_conn {
 	 */
 	struct rw_semaphore killsb;
 
+	/** @num_inodes: Live guest inode objects on this connection */
+	atomic_long_t num_inodes;
+
+	/**
+	 * @inode_budget: Inodes this connection keeps before the least recently
+	 * used unused ones are evicted (0: no budget). For servers whose node
+	 * IDs cost a resource the guest cannot see, such as a host that holds
+	 * an open file for every node ID it has handed out.
+	 */
+	u32 inode_budget;
+
+	/**
+	 * @budget_floor: The count a pass left when it could not get under the
+	 * budget, or 0. The work is not queued again
+	 * until an eighth of the budget more have been allocated.
+	 */
+	atomic_long_t budget_floor;
+
+	/** @budget_work: Evicts down under the budget; queued by allocation */
+	struct work_struct budget_work;
+
 #ifdef CONFIG_FUSE_VDAX
 	/** @vdax_mode: Virtiofs DAX mode */
 	enum fuse_vdax_mode vdax_mode;
@@ -1123,6 +1144,7 @@ void fuse_conn_init(struct fuse_conn *fc, struct fuse_mount *fm,
 		    struct user_namespace *user_ns, struct fuse_chan *fch);
 
 int fuse_send_init(struct fuse_mount *fm);
+void fuse_set_inode_budget(struct fuse_conn *fc, u32 budget);
 
 /**
  * fuse_fill_super_common - Fill in superblock and initialize fuse connection
