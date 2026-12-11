@@ -13,6 +13,8 @@
 #                                sent to the broadcast address (RFC 3927
 #                                section 2.5), the reply for the global
 #                                address is still unicast
+#   arp_link_answer_broadcast=2: the reply for the scope link address is
+#                                sent both unicast and broadcast
 #
 # The peer must also take a broadcast reply to its own request as a
 # confirmation of reachability: its neighbour entry for the DUT must be
@@ -26,6 +28,7 @@ ALL_TESTS="
 	test_enabled_global_unicast
 	test_enabled_via_all
 	test_bcast_reply_confirms_reachability
+	test_both_unicast_and_broadcast
 "
 
 DUT_IF=veth-dut
@@ -198,6 +201,29 @@ test_bcast_reply_confirms_reachability()
 	check_err $? "neighbour $DUT_LL_ADDR is $state on the peer, expected REACHABLE"
 
 	log_test "broadcast reply to our request confirms reachability"
+}
+
+test_both_unicast_and_broadcast()
+{
+	local peer_mac dsts expect
+
+	RET=0
+
+	dut_sysctl "$DUT_IF" 2
+	dut_sysctl all 0
+
+	peer_mac=$(ip -n "$PEER_NS" link show dev "$PEER_IF" | \
+		   awk '/link\/ether/ { print $2 }')
+	expect=$(printf '%s\n' "$BCAST_MAC" "$peer_mac" | sort | xargs)
+
+	dsts=$(arp_reply_dst_macs "$DUT_LL_ADDR" 2)
+	check_err $? "two ARP replies not captured for $DUT_LL_ADDR"
+	dsts=$(echo "$dsts" | sort | xargs)
+
+	[[ "$dsts" == "$expect" ]]
+	check_err $? "ARP replies for $DUT_LL_ADDR sent to '$dsts', expected '$expect'"
+
+	log_test "arp_link_answer_broadcast=2: link-local reply is unicast and broadcast"
 }
 
 require_command tcpdump

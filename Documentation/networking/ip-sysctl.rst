@@ -2189,7 +2189,7 @@ arp_ignore - INTEGER
 	The max value from conf/{all,interface}/arp_ignore is used
 	when ARP request is received on the {interface}
 
-arp_link_answer_broadcast - BOOLEAN
+arp_link_answer_broadcast - INTEGER
 	RFC 3927 section 2.5 requires ARP packets carrying a link-local
 	(169.254.0.0/16) sender address to be sent as link-layer broadcast,
 	including ARP replies.  By default Linux answers ARP requests with a
@@ -2202,12 +2202,17 @@ arp_link_answer_broadcast - BOOLEAN
 	     with scope link (as set by IPv4LL daemons for
 	     169.254.0.0/16).  Replies for addresses with any other
 	     scope are not affected.
+	  2  As 1, and send also the unicast reply to the requester.
+	     Requesters that do not take a broadcast reply as a
+	     confirmation of reachability, as Linux did before, get one
+	     from the unicast reply.  The unicast copy is not what
+	     RFC 3927 asks for, and it doubles the replies.
 	 ==  ==========================================================
 
 	Proxy ARP replies are not affected.
 
-	conf/{all,interface}/arp_link_answer_broadcast is used (logical OR)
-	when an ARP request is received on {interface}.
+	The max value from conf/{all,interface}/arp_link_answer_broadcast
+	is used when an ARP request is received on {interface}.
 
 arp_notify - BOOLEAN
 	Define mode for notification of address and device changes.

@@ -2090,7 +2090,7 @@ static const struct nla_policy inet_devconf_policy[IPV4_DEVCONF_MAX + 1] = {
 	[IPV4_DEVCONF_DROP_GRATUITOUS_ARP] = NLA_POLICY_RANGE(NLA_U32, 0, 1),
 	[IPV4_DEVCONF_ARP_EVICT_NOCARRIER] = NLA_POLICY_RANGE(NLA_U32, 0, 1),
 	[IPV4_DEVCONF_ARP_LINK_ANSWER_BROADCAST] =
-		NLA_POLICY_RANGE(NLA_U32, 0, 1),
+		NLA_POLICY_RANGE(NLA_U32, 0, 2),
 };
 
 static int inet_validate_link_af(const struct net_device *dev,

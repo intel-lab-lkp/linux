@@ -140,7 +140,7 @@ static inline void ipv4_devconf_setall(struct in_device *in_dev)
 #define IN_DEV_ARP_EVICT_NOCARRIER(in_dev) IN_DEV_ANDCONF((in_dev), \
 							  ARP_EVICT_NOCARRIER)
 #define IN_DEV_ARP_LINK_ANSWER_BROADCAST(in_dev) \
-	IN_DEV_ORCONF((in_dev), ARP_LINK_ANSWER_BROADCAST)
+	IN_DEV_MAXCONF((in_dev), ARP_LINK_ANSWER_BROADCAST)
 
 struct in_ifaddr {
 	struct hlist_node	addr_lst;

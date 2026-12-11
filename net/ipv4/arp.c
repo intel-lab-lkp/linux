@@ -715,27 +715,29 @@ static bool arp_bcast_reply_for_dev(const struct net_device *dev,
 }
 
 /*
- * Whether the ARP reply for one of our own addresses must be sent as
- * link-layer broadcast: arp_link_answer_broadcast is enabled and the
- * address being answered for is configured on this device with scope
- * link, which is how IPv4LL daemons configure 169.254/16.
+ * How the ARP reply for one of our own addresses is sent: 0 unicast to
+ * the requester only, 1 link-layer broadcast only, 2 both.  It is not
+ * unicast only when arp_link_answer_broadcast is enabled and the address
+ * being answered for is configured on this device with scope link, which
+ * is how IPv4LL daemons configure 169.254/16.
  */
-static bool arp_link_answer_broadcast(const struct net_device *dev,
-				      const struct in_device *in_dev,
-				      __be32 tip)
+static int arp_link_answer_broadcast(const struct net_device *dev,
+				     const struct in_device *in_dev,
+				     __be32 tip)
 {
 	const struct in_ifaddr *ifa;
+	int mode;
 
-	if (!IN_DEV_ARP_LINK_ANSWER_BROADCAST(in_dev) ||
-	    !(dev->flags & IFF_BROADCAST))
-		return false;
+	mode = clamp(IN_DEV_ARP_LINK_ANSWER_BROADCAST(in_dev), 0, 2);
+	if (!mode || !(dev->flags & IFF_BROADCAST))
+		return 0;
 
 	in_dev_for_each_ifa_rcu(ifa, in_dev) {
 		if (ifa->ifa_local == tip)
-			return ifa->ifa_scope == RT_SCOPE_LINK;
+			return ifa->ifa_scope == RT_SCOPE_LINK ? mode : 0;
 	}
 
-	return false;
+	return 0;
 }
 
 /*
@@ -743,19 +745,22 @@ static bool arp_link_answer_broadcast(const struct net_device *dev,
  * requires ARP replies carrying a link-local sender address to be sent as
  * link-layer broadcast.  Linux historically replies unicast to the
  * requester; keep that unless arp_link_answer_broadcast() says otherwise.
+ * When both are sent, the unicast reply goes first, so that the requester
+ * gets its answer as fast as before.
  */
 static void arp_send_reply(struct net_device *dev,
 			   const struct in_device *in_dev,
 			   __be32 sip, __be32 tip, const unsigned char *sha,
 			   struct dst_entry *reply_dst)
 {
-	const unsigned char *dest_hw = sha;
+	int mode = arp_link_answer_broadcast(dev, in_dev, tip);
 
-	if (arp_link_answer_broadcast(dev, in_dev, tip))
-		dest_hw = dev->broadcast;
-
-	arp_send_dst(ARPOP_REPLY, ETH_P_ARP, sip, dev, tip, dest_hw,
-		     dev->dev_addr, sha, reply_dst);
+	if (mode != 1)
+		arp_send_dst(ARPOP_REPLY, ETH_P_ARP, sip, dev, tip, sha,
+			     dev->dev_addr, sha, reply_dst);
+	if (mode)
+		arp_send_dst(ARPOP_REPLY, ETH_P_ARP, sip, dev, tip,
+			     dev->broadcast, dev->dev_addr, sha, reply_dst);
 }
 
 /*
