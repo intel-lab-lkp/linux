@@ -754,12 +754,6 @@ static int mv_xor_v2_probe(struct platform_device *pdev)
 
 	xor_dev->irq = msi_get_virq(&pdev->dev, 0);
 
-	ret = devm_request_irq(&pdev->dev, xor_dev->irq,
-			       mv_xor_v2_interrupt_handler, 0,
-			       dev_name(&pdev->dev), xor_dev);
-	if (ret)
-		goto free_msi_irqs;
-
 	tasklet_setup(&xor_dev->irq_tasklet, mv_xor_v2_tasklet);
 
 	xor_dev->desc_size = mv_xor_v2_set_desc_size(xor_dev);
@@ -833,6 +827,12 @@ static int mv_xor_v2_probe(struct platform_device *pdev)
 
 	list_add_tail(&xor_dev->dmachan.device_node,
 		      &dma_dev->channels);
+
+	ret = devm_request_irq(&pdev->dev, xor_dev->irq,
+			       mv_xor_v2_interrupt_handler, 0,
+			       dev_name(&pdev->dev), xor_dev);
+	if (ret)
+		goto free_hw_desq;
 
 	mv_xor_v2_enable_imsg_thrd(xor_dev);
 
