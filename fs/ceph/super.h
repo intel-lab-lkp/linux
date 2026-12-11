@@ -1572,6 +1572,7 @@ extern int ceph_atomic_open(struct inode *dir, struct dentry *dentry,
 extern ssize_t __ceph_sync_read(struct inode *inode, loff_t *ki_pos,
 				struct iov_iter *to, int *retry_op,
 				u64 *last_objver);
+extern ssize_t ceph_sync_read_folio(struct inode *inode, struct folio *folio);
 extern int ceph_release(struct inode *inode, struct file *filp);
 
 /* dir.c */

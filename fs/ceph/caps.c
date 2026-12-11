@@ -1084,6 +1084,28 @@ static int __ceph_append_turn_caps(struct ceph_inode_info *ci,
 	return 0;
 }
 
+/*
+ * Dirty folios are writes that have not reached the OSDs yet.  Under Fb
+ * the revoke of Fb waits for them, but a store through a shared mapping
+ * dirties a folio without Fb (the filelock in MIX).  Giving up Fw then
+ * would let the MDS hand an O_APPEND turn (Fx) to another client, which
+ * appends to the folio's range before our writeback sends the folio,
+ * whole, over its records.  So with an MDS that serializes O_APPEND
+ * writes keep Fw until the dirty folios are written back.
+ */
+static int __ceph_append_dirty_caps(struct ceph_inode_info *ci,
+				    int implemented)
+{
+	struct ceph_cap *auth = ci->i_auth_cap;
+
+	lockdep_assert_held(&ci->i_ceph_lock);
+
+	if (ci->i_wrbuffer_ref && auth &&
+	    test_bit(CEPHFS_FEATURE_APPEND_EXCL, &auth->session->s_features))
+		return implemented & CEPH_CAP_FILE_WR;
+	return 0;
+}
+
 int __ceph_caps_used(struct ceph_inode_info *ci)
 {
 	int used = 0;
@@ -1631,6 +1653,7 @@ static void __prep_cap(struct cap_msg_args *arg, struct ceph_inode_info *ci,
 	 * would otherwise do so.
 	 */
 	used |= __ceph_append_turn_caps(ci, cap->implemented);
+	used |= __ceph_append_dirty_caps(ci, cap->implemented);
 	dropped = cap->implemented & ~(cap->issued | used);
 	cap->implemented &= cap->issued | used;
 	if (dropped) {
@@ -2358,6 +2381,7 @@ retry:
 	 * with the grant, complete before the write took its cap refs.
 	 */
 	used |= __ceph_append_turn_caps(ci, implemented);
+	used |= __ceph_append_dirty_caps(ci, implemented);
 
 	revoking = implemented & ~issued;
 
@@ -2500,11 +2524,13 @@ retry:
 			 *
 			 * Let's queue a writeback for it.  The same applies when
 			 * LAZYIO is revoked while it was covering for BUFFER
-			 * (dirty pages exist, but BUFFER isn't issued).
+			 * (dirty pages exist, but BUFFER isn't issued), and to
+			 * Fw kept for them (__ceph_append_dirty_caps()).
 			 */
 			if (S_ISREG(inode->i_mode) && ci->i_wrbuffer_ref &&
 			    (revoking & (CEPH_CAP_FILE_BUFFER |
-					 CEPH_CAP_FILE_LAZYIO)))
+					 CEPH_CAP_FILE_LAZYIO |
+					 (cap_used & CEPH_CAP_FILE_WR))))
 				queue_writeback = true;
 		}
 
@@ -5645,7 +5671,8 @@ int ceph_encode_inode_release(void **p, struct inode *inode,
 	int ret = 0;
 
 	spin_lock(&ci->i_ceph_lock);
-	used = __ceph_caps_used(ci);
+	used = __ceph_caps_used(ci) |
+	       __ceph_append_dirty_caps(ci, CEPH_CAP_FILE_WR);
 	dirty = __ceph_caps_dirty(ci);
 
 	doutc(cl, "%p %llx.%llx mds%d used|dirty %s drop %s unless %s\n",

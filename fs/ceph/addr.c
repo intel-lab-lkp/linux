@@ -2947,6 +2947,34 @@ static bool ceph_have_dirtyable_caps(struct inode *inode)
 	return ret;
 }
 
+/*
+ * Read a clean, locked folio again from the OSDs before a store through
+ * a mapping dirties it while the page cache is not coherent (no Fc, Fx
+ * or LAZYIO).  It may have been read before another client appended to
+ * its range, with zeroes past the EOF of then, and is written back
+ * whole.  With an MDS that serializes O_APPEND writes no O_APPEND write
+ * can come between this read and the writeback: it needs a turn, we
+ * hold Fw from here on and keep it until the folio is written back
+ * (__ceph_append_dirty_caps()), and the size the read stops at came with
+ * that Fw, after the last turn flushed its size.  Other writes in MIX
+ * (a pwrite() past EOF, a client without the turns) are not covered;
+ * they never were.
+ */
+static int ceph_refresh_folio(struct inode *inode, struct folio *folio)
+{
+	size_t len = folio_size(folio);
+	ssize_t ret;
+
+	folio_wait_writeback(folio);
+	ret = ceph_sync_read_folio(inode, folio);
+	if (ret < 0)
+		return ret;
+	if (ret < len)
+		folio_zero_segment(folio, ret, len);
+	flush_dcache_folio(folio);
+	return 0;
+}
+
 static vm_fault_t ceph_page_mkwrite(struct vm_fault *vmf)
 {
 	struct vm_area_struct *vma = vmf->vma;
@@ -3046,6 +3074,8 @@ retry_caps:
 	spin_unlock(&ci->i_ceph_lock);
 	if (coherent)
 		ceph_drop_nofc_folios(inode);
+	else if (ceph_has_inline_data(ci) || !ceph_append_excl_supported(ci))
+		coherent = true;	/* nothing to refresh */
 
 	/* Update time before taking folio lock */
 	file_update_time(vma->vm_file);
@@ -3063,6 +3093,13 @@ retry_caps:
 		}
 
 		snapc = ceph_find_incompatible(folio);
+		if (!snapc && !coherent && !folio_test_dirty(folio)) {
+			err = ceph_refresh_folio(inode, folio);
+			if (err) {
+				folio_unlock(folio);
+				break;
+			}
+		}
 		if (!snapc) {
 			/* success.  we'll keep the folio locked. */
 			folio_mark_dirty(folio);

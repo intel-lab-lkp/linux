@@ -1071,9 +1071,9 @@ enum {
  * If we get a short result from the OSD, check against i_size; we need to
  * only return a short read to the caller if we hit EOF.
  */
-ssize_t __ceph_sync_read(struct inode *inode, loff_t *ki_pos,
-			 struct iov_iter *to, int *retry_op,
-			 u64 *last_objver)
+static ssize_t ceph_sync_read_osd(struct inode *inode, loff_t *ki_pos,
+				  struct iov_iter *to, int *retry_op,
+				  u64 *last_objver, bool flush)
 {
 	struct ceph_inode_info *ci = ceph_inode(inode);
 	struct ceph_fs_client *fsc = ceph_inode_to_fs_client(inode);
@@ -1100,10 +1100,12 @@ ssize_t __ceph_sync_read(struct inode *inode, loff_t *ki_pos,
 	 * but it will at least behave sensibly when they are
 	 * in sequence.
 	 */
-	ret = filemap_write_and_wait_range(inode->i_mapping,
-					   off, off + len - 1);
-	if (ret < 0)
-		return ret;
+	if (flush) {
+		ret = filemap_write_and_wait_range(inode->i_mapping,
+						   off, off + len - 1);
+		if (ret < 0)
+			return ret;
+	}
 
 	ret = 0;
 	while ((len = iov_iter_count(to)) > 0) {
@@ -1281,6 +1283,33 @@ ssize_t __ceph_sync_read(struct inode *inode, loff_t *ki_pos,
 	}
 	doutc(cl, "result %zd retry_op %d\n", ret, *retry_op);
 	return ret;
+}
+
+ssize_t __ceph_sync_read(struct inode *inode, loff_t *ki_pos,
+			 struct iov_iter *to, int *retry_op,
+			 u64 *last_objver)
+{
+	return ceph_sync_read_osd(inode, ki_pos, to, retry_op, last_objver,
+				  true);
+}
+
+/*
+ * Read a locked, clean folio that is not under writeback again from the
+ * OSDs, see ceph_refresh_folio().  Nothing in its range is to be written
+ * back, so do not flush: that would also take the error of an earlier
+ * writeback away from fsync() and fail the page fault with it.
+ */
+ssize_t ceph_sync_read_folio(struct inode *inode, struct folio *folio)
+{
+	size_t len = folio_size(folio);
+	loff_t pos = folio_pos(folio);
+	struct iov_iter iter;
+	struct bio_vec bv;
+	int retry_op = 0;
+
+	bvec_set_folio(&bv, folio, len, 0);
+	iov_iter_bvec(&iter, ITER_DEST, &bv, 1, len);
+	return ceph_sync_read_osd(inode, &pos, &iter, &retry_op, NULL, false);
 }
 
 static ssize_t ceph_sync_read(struct kiocb *iocb, struct iov_iter *to,
