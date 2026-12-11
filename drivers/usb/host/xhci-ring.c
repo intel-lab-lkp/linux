@@ -85,9 +85,9 @@ dma_addr_t xhci_trb_virt_to_dma(struct xhci_segment *seg,
 	return seg->dma + (segment_offset * sizeof(*trb));
 }
 
-static union xhci_trb *xhci_dma_to_trb(struct xhci_segment *start_seg,
-				       dma_addr_t dma,
-				       struct xhci_segment **match_seg)
+union xhci_trb *xhci_dma_to_trb(struct xhci_segment *start_seg,
+				dma_addr_t dma,
+				struct xhci_segment **match_seg)
 {
 	struct xhci_segment *seg;
 
