@@ -25,6 +25,13 @@ extern char abs_sym[];
 __asm__(".globl abs_sym\n"
 	".set abs_sym, 0x1234\n");
 
+#if defined(__aarch64__) && defined(__clang__)
+/* Clang arm64 assembler can't handle adrp to an absolute symbol */
+#define ABS_REF	0
+#else
+#define ABS_REF	((int)(long)abs_sym)
+#endif
+
 int helper(int x);
 int helper(int x) { return x + 1; }
 
@@ -37,8 +44,8 @@ __asm__(".pushsection .discard.addressable, \"aw\"\n"
 int target(int x)
 {
 #ifdef PATCHED
-	return helper(x) + (int)(long)abs_sym + 1;
+	return helper(x) + ABS_REF + 1;
 #else
-	return helper(x) + (int)(long)abs_sym;
+	return helper(x) + ABS_REF;
 #endif
 }
