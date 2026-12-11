@@ -20,9 +20,6 @@ static int ionic_validate_qdesc(struct ionic_qdesc *q)
 	    !q->depth_log2 || !q->stride_log2)
 		return -EINVAL;
 
-	if (q->addr & (PAGE_SIZE - 1))
-		return -EINVAL;
-
 	/* Keep the shift counts below within the width of their types */
 	if (q->depth_log2 > order_base_2(IONIC_MAX_DEPTH))
 		return -EINVAL;
@@ -78,6 +75,25 @@ static void ionic_put_cqid(struct ionic_ibdev *dev, u32 cqid)
 				       dev->half_cqid_udma_shift);
 
 	ionic_resid_put(&dev->inuse_cqid, bitid);
+}
+
+/*
+ * The device takes a user ring as a list of pages, with no offset into the
+ * first page, so the ring has to start on a page boundary.
+ */
+static int ionic_pgtbl_init_ring(struct ionic_ibdev *dev,
+				 struct ionic_tbl_buf *buf,
+				 struct ib_umem *umem, dma_addr_t dma)
+{
+	unsigned long pg_sz = PAGE_SIZE;
+
+	if (umem) {
+		pg_sz = ib_umem_find_best_pgoff(umem, PAGE_SIZE, 0);
+		if (!pg_sz)
+			return -EINVAL;
+	}
+
+	return ionic_pgtbl_init(dev, buf, umem, dma, 1, pg_sz);
 }
 
 int ionic_create_cq_common(struct ionic_vcq *vcq,
@@ -141,7 +157,7 @@ int ionic_create_cq_common(struct ionic_vcq *vcq,
 		cq->credit = cq->q.mask;
 	}
 
-	rc = ionic_pgtbl_init(dev, buf, cq->umem, cq->q.dma, 1, PAGE_SIZE);
+	rc = ionic_pgtbl_init_ring(dev, buf, cq->umem, cq->q.dma);
 	if (rc)
 		goto err_pgtbl_init;
 
@@ -2079,8 +2095,7 @@ static int ionic_qp_sq_init(struct ionic_ibdev *dev, struct ionic_ctx *ctx,
 				      (u64)qp->sq_cmb_pgid << PAGE_SHIFT,
 				      1, PAGE_SIZE);
 	else
-		rc = ionic_pgtbl_init(dev, buf,
-				      qp->sq_umem, qp->sq.dma, 1, PAGE_SIZE);
+		rc = ionic_pgtbl_init_ring(dev, buf, qp->sq_umem, qp->sq.dma);
 	if (rc)
 		goto err_sq_tbl;
 
@@ -2308,8 +2323,7 @@ static int ionic_rq_init(struct ionic_ibdev *dev, struct ionic_ctx *ctx,
 				      (u64)rq->cmb_pgid << PAGE_SHIFT,
 				      1, PAGE_SIZE);
 	else
-		rc = ionic_pgtbl_init(dev, buf, rq->umem,
-				      rq->q.dma, 1, PAGE_SIZE);
+		rc = ionic_pgtbl_init_ring(dev, buf, rq->umem, rq->q.dma);
 	if (rc)
 		goto err_rq_tbl;
 
