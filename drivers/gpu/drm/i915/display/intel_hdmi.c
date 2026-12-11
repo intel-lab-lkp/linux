@@ -1528,6 +1528,14 @@ static int kbl_repositioning_enc_en_signal(struct intel_connector *connector,
 	u32 scanline;
 	int ret;
 
+	if (!crtc) {
+		drm_dbg_kms(display->drm,
+			    "[CONNECTOR:%d:%s] no crtc, skipping KBL enc_en WA\n",
+			    connector->base.base.id, connector->base.name);
+
+		return -EINVAL;
+	}
+
 	for (;;) {
 		scanline = intel_de_read(display,
 					 PIPEDSL(display, crtc->pipe));
