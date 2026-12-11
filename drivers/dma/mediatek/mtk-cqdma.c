@@ -825,6 +825,10 @@ static int mtk_cqdma_probe(struct platform_device *pdev)
 			return err;
 		cqdma->pc[i]->irq = err;
 
+		tasklet_setup(&cqdma->pc[i]->tasklet, mtk_cqdma_tasklet_cb);
+	}
+
+	for (i = 0; i < cqdma->dma_channels; ++i) {
 		err = devm_request_irq(&pdev->dev, cqdma->pc[i]->irq,
 				       mtk_cqdma_irq, 0, dev_name(&pdev->dev),
 				       cqdma);
@@ -868,10 +872,6 @@ static int mtk_cqdma_probe(struct platform_device *pdev)
 	}
 
 	platform_set_drvdata(pdev, cqdma);
-
-	/* initialize tasklet for each PC */
-	for (i = 0; i < cqdma->dma_channels; ++i)
-		tasklet_setup(&cqdma->pc[i]->tasklet, mtk_cqdma_tasklet_cb);
 
 	dev_info(&pdev->dev, "MediaTek CQDMA driver registered\n");
 
