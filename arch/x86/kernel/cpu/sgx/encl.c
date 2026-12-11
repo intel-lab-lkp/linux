@@ -4,6 +4,7 @@
 #include <linux/lockdep.h>
 #include <linux/mm.h>
 #include <linux/mman.h>
+#include <linux/pagewalk.h>
 #include <linux/shmem_fs.h>
 #include <linux/suspend.h>
 #include <linux/sched/mm.h>
@@ -1109,19 +1110,16 @@ void sgx_encl_put_backing(struct sgx_backing *backing)
 }
 
 static int sgx_encl_test_and_clear_young_cb(pte_t *ptep, unsigned long addr,
-					    void *data)
+					    unsigned long next,
+					    struct mm_walk *walk)
 {
-	pte_t pte;
-	int ret;
-
-	ret = pte_young(*ptep);
-	if (ret) {
-		pte = pte_mkold(*ptep);
-		set_pte_at((struct mm_struct *)data, addr, ptep, pte);
-	}
-
-	return ret;
+	return ptep_test_and_clear_young(walk->vma, addr, ptep);
 }
+
+static const struct mm_walk_ops sgx_encl_test_and_clear_young_ops = {
+	.pte_entry	= sgx_encl_test_and_clear_young_cb,
+	.walk_lock	= PGWALK_RDLOCK,
+};
 
 /**
  * sgx_encl_test_and_clear_young() - Test and reset the accessed bit
@@ -1148,8 +1146,8 @@ int sgx_encl_test_and_clear_young(struct mm_struct *mm,
 	if (encl != vma->vm_private_data)
 		return 0;
 
-	ret = apply_to_page_range(vma->vm_mm, addr, PAGE_SIZE,
-				  sgx_encl_test_and_clear_young_cb, vma->vm_mm);
+	ret = walk_page_range_vma(vma, addr, addr + PAGE_SIZE,
+				  &sgx_encl_test_and_clear_young_ops, NULL);
 	if (ret < 0)
 		return 0;
 
