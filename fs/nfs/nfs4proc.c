@@ -6740,6 +6740,7 @@ struct nfs4_delegreturndata {
 	struct nfs4_delegattr sattr;
 	struct nfs_fattr fattr;
 	int rpc_status;
+	bool returned_ok;
 	struct inode *inode;
 };
 
@@ -6790,6 +6791,7 @@ static void nfs4_delegreturn_done(struct rpc_task *task, void *calldata)
 	switch (task->tk_status) {
 	case 0:
 		renew_lease(data->res.server, data->timestamp);
+		data->returned_ok = true;
 		break;
 	case -NFS4ERR_ADMIN_REVOKED:
 	case -NFS4ERR_DELEG_REVOKED:
@@ -6965,6 +6967,13 @@ static int _nfs4_proc_delegreturn(struct inode *inode, const struct cred *cred,
 	if (status != 0)
 		goto out;
 	status = data->rpc_status;
+	/*
+	 * nfs4_delegreturn_done() reports success also when the server
+	 * says that it had already revoked the delegation. Record whether
+	 * the server took the DELEGRETURN with NFS4_OK.
+	 */
+	if (delegation && data->returned_ok)
+		set_bit(NFS_DELEGATION_RETURN_OK, &delegation->flags);
 out:
 	rpc_put_task(task);
 	return status;
@@ -10972,6 +10981,8 @@ const struct nfs_rpc_ops nfs_v4_clientops = {
 	.open_context	= nfs4_atomic_open,
 	.have_delegation = nfs4_have_delegation,
 	.return_delegation = nfs4_inode_return_delegation,
+	.hold_delegation = nfs4_inode_hold_delegation,
+	.return_held_delegation = nfs4_inode_return_held_delegation,
 	.alloc_client	= nfs4_alloc_client,
 	.init_client	= nfs4_init_client,
 	.free_client	= nfs4_free_client,

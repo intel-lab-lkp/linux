@@ -334,11 +334,23 @@ static struct inode *nfs_delegation_grab_inode(struct nfs_delegation *delegation
 	return inode;
 }
 
+/* Take over the return of @delegation, unless another return has started */
+static bool nfs_delegation_take_return(struct nfs_delegation *delegation)
+{
+	bool ret = false;
+
+	spin_lock(&delegation->lock);
+	if (delegation->inode &&
+	    !test_and_set_bit(NFS_DELEGATION_RETURNING, &delegation->flags))
+		ret = true;
+	spin_unlock(&delegation->lock);
+	return ret;
+}
+
 static struct nfs_delegation *
 nfs_start_delegation_return(struct nfs_inode *nfsi)
 {
 	struct nfs_delegation *delegation;
-	bool return_now = false;
 
 	rcu_read_lock();
 	delegation = rcu_dereference(nfsi->delegation);
@@ -348,13 +360,7 @@ nfs_start_delegation_return(struct nfs_inode *nfsi)
 	}
 	rcu_read_unlock();
 
-	spin_lock(&delegation->lock);
-	if (delegation->inode &&
-	    !test_and_set_bit(NFS_DELEGATION_RETURNING, &delegation->flags))
-		return_now = true;
-	spin_unlock(&delegation->lock);
-
-	if (!return_now) {
+	if (!nfs_delegation_take_return(delegation)) {
 		nfs_put_delegation(delegation);
 		return NULL;
 	}
@@ -839,6 +845,162 @@ void nfs4_inode_return_delegation(struct inode *inode)
 		nfs_wb_all(inode);
 	nfs_end_delegation_return(inode, delegation, true);
 	nfs_put_delegation(delegation);
+}
+
+/**
+ * nfs4_inode_hold_delegation - keep a write delegation over a REMOVE or RENAME
+ * @inode: inode of a file whose last link is about to be removed
+ *
+ * Take over the return of @inode's write delegation without returning it
+ * yet. While the delegation is held this way, no other return of it can
+ * start: one that a CB_RECALL asks for has to wait for the caller, and so
+ * does the operation of the other client that caused the recall. If the
+ * caller then removes the file's last link, no other client can have added
+ * a link in the meantime, unless the server revoked the delegation, and the
+ * file's cached writes can be discarded (see
+ * nfs4_inode_return_held_delegation()).
+ *
+ * The caller must end the hold with nfs4_inode_return_held_delegation().
+ *
+ * This needs a server that reclaims opens by filehandle, since the return
+ * comes after the file's name is gone.
+ *
+ * Return: true if the delegation is now held.
+ */
+bool nfs4_inode_hold_delegation(struct inode *inode)
+{
+	struct nfs_delegation *delegation;
+	bool ret = false;
+
+	if (!(NFS_SERVER(inode)->caps & NFS_CAP_ATOMIC_OPEN_V1))
+		return false;
+
+	delegation = nfs4_get_valid_delegation(inode);
+	if (!delegation)
+		return false;
+	if ((delegation->type & FMODE_WRITE) &&
+	    nfs_delegation_take_return(delegation)) {
+		set_bit(NFS_DELEGATION_HELD, &delegation->flags);
+		ret = true;
+	}
+	nfs_put_delegation(delegation);
+	return ret;
+}
+
+static struct nfs_delegation *nfs4_get_held_delegation(struct inode *inode)
+{
+	struct nfs_delegation *delegation;
+
+	rcu_read_lock();
+	delegation = rcu_dereference(NFS_I(inode)->delegation);
+	if (delegation && !refcount_inc_not_zero(&delegation->refcount))
+		delegation = NULL;
+	rcu_read_unlock();
+	if (delegation &&
+	    !test_and_clear_bit(NFS_DELEGATION_HELD, &delegation->flags)) {
+		nfs_put_delegation(delegation);
+		delegation = NULL;
+	}
+	return delegation;
+}
+
+/* Is a file open on @inode? Contexts stay on open_files after a release. */
+static bool nfs_inode_is_open(struct inode *inode)
+{
+	struct nfs_open_context *ctx;
+	bool ret = false;
+
+	rcu_read_lock();
+	list_for_each_entry_rcu(ctx, &NFS_I(inode)->open_files, list) {
+		if (test_bit(NFS_CONTEXT_FILE_OPEN, &ctx->flags)) {
+			ret = true;
+			break;
+		}
+	}
+	rcu_read_unlock();
+	return ret;
+}
+
+/**
+ * nfs4_inode_return_held_delegation - end a hold and return the delegation
+ * @inode: inode passed to nfs4_inode_hold_delegation()
+ * @discard: the last link is gone; drop the file's cached writes
+ *
+ * Does nothing if the hold has already ended, as it does when a REMOVE or
+ * RENAME had to give the delegation back to make progress.
+ *
+ * If @discard is set, return the delegation without writing back and
+ * without waiting for WRITE or COMMIT requests in flight: what is in
+ * flight finishes on its own, under the open stateid once the delegation
+ * is gone. Then drop the file's cached writes, but only if the server took
+ * the DELEGRETURN with NFS4_OK. That tells the client that the server did
+ * not revoke the delegation before the last link was removed, so that no
+ * other client can have added a link in the meantime. A client can't
+ * otherwise tell in time: it learns of a revocation only later, from the
+ * SEQUENCE status flags. Nor drop them if a file has been opened on the
+ * inode since the caller checked, for example by filehandle.
+ *
+ * If @discard is not set, the file keeps its data, so let the state
+ * manager return the delegation, as it does any other. This doesn't wait,
+ * so it can be called from rpc callbacks.
+ */
+void nfs4_inode_return_held_delegation(struct inode *inode, bool discard)
+{
+	struct nfs_server *server = NFS_SERVER(inode);
+	struct nfs_delegation *delegation;
+
+	delegation = nfs4_get_held_delegation(inode);
+	if (!delegation)
+		return;
+	if (!discard) {
+		clear_bit(NFS_DELEGATION_RETURNING, &delegation->flags);
+		goto out_return_later;
+	}
+	nfs_clear_verifier_delegated(inode);
+	/*
+	 * The hold must end in a DELEGRETURN, which a recall accepted during
+	 * it may be waiting for: if this one fails, let the state manager
+	 * retry.
+	 */
+	if (nfs_end_delegation_return(inode, delegation, true))
+		goto out_return_later;
+	if (test_bit(NFS_DELEGATION_RETURN_OK, &delegation->flags) &&
+	    !nfs_inode_is_open(inode))
+		nfs_discard_folios(inode);
+	nfs_put_delegation(delegation);
+	return;
+
+out_return_later:
+	nfs_mark_return_delegation(server, delegation);
+	nfs_put_delegation(delegation);
+	nfs4_schedule_state_manager(server->nfs_client);
+}
+
+/**
+ * nfs4_delegation_held - check whether a recalled delegation is held
+ * @inode: inode that the CB_RECALL names
+ * @stateid: delegation stateid that the CB_RECALL names
+ *
+ * A delegation held over a REMOVE or RENAME (see
+ * nfs4_inode_hold_delegation()) is returned when the hold ends, so a
+ * recall of it can be accepted without starting another return. RFC 8881
+ * Section 20.2.4: the DELEGRETURN, not the reply, completes the recall.
+ *
+ * Return: true if @stateid is @inode's delegation and it is held.
+ */
+bool nfs4_delegation_held(struct inode *inode, const nfs4_stateid *stateid)
+{
+	struct nfs_client *clp = NFS_SERVER(inode)->nfs_client;
+	struct nfs_delegation *delegation;
+	bool ret;
+
+	rcu_read_lock();
+	delegation = rcu_dereference(NFS_I(inode)->delegation);
+	ret = delegation &&
+	      test_bit(NFS_DELEGATION_HELD, &delegation->flags) &&
+	      clp->cl_mvops->match_stateid(&delegation->stateid, stateid);
+	rcu_read_unlock();
+	return ret;
 }
 
 /**
