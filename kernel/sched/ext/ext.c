@@ -3438,14 +3438,11 @@ static inline void maybe_queue_balance_callback(struct rq *rq)
 	rq->scx.flags &= ~SCX_RQ_BAL_CB_PENDING;
 }
 
-static enum scx_dsp_verdict dispatch_one(struct rq *rq, struct task_struct *prev)
+static enum scx_dsp_verdict __dispatch_one(struct rq *rq, struct task_struct *prev)
 {
 	struct scx_sched *root_sch = scx_root_protected_live();
 	enum scx_dsp_verdict verdict;
 	s32 cpu = cpu_of(rq);
-
-	lockdep_assert_rq_held(rq);
-	rq->scx.flags |= SCX_RQ_IN_DISPATCH;
 
 	scx_process_sync_ecaps(rq, prev);
 
@@ -3463,10 +3460,8 @@ static enum scx_dsp_verdict dispatch_one(struct rq *rq, struct task_struct *prev
 	}
 
 	/* the ecaps sync may have dropped the rq lock */
-	if (scx_dsp_prev_stale(rq, prev)) {
-		verdict = SCX_DSP_RETRY;
-		goto has_tasks;
-	}
+	if (scx_dsp_prev_stale(rq, prev))
+		return SCX_DSP_RETRY;
 
 	if (prev->sched_class == &ext_sched_class) {
 		update_curr_scx(rq);
@@ -3497,25 +3492,21 @@ static enum scx_dsp_verdict dispatch_one(struct rq *rq, struct task_struct *prev
 		 * scheduler wants to handle this explicitly, it should
 		 * implement ->cpu_release().
 		 */
-		if ((prev->scx.flags & SCX_TASK_QUEUED) && prev->scx.slice) {
-			verdict = SCX_DSP_PREV;
-			goto has_tasks;
-		}
+		if ((prev->scx.flags & SCX_TASK_QUEUED) && prev->scx.slice)
+			return SCX_DSP_PREV;
 	}
 
 	/* if there already are tasks to run, nothing to do */
-	if (rq->scx.local_dsq.nr) {
-		verdict = SCX_DSP_LOCAL;
-		goto has_tasks;
-	}
+	if (rq->scx.local_dsq.nr)
+		return SCX_DSP_LOCAL;
 
 	verdict = scx_dispatch_sched(root_sch, rq, prev, false);
 
 	/* scx_dispatch_sched() may have dropped the rq lock */
 	if (scx_dsp_prev_stale(rq, prev))
-		verdict = SCX_DSP_RETRY;
+		return SCX_DSP_RETRY;
 	if (verdict != SCX_DSP_NONE)
-		goto has_tasks;
+		return verdict;
 
 	/*
 	 * Didn't find another task to run. Keep running @prev unless its own
@@ -3529,8 +3520,7 @@ static enum scx_dsp_verdict dispatch_one(struct rq *rq, struct task_struct *prev
 		if ((!(prev_sch->ops.flags & SCX_OPS_ENQ_LAST) ||
 		     scx_bypassing(prev_sch, cpu)) && scx_task_can_stay_on_cpu(rq, prev)) {
 			__scx_add_event(prev_sch, SCX_EV_DISPATCH_KEEP_LAST, 1);
-			verdict = SCX_DSP_PREV;
-			goto has_tasks;
+			return SCX_DSP_PREV;
 		}
 
 		/*
@@ -3556,15 +3546,22 @@ static enum scx_dsp_verdict dispatch_one(struct rq *rq, struct task_struct *prev
 		 * would come after the pick settled on idle. Keep it running on
 		 * the remainder here.
 		 */
-		if (unlikely(prev == scx_rescuee(rq)) && scx_rescue_keep(rq, prev)) {
-			verdict = SCX_DSP_PREV;
-			goto has_tasks;
-		}
+		if (unlikely(prev == scx_rescuee(rq)) && scx_rescue_keep(rq, prev))
+			return SCX_DSP_PREV;
 	}
-	rq->scx.flags &= ~SCX_RQ_IN_DISPATCH;
-	return SCX_DSP_NONE;
 
-has_tasks:
+	return SCX_DSP_NONE;
+}
+
+static enum scx_dsp_verdict dispatch_one(struct rq *rq, struct task_struct *prev)
+{
+	enum scx_dsp_verdict verdict;
+
+	lockdep_assert_rq_held(rq);
+	rq->scx.flags |= SCX_RQ_IN_DISPATCH;
+
+	verdict = __dispatch_one(rq, prev);
+
 	/*
 	 * @rq may have extra IMMED tasks without reenq scheduled:
 	 *
@@ -3578,7 +3575,8 @@ has_tasks:
 	 * - When dispatch keeps @prev, even a lone IMMED task queued during the
 	 *   dispatch can't run right away.
 	 */
-	if (unlikely((rq->scx.local_dsq.nr > 1 || verdict == SCX_DSP_PREV) &&
+	if (verdict != SCX_DSP_NONE &&
+	    unlikely((rq->scx.local_dsq.nr > 1 || verdict == SCX_DSP_PREV) &&
 		     rq->scx.nr_immed))
 		scx_schedule_reenq_local(rq, 0);
 
