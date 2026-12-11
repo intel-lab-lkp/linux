@@ -23,6 +23,10 @@ enum {
 
 #define SDW_GSYNC_HZ (8000)
 #define SDW_DEFAULT_MAX_CMD_RETRY (5)
+#define SDW_DEFAULT_MAX_BUS_CLK_FREQ    (6144000)
+#define SDW_DEFAULT_FRAME_RATE          (24000)
+#define SDW_DEFAULT_FRAME_SHAPE_ROW     (64)
+#define SDW_DEFAULT_FRAME_SHAPE_COL     (8)
 /* =======================================================================
  * MCP (Master Control Port) registers
  * =======================================================================
@@ -194,12 +198,22 @@ struct mtk_sdw_slv_status_ctx {
 	enum sdw_slave_status status;
 };
 
+#define MTK_SDW_MAX_STREAM (8)
+
+struct mtk_sdw_stream_ctx {
+	struct sdw_stream_runtime *stream;
+	unsigned int pcm_ch;	/* PCM channels before the even padding */
+};
+
 struct mtk_sdw_core {
 	struct sdw_bus bus;
 	struct device *dev;
 	void __iomem *regs;
 	bool interrupt_enabled;
 	struct work_struct status_work;
+	/* stream_ctx_lock: protects stream_ctx[], see mtk_sdw_recompute_slave_ports() */
+	spinlock_t stream_ctx_lock;
+	struct mtk_sdw_stream_ctx stream_ctx[MTK_SDW_MAX_STREAM];
 	struct mtk_sdw_slv_status_ctx slv_ctx[SDW_MAX_DEVICES + 1];
 };
 
@@ -219,5 +233,24 @@ static inline struct mtk_sdw_core *bus_to_core(struct sdw_bus *bus)
 {
 	return container_of(bus, struct mtk_sdw_core, bus);
 }
+
+/* =======================================================================
+ * Core API - called by the glue
+ * =======================================================================
+ */
+extern const struct sdw_master_ops      mtk_sdw_core_ops;
+extern const struct sdw_master_port_ops mtk_sdw_core_port_ops;
+void mtk_sdw_configure_port_params(struct mtk_sdw_core *core,
+				   struct mtk_sdw_port_params *params, u32 dir);
+void mtk_sdw_configure_pdi_params(struct mtk_sdw_core *core,
+				  struct mtk_sdw_pdi_params *params);
+void mtk_sdw_clear_pdi_fifo(struct mtk_sdw_core *core,
+			    struct mtk_sdw_pdi_params *pdi);
+void mtk_sdw_set_stream_ctx(struct mtk_sdw_core *core,
+			    const struct mtk_sdw_stream_ctx *ctx);
+void mtk_sdw_clear_stream_ctx(struct mtk_sdw_core *core,
+			      struct sdw_stream_runtime *stream);
+void mtk_sdw_clear_pdi_settings(struct mtk_sdw_core *core,
+				struct mtk_sdw_pdi_params *pdi);
 
 #endif /* __MTK_SDW_CORE_H */
