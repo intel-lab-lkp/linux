@@ -18,6 +18,7 @@ System calls
 
    unshare
    futex2
+   waitid_batch
    ebpf/index
    ioctl/index
    mseal

@@ -355,6 +355,45 @@ repeat:
 	}
 }
 
+/* Release a batch under one tasklist_lock write hold. */
+static void release_tasks_batch(struct wait_batch_event *events,
+				unsigned int nr)
+{
+	unsigned int i, nr_pids = 0;
+	struct pid **pids;
+
+	for (i = 0; i < nr; i++)
+		release_task_pre(&events[i]);
+
+	write_lock_irq(&tasklist_lock);
+	for (i = 0; i < nr; i++)
+		release_task_locked(&events[i]);
+	write_unlock_irq(&tasklist_lock);
+
+	for (i = 0; i < nr; i++)
+		release_task_post_work(&events[i], false);
+
+	/* One pidmap_lock hold for every pid in the batch. */
+	pids = kvmalloc_array(nr * PIDTYPE_MAX, sizeof(*pids), GFP_KERNEL);
+	if (pids) {
+		for (i = 0; i < nr; i++) {
+			unsigned int j;
+
+			for (j = 0; j < PIDTYPE_MAX; j++)
+				pids[nr_pids++] = events[i].post.pids[j];
+		}
+		free_pids_batch(pids, nr_pids);
+		kvfree(pids);
+	} else {
+		for (i = 0; i < nr; i++)
+			free_pids(events[i].post.pids);
+	}
+
+	for (i = 0; i < nr; i++)
+		if (unlikely(events[i].zap_leader))
+			release_task(events[i].leader);
+}
+
 int rcuwait_wake_up(struct rcuwait *w)
 {
 	int ret = 0;
@@ -1948,6 +1987,131 @@ Efault:
 	return -EFAULT;
 }
 
+/*
+ * Claim a batch in one scan, finish it after the lock is
+ * dropped.  Accounting is added to the parent once, dead
+ * children are released under one tasklist_lock write hold,
+ * pids are freed under one pidmap_lock hold.
+ */
+static long do_wait_batch_drain(struct wait_opts *wo,
+				struct wait_batch_entry *slots,
+				unsigned int max_entries)
+{
+	struct wait_batch_account account = { };
+	struct wait_batch_event *deferred;
+	unsigned int i, nr_deferred = 0;
+	long ret;
+
+	for (i = 0; i < max_entries; i++) {
+		memset(&wo->wo_events[i], 0, sizeof(wo->wo_events[i]));
+		wo->wo_events[i].rusage = &slots[i].ru;
+	}
+
+	ret = do_wait_scan(wo);
+	if (ret <= 0)
+		return ret;
+
+	for (i = 0; i < ret; i++)
+		wait_zombie_account(&wo->wo_events[i], &account);
+	wait_account_flush(&account);
+
+	deferred = kvmalloc_array(ret, sizeof(*deferred), GFP_KERNEL);
+	for (i = 0; i < ret; i++) {
+		struct wait_batch_event *event = &wo->wo_events[i];
+
+		slots[i].pid = event->info.pid;
+		slots[i].uid = event->info.uid;
+		slots[i].status = event->info.status;
+		slots[i].cause = event->info.cause;
+		if (deferred && event->state == EXIT_DEAD)
+			event->defer_release = true;
+		wait_event_finish(wo, event);
+		if (event->defer_release)
+			deferred[nr_deferred++] = *event;
+	}
+	if (nr_deferred)
+		release_tasks_batch(deferred, nr_deferred);
+	kvfree(deferred);
+	return ret;
+}
+
+static long kernel_waitid_batch(int which, pid_t upid,
+				struct wait_batch_entry *slots,
+				unsigned int max_entries, int options)
+{
+	struct wait_opts wo;
+	struct wait_batch_event *events;
+	bool nonblock;
+	long ret;
+
+	ret = kernel_waitid_prepare(&wo, which, upid, NULL, options, NULL);
+	if (ret)
+		return ret;
+
+	events = kvmalloc_array(max_entries, sizeof(*events), GFP_KERNEL);
+	if (!events) {
+		put_pid(wo.wo_pid);
+		return -ENOMEM;
+	}
+	wo.wo_events = events;
+	wo.wo_max_events = max_entries;
+	nonblock = wo.wo_flags & WNOHANG;
+	trace_sched_process_wait(wo.wo_pid);
+
+	init_waitqueue_func_entry(&wo.child_wait, child_wait_callback);
+	wo.child_wait.private = current;
+	add_wait_queue(&current->signal->wait_chldexit, &wo.child_wait);
+
+	/* Force WNOHANG, the scan itself never sleeps. */
+	wo.wo_flags |= WNOHANG;
+
+	do {
+		set_current_state(TASK_INTERRUPTIBLE | TASK_FREEZABLE);
+		ret = do_wait_batch_drain(&wo, slots, max_entries);
+		if (ret != 0)
+			break;
+		if (nonblock)
+			break;
+		if (signal_pending(current)) {
+			ret = -ERESTARTSYS;
+			break;
+		}
+		schedule();
+	} while (1);
+
+	__set_current_state(TASK_RUNNING);
+	remove_wait_queue(&current->signal->wait_chldexit, &wo.child_wait);
+	put_pid(wo.wo_pid);
+	kvfree(events);
+	if (!ret && nonblock && !(options & WNOHANG))
+		ret = -EAGAIN;
+	return ret;
+}
+
+SYSCALL_DEFINE5(waitid_batch, int, which, pid_t, upid,
+		struct wait_batch_entry __user *, entries,
+		unsigned int, max_entries, int, options)
+{
+	struct wait_batch_entry *kbuf;
+	long ret;
+
+	if (!max_entries || max_entries > WAIT_BATCH_MAX)
+		return -EINVAL;
+	/* Check the array first, dont consume events for a bad pointer. */
+	if (!entries || !access_ok(entries, max_entries * sizeof(*entries)))
+		return -EFAULT;
+
+	kbuf = kvmalloc_array(max_entries, sizeof(*kbuf), GFP_KERNEL);
+	if (!kbuf)
+		return -ENOMEM;
+
+	ret = kernel_waitid_batch(which, upid, kbuf, max_entries, options);
+	if (ret > 0 && copy_to_user(entries, kbuf, ret * sizeof(*kbuf)))
+		ret = -EFAULT;
+	kvfree(kbuf);
+	return ret;
+}
+
 long kernel_wait4(pid_t upid, int __user *stat_addr, int options,
 		  struct rusage *ru)
 {
@@ -2092,6 +2256,61 @@ COMPAT_SYSCALL_DEFINE5(waitid,
 Efault:
 	user_write_access_end();
 	return -EFAULT;
+}
+
+COMPAT_SYSCALL_DEFINE5(waitid_batch,
+		int, which, compat_pid_t, upid,
+		struct compat_wait_batch_entry __user *, entries,
+		unsigned int, max_entries, int, options)
+{
+	struct wait_batch_entry *kbuf;
+	struct compat_wait_batch_entry *cbuf = NULL;
+	long ret;
+	long i;
+
+	if (!max_entries || max_entries > WAIT_BATCH_MAX)
+		return -EINVAL;
+	if (!entries || !access_ok(entries, max_entries * sizeof(*entries)))
+		return -EFAULT;
+
+	kbuf = kvmalloc_array(max_entries, sizeof(*kbuf), GFP_KERNEL);
+	if (!kbuf)
+		return -ENOMEM;
+	if (!COMPAT_USE_64BIT_TIME) {
+		cbuf = kvmalloc_array(max_entries, sizeof(*cbuf), GFP_KERNEL);
+		if (!cbuf) {
+			kvfree(kbuf);
+			return -ENOMEM;
+		}
+	}
+
+	ret = kernel_waitid_batch(which, upid, kbuf, max_entries, options);
+	if (ret <= 0)
+		goto out;
+
+	/* x32 rusage is native sized, same as compat waitid does it. */
+	if (COMPAT_USE_64BIT_TIME) {
+		if (copy_to_user(entries, kbuf, ret * sizeof(*kbuf)))
+			ret = -EFAULT;
+		goto out;
+	}
+
+	{
+		/* Build the compat array here, copy it out once. */
+		for (i = 0; i < ret; i++) {
+			cbuf[i].pid = kbuf[i].pid;
+			cbuf[i].uid = kbuf[i].uid;
+			cbuf[i].status = kbuf[i].status;
+			cbuf[i].cause = kbuf[i].cause;
+			compat_rusage_convert(&cbuf[i].ru, &kbuf[i].ru);
+		}
+		if (copy_to_user(entries, cbuf, ret * sizeof(*cbuf)))
+			ret = -EFAULT;
+	}
+out:
+	kvfree(cbuf);
+	kvfree(kbuf);
+	return ret;
 }
 #endif
 

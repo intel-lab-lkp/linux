@@ -2,6 +2,9 @@
 #ifndef _UAPI_LINUX_WAIT_H
 #define _UAPI_LINUX_WAIT_H
 
+#include <linux/types.h>
+#include <linux/resource.h>
+
 #define WNOHANG		0x00000001
 #define WUNTRACED	0x00000002
 #define WSTOPPED	WUNTRACED
@@ -18,6 +21,18 @@
 #define P_PID		1
 #define P_PGID		2
 #define P_PIDFD		3
+
+/* One reaped child, four plain fields plus its own rusage. */
+struct wait_batch_entry {
+	__kernel_pid_t pid;
+	__kernel_uid_t uid;
+	int status;
+	int cause;
+	struct rusage ru;
+};
+
+/* Upper bound on entries in one waitid_batch() call. */
+#define WAIT_BATCH_MAX		128
 
 
 #endif /* _UAPI_LINUX_WAIT_H */

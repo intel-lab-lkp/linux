@@ -570,6 +570,9 @@ asmlinkage long sys_exit_group(int error_code);
 asmlinkage long sys_waitid(int which, pid_t pid,
 			   struct siginfo __user *infop,
 			   int options, struct rusage __user *ru);
+asmlinkage long sys_waitid_batch(int which, pid_t pid,
+				 struct wait_batch_entry __user *entries,
+				 unsigned int max_entries, int options);
 asmlinkage long sys_set_tid_address(int __user *tidptr);
 asmlinkage long sys_unshare(unsigned long unshare_flags);
 asmlinkage long sys_futex(u32 __user *uaddr, int op, u32 val,

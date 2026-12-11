@@ -317,6 +317,14 @@ extern int put_compat_rusage(const struct rusage *,
 void compat_rusage_convert(struct compat_rusage *dst,
 			   const struct rusage *src);
 
+struct compat_wait_batch_entry {
+	compat_pid_t	pid;
+	compat_uid_t	uid;
+	int		status;
+	int		cause;
+	struct compat_rusage ru;
+};
+
 struct compat_siginfo;
 struct __compat_aio_sigset;
 
@@ -678,6 +686,9 @@ asmlinkage long compat_sys_newfstat(unsigned int fd,
 asmlinkage long compat_sys_waitid(int, compat_pid_t,
 		struct compat_siginfo __user *, int,
 		struct compat_rusage __user *);
+asmlinkage long compat_sys_waitid_batch(int, compat_pid_t,
+					struct compat_wait_batch_entry __user *,
+					unsigned int, int);
 asmlinkage long
 compat_sys_set_robust_list(struct compat_robust_list_head __user *head,
 			   compat_size_t len);
