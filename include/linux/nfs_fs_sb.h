@@ -28,7 +28,7 @@ struct nfs41_impl_id;
  * a client, and all users of a pNFS data server, share one budget.
  */
 struct nfs_write_congestion {
-	atomic_long_t		inflight;	/* folios under writeback */
+	atomic64_t		inflight;	/* bytes in WRITE RPCs */
 	unsigned long		flags;
 #define NFS_WCONG_CONGESTED	0		/* writers should wait */
 	wait_queue_head_t	wait;		/* wait until congestion eases */

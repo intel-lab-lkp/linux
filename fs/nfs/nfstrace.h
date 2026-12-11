@@ -1090,15 +1090,15 @@ DEFINE_NFS_FOLIO_EVENT_DONE(nfs_writepages_done);
 DECLARE_EVENT_CLASS(nfs_write_congestion_event,
 		TP_PROTO(
 			const struct nfs_client *clp,
-			long inflight,
-			long limit
+			s64 inflight,
+			s64 limit
 		),
 
 		TP_ARGS(clp, inflight, limit),
 
 		TP_STRUCT__entry(
-			__field(long, inflight)
-			__field(long, limit)
+			__field(s64, inflight)
+			__field(s64, limit)
 			__string(dstaddr, clp->cl_hostname)
 			__field(bool, ds)
 		),
@@ -1111,7 +1111,7 @@ DECLARE_EVENT_CLASS(nfs_write_congestion_event,
 		),
 
 		TP_printk(
-			"dstaddr=%s%s inflight=%ld limit=%ld",
+			"dstaddr=%s%s inflight=%lld limit=%lld",
 			__get_str(dstaddr), __entry->ds ? " (DS)" : "",
 			__entry->inflight, __entry->limit
 		)
@@ -1121,8 +1121,8 @@ DECLARE_EVENT_CLASS(nfs_write_congestion_event,
 	DEFINE_EVENT(nfs_write_congestion_event, name, \
 			TP_PROTO( \
 				const struct nfs_client *clp, \
-				long inflight, \
-				long limit \
+				s64 inflight, \
+				s64 limit \
 			), \
 			TP_ARGS(clp, inflight, limit))
 

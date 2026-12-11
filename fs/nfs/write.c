@@ -275,59 +275,103 @@ static int wb_priority(struct writeback_control *wbc)
 
 /*
  * NFS congestion control
+ *
+ * Each nfs_client counts the bytes in WRITE RPCs it has outstanding. The
+ * count is charged when a WRITE is sent (nfs_initiate_pgio()) and
+ * uncharged when its header is freed. Above nfs_congestion_kb the client
+ * is marked congested, and buffered writers to it wait until the count
+ * drops back to three quarters of the limit.
  */
 
 int nfs_congestion_kb;
 
-#define NFS_CONGESTION_ON_THRESH 	(nfs_congestion_kb >> (PAGE_SHIFT-10))
-#define NFS_CONGESTION_OFF_THRESH	\
-	(NFS_CONGESTION_ON_THRESH - (NFS_CONGESTION_ON_THRESH >> 2))
+static s64 nfs_congestion_on_thresh(void)
+{
+	int kb = READ_ONCE(nfs_congestion_kb);
+
+	if (kb <= 0)
+		return 0;
+	return (s64)kb << 10;
+}
+
+static s64 nfs_congestion_off_thresh(void)
+{
+	s64 on = nfs_congestion_on_thresh();
+
+	return on - (on >> 2);
+}
 
 static bool nfs_write_congested(struct nfs_client *clp)
 {
 	return test_bit(NFS_WCONG_CONGESTED, &clp->cl_wcong.flags);
 }
 
-static long nfs_write_inflight(struct nfs_client *clp)
+static s64 nfs_write_inflight(struct nfs_client *clp)
 {
-	return atomic_long_read(&clp->cl_wcong.inflight);
+	return atomic64_read(&clp->cl_wcong.inflight);
 }
 
-static void nfs_folio_set_writeback(struct folio *folio)
+/**
+ * nfs_write_congestion_charge - account a WRITE against its target client
+ * @hdr: header of the WRITE about to be sent
+ *
+ * Charge the WRITE's byte count to the client it is sent to: the pNFS
+ * data server if there is one, otherwise the MDS. O_DIRECT writes are
+ * not charged, and neither is a header that has been charged already.
+ */
+void nfs_write_congestion_charge(struct nfs_pgio_header *hdr)
 {
-	struct nfs_client *clp = NFS_SERVER(folio->mapping->host)->nfs_client;
-	struct nfs_write_congestion *wcong = &clp->cl_wcong;
-	long writeback;
+	struct nfs_write_congestion *wcong;
+	struct nfs_client *clp;
+	s64 inflight, limit;
 
-	folio_start_writeback(folio);
-	writeback = atomic_long_inc_return(&wcong->inflight);
-	if (writeback > NFS_CONGESTION_ON_THRESH &&
+	if (!(hdr->rw_mode & FMODE_WRITE) || hdr->dreq || hdr->wcong_clp ||
+	    !hdr->args.count)
+		return;
+
+	clp = hdr->ds_clp ?: NFS_SERVER(hdr->inode)->nfs_client;
+	refcount_inc(&clp->cl_count);
+	hdr->wcong_clp = clp;
+	hdr->wcong_bytes = hdr->args.count;
+
+	wcong = &clp->cl_wcong;
+	inflight = atomic64_add_return(hdr->wcong_bytes, &wcong->inflight);
+	limit = nfs_congestion_on_thresh();
+	if (inflight > limit &&
 	    !test_and_set_bit(NFS_WCONG_CONGESTED, &wcong->flags))
-		trace_nfs_write_congestion_on(clp, writeback,
-					      NFS_CONGESTION_ON_THRESH);
+		trace_nfs_write_congestion_on(clp, inflight, limit);
 }
 
-static void nfs_folio_end_writeback(struct folio *folio)
+/**
+ * nfs_write_congestion_uncharge - release the charge taken for a WRITE
+ * @hdr: header being freed
+ */
+void nfs_write_congestion_uncharge(struct nfs_pgio_header *hdr)
 {
-	struct nfs_client *clp = NFS_SERVER(folio->mapping->host)->nfs_client;
-	struct nfs_write_congestion *wcong = &clp->cl_wcong;
-	long writeback;
+	struct nfs_client *clp = hdr->wcong_clp;
+	struct nfs_write_congestion *wcong;
+	s64 inflight, limit;
 
-	folio_end_writeback_no_dropbehind(folio);
-	writeback = atomic_long_dec_return(&wcong->inflight);
-	if (writeback < NFS_CONGESTION_OFF_THRESH &&
+	if (!clp)
+		return;
+	hdr->wcong_clp = NULL;
+
+	wcong = &clp->cl_wcong;
+	inflight = atomic64_sub_return(hdr->wcong_bytes, &wcong->inflight);
+	limit = nfs_congestion_off_thresh();
+	if (inflight <= limit &&
 	    test_and_clear_bit(NFS_WCONG_CONGESTED, &wcong->flags)) {
-		trace_nfs_write_congestion_off(clp, writeback,
-					       NFS_CONGESTION_OFF_THRESH);
+		trace_nfs_write_congestion_off(clp, inflight, limit);
 		wake_up_all(&wcong->wait);
 	}
+	nfs_put_client(clp);
 }
 
 static void nfs_page_end_writeback(struct nfs_page *req)
 {
 	if (nfs_page_group_sync_on_bit(req, PG_WB_END)) {
 		nfs_unlock_request(req);
-		nfs_folio_end_writeback(nfs_page_to_folio(req));
+		folio_end_writeback_no_dropbehind(nfs_page_to_folio(req));
 	} else
 		nfs_unlock_request(req);
 }
@@ -618,7 +662,7 @@ static int nfs_do_writepage(struct folio *folio, struct writeback_control *wbc,
 		return PTR_ERR(req);
 
 	trace_nfs_do_writepage(req);
-	nfs_folio_set_writeback(folio);
+	folio_start_writeback(folio);
 	WARN_ON_ONCE(test_bit(PG_CLEAN, &req->wb_flags));
 
 	/* If there is a fatal error that covers this write, just exit */
@@ -686,7 +730,7 @@ int nfs_writepages(struct address_space *mapping, struct writeback_control *wbc)
 	/* Wait with writeback until write congestion eases */
 	if (wbc->sync_mode == WB_SYNC_NONE && nfs_write_congested(clp)) {
 		trace_nfs_write_congestion_wait(clp, nfs_write_inflight(clp),
-						NFS_CONGESTION_OFF_THRESH);
+						nfs_congestion_off_thresh());
 		err = wait_event_killable(clp->cl_wcong.wait,
 					  !nfs_write_congested(clp));
 		if (err)
