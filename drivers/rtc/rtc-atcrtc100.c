@@ -7,6 +7,7 @@
 
 #include <linux/bitfield.h>
 #include <linux/delay.h>
+#include <linux/devm-helpers.h>
 #include <linux/interrupt.h>
 #include <linux/math64.h>
 #include <linux/module.h>
@@ -308,7 +309,11 @@ static int atcrtc_probe(struct platform_device *pdev)
 
 	set_bit(RTC_FEATURE_ALARM, atcrtc_dev->rtc_dev->features);
 	atcrtc_dev->rtc_dev->ops = &rtc_ops;
-	INIT_WORK(&atcrtc_dev->rtc_work, atcrtc_alarm_clear);
+	ret = devm_work_autocancel(&pdev->dev, &atcrtc_dev->rtc_work,
+				   atcrtc_alarm_clear);
+	if (ret)
+		return dev_err_probe(&pdev->dev, ret,
+				     "Failed to initialize alarm work\n");
 
 	ret = devm_request_irq(&pdev->dev,
 			       atcrtc_dev->alarm_irq,
