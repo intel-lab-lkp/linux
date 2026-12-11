@@ -1073,6 +1073,8 @@ static long dma_buf_map_wait(struct dma_buf_attachment *attach)
  *     - dma_buf_unpin()
  *     - dma_buf_map_sgt()
  *     - dma_buf_unmap_sgt()
+ *     - dma_buf_map_shared_buf()
+ *     - dma_buf_unmap_shared_buf()
  *     - dma_buf_vmap()
  *     - dma_buf_vunmap()
  *
@@ -1441,6 +1443,116 @@ void dma_buf_unmap_sgt_unlocked(struct dma_buf_attachment *attach,
 	dma_resv_unlock(attach->dmabuf->resv);
 }
 EXPORT_SYMBOL_NS_GPL(dma_buf_unmap_sgt_unlocked, "DMA_BUF");
+
+/**
+ * dma_buf_map_shared_buf - Map the buffer for an attachment as one of the
+ * types the importer accepts
+ * @attach:	[in]	attachment to map the buffer for
+ * @types:	[in]	mask of enum dma_shared_buf_type describing which
+ *			types the importer accepts
+ * @direction:	[in]	direction of DMA transfer
+ *
+ * Called by importers as the replacement for dma_buf_map_sgt(). The exporter
+ * maps the buffer as one of @types and the importer determines which type was
+ * used with dma_shared_buf_type(). The importer accesses the result with the
+ * helper for that type. The importer unmaps by calling into the exporter with
+ * dma_buf_unmap_shared_buf().
+ *
+ * DMA_SHARED_BUF_SGT and DMA_SHARED_BUF_P2P_SGT must not be passed in @types.
+ * Legacy importers which need an sg_table call dma_buf_map_sgt() instead. New
+ * code should not use sg_table and should instead use the dma-shared-buf
+ * methods.
+ *
+ * The exporter chooses what type to use based on its order of preference and
+ * what the importer is capable of.
+ *
+ * An importer whose attachment allows peer2peer must accept a type that can be
+ * MMIO.
+ *
+ * The same rules apply as for dma_buf_map_sgt(): the dma_resv lock must be
+ * held, the backing storage stays pinned for as long as the mapping exists
+ * and dynamic importers must wait for the exclusive fence of the buffer's
+ * &dma_resv first.
+ *
+ * Returns: the mapping, -EOPNOTSUPP if the exporter can't map any of @types
+ * or another ERR_PTR on error. May return -EINTR if it is interrupted by a
+ * signal.
+ */
+struct dma_shared_buf *dma_buf_map_shared_buf(struct dma_buf_attachment *attach,
+					      unsigned int types,
+					      enum dma_data_direction direction)
+{
+	struct dma_shared_buf *shared_buf;
+	long ret;
+
+	might_sleep();
+
+	if (WARN_ON(!attach || !attach->dmabuf))
+		return ERR_PTR(-EINVAL);
+
+	/* The sg_table types are only for dma_buf_map_sgt() */
+	if (WARN_ON(!types ||
+		    (types & ~(DMA_SHARED_BUF_DMA_LIST |
+			       DMA_SHARED_BUF_P2P_DMA_LIST |
+			       DMA_SHARED_BUF_IOMMUFD))))
+		return ERR_PTR(-EINVAL);
+
+	/* An importer that allows peer2peer must accept a type that can be MMIO */
+	if (WARN_ON(attach->peer2peer &&
+		    !(types & (DMA_SHARED_BUF_P2P_DMA_LIST |
+			       DMA_SHARED_BUF_IOMMUFD))))
+		return ERR_PTR(-EINVAL);
+
+	dma_resv_assert_held(attach->dmabuf->resv);
+
+	if (!attach->dmabuf->ops->map)
+		return ERR_PTR(-EOPNOTSUPP);
+
+	ret = dma_buf_map_pin(attach);
+	if (ret)
+		return ERR_PTR(ret);
+
+	shared_buf = __dma_buf_map_shared_buf(attach, types, direction);
+	if (IS_ERR(shared_buf))
+		goto error_unpin;
+
+	ret = dma_buf_map_wait(attach);
+	if (ret < 0) {
+		__dma_buf_unmap_shared_buf(attach, shared_buf);
+		shared_buf = ERR_PTR(ret);
+		goto error_unpin;
+	}
+	return shared_buf;
+
+error_unpin:
+	dma_buf_map_unpin(attach);
+	return shared_buf;
+}
+EXPORT_SYMBOL_NS_GPL(dma_buf_map_shared_buf, "DMA_BUF");
+
+/**
+ * dma_buf_unmap_shared_buf - Unmap a mapping returned by
+ * dma_buf_map_shared_buf()
+ * @attach:	[in]	attachment to unmap buffer from
+ * @shared_buf:	[in]	the mapping returned by dma_buf_map_shared_buf()
+ *
+ * Called by importers to unmap the buffer. The importer must stop using
+ * everything it obtained from @shared_buf before calling this.
+ */
+void dma_buf_unmap_shared_buf(struct dma_buf_attachment *attach,
+			      struct dma_shared_buf *shared_buf)
+{
+	might_sleep();
+
+	if (WARN_ON(!attach || !attach->dmabuf || !shared_buf))
+		return;
+
+	dma_resv_assert_held(attach->dmabuf->resv);
+
+	__dma_buf_unmap_shared_buf(attach, shared_buf);
+	dma_buf_map_unpin(attach);
+}
+EXPORT_SYMBOL_NS_GPL(dma_buf_unmap_shared_buf, "DMA_BUF");
 
 /**
  * dma_buf_attach_revocable - check if a DMA-buf importer implements
