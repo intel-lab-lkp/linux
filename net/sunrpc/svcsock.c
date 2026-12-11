@@ -1364,6 +1364,7 @@ struct svc_pending_send {
 	unsigned int		msg_flags;
 	ktime_t			*xtime;
 	struct bio_vec		*bvec;
+	void			*frag;
 	int			count;
 	struct completion	done;
 	int			result;
@@ -1446,10 +1447,10 @@ static void svc_tcp_combine_sends(struct svc_sock *svsk, struct svc_xprt *xprt,
 {
 	/* The allocating thread decides what reclaim is safe. */
 	gfp_t gfp = rpc_task_gfp_mask();
-	struct llist_node *pending, *node, *next;
+	struct llist_node *pending, *node, *next, **link;
 	struct svc_pending_send *ps;
 	bool transport_dead = false;
-	void *buf;
+	bool closing;
 	int sent;
 
 	/*
@@ -1459,8 +1460,44 @@ static void svc_tcp_combine_sends(struct svc_sock *svsk, struct svc_xprt *xprt,
 	pending = llist_reverse_order(llist_del_all(&svsk->sk_send_queue));
 	if (!pending)
 		return;
+	closing = svc_xprt_is_dead(xprt);
+
+	/*
+	 * Attach every marker before the first write, so that MSG_MORE goes
+	 * only on a record that another record follows in the batch.
+	 */
+	for (link = &pending; (node = *link); ) {
+		next = node->next;
+		ps = container_of(node, struct svc_pending_send, node);
+		/* The send loop closes the transport at this record. */
+		if (ps->count < 0)
+			closing = true;
+		if (ps->count >= 0 && !closing) {
+			ps->frag = svc_tcp_set_marker(svsk, ps->bvec,
+						      ps->marker, gfp);
+			/* svc_send() does not retry a reply that fails with
+			 * -ENOMEM, so the reply stays on the list and closes
+			 * the transport in arrival order. Records behind it
+			 * fail with -ENOTCONN and need no marker.
+			 */
+			if (!ps->frag && ps->rqstp)
+				closing = true;
+			if (!ps->frag && !ps->rqstp) {
+				/* Nothing reaches the socket, so the record
+				 * stream stays intact.
+				 */
+				*link = next;
+				ps->result = -ENOMEM;
+				if (ps != self)
+					complete(&ps->done);
+				continue;
+			}
+		}
+		link = &node->next;
+	}
 
 	for (node = pending; node; node = next) {
+		unsigned int msg_flags;
 		size_t expected;
 
 		next = node->next;
@@ -1468,6 +1505,8 @@ static void svc_tcp_combine_sends(struct svc_sock *svsk, struct svc_xprt *xprt,
 
 		if (transport_dead || svc_tcp_send_check(xprt, ps->rqstp)) {
 			transport_dead = true;
+			if (ps->frag)
+				page_frag_free(ps->frag);
 			ps->result = -ENOTCONN;
 			if (ps != self)
 				complete(&ps->done);
@@ -1476,28 +1515,17 @@ static void svc_tcp_combine_sends(struct svc_sock *svsk, struct svc_xprt *xprt,
 
 		if (ps->xtime)
 			*ps->xtime = ktime_get();
+		msg_flags = ps->msg_flags;
+		if (next)
+			msg_flags |= MSG_MORE;
 		sent = ps->count;
 		if (sent >= 0) {
-			buf = svc_tcp_set_marker(svsk, ps->bvec, ps->marker,
-						 gfp);
-			/* svc_send() does not retry a reply that fails
-			 * with -ENOMEM.
-			 */
-			if (!buf && !ps->rqstp) {
-				/* Nothing reached the socket, so the record
-				 * stream is intact.
-				 */
-				ps->result = -ENOMEM;
-				if (ps != self)
-					complete(&ps->done);
-				continue;
-			}
 			sent = -ENOMEM;
-			if (buf) {
+			if (ps->frag) {
 				sent = svc_tcp_sendmsg(svsk, ps->bvec,
 						       ps->count, ps->xdr->len,
-						       ps->msg_flags);
-				page_frag_free(buf);
+						       msg_flags);
+				page_frag_free(ps->frag);
 			}
 		}
 		trace_svcsock_tcp_send(xprt, sent);
