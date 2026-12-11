@@ -9758,6 +9758,9 @@ static int __igb_resume(struct device *dev, bool rpm)
 	}
 	pci_set_master(pdev);
 
+	/* A failed register read may have cleared hw_addr. */
+	WRITE_ONCE(hw->hw_addr, adapter->io_addr);
+
 	pci_enable_wake(pdev, PCI_D3hot, 0);
 	pci_enable_wake(pdev, PCI_D3cold, 0);
 
