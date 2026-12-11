@@ -2869,9 +2869,12 @@ _nfsd4_verify(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 		return nfserr_inval;
 
 	/* count in words:
-	 *   bitmap_len(1) + bitmap(2) + attr_len(1) = 4
+	 *   bitmap_len(1) + bitmap(3) + attr_len(1) = 5
+	 *
+	 * nfsd4_encode_bitmap4() writes three bitmap words whenever an
+	 * attribute in word 2 is asked for.
 	 */
-	count = 4 + (verify->ve_attrlen >> 2);
+	count = 5 + (verify->ve_attrlen >> 2);
 	buf = kmalloc(count << 2, GFP_KERNEL);
 	if (!buf)
 		return nfserr_jukebox;
