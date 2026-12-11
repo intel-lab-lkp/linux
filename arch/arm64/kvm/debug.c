@@ -36,7 +36,7 @@ static int cpu_has_spe(u64 dfr0)
  *  - Self-hosted Trace Filter controls (MDCR_EL2_TTRF)
  *  - Self-hosted Trace (MDCR_EL2_TTRF/MDCR_EL2_E2TB)
  */
-static void kvm_arm_setup_mdcr_el2(struct kvm_vcpu *vcpu)
+void kvm_arm_setup_mdcr_el2(struct kvm_vcpu *vcpu)
 {
 	bool mask_daif = has_vhe() && kvm_pmu_is_partitioned(vcpu->kvm);
 	bool bugged = false;
@@ -61,6 +61,7 @@ static void kvm_arm_setup_mdcr_el2(struct kvm_vcpu *vcpu)
 				MDCR_EL2_TDOSA);
 
 	if (kvm_pmu_is_partitioned(vcpu->kvm) &&
+	    vcpu->arch.pmu.loaded_on_cpu &&
 	    cpumask_test_cpu(smp_processor_id(),
 			     vcpu->kvm->arch.supported_cpus)) {
 		u8 nr_host_cntr = *host_data_ptr(nr_event_counters);
