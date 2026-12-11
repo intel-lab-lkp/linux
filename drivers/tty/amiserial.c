@@ -921,6 +921,12 @@ static int set_serial_info(struct tty_struct *tty, struct serial_struct *ss)
 	unsigned int close_delay, closing_wait;
 
 	tty_lock(tty);
+	/* hung up meanwhile? */
+	if (!port->tty) {
+		tty_unlock(tty);
+		return -EIO;
+	}
+
 	change_spd = ((ss->flags ^ port->flags) & ASYNC_SPD_MASK) ||
 		ss->custom_divisor != state->custom_divisor;
 	if (ss->irq || ss->port != state->port ||
