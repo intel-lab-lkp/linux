@@ -30,4 +30,6 @@ static inline unsigned int ttm_pool_beneficial_order(struct ttm_pool *pool)
  */
 bool ttm_backup_fault_inject_folio(void);
 
+void ttm_pool_defrag_disown(struct ttm_tt *tt, const struct ttm_tt *src);
+
 #endif

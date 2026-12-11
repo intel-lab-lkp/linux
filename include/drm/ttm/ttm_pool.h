@@ -37,6 +37,7 @@ struct seq_file;
 struct ttm_backup_flags;
 struct ttm_operation_ctx;
 struct ttm_pool;
+struct ttm_pool_prealloc;
 struct ttm_tt;
 
 /**
@@ -105,6 +106,19 @@ struct ttm_pool_prealloc {
 	enum ttm_caching caching;
 	unsigned int count;
 	unsigned int used;
+};
+
+/**
+ * struct ttm_pool_defrag - Defragmentation state for populating a tt
+ * @src: The populated tt being defragmented.
+ * @pp: Preallocated beneficial-order chunks to upgrade @src with.
+ *
+ * Set on the new tt by ttm_bo_defrag() for the duration of its populate. TTM
+ * private.
+ */
+struct ttm_pool_defrag {
+	struct ttm_tt *src;
+	struct ttm_pool_prealloc *pp;
 };
 
 int ttm_pool_prealloc_fill(struct ttm_pool *pool, enum ttm_caching caching,

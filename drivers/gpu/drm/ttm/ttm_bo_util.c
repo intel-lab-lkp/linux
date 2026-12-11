@@ -40,6 +40,7 @@
 #include <drm/drm_cache.h>
 
 #include "ttm_bo_internal.h"
+#include "ttm_pool_internal.h"
 
 struct ttm_transfer_obj {
 	struct ttm_buffer_object base;
@@ -642,6 +643,144 @@ static int ttm_bo_move_to_ghost(struct ttm_buffer_object *bo,
 	ttm_bo_put(ghost_obj);
 	return 0;
 }
+
+/*
+ * Release @old_tt once the copy out of it has finished: hang it on a ghost
+ * object fenced by @bo's kernel fences (which include the defrag copy), or
+ * tear it down synchronously if the ghost can't be created.
+ */
+static void ttm_bo_defrag_release_old_tt(struct ttm_buffer_object *bo,
+					 struct ttm_tt *old_tt)
+{
+	struct ttm_resource *res = bo->resource;
+	struct ttm_buffer_object *ghost;
+	struct dma_fence *fence = NULL;
+	int ret;
+
+	ret = dma_resv_get_singleton(bo->base.resv, DMA_RESV_USAGE_KERNEL,
+				     &fence);
+	if (!ret && fence) {
+		/* The ghost holds only @old_tt, @bo keeps its resource. */
+		bo->resource = NULL;
+		ret = ttm_buffer_object_transfer(bo, &ghost);
+		bo->resource = res;
+		if (!ret) {
+			ghost->ttm = old_tt;
+			dma_resv_add_fence(&ghost->base._resv, fence,
+					   DMA_RESV_USAGE_KERNEL);
+			dma_resv_unlock(&ghost->base._resv);
+			ttm_bo_put(ghost);
+			dma_fence_put(fence);
+			return;
+		}
+	}
+
+	if (fence) {
+		dma_fence_wait(fence, false);
+		dma_fence_put(fence);
+	} else if (ret) {
+		dma_resv_wait_timeout(bo->base.resv, DMA_RESV_USAGE_KERNEL,
+				      false, MAX_SCHEDULE_TIMEOUT);
+	}
+
+	ttm_tt_unpopulate(bo->bdev, old_tt);
+	ttm_tt_destroy(bo->bdev, old_tt);
+}
+
+/**
+ * ttm_bo_defrag() - Re-back a buffer object with beneficial-order pages
+ * @bo: The buffer object, with its dma-resv lock held.
+ * @ctx: The operation context.
+ * @pp: Beneficial-order chunks preallocated with ttm_pool_prealloc_fill().
+ *
+ * Build a new tt for @bo in which every beneficial-order region currently
+ * backed by sub-optimal chunks gets one of the chunks from @pp, while all
+ * other chunks are shared with the current tt rather than reallocated. The
+ * driver's &ttm_device_funcs.defrag callback then copies the replaced chunks
+ * and switches the device mappings over, after which the old tt is released
+ * once the copy has signaled. The resource of @bo is left untouched.
+ *
+ * No memory is allocated at the beneficial order under the lock: if @pp runs
+ * out, the remaining sub-optimal regions are kept and the new tt stays flagged
+ * with ttm_tt_is_beneficial_order_failed() for another pass.
+ *
+ * Return: 0 on success or if there was nothing to defragment, -ENOMEM if no
+ * region could be upgraded, -EBUSY if @bo can't currently be defragmented,
+ * -EOPNOTSUPP if the driver doesn't support it, or another negative error code
+ * on failure. On failure @bo is left as it was.
+ */
+int ttm_bo_defrag(struct ttm_buffer_object *bo, struct ttm_operation_ctx *ctx,
+		  struct ttm_pool_prealloc *pp)
+{
+	struct ttm_device *bdev = bo->bdev;
+	struct ttm_tt *old_tt = bo->ttm;
+	struct ttm_pool_defrag defrag = {
+		.src = old_tt,
+		.pp = pp,
+	};
+	struct ttm_operation_ctx populate_ctx;
+	struct ttm_tt *new_tt;
+	int ret;
+
+	dma_resv_assert_held(bo->base.resv);
+
+	if (!bdev->funcs->defrag)
+		return -EOPNOTSUPP;
+
+	if (!old_tt || !ttm_tt_suboptimal_pages(old_tt))
+		return 0;
+
+	if (bo->type == ttm_bo_type_sg || bo->pin_count || !bo->resource ||
+	    !ttm_manager_type(bdev, bo->resource->mem_type)->use_tt ||
+	    !ttm_tt_is_populated(old_tt) || ttm_tt_is_swapped(old_tt))
+		return -EBUSY;
+
+	if (pp->used >= pp->count)
+		return -ENOMEM;
+
+	bo->ttm = NULL;
+	ret = ttm_tt_create(bo, false);
+	new_tt = bo->ttm;
+	bo->ttm = old_tt;
+	if (ret)
+		return ret;
+
+	/*
+	 * Populating may swap out other BOs to stay within the global page
+	 * limit. @old_tt is the copy source, so @bo itself must never be picked,
+	 * even if @ctx allows evicting reserved BOs.
+	 */
+	populate_ctx = *ctx;
+	populate_ctx.allow_res_evict = false;
+
+	new_tt->defrag = &defrag;
+	ret = ttm_tt_populate(bdev, new_tt, &populate_ctx);
+	new_tt->defrag = NULL;
+	if (ret)
+		goto err_destroy;
+
+	/* CPU mappings of @old_tt must not outlive the copy out of it. */
+	ttm_bo_unmap_virtual(bo);
+
+	bo->ttm = new_tt;
+	ret = bdev->funcs->defrag(bo, old_tt, ctx);
+	if (ret) {
+		bo->ttm = old_tt;
+		ttm_pool_defrag_disown(new_tt, old_tt);
+		ttm_tt_unpopulate(bdev, new_tt);
+		goto err_destroy;
+	}
+
+	ttm_pool_defrag_disown(old_tt, new_tt);
+	ttm_bo_defrag_release_old_tt(bo, old_tt);
+
+	return 0;
+
+err_destroy:
+	ttm_tt_destroy(bdev, new_tt);
+	return ret;
+}
+EXPORT_SYMBOL(ttm_bo_defrag);
 
 static void ttm_bo_move_pipeline_evict(struct ttm_buffer_object *bo,
 				       struct dma_fence *fence)

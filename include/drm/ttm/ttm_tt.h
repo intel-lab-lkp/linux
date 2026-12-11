@@ -141,6 +141,11 @@ struct ttm_tt {
 	 * allocator on populate. Use ttm_tt_suboptimal_pages() to access.
 	 */
 	pgoff_t nr_suboptimal_pages;
+	/**
+	 * @defrag: Defragmentation state, set only while ttm_bo_defrag()
+	 * populates this tt. TTM private.
+	 */
+	struct ttm_pool_defrag *defrag;
 };
 
 /**

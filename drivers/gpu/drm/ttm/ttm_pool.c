@@ -1054,6 +1054,162 @@ error_free_all:
 	return r;
 }
 
+/*
+ * Borrow the @nr page chunk at @off of @src into @alloc. The pages stay owned
+ * by @src until ttm_bo_defrag() commits.
+ */
+static void ttm_pool_defrag_borrow(const struct ttm_tt *src, pgoff_t off,
+				   pgoff_t nr, struct ttm_pool_alloc_state *alloc)
+{
+	ttm_pool_account_chunk(alloc, nr);
+
+	memcpy(alloc->pages, &src->pages[off], nr * sizeof(*alloc->pages));
+	alloc->pages += nr;
+	alloc->remaining_pages -= nr;
+
+	if (alloc->dma_addr) {
+		memcpy(alloc->dma_addr, &src->dma_address[off],
+		       nr * sizeof(*alloc->dma_addr));
+		alloc->dma_addr += nr;
+	}
+}
+
+/* Install the next preallocated chunk of @pp into @alloc. */
+static int ttm_pool_defrag_install(struct ttm_pool *pool,
+				   struct ttm_pool_prealloc *pp,
+				   struct ttm_pool_alloc_state *alloc)
+{
+	unsigned int i = pp->used++;
+	struct page *p = pp->pages[i];
+	dma_addr_t dma = 0;
+	int r;
+
+	if (alloc->dma_addr) {
+		if (pp->dma_addrs) {
+			dma = pp->dma_addrs[i];
+		} else {
+			r = ttm_pool_map(pool, pp->order, p, &dma);
+			if (r) {
+				ttm_pool_free_page(pool, pp->caching, pp->order,
+						   p, false);
+				return r;
+			}
+		}
+	} else if (pp->dma_addrs) {
+		ttm_pool_unmap(pool, pp->dma_addrs[i], 1U << pp->order);
+	}
+
+	ttm_pool_allocated_page_commit(p, dma, alloc, 1UL << pp->order);
+
+	return 0;
+}
+
+/**
+ * ttm_pool_defrag_disown() - Drop the chunks a tt shares with another tt
+ * @tt: The tt to clear the shared slots of.
+ * @src: The tt the chunks may be shared with.
+ *
+ * A defragmented tt borrows chunks of its source tt (the same struct page at
+ * the same index) instead of reallocating them. Clear @tt's slots for every
+ * chunk it shares with @src, so tearing @tt down leaves those pages to @src.
+ * Used to unwind a failed defragmentation (disown from the new tt) and to
+ * commit a successful one (disown from the old tt).
+ */
+void ttm_pool_defrag_disown(struct ttm_tt *tt, const struct ttm_tt *src)
+{
+	pgoff_t i = 0, nr;
+
+	/* Defrag never runs on DMA-alloc pools, so page->private is the order. */
+	for (i = 0; i < tt->num_pages; i += nr) {
+		struct page *p = src->pages[i];
+
+		nr = p ? 1UL << ttm_pool_page_order_nodma(p) : 1;
+		nr = min(nr, tt->num_pages - i);
+		if (p && tt->pages[i] == p)
+			memset(&tt->pages[i], 0, nr * sizeof(*tt->pages));
+	}
+}
+
+/*
+ * Populate @tt as a defragmented copy of @defrag->src: every beneficial-order
+ * aligned region of the source backed by sub-optimal chunks gets a chunk from
+ * @defrag->pp, everything else is borrowed from the source as is. Once the bag
+ * runs dry the remainder is borrowed and @tt is left flagged as sub-optimal.
+ *
+ * Source chunks are self-aligned (see __ttm_pool_alloc()), so a sub-optimal
+ * chunk at a beneficial-order boundary means the whole region is made of
+ * sub-optimal chunks, and every offset visited here is a source chunk head.
+ */
+static int ttm_pool_defrag_alloc(struct ttm_pool *pool, struct ttm_tt *tt,
+				 const struct ttm_pool_defrag *defrag)
+{
+	unsigned int beneficial = ttm_pool_beneficial_order(pool);
+	struct ttm_pool_prealloc *pp = defrag->pp;
+	struct ttm_tt *src = defrag->src;
+	pgoff_t bnr = 1UL << beneficial;
+	struct ttm_pool_alloc_state alloc;
+	bool upgraded = false;
+	pgoff_t off = 0;
+	int r;
+
+	if (WARN_ON_ONCE(!beneficial || ttm_pool_uses_dma_alloc(pool) ||
+			 pp->order != beneficial || pp->caching != tt->caching ||
+			 src->caching != tt->caching ||
+			 src->num_pages != tt->num_pages ||
+			 !src->dma_address != !tt->dma_address ||
+			 !ttm_tt_is_populated(src) || ttm_tt_is_swapped(src)))
+		return -EINVAL;
+
+	tt->page_flags &= ~TTM_TT_FLAG_BENEFICIAL_ORDER_FAILED;
+	ttm_pool_alloc_state_init(pool, tt, &alloc);
+
+	while (alloc.remaining_pages) {
+		struct page *p = src->pages[off];
+		unsigned int order;
+		pgoff_t nr;
+
+		if (WARN_ON_ONCE(!p)) {
+			r = -EINVAL;
+			goto err_free;
+		}
+
+		order = ttm_pool_page_order_nodma(p);
+		nr = 1UL << order;
+		if (WARN_ON_ONCE(!IS_ALIGNED(off, nr) ||
+				 nr > alloc.remaining_pages)) {
+			r = -EINVAL;
+			goto err_free;
+		}
+
+		if (order < beneficial && IS_ALIGNED(off, bnr) &&
+		    bnr <= alloc.remaining_pages && pp->used < pp->count) {
+			r = ttm_pool_defrag_install(pool, pp, &alloc);
+			if (r)
+				goto err_free;
+			upgraded = true;
+			off += bnr;
+			continue;
+		}
+
+		ttm_pool_defrag_borrow(src, off, nr, &alloc);
+		off += nr;
+	}
+
+	if (!upgraded) {
+		r = -ENOMEM;
+		goto err_free;
+	}
+
+	ttm_pool_alloc_state_finish(tt, &alloc);
+
+	return 0;
+
+err_free:
+	ttm_pool_defrag_disown(tt, src);
+	ttm_pool_free_range(pool, tt, tt->caching, 0, off);
+	return r;
+}
+
 /**
  * ttm_pool_alloc - Fill a ttm_tt object
  *
@@ -1074,6 +1230,9 @@ int ttm_pool_alloc(struct ttm_pool *pool, struct ttm_tt *tt,
 
 	if (WARN_ON(ttm_tt_is_backed_up(tt)))
 		return -EINVAL;
+
+	if (tt->defrag)
+		return ttm_pool_defrag_alloc(pool, tt, tt->defrag);
 
 	tt->page_flags &= ~TTM_TT_FLAG_BENEFICIAL_ORDER_FAILED;
 	ttm_pool_alloc_state_init(pool, tt, &alloc);

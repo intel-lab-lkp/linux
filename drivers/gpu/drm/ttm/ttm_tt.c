@@ -165,6 +165,7 @@ static void ttm_tt_init_fields(struct ttm_tt *ttm,
 	ttm->restore = NULL;
 	ttm->backup = NULL;
 	ttm->nr_suboptimal_pages = 0;
+	ttm->defrag = NULL;
 }
 
 int ttm_tt_init(struct ttm_tt *ttm, struct ttm_buffer_object *bo,
