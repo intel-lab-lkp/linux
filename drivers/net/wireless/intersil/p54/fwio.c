@@ -475,6 +475,10 @@ int p54_scan(struct p54_common *priv, u16 mode, u16 dwell)
 			continue;
 
 		if (priv->rxhw == PDR_SYNTH_FRONTEND_LONGBOW) {
+			if (priv->output_limit->entry_size >
+			    sizeof(body->longbow))
+				goto err;
+
 			memcpy(&body->longbow.power_limits,
 			       (void *) entry_freq + sizeof(__le16),
 			       priv->output_limit->entry_size);
@@ -505,6 +509,11 @@ int p54_scan(struct p54_common *priv, u16 mode, u16 dwell)
 		}
 
 		if (priv->rxhw == PDR_SYNTH_FRONTEND_LONGBOW) {
+			if (priv->curve_data->entry_size >
+			    sizeof(body->longbow) -
+			    offsetof(struct p54_scan_body_longbow, curve_data))
+				goto err;
+
 			memcpy(&body->longbow.curve_data,
 				entry + sizeof(__le16),
 				priv->curve_data->entry_size);
