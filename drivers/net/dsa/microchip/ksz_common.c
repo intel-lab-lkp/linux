@@ -2516,8 +2516,22 @@ void ksz_irq_bus_sync_unlock(struct irq_data *d)
 {
 	struct ksz_irq *kirq  = irq_data_get_irq_chip_data(d);
 	struct ksz_device *dev = kirq->dev;
-	int ret;
+	int port, ret;
 
+	port = (kirq->reg_mask & 0xf000) >> 12;
+	if (port > 0 && (kirq->reg_mask & 0xff) == REG_PORT_INT_MASK &&
+	    !(kirq->masked & BIT(PORT_SRC_PHY_INT))) {
+		u8 data;
+
+		/* Need to read PHY interrupt status to acknowledge the
+		 * PHY interrupt during suspend as the core PHY driver skips
+		 * the interrupt handling.
+		 */
+		ret = ksz_read8(dev, kirq->reg_status, &data);
+		if (!ret && (data & BIT(PORT_SRC_PHY_INT)))
+			ret = dev->ds->ops->phy_read(dev->ds, port - 1,
+						     MII_TPISTATUS);
+	}
 	ret = ksz_write8(dev, kirq->reg_mask, kirq->masked);
 	if (ret)
 		dev_err(dev->dev, "failed to change IRQ mask\n");
