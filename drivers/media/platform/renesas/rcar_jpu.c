@@ -1689,6 +1689,7 @@ static void jpu_remove(struct platform_device *pdev)
 
 	video_unregister_device(&jpu->vfd_decoder);
 	video_unregister_device(&jpu->vfd_encoder);
+	devm_free_irq(&pdev->dev, platform_get_irq(pdev, 0), jpu);
 	v4l2_m2m_release(jpu->m2m_dev);
 	v4l2_device_unregister(&jpu->v4l2_dev);
 }
