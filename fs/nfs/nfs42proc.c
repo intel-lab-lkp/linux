@@ -1323,13 +1323,16 @@ static int _nfs42_proc_clone(struct rpc_message *msg, struct file *src_f,
 				     res.dst_fattr);
 		/*
 		 * nfs_post_op_update_inode() would mark ctime invalid, so the
-		 * reply's ctime would overwrite the delegated stamp.
+		 * reply's ctime would overwrite the delegated stamp. Keep its
+		 * barrier against older GETATTR replies, though.
 		 */
-		if (nfs_have_delegated_mtime(dst_inode))
+		if (nfs_have_delegated_mtime(dst_inode)) {
+			nfs_fattr_set_barrier(res.dst_fattr);
 			status = nfs_refresh_inode(dst_inode, res.dst_fattr);
-		else
+		} else {
 			status = nfs_post_op_update_inode(dst_inode,
 							  res.dst_fattr);
+		}
 	}
 
 	kfree(res.dst_fattr);
