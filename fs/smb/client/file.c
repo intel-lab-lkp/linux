@@ -2138,6 +2138,8 @@ int cifs_closedir(struct inode *inode, struct file *file)
 	return rc;
 }
 
+static atomic64_t lock_id_seq = ATOMIC64_INIT(0);
+
 static struct cifsLockInfo *
 cifs_lock_init(__u64 offset, __u64 length, __u8 type, __u16 flags,
 	       fl_owner_t owner)
@@ -2151,8 +2153,10 @@ cifs_lock_init(__u64 offset, __u64 length, __u8 type, __u16 flags,
 	lock->type = type;
 	lock->pid = current->tgid;
 	lock->owner = owner;
+	lock->id = atomic64_inc_return(&lock_id_seq);
 	lock->flags = flags;
 	lock->pending = false;
+	lock->on_server = false;
 	INIT_LIST_HEAD(&lock->blist);
 	init_waitqueue_head(&lock->block_q);
 	return lock;
@@ -2294,10 +2298,12 @@ static void cifs_lock_settle(struct cifsFileInfo *cfile,
 	struct cifsInodeInfo *cinode = CIFS_I(d_inode(cfile->dentry));
 
 	cifs_down_write(&cinode->lock_sem);
-	if (rc)
+	if (rc) {
 		list_del(&lock->llist);
-	else
+	} else {
 		lock->pending = false;
+		lock->on_server = true;
+	}
 	cifs_del_lock_waiters(lock);
 	up_write(&cinode->lock_sem);
 	if (rc)
@@ -2360,6 +2366,142 @@ try_again:
 	return rc;
 }
 
+struct cifs_lock_undo {
+	struct work_struct	work;
+	struct completion	done;
+	struct cifsFileInfo	*cfile;
+	refcount_t		ref;
+	u64			id;
+};
+
+static bool lock_range_stacked(struct cifsFileInfo *cfile,
+			       struct cifsLockInfo *lock)
+{
+	struct cifsLockInfo *li;
+
+	list_for_each_entry(li, &cfile->llist->locks, llist) {
+		if (li == lock || li->type == lock->type ||
+		    !(li->on_server || li->pending))
+			continue;
+		if (li->offset == lock->offset && li->length == lock->length)
+			return true;
+	}
+	return false;
+}
+
+static int cifs_lock_undo_unlock(struct cifsFileInfo *cfile,
+				 struct cifsLockInfo *li, unsigned int xid)
+{
+	struct cifs_tcon *tcon = tlink_tcon(cfile->tlink);
+	struct TCP_Server_Info *server;
+
+	server = tcon->ses->server;
+#ifdef CONFIG_CIFS_ALLOW_INSECURE_LEGACY
+	if (is_smb1(server))
+		return CIFSSMBLock(xid, tcon, cfile->fid.netfid, li->pid,
+				   li->length, li->offset, 1, 0, (__u8)li->type,
+				   false, 0);
+#endif /* CONFIG_CIFS_ALLOW_INSECURE_LEGACY */
+	return server->ops->mand_lock(xid, cfile, li->offset, li->length,
+				      li->type, 0, 1, false);
+}
+
+static struct cifsLockInfo *cifs_lock_find(struct cifsFileInfo *cfile, u64 id)
+{
+	struct cifsLockInfo *li;
+
+	list_for_each_entry(li, &cfile->llist->locks, llist) {
+		if (li->id == id)
+			return li;
+	}
+	return NULL;
+}
+
+static bool cifs_lock_handle_lost(struct cifsFileInfo *cfile, int rc,
+				  __u64 vfid, __u16 nfid)
+{
+	return rc == -EAGAIN || rc == -EHOSTDOWN || cfile->invalidHandle ||
+	       cfile->fid.volatile_fid != vfid || cfile->fid.netfid != nfid;
+}
+
+static void cifs_lock_remove(struct cifsFileInfo *cfile, u64 id)
+{
+	struct cifsInodeInfo *cinode = CIFS_I(d_inode(cfile->dentry));
+	struct cifsLockInfo *li;
+	unsigned int xid;
+	__u64 vfid;
+	__u16 nfid;
+	int rc = 0;
+
+	xid = get_xid();
+	cifs_down_write(&cinode->lock_sem);
+	li = cifs_lock_find(cfile, id);
+	if (li && li->on_server) {
+		if (lock_range_stacked(cfile, li)) {
+			li = NULL;
+		} else {
+			li->pending = true;
+			vfid = cfile->fid.volatile_fid;
+			nfid = cfile->fid.netfid;
+			up_write(&cinode->lock_sem);
+			rc = cifs_lock_undo_unlock(cfile, li, xid);
+			cifs_down_write(&cinode->lock_sem);
+			li->pending = false;
+			if (rc &&
+			    !cifs_lock_handle_lost(cfile, rc, vfid, nfid)) {
+				cifs_del_lock_waiters(li);
+				li = NULL;
+			}
+		}
+	}
+	if (li) {
+		list_del(&li->llist);
+		cifs_del_lock_waiters(li);
+		kfree(li);
+	}
+	up_write(&cinode->lock_sem);
+	free_xid(xid);
+}
+
+static void cifs_lock_undo_put(struct cifs_lock_undo *undo)
+{
+	if (refcount_dec_and_test(&undo->ref))
+		kfree(undo);
+}
+
+static void cifs_lock_undo_work(struct work_struct *work)
+{
+	struct cifs_lock_undo *undo;
+
+	undo = container_of(work, struct cifs_lock_undo, work);
+	cifs_lock_remove(undo->cfile, undo->id);
+	_cifsFileInfo_put(undo->cfile, false, true);
+	complete(&undo->done);
+	cifs_lock_undo_put(undo);
+}
+
+static void cifs_lock_undo(struct cifsFileInfo *cfile, u64 id)
+{
+	struct cifs_lock_undo *undo;
+
+	undo = kmalloc_obj(*undo);
+	if (!undo) {
+		cifs_lock_remove(cfile, id);
+		return;
+	}
+	*undo = (struct cifs_lock_undo) {
+		.cfile	= cifsFileInfo_get(cfile),
+		.id	= id,
+	};
+	INIT_WORK(&undo->work, cifs_lock_undo_work);
+	init_completion(&undo->done);
+	refcount_set(&undo->ref, 2);
+	queue_work(cifsoplockd_wq, &undo->work);
+	wait_for_completion_state(&undo->done,
+				  TASK_KILLABLE | TASK_FREEZABLE);
+	cifs_lock_undo_put(undo);
+}
+
 #ifdef CONFIG_CIFS_ALLOW_INSECURE_LEGACY
 /*
  * Check if there is another lock that prevents us to set the lock (posix
@@ -2417,12 +2559,23 @@ cifs_posix_lock_set(struct file *file, struct file_lock *flock)
 	return rc;
 }
 
+static void cifs_locks_pushed(struct cifsLockInfo *li, int type,
+			      unsigned int num)
+{
+	for (; num; li = list_prev_entry(li, llist)) {
+		if (li->type != type || li->pending)
+			continue;
+		li->on_server = true;
+		num--;
+	}
+}
+
 int
 cifs_push_mandatory_locks(struct cifsFileInfo *cfile)
 {
 	unsigned int xid;
 	int rc = 0, stored_rc;
-	struct cifsLockInfo *li, *tmp;
+	struct cifsLockInfo *li, *tmp, *last;
 	struct cifs_tcon *tcon;
 	unsigned int num, max_num, max_buf;
 	LOCKING_ANDX_RANGE *buf, *cur;
@@ -2463,6 +2616,7 @@ cifs_push_mandatory_locks(struct cifsFileInfo *cfile)
 		list_for_each_entry_safe(li, tmp, &cfile->llist->locks, llist) {
 			if (li->type != types[i] || li->pending)
 				continue;
+			last = li;
 			cur->Pid = cpu_to_le16(li->pid);
 			cur->LengthLow = cpu_to_le32((u32)li->length);
 			cur->LengthHigh = cpu_to_le32((u32)(li->length>>32));
@@ -2475,6 +2629,8 @@ cifs_push_mandatory_locks(struct cifsFileInfo *cfile)
 						       buf);
 				if (stored_rc)
 					rc = stored_rc;
+				else
+					cifs_locks_pushed(last, types[i], num);
 				cur = buf;
 				num = 0;
 			} else
@@ -2486,6 +2642,8 @@ cifs_push_mandatory_locks(struct cifsFileInfo *cfile)
 					       (__u8)types[i], 0, num, buf);
 			if (stored_rc)
 				rc = stored_rc;
+			else
+				cifs_locks_pushed(last, types[i], num);
 		}
 	}
 
@@ -2918,6 +3076,7 @@ cifs_setlk(struct file *file, struct file_lock *flock, __u32 type,
 	struct cifs_tcon *tcon = tlink_tcon(cfile->tlink);
 	struct TCP_Server_Info *server = tcon->ses->server;
 	struct inode *inode = d_inode(cfile->dentry);
+	u64 lock_id = 0;
 
 #ifdef CONFIG_CIFS_ALLOW_INSECURE_LEGACY
 	if (posix_lck) {
@@ -2949,6 +3108,7 @@ cifs_setlk(struct file *file, struct file_lock *flock, __u32 type,
 				      flock->c.flc_flags, flock->c.flc_owner);
 		if (!lock)
 			return -ENOMEM;
+		lock_id = lock->id;
 
 		rc = cifs_lock_add_if(cfile, lock, wait_flag, xid);
 		if (rc < 0) {
@@ -2995,6 +3155,8 @@ out:
 				return rc;
 		}
 		rc = locks_lock_file_wait(file, flock);
+		if (rc && lock_id)
+			cifs_lock_undo(cfile, lock_id);
 	}
 	return rc;
 }

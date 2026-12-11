@@ -390,13 +390,23 @@ smb2_unlock_range(struct cifsFileInfo *cfile, struct file_lock *flock,
 	return rc;
 }
 
+static void smb2_locks_pushed(struct cifsLockInfo *li, unsigned int num)
+{
+	for (; num; li = list_prev_entry(li, llist)) {
+		if (li->pending)
+			continue;
+		li->on_server = true;
+		num--;
+	}
+}
+
 static int
 smb2_push_mand_fdlocks(struct cifs_fid_locks *fdlocks, const unsigned int xid,
 		       struct smb2_lock_element *buf, unsigned int max_num)
 {
 	int rc = 0, stored_rc;
 	struct cifsFileInfo *cfile = fdlocks->cfile;
-	struct cifsLockInfo *li;
+	struct cifsLockInfo *li, *last;
 	unsigned int num = 0;
 	struct smb2_lock_element *cur = buf;
 	struct cifs_tcon *tcon = tlink_tcon(cfile->tlink);
@@ -404,6 +414,7 @@ smb2_push_mand_fdlocks(struct cifs_fid_locks *fdlocks, const unsigned int xid,
 	list_for_each_entry(li, &fdlocks->locks, llist) {
 		if (li->pending)
 			continue;
+		last = li;
 		cur->Length = cpu_to_le64(li->length);
 		cur->Offset = cpu_to_le64(li->offset);
 		cur->Flags = cpu_to_le32(li->type |
@@ -415,6 +426,8 @@ smb2_push_mand_fdlocks(struct cifs_fid_locks *fdlocks, const unsigned int xid,
 					       current->tgid, num, buf);
 			if (stored_rc)
 				rc = stored_rc;
+			else
+				smb2_locks_pushed(last, num);
 			cur = buf;
 			num = 0;
 		} else
@@ -427,6 +440,8 @@ smb2_push_mand_fdlocks(struct cifs_fid_locks *fdlocks, const unsigned int xid,
 				       current->tgid, num, buf);
 		if (stored_rc)
 			rc = stored_rc;
+		else
+			smb2_locks_pushed(last, num);
 	}
 
 	return rc;
