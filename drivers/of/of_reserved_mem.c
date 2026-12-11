@@ -45,15 +45,16 @@ static int __init early_init_dt_alloc_reserved_memory_arch(phys_addr_t size,
 	if (!base)
 		return -ENOMEM;
 
-	*res_base = base;
 	if (nomap) {
 		err = memblock_mark_nomap(base, size);
-		if (err)
+		if (err) {
 			memblock_phys_free(base, size);
+			return err;
+		}
 	}
 
-	if (!err)
-		kmemleak_ignore_phys(base);
+	*res_base = base;
+	kmemleak_ignore_phys(base);
 
 	return err;
 }
