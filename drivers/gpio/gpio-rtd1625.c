@@ -477,6 +477,15 @@ static struct irq_chip rtd1625_iso_gpio_irq_chip = {
 	.irq_release_resources = rtd1625_gpio_irq_release_resources,
 };
 
+static void rtd1625_gpio_remove_irqs(void *private)
+{
+	struct rtd1625_gpio *data = private;
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(data->irqs); i++)
+		if (data->irqs[i])
+			irq_set_chained_handler_and_data(data->irqs[i], NULL, NULL);
+}
+
 static int rtd1625_gpio_setup_irq(struct platform_device *pdev, struct rtd1625_gpio *data)
 {
 	unsigned int num_irqs;
@@ -496,10 +505,12 @@ static int rtd1625_gpio_setup_irq(struct platform_device *pdev, struct rtd1625_g
 			return irq;
 
 		data->irqs[i] = irq;
-		irq_set_chained_handler_and_data(data->irqs[i], rtd1625_gpio_irq_handle, data);
 	}
 
-	return 0;
+	for (unsigned int i = 0; i < num_irqs; i++)
+		irq_set_chained_handler_and_data(data->irqs[i], rtd1625_gpio_irq_handle, data);
+
+	return devm_add_action_or_reset(&pdev->dev, rtd1625_gpio_remove_irqs, data);
 }
 
 static int rtd1625_gpio_irq_map(struct irq_domain *domain, unsigned int irq,
@@ -541,7 +552,6 @@ static int rtd1625_gpio_probe(struct platform_device *pdev)
 	struct gpio_regmap *gpio_reg;
 	struct rtd1625_gpio *data;
 	void __iomem *irq_base;
-	int ret;
 
 	data = devm_kzalloc_obj(dev, *data);
 	if (!data)
@@ -588,10 +598,6 @@ static int rtd1625_gpio_probe(struct platform_device *pdev)
 	if (IS_ERR(data->domain))
 		return PTR_ERR(data->domain);
 
-	ret = rtd1625_gpio_setup_irq(pdev, data);
-	if (ret)
-		return ret;
-
 	config.irq_domain = data->domain;
 	config.drvdata = data;
 
@@ -601,7 +607,7 @@ static int rtd1625_gpio_probe(struct platform_device *pdev)
 
 	data->gpio_reg = gpio_reg;
 
-	return 0;
+	return rtd1625_gpio_setup_irq(pdev, data);
 }
 
 static const struct rtd1625_gpio_info rtd1625_iso_gpio_info = {
