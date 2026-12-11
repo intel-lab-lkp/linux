@@ -68,7 +68,7 @@ static int init_dyn_protmem(struct optee_protmem_dyn_pool *rp)
 	if (rc)
 		goto err_free_pool;
 
-	refcount_set(&rp->refcount, 1);
+	refcount_set_release(&rp->refcount, 1);
 	return 0;
 
 err_free_pool:
@@ -87,14 +87,13 @@ static int get_dyn_protmem(struct optee_protmem_dyn_pool *rp)
 {
 	int rc = 0;
 
-	if (!refcount_inc_not_zero(&rp->refcount)) {
+	if (!refcount_inc_not_zero_acquire(&rp->refcount)) {
 		mutex_lock(&rp->mutex);
 		if (rp->gen_pool) {
 			/*
 			 * Another thread has already initialized the pool
-			 * before us, or the pool was just about to be torn
-			 * down. Either way we only need to increase the
-			 * refcount and we're done.
+			 * before us. We only need to increase the refcount
+			 * and we're done.
 			 */
 			refcount_inc(&rp->refcount);
 		} else {
@@ -121,8 +120,7 @@ static void release_dyn_protmem(struct optee_protmem_dyn_pool *rp)
 
 static void put_dyn_protmem(struct optee_protmem_dyn_pool *rp)
 {
-	if (refcount_dec_and_test(&rp->refcount)) {
-		mutex_lock(&rp->mutex);
+	if (refcount_dec_and_mutex_lock(&rp->refcount, &rp->mutex)) {
 		if (rp->gen_pool)
 			release_dyn_protmem(rp);
 		mutex_unlock(&rp->mutex);
