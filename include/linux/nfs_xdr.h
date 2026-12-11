@@ -468,7 +468,6 @@ struct nfs4_open_delegation {
 			fmode_t			type;
 			__u32			do_recall;
 			nfs4_stateid		stateid;
-			unsigned long		pagemod_limit;
 		};
 		struct {
 			__u32			why_no_delegation;

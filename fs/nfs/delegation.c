@@ -256,13 +256,12 @@ again:
  * @cred: credential to use for request
  * @type: delegation type
  * @stateid: delegation stateid
- * @pagemod_limit: write delegation "space_limit"
  * @deleg_type: raw delegation type
  *
  */
 void nfs_inode_reclaim_delegation(struct inode *inode, const struct cred *cred,
 				  fmode_t type, const nfs4_stateid *stateid,
-				  unsigned long pagemod_limit, u32 deleg_type)
+				  u32 deleg_type)
 {
 	struct nfs_delegation *delegation;
 	const struct cred *oldcred = NULL;
@@ -271,15 +270,13 @@ void nfs_inode_reclaim_delegation(struct inode *inode, const struct cred *cred,
 	delegation = rcu_dereference(NFS_I(inode)->delegation);
 	if (!delegation) {
 		rcu_read_unlock();
-		nfs_inode_set_delegation(inode, cred, type, stateid,
-					 pagemod_limit, deleg_type);
+		nfs_inode_set_delegation(inode, cred, type, stateid, deleg_type);
 		return;
 	}
 
 	spin_lock(&delegation->lock);
 	nfs4_stateid_copy(&delegation->stateid, stateid);
 	delegation->type = type;
-	delegation->pagemod_limit = pagemod_limit;
 	/*
 	 * The server compares the change attribute in a CB_GETATTR reply
 	 * with its own at the time it granted this reclaim, which the
@@ -462,7 +459,6 @@ nfs_update_inplace_delegation(struct nfs_server *server,
 		delegation->stateid.seqid = update->stateid.seqid;
 		smp_wmb();
 		delegation->type = update->type;
-		delegation->pagemod_limit = update->pagemod_limit;
 		if (test_bit(NFS_DELEGATION_REVOKED, &delegation->flags)) {
 			delegation->change_attr = update->change_attr;
 			nfs_update_delegation_cred(delegation, update->cred);
@@ -479,14 +475,13 @@ nfs_update_inplace_delegation(struct nfs_server *server,
  * @cred: cred to use for subsequent delegation processing
  * @type: delegation type
  * @stateid: delegation stateid
- * @pagemod_limit: write delegation "space_limit"
  * @deleg_type: raw delegation type
  *
  * Returns zero on success, or a negative errno value.
  */
 int nfs_inode_set_delegation(struct inode *inode, const struct cred *cred,
 			     fmode_t type, const nfs4_stateid *stateid,
-			     unsigned long pagemod_limit, u32 deleg_type)
+			     u32 deleg_type)
 {
 	struct nfs_server *server = NFS_SERVER(inode);
 	struct nfs_client *clp = server->nfs_client;
@@ -504,7 +499,6 @@ int nfs_inode_set_delegation(struct inode *inode, const struct cred *cred,
 	nfs4_stateid_copy(&delegation->stateid, stateid);
 	refcount_set(&delegation->refcount, 1);
 	delegation->type = type;
-	delegation->pagemod_limit = pagemod_limit;
 	delegation->change_attr = inode_peek_iversion_raw(inode);
 	delegation->cred = get_cred(cred);
 	delegation->inode = inode;
@@ -2086,31 +2080,6 @@ bool nfs4_delegation_defer_close(struct inode *inode)
 		}
 		spin_unlock(&delegation->lock);
 	}
-	rcu_read_unlock();
-	return ret;
-}
-
-/**
- * nfs4_delegation_flush_on_close - Check if we must flush file on close
- * @inode: inode to check
- *
- * This function checks the number of outstanding writes to the file
- * against the delegation 'space_limit' field to see if
- * the spec requires us to flush the file on close.
- */
-bool nfs4_delegation_flush_on_close(const struct inode *inode)
-{
-	struct nfs_inode *nfsi = NFS_I(inode);
-	struct nfs_delegation *delegation;
-	bool ret = true;
-
-	rcu_read_lock();
-	delegation = rcu_dereference(nfsi->delegation);
-	if (delegation == NULL || !(delegation->type & FMODE_WRITE))
-		goto out;
-	if (atomic_long_read(&nfsi->nrequests) < delegation->pagemod_limit)
-		ret = false;
-out:
 	rcu_read_unlock();
 	return ret;
 }
