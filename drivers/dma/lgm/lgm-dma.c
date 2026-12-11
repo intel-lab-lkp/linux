@@ -1445,11 +1445,6 @@ static int ldma_init_v22(struct ldma_dev *d, struct platform_device *pdev)
 	if (d->irq < 0)
 		return d->irq;
 
-	ret = devm_request_irq(&pdev->dev, d->irq, dma_interrupt, 0,
-			       DRIVER_NAME, d);
-	if (ret)
-		return ret;
-
 	d->wq = alloc_ordered_workqueue("dma_wq", WQ_MEM_RECLAIM |
 			WQ_HIGHPRI);
 	if (!d->wq)
@@ -1693,6 +1688,13 @@ static int intel_ldma_probe(struct platform_device *pdev)
 	platform_set_drvdata(pdev, d);
 
 	ldma_dev_init(d);
+
+	if (d->ver == DMA_VER22) {
+		ret = devm_request_irq(&pdev->dev, d->irq, dma_interrupt, 0,
+				       DRIVER_NAME, d);
+		if (ret)
+			return ret;
+	}
 
 	ret = dma_async_device_register(dma_dev);
 	if (ret) {
