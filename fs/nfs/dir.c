@@ -2578,6 +2578,88 @@ out:
 	return error;
 }
 
+/**
+ * nfs_can_discard_unlinked - check whether a busy file's data can be dropped
+ * @dentry: dentry of the file that is about to lose its last link
+ * @base: references that the caller itself holds on @dentry
+ *
+ * close() under a write delegation may return before writeback is done, so
+ * after the last close() the file's WRITE and COMMIT requests may still be
+ * queued or in flight. Each request pins an open context, which holds a
+ * reference to the dentry, so the dentry looks busy to unlink(), which would
+ * then silly-rename it.
+ *
+ * If removing this name drops the file's last link and no file is open on
+ * it, nothing can read that data again, so it can be discarded instead, as
+ * a local filesystem does. A write delegation makes the cached i_nlink
+ * reliable, since another client can't add or remove a link without
+ * recalling it, and the caller keeps the delegation until the REMOVE is done
+ * (see nfs_hold_for_discard()).
+ *
+ * Return: true if every reference to @dentry beyond @base comes from an open
+ * context that no file holds. A reference from anyone else, such as an open()
+ * that has looked up the dentry but not attached its context yet, makes the
+ * counts differ, and the caller falls back to a silly-rename.
+ *
+ * The caller must hold @dentry->d_lock.
+ */
+static bool nfs_can_discard_unlinked(struct dentry *dentry, unsigned int base)
+{
+	struct inode *inode = d_inode(dentry);
+	struct nfs_inode *nfsi = NFS_I(inode);
+	struct nfs_open_context *ctx;
+	unsigned int nctx = 0;
+	bool ret = false;
+
+	lockdep_assert_held(&dentry->d_lock);
+
+	if (!S_ISREG(inode->i_mode) || inode->i_nlink != 1 ||
+	    (READ_ONCE(nfsi->cache_validity) & NFS_INO_INVALID_NLINK))
+		return false;
+	if (!NFS_PROTO(inode)->have_delegation(inode, FMODE_WRITE, 0))
+		return false;
+
+	rcu_read_lock();
+	list_for_each_entry_rcu(ctx, &nfsi->open_files, list) {
+		if (ctx->dentry != dentry ||
+		    test_bit(NFS_CONTEXT_FILE_OPEN, &ctx->flags))
+			goto out;
+		nctx++;
+	}
+	ret = d_count(dentry) == base + nctx;
+out:
+	rcu_read_unlock();
+	return ret;
+}
+
+/*
+ * Hold the write delegation of a file that nfs_can_discard_unlinked()
+ * approved until its REMOVE is done. Returning it first would let
+ * another client link the file before the last name goes, and the file
+ * would live on without the discarded data. Holding it also keeps the
+ * REMOVE from returning it with a flush.
+ *
+ * Return false if the delegation can't be held, and the caller must
+ * silly-rename instead.
+ */
+static bool nfs_hold_for_discard(struct inode *inode)
+{
+	return NFS_PROTO(inode)->hold_delegation &&
+	       NFS_PROTO(inode)->hold_delegation(inode);
+}
+
+/*
+ * Return a delegation that nfs_hold_for_discard() held. If the last link is
+ * gone and the server confirms that it hadn't revoked the delegation, then
+ * drop the file's cached writes, without waiting for WRITE or COMMIT
+ * requests already in flight: they finish on their own, and the open
+ * contexts they pin go with them.
+ */
+static void nfs_return_held(struct inode *inode, bool removed)
+{
+	NFS_PROTO(inode)->return_held_delegation(inode, removed);
+}
+
 /*  We do silly rename. In case sillyrename() returns -EBUSY, the inode
  *  belongs to an active ".nfs..." file and we return -EBUSY.
  *
@@ -2585,6 +2667,8 @@ out:
  */
 int nfs_unlink(struct inode *dir, struct dentry *dentry)
 {
+	struct inode *inode = d_inode(dentry);
+	bool discard = false;
 	int error;
 
 	dfprintk(VFS, "NFS: unlink(%s/%llu, %pd)\n", dir->i_sb->s_id,
@@ -2594,11 +2678,14 @@ int nfs_unlink(struct inode *dir, struct dentry *dentry)
 	spin_lock(&dentry->d_lock);
 	if (d_count(dentry) > 1 && !test_bit(NFS_INO_PRESERVE_UNLINKED,
 					     &NFS_I(d_inode(dentry))->flags)) {
-		spin_unlock(&dentry->d_lock);
-		/* Start asynchronous writeout of the inode */
-		write_inode_now(d_inode(dentry), 0);
-		error = nfs_sillyrename(dir, dentry);
-		goto out;
+		discard = nfs_can_discard_unlinked(dentry, 1);
+		if (!discard) {
+			spin_unlock(&dentry->d_lock);
+			/* Start asynchronous writeout of the inode */
+			write_inode_now(d_inode(dentry), 0);
+			error = nfs_sillyrename(dir, dentry);
+			goto out;
+		}
 	}
 	/* We must prevent any concurrent open until the unlink
 	 * completes.  ->d_revalidate will wait for ->d_fsdata
@@ -2614,7 +2701,19 @@ int nfs_unlink(struct inode *dir, struct dentry *dentry)
 	block_revalidate(dentry);
 
 	spin_unlock(&dentry->d_lock);
+	if (discard && !nfs_hold_for_discard(inode)) {
+		unblock_revalidate(dentry);
+		write_inode_now(inode, 0);
+		error = nfs_sillyrename(dir, dentry);
+		goto out;
+	}
+	/*
+	 * Once the open contexts let go of @dentry, an ENOENT reply makes
+	 * nfs_safe_remove() detach @inode from it, so use @inode after.
+	 */
 	error = nfs_safe_remove(dentry);
+	if (discard)
+		nfs_return_held(inode, error == 0);
 	nfs_dentry_remove_handle_error(dir, dentry, error);
 	unblock_revalidate(dentry);
 out:
