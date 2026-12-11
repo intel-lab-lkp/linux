@@ -1700,6 +1700,26 @@ DEFINE_FREE(sched_cache_group_put, struct sched_cache_group *,
 #define rcu_deref_sched_cache_grp(tsk) \
 	rcu_dereference_check((tsk)->sched_cache_grp, (tsk) == current)
 
+#ifdef CONFIG_NUMA_BALANCING
+/*
+ * Subtract the task's footprint from its old group when the task leaves
+ * it on exit or exec, so the group footprint converges.
+ */
+static void sched_cache_footprint_remove(struct sched_cache_group *grp,
+					 struct task_struct *p)
+{
+	if (!grp)
+		return;
+
+	atomic_long_sub(p->total_numa_faults, &grp->footprint);
+}
+#else
+static void sched_cache_footprint_remove(struct sched_cache_group *grp,
+					 struct task_struct *p)
+{
+}
+#endif
+
 static struct sched_cache_group *sched_cache_replace_grp(struct task_struct *p,
 							 struct sched_cache_group *new)
 {
@@ -1707,6 +1727,8 @@ static struct sched_cache_group *sched_cache_replace_grp(struct task_struct *p,
 
 	old = rcu_deref_sched_cache_grp(p);
 	rcu_assign_pointer(p->sched_cache_grp, new);
+
+	sched_cache_footprint_remove(old, p);
 
 	return old;
 }
@@ -1768,14 +1790,6 @@ void sched_cache_exit_mm(struct task_struct *p)
 {
 	struct sched_cache_group *grp = sched_cache_replace_grp(p, NULL);
 
-#ifdef CONFIG_NUMA_BALANCING
-	/*
-	 * Subtract this task's footprint from the group before dropping the
-	 * reference, so the group footprint converges as its threads exit.
-	 */
-	if (grp && p->total_numa_faults)
-		atomic_long_sub(p->total_numa_faults, &grp->footprint);
-#endif
 	sched_cache_group_put(grp);
 }
 
@@ -1971,10 +1985,10 @@ static void task_tick_cache(struct rq *rq, struct task_struct *p)
  * task's faults converges too - Given the number of threads, it cannot
  * overflow an unsigned long.
  *
- * If a task exits, its corresponding footprint must be subtracted from
- * p->sched_cache_grp->footprint, otherwise the footprint will not
- * converge: the exiting thread's footprint remains unchanged/undecayed.
- * See sched_cache_exit_mm().
+ * If a task exits or execs, its corresponding footprint must be
+ * subtracted from p->sched_cache_grp->footprint, otherwise the footprint
+ * will not converge: the task's footprint remains unchanged/undecayed.
+ * See sched_cache_footprint_remove().
  */
 static void __maybe_unused sched_cache_footprint_add(struct task_struct *p,
 						     long diff_pages)
