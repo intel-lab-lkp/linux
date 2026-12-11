@@ -2526,10 +2526,16 @@ retry:
 			 * LAZYIO is revoked while it was covering for BUFFER
 			 * (dirty pages exist, but BUFFER isn't issued), and to
 			 * Fw kept for them (__ceph_append_dirty_caps()).
+			 *
+			 * So does the revoke of CACHE: the page cache is not
+			 * invalidated while there are dirty pages (see above),
+			 * e.g. those of a mapped write without BUFFER, and
+			 * CACHE stays in use until they are written back.
 			 */
 			if (S_ISREG(inode->i_mode) && ci->i_wrbuffer_ref &&
 			    (revoking & (CEPH_CAP_FILE_BUFFER |
 					 CEPH_CAP_FILE_LAZYIO |
+					 CEPH_CAP_FILE_CACHE |
 					 (cap_used & CEPH_CAP_FILE_WR))))
 				queue_writeback = true;
 		}
