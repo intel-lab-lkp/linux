@@ -4028,6 +4028,7 @@ static void rcu_barrier_handler(void *cpu_in)
 void rcu_barrier(void)
 {
 	uintptr_t cpu;
+	int div = HZ;
 	unsigned long flags;
 	unsigned long gseq;
 	struct rcu_data *rdp;
@@ -4039,8 +4040,24 @@ void rcu_barrier(void)
 	s = rcu_seq_snap(&rcu_state.barrier_sequence);
 	rcu_barrier_trace(TPS("Begin"), -1, s);
 
-	/* Take mutex to serialize concurrent rcu_barrier() requests. */
-	mutex_lock(&rcu_state.barrier_mutex);
+	// Take mutex to serialize concurrent rcu_barrier() requests.
+	// Use exponential backoff for high contention.  If this proves
+	// insufficient, there is always funnel locking.
+	for (;;) {
+		if (mutex_trylock(&rcu_state.barrier_mutex))
+			break;
+		schedule_timeout_uninterruptible(HZ / div);
+		if (rcu_seq_done(&rcu_state.barrier_sequence, s)) {
+			rcu_barrier_trace(TPS("EarlyExitNoMutex"), -1, rcu_state.barrier_sequence);
+			smp_mb(); /* caller's subsequent code after above check. */
+			return;
+		}
+		div = div / 2;
+		if (div <= 0) {
+			mutex_lock(&rcu_state.barrier_mutex);
+			break;
+		}
+	}
 
 	/* Did someone else do our work for us? */
 	if (rcu_seq_done(&rcu_state.barrier_sequence, s)) {
