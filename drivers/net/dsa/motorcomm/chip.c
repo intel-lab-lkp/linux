@@ -1351,21 +1351,29 @@ yt921x_isolation_calc_bridge(struct yt921x_priv *priv, u16 ports_mask,
 
 	/* Block from non-cpu bridge ports ... */
 	dsa_switch_for_each_user_port(dp, ds) {
+		struct dsa_port *other_dp;
 		int port = dp->index;
+		u32 lag_mask;
 
 		if (!(ports_mask & BIT(port)))
 			continue;
+
+		lag_mask = BIT(port);
+		if (dp->lag)
+			dsa_lag_foreach_port(other_dp, ds->dst, dp->lag)
+				if (other_dp->ds == ds)
+					lag_mask |= BIT(other_dp->index);
 
 		/* to non-bridge ports */
 		ctrl = ~ports_mask;
 		/* to isolated ports when isolated */
 		if (isolated_mask & BIT(port))
 			ctrl |= isolated_mask;
-		/* to itself when non-hairpin */
+		/* to itself (or LAG members) when non-hairpin */
 		if (!(hairpin_mask & BIT(port)))
-			ctrl |= BIT(port);
+			ctrl |= lag_mask;
 		else
-			ctrl &= ~BIT(port);
+			ctrl &= ~lag_mask;
 
 		isolation_masks[port] = ctrl;
 	}
