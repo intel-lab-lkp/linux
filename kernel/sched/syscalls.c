@@ -664,15 +664,22 @@ change:
 #endif /* CONFIG_RT_GROUP_SCHED */
 		if (dl_bandwidth_enabled() && dl_policy(policy) &&
 				!(attr->sched_flags & SCHED_FLAG_SUGOV)) {
-			struct root_domain *rd = rcu_dereference_root_domain(rq->rd);
+			/*
+			 * Test the root domain in which @p will run. A
+			 * sleeping task can still be on a CPU of another
+			 * root domain.
+			 */
+			struct root_domain *rd =
+				rcu_dereference_root_domain(cpu_rq(dl_task_admit_cpu(p))->rd);
+			cpumask_t *span = rd->span;
 
 			/*
 			 * Don't allow tasks with an affinity mask smaller than
 			 * the entire root_domain to become SCHED_DEADLINE. We
 			 * will also fail if there's no bandwidth available.
 			 */
-			if (!cpumask_subset(rd->span, &p->cpus_mask) ||
-			    rq->rd->dl_bw.bw == 0) {
+			if (!cpumask_subset(span, &p->cpus_mask) ||
+			    rd->dl_bw.bw == 0) {
 				retval = -EPERM;
 				goto unlock;
 			}
@@ -1209,6 +1216,8 @@ SYSCALL_DEFINE4(sched_getattr, pid_t, pid, struct sched_attr __user *, uattr,
 
 int dl_task_check_affinity(struct task_struct *p, const struct cpumask *mask)
 {
+	unsigned int cpu;
+
 	/*
 	 * If the task isn't a deadline task or admission control is
 	 * disabled then we don't care about affinity changes.
@@ -1228,9 +1237,13 @@ int dl_task_check_affinity(struct task_struct *p, const struct cpumask *mask)
 	 * if admission test is enabled, we only admit -deadline
 	 * tasks allowed to run on all the CPUs in the task's
 	 * root_domain.
+	 *
+	 * That is the root domain in which @p will run. dl_task_admit_cpu()
+	 * gives a CPU of it, as for sched_setattr().
 	 */
+	cpu = dl_task_admit_cpu(p);
 	guard(rcu)();
-	if (!cpumask_subset(rcu_dereference_root_domain(task_rq(p)->rd)->span, mask))
+	if (!cpumask_subset(rcu_dereference_root_domain(cpu_rq(cpu)->rd)->span, mask))
 		return -EBUSY;
 
 	return 0;
