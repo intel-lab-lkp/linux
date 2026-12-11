@@ -463,6 +463,7 @@ static void dsa_port_bridge_destroy(struct dsa_port *dp,
 {
 	struct dsa_bridge *bridge = dp->bridge;
 
+	dsa_port_bridge_mdb_flush(dp);
 	dp->bridge = NULL;
 
 	if (!refcount_dec_and_test(&bridge->refcount))

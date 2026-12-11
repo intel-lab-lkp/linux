@@ -173,14 +173,9 @@ static int dsa_port_do_mdb_add(struct dsa_port *dp,
 	int port = dp->index;
 	int err = 0;
 
-	/* No need to bother with refcounting for user ports */
-	if (!(dsa_port_is_cpu(dp) || dsa_port_is_dsa(dp))) {
-		err = ds->ops->port_mdb_add(ds, port, mdb, db);
-		trace_dsa_mdb_add_hw(dp, mdb->addr, mdb->vid, &db, err);
-
-		return err;
-	}
-
+	/* Counted on user ports too: IP groups that share a MAC address each
+	 * add it.
+	 */
 	mutex_lock(&dp->addr_lists_lock);
 
 	a = dsa_mac_addr_find(&dp->mdbs, mdb->addr, mdb->vid, db);
@@ -225,20 +220,13 @@ static int dsa_port_do_mdb_del(struct dsa_port *dp,
 	int port = dp->index;
 	int err = 0;
 
-	/* No need to bother with refcounting for user ports */
-	if (!(dsa_port_is_cpu(dp) || dsa_port_is_dsa(dp))) {
-		err = ds->ops->port_mdb_del(ds, port, mdb, db);
-		trace_dsa_mdb_del_hw(dp, mdb->addr, mdb->vid, &db, err);
-
-		return err;
-	}
-
 	mutex_lock(&dp->addr_lists_lock);
 
 	a = dsa_mac_addr_find(&dp->mdbs, mdb->addr, mdb->vid, db);
 	if (!a) {
 		trace_dsa_mdb_del_not_found(dp, mdb->addr, mdb->vid, &db);
-		err = -ENOENT;
+		/* The driver may have refused to offload it to a user port */
+		err = dsa_port_is_user(dp) ? -EOPNOTSUPP : -ENOENT;
 		goto out;
 	}
 
@@ -250,7 +238,10 @@ static int dsa_port_do_mdb_del(struct dsa_port *dp,
 
 	err = ds->ops->port_mdb_del(ds, port, mdb, db);
 	trace_dsa_mdb_del_hw(dp, mdb->addr, mdb->vid, &db, err);
-	if (err) {
+	/* The bridge does not retry a deletion from a user port, and the entry
+	 * kept would hide its later additions from the driver.
+	 */
+	if (err && !dsa_port_is_user(dp)) {
 		refcount_set(&a->refcount, 1);
 		goto out;
 	}
@@ -262,6 +253,44 @@ out:
 	mutex_unlock(&dp->addr_lists_lock);
 
 	return err;
+}
+
+/* Delete what is left of the MDB of a user port on its way out of a bridge.
+ * The deletions the bridge replays miss an addition that the switchdev
+ * deferred queue delivers after them, and an addition replay that failed
+ * partway is not undone.
+ */
+void dsa_port_bridge_mdb_flush(struct dsa_port *dp)
+{
+	struct dsa_db db = {
+		.type = DSA_DB_BRIDGE,
+		.bridge = *dp->bridge,
+	};
+	struct dsa_switch *ds = dp->ds;
+	struct dsa_mac_addr *a, *tmp;
+
+	if (!ds->fdb_isolation)
+		db.bridge.num = 0;
+
+	mutex_lock(&dp->addr_lists_lock);
+
+	list_for_each_entry_safe(a, tmp, &dp->mdbs, list) {
+		struct switchdev_obj_port_mdb mdb = {
+			.vid = a->vid,
+		};
+		int err;
+
+		if (!dsa_db_equal(&a->db, &db))
+			continue;
+
+		ether_addr_copy(mdb.addr, a->addr);
+		err = ds->ops->port_mdb_del(ds, dp->index, &mdb, db);
+		trace_dsa_mdb_del_hw(dp, a->addr, a->vid, &db, err);
+		list_del(&a->list);
+		kfree(a);
+	}
+
+	mutex_unlock(&dp->addr_lists_lock);
 }
 
 static int dsa_port_do_fdb_add(struct dsa_port *dp, const unsigned char *addr,

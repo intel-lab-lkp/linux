@@ -121,4 +121,6 @@ int dsa_broadcast(unsigned long e, void *v);
 int dsa_switch_register_notifier(struct dsa_switch *ds);
 void dsa_switch_unregister_notifier(struct dsa_switch *ds);
 
+void dsa_port_bridge_mdb_flush(struct dsa_port *dp);
+
 #endif

@@ -319,8 +319,9 @@ struct dsa_port {
 	 */
 	const struct ethtool_ops *orig_ethtool_ops;
 
-	/* List of MAC addresses that must be forwarded on this port.
-	 * These are only valid on CPU ports and DSA links.
+	/* MAC addresses that must be forwarded on this port, counted by
+	 * their users: unicast ones on CPU ports and DSA links, multicast
+	 * ones on every port.
 	 */
 	struct mutex		addr_lists_lock;
 	struct list_head	fdbs;
