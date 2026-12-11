@@ -66,6 +66,11 @@ properties:
     maxItems: 1
     deprecated: true
 
+  marvell,system-controller:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      Phandle to the system controller node, used to reset the PCIe MAC.
+
 required:
   - interrupt-map
   - clocks
