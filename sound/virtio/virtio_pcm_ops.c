@@ -114,6 +114,8 @@ static int virtsnd_pcm_open(struct snd_pcm_substream *substream)
 
 	snd_pcm_hw_constraint_integer(substream->runtime,
 				      SNDRV_PCM_HW_PARAM_PERIODS);
+	snd_pcm_hw_constraint_integer(substream->runtime,
+				      SNDRV_PCM_HW_PARAM_PERIOD_BYTES);
 
 	vss->stopped = !!virtsnd_pcm_msg_pending_num(vss);
 	vss->suspended = false;
