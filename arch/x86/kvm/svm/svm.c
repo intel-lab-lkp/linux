@@ -1288,6 +1288,15 @@ static void init_vmcb(struct kvm_vcpu *vcpu, bool init_event)
 		control->pml_addr = (u64)__sme_set(page_to_phys(vcpu->arch.pml_page));
 
 		/*
+		 * PML is enabled/disabled when dirty logging of memslots
+		 * change, but it needs to be set here when dirty logging
+		 * is already active, e.g. if this vCPU was created after
+		 * dirty logging has been enabled.
+		 */
+		if (atomic_read(&vcpu->kvm->nr_memslots_dirty_logging))
+			control->misc_ctl |= SVM_MISC_ENABLE_PML;
+
+		/*
 		 * The VMCB control area remains valid after an intercepted SHUTDOWN
 		 * (AMD APM Rev 3.45+), so only initialize PML index on reset to avoid
 		 * discarding already-logged entries that haven't been flushed.
