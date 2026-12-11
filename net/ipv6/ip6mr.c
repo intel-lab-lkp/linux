@@ -1628,6 +1628,10 @@ static int ip6mr_sk_init(struct sock *sk)
 	struct mr_table *mrt;
 	int err = 0;
 
+	lock_sock(sk);
+	sock_set_flag(sk, SOCK_RCU_FREE);
+	release_sock(sk);
+
 	rtnl_lock();
 	mrt = __ip6mr_get_table(net,
 				raw6_sk(sk)->ip6mr_table ? : RT6_TABLE_DFLT);
@@ -1641,7 +1645,6 @@ static int ip6mr_sk_init(struct sock *sk)
 		err = -EADDRINUSE;
 	} else {
 		rcu_assign_pointer(mrt->mroute_sk, sk);
-		sock_set_flag(sk, SOCK_RCU_FREE);
 		atomic_inc(&net->ipv6.devconf_all->mc_forwarding);
 	}
 	spin_unlock(&mrt_lock);
