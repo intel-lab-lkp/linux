@@ -59,6 +59,10 @@
 #define RK3588_RX_CMN_REFCLK_MODE_DIS		(BIT(7) << 16)
 #define RK3588_PCIE1LN_SEL_EN			(GENMASK(1, 0) << 16)
 #define RK3588_PCIE30_PHY_MODE_EN		(GENMASK(2, 0) << 16)
+#define RK3588_PCIE3PHY_GRF_PHY0_CON6		0x118
+#define RK3588_PCIE3PHY_GRF_PHY1_CON6		0x218
+#define RK3588_PHY_CON6_REF_USE_PAD_EN		((BIT(2) << 16) | BIT(2))
+#define RK3588_PHY_CON6_REF_USE_PAD_DIS		(BIT(2) << 16)
 
 struct rockchip_p3phy_ops;
 
@@ -79,6 +83,8 @@ struct rockchip_p3phy_priv {
 	int num_lanes;
 	u32 lanes[4];
 	u32 rx_cmn_refclk_mode[4];
+	bool port0_use_internal_refclk;
+	bool port1_use_internal_refclk;
 	const struct firmware *fw;
 };
 
@@ -206,6 +212,20 @@ static int rockchip_p3phy_rk3588_init(struct rockchip_p3phy_priv *priv)
 	u32 reg = 0;
 	u8 mode = RK3588_LANE_AGGREGATION; /* default */
 	int ret;
+
+	/*
+	 * The GRF is not cleared by the PHY reset, so program the reference
+	 * source explicitly for both ports instead of trusting the reset value.
+	 */
+	regmap_write(priv->phy_grf, RK3588_PCIE3PHY_GRF_PHY0_CON6,
+		     priv->port0_use_internal_refclk ?
+		     RK3588_PHY_CON6_REF_USE_PAD_DIS :
+		     RK3588_PHY_CON6_REF_USE_PAD_EN);
+
+	regmap_write(priv->phy_grf, RK3588_PCIE3PHY_GRF_PHY1_CON6,
+		     priv->port1_use_internal_refclk ?
+		     RK3588_PHY_CON6_REF_USE_PAD_DIS :
+		     RK3588_PHY_CON6_REF_USE_PAD_EN);
 
 	regmap_write(priv->phy_grf, RK3588_PCIE3PHY_GRF_PHY0_LN0_CON1,
 		     priv->rx_cmn_refclk_mode[0] ? RK3588_RX_CMN_REFCLK_MODE_EN :
@@ -399,6 +419,34 @@ static int rockchip_p3phy_probe(struct platform_device *pdev)
 		dev_err(dev, "failed to read rockchip,rx-common-refclk-mode property %d\n",
 			ret);
 		return ret;
+	}
+
+	if (priv->ops == &rk3588_ops) {
+		bool p0_int_refclk = of_property_read_bool(np,
+							   "rockchip,port0-use-internal-refclk");
+		bool p1_int_refclk = of_property_read_bool(np,
+							   "rockchip,port1-use-internal-refclk");
+
+		/*
+		 * An internal reference clock implies a separate-reference-clock
+		 * (SRNS) architecture, so both lanes of the port must be out of
+		 * RX common-refclk mode.  Reject a request that does not match,
+		 * otherwise the port would mix ref_alt_clk with a lane that is
+		 * supposed to receive the clock from its link partner.
+		 */
+		if (p0_int_refclk && (priv->rx_cmn_refclk_mode[0] ||
+				      priv->rx_cmn_refclk_mode[1])) {
+			dev_err(dev, "port0 internal refclk requires both lanes out of RX common-refclk mode\n");
+			return -EINVAL;
+		}
+		if (p1_int_refclk && (priv->rx_cmn_refclk_mode[2] ||
+				      priv->rx_cmn_refclk_mode[3])) {
+			dev_err(dev, "port1 internal refclk requires both lanes out of RX common-refclk mode\n");
+			return -EINVAL;
+		}
+
+		priv->port0_use_internal_refclk = p0_int_refclk;
+		priv->port1_use_internal_refclk = p1_int_refclk;
 	}
 
 	priv->phy = devm_phy_create(dev, NULL, &rockchip_p3phy_ops);
