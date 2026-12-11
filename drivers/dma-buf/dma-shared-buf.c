@@ -523,6 +523,63 @@ dma_shared_buf_map_iommufd(struct p2pdma_provider *provider,
 EXPORT_SYMBOL_NS_GPL(dma_shared_buf_map_iommufd, "DMA_BUF");
 
 /**
+ * dma_shared_buf_map - Helper for an exporter to call to map a buffer
+ *                      according to mutually accepted types
+ * @dev: The importing device
+ * @dir: Direction of the DMA transfer
+ * @types: Mask of enum dma_shared_buf_type describing which types the
+ *         exporter accepts.
+ * @provider: The p2pdma provider of all of @ranges when they are PCI MMIO,
+ *            NULL for system memory
+ * @ranges: The physical ranges of the buffer, in order
+ * @nr_ranges: Number of entries in @ranges
+ * @attrs: DMA attributes to map system memory with, as for
+ *         dma_shared_buf_map_dma_list()
+ *
+ * Convenience function for exporters that can map more than one type. P2P
+ * types are chosen in preference to system memory types when permitted.
+ * Exporters with a different preference order can call the map helpers
+ * directly.
+ *
+ * The P2P types are for MMIO only and require @provider so are skipped if none
+ * is provided.
+ *
+ * Returns: the mapping to return to an importer, -EOPNOTSUPP if none of
+ * @types can map the buffer or another ERR_PTR on error.
+ */
+struct dma_shared_buf *
+dma_shared_buf_map(struct device *dev, enum dma_data_direction dir,
+		   unsigned int types, struct p2pdma_provider *provider,
+		   const struct phys_vec *ranges, size_t nr_ranges,
+		   unsigned long attrs)
+{
+	if (types & DMA_SHARED_BUF_IOMMUFD)
+		return dma_shared_buf_map_iommufd(provider, ranges, nr_ranges);
+
+	if (provider) {
+		if (types & DMA_SHARED_BUF_P2P_DMA_LIST)
+			return dma_shared_buf_map_p2p_dma_list(dev, dir,
+							       provider, ranges,
+							       nr_ranges);
+		if (types & DMA_SHARED_BUF_P2P_SGT)
+			return dma_shared_buf_map_p2p_sgt(dev, dir, provider,
+							  ranges, nr_ranges);
+
+		/* MMIO is never mapped as a system memory type */
+		return ERR_PTR(-EOPNOTSUPP);
+	}
+
+	if (types & DMA_SHARED_BUF_DMA_LIST)
+		return dma_shared_buf_map_dma_list(dev, dir, ranges, nr_ranges,
+						   attrs);
+	if (types & DMA_SHARED_BUF_SGT)
+		return dma_shared_buf_map_sgt(dev, dir, ranges, nr_ranges,
+					      attrs);
+	return ERR_PTR(-EOPNOTSUPP);
+}
+EXPORT_SYMBOL_NS_GPL(dma_shared_buf_map, "DMA_BUF");
+
+/**
  * dma_shared_buf_unmap - Unmap and free a mapping
  * @shared_buf: The mapping to unmap
  * @skip_cpu_sync: True to unmap with DMA_ATTR_SKIP_CPU_SYNC, false to have the

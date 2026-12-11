@@ -117,6 +117,11 @@ dma_shared_buf_map_p2p_sgt(struct device *dev, enum dma_data_direction dir,
 struct dma_shared_buf *
 dma_shared_buf_map_iommufd(struct p2pdma_provider *provider,
 			   const struct phys_vec *ranges, size_t nr_ranges);
+struct dma_shared_buf *
+dma_shared_buf_map(struct device *dev, enum dma_data_direction dir,
+		   unsigned int types, struct p2pdma_provider *provider,
+		   const struct phys_vec *ranges, size_t nr_ranges,
+		   unsigned long attrs);
 void dma_shared_buf_unmap(struct dma_shared_buf *shared_buf,
 			  bool skip_cpu_sync);
 struct phys_vec *dma_shared_buf_ranges_from_pages(struct page **pages,
