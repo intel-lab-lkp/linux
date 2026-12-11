@@ -425,6 +425,8 @@ struct fuse_fs_context {
 	enum fuse_vdax_mode vdax_mode;
 	unsigned int max_read;
 	unsigned int blksize;
+	u32 inode_budget;
+	bool inode_budget_present:1;
 	const char *subtype;
 
 	/* Virtiofs DAX device, may be NULL */

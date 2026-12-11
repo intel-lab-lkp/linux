@@ -72,6 +72,10 @@ struct virtio_fs {
 	unsigned int num_request_queues; /* number of request queues */
 	struct dax_device *dax_dev;
 
+	/* Borrowed until the last mount releases the connection. */
+	struct mutex conn_mutex;
+	struct fuse_conn *mounted_fc;
+
 	unsigned int *mq_map; /* index = cpu id, value = request vq id */
 
 	/* DAX memory window where file contents are mapped */
@@ -111,11 +115,13 @@ static const struct constant_table dax_param_enums[] = {
 enum {
 	OPT_DAX,
 	OPT_DAX_ENUM,
+	OPT_INODE_BUDGET,
 };
 
 static const struct fs_parameter_spec virtio_fs_parameters[] = {
 	fsparam_flag("dax", OPT_DAX),
 	fsparam_enum("dax", OPT_DAX_ENUM, dax_param_enums),
+	fsparam_u32("inode_budget", OPT_INODE_BUDGET),
 	{}
 };
 
@@ -136,6 +142,10 @@ static int virtio_fs_parse_param(struct fs_context *fsc,
 		break;
 	case OPT_DAX_ENUM:
 		ctx->vdax_mode = result.uint_32;
+		break;
+	case OPT_INODE_BUDGET:
+		ctx->inode_budget = result.uint_32;
+		ctx->inode_budget_present = true;
 		break;
 	default:
 		return -EINVAL;
@@ -173,6 +183,57 @@ static inline void dec_in_flight_req(struct virtio_fs_vq *fsvq)
 		complete(&fsvq->in_flight_zero);
 }
 
+static unsigned int inode_budget;
+module_param(inode_budget, uint, 0644);
+MODULE_PARM_DESC(inode_budget,
+		 "Default inode budget for mounts without inode_budget= (0: none)");
+
+/*
+ * Borrow mounted_fc under conn_mutex for the whole callback. Device
+ * removal drains sysfs while holding virtio_fs_mutex, so sysfs callbacks
+ * must remain independent of it.
+ */
+static ssize_t inodes_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	struct virtio_fs *fs = container_of(kobj, struct virtio_fs, kobj);
+	struct fuse_conn *fc;
+
+	guard(mutex)(&fs->conn_mutex);
+	fc = fs->mounted_fc;
+	return sysfs_emit(buf, "%ld\n", fc ? atomic_long_read(&fc->num_inodes) : 0L);
+}
+
+static ssize_t inode_budget_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	struct virtio_fs *fs = container_of(kobj, struct virtio_fs, kobj);
+	struct fuse_conn *fc;
+
+	guard(mutex)(&fs->conn_mutex);
+	fc = fs->mounted_fc;
+	return sysfs_emit(buf, "%u\n", fc ? READ_ONCE(fc->inode_budget) : 0);
+}
+
+static ssize_t inode_budget_store(struct kobject *kobj, struct kobj_attribute *attr,
+				  const char *buf, size_t count)
+{
+	struct virtio_fs *fs = container_of(kobj, struct virtio_fs, kobj);
+	struct fuse_conn *fc;
+	u32 budget;
+	int err = kstrtou32(buf, 0, &budget);
+
+	if (err)
+		return err;
+	guard(mutex)(&fs->conn_mutex);
+	fc = fs->mounted_fc;
+	if (!fc)
+		return -ENODEV;
+	fuse_set_inode_budget(fc, budget);
+	return count;
+}
+
+static struct kobj_attribute virtio_fs_inodes_attr = __ATTR_RO(inodes);
+static struct kobj_attribute virtio_fs_inode_budget_attr = __ATTR_RW(inode_budget);
+
 static ssize_t tag_show(struct kobject *kobj,
 		struct kobj_attribute *attr, char *buf)
 {
@@ -185,6 +246,8 @@ static struct kobj_attribute virtio_fs_tag_attr = __ATTR_RO(tag);
 
 static struct attribute *virtio_fs_attrs[] = {
 	&virtio_fs_tag_attr.attr,
+	&virtio_fs_inodes_attr.attr,
+	&virtio_fs_inode_budget_attr.attr,
 	NULL
 };
 ATTRIBUTE_GROUPS(virtio_fs);
@@ -193,6 +256,7 @@ static void virtio_fs_ktype_release(struct kobject *kobj)
 {
 	struct virtio_fs *vfs = container_of(kobj, struct virtio_fs, kobj);
 
+	mutex_destroy(&vfs->conn_mutex);
 	kfree(vfs->tag);
 	kfree(vfs->mq_map);
 	kfree(vfs->vqs);
@@ -1190,6 +1254,7 @@ static int virtio_fs_probe(struct virtio_device *vdev)
 	fs = kzalloc_obj(*fs);
 	if (!fs)
 		return -ENOMEM;
+	mutex_init(&fs->conn_mutex);
 	kobject_init(&fs->kobj, &virtio_fs_ktype);
 	vdev->priv = fs;
 
@@ -1665,6 +1730,10 @@ static int virtio_fs_fill_super(struct super_block *sb, struct fs_context *fsc)
 	/* Previous unmount will stop all queues. Start these again */
 	virtio_fs_start_all_queues(fs);
 	fuse_send_init(fm);
+	fuse_set_inode_budget(fc, ctx->inode_budget_present ? ctx->inode_budget :
+			      READ_ONCE(inode_budget));
+	scoped_guard(mutex, &fs->conn_mutex)
+		fs->mounted_fc = fc;
 	mutex_unlock(&virtio_fs_mutex);
 	return 0;
 
@@ -1712,9 +1781,16 @@ static void virtio_kill_sb(struct super_block *sb)
 
 	/* If mount failed, we can still be called without any fc */
 	if (sb->s_root) {
+		struct virtio_fs *vfs = fm->fc->chan->iq.priv;
+
 		last = fuse_mount_remove(fm);
-		if (last)
+		if (last) {
+			scoped_guard(mutex, &vfs->conn_mutex) {
+				if (vfs->mounted_fc == fm->fc)
+					vfs->mounted_fc = NULL;
+			}
 			virtio_fs_conn_destroy(fm);
+		}
 	}
 	kill_anon_super(sb);
 	fuse_mount_destroy(fm);
@@ -1727,6 +1803,21 @@ static int virtio_fs_test_super(struct super_block *sb,
 	struct fuse_mount *sb_fm = get_fuse_mount_super(sb);
 
 	return fsc_fm->fc->chan->iq.priv == sb_fm->fc->chan->iq.priv;
+}
+
+static int virtio_fs_validate_budget(struct fs_context *fsc, struct super_block *sb)
+{
+	struct fuse_fs_context *ctx = fsc->fs_private;
+	struct fuse_conn *fc = get_fuse_conn_super(sb);
+
+	if (ctx->inode_budget_present && ctx->inode_budget != READ_ONCE(fc->inode_budget))
+		return invalf(fsc, "Use sysfs to change the mounted inode budget");
+	return 0;
+}
+
+static int virtio_fs_reconfigure(struct fs_context *fsc)
+{
+	return virtio_fs_validate_budget(fsc, fsc->root->d_sb);
 }
 
 static int virtio_fs_get_tree(struct fs_context *fsc)
@@ -1800,6 +1891,12 @@ static int virtio_fs_get_tree(struct fs_context *fsc)
 		}
 
 		sb->s_flags |= SB_ACTIVE;
+	} else {
+		err = virtio_fs_validate_budget(fsc, sb);
+		if (err) {
+			deactivate_locked_super(sb);
+			return err;
+		}
 	}
 
 	WARN_ON(fsc->root);
@@ -1816,6 +1913,7 @@ static const struct fs_context_operations virtio_fs_context_ops = {
 	.free		= virtio_fs_free_fsc,
 	.parse_param	= virtio_fs_parse_param,
 	.get_tree	= virtio_fs_get_tree,
+	.reconfigure	= virtio_fs_reconfigure,
 };
 
 static int virtio_fs_init_fs_context(struct fs_context *fsc)
