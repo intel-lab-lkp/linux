@@ -1101,6 +1101,7 @@ __compound_send_recv(const unsigned int xid, struct cifs_ses *ses,
 		{ .value = 0, .instance = 0 }
 	};
 	unsigned int instance;
+	bool handed_over = false;
 	char *buf;
 
 	optype = flags & CIFS_OP_MASK;
@@ -1192,23 +1193,66 @@ __compound_send_recv(const unsigned int xid, struct cifs_ses *ses,
 	for (i = 0; i < num_rqst; i++)
 		cifs_save_when_sent(mid[i]);
 
-	if (rc < 0) {
-		revert_current_mid(server, num_rqst);
-		server->sequence_number -= 2;
+	if (rc < 0 || (flags & CIFS_NO_SRV_RSP)) {
+		bool send_failed = rc < 0;
+
+		/*
+		 * Like in __cifs_call_async(), the send may fail after
+		 * the requests reached the server, e.g. -EAGAIN from
+		 * smbd_send() after they were posted, then the
+		 * demultiplex thread may already have found or dequeued
+		 * a mid and called its callback, which returns the
+		 * credits of the response, or got an interim response.
+		 * The same can happen to an oplock release without a
+		 * response (CIFS_NO_SRV_RSP, only used by SMB1, where
+		 * the demultiplex thread always dequeues a mid it found
+		 * or reconnects) after a successful send. Only if that
+		 * didn't happen for any of them, we remove them and
+		 * return the credits below. Otherwise we wait for the
+		 * callbacks, which return them, like after a successful
+		 * send, after a failed send the reconnect we ask for
+		 * completes the remaining mids.
+		 */
+		spin_lock(&server->mid_queue_lock);
 		for (i = 0; i < num_rqst; i++) {
-			delete_mid(server, mid[i]);
-			cancelled_mid[i] = true;
+			/* only the reference of the request */
+			if (cifs_mid_handed_over_locked(server, mid[i], 1))
+				handed_over = true;
 		}
-		cond_sock_shutdown(server);
+		if (!handed_over) {
+			for (i = 0; i < num_rqst; i++)
+				__delete_mid_locked(server, mid[i]);
+		}
+		spin_unlock(&server->mid_queue_lock);
+
+		if (handed_over) {
+			cifs_server_dbg(FYI, "send returned %d, but a mid was already handed over\n",
+					rc);
+			if (send_failed)
+				cifs_signal_cifsd_for_reconnect(server, false);
+			rc = 0;
+		} else {
+			if (send_failed) {
+				revert_current_mid(server, num_rqst);
+				server->sequence_number -= 2;
+			}
+			for (i = 0; i < num_rqst; i++) {
+				release_mid(server, mid[i]);
+				cancelled_mid[i] = true;
+			}
+		}
+		if (send_failed)
+			cond_sock_shutdown(server);
 	}
 
 	cifs_server_unlock(server);
 
 	/*
-	 * If sending failed for some reason or it is an oplock break that we
-	 * will not receive a response to - return credits back
+	 * Return the credits of the removed mids, after a failed send or
+	 * for an oplock release that we will not receive a response to,
+	 * the callbacks of handed over mids return them.
 	 */
-	if (rc < 0 || (flags & CIFS_NO_SRV_RSP)) {
+	if (rc < 0 || (!handed_over && (flags & CIFS_NO_SRV_RSP))) {
 		for (i = 0; i < num_rqst; i++)
 			add_credits(server, &credits[i], optype);
 		goto out;
