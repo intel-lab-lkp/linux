@@ -157,6 +157,7 @@ __perf_output_begin(struct perf_output_handle *handle,
 {
 	struct perf_buffer *rb;
 	unsigned long tail, offset, head;
+	long wakeup;
 	int have_lost, page_shift;
 	struct {
 		struct perf_event_header header;
@@ -235,8 +236,10 @@ __perf_output_begin(struct perf_output_handle *handle,
 	 * none of the data stores below can be lifted up by the compiler.
 	 */
 
-	if (unlikely(head - local_read(&rb->wakeup) > rb->watermark))
-		local_add(rb->watermark, &rb->wakeup);
+	wakeup = local_read(&rb->wakeup);
+	if (unlikely((long)(head - wakeup) > rb->watermark))
+		local_cmpxchg(&rb->wakeup, wakeup,
+			      (unsigned long)wakeup + rb->watermark);
 
 	page_shift = PAGE_SHIFT + page_order(rb);
 
