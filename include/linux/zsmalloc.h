@@ -55,6 +55,10 @@ void zs_free(struct zs_pool *pool, struct zs_handle *handle);
 void zs_rebind_handle(struct zs_pool *pool, struct zs_handle *dst,
 		      struct zs_handle *src);
 
+#define ZS_FREE_BATCH_MAX	64
+void zs_free_batch(struct zs_pool *pool, struct zs_handle **handles,
+		  unsigned int nr);
+
 size_t zs_huge_class_size(struct zs_pool *pool);
 
 unsigned long zs_get_total_pages(struct zs_pool *pool);

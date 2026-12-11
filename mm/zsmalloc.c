@@ -44,6 +44,7 @@
 #include <linux/zsmalloc.h>
 #include <linux/fs.h>
 #include <linux/folio_batch.h>
+#include <linux/prefetch.h>
 #include <linux/workqueue.h>
 #include "zpdesc.h"
 
@@ -1460,16 +1461,13 @@ static inline void obj_class_get_and_lock(struct zs_pool *pool,
 }
 #endif
 
-void zs_free(struct zs_pool *pool, struct zs_handle *handle)
+static __always_inline struct zspage *
+__zs_free_one(struct zs_pool *pool, struct zs_handle *handle,
+	      struct size_class **classp)
 {
-	struct zspage *zspage;
-	unsigned long obj;
+	struct zspage *zspage, *empty = NULL;
 	struct size_class *class;
-	int fullness;
-	struct zspage *zspage_to_free = NULL;
-
-	if (!zs_handle_is_allocated(handle))
-		return;
+	unsigned long obj;
 
 	obj_class_get_and_lock(pool, handle, &obj, &zspage, &class);
 
@@ -1477,22 +1475,33 @@ void zs_free(struct zs_pool *pool, struct zs_handle *handle)
 	obj_free(class->size, obj);
 	record_obj(handle, 0);
 
-	fullness = fix_fullness_group(class, zspage);
-	if (fullness == ZS_INUSE_RATIO_0) {
+	if (unlikely(fix_fullness_group(class, zspage) == ZS_INUSE_RATIO_0)) {
 		if (trylock_zspage(zspage)) {
 			remove_zspage(class, zspage);
 			class_stat_sub(class, ZS_OBJS_ALLOCATED,
 				       class->objs_per_zspage);
-			zspage_to_free = zspage;
+			empty = zspage;
 		} else {
 			kick_deferred_free(pool);
 		}
 	}
 
 	spin_unlock(&class->lock);
+	*classp = class;
+	return empty;
+}
 
-	if (zspage_to_free) {
-		__free_zspage_lockless(zspage_to_free);
+void zs_free(struct zs_pool *pool, struct zs_handle *handle)
+{
+	struct size_class *class;
+	struct zspage *empty;
+
+	if (!zs_handle_is_allocated(handle))
+		return;
+
+	empty = __zs_free_one(pool, handle, &class);
+	if (empty) {
+		__free_zspage_lockless(empty);
 		atomic_long_sub(class->pages_per_zspage, &pool->pages_allocated);
 	}
 }
@@ -1544,6 +1553,67 @@ void zs_rebind_handle(struct zs_pool *pool, struct zs_handle *dst,
 	spin_unlock(&class->lock);
 }
 EXPORT_SYMBOL_GPL(zs_rebind_handle);
+
+static void __free_zspages_lockless(struct zspage *first)
+{
+	struct zspage *zspage, *next_zspage = first;
+
+	do {
+		zspage = next_zspage;
+		next_zspage = list_next_entry(zspage, list);
+		__free_zspage_lockless(zspage);
+	} while (next_zspage != first);
+}
+
+#if ZS_OBJ_CLASS_BITS > 0
+static __always_inline void zs_prefetch_obj(struct zs_pool *pool,
+					    const struct zs_handle *handle)
+{
+	unsigned long obj = handle_to_obj(handle);
+	struct size_class *class = pool->size_class[obj_to_class_idx(obj)];
+	struct zpdesc *zpdesc;
+	unsigned int idx;
+
+	obj_to_location(obj, &zpdesc, &idx);
+	prefetch(zpdesc);
+	prefetchw(page_address(zpdesc_page(zpdesc)) +
+		  offset_in_page(class->size * idx));
+}
+#else
+static inline void zs_prefetch_obj(struct zs_pool *pool,
+				   const struct zs_handle *handle) { }
+#endif
+
+void zs_free_batch(struct zs_pool *pool, struct zs_handle **handles,
+		   unsigned int nr)
+{
+	struct zspage *empty = NULL, *zspage;
+	unsigned long freed_pages = 0;
+	struct size_class *class;
+	unsigned int i;
+
+	VM_BUG_ON(!nr || nr > ZS_FREE_BATCH_MAX);
+
+	zs_prefetch_obj(pool, handles[0]);
+	for (i = 0; i < nr; i++) {
+		if (i + 1 < nr)
+			zs_prefetch_obj(pool, handles[i + 1]);
+		zspage = __zs_free_one(pool, handles[i], &class);
+		if (!zspage)
+			continue;
+		if (empty)
+			list_add_tail(&zspage->list, &empty->list);
+		else
+			empty = zspage;
+		freed_pages += class->pages_per_zspage;
+	}
+
+	if (empty)
+		__free_zspages_lockless(empty);
+	if (freed_pages)
+		atomic_long_sub(freed_pages, &pool->pages_allocated);
+}
+EXPORT_SYMBOL_GPL(zs_free_batch);
 
 static void zs_object_copy(struct size_class *class, unsigned long dst,
 				unsigned long src)
