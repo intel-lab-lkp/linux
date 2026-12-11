@@ -123,6 +123,7 @@ enum bq27xxx_reg_index {
 	BQ27XXX_REG_CYCT,	/* Cycle Count */
 	BQ27XXX_REG_AE,		/* Available Energy */
 	BQ27XXX_REG_SOC,	/* State-of-Charge */
+	BQ27XXX_REG_SOH,	/* State-of-Health */
 	BQ27XXX_REG_DCAP,	/* Design Capacity */
 	BQ27XXX_REG_AP,		/* Average Power */
 	BQ27XXX_DM_CTRL,	/* Block Data Control */
@@ -504,6 +505,7 @@ static u8
 		[BQ27XXX_REG_CYCT] = 0x2a,
 		[BQ27XXX_REG_AE] = INVALID_REG_ADDR,
 		[BQ27XXX_REG_SOC] = 0x2c,
+		[BQ27XXX_REG_SOH] = 0x2e,
 		[BQ27XXX_REG_DCAP] = 0x3c,
 		[BQ27XXX_REG_AP] = 0x22,
 		BQ27XXX_DM_REG_ROWS,
@@ -842,6 +844,7 @@ static enum power_supply_property bq27z561_props[] = {
 	POWER_SUPPLY_PROP_CYCLE_COUNT,
 	POWER_SUPPLY_PROP_POWER_AVG,
 	POWER_SUPPLY_PROP_HEALTH,
+	POWER_SUPPLY_PROP_STATE_OF_HEALTH,
 	POWER_SUPPLY_PROP_MANUFACTURER,
 };
 
@@ -2242,6 +2245,10 @@ static int bq27xxx_battery_get_property(struct power_supply *psy,
 		break;
 	case POWER_SUPPLY_PROP_HEALTH:
 		ret = bq27xxx_battery_read_health(di, val);
+		break;
+	case POWER_SUPPLY_PROP_STATE_OF_HEALTH:
+		ret = bq27xxx_simple_value(
+			bq27xxx_read(di, BQ27XXX_REG_SOH, false), val);
 		break;
 	case POWER_SUPPLY_PROP_MANUFACTURER:
 		val->strval = BQ27XXX_MANUFACTURER;
