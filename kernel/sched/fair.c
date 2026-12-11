@@ -939,11 +939,20 @@ static __always_inline
 void clear_entity_local_lag(struct cfs_rq *cfs_rq, struct task_struct *p, int flags)
 {
 	struct sched_entity *se = &p->se;
+	struct rq *rq;
 
 	WARN_ON_ONCE(se->on_rq);
 
 	if (unlikely(se->vlag == 0))
 		return;
+
+	rq = rq_of(cfs_rq);
+
+	/* You can't claim any lag when waking on idle CPU */
+	if (rq->curr == rq->idle) {
+		se->vlag = 0;
+		return;
+	}
 
 	/* Lag of migrating task is handled during migration */
 	if (flags & ENQUEUE_MIGRATED)
