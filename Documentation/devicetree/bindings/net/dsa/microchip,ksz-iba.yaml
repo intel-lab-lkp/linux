@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/net/dsa/microchip,ksz-iba.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Microchip KSZ9897 Ethernet switch accessed using IBA
+
+maintainers:
+  - Woojung Huh <Woojung.Huh@microchip.com>
+
+description:
+  The Microchip KSZ9897 supports an in-band access (IBA) protocol carried by
+  Ethernet frames. The switch is a platform-described DSA device. Its CPU
+  port's standard ethernet phandle identifies the conduit net device. The
+  switch must describe exactly one CPU port and that port must contain the
+  ethernet phandle. The controller and switch must have a fixed,
+  non-hot-pluggable connection dedicated to IBA. Board straps or boot firmware
+  must select that DSA CPU port as the switch's hardware IBA ingress port. The
+  driver verifies the selection and rejects registration on a mismatch. IBA
+  does not authenticate commands or replies, so the selected CPU-port link
+  must not be exposed to untrusted peers.
+
+allOf:
+  - $ref: dsa.yaml#/$defs/ethernet-ports
+
+properties:
+  compatible:
+    enum:
+      - microchip,ksz9897-iba
+      - microchip,ksz9896-iba
+      - microchip,ksz9567-iba
+      - microchip,ksz8567-iba
+      - microchip,ksz9477-iba
+      - microchip,ksz9563-iba
+      - microchip,ksz8563-iba
+
+  microchip,iba-destination-mac-address:
+    $ref: /schemas/types.yaml#/definitions/uint8-array
+    minItems: 6
+    maxItems: 6
+    description:
+      Valid unicast destination address used for IBA request frames. The
+      all-zero address and multicast addresses are invalid. If omitted, the
+      Microchip IBA default address 00:10:a1:ff:ff:ff is used.
+
+  mdio:
+    $ref: /schemas/net/mdio.yaml#
+
+required:
+  - compatible
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    usb_eth: usb-ethernet {
+        compatible = "usb424,7801";
+
+        fixed-link {
+            speed = <1000>;
+            full-duplex;
+        };
+
+    };
+
+    ethernet-switch {
+        compatible = "microchip,ksz9897-iba";
+
+        mdio {
+            #address-cells = <1>;
+            #size-cells = <0>;
+
+            ethernet-phy@0 {
+                reg = <0>;
+            };
+        };
+
+        ethernet-ports {
+            #address-cells = <1>;
+            #size-cells = <0>;
+
+            port@0 {
+                reg = <0>;
+                label = "sw0p1";
+            };
+
+            port@6 {
+                reg = <6>;
+                ethernet = <&usb_eth>;
+                phy-mode = "rgmii";
+
+                fixed-link {
+                    speed = <1000>;
+                    full-duplex;
+                };
+            };
+        };
+    };
+...
