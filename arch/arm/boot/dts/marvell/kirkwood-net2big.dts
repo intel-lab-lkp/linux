@@ -35,7 +35,7 @@
 &regulators {
 	regulator@2 {
 		compatible = "regulator-fixed";
-		reg = <2>;
+		reg = <2 0>;
 		regulator-name = "hdd1power";
 		regulator-min-microvolt = <5000000>;
 		regulator-max-microvolt = <5000000>;
@@ -44,7 +44,9 @@
 		regulator-boot-on;
 		gpio = <&gpio0 17 GPIO_ACTIVE_HIGH>;
 	};
+};
 
+&{/} {
 	clocks {
 		g762_clk: g762-oscillator {
 			compatible = "fixed-clock";

@@ -83,16 +83,16 @@
 		gpios = <&gpio0 7 GPIO_ACTIVE_HIGH>;
 	};
 
-	regulators: regulators {
+	regulators: regulators-bus {
 		status = "okay";
 		compatible = "simple-bus";
 		#address-cells = <1>;
-		#size-cells = <0>;
-		pinctrl-names = "default";
+		#size-cells = <1>;
+		ranges;
 
 		regulator@1 {
 			compatible = "regulator-fixed";
-			reg = <1>;
+			reg = <1 0>;
 			regulator-name = "hdd0power";
 			regulator-min-microvolt = <5000000>;
 			regulator-max-microvolt = <5000000>;
@@ -115,7 +115,7 @@
 		enable-gpio = <&gpio0 29 GPIO_ACTIVE_HIGH>;
 	};
 
-	leds {
+	netxbig_leds: leds {
 		compatible = "lacie,netxbig-leds";
 
 		gpio-ext = <&netxbig_gpio_ext>;
