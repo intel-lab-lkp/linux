@@ -101,16 +101,19 @@ struct hinic3_sq_wqe_combo {
 };
 
 struct hinic3_txq_stats {
-	u64                   packets;
-	u64                   bytes;
-	u64                   busy;
-	u64                   dropped;
-	u64                   skb_pad_err;
-	u64                   frag_len_overflow;
-	u64                   offload_cow_skb_err;
-	u64                   map_frag_err;
-	u64                   unknown_tunnel_pkt;
-	u64                   frag_size_err;
+	u64_stats_t  packets;
+	u64_stats_t  bytes;
+	u64_stats_t  busy;
+	u64_stats_t  dropped;
+	u64_stats_t  skb_pad_err;
+	u64_stats_t  offload_err;
+	u64_stats_t  map_frag_err;
+	u64_stats_t  unknown_tunnel_pkt;
+	u64_stats_t  gso_wire_packets;
+	u64_stats_t  gso_wire_bytes;
+	u64_stats_t  gso_packets;
+	u64_stats_t  gso_bytes;
+	u64_stats_t  wake;
 	struct u64_stats_sync syncp;
 };
 
@@ -122,6 +125,8 @@ struct hinic3_dma_info {
 struct hinic3_tx_info {
 	struct sk_buff         *skb;
 	u16                    wqebb_cnt;
+	u16                    hdr_len;
+	u16                    wire_segs;
 	struct hinic3_dma_info *dma_info;
 };
 
@@ -138,7 +143,7 @@ struct hinic3_txq {
 	struct hinic3_tx_info   *tx_info;
 	struct hinic3_io_queue  *sq;
 
-	struct hinic3_txq_stats txq_stats;
+	struct hinic3_txq_stats txq_stats ____cacheline_aligned;
 } ____cacheline_aligned;
 
 struct hinic3_dyna_txq_res {
@@ -160,4 +165,6 @@ netdev_tx_t hinic3_xmit_frame(struct sk_buff *skb, struct net_device *netdev);
 bool hinic3_tx_poll(struct hinic3_txq *txq, int budget);
 void hinic3_flush_txqs(struct net_device *netdev);
 
+void hinic3_txq_get_stats(struct hinic3_txq *txq,
+			  struct hinic3_txq_stats *stats);
 #endif
