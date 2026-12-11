@@ -884,6 +884,7 @@ static struct sock *__udp4_lib_err_encap(struct net *net,
 {
 	int (*lookup)(struct sock *sk, struct sk_buff *skb);
 	int network_offset, transport_offset;
+	struct ip_options opt;
 	struct udp_sock *up;
 
 	network_offset = skb_network_offset(skb);
@@ -891,6 +892,13 @@ static struct sock *__udp4_lib_err_encap(struct net *net,
 
 	/* Network header needs to point to the outer IPv4 header inside ICMP */
 	skb_reset_network_header(skb);
+
+	/* IPCB(skb)->opt describes the options of the ICMP packet, not the
+	 * quoted header we now point to. Hide them from the tunnel handlers,
+	 * which may queue a clone of this skb on a socket error queue.
+	 */
+	memcpy(&opt, &IPCB(skb)->opt, sizeof(opt));
+	memset(&IPCB(skb)->opt, 0, sizeof(opt));
 
 	/* Transport header needs to point to the UDP header */
 	skb_set_transport_header(skb, iph->ihl << 2);
@@ -921,6 +929,7 @@ out:
 
 	skb_set_transport_header(skb, transport_offset);
 	skb_set_network_header(skb, network_offset);
+	memcpy(&IPCB(skb)->opt, &opt, sizeof(opt));
 
 	return sk;
 }
