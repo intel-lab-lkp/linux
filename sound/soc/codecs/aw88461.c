@@ -12,6 +12,7 @@
 #include <linux/mutex.h>
 #include <linux/property.h>
 #include <linux/regmap.h>
+#include <linux/regulator/consumer.h>
 #include <linux/string.h>
 #include <linux/unaligned.h>
 #include <linux/workqueue.h>
@@ -28,6 +29,7 @@
 #define AW88461_I2SCTRL1		0x06
 #define AW88461_NGCTRL3		0x5e
 #define AW88461_CHIP_ID		0x2308
+#define AW88461_ACF_FILE	"aw88461_acf.bin"
 #define AW88461_SOFT_RESET	0x55aa
 #define AW88461_PWDN		BIT(0)
 #define AW88461_AMPPD		BIT(1)
@@ -157,6 +159,9 @@ static int aw88461_down(struct aw88461 *amp, int error)
 static int aw88461_recover(struct aw88461 *amp, unsigned int status)
 {
 	dev_err(amp->aw_dev.dev, "amplifier fault, status %#x\n", status);
+	/* The fault bits are sticky: without RSTN there is no way to clear them. */
+	if (!amp->reset)
+		return aw88461_down(amp, -EIO);
 	aw88461_reset(amp);
 	usleep_range(1000, 1200);
 	gpiod_set_value_cansleep(amp->reset, 0);
@@ -350,7 +355,7 @@ static int aw88461_load_profile(struct aw88461 *amp)
 
 	ret = device_property_read_string(aw_dev->dev, "firmware-name", &name);
 	if (ret)
-		return ret;
+		name = AW88461_ACF_FILE;
 	ret = request_firmware(&fw, name, aw_dev->dev);
 	if (ret)
 		return ret;
@@ -619,7 +624,11 @@ static int aw88461_probe(struct i2c_client *client)
 	amp->aw_dev.regmap = devm_regmap_init_i2c(client, &aw88461_regmap_config);
 	if (IS_ERR(amp->aw_dev.regmap))
 		return PTR_ERR(amp->aw_dev.regmap);
-	amp->reset = devm_gpiod_get(&client->dev, "reset", GPIOD_OUT_HIGH);
+	ret = devm_regulator_get_enable_optional(&client->dev, "dvdd");
+	if (ret)
+		return dev_err_probe(&client->dev, ret, "failed to enable the DVDD supply\n");
+	/* RSTN can be tied high on a board, so the line is optional. */
+	amp->reset = devm_gpiod_get_optional(&client->dev, "reset", GPIOD_OUT_HIGH);
 	if (IS_ERR(amp->reset))
 		return dev_err_probe(&client->dev, PTR_ERR(amp->reset), "reset GPIO unavailable\n");
 	ret = devm_add_action_or_reset(&client->dev, aw88461_reset, amp);
