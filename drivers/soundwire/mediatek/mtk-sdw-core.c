@@ -7,6 +7,7 @@
  */
 
 #include <linux/bitfield.h>
+#include <linux/interrupt.h>
 #include <linux/iopoll.h>
 #include <linux/overflow.h>
 #include <linux/soundwire/sdw.h>
@@ -33,6 +34,20 @@ static void core_updatel(struct mtk_sdw_core *core, u32 off, u32 mask, u32 val)
 	u32 tmp = core_readl(core, off);
 
 	core_writel(core, off, (tmp & ~mask) | (val & mask));
+}
+
+static u32 core_get_slave_status(struct mtk_sdw_core *core, u32 dev_addr)
+{
+	u32 slave_stat = 0;
+
+	if (dev_addr > SDW_MAX_DEVICES) {
+		dev_err(core->dev, "Unexpected device id %u\n", dev_addr);
+		return slave_stat;
+	}
+	slave_stat = core_readl(core, MCP_SLAVESTAT);
+	slave_stat = MCP_SLAVESTAT_STATUS(slave_stat, dev_addr);
+
+	return slave_stat;
 }
 
 static int core_send_cmd(struct mtk_sdw_core *core, u32 cmd, u8 *rdata)
@@ -381,6 +396,187 @@ const struct sdw_master_ops mtk_sdw_core_ops = {
 	.set_bus_conf     = mtk_sdw_set_bus_conf,
 };
 
+static void mtk_sdw_enable_master_irq(struct mtk_sdw_core *core, bool enable)
+{
+	u32 mask = MCP_INT_MST_ERR_MASK;
+
+	core_updatel(core, MCP_INTMASK, mask, enable ? mask : 0);
+}
+
+void mtk_sdw_enable_irq(struct mtk_sdw_core *core, bool enable)
+{
+	u32 stat;
+
+	if (enable) {
+		/* Clear slave status latched while the interrupts were off */
+		stat = core_readl(core, MCP_SLAVEINTSTAT0);
+		core_writel(core, MCP_SLAVEINTSTAT0, stat);
+		stat = core_readl(core, MCP_SLAVEINTSTAT1);
+		core_writel(core, MCP_SLAVEINTSTAT1, stat);
+
+		core_writel(core, MCP_SLAVEINTMASK0, MCP_SLAVE_INTMASK0_MASK);
+		core_writel(core, MCP_SLAVEINTMASK1, MCP_SLAVE_INTMASK1_MASK);
+	} else {
+		core_writel(core, MCP_SLAVEINTMASK0, 0);
+		core_writel(core, MCP_SLAVEINTMASK1, 0);
+	}
+
+	mtk_sdw_enable_slave_irq(core, enable);
+
+	mtk_sdw_enable_master_irq(core, enable);
+
+	core->interrupt_enabled = enable;
+
+	if (!enable)
+		cancel_work_sync(&core->status_work);
+
+	core_updatel(core, MCP_INTMASK, MCP_INT_IRQ, enable ? MCP_INT_IRQ : 0);
+}
+
+void mtk_sdw_enable_slave_irq(struct mtk_sdw_core *core, bool enable)
+{
+	core_updatel(core, MCP_INTMASK, MCP_INT_SLV_MASK,
+		     enable ? MCP_INT_SLV_MASK : 0);
+}
+
+static int mtk_sdw_update_slave_status(struct mtk_sdw_core *core,
+				       u64 slave_intstat)
+{
+	enum sdw_slave_status status[SDW_MAX_DEVICES + 1];
+	bool need_handle_slave = false;
+	u32 intstat;
+	u32 val;
+	int i, set_status;
+	int ret;
+
+	memset(status, 0, sizeof(status));
+
+	for (i = 0; i <= SDW_MAX_DEVICES; i++) {
+		intstat = MCP_SLAVEINTSTAT_STATUS(slave_intstat, i);
+
+		set_status = 0;
+
+		if (intstat) {
+			need_handle_slave = true;
+
+			if (intstat & MCP_SLAVEINTSTAT_RESERVED) {
+				status[i] = SDW_SLAVE_RESERVED;
+				set_status++;
+			}
+
+			if (intstat & MCP_SLAVEINTSTAT_ALERT) {
+				status[i] = SDW_SLAVE_ALERT;
+				set_status++;
+			}
+
+			if (intstat & MCP_SLAVEINTSTAT_ATTACHED) {
+				status[i] = SDW_SLAVE_ATTACHED;
+				set_status++;
+			}
+
+			if (intstat & MCP_SLAVEINTSTAT_NOT_PRESENT) {
+				status[i] = SDW_SLAVE_UNATTACHED;
+				set_status++;
+			}
+		}
+
+		if (set_status != 1) {
+			val = core_get_slave_status(core, i);
+
+			switch (val) {
+			case 0:
+				status[i] = SDW_SLAVE_UNATTACHED;
+				break;
+			case 1:
+				status[i] = SDW_SLAVE_ATTACHED;
+				break;
+			case 2:
+				status[i] = SDW_SLAVE_ALERT;
+				break;
+			case 3:
+			default:
+				status[i] = SDW_SLAVE_RESERVED;
+				break;
+			}
+		}
+	}
+
+	if (!need_handle_slave)
+		return 0;
+
+	ret = sdw_handle_slave_status(&core->bus, status);
+	if (ret)
+		return ret;
+
+	for (i = 0; i <= SDW_MAX_DEVICES; i++) {
+		if (core->slv_ctx[i].status == status[i])
+			continue;
+
+		core->slv_ctx[i].status = status[i];
+	}
+
+	return 0;
+}
+
+static void mtk_sdw_slave_status_work(struct work_struct *work)
+{
+	struct mtk_sdw_core *core =
+		container_of(work, struct mtk_sdw_core, status_work);
+	u32 stat0;
+	u32 stat1;
+	u32 dev0_stat;
+	int retries = 0;
+	u64 slv_intstat;
+
+	core_writel(core, MCP_INTSTAT, MCP_INT_SLV_MASK);
+
+	stat0 = core_readl(core, MCP_SLAVEINTSTAT0);
+	stat1 = core_readl(core, MCP_SLAVEINTSTAT1);
+
+	core_writel(core, MCP_SLAVEINTSTAT0, stat0);
+	core_writel(core, MCP_SLAVEINTSTAT1, stat1);
+	dev_dbg_ratelimited(core->dev,
+			    "[%u]Slave intstat0: 0x%x, intstat1 0x%x\n",
+			    core->bus.link_id, stat0, stat1);
+
+	slv_intstat = ((u64)stat1 << 32) | stat0;
+
+	do {
+		mtk_sdw_update_slave_status(core, slv_intstat);
+
+		dev0_stat = core_get_slave_status(core, 0);
+
+		if (dev0_stat == MCP_SLAVESTAT_ATTACHED) {
+			slv_intstat = MCP_SLAVEINTSTAT_ATTACHED;
+
+			dev_dbg(core->dev,
+				"[%u]slave attached Dev0Stat:0x%x Retries:%d",
+				core->bus.link_id, dev0_stat, retries);
+		} else {
+			break;
+		}
+
+	} while (retries++ < SDW_MAX_DEVICES);
+
+	mtk_sdw_enable_slave_irq(core, true);
+}
+
+static void mtk_sdw_handle_master_dp_interrupt(struct mtk_sdw_core *core)
+{
+	u32 portintstatus = core_readl(core, MCP_PORTINTSTAT);
+	u32 pdistatus = core_readl(core, MCP_PDISTAT);
+	struct sdw_bus *bus = &core->bus;
+
+	dev_dbg(core->dev, "[%u]PortIntStatus:0x%x PdiStatus:0x%x\n",
+		bus->link_id, portintstatus, pdistatus);
+
+	if (portintstatus)
+		core_writel(core, MCP_PORTINTSTAT, portintstatus);
+
+	if (pdistatus)
+		core_writel(core, MCP_PDISTAT, pdistatus);
+}
+
 static void mtk_sdw_recalc_block_offset(struct sdw_port_runtime *p_rt)
 {
 	struct sdw_transport_params *tp = &p_rt->transport_params;
@@ -559,6 +755,87 @@ static int mtk_sdw_compute_params(struct sdw_bus *bus,
 	}
 
 	return 0;
+}
+
+irqreturn_t mtk_sdw_core_irq(int irq, void *data)
+{
+	struct mtk_sdw_core *core = data;
+	struct sdw_bus *bus = &core->bus;
+	u32 intstat = core_readl(core, MCP_INTSTAT);
+	u32 clearstat;
+
+	if (!(intstat & MCP_INT_IRQ)) {
+		dev_warn(core->dev,
+			 "[%u]interrupt request not enabled IntStatus:0x%x",
+			 bus->link_id, intstat);
+		return IRQ_NONE;
+	}
+
+	clearstat = intstat;
+
+	if (intstat & MCP_INT_SLV_MASK) {
+		if (intstat & MCP_INT_SLV_RESERVED) {
+			dev_dbg(core->dev,
+				"[%u]slave reserved int IntStatus:0x%x\n",
+				bus->link_id, intstat);
+		}
+
+		if (intstat & MCP_INT_SLV_ALERT) {
+			dev_dbg(core->dev,
+				"[%u]slave alert int IntStatus:0x%x\n",
+				bus->link_id, intstat);
+		}
+
+		if (intstat & MCP_INT_SLV_ATTACHED) {
+			dev_dbg(core->dev,
+				"[%u]slave attached int IntStatus:0x%x\n",
+				bus->link_id, intstat);
+		}
+
+		if (intstat & MCP_INT_SLV_NOT_ATTACH) {
+			dev_dbg(core->dev,
+				"[%u]slave not attached int IntStatus:0x%x\n",
+				bus->link_id, intstat);
+		}
+		if (core->interrupt_enabled) {
+			mtk_sdw_enable_slave_irq(core, false);
+			schedule_work(&core->status_work);
+			clearstat &= ~MCP_INT_SLV_MASK;
+		}
+	}
+
+	if (intstat & MCP_INT_DP_INT) {
+		dev_dbg(core->dev, "[%u]dp int IntStatus:0x%x\n", bus->link_id,
+			intstat);
+
+		mtk_sdw_handle_master_dp_interrupt(core);
+	}
+
+	if (intstat & (MCP_INT_CTL_BUS_CLASH))
+		dev_err_ratelimited(core->dev, "[%u]control bus clash 0x%x\n",
+				    bus->link_id, intstat);
+
+	if (intstat & (MCP_INT_DATA_BUS_CLASH))
+		dev_err_ratelimited(core->dev, "[%u]data bus clash 0x%x\n",
+				    bus->link_id, intstat);
+
+	if (intstat & MCP_INT_PARITY_ERR)
+		dev_err_ratelimited(core->dev, "[%u]parity error 0x%x\n",
+				    bus->link_id, intstat);
+
+	if (intstat & MCP_INT_CMD_ERR)
+		dev_err_ratelimited(core->dev, "[%u]command error 0x%x\n",
+				    bus->link_id, intstat);
+
+	if (intstat & MCP_INT_RXWL)
+		dev_dbg(core->dev, "[%u]rw wl 0x%x\n", bus->link_id, intstat);
+
+	dev_dbg(core->dev, "[%u]ClearStatus 0x%x, IntStatus 0x%x\n",
+		bus->link_id, clearstat, intstat);
+
+	core_writel(core, MCP_INTSTAT, clearstat);
+
+	return IRQ_HANDLED;
 }
 
 void mtk_sdw_configure_pdi_params(struct mtk_sdw_core *core,

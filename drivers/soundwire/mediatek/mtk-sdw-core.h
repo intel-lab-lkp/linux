@@ -240,6 +240,9 @@ static inline struct mtk_sdw_core *bus_to_core(struct sdw_bus *bus)
  */
 extern const struct sdw_master_ops      mtk_sdw_core_ops;
 extern const struct sdw_master_port_ops mtk_sdw_core_port_ops;
+void mtk_sdw_enable_irq(struct mtk_sdw_core *core, bool enable);
+void mtk_sdw_enable_slave_irq(struct mtk_sdw_core *core, bool enable);
+irqreturn_t mtk_sdw_core_irq(int irq, void *data);
 void mtk_sdw_configure_port_params(struct mtk_sdw_core *core,
 				   struct mtk_sdw_port_params *params, u32 dir);
 void mtk_sdw_configure_pdi_params(struct mtk_sdw_core *core,
