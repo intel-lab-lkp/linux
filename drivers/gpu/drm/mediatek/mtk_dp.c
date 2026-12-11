@@ -2329,6 +2329,17 @@ static int mtk_dp_bridge_attach(struct drm_bridge *bridge,
 		return ret;
 	}
 
+	/*
+	 * The DRM device uses this bridge until drm_encoder_cleanup() calls
+	 * .detach. Make it a consumer so it is always unbound before us and
+	 * .detach runs before .remove.
+	 */
+	if (!device_link_add(bridge->dev->dev, mtk_dp->dev,
+			     DL_FLAG_AUTOREMOVE_CONSUMER)) {
+		ret = -EINVAL;
+		goto err_aux_register;
+	}
+
 	ret = mtk_dp_poweron(mtk_dp);
 	if (ret)
 		goto err_aux_register;
@@ -2367,6 +2378,7 @@ static void mtk_dp_bridge_detach(struct drm_bridge *bridge)
 	if (mtk_dp->bridge.type != DRM_MODE_CONNECTOR_eDP) {
 		mtk_dp_hwirq_enable(mtk_dp, false);
 		disable_irq(mtk_dp->irq);
+		timer_delete_sync(&mtk_dp->debounce_timer);
 	}
 	mtk_dp->drm_dev = NULL;
 	mtk_dp_poweroff(mtk_dp);
