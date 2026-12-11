@@ -21,6 +21,7 @@
 #include <linux/delay.h>
 #include <linux/etherdevice.h>
 #include <linux/init.h>
+#include <linux/iopoll.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/pci.h>
@@ -214,14 +215,47 @@ static int rt2800pci_enable_radio(struct rt2x00_dev *rt2x00dev)
 	return retval;
 }
 
+static bool rt2800pci_dma_idle(struct rt2x00_dev *rt2x00dev)
+{
+	unsigned int i;
+	u32 reg;
+
+	reg = rt2x00mmio_register_read(rt2x00dev, WPDMA_GLO_CFG);
+	if (rt2x00_get_field32(reg, WPDMA_GLO_CFG_TX_DMA_BUSY) ||
+	    rt2x00_get_field32(reg, WPDMA_GLO_CFG_RX_DMA_BUSY))
+		return false;
+
+	for (i = 0; i < 6; i++)
+		if (rt2x00mmio_register_read(rt2x00dev, TX_CTX_IDX(i)) !=
+		    rt2x00mmio_register_read(rt2x00dev, TX_DTX_IDX(i)))
+			return false;
+
+	return true;
+}
+
 static int rt2800pci_set_state(struct rt2x00_dev *rt2x00dev,
 			       enum dev_state state)
 {
+	bool idle;
+
 	if (state == STATE_AWAKE) {
 		rt2800_mcu_request(rt2x00dev, MCU_WAKEUP, TOKEN_WAKEUP,
 				   0, 0x02);
 		rt2800pci_mcu_status(rt2x00dev, TOKEN_WAKEUP);
 	} else if (state == STATE_SLEEP) {
+		/*
+		 * If the MCU is put to sleep while the DMA engine is still
+		 * moving a frame, the engine stays busy forever and no frame
+		 * is transmitted or received anymore. Wait for the DMA to go
+		 * idle and for all TX rings to be drained first. If that does
+		 * not happen in time, just stay awake: it only costs power.
+		 */
+		if (read_poll_timeout(rt2800pci_dma_idle, idle, idle, 10, 2000,
+				      false, rt2x00dev)) {
+			rt2x00_dbg(rt2x00dev, "DMA busy, not entering sleep\n");
+			return 0;
+		}
+
 		rt2x00mmio_register_write(rt2x00dev, H2M_MAILBOX_STATUS,
 					  0xffffffff);
 		rt2x00mmio_register_write(rt2x00dev, H2M_MAILBOX_CID,
