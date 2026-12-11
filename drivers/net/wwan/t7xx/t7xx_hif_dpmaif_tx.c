@@ -183,6 +183,11 @@ static void t7xx_dpmaif_tx_done(struct work_struct *work)
 			t7xx_dpmaif_clr_ip_busy_sts(hw_info);
 			t7xx_dpmaif_unmask_ulq_intr(hw_info, txq->index);
 		}
+	} else if (txq->que_started && dpmaif_ctrl->state == DPMAIF_STATE_PWRON) {
+		/* UL done of this queue stays masked until this work unmasks it,
+		 * so nothing else would release the ring. Try again.
+		 */
+		queue_work(txq->worker, &txq->dpmaif_tx_work);
 	}
 
 	t7xx_pci_enable_sleep(dpmaif_ctrl->t7xx_dev);
