@@ -1200,6 +1200,7 @@ struct af_alg_async_req *af_alg_alloc_areq(struct sock *sk,
 	areq->areqlen = areqlen;
 	areq->sk = sk;
 	areq->first_rsgl.sgl.sgt.sgl = areq->first_rsgl.sgl.sgl;
+	sg_init_table(areq->first_rsgl.sgl.sgl, 1);
 	INIT_LIST_HEAD(&areq->rsgl_list);
 
 	return areq;
