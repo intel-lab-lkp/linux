@@ -4262,7 +4262,7 @@ static bool alloc_mem_cgroup_per_node_info(struct mem_cgroup *memcg, int node)
 	INIT_LIST_HEAD(&pn->objcg_list);
 
 	lruvec_init(&pn->lruvec);
-	xa_init(&pn->shrinker_units);
+	xa_init_flags(&pn->shrinker_units, XA_FLAGS_LOCK_IRQ);
 	pn->memcg = memcg;
 
 	memcg->nodeinfo[node] = pn;
@@ -4433,11 +4433,6 @@ static int mem_cgroup_css_online(struct cgroup_subsys_state *css)
 	if (!mem_cgroup_kmem_disabled() && likely(!mem_cgroup_is_root(memcg)))
 		static_branch_enable(&memcg_kmem_online_key);
 
-	/*
-	 * A memcg must be visible for expand_shrinker_info()
-	 * by the time the maps are allocated. So, we allocate maps
-	 * here, when mem_cgroup_iter() can't skip it.
-	 */
 	if (alloc_shrinker_info(memcg))
 		goto reparent_lrus;
 
