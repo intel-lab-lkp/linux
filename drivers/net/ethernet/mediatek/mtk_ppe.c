@@ -634,8 +634,6 @@ __mtk_foe_entry_commit(struct mtk_ppe *ppe, struct mtk_foe_entry *entry,
 
 	hwe = mtk_foe_get_entry(ppe, hash);
 	memcpy(&hwe->data, &entry->data, eth->soc->foe_entry_size - sizeof(hwe->ib1));
-	wmb();
-	hwe->ib1 = entry->ib1;
 
 	if (ppe->accounting) {
 		if (mtk_is_netsys_v2_or_greater(eth))
@@ -645,6 +643,8 @@ __mtk_foe_entry_commit(struct mtk_ppe *ppe, struct mtk_foe_entry *entry,
 		*mtk_foe_entry_ib2(eth, hwe) |= val;
 	}
 
+	wmb();
+	hwe->ib1 = entry->ib1;
 	dma_wmb();
 
 	mtk_ppe_cache_clear(ppe);
