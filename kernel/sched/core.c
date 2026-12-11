@@ -3279,6 +3279,32 @@ static int __set_cpus_allowed_ptr_locked(struct task_struct *p,
 			dest_cpu = ctx->dl_bw_cpu;
 		if (!task_on_rq_queued(p))
 			p->wake_cpu = dest_cpu;
+	} else {
+		const struct cpumask *span = dl_task_bw_span(p);
+		unsigned int cpu = nr_cpu_ids;
+
+		/*
+		 * No room was made for @p in another root domain. Keep @p
+		 * in the root domain that counts its bandwidth, if the new
+		 * mask holds one of its CPUs. Make a sleeping @p wake up
+		 * there too, unless its wakeup CPU is in that root domain
+		 * and still allowed. During a rebuild of the sched domains,
+		 * dl_task_bw_span() returns NULL, so select_task_rq_dl()
+		 * cannot correct the wakeup CPU.
+		 */
+		if (span && cpumask_test_cpu(dest_cpu, span))
+			cpu = dest_cpu;
+		else if (span)
+			cpu = cpumask_first_and_and(cpu_valid_mask,
+						    ctx->new_mask, span);
+		if (cpu < nr_cpu_ids) {
+			dest_cpu = cpu;
+			if (!task_on_rq_queued(p) &&
+			    !(cpumask_test_cpu(p->wake_cpu, cpu_valid_mask) &&
+			      cpumask_test_cpu(p->wake_cpu, ctx->new_mask) &&
+			      cpumask_test_cpu(p->wake_cpu, span)))
+				p->wake_cpu = dest_cpu;
+		}
 	}
 
 	do_set_cpus_allowed(p, ctx);
@@ -3684,7 +3710,28 @@ static int __select_fallback_rq(int cpu, struct task_struct *p)
 	int nid = cpu_to_node(cpu);
 	const struct cpumask *nodemask = NULL;
 	enum { cpuset, possible, fail } state = cpuset;
+	const struct cpumask *span;
+	bool span_forced = false;
 	int dest_cpu;
+
+	/*
+	 * Keep a deadline task in the root domain that counts its
+	 * bandwidth, if one of its CPUs is allowed and online.
+	 */
+	span = dl_task_bw_span(p);
+	if (span) {
+		/* Prefer the node of @cpu, as below. */
+		if (nid != -1) {
+			for_each_cpu_and(dest_cpu, span, cpumask_of_node(nid)) {
+				if (is_cpu_allowed(p, dest_cpu))
+					return dest_cpu;
+			}
+		}
+		for_each_cpu_and(dest_cpu, span, p->cpus_ptr) {
+			if (is_cpu_allowed(p, dest_cpu))
+				return dest_cpu;
+		}
+	}
 
 	/*
 	 * If the node that the CPU is on has been offlined, cpu_to_node()
@@ -3702,6 +3749,37 @@ static int __select_fallback_rq(int cpu, struct task_struct *p)
 	}
 
 	for (;;) {
+		/* The mask is wider now: look again in that root domain. */
+		if (span && state != cpuset) {
+			for_each_cpu_and(dest_cpu, span, p->cpus_ptr) {
+				if (is_cpu_allowed(p, dest_cpu))
+					goto out;
+			}
+			/*
+			 * The wider mask has no active CPU in that root
+			 * domain. Allow the CPUs of the root domain instead,
+			 * even outside the cpuset. At an offline, the cpuset
+			 * update that comes next sets the real mask. During a
+			 * suspend, that update comes at the resume. Without
+			 * cpusets, the mask stays, as the fallback mask does.
+			 * A task of the top cpuset does not get here: its
+			 * fallback mask holds every CPU of the span. Give @p
+			 * a copy of the span: a rebuild can change the span
+			 * itself.
+			 */
+			if (!span_forced) {
+				struct cpumask *msk = dl_fallback_mask();
+
+				span_forced = true;
+				if (dl_task_bw_span_copy(p, msk) &&
+				    cpumask_intersects(msk, cpu_active_mask) &&
+				    cpumask_subset(msk, task_cpu_possible_mask(p))) {
+					__set_cpus_allowed_force(p, msk);
+					continue;
+				}
+			}
+		}
+
 		/* Any allowed, online CPU? */
 		for_each_cpu(dest_cpu, p->cpus_ptr) {
 			if (!is_cpu_allowed(p, dest_cpu))
@@ -3723,6 +3801,15 @@ static int __select_fallback_rq(int cpu, struct task_struct *p)
 			state = fail;
 			break;
 		case fail:
+			/*
+			 * The span replaced the fallback mask, and has no
+			 * allowed CPU. Try the fallback mask before giving up.
+			 */
+			if (span_forced && span) {
+				span = NULL;
+				__set_cpus_allowed_force(p, task_cpu_fallback_mask(p));
+				break;
+			}
 			BUG();
 			break;
 		}
