@@ -325,6 +325,10 @@ int panfrost_device_init(struct panfrost_device *pfdev)
 	if (err)
 		goto out_job;
 
+	err = panfrost_gpu_init_irq(pfdev);
+	if (err)
+		goto out_perfcnt;
+
 	err = panfrost_gem_init(pfdev);
 	if (err)
 		goto out_perfcnt;

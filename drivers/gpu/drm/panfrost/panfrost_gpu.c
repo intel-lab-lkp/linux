@@ -537,6 +537,15 @@ int panfrost_gpu_init(struct panfrost_device *pfdev)
 
 	dma_set_max_seg_size(pfdev->base.dev, UINT_MAX);
 
+	panfrost_gpu_power_on(pfdev);
+
+	return 0;
+}
+
+int panfrost_gpu_init_irq(struct panfrost_device *pfdev)
+{
+	int err;
+
 	pfdev->gpu_irq = platform_get_irq_byname(to_platform_device(pfdev->base.dev), "gpu");
 	if (pfdev->gpu_irq < 0)
 		return pfdev->gpu_irq;
@@ -547,8 +556,6 @@ int panfrost_gpu_init(struct panfrost_device *pfdev)
 		dev_err(pfdev->base.dev, "failed to request gpu irq");
 		return err;
 	}
-
-	panfrost_gpu_power_on(pfdev);
 
 	return 0;
 }
