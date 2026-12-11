@@ -1646,20 +1646,6 @@ static int safexcel_probe_generic(void *pdev,
 		ring_irq->priv = priv;
 		ring_irq->ring = i;
 
-		irq = safexcel_request_ring_irq(pdev,
-						EIP197_IRQ_NUMBER(i, is_pci_dev),
-						is_pci_dev,
-						i,
-						safexcel_irq_ring,
-						safexcel_irq_ring_thread,
-						ring_irq);
-		if (irq < 0) {
-			dev_err(dev, "Failed to get IRQ ID for ring %d\n", i);
-			ret = irq;
-			goto err_cleanup_rings;
-		}
-
-		priv->ring[i].irq = irq;
 		priv->ring[i].work_data.priv = priv;
 		priv->ring[i].work_data.ring = i;
 		INIT_WORK(&priv->ring[i].work_data.work,
@@ -1681,6 +1667,28 @@ static int safexcel_probe_generic(void *pdev,
 
 		spin_lock_init(&priv->ring[i].lock);
 		spin_lock_init(&priv->ring[i].queue_lock);
+
+		writel(GENMASK(31, 0),
+		       EIP197_HIA_AIC_R(priv) + EIP197_HIA_AIC_R_ENABLE_CLR(i));
+		writel(EIP197_xDR_PROC_CLR_COUNT,
+		       EIP197_HIA_CDR(priv, i) + EIP197_HIA_xDR_PROC_COUNT);
+		writel(EIP197_xDR_PROC_CLR_COUNT,
+		       EIP197_HIA_RDR(priv, i) + EIP197_HIA_xDR_PROC_COUNT);
+
+		irq = safexcel_request_ring_irq(pdev,
+						EIP197_IRQ_NUMBER(i, is_pci_dev),
+						is_pci_dev,
+						i,
+						safexcel_irq_ring,
+						safexcel_irq_ring_thread,
+						ring_irq);
+		if (irq < 0) {
+			dev_err(dev, "Failed to get IRQ ID for ring %d\n", i);
+			ret = irq;
+			goto err_cleanup_rings;
+		}
+
+		priv->ring[i].irq = irq;
 	}
 
 	atomic_set(&priv->ring_used, 0);
