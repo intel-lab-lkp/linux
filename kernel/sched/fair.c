@@ -1964,6 +1964,32 @@ static void task_tick_cache(struct rq *rq, struct task_struct *p)
 	}
 }
 
+/*
+ * Update the group's footprint according to the task's contribution.
+ *
+ * Per task p->total_numa_faults converges, so the accumulation of each
+ * task's faults converges too - Given the number of threads, it cannot
+ * overflow an unsigned long.
+ *
+ * If a task exits, its corresponding footprint must be subtracted from
+ * p->sched_cache_grp->footprint, otherwise the footprint will not
+ * converge: the exiting thread's footprint remains unchanged/undecayed.
+ * See sched_cache_exit_mm().
+ */
+static void __maybe_unused sched_cache_footprint_add(struct task_struct *p,
+						     long diff_pages)
+{
+	struct sched_cache_group *grp;
+
+	guard(rcu)();
+	grp = rcu_dereference(p->sched_cache_grp);
+
+	if (!grp)
+		return;
+
+	atomic_long_add(diff_pages, &grp->footprint);
+}
+
 static inline void update_avg_scale(u64 *avg, u64 sample)
 {
 	int factor = per_cpu(sd_llc_size, raw_smp_processor_id());
@@ -2166,6 +2192,11 @@ static void account_llc_dequeue(struct rq *rq, struct task_struct *p) {}
 static void pref_llc_running_inc(struct rq *rq, struct task_struct *p) {}
 
 static void pref_llc_running_dec(struct rq *rq, struct task_struct *p) {}
+
+static void __maybe_unused sched_cache_footprint_add(struct task_struct *p,
+						     long diff_pages)
+{
+}
 
 #endif /* CONFIG_SCHED_CACHE */
 
@@ -3862,7 +3893,6 @@ static int preferred_group_nid(struct task_struct *p, int nid)
 static void task_numa_placement(struct task_struct *p)
 	__context_unsafe(/* conditional locking */)
 {
-	struct sched_cache_group __maybe_unused *grp;
 	int seq, nid, max_nid = NUMA_NO_NODE;
 	unsigned long max_faults = 0;
 	unsigned long fault_types[2] = { 0, 0 };
@@ -3870,6 +3900,7 @@ static void task_numa_placement(struct task_struct *p)
 	u64 runtime, period;
 	spinlock_t *group_lock = NULL;
 	struct numa_group *ng;
+	long prev_faults;
 
 	/*
 	 * The p->mm->numa_scan_seq field gets updated without
@@ -3881,6 +3912,7 @@ static void task_numa_placement(struct task_struct *p)
 		return;
 	p->numa_scan_seq = seq;
 	p->numa_scan_period_max = task_scan_max(p);
+	prev_faults = p->total_numa_faults;
 
 	total_faults = p->numa_faults_locality[0] +
 		       p->numa_faults_locality[1];
@@ -3943,26 +3975,6 @@ static void task_numa_placement(struct task_struct *p)
 				ng->total_faults += diff;
 				group_faults += ng->faults[mem_idx];
 			}
-#ifdef CONFIG_SCHED_CACHE
-			/*
-			 * Per task p->numa_faults[mem_idx] converges,
-			 * so the accumulation of each task's faults
-			 * converges too - Given the number of threads,
-			 * it cannot overflow an unsigned long.
-			 *
-			 * If a task exits, its corresponding footprint must
-			 * be subtracted from p->sched_cache_grp->footprint,
-			 * otherwise the footprint will not converge: the
-			 * exiting thread's footprint remains unchanged/undecayed.
-			 * See exit_mm().
-			 */
-			scoped_guard(rcu) {
-				grp = rcu_dereference(p->sched_cache_grp);
-
-				if (grp)
-					atomic_long_add(diff, &grp->footprint);
-			}
-#endif
 		}
 
 		if (!ng) {
@@ -3992,6 +4004,7 @@ static void task_numa_placement(struct task_struct *p)
 	}
 
 	update_task_scan_period(p, fault_types[0], fault_types[1]);
+	sched_cache_footprint_add(p, p->total_numa_faults - prev_faults);
 }
 
 static inline int get_numa_group(struct numa_group *grp)
