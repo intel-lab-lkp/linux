@@ -161,7 +161,10 @@ static int spk_ttyio_initialise_ldisc(struct spk_synth *synth)
 		ret = -ENODEV;
 
 	if (ret) {
+		if (tty->ops->close)
+			tty->ops->close(tty, NULL);
 		tty_unlock(tty);
+		tty_kclose(tty);
 		return ret;
 	}
 
