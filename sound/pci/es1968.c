@@ -1429,10 +1429,16 @@ static int snd_es1968_hw_params(struct snd_pcm_substream *substream,
 			runtime->dma_bytes = size;
 			return 0;
 		}
+		if (atomic_read(&substream->mmap_count))
+			return -EBADFD;
+		snd_pcm_set_runtime_buffer(substream, NULL);
 		snd_es1968_free_memory(chip, chan->memory);
+		chan->memory = NULL;
+	} else if (atomic_read(&substream->mmap_count)) {
+		return -EBADFD;
 	}
 	chan->memory = snd_es1968_new_memory(chip, size);
-	if (chan->memory == NULL) {
+	if (!chan->memory) {
 		dev_dbg(chip->card->dev,
 			"cannot allocate dma buffer: size = %d\n", size);
 		return -ENOMEM;
@@ -1447,11 +1453,15 @@ static int snd_es1968_hw_free(struct snd_pcm_substream *substream)
 	struct es1968 *chip = snd_pcm_substream_chip(substream);
 	struct snd_pcm_runtime *runtime = substream->runtime;
 	struct esschan *chan;
-	
-	if (runtime->private_data == NULL)
+
+	if (atomic_read(&substream->mmap_count))
+		return -EBADFD;
+
+	if (!runtime->private_data)
 		return 0;
 	chan = runtime->private_data;
 	if (chan->memory) {
+		snd_pcm_set_runtime_buffer(substream, NULL);
 		snd_es1968_free_memory(chip, chan->memory);
 		chan->memory = NULL;
 	}
