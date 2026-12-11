@@ -77,6 +77,9 @@ int optee_notif_wait(struct optee *optee, u_int key, u32 timeout)
 	}
 	spin_lock_irqsave(&optee->notif.lock, flags);
 
+	if (rc == -ETIMEDOUT && try_wait_for_completion(&entry->c))
+		rc = 0;
+
 	list_del(&entry->link);
 out:
 	spin_unlock_irqrestore(&optee->notif.lock, flags);
