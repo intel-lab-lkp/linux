@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0+
 //
 // Copyright (c) 2013-2014 Freescale Semiconductor, Inc
-// Copyright (c) 2017 Sysam, Angelo Dureghello  <angelo@sysam.it>
+// Copyright (c) 2026 kernelspace, Angelo Dureghello <angelo@kernel-space.org>
 
 #include <linux/bitfield.h>
 #include <linux/cleanup.h>
