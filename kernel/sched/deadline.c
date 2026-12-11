@@ -253,12 +253,16 @@ static unsigned int dl_task_count_cpu(struct task_struct *p);
  *
  * The CPU recorded can go offline. Before the rebuild,
  * dl_bw_rebuild_begin() then records another active CPU of the same root
- * domain. A rebuild still drops the bandwidth in two cases. No root
- * domain then counts it until the 0-lag time.
+ * domain. A rebuild still drops the bandwidth when that root domain has
+ * no active CPU left. No root domain then counts it until the 0-lag
+ * time.
  *
- *  - The root domain has no active CPU left.
- *  - The task leaves the class while the sched domains are rebuilt,
- *    after dl_bw_rebuild_begin(), and its recorded CPU goes offline.
+ * A task can also leave the class after dl_bw_rebuild_begin(), while its
+ * recorded CPU goes offline. dl_task_depart() then marks it, and
+ * dl_clear_root_domains() counts it on the CPU the walk would pick, even
+ * if its old root domain has no active CPU left. Unlike a task that
+ * departed before the rebuild, it ran in the class on a CPU of its mask
+ * until it left.
  *
  * release_task() can take a task off the task list before its last
  * schedule. The walk would then miss it. So dl_task_unhash() puts a
@@ -448,9 +452,10 @@ static void dl_task_count_bw(struct task_struct *p, int cpu)
  * keeps the bandwidth of @p. @p leaves SCHED_DEADLINE or dies before its
  * 0-lag time, or release_task() reaps it. Do nothing if no CPU is
  * recorded: no root domain counts the bandwidth then. If @p is on the
- * list already, leave it there. If the last dl_clear_root_domains() left
- * it out, count it now, unless the sched domains are being rebuilt. The
- * caller holds the rq lock of @p.
+ * list already, leave it there. While the sched domains are rebuilt,
+ * mark @p if its recorded CPU is inactive. Outside that rebuild, count
+ * @p if the last dl_clear_root_domains() left it out. The caller holds
+ * the rq lock of @p.
  */
 static void dl_task_depart(struct task_struct *p)
 {
@@ -461,6 +466,25 @@ static void dl_task_depart(struct task_struct *p)
 	guard(raw_spinlock)(&dl_departed_lock);
 	if (dl_se->dl_bw_cpu < 0)
 		return;
+	/*
+	 * While the sched domains are rebuilt, the CPU recorded can be going
+	 * offline. dl_bw_rebuild_begin() recorded an active CPU only for the
+	 * tasks on the list at that time. So dl_clear_root_domains() would
+	 * drop the bandwidth of @p. But every caller has @p in the class, or
+	 * just leaving it, so @p ran on a CPU of its mask. If the bandwidth
+	 * of @p is counted now, mark @p, so that the clear counts it on the
+	 * CPU the walk would pick.
+	 *
+	 * Until the clear, only a release can change the record or dl_bw_gen
+	 * of @p. Every count and every move waits for the end of the rebuild.
+	 * A release takes @p off the list and leaves the mark. Outside an
+	 * admission, dl_bw is cleared right after the release, so that stale
+	 * mark is harmless. An admission waits for the end of the walk, so
+	 * its release cannot run before the clear.
+	 */
+	if (dl_bw_rebuilding() && dl_se->dl_bw_gen == dl_bw_gen &&
+	    !cpu_active(dl_se->dl_bw_cpu))
+		WRITE_ONCE(dl_se->dl_bw_skip_gen, dl_bw_gen + 1);
 	if (!list_empty(&dl_se->dl_departed_node)) {
 		/*
 		 * dl_clear_root_domains() reads a task on the list without its
@@ -552,6 +576,13 @@ static void dl_task_undepart(struct task_struct *p)
 	 */
 	if (!p->exit_state) {
 		list_del_init(&dl_se->dl_departed_node);
+		/*
+		 * Off the list, @p needs no count from the clear. Clear the
+		 * mark: after the clear, it would make dl_task_depart() count
+		 * nothing if @p departs again before the walk reaches it.
+		 */
+		if (dl_se->dl_bw_skip_gen == dl_bw_gen + 1)
+			WRITE_ONCE(dl_se->dl_bw_skip_gen, dl_bw_gen);
 	} else if (dl_se->dl_bw_gen != dl_bw_gen && dl_bw_rebuilding()) {
 		/*
 		 * A boost brought back an exited task whose bandwidth an
@@ -4875,7 +4906,8 @@ void dl_rebuild_rd_accounting(void)
  * the task list can miss. Count a task that still runs in the class on
  * the CPU the walk would pick. Put a task out of the class in the root
  * domain of the CPU recorded for it. If that CPU is not active, drop its
- * bandwidth. dl_add_task_root_domain() then adds the deadline tasks.
+ * bandwidth, or count it on the CPU the walk would pick if dl_bw_skip_gen
+ * marks the task. dl_add_task_root_domain() then adds the deadline tasks.
  */
 static void dl_clear_root_domains(void)
 {
@@ -4960,9 +4992,21 @@ static void dl_clear_root_domains(void)
 		 * domain that counted the task had an active one left. The
 		 * release then removes nothing. A boost of the task back into
 		 * the class counts it again (dl_task_undepart()).
+		 *
+		 * Count a task marked through dl_bw_skip_gen instead, on the
+		 * CPU the walk would pick. dl_task_depart() or
+		 * dl_task_undepart() marked it while the sched domains were
+		 * rebuilt. It was in the class then, so it ran on a CPU of its
+		 * mask. The mask is read without the locks of the task, as
+		 * above.
 		 */
-		if (!cpu_active(cpu))
-			goto left_out;
+		if (!cpu_active(cpu)) {
+			if (dl_se->dl_bw_skip_gen != dl_bw_gen)
+				goto left_out;
+			cpu = data_race(dl_task_count_cpu(p));
+			if (cpu >= nr_cpu_ids)
+				goto left_out;
+		}
 count:
 		dl_b = dl_bw_of(cpu);
 		raw_spin_lock(&dl_b->lock);

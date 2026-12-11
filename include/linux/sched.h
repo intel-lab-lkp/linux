@@ -768,9 +768,9 @@ struct sched_dl_entity {
 	 * @dl_bw_skip_gen is the value of dl_bw_gen when a rebuild of the
 	 * accounting left the task out. Before the walk of the task list
 	 * ends, a move of the task can then count the bandwidth. So can a
-	 * boost of a departed task back into the class. dl_task_undepart()
-	 * can also set it one ahead, to ask the next dl_clear_root_domains()
-	 * to count the task.
+	 * boost of a departed task back into the class. dl_task_depart()
+	 * and dl_task_undepart() can also set it one ahead, to ask the next
+	 * dl_clear_root_domains() to count the task.
 	 *
 	 * @dl_bw_resv_cpu is a CPU of the root domain where a cpuset attach
 	 * in progress reserved room for the bandwidth, or -1.
