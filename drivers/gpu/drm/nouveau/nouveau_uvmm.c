@@ -1081,13 +1081,33 @@ bind_validate_op(struct nouveau_job *job,
 	return nouveau_uvmm_validate_range(uvmm, op->va.addr, op->va.range);
 }
 
-static void
-bind_validate_map_sparse(struct nouveau_job *job, u64 addr, u64 range)
+static int
+bind_validate_map_sparse(struct nouveau_job *job, struct bind_job_op *cur_op)
 {
+	struct nouveau_uvmm_bind_job *cur_job = to_uvmm_bind_job(job);
 	struct nouveau_sched *sched = job->sched;
 	struct nouveau_job *__job;
 	struct bind_job_op *op;
-	u64 end = addr + range;
+	u64 addr = cur_op->va.addr;
+	u64 end = addr + cur_op->va.range;
+
+	/* Reject creating a sparse region overlapping a preceding OP_UNMAP in
+	 * the same job: OP_UNMAP defers raw page table teardown to run() and
+	 * cleanup(), while OP_MAP_SPARSE synchronously marks PDEs/PTEs sparse
+	 * during submit().
+	 */
+	list_for_each_op(op, &cur_job->ops) {
+		if (op == cur_op)
+			break;
+
+		if (op->op == OP_UNMAP) {
+			u64 op_addr = op->va.addr;
+			u64 op_end = op_addr + op->va.range;
+
+			if (!(end <= op_addr || addr >= op_end))
+				return -EINVAL;
+		}
+	}
 
 again:
 	spin_lock(&sched->job.list.lock);
@@ -1110,6 +1130,8 @@ again:
 		}
 	}
 	spin_unlock(&sched->job.list.lock);
+
+	return 0;
 }
 
 static int
@@ -1171,7 +1193,9 @@ bind_validate_region(struct nouveau_job *job)
 		switch (op->op) {
 		case OP_MAP_SPARSE:
 			sparse = true;
-			bind_validate_map_sparse(job, op_addr, op_range);
+			ret = bind_validate_map_sparse(job, op);
+			if (ret)
+				return ret;
 			fallthrough;
 		case OP_MAP:
 			ret = bind_validate_map_common(job, op_addr, op_range,
