@@ -6,6 +6,7 @@
 
 #include <linux/console.h>
 #include <linux/font.h>
+#include <linux/idr.h>
 #include <linux/init.h>
 #include <linux/iosys-map.h>
 #include <linux/module.h>
@@ -28,6 +29,8 @@ MODULE_LICENSE("GPL");
 static unsigned int scale;
 module_param(scale, uint, 0444);
 MODULE_PARM_DESC(scale, "Integer scaling factor for drm_log, default is 0 (auto)");
+
+static DEFINE_IDA(drm_log_ida);
 
 /**
  * DOC: overview
@@ -348,6 +351,7 @@ static void drm_log_client_unregister(struct drm_client_dev *client)
 	struct drm_log *dlog = client_to_drm_log(client);
 
 	unregister_console(&dlog->con);
+	ida_free(&drm_log_ida, dlog->con.index);
 
 	mutex_lock(&dlog->lock);
 	drm_log_free_scanout(client);
@@ -439,14 +443,14 @@ static void drm_log_unlock(struct console *con, unsigned long flags)
 	mutex_unlock(&dlog->lock);
 }
 
-static void drm_log_register_console(struct console *con)
+static void drm_log_register_console(struct console *con, int index)
 {
 	strscpy(con->name, "drm_log");
 	con->write_thread = drm_log_write_thread;
 	con->device_lock = drm_log_lock;
 	con->device_unlock = drm_log_unlock;
 	con->flags = CON_PRINTBUFFER | CON_NBCON;
-	con->index = -1;
+	con->index = index;
 
 	register_console(con);
 }
@@ -458,22 +462,29 @@ static void drm_log_register_console(struct console *con)
 void drm_log_register(struct drm_device *dev)
 {
 	struct drm_log *new;
+	int index;
 
 	new = kzalloc_obj(*new);
 	if (!new)
 		goto err_warn;
 
+	index = ida_alloc_max(&drm_log_ida, SHRT_MAX, GFP_KERNEL);
+	if (index < 0)
+		goto err_free;
+
 	mutex_init(&new->lock);
 	if (drm_client_init(dev, &new->client, "drm_log", &drm_log_client_funcs))
-		goto err_free;
+		goto err_free_index;
 
 	drm_client_register(&new->client);
 
-	drm_log_register_console(&new->con);
+	drm_log_register_console(&new->con, index);
 
-	drm_dbg(dev, "Registered with drm log as %s\n", new->con.name);
+	drm_dbg(dev, "Registered with drm log as %s%d\n", new->con.name, new->con.index);
 	return;
 
+err_free_index:
+	ida_free(&drm_log_ida, index);
 err_free:
 	kfree(new);
 err_warn:
