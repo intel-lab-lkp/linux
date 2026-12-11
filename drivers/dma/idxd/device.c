@@ -1508,18 +1508,18 @@ int idxd_drv_enable_wq(struct idxd_wq *wq)
 
 	wq->client_count = 0;
 
-	rc = idxd_wq_request_irq(wq);
-	if (rc < 0) {
-		idxd->cmd_status = IDXD_SCMD_WQ_IRQ_ERR;
-		dev_dbg(dev, "WQ %d irq setup failed: %d\n", wq->id, rc);
-		goto err_irq;
-	}
-
 	rc = idxd_wq_alloc_resources(wq);
 	if (rc < 0) {
 		idxd->cmd_status = IDXD_SCMD_WQ_RES_ALLOC_ERR;
 		dev_dbg(dev, "WQ resource alloc failed\n");
 		goto err_res_alloc;
+	}
+
+	rc = idxd_wq_request_irq(wq);
+	if (rc < 0) {
+		idxd->cmd_status = IDXD_SCMD_WQ_IRQ_ERR;
+		dev_dbg(dev, "WQ %d irq setup failed: %d\n", wq->id, rc);
+		goto err_irq;
 	}
 
 	rc = idxd_wq_init_percpu_ref(wq);
@@ -1532,10 +1532,14 @@ int idxd_drv_enable_wq(struct idxd_wq *wq)
 	return 0;
 
 err_ref:
-	idxd_wq_free_resources(wq);
-err_res_alloc:
+	/*
+	 * Free the interrupt before the resources. idxd_wq_free_irq() returns
+	 * at once for a queue whose type idxd_wq_free_resources() has cleared.
+	 */
 	idxd_wq_free_irq(wq);
 err_irq:
+	idxd_wq_free_resources(wq);
+err_res_alloc:
 	idxd_wq_unmap_portal(wq);
 err_map_portal:
 	if (idxd_wq_disable(wq, false))
