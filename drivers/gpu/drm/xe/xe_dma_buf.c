@@ -111,14 +111,20 @@ static void xe_dma_buf_unpin(struct dma_buf_attachment *attach)
 	xe_bo_unpin_external(bo);
 }
 
-static struct sg_table *xe_dma_buf_map(struct dma_buf_attachment *attach,
-				       enum dma_data_direction dir)
+/*
+ * Get the physical ranges of the buffer, migrating it first if required by
+ * the importer. @provider is set to the p2pdma provider if the buffer is in
+ * VRAM or NULL if it is in system memory. The caller frees the ranges with
+ * kvfree().
+ */
+static struct phys_vec *xe_dma_buf_ranges(struct dma_buf_attachment *attach,
+					  struct p2pdma_provider **provider,
+					  size_t *nr_ranges)
 {
 	struct dma_buf *dma_buf = attach->dmabuf;
 	struct drm_gem_object *obj = dma_buf->priv;
 	struct xe_bo *bo = gem_to_xe_bo(obj);
 	struct drm_exec *exec = XE_VALIDATION_UNSUPPORTED;
-	struct sg_table *sgt;
 	int r = 0;
 
 	if (xe_bo_is_purged(bo))
@@ -138,49 +144,60 @@ static struct sg_table *xe_dma_buf_map(struct dma_buf_attachment *attach,
 
 	switch (bo->ttm.resource->mem_type) {
 	case XE_PL_TT:
-		sgt = drm_prime_pages_to_sg(obj->dev,
-					    bo->ttm.ttm->pages,
-					    obj->size >> PAGE_SHIFT);
-		if (IS_ERR(sgt))
-			return sgt;
-
-		if (dma_map_sgtable(attach->dev, sgt, dir,
-				    DMA_ATTR_SKIP_CPU_SYNC))
-			goto error_free;
-		break;
-
+		*provider = NULL;
+		return dma_shared_buf_ranges_from_pages(bo->ttm.ttm->pages,
+							obj->size >> PAGE_SHIFT,
+							nr_ranges);
 	case XE_PL_VRAM0:
 	case XE_PL_VRAM1:
-		r = xe_ttm_vram_mgr_alloc_sgt(xe_bo_device(bo),
-					      bo->ttm.resource, 0,
-					      bo->ttm.base.size, attach->dev,
-					      dir, &sgt);
-		if (r)
-			return ERR_PTR(r);
-		break;
+		*provider = xe_vram_p2pdma_provider(xe_bo_device(bo));
+		/*
+		 * Buffer is only in VRAM when peer2peer is possible which is
+		 * checked during attach.
+		 */
+		if (XE_WARN_ON(!*provider))
+			return ERR_PTR(-EINVAL);
+		return xe_ttm_vram_mgr_alloc_ranges(xe_bo_device(bo),
+						    bo->ttm.resource,
+						    nr_ranges);
 	default:
 		return ERR_PTR(-EINVAL);
 	}
+}
 
-	return sgt;
+static struct dma_shared_buf *
+xe_dma_buf_map(struct dma_buf_attachment *attach, unsigned int types,
+	       enum dma_data_direction dir)
+{
+	struct dma_shared_buf *shared_buf;
+	struct p2pdma_provider *provider;
+	struct phys_vec *ranges;
+	size_t nr_ranges;
 
-error_free:
-	sg_free_table(sgt);
-	kfree(sgt);
-	return ERR_PTR(-EBUSY);
+	ranges = xe_dma_buf_ranges(attach, &provider, &nr_ranges);
+	if (IS_ERR(ranges))
+		return ERR_CAST(ranges);
+
+	/*
+	 * dma_shared_buf_map() maps VRAM as one of the P2P types and system
+	 * memory as one of the system memory types. DMA_SHARED_BUF_IOMMUFD
+	 * can be mapped for both.
+	 */
+	types &= DMA_SHARED_BUF_DMA_LIST | DMA_SHARED_BUF_SGT |
+		 DMA_SHARED_BUF_P2P_DMA_LIST | DMA_SHARED_BUF_P2P_SGT |
+		 DMA_SHARED_BUF_IOMMUFD;
+	shared_buf = dma_shared_buf_map(attach->dev, dir, types, provider,
+					ranges, nr_ranges,
+					DMA_ATTR_SKIP_CPU_SYNC);
+
+	kvfree(ranges);
+	return shared_buf;
 }
 
 static void xe_dma_buf_unmap(struct dma_buf_attachment *attach,
-			     struct sg_table *sgt,
-			     enum dma_data_direction dir)
+			     struct dma_shared_buf *shared_buf)
 {
-	if (sg_page(sgt->sgl)) {
-		dma_unmap_sgtable(attach->dev, sgt, dir, 0);
-		sg_free_table(sgt);
-		kfree(sgt);
-	} else {
-		xe_ttm_vram_mgr_free_sgt(attach->dev, dir, sgt);
-	}
+	dma_shared_buf_unmap(shared_buf, false);
 }
 
 static int xe_dma_buf_begin_cpu_access(struct dma_buf *dma_buf,
@@ -230,8 +247,8 @@ static const struct dma_buf_ops xe_dmabuf_ops = {
 	.detach = xe_dma_buf_detach,
 	.pin = xe_dma_buf_pin,
 	.unpin = xe_dma_buf_unpin,
-	.map_dma_buf = xe_dma_buf_map,
-	.unmap_dma_buf = xe_dma_buf_unmap,
+	.map = xe_dma_buf_map,
+	.unmap = xe_dma_buf_unmap,
 	.release = xe_dma_buf_release,
 	.begin_cpu_access = xe_dma_buf_begin_cpu_access,
 	.mmap = drm_gem_dmabuf_mmap,

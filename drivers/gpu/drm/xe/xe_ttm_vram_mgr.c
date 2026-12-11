@@ -6,6 +6,7 @@
 
 #include <linux/cgroup_dmem.h>
 #include <linux/debugfs.h>
+#include <linux/dma-buf.h>
 
 #include <drm/drm_managed.h>
 #include <drm/drm_drv.h>
@@ -27,6 +28,7 @@
 #include "xe_res_cursor.h"
 #include "xe_ttm_stolen_mgr.h"
 #include "xe_ttm_vram_mgr.h"
+#include "xe_vram.h"
 #include "xe_vram_types.h"
 
 static inline struct gpu_buddy_block *
@@ -500,98 +502,59 @@ int xe_ttm_vram_mgr_init(struct xe_device *xe, struct xe_vram_region *vram)
 				      PAGE_SIZE);
 }
 
-int xe_ttm_vram_mgr_alloc_sgt(struct xe_device *xe,
-			      struct ttm_resource *res,
-			      u64 offset, u64 length,
-			      struct device *dev,
-			      enum dma_data_direction dir,
-			      struct sg_table **sgt)
+/**
+ * xe_ttm_vram_mgr_alloc_ranges() - Allocate an array of the physical ranges
+ * of a VRAM resource
+ * @xe: xe device
+ * @res: The VRAM resource, all of which must be CPU visible
+ * @nr_ranges: Set to the number of ranges returned
+ *
+ * Used by the dma-buf exporter to obtain the addresses of the resource's
+ * blocks in the VRAM BAR for mapping with the P2P dma_shared_buf helpers. The
+ * caller frees the ranges with kvfree().
+ *
+ * Return: The ranges or an ERR_PTR() on failure.
+ */
+struct phys_vec *xe_ttm_vram_mgr_alloc_ranges(struct xe_device *xe,
+					      struct ttm_resource *res,
+					      size_t *nr_ranges)
 {
 	struct xe_tile *tile = &xe->tiles[res->mem_type - XE_PL_VRAM0];
 	struct xe_ttm_vram_mgr_resource *vres = to_xe_ttm_vram_mgr_resource(res);
 	struct xe_res_cursor cursor;
-	struct scatterlist *sg;
-	int num_entries = 0;
-	int i, r;
+	struct phys_vec *ranges;
+	size_t nr = 0;
+	size_t i;
 
 	if (vres->used_visible_size < res->size)
-		return -EOPNOTSUPP;
+		return ERR_PTR(-EOPNOTSUPP);
 
-	*sgt = kmalloc_obj(**sgt);
-	if (!*sgt)
-		return -ENOMEM;
+	/* MMIO is only mapped for peer to peer DMA, which needs a provider */
+	if (!xe_vram_p2pdma_provider(xe))
+		return ERR_PTR(-EOPNOTSUPP);
 
 	/* Determine the number of GPU_BUDDY blocks to export */
-	xe_res_first(res, offset, length, &cursor);
+	xe_res_first(res, 0, res->size, &cursor);
 	while (cursor.remaining) {
-		num_entries++;
-		/* Limit maximum size to 2GiB due to SG table limitations. */
-		xe_res_next(&cursor, min_t(u64, cursor.size, SZ_2G));
+		nr++;
+		xe_res_next(&cursor, cursor.size);
 	}
 
-	r = sg_alloc_table(*sgt, num_entries, GFP_KERNEL);
-	if (r)
-		goto error_free;
+	ranges = kvmalloc_array(nr, sizeof(*ranges), GFP_KERNEL);
+	if (!ranges)
+		return ERR_PTR(-ENOMEM);
 
-	/* Initialize scatterlist nodes of sg_table */
-	for_each_sgtable_sg((*sgt), sg, i)
-		sg->length = 0;
+	xe_res_first(res, 0, res->size, &cursor);
+	for (i = 0; i < nr; i++) {
+		ranges[i].paddr = cursor.start +
+			xe_vram_region_io_start(tile->mem.vram);
+		ranges[i].len = cursor.size;
 
-	/*
-	 * Walk down GPU_BUDDY blocks to populate scatterlist nodes
-	 * @note: Use iterator api to get first the GPU_BUDDY block
-	 * and the number of bytes from it. Access the following
-	 * GPU_BUDDY block(s) if more buffer needs to exported
-	 */
-	xe_res_first(res, offset, length, &cursor);
-	for_each_sgtable_sg((*sgt), sg, i) {
-		phys_addr_t phys = cursor.start + xe_vram_region_io_start(tile->mem.vram);
-		size_t size = min_t(u64, cursor.size, SZ_2G);
-		dma_addr_t addr;
-
-		addr = dma_map_resource(dev, phys, size, dir,
-					DMA_ATTR_SKIP_CPU_SYNC);
-		r = dma_mapping_error(dev, addr);
-		if (r)
-			goto error_unmap;
-
-		sg_set_page(sg, NULL, size, 0);
-		sg_dma_address(sg) = addr;
-		sg_dma_len(sg) = size;
-
-		xe_res_next(&cursor, size);
+		xe_res_next(&cursor, cursor.size);
 	}
 
-	return 0;
-
-error_unmap:
-	for_each_sgtable_sg((*sgt), sg, i) {
-		if (!sg->length)
-			continue;
-
-		dma_unmap_resource(dev, sg->dma_address,
-				   sg->length, dir,
-				   DMA_ATTR_SKIP_CPU_SYNC);
-	}
-	sg_free_table(*sgt);
-
-error_free:
-	kfree(*sgt);
-	return r;
-}
-
-void xe_ttm_vram_mgr_free_sgt(struct device *dev, enum dma_data_direction dir,
-			      struct sg_table *sgt)
-{
-	struct scatterlist *sg;
-	int i;
-
-	for_each_sgtable_sg(sgt, sg, i)
-		dma_unmap_resource(dev, sg->dma_address,
-				   sg->length, dir,
-				   DMA_ATTR_SKIP_CPU_SYNC);
-	sg_free_table(sgt);
-	kfree(sgt);
+	*nr_ranges = nr;
+	return ranges;
 }
 
 u64 xe_ttm_vram_get_cpu_visible_size(struct ttm_resource_manager *man)
