@@ -119,14 +119,6 @@ union efi_rts_args {
 struct efi_runtime_work efi_rts_work;
 
 /*
- * Upper bound on how long we wait for a single EFI runtime service
- * call to finish before declaring firmware wedged. Chosen to be longer
- * than any plausible legitimate call (including UpdateCapsule on slow
- * SPI-NOR) while still bounding userspace wait time.
- */
-#define EFI_RTS_TIMEOUT		(120 * HZ)
-
-/*
  * Set when __efi_queue_work() gives up waiting for a call that is wedged in
  * firmware. EFI runtime services are disabled for good at that point.
  */
@@ -406,7 +398,7 @@ static efi_status_t __efi_queue_work(enum efi_rts_ids id,
 	}
 
 	if (!wait_for_completion_timeout(&efi_rts_work.efi_rts_comp,
-					 EFI_RTS_TIMEOUT)) {
+					 READ_ONCE(efi_rts_timeout))) {
 		pr_err("EFI runtime service %d wedged in firmware; disabling EFI runtime services\n",
 		       id);
 		WRITE_ONCE(efi_rts_abandoned, true);
