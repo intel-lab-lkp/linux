@@ -580,14 +580,21 @@ void fw_send_phy_config(struct fw_card *card,
 	phy_config_packet.header[1] = data;
 	phy_config_packet.header[2] = ~data;
 	phy_config_packet.generation = generation;
+	phy_config_packet.ack = 0;
 	reinit_completion(&phy_config_done);
 
 	trace_async_phy_outbound_initiate((uintptr_t)&phy_config_packet, card->index,
 					  phy_config_packet.generation, phy_config_packet.header[1],
 					  phy_config_packet.header[2]);
 
-	smp_load_acquire(&card->driver)->send_request(card, &phy_config_packet);
-	wait_for_completion_timeout(&phy_config_done, timeout);
+	/* Pairs with smp_store_release() in fw_core_remove_card(). */
+	const struct fw_card_driver *driver = smp_load_acquire(&card->driver);
+
+	driver->send_request(card, &phy_config_packet);
+	if (!wait_for_completion_timeout(&phy_config_done, timeout)) {
+		driver->cancel_packet(card, &phy_config_packet);
+		wait_for_completion(&phy_config_done);
+	}
 }
 
 static DEFINE_SPINLOCK(address_handler_list_lock);
