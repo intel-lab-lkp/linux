@@ -716,6 +716,8 @@ void ceph_add_cap(struct inode *inode,
 		cap->mds = mds;
 		cap->mds_wanted = 0;
 		cap->mseq = 0;
+		cap->unsent_drop = 0;
+		cap->unsent_ticket = 0;
 
 		cap->ci = ci;
 		__insert_cap_node(ci, cap);
@@ -1386,6 +1388,7 @@ struct cap_msg_args {
 	umode_t			mode;
 	bool			inline_data;
 	bool			wake;
+	u32			ticket;		/* send order, see __send_cap() */
 	bool			encrypted;
 	u32			fscrypt_auth_len;
 	u8			fscrypt_auth[sizeof(struct ceph_fscrypt_auth)]; // for context
@@ -1546,7 +1549,7 @@ static void __prep_cap(struct cap_msg_args *arg, struct ceph_inode_info *ci,
 {
 	struct inode *inode = &ci->netfs.inode;
 	struct ceph_client *cl = ceph_inode_to_client(inode);
-	int held, revoking;
+	int held, revoking, dropped;
 
 	lockdep_assert_held(&ci->i_ceph_lock);
 
@@ -1563,6 +1566,7 @@ static void __prep_cap(struct cap_msg_args *arg, struct ceph_inode_info *ci,
 	clear_bit(CEPH_I_FLUSH_BIT, &ci->i_ceph_flags);
 
 	cap->issued &= retain;  /* drop bits we don't want */
+	arg->ticket = ci->i_cap_msg_next++;
 	/*
 	 * Wake up any waiters on wanted -> needed transition. This is due to
 	 * the weird transition from buffered to sync IO... we need to flush
@@ -1583,7 +1587,12 @@ static void __prep_cap(struct cap_msg_args *arg, struct ceph_inode_info *ci,
 	 */
 	used = ceph_adjust_caps_used_for_lazyio(ci, used, cap->issued,
 						cap->implemented);
+	dropped = cap->implemented & ~(cap->issued | used);
 	cap->implemented &= cap->issued | used;
+	if (dropped) {
+		cap->unsent_drop |= dropped;
+		cap->unsent_ticket = arg->ticket;
+	}
 	cap->mds_wanted = want;
 
 	if ((ci->i_ceph_flags & CEPH_I_FLUSH_FORCE) != 0 && !__ceph_is_any_revoking(ci))
@@ -1682,6 +1691,43 @@ static inline int cap_msg_size(struct cap_msg_args *arg)
 #endif /* CONFIG_FS_ENCRYPTION */
 
 /*
+ * __prep_cap() updates cap->implemented and moves the dirty caps to
+ * flushing under i_ceph_lock, but the message goes out after the lock
+ * was dropped.  Another thread may prepare a later message for the same
+ * inode meanwhile, which then no longer has the dirty caps nor the caps
+ * we are giving up: if it went out first, the MDS would see those caps
+ * released with nothing dirty, finish its gather and hand them (with an
+ * out of date size, say) to another client before our flush arrived.
+ * Send the messages of an inode in the order they were prepared.
+ */
+static void __cap_msg_wait_turn(struct ceph_inode_info *ci, u32 ticket)
+{
+	wait_event(ci->i_cap_msg_wq,
+		   READ_ONCE(ci->i_cap_msg_sent) == ticket);
+}
+
+/*
+ * The caps that cap messages not sent yet dropped from cap->implemented.
+ * Requests must not ack these in their cap releases, see
+ * ceph_encode_inode_release().  Caller holds i_ceph_lock.
+ */
+static int __cap_unsent_drop(struct ceph_inode_info *ci, struct ceph_cap *cap)
+{
+	if (cap->unsent_drop &&
+	    (s32)(ci->i_cap_msg_sent - cap->unsent_ticket) > 0)
+		cap->unsent_drop = 0;
+	return cap->unsent_drop;
+}
+
+static void __cap_msg_done(struct ceph_inode_info *ci)
+{
+	spin_lock(&ci->i_ceph_lock);
+	ci->i_cap_msg_sent++;
+	spin_unlock(&ci->i_ceph_lock);
+	wake_up_all(&ci->i_cap_msg_wq);
+}
+
+/*
  * Send a cap msg on the given inode.
  *
  * Caller should hold snap_rwsem (read), s_mutex.
@@ -1691,9 +1737,21 @@ static void __send_cap(struct cap_msg_args *arg, struct ceph_inode_info *ci)
 	struct ceph_msg *msg;
 	struct inode *inode = &ci->netfs.inode;
 	struct ceph_client *cl = ceph_inode_to_client(inode);
+	gfp_t gfp = GFP_NOFS;
 
-	msg = ceph_msg_new(CEPH_MSG_CLIENT_CAPS, cap_msg_size(arg), GFP_NOFS,
+	/*
+	 * Do not drop a cap message: __prep_cap() already took the caps it
+	 * gives up out of cap->implemented, and the dirty caps it flushes
+	 * out of i_dirty_caps, so no later message would carry them.  A
+	 * lost flush (e.g. of a new size) lets the MDS hand the caps to
+	 * another client with the old size; a lost ack of a revoke (or a
+	 * lost request for an O_APPEND turn) leaves the MDS, and the
+	 * other clients waiting on it, waiting for good.
+	 */
+	gfp |= __GFP_NOFAIL;
+	msg = ceph_msg_new(CEPH_MSG_CLIENT_CAPS, cap_msg_size(arg), gfp,
 			   false);
+	__cap_msg_wait_turn(ci, arg->ticket);
 	if (!msg) {
 		pr_err_client(cl,
 			      "error allocating cap msg: ino (%llx.%llx)"
@@ -1703,6 +1761,7 @@ static void __send_cap(struct cap_msg_args *arg, struct ceph_inode_info *ci)
 		spin_lock(&ci->i_ceph_lock);
 		__cap_delay_requeue(arg->session->s_mdsc, ci);
 		spin_unlock(&ci->i_ceph_lock);
+		__cap_msg_done(ci);
 		ceph_buffer_put(arg->old_xattr_buf);
 		ceph_buffer_put(arg->xattr_buf);
 		return;
@@ -1710,6 +1769,7 @@ static void __send_cap(struct cap_msg_args *arg, struct ceph_inode_info *ci)
 
 	encode_cap_msg(msg, arg);
 	ceph_con_send(&arg->session->s_con, msg);
+	__cap_msg_done(ci);
 	ceph_buffer_put(arg->old_xattr_buf);
 	ceph_buffer_put(arg->xattr_buf);
 	if (arg->wake)
@@ -2505,12 +2565,27 @@ retry_locked:
 			goto out;
 		}
 
+		/*
+		 * The messages below may wait for the earlier cap messages
+		 * of the inode (__send_cap()), and the session may be
+		 * closed and freed meanwhile: hold it, as
+		 * ceph_check_caps() does.
+		 */
+		session = ceph_get_mds_session(session);
+		if (!session) {
+			spin_unlock(&ci->i_ceph_lock);
+			goto out;
+		}
+
 		if (ci->i_ceph_flags &
 		    (CEPH_I_KICK_FLUSH | CEPH_I_FLUSH_SNAPS)) {
 			if (ci->i_ceph_flags & CEPH_I_KICK_FLUSH)
 				__kick_flushing_caps(mdsc, session, ci, 0);
 			if (ci->i_ceph_flags & CEPH_I_FLUSH_SNAPS)
 				__ceph_flush_snaps(ci, session);
+			spin_unlock(&ci->i_ceph_lock);
+			ceph_put_mds_session(session);
+			spin_lock(&ci->i_ceph_lock);
 			goto retry_locked;
 		}
 
@@ -2525,6 +2600,7 @@ retry_locked:
 		spin_unlock(&ci->i_ceph_lock);
 
 		__send_cap(&arg, ci);
+		ceph_put_mds_session(session);
 	} else {
 		if (!list_empty(&ci->i_cap_flush_list)) {
 			struct ceph_cap_flush *cf =
@@ -5365,7 +5441,17 @@ int ceph_encode_inode_release(void **p, struct inode *inode,
 			rel->seq = cpu_to_le32(cap->seq);
 			rel->issue_seq = cpu_to_le32(cap->issue_seq);
 			rel->mseq = cpu_to_le32(cap->mseq);
-			rel->caps = cpu_to_le32(cap->implemented);
+			/*
+			 * Do not ack what a cap message not sent yet gives up,
+			 * e.g. Fw dropped together with the flush of a new
+			 * size: this request could overtake that message, and
+			 * the MDS would finish its gather and hand the cap to
+			 * another client with the old size.  The cap message
+			 * acks it once it got there, and the MDS ignores what
+			 * it no longer issues.
+			 */
+			rel->caps = cpu_to_le32(cap->implemented |
+						__cap_unsent_drop(ci, cap));
 			rel->wanted = cpu_to_le32(cap->mds_wanted);
 			rel->dname_len = 0;
 			rel->dname_seq = 0;
