@@ -621,9 +621,11 @@ void __kasan_unpoison_vmap_areas(struct vm_struct **vms, int nr_vms,
 	}
 }
 
-void __kasan_vrealloc(const void *addr, unsigned long old_size,
-		unsigned long new_size)
+void __kasan_vrealloc(const void *addr, const struct vm_struct *vm,
+		      unsigned long new_size)
 {
+	unsigned long old_size = vm->requested_size;
+
 	if (new_size < old_size) {
 		kasan_poison_last_granule(addr, new_size);
 
