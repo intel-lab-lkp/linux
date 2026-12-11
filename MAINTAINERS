@@ -14025,6 +14025,7 @@ M:	Petr Štetiar <ynezz@true.cz>
 L:	linux-iio@vger.kernel.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/iio/pressure/invensense,icp20100.yaml
+F:	drivers/iio/pressure/icp20100.c
 
 INVENSENSE MPU-3050 GYROSCOPE DRIVER
 M:	Linus Walleij <linusw@kernel.org>
