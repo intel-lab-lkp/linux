@@ -766,9 +766,11 @@ int hda_dsp_probe_early(struct snd_sof_dev *sdev)
 		 *   (and may be required e.g. for DMIC or SSP support)
 		 * class=04 subclass 03 prog-if 80: either of DSP or legacy mode works
 		 */
-		if (pci->class == 0x040300) {
+		if (pci->class == 0x040300 && !pci_resource_len(pci, HDA_DSP_BAR)) {
 			dev_err(sdev->dev, "the DSP is not enabled on this platform, aborting probe\n");
 			return -ENODEV;
+		} else if (pci->class == 0x040300) {
+			dev_warn(sdev->dev, FW_BUG "DSP BAR present despite PCI class 0x040300\n");
 		} else if (pci->class != 0x040100 && pci->class != 0x040380) {
 			dev_err(sdev->dev, "unknown PCI class/subclass/prog-if 0x%06x found, aborting probe\n",
 				pci->class);
