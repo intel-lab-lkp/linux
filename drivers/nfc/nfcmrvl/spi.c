@@ -148,14 +148,8 @@ static int nfcmrvl_spi_probe(struct spi_device *spi)
 	if (!pdata)
 		return -EINVAL;
 
-	ret = devm_request_threaded_irq(&drv_data->spi->dev, pdata->irq,
-					NULL, nfcmrvl_spi_int_irq_thread_fn,
-					IRQF_TRIGGER_FALLING | IRQF_ONESHOT,
-					"nfcmrvl_spi_int", drv_data);
-	if (ret < 0) {
-		nfc_err(&drv_data->spi->dev, "Unable to register IRQ handler");
-		return -ENODEV;
-	}
+	/* Init completion for slave handshake */
+	init_completion(&drv_data->handshake_completion);
 
 	drv_data->priv = nfcmrvl_nci_register_dev(NFCMRVL_PHY_SPI,
 						  drv_data, &spi_ops,
@@ -173,8 +167,16 @@ static int nfcmrvl_spi_probe(struct spi_device *spi)
 		return -ENOMEM;
 	}
 
-	/* Init completion for slave handshake */
-	init_completion(&drv_data->handshake_completion);
+	ret = devm_request_threaded_irq(&drv_data->spi->dev, pdata->irq,
+					NULL, nfcmrvl_spi_int_irq_thread_fn,
+					IRQF_TRIGGER_FALLING | IRQF_ONESHOT,
+					"nfcmrvl_spi_int", drv_data);
+	if (ret < 0) {
+		nfc_err(&drv_data->spi->dev, "Unable to register IRQ handler");
+		nfcmrvl_nci_unregister_dev(drv_data->priv);
+		return -ENODEV;
+	}
+
 	return 0;
 }
 
