@@ -372,6 +372,12 @@ enum dwc2_ep0_state {
  *			has to be checked on every interrupt.
  *			0 - No
  *			1 - Yes
+ * @host_keep_phy_on:	Specifies whether to keep the PHY powered when the
+ *			system suspends in host mode, for PHYs whose power
+ *			off drops the device on the port.
+ *			0 - No (power it off unless a device may wake the
+ *			    system)
+ *			1 - Yes
  * @lpm:		Enable LPM support.
  *			0 - No
  *			1 - Yes
@@ -472,6 +478,7 @@ struct dwc2_core_params {
 #define DWC2_POWER_DOWN_PARAM_HIBERNATION	2
 	bool no_clock_gating;
 	bool otg_int_unflagged;
+	bool host_keep_phy_on;
 
 	bool lpm;
 	bool lpm_clock_gating;

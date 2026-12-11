@@ -247,6 +247,7 @@ static void dwc2_set_sf19a2890_params(struct dwc2_hsotg *hsotg)
 	p->otg_int_unflagged = true;
 	p->power_down = DWC2_POWER_DOWN_PARAM_NONE;
 	p->no_clock_gating = true;
+	p->host_keep_phy_on = true;
 }
 
 static void dwc2_set_stm32f4x9_fsotg_params(struct dwc2_hsotg *hsotg)
