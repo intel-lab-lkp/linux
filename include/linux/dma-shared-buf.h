@@ -44,11 +44,18 @@ struct dma_addr_list {
  *                            for the importing device. Mapped by exporters
  *                            with dma_shared_buf_map_dma_list() and accessed
  *                            by importers with dma_shared_buf_dma_list().
+ * @DMA_SHARED_BUF_SGT: System memory mapped as a legacy sg_table for the
+ *                       importing device. Only used by the DMA-buf core to
+ *                       support legacy importers calling dma_buf_map_sgt().
+ *                       Mapped by exporters with dma_shared_buf_map_sgt().
  * @DMA_SHARED_BUF_P2P_DMA_LIST: The P2P version of DMA_SHARED_BUF_DMA_LIST
  *                                for PCI MMIO. Mapped by exporters with
  *                                dma_shared_buf_map_p2p_dma_list() and
  *                                accessed by importers with
  *                                dma_shared_buf_dma_list().
+ * @DMA_SHARED_BUF_P2P_SGT: The P2P version of DMA_SHARED_BUF_SGT for PCI
+ *                           MMIO. Mapped by exporters with
+ *                           dma_shared_buf_map_p2p_sgt().
  *
  * Each type is a separate bit so importers can pass a mask of the types they
  * accept to dma_buf_map_shared_buf(). The exporter maps one of the accepted
@@ -61,7 +68,9 @@ struct dma_addr_list {
  */
 enum dma_shared_buf_type {
 	DMA_SHARED_BUF_DMA_LIST		= BIT(0),
+	DMA_SHARED_BUF_SGT		= BIT(1),
 	DMA_SHARED_BUF_P2P_DMA_LIST	= BIT(2),
+	DMA_SHARED_BUF_P2P_SGT		= BIT(3),
 };
 
 /* Helpers for exporters to map a buffer from their map() callback */
@@ -70,9 +79,17 @@ dma_shared_buf_map_dma_list(struct device *dev, enum dma_data_direction dir,
 			    const struct phys_vec *ranges, size_t nr_ranges,
 			    unsigned long attrs);
 struct dma_shared_buf *
+dma_shared_buf_map_sgt(struct device *dev, enum dma_data_direction dir,
+		       const struct phys_vec *ranges, size_t nr_ranges,
+		       unsigned long attrs);
+struct dma_shared_buf *
 dma_shared_buf_map_p2p_dma_list(struct device *dev, enum dma_data_direction dir,
 				struct p2pdma_provider *provider,
 				const struct phys_vec *ranges, size_t nr_ranges);
+struct dma_shared_buf *
+dma_shared_buf_map_p2p_sgt(struct device *dev, enum dma_data_direction dir,
+			   struct p2pdma_provider *provider,
+			   const struct phys_vec *ranges, size_t nr_ranges);
 void dma_shared_buf_unmap(struct dma_shared_buf *shared_buf,
 			  bool skip_cpu_sync);
 

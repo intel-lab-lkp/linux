@@ -4,18 +4,24 @@
  * ranges, and for importers to access the result.
  */
 #include <linux/dma-shared-buf.h>
+#include <linux/align.h>
 #include <linux/export.h>
 #include <linux/overflow.h>
 #include <linux/pci-p2pdma.h>
+#include <linux/scatterlist.h>
 #include <linux/slab.h>
+
+#include "dma-shared-buf-priv.h"
 
 /**
  * struct dma_shared_buf - A buffer mapped for an importer
  * @type: What type the buffer was mapped as
  * @dev: The importing device
  * @dir: Direction of the DMA transfer
- * @addrs: The DMA addresses the memory was mapped to, used by the DMA list
- *         types
+ * @addrs: The DMA addresses the memory was mapped to, used by the DMA list and
+ *         sg_table types
+ * @sgt: Only for the sg_table types, dma_shared_buf_map_sgt() and
+ *       dma_shared_buf_map_p2p_sgt()
  *
  * Represents a mapping for use with the dma-shared-buf API. Allocated by an
  * exporter when a mapping is created for a specific @type and freed by the
@@ -30,6 +36,7 @@ struct dma_shared_buf {
 	struct device *dev;
 	enum dma_data_direction dir;
 	struct dma_addr_list *addrs;
+	struct sg_table sgt;
 };
 
 /**
@@ -291,6 +298,162 @@ dma_shared_buf_map_p2p_dma_list(struct device *dev, enum dma_data_direction dir,
 }
 EXPORT_SYMBOL_NS_GPL(dma_shared_buf_map_p2p_dma_list, "DMA_BUF");
 
+#define MAX_SG_ENT_SZ ALIGN_DOWN(UINT_MAX, PAGE_SIZE)
+
+static struct scatterlist *fill_sg_entry(struct scatterlist *sgl, size_t length,
+					 dma_addr_t addr)
+{
+	size_t len;
+
+	while (length) {
+		len = min(length, MAX_SG_ENT_SZ);
+		length -= len;
+		/*
+		 * The scatterlist has no CPU list, only the DMA list. Always
+		 * set the page related values to NULL to ensure importers
+		 * can't use them. The phys_addr based DMA API does not
+		 * require the CPU list for mapping or unmapping.
+		 */
+		sg_set_page(sgl, NULL, 0, 0);
+		sg_dma_address(sgl) = addr;
+		sg_dma_len(sgl) = len;
+		addr += len;
+		/* Unconditionally advance. On last segment, this becomes NULL */
+		sgl = sg_next(sgl);
+	}
+
+	return sgl;
+}
+
+/*
+ * Build an sg_table from a list of DMA addresses. Only the DMA fields of the
+ * table are filled in, so users of the table can't access a struct page. The
+ * caller must keep @addrs mapped while the table is in use.
+ */
+static int dma_addr_list_to_sgt(struct sg_table *sgt,
+				const struct dma_addr_list *addrs)
+{
+	struct scatterlist *sgl;
+	unsigned int nents = 0;
+	unsigned int i;
+	int ret;
+
+	for (i = 0; i < addrs->nr_ranges; i++) {
+		u64 added = DIV_ROUND_UP_ULL(addrs->ranges[i].len,
+					     MAX_SG_ENT_SZ);
+
+		if (check_add_overflow(nents, added, &nents))
+			return -E2BIG;
+	}
+
+	ret = sg_alloc_table(sgt, nents, GFP_KERNEL | __GFP_ZERO);
+	if (ret)
+		return ret;
+
+	sgl = sgt->sgl;
+	for (i = 0; i < addrs->nr_ranges; i++)
+		sgl = fill_sg_entry(sgl, addrs->ranges[i].len,
+				    addrs->ranges[i].addr);
+	/* fill_sg_entry() returns NULL once the last entry is filled */
+	WARN_ON_ONCE(sgl);
+
+	sgt->orig_nents = 0;
+	return 0;
+}
+
+static void dma_addr_list_free_sgt(struct sg_table *sgt)
+{
+	/* sg_free_table() frees nothing for orig_nents == 0, so restore it */
+	sgt->orig_nents = sgt->nents;
+	sg_free_table(sgt);
+}
+
+/*
+ * Map in the same way as dma_shared_buf_map_list() and also build an sg_table
+ * from the DMA addresses.
+ */
+static struct dma_shared_buf *
+dma_shared_buf_map_list_sgt(enum dma_shared_buf_type type, struct device *dev,
+			    enum dma_data_direction dir,
+			    struct p2pdma_provider *provider,
+			    const struct phys_vec *ranges, size_t nr_ranges,
+			    unsigned long attrs)
+{
+	struct dma_shared_buf *shared_buf;
+	int ret;
+
+	shared_buf = dma_shared_buf_map_list(type, dev, dir, provider, ranges,
+					     nr_ranges, attrs);
+	if (IS_ERR(shared_buf))
+		return shared_buf;
+
+	ret = dma_addr_list_to_sgt(&shared_buf->sgt, shared_buf->addrs);
+	if (ret) {
+		/* The device has not used the mapping so there is nothing to sync */
+		dma_shared_buf_unmap_addrs(shared_buf, true);
+		kfree(shared_buf);
+		return ERR_PTR(ret);
+	}
+	return shared_buf;
+}
+
+/**
+ * dma_shared_buf_map_sgt - Map system memory to a legacy sg_table
+ * @dev: The importing device
+ * @dir: Direction of the DMA transfer
+ * @ranges: The physical ranges of the memory, in order
+ * @nr_ranges: Number of entries in @ranges
+ * @attrs: DMA attributes to map with, eg. DMA_ATTR_SKIP_CPU_SYNC when the
+ *         exporter looks after CPU cache synchronisation itself
+ *
+ * Called by an exporter when the importer accepts a DMA_SHARED_BUF_SGT. The
+ * memory is mapped for the importing device in the same way as
+ * dma_shared_buf_map_dma_list() except the result is held as an sg_table
+ * rather than a list of DMA addresses. Only used by the DMA-buf core to
+ * support legacy importers which don't support the dma-shared-buf API. Modern
+ * importers shouldn't use sg_tables.
+ *
+ * Only for system memory. Buffers exported as PCI MMIO use one of the P2P
+ * types instead if the importer accepts one.
+ *
+ * Returns: the mapping to return to an importer or an ERR_PTR on error.
+ */
+struct dma_shared_buf *
+dma_shared_buf_map_sgt(struct device *dev, enum dma_data_direction dir,
+		       const struct phys_vec *ranges, size_t nr_ranges,
+		       unsigned long attrs)
+{
+	return dma_shared_buf_map_list_sgt(DMA_SHARED_BUF_SGT, dev, dir, NULL,
+					   ranges, nr_ranges, attrs);
+}
+EXPORT_SYMBOL_NS_GPL(dma_shared_buf_map_sgt, "DMA_BUF");
+
+/**
+ * dma_shared_buf_map_p2p_sgt - Map PCI MMIO to a legacy sg_table
+ * @dev: The importing device
+ * @dir: Direction of the DMA transfer
+ * @provider: The p2pdma provider of all of @ranges
+ * @ranges: The physical ranges of the MMIO, in order
+ * @nr_ranges: Number of entries in @ranges
+ *
+ * The P2P version of DMA_SHARED_BUF_SGT. Only for use by the DMA-buf core to
+ * support legacy importers.
+ *
+ * Returns: the mapping to return to an importer or an ERR_PTR on error.
+ */
+struct dma_shared_buf *
+dma_shared_buf_map_p2p_sgt(struct device *dev, enum dma_data_direction dir,
+			   struct p2pdma_provider *provider,
+			   const struct phys_vec *ranges, size_t nr_ranges)
+{
+	if (WARN_ON(!provider))
+		return ERR_PTR(-EINVAL);
+
+	return dma_shared_buf_map_list_sgt(DMA_SHARED_BUF_P2P_SGT, dev, dir,
+					   provider, ranges, nr_ranges, 0);
+}
+EXPORT_SYMBOL_NS_GPL(dma_shared_buf_map_p2p_sgt, "DMA_BUF");
+
 /**
  * dma_shared_buf_unmap - Unmap and free a mapping
  * @shared_buf: The mapping to unmap
@@ -306,6 +469,10 @@ EXPORT_SYMBOL_NS_GPL(dma_shared_buf_map_p2p_dma_list, "DMA_BUF");
 void dma_shared_buf_unmap(struct dma_shared_buf *shared_buf, bool skip_cpu_sync)
 {
 	switch (shared_buf->type) {
+	case DMA_SHARED_BUF_SGT:
+	case DMA_SHARED_BUF_P2P_SGT:
+		dma_addr_list_free_sgt(&shared_buf->sgt);
+		fallthrough;
 	case DMA_SHARED_BUF_DMA_LIST:
 	case DMA_SHARED_BUF_P2P_DMA_LIST:
 		dma_shared_buf_unmap_addrs(shared_buf, skip_cpu_sync);
@@ -314,6 +481,26 @@ void dma_shared_buf_unmap(struct dma_shared_buf *shared_buf, bool skip_cpu_sync)
 	kfree(shared_buf);
 }
 EXPORT_SYMBOL_NS_GPL(dma_shared_buf_unmap, "DMA_BUF");
+
+/*
+ * Get the sg_table of a DMA_SHARED_BUF_SGT or DMA_SHARED_BUF_P2P_SGT mapping.
+ * Only used by the DMA-buf core to support legacy importers calling
+ * dma_buf_map_sgt(). The table is valid until @shared_buf is unmapped.
+ */
+struct sg_table *dma_shared_buf_sgt(struct dma_shared_buf *shared_buf)
+{
+	if (WARN_ON(shared_buf->type != DMA_SHARED_BUF_SGT &&
+		    shared_buf->type != DMA_SHARED_BUF_P2P_SGT))
+		return NULL;
+
+	return &shared_buf->sgt;
+}
+
+/* Get the mapping that @sgt was obtained from with dma_shared_buf_sgt() */
+struct dma_shared_buf *dma_shared_buf_from_sgt(struct sg_table *sgt)
+{
+	return container_of(sgt, struct dma_shared_buf, sgt);
+}
 
 /**
  * dma_shared_buf_dma_list - Get the DMA address list of a mapping
