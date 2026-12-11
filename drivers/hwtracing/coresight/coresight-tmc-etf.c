@@ -108,6 +108,7 @@ static void tmc_etb_disable_hw(struct tmc_drvdata *drvdata)
 static int __tmc_etf_enable_hw(struct tmc_drvdata *drvdata)
 {
 	int rc = 0;
+	u32 ffcr;
 
 	CS_UNLOCK(drvdata->base);
 
@@ -121,8 +122,18 @@ static int __tmc_etf_enable_hw(struct tmc_drvdata *drvdata)
 	}
 
 	writel_relaxed(TMC_MODE_HARDWARE_FIFO, drvdata->base + TMC_MODE);
-	writel_relaxed(TMC_FFCR_EN_FMT | TMC_FFCR_EN_TI,
-		       drvdata->base + TMC_FFCR);
+
+	ffcr = TMC_FFCR_EN_FMT | TMC_FFCR_EN_TI;
+	/*
+	 * In hardware FIFO mode the ETF ignores FLUSHIN by default. When
+	 * stop_on_flush is set, also flush on FLUSHIN so that a CTI-driven
+	 * flush (e.g. routed from a sink-full event) stops the formatter and
+	 * preserves the latched buffer fill level in LBUFLEVEL.
+	 */
+	if (drvdata->stop_on_flush)
+		ffcr |= TMC_FFCR_FON_FLIN | TMC_FFCR_STOP_ON_FLUSH;
+	writel_relaxed(ffcr, drvdata->base + TMC_FFCR);
+
 	writel_relaxed(0x0, drvdata->base + TMC_BUFWM);
 	tmc_enable_hw(drvdata);
 
