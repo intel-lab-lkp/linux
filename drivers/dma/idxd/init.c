@@ -730,20 +730,21 @@ static int idxd_probe(struct idxd_device *idxd)
 			goto err_config;
 	}
 
+	rc = perfmon_pmu_init(idxd);
+	if (rc < 0)
+		dev_warn(dev, "Failed to initialize perfmon. No PMU support: %d\n", rc);
+
 	rc = idxd_setup_interrupts(idxd);
 	if (rc)
 		goto err_config;
 
 	idxd->major = idxd_cdev_get_major(idxd);
 
-	rc = perfmon_pmu_init(idxd);
-	if (rc < 0)
-		dev_warn(dev, "Failed to initialize perfmon. No PMU support: %d\n", rc);
-
 	dev_dbg(dev, "IDXD device %d probed successfully\n", idxd->id);
 	return 0;
 
  err_config:
+	perfmon_pmu_remove(idxd);
 	idxd_cleanup_internals(idxd);
  err:
 	if (device_pasid_enabled(idxd))
