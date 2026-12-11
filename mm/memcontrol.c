@@ -4818,17 +4818,18 @@ static void mem_cgroup_lru_gen_attach(struct cgroup_taskset *tset)
 	struct task_struct *task;
 	struct cgroup_subsys_state *css;
 
-	/* find the first leader if there is any */
-	cgroup_taskset_for_each_leader(task, css, tset)
-		break;
-
-	if (!task)
-		return;
-
-	task_lock(task);
-	if (task->mm && READ_ONCE(task->mm->owner) == task)
-		lru_gen_migrate_mm(task->mm);
-	task_unlock(task);
+	/*
+	 * The taskset can contain many processes, e.g. when the controller
+	 * is enabled or disabled in cgroup.subtree_control. Migrate the mm
+	 * of each of them. Check all tasks rather than only the leaders,
+	 * as the mm owner can be another thread after the leader exits.
+	 */
+	cgroup_taskset_for_each(task, css, tset) {
+		task_lock(task);
+		if (task->mm && READ_ONCE(task->mm->owner) == task)
+			lru_gen_migrate_mm(task->mm);
+		task_unlock(task);
+	}
 }
 #else
 static void mem_cgroup_lru_gen_attach(struct cgroup_taskset *tset) {}
