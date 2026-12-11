@@ -907,6 +907,20 @@ static int pci1xxxx_spi_probe(struct pci_dev *pdev, const struct pci_device_id *
 		spi_sub_ptr->parent = spi_bus;
 		spi_sub_ptr->spi_xfer_in_progress = false;
 
+		spi_host = spi_sub_ptr->spi_host;
+		spi_host->num_chipselect = SPI_CHIP_SEL_COUNT;
+		spi_host->mode_bits = SPI_MODE_0 | SPI_MODE_3 | SPI_RX_DUAL |
+				      SPI_TX_DUAL | SPI_LOOP;
+		spi_host->can_dma = pci1xxxx_spi_can_dma;
+		spi_host->transfer_one = pci1xxxx_spi_transfer_one;
+
+		spi_host->set_cs = pci1xxxx_spi_set_cs;
+		spi_host->bits_per_word_mask = SPI_BPW_MASK(8);
+		spi_host->max_speed_hz = PCI1XXXX_SPI_MAX_CLOCK_HZ;
+		spi_host->min_speed_hz = PCI1XXXX_SPI_MIN_CLOCK_HZ;
+		spi_host->flags = SPI_CONTROLLER_MUST_TX;
+		spi_controller_set_devdata(spi_host, spi_sub_ptr);
+
 		if (!iter) {
 			ret = pcim_enable_device(pdev);
 			if (ret)
@@ -984,19 +998,6 @@ static int pci1xxxx_spi_probe(struct pci_dev *pdev, const struct pci_device_id *
 			}
 		}
 
-		spi_host = spi_sub_ptr->spi_host;
-		spi_host->num_chipselect = SPI_CHIP_SEL_COUNT;
-		spi_host->mode_bits = SPI_MODE_0 | SPI_MODE_3 | SPI_RX_DUAL |
-				      SPI_TX_DUAL | SPI_LOOP;
-		spi_host->can_dma = pci1xxxx_spi_can_dma;
-		spi_host->transfer_one = pci1xxxx_spi_transfer_one;
-
-		spi_host->set_cs = pci1xxxx_spi_set_cs;
-		spi_host->bits_per_word_mask = SPI_BPW_MASK(8);
-		spi_host->max_speed_hz = PCI1XXXX_SPI_MAX_CLOCK_HZ;
-		spi_host->min_speed_hz = PCI1XXXX_SPI_MIN_CLOCK_HZ;
-		spi_host->flags = SPI_CONTROLLER_MUST_TX;
-		spi_controller_set_devdata(spi_host, spi_sub_ptr);
 		ret = devm_spi_register_controller(dev, spi_host);
 		if (ret)
 			return ret;
