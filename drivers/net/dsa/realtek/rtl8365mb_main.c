@@ -2385,10 +2385,11 @@ static int rtl8365mb_port_vlan_add(struct dsa_switch *ds, int port,
 				   const struct switchdev_obj_port_vlan *vlan,
 				   struct netlink_ext_ack *extack)
 {
+	struct realtek_priv *priv = ds->priv;
 	bool untagged = !!(vlan->flags & BRIDGE_VLAN_INFO_UNTAGGED);
 	bool pvid = !!(vlan->flags & BRIDGE_VLAN_INFO_PVID);
+	int rollback_ret;
 	u16 pvid_vid;
-	struct realtek_priv *priv = ds->priv;
 	int ret;
 
 	dev_dbg(priv->dev, "add VLAN %d on port %d, %s, %s\n",
@@ -2432,12 +2433,18 @@ static int rtl8365mb_port_vlan_add(struct dsa_switch *ds, int port,
 undo_set_pvid:
 	/* undo the pvid definition */
 	if (pvid != (pvid_vid == vlan->vid)) {
-		if (pvid_vid)
-			(void)rtl8365mb_vlan_pvid_port_set(ds, port, pvid_vid,
-							   NULL);
-		else
-			(void)rtl8365mb_vlan_pvid_port_clear(ds, port,
-							     vlan->vid);
+		if (pvid_vid) {
+			rollback_ret =
+				rtl8365mb_vlan_pvid_port_set(ds, port, pvid_vid, NULL);
+		} else {
+			rollback_ret =
+				rtl8365mb_vlan_pvid_port_clear(ds, port, vlan->vid);
+		}
+
+		if (rollback_ret)
+			dev_err(priv->dev,
+				"VID %u: failed to restore port PVID: %pe\n",
+				vlan->vid, ERR_PTR(rollback_ret));
 	}
 out_unlock:
 	mutex_unlock(&priv->vlan_lock);
@@ -2450,6 +2457,8 @@ static int rtl8365mb_port_vlan_del(struct dsa_switch *ds, int port,
 	bool untagged = !!(vlan->flags & BRIDGE_VLAN_INFO_UNTAGGED);
 	bool pvid = !!(vlan->flags & BRIDGE_VLAN_INFO_PVID);
 	struct realtek_priv *priv = ds->priv;
+	int rollback_ret;
+	u16 pvid_vid;
 	int ret;
 
 	dev_dbg(priv->dev, "del VLAN %d on port %d, %s, %s\n",
@@ -2461,15 +2470,33 @@ static int rtl8365mb_port_vlan_del(struct dsa_switch *ds, int port,
 		return -EOPNOTSUPP;
 
 	mutex_lock(&priv->vlan_lock);
+	ret = rtl8365mb_vlan_port_get_pvid(priv, port, &pvid_vid);
+	if (ret)
+		goto out_unlock;
+
 	ret = rtl8365mb_vlan_pvid_port_clear(ds, port, vlan->vid);
 	if (ret)
 		goto out_unlock;
 
 	ret = rtl8365mb_vlan_4k_port_del(ds, port, vlan);
-	/* There is little incentive to try to undo the removal of PVID (if it
-	 * was really in use) as an error here might indicate the ASIC stopped
-	 * to answer.
-	 */
+	if (ret && pvid_vid == vlan->vid) {
+		/* Restore membership before the PVID, so untagged ingress is never
+		 * assigned to a VLAN from which the port may have been removed.
+		 */
+		rollback_ret = rtl8365mb_vlan_4k_port_add(ds, port, vlan, NULL);
+		if (rollback_ret) {
+			dev_err(priv->dev,
+				"VID %u: failed to restore VLAN membership: %pe\n",
+				vlan->vid, ERR_PTR(rollback_ret));
+			goto out_unlock;
+		}
+
+		rollback_ret = rtl8365mb_vlan_pvid_port_set(ds, port, pvid_vid, NULL);
+		if (rollback_ret)
+			dev_err(priv->dev,
+				"VID %u: failed to restore port PVID: %pe\n",
+				vlan->vid, ERR_PTR(rollback_ret));
+	}
 
 out_unlock:
 	mutex_unlock(&priv->vlan_lock);
@@ -2484,6 +2511,7 @@ out_unlock:
  */
 static int rtl8365mb_vlan_setup(struct dsa_switch *ds)
 {
+	const struct rtl8365mb_family_info *fi;
 	struct realtek_priv *priv = ds->priv;
 	struct dsa_port *dp;
 	int ret;
@@ -2497,7 +2525,17 @@ static int rtl8365mb_vlan_setup(struct dsa_switch *ds)
 		mutex_unlock(&priv->vlan_lock);
 	}
 
+	fi = rtl8365mb_get_family_info(priv);
 	dsa_switch_for_each_available_port(dp, ds) {
+		/* Put the PVID in its neutral state, if the chip needs it */
+		ret = fi->vlan_port_reset_pvid(priv, dp->index);
+		if (ret) {
+			dev_err(priv->dev,
+				"Failed to reset PVID on port %d\n",
+				dp->index);
+			return ret;
+		}
+
 		/* Disable vlan-filtering for all ports */
 		ret = rtl8365mb_port_vlan_filtering(ds, dp->index, false, NULL);
 		if (ret) {
