@@ -595,13 +595,15 @@ nfs_unroll_locks(struct nfs_page *head, struct nfs_page *req)
  * nfs_page_group_lock_subreq -  try to lock a subrequest
  * @head: head request of page group
  * @subreq: request to lock
+ * @nonblock: fail with -EAGAIN instead of waiting for a locked request
  *
  * This is a helper function for nfs_lock_and_join_requests which
  * must be called with the head request and page group both locked.
  * On error, it returns with the page group unlocked.
  */
 static int
-nfs_page_group_lock_subreq(struct nfs_page *head, struct nfs_page *subreq)
+nfs_page_group_lock_subreq(struct nfs_page *head, struct nfs_page *subreq,
+			   bool nonblock)
 {
 	int ret;
 
@@ -609,7 +611,9 @@ nfs_page_group_lock_subreq(struct nfs_page *head, struct nfs_page *subreq)
 		return 0;
 	while (!nfs_lock_request(subreq)) {
 		nfs_page_group_unlock(head);
-		ret = nfs_wait_on_request(subreq);
+		ret = -EAGAIN;
+		if (!nonblock)
+			ret = nfs_wait_on_request(subreq);
 		if (!ret)
 			ret = nfs_page_group_lock(head);
 		if (ret < 0) {
@@ -624,6 +628,7 @@ nfs_page_group_lock_subreq(struct nfs_page *head, struct nfs_page *subreq)
 /*
  * nfs_lock_and_join_requests - join all subreqs to the head req
  * @folio: the folio used to lookup the "page group" of nfs_page structures
+ * @nonblock: fail with -EAGAIN instead of waiting for a locked request
  *
  * This function joins all sub requests to the head request by first
  * locking all requests in the group, cancelling any pending operations
@@ -636,7 +641,8 @@ nfs_page_group_lock_subreq(struct nfs_page *head, struct nfs_page *subreq)
  * Returns NULL if no requests are found for @folio, or a ERR_PTR if an
  * error was encountered.
  */
-static struct nfs_page *nfs_lock_and_join_requests(struct folio *folio)
+static struct nfs_page *nfs_lock_and_join_requests(struct folio *folio,
+						   bool nonblock)
 {
 	struct inode *inode = folio->mapping->host;
 	struct nfs_page *head, *subreq;
@@ -654,7 +660,9 @@ retry:
 		return NULL;
 
 	while (!nfs_lock_request(head)) {
-		ret = nfs_wait_on_request(head);
+		ret = -EAGAIN;
+		if (!nonblock)
+			ret = nfs_wait_on_request(head);
 		if (ret < 0) {
 			nfs_release_request(head);
 			return ERR_PTR(ret);
@@ -672,16 +680,25 @@ retry:
 		goto retry;
 	}
 
-	nfs_cancel_remove_inode(head, inode);
+	/*
+	 * Waiting for a subrequest drops the page group lock. Cancel the
+	 * removal first, so that the group isn't torn down meanwhile. Once
+	 * cancelled, it can't be undone: a nonblocking call, which may fail
+	 * here, holds the page group lock throughout, and cancels after.
+	 */
+	if (!nonblock)
+		nfs_cancel_remove_inode(head, inode);
 
 	/* lock each request in the page group */
 	for (subreq = head->wb_this_page;
 	     subreq != head;
 	     subreq = subreq->wb_this_page) {
-		ret = nfs_page_group_lock_subreq(head, subreq);
+		ret = nfs_page_group_lock_subreq(head, subreq, nonblock);
 		if (ret < 0)
 			goto out_unlock;
 	}
+	if (nonblock)
+		nfs_cancel_remove_inode(head, inode);
 
 	nfs_page_group_unlock(head);
 
@@ -720,7 +737,7 @@ static int nfs_do_writepage(struct folio *folio, struct writeback_control *wbc,
 
 	nfs_pageio_cond_complete(pgio, folio->index);
 
-	req = nfs_lock_and_join_requests(folio);
+	req = nfs_lock_and_join_requests(folio, false);
 	if (!req)
 		return 0;
 	if (IS_ERR(req))
@@ -1494,7 +1511,7 @@ static struct nfs_page *nfs_try_to_update_request(struct folio *folio,
 	trace_nfs_try_to_update_request(folio_inode(folio), offset, bytes);
 	end = offset + bytes;
 
-	req = nfs_lock_and_join_requests(folio);
+	req = nfs_lock_and_join_requests(folio, false);
 	if (IS_ERR_OR_NULL(req))
 		goto out;
 
@@ -2482,7 +2499,7 @@ int nfs_wb_folio_cancel(struct inode *inode, struct folio *folio)
 
 	/* blocking call to cancel all requests and join to a single (head)
 	 * request */
-	req = nfs_lock_and_join_requests(folio);
+	req = nfs_lock_and_join_requests(folio, false);
 
 	if (IS_ERR(req)) {
 		ret = PTR_ERR(req);
