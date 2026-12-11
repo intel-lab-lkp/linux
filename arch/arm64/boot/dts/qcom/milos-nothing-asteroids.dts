@@ -1210,6 +1210,8 @@
 
 &usb_1 {
 	/* USB 2.0 only, HW does not support USB 3.x */
+	phys = <&usb_1_hsphy>;
+	phy-names = "usb2-phy";
 	qcom,select-utmi-as-pipe-clk;
 
 	status = "okay";
