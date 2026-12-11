@@ -182,7 +182,7 @@ static void wdt_ping(void)
 
 static int wdt_set_heartbeat(int t)
 {
-	if (t < 1 || t > 65535)
+	if (t < 1 || t > 655)
 		return -EINVAL;
 
 	heartbeat = t;
