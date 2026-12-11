@@ -1039,6 +1039,7 @@ struct sk_buff {
 #endif
 	__u8			unreadable:1;
 	__u8			tc_depth:2;
+	__u8			tc_ct_valid:1;
 #if defined(CONFIG_NET_SCHED) || defined(CONFIG_NET_XGRESS)
 	__u16			tc_index;	/* traffic control index */
 #endif

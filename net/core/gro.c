@@ -1,12 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <net/psp.h>
 #include <net/gro.h>
+#include <net/sch_generic.h>
 #include <net/dst_metadata.h>
 #include <net/busy_poll.h>
 #include <trace/events/net.h>
 #include <linux/skbuff_ref.h>
 
 #define MAX_GRO_SKBS 8
+#define GRO_TC_OVERLAP(gro_field, tc_field) \
+	BUILD_BUG_ON(offsetof(struct napi_gro_cb, gro_field) < \
+		     offsetof(struct tc_skb_cb, tc_field) + \
+		     sizeof_field(struct tc_skb_cb, tc_field) && \
+		     offsetof(struct tc_skb_cb, tc_field) < \
+		     offsetof(struct napi_gro_cb, gro_field) + \
+		     sizeof_field(struct napi_gro_cb, gro_field))
 
 static DEFINE_SPINLOCK(offload_lock);
 
@@ -283,6 +291,33 @@ static void gro_complete(struct gro_node *gro, struct sk_buff *skb)
 	int err = -ENOENT;
 
 	BUILD_BUG_ON(sizeof(struct napi_gro_cb) > sizeof(skb->cb));
+	BUILD_BUG_ON(offsetof(struct napi_gro_cb, network_offsets) != 24);
+	BUILD_BUG_ON(offsetof(struct napi_gro_cb, zeroed) != 40);
+	BUILD_BUG_ON(offsetof(struct napi_gro_cb, proto) != 44);
+	GRO_TC_OVERLAP(prefix, qdisc_cb.ct_flags);
+	GRO_TC_OVERLAP(data_offset, qdisc_cb.ct_flags);
+	GRO_TC_OVERLAP(flush, qdisc_cb.ct_flags);
+	GRO_TC_OVERLAP(count, qdisc_cb.ct_flags);
+	GRO_TC_OVERLAP(network_offsets, qdisc_cb.ct_flags);
+	GRO_TC_OVERLAP(csum, qdisc_cb.ct_flags);
+	GRO_TC_OVERLAP(zeroed, qdisc_cb.ct_flags);
+	GRO_TC_OVERLAP(proto, qdisc_cb.ct_flags);
+	GRO_TC_OVERLAP(prefix, zone);
+	GRO_TC_OVERLAP(data_offset, zone);
+	GRO_TC_OVERLAP(flush, zone);
+	GRO_TC_OVERLAP(count, zone);
+	GRO_TC_OVERLAP(network_offsets, zone);
+	GRO_TC_OVERLAP(csum, zone);
+	GRO_TC_OVERLAP(zeroed, zone);
+	GRO_TC_OVERLAP(proto, zone);
+	GRO_TC_OVERLAP(prefix, mru);
+	GRO_TC_OVERLAP(data_offset, mru);
+	GRO_TC_OVERLAP(flush, mru);
+	GRO_TC_OVERLAP(count, mru);
+	GRO_TC_OVERLAP(network_offsets, mru);
+	GRO_TC_OVERLAP(csum, mru);
+	GRO_TC_OVERLAP(zeroed, mru);
+	GRO_TC_OVERLAP(proto, mru);
 
 	if (NAPI_GRO_CB(skb)->count == 1) {
 		skb_shinfo(skb)->gso_size = 0;
