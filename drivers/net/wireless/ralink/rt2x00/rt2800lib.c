@@ -1311,20 +1311,47 @@ static bool rt2800_watchdog_hung(struct rt2x00_dev *rt2x00dev)
 	return true;
 }
 
+static u32 rt2800_tx_dma_idx(struct rt2x00_dev *rt2x00dev)
+{
+	unsigned int i;
+	u32 sum = 0;
+
+	/* The TX_DTX_IDX registers of the 6 TX rings are 0x10 apart */
+	for (i = 0; i < 6; i++)
+		sum += rt2800_register_read(rt2x00dev, TX_DTX_IDX0 + i * 0x10);
+
+	return sum;
+}
+
 static bool rt2800_watchdog_dma_busy(struct rt2x00_dev *rt2x00dev)
 {
-	bool busy_rx, busy_tx;
+	bool busy_rx, busy_tx, stalled_rx, stalled_tx;
 	u32 reg_cfg = rt2800_register_read(rt2x00dev, WPDMA_GLO_CFG);
 	u32 reg_int = rt2800_register_read(rt2x00dev, INT_SOURCE_CSR);
+	u32 rx_idx = rt2800_register_read(rt2x00dev, RX_DRX_IDX);
+	u32 tx_idx = rt2800_tx_dma_idx(rt2x00dev);
+
+	/*
+	 * A DMA engine can also get stuck busy without ever flagging a
+	 * coherent error (e.g. when the MCU was put to sleep in the middle
+	 * of a transfer). Count it as well when its DMA index has not moved
+	 * since the previous run: a working engine always makes progress.
+	 */
+	stalled_rx = rx_idx == rt2x00dev->rxdma_idx;
+	stalled_tx = tx_idx == rt2x00dev->txdma_idx;
+	rt2x00dev->rxdma_idx = rx_idx;
+	rt2x00dev->txdma_idx = tx_idx;
 
 	if (rt2x00_get_field32(reg_cfg, WPDMA_GLO_CFG_RX_DMA_BUSY) &&
-	    rt2x00_get_field32(reg_int, INT_SOURCE_CSR_RX_COHERENT))
+	    (rt2x00_get_field32(reg_int, INT_SOURCE_CSR_RX_COHERENT) ||
+	     stalled_rx))
 		rt2x00dev->rxdma_busy++;
 	else
 		rt2x00dev->rxdma_busy = 0;
 
 	if (rt2x00_get_field32(reg_cfg, WPDMA_GLO_CFG_TX_DMA_BUSY) &&
-	    rt2x00_get_field32(reg_int, INT_SOURCE_CSR_TX_COHERENT))
+	    (rt2x00_get_field32(reg_int, INT_SOURCE_CSR_TX_COHERENT) ||
+	     stalled_tx))
 		rt2x00dev->txdma_busy++;
 	else
 		rt2x00dev->txdma_busy = 0;

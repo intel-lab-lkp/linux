@@ -919,6 +919,9 @@ struct rt2x00_dev {
 	/* Rx/Tx DMA busy watchdog counter */
 	u16 rxdma_busy, txdma_busy;
 
+	/* Rx/Tx DMA indexes seen by the previous watchdog run */
+	u32 rxdma_idx, txdma_idx;
+
 	/**
 	 * Timestamp of last received beacon
 	 */
