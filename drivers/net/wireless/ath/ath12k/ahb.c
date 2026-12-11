@@ -848,6 +848,10 @@ static int ath12k_ahb_config_rproc_irq(struct ath12k_base *ab)
 	int i, ret;
 	char *upd_irq_name;
 
+	init_completion(&ab_ahb->userpd_spawned);
+	init_completion(&ab_ahb->userpd_ready);
+	init_completion(&ab_ahb->userpd_stopped);
+
 	for (i = 0; i < ATH12K_USERPD_MAX_IRQ; i++) {
 		ab_ahb->userpd_irq_num[i] = platform_get_irq_byname(ab->pdev,
 								    ath12k_userpd_irq[i]);
@@ -883,9 +887,6 @@ static int ath12k_ahb_config_rproc_irq(struct ath12k_base *ab)
 		return dev_err_probe(&ab->pdev->dev, PTR_ERR(ab_ahb->stop_state),
 				     "Failed to acquire stop state\n");
 
-	init_completion(&ab_ahb->userpd_spawned);
-	init_completion(&ab_ahb->userpd_ready);
-	init_completion(&ab_ahb->userpd_stopped);
 	return 0;
 }
 
