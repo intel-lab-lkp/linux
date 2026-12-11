@@ -233,7 +233,8 @@ static int psp_init(struct psp_device *psp)
 	/* HSTI uses platform access on some systems. */
 	ret = psp_init_hsti(psp);
 	if (ret)
-		return ret;
+		dev_warn(psp->dev, "psp: HSTI query failed (%d); continuing without security attributes\n",
+			 ret);
 
 	return 0;
 }
