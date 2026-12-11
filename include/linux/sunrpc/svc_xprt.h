@@ -64,7 +64,7 @@ struct svc_xprt {
 	struct svc_serv		*xpt_server;	/* service for transport */
 	atomic_t		xpt_reserved;	/* outq space rsvd, UDP only */
 	atomic_t		xpt_nr_rqsts;	/* Number of requests */
-	struct mutex		xpt_mutex;	/* to serialize sending data */
+	struct mutex		xpt_mutex;	/* serializes UDP sends */
 	spinlock_t		xpt_lock;	/* protects sk_deferred
 						 * and xpt_auth_cache */
 	void			*xpt_auth_cache;/* auth cache */
@@ -107,6 +107,7 @@ enum {
 				 * it has access to.  It is NOT counted
 				 * in ->sv_tmpcnt.
 				 */
+	XPT_SENDING,		/* combiner thread is draining send queue */
 	XPT_RPCB_UNREG,		/* transport that needs unregistering
 				 * with rpcbind (TCP, UDP) on destroy
 				 */

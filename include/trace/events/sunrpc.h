@@ -1939,6 +1939,7 @@ TRACE_EVENT(svc_stats_latency,
 	svc_xprt_flag(TLS_SESSION)					\
 	svc_xprt_flag(PEER_AUTH)					\
 	svc_xprt_flag(PEER_VALID)					\
+	svc_xprt_flag(SENDING)						\
 	svc_xprt_flag(RPCB_UNREG)					\
 	svc_xprt_flag_end(TLS_PROBE)
 
