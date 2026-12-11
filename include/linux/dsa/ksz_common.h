@@ -32,6 +32,8 @@ struct ksz_deferred_xmit_work {
 struct ksz_tagger_data {
 	void (*xmit_work_fn)(struct kthread_work *work);
 	void (*hwtstamp_set_state)(struct dsa_switch *ds, bool on);
+	/* Return true if the callback recognised and consumed the skb. */
+	bool (*management_rcv)(struct dsa_switch *ds, struct sk_buff *skb);
 	/* Bit N: the switch traps frames to 01:80:C2:00:00:0N to the CPU.
 	 * A switch driver that traps link-local groups sets it in
 	 * .connect_tag_protocol, before the tagger receives any frame.

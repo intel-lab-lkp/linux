@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /* Microchip switch driver common header
  *
- * Copyright (C) 2017-2025 Microchip Technology Inc.
+ * Copyright (C) 2017-2026 Microchip Technology Inc.
  */
 
 #ifndef __KSZ_COMMON_H
@@ -235,6 +235,10 @@ struct ksz_device {
 	bool synclko_disable;
 	bool wakeup_source;
 	bool pme_active_high;
+	/* Optional sleepable transport setup before switch configuration. */
+	int (*prepare_setup)(struct ksz_device *dev);
+	/* Optional softirq handler that consumes recognised management skbs. */
+	bool (*management_rcv)(struct dsa_switch *ds, struct sk_buff *skb);
 
 	struct vlan_table *vlan_cache;
 

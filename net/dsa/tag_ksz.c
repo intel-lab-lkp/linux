@@ -300,7 +300,9 @@ static struct sk_buff *ksz9477_xmit(struct sk_buff *skb,
 
 static struct sk_buff *ksz9477_rcv(struct sk_buff *skb, struct net_device *dev)
 {
+	struct dsa_port *cpu_dp = dev->dsa_ptr;
 	unsigned int len = KSZ_EGRESS_TAG_LEN;
+	struct ksz_tagger_data *tagger_data;
 	unsigned int port;
 	u8 *tag;
 
@@ -308,6 +310,11 @@ static struct sk_buff *ksz9477_rcv(struct sk_buff *skb, struct net_device *dev)
 		kfree_skb(skb);
 		return NULL;
 	}
+
+	tagger_data = ksz_tagger_data(cpu_dp->ds);
+	if (unlikely(tagger_data->management_rcv) &&
+	    tagger_data->management_rcv(cpu_dp->ds, skb))
+		return NULL;
 
 	/* Tag decoding */
 	tag = skb_tail_pointer(skb) - KSZ_EGRESS_TAG_LEN;

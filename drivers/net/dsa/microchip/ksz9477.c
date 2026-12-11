@@ -2,7 +2,7 @@
 /*
  * Microchip KSZ9477 switch driver main logic
  *
- * Copyright (C) 2017-2025 Microchip Technology Inc.
+ * Copyright (C) 2017-2026 Microchip Technology Inc.
  */
 
 #include <linux/dsa/ksz_common.h>
@@ -2121,12 +2121,14 @@ static int ksz9477_connect_tag_protocol(struct dsa_switch *ds,
 					enum dsa_tag_protocol proto)
 {
 	struct ksz_tagger_data *tagger_data;
+	struct ksz_device *dev = ds->priv;
 
 	if (proto != DSA_TAG_PROTO_KSZ9893 && proto != DSA_TAG_PROTO_KSZ9477)
 		return -EPROTONOSUPPORT;
 
 	tagger_data = ksz_tagger_data(ds);
 	tagger_data->xmit_work_fn = ksz_port_deferred_xmit;
+	tagger_data->management_rcv = dev->management_rcv;
 	ksz_tagger_set_link_local_to_cpu(ds);
 
 	return 0;
