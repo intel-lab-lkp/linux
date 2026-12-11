@@ -38,7 +38,9 @@
 /* Current is a 13-bit two's-complement value (magnitude + sign bit). */
 #define  MAX40080_IV_I_MSK		GENMASK(12, 0)
 #define  MAX40080_IV_I_SIGN_BIT		12
-#define  MAX40080_IV_V_MAG_MSK		GENMASK(27, 16)
+/* So is the voltage: a 12-bit magnitude and its sign bit. */
+#define  MAX40080_IV_V_MSK		GENMASK(28, 16)
+#define  MAX40080_IV_V_SIGN_BIT		12
 #define  MAX40080_IV_VALID_MSK		BIT(31)
 
 /* CFG.mode field values. */
@@ -199,7 +201,12 @@ static int max40080_get_voltage(struct max40080_state *st, int *val)
 	if (ret)
 		return ret;
 
-	*val = FIELD_GET(MAX40080_IV_V_MAG_MSK, iv);
+	/*
+	 * The voltage is two's complement like the current. With the input
+	 * near 0 V the offset and the noise give small negative codes.
+	 */
+	*val = sign_extend32(FIELD_GET(MAX40080_IV_V_MSK, iv),
+			     MAX40080_IV_V_SIGN_BIT);
 
 	return 0;
 }
