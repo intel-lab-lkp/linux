@@ -502,6 +502,13 @@ static int virtsnd_pcm_pb_ack(struct snd_pcm_substream *substream)
 	guard(spinlock_irqsave)(&queue->lock);
 	guard(spinlock)(&vss->lock);
 
+	if (!vss->msgs ||
+	    (substream->runtime->state != SNDRV_PCM_STATE_PREPARED &&
+	     substream->runtime->state != SNDRV_PCM_STATE_RUNNING &&
+	     substream->runtime->state != SNDRV_PCM_STATE_PAUSED &&
+	     substream->runtime->state != SNDRV_PCM_STATE_DRAINING))
+		return 0;
+
 	return snd_pcm_indirect_playback_transfer(substream, &vss->pcm_indirect,
 						  virtsnd_pcm_trans_copy);
 }
@@ -513,6 +520,12 @@ static int virtsnd_pcm_cp_ack(struct snd_pcm_substream *substream)
 
 	guard(spinlock_irqsave)(&queue->lock);
 	guard(spinlock)(&vss->lock);
+
+	if (!vss->msgs ||
+	    (substream->runtime->state != SNDRV_PCM_STATE_PREPARED &&
+	     substream->runtime->state != SNDRV_PCM_STATE_RUNNING &&
+	     substream->runtime->state != SNDRV_PCM_STATE_PAUSED))
+		return 0;
 
 	return snd_pcm_indirect_capture_transfer(substream, &vss->pcm_indirect,
 						 virtsnd_pcm_trans_copy);
