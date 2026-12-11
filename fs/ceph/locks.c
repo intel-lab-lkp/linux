@@ -193,10 +193,15 @@ static int ceph_lock_wait_for_completion(struct ceph_mds_client *mdsc,
 	mutex_lock(&mdsc->mutex);
 	if (test_bit(CEPH_MDS_R_GOT_RESULT, &req->r_req_flags)) {
 		err = 0;
-	} else if (!req->r_session) {
+	} else if (!test_bit(CEPH_MDS_R_QUEUED, &req->r_req_flags)) {
 		/*
-		 * haven't sent the request, so the MDS can't have granted
-		 * the lock: abort it.
+		 * The current attempt hasn't been queued on the session
+		 * connection, and an earlier one, if any, was dropped by a
+		 * forward or a session teardown, so the MDS isn't waiting
+		 * on it and can't have granted the lock: abort it.  The
+		 * attempt is checked under mdsc->mutex again before it is
+		 * queued, and is not sent.  r_session can't tell: it is
+		 * set as soon as the target MDS is chosen.
 		 *
 		 * ensure we aren't running concurrently with
 		 * ceph_fill_trace or ceph_readdir_prepopulate, which

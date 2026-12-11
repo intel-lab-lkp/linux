@@ -367,6 +367,14 @@ struct ceph_mds_request {
  * submitter still owns whatever r_callback would have released.
  */
 #define CEPH_MDS_R_SUBMITTED		(11)
+/*
+ * The current attempt has been queued on the session connection with
+ * ceph_con_send(), so the MDS may act on it.  Set by __queue_request()
+ * under mdsc->mutex, cleared under mdsc->mutex when the attempt is
+ * dropped (forward, session teardown).  r_session only names the
+ * route: it is set before the message is built.
+ */
+#define CEPH_MDS_R_QUEUED		(12)
 	unsigned long	r_req_flags;
 
 	struct mutex r_fill_mutex;

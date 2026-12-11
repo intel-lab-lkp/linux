@@ -1949,8 +1949,10 @@ static void cleanup_session_requests(struct ceph_mds_client *mdsc,
 	idx = 0;
 	xa_for_each(&mdsc->request_tree, idx, req) {
 		if (req->r_session &&
-		    req->r_session->s_mds == session->s_mds)
+		    req->r_session->s_mds == session->s_mds) {
 			req->r_attempts = 0;
+			clear_bit(CEPH_MDS_R_QUEUED, &req->r_req_flags);
+		}
 	}
 	mutex_unlock(&mdsc->mutex);
 }
@@ -3651,9 +3653,9 @@ static int __prepare_send_request(struct ceph_mds_session *session,
 	}
 	req->r_request = msg;
 
+	/* oldest_client_tid is written by __queue_request() */
 	lhead = find_legacy_request_head(msg->front.iov_base,
 					 session->s_con.peer_features);
-	lhead->oldest_client_tid = cpu_to_le64(__get_oldest_tid(mdsc));
 	if (test_bit(CEPH_MDS_R_GOT_UNSAFE, &req->r_req_flags))
 		flags |= CEPH_MDS_FLAG_REPLAY;
 	if (test_bit(CEPH_MDS_R_ASYNC, &req->r_req_flags))
@@ -3673,6 +3675,51 @@ static int __prepare_send_request(struct ceph_mds_session *session,
 	return 0;
 }
 
+/*
+ * Queue the message of the current attempt of @req on @session.  This
+ * is the point at which the attempt is published to the MDS, so the
+ * fields whose value depends on what has been queued before it are
+ * written here, under mdsc->mutex, rather than when the message is
+ * built:
+ *
+ *  - oldest_client_tid: the MDS trims its completed-request records
+ *    below it, and takes 0 as "trim them all".  The value must cover
+ *    every request queued on the connection before this one.
+ *  - the wait flag of a SETFILELOCK: ceph_lock_wait_for_completion()
+ *    clears r_args.filelock_change.wait under mdsc->mutex when the
+ *    waiter is interrupted, and decides whether to send a separate
+ *    interrupt request from CEPH_MDS_R_QUEUED.
+ *
+ * The replay of an unsafe request keeps its original message.
+ */
+static void __queue_request(struct ceph_mds_client *mdsc,
+			    struct ceph_mds_session *session,
+			    struct ceph_mds_request *req)
+{
+	struct ceph_msg *msg = req->r_request;
+
+	lockdep_assert_held(&mdsc->mutex);
+
+	if (!test_bit(CEPH_MDS_R_GOT_UNSAFE, &req->r_req_flags)) {
+		struct ceph_mds_request_head_legacy *lhead;
+
+		lhead = find_legacy_request_head(msg->front.iov_base,
+						 session->s_con.peer_features);
+		lhead->oldest_client_tid =
+			cpu_to_le64(__get_oldest_tid(mdsc));
+		if (req->r_op == CEPH_MDS_OP_SETFILELOCK)
+			lhead->args.filelock_change.wait =
+				req->r_args.filelock_change.wait;
+	}
+
+	set_bit(CEPH_MDS_R_QUEUED, &req->r_req_flags);
+	ceph_msg_get(msg);
+	ceph_con_send(&session->s_con, msg);
+}
+
+/*
+ * called under mdsc->mutex
+ */
 static int __send_request(struct ceph_mds_session *session,
 			  struct ceph_mds_request *req,
 			  bool drop_cap_releases)
@@ -3682,10 +3729,8 @@ static int __send_request(struct ceph_mds_session *session,
 	trace_ceph_mdsc_send_request(session, req);
 
 	err = __prepare_send_request(session, req, drop_cap_releases);
-	if (!err) {
-		ceph_msg_get(req->r_request);
-		ceph_con_send(&session->s_con, req->r_request);
-	}
+	if (!err)
+		__queue_request(session->s_mdsc, session, req);
 
 	return err;
 }
@@ -3806,8 +3851,9 @@ static void __do_request(struct ceph_mds_client *mdsc,
 				trace_ceph_mdsc_suspend_request(mdsc, session, req,
 								ceph_mdsc_suspend_reason_rejected);
 				list_add(&req->r_wait, &mdsc->waiting_for_map);
-			} else
+			} else {
 				err = -EACCES;
+			}
 			goto out_session;
 		}
 
@@ -4451,6 +4497,7 @@ static void handle_forward(struct ceph_mds_client *mdsc,
 		BUG_ON(req->r_err);
 		BUG_ON(test_bit(CEPH_MDS_R_GOT_RESULT, &req->r_req_flags));
 		req->r_attempts = 0;
+		clear_bit(CEPH_MDS_R_QUEUED, &req->r_req_flags);
 		req->r_num_fwd = fwd_seq;
 		req->r_resend_mds = next_mds;
 		put_request_session(req);
