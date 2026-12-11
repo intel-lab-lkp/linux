@@ -2468,6 +2468,8 @@ int ksz_mdio_register(struct ksz_device *dev)
 	ds->phys_mii_mask = bus->phy_mask;
 	bus->parent = ds->dev;
 
+	/* Indicate the bus is allocated by this driver. */
+	dev->user_mii_bus = bus;
 	ds->user_mii_bus = bus;
 
 	if (dev->irq > 0) {
@@ -2485,6 +2487,9 @@ int ksz_mdio_register(struct ksz_device *dev)
 	}
 
 put_mdio_node:
+	/* Remove the pointer if there is error. */
+	if (ret)
+		ds->user_mii_bus = NULL;
 	of_node_put(mdio_np);
 	of_node_put(parent_bus_node);
 
@@ -4168,6 +4173,13 @@ void ksz_switch_remove(struct ksz_device *dev)
 		cancel_delayed_work_sync(&dev->mib_read);
 	}
 
+	/* If the bus is allocated by this driver because MDIO devices are
+	 * defined in the device tree then remove the bus pointer as the DSA
+	 * DSA core driver will free it if existed.  This will trigger a
+	 * kernel panic as the bus is later freed during driver removal.
+	 */
+	if (dev->user_mii_bus)
+		dev->ds->user_mii_bus = NULL;
 	dsa_unregister_switch(dev->ds);
 }
 EXPORT_SYMBOL(ksz_switch_remove);

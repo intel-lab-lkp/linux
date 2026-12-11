@@ -266,6 +266,7 @@ struct ksz_device {
 	 * the switch’s internal PHYs, bypassing the main SPI interface.
 	 */
 	struct mii_bus *parent_mdio_bus;
+	struct mii_bus *user_mii_bus;
 
 	/* KSZ87xx low-loss tuning state */
 	u8 lpf_bw;		/* KSZ87XX_PHY_LPF_* */
