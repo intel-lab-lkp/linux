@@ -1678,6 +1678,7 @@ static void dw100_remove(struct platform_device *pdev)
 	media_device_cleanup(&dw_dev->mdev);
 
 	video_unregister_device(&dw_dev->vfd);
+	devm_free_irq(&pdev->dev, platform_get_irq(pdev, 0), dw_dev);
 	mutex_destroy(dw_dev->vfd.lock);
 	v4l2_m2m_release(dw_dev->m2m_dev);
 	v4l2_device_unregister(&dw_dev->v4l2_dev);
