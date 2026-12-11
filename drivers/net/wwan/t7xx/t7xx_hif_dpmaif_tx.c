@@ -415,7 +415,11 @@ static int t7xx_txq_burst_send_skb(struct dpmaif_tx_queue *txq)
 
 static void t7xx_do_tx_hw_push(struct dpmaif_ctrl *dpmaif_ctrl)
 {
-	bool wait_disable_sleep = true;
+	/* Wait for the PCIe resource to unlock before any DRB is written.
+	 * On a timeout the packets stay queued and the push thread retries.
+	 */
+	if (!t7xx_pci_sleep_disable_complete(dpmaif_ctrl->t7xx_dev))
+		return;
 
 	do {
 		struct dpmaif_tx_queue *txq;
@@ -430,14 +434,6 @@ static void t7xx_do_tx_hw_push(struct dpmaif_ctrl *dpmaif_ctrl)
 			usleep_range(10, 20);
 			cond_resched();
 			continue;
-		}
-
-		/* Wait for the PCIe resource to unlock */
-		if (wait_disable_sleep) {
-			if (!t7xx_pci_sleep_disable_complete(dpmaif_ctrl->t7xx_dev))
-				return;
-
-			wait_disable_sleep = false;
 		}
 
 		t7xx_dpmaif_ul_update_hw_drb_cnt(&dpmaif_ctrl->hw_info, txq->index,
@@ -515,7 +511,13 @@ int t7xx_dpmaif_tx_send_skb(struct dpmaif_ctrl *dpmaif_ctrl, unsigned int txq_nu
 	struct dpmaif_callbacks *cb = dpmaif_ctrl->callbacks;
 	struct t7xx_skb_cb *skb_cb;
 
-	if (atomic_read(&txq->tx_budget) <= t7xx_skb_drb_cnt(skb)) {
+	/* A packet takes at least two DRBs, so the ring holds at most
+	 * drb_size_cnt / 2 of them. While the device doesn't grant the sleep
+	 * lock, the push thread writes nothing and the budget doesn't drop,
+	 * so also stop the queue when that many packets are waiting.
+	 */
+	if (atomic_read(&txq->tx_budget) <= t7xx_skb_drb_cnt(skb) ||
+	    skb_queue_len_lockless(&txq->tx_skb_head) >= txq->drb_size_cnt / 2) {
 		cb->state_notify(dpmaif_ctrl->t7xx_dev, DMPAIF_TXQ_STATE_FULL, txq_number);
 		return -EBUSY;
 	}
