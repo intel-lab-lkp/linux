@@ -264,7 +264,7 @@ static void idxd_evl_fault_work(struct work_struct *work)
 	}
 
 	if (copy_size == 0)
-		return;
+		goto out;
 
 	/*
 	 * Copy completion record to fault_addr in user address space
@@ -305,6 +305,7 @@ static void idxd_evl_fault_work(struct work_struct *work)
 		break;
 	}
 
+out:
 	kmem_cache_free(idxd->evl_cache, fault);
 }
 
