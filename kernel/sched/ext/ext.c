@@ -3507,6 +3507,13 @@ static enum scx_dsp_verdict __dispatch_one(struct rq *rq, struct task_struct *pr
 		return SCX_DSP_RETRY;
 	if (verdict != SCX_DSP_NONE)
 		return verdict;
+	/*
+	 * If a kick landed while rq->lock was dropped during dispatch, restart
+	 * before keep-last or scx_rescue_keep() retains @prev or __schedule()
+	 * clears need_resched.
+	 */
+	if (unlikely(rq->scx.flags & SCX_RQ_DISPATCH_KICKED))
+		return SCX_DSP_RETRY;
 
 	/*
 	 * Didn't find another task to run. Keep running @prev unless its own
@@ -3559,8 +3566,25 @@ static enum scx_dsp_verdict dispatch_one(struct rq *rq, struct task_struct *prev
 
 	lockdep_assert_rq_held(rq);
 	rq->scx.flags |= SCX_RQ_IN_DISPATCH;
+	rq->scx.flags &= ~(SCX_RQ_DISPATCH_KICKED | SCX_RQ_DISPATCH_PREEMPTED);
 
 	verdict = __dispatch_one(rq, prev);
+
+	/*
+	 * If a kick landed while rq->lock was dropped during dispatch and
+	 * __dispatch_one() produced no local DSQ task, restart the pick. If
+	 * the kick preempted @prev, clear any stale slice refill on @prev.
+	 * Otherwise leave @prev's slice intact and still retry so kicks such
+	 * as %SCX_KICK_WAIT advance kick_sync.
+	 */
+	if (verdict != SCX_DSP_LOCAL && verdict != SCX_DSP_RETRY &&
+	    unlikely(rq->scx.flags & SCX_RQ_DISPATCH_KICKED)) {
+		if (verdict == SCX_DSP_PREV &&
+		    (rq->scx.flags & SCX_RQ_DISPATCH_PREEMPTED) &&
+		    prev->scx.slice)
+			scx_set_task_slice(prev, 0);
+		verdict = SCX_DSP_RETRY;
+	}
 
 	/*
 	 * @rq may have extra IMMED tasks without reenq scheduled:
@@ -3580,7 +3604,8 @@ static enum scx_dsp_verdict dispatch_one(struct rq *rq, struct task_struct *prev
 		     rq->scx.nr_immed))
 		scx_schedule_reenq_local(rq, 0);
 
-	rq->scx.flags &= ~SCX_RQ_IN_DISPATCH;
+	rq->scx.flags &= ~(SCX_RQ_IN_DISPATCH | SCX_RQ_DISPATCH_KICKED |
+			   SCX_RQ_DISPATCH_PREEMPTED);
 	return verdict;
 }
 
@@ -9768,6 +9793,8 @@ static bool kick_one_cpu(s32 cpu, struct scx_sched_pcpu *pcpu, struct rq *this_r
 					immediate = true;
 				} else if (unlikely(!scx_set_task_slice(rq->donor, 0))) {
 					__scx_add_event(pcpu->sch, SCX_EV_SLICE_DENIED, 1);
+				} else if (rq->scx.flags & SCX_RQ_IN_DISPATCH) {
+					rq->scx.flags |= SCX_RQ_DISPATCH_PREEMPTED;
 				}
 			}
 			cpumask_clear_cpu(cpu, pcpu->cpus_to_preempt);
@@ -9787,6 +9814,9 @@ static bool kick_one_cpu(s32 cpu, struct scx_sched_pcpu *pcpu, struct rq *this_r
 			resched_curr(rq);
 		else
 			scx_resched_curr_lazy(rq);
+
+		if (rq->scx.flags & SCX_RQ_IN_DISPATCH)
+			rq->scx.flags |= SCX_RQ_DISPATCH_KICKED;
 	} else {
 		/* a kickable cpu was skipped solely for the missing caps */
 		if (kickable)
@@ -9813,10 +9843,13 @@ static void kick_one_cpu_if_idle(s32 cpu, struct scx_sched_pcpu *pcpu,
 	/* idle kicks need baseline access too, see kick_one_cpu() */
 	if (!can_skip_idle_kick(rq) &&
 	    (cpu_online(cpu) || cpu == cpu_of(this_rq))) {
-		if (likely(!scx_missing_caps(pcpu->sch, cpu, SCX_CAP_BASE)))
+		if (likely(!scx_missing_caps(pcpu->sch, cpu, SCX_CAP_BASE))) {
 			resched_curr(rq);
-		else
+			if (rq->scx.flags & SCX_RQ_IN_DISPATCH)
+				rq->scx.flags |= SCX_RQ_DISPATCH_KICKED;
+		} else {
 			__scx_add_event(pcpu->sch, SCX_EV_SUB_KICK_DENIED, 1);
+		}
 	}
 
 	scx_rq_lock_drop(rq);

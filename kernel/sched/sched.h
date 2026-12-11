@@ -827,6 +827,8 @@ enum scx_rq_flags {
 
 	SCX_RQ_IN_WAKEUP	= 1 << 16,
 	SCX_RQ_IN_DISPATCH	= 1 << 17,
+	SCX_RQ_DISPATCH_KICKED	= 1 << 18, /* kicked while in dispatch_one() */
+	SCX_RQ_DISPATCH_PREEMPTED = 1 << 19, /* preempted while in dispatch_one() */
 };
 
 /* per-rq rescue execution state, see scx_rescue_timerfn() */
