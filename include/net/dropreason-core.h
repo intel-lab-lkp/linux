@@ -196,7 +196,8 @@ enum skb_drop_reason {
 	SKB_DROP_REASON_IP_RPFILTER,
 	/**
 	 * @SKB_DROP_REASON_UNICAST_IN_L2_MULTICAST: destination address of L2 is
-	 * multicast, but L3 is unicast.
+	 * multicast, but L3 is unicast, or an ARP packet in such a frame tried
+	 * to change a neighbour entry (see arp_no_learn_l2_multicast).
 	 */
 	SKB_DROP_REASON_UNICAST_IN_L2_MULTICAST,
 	/** @SKB_DROP_REASON_XFRM_POLICY: xfrm policy check failed */
