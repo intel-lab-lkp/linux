@@ -1136,6 +1136,20 @@ int ceph_fill_inode(struct inode *inode, struct folio *locked_folio,
 
 	info_caps = le32_to_cpu(info->cap.caps);
 
+	/*
+	 * The session may have been torn down while the reply waited for
+	 * its s_mutex: its caps are removed, and nothing would ever remove
+	 * a cap added to it now, or send the release of it.  Take the
+	 * reply as one without a cap.
+	 */
+	if (info_caps && !ceph_in_snap(inode) && session &&
+	    READ_ONCE(session->s_state) == CEPH_MDS_SESSION_CLOSED) {
+		doutc(cl, "%p %llx.%llx mds%d session closed, ignoring caps %s\n",
+		      inode, ceph_vinop(inode), session->s_mds,
+		      ceph_cap_string(info_caps));
+		info_caps = 0;
+	}
+
 	/* prealloc new cap struct */
 	if (info_caps && !ceph_in_snap(inode)) {
 		new_cap = ceph_get_cap(mdsc, caps_reservation);
