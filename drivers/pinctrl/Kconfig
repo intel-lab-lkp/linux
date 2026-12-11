@@ -458,6 +458,17 @@ config PINCTRL_MICROCHIP_SGPIO
 	  If compiled as a module, the module name will be
 	  pinctrl-microchip-sgpio.
 
+config PINCTRL_MSC313
+	tristate "MStar/SigmaStar pin controller"
+	depends on ARCH_MSTARV7 || COMPILE_TEST
+	depends on OF
+	default ARCH_MSTARV7
+	select PINMUX
+	select GENERIC_PINCONF
+	help
+	  Support for the pin multiplexing of the MStar and SigmaStar
+	  ARMv7 SoCs. Only the SSD201 and SSD202D are supported for now.
+
 config PINCTRL_OCELOT
 	tristate "Pinctrl driver for the Microsemi Ocelot and Jaguar2 SoCs"
 	depends on OF
