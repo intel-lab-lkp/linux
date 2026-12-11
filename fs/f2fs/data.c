@@ -1686,7 +1686,8 @@ int f2fs_reserve_new_block(struct dnode_of_data *dn)
 	return ret;
 }
 
-int f2fs_reserve_block(struct dnode_of_data *dn, pgoff_t index)
+static int __f2fs_reserve_block(struct dnode_of_data *dn, pgoff_t index,
+		bool *newly_reserved)
 {
 	bool need_put = dn->inode_entry ? false : true;
 	int err;
@@ -1695,11 +1696,19 @@ int f2fs_reserve_block(struct dnode_of_data *dn, pgoff_t index)
 	if (err)
 		return err;
 
-	if (dn->data_blkaddr == NULL_ADDR)
+	if (dn->data_blkaddr == NULL_ADDR) {
 		err = f2fs_reserve_new_block(dn);
+		if (!err && newly_reserved)
+			*newly_reserved = true;
+	}
 	if (err || need_put)
 		f2fs_put_dnode(dn);
 	return err;
+}
+
+int f2fs_reserve_block(struct dnode_of_data *dn, pgoff_t index)
+{
+	return __f2fs_reserve_block(dn, index, NULL);
 }
 
 static inline struct fsverity_info *f2fs_need_verity(const struct inode *inode,
@@ -5309,7 +5318,8 @@ static int __find_data_block(struct inode *inode, pgoff_t index,
 }
 
 static int __reserve_data_block(struct inode *inode, pgoff_t index,
-				block_t *blk_addr, bool *node_changed)
+				block_t *blk_addr, bool *node_changed,
+				bool *newly_reserved)
 {
 	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
 	struct dnode_of_data dn;
@@ -5328,7 +5338,7 @@ static int __reserve_data_block(struct inode *inode, pgoff_t index,
 
 	if (!f2fs_lookup_read_extent_cache_block(dn.inode, index,
 						&dn.data_blkaddr))
-		err = f2fs_reserve_block(&dn, index);
+		err = __f2fs_reserve_block(&dn, index, newly_reserved);
 
 	*blk_addr = dn.data_blkaddr;
 	*node_changed = dn.node_changed;
@@ -5341,21 +5351,17 @@ unlock_out:
 
 static int prepare_atomic_write_begin(struct f2fs_sb_info *sbi,
 			struct inode *inode, pgoff_t index,
-			block_t *blk_addr, bool *node_changed,
-			bool check_reserved)
+			block_t *blk_addr, bool *node_changed)
 {
 	struct inode *cow_inode = F2FS_I(inode)->cow_inode;
 	int err = 0;
 	block_t ori_blk_addr = NULL_ADDR;
 	bool cow_has_reserved_block = false;
+	bool newly_reserved = false;
 	bool append = F2FS_BLK_TO_BYTES(sbi, index) >= i_size_read(inode);
 
-	/*
-	 * On the first attempt, an append write can skip the COW lookup and
-	 * reserve directly.  On retry, check the COW block first so the same
-	 * block is not reserved and accounted twice.
-	 */
-	if (append && !check_reserved)
+	/* If pos is beyond the end of file, reserve a new block in COW inode */
+	if (append || is_inode_flag_set(inode, FI_ATOMIC_REPLACE))
 		goto reserve_block;
 
 	/* Look for the block in COW inode first */
@@ -5369,9 +5375,6 @@ static int prepare_atomic_write_begin(struct f2fs_sb_info *sbi,
 	if (*blk_addr == NEW_ADDR)
 		cow_has_reserved_block = true;
 
-	if (append || is_inode_flag_set(inode, FI_ATOMIC_REPLACE))
-		goto reserve_block;
-
 	/* Look for the block in the original inode */
 	err = __find_data_block(inode, index, &ori_blk_addr);
 	if (err)
@@ -5381,11 +5384,19 @@ reserve_block:
 	/* Finally, we should reserve a new block in COW inode for the update */
 	if (!cow_has_reserved_block) {
 		err = __reserve_data_block(cow_inode, index, blk_addr,
-					   node_changed);
+					   node_changed, &newly_reserved);
 		if (err)
 			return err;
-		inc_atomic_write_cnt(inode);
 	}
+
+	/*
+	 * Count the reservation only when a new block was really allocated,
+	 * so that a write_begin() retry, either internal or started by
+	 * generic_perform_write() after a short copy, won't account the
+	 * same block twice.
+	 */
+	if (newly_reserved)
+		inc_atomic_write_cnt(inode);
 
 	if (ori_blk_addr != NULL_ADDR)
 		*blk_addr = ori_blk_addr;
@@ -5461,7 +5472,7 @@ static int prepare_large_folio_write_begin(struct inode *inode,
 			bool node_changed = false;
 
 			err = __reserve_data_block(inode, idx, &blkaddr,
-						   &node_changed);
+						   &node_changed, NULL);
 			if (err)
 				return err;
 			if (balance &&
@@ -5545,7 +5556,7 @@ static int prepare_large_folio_write_begin(struct inode *inode,
 
 static int prepare_large_folio_atomic_write_begin(struct inode *inode,
 		struct address_space *mapping, struct folio *folio, loff_t pos,
-		unsigned int len, bool retried)
+		unsigned int len)
 {
 	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
 	size_t ori_off = offset_in_folio(folio, pos);
@@ -5571,8 +5582,7 @@ static int prepare_large_folio_atomic_write_begin(struct inode *inode,
 		size_t off = f2fs_folio_byte_offset(sbi, folio, index);
 
 		err = prepare_atomic_write_begin(sbi, inode, index,
-						&blkaddr, &node_changed,
-						retried);
+						&blkaddr, &node_changed);
 		if (err)
 			return err;
 
@@ -5629,7 +5639,6 @@ static int f2fs_write_begin(const struct kiocb *iocb,
 	struct folio *folio;
 	pgoff_t index = pos >> PAGE_SHIFT;
 	bool need_balance = false;
-	bool retried = false;
 	block_t blkaddr = NULL_ADDR;
 	fgf_t fgp = FGP_LOCK | FGP_WRITE | FGP_CREAT;
 	unsigned int blen;
@@ -5733,13 +5742,13 @@ repeat:
 
 	if (f2fs_is_atomic_file(inode) && !f2fs_is_multiblock_folio(sbi, folio)) {
 		err = prepare_atomic_write_begin(sbi, inode, folio->index,
-					&blkaddr, &need_balance, retried);
+					&blkaddr, &need_balance);
 	} else if (!f2fs_is_multiblock_folio(sbi, folio)) {
 		err = prepare_write_begin(sbi, folio, pos, blen,
 					&blkaddr, &need_balance);
 	} else if (f2fs_is_atomic_file(inode)) {
 		err = prepare_large_folio_atomic_write_begin(inode,
-					mapping, folio, pos, len, retried);
+					mapping, folio, pos, len);
 	} else {
 		err = prepare_large_folio_write_begin(inode, folio, pos, blen,
 				false,
@@ -5748,7 +5757,6 @@ repeat:
 	}
 	if (err) {
 		if (err == -EAGAIN) {
-			retried = true;
 			f2fs_folio_put(folio, true);
 			goto repeat;
 		}
@@ -5756,7 +5764,6 @@ repeat:
 	}
 
 	if (f2fs_balance_fs_folio_locked(folio, mapping, need_balance)) {
-		retried = true;
 		f2fs_folio_put(folio, true);
 		goto repeat;
 	}
