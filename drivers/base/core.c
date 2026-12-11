@@ -63,12 +63,16 @@ static struct workqueue_struct *device_link_wq;
  * after doing that.
  *
  * Attempts to create duplicate links between the same pair of fwnode handles
- * are ignored and there is no reference counting.
+ * are ignored and there is no reference counting. A link from a fwnode to
+ * itself is ignored too: a device can't be its own supplier.
  */
 static int __fwnode_link_add(struct fwnode_handle *con,
 			     struct fwnode_handle *sup, u8 flags)
 {
 	struct fwnode_link *link;
+
+	if (con == sup)
+		return 0;
 
 	list_for_each_entry(link, &sup->consumers, s_hook)
 		if (link->consumer == con) {
