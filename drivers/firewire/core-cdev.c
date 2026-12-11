@@ -1446,12 +1446,15 @@ static void iso_resource_auto_work(struct work_struct *work)
 		}
 	}
 
-	e->iso_resource.handle    = r->resource.handle;
-	e->iso_resource.channel   = channel;
-	e->iso_resource.bandwidth = bandwidth;
+	if (e) {
+		e->iso_resource.handle    = r->resource.handle;
+		e->iso_resource.channel   = channel;
+		e->iso_resource.bandwidth = bandwidth;
 
-	queue_event(client, &e->event,
-		    &e->iso_resource, sizeof(e->iso_resource), NULL, 0);
+		queue_event(client, &e->event,
+			    &e->iso_resource, sizeof(e->iso_resource),
+			    NULL, 0);
+	}
 
 	if (free) {
 		cancel_delayed_work(&r->work);
