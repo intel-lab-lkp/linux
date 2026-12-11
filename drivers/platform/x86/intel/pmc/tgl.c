@@ -298,6 +298,7 @@ static int tgl_core_init(struct pmc_dev *pmcdev, struct pmc_dev_info *pmc_dev_in
 
 struct pmc_dev_info tgl_l_pmc_dev = {
 	.map = &tgl_reg_map,
+	.sub_req_show = &pmc_core_substate_req_regs_fops,
 	.suspend = cnl_suspend,
 	.resume = cnl_resume,
 	.init = tgl_core_init,
@@ -305,6 +306,7 @@ struct pmc_dev_info tgl_l_pmc_dev = {
 
 struct pmc_dev_info tgl_pmc_dev = {
 	.map = &tgl_h_reg_map,
+	.sub_req_show = &pmc_core_substate_req_regs_fops,
 	.suspend = cnl_suspend,
 	.resume = cnl_resume,
 	.init = tgl_core_init,
