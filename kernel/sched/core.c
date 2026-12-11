@@ -3264,6 +3264,23 @@ static int __set_cpus_allowed_ptr_locked(struct task_struct *p,
 		goto out;
 	}
 
+	/*
+	 * The caller made room for the deadline bandwidth of @p in the root
+	 * domain of ctx->dl_bw_cpu. The new mask can span more than one root
+	 * domain: keep @p in that one. Also make dest_cpu the wakeup CPU of a
+	 * sleeping @p. Else select_fallback_rq() could pick a CPU of another
+	 * root domain.
+	 */
+	if ((ctx->flags & SCA_DL_BW_RESERVED) &&
+	    cpumask_test_cpu(ctx->dl_bw_cpu, cpu_valid_mask) &&
+	    cpumask_test_cpu(ctx->dl_bw_cpu, ctx->new_mask)) {
+		if (!cpumask_test_cpu(dest_cpu,
+			rcu_dereference_root_domain(cpu_rq(ctx->dl_bw_cpu)->rd)->span))
+			dest_cpu = ctx->dl_bw_cpu;
+		if (!task_on_rq_queued(p))
+			p->wake_cpu = dest_cpu;
+	}
+
 	do_set_cpus_allowed(p, ctx);
 
 	return affine_move_task(rq, p, rf, dest_cpu, ctx->flags);
@@ -3314,16 +3331,19 @@ EXPORT_SYMBOL_GPL(set_cpus_allowed_ptr);
 
 /*
  * Set the affinity of @p to @new_mask, as set_cpus_allowed_ptr() does.
- * Also move the deadline bandwidth of @p to the root domain of
- * @new_mask. The caller must have made room for it there. Set @moved
- * to the bandwidth moved, 0 if none. Return 0 on success, or a negative
- * error code.
+ * The caller made room for the deadline bandwidth of @p in the root
+ * domain of @cpu. If @cpu is the CPU that dl_task_bw_reserve_cpu() saved
+ * with @p, also move the bandwidth there with @p. Set @moved to the
+ * bandwidth moved, 0 if none. Return 0 on success, or a negative error
+ * code.
  */
 int set_cpus_allowed_bw_reserved(struct task_struct *p,
-				 const struct cpumask *new_mask, u64 *moved)
+				 const struct cpumask *new_mask, int cpu,
+				 u64 *moved)
 {
 	struct affinity_context ac = {
 		.new_mask  = new_mask,
+		.dl_bw_cpu = cpu,
 		.flags     = SCA_DL_BW_RESERVED,
 	};
 	int ret;
