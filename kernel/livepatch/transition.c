@@ -323,10 +323,21 @@ static bool klp_try_switch_task(struct task_struct *task)
 	 * functions.  If all goes well, switch the task to the target patch
 	 * state.
 	 */
-	if (task == current)
+	if (task == current) {
+		/*
+		 * Make sure that the preemption is disabled even with
+		 * PREEMPT_RT where read_lock(&tasklist_lock) is a sleeping
+		 * lock. Otherwise, __schedule() might try to switch
+		 * the current task also in klp_sched_try_switch().
+		 * The nested klp_check_stack() would corrupt
+		 * the klp_stack_entries[] array for this outer call.
+		 */
+		preempt_disable_nested();
 		ret = klp_check_and_switch_task(current, &old_name);
-	else
+		preempt_enable_nested();
+	} else {
 		ret = task_call_func(task, klp_check_and_switch_task, &old_name);
+	}
 
 	switch (ret) {
 	case 0:		/* success */
