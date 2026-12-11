@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#include <errno.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
 
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 
+#include <linux/compiler.h>
 #include <linux/limits.h>
 #include <linux/pci_regs.h>
 #include <linux/sizes.h>
@@ -102,6 +107,153 @@ TEST_F(vfio_pci_device_test, validate_bars)
 		ASSERT_NE(0, bar->info.size);
 		printf("BAR %d mapped at %p (size 0x%llx)\n", i, bar->vaddr, bar->info.size);
 	}
+}
+
+struct vma_smaps_info {
+	bool thp_eligible;
+	bool soft_dirty;
+};
+
+static int read_hpage_pmd_size(u64 *size)
+{
+	unsigned long long val;
+	FILE *f;
+	int ret;
+
+	f = fopen("/sys/kernel/mm/transparent_hugepage/hpage_pmd_size", "r");
+	if (!f)
+		return -errno;
+
+	ret = fscanf(f, "%llu", &val) == 1 ? 0 : -EINVAL;
+	VFIO_ASSERT_EQ(fclose(f), 0);
+	if (!ret)
+		*size = val;
+	return ret;
+}
+
+static int read_vma_smaps_info(void *vaddr, struct vma_smaps_info *info)
+{
+	unsigned long addr = (unsigned long)vaddr;
+	unsigned long start, end;
+	bool in_vma = false;
+	char *line = NULL;
+	int ret = -EINVAL;
+	size_t len = 0;
+	FILE *f;
+
+	memset(info, 0, sizeof(*info));
+
+	f = fopen("/proc/self/smaps", "r");
+	if (!f)
+		return -errno;
+
+	while (getline(&line, &len, f) != -1) {
+		unsigned int eligible;
+		char perms[5];
+
+		if (sscanf(line, "%lx-%lx %4s ", &start, &end, perms) == 3) {
+			if (in_vma)
+				break;
+			in_vma = addr >= start && addr < end;
+			continue;
+		}
+		if (!in_vma)
+			continue;
+
+		if (sscanf(line, "THPeligible: %u", &eligible) == 1) {
+			info->thp_eligible = !!eligible;
+			continue;
+		}
+		if (!strncmp(line, "VmFlags:", 8)) {
+			char *tok, *saveptr;
+
+			for (tok = strtok_r(line + 8, " \t\n", &saveptr); tok;
+			     tok = strtok_r(NULL, " \t\n", &saveptr)) {
+				if (!strcmp(tok, "sd")) {
+					info->soft_dirty = true;
+					break;
+				}
+			}
+			ret = 0;
+			break;
+		}
+	}
+
+	free(line);
+	VFIO_ASSERT_EQ(fclose(f), 0);
+	return ret;
+}
+
+static void zap_bar_mappings(struct vfio_pci_device *device)
+{
+	vfio_pci_cmd_clear(device, PCI_COMMAND_MEMORY);
+	vfio_pci_cmd_set(device, PCI_COMMAND_MEMORY);
+}
+
+static void clear_soft_dirty_refs(void)
+{
+	int fd;
+
+	fd = open("/proc/self/clear_refs", O_WRONLY);
+	VFIO_ASSERT_GE(fd, 0);
+	VFIO_ASSERT_EQ(write(fd, "4\n", 2), 2);
+	VFIO_ASSERT_EQ(close(fd), 0);
+}
+
+TEST_F(vfio_pci_device_test, bar_write_fault_after_clear_refs)
+{
+	struct vfio_pci_mem_bar mem_bar;
+	struct vma_smaps_info smaps;
+	u64 pmd_size;
+	u32 *ptr;
+	u32 orig;
+	int ret;
+
+	ret = read_hpage_pmd_size(&pmd_size);
+	if (ret == -ENOENT)
+		SKIP(return, "Transparent huge pages unsupported\n");
+	ASSERT_EQ(0, ret);
+
+	if (!vfio_pci_find_mem_bar(self->device, pmd_size, &mem_bar))
+		SKIP(return, "No memory-backed BAR >= 0x%llx on %s\n",
+		     (unsigned long long)pmd_size, device_bdf);
+
+	ret = read_vma_smaps_info(mem_bar.vaddr, &smaps);
+	if (ret == -ENOENT)
+		SKIP(return, "/proc/self/smaps unsupported\n");
+	ASSERT_EQ(0, ret);
+
+	if (!smaps.thp_eligible)
+		SKIP(return, "BAR mapping not eligible for huge faults\n");
+	if (!smaps.soft_dirty)
+		SKIP(return, "soft-dirty tracking unsupported\n");
+
+	zap_bar_mappings(self->device);
+
+	clear_soft_dirty_refs();
+	ASSERT_EQ(0, read_vma_smaps_info(mem_bar.vaddr, &smaps));
+	ASSERT_FALSE(smaps.soft_dirty);
+
+	/*
+	 * clear_soft_dirty_refs() stripped write permissions from
+	 * vma->vm_page_prot on the unpopulated BAR mapping. Fault it read-only
+	 * first, then write to exercise in-place write-upgrade
+	 * (wp_huge_pmd/wp_huge_pud).
+	 */
+	ptr = mem_bar.vaddr;
+	orig = READ_ONCE(*ptr);
+	WRITE_ONCE(*ptr, ~orig);
+	ASSERT_EQ(~orig, READ_ONCE(*ptr));
+
+	/*
+	 * Zap the BAR PTEs/PMDs (VM_SOFTDIRTY remains clear on the BAR VMA)
+	 * and fault with an immediate store to exercise initial write
+	 * insertion (vmf_insert_pfn_pmd/pud with write=true).
+	 */
+	zap_bar_mappings(self->device);
+
+	WRITE_ONCE(*ptr, orig);
+	ASSERT_EQ(orig, READ_ONCE(*ptr));
 }
 
 FIXTURE(vfio_pci_irq_test) {
