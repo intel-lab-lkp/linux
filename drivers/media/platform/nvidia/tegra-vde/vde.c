@@ -300,6 +300,8 @@ static int tegra_vde_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(vde->pmc),
 				     "failed to get PMC\n");
 
+	init_completion(&vde->decode_completion);
+
 	irq = platform_get_irq_byname(pdev, "sync-token");
 	if (irq < 0)
 		return irq;
@@ -334,7 +336,6 @@ static int tegra_vde_probe(struct platform_device *pdev)
 	INIT_LIST_HEAD(&vde->map_list);
 	mutex_init(&vde->map_lock);
 	mutex_init(&vde->lock);
-	init_completion(&vde->decode_completion);
 
 	err = tegra_vde_iommu_init(vde);
 	if (err) {
