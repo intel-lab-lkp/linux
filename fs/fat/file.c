@@ -424,6 +424,10 @@ void fat_truncate_blocks(struct inode *inode, loff_t offset)
 	const unsigned int cluster_size = sbi->cluster_size;
 	int nr_clusters;
 
+	/* A shorter EOF invalidates the recorded zeroed tail. */
+	if (MSDOS_I(inode)->eof_zeroed > offset)
+		MSDOS_I(inode)->eof_zeroed = offset;
+
 	/*
 	 * This protects against truncating a file bigger than it was then
 	 * trying to write into the hole.
