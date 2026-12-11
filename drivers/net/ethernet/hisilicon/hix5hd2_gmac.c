@@ -283,6 +283,35 @@ static inline void hix5hd2_mac_interface_reset(struct hix5hd2_priv *priv)
 	reset_control_deassert(priv->mac_ifc_rst);
 }
 
+static inline void hix5hd2_mac_core_reset(struct hix5hd2_priv *priv)
+{
+	if (!priv->mac_core_rst)
+		return;
+
+	reset_control_assert(priv->mac_core_rst);
+	reset_control_deassert(priv->mac_core_rst);
+}
+
+/* Ensure no pending DMA transactions before resetting, otherwise the
+ * interconnect bus will immediately take the whole system down.
+ */
+static void hix5hd2_wait_tx_drain(struct hix5hd2_priv *priv)
+{
+	unsigned long end = jiffies + msecs_to_jiffies(100);
+	u32 done, fetched;
+
+	do {
+		fetched = readl_relaxed(priv->base + TX_BQ_RD_ADDR);
+		done = readl_relaxed(priv->base + TX_RQ_WR_ADDR);
+		if (done == fetched)
+			return;
+		usleep_range(50, 100);
+	} while (time_before(jiffies, end));
+
+	dev_err(priv->dev, "TX drain timeout, fetched=%#x done=%#x\n",
+		fetched, done);
+}
+
 static void hix5hd2_config_port(struct net_device *dev, u32 speed, u32 duplex)
 {
 	struct hix5hd2_priv *priv = netdev_priv(dev);
@@ -843,6 +872,8 @@ static int hix5hd2_net_open(struct net_device *dev)
 		return ret;
 	}
 
+	hix5hd2_mac_core_reset(priv);
+
 	phy = of_phy_connect(dev, priv->phy_node,
 			     &hix5hd2_adjust_link, 0, priv->phy_mode);
 	if (!phy) {
@@ -853,6 +884,7 @@ static int hix5hd2_net_open(struct net_device *dev)
 
 	phy_start(phy);
 	hix5hd2_hw_init(priv);
+	hix5hd2_hw_set_mac_addr(dev);
 	hix5hd2_rx_refill(priv);
 
 	netdev_reset_queue(dev);
@@ -869,10 +901,16 @@ static int hix5hd2_net_close(struct net_device *dev)
 {
 	struct hix5hd2_priv *priv = netdev_priv(dev);
 
+	netif_stop_queue(dev);
+	hix5hd2_wait_tx_drain(priv);
 	hix5hd2_port_disable(priv);
 	hix5hd2_irq_disable(priv);
 	napi_disable(&priv->napi);
-	netif_stop_queue(dev);
+
+	/* Wait RX drained. There's no observable registers, so wait a short
+	 * period of time, as what the vendor does.
+	 */
+	msleep(30);
 	hix5hd2_free_dma_desc_rings(priv);
 
 	if (dev->phydev) {
@@ -1051,15 +1089,6 @@ static void hix5hd2_destroy_sg_desc_queue(struct hix5hd2_priv *priv)
 				  priv->tx_ring.desc, priv->tx_ring.phys_addr);
 		priv->tx_ring.desc = NULL;
 	}
-}
-
-static inline void hix5hd2_mac_core_reset(struct hix5hd2_priv *priv)
-{
-	if (!priv->mac_core_rst)
-		return;
-
-	reset_control_assert(priv->mac_core_rst);
-	reset_control_deassert(priv->mac_core_rst);
 }
 
 static void hix5hd2_sleep_us(u32 time_us)
