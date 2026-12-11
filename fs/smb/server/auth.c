@@ -789,7 +789,7 @@ static int ksmbd_get_encryption_key(struct ksmbd_work *work, __u64 ses_id,
 	u8 *ses_enc_key;
 
 	if (enc)
-		sess = work->sess;
+		sess = work->tr_sess;
 	else {
 		/*
 		 * A previous-session replacement leaves the old encryption key in
@@ -817,7 +817,7 @@ static int ksmbd_get_encryption_key(struct ksmbd_work *work, __u64 ses_id,
 		sess->smb3decryptionkey;
 	memcpy(key, ses_enc_key, SMB3_ENC_DEC_KEY_SIZE);
 	if (!enc)
-		ksmbd_user_session_put(sess);
+		work->tr_sess = sess;
 
 	return 0;
 }

@@ -1289,11 +1289,10 @@ static int smb2_send_interim_work(struct ksmbd_work *in_work,
 	int err = 0;
 
 	in_work->encrypted = work->encrypted;
-	if (work->encrypted && work->sess && work->sess->enc &&
-	    work->conn->ops->encrypt_resp) {
-		in_work->sess = work->sess;
+	if (work->encrypted && work->tr_sess && work->conn->ops->encrypt_resp) {
+		in_work->tr_sess = work->tr_sess;
 		err = work->conn->ops->encrypt_resp(in_work);
-		in_work->sess = NULL;
+		in_work->tr_sess = NULL;
 	}
 	if (err)
 		return err;
@@ -2652,17 +2651,17 @@ static bool smb2_sess_needs_protection(struct ksmbd_session *sess)
 
 /*
  * Was the request encrypted with this session's key? It was decrypted
- * with the key of the session in the transform header, which
- * ksmbd_check_transform_session() matched with the first header. A
- * related operation later in the compound may name another session.
+ * with the key of work->tr_sess, the session in the transform header,
+ * which ksmbd_check_transform_session() matched with the first header. A
+ * related operation later in the compound may name another session, such
+ * as one that a SESSION_SETUP earlier in the compound has authenticated.
+ * Compare the sessions, not their SessionIds: a LOGOFF earlier in the
+ * compound can release the id, and a SESSION_SETUP can then reuse it.
  */
-static bool smb2_sess_encrypted_req(struct ksmbd_work *work,
-				    struct ksmbd_session *sess)
+bool smb2_sess_encrypted_req(struct ksmbd_work *work,
+			     struct ksmbd_session *sess)
 {
-	struct smb2_hdr *hdr = smb_get_msg(work->request_buf);
-
-	return work->encrypted && sess->enc &&
-	       le64_to_cpu(hdr->SessionId) == sess->id;
+	return work->encrypted && work->tr_sess == sess;
 }
 
 int smb2_sess_setup(struct ksmbd_work *work)
@@ -13534,7 +13533,7 @@ static int fill_transform_hdr(struct ksmbd_work *work, void *tr_buf)
 	inc_rfc1001_len(tr_buf, orig_len);
 
 	/* the same session as in ksmbd_get_encryption_key() */
-	return ksmbd_new_enc_nonce(work->sess, work->conn->cipher_type,
+	return ksmbd_new_enc_nonce(work->tr_sess, work->conn->cipher_type,
 				   tr_hdr->Nonce);
 }
 
