@@ -829,6 +829,13 @@ static inline bool is_ksz9477(struct ksz_device *dev)
 	return dev->chip_id == KSZ9477_CHIP_ID;
 }
 
+static inline bool ksz_is_9893_family(struct ksz_device *dev)
+{
+	return dev->chip_id == KSZ9893_CHIP_ID ||
+	       dev->chip_id == KSZ9563_CHIP_ID ||
+	       dev->chip_id == KSZ8563_CHIP_ID;
+}
+
 static inline int is_lan937x(struct ksz_device *dev)
 {
 	return dev->chip_id == LAN9370_CHIP_ID ||

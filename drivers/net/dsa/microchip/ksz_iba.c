@@ -102,6 +102,7 @@ struct ksz_iba {
 	u8 sequence;
 	u8 expected_destination[ETH_ALEN];
 	u8 expected_sequence;
+	u8 tag_len;
 	u32 cpu_port;
 	bool expected_tail_tagging;
 	bool waiting;
@@ -296,7 +297,7 @@ static struct sk_buff *ksz_iba_request(struct ksz_iba *iba, u32 command,
 		if (iba->ptp_running)
 			put_unaligned_be32(0, skb_put(skb, 4));
 		put_unaligned_be16(KSZ_IBA_TAIL_TAG_LOOKUP,
-				   skb_put(skb, KSZ_IBA_TAIL_TAG_LENGTH));
+				   skb_put(skb, iba->tag_len));
 	}
 
 	skb->dev = iba->conduit;
@@ -709,6 +710,11 @@ static int ksz_iba_register_switch(struct ksz_iba *iba)
 	swdev->no_reset = true;
 	swdev->prepare_setup = ksz_iba_prepare_switch;
 	swdev->management_rcv = ksz_iba_management_receive;
+
+	/* Assume KSZ9897 family is used. */
+	iba->tag_len = KSZ_IBA_TAIL_TAG_LENGTH;
+	if (ksz_is_9893_family(swdev))
+		iba->tag_len = 1;
 
 	for (i = 0; i < __KSZ_NUM_REGMAPS; i++) {
 		config = ksz_iba_regmap_config[i];
