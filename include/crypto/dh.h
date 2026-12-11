@@ -95,4 +95,26 @@ int crypto_dh_decode_key(const char *buf, unsigned int len, struct dh *params);
 int __crypto_dh_decode_key(const char *buf, unsigned int len,
 			   struct dh *params);
 
+/**
+ * crypto_dh_pubkey_in_range() - range-check a DH public value
+ * @y:		Big-endian public value to check, zero-padded to @p_size
+ *		bytes by the caller
+ * @p_minus_1:	Big-endian (p - 1) for the same group as @y, @p_size bytes
+ * @p_size:	Size of both @y and @p_minus_1 in bytes
+ *
+ * This is the partial public key validation check from SP800-56A rev3
+ * section 5.6.2.3.2: a DH public value is invalid unless 2 <= y <= p - 2.
+ * It does not depend on FIPS mode and is meant to be used by any backend
+ * that implements the "dh" kpp algorithm, hardware or software, so the
+ * check does not have to be reimplemented per backend.
+ *
+ * Both buffers must already be exactly @p_size bytes; callers are
+ * responsible for zero-extending a shorter public value before calling
+ * this function.
+ *
+ * Return: true if 2 <= y <= p - 2, false otherwise.
+ */
+bool crypto_dh_pubkey_in_range(const u8 *y, const u8 *p_minus_1,
+			       unsigned int p_size);
+
 #endif
