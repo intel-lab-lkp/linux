@@ -2886,14 +2886,15 @@ static int ixgbe_setup_fc_x550em(struct ixgbe_hw *hw)
 		 * disabled by software override. Since there really
 		 * isn't a way to advertise that we are capable of RX
 		 * Pause ONLY, we will advertise that we support both
-		 * symmetric and asymmetric Rx PAUSE, as such we fall
-		 * through to the fc_full statement.  Later, we will
+		 * symmetric and asymmetric Rx PAUSE.  Later, we will
 		 * disable the adapter's ability to send PAUSE frames.
 		 */
-		fallthrough;
-	case ixgbe_fc_full:
 		pause = true;
 		asm_dir = true;
+		break;
+	case ixgbe_fc_full:
+		pause = true;
+		asm_dir = false;
 		break;
 	default:
 		hw_err(hw, "Flow control param set incorrectly\n");
@@ -3615,14 +3616,16 @@ static int ixgbe_setup_fc_backplane_x550em_a(struct ixgbe_hw *hw)
 		 * disabled by software override. Since there really
 		 * isn't a way to advertise that we are capable of RX
 		 * Pause ONLY, we will advertise that we support both
-		 * symmetric and asymmetric Rx PAUSE, as such we fall
-		 * through to the fc_full statement.  Later, we will
+		 * symmetric and asymmetric Rx PAUSE.  Later, we will
 		 * disable the adapter's ability to send PAUSE frames.
 		 */
-	case ixgbe_fc_full:
-		/* Flow control (both Rx and Tx) is enabled by SW override. */
 		an_cntl |= IXGBE_KRM_AN_CNTL_1_SYM_PAUSE |
 			   IXGBE_KRM_AN_CNTL_1_ASM_PAUSE;
+		break;
+	case ixgbe_fc_full:
+		/* Flow control (both Rx and Tx) is enabled by SW override. */
+		an_cntl |= IXGBE_KRM_AN_CNTL_1_SYM_PAUSE;
+		an_cntl &= ~IXGBE_KRM_AN_CNTL_1_ASM_PAUSE;
 		break;
 	default:
 		hw_err(hw, "Flow control param set incorrectly\n");
