@@ -3535,6 +3535,9 @@ static int igb_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 	 */
 	igb_get_hw_control(adapter);
 
+	/* do hw tstamp init after resetting */
+	igb_ptp_init(adapter);
+
 	strcpy(netdev->name, "eth%d");
 	err = register_netdev(netdev);
 	if (err)
@@ -3581,9 +3584,6 @@ static int igb_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 	adapter->ei = *ei;
 	if (hw->dev_spec._82575.mas_capable)
 		igb_init_mas(adapter);
-
-	/* do hw tstamp init after resetting */
-	igb_ptp_init(adapter);
 
 	dev_info(&pdev->dev, "Intel(R) Gigabit Ethernet Network Connection\n");
 	/* print bus type/speed/width info, not applicable to i354 */
@@ -3656,6 +3656,7 @@ static int igb_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 	return 0;
 
 err_register:
+	igb_ptp_stop(adapter);
 	igb_release_hw_control(adapter);
 	memset(&adapter->i2c_adap, 0, sizeof(adapter->i2c_adap));
 err_eeprom:
