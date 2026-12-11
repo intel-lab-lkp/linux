@@ -1135,14 +1135,15 @@ static void nfs_flush_async_work(struct work_struct *work)
 /*
  * nfs_flush_async - finish a stopped flush from a work item
  * @inode: inode to write back
- * @clp: congested client that stopped the flush; its reference passes
- *	to this function
+ * @clp: congested client that stopped the flush, or NULL; its reference
+ *	passes to this function
  *
- * Once the congestion on @clp clears, write back the whole file from a
- * work item. Like nfs_flush_nowait(), the work item stops when a WRITE
- * goes to a congested client, and then waits for that congestion to clear
- * on the client's waitqueue rather than in a worker, so that an
- * unreachable server can't tie up the workqueue. Each inode has at most
+ * Once the congestion on @clp clears, or right away if @clp is NULL,
+ * write back the whole file from a work item. Like nfs_flush_nowait(),
+ * the work item stops when a WRITE goes to a congested client, and then
+ * waits for that congestion to clear on the client's waitqueue rather
+ * than in a worker, so that an unreachable server can't tie up the
+ * workqueue. Each inode has at most
  * one such work item; a request made while one is queued, running or
  * waiting makes it go round again instead of queueing another.
  *
@@ -1171,7 +1172,7 @@ static void nfs_flush_async(struct inode *inode, struct nfs_client *clp)
 	if (!nfs_sb_active(inode->i_sb))
 		goto out_iput;
 	trace_nfs_flush_async_queue(inode, 0);
-	if (!nfs_flush_async_park(fa, clp))
+	if (!clp || !nfs_flush_async_park(fa, clp))
 		queue_work(nfs_flush_wq, &fa->work);
 	return;
 
@@ -1258,6 +1259,21 @@ unsigned long nfs_requests_before_close(struct inode *inode)
 	return READ_ONCE(NFS_I(inode)->nreq_before_close);
 }
 EXPORT_SYMBOL_GPL(nfs_requests_before_close);
+
+/**
+ * nfs_flush_async_start - write back a file from a work item
+ * @inode: inode to write back
+ *
+ * Start writeback of all dirty data in @inode from the work item that
+ * finishes what nfs_flush_nowait() leaves, for callers that can't take
+ * folio locks. It is throttled, but waits for congestion without tying
+ * up a worker. The caller must hold a reference to @inode.
+ */
+void nfs_flush_async_start(struct inode *inode)
+{
+	nfs_flush_async(inode, NULL);
+}
+EXPORT_SYMBOL_GPL(nfs_flush_async_start);
 
 /*
  * Insert a write request into an inode
