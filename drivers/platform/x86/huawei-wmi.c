@@ -10,6 +10,7 @@
 #include <linux/debugfs.h>
 #include <linux/delay.h>
 #include <linux/dmi.h>
+#include <linux/hwmon.h>
 #include <linux/input.h>
 #include <linux/input/sparse-keymap.h>
 #include <linux/leds.h>
@@ -38,6 +39,7 @@ enum {
 	BATTERY_THRESH_SET		= 0x00001003, /* \SBTT */
 	FN_LOCK_GET			= 0x00000604, /* \GFRS */
 	FN_LOCK_SET			= 0x00000704, /* \SFRS */
+	FAN_SPEED_GET			= 0x00000802, /* \GFNS */
 	MICMUTE_LED_SET			= 0x00000b04, /* \SMLS */
 	KBDLIGHT_TIMEOUT_SET		= 0x00001106, /* \SKBT */
 	KBDLIGHT_TIMEOUT_GET		= 0x00001206, /* \GKBT */
@@ -66,6 +68,7 @@ struct huawei_wmi_debug {
 struct huawei_wmi {
 	bool battery_available;
 	bool fn_lock_available;
+	unsigned int fan_mask;
 
 	struct huawei_wmi_debug debug;
 	struct led_classdev cdev;
@@ -160,6 +163,17 @@ static const struct dmi_system_id huawei_quirks[] = {
 			DMI_MATCH(DMI_PRODUCT_NAME, "HUAWEI MateBook X")
 		},
 		.driver_data = &quirk_matebook_x
+	},
+	{  }
+};
+
+static const struct dmi_system_id huawei_wmi_hwmon_dmi_table[] = {
+	{
+		.ident = "HONOR MagicBook Pro 16 (DRA-XX)",
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "HONOR"),
+			DMI_MATCH(DMI_PRODUCT_NAME, "DRA-XX"),
+		},
 	},
 	{  }
 };
@@ -1136,6 +1150,108 @@ static void huawei_wmi_input_exit(struct device *dev, const char *guid)
 	wmi_remove_notify_handler(guid);
 }
 
+/* hwmon fan sensors (\GFNS / 0x0802) */
+
+static int huawei_wmi_fan_read_rpm(int channel, long *val)
+{
+	u8 ret[0x100] = { 0 };
+	u64 cmd = FAN_SPEED_GET | ((u64)channel << 16);
+	int err, rpm;
+
+	err = huawei_wmi_cmd(cmd, ret, sizeof(ret));
+	if (err)
+		return err;
+
+	rpm = ret[1] | (ret[2] << 8);
+	if (rpm > 8000) {
+		fsleep(5000);
+		err = huawei_wmi_cmd(cmd, ret, sizeof(ret));
+		if (err)
+			return err;
+
+		rpm = ret[1] | (ret[2] << 8);
+		if (rpm > 8000)
+			return -EAGAIN;
+	}
+
+	*val = rpm;
+	return 0;
+}
+
+static umode_t huawei_wmi_hwmon_is_visible(const void *drvdata,
+					   enum hwmon_sensor_types type,
+					   u32 attr, int channel)
+{
+	const struct huawei_wmi *huawei = drvdata;
+
+	if (type == hwmon_fan && attr == hwmon_fan_input &&
+	    channel < 2 && (huawei->fan_mask & BIT(channel)))
+		return 0444;
+
+	return 0;
+}
+
+static int huawei_wmi_hwmon_read(struct device *dev,
+				 enum hwmon_sensor_types type,
+				 u32 attr, int channel, long *val)
+{
+	if (type == hwmon_fan && attr == hwmon_fan_input)
+		return huawei_wmi_fan_read_rpm(channel, val);
+
+	return -EOPNOTSUPP;
+}
+
+static const struct hwmon_ops huawei_wmi_hwmon_ops = {
+	.is_visible = huawei_wmi_hwmon_is_visible,
+	.read = huawei_wmi_hwmon_read,
+};
+
+static const struct hwmon_channel_info * const huawei_wmi_hwmon_info[] = {
+	HWMON_CHANNEL_INFO(fan, HWMON_F_INPUT, HWMON_F_INPUT),
+	NULL
+};
+
+static const struct hwmon_chip_info huawei_wmi_hwmon_chip_info = {
+	.ops = &huawei_wmi_hwmon_ops,
+	.info = huawei_wmi_hwmon_info,
+};
+
+static void huawei_wmi_hwmon_setup(struct device *dev)
+{
+	struct device *hwmon;
+	long val;
+	int channel;
+	int err;
+
+	huawei_wmi->fan_mask = 0;
+
+	if (!IS_REACHABLE(CONFIG_HWMON))
+		return;
+
+	if (!acpi_has_method(NULL, "\\GFNS"))
+		return;
+
+	if (!dmi_check_system(huawei_wmi_hwmon_dmi_table))
+		return;
+
+	for (channel = 0; channel < 2; channel++) {
+		err = huawei_wmi_fan_read_rpm(channel, &val);
+		if (!err || err == -EAGAIN)
+			huawei_wmi->fan_mask |= BIT(channel);
+	}
+
+	if (!huawei_wmi->fan_mask)
+		return;
+
+	hwmon = devm_hwmon_device_register_with_info(dev, "huawei_wmi",
+						     huawei_wmi,
+						     &huawei_wmi_hwmon_chip_info,
+						     NULL);
+	if (IS_ERR(hwmon))
+		dev_warn(dev, "Failed to register hwmon device: %ld\n",
+			 PTR_ERR(hwmon));
+}
+
 /* Huawei driver */
 
 static const struct wmi_device_id huawei_wmi_events_id_table[] = {
@@ -1159,6 +1275,7 @@ static int huawei_wmi_probe(struct platform_device *pdev)
 		huawei_wmi_kbd_led_setup(&pdev->dev);
 		huawei_wmi_fn_lock_setup(&pdev->dev);
 		huawei_wmi_battery_setup(&pdev->dev);
+		huawei_wmi_hwmon_setup(&pdev->dev);
 		huawei_wmi_debugfs_setup(&pdev->dev);
 	}
 
