@@ -428,8 +428,8 @@ do {									\
 	}								\
 } while (0)
 
-int
-smb3_fs_context_dup(struct smb3_fs_context *new_ctx, struct smb3_fs_context *ctx)
+static void smb3_fs_context_copy_no_strings(struct smb3_fs_context *new_ctx,
+					    struct smb3_fs_context *ctx)
 {
 	memcpy(new_ctx, ctx, sizeof(*ctx));
 	new_ctx->prepath = NULL;
@@ -445,6 +445,12 @@ smb3_fs_context_dup(struct smb3_fs_context *new_ctx, struct smb3_fs_context *ctx
 	new_ctx->leaf_fullpath = NULL;
 	new_ctx->dns_dom = NULL;
 	new_ctx->symlinkroot = NULL;
+}
+
+int
+smb3_fs_context_dup(struct smb3_fs_context *new_ctx, struct smb3_fs_context *ctx)
+{
+	smb3_fs_context_copy_no_strings(new_ctx, ctx);
 	/*
 	 * Make sure to stay in sync with smb3_cleanup_fs_context_contents()
 	 */
@@ -1488,8 +1494,9 @@ static int smb3_fs_context_parse_param(struct fs_context *fc,
 			cifs_errorf(fc, "timeout too large\n");
 			goto cifs_parse_mount_err;
 		}
-		if ((ctx->acdirmax != CIFS_DEF_ACTIMEO) ||
-		    (ctx->acregmax != CIFS_DEF_ACTIMEO)) {
+		if (fc->purpose != FS_CONTEXT_FOR_RECONFIGURE &&
+		    ((ctx->acdirmax != CIFS_DEF_ACTIMEO) ||
+		     (ctx->acregmax != CIFS_DEF_ACTIMEO))) {
 			cifs_errorf(fc, "actimeo ignored since acregmax or acdirmax specified\n");
 			break;
 		}
@@ -1964,6 +1971,15 @@ int smb3_init_fs_context(struct fs_context *fc)
 	ctx = kzalloc_obj(struct smb3_fs_context);
 	if (unlikely(!ctx))
 		return -ENOMEM;
+
+	if (fc->purpose == FS_CONTEXT_FOR_RECONFIGURE) {
+		smb3_fs_context_copy_no_strings(ctx, CIFS_SB(fc->root->d_sb)->ctx);
+		ctx->rsize = 0;
+		ctx->wsize = 0;
+		fc->fs_private = ctx;
+		fc->ops = &smb3_fs_context_ops;
+		return 0;
+	}
 
 	strscpy(ctx->workstation_name, nodename, sizeof(ctx->workstation_name));
 
