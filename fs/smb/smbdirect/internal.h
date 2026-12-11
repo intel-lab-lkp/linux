@@ -60,6 +60,7 @@ void __smbdirect_socket_schedule_cleanup(struct smbdirect_socket *sc,
 bool smbdirect_socket_set_status(struct smbdirect_socket *sc,
 				 enum smbdirect_socket_status old_status,
 				 enum smbdirect_socket_status new_status);
+int smbdirect_socket_wait_handler_error(struct smbdirect_socket *sc, int error);
 
 #define smbdirect_socket_schedule_cleanup(__sc, __error) \
 	__smbdirect_socket_schedule_cleanup(__sc, \
