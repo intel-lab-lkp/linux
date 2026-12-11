@@ -256,6 +256,10 @@ static void reparent_v2_lruvec_state_local(struct mem_cgroup *memcg, struct mem_
 static inline void reparent_state_local(struct mem_cgroup *memcg, struct mem_cgroup *parent)
 {
 	/*
+	 * Updaters which did not see CSS_DYING have landed their updates
+	 * before the css kill path reaches here (see
+	 * get_non_dying_memcg_start()).
+	 *
 	 * Reparent stats exposed non-hierarchically. Flush @memcg's stats first
 	 * to read its stats accurately , and conservatively flush @parent's
 	 * stats after reparenting to avoid hiding a potentially large stat
@@ -918,6 +922,13 @@ static long memcg_state_val_in_pages(int idx, long val)
  * Used in mod_memcg_state() and mod_memcg_lruvec_state() to avoid race
  * with reparenting of non-hierarchical state_locals.  Offlining a
  * memcg is rare, so do the redirection for all cgroup hierarchies.
+ *
+ * The RCU read lock must cover both the CSS_DYING check and the stat
+ * update, not just the ancestor walk: the css kill path waits for an
+ * RCU grace period after setting CSS_DYING before reparenting the
+ * local stats.  Without the lock, preemption between the check and
+ * the update lets reparenting run first, and the update is lost in
+ * the dying memcg.
  */
 static inline struct mem_cgroup *
 get_non_dying_memcg_start(struct mem_cgroup *memcg, bool *rcu_locked)
