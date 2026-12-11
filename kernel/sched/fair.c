@@ -1492,13 +1492,9 @@ static inline bool fits_llc_nr(u64 nr_threads, unsigned int nr_cpus)
 	return nr_threads * 5 < (u64)nr_cpus * 4;
 }
 
-static bool invalid_llc_nr(struct sched_cache_group *grp, struct task_struct *p,
-			   int cpu)
+static bool exceed_llc_nr(struct sched_cache_group *grp, int cpu)
 {
 	int scale;
-
-	if (get_nr_threads(p) <= 1)
-		return true;
 
 	/*
 	 * Scale the number of 'cores' in a LLC by llc_aggr_tolerance
@@ -1510,6 +1506,15 @@ static bool invalid_llc_nr(struct sched_cache_group *grp, struct task_struct *p,
 
 	return !fits_llc_nr(READ_ONCE(grp->nr_running_avg) * cpu_smt_num_threads,
 			    scale * per_cpu(sd_llc_size, cpu));
+}
+
+static bool invalid_llc_nr(struct sched_cache_group *grp, struct task_struct *p,
+			   int cpu)
+{
+	if (get_nr_threads(p) <= 1)
+		return true;
+
+	return exceed_llc_nr(grp, cpu);
 }
 
 /*
@@ -2018,8 +2023,12 @@ static void task_cache_work(struct callback_head *work)
 				     READ_ONCE(llc_epoch_period), 1)))
 		return;
 
+	/*
+	 * Skip the scan when aggregation is not done. The thread count
+	 * limit is tested after the scan, which updates nr_running_avg.
+	 */
 	curr_cpu = task_cpu(p);
-	if (invalid_llc_nr(grp, p, curr_cpu) ||
+	if (get_nr_threads(p) <= 1 || !get_sched_cache_scale(1) ||
 	    exceed_llc_capacity(grp, curr_cpu)) {
 		if (READ_ONCE(grp->cpu) != -1)
 			WRITE_ONCE(grp->cpu, -1);
@@ -2095,6 +2104,15 @@ static void task_cache_work(struct callback_head *work)
 		}
 	}
 
+	/* Update nr_running_avg before exceed_llc_nr() uses it */
+	update_avg_scale(&grp->nr_running_avg, nr_running);
+	if (exceed_llc_nr(grp, curr_cpu)) {
+		if (READ_ONCE(grp->cpu) != -1)
+			WRITE_ONCE(grp->cpu, -1);
+
+		return;
+	}
+
 	if (m_a_occ > (2 * curr_m_a_occ)) {
 		/*
 		 * Avoid switching sched_cache_grp->cpu too fast.
@@ -2108,8 +2126,6 @@ static void task_cache_work(struct callback_head *work)
 		 */
 		WRITE_ONCE(grp->cpu, m_a_cpu);
 	}
-
-	update_avg_scale(&grp->nr_running_avg, nr_running);
 }
 
 void init_sched_mm(struct task_struct *p)
