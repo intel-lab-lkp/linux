@@ -1140,7 +1140,11 @@ static void macb_mac_link_up(struct phylink_config *config,
 	if (gem_has_ptp(&bp->info))
 		ctrl |= MACB_BIT(PTPUNI);
 
-	macb_writel(bp, NCR, ctrl | MACB_BIT(RE) | MACB_BIT(TE));
+	ctrl |= MACB_BIT(RE) | MACB_BIT(TE);
+	macb_writel(bp, NCR, ctrl);
+
+	if (!(bp->caps & MACB_CAPS_MACB_IS_EMAC))
+		macb_writel(bp, NCR, ctrl | MACB_BIT(TSTART));
 
 	netif_tx_wake_all_queues(netdev);
 
