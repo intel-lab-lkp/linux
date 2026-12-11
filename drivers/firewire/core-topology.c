@@ -350,6 +350,8 @@ __must_hold(&card->lock)
 	if (card->local_node != NULL)
 		for_each_fw_node(card, card->local_node, report_lost_node);
 	card->local_node = NULL;
+	card->root_node = NULL;
+	card->irm_node = NULL;
 }
 
 static void move_tree(struct fw_node *node0, struct fw_node *node1, int port)
@@ -482,6 +484,8 @@ __must_not_hold(&card->topology_map.lock)
 
 	trace_bus_reset_handle(card->index, generation, node_id, bm_abdicate, self_ids, self_id_count);
 
+	int root_node_id = -1;
+
 	scoped_guard(spinlock, &card->lock) {
 		// If the selfID buffer is not the immediate successor of the
 		// previously processed one, we cannot reliably compare the
@@ -513,14 +517,21 @@ __must_not_hold(&card->topology_map.lock)
 		} else {
 			update_tree(card, local_node);
 		}
+
+		if (card->root_node)
+			root_node_id = card->root_node->node_id;
 	}
 
 	fw_schedule_bm_work(card, 0);
 
 	// Just used by transaction layer.
-	scoped_guard(spinlock, &card->topology_map.lock) {
-		update_topology_map(card->topology_map.buffer, sizeof(card->topology_map.buffer),
-				    card->root_node->node_id, self_ids, self_id_count);
+	if (root_node_id >= 0) {
+		scoped_guard(spinlock, &card->topology_map.lock) {
+			update_topology_map(card->topology_map.buffer,
+					    sizeof(card->topology_map.buffer),
+					    root_node_id, self_ids,
+					    self_id_count);
+		}
 	}
 }
 EXPORT_SYMBOL(fw_core_handle_bus_reset);

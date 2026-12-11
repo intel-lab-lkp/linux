@@ -1258,6 +1258,7 @@ static void fw_device_refresh(struct work_struct *work)
 	struct fw_device *device = from_work(device, work, work.work);
 	struct fw_card *card = device->card;
 	int ret, node_id = device->node_id;
+	bool is_root;
 	bool changed;
 
 	ret = reread_config_rom(device, device->generation, &changed);
@@ -1315,7 +1316,9 @@ static void fw_device_refresh(struct work_struct *work)
 	device->workfn = fw_device_shutdown;
 	fw_schedule_device_work(device, SHUTDOWN_DELAY);
  out:
-	if (node_id == card->root_node->node_id)
+	scoped_guard(spinlock_irq, &card->lock)
+		is_root = card->root_node && node_id == card->root_node->node_id;
+	if (is_root)
 		fw_schedule_bm_work(card, 0);
 }
 

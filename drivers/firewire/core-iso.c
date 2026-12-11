@@ -438,8 +438,14 @@ void fw_iso_resource_manage(struct fw_card *card, int generation,
 	u32 channels_lo = channels_mask >> 32;	/* channels 63...32 */
 	int irm_id, ret, c = -EINVAL;
 
-	scoped_guard(spinlock_irq, &card->lock)
+	scoped_guard(spinlock_irq, &card->lock) {
+		if (!card->irm_node) {
+			*channel = -EIO;
+			*bandwidth = 0;
+			return;
+		}
 		irm_id = card->irm_node->node_id;
+	}
 
 	if (channels_hi)
 		c = manage_channel(card, irm_id, generation, channels_hi,

@@ -424,10 +424,13 @@ __must_hold(&client->device->client_list_mutex)
 	struct fw_card *card = client->device->card;
 
 	scoped_guard(spinlock_irq, &card->lock) {
-		event->local_node_id = card->local_node->node_id;
+		event->local_node_id = card->local_node ?
+			card->local_node->node_id : card->node_id;
 		event->bm_node_id    = card->bm_node_id;
-		event->irm_node_id   = card->irm_node->node_id;
-		event->root_node_id  = card->root_node->node_id;
+		event->irm_node_id   = card->irm_node ?
+			card->irm_node->node_id : 0xffff;
+		event->root_node_id  = card->root_node ?
+			card->root_node->node_id : 0xffff;
 	}
 }
 
