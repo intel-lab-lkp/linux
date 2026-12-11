@@ -496,6 +496,22 @@ struct sg_table *xe_bo_sg(struct xe_bo *bo)
 	return xe_tt->sg;
 }
 
+/**
+ * xe_tt_sg() - Return the DMA scatter-gather table backing a ttm_tt.
+ * @tt: The ttm_tt to query.
+ *
+ * Like xe_bo_sg(), but takes the ttm_tt directly. Used by the defrag copy
+ * path which needs the old (source) tt's sg table without a backing xe_bo.
+ *
+ * Return: The sg table, or NULL if the tt is not currently mapped.
+ */
+struct sg_table *xe_tt_sg(struct ttm_tt *tt)
+{
+	struct xe_ttm_tt *xe_tt = container_of(tt, struct xe_ttm_tt, ttm);
+
+	return xe_tt->sg;
+}
+
 /*
  * Account ttm pages against the device shrinker's shrinkable and
  * purgeable counts.
@@ -1567,7 +1583,6 @@ static int xe_bo_defrag(struct ttm_buffer_object *ttm_bo,
 {
 	struct xe_device *xe = ttm_to_xe_device(ttm_bo->bdev);
 	struct xe_bo *bo = ttm_to_xe_bo(ttm_bo);
-	struct xe_ttm_tt *old_xe_tt = container_of(old_tt, struct xe_ttm_tt, ttm);
 	struct ttm_resource *res = ttm_bo->resource;
 	bool need_ccs = !IS_DGFX(xe) && xe_bo_needs_ccs_pages(bo);
 	struct xe_migrate *migrate;
@@ -1613,8 +1628,7 @@ static int xe_bo_defrag(struct ttm_buffer_object *ttm_bo,
 	else
 		xe_pm_runtime_get_noresume(xe);
 
-	fence = xe_migrate_copy_defrag(migrate, bo, res, res, old_xe_tt->sg,
-				       need_ccs);
+	fence = xe_migrate_copy_defrag(migrate, bo, res, res, old_tt, need_ccs);
 	xe_pm_runtime_put(xe);
 	if (IS_ERR(fence))
 		return PTR_ERR(fence);
