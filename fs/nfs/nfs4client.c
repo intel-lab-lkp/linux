@@ -1211,6 +1211,11 @@ int nfs4_update_server(struct nfs_server *server, const char *hostname,
 		nfs_server_insert_lists(server);
 		return error;
 	}
+
+	/* Waiters for the moved mount must select its replacement session. */
+	if (clp->cl_session)
+		set_bit(NFS4_SLOT_TBL_RESELECT,
+			&clp->cl_session->fc_slot_table.slot_tbl_state);
 	nfs_put_client(clp);
 
 	if (server->nfs_client->cl_hostname == NULL) {

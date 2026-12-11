@@ -208,11 +208,18 @@ out:
 
 static void nfs4_end_drain_slot_table(struct nfs4_slot_table *tbl)
 {
+	if (!nfs4_slot_tbl_draining(tbl))
+		return;
+
+	spin_lock(&tbl->slot_tbl_lock);
 	if (test_and_clear_bit(NFS4_SLOT_TBL_DRAINING, &tbl->slot_tbl_state)) {
-		spin_lock(&tbl->slot_tbl_lock);
-		nfs41_wake_slot_table(tbl);
-		spin_unlock(&tbl->slot_tbl_lock);
+		if (test_and_clear_bit(NFS4_SLOT_TBL_RESELECT,
+				       &tbl->slot_tbl_state))
+			rpc_wake_up(&tbl->slot_tbl_waitq);
+		else
+			nfs41_wake_slot_table(tbl);
 	}
+	spin_unlock(&tbl->slot_tbl_lock);
 }
 
 static void nfs4_end_drain_session(struct nfs_client *clp)
