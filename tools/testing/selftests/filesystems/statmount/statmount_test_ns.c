@@ -6,12 +6,14 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <sched.h>
+#include <poll.h>
 #include <stdlib.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <linux/nsfs.h>
 #include <linux/stat.h>
+#include <linux/sched.h>
 
 #include "statmount.h"
 #include "../utils.h"
@@ -115,7 +117,8 @@ static int _test_statmount_mnt_ns_id_by_fd(void)
 		return ret;
 
 	if (!mkdtemp(mnt)) {
-		ksft_print_msg("statmount by fd mnt ns id mkdtemp: %s\n", strerror(errno));
+		ksft_print_msg("statmount by fd mnt ns id mkdtemp: %s\n",
+			       strerror(errno));
 		return NSID_ERROR;
 	}
 
@@ -131,7 +134,8 @@ static int _test_statmount_mnt_ns_id_by_fd(void)
 		goto err;
 	}
 
-	ret = statmount(0, 0, fd, STATMOUNT_MNT_NS_ID, &sm, sizeof(sm), STATMOUNT_BY_FD);
+	ret = statmount(0, 0, fd, STATMOUNT_MNT_NS_ID, &sm, sizeof(sm),
+			STATMOUNT_BY_FD);
 	if (ret == -1) {
 		ksft_print_msg("statmount mnt ns id statmount: %s\n", strerror(errno));
 		status = NSID_ERROR;
@@ -194,7 +198,6 @@ err:
 	return status;
 }
 
-
 static void test_statmount_mnt_ns_id(void)
 {
 	pid_t pid;
@@ -233,7 +236,7 @@ static int validate_external_listmount(pid_t pid, uint64_t child_nr_mounts)
 	snprintf(buf, sizeof(buf), "/proc/%lu/ns/mnt", (unsigned long)pid);
 	ret = get_mnt_ns_id(buf, &mnt_ns_id);
 
-	nr_mounts = listmount(LSMT_ROOT, mnt_ns_id, 0, list, 256, 0);
+	nr_mounts = listmount(LSMT_ROOT, mnt_ns_id, -1, 0, list, 256, 0);
 	if (nr_mounts == (uint64_t)-1) {
 		ksft_print_msg("listmount: %s\n", strerror(errno));
 		return NSID_ERROR;
@@ -303,7 +306,7 @@ static void test_listmount_ns(void)
 		if (ret != NSID_PASS)
 			exit(ret);
 
-		nr_mounts = listmount(LSMT_ROOT, 0, 0, list, 256, 0);
+		nr_mounts = listmount(LSMT_ROOT, 0, -1, 0, list, 256, 0);
 		if (nr_mounts == (uint64_t)-1) {
 			ksft_print_msg("listmount: %s\n", strerror(errno));
 			exit(NSID_FAIL);
@@ -340,6 +343,219 @@ static void test_listmount_ns(void)
 	handle_result(ret, "test listmount ns id");
 }
 
+static void test_statmount_by_fd_flags(void)
+{
+	struct statmount sm;
+	int mnt_ns_fd;
+	int ret;
+	uint64_t mount_id;
+
+	mount_id = get_unique_mnt_id("/");
+	if (mount_id < 0) {
+		ksft_test_result_fail("failed to get mount id for /: %s\n",
+				      strerror(errno));
+
+		return;
+	}
+
+	mnt_ns_fd = get_self_mount_namespace_fd();
+	if (mnt_ns_fd < 0) {
+		ksft_test_result_fail(
+			"failed to obtain self mount namespace FD: %s\n",
+			strerror(errno));
+
+		return;
+	}
+
+	ret = statmount(mount_id, 0, mnt_ns_fd, STATMOUNT_SB_BASIC, &sm,
+			sizeof(sm), STATMOUNT_BY_NS_FD);
+
+	if (ret < 0) {
+		ksft_test_result_fail(
+			"statmount returned error on by-namespace-fd query: %s\n",
+			strerror(errno));
+
+		goto exit_mnt_ns_fd;
+	}
+
+	ret = statmount(0, 0, mnt_ns_fd, STATMOUNT_SB_BASIC, &sm, sizeof(sm),
+			STATMOUNT_BY_FD | STATMOUNT_BY_NS_FD);
+
+	if (ret >= 0 || errno != EINVAL) {
+		ksft_test_result_fail(
+			"statmount returned unexpected result on flag conflict: %s\n",
+			strerror(errno));
+
+		goto exit_mnt_ns_fd;
+	}
+
+	ksft_test_result_pass("test_statmount_by_fd_flags\n");
+exit_mnt_ns_fd:
+	close(mnt_ns_fd);
+}
+
+static int get_first_mount_namespace_id(int ns_fd, unsigned int listmount_flags,
+					uint64_t *out)
+{
+	struct statmount sm;
+	int ret;
+	uint64_t mount;
+
+	ret = listmount(LSMT_ROOT, 0, ns_fd, 0, &mount, 1, listmount_flags);
+	switch (ret) {
+	case -1:
+		return -1;
+	case 0:
+		errno = ENOENT;
+		return -1;
+	default:
+	}
+
+	ret = statmount(mount, 0, ns_fd, STATMOUNT_MNT_NS_ID, &sm, sizeof(sm),
+			listmount_flags);
+
+	if (ret < 0)
+		return -1;
+
+	*out = sm.mnt_ns_id;
+	return 0;
+}
+
+static void test_listmount_zero_fd(void)
+{
+	struct clone_args clone_args;
+	int child_pidfd = -1;
+	int child_mnt_ns_fd = -1;
+	int self_mnt_ns_fd = -1;
+	int stdin_backup_fd = -1;
+
+	uint64_t child_first_mount_ns_id;
+	uint64_t child_first_mount_ns_id_zero_flag;
+	uint64_t child_first_mount_ns_id_zero_noflag;
+	uint64_t self_first_mount_ns_id;
+
+	self_mnt_ns_fd = get_self_mount_namespace_fd();
+	if (self_mnt_ns_fd < 0)
+		ksft_exit_fail_perror(
+			"failed to obtain current process mount namespace");
+
+	clone_args = (struct clone_args){
+		.flags = CLONE_NEWUSER | CLONE_NEWNS | CLONE_PIDFD |
+			 CLONE_AUTOREAP,
+		.pidfd = (uint64_t)&child_pidfd,
+	};
+
+	switch (syscall(__NR_clone3, &clone_args, sizeof(clone_args))) {
+	case -1:
+		ksft_exit_fail_perror("failed to clone3");
+	case 0:
+		poll(NULL, 0, -1);
+		exit(NSID_FAIL);
+	default:
+	}
+
+	/* Obtain data to assert and test */
+	child_mnt_ns_fd = ioctl(child_pidfd, PIDFD_GET_MNT_NAMESPACE, 0);
+	if (child_mnt_ns_fd < 0) {
+		ksft_test_result_fail(
+			"failed to get child mount namespace FD: %s\n",
+			strerror(errno));
+
+		goto exit_child_pidfd;
+	}
+
+	if (get_first_mount_namespace_id(self_mnt_ns_fd, LISTMOUNT_BY_NS_FD,
+					 &self_first_mount_ns_id) < 0) {
+		ksft_test_result_fail(
+			"failed to get self's mount namespace ID: %s\n",
+			strerror(errno));
+
+		goto exit_child_mnt_ns_fd;
+	}
+
+	if (get_first_mount_namespace_id(child_mnt_ns_fd, LISTMOUNT_BY_NS_FD,
+					 &child_first_mount_ns_id) < 0) {
+		ksft_test_result_fail(
+			"failed to get child's mount namespace ID: %s\n",
+			strerror(errno));
+
+		goto exit_child_mnt_ns_fd;
+	}
+
+	/* This shall be returned on exit_dup_stdin */
+	stdin_backup_fd = dup(0);
+	if (stdin_backup_fd < 0)
+		ksft_exit_fail_perror("failed to dup(0)");
+
+	if (dup2(child_mnt_ns_fd, 0) < 0)
+		ksft_exit_fail_perror("failed to dup(fd, 0)");
+
+	if (get_first_mount_namespace_id(
+		    0, 0, &child_first_mount_ns_id_zero_noflag) < 0) {
+		ksft_test_result_fail(
+			"failed to get mount namespace ID of zero FD without specified flag: %s\n",
+			strerror(errno));
+
+		goto exit_dup_stdin;
+	}
+
+	if (get_first_mount_namespace_id(0, LISTMOUNT_BY_NS_FD,
+					 &child_first_mount_ns_id_zero_flag) <
+	    0) {
+		ksft_test_result_fail(
+			"failed to get mount namespace ID of zero FD with correct flag set: %s\n",
+			strerror(errno));
+
+		goto exit_dup_stdin;
+	}
+
+	/* Assert values */
+	if (child_first_mount_ns_id_zero_flag != child_first_mount_ns_id) {
+		ksft_test_result_fail(
+			"assertion failed: %lu == %lu; namespace got by FD 0 with LISTMOUNT_BY_NS_FD\n",
+			child_first_mount_ns_id_zero_flag,
+			child_first_mount_ns_id);
+
+		goto exit_dup_stdin;
+	}
+
+	if (child_first_mount_ns_id_zero_noflag != self_first_mount_ns_id) {
+		ksft_test_result_fail(
+			"assertion failed: %lu == %lu; namespace got by FD 0 without LISTMOUNT_BY_NS_FD flag "
+			"should be the same as current namespace\n",
+			child_first_mount_ns_id_zero_noflag,
+			self_first_mount_ns_id);
+
+		goto exit_dup_stdin;
+	}
+
+	if (child_first_mount_ns_id_zero_noflag == child_first_mount_ns_id) {
+		ksft_test_result_fail(
+			"assertion failed: %lu != %lu; namespace got by FD 0 with and without LISTMOUNT_BY_NS_FD should differ\n",
+			child_first_mount_ns_id_zero_noflag,
+			child_first_mount_ns_id);
+
+		goto exit_dup_stdin;
+	}
+
+	ksft_test_result_pass("test_listmount_zero_fd\n");
+
+exit_dup_stdin:
+	assert(dup2(stdin_backup_fd, 0) > -1);
+	close(stdin_backup_fd);
+exit_child_mnt_ns_fd:
+	close(child_mnt_ns_fd);
+exit_child_pidfd:
+	if (syscall(__NR_pidfd_send_signal, child_pidfd, SIGKILL, NULL, 0) <
+	    0) {
+		ksft_test_result_error("failed to kill child: %s\n",
+				       strerror(errno));
+	}
+
+	close(child_pidfd);
+	close(self_mnt_ns_fd);
+}
+
 int main(void)
 {
 	int ret;
@@ -350,9 +566,11 @@ int main(void)
 	if (errno == ENOSYS)
 		ksft_exit_skip("statmount() syscall not supported\n");
 
-	ksft_set_plan(2);
+	ksft_set_plan(4);
 	test_statmount_mnt_ns_id();
 	test_listmount_ns();
+	test_statmount_by_fd_flags();
+	test_listmount_zero_fd();
 
 	if (ksft_get_fail_cnt() + ksft_get_error_cnt() > 0)
 		ksft_exit_fail();

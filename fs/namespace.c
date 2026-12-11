@@ -6104,7 +6104,12 @@ static int copy_mnt_id_req(const struct mnt_id_req __user *req,
 	if (flags & STATMOUNT_BY_FD) {
 		if (kreq->mnt_id || kreq->mnt_ns_id)
 			return -EINVAL;
-	} else {
+	}
+	else if (flags & STATMOUNT_BY_NS_FD) {
+		if (kreq->mnt_ns_id)
+			return -EINVAL;
+	}
+	else {
 		if (kreq->mnt_ns_fd != 0 && kreq->mnt_ns_id)
 			return -EINVAL;
 		/* The first valid unique mount id is MNT_UNIQUE_ID_OFFSET + 1. */
@@ -6114,35 +6119,46 @@ static int copy_mnt_id_req(const struct mnt_id_req __user *req,
 	return 0;
 }
 
+static struct mnt_namespace *grab_request_mnt_ns_by_fd(int mnt_ns_fd) {
+	struct mnt_namespace *mnt_ns;
+	struct ns_common *ns;
+
+	CLASS(fd, f)(mnt_ns_fd);
+	if (fd_empty(f))
+		return ERR_PTR(-EBADF);
+
+	if (!proc_ns_file(fd_file(f)))
+		return ERR_PTR(-EINVAL);
+
+	ns = get_proc_ns(file_inode(fd_file(f)));
+	if (ns->ns_type != CLONE_NEWNS)
+		return ERR_PTR(-EINVAL);
+
+	mnt_ns = to_mnt_ns(ns);
+	refcount_inc(&mnt_ns->passive);
+
+	return mnt_ns;
+}
+
 /*
  * If the user requested a specific mount namespace id, look that up and return
  * that, or if not simply grab a passive reference on our mount namespace and
  * return that.
  */
-static struct mnt_namespace *grab_requested_mnt_ns(const struct mnt_id_req *kreq)
+static struct mnt_namespace *grab_requested_mnt_ns(const struct mnt_id_req *kreq, unsigned int flags)
 {
 	struct mnt_namespace *mnt_ns;
+
+	/* Conflict with by-ns-fd lookup and mnt_ns_id
+	 * already checked in copy_mnt_id_req
+	 */
 
 	if (kreq->mnt_ns_id) {
 		mnt_ns = lookup_mnt_ns(kreq->mnt_ns_id);
 		if (!mnt_ns)
 			return ERR_PTR(-ENOENT);
-	} else if (kreq->mnt_ns_fd) {
-		struct ns_common *ns;
-
-		CLASS(fd, f)(kreq->mnt_ns_fd);
-		if (fd_empty(f))
-			return ERR_PTR(-EBADF);
-
-		if (!proc_ns_file(fd_file(f)))
-			return ERR_PTR(-EINVAL);
-
-		ns = get_proc_ns(file_inode(fd_file(f)));
-		if (ns->ns_type != CLONE_NEWNS)
-			return ERR_PTR(-EINVAL);
-
-		mnt_ns = to_mnt_ns(ns);
-		refcount_inc(&mnt_ns->passive);
+	} else if ((flags & STATMOUNT_BY_NS_FD) || kreq->mnt_ns_fd) {
+		mnt_ns = grab_request_mnt_ns_by_fd(kreq->mnt_ns_fd);
 	} else {
 		mnt_ns = current->nsproxy->mnt_ns;
 		refcount_inc(&mnt_ns->passive);
@@ -6163,7 +6179,12 @@ SYSCALL_DEFINE4(statmount, const struct mnt_id_req __user *, req,
 	size_t seq_size = 3 * PATH_MAX;
 	int ret;
 
-	if (flags & ~STATMOUNT_BY_FD)
+	// TODO: check both flags
+	if (flags & ~(STATMOUNT_BY_FD | STATMOUNT_BY_NS_FD))
+		return -EINVAL;
+
+	/* We cannot have both flags as mnt_fd and mnt_ns_fd are the same field */
+	if ((flags & STATMOUNT_BY_FD) && (flags & STATMOUNT_BY_NS_FD))
 		return -EINVAL;
 
 	ret = copy_mnt_id_req(req, &kreq, flags);
@@ -6176,7 +6197,7 @@ SYSCALL_DEFINE4(statmount, const struct mnt_id_req __user *, req,
 			return -EBADF;
 		/* do_statmount sets ns in case of STATMOUNT_BY_FD */
 	} else {
-		ns = grab_requested_mnt_ns(&kreq);
+		ns = grab_requested_mnt_ns(&kreq, flags & STATMOUNT_BY_NS_FD);
 		if (IS_ERR(ns))
 			return PTR_ERR(ns);
 
@@ -6289,7 +6310,7 @@ static void __free_klistmount_free(const struct klistmount *kls)
 }
 
 static inline int prepare_klistmount(struct klistmount *kls, struct mnt_id_req *kreq,
-				     size_t nr_mnt_ids)
+				     size_t nr_mnt_ids, unsigned int flags)
 {
 	u64 last_mnt_id = kreq->param;
 	struct mnt_namespace *ns;
@@ -6306,7 +6327,7 @@ static inline int prepare_klistmount(struct klistmount *kls, struct mnt_id_req *
 	if (!kls->kmnt_ids)
 		return -ENOMEM;
 
-	ns = grab_requested_mnt_ns(kreq);
+	ns = grab_requested_mnt_ns(kreq, flags & LISTMOUNT_BY_NS_FD);
 	if (IS_ERR(ns))
 		return PTR_ERR(ns);
 	kls->ns = ns;
@@ -6323,7 +6344,7 @@ SYSCALL_DEFINE4(listmount, const struct mnt_id_req __user *, req,
 	struct mnt_id_req kreq;
 	ssize_t ret;
 
-	if (flags & ~LISTMOUNT_REVERSE)
+	if (flags & ~(LISTMOUNT_REVERSE | LISTMOUNT_BY_NS_FD))
 		return -EINVAL;
 
 	/*
@@ -6341,7 +6362,7 @@ SYSCALL_DEFINE4(listmount, const struct mnt_id_req __user *, req,
 	if (ret)
 		return ret;
 
-	ret = prepare_klistmount(&kls, &kreq, nr_mnt_ids);
+	ret = prepare_klistmount(&kls, &kreq, nr_mnt_ids, flags);
 	if (ret)
 		return ret;
 

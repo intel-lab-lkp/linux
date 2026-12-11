@@ -72,7 +72,6 @@ static uint64_t get_mnt_id(const char *name, const char *path, uint64_t mask)
 	return sx.stx_mnt_id;
 }
 
-
 static char root_mntpoint[] = "/tmp/statmount_test_root.XXXXXX";
 static int orig_root;
 static uint64_t root_id, parent_id;
@@ -186,7 +185,7 @@ static void test_listmount_empty_root(void)
 	const unsigned int size = 32;
 	uint64_t list[size];
 
-	res = listmount(LSMT_ROOT, 0, 0, list, size, 0);
+	res = listmount(LSMT_ROOT, 0, -1, 0, list, size, 0);
 	if (res == -1) {
 		ksft_test_result_fail("listmount: %s\n", strerror(errno));
 		return;
@@ -287,7 +286,6 @@ static void test_statmount_mnt_basic(void)
 
 	ksft_test_result_pass("statmount mnt basic\n");
 }
-
 
 static void test_statmount_sb_basic(void)
 {
@@ -647,12 +645,11 @@ static void test_listmount_tree(void)
 	uint64_t list2[size];
 	size_t i;
 
-
 	res = setup_mount_tree(log2_num);
 	if (res == -1)
 		return;
 
-	num = res = listmount(LSMT_ROOT, 0, 0, list, size, 0);
+	num = res = listmount(LSMT_ROOT, 0, -1, 0, list, size, 0);
 	if (res == -1) {
 		ksft_test_result_fail("listmount: %s\n", strerror(errno));
 		return;
@@ -664,7 +661,7 @@ static void test_listmount_tree(void)
 	}
 
 	for (i = 0; i < size - step;) {
-		res = listmount(LSMT_ROOT, 0, i ? list2[i - 1] : 0, list2 + i, step, 0);
+		res = listmount(LSMT_ROOT, 0, -1, i ? list2[i - 1] : 0, list2 + i, step, 0);
 		if (res == -1)
 			ksft_test_result_fail("short listmount: %s\n",
 					      strerror(errno));
@@ -739,7 +736,8 @@ static void test_statmount_by_fd(void)
 
 	sm = statmount_alloc_by_fd(fd, STATMOUNT_MNT_ROOT | STATMOUNT_MNT_POINT);
 	if (!sm) {
-		ksft_test_result_fail("statmount by fd failed: %s\n", strerror(errno));
+		ksft_test_result_fail("statmount by fd failed: %s\n",
+				      strerror(errno));
 		goto err_chroot;
 	}
 
@@ -947,7 +945,6 @@ int main(void)
 	test_listmount_tree();
 	test_statmount_by_fd_unmounted();
 	test_statmount_by_fd();
-
 
 	if (ksft_get_fail_cnt() + ksft_get_error_cnt() > 0)
 		ksft_exit_fail();

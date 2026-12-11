@@ -27,7 +27,7 @@ TEST(listmount_forward)
 	for (;;) {
 		ssize_t nr_mounts;
 
-		nr_mounts = listmount(LSMT_ROOT, 0, last_mnt_id,
+		nr_mounts = listmount(LSMT_ROOT, 0, -1, last_mnt_id,
 				      list, LISTMNT_BUFFER, 0);
 		ASSERT_GE(nr_mounts, 0);
 		if (nr_mounts == 0)
@@ -49,7 +49,7 @@ TEST(listmount_backward)
 	for (;;) {
 		ssize_t nr_mounts;
 
-		nr_mounts = listmount(LSMT_ROOT, 0, last_mnt_id,
+		nr_mounts = listmount(LSMT_ROOT, 0, -1, last_mnt_id,
 				      list, LISTMNT_BUFFER, LISTMOUNT_REVERSE);
 		ASSERT_GE(nr_mounts, 0);
 		if (nr_mounts == 0)
@@ -69,7 +69,7 @@ TEST(listmount_cursor_max)
 	uint64_t list[LISTMNT_BUFFER];
 	ssize_t nr_mounts;
 
-	nr_mounts = listmount(LSMT_ROOT, 0, UINT64_MAX, list,
+	nr_mounts = listmount(LSMT_ROOT, 0, -1, UINT64_MAX, list,
 			      LISTMNT_BUFFER, 0);
 	ASSERT_EQ(nr_mounts, 0);
 }

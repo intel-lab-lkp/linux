@@ -237,10 +237,12 @@ struct mnt_id_req {
  */
 #define LSMT_ROOT		0xffffffffffffffff	/* root mount */
 #define LISTMOUNT_REVERSE	(1 << 0) /* List later mounts first */
+#define LISTMOUNT_BY_NS_FD	(1 << 1) /* List mounts of namespace given by fd in mnt_ns_fd */
 
 /*
  * @flag bits for statmount(2)
  */
 #define STATMOUNT_BY_FD		0x00000001U	/* want mountinfo for given fd */
+#define STATMOUNT_BY_NS_FD	LISTMOUNT_BY_NS_FD
 
 #endif /* _UAPI_LINUX_MOUNT_H */
