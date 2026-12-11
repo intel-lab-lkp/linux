@@ -1476,7 +1476,7 @@ next:
 			continue;
 		}
 
-		for (i = 0; i < 2; i++) {
+		for (i = 0; i < 2 && count < total; i++) {
 			msdu = (info >> (15 * i)) & MT_TXFREE_INFO_MSDU_ID;
 			if (msdu == MT_TXFREE_INFO_MSDU_ID)
 				continue;
