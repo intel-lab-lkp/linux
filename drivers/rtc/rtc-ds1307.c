@@ -356,6 +356,16 @@ static int ds1307_set_time(struct device *dev, struct rtc_time *t)
 		return -EINVAL;
 #endif
 
+	/*
+	 * The rx8130 takes the day of the week as a bit position, and the RTC
+	 * core does not check tm_wday.  A value above 6 names no day of the
+	 * week, and a negative value or one of 32 or more shifts by at least
+	 * the width of the operand.
+	 */
+	if (ds1307->type == rx_8130 &&
+	    (t->tm_wday < 0 || t->tm_wday > 6))
+		return -EINVAL;
+
 	regs[DS1307_REG_SECS] = bin2bcd(t->tm_sec);
 	regs[DS1307_REG_MIN] = bin2bcd(t->tm_min);
 	regs[DS1307_REG_HOUR] = bin2bcd(t->tm_hour);
