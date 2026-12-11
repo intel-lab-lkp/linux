@@ -3811,7 +3811,7 @@ static int smb2_create_sd_buffer(struct ksmbd_work *work,
 		return -EINVAL;
 	return set_info_sec(work->conn, work->tcon, path, &sd_buf->ntsd,
 			    le32_to_cpu(sd_buf->ccontext.DataLength), true, false,
-			    true, true);
+			    true, OWNER_SECINFO | GROUP_SECINFO | DACL_SECINFO);
 }
 
 static int ksmbd_acls_fattr(struct smb_fattr *fattr,
@@ -9257,16 +9257,18 @@ static int smb2_set_info_sec(struct ksmbd_file *fp, int addition_info,
 			     char *buffer, int buf_len)
 {
 	struct smb_ntsd *pntsd = (struct smb_ntsd *)buffer;
+	int rc;
 
 	fp->saccess |= FILE_SHARE_DELETE_LE;
 
-	if (!(fp->daccess & (FILE_WRITE_DAC_LE | FILE_WRITE_OWNER_LE)))
-		return -EACCES;
+	rc = smb_check_set_sec_access(fp->daccess, addition_info);
+	if (rc)
+		return rc;
 
 	return set_info_sec(fp->conn, fp->tcon, &fp->filp->f_path, pntsd,
 			buf_len, false, true,
 			fp->conn->dialect == SMB311_PROT_ID && fp->is_posix_ctxt,
-			addition_info & DACL_SECINFO);
+			addition_info);
 }
 
 /**
@@ -9341,6 +9343,8 @@ int smb2_set_info(struct ksmbd_work *work)
 				       le32_to_cpu(req->AdditionalInformation),
 				       (char *)req + le16_to_cpu(req->BufferOffset),
 				       le32_to_cpu(req->BufferLength));
+		if (rc == -EOPNOTSUPP)
+			rsp->hdr.Status = STATUS_NOT_SUPPORTED;
 		break;
 	default:
 		rc = -EOPNOTSUPP;
@@ -9387,7 +9391,7 @@ err_out:
 		rsp->hdr.Status = STATUS_INVALID_HANDLE;
 	else if (rc == -EEXIST)
 		rsp->hdr.Status = STATUS_OBJECT_NAME_COLLISION;
-	else if (rsp->hdr.Status == 0 || rc == -EOPNOTSUPP)
+	else if (rsp->hdr.Status == 0)
 		rsp->hdr.Status = STATUS_INVALID_INFO_CLASS;
 	smb2_set_err_rsp(work);
 	ksmbd_fd_put(work, fp);

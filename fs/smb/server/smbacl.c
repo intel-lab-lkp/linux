@@ -1860,6 +1860,57 @@ err_out:
 }
 EXPORT_SYMBOL_IF_KUNIT(smb_check_perm_dacl);
 
+int smb_check_set_sec_access(__le32 daccess, u32 addition_info)
+{
+	const u32 dacl_info = DACL_SECINFO | PROTECTED_DACL_SECINFO |
+		UNPROTECTED_DACL_SECINFO;
+	const u32 owner_info = OWNER_SECINFO | GROUP_SECINFO;
+	const u32 supported_info = owner_info | DACL_SECINFO |
+		PROTECTED_DACL_SECINFO | UNPROTECTED_DACL_SECINFO;
+	bool need_write_dac, need_write_owner;
+
+	if (addition_info & ~supported_info)
+		return -EOPNOTSUPP;
+
+	/* Rights follow the fields requested, not every field in the descriptor. */
+	need_write_dac = addition_info & dacl_info;
+	need_write_owner = addition_info & owner_info;
+
+	if (!need_write_dac && !need_write_owner)
+		return -EACCES;
+
+	if (need_write_dac && !(daccess & FILE_WRITE_DAC_LE))
+		return -EACCES;
+
+	if (need_write_owner && !(daccess & FILE_WRITE_OWNER_LE))
+		return -EACCES;
+
+	return 0;
+}
+EXPORT_SYMBOL_IF_KUNIT(smb_check_set_sec_access);
+
+void smb_filter_set_sec_info(struct smb_fattr *fattr, u32 addition_info,
+			     umode_t inode_mode)
+{
+	const u32 dacl_info = DACL_SECINFO | PROTECTED_DACL_SECINFO |
+		UNPROTECTED_DACL_SECINFO;
+
+	if (!(addition_info & OWNER_SECINFO))
+		fattr->cf_uid = INVALID_UID;
+	if (!(addition_info & GROUP_SECINFO))
+		fattr->cf_gid = INVALID_GID;
+	if (addition_info & dacl_info)
+		return;
+
+	fattr->cf_posix_mode = false;
+	fattr->cf_mode = inode_mode;
+	posix_acl_release(fattr->cf_acls);
+	fattr->cf_acls = NULL;
+	posix_acl_release(fattr->cf_dacls);
+	fattr->cf_dacls = NULL;
+}
+EXPORT_SYMBOL_IF_KUNIT(smb_filter_set_sec_info);
+
 /*
  * Return the rights in @want that @path gets from its parent directory:
  * DELETE if the parent's DACL grants FILE_DELETE_CHILD, and
@@ -1902,9 +1953,12 @@ static unsigned int smb_parent_derived_rights(struct ksmbd_conn *conn,
 int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
 		 const struct path *path, struct smb_ntsd *pntsd, int ntsd_len,
 		 bool type_check, bool get_write, bool posix_open,
-		 bool dacl_requested)
+		 u32 addition_info)
 {
+	const u32 dacl_info = DACL_SECINFO | PROTECTED_DACL_SECINFO |
+		UNPROTECTED_DACL_SECINFO;
 	int rc;
+	bool dacl_requested = addition_info & dacl_info;
 	struct smb_fattr fattr = {{0}};
 	struct inode *inode = d_inode(path->dentry);
 	const struct mnt_idmap *idmap = mnt_idmap(path->mnt);
@@ -1917,10 +1971,7 @@ int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
 	rc = parse_sec_desc(idmap, pntsd, ntsd_len, &fattr);
 	if (rc)
 		goto out;
-	if (fattr.cf_posix_mode && !dacl_requested) {
-		fattr.cf_posix_mode = false;
-		fattr.cf_mode = inode->i_mode;
-	}
+	smb_filter_set_sec_info(&fattr, addition_info, inode->i_mode);
 	if (fattr.cf_posix_mode && !posix_open) {
 		rc = -EOPNOTSUPP;
 		goto out;
@@ -1943,7 +1994,8 @@ int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
 		newattrs.ia_mode = (inode->i_mode & ~0777) |
 				   (fattr.cf_mode & 0777);
 
-	ksmbd_vfs_remove_acl_xattrs(idmap, path);
+	if (dacl_requested)
+		ksmbd_vfs_remove_acl_xattrs(idmap, path);
 	/* Update posix acls */
 	if (IS_ENABLED(CONFIG_FS_POSIX_ACL) && fattr.cf_dacls) {
 		rc = set_posix_acl(idmap, path->dentry,
@@ -1972,8 +2024,13 @@ int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
 	if (type_check && !(le16_to_cpu(pntsd->type) & DACL_PRESENT))
 		goto out;
 
-	if (test_share_config_flag(tcon->share_conf, KSMBD_SHARE_FLAG_ACL_XATTR)) {
+	if (dacl_requested &&
+	    test_share_config_flag(tcon->share_conf, KSMBD_SHARE_FLAG_ACL_XATTR)) {
 		/* Update WinACL in xattr */
+		if (!(addition_info & OWNER_SECINFO))
+			pntsd->osidoffset = 0;
+		if (!(addition_info & GROUP_SECINFO))
+			pntsd->gsidoffset = 0;
 		ksmbd_vfs_remove_sd_xattrs(idmap, path);
 		ksmbd_vfs_set_sd_xattr(conn, idmap, path, pntsd, ntsd_len,
 				get_write);

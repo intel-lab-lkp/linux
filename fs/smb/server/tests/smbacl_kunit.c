@@ -282,10 +282,87 @@ out:
 	fput(file);
 }
 
+static void ksmbd_smb_check_set_sec_access_test(struct kunit *test)
+{
+	/* CIFS chmod sends owner/group SIDs with DACL-only security information. */
+	KUNIT_EXPECT_EQ(test, 0,
+			smb_check_set_sec_access(FILE_WRITE_DAC_LE,
+						 DACL_SECINFO));
+	KUNIT_EXPECT_EQ(test, -EACCES,
+			smb_check_set_sec_access(FILE_WRITE_OWNER_LE,
+						 DACL_SECINFO));
+	KUNIT_EXPECT_EQ(test, 0,
+			smb_check_set_sec_access(FILE_WRITE_OWNER_LE,
+						 OWNER_SECINFO | GROUP_SECINFO));
+	KUNIT_EXPECT_EQ(test, -EACCES,
+			smb_check_set_sec_access(FILE_WRITE_DAC_LE,
+						 OWNER_SECINFO | GROUP_SECINFO));
+	KUNIT_EXPECT_EQ(test, 0,
+			smb_check_set_sec_access(FILE_WRITE_DAC_LE |
+						 FILE_WRITE_OWNER_LE,
+						 DACL_SECINFO | OWNER_SECINFO));
+	KUNIT_EXPECT_EQ(test, 0,
+			smb_check_set_sec_access(FILE_WRITE_DAC_LE,
+						 DACL_SECINFO | PROTECTED_DACL_SECINFO));
+	KUNIT_EXPECT_EQ(test, -EACCES,
+			smb_check_set_sec_access(FILE_WRITE_DAC_LE, 0));
+	KUNIT_EXPECT_EQ(test, -EOPNOTSUPP,
+			smb_check_set_sec_access(FILE_WRITE_DAC_LE,
+						 DACL_SECINFO | SACL_SECINFO));
+	KUNIT_EXPECT_EQ(test, -EOPNOTSUPP,
+			smb_check_set_sec_access(FILE_WRITE_OWNER_LE,
+						 SACL_SECINFO));
+}
+
+static void ksmbd_smb_filter_set_sec_info_test(struct kunit *test)
+{
+	struct smb_fattr fattr = {
+		.cf_uid = GLOBAL_ROOT_UID,
+		.cf_gid = GLOBAL_ROOT_GID,
+		.cf_mode = 0600,
+		.cf_posix_mode = true,
+		.cf_acls = posix_acl_alloc(0, GFP_KERNEL),
+		.cf_dacls = posix_acl_alloc(0, GFP_KERNEL),
+	};
+
+	KUNIT_ASSERT_NOT_NULL(test, fattr.cf_acls);
+	KUNIT_ASSERT_NOT_NULL(test, fattr.cf_dacls);
+
+	/* DACL-only requests may carry owner/group SIDs without setting them. */
+	smb_filter_set_sec_info(&fattr, DACL_SECINFO, 0755);
+	KUNIT_EXPECT_TRUE(test, uid_eq(fattr.cf_uid, INVALID_UID));
+	KUNIT_EXPECT_TRUE(test, gid_eq(fattr.cf_gid, INVALID_GID));
+	KUNIT_EXPECT_TRUE(test, fattr.cf_posix_mode);
+	KUNIT_EXPECT_NOT_NULL(test, fattr.cf_acls);
+	KUNIT_EXPECT_NOT_NULL(test, fattr.cf_dacls);
+	posix_acl_release(fattr.cf_acls);
+	posix_acl_release(fattr.cf_dacls);
+
+	fattr.cf_uid = GLOBAL_ROOT_UID;
+	fattr.cf_gid = GLOBAL_ROOT_GID;
+	fattr.cf_mode = 0600;
+	fattr.cf_posix_mode = true;
+	fattr.cf_acls = posix_acl_alloc(0, GFP_KERNEL);
+	fattr.cf_dacls = posix_acl_alloc(0, GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, fattr.cf_acls);
+	KUNIT_ASSERT_NOT_NULL(test, fattr.cf_dacls);
+
+	/* Owner-only requests must not apply the descriptor's DACL. */
+	smb_filter_set_sec_info(&fattr, OWNER_SECINFO, 0755);
+	KUNIT_EXPECT_TRUE(test, uid_eq(fattr.cf_uid, GLOBAL_ROOT_UID));
+	KUNIT_EXPECT_TRUE(test, gid_eq(fattr.cf_gid, INVALID_GID));
+	KUNIT_EXPECT_FALSE(test, fattr.cf_posix_mode);
+	KUNIT_EXPECT_EQ(test, (umode_t)0755, fattr.cf_mode);
+	KUNIT_EXPECT_NULL(test, fattr.cf_acls);
+	KUNIT_EXPECT_NULL(test, fattr.cf_dacls);
+}
+
 static struct kunit_case ksmbd_smbacl_test_cases[] = {
 	KUNIT_CASE(ksmbd_dacl_walk_must_stop_at_declared_size),
 	KUNIT_CASE(ksmbd_smb_check_perm_dacl_boundary_test),
 	KUNIT_CASE(ksmbd_smb_check_perm_dacl_maximal_boundary_test),
+	KUNIT_CASE(ksmbd_smb_check_set_sec_access_test),
+	KUNIT_CASE(ksmbd_smb_filter_set_sec_info_test),
 	{}
 };
 
