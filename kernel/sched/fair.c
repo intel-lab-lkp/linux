@@ -1929,7 +1929,7 @@ void account_mm_sched(struct rq *rq, struct task_struct *p, s64 delta_exec)
 
 	mm_sched_llc = get_pref_llc(p, grp);
 
-	/* task not on rq accounted later in account_entity_enqueue() */
+	/* task not on rq accounted later in account_task_enqueue() */
 	if (task_running_on_cpu(rq->cpu, p) &&
 	    READ_ONCE(p->preferred_llc) != mm_sched_llc) {
 		account_llc_dequeue(rq, p);
@@ -4702,35 +4702,23 @@ static inline void update_scan_period(struct task_struct *p, int new_cpu)
 #endif /* !CONFIG_NUMA_BALANCING */
 
 static void
-account_entity_enqueue(struct cfs_rq *cfs_rq, struct sched_entity *se)
+account_task_enqueue(struct rq *rq, struct task_struct *p)
 {
-	WARN_ON_ONCE(cfs_rq != cfs_rq_of(se));
-	update_load_add(&cfs_rq->load, se->load.weight);
-	if (entity_is_task(se)) {
-		struct task_struct *p = task_of(se);
-		struct rq *rq = rq_of(cfs_rq);
+	struct sched_entity *se = &p->se;
 
-		account_numa_enqueue(rq, p);
-		account_llc_enqueue(rq, p);
-		list_add(&se->group_node, &rq->cfs_tasks);
-	}
-	cfs_rq->nr_queued++;
+	account_numa_enqueue(rq, p);
+	account_llc_enqueue(rq, p);
+	list_add(&se->group_node, &rq->cfs_tasks);
 }
 
 static void
-account_entity_dequeue(struct cfs_rq *cfs_rq, struct sched_entity *se)
+account_task_dequeue(struct rq *rq, struct task_struct *p)
 {
-	WARN_ON_ONCE(cfs_rq != cfs_rq_of(se));
-	update_load_sub(&cfs_rq->load, se->load.weight);
-	if (entity_is_task(se)) {
-		struct task_struct *p = task_of(se);
-		struct rq *rq = rq_of(cfs_rq);
+	struct sched_entity *se = &p->se;
 
-		account_numa_dequeue(rq, p);
-		account_llc_dequeue(rq, p);
-		list_del_init(&se->group_node);
-	}
-	cfs_rq->nr_queued--;
+	account_numa_dequeue(rq, p);
+	account_llc_dequeue(rq, p);
+	list_del_init(&se->group_node);
 }
 
 /*
@@ -6587,7 +6575,8 @@ enqueue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
 	 */
 	update_cfs_group(se);
 
-	account_entity_enqueue(cfs_rq, se);
+	update_load_add(&cfs_rq->load, se->load.weight);
+	cfs_rq->nr_queued++;
 
 	check_schedstat_required();
 	update_stats_enqueue_fair(cfs_rq, se, flags);
@@ -6696,7 +6685,8 @@ dequeue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
 	update_stats_dequeue_fair(cfs_rq, se, flags);
 
 	se->on_rq = 0;
-	account_entity_dequeue(cfs_rq, se);
+	update_load_sub(&cfs_rq->load, se->load.weight);
+	cfs_rq->nr_queued--;
 
 	/* return excess runtime on last dequeue */
 	return_cfs_rq_runtime(cfs_rq);
@@ -8288,6 +8278,7 @@ enqueue_task_fair(struct rq *rq, struct task_struct *p, int flags)
 		place_entity(cfs_rq, se, flags);
 
 	weight = enqueue_hierarchy(p, flags);
+	account_task_enqueue(rq, p);
 
 	if (!curr) {
 		reweight_eevdf(cfs_rq, se, weight, false);
@@ -8410,6 +8401,7 @@ static bool __dequeue_task(struct rq *rq, struct task_struct *p, int flags)
 	}
 
 	dequeue_hierarchy(p, flags);
+	account_task_dequeue(rq, p);
 
 	if (sched_feat(PLACE_REL_DEADLINE) && !task_sleep) {
 		se->deadline -= se->vruntime;
