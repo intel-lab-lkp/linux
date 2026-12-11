@@ -149,7 +149,7 @@ static void __amd_mp2_process_event(struct amd_i2c_common *i2c_common)
 	case i2c_read:
 		if (sts == i2c_readcomplete_event) {
 			amd_mp2_pci_check_rw_event(i2c_common);
-			if (len <= 32)
+			if (len <= 32 && len <= i2c_common->msg->len)
 				memcpy_fromio(i2c_common->msg->buf,
 					      privdata->mmio + AMD_C2P_MSG2,
 					      len);
