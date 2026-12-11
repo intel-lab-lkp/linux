@@ -136,36 +136,32 @@ static const struct reset_control_ops r8a78000_mdlc_reset_ops = {
 };
 
 static int r8a78000_mdlc_attach_dev(struct generic_pm_domain *domain,
-				    struct device *dev)
+				    struct device *dev,
+				    const struct of_phandle_args *genpdspec)
 {
-	struct device_node *np = dev->of_node;
 	struct r8a78000_mdlc_priv *priv;
-	struct of_phandle_args pd_spec;
 	const struct mod_map *map;
 	unsigned int id;
-	int ret;
 
-	ret = of_parse_phandle_with_args(np, "power-domains",
-					 "#power-domain-cells", 0, &pd_spec);
-	if (ret < 0)
-		return ret;
+	if (!genpdspec) {
+		dev_err(dev, "No genpdspec for domain %s\n", domain->name);
+		return -ENODEV;
+	}
 
 	scoped_guard(mutex, &r8a78000_mdlc_lock) {
 		hlist_for_each_entry(priv, &r8a78000_mdlc_list, link) {
-			if (priv->np == pd_spec.np)
+			if (priv->np == genpdspec->np)
 				break;
 		}
 	}
 
 	if (!priv) {
-		dev_err(dev, "%s: MDLC %pOF not found\n", __func__, pd_spec.np);
-		of_node_put(pd_spec.np);
+		dev_err(dev, "%s: MDLC %pOF not found\n", __func__,
+			genpdspec->np);
 		return -ENODEV;
 	}
 
-	id = pd_spec.args[1];
-	of_node_put(pd_spec.np);
-
+	id = genpdspec->args[1];
 	map = mod_map_find(priv->mod_map, id);
 	if (!map) {
 		dev_err(dev, "Unknown module 0x%x\n", id);
