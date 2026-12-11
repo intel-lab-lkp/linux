@@ -420,6 +420,7 @@ struct ceph_mds_request {
 	struct ceph_mds_session *r_session;
 
 	int               r_attempts;   /* resend attempts */
+	u32               r_num_sent;   /* attempts sent, never reset */
 	int               r_num_fwd;    /* number of forward attempts */
 	int               r_resend_mds; /* mds to resend to next, if any*/
 	u32               r_sent_on_mseq; /* cap mseq request was sent at*/
