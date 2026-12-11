@@ -1141,7 +1141,7 @@ static void process_write(struct rtrs_srv_con *con,
 			     rtrs_srv_state_str(srv_path->state));
 		return;
 	}
-	usr_len = le16_to_cpu(req->usr_len);
+	usr_len = le16_to_cpu(READ_ONCE(req->usr_len));
 	if (usr_len > off) {
 		pr_debug("rtrs-srv: Invalid usr_len %zu > off %u\n", usr_len, off);
 		return;
@@ -1189,7 +1189,7 @@ static void process_io_req(struct rtrs_srv_con *con, void *msg,
 				   srv_path->dma_addr[id],
 				   max_chunk_size, DMA_BIDIRECTIONAL);
 	hdr = msg;
-	type = le16_to_cpu(hdr->type);
+	type = le16_to_cpu(READ_ONCE(hdr->type));
 
 	switch (type) {
 	case RTRS_MSG_WRITE:
