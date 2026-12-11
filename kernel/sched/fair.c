@@ -1453,11 +1453,40 @@ static bool exceed_llc_capacity(struct sched_cache_group *grp, int cpu)
 
 	if (static_branch_likely(&sched_numa_balancing)) {
 		/*
+		 * Where the footprint comes from, for one task p:
+		 *
+		 *         task_numa_fault(pages)
+		 *           |                  |
+		 *           v                  v
+		 *       p->batch          p->numa_faults[MEMBUF]
+		 *           | >= 512           | placement
+		 *           v                  v
+		 *      p->contrib         p->total_numa_faults
+		 *           |                  |
+		 *           v                  v
+		 *   grp->footprint_pending  grp->footprint
+		 *          (window W)        (history H)
+		 *
+		 * At placement p->contrib is taken out of
+		 * footprint_pending, its pages are already in MEMBUF and
+		 * so in the history.
+		 *
+		 * What is compared to the LLC size:
+		 *
+		 *   grp->footprint (H) ------------------>+
+		 *                                         |--> max() --> footprint
+		 *   H / 2 + grp->footprint_pending (W) -->+
+		 */
+		footprint = atomic_long_read(&grp->footprint);
+		footprint = max((footprint >> 1) +
+				atomic_long_read(&grp->footprint_pending),
+				footprint);
+
+		/*
 		 * TBD: RDT exclusive LLC ways reserved should be
 		 * excluded.
 		 */
 		llc = sd->llc_bytes;
-		footprint = atomic_long_read(&grp->footprint);
 
 		/*
 		 * Scale the LLC size by 256*llc_aggr_tolerance
@@ -1650,6 +1679,7 @@ int mm_init_sched(struct mm_struct *mm,
 	grp->next_scan = jiffies;
 	grp->nr_running_avg = 0;
 	atomic_long_set(&grp->footprint, 0);
+	atomic_long_set(&grp->footprint_pending, 0);
 	refcount_set(&grp->refcnt, 1);
 	/*
 	 * The update to grp->pcpu_sched should not be reordered
@@ -1712,6 +1742,10 @@ static void sched_cache_footprint_remove(struct sched_cache_group *grp,
 		return;
 
 	atomic_long_sub(p->total_numa_faults, &grp->footprint);
+	atomic_long_sub(p->footprint_window.contrib, &grp->footprint_pending);
+
+	p->footprint_window.contrib = 0;
+	p->footprint_window.batch = 0;
 }
 #else
 static void sched_cache_footprint_remove(struct sched_cache_group *grp,
@@ -1978,6 +2012,36 @@ static void task_tick_cache(struct rq *rq, struct task_struct *p)
 	}
 }
 
+#define SCHED_CACHE_FOOTPRINT_BATCH	MB_TO_PAGES(2)
+
+/*
+ * Accumulate the task's local footprint and submit it to the group
+ * once it reaches the batch threshold.
+ */
+static void __maybe_unused sched_cache_footprint_batch(struct task_struct *p,
+						       int pages)
+{
+	struct sched_cache_group *grp;
+
+	p->footprint_window.batch += pages;
+
+	if (p->footprint_window.batch < SCHED_CACHE_FOOTPRINT_BATCH)
+		return;
+
+	guard(rcu)();
+	grp = rcu_dereference(p->sched_cache_grp);
+
+	if (!grp) {
+		p->footprint_window.batch = 0;
+		p->footprint_window.contrib = 0;
+		return;
+	}
+
+	atomic_long_add(p->footprint_window.batch, &grp->footprint_pending);
+	p->footprint_window.contrib += p->footprint_window.batch;
+	p->footprint_window.batch = 0;
+}
+
 /*
  * Update the group's footprint according to the task's contribution.
  *
@@ -2002,6 +2066,9 @@ static void __maybe_unused sched_cache_footprint_add(struct task_struct *p,
 		return;
 
 	atomic_long_add(diff_pages, &grp->footprint);
+	atomic_long_sub(p->footprint_window.contrib, &grp->footprint_pending);
+	p->footprint_window.contrib = 0;
+	p->footprint_window.batch = 0;
 }
 
 static inline void update_avg_scale(u64 *avg, u64 sample)
@@ -2182,6 +2249,7 @@ void init_sched_mm(struct task_struct *p)
 	 */
 	p->preferred_llc = -1;
 	p->pref_llc_queued = 0;
+	memset(&p->footprint_window, 0, sizeof(p->footprint_window));
 }
 
 #else /* CONFIG_SCHED_CACHE */
@@ -2206,6 +2274,11 @@ static void account_llc_dequeue(struct rq *rq, struct task_struct *p) {}
 static void pref_llc_running_inc(struct rq *rq, struct task_struct *p) {}
 
 static void pref_llc_running_dec(struct rq *rq, struct task_struct *p) {}
+
+static void __maybe_unused sched_cache_footprint_batch(struct task_struct *p,
+						       int pages)
+{
+}
 
 static void __maybe_unused sched_cache_footprint_add(struct task_struct *p,
 						     long diff_pages)
@@ -4268,6 +4341,8 @@ void task_numa_fault(int last_cpupid, int mem_node, int pages, int flags)
 	p->numa_faults[task_faults_idx(NUMA_MEMBUF, mem_node, priv)] += pages;
 	p->numa_faults[task_faults_idx(NUMA_CPUBUF, cpu_node, priv)] += pages;
 	p->numa_faults_locality[local] += pages;
+
+	sched_cache_footprint_batch(p, pages);
 }
 
 static void reset_ptenuma_scan(struct task_struct *p)
