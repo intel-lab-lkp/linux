@@ -1455,15 +1455,6 @@ static int kxcjk1013_probe(struct i2c_client *client)
 	indio_dev->info = &kxcjk1013_iio_info;
 
 	if (client->irq > 0 && data->info->acpi_type != ACPI_SMO8500) {
-		ret = devm_request_threaded_irq(&client->dev, client->irq,
-						kxcjk1013_data_rdy_trig_poll,
-						kxcjk1013_event_handler,
-						IRQF_TRIGGER_RISING,
-						"kxcjk1013_event",
-						indio_dev);
-		if (ret)
-			goto err_poweroff;
-
 		data->dready_trig = devm_iio_trigger_alloc(&client->dev,
 							   "%s-dev%d",
 							   indio_dev->name,
@@ -1497,6 +1488,15 @@ static int kxcjk1013_probe(struct i2c_client *client)
 			data->motion_trig = NULL;
 			goto err_trigger_unregister;
 		}
+
+		ret = devm_request_threaded_irq(&client->dev, client->irq,
+						kxcjk1013_data_rdy_trig_poll,
+						kxcjk1013_event_handler,
+						IRQF_TRIGGER_RISING,
+						"kxcjk1013_event",
+						indio_dev);
+		if (ret)
+			goto err_trigger_unregister;
 	}
 
 	ret = iio_triggered_buffer_setup(indio_dev,
@@ -1505,7 +1505,7 @@ static int kxcjk1013_probe(struct i2c_client *client)
 					 &kxcjk1013_buffer_setup_ops);
 	if (ret < 0) {
 		dev_err(&client->dev, "iio triggered buffer setup failed\n");
-		goto err_trigger_unregister;
+		goto err_irq_free;
 	}
 
 	ret = pm_runtime_set_active(&client->dev);
@@ -1529,6 +1529,9 @@ err_pm_cleanup:
 	pm_runtime_disable(&client->dev);
 err_buffer_cleanup:
 	iio_triggered_buffer_cleanup(indio_dev);
+err_irq_free:
+	if (client->irq > 0 && data->info->acpi_type != ACPI_SMO8500)
+		devm_free_irq(&client->dev, client->irq, indio_dev);
 err_trigger_unregister:
 	if (data->dready_trig)
 		iio_trigger_unregister(data->dready_trig);
@@ -1549,6 +1552,9 @@ static void kxcjk1013_remove(struct i2c_client *client)
 
 	pm_runtime_disable(&client->dev);
 	pm_runtime_set_suspended(&client->dev);
+
+	if (client->irq > 0 && data->info->acpi_type != ACPI_SMO8500)
+		devm_free_irq(&client->dev, client->irq, indio_dev);
 
 	iio_triggered_buffer_cleanup(indio_dev);
 	if (data->dready_trig) {
