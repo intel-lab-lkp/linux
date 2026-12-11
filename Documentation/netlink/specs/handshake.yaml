@@ -85,6 +85,13 @@ attribute-sets:
       -
         name: keyring
         type: s32
+      -
+        name: max-session-tags
+        type: uint
+        doc: >-
+          The maximum number of distinct tags the kernel accepts in
+          the DONE request that completes this handshake. The kernel
+          drops tags past this cap.
   -
     name: done
     attributes:
@@ -136,6 +143,7 @@ operations:
             - certificate
             - peername
             - keyring
+            - max-session-tags
     -
       name: done
       doc: Handler reports handshake completion
