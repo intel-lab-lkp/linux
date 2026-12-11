@@ -452,28 +452,89 @@ static void kcpustat_idle_start(struct kernel_cpustat *kc, u64 now)
 	write_seqcount_end(&kc->idle_sleeptime_seq);
 }
 
+/*
+ * Start the overlap of the tick period that starts at @tick_start. It
+ * contains the part of the carry, if any, that falls into this period.
+ */
+static void kcpustat_start_tick_period(struct kernel_cpustat *kc, u64 tick_start)
+{
+	u64 from = max(kc->idle_tick_carry_start, tick_start);
+	u64 to = min(kc->idle_tick_carry_end, tick_start + TICK_NSEC);
+
+	kc->idle_tick_period = tick_start;
+	kc->idle_tick_overlap = to > from ? to - from : 0;
+	kc->idle_tick_carry_start = 0;
+	kc->idle_tick_carry_end = 0;
+}
+
+/*
+ * Add [@from, @now) to the overlap of the tick period that starts at
+ * @tick_start. If that tick is late, the part after the period end is
+ * kept as carry until the period of the next tick is known.
+ */
+static void kcpustat_add_tick_overlap(struct kernel_cpustat *kc, u64 tick_start,
+				      u64 from, u64 now)
+{
+	u64 end = tick_start + TICK_NSEC;
+
+	if (kc->idle_tick_period != tick_start)
+		kcpustat_start_tick_period(kc, tick_start);
+	if (now <= from)
+		return;
+	if (from < end)
+		kc->idle_tick_overlap += min(now, end) - from;
+	if (now > end) {
+		if (!kc->idle_tick_carry_end)
+			kc->idle_tick_carry_start = max(from, end);
+		kc->idle_tick_carry_end = now;
+	}
+}
+
+/*
+ * A late tick has forwarded the next tick past the skipped periods, which
+ * no tick accounts. Keep only the carry within the next tick's period,
+ * which starts at @tick_start.
+ */
+void __kcpustat_tick_forward(u64 tick_start)
+{
+	kcpustat_start_tick_period(kcpustat_this_cpu, tick_start);
+}
+
 void kcpustat_dyntick_stop(u64 now, u64 tick_start)
 {
 	struct kernel_cpustat *kc = kcpustat_this_cpu;
 
-	if (!vtime_generic_enabled_this_cpu()) {
-		WARN_ON_ONCE(!kc->idle_dyntick);
-		if (kc->idle_tick_period != tick_start) {
-			kc->idle_tick_period = tick_start;
-			kc->idle_tick_overlap = 0;
-		}
-		tick_start = max(tick_start, kc->idle_dyntick_entry);
+	/*
+	 * The tick may have switched from periodic mode while idle. Then
+	 * kcpustat_dyntick_start() was not called on idle entry, so there is
+	 * nothing to stop.
+	 */
+	if (!vtime_generic_enabled_this_cpu() && kc->idle_dyntick) {
 		/*
 		 * After a switch from the jiffies clocksource the tick can be
 		 * armed more than a tick ahead, so the period may not have
 		 * started yet.
 		 */
-		if (now > tick_start)
-			kc->idle_tick_overlap += now - tick_start;
+		kcpustat_add_tick_overlap(kc, tick_start,
+					  max(tick_start, kc->idle_dyntick_entry), now);
 		kcpustat_idle_stop(kc, now);
 		kc->idle_dyntick = false;
+		kc->idle_exit_time = now;
+		kc->idle_exit_switches = this_rq()->nr_switches;
 		vtime_dyntick_stop();
 	}
+}
+
+/*
+ * Record the cpustat index of this tick unless it hit the idle task.
+ * The busy time accounted at the next idle entry uses it.
+ */
+static inline void kcpustat_save_last_tick_index(struct task_struct *p, int user_tick)
+{
+	if (user_tick)
+		kcpustat_this_cpu->last_tick_index = task_nice(p) > 0 ? CPUTIME_NICE : CPUTIME_USER;
+	else if (p != this_rq()->idle || irq_count() != HARDIRQ_OFFSET)
+		kcpustat_this_cpu->last_tick_index = CPUTIME_SYSTEM;
 }
 
 /*
@@ -489,11 +550,59 @@ static inline u64 kcpustat_tick_overlap(void)
 	return overlap;
 }
 
-void kcpustat_dyntick_start(u64 now)
+/*
+ * On idle entry, account the busy time that no tick has accounted yet.
+ * The next tick skips this time as overlap.
+ *
+ * If a tick arrived since the last idle exit, account from the tick:
+ *
+ *      idle exit        tick                     idle entry
+ *   -------|==============|=========================|-------
+ *     idle       busy                busy              idle
+ *                         |<---- accounted here --->|
+ *
+ * Otherwise, account from idle exit:
+ *
+ *      idle exit                                 idle entry
+ *   -------|========================================|-------
+ *     idle                     busy                    idle
+ *          |<------------- accounted here --------->|
+ */
+static void kcpustat_account_remaining_busy(struct kernel_cpustat *kc, u64 now, u64 tick_start)
+{
+	u64 from = max(kc->idle_exit_time, tick_start);
+	u64 delta;
+
+	if (kc->idle_exit_time && now > from) {
+		delta = now - from;
+		kcpustat_add_tick_overlap(kc, tick_start, from, now);
+		/*
+		 * Steal and IRQ time in this period are already accounted
+		 * separately. Subtract them here, as the next tick does for
+		 * its own period. Otherwise they would be counted twice, or
+		 * subtracted from the next tick's period instead.
+		 */
+		delta -= account_other_time(delta);
+		/*
+		 * Only the idle task ran since idle exit. Like the tick
+		 * accounting, account its work, such as SMP function calls, as
+		 * idle time.
+		 */
+		if (this_rq()->nr_switches == kc->idle_exit_switches)
+			account_idle_time(delta);
+		else
+			kc->cpustat[kc->last_tick_index] += delta;
+	}
+	kc->idle_exit_time = 0;
+}
+
+void kcpustat_dyntick_start(u64 now, u64 tick_start)
 {
 	struct kernel_cpustat *kc = kcpustat_this_cpu;
 
 	if (!vtime_generic_enabled_this_cpu()) {
+		if (!vtime_accounting_enabled_this_cpu())
+			kcpustat_account_remaining_busy(kc, now, tick_start);
 		vtime_dyntick_start();
 		kc->idle_dyntick = true;
 		kc->idle_dyntick_entry = now;
@@ -505,7 +614,7 @@ void kcpustat_irq_enter(u64 now)
 {
 	struct kernel_cpustat *kc = kcpustat_this_cpu;
 
-	if (!vtime_generic_enabled_this_cpu() &&
+	if (!vtime_generic_enabled_this_cpu() && kc->idle_dyntick &&
 	    (irqtime_enabled() || vtime_accounting_enabled_this_cpu()))
 		kcpustat_idle_stop(kc, now);
 }
@@ -521,7 +630,7 @@ void kcpustat_irq_exit(u64 now)
 	 * as the irqtime config is enabled to handle case where irqtime
 	 * accounting got runtime disabled in the middle of an IRQ.
 	 */
-	if (!vtime_generic_enabled_this_cpu() &&
+	if (!vtime_generic_enabled_this_cpu() && kc->idle_dyntick &&
 	    (IS_ENABLED(CONFIG_IRQ_TIME_ACCOUNTING) || vtime_accounting_enabled_this_cpu()))
 		kcpustat_idle_start(kc, now);
 }
@@ -565,6 +674,8 @@ u64 kcpustat_field_iowait(int cpu)
 }
 EXPORT_SYMBOL_GPL(kcpustat_field_iowait);
 #else
+static inline void kcpustat_save_last_tick_index(struct task_struct *p, int user_tick) { }
+
 static inline u64 kcpustat_tick_overlap(void)
 {
 	return 0;
@@ -737,6 +848,7 @@ void account_process_tick(struct task_struct *p, int user_tick)
 		return;
 
 	overlap = kcpustat_tick_overlap();
+	kcpustat_save_last_tick_index(p, user_tick);
 
 	/*
 	 * When returning from idle, many ticks can get accounted at

@@ -328,6 +328,7 @@ static enum hrtimer_restart tick_nohz_handler(struct hrtimer *timer)
 		return HRTIMER_NORESTART;
 
 	hrtimer_forward(timer, now, TICK_NSEC);
+	kcpustat_tick_forward(hrtimer_get_expires(timer) - TICK_NSEC);
 
 	return HRTIMER_RESTART;
 }
@@ -1200,10 +1201,8 @@ void tick_nohz_idle_stop_tick(void)
 		ts->idle_sleeps++;
 		ts->idle_expires = expires;
 
-		if (!was_stopped && tick_sched_flag_test(ts, TS_FLAG_STOPPED)) {
-			kcpustat_dyntick_start(ts->idle_entrytime);
+		if (!was_stopped && tick_sched_flag_test(ts, TS_FLAG_STOPPED))
 			nohz_balance_enter_idle(cpu);
-		}
 	} else {
 		tick_nohz_retain_tick(ts);
 	}
@@ -1228,6 +1227,8 @@ static void tick_nohz_clock_wakeup(struct tick_sched *ts)
 	}
 }
 
+static ktime_t tick_nohz_period_start(struct tick_sched *ts, ktime_t now);
+
 /**
  * tick_nohz_idle_enter - prepare for entering idle on the current CPU
  *
@@ -1248,6 +1249,10 @@ void tick_nohz_idle_enter(void)
 	WARN_ON_ONCE(ts->timer_expires_base);
 	tick_sched_flag_set(ts, TS_FLAG_INIDLE);
 	ts->idle_entrytime = ktime_get();
+	/* In periodic mode, the tick period boundaries are unknown */
+	if (tick_sched_flag_test(ts, TS_FLAG_NOHZ | TS_FLAG_HIGHRES))
+		kcpustat_dyntick_start(ts->idle_entrytime,
+				       tick_nohz_period_start(ts, ts->idle_entrytime));
 	tick_nohz_clock_sleep(ts);
 }
 
@@ -1277,8 +1282,7 @@ void tick_nohz_irq_exit(void)
 	if (tick_sched_flag_test(ts, TS_FLAG_INIDLE)) {
 		tick_nohz_clock_sleep(ts);
 		ts->idle_entrytime = ktime_get();
-		if (tick_sched_flag_test(ts, TS_FLAG_STOPPED))
-			kcpustat_irq_exit(ts->idle_entrytime);
+		kcpustat_irq_exit(ts->idle_entrytime);
 	} else {
 		tick_nohz_full_update_tick(ts);
 	}
@@ -1374,10 +1378,27 @@ unsigned long tick_nohz_get_idle_calls_cpu(int cpu)
 	return ts->idle_calls;
 }
 
+/*
+ * Return the start of the period that the next tick accounts. The period
+ * ends at last_tick if the tick is stopped, otherwise at the sched_timer
+ * expiry, which may already have passed.
+ */
+static ktime_t tick_nohz_period_start(struct tick_sched *ts, ktime_t now)
+{
+	ktime_t next;
+
+	if (tick_sched_flag_test(ts, TS_FLAG_STOPPED)) {
+		tick_nohz_forward_last_tick(ts, now);
+		next = ts->last_tick;
+	} else {
+		next = hrtimer_get_expires(&ts->sched_timer);
+	}
+	return next - TICK_NSEC;
+}
+
 static void tick_nohz_dyntick_stop(struct tick_sched *ts, ktime_t now)
 {
-	tick_nohz_forward_last_tick(ts, now);
-	kcpustat_dyntick_stop(now, ts->last_tick - TICK_NSEC);
+	kcpustat_dyntick_stop(now, tick_nohz_period_start(ts, now));
 }
 
 static void tick_nohz_idle_update_tick(struct tick_sched *ts, ktime_t now)
@@ -1422,11 +1443,11 @@ void tick_nohz_idle_exit(void)
 	tick_sched_flag_clear(ts, TS_FLAG_INIDLE);
 	tick_nohz_clock_wakeup(ts);
 
-	if (tick_sched_flag_test(ts, TS_FLAG_STOPPED)) {
-		now = ktime_get();
+	now = ktime_get();
+	if (tick_sched_flag_test(ts, TS_FLAG_NOHZ | TS_FLAG_HIGHRES))
 		tick_nohz_dyntick_stop(ts, now);
+	if (tick_sched_flag_test(ts, TS_FLAG_STOPPED))
 		tick_nohz_idle_update_tick(ts, now);
-	}
 }
 
 /*
@@ -1481,8 +1502,11 @@ static inline void tick_nohz_irq_enter(void)
 
 	tick_nohz_clock_wakeup(ts);
 
-	if (!tick_sched_flag_test(ts, TS_FLAG_STOPPED))
+	if (!tick_sched_flag_test(ts, TS_FLAG_STOPPED)) {
+		if (tick_sched_flag_test(ts, TS_FLAG_INIDLE))
+			kcpustat_irq_enter(ktime_get());
 		return;
+	}
 
 	now = ktime_get();
 	kcpustat_irq_enter(now);

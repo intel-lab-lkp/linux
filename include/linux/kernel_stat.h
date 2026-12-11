@@ -43,6 +43,11 @@ struct kernel_cpustat {
 	u64		idle_dyntick_entry;
 	u64		idle_tick_period;
 	u64		idle_tick_overlap;
+	u64		idle_tick_carry_start;
+	u64		idle_tick_carry_end;
+	u64		idle_exit_time;
+	u64		idle_exit_switches;
+	u8		last_tick_index;
 #endif
 	u64		cpustat[NR_STATS];
 };
@@ -113,10 +118,11 @@ static inline unsigned long kstat_cpu_irqs_sum(unsigned int cpu)
 
 #ifdef CONFIG_HAVE_VIRT_CPU_ACCOUNTING_IDLE
 
-static inline void kcpustat_dyntick_start(u64 now) { }
+static inline void kcpustat_dyntick_start(u64 now, u64 tick_start) { }
 static inline void kcpustat_dyntick_stop(u64 now, u64 tick_start) { }
 static inline void kcpustat_irq_enter(u64 now) { }
 static inline void kcpustat_irq_exit(u64 now) { }
+static inline void kcpustat_tick_forward(u64 tick_start) { }
 static inline bool kcpustat_idle_dyntick(void) { return false; }
 
 extern u64 arch_kcpustat_field_idle(int cpu);
@@ -134,7 +140,7 @@ static inline u64 kcpustat_field_iowait(int cpu)
 
 #else /* !CONFIG_HAVE_VIRT_CPU_ACCOUNTING_IDLE */
 
-extern void kcpustat_dyntick_start(u64 now);
+extern void kcpustat_dyntick_start(u64 now, u64 tick_start);
 extern void kcpustat_dyntick_stop(u64 now, u64 tick_start);
 extern void kcpustat_irq_enter(u64 now);
 extern void kcpustat_irq_exit(u64 now);
@@ -144,6 +150,14 @@ extern u64 kcpustat_field_iowait(int cpu);
 static inline bool kcpustat_idle_dyntick(void)
 {
 	return __this_cpu_read(kernel_cpustat.idle_dyntick);
+}
+
+extern void __kcpustat_tick_forward(u64 tick_start);
+
+static inline void kcpustat_tick_forward(u64 tick_start)
+{
+	if (unlikely(__this_cpu_read(kernel_cpustat.idle_tick_carry_end)))
+		__kcpustat_tick_forward(tick_start);
 }
 
 #endif /* !CONFIG_HAVE_VIRT_CPU_ACCOUNTING_IDLE */
@@ -162,6 +176,8 @@ static inline bool kcpustat_idle_dyntick(void)
 {
 	return false;
 }
+
+static inline void kcpustat_tick_forward(u64 tick_start) { }
 #endif /* CONFIG_NO_HZ_COMMON */
 
 extern u64 get_cpu_idle_time_us(int cpu, u64 *last_update_time);
