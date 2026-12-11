@@ -1300,6 +1300,68 @@ DECLARE_EVENT_CLASS(nfs4_inode_stateid_event,
 
 DEFINE_NFS4_INODE_STATEID_EVENT(nfs4_setattr);
 DEFINE_NFS4_INODE_STATEID_EVENT(nfs4_delegreturn);
+
+DECLARE_EVENT_CLASS(nfs4_delegreturn_writeback_event,
+		TP_PROTO(
+			const struct inode *inode,
+			const struct nfs_delegation *delegation
+		),
+
+		TP_ARGS(inode, delegation),
+
+		TP_STRUCT__entry(
+			__field(dev_t, dev)
+			__field(u32, fhandle)
+			__field(u64, fileid)
+			__field(int, stateid_seq)
+			__field(u32, stateid_hash)
+			__field(unsigned int, elapsed_ms)
+			__field(unsigned int, lease_ms)
+			__field(unsigned long, nrequests)
+			__field(unsigned long, owed)
+		),
+
+		TP_fast_assign(
+			__entry->dev = inode->i_sb->s_dev;
+			__entry->fileid = inode->i_ino;
+			__entry->fhandle = nfs_fhandle_hash(NFS_FH(inode));
+			__entry->stateid_seq =
+				be32_to_cpu(delegation->stateid.seqid);
+			__entry->stateid_hash =
+				nfs_stateid_hash(&delegation->stateid);
+			__entry->elapsed_ms = jiffies_to_msecs(jiffies -
+					READ_ONCE(delegation->return_start));
+			__entry->lease_ms = jiffies_to_msecs(NFS_SERVER(inode)->
+					nfs_client->cl_lease_time);
+			__entry->nrequests =
+				atomic_long_read(&NFS_I(inode)->nrequests);
+			__entry->owed =
+				READ_ONCE(NFS_I(inode)->nreq_before_close);
+		),
+
+		TP_printk(
+			"fileid=%02x:%02x:%llu fhandle=0x%08x stateid=%d:0x%08x "
+			"elapsed_ms=%u lease_ms=%u nrequests=%lu owed=%lu",
+			MAJOR(__entry->dev), MINOR(__entry->dev),
+			(unsigned long long)__entry->fileid,
+			__entry->fhandle,
+			__entry->stateid_seq, __entry->stateid_hash,
+			__entry->elapsed_ms, __entry->lease_ms,
+			__entry->nrequests, __entry->owed
+		)
+);
+
+#define DEFINE_NFS4_DELEGRETURN_WRITEBACK_EVENT(name) \
+	DEFINE_EVENT(nfs4_delegreturn_writeback_event, name, \
+			TP_PROTO( \
+				const struct inode *inode, \
+				const struct nfs_delegation *delegation \
+			), \
+			TP_ARGS(inode, delegation))
+
+DEFINE_NFS4_DELEGRETURN_WRITEBACK_EVENT(nfs4_delegreturn_writeback_defer);
+DEFINE_NFS4_DELEGRETURN_WRITEBACK_EVENT(nfs4_delegreturn_writeback_done);
+DEFINE_NFS4_DELEGRETURN_WRITEBACK_EVENT(nfs4_delegreturn_writeback_timeout);
 DEFINE_NFS4_INODE_STATEID_EVENT(nfs4_open_stateid_update);
 DEFINE_NFS4_INODE_STATEID_EVENT(nfs4_open_stateid_update_wait);
 DEFINE_NFS4_INODE_STATEID_EVENT(nfs4_open_stateid_update_skip);

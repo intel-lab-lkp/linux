@@ -659,6 +659,15 @@ abort:
 	return err;
 }
 
+/* The return stopped waiting for writeback: close-to-open may be broken */
+static void nfs_delegation_return_timed_out(struct inode *inode,
+					    struct nfs_delegation *delegation)
+{
+	if (!test_and_set_bit(NFS_DELEGATION_RETURN_TIMED_OUT,
+			      &delegation->flags))
+		trace_nfs4_delegreturn_writeback_timeout(inode, delegation);
+}
+
 static void nfs_delegation_wb_work(struct work_struct *work)
 {
 	struct nfs_delegation_wb *wb = container_of(to_delayed_work(work),
@@ -681,8 +690,14 @@ static void nfs_delegation_wb_work(struct work_struct *work)
 	 * in now that return_wb is clear, so cancel that one.
 	 */
 	cancel_delayed_work(&wb->work);
-	if (!done)
+	if (done) {
+		if (!detached)
+			trace_nfs4_delegreturn_writeback_done(inode, delegation);
+	} else {
 		clear_bit(NFS_INO_WB_NOTIFY, &NFS_I(inode)->flags);
+		if (!detached)
+			nfs_delegation_return_timed_out(inode, delegation);
+	}
 
 	if (!detached && !test_bit(NFS_DELEGATION_REVOKED, &delegation->flags)) {
 		nfs_mark_return_delegation(server, delegation);
@@ -795,8 +810,10 @@ static bool nfs_delegation_defer_return(struct nfs_server *server,
 	}
 	deadline = nfs_delegation_start_return_clock(server, delegation);
 	now = jiffies;
-	if (time_after_eq(now, deadline))
+	if (time_after_eq(now, deadline)) {
+		nfs_delegation_return_timed_out(inode, delegation);
 		return false;
+	}
 
 	wb = kmalloc_obj(*wb, GFP_NOFS);
 	if (!wb)
@@ -834,6 +851,7 @@ static bool nfs_delegation_defer_return(struct nfs_server *server,
 			   time_before(now, deadline) ? deadline - now : 0);
 	spin_unlock(&delegation->lock);
 
+	trace_nfs4_delegreturn_writeback_defer(inode, delegation);
 	nfs_flush_notify(inode);
 	return true;
 }
