@@ -1213,6 +1213,14 @@ static void kvaser_usb_hydra_tx_acknowledge(const struct kvaser_usb *dev,
 
 	spin_lock_irqsave(&priv->tx_contexts_lock, irq_flags);
 
+	if (context->echo_index == dev->max_tx_urbs) {
+		spin_unlock_irqrestore(&priv->tx_contexts_lock, irq_flags);
+		dev_err_ratelimited(&dev->intf->dev,
+				    "Spurious TX acknowledge (transid %u)\n",
+				    transid);
+		return;
+	}
+
 	skb = priv->can.echo_skb[context->echo_index];
 	if (skb)
 		skb_hwtstamps(skb)->hwtstamp = kvaser_usb_hydra_ktime_from_cmd(dev->cfg, cmd);

@@ -1069,6 +1069,13 @@ static void kvaser_usb_leaf_tx_acknowledge(const struct kvaser_usb *dev,
 
 	spin_lock_irqsave(&priv->tx_contexts_lock, flags);
 
+	if (context->echo_index == dev->max_tx_urbs) {
+		spin_unlock_irqrestore(&priv->tx_contexts_lock, flags);
+		dev_err_ratelimited(&dev->intf->dev,
+				    "Spurious TX acknowledge (tid %u)\n", tid);
+		return;
+	}
+
 	skb = priv->can.echo_skb[context->echo_index];
 	if (skb)
 		skb_hwtstamps(skb)->hwtstamp = hwtstamp;
