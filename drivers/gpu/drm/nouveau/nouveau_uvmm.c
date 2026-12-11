@@ -480,7 +480,6 @@ select_page_shift(struct nouveau_uvmm *uvmm, struct drm_gpuva_op_map *op)
 	if (op_map_aligned_to_page_shift(op, nvbo->page))
 		return nvbo->page;
 
-	struct nouveau_mem *mem = nouveau_mem(nvbo->bo.resource);
 	struct nvif_vmm *vmm = &uvmm->vmm.vmm;
 	int i;
 
@@ -491,9 +490,10 @@ select_page_shift(struct nouveau_uvmm *uvmm, struct drm_gpuva_op_map *op)
 			continue;
 
 		/* Skip incompatible domains. */
-		if ((mem->mem.type & NVIF_MEM_VRAM) && !vmm->page[i].vram)
+		if ((nvbo->valid_domains & NOUVEAU_GEM_DOMAIN_VRAM) &&
+		    !vmm->page[i].vram)
 			continue;
-		if ((mem->mem.type & NVIF_MEM_HOST) &&
+		if ((nvbo->valid_domains & NOUVEAU_GEM_DOMAIN_GART) &&
 		    (!vmm->page[i].host || vmm->page[i].shift > PAGE_SHIFT))
 			continue;
 
