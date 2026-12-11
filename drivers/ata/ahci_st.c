@@ -198,8 +198,10 @@ static int st_ahci_suspend(struct device *dev)
 		return err;
 
 	err = st_ahci_assert_pwrdwn(hpriv, dev);
-	if (err)
+	if (err) {
+		ahci_platform_resume_host(dev);
 		return err;
+	}
 
 	ahci_platform_disable_resources(hpriv);
 
