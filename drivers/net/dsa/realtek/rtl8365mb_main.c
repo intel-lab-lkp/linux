@@ -440,6 +440,33 @@
 #define RTL8365MB_LUT_PORT_LEARN_LIMIT_REG(_physport) \
 		(RTL8365MB_LUT_PORT_LEARN_LIMIT_BASE + (_physport))
 
+/* Family D port-based FID registers (used to isolate an offloaded
+ * VLAN-unaware bridge in FID 1 from standalone ports in FID 0)
+ */
+#define RTL8365MB_D_PORT_PBFIDEN_REG		0x07AC
+#define RTL8365MB_D_PORT_PBFID_BASE		0x07AD
+#define RTL8365MB_D_PORT_PBFID_REG(_physport) \
+		(RTL8365MB_D_PORT_PBFID_BASE + (_physport))
+#define   RTL8365MB_D_PORT_PBFID_MASK		GENMASK(1, 0)
+
+/* Family D LUT lookup-hit isolation action: when set, a hit on a port
+ * outside the ingress port's isolation mask floods according to the
+ * ingress isolation mask instead of dropping the frame.
+ */
+#define RTL8365MB_D_LUT_LOOKUP_HIT_ISO_ACT_REG	0x0A10
+#define   RTL8365MB_D_LUT_LOOKUP_HIT_ISO_ACT	BIT(0)
+
+/* Family D LUT configuration */
+#define RTL8365MB_D_LUT_CFG_REG			0x0A30
+#define   RTL8365MB_D_LUT_CFG_BCAM_DISABLE_MASK	BIT(6)
+#define   RTL8365MB_D_LUT_CFG_IPMC_HASH_MASK	BIT(4)
+/* RTL8367D_REG_LUT_CFG2 in the vendor API: the LUT aging timer, in units
+ * of 0.1 s (dal_rtl8367d_l2_aging_set() writes seconds * 10). On family C
+ * this address is the per-port EFID register!
+ */
+#define RTL8365MB_D_LUT_CFG2_REG		0x0A32
+#define   RTL8365MB_D_LUT_AGING_DEFAULT		3000
+
 /* Port isolation (forwarding mask) registers */
 #define RTL8365MB_PORT_ISOLATION_REG_BASE		0x08A2
 #define RTL8365MB_PORT_ISOLATION_REG(_physport) \
@@ -2446,6 +2473,39 @@ rtl8365mb_port_set_vlan_egress_mode(struct realtek_priv *priv, int port,
 			RTL8365MB_PORT_MISC_CFG_VLAN_EGRESS_MODE_MASK, val);
 }
 
+static int rtl8365mb_d_pbfid_set(struct realtek_priv *priv, int port,
+				 bool enable, u8 fid)
+{
+	int ret;
+
+	/* PBFID is ignored while PBFIDEN is clear. Program PBFID first when
+	 * enabling and clear PBFIDEN first when disabling.
+	 */
+	if (enable) {
+		ret = regmap_update_bits(priv->map,
+					 RTL8365MB_D_PORT_PBFID_REG(port),
+					 RTL8365MB_D_PORT_PBFID_MASK, fid);
+		if (ret)
+			return ret;
+
+		return regmap_update_bits(priv->map,
+					  RTL8365MB_D_PORT_PBFIDEN_REG,
+					  BIT(port), BIT(port));
+	}
+
+	ret = regmap_update_bits(priv->map, RTL8365MB_D_PORT_PBFIDEN_REG,
+				 BIT(port), 0);
+	if (ret)
+		return ret;
+
+	/* Best effort: PBFID is ignored while PBFIDEN is clear. */
+	(void)regmap_update_bits(priv->map,
+				 RTL8365MB_D_PORT_PBFID_REG(port),
+				 RTL8365MB_D_PORT_PBFID_MASK, fid);
+
+	return 0;
+}
+
 static int rtl8365mb_port_vlan_filtering(struct dsa_switch *ds, int port,
 					 bool vlan_filtering,
 					 struct netlink_ext_ack *extack)
@@ -2454,8 +2514,13 @@ static int rtl8365mb_port_vlan_filtering(struct dsa_switch *ds, int port,
 	enum rtl8365mb_vlan_egress_mode mode;
 	struct realtek_priv *priv = ds->priv;
 	u32 configured_ports = 0;
+	bool pbfid_saved = false;
+	u32 prev_pbfiden = 0;
 	struct dsa_port *dp;
+	u32 prev_pbfid = 0;
+	int rollback_ret;
 	u16 pvid_vid;
+	u8 pbfid;
 	int ret;
 
 	dev_dbg(priv->dev, "port %d: %s VLAN filtering\n", port,
@@ -2488,8 +2553,17 @@ static int rtl8365mb_port_vlan_filtering(struct dsa_switch *ds, int port,
 	 * VLAN membership check.
 	 */
 	ret = rtl8365mb_port_set_ingress_filtering(priv, port, vlan_filtering);
-	if (ret)
+	if (ret) {
+		/* The write may have reached the chip before the transport
+		 * reported the error.
+		 */
+		rollback_ret = rtl8365mb_port_set_ingress_filtering(priv, port, !vlan_filtering);
+		if (rollback_ret)
+			dev_err(priv->dev,
+				"Failed to restore ingress filtering on port %d: %pe\n",
+				port, ERR_PTR(rollback_ret));
 		return ret;
+	}
 
 	/* However, we also enable/disable egress filtering because the switch
 	 * still consider the egress interface VLAN membership to forward the
@@ -2498,12 +2572,14 @@ static int rtl8365mb_port_vlan_filtering(struct dsa_switch *ds, int port,
 	 */
 	dsa_switch_for_each_available_port(dp, ds) {
 		/* port isolation will still keep traffic inside the bridge */
+		/* Include the current write in rollback: an error does not prove
+		 * that the new value did not reach the chip.
+		 */
+		configured_ports |= BIT(dp->index);
 		ret = rtl8365mb_port_set_transparent(priv, port, dp->index,
 						     !vlan_filtering);
 		if (ret)
 			goto undo_transparent;
-
-		configured_ports |= BIT(dp->index);
 	}
 
 	if (accepted_frame != prev_accepted_frame) {
@@ -2512,7 +2588,7 @@ static int rtl8365mb_port_vlan_filtering(struct dsa_switch *ds, int port,
 		if (ret) {
 			NL_SET_ERR_MSG_MOD(extack,
 					   "Failed to set port framefilter");
-			goto undo_transparent;
+			goto undo_set_framefilter;
 		}
 	}
 
@@ -2527,29 +2603,97 @@ static int rtl8365mb_port_vlan_filtering(struct dsa_switch *ds, int port,
 
 	ret = rtl8365mb_port_set_vlan_egress_mode(priv, port, mode);
 	if (ret)
-		goto undo_set_framefilter;
+		goto undo_egress_mode;
 
 	if (rtl8365mb_is_d(priv)) {
+		bool bridged = !!dsa_port_bridge_dev_get(dsa_to_port(ds, port));
+
+		/* Update port-based FID before refreshing IVL_EN so that
+		 * frames arriving during the 4K table scan on the last port
+		 * disabling VLAN filtering are never learned in SVL FID 0.
+		 * PBFID is ignored while PBFIDEN is clear; write them in the
+		 * safe order: clear PBFIDEN first when enabling VLAN filtering
+		 * and program PBFID first otherwise. The saved state is restored
+		 * below if either active-state update fails.
+		 */
+		if (bridged) {
+			ret = regmap_read(priv->map,
+					  RTL8365MB_D_PORT_PBFIDEN_REG,
+					  &prev_pbfiden);
+			if (ret)
+				goto undo_egress_mode;
+
+			ret = regmap_read(priv->map,
+					  RTL8365MB_D_PORT_PBFID_REG(port),
+					  &prev_pbfid);
+			if (ret)
+				goto undo_egress_mode;
+
+			prev_pbfiden &= BIT(port);
+			prev_pbfid &= RTL8365MB_D_PORT_PBFID_MASK;
+			pbfid_saved = true;
+			pbfid = vlan_filtering ? 0 :
+				RTL8365MB_D_UNAWARE_BRIDGE_FID;
+
+			ret = rtl8365mb_d_pbfid_set(priv, port,
+						    !vlan_filtering, pbfid);
+			if (ret)
+				goto undo_pbfid;
+
+			/* Flush entries learned with the previous port-based FID
+			 * before changing IVL_EN. If IVL_EN also changes, the
+			 * switch-wide refresh below flushes all user ports again
+			 * after rewriting the VLAN table.
+			 */
+			ret = rtl83xx_port_fast_age_checked(ds, port);
+			if (ret) {
+				dev_err(priv->dev,
+					"failed to fast age port %d after PBFID update: %pe\n",
+					port, ERR_PTR(ret));
+				goto undo_pbfid;
+			}
+		}
+
 		mutex_lock(&priv->vlan_lock);
 		ret = rtl8365mb_d_vlan_4k_refresh_ivl(ds, port, vlan_filtering);
 		mutex_unlock(&priv->vlan_lock);
 		if (ret)
-			goto undo_egress_mode;
+			goto undo_pbfid;
 	}
 
-	return ret;
+	return 0;
 
+undo_pbfid:
+	if (pbfid_saved) {
+		/* Restore the state the port had before this call. On a join
+		 * into a VLAN-aware bridge PBFIDEN was already clear, so it
+		 * is not always the opposite of the new state.
+		 */
+		rollback_ret = rtl8365mb_d_pbfid_set(priv, port, !!prev_pbfiden, prev_pbfid);
+		if (rollback_ret)
+			dev_err(priv->dev,
+				"Failed to restore PBFID on port %d: %pe\n",
+				port, ERR_PTR(rollback_ret));
+	}
 undo_egress_mode:
 	/* DSA calls this operation for an actual state transition, so the
 	 * previous mode corresponds to the opposite filtering state.
 	 */
-	(void)rtl8365mb_port_set_vlan_egress_mode(priv, port,
-		vlan_filtering ? RTL8365MB_VLAN_EGRESS_MODE_REAL_KEEP :
-				 RTL8365MB_VLAN_EGRESS_MODE_ORIGINAL);
+	mode = vlan_filtering ? RTL8365MB_VLAN_EGRESS_MODE_REAL_KEEP :
+				RTL8365MB_VLAN_EGRESS_MODE_ORIGINAL;
+	rollback_ret = rtl8365mb_port_set_vlan_egress_mode(priv, port, mode);
+	if (rollback_ret)
+		dev_err(priv->dev,
+			"Failed to restore VLAN egress mode on port %d: %pe\n",
+			port, ERR_PTR(rollback_ret));
 undo_set_framefilter:
-	if (prev_accepted_frame != accepted_frame)
-		rtl8365mb_vlan_port_set_framefilter(priv, port,
-						    prev_accepted_frame);
+	if (prev_accepted_frame != accepted_frame) {
+		rollback_ret = rtl8365mb_vlan_port_set_framefilter(priv, port, prev_accepted_frame);
+		if (rollback_ret)
+			dev_err(priv->dev,
+				"Failed to restore frame filter on port %d: %pe\n",
+				port, ERR_PTR(rollback_ret));
+	}
 undo_transparent:
 	/* The DSA core guarantees this callback is only invoked on an actual
 	 * state transition, ensuring the previous hardware state was the
@@ -2560,12 +2704,23 @@ undo_transparent:
 	 * from vlan_filtering, so they can be restored to the opposite state.
 	 */
 	dsa_switch_for_each_port(dp, ds) {
-		if (configured_ports & BIT(dp->index))
-			rtl8365mb_port_set_transparent(priv, port, dp->index,
-						       vlan_filtering);
+		if (!(configured_ports & BIT(dp->index)))
+			continue;
+
+		rollback_ret = rtl8365mb_port_set_transparent(priv, port,
+							      dp->index,
+							      vlan_filtering);
+		if (rollback_ret)
+			dev_err(priv->dev,
+				"Failed to restore transparent VLAN from port %d to port %d: %pe\n",
+				port, dp->index, ERR_PTR(rollback_ret));
 	}
 
-	rtl8365mb_port_set_ingress_filtering(priv, port, !vlan_filtering);
+	rollback_ret = rtl8365mb_port_set_ingress_filtering(priv, port, !vlan_filtering);
+	if (rollback_ret)
+		dev_err(priv->dev,
+			"Failed to restore ingress filtering on port %d: %pe\n",
+			port, ERR_PTR(rollback_ret));
 
 	return ret;
 }
@@ -2800,6 +2955,49 @@ static int rtl8365mb_port_pre_bridge_flags(struct dsa_switch *ds, int port,
 static int rtl8365mb_port_set_efid(struct realtek_priv *priv, int port,
 				   u32 efid)
 {
+	/* Family D has no EFID (0x0A32 is RTL8365MB_D_LUT_CFG2_REG). Instead,
+	 * assign port-based FID 1 to offloaded VLAN-unaware bridge ports
+	 * (efid != 0 and !vlan_filtering) so their SVL entries do not collide
+	 * with standalone ports in FID 0.
+	 */
+	if (rtl8365mb_is_d(priv)) {
+		struct dsa_port *dp = dsa_to_port(&priv->ds, port);
+		struct net_device *br = dsa_port_bridge_dev_get(dp);
+		/* On bridge join DSA has not yet synced the bridge's VLAN
+		 * filtering state to dp->vlan_filtering (a standalone port
+		 * has it false), so ask the bridge itself. Otherwise a
+		 * VLAN-aware bridge would briefly get PBFID 1 and learn in
+		 * SVL FID 1 until port_vlan_filtering() runs.
+		 */
+		bool br_filtering = br ? br_vlan_enabled(br) :
+					 dsa_port_is_vlan_filtering(dp);
+		bool enable;
+		int rollback_ret;
+		int ret;
+		u8 fid;
+
+		/* Only bridge number 1 (the only number max_num_bridges
+		 * lets this switch allocate) can use FID 1. Bridge numbers
+		 * are unique system-wide, so at most one bridge is offloaded.
+		 */
+		if (efid > 1)
+			return -EOPNOTSUPP;
+
+		enable = efid && !br_filtering;
+		fid = enable ? RTL8365MB_D_UNAWARE_BRIDGE_FID : 0;
+
+		ret = rtl8365mb_d_pbfid_set(priv, port, enable, fid);
+		if (ret) {
+			rollback_ret = rtl8365mb_d_pbfid_set(priv, port, false, 0);
+			if (rollback_ret)
+				dev_err(priv->dev,
+					"Failed to restore standalone PBFID on port %d: %pe\n",
+					port, ERR_PTR(rollback_ret));
+		}
+
+		return ret;
+	}
+
 	return regmap_update_bits(priv->map, RTL8365MB_PORT_EFID_REG(port),
 				  RTL8365MB_PORT_EFID_MASK(port),
 				  efid << RTL8365MB_PORT_EFID_OFFSET(port));
@@ -2823,18 +3021,39 @@ static int rtl8365mb_port_set_isolation(struct realtek_priv *priv, int port,
 			    mask);
 }
 
+static int rtl8365mb_port_update_isolation(struct realtek_priv *priv, int port,
+					   u32 mask, u32 val)
+{
+	u32 value;
+	int ret;
+
+	ret = regmap_update_bits(priv->map, RTL8365MB_PORT_ISOLATION_REG(port),
+				 mask, val);
+	if (!ret)
+		return 0;
+
+	/* A failed bus transaction may still have reached the chip. Confirm the
+	 * requested state before retrying the idempotent update.
+	 */
+	if (!regmap_read(priv->map, RTL8365MB_PORT_ISOLATION_REG(port), &value) &&
+	    (value & mask) == val)
+		return 0;
+
+	return regmap_update_bits(priv->map,
+				  RTL8365MB_PORT_ISOLATION_REG(port),
+				  mask, val);
+}
+
 static int rtl8365mb_port_add_isolation(struct realtek_priv *priv, int port,
 					u32 mask)
 {
-	return regmap_update_bits(priv->map, RTL8365MB_PORT_ISOLATION_REG(port),
-				  mask, mask);
+	return rtl8365mb_port_update_isolation(priv, port, mask, mask);
 }
 
 static int rtl8365mb_port_remove_isolation(struct realtek_priv *priv, int port,
 					   u32 mask)
 {
-	return regmap_update_bits(priv->map, RTL8365MB_PORT_ISOLATION_REG(port),
-				  mask, 0);
+	return rtl8365mb_port_update_isolation(priv, port, mask, 0);
 }
 
 static int rtl8365mb_mib_counter_read(struct realtek_priv *priv, int port,
@@ -3536,6 +3755,36 @@ static int rtl8365mb_change_tag_protocol(struct dsa_switch *ds,
 	return rtl8365mb_cpu_config(priv);
 }
 
+static int rtl8365mb_d_lut_init(struct realtek_priv *priv)
+{
+	int ret;
+
+	/* Ensure port-based FID is disabled on all ports at startup */
+	ret = regmap_write(priv->map, RTL8365MB_D_PORT_PBFIDEN_REG, 0);
+	if (ret)
+		return ret;
+
+	/* Flood according to the ingress isolation mask when a LUT hit
+	 * resolves to a port outside that mask, rather than dropping.
+	 */
+	ret = regmap_update_bits(priv->map,
+				 RTL8365MB_D_LUT_LOOKUP_HIT_ISO_ACT_REG,
+				 RTL8365MB_D_LUT_LOOKUP_HIT_ISO_ACT,
+				 RTL8365MB_D_LUT_LOOKUP_HIT_ISO_ACT);
+	if (ret)
+		return ret;
+
+	/* Look up multicast by MAC (not DIP) and keep the CAM enabled */
+	ret = regmap_update_bits(priv->map, RTL8365MB_D_LUT_CFG_REG,
+				 RTL8365MB_D_LUT_CFG_IPMC_HASH_MASK |
+				 RTL8365MB_D_LUT_CFG_BCAM_DISABLE_MASK, 0);
+	if (ret)
+		return ret;
+
+	return regmap_write(priv->map, RTL8365MB_D_LUT_CFG2_REG,
+			    RTL8365MB_D_LUT_AGING_DEFAULT);
+}
+
 static int rtl8365mb_switch_init(struct realtek_priv *priv)
 {
 	struct rtl8365mb *mb = priv->chip_data;
@@ -3615,6 +3864,15 @@ static int rtl8365mb_setup(struct dsa_switch *ds)
 		dev_err(priv->dev, "failed to initialize switch: %pe\n",
 			ERR_PTR(ret));
 		goto out_error;
+	}
+
+	if (rtl8365mb_is_d(priv)) {
+		ret = rtl8365mb_d_lut_init(priv);
+		if (ret) {
+			dev_err(priv->dev, "failed to init LUT: %pe\n",
+				ERR_PTR(ret));
+			goto out_error;
+		}
 	}
 
 	if (mb->sds_supported) {
@@ -3720,12 +3978,21 @@ static int rtl8365mb_setup(struct dsa_switch *ds)
 
 	/* Configure user ports */
 	dsa_switch_for_each_port(dp, ds) {
+		u32 iso_mask = upports_mask;
+
 		if (!dsa_port_is_user(dp))
 			continue;
 
-		/* Forward only to the CPU */
-		ret = rtl8365mb_port_set_isolation(priv, dp->index,
-						   upports_mask);
+		if (rtl8365mb_is_d(priv))
+			iso_mask |= BIT(dp->index);
+
+		/* Forward only to the CPU. Family D also sets the port's own
+		 * bit: with the lookup-hit isolation fallback enabled, a LUT
+		 * hit on a port outside the mask is flooded instead of dropped
+		 * (the self bit does not hairpin: a frame is never sent back
+		 * out of its ingress port).
+		 */
+		ret = rtl8365mb_port_set_isolation(priv, dp->index, iso_mask);
 		if (ret)
 			goto out_teardown_irq;
 
@@ -3740,13 +4007,19 @@ static int rtl8365mb_setup(struct dsa_switch *ds)
 	 * DSA ports.
 	 */
 	dsa_switch_for_each_cpu_port(dp, ds) {
+		u32 iso_mask = downports_mask;
+
 		/* Use the first CPU port as trap_port */
 		if (cpu->trap_port == RTL8365MB_MAX_NUM_PORTS)
 			cpu->trap_port = dp->index;
 
-		/* Forward to all user ports */
-		ret = rtl8365mb_port_set_isolation(priv, dp->index,
-						   downports_mask);
+		if (rtl8365mb_is_d(priv))
+			iso_mask |= BIT(dp->index);
+
+		/* Forward to all user ports (and, on family D, to the CPU port
+		 * itself, see the comment for the user ports above).
+		 */
+		ret = rtl8365mb_port_set_isolation(priv, dp->index, iso_mask);
 		if (ret)
 			goto out_teardown_irq;
 	}
@@ -3769,9 +4042,21 @@ static int rtl8365mb_setup(struct dsa_switch *ds)
 		goto out_teardown_irq;
 
 	ds->assisted_learning_on_cpu_port = true;
-	ds->fdb_isolation = true;
-	/* The EFID is 3 bits, but EFID 0 is reserved for standalone ports */
-	ds->max_num_bridges = FIELD_MAX(RTL8365MB_EFID_MASK);
+	if (!rtl8365mb_is_d(priv)) {
+		ds->fdb_isolation = true;
+		/* The EFID is 3 bits, but EFID 0 is reserved for standalone */
+		ds->max_num_bridges = FIELD_MAX(RTL8365MB_EFID_MASK);
+	} else {
+		/* No EFID; FID 0 is used by standalone ports and FID 1 by the
+		 * offloaded VLAN-unaware bridge via port-based FID, so allow
+		 * at most one offloaded bridge. The bridge number it gets is
+		 * what rtl8365mb_port_set_efid() takes as "offloaded" to
+		 * enable port-based FID, so max_num_bridges must not be 0.
+		 * A bridge with another number is rejected in
+		 * rtl8365mb_port_set_efid() and stays software-forwarded.
+		 */
+		ds->max_num_bridges = 1;
+	}
 
 	ds->configure_vlan_while_not_filtering = true;
 
