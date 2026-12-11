@@ -108,6 +108,7 @@ struct ksz_iba {
 	bool waiting;
 	bool tail_tagging;
 	bool ptp_running;
+	bool first;
 	bool stopping;
 	bool registered;
 	bool packet_type_registered;
@@ -293,11 +294,21 @@ static struct sk_buff *ksz_iba_request(struct ksz_iba *iba, u32 command,
 	put_unaligned_be16(KSZ_IBA_CODE_NORMAL, frame + KSZ_IBA_CODE_OFFSET);
 	put_unaligned_be32(command, frame + KSZ_IBA_COMMAND_OFFSET);
 	put_unaligned_be32(value, frame + KSZ_IBA_VALUE_OFFSET);
-	if (iba->tail_tagging) {
+	if (iba->tail_tagging || iba->first) {
+		u8 tag_len = iba->tag_len;
+
+		/* A quirk of hardware accepts request with larger length
+		 * whether the switch is using tail tagging or not.  This
+		 * length is different for KSZ9897 where the tag length is 2.
+		 */
+		if (iba->first) {
+			if (tag_len == 2)
+				tag_len = 3;
+		}
 		if (iba->ptp_running)
 			put_unaligned_be32(0, skb_put(skb, 4));
 		put_unaligned_be16(KSZ_IBA_TAIL_TAG_LOOKUP,
-				   skb_put(skb, iba->tag_len));
+				   skb_put(skb, tag_len));
 	}
 
 	skb->dev = iba->conduit;
@@ -512,7 +523,7 @@ static const struct regmap_bus ksz_iba_regmap_bus = {
 };
 
 VISIBLE_IF_KUNIT
-bool ksz_iba_response_matches(const u8 *frame, size_t frame_len,
+bool ksz_iba_response_matches(const u8 *frame, size_t frame_len, bool *init,
 			      const struct ksz_iba_response_match *match)
 {
 	size_t expected_len;
@@ -520,6 +531,20 @@ bool ksz_iba_response_matches(const u8 *frame, size_t frame_len,
 	expected_len = ETH_ZLEN +
 		(match->tail_tagging ? KSZ_IBA_RESPONSE_TAG_LENGTH : 0);
 
+	/* The very first request uses a larger length.  The length of the
+	 * response can indicate tail tagging is enabled or not.  For KSZ9897
+	 * with tag length 2 the size is 64 bytes.
+	 */
+	if (*init) {
+		if (frame_len == 64)
+			frame_len -= 4;
+
+		/* Tail tagging is not enabled. */
+		if (frame_len != 61)
+			*init = false;
+		else
+			frame_len -= 1;
+	}
 	if (frame_len != expected_len)
 		return false;
 
@@ -568,7 +593,7 @@ static bool ksz_iba_receive(struct ksz_iba *iba, struct sk_buff *skb)
 	match.command = iba->expected_command;
 	match.tail_tagging = iba->expected_tail_tagging;
 	if (iba->waiting &&
-	    ksz_iba_response_matches(frame, frame_len, &match)) {
+	    ksz_iba_response_matches(frame, frame_len, &iba->first, &match)) {
 		iba->response_value =
 			get_unaligned_be32(frame + KSZ_IBA_VALUE_OFFSET);
 		iba->waiting = false;
@@ -578,6 +603,12 @@ static bool ksz_iba_receive(struct ksz_iba *iba, struct sk_buff *skb)
 
 	if (complete_response)
 		complete(&iba->response_done);
+
+	/* When this variable is not cleared tail tagging is on. */
+	if (iba->first) {
+		iba->tail_tagging = true;
+		iba->first = false;
+	}
 
 	return complete_response;
 }
@@ -904,6 +935,7 @@ static int ksz_iba_probe(struct platform_device *pdev)
 	spin_lock_init(&iba->response_lock);
 	init_completion(&iba->response_done);
 	iba->sequence = get_random_u8();
+	iba->first = true;
 
 	ret = ksz_iba_ensure_conduit_running(iba);
 	if (ret) {

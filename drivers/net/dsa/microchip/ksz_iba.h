@@ -17,7 +17,7 @@ struct ksz_iba_response_match {
 };
 
 #ifdef CONFIG_KUNIT
-bool ksz_iba_response_matches(const u8 *frame, size_t frame_len,
+bool ksz_iba_response_matches(const u8 *frame, size_t frame_len, bool *init,
 			      const struct ksz_iba_response_match *match);
 u32 ksz_iba_encode(unsigned int width, u32 reg, u32 value);
 u32 ksz_iba_decode(unsigned int width, u32 reg, u32 value);
