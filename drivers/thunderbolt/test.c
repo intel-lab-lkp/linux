@@ -909,6 +909,42 @@ static void tb_test_path_not_connected(struct kunit *test)
 	KUNIT_ASSERT_NULL(test, path);
 }
 
+static void tb_test_path_alloc_fail_hopid(struct kunit *test)
+{
+	struct tb_port *in1, *in2, *out, *down, *up;
+	struct tb_path *path1, *path2;
+	struct tb_switch *host, *dev;
+
+	/*
+	 * Two DP IN adapters of the host and one DP OUT adapter of the
+	 * device. The second path wants the HopID of the DP OUT adapter
+	 * that the first path already holds so allocating it must fail
+	 * without leaving any HopIDs allocated behind.
+	 */
+	host = alloc_host(test);
+	dev = alloc_dev_default(test, host, 0x3, true);
+
+	in1 = &host->ports[5];
+	in2 = &host->ports[6];
+	down = &host->ports[3];
+	up = &dev->ports[1];
+	out = &dev->ports[13];
+
+	path1 = tb_path_alloc(NULL, in1, 9, out, 9, 1, "Video");
+	KUNIT_ASSERT_NOT_NULL(test, path1);
+
+	path2 = tb_path_alloc(NULL, in2, 9, out, 9, 1, "Video");
+	KUNIT_ASSERT_NULL(test, path2);
+
+	tb_path_free(path1);
+
+	KUNIT_EXPECT_TRUE(test, ida_is_empty(&in1->in_hopids));
+	KUNIT_EXPECT_TRUE(test, ida_is_empty(&in2->in_hopids));
+	KUNIT_EXPECT_TRUE(test, ida_is_empty(&down->out_hopids));
+	KUNIT_EXPECT_TRUE(test, ida_is_empty(&up->in_hopids));
+	KUNIT_EXPECT_TRUE(test, ida_is_empty(&out->out_hopids));
+}
+
 struct hop_expectation {
 	u64 route;
 	u8 in_port;
@@ -4529,6 +4565,7 @@ static struct kunit_case tb_test_cases[] = {
 	KUNIT_CASE(tb_test_path_complex_tree_walk),
 	KUNIT_CASE(tb_test_path_max_length_walk),
 	KUNIT_CASE(tb_test_path_not_connected),
+	KUNIT_CASE(tb_test_path_alloc_fail_hopid),
 	KUNIT_CASE(tb_test_path_not_bonded_lane0),
 	KUNIT_CASE(tb_test_path_not_bonded_lane1),
 	KUNIT_CASE(tb_test_path_not_bonded_lane1_chain),
