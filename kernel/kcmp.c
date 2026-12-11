@@ -95,26 +95,40 @@ static int kcmp_lock(struct rw_semaphore *l1, struct rw_semaphore *l2)
 }
 
 #ifdef CONFIG_EPOLL
-static int kcmp_epoll_target(struct task_struct *task1,
-			     struct task_struct *task2,
-			     unsigned long idx1,
-			     struct kcmp_epoll_slot __user *uslot)
+/*
+ * Resolve the file descriptors involved in a KCMP_EPOLL_TFD comparison.
+ * Called with exec_update_lock held for both tasks.  On success a
+ * reference to the epoll file is returned in @filp_epoll; the caller must
+ * drop exec_update_lock before calling kcmp_epoll_target() to avoid
+ * nesting ep->mtx inside exec_update_lock.
+ */
+static int kcmp_epoll_get(struct task_struct *task1,
+			  struct task_struct *task2,
+			  unsigned long idx1,
+			  struct kcmp_epoll_slot __user *uslot,
+			  struct kcmp_epoll_slot *slot,
+			  struct file **filp, struct file **filp_epoll)
 {
-	struct file *filp, *filp_epoll, *filp_tgt;
-	struct kcmp_epoll_slot slot;
-
-	if (copy_from_user(&slot, uslot, sizeof(slot)))
+	if (copy_from_user(slot, uslot, sizeof(*slot)))
 		return -EFAULT;
 
-	filp = get_file_raw_ptr(task1, idx1);
-	if (!filp)
+	*filp = get_file_raw_ptr(task1, idx1);
+	if (!*filp)
 		return -EBADF;
 
-	filp_epoll = fget_task(task2, slot.efd);
-	if (!filp_epoll)
+	*filp_epoll = fget_task(task2, slot->efd);
+	if (!*filp_epoll)
 		return -EBADF;
 
-	filp_tgt = get_epoll_tfile_raw_ptr(filp_epoll, slot.tfd, slot.toff);
+	return 0;
+}
+
+static int kcmp_epoll_target(struct file *filp, struct file *filp_epoll,
+			     struct kcmp_epoll_slot *slot)
+{
+	struct file *filp_tgt;
+
+	filp_tgt = get_epoll_tfile_raw_ptr(filp_epoll, slot->tfd, slot->toff);
 	fput(filp_epoll);
 
 	if (IS_ERR(filp_tgt))
@@ -123,10 +137,18 @@ static int kcmp_epoll_target(struct task_struct *task1,
 	return kcmp_ptr(filp, filp_tgt, KCMP_FILE);
 }
 #else
-static int kcmp_epoll_target(struct task_struct *task1,
-			     struct task_struct *task2,
-			     unsigned long idx1,
-			     struct kcmp_epoll_slot __user *uslot)
+static int kcmp_epoll_get(struct task_struct *task1,
+			  struct task_struct *task2,
+			  unsigned long idx1,
+			  struct kcmp_epoll_slot __user *uslot,
+			  struct kcmp_epoll_slot *slot,
+			  struct file **filp, struct file **filp_epoll)
+{
+	return -EOPNOTSUPP;
+}
+
+static int kcmp_epoll_target(struct file *filp, struct file *filp_epoll,
+			     struct kcmp_epoll_slot *slot)
 {
 	return -EOPNOTSUPP;
 }
@@ -136,6 +158,8 @@ SYSCALL_DEFINE5(kcmp, pid_t, pid1, pid_t, pid2, int, type,
 		unsigned long, idx1, unsigned long, idx2)
 {
 	struct task_struct *task1, *task2;
+	struct file *filp = NULL, *filp_epoll = NULL;
+	struct kcmp_epoll_slot slot;
 	int ret;
 
 	rcu_read_lock();
@@ -204,7 +228,9 @@ SYSCALL_DEFINE5(kcmp, pid_t, pid1, pid_t, pid2, int, type,
 #endif
 		break;
 	case KCMP_EPOLL_TFD:
-		ret = kcmp_epoll_target(task1, task2, idx1, (void *)idx2);
+		ret = kcmp_epoll_get(task1, task2, idx1,
+				     (struct kcmp_epoll_slot __user *)idx2,
+				     &slot, &filp, &filp_epoll);
 		break;
 	default:
 		ret = -EINVAL;
@@ -214,6 +240,15 @@ SYSCALL_DEFINE5(kcmp, pid_t, pid1, pid_t, pid2, int, type,
 err_unlock:
 	kcmp_unlock(&task1->signal->exec_update_lock,
 		    &task2->signal->exec_update_lock);
+
+	/*
+	 * Look up the epoll target only after dropping exec_update_lock:
+	 * get_epoll_tfile_raw_ptr() takes ep->mtx, which ranks above
+	 * exec_update_lock (ep->mtx -> ... -> inode->i_rwsem ->
+	 * exec_update_lock via procfs).
+	 */
+	if (filp_epoll)
+		ret = kcmp_epoll_target(filp, filp_epoll, &slot);
 err:
 	put_task_struct(task1);
 	put_task_struct(task2);
