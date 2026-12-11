@@ -3535,6 +3535,15 @@ void set_task_cpu(struct task_struct *p, unsigned int new_cpu)
 	WARN_ON_ONCE(!cpu_online(new_cpu));
 
 	/*
+	 * Only the deadline class takes a bandwidth off the this_bw of the
+	 * old runqueue. So a task out of the class must not count in it.
+	 * Check it with CONFIG_PROVE_LOCKING only: the migration of a task
+	 * of another class does not read p->dl otherwise.
+	 */
+	WARN_ON_ONCE(IS_ENABLED(CONFIG_PROVE_LOCKING) &&
+		     !dl_task(p) && p->dl.dl_bw_oncpu);
+
+	/*
 	 * Proxy execution can move a blocked task's scheduling context to any
 	 * CPU without moving its migration-disabled execution context. The
 	 * wakeup path will return the task to a CPU where it can execute.
