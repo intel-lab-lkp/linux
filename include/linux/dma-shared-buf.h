@@ -13,6 +13,7 @@
 struct device;
 struct dma_shared_buf;
 struct p2pdma_provider;
+struct page;
 
 /**
  * struct dma_addr_list - A list of DMA address ranges for a device
@@ -92,6 +93,9 @@ dma_shared_buf_map_p2p_sgt(struct device *dev, enum dma_data_direction dir,
 			   const struct phys_vec *ranges, size_t nr_ranges);
 void dma_shared_buf_unmap(struct dma_shared_buf *shared_buf,
 			  bool skip_cpu_sync);
+struct phys_vec *dma_shared_buf_ranges_from_pages(struct page **pages,
+						  unsigned long nr_pages,
+						  size_t *nr_ranges);
 
 /* Helpers for importers to access what dma_buf_map_shared_buf() returned */
 enum dma_shared_buf_type

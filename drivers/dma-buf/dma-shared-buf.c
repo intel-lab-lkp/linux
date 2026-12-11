@@ -6,6 +6,7 @@
 #include <linux/dma-shared-buf.h>
 #include <linux/align.h>
 #include <linux/export.h>
+#include <linux/mm.h>
 #include <linux/overflow.h>
 #include <linux/pci-p2pdma.h>
 #include <linux/scatterlist.h>
@@ -481,6 +482,54 @@ void dma_shared_buf_unmap(struct dma_shared_buf *shared_buf, bool skip_cpu_sync)
 	kfree(shared_buf);
 }
 EXPORT_SYMBOL_NS_GPL(dma_shared_buf_unmap, "DMA_BUF");
+
+/**
+ * dma_shared_buf_ranges_from_pages - Convenience helper for exporters to
+ *                                    create a phys_vec from an array of pages
+ * @pages: The pages, in order
+ * @nr_pages: Number of entries in @pages
+ * @nr_ranges: Set to the number of ranges returned
+ *
+ * A convenience helper for exporters that can be used to build an array of
+ * physical ranges for use with the system memory helpers. Adjacent pages are
+ * merged into one range and exporters must ensure the pages stay pinned for
+ * as long as the ranges are in use. The caller frees the ranges with kvfree().
+ *
+ * Returns: the ranges or an ERR_PTR on error.
+ */
+struct phys_vec *dma_shared_buf_ranges_from_pages(struct page **pages,
+						  unsigned long nr_pages,
+						  size_t *nr_ranges)
+{
+	struct phys_vec *ranges;
+	struct phys_vec *vec = NULL;
+	unsigned long i;
+	size_t nr = 0;
+
+	if (!nr_pages)
+		return ERR_PTR(-EINVAL);
+
+	for (i = 0; i < nr_pages; i++)
+		if (!i || page_to_pfn(pages[i]) != page_to_pfn(pages[i - 1]) + 1)
+			nr++;
+
+	ranges = kvmalloc_array(nr, sizeof(*ranges), GFP_KERNEL);
+	if (!ranges)
+		return ERR_PTR(-ENOMEM);
+
+	for (i = 0; i < nr_pages; i++) {
+		if (!i || page_to_pfn(pages[i]) != page_to_pfn(pages[i - 1]) + 1) {
+			vec = vec ? vec + 1 : ranges;
+			vec->paddr = page_to_phys(pages[i]);
+			vec->len = 0;
+		}
+		vec->len += PAGE_SIZE;
+	}
+
+	*nr_ranges = nr;
+	return ranges;
+}
+EXPORT_SYMBOL_NS_GPL(dma_shared_buf_ranges_from_pages, "DMA_BUF");
 
 /*
  * Get the sg_table of a DMA_SHARED_BUF_SGT or DMA_SHARED_BUF_P2P_SGT mapping.
