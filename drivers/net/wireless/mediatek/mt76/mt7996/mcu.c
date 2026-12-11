@@ -579,21 +579,25 @@ static void
 mt7996_mcu_rx_log_message(struct mt7996_dev *dev, struct sk_buff *skb)
 {
 #define UNI_EVENT_FW_LOG_FORMAT 0
-	struct mt7996_mcu_rxd *rxd = (struct mt7996_mcu_rxd *)skb->data;
+	struct mt7996_mcu_rxd *rxd;
 	const char *data, *type;
 	struct tlv *tlv;
 	int len;
 
+	if (skb_linearize(skb))
+		return;
+
 	if (skb->len < sizeof(*rxd))
 		return;
 
+	rxd = (struct mt7996_mcu_rxd *)skb->data;
 	if (!(rxd->option & MCU_UNI_CMD_EVENT)) {
 		data = (char *)&rxd[1];
 		len = skb->len - sizeof(*rxd);
 		goto out;
 	}
 
-	if (skb->len < sizeof(*rxd) + 4 + sizeof(*tlv))
+	if (skb->len < sizeof(*rxd) + 4 + sizeof(*tlv) + 4)
 		return;
 
 	tlv = (struct tlv *)((char *)&rxd[1] + 4);
