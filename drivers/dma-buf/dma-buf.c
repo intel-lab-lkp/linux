@@ -33,6 +33,8 @@
 #include <uapi/linux/dma-buf.h>
 #include <uapi/linux/magic.h>
 
+#include "dma-shared-buf-priv.h"
+
 #define CREATE_TRACE_POINTS
 #include <trace/events/dma_buf.h>
 
@@ -714,9 +716,13 @@ struct dma_buf *dma_buf_export(const struct dma_buf_export_info *exp_info)
 	int ret;
 
 	if (WARN_ON(!exp_info->priv || !exp_info->ops
-		    || !exp_info->ops->map_dma_buf
-		    || !exp_info->ops->unmap_dma_buf
 		    || !exp_info->ops->release))
+		return ERR_PTR(-EINVAL);
+
+	/* Exporters must provide exactly one of the map and unmap pairs */
+	if (WARN_ON(!exp_info->ops->map_dma_buf != !exp_info->ops->unmap_dma_buf ||
+		    !exp_info->ops->map != !exp_info->ops->unmap ||
+		    !exp_info->ops->map_dma_buf == !exp_info->ops->map))
 		return ERR_PTR(-EINVAL);
 
 	if (WARN_ON(!exp_info->ops->pin != !exp_info->ops->unpin))
@@ -933,6 +939,75 @@ static void dma_buf_unwrap_sg_table(struct sg_table **sg_table)
 	kfree(copy);
 }
 
+/*
+ * Call the exporter's map() callback to map the attachment as one of @types.
+ * The exporter allocates the mapping and frees it from its unmap() callback.
+ */
+static struct dma_shared_buf *
+__dma_buf_map_shared_buf(struct dma_buf_attachment *attach, unsigned int types,
+			 enum dma_data_direction dir)
+{
+	struct dma_shared_buf *shared_buf;
+
+	dma_resv_assert_held(attach->dmabuf->resv);
+
+	shared_buf = attach->dmabuf->ops->map(attach, types, dir);
+	if (!shared_buf)
+		shared_buf = ERR_PTR(-ENOMEM);
+	if (IS_ERR(shared_buf))
+		return shared_buf;
+
+	/* Exporters must map one of the types the importer accepts */
+	if (WARN_ON(!(dma_shared_buf_type(shared_buf) & types))) {
+		attach->dmabuf->ops->unmap(attach, shared_buf);
+		return ERR_PTR(-EINVAL);
+	}
+	return shared_buf;
+}
+
+static void __dma_buf_unmap_shared_buf(struct dma_buf_attachment *attach,
+				       struct dma_shared_buf *shared_buf)
+{
+	attach->dmabuf->ops->unmap(attach, shared_buf);
+}
+
+/*
+ * Get the sg_table for an attachment. For legacy exporters this is returned
+ * directly from the map_dma_buf() callback. Modern exporters return a
+ * dma_shared_buf, so the dma-shared-buf API must be used to obtain the
+ * sg_table in those cases.
+ */
+static struct sg_table *
+dma_buf_map_sg_table(struct dma_buf_attachment *attach,
+		     enum dma_data_direction dir)
+{
+	unsigned int types = DMA_SHARED_BUF_SGT;
+	struct dma_shared_buf *shared_buf;
+
+	if (attach->dmabuf->ops->map_dma_buf)
+		return attach->dmabuf->ops->map_dma_buf(attach, dir);
+
+	if (attach->peer2peer)
+		types |= DMA_SHARED_BUF_P2P_SGT;
+
+	shared_buf = __dma_buf_map_shared_buf(attach, types, dir);
+	if (IS_ERR(shared_buf))
+		return ERR_CAST(shared_buf);
+	return dma_shared_buf_sgt(shared_buf);
+}
+
+static void dma_buf_unmap_sg_table(struct dma_buf_attachment *attach,
+				   struct sg_table *sg_table,
+				   enum dma_data_direction dir)
+{
+	if (attach->dmabuf->ops->unmap_dma_buf) {
+		attach->dmabuf->ops->unmap_dma_buf(attach, sg_table, dir);
+		return;
+	}
+
+	__dma_buf_unmap_shared_buf(attach, dma_shared_buf_from_sgt(sg_table));
+}
+
 static inline bool
 dma_buf_attachment_is_dynamic(struct dma_buf_attachment *attach)
 {
@@ -1038,6 +1113,8 @@ static long dma_buf_map_wait(struct dma_buf_attachment *attach)
  *     - &dma_buf_ops.unpin()
  *     - &dma_buf_ops.map_dma_buf()
  *     - &dma_buf_ops.unmap_dma_buf()
+ *     - &dma_buf_ops.map()
+ *     - &dma_buf_ops.unmap()
  *     - &dma_buf_ops.vmap()
  *     - &dma_buf_ops.vunmap()
  *
@@ -1243,7 +1320,7 @@ struct sg_table *dma_buf_map_sgt(struct dma_buf_attachment *attach,
 	if (ret)
 		return ERR_PTR(ret);
 
-	sg_table = attach->dmabuf->ops->map_dma_buf(attach, direction);
+	sg_table = dma_buf_map_sg_table(attach, direction);
 	if (!sg_table)
 		sg_table = ERR_PTR(-ENOMEM);
 	if (IS_ERR(sg_table))
@@ -1276,7 +1353,7 @@ struct sg_table *dma_buf_map_sgt(struct dma_buf_attachment *attach,
 	return sg_table;
 
 error_unmap:
-	attach->dmabuf->ops->unmap_dma_buf(attach, sg_table, direction);
+	dma_buf_unmap_sg_table(attach, sg_table, direction);
 	sg_table = ERR_PTR(ret);
 
 error_unpin:
@@ -1335,7 +1412,7 @@ void dma_buf_unmap_sgt(struct dma_buf_attachment *attach,
 	dma_resv_assert_held(attach->dmabuf->resv);
 
 	dma_buf_unwrap_sg_table(&sg_table);
-	attach->dmabuf->ops->unmap_dma_buf(attach, sg_table, direction);
+	dma_buf_unmap_sg_table(attach, sg_table, direction);
 	dma_buf_map_unpin(attach);
 }
 EXPORT_SYMBOL_NS_GPL(dma_buf_unmap_sgt, "DMA_BUF");
