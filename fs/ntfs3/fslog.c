@@ -699,10 +699,8 @@ static bool check_log_rec(const struct LOG_REC_HDR *lr, u32 bytes, u32 tr,
 
 	if (bytes < sizeof(struct LOG_REC_HDR))
 		return false;
-	if (!tr)
-		return false;
-
-	if ((tr - sizeof(struct RESTART_TABLE)) %
+	if (tr < sizeof(struct RESTART_TABLE) ||
+	    (tr - sizeof(struct RESTART_TABLE)) %
 	    sizeof(struct TRANSACTION_ENTRY))
 		return false;
 
@@ -726,7 +724,8 @@ check_lcns:
 		goto check_length;
 
 	t16 = le16_to_cpu(lr->target_attr);
-	if ((t16 - sizeof(struct RESTART_TABLE)) % bytes_per_attr_entry)
+	if (t16 < sizeof(struct RESTART_TABLE) ||
+	    (t16 - sizeof(struct RESTART_TABLE)) % bytes_per_attr_entry)
 		return false;
 
 check_length:
