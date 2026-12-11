@@ -1227,6 +1227,8 @@ static void __init map_mem(void)
 
 	/* map all the memory banks */
 	for_each_mem_range(i, &start, &end) {
+		phys_addr_t orig_start = start, orig_end = end;
+
 		/*
 		 * for_each_mem_range may return sub-page-aligned boundaries
 		 * after memblock_mark_nomap() splits regions at byte precision.
@@ -1234,13 +1236,19 @@ static void __init map_mem(void)
 		 * which could accidentally map no-map memory on the boundary.
 		 * Round the mappable range inward: start UP, end DOWN, so
 		 * that the mapped area never overlaps with adjacent no-map
-		 * regions. The cost is at most one page of unmapped gap at
-		 * each boundary.
+		 * regions, and reserve any unmapped sub-page gaps so memblock
+		 * does not allocate unmapped memory from them.
 		 */
 		start = PAGE_ALIGN(start);
 		end = end & PAGE_MASK;
-		if (start >= end)
+		if (start >= end) {
+			memblock_reserve(orig_start, orig_end - orig_start);
 			continue;
+		}
+		if (orig_start < start)
+			memblock_reserve(orig_start, start - orig_start);
+		if (end < orig_end)
+			memblock_reserve(end, orig_end - end);
 		/*
 		 * The linear map must allow allocation tags reading/writing
 		 * if MTE is present. Otherwise, it has the same attributes as
