@@ -246,37 +246,25 @@ static int sp_rtc_probe(struct platform_device *plat_dev)
 	if (sp_rtc->irq < 0)
 		return sp_rtc->irq;
 
-	ret = devm_request_irq(&plat_dev->dev, sp_rtc->irq, sp_rtc_irq_handler,
-			       IRQF_TRIGGER_RISING, "rtc irq", plat_dev);
-	if (ret)
-		return dev_err_probe(&plat_dev->dev, ret, "devm_request_irq failed:\n");
-
-	sp_rtc->rtcclk = devm_clk_get(&plat_dev->dev, NULL);
+	sp_rtc->rtcclk = devm_clk_get_enabled(&plat_dev->dev, NULL);
 	if (IS_ERR(sp_rtc->rtcclk))
 		return dev_err_probe(&plat_dev->dev, PTR_ERR(sp_rtc->rtcclk),
 					    "devm_clk_get fail\n");
 
-	sp_rtc->rstc = devm_reset_control_get_exclusive(&plat_dev->dev, NULL);
+	sp_rtc->rstc = devm_reset_control_get_exclusive_deasserted(&plat_dev->dev, NULL);
 	if (IS_ERR(sp_rtc->rstc))
 		return dev_err_probe(&plat_dev->dev, PTR_ERR(sp_rtc->rstc),
 					    "failed to retrieve reset controller\n");
 
-	ret = clk_prepare_enable(sp_rtc->rtcclk);
+	ret = devm_device_init_wakeup(&plat_dev->dev);
 	if (ret)
-		goto free_clk;
+		return ret;
 
-	ret = reset_control_deassert(sp_rtc->rstc);
-	if (ret)
-		goto free_reset_assert;
-
-	device_init_wakeup(&plat_dev->dev, true);
 	dev_set_drvdata(&plat_dev->dev, sp_rtc);
 
 	sp_rtc->rtc = devm_rtc_allocate_device(&plat_dev->dev);
-	if (IS_ERR(sp_rtc->rtc)) {
-		ret = PTR_ERR(sp_rtc->rtc);
-		goto free_reset_assert;
-	}
+	if (IS_ERR(sp_rtc->rtc))
+		return PTR_ERR(sp_rtc->rtc);
 
 	sp_rtc->rtc->range_max = U32_MAX;
 	sp_rtc->rtc->range_min = 0;
@@ -284,7 +272,12 @@ static int sp_rtc_probe(struct platform_device *plat_dev)
 
 	ret = devm_rtc_register_device(sp_rtc->rtc);
 	if (ret)
-		goto free_reset_assert;
+		return ret;
+
+	ret = devm_request_irq(&plat_dev->dev, sp_rtc->irq, sp_rtc_irq_handler,
+			       IRQF_TRIGGER_RISING, "rtc irq", plat_dev);
+	if (ret)
+		return dev_err_probe(&plat_dev->dev, ret, "devm_request_irq failed:\n");
 
 	/* Setup trickle charger */
 	if (plat_dev->dev.of_node)
@@ -294,22 +287,6 @@ static int sp_rtc_probe(struct platform_device *plat_dev)
 	writel(DIS_SYS_RST_RTC_MASK_BIT | DIS_SYS_RST_RTC, sp_rtc->reg_base + RTC_CTRL);
 
 	return 0;
-
-free_reset_assert:
-	reset_control_assert(sp_rtc->rstc);
-free_clk:
-	clk_disable_unprepare(sp_rtc->rtcclk);
-
-	return ret;
-}
-
-static void sp_rtc_remove(struct platform_device *plat_dev)
-{
-	struct sunplus_rtc *sp_rtc = dev_get_drvdata(&plat_dev->dev);
-
-	device_init_wakeup(&plat_dev->dev, false);
-	reset_control_assert(sp_rtc->rstc);
-	clk_disable_unprepare(sp_rtc->rtcclk);
 }
 
 #ifdef CONFIG_PM_SLEEP
@@ -344,7 +321,6 @@ static SIMPLE_DEV_PM_OPS(sp_rtc_pm_ops, sp_rtc_suspend, sp_rtc_resume);
 
 static struct platform_driver sp_rtc_driver = {
 	.probe   = sp_rtc_probe,
-	.remove = sp_rtc_remove,
 	.driver  = {
 		.name	= "sp7021-rtc",
 		.of_match_table = sp_rtc_of_match,
