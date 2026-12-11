@@ -812,6 +812,75 @@ static void hinic3_get_pause_stats(struct net_device *netdev,
 	pause_stats->rx_pause_frames = le64_to_cpu(ps->mac_rx_pause_pkts);
 }
 
+static void hinic3_get_pauseparam(struct net_device *netdev,
+				  struct ethtool_pauseparam *pause)
+{
+	struct hinic3_nic_dev *nic_dev = netdev_priv(netdev);
+	struct hinic3_nic_pause_config nic_pause = {};
+	int err;
+
+	mutex_lock(&nic_dev->nic_cfg.cfg_mutex);
+	err = hinic3_get_pause_info(nic_dev, &nic_pause);
+	if (!err) {
+		if (nic_dev->nic_cfg.pause_set || !nic_pause.auto_neg) {
+			pause->autoneg  = !!nic_dev->nic_cfg.nic_pause.auto_neg;
+			pause->rx_pause = nic_dev->nic_cfg.nic_pause.rx_pause;
+			pause->tx_pause = nic_dev->nic_cfg.nic_pause.tx_pause;
+		} else {
+			nic_dev->nic_cfg.nic_pause = nic_pause;
+			pause->autoneg  = !!nic_pause.auto_neg;
+			pause->rx_pause = nic_pause.rx_pause;
+			pause->tx_pause = nic_pause.tx_pause;
+		}
+	} else {
+		pause->autoneg  = !!nic_dev->nic_cfg.nic_pause.auto_neg;
+		pause->rx_pause = nic_dev->nic_cfg.nic_pause.rx_pause;
+		pause->tx_pause = nic_dev->nic_cfg.nic_pause.tx_pause;
+	}
+	mutex_unlock(&nic_dev->nic_cfg.cfg_mutex);
+}
+
+static int hinic3_set_pauseparam(struct net_device *netdev,
+				 struct ethtool_pauseparam *pause)
+{
+	struct hinic3_nic_dev *nic_dev = netdev_priv(netdev);
+	struct hinic3_nic_pause_config nic_pause = {};
+	struct hinic3_nic_port_info port_info = {};
+	bool link_autoneg;
+	int err;
+
+	nic_pause.rx_pause = !!pause->rx_pause;
+	nic_pause.tx_pause = !!pause->tx_pause;
+
+	mutex_lock(&nic_dev->nic_cfg.cfg_mutex);
+
+	err = hinic3_get_port_info(nic_dev->hwdev, &port_info);
+	if (err)
+		goto out_unlock;
+
+	link_autoneg = port_info.autoneg_state == PORT_CFG_AN_ON;
+	/* Pause autoneg follows the link autoneg state.  Reject an
+	 * explicit mismatch instead of silently ignoring it.
+	 */
+	if (!!pause->autoneg != link_autoneg) {
+		err = -EOPNOTSUPP;
+		goto out_unlock;
+	}
+
+	nic_pause.auto_neg = link_autoneg;
+	err = hinic3_set_pause_info(nic_dev, &nic_pause);
+	if (err) {
+		netdev_err_once(netdev, "Failed to set pauseparam\n");
+	} else {
+		nic_dev->nic_cfg.nic_pause = nic_pause;
+		nic_dev->nic_cfg.pause_set = true;
+	}
+
+out_unlock:
+	mutex_unlock(&nic_dev->nic_cfg.cfg_mutex);
+	return err;
+}
+
 static const struct ethtool_ops hinic3_ethtool_ops = {
 	.supported_coalesce_params      = ETHTOOL_COALESCE_USECS |
 					  ETHTOOL_COALESCE_PKT_RATE_RX_USECS,
@@ -828,6 +897,8 @@ static const struct ethtool_ops hinic3_ethtool_ops = {
 	.get_eth_ctrl_stats             = hinic3_get_eth_ctrl_stats,
 	.get_rmon_stats                 = hinic3_get_rmon_stats,
 	.get_pause_stats                = hinic3_get_pause_stats,
+	.get_pauseparam                 = hinic3_get_pauseparam,
+	.set_pauseparam                 = hinic3_set_pauseparam,
 };
 
 static const struct ethtool_ops hinic3vf_ethtool_ops = {

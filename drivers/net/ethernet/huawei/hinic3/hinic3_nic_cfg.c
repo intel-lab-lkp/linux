@@ -716,11 +716,17 @@ static int hinic3_cfg_hw_pause(struct hinic3_hwdev *hwdev, u8 opcode,
 	err = hinic3_send_mbox_to_mgmt(hwdev, MGMT_MOD_L2NIC,
 				       L2NIC_CMD_CFG_PAUSE_INFO, &msg_params);
 
-	if (err || pause_info.msg_head.status) {
+	if (err) {
 		dev_err(hwdev->dev, "Failed to %s pause info, err: %d, status: 0x%x\n",
 			opcode == MGMT_MSG_CMD_OP_SET ? "set" : "get",
 			err, pause_info.msg_head.status);
-		return -EFAULT;
+		return err;
+	}
+	if (pause_info.msg_head.status) {
+		dev_err(hwdev->dev, "Failed to %s pause info, err: %d, status: 0x%x\n",
+			opcode == MGMT_MSG_CMD_OP_SET ? "set" : "get",
+			err, pause_info.msg_head.status);
+		return -EIO;
 	}
 
 	if (opcode == MGMT_MSG_CMD_OP_GET) {
@@ -736,6 +742,13 @@ int hinic3_get_pause_info(struct hinic3_nic_dev *nic_dev,
 			  struct hinic3_nic_pause_config *nic_pause)
 {
 	return hinic3_cfg_hw_pause(nic_dev->hwdev, MGMT_MSG_CMD_OP_GET,
+				   nic_pause);
+}
+
+int hinic3_set_pause_info(struct hinic3_nic_dev *nic_dev,
+			  struct hinic3_nic_pause_config *nic_pause)
+{
+	return hinic3_cfg_hw_pause(nic_dev->hwdev, MGMT_MSG_CMD_OP_SET,
 				   nic_pause);
 }
 
