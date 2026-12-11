@@ -777,8 +777,49 @@ EXPORT_SYMBOL_GPL(rt2800mmio_init_registers);
 /*
  * Device state switch handlers.
  */
+/*
+ * A DMA engine that got stuck (e.g. because the MCU was put to sleep in the
+ * middle of a transfer) keeps WPDMA_GLO_CFG busy forever. Then
+ * rt2800_enable_radio() fails in rt2800_wait_wpdma_ready() before reaching
+ * the PBF reset in rt2800mmio_init_registers(), and the device can only be
+ * recovered by a power cycle. Reset the DMA indexes and the PBF here, which
+ * releases the engine, so a hardware restart or module reload recovers it.
+ */
+static void rt2800mmio_unstick_dma(struct rt2x00_dev *rt2x00dev)
+{
+	u32 reg;
+
+	reg = rt2x00mmio_register_read(rt2x00dev, WPDMA_GLO_CFG);
+	if (!rt2x00_get_field32(reg, WPDMA_GLO_CFG_TX_DMA_BUSY) &&
+	    !rt2x00_get_field32(reg, WPDMA_GLO_CFG_RX_DMA_BUSY))
+		return;
+
+	rt2x00_warn(rt2x00dev, "WPDMA stuck busy [0x%08x], resetting PBF\n",
+		    reg);
+
+	rt2x00_set_field32(&reg, WPDMA_GLO_CFG_ENABLE_TX_DMA, 0);
+	rt2x00_set_field32(&reg, WPDMA_GLO_CFG_ENABLE_RX_DMA, 0);
+	rt2x00mmio_register_write(rt2x00dev, WPDMA_GLO_CFG, reg);
+
+	reg = rt2x00mmio_register_read(rt2x00dev, WPDMA_RST_IDX);
+	rt2x00_set_field32(&reg, WPDMA_RST_IDX_DTX_IDX0, 1);
+	rt2x00_set_field32(&reg, WPDMA_RST_IDX_DTX_IDX1, 1);
+	rt2x00_set_field32(&reg, WPDMA_RST_IDX_DTX_IDX2, 1);
+	rt2x00_set_field32(&reg, WPDMA_RST_IDX_DTX_IDX3, 1);
+	rt2x00_set_field32(&reg, WPDMA_RST_IDX_DTX_IDX4, 1);
+	rt2x00_set_field32(&reg, WPDMA_RST_IDX_DTX_IDX5, 1);
+	rt2x00_set_field32(&reg, WPDMA_RST_IDX_DRX_IDX0, 1);
+	rt2x00mmio_register_write(rt2x00dev, WPDMA_RST_IDX, reg);
+
+	rt2x00mmio_register_write(rt2x00dev, PBF_SYS_CTRL, 0x00000e1f);
+	udelay(10);
+	rt2x00mmio_register_write(rt2x00dev, PBF_SYS_CTRL, 0x00000e00);
+}
+
 int rt2800mmio_enable_radio(struct rt2x00_dev *rt2x00dev)
 {
+	rt2800mmio_unstick_dma(rt2x00dev);
+
 	/* Wait for DMA, ignore error until we initialize queues. */
 	rt2800_wait_wpdma_ready(rt2x00dev);
 
