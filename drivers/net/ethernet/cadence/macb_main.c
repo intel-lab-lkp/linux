@@ -911,19 +911,19 @@ static void macb_tx_unmap(const struct macb_info *info,
 	}
 }
 
-static int macb_tx_complete(struct macb_queue *queue, int budget)
+static int macb_tx_reclaim_frames(struct macb_queue *queue, int budget)
 {
 	struct macb *bp = queue->bp;
 	struct macb_txq *txq = macb_txq(queue);
 	unsigned int q = queue - bp->queues;
 	struct macb_context *ctx = bp->ctx;
-	unsigned long flags;
 	unsigned int tail;
 	unsigned int head;
 	int packets = 0;
 	u32 bytes = 0;
 
-	spin_lock_irqsave(&queue->tx_ptr_lock, flags);
+	lockdep_assert_held(&queue->tx_ptr_lock);
+
 	head = txq->head;
 	for (tail = txq->tail; tail != head && packets < budget; tail++) {
 		struct macb_tx_skb	*tx_skb;
@@ -982,14 +982,6 @@ static int macb_tx_complete(struct macb_queue *queue, int budget)
 				  packets, bytes);
 
 	txq->tail = tail;
-	if (__netif_subqueue_stopped(bp->netdev, q) &&
-	    CIRC_CNT(txq->head, txq->tail,
-		     bp->ctx->tx_ring_size) <= MACB_TX_WAKEUP_THRESH(bp))
-		netif_wake_subqueue(bp->netdev, q);
-	spin_unlock_irqrestore(&queue->tx_ptr_lock, flags);
-
-	if (packets)
-		macb_tx_lpi_schedule(bp);
 
 	return packets;
 }
@@ -1013,6 +1005,9 @@ static void gem_shuffle_tx_one_ring(struct macb_queue *queue)
 		return;
 
 	spin_lock_irqsave(&queue->tx_ptr_lock, flags);
+
+	macb_tx_reclaim_frames(queue, INT_MAX);
+
 	head = txq->head;
 	tail = txq->tail;
 	ring_size = ctx->tx_ring_size;
@@ -1475,8 +1470,8 @@ static void macb_tx_error_task(struct work_struct *work)
 	netdev_vdbg(bp->netdev, "%s: q = %u, t = %u, h = %u\n",
 		    __func__, q, txq->tail, txq->head);
 
-	/* Prevent the queue NAPI TX poll from running, as it calls
-	 * macb_tx_complete(), which in turn may call netif_wake_subqueue().
+	/* Prevent the queue NAPI TX poll from running, as it may call
+	 * netif_wake_subqueue().
 	 * As explained below, we have to halt the transmission before updating
 	 * TBQP registers so we call netif_tx_stop_all_queues() to notify the
 	 * network engine about the macb/gem being halted.
@@ -2101,10 +2096,22 @@ static bool macb_tx_complete_pending(struct macb_queue *queue)
 static int macb_tx_poll(struct napi_struct *napi, int budget)
 {
 	struct macb_queue *queue = container_of(napi, struct macb_queue, napi_tx);
+	unsigned int q = queue - queue->bp->queues;
+	struct macb_txq *txq = macb_txq(queue);
 	struct macb *bp = queue->bp;
+	unsigned long flags;
 	int work_done;
 
-	work_done = macb_tx_complete(queue, budget);
+	spin_lock_irqsave(&queue->tx_ptr_lock, flags);
+	work_done = macb_tx_reclaim_frames(queue, budget);
+	if (__netif_subqueue_stopped(bp->netdev, q) &&
+	    CIRC_CNT(txq->head, txq->tail,
+		     bp->ctx->tx_ring_size) <= MACB_TX_WAKEUP_THRESH(bp))
+		netif_wake_subqueue(bp->netdev, q);
+	spin_unlock_irqrestore(&queue->tx_ptr_lock, flags);
+
+	if (work_done)
+		macb_tx_lpi_schedule(bp);
 
 	rmb(); // ensure txubr_pending is up to date
 	if (queue->txubr_pending) {
