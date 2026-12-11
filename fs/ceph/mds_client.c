@@ -1945,8 +1945,23 @@ static void cleanup_session_requests(struct ceph_mds_client *mdsc,
 		req = rb_entry(p, struct ceph_mds_request, r_node);
 		p = rb_next(p);
 		if (req->r_session &&
-		    req->r_session->s_mds == session->s_mds)
+		    req->r_session->s_mds == session->s_mds) {
+			/*
+			 * A sent request may still run on that MDS: it may
+			 * have missed our close, or be unable to kill the
+			 * request yet.  Resend it there, where a duplicate of
+			 * a running request is not run again.  Another MDS
+			 * would run it a second time, and could wait forever
+			 * on a peer request that this one ignores for a
+			 * reqid it already has.  Not when the MDS rejected
+			 * the session: it has dropped the session and its
+			 * requests, and would fail the resend.
+			 */
+			if (req->r_attempts &&
+			    session->s_state != CEPH_MDS_SESSION_REJECTED)
+				req->r_resend_mds = session->s_mds;
 			req->r_attempts = 0;
+		}
 	}
 	mutex_unlock(&mdsc->mutex);
 }
