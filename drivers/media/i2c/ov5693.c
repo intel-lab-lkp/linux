@@ -54,8 +54,9 @@
 /* Analogue Gain */
 #define OV5693_GAIN_CTRL_REG			CCI_REG16(0x350a)
 #define OV5693_GAIN_CTRL_MASK			GENMASK(10, 0)
-#define OV5693_GAIN_MIN				1
-#define OV5693_GAIN_MAX				2047
+/* In sixteenths. Above 62x the gain no longer follows the register. */
+#define OV5693_GAIN_MIN				16
+#define OV5693_GAIN_MAX				992
 #define OV5693_GAIN_DEF				16
 #define OV5693_GAIN_STEP			1
 
