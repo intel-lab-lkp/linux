@@ -26,7 +26,9 @@ properties:
           - const: diodes,pi4ioe5v6534q
           - const: nxp,pcal6534
       - items:
-          - const: kinetic,kts1622
+          - enum:
+              - kinetic,kts1622
+              - ti,tcal9539
           - const: ti,tcal6416
       - items:
           - const: onnn,pca9655
