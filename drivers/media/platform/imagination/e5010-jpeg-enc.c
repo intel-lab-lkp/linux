@@ -1127,6 +1127,7 @@ static void e5010_remove(struct platform_device *pdev)
 
 	pm_runtime_disable(e5010->dev);
 	video_unregister_device(e5010->vdev);
+	devm_free_irq(e5010->dev, platform_get_irq(pdev, 0), e5010);
 	v4l2_m2m_release(e5010->m2m_dev);
 	v4l2_device_unregister(&e5010->v4l2_dev);
 }
