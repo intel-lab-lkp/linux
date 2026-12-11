@@ -716,14 +716,14 @@ static int vl6180_probe(struct i2c_client *client)
 		return ret;
 
 	if (client->irq) {
+		init_completion(&data->completion);
+
 		ret = devm_request_threaded_irq(&client->dev, client->irq,
 						NULL, vl6180_threaded_irq,
 						IRQF_ONESHOT,
 						indio_dev->name, indio_dev);
 		if (ret)
 			return ret;
-
-		init_completion(&data->completion);
 
 		data->trig = devm_iio_trigger_alloc(&client->dev, "%s-dev%d",
 						indio_dev->name, iio_device_id(indio_dev));
