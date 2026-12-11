@@ -2231,6 +2231,44 @@ static void schedule_stock_drain(struct page_counter_stock_pcp __percpu *stock,
 		clear_bit(FLUSHING_CACHED_CHARGE, &pcp_stock->flags);
 }
 
+static void mem_cgroup_disable_stock(struct mem_cgroup *memcg)
+{
+	struct page_counter_stock_pcp __percpu *stock = memcg->memory.stock;
+	int cpu, curcpu;
+
+	if (!stock)
+		return;
+
+	WRITE_ONCE(memcg->memory.stock, NULL);
+	migrate_disable();
+	curcpu = smp_processor_id();
+	for_each_online_cpu(cpu)
+		schedule_stock_drain(stock, &memcg->css, cpu, curcpu);
+	migrate_enable();
+}
+
+/*
+ * Called when a child's memory css goes offline. @memcg is a leaf again once
+ * it has no live children, or once memory is disabled for them. Both are
+ * updated before the child's ->css_offline() runs.
+ */
+static void mem_cgroup_enable_stock(struct mem_cgroup *memcg)
+{
+	struct cgroup *cgrp = memcg->css.cgroup;
+
+	lockdep_assert_held(&cgroup_mutex);
+
+	if (memcg->memory.stock || mem_cgroup_is_root(memcg) ||
+	    css_is_dying(&memcg->css))
+		return;
+
+	if (cgrp->nr_descendants &&
+	    (cgrp->subtree_ss_mask & BIT(memory_cgrp_id)))
+		return;
+
+	WRITE_ONCE(memcg->memory.stock, &memory_stock);
+}
+
 /*
  * Drains all per-CPU charge caches for given root_memcg resp. subtree
  * of the hierarchy under it.
@@ -4350,6 +4388,9 @@ static int mem_cgroup_css_online(struct cgroup_subsys_state *css)
 	 */
 	xa_store(&mem_cgroup_private_ids, memcg->private_id, memcg->private_id_objcg, GFP_KERNEL);
 
+	if (cgroup_subsys_on_dfl(memory_cgrp_subsys) && css->parent)
+		mem_cgroup_disable_stock(parent_mem_cgroup(memcg));
+
 	return 0;
 free_objcg:
 	for_each_node(nid) {
@@ -4402,6 +4443,9 @@ static void mem_cgroup_css_offline(struct cgroup_subsys_state *css)
 	drain_all_stock(memcg);
 
 	mem_cgroup_private_id_kill(memcg);
+
+	if (cgroup_subsys_on_dfl(memory_cgrp_subsys) && css->parent)
+		mem_cgroup_enable_stock(parent_mem_cgroup(memcg));
 }
 
 static void mem_cgroup_css_released(struct cgroup_subsys_state *css)
