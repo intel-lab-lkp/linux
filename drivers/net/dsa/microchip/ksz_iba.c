@@ -843,6 +843,14 @@ static int ksz_iba_ensure_conduit_running(struct ksz_iba *iba)
 	}
 	rtnl_unlock();
 
+	/* Need to wait for queue ready to be able to send packet to switch.
+	 * Note a large timeout value is used because the MAC driver may
+	 * output messages to the console port thus slowing down the link up
+	 * indication.
+	 */
+	poll_timeout_us(int noop = qdisc_tx_is_noop(iba->conduit), !noop, 100,
+			800000, false);
+
 	return ret;
 }
 
