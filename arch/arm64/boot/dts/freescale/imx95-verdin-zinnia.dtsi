@@ -412,7 +412,7 @@
 };
 
 &scmi_iomuxc {
-	pinctrl_uart8_cts_gpio: uart8ctsgrp {
+	pinctrl_uart8_cts_gpio: uart8ctsgpiogrp {
 		fsl,pins = <IMX95_PAD_GPIO_IO14__GPIO2_IO_BIT14	0x51e>; /* SODIMM 143 */
 	};
 
