@@ -86,7 +86,7 @@ int optee_get_revision(struct tee_device *teedev, char *buf, size_t len)
 	return 0;
 }
 
-static void optee_bus_scan(struct work_struct *work)
+void optee_bus_scan(struct work_struct *work)
 {
 	WARN_ON(optee_enumerate_devices(PTA_CMD_GET_DEVICES_SUPP));
 }
@@ -144,7 +144,6 @@ int optee_open(struct tee_context *ctx, bool cap_memref_null)
 		}
 
 		if (!optee->scan_bus_done) {
-			INIT_WORK(&optee->scan_bus_work, optee_bus_scan);
 			schedule_work(&optee->scan_bus_work);
 			optee->scan_bus_done = true;
 		}
@@ -198,6 +197,7 @@ void optee_remove_common(struct optee *optee)
 	blocking_notifier_chain_unregister(&optee_rpmb_intf_added,
 					   &optee->rpmb_intf);
 	cancel_work_sync(&optee->rpmb_scan_bus_work);
+	disable_work_sync(&optee->scan_bus_work);
 	/* Unregister OP-TEE specific client devices on TEE bus */
 	optee_unregister_devices();
 

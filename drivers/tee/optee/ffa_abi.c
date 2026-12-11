@@ -1165,6 +1165,8 @@ static int optee_ffa_probe(struct ffa_device *ffa_dev)
 	if (optee_ffa_protmem_pool_init(optee, sec_caps))
 		pr_info("Protected memory service not available\n");
 
+	INIT_WORK(&optee->scan_bus_work, optee_bus_scan);
+
 	rc = tee_device_register(optee->teedev);
 	if (rc)
 		goto err_unregister_devices;
@@ -1185,6 +1187,7 @@ static int optee_ffa_probe(struct ffa_device *ffa_dev)
 	return 0;
 
 err_unregister_devices:
+	disable_work_sync(&optee->scan_bus_work);
 	optee_unregister_devices();
 	if (optee->ffa.bottom_half_value != U32_MAX)
 		notif_ops->notify_relinquish(ffa_dev,

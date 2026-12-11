@@ -1908,6 +1908,8 @@ static int optee_probe(struct platform_device *pdev)
 	if (optee->smc.sec_caps & OPTEE_SMC_SEC_CAP_DYNAMIC_SHM)
 		pr_info("dynamic shared memory is enabled\n");
 
+	INIT_WORK(&optee->scan_bus_work, optee_bus_scan);
+
 	rc = tee_device_register(optee->teedev);
 	if (rc)
 		goto err_disable_shm_cache;
@@ -1928,6 +1930,7 @@ static int optee_probe(struct platform_device *pdev)
 	return 0;
 
 err_disable_shm_cache:
+	disable_work_sync(&optee->scan_bus_work);
 	if (!optee->rpc_param_count)
 		optee_disable_shm_cache(optee);
 	optee_smc_notif_uninit_irq(optee);
