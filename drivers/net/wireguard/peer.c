@@ -130,6 +130,14 @@ static void peer_remove_after_dead(struct wg_peer *peer)
 	flush_workqueue(peer->device->packet_crypt_wq);
 	/* b.1) For send (but not receive, since that's napi). */
 	flush_workqueue(peer->device->packet_crypt_wq);
+	/* The encrypt workers share one ring, so a worker queued for another
+	 * peer after the first flush began can take a packet of this peer and
+	 * queue transmit_packet_work after the second flush began, which then
+	 * does not wait for it. wg_packet_tx_worker() reads peer->tx_queue
+	 * after its last wg_peer_put(), so it must be done before we drop our
+	 * reference below.
+	 */
+	flush_work(&peer->transmit_packet_work);
 	/* b.2.1) For receive (but not send, since that's wq). */
 	napi_disable(&peer->napi);
 	/* b.2.1) It's now safe to remove the napi struct, which must be done
