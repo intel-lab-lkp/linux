@@ -1490,15 +1490,19 @@ static int ioctl_allocate_iso_resource(struct client *client, union ioctl_arg *a
 	e2->iso_resource.closure = request->closure;
 	e2->iso_resource.type = FW_CDEV_EVENT_ISO_RESOURCE_DEALLOCATED;
 
-	err = add_client_resource(client, &r->resource, release_iso_resource_auto, NULL);
-	if (err < 0)
-		return err;
-	request->handle = r->resource.handle;
-	client_get(client);
+	scoped_guard(mutex, &client->mutex) {
+		err = add_client_resource_locked(client, &r->resource,
+						 release_iso_resource_auto);
+		if (err < 0)
+			return err;
 
-	retain_and_null_ptr(e1);
-	retain_and_null_ptr(e2);
-	schedule_iso_resource_auto(no_free_ptr(r), 0);
+		request->handle = r->resource.handle;
+		client_get(client);
+
+		retain_and_null_ptr(e1);
+		retain_and_null_ptr(e2);
+		schedule_iso_resource_auto(no_free_ptr(r), 0);
+	}
 
 	return 0;
 }
