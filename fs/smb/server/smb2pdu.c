@@ -5261,6 +5261,26 @@ resolve_path:
 		if (rc)
 			goto err_out;
 
+		/*
+		 * The DACL can give MAXIMUM_ALLOWED read, write or delete
+		 * rights that the VFS does not, for example through a group
+		 * ACE. Drop the ones not requested explicitly, so that the
+		 * inode_permission() checks below do not fail the open on them.
+		 */
+		if (req->DesiredAccess & FILE_MAXIMAL_ACCESS_LE &&
+		    !(daccess & FILE_MAXIMAL_ACCESS_LE) &&
+		    !S_ISDIR(d_inode(path.dentry)->i_mode)) {
+			__le32 vfs_access, asked;
+
+			asked = smb_map_generic_desired_access(req->DesiredAccess);
+			ksmbd_vfs_query_maximal_access(idmap, path.dentry,
+						       &vfs_access);
+			daccess &= vfs_access | asked |
+				   ~(FILE_READ_DESIRED_ACCESS_LE |
+				     FILE_WRITE_DESIRE_ACCESS_LE |
+				     FILE_DELETE_LE);
+		}
+
 		if (maximal_access_ctxt) {
 			maximal_access = FILE_MAXIMAL_ACCESS_LE;
 			rc = smb_check_perm_dacl(conn, &path, &maximal_access,
