@@ -300,6 +300,18 @@ static int iter_intervals_update_state(struct scmi_iterator_state *st,
 	st->num_remaining = NUM_INTERVALS_REMAINING(flags);
 
 	/*
+	 * The number of intervals is used to walk the reply, so it has
+	 * to be covered by the length of the reply itself.
+	 */
+	if (st->rx_len < sizeof(*r) ||
+	    st->num_returned >
+			(st->rx_len - sizeof(*r)) / sizeof(r->intervals[0])) {
+		dev_err(dev, "Sensor ID:%d advertises too many intervals\n",
+			s->id);
+		return -EINVAL;
+	}
+
+	/*
 	 * Max intervals is not declared previously anywhere so we
 	 * assume it's returned+remaining on first call.
 	 */
