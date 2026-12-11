@@ -359,10 +359,6 @@ mt7621_gpio_irq_setup(struct platform_device *pdev,
 		return -ENXIO;
 	}
 
-	irq_set_chained_handler_and_data(priv->gpio_irq,
-					 mt7621_gpio_irq_handler, priv);
-	irq_set_status_flags(priv->gpio_irq, IRQ_DISABLE_UNLAZY);
-
 	return 0;
 }
 
@@ -480,6 +476,12 @@ mt7621_gpio_probe(struct platform_device *pdev)
 		ret = mt7621_gpio_bank_probe(dev, i);
 		if (ret)
 			return ret;
+	}
+
+	if (mtk->gpio_irq > 0) {
+		irq_set_chained_handler_and_data(mtk->gpio_irq,
+						 mt7621_gpio_irq_handler, mtk);
+		irq_set_status_flags(mtk->gpio_irq, IRQ_DISABLE_UNLAZY);
 	}
 
 	return 0;
