@@ -658,6 +658,25 @@ static const struct irq_chip tegra186_gpio_irq_chip = {
 	GPIOCHIP_IRQ_RESOURCE_HELPERS,
 };
 
+static void tegra186_gpio_disable_unhandled_irq(struct tegra_gpio *gpio,
+						unsigned int hwirq)
+{
+	void __iomem *base;
+	u32 value;
+
+	base = tegra186_gpio_get_base(gpio, hwirq);
+	if (WARN_ON(base == NULL))
+		return;
+
+	value = readl(base + TEGRA186_GPIO_ENABLE_CONFIG);
+	value &= ~TEGRA186_GPIO_ENABLE_CONFIG_INTERRUPT;
+	writel(value, base + TEGRA186_GPIO_ENABLE_CONFIG);
+	writel(1, base + TEGRA186_GPIO_INTERRUPT_CLEAR);
+
+	dev_warn_ratelimited(gpio->gpio.parent,
+			     "disabled unhandled interrupt, hwirq = %u\n", hwirq);
+}
+
 static void tegra186_gpio_irq(struct irq_desc *desc)
 {
 	struct tegra_gpio *gpio = irq_desc_get_handler_data(desc);
@@ -688,8 +707,8 @@ static void tegra186_gpio_irq(struct irq_desc *desc)
 		value = readl(base + TEGRA186_GPIO_INTERRUPT_STATUS(1));
 
 		for_each_set_bit(pin, &value, port->pins) {
-			int ret = generic_handle_domain_irq(domain, offset + pin);
-			WARN_RATELIMIT(ret, "hwirq = %d", offset + pin);
+			if (generic_handle_domain_irq(domain, offset + pin))
+				tegra186_gpio_disable_unhandled_irq(gpio, offset + pin);
 		}
 
 skip:
