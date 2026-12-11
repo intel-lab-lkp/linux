@@ -173,6 +173,7 @@ auto-test-targets :=			\
 	enq_last_no_enq_fails		\
 	ddsp_bogus_dsq_fail		\
 	ddsp_vtimelocal_fail		\
+	dispatch_kick			\
 	dsp_local_on			\
 	enable_cmask			\
 	enq_select_cpu			\
