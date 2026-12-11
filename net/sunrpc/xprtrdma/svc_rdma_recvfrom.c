@@ -219,6 +219,17 @@ struct svc_rdma_recv_ctxt *svc_rdma_recv_ctxt_get(struct svcxprt_rdma *rdma)
 void svc_rdma_recv_ctxt_put(struct svcxprt_rdma *rdma,
 			    struct svc_rdma_recv_ctxt *ctxt)
 {
+	/* Upper layers can modify a Receive buffer after receipt (see
+	 * krb5p unwrap).
+	 */
+	if (ctxt->rc_byte_len) {
+		ib_dma_sync_single_for_device(rdma->sc_cm_id->device,
+					      ctxt->rc_recv_sge.addr,
+					      ctxt->rc_byte_len,
+					      DMA_FROM_DEVICE);
+		ctxt->rc_byte_len = 0;
+	}
+
 	svc_rdma_cc_release(rdma, &ctxt->rc_cc, DMA_FROM_DEVICE);
 
 	/* @rc_page_count is normally zero here, but error flows
