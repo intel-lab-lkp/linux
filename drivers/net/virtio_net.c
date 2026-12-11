@@ -4020,6 +4020,13 @@ static int virtnet_vlan_rx_kill_vid(struct net_device *dev,
 	return 0;
 }
 
+static int virtnet_restore_vid(struct net_device *vdev, int vid, void *arg)
+{
+	struct virtnet_info *vi = arg;
+
+	return virtnet_vlan_rx_add_vid(vi->dev, htons(ETH_P_8021Q), vid);
+}
+
 static void virtnet_clean_affinity(struct virtnet_info *vi)
 {
 	int i;
@@ -5825,8 +5832,12 @@ static int virtnet_restore_up(struct virtio_device *vdev)
 
 	rtnl_lock();
 
-	/* The reset reverted the MAC address to the device's default. */
+	/* The reset reverted the MAC address to the device's default and
+	 * emptied the VLAN filter table.
+	 */
 	virtnet_send_mac_address(vi, vi->dev->dev_addr);
+	if (vi->dev->features & NETIF_F_HW_VLAN_CTAG_FILTER)
+		vlan_for_each(vi->dev, virtnet_restore_vid, vi);
 
 	if (netif_running(vi->dev))
 		err = virtnet_open(vi->dev);
