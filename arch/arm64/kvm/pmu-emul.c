@@ -192,6 +192,7 @@ void kvm_pmu_vcpu_init(struct kvm_vcpu *vcpu)
 
 	for (i = 0; i < KVM_ARMV8_PMU_MAX_COUNTERS; i++)
 		pmu->pmc[i].idx = i;
+	atomic64_set(&pmu->pmovs_pending, 0);
 }
 
 /**
