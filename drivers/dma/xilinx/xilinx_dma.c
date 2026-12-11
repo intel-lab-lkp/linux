@@ -3126,17 +3126,6 @@ static int xilinx_dma_chan_probe(struct xilinx_dma_device *xdev,
 
 	xdev->common.directions |= BIT(chan->direction);
 
-	/* Request the interrupt */
-	chan->irq = of_irq_get(node, chan->tdest);
-	if (chan->irq < 0)
-		return dev_err_probe(xdev->dev, chan->irq, "failed to get irq\n");
-	err = request_irq(chan->irq, xdev->dma_config->irq_handler,
-			  IRQF_SHARED, "xilinx-dma-controller", chan);
-	if (err) {
-		dev_err(xdev->dev, "unable to request IRQ %d\n", chan->irq);
-		return err;
-	}
-
 	if (xdev->dma_config->dmatype == XDMA_TYPE_AXIDMA) {
 		chan->start_transfer = xilinx_dma_start_transfer;
 		chan->stop_transfer = xilinx_dma_stop_transfer;
@@ -3163,6 +3152,17 @@ static int xilinx_dma_chan_probe(struct xilinx_dma_device *xdev,
 
 	/* Initialize the tasklet */
 	tasklet_setup(&chan->tasklet, xilinx_dma_do_tasklet);
+
+	/* Request the interrupt */
+	chan->irq = of_irq_get(node, chan->tdest);
+	if (chan->irq < 0)
+		return dev_err_probe(xdev->dev, chan->irq, "failed to get irq\n");
+	err = request_irq(chan->irq, xdev->dma_config->irq_handler,
+			  IRQF_SHARED, "xilinx-dma-controller", chan);
+	if (err) {
+		dev_err(xdev->dev, "unable to request IRQ %d\n", chan->irq);
+		return err;
+	}
 
 	/*
 	 * Initialize the DMA channel and add it to the DMA engine channels
