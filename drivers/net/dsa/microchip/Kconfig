@@ -37,6 +37,17 @@ config NET_DSA_MICROCHIP_KSZ_IBA
 	  To compile this driver as a module, choose M here. The module will be
 	  called ksz_iba.
 
+config NET_DSA_MICROCHIP_KSZ_IBA_KUNIT_TEST
+	bool "KUnit tests for the KSZ IBA transport" if !KUNIT_ALL_TESTS
+	depends on KUNIT=y
+	depends on NET_DSA_MICROCHIP_KSZ_IBA=y
+	default KUNIT_ALL_TESTS
+	help
+	  This builds unit tests for KSZ in-band management register encoding,
+	  retry policy, tail-tag transitions, per-instance isolation, and
+	  response validation. Enable this option only for kernel development
+	  and testing.
+
 config NET_DSA_MICROCHIP_KSZ_SPI
 	tristate "KSZ series SPI connected switch driver"
 	depends on NET_DSA_MICROCHIP_KSZ_COMMON && SPI
