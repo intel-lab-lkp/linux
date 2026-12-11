@@ -371,10 +371,6 @@ static int v3d_platform_drm_probe(struct platform_device *pdev)
 	if (IS_ERR(v3d->clk))
 		return dev_err_probe(dev, PTR_ERR(v3d->clk), "Failed to get V3D clock\n");
 
-	ret = v3d_irq_init(v3d);
-	if (ret)
-		return ret;
-
 	v3d_perfmon_init(v3d);
 
 	v3d->mmu_scratch = dma_alloc_wc(dev, 4096, &v3d->mmu_scratch_paddr,
@@ -402,6 +398,10 @@ static int v3d_platform_drm_probe(struct platform_device *pdev)
 		if (ret)
 			goto gem_destroy;
 	}
+
+	ret = v3d_irq_init(v3d);
+	if (ret)
+		goto runtime_pm_put;
 
 	mmu_debug = V3D_READ(V3D_MMU_DEBUG_INFO);
 	mask = DMA_BIT_MASK(30 + V3D_GET_FIELD(mmu_debug, V3D_MMU_PA_WIDTH));
