@@ -1187,12 +1187,30 @@ static const struct r820t_config rtl2832u_r820t_config = {
 	.rafael_chip = CHIP_R820T,
 };
 
+static const struct r820t_config rtl2832u_r828s_config = {
+	.i2c_addr = 0x1a,
+	.xtal = 28800000,
+	.max_i2c_msg_len = 2,
+	.rafael_chip = CHIP_R828S,
+};
+
 static const struct r820t_config rtl2832u_r828d_config = {
 	.i2c_addr = 0x3a,
 	.xtal = 16000000,
 	.max_i2c_msg_len = 2,
 	.rafael_chip = CHIP_R828D,
 };
+
+/*
+ * The RTL-SDR Blog V4L uses the generic Realtek USB IDs, and its R828S tuner
+ * answers the R820T probe, so it can only be told apart by its USB strings.
+ */
+static bool rtl28xxu_is_rtlsdr_blog_v4l(struct usb_device *udev)
+{
+	return udev->manufacturer && udev->product &&
+	       !strcmp(udev->manufacturer, "RTLSDRBlog") &&
+	       !strcmp(udev->product, "Blog V4L");
+}
 
 static int rtl2832u_tuner_attach(struct dvb_usb_adapter *adap)
 {
@@ -1309,6 +1327,8 @@ static int rtl2832u_tuner_attach(struct dvb_usb_adapter *adap)
 	case TUNER_RTL2832_R820T:
 		fe = dvb_attach(r820t_attach, adap->fe[0],
 				dev->demod_i2c_adapter,
+				rtl28xxu_is_rtlsdr_blog_v4l(d->udev) ?
+				&rtl2832u_r828s_config :
 				&rtl2832u_r820t_config);
 
 		/* Use tuner to get the signal strength */
