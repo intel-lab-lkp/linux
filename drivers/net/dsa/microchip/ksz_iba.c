@@ -113,6 +113,7 @@ struct ksz_iba {
 	bool registered;
 	bool packet_type_registered;
 	bool conduit_opened;
+	struct work_struct check_queue;
 };
 
 static LIST_HEAD(ksz_iba_instances);
@@ -872,6 +873,33 @@ bool ksz_iba_supplier_unbinding(enum dl_dev_state state)
 }
 EXPORT_SYMBOL_IF_KUNIT(ksz_iba_supplier_unbinding);
 
+static void check_queue_work(struct work_struct *work)
+{
+	struct ksz_iba *iba = container_of(work, struct ksz_iba, check_queue);
+	struct ksz_device *dev = iba->swdev;
+	struct dsa_switch *ds = dev->ds;
+
+	/* For USB MAC driver like LAN78XX using old PHY model there is no wait
+	 * to get transmit queue ready, but for new driver using phylink model
+	 * the wait can be up to 400 ms.  That is why a task is used to check
+	 * the transmit queue is ready rather than indicating IBA is ready
+	 * directly in ksz_iba_start_transfers().  With a fix to that driver
+	 * the wait can be lower to 40 ms.
+	 */
+	poll_timeout_us(int ready = netif_carrier_ok(iba->conduit) &&
+			!qdisc_tx_is_noop(iba->conduit), ready, 1000, 400000,
+			false);
+	dev->iba_off = false;
+
+	/* Use this indication to avoid waiting again if a real suspend/resume
+	 * was executed when the conduit is down.
+	 */
+	dev->suspending = true;
+	if (ds->ops->resume)
+		ds->ops->resume(ds);
+	dev->suspending = false;
+}
+
 static void ksz_iba_stop_transfers(struct ksz_iba *iba)
 {
 	struct ksz_device *dev = iba->swdev;
@@ -892,6 +920,12 @@ static void ksz_iba_stop_transfers(struct ksz_iba *iba)
 	complete_all(&iba->response_done);
 	mutex_lock(&iba->transfer_lock);
 	mutex_unlock(&iba->transfer_lock);
+}
+
+static void ksz_iba_start_transfers(struct ksz_iba *iba)
+{
+	WRITE_ONCE(iba->stopping, false);
+	schedule_work(&iba->check_queue);
 }
 
 static int ksz_iba_probe(struct platform_device *pdev)
@@ -956,6 +990,7 @@ static int ksz_iba_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_register_switch;
 
+	INIT_WORK(&iba->check_queue, check_queue_work);
 	platform_set_drvdata(pdev, iba->swdev);
 
 	mutex_lock(&ksz_iba_instances_lock);
@@ -1024,14 +1059,109 @@ static struct platform_driver ksz_iba_driver = {
 	},
 };
 
+static void ksz_iba_reprobe(struct work_struct *work);
+static DECLARE_WORK(ksz_iba_reprobe_work, ksz_iba_reprobe);
+
+struct ksz_iba_conduit_match {
+	struct net_device *netdev;
+	bool found;
+};
+
+static int ksz_iba_match_conduit(struct device *dev, void *data)
+{
+	struct ksz_iba_conduit_match *match = data;
+	struct device_node *conduit_np;
+	struct net_device *conduit;
+	u32 cpu_port;
+	int ret;
+
+	if (!dev->of_node || !of_match_node(ksz_iba_dt_ids, dev->of_node))
+		return 0;
+
+	ret = ksz_iba_find_conduit(dev->of_node, &conduit_np, &cpu_port);
+	if (ret)
+		return 0;
+	conduit = of_find_net_device_by_node(conduit_np);
+	of_node_put(conduit_np);
+	if (!conduit)
+		return 0;
+
+	match->found = conduit == match->netdev;
+	put_device(&conduit->dev);
+	return match->found;
+}
+
+static int ksz_iba_netdevice_event(struct notifier_block *unused,
+				   unsigned long event, void *ptr)
+{
+	struct net_device *netdev = netdev_notifier_info_to_dev(ptr);
+	struct ksz_iba_conduit_match match = { .netdev = netdev };
+	struct ksz_iba *iba;
+
+	if (event == NETDEV_GOING_DOWN || event == NETDEV_UP) {
+		/* The supplier can hold the platform device lock while
+		 * unregistering the conduit.  Track live instances separately
+		 * so GOING_DOWN can always quiesce IBA before DSA teardown
+		 * issues transactions.
+		 */
+		mutex_lock(&ksz_iba_instances_lock);
+		list_for_each_entry(iba, &ksz_iba_instances, list) {
+			if (iba->conduit != netdev)
+				continue;
+			if (event == NETDEV_GOING_DOWN)
+				ksz_iba_stop_transfers(iba);
+			else
+				ksz_iba_start_transfers(iba);
+		}
+		mutex_unlock(&ksz_iba_instances_lock);
+		return NOTIFY_DONE;
+	}
+
+	if (event == NETDEV_REGISTER) {
+		bus_for_each_dev(&platform_bus_type, NULL, &match,
+				 ksz_iba_match_conduit);
+		if (match.found)
+			schedule_work(&ksz_iba_reprobe_work);
+	}
+
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block ksz_iba_netdevice_notifier = {
+	.notifier_call = ksz_iba_netdevice_event,
+};
+
+static void ksz_iba_reprobe(struct work_struct *work)
+{
+	int ret;
+
+	ret = driver_attach(&ksz_iba_driver.driver);
+	if (ret)
+		pr_err_ratelimited("ksz-iba: conduit reprobe failed: %d\n", ret);
+}
+
 static int __init ksz_iba_init(void)
 {
-	return platform_driver_register(&ksz_iba_driver);
+	int ret;
+
+	ret = platform_driver_register(&ksz_iba_driver);
+	if (ret)
+		return ret;
+
+	ret = register_netdevice_notifier(&ksz_iba_netdevice_notifier);
+	if (ret) {
+		platform_driver_unregister(&ksz_iba_driver);
+		return ret;
+	}
+
+	return 0;
 }
 module_init(ksz_iba_init);
 
 static void __exit ksz_iba_exit(void)
 {
+	unregister_netdevice_notifier(&ksz_iba_netdevice_notifier);
+	cancel_work_sync(&ksz_iba_reprobe_work);
 	platform_driver_unregister(&ksz_iba_driver);
 }
 module_exit(ksz_iba_exit);
