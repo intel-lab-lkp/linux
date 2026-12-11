@@ -495,11 +495,23 @@ static int qcomtee_update_args(struct qcomtee_arg *u,
 
 	ob = ib;
 	qcomtee_arg_for_each_output_buffer(i, u) {
+		size_t offset = msg->args[ob].b.offset;
+		size_t size = msg->args[ob].b.size;
+		size_t end;
 		void *msgptr; /* Address of buffer payload: */
-		/* QTEE can override the size to a smaller value. */
-		u[i].b.size = msg->args[ob].b.size;
 
-		msgptr = qcomtee_msg_offset_to_ptr(msg, msg->args[ob].b.offset);
+		if (size > u[i].b.size ||
+		    check_add_overflow(offset, size, &end) ||
+		    end > oic->in_msg.size) {
+			ret = -EINVAL;
+			ob++;
+			continue;
+		}
+
+		/* QTEE can override the size to a smaller value. */
+		u[i].b.size = size;
+
+		msgptr = qcomtee_msg_offset_to_ptr(msg, offset);
 		/* Userspace client or kernel client!? */
 		if (!(u[i].flags & QCOMTEE_ARG_FLAGS_UADDR))
 			memcpy(u[i].b.addr, msgptr, u[i].b.size);
@@ -545,17 +557,43 @@ static int qcomtee_prepare_args(struct qcomtee_object_invoke_ctx *oic)
 	/* Use the output message buffer in 'oic'. */
 	msg = oic->out_msg.addr;
 
+	if (qcomtee_msg_args(msg) > QCOMTEE_ARGS_MAX ||
+	    struct_size(msg, args, qcomtee_msg_args(msg)) > oic->out_msg.size) {
+		oic->u[0].type = QCOMTEE_ARG_TYPE_INV;
+		return -EINVAL;
+	}
+
 	qcomtee_msg_for_each_input_buffer(i, msg) {
-		oic->u[i].b.addr =
-			qcomtee_msg_offset_to_ptr(msg, msg->args[i].b.offset);
-		oic->u[i].b.size = msg->args[i].b.size;
+		size_t offset = msg->args[i].b.offset;
+		size_t size = msg->args[i].b.size;
+		size_t end;
+
+		if (check_add_overflow(offset, size, &end) ||
+		    end > oic->out_msg.size) {
+			oic->u[i].b.addr = NULL;
+			oic->u[i].b.size = 0;
+			ret = -EINVAL;
+		} else {
+			oic->u[i].b.addr = qcomtee_msg_offset_to_ptr(msg, offset);
+			oic->u[i].b.size = size;
+		}
 		oic->u[i].type = QCOMTEE_ARG_TYPE_IB;
 	}
 
 	qcomtee_msg_for_each_output_buffer(i, msg) {
-		oic->u[i].b.addr =
-			qcomtee_msg_offset_to_ptr(msg, msg->args[i].b.offset);
-		oic->u[i].b.size = msg->args[i].b.size;
+		size_t offset = msg->args[i].b.offset;
+		size_t size = msg->args[i].b.size;
+		size_t end;
+
+		if (check_add_overflow(offset, size, &end) ||
+		    end > oic->out_msg.size) {
+			oic->u[i].b.addr = NULL;
+			oic->u[i].b.size = 0;
+			ret = -EINVAL;
+		} else {
+			oic->u[i].b.addr = qcomtee_msg_offset_to_ptr(msg, offset);
+			oic->u[i].b.size = size;
+		}
 		oic->u[i].type = QCOMTEE_ARG_TYPE_OB;
 	}
 
