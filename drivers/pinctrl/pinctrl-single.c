@@ -1659,7 +1659,7 @@ static int pcs_irq_init_chained_handler(struct pcs_device *pcs,
 	return 0;
 }
 
-static int pcs_save_context(struct pcs_device *pcs)
+static void pcs_save_context(struct pcs_device *pcs)
 {
 	int i, mux_bytes;
 	u64 *regsl;
@@ -1667,12 +1667,6 @@ static int pcs_save_context(struct pcs_device *pcs)
 	u16 *regshw;
 
 	mux_bytes = pcs->width / BITS_PER_BYTE;
-
-	if (!pcs->saved_vals) {
-		pcs->saved_vals = devm_kzalloc(pcs->dev, pcs->size, GFP_ATOMIC);
-		if (!pcs->saved_vals)
-			return -ENOMEM;
-	}
 
 	switch (pcs->width) {
 	case 64:
@@ -1691,8 +1685,6 @@ static int pcs_save_context(struct pcs_device *pcs)
 			*regshw++ = pcs->read(pcs->base + i);
 		break;
 	}
-
-	return 0;
 }
 
 static void pcs_restore_context(struct pcs_device *pcs)
@@ -1727,13 +1719,8 @@ static int pinctrl_single_suspend_noirq(struct device *dev)
 {
 	struct pcs_device *pcs = dev_get_drvdata(dev);
 
-	if (pcs->flags & PCS_CONTEXT_LOSS_OFF) {
-		int ret;
-
-		ret = pcs_save_context(pcs);
-		if (ret < 0)
-			return ret;
-	}
+	if (pcs->flags & PCS_CONTEXT_LOSS_OFF)
+		pcs_save_context(pcs);
 
 	return pinctrl_force_sleep(pcs->pctl);
 }
@@ -1894,6 +1881,12 @@ static int pcs_probe(struct platform_device *pdev)
 	}
 
 	pcs->size = resource_size(pcs->res);
+	if (pcs->flags & PCS_CONTEXT_LOSS_OFF) {
+		pcs->saved_vals = devm_kmalloc(pcs->dev, pcs->size, GFP_KERNEL);
+		if (!pcs->saved_vals)
+			return -ENOMEM;
+	}
+
 	pcs->base = devm_ioremap(pcs->dev, pcs->res->start, pcs->size);
 	if (!pcs->base) {
 		dev_err(pcs->dev, "could not ioremap\n");
