@@ -232,6 +232,8 @@ static int sp_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 {
 	struct sp_device *sp;
 	struct sp_pci *sp_pci;
+	const struct ccp_vdata *ccp_vdata;
+	resource_size_t min_size;
 	struct device *dev = &pdev->dev;
 	void __iomem * const *iomap_table;
 	int bar_mask;
@@ -258,6 +260,18 @@ static int sp_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	if (ret) {
 		dev_err(dev, "pcim_enable_device failed (%d)\n", ret);
 		goto e_err;
+	}
+
+	ccp_vdata = sp->dev_vdata->ccp_vdata;
+	if (ccp_vdata) {
+		min_size = (resource_size_t)ccp_vdata->offset +
+			   ccp_vdata->io_regs_size;
+		if (pci_resource_len(pdev, sp->dev_vdata->bar) < min_size) {
+			dev_err(dev, "BAR %u is too small for CCP registers\n",
+				sp->dev_vdata->bar);
+			ret = -ENODEV;
+			goto e_err;
+		}
 	}
 
 	bar_mask = pci_select_bars(pdev, IORESOURCE_MEM);

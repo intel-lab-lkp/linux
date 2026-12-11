@@ -41,6 +41,7 @@ struct ccp_vdata {
 	void (*setup)(struct ccp_device *);
 	const struct ccp_actions *perform;
 	const unsigned int offset;
+	const unsigned int io_regs_size;
 	const unsigned int rsamax;
 };
 

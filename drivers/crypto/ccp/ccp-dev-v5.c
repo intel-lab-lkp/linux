@@ -1119,6 +1119,8 @@ const struct ccp_vdata ccpv5a = {
 	.setup = ccp5_config,
 	.perform = &ccp5_actions,
 	.offset = 0x0,
+	.io_regs_size = CMD5_Q_STATUS_INCR * MAX_HW_QUEUES +
+			CMD5_Q_AX_CACHE_BASE + sizeof(u32),
 	.rsamax = CCP5_RSA_MAX_WIDTH,
 };
 
@@ -1128,5 +1130,6 @@ const struct ccp_vdata ccpv5b = {
 	.setup = ccp5other_config,
 	.perform = &ccp5_actions,
 	.offset = 0x0,
+	.io_regs_size = CMD5_CLK_GATE_CTL_OFFSET + sizeof(u32),
 	.rsamax = CCP5_RSA_MAX_WIDTH,
 };

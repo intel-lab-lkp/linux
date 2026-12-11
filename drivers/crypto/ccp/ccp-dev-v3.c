@@ -589,6 +589,8 @@ const struct ccp_vdata ccpv3_platform = {
 	.setup = NULL,
 	.perform = &ccp3_actions,
 	.offset = 0,
+	.io_regs_size = CMD_Q_CACHE_BASE +
+			CMD_Q_CACHE_INC * (MAX_HW_QUEUES - 1) + sizeof(u32),
 	.rsamax = CCP_RSA_MAX_WIDTH,
 };
 
@@ -597,5 +599,7 @@ const struct ccp_vdata ccpv3 = {
 	.setup = NULL,
 	.perform = &ccp3_actions,
 	.offset = 0x20000,
+	.io_regs_size = CMD_Q_CACHE_BASE +
+			CMD_Q_CACHE_INC * (MAX_HW_QUEUES - 1) + sizeof(u32),
 	.rsamax = CCP_RSA_MAX_WIDTH,
 };
