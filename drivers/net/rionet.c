@@ -579,18 +579,19 @@ static int rionet_add_dev(struct device *dev, struct subsys_interface *sif)
 			goto out;
 		}
 
+		INIT_LIST_HEAD(&nets[netid].peers);
+		spin_lock_init(&nets[netid].lock);
+		nets[netid].nact = 0;
+		nets[netid].ndev = ndev;
+
 		rc = rionet_setup_netdev(rdev->net->hport, ndev);
 		if (rc) {
 			printk(KERN_ERR "%s: failed to setup netdev (rc=%d)\n",
 			       DRV_NAME, rc);
 			free_netdev(ndev);
+			nets[netid].ndev = NULL;
 			goto out;
 		}
-
-		INIT_LIST_HEAD(&nets[netid].peers);
-		spin_lock_init(&nets[netid].lock);
-		nets[netid].nact = 0;
-		nets[netid].ndev = ndev;
 	}
 
 	/*
