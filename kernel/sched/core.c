@@ -3220,7 +3220,14 @@ static int __set_cpus_allowed_ptr_locked(struct task_struct *p,
 	}
 
 	if (!(ctx->flags & SCA_MIGRATE_ENABLE)) {
-		if (cpumask_equal(&p->cpus_mask, ctx->new_mask)) {
+		/*
+		 * @p can have this mask already, from sched_setaffinity()
+		 * without admission control. A move with SCA_DL_BW_RESERVED
+		 * must still reach set_cpus_allowed_dl(). Else both the
+		 * source and the destination count the bandwidth.
+		 */
+		if (cpumask_equal(&p->cpus_mask, ctx->new_mask) &&
+		    !(ctx->flags & SCA_DL_BW_RESERVED)) {
 			if (ctx->flags & SCA_USER)
 				swap(p->user_cpus_ptr, ctx->user_mask);
 			goto out;
@@ -3292,6 +3299,22 @@ int set_cpus_allowed_ptr(struct task_struct *p, const struct cpumask *new_mask)
 	return __set_cpus_allowed_ptr(p, &ac);
 }
 EXPORT_SYMBOL_GPL(set_cpus_allowed_ptr);
+
+/*
+ * Set the affinity of @p to @new_mask, as set_cpus_allowed_ptr() does.
+ * Also move the deadline bandwidth of @p to the root domain of
+ * @new_mask. The caller must have made room for it there. Return 0 on
+ * success, or a negative error code.
+ */
+int set_cpus_allowed_bw_reserved(struct task_struct *p, const struct cpumask *new_mask)
+{
+	struct affinity_context ac = {
+		.new_mask  = new_mask,
+		.flags     = SCA_DL_BW_RESERVED,
+	};
+
+	return __set_cpus_allowed_ptr(p, &ac);
+}
 
 /*
  * Change a given task's CPU affinity to the intersection of its current
