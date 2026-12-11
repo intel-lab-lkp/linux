@@ -891,19 +891,23 @@ int qcomtee_object_do_invoke(struct qcomtee_object_invoke_ctx *oic,
 {
 	/* User can not set bits used by transport. */
 	if (op & ~QCOMTEE_MSG_OBJECT_OP_MASK)
-		return -EINVAL;
+		goto err_put;
 
 	/* User can only invoke QTEE hosted objects. */
 	if (typeof_qcomtee_object(object) != QCOMTEE_OBJECT_TYPE_TEE &&
 	    typeof_qcomtee_object(object) != QCOMTEE_OBJECT_TYPE_ROOT)
-		return -EINVAL;
+		goto err_put;
 
 	/* User cannot directly issue these operations to QTEE. */
 	if (op == QCOMTEE_MSG_OBJECT_OP_RELEASE ||
 	    op == QCOMTEE_MSG_OBJECT_OP_RETAIN)
-		return -EINVAL;
+		goto err_put;
 
 	return qcomtee_object_do_invoke_internal(oic, object, op, u, result);
+
+err_put:
+	qcomtee_qtee_objects_put(u);
+	return -EINVAL;
 }
 
 /**
