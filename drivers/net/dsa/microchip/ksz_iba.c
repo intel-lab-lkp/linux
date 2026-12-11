@@ -106,6 +106,7 @@ struct ksz_iba {
 	bool expected_tail_tagging;
 	bool waiting;
 	bool tail_tagging;
+	bool ptp_running;
 	bool stopping;
 	bool registered;
 	bool packet_type_registered;
@@ -291,15 +292,36 @@ static struct sk_buff *ksz_iba_request(struct ksz_iba *iba, u32 command,
 	put_unaligned_be16(KSZ_IBA_CODE_NORMAL, frame + KSZ_IBA_CODE_OFFSET);
 	put_unaligned_be32(command, frame + KSZ_IBA_COMMAND_OFFSET);
 	put_unaligned_be32(value, frame + KSZ_IBA_VALUE_OFFSET);
-	if (iba->tail_tagging)
+	if (iba->tail_tagging) {
+		if (iba->ptp_running)
+			put_unaligned_be32(0, skb_put(skb, 4));
 		put_unaligned_be16(KSZ_IBA_TAIL_TAG_LOOKUP,
 				   skb_put(skb, KSZ_IBA_TAIL_TAG_LENGTH));
+	}
 
 	skb->dev = iba->conduit;
 	skb->protocol = htons(KSZ_IBA_ETHERTYPE);
 	skb_reset_mac_header(skb);
 	skb_set_network_header(skb, ETH_HLEN);
 	return skb;
+}
+
+static bool ksz_iba_ptp_transition(unsigned int width, u32 reg, u32 value,
+				   bool *enabled)
+{
+	if (width == 8) {
+		if (reg > 0)
+			reg--;
+		else
+			return false;
+	}
+	if (reg != REG_PTP_MSG_CONF1)
+		return false;
+	if (width == 32)
+		value >>= 16;
+
+	*enabled = value & PTP_ENABLE;
+	return true;
 }
 
 VISIBLE_IF_KUNIT
@@ -323,7 +345,9 @@ static int ksz_iba_transfer(struct ksz_iba *iba, unsigned int operation,
 {
 	bool tail_tag_transition = false;
 	bool tail_tag_enabled = false;
+	bool ptp_transition = false;
 	bool initial_tail_tagging;
+	bool ptp_enabled = false;
 	unsigned int attempts;
 	int ret = -ETIMEDOUT;
 	unsigned long flags;
@@ -352,6 +376,11 @@ static int ksz_iba_transfer(struct ksz_iba *iba, unsigned int operation,
 						    *value, cpu_port_ctrl,
 						    &tail_tag_enabled);
 	}
+
+	/* Check whether PTP is disabled/enabled when tail tagging is on. */
+	if (operation == KSZ_IBA_CMD_WRITE && iba->tail_tagging)
+		ptp_transition = ksz_iba_ptp_transition(width, reg, *value,
+							&ptp_enabled);
 	attempts = ksz_iba_transfer_attempts(operation, tail_tag_transition);
 	mutex_lock(&iba->transfer_lock);
 	initial_tail_tagging = iba->tail_tagging;
@@ -417,6 +446,8 @@ static int ksz_iba_transfer(struct ksz_iba *iba, unsigned int operation,
 						iba->response_value);
 			if (tail_tag_transition)
 				iba->tail_tagging = tail_tag_enabled;
+			if (ptp_transition)
+				iba->ptp_running = ptp_enabled;
 			ret = 0;
 			break;
 		}
