@@ -155,6 +155,24 @@ Description:
 		See the I3C specification for more details about these HDR
 		modes.
 
+What:		/sys/bus/i3c/devices/i3c-<bus-id>/<bus-id>-<device-pid>/status
+KernelVersion:  7.4
+Contact:	linux-i3c@vger.kernel.org
+Description:
+		Read-only attribute that exposes the Device Status of device
+		<bus-id>-<device-pid>. Each read sends a GETSTATUS (Get Device
+		Status) Common Command Code (CCC) to the device and returns the
+		16-bit Device Status it replied with, as a hexadecimal value.
+		The value is not cached, and the read fails if a response to
+		the CCC could not be obtained.
+
+		The Device Status reports the pending interrupt, protocol
+		error, activity mode and vendor reserved fields. See the I3C
+		specification for more details.
+
+		This is useful for checking whether a device is still present
+		and responding on the bus.
+
 What:		/sys/bus/i3c/devices/<bus-id>-<device-pid>
 KernelVersion:  5.0
 Contact:	linux-i3c@vger.kernel.org
