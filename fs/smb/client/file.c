@@ -3608,7 +3608,9 @@ cifs_strict_writev(struct kiocb *iocb, struct iov_iter *from)
 	struct cifsFileInfo *cfile = (struct cifsFileInfo *)
 						iocb->ki_filp->private_data;
 	struct cifs_tcon *tcon = tlink_tcon(cfile->tlink);
+	struct kiocb sync_iocb;
 	ssize_t written;
+	bool cache_read;
 
 	written = cifs_get_writer(cinode);
 	if (written)
@@ -3631,9 +3633,19 @@ cifs_strict_writev(struct kiocb *iocb, struct iov_iter *from)
 	 * affected pages because it may cause a error with mandatory locks on
 	 * these pages but not on the region from pos to ppos+len-1.
 	 */
-	written = netfs_file_write_iter(iocb, from);
-	cifs_update_i_blocks_after_write(iocb, written);
-	if (CIFS_CACHE_READ(cinode)) {
+	cache_read = CIFS_CACHE_READ(cinode);
+	if (iocb_is_dsync(iocb) || cache_read) {
+		kiocb_clone(&sync_iocb, iocb, iocb->ki_filp);
+		written = netfs_unbuffered_write_iter(&sync_iocb, from);
+		iocb->ki_pos = sync_iocb.ki_pos;
+	} else {
+		written = netfs_unbuffered_write_iter(iocb, from);
+	}
+	if (written > 0) {
+		cifs_update_i_blocks_after_write(iocb, written);
+		written = generic_write_sync(iocb, written);
+	}
+	if (cache_read) {
 		/*
 		 * We have read level caching and we have just sent a write
 		 * request to the server thus making data in the cache stale.
