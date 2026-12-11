@@ -728,6 +728,13 @@ static unsigned long rv3028_clkout_recalc_rate(struct clk_hw *hw,
 		return 0;
 
 	clkout &= RV3028_CLKOUT_FD_MASK;
+	/*
+	 * FD = 110 selects the periodic countdown timer and FD = 111 keeps
+	 * CLKOUT low, neither of them selects a frequency.
+	 */
+	if ((unsigned int)clkout >= ARRAY_SIZE(clkout_rates))
+		return 0;
+
 	return clkout_rates[clkout];
 }
 
