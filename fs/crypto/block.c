@@ -22,16 +22,6 @@
 
 #include "fscrypt_private.h"
 
-static unsigned int
-fscrypt_get_devices(struct super_block *sb,
-		    struct block_device *devs[FSCRYPT_MAX_DEVICES])
-{
-	if (sb->s_cop->get_devices)
-		return sb->s_cop->get_devices(sb, devs);
-	devs[0] = sb->s_bdev;
-	return 1;
-}
-
 static unsigned int fscrypt_get_dun_bytes(const struct fscrypt_inode_info *ci)
 {
 	const struct super_block *sb = ci->ci_inode->i_sb;
@@ -75,6 +65,40 @@ static void fscrypt_log_blk_crypto_impl(struct fscrypt_mode *mode,
 	}
 }
 
+static int fscrypt_for_devices(struct super_block *sb,
+			       fscrypt_device_key_func device_key_func,
+			       const void *args)
+{
+	if (sb->s_cop->for_devices)
+		return sb->s_cop->for_devices(sb, device_key_func, args);
+	return device_key_func(sb->s_bdev, args);
+}
+
+struct fscrypt_start_using_key_args {
+	const struct blk_crypto_key *blk_key;
+	struct fscrypt_mode *mode;
+};
+
+static int fscrypt_start_using_key(struct block_device *dev,
+				   const void *args)
+{
+	const struct fscrypt_start_using_key_args *my = args;
+	int err = blk_crypto_start_using_key(dev, my->blk_key);
+
+	if (err)
+		return err;
+
+	fscrypt_log_blk_crypto_impl(my->mode, dev, my->blk_key);
+	return 0;
+}
+
+static int fscrypt_evict_key(struct block_device *dev,
+			     const void *blk_key)
+{
+	blk_crypto_evict_key(dev, blk_key);
+	return 0;
+}
+
 int fscrypt_prepare_inline_crypt_key(struct fscrypt_prepared_key *prep_key,
 				     const u8 *key_bytes, size_t key_size,
 				     bool is_hw_wrapped,
@@ -87,9 +111,7 @@ int fscrypt_prepare_inline_crypt_key(struct fscrypt_prepared_key *prep_key,
 	enum blk_crypto_key_type key_type = is_hw_wrapped ?
 		BLK_CRYPTO_KEY_TYPE_HW_WRAPPED : BLK_CRYPTO_KEY_TYPE_RAW;
 	struct blk_crypto_key *blk_key;
-	struct block_device *devs[FSCRYPT_MAX_DEVICES];
-	unsigned int num_devs;
-	unsigned int i;
+	struct fscrypt_start_using_key_args args;
 	int err;
 
 	if (is_hw_wrapped && !inlinecrypt) {
@@ -118,13 +140,9 @@ int fscrypt_prepare_inline_crypt_key(struct fscrypt_prepared_key *prep_key,
 	}
 
 	/* Start using blk-crypto on all the filesystem's block devices. */
-	num_devs = fscrypt_get_devices(sb, devs);
-	for (i = 0; i < num_devs; i++) {
-		err = blk_crypto_start_using_key(devs[i], blk_key);
-		if (err)
-			break;
-		fscrypt_log_blk_crypto_impl(mode, devs[i], blk_key);
-	}
+	args.blk_key	= blk_key;
+	args.mode	= mode;
+	err = fscrypt_for_devices(sb, fscrypt_start_using_key, &args);
 	if (err) {
 		if (err == -EOPNOTSUPP && is_hw_wrapped)
 			fscrypt_err(
@@ -148,9 +166,6 @@ void fscrypt_destroy_inline_crypt_key(struct super_block *sb,
 				      struct fscrypt_prepared_key *prep_key)
 {
 	struct blk_crypto_key *blk_key = prep_key->blk_key;
-	struct block_device *devs[FSCRYPT_MAX_DEVICES];
-	unsigned int num_devs;
-	unsigned int i;
 
 	if (!blk_key)
 		return;
@@ -159,9 +174,7 @@ void fscrypt_destroy_inline_crypt_key(struct super_block *sb,
 	 * Evict the key from all the filesystem's block devices.
 	 * This *must* be done before the key is freed.
 	 */
-	num_devs = fscrypt_get_devices(sb, devs);
-	for (i = 0; i < num_devs; i++)
-		blk_crypto_evict_key(devs[i], blk_key);
+	fscrypt_for_devices(sb, fscrypt_evict_key, blk_key);
 
 	kfree_sensitive(blk_key);
 }
