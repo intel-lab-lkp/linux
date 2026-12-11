@@ -382,21 +382,6 @@ void thread_group_cputime(struct task_struct *tsk, struct task_cputime *times)
 static void irqtime_account_process_tick(struct task_struct *p, int user_tick,
 					 u64 cputime)
 {
-	u64 other;
-
-	/*
-	 * When returning from idle, many ticks can get accounted at
-	 * once, including some ticks of steal, IRQ, and softirq time.
-	 * Subtract those ticks from the amount of time accounted to
-	 * idle, or potentially user or system time. Due to rounding,
-	 * other time can exceed ticks occasionally.
-	 */
-	other = account_other_time(ULONG_MAX);
-	if (other >= cputime)
-		return;
-
-	cputime -= other;
-
 	if (this_cpu_ksoftirqd() == p) {
 		/*
 		 * ksoftirqd time do not get accounted in cpu_softirq_time.
@@ -710,6 +695,32 @@ void thread_group_cputime_adjusted(struct task_struct *p, u64 *ut, u64 *st)
 
 #else /* !CONFIG_VIRT_CPU_ACCOUNTING_NATIVE: */
 
+/* The overlap is left out only from the CPU time, not from the task. */
+static void account_task_tick_overlap(struct task_struct *p, int user_tick, u64 overlap)
+{
+	int index = task_nice(p) > 0 ? CPUTIME_NICE : CPUTIME_USER;
+
+	if (!overlap)
+		return;
+
+	if (user_tick) {
+		p->utime += overlap;
+		account_group_user_time(p, overlap);
+	} else if (is_idle_task(p)) {
+		return;
+	} else if ((p->flags & PF_VCPU) && irq_count() == HARDIRQ_OFFSET) {
+		p->utime += overlap;
+		p->gtime += overlap;
+		account_group_user_time(p, overlap);
+	} else {
+		p->stime += overlap;
+		account_group_system_time(p, overlap);
+		index = CPUTIME_SYSTEM;
+	}
+	cgroup_account_cputime_field(p, index, overlap);
+	acct_account_cputime(p);
+}
+
 /*
  * Account a single tick of CPU time.
  * @p: the process that the CPU time gets accounted to
@@ -717,7 +728,7 @@ void thread_group_cputime_adjusted(struct task_struct *p, u64 *ut, u64 *st)
  */
 void account_process_tick(struct task_struct *p, int user_tick)
 {
-	u64 cputime, steal;
+	u64 cputime, other, overlap;
 
 	if (vtime_accounting_enabled_this_cpu())
 		return;
@@ -725,19 +736,30 @@ void account_process_tick(struct task_struct *p, int user_tick)
 	if (kcpustat_idle_dyntick())
 		return;
 
-	cputime = TICK_NSEC - kcpustat_tick_overlap();
+	overlap = kcpustat_tick_overlap();
+
+	/*
+	 * When returning from idle, many ticks can get accounted at
+	 * once, including some ticks of steal, IRQ, and softirq time.
+	 * Subtract those ticks from the amount of time accounted to
+	 * idle, or potentially user or system time. Due to rounding,
+	 * other time can exceed ticks occasionally.
+	 */
+	other = account_other_time(ULONG_MAX);
+	if (other >= TICK_NSEC)
+		return;
+
+	cputime = TICK_NSEC - other;
+	overlap = min(overlap, cputime);
+	account_task_tick_overlap(p, user_tick, overlap);
+	cputime -= overlap;
+	if (!cputime)
+		return;
 
 	if (irqtime_enabled()) {
 		irqtime_account_process_tick(p, user_tick, cputime);
 		return;
 	}
-
-	steal = steal_account_process_time(ULONG_MAX);
-
-	if (steal >= cputime)
-		return;
-
-	cputime -= steal;
 
 	if (user_tick)
 		account_user_time(p, cputime);
