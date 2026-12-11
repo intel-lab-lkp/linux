@@ -57,6 +57,18 @@ config SOUNDWIRE_QCOM
 	  enable this config option to get the SoundWire support for that
 	  device
 
+config SOUNDWIRE_MTK
+	tristate "MediaTek SoundWire Master driver"
+	depends on SND_SOC && ACPI
+	select REGMAP
+	select SOUNDWIRE_GENERIC_ALLOCATION
+	select SND_SOC_ACPI
+	help
+	  SoundWire MediaTek Master driver.
+	  If you have an MediaTek platform which has a SoundWire Master then
+	  enable this config option to get the SoundWire support for that
+	  device.
+
 config SOUNDWIRE_GENERIC_ALLOCATION
 	tristate
 
