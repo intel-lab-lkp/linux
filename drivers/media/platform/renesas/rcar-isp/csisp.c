@@ -714,6 +714,8 @@ static int risp_probe(struct platform_device *pdev)
 	return 0;
 
 error_core:
+	devm_free_irq(&pdev->dev, platform_get_irq_byname(pdev, "core"),
+		      &isp->core);
 	risp_core_remove(&isp->core);
 error_subdev:
 	v4l2_subdev_cleanup(&isp->subdev);
@@ -730,6 +732,9 @@ static void risp_remove(struct platform_device *pdev)
 {
 	struct rcar_isp *isp = platform_get_drvdata(pdev);
 
+	if (isp->core.base)
+		devm_free_irq(&pdev->dev, platform_get_irq_byname(pdev, "core"),
+			      &isp->core);
 	risp_core_remove(&isp->core);
 
 	v4l2_async_nf_unregister(&isp->notifier);
