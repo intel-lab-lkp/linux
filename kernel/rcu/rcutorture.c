@@ -3682,7 +3682,7 @@ static void rcu_torture_fwd_prog_cleanup(void)
 	int i;
 	struct rcu_fwd *rfp;
 
-	if (!rcu_fwds || !fwd_prog_tasks)
+	if (!rcu_fwds)
 		return;
 	for (i = 0; i < fwd_progress; i++)
 		torture_stop_kthread(rcu_torture_fwd_prog, fwd_prog_tasks[i]);
