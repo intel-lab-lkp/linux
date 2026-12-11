@@ -1105,9 +1105,17 @@ int smb2_check_user_session(struct ksmbd_work *work)
 		 * ECHO remains valid without a live session, including after
 		 * LOGOFF. Attach an existing session only to authenticate a signed
 		 * ECHO and sign its response; a stale SessionId is not an error.
+		 * An ECHO later in a compound runs in the session of the compound,
+		 * as any other command, or with SessionId 0 in none.
 		 */
-		if (!work->next_smb2_rcv_hdr_off && sess_id)
-			work->sess = ksmbd_session_lookup_all_states(conn, sess_id);
+		if (!work->next_smb2_rcv_hdr_off) {
+			if (sess_id)
+				work->sess = ksmbd_session_lookup_all_states(conn,
+									     sess_id);
+		} else if (sess_id && sess_id != ULLONG_MAX &&
+			   (!work->sess || work->sess->id != sess_id)) {
+			return -EINVAL;
+		}
 		if (work->sess && !smb2_session_kerberos_expired(work->sess)) {
 			/* Pairs with smp_store_release() in smb2_sess_setup(). */
 			if (smp_load_acquire(&work->sess->state) !=
@@ -2448,9 +2456,13 @@ static int ntlm_authenticate(struct ksmbd_work *work,
 		return 0;
 	}
 
-	if ((rsp->SessionFlags != SMB2_SESSION_FLAG_IS_GUEST_LE &&
-	     (conn->sign || server_conf.enforced_signing)) ||
-	    (req->SecurityMode & SMB2_NEGOTIATE_SIGNING_REQUIRED)) {
+	/*
+	 * A guest or anonymous session has no key that the client could sign
+	 * with, so it is never required to sign, whatever the client asks for.
+	 */
+	if (ksmbd_user_authenticated(sess->user) &&
+	    (conn->sign || server_conf.enforced_signing ||
+	     (req->SecurityMode & SMB2_NEGOTIATE_SIGNING_REQUIRED))) {
 		sess->sign = true;
 		sess->sign_required = true;
 	}
@@ -2554,9 +2566,13 @@ static int krb5_authenticate(struct ksmbd_work *work,
 		goto out;
 	}
 
-	if ((rsp->SessionFlags != SMB2_SESSION_FLAG_IS_GUEST_LE &&
-	    (conn->sign || server_conf.enforced_signing)) ||
-	    (req->SecurityMode & SMB2_NEGOTIATE_SIGNING_REQUIRED)) {
+	/*
+	 * A guest or anonymous session has no key that the client could sign
+	 * with, so it is never required to sign, whatever the client asks for.
+	 */
+	if (ksmbd_user_authenticated(sess->user) &&
+	    (conn->sign || server_conf.enforced_signing ||
+	     (req->SecurityMode & SMB2_NEGOTIATE_SIGNING_REQUIRED))) {
 		sess->sign = true;
 		sess->sign_required = true;
 	}
@@ -3114,11 +3130,20 @@ out_err:
 
 	/*
 	 * Later in a compound, work->sess holds the reference that an
-	 * earlier command took. Drop it once this request has installed
-	 * its own session there or cleared it.
+	 * earlier command took, and work->tcon its tree connect. Unless this
+	 * request names that session, it does not run in it: a failed request
+	 * must not leave it to sign the response, and the commands after it
+	 * must not use the tree connect of another session.
 	 */
-	if (prev_sess && (installed || !work->sess))
+	if (prev_sess) {
+		if (work->sess == prev_sess && !installed && sess != prev_sess)
+			work->sess = NULL;
+		if (work->sess != prev_sess && work->tcon) {
+			ksmbd_tree_connect_put(work->tcon);
+			work->tcon = NULL;
+		}
 		ksmbd_user_session_put(prev_sess);
+	}
 	return rc;
 }
 

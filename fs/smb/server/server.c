@@ -170,6 +170,41 @@ static int ksmbd_set_failed_rsp_credits(struct ksmbd_work *work)
 #define SERVER_HANDLER_CONTINUE		0
 #define SERVER_HANDLER_ABORT		1
 
+/*
+ * An ECHO with SessionId 0 names no session (MS-SMB2 3.3.5.17), unless it
+ * is related to the command before it in a compound, whose session
+ * work->sess then is. smb2_check_user_session() refuses a later ECHO in a
+ * compound that names another session.
+ */
+static bool ksmbd_echo_without_sess(struct ksmbd_work *work)
+{
+	struct smb2_hdr *hdr = ksmbd_req_buf_next(work);
+
+	return hdr->Command == SMB2_ECHO && !hdr->SessionId &&
+	       !(work->next_smb2_rcv_hdr_off &&
+		 (hdr->Flags & SMB2_FLAGS_RELATED_OPERATIONS));
+}
+
+/*
+ * smb2_check_user_session() does not look up the session of a NEGOTIATE
+ * or a SESSION_SETUP, so one later in a compound still has the session of
+ * the operation before it; smb2_sess_setup() checks the session it sets up
+ * itself. A CANCEL is not verified unless it is signed (MS-SMB2 3.3.5.16).
+ */
+static bool ksmbd_req_in_sess(struct ksmbd_work *work, u16 cmd)
+{
+	switch (cmd) {
+	case SMB2_NEGOTIATE_HE:
+	case SMB2_SESSION_SETUP_HE:
+	case SMB2_CANCEL_HE:
+		return false;
+	case SMB2_ECHO_HE:
+		return !ksmbd_echo_without_sess(work);
+	default:
+		return true;
+	}
+}
+
 static int __process_request(struct ksmbd_work *work, struct ksmbd_conn *conn,
 			     u16 *cmd)
 {
@@ -203,7 +238,12 @@ andx_again:
 	}
 
 	signed_req = conn->ops->is_sign_req && conn->ops->is_sign_req(work, command);
-	if (work->sess && work->sess->sign &&
+	/*
+	 * sess->sign is cleared once encryption is negotiated, even when the
+	 * client does not encrypt, so check sess->sign_required as well.
+	 */
+	if (work->sess && ksmbd_req_in_sess(work, command) &&
+	    (work->sess->sign || work->sess->sign_required) &&
 	    !smb2_sess_encrypted_req(work, work->sess) && !signed_req) {
 		conn->ops->set_rsp_status(work, STATUS_ACCESS_DENIED);
 		return SERVER_HANDLER_ABORT;
@@ -421,7 +461,7 @@ static void __handle_ksmbd_work(struct ksmbd_work *work,
 		 * that command. The response is still signed afterwards, once
 		 * its NextCommand and padding are final.
 		 */
-		sign_rsp = work->sess &&
+		sign_rsp = work->sess && !ksmbd_echo_without_sess(work) &&
 			   (work->sess->sign ||
 			    smb3_11_final_sess_setup_resp(work) ||
 			    conn->ops->is_sign_req(work, command));
