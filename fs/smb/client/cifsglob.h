@@ -1774,6 +1774,8 @@ struct mid_q_entry {
 	__le16 command;		/* smb command code */
 	unsigned int optype;	/* operation type */
 	spinlock_t mid_lock;
+	/* got an interim response, under mid_queue_lock */
+	bool interim_received;
 	bool wait_cancelled:1;  /* Cancelled while waiting for response */
 	bool deleted_from_q:1;  /* Whether Mid has been dequeued frem pending_mid_q */
 	bool large_buf:1;	/* if valid response, is pointer to large buf */
@@ -2068,6 +2070,7 @@ require use of the stronger protocol */
  * TCP_Server_Info->srv_lock	(anything in struct not protected by another lock and can change)
  * TCP_Server_Info->mid_queue_lock	TCP_Server_Info->pending_mid_q	cifs_get_tcp_session
  *				mid_q_entry->deleted_from_q
+ *				mid_q_entry->interim_received
  * TCP_Server_Info->mid_counter_lock    TCP_Server_Info->current_mid    cifs_get_tcp_session
  * TCP_Server_Info->req_lock	TCP_Server_Info->in_flight	cifs_get_tcp_session
  *				->credits

@@ -142,16 +142,66 @@ cifs_wake_up_mid_queue_empty_locked(struct TCP_Server_Info *server)
 		wake_up_all(&server->response_q);
 }
 
-void
-delete_mid(struct TCP_Server_Info *server, struct mid_q_entry *mid)
+static void
+__delete_mid_locked(struct TCP_Server_Info *server, struct mid_q_entry *mid)
 {
-	spin_lock(&server->mid_queue_lock);
+	lockdep_assert_held(&server->mid_queue_lock);
 
 	if (!mid->deleted_from_q) {
 		list_del_init(&mid->qhead);
 		mid->deleted_from_q = true;
 		cifs_wake_up_mid_queue_empty_locked(server);
 	}
+}
+
+/*
+ * Whether someone else, e.g. the demultiplex thread for the response,
+ * already found or dequeued the mid of a request whose send failed,
+ * or got an interim response for it, which shows that the request
+ * reached the server, even if the demultiplex thread dropped its
+ * reference again. Everyone else only takes a reference or dequeues
+ * a mid under mid_queue_lock while it's queued, so besides the
+ * @own_refs of the sender, including the one of the request, there
+ * are no others, unless someone else has it.
+ */
+static bool
+cifs_mid_handed_over_locked(struct TCP_Server_Info *server,
+			    struct mid_q_entry *mid, unsigned int own_refs)
+{
+	lockdep_assert_held(&server->mid_queue_lock);
+
+	return mid->deleted_from_q || mid->interim_received ||
+	       refcount_read(&mid->refcount) > own_refs;
+}
+
+/*
+ * Whether @buf is an interim response (STATUS_PENDING), then
+ * ->is_status_pending() adds the granted credits and it's noted in
+ * @mid, if there is one, see cifs_mid_handed_over_locked(). Call it
+ * only once per response.
+ */
+bool
+cifs_mid_handle_status_pending(struct TCP_Server_Info *server,
+			       struct mid_q_entry *mid, char *buf)
+{
+	if (!server->ops->is_status_pending ||
+	    !server->ops->is_status_pending(buf, server))
+		return false;
+
+	if (mid) {
+		spin_lock(&server->mid_queue_lock);
+		mid->interim_received = true;
+		spin_unlock(&server->mid_queue_lock);
+	}
+
+	return true;
+}
+
+void
+delete_mid(struct TCP_Server_Info *server, struct mid_q_entry *mid)
+{
+	spin_lock(&server->mid_queue_lock);
+	__delete_mid_locked(server, mid);
 	spin_unlock(&server->mid_queue_lock);
 
 	release_mid(server, mid);
@@ -774,6 +824,15 @@ __cifs_call_async(struct TCP_Server_Info *server, struct smb_rqst *rqst,
 	mid->handle = handle;
 	mid->mid_state = MID_REQUEST_SUBMITTED;
 
+	/*
+	 * Keep the mid alive until we checked it below after a failed
+	 * send. Once it's on the pending_mid_q, e.g.
+	 * clean_demultiplex_info() may dequeue it and call the callback,
+	 * which drops the reference of the request, so take ours before
+	 * it's published.
+	 */
+	smb_get_mid(mid);
+
 	/* put it on the pending_mid_q */
 	spin_lock(&server->mid_queue_lock);
 	list_add_tail(&mid->qhead, &server->pending_mid_q);
@@ -781,19 +840,57 @@ __cifs_call_async(struct TCP_Server_Info *server, struct smb_rqst *rqst,
 
 	/*
 	 * Need to store the time in mid before calling I/O. For call_async,
-	 * I/O response may come back and free the mid entry on another thread.
+	 * I/O response may come back on another thread, our reference keeps
+	 * the mid alive.
 	 */
 	cifs_save_when_sent(mid);
 	rc = smb_send_rqst(server, 1, rqst, flags);
 
 	if (rc < 0) {
-		revert_current_mid(server, mid->credits);
-		server->sequence_number -= 2;
-		delete_mid(server, mid);
+		bool handed_over;
+
+		/*
+		 * The send may fail after the request reached the server,
+		 * e.g. while waiting for the send completions. Then the
+		 * demultiplex thread may already have found the mid for
+		 * the response (with a reference) or dequeued it, and it
+		 * calls the callback, which also drops the reference of
+		 * the request.
+		 *
+		 * Only if nobody else has it, we remove it, then the
+		 * callback never runs and the caller cleans up after
+		 * the error. Otherwise the callback reports the result
+		 * like for a request sent without an error, so we
+		 * return 0, the caller must not clean up what the
+		 * callback does, e.g. the netfs subrequest, its
+		 * credits or the MRs of an RDMA read/write.
+		 *
+		 * A mid that was only looked up or got an interim
+		 * response gets its callback when the connection is
+		 * reconnected, so always ask for that, a failed send
+		 * doesn't always do it, e.g. not for -EAGAIN from
+		 * smbd_send() after the request was posted.
+		 */
+		spin_lock(&server->mid_queue_lock);
+		/* the reference of the request and ours */
+		handed_over = cifs_mid_handed_over_locked(server, mid, 2);
+		if (!handed_over)
+			__delete_mid_locked(server, mid);
+		spin_unlock(&server->mid_queue_lock);
+
+		if (handed_over) {
+			cifs_signal_cifsd_for_reconnect(server, false);
+			rc = 0;
+		} else {
+			revert_current_mid(server, mid->credits);
+			server->sequence_number -= 2;
+			release_mid(server, mid);
+		}
 		cond_sock_shutdown(server);
 	}
 
 	cifs_server_unlock(server);
+	release_mid(server, mid);
 
 	if (rc == 0)
 		return 0;
@@ -1356,8 +1453,7 @@ cifs_readv_receive(struct TCP_Server_Info *server, struct mid_q_entry *mid)
 		return -1;
 	}
 
-	if (server->ops->is_status_pending &&
-	    server->ops->is_status_pending(buf, server)) {
+	if (cifs_mid_handle_status_pending(server, mid, buf)) {
 		cifs_discard_remaining_data(server);
 		return -1;
 	}
