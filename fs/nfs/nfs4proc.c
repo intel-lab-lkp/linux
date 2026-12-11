@@ -4986,6 +4986,12 @@ static int nfs4_proc_remove(struct inode *dir, struct dentry *dentry)
 	do {
 		err = _nfs4_proc_remove(dir, &dentry->d_name, NF4REG);
 		trace_nfs4_remove(dir, &dentry->d_name, err);
+		/*
+		 * The server may be waiting for a delegation that the caller
+		 * holds over this REMOVE: give it back, and don't discard.
+		 */
+		if (err == -NFS4ERR_DELAY && inode)
+			nfs4_inode_return_held_delegation(inode, false);
 		err = nfs4_handle_exception(NFS_SERVER(dir), err,
 				&exception);
 	} while (exception.retry);
@@ -5097,6 +5103,14 @@ static int nfs4_proc_rename_done(struct rpc_task *task, struct inode *old_dir,
 
 	if (!nfs4_sequence_done(task, &res->seq_res))
 		return 0;
+	/*
+	 * The server may be waiting for a delegation on the target that the
+	 * caller holds over this RENAME: give it back, and don't discard.
+	 */
+	if (task->tk_status == -NFS4ERR_DELAY &&
+	    d_really_is_positive(data->new_dentry))
+		nfs4_inode_return_held_delegation(d_inode(data->new_dentry),
+						  false);
 	if (nfs4_async_handle_error(task, res->server, NULL, &data->timeout) == -EAGAIN)
 		return 0;
 
