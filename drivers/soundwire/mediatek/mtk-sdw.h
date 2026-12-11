@@ -19,6 +19,8 @@ enum mtk_sdw_clk_domain {
 
 #define SDW_DEFAULT_CH_PER_PDI 2
 
+#define MTK_SDW_AFE_HID "NVDA9022"
+
 #define SDW_DEFAULT_MCLK_CLK_FREQ       (24576000)
 
 struct mtk_sdw_dai {

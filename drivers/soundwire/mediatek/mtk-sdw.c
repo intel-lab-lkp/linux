@@ -6,9 +6,13 @@
  * Author: Trevor Wu <trevor.wu@mediatek.com>
  */
 
+#include <linux/acpi.h>
 #include <linux/bitops.h>
+#include <linux/interrupt.h>
+#include <linux/module.h>
 #include <linux/platform_device.h>
 #include <linux/property.h>
+#include <linux/regmap.h>
 #include <linux/soundwire/sdw.h>
 #include <sound/pcm.h>
 #include <sound/pcm_params.h>
@@ -915,3 +919,226 @@ static int mtk_sdw_parse_acpi_scd_props(struct mtk_sdw *mst)
 
 	return 0;
 }
+
+static void mtk_sdw_put_afe(void *data)
+{
+	put_device(data);
+}
+
+/*
+ * The SoundWire top registers live in the AFE register space, so share the
+ * regmap of the AFE driver instead of mapping the same window a second time.
+ */
+static int mtk_sdw_get_afe(struct mtk_sdw *mst)
+{
+	struct device *dev = mst->dev;
+	struct acpi_device *adev;
+	struct device *afe_dev;
+
+	adev = acpi_dev_get_first_match_dev(MTK_SDW_AFE_HID, NULL, -1);
+	if (!adev)
+		return dev_err_probe(dev, -ENODEV, "AFE %s not found\n",
+				     MTK_SDW_AFE_HID);
+
+	afe_dev = bus_find_device_by_acpi_dev(&platform_bus_type, adev);
+	acpi_dev_put(adev);
+	if (!afe_dev)
+		return dev_err_probe(dev, -EPROBE_DEFER,
+				     "AFE device not created yet\n");
+
+	if (devm_add_action_or_reset(dev, mtk_sdw_put_afe, afe_dev))
+		return -ENOMEM;
+
+	/* The regmap exists before the AFE driver has finished its probe */
+	if (!device_is_bound(afe_dev))
+		return dev_err_probe(dev, -EPROBE_DEFER,
+				     "AFE driver not bound yet\n");
+
+	mst->afe_regmap = dev_get_regmap(afe_dev, "afe");
+	if (!mst->afe_regmap)
+		return dev_err_probe(dev, -EPROBE_DEFER,
+				     "AFE regmap not ready\n");
+
+	if (!device_link_add(dev, afe_dev, DL_FLAG_AUTOREMOVE_CONSUMER))
+		return dev_err_probe(dev, -EINVAL,
+				     "failed to link to AFE\n");
+
+	mst->afe_dev = afe_dev;
+
+	return 0;
+}
+
+static int mtk_sdw_probe_controller(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	struct mtk_sdw *mst;
+	int enabled_links = 0;
+	int i = 0;
+	int ret;
+
+	mst = devm_kzalloc(dev, sizeof(*mst), GFP_KERNEL);
+	if (!mst)
+		return -ENOMEM;
+
+	mtk_init_sdw_master(mst);
+
+	mst->dev = dev;
+	mutex_init(&mst->afe_lock);
+	platform_set_drvdata(pdev, mst);
+
+	ret = mtk_sdw_get_afe(mst);
+	if (ret)
+		return ret;
+
+	ret = mtk_sdw_parse_acpi_scd_props(mst);
+	if (ret)
+		return ret;
+
+	ret = mtk_sdw_clk_ops_select(mst, mst->hw_ver);
+	if (ret)
+		return ret;
+
+	ret = mtk_sdw_top_init(&mst->top, dev, mst->afe_regmap,
+			       mst->hw_ver);
+	if (ret) {
+		dev_err(dev, "failed to init sdw top, ret %d\n", ret);
+		goto err;
+	}
+
+	for (i = 0; i < mst->num_links; i++) {
+		int irq;
+		struct mtk_sdw_core *core = &mst->links[i].core;
+
+		if (!(mst->controller_list & BIT(i))) {
+			dev_dbg(dev, "link %d: not described, skipping\n", i);
+			mst->controller_en_list &= ~BIT(i);
+			continue;
+		}
+
+		irq = platform_get_irq(pdev, i);
+		if (irq < 0) {
+			ret = irq;
+			goto err;
+		}
+		mst->links[i].ip_idx = i;
+
+		ret = mtk_sdw_parse_link_subprops(mst, i);
+		if (ret)
+			goto err;
+
+		/*
+		 * mtk_sdw_link_enabled() already checks dev_count, so a
+		 * described controller with no peripherals in its
+		 * acpi-scd-dev-list is skipped here too.
+		 */
+		if (!mtk_sdw_link_enabled(mst, i)) {
+			dev_dbg(dev,
+				"link %d: disabled or no devices, skipping bring-up\n",
+				i);
+			continue;
+		}
+
+		core->regs = devm_platform_ioremap_resource(pdev, i);
+		if (IS_ERR(core->regs)) {
+			ret = PTR_ERR(core->regs);
+			goto err;
+		}
+
+		ret = devm_request_irq(dev, irq, mtk_sdw_core_irq, 0,
+				       dev_name(dev), core);
+		if (ret) {
+			dev_err(dev, "IP%d: request_irq failed: %d\n", i, ret);
+			goto err;
+		}
+
+		ret = mtk_sdw_link_init(mst, i);
+		if (ret)
+			goto err;
+	}
+
+	ret = mtk_sdw_register_dais(mst);
+	if (ret) {
+		dev_err(dev, "failed to register DAIs: %d\n", ret);
+		goto err;
+	}
+
+	for (i = 0; i < mst->num_links; i++)
+		if (mtk_sdw_link_enabled(mst, i))
+			enabled_links++;
+
+	dev_info(dev, "MediaTek SoundWire ready, %d link(s), %d DAI(s)\n",
+		 enabled_links, mst->num_dais);
+
+	return 0;
+
+err:
+	while (--i >= 0) {
+		if (!mtk_sdw_link_enabled(mst, i))
+			continue;
+		mtk_sdw_link_deinit(mst, i);
+	}
+
+	return ret;
+}
+
+static int mtk_sdw_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	struct mtk_sdw *mst;
+	int i, ret;
+
+	ret = mtk_sdw_probe_controller(pdev);
+	if (ret) {
+		dev_err(dev, "failed to probe_controller %d\n", ret);
+		return ret;
+	}
+
+	mst = platform_get_drvdata(pdev);
+
+	ret = mtk_sdw_register_machine(mst);
+	if (ret) {
+		for (i = mst->num_links - 1; i >= 0; i--) {
+			if (!mtk_sdw_link_enabled(mst, i))
+				continue;
+			mtk_sdw_link_deinit(mst, i);
+		}
+
+		return ret;
+	}
+
+	return 0;
+}
+
+static void mtk_sdw_remove(struct platform_device *pdev)
+{
+	struct mtk_sdw *mst = platform_get_drvdata(pdev);
+	int i;
+
+	if (mst->mach_dev)
+		platform_device_unregister(mst->mach_dev);
+	for (i = mst->num_links - 1; i >= 0; i--) {
+		if (!mtk_sdw_link_enabled(mst, i))
+			continue;
+		mtk_sdw_link_deinit(mst, i);
+	}
+}
+
+static const struct acpi_device_id mtk_sdw_acpi_match[] = {
+	{ "NVDA9100", 0 },
+	{ }
+};
+MODULE_DEVICE_TABLE(acpi, mtk_sdw_acpi_match);
+
+static struct platform_driver mtk_sdw_driver = {
+	.probe  = mtk_sdw_probe,
+	.remove = mtk_sdw_remove,
+	.driver = {
+		.name             = "mtk-soundwire",
+		.acpi_match_table = mtk_sdw_acpi_match,
+	},
+};
+module_platform_driver(mtk_sdw_driver);
+
+MODULE_DESCRIPTION("MediaTek SoundWire master");
+MODULE_AUTHOR("Trevor Wu <trevor.wu@mediatek.com>");
+MODULE_LICENSE("GPL");
