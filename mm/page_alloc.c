@@ -1793,19 +1793,6 @@ static inline bool check_new_pages(struct page *page, unsigned int order)
 
 static inline bool should_skip_kasan_unpoison(gfp_t flags)
 {
-	/* Don't skip if a software KASAN mode is enabled. */
-	if (IS_ENABLED(CONFIG_KASAN_GENERIC) ||
-	    IS_ENABLED(CONFIG_KASAN_SW_TAGS))
-		return false;
-
-	/* Skip, if hardware tag-based KASAN is not enabled. */
-	if (!kasan_hw_tags_enabled())
-		return true;
-
-	/*
-	 * With hardware tag-based KASAN enabled, skip if this has been
-	 * requested via __GFP_SKIP_KASAN.
-	 */
 	return flags & __GFP_SKIP_KASAN;
 }
 
