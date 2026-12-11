@@ -17,6 +17,9 @@ properties:
   compatible:
     oneOf:
       - items:
+          - const: nxp,pcal9538
+          - const: nxp,pcal9554b
+      - items:
           - const: toradex,ecgpiol16
           - const: nxp,pcal6416
       - items:
