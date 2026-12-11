@@ -5038,6 +5038,8 @@ static int reconnect_caps_cb(struct inode *inode, int mds, void *arg)
 	cap->issue_seq = 0;  /* and issue_seq */
 	cap->mseq = 0;       /* and migrate_seq */
 	cap->cap_gen = atomic_read(&cap->session->s_cap_gen);
+	/* a restarted MDS lost the O_APPEND turn requests, see ceph_append_kick() */
+	ci->i_append_asked = 0;
 
 	/*
 	 * Note: CEPH_I_ERROR_FILELOCK is not set during reconnect.
