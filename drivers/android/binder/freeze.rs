@@ -120,7 +120,12 @@ impl DeliverToRead for FreezeMessage {
             writer.write_payload(&self.cookie.0)?;
             Ok(true)
         } else {
-            let is_frozen = freeze.node.owner.inner.lock().is_frozen.is_fully_frozen();
+            let owner_inner = freeze.node.owner.inner.lock();
+            if owner_inner.is_dead {
+                return Ok(true);
+            }
+            let is_frozen = owner_inner.is_frozen.is_fully_frozen();
+            drop(owner_inner);
             if freeze.last_is_frozen == Some(is_frozen) {
                 return Ok(true);
             }
