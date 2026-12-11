@@ -13,6 +13,7 @@
 #include <linux/in.h>
 #include <linux/errno.h>
 #include <linux/init.h>
+#include <linux/random.h>
 #include <linux/skbuff.h>
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
@@ -139,9 +140,9 @@ static unsigned int fq_codel_drop(struct Qdisc *sch, unsigned int max_packets,
 {
 	struct fq_codel_sched_data *q = qdisc_priv(sch);
 	struct sk_buff *skb;
-	unsigned int maxbacklog = 0, idx = 0, i, len;
 	struct fq_codel_flow *flow;
-	unsigned int threshold;
+	unsigned int maxbacklog = 0, first_idx = 0, ties = 0, pos = 0;
+	unsigned int pick, drop_idx, i, threshold, len;
 	unsigned int mem = 0;
 
 	/* Queue is full! Find the fat flow and drop packet(s) from it.
@@ -154,14 +155,32 @@ static unsigned int fq_codel_drop(struct Qdisc *sch, unsigned int max_packets,
 	for (i = 0; i < q->flows_cnt; i++) {
 		if (q->backlogs[i] > maxbacklog) {
 			maxbacklog = q->backlogs[i];
-			idx = i;
+			first_idx = i;
+			ties = 1;
+		} else if (maxbacklog > 0 && q->backlogs[i] == maxbacklog) {
+			ties++;
+		}
+	}
+
+	if (ties <= 1) {
+		drop_idx = first_idx;
+	} else {
+		pick = get_random_u32_below(ties);
+		for (i = first_idx; i < q->flows_cnt; i++) {
+			if (q->backlogs[i] == maxbacklog) {
+				if (pos == pick) {
+					drop_idx = i;
+					break;
+				}
+				pos++;
+			}
 		}
 	}
 
 	/* Our goal is to drop half of this fat flow backlog */
 	threshold = maxbacklog >> 1;
 
-	flow = &q->flows[idx];
+	flow = &q->flows[drop_idx];
 	len = 0;
 	i = 0;
 	do {
@@ -174,12 +193,12 @@ static unsigned int fq_codel_drop(struct Qdisc *sch, unsigned int max_packets,
 
 	/* Tell codel to increase its signal strength also */
 	WRITE_ONCE(flow->cvars.count, flow->cvars.count + i);
-	WRITE_ONCE(q->backlogs[idx], q->backlogs[idx] - len);
+	WRITE_ONCE(q->backlogs[drop_idx], q->backlogs[drop_idx] - len);
 	q->memory_usage -= mem;
 	__qdisc_qstats_drop(sch, i);
 	qstats_backlog_sub(sch, len);
 	WRITE_ONCE(sch->q.qlen, sch->q.qlen - i);
-	return idx;
+	return drop_idx;
 }
 
 static int fq_codel_enqueue(struct sk_buff *skb, struct Qdisc *sch,
