@@ -627,20 +627,15 @@ static int ptp_qoriq_probe(struct platform_device *dev)
 		pr_err("irq not in device tree\n");
 		goto no_node;
 	}
-	if (request_irq(ptp_qoriq->irq, ptp_qoriq_isr, IRQF_SHARED,
-			DRIVER, ptp_qoriq)) {
-		pr_err("request_irq failed\n");
-		goto no_node;
-	}
 
 	ptp_qoriq->rsrc = platform_get_resource(dev, IORESOURCE_MEM, 0);
 	if (!ptp_qoriq->rsrc) {
 		pr_err("no resource\n");
-		goto no_resource;
+		goto no_node;
 	}
 	if (request_resource(&iomem_resource, ptp_qoriq->rsrc)) {
 		pr_err("resource busy\n");
-		goto no_resource;
+		goto no_node;
 	}
 
 	base = ioremap(ptp_qoriq->rsrc->start,
@@ -654,15 +649,22 @@ static int ptp_qoriq_probe(struct platform_device *dev)
 	if (err)
 		goto no_clock;
 
+	err = request_irq(ptp_qoriq->irq, ptp_qoriq_isr, IRQF_SHARED,
+			  DRIVER, ptp_qoriq);
+	if (err) {
+		pr_err("request_irq failed\n");
+		goto no_irq;
+	}
+
 	platform_set_drvdata(dev, ptp_qoriq);
 	return 0;
 
+no_irq:
+	ptp_clock_unregister(ptp_qoriq->clock);
 no_clock:
 	iounmap(base);
 no_ioremap:
 	release_resource(ptp_qoriq->rsrc);
-no_resource:
-	free_irq(ptp_qoriq->irq, ptp_qoriq);
 no_node:
 	kfree(ptp_qoriq);
 no_memory:
