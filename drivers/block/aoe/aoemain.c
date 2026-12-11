@@ -51,15 +51,15 @@ aoe_init(void)
 	ret = aoedev_init();
 	if (ret)
 		goto dev_fail;
+	ret = aoenet_init();
+	if (ret)
+		goto net_fail;
 	ret = aoechr_init();
 	if (ret)
 		goto chr_fail;
 	ret = aoeblk_init();
 	if (ret)
 		goto blk_fail;
-	ret = aoenet_init();
-	if (ret)
-		goto net_fail;
 	ret = aoecmd_init();
 	if (ret)
 		goto cmd_fail;
@@ -76,12 +76,12 @@ aoe_init(void)
  blkreg_fail:
 	aoecmd_exit();
  cmd_fail:
-	aoenet_exit();
- net_fail:
 	aoeblk_exit();
  blk_fail:
 	aoechr_exit();
  chr_fail:
+	aoenet_exit();
+ net_fail:
 	aoedev_exit();
  dev_fail:
 	destroy_workqueue(aoe_wq);
