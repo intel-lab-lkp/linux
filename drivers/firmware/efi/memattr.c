@@ -131,9 +131,12 @@ static bool entry_is_valid(const efi_memory_desc_t *in, efi_memory_desc_t *out)
 
 		/*
 		 * This entry covers the start of @in, check whether
-		 * it covers the end as well.
+		 * it covers the end as well.  The distance from the start of
+		 * the region to the start of @in is smaller than its size, so
+		 * compare what is left of the region with the size of @in
+		 * instead of adding both to their start addresses.
 		 */
-		if (md_paddr + md_size < in_paddr + in_size) {
+		if (in_size > md_size - (in_paddr - md_paddr)) {
 			pr_warn("Entry covers multiple EFI memory map regions\n");
 			return false;
 		}
