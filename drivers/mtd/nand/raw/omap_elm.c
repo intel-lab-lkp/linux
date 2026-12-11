@@ -340,6 +340,8 @@ void elm_decode_bch_error_page(struct device *dev, u8 *ecc_calc,
 	struct elm_info *info = dev_get_drvdata(dev);
 	u32 reg_val;
 
+	reinit_completion(&info->elm_completion);
+
 	/* Enable page mode interrupt */
 	reg_val = elm_read_reg(info, ELM_IRQSTATUS);
 	elm_write_reg(info, ELM_IRQSTATUS, reg_val & INTR_STATUS_PAGE_VALID);
@@ -399,13 +401,6 @@ static int elm_probe(struct platform_device *pdev)
 	if (IS_ERR(info->elm_base))
 		return PTR_ERR(info->elm_base);
 
-	ret = devm_request_irq(&pdev->dev, irq, elm_isr, 0,
-			       pdev->name, info);
-	if (ret) {
-		dev_err(&pdev->dev, "failure requesting %d\n", irq);
-		return ret;
-	}
-
 	pm_runtime_enable(&pdev->dev);
 	if (pm_runtime_get_sync(&pdev->dev) < 0) {
 		ret = -EINVAL;
@@ -415,8 +410,21 @@ static int elm_probe(struct platform_device *pdev)
 		return ret;
 	}
 
+	elm_write_reg(info, ELM_IRQENABLE, 0);
+	elm_write_reg(info, ELM_IRQSTATUS, INTR_STATUS_PAGE_VALID);
+
 	init_completion(&info->elm_completion);
 	INIT_LIST_HEAD(&info->list);
+
+	ret = devm_request_irq(&pdev->dev, irq, elm_isr, 0,
+			       pdev->name, info);
+	if (ret) {
+		dev_err(&pdev->dev, "failure requesting %d\n", irq);
+		pm_runtime_put_sync(&pdev->dev);
+		pm_runtime_disable(&pdev->dev);
+		return ret;
+	}
+
 	list_add(&info->list, &elm_devices);
 	platform_set_drvdata(pdev, info);
 	return ret;
