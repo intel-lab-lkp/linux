@@ -4294,8 +4294,12 @@ process_log:
 	rt = Add2Ptr(lrh, t16);
 	t32 = rec_len - t16;
 
-	/* Now check that this is a valid restart table. */
-	if (!check_rstbl(rt, t32)) {
+	/*
+	 * Now check that this is a valid restart table whose entries are
+	 * large enough to be used as transaction entries.
+	 */
+	if (le16_to_cpu(rt->size) < sizeof(struct TRANSACTION_ENTRY) ||
+	    !check_rstbl(rt, t32)) {
 		err = -EINVAL;
 		goto out;
 	}
