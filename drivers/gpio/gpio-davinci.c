@@ -238,14 +238,16 @@ static int davinci_gpio_probe(struct platform_device *pdev)
 	for (bank = 0; bank < nbank; bank++)
 		chips->regs[bank] = gpio_base + offset_array[bank];
 
-	ret = devm_gpiochip_add_data(dev, &chips->chip, chips);
+	ret = gpiochip_add_data(&chips->chip, chips);
 	if (ret)
 		return ret;
 
 	platform_set_drvdata(pdev, chips);
 	ret = davinci_gpio_irq_setup(pdev);
-	if (ret)
+	if (ret) {
+		gpiochip_remove(&chips->chip);
 		return ret;
+	}
 
 	return 0;
 }
@@ -318,7 +320,7 @@ static void gpio_irq_handler(struct irq_desc *desc)
 	u32 mask = 0xffff;
 	int bank_num;
 	struct davinci_gpio_controller *d;
-	struct davinci_gpio_irq_data *irqdata;
+	struct davinci_gpio_irq_data *irqdata = NULL;
 
 	irqdata = (struct davinci_gpio_irq_data *)irq_desc_get_handler_data(desc);
 	bank_num = irqdata->bank_num;
@@ -471,7 +473,7 @@ static int davinci_gpio_irq_setup(struct platform_device *pdev)
 	struct davinci_gpio_regs __iomem *g;
 	struct irq_domain	*irq_domain = NULL;
 	struct irq_chip *irq_chip;
-	struct davinci_gpio_irq_data *irqdata;
+	struct davinci_gpio_irq_data *irqdata = NULL;
 	gpio_get_irq_chip_cb_t gpio_get_irq_chip;
 
 	/*
@@ -490,7 +492,11 @@ static int davinci_gpio_irq_setup(struct platform_device *pdev)
 	}
 
 	if (!chips->gpio_unbanked) {
-		irq = devm_irq_alloc_descs(dev, -1, 0, ngpio, 0);
+		irqdata = devm_kzalloc_objs(dev, *irqdata, DIV_ROUND_UP(ngpio, 16));
+		if (!irqdata)
+			return -ENOMEM;
+
+		irq = irq_alloc_descs(-1, 1, ngpio, 0);
 		if (irq < 0) {
 			dev_err(dev, "Couldn't allocate IRQ numbers\n");
 			return irq;
@@ -499,6 +505,7 @@ static int davinci_gpio_irq_setup(struct platform_device *pdev)
 		irq_domain = irq_domain_create_legacy(dev_fwnode(dev), ngpio, irq, 0,
 						      &davinci_gpio_irq_ops, chips);
 		if (!irq_domain) {
+			irq_free_descs(irq, ngpio);
 			dev_err(dev, "Couldn't register an IRQ domain\n");
 			return -ENODEV;
 		}
@@ -550,12 +557,6 @@ static int davinci_gpio_irq_setup(struct platform_device *pdev)
 	 * Or, AINTC can handle IRQs for banks of 16 GPIO IRQs, which we
 	 * then chain through our own handler.
 	 */
-	irqdata = devm_kzalloc_objs(dev, *irqdata,
-				    DIV_ROUND_UP(ngpio, 16));
-	if (!irqdata) {
-		irq_domain_remove(chips->irq_domain);
-		return -ENOMEM;
-	}
 
 	for (gpio = 0, bank = 0; gpio < ngpio; bank++, gpio += 16) {
 		/* disabled by default, enabled only as needed
@@ -589,6 +590,24 @@ done:
 	writel_relaxed(binten, chips->regs[0] - offset_array[0] + BINTEN);
 
 	return 0;
+}
+
+static void davinci_gpio_remove(struct platform_device *pdev)
+{
+	struct davinci_gpio_controller *chips = platform_get_drvdata(pdev);
+	unsigned int i;
+
+	if (chips->irq_domain) {
+		for (i = 0; i < DIV_ROUND_UP(chips->chip.ngpio, 16); i++)
+			irq_set_chained_handler_and_data(chips->irqs[i], NULL, NULL);
+	}
+
+	gpiochip_remove(&chips->chip);
+	if (chips->irq_domain) {
+		for (i = 0; i < chips->chip.ngpio; i++)
+			irq_dispose_mapping(irq_find_mapping(chips->irq_domain, i));
+		irq_domain_remove(chips->irq_domain);
+	}
 }
 
 static void davinci_gpio_save_context(struct davinci_gpio_controller *chips,
@@ -675,6 +694,7 @@ MODULE_DEVICE_TABLE(of, davinci_gpio_ids);
 
 static struct platform_driver davinci_gpio_driver = {
 	.probe		= davinci_gpio_probe,
+	.remove		= davinci_gpio_remove,
 	.driver		= {
 		.name		= "davinci_gpio",
 		.pm = pm_sleep_ptr(&davinci_gpio_dev_pm_ops),
