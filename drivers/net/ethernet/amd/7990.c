@@ -499,12 +499,13 @@ int lance_open(struct net_device *dev)
 	struct lance_private *lp = netdev_priv(dev);
 	int res;
 
+	spin_lock_init(&lp->devlock);
+
 	/* Install the Interrupt handler. Or we could shunt this out to specific drivers? */
 	if (request_irq(lp->irq, lance_interrupt, IRQF_SHARED, lp->name, dev))
 		return -EAGAIN;
 
 	res = lance_reset(dev);
-	spin_lock_init(&lp->devlock);
 	netif_start_queue(dev);
 
 	return res;
