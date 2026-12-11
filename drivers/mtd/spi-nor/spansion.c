@@ -645,7 +645,7 @@ static int s25hx_t_post_sfdp_fixup(struct spi_nor *nor)
 	}
 
 	/* The 2 Gb parts duplicate info and advertise 4 dice instead of 2. */
-	if (params->size == SZ_256M)
+	if (params->size == SZ_256M && params->n_dice > 2)
 		params->n_dice = 2;
 
 	/*
@@ -716,7 +716,7 @@ static int s28hx_t_post_sfdp_fixup(struct spi_nor *nor)
 	}
 
 	/* The 2 Gb parts duplicate info and advertise 4 dice instead of 2. */
-	if (params->size == SZ_256M)
+	if (params->size == SZ_256M && params->n_dice > 2)
 		params->n_dice = 2;
 
 	/*
