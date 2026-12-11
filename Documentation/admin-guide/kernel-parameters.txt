@@ -3319,6 +3319,23 @@ Kernel parameters
 
 			notrap: clear WFI instruction trap
 
+	kvm.wfi_trap_policy=
+			[KVM,RISCV] Control when to set the WFI instruction trap
+			for RISC-V KVM VMs. Traps are allowed but not
+			guaranteed by the CPU architecture.
+
+			trap: always set the WFI instruction trap.
+
+			auto: clear the WFI instruction trap only when the
+			current CPU has a single runnable task.
+			Otherwise, keep the trap enabled so KVM can halt
+			the vCPU.
+
+			The default is trap. For built-in KVM, use
+			kvm.wfi_trap_policy= on the kernel command line.
+			For a modular KVM, pass wfi_trap_policy= to
+			modprobe kvm.
+
 	kvm_cma_resv_ratio=n [PPC,EARLY]
 			Reserves given percentage from system memory area for
 			contiguous memory allocation for KVM hash pagetable

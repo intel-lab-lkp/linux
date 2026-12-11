@@ -12,8 +12,10 @@
 #include <linux/kdebug.h>
 #include <linux/module.h>
 #include <linux/percpu.h>
+#include <linux/string.h>
 #include <linux/vmalloc.h>
 #include <linux/sched/signal.h>
+#include <linux/sched/stat.h>
 #include <linux/fs.h>
 #include <linux/kvm_host.h>
 #include <asm/cacheflush.h>
@@ -25,6 +27,69 @@
 #include "trace.h"
 
 static DEFINE_PER_CPU(struct kvm_vcpu *, kvm_former_vcpu);
+
+enum kvm_riscv_wfi_trap_policy {
+	KVM_RISCV_WFI_TRAP,
+	KVM_RISCV_WFI_AUTO,
+};
+
+static enum kvm_riscv_wfi_trap_policy kvm_riscv_wfi_trap_policy __read_mostly =
+	KVM_RISCV_WFI_TRAP;
+
+static int kvm_riscv_wfi_trap_policy_set(const char *val,
+					 const struct kernel_param *kp)
+{
+	enum kvm_riscv_wfi_trap_policy *policy = kp->arg;
+
+	if (sysfs_streq(val, "trap"))
+		*policy = KVM_RISCV_WFI_TRAP;
+	else if (sysfs_streq(val, "auto"))
+		*policy = KVM_RISCV_WFI_AUTO;
+	else
+		return -EINVAL;
+
+	return 0;
+}
+
+static int kvm_riscv_wfi_trap_policy_get(char *buffer,
+					 const struct kernel_param *kp)
+{
+	enum kvm_riscv_wfi_trap_policy *policy = kp->arg;
+
+	if (*policy == KVM_RISCV_WFI_AUTO)
+		return sysfs_emit(buffer, "auto\n");
+
+	return sysfs_emit(buffer, "trap\n");
+}
+
+static const struct kernel_param_ops kvm_riscv_wfi_trap_policy_ops = {
+	.set = kvm_riscv_wfi_trap_policy_set,
+	.get = kvm_riscv_wfi_trap_policy_get,
+};
+module_param_cb(wfi_trap_policy, &kvm_riscv_wfi_trap_policy_ops,
+		&kvm_riscv_wfi_trap_policy, 0444);
+MODULE_PARM_DESC(wfi_trap_policy, "WFI trap policy (trap or auto)");
+
+static bool kvm_riscv_vcpu_wfi_should_trap(void)
+{
+	switch (kvm_riscv_wfi_trap_policy) {
+	case KVM_RISCV_WFI_AUTO:
+		return !single_task_running();
+	case KVM_RISCV_WFI_TRAP:
+	default:
+		return true;
+	}
+}
+
+static void kvm_riscv_vcpu_update_wfi_trap(struct kvm_vcpu *vcpu)
+{
+	struct kvm_cpu_context *cntx = &vcpu->arch.guest_context;
+
+	if (kvm_riscv_vcpu_wfi_should_trap())
+		cntx->hstatus |= HSTATUS_VTW;
+	else
+		cntx->hstatus &= ~HSTATUS_VTW;
+}
 
 void kvm_riscv_clear_former_vcpu(void)
 {
@@ -86,6 +151,7 @@ static void kvm_riscv_vcpu_context_reset(struct kvm_vcpu *vcpu,
 	cntx->sstatus = SR_SPP | SR_SPIE;
 
 	cntx->hstatus |= HSTATUS_VTW;
+	/* Keep WFI trapping enabled until the next guest entry updates policy. */
 	cntx->hstatus |= HSTATUS_SPVP;
 	cntx->hstatus |= HSTATUS_SPV;
 }
@@ -996,6 +1062,9 @@ int kvm_arch_vcpu_ioctl_run(struct kvm_vcpu *vcpu)
 		 * updated using kvm_riscv_gstage_vmid_ver_changed()
 		 */
 		kvm_riscv_local_tlb_sanitize(vcpu);
+
+		/* Re-evaluate the policy to avoid stale HSTATUS.VTW on re-entry. */
+		kvm_riscv_vcpu_update_wfi_trap(vcpu);
 
 		trace_kvm_entry(vcpu);
 
