@@ -202,6 +202,17 @@ err_remove_pds:
 	return ret;
 }
 
+static void sunxi_pck600_remove(struct platform_device *pdev)
+{
+	struct sunxi_pck600 *pck = platform_get_drvdata(pdev);
+	struct genpd_onecell_data *genpds = &pck->genpd_data;
+	int i;
+
+	of_genpd_del_provider(pdev->dev.of_node);
+	for (i = genpds->num_domains - 1; i >= 0; i--)
+		pm_genpd_remove(genpds->domains[i]);
+}
+
 static const struct sunxi_pck600_pd_desc sun55i_a523_pck600_pds[] = {
 	{ "VE", }, { "GPU", }, { "VI", }, { "VO0", }, { "VO1", },
 	{ "DE", }, { "NAND", }, { "PCIE", },
@@ -256,6 +267,7 @@ MODULE_DEVICE_TABLE(of, sunxi_pck600_of_match);
 
 static struct platform_driver sunxi_pck600_driver = {
 	.probe = sunxi_pck600_probe,
+	.remove = sunxi_pck600_remove,
 	.driver = {
 		.name   = "sunxi-pck-600",
 		.of_match_table = sunxi_pck600_of_match,
