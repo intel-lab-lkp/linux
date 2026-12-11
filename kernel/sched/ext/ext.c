@@ -9747,13 +9747,17 @@ static bool kick_one_cpu(s32 cpu, struct scx_sched_pcpu *pcpu, struct rq *this_r
 	/*
 	 * During CPU hotplug, a CPU may depend on kicking itself to make
 	 * forward progress. Allow kicking self regardless of online state. If
-	 * @cpu is running a higher class task, we have no control over @cpu.
-	 * Skip kicking. A sub-sched lacking baseline access on @cid has no
-	 * business forcing a reschedule there - skip. This is the authoritative
-	 * cap check: ecaps is read here under @rq's lock.
+	 * @cpu is running a higher class task, we have no control over @cpu and
+	 * skip kicking, unless %SCX_RQ_IN_DISPATCH is set - in that case
+	 * rq->donor still points to the outgoing higher class task while SCX is
+	 * actively dispatching for the next pick. A sub-sched lacking baseline
+	 * access on @cid has no business forcing a reschedule there - skip.
+	 * This is the authoritative cap check: ecaps is read here under @rq's
+	 * lock.
 	 */
 	kickable = (cpu_online(cpu) || cpu == cpu_of(this_rq)) &&
-		   !sched_class_above(cur_class, &ext_sched_class);
+		   (!sched_class_above(cur_class, &ext_sched_class) ||
+		    (rq->scx.flags & SCX_RQ_IN_DISPATCH));
 
 	if (kickable && !scx_missing_caps(pcpu->sch, cpu, SCX_CAP_BASE)) {
 		if (preempt || preempt_lazy) {
