@@ -955,23 +955,6 @@ static int mpc_dma_probe(struct platform_device *op)
 	mdma->tcd = (struct mpc_dma_tcd *)((u8 *)(mdma->regs)
 							+ MPC_DMA_TCD_OFFSET);
 
-	retval = request_irq(mdma->irq, &mpc_dma_irq, 0, DRV_NAME, mdma);
-	if (retval) {
-		dev_err(dev, "Error requesting IRQ!\n");
-		retval = -EINVAL;
-		goto err_dispose2;
-	}
-
-	if (mdma->is_mpc8308) {
-		retval = request_irq(mdma->irq2, &mpc_dma_irq, 0,
-							DRV_NAME, mdma);
-		if (retval) {
-			dev_err(dev, "Error requesting IRQ2!\n");
-			retval = -EINVAL;
-			goto err_free1;
-		}
-	}
-
 	spin_lock_init(&mdma->error_status_lock);
 
 	dma = &mdma->dma;
@@ -1011,6 +994,23 @@ static int mpc_dma_probe(struct platform_device *op)
 	}
 
 	tasklet_setup(&mdma->tasklet, mpc_dma_tasklet);
+
+	retval = request_irq(mdma->irq, &mpc_dma_irq, 0, DRV_NAME, mdma);
+	if (retval) {
+		dev_err(dev, "Error requesting IRQ!\n");
+		retval = -EINVAL;
+		goto err_dispose2;
+	}
+
+	if (mdma->is_mpc8308) {
+		retval = request_irq(mdma->irq2, &mpc_dma_irq, 0,
+				     DRV_NAME, mdma);
+		if (retval) {
+			dev_err(dev, "Error requesting IRQ2!\n");
+			retval = -EINVAL;
+			goto err_free1;
+		}
+	}
 
 	/*
 	 * Configure DMA Engine:
