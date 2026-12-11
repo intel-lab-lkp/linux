@@ -81,6 +81,40 @@ int ttm_pool_alloc(struct ttm_pool *pool, struct ttm_tt *tt,
 		   struct ttm_operation_ctx *ctx);
 void ttm_pool_free(struct ttm_pool *pool, struct ttm_tt *tt);
 
+/**
+ * struct ttm_pool_prealloc - Beneficial-order pages preallocated outside locks
+ * @pages: Array of @count preallocated chunks, each the head page of an
+ *         @order chunk.
+ * @dma_addrs: Optional per-chunk DMA addresses, parallel to @pages, set up by
+ *             ttm_pool_prealloc_dma_map(). NULL when the chunks are not
+ *             premapped.
+ * @order: Page order of every chunk, the pool's beneficial order.
+ * @caching: CPU caching applied to the chunks.
+ * @count: Number of valid entries in @pages.
+ * @used: Number of entries already consumed.
+ *
+ * Filled by ttm_pool_prealloc_fill() without holding any dma-resv lock, so
+ * that reclaim and compaction for beneficial-order pages happen outside of
+ * it. A defragmentation (see ttm_bo_defrag()) later consumes the chunks under
+ * the lock; ttm_pool_prealloc_fini() releases any unconsumed ones.
+ */
+struct ttm_pool_prealloc {
+	struct page **pages;
+	dma_addr_t *dma_addrs;
+	unsigned int order;
+	enum ttm_caching caching;
+	unsigned int count;
+	unsigned int used;
+};
+
+int ttm_pool_prealloc_fill(struct ttm_pool *pool, enum ttm_caching caching,
+			   struct ttm_pool_prealloc *pp, unsigned int count);
+int ttm_pool_prealloc_dma_map(struct ttm_pool *pool,
+			      struct ttm_pool_prealloc *pp);
+void ttm_pool_prealloc_fini(struct ttm_pool *pool,
+			    struct ttm_pool_prealloc *pp);
+unsigned int ttm_pool_prealloc_order(struct ttm_pool *pool);
+
 void ttm_pool_init(struct ttm_pool *pool, struct device *dev,
 		   int nid, unsigned int alloc_flags);
 void ttm_pool_fini(struct ttm_pool *pool);
