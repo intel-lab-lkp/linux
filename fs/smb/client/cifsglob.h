@@ -1781,12 +1781,17 @@ struct mid_q_entry {
 	spinlock_t mid_lock;
 	/* got an interim response, under mid_queue_lock */
 	bool interim_received;
-	bool wait_cancelled:1;  /* Cancelled while waiting for response */
-	bool deleted_from_q:1;  /* Whether Mid has been dequeued frem pending_mid_q */
-	bool large_buf:1;	/* if valid response, is pointer to large buf */
-	bool multiRsp:1;	/* multiple trans2 responses for one request  */
-	bool multiEnd:1;	/* both received */
-	bool decrypted:1;	/* decrypted entry */
+	/*
+	 * No bitfields, they are written under different locks or
+	 * none, a read-modify-write of a shared byte could lose the
+	 * update of another one.
+	 */
+	bool wait_cancelled;	/* Cancelled while waiting for response */
+	bool deleted_from_q;	/* Whether Mid has been dequeued from pending_mid_q */
+	bool large_buf;		/* if valid response, is pointer to large buf */
+	bool multiRsp;		/* multiple trans2 responses for one request  */
+	bool multiEnd;		/* both received */
+	bool decrypted;		/* decrypted entry */
 };
 
 struct close_cancelled_open {
