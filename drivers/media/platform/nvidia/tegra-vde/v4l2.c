@@ -946,29 +946,32 @@ int tegra_vde_v4l2_init(struct tegra_vde *vde)
 	if (!vde->wq)
 		return -ENOMEM;
 
+	vde->m2m = v4l2_m2m_init(&tegra_v4l2_m2m_ops);
+	err = PTR_ERR_OR_ZERO(vde->m2m);
+	if (err) {
+		dev_err(dev, "failed to initialize m2m device: %d\n", err);
+		goto clean_up_media_device;
+	}
+
 	err = media_device_register(&vde->mdev);
 	if (err) {
 		dev_err(dev, "failed to register media device: %d\n", err);
+		v4l2_m2m_release(vde->m2m);
 		goto clean_up_media_device;
 	}
 
 	err = v4l2_device_register(dev, &vde->v4l2_dev);
 	if (err) {
 		dev_err(dev, "failed to register v4l2 device: %d\n", err);
+		v4l2_m2m_release(vde->m2m);
 		goto unreg_media_device;
 	}
 
 	err = video_register_device(&vde->vdev, VFL_TYPE_VIDEO, -1);
 	if (err) {
 		dev_err(dev, "failed to register video device: %d\n", err);
+		v4l2_m2m_release(vde->m2m);
 		goto unreg_v4l2;
-	}
-
-	vde->m2m = v4l2_m2m_init(&tegra_v4l2_m2m_ops);
-	err = PTR_ERR_OR_ZERO(vde->m2m);
-	if (err) {
-		dev_err(dev, "failed to initialize m2m device: %d\n", err);
-		goto unreg_video_device;
 	}
 
 	err = v4l2_m2m_register_media_controller(vde->m2m, &vde->vdev,
@@ -985,7 +988,6 @@ int tegra_vde_v4l2_init(struct tegra_vde *vde)
 
 release_m2m:
 	v4l2_m2m_release(vde->m2m);
-unreg_video_device:
 	video_unregister_device(&vde->vdev);
 unreg_v4l2:
 	v4l2_device_unregister(&vde->v4l2_dev);
