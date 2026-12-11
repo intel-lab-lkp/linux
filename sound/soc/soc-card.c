@@ -97,8 +97,15 @@ static void snd_soc_card_resume_init(struct snd_soc_card *card)
 	/* deferred resume work */
 	INIT_WORK(&card->deferred_resume_work, snd_soc_card_resume_deferred);
 }
+
+static void snd_soc_card_resume_finish(struct snd_soc_card *card)
+{
+	flush_work(&card->deferred_resume_work);
+	disable_work_sync(&card->deferred_resume_work);
+}
 #else
 static inline void snd_soc_card_resume_init(struct snd_soc_card *card) { }
+static inline void snd_soc_card_resume_finish(struct snd_soc_card *card) { }
 #endif /* CONFIG_PM_SLEEP */
 
 static void snd_soc_card_fill_dummy_dai(struct snd_soc_card *card)
@@ -892,6 +899,13 @@ void snd_soc_card_unbind(struct snd_soc_card *card, bool reuse)
 {
 	if (snd_soc_card_is_instantiated(card)) {
 		card->instantiated = false;
+
+		/*
+		 * Let pending resume work finish, so that the components are
+		 * resumed, and keep snd_soc_resume() from queueing it again
+		 * before tearing down the card and its components.
+		 */
+		snd_soc_card_resume_finish(card);
 
 		snd_soc_remove_device_links(card);
 
