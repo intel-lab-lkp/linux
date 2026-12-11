@@ -1038,6 +1038,7 @@ struct i2c_client *dvb_module_probe(const char *module_name,
 	request_module(module_name);
 	client = i2c_new_client_device(adap, board_info);
 	if (!i2c_client_has_driver(client)) {
+		i2c_unregister_device(client);
 		kfree(board_info);
 		return NULL;
 	}
