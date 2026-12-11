@@ -24,6 +24,11 @@ u32 ksz_iba_decode(unsigned int width, u32 reg, u32 value);
 u32 ksz_iba_command(unsigned int operation, unsigned int width, u32 reg);
 unsigned int ksz_iba_attempts(unsigned int operation);
 int ksz_iba_validate_control(u32 control, unsigned int cpu_port);
+unsigned int ksz_iba_transfer_attempts(unsigned int operation,
+				       bool tail_tag_transition);
+bool ksz_iba_tail_tag_transition(unsigned int operation, unsigned int width,
+				 u32 reg, u32 value, u32 cpu_port_ctrl,
+				 bool *enabled);
 bool ksz_iba_supplier_unbinding(enum dl_dev_state state);
 #endif
 

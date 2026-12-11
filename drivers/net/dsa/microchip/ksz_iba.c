@@ -258,6 +258,14 @@ int ksz_iba_validate_control(u32 control, unsigned int cpu_port)
 }
 EXPORT_SYMBOL_IF_KUNIT(ksz_iba_validate_control);
 
+VISIBLE_IF_KUNIT
+unsigned int ksz_iba_transfer_attempts(unsigned int operation,
+				       bool tail_tag_transition)
+{
+	return tail_tag_transition ? 2 : ksz_iba_attempts(operation);
+}
+EXPORT_SYMBOL_IF_KUNIT(ksz_iba_transfer_attempts);
+
 static struct sk_buff *ksz_iba_request(struct ksz_iba *iba, u32 command,
 				       u32 value, u8 sequence,
 				       const u8 source[ETH_ALEN])
@@ -294,9 +302,27 @@ static struct sk_buff *ksz_iba_request(struct ksz_iba *iba, u32 command,
 	return skb;
 }
 
+VISIBLE_IF_KUNIT
+bool ksz_iba_tail_tag_transition(unsigned int operation, unsigned int width,
+				 u32 reg, u32 value, u32 cpu_port_ctrl,
+				 bool *enabled)
+{
+	if (operation != KSZ_IBA_CMD_WRITE || width != 8)
+		return false;
+
+	if (reg != cpu_port_ctrl)
+		return false;
+
+	*enabled = value & PORT_TAIL_TAG_ENABLE;
+	return true;
+}
+EXPORT_SYMBOL_IF_KUNIT(ksz_iba_tail_tag_transition);
+
 static int ksz_iba_transfer(struct ksz_iba *iba, unsigned int operation,
 			    unsigned int width, u32 reg, u32 *value)
 {
+	bool tail_tag_transition = false;
+	bool tail_tag_enabled = false;
 	bool initial_tail_tagging;
 	unsigned int attempts;
 	int ret = -ETIMEDOUT;
@@ -316,7 +342,17 @@ static int ksz_iba_transfer(struct ksz_iba *iba, unsigned int operation,
 	}
 
 	command = ksz_iba_command(operation, width, reg);
-	attempts = ksz_iba_attempts(operation);
+	if (operation == KSZ_IBA_CMD_WRITE && width == 8 &&
+	    iba->swdev->dev_ops) {
+		u32 cpu_port_ctrl =
+			iba->swdev->dev_ops->get_port_addr(iba->swdev->cpu_port,
+							   REG_PORT_CTRL_0);
+		tail_tag_transition =
+			ksz_iba_tail_tag_transition(operation, width, reg,
+						    *value, cpu_port_ctrl,
+						    &tail_tag_enabled);
+	}
+	attempts = ksz_iba_transfer_attempts(operation, tail_tag_transition);
 	mutex_lock(&iba->transfer_lock);
 	initial_tail_tagging = iba->tail_tagging;
 	if (READ_ONCE(iba->stopping)) {
@@ -354,7 +390,10 @@ static int ksz_iba_transfer(struct ksz_iba *iba, unsigned int operation,
 		spin_lock_irqsave(&iba->response_lock, flags);
 		iba->expected_command = command;
 		iba->expected_sequence = sequence;
-		iba->expected_tail_tagging = iba->tail_tagging;
+		if (tail_tag_transition)
+			iba->expected_tail_tagging = tail_tag_enabled;
+		else
+			iba->expected_tail_tagging = iba->tail_tagging;
 		ether_addr_copy(iba->expected_destination, source);
 		iba->waiting = true;
 		spin_unlock_irqrestore(&iba->response_lock, flags);
@@ -376,6 +415,8 @@ static int ksz_iba_transfer(struct ksz_iba *iba, unsigned int operation,
 			}
 			*value = ksz_iba_decode(width, reg,
 						iba->response_value);
+			if (tail_tag_transition)
+				iba->tail_tagging = tail_tag_enabled;
 			ret = 0;
 			break;
 		}
