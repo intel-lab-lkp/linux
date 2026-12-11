@@ -23,6 +23,11 @@ SCHED_FEAT(RUN_TO_PARITY, true)
  * current.
  */
 SCHED_FEAT(PREEMPT_SHORT, true)
+/*
+ * Allow fair scheduler to push tasks instead of waiting for the periodic pull
+ * algorithm.
+ */
+SCHED_FEAT(PUSH_FAIR, true)
 
 /*
  * Prefer to schedule the task we woke last (assuming it failed

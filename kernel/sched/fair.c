@@ -10137,6 +10137,130 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu)
 	return target;
 }
 
+static inline bool  __check_pushable_fair_task(struct rq *rq, struct task_struct *p)
+{
+	if (!task_is_runnable(p))
+		return false;
+
+	if (p->nr_cpus_allowed <= 1)
+		return false;
+
+	if (is_migration_disabled(p))
+		return false;
+
+	if (task_is_blocked(p))
+		return false;
+
+	if (task_is_throttled(p))
+		return false;
+
+	if (task_current_donor(rq, p))
+		return false;
+
+	if (task_current(rq, p))
+		return false;
+
+	return true;
+}
+
+static bool fair_check_pushable_task(struct rq *rq, struct task_struct *p)
+{
+	return false;
+}
+
+static inline int has_pushable_tasks(struct rq *rq)
+{
+	struct cfs_rq *cfs_rq = &rq->cfs;
+
+	return (cfs_rq->h_nr_runnable > 1);
+}
+
+static int
+select_task_rq_fair(struct task_struct *p, int prev_cpu, int wake_flags);
+
+/*
+ * See if the non running fair tasks on this rq can be sent on other CPUs
+ * that fits better with their profile.
+ */
+static void fair_push_task(struct rq *rq, struct task_struct *next_task)
+	__must_hold(__rq_lockp(rq))
+{
+	int prev_cpu, new_cpu;
+	struct rq_flags rf;
+	struct rq *cur_rq;
+
+	/* We might release rq lock */
+	get_task_struct(next_task);
+
+	prev_cpu = rq->cpu;
+
+	/*
+	 * We need to release rq lock and take both task and rq w/o
+	 * triggering a deadlock.
+	 */
+	raw_spin_rq_unlock(rq);
+
+	cur_rq = task_rq_lock(next_task, &rf);
+
+	/* Task already migrated */
+	if (cur_rq->cpu != prev_cpu)
+		goto skip_push;
+
+	new_cpu = select_task_rq_fair(next_task, prev_cpu, 0);
+
+	/* Task doesn't need to migrate */
+	if (new_cpu == prev_cpu)
+		goto skip_push;
+
+	update_rq_clock(cur_rq);
+	cur_rq = move_queued_task(cur_rq, &rf, next_task, new_cpu);
+
+skip_push:
+	task_rq_unlock(cur_rq, next_task, &rf);
+
+	/* Restore rq state */
+	raw_spin_rq_lock(rq);
+	put_task_struct(next_task);
+}
+
+#define SCHED_NR_PUSH_BREAK 8
+
+static void fair_push_tasks(struct rq *rq)
+{
+	struct list_head *tasks = &rq->cfs_tasks;
+	struct sched_entity *se;
+	struct task_struct *p;
+	int max_loop = min_t(unsigned int, rq->cfs.h_nr_queued, SCHED_NR_PUSH_BREAK);
+
+	while (!list_empty(tasks)) {
+		if (--max_loop <= 0)
+			return;
+
+		p = list_first_entry(tasks, struct task_struct, se.group_node);
+
+		se = &p->se;
+		list_move_tail(&se->group_node, tasks);
+
+		if (!__check_pushable_fair_task(rq, p))
+			continue;
+
+		if (!fair_check_pushable_task(rq, p))
+			continue;
+
+		fair_push_task(rq, p);
+	}
+}
+
+static DEFINE_PER_CPU(struct balance_callback, fair_push_head);
+
+static inline void fair_queue_push_tasks(struct rq *rq)
+{
+	if (!sched_feat(PUSH_FAIR) || !has_pushable_tasks(rq))
+		return;
+
+	queue_balance_callback(rq, &per_cpu(fair_push_head, rq->cpu), fair_push_tasks);
+}
+
 /*
  * select_task_rq_fair: Select a target runqueue for the task.
  * There are 2 ways to select the target runqueue:
@@ -10618,6 +10742,9 @@ static void put_prev_task_fair(struct rq *rq, struct task_struct *prev, struct t
 	cfs_rq->curr = NULL;
 	if (se->on_rq)
 		__enqueue_entity(cfs_rq, se);
+
+	if (next && next->sched_class != &fair_sched_class)
+		fair_queue_push_tasks(rq);
 }
 
 /*
@@ -15829,6 +15956,8 @@ static void set_next_task_fair(struct rq *rq, struct task_struct *p, enum snt_e 
 	sched_fair_update_stop_tick(rq, p);
 
 repick:
+	fair_queue_push_tasks(rq);
+
 	/*
 	 * A same-task repick skips put_prev_task_fair(), but
 	 * pick_task_fair() refreshed the entity hrtick_start_fair() reads
