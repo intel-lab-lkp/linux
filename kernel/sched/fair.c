@@ -10180,9 +10180,26 @@ static inline bool check_pushable_short_task(struct rq *rq, struct task_struct *
 	return false;
 }
 
+static inline bool check_pushable_misfit_task(struct rq *rq, struct task_struct *p)
+{
+	int cpu = cpu_of(rq);
+
+	if (!sched_asym_cpucap_active())
+		return false;
+
+	if (arch_scale_cpu_capacity(cpu) != p->max_allowed_capacity &&
+	    !task_fits_cpu(p, cpu))
+		return true;
+
+	return false;
+}
+
 static bool fair_check_pushable_task(struct rq *rq, struct task_struct *p)
 {
 	if (check_pushable_short_task(rq, p))
+		return true;
+
+	if (check_pushable_misfit_task(rq, p))
 		return true;
 
 	return false;
