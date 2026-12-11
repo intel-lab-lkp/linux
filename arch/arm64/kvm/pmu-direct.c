@@ -819,6 +819,31 @@ static void kvm_pmu_set_guest_owned(struct kvm_vcpu *vcpu)
 }
 
 /**
+ * kvm_pmu_handle_guest_irq() - Record IRQs in guest counters
+ * @pmovsr: Overflow flags reported by driver
+ *
+ * Clear hardware overflow flags for guest-reserved counters and accumulate
+ * them into pmovs_pending so vCPU context drains them into PMOVSSET_EL0
+ * without modifying vcpu->arch.ctxt.sys_regs from interrupt/NMI context.
+ */
+void kvm_pmu_handle_guest_irq(u64 pmovsr)
+{
+	struct kvm_vcpu *vcpu = kvm_get_running_vcpu();
+	u64 govf;
+
+	if (!vcpu || !vcpu->arch.pmu.loaded_on_cpu)
+		return;
+
+	govf = pmovsr & kvm_vcpu_pmu_guest_counter_mask(vcpu);
+	if (!govf)
+		return;
+
+	write_pmovsclr(govf);
+	isb();
+	atomic64_or(govf, &vcpu->arch.pmu.pmovs_pending);
+}
+
+/**
  * kvm_pmu_host_start() - Publish host PMU enablement and enable host counters
  *
  * On VHE hosts, record per-CPU host PMU enablement in kvm_host_data and enable
