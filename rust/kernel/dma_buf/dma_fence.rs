@@ -554,7 +554,9 @@ impl Fence {
         unsafe { (*self.as_raw()).seqno }
     }
 
-    fn as_raw(&self) -> *mut bindings::dma_fence {
+    /// Returns the raw [`bindings::dma_fence`] pointer.
+    #[inline]
+    pub fn as_raw(&self) -> *mut bindings::dma_fence {
         self.inner.get()
     }
 
