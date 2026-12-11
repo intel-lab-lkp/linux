@@ -1069,6 +1069,23 @@ static int null_flush_cache_page(struct nullb *nullb, struct nullb_page *c_page,
 	return 0;
 }
 
+/*
+ * Unlock cache pages that null_make_cache_space() locked but did not flush.
+ * Free the pages that were removed from the cache while they were locked.
+ */
+static void null_unlock_cache_pages(struct nullb_page **c_pages, int nr_pages)
+{
+	int i;
+
+	for (i = 0; i < nr_pages; i++) {
+		if (!c_pages[i])
+			continue;
+		__clear_bit(NULLB_PAGE_LOCK, c_pages[i]->bitmap);
+		if (test_bit(NULLB_PAGE_FREE, c_pages[i]->bitmap))
+			null_free_page(c_pages[i]);
+	}
+}
+
 static int null_make_cache_space(struct nullb *nullb, unsigned long n)
 {
 	XA_STATE(xas, &nullb->dev->cache, 0);
@@ -1115,8 +1132,11 @@ again:
 		if (c_pages[i] == NULL)
 			continue;
 		err = null_flush_cache_page(nullb, c_pages[i], c_idx[i]);
-		if (err)
+		if (err) {
+			null_unlock_cache_pages(&c_pages[i + 1],
+						nr_pages - i - 1);
 			return err;
+		}
 		one_round++;
 	}
 	flushed += one_round << PAGE_SHIFT;
