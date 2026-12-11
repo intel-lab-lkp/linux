@@ -22,6 +22,7 @@
 #include <kunit/test.h>
 #include <linux/fs.h>
 #include <linux/mm.h>
+#include <linux/posix_acl.h>
 #include <linux/shmem_fs.h>
 #include <linux/slab.h>
 
@@ -48,6 +49,12 @@ static const struct smb_sid test_nonmatching_sid = {
 static const struct smb_sid test_owner_sid = {
 	1, 2, {0, 0, 0, 0, 0, 22},
 	{ cpu_to_le32(1), cpu_to_le32(0) }
+};
+
+/* S-1-3-4-777 shares the OWNER RIGHTS SID's sub-authority prefix. */
+static const struct smb_sid test_owner_rights_prefix_sid = {
+	1, 2, {0, 0, 0, 0, 0, 3},
+	{ cpu_to_le32(4), cpu_to_le32(777) }
 };
 
 static int test_compare_sids(const struct smb_sid *a, const struct smb_sid *b)
@@ -282,10 +289,173 @@ out:
 	fput(file);
 }
 
+static void ksmbd_smb_check_perm_dacl_owner_rights_prefix_test(struct kunit *test)
+{
+	struct smb_ntsd *pntsd;
+	struct smb_acl *pdacl;
+	struct smb_ace *ace;
+	struct file *file;
+	__le32 daccess = cpu_to_le32(WRITE_DAC);
+	vfsuid_t owner_vfsuid;
+	u16 ace_size = test_ace_size(&test_owner_rights_prefix_sid);
+	int ntsd_size = sizeof(*pntsd) + sizeof(*pdacl) + ace_size;
+	int owner_uid, rc;
+
+	pntsd = kunit_kzalloc(test, ntsd_size, GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, pntsd);
+	pntsd->revision = cpu_to_le16(SD_REVISION);
+	pntsd->type = cpu_to_le16(DACL_PRESENT);
+	pntsd->dacloffset = cpu_to_le32(sizeof(*pntsd));
+
+	pdacl = (struct smb_acl *)((char *)pntsd + sizeof(*pntsd));
+	pdacl->revision = cpu_to_le16(2);
+	pdacl->num_aces = cpu_to_le16(1);
+	pdacl->size = cpu_to_le16(sizeof(*pdacl) + ace_size);
+	ace = (struct smb_ace *)((char *)pdacl + sizeof(*pdacl));
+	fill_test_ace(ace, &test_owner_rights_prefix_sid, WRITE_DAC);
+	ace->type = ACCESS_DENIED_ACE_TYPE;
+
+	file = shmem_file_setup("ksmbd-kunit-owner-rights-prefix", 0,
+				mk_vma_flags(VMA_NORESERVE_BIT));
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, file);
+	owner_vfsuid = i_uid_into_vfsuid(mnt_idmap(file->f_path.mnt),
+					 file_inode(file));
+	owner_uid = from_kuid(&init_user_ns,
+			      vfsuid_into_kuid(owner_vfsuid));
+
+	rc = ksmbd_vfs_set_sd_xattr(NULL, mnt_idmap(file->f_path.mnt),
+				    &file->f_path, pntsd, ntsd_size, false);
+	KUNIT_EXPECT_EQ(test, 0, rc);
+	if (rc)
+		goto out;
+
+	/* A longer SID must not replace the owner's implicit WRITE_DAC. */
+	rc = smb_check_perm_dacl(NULL, &file->f_path, &daccess,
+				 cpu_to_le32(WRITE_DAC), owner_uid, true, false);
+	KUNIT_EXPECT_EQ(test, 0, rc);
+out:
+	fput(file);
+}
+
+static void ksmbd_smb_check_perm_dacl_posix_acl_maximal_test(struct kunit *test)
+{
+	struct posix_acl *acl;
+	struct smb_ntsd *pntsd;
+	struct smb_acl *pdacl;
+	struct smb_ace *ace;
+	struct file *file;
+	__le32 daccess = cpu_to_le32(FILE_MAXIMAL_ACCESS_LE);
+	kgid_t caller_gid = current_fsgid();
+	unsigned int owner_uid = from_kgid(&init_user_ns, caller_gid);
+	u16 ace_size = test_ace_size(&test_nonmatching_sid);
+	int ntsd_size = sizeof(*pntsd) + sizeof(*pdacl) + ace_size;
+	int rc;
+
+	pntsd = kunit_kzalloc(test, ntsd_size, GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, pntsd);
+	pntsd->revision = cpu_to_le16(SD_REVISION);
+	pntsd->type = cpu_to_le16(DACL_PRESENT);
+	pntsd->dacloffset = cpu_to_le32(sizeof(*pntsd));
+
+	pdacl = (struct smb_acl *)((char *)pntsd + sizeof(*pntsd));
+	pdacl->revision = cpu_to_le16(2);
+	pdacl->num_aces = cpu_to_le16(1);
+	pdacl->size = cpu_to_le16(sizeof(*pdacl) + ace_size);
+	ace = (struct smb_ace *)((char *)pdacl + sizeof(*pdacl));
+	fill_test_ace(ace, &test_nonmatching_sid, FILE_READ_DATA);
+
+	file = shmem_file_setup("ksmbd-kunit-posix-acl-maximal", 0,
+				mk_vma_flags(VMA_NORESERVE_BIT));
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, file);
+	i_uid_write(file_inode(file), owner_uid);
+
+	acl = posix_acl_alloc(5, GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, acl);
+	acl->a_entries[0].e_tag = ACL_USER_OBJ;
+	acl->a_entries[0].e_perm = ACL_READ | ACL_WRITE | ACL_EXECUTE;
+	acl->a_entries[1].e_tag = ACL_GROUP_OBJ;
+	acl->a_entries[1].e_perm = 0;
+	acl->a_entries[2].e_tag = ACL_GROUP;
+	acl->a_entries[2].e_perm = ACL_READ;
+	acl->a_entries[2].e_gid = make_kgid(&init_user_ns, owner_uid);
+	acl->a_entries[3].e_tag = ACL_MASK;
+	acl->a_entries[3].e_perm = ACL_READ;
+	acl->a_entries[4].e_tag = ACL_OTHER;
+	acl->a_entries[4].e_perm = 0;
+	rc = set_posix_acl(mnt_idmap(file->f_path.mnt), file->f_path.dentry,
+			   ACL_TYPE_ACCESS, acl);
+	posix_acl_release(acl);
+	KUNIT_ASSERT_EQ(test, 0, rc);
+
+	rc = ksmbd_vfs_set_sd_xattr(NULL, mnt_idmap(file->f_path.mnt),
+				    &file->f_path, pntsd, ntsd_size, false);
+	KUNIT_ASSERT_EQ(test, 0, rc);
+
+	rc = smb_check_perm_dacl(NULL, &file->f_path, &daccess,
+				 FILE_MAXIMAL_ACCESS_LE, owner_uid, true, false);
+	KUNIT_EXPECT_EQ(test, 0, rc);
+	if (!rc) {
+		KUNIT_EXPECT_TRUE(test, le32_to_cpu(daccess) & FILE_READ_DATA);
+		KUNIT_EXPECT_TRUE(test, le32_to_cpu(daccess) & READ_CONTROL);
+		KUNIT_EXPECT_TRUE(test, le32_to_cpu(daccess) & WRITE_DAC);
+	}
+	fput(file);
+}
+
+static void ksmbd_smb_check_perm_dacl_owner_maximal_test(struct kunit *test)
+{
+	struct smb_ntsd *pntsd;
+	struct smb_acl *pdacl;
+	struct smb_ace *ace;
+	struct file *file;
+	__le32 daccess = cpu_to_le32(FILE_MAXIMAL_ACCESS_LE);
+	unsigned int owner_uid = from_kuid(&init_user_ns, current_fsuid());
+	u16 ace_size = test_ace_size(&test_nonmatching_sid);
+	int ntsd_size = sizeof(*pntsd) + sizeof(*pdacl) + ace_size;
+	int rc;
+
+	pntsd = kunit_kzalloc(test, ntsd_size, GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, pntsd);
+	pntsd->revision = cpu_to_le16(SD_REVISION);
+	pntsd->type = cpu_to_le16(DACL_PRESENT);
+	pntsd->dacloffset = cpu_to_le32(sizeof(*pntsd));
+
+	pdacl = (struct smb_acl *)((char *)pntsd + sizeof(*pntsd));
+	pdacl->revision = cpu_to_le16(2);
+	pdacl->num_aces = cpu_to_le16(1);
+	pdacl->size = cpu_to_le16(sizeof(*pdacl) + ace_size);
+	ace = (struct smb_ace *)((char *)pdacl + sizeof(*pdacl));
+	fill_test_ace(ace, &test_nonmatching_sid, FILE_READ_DATA);
+
+	file = shmem_file_setup("ksmbd-kunit-owner-maximal", 0,
+				mk_vma_flags(VMA_NORESERVE_BIT));
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, file);
+	i_uid_write(file_inode(file), owner_uid);
+
+	rc = ksmbd_vfs_set_sd_xattr(NULL, mnt_idmap(file->f_path.mnt),
+				    &file->f_path, pntsd, ntsd_size, false);
+	KUNIT_ASSERT_EQ(test, 0, rc);
+
+	rc = smb_check_perm_dacl(NULL, &file->f_path, &daccess,
+				 FILE_MAXIMAL_ACCESS_LE, owner_uid, true, false);
+	KUNIT_EXPECT_EQ(test, 0, rc);
+	if (!rc) {
+		KUNIT_EXPECT_TRUE(test, le32_to_cpu(daccess) & READ_CONTROL);
+		KUNIT_EXPECT_TRUE(test, le32_to_cpu(daccess) & WRITE_DAC);
+		KUNIT_EXPECT_FALSE(test,
+				   le32_to_cpu(daccess) & FILE_READ_ATTRIBUTES);
+		KUNIT_EXPECT_FALSE(test, le32_to_cpu(daccess) & DELETE);
+	}
+	fput(file);
+}
+
 static struct kunit_case ksmbd_smbacl_test_cases[] = {
 	KUNIT_CASE(ksmbd_dacl_walk_must_stop_at_declared_size),
 	KUNIT_CASE(ksmbd_smb_check_perm_dacl_boundary_test),
 	KUNIT_CASE(ksmbd_smb_check_perm_dacl_maximal_boundary_test),
+	KUNIT_CASE(ksmbd_smb_check_perm_dacl_owner_rights_prefix_test),
+	KUNIT_CASE(ksmbd_smb_check_perm_dacl_posix_acl_maximal_test),
+	KUNIT_CASE(ksmbd_smb_check_perm_dacl_owner_maximal_test),
 	{}
 };
 

@@ -1623,8 +1623,9 @@ int smb_check_perm_dacl(struct ksmbd_conn *conn, const struct path *path,
 		    !(ace->flags & INHERIT_ONLY_ACE))
 			obj_deny = true;
 
-		if (!compare_sids(&sid_owner_rights, &ace->sid)) {
-			owner_rights = true;
+		if (smb_sid_is_owner_rights(&ace->sid)) {
+			if (!(ace->flags & INHERIT_ONLY_ACE))
+				owner_rights = true;
 			if (!is_owner)
 				goto next_ace;
 		}
@@ -1639,7 +1640,7 @@ int smb_check_perm_dacl(struct ksmbd_conn *conn, const struct path *path,
 		     compare_sids(&sid_everyone, &ace->sid) &&
 		     (!authusers ||
 		      compare_sids(&sid_authusers, &ace->sid)) &&
-		     compare_sids(&sid_owner_rights, &ace->sid) &&
+		     !smb_sid_is_owner_rights(&ace->sid) &&
 		     !member))
 			goto next_ace;
 		/* Other requests count only SIDs that match exactly */
@@ -1681,8 +1682,7 @@ next_ace:
 	grp_granted &= GENERIC_ALL_FLAGS & ~grp_denied;
 	if (maximal) {
 		if (is_owner && !owner_rights)
-			access_bits |= READ_CONTROL | WRITE_DAC |
-				FILE_READ_ATTRIBUTES | DELETE;
+			access_bits |= READ_CONTROL | WRITE_DAC;
 		access_bits &= ~denied;
 		/* An object deny ACE could deny the parent's rights */
 		if (!open_max && obj_deny)
@@ -1726,7 +1726,7 @@ next_ace:
 			found = 1;
 			break;
 		}
-		if (!compare_sids(&sid_owner_rights, &ace->sid) &&
+		if (smb_sid_is_owner_rights(&ace->sid) &&
 		    !(ace->flags & INHERIT_ONLY_ACE))
 			or_ace = true;
 		if (!compare_sids(&sid_everyone, &ace->sid) ||
@@ -1810,10 +1810,17 @@ next_ace:
 			 */
 			if (!obj_deny)
 				allowed |= grp_granted;
-			if (!strict)
-				allowed |= smb_parent_derived_rights(conn, path, uid,
-								     authenticated,
-								     requested & ~allowed);
+			if (!strict) {
+				unsigned int parent_want = requested & ~allowed;
+
+				if (parent_want &&
+				    (parent_want & (DELETE | FILE_READ_ATTRIBUTES)) ==
+				    parent_want)
+					allowed |= smb_parent_derived_rights(conn, path,
+									     uid,
+									     authenticated,
+									     parent_want);
+			}
 			if (maximal)
 				requested |= allowed;
 			if (!allowed || requested & ~allowed) {
@@ -1842,9 +1849,24 @@ check_access_bits:
 	if (strict) {
 		access_bits &= granted;
 	} else {
-		access_bits |= FILE_READ_ATTRIBUTES | READ_CONTROL |
-			WRITE_DAC | DELETE;
+		unsigned int parent_want;
+
+		if (is_owner && !owner_rights)
+			access_bits |= READ_CONTROL | WRITE_DAC;
+
+		parent_want = maximal ?
+			(DELETE | FILE_READ_ATTRIBUTES) & ~access_bits :
+			granted & ~access_bits;
+
+		if (parent_want &&
+		    (parent_want & (DELETE | FILE_READ_ATTRIBUTES)) == parent_want)
+			access_bits |= smb_parent_derived_rights(conn, path, uid,
+								 authenticated,
+								 parent_want);
 	}
+	/* A POSIX ACL fallback may replace the mask built above. */
+	if (maximal)
+		granted = requested | access_bits;
 
 	if (granted & ~access_bits) {
 		ksmbd_debug(SMB, "Access denied with winACL, requested : %x, allowed : %x\n",
