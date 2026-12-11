@@ -3192,7 +3192,7 @@ static bool access_mdcr(struct kvm_vcpu *vcpu,
 
 	if (kvm_pmu_is_partitioned(vcpu->kvm))
 		reload_mask |= MDCR_EL2_HPMN | MDCR_EL2_HPMD | MDCR_EL2_HCCD |
-			       MDCR_EL2_TPM | MDCR_EL2_TPMCR;
+			       MDCR_EL2_HLP | MDCR_EL2_TPM | MDCR_EL2_TPMCR;
 
 	/*
 	 * Request a reload of the PMU to update the counters and filters
