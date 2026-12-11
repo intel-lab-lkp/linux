@@ -88,6 +88,33 @@ int i3c_device_do_setdasa(struct i3c_device *dev)
 EXPORT_SYMBOL_GPL(i3c_device_do_setdasa);
 
 /**
+ * i3c_device_getstatus() - get the status of an I3C device
+ *
+ * @dev: device to get the status of
+ * @status: where to store the Device Status
+ *
+ * Send a GETSTATUS CCC to @dev.
+ *
+ * Return: 0 in case of success, a negative error code otherwise.
+ */
+int i3c_device_getstatus(struct i3c_device *dev, u16 *status)
+{
+	int ret;
+
+	ret = i3c_bus_rpm_get(dev->bus);
+	if (ret)
+		return ret;
+
+	i3c_bus_normaluse_lock(dev->bus);
+	ret = i3c_dev_getstatus_locked(dev->desc, status);
+	i3c_bus_normaluse_unlock(dev->bus);
+
+	i3c_bus_rpm_put(dev->bus);
+
+	return ret;
+}
+
+/**
  * i3c_device_get_info() - get I3C device information
  *
  * @dev: device we want information on
