@@ -102,12 +102,23 @@ static struct btrfs_bio *btrfs_split_bio(struct btrfs_fs_info *fs_info,
 	return bbio;
 }
 
+static void btrfs_repair_done(struct btrfs_failed_bio *fbio);
+
 void btrfs_bio_end_io(struct btrfs_bio *bbio, blk_status_t status)
 {
 	/* Make sure we're already in task context. */
 	ASSERT(in_task());
 
 	bbio->bio.bi_status = status;
+
+	if (bbio->bio.bi_pool == &btrfs_repair_bioset) {
+		struct btrfs_failed_bio *fbio = bbio->private;
+
+		fbio->bbio->bio.bi_status = status;
+		btrfs_repair_done(fbio);
+		bio_put(&bbio->bio);
+		return;
+	}
 	if (bbio->bio.bi_pool == &btrfs_clone_bioset) {
 		struct btrfs_bio *orig_bbio = bbio->private;
 
