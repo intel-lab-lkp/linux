@@ -4797,6 +4797,13 @@ static void rtw89_pci_d3cold_quirks(struct rtw89_dev *rtwdev, struct pci_dev *pd
 				DMI_MATCH(DMI_BOARD_NAME, "P3606CMA"),
 			},
 		},
+		{
+			.ident = "ASUS Vivobook S 14 S3407CA",
+			.matches = {
+				DMI_MATCH(DMI_BOARD_VENDOR, "ASUS"),
+				DMI_MATCH(DMI_BOARD_NAME, "S3407CA"),
+			},
+		},
 		{},
 	};
 	const struct dmi_system_id *match;
