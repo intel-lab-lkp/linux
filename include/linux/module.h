@@ -373,8 +373,10 @@ struct module_memory {
 struct mod_kallsyms {
 	Elf_Sym *symtab;
 	unsigned int num_symtab;
+	unsigned int num_text_syms;
 	char *strtab;
 	char *typetab;
+	unsigned int *text_idxtab;
 };
 
 #ifdef CONFIG_LIVEPATCH

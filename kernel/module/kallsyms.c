@@ -10,6 +10,7 @@
 #include <linux/kallsyms.h>
 #include <linux/buildid.h>
 #include <linux/bsearch.h>
+#include <linux/sort.h>
 #include "internal.h"
 
 /* Lookup exported symbol in given range of kernel_symbols */
@@ -75,26 +76,34 @@ static char elf_type(const Elf_Sym *sym, const struct load_info *info)
 	return '?';
 }
 
-static bool is_core_symbol(struct module *mod, const struct load_info *info,
-			   unsigned int symnum, const Elf_Sym *src)
+enum symbol_class {
+	SYM_IGNORED,
+	SYM_CORE_TEXT,
+	SYM_CORE_OTHER
+};
+
+static enum symbol_class symbol_classify(struct module *mod,
+					 const struct load_info *info,
+					 unsigned int symnum,
+					 const Elf_Sym *src)
 {
 	const Elf_Shdr *sec;
 	enum mod_mem_type type;
 
 	if (symnum == 0 || is_livepatch_module(mod))
-		return true;
+		return SYM_CORE_OTHER;
 
 	if (src->st_shndx == SHN_UNDEF ||
 	    src->st_shndx >= info->hdr->e_shnum ||
 	    !src->st_name)
-		return false;
+		return SYM_IGNORED;
 
 	if (is_ignored_kernel_symbol(&info->strtab[src->st_name]))
-		return false;
+		return SYM_IGNORED;
 
 #ifdef CONFIG_KALLSYMS_ALL
 	if (src->st_shndx == info->index.pcpu)
-		return true;
+		return SYM_CORE_OTHER;
 #endif
 
 	sec = info->sechdrs + src->st_shndx;
@@ -104,9 +113,96 @@ static bool is_core_symbol(struct module *mod, const struct load_info *info,
 	    || !(sec->sh_flags & SHF_EXECINSTR)
 #endif
 	    || mod_mem_type_is_init(type))
-		return false;
+		return SYM_IGNORED;
 
-	return true;
+	return (type == MOD_TEXT) ? SYM_CORE_TEXT : SYM_CORE_OTHER;
+}
+
+static unsigned int bsearch_text_symbol(struct mod_kallsyms *kallsyms,
+					unsigned long addr,
+					unsigned long *bestval,
+					unsigned long *nextval)
+
+{
+	unsigned int mid, low = 0, high = kallsyms->num_text_syms;
+	unsigned int sym_idx, best = 0;
+	unsigned long thisval;
+
+	while (low < high) {
+		mid = low + (high - low) / 2;
+		sym_idx = kallsyms->text_idxtab[mid];
+		thisval = kallsyms_symbol_value(&kallsyms->symtab[sym_idx]);
+
+		if (thisval <= addr) {
+			*bestval = thisval;
+			best = sym_idx;
+			low = mid + 1;
+		} else {
+			*nextval = thisval;
+			high = mid;
+		}
+	}
+
+	return best;
+}
+
+static const char *kallsyms_symbol_name(struct mod_kallsyms *kallsyms,
+					unsigned int symnum)
+{
+	return kallsyms->strtab + kallsyms->symtab[symnum].st_name;
+}
+
+static unsigned int search_kallsyms_symbol(struct mod_kallsyms *kallsyms,
+					   unsigned long addr,
+					   unsigned long *bestval,
+					   unsigned long *nextval)
+{
+	unsigned int i, best = 0;
+
+	/*
+	 * Scan for closest preceding symbol, and next symbol. (ELF
+	 * starts real symbols at 1).
+	 */
+	for (i = 1; i < kallsyms->num_symtab; i++) {
+		const Elf_Sym *sym = &kallsyms->symtab[i];
+		unsigned long thisval = kallsyms_symbol_value(sym);
+
+		if (sym->st_shndx == SHN_UNDEF)
+			continue;
+
+		if (is_ignored_kernel_symbol(kallsyms_symbol_name(kallsyms, i)))
+			continue;
+
+		if (thisval <= addr && thisval > *bestval) {
+			best = i;
+			*bestval = thisval;
+		}
+		if (thisval > addr && thisval < *nextval)
+			*nextval = thisval;
+	}
+
+	return best;
+}
+
+static int sym_idx_cmp(const void *a, const void *b, const void *priv)
+{
+	const Elf_Sym *syms = priv;
+
+	unsigned int idx_a = (*(unsigned int *)a);
+	unsigned int idx_b = (*(unsigned int *)b);
+
+	unsigned long val_a = kallsyms_symbol_value(&syms[idx_a]);
+	unsigned long val_b = kallsyms_symbol_value(&syms[idx_b]);
+
+	if (val_a < val_b)
+		return -1;
+	if (val_a > val_b)
+		return 1;
+	/*
+	 * For equal-address symbols (aliases), make bsearch_text_symbol()
+	 * select the same symbol as linear search.
+	 */
+	return (idx_a < idx_b) - (idx_a > idx_b);
 }
 
 /*
@@ -121,7 +217,7 @@ void layout_symtab(struct module *mod, struct load_info *info)
 	Elf_Shdr *symsect = info->sechdrs + info->index.sym;
 	Elf_Shdr *strsect = info->sechdrs + info->index.str;
 	const Elf_Sym *src;
-	unsigned int i, nsrc, ndst, strtab_size = 0;
+	unsigned int i, nsrc, ndst, ntxt, strtab_size = 0;
 	struct module_memory *mod_mem_data = &mod->mem[MOD_DATA];
 	struct module_memory *mod_mem_init_data = &mod->mem[MOD_INIT_DATA];
 
@@ -135,9 +231,14 @@ void layout_symtab(struct module *mod, struct load_info *info)
 	nsrc = symsect->sh_size / sizeof(*src);
 
 	/* Compute total space required for the core symbols' strtab. */
-	for (ndst = i = 0; i < nsrc; i++) {
-		if (!is_core_symbol(mod, info, i, src + i))
+	for (ndst = ntxt = i = 0; i < nsrc; i++) {
+		enum symbol_class sym_type;
+
+		sym_type = symbol_classify(mod, info, i, src + i);
+		if (sym_type == SYM_IGNORED)
 			continue;
+		if (sym_type == SYM_CORE_TEXT)
+			ntxt++;
 
 		strtab_size += strlen(&info->strtab[src[i].st_name]) + 1;
 		ndst++;
@@ -147,7 +248,11 @@ void layout_symtab(struct module *mod, struct load_info *info)
 	info->symoffs = ALIGN(mod_mem_data->size, symsect->sh_addralign ?: 1);
 	info->stroffs = mod_mem_data->size = info->symoffs + ndst * sizeof(Elf_Sym);
 	mod_mem_data->size += strtab_size;
-	/* Note add_kallsyms() computes strtab_size as core_typeoffs - stroffs */
+	/* Note add_kallsyms() computes strtab_size as text_idxtab_off - stroffs */
+	info->text_idxtab_off =
+		ALIGN(mod_mem_data->size, __alignof__(unsigned int));
+	mod_mem_data->size =
+		info->text_idxtab_off + ntxt * sizeof(unsigned int);
 	info->core_typeoffs = mod_mem_data->size;
 	mod_mem_data->size += ndst * sizeof(char);
 
@@ -161,6 +266,7 @@ void layout_symtab(struct module *mod, struct load_info *info)
 	mod_mem_init_data->size = ALIGN(mod_mem_init_data->size,
 					__alignof__(struct mod_kallsyms));
 	info->mod_kallsyms_init_off = mod_mem_init_data->size;
+	info->num_text_syms = ntxt;
 
 	mod_mem_init_data->size += sizeof(struct mod_kallsyms);
 	info->init_typeoffs = mod_mem_init_data->size;
@@ -174,7 +280,7 @@ void layout_symtab(struct module *mod, struct load_info *info)
  */
 void add_kallsyms(struct module *mod, const struct load_info *info)
 {
-	unsigned int i, ndst;
+	unsigned int i, ntxt, ndst;
 	const Elf_Sym *src;
 	Elf_Sym *dst;
 	char *s;
@@ -198,16 +304,21 @@ void add_kallsyms(struct module *mod, const struct load_info *info)
 	 */
 	mod->core_kallsyms.symtab = dst = data_base + info->symoffs;
 	mod->core_kallsyms.strtab = s = data_base + info->stroffs;
+	mod->core_kallsyms.text_idxtab = data_base + info->text_idxtab_off;
+	strtab_size = info->text_idxtab_off - info->stroffs;
 	mod->core_kallsyms.typetab = data_base + info->core_typeoffs;
-	strtab_size = info->core_typeoffs - info->stroffs;
 	src = kallsyms->symtab;
-	for (ndst = i = 0; i < kallsyms->num_symtab; i++) {
+	for (ndst = ntxt = i = 0; i < kallsyms->num_symtab; i++) {
+		enum symbol_class sym_type;
 		ssize_t ret;
 
 		kallsyms->typetab[i] = elf_type(src + i, info);
 
-		if (!is_core_symbol(mod, info, i, src + i))
+		sym_type = symbol_classify(mod, info, i, src + i);
+		if (sym_type == SYM_IGNORED)
 			continue;
+		if (sym_type == SYM_CORE_TEXT)
+			mod->core_kallsyms.text_idxtab[ntxt++] = ndst;
 
 		mod->core_kallsyms.typetab[ndst] = kallsyms->typetab[i];
 		dst[ndst] = src[i];
@@ -219,9 +330,14 @@ void add_kallsyms(struct module *mod, const struct load_info *info)
 		strtab_size -= ret + 1;
 	}
 
+	WARN_ON_ONCE(ntxt != info->num_text_syms);
+	sort_r(mod->core_kallsyms.text_idxtab, ntxt, sizeof(unsigned int),
+	       sym_idx_cmp, NULL, dst);
+
 	/* Set up to point into init section. */
 	rcu_assign_pointer(mod->kallsyms, kallsyms);
 	mod->core_kallsyms.num_symtab = ndst;
+	mod->core_kallsyms.num_text_syms = ntxt;
 }
 
 #if IS_ENABLED(CONFIG_STACKTRACE_BUILD_ID)
@@ -244,11 +360,6 @@ void init_build_id(struct module *mod, const struct load_info *info)
 }
 #endif
 
-static const char *kallsyms_symbol_name(struct mod_kallsyms *kallsyms, unsigned int symnum)
-{
-	return kallsyms->strtab + kallsyms->symtab[symnum].st_name;
-}
-
 /*
  * Given a module and address, find the corresponding symbol and return its name
  * while providing its size and offset if needed.
@@ -258,7 +369,10 @@ static const char *find_kallsyms_symbol(struct module *mod,
 					unsigned long *size,
 					unsigned long *offset)
 {
-	unsigned int i, best = 0;
+	unsigned int (*search)(struct mod_kallsyms *kallsyms,
+			       unsigned long addr, unsigned long *bestval,
+			       unsigned long *nextval);
+	unsigned int best;
 	unsigned long nextval, bestval;
 	struct mod_kallsyms *kallsyms = rcu_dereference(mod->kallsyms);
 	struct module_memory *mod_mem = NULL;
@@ -269,6 +383,11 @@ static const char *find_kallsyms_symbol(struct module *mod,
 			continue;
 #endif
 		if (within_module_mem_type(addr, mod, type)) {
+			if (type == MOD_TEXT && kallsyms->num_text_syms > 0)
+				search = bsearch_text_symbol;
+			else
+				search = search_kallsyms_symbol;
+
 			mod_mem = &mod->mem[type];
 			break;
 		}
@@ -281,28 +400,7 @@ static const char *find_kallsyms_symbol(struct module *mod,
 	nextval = (unsigned long)mod_mem->base + mod_mem->size;
 	bestval = (unsigned long)mod_mem->base - 1;
 
-	/*
-	 * Scan for closest preceding symbol, and next symbol. (ELF
-	 * starts real symbols at 1).
-	 */
-	for (i = 1; i < kallsyms->num_symtab; i++) {
-		const Elf_Sym *sym = &kallsyms->symtab[i];
-		unsigned long thisval = kallsyms_symbol_value(sym);
-
-		if (sym->st_shndx == SHN_UNDEF)
-			continue;
-
-		if (is_ignored_kernel_symbol(kallsyms_symbol_name(kallsyms, i)))
-			continue;
-
-		if (thisval <= addr && thisval > bestval) {
-			best = i;
-			bestval = thisval;
-		}
-		if (thisval > addr && thisval < nextval)
-			nextval = thisval;
-	}
-
+	best = search(kallsyms, addr, &bestval, &nextval);
 	if (!best)
 		return NULL;
 
