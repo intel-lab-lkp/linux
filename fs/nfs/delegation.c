@@ -279,6 +279,13 @@ void nfs_inode_reclaim_delegation(struct inode *inode, const struct cred *cred,
 	nfs4_stateid_copy(&delegation->stateid, stateid);
 	delegation->type = type;
 	delegation->pagemod_limit = pagemod_limit;
+	/*
+	 * The server compares the change attribute in a CB_GETATTR reply
+	 * with its own at the time it granted this reclaim, which the
+	 * reclaim OPEN's attributes have just put in i_version. The
+	 * value from the original grant would look like a modification.
+	 */
+	delegation->change_attr = inode_peek_iversion_raw(inode);
 	oldcred = delegation->cred;
 	delegation->cred = get_cred(cred);
 	switch (deleg_type) {
