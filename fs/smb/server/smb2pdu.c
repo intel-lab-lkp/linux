@@ -4715,6 +4715,7 @@ int smb2_open(struct ksmbd_work *work)
 	int rc = 0;
 	int contxt_cnt = 0, query_disk_id = 0;
 	bool maximal_access_ctxt = false, posix_ctxt = false;
+	bool maximal_set = false;
 	bool aapl_ctxt = false;
 	bool durable_rsp = true;
 	__u64 aapl_req_bitmap = 0, aapl_client_caps = 0;
@@ -5043,6 +5044,7 @@ int smb2_open(struct ksmbd_work *work)
 resolve_path:
 	file_present = false;
 	maximal_access = 0;
+	maximal_set = false;
 	rc = ksmbd_vfs_kern_path(work, name, LOOKUP_NO_SYMLINKS,
 				 &path, 1);
 	/* The share root must never be removed. */
@@ -5261,6 +5263,49 @@ resolve_path:
 		if (rc)
 			goto err_out;
 
+		/*
+		 * The DACL can give MAXIMUM_ALLOWED read, write, execute or
+		 * DELETE rights that the VFS does not, for example through a
+		 * group ACE. Drop those that were not requested explicitly, so
+		 * that the inode_permission() checks below do not fail the open
+		 * on them. Refuse the open if the result has no right.
+		 */
+		if (req->DesiredAccess & FILE_MAXIMAL_ACCESS_LE &&
+		    !(daccess & FILE_MAXIMAL_ACCESS_LE)) {
+			__le32 checked = FILE_READ_DESIRED_ACCESS_LE |
+					 FILE_WRITE_DESIRE_ACCESS_LE |
+					 FILE_EXECUTE_LE | FILE_DELETE_LE;
+			__le32 asked, data, vfs_access;
+			bool dir = S_ISDIR(d_inode(path.dentry)->i_mode) ||
+				   req->CreateOptions & FILE_DIRECTORY_FILE_LE;
+
+			asked = smb_map_generic_desired_access(req->DesiredAccess);
+			ksmbd_vfs_query_maximal_access(idmap, path.dentry,
+						       &vfs_access);
+			/* Reading a file needs FILE_READ_DATA or FILE_EXECUTE */
+			if (!dir && vfs_access & FILE_READ_DATA_LE)
+				vfs_access |= FILE_EXECUTE_LE;
+			daccess &= vfs_access | ~checked | asked;
+			/*
+			 * With neither a read right nor, on a file, a write
+			 * right, any right besides FILE_READ_ATTRIBUTES and
+			 * READ_CONTROL makes the open check MAY_READ. If the
+			 * VFS refuses it, keep only those two and the rights
+			 * requested explicitly.
+			 */
+			data = FILE_READ_DESIRED_ACCESS_LE;
+			if (!dir)
+				data |= FILE_WRITE_DESIRE_ACCESS_LE;
+			if (!(daccess & data) &&
+			    !(vfs_access & FILE_READ_DATA_LE))
+				daccess &= FILE_READ_ATTRIBUTES_LE |
+					   FILE_READ_CONTROL_LE | asked;
+			if (!daccess) {
+				rc = -EACCES;
+				goto err_out;
+			}
+		}
+
 		if (maximal_access_ctxt) {
 			maximal_access = FILE_MAXIMAL_ACCESS_LE;
 			rc = smb_check_perm_dacl(conn, &path, &maximal_access,
@@ -5280,6 +5325,8 @@ resolve_path:
 			if (maximal_access == FILE_MAXIMAL_ACCESS_LE)
 				ksmbd_vfs_query_maximal_access(idmap, path.dentry,
 							       &maximal_access);
+			/* A DACL can deny every right */
+			maximal_set = true;
 		}
 	}
 
@@ -5900,7 +5947,7 @@ resolve_path:
 	if (maximal_access_ctxt) {
 		struct create_context *mxac_ccontext;
 
-		if (maximal_access == 0)
+		if (!maximal_set && maximal_access == 0)
 			ksmbd_vfs_query_maximal_access(idmap,
 						       path.dentry,
 						       &maximal_access);
