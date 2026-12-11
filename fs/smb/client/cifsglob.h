@@ -1389,6 +1389,7 @@ struct cifsLockInfo {
 	__u32 pid;
 	__u16 type;
 	__u16 flags;
+	bool pending;
 };
 
 /*
