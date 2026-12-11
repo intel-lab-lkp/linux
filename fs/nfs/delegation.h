@@ -13,6 +13,8 @@
 /*
  * NFSv4 delegation
  */
+struct nfs_delegation_wb;
+
 struct nfs_delegation {
 	struct hlist_node hash;
 	struct list_head super_list;
@@ -27,6 +29,9 @@ struct nfs_delegation {
 	refcount_t refcount;
 	spinlock_t lock;
 	struct list_head entry;
+	unsigned long return_start;	/* jiffies, for return_deadline */
+	unsigned long return_deadline;	/* stop waiting for writeback */
+	struct nfs_delegation_wb *return_wb;	/* return waits for it */
 	struct rcu_head rcu;
 };
 
@@ -40,6 +45,8 @@ enum {
 	NFS_DELEGATION_DELEGTIME,
 	NFS_DELEGATION_HELD,
 	NFS_DELEGATION_RETURN_OK,
+	NFS_DELEGATION_RETURN_PENDING,
+	NFS_DELEGATION_RETURN_DEADLINE,
 };
 
 int nfs_inode_set_delegation(struct inode *inode, const struct cred *cred,
@@ -51,6 +58,7 @@ void nfs_inode_reclaim_delegation(struct inode *inode, const struct cred *cred,
 void nfs4_inode_return_delegation(struct inode *inode);
 bool nfs4_inode_hold_delegation(struct inode *inode);
 void nfs4_inode_return_held_delegation(struct inode *inode, bool discard);
+void nfs4_inode_writeback_done(struct inode *inode);
 bool nfs4_delegation_held(struct inode *inode, const nfs4_stateid *stateid);
 void nfs4_inode_return_delegation_on_close(struct inode *inode);
 void nfs4_inode_set_return_delegation_on_close(struct inode *inode);

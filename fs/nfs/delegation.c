@@ -17,6 +17,7 @@
 
 #include <linux/nfs4.h>
 #include <linux/nfs_fs.h>
+#include <linux/nfs_mount.h>
 #include <linux/nfs_xdr.h>
 
 #include "nfs4_fs.h"
@@ -368,6 +369,36 @@ nfs_start_delegation_return(struct nfs_inode *nfsi)
 	return delegation;
 }
 
+/*
+ * A return held until the data written before the last close() is on the
+ * server. The work item queues the return, either when nfs_flush_notify()
+ * reports that it is (nfs4_inode_writeback_done()), or at a deadline,
+ * after which the delegation goes back anyway. It holds references to the
+ * delegation, the inode and the superblock, which an inode reference
+ * doesn't keep alive.
+ * delegation->return_wb points to it until it runs, under delegation->lock.
+ */
+struct nfs_delegation_wb {
+	struct delayed_work	work;
+	struct nfs_delegation	*delegation;
+	struct inode		*inode;
+	bool			done;		/* writeback ended in time */
+};
+
+/* Run the work item now. Called with delegation->lock held */
+static void nfs_delegation_wb_kick(struct nfs_delegation *delegation,
+				   bool done)
+{
+	struct nfs_delegation_wb *wb = delegation->return_wb;
+
+	lockdep_assert_held(&delegation->lock);
+	if (!wb)
+		return;
+	if (done)
+		wb->done = true;
+	mod_delayed_work(nfsiod_workqueue, &wb->work, 0);
+}
+
 static bool
 nfs_detach_delegations_locked(struct nfs_inode *nfsi,
 		struct nfs_delegation *delegation,
@@ -386,6 +417,8 @@ nfs_detach_delegations_locked(struct nfs_inode *nfsi,
 	list_del_rcu(&delegation->super_list);
 	delegation->inode = NULL;
 	rcu_assign_pointer(nfsi->delegation, NULL);
+	/* A return waiting for writeback has nothing left to wait for */
+	nfs_delegation_wb_kick(delegation, false);
 	spin_unlock(&delegation->lock);
 	clear_bit(NFS_INO_REQ_DIR_DELEG, &nfsi->flags);
 	return true;
@@ -483,6 +516,7 @@ int nfs_inode_set_delegation(struct inode *inode, const struct cred *cred,
 		delegation->flags |= BIT(NFS_DELEGATION_DELEGTIME);
 	}
 	delegation->test_gen = 0;
+	delegation->return_wb = NULL;
 	spin_lock_init(&delegation->lock);
 
 	spin_lock(&clp->cl_lock);
@@ -625,7 +659,155 @@ abort:
 	return err;
 }
 
-/* Is data written before a close() under @delegation not on the server yet? */
+static void nfs_delegation_wb_work(struct work_struct *work)
+{
+	struct nfs_delegation_wb *wb = container_of(to_delayed_work(work),
+					struct nfs_delegation_wb, work);
+	struct nfs_delegation *delegation = wb->delegation;
+	struct inode *inode = wb->inode;
+	struct super_block *sb = inode->i_sb;
+	struct nfs_server *server = NFS_SERVER(inode);
+	bool done, detached;
+
+	spin_lock(&delegation->lock);
+	delegation->return_wb = NULL;
+	clear_bit(NFS_DELEGATION_RETURN_PENDING, &delegation->flags);
+	done = wb->done;
+	detached = !delegation->inode;
+	spin_unlock(&delegation->lock);
+	/*
+	 * A kick that came in while we ran queued us again. None can come
+	 * in now that return_wb is clear, so cancel that one.
+	 */
+	cancel_delayed_work(&wb->work);
+	if (!done)
+		clear_bit(NFS_INO_WB_NOTIFY, &NFS_I(inode)->flags);
+
+	if (!detached && !test_bit(NFS_DELEGATION_REVOKED, &delegation->flags)) {
+		nfs_mark_return_delegation(server, delegation);
+		nfs4_schedule_state_manager(server->nfs_client);
+	}
+	iput(inode);
+	nfs_sb_deactive(sb);
+	nfs_put_delegation(delegation);
+	kfree(wb);
+}
+
+/**
+ * nfs4_inode_writeback_done - writeback that a return waits for has ended
+ * @inode: inode passed to nfs_flush_notify()
+ *
+ * Called once the data written before the last close() under the
+ * delegation is on the server, from WRITE or COMMIT completion, or from
+ * wherever the last such request goes, so this mustn't sleep.
+ */
+void nfs4_inode_writeback_done(struct inode *inode)
+{
+	struct nfs_delegation *delegation;
+
+	rcu_read_lock();
+	delegation = rcu_dereference(NFS_I(inode)->delegation);
+	if (delegation) {
+		spin_lock(&delegation->lock);
+		nfs_delegation_wb_kick(delegation, true);
+		spin_unlock(&delegation->lock);
+	}
+	rcu_read_unlock();
+}
+
+/*
+ * Start the clock on how long a return may wait for writeback, if it isn't
+ * running yet, and return the deadline. A server may revoke a recalled
+ * delegation that isn't returned within a lease period; stop waiting
+ * after two thirds of one, as the lease renewal does, to leave time for
+ * DELEGRETURN and for reclaiming opens.
+ */
+static unsigned long
+nfs_delegation_start_return_clock(struct nfs_server *server,
+				  struct nfs_delegation *delegation)
+{
+	unsigned long lease = READ_ONCE(server->nfs_client->cl_lease_time);
+	unsigned long deadline;
+
+	spin_lock(&delegation->lock);
+	if (!test_bit(NFS_DELEGATION_RETURN_DEADLINE, &delegation->flags)) {
+		delegation->return_start = jiffies;
+		delegation->return_deadline = jiffies + 2 * lease / 3;
+		set_bit(NFS_DELEGATION_RETURN_DEADLINE, &delegation->flags);
+	}
+	deadline = delegation->return_deadline;
+	spin_unlock(&delegation->lock);
+	return deadline;
+}
+
+/* A CB_RECALL came in: the server's clock for revoking it is running */
+static void nfs_delegation_recalled(struct nfs_server *server,
+				    struct nfs_delegation *delegation)
+{
+	nfs_delegation_start_return_clock(server, delegation);
+}
+
+/*
+ * Hold the return of @delegation until the data written before the last
+ * close() is on the server, so that a client let in by the return reads
+ * it. Returns true if the return was deferred, or already is, as when a
+ * recall comes in during an LRU return; the work item queues the return
+ * when the writeback is done.
+ */
+static bool nfs_delegation_defer_return(struct nfs_server *server,
+					struct inode *inode,
+					struct nfs_delegation *delegation)
+{
+	struct nfs_delegation_wb *wb;
+	unsigned long deadline, now;
+
+	if (test_bit(NFS_DELEGATION_RETURN_PENDING, &delegation->flags))
+		return true;
+	deadline = nfs_delegation_start_return_clock(server, delegation);
+	now = jiffies;
+	if (time_after_eq(now, deadline))
+		return false;
+
+	wb = kmalloc_obj(*wb, GFP_NOFS);
+	if (!wb)
+		return false;
+	/* Keep the superblock alive too: an inode reference doesn't */
+	if (!nfs_sb_active(inode->i_sb)) {
+		kfree(wb);
+		return false;
+	}
+
+	spin_lock(&delegation->lock);
+	if (delegation->return_wb || !delegation->inode ||
+	    test_bit(NFS_DELEGATION_REVOKED, &delegation->flags) ||
+	    test_bit(NFS_DELEGATION_RETURNING, &delegation->flags)) {
+		bool pending = delegation->return_wb;
+
+		spin_unlock(&delegation->lock);
+		nfs_sb_deactive(inode->i_sb);
+		kfree(wb);
+		return pending;
+	}
+	ihold(inode);
+	wb->inode = inode;
+	refcount_inc(&delegation->refcount);
+	wb->delegation = delegation;
+	wb->done = false;
+	INIT_DELAYED_WORK(&wb->work, nfs_delegation_wb_work);
+	delegation->return_wb = wb;
+	/* No new opens under this delegation: it would collect more data */
+	set_bit(NFS_DELEGATION_RETURN_PENDING, &delegation->flags);
+	/* The allocation may have slept */
+	now = jiffies;
+	queue_delayed_work(nfsiod_workqueue, &wb->work,
+			   time_before(now, deadline) ? deadline - now : 0);
+	spin_unlock(&delegation->lock);
+
+	nfs_flush_notify(inode);
+	return true;
+}
+
+/* Does the return have to wait for data written before a close()? */
 static bool nfs_delegation_owes_writeback(struct inode *inode,
 					  struct nfs_delegation *delegation)
 {
@@ -636,28 +818,46 @@ static bool nfs_delegation_owes_writeback(struct inode *inode,
 /*
  * A write delegation is going back to the server, and nothing in the return
  * path writes back the file's dirty data. Close-to-open consistency covers
- * the data written before a close(), so start writeback of the data written
- * before the last close() under this delegation (see
- * nfs4_delegation_defer_close()) now: once the delegation is gone, another
- * client can open the file. Data written since then is owed nothing yet: a
- * file still open for write flushes when it is closed, since the delegation
- * is gone by then.
+ * the data written before a close(), so write back the data written before
+ * the last close() under this delegation (see nfs4_delegation_defer_close()),
+ * and wait until it is on the server, written FILE_SYNC or committed,
+ * before the delegation goes: once it is gone, another client can open the
+ * file without a recall to hold it off. Data written since then is owed
+ * nothing yet: a file still open for write flushes when it is closed,
+ * since the delegation is gone by then.
  *
- * nfs_flush_async_start() does the writeback from a work item. It must not
- * run in the state manager: it takes folio locks, and a folio lock holder
- * can be waiting on a WRITE that needs state recovery.
+ * The writeback runs from the nfs_flush_async() work item: it can't run in
+ * the state manager, since it takes folio locks, and a folio lock holder
+ * can be waiting on a WRITE that needs state recovery. Nothing waits for
+ * it: WRITE and COMMIT completion report when it has ended.
+ *
+ * A mount with nocto has given up close-to-open consistency, so there the
+ * writeback is started but not waited for. So it is once the return has
+ * waited for two thirds of a lease period.
+ *
+ * Sets @owed if the return has to wait. Returns true if it has been
+ * deferred until the writeback is done.
  */
-static void nfs_delegation_return_writeback(struct inode *inode,
-					    struct nfs_delegation *delegation)
+static bool nfs_delegation_return_writeback(struct nfs_server *server,
+					    struct inode *inode,
+					    struct nfs_delegation *delegation,
+					    bool *owed)
 {
-	if (nfs_delegation_owes_writeback(inode, delegation))
-		nfs_flush_async_start(inode);
+	*owed = nfs_delegation_owes_writeback(inode, delegation);
+	if (!*owed)
+		return false;
+	if (!(server->flags & NFS_MOUNT_NOCTO) &&
+	    nfs_delegation_defer_return(server, inode, delegation))
+		return true;
+	nfs_flush_async_start(inode);
+	return false;
 }
 
 static int nfs_return_one_delegation(struct nfs_server *server)
 {
 	struct nfs_delegation *delegation;
 	struct inode *inode;
+	bool owed;
 	int err = 0;
 
 	spin_lock(&server->delegations_lock);
@@ -678,14 +878,26 @@ static int nfs_return_one_delegation(struct nfs_server *server)
 	}
 	spin_unlock(&delegation->lock);
 
-	nfs_delegation_return_writeback(inode, delegation);
+again:
+	if (nfs_delegation_return_writeback(server, inode, delegation, &owed))
+		goto out_put_inode;
 
 	spin_lock(&delegation->lock);
 	if (test_bit(NFS_DELEGATION_REVOKED, &delegation->flags) ||
-	    test_and_set_bit(NFS_DELEGATION_RETURNING, &delegation->flags)) {
+	    test_bit(NFS_DELEGATION_RETURNING, &delegation->flags)) {
 		spin_unlock(&delegation->lock);
 		goto out_put_inode;
 	}
+	/*
+	 * A close() may have left data to the return since we looked. Once
+	 * RETURNING is set, a close() flushes itself: it checks under this
+	 * lock (see nfs4_delegation_defer_close()).
+	 */
+	if (!owed && nfs_delegation_owes_writeback(inode, delegation)) {
+		spin_unlock(&delegation->lock);
+		goto again;
+	}
+	set_bit(NFS_DELEGATION_RETURNING, &delegation->flags);
 	spin_unlock(&delegation->lock);
 
 	nfs_clear_verifier_delegated(inode);
@@ -1019,12 +1231,14 @@ out_return_later:
  * nfs4_inode_hold_delegation()) is returned when the hold ends, so a
  * recall of it can be accepted without starting another return. RFC 8881
  * Section 20.2.4: the DELEGRETURN, not the reply, completes the recall.
+ * If the hold then hands the return to the state manager, that is the
+ * return of a recalled delegation.
  *
  * Return: true if @stateid is @inode's delegation and it is held.
  */
 bool nfs4_delegation_held(struct inode *inode, const nfs4_stateid *stateid)
 {
-	struct nfs_client *clp = NFS_SERVER(inode)->nfs_client;
+	struct nfs_server *server = NFS_SERVER(inode);
 	struct nfs_delegation *delegation;
 	bool ret;
 
@@ -1032,7 +1246,10 @@ bool nfs4_delegation_held(struct inode *inode, const nfs4_stateid *stateid)
 	delegation = rcu_dereference(NFS_I(inode)->delegation);
 	ret = delegation &&
 	      test_bit(NFS_DELEGATION_HELD, &delegation->flags) &&
-	      clp->cl_mvops->match_stateid(&delegation->stateid, stateid);
+	      server->nfs_client->cl_mvops->match_stateid(&delegation->stateid,
+							  stateid);
+	if (ret)
+		nfs_delegation_recalled(server, delegation);
 	rcu_read_unlock();
 	return ret;
 }
@@ -1390,6 +1607,7 @@ int nfs_async_inode_return_delegation(struct inode *inode,
 		return -ENOENT;
 	}
 
+	nfs_delegation_recalled(server, delegation);
 	nfs_mark_return_delegation(server, delegation);
 	nfs_put_delegation(delegation);
 
@@ -1795,10 +2013,10 @@ out:
  * @inode: inode of a file being closed
  *
  * If @inode has a write delegation that isn't being returned, mark the
- * data written so far as data that the return has to write back (see
- * nfs_delegation_return_writeback()), so that close() can leave it to the
- * return. Once RETURNING is set, it is too late: the return may have
- * looked already.
+ * data written so far as data that the return has to write back first
+ * (see nfs_delegation_return_writeback()), so that close() doesn't have
+ * to wait for it. Once RETURNING is set, it is too late: the return may
+ * have looked already.
  *
  * Return: true if close() can leave the data to the return.
  */
