@@ -32,7 +32,8 @@
  * accounting, which clears what an earlier case left.
  *
  * The cases of hp_cases[] run after them, without P. They take CPUs
- * offline. The test skips them if no CPU can go offline.
+ * offline. The test skips them if no CPU can go offline, or while a
+ * sched_ext scheduler is loaded.
  *
  * The server cases change the fair server of a CPU through debugfs, and
  * the test then puts it back.
@@ -3842,6 +3843,15 @@ static int reclaim_switched(void)
 static const char *server_dir = "/sys/kernel/debug/sched/fair_server";
 static uint64_t *server_found;	/* each server's runtime and period */
 
+/* Return 1 if a sched_ext scheduler is loaded, or 0. */
+static int ext_loaded(void)
+{
+	char buf[16];
+
+	return !read_file("/sys/kernel/sched_ext/state", buf, sizeof(buf)) &&
+	       strncmp(buf, "disabled", 8);
+}
+
 /* Return 1 if a sched_ext scheduler runs all fair tasks, or 0. */
 static int ext_switched_all(void)
 {
@@ -4655,10 +4665,6 @@ static int hotplug_server(void)
 {
 	int base, off10, off30;
 
-	if (ext_switched_all()) {
-		ksft_print_msg("a hotplug can end the sched_ext scheduler\n");
-		return KSFT_SKIP;
-	}
 	if (server_set(hp_cpu, SERVER_RUNTIME, SERVER_PERIOD)) {
 		ksft_print_msg("the fair server of CPU %d cannot be set\n", hp_cpu);
 		return KSFT_SKIP;
@@ -4905,7 +4911,7 @@ int main(void)
 {
 	char buf[64];
 	cpu_set_t set;
-	int i;
+	int i, ext;
 
 	ksft_print_header();
 	if (geteuid())
@@ -4942,11 +4948,18 @@ int main(void)
 	server_init();
 	run_p_cases();
 
-	for (i = 1; i < ncpus && hp_cpu < 0; i++) {
+	/*
+	 * A CPU offline can end a sched_ext scheduler, whether it runs all
+	 * fair tasks or not. Leave the user's scheduler running.
+	 */
+	ext = ext_loaded();
+	for (i = 1; i < ncpus && hp_cpu < 0 && !ext; i++) {
 		if (cpu_hotpluggable(top_cpu(i)))
 			hp_cpu = top_cpu(i);
 	}
-	if (hp_cpu < 0)
+	if (ext)
+		ksft_print_msg("a hotplug can end sched_ext: hotplug cases skipped\n");
+	else if (hp_cpu < 0)
 		ksft_print_msg("no CPU hotplug: hotplug cases skipped\n");
 	for (i = 0; i < N_HP_CASES; i++) {
 		if (hp_cpu < 0) {
