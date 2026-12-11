@@ -502,23 +502,45 @@ static void avic_kick_vcpu(struct kvm_vcpu *vcpu, u32 icrl)
 					icrl & APIC_VECTOR_MASK);
 }
 
-static void avic_kick_vcpu_by_physical_id(struct kvm *kvm, u32 physical_id,
-					  u32 icrl)
+static void avic_kick_vcpu_by_physical_id(struct kvm *kvm,
+					  struct kvm_apic_map *map,
+					  u32 physical_id, u32 icrl)
 {
-	/*
-	 * KVM inhibits AVIC if any vCPU ID diverges from the vCPUs APIC ID,
-	 * i.e. APIC ID == vCPU ID.
-	 */
-	struct kvm_vcpu *target_vcpu = kvm_get_vcpu_by_id(kvm, physical_id);
+	struct kvm_vcpu *target_vcpu = NULL;
 
-	/* Once again, nothing to do if the target vCPU doesn't exist. */
-	if (unlikely(!target_vcpu))
-		return;
+	/*
+	 * KVM inhibits AVIC if any vCPU ID diverges from the vCPU's APIC ID,
+	 * i.e. APIC ID == vCPU ID.  Use kvm->arch.apic_map for an O(1) lookup,
+	 * falling back to kvm_get_vcpu_by_id() if the map is missing,
+	 * physical_id is out of range, or the phys_map[] entry is unmapped or
+	 * aliased (e.g. an xAPIC-mode vCPU with vcpu_id > 255 without
+	 * KVM_X2APIC_API_USE_32BIT_IDS, xAPIC ID aliasing onto
+	 * phys_map[(u8)vcpu_id], a hardware-disabled APIC, or a transient map
+	 * update before an AVIC inhibit takes effect).
+	 */
+	if (likely(map && physical_id <= map->max_apic_id)) {
+		struct kvm_lapic *target_apic;
+		u32 idx;
+
+		idx = array_index_nospec(physical_id, map->max_apic_id + 1);
+		target_apic = map->phys_map[idx];
+		if (likely(target_apic &&
+			   target_apic->vcpu->vcpu_id == physical_id))
+			target_vcpu = target_apic->vcpu;
+	}
+
+	if (unlikely(!target_vcpu)) {
+		target_vcpu = kvm_get_vcpu_by_id(kvm, physical_id);
+		if (unlikely(!target_vcpu))
+			return;
+	}
 
 	avic_kick_vcpu(target_vcpu, icrl);
 }
 
-static void avic_kick_vcpu_by_logical_id(struct kvm *kvm, u32 *avic_logical_id_table,
+static void avic_kick_vcpu_by_logical_id(struct kvm *kvm,
+					 struct kvm_apic_map *map,
+					 u32 *avic_logical_id_table,
 					 u32 logid_index, u32 icrl)
 {
 	u32 physical_id;
@@ -543,7 +565,7 @@ static void avic_kick_vcpu_by_logical_id(struct kvm *kvm, u32 *avic_logical_id_t
 		physical_id = logid_index;
 	}
 
-	avic_kick_vcpu_by_physical_id(kvm, physical_id, icrl);
+	avic_kick_vcpu_by_physical_id(kvm, map, physical_id, icrl);
 }
 
 /*
@@ -556,6 +578,7 @@ static int avic_kick_target_vcpus_fast(struct kvm *kvm, struct kvm_lapic *source
 	int dest_mode = icrl & APIC_DEST_MASK;
 	int shorthand = icrl & APIC_SHORT_MASK;
 	struct kvm_svm *kvm_svm = to_kvm_svm(kvm);
+	struct kvm_apic_map *map;
 	u32 dest;
 
 	if (shorthand != APIC_DEST_NOSHORT)
@@ -565,6 +588,9 @@ static int avic_kick_target_vcpus_fast(struct kvm *kvm, struct kvm_lapic *source
 		dest = icrh;
 	else
 		dest = GET_XAPIC_DEST_FIELD(icrh);
+
+	guard(rcu)();
+	map = rcu_dereference(kvm->arch.apic_map);
 
 	if (dest_mode == APIC_DEST_PHYSICAL) {
 		/* broadcast destination, use slow path */
@@ -576,7 +602,7 @@ static int avic_kick_target_vcpus_fast(struct kvm *kvm, struct kvm_lapic *source
 		if (WARN_ON_ONCE(dest != index))
 			return -EINVAL;
 
-		avic_kick_vcpu_by_physical_id(kvm, dest, icrl);
+		avic_kick_vcpu_by_physical_id(kvm, map, dest, icrl);
 	} else {
 		u32 *avic_logical_id_table;
 		unsigned long bitmap, i;
@@ -611,7 +637,8 @@ static int avic_kick_target_vcpus_fast(struct kvm *kvm, struct kvm_lapic *source
 		 * to at most one vCPU.
 		 */
 		for_each_set_bit(i, &bitmap, 16)
-			avic_kick_vcpu_by_logical_id(kvm, avic_logical_id_table,
+			avic_kick_vcpu_by_logical_id(kvm, map,
+						     avic_logical_id_table,
 						     cluster + i, icrl);
 	}
 
