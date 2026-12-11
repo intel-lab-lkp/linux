@@ -4275,6 +4275,42 @@ static bool nfsd4_localio_breaker_spares(struct nfsd_localio_breaker *b,
 	/* Client IDs are only unique within one server */
 	return b->net == clp->net && same_clid(&b->clid, &clp->cl_clientid);
 }
+
+/**
+ * nfsd4_deleg_file_written - mark delegations written by a LOCALIO write
+ * @f: file about to be written, with FMODE_NOCMTIME set
+ *
+ * nfsd sets FMODE_NOCMTIME on the file of a delegation with delegated
+ * timestamps, so writes through it don't set the times. When such a
+ * delegation is revoked, or returned without the times,
+ * nfsd4_finalize_deleg_timestamps() sets them if the delegation was
+ * written. LOCALIO writes go to @f directly, not through nfsd4_write(),
+ * so the NFS client calls this before each one, whether or not opening
+ * the file broke a lease. Mark the delegation that @f belongs to.
+ */
+void nfsd4_deleg_file_written(struct file *f)
+{
+	struct file_lock_context *ctx = locks_inode_context(file_inode(f));
+	struct file_lease *fl;
+
+	if (!ctx)
+		return;
+	spin_lock(&ctx->flc_lock);
+	for_each_file_lock(fl, &ctx->flc_lease) {
+		struct nfs4_delegation *dp = fl->c.flc_owner;
+
+		if (fl->fl_lmops != &nfsd_lease_mng_ops || fl->c.flc_file != f)
+			continue;
+		if (dp->dl_type == OPEN_DELEGATE_WRITE_ATTRS_DELEG)
+			WRITE_ONCE(dp->dl_written, true);
+	}
+	spin_unlock(&ctx->flc_lock);
+	/*
+	 * Order the mark before the write tests FMODE_NOCMTIME. Pairs with
+	 * the smp_mb() in nfsd4_finalize_deleg_timestamps().
+	 */
+	smp_mb();
+}
 #else
 static struct nfsd_localio_breaker *nfsd4_localio_breaker_find(void)
 {

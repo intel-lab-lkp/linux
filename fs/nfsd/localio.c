@@ -131,6 +131,18 @@ nfsd_open_local_fh(struct net *net, struct auth_domain *dom,
 	return localio;
 }
 
+/**
+ * nfsd_file_mark_written - say that a LOCALIO write won't set the times
+ * @nf: nfsd_file being written, which has FMODE_NOCMTIME set
+ *
+ * Called before a LOCALIO write through @nf, when its file has
+ * FMODE_NOCMTIME set because of a delegation with delegated timestamps.
+ */
+static void nfsd_file_mark_written(struct nfsd_file *nf)
+{
+	nfsd4_deleg_file_written(nf->nf_file);
+}
+
 static void nfsd_file_dio_alignment(struct nfsd_file *nf,
 				    u32 *nf_dio_mem_align,
 				    u32 *nf_dio_offset_align,
@@ -148,6 +160,7 @@ static const struct nfsd_localio_operations nfsd_localio_ops = {
 	.nfsd_file_put_local = nfsd_file_put_local,
 	.nfsd_file_file = nfsd_file_file,
 	.nfsd_file_dio_alignment = nfsd_file_dio_alignment,
+	.nfsd_file_mark_written = nfsd_file_mark_written,
 };
 
 void nfsd_localio_ops_init(void)

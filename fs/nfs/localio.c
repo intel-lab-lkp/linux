@@ -998,6 +998,14 @@ static void nfs_local_call_write(struct work_struct *work)
 
 	current->flags |= PF_LOCAL_THROTTLE | PF_MEMALLOC_NOIO;
 
+	/*
+	 * A delegation with delegated timestamps keeps writes through this
+	 * file from setting the times. Tell nfsd, so that it sets them if
+	 * the delegation is revoked or returned without them.
+	 */
+	if (unlikely(READ_ONCE(filp->f_mode) & FMODE_NOCMTIME))
+		nfs_to->nfsd_file_mark_written(iocb->localio);
+
 	file_start_write(filp);
 	n_iters = atomic_read(&iocb->n_iters);
 	for (int i = 0; i < n_iters ; i++) {

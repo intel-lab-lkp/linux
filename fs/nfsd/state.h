@@ -1023,6 +1023,7 @@ void nfsd_net_cb_shutdown(struct nfsd_net *nn);
 void nfsd4_localio_breaker_begin(struct net *net, u64 clientid,
 				 struct nfsd_localio_breaker *b);
 void nfsd4_localio_breaker_end(struct nfsd_localio_breaker *b);
+void nfsd4_deleg_file_written(struct file *f);
 #else
 static inline void nfsd4_revoke_states(struct nfsd_net *nn, struct super_block *sb)
 {
@@ -1046,6 +1047,9 @@ static inline void nfsd4_localio_breaker_begin(struct net *net, u64 clientid,
 {
 }
 static inline void nfsd4_localio_breaker_end(struct nfsd_localio_breaker *b)
+{
+}
+static inline void nfsd4_deleg_file_written(struct file *f)
 {
 }
 #endif
