@@ -466,6 +466,7 @@ struct lan78xx_net {
 
 	struct phylink		*phylink;
 	struct phylink_config	phylink_config;
+	bool			fixed_link;
 };
 
 /* use ethtool to change the level for any given device */
@@ -2547,6 +2548,16 @@ static void lan78xx_mac_link_up(struct phylink_config *config,
 	if (ret < 0)
 		goto link_up_fail;
 
+	/* Programming the VLAN table and hash table will take up to 400 ms.
+	 * This can affect other driver operation when this device is
+	 * connected to a switch and just acts as a conduit.  As a PHY is not
+	 * used the hardware problem fixed by below code likely does not
+	 * happen.  Even if it exists it is not likely those functions are
+	 * used as the device will be put in promiscuous mode.
+	 */
+	if (dev->fixed_link)
+		goto done;
+
 	/* The RFE clears the VLAN/DA hash filter (VHF) on a link down/up
 	 * cycle, so reprogram both tables from their shadow copies.
 	 */
@@ -2558,6 +2569,7 @@ static void lan78xx_mac_link_up(struct phylink_config *config,
 	if (ret < 0)
 		goto link_up_fail;
 
+done:
 	netif_start_queue(net);
 
 	return;
@@ -2645,6 +2657,7 @@ static int lan78xx_set_fixed_link(struct lan78xx_net *dev)
 	netdev_info(dev->net,
 		    "No PHY found on LAN7801 – using fixed link instead (e.g. EVB-KSZ9897-1)\n");
 
+	dev->fixed_link = true;
 	return phylink_set_fixed_link(dev->phylink, &state);
 }
 
