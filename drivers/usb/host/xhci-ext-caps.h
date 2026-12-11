@@ -129,6 +129,9 @@ struct xhci_protocol_caps {
  * Returns the offset of the next matching extended capability structure.
  * Some capabilities can occur several times, e.g., the XHCI_EXT_CAPS_PROTOCOL,
  * and this provides a way to find them all.
+ *
+ * With id 0 the returned offset is not read, allowing caller to verify it is
+ * within the mapped MMIO range before accessing it.
  */
 
 static inline int xhci_find_next_ext_cap(void __iomem *base, u32 start, int id)
@@ -143,18 +146,25 @@ static inline int xhci_find_next_ext_cap(void __iomem *base, u32 start, int id)
 		if (val == ~0)
 			return 0;
 		offset = XHCI_HCC_EXT_CAPS(val) << 2;
-		if (!offset)
+
+		/* Extended capabilities can't overlap the capability registers */
+		if (offset <= XHCI_HCC_PARAMS_OFFSET)
 			return 0;
+
+		if (!id)
+			return offset;
 	}
 	do {
 		val = readl(base + offset);
 		if (val == ~0)
 			return 0;
-		if (offset != start && (id == 0 || XHCI_EXT_CAPS_ID(val) == id))
+		if (offset != start && XHCI_EXT_CAPS_ID(val) == id)
 			return offset;
 
 		next = XHCI_EXT_CAPS_NEXT(val);
 		offset += next << 2;
+		if (next && !id)
+			return offset;
 	} while (next);
 
 	return 0;
