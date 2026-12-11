@@ -30,6 +30,8 @@ enum {
 
 struct gpio_wdt_priv {
 	struct gpio_desc	*gpiod;
+	struct gpio_descs	*enable;
+	bool			enabled;
 	struct gpio_desc	*reset_from_wdt;
 	bool			state;
 	bool			always_running;
@@ -37,8 +39,20 @@ struct gpio_wdt_priv {
 	struct watchdog_device	wdd;
 };
 
+static void gpio_wdt_set_enable(struct gpio_wdt_priv *priv, bool enable)
+{
+	if (!priv->enable || priv->enabled == enable)
+		return;
+
+	for (unsigned int i = 0; i < priv->enable->ndescs; i++)
+		gpiod_set_value_cansleep(priv->enable->desc[i], enable);
+	priv->enabled = enable;
+}
+
 static void gpio_wdt_disable(struct gpio_wdt_priv *priv)
 {
+	gpio_wdt_set_enable(priv, false);
+
 	/* Eternal ping */
 	gpiod_set_value_cansleep(priv->gpiod, 1);
 
@@ -64,6 +78,10 @@ static int gpio_wdt_ping(struct watchdog_device *wdd)
 		gpiod_set_value_cansleep(priv->gpiod, 0);
 		break;
 	}
+
+	/* Enable the watchdog only once it is fed */
+	gpio_wdt_set_enable(priv, true);
+
 	return 0;
 }
 
@@ -157,6 +175,11 @@ static int gpio_wdt_probe(struct platform_device *pdev)
 	if (IS_ERR(priv->gpiod))
 		return PTR_ERR(priv->gpiod);
 
+	priv->enable = devm_gpiod_get_array_optional(dev, "enable", GPIOD_OUT_LOW);
+	if (IS_ERR(priv->enable))
+		return dev_err_probe(dev, PTR_ERR(priv->enable),
+				     "failed to get enable-gpios\n");
+
 	priv->reset_from_wdt = devm_gpiod_get_optional(dev, "reset-from-wdt", GPIOD_IN);
 	if (IS_ERR(priv->reset_from_wdt))
 		return dev_err_probe(dev, PTR_ERR(priv->reset_from_wdt),
@@ -210,7 +233,11 @@ static int gpio_wdt_probe(struct platform_device *pdev)
 		gpio_wdt_start(&priv->wdd);
 	}
 
-	return devm_watchdog_register_device(dev, &priv->wdd);
+	ret = devm_watchdog_register_device(dev, &priv->wdd);
+	if (ret)
+		gpio_wdt_set_enable(priv, false);
+
+	return ret;
 }
 
 static const struct of_device_id gpio_wdt_dt_ids[] = {
