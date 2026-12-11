@@ -155,11 +155,7 @@ static int bcm2835_mbox_probe(struct platform_device *pdev)
 
 	spin_lock_init(&mbox->lock);
 	mbox->regs = regs;
-
-	ret = devm_request_irq(dev, irq, bcm2835_mbox_irq,
-			IRQF_NO_SUSPEND, dev_name(dev), mbox);
-	if (ret)
-		return ret;
+	writel(0, mbox->regs + MAIL0_CNF);
 
 	mbox->controller.txdone_poll = true;
 	mbox->controller.txpoll_period = 5;
@@ -171,6 +167,11 @@ static int bcm2835_mbox_probe(struct platform_device *pdev)
 		sizeof(*mbox->controller.chans), GFP_KERNEL);
 	if (!mbox->controller.chans)
 		return -ENOMEM;
+
+	ret = devm_request_irq(dev, irq, bcm2835_mbox_irq,
+			IRQF_NO_SUSPEND, dev_name(dev), mbox);
+	if (ret)
+		return ret;
 
 	return devm_mbox_controller_register(dev, &mbox->controller);
 }
