@@ -615,10 +615,11 @@ static int r820t_set_pll(struct r820t_priv *priv, enum v4l2_tuner_type type,
 			mix_div, div_num, vco_fine_tune);
 
 	/*
-	 * XXX: R828D/16MHz seems to have always vco_fine_tune=1.
+	 * XXX: R828D/16MHz and R828S/28.8MHz seem to have always vco_fine_tune=1.
 	 * Due to that, this calculation goes wrong.
 	 */
-	if (priv->cfg->rafael_chip != CHIP_R828D) {
+	if (priv->cfg->rafael_chip != CHIP_R828D &&
+	    priv->cfg->rafael_chip != CHIP_R828S) {
 		if (vco_fine_tune > VCO_POWER_REF)
 			div_num = div_num - 1;
 		else if (vco_fine_tune < VCO_POWER_REF)
