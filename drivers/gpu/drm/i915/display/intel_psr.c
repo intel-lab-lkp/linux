@@ -3117,12 +3117,7 @@ static int psr2_sel_fetch_apply_su_area(struct intel_atomic_state *state,
 	struct intel_crtc_state *crtc_state = intel_atomic_get_new_crtc_state(state, crtc);
 	struct intel_plane_state *new_plane_state, *old_plane_state;
 	struct intel_plane *plane;
-	struct drm_rect display_area = {
-		.x1 = 0,
-		.y1 = 0,
-		.x2 = drm_rect_width(&crtc_state->pipe_src),
-		.y2 = drm_rect_height(&crtc_state->pipe_src),
-	};
+	struct drm_rect psr2_sf_area;
 	int i;
 
 	/*
@@ -3131,8 +3126,14 @@ static int psr2_sel_fetch_apply_su_area(struct intel_atomic_state *state,
 	 * the duplicate with a zero sized area, so this has to run on full
 	 * update as well.
 	 */
-	if (full_update)
-		crtc_state->psr2_su_area = display_area;
+	if (full_update) {
+		psr2_sf_area = crtc_state->pipe_src;
+		drm_rect_init(&crtc_state->psr2_su_area, 0, 0,
+			      crtc_state->hw.pipe_mode.crtc_hdisplay,
+			      crtc_state->hw.pipe_mode.crtc_vdisplay);
+	} else {
+		psr2_sf_area = crtc_state->psr2_su_area;
+	}
 
 	/*
 	 * Now that we have the pipe damaged area check if it intersect with
@@ -3147,7 +3148,7 @@ static int psr2_sel_fetch_apply_su_area(struct intel_atomic_state *state,
 		    !new_plane_state->uapi.visible)
 			continue;
 
-		inter = crtc_state->psr2_su_area;
+		inter = psr2_sf_area;
 		sel_fetch_area = &new_plane_state->psr2_sel_fetch_area;
 		if (drm_rect_intersect(&inter, &new_plane_state->uapi.dst)) {
 			sel_fetch_area->y1 = inter.y1 - new_plane_state->uapi.dst.y1;
