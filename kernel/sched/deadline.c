@@ -3930,6 +3930,20 @@ static void dl_add_task_root_domain(struct task_struct *p)
 		if (recorded < 0 || !cpu_active(recorded))
 			goto unlock;
 		cpu = recorded;
+	} else if (READ_ONCE(p->__state) == TASK_DEAD && p->dl.dl_bw_cpu < 0) {
+		/*
+		 * Skip a dead task that is not on the departed list and has
+		 * no CPU recorded. Either its last schedule released its
+		 * bandwidth and is about to set dl_bw to 0, so counting it
+		 * would leak. Or a move to a mask with no active CPU left
+		 * its bandwidth in no root domain, and it stays out. The
+		 * release clears dl_bw_cpu under dl_departed_lock, which
+		 * this walk holds, so this test needs no rq lock. A dead
+		 * task with a CPU recorded is counted: its last schedule
+		 * releases the bandwidth, or puts the task on the departed
+		 * list.
+		 */
+		goto unlock;
 	}
 	rq = cpu_rq(cpu);
 	dl_b = &rcu_dereference_root_domain(rq->rd)->dl_bw;
