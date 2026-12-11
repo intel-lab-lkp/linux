@@ -798,7 +798,8 @@ static void handle_request(struct fw_card *card, struct fw_request *request,
 		fw_request_get(request);
 
 	r = kmalloc_obj(*r);
-	e = kmalloc_obj(*e);
+	e = kzalloc_flex(*e, req.with_tstamp.data,
+			 DIV_ROUND_UP(length, sizeof(u32)));
 	if (r == NULL || e == NULL)
 		goto failed;
 
@@ -810,6 +811,8 @@ static void handle_request(struct fw_card *card, struct fw_request *request,
 
 	u32 tstamp = fw_request_get_timestamp(request);
 	u32 handle;
+
+	memcpy(e->req.with_tstamp.data, payload, length);
 
 	ret = add_client_resource(handler->client, &r->resource, release_request,
 				  &handle);
@@ -861,7 +864,7 @@ static void handle_request(struct fw_card *card, struct fw_request *request,
 	}
 
 	queue_event(handler->client, &e->event,
-		    &e->req, event_size0, payload, length);
+		    &e->req, event_size0, e->req.with_tstamp.data, length);
 	return;
 
  failed:
