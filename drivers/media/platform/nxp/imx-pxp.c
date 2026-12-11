@@ -1891,6 +1891,7 @@ err_m2m:
 err_v4l2:
 	v4l2_device_unregister(&dev->v4l2_dev);
 err_clk:
+	devm_free_irq(&pdev->dev, platform_get_irq(pdev, 0), dev);
 	clk_disable_unprepare(dev->clk);
 
 	return ret;
@@ -1903,6 +1904,7 @@ static void pxp_remove(struct platform_device *pdev)
 	pxp_write(dev, HW_PXP_CTRL_SET, BM_PXP_CTRL_CLKGATE);
 	pxp_write(dev, HW_PXP_CTRL_SET, BM_PXP_CTRL_SFTRST);
 
+	devm_free_irq(&pdev->dev, platform_get_irq(pdev, 0), dev);
 	clk_disable_unprepare(dev->clk);
 
 	v4l2_info(&dev->v4l2_dev, "Removing " MEM2MEM_NAME);
