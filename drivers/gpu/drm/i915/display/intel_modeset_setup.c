@@ -635,15 +635,18 @@ static void intel_sanitize_encoder(struct intel_encoder *encoder)
 		 */
 		if (crtc_state) {
 			struct drm_encoder *best_encoder;
+			struct drm_crtc *conn_crtc;
 
 			drm_dbg_kms(display->drm,
 				    "[ENCODER:%d:%s] manually disabled\n",
 				    encoder->base.base.id,
 				    encoder->base.name);
 
-			/* avoid oopsing in case the hooks consult best_encoder */
+			/* avoid oopsing in case the hooks consult best_encoder or crtc */
 			best_encoder = connector->base.state->best_encoder;
+			conn_crtc = connector->base.state->crtc;
 			connector->base.state->best_encoder = &encoder->base;
+			connector->base.state->crtc = &crtc->base;
 
 			/* FIXME NULL atomic state passed! */
 			if (encoder->disable)
@@ -653,6 +656,7 @@ static void intel_sanitize_encoder(struct intel_encoder *encoder)
 				encoder->post_disable(NULL, encoder, crtc_state,
 						      connector->base.state);
 
+			connector->base.state->crtc = conn_crtc;
 			connector->base.state->best_encoder = best_encoder;
 		}
 		encoder->base.crtc = NULL;
