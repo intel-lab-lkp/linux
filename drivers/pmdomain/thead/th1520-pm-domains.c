@@ -85,6 +85,11 @@ static struct generic_pm_domain *th1520_pd_xlate(const struct of_phandle_args *s
 	return domain;
 }
 
+static void th1520_remove_pm_domain(void *data)
+{
+	pm_genpd_remove(data);
+}
+
 static struct th1520_power_domain *
 th1520_add_pm_domain(struct device *dev, const struct th1520_power_info *pi)
 {
@@ -101,6 +106,9 @@ th1520_add_pm_domain(struct device *dev, const struct th1520_power_info *pi)
 	pd->genpd.name = pi->name;
 
 	ret = pm_genpd_init(&pd->genpd, NULL, true);
+	if (ret)
+		return ERR_PTR(ret);
+	ret = devm_add_action_or_reset(dev, th1520_remove_pm_domain, &pd->genpd);
 	if (ret)
 		return ERR_PTR(ret);
 
@@ -185,6 +193,16 @@ static int th1520_pd_reboot_init(struct device *dev,
 	return 0;
 }
 
+static void th1520_pd_remove_provider(void *data)
+{
+	of_genpd_del_provider(data);
+}
+
+static void th1520_pd_release_aon(void *data)
+{
+	th1520_aon_deinit(data);
+}
+
 static int th1520_pd_probe(struct platform_device *pdev)
 {
 	struct generic_pm_domain **domains;
@@ -198,17 +216,17 @@ static int th1520_pd_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(aon_chan),
 				     "Failed to get AON channel\n");
 
+	ret = devm_add_action_or_reset(dev, th1520_pd_release_aon, aon_chan);
+	if (ret)
+		return ret;
+
 	domains = devm_kzalloc_objs(dev, *domains, ARRAY_SIZE(th1520_pd_ranges));
-	if (!domains) {
-		ret = -ENOMEM;
-		goto err_clean_aon;
-	}
+	if (!domains)
+		return -ENOMEM;
 
 	pd_data = devm_kzalloc_obj(dev, *pd_data);
-	if (!pd_data) {
-		ret = -ENOMEM;
-		goto err_clean_aon;
-	}
+	if (!pd_data)
+		return -ENOMEM;
 
 	for (i = 0; i < ARRAY_SIZE(th1520_pd_ranges); i++) {
 		struct th1520_power_domain *pd;
@@ -217,10 +235,8 @@ static int th1520_pd_probe(struct platform_device *pdev)
 			continue;
 
 		pd = th1520_add_pm_domain(dev, &th1520_pd_ranges[i]);
-		if (IS_ERR(pd)) {
-			ret = PTR_ERR(pd);
-			goto err_clean_genpd;
-		}
+		if (IS_ERR(pd))
+			return PTR_ERR(pd);
 
 		pd->aon_chan = aon_chan;
 		domains[i] = &pd->genpd;
@@ -240,27 +256,16 @@ static int th1520_pd_probe(struct platform_device *pdev)
 
 	ret = of_genpd_add_provider_onecell(dev->of_node, pd_data);
 	if (ret)
-		goto err_clean_genpd;
+		return ret;
+	ret = devm_add_action_or_reset(dev, th1520_pd_remove_provider, dev->of_node);
+	if (ret)
+		return ret;
 
 	ret = th1520_pd_pwrseq_gpu_init(dev);
 	if (ret)
-		goto err_clean_provider;
+		return ret;
 
-	ret = th1520_pd_reboot_init(dev, aon_chan);
-	if (ret)
-		goto err_clean_provider;
-
-	return 0;
-
-err_clean_provider:
-	of_genpd_del_provider(dev->of_node);
-err_clean_genpd:
-	for (i--; i >= 0; i--)
-		pm_genpd_remove(domains[i]);
-err_clean_aon:
-	th1520_aon_deinit(aon_chan);
-
-	return ret;
+	return th1520_pd_reboot_init(dev, aon_chan);
 }
 
 static const struct of_device_id th1520_pd_match[] = {
