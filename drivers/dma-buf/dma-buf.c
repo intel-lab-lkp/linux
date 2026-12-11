@@ -946,6 +946,43 @@ dma_buf_pin_on_map(struct dma_buf_attachment *attach)
 	       !dma_buf_attachment_is_dynamic(attach);
 }
 
+/*
+ * Pin the buffer for importers with static attachments, if the exporter
+ * supports pinning.
+ */
+static int dma_buf_map_pin(struct dma_buf_attachment *attach)
+{
+	int ret;
+
+	if (!dma_buf_pin_on_map(attach))
+		return 0;
+
+	ret = attach->dmabuf->ops->pin(attach);
+	/*
+	 * Catch exporters making buffers inaccessible even when
+	 * attachments preventing that exist.
+	 */
+	WARN_ON_ONCE(ret == -EBUSY);
+	return ret;
+}
+
+static void dma_buf_map_unpin(struct dma_buf_attachment *attach)
+{
+	if (dma_buf_pin_on_map(attach))
+		attach->dmabuf->ops->unpin(attach);
+}
+
+/* Importers with static attachments don't wait for fences themselves */
+static long dma_buf_map_wait(struct dma_buf_attachment *attach)
+{
+	if (dma_buf_attachment_is_dynamic(attach))
+		return 0;
+
+	return dma_resv_wait_timeout(attach->dmabuf->resv,
+				     DMA_RESV_USAGE_KERNEL, true,
+				     MAX_SCHEDULE_TIMEOUT);
+}
+
 /**
  * DOC: locking convention
  *
@@ -1202,16 +1239,9 @@ struct sg_table *dma_buf_map_sgt(struct dma_buf_attachment *attach,
 
 	dma_resv_assert_held(attach->dmabuf->resv);
 
-	if (dma_buf_pin_on_map(attach)) {
-		ret = attach->dmabuf->ops->pin(attach);
-		/*
-		 * Catch exporters making buffers inaccessible even when
-		 * attachments preventing that exist.
-		 */
-		WARN_ON_ONCE(ret == -EBUSY);
-		if (ret)
-			return ERR_PTR(ret);
-	}
+	ret = dma_buf_map_pin(attach);
+	if (ret)
+		return ERR_PTR(ret);
 
 	sg_table = attach->dmabuf->ops->map_dma_buf(attach, direction);
 	if (!sg_table)
@@ -1219,16 +1249,10 @@ struct sg_table *dma_buf_map_sgt(struct dma_buf_attachment *attach,
 	if (IS_ERR(sg_table))
 		goto error_unpin;
 
-	/*
-	 * Importers with static attachments don't wait for fences.
-	 */
-	if (!dma_buf_attachment_is_dynamic(attach)) {
-		ret = dma_resv_wait_timeout(attach->dmabuf->resv,
-					    DMA_RESV_USAGE_KERNEL, true,
-					    MAX_SCHEDULE_TIMEOUT);
-		if (ret < 0)
-			goto error_unmap;
-	}
+	ret = dma_buf_map_wait(attach);
+	if (ret < 0)
+		goto error_unmap;
+
 	ret = dma_buf_wrap_sg_table(&sg_table);
 	if (ret)
 		goto error_unmap;
@@ -1256,9 +1280,7 @@ error_unmap:
 	sg_table = ERR_PTR(ret);
 
 error_unpin:
-	if (dma_buf_pin_on_map(attach))
-		attach->dmabuf->ops->unpin(attach);
-
+	dma_buf_map_unpin(attach);
 	return sg_table;
 }
 EXPORT_SYMBOL_NS_GPL(dma_buf_map_sgt, "DMA_BUF");
@@ -1314,9 +1336,7 @@ void dma_buf_unmap_sgt(struct dma_buf_attachment *attach,
 
 	dma_buf_unwrap_sg_table(&sg_table);
 	attach->dmabuf->ops->unmap_dma_buf(attach, sg_table, direction);
-
-	if (dma_buf_pin_on_map(attach))
-		attach->dmabuf->ops->unpin(attach);
+	dma_buf_map_unpin(attach);
 }
 EXPORT_SYMBOL_NS_GPL(dma_buf_unmap_sgt, "DMA_BUF");
 
