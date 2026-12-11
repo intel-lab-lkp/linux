@@ -246,11 +246,6 @@ static int sp_rtc_probe(struct platform_device *plat_dev)
 	if (sp_rtc->irq < 0)
 		return sp_rtc->irq;
 
-	ret = devm_request_irq(&plat_dev->dev, sp_rtc->irq, sp_rtc_irq_handler,
-			       IRQF_TRIGGER_RISING, "rtc irq", plat_dev);
-	if (ret)
-		return dev_err_probe(&plat_dev->dev, ret, "devm_request_irq failed:\n");
-
 	sp_rtc->rtcclk = devm_clk_get(&plat_dev->dev, NULL);
 	if (IS_ERR(sp_rtc->rtcclk))
 		return dev_err_probe(&plat_dev->dev, PTR_ERR(sp_rtc->rtcclk),
@@ -283,6 +278,11 @@ static int sp_rtc_probe(struct platform_device *plat_dev)
 	sp_rtc->rtc->ops = &sp_rtc_ops;
 
 	ret = devm_rtc_register_device(sp_rtc->rtc);
+	if (ret)
+		goto free_reset_assert;
+
+	ret = devm_request_irq(&plat_dev->dev, sp_rtc->irq, sp_rtc_irq_handler,
+			       IRQF_TRIGGER_RISING, "rtc irq", plat_dev);
 	if (ret)
 		goto free_reset_assert;
 
