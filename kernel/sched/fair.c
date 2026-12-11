@@ -915,6 +915,27 @@ bool update_entity_lag(struct cfs_rq *cfs_rq, struct sched_entity *se)
 }
 
 static __always_inline
+void clear_entity_remote_lag(struct task_struct *p)
+{
+	struct sched_entity *se;
+	struct cfs_rq *cfs_rq;
+
+	if (READ_ONCE(p->__state) != TASK_WAKING)
+		return;
+
+	se = &p->se;
+
+	if (unlikely(se->vlag == 0))
+		return;
+
+	cfs_rq = &task_rq(p)->cfs;
+
+	/* CPU has been idle in between so the lag has been removed */
+	if (se->vlag_seq != READ_ONCE(cfs_rq->idle_seq))
+		se->vlag = 0;
+}
+
+static __always_inline
 void clear_entity_local_lag(struct cfs_rq *cfs_rq, struct task_struct *p, int flags)
 {
 	struct sched_entity *se = &p->se;
@@ -10098,6 +10119,12 @@ static void migrate_task_rq_fair(struct task_struct *p, int new_cpu)
 	struct sched_entity *se = &p->se;
 
 	if (!task_on_rq_migrating(p)) {
+		/*
+		 * Clear the positive lag of a waking task before migrating to
+		 * the new cpu.
+		 */
+		clear_entity_remote_lag(p);
+
 		remove_entity_load_avg(se);
 
 		/*
