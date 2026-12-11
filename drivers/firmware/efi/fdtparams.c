@@ -68,6 +68,12 @@ static int __init efi_get_fdt_prop(const void *fdt, int node, const char *pname,
 	if (!prop)
 		return 1;
 
+	if (len != 4 && len != 8) {
+		pr_err("DT property '%s' has an unexpected length %d\n",
+		       pname, len);
+		return 1;
+	}
+
 	val = (len == 4) ? (u64)be32_to_cpup(prop) : get_unaligned_be64(prop);
 
 	if (size == 8)
