@@ -140,6 +140,9 @@ static int rx8581_rtc_set_time(struct device *dev, struct rtc_time *tm)
 		tm->tm_sec, tm->tm_min, tm->tm_hour,
 		tm->tm_mday, tm->tm_mon, tm->tm_year, tm->tm_wday);
 
+	if (tm->tm_wday < 0 || tm->tm_wday > 6)
+		return -EINVAL;
+
 	/* hours, minutes and seconds */
 	buf[RX8581_REG_SC] = bin2bcd(tm->tm_sec);
 	buf[RX8581_REG_MN] = bin2bcd(tm->tm_min);
