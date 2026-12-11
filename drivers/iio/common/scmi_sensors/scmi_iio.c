@@ -146,7 +146,12 @@ static int scmi_iio_set_odr_val(struct iio_dev *iio_dev, int val, int val2)
 		return err;
 	}
 
-	uHz = val * MICROHZ_PER_HZ + val2;
+	if (val < 0 || val2 < 0)
+		return -EINVAL;
+
+	uHz = (u64)val * MICROHZ_PER_HZ + val2;
+	if (!uHz)
+		return -EINVAL;
 
 	/*
 	 * The seconds field in the sensor interval in SCMI is 16 bits long
@@ -237,6 +242,12 @@ static int scmi_iio_read_avail(struct iio_dev *iio_dev,
 static void convert_ns_to_freq(u64 interval_ns, u64 *hz, u64 *uhz)
 {
 	u64 rem;
+
+	if (!interval_ns) {
+		*hz = 0;
+		*uhz = 0;
+		return;
+	}
 
 	*hz = div64_u64_rem(HZ_PER_GHZ, interval_ns, &rem);
 	*uhz = div64_u64(rem * MICROHZ_PER_HZ, interval_ns);
