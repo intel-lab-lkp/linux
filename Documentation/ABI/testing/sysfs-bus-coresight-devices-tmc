@@ -84,6 +84,19 @@ Contact:	Mathieu Poirier <mathieu.poirier@linaro.org>
 Description:	(Read) Indicates the capabilities of the Coresight TMC.
 		The value is read directly from the DEVID register, 0xFC8,
 
+What:		/sys/bus/coresight/devices/<memory_map>.tmc/mgmt/lbuflevel
+Date:		December 2026
+KernelVersion:	7.5
+Contact:	Eric Chan <ericchancf@google.com>
+Description:	(Read) Shows the value held by the TMC Latched Buffer Fill Level
+		register, which reports the maximum fill level of the trace
+		buffer (in 32-bit words) since the previous read. Reading this
+		register while active updates the latched value to the current
+		fill level; in the Disabled state the last value is retained
+		until the TMC is re-enabled. Returns 0 for ETR in scatter-gather
+		mode. The value is read directly from HW register LBUFLEVEL,
+		0x02C.
+
 What:		/sys/bus/coresight/devices/<memory_map>.tmc/buffer_size
 Date:		December 2018
 KernelVersion:	4.19

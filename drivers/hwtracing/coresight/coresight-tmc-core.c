@@ -452,6 +452,35 @@ static enum tmc_mem_intf_width tmc_get_memwidth(u32 devid)
 	return memwidth;
 }
 
+/*
+ * Reading LBUFLEVEL alters internal TMC state (updating the latched level
+ * to the current fill level), so the TMC TRM requires the device to be
+ * unlocked on read; reads while locked return 0. Use a dedicated show
+ * helper instead of coresight_simple_reg32().
+ */
+static ssize_t lbuflevel_show(struct device *dev,
+			      struct device_attribute *attr, char *buf)
+{
+	struct tmc_drvdata *drvdata = dev_get_drvdata(dev->parent);
+	unsigned long flags;
+	u32 val;
+	int ret;
+
+	ret = pm_runtime_resume_and_get(dev->parent);
+	if (ret < 0)
+		return ret;
+
+	raw_spin_lock_irqsave(&drvdata->spinlock, flags);
+	CS_UNLOCK(drvdata->base);
+	val = readl_relaxed(drvdata->base + TMC_LBUFLEVEL);
+	CS_LOCK(drvdata->base);
+	raw_spin_unlock_irqrestore(&drvdata->spinlock, flags);
+	pm_runtime_put_sync(dev->parent);
+
+	return sysfs_emit(buf, "0x%x\n", val);
+}
+static DEVICE_ATTR_RO(lbuflevel);
+
 static struct attribute *coresight_tmc_mgmt_attrs[] = {
 	coresight_simple_reg32(rsz, TMC_RSZ),
 	coresight_simple_reg32(sts, TMC_STS),
@@ -467,6 +496,7 @@ static struct attribute *coresight_tmc_mgmt_attrs[] = {
 	coresight_simple_reg64(dba, TMC_DBALO, TMC_DBAHI),
 	coresight_simple_reg32(axictl, TMC_AXICTL),
 	coresight_simple_reg32(authstatus, TMC_AUTHSTATUS),
+	&dev_attr_lbuflevel.attr,
 	NULL,
 };
 
