@@ -10,6 +10,7 @@
 
 #include <linux/bitops.h>
 #include "mtk-sdw-core.h"
+#include "mtk-sdw-top.h"
 
 struct regmap;
 struct mtk_sdw;
@@ -70,6 +71,7 @@ struct mtk_sdw {
 	int num_links;
 	u32 controller_list;
 	u32 controller_en_list;
+	struct mtk_sdw_top top;
 	u32 hw_ver;
 	struct mtk_sdw_dai *dais;
 	int num_dais;
