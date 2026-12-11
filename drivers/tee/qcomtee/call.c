@@ -372,10 +372,11 @@ static int qcomtee_root_object_check(u32 op, struct tee_param *params,
 	 * credential object represents a privileged client for QTEE and
 	 * is used by the kernel only.
 	 */
-	if (op == QCOMTEE_ROOT_OP_REG_WITH_CREDENTIALS && num_params == 2) {
-		if (params[0].attr == TEE_IOCTL_PARAM_ATTR_TYPE_OBJREF_INPUT &&
-		    params[1].attr == TEE_IOCTL_PARAM_ATTR_TYPE_OBJREF_OUTPUT) {
-			if (params[0].u.objref.id == TEE_OBJREF_NULL)
+	if (op == QCOMTEE_ROOT_OP_REG_WITH_CREDENTIALS) {
+		for (int i = 0; i < num_params; i++) {
+			if (params[i].attr ==
+			    TEE_IOCTL_PARAM_ATTR_TYPE_OBJREF_INPUT &&
+			    params[i].u.objref.id == TEE_OBJREF_NULL)
 				return -EINVAL;
 		}
 	}
