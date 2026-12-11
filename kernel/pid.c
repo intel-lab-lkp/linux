@@ -107,20 +107,14 @@ static void delayed_put_pid(struct rcu_head *rhp)
 	put_pid(pid);
 }
 
-void free_pid(struct pid *pid)
+static void free_pid_locked(struct pid *pid)
 {
 	int i;
-	struct pid_namespace *active_ns;
 
-	lockdep_assert_not_held(&tasklist_lock);
-
-	active_ns = pid->numbers[pid->level].ns;
-	ns_ref_active_put(active_ns);
-
-	spin_lock(&pidmap_lock);
 	for (i = 0; i <= pid->level; i++) {
 		struct upid *upid = pid->numbers + i;
 		struct pid_namespace *ns = upid->ns;
+
 		switch (--ns->pid_allocated) {
 		case 2:
 		case 1:
@@ -138,22 +132,41 @@ void free_pid(struct pid *pid)
 
 		idr_remove(&ns->idr, upid->nr);
 	}
+}
+
+void free_pids_batch(struct pid **pids, unsigned int nr)
+{
+	unsigned int i;
+
+	lockdep_assert_not_held(&tasklist_lock);
+
+	for (i = 0; i < nr; i++)
+		if (pids[i])
+			ns_ref_active_put(pids[i]->numbers[pids[i]->level].ns);
+
+	/* One pidmap_lock hold for the whole batch. */
+	spin_lock(&pidmap_lock);
+	for (i = 0; i < nr; i++)
+		if (pids[i])
+			free_pid_locked(pids[i]);
 	spin_unlock(&pidmap_lock);
 
-	pidfs_remove_pid(pid);
-	call_rcu(&pid->rcu, delayed_put_pid);
+	for (i = 0; i < nr; i++) {
+		if (!pids[i])
+			continue;
+		pidfs_remove_pid(pids[i]);
+		call_rcu(&pids[i]->rcu, delayed_put_pid);
+	}
+}
+
+void free_pid(struct pid *pid)
+{
+	free_pids_batch(&pid, 1);
 }
 
 void free_pids(struct pid **pids)
 {
-	int tmp;
-
-	/*
-	 * This can batch pidmap_lock.
-	 */
-	for (tmp = PIDTYPE_MAX; --tmp >= 0; )
-		if (pids[tmp])
-			free_pid(pids[tmp]);
+	free_pids_batch(pids, PIDTYPE_MAX);
 }
 
 struct pid *alloc_pid(struct pid_namespace *ns, pid_t *arg_set_tid,

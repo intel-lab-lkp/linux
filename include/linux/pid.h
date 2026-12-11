@@ -187,6 +187,7 @@ extern struct pid *alloc_pid(struct pid_namespace *ns, pid_t *set_tid,
 			     size_t set_tid_size);
 extern void free_pid(struct pid *pid);
 void free_pids(struct pid **pids);
+void free_pids_batch(struct pid **pids, unsigned int nr);
 extern void disable_pid_allocation(struct pid_namespace *ns);
 
 /*
