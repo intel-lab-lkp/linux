@@ -1461,8 +1461,13 @@ int hl_hw_block_mmap(struct hl_fpriv *hpriv, struct vm_area_struct *vma)
 	struct hl_vm_hw_block_list_node *lnode;
 	struct hl_device *hdev = hpriv->hdev;
 	struct hl_ctx *ctx = hpriv->ctx;
+	unsigned long vma_size;
 	u32 block_id, block_size;
 	int rc;
+
+	vma_size = vma->vm_end - vma->vm_start;
+	if (vma->vm_pgoff > U32_MAX || vma_size > U32_MAX)
+		return -EINVAL;
 
 	/* We use the page offset to hold the block id and thus we need to clear
 	 * it before doing the mmap itself
@@ -1471,7 +1476,7 @@ int hl_hw_block_mmap(struct hl_fpriv *hpriv, struct vm_area_struct *vma)
 	vma->vm_pgoff = 0;
 
 	/* Driver only allows mapping of a complete HW block */
-	block_size = vma->vm_end - vma->vm_start;
+	block_size = vma_size;
 
 	if (!access_ok((void __user *) (uintptr_t) vma->vm_start, block_size)) {
 		dev_err(hdev->dev,
