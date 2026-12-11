@@ -399,6 +399,7 @@ static int elm_probe(struct platform_device *pdev)
 	if (IS_ERR(info->elm_base))
 		return PTR_ERR(info->elm_base);
 
+	init_completion(&info->elm_completion);
 	ret = devm_request_irq(&pdev->dev, irq, elm_isr, 0,
 			       pdev->name, info);
 	if (ret) {
@@ -415,7 +416,6 @@ static int elm_probe(struct platform_device *pdev)
 		return ret;
 	}
 
-	init_completion(&info->elm_completion);
 	INIT_LIST_HEAD(&info->list);
 	list_add(&info->list, &elm_devices);
 	platform_set_drvdata(pdev, info);
