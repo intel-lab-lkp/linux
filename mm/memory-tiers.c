@@ -565,10 +565,12 @@ static struct memory_tier *set_node_memory_tier(int node)
 	__init_node_memory_type(node, memtype);
 
 	memtype = node_memory_types[node].memtype;
-	node_set(node, memtype->nodes);
 	memtier = find_create_memory_tier(memtype);
-	if (!IS_ERR(memtier))
-		rcu_assign_pointer(pgdat->memtier, memtier);
+	if (IS_ERR(memtier))
+		return memtier;
+
+	node_set(node, memtype->nodes);
+	rcu_assign_pointer(pgdat->memtier, memtier);
 	return memtier;
 }
 
