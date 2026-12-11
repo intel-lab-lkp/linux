@@ -961,6 +961,8 @@ static bool sit9531x_prio_src_live(const struct sit9531x_dev *sitdev, u8 src)
 {
 	u8 index = sit9531x_hw_src_input(src);
 
+	if (index == SIT9531X_INTSYNC_PIN_ID)
+		return sit9531x_intsync_driven(sitdev);
 	if (index >= sitdev->info->num_inputs)
 		return true;
 
@@ -1229,6 +1231,18 @@ static u8 sit9531x_prio_activesel_pick(struct sit9531x_dev *sitdev,
 	return srcs[0];
 }
 
+static bool sit9531x_prio_table_lists_intsync(const u8 *srcs)
+{
+	u8 slot;
+
+	for (slot = 0; slot < SIT9531X_PRIO_MAX_SLOTS; slot++)
+		if ((srcs[slot] & SIT9531X_PRIO_NIBBLE_MASK) ==
+		    SIT9531X_PRIO_SRC_INTSYNC)
+			return true;
+
+	return false;
+}
+
 static int sit9531x_prio_table_commit(struct sit9531x_dev *sitdev, u8 pll_idx,
 				      const u8 *srcs, bool reselect)
 {
@@ -1244,6 +1258,11 @@ static int sit9531x_prio_table_commit(struct sit9531x_dev *sitdev, u8 pll_idx,
 	for (slot = 0; slot < SIT9531X_PRIO_MAX_SLOTS; slot++)
 		if (sit9531x_prio_src_usable(srcs[slot]))
 			empty = false;
+
+	if (sitdev->intsync_stale &&
+	    (sit9531x_prio_table_lists_intsync(srcs) ||
+	     sit9531x_prio_table_lists_intsync(chan->prio_srcs)))
+		sit9531x_intsync_refresh(sitdev);
 
 	memcpy(back, chan->table_pending ? chan->table_back : chan->prio_srcs,
 	       sizeof(back));
@@ -2794,6 +2813,529 @@ static int sit9531x_clear_notifications(struct sit9531x_dev *sitdev,
 	return 0;
 }
 
+/*
+ * Close the debug window on a PLL's EXT page; the key opens every debug
+ * register on the page while it holds the unlock value.
+ */
+static int sit9531x_intsync_debug_lock(struct sit9531x_dev *sitdev, u8 pll)
+{
+	int rc;
+
+	rc = sit9531x_write_close(sitdev,
+				  SIT9531X_REG(SIT9531X_PLL_EXT_PAGE(pll),
+					       SIT9531X_PLL_REG_DEBUG),
+				  SIT9531X_PLL_DEBUG_LOCK);
+	if (rc)
+		sitdev->intsync_key_pending |= BIT(pll);
+	else
+		sitdev->intsync_key_pending &= ~BIT(pll);
+
+	return rc;
+}
+
+/*
+ * The bytes Intsync_enable_disable.py writes, each register whole, to the EXT
+ * page of PLLB, the only PLL that generates INTSYNC: en_val to drive the line,
+ * dis_val to stop. They set the line's divider, which the eFuse does not hold,
+ * so a reset clears them; writing them does not change how PLLB runs.
+ */
+struct sit9531x_intsync_reg {
+	u8 offset;
+	u8 en_val;
+	u8 dis_val;
+};
+
+static const struct sit9531x_intsync_reg intsync_config[] = {
+	{ 0x2D, 0x02, 0x00 },
+	{ 0x50, 0x08, 0x00 },
+	{ 0x51, 0x04, 0x00 },
+	{ 0x54, 0x02, 0x00 },
+	{ 0x55, 0x28, 0x20 },
+	{ 0x5C, 0x0F, 0x00 },
+	{ 0x5D, 0xFF, 0x00 },
+	{ 0x6C, 0xDD, 0x00 },
+};
+
+/*
+ * Read whether every INTSYNC register of an EXT page holds its disable value
+ * (@off) or its enable value (@on). The page's debug window must be open.
+ */
+static int sit9531x_intsync_page_state(struct sit9531x_dev *sitdev,
+				       u8 ext_page, bool *off, bool *on)
+{
+	unsigned int i;
+	u8 val;
+	int rc;
+
+	*off = true;
+	*on = true;
+	for (i = 0; i < ARRAY_SIZE(intsync_config); i++) {
+		rc = sit9531x_read_u8(sitdev,
+				      SIT9531X_REG(ext_page,
+						   intsync_config[i].offset),
+				      &val);
+		if (rc)
+			return rc;
+		if (val != intsync_config[i].dis_val)
+			*off = false;
+		if (val != intsync_config[i].en_val)
+			*on = false;
+	}
+
+	return 0;
+}
+
+/*
+ * PLLB drives the line with the enable set over the whole enable pattern. The
+ * enable set over other page content, or clear over the whole pattern, is a
+ * partial source, not reported as the source. With neither, as after a reset,
+ * no PLL drives it. Caller must hold sitdev->multiop_lock.
+ */
+int sit9531x_intsync_src_detect(struct sit9531x_dev *sitdev)
+{
+	const u8 pll = SIT9531X_INTSYNC_SRC_PLL;
+	u8 ext_page = SIT9531X_PLL_EXT_PAGE(pll);
+	bool enabled, off, on;
+	int rc, ret;
+	u8 global;
+
+	lockdep_assert_held(&sitdev->multiop_lock);
+
+	rc = sit9531x_read_u8(sitdev, SIT9531X_REG_INTSYNC_GLOBAL, &global);
+	if (rc)
+		return rc;
+	enabled = global & BIT(SIT9531X_INTSYNC_EN_BIT);
+
+	/* Open the EXT page's debug window to read the INTSYNC registers */
+	rc = sit9531x_write_u8(sitdev,
+			       SIT9531X_REG(ext_page, SIT9531X_PLL_REG_DEBUG),
+			       SIT9531X_PLL_DEBUG_UNLOCK);
+	if (!rc)
+		rc = sit9531x_intsync_page_state(sitdev, ext_page, &off, &on);
+	ret = sit9531x_intsync_debug_lock(sitdev, pll);
+	if (!rc)
+		rc = ret;
+	if (rc)
+		return rc;
+
+	if (!enabled && !on) {
+		sitdev->intsync_src = -1;
+		sitdev->intsync_partial = false;
+		return 0;
+	}
+
+	sitdev->intsync_src = pll;
+	sitdev->intsync_partial = !enabled || !on;
+	if (sitdev->intsync_partial)
+		dev_warn(sitdev->dev,
+			 "PLL%c holds an INTSYNC source configuration that is not a defined source\n",
+			 'A' + pll);
+
+	return 0;
+}
+
+/**
+ * sit9531x_intsync_readback - re-read the sync source record from the part
+ * @sitdev: device pointer
+ *
+ * A page reads the same latched or not, so a recorded partial source is kept
+ * when the scan finds no source or the whole pattern enabled.
+ * Caller must hold sitdev->multiop_lock.
+ *
+ * Return: 0 on success, <0 on a read error
+ */
+int sit9531x_intsync_readback(struct sit9531x_dev *sitdev)
+{
+	bool partial = sitdev->intsync_partial;
+	s8 src = sitdev->intsync_src;
+	int rc;
+
+	rc = sit9531x_intsync_src_detect(sitdev);
+	if (rc)
+		return rc;
+
+	if (partial && src >= 0 &&
+	    (sitdev->intsync_src < 0 || !sitdev->intsync_partial)) {
+		sitdev->intsync_src = src;
+		sitdev->intsync_partial = true;
+	}
+
+	return 0;
+}
+
+/**
+ * sit9531x_intsync_refresh - re-read a stale sync source record
+ * @sitdev: device pointer
+ *
+ * Caller must hold sitdev->multiop_lock.
+ *
+ * Return: 0 when the record is current, <0 when the scan fails
+ */
+int sit9531x_intsync_refresh(struct sit9531x_dev *sitdev)
+{
+	s8 owner;
+	int rc;
+
+	if (!sitdev->intsync_stale)
+		return 0;
+
+	owner = sit9531x_intsync_owner(sitdev);
+	rc = sit9531x_intsync_readback(sitdev);
+	if (rc)
+		return rc;
+	sitdev->intsync_stale = false;
+	if (owner != sit9531x_intsync_owner(sitdev))
+		sitdev->intsync_ntf_pending = true;
+
+	return 0;
+}
+
+/*
+ * Check if the inter-PLL sync line carries a signal, from the recorded source
+ * or a PLL locked to the line. Caller must hold sitdev->multiop_lock.
+ */
+bool sit9531x_intsync_driven(const struct sit9531x_dev *sitdev)
+{
+	const struct sit9531x_chan *chan;
+	u8 pll;
+
+	lockdep_assert_held(&sitdev->multiop_lock);
+
+	if (sitdev->intsync_src >= 0 && !sitdev->intsync_partial &&
+	    !sitdev->intsync_stale)
+		return true;
+
+	for (pll = 0; pll < SIT9531X_NUM_PLLS; pll++) {
+		chan = sit9531x_chan_state_get(sitdev, pll);
+		if (chan->routed_ref == SIT9531X_INTSYNC_PIN_ID &&
+		    chan->locked && !chan->ho_freeze &&
+		    !chan->stale && !chan->intsync_dropped)
+			return true;
+	}
+
+	return false;
+}
+
+static int __sit9531x_intsync_disable(struct sit9531x_dev *sitdev,
+				      u8 src_pll_idx, bool restore,
+				      bool *owner_kept, bool *touched);
+
+/*
+ * Set the global enable, then latch the INTSYNC source pattern into the PLL's
+ * EXT page, in the order of Intsync_enable_disable.py. A failure writes the
+ * disable pattern back.
+ * Caller must hold sitdev->multiop_lock.
+ */
+int sit9531x_intsync_enable(struct sit9531x_dev *sitdev, u8 src_pll_idx,
+			    bool *rollback_failed, bool *touched)
+{
+	u8 ext_page, val;
+	int rc, lock_rc;
+	unsigned int i;
+
+	lockdep_assert_held(&sitdev->multiop_lock);
+
+	if (rollback_failed)
+		*rollback_failed = false;
+	if (touched)
+		*touched = false;
+	if (src_pll_idx >= SIT9531X_NUM_PLLS)
+		return -EINVAL;
+
+	ext_page = SIT9531X_PLL_EXT_PAGE(src_pll_idx);
+
+	rc = sit9531x_read_u8(sitdev, SIT9531X_REG_INTSYNC_GLOBAL, &val);
+	if (rc)
+		return rc;
+
+	if (touched)
+		*touched = true;
+	rc = sit9531x_write_u8(sitdev, SIT9531X_REG_INTSYNC_GLOBAL,
+			       val | BIT(SIT9531X_INTSYNC_EN_BIT));
+	if (rc)
+		goto err_disable;
+
+	/* The page-0 small update applies the global enable */
+	rc = sit9531x_write_u8(sitdev, SIT9531X_REG_GLOBAL_UPDATE,
+			       SIT9531X_SMALL_UPDATE_CMD);
+	usleep_range(1000, 2000);
+	if (rc)
+		goto err_disable;
+
+	rc = sit9531x_write_u8(sitdev,
+			       SIT9531X_REG(ext_page,
+					    SIT9531X_PLL_REG_DEBUG),
+			       SIT9531X_PLL_DEBUG_UNLOCK);
+	if (rc)
+		goto relock_err;
+
+	for (i = 0; i < ARRAY_SIZE(intsync_config); i++) {
+		rc = sit9531x_write_u8(sitdev,
+				       SIT9531X_REG(ext_page,
+						    intsync_config[i].offset),
+				       intsync_config[i].en_val);
+		if (rc)
+			goto relock_err;
+	}
+
+	rc = sit9531x_pll_small_update(sitdev, src_pll_idx);
+	if (rc)
+		goto relock_err;
+
+	lock_rc = sit9531x_intsync_debug_lock(sitdev, src_pll_idx);
+	if (lock_rc)
+		dev_warn(sitdev->dev,
+			 "PLL%c: INTSYNC pattern written but the debug window was left open: %d\n",
+			 'A' + src_pll_idx, lock_rc);
+
+	return 0;
+
+relock_err:
+	sit9531x_intsync_debug_lock(sitdev, src_pll_idx);
+
+err_disable:
+	{
+		int rollback_rc;
+
+		rollback_rc = __sit9531x_intsync_disable(sitdev, src_pll_idx,
+							 false, NULL, NULL);
+		if (rollback_rc) {
+			dev_warn(sitdev->dev,
+				 "INTSYNC rollback failed after enable error: %d (original %d)\n",
+				 rollback_rc, rc);
+			if (rollback_failed)
+				*rollback_failed = true;
+		}
+	}
+
+	return rc;
+}
+
+static int __sit9531x_intsync_disable(struct sit9531x_dev *sitdev,
+				      u8 src_pll_idx, bool restore,
+				      bool *owner_kept, bool *touched)
+{
+	bool in_window = false, was_enabled;
+	u8 ext_page, val;
+	int rc, lock_rc;
+	unsigned int i;
+
+	lockdep_assert_held(&sitdev->multiop_lock);
+
+	if (owner_kept)
+		*owner_kept = false;
+	if (touched)
+		*touched = false;
+	if (src_pll_idx >= SIT9531X_NUM_PLLS)
+		return -EINVAL;
+
+	ext_page = SIT9531X_PLL_EXT_PAGE(src_pll_idx);
+
+	rc = sit9531x_read_u8(sitdev, SIT9531X_REG_INTSYNC_GLOBAL, &val);
+	if (rc)
+		return rc;
+	was_enabled = val & BIT(SIT9531X_INTSYNC_EN_BIT);
+	if (touched)
+		*touched = true;
+	rc = sit9531x_write_u8(sitdev, SIT9531X_REG_INTSYNC_GLOBAL,
+			       val & ~BIT(SIT9531X_INTSYNC_EN_BIT));
+	if (rc) {
+		int ret = 0;
+
+		/*
+		 * The write may have reached the register, where the next
+		 * page-0 small update would apply it; put back the value read.
+		 */
+		if (restore)
+			ret = sit9531x_write_close(sitdev,
+						   SIT9531X_REG_INTSYNC_GLOBAL,
+						   val);
+		if (ret)
+			dev_warn(sitdev->dev,
+				 "PLL%c: INTSYNC enable register not written back: %d\n",
+				 'A' + src_pll_idx, ret);
+		return rc;
+	}
+	/* A sample taken before this write can still show a lock. */
+	for (i = 0; i < SIT9531X_NUM_PLLS; i++)
+		if (sitdev->chan[i].routed_ref == SIT9531X_INTSYNC_PIN_ID)
+			sitdev->chan[i].intsync_dropped = true;
+
+	rc = sit9531x_write_u8(sitdev, SIT9531X_REG_GLOBAL_UPDATE,
+			       SIT9531X_SMALL_UPDATE_CMD);
+	usleep_range(1000, 2000);
+	if (rc)
+		goto restore_global;
+
+	rc = sit9531x_write_u8(sitdev,
+			       SIT9531X_REG(ext_page,
+					    SIT9531X_PLL_REG_DEBUG),
+			       SIT9531X_PLL_DEBUG_UNLOCK);
+	if (rc)
+		goto restore_global;
+	in_window = true;
+
+	for (i = 0; i < ARRAY_SIZE(intsync_config); i++) {
+		rc = sit9531x_write_u8(sitdev,
+				       SIT9531X_REG(ext_page,
+						    intsync_config[i].offset),
+				       intsync_config[i].dis_val);
+		if (rc)
+			goto restore_global;
+	}
+
+	rc = sit9531x_pll_small_update(sitdev, src_pll_idx);
+	if (rc && owner_kept)
+		*owner_kept = true;
+
+	goto relock;
+
+restore_global:
+	/*
+	 * Finish the disable if the page holds the disable pattern; restore
+	 * the global enable only if it still holds the enable pattern. Set
+	 * over part of the pattern, the enable may drive the line, so it stays
+	 * clear.
+	 */
+	if (restore) {
+		bool off, on;
+
+		if (!in_window &&
+		    sit9531x_write_u8(sitdev,
+				      SIT9531X_REG(ext_page,
+						   SIT9531X_PLL_REG_DEBUG),
+				      SIT9531X_PLL_DEBUG_UNLOCK)) {
+			if (owner_kept)
+				*owner_kept = true;
+			goto relock;
+		}
+		if (sit9531x_intsync_page_state(sitdev, ext_page, &off, &on) ||
+		    (!off && !on)) {
+			if (owner_kept)
+				*owner_kept = true;
+			goto relock;
+		}
+		if (off) {
+			rc = sit9531x_pll_small_update(sitdev, src_pll_idx);
+			if (rc && owner_kept)
+				*owner_kept = true;
+			goto relock;
+		}
+	}
+
+	if (restore && was_enabled) {
+		int ret;
+
+		ret = sit9531x_read_u8(sitdev, SIT9531X_REG_INTSYNC_GLOBAL,
+				       &val);
+		if (!ret)
+			ret = sit9531x_write_u8(sitdev,
+						SIT9531X_REG_INTSYNC_GLOBAL,
+						val |
+						BIT(SIT9531X_INTSYNC_EN_BIT));
+		if (!ret) {
+			/* The page-0 small update applies the global enable */
+			ret = sit9531x_write_close(sitdev,
+						   SIT9531X_REG_GLOBAL_UPDATE,
+						   SIT9531X_SMALL_UPDATE_CMD);
+			usleep_range(1000, 2000);
+		}
+		if (ret) {
+			dev_warn(sitdev->dev,
+				 "PLL%c: INTSYNC enable not put back after a failed disable: %d\n",
+				 'A' + src_pll_idx, ret);
+			if (owner_kept)
+				*owner_kept = true;
+		}
+	}
+
+relock:
+	lock_rc = sit9531x_intsync_debug_lock(sitdev, src_pll_idx);
+	if (lock_rc) {
+		if (rc)
+			dev_warn(sitdev->dev,
+				 "PLL%c: debug window left open: %d\n",
+				 'A' + src_pll_idx, lock_rc);
+		else
+			dev_warn(sitdev->dev,
+				 "PLL%c: INTSYNC disabled but the debug window was left open: %d\n",
+				 'A' + src_pll_idx, lock_rc);
+	}
+
+	return rc;
+}
+
+/*
+ * Clear the global enable and latch the INTSYNC disable pattern into the PLL's
+ * EXT page. Caller must hold sitdev->multiop_lock.
+ */
+int sit9531x_intsync_disable(struct sit9531x_dev *sitdev, u8 src_pll_idx,
+			     bool *owner_kept, bool *touched)
+{
+	return __sit9531x_intsync_disable(sitdev, src_pll_idx, true,
+					  owner_kept, touched);
+}
+
+/*
+ * Notify the output pins in @outs and, when @src, the INTSYNC source pin. Call
+ * without multiop_lock: the notification takes the subsystem locks, which are
+ * taken before multiop_lock.
+ */
+static void sit9531x_drive_pins_ntf(struct sit9531x_dev *sitdev, u16 outs,
+				    bool src)
+{
+	struct sit9531x_dpll *sitdpll;
+	struct sit9531x_dpll_pin *pin;
+	struct dpll_pin *dpll_pin;
+	int rc;
+
+	if (!outs && !src)
+		return;
+
+	list_for_each_entry(sitdpll, &sitdev->dplls, list) {
+		list_for_each_entry(pin, &sitdpll->pins, list) {
+			if (pin->dir != DPLL_PIN_DIRECTION_OUTPUT)
+				continue;
+			if (pin->id == SIT9531X_INTSYNC_OUT_PIN_ID ?
+			    !src : !(outs & BIT(pin->id)))
+				continue;
+			dpll_pin = READ_ONCE(pin->dpll_pin);
+			if (!dpll_pin)
+				continue;
+			rc = dpll_pin_change_ntf(dpll_pin);
+			/*
+			 * The source pin is one pin registered on every DPLL.
+			 */
+			if (pin->id == SIT9531X_INTSYNC_OUT_PIN_ID)
+				src = false;
+			if (!rc)
+				continue;
+			mutex_lock(&sitdev->multiop_lock);
+			if (pin->id == SIT9531X_INTSYNC_OUT_PIN_ID)
+				sitdev->intsync_ntf_pending = true;
+			else
+				sitdev->out[pin->id].ntf_pending = true;
+			mutex_unlock(&sitdev->multiop_lock);
+		}
+	}
+}
+
+/*
+ * Re-read a stale sync source record; return true when a source pin
+ * notification is pending. Caller must hold sitdev->multiop_lock.
+ */
+static bool sit9531x_intsync_stale_retry(struct sit9531x_dev *sitdev)
+{
+	if (sit9531x_intsync_refresh(sitdev))
+		return false;
+
+	if (!sitdev->intsync_ntf_pending)
+		return false;
+	sitdev->intsync_ntf_pending = false;
+
+	return true;
+}
+
 /**
  * sit9531x_phase_offset_read - read phase difference via TDC
  * @sitdev: device pointer
@@ -3273,6 +3815,7 @@ static int sit9531x_chan_state_fetch(struct sit9531x_dev *sitdev, u8 pll_idx)
 
 	chan->ho_valid = !!(pll_status_1 & SIT9531X_PLL_STATUS_1_HO_VALID);
 	chan->stale = false;
+	chan->intsync_dropped = false;
 
 	return 0;
 }
@@ -3481,6 +4024,15 @@ static int sit9531x_dev_state_fetch(struct sit9531x_dev *sitdev)
 	if (rc) {
 		dev_err(sitdev->dev,
 			"Failed to read the input clock monitors: %d\n", rc);
+		return rc;
+	}
+
+	mutex_lock(&sitdev->multiop_lock);
+	rc = sit9531x_intsync_src_detect(sitdev);
+	mutex_unlock(&sitdev->multiop_lock);
+	if (rc) {
+		dev_err(sitdev->dev,
+			"Failed to detect INTSYNC source: %d\n", rc);
 		return rc;
 	}
 
@@ -3858,6 +4410,9 @@ sit9531x_dev_chan_states_update(struct sit9531x_dev *sitdev)
 	} else if (sitdev->outsys_key_pending) {
 		sit9531x_outsys_debug_close(sitdev);
 	}
+	for (i = 0; i < SIT9531X_NUM_PLLS; i++)
+		if (sitdev->intsync_key_pending & BIT(i))
+			sit9531x_intsync_debug_lock(sitdev, i);
 	sit9531x_phase_flush_undo_retry(sitdev);
 	for (i = 0; i < sitdev->info->num_outputs; i++)
 		sit9531x_retime_retry(sitdev, i);
@@ -3895,7 +4450,7 @@ static void sit9531x_dev_periodic_work(struct kthread_work *work)
 	struct sit9531x_dev *sitdev = container_of(work, struct sit9531x_dev,
 						   work.work);
 	struct sit9531x_dpll *sitdpll;
-	bool latched;
+	bool src_moved, latched;
 	bool answered;
 	int rc;
 
@@ -3914,22 +4469,15 @@ static void sit9531x_dev_periodic_work(struct kthread_work *work)
 		dev_warn_ratelimited(sitdev->dev,
 				     "Failed to clear notifications: %d\n",
 				     rc);
-	/*
-	 * The latches are W1C; left set, they keep INTRB asserted. Clear them
-	 * before the state reads: a latch set after the clear is either seen
-	 * by the reads or asserts INTRB again, and the IRQ queues a tick.
-	 */
-	rc = sit9531x_clear_notifications(sitdev, &latched);
-	if (rc)
-		dev_warn_ratelimited(sitdev->dev,
-				     "Failed to clear notifications: %d\n",
-				     rc);
 	answered = sit9531x_dev_ref_states_update(sitdev);
+	src_moved = sit9531x_intsync_stale_retry(sitdev);
 	answered |= sit9531x_dev_chan_states_update(sitdev);
 	mutex_unlock(&sitdev->multiop_lock);
 
 	list_for_each_entry(sitdpll, &sitdev->dplls, list)
 		sit9531x_dpll_changes_check(sitdpll);
+	/* The source pin is not a selection pin; the walk above skips it. */
+	sit9531x_drive_pins_ntf(sitdev, 0, src_moved);
 
 	if (answered || !rc)
 		sitdev->poll_fails = 0;
@@ -4215,6 +4763,12 @@ static void sit9531x_dev_pending_retry(struct sit9531x_dev *sitdev)
 	/* Last: a re-time opens the debug key again */
 	if (sitdev->outsys_key_pending)
 		sit9531x_outsys_debug_close(sitdev);
+	for (i = 0; i < SIT9531X_NUM_PLLS; i++)
+		if ((sitdev->intsync_key_pending & BIT(i)) &&
+		    sit9531x_intsync_debug_lock(sitdev, i))
+			dev_warn(sitdev->dev,
+				 "PLL%c: EXT page debug key left open at removal\n",
+				 'A' + i);
 	for (i = 0; i < SIT9531X_NUM_PLLS; i++) {
 		if (!sitdev->loops_open && !sitdev->bank_pending)
 			sit9531x_flush_retry(sitdev, i);
@@ -4417,13 +4971,13 @@ static bool sit9531x_dpll_pin_is_registrable(struct sit9531x_dpll *sitdpll,
 		if (index == SIT9531X_MAX_INPUTS)
 			return true;
 		if (index == SIT9531X_INTSYNC_PIN_ID)
-			return false;
+			return true;
 
 		return sit9531x_input_pin_is_registrable(sitdev, index);
 	}
 
 	if (index == SIT9531X_INTSYNC_OUT_PIN_ID)
-		return false;
+		return true;
 
 	if (index >= sitdev->info->num_outputs)
 		return false;
@@ -4939,6 +5493,8 @@ static int sit9531x_dev_probe(struct sit9531x_dev *sitdev)
 	if (rc)
 		return rc;
 
+	sitdev->intsync_src = -1;
+
 	rc = devm_mutex_init(sitdev->dev, &sitdev->multiop_lock);
 	if (rc)
 		return dev_err_probe(sitdev->dev, rc,
@@ -5023,9 +5579,12 @@ static int sit9531x_suspend(struct device *dev)
 
 static int sit9531x_resume(struct device *dev)
 {
+	u16 outs_was = 0, outs_now = 0, outs_unread = 0, outs_moved = 0;
 	struct sit9531x_dev *sitdev = dev_get_drvdata(dev);
 	struct sit9531x_dpll *sitdpll;
 	u8 modes_moved = 0;
+	bool src_moved;
+	s8 owner;
 	int rc;
 	u8 i;
 
@@ -5039,6 +5598,28 @@ static int sit9531x_resume(struct device *dev)
 	mutex_lock(&sitdev->multiop_lock);
 	/* One re-select for a source lost and restored between samples */
 	sit9531x_reselect_arm(sitdev);
+	/*
+	 * The driver cannot tell whether the part kept its power, so a write
+	 * pending before suspend stays pending and the poll applies it to what
+	 * the part holds. A table write-back is pending only under forced
+	 * holdover; once that is cleared, the poll reads the table instead.
+	 */
+	for (i = 0; i < SIT9531X_NUM_PLLS; i++) {
+		struct sit9531x_chan *chan = &sitdev->chan[i];
+		u8 ho;
+
+		if ((chan->table_pending || chan->ho_release_pending) &&
+		    !sit9531x_read_pll_u8(sitdev, i, SIT9531X_PLL_REG_HO_CTRL,
+					  &ho) &&
+		    !(ho & BIT(SIT9531X_PLL_HO_FORCE_BIT))) {
+			dev_warn(sitdev->dev,
+				 "PLL%c: forced holdover cleared over suspend, priority table restore dropped\n",
+				 'A' + i);
+			chan->table_pending = false;
+			chan->ho_release_pending = false;
+		}
+	}
+	owner = sit9531x_intsync_owner(sitdev);
 
 	/* Read again the configuration probe read */
 	for (i = 0; i < sitdev->info->num_inputs / 2; i++) {
@@ -5082,13 +5663,21 @@ static int sit9531x_resume(struct device *dev)
 	for (i = 0; i < sitdev->info->num_outputs; i++) {
 		struct sit9531x_out *out = &sitdev->out[i];
 		u8 hiz_mask = out->hiz_mask, hiz_state = out->hiz_state;
-		bool enabled = out->enabled;
 		bool routed = out->routed;
 		u8 pll_idx = out->pll_idx;
 
+		if (out->enabled)
+			outs_was |= BIT(i);
+		/* The mute state of a request left unconfirmed is unknown */
+		if (out->state_stale)
+			outs_unread |= BIT(i);
 		rc = sit9531x_out_state_fetch(sitdev, i);
-		/* A muted output keeps the Hi-Z record taken before the mute */
-		if (rc || (!enabled && !out->enabled)) {
+		/*
+		 * A muted output keeps the Hi-Z record taken before the mute,
+		 * also one whose state before the suspend was not confirmed
+		 */
+		if (rc || (((outs_unread & BIT(i)) || !(outs_was & BIT(i))) &&
+			   !out->enabled)) {
 			out->hiz_mask = hiz_mask;
 			out->hiz_state = hiz_state;
 		}
@@ -5097,14 +5686,63 @@ static int sit9531x_resume(struct device *dev)
 				 "out%u: state not read on resume: %d\n",
 				 i, rc);
 			out->state_stale = true;
+			outs_unread |= BIT(i);
 		}
-		if (out->routed != routed || out->pll_idx != pll_idx)
+		if (out->routed != routed || out->pll_idx != pll_idx) {
 			dev_warn(sitdev->dev,
 				 "out%u: routing changed over suspend; its pin stays on the DPLL it was registered on\n",
 				 i);
+			outs_moved |= BIT(i);
+		}
+		if (out->enabled)
+			outs_now |= BIT(i);
 	}
+	for (i = 0; i < sitdev->info->num_outputs; i++) {
+		struct sit9531x_out *out = &sitdev->out[i];
+		bool beyond, none;
+		s64 phase_ps;
+
+		/* Bytes of a pending re-time are not a delay the part runs */
+		if (out->retime_pending)
+			continue;
+
+		rc = sit9531x_output_phase_read(sitdev, i, &phase_ps,
+						&beyond);
+		/* Unrouted or with no valid Fvco, no delay, as at probe */
+		none = rc == -ENODATA;
+		if (none) {
+			phase_ps = 0;
+			beyond = false;
+			rc = 0;
+		}
+		if (rc) {
+			dev_warn(sitdev->dev,
+				 "out%u: delay not read on resume: %d\n",
+				 i, rc);
+			out->phase_stale = true;
+			outs_unread |= BIT(i);
+			continue;
+		}
+		if (out->phase_adj != phase_ps || out->phase_stale ||
+		    out->phase_none != none)
+			outs_moved |= BIT(i);
+		out->phase_none = none;
+		out->phase_adj = phase_ps;
+		out->phase_armed = !beyond && phase_ps;
+		out->phase_stale = false;
+	}
+	rc = sit9531x_intsync_readback(sitdev);
+	if (rc)
+		dev_warn(sitdev->dev,
+			 "INTSYNC source not re-detected on resume: %d\n", rc);
+	sitdev->intsync_stale = rc != 0;
+	/* On a failed read the poll re-reads and notifies a real change */
+	src_moved = !rc && owner != sit9531x_intsync_owner(sitdev);
 	mutex_unlock(&sitdev->multiop_lock);
 
+	sit9531x_drive_pins_ntf(sitdev,
+				(outs_was ^ outs_now) | outs_unread |
+				outs_moved, src_moved);
 	/* The poll notifies a device whose mode changed */
 	list_for_each_entry(sitdpll, &sitdev->dplls, list)
 		if (modes_moved & BIT(sitdpll->id))
