@@ -219,11 +219,17 @@ static u32 __trace_ip_proto_seq(struct iphdr *iph)
 }
 #endif /*TRACEPOINTS_ENABLED*/
 
-static u64 __esp_seq(struct sk_buff *skb)
+/* The 64-bit ESP sequence number of an input skb. The upper half is not
+ * taken from XFRM_SKB_CB(skb)->seq.input.hi: those cb bytes are shared with
+ * XFRM_MODE_SKB_CB()'s ihl/tos/ttl/protocol, and xfrm_input() has stored the
+ * ESP next header in ->protocol before calling the mode's input. Recompute
+ * it from the replay state instead (0 without ESN).
+ */
+static u64 __esp_seq(struct xfrm_state *x, struct sk_buff *skb)
 {
-	u64 seq = ntohl(XFRM_SKB_CB(skb)->seq.input.low);
+	__be32 low = XFRM_SKB_CB(skb)->seq.input.low;
 
-	return seq | (u64)ntohl(XFRM_SKB_CB(skb)->seq.input.hi) << 32;
+	return (u64)xfrm_replay_seqhi(x, low) << 32 | ntohl(low);
 }
 
 /* ======================= */
@@ -970,7 +976,7 @@ static bool __input_process_payload(struct xfrm_state *x, u32 data,
 	first_skb = NULL;
 	defer = NULL;
 
-	seq = __esp_seq(skb);
+	seq = __esp_seq(x, skb);
 
 	/* Save the old mac header if set */
 	old_mac = skb_mac_header_was_set(skb) ? skb_mac_header(skb) : NULL;
@@ -1238,7 +1244,7 @@ static void iptfs_input_ordered(struct xfrm_state *x, struct sk_buff *skb)
 	xtfs = x->mode_data;
 	net = xs_net(x);
 
-	seq = __esp_seq(skb);
+	seq = __esp_seq(x, skb);
 
 	/* Large enough to hold both types of header */
 	ipth = (struct ip_iptfs_hdr *)&iptcch;
@@ -1433,7 +1439,7 @@ static void __reorder_future_fits(struct xfrm_iptfs_data *xtfs,
 				  struct sk_buff *inskb,
 				  struct list_head *freelist)
 {
-	const u64 inseq = __esp_seq(inskb);
+	const u64 inseq = __esp_seq(xtfs->x, inskb);
 	const u64 wantseq = xtfs->w_wantseq;
 	const u64 distance = inseq - wantseq;
 	const u32 savedlen = xtfs->w_savedlen;
@@ -1484,7 +1490,7 @@ static void __reorder_future_shifts(struct xfrm_iptfs_data *xtfs,
 				    struct list_head *list)
 {
 	const u32 nslots = xtfs->cfg.reorder_win_size + 1;
-	const u64 inseq = __esp_seq(inskb);
+	const u64 inseq = __esp_seq(xtfs->x, inskb);
 	u32 savedlen = xtfs->w_savedlen;
 	u64 wantseq = xtfs->w_wantseq;
 	struct skb_wseq *wnext;
@@ -1630,7 +1636,7 @@ static void iptfs_input_reorder(struct xfrm_iptfs_data *xtfs,
 				struct list_head *freelist)
 {
 	const u32 nslots = xtfs->cfg.reorder_win_size + 1;
-	u64 inseq = __esp_seq(inskb);
+	u64 inseq = __esp_seq(xtfs->x, inskb);
 	u64 wantseq;
 
 	assert_spin_locked(&xtfs->drop_lock);
