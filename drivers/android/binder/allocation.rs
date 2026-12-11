@@ -267,7 +267,7 @@ impl Drop for Allocation {
                 }
             }
 
-            if self.process.task == kernel::current!().group_leader() {
+            if self.process.task.same_thread_group(kernel::current!()) {
                 for &fd in &info.file_list.close_on_free {
                     let closer = match DeferredFdCloser::new(GFP_KERNEL) {
                         Ok(closer) => closer,
