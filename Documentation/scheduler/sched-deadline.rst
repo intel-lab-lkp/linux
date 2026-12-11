@@ -552,14 +552,16 @@ Bandwidth management
  to -deadline tasks is similar to the one already used for -rt
  tasks with real-time group scheduling (a.k.a. RT-throttling - see
  Documentation/scheduler/sched-rt-group.rst), and is based on readable/
- writable control files located in procfs (for system wide settings).
+ writable control files located in sysfs (for system wide settings).
  Notice that per-group settings (controlled through cgroupfs) are still not
  defined for -deadline tasks, because more discussion is needed in order to
  figure out how we want to manage SCHED_DEADLINE bandwidth at the task group
  level.
 
  A main difference between deadline bandwidth management and RT-throttling
- is that -deadline tasks have bandwidth on their own (while -rt ones don't!),
+ is that -deadline tasks have bandwidth on their own (while real-time group
+ scheduling has throttling and real-time task have throttling via the
+ fair_server see below),
  and thus we don't need a higher level throttling mechanism to enforce the
  desired bandwidth. In other words, this means that interface parameters are
  only used at admission control time (i.e., when the user calls
@@ -585,6 +587,31 @@ System wide settings
  It is also possible to disable this bandwidth management logic, and
  be thus free of oversubscribing the system up to any arbitrary level.
  This is done by writing -1 in /sys/kernel/sched/dl_runtime_us.
+
+Fair server settings
+--------------------
+
+ The fair server ensures that fair-class tasks (SCHED_OTHER) are not starved
+ and can be scheduled even when tasks in the RT scheduling class
+ (SCHED_FIFO and SCHED_RR) are consuming all CPU time. It replaces the
+ legacy RT throttling mechanism, which was configured through the procfs
+ interface.
+
+ The fair server executes fair-class tasks through a deadline-scheduling
+ server with a runtime budget. It guarantees that the runtime configured by
+ fair_server_runtime_ns is provided within the interval defined by
+ fair_server_period_ns.
+
+ Both values are specified in nanoseconds and can be configured on a
+ per-CPU basis through /sys/kernel/sched/cpuX. Setting
+ fair_server_runtime_ns to 0 disables the fair server on the corresponding
+ CPU.
+
+ By default, the runtime is 50 ms and the period is 1000 ms. This reserves
+ 5% of a CPU's time for fair-class tasks when they are runnable. Real-time
+ tasks can use up to the remaining 95%. The reserved runtime is shared by
+ fair-class tasks on that CPU; it is not a 50 ms guarantee for each
+ individual task.
 
 Task interface
 --------------
@@ -639,7 +666,16 @@ Default behavior
 
  Finally, notice that in order not to jeopardize the admission control a
  -deadline task cannot fork.
+￼
+ In addition to SCHED_DEADLINE tasks, the system can run real-time tasks using
+ SCHED_FIFO or SCHED_RR, and normal tasks using SCHED_OTHER. SCHED_DEADLINE
+ tasks have higher scheduling priority than real-time tasks, SCHED_FIFO and
+ SCHED_RR tasks are scheduled according to their priorities, and SCHED_OTHER
+ tasks have the lowest priority.
 
+ The fair server helps ensure that SCHED_OTHER tasks receive CPU time when
+ real-time tasks are runnable. It enforces a per-CPU runtime for fair-class
+ tasks and throttles real-time tasks when necessary.
 
 Behavior of sched_yield()
 -------------------------
