@@ -144,12 +144,49 @@ static void nfs_io_completion_put(struct nfs_io_completion *ioc)
 		kref_put(&ioc->refcount, nfs_io_completion_release);
 }
 
+/*
+ * The requests that an inode holds, which nrequests counts, are also
+ * counted in two parts: those made before the last close() under a write
+ * delegation (see nfs_requests_mark_closed()), and those made since. A
+ * request leaves the count once its data is on the server, written
+ * FILE_SYNC or committed, or once its WRITE or COMMIT has failed. The
+ * subrequests of a page group take the head's generation, so that joining
+ * the group can't move data from one part to the other.
+ */
+void nfs_request_count(struct inode *inode, struct nfs_page *req)
+{
+	struct nfs_inode *nfsi = NFS_I(inode);
+
+	spin_lock(&inode->i_mapping->i_private_lock);
+	if (req->wb_gen == nfsi->req_gen)
+		nfsi->nreq_since_close++;
+	else
+		WRITE_ONCE(nfsi->nreq_before_close,
+			   nfsi->nreq_before_close + 1);
+	spin_unlock(&inode->i_mapping->i_private_lock);
+	atomic_long_inc(&nfsi->nrequests);
+}
+
+static void nfs_request_uncount(struct inode *inode, struct nfs_page *req)
+{
+	struct nfs_inode *nfsi = NFS_I(inode);
+
+	atomic_long_dec(&nfsi->nrequests);
+	spin_lock(&inode->i_mapping->i_private_lock);
+	if (req->wb_gen == nfsi->req_gen)
+		nfsi->nreq_since_close--;
+	else
+		WRITE_ONCE(nfsi->nreq_before_close,
+			   nfsi->nreq_before_close - 1);
+	spin_unlock(&inode->i_mapping->i_private_lock);
+}
+
 static void
 nfs_page_set_inode_ref(struct nfs_page *req, struct inode *inode)
 {
 	if (!test_and_set_bit(PG_INODE_REF, &req->wb_flags)) {
 		kref_get(&req->wb_kref);
-		atomic_long_inc(&NFS_I(inode)->nrequests);
+		nfs_request_count(inode, req);
 	}
 }
 
@@ -488,7 +525,7 @@ nfs_destroy_unlinked_subrequests(struct nfs_page *destroy_list,
 
 		if (test_and_clear_bit(PG_INODE_REF, &subreq->wb_flags)) {
 			nfs_release_request(subreq);
-			atomic_long_dec(&NFS_I(inode)->nrequests);
+			nfs_request_uncount(inode, subreq);
 		}
 
 		/* subreq is now totally disconnected from page group or any
@@ -1184,6 +1221,44 @@ int nfs_flush_nowait(struct address_space *mapping)
 }
 EXPORT_SYMBOL_GPL(nfs_flush_nowait);
 
+/**
+ * nfs_requests_mark_closed - note a close() under a write delegation
+ * @inode: inode of the file being closed
+ *
+ * Mark the requests that @inode holds now as holding data written before
+ * a close(), which nfs_requests_before_close() counts until they are
+ * gone. Every byte written before the close() is in one of them, or
+ * already on the server: write() puts its data in a request at once, and
+ * so does a store through a shared mapping, which faults again once its
+ * folio's writeback has started.
+ */
+void nfs_requests_mark_closed(struct inode *inode)
+{
+	struct nfs_inode *nfsi = NFS_I(inode);
+
+	spin_lock(&inode->i_mapping->i_private_lock);
+	nfsi->req_gen++;
+	WRITE_ONCE(nfsi->nreq_before_close,
+		   nfsi->nreq_before_close + nfsi->nreq_since_close);
+	nfsi->nreq_since_close = 0;
+	spin_unlock(&inode->i_mapping->i_private_lock);
+}
+EXPORT_SYMBOL_GPL(nfs_requests_mark_closed);
+
+/**
+ * nfs_requests_before_close - count requests from before the last close()
+ * @inode: inode to check
+ *
+ * Return: the number of requests that @inode holds that were made before
+ * the last nfs_requests_mark_closed(). Once it is 0, all data written
+ * before that close() is on the server.
+ */
+unsigned long nfs_requests_before_close(struct inode *inode)
+{
+	return READ_ONCE(NFS_I(inode)->nreq_before_close);
+}
+EXPORT_SYMBOL_GPL(nfs_requests_before_close);
+
 /*
  * Insert a write request into an inode
  */
@@ -1200,6 +1275,8 @@ static void nfs_inode_add_request(struct nfs_page *req)
 	spin_lock(&mapping->i_private_lock);
 	set_bit(PG_MAPPED, &req->wb_flags);
 	folio->private = req;
+	req->wb_gen = nfsi->req_gen;
+	nfsi->nreq_since_close++;
 	spin_unlock(&mapping->i_private_lock);
 	atomic_long_inc(&nfsi->nrequests);
 	/* this a head request for a page group - mark it as having an
@@ -1215,7 +1292,7 @@ static void nfs_inode_add_request(struct nfs_page *req)
  */
 static void nfs_inode_remove_request(struct nfs_page *req)
 {
-	struct nfs_inode *nfsi = NFS_I(nfs_page_to_inode(req));
+	struct inode *inode = nfs_page_to_inode(req);
 
 	nfs_page_group_lock(req);
 	if (nfs_page_group_sync_on_bit_locked(req, PG_REMOVE)) {
@@ -1235,7 +1312,7 @@ static void nfs_inode_remove_request(struct nfs_page *req)
 	nfs_page_group_unlock(req);
 
 	if (test_and_clear_bit(PG_INODE_REF, &req->wb_flags)) {
-		atomic_long_dec(&nfsi->nrequests);
+		nfs_request_uncount(inode, req);
 		nfs_release_request(req);
 	}
 }

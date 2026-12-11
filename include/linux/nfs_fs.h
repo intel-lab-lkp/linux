@@ -221,6 +221,10 @@ struct nfs_inode {
 		/* Regular file */
 		struct {
 			atomic_long_t	nrequests;
+			/* nrequests, before and since a delegated close() */
+			unsigned long	nreq_before_close;
+			unsigned long	nreq_since_close;
+			u32		req_gen;
 			atomic_long_t	redirtied_pages;
 			struct nfs_mds_commit_info commit_info;
 			struct mutex	commit_mutex;
