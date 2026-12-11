@@ -92,6 +92,23 @@ enum xe_page_size_alloc_ctrl_mode {
 #define XE_MAX_ASID	(BIT(20))
 
 /**
+ * enum xe_bo_defrag_mode - Runtime BO defragmentation mode
+ * @XE_BO_DEFRAG_MODE_ON: Defrag worker runs; allocations back off reclaim at
+ * beneficial order and leave the upgrade to the worker. Default.
+ * @XE_BO_DEFRAG_MODE_OFF_BACKOFF: Defrag worker stopped; allocations still back
+ * off reclaim at beneficial order, so sub-optimal backing is never upgraded.
+ * @XE_BO_DEFRAG_MODE_OFF: Defrag worker stopped; allocations take
+ * beneficial-order pages up front, as if defrag were not supported.
+ * @XE_BO_DEFRAG_MODE_COUNT: Number of modes.
+ */
+enum xe_bo_defrag_mode {
+	XE_BO_DEFRAG_MODE_ON,
+	XE_BO_DEFRAG_MODE_OFF_BACKOFF,
+	XE_BO_DEFRAG_MODE_OFF,
+	XE_BO_DEFRAG_MODE_COUNT,
+};
+
+/**
  * struct xe_device - Top level struct of Xe device
  */
 struct xe_device {
@@ -349,10 +366,36 @@ struct xe_device {
 			 */
 			struct delayed_work worker;
 			/**
-			 * @mem.defrag.interval_ms: Reschedule interval for
-			 * @mem.defrag.worker, in milliseconds.
+			 * @mem.defrag.interval_ms: Current (possibly backed off)
+			 * reschedule interval for @mem.defrag.worker, in
+			 * milliseconds. Protected by @mem.defrag.lock.
 			 */
 			unsigned int interval_ms;
+			/**
+			 * @mem.defrag.interval_default_ms: Interval that
+			 * @mem.defrag.interval_ms is reset to on forward progress,
+			 * in milliseconds. Tunable via sysfs. Written under
+			 * @mem.defrag.lock.
+			 */
+			unsigned int interval_default_ms;
+			/**
+			 * @mem.defrag.interval_max_ms: Upper bound for the
+			 * backed off @mem.defrag.interval_ms, in milliseconds.
+			 * Tunable via sysfs. Written under @mem.defrag.lock.
+			 */
+			unsigned int interval_max_ms;
+			/**
+			 * @mem.defrag.size_limit: Maximum number of newly
+			 * (re)allocated bytes the worker defrags per run.
+			 * Tunable via sysfs.
+			 */
+			u64 size_limit;
+			/**
+			 * @mem.defrag.mode: Runtime defragmentation mode. The
+			 * worker is only queued in %XE_BO_DEFRAG_MODE_ON.
+			 * Tunable via sysfs. Written under @mem.defrag.lock.
+			 */
+			enum xe_bo_defrag_mode mode;
 			/**
 			 * @mem.defrag.suspended: The device is suspending,
 			 * suspended or undergoing FLR; @mem.defrag.worker must
