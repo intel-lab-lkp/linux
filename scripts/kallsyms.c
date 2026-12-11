@@ -287,10 +287,11 @@ static bool file_is_empty(const char *path)
 }
 
 /*
- * Read the symbols from vmlinux, writing System.map if asked to. The first
- * link has no symbols yet: an empty file gives an empty table.
+ * Read the symbols from vmlinux, writing System.map if asked to. Build the
+ * kallsyms input table only when needed. The first link has no symbols yet:
+ * an empty file gives an empty table.
  */
-static void read_elf(const char *path, FILE *sysmap_out)
+static void read_elf(const char *path, FILE *sysmap_out, bool collect_symbols)
 {
 	struct sysmap *map;
 	size_t i;
@@ -301,6 +302,8 @@ static void read_elf(const char *path, FILE *sysmap_out)
 	map = sysmap_read(path);
 	if (sysmap_out)
 		sysmap_write(map, sysmap_out);
+	if (!collect_symbols)
+		goto out_free;
 
 	for (i = 0; i < map->nr_syms; i++) {
 		const struct sysmap_symbol *s = &map->syms[i];
@@ -310,6 +313,7 @@ static void read_elf(const char *path, FILE *sysmap_out)
 			add_table_entry(sym);
 	}
 
+out_free:
 	sysmap_free(map);
 }
 
@@ -858,7 +862,7 @@ int main(int argc, char **argv)
 	}
 
 	if (optind + 1 == argc) {
-		read_elf(in, sysmap_out);
+		read_elf(in, sysmap_out, false);
 		if (ferror(sysmap_out) || fclose(sysmap_out)) {
 			perror(sysmap);
 			exit(EXIT_FAILURE);
@@ -873,7 +877,7 @@ int main(int argc, char **argv)
 		exit(EXIT_FAILURE);
 	}
 
-	read_elf(in, sysmap_out);
+	read_elf(in, sysmap_out, true);
 	if (sysmap_out && (ferror(sysmap_out) || fclose(sysmap_out))) {
 		perror(sysmap);
 		exit(EXIT_FAILURE);
