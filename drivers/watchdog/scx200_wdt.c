@@ -181,7 +181,7 @@ static long scx200_wdt_ioctl(struct file *file, unsigned int cmd,
 	case WDIOC_SETTIMEOUT:
 		if (get_user(new_margin, p))
 			return -EFAULT;
-		if (new_margin < 1)
+		if (new_margin < 1 || new_margin > 0xffff / W_SCALE)
 			return -EINVAL;
 		margin = new_margin;
 		scx200_wdt_update_margin();
