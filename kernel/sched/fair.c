@@ -1438,6 +1438,33 @@ static inline int get_sched_cache_scale(int mul)
 	return (1 + (tol - 1) * mul);
 }
 
+#ifdef CONFIG_NUMA_BALANCING
+static unsigned long sched_cache_early_rss(struct task_struct *p)
+{
+	struct mm_struct *mm = p->mm;
+
+	/*
+	 * The RSS is only used until the NUMA balancing footprint can be
+	 * trusted. mm->numa_scan_seq becomes 1 once the first sweep has
+	 * marked all VMAs PROT_NONE, but the hint faults on those pages
+	 * only arrive afterwards. By the time the second sweep completes
+	 * (mm->numa_scan_seq >= 2), the accessed pages have taken a hint
+	 * fault and been counted to the footprint, so the footprint is
+	 * reliable and the RSS is no longer needed.
+	 */
+	if (!mm || READ_ONCE(mm->numa_scan_seq) >= 2)
+		return 0;
+
+	return get_mm_counter(mm, MM_ANONPAGES) +
+		get_mm_counter(mm, MM_SHMEMPAGES);
+}
+#else
+static unsigned long sched_cache_early_rss(struct task_struct *p)
+{
+	return 0;
+}
+#endif
+
 static bool exceed_llc_capacity(struct sched_cache_group *grp, int cpu)
 {
 #ifdef CONFIG_NUMA_BALANCING
@@ -1474,13 +1501,19 @@ static bool exceed_llc_capacity(struct sched_cache_group *grp, int cpu)
 		 * What is compared to the LLC size:
 		 *
 		 *   grp->footprint (H) ------------------>+
-		 *                                         |--> max() --> footprint
-		 *   H / 2 + grp->footprint_pending (W) -->+
+		 *   H / 2 + grp->footprint_pending (W) -->|--> max() --> footprint
+		 *   grp->rss (until the second sweep) --->+
 		 */
 		footprint = atomic_long_read(&grp->footprint);
 		footprint = max((footprint >> 1) +
 				atomic_long_read(&grp->footprint_pending),
 				footprint);
+
+		/*
+		 * Until the second NUMA sweep completes, the RSS is
+		 * the floor.
+		 */
+		footprint = max(footprint, READ_ONCE(grp->rss));
 
 		/*
 		 * TBD: RDT exclusive LLC ways reserved should be
@@ -1678,6 +1711,7 @@ int mm_init_sched(struct mm_struct *mm,
 	grp->cpu = -1;
 	grp->next_scan = jiffies;
 	grp->nr_running_avg = 0;
+	grp->rss = 0;
 	atomic_long_set(&grp->footprint, 0);
 	atomic_long_set(&grp->footprint_pending, 0);
 	refcount_set(&grp->refcnt, 1);
@@ -2094,7 +2128,7 @@ static void task_cache_work(struct callback_head *work)
 	struct sched_cache_group *grp __free(sched_cache_group_put) = NULL;
 	cpumask_var_t cpus __free(free_cpumask_var) = CPUMASK_VAR_NULL;
 	int cpu, m_a_cpu = -1, nr_running = 0, curr_cpu;
-	unsigned long next_scan, now = jiffies;
+	unsigned long next_scan, rss, now = jiffies;
 	struct task_struct *p = current, *cur;
 	unsigned long curr_m_a_occ = 0;
 	unsigned long m_a_occ = 0;
@@ -2124,6 +2158,10 @@ static void task_cache_work(struct callback_head *work)
 			 now + max_t(unsigned long,
 				     READ_ONCE(llc_epoch_period), 1)))
 		return;
+
+	rss = sched_cache_early_rss(p);
+	if (READ_ONCE(grp->rss) != rss)
+		WRITE_ONCE(grp->rss, rss);
 
 	/*
 	 * Skip the scan when aggregation is not done. The thread count
