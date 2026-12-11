@@ -1650,9 +1650,11 @@ dso__load_sym_internal(struct dso *dso, struct map *map, struct symsrc *syms_ss,
 				continue;
 		}
 
-		/* Reject RISCV ELF "mapping symbols" */
+		/* Reject RISCV ELF "mapping symbols" and local labels */
 		if (ehdr.e_machine == EM_RISCV) {
 			if (elf_name[0] == '$' && strchr("dx", elf_name[1]))
+				continue;
+			if (elf_name[0] == '.' && elf_name[1] == 'L')
 				continue;
 		}
 
