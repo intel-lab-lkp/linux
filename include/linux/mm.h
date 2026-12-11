@@ -5677,7 +5677,7 @@ static inline bool user_alloc_needs_zeroing(void)
 	if (cpu_dcache_is_aliasing() || cpu_icache_is_aliasing())
 		return true;
 
-	return !want_init_on_alloc(0);
+	return !want_init_on_alloc(0) && !want_init_on_free();
 }
 
 int arch_get_shadow_stack_status(struct task_struct *t, unsigned long __user *status);
