@@ -29,7 +29,9 @@ unsafe extern "C" fn rust_fmt_argument(
     use fmt::Write;
     // SAFETY: The C contract guarantees that `buf` is valid if it's less than `end`.
     let mut w = unsafe { RawFormatter::from_ptrs(buf.cast(), end.cast()) };
-    // SAFETY: TODO.
+    // SAFETY: The C `%pA` format specifier contract guarantees that `ptr` points
+    // to a valid, properly aligned `fmt::Arguments<'_>` instance that remains
+    // alive for the duration of this call.
     let _ = w.write_fmt(unsafe { *ptr.cast::<fmt::Arguments<'_>>() });
     w.pos().cast()
 }
@@ -96,8 +98,8 @@ pub mod format_strings {
 ///
 /// # Safety
 ///
-/// The format string must be one of the ones in [`format_strings`], and
-/// the module name must be null-terminated.
+/// `format_string` must be one of the constants in [`format_strings`] other
+/// than [`format_strings::CONT`], and `module_name` must be null-terminated.
 ///
 /// [`_printk`]: srctree/include/linux/printk.h
 #[doc(hidden)]
@@ -108,8 +110,12 @@ pub unsafe fn call_printk(
     args: fmt::Arguments<'_>,
 ) {
     // `_printk` does not seem to fail in any path.
+    //
+    // SAFETY: By the function's safety contract, `format_string` is a valid
+    // null-terminated format string expecting `%s` and `%pA`, and `module_name`
+    // is null-terminated. `args` is a valid `fmt::Arguments<'_>` for `%pA`
+    // that remains alive for the duration of the `_printk` call.
     #[cfg(CONFIG_PRINTK)]
-    // SAFETY: TODO.
     unsafe {
         bindings::_printk(
             format_string.as_ptr(),
