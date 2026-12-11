@@ -23,7 +23,7 @@
 	};
 };
 
-/* uart0 communicates with the BT module */
+/* UART0 communicates with the Bluetooth module. */
 &uart0 {
 	status = "okay";
 

@@ -87,7 +87,7 @@
 			  "SCL0", /* GPIO45 */
 			  "SMPS_SCL",
 			  "SMPS_SDA",
-			  /* Used by SD Card */
+			  /* SD card */
 			  "SD_CLK_R",
 			  "SD_CMD_R",
 			  "SD_DATA0_R",
@@ -110,7 +110,7 @@
 };
 
 &sdhci {
-	pinctrl-names = "default";
+	/* GPIO43 provides the Wi-Fi clock on the Zero 2 W. */
 	pinctrl-0 = <&emmc_gpio34 &gpclk2_gpio43>;
 };
 
@@ -127,6 +127,7 @@
 };
 
 &uart1 {
+	/* UART1 is mapped to the GPIO header. */
 	pinctrl-names = "default";
 	pinctrl-0 = <&uart1_gpio14>;
 	status = "okay";
