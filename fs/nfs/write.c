@@ -286,20 +286,28 @@ int nfs_congestion_kb;
 static void nfs_folio_set_writeback(struct folio *folio)
 {
 	struct nfs_server *nfss = NFS_SERVER(folio->mapping->host);
+	long writeback;
 
 	folio_start_writeback(folio);
-	if (atomic_long_inc_return(&nfss->writeback) > NFS_CONGESTION_ON_THRESH)
-		nfss->write_congested = 1;
+	writeback = atomic_long_inc_return(&nfss->writeback);
+	if (writeback > NFS_CONGESTION_ON_THRESH &&
+	    !xchg(&nfss->write_congested, 1))
+		trace_nfs_write_congestion_on(nfss->nfs_client, writeback,
+					      NFS_CONGESTION_ON_THRESH);
 }
 
 static void nfs_folio_end_writeback(struct folio *folio)
 {
 	struct nfs_server *nfss = NFS_SERVER(folio->mapping->host);
+	long writeback;
 
 	folio_end_writeback_no_dropbehind(folio);
-	if (atomic_long_dec_return(&nfss->writeback) <
-	    NFS_CONGESTION_OFF_THRESH) {
-		nfss->write_congested = 0;
+	writeback = atomic_long_dec_return(&nfss->writeback);
+	if (writeback < NFS_CONGESTION_OFF_THRESH) {
+		if (xchg(&nfss->write_congested, 0))
+			trace_nfs_write_congestion_off(nfss->nfs_client,
+						       writeback,
+						       NFS_CONGESTION_OFF_THRESH);
 		wake_up_all(&nfss->write_congestion_wait);
 	}
 }
@@ -666,6 +674,9 @@ int nfs_writepages(struct address_space *mapping, struct writeback_control *wbc)
 
 	/* Wait with writeback until write congestion eases */
 	if (wbc->sync_mode == WB_SYNC_NONE && nfss->write_congested) {
+		trace_nfs_write_congestion_wait(nfss->nfs_client,
+						atomic_long_read(&nfss->writeback),
+						NFS_CONGESTION_OFF_THRESH);
 		err = wait_event_killable(nfss->write_congestion_wait,
 					  nfss->write_congested == 0);
 		if (err)

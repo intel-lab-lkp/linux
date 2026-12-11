@@ -226,6 +226,24 @@ void nfs_server_copy_userdata(struct nfs_server *, struct nfs_server *);
 
 extern void nfs_put_client(struct nfs_client *);
 extern void nfs_free_client(struct nfs_client *);
+
+/*
+ * Is @clp used to reach a pNFS data server? NFSv3 data server clients are
+ * marked NFS_CS_DS. NFSv4.1 ones are not, and may be shared with a
+ * metadata server mount, so go by the role the server reported in
+ * EXCHANGE_ID.
+ */
+static inline bool nfs_client_is_ds(const struct nfs_client *clp)
+{
+	if (test_bit(NFS_CS_DS, &clp->cl_flags))
+		return true;
+#if IS_ENABLED(CONFIG_NFS_V4)
+	return is_ds_client(clp);
+#else
+	return false;
+#endif
+}
+
 void nfs_cb_idr_remove(struct nfs_client *clp);
 extern struct nfs_client *nfs4_find_client_ident(struct net *, int);
 extern struct nfs_client *

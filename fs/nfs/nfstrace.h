@@ -1087,6 +1087,49 @@ DEFINE_NFS_FOLIO_EVENT_DONE(nfs_write_end_done);
 DEFINE_NFS_FOLIO_EVENT(nfs_writepages);
 DEFINE_NFS_FOLIO_EVENT_DONE(nfs_writepages_done);
 
+DECLARE_EVENT_CLASS(nfs_write_congestion_event,
+		TP_PROTO(
+			const struct nfs_client *clp,
+			long inflight,
+			long limit
+		),
+
+		TP_ARGS(clp, inflight, limit),
+
+		TP_STRUCT__entry(
+			__field(long, inflight)
+			__field(long, limit)
+			__string(dstaddr, clp->cl_hostname)
+			__field(bool, ds)
+		),
+
+		TP_fast_assign(
+			__entry->inflight = inflight;
+			__entry->limit = limit;
+			__assign_str(dstaddr);
+			__entry->ds = nfs_client_is_ds(clp);
+		),
+
+		TP_printk(
+			"dstaddr=%s%s inflight=%ld limit=%ld",
+			__get_str(dstaddr), __entry->ds ? " (DS)" : "",
+			__entry->inflight, __entry->limit
+		)
+);
+
+#define DEFINE_NFS_WRITE_CONGESTION_EVENT(name) \
+	DEFINE_EVENT(nfs_write_congestion_event, name, \
+			TP_PROTO( \
+				const struct nfs_client *clp, \
+				long inflight, \
+				long limit \
+			), \
+			TP_ARGS(clp, inflight, limit))
+
+DEFINE_NFS_WRITE_CONGESTION_EVENT(nfs_write_congestion_on);
+DEFINE_NFS_WRITE_CONGESTION_EVENT(nfs_write_congestion_off);
+DEFINE_NFS_WRITE_CONGESTION_EVENT(nfs_write_congestion_wait);
+
 DECLARE_EVENT_CLASS(nfs_kiocb_event,
 		TP_PROTO(
 			const struct kiocb *iocb,
