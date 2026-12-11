@@ -4245,6 +4245,8 @@ static void free_clk(struct clk *clk)
 	kfree(clk);
 }
 
+static void __clk_release(struct kref *ref);
+
 /**
  * clk_hw_create_clk: Allocate and link a clk consumer to a clk_core given
  * a clk_hw
@@ -4256,6 +4258,10 @@ static void free_clk(struct clk *clk)
  * This is the main function used to create a clk pointer for use by clk
  * consumers. It connects a consumer to the clk_core and clk_hw structures
  * used by the framework and clk provider respectively.
+ *
+ * A provider may hand out a clk_hw before it has finished registering it, so
+ * that clocks registering at the same time can find it as their parent. Such
+ * a clk_hw has no clk_core yet, and the consumer gets -EPROBE_DEFER.
  */
 struct clk *clk_hw_create_clk(struct clk_hw *hw, const char *dev_id,
 			      const char *con_id, struct module *owner)
@@ -4267,10 +4273,18 @@ struct clk *clk_hw_create_clk(struct clk_hw *hw, const char *dev_id,
 	if (IS_ERR_OR_NULL(hw))
 		return ERR_CAST(hw);
 
+	clk_prepare_lock();
 	core = hw->core;
+	if (!core) {
+		clk_prepare_unlock();
+		return ERR_PTR(-EPROBE_DEFER);
+	}
+	kref_get(&core->ref);
+	clk_prepare_unlock();
+
 	clk = alloc_clk(core, dev_id, con_id);
 	if (IS_ERR(clk))
-		return clk;
+		goto err_put_core;
 
 	/*
 	 * Pin the provider module only when the consumer lives in a different
@@ -4280,11 +4294,16 @@ struct clk *clk_hw_create_clk(struct clk_hw *hw, const char *dev_id,
 	clk->pinning = owner != core->owner;
 	if (clk->pinning && !try_module_get(core->owner)) {
 		free_clk(clk);
-		return ERR_PTR(-ENOENT);
+		clk = ERR_PTR(-ENOENT);
+		goto err_put_core;
 	}
 
-	kref_get(&core->ref);
 	clk_core_link_consumer(core, clk);
+
+	return clk;
+
+err_put_core:
+	kref_put(&core->ref, __clk_release);
 
 	return clk;
 }
@@ -5080,7 +5099,7 @@ of_clk_hw_onecell_get(struct of_phandle_args *clkspec, void *data)
 		return ERR_PTR(-EINVAL);
 	}
 
-	return hw_data->hws[idx];
+	return READ_ONCE(hw_data->hws[idx]);
 }
 EXPORT_SYMBOL_GPL(of_clk_hw_onecell_get);
 
