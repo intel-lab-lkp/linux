@@ -2287,6 +2287,8 @@ again:
 		      inode, ceph_vinop(inode), iocb->ki_pos, (unsigned)len,
 		      ceph_cap_string(got));
 		ceph_note_read_stride(fi, iocb->ki_pos, len);
+		if (got & CEPH_CAP_FILE_CACHE)
+			ceph_drop_nofc_folios(inode);
 		ceph_add_rw_context(fi, &rw_ctx);
 		ceph_stride_readahead(filp, fi, iocb->ki_pos, len);
 		ret = generic_file_read_iter(iocb, to);
@@ -2423,6 +2425,8 @@ static ssize_t ceph_splice_read(struct file *in, loff_t *ppos,
 	dout("splice_read %p %llx.%llx %llu~%zu got cap refs on %s\n",
 	     inode, ceph_vinop(inode), *ppos, len, ceph_cap_string(got));
 
+	if (got & CEPH_CAP_FILE_CACHE)
+		ceph_drop_nofc_folios(inode);
 	rw_ctx.caps = got;
 	ceph_add_rw_context(fi, &rw_ctx);
 	ret = filemap_splice_read(in, ppos, pipe, len, flags);
@@ -2633,7 +2637,10 @@ retry_snap:
 		 * are pending vmtruncate. So write and vmtruncate
 		 * can not run at the same time
 		 */
+		/* see ceph_drop_nofc_folios() */
+		ceph_drop_nofc_folios(inode);
 		written = generic_perform_write(iocb, from);
+		ceph_note_nofc_folios(ci);
 		ceph_end_io_write(inode);
 	}
 

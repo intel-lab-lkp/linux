@@ -524,6 +524,13 @@ struct ceph_inode_info {
 	atomic_t i_shared_gen;       /* increment each time we get FILE_SHARED */
 	u32 i_rdcache_gen;      /* incremented each time we get FILE_CACHE. */
 	u32 i_rdcache_revoking; /* RDCACHE gen to async invalidate, if any */
+	/*
+	 * i_nofc_gen is bumped each time folios may have entered the page
+	 * cache while this client did not hold Fc; i_nofc_dropped is the
+	 * last such generation whose folios were dropped, see
+	 * ceph_drop_nofc_folios().
+	 */
+	u32 i_nofc_gen, i_nofc_dropped;
 
 	struct list_head i_unsafe_dirops; /* uncommitted mds dir ops */
 	struct list_head i_unsafe_iops;   /* uncommitted mds inode ops */
@@ -1466,6 +1473,8 @@ extern void __ceph_touch_fmode(struct ceph_inode_info *ci,
 extern const struct address_space_operations ceph_aops;
 extern const struct netfs_request_ops ceph_netfs_ops;
 int ceph_mmap_prepare(struct vm_area_desc *desc);
+void ceph_note_nofc_folios(struct ceph_inode_info *ci);
+void ceph_drop_nofc_folios(struct inode *inode);
 extern int ceph_pool_perm_check(struct inode *inode, int need);
 extern void ceph_pool_perm_destroy(struct ceph_mds_client* mdsc);
 int ceph_purge_inode_cap(struct inode *inode, struct ceph_cap *cap, bool *invalidate);

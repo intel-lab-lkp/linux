@@ -711,6 +711,8 @@ struct inode *ceph_alloc_inode(struct super_block *sb)
 	atomic_set(&ci->i_shared_gen, 1);
 	ci->i_rdcache_gen = 0;
 	ci->i_rdcache_revoking = 0;
+	ci->i_nofc_gen = 0;
+	ci->i_nofc_dropped = 0;
 
 	INIT_LIST_HEAD(&ci->i_unsafe_dirops);
 	INIT_LIST_HEAD(&ci->i_unsafe_iops);

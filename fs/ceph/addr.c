@@ -744,6 +744,7 @@ static int ceph_init_request(struct netfs_io_request *rreq, struct file *file)
 	struct ceph_file_info *fi = file ? file->private_data : NULL;
 	int got = 0, want = CEPH_CAP_FILE_CACHE;
 	struct ceph_netfs_request_data *priv;
+	struct ceph_rw_context *rw_ctx;
 	int ret = 0;
 
 	/* [DEPRECATED] Use PG_private_2 to mark folio being written to the cache. */
@@ -780,7 +781,8 @@ static int ceph_init_request(struct netfs_io_request *rreq, struct file *file)
 		 * ceph_read_iter() and ceph_filemap_fault() hold caps and
 		 * register an rw context before entering the page cache.
 		 */
-		if (ceph_find_rw_context(fi)) {
+		rw_ctx = ceph_find_rw_context(fi);
+		if (rw_ctx) {
 			rreq->netfs_priv = priv;
 			return 0;
 		}
@@ -829,6 +831,9 @@ static int ceph_init_request(struct netfs_io_request *rreq, struct file *file)
 			goto out;
 		}
 	}
+
+	/* see ceph_drop_nofc_folios() */
+	ceph_note_nofc_folios(ceph_inode(inode));
 
 	priv->caps = got;
 	rreq->netfs_priv = priv;
@@ -2724,6 +2729,64 @@ static bool ceph_pages_retained_for_lazyio(struct inode *inode)
 /*
  * vm ops
  */
+/* do we hold caps that keep the page cache coherent with other clients? */
+static bool __ceph_page_cache_coherent(struct ceph_inode_info *ci)
+{
+	lockdep_assert_held(&ci->i_ceph_lock);
+
+	return __ceph_caps_issued(ci, NULL) &
+	       (CEPH_CAP_FILE_CACHE | CEPH_CAP_FILE_EXCL |
+		CEPH_CAP_FILE_LAZYIO);
+}
+
+/*
+ * Folios can enter the page cache while this client holds neither Fc nor
+ * Fx, so other clients may write the file: an mmap fault (and the VM's
+ * readahead around it) with Fr only, or a read_folio() called directly.
+ * No revoke of Fc drops them, as there is no Fc to revoke, so they stay
+ * cached while other clients write.  Any later user of the page cache
+ * would trust them: a read under Fc returns them, and a buffered write
+ * (under Fc, or under Fx|Fw|Fb without Fc, as an O_APPEND turn gets it)
+ * updates such a folio and writes it back whole, over the other
+ * clients' data (records appended past the old EOF come back as zeroes).
+ *
+ * So whoever may have cached folios that way bumps i_nofc_gen, and every
+ * buffered write, read under Fc and page_mkwrite under Fc or Fx drops
+ * them first.  Folios cached while this client holds Fc, Fx or LAZYIO
+ * are current and are not counted.  Dirty folios cannot be dropped (ceph
+ * has no launder_folio()); they hold this client's own writes.
+ */
+void ceph_note_nofc_folios(struct ceph_inode_info *ci)
+{
+	spin_lock(&ci->i_ceph_lock);
+	if (!__ceph_page_cache_coherent(ci))
+		ci->i_nofc_gen++;
+	spin_unlock(&ci->i_ceph_lock);
+}
+
+void ceph_drop_nofc_folios(struct inode *inode)
+{
+	struct ceph_inode_info *ci = ceph_inode(inode);
+	u32 gen;
+
+	spin_lock(&ci->i_ceph_lock);
+	gen = ci->i_nofc_gen;
+	if (gen == ci->i_nofc_dropped) {
+		spin_unlock(&ci->i_ceph_lock);
+		return;
+	}
+	spin_unlock(&ci->i_ceph_lock);
+
+	doutc(ceph_inode_to_client(inode), "%llx.%llx gen %u\n",
+	      ceph_vinop(inode), gen);
+	invalidate_inode_pages2(inode->i_mapping);
+
+	spin_lock(&ci->i_ceph_lock);
+	if ((s32)(gen - ci->i_nofc_dropped) > 0)
+		ci->i_nofc_dropped = gen;
+	spin_unlock(&ci->i_ceph_lock);
+}
+
 static vm_fault_t ceph_filemap_fault(struct vm_fault *vmf)
 {
 	struct vm_area_struct *vma = vmf->vma;
@@ -2796,9 +2859,16 @@ static vm_fault_t ceph_filemap_fault(struct vm_fault *vmf)
 	if ((got & (CEPH_CAP_FILE_CACHE | CEPH_CAP_FILE_LAZYIO)) ||
 	    !ceph_has_inline_data(ci)) {
 		CEPH_DEFINE_RW_CONTEXT(rw_ctx, got);
+
+		/* see ceph_drop_nofc_folios() */
+		if (got & CEPH_CAP_FILE_CACHE)
+			ceph_drop_nofc_folios(inode);
+		ceph_note_nofc_folios(ci);
 		ceph_add_rw_context(fi, &rw_ctx);
 		ret = filemap_fault(vmf);
 		ceph_del_rw_context(fi, &rw_ctx);
+		/* again, for a page cache user that looked while it read */
+		ceph_note_nofc_folios(ci);
 		doutc(cl, "%llx.%llx %llu drop cap refs %s ret %x\n",
 		      ceph_vinop(inode), off, ceph_cap_string(got), ret);
 	} else
@@ -2890,6 +2960,7 @@ static vm_fault_t ceph_page_mkwrite(struct vm_fault *vmf)
 	loff_t size = i_size_read(inode);
 	size_t len;
 	int want, got, err;
+	bool coherent;
 	sigset_t oldset;
 	vm_fault_t ret = VM_FAULT_SIGBUS;
 
@@ -2959,6 +3030,22 @@ retry_caps:
 		}
 		goto retry_caps;
 	}
+
+	/*
+	 * The folio may have been faulted in while other clients could
+	 * write; then drop it and let the fault read it again rather than
+	 * dirty it whole.  Only while the page cache is coherent: then
+	 * the fault reads a current folio and counts no new generation.
+	 * Without Fc, Fx or LAZYIO (the filelock in MIX) every fault
+	 * counts one, and dropping its folio here would fault it in
+	 * again for ever.  A mapped write then is not coherent with the
+	 * other clients' writes, as it never was.
+	 */
+	spin_lock(&ci->i_ceph_lock);
+	coherent = __ceph_page_cache_coherent(ci);
+	spin_unlock(&ci->i_ceph_lock);
+	if (coherent)
+		ceph_drop_nofc_folios(inode);
 
 	/* Update time before taking folio lock */
 	file_update_time(vma->vm_file);
