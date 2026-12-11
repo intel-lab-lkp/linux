@@ -110,6 +110,8 @@ impl<T> Range<T> {
 
 pub(crate) struct RangeAllocator<T> {
     inner: Impl<T>,
+    /// Whether a sender has already been reported while async space remains low.
+    oneway_spam_detected: bool,
 }
 
 enum Impl<T> {
@@ -122,6 +124,7 @@ impl<T> RangeAllocator<T> {
     pub(crate) fn new(size: usize) -> Self {
         Self {
             inner: Impl::Empty(size),
+            oneway_spam_detected: false,
         }
     }
 
@@ -150,7 +153,29 @@ impl<T> RangeAllocator<T> {
     }
 
     /// Try to reserve a new buffer, using the provided allocation if necessary.
-    pub(crate) fn reserve_new(&mut self, mut args: ReserveNewArgs<T>) -> Result<ReserveNew<T>> {
+    pub(crate) fn reserve_new(&mut self, args: ReserveNewArgs<T>) -> Result<ReserveNew<T>> {
+        let is_oneway = args.is_oneway;
+        let total_size = match &self.inner {
+            Impl::Empty(size) => *size,
+            Impl::Array(array) => array.total_size(),
+            Impl::Tree(tree) => tree.total_size(),
+        };
+        let mut result = self.reserve_new_inner(args)?;
+        if let ReserveNew::Success(success) = &mut result {
+            if is_oneway {
+                if self.free_oneway_space() >= total_size / 10 {
+                    self.oneway_spam_detected = false;
+                } else if success.oneway_spam_detected {
+                    success.oneway_spam_detected = !self.oneway_spam_detected;
+                    self.oneway_spam_detected = true;
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    /// Reserves a buffer, retrying after changes to the allocator representation.
+    fn reserve_new_inner(&mut self, mut args: ReserveNewArgs<T>) -> Result<ReserveNew<T>> {
         match &mut self.inner {
             Impl::Empty(size) => {
                 let empty_array = match args.empty_array_alloc.take() {
@@ -166,7 +191,7 @@ impl<T> RangeAllocator<T> {
                 };
 
                 self.inner = Impl::Array(empty_array);
-                self.reserve_new(args)
+                self.reserve_new_inner(args)
             }
             Impl::Array(array) if array.is_full() => {
                 let allocs = match args.new_tree_alloc {
@@ -185,7 +210,7 @@ impl<T> RangeAllocator<T> {
                     TreeRangeAllocator::from_array(array.total_size(), &mut array.ranges, allocs);
 
                 self.inner = Impl::Tree(new_tree);
-                self.reserve_new(args)
+                self.reserve_new_inner(args)
             }
             Impl::Array(array) => {
                 let (offset, oneway_spam_detected) =
