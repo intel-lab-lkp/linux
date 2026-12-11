@@ -64,16 +64,6 @@ allOf:
   - if:
       properties:
         compatible:
-          const: awinic,aw88461
-    then:
-      required:
-        - reset-gpios
-        - firmware-name
-      properties:
-        awinic,sync-flag: false
-  - if:
-      properties:
-        compatible:
           contains:
             enum:
               - awinic,aw88081
@@ -90,7 +80,16 @@ allOf:
     then:
       required:
         - dvdd-supply
-    else:
+  # The AW88461 has a DVDD pin as well, so do not forbid the supply for it.
+  - if:
+      not:
+        properties:
+          compatible:
+            contains:
+              enum:
+                - awinic,aw88261
+                - awinic,aw88461
+    then:
       properties:
         dvdd-supply: false
 
