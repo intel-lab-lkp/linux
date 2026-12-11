@@ -2830,7 +2830,7 @@ static int get_indirect(struct vhost_virtqueue *vq,
 			struct iovec iov[], unsigned int iov_size,
 			unsigned int *out_num, unsigned int *in_num,
 			struct vhost_log *log, unsigned int *log_num,
-			struct vring_desc *indirect)
+			struct vring_desc *indirect, unsigned int *indirect_total)
 {
 	struct vring_desc desc;
 	unsigned int i = 0, count, found = 0;
@@ -2871,6 +2871,10 @@ static int get_indirect(struct vhost_virtqueue *vq,
 			       "indirect size %u\n",
 			       i, count);
 			return -EINVAL;
+		}
+		if (unlikely(++*indirect_total > USHRT_MAX + 1)) {
+			vq_err(vq, "Too many indirect descriptors in one chain\n");
+			return -E2BIG;
 		}
 		if (unlikely(!copy_from_iter_full(&desc, sizeof(desc), &from))) {
 			vq_err(vq, "Failed indirect descriptor: idx %d, %zx\n",
@@ -2950,7 +2954,7 @@ int vhost_get_vq_desc_n(struct vhost_virtqueue *vq,
 {
 	bool in_order = vhost_has_feature(vq, VIRTIO_F_IN_ORDER);
 	struct vring_desc desc;
-	unsigned int i, head, found = 0;
+	unsigned int i, head, found = 0, indirect_total = 0;
 	u16 last_avail_idx = vq->last_avail_idx;
 	__virtio16 ring_head;
 	int ret, access, c = 0;
@@ -3014,7 +3018,7 @@ int vhost_get_vq_desc_n(struct vhost_virtqueue *vq,
 		if (desc.flags & cpu_to_vhost16(vq, VRING_DESC_F_INDIRECT)) {
 			ret = get_indirect(vq, iov, iov_size,
 					   out_num, in_num,
-					   log, log_num, &desc);
+					   log, log_num, &desc, &indirect_total);
 			if (unlikely(ret < 0)) {
 				if (ret != -EAGAIN)
 					vq_err(vq, "Failure detected "
