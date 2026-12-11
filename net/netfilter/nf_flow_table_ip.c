@@ -877,6 +877,11 @@ static int nf_flow_queue_xmit4(struct sk_buff *skb,
 			flow_offload_teardown(flow);
 			return NF_DROP;
 		}
+		/* Refresh the entry and resolve it, as neigh_resolve_output()
+		 * does: an entry the lookup has just created has no address.
+		 */
+		if (unlikely(neigh_event_send(neigh, NULL)))
+			return NF_DROP;
 		xmit.dest = neigh->ha;
 		skb_dst_drop(skb);
 		skb_dst_set_noref(skb, &rt->dst);
@@ -1206,6 +1211,11 @@ static int nf_flow_queue_xmit6(struct sk_buff *skb,
 			flow_offload_teardown(flow);
 			return NF_DROP;
 		}
+		/* Refresh the entry and resolve it, as neigh_resolve_output()
+		 * does: an entry the lookup has just created has no address.
+		 */
+		if (unlikely(neigh_event_send(neigh, NULL)))
+			return NF_DROP;
 		xmit.dest = neigh->ha;
 		skb_dst_drop(skb);
 		skb_dst_set_noref(skb, &rt->dst);
