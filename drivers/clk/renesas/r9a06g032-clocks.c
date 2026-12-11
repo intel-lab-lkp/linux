@@ -742,8 +742,8 @@ struct r9a06g032_clk_gate {
 
 #define to_r9a06g032_gate(_hw) container_of(_hw, struct r9a06g032_clk_gate, hw)
 
-static int create_add_module_clock(struct of_phandle_args *clkspec,
-				   struct device *dev)
+static int add_module_clock(struct of_phandle_args *clkspec,
+			    struct device *dev)
 {
 	struct clk *clk;
 	int error;
@@ -752,17 +752,9 @@ static int create_add_module_clock(struct of_phandle_args *clkspec,
 	if (IS_ERR(clk))
 		return PTR_ERR(clk);
 
-	error = pm_clk_create(dev);
-	if (error) {
-		clk_put(clk);
-		return error;
-	}
-
 	error = pm_clk_add_clk(dev, clk);
-	if (error) {
-		pm_clk_destroy(dev);
+	if (error)
 		clk_put(clk);
-	}
 
 	return error;
 }
@@ -772,6 +764,7 @@ static int r9a06g032_attach_dev(struct generic_pm_domain *pd,
 {
 	struct device_node *np = dev->of_node;
 	struct of_phandle_args clkspec;
+	bool created = false;
 	int i = 0;
 	int error;
 	int index;
@@ -786,9 +779,19 @@ static int r9a06g032_attach_dev(struct generic_pm_domain *pd,
 		index = clkspec.args[0];
 		if (index < R9A06G032_CLOCK_COUNT &&
 		    r9a06g032_clocks[index].managed) {
-			error = create_add_module_clock(&clkspec, dev);
+			if (!created) {
+				error = pm_clk_create(dev);
+				if (error) {
+					of_node_put(clkspec.np);
+					return error;
+				}
+				created = true;
+			}
+
+			error = add_module_clock(&clkspec, dev);
 			if (error) {
 				of_node_put(clkspec.np);
+				pm_clk_destroy(dev);
 				return error;
 			}
 		}
