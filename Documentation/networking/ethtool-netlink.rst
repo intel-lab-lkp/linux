@@ -1668,6 +1668,11 @@ the ``ETHTOOL_A_STATS_GROUPS`` bitset. Currently defined values are:
  ETHTOOL_STATS_PHY      phydev   Additional PHY statistics, not defined by IEEE
  ====================== ======== ===============================================
 
+In the ``phydev`` group, ``RxFrames`` and ``RxOctets`` count frames and bytes
+received by the PHY. Depending on the hardware, these counters may include
+frames that the PHY counts in ``RxErrors`` and the bytes in those frames.
+Do not assume that adding ``RxErrors`` to ``RxFrames`` gives a total.
+
 Each group should have a corresponding ``ETHTOOL_A_STATS_GRP`` in the reply.
 ``ETHTOOL_A_STATS_GRP_ID`` identifies which group's statistics nest contains.
 ``ETHTOOL_A_STATS_GRP_SS_ID`` identifies the string set ID for the names of

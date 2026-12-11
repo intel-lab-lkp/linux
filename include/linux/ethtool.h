@@ -480,9 +480,9 @@ struct ethtool_eth_phy_stats {
 
 /**
  * struct ethtool_phy_stats - PHY-level statistics counters
- * @rx_packets: Total successfully received frames
- * @rx_bytes: Total successfully received bytes
- * @rx_errors: Total received frames with errors (e.g., CRC errors)
+ * @rx_packets: Frames received by the PHY, which may include errored frames
+ * @rx_bytes: Bytes received by the PHY, which may include bytes in errored frames
+ * @rx_errors: Frames the PHY counted as errored (e.g., due to a CRC error)
  * @tx_packets: Total successfully transmitted frames
  * @tx_bytes: Total successfully transmitted bytes
  * @tx_errors: Total transmitted frames with errors
