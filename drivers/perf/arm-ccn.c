@@ -743,6 +743,15 @@ static int arm_ccn_pmu_event_init(struct perf_event *event)
 	type = CCN_CONFIG_TYPE(event->attr.config);
 	event_id = CCN_CONFIG_EVENT(event->attr.config);
 
+	/* A watchpoint event names one of the comparison masks of the DT */
+	if (event_id == CCN_EVENT_WATCHPOINT &&
+	    CCN_CONFIG_MASK(event->attr.config) >=
+	    CCN_NUM_PMU_EVENT_COUNTERS + CCN_NUM_PREDEFINED_MASKS) {
+		dev_dbg(ccn->dev, "Invalid mask index %d!\n",
+			(int)CCN_CONFIG_MASK(event->attr.config));
+		return -EINVAL;
+	}
+
 	/* Validate node/xp vs topology */
 	switch (type) {
 	case CCN_TYPE_MN:
