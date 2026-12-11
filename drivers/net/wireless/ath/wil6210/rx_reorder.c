@@ -329,6 +329,12 @@ __acquires(&sta->tid_rx_lock) __releases(&sta->tid_rx_lock)
 		goto out;
 	}
 
+	if (tid >= WIL_STA_TID_NUM) {
+		wil_err(wil, "BACK: invalid TID %d\n", tid);
+		rc = -EINVAL;
+		goto out;
+	}
+
 	sta = &wil->sta[cid];
 	if (sta->status != wil_sta_connected) {
 		wil_err(wil, "BACK: CID %d not connected\n", cid);

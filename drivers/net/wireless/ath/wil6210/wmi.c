@@ -1335,6 +1335,11 @@ __acquires(&sta->tid_rx_lock) __releases(&sta->tid_rx_lock)
 		return;
 	}
 
+	if (tid >= WIL_STA_TID_NUM) {
+		wil_err(wil, "DELBA: Invalid TID %d\n", tid);
+		return;
+	}
+
 	wil_dbg_wmi(wil, "DELBA MID %d CID %d TID %d from %s reason %d\n",
 		    vif->mid, cid, tid,
 		    evt->from_initiator ? "originator" : "recipient",
