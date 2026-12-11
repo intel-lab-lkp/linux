@@ -476,7 +476,7 @@
 	};
 
 	/* Verdin MSP_29 as GPIO */
-	pinctl_msp29_gpio: main-gpio1-49-default-pins {
+	pinctrl_msp29_gpio: main-gpio1-49-default-pins {
 		pinctrl-single,pins = <
 			AM62PX_IOPAD(0x0244, PIN_INPUT, 7) /* (D24) MMC1_SDWP.GPIO1_49 */ /* SODIMM 154 */
 		>;
@@ -631,7 +631,7 @@
 	};
 
 	/* Verdin I2S_1 MCLK */
-	pinctrl_i2s1_mclk: main-system-audio-ext-reflock0-default-pins {
+	pinctrl_i2s1_mclk: main-system-audio-ext-refclk0-default-pins {
 		pinctrl-single,pins = <
 			AM62PX_IOPAD(0x00c4, PIN_OUTPUT, 5) /* (Y23) VOUT0_DATA3.AUDIO_EXT_REFCLK0 */ /* SODIMM 38 */
 		>;
