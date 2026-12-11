@@ -371,10 +371,6 @@ static int v3d_platform_drm_probe(struct platform_device *pdev)
 	if (IS_ERR(v3d->clk))
 		return dev_err_probe(dev, PTR_ERR(v3d->clk), "Failed to get V3D clock\n");
 
-	ret = v3d_irq_init(v3d);
-	if (ret)
-		return ret;
-
 	v3d_perfmon_init(v3d);
 
 	v3d->mmu_scratch = dma_alloc_wc(dev, 4096, &v3d->mmu_scratch_paddr,
@@ -439,6 +435,12 @@ static int v3d_platform_drm_probe(struct platform_device *pdev)
 	ident3 = V3D_READ(V3D_HUB_IDENT3);
 	v3d->rev = V3D_GET_FIELD(ident3, V3D_HUB_IDENT3_IPREV);
 
+	v3d_irq_enable(v3d);
+
+	ret = v3d_irq_init(v3d);
+	if (ret)
+		goto runtime_pm_put;
+
 	pm_runtime_set_autosuspend_delay(dev, 50);
 	pm_runtime_use_autosuspend(dev);
 
@@ -459,6 +461,8 @@ drm_unregister:
 	drm_dev_unregister(drm);
 runtime_pm_put:
 	pm_runtime_put_sync_suspend(dev);
+	if (!IS_ENABLED(CONFIG_PM))
+		v3d_power_suspend(dev);
 gem_destroy:
 	v3d_gem_destroy(drm);
 dma_free:
