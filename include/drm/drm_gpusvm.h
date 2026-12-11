@@ -75,6 +75,36 @@ struct drm_gpusvm_ops {
 	void (*invalidate)(struct drm_gpusvm *gpusvm,
 			   struct drm_gpusvm_notifier *notifier,
 			   const struct mmu_notifier_range *mmu_range);
+
+	/**
+	 * @dma_map_account: Account a DMA-mapping change (optional)
+	 * @gpusvm: Pointer to the GPU SVM
+	 * @addr: The address descriptor of the first chunk being (un)mapped
+	 * @nr: Number of consecutive chunks of @addr->order starting at
+	 *      @addr->addr, positive when they have just been DMA-mapped,
+	 *      negative when they are being unmapped
+	 *
+	 * Called when chunks are DMA-mapped by drm_gpusvm_get_pages() (@nr > 0)
+	 * and when they are unmapped (@nr < 0), so the driver can keep
+	 * symmetric accounting of the pages it has mapped for GPU access. The
+	 * chunks accounted over all calls balance, the calls themselves need
+	 * not pair up: chunks mapped one call each may be unmapped by a single
+	 * call covering all of them. The @addr->proto field can be used to
+	 * distinguish system-memory mappings from device interconnect
+	 * mappings. May be provided in both full SVM mode and the core
+	 * drm_gpusvm_pages-only mode.
+	 *
+	 * Called with the GPU SVM notifier lock held: in read mode when
+	 * mapping and when unmapping outside of an MMU notifier, in write mode
+	 * when unmapping from an MMU notifier. Calls can therefore run
+	 * concurrently, so the driver must update its accounting atomically or
+	 * under its own lock. As the MMU notifier path runs in reclaim
+	 * context, the callback must not allocate memory, nor take a lock
+	 * under which memory is allocated or the notifier lock is taken.
+	 */
+	void (*dma_map_account)(struct drm_gpusvm *gpusvm,
+				const struct drm_pagemap_addr *addr,
+				long nr);
 };
 
 /**
