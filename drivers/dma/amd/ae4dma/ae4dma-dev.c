@@ -106,6 +106,10 @@ int ae4_core_init(struct ae4_device *ae4)
 
 		cmd_q->reg_control = pt->io_regs + ((i + 1) * AE4_Q_SZ);
 
+		INIT_LIST_HEAD(&ae4cmd_q->cmd);
+		init_waitqueue_head(&ae4cmd_q->q_w);
+		init_completion(&ae4cmd_q->cmp);
+
 		ret = devm_request_irq(dev, ae4->ae4_irq[i], ae4_core_irq_handler, 0,
 				       dev_name(pt->dev), ae4cmd_q);
 		if (ret)
@@ -133,9 +137,6 @@ int ae4_core_init(struct ae4_device *ae4)
 		writel(lower_32_bits(cmd_q->qdma_tail), cmd_q->reg_control + AE4_Q_BASE_L_OFF);
 		writel(upper_32_bits(cmd_q->qdma_tail), cmd_q->reg_control + AE4_Q_BASE_H_OFF);
 
-		INIT_LIST_HEAD(&ae4cmd_q->cmd);
-		init_waitqueue_head(&ae4cmd_q->q_w);
-
 		ae4cmd_q->pws = alloc_ordered_workqueue("ae4dma_%d", WQ_MEM_RECLAIM, ae4cmd_q->id);
 		if (!ae4cmd_q->pws) {
 			ae4_destroy_work(ae4);
@@ -143,8 +144,6 @@ int ae4_core_init(struct ae4_device *ae4)
 		}
 		INIT_DELAYED_WORK(&ae4cmd_q->p_work, ae4_pending_work);
 		queue_delayed_work(ae4cmd_q->pws, &ae4cmd_q->p_work,  usecs_to_jiffies(100));
-
-		init_completion(&ae4cmd_q->cmp);
 	}
 
 	ret = pt_dmaengine_register(pt);
