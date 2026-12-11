@@ -712,10 +712,12 @@ struct sched_dl_entity {
 	 * @dl_bw: add_rq_bw() and sub_rq_bw() set and clear it, under that
 	 * runqueue's lock. Not for servers, which keep @dl_bw_attached.
 	 *
-	 * @dl_new_params tells that the runtime left still needs the check
-	 * that a wakeup does, after sched_setattr(). The next enqueue does
-	 * that check, or the replenishment of a throttled task. It stays
-	 * set while the task is boosted.
+	 * @dl_new_params tells that the runtime left still needs a check
+	 * against new parameters, as a wakeup does. sched_setattr() sets it
+	 * when it changes the runtime, the deadline or the period, or brings
+	 * the task back into the class. It stays set while the task is
+	 * boosted, or when the task had no period in progress: see
+	 * dl_setattr_period().
 	 */
 	unsigned int			dl_throttled      : 1;
 	unsigned int			dl_yielded        : 1;
