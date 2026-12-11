@@ -8,6 +8,7 @@
 # last worked on 2008 by Tim Bird
 #
 
+import re
 import sys, os
 
 def usage():
@@ -44,8 +45,10 @@ def readconfig(config_file):
         if line[:7] == "CONFIG_":
             name, val = line[7:].split("=", 1)
             d[name] = val
-        if line[-11:] == " is not set":
-            d[line[9:-11]] = "n"
+        else:
+            unset = re.fullmatch(r"# CONFIG_([A-Za-z0-9_-]+) is not set", line)
+            if unset:
+                d[unset.group(1)] = "n"
     return d
 
 def print_config(op, config, value, new_value):
