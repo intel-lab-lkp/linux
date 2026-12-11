@@ -27,6 +27,13 @@
 static struct faux_device *dell_pc_fdev;
 static int supported_modes;
 
+/*
+ * Profile last requested through a hidden choice, or PLATFORM_PROFILE_LAST
+ * if the last request was for a choice the firmware supports directly.
+ * Protected by the platform_profile core's profile_lock.
+ */
+static enum platform_profile_option hidden_profile = PLATFORM_PROFILE_LAST;
+
 static const struct dmi_system_id dell_device_table[] __initconst = {
 	{
 		.ident = "Dell Inc.",
@@ -180,9 +187,58 @@ static int thermal_set_mode(enum thermal_mode_bits state)
 	return dell_send_request(&buffer, CLASS_INFO, SELECT_THERMAL_MANAGEMENT);
 }
 
+/*
+ * Map a hidden choice to the USTT mode that implements it, so that this
+ * driver can follow the other platform profile handlers (e.g. the SoC power
+ * slider) when the firmware lacks a matching mode:
+ *  - balanced is handled as performance if the firmware lacks balanced
+ *  - performance is handled as balanced if the firmware lacks performance
+ *  - low-power is handled as quiet
+ */
+static int thermal_hidden_profile_to_mode(enum platform_profile_option profile)
+{
+	switch (profile) {
+	case PLATFORM_PROFILE_BALANCED:
+		return DELL_PERFORMANCE;
+	case PLATFORM_PROFILE_PERFORMANCE:
+		return DELL_BALANCED;
+	case PLATFORM_PROFILE_LOW_POWER:
+		return DELL_QUIET;
+	default:
+		return -EOPNOTSUPP;
+	}
+}
+
+static bool thermal_profile_is_hidden(enum platform_profile_option profile)
+{
+	switch (profile) {
+	case PLATFORM_PROFILE_BALANCED:
+		return !(supported_modes & DELL_BALANCED) &&
+		       (supported_modes & DELL_PERFORMANCE);
+	case PLATFORM_PROFILE_PERFORMANCE:
+		return !(supported_modes & DELL_PERFORMANCE) &&
+		       (supported_modes & DELL_BALANCED);
+	case PLATFORM_PROFILE_LOW_POWER:
+		return supported_modes & DELL_QUIET;
+	default:
+		return false;
+	}
+}
+
 static int thermal_platform_profile_set(struct device *dev,
 					enum platform_profile_option profile)
 {
+	int ret;
+
+	if (thermal_profile_is_hidden(profile)) {
+		ret = thermal_set_mode(thermal_hidden_profile_to_mode(profile));
+		if (!ret)
+			hidden_profile = profile;
+		return ret;
+	}
+
+	hidden_profile = PLATFORM_PROFILE_LAST;
+
 	switch (profile) {
 	case PLATFORM_PROFILE_BALANCED:
 		return thermal_set_mode(DELL_BALANCED);
@@ -205,6 +261,16 @@ static int thermal_platform_profile_get(struct device *dev,
 	ret = thermal_get_mode();
 	if (ret < 0)
 		return ret;
+
+	/*
+	 * Report the hidden choice that was requested as long as the firmware
+	 * is still in the mode it was mapped to.
+	 */
+	if (hidden_profile != PLATFORM_PROFILE_LAST &&
+	    thermal_hidden_profile_to_mode(hidden_profile) == ret) {
+		*profile = hidden_profile;
+		return 0;
+	}
 
 	switch (ret) {
 	case DELL_BALANCED:
@@ -249,8 +315,22 @@ static int thermal_platform_profile_probe(void *drvdata, unsigned long *choices)
 	return 0;
 }
 
+static int thermal_platform_profile_hidden_choices(void *drvdata,
+						   unsigned long *choices)
+{
+	if (thermal_profile_is_hidden(PLATFORM_PROFILE_LOW_POWER))
+		__set_bit(PLATFORM_PROFILE_LOW_POWER, choices);
+	if (thermal_profile_is_hidden(PLATFORM_PROFILE_BALANCED))
+		__set_bit(PLATFORM_PROFILE_BALANCED, choices);
+	if (thermal_profile_is_hidden(PLATFORM_PROFILE_PERFORMANCE))
+		__set_bit(PLATFORM_PROFILE_PERFORMANCE, choices);
+
+	return 0;
+}
+
 static const struct platform_profile_ops dell_pc_platform_profile_ops = {
 	.probe = thermal_platform_profile_probe,
+	.hidden_choices = thermal_platform_profile_hidden_choices,
 	.profile_get = thermal_platform_profile_get,
 	.profile_set = thermal_platform_profile_set,
 };
