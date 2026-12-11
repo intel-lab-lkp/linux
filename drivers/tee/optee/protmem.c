@@ -313,6 +313,11 @@ struct tee_protmem_pool *optee_protmem_alloc_dyn_pool(struct optee *optee,
 			goto err_kfree_eps;
 	}
 
+	if (min_size < PAGE_SIZE) {
+		rc = -EINVAL;
+		goto err_kfree_eps;
+	}
+
 	rc = optee_set_dma_mask(optee, pa_width);
 	if (rc)
 		goto err_kfree_eps;
