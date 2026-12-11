@@ -17,6 +17,8 @@
 
 #define CORE_CMD_TIMEOUT_US   50000
 #define CORE_CMD_POLL_US      10
+#define MTK_SDW_CONFIG_UPDATE_POLL_DELAY_US   100
+#define MTK_SDW_CONFIG_UPDATE_POLL_TIMEOUT_US 2000
 
 /* ---- register helpers ---- */
 static u32 core_readl(struct mtk_sdw_core *core, u32 off)
@@ -396,6 +398,102 @@ const struct sdw_master_ops mtk_sdw_core_ops = {
 	.set_bus_conf     = mtk_sdw_set_bus_conf,
 };
 
+static int mtk_do_config_update(struct mtk_sdw_core *core)
+{
+	u32 val;
+	int ret;
+
+	core_updatel(core, MCP_CONFIGUPDATE, MCP_CONFIGUPDATE_CU,
+		     MCP_CONFIGUPDATE_CU);
+	ret = readl_poll_timeout(core->regs + MCP_CONFIGUPDATE, val,
+				 !(val & MCP_CONFIGUPDATE_CU),
+				 MTK_SDW_CONFIG_UPDATE_POLL_DELAY_US,
+				 MTK_SDW_CONFIG_UPDATE_POLL_TIMEOUT_US);
+	if (ret) {
+		dev_err(core->dev, "[%u]config update timeout\n",
+			core->bus.link_id);
+		return ret;
+	}
+	return 0;
+}
+
+static int mtk_init_clock_ctrl(struct mtk_sdw_core *core)
+{
+	struct sdw_bus *bus = &core->bus;
+	struct sdw_master_prop *prop = &bus->prop;
+	int c;
+	int r;
+	u32 val;
+
+	dev_dbg(core->dev, "[%u]mclk %d max %d row %d col %d\n",
+		bus->link_id, prop->mclk_freq, prop->max_clk_freq,
+		prop->default_row, prop->default_col);
+
+	/* Set clock divider */
+	if (bus->params.curr_dr_freq && prop->mclk_freq) {
+		u32 mclkd = (prop->mclk_freq / bus->params.curr_dr_freq);
+
+		if (mclkd > 0)
+			mclkd--;
+		core_updatel(core, MCP_CLOCKCTRL_B0, MCP_CLOCKCTRL_MCLKD,
+			     FIELD_PREP(MCP_CLOCKCTRL_MCLKD, mclkd));
+		core_updatel(core, MCP_CLOCKCTRL_B1, MCP_CLOCKCTRL_MCLKD,
+			     FIELD_PREP(MCP_CLOCKCTRL_MCLKD, mclkd));
+	}
+
+	r = sdw_find_row_index(prop->default_row);
+	c = sdw_find_col_index(prop->default_col);
+	val = FIELD_PREP(MCP_FRAMESHAPE_NC, c) |
+	      FIELD_PREP(MCP_FRAMESHAPE_NR, r);
+
+	core_updatel(core, MCP_FRAMESHAPEINIT,
+		     (MCP_FRAMESHAPE_NC | MCP_FRAMESHAPE_NR), val);
+
+	if (prop->default_frame_rate % SDW_GSYNC_HZ) {
+		dev_warn(core->dev,
+			 "[%u]FrameRate:%u not aligned with GSYNC:%d",
+			 bus->link_id, prop->default_frame_rate, SDW_GSYNC_HZ);
+	}
+
+	val = prop->default_frame_rate / SDW_GSYNC_HZ;
+	val = FIELD_PREP(MCP_SSP_CTRL_SSP_INTERVAL, val);
+
+	core_updatel(core, MCP_SSP_CTRL_B0, MCP_SSP_CTRL_SSP_INTERVAL, val);
+	core_updatel(core, MCP_SSP_CTRL_B1, MCP_SSP_CTRL_SSP_INTERVAL, val);
+
+	return 0;
+}
+
+static int mtk_init_control_setting(struct mtk_sdw_core *core)
+{
+	u32 val;
+	u32 mask;
+
+	mask = MCP_CONTROL_RST_DELAY | MCP_CONTROL_CMD_RST |
+	       MCP_CONTROL_CMD_ACCEPT_MODE;
+
+	val = FIELD_PREP(MCP_CONTROL_RST_DELAY, 1) | MCP_CONTROL_CMD_RST;
+
+	core_updatel(core, MCP_CONTROL, mask, val);
+
+	return mtk_do_config_update(core);
+}
+
+static int mtk_init_config_setting(struct mtk_sdw_core *core)
+{
+	u32 val;
+	u32 mask;
+
+	mask = MCP_CONFIG_MCR | MCP_CONFIG_OP_MODE;
+
+	val = FIELD_PREP(MCP_CONFIG_MCR, SDW_DEFAULT_MAX_CMD_RETRY) |
+	      FIELD_PREP(MCP_CONFIG_OP_MODE, SDWC_OM_NORMAL);
+
+	core_updatel(core, MCP_CONFIG, mask, val);
+
+	return mtk_do_config_update(core);
+}
+
 static void mtk_sdw_enable_master_irq(struct mtk_sdw_core *core, bool enable)
 {
 	u32 mask = MCP_INT_MST_ERR_MASK;
@@ -753,6 +851,36 @@ static int mtk_sdw_compute_params(struct sdw_bus *bus,
 			list_for_each_entry(p_rt, &s_rt->port_list, port_node)
 				mtk_sdw_recalc_block_offset(p_rt);
 	}
+
+	return 0;
+}
+
+int mtk_sdw_core_init(struct mtk_sdw_core *core)
+{
+	core->bus.ops            = &mtk_sdw_core_ops;
+	core->bus.port_ops       = &mtk_sdw_core_port_ops;
+	core->bus.compute_params = mtk_sdw_compute_params;
+
+	spin_lock_init(&core->stream_ctx_lock);
+	INIT_WORK(&core->status_work, mtk_sdw_slave_status_work);
+	return 0;
+}
+
+int mtk_sdw_core_hw_init(struct mtk_sdw_core *core)
+{
+	int ret;
+
+	ret = mtk_init_clock_ctrl(core);
+	if (ret)
+		return ret;
+
+	ret = mtk_init_control_setting(core);
+	if (ret)
+		return ret;
+
+	ret = mtk_init_config_setting(core);
+	if (ret)
+		return ret;
 
 	return 0;
 }
