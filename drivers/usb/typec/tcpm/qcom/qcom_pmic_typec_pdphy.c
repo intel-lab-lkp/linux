@@ -405,12 +405,25 @@ static irqreturn_t qcom_pmic_typec_pdphy_isr(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
+static int pmic_typec_pdphy_reset(struct pmic_typec_pdphy *pmic_typec_pdphy);
+
 static int qcom_pmic_typec_pdphy_set_pd_rx(struct tcpc_dev *tcpc, bool on)
 {
 	struct pmic_typec *tcpm = tcpc_to_tcpm(tcpc);
 	struct pmic_typec_pdphy *pmic_typec_pdphy = tcpm->pmic_typec_pdphy;
 	unsigned long flags;
 	int ret;
+
+	/*
+	 * TCPM enables RX at the start of every PD session. Start it from a
+	 * freshly reset PHY, as the downstream driver does on every attach:
+	 * after a Hard Reset the PHY may otherwise receive nothing at all.
+	 */
+	if (on) {
+		ret = pmic_typec_pdphy_reset(pmic_typec_pdphy);
+		if (ret)
+			return ret;
+	}
 
 	spin_lock_irqsave(&pmic_typec_pdphy->lock, flags);
 
