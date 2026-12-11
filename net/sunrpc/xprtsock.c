@@ -3005,66 +3005,51 @@ static void bc_free(struct rpc_task *task)
 	free_page((unsigned long)buf);
 }
 
-static int bc_sendto(struct rpc_rqst *req)
+/*
+ * The svc_xprt is closing. NFSD requeues a Call that fails before
+ * svc_delete_xprt() runs, and the requeued Call fails the same way.
+ * Hold Calls on this rpc_xprt until bc_close() wakes them.
+ */
+static int bc_wait_for_close(struct rpc_xprt *xprt)
 {
-	struct xdr_buf *xdr = &req->rq_snd_buf;
-	struct sock_xprt *transport =
-			container_of(req->rq_xprt, struct sock_xprt, xprt);
-	struct msghdr msg = {
-		.msg_flags	= 0,
-	};
-	rpc_fraghdr marker = cpu_to_be32(RPC_LAST_STREAM_FRAGMENT |
-					 (u32)xdr->len);
-	unsigned int sent = 0;
-	int err;
+	int ret = -ENOTCONN;
 
-	req->rq_xtime = ktime_get();
-	err = xdr_alloc_bvec(xdr, rpc_task_gfp_mask());
-	if (err < 0)
-		return err;
-	err = xprt_sock_sendmsg(transport->sock, &msg, xdr, 0, marker, &sent);
-	xdr_free_bvec(xdr);
-	if (err < 0 || sent != (xdr->len + sizeof(marker)))
-		return -EAGAIN;
-	return sent;
+	/* A wait set after bc_close() holds Calls until they time out. */
+	spin_lock(&xprt->transport_lock);
+	if (xprt_connected(xprt)) {
+		xprt_wait_for_buffer_space(xprt);
+		ret = -EAGAIN;
+	}
+	spin_unlock(&xprt->transport_lock);
+	return ret;
 }
 
 /**
  * bc_send_request - Send a backchannel Call on a TCP socket
  * @req: rpc_rqst containing Call message to be sent
  *
- * xpt_mutex ensures @rqstp's whole message is written to the socket
- * without interruption.
- *
  * Return values:
  *   %0 if the message was sent successfully
- *   %ENOTCONN if the message was not sent
+ *   a negative errno if the message was not sent
  */
 static int bc_send_request(struct rpc_rqst *req)
 {
-	struct svc_xprt	*xprt;
-	int len;
+	struct xdr_buf *xdr = &req->rq_snd_buf;
+	struct svc_xprt *xprt = req->rq_xprt->bc_xprt;
+	rpc_fraghdr marker = cpu_to_be32(RPC_LAST_STREAM_FRAGMENT |
+					 (u32)xdr->len);
+	int ret;
 
 	/*
-	 * Get the server socket associated with this callback xprt
+	 * A retry re-encodes into rq_buffer as soon as the task wakes,
+	 * so TCP copies head[0] here rather than referencing it.
 	 */
-	xprt = req->rq_xprt->bc_xprt;
-
-	/*
-	 * Grab the mutex to serialize data as the connection is shared
-	 * with the fore channel
-	 */
-	mutex_lock(&xprt->xpt_mutex);
-	if (test_bit(XPT_DEAD, &xprt->xpt_flags))
-		len = -ENOTCONN;
-	else
-		len = bc_sendto(req);
-	mutex_unlock(&xprt->xpt_mutex);
-
-	if (len > 0)
-		len = 0;
-
-	return len;
+	ret = svc_tcp_send(xprt, xdr, marker, 0, &req->rq_xtime);
+	if (ret == -EAGAIN || ret == -ENOTCONN)
+		return bc_wait_for_close(req->rq_xprt);
+	if (ret < 0)
+		return ret;
+	return 0;
 }
 
 static void bc_close(struct rpc_xprt *xprt)
