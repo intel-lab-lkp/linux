@@ -118,13 +118,6 @@ int hts221_allocate_trigger(struct iio_dev *iio_dev)
 	if (err < 0)
 		return err;
 
-	err = devm_request_threaded_irq(hw->dev, hw->irq, NULL,
-					hts221_trigger_handler_thread,
-					irq_type | IRQF_ONESHOT,
-					hw->name, hw);
-	if (err)
-		return err;
-
 	hw->trig = devm_iio_trigger_alloc(hw->dev, "%s-trigger",
 					  iio_dev->name);
 	if (!hw->trig)
@@ -134,10 +127,19 @@ int hts221_allocate_trigger(struct iio_dev *iio_dev)
 	hw->trig->ops = &hts221_trigger_ops;
 
 	err = devm_iio_trigger_register(hw->dev, hw->trig);
+	if (err)
+		return err;
+
+	err = devm_request_threaded_irq(hw->dev, hw->irq, NULL,
+					hts221_trigger_handler_thread,
+					irq_type | IRQF_ONESHOT,
+					hw->name, hw);
+	if (err)
+		return err;
 
 	iio_dev->trig = iio_trigger_get(hw->trig);
 
-	return err;
+	return 0;
 }
 
 static int hts221_buffer_preenable(struct iio_dev *iio_dev)
