@@ -24,13 +24,12 @@ static void netfs_unbuffered_write_done(struct netfs_io_request *wreq)
 	if (wreq->transferred)
 		netfs_update_i_size(ictx, &ictx->inode, wreq->start, wreq->transferred);
 
-	if (wreq->origin == NETFS_DIO_WRITE &&
-	    wreq->mapping->nrpages) {
+	if (wreq->transferred && wreq->mapping->nrpages) {
 		/* mmap may have got underfoot and we may now have folios
 		 * locally covering the region we just wrote.  Attempt to
 		 * discard the folios, but leave in place any modified locally.
-		 * ->write_iter() is prevented from interfering by the DIO
-		 * counter.
+		 * For DIO, ->write_iter() is prevented from interfering by the
+		 * DIO counter.
 		 */
 		pgoff_t first = wreq->start >> PAGE_SHIFT;
 		pgoff_t last = (wreq->start + wreq->transferred - 1) >> PAGE_SHIFT;
