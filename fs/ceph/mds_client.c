@@ -5059,7 +5059,7 @@ static int reconnect_caps_cb(struct inode *inode, int mds, void *arg)
 	if (recon_state->msg_version >= 2) {
 		rec.v2.cap_id = cpu_to_le64(cap->cap_id);
 		rec.v2.wanted = cpu_to_le32(__ceph_caps_wanted(ci));
-		rec.v2.issued = cpu_to_le32(cap->issued);
+		rec.v2.issued = cpu_to_le32(__ceph_caps_for_reconnect(ci, cap));
 		rec.v2.snaprealm = cpu_to_le64(ci->i_snap_realm->ino);
 		rec.v2.pathbase = cpu_to_le64(path_info.vino.ino);
 		rec.v2.flock_len = cpu_to_le32(
@@ -5070,7 +5070,7 @@ static int reconnect_caps_cb(struct inode *inode, int mds, void *arg)
 
 		rec.v1.cap_id = cpu_to_le64(cap->cap_id);
 		rec.v1.wanted = cpu_to_le32(__ceph_caps_wanted(ci));
-		rec.v1.issued = cpu_to_le32(cap->issued);
+		rec.v1.issued = cpu_to_le32(__ceph_caps_for_reconnect(ci, cap));
 		rec.v1.size = cpu_to_le64(i_size_read(inode));
 		ts = inode_get_mtime(inode);
 		ceph_encode_timespec64(&rec.v1.mtime, &ts);

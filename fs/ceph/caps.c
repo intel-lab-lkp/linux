@@ -1719,6 +1719,25 @@ static int __cap_unsent_drop(struct ceph_inode_info *ci, struct ceph_cap *cap)
 	return cap->unsent_drop;
 }
 
+/*
+ * The caps to report for @cap in a reconnect.  The MDS takes them as
+ * what this client holds, so they must include the caps being revoked
+ * that it has not given up yet: a write may still be using them, an
+ * O_APPEND write may be keeping its turn (__ceph_append_turn_caps()),
+ * or the message giving them up may not have gone out.  A new MDS that
+ * took cap->issued alone would see no Fw here and could hand Fx to
+ * another writer with a size that misses this client's write.
+ * Reporting a cap that was already given up is harmless: the MDS
+ * revokes it again.  This is what the userspace client reports, too.
+ */
+int __ceph_caps_for_reconnect(struct ceph_inode_info *ci,
+			      struct ceph_cap *cap)
+{
+	lockdep_assert_held(&ci->i_ceph_lock);
+
+	return cap->issued | cap->implemented | __cap_unsent_drop(ci, cap);
+}
+
 static void __cap_msg_done(struct ceph_inode_info *ci)
 {
 	spin_lock(&ci->i_ceph_lock);
