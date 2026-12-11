@@ -58,6 +58,9 @@ static void cdns_role_stop(struct cdns *cdns)
 	if (WARN_ON(role > USB_ROLE_DEVICE))
 		return;
 
+	if (!cdns->roles[role])
+		return;
+
 	if (cdns->roles[role]->state == CDNS_ROLE_STATE_INACTIVE)
 		return;
 
