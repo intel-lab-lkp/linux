@@ -715,6 +715,50 @@ static bool arp_bcast_reply_for_dev(const struct net_device *dev,
 }
 
 /*
+ * Whether the ARP reply for one of our own addresses must be sent as
+ * link-layer broadcast: arp_link_answer_broadcast is enabled and the
+ * address being answered for is configured on this device with scope
+ * link, which is how IPv4LL daemons configure 169.254/16.
+ */
+static bool arp_link_answer_broadcast(const struct net_device *dev,
+				      const struct in_device *in_dev,
+				      __be32 tip)
+{
+	const struct in_ifaddr *ifa;
+
+	if (!IN_DEV_ARP_LINK_ANSWER_BROADCAST(in_dev) ||
+	    !(dev->flags & IFF_BROADCAST))
+		return false;
+
+	in_dev_for_each_ifa_rcu(ifa, in_dev) {
+		if (ifa->ifa_local == tip)
+			return ifa->ifa_scope == RT_SCOPE_LINK;
+	}
+
+	return false;
+}
+
+/*
+ * Send the ARP reply for one of our own addresses.  RFC 3927 section 2.5
+ * requires ARP replies carrying a link-local sender address to be sent as
+ * link-layer broadcast.  Linux historically replies unicast to the
+ * requester; keep that unless arp_link_answer_broadcast() says otherwise.
+ */
+static void arp_send_reply(struct net_device *dev,
+			   const struct in_device *in_dev,
+			   __be32 sip, __be32 tip, const unsigned char *sha,
+			   struct dst_entry *reply_dst)
+{
+	const unsigned char *dest_hw = sha;
+
+	if (arp_link_answer_broadcast(dev, in_dev, tip))
+		dest_hw = dev->broadcast;
+
+	arp_send_dst(ARPOP_REPLY, ETH_P_ARP, sip, dev, tip, dest_hw,
+		     dev->dev_addr, sha, reply_dst);
+}
+
+/*
  *	Process an arp request.
  */
 
@@ -851,8 +895,7 @@ static int arp_process(struct net *net, struct sock *sk, struct sk_buff *skb)
 		if (arp->ar_op == htons(ARPOP_REQUEST) &&
 		    inet_addr_type_dev_table(net, dev, tip) == RTN_LOCAL &&
 		    !arp_ignore(in_dev, sip, tip))
-			arp_send_dst(ARPOP_REPLY, ETH_P_ARP, sip, dev, tip,
-				     sha, dev->dev_addr, sha, reply_dst);
+			arp_send_reply(dev, in_dev, sip, tip, sha, reply_dst);
 		goto out_consume_skb;
 	}
 
@@ -871,10 +914,8 @@ static int arp_process(struct net *net, struct sock *sk, struct sk_buff *skb)
 			if (!dont_send) {
 				n = neigh_event_ns(tbl, sha, &sip, dev);
 				if (n) {
-					arp_send_dst(ARPOP_REPLY, ETH_P_ARP,
-						     sip, dev, tip, sha,
-						     dev->dev_addr, sha,
-						     reply_dst);
+					arp_send_reply(dev, in_dev, sip, tip,
+						       sha, reply_dst);
 					neigh_release(n);
 				}
 			}
