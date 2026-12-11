@@ -435,6 +435,18 @@ static void ads1100_disable_continuous(void *data)
 	ads1100_set_config_bits(data, ADS1100_CFG_SC, ADS1100_SINGLESHOT);
 }
 
+static void ads1100_pm_disable(void *dev)
+{
+	/*
+	 * Resume the device first: the actions that run after this one write
+	 * to it and disable vdd, which runtime suspend may have done already.
+	 */
+	pm_runtime_get_sync(dev);
+	pm_runtime_disable(dev);
+	pm_runtime_dont_use_autosuspend(dev);
+	pm_runtime_put_noidle(dev);
+}
+
 static int ads1100_probe(struct i2c_client *client)
 {
 	struct iio_dev *indio_dev;
@@ -490,7 +502,8 @@ static int ads1100_probe(struct i2c_client *client)
 	pm_runtime_set_autosuspend_delay(dev, ADS1100_SLEEP_DELAY_MS);
 	pm_runtime_use_autosuspend(dev);
 	pm_runtime_set_active(dev);
-	ret = devm_pm_runtime_enable(dev);
+	pm_runtime_enable(dev);
+	ret = devm_add_action_or_reset(dev, ads1100_pm_disable, dev);
 	if (ret)
 		return dev_err_probe(dev, ret, "Failed to enable pm_runtime\n");
 
