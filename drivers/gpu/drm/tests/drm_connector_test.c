@@ -285,7 +285,20 @@ static void test_connector_property(struct kunit *test,
 	KUNIT_EXPECT_EQ(test, ret, 0);
 	KUNIT_EXPECT_EQ(test, val, 0);
 
-	/* TODO: Check property value in the connector state. */
+	if (!(prop->flags & DRM_MODE_PROP_IMMUTABLE)) {
+		struct drm_modeset_acquire_ctx ctx;
+		uint64_t state_val = U64_MAX;
+
+		drm_modeset_acquire_init(&ctx, 0);
+		ret = drm_modeset_lock(&connector->dev->mode_config.connection_mutex, &ctx);
+		if (!ret)
+			ret = drm_atomic_get_property(&connector->base, prop, &state_val);
+		drm_modeset_drop_locks(&ctx);
+		drm_modeset_acquire_fini(&ctx);
+
+		KUNIT_EXPECT_EQ(test, ret, 0);
+		KUNIT_EXPECT_EQ(test, state_val, 0);
+	}
 }
 
 /*
@@ -305,6 +318,7 @@ static void drm_test_drm_connector_dynamic_init_properties(struct kunit *test)
 		config->tile_property,
 		config->prop_crtc_id,
 	};
+	struct drm_connector_state *state;
 	int ret;
 	int i;
 
@@ -313,6 +327,10 @@ static void drm_test_drm_connector_dynamic_init_properties(struct kunit *test)
 					 DRM_MODE_CONNECTOR_DisplayPort,
 					 &priv->ddc);
 	KUNIT_ASSERT_EQ(test, ret, 0);
+
+	state = drm_atomic_helper_connector_create_state(connector);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, state);
+	connector->state = state;
 
 	for (i = 0; i < ARRAY_SIZE(props); i++)
 		test_connector_property(test, connector, props[i]);

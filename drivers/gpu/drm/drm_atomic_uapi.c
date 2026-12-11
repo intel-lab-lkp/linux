@@ -36,6 +36,7 @@
 #include <drm/drm_writeback.h>
 #include <drm/drm_vblank.h>
 #include <drm/drm_colorop.h>
+#include <drm/drm_util.h>
 
 #include <linux/export.h>
 #include <linux/dma-fence.h>
@@ -1118,6 +1119,7 @@ int drm_atomic_get_property(struct drm_mode_object *obj,
 
 	return ret;
 }
+EXPORT_SYMBOL_FOR_TESTS_ONLY(drm_atomic_get_property);
 
 /*
  * The big monster ioctl
