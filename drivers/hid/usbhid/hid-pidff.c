@@ -947,6 +947,48 @@ static void pidff_fetch_pool(struct pidff_device *pidff)
 }
 
 /*
+ * Fetch the Block Load report from the device
+ *
+ * With HID_PIDFF_QUIRK_FIX_BLOCK_LOAD_REPORT the report is read raw and
+ * its report ID byte restored before it is handed to hid-core for parsing
+ */
+static void pidff_fetch_block_load(struct pidff_device *pidff)
+{
+	struct hid_report *report = pidff->reports[PID_BLOCK_LOAD];
+
+	if (!PIDFF_QUIRK(FIX_BLOCK_LOAD_ID)) {
+		pidff_hw_get(pidff, PID_BLOCK_LOAD, true);
+		return;
+	}
+
+	struct hid_device *hid = pidff->hid;
+	u32 len = hid_report_len(report);
+	u8 *buf = hid_alloc_report_buf(report, GFP_KERNEL);
+
+	if (!buf)
+		return;
+
+	int ret = hid_hw_raw_request(hid, report->id, buf, len,
+				     HID_FEATURE_REPORT, HID_REQ_GET_REPORT);
+
+	if (ret <= 0) {
+		hid_dbg(hid, "raw block load request failed: %d\n", ret);
+		goto pidff_fetch_bl_finish;
+	}
+
+	if (buf[0] != report->id)
+		hid_dbg(hid, "block load report id: %u, fixing to %u\n", buf[0],
+			report->id);
+
+	buf[0] = report->id;
+	hid_report_raw_event(hid, HID_FEATURE_REPORT, buf, len,
+			     min_t(u32, ret, len), 0);
+
+pidff_fetch_bl_finish:
+	kfree(buf);
+}
+
+/*
  * Request BLOCK_LOAD and return status.
 
  * Returns 0 if device reported success, -ENOSPC if the device
@@ -959,7 +1001,7 @@ static int pidff_request_block_load(struct pidff_device *pidff)
 	struct pidff_usage *bl = pidff->block_load;
 	s32 status;
 
-	pidff_hw_get(pidff, PID_BLOCK_LOAD, true);
+	pidff_fetch_block_load(pidff);
 	status = pidff_get(&pidff->block_load_status);
 
 	if (status == pidff->status_id[PID_BLOCK_LOAD_SUCCESS]) {

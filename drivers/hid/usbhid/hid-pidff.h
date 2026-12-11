@@ -27,6 +27,9 @@
 /* Allow devices with missing deadband in the set condition usage */
 #define HID_PIDFF_QUIRK_MISSING_DEADBAND	BIT(7)
 
+/* Fix returned Block Load report ID */
+#define HID_PIDFF_QUIRK_FIX_BLOCK_LOAD_ID	BIT(8)
+
 #ifdef CONFIG_HID_PID
 int hid_pidff_init(struct hid_device *hid);
 int hid_pidff_init_with_quirks(struct hid_device *hid, u32 initial_quirks);
