@@ -1884,8 +1884,8 @@ void shrink_dcache_for_umount(struct super_block *sb)
 static enum d_walk_ret find_submount(void *_data, struct dentry *dentry)
 {
 	struct dentry **victim = _data;
-	/* Skip mounted and removed but still mounted dentries. */
-	if (d_mountpoint(dentry) && !cant_mount(dentry)) {
+	/* what is left on an uncovered name sits on the root of its parent */
+	if (d_mountpoint(dentry) && !(dentry->d_flags & DCACHE_UNCOVERED)) {
 		*victim = dget_dlock(dentry);
 		return D_WALK_QUIT;
 	}
