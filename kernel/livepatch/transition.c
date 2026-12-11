@@ -325,16 +325,17 @@ static bool klp_try_switch_task(struct task_struct *task)
 	 */
 	if (task == current) {
 		/*
-		 * Make sure that the preemption is disabled even with
-		 * PREEMPT_RT where read_lock(&tasklist_lock) is a sleeping
-		 * lock. Otherwise, __schedule() might try to switch
-		 * the current task also in klp_sched_try_switch().
-		 * The nested klp_check_stack() would corrupt
-		 * the klp_stack_entries[] array for this outer call.
+		 * The current task is checked in the 1st pass under
+		 * rcu_read_lock() which does not disable the preemption
+		 * with CONFIG_PREEMPT_RCU. It has to be disabled here
+		 * explicitly. Otherwise, __schedule() might try to
+		 * switch the current task also in klp_sched_try_switch().
+		 * The nested klp_check_stack() would corrupt the
+		 * klp_stack_entries[] array for this outer call.
 		 */
-		preempt_disable_nested();
+		preempt_disable();
 		ret = klp_check_and_switch_task(current, &old_name);
-		preempt_enable_nested();
+		preempt_enable();
 	} else {
 		ret = task_call_func(task, klp_check_and_switch_task, &old_name);
 	}
@@ -455,12 +456,34 @@ void klp_try_complete_transition(void)
 	 *
 	 * Usually this will transition most (or all) of the tasks on a system
 	 * unless the patch includes changes to a very common function.
+	 *
+	 * To avoid holding the tasklist_lock for too long, we iterate over the
+	 * tasks in two passes. In the first pass, we use the lightweight RCU
+	 * read lock to iterate through most tasks. This pass will cover the
+	 * majority of tasks, except for some newly forked tasks which may be
+	 * added into the tasklist concurrently. In the second pass, we acquire
+	 * the tasklist_lock to handle the tasks missed in the first pass.
 	 */
-	read_lock(&tasklist_lock);
-	for_each_process_thread(g, task)
+
+	/* First pass: Iterate over tasks using the lightweight RCU read lock. */
+	rcu_read_lock();
+	for_each_process_thread(g, task) {
 		if (!klp_try_switch_task(task))
 			complete = false;
-	read_unlock(&tasklist_lock);
+	}
+	rcu_read_unlock();
+
+	/*
+	 * If the first pass succeeded, grab the more heavyweight tasklist lock
+	 * to check any newly forked tasks.
+	 */
+	if (complete) {
+		read_lock(&tasklist_lock);
+		for_each_process_thread(g, task)
+			if (!klp_try_switch_task(task))
+				complete = false;
+		read_unlock(&tasklist_lock);
+	}
 
 	/*
 	 * Ditto for the idle "swapper" tasks.
@@ -692,17 +715,30 @@ void klp_copy_process(struct task_struct *child)
 	 * the thread flag was copied in setup_thread_stack earlier. Bring
 	 * the task flag up to date with the parent here.
 	 *
-	 * The operation is serialized against all klp_*_transition()
-	 * operations by the tasklist_lock. The only exceptions are
-	 * klp_update_patch_state(current) and __klp_sched_try_switch(), but we
-	 * cannot race with them because we are current.
+	 * Note that a _running_ task can get migrated only by itself.
+	 * It can be migrated by another context only under "rq" lock.
+	 * So that the disabled preemption is enough to see consistent
+	 * values here. And no extra memory barriers are needed.
+	 *
+	 * Disabling preemption explicitly is only needed on CONFIG_PREEMPT_RT:
+	 * there tasklist_lock is a sleeping lock, so write_lock_irq() doesn't
+	 * disables preemption. Without it we could be preempted between the two
+	 * reads below and the RCU pass could switch us, tearing the
+	 * flag/patch_state pair. On !CONFIG_PREEMPT_RT the spinning
+	 * tasklist_lock already disables preemption, so this is a no-op.
+	 *
+	 * The only other updaters are klp_update_patch_state(current) and
+	 * __klp_sched_try_switch(), but we cannot race with them because we
+	 * are current.
 	 */
+	preempt_disable();
 	if (test_tsk_thread_flag(current, TIF_PATCH_PENDING))
 		set_tsk_thread_flag(child, TIF_PATCH_PENDING);
 	else
 		clear_tsk_thread_flag(child, TIF_PATCH_PENDING);
 
 	child->patch_state = current->patch_state;
+	preempt_enable();
 }
 
 /*
