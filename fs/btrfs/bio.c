@@ -184,7 +184,7 @@ static void btrfs_end_repair_bio(struct btrfs_bio *repair_bbio,
 		mirror = next_repair_mirror(fbio, mirror);
 		if (mirror == fbio->bbio->mirror_num) {
 			btrfs_debug(fs_info, "no mirror left");
-			fbio->bbio->bio.bi_status = BLK_STS_IOERR;
+			cmpxchg(&fbio->bbio->bio.bi_status, BLK_STS_OK, BLK_STS_IOERR);
 			goto done;
 		}
 
@@ -199,6 +199,15 @@ static void btrfs_end_repair_bio(struct btrfs_bio *repair_bbio,
 	} while (mirror != fbio->bbio->mirror_num);
 
 done:
+	btrfs_repair_done(fbio);
+	bio_put(&repair_bbio->bio);
+}
+
+static void btrfs_repair_submit_failed(struct btrfs_bio *repair_bbio)
+{
+	struct btrfs_failed_bio *fbio = repair_bbio->private;
+
+	cmpxchg(&fbio->bbio->bio.bi_status, BLK_STS_OK, repair_bbio->bio.bi_status);
 	btrfs_repair_done(fbio);
 	bio_put(&repair_bbio->bio);
 }
@@ -265,7 +274,7 @@ static struct btrfs_failed_bio *repair_one_sector(struct btrfs_bio *failed_bbio,
 
 	repair_bbio = btrfs_bio(repair_bio);
 	btrfs_bio_init(repair_bbio, failed_bbio->inode, failed_bbio->file_offset + bio_offset,
-		       NULL, fbio);
+		       btrfs_repair_submit_failed, fbio);
 
 	mirror = next_repair_mirror(fbio, failed_bbio->mirror_num);
 	btrfs_debug(fs_info, "submitting repair read to mirror %d", mirror);
