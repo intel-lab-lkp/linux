@@ -62,6 +62,199 @@ u16 hfs_brec_keylen(struct hfs_bnode *node, u16 rec)
 	return retval;
 }
 
+static inline bool hfs_bnode_is_catalog_leaf(struct hfs_bnode *node)
+{
+	return node->tree->cnid == HFS_CAT_CNID && node->type == HFS_NODE_LEAF;
+}
+
+/*
+ * Compute max_cnid of a catalog node: the largest CNID of the file and
+ * directory records of a leaf node, or the largest max_cnid of the children
+ * of an index node, starting from HFS_FIRSTUSER_CNID - 1. An index record
+ * holds the node number of a child, not a CNID. If a child has no max_cnid
+ * yet, return its node number in @uncomputed instead, so that the caller
+ * computes that child first.
+ */
+static int hfs_brec_calc_max_cnid(struct hfs_bnode *node, u32 *uncomputed)
+{
+	struct hfs_bnode *cnode;
+	u32 max_cnid = HFS_FIRSTUSER_CNID - 1;
+	hfs_cat_rec rec;
+	u16 off, len, keylen;
+	__be32 data;
+	int i;
+
+	for (i = 0; i < node->num_recs; i++) {
+		len = hfs_brec_lenoff(node, i, &off);
+		keylen = hfs_brec_keylen(node, i);
+		if (!keylen || keylen + sizeof(data) > len)
+			return -EFSCORRUPTED;
+
+		off += keylen;
+		len -= keylen;
+
+		if (node->type == HFS_NODE_LEAF) {
+			hfs_bnode_read(node, &rec, off,
+				       min_t(u16, len, sizeof(rec)));
+
+			switch (rec.type) {
+			case HFS_CDR_DIR:
+				if (len < sizeof(rec.dir))
+					return -EFSCORRUPTED;
+				max_cnid = max(max_cnid, be32_to_cpu(rec.dir.DirID));
+				break;
+			case HFS_CDR_FIL:
+				if (len < sizeof(rec.file))
+					return -EFSCORRUPTED;
+				max_cnid = max(max_cnid, be32_to_cpu(rec.file.FlNum));
+				break;
+			}
+
+			continue;
+		}
+
+		hfs_bnode_read(node, &data, off, sizeof(data));
+		cnode = hfs_bnode_find(node->tree, be32_to_cpu(data));
+		if (IS_ERR(cnode))
+			return PTR_ERR(cnode);
+
+		if (cnode->height != node->height - 1) {
+			hfs_bnode_put(cnode);
+			return -EFSCORRUPTED;
+		}
+
+		if (cnode->max_cnid == HFS_INVALID_CNID) {
+			cnode->parent = node->this;
+			*uncomputed = cnode->this;
+			hfs_bnode_put(cnode);
+			return 0;
+		}
+
+		max_cnid = max(max_cnid, cnode->max_cnid);
+		hfs_bnode_put(cnode);
+	}
+
+	node->max_cnid = max_cnid;
+	return 0;
+}
+
+/* Forget max_cnid of all nodes of the tree */
+static void hfs_btree_drop_max_cnid(struct hfs_btree *tree)
+{
+	struct hfs_bnode *node;
+	int i;
+
+	spin_lock(&tree->hash_lock);
+	for (i = 0; i < NODE_HASH_SIZE; i++) {
+		for (node = tree->node_hash[i]; node; node = node->next_hash)
+			node->max_cnid = HFS_INVALID_CNID;
+	}
+	spin_unlock(&tree->hash_lock);
+}
+
+/*
+ * Records have been added to or removed from @node. If it is a catalog leaf
+ * node, compute its max_cnid again and update max_cnid of its parents: a
+ * larger value raises it, and a parent that may have lost its largest CNID
+ * has to compute it again.
+ */
+static void hfs_brec_update_max_cnid(struct hfs_bnode *node)
+{
+	struct hfs_btree *tree = node->tree;
+	u32 old_max = node->max_cnid;
+	u32 new_max, uncomputed, this, parent;
+	unsigned int height;
+	bool more;
+
+	if (!hfs_bnode_is_catalog_leaf(node))
+		return;
+
+	if (hfs_brec_calc_max_cnid(node, &uncomputed)) {
+		hfs_btree_drop_max_cnid(tree);
+		return;
+	}
+
+	new_max = node->max_cnid;
+	if (new_max == old_max)
+		return;
+
+	this = node->this;
+	parent = node->parent;
+
+	for (height = node->height + 1; height <= tree->depth && parent; height++) {
+		node = hfs_bnode_find(tree, parent);
+		if (IS_ERR(node))
+			break;
+
+		more = true;
+		if (node->max_cnid == HFS_INVALID_CNID) {
+			/* computed when it is needed */
+		} else if (new_max > node->max_cnid) {
+			node->max_cnid = new_max;
+		} else if (old_max == HFS_INVALID_CNID ||
+			   (new_max < old_max && node->max_cnid <= old_max)) {
+			/* the leaf node may have held the largest CNID */
+			node->max_cnid = HFS_INVALID_CNID;
+		} else {
+			/* the parents do not change */
+			more = false;
+		}
+
+		this = node->this;
+		parent = node->parent;
+		hfs_bnode_put(node);
+
+		if (!more || this == tree->root)
+			return;
+	}
+
+	/* a parent could not be reached */
+	if (this != tree->root)
+		hfs_btree_drop_max_cnid(tree);
+}
+
+/*
+ * hfs_btree_max_cnid()
+ *
+ * Find the largest CNID of the file and directory records of the catalog
+ * tree. It is max_cnid of the root node. max_cnid is not stored on disk,
+ * so walk down to the nodes that do not have it and compute it from the
+ * bottom up.
+ */
+int hfs_btree_max_cnid(struct hfs_btree *tree, u32 *max_cnid)
+{
+	struct hfs_bnode *node;
+	u32 nidx = tree->root;
+	u32 uncomputed;
+	int res = 0;
+
+	*max_cnid = HFS_FIRSTUSER_CNID - 1;
+
+	while (nidx && !res) {
+		node = hfs_bnode_find(tree, nidx);
+		if (IS_ERR(node))
+			return PTR_ERR(node);
+
+		uncomputed = 0;
+		if (node->max_cnid == HFS_INVALID_CNID)
+			res = hfs_brec_calc_max_cnid(node, &uncomputed);
+
+		if (res || uncomputed) {
+			nidx = uncomputed;
+		} else if (nidx == tree->root) {
+			*max_cnid = node->max_cnid;
+			nidx = 0;
+		} else {
+			/* a node that was read again has lost its parent */
+			nidx = node->parent ? node->parent : tree->root;
+		}
+
+		hfs_bnode_put(node);
+	}
+
+	return res;
+}
+
 int hfs_brec_insert(struct hfs_find_data *fd, void *entry, u32 entry_len)
 {
 	struct hfs_btree *tree;
@@ -131,6 +324,7 @@ again:
 skip:
 	hfs_bnode_write(node, fd->search_key, data_off, key_len);
 	hfs_bnode_write(node, entry, data_off + key_len, entry_len);
+	hfs_brec_update_max_cnid(node);
 	hfs_bnode_dump(node);
 
 	/*
@@ -195,6 +389,7 @@ again:
 	hfs_dbg("rec %d, len %d\n",
 		fd->record, fd->keylength + fd->entrylength);
 	if (!--node->num_recs) {
+		hfs_brec_update_max_cnid(node);
 		hfs_bnode_unlink(node);
 		if (!node->parent)
 			return 0;
@@ -240,6 +435,7 @@ skip:
 	 * Remove the obsolete offset to free space.
 	 */
 	hfs_bnode_write_u16(node, end_off, 0);
+	hfs_brec_update_max_cnid(node);
 
 	hfs_bnode_dump(node);
 	if (!fd->record)
@@ -322,6 +518,8 @@ static struct hfs_bnode *hfs_bnode_split(struct hfs_find_data *fd)
 	}
 	new_node->num_recs = node->num_recs - num_recs;
 	node->num_recs = num_recs;
+	/* the records that move to the new node may hold the largest CNID */
+	node->max_cnid = HFS_INVALID_CNID;
 
 	new_rec_off = tree->node_size - rec_size;
 	new_off = node_desc_size;

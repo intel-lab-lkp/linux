@@ -135,6 +135,7 @@
 #define HFS_FLG_INVISIBLE	0x4000
 
 /* Some special File ID numbers */
+#define HFS_INVALID_CNID	0	/* no valid CNID */
 #define HFS_POR_CNID		1	/* Parent Of the Root */
 #define HFSPLUS_POR_CNID	HFS_POR_CNID
 #define HFS_ROOT_CNID		2	/* ROOT directory */
