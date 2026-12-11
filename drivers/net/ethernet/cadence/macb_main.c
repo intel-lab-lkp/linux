@@ -1016,12 +1016,6 @@ static void gem_shuffle_tx_one_ring(struct macb_queue *queue)
 	if (!(tail % ring_size))
 		goto unlock;
 
-	if (!count) {
-		txq->head = 0;
-		txq->tail = 0;
-		goto unlock;
-	}
-
 	shift = tail % ring_size;
 	cycles = gcd(ring_size, shift);
 
