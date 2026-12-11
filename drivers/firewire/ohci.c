@@ -162,6 +162,7 @@ struct context {
 struct at_context {
 	struct context context;
 	struct work_struct work;
+	struct mutex mutex;	/* Serialises packet cancellation and flush. */
 };
 
 // The local-to-local transaction is handled by the work item in the following structure.
@@ -1344,6 +1345,8 @@ static void at_context_flush(struct at_context *ctx)
 	// Avoid dead lock due to programming mistake.
 	if (WARN_ON_ONCE(current_work() == &ctx->work))
 		return;
+
+	guard(mutex)(&ctx->mutex);
 
 	disable_work_sync(&ctx->work);
 
@@ -2659,49 +2662,55 @@ static int ohci_cancel_packet(struct fw_card *card, struct fw_packet *packet)
 	struct at_local *local = &ohci->at_request_local;
 	int ret = -ENOENT;
 
+	// Avoid dead lock due to programming mistake.
+	if (WARN_ON_ONCE(current_work() == &ctx->work))
+		return 0;
+
 	// handle_at_request_local_packet() can reach here by calling fw_core_handle_response().
 	if (current_work() != &local->work)
 		disable_work_sync(&local->work);
 
-	// Avoid dead lock due to programming mistake.
-	if (WARN_ON_ONCE(current_work() == &ctx->work))
-		return 0;
-	disable_work_sync(&ctx->work);
+	scoped_guard(mutex, &ctx->mutex) {
+		bool use_local_work = false;
 
-	bool use_local_work = false;
+		disable_work_sync(&ctx->work);
 
-	if (!packet->ack) {
-		// NOTE: This function relies on this value, thus it is not thread-safe.
-		struct driver_data *driver_data = packet->driver_data;
+		if (!packet->ack) {
+			struct driver_data *driver_data = packet->driver_data;
 
-		if (driver_data) {
-			if (packet->payload_mapped) {
-				dma_unmap_single(ohci->card.device, packet->payload_bus,
-						 packet->payload_length, DMA_TO_DEVICE);
-			}
+			if (driver_data) {
+				if (packet->payload_mapped) {
+					dma_unmap_single(ohci->card.device,
+							 packet->payload_bus,
+							 packet->payload_length,
+							 DMA_TO_DEVICE);
+					packet->payload_mapped = false;
+				}
 
-			// Invalidate the packet queued in AT request context.
-			driver_data->packet = NULL;
+				// Invalidate the packet queued in AT request context.
+				driver_data->packet = NULL;
+				packet->driver_data = NULL;
 
-			scoped_guard(spinlock_irqsave, &local->lock)
-				list_add_tail(&packet->link_for_local, &local->list);
-			use_local_work = true;
-		} else {
-			scoped_guard(spinlock_irqsave, &local->lock) {
-				if (!list_empty(&packet->link_for_local))
-					use_local_work = true;
+				scoped_guard(spinlock_irqsave, &local->lock)
+					list_add_tail(&packet->link_for_local, &local->list);
+				use_local_work = true;
+			} else {
+				scoped_guard(spinlock_irqsave, &local->lock) {
+					if (!list_empty(&packet->link_for_local))
+						use_local_work = true;
+				}
 			}
 		}
-	}
 
-	enable_and_queue_work(card->async_wq, &ctx->work);
+		if (use_local_work) {
+			// Timestamping on behalf of the hardware.
+			packet->timestamp = cycle_time_to_ohci_tstamp(get_cycle_time(ohci));
+			packet->ack = RCODE_CANCELLED;
 
-	if (use_local_work) {
-		// Timestamping on behalf of the hardware.
-		packet->timestamp = cycle_time_to_ohci_tstamp(get_cycle_time(ohci));
-		packet->ack = RCODE_CANCELLED;
+			ret = 0;
+		}
 
-		ret = 0;
+		enable_and_queue_work(card->async_wq, &ctx->work);
 	}
 
 	if (current_work() != &local->work)
@@ -3773,12 +3782,14 @@ static int pci_probe(struct pci_dev *dev,
 	if (err < 0)
 		return err;
 	INIT_WORK(&ohci->at_request_ctx.work, ohci_at_context_work);
+	mutex_init(&ohci->at_request_ctx.mutex);
 
 	err = context_init(&ohci->at_response_ctx.context, ohci,
 			   OHCI1394_AsRspTrContextControlSet, handle_at_packet);
 	if (err < 0)
 		return err;
 	INIT_WORK(&ohci->at_response_ctx.work, ohci_at_context_work);
+	mutex_init(&ohci->at_response_ctx.mutex);
 
 	at_local_init(&ohci->at_request_local, at_request_local_work);
 	at_local_init(&ohci->at_response_local, at_response_local_work);
