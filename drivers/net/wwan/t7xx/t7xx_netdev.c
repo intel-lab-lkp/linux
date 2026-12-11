@@ -128,6 +128,19 @@ static int t7xx_ccmni_send_packet(struct t7xx_ccmni *ccmni, struct sk_buff *skb,
 	return 0;
 }
 
+static bool t7xx_skb_has_empty_frag(const struct sk_buff *skb)
+{
+	const struct skb_shared_info *shinfo = skb_shinfo(skb);
+	unsigned int i;
+
+	for (i = 0; i < shinfo->nr_frags; i++) {
+		if (!skb_frag_size(&shinfo->frags[i]))
+			return true;
+	}
+
+	return false;
+}
+
 static netdev_tx_t t7xx_ccmni_start_xmit(struct sk_buff *skb, struct net_device *dev)
 {
 	struct t7xx_ccmni *ccmni = wwan_netdev_drvpriv(dev);
@@ -135,6 +148,15 @@ static netdev_tx_t t7xx_ccmni_start_xmit(struct sk_buff *skb, struct net_device 
 
 	/* If MTU is changed or there is no headroom, drop the packet */
 	if (skb->len > dev->mtu || skb_headroom(skb) < sizeof(struct ccci_header)) {
+		dev_kfree_skb(skb);
+		dev->stats.tx_dropped++;
+		return NETDEV_TX_OK;
+	}
+
+	/* Every frag gets a payload DRB of its own. Don't send the hardware
+	 * one of zero bytes: __skb_linearize() drops empty frags.
+	 */
+	if (unlikely(t7xx_skb_has_empty_frag(skb)) && __skb_linearize(skb)) {
 		dev_kfree_skb(skb);
 		dev->stats.tx_dropped++;
 		return NETDEV_TX_OK;
