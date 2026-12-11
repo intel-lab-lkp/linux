@@ -303,6 +303,7 @@ __vringh_iov(struct vringh *vrh, u16 i,
 			 void *dst, const void *src, size_t len))
 {
 	int err, count = 0, indirect_count = 0, up_next, desc_max;
+	unsigned int indirect_total = 0;
 	struct vring_desc desc, *descs;
 	struct vringh_range range = { -1ULL, 0 }, slowrange;
 	bool slow = false;
@@ -334,10 +335,16 @@ __vringh_iov(struct vringh *vrh, u16 i,
 		if (unlikely(err))
 			goto fail;
 
-		if (up_next == -1)
+		if (up_next == -1) {
 			count++;
-		else
+		} else {
 			indirect_count++;
+			if (unlikely(++indirect_total > USHRT_MAX + 1)) {
+				vringh_bad("Too many indirect descriptors in %p", descs);
+				err = -E2BIG;
+				goto fail;
+			}
+		}
 
 		if (count > vrh->vring.num || indirect_count > desc_max) {
 			vringh_bad("Descriptor loop in %p", descs);
