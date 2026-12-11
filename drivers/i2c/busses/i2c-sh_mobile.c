@@ -887,10 +887,6 @@ static int sh_mobile_i2c_probe(struct platform_device *dev)
 	if (IS_ERR(pd->reg))
 		return PTR_ERR(pd->reg);
 
-	ret = sh_mobile_i2c_hook_irqs(dev, pd);
-	if (ret)
-		return ret;
-
 	ret = of_property_read_u32(dev->dev.of_node, "clock-frequency", &bus_speed);
 	pd->bus_speed = (ret || !bus_speed) ? I2C_MAX_STANDARD_MODE_FREQ : bus_speed;
 	pd->clks_per_count = 1;
@@ -908,6 +904,15 @@ static int sh_mobile_i2c_probe(struct platform_device *dev)
 		ret = config->setup(pd);
 	} else {
 		ret = sh_mobile_i2c_init(pd);
+	}
+
+	if (!ret) {
+		spin_lock_init(&pd->lock);
+		init_waitqueue_head(&pd->wait);
+
+		iic_wr(pd, ICIC, 0);
+
+		ret = sh_mobile_i2c_hook_irqs(dev, pd);
 	}
 
 	pm_runtime_put_sync(&dev->dev);
@@ -932,9 +937,6 @@ static int sh_mobile_i2c_probe(struct platform_device *dev)
 	adap->dev.of_node = dev->dev.of_node;
 
 	strscpy(adap->name, dev->name, sizeof(adap->name));
-
-	spin_lock_init(&pd->lock);
-	init_waitqueue_head(&pd->wait);
 
 	ret = i2c_add_numbered_adapter(adap);
 	if (ret < 0) {
