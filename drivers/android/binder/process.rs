@@ -1779,7 +1779,7 @@ impl Process {
         vma: &mm::virt::VmaNew,
     ) -> Result {
         // We don't allow mmap to be used in a different process.
-        if this.task != kernel::current!().group_leader() {
+        if !this.task.same_thread_group(kernel::current!()) {
             return Err(EINVAL);
         }
         if vma.start() == 0 {

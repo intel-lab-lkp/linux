@@ -217,6 +217,14 @@ impl Task {
         unsafe { *ptr::addr_of!((*self.as_ptr()).tgid) }
     }
 
+    /// Returns whether `self` and `other` are in the same thread group.
+    #[inline]
+    pub fn same_thread_group(&self, other: &Task) -> bool {
+        // SAFETY: Both tasks are valid by the type invariant. Their `signal` pointers do not
+        // change after initialization, and each task holds a reference to its signal struct.
+        unsafe { (*self.as_ptr()).signal == (*other.as_ptr()).signal }
+    }
+
     /// Returns the objective real UID of the given task.
     #[inline]
     pub fn uid(&self) -> Kuid {
