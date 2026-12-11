@@ -22,7 +22,8 @@ static const char * const prot_err_agent_type_strs[] = {
 };
 
 void cxl_cper_print_prot_err(const char *pfx,
-			     const struct cxl_cper_sec_prot_err *prot_err)
+			     const struct cxl_cper_sec_prot_err *prot_err,
+			     u32 length)
 {
 	if (prot_err->valid_bits & PROT_ERR_VALID_AGENT_TYPE)
 		pr_info("%s agent_type: %d, %s\n", pfx, prot_err->agent_type,
@@ -124,6 +125,11 @@ void cxl_cper_print_prot_err(const char *pfx,
 	if (prot_err->valid_bits & PROT_ERR_VALID_DVSEC) {
 		pr_info("%s DVSEC length: 0x%04x\n", pfx, prot_err->dvsec_len);
 
+		if (prot_err->dvsec_len > length - sizeof(*prot_err)) {
+			pr_info("%ssection length is too small\n", pfx);
+			return;
+		}
+
 		pr_info("%s CXL DVSEC:\n", pfx);
 		print_hex_dump(pfx, "", DUMP_PREFIX_OFFSET, 16, 4, (prot_err + 1),
 			       prot_err->dvsec_len, 0);
@@ -132,6 +138,11 @@ void cxl_cper_print_prot_err(const char *pfx,
 	if (prot_err->valid_bits & PROT_ERR_VALID_ERROR_LOG) {
 		size_t size = sizeof(*prot_err) + prot_err->dvsec_len;
 		struct cxl_ras_capability_regs *cxl_ras;
+
+		if (size > length || length - size < sizeof(*cxl_ras)) {
+			pr_info("%ssection length is too small\n", pfx);
+			return;
+		}
 
 		pr_info("%s Error log length: 0x%04x\n", pfx, prot_err->err_len);
 
