@@ -223,6 +223,7 @@ static int apds9802als_probe(struct i2c_client *client)
 		return -ENOMEM;
 	}
 	i2c_set_clientdata(client, data);
+	mutex_init(&data->mutex);
 	res = sysfs_create_group(&client->dev.kobj, &m_als_gr);
 	if (res) {
 		dev_err(&client->dev, "device create file failed\n");
@@ -230,7 +231,6 @@ static int apds9802als_probe(struct i2c_client *client)
 	}
 	dev_info(&client->dev, "ALS chip found\n");
 	als_set_default_config(client);
-	mutex_init(&data->mutex);
 
 	pm_runtime_set_active(&client->dev);
 	pm_runtime_enable(&client->dev);
