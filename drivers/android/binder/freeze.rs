@@ -269,43 +269,57 @@ impl Process {
 
     pub(crate) fn freeze_notif_done(self: &Arc<Self>, reader: &mut UserSliceReader) -> Result {
         let cookie = FreezeCookie(reader.read()?);
-        let alloc = FreezeMessage::new(GFP_KERNEL)?;
-        let mut node_refs_guard = self.node_refs.lock();
-        let node_refs = &mut *node_refs_guard;
-        let Some(freeze) = node_refs.freeze_listeners.get_mut(&cookie) else {
-            binder_debug!(
-                UserError,
-                "BC_FREEZE_NOTIFICATION_DONE {:016x} not found",
-                cookie.0
-            );
-            return Err(EINVAL);
-        };
-        let mut clear_msg = None;
-        if freeze.num_pending_duplicates > 0 {
-            clear_msg = Some(FreezeMessage::init(alloc, cookie, self.task.pid()));
-            freeze.num_pending_duplicates -= 1;
-            freeze.num_cleared_duplicates += 1;
-        } else {
-            if !freeze.is_pending {
+        let mut alloc = None;
+        loop {
+            let mut node_refs = self.node_refs.lock();
+            let Some(freeze) = node_refs.freeze_listeners.get_mut(&cookie) else {
                 binder_debug!(
                     UserError,
-                    "BC_FREEZE_NOTIFICATION_DONE {:016x} not pending",
+                    "BC_FREEZE_NOTIFICATION_DONE {:016x} not found",
                     cookie.0
                 );
                 return Err(EINVAL);
+            };
+
+            let needs_message = if freeze.num_pending_duplicates > 0 {
+                true
+            } else {
+                if !freeze.is_pending {
+                    binder_debug!(
+                        UserError,
+                        "BC_FREEZE_NOTIFICATION_DONE {:016x} not pending",
+                        cookie.0
+                    );
+                    return Err(EINVAL);
+                }
+                let is_frozen = freeze.node.owner.inner.lock().is_frozen.is_fully_frozen();
+                freeze.is_clearing || freeze.last_is_frozen != Some(is_frozen)
+            };
+
+            let msg = if needs_message {
+                let Some(alloc) = alloc.take() else {
+                    // Allocate outside the lock, then recheck the listener before changing it.
+                    drop(node_refs);
+                    alloc = Some(FreezeMessage::new(GFP_KERNEL)?);
+                    continue;
+                };
+                Some(FreezeMessage::init(alloc, cookie, self.task.pid()))
+            } else {
+                None
+            };
+
+            if freeze.num_pending_duplicates > 0 {
+                freeze.num_pending_duplicates -= 1;
+                freeze.num_cleared_duplicates += 1;
+            } else {
+                freeze.is_pending = false;
             }
-            let is_frozen = freeze.node.owner.inner.lock().is_frozen.is_fully_frozen();
-            if freeze.is_clearing || freeze.last_is_frozen != Some(is_frozen) {
-                // Immediately send another FreezeMessage.
-                clear_msg = Some(FreezeMessage::init(alloc, cookie, self.task.pid()));
+            drop(node_refs);
+            if let Some(msg) = msg {
+                let _ = self.push_work(msg);
             }
-            freeze.is_pending = false;
+            return Ok(());
         }
-        drop(node_refs_guard);
-        if let Some(clear_msg) = clear_msg {
-            let _ = self.push_work(clear_msg);
-        }
-        Ok(())
     }
 
     pub(crate) fn clear_freeze_notif(self: &Arc<Self>, reader: &mut UserSliceReader) -> Result {
