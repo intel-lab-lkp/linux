@@ -162,8 +162,8 @@ Example: List the retired pages of a given node
 .. code-block:: bash
 
     sudo ynl --family drm_ras --dump get-retired-pages --json '{"node-id":2}'
-    [{'address': 12806983680, 'size': 4096, 'status': 'retired'},
-     {'address': 12806987776, 'size': 4096, 'status': 'retired'}]
+    [{'address': '0x2fb5b1000', 'size': 4096, 'status': 'retired'},
+     {'address': '0x2fb5b2000', 'size': 4096, 'status': 'retired'}]
 
 Example: Query the maximum number of retired pages of a given node
 

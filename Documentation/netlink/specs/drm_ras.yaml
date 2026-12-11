@@ -168,6 +168,7 @@ attribute-sets:
         name: address
         type: uint
         doc: Device address of the retired page.
+        display-hint: hex
       -
         name: size
         type: uint
