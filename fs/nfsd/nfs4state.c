@@ -42,6 +42,7 @@
 #include <linux/sunrpc/svcauth_gss.h>
 #include <linux/sunrpc/addr.h>
 #include <linux/jhash.h>
+#include <linux/hash.h>
 #include <linux/string_helpers.h>
 #include <linux/fsnotify.h>
 #include <linux/rhashtable.h>
@@ -4157,6 +4158,136 @@ find_confirmed_client(clientid_t *clid, bool sessions, struct nfsd_net *nn)
 	return find_client_in_id_table(tbl, clid, sessions);
 }
 
+#if IS_ENABLED(CONFIG_NFS_LOCALIO)
+/* Buckets in the hash of LOCALIO opens in progress, as a power of 2 */
+#define NFSD4_LOCALIO_BREAKER_HASH_BITS	6
+
+/*
+ * LOCALIO opens in progress, hashed by task: struct nfsd_localio_breaker.
+ * It's not per net, since an open nested in another one may be for another
+ * server and must still hide the outer one. Written on each LOCALIO
+ * nfsd_file cache miss, so kept on cachelines of its own.
+ */
+static struct hlist_bl_head
+nfsd4_localio_breakers[1 << NFSD4_LOCALIO_BREAKER_HASH_BITS]
+	__cacheline_aligned_in_smp;
+
+/* Bucket of the LOCALIO breaker hash that the current task's records are in */
+static struct hlist_bl_head *nfsd4_localio_breaker_head(void)
+{
+	return &nfsd4_localio_breakers[hash_ptr(current,
+						NFSD4_LOCALIO_BREAKER_HASH_BITS)];
+}
+
+/**
+ * nfsd4_localio_breaker_begin - say which client a LOCALIO open is for
+ * @net: network namespace of the server
+ * @clientid: client ID as the NFS client decoded it, as a big-endian hyper,
+ *	or 0 for none
+ * @b: record to fill in, valid until nfsd4_localio_breaker_end()
+ *
+ * The NFS client passes the client ID that SETCLIENTID or EXCHANGE_ID gave
+ * it. Until nfsd4_localio_breaker_end(), lease breaks from the current task
+ * spare that client's delegations, as they would for its own requests. An
+ * ID that names no client of @net spares nothing.
+ *
+ * @b goes in a hash keyed by task. An nfsd thread can also open files for
+ * LOCALIO, when it re-exports an NFS mount of a local server. Then @b
+ * overrides the client of the request being served, even when @clientid
+ * is 0, since the open is not for that client. That record goes in the
+ * hash too, not in the thread's svc_rqst: reclaim can do a LOCALIO open
+ * in an nfsd thread before nfsd() sets up rq_private, or after
+ * svc_exit_thread() has freed the svc_rqst.
+ *
+ * Reclaim during a LOCALIO open can write back NFS pages and do another
+ * LOCALIO open in the same task. @b overrides any record that the current
+ * task already has until nfsd4_localio_breaker_end(), even when @clientid
+ * is 0, since the nested open is not for the outer open's client either.
+ *
+ * Only the ID is recorded. The client isn't looked up or pinned: nfsd
+ * shutdown destroys clients while LOCALIO opens may still be in progress.
+ * A delegation pins its client, so nfsd_breaker_owns_lease() compares the
+ * ID with the client of the delegation being broken instead.
+ */
+void nfsd4_localio_breaker_begin(struct net *net, u64 clientid,
+				 struct nfsd_localio_breaker *b)
+{
+	__be64 raw = cpu_to_be64(clientid);
+	struct hlist_bl_head *head;
+
+	BUILD_BUG_ON(sizeof(b->clid) != sizeof(raw));
+	/* The clientid4 goes on the wire as the raw bytes of a clientid_t */
+	memcpy(&b->clid, &raw, sizeof(b->clid));
+	/* No client is in a NULL net: an ID of 0 matches no client */
+	b->net = clientid ? net : NULL;
+	b->task = current;
+
+	/* Added at the head, so found before any record it is nested in */
+	head = nfsd4_localio_breaker_head();
+	hlist_bl_lock(head);
+	hlist_bl_add_head(&b->node, head);
+	hlist_bl_unlock(head);
+}
+
+/**
+ * nfsd4_localio_breaker_end - end a nfsd4_localio_breaker_begin() section
+ * @b: record set up by nfsd4_localio_breaker_begin()
+ */
+void nfsd4_localio_breaker_end(struct nfsd_localio_breaker *b)
+{
+	struct hlist_bl_head *head = nfsd4_localio_breaker_head();
+
+	hlist_bl_lock(head);
+	hlist_bl_del(&b->node);
+	hlist_bl_unlock(head);
+}
+
+/*
+ * Innermost LOCALIO open in progress in the current task, or NULL. The
+ * record stays valid until the task ends it.
+ */
+static struct nfsd_localio_breaker *nfsd4_localio_breaker_find(void)
+{
+	struct hlist_bl_head *head = nfsd4_localio_breaker_head();
+	struct nfsd_localio_breaker *b, *found = NULL;
+	struct hlist_bl_node *pos;
+
+	/* The current task's own records, if any, were added by this task */
+	if (hlist_bl_empty(head))
+		return NULL;
+	hlist_bl_lock(head);
+	hlist_bl_for_each_entry(b, pos, head, node) {
+		if (b->task == current) {
+			found = b;
+			break;
+		}
+	}
+	hlist_bl_unlock(head);
+	return found;
+}
+
+/* Does LOCALIO open record @b spare delegation @dp from a lease break? */
+static bool nfsd4_localio_breaker_spares(struct nfsd_localio_breaker *b,
+					 struct nfs4_delegation *dp)
+{
+	struct nfs4_client *clp = dp->dl_stid.sc_client;
+
+	/* Client IDs are only unique within one server */
+	return b->net == clp->net && same_clid(&b->clid, &clp->cl_clientid);
+}
+#else
+static struct nfsd_localio_breaker *nfsd4_localio_breaker_find(void)
+{
+	return NULL;
+}
+
+static bool nfsd4_localio_breaker_spares(struct nfsd_localio_breaker *b,
+					 struct nfs4_delegation *dp)
+{
+	return false;
+}
+#endif
+
 static struct nfs4_client *
 find_unconfirmed_client(clientid_t *clid, bool sessions, struct nfsd_net *nn)
 {
@@ -6550,6 +6681,7 @@ static bool nfsd_breaker_owns_lease(struct file_lease *fl)
 {
 	struct nfs4_delegation *dl = fl->c.flc_owner;
 	struct nfsd_thread_local_info *ntli;
+	struct nfsd_localio_breaker *b;
 	struct svc_rqst *rqst;
 	struct nfs4_client *clp;
 
@@ -6557,6 +6689,13 @@ static bool nfsd_breaker_owns_lease(struct file_lease *fl)
 	if (fl->fl_lmops != &nfsd_lease_mng_ops)
 		return false;
 
+	/*
+	 * A LOCALIO open, even by an nfsd thread, isn't for the client of
+	 * the request being served, if any.
+	 */
+	b = nfsd4_localio_breaker_find();
+	if (b)
+		return nfsd4_localio_breaker_spares(b, dl);
 	rqst = nfsd_current_rqst();
 	if (!nfsd_v4client(rqst))
 		return false;
