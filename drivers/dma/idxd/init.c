@@ -1251,8 +1251,29 @@ void idxd_wqs_quiesce(struct idxd_device *idxd)
 
 	for (i = 0; i < idxd->max_wqs; i++) {
 		wq = idxd->wqs[i];
+		/*
+		 * Skip a queue that does not read as an enabled kernel
+		 * queue without taking its lock. This runs in the thread
+		 * that completes the device commands. The enable command
+		 * of a kernel queue and the commands of a cdev open are
+		 * issued under the lock of such a queue, and this stays
+		 * off it. A command issued under the lock of a queue that
+		 * does read as one still makes this wait behind it. Among
+		 * those are the commands of an unbind and the ones that
+		 * the enable of a kernel queue issues after its enable
+		 * command, for the interrupt handle and on its error path.
+		 */
+		if (wq->state != IDXD_WQ_ENABLED || wq->type != IDXD_WQT_KERNEL)
+			continue;
+		/*
+		 * Test again under the lock. The enable and the disable of
+		 * a queue hold it from end to end, so a queue that reads
+		 * enabled here has its reference.
+		 */
+		mutex_lock(&wq->wq_lock);
 		if (wq->state == IDXD_WQ_ENABLED && wq->type == IDXD_WQT_KERNEL)
-			idxd_wq_quiesce(wq);
+			__idxd_wq_quiesce(wq);
+		mutex_unlock(&wq->wq_lock);
 	}
 }
 
