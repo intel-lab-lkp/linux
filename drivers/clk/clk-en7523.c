@@ -1647,37 +1647,43 @@ static int en7581_clk_hw_init(struct platform_device *pdev,
 	return en7581_serdes_phy_register(&pdev->dev);
 }
 
-static int an7583_clk_hw_init(struct platform_device *pdev,
-			      struct clk_hw_onecell_data *clk_data)
+static int an7583_register_clocks(struct platform_device *pdev,
+				  struct clk_hw_onecell_data *clk_data)
 {
 	struct en_clk_priv *priv = platform_get_drvdata(pdev);
 	struct device *dev = &pdev->dev;
 	struct regmap *map;
-	void __iomem *base;
-	u32 val;
-	int ret;
 
 	map = syscon_regmap_lookup_by_phandle(dev->of_node, "airoha,chip-scu");
 	if (IS_ERR(map))
 		return PTR_ERR(map);
 
-	base = devm_platform_ioremap_resource(pdev, 0);
-	if (IS_ERR(base))
-		return PTR_ERR(base);
+	priv->base = devm_platform_ioremap_resource(pdev, 0);
+	if (IS_ERR(priv->base))
+		return PTR_ERR(priv->base);
 
-	priv->base = base;
+	return en7581_register_clocks(dev, clk_data, map, priv->base);
+}
 
-	ret = en7581_register_clocks(dev, clk_data, map, base);
+static int an7583_clk_hw_init(struct platform_device *pdev,
+			      struct clk_hw_onecell_data *clk_data)
+{
+	struct en_clk_priv *priv = platform_get_drvdata(pdev);
+	struct device *dev = &pdev->dev;
+	u32 val;
+	int ret;
+
+	ret = an7583_register_clocks(pdev, clk_data);
 	if (ret)
 		return ret;
 
-	val = readl(base + REG_RST_CTRL1);
+	val = readl(priv->base + REG_RST_CTRL1);
 	val |= REG_PCIE_HB_RST;
-	writel(val, base + REG_RST_CTRL1);
+	writel(val, priv->base + REG_RST_CTRL1);
 	val &= ~REG_PCIE_HB_RST;
-	writel(val, base + REG_RST_CTRL1);
+	writel(val, priv->base + REG_RST_CTRL1);
 
-	ret = en7581_reset_register(dev, base, an7583_rst_map,
+	ret = en7581_reset_register(dev, priv->base, an7583_rst_map,
 				    ARRAY_SIZE(an7583_rst_map),
 				    en7581_rst_ofs);
 	if (ret)
