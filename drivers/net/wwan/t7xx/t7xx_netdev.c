@@ -173,7 +173,7 @@ static netdev_tx_t t7xx_ccmni_start_xmit(struct sk_buff *skb, struct net_device 
 
 static void t7xx_ccmni_tx_timeout(struct net_device *dev, unsigned int __always_unused txqueue)
 {
-	struct t7xx_ccmni *ccmni = netdev_priv(dev);
+	struct t7xx_ccmni *ccmni = wwan_netdev_drvpriv(dev);
 
 	dev->stats.tx_errors++;
 
