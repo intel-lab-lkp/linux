@@ -160,7 +160,12 @@ static void __sys_info(unsigned long si_mask)
 		show_state_filter(TASK_UNINTERRUPTIBLE);
 }
 
+void sys_info_with_extra(unsigned long si_mask, unsigned long extra)
+{
+	__sys_info((si_mask ? : READ_ONCE(kernel_si_mask)) | extra);
+}
+
 void sys_info(unsigned long si_mask)
 {
-	__sys_info(si_mask ? : kernel_si_mask);
+	sys_info_with_extra(si_mask, 0);
 }

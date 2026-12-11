@@ -314,7 +314,6 @@ static void check_hung_uninterruptible_tasks(unsigned long timeout)
 	struct task_struct *g, *t;
 	unsigned long this_round_count;
 	int need_warning;
-	unsigned long si_mask = hung_task_si_mask;
 
 	/*
 	 * If the system crashed already then all bets are off,
@@ -365,13 +364,13 @@ static void check_hung_uninterruptible_tasks(unsigned long timeout)
 			this_round_count);
 
 	if (need_warning || hung_task_call_panic) {
-		si_mask |= SYS_INFO_LOCKS;
+		unsigned long extra = SYS_INFO_LOCKS;
 
 		if (sysctl_hung_task_all_cpu_backtrace)
-			si_mask |= SYS_INFO_ALL_BT;
+			extra |= SYS_INFO_ALL_BT;
 
 		/* Respect the warning budget unless panicking. */
-		sys_info(si_mask);
+		sys_info_with_extra(READ_ONCE(hung_task_si_mask), extra);
 	}
 
 	if (hung_task_call_panic)
