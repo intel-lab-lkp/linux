@@ -2490,20 +2490,20 @@ out:
 }
 EXPORT_SYMBOL_GPL(nfs_wb_all);
 
-int nfs_wb_folio_cancel(struct inode *inode, struct folio *folio)
+/*
+ * Cancel all write requests of @folio, which must be locked and not under
+ * writeback, and clear its dirty bit. With @nonblock, fail with -EAGAIN
+ * instead of waiting for a request that I/O in flight has locked.
+ */
+static int nfs_folio_cancel_requests(struct folio *folio, bool nonblock)
 {
 	struct nfs_page *req;
-	int ret = 0;
 
-	folio_wait_writeback(folio);
-
-	/* blocking call to cancel all requests and join to a single (head)
-	 * request */
-	req = nfs_lock_and_join_requests(folio, false);
-
-	if (IS_ERR(req)) {
-		ret = PTR_ERR(req);
-	} else if (req) {
+	/* cancel all requests and join them to a single (head) request */
+	req = nfs_lock_and_join_requests(folio, nonblock);
+	if (IS_ERR(req))
+		return PTR_ERR(req);
+	if (req) {
 		/* all requests from this folio have been cancelled by
 		 * nfs_lock_and_join_requests, so just remove the head
 		 * request from the inode / page_private pointer and
@@ -2512,9 +2512,51 @@ int nfs_wb_folio_cancel(struct inode *inode, struct folio *folio)
 		nfs_unlock_and_release_request(req);
 		folio_cancel_dirty(folio);
 	}
-
-	return ret;
+	return 0;
 }
+
+int nfs_wb_folio_cancel(struct inode *inode, struct folio *folio)
+{
+	folio_wait_writeback(folio);
+	return nfs_folio_cancel_requests(folio, false);
+}
+
+/**
+ * nfs_discard_folios - drop a file's cached writes without waiting
+ * @inode: inode of a file whose data nothing can read again
+ *
+ * Cancel the write requests that are dirty or waiting on the commit list,
+ * and drop the folios that are then clean. Skip a folio whose WRITE is in
+ * flight, whose requests are locked by a WRITE or COMMIT in flight, or that
+ * someone else has locked: that I/O completes on its own and releases its
+ * requests. Waiting for it would mean waiting for the server to commit data
+ * that is about to be deleted.
+ */
+void nfs_discard_folios(struct inode *inode)
+{
+	struct address_space *mapping = inode->i_mapping;
+	struct folio_batch fbatch;
+	pgoff_t index = 0;
+	unsigned int i;
+
+	folio_batch_init(&fbatch);
+	while (filemap_get_folios(mapping, &index, (pgoff_t)-1, &fbatch)) {
+		for (i = 0; i < folio_batch_count(&fbatch); i++) {
+			struct folio *folio = fbatch.folios[i];
+
+			if (!folio_trylock(folio))
+				continue;
+			if (folio->mapping == mapping &&
+			    !folio_test_writeback(folio))
+				nfs_folio_cancel_requests(folio, true);
+			folio_unlock(folio);
+		}
+		folio_batch_release(&fbatch);
+		cond_resched();
+	}
+	invalidate_mapping_pages(mapping, 0, -1);
+}
+EXPORT_SYMBOL_GPL(nfs_discard_folios);
 
 /**
  * nfs_wb_folio_reclaim - Write back all requests on one page
