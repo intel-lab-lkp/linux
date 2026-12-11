@@ -144,6 +144,8 @@ static void nfs_io_completion_put(struct nfs_io_completion *ioc)
 		kref_put(&ioc->refcount, nfs_io_completion_release);
 }
 
+static void nfs_flush_notify_done(struct inode *inode);
+
 /*
  * The requests that an inode holds, which nrequests counts, are also
  * counted in two parts: those made before the last close() under a write
@@ -170,15 +172,20 @@ void nfs_request_count(struct inode *inode, struct nfs_page *req)
 static void nfs_request_uncount(struct inode *inode, struct nfs_page *req)
 {
 	struct nfs_inode *nfsi = NFS_I(inode);
+	bool drained = false;
 
 	atomic_long_dec(&nfsi->nrequests);
 	spin_lock(&inode->i_mapping->i_private_lock);
-	if (req->wb_gen == nfsi->req_gen)
+	if (req->wb_gen == nfsi->req_gen) {
 		nfsi->nreq_since_close--;
-	else
+	} else {
 		WRITE_ONCE(nfsi->nreq_before_close,
 			   nfsi->nreq_before_close - 1);
+		drained = !nfsi->nreq_before_close;
+	}
 	spin_unlock(&inode->i_mapping->i_private_lock);
+	if (drained)
+		nfs_flush_notify_done(inode);
 }
 
 static void
@@ -1073,6 +1080,8 @@ static bool nfs_flush_async_park(struct nfs_flush_async *fa,
 	return false;
 }
 
+static void nfs_flush_notify_check(struct inode *inode, bool kick);
+
 static void nfs_flush_async_work(struct work_struct *work)
 {
 	struct nfs_flush_async *fa =
@@ -1123,6 +1132,11 @@ static void nfs_flush_async_work(struct work_struct *work)
 		    test_and_set_bit(NFS_INO_FLUSH_ASYNC, flags))
 			break;
 	}
+	/*
+	 * Don't kick: if this pass left data dirty, a WRITE completion
+	 * kicks, and if it failed, flushing again at once would just spin.
+	 */
+	nfs_flush_notify_check(inode, false);
 	/*
 	 * @fa may be gone after the iput(). If NFS_INO_FLUSH_ASYNC has been
 	 * taken again, the new owner holds its own reference, and its run
@@ -1259,6 +1273,72 @@ unsigned long nfs_requests_before_close(struct inode *inode)
 	return READ_ONCE(NFS_I(inode)->nreq_before_close);
 }
 EXPORT_SYMBOL_GPL(nfs_requests_before_close);
+
+/* Tell whoever set NFS_INO_WB_NOTIFY, once */
+static void nfs_flush_notify_done(struct inode *inode)
+{
+	unsigned long *flags = &NFS_I(inode)->flags;
+
+	/*
+	 * Pairs with smp_mb__after_atomic() in nfs_flush_notify(): either
+	 * it sees the count at 0, or we see the bit set.
+	 */
+	smp_mb();
+	if (test_bit(NFS_INO_WB_NOTIFY, flags) &&
+	    test_and_clear_bit(NFS_INO_WB_NOTIFY, flags) &&
+	    NFS_PROTO(inode)->writeback_done)
+		NFS_PROTO(inode)->writeback_done(inode);
+}
+
+/*
+ * If someone asked to hear when the data written before the last close()
+ * is on the server (NFS_INO_WB_NOTIFY), and it is, tell them. Otherwise,
+ * with @kick set, and nothing under writeback, move it along: start
+ * another flush if data is dirty, as when it was dirtied again under
+ * writeback, which WB_SYNC_NONE writeback skips, or else send the COMMITs
+ * that are left. Called when WRITEs and COMMITs complete, and when an
+ * nfs_flush_async() work item is done.
+ */
+static void nfs_flush_notify_check(struct inode *inode, bool kick)
+{
+	struct address_space *mapping = inode->i_mapping;
+
+	/* Pairs with smp_mb__after_atomic() in nfs_flush_notify() */
+	smp_mb();
+	if (!test_bit(NFS_INO_WB_NOTIFY, &NFS_I(inode)->flags))
+		return;
+	if (!nfs_requests_before_close(inode)) {
+		nfs_flush_notify_done(inode);
+		return;
+	}
+	if (!kick || mapping_tagged(mapping, PAGECACHE_TAG_WRITEBACK))
+		return;
+	if (mapping_tagged(mapping, PAGECACHE_TAG_DIRTY))
+		nfs_flush_async(inode, NULL);
+	else
+		nfs_commit_inode(inode, 0);
+}
+
+/**
+ * nfs_flush_notify - write back a file, and report when it is done
+ * @inode: inode to write back
+ *
+ * Start writeback of @inode as nfs_flush_async_start() does, and once all
+ * data written before the last close() under a write delegation is on the
+ * server, written FILE_SYNC or committed, call ->writeback_done(). That
+ * may be before this returns. Nothing waits: the WRITE and COMMIT
+ * completions check. Data written since that close() isn't waited for.
+ * The caller must hold a reference to @inode.
+ */
+void nfs_flush_notify(struct inode *inode)
+{
+	set_bit(NFS_INO_WB_NOTIFY, &NFS_I(inode)->flags);
+	/* Pairs with smp_mb() in nfs_flush_notify_check() and _done() */
+	smp_mb__after_atomic();
+	nfs_flush_async(inode, NULL);
+	nfs_flush_notify_check(inode, true);
+}
+EXPORT_SYMBOL_GPL(nfs_flush_notify);
 
 /**
  * nfs_flush_async_start - write back a file from a work item
@@ -1520,6 +1600,8 @@ next:
 		nfs_release_request(req);
 	}
 out:
+	/* Even after a resend failed, which redirties the requests */
+	nfs_flush_notify_check(hdr->inode, true);
 	nfs_io_completion_put(hdr->io_completion);
 	hdr->release(hdr);
 }
@@ -2429,6 +2511,7 @@ static void nfs_commit_release_pages(struct nfs_commit_data *data)
 		cond_resched();
 	}
 
+	nfs_flush_notify_check(data->inode, true);
 	nfs_init_cinfo(&cinfo, data->inode, data->dreq);
 	nfs_commit_end(cinfo.mds);
 }

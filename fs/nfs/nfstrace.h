@@ -46,7 +46,8 @@
 			{ BIT(NFS_INO_LAYOUTSTATS), "LAYOUTSTATS" }, \
 			{ BIT(NFS_INO_ODIRECT), "ODIRECT" }, \
 			{ BIT(NFS_INO_FLUSH_ASYNC), "FLUSH_ASYNC" }, \
-			{ BIT(NFS_INO_FLUSH_ASYNC_AGAIN), "FLUSH_ASYNC_AGAIN" })
+			{ BIT(NFS_INO_FLUSH_ASYNC_AGAIN), "FLUSH_ASYNC_AGAIN" }, \
+			{ BIT(NFS_INO_WB_NOTIFY), "WB_NOTIFY" })
 
 #define nfs_show_wb_flags(v) \
 	__print_flags(v, "|", \

@@ -648,6 +648,7 @@ void nfs_write_congestion_uncharge(struct nfs_pgio_header *hdr);
 int nfs_flush_nowait(struct address_space *mapping);
 void nfs_flush_async_init(struct nfs_inode *nfsi);
 void nfs_flush_async_start(struct inode *inode);
+void nfs_flush_notify(struct inode *inode);
 void nfs_request_count(struct inode *inode, struct nfs_page *req);
 void nfs_requests_mark_closed(struct inode *inode);
 unsigned long nfs_requests_before_close(struct inode *inode);
