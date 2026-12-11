@@ -175,6 +175,7 @@ struct nfs_client *nfs_alloc_client(const struct nfs_client_initdata *cl_init)
 
 	INIT_LIST_HEAD(&clp->cl_superblocks);
 	clp->cl_rpcclient = ERR_PTR(-EINVAL);
+	init_waitqueue_head(&clp->cl_wcong.wait);
 
 	clp->cl_flags = cl_init->init_flags;
 	clp->cl_proto = cl_init->proto;
@@ -1110,9 +1111,6 @@ struct nfs_server *nfs_alloc_server(void)
 	}
 
 	server->change_attr_type = NFS4_CHANGE_TYPE_IS_UNDEFINED;
-
-	init_waitqueue_head(&server->write_congestion_wait);
-	atomic_long_set(&server->writeback, 0);
 
 	atomic64_set(&server->owner_ctr, 0);
 
