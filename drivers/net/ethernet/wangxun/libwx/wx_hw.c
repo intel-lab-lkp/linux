@@ -2981,7 +2981,7 @@ void wx_update_stats(struct wx *wx)
 	wx->restart_queue = wx->qstats_base_tx_stats.wake + restart_queue;
 	wx->tx_busy = wx->qstats_base_tx_stats.tx_busy + tx_busy;
 
-	if (!update_hw_stats)
+	if (!update_hw_stats || wx->is_vf)
 		goto skip_hw_stats;
 
 	wx_update_xoff_rx_lfc(wx);
