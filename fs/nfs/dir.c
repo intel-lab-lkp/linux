@@ -2586,15 +2586,15 @@ out:
  * close() under a write delegation may return before writeback is done, so
  * after the last close() the file's WRITE and COMMIT requests may still be
  * queued or in flight. Each request pins an open context, which holds a
- * reference to the dentry, so the dentry looks busy to unlink(), which would
- * then silly-rename it.
+ * reference to the dentry, so the dentry looks busy to unlink() and rename(),
+ * which would then silly-rename it.
  *
  * If removing this name drops the file's last link and no file is open on
  * it, nothing can read that data again, so it can be discarded instead, as
  * a local filesystem does. A write delegation makes the cached i_nlink
  * reliable, since another client can't add or remove a link without
- * recalling it, and the caller keeps the delegation until the REMOVE is done
- * (see nfs_hold_for_discard()).
+ * recalling it, and the caller keeps the delegation until the REMOVE or
+ * RENAME is done (see nfs_hold_for_discard()).
  *
  * Return: true if every reference to @dentry beyond @base comes from an open
  * context that no file holds. A reference from anyone else, such as an open()
@@ -2634,10 +2634,10 @@ out:
 
 /*
  * Hold the write delegation of a file that nfs_can_discard_unlinked()
- * approved until its REMOVE is done. Returning it first would let
+ * approved until its REMOVE or RENAME is done. Returning it first would let
  * another client link the file before the last name goes, and the file
  * would live on without the discarded data. Holding it also keeps the
- * REMOVE from returning it with a flush.
+ * REMOVE or RENAME from returning it with a flush.
  *
  * Return false if the delegation can't be held, and the caller must
  * silly-rename instead.
@@ -2876,7 +2876,10 @@ int nfs_rename(const struct mnt_idmap *idmap, struct inode *old_dir,
 	unsigned long new_gencount = 0;
 	struct dentry *dentry = NULL;
 	struct rpc_task *task;
+	struct inode *held_inode = NULL;
 	bool must_unblock = false;
+	bool discard = false;
+	bool busy;
 	int error = -EBUSY;
 
 	if (flags)
@@ -2905,10 +2908,26 @@ int nfs_rename(const struct mnt_idmap *idmap, struct inode *old_dir,
 			goto out;
 
 		spin_lock(&new_dentry->d_lock);
-		if (d_count(new_dentry) > 2) {
-			int err;
-
+		busy = d_count(new_dentry) > 2;
+		if (busy)
+			discard = nfs_can_discard_unlinked(new_dentry, 2);
+		if (!busy || discard) {
+			block_revalidate(new_dentry);
 			spin_unlock(&new_dentry->d_lock);
+			if (discard && !nfs_hold_for_discard(new_inode)) {
+				unblock_revalidate(new_dentry);
+				discard = false;
+			} else {
+				must_unblock = true;
+				new_gencount = NFS_I(new_inode)->attr_gencount;
+				held_inode = discard ? new_inode : NULL;
+			}
+		} else {
+			spin_unlock(&new_dentry->d_lock);
+		}
+
+		if (busy && !discard) {
+			int err;
 
 			/* copy the target dentry's name */
 			dentry = d_alloc(new_dentry->d_parent,
@@ -2923,13 +2942,7 @@ int nfs_rename(const struct mnt_idmap *idmap, struct inode *old_dir,
 
 			new_dentry = dentry;
 			new_inode = NULL;
-		} else {
-			block_revalidate(new_dentry);
-			must_unblock = true;
-			new_gencount = NFS_I(new_inode)->attr_gencount;
-			spin_unlock(&new_dentry->d_lock);
 		}
-
 	}
 
 	if (S_ISREG(old_inode->i_mode) &&
@@ -2940,6 +2953,8 @@ int nfs_rename(const struct mnt_idmap *idmap, struct inode *old_dir,
 	if (IS_ERR(task)) {
 		if (must_unblock)
 			unblock_revalidate(new_dentry);
+		if (held_inode)
+			nfs_return_held(held_inode, false);
 		error = PTR_ERR(task);
 		goto out;
 	}
@@ -2952,6 +2967,8 @@ int nfs_rename(const struct mnt_idmap *idmap, struct inode *old_dir,
 	} else
 		error = task->tk_status;
 	rpc_put_task(task);
+	if (held_inode)
+		nfs_return_held(held_inode, error == 0);
 	/* Ensure the inode attributes are revalidated */
 	if (error == 0) {
 		spin_lock(&old_inode->i_lock);
