@@ -1479,6 +1479,15 @@ netdev_tx_t bnge_start_xmit(struct sk_buff *skb, struct net_device *dev)
 	txr = &bn->tx_ring[bn->tx_ring_map[i]];
 	prod = txr->tx_prod;
 
+#if (MAX_SKB_FRAGS > TX_MAX_FRAGS)
+	if (skb_shinfo(skb)->nr_frags > TX_MAX_FRAGS) {
+		netdev_warn_once(dev, "SKB has too many (%d) fragments, max supported is %d.  SKB will be linearized.\n",
+				 skb_shinfo(skb)->nr_frags, TX_MAX_FRAGS);
+		if (skb_linearize(skb))
+			goto tx_free;
+	}
+#endif
+
 	free_size = bnge_tx_avail(bn, txr);
 	if (unlikely(free_size < skb_shinfo(skb)->nr_frags + 2)) {
 		/* We must have raced with NAPI cleanup */
@@ -1651,10 +1660,6 @@ netdev_features_t bnge_features_check(struct sk_buff *skb,
 	u32 len;
 
 	features = vlan_features_check(skb, features);
-#if (MAX_SKB_FRAGS > TX_MAX_FRAGS)
-	if (skb_shinfo(skb)->nr_frags > TX_MAX_FRAGS)
-		features &= ~NETIF_F_SG;
-#endif
 
 	if (skb_is_gso(skb))
 		len = bnge_get_gso_hdr_len(skb) + skb_shinfo(skb)->gso_size;
