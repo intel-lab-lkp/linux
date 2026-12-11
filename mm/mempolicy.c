@@ -549,7 +549,8 @@ static void mpol_rebind_nodemask(struct mempolicy *pol, const nodemask_t *nodes)
 static void mpol_rebind_preferred(struct mempolicy *pol,
 						const nodemask_t *nodes)
 {
-	pol->w.cpuset_mems_allowed = *nodes;
+	if (!mpol_store_user_nodemask(pol))
+		pol->w.cpuset_mems_allowed = *nodes;
 }
 
 /*
