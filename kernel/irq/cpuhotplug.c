@@ -150,6 +150,8 @@ static bool migrate_one_irq(struct irq_desc *desc)
 		pr_warn_ratelimited("IRQ%u: set affinity failed(%d).\n",
 				    d->irq, err);
 		brokeaff = false;
+	} else if (brokeaff) {
+		irqd_clear(d, IRQD_AFFINITY_SET);
 	}
 
 	if (maskchip && chip->irq_unmask)
