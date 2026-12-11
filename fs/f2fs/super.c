@@ -3853,27 +3853,22 @@ static bool f2fs_has_stable_inodes(struct super_block *sb)
 	return true;
 }
 
-static unsigned int
-f2fs_get_devices(struct super_block *sb,
-		 struct block_device *devs[FSCRYPT_MAX_DEVICES])
+static int
+f2fs_for_devices(struct super_block *sb,
+		 const struct blk_crypto_key *blk_key,
+		 void *mode,
+		 fscrypt_device_key_func device_key_func)
 {
 	struct f2fs_sb_info *sbi = F2FS_SB(sb);
-	int ndevs;
-	int i;
+	int i, err;
 
-	static_assert(MAX_DEVICES <= FSCRYPT_MAX_DEVICES);
+	if (!f2fs_is_multi_device(sbi))
+		return device_key_func(sb->s_bdev, blk_key, mode);
 
-	if (!f2fs_is_multi_device(sbi)) {
-		devs[0] = sb->s_bdev;
-		return 1;
-	}
-	ndevs = sbi->s_ndevs;
-	if (WARN_ON_ONCE(ndevs > FSCRYPT_MAX_DEVICES))
-		ndevs = FSCRYPT_MAX_DEVICES;
-
-	for (i = 0; i < ndevs; i++)
-		devs[i] = FDEV(i).bdev;
-	return ndevs;
+	for (i = 0; i < sbi->s_ndevs; i++)
+		if ((err = device_key_func(FDEV(i).bdev, blk_key, mode)))
+			return err;
+	return 0;
 }
 
 static const struct fscrypt_operations f2fs_cryptops = {
@@ -3888,7 +3883,7 @@ static const struct fscrypt_operations f2fs_cryptops = {
 	.get_dummy_policy	= f2fs_get_dummy_policy,
 	.empty_dir		= f2fs_empty_dir,
 	.has_stable_inodes	= f2fs_has_stable_inodes,
-	.get_devices		= f2fs_get_devices,
+	.for_devices		= f2fs_for_devices,
 };
 #endif /* CONFIG_FS_ENCRYPTION */
 

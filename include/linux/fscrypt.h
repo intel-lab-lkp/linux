@@ -52,10 +52,11 @@ struct fscrypt_name {
 /* Maximum value for the third parameter of fscrypt_operations.set_context(). */
 #define FSCRYPT_SET_CONTEXT_MAX_SIZE	40
 
-/* Maximum supported number of block devices per filesystem */
-#define FSCRYPT_MAX_DEVICES	8
-
 #ifdef CONFIG_FS_ENCRYPTION
+
+typedef int (*fscrypt_device_key_func)(struct block_device *dev,
+				       const struct blk_crypto_key *blk_key,
+				       void *mode);
 
 /* Crypto operations for filesystems */
 struct fscrypt_operations {
@@ -181,20 +182,20 @@ struct fscrypt_operations {
 	bool (*has_stable_inodes)(struct super_block *sb);
 
 	/*
-	 * Retrieve the list of block devices to which the filesystem may write
-	 * encrypted file contents.
-	 *
-	 * This writes the block_device pointers to @devs and returns the count
-	 * (between 1 and FSCRYPT_MAX_DEVICES inclusively).
+	 * Walk the list of block devices to which the filesystem may write
+	 * encrypted file contents and call the given function on each such
+	 * a device.
 	 *
 	 * If the filesystem is block-based and can use multiple block devices
 	 * (other than block devices that aren't used for encrypted file
 	 * contents, such as external journal devices), then it must implement
 	 * this function.  Otherwise it's not needed.
 	 */
-	unsigned int (*get_devices)(
+	int (*for_devices)(
 		struct super_block *sb,
-		struct block_device *devs[FSCRYPT_MAX_DEVICES]);
+		const struct blk_crypto_key *blk_key,
+		void *mode,
+		fscrypt_device_key_func device_key_func);
 };
 
 int fscrypt_d_revalidate(struct inode *dir, const struct qstr *name,
