@@ -778,9 +778,6 @@ Module for Ensoniq AudioPCI ES1370 PCI sound cards.
 * SoundBlaster PCI 64
 * SoundBlaster PCI 128
     
-joystick
-    Enable joystick (default off)
-  
 This module supports multiple cards and autoprobe.
 
 The power-management is supported.
@@ -794,10 +791,6 @@ Module for Ensoniq AudioPCI ES1371 PCI sound cards.
 * SoundBlaster PCI 128
 * SoundBlaster Vibra PCI
       
-joystick_port
-    port # for joystick (0x200,0x208,0x210,0x218), 0 = disable
-    (default), 1 = auto-detect
-  
 This module supports multiple cards and autoprobe.
 
 The power-management is supported.
