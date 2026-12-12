@@ -71,8 +71,8 @@ u8 hfs_bnode_read_u8(struct hfs_bnode *node, u32 off)
 	return data;
 }
 
-void hfs_bnode_read_key(struct hfs_bnode *node, void *key, u32 off,
-			u32 key_capacity)
+int hfs_bnode_read_key(struct hfs_bnode *node, void *key, u32 off,
+		       u32 key_capacity)
 {
 	struct hfs_btree *tree;
 	u32 key_len;
@@ -85,13 +85,13 @@ void hfs_bnode_read_key(struct hfs_bnode *node, void *key, u32 off,
 	else
 		key_len = tree->max_key_len + 2;
 
-	if (key_len > key_capacity || key_len < 1) {
-		memset(key, 0, key_capacity);
+	if (key_len > key_capacity) {
 		pr_err("hfsplus: Invalid key length: %u\n", key_len);
-		return;
+		return -EINVAL;
 	}
 
 	hfs_bnode_read(node, key, off, key_len);
+	return 0;
 }
 
 void hfs_bnode_write(struct hfs_bnode *node, void *buf, u32 off, u32 len)
