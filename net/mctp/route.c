@@ -72,12 +72,16 @@ static struct mctp_sock *mctp_lookup_bind_details(struct net *net,
 		if (!mctp_address_matches(msk->bind_local_addr, dest))
 			continue;
 
+		if (!refcount_inc_not_zero(&sk->sk_refcnt))
+			continue;
+
 		return msk;
 	}
 
 	return NULL;
 }
 
+/* Returns a socket with an incremented refcount; caller must sock_put(). */
 static struct mctp_sock *mctp_lookup_bind(struct net *net, struct sk_buff *skb)
 {
 	struct mctp_sock *msk;
@@ -436,6 +440,7 @@ static int mctp_dst_input(struct mctp_dst *dst, struct sk_buff *skb)
 	struct mctp_sk_key *key, *any_key = NULL;
 	struct net *net = dev_net(skb->dev);
 	struct mctp_sock *msk;
+	bool msk_held = false;
 	struct mctp_hdr *mh;
 	unsigned int netid;
 	unsigned long f;
@@ -503,8 +508,11 @@ static int mctp_dst_input(struct mctp_dst *dst, struct sk_buff *skb)
 			}
 		}
 
-		if (!key && !msk && (tag & MCTP_HDR_FLAG_TO))
+		if (!key && !msk && (tag & MCTP_HDR_FLAG_TO)) {
 			msk = mctp_lookup_bind(net, skb);
+			if (msk)
+				msk_held = true;
+		}
 
 		if (!msk) {
 			rc = -ENOENT;
@@ -623,6 +631,8 @@ out_unlock:
 	}
 	if (any_key)
 		mctp_key_unref(any_key);
+	if (msk_held)
+		sock_put(&msk->sk);
 out:
 	kfree_skb(skb);
 	return rc;
