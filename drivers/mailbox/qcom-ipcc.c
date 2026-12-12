@@ -345,6 +345,7 @@ static void qcom_ipcc_remove(struct platform_device *pdev)
 {
 	struct qcom_ipcc *ipcc = platform_get_drvdata(pdev);
 
+	devm_free_irq(&pdev->dev, ipcc->irq, ipcc);
 	irq_domain_remove(ipcc->irq_domain);
 }
 
