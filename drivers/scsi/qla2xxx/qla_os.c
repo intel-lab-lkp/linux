@@ -5256,6 +5256,8 @@ qla2x00_mem_free(struct qla_hw_data *ha)
 
 	vfree(ha->optrom_buffer);
 	ha->optrom_buffer = NULL;
+	vfree(ha->fcp_prio_cfg);
+	ha->fcp_prio_cfg = NULL;
 	kfree(ha->nvram);
 	ha->nvram = NULL;
 	ha->fiv = NULL;
