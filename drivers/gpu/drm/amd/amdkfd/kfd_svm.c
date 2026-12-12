@@ -4337,10 +4337,12 @@ int kfd_criu_checkpoint_svm(struct kfd_process *p,
 	struct kfd_ioctl_svm_attribute *query_attr = NULL;
 	uint64_t svm_priv_data_size, query_attr_size = 0;
 	int index, nattr_common = 4, ret = 0;
+	size_t i = 0, num_ranges = 0;
 	struct svm_range_list *svms;
 	int num_devices = p->n_pdds;
 	struct svm_range *prange;
 	struct mm_struct *mm;
+	u64 *ranges = NULL;
 
 	svms = &p->svms;
 
@@ -4380,17 +4382,38 @@ int kfd_criu_checkpoint_svm(struct kfd_process *p,
 		goto exit_query;
 	}
 
-	index = 0;
-	list_for_each_entry(prange, &svms->list, list) {
+	flush_work(&svms->deferred_list_work);
+	mutex_lock(&svms->lock);
+	list_for_each_entry(prange, &svms->list, list)
+		num_ranges++;
 
+	if (num_ranges) {
+		ranges = kvcalloc(num_ranges, 2 * sizeof(*ranges), GFP_KERNEL);
+		if (!ranges) {
+			mutex_unlock(&svms->lock);
+			ret = -ENOMEM;
+			goto exit_priv;
+		}
+
+		list_for_each_entry(prange, &svms->list, list) {
+			svm_range_lock(prange);
+			ranges[2 * i] = prange->start;
+			ranges[2 * i + 1] = prange->npages;
+			svm_range_unlock(prange);
+			i++;
+		}
+	}
+	mutex_unlock(&svms->lock);
+
+	for (i = 0; i < num_ranges; i++) {
 		svm_priv->object_type = KFD_CRIU_OBJECT_TYPE_SVM_RANGE;
-		svm_priv->start_addr = prange->start;
-		svm_priv->size = prange->npages;
+		svm_priv->start_addr = ranges[2 * i];
+		svm_priv->size = ranges[2 * i + 1];
 		memcpy(&svm_priv->attrs, query_attr, query_attr_size);
-		pr_debug("CRIU: prange: 0x%p start: 0x%lx\t npages: 0x%llx end: 0x%llx\t size: 0x%llx\n",
-			 prange, prange->start, prange->npages,
-			 prange->start + prange->npages - 1,
-			 prange->npages * PAGE_SIZE);
+		pr_debug("CRIU: start: 0x%llx\t npages: 0x%llx end: 0x%llx\t size: 0x%llx\n",
+			 svm_priv->start_addr, svm_priv->size,
+			 svm_priv->start_addr + svm_priv->size - 1,
+			 svm_priv->size * PAGE_SIZE);
 
 		ret = svm_range_get_attr(p, mm, svm_priv->start_addr,
 					 svm_priv->size,
@@ -4409,11 +4432,10 @@ int kfd_criu_checkpoint_svm(struct kfd_process *p,
 		}
 
 		*priv_data_offset += svm_priv_data_size;
-
 	}
 
-
 exit_priv:
+	kvfree(ranges);
 	kfree(svm_priv);
 exit_query:
 	kfree(query_attr);
