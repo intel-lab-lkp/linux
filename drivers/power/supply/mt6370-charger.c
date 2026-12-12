@@ -748,6 +748,13 @@ static int mt6370_chg_init_otg_regulator(struct mt6370_priv *priv)
 	return PTR_ERR_OR_ZERO(priv->rdev);
 }
 
+static void mt6370_chg_quiesce_bc12_work(void *data)
+{
+	struct mt6370_priv *priv = data;
+
+	cancel_work_sync(&priv->bc12_work);
+}
+
 static int mt6370_chg_init_psy(struct mt6370_priv *priv)
 {
 	struct power_supply_config cfg = {
@@ -874,10 +881,6 @@ static int mt6370_chg_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "Failed to init OTG regulator\n");
 
-	ret = mt6370_chg_init_psy(priv);
-	if (ret)
-		return dev_err_probe(dev, ret, "Failed to init psy\n");
-
 	ret = devm_mutex_init(dev, &priv->attach_lock);
 	if (ret)
 		return ret;
@@ -895,6 +898,14 @@ static int mt6370_chg_probe(struct platform_device *pdev)
 	ret = devm_delayed_work_autocancel(dev, &priv->mivr_dwork, mt6370_chg_mivr_dwork_func);
 	if (ret)
 		return dev_err_probe(dev, ret, "Failed to init mivr delayed work\n");
+
+	ret = mt6370_chg_init_psy(priv);
+	if (ret)
+		return dev_err_probe(dev, ret, "Failed to init psy\n");
+
+	ret = devm_add_action_or_reset(dev, mt6370_chg_quiesce_bc12_work, priv);
+	if (ret)
+		return ret;
 
 	ret = mt6370_chg_init_setting(priv);
 	if (ret)
