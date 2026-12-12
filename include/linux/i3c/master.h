@@ -99,8 +99,6 @@ struct i2c_dev_desc {
 
 /**
  * struct i3c_ibi_slot - I3C IBI (In-Band Interrupt) slot
- * @work: work associated to this slot. The IBI handler will be called from
- *	  there
  * @dev: the I3C device that has generated this IBI
  * @len: length of the payload associated to this IBI
  * @data: payload buffer
@@ -115,11 +113,12 @@ struct i2c_dev_desc {
  * simple kmalloc-based allocation, the generic IBI slot pool can be used.
  */
 struct i3c_ibi_slot {
-	struct work_struct work;
 	struct i3c_dev_desc *dev;
 	unsigned int len;
 	void *data;
 };
+
+struct i3c_core_ibi_slot;
 
 /**
  * struct i3c_device_ibi_info - IBI information attached to a specific device
@@ -134,10 +133,17 @@ struct i3c_ibi_slot {
  *		     time. All messages IBIs exceeding this limit should be
  *		     rejected by the master
  * @num_slots: number of IBI slots reserved for this device
+ * @queue_lock: serializes @enabled and @free_slots with i3c_master_queue_ibi()
  * @enabled: reflect the IBI status
+ * @free_slots: free list of core IBI work items owned by this object
+ * @slots: array of @num_slots core IBI work items
+ * @payload_buf: backing buffer for @slots payloads
+ * @i3cdev: target &struct i3c_device passed to @handler
  * @wq: workqueue used to execute IBI handlers.
+ * @rcu: RCU head deferring kfree() until in-flight i3c_master_queue_ibi()
+ *	 readers complete
  * @handler: IBI handler specified at i3c_device_request_ibi() call time. This
- *	     handler will be called from the controller workqueue, and as such
+ *	     handler will be called from @wq, and as such
  *	     is allowed to sleep (though it is recommended to process the IBI
  *	     as fast as possible to not stall processing of other IBIs queued
  *	     on the same workqueue).
@@ -157,8 +163,15 @@ struct i3c_device_ibi_info {
 	atomic_t pending_ibis;
 	unsigned int max_payload_len;
 	unsigned int num_slots;
+	/* Serializes enabled state and free_slots with i3c_master_queue_ibi() */
+	spinlock_t queue_lock;
 	unsigned int enabled;
+	struct list_head free_slots;
+	struct i3c_core_ibi_slot *slots;
+	void *payload_buf;
+	struct i3c_device *i3cdev;
 	struct workqueue_struct *wq;
+	struct rcu_head rcu;
 	void (*handler)(struct i3c_device *dev,
 			const struct i3c_ibi_payload *payload);
 };
@@ -467,10 +480,12 @@ struct i3c_bus {
  *		 flag set and then deactivate the hardware IRQ on the
  *		 controller end.
  *		 This method is mandatory only if ->request_ibi is not NULL.
- * @recycle_ibi_slot: recycle an IBI slot. Called every time an IBI has been
- *		      processed by its handler. The IBI slot should be put back
- *		      in the IBI slot pool so that the controller can re-use it
- *		      for a future IBI
+ * @recycle_ibi_slot: recycle an IBI slot. Called synchronously from
+ *		      i3c_master_queue_ibi() once the core has copied or
+ *		      dropped the IBI payload, including from atomic/IRQ
+ *		      context under any lock the caller holds across
+ *		      i3c_master_queue_ibi(). The IBI slot should be put back
+ *		      in the IBI slot pool for future IBIs.
  *		      This method is mandatory only if ->request_ibi is not
  *		      NULL.
  * @enable_hotjoin: enable hot join event detect.
