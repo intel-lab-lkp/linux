@@ -1104,6 +1104,19 @@ static int __init txx9dmac_chan_probe(struct platform_device *pdev)
 
 	INIT_LIST_HEAD(&dc->dma.channels);
 	dc->ddev = platform_get_drvdata(dmac_dev);
+
+	if (is_dmac64(dc))
+		dc->ch_regs = &__txx9dmac_regs(dc->ddev)->CHAN[ch];
+	else
+		dc->ch_regs = &__txx9dmac_regs32(dc->ddev)->CHAN[ch];
+	spin_lock_init(&dc->lock);
+
+	INIT_LIST_HEAD(&dc->active_list);
+	INIT_LIST_HEAD(&dc->queue);
+	INIT_LIST_HEAD(&dc->free_list);
+
+	txx9dmac_reset_chan(dc);
+
 	if (dc->ddev->irq < 0) {
 		irq = platform_get_irq(pdev, 0);
 		if (irq < 0)
@@ -1120,18 +1133,6 @@ static int __init txx9dmac_chan_probe(struct platform_device *pdev)
 	dc->chan.device = &dc->dma;
 	list_add_tail(&dc->chan.device_node, &dc->chan.device->channels);
 	dma_cookie_init(&dc->chan);
-
-	if (is_dmac64(dc))
-		dc->ch_regs = &__txx9dmac_regs(dc->ddev)->CHAN[ch];
-	else
-		dc->ch_regs = &__txx9dmac_regs32(dc->ddev)->CHAN[ch];
-	spin_lock_init(&dc->lock);
-
-	INIT_LIST_HEAD(&dc->active_list);
-	INIT_LIST_HEAD(&dc->queue);
-	INIT_LIST_HEAD(&dc->free_list);
-
-	txx9dmac_reset_chan(dc);
 
 	platform_set_drvdata(pdev, dc);
 
