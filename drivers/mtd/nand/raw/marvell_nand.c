@@ -3036,6 +3036,7 @@ static void marvell_nfc_remove(struct platform_device *pdev)
 		dma_release_channel(nfc->dma_chan);
 	}
 
+	devm_free_irq(&pdev->dev, platform_get_irq(pdev, 0), nfc);
 	clk_disable_unprepare(nfc->reg_clk);
 	clk_disable_unprepare(nfc->core_clk);
 }
