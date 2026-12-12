@@ -789,12 +789,6 @@ static int compare_symbols(const void *a, const void *b)
 	const struct sym_entry *sb = *(const struct sym_entry **)b;
 	int wa, wb;
 
-	/* sort by address first */
-	if (sa->addr > sb->addr)
-		return 1;
-	if (sa->addr < sb->addr)
-		return -1;
-
 	/* sort by "weakness" type */
 	wa = (sa->sym[0] == 'w') || (sa->sym[0] == 'W');
 	wb = (sb->sym[0] == 'w') || (sb->sym[0] == 'W');
@@ -819,7 +813,18 @@ static int compare_symbols(const void *a, const void *b)
 
 static void sort_symbols(void)
 {
-	qsort(table, table_cnt, sizeof(table[0]), compare_symbols);
+	unsigned int start, end;
+
+	/* sysmap_read() supplies symbols in address order. Sort aliases. */
+	for (start = 0; start < table_cnt; start = end) {
+		end = start + 1;
+		while (end < table_cnt && table[end]->addr == table[start]->addr)
+			end++;
+
+		if (end - start > 1)
+			qsort(table + start, end - start, sizeof(table[0]),
+			      compare_symbols);
+	}
 }
 
 int main(int argc, char **argv)
