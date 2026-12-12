@@ -20,6 +20,7 @@
 #include <drm/drm_managed.h>
 #include <drm/drm_module.h>
 #include <drm/drm_print.h>
+#include <drm/drm_probe_helper.h>
 
 #include "mgag200_drv.h"
 
@@ -275,8 +276,10 @@ mgag200_pci_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 	dev = &mdev->base;
 
 	ret = drm_dev_register(dev, 0);
-	if (ret)
+	if (ret) {
+		drm_kms_helper_poll_fini(dev);
 		return ret;
+	}
 
 	/*
 	 * FIXME: A 24-bit color depth does not work with 24 bpp on
@@ -291,6 +294,7 @@ static void mgag200_pci_remove(struct pci_dev *pdev)
 {
 	struct drm_device *dev = pci_get_drvdata(pdev);
 
+	drm_kms_helper_poll_fini(dev);
 	drm_dev_unregister(dev);
 	drm_atomic_helper_shutdown(dev);
 }
