@@ -30,3 +30,17 @@ config DRM_SSD130X_SPI
 	  Say Y here if the SSD13xx OLED display is connected via SPI bus.
 
 	  If M is selected the module will be called ssd130x-spi.
+
+config DRM_SSD2677
+	tristate "DRM support for Solomon SSD2677 e-paper displays"
+	depends on DRM && SPI && MMU
+	select DRM_CLIENT_SELECTION
+	select DRM_GEM_SHMEM_HELPER
+	select DRM_KMS_HELPER
+	help
+	  DRM driver for e-paper panels on the Solomon SSD2677 controller,
+	  connected through SPI, as found on the Veidoo E7 e-book reader.
+	  The panel shows XRGB8888 framebuffers in black and white and only
+	  the damaged areas are updated.
+
+	  If M is selected the module will be called ssd2677.
