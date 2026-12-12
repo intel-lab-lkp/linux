@@ -150,6 +150,12 @@ module_param(fnlock_default, bool, 0444);
 #define ASUS_USB0_PWR_EC0_CSEE_OFF	0xB7
 #define ASUS_USB0_PWR_EC0_CSEE_ON	0xB8
 
+#define ASUS_KBD_PWM_MAX_BRIGHTNESS	255
+#define ASUS_EC_METHOD_SET_PWM		"\\_SB.PCI0.LPCB.EC0.ST9E"
+#define ASUS_EC_METHOD_GET_PWM		"\\_SB.PCI0.LPCB.EC0.ST8E"
+#define ASUS_EC_REG_KBD_PWM		0x1F
+#define ASUS_EC_KBD_PWM_MASK		0xFF
+
 static const char * const ashs_ids[] = { "ATK4001", "ATK4002", NULL };
 
 static int throttle_thermal_policy_write(struct asus_wmi *);
@@ -259,7 +265,10 @@ struct asus_wmi {
 	int kbd_led_wk;
 	bool kbd_led_notify;
 	bool kbd_led_avail;
+	bool kbd_led_pwm;
 	bool kbd_led_registered;
+	acpi_handle kbd_pwm_set_handle;
+	acpi_handle kbd_pwm_get_handle;
 	struct led_classdev lightbar_led;
 	int lightbar_led_wk;
 	struct led_classdev micmute_led;
@@ -1894,18 +1903,140 @@ static enum led_brightness tpd_led_get(struct led_classdev *led_cdev)
 	return read_tpd_led_state(asus);
 }
 
+/* Perceptual 16-step curve (gamma ~1.8) for EC PWM hotkey stepping */
+static const u8 asus_kbd_pwm_steps[] = {
+	0, 6, 10, 16, 25, 36, 49, 63, 76, 94, 113, 134, 156, 179, 204, 229, 255
+};
+
+static void asus_kbd_pwm_set(struct asus_wmi *asus, int value)
+{
+	u8 pwm = clamp_val(value, 0, ASUS_KBD_PWM_MAX_BRIGHTNESS);
+	union acpi_object args[3] = {
+		{ .integer = { .type = ACPI_TYPE_INTEGER,
+			       .value = ASUS_EC_REG_KBD_PWM } },
+		{ .integer = { .type = ACPI_TYPE_INTEGER,
+			       .value = ASUS_EC_KBD_PWM_MASK } },
+		{ .integer = { .type = ACPI_TYPE_INTEGER,
+			       .value = pwm } },
+	};
+	struct acpi_object_list arg_list = {
+		.count = ARRAY_SIZE(args),
+		.pointer = args,
+	};
+	acpi_status status;
+
+	guard(mutex)(&asus_wmi_eval_lock);
+	status = acpi_evaluate_object(asus->kbd_pwm_set_handle, NULL,
+				      &arg_list, NULL);
+	if (ACPI_FAILURE(status))
+		dev_dbg(&asus->platform_device->dev,
+			"Failed to set keyboard backlight PWM: %#x\n", status);
+}
+
+static int asus_kbd_pwm_get(struct asus_wmi *asus, int *level)
+{
+	union acpi_object args[2] = {
+		{ .integer = { .type = ACPI_TYPE_INTEGER,
+			       .value = ASUS_EC_REG_KBD_PWM } },
+		{ .integer = { .type = ACPI_TYPE_INTEGER,
+			       .value = 0x00 } },
+	};
+	struct acpi_object_list arg_list = {
+		.count = ARRAY_SIZE(args),
+		.pointer = args,
+	};
+	unsigned long long res;
+	acpi_status status;
+
+	scoped_guard(mutex, &asus_wmi_eval_lock)
+		status = acpi_evaluate_integer(asus->kbd_pwm_get_handle, NULL,
+					       &arg_list, &res);
+	if (ACPI_FAILURE(status))
+		return -EIO;
+
+	if (level)
+		*level = min_t(unsigned long long, res,
+			       ASUS_KBD_PWM_MAX_BRIGHTNESS);
+	return 0;
+}
+
+static int asus_kbd_pwm_step_up(int current_val)
+{
+	size_t i;
+
+	for (i = 0; i < ARRAY_SIZE(asus_kbd_pwm_steps); i++) {
+		if (asus_kbd_pwm_steps[i] > current_val)
+			return asus_kbd_pwm_steps[i];
+	}
+	return ASUS_KBD_PWM_MAX_BRIGHTNESS;
+}
+
+static int asus_kbd_pwm_step_down(int current_val)
+{
+	int i;
+
+	for (i = ARRAY_SIZE(asus_kbd_pwm_steps) - 1; i >= 0; i--) {
+		if (asus_kbd_pwm_steps[i] < current_val)
+			return asus_kbd_pwm_steps[i];
+	}
+	return 0;
+}
+
+static void asus_kbd_pwm_init(struct asus_wmi *asus, int *led_val)
+{
+	acpi_handle set_handle, get_handle;
+	int val;
+
+	if (!asus->kbd_led_avail || !asus->driver->quirks->kbd_led_ec_pwm)
+		return;
+
+	if (!acpi_has_method(NULL, ASUS_EC_METHOD_SET_PWM) ||
+	    ACPI_FAILURE(acpi_get_handle(NULL, ASUS_EC_METHOD_SET_PWM,
+					 &set_handle)) ||
+	    ACPI_FAILURE(acpi_get_handle(NULL, ASUS_EC_METHOD_GET_PWM,
+					 &get_handle)))
+		return;
+
+	asus->kbd_pwm_set_handle = set_handle;
+	asus->kbd_pwm_get_handle = get_handle;
+	if (asus_kbd_pwm_get(asus, &val)) {
+		asus->kbd_pwm_set_handle = NULL;
+		asus->kbd_pwm_get_handle = NULL;
+		return;
+	}
+
+	asus->kbd_led_pwm = true;
+	asus->kbd_led.max_brightness = ASUS_KBD_PWM_MAX_BRIGHTNESS;
+	*led_val = val;
+	dev_dbg(&asus->platform_device->dev,
+		"Using 256-level EC PWM keyboard backlight control\n");
+}
+
 static void kbd_led_update(struct asus_wmi *asus)
 {
-	int ctrl_param = 0;
+	int value;
 
 	scoped_guard(spinlock_irqsave, &asus_ref.lock)
-		ctrl_param = 0x80 | (asus->kbd_led_wk & 0x7F);
-	asus_wmi_set_devstate(ASUS_WMI_DEVID_KBD_BACKLIGHT, ctrl_param, NULL);
+		value = asus->kbd_led_wk;
+
+	if (asus->kbd_led_pwm) {
+		asus_kbd_pwm_set(asus, value);
+		return;
+	}
+
+	asus_wmi_set_devstate(ASUS_WMI_DEVID_KBD_BACKLIGHT,
+			      0x80 | (value & 0x7F), NULL);
 }
 
 static int kbd_led_read(struct asus_wmi *asus, int *level, int *env)
 {
 	int retval;
+
+	if (asus->kbd_led_pwm) {
+		if (env)
+			*env = 0;
+		return asus_kbd_pwm_get(asus, level);
+	}
 
 	/*
 	 * bits 0-2: level
@@ -1938,7 +2069,8 @@ static void do_kbd_led_set(struct led_classdev *led_cdev, int value)
 	asus = container_of(led_cdev, struct asus_wmi, kbd_led);
 
 	scoped_guard(spinlock_irqsave, &asus_ref.lock)
-		asus->kbd_led_wk = clamp_val(value, 0, ASUS_EV_MAX_BRIGHTNESS);
+		asus->kbd_led_wk = clamp_val(value, 0,
+					     asus->kbd_led.max_brightness);
 
 	if (asus->kbd_led_avail)
 		kbd_led_update(asus);
@@ -1962,7 +2094,8 @@ static int kbd_led_set(struct led_classdev *led_cdev, enum led_brightness value)
 static void kbd_led_set_by_kbd(struct asus_wmi *asus, int value)
 {
 	scoped_guard(spinlock_irqsave, &asus_ref.lock) {
-		asus->kbd_led_wk = clamp_val(value, 0, ASUS_EV_MAX_BRIGHTNESS);
+		asus->kbd_led_wk = clamp_val(value, 0,
+					     asus->kbd_led.max_brightness);
 		asus->kbd_led_notify = true;
 	}
 	queue_work(asus->led_workqueue, &asus->kbd_led_work);
@@ -2188,6 +2321,7 @@ static int asus_wmi_led_init(struct asus_wmi *asus)
 	asus->kbd_led.max_brightness = ASUS_EV_MAX_BRIGHTNESS;
 	asus->kbd_led_avail = !asus->driver->quirks->kbd_led_no_wmi &&
 			      !kbd_led_read(asus, &led_val, NULL);
+	asus_kbd_pwm_init(asus, &led_val);
 	INIT_WORK(&asus->kbd_led_work, kbd_led_update_all);
 
 	if (asus->kbd_led_avail) {
@@ -4737,18 +4871,29 @@ static void asus_wmi_handle_event_code(int code, struct asus_wmi *asus)
 		led_value = asus->kbd_led_wk;
 
 	if (code == NOTIFY_KBD_BRTUP) {
-		kbd_led_set_by_kbd(asus, led_value + 1);
+		int next = asus->kbd_led_pwm ?
+			   asus_kbd_pwm_step_up(led_value) : led_value + 1;
+
+		kbd_led_set_by_kbd(asus, next);
 		return;
 	}
 	if (code == NOTIFY_KBD_BRTDWN) {
-		kbd_led_set_by_kbd(asus, led_value - 1);
+		int next = asus->kbd_led_pwm ?
+			   asus_kbd_pwm_step_down(led_value) : led_value - 1;
+
+		kbd_led_set_by_kbd(asus, next);
 		return;
 	}
 	if (code == NOTIFY_KBD_BRTTOGGLE) {
-		if (led_value >= ASUS_EV_MAX_BRIGHTNESS)
-			kbd_led_set_by_kbd(asus, 0);
+		int next;
+
+		if (led_value >= (int)asus->kbd_led.max_brightness)
+			next = 0;
+		else if (asus->kbd_led_pwm)
+			next = asus_kbd_pwm_step_up(led_value);
 		else
-			kbd_led_set_by_kbd(asus, led_value + 1);
+			next = led_value + 1;
+		kbd_led_set_by_kbd(asus, next);
 		return;
 	}
 

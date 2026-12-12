@@ -103,6 +103,12 @@ static struct quirk_entry quirk_asus_b9406caa = {
 	.kbd_led_no_readback = true,
 };
 
+/* P5440FA: EC supports 256-level keyboard backlight PWM via ST9E/ST8E */
+static struct quirk_entry quirk_asus_p5440fa = {
+	.wmi_backlight_set_devstate = true,
+	.kbd_led_ec_pwm = true,
+};
+
 static struct quirk_entry quirk_asus_q500a = {
 	.filter_i8042_e1_extended_codes = true,
 	.wmi_backlight_set_devstate = true,
@@ -194,6 +200,15 @@ static const struct dmi_system_id asus_quirks[] = {
 			DMI_MATCH(DMI_BOARD_NAME, "B9406CAA"),
 		},
 		.driver_data = &quirk_asus_b9406caa,
+	},
+	{
+		.callback = dmi_matched,
+		.ident = "ASUS ExpertBook P5440FA",
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "ASUSTeK COMPUTER INC."),
+			DMI_MATCH(DMI_BOARD_NAME, "P5440FA"),
+		},
+		.driver_data = &quirk_asus_p5440fa,
 	},
 	{
 		.callback = dmi_matched,
