@@ -1610,15 +1610,12 @@ void xprt_end_transmit(struct rpc_task *task)
 /**
  * xprt_request_transmit - send an RPC request on a transport
  * @req: pointer to request to transmit
- * @snd_task: RPC task that owns the transport lock
  *
  * This performs the transmission of a single request.
- * Note that if the request is not the same as snd_task, then it
- * does need to be pinned.
  * Returns '0' on success.
  */
 static int
-xprt_request_transmit(struct rpc_rqst *req, struct rpc_task *snd_task)
+xprt_request_transmit(struct rpc_rqst *req)
 {
 	struct rpc_xprt *xprt = req->rq_xprt;
 	struct rpc_task *task = req->rq_task;
@@ -1710,7 +1707,7 @@ xprt_transmit(struct rpc_task *task)
 			break;
 		xprt_pin_rqst(next);
 		spin_unlock(&xprt->queue_lock);
-		status = xprt_request_transmit(next, task);
+		status = xprt_request_transmit(next);
 		if (status == -EBADMSG && next != req)
 			status = 0;
 		spin_lock(&xprt->queue_lock);
