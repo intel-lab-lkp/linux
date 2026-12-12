@@ -190,6 +190,22 @@ out:
 }
 
 /*
+ * Windows may create a volume whose size in sectors is not a multiple of
+ * the cluster size.  The size of the $BadClus:$Bad stream is then taken
+ * from the sector count and rounded up to a cluster boundary, so the
+ * stream ends one cluster past the volume.  Windows and ntfs-3g accept
+ * such volumes, so tolerate that single-cluster overshoot for this stream.
+ */
+static bool is_badclus_data(const struct mft_inode *mi,
+			    const struct ATTRIB *attr)
+{
+	return mi->rno == MFT_REC_BADCLUST &&
+	       le32_to_cpu(attr->type) == ATTR_DATA &&
+	       attr->name_len == ARRAY_SIZE(BAD_NAME) &&
+	       !memcmp(attr_name(attr), BAD_NAME, sizeof(BAD_NAME));
+}
+
+/*
  * mi_enum_attr - start/continue attributes enumeration in record.
  *
  * NOTE: mi->mrec - memory of size sbi->record_size
@@ -202,7 +218,7 @@ struct ATTRIB *mi_enum_attr(struct ntfs_inode *ni, struct mft_inode *mi,
 	u32 used = le32_to_cpu(rec->used);
 	u32 t32, off, asize, prev_type;
 	u16 t16;
-	u64 svcn, evcn, data_size, alloc_size, tot_size;
+	u64 svcn, evcn, data_size, alloc_size, tot_size, max_size, max_clst;
 
 	if (!attr) {
 		u32 total = le32_to_cpu(rec->total);
@@ -311,6 +327,21 @@ struct ATTRIB *mi_enum_attr(struct ntfs_inode *ni, struct mft_inode *mi,
 		goto out;
 
 	/*
+	 * The volume size is normally the upper bound for an attribute, and
+	 * sbi->used.bitmap.nbits is the number of clusters in the volume.
+	 * $BadClus:$Bad is the exception: its size is derived from the sector
+	 * count and rounded up to a cluster boundary, so allow it to end one
+	 * cluster past the volume.
+	 */
+	max_size = mi->sbi->volume.size;
+	max_clst = mi->sbi->used.bitmap.nbits;
+
+	if (is_badclus_data(mi, attr)) {
+		max_size = ALIGN(max_size, mi->sbi->cluster_size);
+		max_clst = max_size >> mi->sbi->cluster_bits;
+	}
+
+	/*
 	 * Check start/end vcn.  svcn == 0 with evcn == -1 (U64_MAX) is the
 	 * sentinel for an empty non-resident attribute (no allocated
 	 * clusters) and must be accepted: "svcn > evcn + 1" tolerates it,
@@ -338,7 +369,7 @@ struct ATTRIB *mi_enum_attr(struct ntfs_inode *ni, struct mft_inode *mi,
 #endif
 	} else {
 		/* Check out of volume for normal attribute. */
-		if (evcn != U64_MAX && evcn >= mi->sbi->used.bitmap.nbits)
+		if (evcn != U64_MAX && evcn >= max_clst)
 			goto out;
 	}
 
@@ -370,7 +401,7 @@ struct ATTRIB *mi_enum_attr(struct ntfs_inode *ni, struct mft_inode *mi,
 		if (attr->nres.c_unit)
 			goto out;
 
-		if (alloc_size > mi->sbi->volume.size)
+		if (alloc_size > max_size)
 			goto out;
 	}
 
