@@ -15732,7 +15732,8 @@ static int nl80211_set_cqm_rssi(struct genl_info *info,
 		    !rdev->ops->set_cqm_rssi_range_config)
 			return -EOPNOTSUPP;
 	} else {
-		if (!rdev->ops->set_cqm_rssi_config)
+		if (!rdev->ops->set_cqm_rssi_config &&
+		    !rdev->ops->set_cqm_rssi_range_config)
 			return -EOPNOTSUPP;
 	}
 
