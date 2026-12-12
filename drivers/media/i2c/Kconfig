@@ -1046,6 +1046,16 @@ config VIDEO_DW9807_VCM
 	  capability. This is designed for linear control of
 	  voice coil motors, controlled via I2C serial interface.
 
+config VIDEO_LC89821X
+	tristate "LC89821x lens voice coil support"
+	select V4L2_CCI_I2C
+	help
+	  This is a driver for the ON Semiconductor LC898217XC and
+	  LC898219XI camera lens voice coil controllers. They are
+	  closed-loop autofocus controllers with 110 mA and 140 mA
+	  constant-current drivers, controlled via an I2C serial
+	  interface.
+
 endif
 
 menu "Flash devices"
