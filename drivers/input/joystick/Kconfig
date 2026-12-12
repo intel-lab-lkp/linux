@@ -16,33 +16,6 @@ menuconfig INPUT_JOYSTICK
 
 if INPUT_JOYSTICK
 
-config JOYSTICK_ANALOG
-	tristate "Classic PC analog joysticks and gamepads"
-	select GAMEPORT
-	help
-	  Say Y here if you have a joystick that connects to the PC
-	  gameport. In addition to the usual PC analog joystick, this driver
-	  supports many extensions, including joysticks with throttle control,
-	  with rudders, additional hats and buttons compatible with CH
-	  Flightstick Pro, ThrustMaster FCS, 6 and 8 button gamepads, or
-	  Saitek Cyborg joysticks.
-
-	  Please read the file <file:Documentation/input/joydev/joystick.rst> which
-	  contains more information.
-
-	  To compile this driver as a module, choose M here: the
-	  module will be called analog.
-
-config JOYSTICK_A3D
-	tristate "Assassin 3D and MadCatz Panther devices"
-	select GAMEPORT
-	help
-	  Say Y here if you have an FPGaming or MadCatz controller using the
-	  A3D protocol over the PC gameport.
-
-	  To compile this driver as a module, choose M here: the
-	  module will be called a3d.
-
 config JOYSTICK_ADC
 	tristate "Simple joystick connected over ADC"
 	depends on IIO
@@ -53,96 +26,6 @@ config JOYSTICK_ADC
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called adc-joystick.
-
-config JOYSTICK_ADI
-	tristate "Logitech ADI digital joysticks and gamepads"
-	select GAMEPORT
-	depends on ADI!=m # avoid module name conflict
-	help
-	  Say Y here if you have a Logitech controller using the ADI
-	  protocol over the PC gameport.
-
-	  To compile this driver as a module, choose M here: the
-	  module will be called adi.
-
-config JOYSTICK_COBRA
-	tristate "Creative Labs Blaster Cobra gamepad"
-	select GAMEPORT
-	help
-	  Say Y here if you have a Creative Labs Blaster Cobra gamepad.
-
-	  To compile this driver as a module, choose M here: the
-	  module will be called cobra.
-
-config JOYSTICK_GF2K
-	tristate "Genius Flight2000 Digital joysticks and gamepads"
-	select GAMEPORT
-	help
-	  Say Y here if you have a Genius Flight2000 or MaxFighter digitally
-	  communicating joystick or gamepad.
-
-	  To compile this driver as a module, choose M here: the
-	  module will be called gf2k.
-
-config JOYSTICK_GRIP
-	tristate "Gravis GrIP joysticks and gamepads"
-	select GAMEPORT
-	help
-	  Say Y here if you have a Gravis controller using the GrIP protocol
-	  over the PC gameport.
-
-	  To compile this driver as a module, choose M here: the
-	  module will be called grip.
-
-config JOYSTICK_GRIP_MP
-	tristate "Gravis GrIP MultiPort"
-	select GAMEPORT
-	help
-	  Say Y here if you have the original Gravis GrIP MultiPort, a hub
-	  that connects to the gameport and you connect gamepads to it.
-
-	  To compile this driver as a module, choose M here: the
-	  module will be called grip_mp.
-
-config JOYSTICK_GUILLEMOT
-	tristate "Guillemot joysticks and gamepads"
-	select GAMEPORT
-	help
-	  Say Y here if you have a Guillemot joystick using a digital
-	  protocol over the PC gameport.
-
-	  To compile this driver as a module, choose M here: the
-	  module will be called guillemot.
-
-config JOYSTICK_INTERACT
-	tristate "InterAct digital joysticks and gamepads"
-	select GAMEPORT
-	help
-	  Say Y here if you have an InterAct gameport or joystick
-	  communicating digitally over the gameport.
-
-	  To compile this driver as a module, choose M here: the
-	  module will be called interact.
-
-config JOYSTICK_SIDEWINDER
-	tristate "Microsoft SideWinder digital joysticks and gamepads"
-	select GAMEPORT
-	help
-	  Say Y here if you have a Microsoft controller using the Digital
-	  Overdrive protocol over PC gameport.
-
-	  To compile this driver as a module, choose M here: the
-	  module will be called sidewinder.
-
-config JOYSTICK_TMDC
-	tristate "ThrustMaster DirectConnect joysticks and gamepads"
-	select GAMEPORT
-	help
-	  Say Y here if you have a ThrustMaster controller using the
-	  DirectConnect (BSP) protocol over the PC gameport.
-
-	  To compile this driver as a module, choose M here: the
-	  module will be called tmdc.
 
 source "drivers/input/joystick/iforce/Kconfig"
 
@@ -279,17 +162,6 @@ config JOYSTICK_AS5011
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called as5011.
-
-config JOYSTICK_JOYDUMP
-	tristate "Gameport data dumper"
-	select GAMEPORT
-	help
-	  Say Y here if you want to dump data from your joystick into the system
-	  log for debugging purposes. Say N if you are making a production
-	  configuration or aren't sure.
-
-	  To compile this driver as a module, choose M here: the
-	  module will be called joydump.
 
 config JOYSTICK_XPAD
 	tristate "Xbox gamepad support"
