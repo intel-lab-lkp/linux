@@ -3142,6 +3142,11 @@ static const struct dev_pm_ops	mxc_jpeg_pm_ops = {
 static void mxc_jpeg_remove(struct platform_device *pdev)
 {
 	struct mxc_jpeg_dev *jpeg = platform_get_drvdata(pdev);
+	int irq;
+
+	irq = platform_get_irq(pdev, 0);
+	if (irq > 0)
+		disable_irq(irq);
 
 	mxc_jpeg_free_slot_data(jpeg);
 
