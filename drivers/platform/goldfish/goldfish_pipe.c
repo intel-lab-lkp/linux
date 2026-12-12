@@ -864,6 +864,7 @@ static void goldfish_pipe_device_deinit(struct platform_device *pdev,
 					struct goldfish_pipe_dev *dev)
 {
 	misc_deregister(&dev->miscdev);
+	devm_free_irq(&pdev->dev, dev->irq, dev);
 	kfree(dev->pipes);
 	kfree(dev->buffers);
 }
