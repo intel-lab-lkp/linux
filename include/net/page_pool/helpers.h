@@ -510,16 +510,16 @@ static inline void page_pool_nid_changed(struct page_pool *pool, int new_nid)
  * @pool: queried page pool
  *
  * Check if page pool will return buffers which are unreadable to the CPU /
- * kernel. This will only be the case if user space bound a memory provider (mp)
- * which returns unreadable memory to the queue served by the page pool.
- * If %PP_FLAG_ALLOW_UNREADABLE_NETMEM was set but there is no mp bound
- * this helper will return false. See also netif_rxq_has_unreadable_mp().
+ * kernel. This is only the case when the pool uses a memory provider (mp)
+ * whose memory is not readable by the kernel. A readable memory provider, or
+ * %PP_FLAG_ALLOW_UNREADABLE_NETMEM with no mp bound, will return false.
+ * See also netif_rxq_has_unreadable_mp().
  *
  * Return: true if memory allocated by the page pool may be unreadable
  */
 static inline bool page_pool_is_unreadable(struct page_pool *pool)
 {
-	return !!pool->mp_ops;
+	return pool->mp_ops && !pool->readable;
 }
 
 #endif /* _NET_PAGE_POOL_HELPERS_H */
