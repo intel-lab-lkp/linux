@@ -57,7 +57,8 @@ static ssize_t ext2_dio_read_iter(struct kiocb *iocb, struct iov_iter *to)
 	inode_lock_shared(inode);
 	ret = iomap_dio_rw(iocb, to, ext2_iomap_next, NULL, 0, NULL, 0);
 	inode_unlock_shared(inode);
-	trace_ext2_dio_read_end(iocb, to, ret);
+	if (ret != -EIOCBQUEUED)
+		trace_ext2_dio_read_end(iocb, to, ret);
 
 	return ret;
 }
@@ -169,7 +170,8 @@ out_unlock:
 	inode_unlock(inode);
 	if (status)
 		trace_ext2_dio_write_buff_end(iocb, from, status);
-	trace_ext2_dio_write_end(iocb, from, ret);
+	if (ret != -EIOCBQUEUED)
+		trace_ext2_dio_write_end(iocb, from, ret);
 	return ret;
 }
 
