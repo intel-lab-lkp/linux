@@ -111,8 +111,7 @@
 		/* a core leaves reset at physical 0, an alias of this page;
 		 * platsmp.c keeps its trampoline here (2 MiB PMD-aligned) */
 		cpu_reset_page: cpu-reset@80000000 {
-			reg = <0x80000000 0x200000>;
-			no-map;
+			reg = <0x80000000 0x1000>;
 		};
 	};
 
@@ -309,7 +308,8 @@
 		/* UART0: the 30-pin connector's serial console (ADT uart0,
 		 * "boot-console"). */
 		uart0: serial@2500000 {
-			compatible = "apple,s5l-uart", "samsung,s3c6400-uart";
+			compatible = "apple,s5l8940x-uart", "apple,s5l-uart",
+				     "samsung,s3c6400-uart";
 			reg = <0x2500000 0x1000>;
 			interrupts = <21>;
 			clocks = <&uart_clk>, <&uart_clk>;
@@ -780,9 +780,9 @@
 					       "0", "0", "1";
 			};
 
-			gyro@6a {
+			gyro@68 {
 				compatible = "st,l3g4200d-gyro";
-				reg = <0x6a>;
+				reg = <0x68>;
 				mount-matrix = "1", "0", "0",
 					       "0", "1", "0",
 					       "0", "0", "1";
