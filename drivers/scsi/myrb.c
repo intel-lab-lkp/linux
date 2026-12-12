@@ -1236,16 +1236,16 @@ static void myrb_cleanup(struct myrb_hba *cb)
 {
 	struct pci_dev *pdev = cb->pdev;
 
+	if (cb->mmio_base && cb->disable_intr)
+		cb->disable_intr(cb->io_base);
+	if (cb->irq)
+		free_irq(cb->irq, cb);
+
 	/* Free the memory mailbox, status, and related structures */
 	myrb_unmap(cb);
 
-	if (cb->mmio_base) {
-		if (cb->disable_intr)
-			cb->disable_intr(cb->io_base);
+	if (cb->mmio_base)
 		iounmap(cb->mmio_base);
-	}
-	if (cb->irq)
-		free_irq(cb->irq, cb);
 	if (cb->io_addr)
 		release_region(cb->io_addr, 0x80);
 	pci_set_drvdata(pdev, NULL);
