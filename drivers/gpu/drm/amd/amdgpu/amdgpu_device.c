@@ -2612,34 +2612,40 @@ init_failed:
 	return r;
 }
 
+static void amdgpu_device_read_reset_magic(struct amdgpu_device *adev,
+					   u8 *magic)
+{
+	if (amdgpu_bo_kmap_is_iomem(adev->gart.bo))
+		memcpy_fromio(magic, (const void __iomem *)adev->gart.ptr,
+			      AMDGPU_RESET_MAGIC_NUM);
+	else
+		memcpy(magic, adev->gart.ptr, AMDGPU_RESET_MAGIC_NUM);
+}
+
 /**
- * amdgpu_device_fill_reset_magic - writes reset magic to gart pointer
- *
+ * amdgpu_device_fill_reset_magic - save the GART reset marker
  * @adev: amdgpu_device pointer
  *
- * Writes a reset magic value to the gart pointer in VRAM.  The driver calls
- * this function before a GPU reset.  If the value is retained after a
- * GPU reset, VRAM has not been lost. Some GPU resets may destroy VRAM contents.
+ * Save the current bytes at the start of the GART table for comparison
+ * after a GPU reset.
  */
 static void amdgpu_device_fill_reset_magic(struct amdgpu_device *adev)
 {
-	memcpy(adev->reset_magic, adev->gart.ptr, AMDGPU_RESET_MAGIC_NUM);
+	amdgpu_device_read_reset_magic(adev, adev->reset_magic);
 }
 
 /**
  * amdgpu_device_check_vram_lost - check if vram is valid
- *
  * @adev: amdgpu_device pointer
  *
- * Checks the reset magic value written to the gart pointer in VRAM.
- * The driver calls this after a GPU reset to see if the contents of
- * VRAM is lost or now.
- * returns true if vram is lost, false if not.
+ * Compare the GART table with the saved reset marker.
  */
 static bool amdgpu_device_check_vram_lost(struct amdgpu_device *adev)
 {
-	if (memcmp(adev->gart.ptr, adev->reset_magic,
-			AMDGPU_RESET_MAGIC_NUM))
+	u8 magic[AMDGPU_RESET_MAGIC_NUM];
+
+	amdgpu_device_read_reset_magic(adev, magic);
+	if (memcmp(magic, adev->reset_magic, AMDGPU_RESET_MAGIC_NUM))
 		return true;
 
 	if (!amdgpu_in_reset(adev))
