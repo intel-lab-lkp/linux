@@ -362,11 +362,6 @@ static int uniphier_mdmac_chan_init(struct platform_device *pdev,
 	if (!irq_name)
 		return -ENOMEM;
 
-	ret = devm_request_irq(dev, irq, uniphier_mdmac_interrupt,
-			       IRQF_SHARED, irq_name, mc);
-	if (ret)
-		return ret;
-
 	mc->mdev = mdev;
 	mc->reg_ch_base = mdev->reg_base + UNIPHIER_MDMAC_CH_OFFSET +
 					UNIPHIER_MDMAC_CH_STRIDE * chan_id;
@@ -374,7 +369,10 @@ static int uniphier_mdmac_chan_init(struct platform_device *pdev,
 	mc->vc.desc_free = uniphier_mdmac_desc_free;
 	vchan_init(&mc->vc, &mdev->ddev);
 
-	return 0;
+	ret = devm_request_irq(dev, irq, uniphier_mdmac_interrupt,
+			       IRQF_SHARED, irq_name, mc);
+
+	return ret;
 }
 
 static int uniphier_mdmac_probe(struct platform_device *pdev)
