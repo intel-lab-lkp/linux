@@ -73,6 +73,7 @@ int adf_cfg_dev_add(struct adf_accel_dev *accel_dev)
 		return -ENOMEM;
 	INIT_LIST_HEAD(&dev_cfg_data->sec_list);
 	init_rwsem(&dev_cfg_data->lock);
+	init_rwsem(&accel_dev->sysfs.lock);
 	accel_dev->cfg = dev_cfg_data;
 	return 0;
 }
@@ -131,11 +132,13 @@ void adf_cfg_dev_remove(struct adf_accel_dev *accel_dev)
 	if (!dev_cfg_data)
 		return;
 
+	down_write(&accel_dev->sysfs.lock);
+	accel_dev->cfg = NULL;
 	down_write(&dev_cfg_data->lock);
 	adf_cfg_section_del_all(&dev_cfg_data->sec_list);
 	up_write(&dev_cfg_data->lock);
 	kfree(dev_cfg_data);
-	accel_dev->cfg = NULL;
+	up_write(&accel_dev->sysfs.lock);
 }
 EXPORT_SYMBOL_GPL(adf_cfg_dev_remove);
 
@@ -353,10 +356,17 @@ int adf_cfg_get_param_value(struct adf_accel_dev *accel_dev,
 			    const char *section, const char *name,
 			    char *value)
 {
-	struct adf_cfg_device_data *cfg = accel_dev->cfg;
+	struct adf_cfg_device_data *cfg;
 	int ret;
 
+	down_read(&accel_dev->sysfs.lock);
+	cfg = accel_dev->cfg;
+	if (!cfg) {
+		up_read(&accel_dev->sysfs.lock);
+		return -ENODATA;
+	}
 	down_read(&cfg->lock);
+	up_read(&accel_dev->sysfs.lock);
 	ret = adf_cfg_key_val_get(accel_dev, section, name, value);
 	up_read(&cfg->lock);
 	return ret;
