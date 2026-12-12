@@ -1045,9 +1045,14 @@ int kvm_vm_ioctl_mte_copy_tags(struct kvm *kvm,
 		maddr = page_address(page);
 
 		if (!write) {
-			if ((folio_test_hugetlb(folio) &&
-			     folio_test_hugetlb_mte_tagged(folio)) ||
-			     page_mte_tagged(page))
+			bool tagged;
+
+			if (folio_test_hugetlb(folio))
+				tagged = folio_test_hugetlb_mte_tagged(folio);
+			else
+				tagged = page_mte_tagged(page);
+
+			if (tagged)
 				num_tags = mte_copy_tags_to_user(tags, maddr,
 							MTE_GRANULES_PER_PAGE);
 			else
