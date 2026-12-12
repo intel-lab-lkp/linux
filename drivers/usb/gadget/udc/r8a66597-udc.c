@@ -1104,15 +1104,25 @@ static void irq_pipe_ready(struct r8a66597 *r8a66597, u16 status, u16 enb)
 		r8a66597_mdfy(r8a66597, 0, CURPIPE, CFIFOSEL);
 
 		ep = &r8a66597->ep[0];
-		req = get_request_from_ep(ep);
-		irq_packet_read(ep, req);
+		req = list_first_entry_or_null(&ep->queue,
+					       struct r8a66597_request, queue);
+		if (req)
+			irq_packet_read(ep, req);
+		else
+			disable_irq_ready(r8a66597, 0);
 	} else {
 		for (pipenum = 1; pipenum < R8A66597_MAX_NUM_PIPE; pipenum++) {
 			check = 1 << pipenum;
 			if ((status & check) && (enb & check)) {
 				r8a66597_write(r8a66597, ~check, BRDYSTS);
 				ep = r8a66597->pipenum2ep[pipenum];
-				req = get_request_from_ep(ep);
+				req = list_first_entry_or_null(&ep->queue,
+							       struct r8a66597_request,
+							       queue);
+				if (!req) {
+					disable_irq_ready(r8a66597, pipenum);
+					continue;
+				}
 				if (ep->ep.desc->bEndpointAddress & USB_DIR_IN)
 					irq_packet_write(ep, req);
 				else
@@ -1134,8 +1144,12 @@ static void irq_pipe_empty(struct r8a66597 *r8a66597, u16 status, u16 enb)
 		r8a66597_write(r8a66597, ~BEMP0, BEMPSTS);
 
 		ep = &r8a66597->ep[0];
-		req = get_request_from_ep(ep);
-		irq_ep0_write(ep, req);
+		req = list_first_entry_or_null(&ep->queue,
+					       struct r8a66597_request, queue);
+		if (req)
+			irq_ep0_write(ep, req);
+		else
+			disable_irq_empty(r8a66597, 0);
 	} else {
 		for (pipenum = 1; pipenum < R8A66597_MAX_NUM_PIPE; pipenum++) {
 			check = 1 << pipenum;
@@ -1369,9 +1383,12 @@ __acquires(r8a66597->lock)
 	case CS_IDST: {
 		struct r8a66597_ep *ep;
 		struct r8a66597_request *req;
+
 		ep = &r8a66597->ep[0];
-		req = get_request_from_ep(ep);
-		transfer_complete(ep, req, 0);
+		req = list_first_entry_or_null(&ep->queue,
+					       struct r8a66597_request, queue);
+		if (req || ep->internal_ccpl)
+			transfer_complete(ep, req, 0);
 		}
 		break;
 
@@ -1418,7 +1435,12 @@ static void sudmac_finish(struct r8a66597 *r8a66597, struct r8a66597_ep *ep)
 	}
 
 	r8a66597_bset(r8a66597, BCLR, ep->fifoctr);
-	req = get_request_from_ep(ep);
+	req = list_first_entry_or_null(&ep->queue,
+				       struct r8a66597_request, queue);
+	if (!req) {
+		r8a66597_sudmac_write(r8a66597, CH0STCLR, DSTSCLR);
+		return;
+	}
 
 	/* prepare parameters */
 	len = r8a66597_sudmac_read(r8a66597, CH0CBC);
