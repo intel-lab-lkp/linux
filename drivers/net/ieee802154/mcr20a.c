@@ -403,6 +403,8 @@ struct mcr20a_local {
 	u8 *buf;
 
 	bool is_tx;
+	/* the interrupt was enabled by a successful start() */
+	bool started;
 
 	/* for writing tx buffer */
 	struct spi_message tx_buf_msg;
@@ -533,16 +535,21 @@ mcr20a_start(struct ieee802154_hw *hw)
 	ret = regmap_update_bits(lp->regmap_dar, DAR_PHY_CTRL2,
 				 DAR_PHY_CTRL2_SEQMSK, 0x0);
 	if (ret < 0)
-		return ret;
+		goto err_disable_irq;
 
 	/* Start the RX sequence */
 	dev_dbg(printdev(lp), "start the RX sequence\n");
 	ret = regmap_update_bits(lp->regmap_dar, DAR_PHY_CTRL1,
 				 DAR_PHY_CTRL1_XCVSEQ_MASK, MCR20A_XCVSEQ_RX);
 	if (ret < 0)
-		return ret;
+		goto err_disable_irq;
 
+	lp->started = true;
 	return 0;
+
+err_disable_irq:
+	disable_irq(lp->spi->irq);
+	return ret;
 }
 
 static void
@@ -552,12 +559,17 @@ mcr20a_stop(struct ieee802154_hw *hw)
 
 	dev_dbg(printdev(lp), "%s\n", __func__);
 
+	/* Not started, or a failed start has already been undone */
+	if (!lp->started)
+		return;
+
 	/* stop all running sequence */
 	regmap_update_bits(lp->regmap_dar, DAR_PHY_CTRL1,
 			   DAR_PHY_CTRL1_XCVSEQ_MASK, MCR20A_XCVSEQ_IDLE);
 
 	/* disable irq */
 	disable_irq(lp->spi->irq);
+	lp->started = false;
 }
 
 static int
