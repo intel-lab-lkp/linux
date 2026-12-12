@@ -703,6 +703,8 @@ static void dcdbas_remove(struct platform_device *dev)
 {
 	unregister_reboot_notifier(&dcdbas_reboot_nb);
 	sysfs_remove_group(&dev->dev.kobj, &dcdbas_attr_group);
+
+	smi_data_buf_free();
 }
 
 static struct platform_driver dcdbas_driver = {
@@ -756,14 +758,6 @@ static void __exit dcdbas_exit(void)
 	 */
 	unregister_reboot_notifier(&dcdbas_reboot_nb);
 
-	/*
-	 * We have to free the buffer here instead of dcdbas_remove
-	 * because only in module exit function we can be sure that
-	 * all sysfs attributes belonging to this module have been
-	 * released.
-	 */
-	if (dcdbas_pdev)
-		smi_data_buf_free();
 	if (bios_buffer)
 		memunmap(bios_buffer);
 	platform_device_unregister(dcdbas_pdev_reg);
