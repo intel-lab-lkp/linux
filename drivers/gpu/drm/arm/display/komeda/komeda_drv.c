@@ -67,6 +67,8 @@ static int komeda_platform_probe(struct platform_device *pdev)
 	if (!mdrv)
 		return -ENOMEM;
 
+	dev_set_drvdata(dev, mdrv);
+
 	mdrv->mdev = komeda_dev_create(dev);
 	if (IS_ERR(mdrv->mdev)) {
 		err = PTR_ERR(mdrv->mdev);
@@ -100,6 +102,7 @@ err_destroy_mdev:
 	komeda_dev_destroy(mdrv->mdev);
 
 free_mdrv:
+	dev_set_drvdata(dev, NULL);
 	devm_kfree(dev, mdrv);
 	return err;
 }

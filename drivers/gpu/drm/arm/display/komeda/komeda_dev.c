@@ -58,6 +58,9 @@ core_id_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	struct komeda_dev *mdev = dev_to_mdev(dev);
 
+	if (!mdev)
+		return -ENODATA;
+
 	return sysfs_emit(buf, "0x%08x\n", mdev->chip.core_id);
 }
 static DEVICE_ATTR_RO(core_id);
@@ -66,9 +69,14 @@ static ssize_t
 config_id_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	struct komeda_dev *mdev = dev_to_mdev(dev);
-	struct komeda_pipeline *pipe = mdev->pipelines[0];
+	struct komeda_pipeline *pipe;
 	union komeda_config_id config_id;
 	int i;
+
+	if (!mdev)
+		return -ENODATA;
+
+	pipe = mdev->pipelines[0];
 
 	memset(&config_id, 0, sizeof(config_id));
 
@@ -89,6 +97,9 @@ static ssize_t
 aclk_hz_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	struct komeda_dev *mdev = dev_to_mdev(dev);
+
+	if (!mdev)
+		return -ENODATA;
 
 	return sysfs_emit(buf, "%lu\n", clk_get_rate(mdev->aclk));
 }
