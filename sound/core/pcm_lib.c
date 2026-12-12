@@ -2317,7 +2317,7 @@ int pcm_lib_apply_appl_ptr(struct snd_pcm_substream *substream,
 		ret = substream->ops->ack(substream);
 		if (ret < 0) {
 			runtime->control->appl_ptr = old_appl_ptr;
-			if (ret == -EPIPE)
+			if (ret == -EPIPE && runtime->state != SNDRV_PCM_STATE_XRUN)
 				__snd_pcm_xrun(substream);
 			return ret;
 		}
