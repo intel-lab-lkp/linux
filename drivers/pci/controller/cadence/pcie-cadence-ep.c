@@ -7,6 +7,7 @@
 #include <linux/delay.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/pci-epc.h>
 #include <linux/platform_device.h>
@@ -672,6 +673,7 @@ int cdns_pcie_ep_setup(struct cdns_pcie_ep *ep)
 	struct cdns_pcie_epf *epf;
 	struct resource *res;
 	struct pci_epc *epc;
+	u8 max_functions;
 	int ret;
 	int i;
 
@@ -700,20 +702,23 @@ int cdns_pcie_ep_setup(struct cdns_pcie_ep *ep)
 	/* Disable all but function 0 (anyway BIT(0) is hardwired to 1). */
 	cdns_pcie_writel(pcie, CDNS_PCIE_LM_EP_FUNC_CFG, BIT(0));
 
+	max_functions = 1;
+	if (of_property_read_u8(np, "max-functions", &max_functions) < 0)
+		max_functions = 1;
+	ep->epf = devm_kzalloc_objs(dev, *ep->epf, max_functions);
+	if (!ep->epf)
+		return -ENOMEM;
+
 	epc = devm_pci_epc_create(dev, &cdns_pcie_epc_ops);
 	if (IS_ERR(epc)) {
 		dev_err(dev, "failed to create epc device\n");
 		return PTR_ERR(epc);
 	}
 
+	mutex_lock(&epc->lock);
 	epc_set_drvdata(epc, ep);
-
-	if (of_property_read_u8(np, "max-functions", &epc->max_functions) < 0)
-		epc->max_functions = 1;
-
-	ep->epf = devm_kzalloc_objs(dev, *ep->epf, epc->max_functions);
-	if (!ep->epf)
-		return -ENOMEM;
+	epc->max_functions = max_functions;
+	mutex_unlock(&epc->lock);
 
 	epc->max_vfs = devm_kcalloc(dev, epc->max_functions,
 				    sizeof(*epc->max_vfs), GFP_KERNEL);
