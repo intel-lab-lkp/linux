@@ -1664,6 +1664,7 @@ static struct se_portal_group *usbg_make_tpg(struct se_wwn *wwn,
 {
 	struct usbg_tport *tport = container_of(wwn, struct usbg_tport,
 			tport_wwn);
+	struct usb_function_instance *fi;
 	struct usbg_tpg *tpg;
 	u16 tpgt;
 	int ret;
@@ -1682,8 +1683,8 @@ static struct se_portal_group *usbg_make_tpg(struct se_wwn *wwn,
 	if (i == TPG_INSTANCES)
 		goto unlock_inst;
 
-	opts = container_of(tpg_instances[i].func_inst, struct f_tcm_opts,
-		func_inst);
+	fi = tpg_instances[i].func_inst;
+	opts = container_of(fi, struct f_tcm_opts, func_inst);
 	if (!READ_ONCE(opts->ready))
 		goto unlock_inst;
 
@@ -1694,15 +1695,36 @@ static struct se_portal_group *usbg_make_tpg(struct se_wwn *wwn,
 		/*
 		 * configfs_depend_item_unlocked() may acquire the configfs
 		 * root inode lock when the target belongs to a different
-		 * subsystem. Calling it under dep_lock would create a
-		 * circular dependency:
-		 *   dep_lock -> configfs inode lock -> su_mutex -> dep_lock
+		 * subsystem. Calling it with tpg_instances_lock (or dep_lock)
+		 * held would invert the lock order against the configfs/VFS
+		 * paths that end up taking those locks, e.g.:
+		 *   tpg_instances_lock -> configfs inode lock -> frag_sem ->
+		 *   su_mutex -> func_lock -> tpg_instances_lock
+		 *
+		 * Pin the function instance, drop tpg_instances_lock across
+		 * the call and revalidate the slot afterwards.
 		 */
-		ret = configfs_depend_item_unlocked(
-			wwn->wwn_group.cg_subsys,
-			&opts->func_inst.group.cg_item);
-		if (ret)
+		if (!config_item_get_unless_zero(&fi->group.cg_item))
 			goto unlock_inst;
+		mutex_unlock(&tpg_instances_lock);
+
+		ret = configfs_depend_item_unlocked(wwn->wwn_group.cg_subsys,
+						    &fi->group.cg_item);
+		/*
+		 * On success the item is pinned by the dependency; on failure
+		 * we no longer touch it. Either way the temporary reference
+		 * can go. Do this without tpg_instances_lock held, as the
+		 * final put ends up in tcm_free_inst().
+		 */
+		config_item_put(&fi->group.cg_item);
+		if (ret)
+			return ERR_PTR(ret);
+
+		mutex_lock(&tpg_instances_lock);
+		if (tpg_instances[i].func_inst != fi || tpg_instances[i].tpg) {
+			ret = -ENODEV;
+			goto unref_dep;
+		}
 	}
 
 	tpg = kzalloc_obj(struct usbg_tpg);
