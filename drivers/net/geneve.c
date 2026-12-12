@@ -628,6 +628,7 @@ static int geneve_post_decap_hint(const struct sock *sk, struct sk_buff *skb,
 	 * After stripping the outer encap, the packet still carries a
 	 * tunnel encapsulation: the nested one.
 	 */
+	skb_set_inner_protocol(skb, p);
 	skb->encapsulation = 1;
 
 	/* GSO expect a valid transpor header, move it to the current one. */
