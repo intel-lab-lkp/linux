@@ -48,7 +48,7 @@ examples:
         #size-cells = <1>;
 
         aic: interrupt-controller@f200000 {
-            compatible = "aic,1";
+            compatible = "apple,aic1";
             reg = <0xf200000 0x10000>;
             interrupt-controller;
             #interrupt-cells = <1>;

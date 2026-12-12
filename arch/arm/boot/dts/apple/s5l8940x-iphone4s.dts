@@ -79,17 +79,25 @@
 		 * device.  earlycon on the 30-pin connector's UART0: that is
 		 * the only console until the panel and the USB gadget are up.
 		 */
-		bootargs = "earlycon=s3c6400,0x32500000 keep_bootcon lpj=5000000 root=/dev/ram0 rw rootwait panic=10 loglevel=8 ignore_loglevel g_cdc.host_addr=02:94:00:00:00:01 g_cdc.dev_addr=02:94:00:00:00:02 iomem=relaxed";
-		/* the loader patches both (scripts/assemble.py) */
-		linux,initrd-start = <0x88000000>;
-		linux,initrd-end   = <0x88000000>;
+		bootargs = "console=ttySAC0,115200n8";
+
+		framebuffer@9f8f4000 {
+			compatible = "simple-framebuffer";
+			reg = <0x9f8f4000 0x258000>;
+			width = <640>;
+			height = <960>;
+			stride = <2560>;
+			format = "a8r8g8b8";
+			memory-region = <&fb_region>;
+			status = "okay";
+		};
 	};
 
 	/* 512 MiB from 0x80000000; the framebuffer iBoot leaves sits above
 	 * this, at the top of DRAM. */
 	memory@80000000 {
 		device_type = "memory";
-		reg = <0x80000000 0x1f6fc000>;
+		reg = <0x80000000 0x1f8f4000>;
 	};
 
 	reserved-memory {
@@ -105,24 +113,11 @@
 		};
 
 		/* a core leaves reset at physical 0, an alias of this page;
-		 * platsmp.c keeps its trampoline here */
+		 * platsmp.c keeps its trampoline here (2 MiB PMD-aligned) */
 		cpu_reset_page: cpu-reset@80000000 {
-			reg = <0x80000000 0x1000>;
+			reg = <0x80000000 0x200000>;
 			no-map;
 		};
-	};
-
-	/* iBoot's scanout, as it leaves it: the 4S's panel is portrait
-	 * 640x960, one line 640 x 4 bytes, at the controller's own base. */
-	framebuffer0: framebuffer@9f8f4000 {
-		compatible = "simple-framebuffer";
-		reg = <0x9f8f4000 0x258000>;
-		width = <640>;
-		height = <960>;
-		stride = <2560>;
-		format = "a8r8g8b8";
-		memory-region = <&fb_region>;
-		status = "okay";
 	};
 
 	cpus {
@@ -156,7 +151,7 @@
 	 */
 	l2: cache-controller@3e000000 {
 		compatible = "arm,pl310-cache";
-		reg = <0x3e000000 0x1000>, <0x3fd00000 0x2000>;
+		reg = <0x3e000000 0x1000>;
 		cache-unified;
 		cache-level = <2>;
 		arm,tag-latency = <2 2 1>;
