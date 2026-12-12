@@ -1829,6 +1829,7 @@ static void xgmac_remove(struct platform_device *pdev)
 	free_irq(ndev->irq, ndev);
 	free_irq(priv->pmt_irq, ndev);
 
+	disable_work_sync(&priv->tx_timeout_work);
 	unregister_netdev(ndev);
 	netif_napi_del(&priv->napi);
 
