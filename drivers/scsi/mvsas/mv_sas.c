@@ -1375,13 +1375,19 @@ int mvs_abort_task(struct sas_task *task)
 	} else if (task->task_proto & SAS_PROTOCOL_SATA ||
 		task->task_proto & SAS_PROTOCOL_STP) {
 		if (SAS_SATA_DEV == dev->dev_type) {
-			struct mvs_slot_info *slot = task->lldd_task;
-			u32 slot_idx = (u32)(slot - mvi->slot_info);
-			mv_dprintk("mvs_abort_task() mvi=%p task=%p "
-				   "slot=%p slot_idx=x%x\n",
-				   mvi, task, slot, slot_idx);
-			task->task_state_flags |= SAS_TASK_STATE_ABORTED;
-			mvs_slot_task_free(mvi, task, slot, slot_idx);
+			spin_lock_irqsave(&mvi->lock, flags);
+			if (task->lldd_task) {
+				struct mvs_slot_info *slot = task->lldd_task;
+				u32 slot_idx = (u32)(slot - mvi->slot_info);
+
+				mv_dprintk("%s() mvi=%p task=%p slot=%p slot_idx=x%x\n",
+					   __func__, mvi, task, slot, slot_idx);
+				spin_lock(&task->task_state_lock);
+				task->task_state_flags |= SAS_TASK_STATE_ABORTED;
+				spin_unlock(&task->task_state_lock);
+				mvs_slot_task_free(mvi, task, slot, slot_idx);
+			}
+			spin_unlock_irqrestore(&mvi->lock, flags);
 			rc = TMF_RESP_FUNC_COMPLETE;
 			goto out;
 		}
