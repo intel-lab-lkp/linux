@@ -1200,16 +1200,12 @@ static int me_huge_page(struct page_state *ps, struct page *p)
 		folio_unlock(folio);
 		/*
 		 * migration entry prevents later access on error hugepage,
-		 * so we can free and dissolve it into buddy to save healthy
-		 * subpages.
+		 * so we can free and dissolve it. The free path keeps the
+		 * whole folio out of the buddy allocator.
 		 */
 		folio_put(folio);
-		if (__page_handle_poison(p) > 0) {
-			page_ref_inc(p);
-			res = MF_RECOVERED;
-		} else {
-			res = MF_FAILED;
-		}
+		res = dissolve_free_hugetlb_folio(page_folio(p)) == 0 ?
+			MF_RECOVERED : MF_FAILED;
 	}
 
 	if (has_extra_refcount(ps, p, extra_pins))
@@ -2150,12 +2146,8 @@ retry:
 	 */
 	if (res == MF_HUGETLB_FREED) {
 		folio_unlock(folio);
-		if (__page_handle_poison(p) > 0) {
-			page_ref_inc(p);
-			res = MF_RECOVERED;
-		} else {
-			res = MF_FAILED;
-		}
+		res = dissolve_free_hugetlb_folio(page_folio(p)) == 0 ?
+			MF_RECOVERED : MF_FAILED;
 		return action_result(pfn, MF_MSG_FREE_HUGE, res);
 	}
 

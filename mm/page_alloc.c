@@ -1320,6 +1320,7 @@ static __always_inline bool __free_pages_prepare(struct page *page,
 	bool init = want_init_on_free();
 	bool compound = PageCompound(page);
 	struct folio *folio = page_folio(page);
+	bool has_hwpoisoned = false;
 
 	if (fpi_flags & FPI_PREPARED)
 		return true;
@@ -1376,6 +1377,7 @@ static __always_inline bool __free_pages_prepare(struct page *page,
 			folio->_nr_pages = 0;
 #endif
 		}
+		has_hwpoisoned |= PageHWPoison(page);
 		for (i = 1; i < (1 << order); i++) {
 			struct page *tail_page = page + i;
 
@@ -1394,6 +1396,7 @@ static __always_inline bool __free_pages_prepare(struct page *page,
 				}
 			}
 			tail_page->flags.f &= ~PAGE_FLAGS_CHECK_AT_PREP;
+			has_hwpoisoned |= PageHWPoison(tail_page);
 		}
 	}
 	if (folio_test_anon(folio)) {
@@ -1417,6 +1420,13 @@ static __always_inline bool __free_pages_prepare(struct page *page,
 	reset_page_owner(page, order);
 	page_table_check_free(page, order);
 	pgalloc_tag_sub(page, 1 << order);
+
+	/*
+	 * Keep the whole folio out of the buddy allocator
+	 * when any page is HWPoison.
+	 */
+	if (unlikely(has_hwpoisoned))
+		return false;
 
 	if (!PageHighMem(page) && !(fpi_flags & FPI_NOLOCK)) {
 		debug_check_no_locks_freed(page_address(page),
