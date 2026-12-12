@@ -967,13 +967,13 @@ int risp_core_io_create(struct device *dev, struct rcar_isp_core *core,
 
 	vdev->device_caps |= V4L2_CAP_STREAMING | V4L2_CAP_IO_MC;
 
+	video_set_drvdata(&io->vdev, io);
+
 	ret = video_register_device(vdev, VFL_TYPE_VIDEO, -1);
 	if (ret) {
 		risp_io_err(io, "Failed to register video device\n");
 		return ret;
 	}
-
-	video_set_drvdata(&io->vdev, io);
 
 	v4l2_info(&core->v4l2_dev, "Device registered as %s\n",
 		  video_device_node_name(vdev));
