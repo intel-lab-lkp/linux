@@ -348,6 +348,7 @@ int blk_validate_limits(struct queue_limits *lim)
 	unsigned int max_hw_sectors;
 	unsigned int logical_block_sectors;
 	unsigned long seg_size;
+	u64 max_user_discard_bytes;
 	int err;
 
 	/*
@@ -449,6 +450,21 @@ int blk_validate_limits(struct queue_limits *lim)
 			max(lim->discard_granularity, lim->physical_block_size);
 	else
 		lim->discard_granularity = 0;
+
+	/*
+	 * A user-provided discard limit must be an exact multiple of the
+	 * discard granularity.  The default UINT_MAX value is a sentinel for
+	 * "no user limit" and is not subject to this check.
+	 */
+	if (lim->max_user_discard_sectors != UINT_MAX &&
+	    lim->max_user_discard_sectors) {
+		max_user_discard_bytes =
+			(u64)lim->max_user_discard_sectors << SECTOR_SHIFT;
+		if (!lim->discard_granularity ||
+		    do_div(max_user_discard_bytes,
+			   lim->discard_granularity))
+			return -EINVAL;
+	}
 
 	if (!lim->max_discard_segments)
 		lim->max_discard_segments = 1;

@@ -283,7 +283,7 @@ static int queue_max_discard_sectors_store(struct gendisk *disk,
 	if (ret < 0)
 		return ret;
 
-	if (max_discard_bytes & (disk->queue->limits.discard_granularity - 1))
+	if (!IS_ALIGNED(max_discard_bytes, SECTOR_SIZE))
 		return -EINVAL;
 
 	if ((max_discard_bytes >> SECTOR_SHIFT) > UINT_MAX)
