@@ -349,6 +349,7 @@ static void max8997_haptic_remove(struct platform_device *pdev)
 	struct max8997_haptic *chip = platform_get_drvdata(pdev);
 
 	input_unregister_device(chip->input_dev);
+	cancel_work_sync(&chip->work);
 	regulator_put(chip->regulator);
 
 	if (chip->mode == MAX8997_EXTERNAL_MODE)
