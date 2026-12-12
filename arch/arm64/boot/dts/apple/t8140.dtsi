@@ -351,6 +351,32 @@
 
 			status = "disabled";
 		};
+
+		serial4: serial@385210000 {
+			compatible = "apple,s5l-uart";
+			reg = <0x3 0x85210000 0x0 0x4000>;
+			clocks = <&clkref>, <&clkref>;
+			clock-names = "uart", "clk_uart_baud0";
+			interrupt-parent = <&aic>;
+			interrupts = <AIC_IRQ 1096 IRQ_TYPE_LEVEL_HIGH>;
+			power-domains = <&ps_uart4>;
+			reg-io-width = <4>;
+
+			status = "disabled";
+		};
+
+		serial5: serial@385214000 {
+			compatible = "apple,s5l-uart";
+			reg = <0x3 0x85214000 0x0 0x4000>;
+			clocks = <&clkref>, <&clkref>;
+			clock-names = "uart", "clk_uart_baud0";
+			interrupt-parent = <&aic>;
+			interrupts = <AIC_IRQ 1097 IRQ_TYPE_LEVEL_HIGH>;
+			power-domains = <&ps_uart5>;
+			reg-io-width = <4>;
+
+			status = "disabled";
+		};
 	};
 
 	timer {

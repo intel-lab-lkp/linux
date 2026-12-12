@@ -17,6 +17,8 @@
 
 	aliases {
 		serial0 = &serial0;
+		serial4 = &serial4;
+		serial5 = &serial5;
 	};
 
 	chosen {
@@ -50,6 +52,32 @@
 	};
 };
 
+&pinctrl_ap {
+	uart4_rx_pins: uart4-rx-pins {
+		pinmux = <APPLE_PINMUX(85, 2)>;
+	};
+
+	uart5_rx_pins: uart5-rx-pins {
+		pinmux = <APPLE_PINMUX(169, 3)>;
+	};
+};
+
 &serial0 {
+	status = "okay";
+};
+
+/* Wi-Fi debug output */
+&serial4 {
+	pinctrl-0 = <&uart4_rx_pins>;
+	pinctrl-names = "default";
+
+	status = "okay";
+};
+
+/* Bluetooth debug output */
+&serial5 {
+	pinctrl-0 = <&uart5_rx_pins>;
+	pinctrl-names = "default";
+
 	status = "okay";
 };
