@@ -681,6 +681,16 @@ static DEFINE_PER_CPU(struct device *, ci_cache_dev);
 
 static cpumask_t cache_dev_map;
 
+/*
+ * cacheinfo_sysfs_init() sets up the CPUs online at boot in parallel.
+ * Detecting or freeing the cache attributes of a CPU, and updating the
+ * per-CPU LLC data of the CPUs sharing its LLC, walk and update the
+ * cacheinfo of other CPUs, so cacheinfo_cpu_online() does those under
+ * this lock. It also serializes cache_get_priv_group(), which may set up
+ * the private attribute group the first time it's called.
+ */
+static DEFINE_MUTEX(cacheinfo_lock);
+
 /* pointer to array of devices for cpuX/cache/indexY */
 static DEFINE_PER_CPU(struct device **, ci_index_dev);
 #define per_cpu_index_dev(cpu)	(per_cpu(ci_index_dev, cpu))
@@ -880,9 +890,10 @@ __weak cache_get_priv_group(struct cacheinfo *this_leaf)
 static const struct attribute_group **
 cache_get_attribute_groups(struct cacheinfo *this_leaf)
 {
-	const struct attribute_group *priv_group =
-			cache_get_priv_group(this_leaf);
+	const struct attribute_group *priv_group;
 
+	guard(mutex)(&cacheinfo_lock);
+	priv_group = cache_get_priv_group(this_leaf);
 	if (!priv_group)
 		return cache_default_groups;
 
@@ -1049,21 +1060,25 @@ static void update_per_cpu_data_slice_size(bool cpu_online, unsigned int cpu,
 
 static int cacheinfo_cpu_online(unsigned int cpu)
 {
-	int rc = detect_cache_attributes(cpu);
+	int rc;
 	cpumask_t *cpu_map;
 
+	mutex_lock(&cacheinfo_lock);
+	rc = detect_cache_attributes(cpu);
+	mutex_unlock(&cacheinfo_lock);
 	if (rc)
 		return rc;
+
 	rc = cache_add_dev(cpu);
-	if (rc)
-		goto err;
-	if (cpu_map_shared_cache(true, cpu, &cpu_map)) {
+
+	mutex_lock(&cacheinfo_lock);
+	if (rc) {
+		free_cache_attributes(cpu);
+	} else if (cpu_map_shared_cache(true, cpu, &cpu_map)) {
 		update_per_cpu_data_slice_size(true, cpu, cpu_map);
 		sched_update_llc_bytes(cpu_map);
 	}
-	return 0;
-err:
-	free_cache_attributes(cpu);
+	mutex_unlock(&cacheinfo_lock);
 	return rc;
 }
 
@@ -1087,8 +1102,14 @@ static int cacheinfo_cpu_pre_down(unsigned int cpu)
 
 static int __init cacheinfo_sysfs_init(void)
 {
-	return cpuhp_setup_state(CPUHP_AP_BASE_CACHEINFO_ONLINE,
-				 "base/cacheinfo:online",
-				 cacheinfo_cpu_online, cacheinfo_cpu_pre_down);
+	/*
+	 * Only creating the cache devices really runs in parallel, and that
+	 * takes kernfs_rwsem, so more than a few CPUs at once mostly add
+	 * contention.
+	 */
+	return cpuhp_setup_state_parallel(CPUHP_AP_BASE_CACHEINFO_ONLINE,
+					  "base/cacheinfo:online",
+					  cacheinfo_cpu_online,
+					  cacheinfo_cpu_pre_down, 4);
 }
 device_initcall(cacheinfo_sysfs_init);
