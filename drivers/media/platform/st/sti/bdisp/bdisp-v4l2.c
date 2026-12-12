@@ -1260,7 +1260,13 @@ static const struct dev_pm_ops bdisp_pm_ops = {
 static void bdisp_remove(struct platform_device *pdev)
 {
 	struct bdisp_dev *bdisp = platform_get_drvdata(pdev);
+	int irq;
 
+	irq = platform_get_irq(pdev, 0);
+	if (irq > 0)
+		disable_irq(irq);
+
+	cancel_delayed_work_sync(&bdisp->timeout_work);
 	bdisp_unregister_device(bdisp);
 
 	bdisp_hw_free_filters(bdisp->dev);
