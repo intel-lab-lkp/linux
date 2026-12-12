@@ -5826,15 +5826,22 @@ static int virtnet_restore_up(struct virtio_device *vdev)
 
 	virtnet_send_mac_address(vi, vi->dev->dev_addr);
 
-	if (netif_running(vi->dev))
+	if (netif_running(vi->dev)) {
 		err = virtnet_open(vi->dev);
-	rtnl_unlock();
-	if (err)
-		goto err_destroy_pools;
+		if (err) {
+			rtnl_unlock();
+			goto err_destroy_pools;
+		}
+	}
 
 	netif_tx_lock_bh(vi->dev);
 	netif_device_attach(vi->dev);
 	netif_tx_unlock_bh(vi->dev);
+
+	/* Needs netif_device_present(), so do it after attaching */
+	if (vlan_get_rx_ctag_filter_info(vi->dev))
+		netdev_warn(vi->dev, "Failed to restore VLAN filters\n");
+	rtnl_unlock();
 
 	enable_rx_mode_work(vi);
 	return 0;
