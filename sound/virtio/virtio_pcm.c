@@ -338,6 +338,12 @@ static void virtsnd_pcm_period_elapsed(struct work_struct *work)
 	}
 
 	if (vss->direction != SNDRV_PCM_STREAM_CAPTURE) {
+		scoped_guard(spinlock_irqsave, &vss->lock) {
+			if (!vss->xfer_xrun && !vss->playback_period_pending &&
+			    !vss->playback_pending_bytes)
+				return;
+			vss->playback_period_pending = false;
+		}
 		snd_pcm_period_elapsed_under_stream_lock(substream);
 		return;
 	}

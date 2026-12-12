@@ -1165,21 +1165,22 @@ static void virtsnd_pcm_msg_complete(struct virtio_pcm_msg *msg,
 	}
 	completed_bytes = msg->length;
 	latency_bytes = le32_to_cpu(msg->status->latency_bytes);
-	vss->hw_ptr += completed_bytes;
-	if (vss->hw_ptr >= vss->buffer_bytes)
-		vss->hw_ptr -= vss->buffer_bytes;
+	if (completed_bytes > vss->buffer_bytes - vss->playback_pending_bytes)
+		vss->xfer_xrun = true;
+	else {
+		vss->playback_pending_bytes += completed_bytes;
+		vss->playback_period_pending = true;
+	}
 
 	msg->length = 0;
 
 	/* Keep latched errors until prepare establishes a fresh epoch. */
 	vss->msg_count--;
 
-	if (vss->xfer_enabled) {
-		struct snd_pcm_runtime *runtime = vss->substream->runtime;
-
-		runtime->delay = bytes_to_frames(runtime, latency_bytes);
+	/* A queued request can outlive the ALSA runtime after hw_free. */
+	vss->playback_latency_bytes = latency_bytes;
+	if (vss->prepared && !vss->preparing)
 		virtsnd_pcm_schedule_period_elapsed(vss);
-	}
 	if (!vss->msg_count)
 		wake_up_all(&vss->msg_empty);
 }
