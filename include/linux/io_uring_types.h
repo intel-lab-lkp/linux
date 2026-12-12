@@ -379,6 +379,14 @@ struct io_ring_ctx {
 		 */
 		atomic_t		cancel_seq;
 
+#ifdef CONFIG_IO_URING_BPF_OPS
+		/*
+		 * Sticky flag set once BPF ops are installed; placed here to
+		 * reuse the padding hole before ->iopoll_list.
+		 */
+		bool			bpf_ops_used;
+#endif
+
 		/*
 		 * ->iopoll_list is protected by the ctx->uring_lock for
 		 * io_uring instances that don't use IORING_SETUP_SQPOLL.

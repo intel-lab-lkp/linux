@@ -198,6 +198,7 @@ static int io_install_bpf(struct io_ring_ctx *ctx, struct io_uring_bpf_ops *ops,
 	ops->priv = ctx;
 	ops->link = link;
 	ctx->bpf_ops = ops;
+	ctx->bpf_ops_used = true;
 	ctx->loop_step = ops->loop_step;
 	return 0;
 }
@@ -259,14 +260,13 @@ static void bpf_io_unreg(void *kdata, struct bpf_link *link)
 void io_unregister_bpf_ops(struct io_ring_ctx *ctx)
 {
 	/*
-	 * ->bpf_ops is write protected by io_bpf_ctrl_mutex and uring_lock,
-	 * and read protected by either. Try to avoid taking the global lock
-	 * for rings that never had any bpf installed.
+	 * Avoid taking the global lock for rings that never had any bpf
+	 * installed. Once bpf ops have been installed, always synchronize
+	 * through io_bpf_ctrl_mutex so ctx cannot be freed while
+	 * bpf_io_unreg() is still unlocking ctx->uring_lock.
 	 */
-	scoped_guard(mutex, &ctx->uring_lock) {
-		if (!ctx->bpf_ops)
-			return;
-	}
+	if (!ctx->bpf_ops_used)
+		return;
 
 	guard(mutex)(&io_bpf_ctrl_mutex);
 	guard(mutex)(&ctx->uring_lock);
