@@ -124,15 +124,31 @@ static irqreturn_t rzv2h_ivc_isr(int irq, void *context)
 	return IRQ_HANDLED;
 }
 
+static void rzv2h_ivc_free_irq(struct rzv2h_ivc *ivc)
+{
+	if (!ivc->irq_requested)
+		return;
+
+	free_irq(ivc->irqnum, ivc->dev);
+	ivc->irq_requested = false;
+}
+
 static int rzv2h_ivc_runtime_resume(struct device *dev)
 {
 	struct rzv2h_ivc *ivc = dev_get_drvdata(dev);
 	int ret;
 
+	mutex_lock(&ivc->irq_lock);
+
+	if (ivc->removing) {
+		mutex_unlock(&ivc->irq_lock);
+		return -ENODEV;
+	}
+
 	ret = clk_bulk_prepare_enable(ARRAY_SIZE(ivc->clks), ivc->clks);
 	if (ret) {
 		dev_err(ivc->dev, "failed to enable clocks\n");
-		return ret;
+		goto err_unlock;
 	}
 
 	ret = reset_control_bulk_deassert(ARRAY_SIZE(ivc->resets), ivc->resets);
@@ -150,12 +166,17 @@ static int rzv2h_ivc_runtime_resume(struct device *dev)
 		goto err_assert_resets;
 	}
 
+	ivc->irq_requested = true;
+	mutex_unlock(&ivc->irq_lock);
+
 	return 0;
 
 err_assert_resets:
 	reset_control_bulk_assert(ARRAY_SIZE(ivc->resets), ivc->resets);
 err_disable_clks:
 	clk_bulk_disable_unprepare(ARRAY_SIZE(ivc->clks), ivc->clks);
+err_unlock:
+	mutex_unlock(&ivc->irq_lock);
 
 	return ret;
 }
@@ -164,9 +185,13 @@ static int rzv2h_ivc_runtime_suspend(struct device *dev)
 {
 	struct rzv2h_ivc *ivc = dev_get_drvdata(dev);
 
+	mutex_lock(&ivc->irq_lock);
+
 	reset_control_bulk_assert(ARRAY_SIZE(ivc->resets), ivc->resets);
 	clk_bulk_disable_unprepare(ARRAY_SIZE(ivc->clks), ivc->clks);
-	free_irq(ivc->irqnum, dev);
+	rzv2h_ivc_free_irq(ivc);
+
+	mutex_unlock(&ivc->irq_lock);
 
 	return 0;
 }
@@ -191,6 +216,10 @@ static int rzv2h_ivc_probe(struct platform_device *pdev)
 	platform_set_drvdata(pdev, ivc);
 
 	ret = devm_mutex_init(dev, &ivc->lock);
+	if (ret)
+		return ret;
+
+	ret = devm_mutex_init(dev, &ivc->irq_lock);
 	if (ret)
 		return ret;
 
@@ -220,6 +249,11 @@ static int rzv2h_ivc_probe(struct platform_device *pdev)
 static void rzv2h_ivc_remove(struct platform_device *pdev)
 {
 	struct rzv2h_ivc *ivc = platform_get_drvdata(pdev);
+
+	mutex_lock(&ivc->irq_lock);
+	ivc->removing = true;
+	rzv2h_ivc_free_irq(ivc);
+	mutex_unlock(&ivc->irq_lock);
 
 	rzv2h_deinit_video_dev_and_queue(ivc);
 	rzv2h_ivc_deinit_subdevice(ivc);

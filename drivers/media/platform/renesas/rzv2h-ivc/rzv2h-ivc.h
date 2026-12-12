@@ -88,6 +88,8 @@ struct rzv2h_ivc {
 	struct clk_bulk_data clks[RZV2H_IVC_NUM_HW_RESOURCES];
 	struct reset_control_bulk_data resets[RZV2H_IVC_NUM_HW_RESOURCES];
 	int irqnum;
+	bool irq_requested;
+	bool removing;
 	u8 vvalid_ifp;
 
 	struct {
@@ -116,6 +118,7 @@ struct rzv2h_ivc {
 
 	/* Mutex to provide to vb2 */
 	struct mutex lock;
+	struct mutex irq_lock;
 	/* Lock to protect the interrupt counter */
 	spinlock_t spinlock;
 };
