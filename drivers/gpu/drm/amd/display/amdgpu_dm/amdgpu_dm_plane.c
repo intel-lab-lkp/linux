@@ -1057,7 +1057,8 @@ STATIC_IFN_KUNIT int amdgpu_dm_plane_get_plane_modifiers(struct amdgpu_device *a
 }
 EXPORT_IF_KUNIT(amdgpu_dm_plane_get_plane_modifiers);
 
-STATIC_IFN_KUNIT int amdgpu_dm_plane_get_plane_formats(const struct drm_plane *plane,
+STATIC_IFN_KUNIT int amdgpu_dm_plane_get_plane_formats(const struct dc *dc,
+						       const struct drm_plane *plane,
 						       const struct dc_plane_cap *plane_cap,
 						       uint32_t *formats, int max_formats)
 {
@@ -1074,6 +1075,11 @@ STATIC_IFN_KUNIT int amdgpu_dm_plane_get_plane_formats(const struct drm_plane *p
 		for (i = 0; i < ARRAY_SIZE(rgb_formats); ++i) {
 			if (num_formats >= max_formats)
 				break;
+
+			/* DCE 11.0 scans out 64 bpp formats with wrong colors */
+			if (dc->ctx->dce_version == DCE_VERSION_11_0 &&
+			    drm_format_info(rgb_formats[i])->cpp[0] == 8)
+				continue;
 
 			formats[num_formats++] = rgb_formats[i];
 		}
@@ -2216,8 +2222,8 @@ int amdgpu_dm_plane_init(struct amdgpu_display_manager *dm,
 	uint64_t *modifiers = NULL;
 	unsigned int primary_zpos = dm->dc->caps.max_slave_planes;
 
-	num_formats = amdgpu_dm_plane_get_plane_formats(plane, plane_cap, formats,
-							ARRAY_SIZE(formats));
+	num_formats = amdgpu_dm_plane_get_plane_formats(dm->dc, plane, plane_cap,
+							formats, ARRAY_SIZE(formats));
 
 	res = amdgpu_dm_plane_get_plane_modifiers(dm->adev, plane->type, &modifiers);
 	if (res)

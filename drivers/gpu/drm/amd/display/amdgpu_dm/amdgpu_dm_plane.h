@@ -86,7 +86,8 @@ bool amdgpu_dm_plane_modifier_has_dcc(uint64_t modifier);
 unsigned int amdgpu_dm_plane_modifier_gfx9_swizzle_mode(uint64_t modifier);
 int amdgpu_dm_plane_get_plane_modifiers(struct amdgpu_device *adev,
 					unsigned int plane_type, uint64_t **mods);
-int amdgpu_dm_plane_get_plane_formats(const struct drm_plane *plane,
+int amdgpu_dm_plane_get_plane_formats(const struct dc *dc,
+				      const struct drm_plane *plane,
 				      const struct dc_plane_cap *plane_cap,
 				      uint32_t *formats, int max_formats);
 int amdgpu_dm_plane_fill_gfx9_attrs_from_modifiers(struct amdgpu_device *adev,

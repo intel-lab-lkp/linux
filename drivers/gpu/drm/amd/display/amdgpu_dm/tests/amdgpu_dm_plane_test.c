@@ -259,16 +259,19 @@ static void dm_test_modifier_gfx9_swizzle_mode(struct kunit *test)
  * @test: KUnit test context.
  *
  * Verify if returned format counts match primary, overlay, and cursor planes,
- * and if an overlay with a DCN universal plane cap reports the RGB list
- * instead of the overlay-only list.
+ * if an overlay with a DCN universal plane cap reports the RGB list instead of
+ * the overlay-only list, and if DCE 11.0 reports no 64 bpp formats.
  */
 static void dm_test_get_plane_formats(struct kunit *test)
 {
+	struct dc *dc;
 	struct drm_plane *plane;
 	struct dc_plane_cap *cap;
 	struct dc_plane_cap *universal_cap;
 	uint32_t formats[32] = {0};
+	int i, num_formats;
 
+	dc = dm_kunit_alloc_dc_with_ctx(test);
 	plane = kunit_kzalloc(test, sizeof(*plane), GFP_KERNEL);
 	cap = kunit_kzalloc(test, sizeof(*cap), GFP_KERNEL);
 	universal_cap = kunit_kzalloc(test, sizeof(*universal_cap), GFP_KERNEL);
@@ -277,23 +280,30 @@ static void dm_test_get_plane_formats(struct kunit *test)
 	KUNIT_ASSERT_NOT_NULL(test, universal_cap);
 
 	plane->type = DRM_PLANE_TYPE_PRIMARY;
-	KUNIT_EXPECT_EQ(test, amdgpu_dm_plane_get_plane_formats(plane, NULL, formats, 32), 14);
+	KUNIT_EXPECT_EQ(test, amdgpu_dm_plane_get_plane_formats(dc, plane, NULL, formats, 32), 14);
 
 	cap->pixel_format_support.nv12 = true;
 	cap->pixel_format_support.p010 = true;
 	cap->pixel_format_support.fp16 = true;
-	KUNIT_EXPECT_EQ(test, amdgpu_dm_plane_get_plane_formats(plane, cap, formats, 32), 20);
+	KUNIT_EXPECT_EQ(test, amdgpu_dm_plane_get_plane_formats(dc, plane, cap, formats, 32), 20);
 
 	plane->type = DRM_PLANE_TYPE_OVERLAY;
-	KUNIT_EXPECT_EQ(test, amdgpu_dm_plane_get_plane_formats(plane, NULL, formats, 32), 9);
+	KUNIT_EXPECT_EQ(test, amdgpu_dm_plane_get_plane_formats(dc, plane, NULL, formats, 32), 9);
 
 	universal_cap->type = DC_PLANE_TYPE_DCN_UNIVERSAL;
 	KUNIT_EXPECT_EQ(test,
-			amdgpu_dm_plane_get_plane_formats(plane, universal_cap, formats, 32),
+			amdgpu_dm_plane_get_plane_formats(dc, plane, universal_cap, formats, 32),
 			14);
 
 	plane->type = DRM_PLANE_TYPE_CURSOR;
-	KUNIT_EXPECT_EQ(test, amdgpu_dm_plane_get_plane_formats(plane, NULL, formats, 32), 1);
+	KUNIT_EXPECT_EQ(test, amdgpu_dm_plane_get_plane_formats(dc, plane, NULL, formats, 32), 1);
+
+	plane->type = DRM_PLANE_TYPE_PRIMARY;
+	dc->ctx->dce_version = DCE_VERSION_11_0;
+	num_formats = amdgpu_dm_plane_get_plane_formats(dc, plane, NULL, formats, 32);
+	KUNIT_EXPECT_EQ(test, num_formats, 10);
+	for (i = 0; i < num_formats; i++)
+		KUNIT_EXPECT_NE(test, drm_format_info(formats[i])->cpp[0], 8);
 }
 
 /**
