@@ -63,6 +63,7 @@
 #include <linux/hashtable.h>
 #include <linux/percpu.h>
 #include <linux/sysctl.h>
+#include <linux/sched/task.h>
 
 #define CREATE_TRACE_POINTS
 #include <trace/events/filelock.h>
@@ -1123,6 +1124,67 @@ static bool posix_locks_deadlock(struct file_lock *caller_fl,
 	return false;
 }
 
+#ifdef CONFIG_CFS_BANDWIDTH
+static void flock_copy_hint(struct file_lock *dst, struct file_lock *src)
+{
+	dst->fl_u.flock = src->fl_u.flock;
+	get_pid(dst->fl_u.flock.pid);
+}
+
+static void flock_drop_hint(struct file_lock *fl)
+{
+	if (fl->fl_u.flock.cookie)
+		sched_end_lock_advance(fl->fl_u.flock.cookie);
+	put_pid(fl->fl_u.flock.pid);
+}
+
+static const struct file_lock_operations flock_hint_ops = {
+	.fl_copy_lock = flock_copy_hint,
+	.fl_release_private = flock_drop_hint,
+};
+
+static void flock_set_hint(struct file_lock *fl, unsigned int fd)
+{
+	if (!static_branch_unlikely(&sched_lock_advance) ||
+	    fl->c.flc_type != F_WRLCK)
+		return;
+
+	fl->fl_ops = &flock_hint_ops;
+	fl->fl_u.flock.pid = get_pid(task_pid(current));
+	fl->fl_u.flock.fd = fd;
+}
+
+/*
+ * Serialize the decision with lock removal. The acquiring thread is
+ * only a hint: the file description may have been shared or passed on.
+ * Skip it if the original descriptor no longer refers to this file.
+ */
+static void flock_try_advance(struct file_lock *fl, unsigned int flags)
+{
+	struct task_struct *p;
+	struct file *file;
+
+	if (!static_branch_unlikely(&sched_lock_advance) ||
+	    (flags & (FL_ACCESS | FL_SLEEP)) || fl->fl_ops != &flock_hint_ops ||
+	    fl->fl_u.flock.cookie)
+		return;
+
+	guard(rcu)();
+	p = pid_task(fl->fl_u.flock.pid, PIDTYPE_PID);
+	if (!p)
+		return;
+
+	task_lock(p);
+	file = p->files ? files_lookup_fd_raw(p->files, fl->fl_u.flock.fd) : NULL;
+	task_unlock(p);
+	if (file == fl->c.flc_file)
+		fl->fl_u.flock.cookie = sched_try_lock_advance(p);
+}
+#else
+static inline void flock_set_hint(struct file_lock *fl, unsigned int fd) { }
+static inline void flock_try_advance(struct file_lock *fl, unsigned int flags) { }
+#endif
+
 /* Try to create a FLOCK lock on filp. We always insert new FLOCK locks
  * after any leases, but before any posix locks.
  *
@@ -1177,6 +1239,7 @@ find_conflict:
 	list_for_each_entry(fl, &ctx->flc_flock, c.flc_list) {
 		if (!flock_locks_conflict(&request->c, &fl->c))
 			continue;
+		flock_try_advance(fl, request->c.flc_flags);
 		error = -EAGAIN;
 		if (!(request->c.flc_flags & FL_SLEEP))
 			goto out;
@@ -2316,12 +2379,14 @@ SYSCALL_DEFINE2(flock, unsigned int, fd, unsigned int, cmd)
 	if (can_sleep)
 		fl.c.flc_flags |= FL_SLEEP;
 
-	if (fd_file(f)->f_op->flock)
+	if (fd_file(f)->f_op->flock) {
 		error = fd_file(f)->f_op->flock(fd_file(f),
 					    (can_sleep) ? F_SETLKW : F_SETLK,
 					    &fl);
-	else
+	} else {
+		flock_set_hint(&fl, fd);
 		error = locks_lock_file_wait(fd_file(f), &fl);
+	}
 
 	locks_release_private(&fl);
 	return error;

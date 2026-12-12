@@ -131,6 +131,13 @@ struct file_lock {
 	const struct file_lock_operations *fl_ops;	/* Callbacks for filesystems */
 	const struct lock_manager_operations *fl_lmops;	/* Callbacks for lockmanagers */
 	union {
+#ifdef CONFIG_CFS_BANDWIDTH
+		struct {
+			struct pid *pid;
+			unsigned int fd;
+			u64 cookie;
+		} flock;
+#endif
 		struct nfs_lock_info	nfs_fl;
 		struct nfs4_lock_info	nfs4_fl;
 		struct {
