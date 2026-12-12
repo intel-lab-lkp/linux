@@ -1180,6 +1180,7 @@ read_again:
 				netif_err(pdata, rx_err, netdev,
 					  "error in received packet\n");
 			dev_kfree_skb(skb);
+			skb = NULL;
 			goto next_packet;
 		}
 
@@ -1264,7 +1265,7 @@ next_packet:
 	}
 
 	/* Check if we need to save state before leaving */
-	if (received && (incomplete || context_next)) {
+	if (received && skb && (incomplete || context_next)) {
 		desc_data = XLGMAC_GET_DESC_DATA(ring, ring->cur);
 		desc_data->state_saved = 1;
 		desc_data->state.skb = skb;
