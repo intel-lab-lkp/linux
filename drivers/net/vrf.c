@@ -579,7 +579,7 @@ static void vrf_finish_direct(struct sk_buff *skb)
 	struct net_device *vrf_dev = skb->dev;
 
 	if (!list_empty(&vrf_dev->ptype_all) &&
-	    likely(skb_headroom(skb) >= ETH_HLEN)) {
+	    likely(!skb_cow_head(skb, ETH_HLEN))) {
 		struct ethhdr *eth = skb_push(skb, ETH_HLEN);
 
 		ether_addr_copy(eth->h_source, vrf_dev->dev_addr);
