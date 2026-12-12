@@ -1074,5 +1074,5 @@ static int __init aic1_timer_init(void)
 }
 early_initcall(aic1_timer_init);
 
-IRQCHIP_DECLARE(apple_aic1, "aic,1", aic1_of_init);
+IRQCHIP_DECLARE(apple_aic1, "apple,aic1", aic1_of_init);
 IRQCHIP_DECLARE(apple_aic1_vendor, "apple,aic1", aic1_of_init);
