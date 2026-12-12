@@ -1351,7 +1351,8 @@ static ssize_t ucode_load_store(struct device *dev,
 			if (strlen(val) != 4)
 				goto err_print;
 		} else if (!strncasecmp(val, "se", 2) && strchr(val, ':')) {
-			if (has_se || ucode_idx)
+			if (has_se || ucode_idx ||
+			    grp_idx >= OTX_CPT_MAX_ETYPES_PER_GRP)
 				goto err_print;
 			tmp = strim(strsep(&val, ":"));
 			if (!val)
@@ -1363,7 +1364,8 @@ static ssize_t ucode_load_store(struct device *dev,
 			engs[grp_idx++].type = OTX_CPT_SE_TYPES;
 			has_se = true;
 		} else if (!strncasecmp(val, "ae", 2) && strchr(val, ':')) {
-			if (has_ae || ucode_idx)
+			if (has_ae || ucode_idx ||
+			    grp_idx >= OTX_CPT_MAX_ETYPES_PER_GRP)
 				goto err_print;
 			tmp = strim(strsep(&val, ":"));
 			if (!val)
@@ -1375,7 +1377,7 @@ static ssize_t ucode_load_store(struct device *dev,
 			engs[grp_idx++].type = OTX_CPT_AE_TYPES;
 			has_ae = true;
 		} else {
-			if (ucode_idx > 1)
+			if (ucode_idx >= OTX_CPT_MAX_ETYPES_PER_GRP)
 				goto err_print;
 			if (!strlen(val))
 				goto err_print;
@@ -1389,14 +1391,6 @@ static ssize_t ucode_load_store(struct device *dev,
 	if (del_grp_idx == -1) {
 		if (!(grp_idx && ucode_idx))
 			goto err_print;
-
-		if (ucode_idx > 1 && grp_idx < 2)
-			goto err_print;
-
-		if (grp_idx > OTX_CPT_MAX_ETYPES_PER_GRP) {
-			err_msg = "Error max 2 engine types can be attached";
-			goto err_print;
-		}
 
 	} else {
 		if (del_grp_idx < 0 ||
