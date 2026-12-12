@@ -276,7 +276,7 @@ int idpf_req_rel_vector_indexes(struct idpf_adapter *adapter,
 		 * default pool of the stack, use them for default vports
 		 */
 		j = vec_info->index * IDPF_MIN_Q_VEC + IDPF_MBX_Q_VEC;
-		for (i = 0; i < IDPF_MIN_Q_VEC; i++) {
+		for (i = 0; i < IDPF_MIN_Q_VEC && num_req_vecs > 0; i++) {
 			q_vector_idxs[num_alloc_vecs++] = stack->vec_idx[j++];
 			num_req_vecs--;
 		}
@@ -354,9 +354,10 @@ int idpf_intr_req(struct idpf_adapter *adapter)
 	}
 
 	if (idpf_is_rdma_cap_ena(adapter)) {
-		if (actual_vecs < total_vecs) {
+		if (actual_vecs < total_vecs ||
+		    actual_vecs - num_rdma_vecs < min_lan_vecs) {
 			dev_warn(&adapter->pdev->dev,
-				 "Warning: %d vectors requested, only %d available. Defaulting to minimum (%d) for RDMA and remaining for LAN.\n",
+				 "%d vectors requested, %d available; defaulting to minimum (%d) for RDMA and remaining for LAN.\n",
 				 total_vecs, actual_vecs, IDPF_MIN_RDMA_VEC);
 			num_rdma_vecs = IDPF_MIN_RDMA_VEC;
 		}
@@ -2120,8 +2121,13 @@ int idpf_initiate_soft_reset(struct idpf_vport *vport,
 	 */
 	memcpy(vport, new_vport, offsetof(struct idpf_vport, link_up));
 
-	if (reset_cause == IDPF_SR_Q_CHANGE)
-		idpf_vport_alloc_vec_indexes(vport, &vport->dflt_qv_rsrc);
+	if (reset_cause == IDPF_SR_Q_CHANGE) {
+		err = idpf_vport_alloc_vec_indexes(vport,
+						   &vport->dflt_qv_rsrc);
+		if (err)
+			/* Do not attempt to reopen */
+			goto free_vport;
+	}
 
 	err = idpf_set_real_num_queues(vport);
 	if (err)
