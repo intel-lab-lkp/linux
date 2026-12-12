@@ -50,12 +50,10 @@ struct bnge_hw_rings {
 	u16 rss_ctx;
 };
 
-/* "TXRX", 2 hypens, plus maximum integer */
+/* "<ifname>-<nq>" for data NQs, "bnge-<pci>-nq0" for NQ0 */
 #define BNGE_IRQ_NAME_EXTRA	17
 struct bnge_irq {
-	irq_handler_t	handler;
 	unsigned int	vector;
-	u8		requested:1;
 	u8		have_cpumask:1;
 	char		name[IFNAMSIZ + BNGE_IRQ_NAME_EXTRA];
 	cpumask_var_t	cpu_mask;
@@ -81,6 +79,10 @@ bool bnge_rss_ctx_capable(struct bnge_dev *bd);
 int bnge_reserve_nq(struct bnge_dev *bd);
 int bnge_reserve_resources(struct bnge_dev *bd);
 void bnge_disable_roce(struct bnge_dev *bd);
+u16 bnge_max_nqs(struct bnge_dev *bd);
+void bnge_get_ring_layout(struct bnge_dev *bd, struct bnge_ring_layout *lay);
+void bnge_irq_clear_affinity(struct bnge_irq *irq);
+void bnge_irq_set_nq_name(struct bnge_dev *bd, struct bnge_irq *irq, int nq_id);
 int bnge_aux_alloc_msix(struct bnge_dev *bd);
 
 static inline u32

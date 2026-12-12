@@ -14,6 +14,7 @@
 #include "bnge_resc.h"
 #include "bnge_vnic.h"
 #include "bnge_filter.h"
+#include "bnge_txrx.h"
 
 static u16 bnge_get_max_func_irqs(struct bnge_dev *bd)
 {
@@ -48,6 +49,16 @@ static u16 bnge_l2_nq_limit(struct bnge_dev *bd)
 	u16 vectors = bnge_avail_vectors(bd);
 
 	return vectors > hold ? vectors - hold : 0;
+}
+
+/* Number of NQ structures to keep: the most NQs L2 can ever use. RoCE holds
+ * some vectors now, but gives them back when it unloads or is disabled, so
+ * the structures are sized for all of them. An NQ that is not in use has no
+ * IRQ, no memory and no ring map.
+ */
+u16 bnge_max_nqs(struct bnge_dev *bd)
+{
+	return bnge_avail_vectors(bd);
 }
 
 /* NQ0 owns slot 0. The data NQs are anchored at the top of the usable
@@ -315,6 +326,17 @@ static u16 bnge_pool_channels(struct bnge_dev *bd, bool shared, bool agg)
 	return ch;
 }
 
+/* The counts of the layout in use. */
+void bnge_get_ring_layout(struct bnge_dev *bd, struct bnge_ring_layout *lay)
+{
+	lay->rx_nr_rings = bd->rx_nr_rings;
+	lay->tx_nr_rings_per_tc = bd->tx_nr_rings_per_tc;
+	lay->tx_nr_rings_xdp = bd->tx_nr_rings_xdp;
+	lay->tx_nr_rings = bd->tx_nr_rings;
+	lay->nq_nr_rings = bd->nq_nr_rings;
+	lay->shared = !!(bd->flags & BNGE_EN_SHARED_CHNL);
+}
+
 /* Fewest usable vectors (K) that let L2 load, plus RoCE when it is enabled.
  * With fewer than that RoCE cannot load, and with none the probe fails.
  */
@@ -365,6 +387,31 @@ int bnge_alloc_irqs(struct bnge_dev *bd)
 	bd->irqs_acquired = vectors;
 
 	return 0;
+}
+
+/* Drop the affinity hint and its mask. It must go before free_irq(). */
+void bnge_irq_clear_affinity(struct bnge_irq *irq)
+{
+	if (!irq->have_cpumask)
+		return;
+
+	irq_update_affinity_hint(irq->vector, NULL);
+	free_cpumask_var(irq->cpu_mask);
+	irq->have_cpumask = 0;
+}
+
+/* Name shown in /proc/interrupts for NQ @nq_id. Data NQs are requested at
+ * open and carry the netdev name. NQ0 is requested at probe, before the
+ * netdev has a name, so the PCI name tells the functions apart.
+ */
+void bnge_irq_set_nq_name(struct bnge_dev *bd, struct bnge_irq *irq, int nq_id)
+{
+	if (!nq_id)
+		snprintf(irq->name, sizeof(irq->name), "bnge-%s-nq0",
+			 pci_name(bd->pdev));
+	else
+		snprintf(irq->name, sizeof(irq->name), "%s-%d",
+			 bd->netdev->name, nq_id);
 }
 
 void bnge_free_irqs(struct bnge_dev *bd)
