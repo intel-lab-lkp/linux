@@ -497,6 +497,15 @@ ipu6_psys_init(struct pci_dev *pdev, struct device *parent,
 
 	psys_adev->mmu->dev = &psys_adev->auxdev.dev;
 
+	/*
+	 * psys has no driver and no system sleep callbacks, so the PM core
+	 * would use direct_complete for it and keep its runtime PM disabled
+	 * until after ipu6_resume(), which needs it to authenticate the
+	 * firmware again.
+	 */
+	dev_pm_set_driver_flags(&psys_adev->auxdev.dev,
+				DPM_FLAG_NO_DIRECT_COMPLETE);
+
 	ret = ipu6_bus_add_device(psys_adev);
 	if (ret)
 		return ERR_PTR(ret);
@@ -962,11 +971,17 @@ static int ipu6_resume(struct device *dev)
 
 	ret = pm_runtime_resume_and_get(&isp->psys->auxdev.dev);
 	if (ret < 0) {
-		dev_err(&isp->psys->auxdev.dev, "Failed to get runtime PM\n");
+		dev_err(&isp->psys->auxdev.dev, "Failed to get runtime PM: %d\n",
+			ret);
 		return 0;
 	}
 
-	ret = ipu6_buttress_authenticate(isp);
+	/* As in probe(): the CSE loads the firmware through the psys MMU */
+	ret = ipu6_mmu_hw_init(isp->psys->mmu);
+	if (!ret) {
+		ret = ipu6_buttress_authenticate(isp);
+		ipu6_mmu_hw_cleanup(isp->psys->mmu);
+	}
 	if (ret)
 		dev_err(&isp->pdev->dev, "FW authentication failed(%d)\n", ret);
 
