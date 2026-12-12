@@ -109,6 +109,10 @@ static bool tegra_plane_format_mod_supported(struct drm_plane *plane,
 	if (modifier == DRM_FORMAT_MOD_LINEAR)
 		return true;
 
+	/* the cursor plane can only fetch linear buffers */
+	if (plane->type == DRM_PLANE_TYPE_CURSOR)
+		return false;
+
 	/* check for the sector layout bit */
 	if (fourcc_mod_is_vendor(modifier, NVIDIA)) {
 		if (modifier & DRM_FORMAT_MOD_NVIDIA_SECTOR_LAYOUT) {
