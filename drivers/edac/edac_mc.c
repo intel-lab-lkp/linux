@@ -26,6 +26,7 @@
 #include <linux/spinlock.h>
 #include <linux/list.h>
 #include <linux/ctype.h>
+#include <linux/device/devres.h>
 #include <linux/edac.h>
 #include <linux/bitops.h>
 #include <linux/uaccess.h>
@@ -406,6 +407,39 @@ void edac_mc_free(struct mem_ctl_info *mci)
 }
 EXPORT_SYMBOL_GPL(edac_mc_free);
 
+static void devm_edac_mc_free(struct device *dev, void *res)
+{
+	struct mem_ctl_info **mcip = res;
+
+	edac_mc_free(*mcip);
+}
+
+struct mem_ctl_info *devm_edac_mc_alloc(struct device *dev,
+					unsigned int mc_num,
+					unsigned int n_layers,
+					struct edac_mc_layer *layers,
+					unsigned int sz_pvt)
+{
+	struct mem_ctl_info **dr;
+	struct mem_ctl_info *mci;
+
+	dr = devres_alloc(devm_edac_mc_free, sizeof(*dr), GFP_KERNEL);
+	if (!dr)
+		return NULL;
+
+	mci = edac_mc_alloc(mc_num, n_layers, layers, sz_pvt);
+	if (!mci) {
+		devres_free(dr);
+		return NULL;
+	}
+
+	*dr = mci;
+	devres_add(dev, dr);
+
+	return mci;
+}
+EXPORT_SYMBOL_GPL(devm_edac_mc_alloc);
+
 bool edac_has_mcs(void)
 {
 	bool ret;
@@ -713,6 +747,35 @@ struct mem_ctl_info *edac_mc_del_mc(struct device *dev)
 	return mci;
 }
 EXPORT_SYMBOL_GPL(edac_mc_del_mc);
+
+static void devm_edac_mc_del_mc(struct device *dev, void *res)
+{
+	struct mem_ctl_info **mcip = res;
+
+	edac_mc_del_mc((*mcip)->pdev);
+}
+
+int devm_edac_mc_add_mc(struct device *dev, struct mem_ctl_info *mci)
+{
+	struct mem_ctl_info **dr;
+	int ret;
+
+	dr = devres_alloc(devm_edac_mc_del_mc, sizeof(*dr), GFP_KERNEL);
+	if (!dr)
+		return -ENOMEM;
+
+	ret = edac_mc_add_mc(mci);
+	if (ret) {
+		devres_free(dr);
+		return ret;
+	}
+
+	*dr = mci;
+	devres_add(dev, dr);
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(devm_edac_mc_add_mc);
 
 static void edac_mc_scrub_block(unsigned long page, unsigned long offset,
 				u32 size)

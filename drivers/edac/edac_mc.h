@@ -157,6 +157,21 @@ extern int edac_mc_add_mc_with_groups(struct mem_ctl_info *mci,
 extern void edac_mc_free(struct mem_ctl_info *mci);
 
 /**
+ * devm_edac_mc_alloc() - Device-managed edac_mc_alloc().
+ *
+ * @dev:		Device to tie the allocation to. The structure is freed
+ *			with edac_mc_free() when @dev is unbound.
+ *
+ * The other parameters and the return value are the same as of
+ * edac_mc_alloc(). The structure must not be freed by the caller.
+ */
+struct mem_ctl_info *devm_edac_mc_alloc(struct device *dev,
+					unsigned int mc_num,
+					unsigned int n_layers,
+					struct edac_mc_layer *layers,
+					unsigned int sz_pvt);
+
+/**
  * edac_has_mcs() - Check if any MCs have been allocated.
  *
  * Returns:
@@ -195,6 +210,20 @@ extern struct mem_ctl_info *find_mci_by_dev(struct device *dev);
  * Returns: pointer to removed mci structure, or %NULL if device not found.
  */
 extern struct mem_ctl_info *edac_mc_del_mc(struct device *dev);
+
+/**
+ * devm_edac_mc_add_mc() - Device-managed edac_mc_add_mc().
+ *
+ * @dev:	Device to tie the registration to. The mci structure is
+ *		removed with edac_mc_del_mc(@mci->pdev) when @dev is unbound.
+ *		Registering after devm_edac_mc_alloc() makes the removal
+ *		happen before the structure is freed.
+ * @mci:	pointer to the mci structure to be added to the list
+ *
+ * Returns:
+ *	0 on Success, or an error code on failure
+ */
+int devm_edac_mc_add_mc(struct device *dev, struct mem_ctl_info *mci);
 
 /**
  * edac_mc_find_csrow_by_page() - Ancillary routine to identify what csrow
