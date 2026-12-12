@@ -388,8 +388,9 @@ static int __init pci_io_ecs_init(void)
 	if (early_pci_allowed())
 		pci_enable_pci_io_ecs();
 
-	ret = cpuhp_setup_state(CPUHP_AP_ONLINE_DYN, "pci/amd_bus:online",
-				amd_bus_cpu_online, NULL);
+	ret = cpuhp_setup_state_parallel(CPUHP_AP_ONLINE_DYN,
+					 "pci/amd_bus:online",
+					 amd_bus_cpu_online, NULL, 0);
 	WARN_ON(ret < 0);
 
 	pci_probe |= PCI_HAS_IO_ECS;
