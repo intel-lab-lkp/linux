@@ -217,6 +217,11 @@ bool malidp_format_mod_supported(struct drm_device *drm,
 	}
 
 	if (modifier & AFBC_SPLIT) {
+		if (!(map->features & MALIDP_DEVICE_AFBC_SUPPORT_SPLIT)) {
+			DRM_DEBUG_KMS("SPLIT is not supported by this device\n");
+			return false;
+		}
+
 		if (!info->is_yuv) {
 			if (info->cpp[0] <= 2) {
 				DRM_DEBUG_KMS("RGB formats <= 16bpp are not supported with SPLIT\n");
