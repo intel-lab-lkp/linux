@@ -247,7 +247,29 @@ static int fat_write_end(const struct kiocb *iocb,
 			 struct folio *folio, void *fsdata)
 {
 	struct inode *inode = mapping->host;
+	struct msdos_inode_info *ei = MSDOS_I(inode);
+	loff_t new_size = pos + copied;
 	int err;
+
+	/*
+	 * cont_write_begin() calls cont_expand_zero(), but it skips zeroing when
+	 * the write position is at or before mmu_private in the same page. It can
+	 * still round mmu_private to the end of this block, so clear the tail before
+	 * generic_write_end() publishes the new i_size.
+	 */
+	if (copied && new_size > i_size_read(inode) &&
+	    new_size > ei->eof_zeroed) {
+		loff_t zeroed_end = round_up(new_size, i_blocksize(inode));
+		size_t tail_start = offset_in_folio(folio, new_size);
+		size_t tail_end = tail_start + zeroed_end - new_size;
+
+		if (tail_end > tail_start) {
+			folio_zero_range(folio, tail_start, tail_end - tail_start);
+			block_commit_write(folio, tail_start, tail_end);
+		}
+		ei->eof_zeroed = max(ei->eof_zeroed, zeroed_end);
+	}
+
 	err = generic_write_end(iocb, mapping, pos, len, copied, folio, fsdata);
 	if (err < len)
 		fat_write_failed(mapping, pos + len);
@@ -562,6 +584,7 @@ int fat_fill_inode(struct inode *inode, struct msdos_dir_entry *de)
 		inode->i_mapping->a_ops = &fat_aops;
 		MSDOS_I(inode)->mmu_private = inode->i_size;
 	}
+	MSDOS_I(inode)->eof_zeroed = inode->i_size;
 	if (de->attr & ATTR_SYS) {
 		if (sbi->options.sys_immutable)
 			inode->i_flags |= S_IMMUTABLE;
@@ -834,6 +857,7 @@ static struct inode *fat_alloc_inode(struct super_block *sb)
 	init_rwsem(&ei->truncate_lock);
 	/* Zeroing to allow iput() even if partial initialized inode. */
 	ei->mmu_private = 0;
+	ei->eof_zeroed = 0;
 	ei->i_start = 0;
 	ei->i_logstart = 0;
 	ei->i_attrs = 0;
@@ -1416,6 +1440,7 @@ static int fat_read_root(struct inode *inode)
 			   & ~((loff_t)sbi->cluster_size - 1)) >> 9;
 	MSDOS_I(inode)->i_logstart = 0;
 	MSDOS_I(inode)->mmu_private = inode->i_size;
+	MSDOS_I(inode)->eof_zeroed = inode->i_size;
 
 	fat_save_attrs(inode, ATTR_DIR);
 	inode_set_mtime_to_ts(inode,

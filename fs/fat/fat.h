@@ -123,6 +123,7 @@ struct msdos_inode_info {
 
 	/* NOTE: mmu_private is 64bits, so must hold ->i_mutex to access */
 	loff_t mmu_private;	/* physically allocated size */
+	loff_t eof_zeroed;	/* end of the zeroed EOF tail */
 
 	int i_start;		/* first cluster or 0 */
 	int i_logstart;		/* logical first cluster */
