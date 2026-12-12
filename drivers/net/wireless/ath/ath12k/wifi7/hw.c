@@ -1218,7 +1218,7 @@ static void ath12k_wifi7_mac_op_tx(struct ieee80211_hw *hw,
 		ret = ath12k_wifi7_dp_tx(dp_pdev, arvif, arsta, skb, false, 0, is_mcast);
 		if (unlikely(ret)) {
 			ath12k_warn(ar->ab, "failed to transmit frame %d\n", ret);
-			ieee80211_free_txskb(ar->ah->hw, skb);
+			ieee80211_free_txskb(hw, skb);
 			return;
 		}
 	} else {
@@ -1345,7 +1345,7 @@ skip_peer_find:
 				dev_kfree_skb_any(msdu_copied);
 			}
 		}
-		ieee80211_free_txskb(ar->ah->hw, skb);
+		ieee80211_free_txskb(hw, skb);
 	}
 }
 
