@@ -368,6 +368,13 @@
 	};
 
 	/omit-if-no-ref/
+	pcfg_pull_none_drv_level_5_no_smt: pcfg-pull-none-drv-level-5-no-smt {
+		bias-disable;
+		drive-strength = <5>;
+		input-schmitt-disable;
+	};
+
+	/omit-if-no-ref/
 	pcfg_output_high: pcfg-output-high {
 		output-high;
 	};
