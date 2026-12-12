@@ -3783,13 +3783,12 @@ static void bpf_skb_clear_encap(struct sk_buff *skb, u32 off)
 {
 	int thoff;
 
-	if (!skb->encapsulation)
-		return;
-
-	thoff = max(skb->inner_transport_header, skb->transport_header) -
-		skb_headroom(skb);
-	skb_set_transport_header(skb, max_t(int, thoff, off));
-	skb->encapsulation = 0;
+	if (skb->encapsulation) {
+		thoff = max(skb->inner_transport_header,
+			    skb->transport_header) - skb_headroom(skb);
+		skb_set_transport_header(skb, max_t(int, thoff, off));
+	}
+	skb_clear_encap(skb);
 }
 
 static int bpf_skb_net_shrink(struct sk_buff *skb, u32 off, u32 len_diff,
@@ -7177,7 +7176,7 @@ BPF_CALL_4(bpf_lwt_seg6_action, struct sk_buff *, skb,
 		skb_postpull_rcsum(skb, skb_network_header(skb), hdroff);
 		skb_reset_network_header(skb);
 		skb_reset_transport_header(skb);
-		skb->encapsulation = 0;
+		skb_clear_encap(skb);
 
 		bpf_compute_data_pointers(skb);
 		bpf_update_srh_state(skb);
