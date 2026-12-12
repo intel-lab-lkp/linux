@@ -824,14 +824,14 @@ static int __init fsl_hypervisor_init(void)
 		return -ENODEV;
 	}
 
+	INIT_LIST_HEAD(&db_list);
+	INIT_LIST_HEAD(&isr_list);
+
 	ret = misc_register(&fsl_hv_misc_dev);
 	if (ret) {
 		pr_err("fsl-hv: cannot register device\n");
 		return ret;
 	}
-
-	INIT_LIST_HEAD(&db_list);
-	INIT_LIST_HEAD(&isr_list);
 
 	for_each_compatible_node(np, NULL, "epapr,hv-receive-doorbell") {
 		unsigned int irq;
