@@ -52,6 +52,69 @@ struct urb *pickup_urb_and_free_priv(struct vhci_device *vdev, __u32 seqnum)
 	return urb;
 }
 
+/*
+ * A compliant peer answers a CMD_SUBMIT only after it has received all of
+ * it, so a RET_SUBMIT can only race the short window between the end of
+ * kernel_sendmsg() and vhci_tx_done().  An answer that comes earlier is a
+ * protocol violation; do not let it stall vhci_rx for longer than this.
+ */
+#define VHCI_RX_TX_WAIT_MS	1000
+
+/* caller must hold vdev->priv_lock */
+static struct vhci_priv *vhci_find_priv_rx(struct vhci_device *vdev,
+					   __u32 seqnum)
+{
+	struct vhci_priv *priv;
+
+	list_for_each_entry(priv, &vdev->priv_rx, list)
+		if (priv->seqnum == seqnum)
+			return priv;
+
+	return NULL;
+}
+
+static bool vhci_priv_sending(struct vhci_device *vdev, __u32 seqnum)
+{
+	struct vhci_priv *priv;
+	unsigned long flags;
+	bool sending;
+
+	spin_lock_irqsave(&vdev->priv_lock, flags);
+	priv = vhci_find_priv_rx(vdev, seqnum);
+	sending = priv && priv->state == VHCI_PRIV_SENDING;
+	spin_unlock_irqrestore(&vdev->priv_lock, flags);
+
+	return sending;
+}
+
+/*
+ * Pick up the URB a RET_SUBMIT refers to, but only once its CMD_SUBMIT has
+ * been fully sent: until then vhci_tx is still using the request and the
+ * transfer buffer.  If the request exists but was not sent, return NULL
+ * and set *unsent; the request is then left for connection shutdown.
+ */
+static struct urb *vhci_pickup_sent_urb(struct vhci_device *vdev,
+					__u32 seqnum, bool *unsent)
+{
+	struct vhci_priv *priv;
+	struct urb *urb = NULL;
+	unsigned long flags;
+
+	wait_event_interruptible_timeout(vdev->waitq_rx,
+					 !vhci_priv_sending(vdev, seqnum) ||
+					 kthread_should_stop(),
+					 msecs_to_jiffies(VHCI_RX_TX_WAIT_MS));
+
+	spin_lock_irqsave(&vdev->priv_lock, flags);
+	priv = vhci_find_priv_rx(vdev, seqnum);
+	*unsent = priv && priv->state != VHCI_PRIV_SENT;
+	if (priv && !*unsent)
+		urb = pickup_urb_and_free_priv(vdev, seqnum);
+	spin_unlock_irqrestore(&vdev->priv_lock, flags);
+
+	return urb;
+}
+
 static void vhci_recv_ret_submit(struct vhci_device *vdev,
 				 struct usbip_header *pdu)
 {
@@ -60,15 +123,18 @@ static void vhci_recv_ret_submit(struct vhci_device *vdev,
 	struct usbip_device *ud = &vdev->ud;
 	struct urb *urb;
 	unsigned long flags;
+	bool unsent;
 
-	spin_lock_irqsave(&vdev->priv_lock, flags);
-	urb = pickup_urb_and_free_priv(vdev, pdu->base.seqnum);
-	spin_unlock_irqrestore(&vdev->priv_lock, flags);
+	urb = vhci_pickup_sent_urb(vdev, pdu->base.seqnum, &unsent);
 
 	if (!urb) {
-		pr_err("cannot find a urb of seqnum %u max seqnum %u\n",
-			pdu->base.seqnum,
-			atomic_read(&vhci_hcd->seqnum));
+		if (unsent)
+			pr_err("RET_SUBMIT for seqnum %u before its CMD_SUBMIT was sent\n",
+			       pdu->base.seqnum);
+		else
+			pr_err("cannot find a urb of seqnum %u max seqnum %u\n",
+			       pdu->base.seqnum,
+			       atomic_read(&vhci_hcd->seqnum));
 		usbip_event_add(ud, VDEV_EVENT_ERROR_TCP);
 		return;
 	}
@@ -141,6 +207,7 @@ static void vhci_recv_ret_unlink(struct vhci_device *vdev,
 	struct vhci_hcd *vhci_hcd = vdev_to_vhci_hcd(vdev);
 	struct vhci *vhci = vhci_hcd->vhci;
 	struct vhci_unlink *unlink;
+	struct vhci_priv *priv;
 	struct urb *urb;
 	unsigned long flags;
 
@@ -154,6 +221,22 @@ static void vhci_recv_ret_unlink(struct vhci_device *vdev,
 	}
 
 	spin_lock_irqsave(&vdev->priv_lock, flags);
+	/*
+	 * Defensive check.  vhci_urb_dequeue() queues CMD_UNLINK only once
+	 * vhci_tx has started the target CMD_SUBMIT, and vhci_tx finishes that
+	 * CMD_SUBMIT before it sends CMD_UNLINK, so a compliant peer can only
+	 * answer when the target is VHCI_PRIV_SENT.  If this ever triggers,
+	 * treat it as a protocol error and keep the unlink for cleanup.
+	 */
+	priv = vhci_find_priv_rx(vdev, unlink->unlink_seqnum);
+	if (priv && priv->state != VHCI_PRIV_SENT) {
+		list_add_tail(&unlink->list, &vdev->unlink_rx);
+		spin_unlock_irqrestore(&vdev->priv_lock, flags);
+		pr_err("RET_UNLINK %u before its target CMD_SUBMIT was sent\n",
+		       pdu->base.seqnum);
+		usbip_event_add(&vdev->ud, VDEV_EVENT_ERROR_TCP);
+		return;
+	}
 	urb = pickup_urb_and_free_priv(vdev, unlink->unlink_seqnum);
 	spin_unlock_irqrestore(&vdev->priv_lock, flags);
 

@@ -46,6 +46,20 @@ struct vhci_device {
 
 	/* vhci_tx thread sleeps for this queue */
 	wait_queue_head_t waitq_tx;
+
+	/* vhci_rx waits here for vhci_tx to finish sending a CMD_SUBMIT */
+	wait_queue_head_t waitq_rx;
+};
+
+/*
+ * Where a request is in its transmission.  vhci_priv is allocated zeroed,
+ * so a new request starts as VHCI_PRIV_QUEUED.
+ */
+enum vhci_priv_state {
+	VHCI_PRIV_QUEUED = 0,	/* on priv_tx, CMD_SUBMIT not sent yet */
+	VHCI_PRIV_SENDING,	/* on priv_rx, vhci_tx is sending CMD_SUBMIT */
+	VHCI_PRIV_SENT,		/* on priv_rx, CMD_SUBMIT fully sent */
+	VHCI_PRIV_TX_FAILED,	/* on priv_rx, sending CMD_SUBMIT failed */
 };
 
 /* urb->hcpriv, use container_of() */
@@ -55,6 +69,9 @@ struct vhci_priv {
 
 	struct vhci_device *vdev;
 	struct urb *urb;
+
+	/* protected by vdev->priv_lock */
+	enum vhci_priv_state state;
 };
 
 struct vhci_unlink {

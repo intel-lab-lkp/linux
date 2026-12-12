@@ -40,6 +40,7 @@ static struct vhci_priv *dequeue_from_priv_tx(struct vhci_device *vdev)
 
 	list_for_each_entry_safe(priv, tmp, &vdev->priv_tx, list) {
 		list_move_tail(&priv->list, &vdev->priv_rx);
+		priv->state = VHCI_PRIV_SENDING;
 		spin_unlock_irqrestore(&vdev->priv_lock, flags);
 		return priv;
 	}
@@ -47,6 +48,23 @@ static struct vhci_priv *dequeue_from_priv_tx(struct vhci_device *vdev)
 	spin_unlock_irqrestore(&vdev->priv_lock, flags);
 
 	return NULL;
+}
+
+/*
+ * vhci_tx does not touch @priv or its URB after this, so vhci_rx may now
+ * free @priv and give the URB back.  @state is either VHCI_PRIV_SENT or
+ * VHCI_PRIV_TX_FAILED.
+ */
+static void vhci_tx_done(struct vhci_device *vdev, struct vhci_priv *priv,
+			 enum vhci_priv_state state)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&vdev->priv_lock, flags);
+	priv->state = state;
+	spin_unlock_irqrestore(&vdev->priv_lock, flags);
+
+	wake_up(&vdev->waitq_rx);
 }
 
 static int vhci_send_cmd_submit(struct vhci_device *vdev)
@@ -84,6 +102,7 @@ static int vhci_send_cmd_submit(struct vhci_device *vdev)
 
 		iov = kzalloc_objs(*iov, iovnum);
 		if (!iov) {
+			vhci_tx_done(vdev, priv, VHCI_PRIV_TX_FAILED);
 			usbip_event_add(&vdev->ud, SDEV_EVENT_ERROR_MALLOC);
 			return -ENOMEM;
 		}
@@ -125,6 +144,7 @@ static int vhci_send_cmd_submit(struct vhci_device *vdev)
 
 			iso_buffer = usbip_alloc_iso_desc_pdu(urb, &len);
 			if (!iso_buffer) {
+				vhci_tx_done(vdev, priv, VHCI_PRIV_TX_FAILED);
 				usbip_event_add(&vdev->ud,
 						SDEV_EVENT_ERROR_MALLOC);
 				goto err_iso_buffer;
@@ -141,10 +161,13 @@ static int vhci_send_cmd_submit(struct vhci_device *vdev)
 		if (ret != txsize) {
 			pr_err("sendmsg failed!, ret=%d for %zd\n", ret,
 			       txsize);
+			vhci_tx_done(vdev, priv, VHCI_PRIV_TX_FAILED);
 			usbip_event_add(&vdev->ud, VDEV_EVENT_ERROR_TCP);
 			err = -EPIPE;
 			goto err_tx;
 		}
+
+		vhci_tx_done(vdev, priv, VHCI_PRIV_SENT);
 
 		kfree(iov);
 		/* This is only for isochronous case */
