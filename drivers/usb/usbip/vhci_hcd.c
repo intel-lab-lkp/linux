@@ -896,87 +896,90 @@ static int vhci_urb_dequeue(struct usb_hcd *hcd, struct urb *urb, int status)
 {
 	struct vhci_hcd *vhci_hcd = hcd_to_vhci_hcd(hcd);
 	struct vhci *vhci = vhci_hcd->vhci;
-	struct vhci_priv *priv;
+	struct vhci_unlink *unlink;
 	struct vhci_device *vdev;
+	struct vhci_priv *priv;
 	unsigned long flags;
+	int ret;
+
+	/*
+	 * vhci_rx frees the vhci_priv and clears urb->hcpriv under
+	 * vdev->priv_lock only, so find vdev by port number and read
+	 * urb->hcpriv under that lock.
+	 */
+	vdev = &vhci_hcd->vdev[urb->dev->portnum - 1];
 
 	spin_lock_irqsave(&vhci->lock, flags);
+	spin_lock(&vdev->priv_lock);
 
 	priv = urb->hcpriv;
 	if (!priv) {
 		/* URB was never linked! or will be soon given back by
 		 * vhci_rx. */
-		spin_unlock_irqrestore(&vhci->lock, flags);
-		return -EIDRM;
+		ret = -EIDRM;
+		goto out_unlock;
 	}
 
-	{
-		int ret = 0;
+	ret = usb_hcd_check_unlink_urb(hcd, urb, status);
+	if (ret)
+		goto out_unlock;
 
-		ret = usb_hcd_check_unlink_urb(hcd, urb, status);
-		if (ret) {
-			spin_unlock_irqrestore(&vhci->lock, flags);
-			return ret;
-		}
-	}
-
-	 /* send unlink request here? */
-	vdev = priv->vdev;
-
-	if (!vdev->ud.tcp_socket) {
-		/* tcp connection is closed */
-		spin_lock(&vdev->priv_lock);
+	if (!vdev->ud.tcp_socket || priv->state == VHCI_PRIV_QUEUED ||
+	    priv->state == VHCI_PRIV_TX_FAILED) {
+		/*
+		 * The peer has not received this CMD_SUBMIT and never will,
+		 * and vhci_tx is not using the request: give the URB back
+		 * here.  Queueing a CMD_UNLINK instead could put it on the
+		 * wire ahead of the CMD_SUBMIT it refers to.
+		 */
+		if (!vdev->ud.tcp_socket)
+			pr_info("device %p seems to be disconnected\n", vdev);
 
 		list_del(&priv->list);
 		kfree(priv);
 		urb->hcpriv = NULL;
+		/* as vhci_recv_ret_submit() does */
+		if (urb->num_sgs)
+			urb->transfer_flags &= ~URB_DMA_MAP_SG;
 
 		spin_unlock(&vdev->priv_lock);
-
-		/*
-		 * If tcp connection is alive, we have sent CMD_UNLINK.
-		 * vhci_rx will receive RET_UNLINK and give back the URB.
-		 * Otherwise, we give back it here.
-		 */
 		usb_hcd_unlink_urb_from_ep(hcd, urb);
-
 		spin_unlock_irqrestore(&vhci->lock, flags);
+
 		usb_hcd_giveback_urb(hcd, urb, urb->status);
-		spin_lock_irqsave(&vhci->lock, flags);
-
-	} else {
-		/* tcp connection is alive */
-		struct vhci_unlink *unlink;
-
-		spin_lock(&vdev->priv_lock);
-
-		/* setup CMD_UNLINK pdu */
-		unlink = kzalloc_obj(struct vhci_unlink, GFP_ATOMIC);
-		if (!unlink) {
-			spin_unlock(&vdev->priv_lock);
-			spin_unlock_irqrestore(&vhci->lock, flags);
-			usbip_event_add(&vdev->ud, VDEV_EVENT_ERROR_MALLOC);
-			return -ENOMEM;
-		}
-
-		unlink->seqnum = atomic_inc_return(&vhci_hcd->seqnum);
-		if (unlink->seqnum == 0xffff)
-			dev_info(hcd_dev(hcd), "seqnum max\n");
-
-		unlink->unlink_seqnum = priv->seqnum;
-
-		/* send cmd_unlink and try to cancel the pending URB in the
-		 * peer */
-		list_add_tail(&unlink->list, &vdev->unlink_tx);
-		wake_up(&vdev->waitq_tx);
-
-		spin_unlock(&vdev->priv_lock);
+		return 0;
 	}
 
+	/*
+	 * CMD_SUBMIT is being or has been sent.  vhci_tx finishes the
+	 * current CMD_SUBMIT before it sends any CMD_UNLINK, so the peer
+	 * sees the two in order.  vhci_rx gives the URB back on RET_SUBMIT
+	 * or RET_UNLINK.
+	 */
+	unlink = kzalloc_obj(struct vhci_unlink, GFP_ATOMIC);
+	if (!unlink) {
+		spin_unlock(&vdev->priv_lock);
+		spin_unlock_irqrestore(&vhci->lock, flags);
+		usbip_event_add(&vdev->ud, VDEV_EVENT_ERROR_MALLOC);
+		return -ENOMEM;
+	}
+
+	unlink->seqnum = atomic_inc_return(&vhci_hcd->seqnum);
+	if (unlink->seqnum == 0xffff)
+		dev_info(hcd_dev(hcd), "seqnum max\n");
+
+	unlink->unlink_seqnum = priv->seqnum;
+
+	/* send cmd_unlink and try to cancel the pending URB in the peer */
+	list_add_tail(&unlink->list, &vdev->unlink_tx);
+	wake_up(&vdev->waitq_tx);
+
+out_unlock:
+	spin_unlock(&vdev->priv_lock);
 	spin_unlock_irqrestore(&vhci->lock, flags);
 
 	usbip_dbg_vhci_hc("leave\n");
-	return 0;
+	return ret;
 }
 
 static void vhci_cleanup_unlink_list(struct vhci_device *vdev,
