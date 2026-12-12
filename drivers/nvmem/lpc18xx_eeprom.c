@@ -150,6 +150,11 @@ static int lpc18xx_eeprom_read(void *context, unsigned int offset,
 }
 
 
+static void lpc18xx_eeprom_clk_disable(void *data)
+{
+	clk_disable_unprepare(data);
+}
+
 static struct nvmem_config lpc18xx_nvmem_config = {
 	.name = "lpc18xx-eeprom",
 	.stride = 4,
@@ -207,6 +212,11 @@ static int lpc18xx_eeprom_probe(struct platform_device *pdev)
 	}
 
 	eeprom->val_bytes = 4;
+	ret = devm_add_action_or_reset(&pdev->dev, lpc18xx_eeprom_clk_disable,
+				       eeprom->clk);
+	if (ret)
+		return ret;
+
 	eeprom->reg_bytes = 4;
 
 	/*
@@ -233,10 +243,8 @@ static int lpc18xx_eeprom_probe(struct platform_device *pdev)
 	lpc18xx_nvmem_config.priv = eeprom;
 
 	eeprom->nvmem = devm_nvmem_register(dev, &lpc18xx_nvmem_config);
-	if (IS_ERR(eeprom->nvmem)) {
-		ret = PTR_ERR(eeprom->nvmem);
-		goto err_clk;
-	}
+	if (IS_ERR(eeprom->nvmem))
+		return PTR_ERR(eeprom->nvmem);
 
 	platform_set_drvdata(pdev, eeprom);
 
@@ -250,9 +258,6 @@ err_clk:
 
 static void lpc18xx_eeprom_remove(struct platform_device *pdev)
 {
-	struct lpc18xx_eeprom_dev *eeprom = platform_get_drvdata(pdev);
-
-	clk_disable_unprepare(eeprom->clk);
 }
 
 static const struct of_device_id lpc18xx_eeprom_of_match[] = {
