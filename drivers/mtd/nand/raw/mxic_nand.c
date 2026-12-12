@@ -562,6 +562,7 @@ static void mxic_nfc_remove(struct platform_device *pdev)
 	WARN_ON(ret);
 	nand_cleanup(chip);
 
+	devm_free_irq(&pdev->dev, platform_get_irq(pdev, 0), nfc);
 	mxic_nfc_clk_disable(nfc);
 }
 
