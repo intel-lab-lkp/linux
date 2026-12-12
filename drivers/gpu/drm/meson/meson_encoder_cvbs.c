@@ -259,9 +259,9 @@ int meson_encoder_cvbs_probe(struct meson_drm *priv)
 	meson_encoder_cvbs->bridge.ops = DRM_BRIDGE_OP_MODES;
 	meson_encoder_cvbs->bridge.interlace_allowed = true;
 
-	drm_bridge_add(&meson_encoder_cvbs->bridge);
-
 	meson_encoder_cvbs->priv = priv;
+
+	drm_bridge_add(&meson_encoder_cvbs->bridge);
 
 	/* Encoder */
 	ret = drm_encoder_init(priv->drm, &meson_encoder_cvbs->encoder,
