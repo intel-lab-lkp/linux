@@ -272,7 +272,9 @@ struct dma_buf *amdxdna_get_cbuf(struct drm_device *dev, size_t size, u64 alignm
 	return dbuf;
 
 remove_node:
+	mutex_lock(&carveout->lock);
 	drm_mm_remove_node(&cbuf->node);
+	mutex_unlock(&carveout->lock);
 free_cbuf:
 	kfree(cbuf);
 out:
