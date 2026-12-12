@@ -900,6 +900,28 @@ is_access_to_paths_allowed(const struct landlock_domain *const domain,
 	 */
 	while (true) {
 		/*
+		 * Collects the access rights granted by the current directory
+		 * before the no_more_access() check below, so that every
+		 * directory of the walk, including the last one (i.e. the real
+		 * root directory), is taken into account when comparing the
+		 * source and the destination hierarchies.
+		 */
+		if (get_inode_id(walker_path.dentry, &id)) {
+			allowed_parent1 =
+				allowed_parent1 ||
+				unmask_layers_fs(domain, id,
+						 access_masked_parent1,
+						 layer_masks_parent1,
+						 walker_path.dentry);
+			allowed_parent2 =
+				allowed_parent2 ||
+				unmask_layers_fs(domain, id,
+						 access_masked_parent2,
+						 layer_masks_parent2,
+						 walker_path.dentry);
+		}
+
+		/*
 		 * If at least all accesses allowed on the destination are
 		 * already allowed on the source, respectively if there is at
 		 * least as much as restrictions on the destination than on the
@@ -937,21 +959,6 @@ is_access_to_paths_allowed(const struct landlock_domain *const domain,
 			/* Stops when all accesses are granted. */
 			if (allowed_parent1 && allowed_parent2)
 				break;
-		}
-
-		if (get_inode_id(walker_path.dentry, &id)) {
-			allowed_parent1 =
-				allowed_parent1 ||
-				unmask_layers_fs(domain, id,
-						 access_masked_parent1,
-						 layer_masks_parent1,
-						 walker_path.dentry);
-			allowed_parent2 =
-				allowed_parent2 ||
-				unmask_layers_fs(domain, id,
-						 access_masked_parent2,
-						 layer_masks_parent2,
-						 walker_path.dentry);
 		}
 
 		/* Stops when a rule from each layer grants access. */
