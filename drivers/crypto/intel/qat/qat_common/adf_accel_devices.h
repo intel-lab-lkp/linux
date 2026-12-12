@@ -496,5 +496,6 @@ struct adf_accel_dev {
 	bool is_vf;
 	bool autoreset_on_error;
 	u32 accel_id;
+	struct rw_semaphore cfg_lock; /* protects the lifetime of cfg */
 };
 #endif

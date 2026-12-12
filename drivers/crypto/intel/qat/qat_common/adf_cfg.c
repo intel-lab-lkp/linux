@@ -80,23 +80,38 @@ EXPORT_SYMBOL_GPL(adf_cfg_dev_add);
 
 void adf_cfg_dev_dbgfs_add(struct adf_accel_dev *accel_dev)
 {
-	struct adf_cfg_device_data *dev_cfg_data = accel_dev->cfg;
+	struct adf_cfg_device_data *dev_cfg_data;
+
+	down_read(&accel_dev->cfg_lock);
+	dev_cfg_data = accel_dev->cfg;
+	if (!dev_cfg_data) {
+		up_read(&accel_dev->cfg_lock);
+		return;
+	}
+	down_read(&dev_cfg_data->lock);
+	up_read(&accel_dev->cfg_lock);
 
 	dev_cfg_data->debug = debugfs_create_file("dev_cfg", 0400,
 						  accel_dev->debugfs_dir,
 						  dev_cfg_data,
 						  &qat_dev_cfg_fops);
+	up_read(&dev_cfg_data->lock);
 }
 
 void adf_cfg_dev_dbgfs_rm(struct adf_accel_dev *accel_dev)
 {
-	struct adf_cfg_device_data *dev_cfg_data = accel_dev->cfg;
+	struct adf_cfg_device_data *dev_cfg_data;
 
-	if (!dev_cfg_data)
+	down_read(&accel_dev->cfg_lock);
+	dev_cfg_data = accel_dev->cfg;
+	if (!dev_cfg_data) {
+		up_read(&accel_dev->cfg_lock);
 		return;
+	}
 
 	debugfs_remove(dev_cfg_data->debug);
 	dev_cfg_data->debug = NULL;
+	up_read(&accel_dev->cfg_lock);
 }
 
 static void adf_cfg_section_del_all(struct list_head *head);
@@ -106,9 +121,16 @@ static void adf_cfg_section_del_all_except(struct list_head *head,
 void adf_cfg_del_all_except(struct adf_accel_dev *accel_dev,
 			    const char *section_name)
 {
-	struct adf_cfg_device_data *dev_cfg_data = accel_dev->cfg;
+	struct adf_cfg_device_data *dev_cfg_data;
 
+	down_read(&accel_dev->cfg_lock);
+	dev_cfg_data = accel_dev->cfg;
+	if (!dev_cfg_data) {
+		up_read(&accel_dev->cfg_lock);
+		return;
+	}
 	down_write(&dev_cfg_data->lock);
+	up_read(&accel_dev->cfg_lock);
 	adf_cfg_section_del_all_except(&dev_cfg_data->sec_list, section_name);
 	up_write(&dev_cfg_data->lock);
 	clear_bit(ADF_STATUS_CONFIGURED, &accel_dev->status);
@@ -126,16 +148,20 @@ void adf_cfg_del_all_except(struct adf_accel_dev *accel_dev,
  */
 void adf_cfg_dev_remove(struct adf_accel_dev *accel_dev)
 {
-	struct adf_cfg_device_data *dev_cfg_data = accel_dev->cfg;
+	struct adf_cfg_device_data *dev_cfg_data;
 
-	if (!dev_cfg_data)
+	down_write(&accel_dev->cfg_lock);
+	dev_cfg_data = accel_dev->cfg;
+	if (!dev_cfg_data) {
+		up_write(&accel_dev->cfg_lock);
 		return;
-
+	}
+	accel_dev->cfg = NULL;
 	down_write(&dev_cfg_data->lock);
 	adf_cfg_section_del_all(&dev_cfg_data->sec_list);
 	up_write(&dev_cfg_data->lock);
 	kfree(dev_cfg_data);
-	accel_dev->cfg = NULL;
+	up_write(&accel_dev->cfg_lock);
 }
 EXPORT_SYMBOL_GPL(adf_cfg_dev_remove);
 
@@ -200,10 +226,9 @@ static struct adf_cfg_key_val *adf_cfg_key_value_find(struct adf_cfg_section *s,
 	return NULL;
 }
 
-static struct adf_cfg_section *adf_cfg_sec_find(struct adf_accel_dev *accel_dev,
+static struct adf_cfg_section *adf_cfg_sec_find(struct adf_cfg_device_data *cfg,
 						const char *sec_name)
 {
-	struct adf_cfg_device_data *cfg = accel_dev->cfg;
 	struct list_head *list;
 
 	list_for_each(list, &cfg->sec_list) {
@@ -215,12 +240,12 @@ static struct adf_cfg_section *adf_cfg_sec_find(struct adf_accel_dev *accel_dev,
 	return NULL;
 }
 
-static int adf_cfg_key_val_get(struct adf_accel_dev *accel_dev,
+static int adf_cfg_key_val_get(struct adf_cfg_device_data *cfg,
 			       const char *sec_name,
 			       const char *key_name,
 			       char *val)
 {
-	struct adf_cfg_section *sec = adf_cfg_sec_find(accel_dev, sec_name);
+	struct adf_cfg_section *sec = adf_cfg_sec_find(cfg, sec_name);
 	struct adf_cfg_key_val *keyval = NULL;
 
 	if (sec)
@@ -252,14 +277,25 @@ int adf_cfg_add_key_value_param(struct adf_accel_dev *accel_dev,
 				const char *key, const void *val,
 				enum adf_cfg_val_type type)
 {
-	struct adf_cfg_device_data *cfg = accel_dev->cfg;
+	struct adf_cfg_device_data *cfg;
 	struct adf_cfg_key_val *key_val, *existing;
 	struct adf_cfg_section *section;
 	int ret = 0;
 
+	down_read(&accel_dev->cfg_lock);
+	cfg = accel_dev->cfg;
+	if (!cfg) {
+		up_read(&accel_dev->cfg_lock);
+		return -ENODATA;
+	}
+	down_write(&cfg->lock);
+	up_read(&accel_dev->cfg_lock);
+
 	key_val = kzalloc_obj(*key_val);
-	if (!key_val)
-		return -ENOMEM;
+	if (!key_val) {
+		ret = -ENOMEM;
+		goto unlock;
+	}
 
 	INIT_LIST_HEAD(&key_val->list);
 	strscpy(key_val->key, key);
@@ -272,13 +308,12 @@ int adf_cfg_add_key_value_param(struct adf_accel_dev *accel_dev,
 	} else {
 		dev_err(&GET_DEV(accel_dev), "Unknown type given.\n");
 		kfree(key_val);
-		return -EINVAL;
+		ret = -EINVAL;
+		goto unlock;
 	}
 	key_val->type = type;
 
-	down_write(&cfg->lock);
-
-	section = adf_cfg_sec_find(accel_dev, section_name);
+	section = adf_cfg_sec_find(cfg, section_name);
 	if (!section) {
 		kfree(key_val);
 		ret = -ENOENT;
@@ -325,13 +360,20 @@ EXPORT_SYMBOL_GPL(adf_cfg_add_key_value_param);
  */
 int adf_cfg_section_add(struct adf_accel_dev *accel_dev, const char *name)
 {
-	struct adf_cfg_device_data *cfg = accel_dev->cfg;
+	struct adf_cfg_device_data *cfg;
 	struct adf_cfg_section *sec;
 	int ret = 0;
 
+	down_read(&accel_dev->cfg_lock);
+	cfg = accel_dev->cfg;
+	if (!cfg) {
+		up_read(&accel_dev->cfg_lock);
+		return -ENODATA;
+	}
 	down_write(&cfg->lock);
+	up_read(&accel_dev->cfg_lock);
 
-	if (adf_cfg_sec_find(accel_dev, name))
+	if (adf_cfg_sec_find(cfg, name))
 		goto unlock;
 
 	sec = kzalloc_obj(*sec);
@@ -353,11 +395,18 @@ int adf_cfg_get_param_value(struct adf_accel_dev *accel_dev,
 			    const char *section, const char *name,
 			    char *value)
 {
-	struct adf_cfg_device_data *cfg = accel_dev->cfg;
+	struct adf_cfg_device_data *cfg;
 	int ret;
 
+	down_read(&accel_dev->cfg_lock);
+	cfg = accel_dev->cfg;
+	if (!cfg) {
+		up_read(&accel_dev->cfg_lock);
+		return -ENODATA;
+	}
 	down_read(&cfg->lock);
-	ret = adf_cfg_key_val_get(accel_dev, section, name, value);
+	up_read(&accel_dev->cfg_lock);
+	ret = adf_cfg_key_val_get(cfg, section, name, value);
 	up_read(&cfg->lock);
 	return ret;
 }

@@ -197,7 +197,7 @@ int adf_devmgr_add_dev(struct adf_accel_dev *accel_dev,
 			}
 
 			ret = 0;
-			goto unlock;
+			goto init_cfg_lock;
 		}
 
 		map = kzalloc_obj(*map);
@@ -219,6 +219,9 @@ int adf_devmgr_add_dev(struct adf_accel_dev *accel_dev,
 		map->attached = true;
 		list_add_tail(&map->list, &vfs_table);
 	}
+init_cfg_lock:
+	if (!ret)
+		init_rwsem(&accel_dev->cfg_lock);
 unlock:
 	mutex_unlock(&table_lock);
 	return ret;
