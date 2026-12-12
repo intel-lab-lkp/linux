@@ -1162,11 +1162,15 @@ static void page_pool_empty_alloc_cache_once(struct page_pool *pool)
 
 static void page_pool_scrub(struct page_pool *pool)
 {
+	bool mp_scrub = pool->mp_ops && pool->mp_ops->scrub;
 	unsigned long id;
 	void *ptr;
 
 	page_pool_empty_alloc_cache_once(pool);
-	if (!pool->destroy_cnt++ && pool->dma_map) {
+	if (pool->destroy_cnt++)
+		goto empty_ring;
+
+	if (pool->dma_map) {
 		if (pool->dma_sync) {
 			/* Disable page_pool_dma_sync_for_device() */
 			pool->dma_sync = false;
@@ -1178,7 +1182,8 @@ static void page_pool_scrub(struct page_pool *pool)
 			 * if there are no outstanding mapped pages.
 			 */
 			if (dma_dev_need_sync(pool->p.dev) &&
-			    !xa_empty(&pool->dma_mapped))
+			    (!xa_empty(&pool->dma_mapped) ||
+			     (mp_scrub && page_pool_inflight(pool, false))))
 				synchronize_net();
 		}
 
@@ -1187,6 +1192,11 @@ static void page_pool_scrub(struct page_pool *pool)
 			__page_pool_unmap_netmem_dma(pool, page_to_netmem((struct page *)ptr));
 	}
 
+	/* Let the provider unmap what it mapped for the device */
+	if (mp_scrub)
+		pool->mp_ops->scrub(pool);
+
+empty_ring:
 	/* No more consumers should exist, but producers could still
 	 * be in-flight.
 	 */

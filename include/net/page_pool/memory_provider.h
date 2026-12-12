@@ -18,12 +18,20 @@ struct sk_buff;
  *
  * Per-provider custom logic must be delegated to memory_provider_ops rather
  * than handled directly in page_pool core code.
+ *
+ * @scrub is for a provider that maps memory for the pool's device and has no
+ * other point at which to unmap it before the device goes away. page_pool
+ * calls it once when the pool is destroyed, after emptying the alloc cache,
+ * while pages may still be in flight, unlike @destroy, which runs only once
+ * the last page in flight is back. The provider must unmap all of that memory
+ * before returning.
  */
 struct memory_provider_ops {
 	netmem_ref (*alloc_netmems)(struct page_pool *pool, gfp_t gfp);
 	bool (*release_netmem)(struct page_pool *pool, netmem_ref netmem);
 	int (*init)(struct page_pool *pool);
 	void (*destroy)(struct page_pool *pool);
+	void (*scrub)(struct page_pool *pool);
 	int (*nl_fill)(void *mp_priv, struct sk_buff *rsp,
 		       struct netdev_rx_queue *rxq);
 	void (*uninstall)(void *mp_priv, struct netdev_rx_queue *rxq);
