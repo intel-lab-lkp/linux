@@ -927,8 +927,6 @@ dma1
     DMA # for GF1 chip (1,3,5,6,7)
 dma2
     DMA # for GF1 chip (1,3,5,6,7,-1=disable)
-joystick_dac
-    0 to 31, (0.59V-4.52V or 0.389V-2.98V)
 voices
     GF1 voices limit (14-32)
 pcm_voices
@@ -957,8 +955,6 @@ dma8
     DMA # for ES-1688 chip (0,1,3)
 dma1
     DMA # for GF1 chip (1,3,5,6,7)
-joystick_dac
-    0 to 31, (0.59V-4.52V or 0.389V-2.98V)
 voices
     GF1 voices limit (14-32)
 pcm_voices
@@ -979,8 +975,6 @@ dma1
     DMA # for GF1 chip (1,3,5,6,7)
 dma2
     DMA # for GF1 chip (1,3,5,6,7,-1=disable)
-joystick_dac
-    0 to 31, (0.59V-4.52V or 0.389V-2.98V)
 voices
     GF1 voices limit (14-32)
 pcm_voices
@@ -1339,8 +1333,6 @@ Module snd-interwave
 Module for Gravis UltraSound PnP, Dynasonic 3-D/Pro, STB Sound Rage 32
 and other sound cards based on AMD InterWave (tm) chip.
 
-joystick_dac
-    0 to 31, (0.59V-4.52V or 0.389V-2.98V)
 midi
     1 = MIDI UART enable, 0 = MIDI UART disable (default)
 pcm_voices
@@ -1370,8 +1362,6 @@ Module for UltraSound 32-Pro (sound card from STB used by Compaq)
 and other sound cards based on AMD InterWave (tm) chip with TEA6330T
 circuit for extended control of bass, treble and master volume.
 
-joystick_dac
-    0 to 31, (0.59V-4.52V or 0.389V-2.98V)
 midi
     1 = MIDI UART enable, 0 = MIDI UART disable (default)
 pcm_voices

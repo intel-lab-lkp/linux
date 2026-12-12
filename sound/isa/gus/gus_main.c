@@ -22,55 +22,6 @@ MODULE_LICENSE("GPL");
 
 static int snd_gus_init_dma_irq(struct snd_gus_card * gus, int latches);
 
-static int snd_gus_joystick_info(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_info *uinfo)
-{
-	uinfo->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
-	uinfo->count = 1;
-	uinfo->value.integer.min = 0;
-	uinfo->value.integer.max = 31;
-	return 0;
-}
-
-static int snd_gus_joystick_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *ucontrol)
-{
-	struct snd_gus_card *gus = snd_kcontrol_chip(kcontrol);
-	
-	ucontrol->value.integer.value[0] = gus->joystick_dac & 31;
-	return 0;
-}
-
-static int snd_gus_joystick_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *ucontrol)
-{
-	struct snd_gus_card *gus = snd_kcontrol_chip(kcontrol);
-	int change;
-	unsigned char nval;
-	
-	nval = ucontrol->value.integer.value[0] & 31;
-	guard(spinlock_irqsave)(&gus->reg_lock);
-	change = gus->joystick_dac != nval;
-	gus->joystick_dac = nval;
-	snd_gf1_write8(gus, SNDRV_GF1_GB_JOYSTICK_DAC_LEVEL, gus->joystick_dac);
-	return change;
-}
-
-static const struct snd_kcontrol_new snd_gus_joystick_control = {
-	.iface = SNDRV_CTL_ELEM_IFACE_CARD,
-	.name = "Joystick Speed",
-	.info = snd_gus_joystick_info,
-	.get = snd_gus_joystick_get,
-	.put = snd_gus_joystick_put
-};
-
-static void snd_gus_init_control(struct snd_gus_card *gus)
-{
-	if (!gus->ace_flag)
-		snd_ctl_add(gus->card, snd_ctl_new1(&snd_gus_joystick_control, gus));
-}
-
-/*
- *
- */
-
 static int snd_gus_free(struct snd_gus_card *gus)
 {
 	if (gus->gf1.res_port2 == NULL)
@@ -378,7 +329,6 @@ static int snd_gus_check_version(struct snd_gus_card * gus)
 	}
 	strscpy(card->shortname, card->longname, sizeof(card->shortname));
 	gus->uart_enable = 1;	/* standard GUSes doesn't have midi uart trouble */
-	snd_gus_init_control(gus);
 	return 0;
 }
 

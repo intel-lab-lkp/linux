@@ -283,7 +283,15 @@ static void snd_gf1_hw_start(struct snd_gus_card *gus, bool initial)
 	udelay(160);
 	snd_gf1_i_write8(gus, SNDRV_GF1_GB_RESET, 1);	/* disable IRQ & DAC */
 	udelay(160);
-	snd_gf1_i_write8(gus, SNDRV_GF1_GB_JOYSTICK_DAC_LEVEL, gus->joystick_dac);
+
+	/*
+	 * This is a remnant of gameport support. All GUS drivers set this
+	 * value to 29 by default and provided a module parameter to change it.
+	 * Removing it would probably work, but since it could possibly also
+	 * affect other functionality, keeping it is the safer option without
+	 * access to this hardware to test the change.
+	 */
+	snd_gf1_i_write8(gus, SNDRV_GF1_GB_JOYSTICK_DAC_LEVEL, 29);
 
 	if (initial) {
 		snd_gf1_init_software_state(gus);

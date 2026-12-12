@@ -406,7 +406,6 @@ struct snd_gus_card {
 	unsigned short revision;	/* revision of chip */
 	unsigned short max_cntrl_val;	/* GUS MAX control value */
 	unsigned short mix_cntrl_reg;	/* mixer control register */
-	unsigned short joystick_dac;	/* joystick DAC level */
 	int timer_dev;			/* timer device */
 
 	struct snd_gf1 gf1;	/* gf1 specific variables */
