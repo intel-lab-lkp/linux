@@ -222,12 +222,12 @@ static int amdxdna_cbuf_clear(struct dma_buf *dbuf)
 {
 	struct iosys_map vmap = IOSYS_MAP_INIT_VADDR(NULL);
 
-	dma_buf_vmap(dbuf, &vmap);
+	dma_buf_vmap_unlocked(dbuf, &vmap);
 	if (!vmap.vaddr)
 		return -EFAULT;
 
 	memset(vmap.vaddr, 0, dbuf->size);
-	dma_buf_vunmap(dbuf, &vmap);
+	dma_buf_vunmap_unlocked(dbuf, &vmap);
 
 	return 0;
 }
