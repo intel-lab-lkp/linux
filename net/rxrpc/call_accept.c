@@ -389,13 +389,18 @@ bool rxrpc_new_incoming_call(struct rxrpc_local *local,
 	trace_rxrpc_receive(call, rxrpc_receive_incoming,
 			    sp->hdr.serial, sp->hdr.seq);
 
-	/* Make the call live. */
-	rxrpc_incoming_call(rx, call, skb);
-	conn = call->conn;
-
+	/* Tell a kernel service about the new call before making it live.  If
+	 * the connection has already been aborted, rxrpc_incoming_call() will
+	 * complete the call and notify the service, which may then dispose of
+	 * its own record of the call.
+	 */
 	if (rx->app_ops &&
 	    rx->app_ops->notify_new_call)
 		rx->app_ops->notify_new_call(&rx->sk, call, call->user_call_ID);
+
+	/* Make the call live. */
+	rxrpc_incoming_call(rx, call, skb);
+	conn = call->conn;
 
 	spin_lock(&conn->state_lock);
 	if (conn->state == RXRPC_CONN_SERVICE_UNSECURED) {
