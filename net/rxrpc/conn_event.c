@@ -451,6 +451,13 @@ static bool rxrpc_post_challenge(struct rxrpc_connection *conn,
 	for (int i = 0; i < ARRAY_SIZE(conn->channels); i++) {
 		if (conn->channels[i].call) {
 			call = conn->channels[i].call;
+			/* A released call may still be on its channel, but
+			 * its socket may have been freed.
+			 */
+			if (test_bit(RXRPC_CALL_RELEASED, &call->flags)) {
+				call = NULL;
+				continue;
+			}
 			rx = rcu_dereference(call->socket);
 			if (!rx) {
 				call = NULL;
