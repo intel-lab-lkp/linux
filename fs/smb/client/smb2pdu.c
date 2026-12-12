@@ -5301,6 +5301,7 @@ smb2_async_writev(struct cifs_io_subrequest *wdata)
 	unsigned int total_len, xid = wdata->xid;
 	struct cifs_io_parms _io_parms;
 	struct cifs_io_parms *io_parms = NULL;
+	struct kvec data_iov;
 	int credit_request;
 
 	/*
@@ -5400,6 +5401,12 @@ smb2_async_writev(struct cifs_io_subrequest *wdata)
 		iov_iter_truncate(&rqst.rq_iter, 0);
 	}
 #endif
+
+	if (server->sign && !(flags & CIFS_TRANSFORM_REQ)) {
+		rc = cifs_copy_write_data(wdata, &data_iov, &rqst.rq_iter);
+		if (rc)
+			goto async_writev_out;
+	}
 
 	if (wdata->replay)
 		smb2_set_replay(server, &rqst);

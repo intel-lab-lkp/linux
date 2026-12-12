@@ -401,6 +401,49 @@ out:
 #endif
 }
 
+/**
+ * cifs_copy_write_data - Copy the data of a signed unbuffered write
+ * @wdata: The write subrequest
+ * @iov: The kvec to describe the copy with
+ * @iter: The iterator over the data to be sent
+ *
+ * The buffer of an unbuffered write may be changed by userspace while the
+ * request is being signed and sent, which would make the signature not match
+ * the data that went out and cause the server to reject the write.  Copy the
+ * data into a private buffer and repoint @iter at it so that the signature
+ * and the payload are computed from the same bytes.
+ *
+ * This is done per subrequest, once its size has been fixed by the credits
+ * obtained for it, so only the amount being sent is held at any one time.
+ * The buffer is kept in @wdata and freed with it, or replaced if the
+ * subrequest is reissued.  O_DIRECT and swap writes and empty subrequests are
+ * left alone.
+ *
+ * Return: 0 on success or if no copy is needed, -ENOMEM if the buffer cannot
+ * be allocated, or -EFAULT if the data cannot be copied.
+ */
+int cifs_copy_write_data(struct cifs_io_subrequest *wdata, struct kvec *iov,
+			 struct iov_iter *iter)
+{
+	struct netfs_io_request *wreq = wdata->rreq;
+	size_t len = iov_iter_count(iter);
+	struct iov_iter src = *iter;
+
+	if (wreq->origin != NETFS_UNBUFFERED_WRITE ||
+	    IS_SWAPFILE(wreq->inode) || !len)
+		return 0;
+	kvfree(wdata->copy);
+	wdata->copy = kvmalloc(len, GFP_KERNEL);
+	if (!wdata->copy)
+		return -ENOMEM;
+	if (copy_from_iter(wdata->copy, len, &src) != len)
+		return -EFAULT;
+	iov->iov_base = wdata->copy;
+	iov->iov_len = len;
+	iov_iter_kvec(iter, ITER_SOURCE, iov, 1, len);
+	return 0;
+}
+
 /*
  * Issue a subrequest to upload to the server.
  */
@@ -770,6 +813,7 @@ static void cifs_free_subrequest(struct netfs_io_subrequest *subreq)
 		container_of(subreq, struct cifs_io_subrequest, subreq);
 	int rc = subreq->error;
 
+	kvfree(rdata->copy);
 	if (rdata->subreq.source == NETFS_DOWNLOAD_FROM_SERVER) {
 #ifdef CONFIG_CIFS_SMB_DIRECT
 		if (rdata->mr) {

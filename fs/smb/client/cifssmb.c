@@ -1989,7 +1989,7 @@ cifs_async_writev(struct cifs_io_subrequest *wdata)
 	WRITE_REQ *req = NULL;
 	int wct;
 	struct cifs_tcon *tcon = tlink_tcon(wdata->req->cfile->tlink);
-	struct kvec iov[1];
+	struct kvec iov[1], data_iov;
 	struct smb_rqst rqst = { };
 	unsigned int in_len;
 
@@ -2030,6 +2030,11 @@ cifs_async_writev(struct cifs_io_subrequest *wdata)
 	rqst.rq_iov = iov;
 	rqst.rq_nvec = 1;
 	rqst.rq_iter = wdata->subreq.io_iter;
+	if (tcon->ses->server->sign) {
+		rc = cifs_copy_write_data(wdata, &data_iov, &rqst.rq_iter);
+		if (rc)
+			goto async_writev_out;
+	}
 
 	cifs_dbg(FYI, "async write at %llu %zu bytes\n",
 		 wdata->subreq.start, wdata->subreq.len);

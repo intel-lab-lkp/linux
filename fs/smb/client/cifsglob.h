@@ -1534,6 +1534,7 @@ struct cifs_io_subrequest {
 	unsigned int			cur_sleep;	/* time to sleep before replay */
 	unsigned long			retry_deadline;
 	struct kvec			iov[2];
+	void				*copy;
 	struct TCP_Server_Info		*server;
 #ifdef CONFIG_CIFS_SMB_DIRECT
 	struct smbdirect_mr_io		*mr;
