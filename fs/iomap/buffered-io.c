@@ -1767,17 +1767,17 @@ iomap_fill_dirty_folios(
 }
 EXPORT_SYMBOL_GPL(iomap_fill_dirty_folios);
 
-int
-iomap_zero_range(struct inode *inode, loff_t pos, loff_t len, bool *did_zero,
-		iomap_iter_next_fn next,
-		const struct iomap_write_ops *write_ops, void *private)
+static int
+__iomap_zero_range(struct inode *inode, loff_t pos, loff_t len, bool *did_zero,
+		iomap_iter_next_fn next, const struct iomap_write_ops *write_ops,
+		void *private, unsigned int flags)
 {
 	struct folio_batch fbatch;
 	struct iomap_iter iter = {
 		.inode		= inode,
 		.pos		= pos,
 		.len		= len,
-		.flags		= IOMAP_ZERO,
+		.flags		= IOMAP_ZERO | flags,
 		.private	= private,
 		.fbatch		= &fbatch,
 	};
@@ -1816,7 +1816,31 @@ iomap_zero_range(struct inode *inode, loff_t pos, loff_t len, bool *did_zero,
 	}
 	return ret;
 }
+
+int
+iomap_zero_range(struct inode *inode, loff_t pos, loff_t len, bool *did_zero,
+		iomap_iter_next_fn next,
+		const struct iomap_write_ops *write_ops, void *private)
+{
+	return __iomap_zero_range(inode, pos, len, did_zero, next, write_ops,
+			private, 0);
+}
 EXPORT_SYMBOL_GPL(iomap_zero_range);
+
+/*
+ * Like iomap_zero_range(), but a fatal signal stops the zeroing with -EINTR.
+ * For callers that zero a range as large as the user makes it, such as up to
+ * an initialized size, and that can back out when the zeroing fails.
+ */
+int
+iomap_zero_range_killable(struct inode *inode, loff_t pos, loff_t len,
+		bool *did_zero, iomap_iter_next_fn next,
+		const struct iomap_write_ops *write_ops, void *private)
+{
+	return __iomap_zero_range(inode, pos, len, did_zero, next, write_ops,
+			private, IOMAP_KILLABLE);
+}
+EXPORT_SYMBOL_GPL(iomap_zero_range_killable);
 
 int
 iomap_truncate_page(struct inode *inode, loff_t pos, bool *did_zero,
