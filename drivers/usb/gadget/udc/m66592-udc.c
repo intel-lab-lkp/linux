@@ -904,16 +904,25 @@ static void irq_pipe_ready(struct m66592 *m66592, u16 status, u16 enb)
 				M66592_CFIFOSEL);
 
 		ep = &m66592->ep[0];
-		req = list_entry(ep->queue.next, struct m66592_request, queue);
-		irq_packet_read(ep, req);
+		req = list_first_entry_or_null(&ep->queue,
+					       struct m66592_request, queue);
+		if (req)
+			irq_packet_read(ep, req);
+		else
+			disable_irq_ready(m66592, 0);
 	} else {
 		for (pipenum = 1; pipenum < M66592_MAX_NUM_PIPE; pipenum++) {
 			check = 1 << pipenum;
 			if ((status & check) && (enb & check)) {
 				m66592_write(m66592, ~check, M66592_BRDYSTS);
 				ep = m66592->pipenum2ep[pipenum];
-				req = list_entry(ep->queue.next,
-						 struct m66592_request, queue);
+				req = list_first_entry_or_null(&ep->queue,
+							       struct m66592_request,
+							       queue);
+				if (!req) {
+					disable_irq_ready(m66592, pipenum);
+					continue;
+				}
 				if (ep->ep.desc->bEndpointAddress & USB_DIR_IN)
 					irq_packet_write(ep, req);
 				else
@@ -935,8 +944,12 @@ static void irq_pipe_empty(struct m66592 *m66592, u16 status, u16 enb)
 		m66592_write(m66592, ~M66592_BEMP0, M66592_BEMPSTS);
 
 		ep = &m66592->ep[0];
-		req = list_entry(ep->queue.next, struct m66592_request, queue);
-		irq_ep0_write(ep, req);
+		req = list_first_entry_or_null(&ep->queue,
+					       struct m66592_request, queue);
+		if (req)
+			irq_ep0_write(ep, req);
+		else
+			disable_irq_empty(m66592, 0);
 	} else {
 		for (pipenum = 1; pipenum < M66592_MAX_NUM_PIPE; pipenum++) {
 			check = 1 << pipenum;
@@ -1165,9 +1178,12 @@ __acquires(m66592->lock)
 	case M66592_CS_IDST: {
 		struct m66592_ep *ep;
 		struct m66592_request *req;
+
 		ep = &m66592->ep[0];
-		req = list_entry(ep->queue.next, struct m66592_request, queue);
-		transfer_complete(ep, req, 0);
+		req = list_first_entry_or_null(&ep->queue,
+					       struct m66592_request, queue);
+		if (req || ep->internal_ccpl)
+			transfer_complete(ep, req, 0);
 		}
 		break;
 
