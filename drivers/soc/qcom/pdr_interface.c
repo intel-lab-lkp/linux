@@ -715,6 +715,13 @@ void pdr_handle_release(struct pdr_handle *pdr)
 	if (IS_ERR_OR_NULL(pdr))
 		return;
 
+	qmi_handle_release(&pdr->locator_hdl);
+	qmi_handle_release(&pdr->notifier_hdl);
+
+	cancel_work_sync(&pdr->locator_work);
+	cancel_work_sync(&pdr->notifier_work);
+	cancel_work_sync(&pdr->indack_work);
+
 	mutex_lock(&pdr->list_lock);
 	list_for_each_entry_safe(pds, tmp, &pdr->lookups, node) {
 		list_del(&pds->node);
@@ -722,15 +729,8 @@ void pdr_handle_release(struct pdr_handle *pdr)
 	}
 	mutex_unlock(&pdr->list_lock);
 
-	cancel_work_sync(&pdr->locator_work);
-	cancel_work_sync(&pdr->notifier_work);
-	cancel_work_sync(&pdr->indack_work);
-
 	destroy_workqueue(pdr->notifier_wq);
 	destroy_workqueue(pdr->indack_wq);
-
-	qmi_handle_release(&pdr->locator_hdl);
-	qmi_handle_release(&pdr->notifier_hdl);
 
 	kfree(pdr);
 }
