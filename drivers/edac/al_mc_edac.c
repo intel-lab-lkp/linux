@@ -204,16 +204,6 @@ static enum scrub_type get_scrub_mode(void __iomem *mmio_base)
 		return SCRUB_HW_SRC;
 }
 
-static void devm_al_mc_edac_free(void *data)
-{
-	edac_mc_free(data);
-}
-
-static void devm_al_mc_edac_del(void *data)
-{
-	edac_mc_del_mc(data);
-}
-
 static int al_mc_edac_probe(struct platform_device *pdev)
 {
 	struct edac_mc_layer layers[1];
@@ -233,14 +223,10 @@ static int al_mc_edac_probe(struct platform_device *pdev)
 	layers[0].type = EDAC_MC_LAYER_CHIP_SELECT;
 	layers[0].size = 1;
 	layers[0].is_virt_csrow = false;
-	mci = edac_mc_alloc(0, ARRAY_SIZE(layers), layers,
-			    sizeof(struct al_mc_edac));
+	mci = devm_edac_mc_alloc(&pdev->dev, 0, ARRAY_SIZE(layers), layers,
+				 sizeof(struct al_mc_edac));
 	if (!mci)
 		return -ENOMEM;
-
-	ret = devm_add_action_or_reset(&pdev->dev, devm_al_mc_edac_free, mci);
-	if (ret)
-		return ret;
 
 	platform_set_drvdata(pdev, mci);
 	al_mc = mci->pvt_info;
@@ -283,17 +269,13 @@ static int al_mc_edac_probe(struct platform_device *pdev)
 	dimm = *mci->dimms;
 	dimm->grain = 1;
 
-	ret = edac_mc_add_mc(mci);
+	ret = devm_edac_mc_add_mc(&pdev->dev, mci);
 	if (ret < 0) {
 		dev_err(&pdev->dev,
 			"fail to add memory controller device (%d)\n",
 			ret);
 		return ret;
 	}
-
-	ret = devm_add_action_or_reset(&pdev->dev, devm_al_mc_edac_del, &pdev->dev);
-	if (ret)
-		return ret;
 
 	if (al_mc->irq_ue > 0) {
 		ret = devm_request_irq(&pdev->dev,
