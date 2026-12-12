@@ -885,7 +885,7 @@ int ath12k_dp_pdev_alloc(struct ath12k_base *ab)
 
 		dp_pdev = &ar->dp;
 
-		dp_pdev->hw = ar->ah->hw;
+		dp_pdev->hw = ath12k_ar_to_hw(ar);
 		dp_pdev->dp = dp;
 		dp_pdev->hw_link_id = ar->hw_link_id;
 		dp_pdev->dp_hw = &ar->ah->dp_hw;

@@ -7294,12 +7294,13 @@ static int ath12k_mac_station_remove(struct ath12k *ar,
 				     struct ath12k_link_sta *arsta)
 {
 	struct ieee80211_sta *sta = ath12k_ahsta_to_sta(arsta->ahsta);
+	struct wiphy *wiphy = ath12k_ar_to_hw(ar)->wiphy;
 	struct ath12k_vif *ahvif = arvif->ahvif;
 	int ret = 0;
 
-	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
+	lockdep_assert_wiphy(wiphy);
 
-	wiphy_work_cancel(ar->ah->hw->wiphy, &arsta->update_wk);
+	wiphy_work_cancel(wiphy, &arsta->update_wk);
 
 	if (ahvif->vdev_type == WMI_VDEV_TYPE_STA) {
 		ath12k_bss_disassoc(ar, arvif);
@@ -12249,7 +12250,7 @@ static void ath12k_mac_get_psd_channel(struct ath12k *ar,
 	 * struct ieee80211_channel of it and get the max_reg_power.
 	 */
 	*center_freq = *start_freq + i * step_freq;
-	*temp_chan = ieee80211_get_channel(ar->ah->hw->wiphy, *center_freq);
+	*temp_chan = ieee80211_get_channel(ath12k_ar_to_hw(ar)->wiphy, *center_freq);
 	*tx_power = (*temp_chan)->max_reg_power;
 }
 
@@ -12280,7 +12281,7 @@ static void ath12k_mac_get_eirp_power(struct ath12k *ar,
 	if (i != 0)
 		*center_freq += 10;
 
-	*temp_chan = ieee80211_get_channel(ar->ah->hw->wiphy, *center_freq);
+	*temp_chan = ieee80211_get_channel(ath12k_ar_to_hw(ar)->wiphy, *center_freq);
 	*tx_power = (*temp_chan)->max_reg_power;
 }
 
