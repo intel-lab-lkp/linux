@@ -781,12 +781,23 @@ int risp_core_registered(struct rcar_isp_core *core, struct v4l2_subdev *sd)
 	return 0;
 }
 
+static void risp_core_put_vspx(void *data)
+{
+	put_device(data);
+}
+
+static void risp_core_destroy_rpp(void *data)
+{
+	rppx1_destroy(data);
+}
+
 static int risp_core_probe_resources(struct rcar_isp_core *core,
 				     struct platform_device *pdev)
 {
 	struct platform_device *vspx;
 	struct device_node *of_vspx;
 	struct resource *res;
+	int irq;
 	int ret;
 
 	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "core");
@@ -798,14 +809,9 @@ static int risp_core_probe_resources(struct rcar_isp_core *core,
 	if (IS_ERR(core->base))
 		return PTR_ERR(core->base);
 
-	ret = platform_get_irq_byname(pdev, "core");
-	if (ret < 0)
+	irq = platform_get_irq_byname(pdev, "core");
+	if (irq < 0)
 		return -ENODEV;
-
-	ret = devm_request_irq(&pdev->dev, ret, risp_core_irq, IRQF_SHARED,
-			       KBUILD_MODNAME, core);
-	if (ret)
-		return ret;
 
 	core->clk = devm_clk_get(&pdev->dev, "core");
 	if (IS_ERR(core->clk))
@@ -853,6 +859,23 @@ static int risp_core_probe_resources(struct rcar_isp_core *core,
 		goto err_put_vspx;
 	}
 
+	ret = devm_add_action_or_reset(&pdev->dev, risp_core_put_vspx,
+				       &vspx->dev);
+	if (ret) {
+		rppx1_destroy(core->rpp);
+		return ret;
+	}
+
+	ret = devm_add_action_or_reset(&pdev->dev, risp_core_destroy_rpp,
+				       core->rpp);
+	if (ret)
+		return ret;
+
+	ret = devm_request_irq(&pdev->dev, irq, risp_core_irq, IRQF_SHARED,
+			       KBUILD_MODNAME, core);
+	if (ret)
+		return ret;
+
 	return 0;
 
 err_put_vspx:
@@ -877,24 +900,19 @@ int risp_core_probe(struct rcar_isp_core *core, struct platform_device *pdev,
 
 	ret = v4l2_device_register(core->dev, &core->v4l2_dev);
 	if (ret)
-		goto err_destroy_rpp;
+		return ret;
 
 	ret = risp_core_create_subdev(core);
-	if (ret)
-		goto err_unregister_v4l2;
+	if (ret) {
+		v4l2_device_unregister(&core->v4l2_dev);
+		return ret;
+	}
 
 	mutex_init(&core->io_lock);
 	spin_lock_init(&core->lock);
 	INIT_LIST_HEAD(&core->risp_jobs);
 
 	return 0;
-
-err_unregister_v4l2:
-	v4l2_device_unregister(&core->v4l2_dev);
-err_destroy_rpp:
-	rppx1_destroy(core->rpp);
-	put_device(core->vspx.dev);
-	return ret;
 }
 
 void risp_core_remove(struct rcar_isp_core *core)
@@ -911,6 +929,4 @@ void risp_core_remove(struct rcar_isp_core *core)
 	v4l2_device_unregister(&core->v4l2_dev);
 
 	mutex_destroy(&core->io_lock);
-	rppx1_destroy(core->rpp);
-	put_device(core->vspx.dev);
 }
