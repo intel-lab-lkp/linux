@@ -9,8 +9,8 @@
  * A page is free (held by the provider alone), issued (handed out to the
  * page_pool with page->dma_addr set), or an orphan (returned by the page_pool
  * while external references remain). The provider keeps its own reference on
- * an orphan so the device never writes to a page that was freed and reused.
- * An orphan is not handed out again, and is freed with its chunk.
+ * an orphan so the device never writes to a page that was freed and reused,
+ * and reclaims it once that reference is the last one.
  *
  * A chunk none of whose pages is issued is unused and is unmapped and freed
  * immediately, unless it is the only chunk with free pages.
@@ -48,6 +48,11 @@
 #define NETDEV_DMA_CHUNK_PAGES	BIT(NETDEV_DMA_CHUNK_ORDER)
 
 #define NETDEV_DMA_ATTRS	(DMA_ATTR_SKIP_CPU_SYNC | DMA_ATTR_WEAK_ORDERING)
+/*
+ * Chunks with orphans scanned per reclaim pass: each may have hundreds of
+ * orphans to check, under the lock and often in NAPI.
+ */
+#define NETDEV_DMA_RECLAIM_MAX	8
 
 int sysctl_netdev_dma_provider __read_mostly;
 
@@ -59,13 +64,16 @@ struct netdev_dma_chunk {
 	unsigned int		nr_free;	/* pages ready to hand out */
 	unsigned int		nr_orphans;	/* released with other refs */
 	struct list_head	list;		/* priv->partial, or to free */
+	struct list_head	orphan_list;	/* priv->orphaned */
 	DECLARE_BITMAP(free, NETDEV_DMA_CHUNK_PAGES);
+	DECLARE_BITMAP(orphan, NETDEV_DMA_CHUNK_PAGES);
 };
 
 /* Per-page_pool state stored in pool->mp_priv */
 struct netdev_dma_priv {
 	spinlock_t		lock;		/* priv and its chunks */
 	struct list_head	partial;	/* mapped, with free pages */
+	struct list_head	orphaned;	/* chunks with orphans */
 	struct xarray		chunks;		/* by pfn >> chunk order */
 	bool			dead;		/* unmapped for good by scrub */
 };
@@ -165,6 +173,7 @@ netdev_dma_create_chunk(struct page_pool *pool, int nid, gfp_t gfp)
 	chunk->nr_free = netdev_dma_chunk_pages(chunk);
 	bitmap_fill(chunk->free, netdev_dma_chunk_pages(chunk));
 	INIT_LIST_HEAD(&chunk->list);
+	INIT_LIST_HEAD(&chunk->orphan_list);
 	return chunk;
 
 unmap:
@@ -203,6 +212,7 @@ static void netdev_dma_retire_chunk(struct page_pool *pool,
 
 	lockdep_assert_held(&priv->lock);
 	list_move(&chunk->list, dead);
+	list_del_init(&chunk->orphan_list);
 	netdev_dma_unmap_chunk(pool, chunk);
 	xa_erase(&priv->chunks, netdev_dma_chunk_key(chunk->base));
 }
@@ -242,7 +252,53 @@ static void netdev_dma_put_free_page(struct netdev_dma_priv *priv,
 		list_add(&chunk->list, &priv->partial);
 }
 
-/* Take up to @nr free pages, using up the first chunk on @partial first */
+/*
+ * Reclaim orphans that only the provider still references. Scan a few chunks
+ * with orphans and stop at the first one that gives a page back.
+ */
+static noinline void netdev_dma_reclaim_orphans(struct netdev_dma_priv *priv)
+{
+	struct netdev_dma_chunk *chunk, *first = NULL;
+	bool reclaimed = false;
+	unsigned int i, idx;
+	struct page *page;
+
+	lockdep_assert_held(&priv->lock);
+	/*
+	 * Go around the list: a chunk that was looked at moves to the tail, so
+	 * the next pass starts after it, and this pass ends when it is back at
+	 * its first chunk.
+	 */
+	for (i = 0; i < NETDEV_DMA_RECLAIM_MAX && !reclaimed; i++) {
+		chunk = list_first_entry_or_null(&priv->orphaned,
+						 struct netdev_dma_chunk,
+						 orphan_list);
+		if (!chunk || chunk == first)
+			break;
+		if (!first)
+			first = chunk;
+		list_move_tail(&chunk->orphan_list, &priv->orphaned);
+		if (!chunk->mapped)
+			continue;
+		for_each_set_bit(idx, chunk->orphan,
+				 netdev_dma_chunk_pages(chunk)) {
+			page = netdev_dma_chunk_page(chunk, idx);
+			if (page_ref_count(page) != 1)
+				continue;
+			__clear_bit(idx, chunk->orphan);
+			chunk->nr_orphans--;
+			netdev_dma_put_free_page(priv, chunk, idx);
+			reclaimed = true;
+		}
+		if (!chunk->nr_orphans)
+			list_del_init(&chunk->orphan_list);
+	}
+}
+
+/*
+ * Take up to @nr free pages, using up the first chunk on @partial first. When
+ * there is no free page, orphans are reclaimed first.
+ */
 static unsigned int netdev_dma_pop_free_pages(struct netdev_dma_priv *priv,
 					      struct page **pages,
 					      unsigned int nr)
@@ -253,6 +309,8 @@ static unsigned int netdev_dma_pop_free_pages(struct netdev_dma_priv *priv,
 	dma_addr_t dma;
 
 	lockdep_assert_held(&priv->lock);
+	if (unlikely(list_empty(&priv->partial)))
+		netdev_dma_reclaim_orphans(priv);
 	while (n < nr && !list_empty(&priv->partial)) {
 		chunk = list_first_entry(&priv->partial,
 					 struct netdev_dma_chunk, list);
@@ -382,11 +440,15 @@ static bool netdev_dma_release_netmem(struct page_pool *pool, netmem_ref netmem)
 
 	spin_lock_bh(&priv->lock);
 	/* Released twice? */
-	DEBUG_NET_WARN_ON_ONCE(test_bit(idx, chunk->free));
-	if (page_ref_count(page) == 1)
+	DEBUG_NET_WARN_ON_ONCE(test_bit(idx, chunk->free) ||
+			       test_bit(idx, chunk->orphan));
+	if (page_ref_count(page) == 1) {
 		netdev_dma_put_free_page(priv, chunk, idx);
-	else
-		chunk->nr_orphans++;
+	} else {
+		__set_bit(idx, chunk->orphan);
+		if (!chunk->nr_orphans++)
+			list_add_tail(&chunk->orphan_list, &priv->orphaned);
+	}
 	/*
 	 * Keep an unused chunk if it is the only one with free pages. Else,
 	 * when a ring drains between bursts, the chunk would be unmapped and
@@ -413,6 +475,7 @@ static int netdev_dma_init(struct page_pool *pool)
 
 	spin_lock_init(&priv->lock);
 	INIT_LIST_HEAD(&priv->partial);
+	INIT_LIST_HEAD(&priv->orphaned);
 	xa_init(&priv->chunks);
 
 	pool->mp_priv = priv;
