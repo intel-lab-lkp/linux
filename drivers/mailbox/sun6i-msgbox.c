@@ -288,8 +288,11 @@ err_disable_unprepare:
 static void sun6i_msgbox_remove(struct platform_device *pdev)
 {
 	struct sun6i_msgbox *mbox = platform_get_drvdata(pdev);
+	int irq = platform_get_irq(pdev, 0);
 
 	mbox_controller_unregister(&mbox->controller);
+	if (irq > 0)
+		devm_free_irq(&pdev->dev, irq, mbox);
 	/* See the comment in sun6i_msgbox_probe about the reset line. */
 	clk_disable_unprepare(mbox->clk);
 }
