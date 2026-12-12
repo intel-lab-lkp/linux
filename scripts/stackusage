@@ -23,6 +23,7 @@ then
 fi
 
 KCFLAGS="${KCFLAGS} -fstack-usage" make "$@"
+make_status=$?
 
 # Prepend directory name to file names, remove column information,
 # make file:line/function/size/type properly tab-separated.
@@ -32,3 +33,4 @@ find . -name '*.su' -newermt "@${now}" -print |                     \
     sort -k3,3nr > "${outfile}"
 
 echo "$0: output written to ${outfile}"
+exit "$make_status"
