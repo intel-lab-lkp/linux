@@ -161,6 +161,8 @@ struct key_type {
 				     const void *in, const void *in2);
 
 	/* internal fields */
+	atomic_t		nr_keys;	/* Number of allocated keys */
+	atomic_t		gc_pending;	/* Unreferenced keys pending GC */
 	struct list_head	link;		/* link in types list */
 	struct lock_class_key	lock_class;	/* key->sem lock class */
 } __randomize_layout;

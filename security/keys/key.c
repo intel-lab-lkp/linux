@@ -235,6 +235,8 @@ struct key *key_alloc(struct key_type *type, const char *desc,
 	key = ERR_PTR(-EINVAL);
 	if (!desc || !*desc)
 		goto error;
+	if (restrict_link && type != &key_type_keyring)
+		goto error;
 
 	if (type->vet_description) {
 		ret = type->vet_description(desc);
@@ -322,6 +324,9 @@ struct key *key_alloc(struct key_type *type, const char *desc,
 	/* publish the key by giving it a serial number */
 	refcount_inc(&key->domain_tag->usage);
 	atomic_inc(&user->nkeys);
+	atomic_inc(&type->nr_keys);
+	if (restrict_link && restrict_link->keytype)
+		atomic_inc(&restrict_link->keytype->nr_keys);
 	key_alloc_serial(key);
 
 error:
@@ -741,6 +746,9 @@ void key_put(struct key *key)
 				spin_unlock_irqrestore(&key->user->lock, flags);
 			}
 			/* Mark key as safe for GC after key->user done. */
+			if (key->restrict_link && key->restrict_link->keytype)
+				atomic_inc(&key->restrict_link->keytype->gc_pending);
+			atomic_inc(&key->type->gc_pending);
 			clear_bit_unlock(KEY_FLAG_USER_ALIVE, &key->flags);
 			key_schedule_gc_work(false);
 		}
