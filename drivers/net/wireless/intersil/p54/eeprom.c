@@ -732,6 +732,26 @@ static struct p54_cal_database *p54_convert_db(struct pda_custom_wrapper *src,
 	return dst;
 }
 
+/*
+ * p54_scan() copies a whole output limit and curve data entry into the
+ * fixed-size Longbow scan body. Only accept the layout used by the known
+ * Longbow EEPROM (see p54spi_eeprom.h): 26 byte power limit entries and
+ * 238 byte curve data entries, both without an offset.
+ */
+static bool p54_longbow_cal_valid(struct p54_common *priv)
+{
+	const size_t limit_size = sizeof(__le16) +
+		sizeof(struct p54_channel_output_limit_longbow);
+	const size_t curve_size = sizeof(__le16) +
+		sizeof(struct p54_scan_body_longbow) -
+		offsetof(struct p54_scan_body_longbow, curve_data);
+
+	return priv->output_limit->entry_size == limit_size &&
+	       priv->output_limit->offset == 0 &&
+	       priv->curve_data->entry_size == curve_size &&
+	       priv->curve_data->offset == 0;
+}
+
 int p54_parse_eeprom(struct ieee80211_hw *dev, void *eeprom, int len)
 {
 	struct p54_common *priv = dev->priv;
@@ -901,6 +921,14 @@ good_eeprom:
 	}
 
 	priv->rxhw = synth & PDR_SYNTH_FRONTEND_MASK;
+
+	if (priv->rxhw == PDR_SYNTH_FRONTEND_LONGBOW &&
+	    !p54_longbow_cal_valid(priv)) {
+		wiphy_err(dev->wiphy,
+			  "unexpected longbow calibration data layout!\n");
+		err = -EINVAL;
+		goto err;
+	}
 
 	err = p54_generate_channel_lists(dev);
 	if (err)
