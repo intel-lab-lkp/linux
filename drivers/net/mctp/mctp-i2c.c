@@ -73,6 +73,8 @@ struct mctp_i2c_dev {
 
 	/* A fake entry in our tx queue to perform an unlock operation */
 	struct sk_buff unlock_marker;
+	/* Protected by tx_queue.lock */
+	bool tx_stopped;
 
 	/* Spinlock protects i2c_lock_count, release_count, allow_rx */
 	spinlock_t lock;
@@ -703,15 +705,21 @@ static void mctp_i2c_release_flow(struct mctp_dev *mdev,
 	spin_unlock_irqrestore(&midev->lock, flags);
 
 	if (queue_release) {
+		bool queued = false;
+
 		/* Ensure we have a release operation queued, through the fake
-		 * marker skb
+		 * marker skb, unless mctp_i2c_midev_free() already drained
+		 * tx_queue.
 		 */
-		spin_lock(&midev->tx_queue.lock);
-		if (!midev->unlock_marker.next)
+		spin_lock_irqsave(&midev->tx_queue.lock, flags);
+		if (!midev->tx_stopped && !midev->unlock_marker.next) {
 			__skb_queue_tail(&midev->tx_queue,
 					 &midev->unlock_marker);
-		spin_unlock(&midev->tx_queue.lock);
-		wake_up(&midev->tx_wq);
+			queued = true;
+		}
+		spin_unlock_irqrestore(&midev->tx_queue.lock, flags);
+		if (queued)
+			wake_up(&midev->tx_wq);
 	}
 }
 
@@ -792,6 +800,7 @@ static struct mctp_i2c_dev *mctp_i2c_midev_init(struct net_device *dev,
 static void mctp_i2c_midev_free(struct mctp_i2c_dev *midev)
 {
 	struct mctp_i2c_client *mcli = midev->client;
+	struct sk_buff_head purge_q;
 	unsigned long flags;
 
 	if (midev->tx_thread) {
@@ -814,7 +823,15 @@ static void mctp_i2c_midev_free(struct mctp_i2c_dev *midev)
 	}
 	spin_unlock_irqrestore(&mcli->sel_lock, flags);
 
-	skb_queue_purge(&midev->tx_queue);
+	__skb_queue_head_init(&purge_q);
+	spin_lock_irqsave(&midev->tx_queue.lock, flags);
+	midev->tx_stopped = true;
+	if (midev->unlock_marker.next)
+		__skb_unlink(&midev->unlock_marker, &midev->tx_queue);
+	skb_queue_splice_init(&midev->tx_queue, &purge_q);
+	spin_unlock_irqrestore(&midev->tx_queue.lock, flags);
+
+	__skb_queue_purge(&purge_q);
 	put_device(&midev->adapter->dev);
 	put_device(&mcli->client->dev);
 }
