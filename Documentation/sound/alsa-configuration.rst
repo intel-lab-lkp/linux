@@ -2581,9 +2581,6 @@ mpu_port
 fm_port
     0x388,0x398,0x3a0,0x3a8, 0 (disable) by default
     1 (auto-detect for YMF744/754 only)
-joystick_port
-    0x201,0x202,0x204,0x205, 0 (disable) by default,
-    1 (auto-detect)
 rear_switch
     enable shared rear/line-in switch (bool)
 

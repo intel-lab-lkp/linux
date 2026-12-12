@@ -11,7 +11,6 @@
 #include <sound/rawmidi.h>
 #include <sound/ac97_codec.h>
 #include <sound/timer.h>
-#include <linux/gameport.h>
 
 /*
  *  Direct registers
@@ -160,14 +159,6 @@
 #define YMFPCI_LEGACY2_SBVER	(3 << 13)	/* SB version select */
 #define YMFPCI_LEGACY2_IMOD	(1 << 15)	/* legacy IRQ mode */
 /* SIEN:IMOD 0:0 = legacy irq, 0:1 = INTA, 1:0 = serialized IRQ */
-
-#if IS_REACHABLE(CONFIG_GAMEPORT)
-#define SUPPORT_JOYSTICK
-#endif
-
-/*
- *
- */
 
 struct snd_ymfpci_playback_bank {
 	__le32 format;
@@ -320,9 +311,6 @@ struct snd_ymfpci {
 	void __iomem *reg_area_virt;
 
 	u16 old_legacy_ctrl;
-#ifdef SUPPORT_JOYSTICK
-	struct gameport *gameport;
-#endif
 
 	struct snd_dma_buffer *work_ptr;
 
@@ -396,7 +384,6 @@ struct snd_ymfpci {
 int snd_ymfpci_create(struct snd_card *card,
 		      struct pci_dev *pci,
 		      u16 old_legacy_ctrl);
-void snd_ymfpci_free_gameport(struct snd_ymfpci *chip);
 
 extern const struct dev_pm_ops snd_ymfpci_pm;
 
