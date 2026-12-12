@@ -280,6 +280,9 @@ const struct attribute_group *cache_get_priv_group(struct cacheinfo *ci)
 	if (nb && nb->l3_cache.indices)
 		init_amd_l3_attrs();
 
+	if (!cache_private_group.attrs)
+		return NULL;
+
 	return &cache_private_group;
 }
 
