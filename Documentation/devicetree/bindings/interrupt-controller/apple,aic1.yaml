@@ -4,27 +4,18 @@
 $id: http://devicetree.org/schemas/interrupt-controller/apple,aic1.yaml#
 $schema: http://devicetree.org/meta-schemas/core.yaml#
 
-title: Apple Interrupt Controller revision 1 (aic,1)
+title: Apple Interrupt Controller revision 1 (apple,aic1)
 
 description: |
   The first-generation Apple Interrupt Controller used on 32-bit S5L SoCs
-  (Apple A4 through A6X).  Found at 0x3f200000 on S5L894x (iPad mini 1 /
-  P105AP).
-
-  On aic,1 (P105 lab): per-CPU EVENT is at offset 0x5004 + (cpu << 7);
-  the shared 0x2004 view stays idle.  EVENT words are type<<16|num with
-  HW type=1.  Do not clock-gate PMGR id 0x4D while AIC must remain live.
+  (Apple A4 through A6X). Found at 0x3f200000 on S5L894x.
 
 maintainers:
-  - Apple S5L Linux port <noreply@localhost>
+  - Shashwath <shashwath.manjunath@gmail.com>
 
 properties:
   compatible:
-    oneOf:
-      - const: aic,1
-      - items:
-          - const: apple,aic1
-          - const: aic,1
+    const: apple,aic1
 
   reg:
     maxItems: 1
@@ -39,9 +30,8 @@ properties:
     $ref: /schemas/types.yaml#/definitions/uint32
     description: Number of CPU targets wired to the controller.
 
-  use-ldrex:
-    type: boolean
-    description: Present in Apple ADT; driver may use LDREX/STREX for masks.
+  "#address-cells":
+    const: 0
 
 required:
   - compatible

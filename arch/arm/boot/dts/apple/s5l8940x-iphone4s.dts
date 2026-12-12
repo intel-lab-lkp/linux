@@ -251,7 +251,7 @@
 		ranges = <0x0 0x30000000 0x10000000>;
 
 		aic: interrupt-controller@f200000 {
-			compatible = "aic,1";
+			compatible = "apple,aic1";
 			reg = <0xf200000 0x10000>;
 			interrupt-controller;
 			#interrupt-cells = <1>;
