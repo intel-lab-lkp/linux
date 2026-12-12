@@ -608,8 +608,17 @@ static const struct of_device_id mps2_match[] = {
 };
 #endif
 
+static void mps2_serial_remove(struct platform_device *pdev)
+{
+	struct mps2_uart_port *mps_port = platform_get_drvdata(pdev);
+
+	uart_remove_one_port(&mps2_uart_driver, &mps_port->port);
+	idr_remove(&ports_idr, mps_port->port.line);
+}
+
 static struct platform_driver mps2_serial_driver = {
 	.probe = mps2_serial_probe,
+	.remove = mps2_serial_remove,
 
 	.driver = {
 		.name = DRIVER_NAME,
