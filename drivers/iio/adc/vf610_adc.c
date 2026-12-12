@@ -302,6 +302,8 @@ static void vf610_adc_calibration(struct vf610_adc *info)
 	if (!info->adc_feature.calibration)
 		return;
 
+	reinit_completion(&info->completion);
+
 	/* enable calibration interrupt */
 	hc_cfg = VF610_ADC_AIEN | VF610_ADC_CONV_DISABLE;
 	writel(hc_cfg, info->regs + VF610_REG_ADC_HC0);
@@ -846,6 +848,8 @@ static int vf610_adc_probe(struct platform_device *pdev)
 	if (irq < 0)
 		return irq;
 
+	init_completion(&info->completion);
+
 	ret = devm_request_irq(info->dev, irq,
 				vf610_adc_isr, 0,
 				dev_name(&pdev->dev), indio_dev);
@@ -876,8 +880,6 @@ static int vf610_adc_probe(struct platform_device *pdev)
 	device_property_read_u32(dev, "min-sample-time", &info->adc_feature.default_sample_time);
 
 	platform_set_drvdata(pdev, indio_dev);
-
-	init_completion(&info->completion);
 
 	indio_dev->name = dev_name(&pdev->dev);
 	indio_dev->info = &vf610_adc_iio_info;
