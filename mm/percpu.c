@@ -763,7 +763,7 @@ static void pcpu_chunk_refresh_hint(struct pcpu_chunk *chunk, bool full_scan)
 }
 
 /**
- * pcpu_block_refresh_hint
+ * pcpu_block_refresh_hint - refresh a block's free-space hints
  * @chunk: chunk of interest
  * @index: index of the metadata block
  *
