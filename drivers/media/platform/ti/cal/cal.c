@@ -1181,6 +1181,7 @@ static int cal_probe(struct platform_device *pdev)
 		cal->res->name, &cal->res->start, &cal->res->end);
 
 	irq = platform_get_irq(pdev, 0);
+	cal->irq = irq;
 	cal_dbg(1, cal, "got irq# %d\n", irq);
 	ret = devm_request_irq(&pdev->dev, irq, cal_irq, 0, CAL_MODULE_NAME,
 			       cal);
@@ -1264,6 +1265,9 @@ static int cal_probe(struct platform_device *pdev)
 	return 0;
 
 error_context:
+	if (cal->irq > 0)
+		disable_irq(cal->irq);
+
 	for (i = 0; i < cal->num_contexts; i++)
 		cal_ctx_destroy(cal->ctx[i]);
 
@@ -1290,6 +1294,9 @@ static void cal_remove(struct platform_device *pdev)
 	ret = pm_runtime_resume_and_get(&pdev->dev);
 
 	cal_media_unregister(cal);
+
+	if (cal->irq > 0)
+		disable_irq(cal->irq);
 
 	for (i = 0; i < cal->data->num_csi2_phy; i++)
 		cal_camerarx_disable(cal->phy[i]);
