@@ -2333,6 +2333,7 @@ read_again:
 
 		if (error || packet->errors) {
 			dev_kfree_skb(skb);
+			skb = NULL;
 			goto next_packet;
 		}
 
@@ -2442,7 +2443,7 @@ next_packet:
 	}
 
 	/* Check if we need to save state before leaving */
-	if (received && (!last || context_next)) {
+	if (received && skb && (!last || context_next)) {
 		rdata = XGBE_GET_DESC_DATA(ring, ring->cur);
 		rdata->state_saved = 1;
 		rdata->state.skb = skb;
