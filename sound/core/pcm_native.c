@@ -642,8 +642,7 @@ static inline void snd_pcm_timer_notify(struct snd_pcm_substream *substream,
 
 void snd_pcm_sync_stop(struct snd_pcm_substream *substream, bool sync_irq)
 {
-	if (substream->runtime && substream->runtime->stop_operating) {
-		substream->runtime->stop_operating = false;
+	if (substream->runtime && xchg(&substream->runtime->stop_operating, 0)) {
 		if (substream->ops && substream->ops->sync_stop)
 			substream->ops->sync_stop(substream);
 		else if (sync_irq && substream->pcm->card->sync_irq > 0)
@@ -1577,7 +1576,7 @@ static void snd_pcm_undo_start(struct snd_pcm_substream *substream,
 {
 	if (substream->runtime->trigger_master == substream) {
 		substream->ops->trigger(substream, SNDRV_PCM_TRIGGER_STOP);
-		substream->runtime->stop_operating = true;
+		snd_pcm_request_sync_stop(substream);
 	}
 }
 
@@ -1642,7 +1641,7 @@ static int snd_pcm_do_stop(struct snd_pcm_substream *substream,
 	if (substream->runtime->trigger_master == substream &&
 	    snd_pcm_running(substream)) {
 		substream->ops->trigger(substream, SNDRV_PCM_TRIGGER_STOP);
-		substream->runtime->stop_operating = true;
+		snd_pcm_request_sync_stop(substream);
 	}
 	return 0; /* unconditionally stop all substreams */
 }
@@ -1828,7 +1827,7 @@ static int snd_pcm_do_suspend(struct snd_pcm_substream *substream,
 	if (! snd_pcm_running(substream))
 		return 0;
 	substream->ops->trigger(substream, SNDRV_PCM_TRIGGER_SUSPEND);
-	runtime->stop_operating = true;
+	snd_pcm_request_sync_stop(substream);
 	return 0; /* suspend unconditionally */
 }
 
