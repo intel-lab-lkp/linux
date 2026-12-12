@@ -3500,11 +3500,6 @@ static int vip_probe_slice(struct platform_device *pdev, int slice)
 	if (dev->irq < 0)
 		return dev->irq;
 
-	ret = devm_request_irq(&pdev->dev, dev->irq, vip_irq,
-			       0, VIP_MODULE_NAME, dev);
-	if (ret < 0)
-		return ret;
-
 	spin_lock_init(&dev->slock);
 	mutex_init(&dev->mutex);
 
@@ -3553,6 +3548,11 @@ static int vip_probe_slice(struct platform_device *pdev, int slice)
 
 	csc->pdev = pdev;
 	dev->csc = csc;
+
+	ret = devm_request_irq(&pdev->dev, dev->irq, vip_irq,
+			       0, VIP_MODULE_NAME, dev);
+	if (ret < 0)
+		return ret;
 
 	return 0;
 }
