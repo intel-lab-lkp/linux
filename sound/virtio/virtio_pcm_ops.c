@@ -3,6 +3,8 @@
  * virtio-snd: Virtio sound device
  * Copyright (C) 2021 OpenSynergy GmbH
  */
+#include <linux/freezer.h>
+#include <linux/jiffies.h>
 #include <linux/moduleparam.h>
 #include <linux/overflow.h>
 #include <linux/sched.h>
@@ -36,11 +38,11 @@ MODULE_PARM_DESC(capture_pause_restart,
  *   (RELEASE command in the ops->sync_stop()) and the ops->hw_free() has been
  *   called.
  *
- *   When the substream stops, the ops->sync_stop() waits until the device has
- *   completed all pending messages. This wait can be interrupted either by a
- *   signal or due to a timeout. In this case, the device can still access
- *   messages even after calling ops->hw_free(). It can also issue an interrupt,
- *   and the interrupt handler will also try to access message structures.
+ *   When the substream stops, ops->sync_stop() stops and releases the device
+ *   as required, then waits for pending messages. A failed control request or
+ *   timed-out flush can leave the device able to access messages after
+ *   ops->hw_free(). It can also issue an interrupt, and the interrupt handler
+ *   will also try to access message structures.
  *   The messages retain references to the PCM buffer pages until they are
  *   freed, so late DMA does not target pages released by ALSA.
  *
@@ -156,10 +158,93 @@ static bool virtsnd_pcm_pause_restart_transitioning(enum virtio_pcm_pause_restar
 	}
 }
 
+/* A late control reply gets one shared wait window across PCM callbacks. */
+#define VIRTSND_PCM_SETTLE_TIMEOUTS	4
+
+static unsigned long virtsnd_pcm_settle_jiffies(void)
+{
+	u64 ms = (u64)max(READ_ONCE(virtsnd_msg_timeout_ms), 1U) *
+		 VIRTSND_PCM_SETTLE_TIMEOUTS;
+
+	return msecs_to_jiffies(min_t(u64, ms, INT_MAX));
+}
+
+/**
+ * virtsnd_pcm_ctl_defer_locked() - Record a native control request whose
+ *                                  sender timed out.
+ * @vss: VirtIO PCM substream.
+ * @epoch: Generation of the request.
+ *
+ * Context: Control queue lock held with interrupts disabled.
+ * Return: false if the generation was reset, true otherwise.
+ */
+bool virtsnd_pcm_ctl_defer_locked(struct virtio_pcm_substream *vss, u64 epoch)
+{
+	guard(spinlock)(&vss->lock);
+	if (vss->resetting || vss->reset_epoch != epoch)
+		return false;
+	if (!vss->control_uncertain)
+		vss->control_deadline = get_jiffies_64() + virtsnd_pcm_settle_jiffies();
+	vss->control_late++;
+	vss->control_uncertain = true;
+	return true;
+}
+
+/**
+ * virtsnd_pcm_ctl_settle_locked() - Apply a late native control reply.
+ * @vss: VirtIO PCM substream.
+ * @epoch: Generation of the request.
+ * @command: Control request code (VIRTIO_SND_R_PCM_XXX).
+ * @status: Reply status converted to an errno value.
+ *
+ * No other native control request is sent while one is outstanding, so the
+ * reply determines the device state. A failed request leaves it unchanged.
+ *
+ * Context: Control queue lock held with interrupts disabled.
+ */
+void virtsnd_pcm_ctl_settle_locked(struct virtio_pcm_substream *vss, u64 epoch,
+				   u32 command, int status)
+{
+	scoped_guard(spinlock, &vss->lock) {
+		if (vss->resetting || vss->reset_epoch != epoch ||
+		    !vss->control_late)
+			return;
+		if (!status) {
+			switch (command) {
+			case VIRTIO_SND_R_PCM_PREPARE:
+				vss->release_required = true;
+				break;
+			case VIRTIO_SND_R_PCM_START:
+				vss->device_running = true;
+				break;
+			case VIRTIO_SND_R_PCM_STOP:
+				vss->device_running = false;
+				break;
+			case VIRTIO_SND_R_PCM_RELEASE:
+				vss->release_required = false;
+				vss->device_running = false;
+				break;
+			}
+		}
+		if (--vss->control_late)
+			return;
+		vss->control_uncertain = false;
+		vss->control_deadline = 0;
+		wake_up_all(&vss->control_wait);
+	}
+
+	dev_info_ratelimited(&vss->snd->vdev->dev,
+			     "SID %u: late PCM control 0x%08x reply settled (%d)\n",
+			     vss->sid, command, status);
+}
+
 static int virtsnd_pcm_send_sync(struct virtio_pcm_substream *vss,
 				 struct virtio_snd_msg *msg)
 {
+	struct virtio_snd_hdr *request = virtsnd_ctl_msg_request(msg);
 	u64 epoch = virtsnd_ctl_msg_pcm_epoch(msg);
+	u32 command = le32_to_cpu(request->code);
+	bool deferred = false;
 	bool uncertain;
 	int rc;
 
@@ -173,15 +258,95 @@ static int virtsnd_pcm_send_sync(struct virtio_pcm_substream *vss,
 	}
 	virtsnd_ctl_msg_ref(msg);
 	rc = virtsnd_ctl_msg_send_sync(vss->snd, msg);
-	uncertain = virtsnd_ctl_msg_uncertain(msg, rc);
+	if (rc == -ETIMEDOUT || rc == -ERESTARTSYS) {
+		int wait_rc = rc;
+
+		/* The device still owns the request; its reply settles the state. */
+		rc = virtsnd_ctl_msg_defer(vss->snd, msg);
+		deferred = rc == -ETIMEDOUT;
+		if (deferred && wait_rc == -ERESTARTSYS)
+			rc = wait_rc;
+	}
+	uncertain = !deferred && virtsnd_ctl_msg_uncertain(msg, rc);
 	virtsnd_ctl_msg_unref(msg);
 	scoped_guard(spinlock_irqsave, &vss->lock) {
 		if (epoch != vss->reset_epoch || vss->resetting)
 			return -ECANCELED;
-		if (rc && uncertain)
+		if (rc && uncertain && !vss->control_uncertain) {
+			vss->control_deadline =
+				get_jiffies_64() + virtsnd_pcm_settle_jiffies();
 			vss->control_uncertain = true;
+		}
 	}
+	if (deferred)
+		dev_warn_ratelimited(&vss->snd->vdev->dev,
+				     "SID %u: PCM control 0x%08x reply is pending; holding PCM commands\n",
+				     vss->sid, command);
 	return rc;
+}
+
+static bool virtsnd_pcm_control_settled(struct virtio_pcm_substream *vss)
+{
+	guard(spinlock_irqsave)(&vss->lock);
+	return vss->resetting || !vss->control_uncertain;
+}
+
+/**
+ * virtsnd_pcm_control_settle() - Wait for a late native control reply.
+ * @vss: VirtIO PCM substream.
+ *
+ * Trigger fails while a native control result is unknown. Sleepable
+ * operations wait a bounded time for the reply, then continue from the
+ * device state it reports.
+ *
+ * Context: Process context with @vss->lifecycle_lock held.
+ * Return: 0 if the state is known or a device reset is in progress, -EIO if
+ *         the reply is still outstanding, or -ERESTARTSYS on a fatal signal
+ *         or a freezer request.
+ */
+static int virtsnd_pcm_control_settle(struct virtio_pcm_substream *vss)
+{
+	unsigned long timeout;
+	u64 now;
+	u64 deadline;
+	long rc;
+
+	lockdep_assert_held(&vss->lifecycle_lock);
+	scoped_guard(spinlock_irqsave, &vss->lock) {
+		if (vss->resetting || !vss->control_uncertain)
+			return 0;
+		deadline = vss->control_deadline;
+		now = get_jiffies_64();
+	}
+	timeout = time_before64(now, deadline) ? deadline - now : 0;
+
+	if (!IS_ENABLED(CONFIG_FREEZER)) {
+		rc = wait_event_killable_timeout(vss->control_wait,
+				virtsnd_pcm_control_settled(vss), timeout);
+	} else {
+		for (;;) {
+			rc = wait_event_killable_timeout(vss->control_wait,
+					virtsnd_pcm_control_settled(vss),
+					min_t(unsigned long, timeout, HZ));
+			if (rc)
+				break;
+			if (freezing(current))
+				return -ERESTARTSYS;
+			now = get_jiffies_64();
+			timeout = time_before64(now, deadline) ? deadline - now : 0;
+			if (!timeout)
+				break;
+		}
+	}
+	if (rc < 0)
+		return rc;
+	if (virtsnd_pcm_control_settled(vss))
+		return 0;
+
+	dev_err_ratelimited(&vss->snd->vdev->dev,
+			    "SID %u: PCM control reply is still outstanding\n",
+			    vss->sid);
+	return -EIO;
 }
 
 static int
@@ -269,6 +434,15 @@ virtsnd_pcm_pause_restart_fail(struct virtio_pcm_substream *vss,
 	if (notify_xrun)
 		virtsnd_pcm_schedule_period_elapsed(vss);
 	snd_pcm_request_sync_stop(vss->substream);
+}
+
+static void virtsnd_pcm_quiesce_period_work(struct virtio_pcm_substream *vss)
+{
+	lockdep_assert_held(&vss->lifecycle_lock);
+	if (vss->period_work_quiesced)
+		return;
+	disable_work_sync(&vss->elapsed_period);
+	vss->period_work_quiesced = true;
 }
 
 static int virtsnd_pcm_dev_prepare(struct virtio_pcm_substream *vss, u64 epoch)
@@ -542,6 +716,9 @@ static int virtsnd_pcm_hw_params(struct snd_pcm_substream *substream,
 	scoped_guard(spinlock_irqsave, &vss->lock)
 		epoch = vss->reset_epoch;
 	/* Drain the previous buffer before ALSA can replace its mapping. */
+	rc = virtsnd_pcm_control_settle(vss);
+	if (rc)
+		return rc;
 	rc = virtsnd_pcm_sync_stop_locked(substream);
 	if (rc)
 		return rc;
@@ -628,14 +805,9 @@ static int virtsnd_pcm_hw_free(struct snd_pcm_substream *substream)
 		vss->xfer_enabled = false;
 	}
 	rc = virtsnd_pcm_sync_stop_locked(substream);
-	cancel_work_sync(&vss->elapsed_period);
+	virtsnd_pcm_quiesce_period_work(vss);
 
 	if (vss->direction == SNDRV_PCM_STREAM_CAPTURE) {
-		scoped_guard(spinlock_irqsave, &vss->lock) {
-			vss->runtime_active = false;
-			vss->xfer_enabled = false;
-		}
-		cancel_work_sync(&vss->elapsed_period);
 		scoped_guard(spinlock_irqsave, &vss->lock) {
 			vss->hw_ptr = 0;
 			vss->capture_ready = 0;
@@ -681,9 +853,21 @@ static int virtsnd_pcm_prepare_locked(struct snd_pcm_substream *substream)
 		if (vss->resetting)
 			return -ECANCELED;
 		epoch = vss->reset_epoch;
-		stopped = vss->stopped || vss->release_required || vss->msg_count;
 		vss->prepared = false;
 		vss->preparing = true;
+		vss->xfer_enabled = false;
+	}
+	virtsnd_pcm_quiesce_period_work(vss);
+	/* Teardown decisions below depend on the settled device state. */
+	rc = virtsnd_pcm_control_settle(vss);
+	if (rc) {
+		snd_pcm_request_sync_stop(substream);
+		return rc;
+	}
+	scoped_guard(spinlock_irqsave, &vss->lock) {
+		if (vss->resetting || vss->reset_epoch != epoch)
+			return -ECANCELED;
+		stopped = vss->stopped || vss->release_required || vss->msg_count;
 	}
 	if (stopped) {
 		rc = virtsnd_pcm_sync_stop_locked(substream);
@@ -1104,13 +1288,10 @@ static int virtsnd_pcm_stop_device(struct virtio_pcm_substream *vss, u64 epoch)
 	return 0;
 }
 
-static int virtsnd_pcm_start_queue(struct virtio_pcm_substream *vss, u64 epoch)
+static int virtsnd_pcm_start_queue_check_locked(struct virtio_pcm_substream *vss,
+						u64 epoch)
 {
-	struct virtio_snd_queue *queue = virtsnd_pcm_queue(vss);
-	int rc = 0;
-
-	guard(spinlock_irqsave)(&queue->lock);
-	guard(spinlock)(&vss->lock);
+	lockdep_assert_held(&vss->lock);
 	if (vss->resetting || vss->reset_epoch != epoch)
 		return -ECANCELED;
 	if (vss->preparing)
@@ -1119,12 +1300,53 @@ static int virtsnd_pcm_start_queue(struct virtio_pcm_substream *vss, u64 epoch)
 		return vss->xfer_xrun ? -EPIPE : -EBADFD;
 	if (vss->control_uncertain)
 		return -EIO;
-	if (vss->direction == SNDRV_PCM_STREAM_CAPTURE) {
+	return 0;
+}
+
+static int virtsnd_pcm_start_queue_activate_locked(
+	struct virtio_pcm_substream *vss)
+{
+	int rc = 0;
+
+	lockdep_assert_held(&vss->lock);
+	if (vss->direction == SNDRV_PCM_STREAM_CAPTURE)
 		rc = vss->runtime_active ? virtsnd_pcm_capture_send(vss) : -EBADFD;
-	}
 	if (!rc)
 		vss->xfer_enabled = true;
 	return rc;
+}
+
+static int virtsnd_pcm_start_queue(struct virtio_pcm_substream *vss, u64 epoch)
+{
+	struct virtio_snd_queue *queue = virtsnd_pcm_queue(vss);
+	int rc;
+
+	guard(spinlock_irqsave)(&queue->lock);
+	guard(spinlock)(&vss->lock);
+	rc = virtsnd_pcm_start_queue_check_locked(vss, epoch);
+	return rc ? rc : virtsnd_pcm_start_queue_activate_locked(vss);
+}
+
+static int virtsnd_pcm_start_queue_rollback(struct virtio_pcm_substream *vss,
+					    u64 epoch,
+					    bool capture_stopping,
+					    u64 capture_quiet_sequence)
+{
+	struct virtio_snd_queue *queue = virtsnd_pcm_queue(vss);
+	int rc;
+
+	guard(spinlock_irqsave)(&queue->lock);
+	guard(spinlock)(&vss->lock);
+	if (!vss->device_running)
+		return -EIO;
+	rc = virtsnd_pcm_start_queue_check_locked(vss, epoch);
+	if (rc)
+		return rc;
+	if (vss->direction == SNDRV_PCM_STREAM_CAPTURE) {
+		vss->capture_stopping = capture_stopping;
+		vss->capture_quiet_sequence = capture_quiet_sequence;
+	}
+	return virtsnd_pcm_start_queue_activate_locked(vss);
 }
 
 /**
@@ -1252,17 +1474,12 @@ static int virtsnd_pcm_trigger_inner(struct snd_pcm_substream *substream,
 			}
 		}
 		if (rc && command == SNDRV_PCM_TRIGGER_PAUSE_PUSH) {
-			scoped_guard(spinlock_irqsave, &vss->lock) {
-				if (vss->reset_epoch == epoch && !vss->resetting &&
-				    vss->direction == SNDRV_PCM_STREAM_CAPTURE) {
-					vss->capture_stopping = capture_stopping;
-					vss->capture_quiet_sequence = capture_quiet_sequence;
-				}
-			}
 			if (substream->runtime->state != SNDRV_PCM_STATE_RUNNING) {
 				/* Failed resume rollback must leave a paused queue closed. */
 				virtsnd_pcm_trigger_failed(vss, epoch);
-			} else if (virtsnd_pcm_start_queue(vss, epoch)) {
+			} else if (virtsnd_pcm_start_queue_rollback(vss, epoch,
+									capture_stopping,
+									capture_quiet_sequence)) {
 				virtsnd_pcm_trigger_failed(vss, epoch);
 			} else if (vss->direction == SNDRV_PCM_STREAM_CAPTURE ||
 				   virtsnd_pcm_playback_progress_pending(vss)) {
@@ -1333,7 +1550,7 @@ static int
 virtsnd_pcm_pause_restart_sync_stop(struct snd_pcm_substream *substream)
 {
 	struct virtio_pcm_substream *vss = snd_pcm_substream_chip(substream);
-	unsigned long js = msecs_to_jiffies(virtsnd_msg_timeout_ms);
+	unsigned long js = virtsnd_control_timeout();
 	enum virtio_pcm_pause_restart_state state;
 	struct virtio_snd_msg *msg;
 	long waited;
@@ -1468,7 +1685,7 @@ static int virtsnd_pcm_release_locked(struct snd_pcm_substream *substream)
 	struct virtio_pcm_substream *vss = snd_pcm_substream_chip(substream);
 	struct virtio_snd *snd = vss->snd;
 	struct virtio_snd_msg *msg;
-	unsigned long js = msecs_to_jiffies(virtsnd_msg_timeout_ms);
+	unsigned long js = virtsnd_control_timeout();
 	bool need_release;
 	long waited;
 	int rc;
@@ -1476,10 +1693,7 @@ static int virtsnd_pcm_release_locked(struct snd_pcm_substream *substream)
 
 	lockdep_assert_held(&vss->lifecycle_lock);
 	/* Keep late RX completions from requeuing work after cancellation. */
-	if (!vss->period_work_quiesced) {
-		disable_work_sync(&vss->elapsed_period);
-		vss->period_work_quiesced = true;
-	}
+	virtsnd_pcm_quiesce_period_work(vss);
 	if (virtsnd_pcm_pause_restart_enabled(vss))
 		return virtsnd_pcm_pause_restart_sync_stop(substream);
 
@@ -1564,12 +1778,24 @@ static int virtsnd_pcm_sync_stop_locked(struct snd_pcm_substream *substream)
 	lockdep_assert_held(&vss->lifecycle_lock);
 	scoped_guard(pcm_stream_lock_irqsave, substream) {
 		guard(spinlock_irqsave)(&vss->lock);
+		if (vss->resetting)
+			return -ECANCELED;
+		/* Close and disconnect can hold the PCM open mutex here. */
+		if (vss->control_uncertain) {
+			snd_pcm_request_sync_stop(substream);
+			/* -EAGAIN would put a blocking open on pcm->open_wait. */
+			return time_before64(get_jiffies_64(), vss->control_deadline) ?
+				-EBUSY : -EIO;
+		}
 		preparing = vss->preparing;
 		vss->preparing = true;
 		vss->prepared = false;
 		vss->xfer_enabled = false;
 	}
+	virtsnd_pcm_quiesce_period_work(vss);
 	rc = virtsnd_pcm_release_locked(substream);
+	if (rc)
+		snd_pcm_request_sync_stop(substream);
 	scoped_guard(pcm_stream_lock_irqsave, substream) {
 		guard(spinlock_irqsave)(&vss->lock);
 		vss->preparing = preparing;

@@ -84,7 +84,12 @@ enum virtio_pcm_pause_restart_state {
  * @preparing: ACK gate during driver prepare and teardown; protected by @lock.
  * @device_running: Native START succeeded without a subsequent successful STOP.
  * @release_required: Successful PREPARE still needs a successful RELEASE.
- * @control_uncertain: Native control result requires device reset before reuse.
+ * @control_uncertain: A native control result is not yet known; no further
+ *                     PCM control request is sent until it is.
+ * @control_late: Timed-out native control requests still owned by the device.
+ *                Their replies settle the device state.
+ * @control_deadline: End of the shared late-reply wait window; protected by
+ *                    @lock.
  * @capture_reset_observing: Reclaim staged samples during RESET pointer capture.
  * @indirect_reset_owner: Task observing the playback pointer during RESET.
  *                        Protected by the PCM stream lock; RESET may briefly
@@ -100,6 +105,7 @@ enum virtio_pcm_pause_restart_state {
  * @dma_pages: Pages backing DMA messages, retained until messages are freed.
  * @ndma_pages: Number of retained pages.
  * @msg_empty: Notify when msg_count is zero.
+ * @control_wait: Notify when native control state becomes known.
  */
 struct virtio_pcm_substream {
 	struct virtio_snd *snd;
@@ -147,6 +153,8 @@ struct virtio_pcm_substream {
 	bool device_running;
 	bool release_required;
 	bool control_uncertain;
+	unsigned int control_late;
+	u64 control_deadline;
 	bool capture_reset_observing;
 	struct task_struct *indirect_reset_owner;
 	bool playback_pointer_active;
@@ -158,6 +166,7 @@ struct virtio_pcm_substream {
 	struct page **dma_pages;
 	unsigned int ndma_pages;
 	wait_queue_head_t msg_empty;
+	wait_queue_head_t control_wait;
 };
 
 /* Caller holds the PCM stream lock and vss->lock. */
@@ -277,6 +286,11 @@ struct virtio_pcm *virtsnd_pcm_find_or_create(struct virtio_snd *snd, u32 nid);
 struct virtio_snd_msg *
 virtsnd_pcm_ctl_msg_alloc(struct virtio_pcm_substream *vss,
 			  unsigned int command, gfp_t gfp, u64 epoch);
+
+bool virtsnd_pcm_ctl_defer_locked(struct virtio_pcm_substream *vss, u64 epoch);
+
+void virtsnd_pcm_ctl_settle_locked(struct virtio_pcm_substream *vss, u64 epoch,
+				   u32 command, int status);
 
 int virtsnd_pcm_msg_alloc(struct virtio_pcm_substream *vss,
 			  unsigned int periods, unsigned int period_bytes);

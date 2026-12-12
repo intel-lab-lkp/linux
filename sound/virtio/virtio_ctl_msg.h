@@ -54,6 +54,10 @@ int virtsnd_ctl_msg_send(struct virtio_snd *snd, struct virtio_snd_msg *msg,
  * The msg_timeout_ms module parameter defines the message completion timeout.
  * If the message is not completed within this time, the function will return an
  * error.
+ * PCM state-changing requests wait through ordinary signals within this
+ * timeout. A freezer request can end the wait early; late-reply tracking
+ * keeps the request serialized. Other requests remain interruptible. Device
+ * reset cancels and wakes either kind of waiter.
  *
  * Context: Any context that permits to sleep.
  * Return: 0 on success, -errno on failure.
@@ -80,6 +84,8 @@ static inline int virtsnd_ctl_msg_send_async(struct virtio_snd *snd,
 {
 	return virtsnd_ctl_msg_send(snd, msg, true);
 }
+
+int virtsnd_ctl_msg_defer(struct virtio_snd *snd, struct virtio_snd_msg *msg);
 
 void virtsnd_ctl_msg_cancel_all(struct virtio_snd *snd);
 

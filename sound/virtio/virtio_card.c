@@ -383,28 +383,42 @@ static void virtsnd_reset_vqs(struct virtio_snd *snd)
 		vss->device_running = false;
 		vss->release_required = false;
 		vss->control_uncertain = false;
+		vss->control_late = 0;
+		vss->control_deadline = 0;
+		vss->playback_period_pending = false;
+		vss->playback_pending_bytes = 0;
 		vss->capture_reset_observing = false;
 		vss->xfer_enabled = false;
 		vss->suspended = true;
+		/* Waiters observe resetting and return instead of timing out. */
+		wake_up_all(&vss->control_wait);
 	}
 	virtio_reset_device(vdev);
 
 	/* Deleting a virtqueue does not unmap its outstanding descriptors. */
 	for (i = 0; i < VIRTIO_SND_VQ_MAX; ++i) {
 		struct virtio_snd_queue *queue = &snd->queues[i];
-		unsigned long flags;
+		struct virtqueue *vqueue;
 		void *msg;
 
-		spin_lock_irqsave(&queue->lock, flags);
-		if (queue->vqueue)
-			while ((msg = virtqueue_detach_unused_buf(queue->vqueue)))
-				if (i == VIRTIO_SND_VQ_TX || i == VIRTIO_SND_VQ_RX)
-					virtsnd_pcm_msg_cancel(msg);
-		if (i == VIRTIO_SND_VQ_EVENT)
-			snd->event_vq_enabled = false;
-		/* IRQ callbacks must never see a detached ring as live. */
-		queue->vqueue = NULL;
-		spin_unlock_irqrestore(&queue->lock, flags);
+		/* Wait for the last callback and prevent new queue users. */
+		scoped_guard(spinlock_irqsave, &queue->lock) {
+			vqueue = queue->vqueue;
+			queue->vqueue = NULL;
+			if (i == VIRTIO_SND_VQ_EVENT)
+				snd->event_vq_enabled = false;
+			if (i == VIRTIO_SND_VQ_RX) {
+				while (!list_empty(&snd->capture_refills))
+					list_del_init(snd->capture_refills.next);
+			}
+		}
+		if (!vqueue)
+			continue;
+		while ((msg = virtqueue_detach_unused_buf(vqueue))) {
+			if (i == VIRTIO_SND_VQ_TX || i == VIRTIO_SND_VQ_RX)
+				virtsnd_pcm_msg_cancel(msg);
+			cond_resched();
+		}
 	}
 	if (snd->vqs_initialized) {
 		vdev->config->del_vqs(vdev);
@@ -449,15 +463,15 @@ static void virtsnd_remove(struct virtio_device *vdev)
 
 	virtsnd_disable_event_vq(snd);
 
-	if (snd->card)
-		snd_card_free(snd->card);
-
 	virtsnd_ctl_msg_cancel_all(snd);
 
 	virtsnd_reset_vqs(snd);
 	/* Wake PCM workers blocked on control replies before draining them. */
 	virtsnd_ctl_msg_cleanup(snd);
 	virtsnd_cancel_period_work(snd);
+
+	if (snd->card)
+		snd_card_free(snd->card);
 
 	for (i = 0; snd->substreams && i < snd->nsubstreams; ++i) {
 		struct virtio_pcm_substream *vss = &snd->substreams[i];
