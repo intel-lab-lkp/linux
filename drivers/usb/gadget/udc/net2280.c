@@ -3598,6 +3598,7 @@ static void net2280_remove(struct pci_dev *pdev)
 		free_irq(pdev->irq, dev);
 	if (dev->quirks & PLX_PCIE)
 		pci_disable_msi(pdev);
+	device_remove_file(&pdev->dev, &dev_attr_registers);
 	if (dev->regs) {
 		net2280_led_shutdown(dev);
 		iounmap(dev->regs);
@@ -3607,7 +3608,6 @@ static void net2280_remove(struct pci_dev *pdev)
 				pci_resource_len(pdev, 0));
 	if (dev->enabled)
 		pci_disable_device(pdev);
-	device_remove_file(&pdev->dev, &dev_attr_registers);
 
 	ep_info(dev, "unbind\n");
 	usb_put_gadget(&dev->gadget);
