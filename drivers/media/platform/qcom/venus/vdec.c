@@ -608,12 +608,20 @@ vdec_decoder_cmd(struct file *file, void *fh, struct v4l2_decoder_cmd *cmd)
 			inst->drain_active = true;
 		}
 	} else if (cmd->cmd == V4L2_DEC_CMD_START &&
-		   inst->codec_state == VENUS_DEC_STATE_STOPPED) {
+		   inst->codec_state != VENUS_DEC_STATE_DRAIN) {
+		/*
+		 * A completed drain leaves last_buffer_dequeued set on the
+		 * CAPTURE queue. If OUTPUT was streamed off and on in the
+		 * meantime (a seek), the state is no longer STOPPED, but the
+		 * flag still has to be cleared, or every later DQBUF on
+		 * CAPTURE fails with -EPIPE and no frame is ever returned.
+		 */
 		dst_vq = v4l2_m2m_get_vq(inst->fh.m2m_ctx,
 					 V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
 		vb2_clear_last_buffer_dequeued(dst_vq);
 
-		inst->codec_state = VENUS_DEC_STATE_DECODING;
+		if (inst->codec_state == VENUS_DEC_STATE_STOPPED)
+			inst->codec_state = VENUS_DEC_STATE_DECODING;
 	}
 
 unlock:
