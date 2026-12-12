@@ -1606,6 +1606,117 @@ cleanup:
 	__mctp_route_test_fini(test, dev, &dst, sock_ty0);
 }
 
+static void mctp_test_bind_lookup_dying_sk(struct kunit *test)
+{
+	static const struct mctp_test_bind_setup bind_peer20 = {
+		.name = "peer20", .bind_addr = MCTP_ADDR_ANY,
+		.bind_net = MCTP_NET_ANY, .bind_type = 1,
+		.have_peer = true, .peer_addr = 20, .peer_net = MCTP_NET_ANY,
+	};
+	static const struct mctp_test_bind_setup bind_any = {
+		.name = "any", .bind_addr = MCTP_ADDR_ANY,
+		.bind_net = MCTP_NET_ANY, .bind_type = 1,
+	};
+	static const struct mctp_test_bind_setup bind_ty2 = {
+		.name = "ty2", .bind_addr = MCTP_ADDR_ANY,
+		.bind_net = MCTP_NET_ANY, .bind_type = 2,
+	};
+	static const struct mctp_hdr hdr_frag1 =
+		RX_HDR(1, 20, 8, FL_E | FL_TO | (1 << MCTP_HDR_SEQ_SHIFT) | 2);
+	static const struct mctp_hdr hdr_frag0 =
+		RX_HDR(1, 20, 8, FL_S | FL_TO | 2);
+	static const struct mctp_hdr hdr_single = LK(20, 8);
+	struct socket *sock_ty0, *sock_any = NULL, *sock_peer = NULL;
+	struct sk_buff *skb1, *skb2, *skb3, *skb4, *skb_rx;
+	unsigned int saved_peer, saved_ty2;
+	struct socket *sock_ty2 = NULL;
+	struct mctp_test_dev *dev;
+	struct mctp_dst dst;
+	u8 ty1 = 1, ty2 = 2;
+	u8 payload = 0x5a;
+	int rc;
+
+	__mctp_route_test_init(test, &dev, &dst, &sock_ty0, 1);
+
+	mctp_test_bind_run(test, &bind_any, &rc, &sock_any);
+	if (rc)
+		goto err_cleanup_socks;
+	mctp_test_bind_run(test, &bind_peer20, &rc, &sock_peer);
+	if (rc)
+		goto err_cleanup_socks;
+	mctp_test_bind_run(test, &bind_ty2, &rc, &sock_ty2);
+	if (rc)
+		goto err_cleanup_socks;
+
+	skb1 = mctp_test_create_skb_data(&hdr_single, &ty1);
+	skb2 = mctp_test_create_skb_data(&hdr_frag0, &ty1);
+	skb3 = mctp_test_create_skb_data(&hdr_frag1, &payload);
+	skb4 = mctp_test_create_skb_data(&hdr_frag0, &ty2);
+	if (!skb1 || !skb2 || !skb3 || !skb4) {
+		kfree_skb(skb1);
+		kfree_skb(skb2);
+		kfree_skb(skb3);
+		kfree_skb(skb4);
+		rc = -ENOMEM;
+		goto err_cleanup_socks;
+	}
+
+	/* Directly set sk_refcnt to 0 on the hashed sockets to deterministically
+	 * model the SOCK_RCU_FREE window after sk_common_release() drops the
+	 * final reference before RCU unhash/destruction completes.
+	 */
+	saved_peer = refcount_read(&sock_peer->sk->sk_refcnt);
+	saved_ty2 = refcount_read(&sock_ty2->sk->sk_refcnt);
+	refcount_set(&sock_peer->sk->sk_refcnt, 0);
+	refcount_set(&sock_ty2->sk->sk_refcnt, 0);
+
+	/* 1. Single-packet message skips dying peer20 bind and delivers to any */
+	mctp_test_skb_set_dev(skb1, dev);
+	rc = mctp_dst_input(&dst, skb1);
+	KUNIT_EXPECT_EQ(test, rc, 0);
+	KUNIT_EXPECT_EQ(test, refcount_read(&sock_peer->sk->sk_refcnt), 0);
+
+	skb_rx = skb_recv_datagram(sock_any->sk, MSG_DONTWAIT, &rc);
+	KUNIT_EXPECT_NOT_NULL(test, skb_rx);
+	kfree_skb(skb_rx);
+
+	/* 2. Multi-fragment message allocates key on fallback socket without
+	 *    resurrecting dying peer20 socket via sock_hold() on refcnt 0.
+	 */
+	mctp_test_skb_set_dev(skb2, dev);
+	rc = mctp_dst_input(&dst, skb2);
+	KUNIT_EXPECT_EQ(test, rc, 0);
+	KUNIT_EXPECT_EQ(test, refcount_read(&sock_peer->sk->sk_refcnt), 0);
+
+	mctp_test_skb_set_dev(skb3, dev);
+	rc = mctp_dst_input(&dst, skb3);
+	KUNIT_EXPECT_EQ(test, rc, 0);
+
+	skb_rx = skb_recv_datagram(sock_any->sk, MSG_DONTWAIT, &rc);
+	KUNIT_EXPECT_NOT_NULL(test, skb_rx);
+	kfree_skb(skb_rx);
+
+	/* 3. Dying bind with no wildcard fallback returns -ENOENT cleanly */
+	mctp_test_skb_set_dev(skb4, dev);
+	rc = mctp_dst_input(&dst, skb4);
+	KUNIT_EXPECT_EQ(test, rc, -ENOENT);
+	KUNIT_EXPECT_EQ(test, refcount_read(&sock_ty2->sk->sk_refcnt), 0);
+
+	refcount_set(&sock_peer->sk->sk_refcnt, saved_peer);
+	refcount_set(&sock_ty2->sk->sk_refcnt, saved_ty2);
+	rc = 0;
+
+err_cleanup_socks:
+	if (sock_ty2)
+		sock_release(sock_ty2);
+	if (sock_peer)
+		sock_release(sock_peer);
+	if (sock_any)
+		sock_release(sock_any);
+	__mctp_route_test_fini(test, dev, &dst, sock_ty0);
+	KUNIT_ASSERT_EQ(test, rc, 0);
+}
+
 static void mctp_test_route_output_direct_no_eids(struct kunit *test)
 {
 	struct mctp_dst dst = { 0 };
@@ -1740,6 +1851,7 @@ static struct kunit_case mctp_test_cases[] = {
 	KUNIT_CASE_PARAM(mctp_test_route_gw_mtu, mctp_route_gw_mtu_gen_params),
 	KUNIT_CASE(mctp_test_route_gw_output),
 	KUNIT_CASE_PARAM(mctp_test_bind_lookup, mctp_bind_lookup_gen_params),
+	KUNIT_CASE(mctp_test_bind_lookup_dying_sk),
 	KUNIT_CASE(mctp_test_route_output_direct_no_eids),
 	KUNIT_CASE(mctp_test_route_output_gw_no_eids),
 	KUNIT_CASE(mctp_test_route_output_extaddr_no_eids),
