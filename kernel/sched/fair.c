@@ -6793,6 +6793,14 @@ void __refill_cfs_bandwidth_runtime(struct cfs_bandwidth *cfs_b)
 	if (unlikely(cfs_b->quota == RUNTIME_INF))
 		return;
 
+	/* A refill can beat the slack timer. Cancel undistributed credit. */
+	if (cfs_b->advance_debt) {
+		u64 unused = min(cfs_b->advance_debt, cfs_b->runtime);
+
+		cfs_b->runtime -= unused;
+		cfs_b->advance_debt -= unused;
+	}
+
 	cfs_b->runtime += cfs_b->quota;
 	runtime = cfs_b->runtime_snap - cfs_b->runtime;
 	if (runtime > 0) {
@@ -6800,6 +6808,16 @@ void __refill_cfs_bandwidth_runtime(struct cfs_bandwidth *cfs_b)
 		cfs_b->nr_burst++;
 	}
 
+	/* Repay issued runtime, even if further advances were disabled. */
+	if (cfs_b->advance_cookie) {
+		u64 paid = min(cfs_b->advance_debt, cfs_b->quota);
+
+		cfs_b->runtime -= paid;
+		cfs_b->advance_debt -= paid;
+		cfs_b->advance_total += paid;
+		if (!cfs_b->advance_debt)
+			cfs_b->advance_cookie = 0;
+	}
 	cfs_b->runtime = min(cfs_b->runtime, cfs_b->quota + cfs_b->burst);
 	cfs_b->runtime_snap = cfs_b->runtime;
 }
@@ -7337,6 +7355,151 @@ static void unthrottle_cfs_rq_async(struct cfs_rq *cfs_rq)
 	__unthrottle_cfs_rq_async(cfs_rq);
 }
 
+/*
+ * Keep the path stable under rq->lock and hold all bandwidth locks
+ * through the grant. A hint is optional: skip busy or deep paths rather
+ * than waiting for another bandwidth lock with one already held.
+ */
+static u64 cfs_advance_path(struct task_struct *p)
+{
+	static atomic64_t sequence = ATOMIC64_INIT(0);
+	struct cfs_rq *path[8];
+	struct sched_entity *se = &p->se;
+	u64 amount = U64_MAX, deficit = 0, cookie = 0;
+	unsigned int nr = 0, i;
+	bool throttled = false;
+
+	for_each_sched_entity(se) {
+		struct cfs_rq *q = cfs_rq_of(se);
+		struct cfs_bandwidth *b = tg_cfs_bandwidth(q->tg);
+
+		if (is_root_task_group(q->tg))
+			break;
+		if (nr == ARRAY_SIZE(path) || !raw_spin_trylock(&b->lock))
+			goto unlock;
+		path[nr++] = q;
+
+		if (b->quota == RUNTIME_INF) {
+			if (q->throttled)
+				goto unlock;
+			continue;
+		}
+		if (!b->advance_limit)
+			goto unlock;
+		amount = min3(amount, b->advance_limit, b->quota / 2);
+		if (!q->throttled)
+			continue;
+
+		/* Do not choose between CPUs competing for the same refill. */
+		if (!list_is_singular(&b->throttled_cfs_rq) || q->h_curr ||
+		    b->advance_cookie || b->runtime || q->runtime_remaining > 0 ||
+		    !list_empty(&q->throttled_csd_list))
+			goto unlock;
+
+		deficit = max_t(u64, deficit, -q->runtime_remaining);
+		throttled = true;
+	}
+
+	if (!throttled || amount <= deficit)
+		goto unlock;
+
+	cookie = atomic64_inc_return(&sequence);
+	for (i = 0; i < nr; i++) {
+		struct cfs_rq *q = path[i];
+		struct cfs_bandwidth *b = tg_cfs_bandwidth(q->tg);
+
+		if (!q->throttled)
+			continue;
+
+		b->advance_debt = amount;
+		b->advance_cookie = cookie;
+		b->nr_advances++;
+		/* Reuse normal distribution rather than picking a CPU. */
+		b->runtime += amount;
+		b->slack_started = true;
+		hrtimer_start(&b->slack_timer, 0, HRTIMER_MODE_REL);
+	}
+unlock:
+	while (nr) {
+		struct cfs_rq *q = path[--nr];
+
+		raw_spin_unlock(&tg_cfs_bandwidth(q->tg)->lock);
+	}
+	return cookie;
+}
+
+u64 sched_try_lock_advance(struct task_struct *p)
+{
+	struct task_group *tg;
+
+	if (same_thread_group(current, p))
+		return 0;
+
+	guard(rcu)();
+	tg = READ_ONCE(current->sched_task_group);
+	if (READ_ONCE(tg->cfs_bandwidth.hierarchical_quota) != RUNTIME_INF)
+		return 0;
+
+	scoped_guard(task_rq_lock, p) {
+		if (p->sched_class != &fair_sched_class || !p->throttled ||
+		    list_empty(&p->throttle_node) || (p->flags & PF_EXITING))
+			return 0;
+
+		return cfs_advance_path(p);
+	}
+	return 0;
+}
+
+/*
+ * Only recover runtime available to the releasing task and its groups.
+ * A different task may close the file, or the acquirer may have moved.
+ * Any unrecovered balance is still charged to the original group.
+ */
+void sched_end_lock_advance(u64 cookie)
+{
+	struct sched_entity *se = &current->se;
+	struct rq_flags rf;
+	struct rq *rq;
+
+	rq = task_rq_lock(current, &rf);
+	if (current->sched_class != &fair_sched_class ||
+	    !task_current_donor(rq, current))
+		goto out;
+
+	update_rq_clock(rq);
+	update_curr_fair(rq);
+	for_each_sched_entity(se) {
+		struct cfs_rq *q = cfs_rq_of(se);
+		struct cfs_bandwidth *b = tg_cfs_bandwidth(q->tg);
+		bool exhausted = false;
+		u64 refund;
+
+		if (is_root_task_group(q->tg))
+			continue;
+		scoped_guard(raw_spinlock, &b->lock) {
+			if (b->advance_cookie != cookie)
+				break;
+
+			refund = min(b->runtime, b->advance_debt);
+			b->runtime -= refund;
+			b->advance_debt -= refund;
+			if (q->runtime_remaining > 0) {
+				refund = min_t(u64, q->runtime_remaining,
+					       b->advance_debt);
+				q->runtime_remaining -= refund;
+				b->advance_debt -= refund;
+				exhausted = !q->runtime_remaining;
+			}
+		}
+
+		/* Throttling may take b->lock again to refill the local slice. */
+		if (exhausted)
+			account_cfs_rq_runtime(q, 0);
+	}
+out:
+	task_rq_unlock(rq, current, &rf);
+}
+
 static bool distribute_cfs_runtime(struct cfs_bandwidth *cfs_b)
 {
 	bool throttled = false, unthrottle_local = false;
@@ -7442,10 +7605,10 @@ static int do_sched_cfs_period_timer(struct cfs_bandwidth *cfs_b, int overrun, u
 	__refill_cfs_bandwidth_runtime(cfs_b);
 
 	/*
-	 * idle depends on !throttled (for the case of a large deficit), and if
-	 * we're going inactive then everything else can be deferred
+	 * Stay active for throttled queues and outstanding debt. A quota
+	 * reduction may spread repayment across several idle refills.
 	 */
-	if (cfs_b->idle && !throttled)
+	if (cfs_b->idle && !throttled && !cfs_b->advance_debt)
 		goto out_deactivate;
 
 	if (!throttled) {
@@ -7577,7 +7740,10 @@ static void do_sched_cfs_slack_timer(struct cfs_bandwidth *cfs_b)
 
 		cfs_b->slack_started = false;
 
-		if (runtime_refresh_within(cfs_b, min_bandwidth_expiration))
+		/* An advance may be smaller than a bandwidth slice. */
+		if (cfs_b->advance_debt)
+			slice = 0;
+		else if (runtime_refresh_within(cfs_b, min_bandwidth_expiration))
 			return;
 
 		if (cfs_b->quota != RUNTIME_INF && cfs_b->runtime > slice)
@@ -7713,6 +7879,11 @@ void init_cfs_bandwidth(struct cfs_bandwidth *cfs_b, struct cfs_bandwidth *paren
 	cfs_b->quota = RUNTIME_INF;
 	cfs_b->period = us_to_ktime(default_bw_period_us());
 	cfs_b->burst = 0;
+	cfs_b->advance_limit = 0;
+	cfs_b->advance_debt = 0;
+	cfs_b->advance_total = 0;
+	cfs_b->nr_advances = 0;
+	cfs_b->advance_cookie = 0;
 	cfs_b->hierarchical_quota = parent ? parent->hierarchical_quota : RUNTIME_INF;
 
 	INIT_LIST_HEAD(&cfs_b->throttled_cfs_rq);

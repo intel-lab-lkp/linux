@@ -2529,4 +2529,10 @@ extern void migrate_enable(void);
 
 DEFINE_LOCK_GUARD_0(migrate, migrate_disable(), migrate_enable())
 
+#ifdef CONFIG_CFS_BANDWIDTH
+DECLARE_STATIC_KEY_FALSE(sched_lock_advance);
+u64 sched_try_lock_advance(struct task_struct *p);
+void sched_end_lock_advance(u64 cookie);
+#endif
+
 #endif

@@ -9602,10 +9602,18 @@ static void cpu_cgroup_css_released(struct cgroup_subsys_state *css)
 	sched_release_group(tg);
 }
 
+#ifdef CONFIG_CFS_BANDWIDTH
+DEFINE_STATIC_KEY_FALSE(sched_lock_advance);
+#endif
+
 static void cpu_cgroup_css_free(struct cgroup_subsys_state *css)
 {
 	struct task_group *tg = css_tg(css);
 
+#ifdef CONFIG_CFS_BANDWIDTH
+	if (tg->cfs_bandwidth.advance_limit)
+		static_branch_dec(&sched_lock_advance);
+#endif
 	/*
 	 * Relies on the RCU grace period between css_released() and this.
 	 */
@@ -9862,6 +9870,7 @@ static int tg_set_cfs_bandwidth(struct task_group *tg,
 {
 	int i, ret = 0, runtime_enabled, runtime_was_enabled;
 	struct cfs_bandwidth *cfs_b = &tg->cfs_bandwidth;
+	bool disable_advance = false;
 	u64 period, quota, burst;
 
 	period = (u64)period_us * NSEC_PER_USEC;
@@ -9891,6 +9900,17 @@ static int tg_set_cfs_bandwidth(struct task_group *tg,
 		cfs_b->quota = quota;
 		cfs_b->burst = burst;
 
+		if (!runtime_enabled) {
+			disable_advance = cfs_b->advance_limit != 0;
+			WRITE_ONCE(cfs_b->advance_limit, 0);
+			cfs_b->runtime -= min(cfs_b->runtime, cfs_b->advance_debt);
+			cfs_b->advance_debt = 0;
+			cfs_b->advance_cookie = 0;
+		} else if (cfs_b->advance_limit > quota / 2) {
+			/* Keep the configured limit in whole microseconds. */
+			WRITE_ONCE(cfs_b->advance_limit, quota_us / 2 * NSEC_PER_USEC);
+		}
+
 		__refill_cfs_bandwidth_runtime(cfs_b);
 
 		/*
@@ -9916,6 +9936,8 @@ static int tg_set_cfs_bandwidth(struct task_group *tg,
 		}
 	}
 
+	if (disable_advance)
+		static_branch_dec_cpuslocked(&sched_lock_advance);
 	if (runtime_was_enabled && !runtime_enabled)
 		cfs_bandwidth_usage_dec();
 
@@ -10235,6 +10257,46 @@ static int cpu_burst_write_u64(struct cgroup_subsys_state *css,
 }
 #endif /* CONFIG_GROUP_SCHED_BANDWIDTH */
 
+#ifdef CONFIG_CFS_BANDWIDTH
+static u64 cpu_lock_advance_read_u64(struct cgroup_subsys_state *css,
+				     struct cftype *cft)
+{
+	struct cfs_bandwidth *cfs_b = &css_tg(css)->cfs_bandwidth;
+	u64 bound_us = READ_ONCE(cfs_b->advance_limit);
+
+	do_div(bound_us, NSEC_PER_USEC);
+	return bound_us;
+}
+
+static int cpu_lock_advance_write_u64(struct cgroup_subsys_state *css,
+				      struct cftype *cft, u64 val_us)
+{
+	struct task_group *tg = css_tg(css);
+	struct cfs_bandwidth *cfs_b = &tg->cfs_bandwidth;
+	bool enabled;
+
+	if (tg == &root_task_group || val_us > max_bw_runtime_us)
+		return -EINVAL;
+
+	guard(cpus_read_lock)();
+	guard(mutex)(&cpu_max_mutex);
+	if (val_us && (cfs_b->quota == RUNTIME_INF ||
+		       val_us * NSEC_PER_USEC > cfs_b->quota / 2))
+		return -EINVAL;
+
+	enabled = cfs_b->advance_limit != 0;
+	if (val_us && !enabled)
+		static_branch_inc_cpuslocked(&sched_lock_advance);
+
+	scoped_guard(raw_spinlock_irq, &cfs_b->lock)
+		WRITE_ONCE(cfs_b->advance_limit, val_us * NSEC_PER_USEC);
+
+	if (!val_us && enabled)
+		static_branch_dec_cpuslocked(&sched_lock_advance);
+	return 0;
+}
+#endif /* CONFIG_CFS_BANDWIDTH */
+
 #ifdef CONFIG_RT_GROUP_SCHED
 static int cpu_rt_runtime_write(struct cgroup_subsys_state *css,
 				struct cftype *cft, s64 val)
@@ -10395,20 +10457,26 @@ static int cpu_extra_stat_show(struct seq_file *sf,
 	{
 		struct task_group *tg = css_tg(css);
 		struct cfs_bandwidth *cfs_b = &tg->cfs_bandwidth;
-		u64 throttled_usec, burst_usec;
+		u64 throttled_usec, burst_usec, advance_usec, nr_advances;
 
 		throttled_usec = cfs_b->throttled_time;
 		do_div(throttled_usec, NSEC_PER_USEC);
 		burst_usec = cfs_b->burst_time;
 		do_div(burst_usec, NSEC_PER_USEC);
+		advance_usec = READ_ONCE(cfs_b->advance_total);
+		do_div(advance_usec, NSEC_PER_USEC);
+		nr_advances = READ_ONCE(cfs_b->nr_advances);
 
 		seq_printf(sf, "nr_periods %d\n"
 			   "nr_throttled %d\n"
 			   "throttled_usec %llu\n"
 			   "nr_bursts %d\n"
-			   "burst_usec %llu\n",
+			   "burst_usec %llu\n"
+			   "nr_lock_advances %llu\n"
+			   "lock_advance_usec %llu\n",
 			   cfs_b->nr_periods, cfs_b->nr_throttled,
-			   throttled_usec, cfs_b->nr_burst, burst_usec);
+			   throttled_usec, cfs_b->nr_burst, burst_usec,
+			   nr_advances, advance_usec);
 	}
 #endif /* CONFIG_CFS_BANDWIDTH */
 	return 0;
@@ -10589,6 +10657,14 @@ static struct cftype cpu_files[] = {
 		.flags = CFTYPE_NOT_ON_ROOT,
 		.read_u64 = cpu_burst_read_u64,
 		.write_u64 = cpu_burst_write_u64,
+	},
+#endif /* CONFIG_GROUP_SCHED_BANDWIDTH */
+#ifdef CONFIG_CFS_BANDWIDTH
+	{
+		.name = "max.lock_advance_us",
+		.flags = CFTYPE_NOT_ON_ROOT,
+		.read_u64 = cpu_lock_advance_read_u64,
+		.write_u64 = cpu_lock_advance_write_u64,
 	},
 #endif /* CONFIG_CFS_BANDWIDTH */
 #ifdef CONFIG_UCLAMP_TASK_GROUP

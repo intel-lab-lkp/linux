@@ -471,6 +471,11 @@ struct cfs_bandwidth {
 	int			nr_burst;
 	u64			throttled_time;
 	u64			burst_time;
+	u64			advance_limit;
+	u64			advance_debt;
+	u64			advance_total;
+	u64			nr_advances;
+	u64			advance_cookie;
 #endif /* CONFIG_CFS_BANDWIDTH */
 };
 

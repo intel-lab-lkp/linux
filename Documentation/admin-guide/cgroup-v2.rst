@@ -1151,7 +1151,7 @@ will be referred to. All time durations are in microseconds.
 	- user_usec
 	- system_usec
 
-	and the following five when the controller is enabled, which account for
+	and the following seven when the controller is enabled, which account for
 	only the processes under the fair-class scheduler:
 
 	- nr_periods
@@ -1159,8 +1159,13 @@ will be referred to. All time durations are in microseconds.
 	- throttled_usec
 	- nr_bursts
 	- burst_usec
+	- nr_lock_advances
+	- lock_advance_usec
 
-	Note that the above five CFS bandwidth stats are non-hierarchical;
+	The last two count advances and the amount deducted at refill,
+	not CPU time used by a particular task.
+
+	Note that the above seven CFS bandwidth stats are non-hierarchical;
 	they only account for throttling caused by this cgroup's own bandwidth
 	limit, not including throttling inherited from ancestor cgroups.
 
@@ -1236,6 +1241,31 @@ will be referred to. All time durations are in microseconds.
 	This file affects only processes under the fair-class scheduler and a BPF
 	scheduler with the ``cgroup_set_bandwidth`` callback depending on what
 	the callback actually does.
+
+  cpu.max.lock_advance_us
+	A read-write single value file on non-root cgroups with CFS
+	bandwidth control. Zero (the default) disables new advances.
+
+	A positive value permits a throttled fair group to draw runtime
+	from the next refill on a lock contention hint. It requires a finite
+	quota and cannot exceed half that quota. Each capped level must opt
+	in. The smallest limit on the path applies. Reducing the quota
+	clamps the limit to half the new quota, rounded down to whole
+	microseconds. Removing the quota clears the limit and debt.
+	Reapplying a quota does not re-enable advances.
+
+	Each throttled level issues at most one advance between refills,
+	and only when a single runqueue is throttled at that level. A
+	hint is skipped if a bandwidth lock is busy or the path has more
+	than eight non-root levels.
+
+	The controller distributes advances like other group runtime. The
+	lock acquirer has no priority over peers.
+	Releasing a lock can return unused runtime toward the debt.
+	Undistributed credit is canceled at refill. While the group is
+	capped, refills pay the balance even if advances have since been
+	disabled or the group is idle. Borrowing can increase short-term
+	CPU use and change the share received by other tasks in the group.
 
   cpu.pressure
 	A read-write nested-keyed file.
