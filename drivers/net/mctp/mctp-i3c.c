@@ -337,20 +337,20 @@ __must_hold(&mbus->devs_lock)
 
 static void mctp_i3c_remove(struct i3c_device *i3c)
 {
-	struct mctp_i3c_device *mi = i3cdev_get_drvdata(i3c);
-	struct mctp_i3c_bus *mbus;
+	struct mctp_i3c_device *mi;
 
-	/* We my have received a Bus Remove notify prior to device remove,
-	 * so mi will already be removed.
+	/* Read drvdata under busdevs_lock so a concurrent I3C_NOTIFY_BUS_REMOVE
+	 * cannot free mi between the NULL check and mctp_i3c_remove_device().
 	 */
-	if (!mi)
-		return;
-
-	mbus = mi->mbus;
 	mutex_lock(&busdevs_lock);
-	mutex_lock(&mbus->devs_lock);
-	mctp_i3c_remove_device(mbus, mi);
-	mutex_unlock(&mbus->devs_lock);
+	mi = i3cdev_get_drvdata(i3c);
+	if (mi) {
+		struct mctp_i3c_bus *mbus = mi->mbus;
+
+		mutex_lock(&mbus->devs_lock);
+		mctp_i3c_remove_device(mbus, mi);
+		mutex_unlock(&mbus->devs_lock);
+	}
 	mutex_unlock(&busdevs_lock);
 }
 
