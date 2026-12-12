@@ -21,7 +21,7 @@ static int memblock_initialization_check(void)
 
 	ASSERT_NE(memblock.reserved.regions, NULL);
 	ASSERT_EQ(memblock.reserved.cnt, 0);
-	ASSERT_EQ(memblock.memory.max, EXPECTED_MEMBLOCK_REGIONS);
+	ASSERT_EQ(memblock.reserved.max, EXPECTED_MEMBLOCK_REGIONS);
 	ASSERT_EQ(strcmp(memblock.reserved.name, "reserved"), 0);
 
 	ASSERT_EQ(memblock.bottom_up, false);
