@@ -306,6 +306,8 @@ static int dlh_probe(struct i2c_client *client)
 	indio_dev->num_channels = ARRAY_SIZE(dlh_channels);
 
 	if (client->irq > 0) {
+		init_completion(&st->completion);
+
 		ret = devm_request_irq(&client->dev, client->irq, dlh_interrupt,
 				       IRQF_TRIGGER_RISING | IRQF_NO_THREAD,
 				       st->info->name, indio_dev);
@@ -313,7 +315,6 @@ static int dlh_probe(struct i2c_client *client)
 			return ret;
 
 		st->use_interrupt = true;
-		init_completion(&st->completion);
 	}
 
 	ret = devm_iio_triggered_buffer_setup(&client->dev, indio_dev,
