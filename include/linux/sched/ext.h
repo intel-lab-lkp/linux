@@ -235,6 +235,7 @@ struct sched_ext_entity {
 	s32			runnable_cpu;	/* cpu @p is runnable on, -1 if not */
 	u32			ops_qseq;	/* protected by rq lock */
 	struct task_struct	*kf_tasks[2];	/* see SCX_CALL_OP_TASK() */
+	struct task_struct	*kf_init_task;	/* see __scx_init_task() */
 
 	struct list_head	runnable_node;	/* rq->scx.runnable_list */
 	unsigned long		runnable_at;
@@ -274,6 +275,19 @@ struct sched_ext_entity {
 	 * issuing sch's id, and the requested slice. See scx_slice_oob_consts.
 	 */
 	atomic64_t		slice_oob;
+
+	/*
+	 * Opaque value owned by the task's scheduler, typically an arena
+	 * pointer to its per-task context. The kernel never dereferences it.
+	 * Set only on 64-bit kernels, with scx_bpf_task_set_priv() by the
+	 * scheduler @p is on. From the scheduler's ops.init_task(), it's
+	 * staged in @bpf_priv_oob and installed when @p switches to the
+	 * scheduler. Cleared when @p leaves the scheduler. Any BPF program
+	 * can read it, so a tracing program can reach the context of the
+	 * current task with a single load.
+	 */
+	u64			bpf_priv;
+	u64			bpf_priv_oob;
 
 	/*
 	 * Sub-sched cap rejected reenq context, valid only while

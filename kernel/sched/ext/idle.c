@@ -1007,31 +1007,9 @@ static s32 select_cpu_from_kfunc(struct scx_sched *sch, struct task_struct *p,
 	if (!check_builtin_idle_enabled(sch))
 		return -EBUSY;
 
-	/*
-	 * Accessing p->cpus_ptr / p->nr_cpus_allowed needs either @p's rq
-	 * lock or @p's pi_lock. Three cases:
-	 *
-	 *  - inside ops.select_cpu(): try_to_wake_up() holds the wake-up
-	 *    task's pi_lock; the wake-up task is recorded in kf_tasks[0]
-	 *    by SCX_CALL_OP_TASK_RET().
-	 *  - other rq-locked SCX op: scx_locked_rq() points at the held rq.
-	 *  - truly unlocked (UNLOCKED ops, SYSCALL, non-SCX struct_ops):
-	 *    nothing held, take pi_lock ourselves.
-	 *
-	 * In the first two cases, BPF schedulers may pass an arbitrary task
-	 * that the held lock doesn't cover. Refuse those.
-	 */
-	if (this_rq()->scx.in_select_cpu) {
-		if (!scx_kf_arg_task_ok(sch, p))
-			return -EINVAL;
-		lockdep_assert_held(&p->pi_lock);
-	} else if (scx_locked_rq()) {
-		if (task_rq(p) != scx_locked_rq())
-			goto cross_task;
-	} else {
-		raw_spin_lock_irqsave(&p->pi_lock, irq_flags);
-		we_locked = true;
-	}
+	/* p->cpus_ptr and p->nr_cpus_allowed need @p's rq lock or pi_lock */
+	if (!scx_kf_pin_task(p, &irq_flags, &we_locked))
+		goto cross_task;
 
 	/*
 	 * This may also be called from ops.enqueue(), so we need to handle

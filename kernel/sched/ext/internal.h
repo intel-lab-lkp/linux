@@ -2563,7 +2563,7 @@ do {										\
  *
  * Every SCX_CALL_OP_TASK*() call site invokes its op with @p's rq lock held -
  * either via the @locked_rq argument here, or (for ops.select_cpu()) via @p's
- * pi_lock held by try_to_wake_up() with rq tracking via scx_rq.in_select_cpu.
+ * pi_lock held by try_to_wake_up().
  * So if kf_tasks[] is set, @p's scheduler-protected fields are stable.
  *
  * kf_tasks[] can not stack, so task-based SCX ops must not nest. The
@@ -2630,6 +2630,32 @@ static __always_inline bool scx_kf_arg_task_ok(struct scx_sched *sch,
 	}
 
 	return true;
+}
+
+/*
+ * Pin @p's owner and cpumask for a kfunc. From an op called for @p, the lock
+ * the op holds covers @p. With no lock held, take @p's pi_lock and set
+ * *@pi_locked. Return %false anywhere else, where the held lock may not cover
+ * @p and taking @p's lock could deadlock.
+ */
+static inline bool scx_kf_pin_task(struct task_struct *p,
+				   unsigned long *irq_flags, bool *pi_locked)
+{
+	*pi_locked = false;
+
+	if (p == current->scx.kf_tasks[0] || p == current->scx.kf_tasks[1]) {
+		lockdep_assert(lockdep_is_held(&p->pi_lock) ||
+			       lockdep_is_held(__rq_lockp(task_rq(p))));
+		return true;
+	}
+
+	if (!scx_locked_rq() && !current->scx.kf_tasks[0]) {
+		raw_spin_lock_irqsave(&p->pi_lock, *irq_flags);
+		*pi_locked = true;
+		return true;
+	}
+
+	return false;
 }
 
 static inline bool scx_bypassing(struct scx_sched *sch, s32 cpu)
