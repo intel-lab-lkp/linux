@@ -722,6 +722,8 @@ static int meson_mx_mmc_probe(struct platform_device *pdev)
 	return 0;
 
 error_disable_div_clk:
+	if (irq > 0)
+		disable_irq(irq);
 	clk_disable_unprepare(host->cfg_div_clk);
 error_unregister_slot_pdev:
 	of_platform_device_destroy(&slot_pdev->dev, NULL);
@@ -732,14 +734,19 @@ static void meson_mx_mmc_remove(struct platform_device *pdev)
 {
 	struct meson_mx_mmc_host *host = platform_get_drvdata(pdev);
 	struct device *slot_dev = mmc_dev(host->mmc);
+	int irq;
 
 	timer_delete_sync(&host->cmd_timeout);
 
 	mmc_remove_host(host->mmc);
 
-	of_platform_device_destroy(slot_dev, NULL);
+	irq = platform_get_irq(pdev, 0);
+	if (irq > 0)
+		disable_irq(irq);
 
 	clk_disable_unprepare(host->cfg_div_clk);
+
+	of_platform_device_destroy(slot_dev, NULL);
 }
 
 static const struct of_device_id meson_mx_mmc_of_match[] = {
