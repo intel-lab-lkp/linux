@@ -238,8 +238,12 @@ static int gsc_m2m_queue_setup(struct vb2_queue *vq,
 		return -EINVAL;
 
 	*num_planes = frame->fmt->num_planes;
-	for (i = 0; i < frame->fmt->num_planes; i++)
+	for (i = 0; i < frame->fmt->num_planes; i++) {
+		/* no S_FMT yet: open() sets a format but no size */
+		if (!frame->payload[i])
+			return -EINVAL;
 		sizes[i] = frame->payload[i];
+	}
 	return 0;
 }
 
