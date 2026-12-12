@@ -1120,12 +1120,12 @@ static void rcar_drif_notify_unbind(struct v4l2_async_notifier *notifier,
 		return;
 	}
 
+	rcar_drif_sdr_unregister(sdr);
+
 	/* Free ctrl handler if initialized */
 	v4l2_ctrl_handler_free(&sdr->ctrl_hdl);
 	sdr->v4l2_dev.ctrl_handler = NULL;
 	sdr->ep.subdev = NULL;
-
-	rcar_drif_sdr_unregister(sdr);
 	rdrif_dbg(sdr, "unbind asd %s\n", subdev->name);
 }
 
