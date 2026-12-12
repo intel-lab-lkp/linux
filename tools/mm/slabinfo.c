@@ -1107,29 +1107,23 @@ static void sort_slabs(void)
 	}
 }
 
-static void sort_aliases(void)
+static int compare_aliases(const void *left, const void *right)
 {
-	struct aliasinfo *a1,*a2;
+	const struct aliasinfo *a = left, *b = right;
+	int cmp;
 
-	for (a1 = aliasinfo; a1 < aliasinfo + aliases; a1++) {
-		for (a2 = a1 + 1; a2 < aliasinfo + aliases; a2++) {
-			char *n1, *n2;
+	if (!show_inverted) {
+		cmp = strcasecmp(a->ref, b->ref);
+		if (cmp)
+			return cmp;
 
-			n1 = a1->name;
-			n2 = a2->name;
-			if (show_alias && !show_inverted) {
-				n1 = a1->ref;
-				n2 = a2->ref;
-			}
-			if (strcasecmp(n1, n2) > 0) {
-				struct aliasinfo t;
-
-				memcpy(&t, a1, sizeof(struct aliasinfo));
-				memcpy(a1, a2, sizeof(struct aliasinfo));
-				memcpy(a2, &t, sizeof(struct aliasinfo));
-			}
-		}
+		/* alias() groups targets by exact name. */
+		cmp = strcmp(a->ref, b->ref);
+		if (cmp)
+			return cmp;
 	}
+
+	return strcasecmp(a->name, b->name);
 }
 
 static void link_slabs(void)
@@ -1155,7 +1149,7 @@ static void alias(void)
 	struct aliasinfo *a;
 	char *active = NULL;
 
-	sort_aliases();
+	qsort(aliasinfo, aliases, sizeof(*aliasinfo), compare_aliases);
 	link_slabs();
 
 	for(a = aliasinfo; a < aliasinfo + aliases; a++) {
