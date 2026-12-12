@@ -1117,6 +1117,7 @@ config BATTERY_ACER_A500
 config BATTERY_SURFACE
 	tristate "Battery driver for 7th-generation Microsoft Surface devices"
 	depends on SURFACE_AGGREGATOR_REGISTRY
+	depends on EFI
 	help
 	  Driver for battery devices connected via/managed by the Surface System
 	  Aggregator Module (SSAM).

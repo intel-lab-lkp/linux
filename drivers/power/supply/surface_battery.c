@@ -7,6 +7,7 @@
  */
 
 #include <linux/unaligned.h>
+#include <linux/efi.h>
 #include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
@@ -17,6 +18,8 @@
 #include <linux/workqueue.h>
 
 #include <linux/surface_aggregator/device.h>
+
+MODULE_IMPORT_NS("EFIVAR");
 
 
 /* -- SAM interface. -------------------------------------------------------- */
@@ -107,6 +110,40 @@ SSAM_DEFINE_SYNC_REQUEST_CL_W(ssam_bat_set_btp, __le32, {
 	.target_category = SSAM_SSH_TC_BAT,
 	.command_id      = 0x04,
 });
+
+/*
+ * The Surface UEFI battery limit is a UEFI variable, not an SSAM request: the
+ * EC only implements the policy and exposes the resulting state through the
+ * protection event.  The variable holds a single enable flag; the limit itself
+ * is fixed at 50% by the firmware.
+ */
+#define SPWR_BATTERY_LIMIT_GUID \
+	EFI_GUID(0x41d9f172, 0xa9e9, 0x4f9f, 0x81, 0xa9, 0x13, 0x3e, 0x2d, \
+		 0x59, 0x02, 0xd4)
+#define SPWR_BATTERY_LIMIT_NAME	u"BatteryLimitEnable"
+
+static int spwr_battery_get_uefi_limit(bool *enabled)
+{
+	efi_guid_t guid = SPWR_BATTERY_LIMIT_GUID;
+	efi_char16_t name[] = SPWR_BATTERY_LIMIT_NAME;
+	unsigned long size = 16;
+	u32 attr;
+	u8 data[16];
+	efi_status_t status;
+
+	if (efivar_lock())
+		return -EBUSY;
+	status = efivar_get_variable(name, &guid, &attr, &size, data);
+	efivar_unlock();
+
+	if (status == EFI_NOT_FOUND)
+		return -ENODATA;
+	if (status != EFI_SUCCESS || size < sizeof(u64))
+		return -EIO;
+
+	*enabled = get_unaligned_le64(data);
+	return 0;
+}
 
 
 /* -- Device structures. ---------------------------------------------------- */
@@ -368,10 +405,7 @@ static u32 spwr_notify_bat(struct ssam_event_notifier *nf, const struct ssam_eve
 		break;
 
 	case SAM_EVENT_CID_BAT_PROT:
-		/*
-		 * TODO: Implement support for battery protection status change
-		 *       event.
-		 */
+		power_supply_changed(bat->psy);
 		status = 0;
 		break;
 
@@ -438,6 +472,8 @@ static const enum power_supply_property spwr_battery_props_chg[] = {
 	POWER_SUPPLY_PROP_CHARGE_NOW,
 	POWER_SUPPLY_PROP_CAPACITY,
 	POWER_SUPPLY_PROP_CAPACITY_LEVEL,
+	POWER_SUPPLY_PROP_CHARGE_TYPE,
+	POWER_SUPPLY_PROP_CHARGE_TYPES,
 	POWER_SUPPLY_PROP_MODEL_NAME,
 	POWER_SUPPLY_PROP_MANUFACTURER,
 	POWER_SUPPLY_PROP_SERIAL_NUMBER,
@@ -456,6 +492,8 @@ static const enum power_supply_property spwr_battery_props_eng[] = {
 	POWER_SUPPLY_PROP_ENERGY_NOW,
 	POWER_SUPPLY_PROP_CAPACITY,
 	POWER_SUPPLY_PROP_CAPACITY_LEVEL,
+	POWER_SUPPLY_PROP_CHARGE_TYPE,
+	POWER_SUPPLY_PROP_CHARGE_TYPES,
 	POWER_SUPPLY_PROP_MODEL_NAME,
 	POWER_SUPPLY_PROP_MANUFACTURER,
 	POWER_SUPPLY_PROP_SERIAL_NUMBER,
@@ -548,6 +586,19 @@ static int spwr_battery_get_property(struct power_supply *psy, enum power_supply
 	int status;
 
 	mutex_lock(&bat->lock);
+
+	if (psp == POWER_SUPPLY_PROP_CHARGE_TYPE ||
+	    psp == POWER_SUPPLY_PROP_CHARGE_TYPES) {
+		bool enabled;
+
+		status = spwr_battery_get_uefi_limit(&enabled);
+		if (status)
+			goto out;
+
+		val->intval = enabled ? POWER_SUPPLY_CHARGE_TYPE_LONGLIFE
+				      : POWER_SUPPLY_CHARGE_TYPE_STANDARD;
+		goto out;
+	}
 
 	status = spwr_battery_update_bst_unlocked(bat, true);
 	if (status)
@@ -737,6 +788,8 @@ static void spwr_battery_init(struct spwr_battery_device *bat, struct ssam_devic
 	bat->psy_desc.name = bat->name;
 	bat->psy_desc.type = POWER_SUPPLY_TYPE_BATTERY;
 	bat->psy_desc.get_property = spwr_battery_get_property;
+	bat->psy_desc.charge_types = BIT(POWER_SUPPLY_CHARGE_TYPE_STANDARD) |
+				     BIT(POWER_SUPPLY_CHARGE_TYPE_LONGLIFE);
 
 	INIT_DELAYED_WORK(&bat->update_work, spwr_battery_update_bst_workfn);
 }
