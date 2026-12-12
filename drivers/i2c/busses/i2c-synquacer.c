@@ -573,20 +573,21 @@ static int synquacer_i2c_probe(struct platform_device *pdev)
 	if (i2c->irq < 0)
 		return i2c->irq;
 
+	i2c->state = STATE_IDLE;
+	i2c->dev = &pdev->dev;
+	init_completion(&i2c->completion);
+
 	ret = devm_request_irq(&pdev->dev, i2c->irq, synquacer_i2c_isr,
 			       0, dev_name(&pdev->dev), i2c);
 	if (ret < 0)
 		return ret;
 
-	i2c->state = STATE_IDLE;
-	i2c->dev = &pdev->dev;
 	i2c->adapter = synquacer_i2c_ops;
 	i2c_set_adapdata(&i2c->adapter, i2c);
 	i2c->adapter.dev.parent = &pdev->dev;
 	i2c->adapter.dev.of_node = pdev->dev.of_node;
 	ACPI_COMPANION_SET(&i2c->adapter.dev, ACPI_COMPANION(&pdev->dev));
 	i2c->adapter.nr = pdev->id;
-	init_completion(&i2c->completion);
 
 	if (bus_speed < I2C_MAX_FAST_MODE_FREQ)
 		i2c->speed_khz = SYNQUACER_I2C_SPEED_SM;
