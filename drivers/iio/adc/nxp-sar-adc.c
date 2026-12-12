@@ -927,6 +927,8 @@ static int nxp_sar_adc_probe(struct platform_device *pdev)
 	if (irq < 0)
 		return irq;
 
+	init_completion(&info->completion);
+
 	ret = devm_request_irq(dev, irq, nxp_sar_adc_isr, 0, dev_name(dev),
 			       indio_dev);
 	if (ret < 0)
@@ -938,8 +940,6 @@ static int nxp_sar_adc_probe(struct platform_device *pdev)
 				     "Failed to get the clock\n");
 
 	platform_set_drvdata(pdev, indio_dev);
-
-	init_completion(&info->completion);
 
 	indio_dev->name = data->model;
 	indio_dev->info = &nxp_sar_adc_iio_info;
