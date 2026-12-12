@@ -2336,8 +2336,23 @@ static int rtl8365mb_port_vlan_filtering(struct dsa_switch *ds, int port,
 	if (ret)
 		goto undo_set_framefilter;
 
+	if (rtl8365mb_is_d(priv)) {
+		mutex_lock(&priv->vlan_lock);
+		ret = rtl8365mb_d_vlan_4k_refresh_ivl(ds, port, vlan_filtering);
+		mutex_unlock(&priv->vlan_lock);
+		if (ret)
+			goto undo_egress_mode;
+	}
+
 	return ret;
 
+undo_egress_mode:
+	/* DSA calls this operation for an actual state transition, so the
+	 * previous mode corresponds to the opposite filtering state.
+	 */
+	(void)rtl8365mb_port_set_vlan_egress_mode(priv, port,
+		vlan_filtering ? RTL8365MB_VLAN_EGRESS_MODE_REAL_KEEP :
+				 RTL8365MB_VLAN_EGRESS_MODE_ORIGINAL);
 undo_set_framefilter:
 	if (prev_accepted_frame != accepted_frame)
 		rtl8365mb_vlan_port_set_framefilter(priv, port,
@@ -2349,8 +2364,7 @@ undo_transparent:
 	 * that case, any failure here aborts the entire switch initialization.
 	 *
 	 * VLAN_INGRESS and VLAN_EGRESS_TRANSPARENT states are directly derived
-	 * from vlan_filtering. That way, we can simply undo it without
-	 * checking the current HW state as we do with VLAN_EGRESS_MODE.
+	 * from vlan_filtering, so they can be restored to the opposite state.
 	 */
 	dsa_switch_for_each_port(dp, ds) {
 		if (configured_ports & BIT(dp->index))
@@ -2469,6 +2483,15 @@ static int rtl8365mb_vlan_setup(struct dsa_switch *ds)
 	struct realtek_priv *priv = ds->priv;
 	struct dsa_port *dp;
 	int ret;
+
+	if (rtl8365mb_is_d(priv)) {
+		/* The reset leaves the empty family D VLAN table in SVL. */
+		mutex_lock(&priv->vlan_lock);
+		bitmap_zero(priv->vlan_4k_used, VLAN_N_VID);
+		priv->vlan_4k_ivl = false;
+		priv->vlan_4k_ivl_valid = true;
+		mutex_unlock(&priv->vlan_lock);
+	}
 
 	dsa_switch_for_each_available_port(dp, ds) {
 		/* Disable vlan-filtering for all ports */
