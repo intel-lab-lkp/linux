@@ -229,6 +229,7 @@ struct cake_sched_data {
 	/* time_next = time_this + ((len * rate_ns) >> rate_shft) */
 	ktime_t		time_next_packet;
 	ktime_t		failsafe_next_packet;
+	u64		timer_slack;
 	u64		rate_ns;
 	u16		rate_shft;
 	u16		overflow_timeout;
@@ -1379,18 +1380,9 @@ static u64 cake_ewma(u64 avg, u64 sample, u32 shift)
 	return avg;
 }
 
-static u32 cake_calc_overhead(struct cake_sched_data *qd, u32 len, u32 off)
+/* the length the shaper charges for @len bytes of network data */
+static u32 cake_wire_len(const struct cake_sched_config *q, u32 len)
 {
-	struct cake_sched_config *q = qd->config;
-
-	if (q->rate_flags & CAKE_FLAG_OVERHEAD)
-		len -= off;
-
-	if (qd->max_netlen < len)
-		WRITE_ONCE(qd->max_netlen, len);
-	if (qd->min_netlen > len)
-		WRITE_ONCE(qd->min_netlen, len);
-
 	len = max((s32)len + q->rate_overhead, (s32)q->rate_mpu);
 
 	if (q->atm_mode == CAKE_ATM_ATM) {
@@ -1404,6 +1396,23 @@ static u32 cake_calc_overhead(struct cake_sched_data *qd, u32 len, u32 off)
 		 */
 		len += (len + 63) / 64;
 	}
+
+	return len;
+}
+
+static u32 cake_calc_overhead(struct cake_sched_data *qd, u32 len, u32 off)
+{
+	struct cake_sched_config *q = qd->config;
+
+	if (q->rate_flags & CAKE_FLAG_OVERHEAD)
+		len -= off;
+
+	if (qd->max_netlen < len)
+		WRITE_ONCE(qd->max_netlen, len);
+	if (qd->min_netlen > len)
+		WRITE_ONCE(qd->min_netlen, len);
+
+	len = cake_wire_len(q, len);
 
 	if (qd->max_adjlen < len)
 		WRITE_ONCE(qd->max_adjlen, len);
@@ -1618,6 +1627,11 @@ static unsigned int cake_drop(struct Qdisc *sch, struct sk_buff **to_free)
 	return idx + (tin << 16);
 }
 
+static void cake_watchdog_schedule(struct cake_sched_data *q, u64 next)
+{
+	qdisc_watchdog_schedule_range_ns(&q->watchdog, next, q->timer_slack);
+}
+
 static u8 cake_handle_diffserv(struct sk_buff *skb, bool wash)
 {
 	const int offset = skb_network_offset(skb);
@@ -1797,7 +1811,7 @@ static s32 cake_enqueue(struct sk_buff *skb, struct Qdisc *sch,
 					    ktime_to_ns(
 						   q->failsafe_next_packet));
 				sch->qstats.overlimits++;
-				qdisc_watchdog_schedule_ns(&q->watchdog, next);
+				cake_watchdog_schedule(q, next);
 			}
 		}
 	}
@@ -2073,7 +2087,7 @@ begin:
 			       ktime_to_ns(q->failsafe_next_packet));
 
 		sch->qstats.overlimits++;
-		qdisc_watchdog_schedule_ns(&q->watchdog, next);
+		cake_watchdog_schedule(q, next);
 		return NULL;
 	}
 
@@ -2283,7 +2297,7 @@ retry:
 		u64 next = min(ktime_to_ns(q->time_next_packet),
 			       ktime_to_ns(q->failsafe_next_packet));
 
-		qdisc_watchdog_schedule_ns(&q->watchdog, next);
+		cake_watchdog_schedule(q, next);
 	} else if (!sch->q.qlen) {
 		int i;
 
@@ -2597,6 +2611,9 @@ static void cake_configure_rates(struct Qdisc *sch, u64 rate, bool rate_adjust)
 	u32 mtu = likely(rate_adjust) ? 0 : psched_mtu(qdisc_dev(sch));
 	struct cake_sched_data *qd = qdisc_priv(sch);
 	struct cake_sched_config *q = qd->config;
+	struct net_device *dev = qdisc_dev(sch);
+	u64 pkt_ns, max_slack;
+	u32 pkt_len;
 	int c, ft;
 
 	switch (q->tin_mode) {
@@ -2638,6 +2655,27 @@ static void cake_configure_rates(struct Qdisc *sch, u64 rate, bool rate_adjust)
 
 	qd->rate_ns   = qd->tins[ft].tin_rate_ns;
 	qd->rate_shft = qd->tins[ft].tin_rate_shft;
+
+	/* Waking the shaper for every packet costs a timer interrupt and a
+	 * softirq each. Let the timer fire up to four packet times late, so
+	 * that it sends a few packets per wakeup; the shaper still meets its
+	 * rate, since it catches up on what it owes. Every packet the shaper
+	 * holds back waits up to the slack longer, and COBALT counts that
+	 * wait as sojourn, so the slack is kept to an eighth of the smallest
+	 * target of the tins, and to 100 us. A packet time is that of a full
+	 * frame as the shaper charges it. Where it is longer than the bound, a
+	 * late wakeup would still send one packet only, so the timer stays
+	 * exact.
+	 */
+	pkt_len = q->rate_flags & CAKE_FLAG_OVERHEAD ? READ_ONCE(dev->mtu) :
+						      psched_mtu(dev);
+	pkt_ns = ((u64)cake_wire_len(q, pkt_len) * qd->rate_ns) >>
+		 qd->rate_shft;
+	max_slack = 100 * NSEC_PER_USEC;
+	for (c = 0; c < qd->tin_cnt; c++)
+		max_slack = min(max_slack, qd->tins[c].cparams.target >> 3);
+	qd->timer_slack = pkt_ns > max_slack ? 0 :
+			  min(4 * pkt_ns, max_slack);
 }
 
 static void cake_reconfigure(struct Qdisc *sch)
