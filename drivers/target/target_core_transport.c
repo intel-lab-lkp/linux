@@ -1678,6 +1678,10 @@ sense_reason_t
 transport_generic_map_mem_to_cmd(struct se_cmd *cmd, struct scatterlist *sgl,
 		u32 sgl_count, struct scatterlist *sgl_bidi, u32 sgl_bidi_count)
 {
+	struct scatterlist *sg;
+	u32 remaining = cmd->data_length;
+	unsigned int i;
+
 	if (!sgl || !sgl_count)
 		return 0;
 
@@ -1691,6 +1695,15 @@ transport_generic_map_mem_to_cmd(struct se_cmd *cmd, struct scatterlist *sgl,
 			" SCF_PASSTHROUGH_SG_TO_MEM_NOALLOC\n");
 		return TCM_INVALID_CDB_FIELD;
 	}
+
+	/* CDB parsing may have increased data_length without setting overflow. */
+	for_each_sg(sgl, sg, sgl_count, i) {
+		remaining -= min(remaining, sg->length);
+		if (!remaining)
+			break;
+	}
+	if (remaining)
+		return TCM_INVALID_CDB_FIELD;
 
 	cmd->t_data_sg = sgl;
 	cmd->t_data_nents = sgl_count;
