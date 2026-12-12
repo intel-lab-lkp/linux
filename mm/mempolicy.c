@@ -2664,6 +2664,13 @@ static unsigned long alloc_pages_bulk_interleave(gfp_t gfp,
 		total_allocated += nr_allocated;
 	}
 
+	/*
+	 * The walk left il_prev where it began, so the same nodes would get
+	 * the extra pages every time.  Step past the ones which got them.
+	 */
+	for (i = nr_pages % nodes; i; i--)
+		interleave_nodes(pol);
+
 	return total_allocated;
 }
 
