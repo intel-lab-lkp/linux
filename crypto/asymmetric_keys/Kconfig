@@ -10,6 +10,19 @@ menuconfig ASYMMETRIC_KEY_TYPE
 
 if ASYMMETRIC_KEY_TYPE
 
+config ASYMMETRIC_KEY_PKEY
+	bool "keyctl() public-key operations on asymmetric keys"
+	select KEYCTL_PKEY
+	help
+	  Allow userspace to query, encrypt, decrypt, sign and verify with
+	  asymmetric keys through keyctl(). Say Y if you use iwd as the
+	  wireless daemon.
+
+	  In-kernel signature verification, such as module and kexec
+	  verification, does not require this option.
+
+	  If unsure, say N.
+
 config ASYMMETRIC_PUBLIC_KEY_SUBTYPE
 	tristate "Asymmetric public-key crypto algorithm subtype"
 	select MPILIB
@@ -37,6 +50,7 @@ config X509_CERTIFICATE_PARSER
 config PKCS8_PRIVATE_KEY_PARSER
 	tristate "PKCS#8 private key parser"
 	depends on ASYMMETRIC_PUBLIC_KEY_SUBTYPE
+	depends on ASYMMETRIC_KEY_PKEY
 	select ASN1
 	select OID_REGISTRY
 	help
