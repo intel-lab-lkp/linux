@@ -1327,7 +1327,7 @@ static ssize_t cmd_log_show(struct device *d,
 {
 	struct ipw_priv *priv = dev_get_drvdata(d);
 	u32 len = 0, i;
-	if (!priv->cmdlog)
+	if (!smp_load_acquire(&priv->cmdlog)) /* pairs with the store in ipw_up() */
 		return 0;
 	for (i = (priv->cmdlog_pos + 1) % priv->cmdlog_len;
 	     (i != priv->cmdlog_pos) && (len < PAGE_SIZE);
@@ -11127,14 +11127,16 @@ static int ipw_up(struct ipw_priv *priv)
 		return -EIO;
 
 	if (cmdlog && !priv->cmdlog) {
-		priv->cmdlog = kzalloc_objs(*priv->cmdlog, cmdlog);
-		if (priv->cmdlog == NULL) {
+		struct ipw_cmd_log *log;
+
+		log = kzalloc_objs(*priv->cmdlog, cmdlog);
+		if (!log) {
 			IPW_ERROR("Error allocating %d command log entries.\n",
 				  cmdlog);
 			return -ENOMEM;
-		} else {
-			priv->cmdlog_len = cmdlog;
 		}
+		priv->cmdlog_len = cmdlog; /* publish the length before the pointer */
+		smp_store_release(&priv->cmdlog, log);
 	}
 
 	for (i = 0; i < MAX_HW_RESTARTS; i++) {
