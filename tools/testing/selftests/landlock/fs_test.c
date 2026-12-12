@@ -2726,6 +2726,87 @@ TEST_F_FORK(layout1, refer_part_mount_tree_is_allowed)
 	ASSERT_EQ(0, rename(file1_s3d4, file1_s3d3));
 }
 
+/*
+ * Checks that a rule on the real root directory is taken into account when
+ * reparenting within another mount point (TMP_DIR).  With the rule on "/",
+ * files have the same access rights in s1d2 and s2d2, so they can move freely.
+ *
+ * LANDLOCK_ACCESS_FS_EXECUTE is handled but never granted, otherwise all
+ * handled access rights would be granted and the reparenting allowed early.
+ */
+TEST_F(layout1, refer_with_rule_on_root)
+{
+	const struct rule rules[] = {
+		{
+			.path = "/",
+			.access = LANDLOCK_ACCESS_FS_READ_FILE,
+		},
+		{
+			.path = dir_s1d2,
+			.access = LANDLOCK_ACCESS_FS_WRITE_FILE |
+				  LANDLOCK_ACCESS_FS_REFER,
+		},
+		{
+			.path = dir_s2d2,
+			.access = LANDLOCK_ACCESS_FS_READ_FILE |
+				  LANDLOCK_ACCESS_FS_WRITE_FILE |
+				  LANDLOCK_ACCESS_FS_REFER,
+		},
+		{},
+	};
+
+	ASSERT_EQ(0, unlink(file1_s2d2));
+	enforce_fs(_metadata,
+		   LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_READ_FILE |
+			   LANDLOCK_ACCESS_FS_WRITE_FILE |
+			   LANDLOCK_ACCESS_FS_REFER,
+		   rules);
+
+	EXPECT_EQ(0, test_rename(file1_s1d2, file1_s2d2));
+	EXPECT_EQ(0, test_rename(file1_s2d2, file1_s1d2));
+	EXPECT_EQ(0, link(file1_s1d2, file1_s2d2));
+	EXPECT_EQ(0, test_exchange(file2_s1d2, file1_s2d2));
+	EXPECT_EQ(0, test_exchange(file1_s2d2, file2_s1d2));
+}
+
+/*
+ * Same as refer_with_rule_on_root but without the rule on "/": only s2d2
+ * grants LANDLOCK_ACCESS_FS_READ_FILE, so files cannot move from s1d2 to it.
+ */
+TEST_F(layout1, refer_without_rule_on_root)
+{
+	const struct rule rules[] = {
+		{
+			.path = dir_s1d2,
+			.access = LANDLOCK_ACCESS_FS_WRITE_FILE |
+				  LANDLOCK_ACCESS_FS_REFER,
+		},
+		{
+			.path = dir_s2d2,
+			.access = LANDLOCK_ACCESS_FS_READ_FILE |
+				  LANDLOCK_ACCESS_FS_WRITE_FILE |
+				  LANDLOCK_ACCESS_FS_REFER,
+		},
+		{},
+	};
+
+	ASSERT_EQ(0, unlink(file1_s2d2));
+	enforce_fs(_metadata,
+		   LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_READ_FILE |
+			   LANDLOCK_ACCESS_FS_WRITE_FILE |
+			   LANDLOCK_ACCESS_FS_REFER,
+		   rules);
+
+	EXPECT_EQ(EXDEV, test_rename(file1_s1d2, file1_s2d2));
+	EXPECT_EQ(-1, link(file1_s1d2, file1_s2d2));
+	EXPECT_EQ(EXDEV, errno);
+	/* Exchanges with a file in s2d3 because file1_s2d2 was removed. */
+	EXPECT_EQ(EXDEV, test_exchange(file2_s1d2, file1_s2d3));
+
+	/* Moving to a more restricted hierarchy is allowed. */
+	EXPECT_EQ(0, test_rename(file1_s2d3, file1_s1d2));
+}
+
 TEST_F_FORK(layout1, reparent_link)
 {
 	const struct rule layer1[] = {
