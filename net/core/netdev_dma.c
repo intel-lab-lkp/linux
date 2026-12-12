@@ -59,6 +59,7 @@ int sysctl_netdev_dma_provider __read_mostly;
 struct netdev_dma_chunk {
 	struct page		*base;		/* first page of the block */
 	dma_addr_t		dma;		/* valid while mapped */
+	int			nid;
 	unsigned int		order;		/* of its pages */
 	bool			mapped;		/* false only after scrub */
 	unsigned int		nr_free;	/* pages ready to hand out */
@@ -69,12 +70,16 @@ struct netdev_dma_chunk {
 	DECLARE_BITMAP(orphan, NETDEV_DMA_CHUNK_PAGES);
 };
 
-/* Per-page_pool state stored in pool->mp_priv */
+/*
+ * Per-page_pool state stored in pool->mp_priv. A chunk is usable if it is
+ * mapped and on the node pages are taken from.
+ */
 struct netdev_dma_priv {
 	spinlock_t		lock;		/* priv and its chunks */
-	struct list_head	partial;	/* mapped, with free pages */
+	struct list_head	partial;	/* usable, with free pages */
 	struct list_head	orphaned;	/* chunks with orphans */
 	struct xarray		chunks;		/* by pfn >> chunk order */
+	int			nid;		/* node pages are taken from */
 	bool			dead;		/* unmapped for good by scrub */
 };
 
@@ -110,6 +115,12 @@ static int netdev_dma_pool_nid(const struct page_pool *pool)
 	if (nid == NUMA_NO_NODE || !node_state(nid, N_MEMORY))
 		nid = numa_mem_id();
 	return nid;
+}
+
+static bool netdev_dma_chunk_usable(const struct netdev_dma_priv *priv,
+				    const struct netdev_dma_chunk *chunk)
+{
+	return chunk->mapped && chunk->nid == priv->nid;
 }
 
 static bool netdev_dma_chunk_unused(const struct netdev_dma_chunk *chunk)
@@ -169,6 +180,7 @@ netdev_dma_create_chunk(struct page_pool *pool, int nid, gfp_t gfp)
 			page_ref_unfreeze(page, 1);
 	}
 	chunk->dma = dma;
+	chunk->nid = nid;
 	chunk->mapped = true;
 	chunk->nr_free = netdev_dma_chunk_pages(chunk);
 	bitmap_fill(chunk->free, netdev_dma_chunk_pages(chunk));
@@ -246,7 +258,7 @@ static void netdev_dma_put_free_page(struct netdev_dma_priv *priv,
 	lockdep_assert_held(&priv->lock);
 	__set_bit(idx, chunk->free);
 	chunk->nr_free++;
-	if (!chunk->mapped)
+	if (!netdev_dma_chunk_usable(priv, chunk))
 		return;
 	if (list_empty(&chunk->list))
 		list_add(&chunk->list, &priv->partial);
@@ -278,7 +290,7 @@ static noinline void netdev_dma_reclaim_orphans(struct netdev_dma_priv *priv)
 		if (!first)
 			first = chunk;
 		list_move_tail(&chunk->orphan_list, &priv->orphaned);
-		if (!chunk->mapped)
+		if (!netdev_dma_chunk_usable(priv, chunk))
 			continue;
 		for_each_set_bit(idx, chunk->orphan,
 				 netdev_dma_chunk_pages(chunk)) {
@@ -332,6 +344,31 @@ static unsigned int netdev_dma_pop_free_pages(struct netdev_dma_priv *priv,
 }
 
 /*
+ * The node changes when a page pool follows its NAPI to another node
+ * (page_pool_nid_changed()); page_pool then stops recycling pages of the old
+ * node. Take the chunks there off @partial, which so holds only usable chunks,
+ * and free them as they become unused. Only the alloc side calls this, so it
+ * alone writes priv->nid.
+ */
+static noinline void netdev_dma_change_node(struct page_pool *pool, int nid)
+{
+	struct netdev_dma_priv *priv = pool->mp_priv;
+	struct netdev_dma_chunk *chunk, *tmp;
+	LIST_HEAD(dead);
+
+	spin_lock_bh(&priv->lock);
+	priv->nid = nid;
+	list_for_each_entry_safe(chunk, tmp, &priv->partial, list) {
+		if (netdev_dma_chunk_unused(chunk))
+			netdev_dma_retire_chunk(pool, chunk, &dead);
+		else
+			list_del_init(&chunk->list);
+	}
+	spin_unlock_bh(&priv->lock);
+	netdev_dma_free_chunk(&dead);
+}
+
+/*
  * No free page is left: create a chunk on @nid and take up to @nr pages from
  * it. Only __GFP_DMA and __GFP_DMA32 of @gfp are used for the chunk.
  */
@@ -374,6 +411,9 @@ static unsigned int netdev_dma_get_pages(struct page_pool *pool, int nid,
 {
 	struct netdev_dma_priv *priv = pool->mp_priv;
 	unsigned int n;
+
+	if (unlikely(priv->nid != nid))
+		netdev_dma_change_node(pool, nid);
 
 	spin_lock_bh(&priv->lock);
 	n = netdev_dma_pop_free_pages(priv, pages, nr);
@@ -455,8 +495,8 @@ static bool netdev_dma_release_netmem(struct page_pool *pool, netmem_ref netmem)
 	 * freed, and the next alloc would allocate and map a new one.
 	 */
 	if (netdev_dma_chunk_unused(chunk) &&
-	    (priv->dead || chunk->nr_orphans ||
-	     !list_is_singular(&priv->partial)))
+	    (priv->dead || !netdev_dma_chunk_usable(priv, chunk) ||
+	     chunk->nr_orphans || !list_is_singular(&priv->partial)))
 		netdev_dma_retire_chunk(pool, chunk, &dead);
 	spin_unlock_bh(&priv->lock);
 	netdev_dma_free_chunk(&dead);
@@ -477,6 +517,7 @@ static int netdev_dma_init(struct page_pool *pool)
 	INIT_LIST_HEAD(&priv->partial);
 	INIT_LIST_HEAD(&priv->orphaned);
 	xa_init(&priv->chunks);
+	priv->nid = nid;
 
 	pool->mp_priv = priv;
 	pool->readable = true;
