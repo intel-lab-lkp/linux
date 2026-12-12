@@ -1667,10 +1667,10 @@ tbstream_dev_make_group(struct config_group *group, const char *name)
 
 	config_group_init_type_name(&sdev->group, name, &tbstream_dev_type);
 
-	scoped_guard(mutex, &sg->lock)
+	scoped_guard(mutex, &sg->lock) {
 		list_add_tail(&sdev->list, &sg->dev_list);
-
-	tbstream_dev_attach_stream(sdev, sg);
+		tbstream_dev_attach_stream(sdev, sg);
+	}
 
 	sdev->misc.name = kasprintf(GFP_KERNEL, "tbstream%d", index);
 	sdev->misc.minor = MISC_DYNAMIC_MINOR;
@@ -1678,9 +1678,10 @@ tbstream_dev_make_group(struct config_group *group, const char *name)
 
 	ret = misc_register(&sdev->misc);
 	if (ret) {
-		tbstream_dev_detach_stream(sdev);
-		scoped_guard(mutex, &sg->lock)
+		scoped_guard(mutex, &sg->lock) {
+			tbstream_dev_detach_stream(sdev);
 			list_del(&sdev->list);
+		}
 		/* Calls tbstream_dev_put() */
 		config_group_put(&sdev->group);
 		return ERR_PTR(ret);
