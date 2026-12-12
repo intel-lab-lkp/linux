@@ -1768,6 +1768,11 @@ static int pxp_soft_reset(struct pxp_dev *dev)
 	return 0;
 }
 
+static void pxp_m2m_release_action(void *data)
+{
+	v4l2_m2m_release(data);
+}
+
 static int pxp_probe(struct platform_device *pdev)
 {
 	struct pxp_dev *dev;
@@ -1804,6 +1809,16 @@ static int pxp_probe(struct platform_device *pdev)
 		return irq;
 
 	spin_lock_init(&dev->irqlock);
+
+	dev->m2m_dev = v4l2_m2m_init(&m2m_ops);
+	if (IS_ERR(dev->m2m_dev))
+		return dev_err_probe(&pdev->dev, PTR_ERR(dev->m2m_dev),
+				     "Failed to init mem2mem device\n");
+
+	ret = devm_add_action_or_reset(&pdev->dev, pxp_m2m_release_action,
+				       dev->m2m_dev);
+	if (ret)
+		return ret;
 
 	ret = devm_request_irq(&pdev->dev, irq, pxp_irq_handler, 0,
 			       dev_name(&pdev->dev), dev);
@@ -1845,17 +1860,10 @@ static int pxp_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, dev);
 
-	dev->m2m_dev = v4l2_m2m_init(&m2m_ops);
-	if (IS_ERR(dev->m2m_dev)) {
-		v4l2_err(&dev->v4l2_dev, "Failed to init mem2mem device\n");
-		ret = PTR_ERR(dev->m2m_dev);
-		goto err_v4l2;
-	}
-
 	ret = video_register_device(vfd, VFL_TYPE_VIDEO, 0);
 	if (ret) {
 		v4l2_err(&dev->v4l2_dev, "Failed to register video device\n");
-		goto err_m2m;
+		goto err_v4l2;
 	}
 
 #ifdef CONFIG_MEDIA_CONTROLLER
@@ -1886,8 +1894,6 @@ err_m2m_mc:
 err_vfd:
 	video_unregister_device(vfd);
 #endif
-err_m2m:
-	v4l2_m2m_release(dev->m2m_dev);
 err_v4l2:
 	v4l2_device_unregister(&dev->v4l2_dev);
 err_clk:
@@ -1912,7 +1918,6 @@ static void pxp_remove(struct platform_device *pdev)
 	v4l2_m2m_unregister_media_controller(dev->m2m_dev);
 #endif
 	video_unregister_device(&dev->vfd);
-	v4l2_m2m_release(dev->m2m_dev);
 	v4l2_device_unregister(&dev->v4l2_dev);
 }
 
