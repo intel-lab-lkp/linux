@@ -4647,12 +4647,12 @@ event_enable_func(struct trace_array *tr, struct ftrace_hash *hash,
 
 	ret = __ftrace_event_enable_disable(file, 1, 1);
 	if (ret < 0)
-		goto out_put;
+		goto out_disable;
 
 	ret = -ENOMEM;
 	data = kzalloc_obj(*data);
 	if (!data)
-		goto out_put;
+		goto out_disable;
 
 	data->enable = enable;
 	data->count = count;
@@ -4674,8 +4674,8 @@ event_enable_func(struct trace_array *tr, struct ftrace_hash *hash,
 	if (!ret)
 		ret = -ENOENT;
 
+ out_disable:
 	__ftrace_event_enable_disable(file, 0, 1);
- out_put:
 	trace_event_put_ref(file->event_call);
 	return ret;
 }
