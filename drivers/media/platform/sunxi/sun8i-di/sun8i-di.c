@@ -794,6 +794,11 @@ static const struct v4l2_m2m_ops deinterlace_m2m_ops = {
 	.job_abort	= deinterlace_job_abort,
 };
 
+static void deinterlace_m2m_release_action(void *data)
+{
+	v4l2_m2m_release(data);
+}
+
 static int deinterlace_probe(struct platform_device *pdev)
 {
 	struct deinterlace_dev *dev;
@@ -810,6 +815,16 @@ static int deinterlace_probe(struct platform_device *pdev)
 	irq = platform_get_irq(pdev, 0);
 	if (irq <= 0)
 		return irq;
+
+	dev->m2m_dev = v4l2_m2m_init(&deinterlace_m2m_ops);
+	if (IS_ERR(dev->m2m_dev))
+		return dev_err_probe(dev->dev, PTR_ERR(dev->m2m_dev),
+				     "Failed to initialize V4L2 M2M device\n");
+
+	ret = devm_add_action_or_reset(dev->dev, deinterlace_m2m_release_action,
+				       dev->m2m_dev);
+	if (ret)
+		return ret;
 
 	ret = devm_request_irq(dev->dev, irq, deinterlace_irq,
 			       0, dev_name(dev->dev), dev);
@@ -878,23 +893,12 @@ static int deinterlace_probe(struct platform_device *pdev)
 	v4l2_info(&dev->v4l2_dev,
 		  "Device registered as /dev/video%d\n", vfd->num);
 
-	dev->m2m_dev = v4l2_m2m_init(&deinterlace_m2m_ops);
-	if (IS_ERR(dev->m2m_dev)) {
-		v4l2_err(&dev->v4l2_dev,
-			 "Failed to initialize V4L2 M2M device\n");
-		ret = PTR_ERR(dev->m2m_dev);
-
-		goto err_video;
-	}
-
 	platform_set_drvdata(pdev, dev);
 
 	pm_runtime_enable(dev->dev);
 
 	return 0;
 
-err_video:
-	video_unregister_device(&dev->vfd);
 err_v4l2:
 	v4l2_device_unregister(&dev->v4l2_dev);
 
@@ -905,7 +909,6 @@ static void deinterlace_remove(struct platform_device *pdev)
 {
 	struct deinterlace_dev *dev = platform_get_drvdata(pdev);
 
-	v4l2_m2m_release(dev->m2m_dev);
 	video_unregister_device(&dev->vfd);
 	v4l2_device_unregister(&dev->v4l2_dev);
 
