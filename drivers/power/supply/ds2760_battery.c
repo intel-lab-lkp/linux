@@ -724,7 +724,7 @@ static void w1_ds2760_remove_slave(struct w1_slave *sl)
 	struct ds2760_device_info *di = sl->family_data;
 
 	unregister_pm_notifier(&di->pm_notifier);
-	cancel_delayed_work_sync(&di->monitor_work);
+	disable_delayed_work_sync(&di->monitor_work);
 	destroy_workqueue(di->monitor_wqueue);
 }
 
