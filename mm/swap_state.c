@@ -462,6 +462,17 @@ static struct folio *__swap_cache_alloc(struct swap_cluster_info *ci,
 	if (mpol || !vmf) {
 		folio = folio_alloc_mpol(gfp, order, mpol, ilx, numa_node_id());
 	} else {
+		/*
+		 * zsmalloc can store a compressed block in up to
+		 * PAGE_ALLOC_COSTLY_ORDER pages.  Allow reclaim for
+		 * those orders so the block is swapped in as a whole,
+		 * rather than falling back to a partial read.
+		 *
+		 * This only applies to anonymous memory.  Shmem keeps the
+		 * THP gfp mask and is left unchanged.
+		 */
+		if (order <= PAGE_ALLOC_COSTLY_ORDER)
+			gfp |= __GFP_RECLAIM;
 		address = round_down(vmf->address, PAGE_SIZE << order);
 		folio = vma_alloc_folio(gfp, order, vmf->vma, address);
 	}
