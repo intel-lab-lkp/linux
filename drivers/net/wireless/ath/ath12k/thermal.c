@@ -199,6 +199,7 @@ ATTRIBUTE_GROUPS(ath12k_hwmon);
 
 static int ath12k_thermal_setup_radio(struct ath12k_base *ab, int i)
 {
+	struct wiphy *wiphy;
 	char pdev_name[20];
 	struct ath12k *ar;
 	int ret;
@@ -221,7 +222,9 @@ static int ath12k_thermal_setup_radio(struct ath12k_base *ab, int i)
 	scnprintf(pdev_name, sizeof(pdev_name), "cooling_device%u",
 		  ar->hw_link_id);
 
-	ret = sysfs_create_link(&ar->ah->hw->wiphy->dev.kobj,
+	wiphy = ath12k_ar_to_hw(ar)->wiphy;
+
+	ret = sysfs_create_link(&wiphy->dev.kobj,
 				&ar->thermal.cdev->device.kobj, pdev_name);
 	if (ret) {
 		ath12k_err(ab, "failed to create cooling device symlink: %d\n",
@@ -230,7 +233,7 @@ static int ath12k_thermal_setup_radio(struct ath12k_base *ab, int i)
 	}
 
 	ar->thermal.hwmon_dev =
-		hwmon_device_register_with_groups(&ar->ah->hw->wiphy->dev,
+		hwmon_device_register_with_groups(&wiphy->dev,
 						  "ath12k_hwmon", ar,
 						  ath12k_hwmon_groups);
 	if (IS_ERR(ar->thermal.hwmon_dev)) {
@@ -244,7 +247,7 @@ static int ath12k_thermal_setup_radio(struct ath12k_base *ab, int i)
 	return 0;
 
 remove_sysfs:
-	sysfs_remove_link(&ar->ah->hw->wiphy->dev.kobj, pdev_name);
+	sysfs_remove_link(&wiphy->dev.kobj, pdev_name);
 unregister_cdev:
 	thermal_cooling_device_unregister(ar->thermal.cdev);
 	ar->thermal.cdev = NULL;
@@ -265,7 +268,7 @@ static void ath12k_thermal_cleanup_radio(struct ath12k_base *ab, int i)
 
 	scnprintf(pdev_name, sizeof(pdev_name), "cooling_device%u",
 		  ar->hw_link_id);
-	sysfs_remove_link(&ar->ah->hw->wiphy->dev.kobj, pdev_name);
+	sysfs_remove_link(&ath12k_ar_to_hw(ar)->wiphy->dev.kobj, pdev_name);
 
 	thermal_cooling_device_unregister(ar->thermal.cdev);
 	ar->thermal.cdev = NULL;

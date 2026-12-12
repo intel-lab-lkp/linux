@@ -1040,7 +1040,8 @@ int ath12k_wow_init(struct ath12k *ar)
 
 	ar->wow.max_num_patterns = ATH12K_WOW_PATTERNS;
 	ar->wow.wowlan_support.n_patterns = ar->wow.max_num_patterns;
-	ar->ah->hw->wiphy->wowlan = &ar->wow.wowlan_support;
+
+	ath12k_ar_to_hw(ar)->wiphy->wowlan = &ar->wow.wowlan_support;
 
 	device_set_wakeup_capable(ar->ab->dev, true);
 
