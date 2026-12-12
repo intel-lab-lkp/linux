@@ -530,8 +530,7 @@ static void bnge_free_nq(struct bnge_net *bn, struct bnge_nq_info *bnq)
 	bnge_free_nq_desc_arr(nqr);
 }
 
-static int bnge_alloc_nq(struct bnge_net *bn, struct bnge_nq_info *bnq,
-			 u16 aux_msix)
+static int bnge_alloc_nq(struct bnge_net *bn, struct bnge_nq_info *bnq)
 {
 	struct bnge_nq_ring_info *nqr = &bnq->nq_ring;
 	struct bnge_ring_mem_info *rmem;
@@ -559,7 +558,7 @@ static int bnge_alloc_nq(struct bnge_net *bn, struct bnge_nq_info *bnq,
 	}
 
 	ring->fw_ring_id = INVALID_HW_RING_ID_32BIT;
-	ring->map_idx = bnge_nq_irq_idx(aux_msix, bnq->index);
+	ring->map_idx = bnge_nq_irq_idx(bn->bd, bnq->index);
 	return 0;
 }
 
@@ -575,15 +574,10 @@ static void bnge_free_nqs(struct bnge_net *bn)
 static int bnge_alloc_nqs(struct bnge_net *bn)
 {
 	struct bnge_dev *bd = bn->bd;
-	u16 aux_msix;
 	int i, rc;
 
-	/* RoCE can be disabled concurrently; sample the aux vector count once
-	 * so every NQ gets a distinct irq_tbl index.
-	 */
-	aux_msix = bnge_aux_get_msix(bd);
 	bnge_for_each_open_nq(i, bd) {
-		rc = bnge_alloc_nq(bn, bn->bnq_array[i], aux_msix);
+		rc = bnge_alloc_nq(bn, bn->bnq_array[i]);
 		if (rc)
 			goto err_free_nqs;
 	}
@@ -2992,7 +2986,7 @@ static int bnge_nq0_init(struct bnge_net *bn)
 	 * Its ring size is fixed here; a later change to bn->cp_* must
 	 * re-create NQ0.
 	 */
-	rc = bnge_alloc_nq(bn, bnq, 0);
+	rc = bnge_alloc_nq(bn, bnq);
 	if (rc)
 		goto err_free_bnq;
 
@@ -3170,12 +3164,6 @@ static int bnge_open_core(struct bnge_net *bn)
 		return rc;
 	}
 
-	rc = bnge_reserve_rings(bd);
-	if (rc) {
-		netdev_err(bn->netdev, "bnge_reserve_rings err: %d\n", rc);
-		goto err_if_change;
-	}
-
 	disable_irq(vector0);
 	cancel_work_sync(&bn->nq0_work);
 
@@ -3243,7 +3231,6 @@ err_nq0_resume:
 	/* Drop CQ notifications left by the failed bring-up; re-arms NQ0 */
 	bnge_nq0_poll(bn);
 	enable_irq(vector0);
-err_if_change:
 	bnge_hwrm_if_change(bd, false);
 	return rc;
 }

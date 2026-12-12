@@ -13,6 +13,8 @@
 #include "bnge_resc.h"
 #include "bnge_auxr.h"
 
+struct bpf_prog;
+
 #define DRV_VER_MAJ	1
 #define DRV_VER_MIN	15
 #define DRV_VER_UPD	1
@@ -154,6 +156,8 @@ struct bnge_dev {
 	u64			flags;
 
 	struct bnge_hw_resc	hw_resc;
+	/* Reserved capacity, independent of the active ring counts. */
+	struct bnge_hw_rings	l2_res_pool;
 
 	u16			tso_max_segs;
 
@@ -168,12 +172,15 @@ struct bnge_dev {
 	u16			rx_nr_rings;
 	u16			tx_nr_rings;
 	u16			tx_nr_rings_per_tc;
+	u16			tx_nr_rings_xdp;	/* part of tx_nr_rings */
 	/* Number of NQs */
 	u16			nq_nr_rings;
 
 	/* Aux device resources */
 	u16			aux_num_msix;
 	u16			aux_num_stat_ctxs;
+	/* RoCE's TX/CQ/stat share has been taken out of l2_res_pool. */
+	bool			roce_share_held;
 
 	u16			max_mtu;
 #define BNGE_MAX_MTU		9500
@@ -188,6 +195,9 @@ struct bnge_dev {
 
 	u16			max_tpa_v2;
 #define BNGE_SUPPORTS_TPA(bd)	((bd)->max_tpa_v2)
+
+	/* Attached XDP program; each channel then needs XDP TX rings. */
+	struct bpf_prog __rcu	*xdp_prog;
 
 	u8                      num_tc;
 	u8			max_tc;
@@ -281,7 +291,6 @@ static inline void bnge_db_write(struct bnge_dev *bd, struct bnge_db_info *db,
 }
 
 bool bnge_aux_registered(struct bnge_dev *bd);
-u16 bnge_aux_get_msix(struct bnge_dev *bd);
 
 /* irq_tbl index of the i-th aux vector, also used as its ring_idx */
 static inline int bnge_aux_irq_idx(int i)
@@ -289,15 +298,6 @@ static inline int bnge_aux_irq_idx(int i)
 	return BNGE_FIRST_OPEN_NQ + i;
 }
 
-/* irq_tbl index of NQ nq_idx. @aux_msix is a single bnge_aux_get_msix()
- * sample shared by all NQs of one allocation.
- */
-static inline int bnge_nq_irq_idx(u16 aux_msix, int nq_idx)
-{
-	if (nq_idx < BNGE_FIRST_OPEN_NQ)
-		return nq_idx;
-
-	return aux_msix + nq_idx;
-}
+int bnge_nq_irq_idx(struct bnge_dev *bd, int nq_idx);
 
 #endif /* _BNGE_H_ */
