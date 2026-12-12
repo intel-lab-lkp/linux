@@ -46,6 +46,17 @@ mkdir -p "${destdir}"
 	if is_enabled CONFIG_GCC_PLUGINS; then
 		find scripts/gcc-plugins -name '*.so'
 	fi
+
+	# Rust proc macros are binaries for the build host, so skip Rust when cross compiling.
+	if is_enabled CONFIG_RUST && [ -z "${cross_compiling:-}" ]; then
+		find rust -maxdepth 1 \( -name '*.rmeta' -o -name '*.so' \)
+		if [ -d rust/kernel ]; then
+			find rust/kernel -maxdepth 1 -name 'generated_arch_*_asm.rs'
+		fi
+		if is_enabled CONFIG_RUST_INLINE_HELPERS; then
+			echo rust/helpers/helpers_module.bc
+		fi
+	fi
 } | tar -c -f - -T - | tar -xf - -C "${destdir}"
 
 # When ${CC} and ${HOSTCC} differ, rebuild host programs using ${CC}.
