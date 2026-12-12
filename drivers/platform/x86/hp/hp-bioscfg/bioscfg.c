@@ -389,9 +389,6 @@ static int hp_alloc_attributes_data(int attr_type)
 	case HPWMI_ORDERED_LIST_TYPE:
 		return hp_alloc_ordered_list_data();
 
-	case HPWMI_PASSWORD_TYPE:
-		return hp_alloc_password_data();
-
 	default:
 		return 0;
 	}
@@ -1087,6 +1084,10 @@ static int __init hp_init(void)
 	ret = create_attributes_level_sysfs_files();
 	if (ret)
 		pr_debug("Failed to create sysfs level attributes\n");
+
+	ret = hp_alloc_password_data();
+	if (ret)
+		goto err_release_attributes_data;
 
 	ret = hp_init_bios_attributes(HPWMI_STRING_TYPE, HP_WMI_BIOS_STRING_GUID);
 	if (ret)
