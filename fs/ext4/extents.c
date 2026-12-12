@@ -3200,6 +3200,7 @@ static struct ext4_ext_path *ext4_split_extent_at(handle_t *handle,
 	struct ext4_extent *ex2 = NULL;
 	unsigned int ee_len, depth;
 	int err = 0, insert_err = 0, is_unwrit = 0;
+	int restore_err;
 
 	/* Do not cache extents that are in the process of being modified. */
 	flags |= EXT4_EX_NOCACHE;
@@ -3289,7 +3290,18 @@ static struct ext4_ext_path *ext4_split_extent_at(handle_t *handle,
 
 fix_extent_len:
 	ex->ee_len = orig_ex.ee_len;
-	err = ext4_ext_dirty(handle, inode, path + path->p_depth);
+	/*
+	 * Restoring the length is best effort.  A successful write-back must
+	 * not replace the error that made us restore it, or a valid path would
+	 * be returned although the extent is back at its original length and
+	 * the caller would convert a range it never prepared.  A failed
+	 * write-back means the length was not restored on disk either, so its
+	 * error describes the more severe condition and takes precedence over
+	 * a transient one from the first call.
+	 */
+	restore_err = ext4_ext_dirty(handle, inode, path + path->p_depth);
+	if (restore_err)
+		err = restore_err;
 out:
 	if (err || insert_err) {
 		ext4_free_ext_path(path);
