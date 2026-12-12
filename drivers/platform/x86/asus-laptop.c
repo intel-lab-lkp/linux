@@ -1914,12 +1914,12 @@ static void asus_acpi_remove(struct platform_device *pdev)
 
 	acpi_dev_remove_notify_handler(asus->device, ACPI_ALL_NOTIFY,
 				       asus_acpi_notify);
+	asus_platform_exit(asus);
 	asus_backlight_exit(asus);
 	asus_rfkill_exit(asus);
 	asus_led_exit(asus);
 	asus_input_exit(asus);
 	pega_accel_exit(asus);
-	asus_platform_exit(asus);
 
 	kfree(asus->name);
 	kfree(asus);
