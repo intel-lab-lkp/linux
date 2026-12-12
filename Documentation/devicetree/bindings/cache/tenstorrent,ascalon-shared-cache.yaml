@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/cache/tenstorrent,ascalon-shared-cache.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Tenstorrent Ascalon Shared Cache
+
+maintainers:
+  - Drew Fustini <fustini@kernel.org>
+
+description:
+  The Ascalon Shared Cache is the L2 cache that the Ascalon harts of a
+  Tenstorrent SoC share. Its register space contains a RISC-V CBQRI capacity
+  controller for the cache.
+
+select:
+  properties:
+    compatible:
+      contains:
+        const: tenstorrent,ascalon-shared-cache
+
+  required:
+    - compatible
+
+allOf:
+  - $ref: /schemas/cache-controller.yaml#
+  - $ref: /schemas/riscv/riscv,cbqri.yaml#
+
+properties:
+  compatible:
+    items:
+      - const: tenstorrent,ascalon-shared-cache
+      - const: riscv,cbqri-capacity-controller
+      - const: cache
+
+  reg:
+    items:
+      - description: Control, status and configuration registers
+      - description: CBQRI capacity controller registers
+      - description:
+          All other registers, such as performance counters, debug and error
+          reporting, and the registers of the other cache slices
+
+  reg-names:
+    items:
+      - const: ctrl
+      - const: cbqri
+      - const: misc
+
+  cache-level:
+    const: 2
+
+required:
+  - compatible
+  - reg
+  - cache-level
+  - cache-unified
+  - riscv,cbqri-rcid
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    cache-controller@a21a0000 {
+        compatible = "tenstorrent,ascalon-shared-cache",
+                     "riscv,cbqri-capacity-controller", "cache";
+        reg = <0xa21a0000 0xc0>, <0xa21a00c0 0x30>, <0xa21a00f0 0xff10>;
+        reg-names = "ctrl", "cbqri", "misc";
+        cache-block-size = <64>;
+        cache-level = <2>;
+        cache-sets = <8192>;
+        cache-size = <0xc00000>;
+        cache-unified;
+        riscv,cbqri-rcid = <16>;
+    };
