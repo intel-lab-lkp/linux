@@ -305,12 +305,9 @@ struct dso_cache {
 
 struct dso_data {
 	struct rw_semaphore lock;
-	struct rb_root	 cache;
 	struct list_head open_entry;
-	int		 fd;
-	int		 status;
+	struct list_head entries;
 	u32		 status_seen;
-	u64		 file_size;
 #ifdef HAVE_LIBUNWIND_SUPPORT
 	u64		 elf_base_addr;
 	u64		 debug_frame_offset;
