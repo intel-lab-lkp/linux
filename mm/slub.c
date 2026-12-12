@@ -6659,8 +6659,15 @@ static void defer_free(struct kmem_cache *s, void *head)
 	head = kasan_reset_tag(head);
 
 	dpw = this_cpu_ptr(&deferred_percpu_work);
-	if (llist_add(head + s->offset, &dpw->objects))
-		irq_work_queue(&dpw->work);
+	/*
+	 * Queue irq_work unconditionally: an interrupting IRQ/NMI may add an
+	 * object after llist_add() here makes the list non-empty and before
+	 * irq_work_queue() claims the work. If that nested call skipped
+	 * queuing, deferred_work_barrier() could observe the work as idle and
+	 * return before the object is processed.
+	 */
+	llist_add(head + s->offset, &dpw->objects);
+	irq_work_queue(&dpw->work);
 }
 
 void defer_kfree_rcu(struct kvfree_rcu_head *head)
@@ -6670,8 +6677,9 @@ void defer_kfree_rcu(struct kvfree_rcu_head *head)
 	guard(preempt)();
 
 	dpw = this_cpu_ptr(&deferred_percpu_work);
-	if (llist_add((struct llist_node *)head, &dpw->objects_by_rcu))
-		irq_work_queue(&dpw->work);
+	/* See comment in defer_free(). */
+	llist_add((struct llist_node *)head, &dpw->objects_by_rcu);
+	irq_work_queue(&dpw->work);
 }
 
 /* Must be called before flush_rcu_sheaves_on_cache() */
