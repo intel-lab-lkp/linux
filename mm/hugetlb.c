@@ -153,7 +153,7 @@ static inline bool subpool_is_free(struct hugepage_subpool *spool)
 	if (spool->count)
 		return false;
 	if (spool->max_hpages != -1)
-		return spool->used_hpages == 0;
+		return !spool->used_hpages && !spool->pending_hpages;
 	if (spool->min_hpages != -1)
 		return spool->rsv_hpages == spool->min_hpages;
 
@@ -215,6 +215,11 @@ void hugepage_put_subpool(struct hugepage_subpool *spool)
 	unlock_or_release_subpool(spool, flags);
 }
 
+static bool subpool_tracks_pending(struct hugepage_subpool *spool)
+{
+	return spool && spool->min_hpages > 0 && spool->max_hpages != -1;
+}
+
 /*
  * Subpool accounting for allocating and reserving pages.
  * Return -ENOMEM if there are not enough resources to satisfy the
@@ -234,7 +239,8 @@ static long hugepage_subpool_get_pages(struct hugepage_subpool *spool,
 	spin_lock_irq(&spool->lock);
 
 	if (spool->max_hpages != -1) {		/* maximum size accounting */
-		if ((spool->used_hpages + delta) <= spool->max_hpages)
+		if (delta <= spool->max_hpages - spool->used_hpages -
+		    spool->pending_hpages)
 			spool->used_hpages += delta;
 		else {
 			ret = -ENOMEM;
@@ -257,9 +263,37 @@ static long hugepage_subpool_get_pages(struct hugepage_subpool *spool,
 		}
 	}
 
+	/* Keep unbacked charges out of minimum-size accounting. */
+	if (subpool_tracks_pending(spool)) {
+		spool->used_hpages -= ret;
+		spool->pending_hpages += ret;
+	}
+
 unlock_ret:
 	spin_unlock_irq(&spool->lock);
 	return ret;
+}
+
+/*
+ * A put may have refilled the minimum while the caller obtained backing.
+ * Use those reservations first and return the redundant global charge.
+ */
+static long hugepage_subpool_commit_pages(struct hugepage_subpool *spool,
+					  long delta)
+{
+	long needed, excess;
+
+	if (!delta || !subpool_tracks_pending(spool))
+		return 0;
+
+	spin_lock_irq(&spool->lock);
+	spool->pending_hpages -= delta;
+	spool->used_hpages += delta;
+	needed = max(0L, spool->min_hpages - spool->used_hpages);
+	excess = max(0L, spool->rsv_hpages - needed);
+	spool->rsv_hpages -= excess;
+	spin_unlock_irq(&spool->lock);
+	return excess;
 }
 
 /*
@@ -1040,8 +1074,15 @@ void hugetlb_fix_reserve_counts(struct inode *inode)
 	if (rsv_adjust > 0) {
 		struct hstate *h = hstate_inode(inode);
 
-		if (!hugetlb_acct_memory(h, 1))
+		reserved = !hugetlb_acct_memory(h, 1);
+		rsv_adjust = hugepage_subpool_commit_pages(spool, 1);
+		if (!reserved && rsv_adjust) {
+			/* A refilled reservation can back the map entry. */
+			rsv_adjust--;
 			reserved = true;
+		}
+		if (rsv_adjust)
+			hugetlb_acct_memory(h, -rsv_adjust);
 	} else if (!rsv_adjust) {
 		reserved = true;
 	}
@@ -3284,6 +3325,10 @@ static struct folio *__alloc_hugetlb_folio(struct vm_area_struct *vma,
 		ret = PTR_ERR(folio);
 		goto out_subpool_put;
 	}
+
+	gbl_reserve = hugepage_subpool_commit_pages(spool, gbl_chg);
+	if (gbl_reserve)
+		hugetlb_acct_memory(h, -gbl_reserve);
 
 	hugetlb_set_folio_subpool(folio, spool);
 
@@ -7098,6 +7143,13 @@ retry:
 	err = hugetlb_acct_memory(h, gbl_reserve);
 	if (err < 0)
 		goto out_put_pages;
+	if (gbl_reserve && subpool_tracks_pending(spool)) {
+		gbl_resv = hugepage_subpool_commit_pages(spool, gbl_reserve);
+		if (gbl_resv)
+			hugetlb_acct_memory(h, -gbl_resv);
+		/* A later region_add failure returns fully backed pages. */
+		gbl_reserve = 0;
+	}
 
 	/*
 	 * Account for the reservations made. Shared mappings record regions
@@ -7163,7 +7215,9 @@ out_put_pages:
 		unsigned long flags;
 
 		spin_lock_irqsave(&spool->lock, flags);
-		if (spool->max_hpages != -1)
+		if (subpool_tracks_pending(spool))
+			spool->pending_hpages -= gbl_reserve;
+		else if (spool->max_hpages != -1)
 			spool->used_hpages -= gbl_reserve;
 		unlock_or_release_subpool(spool, flags);
 	}
