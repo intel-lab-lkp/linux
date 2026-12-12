@@ -4202,6 +4202,7 @@ int nxpwifi_register_cfg80211(struct nxpwifi_adapter *adapter)
 
 	set_wiphy_dev(wiphy, priv->adapter->dev);
 
+	adapter->wiphy = wiphy;
 	ret = wiphy_register(wiphy);
 	if (ret < 0) {
 		nxpwifi_dbg(adapter, ERROR,
@@ -4239,6 +4240,7 @@ int nxpwifi_register_cfg80211(struct nxpwifi_adapter *adapter)
 	return ret;
 
 err:
+	adapter->wiphy = NULL;
 	wiphy_free(wiphy);
 	return ret;
 }
