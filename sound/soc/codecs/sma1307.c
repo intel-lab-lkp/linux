@@ -2030,6 +2030,7 @@ static void sma1307_i2c_remove(struct i2c_client *client)
 	    (struct sma1307_priv *)i2c_get_clientdata(client);
 
 	cancel_delayed_work_sync(&sma1307->check_fault_work);
+	snd_soc_unregister_component(&client->dev);
 }
 
 static const struct i2c_device_id sma1307_i2c_id[] = {
