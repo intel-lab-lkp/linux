@@ -1485,6 +1485,14 @@ mt76_check_sta(struct mt76_dev *dev, struct sk_buff *skb)
 	int signal;
 	bool ps;
 
+	/*
+	 * Frames with a bad FCS are only received for monitor interfaces,
+	 * and none of their addresses can be trusted: don't let them
+	 * update the state of a station or the BSS airtime.
+	 */
+	if (status->flag & RX_FLAG_FAILED_FCS_CRC)
+		return;
+
 	hw = mt76_phy_hw(dev, status->phy_idx);
 	if (ieee80211_is_pspoll(hdr->frame_control) && !wcid &&
 	    !(status->flag & RX_FLAG_8023)) {
