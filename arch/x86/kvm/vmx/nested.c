@@ -3943,11 +3943,9 @@ static void vmcs12_save_pending_event(struct kvm_vcpu *vcpu,
 		nr = vcpu->arch.exception.vector;
 		idt_vectoring = nr | VECTORING_INFO_VALID_MASK;
 
-		if (kvm_exception_is_soft(nr)) {
-			vmcs12->vm_exit_instruction_len =
-				vcpu->arch.event_exit_inst_len;
+		if (kvm_exception_is_soft(nr))
 			idt_vectoring |= INTR_TYPE_SOFT_EXCEPTION;
-		} else
+		else
 			idt_vectoring |= INTR_TYPE_HARD_EXCEPTION;
 
 		if (vcpu->arch.exception.has_error_code) {
@@ -3964,11 +3962,9 @@ static void vmcs12_save_pending_event(struct kvm_vcpu *vcpu,
 		nr = vcpu->arch.interrupt.nr;
 		idt_vectoring = nr | VECTORING_INFO_VALID_MASK;
 
-		if (vcpu->arch.interrupt.soft) {
+		if (vcpu->arch.interrupt.soft)
 			idt_vectoring |= INTR_TYPE_SOFT_INTR;
-			vmcs12->vm_entry_instruction_len =
-				vcpu->arch.event_exit_inst_len;
-		} else
+		else
 			idt_vectoring |= INTR_TYPE_EXT_INTR;
 
 		vmcs12->idt_vectoring_info_field = idt_vectoring;
