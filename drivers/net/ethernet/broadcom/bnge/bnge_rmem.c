@@ -429,13 +429,13 @@ void bnge_init_ring_struct(struct bnge_net *bn)
 	int i, j;
 
 	for (i = 0; i < bd->nq_nr_rings; i++) {
-		struct bnge_napi *bnapi = bn->bnapi[i];
+		struct bnge_nq_info *bnq = bn->bnq_array[i];
 		struct bnge_ring_mem_info *rmem;
 		struct bnge_rx_ring_info *rxr;
 		struct bnge_tx_ring_info *txr;
 		struct bnge_ring_struct *ring;
 
-		rxr = bnapi->rx_ring;
+		rxr = bnq->rx_ring;
 		if (!rxr)
 			goto skip_rx;
 
@@ -458,7 +458,7 @@ void bnge_init_ring_struct(struct bnge_net *bn)
 		rmem->vmem = (void **)&rxr->rx_agg_buf_ring;
 
 skip_rx:
-		bnge_for_each_napi_tx(j, bnapi, txr) {
+		bnge_for_each_nq_tx(j, bnq, txr) {
 			ring = &txr->tx_ring_struct;
 			rmem = &ring->ring_mem;
 			rmem->nr_pages = bn->tx_nr_pages;

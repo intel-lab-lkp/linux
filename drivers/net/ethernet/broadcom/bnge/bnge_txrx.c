@@ -31,17 +31,17 @@
 
 irqreturn_t bnge_msix(int irq, void *dev_instance)
 {
-	struct bnge_napi *bnapi = dev_instance;
+	struct bnge_nq_info *bnq = dev_instance;
 	struct bnge_nq_ring_info *nqr;
 	struct bnge_net *bn;
 	u32 cons;
 
-	bn = bnapi->bn;
-	nqr = &bnapi->nq_ring;
+	bn = bnq->bn;
+	nqr = &bnq->nq_ring;
 	cons = RING_CMP(bn, nqr->nq_raw_cons);
 
 	prefetch(&nqr->desc_ring[CP_RING(cons)][CP_IDX(cons)]);
-	napi_schedule(&bnapi->napi);
+	napi_schedule(&bnq->napi);
 	return IRQ_HANDLED;
 }
 
@@ -50,8 +50,8 @@ irqreturn_t bnge_msix(int irq, void *dev_instance)
  */
 irqreturn_t bnge_nq0_msix(int irq, void *dev_instance)
 {
-	struct bnge_napi *bnapi = dev_instance;
-	struct bnge_net *bn = bnapi->bn;
+	struct bnge_nq_info *bnq = dev_instance;
+	struct bnge_net *bn = bnq->bn;
 
 	if (test_bit(BNGE_STATE_NQ0_NAPI, &bn->state))
 		return bnge_msix(irq, dev_instance);
@@ -84,13 +84,13 @@ static struct rx_agg_cmp *bnge_get_agg(struct bnge_net *bn,
 static void bnge_reuse_rx_agg_bufs(struct bnge_cp_ring_info *cpr, u16 idx,
 				   u16 start, u32 agg_bufs, bool tpa)
 {
-	struct bnge_napi *bnapi = cpr->bnapi;
-	struct bnge_net *bn = bnapi->bn;
+	struct bnge_nq_info *bnq = cpr->bnq;
+	struct bnge_net *bn = bnq->bn;
 	struct bnge_rx_ring_info *rxr;
 	u16 prod, sw_prod;
 	u32 i;
 
-	rxr = bnapi->rx_ring;
+	rxr = bnq->rx_ring;
 	sw_prod = rxr->rx_sw_agg_prod;
 	prod = rxr->rx_agg_prod;
 
@@ -182,13 +182,13 @@ static u32 __bnge_rx_agg_netmems(struct bnge_net *bn,
 				 u16 idx, u32 agg_bufs, bool tpa,
 				 struct sk_buff *skb)
 {
-	struct bnge_napi *bnapi = cpr->bnapi;
+	struct bnge_nq_info *bnq = cpr->bnq;
 	struct skb_shared_info *shinfo;
 	struct bnge_rx_ring_info *rxr;
 	u32 i, total_frag_len = 0;
 	u16 prod;
 
-	rxr = bnapi->rx_ring;
+	rxr = bnq->rx_ring;
 	prod = rxr->rx_agg_prod;
 	shinfo = skb_shinfo(skb);
 
@@ -266,8 +266,8 @@ static struct sk_buff *bnge_rx_agg_netmems_skb(struct bnge_net *bn,
 static void bnge_sched_reset_rxr(struct bnge_net *bn,
 				 struct bnge_rx_ring_info *rxr)
 {
-	if (!rxr->bnapi->in_reset) {
-		rxr->bnapi->in_reset = true;
+	if (!rxr->bnq->in_reset) {
+		rxr->bnq->in_reset = true;
 
 		/* TODO: Initiate reset task */
 	}
@@ -278,16 +278,16 @@ static void bnge_sched_reset_txr(struct bnge_net *bn,
 				 struct bnge_tx_ring_info *txr,
 				 u16 curr)
 {
-	struct bnge_napi *bnapi = txr->bnapi;
+	struct bnge_nq_info *bnq = txr->bnq;
 
-	if (bnapi->tx_fault)
+	if (bnq->tx_fault)
 		return;
 
 	netdev_err(bn->netdev, "Invalid Tx completion (ring:%d tx_hw_cons:%u cons:%u prod:%u curr:%u)",
 		   txr->txq_index, txr->tx_hw_cons,
 		   txr->tx_cons, txr->tx_prod, curr);
 	WARN_ON_ONCE(1);
-	bnapi->tx_fault = 1;
+	bnq->tx_fault = 1;
 	/* TODO: Initiate reset task */
 }
 
@@ -365,7 +365,7 @@ static void bnge_tpa_start(struct bnge_net *bn, struct bnge_rx_ring_info *rxr,
 	agg_id = bnge_tpa_alloc_agg_idx(rxr, agg_id);
 	if (unlikely(agg_id == INVALID_HW_RING_ID)) {
 		netdev_warn(bn->netdev, "Unable to allocate agg ID for ring %d, agg 0x%lx\n",
-			    rxr->bnapi->index, TPA_START_AGG_ID(tpa_start));
+			    rxr->bnq->index, TPA_START_AGG_ID(tpa_start));
 		bnge_sched_reset_rxr(bn, rxr);
 		return;
 	}
@@ -450,7 +450,7 @@ static void bnge_tpa_agg(struct bnge_net *bn, struct bnge_rx_ring_info *rxr,
 	if (unlikely(tpa_info->agg_count >= MAX_SKB_FRAGS)) {
 		netdev_warn(bn->netdev,
 			    "TPA completion count %d exceeds limit for ring %d\n",
-			    tpa_info->agg_count, rxr->bnapi->index);
+			    tpa_info->agg_count, rxr->bnq->index);
 
 		bnge_sched_reset_rxr(bn, rxr);
 		return;
@@ -462,7 +462,7 @@ static void bnge_tpa_agg(struct bnge_net *bn, struct bnge_rx_ring_info *rxr,
 void bnge_reuse_rx_data(struct bnge_rx_ring_info *rxr, u16 cons, void *data)
 {
 	struct bnge_sw_rx_bd *cons_rx_buf, *prod_rx_buf;
-	struct bnge_net *bn = rxr->bnapi->bn;
+	struct bnge_net *bn = rxr->bnq->bn;
 	struct rx_bd *cons_bd, *prod_bd;
 	u16 prod = rxr->rx_prod;
 
@@ -480,22 +480,22 @@ void bnge_reuse_rx_data(struct bnge_rx_ring_info *rxr, u16 cons, void *data)
 	prod_bd->rx_bd_haddr = cons_bd->rx_bd_haddr;
 }
 
-static void bnge_deliver_skb(struct bnge_net *bn, struct bnge_napi *bnapi,
+static void bnge_deliver_skb(struct bnge_net *bn, struct bnge_nq_info *bnq,
 			     struct sk_buff *skb)
 {
 	skb_mark_for_recycle(skb);
-	skb_record_rx_queue(skb, bnapi->index);
-	napi_gro_receive(&bnapi->napi, skb);
+	skb_record_rx_queue(skb, bnq->index);
+	napi_gro_receive(&bnq->napi, skb);
 }
 
-static struct sk_buff *bnge_copy_skb(struct bnge_napi *bnapi, u8 *data,
+static struct sk_buff *bnge_copy_skb(struct bnge_nq_info *bnq, u8 *data,
 				     unsigned int len, dma_addr_t mapping)
 {
-	struct bnge_net *bn = bnapi->bn;
+	struct bnge_net *bn = bnq->bn;
 	struct bnge_dev *bd = bn->bd;
 	struct sk_buff *skb;
 
-	skb = napi_alloc_skb(&bnapi->napi, len);
+	skb = napi_alloc_skb(&bnq->napi, len);
 	if (!skb)
 		return NULL;
 
@@ -597,7 +597,7 @@ static struct sk_buff *bnge_tpa_end(struct bnge_net *bn,
 				    struct rx_tpa_end_cmp_ext *tpa_end1,
 				    u8 *event)
 {
-	struct bnge_napi *bnapi = cpr->bnapi;
+	struct bnge_nq_info *bnq = cpr->bnq;
 	struct net_device *dev = bn->netdev;
 	struct bnge_tpa_info *tpa_info;
 	struct bnge_rx_ring_info *rxr;
@@ -608,7 +608,7 @@ static struct sk_buff *bnge_tpa_end(struct bnge_net *bn,
 	unsigned int len;
 	void *data;
 
-	if (unlikely(bnapi->in_reset)) {
+	if (unlikely(bnq->in_reset)) {
 		int rc = bnge_discard_rx(bn, cpr, raw_cons, tpa_end);
 
 		if (rc < 0)
@@ -616,7 +616,7 @@ static struct sk_buff *bnge_tpa_end(struct bnge_net *bn,
 		return NULL;
 	}
 
-	rxr = bnapi->rx_ring;
+	rxr = bnq->rx_ring;
 	agg_id = TPA_END_AGG_ID(tpa_end);
 	agg_id = bnge_lookup_agg_idx(rxr, agg_id);
 	agg_bufs = TPA_END_AGG_BUFS(tpa_end1);
@@ -645,7 +645,7 @@ static struct sk_buff *bnge_tpa_end(struct bnge_net *bn,
 	}
 
 	if (len <= bn->rx_copybreak) {
-		skb = bnge_copy_skb(bnapi, data_ptr, len, mapping);
+		skb = bnge_copy_skb(bnq, data_ptr, len, mapping);
 		if (!skb) {
 			bnge_abort_tpa(cpr, idx, agg_bufs);
 			return NULL;
@@ -821,7 +821,7 @@ static struct sk_buff *bnge_rx_skb(struct bnge_net *bn,
 static int bnge_rx_pkt(struct bnge_net *bn, struct bnge_cp_ring_info *cpr,
 		       u32 *raw_cons, u8 *event)
 {
-	struct bnge_napi *bnapi = cpr->bnapi;
+	struct bnge_nq_info *bnq = cpr->bnq;
 	struct net_device *dev = bn->netdev;
 	struct bnge_rx_ring_info *rxr;
 	u32 tmp_raw_cons, flags, misc;
@@ -837,7 +837,7 @@ static int bnge_rx_pkt(struct bnge_net *bn, struct bnge_cp_ring_info *cpr,
 	void *data;
 	int rc = 0;
 
-	rxr = bnapi->rx_ring;
+	rxr = bnq->rx_ring;
 
 	tmp_raw_cons = *raw_cons;
 	cp_cons = RING_CMP(bn, tmp_raw_cons);
@@ -883,7 +883,7 @@ static int bnge_rx_pkt(struct bnge_net *bn, struct bnge_cp_ring_info *cpr,
 
 		rc = -ENOMEM;
 		if (likely(skb)) {
-			bnge_deliver_skb(bn, bnapi, skb);
+			bnge_deliver_skb(bn, bnq, skb);
 			rc = 1;
 		}
 		*event |= BNGE_RX_EVENT;
@@ -935,7 +935,7 @@ static int bnge_rx_pkt(struct bnge_net *bn, struct bnge_cp_ring_info *cpr,
 	dma_addr = rx_buf->mapping;
 
 	if (len <= bn->rx_copybreak) {
-		skb = bnge_copy_skb(bnapi, data_ptr, len, dma_addr);
+		skb = bnge_copy_skb(bnq, data_ptr, len, dma_addr);
 		bnge_reuse_rx_data(rxr, cons, data);
 	} else {
 		skb = bnge_rx_skb(bn, rxr, cons, data, data_ptr, dma_addr, len);
@@ -988,7 +988,7 @@ static int bnge_rx_pkt(struct bnge_net *bn, struct bnge_cp_ring_info *cpr,
 		}
 	}
 
-	bnge_deliver_skb(bn, bnapi, skb);
+	bnge_deliver_skb(bn, bnq, skb);
 	rc = 1;
 
 next_rx:
@@ -1110,36 +1110,36 @@ static void __bnge_tx_int(struct bnge_net *bn, struct bnge_tx_ring_info *txr,
 				    BNGE_DEV_STATE_CLOSING));
 }
 
-static void bnge_tx_int(struct bnge_net *bn, struct bnge_napi *bnapi,
+static void bnge_tx_int(struct bnge_net *bn, struct bnge_nq_info *bnq,
 			int budget)
 {
 	struct bnge_tx_ring_info *txr;
 	int i;
 
-	bnge_for_each_napi_tx(i, bnapi, txr) {
+	bnge_for_each_nq_tx(i, bnq, txr) {
 		if (txr->tx_hw_cons != SW_TX_RING(bn, txr->tx_cons))
 			__bnge_tx_int(bn, txr, budget);
 	}
 
-	bnapi->events &= ~BNGE_TX_CMP_EVENT;
+	bnq->events &= ~BNGE_TX_CMP_EVENT;
 }
 
-static void __bnge_poll_work_done(struct bnge_net *bn, struct bnge_napi *bnapi,
+static void __bnge_poll_work_done(struct bnge_net *bn, struct bnge_nq_info *bnq,
 				  int budget)
 {
-	struct bnge_rx_ring_info *rxr = bnapi->rx_ring;
+	struct bnge_rx_ring_info *rxr = bnq->rx_ring;
 
-	if ((bnapi->events & BNGE_TX_CMP_EVENT) && !bnapi->tx_fault)
-		bnge_tx_int(bn, bnapi, budget);
+	if ((bnq->events & BNGE_TX_CMP_EVENT) && !bnq->tx_fault)
+		bnge_tx_int(bn, bnq, budget);
 
-	if ((bnapi->events & BNGE_RX_EVENT)) {
+	if ((bnq->events & BNGE_RX_EVENT)) {
 		bnge_db_write(bn->bd, &rxr->rx_db, rxr->rx_prod);
-		bnapi->events &= ~BNGE_RX_EVENT;
+		bnq->events &= ~BNGE_RX_EVENT;
 	}
 
-	if (bnapi->events & BNGE_AGG_EVENT) {
+	if (bnq->events & BNGE_AGG_EVENT) {
 		bnge_db_write(bn->bd, &rxr->rx_agg_db, rxr->rx_agg_prod);
-		bnapi->events &= ~BNGE_AGG_EVENT;
+		bnq->events &= ~BNGE_AGG_EVENT;
 	}
 }
 
@@ -1210,7 +1210,7 @@ static int bnge_hwrm_handler(struct bnge_net *bn, struct tx_cmp *txcmp)
 static int __bnge_poll_work(struct bnge_net *bn, struct bnge_cp_ring_info *cpr,
 			    int budget)
 {
-	struct bnge_napi *bnapi = cpr->bnapi;
+	struct bnge_nq_info *bnq = cpr->bnq;
 	u32 raw_cons = cpr->cp_raw_cons;
 	struct tx_cmp *txcmp;
 	int rx_pkts = 0;
@@ -1240,7 +1240,7 @@ static int __bnge_poll_work(struct bnge_net *bn, struct bnge_cp_ring_info *cpr,
 			struct bnge_tx_ring_info *txr;
 			u16 tx_freed;
 
-			txr = bnapi->tx_ring[TX_OPAQUE_RING(opaque)];
+			txr = bnq->tx_ring[TX_OPAQUE_RING(opaque)];
 			event |= BNGE_TX_CMP_EVENT;
 			if (cmp_type == CMP_TYPE_TX_L2_COAL_CMP)
 				txr->tx_hw_cons = TX_CMP_SQ_CONS_IDX(txcmp);
@@ -1288,14 +1288,14 @@ static int __bnge_poll_work(struct bnge_net *bn, struct bnge_cp_ring_info *cpr,
 	}
 
 	cpr->cp_raw_cons = raw_cons;
-	bnapi->events |= event;
+	bnq->events |= event;
 	return rx_pkts;
 }
 
-static void __bnge_poll_cqs_done(struct bnge_net *bn, struct bnge_napi *bnapi,
+static void __bnge_poll_cqs_done(struct bnge_net *bn, struct bnge_nq_info *bnq,
 				 u64 dbr_type, int budget)
 {
-	struct bnge_nq_ring_info *nqr = &bnapi->nq_ring;
+	struct bnge_nq_ring_info *nqr = &bnq->nq_ring;
 	int i;
 
 	for (i = 0; i < nqr->cp_ring_count; i++) {
@@ -1317,13 +1317,13 @@ static void __bnge_poll_cqs_done(struct bnge_net *bn, struct bnge_napi *bnapi,
 			cpr->had_work_done = 0;
 		}
 	}
-	__bnge_poll_work_done(bn, bnapi, budget);
+	__bnge_poll_work_done(bn, bnq, budget);
 }
 
-static int __bnge_poll_cqs(struct bnge_net *bn, struct bnge_napi *bnapi,
+static int __bnge_poll_cqs(struct bnge_net *bn, struct bnge_nq_info *bnq,
 			   int budget)
 {
-	struct bnge_nq_ring_info *nqr = &bnapi->nq_ring;
+	struct bnge_nq_ring_info *nqr = &bnq->nq_ring;
 	int i, work_done = 0;
 
 	for (i = 0; i < nqr->cp_ring_count; i++) {
@@ -1340,10 +1340,10 @@ static int __bnge_poll_cqs(struct bnge_net *bn, struct bnge_napi *bnapi,
 
 int bnge_napi_poll(struct napi_struct *napi, int budget)
 {
-	struct bnge_napi *bnapi = container_of(napi, struct bnge_napi, napi);
-	struct bnge_nq_ring_info *nqr = &bnapi->nq_ring;
+	struct bnge_nq_info *bnq = container_of(napi, struct bnge_nq_info, napi);
+	struct bnge_nq_ring_info *nqr = &bnq->nq_ring;
 	u32 raw_cons = nqr->nq_raw_cons;
-	struct bnge_net *bn = bnapi->bn;
+	struct bnge_net *bn = bnq->bn;
 	struct bnge_dev *bd = bn->bd;
 	struct nqe_cn *nqcmp;
 	int work_done = 0;
@@ -1351,7 +1351,7 @@ int bnge_napi_poll(struct napi_struct *napi, int budget)
 
 	if (nqr->has_more_work) {
 		nqr->has_more_work = 0;
-		work_done = __bnge_poll_cqs(bn, bnapi, budget);
+		work_done = __bnge_poll_cqs(bn, bnq, budget);
 	}
 
 	while (1) {
@@ -1364,7 +1364,7 @@ int bnge_napi_poll(struct napi_struct *napi, int budget)
 			if (nqr->has_more_work)
 				break;
 
-			__bnge_poll_cqs_done(bn, bnapi, DBR_TYPE_CQ_ARMALL,
+			__bnge_poll_cqs_done(bn, bnq, DBR_TYPE_CQ_ARMALL,
 					     budget);
 			nqr->nq_raw_cons = raw_cons;
 			if (napi_complete_done(napi, work_done))
@@ -1402,7 +1402,7 @@ int bnge_napi_poll(struct napi_struct *napi, int budget)
 		raw_cons = NEXT_RAW_CMP(raw_cons);
 	}
 
-	__bnge_poll_cqs_done(bn, bnapi, DBR_TYPE_CQ, budget);
+	__bnge_poll_cqs_done(bn, bnq, DBR_TYPE_CQ, budget);
 	if (raw_cons != nqr->nq_raw_cons) {
 		nqr->nq_raw_cons = raw_cons;
 		BNGE_DB_NQ(bd, &nqr->nq_db, raw_cons);
