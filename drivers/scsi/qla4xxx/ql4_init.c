@@ -1043,7 +1043,6 @@ int qla4xxx_ddb_change(struct scsi_qla_host *ha, uint32_t fw_ddb_index,
 			status = QLA_SUCCESS;
 			break;
 		case DDB_DS_NO_CONNECTION_ACTIVE:
-			clear_bit(fw_ddb_index, ha->ddb_idx_map);
 			status = QLA_SUCCESS;
 			break;
 		}
@@ -1169,25 +1168,36 @@ int qla4xxx_process_ddb_changed(struct scsi_qla_host *ha,
 				uint32_t state, uint32_t conn_err)
 {
 	struct ddb_entry *ddb_entry;
+	struct iscsi_cls_session *cls_sess;
+	unsigned long flags;
 
 	/* check for out of range index */
 	if (fw_ddb_index >= MAX_DDB_ENTRIES)
 		goto exit_ddb_event;
 
-	/* Get the corresponging ddb entry */
+	/* Get the corresponding ddb entry */
+	spin_lock_irqsave(&ha->hardware_lock, flags);
 	ddb_entry = qla4xxx_lookup_ddb_by_fw_index(ha, fw_ddb_index);
 	/* Device does not currently exist in our database. */
 	if (ddb_entry == NULL) {
-		ql4_printk(KERN_ERR, ha, "%s: No ddb_entry at FW index [%d]\n",
-			   __func__, fw_ddb_index);
-
 		if (state == DDB_DS_NO_CONNECTION_ACTIVE)
 			clear_bit(fw_ddb_index, ha->ddb_idx_map);
+		spin_unlock_irqrestore(&ha->hardware_lock, flags);
 
+		ql4_printk(KERN_ERR, ha, "%s: No ddb_entry at FW index [%d]\n",
+			   __func__, fw_ddb_index);
 		goto exit_ddb_event;
 	}
+	cls_sess = ddb_entry->sess;
+	get_device(&cls_sess->dev);
+	spin_unlock_irqrestore(&ha->hardware_lock, flags);
 
-	ddb_entry->ddb_change(ha, fw_ddb_index, ddb_entry, state);
+	mutex_lock(&ddb_entry->login_mutex);
+	if (ddb_entry->fw_ddb_index == fw_ddb_index &&
+	    !test_bit(DF_DISABLE_RELOGIN, &ddb_entry->flags))
+		ddb_entry->ddb_change(ha, fw_ddb_index, ddb_entry, state);
+	mutex_unlock(&ddb_entry->login_mutex);
+	put_device(&cls_sess->dev);
 
 exit_ddb_event:
 	return QLA_ERROR;
@@ -1208,6 +1218,8 @@ void qla4xxx_login_flash_ddb(struct iscsi_cls_session *cls_session)
 	struct dev_db_entry *fw_ddb_entry = NULL;
 	dma_addr_t fw_ddb_dma;
 	uint32_t mbx_sts = 0;
+	unsigned long flags;
+	u16 ddb_index;
 	int ret;
 
 	sess = cls_session->dd_data;
@@ -1220,8 +1232,13 @@ void qla4xxx_login_flash_ddb(struct iscsi_cls_session *cls_session)
 	if (ddb_entry->ddb_type != FLASH_DDB) {
 		DEBUG2(ql4_printk(KERN_INFO, ha,
 				  "Skipping login to non FLASH DB"));
-		goto exit_login;
+		return;
 	}
+
+	mutex_lock(&ddb_entry->login_mutex);
+
+	if (test_bit(DF_DISABLE_RELOGIN, &ddb_entry->flags))
+		goto exit_login;
 
 	fw_ddb_entry = dma_pool_alloc(ha->fw_ddb_dma_pool, GFP_KERNEL,
 				      &fw_ddb_dma);
@@ -1230,20 +1247,24 @@ void qla4xxx_login_flash_ddb(struct iscsi_cls_session *cls_session)
 		goto exit_login;
 	}
 
-	if (ddb_entry->fw_ddb_index == INVALID_ENTRY) {
-		ret = qla4xxx_get_ddb_index(ha, &ddb_entry->fw_ddb_index);
+	ddb_index = ddb_entry->fw_ddb_index;
+	if (ddb_index == INVALID_ENTRY) {
+		ret = qla4xxx_get_ddb_index(ha, &ddb_index);
 		if (ret == QLA_ERROR)
 			goto exit_login;
 
-		ha->fw_ddb_index_map[ddb_entry->fw_ddb_index] = ddb_entry;
+		spin_lock_irqsave(&ha->hardware_lock, flags);
+		ddb_entry->fw_ddb_index = ddb_index;
+		ha->fw_ddb_index_map[ddb_index] = ddb_entry;
 		ha->tot_ddbs++;
+		spin_unlock_irqrestore(&ha->hardware_lock, flags);
 	}
 
 	memcpy(fw_ddb_entry, &ddb_entry->fw_ddb_entry,
 	       sizeof(struct dev_db_entry));
-	ddb_entry->sess->target_id = ddb_entry->fw_ddb_index;
+	ddb_entry->sess->target_id = ddb_index;
 
-	ret = qla4xxx_set_ddb_entry(ha, ddb_entry->fw_ddb_index,
+	ret = qla4xxx_set_ddb_entry(ha, ddb_index,
 				    fw_ddb_dma, &mbx_sts);
 	if (ret == QLA_ERROR) {
 		DEBUG2(ql4_printk(KERN_ERR, ha, "Set DDB failed\n"));
@@ -1251,7 +1272,7 @@ void qla4xxx_login_flash_ddb(struct iscsi_cls_session *cls_session)
 	}
 
 	ddb_entry->fw_ddb_device_state = DDB_DS_LOGIN_IN_PROCESS;
-	ret = qla4xxx_conn_open(ha, ddb_entry->fw_ddb_index);
+	ret = qla4xxx_conn_open(ha, ddb_index);
 	if (ret == QLA_ERROR) {
 		ql4_printk(KERN_ERR, ha, "%s: Login failed: %s\n", __func__,
 			   sess->targetname);
@@ -1261,5 +1282,6 @@ void qla4xxx_login_flash_ddb(struct iscsi_cls_session *cls_session)
 exit_login:
 	if (fw_ddb_entry)
 		dma_pool_free(ha->fw_ddb_dma_pool, fw_ddb_entry, fw_ddb_dma);
+	mutex_unlock(&ddb_entry->login_mutex);
 }
 

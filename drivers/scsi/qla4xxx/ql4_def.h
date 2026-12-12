@@ -296,6 +296,7 @@ struct ddb_entry {
 	struct iscsi_cls_session *sess;
 	struct iscsi_cls_conn *conn;
 
+	struct mutex login_mutex;	/* serialize DDB login, AEN & teardown */
 	uint16_t fw_ddb_index;	/* DDB firmware index */
 	uint32_t fw_ddb_device_state; /* F/W Device State  -- see ql4_fw.h */
 	uint16_t ddb_type;
