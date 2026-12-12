@@ -1485,10 +1485,15 @@ err_bridge_join:
 static void ocelot_netdevice_pre_lag_leave(struct net_device *dev,
 					   struct net_device *bond)
 {
+	struct ocelot_port_private *priv = netdev_priv(dev);
 	struct net_device *bridge_dev;
 
 	bridge_dev = netdev_master_upper_dev_get(bond);
 	if (!bridge_dev || !netif_is_bridge_master(bridge_dev))
+		return;
+
+	/* Only the ports that joined the bridge offload the LAG */
+	if (priv->port.bridge != bridge_dev)
 		return;
 
 	ocelot_netdevice_pre_bridge_leave(dev, bond);
@@ -1564,7 +1569,7 @@ ocelot_netdevice_lag_changeupper(struct net_device *dev,
 
 		err = ocelot_netdevice_changeupper(lower, dev, info);
 		if (err)
-			return notifier_from_errno(err);
+			return err;
 	}
 
 	return NOTIFY_DONE;
