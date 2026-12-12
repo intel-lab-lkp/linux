@@ -694,8 +694,8 @@ static irqreturn_t mlxreg_hotplug_irq_handler(int irq, void *dev)
 
 	priv = (struct mlxreg_hotplug_priv_data *)dev;
 
-	/* Schedule work task for immediate execution.*/
-	schedule_delayed_work(&priv->dwork_irq, 0);
+	if (priv->hwmon)
+		schedule_delayed_work(&priv->dwork_irq, 0);
 
 	return IRQ_HANDLED;
 }
@@ -735,6 +735,9 @@ static int mlxreg_hotplug_probe(struct platform_device *pdev)
 	priv->dev = pdev->dev.parent;
 	priv->pdev = pdev;
 
+	spin_lock_init(&priv->lock);
+	INIT_DELAYED_WORK(&priv->dwork_irq, mlxreg_hotplug_work_handler);
+
 	err = devm_request_irq(&pdev->dev, priv->irq,
 			       mlxreg_hotplug_irq_handler, IRQF_TRIGGER_FALLING
 			       | IRQF_SHARED, "mlxreg-hotplug", priv);
@@ -742,8 +745,6 @@ static int mlxreg_hotplug_probe(struct platform_device *pdev)
 		return err;
 
 	disable_irq(priv->irq);
-	spin_lock_init(&priv->lock);
-	INIT_DELAYED_WORK(&priv->dwork_irq, mlxreg_hotplug_work_handler);
 	dev_set_drvdata(&pdev->dev, priv);
 
 	err = mlxreg_hotplug_attr_init(priv);
