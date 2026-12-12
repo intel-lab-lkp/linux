@@ -1045,7 +1045,12 @@ static int iomap_write_begin(struct iomap_iter *iter,
 	*foliop = NULL;
 	*plen = 0;
 
-	if (fatal_signal_pending(current))
+	/*
+	 * Zeroing is often one step of a truncate or hole punch that can't
+	 * back out, so only stop it if the caller asked for that.
+	 */
+	if (fatal_signal_pending(current) &&
+	    (!(iter->flags & IOMAP_ZERO) || (iter->flags & IOMAP_KILLABLE)))
 		return -EINTR;
 
 	folio = __iomap_get_folio(iter, write_ops, len);
