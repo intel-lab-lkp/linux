@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0+ OR MIT
 /*
- * Apple MacBook Pro (14-inch, M5, 2026)
+ * Apple MacBook Pro (14-inch, M5, 2025)
  *
  * target-type: J704
  *
@@ -14,7 +14,7 @@
 #include <dt-bindings/leds/common.h>
 
 / {
-	model = "Apple MacBook Pro (14-inch, M5, 2026)";
+	model = "Apple MacBook Pro (14-inch, M5, 2025)";
 	compatible = "apple,j704", "apple,t8142", "apple,arm-platform";
 
 	led-controller {
