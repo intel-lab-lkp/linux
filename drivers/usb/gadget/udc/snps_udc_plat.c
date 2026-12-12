@@ -165,6 +165,8 @@ static int udc_plat_probe(struct platform_device *pdev)
 			goto exit_phy;
 		}
 
+		INIT_DELAYED_WORK(&udc->drd_work, udc_drd_work);
+
 		udc->nb.notifier_call = usbd_connect_notify;
 		ret = extcon_register_notifier(udc->edev, EXTCON_USB,
 					       &udc->nb);
@@ -180,7 +182,6 @@ static int udc_plat_probe(struct platform_device *pdev)
 		} else if (ret) {
 			udc->conn_type = ret;
 		}
-		INIT_DELAYED_WORK(&udc->drd_work, udc_drd_work);
 	}
 
 	/* init dma pools */
