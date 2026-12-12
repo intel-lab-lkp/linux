@@ -2623,11 +2623,12 @@ Cpuset Interface Files
 	be done frequently.
 
 	For a multithreaded process, the threadgroup leader is
-	considered the owner of the group's memory. Memory policy
+	considered the owner of the group's memory, or the first live
+	thread if the threadgroup leader has exited. Memory policy
 	rebinding and migration will only happen with respect to the
-	threadgroup leader. To avoid unexpected results, non-leading
-	threads shouldn't be put into another cgroup whose "cpuset.mems"
-	doesn't fully overlap that of the threadgroup leader.
+	owner. To avoid unexpected results, the other threads shouldn't
+	be put into another cgroup whose "cpuset.mems" doesn't fully
+	overlap that of the owner.
 
   cpuset.mems.effective
 	A read-only multiple values file which exists on all

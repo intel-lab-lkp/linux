@@ -2749,6 +2749,30 @@ static void cpuset_change_task_nodemask(struct task_struct *tsk,
 
 static void *cpuset_being_rebound;
 
+/*
+ * The memory of a thread group is handled by its group leader, or by the
+ * first live thread if the group leader has exited. Without this, nothing
+ * handles the mm once the group leader becomes a zombie.
+ */
+static bool task_is_mm_owner(struct task_struct *task)
+{
+	struct task_struct *leader = task->group_leader;
+	struct task_struct *t;
+
+	if (task->flags & PF_EXITING)
+		return false;
+	/* Fast path: the group leader is alive and owns the mm */
+	if (!(leader->flags & PF_EXITING) && leader->mm)
+		return task == leader;
+
+	guard(rcu)();
+	for_each_thread(task, t) {
+		if (!(t->flags & PF_EXITING) && t->mm)
+			return t == task;
+	}
+	return false;
+}
+
 /**
  * cpuset_update_tasks_nodemask - Update the nodemasks of tasks in the cpuset.
  * @cs: the cpuset in which each task's mems_allowed mask needs to be changed
@@ -2791,8 +2815,8 @@ void cpuset_update_tasks_nodemask(struct cpuset *cs)
 
 		cpuset_change_task_nodemask(task, &newmems);
 
-		/* Rebind and migrate mm only for thread group leader */
-		if (!thread_group_leader(task))
+		/* Rebind and migrate mm only once for a thread group */
+		if (!task_is_mm_owner(task))
 			continue;
 
 		mm = get_task_mm(task);
@@ -3217,13 +3241,13 @@ static int cpuset_can_attach(struct cgroup_taskset *tset)
 	 * 2) Disabling v2 cpuset controller will move all the tasks in child
 	 *    cpusets to the parent cpuset.
 	 *
-	 * In the former case, it is the mm setting of the group leader that
-	 * really matters. So attach_ctx.old_cs should track the oldcs of the
-	 * group leader. It falls back to the oldcs of the first task if there
-	 * is no group leader in the taskset. In the latter case, effective_mems
-	 * of child cpusets must always be a subset of the parent. So no real
-	 * page migration will be necessary no matter which child cpuset is
-	 * selected as attach_ctx.old_cs.
+	 * In the former case, it is the mm setting of the mm owner, see
+	 * task_is_mm_owner(), that really matters. So attach_ctx.old_cs should
+	 * track the oldcs of the mm owner. It falls back to the oldcs of the
+	 * first task if there is no mm owner in the taskset. In the latter
+	 * case, effective_mems of child cpusets must always be a subset of the
+	 * parent. So no real page migration will be necessary no matter which
+	 * child cpuset is selected as attach_ctx.old_cs.
 	 *
 	 * For a v2 threaded subtree where cpuset isn't enabled in some of the
 	 * cgroups, it is possible that oldcs == cs for some of the tasks.
@@ -3255,8 +3279,8 @@ static int cpuset_can_attach(struct cgroup_taskset *tset)
 		if (ret)
 			goto out_unlock;
 
-		/* Update attach_ctx.old_cs to the latest group leader */
-		if (task == task->group_leader)
+		/* Update attach_ctx.old_cs to the latest mm owner */
+		if (task_is_mm_owner(task))
 			attach_ctx.old_cs = task_cs(task);
 
 		if (setsched_check) {
@@ -3347,11 +3371,11 @@ static void cpuset_attach_task(struct cpuset *cs, struct task_struct *task)
 	cpuset_change_task_nodemask(task, &attach_ctx.nodemask_to);
 	cpuset1_update_task_spread_flags(cs, task);
 
-	if ((task != task->group_leader) || !attach_ctx.mems_updated)
+	if (!attach_ctx.mems_updated || !task_is_mm_owner(task))
 		return;
 
 	/*
-	 * Change mm for threadgroup leader. This is expensive and may
+	 * Change mm once for a thread group. This is expensive and may
 	 * sleep and should be moved outside migration path proper.
 	 */
 	mm = get_task_mm(task);
