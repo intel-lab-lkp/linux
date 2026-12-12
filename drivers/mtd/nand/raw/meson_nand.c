@@ -1615,6 +1615,7 @@ static void meson_nfc_remove(struct platform_device *pdev)
 
 	meson_nfc_nand_chips_cleanup(nfc);
 
+	devm_free_irq(&pdev->dev, platform_get_irq(pdev, 0), nfc);
 	meson_nfc_disable_clk(nfc);
 }
 
