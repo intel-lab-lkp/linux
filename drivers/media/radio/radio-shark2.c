@@ -303,6 +303,8 @@ static int usb_shark_probe(struct usb_interface *intf,
 
 	v4l2_device_set_name(&shark->v4l2_dev, DRV_NAME, &shark_instance);
 
+	shark->usbdev = interface_to_usbdev(intf);
+
 	retval = shark_register_leds(shark, &intf->dev);
 	if (retval)
 		goto err_reg_leds;
@@ -314,7 +316,6 @@ static int usb_shark_probe(struct usb_interface *intf,
 		goto err_reg_dev;
 	}
 
-	shark->usbdev = interface_to_usbdev(intf);
 	shark->tea.v4l2_dev = &shark->v4l2_dev;
 	shark->tea.private_data = shark;
 	shark->tea.ops = &shark_tea_ops;
