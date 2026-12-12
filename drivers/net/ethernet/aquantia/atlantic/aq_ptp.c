@@ -1468,6 +1468,8 @@ int aq_ptp_init(struct aq_nic_s *aq_nic, unsigned int idx_ptp_vec)
 	spin_lock_init(&aq_ptp->ptp_ring_lock);
 	mutex_init(&aq_ptp->ptp_filter_lock);
 
+	INIT_DELAYED_WORK(&aq_ptp->poll_sync, &aq_ptp_poll_sync_work_cb);
+
 	aq_ptp_offset_init(aq_ptp, &mbox.info.ptp_offset);
 	aq_ptp->ptp_info = aq_ptp_clock;
 	aq_ptp_gpio_init(&aq_ptp->ptp_info, &mbox.info);
@@ -1500,7 +1502,6 @@ int aq_ptp_init(struct aq_nic_s *aq_nic, unsigned int idx_ptp_vec)
 	if (a2_ptp)
 		aq_nic->aq_hw_ops->enable_ptp(aq_nic->aq_hw, aq_ptp->ptp_clock_sel, 1);
 
-	INIT_DELAYED_WORK(&aq_ptp->poll_sync, &aq_ptp_poll_sync_work_cb);
 	aq_ptp->eth_type_filter.location =
 		aq_nic_reserve_filter(aq_nic, aq_rx_filter_ethertype);
 
@@ -1660,7 +1661,9 @@ static int aq_ptp_check_sync1588(struct aq_ptp_s *aq_ptp)
 			ptp_event.timestamp = time;
 
 			ptp_event.type = PTP_CLOCK_EXTTS;
-			ptp_clock_event(aq_ptp->ptp_clock, &ptp_event);
+			if (aq_ptp->ptp_clock)
+				ptp_clock_event(aq_ptp->ptp_clock,
+						&ptp_event);
 		}
 
 		aq_ptp->last_sync1588_ts = sync_ts;
