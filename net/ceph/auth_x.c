@@ -886,6 +886,8 @@ static int decrypt_authorizer_challenge(struct ceph_crypto_key *secret,
 
 	ceph_decode_skip_8(&dp, dend, e_inval);  /* struct_v */
 	ceph_decode_64_safe(&dp, dend, *server_challenge, e_inval);
+	if (dp != dend)
+		goto e_inval;
 	dout("%s server_challenge %llu\n", __func__, *server_challenge);
 	return 0;
 
