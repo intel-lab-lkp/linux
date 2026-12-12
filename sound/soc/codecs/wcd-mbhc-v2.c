@@ -1626,6 +1626,7 @@ void wcd_mbhc_deinit(struct wcd_mbhc *mbhc)
 	wcd_cancel_hs_detect_plug(mbhc,	&mbhc->correct_plug_swch);
 	cancel_work_sync(&mbhc->mbhc_plug_detect_work);
 	mutex_unlock(&mbhc->lock);
+	cancel_delayed_work_sync(&mbhc->mbhc_btn_dwork);
 
 	kfree(mbhc);
 }
