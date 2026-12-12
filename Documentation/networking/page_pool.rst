@@ -118,6 +118,36 @@ Unless the driver author really understands page pool internals
 it's recommended to always use ``offset = 0``, ``max_len = PAGE_SIZE``
 with fragmented page pools.
 
+Premapped huge-page chunks (netdev_dma)
+=======================================
+
+``page_pool`` includes a built-in readable memory provider (``netdev_dma``)
+that backs receive pools with naturally aligned 2 MiB blocks instead of
+mapping and unmapping individual pages. Each block is allocated whole,
+DMA-mapped once for the pool's device, and split into pages of the pool's
+order whose DMA addresses sit at fixed offsets within the block. Behind an
+IOMMU this lets the hardware map each block with a single huge-page entry,
+reducing IOTLB misses and per-page mapping churn.
+
+The provider is opt-in via the ``net.core.netdev_dma_provider`` sysctl
+(see ``Documentation/admin-guide/sysctl/net.rst``). When enabled,
+``page_pool_create()`` attaches it automatically to eligible
+``DMA_FROM_DEVICE``, DMA-mapped netdev pools with pages smaller than 2 MiB
+whose RX queue has no user-space memory provider (such as ``devmem`` or
+``io_uring``) bound, requiring no driver changes.
+
+If a free 2 MiB block cannot be allocated or mapped without sleeping or
+reclaim, the provider falls back to ``page_pool``'s regular single-page
+slow path. On pool teardown, ``page_pool_destroy()`` invokes the provider's
+``scrub`` callback to unmap all chunks synchronously while the device is
+still bound.
+
+A 2 MiB block returns to the page allocator only once none of its pages
+is in use, so a pool can retain close to peak memory until destroyed.
+Pages released while external references remain (e.g. zero-copy receive
+or ``splice``) are kept as orphans until those references drop so they are
+not reused for DMA while still referenced.
+
 Coding examples
 ===============
 
