@@ -27,6 +27,7 @@ enum inject_type {
 
 enum result_type {
 	MADV_HARD_ANON,
+	MADV_HARD_ANON_HUGETLB,
 	MADV_HARD_CLEAN_PAGECACHE,
 	MADV_HARD_DIRTY_PAGECACHE,
 	MADV_HARD_CLEAN_SHMEM,
@@ -41,8 +42,13 @@ enum result_type {
 
 static jmp_buf signal_jmp_buf;
 static siginfo_t siginfo;
+/* If set, only record the SIGBUS siginfo, without jumping. */
+static volatile sig_atomic_t sigbus_record_only;
 const char *pagemap_proc = "/proc/self/pagemap";
 const char *kpageflags_proc = "/proc/kpageflags";
+
+/* HugeTLB settings will be automatically restored when test exits. */
+HUGETLB_SETUP_DEFAULT_PAGES(1)
 
 FIXTURE(memory_failure)
 {
@@ -85,7 +91,8 @@ FIXTURE_VARIANT_ADD(memory_failure, madv_soft)
 static void sigbus_action(int signo, siginfo_t *si, void *args)
 {
 	memcpy(&siginfo, si, sizeof(siginfo_t));
-	siglongjmp(signal_jmp_buf, 1);
+	if (!sigbus_record_only)
+		siglongjmp(signal_jmp_buf, 1);
 }
 
 static int setup_sighandler(void)
@@ -175,6 +182,7 @@ static void check(struct __test_metadata *_metadata, FIXTURE_DATA(memory_failure
 		ASSERT_NE(pagemap_get_pfn(self->pagemap_fd, vaddr), self->pfn);
 		break;
 	case MADV_HARD_ANON:
+	case MADV_HARD_ANON_HUGETLB:
 	case MADV_HARD_DIRTY_PAGECACHE:
 	case MADV_HARD_DIRTY_SHMEM:
 	case READ_ERROR:
@@ -187,8 +195,12 @@ static void check(struct __test_metadata *_metadata, FIXTURE_DATA(memory_failure
 		ASSERT_EQ(1UL << siginfo.si_addr_lsb, self->page_size);
 		ASSERT_EQ(siginfo.si_addr, vaddr);
 
-		/* XXX Check backing pte is hwpoison entry when supported. */
-		ASSERT_TRUE(pagemap_is_swapped(self->pagemap_fd, vaddr));
+		/*
+		 * XXX Check backing pte is hwpoison entry when supported.
+		 * pagemap_hugetlb_range() doesn't report swap entries.
+		 */
+		if (type != MADV_HARD_ANON_HUGETLB)
+			ASSERT_TRUE(pagemap_is_swapped(self->pagemap_fd, vaddr));
 		break;
 	default:
 		SKIP(return, "unexpected inject type %d.\n", type);
@@ -196,7 +208,12 @@ static void check(struct __test_metadata *_metadata, FIXTURE_DATA(memory_failure
 
 	/* Check if the value of HardwareCorrupted has increased. */
 	ASSERT_EQ(get_hardware_corrupted_size(&size), 0);
-	ASSERT_EQ(size, self->corrupted_size + self->page_size / 1024);
+	if (type == MADV_HARD_ANON_HUGETLB) {
+		/* Only the raw page is HWPoison, not the whole hugepage. */
+		ASSERT_EQ(size, self->corrupted_size + getpagesize() / 1024);
+	} else {
+		ASSERT_EQ(size, self->corrupted_size + self->page_size / 1024);
+	}
 
 	/* Check if HWPoison flag is set. */
 	ASSERT_EQ(pageflags_get(self->pfn, self->kpageflags_fd, &pfn_flags), 0);
@@ -257,6 +274,76 @@ TEST_F(memory_failure, anon)
 		check(_metadata, self, addr, MADV_HARD_ANON, ret);
 	else
 		check(_metadata, self, addr, MADV_SOFT_ANON, ret);
+
+	ASSERT_EQ(munmap(addr, self->page_size), 0);
+}
+
+/*
+ * Inject a memory error into an anonymous HugeTLB page. memory_failure()
+ * unmaps and dissolves the hugepage, and the whole hugepage is kept out
+ * of the buddy allocator because one of its pages is HWPoison.
+ *
+ * Each run leaks one hugepage on purpose (2M with the default hugepage
+ * size on x86_64): unpoison_memory() only clears PG_hwpoison of the raw
+ * page, and never returns the hugepage to the buddy allocator.
+ */
+TEST_F(memory_failure, anon_hugetlb)
+{
+	unsigned long nr_hugetlb_pages, nr_pages, i;
+	uint64_t pfn_flags;
+	char *addr;
+	int ret, err;
+
+	if (variant->type == MADV_SOFT)
+		SKIP(return, "Soft offline test is not implemented.\n");
+
+	self->page_size = default_huge_page_size();
+	if (!self->page_size)
+		SKIP(return, "HugeTLB is not supported.\n");
+
+	addr = mmap(0, self->page_size, PROT_READ | PROT_WRITE,
+		    MAP_ANONYMOUS | MAP_PRIVATE | MAP_HUGETLB, -1, 0);
+	if (addr == MAP_FAILED)
+		SKIP(return, "mmap failed, not enough HugeTLB pages.\n");
+	memset(addr, 0xce, self->page_size);
+	nr_hugetlb_pages = hugetlb_nr_default_pages();
+
+	prepare(_metadata, self, addr);
+
+	ret = sigsetjmp(signal_jmp_buf, 1);
+	if (!self->injection_attempted) {
+		self->injection_attempted = true;
+		/*
+		 * memory_failure() sends SIGBUS before MADV_HWPOISON returns,
+		 * so only record it to check the return value: 0 means
+		 * memory_failure() recovered from the error.
+		 */
+		sigbus_record_only = 1;
+		err = variant->inject(self, addr);
+		sigbus_record_only = 0;
+		ASSERT_EQ(err, 0);
+		/* Accessing the HWPoison hugepage gets SIGBUS again. */
+		memset(&siginfo, 0, sizeof(siginfo));
+		FORCE_READ(*addr);
+	}
+
+	check(_metadata, self, addr, MADV_HARD_ANON_HUGETLB, ret);
+
+	/* The hugepage is no longer in the HugeTLB pool. */
+	ASSERT_EQ(hugetlb_nr_default_pages(), nr_hugetlb_pages - 1);
+
+	/* The raw HWPoison page is neither HugeTLB nor free. */
+	ASSERT_EQ(pageflags_get(self->pfn, self->kpageflags_fd, &pfn_flags), 0);
+	ASSERT_EQ(pfn_flags & (KPF_HWPOISON | KPF_HUGE | KPF_BUDDY),
+		  KPF_HWPOISON);
+
+	/* No page of the hugepage is freed to the buddy allocator. */
+	nr_pages = self->page_size / getpagesize();
+	for (i = 0; i < nr_pages; i++) {
+		ASSERT_EQ(pageflags_get(self->pfn + i, self->kpageflags_fd,
+					&pfn_flags), 0);
+		ASSERT_EQ(pfn_flags & KPF_BUDDY, 0);
+	}
 
 	ASSERT_EQ(munmap(addr, self->page_size), 0);
 }
