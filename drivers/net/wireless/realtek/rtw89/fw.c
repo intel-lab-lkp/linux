@@ -13363,6 +13363,10 @@ void rtw89_fw_cmd_ofld_write32(struct rtw89_dev *rtwdev, u32 addr, u32 data)
 		rtw89_raw_io.write32(rtwdev, addr, data);
 }
 
+/*
+ * Masked MAC offload writes expect values relative to the lowest set bit
+ * of the final mask. Keep the original positioned data for raw I/O fallback.
+ */
 static void
 rtw89_fw_cmd_ofld_write8_mask(struct rtw89_dev *rtwdev, u32 addr, u32 mask,
 			      u8 data)
@@ -13377,6 +13381,9 @@ rtw89_fw_cmd_ofld_write8_mask(struct rtw89_dev *rtwdev, u32 addr, u32 mask,
 		.value = (data << shift) & dword_mask,
 	};
 	int ret;
+
+	if (cmd.mask)
+		cmd.value >>= __ffs(cmd.mask);
 
 	ret = rtw89_fw_cmd_ofld_enqueue(rtwdev, &cmd);
 	if (ret)
@@ -13398,6 +13405,9 @@ rtw89_fw_cmd_ofld_write16_mask(struct rtw89_dev *rtwdev, u32 addr, u32 mask,
 	};
 	int ret;
 
+	if (cmd.mask)
+		cmd.value >>= __ffs(cmd.mask);
+
 	ret = rtw89_fw_cmd_ofld_enqueue(rtwdev, &cmd);
 	if (ret)
 		rtw89_raw_io.write16_mask(rtwdev, addr, mask, data);
@@ -13415,6 +13425,9 @@ rtw89_fw_cmd_ofld_write32_mask(struct rtw89_dev *rtwdev, u32 addr, u32 mask,
 		.value = data,
 	};
 	int ret;
+
+	if (cmd.mask)
+		cmd.value >>= __ffs(cmd.mask);
 
 	ret = rtw89_fw_cmd_ofld_enqueue(rtwdev, &cmd);
 	if (ret)
