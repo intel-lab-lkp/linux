@@ -69,6 +69,7 @@ static void usb_parse_eusb2_isoc_endpoint_companion(struct device *ddev,
 {
 	struct usb_eusb2_isoc_ep_comp_descriptor *desc;
 	struct usb_descriptor_header *h;
+	unsigned int bytes, max_tx;
 
 	/*
 	 * eUSB2 isochronous endpoint companion descriptor for this endpoint
@@ -79,13 +80,27 @@ static void usb_parse_eusb2_isoc_endpoint_companion(struct device *ddev,
 
 		if (h->bDescriptorType == USB_DT_EUSB2_ISOC_ENDPOINT_COMP) {
 			desc = (struct usb_eusb2_isoc_ep_comp_descriptor *)buffer;
+			/* A high speed packet carries at most 1024 bytes */
 			if (h->bLength < USB_DT_EUSB2_ISOC_EP_COMP_SIZE ||
-			    !le16_to_cpu(desc->wMaxPacketSize)) {
+			    !le16_to_cpu(desc->wMaxPacketSize) ||
+			    le16_to_cpu(desc->wMaxPacketSize) > 1024 ||
+			    !le32_to_cpu(desc->dwBytesPerInterval)) {
 				dev_notice(ddev, "Invalid eUSB2 isoc ep 0x%X companion for config %d interface %d altsetting %d\n",
 					   ep->desc.bEndpointAddress, cfgno, inum, asnum);
 				return;
 			}
 			ep->eusb2_isoc_ep_comp = *desc;
+
+			/* These endpoints transfer at most 6 packets per interval */
+			max_tx = 6 * le16_to_cpu(desc->wMaxPacketSize);
+			bytes = le32_to_cpu(desc->dwBytesPerInterval);
+			if (bytes > max_tx) {
+				dev_notice(ddev, "eUSB2 isoc endpoint with dwBytesPerInterval of %u in config %d interface %d altsetting %d ep 0x%X: setting to %u\n",
+					   bytes, cfgno, inum, asnum,
+					   ep->desc.bEndpointAddress, max_tx);
+				ep->eusb2_isoc_ep_comp.dwBytesPerInterval =
+					cpu_to_le32(max_tx);
+			}
 			return;
 		}
 		if (h->bDescriptorType == USB_DT_ENDPOINT ||
