@@ -342,6 +342,16 @@ void mt76x02_remove_interface(struct ieee80211_hw *hw,
 {
 	struct mt76x02_dev *dev = hw->priv;
 	struct mt76x02_vif *mvif = (struct mt76x02_vif *)vif->drv_priv;
+	int i;
+
+	/*
+	 * mt76x02_set_key() leaves removed keys in the hardware. Clear the
+	 * shared key slots of the interface, or the next interface to get
+	 * its index keeps decrypting frames with them, even with software
+	 * crypto, and gets cipher errors for them.
+	 */
+	for (i = 0; i < 4; i++)
+		mt76x02_mac_shared_key_setup(dev, mvif->idx, i, NULL);
 
 	dev->mt76.vif_mask &= ~BIT_ULL(mvif->idx);
 	rcu_assign_pointer(dev->mt76.wcid[mvif->group_wcid.idx], NULL);
@@ -458,6 +468,20 @@ int mt76x02_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 			wcid->hw_key_idx = -1;
 			wcid->sw_iv = false;
 		}
+
+		/*
+		 * A station only receives with its group keys, so unlike the
+		 * other keys, they can be removed without frames going out
+		 * unencrypted. Do that: a stale key left in its slot keeps
+		 * decrypting the frames of the next network that use the
+		 * same key index, which then come in with cipher errors.
+		 * WEP keys are the exception: a station also transmits with
+		 * them.
+		 */
+		if (!msta && vif->type == NL80211_IFTYPE_STATION &&
+		    key->cipher != WLAN_CIPHER_SUITE_WEP40 &&
+		    key->cipher != WLAN_CIPHER_SUITE_WEP104)
+			mt76x02_mac_shared_key_setup(dev, mvif->idx, idx, NULL);
 
 		return 0;
 	}

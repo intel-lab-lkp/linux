@@ -810,6 +810,21 @@ int mt76x02_mac_process_rx(struct mt76x02_dev *dev, struct sk_buff *skb,
 	}
 
 	/*
+	 * ICVERR and MICERR form a two bit cipher error code, where both bits
+	 * set means that no valid key was found, not a MIC failure.
+	 *
+	 * A unicast frame with a non-zero key index was encrypted with a
+	 * group key, which only the AP sends with, and only to group
+	 * addresses. With the IV stripped, mac80211 can't drop it like it
+	 * does when it checks the MIC itself, and would start TKIP
+	 * countermeasures on the MIC failures that any station knowing the
+	 * group key could send. Don't report those.
+	 */
+	if ((rxinfo & (MT_RXINFO_ICVERR | MT_RXINFO_MICERR)) == MT_RXINFO_MICERR &&
+	    !(unicast && FIELD_GET(MT_RXWI_CTL_KEY_IDX, ctl)))
+		status->flag |= RX_FLAG_MMIC_ERROR;
+
+	/*
 	 * Frames with a bad FCS only come in with FIF_FCSFAIL, for monitor
 	 * interfaces. Keep them away from the station and its block ack
 	 * reordering: a sequence number from a corrupted frame moves the
