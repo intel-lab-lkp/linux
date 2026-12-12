@@ -2415,7 +2415,7 @@ static irqreturn_t rk3576_vp_isr(int irq, void *data)
 	uint32_t irqs;
 	int ret = IRQ_NONE;
 
-	if (!pm_runtime_get_if_in_use(vop2->dev))
+	if (pm_runtime_get_if_in_use(vop2->dev) <= 0)
 		return IRQ_NONE;
 
 	irqs = vop2_readl(vop2, RK3568_VP_INT_STATUS(vp->id));
@@ -2465,7 +2465,7 @@ static irqreturn_t vop2_isr(int irq, void *data)
 	 * The irq is shared with the iommu. If the runtime-pm state of the
 	 * vop2-device is disabled the irq has to be targeted at the iommu.
 	 */
-	if (!pm_runtime_get_if_in_use(vop2->dev))
+	if (pm_runtime_get_if_in_use(vop2->dev) <= 0)
 		return IRQ_NONE;
 
 	if (vop2->version < VOP_VERSION_RK3576) {
@@ -2994,13 +2994,13 @@ static int vop2_bind(struct device *dev, struct device *master, void *data)
 	mutex_init(&vop2->vop2_lock);
 	mutex_init(&vop2->ovl_lock);
 
-	ret = devm_request_irq(dev, vop2->irq, vop2_isr, IRQF_SHARED, dev_name(dev), vop2);
-	if (ret)
-		return ret;
-
 	ret = vop2_create_crtcs(vop2);
 	if (ret)
 		return ret;
+
+	ret = devm_request_irq(dev, vop2->irq, vop2_isr, IRQF_SHARED, dev_name(dev), vop2);
+	if (ret)
+		goto err_crtcs;
 
 	if (vop2->version >= VOP_VERSION_RK3576) {
 		struct drm_crtc *crtc;
