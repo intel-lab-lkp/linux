@@ -24,7 +24,7 @@ static inline void __switch_to_srmcfg(struct task_struct *next)
 	u32 thread_srmcfg, default_srmcfg;
 
 	thread_srmcfg = READ_ONCE(next->thread.srmcfg);
-	default_srmcfg = __this_cpu_read(cpu_srmcfg_default);
+	default_srmcfg = READ_ONCE(*this_cpu_ptr(&cpu_srmcfg_default));
 
 	/*
 	 * RCID and MCID inherit from cpu_srmcfg_default independently.
