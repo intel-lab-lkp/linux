@@ -100,6 +100,7 @@ struct meson_ge2d {
 	struct mutex mutex;
 
 	struct ge2d_ctx *curr;
+	int irq;
 };
 
 #define FMT(_fourcc, _alpha, _depth, _map)		\
@@ -948,6 +949,7 @@ static int ge2d_probe(struct platform_device *pdev)
 		dev_err(ge2d->dev, "failed to request irq\n");
 		return ret;
 	}
+	ge2d->irq = irq;
 
 	rst = devm_reset_control_get(ge2d->dev, NULL);
 	if (IS_ERR(rst)) {
@@ -1009,6 +1011,7 @@ static int ge2d_probe(struct platform_device *pdev)
 	return 0;
 
 rel_m2m:
+	devm_free_irq(&pdev->dev, ge2d->irq, ge2d);
 	v4l2_m2m_release(ge2d->m2m_dev);
 rel_vdev:
 	video_device_release(ge2d->vfd);
@@ -1025,6 +1028,7 @@ static void ge2d_remove(struct platform_device *pdev)
 	struct meson_ge2d *ge2d = platform_get_drvdata(pdev);
 
 	video_unregister_device(ge2d->vfd);
+	devm_free_irq(&pdev->dev, ge2d->irq, ge2d);
 	v4l2_m2m_release(ge2d->m2m_dev);
 	v4l2_device_unregister(&ge2d->v4l2_dev);
 	clk_disable_unprepare(ge2d->clk);
