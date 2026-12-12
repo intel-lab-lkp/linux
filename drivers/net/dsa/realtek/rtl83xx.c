@@ -379,7 +379,8 @@ void rtl83xx_reset_deassert(struct realtek_priv *priv)
  * @extack: netlink extended ack for reporting errors
  *
  * This function handles joining a port to a bridge. It updates the port
- * isolation masks and EFID.
+ * isolation masks and EFID. Chips without an EFID (RTL8367S-VB) use the
+ * port_set_efid() hook to set up port-based FID instead.
  *
  * Context: Can sleep.
  * Return: 0 on success, negative value for failure.
@@ -392,6 +393,7 @@ int rtl83xx_port_bridge_join(struct dsa_switch *ds, int port,
 	struct realtek_priv *priv = ds->priv;
 	struct dsa_port *dp;
 	u32 mask = 0;
+	int rollback_ret;
 	int ret;
 
 	if (!priv->ops->port_add_isolation)
@@ -411,11 +413,13 @@ int rtl83xx_port_bridge_join(struct dsa_switch *ds, int port,
 		if (!dsa_port_offloads_bridge(dp, &bridge))
 			continue;
 
+		/* Track the current port before writing because an error does not
+		 * guarantee that the update did not reach the chip.
+		 */
+		mask |= BIT(dp->index);
 		ret = priv->ops->port_add_isolation(priv, dp->index, BIT(port));
 		if (ret)
 			goto undo_isolation;
-
-		mask |= BIT(dp->index);
 	}
 
 	/* If we support cascade switches, it should also include the
@@ -425,9 +429,12 @@ int rtl83xx_port_bridge_join(struct dsa_switch *ds, int port,
 	/* Add those ports to the isolation group of this port */
 	ret = priv->ops->port_add_isolation(priv, port, mask);
 	if (ret)
-		goto undo_isolation;
+		goto undo_self_isolation;
 
-	/* Use the bridge number as the EFID for this port */
+	/* Use the bridge number as the EFID for this port. Chips without an
+	 * EFID (RTL8367S-VB) set up port-based FID in this hook instead and
+	 * reject bridge numbers other than 1 with -EOPNOTSUPP.
+	 */
 	if (priv->ops->port_set_efid) {
 		ret = priv->ops->port_set_efid(priv, port, bridge.num);
 		if (ret)
@@ -443,17 +450,32 @@ int rtl83xx_port_bridge_join(struct dsa_switch *ds, int port,
 	return 0;
 
 undo_efid:
-	if (priv->ops->port_set_efid)
-		priv->ops->port_set_efid(priv, port, 0);
+	if (priv->ops->port_set_efid) {
+		rollback_ret = priv->ops->port_set_efid(priv, port, 0);
+		if (rollback_ret)
+			dev_err(priv->dev,
+				"failed to restore FID on port %d: %pe\n",
+				port, ERR_PTR(rollback_ret));
+	}
 
 undo_self_isolation:
-	priv->ops->port_remove_isolation(priv, port, mask);
+	rollback_ret = priv->ops->port_remove_isolation(priv, port, mask);
+	if (rollback_ret)
+		dev_err(priv->dev,
+			"failed to restore isolation on port %d: %pe\n",
+			port, ERR_PTR(rollback_ret));
 
 undo_isolation:
 	dsa_switch_for_each_port(dp, ds) {
-		if (mask & BIT(dp->index))
-			priv->ops->port_remove_isolation(priv, dp->index,
-							 BIT(port));
+		if (!(mask & BIT(dp->index)))
+			continue;
+
+		rollback_ret = priv->ops->port_remove_isolation(priv, dp->index,
+									 BIT(port));
+		if (rollback_ret)
+			dev_err(priv->dev,
+				"failed to restore isolation on port %d: %pe\n",
+				dp->index, ERR_PTR(rollback_ret));
 	}
 
 	return ret;
@@ -467,7 +489,8 @@ EXPORT_SYMBOL_NS_GPL(rtl83xx_port_bridge_join, "REALTEK_DSA");
  * @bridge: bridge being left
  *
  * This function handles removing a port from a bridge. It updates the port
- * isolation masks and EFID.
+ * isolation masks and EFID. Chips without an EFID (RTL8367S-VB) clear
+ * the port-based FID through the port_set_efid() hook instead.
  *
  * Context: Can sleep.
  * Return: nothing
@@ -526,7 +549,9 @@ void rtl83xx_port_bridge_leave(struct dsa_switch *ds, int port,
 			"failed to remove isolation mask from port %d: %pe\n",
 			port, ERR_PTR(ret));
 
-	/* Revert to the default EFID 0 for standalone mode */
+	/* Revert to the default EFID 0 for standalone mode. Chips without an
+	 * EFID (RTL8367S-VB) clear the port-based FID instead.
+	 */
 	if (priv->ops->port_set_efid) {
 		ret = priv->ops->port_set_efid(priv, port, 0);
 		if (ret)
@@ -616,7 +641,8 @@ int rtl83xx_port_fdb_add(struct dsa_switch *ds, int port,
 
 	/* Bridge ports use bridge.num as EFID, while standalone ports use
 	 * EFID 0. FDB entries for the CPU port follow the bridge EFID due
-	 * to assisted learning.
+	 * to assisted learning. Chips without an EFID in their L2 table
+	 * (RTL8367S-VB) ignore it in l2_add_uc().
 	 */
 	efid = db.type == DSA_DB_BRIDGE ? db.bridge.num : 0;
 
@@ -668,6 +694,8 @@ int rtl83xx_port_fdb_del(struct dsa_switch *ds, int port,
 	/*
 	 * DSA_DB_BRIDGE ports use bridge number [1..N] as EFID, while
 	 * DSA_DB_PORT use the default EFID (0), not used by any bridge.
+	 * Chips without an EFID in their L2 table (RTL8367S-VB) ignore it in
+	 * l2_del_uc().
 	 */
 	efid = db.type == DSA_DB_BRIDGE ? db.bridge.num : 0;
 
