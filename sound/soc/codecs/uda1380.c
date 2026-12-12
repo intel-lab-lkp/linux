@@ -811,6 +811,14 @@ static int uda1380_i2c_probe(struct i2c_client *i2c)
 	return ret;
 }
 
+static void uda1380_i2c_remove(struct i2c_client *i2c)
+{
+	struct uda1380_priv *uda1380 = i2c_get_clientdata(i2c);
+
+	snd_soc_unregister_component(&i2c->dev);
+	cancel_work_sync(&uda1380->work);
+}
+
 static const struct i2c_device_id uda1380_i2c_id[] = {
 	{ .name = "uda1380" },
 	{ }
@@ -829,6 +837,7 @@ static struct i2c_driver uda1380_i2c_driver = {
 		.of_match_table = uda1380_of_match,
 	},
 	.probe = uda1380_i2c_probe,
+	.remove = uda1380_i2c_remove,
 	.id_table = uda1380_i2c_id,
 };
 
