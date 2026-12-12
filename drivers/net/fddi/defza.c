@@ -1365,6 +1365,11 @@ static int fza_probe(struct device *bdev)
 	fza_regs_dump(fp);
 	fza_do_shutdown(fp);
 
+	/* For some reason transmit done interrupts can trigger during
+	 * reset.  This avoids a division error in the handler.
+	 */
+	fp->ring_rmc_tx_size = FZA_RING_TX_SIZE;
+
 	ret = request_irq(dev->irq, fza_interrupt, IRQF_SHARED, fp->name, dev);
 	if (ret != 0) {
 		pr_err("%s: unable to get IRQ %d!\n", fp->name, dev->irq);
@@ -1373,11 +1378,6 @@ static int fza_probe(struct device *bdev)
 
 	/* Enable the driver mode. */
 	writew_o(FZA_CONTROL_B_DRIVER, &fp->regs->control_b);
-
-	/* For some reason transmit done interrupts can trigger during
-	 * reset.  This avoids a division error in the handler.
-	 */
-	fp->ring_rmc_tx_size = FZA_RING_TX_SIZE;
 
 	ret = fza_reset(fp);
 	if (ret != 0)
