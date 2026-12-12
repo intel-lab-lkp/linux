@@ -593,7 +593,9 @@ void inode_switch_wbs_work_fn(struct work_struct *work)
 	struct bdi_writeback *new_wb = container_of(work, struct bdi_writeback,
 						    switch_work);
 	struct inode_switch_wbs_context *isw, *next_isw;
+	struct backing_dev_info *bdi;
 	struct llist_node *list;
+	bool is_root;
 
 	list = llist_del_all(&new_wb->switch_wbs_ctxs);
 	/*
@@ -603,11 +605,18 @@ void inode_switch_wbs_work_fn(struct work_struct *work)
 	if (WARN_ON_ONCE(!list))
 		return;
 
+	bdi = new_wb->bdi;
+	is_root = (new_wb == &bdi->wb);
+
 	/*
 	 * Grab our reference to wb so that it cannot get freed under us
-	 * after we process all the isw items.
+	 * after we process all the isw items.  For the root wb, wb_get()
+	 * is a no-op, so pin its parent bdi directly instead.
 	 */
-	wb_get(new_wb);
+	if (is_root)
+		bdi_get(bdi);
+	else
+		wb_get(new_wb);
 	/*
 	 * In addition to synchronizing among switchers, I_WB_SWITCH
 	 * tells the RCU protected stat update paths to grab the i_page
@@ -619,7 +628,11 @@ void inode_switch_wbs_work_fn(struct work_struct *work)
 
 	llist_for_each_entry_safe(isw, next_isw, list, list)
 		process_inode_switch_wbs(new_wb, isw);
-	wb_put(new_wb);
+
+	if (is_root)
+		bdi_put(bdi);
+	else
+		wb_put(new_wb);
 }
 
 static bool inode_prepare_wbs_switch(struct inode *inode,
