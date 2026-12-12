@@ -34,7 +34,7 @@ static void ath6kl_recovery_work(struct work_struct *work)
 
 	ar->fw_recovery.err_reason = 0;
 
-	if (ar->fw_recovery.hb_poll)
+	if (ar->fw_recovery.hb_poll && !test_bit(RECOVERY_CLEANUP, &ar->flag))
 		mod_timer(&ar->fw_recovery.hb_timer, jiffies +
 			  msecs_to_jiffies(ar->fw_recovery.hb_poll));
 }
@@ -121,6 +121,7 @@ void ath6kl_recovery_cleanup(struct ath6kl *ar)
 
 	timer_delete_sync(&ar->fw_recovery.hb_timer);
 	cancel_work_sync(&ar->fw_recovery.recovery_work);
+	timer_delete_sync(&ar->fw_recovery.hb_timer);
 }
 
 void ath6kl_recovery_suspend(struct ath6kl *ar)
