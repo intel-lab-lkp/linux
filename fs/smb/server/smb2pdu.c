@@ -2585,6 +2585,14 @@ static int ntlm_authenticate(struct ksmbd_work *work,
 
 	if (!guest && smb3_encryption_negotiated(conn) &&
 			!(req->Flags & SMB2_SESSION_REQ_FLAG_BINDING)) {
+		/*
+		 * NTLM establishes a 16-byte session key.  Do this only
+		 * when this connection's key really is sess->sess_key:
+		 * a channel binding uses a local key and must not change
+		 * the key length of the existing session.
+		 */
+		if (!conn->binding)
+			sess->sess_key_len = SMB2_NTLMV2_SESSKEY_SIZE;
 		conn->ops->generate_encryptionkey(conn, sess);
 		sess->enc = true;
 		if (server_conf.flags & KSMBD_GLOBAL_FLAG_SMB2_ENCRYPTION) {
@@ -3104,7 +3112,9 @@ int smb2_sess_setup(struct ksmbd_work *work)
 
 		if (conn->preferred_auth_mech &
 				(KSMBD_AUTH_KRB5 | KSMBD_AUTH_MSKRB5)) {
+			mutex_lock(&sess->sess_key_lock);
 			rc = krb5_authenticate(work, req, rsp, &previous_session_id);
+			mutex_unlock(&sess->sess_key_lock);
 			if (rc)
 				goto out_err;
 
@@ -3117,8 +3127,10 @@ int smb2_sess_setup(struct ksmbd_work *work)
 				rsp->hdr.Status =
 					STATUS_MORE_PROCESSING_REQUIRED;
 			} else if (negblob->MessageType == NtLmAuthenticate) {
+				mutex_lock(&sess->sess_key_lock);
 				rc = ntlm_authenticate(work, req, rsp,
 						       &previous_session_id);
+				mutex_unlock(&sess->sess_key_lock);
 				if (rc)
 					goto out_err;
 
