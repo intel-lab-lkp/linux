@@ -152,6 +152,14 @@ static bool migrate_one_irq(struct irq_desc *desc)
 		brokeaff = false;
 	}
 
+	if (brokeaff) {
+		/*
+		 * Affinity was reset to cpu_online_mask. Ensure subsequent
+		 * irq_setup_affinity() calls recompute from default affinity.
+		 */
+		irqd_clear(d, IRQD_AFFINITY_SET);
+	}
+
 	if (maskchip && chip->irq_unmask)
 		chip->irq_unmask(d);
 
