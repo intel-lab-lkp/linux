@@ -256,7 +256,7 @@ struct vpu_inst {
 	unsigned long cmd_seq;
 	atomic_long_t last_response_cmd;
 
-	struct vpu_inst_ops *ops;
+	const struct vpu_inst_ops *ops;
 	const struct vpu_format *formats;
 	struct vpu_format out_format;
 	struct vpu_format cap_format;
