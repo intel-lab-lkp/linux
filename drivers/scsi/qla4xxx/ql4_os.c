@@ -183,6 +183,12 @@ static int qla4xxx_sysfs_ddb_login(struct iscsi_bus_flash_session *fnode_sess,
 				   struct iscsi_bus_flash_conn *fnode_conn);
 static int qla4xxx_sysfs_ddb_logout(struct iscsi_bus_flash_session *fnode_sess,
 				    struct iscsi_bus_flash_conn *fnode_conn);
+/**
+ * qla4xxx_sysfs_ddb_logout_sid - Logout session for the specified target
+ * @cls_sess: pointer to session to be logged out
+ *
+ * This performs session log out from the specified target
+ **/
 static int qla4xxx_sysfs_ddb_logout_sid(struct iscsi_cls_session *cls_sess);
 
 static struct qla4_8xxx_legacy_intr_set legacy_intr[] =
@@ -2971,8 +2977,10 @@ get_ddb_index:
 				   tmp_ddb_index);
 			goto get_ddb_index;
 		}
+		clear_bit(tmp_ddb_index, ha->ddb_idx_map);
 		DEBUG2(ql4_printk(KERN_INFO, ha,
 				  "Free FW DDB not available\n"));
+		goto exit_get_ddb_index;
 	}
 
 	*ddb_index = tmp_ddb_index;
@@ -3095,6 +3103,7 @@ qla4xxx_session_create(struct iscsi_endpoint *ep,
 	struct scsi_qla_host *ha;
 	struct qla_endpoint *qla_ep;
 	struct ddb_entry *ddb_entry;
+	unsigned long flags;
 	uint16_t ddb_index;
 	struct iscsi_session *sess;
 	int ret;
@@ -3117,11 +3126,15 @@ qla4xxx_session_create(struct iscsi_endpoint *ep,
 				       cmds_max, sizeof(struct ddb_entry),
 				       sizeof(struct ql4_task_data),
 				       initial_cmdsn, ddb_index);
-	if (!cls_sess)
+	if (!cls_sess) {
+		qla4xxx_clear_ddb_entry(ha, ddb_index);
+		clear_bit(ddb_index, ha->ddb_idx_map);
 		return NULL;
+	}
 
 	sess = cls_sess->dd_data;
 	ddb_entry = sess->dd_data;
+	mutex_init(&ddb_entry->login_mutex);
 	ddb_entry->fw_ddb_index = ddb_index;
 	ddb_entry->fw_ddb_device_state = DDB_DS_NO_CONNECTION_ACTIVE;
 	ddb_entry->ha = ha;
@@ -3130,8 +3143,11 @@ qla4xxx_session_create(struct iscsi_endpoint *ep,
 	ddb_entry->ddb_change = qla4xxx_ddb_change;
 	clear_bit(DDB_CONN_CLOSE_FAILURE, &ddb_entry->flags);
 	cls_sess->recovery_tmo = ql4xsess_recovery_tmo;
+
+	spin_lock_irqsave(&ha->hardware_lock, flags);
 	ha->fw_ddb_index_map[ddb_entry->fw_ddb_index] = ddb_entry;
 	ha->tot_ddbs++;
+	spin_unlock_irqrestore(&ha->hardware_lock, flags);
 
 	return cls_sess;
 }
@@ -3145,6 +3161,7 @@ static void qla4xxx_session_destroy(struct iscsi_cls_session *cls_sess)
 	struct dev_db_entry *fw_ddb_entry = NULL;
 	dma_addr_t fw_ddb_entry_dma;
 	uint32_t ddb_state;
+	uint16_t fw_ddb_index;
 	int ret;
 
 	sess = cls_sess->dd_data;
@@ -3152,6 +3169,21 @@ static void qla4xxx_session_destroy(struct iscsi_cls_session *cls_sess)
 	ha = ddb_entry->ha;
 	DEBUG2(ql4_printk(KERN_INFO, ha, "%s: host: %ld\n", __func__,
 			  ha->host_no));
+
+	get_device(&cls_sess->dev);
+	set_bit(DF_DISABLE_RELOGIN, &ddb_entry->flags);
+
+	mutex_lock(&ddb_entry->login_mutex);
+	if (ddb_entry->torn_down) {
+		mutex_unlock(&ddb_entry->login_mutex);
+		put_device(&cls_sess->dev);
+		return;
+	}
+	ddb_entry->torn_down = true;
+
+	fw_ddb_index = ddb_entry->fw_ddb_index;
+	if (fw_ddb_index >= MAX_DDB_ENTRIES)
+		goto destroy_session;
 
 	fw_ddb_entry = dma_alloc_coherent(&ha->pdev->dev, sizeof(*fw_ddb_entry),
 					  &fw_ddb_entry_dma, GFP_KERNEL);
@@ -3163,7 +3195,7 @@ static void qla4xxx_session_destroy(struct iscsi_cls_session *cls_sess)
 
 	wtime = jiffies + (HZ * LOGOUT_TOV);
 	do {
-		ret = qla4xxx_get_fwddb_entry(ha, ddb_entry->fw_ddb_index,
+		ret = qla4xxx_get_fwddb_entry(ha, fw_ddb_index,
 					      fw_ddb_entry, fw_ddb_entry_dma,
 					      NULL, NULL, &ddb_state, NULL,
 					      NULL, NULL);
@@ -3178,14 +3210,21 @@ static void qla4xxx_session_destroy(struct iscsi_cls_session *cls_sess)
 	} while ((time_after(wtime, jiffies)));
 
 destroy_session:
-	qla4xxx_clear_ddb_entry(ha, ddb_entry->fw_ddb_index);
-	if (test_and_clear_bit(DDB_CONN_CLOSE_FAILURE, &ddb_entry->flags))
-		clear_bit(ddb_entry->fw_ddb_index, ha->ddb_idx_map);
+	if (fw_ddb_index < MAX_DDB_ENTRIES)
+		qla4xxx_clear_ddb_entry(ha, fw_ddb_index);
+
 	spin_lock_irqsave(&ha->hardware_lock, flags);
-	qla4xxx_free_ddb(ha, ddb_entry);
+	if (fw_ddb_index < MAX_DDB_ENTRIES) {
+		qla4xxx_free_ddb(ha, ddb_entry);
+		clear_bit(fw_ddb_index, ha->ddb_idx_map);
+		clear_bit(DDB_CONN_CLOSE_FAILURE, &ddb_entry->flags);
+		ddb_entry->fw_ddb_index = INVALID_ENTRY;
+	}
 	spin_unlock_irqrestore(&ha->hardware_lock, flags);
 
 	iscsi_session_teardown(cls_sess);
+	mutex_unlock(&ddb_entry->login_mutex);
+	put_device(&cls_sess->dev);
 
 	if (fw_ddb_entry)
 		dma_free_coherent(&ha->pdev->dev, sizeof(*fw_ddb_entry),
@@ -6934,6 +6973,7 @@ static int qla4xxx_sess_conn_setup(struct scsi_qla_host *ha,
 	module_put(qla4xxx_iscsi_transport.owner);
 	sess = cls_sess->dd_data;
 	ddb_entry = sess->dd_data;
+	mutex_init(&ddb_entry->login_mutex);
 	ddb_entry->sess = cls_sess;
 
 	cls_sess->recovery_tmo = ql4xsess_recovery_tmo;
@@ -7612,28 +7652,25 @@ exit_ddb_login:
 	return ret;
 }
 
-/**
- * qla4xxx_sysfs_ddb_logout_sid - Logout session for the specified target
- * @cls_sess: pointer to session to be logged out
- *
- * This performs session log out from the specified target
- **/
-static int qla4xxx_sysfs_ddb_logout_sid(struct iscsi_cls_session *cls_sess)
+static int __qla4xxx_sysfs_ddb_logout_sid(struct iscsi_cls_session *cls_sess)
 {
 	struct iscsi_session *sess;
-	struct ddb_entry *ddb_entry = NULL;
+	struct ddb_entry *ddb_entry;
 	struct scsi_qla_host *ha;
 	struct dev_db_entry *fw_ddb_entry = NULL;
 	dma_addr_t fw_ddb_entry_dma;
-	unsigned long flags;
-	unsigned long wtime;
+	unsigned long flags, wtime;
 	uint32_t ddb_state;
+	uint16_t fw_ddb_index;
+	bool relogin_disabled;
 	int options;
 	int ret = 0;
 
 	sess = cls_sess->dd_data;
 	ddb_entry = sess->dd_data;
 	ha = ddb_entry->ha;
+
+	lockdep_assert_held(&ddb_entry->login_mutex);
 
 	if (ddb_entry->ddb_type != FLASH_DDB) {
 		ql4_printk(KERN_ERR, ha, "%s: Not a flash node session\n",
@@ -7650,6 +7687,11 @@ static int qla4xxx_sysfs_ddb_logout_sid(struct iscsi_cls_session *cls_sess)
 		goto exit_ddb_logout;
 	}
 
+	if (ddb_entry->torn_down) {
+		ret = -EBUSY;
+		goto exit_ddb_logout;
+	}
+
 	fw_ddb_entry = dma_alloc_coherent(&ha->pdev->dev, sizeof(*fw_ddb_entry),
 					  &fw_ddb_entry_dma, GFP_KERNEL);
 	if (!fw_ddb_entry) {
@@ -7659,10 +7701,18 @@ static int qla4xxx_sysfs_ddb_logout_sid(struct iscsi_cls_session *cls_sess)
 		goto exit_ddb_logout;
 	}
 
-	if (test_and_set_bit(DF_DISABLE_RELOGIN, &ddb_entry->flags))
+	relogin_disabled = test_and_set_bit(DF_DISABLE_RELOGIN,
+					    &ddb_entry->flags);
+	ddb_entry->torn_down = true;
+
+	fw_ddb_index = ddb_entry->fw_ddb_index;
+	if (fw_ddb_index >= MAX_DDB_ENTRIES)
+		goto ddb_logout_clr_sess;
+
+	if (relogin_disabled)
 		goto ddb_logout_init;
 
-	ret = qla4xxx_get_fwddb_entry(ha, ddb_entry->fw_ddb_index,
+	ret = qla4xxx_get_fwddb_entry(ha, fw_ddb_index,
 				      fw_ddb_entry, fw_ddb_entry_dma,
 				      NULL, NULL, &ddb_state, NULL,
 				      NULL, NULL);
@@ -7693,7 +7743,7 @@ ddb_logout_init:
 	memset(fw_ddb_entry, 0, sizeof(*fw_ddb_entry));
 	wtime = jiffies + (HZ * LOGOUT_TOV);
 	do {
-		ret = qla4xxx_get_fwddb_entry(ha, ddb_entry->fw_ddb_index,
+		ret = qla4xxx_get_fwddb_entry(ha, fw_ddb_index,
 					      fw_ddb_entry, fw_ddb_entry_dma,
 					      NULL, NULL, &ddb_state, NULL,
 					      NULL, NULL);
@@ -7708,7 +7758,8 @@ ddb_logout_init:
 	} while ((time_after(wtime, jiffies)));
 
 ddb_logout_clr_sess:
-	qla4xxx_clear_ddb_entry(ha, ddb_entry->fw_ddb_index);
+	if (fw_ddb_index < MAX_DDB_ENTRIES)
+		qla4xxx_clear_ddb_entry(ha, fw_ddb_index);
 	/*
 	 * we have decremented the reference count of the driver
 	 * when we setup the session to have the driver unload
@@ -7716,22 +7767,39 @@ ddb_logout_clr_sess:
 	 * session
 	 **/
 	try_module_get(qla4xxx_iscsi_transport.owner);
-	iscsi_destroy_endpoint(ddb_entry->conn->ep);
+	if (ddb_entry->conn && ddb_entry->conn->ep)
+		iscsi_destroy_endpoint(ddb_entry->conn->ep);
 
 	spin_lock_irqsave(&ha->hardware_lock, flags);
-	qla4xxx_free_ddb(ha, ddb_entry);
-	clear_bit(ddb_entry->fw_ddb_index, ha->ddb_idx_map);
+	if (fw_ddb_index < MAX_DDB_ENTRIES) {
+		qla4xxx_free_ddb(ha, ddb_entry);
+		clear_bit(fw_ddb_index, ha->ddb_idx_map);
+		ddb_entry->fw_ddb_index = INVALID_ENTRY;
+	}
 	spin_unlock_irqrestore(&ha->hardware_lock, flags);
 
-	iscsi_session_teardown(ddb_entry->sess);
-
-	clear_bit(DF_DISABLE_RELOGIN, &ddb_entry->flags);
+	iscsi_session_teardown(cls_sess);
 	ret = QLA_SUCCESS;
 
 exit_ddb_logout:
 	if (fw_ddb_entry)
 		dma_free_coherent(&ha->pdev->dev, sizeof(*fw_ddb_entry),
 				  fw_ddb_entry, fw_ddb_entry_dma);
+	return ret;
+}
+
+static int qla4xxx_sysfs_ddb_logout_sid(struct iscsi_cls_session *cls_sess)
+{
+	struct iscsi_session *sess = cls_sess->dd_data;
+	struct ddb_entry *ddb_entry = sess->dd_data;
+	int ret;
+
+	get_device(&cls_sess->dev);
+	mutex_lock(&ddb_entry->login_mutex);
+	ret = __qla4xxx_sysfs_ddb_logout_sid(cls_sess);
+	mutex_unlock(&ddb_entry->login_mutex);
+	put_device(&cls_sess->dev);
+
 	return ret;
 }
 
@@ -7812,19 +7880,35 @@ static int qla4xxx_sysfs_ddb_logout(struct iscsi_bus_flash_session *fnode_sess,
 	COPY_ISID(flash_tddb->isid, fnode_sess->isid);
 
 	for (idx = 0; idx < MAX_DDB_ENTRIES; idx++) {
+		struct iscsi_cls_session *cls_sess;
+		unsigned long flags;
+
+		spin_lock_irqsave(&ha->hardware_lock, flags);
 		ddb_entry = qla4xxx_lookup_ddb_by_fw_index(ha, idx);
-		if (ddb_entry == NULL)
+		if (!ddb_entry || ddb_entry->ddb_type != FLASH_DDB) {
+			spin_unlock_irqrestore(&ha->hardware_lock, flags);
 			continue;
+		}
+		cls_sess = ddb_entry->sess;
+		get_device(&cls_sess->dev);
+		spin_unlock_irqrestore(&ha->hardware_lock, flags);
 
-		if (ddb_entry->ddb_type != FLASH_DDB)
+		mutex_lock(&ddb_entry->login_mutex);
+		if (ddb_entry->torn_down ||
+		    ddb_entry->fw_ddb_index >= MAX_DDB_ENTRIES) {
+			mutex_unlock(&ddb_entry->login_mutex);
+			put_device(&cls_sess->dev);
 			continue;
+		}
+		index = ddb_entry->fw_ddb_index;
 
-		index = ddb_entry->sess->target_id;
 		status = qla4xxx_get_fwddb_entry(ha, index, fw_ddb_entry,
 						 fw_ddb_dma, NULL, &next_idx,
 						 &state, &conn_err, NULL,
 						 &conn_id);
 		if (status == QLA_ERROR) {
+			mutex_unlock(&ddb_entry->login_mutex);
+			put_device(&cls_sess->dev);
 			ret = -ENOMEM;
 			break;
 		}
@@ -7834,9 +7918,13 @@ static int qla4xxx_sysfs_ddb_logout(struct iscsi_bus_flash_session *fnode_sess,
 		status = qla4xxx_compare_tuple_ddb(ha, flash_tddb, tmp_tddb,
 						   true);
 		if (status == QLA_SUCCESS) {
-			ret = qla4xxx_sysfs_ddb_logout_sid(ddb_entry->sess);
+			ret = __qla4xxx_sysfs_ddb_logout_sid(cls_sess);
+			mutex_unlock(&ddb_entry->login_mutex);
+			put_device(&cls_sess->dev);
 			break;
 		}
+		mutex_unlock(&ddb_entry->login_mutex);
+		put_device(&cls_sess->dev);
 	}
 
 	if (idx == MAX_DDB_ENTRIES)
@@ -8980,30 +9068,56 @@ clear_ddb:
 	qla4xxx_clear_ddb_entry(ha, ddb_entry->fw_ddb_index);
 }
 
+static void qla4xxx_destroy_fw_ddb_sess(struct iscsi_cls_session *cls_sess)
+{
+	struct iscsi_session *sess = cls_sess->dd_data;
+	struct ddb_entry *ddb_entry = sess->dd_data;
+	struct scsi_qla_host *ha = ddb_entry->ha;
+	unsigned long flags;
+	uint16_t fw_ddb_index;
+
+	if (ddb_entry->ddb_type != FLASH_DDB)
+		return;
+
+	get_device(&cls_sess->dev);
+	set_bit(DF_DISABLE_RELOGIN, &ddb_entry->flags);
+
+	mutex_lock(&ddb_entry->login_mutex);
+	if (ddb_entry->torn_down)
+		goto exit_unlock;
+	ddb_entry->torn_down = true;
+
+	fw_ddb_index = ddb_entry->fw_ddb_index;
+	if (fw_ddb_index < MAX_DDB_ENTRIES)
+		qla4xxx_destroy_ddb(ha, ddb_entry);
+	/*
+	 * we have decremented the reference count of the driver
+	 * when we setup the session to have the driver unload
+	 * to be seamless without actually destroying the
+	 * session
+	 **/
+	try_module_get(qla4xxx_iscsi_transport.owner);
+	if (ddb_entry->conn && ddb_entry->conn->ep)
+		iscsi_destroy_endpoint(ddb_entry->conn->ep);
+
+	spin_lock_irqsave(&ha->hardware_lock, flags);
+	if (fw_ddb_index < MAX_DDB_ENTRIES) {
+		qla4xxx_free_ddb(ha, ddb_entry);
+		clear_bit(fw_ddb_index, ha->ddb_idx_map);
+		ddb_entry->fw_ddb_index = INVALID_ENTRY;
+	}
+	spin_unlock_irqrestore(&ha->hardware_lock, flags);
+
+	iscsi_session_teardown(cls_sess);
+
+exit_unlock:
+	mutex_unlock(&ddb_entry->login_mutex);
+	put_device(&cls_sess->dev);
+}
+
 static void qla4xxx_destroy_fw_ddb_session(struct scsi_qla_host *ha)
 {
-	struct ddb_entry *ddb_entry;
-	int idx;
-
-	for (idx = 0; idx < MAX_DDB_ENTRIES; idx++) {
-
-		ddb_entry = qla4xxx_lookup_ddb_by_fw_index(ha, idx);
-		if ((ddb_entry != NULL) &&
-		    (ddb_entry->ddb_type == FLASH_DDB)) {
-
-			qla4xxx_destroy_ddb(ha, ddb_entry);
-			/*
-			 * we have decremented the reference count of the driver
-			 * when we setup the session to have the driver unload
-			 * to be seamless without actually destroying the
-			 * session
-			 **/
-			try_module_get(qla4xxx_iscsi_transport.owner);
-			iscsi_destroy_endpoint(ddb_entry->conn->ep);
-			qla4xxx_free_ddb(ha, ddb_entry);
-			iscsi_session_teardown(ddb_entry->sess);
-		}
-	}
+	iscsi_host_for_each_session(ha->host, qla4xxx_destroy_fw_ddb_sess);
 }
 /**
  * qla4xxx_remove_adapter - callback function to remove adapter.
