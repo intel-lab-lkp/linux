@@ -2840,6 +2840,11 @@ static void *jpeg_get_drv_data(struct device *dev);
  * ============================================================================
  */
 
+static void s5p_jpeg_m2m_release_action(void *data)
+{
+	v4l2_m2m_release(data);
+}
+
 static int s5p_jpeg_probe(struct platform_device *pdev)
 {
 	struct s5p_jpeg *jpeg;
@@ -2862,6 +2867,17 @@ static int s5p_jpeg_probe(struct platform_device *pdev)
 	jpeg->regs = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(jpeg->regs))
 		return PTR_ERR(jpeg->regs);
+
+	/* mem2mem device */
+	jpeg->m2m_dev = v4l2_m2m_init(jpeg->variant->m2m_ops);
+	if (IS_ERR(jpeg->m2m_dev))
+		return dev_err_probe(&pdev->dev, PTR_ERR(jpeg->m2m_dev),
+				     "Failed to init mem2mem device\n");
+
+	ret = devm_add_action_or_reset(&pdev->dev, s5p_jpeg_m2m_release_action,
+				       jpeg->m2m_dev);
+	if (ret)
+		return ret;
 
 	/* interrupt service routine registration */
 	jpeg->irq = ret = platform_get_irq(pdev, 0);
@@ -2893,14 +2909,6 @@ static int s5p_jpeg_probe(struct platform_device *pdev)
 		return ret;
 	}
 
-	/* mem2mem device */
-	jpeg->m2m_dev = v4l2_m2m_init(jpeg->variant->m2m_ops);
-	if (IS_ERR(jpeg->m2m_dev)) {
-		v4l2_err(&jpeg->v4l2_dev, "Failed to init mem2mem device\n");
-		ret = PTR_ERR(jpeg->m2m_dev);
-		goto device_register_rollback;
-	}
-
 	vb2_dma_contig_set_max_seg_size(&pdev->dev, DMA_BIT_MASK(32));
 
 	/* JPEG encoder /dev/videoX node */
@@ -2908,7 +2916,7 @@ static int s5p_jpeg_probe(struct platform_device *pdev)
 	if (!jpeg->vfd_encoder) {
 		v4l2_err(&jpeg->v4l2_dev, "Failed to allocate video device\n");
 		ret = -ENOMEM;
-		goto m2m_init_rollback;
+		goto device_register_rollback;
 	}
 	snprintf(jpeg->vfd_encoder->name, sizeof(jpeg->vfd_encoder->name),
 				"%s-enc", S5P_JPEG_M2M_NAME);
@@ -2925,7 +2933,7 @@ static int s5p_jpeg_probe(struct platform_device *pdev)
 	if (ret) {
 		v4l2_err(&jpeg->v4l2_dev, "Failed to register video device\n");
 		video_device_release(jpeg->vfd_encoder);
-		goto m2m_init_rollback;
+		goto device_register_rollback;
 	}
 
 	video_set_drvdata(jpeg->vfd_encoder, jpeg);
@@ -2975,9 +2983,6 @@ static int s5p_jpeg_probe(struct platform_device *pdev)
 enc_vdev_register_rollback:
 	video_unregister_device(jpeg->vfd_encoder);
 
-m2m_init_rollback:
-	v4l2_m2m_release(jpeg->m2m_dev);
-
 device_register_rollback:
 	v4l2_device_unregister(&jpeg->v4l2_dev);
 
@@ -2994,7 +2999,6 @@ static void s5p_jpeg_remove(struct platform_device *pdev)
 	video_unregister_device(jpeg->vfd_decoder);
 	video_unregister_device(jpeg->vfd_encoder);
 	vb2_dma_contig_clear_max_seg_size(&pdev->dev);
-	v4l2_m2m_release(jpeg->m2m_dev);
 	v4l2_device_unregister(&jpeg->v4l2_dev);
 
 	if (!pm_runtime_status_suspended(&pdev->dev)) {
