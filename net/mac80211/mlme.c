@@ -3201,7 +3201,7 @@ ieee80211_sta_abort_chanswitch(struct ieee80211_link_data *link)
 	if (!local->ops->abort_channel_switch)
 		return;
 
-	if (rcu_access_pointer(link->conf->chanctx_conf))
+	if (link->reserved_chanctx)
 		ieee80211_link_unreserve_chanctx(link);
 
 	ieee80211_vif_unblock_queues_csa(sdata);
@@ -3406,6 +3406,15 @@ ieee80211_sta_process_chanswitch(struct ieee80211_link_data *link,
 				 * so we'll get to the check below.
 				 */
 			} else if (res) {
+				/*
+				 * On an active link without a reserved_chanctx,
+				 * either the reservation was already committed
+				 * (waiting for switch_work to set waiting_bcn)
+				 * or csa_connection_drop_work is pending.
+				 */
+				if (rcu_access_pointer(link->conf->chanctx_conf) &&
+				    !link->reserved_chanctx)
+					return;
 				ieee80211_sta_abort_chanswitch(link);
 				return;
 			} else {
