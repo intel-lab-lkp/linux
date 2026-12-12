@@ -66,6 +66,36 @@ long __section(".mmuoff.data.write") __early_cpu_boot_status;
 static DEFINE_SPINLOCK(swapper_pgdir_lock);
 static DEFINE_MUTEX(fixmap_lock);
 
+static int pte_slot_next = FIX_PTE_BEGIN;
+
+static void flush_pte_fixmap_slots(void)
+{
+	unsigned long start = __fix_to_virt(FIX_PTE_BEGIN);
+	unsigned long end = __fix_to_virt(pte_slot_next);
+
+	if (pte_slot_next == FIX_PTE_BEGIN)
+		return;
+
+	flush_tlb_kernel_range(start, end);
+	pte_slot_next = FIX_PTE_BEGIN;
+}
+
+static inline pte_t *pte_set_fixmap(unsigned long addr)
+{
+	return (pte_t *)set_fixmap_offset(pte_slot_next, addr);
+}
+
+#define pte_set_fixmap_offset(pmd, addr)	pte_set_fixmap(pte_offset_phys(pmd, addr))
+
+static inline void pte_clear_fixmap(void)
+{
+	clear_fixmap_nosync(pte_slot_next);
+	if (--pte_slot_next < FIX_PTE_END)
+		flush_pte_fixmap_slots();
+	else
+		dsb(ishst);
+}
+
 void noinstr set_swapper_pgd(pgd_t *pgdp, pgd_t pgd)
 {
 	pgd_t *fixmap_pgdp;
@@ -504,11 +534,14 @@ static int __create_pgd_mapping_locked(pgd_t *pgdir, phys_addr_t phys,
 		ret = alloc_init_p4d(pgdp, addr, next, phys, prot, pgtable_alloc,
 				     flags);
 		if (ret)
-			return ret;
+			goto out;
 		phys += next - addr;
 	} while (pgdp++, addr = next, addr != end);
 
-	return 0;
+out:
+	/* Drain stale mappings before releasing fixmap_lock, also on error. */
+	flush_pte_fixmap_slots();
+	return ret;
 }
 
 static int __create_pgd_mapping(pgd_t *pgdir, phys_addr_t phys,
