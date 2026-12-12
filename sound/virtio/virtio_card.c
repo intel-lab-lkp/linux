@@ -432,6 +432,7 @@ static void virtsnd_cancel_period_work(struct virtio_snd *snd)
 		guard(spinlock_irqsave)(&vss->lock);
 		vss->stopped = false;
 		vss->xfer_xrun = false;
+		vss->pause_restart_state = VIRTSND_PCM_PAUSE_RESTART_NONE;
 	}
 }
 
