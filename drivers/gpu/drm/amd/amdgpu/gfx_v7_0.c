@@ -2749,8 +2749,10 @@ static int gfx_v7_0_mec_init(struct amdgpu_device *adev)
 		return r;
 	}
 
-	/* clear memory.  Not sure if this is required or not */
-	memset(hpd, 0, mec_hpd_size);
+	if (amdgpu_bo_kmap_is_iomem(adev->gfx.mec.hpd_eop_obj))
+		memset_io((void __iomem *)hpd, 0, mec_hpd_size);
+	else
+		memset(hpd, 0, mec_hpd_size);
 
 	amdgpu_bo_kunmap(adev->gfx.mec.hpd_eop_obj);
 	amdgpu_bo_unreserve(adev->gfx.mec.hpd_eop_obj);

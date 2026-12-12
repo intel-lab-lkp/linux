@@ -286,6 +286,14 @@ void amdgpu_bo_free_kernel(struct amdgpu_bo **bo, u64 *gpu_addr,
 void amdgpu_bo_free_isp_user(struct amdgpu_bo *bo);
 int amdgpu_bo_kmap(struct amdgpu_bo *bo, void **ptr);
 void *amdgpu_bo_kptr(struct amdgpu_bo *bo);
+
+static inline bool amdgpu_bo_kmap_is_iomem(struct amdgpu_bo *bo)
+{
+	bool is_iomem;
+
+	ttm_kmap_obj_virtual(&bo->kmap, &is_iomem);
+	return is_iomem;
+}
 void amdgpu_bo_kunmap(struct amdgpu_bo *bo);
 struct amdgpu_bo *amdgpu_bo_ref(struct amdgpu_bo *bo);
 void amdgpu_bo_unref(struct amdgpu_bo **bo);
