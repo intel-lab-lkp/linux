@@ -1163,6 +1163,8 @@ static void xcsi2rxss_remove(struct platform_device *pdev)
 	struct v4l2_subdev *subdev = &xcsi2rxss->subdev;
 	int num_clks = ARRAY_SIZE(xcsi2rxss_clks);
 
+	devm_free_irq(&pdev->dev, platform_get_irq(pdev, 0), xcsi2rxss);
+
 	v4l2_async_unregister_subdev(subdev);
 	media_entity_cleanup(&subdev->entity);
 	mutex_destroy(&xcsi2rxss->lock);
