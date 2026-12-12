@@ -100,6 +100,7 @@ struct pd692x0_priv {
 	struct device_node *np;
 
 	enum pd692x0_fw_state fw_state;
+	int fw_logged_err;
 	struct fw_upload *fwl;
 	bool cancel_request;
 
@@ -398,21 +399,36 @@ static struct pd692x0_priv *to_pd692x0_priv(struct pse_controller_dev *pcdev)
 
 static int pd692x0_fw_unavailable(struct pd692x0_priv *priv)
 {
+	int ret;
+
 	switch (priv->fw_state) {
 	case PD692X0_FW_OK:
-		return 0;
+		ret = 0;
+		break;
 	case PD692X0_FW_PREPARE:
 	case PD692X0_FW_WRITE:
 	case PD692X0_FW_COMPLETE:
-		dev_err(&priv->client->dev, "Firmware update in progress!\n");
-		return -EBUSY;
+		ret = -EBUSY;
+		break;
 	case PD692X0_FW_BROKEN:
 	case PD692X0_FW_NEED_UPDATE:
 	default:
-		dev_err(&priv->client->dev,
-			"Firmware issue. Please update it!\n");
-		return -EOPNOTSUPP;
+		ret = -EOPNOTSUPP;
+		break;
 	}
+
+	/* The ops call this often, so log only when the error changes */
+	if (ret != priv->fw_logged_err) {
+		if (ret == -EBUSY)
+			dev_err(&priv->client->dev,
+				"Firmware update in progress!\n");
+		else if (ret)
+			dev_err(&priv->client->dev,
+				"Firmware issue. Please update it!\n");
+		priv->fw_logged_err = ret;
+	}
+
+	return ret;
 }
 
 static int pd692x0_pi_enable(struct pse_controller_dev *pcdev, int id)
@@ -1565,6 +1581,10 @@ static enum fw_upload_err pd692x0_fw_prepare(struct fw_upload *fwl,
 	enum pd692x0_fw_state last_fw_state;
 	int ret;
 
+	/* An update can fail without a log line, so let the next op log
+	 * the state again.
+	 */
+	priv->fw_logged_err = 0;
 	priv->cancel_request = false;
 	last_fw_state = priv->fw_state;
 
