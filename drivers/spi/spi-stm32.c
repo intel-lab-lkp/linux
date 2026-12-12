@@ -2576,6 +2576,9 @@ static void stm32_spi_remove(struct platform_device *pdev)
 	pm_runtime_set_suspended(&pdev->dev);
 	pm_runtime_dont_use_autosuspend(&pdev->dev);
 
+	if (spi->irq > 0)
+		disable_irq(spi->irq);
+
 	if (ctrl->dma_tx)
 		dma_release_channel(ctrl->dma_tx);
 	if (ctrl->dma_rx)
