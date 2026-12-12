@@ -2091,6 +2091,26 @@ void unregister_gadget_item(struct config_item *item)
 }
 EXPORT_SYMBOL_GPL(unregister_gadget_item);
 
+/**
+ * usb_gadget_depend_item - take a configfs dependency on a gadget item
+ * @item: item in the usb_gadget configfs subsystem
+ *
+ * For use by other configfs subsystems that need to pin an item of the
+ * usb_gadget subsystem, e.g. a function instance. Unlike
+ * configfs_depend_item_unlocked(), this does not dereference @item's
+ * parents, so it may be called while @item is concurrently being removed,
+ * as long as the caller holds a reference on @item; it then fails with
+ * -ENOENT. Must not be called with the configfs root inode lock held.
+ * Release the dependency with configfs_undepend_item().
+ *
+ * Return: 0 on success, negative errno on failure.
+ */
+int usb_gadget_depend_item(struct config_item *item)
+{
+	return configfs_depend_item(&gadget_subsys, item);
+}
+EXPORT_SYMBOL_GPL(usb_gadget_depend_item);
+
 static int __init gadget_cfs_init(void)
 {
 	int ret;

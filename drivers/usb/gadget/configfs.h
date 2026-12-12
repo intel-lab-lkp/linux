@@ -5,6 +5,7 @@
 #include <linux/configfs.h>
 
 void unregister_gadget_item(struct config_item *item);
+int usb_gadget_depend_item(struct config_item *item);
 
 struct config_group *usb_os_desc_prepare_interf_dir(
 		struct config_group *parent,
