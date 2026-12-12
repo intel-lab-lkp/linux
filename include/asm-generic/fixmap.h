@@ -74,8 +74,10 @@ static inline unsigned long virt_to_fix(const unsigned long vaddr)
 #define __set_fixmap_offset(idx, phys, flags)				\
 ({									\
 	unsigned long ________addr;					\
+	if (__builtin_constant_p(idx))					\
+		BUILD_BUG_ON(idx >= __end_of_fixed_addresses);		\
 	__set_fixmap(idx, phys, flags);					\
-	________addr = fix_to_virt(idx) + ((phys) & (PAGE_SIZE - 1));	\
+	________addr = __fix_to_virt(idx) + ((phys) & (PAGE_SIZE - 1));	\
 	________addr;							\
 })
 
