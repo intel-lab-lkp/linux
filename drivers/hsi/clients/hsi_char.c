@@ -52,6 +52,7 @@
 enum {
 	HSC_CH_OPEN,
 	HSC_CH_READ,
+	HSC_CH_RX_PENDING,
 	HSC_CH_WRITE,
 	HSC_CH_WLINE,
 };
@@ -227,7 +228,7 @@ static void hsc_rx_completed(struct hsi_msg *msg)
 	struct hsc_client_data *cl_data = hsi_client_drvdata(msg->cl);
 	struct hsc_channel *channel = cl_data->channels + msg->channel;
 
-	if (test_bit(HSC_CH_READ, &channel->flags)) {
+	if (test_and_clear_bit(HSC_CH_RX_PENDING, &channel->flags)) {
 		hsc_add_tail(channel, msg, &channel->rx_msgs_queue);
 		wake_up(&channel->rx_wait);
 	} else {
@@ -280,12 +281,15 @@ static void hsc_break_received(struct hsi_msg *msg)
 	for (i = 0; i < HSC_DEVS; i++, channel++) {
 		struct hsi_msg *msg2;
 
-		if (!test_bit(HSC_CH_READ, &channel->flags))
+		if (!test_bit(HSC_CH_RX_PENDING, &channel->flags))
 			continue;
 		msg2 = hsc_get_first_msg(channel, &channel->free_msgs_list);
 		if (!msg2)
 			continue;
-		clear_bit(HSC_CH_READ, &channel->flags);
+		if (!test_and_clear_bit(HSC_CH_RX_PENDING, &channel->flags)) {
+			hsc_add_tail(channel, msg2, &channel->free_msgs_list);
+			continue;
+		}
 		hsc_msg_len_set(msg2, 0);
 		msg2->status = HSI_STATUS_COMPLETED;
 		hsc_add_tail(channel, msg2, &channel->rx_msgs_queue);
@@ -434,8 +438,10 @@ static ssize_t hsc_read(struct file *file, char __user *buf, size_t len,
 	hsc_msg_len_set(msg, len);
 	msg->complete = hsc_rx_completed;
 	msg->destructor = hsc_rx_msg_destructor;
+	set_bit(HSC_CH_RX_PENDING, &channel->flags);
 	ret = hsi_async_read(channel->cl, msg);
 	if (ret < 0) {
+		clear_bit(HSC_CH_RX_PENDING, &channel->flags);
 		hsc_add_tail(channel, msg, &channel->free_msgs_list);
 		goto out;
 	}
@@ -443,8 +449,9 @@ static ssize_t hsc_read(struct file *file, char __user *buf, size_t len,
 	ret = wait_event_interruptible(channel->rx_wait,
 					!list_empty(&channel->rx_msgs_queue));
 	if (ret < 0) {
-		clear_bit(HSC_CH_READ, &channel->flags);
+		clear_bit(HSC_CH_RX_PENDING, &channel->flags);
 		hsi_flush(channel->cl);
+		clear_bit(HSC_CH_READ, &channel->flags);
 		return -EINTR;
 	}
 
@@ -463,6 +470,7 @@ static ssize_t hsc_read(struct file *file, char __user *buf, size_t len,
 		hsc_add_tail(channel, msg, &channel->free_msgs_list);
 	}
 out:
+	clear_bit(HSC_CH_RX_PENDING, &channel->flags);
 	clear_bit(HSC_CH_READ, &channel->flags);
 
 	return ret;
@@ -643,6 +651,7 @@ static int hsc_release(struct inode *inode __maybe_unused, struct file *file)
 	hsc_reset_list(channel, &channel->rx_msgs_queue);
 	hsc_reset_list(channel, &channel->tx_msgs_queue);
 	hsc_reset_list(channel, &channel->free_msgs_list);
+	clear_bit(HSC_CH_RX_PENDING, &channel->flags);
 	clear_bit(HSC_CH_READ, &channel->flags);
 	clear_bit(HSC_CH_WRITE, &channel->flags);
 	clear_bit(HSC_CH_OPEN, &channel->flags);
