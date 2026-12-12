@@ -101,8 +101,13 @@ static struct attribute *komeda_sysfs_entries[] = {
 	NULL,
 };
 
-static struct attribute_group komeda_sysfs_attr_group = {
+static const struct attribute_group komeda_sysfs_attr_group = {
 	.attrs = komeda_sysfs_entries,
+};
+
+const struct attribute_group *komeda_dev_groups[] = {
+	&komeda_sysfs_attr_group,
+	NULL,
 };
 
 static int komeda_parse_pipe_dt(struct komeda_pipeline *pipe)
@@ -253,12 +258,6 @@ struct komeda_dev *komeda_dev_create(struct device *dev)
 
 	clk_disable_unprepare(mdev->aclk);
 
-	err = sysfs_create_group(&dev->kobj, &komeda_sysfs_attr_group);
-	if (err) {
-		DRM_ERROR("create sysfs group failed.\n");
-		goto err_cleanup;
-	}
-
 	mdev->err_verbosity = KOMEDA_DEV_PRINT_ERR_EVENTS;
 
 	komeda_debugfs_init(mdev);
@@ -277,8 +276,6 @@ void komeda_dev_destroy(struct komeda_dev *mdev)
 	struct device *dev = mdev->dev;
 	const struct komeda_dev_funcs *funcs = mdev->funcs;
 	int i;
-
-	sysfs_remove_group(&dev->kobj, &komeda_sysfs_attr_group);
 
 	debugfs_remove_recursive(mdev->debugfs_root);
 

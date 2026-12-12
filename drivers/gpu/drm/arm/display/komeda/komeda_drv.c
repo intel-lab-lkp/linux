@@ -67,6 +67,8 @@ static int komeda_platform_probe(struct platform_device *pdev)
 	if (!mdrv)
 		return -ENOMEM;
 
+	dev_set_drvdata(dev, mdrv);
+
 	mdrv->mdev = komeda_dev_create(dev);
 	if (IS_ERR(mdrv->mdev)) {
 		err = PTR_ERR(mdrv->mdev);
@@ -86,7 +88,6 @@ static int komeda_platform_probe(struct platform_device *pdev)
 		goto destroy_mdev;
 	}
 
-	dev_set_drvdata(dev, mdrv);
 	drm_client_setup(&mdrv->kms->base, NULL);
 
 	return 0;
@@ -100,6 +101,7 @@ err_destroy_mdev:
 	komeda_dev_destroy(mdrv->mdev);
 
 free_mdrv:
+	dev_set_drvdata(dev, NULL);
 	devm_kfree(dev, mdrv);
 	return err;
 }
@@ -164,6 +166,7 @@ static struct platform_driver komeda_platform_driver = {
 		.name = "komeda",
 		.of_match_table	= komeda_of_match,
 		.pm = &komeda_pm_ops,
+		.dev_groups = komeda_dev_groups,
 	},
 };
 
