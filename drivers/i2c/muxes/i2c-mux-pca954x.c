@@ -677,6 +677,10 @@ fail_cleanup:
 static void pca954x_remove(struct i2c_client *client)
 {
 	struct i2c_mux_core *muxc = i2c_get_clientdata(client);
+	struct pca954x *data = i2c_mux_priv(muxc);
+
+	if (data->irq)
+		devm_free_irq(&client->dev, client->irq, data);
 
 	device_remove_file(&client->dev, &dev_attr_idle_state);
 
