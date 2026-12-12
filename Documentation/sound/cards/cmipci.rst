@@ -254,12 +254,8 @@ I don't know why..
 CMI8768 and newer chips do not have the FM synth.
 
 
-Joystick and Modem
-------------------
-
-The legacy joystick is supported.  To enable the joystick support, pass
-joystick_port=1 module option.  The value 1 means the auto-detection.
-If the auto-detection fails, try to pass the exact I/O address.
+Modem
+-----
 
 The modem is enabled dynamically via a card control switch "Modem".
 

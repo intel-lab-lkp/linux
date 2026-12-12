@@ -519,8 +519,6 @@ fm_port
     0 = disable
 soft_ac3
     Software-conversion of raw SPDIF packets (model 033 only) (default = 1)
-joystick_port
-    Joystick port address (0 = disable, 1 = auto-detect)
 
 This module supports autoprobe and multiple cards.
 
