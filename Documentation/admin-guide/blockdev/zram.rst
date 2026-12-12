@@ -161,6 +161,10 @@ Set Disksize
 
 Set disk size by writing the value to sysfs node 'disksize'.
 The value can be either in bytes or you can use mem suffixes.
+When CONFIG_ZRAM_MULTI_PAGES is enabled, the disksize is rounded up to the
+multi-page compression granularity (PAGE_SIZE << CONFIG_ZSMALLOC_MULTI_PAGES_ORDER).
+Multi-page compression is mutually exclusive with writeback and recompression,
+and REQ_OP_WRITE_ZEROES is not supported.
 Examples::
 
 	# Initialize /dev/zram0 with 50MB disksize
@@ -255,6 +259,7 @@ comp_algorithm    	RW	show and change the compression algorithm
 algorithm_params	WO	setup compression algorithm parameters
 compact           	WO	trigger memory compaction
 debug_stat        	RO	this file is used for zram debugging purposes
+multi_pages_debug_stat	RO	debugging info for multi-page compression
 backing_dev	  	RW	set up backend storage for zram to write out
 idle		  	WO	mark allocated slot as idle
 ======================  ======  ===============================================
@@ -378,6 +383,7 @@ writeback
 
 With CONFIG_ZRAM_WRITEBACK, zram can write idle/incompressible page
 to backing storage rather than keeping it in memory.
+Note that this feature is not supported when CONFIG_ZRAM_MULTI_PAGES is enabled.
 To use the feature, admin should set up backing device via::
 
 	echo /dev/sda5 > /sys/block/zramX/backing_dev
@@ -495,6 +501,8 @@ know it via /sys/block/zram0/bd_stat's 3rd column.
 
 recompression
 -------------
+
+Note that this feature is not supported when CONFIG_ZRAM_MULTI_PAGES is enabled.
 
 With `CONFIG_ZRAM_MULTI_COMP`, zram can recompress pages using alternative
 (secondary) compression algorithms. The basic idea is that alternative

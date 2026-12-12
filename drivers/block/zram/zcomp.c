@@ -85,6 +85,10 @@ static void zcomp_dstrm_ctx_free(struct zcomp *comp, struct zcomp_dstrm *zstrm)
 static void zcomp_dstrm_free(struct zcomp *comp, struct zcomp_dstrm *zstrm)
 {
 	zcomp_dstrm_ctx_free(comp, zstrm);
+#ifdef CONFIG_ZRAM_MULTI_PAGES
+	vfree(zstrm->decomp_buf);
+	zstrm->decomp_buf = NULL;
+#endif
 	vfree(zstrm->local_copy);
 	zstrm->local_copy = NULL;
 }
@@ -252,13 +256,13 @@ void zcomp_dstrm_put(struct zcomp *comp, struct zcomp_dstrm *zstrm,
 }
 
 int zcomp_compress(struct zcomp *comp, struct zcomp_cstrm *zstrm,
-		   const void *src, unsigned int *dst_len)
+		   const void *src, unsigned int src_len, unsigned int *dst_len)
 {
 	struct zcomp_req req = {
 		.src = src,
 		.dst = zstrm->buffer,
-		.src_len = PAGE_SIZE,
-		.dst_len = 2 * PAGE_SIZE,
+		.src_len = src_len,
+		.dst_len = 2 * src_len,
 	};
 	int ret;
 
@@ -279,19 +283,20 @@ static int zcomp_decompress_buf(struct zcomp *comp, struct zcomp_dstrm *zstrm,
 }
 
 int zcomp_decompress(struct zcomp *comp, struct zcomp_dstrm *zstrm,
-		     struct scatterlist *sg, unsigned int src_len, void *dst)
+		     enum zcomp_dstrm_mode mode, struct scatterlist *sg,
+		     unsigned int src_len, void *dst, unsigned int dst_len)
 {
 	struct zcomp_req req = {
 		.dst = dst,
 		.src_len = src_len,
-		.dst_len = PAGE_SIZE,
+		.dst_len = dst_len,
 	};
 	void *src;
 	int ret;
 
 	might_sleep();
 	lockdep_assert_held(&zstrm->lock);
-	if (!zcomp_shared_decomp(comp))
+	if (mode == ZCOMP_DSTRM_EXCLUSIVE)
 		lockdep_assert_held(&zstrm->excl_lock);
 
 	if (sg_is_last(sg)) {
@@ -304,7 +309,7 @@ int zcomp_decompress(struct zcomp *comp, struct zcomp_dstrm *zstrm,
 	}
 
 	/* exclusive mode already holds ->excl_lock */
-	if (!zcomp_shared_decomp(comp))
+	if (mode == ZCOMP_DSTRM_EXCLUSIVE)
 		return zcomp_decompress_buf(comp, zstrm, sg, zstrm->local_copy,
 					    &req);
 
@@ -331,6 +336,9 @@ int zcomp_cpu_up_prepare(unsigned int cpu, struct hlist_node *node)
 	struct zcomp_cstrm *cstrm = NULL;
 	struct zcomp_dstrm *dstrm;
 	void *buffer = NULL, *local_copy;
+#ifdef CONFIG_ZRAM_MULTI_PAGES
+	void *decomp_buf = NULL;
+#endif
 	int ret;
 
 	/*
@@ -352,7 +360,7 @@ int zcomp_cpu_up_prepare(unsigned int cpu, struct hlist_node *node)
 		 * the case when compressed size is larger than the original
 		 * one
 		 */
-		buffer = vzalloc(2 * PAGE_SIZE);
+		buffer = vzalloc(2 * ZCOMP_MULTI_PAGES_SIZE);
 		if (!buffer) {
 			zcomp_cstrm_ctx_free(comp, cstrm);
 			return -ENOMEM;
@@ -366,12 +374,23 @@ int zcomp_cpu_up_prepare(unsigned int cpu, struct hlist_node *node)
 		goto err;
 	}
 
-	local_copy = vzalloc(PAGE_SIZE);
+	local_copy = vzalloc(ZCOMP_MULTI_PAGES_SIZE);
 	if (!local_copy) {
 		zcomp_dstrm_ctx_free(comp, dstrm);
 		ret = -ENOMEM;
 		goto err;
 	}
+
+#ifdef CONFIG_ZRAM_MULTI_PAGES
+	/* Scratch buffer for partial multi-page reads (swapin path). */
+	decomp_buf = vzalloc(ZCOMP_MULTI_PAGES_SIZE);
+	if (!decomp_buf) {
+		vfree(local_copy);
+		zcomp_dstrm_ctx_free(comp, dstrm);
+		ret = -ENOMEM;
+		goto err;
+	}
+#endif
 
 	/*
 	 * Publish under the stream locks to serialize with tasks that may
@@ -386,6 +405,9 @@ int zcomp_cpu_up_prepare(unsigned int cpu, struct hlist_node *node)
 
 	down_write(&dstrm->lock);
 	dstrm->local_copy = local_copy;
+#ifdef CONFIG_ZRAM_MULTI_PAGES
+	dstrm->decomp_buf = decomp_buf;
+#endif
 	up_write(&dstrm->lock);
 
 	return 0;

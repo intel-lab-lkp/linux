@@ -47,11 +47,32 @@ static unsigned int num_devices = 1;
  * Pages that compress to sizes equals or greater than this are stored
  * uncompressed in memory.
  */
-static size_t huge_class_size;
+static size_t huge_class_size[ZSMALLOC_TYPE_MAX];
 
 static const struct block_device_operations zram_devops;
 
-static void slot_free(struct zram *zram, unsigned long index);
+static void slot_free(struct zram *zram, unsigned long index, int nr_pages);
+static void slot_free_group(struct zram *zram, unsigned long index,
+			    bool keep_flags, int new_nr_pages);
+
+/*
+ * Multi-page compression treats the ZCOMP_MULTI_PAGES_NR slots that start
+ * at an aligned head as one compound slot, called a multi-page group.
+ * The head slot owns the group's bit-lock and holds the handle of the
+ * group's object in zsmalloc.  A slot that still references that object
+ * carries ZRAM_COMP_MULTI_PAGES.
+ *
+ * Every slot operation resolves its index to the head, so a slot and its
+ * group never end up on two different locks.
+ */
+static inline unsigned long zram_slot_aligned_head(unsigned long index)
+{
+#ifdef CONFIG_ZRAM_MULTI_PAGES
+	return index & ~((unsigned long)ZCOMP_MULTI_PAGES_NR - 1);
+#else
+	return index;
+#endif
+}
 
 /*
  * entry locking rules:
@@ -67,7 +88,8 @@ static void slot_free(struct zram *zram, unsigned long index);
  */
 static __must_check bool slot_trylock(struct zram *zram, unsigned long index)
 {
-	unsigned long *lock = &zram->table[index].__lock;
+	unsigned long head = zram_slot_aligned_head(index);
+	unsigned long *lock = &zram->table[head].__lock;
 
 	if (!test_and_set_bit_lock(ZRAM_ENTRY_LOCK_BIT, lock)) {
 		mutex_acquire(&zram->table_lock_map, 0, 1, _RET_IP_);
@@ -80,7 +102,8 @@ static __must_check bool slot_trylock(struct zram *zram, unsigned long index)
 
 static void slot_lock(struct zram *zram, unsigned long index)
 {
-	unsigned long *lock = &zram->table[index].__lock;
+	unsigned long head = zram_slot_aligned_head(index);
+	unsigned long *lock = &zram->table[head].__lock;
 
 	mutex_acquire(&zram->table_lock_map, 0, 0, _RET_IP_);
 	wait_on_bit_lock(lock, ZRAM_ENTRY_LOCK_BIT, TASK_UNINTERRUPTIBLE);
@@ -89,7 +112,8 @@ static void slot_lock(struct zram *zram, unsigned long index)
 
 static void slot_unlock(struct zram *zram, unsigned long index)
 {
-	unsigned long *lock = &zram->table[index].__lock;
+	unsigned long head = zram_slot_aligned_head(index);
+	unsigned long *lock = &zram->table[head].__lock;
 
 	mutex_release(&zram->table_lock_map, _RET_IP_);
 	clear_and_wake_up_bit(ZRAM_ENTRY_LOCK_BIT, lock);
@@ -356,11 +380,12 @@ static inline void zram_fill_page(void *ptr, unsigned long len,
 	memset_l(ptr, value, len / sizeof(unsigned long));
 }
 
-static bool page_same_filled(void *ptr, unsigned long *element)
+static bool page_same_filled(void *ptr, unsigned long *element,
+			     unsigned int page_size)
 {
 	unsigned long *page;
 	unsigned long val;
-	unsigned int pos, last_pos = PAGE_SIZE / sizeof(*page) - 1;
+	unsigned int pos, last_pos = page_size / sizeof(*page) - 1;
 
 	page = (unsigned long *)ptr;
 	val = page[0];
@@ -517,7 +542,7 @@ static ssize_t idle_store(struct device *dev, struct device_attribute *attr,
 static int read_from_zspool_raw(struct zram *zram, struct page *page,
 				unsigned long index);
 static int read_from_zspool(struct zram *zram, struct page *page,
-			    unsigned long index);
+			    unsigned long index, unsigned long page_size);
 
 struct zram_wb_ctl {
 	/* idle list is accessed only by the writeback task, no concurency */
@@ -1126,7 +1151,7 @@ static int zram_writeback_slots(struct zram *zram,
 		if (zram->compressed_wb)
 			err = read_from_zspool_raw(zram, req->page, index);
 		else
-			err = read_from_zspool(zram, req->page, index);
+			err = read_from_zspool(zram, req->page, index, PAGE_SIZE);
 		if (err)
 			goto next;
 		slot_unlock(zram, index);
@@ -1417,8 +1442,9 @@ static int decompress_bdev_page(struct zram *zram, struct page *page,
 	sg_set_page(sg, page, size, 0);
 
 	zstrm = zcomp_dstrm_get(zram->comps[prio], ZCOMP_DSTRM_EXCLUSIVE);
-	ret = zcomp_decompress(zram->comps[prio], zstrm, sg, size,
-			       zstrm->local_copy);
+	ret = zcomp_decompress(zram->comps[prio], zstrm,
+			       ZCOMP_DSTRM_EXCLUSIVE, sg, size,
+			       zstrm->local_copy, PAGE_SIZE);
 	if (!ret) {
 		void *dst = kmap_local_page(page);
 
@@ -2038,6 +2064,31 @@ static ssize_t debug_stat_show(struct device *dev,
 	return ret;
 }
 
+#ifdef CONFIG_ZRAM_MULTI_PAGES
+static ssize_t multi_pages_debug_stat_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct zram *zram = dev_to_zram(dev);
+	ssize_t ret;
+
+	guard(rwsem_read)(&zram->dev_lock);
+	ret = sysfs_emit(buf,
+			"zram_bio write/read multi_pages count:%8llu %8llu\n"
+			"zram_bio failed write/read multi_pages count: %8llu %8llu\n"
+			"zram_bio partial write/read multi_pages count: %8llu %8llu\n"
+			"multi_pages_miss_free: %8llu\n",
+			zram_stat_read(zram, ZRAM_STAT_BIO_WRITE_MULTI_PAGES),
+			zram_stat_read(zram, ZRAM_STAT_BIO_READ_MULTI_PAGES),
+			(u64)atomic64_read(&zram->stats.multi_pages_failed_writes),
+			(u64)atomic64_read(&zram->stats.multi_pages_failed_reads),
+			zram_stat_read(zram, ZRAM_STAT_BIO_WRITE_MULTI_PAGES_PARTIAL),
+			zram_stat_read(zram, ZRAM_STAT_BIO_READ_MULTI_PAGES_PARTIAL),
+			(u64)atomic64_read(&zram->stats.multi_pages_miss_free));
+
+	return ret;
+}
+#endif
+
 static void zram_meta_free(struct zram *zram, u64 disksize)
 {
 	unsigned long num_pages = disksize >> PAGE_SHIFT;
@@ -2048,7 +2099,7 @@ static void zram_meta_free(struct zram *zram, u64 disksize)
 
 	/* Free all pages that are still in this zram device */
 	for (index = 0; index < num_pages; index++)
-		slot_free(zram, index);
+		slot_free_group(zram, index, false, 1);
 
 	zs_destroy_pool(zram->mem_pool);
 	vfree(zram->table);
@@ -2059,6 +2110,7 @@ static void zram_meta_free(struct zram *zram, u64 disksize)
 static bool zram_meta_alloc(struct zram *zram, u64 disksize)
 {
 	unsigned long num_pages;
+	int i;
 
 	num_pages = disksize >> PAGE_SHIFT;
 	zram->table = vzalloc(array_size(num_pages, sizeof(*zram->table)));
@@ -2072,9 +2124,10 @@ static bool zram_meta_alloc(struct zram *zram, u64 disksize)
 		return false;
 	}
 
-	if (!huge_class_size)
-		huge_class_size = zs_huge_class_size(zram->mem_pool,
-						ZSMALLOC_TYPE_BASEPAGE);
+	for (i = 0; i < ZSMALLOC_TYPE_MAX; i++) {
+		if (!huge_class_size[i])
+			huge_class_size[i] = zs_huge_class_size(zram->mem_pool, i);
+	}
 
 	lockdep_register_key(&zram->table_lock_key);
 	lockdep_init_map(&zram->table_lock_map, "zram->table[index].lock",
@@ -2083,7 +2136,59 @@ static bool zram_meta_alloc(struct zram *zram, u64 disksize)
 	return true;
 }
 
-static void slot_free(struct zram *zram, unsigned long index)
+#ifdef CONFIG_ZRAM_MULTI_PAGES
+
+/*
+ * Count how many of the ZCOMP_MULTI_PAGES_NR slots at @index's aligned
+ * head still carry ZRAM_COMP_MULTI_PAGES, which is the number of live
+ * references to the multi-page group's object.
+ *
+ * The flags are changed under the head slot's lock.
+ */
+static inline int __test_multi_pages_comp(struct zram *zram,
+					 unsigned long index)
+{
+	unsigned long head = zram_slot_aligned_head(index);
+	int i, count = 0;
+
+	for (i = 0; i < ZCOMP_MULTI_PAGES_NR; i++) {
+		/*
+		 * Check the slot's multi-page flag without lock as a hint.
+		 * Callers will recheck while holding the head slot lock.
+		 */
+		if (data_race(READ_ONCE(zram->table[head + i].attr.flags)) &
+		    BIT(ZRAM_COMP_MULTI_PAGES))
+			count++;
+	}
+
+	return count;
+}
+
+static void set_slots_multi_pages(struct zram *zram, unsigned long index,
+				  int nr_pages)
+{
+	int i;
+
+	for (i = 0; i < nr_pages; i++)
+		set_slot_flag(zram, index + i, ZRAM_COMP_MULTI_PAGES);
+}
+#endif
+
+static unsigned int zram_slot_page_size(struct zram *zram, unsigned long index)
+{
+#ifdef CONFIG_ZRAM_MULTI_PAGES
+	if (__test_multi_pages_comp(zram, zram_slot_aligned_head(index)))
+		return ZCOMP_MULTI_PAGES_SIZE;
+#endif
+
+	return PAGE_SIZE;
+}
+
+/*
+ * Release the object at @index and subtract @nr_pages from pages_stored.
+ * @nr_pages must match what was accounted when the object was stored.
+ */
+static void slot_free(struct zram *zram, unsigned long index, int nr_pages)
 {
 	struct zs_handle *handle;
 
@@ -2102,7 +2207,7 @@ static void slot_free(struct zram *zram, unsigned long index)
 		 * ZRAM_HUGE flag for deferred decompression path.
 		 */
 		if (!test_slot_flag(zram, index, ZRAM_WB))
-			zram_stat_sub(zram, ZRAM_STAT_HUGE_PAGES, 1);
+			zram_stat_sub(zram, ZRAM_STAT_HUGE_PAGES, nr_pages);
 		clear_slot_flag(zram, index, ZRAM_HUGE);
 	}
 
@@ -2118,7 +2223,7 @@ static void slot_free(struct zram *zram, unsigned long index)
 	 */
 	if (test_slot_flag(zram, index, ZRAM_SAME)) {
 		clear_slot_flag(zram, index, ZRAM_SAME);
-		zram_stat_sub(zram, ZRAM_STAT_SAME_PAGES, 1);
+		zram_stat_sub(zram, ZRAM_STAT_SAME_PAGES, nr_pages);
 		goto out;
 	}
 
@@ -2131,44 +2236,89 @@ static void slot_free(struct zram *zram, unsigned long index)
 	zram_stat_sub(zram, ZRAM_STAT_COMPR_DATA_SIZE,
 		      get_slot_size(zram, index));
 out:
-	zram_stat_sub(zram, ZRAM_STAT_PAGES_STORED, 1);
+	zram_stat_sub(zram, ZRAM_STAT_PAGES_STORED, nr_pages);
 	zram->table[index].element = 0;
 	set_slot_size(zram, index, 0);
 }
 
+/*
+ * slot_free_group - Release the object of a slot or its compound group.
+ * @zram: the zram device.
+ * @index: slot index within the group.
+ * @keep_flags: true when replacing the object, which keeps the
+ *              ZRAM_COMP_MULTI_PAGES flags on the member slots; false
+ *              when destroying the group, which clears them.
+ * @new_nr_pages: number of pages of the object being installed or freed;
+ *                a full multi-page object claims the whole aligned range.
+ */
+static void slot_free_group(struct zram *zram, unsigned long index,
+			    bool keep_flags, int new_nr_pages)
+{
+#ifdef CONFIG_ZRAM_MULTI_PAGES
+	unsigned long head = zram_slot_aligned_head(index);
+	int nr_pages = 1;
+	int i;
+
+	if (__test_multi_pages_comp(zram, head)) {
+		index = head;
+		nr_pages = ZCOMP_MULTI_PAGES_NR;
+		if (!keep_flags) {
+			for (i = 0; i < nr_pages; i++)
+				clear_slot_flag(zram, head + i,
+						ZRAM_COMP_MULTI_PAGES);
+		}
+	}
+
+	slot_free(zram, index, nr_pages);
+
+	/*
+	 * Drop single-page objects left behind by a failed
+	 * zram_slot_free_notify trylock.  A full multi-page object claims
+	 * the whole aligned range even when the head was not a group yet.
+	 */
+	if (new_nr_pages == ZCOMP_MULTI_PAGES_NR) {
+		for (i = 1; i < new_nr_pages; i++)
+			slot_free(zram, head + i, 1);
+	}
+#else
+	(void)new_nr_pages;
+	slot_free(zram, index, 1);
+#endif
+}
+
 static int read_same_filled_page(struct zram *zram, struct page *page,
-				 unsigned long index)
+				 unsigned long index, unsigned long page_size)
 {
 	void *mem;
 
 	mem = kmap_local_page(page);
-	zram_fill_page(mem, PAGE_SIZE, zram->table[index].element);
+	zram_fill_page(mem, page_size, zram->table[index].element);
 	kunmap_local(mem);
 	return 0;
 }
 
 static int read_incompressible_page(struct zram *zram, struct page *page,
-				    unsigned long index)
+				    unsigned long index,
+				    unsigned long page_size)
 {
 	struct scatterlist sg[2];
 	struct zs_handle *handle;
-	void *src, *dst;
+	void *dst;
 
 	handle = &zram->table[index].handle;
-	zs_obj_read_sg_begin(zram->mem_pool, handle, sg, PAGE_SIZE);
+	zs_obj_read_sg_begin(zram->mem_pool, handle, sg, page_size);
 	/* an incompressible object never spans two pages */
-	src = kmap_local_page(sg_page(sg));
 	dst = kmap_local_page(page);
-	copy_page(dst, src);
+	sg_copy_to_buffer(sg, sg_nents(sg), dst, page_size);
 	kunmap_local(dst);
-	kunmap_local(src);
 	zs_obj_read_sg_end(zram->mem_pool, handle);
 
 	return 0;
 }
 
 static int read_compressed_page(struct zram *zram, struct page *page,
-				unsigned long index)
+				unsigned long index,
+				unsigned long page_size)
 {
 	enum zcomp_dstrm_mode mode = ZCOMP_DSTRM_EXCLUSIVE;
 	struct zcomp_dstrm *zstrm;
@@ -2188,7 +2338,8 @@ static int read_compressed_page(struct zram *zram, struct page *page,
 
 	zstrm = zcomp_dstrm_get(zram->comps[prio], mode);
 	dst = kmap_local_page(page);
-	ret = zcomp_decompress(zram->comps[prio], zstrm, sg, size, dst);
+	ret = zcomp_decompress(zram->comps[prio], zstrm, mode, sg, size, dst,
+			       page_size);
 	kunmap_local(dst);
 	zcomp_dstrm_put(zram->comps[prio], zstrm, mode);
 	zs_obj_read_sg_end(zram->mem_pool, handle);
@@ -2229,28 +2380,38 @@ static int read_from_zspool_raw(struct zram *zram, struct page *page,
  * Corresponding ZRAM slot should be locked.
  */
 static int read_from_zspool(struct zram *zram, struct page *page,
-			    unsigned long index)
+			    unsigned long index, unsigned long page_size)
 {
 	if (test_slot_flag(zram, index, ZRAM_SAME) ||
 	    !zs_handle_is_allocated(&zram->table[index].handle))
-		return read_same_filled_page(zram, page, index);
+		return read_same_filled_page(zram, page, index, page_size);
 
 	if (!test_slot_flag(zram, index, ZRAM_HUGE))
-		return read_compressed_page(zram, page, index);
+		return read_compressed_page(zram, page, index, page_size);
 	else
-		return read_incompressible_page(zram, page, index);
+		return read_incompressible_page(zram, page, index, page_size);
 }
 
-static int zram_read_page(struct zram *zram, struct page *page,
-			  unsigned long index, struct bio *parent)
+static int zram_read_page_size(struct zram *zram, struct page *page,
+			       unsigned long index, struct bio *parent,
+			       unsigned long page_size)
 {
 	int ret;
 
 	slot_lock(zram, index);
+#ifdef CONFIG_ZRAM_MULTI_PAGES
+	/*
+	 * A slot under swapin is alive in the swap layer, so the allocator
+	 * cannot hand it out to another swapout.  A concurrent swapout
+	 * cannot free this slot through zram write while it is being read.
+	 */
+	WARN_ON_ONCE(page_size != PAGE_SIZE &&
+		     !__test_multi_pages_comp(zram, index));
+#endif
 	mark_slot_accessed(zram, index);
 	if (!test_slot_flag(zram, index, ZRAM_WB)) {
 		/* Slot should be locked through out the function call */
-		ret = read_from_zspool(zram, page, index);
+		ret = read_from_zspool(zram, page, index, page_size);
 		slot_unlock(zram, index);
 	} else {
 		unsigned long blk_idx = zram->table[index].blk_idx;
@@ -2264,6 +2425,12 @@ static int zram_read_page(struct zram *zram, struct page *page,
 	}
 
 	return ret;
+}
+
+static int zram_read_page(struct zram *zram, struct page *page,
+			  unsigned long index, struct bio *parent)
+{
+	return zram_read_page_size(zram, page, index, parent, PAGE_SIZE);
 }
 
 /*
@@ -2294,111 +2461,193 @@ static int zram_bvec_read(struct zram *zram, struct bio_vec *bvec,
 }
 
 static int write_same_filled_page(struct zram *zram, unsigned long fill,
-				  unsigned long index)
+				  unsigned long index, int nr_pages)
 {
-	slot_lock(zram, index);
-	slot_free(zram, index);
+	slot_free_group(zram, index, true, nr_pages);
 	set_slot_flag(zram, index, ZRAM_SAME);
 	zram->table[index].element = fill;
 	mark_slot_accessed(zram, index);
-	slot_unlock(zram, index);
 
-	zram_stat_add(zram, ZRAM_STAT_SAME_PAGES, 1);
-	zram_stat_add(zram, ZRAM_STAT_PAGES_STORED, 1);
+	zram_stat_add(zram, ZRAM_STAT_SAME_PAGES, nr_pages);
+	zram_stat_add(zram, ZRAM_STAT_PAGES_STORED, nr_pages);
 
 	return 0;
 }
 
 static int write_incompressible_page(struct zram *zram, struct page *page,
-				     unsigned long index)
+				     unsigned long index, unsigned int page_size,
+				     int nr_pages)
 {
+	struct zs_handle *tmp;
 	void *src;
 	int ret;
 
-	slot_lock(zram, index);
-	slot_free(zram, index);
+	/* Same replace-after-success pattern as write_compressed_page(). */
+	tmp = kzalloc_obj(struct zs_handle, GFP_NOIO);
+	if (!tmp)
+		return -ENOMEM;
+
 	src = kmap_local_page(page);
-	ret = zs_store(zram->mem_pool, &zram->table[index].handle, src,
-		       PAGE_SIZE, GFP_NOIO | __GFP_NOWARN |
+	ret = zs_store(zram->mem_pool, tmp, src, page_size,
+		       GFP_NOIO | __GFP_NOWARN |
 		       __GFP_HIGHMEM | __GFP_MOVABLE, page_to_nid(page));
 	kunmap_local(src);
 	if (ret) {
-		slot_unlock(zram, index);
+		kfree(tmp);
 		return ret;
 	}
+
+	slot_free_group(zram, index, true, nr_pages);
+	zs_rebind_handle(zram->mem_pool, &zram->table[index].handle, tmp);
+	kfree(tmp);
 
 	update_used_max(zram);
 
 	set_slot_flag(zram, index, ZRAM_HUGE);
-	set_slot_size(zram, index, PAGE_SIZE);
+	set_slot_size(zram, index, page_size);
 	mark_slot_accessed(zram, index);
-	slot_unlock(zram, index);
 
-	zram_stat_add(zram, ZRAM_STAT_COMPR_DATA_SIZE, PAGE_SIZE);
-	zram_stat_add(zram, ZRAM_STAT_HUGE_PAGES, 1);
-	zram_stat_add(zram, ZRAM_STAT_HUGE_PAGES_SINCE, 1);
-	zram_stat_add(zram, ZRAM_STAT_PAGES_STORED, 1);
+	zram_stat_add(zram, ZRAM_STAT_COMPR_DATA_SIZE, page_size);
+	zram_stat_add(zram, ZRAM_STAT_HUGE_PAGES, nr_pages);
+	zram_stat_add(zram, ZRAM_STAT_HUGE_PAGES_SINCE, nr_pages);
+	zram_stat_add(zram, ZRAM_STAT_PAGES_STORED, nr_pages);
 
 	return 0;
 }
 
-static int zram_write_page(struct zram *zram, struct page *page,
-			   unsigned long index)
+static int write_compressed_page(struct zram *zram, struct page *page,
+				 unsigned long index, struct zcomp_cstrm *zstrm,
+				 unsigned int comp_len, int nr_pages)
 {
-	int ret = 0;
-	unsigned int comp_len;
-	void *mem;
-	struct zcomp_cstrm *zstrm;
-	unsigned long element;
-	bool same_filled;
+	struct zs_handle *tmp;
+	int ret;
 
-	mem = kmap_local_page(page);
-	same_filled = page_same_filled(mem, &element);
-	kunmap_local(mem);
-	if (same_filled)
-		return write_same_filled_page(zram, element, index);
-
-	if (!zram_can_store_page(zram))
+	/*
+	 * Store the new object into a temporary handle first, then free
+	 * the old object and rebind the new object to the slot after
+	 * zs_store() succeeds.  This preserves the old object if
+	 * zs_store() fails.
+	 */
+	tmp = kzalloc_obj(struct zs_handle, GFP_NOIO);
+	if (!tmp)
 		return -ENOMEM;
 
-	zstrm = zcomp_cstrm_get(zram->comps[ZRAM_PRIMARY_COMP]);
-	mem = kmap_local_page(page);
-	ret = zcomp_compress(zram->comps[ZRAM_PRIMARY_COMP], zstrm,
-			     mem, &comp_len);
-	kunmap_local(mem);
-
-	if (unlikely(ret)) {
-		zcomp_cstrm_put(zstrm);
-		pr_err("Compression failed! err=%d\n", ret);
-		return ret;
-	}
-
-	if (comp_len >= huge_class_size) {
-		zcomp_cstrm_put(zstrm);
-		return write_incompressible_page(zram, page, index);
-	}
-
-	slot_lock(zram, index);
-	slot_free(zram, index);
-	ret = zs_store(zram->mem_pool, &zram->table[index].handle,
-		       zstrm->buffer, comp_len,
+	ret = zs_store(zram->mem_pool, tmp, zstrm->buffer, comp_len,
 		       GFP_NOIO | __GFP_NOWARN |
 		       __GFP_HIGHMEM | __GFP_MOVABLE, page_to_nid(page));
-	zcomp_cstrm_put(zstrm);
 	if (ret) {
-		slot_unlock(zram, index);
+		kfree(tmp);
 		return ret;
 	}
+
+	slot_free_group(zram, index, true, nr_pages);
+	zs_rebind_handle(zram->mem_pool, &zram->table[index].handle, tmp);
+	kfree(tmp);
 
 	update_used_max(zram);
 
 	set_slot_size(zram, index, comp_len);
 	mark_slot_accessed(zram, index);
-	slot_unlock(zram, index);
 
 	/* Update stats */
-	zram_stat_add(zram, ZRAM_STAT_PAGES_STORED, 1);
+	zram_stat_add(zram, ZRAM_STAT_PAGES_STORED, nr_pages);
 	zram_stat_add(zram, ZRAM_STAT_COMPR_DATA_SIZE, comp_len);
+
+	return 0;
+}
+
+/*
+ * @zstrm == NULL: caller does not hold the slot lock.  Get the stream,
+ *                 compress, and take the slot lock only around the store.
+ * @zstrm != NULL: caller got @zstrm before taking the slot lock and still
+ *                 holds both.  Do not lock, and do not put @zstrm.
+ */
+static int __zram_write_page(struct zram *zram, struct page *page,
+			     unsigned long index, unsigned int page_size,
+			     struct zcomp_cstrm *zstrm)
+{
+	int ret;
+	void *mem;
+	bool same_filled;
+	bool huge = false;
+	unsigned long element;
+	unsigned int comp_len = 0;
+	bool locked = (zstrm != NULL);
+	int huge_class_idx = ZSMALLOC_TYPE_BASEPAGE;
+	int nr_pages = page_size >> PAGE_SHIFT;
+
+#ifdef CONFIG_ZRAM_MULTI_PAGES
+	if (page_size > PAGE_SIZE)
+		huge_class_idx = ZSMALLOC_TYPE_MULTI_PAGES;
+#endif
+
+	mem = kmap_local_page(page);
+	same_filled = page_same_filled(mem, &element, page_size);
+	kunmap_local(mem);
+
+	if (!same_filled) {
+		if (!zram_can_store_page(zram))
+			return -ENOMEM;
+		if (!locked)
+			zstrm = zcomp_cstrm_get(zram->comps[ZRAM_PRIMARY_COMP]);
+		mem = kmap_local_page(page);
+		ret = zcomp_compress(zram->comps[ZRAM_PRIMARY_COMP], zstrm,
+				     mem, page_size, &comp_len);
+		kunmap_local(mem);
+
+		if (unlikely(ret)) {
+			if (!locked)
+				zcomp_cstrm_put(zstrm);
+			pr_err("Compression failed! err=%d\n", ret);
+			return ret;
+		}
+
+		if (comp_len >= huge_class_size[huge_class_idx]) {
+			huge = true;
+			if (!locked) {
+				zcomp_cstrm_put(zstrm);
+				zstrm = NULL;
+			}
+		}
+	}
+
+	if (!locked)
+		slot_lock(zram, index);
+	if (same_filled)
+		ret = write_same_filled_page(zram, element, index, nr_pages);
+	else if (huge)
+		ret = write_incompressible_page(zram, page, index, page_size,
+						nr_pages);
+	else
+		ret = write_compressed_page(zram, page, index, zstrm, comp_len,
+					    nr_pages);
+	if (!locked) {
+		slot_unlock(zram, index);
+		if (zstrm)
+			zcomp_cstrm_put(zstrm);
+	}
+
+	return ret;
+}
+
+static int zram_write_page(struct zram *zram, struct page *page,
+			   unsigned long index, unsigned int page_size)
+{
+	int ret;
+	struct zcomp_cstrm *zstrm;
+
+	if (page_size == PAGE_SIZE)
+		return __zram_write_page(zram, page, index, PAGE_SIZE, NULL);
+
+	zstrm = zcomp_cstrm_get(zram->comps[ZRAM_PRIMARY_COMP]);
+	slot_lock(zram, index);
+	ret = __zram_write_page(zram, page, index, page_size, zstrm);
+#ifdef CONFIG_ZRAM_MULTI_PAGES
+	if (!ret)
+		set_slots_multi_pages(zram, index, page_size >> PAGE_SHIFT);
+#endif
+	slot_unlock(zram, index);
+	zcomp_cstrm_put(zstrm);
 
 	return ret;
 }
@@ -2418,7 +2667,7 @@ static int zram_bvec_write_partial(struct zram *zram, struct bio_vec *bvec,
 	ret = zram_read_page(zram, page, index, NULL);
 	if (!ret) {
 		memcpy_from_bvec(page_address(page) + offset, bvec);
-		ret = zram_write_page(zram, page, index);
+		ret = zram_write_page(zram, page, index, PAGE_SIZE);
 	}
 	__free_page(page);
 	return ret;
@@ -2429,7 +2678,7 @@ static int zram_bvec_write(struct zram *zram, struct bio_vec *bvec,
 {
 	if (is_partial_io(bvec))
 		return zram_bvec_write_partial(zram, bvec, index, offset);
-	return zram_write_page(zram, bvec->bv_page, index);
+	return zram_write_page(zram, bvec->bv_page, index, PAGE_SIZE);
 }
 
 #ifdef CONFIG_ZRAM_MULTI_COMP
@@ -2517,7 +2766,7 @@ static int recompress_slot(struct zram *zram, unsigned long index,
 	if (comp_len_old < threshold)
 		return 0;
 
-	ret = read_from_zspool(zram, page, index);
+	ret = read_from_zspool(zram, page, index, PAGE_SIZE);
 	if (ret)
 		return ret;
 
@@ -2530,7 +2779,8 @@ static int recompress_slot(struct zram *zram, unsigned long index,
 
 	zstrm = zcomp_cstrm_get(zram->comps[prio]);
 	src = kmap_local_page(page);
-	ret = zcomp_compress(zram->comps[prio], zstrm, src, &comp_len_new);
+	ret = zcomp_compress(zram->comps[prio], zstrm, src, PAGE_SIZE,
+			      &comp_len_new);
 	kunmap_local(src);
 
 	/*
@@ -2583,7 +2833,7 @@ static int recompress_slot(struct zram *zram, unsigned long index,
 	if (ret)
 		return ret;
 
-	slot_free(zram, index);
+	slot_free(zram, index, 1);
 	zs_rebind_handle(zram->mem_pool, &zram->table[index].handle,
 			 &zram->recomp_handle);
 	set_slot_size(zram, index, comp_len_new);
@@ -2670,7 +2920,7 @@ static ssize_t recompress_store(struct device *dev,
 		}
 	}
 
-	if (threshold >= huge_class_size)
+	if (threshold >= huge_class_size[ZSMALLOC_TYPE_BASEPAGE])
 		return -EINVAL;
 
 	guard(rwsem_write)(&zram->dev_lock);
@@ -2744,8 +2994,12 @@ static void zram_bio_discard(struct zram *zram, struct bio *bio)
 {
 	size_t n = bio->bi_iter.bi_size;
 	unsigned long index = bio->bi_iter.bi_sector >> SECTORS_PER_PAGE_SHIFT;
-	u32 offset = (bio->bi_iter.bi_sector & (SECTORS_PER_PAGE - 1)) <<
+	unsigned long head = zram_slot_aligned_head(index);
+	u32 page_offset = (bio->bi_iter.bi_sector & (SECTORS_PER_PAGE - 1)) <<
 			SECTOR_SHIFT;
+	unsigned int page_size;
+	unsigned long data_head;
+	u32 offset;
 
 	/*
 	 * zram manages data in physical block size units. Because logical block
@@ -2756,49 +3010,369 @@ static void zram_bio_discard(struct zram *zram, struct bio *bio)
 	 * and re-compressing and then re-storing it, this isn't reasonable
 	 * because our intent with a discard request is to save memory.  So
 	 * skipping this logical block is appropriate here.
+	 *
+	 * For a multi-page group, the offset can be inside a
+	 * ZCOMP_MULTI_PAGES_SIZE object.  We also do not want to read part
+	 * of the object and re-compress it, so skip the whole group.
 	 */
-	if (offset) {
-		if (n <= (PAGE_SIZE - offset))
-			goto end_bio;
+	slot_lock(zram, head);
+	page_size = zram_slot_page_size(zram, index);
+	data_head = page_size == PAGE_SIZE ? index : head;
+	offset = page_offset + ((index - data_head) << PAGE_SHIFT);
 
-		n -= (PAGE_SIZE - offset);
-		index++;
+	if (offset) {
+		if (n <= page_size - offset) {
+			slot_unlock(zram, head);
+			goto end_bio;
+		}
+		n -= page_size - offset;
+		index = data_head + (page_size >> PAGE_SHIFT);
 	}
+	slot_unlock(zram, head);
 
 	while (n >= PAGE_SIZE) {
-		slot_lock(zram, index);
-		slot_free(zram, index);
-		slot_unlock(zram, index);
-		zram_stat_add(zram, ZRAM_STAT_NOTIFY_FREE, 1);
-		index++;
-		n -= PAGE_SIZE;
+		head = zram_slot_aligned_head(index);
+		slot_lock(zram, head);
+		page_size = zram_slot_page_size(zram, index);
+		data_head = page_size == PAGE_SIZE ? index : head;
+		if (n < page_size) {
+			/* the request ends inside this object, leave it alone */
+			slot_unlock(zram, head);
+			break;
+		}
+		slot_free_group(zram, index, false, page_size >> PAGE_SHIFT);
+		slot_unlock(zram, head);
+		zram_stat_add(zram, ZRAM_STAT_NOTIFY_FREE,
+			      page_size >> PAGE_SHIFT);
+		index = data_head + (page_size >> PAGE_SHIFT);
+		n -= page_size;
 	}
 
 end_bio:
 	bio_endio(bio);
 }
 
+static int zram_bio_read_one_page(struct zram *zram, struct bio *bio,
+				  struct bvec_iter *iter)
+{
+	unsigned long index = iter->bi_sector >> SECTORS_PER_PAGE_SHIFT;
+	u32 offset = (iter->bi_sector & (SECTORS_PER_PAGE - 1)) << SECTOR_SHIFT;
+	struct bio_vec bv = bio_iter_iovec(bio, *iter);
+	int ret;
+
+	bv.bv_len = min_t(u32, bv.bv_len, PAGE_SIZE - offset);
+	ret = zram_bvec_read(zram, &bv, index, offset, bio);
+	if (ret < 0)
+		return ret;
+	flush_dcache_page(bv.bv_page);
+	bio_advance_iter_single(bio, iter, bv.bv_len);
+	return 0;
+}
+
+static int zram_bio_write_one_page(struct zram *zram, struct bio *bio,
+				   struct bvec_iter *iter)
+{
+	unsigned long index = iter->bi_sector >> SECTORS_PER_PAGE_SHIFT;
+	u32 offset = (iter->bi_sector & (SECTORS_PER_PAGE - 1)) << SECTOR_SHIFT;
+	struct bio_vec bv = bio_iter_iovec(bio, *iter);
+	int ret;
+
+	bv.bv_len = min_t(u32, bv.bv_len, PAGE_SIZE - offset);
+
+	ret = zram_bvec_write(zram, &bv, index, offset);
+	if (ret < 0)
+		return ret;
+
+	bio_advance_iter_single(bio, iter, bv.bv_len);
+
+	return 0;
+}
+
+#ifdef CONFIG_ZRAM_MULTI_PAGES
+
+static inline bool is_multi_pages_partial_io(struct bio_vec *bvec)
+{
+	return bvec->bv_len != ZCOMP_MULTI_PAGES_SIZE;
+}
+
+static int zram_read_partial_from_zspool(struct zram *zram, struct bio_vec *bvec,
+					unsigned long index, int offset)
+{
+	struct zs_handle *handle = &zram->table[index].handle;
+	struct zcomp_dstrm *zstrm;
+	struct scatterlist sg[2];
+	unsigned int size;
+	void *src, *dst;
+	u32 prio;
+	int ret;
+	unsigned long page_size = ZCOMP_MULTI_PAGES_SIZE;
+
+	if (test_slot_flag(zram, index, ZRAM_SAME) ||
+	    !zs_handle_is_allocated(handle)) {
+		void *mem;
+
+		mem = kmap_local_page(bvec->bv_page);
+		zram_fill_page(mem + bvec->bv_offset, bvec->bv_len,
+			       zram->table[index].element);
+		kunmap_local(mem);
+		return 0;
+	}
+
+	size = get_slot_size(zram, index);
+	zs_obj_read_sg_begin(zram->mem_pool, handle, sg, size);
+
+	if (size == page_size) {
+		src = kmap_local_page(sg_page(sg));
+		dst = kmap_local_page(bvec->bv_page);
+		memcpy(dst + bvec->bv_offset, src + offset, bvec->bv_len);
+		kunmap_local(dst);
+		kunmap_local(src);
+		ret = 0;
+	} else {
+		prio = get_slot_comp_priority(zram, index);
+		zstrm = zcomp_dstrm_get(zram->comps[prio],
+					ZCOMP_DSTRM_EXCLUSIVE);
+		ret = zcomp_decompress(zram->comps[prio], zstrm,
+				       ZCOMP_DSTRM_EXCLUSIVE, sg, size,
+				       zstrm->decomp_buf, page_size);
+		if (!ret) {
+			dst = kmap_local_page(bvec->bv_page);
+			memcpy(dst + bvec->bv_offset,
+			       zstrm->decomp_buf + offset, bvec->bv_len);
+			kunmap_local(dst);
+		}
+		zcomp_dstrm_put(zram->comps[prio], zstrm,
+				ZCOMP_DSTRM_EXCLUSIVE);
+	}
+	zs_obj_read_sg_end(zram->mem_pool, handle);
+
+	return ret;
+}
+
+static int zram_bvec_read_multi_pages_partial(struct zram *zram,
+					      struct bio_vec *bvec,
+					      unsigned long index, int offset,
+					      struct bio *bio)
+{
+	int ret;
+
+	slot_lock(zram, index);
+	/*
+	 * Same as zram_read_page_size(): a slot under swapin is alive in
+	 * the swap layer and cannot be freed by a concurrent swapout.
+	 */
+	WARN_ON_ONCE(!__test_multi_pages_comp(zram, index));
+	mark_slot_accessed(zram, index);
+
+	if (!test_slot_flag(zram, index, ZRAM_WB)) {
+		ret = zram_read_partial_from_zspool(zram, bvec, index, offset);
+		slot_unlock(zram, index);
+	} else {
+		unsigned long blk_idx = zram->table[index].blk_idx;
+
+		slot_unlock(zram, index);
+		ret = read_from_bdev(zram, bvec->bv_page, index, blk_idx, bio);
+	}
+
+	if (WARN_ON(ret < 0))
+		pr_err("Decompression failed! err=%d, page=%lu offset=%d\n",
+		       ret, index, offset);
+	if (!ret)
+		zram_stat_add(zram, ZRAM_STAT_BIO_READ_MULTI_PAGES_PARTIAL, 1);
+
+	return ret;
+}
+
+static int zram_bvec_read_multi_pages(struct zram *zram, struct bio_vec *bvec,
+				      unsigned long index, int offset,
+				      struct bio *bio)
+{
+	if (is_multi_pages_partial_io(bvec))
+		return zram_bvec_read_multi_pages_partial(zram, bvec, index,
+							  offset, bio);
+
+	return zram_read_page_size(zram, bvec->bv_page, index, bio,
+				   ZCOMP_MULTI_PAGES_SIZE);
+}
+
+static int zram_bvec_write_multi_pages_partial(struct zram *zram,
+					       struct bio_vec *bvec,
+					       unsigned long index, int offset,
+					       struct bio *bio)
+{
+	struct page *page;
+	void *src, *dst;
+	unsigned int first, last, i;
+	int ret;
+	struct zcomp_cstrm *zstrm;
+
+	page = alloc_pages(GFP_NOIO | __GFP_COMP, ZCOMP_MULTI_PAGES_ORDER);
+	if (!page)
+		return -ENOMEM;
+	zstrm = zcomp_cstrm_get(zram->comps[ZRAM_PRIMARY_COMP]);
+
+	/*
+	 * Recheck the MULTI flags under the slot lock.  The multi-page
+	 * group may have been released since the hint.  If so, let the
+	 * caller retry this position through the single-page path.
+	 */
+	slot_lock(zram, index);
+	if (!__test_multi_pages_comp(zram, index)) {
+		slot_unlock(zram, index);
+		zcomp_cstrm_put(zstrm);
+		__free_pages(page, ZCOMP_MULTI_PAGES_ORDER);
+		return -EAGAIN;
+	}
+	mark_slot_accessed(zram, index);
+
+	ret = read_from_zspool(zram, page, index, ZCOMP_MULTI_PAGES_SIZE);
+	if (!ret) {
+		src = kmap_local_page(bvec->bv_page);
+		dst = kmap_local_page(page);
+		memcpy(dst + offset, src + bvec->bv_offset, bvec->bv_len);
+		kunmap_local(dst);
+		kunmap_local(src);
+
+		zram_stat_add(zram, ZRAM_STAT_BIO_WRITE_MULTI_PAGES_PARTIAL, 1);
+		ret = __zram_write_page(zram, page, index,
+					ZCOMP_MULTI_PAGES_SIZE, zstrm);
+		if (!ret) {
+			first = offset >> PAGE_SHIFT;
+			last = (offset + bvec->bv_len - 1) >> PAGE_SHIFT;
+			for (i = first; i <= last; i++)
+				set_slot_flag(zram, index + i,
+					      ZRAM_COMP_MULTI_PAGES);
+		}
+	}
+	slot_unlock(zram, index);
+	zcomp_cstrm_put(zstrm);
+
+	__free_pages(page, ZCOMP_MULTI_PAGES_ORDER);
+	return ret;
+}
+
+static int zram_bvec_write_multi_pages(struct zram *zram, struct bio_vec *bvec,
+				       unsigned long index, int offset,
+				       struct bio *bio)
+{
+	if (is_multi_pages_partial_io(bvec))
+		return zram_bvec_write_multi_pages_partial(zram, bvec, index,
+							   offset, bio);
+
+	return zram_write_page(zram, bvec->bv_page, index,
+			       ZCOMP_MULTI_PAGES_SIZE);
+}
+
+static int zram_bio_read_group(struct zram *zram, struct bio *bio,
+			       struct bvec_iter *iter)
+{
+	unsigned long page = iter->bi_sector >> SECTORS_PER_PAGE_SHIFT;
+	unsigned long index = zram_slot_aligned_head(page);
+	u32 offset = (iter->bi_sector & (SECTORS_PER_MULTI_PAGE - 1)) <<
+		SECTOR_SHIFT;
+	struct bio_vec bv = multi_pages_bio_iter_iovec(bio, *iter);
+	int ret;
+
+	zram_stat_add(zram, ZRAM_STAT_BIO_READ_MULTI_PAGES, 1);
+	bv.bv_len = min_t(u32, bv.bv_len, ZCOMP_MULTI_PAGES_SIZE - offset);
+
+	ret = zram_bvec_read_multi_pages(zram, &bv, index, offset, bio);
+	if (ret < 0) {
+		if (ret != -EAGAIN)
+			atomic64_inc(&zram->stats.multi_pages_failed_reads);
+		return ret;
+	}
+
+	flush_dcache_page(bv.bv_page);
+	bio_advance_iter_single(bio, iter, bv.bv_len);
+	return 0;
+}
+
+static bool zram_want_multi_write(struct zram *zram, struct bio *bio,
+				  struct bvec_iter *iter)
+{
+	unsigned long index = iter->bi_sector >> SECTORS_PER_PAGE_SHIFT;
+	u32 offset = (iter->bi_sector & (SECTORS_PER_MULTI_PAGE - 1)) <<
+		SECTOR_SHIFT;
+
+	if ((bio->bi_opf & REQ_SWAP) && !offset &&
+			iter->bi_size >= ZCOMP_MULTI_PAGES_SIZE)
+		return true;
+
+	return __test_multi_pages_comp(zram, index);
+}
+
+static int zram_bio_write_group(struct zram *zram, struct bio *bio,
+				struct bvec_iter *iter)
+{
+	unsigned long page = iter->bi_sector >> SECTORS_PER_PAGE_SHIFT;
+	unsigned long index = zram_slot_aligned_head(page);
+	u32 offset = (iter->bi_sector & (SECTORS_PER_MULTI_PAGE - 1)) <<
+		SECTOR_SHIFT;
+	struct bio_vec bv = multi_pages_bio_iter_iovec(bio, *iter);
+	int ret;
+
+	bv.bv_len = min_t(u32, bv.bv_len, ZCOMP_MULTI_PAGES_SIZE - offset);
+
+	zram_stat_add(zram, ZRAM_STAT_BIO_WRITE_MULTI_PAGES, 1);
+	ret = zram_bvec_write_multi_pages(zram, &bv, index, offset, bio);
+	if (ret < 0) {
+		if (ret != -EAGAIN)
+			atomic64_inc(&zram->stats.multi_pages_failed_writes);
+		return ret;
+	}
+	bio_advance_iter_single(bio, iter, bv.bv_len);
+	return 0;
+}
+
+#else /* CONFIG_ZRAM_MULTI_PAGES */
+
+static inline int __test_multi_pages_comp(struct zram *zram,
+					  unsigned long index)
+{
+	return 0;
+}
+
+static inline int zram_bio_read_group(struct zram *zram, struct bio *bio,
+				      struct bvec_iter *iter)
+{
+	return -EAGAIN;
+}
+
+static inline bool zram_want_multi_write(struct zram *zram, struct bio *bio,
+					 struct bvec_iter *iter)
+{
+	return false;
+}
+
+static inline int zram_bio_write_group(struct zram *zram, struct bio *bio,
+				       struct bvec_iter *iter)
+{
+	return -EAGAIN;
+}
+
+#endif
+
 static void zram_bio_read(struct zram *zram, struct bio *bio)
 {
 	unsigned long start_time = bio_start_io_acct(bio);
 	struct bvec_iter iter = bio->bi_iter;
+	int ret;
 
 	do {
 		unsigned long index = iter.bi_sector >> SECTORS_PER_PAGE_SHIFT;
-		u32 offset = (iter.bi_sector & (SECTORS_PER_PAGE - 1)) <<
-				SECTOR_SHIFT;
-		struct bio_vec bv = bio_iter_iovec(bio, iter);
 
-		bv.bv_len = min_t(u32, bv.bv_len, PAGE_SIZE - offset);
+		ret = -EAGAIN;
 
-		if (zram_bvec_read(zram, &bv, index, offset, bio) < 0) {
+		if (__test_multi_pages_comp(zram, index))
+			ret = zram_bio_read_group(zram, bio, &iter);
+		if (ret == -EAGAIN)
+			ret = zram_bio_read_one_page(zram, bio, &iter);
+		if (ret < 0) {
 			atomic64_inc(&zram->stats.failed_reads);
 			bio->bi_status = BLK_STS_IOERR;
 			break;
 		}
-		flush_dcache_page(bv.bv_page);
-
-		bio_advance_iter_single(bio, &iter, bv.bv_len);
 	} while (iter.bi_size);
 
 	bio_end_io_acct(bio, start_time);
@@ -2809,22 +3383,19 @@ static void zram_bio_write(struct zram *zram, struct bio *bio)
 {
 	unsigned long start_time = bio_start_io_acct(bio);
 	struct bvec_iter iter = bio->bi_iter;
+	int ret;
 
 	do {
-		unsigned long index = iter.bi_sector >> SECTORS_PER_PAGE_SHIFT;
-		u32 offset = (iter.bi_sector & (SECTORS_PER_PAGE - 1)) <<
-				SECTOR_SHIFT;
-		struct bio_vec bv = bio_iter_iovec(bio, iter);
-
-		bv.bv_len = min_t(u32, bv.bv_len, PAGE_SIZE - offset);
-
-		if (zram_bvec_write(zram, &bv, index, offset) < 0) {
+		ret = -EAGAIN;
+		if (zram_want_multi_write(zram, bio, &iter))
+			ret = zram_bio_write_group(zram, bio, &iter);
+		if (ret == -EAGAIN)
+			ret = zram_bio_write_one_page(zram, bio, &iter);
+		if (ret < 0) {
 			atomic64_inc(&zram->stats.failed_writes);
 			bio->bi_status = BLK_STS_IOERR;
 			break;
 		}
-
-		bio_advance_iter_single(bio, &iter, bv.bv_len);
 	} while (iter.bi_size);
 
 	bio_end_io_acct(bio, start_time);
@@ -2858,18 +3429,57 @@ static void zram_submit_bio(struct bio *bio)
 static void zram_slot_free_notify(struct block_device *bdev,
 				unsigned long index)
 {
-	struct zram *zram;
-
-	zram = bdev->bd_disk->private_data;
+	struct zram *zram = bdev->bd_disk->private_data;
 
 	zram_stat_add(zram, ZRAM_STAT_NOTIFY_FREE, 1);
+
+#ifdef CONFIG_ZRAM_MULTI_PAGES
+	{
+		int nr_multi;
+
+		/*
+		 * slot_trylock() takes the bit-lock of @index's aligned
+		 * head, so this free serializes with every other slot
+		 * operation on the multi-page group.  On failure, skip
+		 * this free, same as the single-page path.
+		 */
+		if (!slot_trylock(zram, index)) {
+			atomic64_inc(&zram->stats.miss_free);
+			if (__test_multi_pages_comp(zram, index))
+				atomic64_inc(&zram->stats.multi_pages_miss_free);
+			return;
+		}
+
+		nr_multi = __test_multi_pages_comp(zram, index);
+		if (!nr_multi) {
+			/*
+			 * No multi-page group here.  @index owns a single-page object,
+			 * or was never written to zram.
+			 */
+			slot_free(zram, index, 1);
+		} else if (nr_multi == 1 &&
+			   test_slot_flag(zram, index,
+					  ZRAM_COMP_MULTI_PAGES)) {
+			/*
+			 * If we hold the last MULTI_PAGE flag, drop it and
+			 * release the head slot.
+			 */
+			slot_free_group(zram, index, false,
+					ZCOMP_MULTI_PAGES_NR);
+		} else {
+			clear_slot_flag(zram, index, ZRAM_COMP_MULTI_PAGES);
+		}
+
+		slot_unlock(zram, index);
+	}
+#else
 	if (!slot_trylock(zram, index)) {
 		atomic64_inc(&zram->stats.miss_free);
 		return;
 	}
-
-	slot_free(zram, index);
+	slot_free(zram, index, 1);
 	slot_unlock(zram, index);
+#endif
 }
 
 static void zram_comp_params_reset(struct zram *zram)
@@ -2952,7 +3562,7 @@ static ssize_t disksize_store(struct device *dev, struct device_attribute *attr,
 		return -EBUSY;
 	}
 
-	disksize = PAGE_ALIGN(disksize);
+	disksize = ALIGN(disksize, ZCOMP_MULTI_PAGES_SIZE);
 	num_pages = disksize >> PAGE_SHIFT;
 	/* Slots are addressed by an unsigned long index */
 	if (!num_pages || ((u64)num_pages << PAGE_SHIFT) != disksize)
@@ -3050,6 +3660,9 @@ static const struct block_device_operations zram_devops = {
 static DEVICE_ATTR_RO(io_stat);
 static DEVICE_ATTR_RO(mm_stat);
 static DEVICE_ATTR_RO(debug_stat);
+#ifdef CONFIG_ZRAM_MULTI_PAGES
+static DEVICE_ATTR_RO(multi_pages_debug_stat);
+#endif
 static DEVICE_ATTR_WO(compact);
 static DEVICE_ATTR_RW(disksize);
 static DEVICE_ATTR_RO(initstate);
@@ -3094,6 +3707,9 @@ static struct attribute *zram_disk_attrs[] = {
 	&dev_attr_io_stat.attr,
 	&dev_attr_mm_stat.attr,
 	&dev_attr_debug_stat.attr,
+#ifdef CONFIG_ZRAM_MULTI_PAGES
+	&dev_attr_multi_pages_debug_stat.attr,
+#endif
 #ifdef CONFIG_ZRAM_MULTI_COMP
 	&dev_attr_recomp_algorithm.attr,
 	&dev_attr_recompress.attr,
@@ -3127,9 +3743,13 @@ static int zram_add(void)
 		 * logical blocks in the part of the request range which isn't
 		 * aligned to physical block size.  So we can't ensure that all
 		 * discarded logical blocks are zeroed.
+		 *
+		 * Multi-page compression does not support write zeroes.
 		 */
 #if ZRAM_LOGICAL_BLOCK_SIZE == PAGE_SIZE
+#if !IS_ENABLED(CONFIG_ZRAM_MULTI_PAGES)
 		.max_write_zeroes_sectors	= UINT_MAX,
+#endif
 #endif
 		.features			= BLK_FEAT_STABLE_WRITES |
 						  BLK_FEAT_SYNCHRONOUS,
