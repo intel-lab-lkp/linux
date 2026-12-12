@@ -46,6 +46,9 @@ struct vhci_device {
 
 	/* vhci_tx thread sleeps for this queue */
 	wait_queue_head_t waitq_tx;
+
+	/* vhci_rx waits here for vhci_tx to finish sending a CMD_SUBMIT */
+	wait_queue_head_t waitq_rx;
 };
 
 /*

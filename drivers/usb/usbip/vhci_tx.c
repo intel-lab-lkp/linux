@@ -63,6 +63,8 @@ static void vhci_tx_done(struct vhci_device *vdev, struct vhci_priv *priv,
 	spin_lock_irqsave(&vdev->priv_lock, flags);
 	priv->state = state;
 	spin_unlock_irqrestore(&vdev->priv_lock, flags);
+
+	wake_up(&vdev->waitq_rx);
 }
 
 static int vhci_send_cmd_submit(struct vhci_device *vdev)
