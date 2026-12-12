@@ -75,6 +75,7 @@ struct cdns3_platform_data {
  *           This field based on firmware setting, kernel configuration
  *           and hardware configuration.
  * @role_sw: pointer to role switch object.
+ * @role_sw_used: true when the USB role switch is used
  * @in_lpm: indicate the controller is in low power mode
  * @wakeup_pending: wakeup interrupt pending
  * @pdata: platform data from glue layer
@@ -119,6 +120,7 @@ struct cdns {
 	struct mutex			mutex;
 	enum usb_dr_mode		dr_mode;
 	struct usb_role_switch		*role_sw;
+	bool				role_sw_used;
 	bool				in_lpm;
 	bool				wakeup_pending;
 	struct cdns3_platform_data	*pdata;

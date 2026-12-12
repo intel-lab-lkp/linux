@@ -24,6 +24,8 @@
 #include "drd.h"
 
 static int cdns_idle_init(struct cdns *cdns);
+static enum usb_role cdns_role_get(struct usb_role_switch *sw);
+static int cdns_role_set(struct usb_role_switch *sw, enum usb_role role);
 
 static int cdns_role_start(struct cdns *cdns, enum usb_role role)
 {
@@ -56,6 +58,9 @@ static void cdns_role_stop(struct cdns *cdns)
 	enum usb_role role = cdns->role;
 
 	if (WARN_ON(role > USB_ROLE_DEVICE))
+		return;
+
+	if (!cdns->roles[role])
 		return;
 
 	if (cdns->roles[role]->state == CDNS_ROLE_STATE_INACTIVE)
@@ -184,6 +189,26 @@ int cdns_core_init_role(struct cdns *cdns)
 		goto err;
 	}
 
+	if (cdns->role_sw_used) {
+		struct usb_role_switch_desc sw_desc = { };
+		struct usb_role_switch *sw;
+
+		sw_desc.set = cdns_role_set;
+		sw_desc.get = cdns_role_get;
+		sw_desc.allow_userspace_control = true;
+		sw_desc.driver_data = cdns;
+		sw_desc.fwnode = dev->fwnode;
+
+		sw = usb_role_switch_register(dev, &sw_desc);
+		if (IS_ERR(sw)) {
+			ret = PTR_ERR(sw);
+			dev_warn(dev, "Unable to register Role Switch\n");
+			goto err;
+		}
+
+		cdns->role_sw = sw;
+	}
+
 	dev_dbg(dev, "Cadence USB3 core: probe succeed\n");
 
 	return 0;
@@ -291,7 +316,7 @@ int cdns_hw_role_switch(struct cdns *cdns)
 	int ret = 0;
 
 	/* Depends on role switch class */
-	if (cdns->role_sw)
+	if (cdns->role_sw_used)
 		return 0;
 
 	pm_runtime_get_sync(cdns->dev);
@@ -427,21 +452,7 @@ int cdns_init(struct cdns *cdns)
 
 	mutex_init(&cdns->mutex);
 
-	if (device_property_read_bool(dev, "usb-role-switch")) {
-		struct usb_role_switch_desc sw_desc = { };
-
-		sw_desc.set = cdns_role_set;
-		sw_desc.get = cdns_role_get;
-		sw_desc.allow_userspace_control = true;
-		sw_desc.driver_data = cdns;
-		sw_desc.fwnode = dev->fwnode;
-
-		cdns->role_sw = usb_role_switch_register(dev, &sw_desc);
-		if (IS_ERR(cdns->role_sw)) {
-			dev_warn(dev, "Unable to register Role Switch\n");
-			return PTR_ERR(cdns->role_sw);
-		}
-	}
+	cdns->role_sw_used = device_property_read_bool(dev, "usb-role-switch");
 
 	if (cdns->wakeup_irq) {
 		ret = devm_request_irq(cdns->dev, cdns->wakeup_irq,
@@ -450,7 +461,7 @@ int cdns_init(struct cdns *cdns)
 						dev_name(cdns->dev), cdns);
 
 		if (ret)
-			goto role_switch_unregister;
+			return ret;
 	}
 
 	ret = cdns_drd_init(cdns);
@@ -462,9 +473,6 @@ int cdns_init(struct cdns *cdns)
 	return 0;
 init_failed:
 	cdns_drd_exit(cdns);
-role_switch_unregister:
-	if (cdns->role_sw)
-		usb_role_switch_unregister(cdns->role_sw);
 
 	return ret;
 }
