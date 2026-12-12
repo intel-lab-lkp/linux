@@ -1690,11 +1690,18 @@ static int tulip_init_one(struct pci_dev *pdev, const struct pci_device_id *ent)
 #endif
 	dev->ethtool_ops = &ops;
 
+	pci_set_drvdata(pdev, dev);
+
+	if (tp->chip_id == PNIC2)
+		tp->link_change = pnic2_lnk_change;
+	else if (tp->flags & HAS_NWAY)
+		tp->link_change = t21142_lnk_change;
+	else if (tp->flags & HAS_PNICNWAY)
+		tp->link_change = pnic_lnk_change;
+
 	i = register_netdev(dev);
 	if (i)
 		return i;
-
-	pci_set_drvdata(pdev, dev);
 
 	dev_info(&dev->dev,
 #ifdef CONFIG_TULIP_MMIO
@@ -1706,13 +1713,6 @@ static int tulip_init_one(struct pci_dev *pdev, const struct pci_device_id *ent)
 		 (unsigned long long)pci_resource_start(pdev, TULIP_BAR),
 		 eeprom_missing ? " EEPROM not present," : "",
 		 dev->dev_addr, irq);
-
-        if (tp->chip_id == PNIC2)
-		tp->link_change = pnic2_lnk_change;
-	else if (tp->flags & HAS_NWAY)
-		tp->link_change = t21142_lnk_change;
-	else if (tp->flags & HAS_PNICNWAY)
-		tp->link_change = pnic_lnk_change;
 
 	/* Reset the xcvr interface and turn on heartbeat. */
 	switch (chip_idx) {
