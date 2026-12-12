@@ -1285,6 +1285,8 @@ static int lpc_eth_drv_probe(struct platform_device *pdev)
 		ret = -ENOMEM;
 		goto err_out_disable_clocks;
 	}
+	netif_napi_add_weight(ndev, &pldat->napi, lpc_eth_poll, NAPI_WEIGHT);
+
 	ret = request_irq(ndev->irq, __lpc_eth_interrupt, 0,
 			  ndev->name, ndev);
 	if (ret) {
@@ -1373,8 +1375,6 @@ static int lpc_eth_drv_probe(struct platform_device *pdev)
 	pldat->duplex = DUPLEX_FULL;
 	__lpc_params_setup(pldat);
 
-	netif_napi_add_weight(ndev, &pldat->napi, lpc_eth_poll, NAPI_WEIGHT);
-
 	ret = register_netdev(ndev);
 	if (ret) {
 		dev_err(dev, "Cannot register net device, aborting.\n");
@@ -1405,6 +1405,7 @@ err_out_dma_unmap:
 err_out_free_irq:
 	free_irq(ndev->irq, ndev);
 err_out_iounmap:
+	netif_napi_del(&pldat->napi);
 	iounmap(pldat->net_base);
 err_out_disable_clocks:
 	clk_disable_unprepare(pldat->clk);
