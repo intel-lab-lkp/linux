@@ -169,8 +169,8 @@ config SND_AZT3328
 
 	  Supported features: AC97-"conformant" mixer, MPU401/OPL3, analog I/O
 	  (16bit/8bit, many sample rates [<= 66.2kHz], NO hardware mixing),
-	  Digital Enhanced Game Port, 1.024MHz multimedia sequencer timer,
-	  ext. codec (I2S port), onboard amp (4W/4Ohms/ch), suspend/resume.
+	  1.024MHz multimedia sequencer timer, ext. codec (I2S port),
+	  onboard amp (4W/4Ohms/ch), suspend/resume.
 
 	  To compile this driver as a module, choose M here: the module
 	  will be called snd-azt3328.

@@ -442,9 +442,6 @@ Module snd-azt3328
 
 Module for sound cards based on Aztech AZF3328 PCI chip.
 
-joystick
-    Enable joystick (default off)
-
 This module supports multiple cards.
 
 Module snd-bt87x
