@@ -89,6 +89,22 @@ mt76x2u_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)
 	return err;
 }
 
+static void
+mt76x2u_sw_scan(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+		const u8 *mac)
+{
+	struct mt76x02_dev *dev = hw->priv;
+
+	mt76_sw_scan(hw, vif, mac);
+
+	/* Calibration stops the MAC for over a second, so it must not run
+	 * on the channels being scanned. Wait for a run that has already
+	 * started, and drop a pending one: mt76x02_sw_scan_complete()
+	 * queues it again, and that is a no-op while it is still pending.
+	 */
+	cancel_delayed_work_sync(&dev->cal_work);
+}
+
 const struct ieee80211_ops mt76x2u_ops = {
 	.add_chanctx = ieee80211_emulate_add_chanctx,
 	.remove_chanctx = ieee80211_emulate_remove_chanctx,
@@ -108,7 +124,7 @@ const struct ieee80211_ops mt76x2u_ops = {
 	.bss_info_changed = mt76x02_bss_info_changed,
 	.configure_filter = mt76x02_configure_filter,
 	.conf_tx = mt76x02_conf_tx,
-	.sw_scan_start = mt76_sw_scan,
+	.sw_scan_start = mt76x2u_sw_scan,
 	.sw_scan_complete = mt76x02_sw_scan_complete,
 	.sta_rate_tbl_update = mt76x02_sta_rate_tbl_update,
 	.get_txpower = mt76_get_txpower,
