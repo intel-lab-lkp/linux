@@ -1970,6 +1970,8 @@ static int r8a66597_probe(struct platform_device *pdev)
 
 err_add_udc:
 clean_up2:
+	if (r8a66597->irq)
+		devm_free_irq(dev, r8a66597->irq, r8a66597);
 	if (r8a66597->pdata->on_chip)
 		clk_disable_unprepare(r8a66597->clk);
 
