@@ -121,19 +121,6 @@ static void nvmet_file_io_done(struct kiocb *iocb, long ret)
 	nvmet_req_complete(req, status);
 }
 
-static bool nvmet_file_check_lba_range(struct nvmet_req *req, u64 slba,
-				       u64 len, loff_t *pos)
-{
-	u64 pos64;
-
-	if (check_shl_overflow(slba, req->ns->blksize_shift, &pos64) ||
-	    pos64 > req->ns->size || len > req->ns->size - pos64)
-		return false;
-
-	*pos = pos64;
-	return true;
-}
-
 static void nvmet_file_io_complete(struct kiocb *iocb, long ret)
 {
 	kiocb_end_write_iter(iocb);
@@ -154,9 +141,9 @@ static bool nvmet_file_execute_io(struct nvmet_req *req, int ki_flags)
 	if (req->f.mpool_alloc && nr_bvec > NVMET_MAX_MPOOL_BVEC)
 		is_sync = true;
 
-	if (unlikely(!nvmet_file_check_lba_range(req,
-						 le64_to_cpu(req->cmd->rw.slba),
-						 req->transfer_len, &pos))) {
+	if (unlikely(!nvmet_check_lba_range(req,
+					    le64_to_cpu(req->cmd->rw.slba),
+					    req->transfer_len, &pos))) {
 		ret = -ENOSPC;
 		goto complete;
 	}
@@ -315,8 +302,8 @@ static void nvmet_file_execute_discard(struct nvmet_req *req)
 
 		if (check_shl_overflow((u64)le32_to_cpu(range.nlb),
 				       req->ns->blksize_shift, &len64) ||
-		    !nvmet_file_check_lba_range(req, le64_to_cpu(range.slba),
-					len64, &offset)) {
+		    !nvmet_check_lba_range(req, le64_to_cpu(range.slba),
+					   len64, &offset)) {
 			req->error_slba = le64_to_cpu(range.slba);
 			status = errno_to_nvme_status(req, -ENOSPC);
 			break;
@@ -371,8 +358,8 @@ static void nvmet_file_write_zeroes_work(struct work_struct *w)
 
 	if (check_shl_overflow((u64)le16_to_cpu(write_zeroes->length) + 1,
 			       req->ns->blksize_shift, &len64) ||
-	    !nvmet_file_check_lba_range(req, le64_to_cpu(write_zeroes->slba),
-				len64, &offset)) {
+	    !nvmet_check_lba_range(req, le64_to_cpu(write_zeroes->slba),
+				   len64, &offset)) {
 		nvmet_req_complete(req, errno_to_nvme_status(req, -ENOSPC));
 		return;
 	}
