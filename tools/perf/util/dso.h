@@ -948,9 +948,16 @@ void dso__data_close(struct dso *dso) __must_not_hold(&dso__data_open_lock);
 void dso__data_set_file_size(struct dso *dso, enum dso_binary_type type, u64 size);
 off_t dso__data_size(struct dso *dso, struct machine *machine,
 		     enum dso_binary_type type);
+off_t dso__data_size_locked(struct dso *dso, struct machine *machine,
+			    enum dso_binary_type type)
+	__must_hold(dso__lock(dso));
 ssize_t dso__data_read_offset(struct dso *dso, struct machine *machine,
 			      enum dso_binary_type type,
 			      u64 offset, u8 *data, ssize_t size);
+ssize_t dso__data_read_offset_locked(struct dso *dso, struct machine *machine,
+				     enum dso_binary_type type,
+				     u64 offset, u8 *data, ssize_t size)
+	__must_hold(dso__lock(dso));
 uint16_t dso__read_e_machine_endian(struct dso *optional_dso, int fd, uint32_t *e_flags,
 				    bool *is_big_endian);
 static inline uint16_t dso__read_e_machine(struct dso *optional_dso, int fd, uint32_t *e_flags)
