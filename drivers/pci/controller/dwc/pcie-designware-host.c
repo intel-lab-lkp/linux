@@ -656,17 +656,23 @@ int dw_pcie_host_init(struct dw_pcie_rp *pp)
 		goto err_remove_edma;
 
 	if (!dw_pcie_link_up(pci)) {
+		if (pp->link_preconfigured) {
+			ret = -ENOLINK;
+			goto err_remove_edma;
+		}
+
 		ret = dw_pcie_start_link(pci);
 		if (ret)
 			goto err_remove_edma;
 	}
 
 	/*
-	 * Only fail on timeout error. Other errors indicate the device may
-	 * become available later, so continue without failing.
+	 * Normally only fail on timeout. Other errors indicate the device may
+	 * become available later, so continue without failing. A retained
+	 * link must already be up before scanning the bus.
 	 */
 	ret = dw_pcie_wait_for_link(pci);
-	if (ret == -ETIMEDOUT)
+	if (ret == -ETIMEDOUT || (ret && pp->link_preconfigured))
 		goto err_stop_link;
 
 	ret = pci_host_probe(bridge);
@@ -1133,7 +1139,8 @@ int dw_pcie_setup_rc(struct dw_pcie_rp *pp)
 	 */
 	dw_pcie_dbi_ro_wr_en(pci);
 
-	dw_pcie_setup(pci);
+	if (!pp->link_preconfigured)
+		dw_pcie_setup(pci);
 
 	dw_pcie_msi_init(pp);
 
@@ -1162,7 +1169,8 @@ int dw_pcie_setup_rc(struct dw_pcie_rp *pp)
 
 	dw_pcie_hide_unsupported_l1ss(pci);
 
-	dw_pcie_config_presets(pp);
+	if (!pp->link_preconfigured)
+		dw_pcie_config_presets(pp);
 	/*
 	 * If the platform provides its own child bus config accesses, it means
 	 * the platform uses its own address translation component rather than
@@ -1179,9 +1187,11 @@ int dw_pcie_setup_rc(struct dw_pcie_rp *pp)
 	/* Program correct class for RC */
 	dw_pcie_writew_dbi(pci, PCI_CLASS_DEVICE, PCI_CLASS_BRIDGE_PCI);
 
-	val = dw_pcie_readl_dbi(pci, LINK_WIDTH_SPEED_CTRL);
-	val |= SPEED_CHANGE;
-	dw_pcie_writel_dbi(pci, LINK_WIDTH_SPEED_CTRL, val);
+	if (!pp->link_preconfigured) {
+		val = dw_pcie_readl_dbi(pci, LINK_WIDTH_SPEED_CTRL);
+		val |= SPEED_CHANGE;
+		dw_pcie_writel_dbi(pci, LINK_WIDTH_SPEED_CTRL, val);
+	}
 
 	dw_pcie_dbi_ro_wr_dis(pci);
 
