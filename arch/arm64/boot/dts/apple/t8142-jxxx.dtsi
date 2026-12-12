@@ -9,6 +9,8 @@
  * Copyright The Asahi Linux Contributors
  */
 
+#include <dt-bindings/gpio/gpio.h>
+
 / {
 	aliases {
 		serial0 = &serial0;
@@ -42,6 +44,20 @@
 		#address-cells = <2>;
 		#size-cells = <2>;
 		/* To be filled by loader */
+	};
+};
+
+&i2c1 {
+	clock-frequency = <375000>;
+
+	status = "okay";
+
+	jack_codec: codec@4b {
+		compatible = "cirrus,cs42l84";
+		reg = <0x4b>;
+		interrupts-extended = <&pinctrl_ap 100 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&pinctrl_nub 18 GPIO_ACTIVE_HIGH>;
+		#sound-dai-cells = <0>;
 	};
 };
 
