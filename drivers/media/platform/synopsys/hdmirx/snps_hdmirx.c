@@ -3040,15 +3040,15 @@ static int hdmirx_probe(struct platform_device *pdev)
 
 	stream = &hdmirx_dev->stream;
 	stream->hdmirx_dev = hdmirx_dev;
+	ret = hdmirx_register_cec(hdmirx_dev, pdev);
+	if (ret)
+		goto err_unreg_v4l2_dev;
+
 	ret = hdmirx_register_stream_vdev(stream);
 	if (ret < 0) {
 		dev_err_probe(dev, ret, "video device registration failed\n");
-		goto err_unreg_v4l2_dev;
+		goto err_unreg_cec;
 	}
-
-	ret = hdmirx_register_cec(hdmirx_dev, pdev);
-	if (ret)
-		goto err_unreg_video_dev;
 
 	hdmirx_load_default_edid(hdmirx_dev);
 
@@ -3067,8 +3067,8 @@ static int hdmirx_probe(struct platform_device *pdev)
 
 	return 0;
 
-err_unreg_video_dev:
-	vb2_video_unregister_device(&hdmirx_dev->stream.vdev);
+err_unreg_cec:
+	snps_hdmirx_cec_unregister(hdmirx_dev->cec);
 err_unreg_v4l2_dev:
 	v4l2_device_unregister(&hdmirx_dev->v4l2_dev);
 err_hdl:
