@@ -141,6 +141,8 @@ static int dw_mci_exynos_priv_init(struct dw_mci *host)
 		priv->ctrl_type == DW_MCI_TYPE_EXYNOS7870_SMU) {
 		/* Quirk needed for certain Exynos SoCs */
 		host->quirks |= DW_MMC_QUIRK_FIFO64_32;
+		/* IDMAC leaves OWN set in completed descriptors, see dw_mmc.c */
+		host->quirks |= DW_MMC_QUIRK_IDMAC_STALE_OWN;
 		host->dma_threshold = 512;
 	}
 
