@@ -306,6 +306,7 @@ int sparx5_register_netdevs(struct sparx5 *sparx5)
 
 	for (portno = 0; portno < sparx5->data->consts->n_ports; portno++)
 		if (sparx5->ports[portno]) {
+			sparx5_port_inj_timer_setup(sparx5->ports[portno]);
 			err = register_netdev(sparx5->ports[portno]->ndev);
 			if (err) {
 				dev_err(sparx5->dev,
@@ -313,7 +314,6 @@ int sparx5_register_netdevs(struct sparx5 *sparx5)
 					portno);
 				return err;
 			}
-			sparx5_port_inj_timer_setup(sparx5->ports[portno]);
 		}
 	return 0;
 }
