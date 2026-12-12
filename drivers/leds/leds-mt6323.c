@@ -553,7 +553,9 @@ static int mt6323_led_probe(struct platform_device *pdev)
 	 * controlled.
 	 */
 	leds->hw = hw;
-	mutex_init(&leds->lock);
+	ret = devm_mutex_init(dev, &leds->lock);
+	if (ret)
+		return ret;
 
 	status = RG_DRV_32K_CK_PDN;
 	ret = regmap_update_bits(leds->hw->regmap, regs->top_ckpdn[0],
@@ -637,8 +639,6 @@ static void mt6323_led_remove(struct platform_device *pdev)
 	regmap_update_bits(leds->hw->regmap, regs->top_ckpdn[0],
 			   RG_DRV_32K_CK_PDN_MASK,
 			   RG_DRV_32K_CK_PDN);
-
-	mutex_destroy(&leds->lock);
 }
 
 static const struct mt6323_regs mt6323_registers = {
