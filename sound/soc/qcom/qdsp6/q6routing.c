@@ -1235,6 +1235,7 @@ static int q6pcm_routing_probe(struct platform_device *pdev)
 
 static void q6pcm_routing_remove(struct platform_device *pdev)
 {
+	snd_soc_unregister_component(&pdev->dev);
 	kfree(routing_data);
 	routing_data = NULL;
 }
