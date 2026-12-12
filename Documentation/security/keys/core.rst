@@ -48,10 +48,8 @@ Each key has a number of attributes:
      can be added or used. Userspace programs cannot define new types directly.
 
      Key types are represented in the kernel by struct key_type. This defines a
-     number of operations that can be performed on a key of that type.
-
-     Should a type be removed from the system, all the keys of that type will
-     be invalidated.
+     number of operations that can be performed on a key of that type. Live keys
+     and keyring restrictions pin the module implementing their key type.
 
   *  Each key has a description. This should be a printable string. The key
      type provides an operation to perform a match between the description on a
@@ -100,9 +98,7 @@ Each key has a number of attributes:
       *  Revoked. A key is put in this state by userspace action. It can't be
 	 found or operated upon (apart from by unlinking it).
 
-      *  Dead. The key's type was unregistered, and so the key is now useless.
-
-Keys in the last three states are subject to garbage collection.  See the
+Keys in the last two states are subject to garbage collection.  See the
 section on "Garbage collection".
 
 
@@ -1289,9 +1285,9 @@ payload contents" for more information.
     the function that will be called each time an attempt is made to link a
     key into the new keyring.  The structure may also contain a key pointer
     and an associated key type.  The function is called to check whether a key
-    may be added into the keyring or not.  The key type is used by the garbage
-    collector to clean up function or data pointers in this structure if the
-    given key type is unregistered.  Callers of key_create_or_update() within
+    may be added into the keyring or not.  If an associated key type is set, its
+    owning module is pinned for the lifetime of the restriction.  Callers of
+    key_create_or_update() within
     the kernel can pass KEY_ALLOC_BYPASS_RESTRICTION to suppress the check.
     An example of using this is to manage rings of cryptographic keys that are
     set up when the kernel boots where userspace is also permitted to add keys
@@ -1606,8 +1602,7 @@ The structure has a number of fields, some of which are mandatory:
      when it is being destroyed.
 
      This method does not need to lock the key to access the payload; it can
-     consider the key as being inaccessible at this time. Note that the key's
-     type may have been changed before this function is called.
+     consider the key as being inaccessible at this time.
 
      It is not safe to sleep in this method; the caller may hold spinlocks.
 
@@ -1855,11 +1850,9 @@ the rings are provided for reference.
 Garbage Collection
 ==================
 
-Dead keys (for which the type has been removed) will be automatically unlinked
-from those keyrings that point to them and deleted as soon as possible by a
-background garbage collector.
-
-Similarly, revoked and expired keys will be garbage collected, but only after a
-certain amount of time has passed.  This time is set as a number of seconds in::
+Unreferenced keys are destroyed asynchronously by a background garbage
+collector.  Revoked and expired keys are unlinked from keyrings and garbage
+collected after a certain amount of time has passed.  This time is set as a
+number of seconds in::
 
 	/proc/sys/kernel/keys/gc_delay

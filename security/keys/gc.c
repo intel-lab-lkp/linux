@@ -47,24 +47,9 @@ static void key_gc_timer_func(struct timer_list *);
 static DEFINE_TIMER(key_gc_timer, key_gc_timer_func);
 
 static time64_t key_gc_next_run = TIME64_MAX;
-static struct key_type *key_gc_dead_keytype;
-
 static unsigned long key_gc_flags;
 #define KEY_GC_KEY_EXPIRED	0	/* A key expired and needs unlinking */
-#define KEY_GC_REAP_KEYTYPE	1	/* A keytype is being unregistered */
-#define KEY_GC_REAPING_KEYTYPE	2	/* Cleared when keytype reaped */
-#define KEY_GC_REAP_REQUESTED	3	/* Another complete pass was requested */
-
-DEFINE_SRCU(key_type_srcu);
-
-
-/*
- * Any key whose type gets unregistered will be re-typed to this if it can't be
- * immediately unlinked.
- */
-struct key_type key_type_dead = {
-	.name = ".dead",
-};
+#define KEY_GC_REAP_REQUESTED	1	/* Another complete pass was requested */
 
 /*
  * Schedule a new GC pass or re-schedule an ongoing GC pass.
@@ -92,7 +77,7 @@ void key_schedule_gc(time64_t gc_at)
 
 	kenter("%lld", gc_at - now);
 
-	if (gc_at <= now || test_bit(KEY_GC_REAP_KEYTYPE, &key_gc_flags)) {
+	if (gc_at <= now) {
 		kdebug("IMMEDIATE");
 		/* Catch expirations that became due during the scan. */
 		key_schedule_gc_work(true);
@@ -126,37 +111,6 @@ static void key_gc_timer_func(struct timer_list *unused)
 	kenter("");
 	key_gc_next_run = TIME64_MAX;
 	key_schedule_gc_work(true);
-}
-
-/*
- * Reap keys of dead type.
- *
- * We use three flags to make sure we see three complete cycles of the garbage
- * collector: the first to mark keys of that type as being dead, the second to
- * collect dead links and the third to clean up the dead keys.  We have to be
- * careful as there may already be a cycle in progress.
- *
- * The caller must be holding key_types_sem.
- */
-void key_gc_keytype(struct key_type *ktype)
-{
-	kenter("%s", ktype->name);
-
-	key_gc_dead_keytype = ktype;
-	set_bit(KEY_GC_REAPING_KEYTYPE, &key_gc_flags);
-	smp_mb();
-	set_mask_bits(&key_gc_flags, 0,
-		      BIT(KEY_GC_REAP_KEYTYPE) | BIT(KEY_GC_REAP_REQUESTED));
-
-	kdebug("schedule");
-	queue_work(key_gc_wq, &key_gc_work.work);
-
-	kdebug("sleep");
-	wait_on_bit(&key_gc_flags, KEY_GC_REAPING_KEYTYPE,
-		    TASK_UNINTERRUPTIBLE);
-
-	key_gc_dead_keytype = NULL;
-	kleave("");
 }
 
 /*
@@ -329,10 +283,6 @@ static void key_garbage_collector(struct work_struct *work)
 #define KEY_GC_REAPING_LINKS	0x02	/* - We need to reap links */
 #define KEY_GC_DESTROYING	0x04	/* - We need to destroy keys */
 #define KEY_GC_SCANNING		0x08	/* - Scan in progress */
-#define KEY_GC_REAPING_DEAD_1	0x10	/* - We need to mark dead keys */
-#define KEY_GC_REAPING_DEAD_2	0x20	/* - We need to reap dead key links */
-#define KEY_GC_REAPING_DEAD_3	0x40	/* - We need to reap dead keys */
-#define KEY_GC_FOUND_DEAD_KEY	0x80	/* - We found at least one dead key */
 
 	unsigned int chunk = KEY_GC_CHUNK_SIZE;
 	unsigned long flags;
@@ -350,19 +300,11 @@ static void key_garbage_collector(struct work_struct *work)
 		goto continue_scanning;
 	}
 
-	flags = set_mask_bits(&key_gc_flags,
-			      BIT(KEY_GC_KEY_EXPIRED) |
-			      BIT(KEY_GC_REAP_KEYTYPE) |
-			      BIT(KEY_GC_REAP_REQUESTED), 0);
+	flags = xchg(&key_gc_flags, 0);
 	gc->start = ktime_get_real_seconds();
-
-	/* Work out what we're going to be doing in this pass */
-	gc->state &= KEY_GC_REAPING_DEAD_1 | KEY_GC_REAPING_DEAD_2;
-	gc->state <<= 1;
+	gc->state = 0;
 	if (flags & BIT(KEY_GC_KEY_EXPIRED))
 		gc->state |= KEY_GC_REAPING_LINKS;
-	if (flags & BIT(KEY_GC_REAP_KEYTYPE))
-		gc->state |= KEY_GC_REAPING_DEAD_1;
 	kdebug("new pass %x", gc->state);
 
 	gc->end = TIME64_MAX;
@@ -388,20 +330,6 @@ continue_scanning:
 			goto found_unreferenced_key;
 		}
 
-		if (unlikely(gc->state & KEY_GC_REAPING_DEAD_1)) {
-			if (key->type == key_gc_dead_keytype) {
-				gc->state |= KEY_GC_FOUND_DEAD_KEY;
-				set_bit(KEY_FLAG_DEAD, &key->flags);
-				key->perm = 0;
-				goto skip_dead_key;
-			} else if (key->type == &key_type_keyring &&
-				   key->restrict_link) {
-				if (refcount_inc_not_zero(&key->usage))
-					goto found_restricted_keyring;
-				goto wait_unreferenced_key;
-			}
-		}
-
 		expiry = key->expiry;
 		if (expiry != TIME64_MAX) {
 			if (!(key->type->flags & KEY_TYPE_INSTANT_REAP))
@@ -413,25 +341,10 @@ continue_scanning:
 			}
 		}
 
-		if (unlikely(gc->state & KEY_GC_REAPING_DEAD_2))
-			if (key->type == key_gc_dead_keytype)
-				gc->state |= KEY_GC_FOUND_DEAD_KEY;
+		if ((gc->state & KEY_GC_REAPING_LINKS) &&
+		    key->type == &key_type_keyring)
+			goto found_keyring;
 
-		if ((gc->state & KEY_GC_REAPING_LINKS) ||
-		    unlikely(gc->state & KEY_GC_REAPING_DEAD_2)) {
-			if (key->type == &key_type_keyring)
-				goto found_keyring;
-		}
-
-		if (unlikely(gc->state & KEY_GC_REAPING_DEAD_3)) {
-			if (key->type == key_gc_dead_keytype) {
-				if (refcount_inc_not_zero(&key->usage))
-					goto destroy_dead_key;
-				goto wait_unreferenced_key;
-			}
-		}
-
-	skip_dead_key:
 		if (spin_is_contended(&key_serial_lock) || need_resched())
 			goto contended;
 	}
@@ -461,19 +374,7 @@ maybe_resched:
 	if (gc->end != TIME64_MAX)
 		key_schedule_gc(gc->end);
 
-	if (unlikely((gc->state & KEY_GC_REAPING_DEAD_1) &&
-		     (gc->state & KEY_GC_FOUND_DEAD_KEY))) {
-		/* Wait for any in-flight key_instantiate_and_link() or
-		 * key_reject_and_link() calls that did not observe
-		 * KEY_FLAG_DEAD before pass 2 unlinks dead keys from keyrings
-		 * and pass 3 retypes them to key_type_dead.
-		 */
-		kdebug("gc dead type sync");
-		synchronize_srcu(&key_type_srcu);
-	}
-
-	if (unlikely(gc->state & KEY_GC_REAPING_DEAD_2) ||
-	    !list_empty(&key_gc_graveyard)) {
+	if (!list_empty(&key_gc_graveyard)) {
 		/* Make sure that all pending keyring payload destructions are
 		 * fulfilled and that people aren't now looking at dead or
 		 * dying keys that they don't have a reference upon or a link
@@ -496,25 +397,6 @@ destroy_keys:
 	}
 	gc->state &= ~KEY_GC_DESTROYING;
 
-	if (unlikely(gc->state & (KEY_GC_REAPING_DEAD_1 |
-				  KEY_GC_REAPING_DEAD_2))) {
-		if (!(gc->state & KEY_GC_FOUND_DEAD_KEY)) {
-			/* No remaining dead keys: short circuit the remaining
-			 * keytype reap cycles.
-			 */
-			kdebug("dead short");
-			gc->state &= ~(KEY_GC_REAPING_DEAD_1 | KEY_GC_REAPING_DEAD_2);
-			gc->state |= KEY_GC_REAPING_DEAD_3;
-		} else {
-			gc->state |= KEY_GC_REAP_AGAIN;
-		}
-	}
-
-	if (unlikely(gc->state & KEY_GC_REAPING_DEAD_3)) {
-		kdebug("dead wake");
-		clear_and_wake_up_bit(KEY_GC_REAPING_KEYTYPE, &key_gc_flags);
-	}
-
 	if ((gc->state & KEY_GC_REAP_AGAIN) ||
 	    test_bit(KEY_GC_REAP_REQUESTED, &key_gc_flags))
 		queue_work(key_gc_wq, &key_gc_work.work);
@@ -522,13 +404,6 @@ out:
 	mutex_unlock(&key_gc_lock);
 	kleave(" [end %x]", gc->state);
 	return;
-
-	/* Wait for an in-flight final key_put() to finish clearing USER_ALIVE. */
-wait_unreferenced_key:
-	spin_unlock(&key_serial_lock);
-	while (test_bit_acquire(KEY_FLAG_USER_ALIVE, &key->flags))
-		cpu_relax();
-	spin_lock(&key_serial_lock);
 
 	/* We found an unreferenced key - once we've removed it from the tree,
 	 * we can safely drop the lock.
@@ -542,40 +417,13 @@ found_unreferenced_key:
 	gc->state |= KEY_GC_REAP_AGAIN;
 	goto maybe_resched;
 
-	/* We found a restricted keyring and need to update the restriction if
-	 * it is associated with the dead key type.
-	 */
-found_restricted_keyring:
-	spin_unlock(&key_serial_lock);
-	keyring_restriction_gc(key, key_gc_dead_keytype);
-	key_put(key);
-	goto maybe_resched;
-
 	/* We found a keyring and we need to check the payload for links to
-	 * dead or expired keys.  We don't flag another reap immediately as we
-	 * have to wait for the old payload to be destroyed by RCU before we
-	 * can reap the keys to which it refers.
+	 * expired or invalidated keys.  We don't flag another reap immediately
+	 * as we have to wait for the old payload to be destroyed by RCU before
+	 * we can reap the keys to which it refers.
 	 */
 found_keyring:
 	spin_unlock(&key_serial_lock);
 	keyring_gc(key, gc->start);
-	goto maybe_resched;
-
-	/* We found a dead key that is still referenced.  Reset its type and
-	 * destroy its payload with its semaphore held.
-	 */
-destroy_dead_key:
-	spin_unlock(&key_serial_lock);
-	kdebug("destroy key %d", key->serial);
-	down_write(&key->sem);
-	atomic_inc(&key_type_dead.nr_keys);
-	module_put(key_gc_dead_keytype->owner);
-	atomic_dec_return_release(&key_gc_dead_keytype->nr_keys);
-	key->type = &key_type_dead;
-	if (key_gc_dead_keytype->destroy)
-		key_gc_dead_keytype->destroy(key);
-	memset(&key->payload, KEY_DESTROY, sizeof(key->payload));
-	up_write(&key->sem);
-	key_put(key);
 	goto maybe_resched;
 }
