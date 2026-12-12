@@ -207,13 +207,6 @@ static int dsa_port_do_tag_8021q_vlan_del(struct dsa_port *dp, u16 vid)
 	return 0;
 }
 
-static bool
-dsa_port_tag_8021q_vlan_match(struct dsa_port *dp,
-			      struct dsa_notifier_tag_8021q_vlan_info *info)
-{
-	return dsa_port_is_dsa(dp) || dsa_port_is_cpu(dp) || dp == info->dp;
-}
-
 int dsa_switch_tag_8021q_vlan_add(struct dsa_switch *ds,
 				  struct dsa_notifier_tag_8021q_vlan_info *info)
 {
@@ -228,22 +221,36 @@ int dsa_switch_tag_8021q_vlan_add(struct dsa_switch *ds,
 	if (!ds->ops->tag_8021q_vlan_add || !ds->tag_8021q_ctx)
 		return 0;
 
+	/* The CPU and DSA ports first and the user port last: the user port
+	 * takes the VLAN as its PVID only once the path to the CPU carries
+	 * it, so a failure never has to take the VLAN away from it again.
+	 */
 	dsa_switch_for_each_port(dp, ds) {
-		if (dsa_port_tag_8021q_vlan_match(dp, info)) {
-			u16 flags = 0;
-
-			if (dsa_port_is_user(dp))
-				flags |= BRIDGE_VLAN_INFO_UNTAGGED |
-					 BRIDGE_VLAN_INFO_PVID;
-
-			err = dsa_port_do_tag_8021q_vlan_add(dp, info->vid,
-							     flags);
+		if (dsa_port_is_cpu(dp) || dsa_port_is_dsa(dp)) {
+			err = dsa_port_do_tag_8021q_vlan_add(dp, info->vid, 0);
 			if (err)
-				return err;
+				goto rollback;
 		}
 	}
 
+	if (info->dp->ds == ds) {
+		struct dsa_port *user_dp = dsa_to_port(ds, info->dp->index);
+
+		err = dsa_port_do_tag_8021q_vlan_add(user_dp, info->vid,
+						     BRIDGE_VLAN_INFO_UNTAGGED |
+						     BRIDGE_VLAN_INFO_PVID);
+		if (err)
+			goto rollback;
+	}
+
 	return 0;
+
+rollback:
+	dsa_switch_for_each_port_continue_reverse(dp, ds)
+		if (dsa_port_is_cpu(dp) || dsa_port_is_dsa(dp))
+			dsa_port_do_tag_8021q_vlan_del(dp, info->vid);
+
+	return err;
 }
 
 int dsa_switch_tag_8021q_vlan_del(struct dsa_switch *ds,
@@ -255,8 +262,17 @@ int dsa_switch_tag_8021q_vlan_del(struct dsa_switch *ds,
 	if (!ds->ops->tag_8021q_vlan_del || !ds->tag_8021q_ctx)
 		return 0;
 
+	/* The reverse order of dsa_switch_tag_8021q_vlan_add() */
+	if (info->dp->ds == ds) {
+		struct dsa_port *user_dp = dsa_to_port(ds, info->dp->index);
+
+		err = dsa_port_do_tag_8021q_vlan_del(user_dp, info->vid);
+		if (err)
+			return err;
+	}
+
 	dsa_switch_for_each_port(dp, ds) {
-		if (dsa_port_tag_8021q_vlan_match(dp, info)) {
+		if (dsa_port_is_cpu(dp) || dsa_port_is_dsa(dp)) {
 			err = dsa_port_do_tag_8021q_vlan_del(dp, info->vid);
 			if (err)
 				return err;
