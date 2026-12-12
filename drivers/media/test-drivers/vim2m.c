@@ -78,13 +78,7 @@ MODULE_PARM_DESC(multiplanar, "1 (default) creates a single planar device, 2 cre
 #define dprintk(dev, lvl, fmt, arg...) \
 	v4l2_dbg(lvl, debug, &(dev)->v4l2_dev, "%s: " fmt, __func__, ## arg)
 
-static void vim2m_dev_release(struct device *dev)
-{}
-
-static struct platform_device vim2m_pdev = {
-	.name		= MEM2MEM_NAME,
-	.dev.release	= vim2m_dev_release,
-};
+static struct platform_device *vim2m_pdev;
 
 struct vim2m_fmt {
 	u32	fourcc;
@@ -1616,20 +1610,20 @@ static struct platform_driver vim2m_pdrv = {
 static void __exit vim2m_exit(void)
 {
 	platform_driver_unregister(&vim2m_pdrv);
-	platform_device_unregister(&vim2m_pdev);
+	platform_device_unregister(vim2m_pdev);
 }
 
 static int __init vim2m_init(void)
 {
 	int ret;
 
-	ret = platform_device_register(&vim2m_pdev);
-	if (ret)
-		return ret;
+	vim2m_pdev = platform_device_register_simple(MEM2MEM_NAME, 0, NULL, 0);
+	if (IS_ERR(vim2m_pdev))
+		return PTR_ERR(vim2m_pdev);
 
 	ret = platform_driver_register(&vim2m_pdrv);
 	if (ret)
-		platform_device_unregister(&vim2m_pdev);
+		platform_device_unregister(vim2m_pdev);
 
 	return ret;
 }
