@@ -458,16 +458,14 @@ static u32 aspeed_i2c_master_irq(struct aspeed_i2c_bus *bus, u32 irq_status)
 		goto out_no_complete;
 
 	/* We are in an invalid state; reset bus to a known state. */
-	if (!bus->msgs) {
+	if (!bus->msgs && bus->master_state != ASPEED_I2C_MASTER_STOP) {
 		dev_err(bus->dev, "bus in unknown state. irq_status: 0x%x\n",
 			irq_status);
 		bus->cmd_err = -EIO;
-		if (bus->master_state != ASPEED_I2C_MASTER_STOP &&
-		    bus->master_state != ASPEED_I2C_MASTER_INACTIVE)
-			aspeed_i2c_do_stop(bus);
+		aspeed_i2c_do_stop(bus);
 		goto out_no_complete;
 	}
-	msg = &bus->msgs[bus->msgs_index];
+	msg = bus->msgs ? &bus->msgs[bus->msgs_index] : NULL;
 
 	/*
 	 * START is a special case because we still have to handle a subsequent
@@ -714,26 +712,49 @@ static int aspeed_i2c_master_xfer(struct i2c_adapter *adap,
 						bus->adap.timeout);
 
 	if (time_left == 0) {
+		enum aspeed_i2c_master_state orig_state;
+		bool do_recover;
+		u32 cmd_reg;
+
+		/*
+		 * Clear bus->msgs and reset master_state under bus->lock first
+		 * so a racing IRQ on another CPU cannot dereference the
+		 * caller's stack-allocated msgs[] after we return. If an IRQ
+		 * already completed the transfer in the race window, return
+		 * its result directly.
+		 */
+		spin_lock_irqsave(&bus->lock, flags);
+		if (!bus->msgs) {
+			int res = bus->master_xfer_result;
+
+			spin_unlock_irqrestore(&bus->lock, flags);
+			return res;
+		}
+		orig_state = bus->master_state;
+		bus->msgs = NULL;
+		bus->msgs_index = 0;
+		bus->msgs_count = 0;
+		bus->master_state = ASPEED_I2C_MASTER_INACTIVE;
+		bus->cmd_err = 0;
+		cmd_reg = readl(bus->base + ASPEED_I2C_CMD_REG);
+		if (orig_state != ASPEED_I2C_MASTER_PENDING &&
+		    (cmd_reg & ASPEED_I2CD_MASTER_CMDS_MASK))
+			writel(cmd_reg & ~ASPEED_I2CD_MASTER_CMDS_MASK,
+			       bus->base + ASPEED_I2C_CMD_REG);
+
 		/*
 		 * In a multi-master setup, if a timeout occurs, attempt
 		 * recovery. But if the bus is idle, we still need to reset the
 		 * i2c controller to clear the remaining interrupts.
 		 */
-		if (bus->multi_master &&
-		    (readl(bus->base + ASPEED_I2C_CMD_REG) &
-		     ASPEED_I2CD_BUS_BUSY_STS))
+		do_recover = bus->multi_master &&
+			     (cmd_reg & ASPEED_I2CD_BUS_BUSY_STS);
+		spin_unlock_irqrestore(&bus->lock, flags);
+
+		if (do_recover)
 			aspeed_i2c_recover_bus(bus);
 		else
 			aspeed_i2c_reset(bus);
-
-		/*
-		 * If timed out and the state is still pending, drop the pending
-		 * master command.
-		 */
-		spin_lock_irqsave(&bus->lock, flags);
-		if (bus->master_state == ASPEED_I2C_MASTER_PENDING)
-			bus->master_state = ASPEED_I2C_MASTER_INACTIVE;
-		spin_unlock_irqrestore(&bus->lock, flags);
 
 		return -ETIMEDOUT;
 	}
@@ -970,6 +991,10 @@ static int aspeed_i2c_reset(struct aspeed_i2c_bus *bus)
 	/* Disable and ack all interrupts. */
 	writel(0, bus->base + ASPEED_I2C_INTR_CTRL_REG);
 	writel(0xffffffff, bus->base + ASPEED_I2C_INTR_STS_REG);
+	bus->msgs = NULL;
+	bus->msgs_index = 0;
+	bus->msgs_count = 0;
+	bus->master_state = ASPEED_I2C_MASTER_INACTIVE;
 
 	ret = aspeed_i2c_init(bus, pdev);
 
