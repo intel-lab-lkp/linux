@@ -1856,6 +1856,21 @@ static const struct serial_rs485 max310x_rs485_supported = {
 	.delay_rts_after_send = 1,
 };
 
+static void max310x_port_unregister(struct max310x_one *one)
+{
+	if (test_and_clear_bit(one->port.line, max310x_lines))
+		uart_remove_one_port(&max310x_uart, &one->port);
+}
+
+static void max310x_port_cancel_work(struct max310x_one *one)
+{
+	hrtimer_cancel(&one->tx_delay_tmr);
+	cancel_work_sync(&one->rts_work);
+	cancel_work_sync(&one->tx_work);
+	cancel_work_sync(&one->md_work);
+	cancel_work_sync(&one->rs_work);
+}
+
 static int max310x_probe(struct device *dev, const struct max310x_devtype *devtype,
 			 const struct max310x_if_cfg *if_cfg,
 			 struct regmap *regmaps[], int irq)
@@ -1938,7 +1953,7 @@ static int max310x_probe(struct device *dev, const struct max310x_devtype *devty
 					       MAX310X_PORT_STARTUP_TIMEOUT_US);
 		if (ret) {
 			ret = dev_err_probe(dev, -EAGAIN, "port reset failed\n");
-			goto out_uart;
+			goto out_clk;
 		}
 
 		regmap_write(regmaps[i], MAX310X_MODE1_REG, devtype->mode1);
@@ -1946,7 +1961,7 @@ static int max310x_probe(struct device *dev, const struct max310x_devtype *devty
 
 	ret = max310x_set_ref_clk(dev, s, freq, &uartclk, xtal);
 	if (ret < 0)
-		goto out_uart;
+		goto out_clk;
 
 	dev_dbg(dev, "Reference clock set to %i Hz\n", uartclk);
 
@@ -2007,7 +2022,7 @@ static int max310x_probe(struct device *dev, const struct max310x_devtype *devty
 	s->gpio.can_sleep	= 1;
 	ret = devm_gpiochip_add_data(dev, &s->gpio, s);
 	if (ret)
-		goto out_uart;
+		goto out_clk;
 #endif
 
 	for (i = 0; i < devtype->nr; i++) {
@@ -2077,9 +2092,9 @@ static int max310x_probe(struct device *dev, const struct max310x_devtype *devty
 	dev_err(dev, "Unable to request IRQ %i\n", irq);
 
 out_uart:
-	for (i = 0; i < devtype->nr; i++) {
-		if (test_and_clear_bit(s->p[i].port.line, max310x_lines))
-			uart_remove_one_port(&max310x_uart, &s->p[i].port);
+	while (i--) {
+		max310x_port_unregister(&s->p[i]);
+		max310x_port_cancel_work(&s->p[i]);
 	}
 
 out_clk:
@@ -2098,19 +2113,13 @@ static void max310x_remove(struct device *dev)
 	 * handler, and the handler must be gone before the work it
 	 * queues is cancelled.
 	 */
-	for (i = 0; i < s->devtype->nr; i++) {
-		if (test_and_clear_bit(s->p[i].port.line, max310x_lines))
-			uart_remove_one_port(&max310x_uart, &s->p[i].port);
-	}
+	for (i = 0; i < s->devtype->nr; i++)
+		max310x_port_unregister(&s->p[i]);
 
 	free_irq(s->p[0].port.irq, s);
 
 	for (i = 0; i < s->devtype->nr; i++) {
-		hrtimer_cancel(&s->p[i].tx_delay_tmr);
-		cancel_work_sync(&s->p[i].rts_work);
-		cancel_work_sync(&s->p[i].tx_work);
-		cancel_work_sync(&s->p[i].md_work);
-		cancel_work_sync(&s->p[i].rs_work);
+		max310x_port_cancel_work(&s->p[i]);
 		max310x_power(&s->p[i].port, 0);
 	}
 
