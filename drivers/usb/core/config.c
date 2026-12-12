@@ -79,6 +79,12 @@ static void usb_parse_eusb2_isoc_endpoint_companion(struct device *ddev,
 
 		if (h->bDescriptorType == USB_DT_EUSB2_ISOC_ENDPOINT_COMP) {
 			desc = (struct usb_eusb2_isoc_ep_comp_descriptor *)buffer;
+			if (h->bLength < USB_DT_EUSB2_ISOC_EP_COMP_SIZE ||
+			    !le16_to_cpu(desc->wMaxPacketSize)) {
+				dev_notice(ddev, "Invalid eUSB2 isoc ep 0x%X companion for config %d interface %d altsetting %d\n",
+					   ep->desc.bEndpointAddress, cfgno, inum, asnum);
+				return;
+			}
 			ep->eusb2_isoc_ep_comp = *desc;
 			return;
 		}
