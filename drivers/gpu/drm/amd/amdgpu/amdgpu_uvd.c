@@ -1192,6 +1192,20 @@ err_free:
 	return r;
 }
 
+static void amdgpu_uvd_write_msg(struct amdgpu_bo *bo, const __le32 *hdr,
+				 size_t hdr_size)
+{
+	void *msg = amdgpu_bo_kptr(bo);
+
+	if (amdgpu_bo_kmap_is_iomem(bo)) {
+		memset_io((void __iomem *)msg, 0, 4096);
+		memcpy_toio((void __iomem *)msg, hdr, hdr_size);
+	} else {
+		memset(msg, 0, 4096);
+		memcpy(msg, hdr, hdr_size);
+	}
+}
+
 /* multiple fence commands without any stream commands in between can
  * crash the vcpu so just try to emmit a dummy create/destroy msg to
  * avoid this
@@ -1201,27 +1215,15 @@ int amdgpu_uvd_get_create_msg(struct amdgpu_ring *ring, uint32_t handle,
 {
 	struct amdgpu_device *adev = ring->adev;
 	struct amdgpu_bo *bo = adev->uvd.ib_bo;
-	uint32_t *msg;
-	int i;
+	const __le32 hdr[] = {
+		cpu_to_le32(0x00000de4), 0, cpu_to_le32(handle), 0,
+		0, 0, 0, cpu_to_le32(0x00000780),
+		cpu_to_le32(0x00000440), 0, cpu_to_le32(0x01b37000),
+	};
 
-	msg = amdgpu_bo_kptr(bo);
-	/* stitch together an UVD create msg */
-	msg[0] = cpu_to_le32(0x00000de4);
-	msg[1] = cpu_to_le32(0x00000000);
-	msg[2] = cpu_to_le32(handle);
-	msg[3] = cpu_to_le32(0x00000000);
-	msg[4] = cpu_to_le32(0x00000000);
-	msg[5] = cpu_to_le32(0x00000000);
-	msg[6] = cpu_to_le32(0x00000000);
-	msg[7] = cpu_to_le32(0x00000780);
-	msg[8] = cpu_to_le32(0x00000440);
-	msg[9] = cpu_to_le32(0x00000000);
-	msg[10] = cpu_to_le32(0x01b37000);
-	for (i = 11; i < 1024; ++i)
-		msg[i] = cpu_to_le32(0x0);
+	amdgpu_uvd_write_msg(bo, hdr, sizeof(hdr));
 
 	return amdgpu_uvd_send_msg(ring, bo, true, fence);
-
 }
 
 int amdgpu_uvd_get_destroy_msg(struct amdgpu_ring *ring, uint32_t handle,
@@ -1229,8 +1231,11 @@ int amdgpu_uvd_get_destroy_msg(struct amdgpu_ring *ring, uint32_t handle,
 {
 	struct amdgpu_device *adev = ring->adev;
 	struct amdgpu_bo *bo = NULL;
-	uint32_t *msg;
-	int r, i;
+	const __le32 hdr[] = {
+		cpu_to_le32(0x00000de4), cpu_to_le32(0x00000002),
+		cpu_to_le32(handle), 0,
+	};
+	int r;
 
 	if (direct) {
 		bo = adev->uvd.ib_bo;
@@ -1240,19 +1245,14 @@ int amdgpu_uvd_get_destroy_msg(struct amdgpu_ring *ring, uint32_t handle,
 			return r;
 	}
 
-	msg = amdgpu_bo_kptr(bo);
-	/* stitch together an UVD destroy msg */
-	msg[0] = cpu_to_le32(0x00000de4);
-	msg[1] = cpu_to_le32(0x00000002);
-	msg[2] = cpu_to_le32(handle);
-	msg[3] = cpu_to_le32(0x00000000);
-	for (i = 4; i < 1024; ++i)
-		msg[i] = cpu_to_le32(0x0);
-
+	amdgpu_uvd_write_msg(bo, hdr, sizeof(hdr));
 	r = amdgpu_uvd_send_msg(ring, bo, direct, fence);
 
-	if (!direct)
-		amdgpu_bo_free_kernel(&bo, NULL, (void **)&msg);
+	if (!direct) {
+		void *addr = amdgpu_bo_kptr(bo);
+
+		amdgpu_bo_free_kernel(&bo, NULL, &addr);
+	}
 
 	return r;
 }
