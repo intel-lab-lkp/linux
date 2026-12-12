@@ -312,14 +312,14 @@ int mali_c55_register_stats(struct mali_c55 *mali_c55)
 	vdev->vfl_dir = VFL_DIR_RX;
 	video_set_drvdata(vdev, stats);
 
+	stats->mali_c55 = mali_c55;
+
 	ret = video_register_device(vdev, VFL_TYPE_VIDEO, -1);
 	if (ret) {
 		dev_err(mali_c55->dev,
 			"failed to register stats video device\n");
 		goto err_release_vb2q;
 	}
-
-	stats->mali_c55 = mali_c55;
 
 	return 0;
 
