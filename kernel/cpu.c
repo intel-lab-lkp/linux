@@ -762,11 +762,11 @@ cpuhp_reset_state(int cpu, struct cpuhp_cpu_state *st,
 		set_cpu_dying(cpu, !bringup);
 }
 
-/* Regular hotplug invocation of the AP hotplug thread */
-static void __cpuhp_kick_ap(struct cpuhp_cpu_state *st)
+/* Wake the AP hotplug thread, returns false if there is nothing to do */
+static bool cpuhp_kick_ap_nowait(struct cpuhp_cpu_state *st)
 {
 	if (!st->single && st->state == st->target)
-		return;
+		return false;
 
 	st->result = 0;
 	/*
@@ -776,7 +776,14 @@ static void __cpuhp_kick_ap(struct cpuhp_cpu_state *st)
 	smp_mb();
 	st->should_run = true;
 	wake_up_process(st->thread);
-	wait_for_ap_thread(st, st->bringup);
+	return true;
+}
+
+/* Regular hotplug invocation of the AP hotplug thread */
+static void __cpuhp_kick_ap(struct cpuhp_cpu_state *st)
+{
+	if (cpuhp_kick_ap_nowait(st))
+		wait_for_ap_thread(st, st->bringup);
 }
 
 static int cpuhp_kick_ap(int cpu, struct cpuhp_cpu_state *st,
@@ -1127,13 +1134,57 @@ end:
 		complete_ap_thread(st, bringup);
 }
 
+/*
+ * Start a single callback in the hotplug thread of a CPU, without waiting
+ * for it. Has to be followed by cpuhp_invoke_ap_callback_finish().
+ */
+static void cpuhp_invoke_ap_callback_start(struct cpuhp_cpu_state *st,
+					   enum cpuhp_state state, bool bringup,
+					   struct hlist_node *node)
+{
+	st->rollback = false;
+	st->last = NULL;
+
+	st->node = node;
+	st->bringup = bringup;
+	st->cb_state = state;
+	st->single = true;
+
+	cpuhp_kick_ap_nowait(st);
+}
+
+/* Wait for a callback started by cpuhp_invoke_ap_callback_start() */
+static int cpuhp_invoke_ap_callback_finish(struct cpuhp_cpu_state *st)
+{
+	int ret;
+
+	wait_for_ap_thread(st, st->bringup);
+
+	/*
+	 * If we failed and did a partial, do a rollback.
+	 */
+	ret = st->result;
+	if (ret && st->last) {
+		st->rollback = true;
+		st->bringup = !st->bringup;
+
+		__cpuhp_kick_ap(st);
+	}
+
+	/*
+	 * Clean up the leftovers so the next hotplug operation wont use stale
+	 * data.
+	 */
+	st->node = st->last = NULL;
+	return ret;
+}
+
 /* Invoke a single callback on a remote cpu */
 static int
 cpuhp_invoke_ap_callback(int cpu, enum cpuhp_state state, bool bringup,
 			 struct hlist_node *node)
 {
 	struct cpuhp_cpu_state *st = per_cpu_ptr(&cpuhp_state, cpu);
-	int ret;
 
 	if (!cpu_online(cpu))
 		return 0;
@@ -1151,32 +1202,8 @@ cpuhp_invoke_ap_callback(int cpu, enum cpuhp_state state, bool bringup,
 	if (!st->thread)
 		return cpuhp_invoke_callback(cpu, state, bringup, node, NULL);
 
-	st->rollback = false;
-	st->last = NULL;
-
-	st->node = node;
-	st->bringup = bringup;
-	st->cb_state = state;
-	st->single = true;
-
-	__cpuhp_kick_ap(st);
-
-	/*
-	 * If we failed and did a partial, do a rollback.
-	 */
-	if ((ret = st->result) && st->last) {
-		st->rollback = true;
-		st->bringup = !bringup;
-
-		__cpuhp_kick_ap(st);
-	}
-
-	/*
-	 * Clean up the leftovers so the next hotplug operation wont use stale
-	 * data.
-	 */
-	st->node = st->last = NULL;
-	return ret;
+	cpuhp_invoke_ap_callback_start(st, state, bringup, node);
+	return cpuhp_invoke_ap_callback_finish(st);
 }
 
 static int cpuhp_kick_ap_work(unsigned int cpu)
@@ -2389,6 +2416,110 @@ static void cpuhp_rollback_install(int failedcpu, enum cpuhp_state state,
 	}
 }
 
+#ifdef CONFIG_SMP
+/* Return the next online CPU after @cpu which has reached @state */
+static int cpuhp_next_cpu(int cpu, enum cpuhp_state state)
+{
+	while ((cpu = cpumask_next(cpu, cpu_online_mask)) < nr_cpu_ids) {
+		if (per_cpu_ptr(&cpuhp_state, cpu)->state >= state)
+			break;
+	}
+	return cpu;
+}
+
+#define for_each_cpuhp_cpu(cpu, state)					\
+	for ((cpu) = cpuhp_next_cpu(-1, (state)); (cpu) < nr_cpu_ids;	\
+	     (cpu) = cpuhp_next_cpu((cpu), (state)))
+
+/*
+ * The startup callback of @state can be invoked in parallel if more than
+ * one CPU has reached @state and all of them have their hotplug thread.
+ */
+static bool cpuhp_can_invoke_parallel(enum cpuhp_state state)
+{
+	unsigned int nr = 0;
+	int cpu;
+
+	for_each_cpuhp_cpu(cpu, state) {
+		if (!per_cpu_ptr(&cpuhp_state, cpu)->thread)
+			return false;
+		nr++;
+	}
+	return nr > 1;
+}
+
+/*
+ * Invoke the startup callback of @state in the hotplug threads of all CPUs
+ * which have reached @state, with up to @max_active of them in flight. The
+ * callbacks are started and reaped in CPU order. Once one is found to have
+ * failed, no further ones are started and the CPUs on which the callback
+ * succeeded are torn down again. Returns the error of the lowest numbered
+ * CPU which failed.
+ *
+ * The state is single-instance, so there is no partial rollback on the
+ * AP and st->result keeps the result of the startup callback.
+ */
+static int cpuhp_invoke_parallel(enum cpuhp_state state,
+				 unsigned int max_active)
+{
+	int cpu, wait_cpu, last_cpu = -1, ret = 0, err;
+	unsigned int active = 0;
+	struct cpuhp_cpu_state *st;
+
+	cpuhp_lock_acquire(false);
+	cpuhp_lock_release(false);
+
+	cpuhp_lock_acquire(true);
+	cpuhp_lock_release(true);
+
+	wait_cpu = cpuhp_next_cpu(-1, state);
+	for_each_cpuhp_cpu(cpu, state) {
+		if (active == max_active) {
+			st = per_cpu_ptr(&cpuhp_state, wait_cpu);
+			ret = cpuhp_invoke_ap_callback_finish(st);
+			wait_cpu = cpuhp_next_cpu(wait_cpu, state);
+			active--;
+			if (ret)
+				break;
+		}
+		st = per_cpu_ptr(&cpuhp_state, cpu);
+		cpuhp_invoke_ap_callback_start(st, state, true, NULL);
+		last_cpu = cpu;
+		active++;
+	}
+
+	for (; active; active--) {
+		st = per_cpu_ptr(&cpuhp_state, wait_cpu);
+		err = cpuhp_invoke_ap_callback_finish(st);
+		if (!ret)
+			ret = err;
+		wait_cpu = cpuhp_next_cpu(wait_cpu, state);
+	}
+
+	if (!ret || !cpuhp_get_teardown_cb(state))
+		return ret;
+
+	for_each_cpuhp_cpu(cpu, state) {
+		if (cpu > last_cpu)
+			break;
+		if (!per_cpu_ptr(&cpuhp_state, cpu)->result)
+			cpuhp_issue_call(cpu, state, false, NULL);
+	}
+	return ret;
+}
+#else
+static inline bool cpuhp_can_invoke_parallel(enum cpuhp_state state)
+{
+	return false;
+}
+
+static inline int cpuhp_invoke_parallel(enum cpuhp_state state,
+					unsigned int max_active)
+{
+	return 0;
+}
+#endif
+
 int __cpuhp_state_add_instance_cpuslocked(enum cpuhp_state state,
 					  struct hlist_node *node,
 					  bool invoke)
@@ -2447,7 +2578,7 @@ int __cpuhp_state_add_instance(enum cpuhp_state state, struct hlist_node *node,
 EXPORT_SYMBOL_GPL(__cpuhp_state_add_instance);
 
 /**
- * __cpuhp_setup_state_cpuslocked - Setup the callbacks for an hotplug machine state
+ * __cpuhp_setup_state_mode_cpuslocked - Setup the callbacks for an hotplug machine state
  * @state:		The state to setup
  * @name:		Name of the step
  * @invoke:		If true, the startup function is invoked for cpus where
@@ -2456,6 +2587,8 @@ EXPORT_SYMBOL_GPL(__cpuhp_state_add_instance);
  * @teardown:		teardown callback function
  * @multi_instance:	State is set up for multiple instances which get
  *			added afterwards.
+ * @max_active:		If not 0, invoke the startup callback of an ONLINE state
+ *			in the hotplug threads of up to @max_active CPUs at once
  *
  * The caller needs to hold cpus read locked while calling this function.
  * Return:
@@ -2464,11 +2597,13 @@ EXPORT_SYMBOL_GPL(__cpuhp_state_add_instance);
  *      0 for all other states
  *   On failure: proper (negative) error code
  */
-int __cpuhp_setup_state_cpuslocked(enum cpuhp_state state,
-				   const char *name, bool invoke,
-				   int (*startup)(unsigned int cpu),
-				   int (*teardown)(unsigned int cpu),
-				   bool multi_instance)
+static int
+__cpuhp_setup_state_mode_cpuslocked(enum cpuhp_state state, const char *name,
+				    bool invoke,
+				    int (*startup)(unsigned int cpu),
+				    int (*teardown)(unsigned int cpu),
+				    bool multi_instance,
+				    unsigned int max_active)
 {
 	int cpu, ret = 0;
 	bool dynstate;
@@ -2476,6 +2611,9 @@ int __cpuhp_setup_state_cpuslocked(enum cpuhp_state state,
 	lockdep_assert_cpus_held();
 
 	if (cpuhp_cb_check(state) || !name)
+		return -EINVAL;
+
+	if (max_active && (multi_instance || state <= CPUHP_AP_ONLINE))
 		return -EINVAL;
 
 	mutex_lock(&cpuhp_state_mutex);
@@ -2491,6 +2629,13 @@ int __cpuhp_setup_state_cpuslocked(enum cpuhp_state state,
 
 	if (ret || !invoke || !startup)
 		goto out;
+
+	if (max_active && cpuhp_can_invoke_parallel(state)) {
+		ret = cpuhp_invoke_parallel(state, max_active);
+		if (ret)
+			cpuhp_store_callbacks(state, NULL, NULL, NULL, false);
+		goto out;
+	}
 
 	/*
 	 * Try to call the startup callback for each present cpu
@@ -2521,6 +2666,16 @@ out:
 		return state;
 	return ret;
 }
+
+int __cpuhp_setup_state_cpuslocked(enum cpuhp_state state,
+				   const char *name, bool invoke,
+				   int (*startup)(unsigned int cpu),
+				   int (*teardown)(unsigned int cpu),
+				   bool multi_instance)
+{
+	return __cpuhp_setup_state_mode_cpuslocked(state, name, invoke, startup,
+						   teardown, multi_instance, 0);
+}
 EXPORT_SYMBOL(__cpuhp_setup_state_cpuslocked);
 
 int __cpuhp_setup_state(enum cpuhp_state state,
@@ -2538,6 +2693,61 @@ int __cpuhp_setup_state(enum cpuhp_state state,
 	return ret;
 }
 EXPORT_SYMBOL(__cpuhp_setup_state);
+
+/**
+ * cpuhp_setup_state_parallel - Setup ONLINE hotplug state callbacks and invoke
+ *				@startup on the online CPUs in parallel
+ * @state:	The ONLINE state for which the calls are installed
+ * @name:	Name of the callback (will be used in debug output)
+ * @startup:	startup callback function or NULL if not required
+ * @teardown:	teardown callback function or NULL if not required
+ * @max_active:	Maximum number of CPUs running @startup at the same time,
+ *		0 for no limit
+ *
+ * Like cpuhp_setup_state(), but while the state is set up, @startup runs
+ * at the same time in the hotplug threads of several of the online CPUs
+ * which have reached @state, instead of one CPU after the other. @startup
+ * still runs on the target CPU, but it has to cope with running
+ * concurrently for other CPUs. @max_active limits the concurrency for
+ * callbacks which contend on a common lock, e.g. when they create sysfs
+ * files.
+ *
+ * If @startup fails on a CPU, no more CPUs are started once the failure is
+ * seen, and the callbacks which are still running are waited for. Then
+ * @teardown is invoked, one CPU at a time, for all the CPUs on which
+ * @startup succeeded. Unlike with cpuhp_setup_state(), these can include
+ * CPUs numbered higher than the one which failed. The error of the lowest
+ * numbered CPU which failed is returned. As usual, a failing @startup has
+ * to clean up after itself.
+ *
+ * If fewer than two CPUs have reached @state, or before the hotplug threads
+ * are running, @startup is invoked one CPU after the other. Subsequent CPU
+ * hotplug operations and the removal of the state invoke the callbacks as
+ * usual.
+ *
+ * Only for single-instance states.
+ *
+ * Context: Process context. The caller must not hold cpu_hotplug_lock.
+ * Return:
+ *   On success: Positive state number if @state is CPUHP_AP_ONLINE_DYN;
+ *               0 for all other ONLINE states
+ *   On failure: proper (negative) error code
+ */
+int cpuhp_setup_state_parallel(enum cpuhp_state state, const char *name,
+			       int (*startup)(unsigned int cpu),
+			       int (*teardown)(unsigned int cpu),
+			       unsigned int max_active)
+{
+	int ret;
+
+	cpus_read_lock();
+	ret = __cpuhp_setup_state_mode_cpuslocked(state, name, true, startup,
+						  teardown, false,
+						  max_active ?: UINT_MAX);
+	cpus_read_unlock();
+	return ret;
+}
+EXPORT_SYMBOL_GPL(cpuhp_setup_state_parallel);
 
 int __cpuhp_state_remove_instance(enum cpuhp_state state,
 				  struct hlist_node *node, bool invoke)

@@ -249,6 +249,10 @@ int __cpuhp_setup_state_cpuslocked(enum cpuhp_state state, const char *name,
 				   int (*startup)(unsigned int cpu),
 				   int (*teardown)(unsigned int cpu),
 				   bool multi_instance);
+int cpuhp_setup_state_parallel(enum cpuhp_state state, const char *name,
+			       int (*startup)(unsigned int cpu),
+			       int (*teardown)(unsigned int cpu),
+			       unsigned int max_active);
 /**
  * cpuhp_setup_state - Setup hotplug state callbacks with calling the @startup
  *                     callback

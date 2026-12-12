@@ -372,6 +372,7 @@ The core code provides the following functions to setup a state:
 * cpuhp_setup_state_nocalls(state, name, startup, teardown)
 * cpuhp_setup_state_cpuslocked(state, name, startup, teardown)
 * cpuhp_setup_state_nocalls_cpuslocked(state, name, startup, teardown)
+* cpuhp_setup_state_parallel(state, name, startup, teardown, max_active)
 
 For cases where a driver or a subsystem has multiple instances and the same
 CPU hotplug state callbacks need to be invoked for each instance, the CPU
@@ -440,6 +441,20 @@ The functions differ in the way how the installed callbacks are treated:
     0 .. N-1 is invoked to rollback the operation. The state setup fails,
     the callbacks for the state are not installed and in case of dynamic
     allocation the allocated state is freed.
+
+  * cpuhp_setup_state_parallel() is a variant for single-instance states in
+    the ONLINE section whose @startup callback can run for several CPUs at
+    the same time. During state setup, @startup is invoked in the hotplug
+    threads of all online CPUs which have reached @state without waiting
+    for each CPU in turn, with up to @max_active CPUs at once, or without
+    a limit if @max_active is 0. @startup still runs on the target CPU. If
+    it fails for CPU N, no more CPUs are started once the failure is seen,
+    the callbacks which are still running are waited for, and @teardown is
+    invoked one CPU at a time for all CPUs on which @startup succeeded,
+    which can include CPUs above N. If @startup fails on more than one CPU,
+    the error of the lowest numbered one is returned. During subsequent
+    runtime CPU hotplug operations and state removal, the callbacks are
+    invoked as usual.
 
 The state setup and the callback invocations are serialized against CPU
 hotplug operations. If the setup function has to be called from a CPU
