@@ -515,6 +515,9 @@ static irqreturn_t dw_hdmi_top_irq(int irq, void *dev_id)
 static irqreturn_t dw_hdmi_top_thread_irq(int irq, void *dev_id)
 {
 	struct meson_dw_hdmi *dw_hdmi = dev_id;
+	struct drm_bridge *bridge;
+	struct drm_device *drm;
+	struct dw_hdmi *hdmi;
 	u32 stat = dw_hdmi->irq_stat;
 
 	/* HPD Events */
@@ -524,11 +527,19 @@ static irqreturn_t dw_hdmi_top_thread_irq(int irq, void *dev_id)
 		if (stat & HDMITX_TOP_INTR_HPD_RISE)
 			hpd_connected = true;
 
-		dw_hdmi_setup_rx_sense(dw_hdmi->hdmi, hpd_connected,
-				       hpd_connected);
+		hdmi = READ_ONCE(dw_hdmi->hdmi);
+		bridge = READ_ONCE(dw_hdmi->bridge);
+		if (!hdmi || !bridge)
+			return IRQ_HANDLED;
 
-		drm_helper_hpd_irq_event(dw_hdmi->bridge->dev);
-		drm_bridge_hpd_notify(dw_hdmi->bridge,
+		drm = READ_ONCE(bridge->dev);
+		if (!drm)
+			return IRQ_HANDLED;
+
+		dw_hdmi_setup_rx_sense(hdmi, hpd_connected, hpd_connected);
+
+		drm_helper_hpd_irq_event(drm);
+		drm_bridge_hpd_notify(bridge,
 				      hpd_connected ? connector_status_connected
 						    : connector_status_disconnected);
 	}
