@@ -40,11 +40,25 @@
 #define GP_ERROR_CODE_INTEL ((SS_VECTOR * 8) | ERROR_CODE_IDT_FLAG | ERROR_CODE_EXT_FLAG)
 #define GP_ERROR_CODE_ZHAOXIN ((SS_VECTOR * 8) | ERROR_CODE_IDT_FLAG)
 
+/* Software events don't set the "External event" flag. */
+#define GP_ERROR_CODE_SOFT_INT(vector) (((vector) * 8) | ERROR_CODE_IDT_FLAG)
+
 /*
  * Intel and AMD both shove '0' into the error code on #DF, regardless of what
  * led to the double fault.
  */
 #define DF_ERROR_CODE 0
+
+#define INTR_INFO_VALID_MASK		BIT(31)
+#define INTR_TYPE_SOFT_INTR		(4 << 8)
+#define INTR_TYPE_SOFT_EXCEPTION	(6 << 8)
+
+/* Arbitrary, but VM_ENTRY_INSN_LEN isn't the length of INT3 or INTn. */
+#define INTN_VECTOR		0x40
+#define VM_ENTRY_INSN_LEN	7
+
+/* Canonical, but unmapped. */
+#define UNMAPPED_GVA		0x700000000000ull
 
 #define INTERCEPT_SS		(BIT_ULL(SS_VECTOR))
 #define INTERCEPT_SS_DF		(INTERCEPT_SS | BIT_ULL(DF_VECTOR))
@@ -68,6 +82,24 @@ static void l2_ss_injected_df_test(void)
 static void l2_ss_injected_tf_test(void)
 {
 	GUEST_SYNC(FAKE_TRIPLE_FAULT_VECTOR);
+}
+
+static void l2_int3_test(void)
+{
+	asm volatile("int3");
+}
+
+/* In asm, so that nothing touches the stack before the INTn. */
+extern char l2_intn_test[];
+asm(".pushsection .text\n"
+	"l2_intn_test:\n"
+	"	int $" __stringify(INTN_VECTOR) "\n"
+	"	ud2\n"
+	".popsection");
+
+static void l2_intn_injected_test(void)
+{
+	GUEST_SYNC(INTN_VECTOR);
 }
 
 static void svm_run_l2(struct svm_test_data *svm, void *l2_code, int vector,
@@ -172,9 +204,18 @@ static void vmx_run_l2(void *l2_code, int vector, u32 error_code)
 	GUEST_ASSERT(!vmread(GUEST_INTERRUPTIBILITY_INFO));
 }
 
+static void vmx_check_soft_int(u32 type, int vector, u32 insn_len)
+{
+	GUEST_ASSERT_EQ(vmread(IDT_VECTORING_INFO_FIELD),
+			INTR_INFO_VALID_MASK | type | vector);
+	if (insn_len)
+		GUEST_ASSERT_EQ(vmread(VM_EXIT_INSTRUCTION_LEN), insn_len);
+	GUEST_ASSERT_EQ(vmread(VM_ENTRY_INSTRUCTION_LEN), VM_ENTRY_INSN_LEN);
+}
+
 static void l1_vmx_code(struct vmx_pages *vmx)
 {
-	unsigned long cr0;
+	unsigned long cr0, rsp;
 
 	prepare_for_vmx_operation(vmx);
 
@@ -192,6 +233,29 @@ static void l1_vmx_code(struct vmx_pages *vmx)
 	vmx_run_l2(l2_ss_pending_test, SS_VECTOR, (u16)SS_ERROR_CODE);
 	vmx_run_l2(l2_ss_injected_gp_test, GP_VECTOR,
 		   host_cpu_is_zhaoxin ? GP_ERROR_CODE_ZHAOXIN : GP_ERROR_CODE_INTEL);
+
+	/* INT3 and INTn also #GP, due to the empty IDT. */
+	vmwrite(VM_ENTRY_INSTRUCTION_LEN, VM_ENTRY_INSN_LEN);
+	vmx_run_l2(l2_int3_test, GP_VECTOR, GP_ERROR_CODE_SOFT_INT(BP_VECTOR));
+	vmx_check_soft_int(INTR_TYPE_SOFT_EXCEPTION, BP_VECTOR, 1);
+	vmx_run_l2(l2_intn_test, GP_VECTOR,
+		   GP_ERROR_CODE_SOFT_INT(INTN_VECTOR));
+	vmx_check_soft_int(INTR_TYPE_SOFT_INTR, INTN_VECTOR, 2);
+
+	/* Without EPT, KVM intercepts the #PF and synthesizes the VM-Exit. */
+	rsp = vmread(GUEST_RSP);
+	vmwrite(GUEST_RSP, UNMAPPED_GVA);
+	vmwrite(GUEST_IDTR_LIMIT, get_idt().size);
+	vmwrite(EXCEPTION_BITMAP, INTERCEPT_SS_GP_DF | BIT_ULL(PF_VECTOR));
+	vmx_run_l2(l2_intn_test, PF_VECTOR, PFERR_WRITE_MASK);
+	vmx_check_soft_int(INTR_TYPE_SOFT_INTR, INTN_VECTOR, 2);
+	vmwrite(GUEST_IDTR_LIMIT, 0);
+	vmwrite(GUEST_RSP, rsp);
+
+	/* Userspace injects INTn and pends its #GP, but can't give a length. */
+	vmx_run_l2(l2_intn_injected_test, GP_VECTOR,
+		   GP_ERROR_CODE_SOFT_INT(INTN_VECTOR));
+	vmx_check_soft_int(INTR_TYPE_SOFT_INTR, INTN_VECTOR, 0);
 
 	vmwrite(EXCEPTION_BITMAP, INTERCEPT_SS_DF);
 	vmx_run_l2(l2_ss_injected_df_test, DF_VECTOR, DF_ERROR_CODE);
@@ -340,6 +404,21 @@ int main(int argc, char *argv[])
 	 */
 	queue_ss_exception(vcpu, true);
 	vcpu_run(vcpu);
+
+	/* On VMX, L2 first asks for INTn; inject it with its #GP pending. */
+	if (kvm_cpu_has(X86_FEATURE_VMX)) {
+		assert_ucall_vector(vcpu, INTN_VECTOR);
+		vcpu_events_get(vcpu, &events);
+		events.exception.pending = true;
+		events.exception.nr = GP_VECTOR;
+		events.exception.has_error_code = true;
+		events.exception.error_code = GP_ERROR_CODE_SOFT_INT(INTN_VECTOR);
+		events.interrupt.injected = true;
+		events.interrupt.soft = true;
+		events.interrupt.nr = INTN_VECTOR;
+		vcpu_events_set(vcpu, &events);
+		vcpu_run(vcpu);
+	}
 	assert_ucall_vector(vcpu, DF_VECTOR);
 
 	/*
