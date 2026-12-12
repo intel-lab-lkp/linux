@@ -1363,8 +1363,12 @@ static int mtk_btcvsd_snd_probe(struct platform_device *pdev)
 	return 0;
 
 unmap_bank2_err:
+	disable_irq(btcvsd->irq_id);
 	iounmap(btcvsd->bt_sram_bank2_base);
+	goto unmap_pkv;
 unmap_pkv_err:
+	disable_irq(btcvsd->irq_id);
+unmap_pkv:
 	iounmap(btcvsd->bt_pkv_base);
 	return ret;
 }
@@ -1372,6 +1376,9 @@ unmap_pkv_err:
 static void mtk_btcvsd_snd_remove(struct platform_device *pdev)
 {
 	struct mtk_btcvsd_snd *btcvsd = dev_get_drvdata(&pdev->dev);
+
+	if (btcvsd->irq_id > 0)
+		disable_irq(btcvsd->irq_id);
 
 	iounmap(btcvsd->bt_pkv_base);
 	iounmap(btcvsd->bt_sram_bank2_base);
