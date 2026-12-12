@@ -759,6 +759,7 @@ static void imx_rpmsg_pcm_remove(struct platform_device *pdev)
 {
 	struct rpmsg_info *info = platform_get_drvdata(pdev);
 
+	snd_soc_unregister_component(&pdev->dev);
 	if (info->rpmsg_wq)
 		destroy_workqueue(info->rpmsg_wq);
 }
