@@ -1599,7 +1599,10 @@ static void fimc_lite_remove(struct platform_device *pdev)
 {
 	struct fimc_lite *fimc = platform_get_drvdata(pdev);
 	struct device *dev = &pdev->dev;
+	int irq = platform_get_irq(pdev, 0);
 
+	if (irq > 0)
+		devm_free_irq(dev, irq, fimc);
 	if (!pm_runtime_enabled(dev))
 		clk_disable_unprepare(fimc->clock);
 
