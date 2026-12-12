@@ -1123,6 +1123,22 @@ static int __idpf_queue_reg_init(struct idpf_vport *vport,
 }
 
 /**
+ * idpf_get_max_qset - max(txq, complq, rxq, bufq)
+ * @max_q: vport max queue info
+ *
+ * Return the largest possible number of QIDs.
+ */
+static int idpf_get_max_qset(struct idpf_vport_max_q *max_q)
+{
+	int max_tx_qtypes, max_rx_qtypes;
+
+	max_tx_qtypes = max(max_q->max_txq, max_q->max_complq);
+	max_rx_qtypes = max(max_q->max_rxq, max_q->max_bufq);
+
+	return max(max_tx_qtypes, max_rx_qtypes);
+}
+
+/**
  * idpf_queue_reg_init - initialize queue registers
  * @vport: virtual port structure
  * @rsrc: pointer to queue and vector resources
@@ -1134,16 +1150,20 @@ int idpf_queue_reg_init(struct idpf_vport *vport,
 			struct idpf_q_vec_rsrc *rsrc,
 			struct idpf_queue_id_reg_info *chunks)
 {
+	struct idpf_vport_config *vport_config;
 	int num_regs, ret = 0;
 	u32 *reg_vals;
+	int max_qset;
 
-	/* We may never deal with more than 256 same type of queues */
-	reg_vals = kzalloc(sizeof(void *) * IDPF_LARGE_MAX_Q, GFP_KERNEL);
+	vport_config = vport->adapter->vport_config[vport->idx];
+	max_qset = idpf_get_max_qset(&vport_config->max_q);
+
+	reg_vals = kzalloc_objs(u32, max_qset);
 	if (!reg_vals)
 		return -ENOMEM;
 
 	/* Initialize Tx queue tail register address */
-	num_regs = idpf_vport_get_q_reg(reg_vals, IDPF_LARGE_MAX_Q,
+	num_regs = idpf_vport_get_q_reg(reg_vals, max_qset,
 					VIRTCHNL2_QUEUE_TYPE_TX,
 					chunks);
 	if (num_regs < rsrc->num_txq) {
@@ -1162,7 +1182,7 @@ int idpf_queue_reg_init(struct idpf_vport *vport,
 	 * model
 	 */
 	if (idpf_is_queue_model_split(rsrc->rxq_model)) {
-		num_regs = idpf_vport_get_q_reg(reg_vals, IDPF_LARGE_MAX_Q,
+		num_regs = idpf_vport_get_q_reg(reg_vals, max_qset,
 						VIRTCHNL2_QUEUE_TYPE_RX_BUFFER,
 						chunks);
 		if (num_regs < rsrc->num_bufq) {
@@ -1177,7 +1197,7 @@ int idpf_queue_reg_init(struct idpf_vport *vport,
 			goto free_reg_vals;
 		}
 	} else {
-		num_regs = idpf_vport_get_q_reg(reg_vals, IDPF_LARGE_MAX_Q,
+		num_regs = idpf_vport_get_q_reg(reg_vals, max_qset,
 						VIRTCHNL2_QUEUE_TYPE_RX,
 						chunks);
 		if (num_regs < rsrc->num_rxq) {
@@ -3632,15 +3652,17 @@ int idpf_vport_queue_ids_init(struct idpf_vport *vport,
 			      struct idpf_q_vec_rsrc *rsrc,
 			      struct idpf_queue_id_reg_info *chunks)
 {
+	struct idpf_vport_config *vport_config;
 	int num_ids, err = 0;
 	u16 q_type;
 	u32 *qids;
 
-	qids = kzalloc_objs(u32, IDPF_MAX_QIDS);
+	vport_config = vport->adapter->vport_config[vport->idx];
+	qids = kzalloc_objs(u32, idpf_get_max_qset(&vport_config->max_q));
 	if (!qids)
 		return -ENOMEM;
 
-	num_ids = idpf_vport_get_queue_ids(qids, IDPF_MAX_QIDS,
+	num_ids = idpf_vport_get_queue_ids(qids, vport_config->max_q.max_txq,
 					   VIRTCHNL2_QUEUE_TYPE_TX,
 					   chunks);
 	if (num_ids < rsrc->num_txq) {
@@ -3654,7 +3676,7 @@ int idpf_vport_queue_ids_init(struct idpf_vport *vport,
 		goto mem_rel;
 	}
 
-	num_ids = idpf_vport_get_queue_ids(qids, IDPF_MAX_QIDS,
+	num_ids = idpf_vport_get_queue_ids(qids, vport_config->max_q.max_rxq,
 					   VIRTCHNL2_QUEUE_TYPE_RX,
 					   chunks);
 	if (num_ids < rsrc->num_rxq) {
@@ -3672,7 +3694,8 @@ int idpf_vport_queue_ids_init(struct idpf_vport *vport,
 		goto check_rxq;
 
 	q_type = VIRTCHNL2_QUEUE_TYPE_TX_COMPLETION;
-	num_ids = idpf_vport_get_queue_ids(qids, IDPF_MAX_QIDS, q_type, chunks);
+	num_ids = idpf_vport_get_queue_ids(qids, vport_config->max_q.max_complq,
+					   q_type, chunks);
 	if (num_ids < rsrc->num_complq) {
 		err = -EINVAL;
 		goto mem_rel;
@@ -3689,7 +3712,8 @@ check_rxq:
 		goto mem_rel;
 
 	q_type = VIRTCHNL2_QUEUE_TYPE_RX_BUFFER;
-	num_ids = idpf_vport_get_queue_ids(qids, IDPF_MAX_QIDS, q_type, chunks);
+	num_ids = idpf_vport_get_queue_ids(qids, vport_config->max_q.max_bufq,
+					   q_type, chunks);
 	if (num_ids < rsrc->num_bufq) {
 		err = -EINVAL;
 		goto mem_rel;
