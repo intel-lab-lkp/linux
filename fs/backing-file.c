@@ -232,6 +232,7 @@ ssize_t backing_file_read_iter(struct file *file, struct iov_iter *iter,
 			       struct kiocb *iocb, int flags,
 			       struct backing_file_ctx *ctx)
 {
+	struct file *user_file = iocb->ki_filp;
 	ssize_t ret;
 
 	if (WARN_ON_ONCE(!(file->f_mode & FMODE_BACKING)))
@@ -248,7 +249,7 @@ ssize_t backing_file_read_iter(struct file *file, struct iov_iter *iter,
 		ret = do_backing_file_read_iter(file, iter, iocb, flags);
 
 	if (ctx->accessed)
-		ctx->accessed(iocb->ki_filp);
+		ctx->accessed(user_file);
 
 	return ret;
 }
