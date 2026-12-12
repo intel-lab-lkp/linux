@@ -657,6 +657,20 @@ void dax_unlock_mapping_entry(struct address_space *mapping, pgoff_t index,
 }
 
 /*
+ * Remove a locked PMD entry from i_pages, wake any waiters, and adjust
+ * mapping->nrpages.  Caller must hold the i_pages lock and the entry lock,
+ * with @xas reset or positioned on @entry.
+ */
+static void dax_delete_pmd_entry(struct xa_state *xas,
+				 struct address_space *mapping, void *entry)
+{
+	dax_disassociate_entry(entry, mapping, false);
+	xas_store(xas, NULL);	/* undo the PMD join */
+	dax_wake_entry(xas, entry, WAKE_ALL);
+	mapping->nrpages -= PG_PMD_NR;
+}
+
+/*
  * Find page cache entry at given index. If it is a DAX entry, return it
  * with the entry locked. If the page cache doesn't contain an entry at
  * that index, add a locked empty entry.
@@ -675,7 +689,9 @@ void dax_unlock_mapping_entry(struct address_space *mapping, pgoff_t index,
  *
  * The exception to this downgrade path is for PMD entries that have
  * real storage backing them.  We will leave these real PMD entries in
- * the tree, and PTE writes will simply dirty the entire PMD entry.
+ * the tree for non-CoW faults, and non-CoW PTE writes will simply dirty
+ * the entire PMD entry.  PTE CoW write faults downgrade real PMD entries
+ * via dax_downgrade_pmd_entry().
  *
  * Note: Unlike filemap_fault() we don't honor FAULT_FLAG_RETRY flags. For
  * persistent memory the benefit is doubtful. We can add that later if we can
@@ -735,10 +751,7 @@ retry:
 			xas_lock_irq(xas);
 		}
 
-		dax_disassociate_entry(entry, mapping, false);
-		xas_store(xas, NULL);	/* undo the PMD join */
-		dax_wake_entry(xas, entry, WAKE_ALL);
-		mapping->nrpages -= PG_PMD_NR;
+		dax_delete_pmd_entry(xas, mapping, entry);
 		entry = NULL;
 		xas_set(xas, index);
 	}
@@ -769,6 +782,54 @@ out_unlock:
 fallback:
 	xas_unlock_irq(xas);
 	return xa_mk_internal(VM_FAULT_FALLBACK);
+}
+
+/*
+ * Downgrade an existing locked real PMD entry to a locked order-0 entry at
+ * xas->xa_index before restarting a PTE CoW fault, so xas_store() does not
+ * overwrite a multi-index PMD entry with an order-0 entry while leaving
+ * sibling slots and mapping->nrpages stale.  grab_mapping_entry(xas, mapping,
+ * 0) already downgrades zero and empty PMD entries, so @entry always refers
+ * to a real PFN.
+ *
+ * Must be called with no iomap active, because this drops the entry lock
+ * before calling grab_mapping_entry() to acquire a locked order-0 entry.
+ *
+ * Returns a locked order-0 entry, or an xa_mk_internal(VM_FAULT_*) error
+ * (in which case no entry is left locked).
+ */
+static void *dax_downgrade_pmd_entry(struct xa_state *xas,
+				     struct address_space *mapping,
+				     struct dax_device *dax_dev, void *entry)
+{
+	unsigned long index = xas->xa_index;
+
+	while (dax_is_pmd_entry(entry)) {
+		unmap_mapping_pages(mapping, index & ~PG_PMD_COLOUR,
+				    PG_PMD_NR, false);
+
+		xas_reset(xas);
+		xas_lock_irq(xas);
+		xas_load(xas);	/* Walk the xa_state */
+		if (xas_get_mark(xas, PAGECACHE_TAG_DIRTY) ||
+		    xas_get_mark(xas, PAGECACHE_TAG_TOWRITE)) {
+			xas_unlock_irq(xas);
+			dax_flush(dax_dev,
+				  page_address(pfn_to_page(dax_to_pfn(entry))),
+				  PMD_SIZE);
+			xas_reset(xas);
+			xas_lock_irq(xas);
+		}
+
+		dax_delete_pmd_entry(xas, mapping, entry);
+		xas_set(xas, index);
+		xas_unlock_irq(xas);
+
+		entry = grab_mapping_entry(xas, mapping, 0);
+		if (xa_is_internal(entry))
+			return entry;
+	}
+	return entry;
 }
 
 /**
@@ -1063,11 +1124,11 @@ static bool dax_fault_is_synchronous(const struct iomap_iter *iter,
 }
 
 /*
- * By this point grab_mapping_entry() has ensured that we have a locked entry
- * of the appropriate size so we don't have to worry about downgrading PMDs to
- * PTEs.  If we happen to be trying to insert a PTE and there is a PMD
- * already in the tree, we will skip the insertion and just dirty the PMD as
- * appropriate.
+ * By this point grab_mapping_entry() (and dax_downgrade_pmd_entry() for PTE
+ * CoW faults) has ensured that we have a locked entry of the appropriate size
+ * so we don't have to worry about downgrading PMDs to PTEs.  If we happen to
+ * be trying to insert a PTE and there is a PMD already in the tree, we will
+ * skip the insertion and just dirty the PMD as appropriate.
  */
 static void *dax_insert_entry(struct xa_state *xas, struct vm_fault *vmf,
 		const struct iomap_iter *iter, void *entry, unsigned long pfn,
@@ -1895,29 +1956,23 @@ static vm_fault_t dax_iomap_pte_fault(struct vm_fault *vmf, unsigned long *pfnp,
 {
 	struct address_space *mapping = vmf->vma->vm_file->f_mapping;
 	XA_STATE(xas, &mapping->i_pages, vmf->pgoff);
-	struct iomap_iter iter = {
-		.inode		= mapping->host,
-		.pos		= (loff_t)vmf->pgoff << PAGE_SHIFT,
-		.len		= PAGE_SIZE,
-		.flags		= IOMAP_DAX | IOMAP_FAULT,
-	};
+	struct iomap_iter iter;
+	struct dax_device *dax_dev;
+	bool downgrade;
 	vm_fault_t ret = 0;
 	void *entry;
 	int error;
 
-	trace_dax_pte_fault(iter.inode, vmf, ret);
+	trace_dax_pte_fault(mapping->host, vmf, ret);
 	/*
 	 * Check whether offset isn't beyond end of file now. Caller is supposed
 	 * to hold locks serializing us with truncate / punch hole so this is
 	 * a reliable test.
 	 */
-	if (iter.pos >= i_size_read(iter.inode)) {
+	if (((loff_t)vmf->pgoff << PAGE_SHIFT) >= i_size_read(mapping->host)) {
 		ret = VM_FAULT_SIGBUS;
 		goto out;
 	}
-
-	if ((vmf->flags & FAULT_FLAG_WRITE) && !vmf->cow_page)
-		iter.flags |= IOMAP_WRITE;
 
 	entry = grab_mapping_entry(&xas, mapping, 0);
 	if (xa_is_internal(entry)) {
@@ -1925,6 +1980,7 @@ static vm_fault_t dax_iomap_pte_fault(struct vm_fault *vmf, unsigned long *pfnp,
 		goto out;
 	}
 
+retry:
 	/*
 	 * It is possible, particularly with mixed reads & writes to private
 	 * mappings, that we have raced with a PMD fault that overlaps with
@@ -1936,9 +1992,28 @@ static vm_fault_t dax_iomap_pte_fault(struct vm_fault *vmf, unsigned long *pfnp,
 		goto unlock_entry;
 	}
 
+	iter = (struct iomap_iter){
+		.inode		= mapping->host,
+		.pos		= (loff_t)vmf->pgoff << PAGE_SHIFT,
+		.len		= PAGE_SIZE,
+		.flags		= IOMAP_DAX | IOMAP_FAULT,
+	};
+	if ((vmf->flags & FAULT_FLAG_WRITE) && !vmf->cow_page)
+		iter.flags |= IOMAP_WRITE;
+
+	dax_dev = NULL;
+	downgrade = false;
 	while ((error = iomap_iter(&iter, next)) > 0) {
 		if (WARN_ON_ONCE(iomap_length(&iter) < PAGE_SIZE)) {
 			iter.status = -EIO;	/* fs corruption? */
+			continue;
+		}
+
+		if ((iter.flags & IOMAP_WRITE) &&
+		    (iter.iomap.flags & IOMAP_F_SHARED) &&
+		    dax_is_pmd_entry(entry)) {
+			dax_dev = iter.iomap.dax_dev;
+			downgrade = true;
 			continue;
 		}
 
@@ -1954,6 +2029,15 @@ static vm_fault_t dax_iomap_pte_fault(struct vm_fault *vmf, unsigned long *pfnp,
 			iter.status = iomap_iter_advance(&iter, PAGE_SIZE);
 	}
 
+	if (downgrade && !error) {
+		entry = dax_downgrade_pmd_entry(&xas, mapping, dax_dev, entry);
+		if (xa_is_internal(entry)) {
+			ret = xa_to_internal(entry);
+			goto out;
+		}
+		goto retry;
+	}
+
 	if (iomap_errp)
 		*iomap_errp = error;
 	if (!ret && error)
@@ -1962,7 +2046,7 @@ static vm_fault_t dax_iomap_pte_fault(struct vm_fault *vmf, unsigned long *pfnp,
 unlock_entry:
 	dax_unlock_entry(&xas, entry);
 out:
-	trace_dax_pte_fault_done(iter.inode, vmf, ret);
+	trace_dax_pte_fault_done(mapping->host, vmf, ret);
 	return ret;
 }
 
