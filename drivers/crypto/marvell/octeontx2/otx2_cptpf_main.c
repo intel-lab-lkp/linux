@@ -831,6 +831,7 @@ clear_drvdata:
 static void otx2_cptpf_remove(struct pci_dev *pdev)
 {
 	struct otx2_cptpf_dev *cptpf = pci_get_drvdata(pdev);
+	int irq;
 
 	if (!cptpf)
 		return;
@@ -851,6 +852,9 @@ static void otx2_cptpf_remove(struct pci_dev *pdev)
 	otx2_cpt_cleanup_eng_grps(pdev, &cptpf->eng_grps);
 	/* Disable AF-PF mailbox interrupt */
 	cptpf_disable_afpf_mbox_intr(cptpf);
+	irq = pci_irq_vector(pdev, RVU_PF_INT_VEC_AFPF_MBOX);
+	if (irq > 0)
+		disable_irq(irq);
 	/* Destroy AF-PF mbox */
 	cptpf_afpf_mbox_destroy(cptpf);
 	/* Free LMTST memory */
