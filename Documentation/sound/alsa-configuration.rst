@@ -256,10 +256,6 @@ Module snd-als4000
 
 Module for sound cards based on Avance Logic ALS4000 PCI chip.
 
-joystick_port
-    port # for legacy joystick support;
-    0 = disabled (default), 1 = auto-detect
-    
 This module supports multiple cards, autoprobe and PnP.
 
 The power-management is supported.
