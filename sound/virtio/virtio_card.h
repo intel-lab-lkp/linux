@@ -48,6 +48,7 @@ struct virtio_kctl {
  * @vqs_initialized: Virtqueues allocated by virtio_find_vqs().
  * @card: ALSA sound card.
  * @ctl_msgs: Pending control request list.
+ * @capture_refills: Streams awaiting RX refill, protected by the RX queue lock.
  * @ctl_msgs_blocked: Control requests are blocked during teardown or suspend.
  * @event_vq_enabled: Event callbacks may dispatch, protected by the event queue lock.
  * @event_msgs: Device events.
@@ -68,6 +69,7 @@ struct virtio_snd {
 	bool vqs_initialized;
 	struct snd_card *card;
 	struct list_head ctl_msgs;
+	struct list_head capture_refills;
 	bool ctl_msgs_blocked;
 	bool event_vq_enabled;
 	struct virtio_snd_event *event_msgs;
