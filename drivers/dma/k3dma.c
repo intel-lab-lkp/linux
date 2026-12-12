@@ -867,20 +867,6 @@ static int k3_dma_probe(struct platform_device *op)
 		}
 	}
 
-	irq = platform_get_irq(op, 0);
-	ret = devm_request_irq(&op->dev, irq,
-			k3_dma_int_handler, 0, DRIVER_NAME, d);
-	if (ret)
-		return ret;
-
-	d->irq = irq;
-
-	/* A DMA memory pool for LLIs, align on 32-byte boundary */
-	d->pool = dmam_pool_create(DRIVER_NAME, &op->dev,
-					LLI_BLOCK_SIZE, 32, 0);
-	if (!d->pool)
-		return -ENOMEM;
-
 	/* init phy channel */
 	d->phy = devm_kzalloc_objs(&op->dev, struct k3_dma_phy, d->dma_channels);
 	if (d->phy == NULL)
@@ -930,12 +916,30 @@ static int k3_dma_probe(struct platform_device *op)
 		vchan_init(&c->vc, &d->slave);
 	}
 
+	spin_lock_init(&d->lock);
+	INIT_LIST_HEAD(&d->chan_pending);
+	tasklet_setup(&d->task, k3_dma_tasklet);
+
+	/* A DMA memory pool for LLIs, align on 32-byte boundary */
+	d->pool = dmam_pool_create(DRIVER_NAME, &op->dev,
+					LLI_BLOCK_SIZE, 32, 0);
+	if (!d->pool)
+		return -ENOMEM;
+
 	/* Enable clock before accessing registers */
 	ret = clk_prepare_enable(d->clk);
 	if (ret < 0) {
 		dev_err(&op->dev, "clk_prepare_enable failed: %d\n", ret);
 		return ret;
 	}
+
+	irq = platform_get_irq(op, 0);
+	ret = devm_request_irq(&op->dev, irq,
+			k3_dma_int_handler, 0, DRIVER_NAME, d);
+	if (ret)
+		goto request_irq_fail;
+
+	d->irq = irq;
 
 	k3_dma_enable_dma(d, true);
 
@@ -948,9 +952,6 @@ static int k3_dma_probe(struct platform_device *op)
 	if (ret)
 		goto of_dma_register_fail;
 
-	spin_lock_init(&d->lock);
-	INIT_LIST_HEAD(&d->chan_pending);
-	tasklet_setup(&d->task, k3_dma_tasklet);
 	platform_set_drvdata(op, d);
 	dev_info(&op->dev, "initialized\n");
 
@@ -959,6 +960,9 @@ static int k3_dma_probe(struct platform_device *op)
 of_dma_register_fail:
 	dma_async_device_unregister(&d->slave);
 dma_async_register_fail:
+	devm_free_irq(&op->dev, d->irq, d);
+	tasklet_kill(&d->task);
+request_irq_fail:
 	clk_disable_unprepare(d->clk);
 	return ret;
 }
