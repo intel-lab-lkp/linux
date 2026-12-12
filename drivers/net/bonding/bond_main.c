@@ -598,7 +598,9 @@ static void bond_ipsec_del_sa_all(struct bonding *bond)
 	struct net_device *bond_dev = bond->dev;
 	struct net_device *real_dev;
 	struct bond_ipsec *ipsec;
+	struct bond_ipsec *tmp;
 	struct slave *slave;
+	LIST_HEAD(pending);
 
 	slave = rtnl_dereference(bond->curr_active_slave);
 	real_dev = slave ? slave->dev : NULL;
@@ -606,7 +608,7 @@ static void bond_ipsec_del_sa_all(struct bonding *bond)
 		return;
 
 	mutex_lock(&bond->ipsec_lock);
-	list_for_each_entry(ipsec, &bond->ipsec_list, list) {
+	list_for_each_entry_safe(ipsec, tmp, &bond->ipsec_list, list) {
 		if (!ipsec->xs->xso.real_dev)
 			continue;
 
@@ -627,6 +629,18 @@ static void bond_ipsec_del_sa_all(struct bonding *bond)
 								    ipsec->xs);
 		spin_unlock_bh(&ipsec->xs->lock);
 
+		list_move(&ipsec->list, &pending);
+	}
+
+	/* xdo_dev_state_free() releases the driver's SA state, which is only
+	 * unlinked from the driver's lookup structures above.  Wait for the
+	 * readers that can still hold a pointer to it.
+	 */
+	if (!list_empty(&pending) && real_dev->xfrmdev_ops->xdo_dev_state_free)
+		synchronize_rcu();
+
+	list_for_each_entry_safe(ipsec, tmp, &pending, list) {
+		list_move(&ipsec->list, &bond->ipsec_list);
 		if (real_dev->xfrmdev_ops->xdo_dev_state_free)
 			real_dev->xfrmdev_ops->xdo_dev_state_free(real_dev,
 								  ipsec->xs);
