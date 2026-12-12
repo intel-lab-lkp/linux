@@ -57,6 +57,12 @@ static const u64 canonical_val = 0x123456789000ull;
  */
 static const u64 u64_val = 0xaaaa5555aaaa5555ull;
 
+/*
+ * Non-canonical with both 4-level and 5-level paging, with bits 13:0 clear so
+ * that only the address makes a write of {S,U}_CET invalid.
+ */
+static const u64 cet_noncanonical_val = BIT_ULL(63);
+
 #define MSR_TEST_CANONICAL(msr, feat)					\
 	__MSR_TEST(msr, #msr, canonical_val, NONCANONICAL, 0, feat)
 
@@ -307,6 +313,17 @@ static void host_test_msr(struct kvm_vcpu *vcpu, u64 guest_val)
 	TEST_ASSERT(val == reset_val, "Wanted 0x%lx from get_msr(0x%x), got 0x%lx",
 		    reset_val, msr, val);
 
+	/*
+	 * Hardware checks the guest's writes of {S,U}_CET when the MSRs are
+	 * passed through, so verify that KVM rejects a non-canonical value
+	 * from userspace.
+	 */
+	if ((msr == MSR_IA32_S_CET || msr == MSR_IA32_U_CET) &&
+	    vcpu_cpuid_has(vcpu, msrs[idx].feature))
+		TEST_ASSERT(!_vcpu_set_msr(vcpu, msr, cet_noncanonical_val),
+			    "Expected failure on set_msr(0x%x, 0x%lx)",
+			    msr, cet_noncanonical_val);
+
 	if (!has_one_reg)
 		return;
 
@@ -388,6 +405,8 @@ static void test_msrs(void)
 		MSR_TEST2(MSR_IA32_S_CET, CET_ENDBR_EN, CET_RESERVED, IBT, SHSTK),
 		MSR_TEST2(MSR_IA32_U_CET, CET_SHSTK_EN, CET_RESERVED, SHSTK, IBT),
 		MSR_TEST2(MSR_IA32_U_CET, CET_ENDBR_EN, CET_RESERVED, IBT, SHSTK),
+		MSR_TEST2(MSR_IA32_S_CET, CET_ENDBR_EN, cet_noncanonical_val, IBT, SHSTK),
+		MSR_TEST2(MSR_IA32_U_CET, CET_ENDBR_EN, cet_noncanonical_val, IBT, SHSTK),
 		MSR_TEST_CANONICAL(MSR_IA32_PL0_SSP, SHSTK),
 		MSR_TEST(MSR_IA32_PL0_SSP, canonical_val, canonical_val | 1, SHSTK),
 		MSR_TEST_CANONICAL(MSR_IA32_PL1_SSP, SHSTK),
