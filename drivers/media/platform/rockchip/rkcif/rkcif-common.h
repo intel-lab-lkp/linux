@@ -232,6 +232,7 @@ struct rkcif_mipi_match_data {
 			  const struct rkcif_output_fmt *active_out_fmt);
 	const struct rkcif_mipi_error *errors;
 	unsigned int errors_num;
+	u32 ctrl;
 	struct {
 		unsigned int offset;
 	} blocks[RKCIF_MIPI_MAX - RKCIF_MIPI_BASE];
