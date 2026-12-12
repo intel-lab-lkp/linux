@@ -2246,7 +2246,7 @@ static int check_cpu_on_node(int nid)
 }
 
 /**
- * try_offline_node
+ * try_offline_node - offline a memoryless node with no present CPUs
  * @nid: the node ID
  *
  * Offline a node if all memory sections and cpus of the node are removed.
