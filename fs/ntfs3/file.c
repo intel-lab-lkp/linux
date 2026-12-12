@@ -318,8 +318,9 @@ static int ntfs_extend_initialized_size(struct file *file,
 		return 0;
 	}
 
-	err = iomap_zero_range(inode, valid, new_valid - valid, NULL,
-			       ntfs_iomap_next, &ntfs_iomap_folio_ops, NULL);
+	err = iomap_zero_range_killable(inode, valid, new_valid - valid, NULL,
+					ntfs_iomap_next, &ntfs_iomap_folio_ops,
+					NULL);
 	if (err) {
 		ni->i_valid = valid;
 		ntfs_inode_warn(inode,

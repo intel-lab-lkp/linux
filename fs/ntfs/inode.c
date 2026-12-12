@@ -2594,10 +2594,10 @@ static int __ntfs_extend_initialized_size(struct inode *vi,
 		truncate_pagecache_range(vi, old_init_size, clear_size - 1);
 
 		if (old_init_size < offset) {
-			err = iomap_zero_range(vi, old_init_size,
-					       offset - old_init_size,
-					       NULL, ntfs_seek_iomap_next,
-					       &ntfs_iomap_folio_ops, NULL);
+			err = iomap_zero_range_killable(vi, old_init_size,
+					offset - old_init_size,
+					NULL, ntfs_seek_iomap_next,
+					&ntfs_iomap_folio_ops, NULL);
 			if (err)
 				goto out;
 		}
