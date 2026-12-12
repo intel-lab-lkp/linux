@@ -10,6 +10,7 @@
 #include <linux/delay.h>
 #include <linux/regmap.h>
 #include <linux/interrupt.h>
+#include <linux/limits.h>
 
 #include <linux/iio/iio.h>
 #include <linux/iio/events.h>
@@ -329,6 +330,9 @@ static int vcnl3020_write_event(struct iio_dev *indio_dev,
 {
 	int rc;
 	struct vcnl3020_data *data = iio_priv(indio_dev);
+
+	if (val < 0 || val > U16_MAX)
+		return -EINVAL;
 
 	mutex_lock(&data->lock);
 
