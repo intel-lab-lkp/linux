@@ -142,6 +142,7 @@ struct aspeed_i2c_bus {
 	struct i2c_adapter		adap;
 	struct device			*dev;
 	void __iomem			*base;
+	int				irq;
 	struct reset_control		*rst;
 	/* Synchronizes I/O mem access to base. */
 	spinlock_t			lock;
@@ -1020,11 +1021,20 @@ static const struct of_device_id aspeed_i2c_bus_of_table[] = {
 };
 MODULE_DEVICE_TABLE(of, aspeed_i2c_bus_of_table);
 
+static void aspeed_i2c_quiesce_hw(struct aspeed_i2c_bus *bus)
+{
+	writel(0, bus->base + ASPEED_I2C_FUN_CTRL_REG);
+	writel(0, bus->base + ASPEED_I2C_INTR_CTRL_REG);
+	writel(0xffffffff, bus->base + ASPEED_I2C_INTR_STS_REG);
+	readl(bus->base + ASPEED_I2C_INTR_STS_REG);
+}
+
 static int aspeed_i2c_probe_bus(struct platform_device *pdev)
 {
 	const struct of_device_id *match;
 	struct aspeed_i2c_bus *bus;
 	struct clk *parent_clk;
+	unsigned long flags;
 	int irq, ret;
 
 	bus = devm_kzalloc_obj(&pdev->dev, *bus);
@@ -1048,7 +1058,9 @@ static int aspeed_i2c_probe_bus(struct platform_device *pdev)
 			"missing or invalid reset controller device tree entry\n");
 		return PTR_ERR(bus->rst);
 	}
-	reset_control_deassert(bus->rst);
+	ret = reset_control_deassert(bus->rst);
+	if (ret)
+		return ret;
 
 	ret = of_property_read_u32(pdev->dev.of_node,
 				   "bus-frequency", &bus->bus_frequency);
@@ -1087,17 +1099,23 @@ static int aspeed_i2c_probe_bus(struct platform_device *pdev)
 	 */
 	ret = aspeed_i2c_init(bus, pdev);
 	if (ret < 0)
-		return ret;
+		goto err_assert_reset;
 
 	irq = irq_of_parse_and_map(pdev->dev.of_node, 0);
-	ret = devm_request_irq(&pdev->dev, irq, aspeed_i2c_bus_irq,
-			       0, dev_name(&pdev->dev), bus);
+	if (!irq) {
+		ret = -EINVAL;
+		goto err_quiesce_hw;
+	}
+	bus->irq = irq;
+
+	ret = request_irq(irq, aspeed_i2c_bus_irq, 0, dev_name(&pdev->dev),
+			  bus);
 	if (ret < 0)
-		return ret;
+		goto err_quiesce_hw;
 
 	ret = i2c_add_adapter(&bus->adap);
 	if (ret < 0)
-		return ret;
+		goto err_free_irq;
 
 	platform_set_drvdata(pdev, bus);
 
@@ -1105,6 +1123,19 @@ static int aspeed_i2c_probe_bus(struct platform_device *pdev)
 		 bus->adap.nr, irq);
 
 	return 0;
+
+err_free_irq:
+	spin_lock_irqsave(&bus->lock, flags);
+	aspeed_i2c_quiesce_hw(bus);
+	spin_unlock_irqrestore(&bus->lock, flags);
+	free_irq(bus->irq, bus);
+	goto err_assert_reset;
+
+err_quiesce_hw:
+	aspeed_i2c_quiesce_hw(bus);
+err_assert_reset:
+	reset_control_assert(bus->rst);
+	return ret;
 }
 
 static void aspeed_i2c_remove_bus(struct platform_device *pdev)
@@ -1112,17 +1143,25 @@ static void aspeed_i2c_remove_bus(struct platform_device *pdev)
 	struct aspeed_i2c_bus *bus = platform_get_drvdata(pdev);
 	unsigned long flags;
 
+	i2c_del_adapter(&bus->adap);
+
 	spin_lock_irqsave(&bus->lock, flags);
 
-	/* Disable everything. */
-	writel(0, bus->base + ASPEED_I2C_FUN_CTRL_REG);
-	writel(0, bus->base + ASPEED_I2C_INTR_CTRL_REG);
+	/* Disable everything and clear any latched interrupt status. */
+	aspeed_i2c_quiesce_hw(bus);
+	bus->msgs = NULL;
+	bus->msgs_index = 0;
+	bus->msgs_count = 0;
+	bus->master_state = ASPEED_I2C_MASTER_INACTIVE;
+#if IS_ENABLED(CONFIG_I2C_SLAVE)
+	bus->slave_state = ASPEED_I2C_SLAVE_INACTIVE;
+#endif
 
 	spin_unlock_irqrestore(&bus->lock, flags);
 
-	reset_control_assert(bus->rst);
+	free_irq(bus->irq, bus);
 
-	i2c_del_adapter(&bus->adap);
+	reset_control_assert(bus->rst);
 }
 
 static struct platform_driver aspeed_i2c_bus_driver = {
