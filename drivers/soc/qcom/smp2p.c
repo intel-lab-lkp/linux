@@ -736,6 +736,8 @@ static int qcom_smp2p_probe(struct platform_device *pdev)
 
 set_wake_irq_fail:
 	dev_pm_clear_wake_irq(&pdev->dev);
+	if (irq > 0)
+		disable_irq(irq);
 
 unwind_interfaces:
 	list_for_each_entry(entry, &smp2p->inbound, node)
@@ -760,8 +762,13 @@ static void qcom_smp2p_remove(struct platform_device *pdev)
 {
 	struct qcom_smp2p *smp2p = platform_get_drvdata(pdev);
 	struct smp2p_entry *entry;
+	int irq;
 
 	dev_pm_clear_wake_irq(&pdev->dev);
+
+	irq = platform_get_irq(pdev, 0);
+	if (irq > 0)
+		disable_irq(irq);
 
 	list_for_each_entry(entry, &smp2p->inbound, node)
 		irq_domain_remove(entry->domain);
