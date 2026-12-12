@@ -2556,14 +2556,14 @@ int mm81x_mac_register(struct mm81x *mors)
 	mm81x_mac_hw_scan_init(mors);
 	mm81x_mac_stale_tx_status_timer_init(mors);
 
+	mm81x_rc_init(mors);
+
 	ret = ieee80211_register_hw(hw);
 	if (ret) {
 		dev_err(mors->dev, "ieee80211_register_hw failed %d", ret);
 		mm81x_mac_unregister(mors);
 		return ret;
 	}
-
-	mm81x_rc_init(mors);
 
 	/*
 	 * At this stage, we know bus and pager system interrupts are enabled.
