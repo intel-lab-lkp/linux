@@ -579,19 +579,87 @@ static void show_fault_information(struct sysmmu_drvdata *data,
 	}
 }
 
+/*
+ * A master whose domain has no fault handler cannot recover from a page fault:
+ * stalling it (the System MMU stays blocked) hangs the bus when its power domain
+ * is turned off, and plain unblocking faults again at once. Map the faulting page
+ * to a scratch page instead, so that the transaction completes. The page is
+ * zeroed once and shared by all System MMUs: data a master writes there stays
+ * and can be read by a later faulting access. The map path replaces such entries.
+ */
+static void *scratch_page;
+static phys_addr_t scratch_page_phys;
+
+static bool lv2ent_scratch(sysmmu_pte_t *pent)
+{
+	return scratch_page && lv2ent_small(pent) &&
+	       spage_phys(pent) == scratch_page_phys;
+}
+
+static inline void exynos_iommu_set_pte(sysmmu_pte_t *ent, sysmmu_pte_t val);
+static void exynos_iommu_tlb_invalidate_entry(struct exynos_iommu_domain *domain,
+					      sysmmu_iova_t iova, size_t size);
+
+/* Called with data->lock held. Returns 0, -EBUSY (retry) or another -errno. */
+static int sysmmu_map_scratch_page(struct sysmmu_drvdata *data, sysmmu_iova_t iova)
+{
+	struct exynos_iommu_domain *domain = data->domain;
+	sysmmu_pte_t *sent, *pent;
+	int ret = 0;
+
+	/* the map path takes pgtablelock before data->lock */
+	if (!spin_trylock(&domain->pgtablelock))
+		return -EBUSY;
+
+	sent = section_entry(domain->pgtable, iova);
+	if (lv1ent_section(sent)) {
+		ret = -EEXIST;
+		goto out;
+	}
+	if (lv1ent_fault(sent)) {
+		dma_addr_t handle;
+
+		pent = kmem_cache_zalloc(lv2table_kmem_cache, GFP_ATOMIC);
+		if (!pent) {
+			ret = -ENOMEM;
+			goto out;
+		}
+		handle = dma_map_single(dma_dev, pent, LV2TABLE_SIZE, DMA_TO_DEVICE);
+		if (dma_mapping_error(dma_dev, handle)) {
+			kmem_cache_free(lv2table_kmem_cache, pent);
+			ret = -ENOMEM;
+			goto out;
+		}
+		kmemleak_ignore(pent);
+		exynos_iommu_set_pte(sent, mk_lv1ent_page(virt_to_phys(pent)));
+		domain->lv2entcnt[lv1ent_offset(iova)] = NUM_LV2ENTRIES;
+	}
+	pent = page_entry(sent, iova);
+	if (lv2ent_fault(pent))
+		exynos_iommu_set_pte(pent,
+				     mk_lv2ent_spage(scratch_page_phys,
+						     IOMMU_READ | IOMMU_WRITE));
+out:
+	spin_unlock(&domain->pgtablelock);
+	return ret;
+}
+
 static irqreturn_t exynos_sysmmu_irq(int irq, void *dev_id)
 {
 	struct sysmmu_drvdata *data = dev_id;
 	unsigned int itype;
 	struct sysmmu_fault fault;
 	int ret = -ENOSYS;
+	u32 status, clear;
 
 	WARN_ON(!data->active);
 
 	spin_lock(&data->lock);
 	clk_enable(data->clk_master);
 
-	itype = __ffs(readl(SYSMMU_REG(data, int_status)));
+	status = readl(SYSMMU_REG(data, int_status));
+	itype = __ffs(status);
+	clear = 1 << itype;
 	ret = data->variant->get_fault_info(data, itype, &fault);
 	if (ret) {
 		dev_err(data->sysmmu, "Unhandled interrupt bit %u\n", itype);
@@ -602,12 +670,28 @@ static irqreturn_t exynos_sysmmu_irq(int irq, void *dev_id)
 	if (data->domain) {
 		ret = report_iommu_fault(&data->domain->domain, data->master,
 					 fault.addr, fault.type);
+		/* v1-v3 PAGE fault without a handler: use the scratch page */
+		if (ret && MMU_MAJ_VER(data->version) < 5 && itype == 0 &&
+		    scratch_page) {
+			ret = sysmmu_map_scratch_page(data, fault.addr);
+			if (!ret)
+				__sysmmu_tlb_invalidate_entry(data, fault.addr, 1);
+			if (!ret || ret == -EBUSY) {
+				dev_err_ratelimited(data->sysmmu,
+						    "%s: unhandled fault at %#x mapped to the scratch page%s\n",
+						    dev_name(data->master), fault.addr,
+						    ret ? " later (page table busy)" : "");
+				ret = 0;
+				/* the other pending bits belong to the same transaction */
+				clear = status;
+			}
+		}
 	}
 	if (ret)
 		panic("Unrecoverable System MMU Fault!");
 
 out:
-	writel(1 << itype, SYSMMU_REG(data, int_clear));
+	writel(clear, SYSMMU_REG(data, int_clear));
 
 	/* SysMMU is in blocked state when interrupt occurred */
 	sysmmu_unblock(data);
@@ -1207,7 +1291,7 @@ static int lv2set_page(sysmmu_pte_t *pent, phys_addr_t paddr, size_t size,
 		       int prot, short *pgcnt)
 {
 	if (size == SPAGE_SIZE) {
-		if (WARN_ON(!lv2ent_fault(pent)))
+		if (WARN_ON(!lv2ent_fault(pent) && !lv2ent_scratch(pent)))
 			return -EADDRINUSE;
 
 		exynos_iommu_set_pte(pent, mk_lv2ent_spage(paddr, prot));
@@ -1220,7 +1304,7 @@ static int lv2set_page(sysmmu_pte_t *pent, phys_addr_t paddr, size_t size,
 					sizeof(*pent) * SPAGES_PER_LPAGE,
 					DMA_TO_DEVICE);
 		for (i = 0; i < SPAGES_PER_LPAGE; i++, pent++) {
-			if (WARN_ON(!lv2ent_fault(pent))) {
+			if (WARN_ON(!lv2ent_fault(pent) && !lv2ent_scratch(pent))) {
 				if (i > 0)
 					memset(pent - i, 0, sizeof(*pent) * i);
 				return -EADDRINUSE;
@@ -1272,6 +1356,8 @@ static int exynos_iommu_map(struct iommu_domain *iommu_domain,
 	sysmmu_iova_t iova = (sysmmu_iova_t)l_iova;
 	unsigned long flags;
 	int ret = -ENOMEM;
+	bool had_scratch = false;
+	size_t off;
 
 	BUG_ON(domain->pgtable == NULL);
 	prot &= SYSMMU_SUPPORTED_PROT_BITS;
@@ -1281,6 +1367,9 @@ static int exynos_iommu_map(struct iommu_domain *iommu_domain,
 	entry = section_entry(domain->pgtable, iova);
 
 	if (size == SECT_SIZE) {
+		if (lv1ent_page(entry))
+			for (off = 0; off < NUM_LV2ENTRIES; off++)
+				had_scratch |= lv2ent_scratch(page_entry(entry, 0) + off);
 		ret = lv1set_section(domain, entry, iova, paddr, prot,
 				     &domain->lv2entcnt[lv1ent_offset(iova)]);
 	} else {
@@ -1289,11 +1378,14 @@ static int exynos_iommu_map(struct iommu_domain *iommu_domain,
 		pent = alloc_lv2entry(domain, entry, iova,
 				      &domain->lv2entcnt[lv1ent_offset(iova)]);
 
-		if (IS_ERR(pent))
+		if (IS_ERR(pent)) {
 			ret = PTR_ERR(pent);
-		else
+		} else {
+			for (off = 0; off < size / SPAGE_SIZE; off++)
+				had_scratch |= lv2ent_scratch(pent + off);
 			ret = lv2set_page(pent, paddr, size, prot,
 				       &domain->lv2entcnt[lv1ent_offset(iova)]);
+		}
 	}
 
 	if (ret)
@@ -1301,6 +1393,11 @@ static int exynos_iommu_map(struct iommu_domain *iommu_domain,
 			__func__, ret, size, iova);
 	else
 		*mapped = size;
+
+	/* scratch entries replaced: drop their cached translations */
+	if (!ret && had_scratch)
+		for (off = 0; off < size; off += SPAGE_SIZE)
+			exynos_iommu_tlb_invalidate_entry(domain, iova + off, SPAGE_SIZE);
 
 	spin_unlock_irqrestore(&domain->pgtablelock, flags);
 
@@ -1543,6 +1640,10 @@ static int __init exynos_iommu_init(void)
 		ret = -ENOMEM;
 		goto err_zero_lv2;
 	}
+
+	scratch_page = (void *)get_zeroed_page(GFP_KERNEL);
+	if (scratch_page)
+		scratch_page_phys = virt_to_phys(scratch_page);
 
 	ret = platform_driver_register(&exynos_sysmmu_driver);
 	if (ret) {
