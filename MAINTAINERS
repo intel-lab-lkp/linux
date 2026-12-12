@@ -13208,7 +13208,6 @@ F:	Documentation/devicetree/bindings/serio/
 F:	Documentation/input/
 F:	drivers/input/
 F:	include/dt-bindings/input/
-F:	include/linux/gameport.h
 F:	include/linux/i8042.h
 F:	include/linux/input.h
 F:	include/linux/input/

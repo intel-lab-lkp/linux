@@ -10,5 +10,4 @@ Linux Input Subsystem kernel API
    :numbered:
 
    input-programming
-   gameport-programming
    notifier
