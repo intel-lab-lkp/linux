@@ -477,7 +477,7 @@
 
 		serial0: serial@3a5200000 {
 			compatible = "apple,s5l-uart";
-			reg = <0x3 0xa5200000 0x0 0x1000>;
+			reg = <0x3 0xa5200000 0x0 0x4000>;
 
 			clocks = <&clkref>, <&clkref>;
 			clock-names = "uart", "clk_uart_baud0";
