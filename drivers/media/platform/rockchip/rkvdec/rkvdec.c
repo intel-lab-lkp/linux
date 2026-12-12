@@ -1861,6 +1861,11 @@ err_disable_runtime_pm:
 static void rkvdec_remove(struct platform_device *pdev)
 {
 	struct rkvdec_dev *rkvdec = platform_get_drvdata(pdev);
+	int irq;
+
+	irq = platform_get_irq(pdev, 0);
+	if (irq > 0)
+		disable_irq(irq);
 
 	cancel_delayed_work_sync(&rkvdec->watchdog_work);
 
