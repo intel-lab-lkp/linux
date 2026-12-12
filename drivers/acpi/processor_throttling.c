@@ -1122,7 +1122,8 @@ static int __acpi_processor_set_throttling(struct acpi_processor *pr,
 			arg.pr = match_pr;
 			arg.target_state = state;
 			arg.force = force;
-			ret = call_on_cpu(pr->id, acpi_processor_throttling_fn,
+			ret = call_on_cpu(match_pr->id,
+					  acpi_processor_throttling_fn,
 					  &arg, direct);
 		}
 	}
