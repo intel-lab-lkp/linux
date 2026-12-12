@@ -25,6 +25,15 @@ properties:
   avdd-supply: true
   vdd-supply: true
 
+  reset-gpios:
+    description: Reset GPIO (active-low)
+    maxItems: 1
+
+  mode-switch-gpios:
+    description:
+      Switch between touchscreen SLPI and AP mode.
+    maxItems: 1
+
 unevaluatedProperties: false
 
 required:
