@@ -254,8 +254,10 @@ static int cpu_capacity_sysctl_remove(unsigned int cpu)
 
 static int register_cpu_capacity_sysctl(void)
 {
-	cpuhp_setup_state(CPUHP_AP_ONLINE_DYN, "topology/cpu-capacity",
-			  cpu_capacity_sysctl_add, cpu_capacity_sysctl_remove);
+	cpuhp_setup_state_parallel(CPUHP_AP_ONLINE_DYN,
+				   "topology/cpu-capacity",
+				   cpu_capacity_sysctl_add,
+				   cpu_capacity_sysctl_remove, 0);
 
 	return 0;
 }
