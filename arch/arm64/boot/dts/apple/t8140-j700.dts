@@ -10,6 +10,8 @@
 /dts-v1/;
 
 #include "t8140.dtsi"
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/sound/cs42l42.h>
 
 / {
 	model = "Apple MacBook Neo (A18 Pro, 2026)";
@@ -44,11 +46,61 @@
 		reg = <0x100 0 0x2 0>; /* To be filled by loader */
 	};
 
+	/* The codec supply inputs have no exposed switching controls. */
+	jack_va_reg: regulator-codec-va {
+		compatible = "regulator-fixed";
+		regulator-name = "jack-va";
+		regulator-always-on;
+	};
+
+	jack_vcp_reg: regulator-codec-vcp {
+		compatible = "regulator-fixed";
+		regulator-name = "jack-vcp";
+		regulator-always-on;
+	};
+
+	jack_vd_reg: regulator-codec-vd {
+		compatible = "regulator-fixed";
+		regulator-name = "jack-vd";
+		regulator-always-on;
+	};
+
+	jack_vl_reg: regulator-codec-vl {
+		compatible = "regulator-fixed";
+		regulator-name = "jack-vl";
+		regulator-always-on;
+	};
+
+	jack_vp_reg: regulator-codec-vp {
+		compatible = "regulator-fixed";
+		regulator-name = "jack-vp";
+		regulator-always-on;
+	};
+
 	reserved-memory {
 		ranges;
 		#address-cells = <2>;
 		#size-cells = <2>;
 		/* To be filled by loader */
+	};
+};
+
+&i2c0 {
+	clock-frequency = <375000>;
+
+	status = "okay";
+
+	jack_codec: codec@48 {
+		compatible = "cirrus,cs42l83";
+		reg = <0x48>;
+		interrupts-extended = <&pinctrl_ap 104 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&pinctrl_ap 103 GPIO_ACTIVE_HIGH>;
+		VA-supply = <&jack_va_reg>;
+		VCP-supply = <&jack_vcp_reg>;
+		VD_FILT-supply = <&jack_vd_reg>;
+		VL-supply = <&jack_vl_reg>;
+		VP-supply = <&jack_vp_reg>;
+		cirrus,ts-inv = <CS42L42_TS_INV_EN>;
 	};
 };
 
