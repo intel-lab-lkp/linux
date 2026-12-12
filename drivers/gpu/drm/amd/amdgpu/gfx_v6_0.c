@@ -1640,6 +1640,12 @@ static void gfx_v6_0_setup_tcc(struct amdgpu_device *adev)
 
 	WARN_ON(num_active_tcc != num_max_active_tcc);
 
+	adev->gfx.config.tcc_disabled_mask = dis_tcc_mask;
+
+	/* No usable TCC: keep the golden setup instead of a wrapped count. */
+	if (WARN_ON(!num_active_tcc))
+		return;
+
 	/* Patch number of TCCs used by TCPs */
 	tcp_addr_config = REG_SET_FIELD(RREG32(mmTCP_ADDR_CONFIG),
 					TCP_ADDR_CONFIG, NUM_TCC_BANKS,
@@ -1649,7 +1655,6 @@ static void gfx_v6_0_setup_tcc(struct amdgpu_device *adev)
 	WREG32(mmTCP_CHAN_STEER_HI, upper_32_bits(patched_chan_steer));
 	WREG32(mmTCP_CHAN_STEER_LO, lower_32_bits(patched_chan_steer));
 
-	adev->gfx.config.tcc_disabled_mask = dis_tcc_mask;
 }
 
 static void gfx_v6_0_config_init(struct amdgpu_device *adev)
