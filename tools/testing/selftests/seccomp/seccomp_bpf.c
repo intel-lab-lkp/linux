@@ -5606,6 +5606,198 @@ TEST(user_notification_wait_killable_after_reply)
 	EXPECT_EQ(0, WEXITSTATUS(status));
 }
 
+#define POLL_SIGNAL_TRACEES 8
+#define POLL_SIGNAL_RESPONDERS 4
+#define POLL_SIGNAL_CONTENDERS 4
+
+struct poll_signal_ctx {
+	int listener;
+	pthread_t poller;
+	int stop_workers;
+	int stop_tracees;
+	int stop_responders;
+	int resp_done[POLL_SIGNAL_RESPONDERS];
+};
+
+struct poll_signal_resp_arg {
+	struct poll_signal_ctx *ctx;
+	int idx;
+};
+
+static void *poll_signal_tracee(void *arg)
+{
+	struct poll_signal_ctx *ctx = arg;
+
+	while (!__atomic_load_n(&ctx->stop_tracees, __ATOMIC_RELAXED))
+		syscall(__NR_getppid);
+
+	return NULL;
+}
+
+static void *poll_signal_responder(void *arg)
+{
+	struct poll_signal_resp_arg *ra = arg;
+	struct poll_signal_ctx *ctx = ra->ctx;
+
+	while (!__atomic_load_n(&ctx->stop_responders, __ATOMIC_RELAXED)) {
+		struct seccomp_notif req = {};
+		struct seccomp_notif_resp resp = {};
+
+		if (ioctl(ctx->listener, SECCOMP_IOCTL_NOTIF_RECV, &req) < 0)
+			continue;
+
+		resp.id = req.id;
+		resp.flags = SECCOMP_USER_NOTIF_FLAG_CONTINUE;
+		ioctl(ctx->listener, SECCOMP_IOCTL_NOTIF_SEND, &resp);
+	}
+
+	__atomic_store_n(&ctx->resp_done[ra->idx], 1, __ATOMIC_RELEASE);
+	return NULL;
+}
+
+static void *poll_signal_contender(void *arg)
+{
+	struct poll_signal_ctx *ctx = arg;
+	__u64 id = 0;
+
+	while (!__atomic_load_n(&ctx->stop_workers, __ATOMIC_RELAXED))
+		ioctl(ctx->listener, SECCOMP_IOCTL_NOTIF_ID_VALID, &id);
+
+	return NULL;
+}
+
+static void *poll_signal_sender(void *arg)
+{
+	struct poll_signal_ctx *ctx = arg;
+	struct timespec ts = { .tv_sec = 0, .tv_nsec = 20000 };
+
+	while (!__atomic_load_n(&ctx->stop_workers, __ATOMIC_RELAXED)) {
+		pthread_kill(ctx->poller, SIGUSR1);
+		nanosleep(&ts, NULL);
+	}
+
+	return NULL;
+}
+
+TEST(user_notification_poll_signal)
+{
+	struct sigaction sa = { .sa_handler = signal_handler_nop };
+	struct poll_signal_ctx ctx = { .poller = pthread_self() };
+	struct poll_signal_resp_arg resp_args[POLL_SIGNAL_RESPONDERS];
+	pthread_t responders[POLL_SIGNAL_RESPONDERS];
+	pthread_t contenders[POLL_SIGNAL_CONTENDERS];
+	pthread_t tracees[POLL_SIGNAL_TRACEES];
+	pthread_t sig_thr;
+	struct timespec start, now;
+	int i, n_responders = 0, n_tracees = 0, n_contenders = 0;
+	bool sig_started = false;
+	int unexpected_errno = 0;
+	long pollerr = 0;
+	long ret;
+
+	ASSERT_EQ(sigaction(SIGUSR1, &sa, NULL), 0);
+
+	ret = prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+	ASSERT_EQ(0, ret) {
+		TH_LOG("Kernel does not support PR_SET_NO_NEW_PRIVS!");
+	}
+
+	ctx.listener = user_notif_syscall(__NR_getppid,
+					  SECCOMP_FILTER_FLAG_NEW_LISTENER);
+	ASSERT_GE(ctx.listener, 0);
+
+	for (i = 0; i < POLL_SIGNAL_RESPONDERS; i++) {
+		resp_args[i].ctx = &ctx;
+		resp_args[i].idx = i;
+		if (pthread_create(&responders[i], NULL,
+				   poll_signal_responder, &resp_args[i]))
+			break;
+		n_responders++;
+	}
+	if (n_responders != POLL_SIGNAL_RESPONDERS)
+		goto cleanup;
+
+	for (i = 0; i < POLL_SIGNAL_TRACEES; i++) {
+		if (pthread_create(&tracees[i], NULL, poll_signal_tracee, &ctx))
+			break;
+		n_tracees++;
+	}
+	if (n_tracees != POLL_SIGNAL_TRACEES)
+		goto cleanup;
+
+	for (i = 0; i < POLL_SIGNAL_CONTENDERS; i++) {
+		if (pthread_create(&contenders[i], NULL,
+				   poll_signal_contender, &ctx))
+			break;
+		n_contenders++;
+	}
+	if (n_contenders != POLL_SIGNAL_CONTENDERS)
+		goto cleanup;
+
+	if (pthread_create(&sig_thr, NULL, poll_signal_sender, &ctx) == 0)
+		sig_started = true;
+	else
+		goto cleanup;
+
+	if (clock_gettime(CLOCK_MONOTONIC, &start) != 0) {
+		unexpected_errno = errno;
+		goto cleanup;
+	}
+
+	for (;;) {
+		struct pollfd pfd = {
+			.fd = ctx.listener,
+			.events = POLLIN,
+		};
+		int rc;
+
+		rc = poll(&pfd, 1, 50);
+		if (rc < 0) {
+			if (errno != EINTR) {
+				unexpected_errno = errno;
+				break;
+			}
+		} else if (rc > 0 && (pfd.revents & POLLERR)) {
+			pollerr++;
+			break;
+		}
+
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		if ((now.tv_sec - start.tv_sec) * 1000000000LL +
+		    (now.tv_nsec - start.tv_nsec) >= 1000000000LL)
+			break;
+	}
+
+cleanup:
+	__atomic_store_n(&ctx.stop_workers, 1, __ATOMIC_RELAXED);
+	if (sig_started)
+		pthread_join(sig_thr, NULL);
+	for (i = 0; i < n_contenders; i++)
+		pthread_join(contenders[i], NULL);
+
+	__atomic_store_n(&ctx.stop_tracees, 1, __ATOMIC_RELAXED);
+	for (i = 0; i < n_tracees; i++)
+		pthread_join(tracees[i], NULL);
+
+	__atomic_store_n(&ctx.stop_responders, 1, __ATOMIC_RELAXED);
+	for (i = 0; i < n_responders; i++) {
+		while (!__atomic_load_n(&ctx.resp_done[i], __ATOMIC_ACQUIRE)) {
+			pthread_kill(responders[i], SIGUSR1);
+			usleep(1000);
+		}
+		pthread_join(responders[i], NULL);
+	}
+
+	close(ctx.listener);
+
+	EXPECT_EQ(n_responders, POLL_SIGNAL_RESPONDERS);
+	EXPECT_EQ(n_tracees, POLL_SIGNAL_TRACEES);
+	EXPECT_EQ(n_contenders, POLL_SIGNAL_CONTENDERS);
+	EXPECT_TRUE(sig_started);
+	EXPECT_EQ(unexpected_errno, 0);
+	EXPECT_EQ(pollerr, 0);
+}
+
 struct tsync_vs_thread_leader_args {
 	pthread_t leader;
 };
