@@ -151,6 +151,12 @@ static cpumask_var_t cpuset_scratch_mask;
 static cpumask_var_t	subpartitions_cpus;	/* RWCS */
 
 /*
+ * Set if subpartitions_cpus is cleared in cpuset_handle_hotplug() as
+ * top_cpuset runs out of CPUs, until all the descendants are updated.
+ */
+static bool		subpartitions_cleared;	/* RWCS */
+
+/*
  * Exclusive CPUs in isolated partitions (shown in cpuset.cpus.isolated)
  */
 static cpumask_var_t	isolated_cpus;		/* CSCB */
@@ -1810,8 +1816,8 @@ static void partition_disable(struct cpuset *cs, int new_prs,
 	 * may already be cleared when disabling a remote partition.
 	 */
 	if (!parent)
-		WARN_ON_ONCE(!cpumask_subset(cs->effective_xcpus, subpartitions_cpus) &&
-			     !cpumask_empty(subpartitions_cpus));
+		WARN_ON_ONCE(!subpartitions_cleared &&
+			     !cpumask_subset(cs->effective_xcpus, subpartitions_cpus));
 
 	spin_lock_irq(&callback_lock);
 	cs->remote_partition = false;
@@ -4156,9 +4162,9 @@ static void cpuset_hotplug_update_tasks(struct cpuset *cs, struct tmpmasks *tmp)
 	if (!tmp || !cs->partition_root_state)
 		goto update_tasks;
 
-	if (is_remote_partition(cs) && (cpumask_empty(subpartitions_cpus) ||
-				       (cpumask_empty(&new_cpus) &&
-					partition_is_populated(cs, NULL)))) {
+	if (is_remote_partition(cs) && (subpartitions_cleared ||
+					(cpumask_empty(&new_cpus) &&
+					 partition_is_populated(cs, NULL)))) {
 		partition_disable(cs, -cs->partition_root_state, PERR_HOTPLUG,
 				  tmp);
 		compute_effective_cpumask(&new_cpus, cs, parent);
@@ -4170,18 +4176,21 @@ static void cpuset_hotplug_update_tasks(struct cpuset *cs, struct tmpmasks *tmp)
 	 * 1) empty effective cpus but not valid empty partition.
 	 * 2) parent is invalid or doesn't grant any cpus to child
 	 *    partitions.
-	 * 3) subpartitions_cpus is empty.
+	 * 3) subpartitions_cpus has been cleared.
 	 */
 	if (is_local_partition(cs) &&
 	    (!is_partition_valid(parent) ||
 	     tasks_nocpu_error(parent, cs, &new_cpus) ||
-	     cpumask_empty(subpartitions_cpus)))
+	     subpartitions_cleared))
 		partcmd = partcmd_invalidate;
 	/*
 	 * On the other hand, an invalid partition root may be transitioned
 	 * back to a regular one if its effective xcpus has an active CPU.
+	 * No partition is revived after subpartitions_cpus is cleared, or
+	 * the partitions visited later would not be invalidated.
 	 */
 	else if (is_partition_valid(parent) && is_partition_invalid(cs) &&
+		 !subpartitions_cleared &&
 		 cpumask_intersects(cs->effective_xcpus, cpu_active_mask))
 		partcmd = partcmd_update;
 
@@ -4275,6 +4284,7 @@ static void cpuset_handle_hotplug(void)
 		if (!cpumask_empty(subpartitions_cpus)) {
 			if (cpumask_subset(&new_cpus, subpartitions_cpus)) {
 				cpumask_clear(subpartitions_cpus);
+				subpartitions_cleared = true;
 			} else {
 				cpumask_andnot(&new_cpus, &new_cpus,
 					       subpartitions_cpus);
@@ -4314,6 +4324,11 @@ static void cpuset_handle_hotplug(void)
 			css_put(&cs->css);
 		}
 		rcu_read_unlock();
+	}
+	if (subpartitions_cleared) {
+		mutex_lock(&cpuset_mutex);
+		subpartitions_cleared = false;
+		mutex_unlock(&cpuset_mutex);
 	}
 
 	/*
