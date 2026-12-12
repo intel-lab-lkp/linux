@@ -2640,6 +2640,19 @@ int smcd_buf_attach(struct smc_sock *smc)
 	if (rc)
 		goto free;
 
+	/* The token comes from the peer's CLC message. The DMB it names is
+	 * about to be used as sndbuf with the DMB's real length, while
+	 * peer_rmbe_size was derived from the dmbe_size of the same message.
+	 * Both must describe the same buffer, and it can't be our own RMB.
+	 */
+	if (buf_desc->token == conn->rmb_desc->token ||
+	    buf_desc->len !=
+	    conn->peer_rmbe_size + sizeof(struct smcd_cdc_msg)) {
+		smc_ism_detach_dmb(smcd, peer_token);
+		rc = -EINVAL;
+		goto free;
+	}
+
 	smc->sk.sk_sndbuf = buf_desc->len;
 	buf_desc->cpu_addr =
 		(u8 *)buf_desc->cpu_addr + sizeof(struct smcd_cdc_msg);
