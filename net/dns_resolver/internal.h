@@ -19,15 +19,8 @@ enum {
 };
 
 /*
- * dns_key.c
- */
-extern const struct cred *dns_resolver_cache;
-
-/*
  * debug tracing
  */
-extern unsigned int dns_resolver_debug;
-
 #define	kdebug(FMT, ...)				\
 do {							\
 	if (unlikely(dns_resolver_debug))		\
