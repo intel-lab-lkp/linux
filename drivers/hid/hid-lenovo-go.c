@@ -2365,6 +2365,8 @@ static int hid_go_cfg_probe(struct hid_device *hdev,
 	hid_set_drvdata(hdev, &drvdata);
 	drvdata.hdev = hdev;
 	mutex_init(&drvdata.cfg_mutex);
+	drvdata.led_cdev = &go_cdev_rgb.led_cdev;
+	init_completion(&drvdata.send_cmd_complete);
 
 	ret = sysfs_create_groups(&hdev->dev.kobj, top_level_attr_groups);
 	if (ret) {
@@ -2385,10 +2387,6 @@ static int hid_go_cfg_probe(struct hid_device *hdev,
 			      "Failed to create RGB configuration attributes\n");
 		return ret;
 	}
-
-	drvdata.led_cdev = &go_cdev_rgb.led_cdev;
-
-	init_completion(&drvdata.send_cmd_complete);
 
 	/* Executing calls prior to returning from probe will lock the MCU. Schedule
 	 * initial data call after probe has completed and MCU can accept calls.
