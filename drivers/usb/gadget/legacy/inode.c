@@ -143,6 +143,7 @@ struct dev_data {
 					ep0_req_queued : 1;
 	unsigned			setup_wLength;
 	void				*ep0_req_buf;
+	unsigned int			setup_generation;
 
 	/* the rest is basically write-once */
 	struct usb_config_descriptor	*config, *hs_config;
@@ -1299,27 +1300,55 @@ ep0_write (struct file *fd, const char __user *buf, size_t len, loff_t *ptr)
 
 		len = min_t(size_t, len, dev->setup_wLength);
 		if (dev->setup_in) {
-			retval = setup_req (dev->gadget->ep0, dev->req, len);
+			unsigned int	generation = dev->setup_generation;
+			void		*kbuf = NULL;
+
+			if (len > 0) {
+				spin_unlock_irq(&dev->lock);
+				kbuf = memdup_user(buf, len);
+				spin_lock_irq(&dev->lock);
+				if (IS_ERR(kbuf))
+					return PTR_ERR(kbuf);
+
+				/*
+				 * Reject the write if a new control request
+				 * arrived while dev->lock was dropped.
+				 */
+				if (dev->setup_generation != generation) {
+					kfree(kbuf);
+					dev->setup_abort = 0;
+					/*
+					 * Do not overwrite STATE_DEV_UNCONNECTED
+					 * or STATE_DEV_UNBOUND.
+					 */
+					if (dev->state == STATE_DEV_SETUP)
+						dev->state = STATE_DEV_CONNECTED;
+					return -EIDRM;
+				}
+				if (dev->state != STATE_DEV_SETUP) {
+					kfree(kbuf);
+					return -ECANCELED;
+				}
+			}
+
+			/* Pass 0 so setup_req() does not allocate a buffer */
+			retval = setup_req(dev->gadget->ep0, dev->req, 0);
 			if (retval == 0) {
 				dev->state = STATE_DEV_CONNECTED;
-				++dev->udc_usage;
-				spin_unlock_irq (&dev->lock);
-				if (copy_from_user (dev->req->buf, buf, len))
-					retval = -EFAULT;
-				spin_lock_irq(&dev->lock);
-				--dev->udc_usage;
-				if (retval < 0) {
-					clean_req(dev->req);
-				} else {
-					if (len < dev->setup_wLength)
-						dev->req->zero = 1;
-					retval = queue_ep0_req(dev, true);
-					if (retval == 0)
-						retval = len;
+				if (kbuf) {
+					dev->ep0_req_buf = kbuf;
+					dev->req->buf = kbuf;
+					dev->req->length = len;
 				}
-
-				return retval;
+				if (len < dev->setup_wLength)
+					dev->req->zero = 1;
+				retval = queue_ep0_req(dev, true);
+				if (retval == 0)
+					retval = len;
+			} else {
+				kfree(kbuf);
 			}
+			return retval;
 
 		/* can stall some OUT transfers */
 		} else if (dev->setup_can_stall) {
@@ -1500,6 +1529,10 @@ gadgetfs_setup (struct usb_gadget *gadget, const struct usb_ctrlrequest *ctrl)
 	u16				w_value = le16_to_cpu(ctrl->wValue);
 	u16				w_length = le16_to_cpu(ctrl->wLength);
 
+	spin_lock(&dev->lock);
+	/* invalidate userspace copies started for an older control request */
+	dev->setup_generation++;
+
 	if (w_length > RBUF_SIZE) {
 		if (ctrl->bRequestType & USB_DIR_IN) {
 			/* Cast away the const, we are going to overwrite on purpose. */
@@ -1508,11 +1541,11 @@ gadgetfs_setup (struct usb_gadget *gadget, const struct usb_ctrlrequest *ctrl)
 			*temp = cpu_to_le16(RBUF_SIZE);
 			w_length = RBUF_SIZE;
 		} else {
+			spin_unlock(&dev->lock);
 			return value;
 		}
 	}
 
-	spin_lock (&dev->lock);
 	if (dev->ep0_req_queued) {
 		/*
 		 * An earlier ep0 request is still being submitted or
