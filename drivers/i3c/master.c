@@ -2199,6 +2199,38 @@ err_reserve_addr:
 	return ret;
 }
 
+/*
+ * Reap retired IBI objects for @i3cdev in process context with
+ * @i3cdev->ibi_mutex held and outside &i3c_bus.lock.
+ */
+void i3c_device_drain_reap_ibis_locked(struct i3c_device *i3cdev)
+{
+	struct i3c_device_ibi_info *ibi, *tmp;
+	unsigned long flags;
+	LIST_HEAD(list);
+
+	lockdep_assert_held(&i3cdev->ibi_mutex);
+
+	spin_lock_irqsave(&i3cdev->reap_ibi_lock, flags);
+	list_splice_init(&i3cdev->reap_ibi_list, &list);
+	spin_unlock_irqrestore(&i3cdev->reap_ibi_lock, flags);
+
+	list_for_each_entry_safe(ibi, tmp, &list, reap_node) {
+		list_del_init(&ibi->reap_node);
+		i3c_free_ibi_info(ibi);
+	}
+}
+
+static void i3c_device_reap_ibi_work_fn(struct work_struct *work)
+{
+	struct i3c_device *i3cdev =
+		container_of(work, struct i3c_device, reap_ibi_work);
+
+	mutex_lock(&i3cdev->ibi_mutex);
+	i3c_device_drain_reap_ibis_locked(i3cdev);
+	mutex_unlock(&i3cdev->ibi_mutex);
+}
+
 static void
 i3c_master_register_new_i3c_devs(struct i3c_master_controller *master)
 {
@@ -2227,6 +2259,11 @@ i3c_master_register_new_i3c_devs(struct i3c_master_controller *master)
 
 		desc->dev->bus = &master->bus;
 		desc->dev->desc = desc;
+		mutex_init(&desc->dev->ibi_mutex);
+		spin_lock_init(&desc->dev->reap_ibi_lock);
+		INIT_LIST_HEAD(&desc->dev->reap_ibi_list);
+		INIT_WORK(&desc->dev->reap_ibi_work,
+			  i3c_device_reap_ibi_work_fn);
 		desc->dev->dev.parent = &master->dev;
 		desc->dev->dev.type = &i3c_device_type;
 		desc->dev->dev.bus = &i3c_bus_type;
@@ -2771,6 +2808,7 @@ static void __i3c_master_add_i3c_dev_locked(struct i3c_master_controller *master
 	struct i3c_device_info info = { .dyn_addr = addr };
 	struct i3c_dev_desc *newdev, *olddev;
 	u8 old_dyn_addr = addr, expected_dyn_addr;
+	struct i3c_device_ibi_info *saved_ibi = NULL;
 	struct i3c_ibi_setup ibireq = { };
 	bool enable_ibi = false;
 	bool no_dev = false;
@@ -2810,14 +2848,9 @@ static void __i3c_master_add_i3c_dev_locked(struct i3c_master_controller *master
 		if (newdev->dev)
 			newdev->dev->desc = newdev;
 
-		/*
-		 * We need to restore the IBI state too, so let's save the
-		 * IBI information and try to restore them after olddev has
-		 * been detached+released and its IBI has been stopped and
-		 * the associated resources have been freed.
-		 */
 		mutex_lock(&olddev->ibi_lock);
-		if (olddev->ibi) {
+		WARN_ON_ONCE(olddev->ibi && !olddev->dev);
+		if (olddev->ibi && olddev->dev) {
 			unsigned long flags;
 
 			ibireq.handler = olddev->ibi->handler;
@@ -2825,16 +2858,21 @@ static void __i3c_master_add_i3c_dev_locked(struct i3c_master_controller *master
 			ibireq.num_slots = olddev->ibi->num_slots;
 
 			/*
-			 * Clear olddev->ibi->enabled before tearing down IBI
-			 * state so we do not send DISEC to the superseded
-			 * dynamic address.
+			 * Clear olddev->ibi->enabled so no DISEC is sent to
+			 * the superseded dynamic address, release olddev's
+			 * controller IBI resources, and transfer the generic
+			 * i3c_device_ibi_info and ordered workqueue to newdev
+			 * without flushing under bus.lock.
 			 */
 			spin_lock_irqsave(&olddev->ibi->queue_lock, flags);
 			if (olddev->ibi->enabled)
 				enable_ibi = true;
 			olddev->ibi->enabled = false;
 			spin_unlock_irqrestore(&olddev->ibi->queue_lock, flags);
-			i3c_dev_free_ibi_locked(olddev);
+
+			i3c_dev_free_ibi_controller_locked(olddev);
+			saved_ibi = olddev->ibi;
+			WRITE_ONCE(olddev->ibi, NULL);
 		}
 		mutex_unlock(&olddev->ibi_lock);
 
@@ -2888,15 +2926,27 @@ static void __i3c_master_add_i3c_dev_locked(struct i3c_master_controller *master
 	 * should request the IBI again instead of trying to hide that from
 	 * him.
 	 */
-	if (ibireq.handler) {
+	if (saved_ibi) {
 		bool ibi_reenabled = false;
+		unsigned long flags;
 
 		mutex_lock(&newdev->ibi_lock);
-		ret = i3c_dev_request_ibi_locked(newdev, &ibireq);
+		WRITE_ONCE(saved_ibi->i3cdev, newdev->dev);
+		/* Pairs with READ_ONCE(dev->ibi) in i3c_master_queue_ibi() */
+		smp_store_release(&newdev->ibi, saved_ibi);
+		ret = i3c_dev_request_ibi_controller_locked(newdev, &ibireq);
 		if (ret) {
 			dev_err(&master->dev,
 				"Failed to request IBI on device %d-%llx",
 				master->bus.id, newdev->info.pid);
+			WRITE_ONCE(newdev->ibi, NULL);
+			WRITE_ONCE(saved_ibi->i3cdev, NULL);
+			spin_lock_irqsave(&newdev->dev->reap_ibi_lock, flags);
+			list_add_tail(&saved_ibi->reap_node,
+				      &newdev->dev->reap_ibi_list);
+			spin_unlock_irqrestore(&newdev->dev->reap_ibi_lock,
+					       flags);
+			schedule_work(&newdev->dev->reap_ibi_work);
 		} else if (enable_ibi) {
 			ret = i3c_dev_enable_ibi_locked(newdev);
 			if (ret)
@@ -3662,6 +3712,7 @@ static void i3c_master_unregister_i3c_devs(struct i3c_master_controller *master)
 			get_device(&i3cdev->dev->dev);
 			device_unregister(&i3cdev->dev->dev);
 		}
+		flush_work(&i3cdev->dev->reap_ibi_work);
 		i3cdev->dev->desc = NULL;
 		put_device(&i3cdev->dev->dev);
 		i3cdev->dev = NULL;
@@ -3676,7 +3727,11 @@ struct i3c_core_ibi_slot {
 	void *data;
 };
 
-static void i3c_free_ibi_info(struct i3c_device_ibi_info *ibi)
+/*
+ * Destroy generic IBI workqueue and free IBI state in process context
+ * outside &i3c_bus.lock and &i3c_dev_desc.ibi_lock.
+ */
+void i3c_free_ibi_info(struct i3c_device_ibi_info *ibi)
 {
 	if (!ibi)
 		return;
@@ -3706,9 +3761,6 @@ static void i3c_master_handle_ibi(struct work_struct *work)
 	spin_lock_irqsave(&ibi->queue_lock, flags);
 	list_add_tail(&cslot->node, &ibi->free_slots);
 	spin_unlock_irqrestore(&ibi->queue_lock, flags);
-
-	if (atomic_dec_and_test(&ibi->pending_ibis))
-		complete(&ibi->all_ibis_handled);
 }
 
 /* Approximate time for IBI handler to run */
@@ -3780,7 +3832,6 @@ void i3c_master_queue_ibi(struct i3c_dev_desc *dev, struct i3c_ibi_slot *slot)
 	if (i3cdev && device_may_wakeup(&i3cdev->dev))
 		pm_wakeup_event(&i3cdev->dev, I3C_WAKEUP_PROCESSING_TIME_MS);
 
-	atomic_inc(&ibi->pending_ibis);
 	queue_work(ibi->wq, &cslot->work);
 	spin_unlock_irqrestore(&ibi->queue_lock, flags);
 	rcu_read_unlock();
@@ -4259,40 +4310,6 @@ int i3c_dev_disable_ibi_controller_locked(struct i3c_dev_desc *dev)
 EXPORT_SYMBOL_GPL(i3c_dev_disable_ibi_controller_locked);
 
 /**
- * i3c_dev_disable_ibi_locked() - Disable IBIs coming from a specific device
- * @dev: device on which IBIs should be disabled
- *
- * This function disable IBIs coming from a specific device and wait for
- * all pending IBIs to be processed.
- *
- * Context: Must be called with mutex_lock(&dev->desc->ibi_lock) held.
- * Return: 0 in case of success, a negative error core otherwise.
- */
-int i3c_dev_disable_ibi_locked(struct i3c_dev_desc *dev)
-{
-	unsigned long flags;
-	int ret;
-
-	if (!dev->ibi)
-		return -EINVAL;
-
-	ret = i3c_dev_disable_ibi_controller_locked(dev);
-	if (ret)
-		return ret;
-
-	spin_lock_irqsave(&dev->ibi->queue_lock, flags);
-	dev->ibi->enabled = false;
-	spin_unlock_irqrestore(&dev->ibi->queue_lock, flags);
-
-	reinit_completion(&dev->ibi->all_ibis_handled);
-	if (atomic_read(&dev->ibi->pending_ibis))
-		wait_for_completion(&dev->ibi->all_ibis_handled);
-
-	return 0;
-}
-EXPORT_SYMBOL_GPL(i3c_dev_disable_ibi_locked);
-
-/**
  * i3c_dev_enable_ibi_controller_locked() - Enable controller IBI resources
  * @dev: I3C device descriptor
  *
@@ -4420,8 +4437,7 @@ int i3c_dev_request_ibi_locked(struct i3c_dev_desc *dev,
 
 	spin_lock_init(&ibi->queue_lock);
 	INIT_LIST_HEAD(&ibi->free_slots);
-	atomic_set(&ibi->pending_ibis, 0);
-	init_completion(&ibi->all_ibis_handled);
+	INIT_LIST_HEAD(&ibi->reap_node);
 	ibi->handler = req->handler;
 	ibi->max_payload_len = req->max_payload_len;
 	ibi->num_slots = req->num_slots;
@@ -4490,57 +4506,6 @@ void i3c_dev_free_ibi_controller_locked(struct i3c_dev_desc *dev)
 	master->ops->free_ibi(dev);
 }
 EXPORT_SYMBOL_GPL(i3c_dev_free_ibi_controller_locked);
-
-/**
- * i3c_dev_free_ibi_locked() - Free all resources needed for IBI handling
- * @dev: device on which you want to release IBI resources
- *
- * This function is responsible for de-allocating resources previously
- * allocated by i3c_device_request_ibi(). It should be called after disabling
- * IBIs with i3c_device_disable_ibi().
- *
- * Context: Must be called with mutex_lock(&dev->desc->ibi_lock) held.
- */
-void i3c_dev_free_ibi_locked(struct i3c_dev_desc *dev)
-{
-	struct i3c_master_controller *master = i3c_dev_get_master(dev);
-
-	if (!dev->ibi)
-		return;
-
-	if (dev->ibi->enabled) {
-		unsigned long flags;
-		int ret;
-
-		dev_err(&master->dev, "Freeing IBI that is still enabled\n");
-		ret = i3c_master_rpm_get(master);
-		if (!ret) {
-			ret = i3c_dev_disable_ibi_locked(dev);
-			i3c_master_rpm_put(master);
-		}
-		if (ret) {
-			dev_err(&master->dev, "Failed to disable IBI before freeing\n");
-			spin_lock_irqsave(&dev->ibi->queue_lock, flags);
-			dev->ibi->enabled = false;
-			spin_unlock_irqrestore(&dev->ibi->queue_lock, flags);
-		}
-		if (!i3c_bus_rpm_ibi_allowed(&master->bus))
-			i3c_master_rpm_put(master);
-	}
-
-	{
-		struct i3c_device_ibi_info *ibi = dev->ibi;
-		unsigned long qflags;
-
-		spin_lock_irqsave(&ibi->queue_lock, qflags);
-		ibi->enabled = false;
-		spin_unlock_irqrestore(&ibi->queue_lock, qflags);
-		i3c_dev_free_ibi_controller_locked(dev);
-		WRITE_ONCE(dev->ibi, NULL);
-		i3c_free_ibi_info(ibi);
-	}
-}
-EXPORT_SYMBOL_GPL(i3c_dev_free_ibi_locked);
 
 static int __init i3c_init(void)
 {

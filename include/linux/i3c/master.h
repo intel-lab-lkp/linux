@@ -122,11 +122,6 @@ struct i3c_core_ibi_slot;
 
 /**
  * struct i3c_device_ibi_info - IBI information attached to a specific device
- * @all_ibis_handled: used to be informed when no more IBIs are waiting to be
- *		      processed. Used by i3c_device_disable_ibi() to wait for
- *		      all IBIs to be dequeued
- * @pending_ibis: count the number of pending IBIs. Each pending IBI has its
- *		  work element queued to the controller workqueue
  * @max_payload_len: maximum payload length for an IBI coming from this device.
  *		     this value is specified when calling
  *		     i3c_device_request_ibi() and should not change at run
@@ -139,6 +134,7 @@ struct i3c_core_ibi_slot;
  * @slots: array of @num_slots core IBI work items
  * @payload_buf: backing buffer for @slots payloads
  * @i3cdev: target &struct i3c_device passed to @handler
+ * @reap_node: node on &i3c_device.reap_ibi_list when retired asynchronously
  * @wq: workqueue used to execute IBI handlers.
  * @rcu: RCU head deferring kfree() until in-flight i3c_master_queue_ibi()
  *	 readers complete
@@ -159,8 +155,6 @@ struct i3c_core_ibi_slot;
  * controller-private data.
  */
 struct i3c_device_ibi_info {
-	struct completion all_ibis_handled;
-	atomic_t pending_ibis;
 	unsigned int max_payload_len;
 	unsigned int num_slots;
 	/* Serializes enabled state and free_slots with i3c_master_queue_ibi() */
@@ -170,6 +164,7 @@ struct i3c_device_ibi_info {
 	struct i3c_core_ibi_slot *slots;
 	void *payload_buf;
 	struct i3c_device *i3cdev;
+	struct list_head reap_node;
 	struct workqueue_struct *wq;
 	struct rcu_head rcu;
 	void (*handler)(struct i3c_device *dev,
@@ -251,6 +246,11 @@ struct i3c_dev_desc {
  *	  every time the I3C device is rediscovered with a different dynamic
  *	  address assigned
  * @bus: I3C bus this device is attached to
+ * @ibi_mutex: serializes i3c_device_{request,free,enable,disable}_ibi() and
+ *	       asynchronous @reap_ibi_work destruction
+ * @reap_ibi_lock: protects @reap_ibi_list
+ * @reap_ibi_list: retired &struct i3c_device_ibi_info objects awaiting reap
+ * @reap_ibi_work: asynchronous reaper for @reap_ibi_list outside bus.lock
  * @node: unregistered device list node, only for use by
  *	  i3c_master_register_new_i3c_devs(), it is not protected by a lock
  *
@@ -263,6 +263,12 @@ struct i3c_device {
 	struct device dev;
 	struct i3c_dev_desc *desc;
 	struct i3c_bus *bus;
+	/* Serializes i3c_device_*_ibi() lifecycle operations and reap_ibi_work */
+	struct mutex ibi_mutex;
+	/* Protects reap_ibi_list */
+	spinlock_t reap_ibi_lock;
+	struct list_head reap_ibi_list;
+	struct work_struct reap_ibi_work;
 	struct list_head node;
 };
 

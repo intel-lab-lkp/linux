@@ -167,13 +167,19 @@ EXPORT_SYMBOL_GPL(i3c_device_get_max_write_xfer_bytes);
 int i3c_device_disable_ibi(struct i3c_device *dev)
 {
 	bool rpm_ibi_allowed = i3c_bus_rpm_ibi_allowed(dev->bus);
+	struct i3c_device_ibi_info *ibi = NULL;
 	bool was_enabled = false;
+	unsigned long flags;
 	int ret;
+
+	mutex_lock(&dev->ibi_mutex);
 
 	if (rpm_ibi_allowed) {
 		ret = i3c_bus_rpm_get(dev->bus);
-		if (ret)
+		if (ret) {
+			mutex_unlock(&dev->ibi_mutex);
 			return ret;
+		}
 	}
 
 	i3c_bus_normaluse_lock(dev->bus);
@@ -182,10 +188,17 @@ int i3c_device_disable_ibi(struct i3c_device *dev)
 		if (!dev->desc->ibi) {
 			ret = -EINVAL;
 		} else if (!dev->desc->ibi->enabled) {
+			ibi = dev->desc->ibi;
 			ret = 0;
 		} else {
-			was_enabled = true;
-			ret = i3c_dev_disable_ibi_locked(dev->desc);
+			ret = i3c_dev_disable_ibi_controller_locked(dev->desc);
+			if (!ret) {
+				ibi = dev->desc->ibi;
+				was_enabled = true;
+				spin_lock_irqsave(&ibi->queue_lock, flags);
+				ibi->enabled = false;
+				spin_unlock_irqrestore(&ibi->queue_lock, flags);
+			}
 		}
 		mutex_unlock(&dev->desc->ibi_lock);
 	} else {
@@ -193,10 +206,16 @@ int i3c_device_disable_ibi(struct i3c_device *dev)
 	}
 	i3c_bus_normaluse_unlock(dev->bus);
 
+	if (ibi)
+		flush_workqueue(ibi->wq);
+	i3c_device_drain_reap_ibis_locked(dev);
+
 	if (rpm_ibi_allowed)
 		i3c_bus_rpm_put(dev->bus);
 	else if (!ret && was_enabled)
 		i3c_bus_rpm_put(dev->bus);
+
+	mutex_unlock(&dev->ibi_mutex);
 
 	return ret;
 }
@@ -217,17 +236,24 @@ EXPORT_SYMBOL_GPL(i3c_device_disable_ibi);
  */
 int i3c_device_enable_ibi(struct i3c_device *dev)
 {
+	struct i3c_device_ibi_info *ibi = NULL;
 	bool was_enabled = false;
 	int ret;
 
+	mutex_lock(&dev->ibi_mutex);
+	i3c_device_drain_reap_ibis_locked(dev);
+
 	ret = i3c_bus_rpm_get(dev->bus);
-	if (ret)
+	if (ret) {
+		mutex_unlock(&dev->ibi_mutex);
 		return ret;
+	}
 
 	i3c_bus_normaluse_lock(dev->bus);
 	if (dev->desc) {
 		mutex_lock(&dev->desc->ibi_lock);
-		was_enabled = dev->desc->ibi && dev->desc->ibi->enabled;
+		ibi = dev->desc->ibi;
+		was_enabled = ibi && ibi->enabled;
 		ret = i3c_dev_enable_ibi_locked(dev->desc);
 		mutex_unlock(&dev->desc->ibi_lock);
 	} else {
@@ -235,8 +261,18 @@ int i3c_device_enable_ibi(struct i3c_device *dev)
 	}
 	i3c_bus_normaluse_unlock(dev->bus);
 
+	/*
+	 * If ->enable_ibi() unmasked SIRs before failing (e.g. ENEC NACK),
+	 * drain any early IBI queued in that window before dropping Runtime PM
+	 * and returning an error to the caller.
+	 */
+	if (ret && !was_enabled && ibi)
+		flush_workqueue(ibi->wq);
+
 	if (ret || was_enabled || i3c_bus_rpm_ibi_allowed(dev->bus))
 		i3c_bus_rpm_put(dev->bus);
+
+	mutex_unlock(&dev->ibi_mutex);
 
 	return ret;
 }
@@ -261,9 +297,13 @@ int i3c_device_request_ibi(struct i3c_device *dev,
 	if (!req->handler || !req->num_slots)
 		return -EINVAL;
 
+	mutex_lock(&dev->ibi_mutex);
+
 	ret = i3c_bus_rpm_get(dev->bus);
-	if (ret)
+	if (ret) {
+		mutex_unlock(&dev->ibi_mutex);
 		return ret;
+	}
 
 	i3c_bus_normaluse_lock(dev->bus);
 	if (!dev->desc) {
@@ -279,9 +319,65 @@ int i3c_device_request_ibi(struct i3c_device *dev,
 
 	i3c_bus_rpm_put(dev->bus);
 
+	mutex_unlock(&dev->ibi_mutex);
+
 	return ret;
 }
 EXPORT_SYMBOL_GPL(i3c_device_request_ibi);
+
+static void i3c_device_free_ibi_locked(struct i3c_device *dev)
+{
+	struct i3c_master_controller *master = i3c_bus_to_i3c_master(dev->bus);
+	bool rpm_ibi_allowed = i3c_bus_rpm_ibi_allowed(dev->bus);
+	struct i3c_device_ibi_info *ibi = NULL;
+	bool was_enabled = false;
+	unsigned long flags;
+	int rpm_ret = 0;
+
+	lockdep_assert_held(&dev->ibi_mutex);
+
+	if (rpm_ibi_allowed)
+		rpm_ret = i3c_bus_rpm_get(dev->bus);
+
+	i3c_bus_normaluse_lock(dev->bus);
+	if (dev->desc) {
+		struct i3c_dev_desc *desc = dev->desc;
+
+		mutex_lock(&desc->ibi_lock);
+		if (desc->ibi) {
+			if (desc->ibi->enabled) {
+				int ret = rpm_ret;
+
+				was_enabled = true;
+				dev_err(&master->dev,
+					"Freeing IBI that is still enabled\n");
+				if (!ret)
+					ret = i3c_dev_disable_ibi_controller_locked(desc);
+				if (ret)
+					dev_err(&master->dev,
+						"Failed to disable IBI before freeing\n");
+				spin_lock_irqsave(&desc->ibi->queue_lock, flags);
+				desc->ibi->enabled = false;
+				spin_unlock_irqrestore(&desc->ibi->queue_lock,
+						       flags);
+			}
+			i3c_dev_free_ibi_controller_locked(desc);
+			ibi = desc->ibi;
+			WRITE_ONCE(desc->ibi, NULL);
+			WRITE_ONCE(ibi->i3cdev, NULL);
+		}
+		mutex_unlock(&desc->ibi_lock);
+	}
+	i3c_bus_normaluse_unlock(dev->bus);
+
+	i3c_free_ibi_info(ibi);
+	i3c_device_drain_reap_ibis_locked(dev);
+
+	if (rpm_ibi_allowed && !rpm_ret)
+		i3c_bus_rpm_put(dev->bus);
+	else if (!rpm_ibi_allowed && was_enabled)
+		i3c_bus_rpm_put(dev->bus);
+}
 
 /**
  * i3c_device_free_ibi() - Free all resources needed for IBI handling
@@ -293,22 +389,11 @@ EXPORT_SYMBOL_GPL(i3c_device_request_ibi);
  */
 void i3c_device_free_ibi(struct i3c_device *dev)
 {
-	bool rpm_ibi_allowed = i3c_bus_rpm_ibi_allowed(dev->bus);
-	int rpm_ret = 0;
+	mutex_lock(&dev->ibi_mutex);
+	i3c_device_free_ibi_locked(dev);
+	mutex_unlock(&dev->ibi_mutex);
 
-	if (rpm_ibi_allowed)
-		rpm_ret = i3c_bus_rpm_get(dev->bus);
-
-	i3c_bus_normaluse_lock(dev->bus);
-	if (dev->desc) {
-		mutex_lock(&dev->desc->ibi_lock);
-		i3c_dev_free_ibi_locked(dev->desc);
-		mutex_unlock(&dev->desc->ibi_lock);
-	}
-	i3c_bus_normaluse_unlock(dev->bus);
-
-	if (rpm_ibi_allowed && !rpm_ret)
-		i3c_bus_rpm_put(dev->bus);
+	flush_work(&dev->reap_ibi_work);
 }
 EXPORT_SYMBOL_GPL(i3c_device_free_ibi);
 

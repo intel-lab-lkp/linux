@@ -38,11 +38,11 @@ void i3c_dev_free_ibi_controller_locked(struct i3c_dev_desc *dev);
 void i3c_dev_recycle_ibi_slot_controller(struct i3c_dev_desc *dev,
 					 struct i3c_ibi_slot *slot);
 
-int i3c_dev_disable_ibi_locked(struct i3c_dev_desc *dev);
 int i3c_dev_enable_ibi_locked(struct i3c_dev_desc *dev);
 int i3c_dev_request_ibi_locked(struct i3c_dev_desc *dev,
 			       const struct i3c_ibi_setup *req);
-void i3c_dev_free_ibi_locked(struct i3c_dev_desc *dev);
+void i3c_free_ibi_info(struct i3c_device_ibi_info *ibi);
+void i3c_device_drain_reap_ibis_locked(struct i3c_device *i3cdev);
 
 /**
  * i3c_writel_fifo - Write data buffer to 32bit FIFO
