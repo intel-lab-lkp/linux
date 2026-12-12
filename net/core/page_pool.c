@@ -29,6 +29,7 @@
 
 #include "dev.h"
 #include "mp_dmabuf_devmem.h"
+#include "netdev_dma.h"
 #include "netmem_priv.h"
 #include "page_pool_priv.h"
 
@@ -278,14 +279,19 @@ static int page_pool_init(struct page_pool *pool,
 					   pool->slow.queue_idx);
 		pool->mp_priv = rxq->mp_params.mp_priv;
 		pool->mp_ops = rxq->mp_params.mp_ops;
-	}
 
-	if (pool->mp_ops) {
-		if (!pool->dma_map || !pool->dma_sync) {
+		/* Providers on rxq->mp_params need page_pool to map and sync */
+		if (pool->mp_ops && (!pool->dma_map || !pool->dma_sync)) {
 			err = -EOPNOTSUPP;
 			goto free_ptr_ring;
 		}
+	}
 
+	/* A provider bound to the queue wins over premapped chunks */
+	if (!pool->mp_ops)
+		netdev_dma_attach(pool);
+
+	if (pool->mp_ops) {
 		if (WARN_ON(!is_kernel_rodata((unsigned long)pool->mp_ops))) {
 			err = -EFAULT;
 			goto free_ptr_ring;

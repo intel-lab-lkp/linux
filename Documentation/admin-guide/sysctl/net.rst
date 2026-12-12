@@ -474,6 +474,33 @@ historical importance.
 
 Default: 0
 
+netdev_dma_provider
+-------------------
+
+If set to 1, receive page pools take their pages from 2 MiB blocks, each
+mapped for the device once, instead of mapping and unmapping every page.
+Behind an IOMMU this takes far fewer IOMMU mappings and IOTLB entries; in any
+case the pages of a pool come from fewer, physically contiguous allocations.
+In exchange, memory goes back to the system only a whole block at a time, once
+none of its pages is in use, so a pool can keep close to the most memory it
+ever used until it is destroyed. And the device can reach every page of a
+block while the block is mapped, including pages that left the pool while
+still in use elsewhere, for example by zero copy receive or splice, which are
+unmapped at once otherwise. A pool falls back to single pages when no free
+2 MiB block is available.
+
+Only pools that map pages smaller than 2 MiB for receive only are affected,
+and not those of queues with a memory provider bound by user space, such as
+devmem or io_uring zero copy receive.
+
+The value is read when a page pool is created. Changing it affects pools
+created afterwards, for example when an interface is brought up or its rings
+or queues are reconfigured; existing pools keep what they have.
+
+Present only in kernels built with CONFIG_PAGE_POOL.
+
+Default: 0 (off)
+
 2. /proc/sys/net/unix - Parameters for Unix domain sockets
 ----------------------------------------------------------
 
