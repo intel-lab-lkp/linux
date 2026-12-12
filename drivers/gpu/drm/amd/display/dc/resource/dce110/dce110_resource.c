@@ -408,7 +408,7 @@ static const struct dc_plane_cap plane_cap = {
 		.pixel_format_support = {
 				.argb8888 = true,
 				.nv12 = false,
-				.fp16 = true
+				.fp16 = false
 		},
 
 		.max_upscale_factor = {
