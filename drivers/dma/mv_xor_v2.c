@@ -717,6 +717,8 @@ static int mv_xor_v2_probe(struct platform_device *pdev)
 	int i, ret = 0;
 	struct dma_device *dma_dev;
 	struct mv_xor_v2_sw_desc *sw_desc;
+	unsigned int ndescs;
+	u32 reg;
 
 	BUILD_BUG_ON(sizeof(struct mv_xor_v2_descriptor) !=
 		     MV_XOR_V2_EXT_DESC_SIZE);
@@ -747,18 +749,14 @@ static int mv_xor_v2_probe(struct platform_device *pdev)
 	if (IS_ERR(xor_dev->clk))
 		return PTR_ERR(xor_dev->clk);
 
+	writel(0x1, xor_dev->dma_base + MV_XOR_V2_DMA_DESQ_STOP_OFF);
+
 	ret = platform_device_msi_init_and_alloc_irqs(&pdev->dev, 1,
 						      mv_xor_v2_set_msi_msg);
 	if (ret)
 		return ret;
 
 	xor_dev->irq = msi_get_virq(&pdev->dev, 0);
-
-	ret = devm_request_irq(&pdev->dev, xor_dev->irq,
-			       mv_xor_v2_interrupt_handler, 0,
-			       dev_name(&pdev->dev), xor_dev);
-	if (ret)
-		goto free_msi_irqs;
 
 	tasklet_setup(&xor_dev->irq_tasklet, mv_xor_v2_tasklet);
 
@@ -834,9 +832,23 @@ static int mv_xor_v2_probe(struct platform_device *pdev)
 	list_add_tail(&xor_dev->dmachan.device_node,
 		      &dma_dev->channels);
 
+	reg = readl(xor_dev->dma_base + MV_XOR_V2_DMA_DESQ_DONE_OFF);
+	ndescs = (reg >> MV_XOR_V2_DMA_DESQ_DONE_PENDING_SHIFT) &
+		 MV_XOR_V2_DMA_DESQ_DONE_PENDING_MASK;
+	if (ndescs)
+		mv_xor_v2_free_desc_from_desq(xor_dev, ndescs);
+
 	mv_xor_v2_enable_imsg_thrd(xor_dev);
 
 	mv_xor_v2_descq_init(xor_dev);
+
+	ret = devm_request_irq(&pdev->dev, xor_dev->irq,
+			       mv_xor_v2_interrupt_handler, 0,
+			       dev_name(&pdev->dev), xor_dev);
+	if (ret) {
+		writel(0x1, xor_dev->dma_base + MV_XOR_V2_DMA_DESQ_STOP_OFF);
+		goto free_hw_desq;
+	}
 
 	ret = dma_async_device_register(dma_dev);
 	if (ret)
