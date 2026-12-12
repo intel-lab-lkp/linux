@@ -230,6 +230,15 @@ static const struct smca_hwid smca_hwid_mcatypes[] = {
 #define MAX_MCATYPE_NAME_LEN	30
 static char buf_mcatype[MAX_MCATYPE_NAME_LEN];
 
+/*
+ * Creating the sysfs files of the threshold banks uses buf_mcatype[] and
+ * default_attrs[], which are shared by all CPUs. Removing the banks again
+ * when that fails walks default_attrs[] as well, and setting up a CPU
+ * may also set the global mce_threshold_vector. Serialize all of this, as
+ * mcheck_init_device() sets up the CPUs online at boot in parallel.
+ */
+static DEFINE_MUTEX(threshold_mutex);
+
 struct threshold_block {
 	/* This block's number within its bank. */
 	unsigned int		block;
@@ -1273,11 +1282,13 @@ void mce_threshold_create_device(unsigned int cpu)
 	if (!bp)
 		return;
 
+	mutex_lock(&threshold_mutex);
 	for (bank = 0; bank < numbanks; ++bank) {
 		if (!(this_cpu_read(bank_map) & BIT_ULL(bank)))
 			continue;
 		if (threshold_create_bank(bp, cpu, bank)) {
 			__threshold_remove_device(bp);
+			mutex_unlock(&threshold_mutex);
 			return;
 		}
 	}
@@ -1285,5 +1296,6 @@ void mce_threshold_create_device(unsigned int cpu)
 
 	if (thresholding_irq_en)
 		mce_threshold_vector = amd_threshold_interrupt;
+	mutex_unlock(&threshold_mutex);
 	return;
 }

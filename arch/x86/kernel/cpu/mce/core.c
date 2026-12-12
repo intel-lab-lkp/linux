@@ -2829,10 +2829,12 @@ static __init int mcheck_init_device(void)
 
 	/*
 	 * Invokes mce_cpu_online() on all CPUs which are online when
-	 * the state is installed.
+	 * the state is installed. Do that on up to four CPUs at once.
+	 * Creating the sysfs files takes kernfs_rwsem, so more CPUs
+	 * mostly add contention.
 	 */
-	err = cpuhp_setup_state(CPUHP_AP_ONLINE_DYN, "x86/mce:online",
-				mce_cpu_online, mce_cpu_pre_down);
+	err = cpuhp_setup_state_parallel(CPUHP_AP_ONLINE_DYN, "x86/mce:online",
+					 mce_cpu_online, mce_cpu_pre_down, 4);
 	if (err < 0)
 		goto err_out_online;
 
