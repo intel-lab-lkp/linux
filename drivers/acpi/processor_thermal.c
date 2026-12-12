@@ -130,6 +130,8 @@ static int cpufreq_set_cur_state(unsigned int cpu, int state)
 			continue;
 
 		pr = per_cpu(processors, i);
+		if (!pr)
+			continue;
 
 		if (unlikely(!freq_qos_request_active(&pr->thermal_req)))
 			continue;
