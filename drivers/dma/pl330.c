@@ -3068,25 +3068,32 @@ pl330_probe(struct amba_device *adev, const struct amba_id *id)
 		}
 	}
 
-	for (i = 0; i < AMBA_NR_IRQS; i++) {
-		irq = adev->irq[i];
-		if (irq) {
-			ret = devm_request_irq(&adev->dev, irq,
-					       pl330_irq_handler, 0,
-					       dev_name(&adev->dev), pl330);
-			if (ret)
-				return ret;
-		} else {
-			break;
-		}
-	}
-
 	pcfg = &pl330->pcfg;
 
 	pcfg->periph_id = adev->periphid;
 	ret = pl330_add(pl330);
 	if (ret)
 		return ret;
+
+	for (i = 0; i < AMBA_NR_IRQS; i++) {
+		irq = adev->irq[i];
+		if (irq) {
+			ret = devm_request_irq(&adev->dev, irq,
+					       pl330_irq_handler, 0,
+					       dev_name(&adev->dev), pl330);
+			if (ret) {
+				while (i > 0) {
+					i--;
+					devm_free_irq(&adev->dev, adev->irq[i],
+						      pl330);
+				}
+				pl330_del(pl330);
+				return ret;
+			}
+		} else {
+			break;
+		}
+	}
 
 	INIT_LIST_HEAD(&pl330->desc_pool);
 	spin_lock_init(&pl330->pool_lock);
