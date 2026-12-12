@@ -1828,6 +1828,50 @@ static void mctp_test_route_output_extaddr_no_eids(struct kunit *test)
 	mctp_test_destroy_dev(dev);
 }
 
+static netdev_tx_t mctp_test_dup_start_xmit(struct sk_buff *skb,
+					    struct net_device *ndev)
+{
+	kfree_skb(skb);
+	return NETDEV_TX_OK;
+}
+
+static const struct net_device_ops mctp_test_dup_netdev_ops = {
+	.ndo_start_xmit = mctp_test_dup_start_xmit,
+};
+
+static void mctp_test_dup_setup(struct net_device *ndev)
+{
+	ndev->type = ARPHRD_MCTP;
+	ndev->mtu = MCTP_DEV_TEST_MTU;
+	ndev->netdev_ops = &mctp_test_dup_netdev_ops;
+}
+
+static void mctp_test_register_netdev_duplicate_name(struct kunit *test)
+{
+	struct mctp_test_dev *existing;
+	struct net_device *dup;
+	int init_refs, rc;
+
+	existing = mctp_test_create_dev();
+	KUNIT_ASSERT_NOT_NULL(test, existing);
+
+	dup = alloc_netdev(0, existing->ndev->name, NET_NAME_PREDICTABLE,
+			   mctp_test_dup_setup);
+	if (!dup) {
+		mctp_test_destroy_dev(existing);
+		KUNIT_FAIL_AND_ABORT(test, "alloc_netdev failed");
+	}
+
+	init_refs = netdev_refcnt_read(dup);
+	rc = mctp_register_netdev(dup, NULL, MCTP_PHYS_BINDING_SMBUS);
+	KUNIT_EXPECT_EQ(test, rc, -EEXIST);
+	KUNIT_EXPECT_NULL(test, rcu_access_pointer(dup->mctp_ptr));
+	KUNIT_EXPECT_EQ(test, netdev_refcnt_read(dup), init_refs);
+
+	free_netdev(dup);
+	mctp_test_destroy_dev(existing);
+}
+
 static struct kunit_case mctp_test_cases[] = {
 	KUNIT_CASE_PARAM(mctp_test_fragment, mctp_frag_gen_params),
 	KUNIT_CASE_PARAM(mctp_test_rx_input, mctp_rx_input_gen_params),
@@ -1855,6 +1899,7 @@ static struct kunit_case mctp_test_cases[] = {
 	KUNIT_CASE(mctp_test_route_output_direct_no_eids),
 	KUNIT_CASE(mctp_test_route_output_gw_no_eids),
 	KUNIT_CASE(mctp_test_route_output_extaddr_no_eids),
+	KUNIT_CASE(mctp_test_register_netdev_duplicate_name),
 	{}
 };
 
