@@ -3712,8 +3712,14 @@ static void i3c_master_unregister_i3c_devs(struct i3c_master_controller *master)
 			get_device(&i3cdev->dev->dev);
 			device_unregister(&i3cdev->dev->dev);
 		}
-		flush_work(&i3cdev->dev->reap_ibi_work);
+		mutex_lock(&i3cdev->dev->ibi_mutex);
+		i3c_device_teardown_ibi_locked(i3cdev->dev);
+		i3c_bus_maintenance_lock(&master->bus);
 		i3cdev->dev->desc = NULL;
+		i3c_bus_maintenance_unlock(&master->bus);
+		mutex_unlock(&i3cdev->dev->ibi_mutex);
+
+		flush_work(&i3cdev->dev->reap_ibi_work);
 		put_device(&i3cdev->dev->dev);
 		i3cdev->dev = NULL;
 	}

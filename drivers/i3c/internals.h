@@ -43,6 +43,7 @@ int i3c_dev_request_ibi_locked(struct i3c_dev_desc *dev,
 			       const struct i3c_ibi_setup *req);
 void i3c_free_ibi_info(struct i3c_device_ibi_info *ibi);
 void i3c_device_drain_reap_ibis_locked(struct i3c_device *i3cdev);
+void i3c_device_teardown_ibi_locked(struct i3c_device *dev);
 
 /**
  * i3c_writel_fifo - Write data buffer to 32bit FIFO

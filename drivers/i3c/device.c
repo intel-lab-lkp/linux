@@ -102,7 +102,10 @@ void i3c_device_get_info(const struct i3c_device *dev,
 		return;
 
 	i3c_bus_normaluse_lock(dev->bus);
-	*info = dev->desc->info;
+	if (dev->desc)
+		*info = dev->desc->info;
+	else
+		memset(info, 0, sizeof(*info));
 	i3c_bus_normaluse_unlock(dev->bus);
 }
 EXPORT_SYMBOL_GPL(i3c_device_get_info);
@@ -325,7 +328,14 @@ int i3c_device_request_ibi(struct i3c_device *dev,
 }
 EXPORT_SYMBOL_GPL(i3c_device_request_ibi);
 
-static void i3c_device_free_ibi_locked(struct i3c_device *dev)
+/**
+ * i3c_device_teardown_ibi_locked() - Tear down device IBI under ibi_mutex
+ * @dev: I3C device whose IBI resources should be released
+ *
+ * Context: Process context with @dev->ibi_mutex held and outside
+ *          &i3c_bus.lock.
+ */
+void i3c_device_teardown_ibi_locked(struct i3c_device *dev)
 {
 	struct i3c_master_controller *master = i3c_bus_to_i3c_master(dev->bus);
 	bool rpm_ibi_allowed = i3c_bus_rpm_ibi_allowed(dev->bus);
@@ -390,7 +400,7 @@ static void i3c_device_free_ibi_locked(struct i3c_device *dev)
 void i3c_device_free_ibi(struct i3c_device *dev)
 {
 	mutex_lock(&dev->ibi_mutex);
-	i3c_device_free_ibi_locked(dev);
+	i3c_device_teardown_ibi_locked(dev);
 	mutex_unlock(&dev->ibi_mutex);
 
 	flush_work(&dev->reap_ibi_work);
@@ -470,7 +480,7 @@ u32 i3c_device_get_supported_xfer_mode(struct i3c_device *dev)
 	u32 modes;
 
 	i3c_bus_normaluse_lock(dev->bus);
-	modes = i3c_dev_supported_xfer_modes_locked(dev->desc);
+	modes = dev->desc ? i3c_dev_supported_xfer_modes_locked(dev->desc) : 0;
 	i3c_bus_normaluse_unlock(dev->bus);
 
 	return modes;
