@@ -109,6 +109,8 @@ patternProperties:
 
       input-enable: true
 
+      input-schmitt-disable: true
+
       input-schmitt-enable: true
 
       output-high: true
