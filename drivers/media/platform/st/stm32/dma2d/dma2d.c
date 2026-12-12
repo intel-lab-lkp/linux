@@ -595,6 +595,11 @@ static const struct v4l2_m2m_ops dma2d_m2m_ops = {
 
 static const struct of_device_id stm32_dma2d_match[];
 
+static void dma2d_m2m_release_action(void *data)
+{
+	v4l2_m2m_release(data);
+}
+
 static int dma2d_probe(struct platform_device *pdev)
 {
 	struct dma2d_dev *dev;
@@ -632,6 +637,18 @@ static int dma2d_probe(struct platform_device *pdev)
 
 	dev->irq = ret;
 
+	dev->m2m_dev = v4l2_m2m_init(&dma2d_m2m_ops);
+	if (IS_ERR(dev->m2m_dev)) {
+		ret = PTR_ERR(dev->m2m_dev);
+		dev_err_probe(&pdev->dev, ret, "Failed to init mem2mem device\n");
+		goto unprep_clk_gate;
+	}
+
+	ret = devm_add_action_or_reset(&pdev->dev, dma2d_m2m_release_action,
+				       dev->m2m_dev);
+	if (ret)
+		goto unprep_clk_gate;
+
 	ret = devm_request_irq(&pdev->dev, dev->irq, dma2d_isr,
 			       0, pdev->name, dev);
 	if (ret) {
@@ -656,17 +673,11 @@ static int dma2d_probe(struct platform_device *pdev)
 	vfd->device_caps = V4L2_CAP_VIDEO_M2M | V4L2_CAP_STREAMING;
 
 	platform_set_drvdata(pdev, dev);
-	dev->m2m_dev = v4l2_m2m_init(&dma2d_m2m_ops);
-	if (IS_ERR(dev->m2m_dev)) {
-		v4l2_err(&dev->v4l2_dev, "Failed to init mem2mem device\n");
-		ret = PTR_ERR(dev->m2m_dev);
-		goto rel_vdev;
-	}
 
 	ret = video_register_device(vfd, VFL_TYPE_VIDEO, 0);
 	if (ret) {
 		v4l2_err(&dev->v4l2_dev, "Failed to register video device\n");
-		goto free_m2m;
+		goto rel_vdev;
 	}
 
 	video_set_drvdata(vfd, dev);
@@ -675,8 +686,6 @@ static int dma2d_probe(struct platform_device *pdev)
 		  vfd->num);
 	return 0;
 
-free_m2m:
-	v4l2_m2m_release(dev->m2m_dev);
 rel_vdev:
 	video_device_release(vfd);
 unreg_v4l2_dev:
@@ -694,7 +703,6 @@ static void dma2d_remove(struct platform_device *pdev)
 	struct dma2d_dev *dev = platform_get_drvdata(pdev);
 
 	v4l2_info(&dev->v4l2_dev, "Removing " DMA2D_NAME);
-	v4l2_m2m_release(dev->m2m_dev);
 	video_unregister_device(dev->vfd);
 	v4l2_device_unregister(&dev->v4l2_dev);
 	vb2_dma_contig_clear_max_seg_size(&pdev->dev);
