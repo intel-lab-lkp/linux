@@ -391,7 +391,7 @@
 			#address-cells = <0x1>;
 			clocks = <&clkref>;
 			interrupt-parent = <&aic>;
-			interrupts = <AIC_IRQ 1062 IRQ_TYPE_LEVEL_HIGH>;
+			interrupts = <AIC_IRQ 1247 IRQ_TYPE_LEVEL_HIGH>;
 			pinctrl-0 = <&i2c0_pins>;
 			pinctrl-names = "default";
 			power-domains = <&ps_i2c0>;
@@ -407,7 +407,7 @@
 			#address-cells = <0x1>;
 			clocks = <&clkref>;
 			interrupt-parent = <&aic>;
-			interrupts = <AIC_IRQ 1063 IRQ_TYPE_LEVEL_HIGH>;
+			interrupts = <AIC_IRQ 1248 IRQ_TYPE_LEVEL_HIGH>;
 			pinctrl-0 = <&i2c1_pins>;
 			pinctrl-names = "default";
 			power-domains = <&ps_i2c1>;
@@ -423,7 +423,7 @@
 			#address-cells = <0x1>;
 			clocks = <&clkref>;
 			interrupt-parent = <&aic>;
-			interrupts = <AIC_IRQ 1064 IRQ_TYPE_LEVEL_HIGH>;
+			interrupts = <AIC_IRQ 1249 IRQ_TYPE_LEVEL_HIGH>;
 			pinctrl-0 = <&i2c2_pins>;
 			pinctrl-names = "default";
 			power-domains = <&ps_i2c2>;
@@ -439,7 +439,7 @@
 			#address-cells = <0x1>;
 			clocks = <&clkref>;
 			interrupt-parent = <&aic>;
-			interrupts = <AIC_IRQ 1065 IRQ_TYPE_LEVEL_HIGH>;
+			interrupts = <AIC_IRQ 1250 IRQ_TYPE_LEVEL_HIGH>;
 			pinctrl-0 = <&i2c3_pins>;
 			pinctrl-names = "default";
 			power-domains = <&ps_i2c3>;
@@ -455,7 +455,7 @@
 			#address-cells = <0x1>;
 			clocks = <&clkref>;
 			interrupt-parent = <&aic>;
-			interrupts = <AIC_IRQ 1066 IRQ_TYPE_LEVEL_HIGH>;
+			interrupts = <AIC_IRQ 1251 IRQ_TYPE_LEVEL_HIGH>;
 			pinctrl-0 = <&i2c4_pins>;
 			pinctrl-names = "default";
 			power-domains = <&ps_i2c4>;
