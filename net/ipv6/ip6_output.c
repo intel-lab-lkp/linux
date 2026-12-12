@@ -818,6 +818,9 @@ struct sk_buff *ip6_frag_next(struct sk_buff *skb, struct ip6_frag_state *state)
 	struct frag_hdr *fh;
 	unsigned int len;
 
+	if (unlikely(!skb_frags_readable(skb)))
+		return ERR_PTR(-EFAULT);
+
 	len = state->left;
 	/* IF: it doesn't fit, use 'mtu' - the data space left */
 	if (len > state->mtu)
