@@ -101,6 +101,7 @@ struct pmic_typec_pdphy {
 	struct work_struct		receive_work;
 	struct regulator		*vdd_pdphy;
 	spinlock_t			lock;		/* Register atomicity */
+	bool				rx_on;
 };
 
 static void qcom_pmic_typec_pdphy_reset_on(struct pmic_typec_pdphy *pmic_typec_pdphy)
@@ -405,10 +406,11 @@ static irqreturn_t qcom_pmic_typec_pdphy_isr(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
-static int qcom_pmic_typec_pdphy_set_pd_rx(struct tcpc_dev *tcpc, bool on)
+static int pmic_typec_pdphy_reset(struct pmic_typec_pdphy *pmic_typec_pdphy);
+
+static int qcom_pmic_typec_pdphy_write_rx_ack(struct pmic_typec_pdphy *pmic_typec_pdphy,
+					      bool on)
 {
-	struct pmic_typec *tcpm = tcpc_to_tcpm(tcpc);
-	struct pmic_typec_pdphy *pmic_typec_pdphy = tcpm->pmic_typec_pdphy;
 	unsigned long flags;
 	int ret;
 
@@ -418,6 +420,49 @@ static int qcom_pmic_typec_pdphy_set_pd_rx(struct tcpc_dev *tcpc, bool on)
 			   pmic_typec_pdphy->base + USB_PDPHY_RX_ACKNOWLEDGE_REG, !on);
 
 	spin_unlock_irqrestore(&pmic_typec_pdphy->lock, flags);
+
+	return ret;
+}
+
+/*
+ * Start a PD session from a freshly reset PHY, as the downstream driver does
+ * on every attach (pd_phy_open()): after a Hard Reset the PHY may otherwise
+ * receive nothing at all. Keep its interrupts and the Hard Reset work out of
+ * the way meanwhile, and hand the RX buffer to the PHY before they are back.
+ */
+static int qcom_pmic_typec_pdphy_restart(struct pmic_typec_pdphy *pmic_typec_pdphy)
+{
+	int i, ret;
+
+	for (i = 0; i < pmic_typec_pdphy->nr_irqs; i++)
+		disable_irq(pmic_typec_pdphy->irq_data[i].irq);
+
+	flush_work(&pmic_typec_pdphy->reset_work);
+
+	ret = pmic_typec_pdphy_reset(pmic_typec_pdphy);
+	if (!ret)
+		ret = qcom_pmic_typec_pdphy_write_rx_ack(pmic_typec_pdphy, true);
+
+	for (i = 0; i < pmic_typec_pdphy->nr_irqs; i++)
+		enable_irq(pmic_typec_pdphy->irq_data[i].irq);
+
+	return ret;
+}
+
+static int qcom_pmic_typec_pdphy_set_pd_rx(struct tcpc_dev *tcpc, bool on)
+{
+	struct pmic_typec *tcpm = tcpc_to_tcpm(tcpc);
+	struct pmic_typec_pdphy *pmic_typec_pdphy = tcpm->pmic_typec_pdphy;
+	int ret;
+
+	/* TCPM also enables RX within a session, e.g. after a Soft_Reset */
+	if (on && !pmic_typec_pdphy->rx_on)
+		ret = qcom_pmic_typec_pdphy_restart(pmic_typec_pdphy);
+	else
+		ret = qcom_pmic_typec_pdphy_write_rx_ack(pmic_typec_pdphy, on);
+
+	if (!ret)
+		pmic_typec_pdphy->rx_on = on;
 
 	dev_dbg(pmic_typec_pdphy->dev, "set_pd_rx: %s\n", str_on_off(on));
 
@@ -520,6 +565,7 @@ static int qcom_pmic_typec_pdphy_start(struct pmic_typec *tcpm,
 		return ret;
 
 	pmic_typec_pdphy->tcpm_port = tcpm_port;
+	pmic_typec_pdphy->rx_on = false;
 
 	ret = pmic_typec_pdphy_reset(pmic_typec_pdphy);
 	if (ret)
