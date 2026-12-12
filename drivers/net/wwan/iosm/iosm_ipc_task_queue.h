@@ -44,7 +44,7 @@ struct ipc_task_queue_args {
  * @q_wpos:     First free element of the input queue.
  */
 struct ipc_task_queue {
-	spinlock_t q_lock; /* for atomic operation on queue */
+	raw_spinlock_t q_lock; /* for atomic operation on queue */
 	struct ipc_task_queue_args args[IPC_THREAD_QUEUE_SIZE];
 	unsigned int q_rpos;
 	unsigned int q_wpos;

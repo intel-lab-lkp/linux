@@ -92,7 +92,7 @@ ipc_task_queue_add_task(struct iosm_imem *ipc_imem,
 	/* tasklet send may be called from both interrupt or thread
 	 * context, therefore protect queue operation by spinlock
 	 */
-	spin_lock_irqsave(&ipc_task->q_lock, flags);
+	raw_spin_lock_irqsave(&ipc_task->q_lock, flags);
 
 	pos = ipc_task->q_wpos;
 	nextpos = (pos + 1) % IPC_THREAD_QUEUE_SIZE;
@@ -121,7 +121,7 @@ ipc_task_queue_add_task(struct iosm_imem *ipc_imem,
 		result = 0;
 	}
 
-	spin_unlock_irqrestore(&ipc_task->q_lock, flags);
+	raw_spin_unlock_irqrestore(&ipc_task->q_lock, flags);
 
 	if (result == 0) {
 		tasklet_schedule(ipc_tasklet);
@@ -182,7 +182,7 @@ int ipc_task_init(struct ipc_task *ipc_task)
 	/* Initialize the spinlock needed to protect the message queue of the
 	 * ipc_task
 	 */
-	spin_lock_init(&ipc_queue->q_lock);
+	raw_spin_lock_init(&ipc_queue->q_lock);
 
 	tasklet_init(ipc_task->ipc_tasklet, ipc_task_queue_handler,
 		     (unsigned long)ipc_queue);
