@@ -1837,7 +1837,7 @@ int event_enable_trigger_parse(struct event_command *cmd_ops,
 
 	ret = trace_event_enable_disable(event_enable_file, 1, 1);
 	if (ret < 0)
-		goto out_put;
+		goto out_disable;
 
 	ret = event_trigger_register(cmd_ops, file, glob, trigger_data);
 	if (ret)
@@ -1852,7 +1852,6 @@ int event_enable_trigger_parse(struct event_command *cmd_ops,
 	return ret;
  out_disable:
 	trace_event_enable_disable(event_enable_file, 0, 1);
- out_put:
 	trace_event_put_ref(event_enable_file->event_call);
  out_free:
 	event_trigger_reset_filter(cmd_ops, trigger_data);
