@@ -141,18 +141,34 @@ static int __maybe_unused mt76x2u_resume(struct usb_interface *intf)
 	struct mt76x02_dev *dev = usb_get_intfdata(intf);
 	int err;
 
+	/* Have mt76x02u_ctrl_timeout() leave a hung device to the USB core,
+	 * which unbinds and probes it again for a failed resume.
+	 */
+	set_bit(MT76_STATE_SUSPEND, &dev->mphy.state);
+
 	err = mt76u_resume_rx(&dev->mt76);
 	if (err < 0)
 		goto err;
 
 	err = mt76x2u_init_hardware(dev);
+	if (!err && atomic_read(&dev->mt76.bus_hung))
+		err = -EIO;
 	if (err < 0)
 		goto err;
 
+	clear_bit(MT76_STATE_SUSPEND, &dev->mphy.state);
 	return 0;
 
 err:
-	mt76x2u_cleanup(dev);
+	/* The device stays registered with mac80211, which resumes it
+	 * next and sends frames, so the queues must not be freed here.
+	 * Have the USB core unbind the driver instead, which frees them,
+	 * before mac80211 resumes the device, and probe it again once the
+	 * system has resumed.
+	 */
+	dev_err(dev->mt76.dev, "resume failed (%d), probing the device again\n",
+		err);
+	intf->needs_binding = 1;
 	return err;
 }
 
