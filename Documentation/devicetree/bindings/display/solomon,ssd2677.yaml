@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/display/solomon,ssd2677.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Solomon SSD2677 based e-paper display panels
+
+maintainers:
+  - Pablo Mazzini <pmazzini@gmail.com>
+
+description:
+  The SSD2677 drives e-paper panels of up to 960 sources and 680 gates, with
+  2 bits per pixel. It sits on the panel glass and is connected through its
+  4-wire serial interface (SPI with a data/command line), plus reset and busy
+  lines. The waveforms are stored in the controller, so the panel model
+  defines how it is driven.
+
+allOf:
+  - $ref: /schemas/spi/spi-peripheral-props.yaml#
+  - $ref: panel/panel-common.yaml#
+
+properties:
+  compatible:
+    items:
+      - enum:
+          # Good Display 5.76" 920x680 panel
+          - gooddisplay,gdeh0576t81
+      - const: solomon,ssd2677
+
+  reg:
+    maxItems: 1
+
+  busy-gpios:
+    maxItems: 1
+    description: BUSY_N, low while the controller is busy
+
+  dc-gpios:
+    maxItems: 1
+    description: D/C#, high for data and low for commands
+
+  reset-gpios:
+    maxItems: 1
+
+  rotation: true
+
+required:
+  - compatible
+  - reg
+  - busy-gpios
+  - dc-gpios
+  - reset-gpios
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    spi {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        display@0 {
+            compatible = "gooddisplay,gdeh0576t81", "solomon,ssd2677";
+            reg = <0>;
+            spi-max-frequency = <12000000>;
+            busy-gpios = <&gpio2 15 GPIO_ACTIVE_LOW>;
+            dc-gpios = <&gpio1 10 GPIO_ACTIVE_HIGH>;
+            reset-gpios = <&gpio2 16 GPIO_ACTIVE_LOW>;
+            rotation = <270>;
+        };
+    };
