@@ -455,6 +455,9 @@ static int create_active(struct sock_mapping *map, evtchn_port_t *evtchn)
 out_error:
 	if (*evtchn > 0)
 		xenbus_free_evtchn(pvcalls_front_dev, *evtchn);
+	for (i = 0; i < (1 << PVCALLS_RING_ORDER); i++)
+		gnttab_end_foreign_access(map->active.ring->ref[i], NULL);
+	gnttab_end_foreign_access(map->active.ref, NULL);
 	return ret;
 }
 
