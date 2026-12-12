@@ -575,12 +575,15 @@ error:
 	return ERR_PTR(ret);
 }
 
+static int disable_eprobe(struct trace_eprobe *ep, struct trace_array *tr);
+
 static int enable_eprobe(struct trace_eprobe *ep,
 			 struct trace_event_file *eprobe_file)
 {
 	struct event_trigger_data *trigger;
 	struct trace_event_file *file;
 	struct trace_array *tr = eprobe_file->tr;
+	int ret;
 
 	file = find_event_file(tr, ep->event_system, ep->event_name);
 	if (!file)
@@ -591,7 +594,11 @@ static int enable_eprobe(struct trace_eprobe *ep,
 
 	list_add_tail_rcu(&trigger->list, &file->triggers);
 
-	trace_event_trigger_enable_disable(file, 1);
+	ret = trace_event_trigger_enable_disable(file, 1);
+	if (ret) {
+		disable_eprobe(ep, tr);
+		return ret;
+	}
 	update_cond_flag(file);
 
 	return 0;
