@@ -734,6 +734,13 @@ static const struct vm_operations_struct nfs_file_vm_ops = {
 	.page_mkwrite = nfs_vm_page_mkwrite,
 };
 
+/* fsync() does not repeat these errors after write() has reported them. */
+static void nfs_write_reported(struct file *file, int error)
+{
+	if (error == -EDQUOT || error == -EFBIG || error == -ENOSPC)
+		file_check_and_advance_fsync_err(file);
+}
+
 ssize_t nfs_file_write(struct kiocb *iocb, struct iov_iter *from)
 {
 	struct file *file = iocb->ki_filp;
@@ -801,8 +808,10 @@ ssize_t nfs_file_write(struct kiocb *iocb, struct iov_iter *from)
 					iocb->ki_pos - 1);
 	}
 	result = generic_write_sync(iocb, written);
-	if (result < 0)
+	if (result < 0) {
+		nfs_write_reported(file, result);
 		return result;
+	}
 
 out:
 	/* Return error values */
@@ -815,6 +824,7 @@ out:
 	case -ENOSPC:
 		nfs_wb_all(inode);
 		error = file_check_and_advance_wb_err(file);
+		nfs_write_reported(file, error);
 		if (error < 0)
 			result = error;
 	}

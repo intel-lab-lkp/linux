@@ -1705,7 +1705,8 @@ static void aio_fsync_work(struct work_struct *work)
 	struct aio_kiocb *iocb = container_of(work, struct aio_kiocb, fsync.work);
 
 	scoped_with_creds(iocb->fsync.creds)
-		iocb->ki_res.res = vfs_fsync(iocb->fsync.file, iocb->fsync.datasync);
+		iocb->ki_res.res = vfs_fsync_request(iocb->fsync.file, 0,
+						     LLONG_MAX, iocb->fsync.datasync);
 
 	put_cred(iocb->fsync.creds);
 	iocb_put(iocb);

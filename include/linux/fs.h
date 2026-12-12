@@ -1248,8 +1248,9 @@ static inline int ra_has_index(struct file_ra_state *ra, pgoff_t index)
  * @f_pipe: specific to pipes
  * @f_pos: file position
  * @f_security: LSM security context of this file
- * @f_wb_err: writeback error
+ * @f_wb_err: writeback error last reported through this file
  * @f_sb_err: per sb writeback errors
+ * @f_fsync_err: value of @f_wb_err last reported by a file sync request
  * @f_ep: link of all epoll hooks for this file
  * @f_task_work: task work entry point
  * @f_llist: work queue entrypoint
@@ -1286,6 +1287,7 @@ struct file {
 	/* --- cacheline 2 boundary (128 bytes) --- */
 	errseq_t			f_wb_err;
 	errseq_t			f_sb_err;
+	errseq_t			f_fsync_err;
 #ifdef CONFIG_EPOLL
 	struct hlist_head		*f_ep;
 #endif
@@ -2708,6 +2710,9 @@ static inline int file_write_and_wait(struct file *file)
 extern int vfs_fsync_range(struct file *file, loff_t start, loff_t end,
 			   int datasync);
 extern int vfs_fsync(struct file *file, int datasync);
+int file_check_and_advance_fsync_err(struct file *file);
+int vfs_fsync_request(struct file *file, loff_t start, loff_t end,
+		      int datasync);
 
 extern int sync_file_range(struct file *file, loff_t offset, loff_t nbytes,
 				unsigned int flags);

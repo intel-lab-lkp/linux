@@ -213,6 +213,49 @@ int vfs_fsync(struct file *file, int datasync)
 }
 EXPORT_SYMBOL(vfs_fsync);
 
+/**
+ * file_check_and_advance_fsync_err - get the error fsync still has to report
+ * @file:		file to check
+ *
+ * A synchronous write reports writeback errors through @file too, and the
+ * error may belong to an older write.  Find the error that was last reported
+ * through @file, and mark it as reported by a file sync request.
+ *
+ * Return: that error, or 0 if a file sync request has reported it before.
+ */
+int file_check_and_advance_fsync_err(struct file *file)
+{
+	int err;
+
+	if (READ_ONCE(file->f_fsync_err) == READ_ONCE(file->f_wb_err))
+		return 0;
+
+	spin_lock(&file->f_lock);
+	err = errseq_check(&file->f_wb_err, file->f_fsync_err);
+	file->f_fsync_err = file->f_wb_err;
+	spin_unlock(&file->f_lock);
+	return err;
+}
+EXPORT_SYMBOL(file_check_and_advance_fsync_err);
+
+/**
+ * vfs_fsync_request - vfs_fsync_range() for a file sync request of user space
+ * @file:		file to sync
+ * @start:		offset in bytes of the beginning of data range to sync
+ * @end:		offset in bytes of the end of data range (inclusive)
+ * @datasync:		perform only datasync
+ *
+ * Return: a writeback error that no file sync request has reported yet, or the
+ * result of vfs_fsync_range().
+ */
+int vfs_fsync_request(struct file *file, loff_t start, loff_t end, int datasync)
+{
+	int ret = vfs_fsync_range(file, start, end, datasync);
+	int err = file_check_and_advance_fsync_err(file);
+
+	return err ? err : ret;
+}
+
 static int do_fsync(unsigned int fd, int datasync)
 {
 	CLASS(fd, f)(fd);
@@ -220,7 +263,7 @@ static int do_fsync(unsigned int fd, int datasync)
 	if (fd_empty(f))
 		return -EBADF;
 
-	return vfs_fsync(fd_file(f), datasync);
+	return vfs_fsync_request(fd_file(f), 0, LLONG_MAX, datasync);
 }
 
 SYSCALL_DEFINE1(fsync, unsigned int, fd)
@@ -293,7 +336,7 @@ int sync_file_range(struct file *file, loff_t offset, loff_t nbytes,
 	if (flags & SYNC_FILE_RANGE_WAIT_BEFORE) {
 		ret = file_fdatawait_range(file, offset, endbyte);
 		if (ret < 0)
-			goto out;
+			goto report;
 	}
 
 	if (flags & SYNC_FILE_RANGE_WRITE) {
@@ -304,12 +347,19 @@ int sync_file_range(struct file *file, loff_t offset, loff_t nbytes,
 		else
 			ret = filemap_flush_range(mapping, offset, endbyte);
 		if (ret < 0)
-			goto out;
+			goto report;
 	}
 
 	if (flags & SYNC_FILE_RANGE_WAIT_AFTER)
 		ret = file_fdatawait_range(file, offset, endbyte);
 
+report:
+	if (flags & (SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WAIT_AFTER)) {
+		int err = file_check_and_advance_fsync_err(file);
+
+		if (err)
+			ret = err;
+	}
 out:
 	return ret;
 }

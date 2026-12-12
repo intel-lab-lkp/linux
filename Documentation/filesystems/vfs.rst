@@ -722,6 +722,12 @@ request, subsequent requests on the same file descriptor should return
 0, unless further writeback errors have occurred since the previous file
 synchronization.
 
+A synchronous write (O_SYNC, O_DSYNC, RWF_SYNC, RWF_DSYNC, or any write on a
+sync mount or file) may also report a writeback error, possibly one of an
+earlier write.  It is not a file sync request, so the next file sync request
+should report the error again.
+fsync on a stacked filesystem does not do so yet.
+
 Ideally, the kernel would report errors only on file descriptions on
 which writes were done that subsequently failed to be written back.  The
 generic pagecache infrastructure does not track the file descriptions

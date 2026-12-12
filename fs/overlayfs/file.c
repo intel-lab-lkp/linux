@@ -478,7 +478,11 @@ static int ovl_fsync(struct file *file, loff_t start, loff_t end, int datasync)
 		return PTR_ERR(upperfile);
 
 	with_ovl_creds(file_inode(file)->i_sb)
-		return vfs_fsync_range(upperfile, start, end, datasync);
+		ret = vfs_fsync_range(upperfile, start, end, datasync);
+	/* msync() syncs upperfile directly and must not repeat the error. */
+	if (ret)
+		file_check_and_advance_fsync_err(upperfile);
+	return ret;
 }
 
 static int ovl_mmap(struct file *file, struct vm_area_struct *vma)

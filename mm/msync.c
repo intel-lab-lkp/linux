@@ -93,7 +93,7 @@ SYSCALL_DEFINE3(msync, unsigned long, start, size_t, len, int, flags)
 				(vma->vm_flags & VM_SHARED)) {
 			get_file(file);
 			mmap_read_unlock(mm);
-			error = vfs_fsync_range(file, fstart, fend, 1);
+			error = vfs_fsync_request(file, fstart, fend, 1);
 			fput(file);
 			if (error || start >= end)
 				goto out;

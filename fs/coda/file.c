@@ -313,6 +313,9 @@ int coda_fsync(struct file *coda_file, loff_t start, loff_t end, int datasync)
 	host_file = cfi->cfi_container;
 
 	err = vfs_fsync(host_file, datasync);
+	/* msync() syncs host_file directly and must not repeat the error. */
+	if (err)
+		file_check_and_advance_fsync_err(host_file);
 	if (!err && !datasync)
 		err = venus_fsync(coda_inode->i_sb, coda_i2f(coda_inode));
 	inode_unlock(coda_inode);
