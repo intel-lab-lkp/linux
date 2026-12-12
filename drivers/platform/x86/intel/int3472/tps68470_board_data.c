@@ -617,6 +617,97 @@ static const struct int3472_tps68470_board_data dell_5285_tps68470_board_data = 
 	},
 };
 
+/* Settings for Lenovo ThinkPad X1 Tablet Gen 3 */
+
+static struct regulator_consumer_supply lenovo_x1_tablet3_ana_consumer_supplies[] = {
+	REGULATOR_SUPPLY("avdd", "i2c-INT3477:00"),
+};
+
+static struct regulator_consumer_supply lenovo_x1_tablet3_core_consumer_supplies[] = {
+	REGULATOR_SUPPLY("dvdd", "i2c-INT3477:00"),
+};
+
+static struct regulator_consumer_supply lenovo_x1_tablet3_vcm_consumer_supplies[] = {
+	REGULATOR_SUPPLY("vcc", "i2c-INT3477:00-VCM"),
+};
+
+static struct regulator_consumer_supply lenovo_x1_tablet3_vsio_consumer_supplies[] = {
+	REGULATOR_SUPPLY("dovdd", "i2c-INT3477:00"),
+};
+
+static const struct regulator_init_data lenovo_x1_tablet3_tps68470_core_reg_init_data = {
+	.constraints = {
+		.min_uV = 1200000,
+		.max_uV = 1200000,
+		.apply_uV = 1,
+		.valid_ops_mask = REGULATOR_CHANGE_STATUS,
+	},
+	.num_consumer_supplies = ARRAY_SIZE(lenovo_x1_tablet3_core_consumer_supplies),
+	.consumer_supplies = lenovo_x1_tablet3_core_consumer_supplies,
+};
+
+static const struct regulator_init_data lenovo_x1_tablet3_tps68470_ana_reg_init_data = {
+	.constraints = {
+		.min_uV = 2815200,
+		.max_uV = 2815200,
+		.apply_uV = 1,
+		.valid_ops_mask = REGULATOR_CHANGE_STATUS,
+	},
+	.num_consumer_supplies = ARRAY_SIZE(lenovo_x1_tablet3_ana_consumer_supplies),
+	.consumer_supplies = lenovo_x1_tablet3_ana_consumer_supplies,
+};
+
+static const struct regulator_init_data lenovo_x1_tablet3_tps68470_vcm_reg_init_data = {
+	.constraints = {
+		.min_uV = 2815200,
+		.max_uV = 2815200,
+		.apply_uV = 1,
+		.valid_ops_mask = REGULATOR_CHANGE_STATUS,
+	},
+	.num_consumer_supplies = ARRAY_SIZE(lenovo_x1_tablet3_vcm_consumer_supplies),
+	.consumer_supplies = lenovo_x1_tablet3_vcm_consumer_supplies,
+};
+
+static const struct regulator_init_data lenovo_x1_tablet3_tps68470_vsio_reg_init_data = {
+	.constraints = {
+		.min_uV = 1800600,
+		.max_uV = 1800600,
+		.apply_uV = 1,
+		.valid_ops_mask = REGULATOR_CHANGE_STATUS,
+	},
+	.num_consumer_supplies = ARRAY_SIZE(lenovo_x1_tablet3_vsio_consumer_supplies),
+	.consumer_supplies = lenovo_x1_tablet3_vsio_consumer_supplies,
+};
+
+static const struct tps68470_regulator_platform_data lenovo_x1_tablet3_tps68470_pdata = {
+	.reg_init_data = {
+		[TPS68470_CORE] = &lenovo_x1_tablet3_tps68470_core_reg_init_data,
+		[TPS68470_ANA] = &lenovo_x1_tablet3_tps68470_ana_reg_init_data,
+		[TPS68470_VCM] = &lenovo_x1_tablet3_tps68470_vcm_reg_init_data,
+		[TPS68470_VIO] = &common_tps68470_vio_reg_init_data,
+		[TPS68470_VSIO] = &lenovo_x1_tablet3_tps68470_vsio_reg_init_data,
+	},
+};
+
+static struct gpiod_lookup_table lenovo_x1_tablet3_int3477_gpios = {
+	.dev_id = "i2c-INT3477:00",
+	.table = {
+		/* Same secondary-camera GPIOs as the Dell Latitude 5285 */
+		GPIO_LOOKUP("tps68470-gpio", 9, "reset", GPIO_ACTIVE_LOW),
+		GPIO_LOOKUP("tps68470-gpio", 7, "powerdown", GPIO_ACTIVE_LOW),
+		{ }
+	}
+};
+
+static const struct int3472_tps68470_board_data lenovo_x1_tablet3_tps68470_board_data = {
+	.dev_name = "i2c-INT3472:05",
+	.tps68470_regulator_pdata = &lenovo_x1_tablet3_tps68470_pdata,
+	.n_gpiod_lookups = 1,
+	.tps68470_gpio_lookup_tables = {
+		&lenovo_x1_tablet3_int3477_gpios,
+	},
+};
+
 static const struct dmi_system_id int3472_tps68470_board_data_table[] = {
 	{
 		.matches = {
@@ -691,6 +782,13 @@ static const struct dmi_system_id int3472_tps68470_board_data_table[] = {
 			DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "Latitude 5285"),
 		},
 		.driver_data = (void *)&dell_5285_tps68470_board_data,
+	},
+	{
+		.matches = {
+			DMI_EXACT_MATCH(DMI_SYS_VENDOR, "LENOVO"),
+			DMI_EXACT_MATCH(DMI_PRODUCT_VERSION, "ThinkPad X1 Tablet 3rd"),
+		},
+		.driver_data = (void *)&lenovo_x1_tablet3_tps68470_board_data,
 	},
 	{ }
 };
