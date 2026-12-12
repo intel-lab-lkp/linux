@@ -25,8 +25,11 @@ properties:
       - description: BCM47622 based boards
         items:
           - enum:
+              - asus,rt-ax56u
               - brcm,bcm947622
-          - const: brcm,bcm47622
+          - enum:
+              - brcm,bcm6755
+              - brcm,bcm47622
           - const: brcm,bcmbca
 
       - description: BCM4906 based boards
