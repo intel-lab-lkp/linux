@@ -2200,6 +2200,7 @@ cifs_lock_init(__u64 offset, __u64 length, __u8 type, __u16 flags,
 	lock->pid = current->tgid;
 	lock->owner = owner;
 	lock->flags = flags;
+	lock->pending = false;
 	INIT_LIST_HEAD(&lock->blist);
 	init_waitqueue_head(&lock->block_q);
 	return lock;
@@ -2218,6 +2219,9 @@ cifs_del_lock_waiters(struct cifsLockInfo *lock)
 #define CIFS_LOCK_OP	0
 #define CIFS_READ_OP	1
 #define CIFS_WRITE_OP	2
+
+#define CIFS_LOCK_RETRY_MIN_MS	10
+#define CIFS_LOCK_RETRY_MAX_MS	1000
 
 static inline bool may_stack_lock(struct cifsLockInfo *li, fl_owner_t owner,
 				  __u16 flags, int rw_check)
@@ -2243,6 +2247,11 @@ cifs_find_fid_lock_conflict(struct cifs_fid_locks *fdlocks, __u64 offset,
 		if (offset + length <= li->offset ||
 		    offset >= li->offset + li->length)
 			continue;
+		if (li->pending && rw_check != CIFS_LOCK_OP)
+			continue;
+		if (li->pending &&
+		    !server->ops->compare_fids(cfile, cur_cfile))
+			continue;
 		if (rw_check != CIFS_LOCK_OP && current->tgid == li->pid &&
 		    server->ops->compare_fids(cfile, cur_cfile)) {
 			/* shared lock prevents write op through the same fid */
@@ -2251,11 +2260,12 @@ cifs_find_fid_lock_conflict(struct cifs_fid_locks *fdlocks, __u64 offset,
 				continue;
 		}
 		if ((type & server->vals->shared_lock_type) &&
-		    ((server->ops->compare_fids(cfile, cur_cfile) &&
+		    ((!li->pending &&
+		      server->ops->compare_fids(cfile, cur_cfile) &&
 		      may_stack_lock(li, owner, flags, rw_check)) ||
 		     type == li->type))
 			continue;
-		if (rw_check == CIFS_LOCK_OP &&
+		if (!li->pending && rw_check == CIFS_LOCK_OP &&
 		    (flags & FL_OFDLCK) && (li->flags & FL_OFDLCK) &&
 		    li->owner == owner &&
 		    server->ops->compare_fids(cfile, cur_cfile))
@@ -2329,13 +2339,48 @@ cifs_lock_test(struct cifsFileInfo *cfile, __u64 offset, __u64 length,
 	return rc;
 }
 
-static void
-cifs_lock_add(struct cifsFileInfo *cfile, struct cifsLockInfo *lock)
+static inline bool may_stack_waiter(struct cifsLockInfo *lock,
+				    struct cifsLockInfo *li, u32 shared)
+{
+	if (li->owner == lock->owner)
+		return true;
+	if (!(li->type & shared))
+		return false;
+	return li->type == lock->type ||
+	       (((li->flags ^ lock->flags) & FL_FLOCK) && li->pid == lock->pid);
+}
+
+static void cifs_wake_granted_waiters(struct cifsLockInfo *lock, u32 shared)
+{
+	struct cifsLockInfo *li, *tmp;
+
+	list_for_each_entry_safe(li, tmp, &lock->blist, blist) {
+		if (!may_stack_waiter(lock, li, shared))
+			continue;
+		list_del_init(&li->blist);
+		wake_up(&li->block_q);
+	}
+}
+
+static void cifs_lock_settle(struct cifsFileInfo *cfile,
+			     struct cifsLockInfo *lock, int rc)
 {
 	struct cifsInodeInfo *cinode = CIFS_I(d_inode(cfile->dentry));
+	struct TCP_Server_Info *server;
+
+	server = tlink_tcon(cfile->tlink)->ses->server;
 	cifs_down_write(&cinode->lock_sem);
-	list_add_tail(&lock->llist, &cfile->llist->locks);
+	if (rc) {
+		list_del(&lock->llist);
+		cifs_del_lock_waiters(lock);
+	} else {
+		lock->pending = false;
+		cifs_wake_granted_waiters(lock,
+					  server->vals->shared_lock_type);
+	}
 	up_write(&cinode->lock_sem);
+	if (rc)
+		kfree(lock);
 }
 
 /*
@@ -2372,11 +2417,13 @@ try_again:
 		return rc;
 	}
 
-	if (!exist)
+	if (!exist) {
+		lock->pending = true;
+		list_add_tail(&lock->llist, &cfile->llist->locks);
 		rc = 1;
-	else if (!wait)
+	} else if (!wait) {
 		rc = -EACCES;
-	else {
+	} else {
 		list_add_tail(&lock->blist, &conf_lock->blist);
 		up_write(&cinode->lock_sem);
 		rc = wait_event_interruptible(lock->block_q,
@@ -2389,6 +2436,42 @@ try_again:
 	}
 
 	up_write(&cinode->lock_sem);
+	return rc;
+}
+
+static int cifs_lock_wait(struct cifsFileInfo *cfile,
+			  struct cifsLockInfo *lock, unsigned int xid)
+{
+	struct cifsInodeInfo *cinode = CIFS_I(d_inode(cfile->dentry));
+	unsigned int delay = CIFS_LOCK_RETRY_MIN_MS;
+	struct TCP_Server_Info *server;
+	int rc;
+
+	server = tlink_tcon(cfile->tlink)->ses->server;
+	do {
+		cifs_down_write(&cinode->lock_sem);
+		list_del(&lock->llist);
+		lock->pending = false;
+		cifs_del_lock_waiters(lock);
+		up_write(&cinode->lock_sem);
+
+		if (msleep_interruptible(delay)) {
+			kfree(lock);
+			return -ERESTARTSYS;
+		}
+		delay = umin(delay * 2, CIFS_LOCK_RETRY_MAX_MS);
+
+		rc = cifs_lock_add_if(cfile, lock, true, xid);
+		if (rc <= 0) {
+			if (rc)
+				kfree(lock);
+			return rc;
+		}
+		rc = server->ops->mand_lock(xid, cfile, lock->offset,
+					    lock->length, lock->type, 1, 0,
+					    false);
+	} while (rc == -EACCES);
+	cifs_lock_settle(cfile, lock, rc);
 	return rc;
 }
 
@@ -2493,7 +2576,7 @@ cifs_push_mandatory_locks(struct cifsFileInfo *cfile)
 		cur = buf;
 		num = 0;
 		list_for_each_entry_safe(li, tmp, &cfile->llist->locks, llist) {
-			if (li->type != types[i])
+			if (li->type != types[i] || li->pending)
 				continue;
 			cur->Pid = cpu_to_le16(li->pid);
 			cur->LengthLow = cpu_to_le32((u32)li->length);
@@ -2872,7 +2955,7 @@ cifs_unlock_range(struct cifsFileInfo *cfile, struct file_lock *flock,
 			    (flock->fl_start + length) <
 			    (li->offset + li->length))
 				continue;
-			if (li->owner != flock->c.flc_owner)
+			if (li->owner != flock->c.flc_owner || li->pending)
 				continue;
 			if (types[i] != li->type)
 				continue;
@@ -3006,13 +3089,13 @@ cifs_setlk(struct file *file, struct file_lock *flock, __u32 type,
 		}
 
 		rc = server->ops->mand_lock(xid, cfile, flock->fl_start, length,
-					    type, 1, 0, wait_flag);
-		if (rc) {
-			kfree(lock);
+					    type, 1, 0, false);
+		if (rc == -EACCES && wait_flag)
+			rc = cifs_lock_wait(cfile, lock, xid);
+		else
+			cifs_lock_settle(cfile, lock, rc);
+		if (rc)
 			return rc;
-		}
-
-		cifs_lock_add(cfile, lock);
 	} else if (unlock)
 		rc = server->ops->mand_unlock_range(cfile, flock, xid);
 
