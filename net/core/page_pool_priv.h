@@ -32,6 +32,8 @@ void page_pool_set_pp_info(struct page_pool *pool, netmem_ref netmem);
 void page_pool_clear_pp_info(netmem_ref netmem);
 int page_pool_check_memory_provider(struct net_device *dev,
 				    struct netdev_rx_queue *rxq);
+/* For memory providers that fall back to page_pool's own pages */
+netmem_ref __page_pool_alloc_netmems_slow(struct page_pool *pool, gfp_t gfp);
 #else
 static inline void page_pool_set_pp_info(struct page_pool *pool,
 					 netmem_ref netmem)

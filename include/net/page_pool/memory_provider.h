@@ -19,6 +19,9 @@ struct sk_buff;
  * Per-provider custom logic must be delegated to memory_provider_ops rather
  * than handled directly in page_pool core code.
  *
+ * If @release_netmem returns true for a page, page_pool releases the page as
+ * one of its own: it unmaps it if it mapped it, and puts it.
+ *
  * @scrub is for a provider that maps memory for the pool's device and has no
  * other point at which to unmap it before the device goes away. page_pool
  * calls it once when the pool is destroyed, after emptying the alloc cache,
