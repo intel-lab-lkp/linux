@@ -920,9 +920,9 @@ static int rkcif_mipi_start_streaming(struct rkcif_stream *stream)
 	int_mask |= RKCIF_MIPI_INT_FRAME1_END(stream->id);
 
 	scoped_guard(spinlock_irqsave, &interface->irq_reg_lock) {
-		int_temp = rkcif_mipi_read(interface, RKCIF_MIPI_INTEN);
-		int_temp |= int_mask;
-		rkcif_mipi_write(interface, RKCIF_MIPI_INTEN, int_temp);
+		interface->irq_en |= int_mask;
+		rkcif_mipi_write(interface, RKCIF_MIPI_INTEN,
+				 interface->irq_en);
 
 		int_temp = rkcif_mipi_read(interface, RKCIF_MIPI_INTSTAT);
 		int_temp &= ~int_mask;
@@ -960,9 +960,9 @@ static void rkcif_mipi_stop_streaming(struct rkcif_stream *stream)
 	int_mask |= RKCIF_MIPI_INT_FRAME1_END(stream->id);
 
 	scoped_guard(spinlock_irqsave, &interface->irq_reg_lock) {
-		int_temp = rkcif_mipi_read(interface, RKCIF_MIPI_INTEN);
-		int_temp &= ~int_mask;
-		rkcif_mipi_write(interface, RKCIF_MIPI_INTEN, int_temp);
+		interface->irq_en &= ~int_mask;
+		rkcif_mipi_write(interface, RKCIF_MIPI_INTEN,
+				 interface->irq_en);
 
 		int_temp = rkcif_mipi_read(interface, RKCIF_MIPI_INTSTAT);
 		int_temp &= ~int_mask;
@@ -993,6 +993,8 @@ irqreturn_t rkcif_mipi_isr(int irq, void *ctx)
 
 		intstat = rkcif_mipi_read(interface, RKCIF_MIPI_INTSTAT);
 		rkcif_mipi_write(interface, RKCIF_MIPI_INTSTAT, intstat);
+		if (intstat)
+			ret = IRQ_HANDLED;
 
 		for (unsigned int j = 0; j < interface->streams_num; j++) {
 			struct rkcif_stream *stream = &interface->streams[j];
