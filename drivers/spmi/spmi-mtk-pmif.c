@@ -529,25 +529,18 @@ static irqreturn_t mtk_spmi_irq_thread(int irq, void *data)
 			}
 
 			handle_nested_irq(virq);
+
+			/*
+			 * Nested handlers bypass the irq_chip flow, so there is no
+			 * .irq_eoi for them: acknowledge the bank here, after
+			 * the device driver acknowledged its own interrupt.
+			 */
+			mtk_spmi_writel(arb, pbus, bank_mask, i);
 			irq_handled = true;
 		}
 	}
 
 	return irq_handled ? IRQ_HANDLED : IRQ_NONE;
-}
-
-static void mtk_spmi_rcs_irq_eoi(struct irq_data *d)
-{
-	struct pmif_bus *pbus = irq_data_get_irq_chip_data(d);
-	struct pmif *arb = to_mtk_pmif(pbus->ctrl);
-	irq_hw_number_t irq = irqd_to_hwirq(d);
-	unsigned int reg, shift;
-
-	/* There are four interrupts (8 bits each) per register */
-	reg = SPMI_SLV_3_0_EINT + d->hwirq / 4;
-	shift = (irq % 4) * 8;
-
-	mtk_spmi_writel(arb, pbus, PMIF_RCS_IRQ_MASK << shift, reg);
 }
 
 static void mtk_spmi_rcs_irq_enable(struct irq_data *d)
@@ -575,7 +568,6 @@ static int mtk_spmi_rcs_irq_set_wake(struct irq_data *d, unsigned int on)
 
 static const struct irq_chip mtk_spmi_rcs_irq_chip = {
 	.name			= "spmi_rcs",
-	.irq_eoi		= mtk_spmi_rcs_irq_eoi,
 	.irq_enable		= mtk_spmi_rcs_irq_enable,
 	.irq_disable		= mtk_spmi_rcs_irq_disable,
 	.irq_set_wake		= mtk_spmi_rcs_irq_set_wake,
