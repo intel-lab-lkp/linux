@@ -167,6 +167,7 @@ static u8 *pkey_pack_u32(u8 *dst, u32 val)
 	return dst + sizeof(val);
 }
 
+#ifdef CONFIG_ASYMMETRIC_KEY_PKEY
 /*
  * Query information about a key.
  */
@@ -371,6 +372,7 @@ error_free_key:
 	pr_devel("<==%s() = %d\n", __func__, ret);
 	return ret;
 }
+#endif
 
 /*
  * Verify a signature using a public key.
@@ -464,8 +466,10 @@ struct asymmetric_key_subtype public_key_subtype = {
 	.name_len		= sizeof("public_key") - 1,
 	.describe		= public_key_describe,
 	.destroy		= public_key_destroy,
+#ifdef CONFIG_ASYMMETRIC_KEY_PKEY
 	.query			= software_key_query,
 	.eds_op			= software_key_eds_op,
+#endif
 	.verify_signature	= public_key_verify_signature_2,
 };
 EXPORT_SYMBOL_GPL(public_key_subtype);

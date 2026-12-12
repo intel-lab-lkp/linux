@@ -103,9 +103,6 @@ static inline int restrict_link_by_digsig(struct key *dest_keyring,
 }
 #endif
 
-extern int query_asymmetric_key(const struct kernel_pkey_params *,
-				struct kernel_pkey_query *);
-
 extern int verify_signature(const struct key *,
 			    const struct public_key_signature *);
 

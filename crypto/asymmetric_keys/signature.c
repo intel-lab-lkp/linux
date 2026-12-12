@@ -12,7 +12,6 @@
 #include <linux/export.h>
 #include <linux/err.h>
 #include <linux/slab.h>
-#include <linux/keyctl.h>
 #include <crypto/public_key.h>
 #include <keys/user-type.h>
 #include "asymmetric_keys.h"
@@ -34,36 +33,6 @@ void public_key_signature_free(struct public_key_signature *sig)
 	}
 }
 EXPORT_SYMBOL_GPL(public_key_signature_free);
-
-/**
- * query_asymmetric_key - Get information about an asymmetric key.
- * @params: Various parameters.
- * @info: Where to put the information.
- */
-int query_asymmetric_key(const struct kernel_pkey_params *params,
-			 struct kernel_pkey_query *info)
-{
-	const struct asymmetric_key_subtype *subtype;
-	struct key *key = params->key;
-	int ret;
-
-	pr_devel("==>%s()\n", __func__);
-
-	if (key->type != &key_type_asymmetric)
-		return -EINVAL;
-	subtype = asymmetric_key_subtype(key);
-	if (!subtype ||
-	    !key->payload.data[0])
-		return -EINVAL;
-	if (!subtype->query)
-		return -ENOTSUPP;
-
-	ret = subtype->query(params, info);
-
-	pr_devel("<==%s() = %d\n", __func__, ret);
-	return ret;
-}
-EXPORT_SYMBOL_GPL(query_asymmetric_key);
 
 /**
  * verify_signature - Initiate the use of an asymmetric key to verify a signature

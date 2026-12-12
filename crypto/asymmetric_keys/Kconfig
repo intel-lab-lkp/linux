@@ -10,11 +10,28 @@ menuconfig ASYMMETRIC_KEY_TYPE
 
 if ASYMMETRIC_KEY_TYPE
 
+config ASYMMETRIC_KEY_PKEY
+	bool "Asymmetric key operations via keyctl()"
+	select KEYCTL_PKEY
+	help
+	  Allow unprivileged processes to query asymmetric keys and use them
+	  to encrypt, decrypt, sign and verify data through keyctl().
+
+	  Private-key operations are supported only with RSA and are not
+	  hardened against timing attacks. This interface is not suitable
+	  for security-critical use.
+
+	  Say Y if you use the iwd wireless daemon. In-kernel signature
+	  verification, such as module and kexec signature verification,
+	  does not require this option.
+
+	  If unsure, say N.
+
 config ASYMMETRIC_PUBLIC_KEY_SUBTYPE
 	tristate "Asymmetric public-key crypto algorithm subtype"
 	select MPILIB
 	select CRYPTO_HASH_INFO
-	select CRYPTO_AKCIPHER
+	select CRYPTO_AKCIPHER if ASYMMETRIC_KEY_PKEY
 	select CRYPTO_SIG
 	select CRYPTO_HASH
 	help
@@ -37,6 +54,7 @@ config X509_CERTIFICATE_PARSER
 config PKCS8_PRIVATE_KEY_PARSER
 	tristate "PKCS#8 private key parser"
 	depends on ASYMMETRIC_PUBLIC_KEY_SUBTYPE
+	depends on ASYMMETRIC_KEY_PKEY
 	select ASN1
 	select OID_REGISTRY
 	help
