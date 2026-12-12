@@ -9493,10 +9493,6 @@ int kvm_arch_vcpu_create(struct kvm_vcpu *vcpu)
 	vcpu->arch.pending_external_vector = -1;
 	vcpu->arch.preempted_in_kernel = false;
 
-#if IS_ENABLED(CONFIG_HYPERV)
-	vcpu->arch.hv_root_tdp = INVALID_PAGE;
-#endif
-
 	r = kvm_x86_call(vcpu_create)(vcpu);
 	if (r)
 		goto free_guest_fpu;
@@ -9985,7 +9981,8 @@ int kvm_arch_init_vm(struct kvm *kvm, unsigned long type)
 
 #if IS_ENABLED(CONFIG_HYPERV)
 	spin_lock_init(&kvm->arch.hv_root_tdp_lock);
-	kvm->arch.hv_root_tdp = INVALID_PAGE;
+	INIT_HLIST_HEAD(&kvm->arch.hv_tdp_roots);
+	INIT_HLIST_HEAD(&kvm->arch.hv_special_roots);
 #endif
 
 	kvm_apicv_init(kvm);
@@ -10135,6 +10132,10 @@ void kvm_arch_destroy_vm(struct kvm *kvm)
 	kvfree(rcu_dereference_check(kvm->arch.apic_map, 1));
 	kfree((void * __force)kvm->arch.pmu_event_filter);
 	kvm_mmu_uninit_vm(kvm);
+#if IS_ENABLED(CONFIG_HYPERV)
+	WARN_ON_ONCE(!hlist_empty(&kvm->arch.hv_tdp_roots));
+	WARN_ON_ONCE(!hlist_empty(&kvm->arch.hv_special_roots));
+#endif
 	kvm_page_track_cleanup(kvm);
 	kvm_xen_destroy_vm(kvm);
 	kvm_hv_destroy_vm(kvm);

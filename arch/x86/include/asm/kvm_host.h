@@ -514,6 +514,12 @@ struct kvm_mmu {
 	u64 *pml4_root;
 	u64 *pml5_root;
 
+#if IS_ENABLED(CONFIG_HYPERV)
+	hpa_t hv_root_tdp;
+	struct hlist_node hv_root_link;
+	bool hv_root_direct;
+#endif
+
 	/*
 	 * check zero bits on shadow page table entries, these
 	 * bits include not only hardware reserved bits but also
@@ -1033,10 +1039,6 @@ struct kvm_vcpu_arch {
 #define KVM_NESTED_RUN_PENDING			1
 #define KVM_NESTED_RUN_PENDING_UNTRUSTED	2
 	u8 nested_run_pending;
-
-#if IS_ENABLED(CONFIG_HYPERV)
-	hpa_t hv_root_tdp;
-#endif
 };
 
 struct kvm_lpage_info {
@@ -1383,7 +1385,8 @@ struct kvm_arch {
 #endif
 
 #if IS_ENABLED(CONFIG_HYPERV)
-	hpa_t	hv_root_tdp;
+	struct hlist_head hv_tdp_roots;
+	struct hlist_head hv_special_roots;
 	spinlock_t hv_root_tdp_lock;
 	struct hv_partition_assist_pg *hv_pa_pg;
 #endif

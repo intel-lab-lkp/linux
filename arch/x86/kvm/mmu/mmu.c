@@ -28,6 +28,7 @@
 #include "page_track.h"
 #include "cpuid.h"
 #include "spte.h"
+#include "kvm_onhyperv.h"
 
 #include <linux/kvm_host.h>
 #include <linux/types.h>
@@ -2889,6 +2890,7 @@ static void kvm_mmu_commit_zap_page(struct kvm *kvm,
 
 	list_for_each_entry_safe(sp, nsp, invalid_list, link) {
 		WARN_ON_ONCE(!sp->role.invalid || sp->root_count);
+		hv_untrack_root_tdp(kvm, sp);
 		kvm_mmu_free_shadow_page(sp);
 	}
 }
@@ -3929,8 +3931,12 @@ static void mmu_free_root_page(struct kvm *kvm, hpa_t *root_hpa,
 		kvm_tdp_mmu_put_root(kvm, sp);
 	} else {
 		lockdep_assert_held_write(&kvm->mmu_lock);
-		if (!--sp->root_count && sp->role.invalid)
-			kvm_mmu_prepare_zap_page(kvm, sp, invalid_list);
+		if (!--sp->root_count) {
+			if (sp->role.invalid)
+				kvm_mmu_prepare_zap_page(kvm, sp, invalid_list);
+			else
+				hv_untrack_root_tdp(kvm, sp);
+		}
 	}
 
 	*root_hpa = INVALID_PAGE;
@@ -3997,6 +4003,8 @@ void kvm_mmu_free_roots(struct kvm *kvm, struct kvm_mmu *mmu,
 		WARN_ON_ONCE(!list_empty(&invalid_list));
 	} else {
 		kvm_mmu_commit_zap_page(kvm, &invalid_list);
+		if (free_active_root)
+			hv_untrack_special_root_tdp(kvm, mmu);
 		write_unlock(&kvm->mmu_lock);
 	}
 }

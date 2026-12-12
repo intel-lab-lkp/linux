@@ -134,9 +134,24 @@ struct kvm_mmu_page {
 	int clear_spte_count;
 #endif
 
+#if defined(CONFIG_X86_64) || IS_ENABLED(CONFIG_HYPERV)
+	/*
+	 * TDP MMU roots are untracked from hv_tdp_roots before call_rcu(),
+	 * non-root TDP MMU pages never use hv_root_link, and shadow MMU pages
+	 * never use rcu_head.
+	 */
+	union {
+#if IS_ENABLED(CONFIG_HYPERV)
+		struct hlist_node hv_root_link;
+#endif
 #ifdef CONFIG_X86_64
-	/* Used for freeing the page asynchronously if it is a TDP MMU page. */
-	struct rcu_head rcu_head;
+		/*
+		 * Used for freeing the page asynchronously if it is a TDP MMU
+		 * page.
+		 */
+		struct rcu_head rcu_head;
+#endif
+	};
 #endif
 };
 

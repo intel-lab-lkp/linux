@@ -7,6 +7,7 @@
 #include "tdp_iter.h"
 #include "tdp_mmu.h"
 #include "spte.h"
+#include "kvm_onhyperv.h"
 
 #include <asm/cmpxchg.h>
 #include <trace/events/kvm.h>
@@ -94,6 +95,7 @@ void kvm_tdp_mmu_put_root(struct kvm *kvm, struct kvm_mmu_page *root)
 	 */
 	KVM_BUG_ON(!is_tdp_mmu_page(root) || !root->role.invalid, kvm);
 
+	hv_untrack_root_tdp(kvm, root);
 	spin_lock(&kvm->arch.tdp_mmu_pages_lock);
 	list_del_rcu(&root->link);
 	spin_unlock(&kvm->arch.tdp_mmu_pages_lock);

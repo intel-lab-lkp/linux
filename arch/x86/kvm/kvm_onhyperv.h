@@ -6,10 +6,15 @@
 #ifndef __ARCH_X86_KVM_KVM_ONHYPERV_H__
 #define __ARCH_X86_KVM_KVM_ONHYPERV_H__
 
+struct kvm_mmu;
+struct kvm_mmu_page;
+
 #if IS_ENABLED(CONFIG_HYPERV)
 int hv_flush_remote_tlbs_range(struct kvm *kvm, gfn_t gfn, gfn_t nr_pages);
 int hv_flush_remote_tlbs(struct kvm *kvm);
 void hv_track_root_tdp(struct kvm_vcpu *vcpu, hpa_t root_tdp);
+void hv_untrack_root_tdp(struct kvm *kvm, struct kvm_mmu_page *sp);
+void hv_untrack_special_root_tdp(struct kvm *kvm, struct kvm_mmu *mmu);
 static inline hpa_t hv_get_partition_assist_page(struct kvm_vcpu *vcpu)
 {
 	/*
@@ -37,6 +42,15 @@ static inline int hv_flush_remote_tlbs(struct kvm *kvm)
 }
 
 static inline void hv_track_root_tdp(struct kvm_vcpu *vcpu, hpa_t root_tdp)
+{
+}
+
+static inline void hv_untrack_root_tdp(struct kvm *kvm, struct kvm_mmu_page *sp)
+{
+}
+
+static inline void hv_untrack_special_root_tdp(struct kvm *kvm,
+					       struct kvm_mmu *mmu)
 {
 }
 #endif /* !CONFIG_HYPERV */
