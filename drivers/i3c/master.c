@@ -2889,6 +2889,8 @@ static void __i3c_master_add_i3c_dev_locked(struct i3c_master_controller *master
 	 * him.
 	 */
 	if (ibireq.handler) {
+		bool ibi_reenabled = false;
+
 		mutex_lock(&newdev->ibi_lock);
 		ret = i3c_dev_request_ibi_locked(newdev, &ibireq);
 		if (ret) {
@@ -2901,8 +2903,14 @@ static void __i3c_master_add_i3c_dev_locked(struct i3c_master_controller *master
 				dev_err(&master->dev,
 					"Failed to re-enable IBI on device %d-%llx",
 					master->bus.id, newdev->info.pid);
+			else
+				ibi_reenabled = true;
 		}
 		mutex_unlock(&newdev->ibi_lock);
+
+		if (enable_ibi && !ibi_reenabled &&
+		    !i3c_bus_rpm_ibi_allowed(&master->bus))
+			i3c_master_rpm_put(master);
 	}
 
 	return;
@@ -4501,6 +4509,7 @@ void i3c_dev_free_ibi_locked(struct i3c_dev_desc *dev)
 		return;
 
 	if (dev->ibi->enabled) {
+		unsigned long flags;
 		int ret;
 
 		dev_err(&master->dev, "Freeing IBI that is still enabled\n");
@@ -4509,8 +4518,14 @@ void i3c_dev_free_ibi_locked(struct i3c_dev_desc *dev)
 			ret = i3c_dev_disable_ibi_locked(dev);
 			i3c_master_rpm_put(master);
 		}
-		if (ret)
+		if (ret) {
 			dev_err(&master->dev, "Failed to disable IBI before freeing\n");
+			spin_lock_irqsave(&dev->ibi->queue_lock, flags);
+			dev->ibi->enabled = false;
+			spin_unlock_irqrestore(&dev->ibi->queue_lock, flags);
+		}
+		if (!i3c_bus_rpm_ibi_allowed(&master->bus))
+			i3c_master_rpm_put(master);
 	}
 
 	{

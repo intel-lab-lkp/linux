@@ -166,9 +166,11 @@ EXPORT_SYMBOL_GPL(i3c_device_get_max_write_xfer_bytes);
  */
 int i3c_device_disable_ibi(struct i3c_device *dev)
 {
+	bool rpm_ibi_allowed = i3c_bus_rpm_ibi_allowed(dev->bus);
+	bool was_enabled = false;
 	int ret;
 
-	if (i3c_bus_rpm_ibi_allowed(dev->bus)) {
+	if (rpm_ibi_allowed) {
 		ret = i3c_bus_rpm_get(dev->bus);
 		if (ret)
 			return ret;
@@ -177,14 +179,23 @@ int i3c_device_disable_ibi(struct i3c_device *dev)
 	i3c_bus_normaluse_lock(dev->bus);
 	if (dev->desc) {
 		mutex_lock(&dev->desc->ibi_lock);
-		ret = i3c_dev_disable_ibi_locked(dev->desc);
+		if (!dev->desc->ibi) {
+			ret = -EINVAL;
+		} else if (!dev->desc->ibi->enabled) {
+			ret = 0;
+		} else {
+			was_enabled = true;
+			ret = i3c_dev_disable_ibi_locked(dev->desc);
+		}
 		mutex_unlock(&dev->desc->ibi_lock);
 	} else {
 		ret = -ENOENT;
 	}
 	i3c_bus_normaluse_unlock(dev->bus);
 
-	if (!ret || i3c_bus_rpm_ibi_allowed(dev->bus))
+	if (rpm_ibi_allowed)
+		i3c_bus_rpm_put(dev->bus);
+	else if (!ret && was_enabled)
 		i3c_bus_rpm_put(dev->bus);
 
 	return ret;
@@ -206,6 +217,7 @@ EXPORT_SYMBOL_GPL(i3c_device_disable_ibi);
  */
 int i3c_device_enable_ibi(struct i3c_device *dev)
 {
+	bool was_enabled = false;
 	int ret;
 
 	ret = i3c_bus_rpm_get(dev->bus);
@@ -215,6 +227,7 @@ int i3c_device_enable_ibi(struct i3c_device *dev)
 	i3c_bus_normaluse_lock(dev->bus);
 	if (dev->desc) {
 		mutex_lock(&dev->desc->ibi_lock);
+		was_enabled = dev->desc->ibi && dev->desc->ibi->enabled;
 		ret = i3c_dev_enable_ibi_locked(dev->desc);
 		mutex_unlock(&dev->desc->ibi_lock);
 	} else {
@@ -222,7 +235,7 @@ int i3c_device_enable_ibi(struct i3c_device *dev)
 	}
 	i3c_bus_normaluse_unlock(dev->bus);
 
-	if (ret || i3c_bus_rpm_ibi_allowed(dev->bus))
+	if (ret || was_enabled || i3c_bus_rpm_ibi_allowed(dev->bus))
 		i3c_bus_rpm_put(dev->bus);
 
 	return ret;
@@ -280,6 +293,12 @@ EXPORT_SYMBOL_GPL(i3c_device_request_ibi);
  */
 void i3c_device_free_ibi(struct i3c_device *dev)
 {
+	bool rpm_ibi_allowed = i3c_bus_rpm_ibi_allowed(dev->bus);
+	int rpm_ret = 0;
+
+	if (rpm_ibi_allowed)
+		rpm_ret = i3c_bus_rpm_get(dev->bus);
+
 	i3c_bus_normaluse_lock(dev->bus);
 	if (dev->desc) {
 		mutex_lock(&dev->desc->ibi_lock);
@@ -287,6 +306,9 @@ void i3c_device_free_ibi(struct i3c_device *dev)
 		mutex_unlock(&dev->desc->ibi_lock);
 	}
 	i3c_bus_normaluse_unlock(dev->bus);
+
+	if (rpm_ibi_allowed && !rpm_ret)
+		i3c_bus_rpm_put(dev->bus);
 }
 EXPORT_SYMBOL_GPL(i3c_device_free_ibi);
 
