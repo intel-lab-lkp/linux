@@ -812,16 +812,20 @@ static void mctp_i2c_midev_free(struct mctp_i2c_dev *midev)
 	WARN_ON_ONCE(midev->i2c_lock_count);
 	spin_unlock_irqrestore(&midev->lock, flags);
 
-	/* Remove the netdev from the parent i2c client. */
-	spin_lock_irqsave(&mcli->sel_lock, flags);
-	list_del(&midev->list);
-	if (mcli->sel == midev) {
-		struct mctp_i2c_dev *first;
+	if (mcli) {
+		/* Remove the netdev from the parent i2c client. */
+		spin_lock_irqsave(&mcli->sel_lock, flags);
+		list_del_init(&midev->list);
+		if (mcli->sel == midev) {
+			struct mctp_i2c_dev *first;
 
-		first = list_first_entry_or_null(&mcli->devs, struct mctp_i2c_dev, list);
-		__mctp_i2c_device_select(mcli, first);
+			first = list_first_entry_or_null(&mcli->devs,
+							 struct mctp_i2c_dev,
+							 list);
+			__mctp_i2c_device_select(mcli, first);
+		}
+		spin_unlock_irqrestore(&mcli->sel_lock, flags);
 	}
-	spin_unlock_irqrestore(&mcli->sel_lock, flags);
 
 	__skb_queue_head_init(&purge_q);
 	spin_lock_irqsave(&midev->tx_queue.lock, flags);
@@ -832,8 +836,14 @@ static void mctp_i2c_midev_free(struct mctp_i2c_dev *midev)
 	spin_unlock_irqrestore(&midev->tx_queue.lock, flags);
 
 	__skb_queue_purge(&purge_q);
-	put_device(&midev->adapter->dev);
-	put_device(&mcli->client->dev);
+	if (midev->adapter) {
+		put_device(&midev->adapter->dev);
+		midev->adapter = NULL;
+	}
+	if (mcli) {
+		put_device(&mcli->client->dev);
+		midev->client = NULL;
+	}
 }
 
 /* Stops, unregisters, and frees midev */
