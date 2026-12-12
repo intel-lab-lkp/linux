@@ -705,6 +705,17 @@ DEFINE_LOCK_GUARD_1(pcm_stream_lock_irqsave, struct snd_pcm_substream,
 /*
  * helpers for restricting hw_params / hw_refine changes
  */
+/* True while an exclusive PCM buffer operation has closed I/O admission. */
+static inline bool snd_pcm_buffer_access_blocked(struct snd_pcm_runtime *runtime)
+{
+	return atomic_read(&runtime->buffer_accessing) < 0;
+}
+
+static inline void snd_pcm_request_sync_stop(struct snd_pcm_substream *substream)
+{
+	WRITE_ONCE(substream->runtime->stop_operating, 1);
+}
+
 static inline int snd_pcm_buffer_access_get(struct snd_pcm_runtime *runtime)
 {
 	if (!atomic_inc_unless_negative(&runtime->buffer_accessing))
@@ -1209,6 +1220,7 @@ static inline void snd_pcm_set_sync(struct snd_pcm_substream *substream)
 int snd_pcm_lib_ioctl(struct snd_pcm_substream *substream,
 		      unsigned int cmd, void *arg);                      
 void snd_pcm_period_elapsed_under_stream_lock(struct snd_pcm_substream *substream);
+void snd_pcm_progress_under_stream_lock(struct snd_pcm_substream *substream);
 void snd_pcm_period_elapsed(struct snd_pcm_substream *substream);
 snd_pcm_sframes_t __snd_pcm_lib_xfer(struct snd_pcm_substream *substream,
 				     void *buf, bool interleaved,
