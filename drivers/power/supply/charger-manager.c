@@ -1779,10 +1779,10 @@ late_initcall(charger_manager_init);
 
 static void __exit charger_manager_cleanup(void)
 {
+	platform_driver_unregister(&charger_manager_driver);
+
 	destroy_workqueue(cm_wq);
 	cm_wq = NULL;
-
-	platform_driver_unregister(&charger_manager_driver);
 }
 module_exit(charger_manager_cleanup);
 
