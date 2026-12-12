@@ -651,6 +651,12 @@ static int mctp_i2c_tx_thread(void *data)
 		}
 	}
 
+	/* Release any flow-held I2C bus/mux rt_mutex from tx_thread itself
+	 * before exiting so mctp_i2c_midev_free() does not unlock from a
+	 * non-owner task.
+	 */
+	mctp_i2c_unlock_reset(midev);
+
 	return 0;
 }
 
@@ -793,8 +799,9 @@ static void mctp_i2c_midev_free(struct mctp_i2c_dev *midev)
 		midev->tx_thread = NULL;
 	}
 
-	/* Unconditionally unlock on close */
-	mctp_i2c_unlock_reset(midev);
+	spin_lock_irqsave(&midev->lock, flags);
+	WARN_ON_ONCE(midev->i2c_lock_count);
+	spin_unlock_irqrestore(&midev->lock, flags);
 
 	/* Remove the netdev from the parent i2c client. */
 	spin_lock_irqsave(&mcli->sel_lock, flags);
