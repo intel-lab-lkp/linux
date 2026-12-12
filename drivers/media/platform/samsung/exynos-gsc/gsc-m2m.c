@@ -499,13 +499,10 @@ static int gsc_m2m_s_selection(struct file *file, void *fh,
 
 	s->r = sel.r;
 
+	/* the DEFAULT and BOUNDS targets are read-only */
 	switch (s->target) {
-	case V4L2_SEL_TGT_COMPOSE_BOUNDS:
-	case V4L2_SEL_TGT_COMPOSE_DEFAULT:
 	case V4L2_SEL_TGT_COMPOSE:
-	case V4L2_SEL_TGT_CROP_BOUNDS:
 	case V4L2_SEL_TGT_CROP:
-	case V4L2_SEL_TGT_CROP_DEFAULT:
 		break;
 
 	default:
