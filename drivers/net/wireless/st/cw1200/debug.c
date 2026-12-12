@@ -359,11 +359,10 @@ static const struct file_operations fops_wsm_dumps = {
 
 int cw1200_debug_init(struct cw1200_common *priv)
 {
-	int ret = -ENOMEM;
-	struct cw1200_debug_priv *d = kzalloc_obj(struct cw1200_debug_priv);
-	priv->debug = d;
+	struct cw1200_debug_priv *d = priv->debug;
+
 	if (!d)
-		return ret;
+		return -ENOMEM;
 
 	d->debugfs_phy = debugfs_create_dir("cw1200",
 					    priv->hw->wiphy->debugfsdir);

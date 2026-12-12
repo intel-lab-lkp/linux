@@ -413,6 +413,17 @@ static struct ieee80211_hw *cw1200_init_common(const u8 *macaddr,
 	priv->wsm_cmd.done = 1;
 	tx_policy_init(priv);
 
+	priv->debug = kzalloc_obj(struct cw1200_debug_priv);
+	if (!priv->debug) {
+		wsm_buf_deinit(&priv->wsm_cmd_buf);
+		destroy_workqueue(priv->workqueue);
+		for (i = 0; i < 4; ++i)
+			cw1200_queue_deinit(&priv->tx_queue[i]);
+		cw1200_queue_stats_deinit(&priv->tx_queue_stats);
+		ieee80211_free_hw(hw);
+		return NULL;
+	}
+
 	return hw;
 }
 
@@ -448,6 +459,9 @@ static int cw1200_register_common(struct ieee80211_hw *dev)
 
 static void cw1200_free_common(struct ieee80211_hw *dev)
 {
+	struct cw1200_common *priv = dev->priv;
+
+	cw1200_debug_release(priv);
 	ieee80211_free_hw(dev);
 }
 
