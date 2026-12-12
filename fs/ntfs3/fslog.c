@@ -2997,6 +2997,44 @@ static inline bool check_if_alloc_index(const struct INDEX_HDR *hdr,
 	return o == attr_off;
 }
 
+/*
+ * Bytes of an allocation index entry that UpdateFileNameAllocation()
+ * writes through a struct ATTR_FILE_NAME pointer.
+ */
+#define SIZEOF_DE_FILE_NAME_DUP					\
+	(sizeof(struct NTFS_DE) + offsetof(struct ATTR_FILE_NAME, dup) +	\
+	 sizeof(((struct ATTR_FILE_NAME *)NULL)->dup))
+
+/*
+ * check_existing_alloc_index - Check that attr_off addresses a complete
+ * NTFS_DE inside the used region of an allocation index buffer.
+ *
+ * check_if_alloc_index() accepts the offset of the end of the entry chain
+ * as well, which is what AddIndexEntryAllocation() needs for an insert.
+ * The actions that update an existing entry must not accept it: there is
+ * no NTFS_DE at that offset, so e->size and the destination computed from
+ * it point past the used region.  min_size is the part of the entry the
+ * caller is going to touch.
+ */
+static inline bool check_existing_alloc_index(const struct INDEX_BUFFER *ib,
+					      const struct INDEX_HDR *hdr,
+					      u32 attr_off, u32 min_size)
+{
+	u32 off = offsetof(struct INDEX_BUFFER, ihdr);
+	u32 used = le32_to_cpu(hdr->used);
+	const struct NTFS_DE *e;
+	u32 esize;
+
+	if (attr_off < off || attr_off - off > used ||
+	    used - (attr_off - off) < min_size)
+		return false;
+
+	e = Add2Ptr(ib, attr_off);
+	esize = le16_to_cpu(e->size);
+
+	return esize >= min_size && esize <= used - (attr_off - off);
+}
+
 static inline void change_attr_size(struct MFT_REC *rec, struct ATTRIB *attr,
 				    u32 nsize)
 {
@@ -3727,7 +3765,9 @@ move_data:
 		if (!check_lsn(&ib->rhdr, rlsn))
 			goto out;
 		if (!check_index_buffer(ib, bytes) ||
-		    !check_if_alloc_index(hdr, aoff)) {
+		    !check_if_alloc_index(hdr, aoff) ||
+		    !check_existing_alloc_index(ib, hdr, aoff,
+						sizeof(struct NTFS_DE))) {
 			goto dirty_vol;
 		}
 
@@ -3748,7 +3788,9 @@ move_data:
 		if (!check_lsn(&ib->rhdr, rlsn))
 			goto out;
 		if (!check_index_buffer(ib, bytes) ||
-		    !check_if_alloc_index(hdr, aoff)) {
+		    !check_if_alloc_index(hdr, aoff) ||
+		    !check_existing_alloc_index(ib, hdr, aoff,
+						SIZEOF_DE_FILE_NAME_DUP)) {
 			goto dirty_vol;
 		}
 
