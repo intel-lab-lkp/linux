@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0
 
 import os
+import struct
 
 ksft_skip=4
+native_bit_width = struct.calcsize("P") * 8
 
 sysfs_root = None
 with open('/proc/mounts', 'r') as f:
@@ -50,7 +52,7 @@ class DamosAccessPattern:
         self.age = age
 
         if self.size is None:
-            self.size = [0, 2**64 - 1]
+            self.size = [0, 2**native_bit_width - 1]
         if self.nr_accesses is None:
             self.nr_accesses = [0, 2**32 - 1]
         if self.age is None:
