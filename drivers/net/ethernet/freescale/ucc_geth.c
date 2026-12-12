@@ -3580,6 +3580,11 @@ static int ucc_geth_probe(struct platform_device* ofdev)
 
 	ugeth->phylink = phylink;
 
+	ugeth->ug_info = ug_info;
+	ugeth->dev = device;
+	ugeth->ndev = dev;
+	ugeth->node = np;
+
 	err = devm_register_netdev(&ofdev->dev, dev);
 	if (err) {
 		if (netif_msg_probe(ugeth))
@@ -3591,11 +3596,6 @@ static int ucc_geth_probe(struct platform_device* ofdev)
 	err = of_get_ethdev_address(np, dev);
 	if (err == -EPROBE_DEFER)
 		goto err_destroy_phylink;
-
-	ugeth->ug_info = ug_info;
-	ugeth->dev = device;
-	ugeth->ndev = dev;
-	ugeth->node = np;
 
 	return 0;
 
