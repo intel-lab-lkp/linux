@@ -1053,14 +1053,14 @@ int mali_c55_register_params(struct mali_c55 *mali_c55)
 	vdev->vfl_dir = VFL_DIR_TX;
 	video_set_drvdata(vdev, params);
 
+	params->mali_c55 = mali_c55;
+
 	ret = video_register_device(vdev, VFL_TYPE_VIDEO, -1);
 	if (ret) {
 		dev_err(mali_c55->dev,
 			"failed to register params video device\n");
 		goto err_release_vb2q;
 	}
-
-	params->mali_c55 = mali_c55;
 
 	return 0;
 
