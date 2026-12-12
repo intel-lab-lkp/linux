@@ -358,10 +358,17 @@ pvr_release_firmware(void *data)
 	release_firmware(pvr_dev->fw_dev.firmware);
 }
 
+static bool pvr_prefer_open_fw;
+module_param_named(prefer_open_fw, pvr_prefer_open_fw, bool, 0400);
+MODULE_PARM_DESC(prefer_open_fw,
+		 "Prefer open-source firmware under powervr/libregpu/ over vendor firmware.");
+
 /**
  * pvr_request_firmware() - Load firmware for a PowerVR device
  * @pvr_dev: Target PowerVR device.
  *
+ * Searches both vendor (powervr/rogue_*) and open-source
+ * (powervr/libregpu/rogue_*) paths, ordered by @prefer_open_fw.
  * See pvr_build_firmware_filename() for details on firmware file naming.
  *
  * Return:
@@ -373,35 +380,44 @@ static int
 pvr_request_firmware(struct pvr_device *pvr_dev)
 {
 	struct drm_device *drm_dev = &pvr_dev->base;
-	char *filename;
+	const char *const bases[2] = {
+		pvr_prefer_open_fw ? "powervr/libregpu/rogue" : "powervr/rogue",
+		pvr_prefer_open_fw ? "powervr/rogue" : "powervr/libregpu/rogue",
+	};
 	const struct firmware *fw;
-	int err;
+	int err = -ENOENT;
 
-	filename = pvr_build_firmware_filename(pvr_dev, "powervr/rogue",
-					       PVR_FW_VERSION_MAJOR);
-	if (!filename)
-		return -ENOMEM;
+	for (size_t i = 0; i < ARRAY_SIZE(bases); i++) {
+		char *filename = pvr_build_firmware_filename(pvr_dev, bases[i],
+							     PVR_FW_VERSION_MAJOR);
 
-	/*
-	 * This function takes a copy of &filename, meaning we can free our
-	 * instance before returning.
-	 */
-	err = request_firmware(&fw, filename, pvr_dev->base.dev);
-	if (err) {
-		drm_err(drm_dev, "failed to load firmware %s (err=%d)\n",
-			filename, err);
-		goto err_free_filename;
+		if (!filename)
+			return -ENOMEM;
+
+		/*
+		 * Avoid noisy warnings when the first candidate is absent and
+		 * the fallback succeeds.
+		 */
+		if (i == 0)
+			err = firmware_request_nowarn(&fw, filename, drm_dev->dev);
+		else
+			err = request_firmware(&fw, filename, drm_dev->dev);
+
+		if (!err) {
+			drm_info(drm_dev, "loaded firmware %s\n", filename);
+			kfree(filename);
+			pvr_dev->fw_dev.firmware = fw;
+			return devm_add_action_or_reset(drm_dev->dev,
+							pvr_release_firmware,
+							pvr_dev);
+		}
+
+		if (i + 1 == ARRAY_SIZE(bases))
+			drm_err(drm_dev, "failed to load firmware %s (err=%d)\n",
+				filename, err);
+
+		kfree(filename);
 	}
-
-	drm_info(drm_dev, "loaded firmware %s\n", filename);
-	kfree(filename);
-
-	pvr_dev->fw_dev.firmware = fw;
-
-	return devm_add_action_or_reset(drm_dev->dev, pvr_release_firmware, pvr_dev);
-
-err_free_filename:
-	kfree(filename);
 
 	return err;
 }
