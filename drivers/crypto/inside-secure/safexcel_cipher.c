@@ -19,6 +19,7 @@
 #include <crypto/ghash.h>
 #include <crypto/md5.h>
 #include <crypto/poly1305.h>
+#include <crypto/scatterwalk.h>
 #include <crypto/sha1.h>
 #include <crypto/sha2.h>
 #include <crypto/sm3.h>
@@ -72,7 +73,14 @@ struct safexcel_cipher_req {
 	/* Number of result descriptors associated to the request */
 	unsigned int rdescs;
 	bool needs_inv;
+	/* in-place AEAD entries are mapped with per-entry directions */
+	bool aead_dirs;
 	int  nr_src, nr_dst;
+	unsigned int output_offset;
+	unsigned int output_len;
+	/* destination as mapped, past the AAD when out of place */
+	struct scatterlist *dst;
+	struct scatterlist dst_sg[2];
 };
 
 static int safexcel_skcipher_iv(struct safexcel_cipher_ctx *ctx, u8 *iv,
@@ -606,6 +614,68 @@ static int safexcel_context_control(struct safexcel_cipher_ctx *ctx,
 	return 0;
 }
 
+static enum dma_data_direction safexcel_aead_dma_dir(unsigned int offset,
+						     unsigned int len,
+						     unsigned int output_offset,
+						     unsigned int output_len)
+{
+	unsigned int end = offset + len;
+	unsigned int output_end = output_offset + output_len;
+
+	/* in place, an entry without output is only read by the engine */
+	if (!output_len || offset >= output_end || output_offset >= end)
+		return DMA_TO_DEVICE;
+
+	/* an entry holding output is read and then written by the engine */
+	return DMA_BIDIRECTIONAL;
+}
+
+static void safexcel_unmap_aead(struct device *dev, struct scatterlist *sgl,
+				int nents, unsigned int output_offset,
+				unsigned int output_len)
+{
+	struct scatterlist *sg;
+	unsigned int offset = 0;
+	int i;
+
+	for_each_sg(sgl, sg, nents, i) {
+		enum dma_data_direction dir;
+
+		dir = safexcel_aead_dma_dir(offset, sg->length, output_offset,
+					    output_len);
+		dma_unmap_page(dev, sg_dma_address(sg), sg_dma_len(sg), dir);
+		offset += sg->length;
+	}
+}
+
+static int safexcel_map_aead(struct device *dev, struct scatterlist *sgl,
+			     int nents, unsigned int output_offset,
+			     unsigned int output_len)
+{
+	struct scatterlist *sg;
+	unsigned int offset = 0;
+	int i;
+
+	for_each_sg(sgl, sg, nents, i) {
+		enum dma_data_direction dir;
+
+		dir = safexcel_aead_dma_dir(offset, sg->length, output_offset,
+					    output_len);
+		sg_dma_address(sg) = dma_map_page(dev, sg_page(sg), sg->offset,
+						  sg->length, dir);
+		if (dma_mapping_error(dev, sg_dma_address(sg)))
+			goto err_unmap;
+		sg_dma_len(sg) = sg->length;
+		offset += sg->length;
+	}
+
+	return nents;
+
+err_unmap:
+	safexcel_unmap_aead(dev, sgl, i, output_offset, output_len);
+	return 0;
+}
+
 static int safexcel_handle_req_result(struct safexcel_crypto_priv *priv, int ring,
 				      struct crypto_async_request *async,
 				      struct scatterlist *src,
@@ -643,9 +713,16 @@ static int safexcel_handle_req_result(struct safexcel_crypto_priv *priv, int rin
 	safexcel_complete(priv, ring);
 
 	if (src == dst) {
-		if (sreq->nr_src > 0)
-			dma_unmap_sg(priv->dev, src, sreq->nr_src,
-				     DMA_BIDIRECTIONAL);
+		if (sreq->nr_src > 0) {
+			if (sreq->aead_dirs)
+				safexcel_unmap_aead(priv->dev, src,
+						    sreq->nr_src,
+						    sreq->output_offset,
+						    sreq->output_len);
+			else
+				dma_unmap_sg(priv->dev, src, sreq->nr_src,
+					     DMA_BIDIRECTIONAL);
+		}
 	} else {
 		if (sreq->nr_src > 0)
 			dma_unmap_sg(priv->dev, src, sreq->nr_src,
@@ -735,6 +812,10 @@ static int safexcel_send_req(struct crypto_async_request *base, int ring,
 	 */
 	totlen = totlen_src;
 	queued = totlen_src;
+	if (ctx->aead) {
+		sreq->output_offset = assoclen;
+		sreq->output_len = totlen_dst - assoclen;
+	}
 
 	if (src == dst) {
 		sreq->nr_src = max(sreq->nr_src, sreq->nr_dst);
@@ -746,8 +827,22 @@ static int safexcel_send_req(struct crypto_async_request *base, int ring,
 			return -EINVAL;
 		}
 		if (sreq->nr_src > 0) {
-			src_mapped = dma_map_sg(priv->dev, src, sreq->nr_src,
-						DMA_BIDIRECTIONAL);
+			/*
+			 * Without cache maintenance or bouncing, the
+			 * directions make no difference.
+			 */
+			sreq->aead_dirs = ctx->aead &&
+					  dma_dev_need_sync(priv->dev);
+			if (sreq->aead_dirs)
+				src_mapped =
+					safexcel_map_aead(priv->dev, src,
+							  sreq->nr_src,
+							  sreq->output_offset,
+							  sreq->output_len);
+			else
+				src_mapped = dma_map_sg(priv->dev, src,
+							sreq->nr_src,
+							DMA_BIDIRECTIONAL);
 			if (!src_mapped)
 				return -EIO;
 		}
@@ -772,6 +867,16 @@ static int safexcel_send_req(struct crypto_async_request *base, int ring,
 			goto unmap;
 		}
 
+		if (ctx->aead) {
+			/*
+			 * The engine skips the AAD space reserved in the
+			 * destination, so leave it unmapped.
+			 */
+			dst = scatterwalk_ffwd(sreq->dst_sg, dst, assoclen);
+			totlen_dst -= assoclen;
+			sreq->nr_dst = sg_nents_for_len(dst, totlen_dst);
+		}
+
 		if (sreq->nr_dst > 0) {
 			dst_mapped = dma_map_sg(priv->dev, dst, sreq->nr_dst,
 						DMA_FROM_DEVICE);
@@ -781,6 +886,7 @@ static int safexcel_send_req(struct crypto_async_request *base, int ring,
 			}
 		}
 	}
+	sreq->dst = dst;
 
 	memcpy(ctx->base.ctxr->data, ctx->key, ctx->key_len);
 
@@ -839,6 +945,10 @@ skip_cdesc:
 	else
 		safexcel_skcipher_token(ctx, iv, first_cdesc, atoken,
 					cryptlen);
+
+	/* an out-of-place destination is mapped from past the AAD */
+	if (src != dst)
+		assoclen = 0;
 
 	/* result descriptors */
 	for_each_sg(dst, sg, sreq->nr_dst, i) {
@@ -911,9 +1021,16 @@ cdesc_rollback:
 		safexcel_ring_rollback_wptr(priv, &priv->ring[ring].cdr);
 unmap:
 	if (src == dst) {
-		if (src_mapped)
-			dma_unmap_sg(priv->dev, src, sreq->nr_src,
-				     DMA_BIDIRECTIONAL);
+		if (src_mapped) {
+			if (sreq->aead_dirs)
+				safexcel_unmap_aead(priv->dev, src,
+						    sreq->nr_src,
+						    sreq->output_offset,
+						    sreq->output_len);
+			else
+				dma_unmap_sg(priv->dev, src, sreq->nr_src,
+					     DMA_BIDIRECTIONAL);
+		}
 	} else {
 		if (src_mapped)
 			dma_unmap_sg(priv->dev, src, sreq->nr_src,
@@ -1023,7 +1140,7 @@ static int safexcel_aead_handle_result(struct safexcel_crypto_priv *priv,
 						 should_complete, ret);
 	} else {
 		err = safexcel_handle_req_result(priv, ring, async, req->src,
-						 req->dst,
+						 sreq->dst,
 						 req->cryptlen + crypto_aead_authsize(tfm),
 						 sreq, should_complete, ret);
 	}
