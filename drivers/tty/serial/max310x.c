@@ -2068,9 +2068,9 @@ static int max310x_probe(struct device *dev, const struct max310x_devtype *devty
 		max310x_power(&s->p[i].port, 0);
 	}
 
-	/* Setup interrupt */
-	ret = devm_request_threaded_irq(dev, irq, NULL, max310x_ist,
-					IRQF_ONESHOT | IRQF_SHARED, dev_name(dev), s);
+	/* Setup interrupt, freed by max310x_remove() */
+	ret = request_threaded_irq(irq, NULL, max310x_ist,
+				   IRQF_ONESHOT | IRQF_SHARED, dev_name(dev), s);
 	if (!ret)
 		return 0;
 
@@ -2093,16 +2093,24 @@ static void max310x_remove(struct device *dev)
 	struct max310x_port *s = dev_get_drvdata(dev);
 	int i;
 
+	/*
+	 * Ports must be shut down before free_irq() waits for the
+	 * handler, and the handler must be gone before the work it
+	 * queues is cancelled.
+	 */
+	for (i = 0; i < s->devtype->nr; i++) {
+		if (test_and_clear_bit(s->p[i].port.line, max310x_lines))
+			uart_remove_one_port(&max310x_uart, &s->p[i].port);
+	}
+
+	free_irq(s->p[0].port.irq, s);
+
 	for (i = 0; i < s->devtype->nr; i++) {
 		hrtimer_cancel(&s->p[i].tx_delay_tmr);
 		cancel_work_sync(&s->p[i].rts_work);
 		cancel_work_sync(&s->p[i].tx_work);
 		cancel_work_sync(&s->p[i].md_work);
 		cancel_work_sync(&s->p[i].rs_work);
-
-		if (test_and_clear_bit(s->p[i].port.line, max310x_lines))
-			uart_remove_one_port(&max310x_uart, &s->p[i].port);
-
 		max310x_power(&s->p[i].port, 0);
 	}
 
