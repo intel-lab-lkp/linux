@@ -1491,6 +1491,7 @@ void am65_cpts_release(struct am65_cpts *cpts)
 {
 	ptp_clock_unregister(cpts->ptp_clock);
 	am65_cpts_disable(cpts);
+	devm_free_irq(cpts->dev, cpts->irq, cpts);
 	clk_disable_unprepare(cpts->refclk);
 }
 EXPORT_SYMBOL_GPL(am65_cpts_release);
