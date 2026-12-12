@@ -91,6 +91,11 @@ static inline int bio_queue_enter(struct bio *bio)
 	struct request_queue *q = bdev_get_queue(bio->bi_bdev);
 
 	if (blk_try_enter_queue(q, false)) {
+		if (test_bit(GD_DEAD, &bio->bi_bdev->bd_disk->state)) {
+			blk_queue_exit(q);
+			bio_io_error(bio);
+			return -ENODEV;
+		}
 		rwsem_acquire_read(&q->io_lockdep_map, 0, 0, _RET_IP_);
 		rwsem_release(&q->io_lockdep_map, _RET_IP_);
 		return 0;

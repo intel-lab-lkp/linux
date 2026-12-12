@@ -375,9 +375,9 @@ int blk_queue_enter(struct request_queue *q, blk_mq_req_flags_t flags)
 
 int __bio_queue_enter(struct request_queue *q, struct bio *bio)
 {
-	while (!blk_try_enter_queue(q, false)) {
-		struct gendisk *disk = bio->bi_bdev->bd_disk;
+	struct gendisk *disk = bio->bi_bdev->bd_disk;
 
+	while (!blk_try_enter_queue(q, false)) {
 		if (bio->bi_opf & REQ_NOWAIT) {
 			if (test_bit(GD_DEAD, &disk->state))
 				goto dead;
@@ -399,6 +399,11 @@ int __bio_queue_enter(struct request_queue *q, struct bio *bio)
 			   test_bit(GD_DEAD, &disk->state));
 		if (test_bit(GD_DEAD, &disk->state))
 			goto dead;
+	}
+
+	if (test_bit(GD_DEAD, &disk->state)) {
+		blk_queue_exit(q);
+		goto dead;
 	}
 
 	rwsem_acquire_read(&q->io_lockdep_map, 0, 0, _RET_IP_);
