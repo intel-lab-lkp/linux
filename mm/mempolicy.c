@@ -1569,6 +1569,10 @@ static long do_mbind(unsigned long start, unsigned long len,
 	if (err)
 		goto mpol_out;
 
+	/* The bits of a relative nodemask are not node numbers */
+	if (new && (mode_flags & MPOL_F_RELATIVE_NODES))
+		nmask = &new->nodes;
+
 	/*
 	 * Lock the VMAs before scanning for pages to migrate,
 	 * to ensure we don't miss a concurrently inserted page.
