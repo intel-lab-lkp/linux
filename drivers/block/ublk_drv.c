@@ -1854,7 +1854,8 @@ static void ublk_dispatch_req(struct ublk_queue *ubq, struct request *req)
 		return;
 	}
 
-	if (ublk_need_get_data(ubq) && ublk_need_map_req(req)) {
+	if (ublk_need_get_data(ubq) && ublk_need_map_req(req) &&
+	    !ublk_iod_is_shmem_zc(ubq, req->tag)) {
 		/*
 		 * We have not handled UBLK_IO_NEED_GET_DATA command yet,
 		 * so immediately pass UBLK_IO_RES_NEED_GET_DATA to ublksrv
