@@ -1400,48 +1400,21 @@ static irqreturn_t vmbus_percpu_isr(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
-static void vmbus_percpu_work(struct work_struct *work)
-{
-	unsigned int cpu = smp_processor_id();
-
-	hv_synic_init(cpu);
-}
-
 static int vmbus_alloc_synic_and_connect(void)
 {
-	int ret, cpu;
-	struct work_struct __percpu *works;
+	int ret;
 
 	ret = hv_synic_alloc();
 	if (ret < 0)
 		goto err_alloc;
 
-	works = alloc_percpu(struct work_struct);
-	if (!works) {
-		ret = -ENOMEM;
-		goto err_alloc;
-	}
-
 	/*
-	 * Initialize the per-cpu interrupt state and stimer state.
-	 * Then connect to the host.
+	 * Initialize the SynIC on all online CPUs in parallel and register
+	 * the callbacks for CPU online/offline. Then connect to the host.
 	 */
-	cpus_read_lock();
-	for_each_online_cpu(cpu) {
-		struct work_struct *work = per_cpu_ptr(works, cpu);
-
-		INIT_WORK(work, vmbus_percpu_work);
-		schedule_work_on(cpu, work);
-	}
-
-	for_each_online_cpu(cpu)
-		flush_work(per_cpu_ptr(works, cpu));
-
-	/* Register the callbacks for possible CPU online/offline'ing */
-	ret = cpuhp_setup_state_nocalls_cpuslocked(CPUHP_AP_ONLINE_DYN, "hyperv/vmbus:online",
-						   hv_synic_init, hv_synic_cleanup);
-	cpus_read_unlock();
-	free_percpu(works);
+	ret = cpuhp_setup_state_parallel(CPUHP_AP_ONLINE_DYN,
+					 "hyperv/vmbus:online",
+					 hv_synic_init, hv_synic_cleanup, 0);
 	if (ret < 0)
 		goto err_alloc;
 	hyperv_cpuhp_online = ret;
