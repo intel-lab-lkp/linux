@@ -138,6 +138,7 @@ struct dw_hdmi {
 	struct platform_device *audio;
 	struct platform_device *cec;
 	struct device *dev;
+	int irq;
 	struct dw_hdmi_i2c *i2c;
 
 	struct hdmi_data_info hdmi_data;
@@ -3477,6 +3478,7 @@ struct dw_hdmi *dw_hdmi_probe(struct platform_device *pdev,
 					dev_name(dev), hdmi);
 	if (ret)
 		goto err_res;
+	hdmi->irq = irq;
 
 	/*
 	 * To prevent overflows in HDMI_IH_FC_STAT2, set the clk regenerator
@@ -3618,6 +3620,8 @@ void dw_hdmi_remove(struct dw_hdmi *hdmi)
 		i2c_del_adapter(&hdmi->i2c->adap);
 	else
 		i2c_put_adapter(hdmi->ddc);
+
+	devm_free_irq(hdmi->dev, hdmi->irq, hdmi);
 }
 EXPORT_SYMBOL_GPL(dw_hdmi_remove);
 
