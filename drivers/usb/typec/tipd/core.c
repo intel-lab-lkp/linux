@@ -1913,8 +1913,11 @@ static int tps6598x_probe(struct i2c_client *client)
 				   msecs_to_jiffies(POLL_INTERVAL));
 	}
 
-	if (ret)
+	if (ret) {
+		if (!client->irq)
+			disable_delayed_work_sync(&tps->wq_poll);
 		goto err_disconnect;
+	}
 
 	i2c_set_clientdata(client, tps);
 	fwnode_handle_put(fwnode);
