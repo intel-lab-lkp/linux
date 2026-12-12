@@ -478,6 +478,8 @@ static struct rcu_scale_ops rcu_barrier_ops = {
 	.init		= rcu_sync_scale_init,
 	.readlock	= rcu_barrier_scale_read_lock,
 	.readunlock	= rcu_barrier_scale_read_unlock,
+	.get_gp_seq	= rcu_get_barrier_seq,
+	.gp_diff	= rcu_seq_diff,
 	.sync		= rcu_barrier,
 	.name		= "rcu-barrier"
 };

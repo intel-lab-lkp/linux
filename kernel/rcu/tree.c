@@ -540,6 +540,16 @@ unsigned long rcu_exp_batches_completed(void)
 EXPORT_SYMBOL_GPL(rcu_exp_batches_completed);
 
 /*
+ * Return the number of rcu_barrier() operations completed thus far for
+ * debug & stats.  This number is in the usual rcu_seq_snap() format.
+ */
+unsigned long rcu_get_barrier_seq(void)
+{
+	return READ_ONCE(rcu_state.barrier_sequence);
+}
+EXPORT_SYMBOL_GPL(rcu_get_barrier_seq);
+
+/*
  * Return the root node of the rcu_state structure.
  */
 static struct rcu_node *rcu_get_root(void)
