@@ -34,7 +34,7 @@ static int adt7316_spi_multi_read(void *client, u8 reg, u8 count, u8 *data)
 	cmd[0] = ADT7316_SPI_CMD_WRITE;
 	cmd[1] = reg;
 
-	ret = spi_write(spi_dev, cmd, 2);
+	ret = spi_write_then_read(spi_dev, cmd, 2, NULL, 0);
 	if (ret < 0) {
 		dev_err(&spi_dev->dev, "SPI fail to select reg\n");
 		return ret;
@@ -65,7 +65,7 @@ static int adt7316_spi_multi_write(void *client, u8 reg, u8 count, u8 *data)
 	for (i = 0; i < count; i++)
 		buf[i + 2] = data[i];
 
-	ret = spi_write(spi_dev, buf, count + 2);
+	ret = spi_write_then_read(spi_dev, buf, count + 2, NULL, 0);
 	if (ret < 0) {
 		dev_err(&spi_dev->dev, "SPI write error\n");
 		return ret;
