@@ -618,6 +618,10 @@ struct ttm_bo_evict_walk {
 	bool try_low;
 	/** @hit_low: If we cannot evict a bo when @try_low is false (first pass) */
 	bool hit_low;
+	/** @try_busy: Whether we should attempt to evict BOs with active bookkeeping fences */
+	bool try_busy;
+	/** @hit_busy: If we skipped a busy BO when @try_busy is false */
+	bool hit_busy;
 
 	/** @alloc_state: State associated with the allocation attempt. */
 	struct ttm_bo_alloc_state *alloc_state;
@@ -680,6 +684,17 @@ static s64 ttm_bo_evict_cb(struct ttm_lru_walk *walk, struct ttm_buffer_object *
 	 */
 	if (bo->pin_count || !bo->bdev->funcs->eviction_valuable(bo, evict_walk->place))
 		return 0;
+
+	/*
+	 * Defer evicting BOs carrying active GPU/compute bookkeeping fences
+	 * (e.g. AMDKFD eviction fences or active user queues) until idle BOs
+	 * within the same cgroup protection tier have been exhausted.
+	 */
+	if (!bo->deleted && !evict_walk->try_busy &&
+	    !dma_resv_test_signaled(bo->base.resv, DMA_RESV_USAGE_BOOKKEEP)) {
+		evict_walk->hit_busy = true;
+		return 0;
+	}
 
 	if (bo->deleted) {
 		lret = ttm_bo_wait_ctx(bo, walk->arg.ctx);
@@ -745,6 +760,15 @@ static int ttm_bo_evict_alloc(struct ttm_device *bdev,
 	evict_walk.walk.arg.trylock_only = true;
 	lret = ttm_lru_walk_for_evict(&evict_walk.walk, bdev, man, 1);
 
+	/*
+	 * If unprotected idle BOs were insufficient, fall back to unprotected
+	 * BOs with active bookkeeping fences before crossing dmem.low.
+	 */
+	if (!lret && evict_walk.hit_busy) {
+		evict_walk.try_busy = true;
+		lret = ttm_lru_walk_for_evict(&evict_walk.walk, bdev, man, 1);
+	}
+
 	/* If we failed to find enough BOs to evict, but we skipped over
 	 * some BOs because they were covered by dmem low protection, retry
 	 * evicting these protected BOs too, except if we're told not to
@@ -752,13 +776,22 @@ static int ttm_bo_evict_alloc(struct ttm_device *bdev,
 	 */
 	if (!lret && evict_walk.hit_low && state->may_try_low) {
 		evict_walk.try_low = true;
+		evict_walk.try_busy = false;
+		evict_walk.hit_busy = false;
 		lret = ttm_lru_walk_for_evict(&evict_walk.walk, bdev, man, 1);
+		if (!lret && evict_walk.hit_busy) {
+			evict_walk.try_busy = true;
+			lret = ttm_lru_walk_for_evict(&evict_walk.walk, bdev, man, 1);
+		}
 	}
 	if (lret || !ticket)
 		goto out;
 
-	/* Reset low limit */
-	evict_walk.try_low = evict_walk.hit_low = false;
+	/* Reset low and busy-fence pass state */
+	evict_walk.try_low = false;
+	evict_walk.hit_low = false;
+	evict_walk.try_busy = false;
+	evict_walk.hit_busy = false;
 	/* If ticket-locking, repeat while making progress. */
 	evict_walk.walk.arg.trylock_only = false;
 
@@ -770,10 +803,17 @@ retry:
 		lret = ttm_lru_walk_for_evict(&evict_walk.walk, bdev, man, 1);
 	} while (!lret && evict_walk.evicted);
 
+	if (!lret && evict_walk.hit_busy && !evict_walk.try_busy) {
+		evict_walk.try_busy = true;
+		goto retry;
+	}
+
 	/* We hit the low limit? Try once more */
 	if (!lret && evict_walk.hit_low && !evict_walk.try_low &&
-			state->may_try_low) {
+	    state->may_try_low) {
 		evict_walk.try_low = true;
+		evict_walk.try_busy = false;
+		evict_walk.hit_busy = false;
 		goto retry;
 	}
 out:
@@ -825,9 +865,8 @@ s64 ttm_bo_evict_cgroup(struct ttm_device *bdev,
 	if (lret < 0 || lret >= target_bytes)
 		return lret;
 
-	/* Second pass: also evict BOs at the low watermark. */
-	if (evict_walk.hit_low) {
-		evict_walk.try_low = true;
+	if (evict_walk.hit_busy) {
+		evict_walk.try_busy = true;
 		pass = ttm_lru_walk_for_evict(&evict_walk.walk, bdev, man,
 					      target_bytes - lret);
 		if (pass < 0)
@@ -837,8 +876,36 @@ s64 ttm_bo_evict_cgroup(struct ttm_device *bdev,
 			return lret;
 	}
 
+	/* Second pass: also evict BOs at the low watermark. */
+	if (evict_walk.hit_low) {
+		evict_walk.try_low = true;
+		evict_walk.try_busy = false;
+		evict_walk.hit_busy = false;
+		pass = ttm_lru_walk_for_evict(&evict_walk.walk, bdev, man,
+					      target_bytes - lret);
+		if (pass < 0)
+			return pass;
+		lret += pass;
+		if (lret >= target_bytes)
+			return lret;
+
+		if (evict_walk.hit_busy) {
+			evict_walk.try_busy = true;
+			pass = ttm_lru_walk_for_evict(&evict_walk.walk, bdev, man,
+						      target_bytes - lret);
+			if (pass < 0)
+				return pass;
+			lret += pass;
+			if (lret >= target_bytes)
+				return lret;
+		}
+	}
+
 	/* Full sleeping-lock pass for remaining target. */
-	evict_walk.try_low = evict_walk.hit_low = false;
+	evict_walk.try_low = false;
+	evict_walk.hit_low = false;
+	evict_walk.try_busy = false;
+	evict_walk.hit_busy = false;
 	evict_walk.walk.arg.trylock_only = false;
 
 retry:
@@ -854,9 +921,16 @@ retry:
 		lret += pass;
 	} while (lret < target_bytes && evict_walk.evicted);
 
+	if (lret < target_bytes && evict_walk.hit_busy && !evict_walk.try_busy) {
+		evict_walk.try_busy = true;
+		goto retry;
+	}
+
 	/* One more attempt if we hit the low limit during sleeping-lock pass. */
 	if (lret < target_bytes && evict_walk.hit_low && !evict_walk.try_low) {
 		evict_walk.try_low = true;
+		evict_walk.try_busy = false;
+		evict_walk.hit_busy = false;
 		goto retry;
 	}
 
