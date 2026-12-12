@@ -405,13 +405,6 @@ void radeon_legacy_backlight_init(struct radeon_encoder *radeon_encoder,
 	props.type = BACKLIGHT_RAW;
 	snprintf(bl_name, sizeof(bl_name),
 		 "radeon_bl%d", dev->primary->index);
-	bd = backlight_device_register(bl_name, drm_connector->kdev,
-				       pdata, &radeon_backlight_ops, &props);
-	if (IS_ERR(bd)) {
-		DRM_ERROR("Backlight registration failed\n");
-		goto error;
-	}
-
 	pdata->encoder = radeon_encoder;
 
 	backlight_level = (RREG32(RADEON_LVDS_GEN_CNTL) >>
@@ -439,6 +432,13 @@ void radeon_legacy_backlight_init(struct radeon_encoder *radeon_encoder,
 				   of_machine_is_compatible("PowerBook6,3") ||
 				   of_machine_is_compatible("PowerBook6,5"));
 #endif
+	}
+
+	bd = backlight_device_register(bl_name, drm_connector->kdev,
+				       pdata, &radeon_backlight_ops, &props);
+	if (IS_ERR(bd)) {
+		DRM_ERROR("Backlight registration failed\n");
+		goto error;
 	}
 
 	if (rdev->is_atom_bios) {
