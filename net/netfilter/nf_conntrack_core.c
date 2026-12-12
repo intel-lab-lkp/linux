@@ -2456,7 +2456,11 @@ void nf_conntrack_cleanup_end(void)
 	RCU_INIT_POINTER(nf_ct_hook, NULL);
 	synchronize_rcu();
 	cancel_delayed_work_sync(&conntrack_gc_work.dwork);
+
+	mutex_lock(&nf_conntrack_mutex);
 	kvfree(nf_conntrack_hash);
+	nf_conntrack_hash = NULL;
+	mutex_unlock(&nf_conntrack_mutex);
 
 	nf_conntrack_proto_fini();
 	nf_conntrack_helper_fini();
@@ -2560,6 +2564,11 @@ int nf_conntrack_hash_resize(unsigned int hashsize)
 		return -ENOMEM;
 
 	mutex_lock(&nf_conntrack_mutex);
+	if (!nf_conntrack_hash) {
+		mutex_unlock(&nf_conntrack_mutex);
+		kvfree(hash);
+		return -ENODEV;
+	}
 	old_size = nf_conntrack_htable_size;
 	if (old_size == hashsize) {
 		mutex_unlock(&nf_conntrack_mutex);
