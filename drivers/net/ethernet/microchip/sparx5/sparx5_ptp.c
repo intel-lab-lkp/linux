@@ -596,12 +596,11 @@ static int sparx5_ptp_phc_init(struct sparx5 *sparx5,
 	struct sparx5_phc *phc = &sparx5->phc[index];
 
 	phc->info = *clock_info;
+	phc->index = index;
+	phc->sparx5 = sparx5;
 	phc->clock = ptp_clock_register(&phc->info, sparx5->dev);
 	if (IS_ERR(phc->clock))
 		return PTR_ERR(phc->clock);
-
-	phc->index = index;
-	phc->sparx5 = sparx5;
 
 	/* PTP Rx stamping is always enabled.  */
 	phc->hwtstamp_config.rx_filter = HWTSTAMP_FILTER_PTP_V2_EVENT;
@@ -657,15 +656,15 @@ int sparx5_ptp_init(struct sparx5 *sparx5)
 	if (!sparx5->ptp)
 		return 0;
 
+	spin_lock_init(&sparx5->ptp_clock_lock);
+	spin_lock_init(&sparx5->ptp_ts_id_lock);
+	mutex_init(&sparx5->ptp_lock);
+
 	for (i = 0; i < SPARX5_PHC_COUNT; ++i) {
 		err = sparx5_ptp_phc_init(sparx5, i, &sparx5_ptp_clock_info);
 		if (err)
 			return err;
 	}
-
-	spin_lock_init(&sparx5->ptp_clock_lock);
-	spin_lock_init(&sparx5->ptp_ts_id_lock);
-	mutex_init(&sparx5->ptp_lock);
 
 	for (i = 0; i < sparx5->data->consts->n_ports; i++) {
 		port = sparx5->ports[i];
