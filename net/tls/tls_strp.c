@@ -48,20 +48,25 @@ tls_strp_skb_copy(struct tls_strparser *strp, struct sk_buff *in_skb,
 	skb = alloc_skb_with_frags(0, len, TLS_PAGE_ORDER,
 				   &err, strp->sk->sk_allocation);
 	if (!skb)
-		return NULL;
+		return ERR_PTR(-ENOMEM);
 
 	for (i = 0; i < skb_shinfo(skb)->nr_frags; i++) {
 		skb_frag_t *frag = &skb_shinfo(skb)->frags[i];
 
-		WARN_ON_ONCE(skb_copy_bits(in_skb, offset,
-					   skb_frag_address(frag),
-					   skb_frag_size(frag)));
+		err = skb_copy_bits(in_skb, offset,
+				    skb_frag_address(frag),
+				    skb_frag_size(frag));
+		if (unlikely(err)) {
+			kfree_skb(skb);
+			return ERR_PTR(err);
+		}
 		offset += skb_frag_size(frag);
 	}
 
 	skb->len = len;
 	skb->data_len = len;
 	skb_copy_header(skb, in_skb);
+	skb->unreadable = 0;
 	return skb;
 }
 
@@ -73,8 +78,8 @@ static struct sk_buff *tls_strp_msg_make_copy(struct tls_strparser *strp)
 
 	skb = tls_strp_skb_copy(strp, strp->anchor, strp->stm.offset,
 				strp->stm.full_len);
-	if (!skb)
-		return NULL;
+	if (IS_ERR(skb))
+		return skb;
 
 	rxm = strp_msg(skb);
 	rxm->offset = 0;
@@ -104,7 +109,7 @@ struct sk_buff *tls_strp_msg_detach(struct tls_sw_context_rx *ctx)
 		 */
 		skb = alloc_skb(0, strp->sk->sk_allocation);
 		if (!skb)
-			return NULL;
+			return ERR_PTR(-ENOMEM);
 
 		swap(strp->anchor, skb);
 		return skb;
@@ -126,8 +131,8 @@ int tls_strp_msg_cow(struct tls_sw_context_rx *ctx)
 		return 0;
 
 	skb = tls_strp_msg_make_copy(strp);
-	if (!skb)
-		return -ENOMEM;
+	if (IS_ERR(skb))
+		return PTR_ERR(skb);
 
 	tls_strp_anchor_free(strp);
 	strp->anchor = skb;
@@ -214,7 +219,7 @@ static int tls_strp_copyin_frag(struct tls_strparser *strp, struct sk_buff *skb,
 	unsigned int nfrag = skb->len / PAGE_SIZE;
 	size_t len, chunk;
 	skb_frag_t *frag;
-	int sz;
+	int sz, err;
 
 	if (unlikely(nfrag >= skb_shinfo(skb)->nr_frags)) {
 		DEBUG_NET_WARN_ON_ONCE(1);
@@ -228,10 +233,14 @@ static int tls_strp_copyin_frag(struct tls_strparser *strp, struct sk_buff *skb,
 	if (!strp->stm.full_len) {
 		/* Assume one page is more than enough for headers */
 		chunk =	min_t(size_t, len, PAGE_SIZE - skb_frag_size(frag));
-		WARN_ON_ONCE(skb_copy_bits(in_skb, offset,
-					   skb_frag_address(frag) +
-					   skb_frag_size(frag),
-					   chunk));
+		err = skb_copy_bits(in_skb, offset,
+				    skb_frag_address(frag) +
+				    skb_frag_size(frag),
+				    chunk);
+		if (unlikely(err)) {
+			tls_strp_abort_strp(strp, err);
+			return err;
+		}
 
 		skb->len += chunk;
 		skb->data_len += chunk;
@@ -266,10 +275,14 @@ static int tls_strp_copyin_frag(struct tls_strparser *strp, struct sk_buff *skb,
 	while (len && strp->stm.full_len > skb->len) {
 		chunk =	min_t(size_t, len, strp->stm.full_len - skb->len);
 		chunk = min_t(size_t, chunk, PAGE_SIZE - skb_frag_size(frag));
-		WARN_ON_ONCE(skb_copy_bits(in_skb, offset,
-					   skb_frag_address(frag) +
-					   skb_frag_size(frag),
-					   chunk));
+		err = skb_copy_bits(in_skb, offset,
+				    skb_frag_address(frag) +
+				    skb_frag_size(frag),
+				    chunk);
+		if (unlikely(err)) {
+			tls_strp_abort_strp(strp, err);
+			return err;
+		}
 
 		skb->len += chunk;
 		skb->data_len += chunk;
@@ -299,8 +312,13 @@ static int tls_strp_copyin_skb(struct tls_strparser *strp, struct sk_buff *skb,
 	chunk = min(chunk, in_len);
 
 	nskb = tls_strp_skb_copy(strp, in_skb, offset, chunk);
-	if (!nskb)
-		return -ENOMEM;
+	if (IS_ERR(nskb)) {
+		int err = PTR_ERR(nskb);
+
+		if (err != -ENOMEM)
+			tls_strp_abort_strp(strp, err);
+		return err;
+	}
 
 	shinfo = skb_shinfo(skb);
 	if (!shinfo->frag_list) {
@@ -361,7 +379,7 @@ static int tls_strp_copyin(read_descriptor_t *desc, struct sk_buff *in_skb,
 		ret = tls_strp_copyin_frag(strp, skb, in_skb, offset, in_len);
 	if (ret < 0) {
 		desc->error = ret;
-		ret = 0;
+		return 0;
 	}
 
 	if (strp->stm.full_len && strp->stm.full_len == skb->len) {
@@ -417,6 +435,7 @@ static int tls_strp_read_copy(struct tls_strparser *strp, bool qshort)
 	}
 
 	shinfo->frag_list = NULL;
+	strp->anchor->unreadable = 0;
 
 	strp->copy_mode = 1;
 	strp->stm.offset = 0;
@@ -425,9 +444,7 @@ static int tls_strp_read_copy(struct tls_strparser *strp, bool qshort)
 	strp->anchor->data_len = 0;
 	strp->anchor->truesize = round_up(need_spc, PAGE_SIZE);
 
-	tls_strp_read_copyin(strp);
-
-	return 0;
+	return tls_strp_read_copyin(strp);
 }
 
 static bool tls_strp_check_queue_ok(struct tls_strparser *strp,
