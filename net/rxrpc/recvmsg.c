@@ -191,6 +191,11 @@ err:
 	call->rx_dec_bsize = 0;
 	call->rx_dec_offset = 0;
 	call->rx_dec_len = 0;
+	/* If the security class aborted the call, we did that outside of the
+	 * I/O thread, so get the I/O thread to disconnect the call.
+	 */
+	if (rxrpc_call_is_complete(call))
+		rxrpc_poke_call(call, rxrpc_call_poke_abort);
 	return ret;
 }
 
