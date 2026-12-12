@@ -229,11 +229,11 @@ static int iris_register_video_device(struct iris_core *core, enum domain_type t
 		goto err_vdev_release;
 	}
 
+	video_set_drvdata(vdev, core);
+
 	ret = video_register_device(vdev, VFL_TYPE_VIDEO, -1);
 	if (ret)
 		goto err_vdev_release;
-
-	video_set_drvdata(vdev, core);
 
 	return 0;
 
