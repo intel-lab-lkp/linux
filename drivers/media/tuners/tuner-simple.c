@@ -413,7 +413,7 @@ static int simple_std_setup(struct dvb_frontend *fe,
 		break;
 	}
 	}
-	if (atv_input[priv->nr])
+	if (priv->nr < TUNER_SIMPLE_MAX && atv_input[priv->nr])
 		simple_set_rf_input(fe, config, cb, atv_input[priv->nr]);
 
 	return 0;
@@ -821,7 +821,7 @@ static void simple_set_dvb(struct dvb_frontend *fe, u8 *buf,
 	{
 		unsigned int new_rf;
 
-		if (dtv_input[priv->nr])
+		if (priv->nr < TUNER_SIMPLE_MAX && dtv_input[priv->nr])
 			new_rf = dtv_input[priv->nr];
 		else
 			switch (delsys) {
@@ -1116,8 +1116,8 @@ struct dvb_frontend *simple_tuner_attach(struct dvb_frontend *fe,
 		tuner_info("type set to %d (%s)\n",
 			   priv->type, priv->tun->name);
 
-	if ((debug) || ((atv_input[priv->nr] > 0) ||
-			(dtv_input[priv->nr] > 0))) {
+	if (priv->nr < TUNER_SIMPLE_MAX &&
+	    (debug || atv_input[priv->nr] || dtv_input[priv->nr])) {
 		if (0 == atv_input[priv->nr])
 			tuner_info("tuner %d atv rf input will be autoselected\n",
 				   priv->nr);
