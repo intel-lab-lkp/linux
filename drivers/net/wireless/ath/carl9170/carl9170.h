@@ -594,6 +594,7 @@ int carl9170_update_beacon(struct ar9170 *ar, const bool submit);
 
 /* LEDs */
 #ifdef CONFIG_CARL9170_LEDS
+void carl9170_led_init_work(struct ar9170 *ar);
 int carl9170_led_register(struct ar9170 *ar);
 void carl9170_led_unregister(struct ar9170 *ar);
 #endif /* CONFIG_CARL9170_LEDS */

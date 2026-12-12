@@ -1804,6 +1804,9 @@ void *carl9170_alloc(size_t priv_size)
 	INIT_WORK(&ar->ampdu_work, carl9170_ampdu_work);
 	INIT_DELAYED_WORK(&ar->stat_work, carl9170_stat_work);
 	INIT_DELAYED_WORK(&ar->tx_janitor, carl9170_tx_janitor);
+#ifdef CONFIG_CARL9170_LEDS
+	carl9170_led_init_work(ar);
+#endif /* CONFIG_CARL9170_LEDS */
 	INIT_LIST_HEAD(&ar->tx_ampdu_list);
 	rcu_assign_pointer(ar->tx_ampdu_iter,
 			   (struct carl9170_sta_tid *) &ar->tx_ampdu_list);

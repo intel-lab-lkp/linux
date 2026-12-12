@@ -161,11 +161,14 @@ void carl9170_led_unregister(struct ar9170 *ar)
 	cancel_delayed_work_sync(&ar->led_work);
 }
 
+void carl9170_led_init_work(struct ar9170 *ar)
+{
+	INIT_DELAYED_WORK(&ar->led_work, carl9170_led_update);
+}
+
 int carl9170_led_register(struct ar9170 *ar)
 {
 	int err;
-
-	INIT_DELAYED_WORK(&ar->led_work, carl9170_led_update);
 
 	err = carl9170_led_register_led(ar, 0, "tx",
 					ieee80211_get_tx_led_name(ar->hw));
