@@ -853,8 +853,13 @@ err_disable_pclk:
 static void meson_mx_sdhc_remove(struct platform_device *pdev)
 {
 	struct meson_mx_sdhc_host *host = platform_get_drvdata(pdev);
+	int irq;
 
 	mmc_remove_host(host->mmc);
+
+	irq = platform_get_irq(pdev, 0);
+	if (irq > 0)
+		disable_irq(irq);
 
 	meson_mx_sdhc_disable_clks(host->mmc);
 
