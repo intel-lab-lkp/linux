@@ -226,13 +226,6 @@ int tegra_output_init(struct drm_device *drm, struct tegra_output *output)
 {
 	int connector_type;
 
-	/*
-	 * The connector is now registered and ready to receive hotplug events
-	 * so the hotplug interrupt can be enabled.
-	 */
-	if (output->hpd_gpio)
-		enable_irq(output->hpd_irq);
-
 	connector_type = output->connector.connector_type;
 	/*
 	 * Create a CEC notifier for HDMI connector.
@@ -247,6 +240,13 @@ int tegra_output_init(struct drm_device *drm, struct tegra_output *output)
 		if (!output->cec)
 			return -ENOMEM;
 	}
+
+	/*
+	 * The connector is now registered and ready to receive hotplug events
+	 * so the hotplug interrupt can be enabled.
+	 */
+	if (output->hpd_gpio)
+		enable_irq(output->hpd_irq);
 
 	return 0;
 }
