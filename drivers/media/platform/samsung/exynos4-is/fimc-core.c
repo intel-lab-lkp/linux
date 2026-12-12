@@ -1100,7 +1100,10 @@ static int fimc_suspend(struct device *dev)
 static void fimc_remove(struct platform_device *pdev)
 {
 	struct fimc_dev *fimc = platform_get_drvdata(pdev);
+	int irq = platform_get_irq(pdev, 0);
 
+	if (irq > 0)
+		devm_free_irq(&pdev->dev, irq, fimc);
 	pm_runtime_disable(&pdev->dev);
 	if (!pm_runtime_status_suspended(&pdev->dev))
 		clk_disable(fimc->clock[CLK_GATE]);
