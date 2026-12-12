@@ -46,6 +46,9 @@ struct vhci_device {
 
 	/* vhci_tx thread sleeps for this queue */
 	wait_queue_head_t waitq_tx;
+
+	/* vhci_rx waits here until tx is done with a request */
+	wait_queue_head_t waitq_rx;
 };
 
 /* urb->hcpriv, use container_of() */
@@ -55,6 +58,9 @@ struct vhci_priv {
 
 	struct vhci_device *vdev;
 	struct urb *urb;
+
+	bool tx_done;
+	bool sent;
 };
 
 struct vhci_unlink {
@@ -130,7 +136,8 @@ int vhci_init_attr_group(void);
 void vhci_finish_attr_group(void);
 
 /* vhci_rx.c */
-struct urb *pickup_urb_and_free_priv(struct vhci_device *vdev, __u32 seqnum);
+struct urb *pickup_urb_and_free_priv(struct vhci_device *vdev, __u32 seqnum,
+				     bool need_sent, bool *busy);
 int vhci_rx_loop(void *data);
 
 /* vhci_tx.c */

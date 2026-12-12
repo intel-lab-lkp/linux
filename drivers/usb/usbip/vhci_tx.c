@@ -49,6 +49,19 @@ static struct vhci_priv *dequeue_from_priv_tx(struct vhci_device *vdev)
 	return NULL;
 }
 
+static void vhci_tx_complete(struct vhci_device *vdev, struct vhci_priv *priv,
+			     bool sent)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&vdev->priv_lock, flags);
+	priv->sent = sent;
+	priv->tx_done = true;
+	spin_unlock_irqrestore(&vdev->priv_lock, flags);
+
+	wake_up_all(&vdev->waitq_rx);
+}
+
 static int vhci_send_cmd_submit(struct vhci_device *vdev)
 {
 	struct usbip_iso_packet_descriptor *iso_buffer = NULL;
@@ -84,6 +97,7 @@ static int vhci_send_cmd_submit(struct vhci_device *vdev)
 
 		iov = kzalloc_objs(*iov, iovnum);
 		if (!iov) {
+			vhci_tx_complete(vdev, priv, false);
 			usbip_event_add(&vdev->ud, SDEV_EVENT_ERROR_MALLOC);
 			return -ENOMEM;
 		}
@@ -125,6 +139,7 @@ static int vhci_send_cmd_submit(struct vhci_device *vdev)
 
 			iso_buffer = usbip_alloc_iso_desc_pdu(urb, &len);
 			if (!iso_buffer) {
+				vhci_tx_complete(vdev, priv, false);
 				usbip_event_add(&vdev->ud,
 						SDEV_EVENT_ERROR_MALLOC);
 				goto err_iso_buffer;
@@ -141,10 +156,13 @@ static int vhci_send_cmd_submit(struct vhci_device *vdev)
 		if (ret != txsize) {
 			pr_err("sendmsg failed!, ret=%d for %zd\n", ret,
 			       txsize);
+			vhci_tx_complete(vdev, priv, false);
 			usbip_event_add(&vdev->ud, VDEV_EVENT_ERROR_TCP);
 			err = -EPIPE;
 			goto err_tx;
 		}
+
+		vhci_tx_complete(vdev, priv, true);
 
 		kfree(iov);
 		/* This is only for isochronous case */

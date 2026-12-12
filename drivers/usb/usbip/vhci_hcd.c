@@ -994,7 +994,9 @@ static void vhci_cleanup_unlink_list(struct vhci_device *vdev,
 	list_for_each_entry_safe(unlink, tmp, unlink_list, list) {
 		struct urb *urb;
 
-		urb = pickup_urb_and_free_priv(vdev, unlink->unlink_seqnum);
+		urb = pickup_urb_and_free_priv(vdev,
+					       unlink->unlink_seqnum,
+					       false, NULL);
 		if (!urb) {
 			list_del(&unlink->list);
 			kfree(unlink);
@@ -1142,6 +1144,7 @@ static void vhci_device_init(struct vhci_device *vdev)
 	spin_lock_init(&vdev->priv_lock);
 
 	init_waitqueue_head(&vdev->waitq_tx);
+	init_waitqueue_head(&vdev->waitq_rx);
 
 	vdev->ud.eh_ops.shutdown = vhci_shutdown_connection;
 	vdev->ud.eh_ops.reset = vhci_device_reset;

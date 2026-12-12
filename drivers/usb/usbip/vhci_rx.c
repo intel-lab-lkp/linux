@@ -10,14 +10,26 @@
 #include "vhci.h"
 
 /* get URB from transmitted urb queue. caller must hold vdev->priv_lock */
-struct urb *pickup_urb_and_free_priv(struct vhci_device *vdev, __u32 seqnum)
+struct urb *pickup_urb_and_free_priv(struct vhci_device *vdev, __u32 seqnum,
+				     bool need_sent, bool *busy)
 {
 	struct vhci_priv *priv, *tmp;
 	struct urb *urb = NULL;
 	int status;
 
+	lockdep_assert_held(&vdev->priv_lock);
+	if (busy)
+		*busy = false;
+
 	list_for_each_entry_safe(priv, tmp, &vdev->priv_rx, list) {
 		if (priv->seqnum != seqnum)
+			continue;
+		if (need_sent && !priv->tx_done) {
+			if (busy)
+				*busy = true;
+			return NULL;
+		}
+		if (need_sent && !priv->sent)
 			continue;
 
 		urb = priv->urb;
@@ -52,6 +64,44 @@ struct urb *pickup_urb_and_free_priv(struct vhci_device *vdev, __u32 seqnum)
 	return urb;
 }
 
+static bool vhci_priv_tx_busy(struct vhci_device *vdev, __u32 seqnum)
+{
+	struct vhci_priv *priv;
+	unsigned long flags;
+	bool busy = false;
+
+	spin_lock_irqsave(&vdev->priv_lock, flags);
+	list_for_each_entry(priv, &vdev->priv_rx, list) {
+		if (priv->seqnum == seqnum) {
+			busy = !priv->tx_done;
+			break;
+		}
+	}
+	spin_unlock_irqrestore(&vdev->priv_lock, flags);
+	return busy;
+}
+
+static struct urb *vhci_wait_and_pickup_urb(struct vhci_device *vdev,
+					    __u32 seqnum)
+{
+	for (;;) {
+		unsigned long flags;
+		bool busy = false;
+		struct urb *urb;
+
+		spin_lock_irqsave(&vdev->priv_lock, flags);
+		urb = pickup_urb_and_free_priv(vdev, seqnum, true, &busy);
+		spin_unlock_irqrestore(&vdev->priv_lock, flags);
+		if (urb || !busy)
+			return urb;
+		if (kthread_should_stop())
+			return NULL;
+		wait_event_interruptible(vdev->waitq_rx,
+					 !vhci_priv_tx_busy(vdev, seqnum) ||
+					 kthread_should_stop());
+	}
+}
+
 static void vhci_recv_ret_submit(struct vhci_device *vdev,
 				 struct usbip_header *pdu)
 {
@@ -61,9 +111,7 @@ static void vhci_recv_ret_submit(struct vhci_device *vdev,
 	struct urb *urb;
 	unsigned long flags;
 
-	spin_lock_irqsave(&vdev->priv_lock, flags);
-	urb = pickup_urb_and_free_priv(vdev, pdu->base.seqnum);
-	spin_unlock_irqrestore(&vdev->priv_lock, flags);
+	urb = vhci_wait_and_pickup_urb(vdev, pdu->base.seqnum);
 
 	if (!urb) {
 		pr_err("cannot find a urb of seqnum %u max seqnum %u\n",
@@ -153,9 +201,7 @@ static void vhci_recv_ret_unlink(struct vhci_device *vdev,
 		return;
 	}
 
-	spin_lock_irqsave(&vdev->priv_lock, flags);
-	urb = pickup_urb_and_free_priv(vdev, unlink->unlink_seqnum);
-	spin_unlock_irqrestore(&vdev->priv_lock, flags);
+	urb = vhci_wait_and_pickup_urb(vdev, unlink->unlink_seqnum);
 
 	if (!urb) {
 		/*
