@@ -2377,7 +2377,8 @@ static int create_cache_policy(struct cache *cache, struct cache_args *ca,
 
 /*
  * We want the discard block size to be at least the size of the cache
- * block size and have no more than 2^14 discard blocks across the origin.
+ * block size and have no more than 2^14 discard blocks across the origin,
+ * unless that needs a discard block too big for the discard granularity.
  */
 #define MAX_DISCARD_BLOCKS (1 << 14)
 
@@ -2393,7 +2394,8 @@ static sector_t calculate_discard_block_size(sector_t cache_block_size,
 	sector_t discard_block_size = cache_block_size;
 
 	if (origin_size)
-		while (too_many_discard_blocks(discard_block_size, origin_size))
+		while (too_many_discard_blocks(discard_block_size, origin_size) &&
+		       discard_block_size * 2 <= UINT_MAX >> SECTOR_SHIFT)
 			discard_block_size *= 2;
 
 	return discard_block_size;
@@ -2524,8 +2526,8 @@ static int cache_create(struct cache_args *ca, struct cache **result)
 	discard_block_size =
 		calculate_discard_block_size(cache->sectors_per_block,
 					     cache->origin_sectors);
-	if (discard_block_size > U32_MAX) {
-		*error = "Discard block size exceeds 32 bits";
+	if (dm_sector_div_up(cache->origin_sectors, discard_block_size) > INT_MAX) {
+		*error = "Too many discard blocks";
 		r = -EOVERFLOW;
 		goto bad;
 	}
@@ -3524,8 +3526,8 @@ static void set_discard_limits(struct cache *cache, struct queue_limits *limits)
 
 	if (!cache->features.discard_passdown) {
 		/* No passdown is done so setting own virtual limits */
-		limits->max_hw_discard_sectors = min_t(sector_t, cache->discard_block_size * 1024,
-						       cache->origin_sectors);
+		limits->max_hw_discard_sectors = min3((sector_t)cache->discard_block_size * 1024,
+						      cache->origin_sectors, UINT_MAX);
 		limits->discard_granularity = cache->discard_block_size << SECTOR_SHIFT;
 		return;
 	}
