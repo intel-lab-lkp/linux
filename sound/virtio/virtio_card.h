@@ -86,6 +86,14 @@ struct virtio_snd {
 /* Message completion timeout in milliseconds (module parameter). */
 extern u32 virtsnd_msg_timeout_ms;
 
+/* msecs_to_jiffies() interprets values above INT_MAX as infinite. */
+static inline unsigned long virtsnd_control_timeout(void)
+{
+	return msecs_to_jiffies(clamp_t(u32, READ_ONCE(virtsnd_msg_timeout_ms),
+				       1, INT_MAX));
+}
+
+
 static inline struct virtio_snd_queue *
 virtsnd_control_queue(struct virtio_snd *snd)
 {
