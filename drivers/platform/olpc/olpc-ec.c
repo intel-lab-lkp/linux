@@ -442,6 +442,7 @@ static int olpc_ec_probe(struct platform_device *pdev)
 	return 0;
 
 error:
+	cancel_work_sync(&ec->worker);
 	ec_priv = NULL;
 	kfree(ec);
 	return err;
