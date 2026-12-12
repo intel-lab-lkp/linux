@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+# Copyright 2025 Vasiliy Doylov <nekocwd@mainlining.org>
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/i2c/onnn,lc898217xc.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: ON Semiconductor LC89821x Voice Coil Motor (VCM) Lens
+
+maintainers:
+  - Vasiliy Doylov <nekocwd@mainlining.org>
+  - Frieder Hannenheim <git@fhannenheim.net>
+
+description: |
+  The ON Semiconductor LC898217XC and LC898219XI are closed-loop autofocus
+  voice coil motor (VCM) controllers for camera modules, controlled via an
+  I2C-compatible 2-wire serial interface at clock rates up to 1 MHz.
+
+  Both devices integrate Hall-effect position feedback, an A/D converter,
+  offset and bias D/A converters, a 128-byte calibration EEPROM, and a
+  constant-current coil driver (10-bit 110 mA on LC898217XC, 140 mA with
+  an integrated Hall element and temperature sensor on LC898219XI).
+
+properties:
+  compatible:
+    enum:
+      - onnn,lc898217xc
+      - onnn,lc898219xi
+
+  reg:
+    maxItems: 1
+
+  vdd-supply:
+    description:
+      Regulator providing the VDD supply (2.6 V to 3.3 V) for the controller
+      and voice coil driver.
+
+required:
+  - compatible
+  - reg
+  - vdd-supply
+
+additionalProperties: false
+
+examples:
+  - |
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        camera-lens@74 {
+            compatible = "onnn,lc898217xc";
+            reg = <0x74>;
+
+            vdd-supply = <&mt6358_vcamio_reg>;
+        };
+    };
+
+...
