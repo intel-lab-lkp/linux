@@ -732,8 +732,7 @@ static irqreturn_t mmc_omap_irq(int irq, void *dev_id)
 
 	if (host->cmd == NULL && host->data == NULL) {
 		status = OMAP_MMC_READ(host, STAT);
-		dev_info(mmc_dev(host->slots[0]->mmc),
-			 "Spurious IRQ 0x%04x\n", status);
+		dev_info(host->dev, "Spurious IRQ 0x%04x\n", status);
 		if (status != 0) {
 			OMAP_MMC_WRITE(host, STAT, status);
 			OMAP_MMC_WRITE(host, IE, 0);
