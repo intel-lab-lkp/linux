@@ -593,8 +593,10 @@ static int csi2dc_of_parse(struct csi2dc_device *csi2dc,
 			csi2dc->clk_gated ? "gated" : "free running");
 	}
 
+	/* fwnode_graph_get_next_endpoint() drops a reference on @prev */
 	output_fwnode = fwnode_graph_get_next_endpoint
-				(of_fwnode_handle(of_node), input_fwnode);
+				(of_fwnode_handle(of_node),
+				 fwnode_handle_get(input_fwnode));
 
 	if (output_fwnode)
 		ret = v4l2_fwnode_endpoint_parse(output_fwnode,
