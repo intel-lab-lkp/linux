@@ -1697,8 +1697,12 @@ error_free_ceudev:
 static void ceu_remove(struct platform_device *pdev)
 {
 	struct ceu_device *ceudev = platform_get_drvdata(pdev);
+	int irq = platform_get_irq(pdev, 0);
 
 	pm_runtime_disable(ceudev->dev);
+
+	if (irq > 0)
+		devm_free_irq(ceudev->dev, irq, ceudev);
 
 	v4l2_async_nf_unregister(&ceudev->notifier);
 
