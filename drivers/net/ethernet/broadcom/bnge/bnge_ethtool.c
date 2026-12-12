@@ -1863,8 +1863,66 @@ static int bnge_set_rxnfc(struct net_device *dev, struct ethtool_rxnfc *cmd)
 	return rc;
 }
 
+static void bnge_get_channels(struct net_device *dev,
+			      struct ethtool_channels *channel)
+{
+	struct bnge_net *bn = netdev_priv(dev);
+	struct bnge_dev *bd = bn->bd;
+	u16 max_rx, max_tx;
+
+	channel->max_combined = bnge_max_channels(bd, true);
+
+	/* RX and TX channels share the NQs, so report a pair that can be set
+	 * together, not two values that each need the other side at 1.
+	 */
+	bnge_max_separate_channels(bd, &max_rx, &max_tx);
+	channel->max_rx = max_rx;
+	channel->max_tx = max_tx;
+	channel->max_other = 0;
+
+	if (bd->flags & BNGE_EN_SHARED_CHNL) {
+		channel->combined_count = bd->rx_nr_rings;
+	} else {
+		channel->rx_count = bd->rx_nr_rings;
+		channel->tx_count = bd->tx_nr_rings_per_tc;
+	}
+}
+
+static int bnge_set_channels(struct net_device *dev,
+			     struct ethtool_channels *channel)
+{
+	struct bnge_net *bn = netdev_priv(dev);
+	bool sh = !!channel->combined_count;
+	u32 rx, tx;
+	int rc;
+
+	if (channel->other_count)
+		return -EINVAL;
+
+	if (sh && (channel->rx_count || channel->tx_count))
+		return -EINVAL;
+
+	if (!sh && (!channel->rx_count || !channel->tx_count))
+		return -EINVAL;
+
+	rx = sh ? channel->combined_count : channel->rx_count;
+	tx = sh ? channel->combined_count : channel->tx_count;
+	if (rx > U16_MAX || tx > U16_MAX)
+		return -EINVAL;
+
+	rc = bnge_change_channels(bn, rx, tx, sh);
+	if (rc == -ENOSPC)
+		netdev_warn(dev, "Not enough resources for the channels\n");
+
+	return rc;
+}
+
 static const struct ethtool_ops bnge_ethtool_ops = {
 	.cap_link_lanes_supported	= 1,
+	/* A channel change calls netif_set_real_num_queues() when it reopens
+	 * the device, which needs RTNL; the instance lock alone is not enough.
+	 */
+	.op_needs_rtnl		= ETHTOOL_OP_NEEDS_RTNL_SCHANNELS,
 	.get_link_ksettings	= bnge_get_link_ksettings,
 	.set_link_ksettings	= bnge_set_link_ksettings,
 	.get_drvinfo		= bnge_get_drvinfo,
@@ -1897,6 +1955,8 @@ static const struct ethtool_ops bnge_ethtool_ops = {
 	.remove_rxfh_context	= bnge_remove_rxfh_context,
 	.get_rxnfc		= bnge_get_rxnfc,
 	.set_rxnfc		= bnge_set_rxnfc,
+	.get_channels		= bnge_get_channels,
+	.set_channels		= bnge_set_channels,
 };
 
 void bnge_set_ethtool_ops(struct net_device *dev)
