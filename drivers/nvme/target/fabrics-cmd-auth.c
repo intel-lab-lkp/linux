@@ -29,6 +29,7 @@ static void nvmet_auth_expired_work(struct work_struct *work)
 		 __func__, sq->ctrl->cntlid, sq->qid, sq->dhchap_tid);
 	sq->dhchap_step = NVME_AUTH_DHCHAP_MESSAGE_NEGOTIATE;
 	sq->dhchap_tid = -1;
+	nvmet_auth_sq_free(sq);
 out_unlock:
 	mutex_unlock(&sq->auth_lock);
 }
@@ -428,6 +429,8 @@ done:
 		pr_debug("%s: ctrl %d qid %d nvme status %x error loc %d\n",
 			 __func__, ctrl->cntlid, req->sq->qid,
 			 status, req->error_loc);
+	if (status && req->sq->dhchap_step == NVME_AUTH_DHCHAP_MESSAGE_SUCCESS2)
+		goto complete;
 	if (req->sq->dhchap_step != NVME_AUTH_DHCHAP_MESSAGE_SUCCESS2 &&
 	    req->sq->dhchap_step != NVME_AUTH_DHCHAP_MESSAGE_FAILURE2) {
 		unsigned long auth_expire = min_t(u64, MAX_JIFFY_OFFSET,
@@ -647,7 +650,17 @@ void nvmet_execute_auth_receive(struct nvmet_req *req)
 	status = nvmet_copy_to_sgl(req, 0, d, al);
 	kfree(d);
 done:
-	if (req->sq->dhchap_step == NVME_AUTH_DHCHAP_MESSAGE_SUCCESS2)
+	if (req->sq->dhchap_step == NVME_AUTH_DHCHAP_MESSAGE_SUCCESS2 &&
+	    req->sq->sc_c != NVME_AUTH_SECP_NOSC && req->sq->dhchap_s2) {
+		if (!status) {
+			unsigned long auth_expire = min_t(u64, MAX_JIFFY_OFFSET,
+				(u64)(ctrl->kato ? ctrl->kato : 120) * HZ);
+
+			req->sq->auth_expiry_active = true;
+			mod_delayed_work(system_percpu_wq,
+					 &req->sq->auth_expired_work, auth_expire);
+		}
+	} else if (req->sq->dhchap_step == NVME_AUTH_DHCHAP_MESSAGE_SUCCESS2)
 		nvmet_auth_sq_free(req->sq);
 	else if (req->sq->dhchap_step == NVME_AUTH_DHCHAP_MESSAGE_FAILURE1) {
 		nvmet_auth_sq_free(req->sq);
