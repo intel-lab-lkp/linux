@@ -983,6 +983,11 @@ mt7921_ampdu_action(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 		mt7921_mcu_uni_tx_ba(dev, params, false);
 		break;
 	case IEEE80211_AMPDU_TX_START:
+		if (is_mt7902(&dev->mt76) && dev->mphy.chandef.chan &&
+		    dev->mphy.chandef.chan->band == NL80211_BAND_2GHZ) {
+			ret = -EOPNOTSUPP;
+			break;
+		}
 		set_bit(tid, &msta->deflink.wcid.ampdu_state);
 		ret = IEEE80211_AMPDU_TX_START_IMMEDIATE;
 		break;
