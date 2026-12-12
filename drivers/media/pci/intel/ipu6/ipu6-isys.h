@@ -143,6 +143,8 @@ struct ipu6_isys {
 	struct list_head framebuflist_fw;
 	struct v4l2_async_notifier notifier;
 	struct ida streams;
+
+	bool removing;
 };
 
 struct isys_fw_msgs {

@@ -825,10 +825,15 @@ static void ipu7_dispatch_csi2_isr(struct ipu6_isys *isys, u32 status)
 irqreturn_t ipu7_isys_isr(struct ipu6_bus_device *adev)
 {
 	struct ipu6_isys *isys = ipu6_bus_get_drvdata(adev);
-	void __iomem *base = isys->pdata->base;
+	void __iomem *base;
 	u32 status_sw, status_csi;
 	u32 csi_offset, sw_offset;
 	int pm_status;
+
+	if (!isys || READ_ONCE(isys->removing))
+		return IRQ_NONE;
+
+	base = isys->pdata->base;
 
 	pm_status = pm_runtime_get_if_active(&adev->auxdev.dev);
 	if (!pm_status)

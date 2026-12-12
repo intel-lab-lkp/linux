@@ -13,6 +13,7 @@
 #include <linux/dma-mapping.h>
 #include <linux/err.h>
 #include <linux/firmware.h>
+#include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/irqreturn.h>
 #include <linux/list.h>
@@ -1068,10 +1069,14 @@ static void isys_remove(struct auxiliary_device *auxdev)
 
 	ida_destroy(&isys->streams);
 
-	free_fw_msg_bufs(isys);
-
 	isys_unregister_devices(isys);
 	isys_notifier_cleanup(isys);
+
+	WRITE_ONCE(isys->removing, true);
+	if (isys->adev->isp->pdev->irq)
+		synchronize_irq(isys->adev->isp->pdev->irq);
+
+	free_fw_msg_bufs(isys);
 
 	cpu_latency_qos_remove_request(&isys->pm_qos);
 
