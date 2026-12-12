@@ -721,6 +721,7 @@ static int register_trigger(char *glob,
 	ret = trace_event_trigger_enable_disable(file, 1);
 	if (ret < 0) {
 		list_del_rcu(&data->list);
+		trace_event_trigger_enable_disable(file, 0);
 		update_cond_flag(file);
 	}
 	return ret;
@@ -1893,6 +1894,7 @@ int event_enable_register_trigger(char *glob,
 	ret = trace_event_trigger_enable_disable(file, 1);
 	if (ret < 0) {
 		list_del_rcu(&data->list);
+		trace_event_trigger_enable_disable(file, 0);
 		update_cond_flag(file);
 	}
 	return ret;
