@@ -428,6 +428,7 @@ nfsd4_block_get_device_info_scsi(struct super_block *sb,
 	if (ret) {
 		pr_err("pNFS: failed to register key for device %s.\n",
 			sb->s_id);
+		ret = -EINVAL;
 		goto out_free_dev;
 	}
 
@@ -436,6 +437,7 @@ nfsd4_block_get_device_info_scsi(struct super_block *sb,
 	if (ret) {
 		pr_err("pNFS: failed to reserve device %s.\n",
 			sb->s_id);
+		ret = -EINVAL;
 		goto out_free_dev;
 	}
 
