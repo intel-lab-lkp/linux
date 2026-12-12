@@ -31,6 +31,8 @@ static int mte_dump_tag_range(struct coredump_params *cprm,
 
 	for (addr = start; addr < start + len; addr += PAGE_SIZE) {
 		struct page *page = get_dump_page(addr, &locked);
+		struct folio *folio;
+		bool tagged;
 
 		/*
 		 * get_dump_page() returns NULL when encountering an empty
@@ -46,8 +48,15 @@ static int mte_dump_tag_range(struct coredump_params *cprm,
 		/*
 		 * Pages mapped in user space as !pte_access_permitted() (e.g.
 		 * PROT_EXEC only) may not have the PG_mte_tagged flag set.
+		 * hugetlb keeps the flag on the folio, not on each page.
 		 */
-		if (!page_mte_tagged(page)) {
+		folio = page_folio(page);
+		if (folio_test_hugetlb(folio))
+			tagged = folio_test_hugetlb_mte_tagged(folio);
+		else
+			tagged = page_mte_tagged(page);
+
+		if (!tagged) {
 			put_page(page);
 			dump_skip(cprm, MTE_PAGE_TAG_STORAGE);
 			continue;
