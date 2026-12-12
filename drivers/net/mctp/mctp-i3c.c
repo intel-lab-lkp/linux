@@ -316,8 +316,15 @@ static void mctp_i3c_remove_device(struct mctp_i3c_bus *mbus,
 				   struct mctp_i3c_device *mi)
 __must_hold(&mbus->devs_lock)
 {
-	/* Ensure the tx thread isn't using the device */
+	/* Unlink under mbus->devs_lock first so mctp_i3c_lookup() cannot
+	 * acquire a new reference, then wait for any in-flight tx_thread
+	 * user and release mi->lock before draining IBIs (mctp_i3c_read()
+	 * acquires mi->lock on the ordered IBI workqueue).
+	 */
+	list_del(&mi->list);
+
 	mutex_lock(&mi->lock);
+	mutex_unlock(&mi->lock);
 
 	/* Counterpart of mctp_i3c_setup */
 	i3c_device_disable_ibi(mi->i3c);
@@ -325,10 +332,6 @@ __must_hold(&mbus->devs_lock)
 
 	/* Counterpart of mctp_i3c_add_device */
 	i3cdev_set_drvdata(mi->i3c, NULL);
-	list_del(&mi->list);
-
-	/* Safe to unlock after removing from the list */
-	mutex_unlock(&mi->lock);
 	kfree(mi);
 }
 
