@@ -131,14 +131,15 @@ menu "Zsmalloc allocator options"
 comment "Zsmalloc is a common backend allocator for zswap & zram"
 
 config ZSMALLOC_CHAIN_SIZE
-	int "Maximum number of physical pages per-zspage"
+	int "Maximum number of chain elements per-zspage"
 	default 8
 	range 4 16
 	help
-	  This option sets the upper limit on the number of physical pages
-	  that a zmalloc page (zspage) can consist of. The optimal zspage
-	  chain size is calculated for each size class during the
-	  initialization of the pool.
+	  This option sets the upper limit on the number of chain elements
+	  that a zsmalloc page (zspage) can consist of. Each element is a
+	  single page, or a multi-page allocation when ZSMALLOC_MULTI_PAGES
+	  is enabled. The optimal zspage chain size is calculated for each
+	  size class during the initialization of the pool.
 
 	  Changing this option can alter the characteristics of size classes,
 	  such as the number of pages per zspage and the number of objects
@@ -147,6 +148,45 @@ config ZSMALLOC_CHAIN_SIZE
 	  characteristics.
 
 	  For more information, see zsmalloc documentation.
+
+config ZSMALLOC_MULTI_PAGES
+	bool "support zsmalloc multiple pages"
+	depends on ZSMALLOC && !HIGHMEM && 64BIT
+	help
+	  This option configures zsmalloc to support allocations larger than
+	  PAGE_SIZE, enabling compression across multiple pages. The size of
+	  these multiple pages is determined by the configured
+	  ZSMALLOC_MULTI_PAGES_ORDER.
+
+	  Multi-page size classes can hold more objects per zspage than the
+	  single-page ones.  On 32-bit architectures whose physical address
+	  width leaves only a few bits for the object index in the zsmalloc
+	  handle, such a class no longer fits, so this option is limited to
+	  64-bit.
+
+	  Enabling this option introduces size classes backed by higher-order
+	  compound pages (up to order 3).  Unlike order-0 zspages, these are not
+	  marked PageMovable and are allocated without __GFP_MOVABLE, so they
+	  stay out of ZONE_MOVABLE and cannot be moved by core-MM page migration
+	  (memory compaction, CMA, memory hotremove).  zsmalloc's internal
+	  compaction still works on them.  Higher-order allocations are also
+	  more likely to fail under memory pressure; the failure is returned to
+	  the caller.
+
+config ZSMALLOC_MULTI_PAGES_ORDER
+	int "zsmalloc multiple pages order"
+	default 2
+	range 1 3
+	depends on ZSMALLOC_MULTI_PAGES
+	help
+	  This option is used to configure zsmalloc to support the compression
+	  of multiple pages.  A multi-page object occupies
+	  PAGE_SIZE << ZSMALLOC_MULTI_PAGES_ORDER bytes.
+
+	  The order is capped at PAGE_ALLOC_COSTLY_ORDER (3): past that
+	  point the buddy allocator treats the allocation as costly, and the
+	  reclaim and fragmentation cost outweighs the benefit of compressing
+	  larger blocks.
 
 endmenu
 
