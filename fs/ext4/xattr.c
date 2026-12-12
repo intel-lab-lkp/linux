@@ -1742,6 +1742,25 @@ static int ext4_xattr_set_entry(struct ext4_xattr_info *i,
 	}
 
 	/*
+	 * Removing an entry shifts the tail of the entry list left by
+	 * EXT4_XATTR_LEN(name_len), starting at s->here.  That is only
+	 * well defined when s->here is a real entry that ends at or
+	 * before the list terminator.  A stale search state (see
+	 * ext4_xattr_ibody_find() returning without searching when
+	 * EXT4_STATE_XATTR is clear) can leave s->here at the insertion
+	 * point, which makes the subtraction in the removal path wrap to
+	 * a huge size_t and memmove() run out of bounds.
+	 */
+	if (!i->value &&
+	    (s->not_found ||
+	     (void *)last < (void *)here + EXT4_XATTR_LEN(name_len))) {
+		EXT4_ERROR_INODE(inode,
+				 "corrupted xattr: invalid entry removal");
+		ret = -EFSCORRUPTED;
+		goto out;
+	}
+
+	/*
 	 * Getting access to old and new ea inodes is subject to failures.
 	 * Finish that work before doing any modifications to the xattr data.
 	 */
