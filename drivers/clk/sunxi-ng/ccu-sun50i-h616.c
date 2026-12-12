@@ -1164,7 +1164,7 @@ static struct ccu_mux_nb sun50i_h616_gpu_nb = {
 	.common		= &gpu0_clk.common,
 	.cm		= &gpu0_clk.mux,
 	.delay_us	= 1, /* manual doesn't really say */
-	.bypass_index	= 1, /* GPU_CLK1@400MHz */
+	.bypass_index	= 1, /* GPU_CLK1@300MHz */
 };
 
 static struct ccu_pll_nb sun50i_h616_pll_gpu_nb = {
@@ -1224,11 +1224,11 @@ static int sun50i_h616_ccu_probe(struct platform_device *pdev)
 	writel(val, reg + SUN50I_H616_PLL_AUDIO_REG);
 
 	/*
-	 * Set the input-divider for the gpu1 clock to 3, to reach a safe 400 MHz.
+	 * Set the input-divider for the gpu1 clock to 4, to reach a safe 300 MHz.
 	 */
 	val = readl(reg + SUN50I_H616_GPU_CLK1_REG);
 	val &= ~GENMASK(1, 0);
-	val |= 2;
+	val |= 3;
 	writel(val, reg + SUN50I_H616_GPU_CLK1_REG);
 
 	/*
