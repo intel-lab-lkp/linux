@@ -25,8 +25,9 @@ args = parser.parse_args()
 
 re_NUMBER = re.compile(r'\.[0-9]+')
 
-def getsizes(file, format):
-    sym = {}
+def getsizes(file, groups):
+    sizes = {label: {} for label, types in groups}
+    by_type = {t: sizes[label] for label, types in groups for t in types}
     nm = "nm"
     if args.prefix:
         nm = "{}nm".format(args.prefix)
@@ -36,7 +37,8 @@ def getsizes(file, format):
             if line.startswith("\n") or ":" in line:
                 continue
             size, type, name = line.split()
-            if type in format:
+            sym = by_type.get(type)
+            if sym is not None:
                 # strip generated symbols
                 if name.startswith("__mod_"): continue
                 if name.startswith("__se_sys"): continue
@@ -49,11 +51,9 @@ def getsizes(file, format):
                 # statics and some other optimizations adds random .NUMBER
                 name = re_NUMBER.sub('', name)
                 sym[name] = sym.get(name, 0) + int(size, 16)
-    return sym
+    return sizes
 
-def calc(oldfile, newfile, format):
-    old = getsizes(oldfile, format)
-    new = getsizes(newfile, format)
+def calc(old, new):
     grow, shrink, add, remove, up, down = 0, 0, 0, 0, 0, 0
     delta, common = [], {}
     otot, ntot = 0, 0
@@ -83,11 +83,11 @@ def calc(oldfile, newfile, format):
         delta.append((d, name))
 
     delta.sort(reverse=True)
-    return grow, shrink, add, remove, up, down, delta, old, new, otot, ntot
+    return grow, shrink, add, remove, up, down, delta, otot, ntot
 
-def print_result(symboltype, symbolformat):
-    grow, shrink, add, remove, up, down, delta, old, new, otot, ntot = \
-    calc(args.file_old, args.file_new, symbolformat)
+def print_result(symboltype, old, new):
+    grow, shrink, add, remove, up, down, delta, otot, ntot = \
+        calc(old, new)
 
     print("add/remove: %s/%s grow/shrink: %s/%s up/down: %s/%s (%s)" % \
           (add, remove, grow, shrink, up, -down, up-down))
@@ -102,12 +102,15 @@ def print_result(symboltype, symbolformat):
     print("Total: Before=%d, After=%d, chg %+.2f%%" % (otot, ntot, percent))
 
 if args.c:
-    print_result("Function", "tTwW")
-    print_result("Data", "dDbBvV")
-    print_result("RO Data", "rR")
+    groups = [("Function", "tTwW"), ("Data", "dDbBvV"), ("RO Data", "rR")]
 elif args.d:
-    print_result("Data", "dDbBrRvV")
+    groups = [("Data", "dDbBrRvV")]
 elif args.t:
-    print_result("Function", "tTwW")
+    groups = [("Function", "tTwW")]
 else:
-    print_result("Function", "tTdDbBrRvVwW")
+    groups = [("Function", "tTdDbBrRvVwW")]
+
+old = getsizes(args.file_old, groups)
+new = getsizes(args.file_new, groups)
+for label, types in groups:
+    print_result(label, old.pop(label), new.pop(label))
