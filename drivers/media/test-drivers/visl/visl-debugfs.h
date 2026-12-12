@@ -13,6 +13,7 @@
 
 #ifdef CONFIG_VISL_DEBUGFS
 
+void visl_bitstream_init(struct visl_dev *dev);
 int visl_debugfs_init(struct visl_dev *dev);
 int visl_debugfs_bitstream_init(struct visl_dev *dev);
 void visl_trace_bitstream(struct visl_ctx *ctx, struct visl_run *run);
@@ -22,6 +23,7 @@ void visl_debugfs_deinit(struct visl_dev *dev);
 
 #else
 
+static inline void visl_bitstream_init(struct visl_dev *dev) {}
 static inline int visl_debugfs_init(struct visl_dev *dev)
 {
 	return 0;

@@ -15,11 +15,15 @@
 
 #include "visl-debugfs.h"
 
+void visl_bitstream_init(struct visl_dev *dev)
+{
+	INIT_LIST_HEAD(&dev->bitstream_blobs);
+	mutex_init(&dev->bitstream_lock);
+}
+
 int visl_debugfs_init(struct visl_dev *dev)
 {
 	dev->debugfs_root = debugfs_create_dir("visl", NULL);
-	INIT_LIST_HEAD(&dev->bitstream_blobs);
-	mutex_init(&dev->bitstream_lock);
 
 	if (IS_ERR(dev->debugfs_root))
 		return PTR_ERR(dev->debugfs_root);

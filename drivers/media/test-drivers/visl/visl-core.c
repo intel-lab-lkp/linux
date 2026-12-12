@@ -476,6 +476,8 @@ static int visl_probe(struct platform_device *pdev)
 	dev->mdev.ops = &visl_m2m_media_ops;
 	dev->v4l2_dev.mdev = &dev->mdev;
 
+	visl_bitstream_init(dev);
+
 	ret = video_register_device(vfd, VFL_TYPE_VIDEO, -1);
 	if (ret) {
 		v4l2_err(&dev->v4l2_dev, "Failed to register video device\n");
