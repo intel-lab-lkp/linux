@@ -185,6 +185,7 @@ void serial8250_fifo_wait_for_lsr_thre(struct uart_8250_port *up,
 				       unsigned int count);
 void serial8250_wait_for_xmitr(struct uart_8250_port *up, int bits);
 
+void serial8250_handle_thre(struct uart_8250_port *up, u16 lsr);
 void serial8250_rpm_get(struct uart_8250_port *p);
 void serial8250_rpm_put(struct uart_8250_port *p);
 DEFINE_GUARD(serial8250_rpm, struct uart_8250_port *,

@@ -1743,6 +1743,19 @@ void serial8250_tx_chars(struct uart_8250_port *up)
 }
 EXPORT_SYMBOL_GPL(serial8250_tx_chars);
 
+/* Refill the transmitter if @lsr has THRE and THRI is enabled; port locked */
+void serial8250_handle_thre(struct uart_8250_port *up, u16 lsr)
+{
+	if (!(lsr & UART_LSR_THRE) || !(up->ier & UART_IER_THRI))
+		return;
+
+	if (!up->dma || up->dma->tx_err)
+		serial8250_tx_chars(up);
+	else if (!up->dma->tx_running)
+		__stop_tx(up);
+}
+EXPORT_SYMBOL_GPL(serial8250_handle_thre);
+
 /* Caller holds uart port lock */
 unsigned int serial8250_modem_status(struct uart_8250_port *up)
 {
@@ -1842,12 +1855,7 @@ void serial8250_handle_irq_locked(struct uart_port *port, unsigned int iir)
 			status = serial8250_rx_chars(up, status);
 	}
 	serial8250_modem_status(up);
-	if ((status & UART_LSR_THRE) && (up->ier & UART_IER_THRI)) {
-		if (!up->dma || up->dma->tx_err)
-			serial8250_tx_chars(up);
-		else if (!up->dma->tx_running)
-			__stop_tx(up);
-	}
+	serial8250_handle_thre(up, status);
 }
 EXPORT_SYMBOL_NS_GPL(serial8250_handle_irq_locked, "SERIAL_8250");
 

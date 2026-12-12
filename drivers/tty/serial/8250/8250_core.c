@@ -210,9 +210,17 @@ static void serial_unlink_irq_chain(struct uart_8250_port *up)
 static void serial8250_timeout(struct timer_list *t)
 {
 	struct uart_8250_port *up = timer_container_of(up, t, timer);
+	struct uart_port *port = &up->port;
 
-	up->port.handle_irq(&up->port);
-	mod_timer(&up->timer, jiffies + uart_poll_timeout(&up->port));
+	port->handle_irq(port);
+
+	/* Polled ports skip serial8250_THRE_test(): check THRE in the LSR */
+	scoped_guard(uart_port_lock_irqsave, port) {
+		if (up->ier & UART_IER_THRI)
+			serial8250_handle_thre(up, serial_lsr_in(up));
+	}
+
+	mod_timer(&up->timer, jiffies + uart_poll_timeout(port));
 }
 
 static void serial8250_backup_timeout(struct timer_list *t)
