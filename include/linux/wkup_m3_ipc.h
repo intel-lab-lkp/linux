@@ -37,7 +37,7 @@ struct wkup_m3_ipc {
 	struct mbox_client mbox_client;
 	struct mbox_chan *mbox;
 
-	struct wkup_m3_ipc_ops *ops;
+	const struct wkup_m3_ipc_ops *ops;
 	int is_rtc_only;
 	struct dentry *dbg_path;
 };

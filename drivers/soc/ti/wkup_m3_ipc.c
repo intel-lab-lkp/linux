@@ -551,7 +551,7 @@ static void wkup_m3_set_rtc_only(struct wkup_m3_ipc *m3_ipc)
 		m3_ipc_state->is_rtc_only = true;
 }
 
-static struct wkup_m3_ipc_ops ipc_ops = {
+static const struct wkup_m3_ipc_ops ipc_ops = {
 	.set_mem_type = wkup_m3_set_mem_type,
 	.set_resume_address = wkup_m3_set_resume_address,
 	.prepare_low_power = wkup_m3_prepare_low_power,
