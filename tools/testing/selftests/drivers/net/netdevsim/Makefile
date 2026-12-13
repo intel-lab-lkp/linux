@@ -15,6 +15,7 @@ TEST_PROGS := \
 	peer.sh \
 	psample.sh \
 	tc-mq-visibility.sh \
+	tx-ring.sh \
 	udp_tunnel_nic.sh \
 # end of TEST_PROGS
 
