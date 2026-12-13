@@ -10,6 +10,7 @@
 #include <linux/acpi.h>
 #include <linux/array_size.h>
 #include <linux/bits.h>
+#include <linux/cleanup.h>
 #include <linux/container_of.h>
 #include <linux/dev_printk.h>
 #include <linux/dmi.h>
@@ -24,10 +25,12 @@
 #include <linux/kernel.h>
 #include <linux/leds.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/notifier.h>
 #include <linux/platform_profile.h>
 #include <linux/pm.h>
 #include <linux/power_supply.h>
+#include <linux/slab.h>
 #include <linux/stddef.h>
 #include <linux/string.h>
 #include <linux/sysfs.h>
@@ -305,21 +308,28 @@ struct bitland_mifs_wmi_data {
 	bool profile_saved;
 };
 
+static int bitland_mifs_wmi_invoke(struct bitland_mifs_wmi_data *data,
+				   const struct bitland_mifs_input *input,
+				   struct wmi_buffer *out)
+{
+	struct wmi_buffer in_buf = { .length = sizeof(*input), .data = (void *)input };
+
+	guard(mutex)(&data->lock);
+	return wmidev_invoke_method(data->wdev, 0, 1, &in_buf, out,
+				    sizeof(union bitland_mifs_output_buf));
+}
+
 static int bitland_mifs_wmi_call(struct bitland_mifs_wmi_data *data,
 				 const struct bitland_mifs_input *input,
 				 struct bitland_mifs_output_head_rc *output)
 {
-	struct wmi_buffer in_buf = { .length = sizeof(*input), .data = (void *)input };
-	struct wmi_buffer out_buf = { 0 };
+	struct wmi_buffer out_buf;
 	const u8 *payload_data;
 	__le16 return_code;
 	__le16 function;
 	int ret;
 
-	guard(mutex)(&data->lock);
-
-	ret = wmidev_invoke_method(data->wdev, 0, 1, &in_buf, &out_buf,
-				   sizeof(union bitland_mifs_output_buf));
+	ret = bitland_mifs_wmi_invoke(data, input, &out_buf);
 	if (ret)
 		return ret;
 
@@ -359,6 +369,24 @@ fn_ok:
 	}
 
 	return 0;
+}
+
+/* Some firmware leaves the request buffer unchanged for unsupported queries. */
+static bool bitland_mifs_query_echoed(struct bitland_mifs_wmi_data *data,
+				      enum bitland_mifs_function function)
+{
+	struct bitland_mifs_input input = {
+		.operation = cpu_to_le16(WMI_METHOD_GET),
+		.function = cpu_to_le16(function),
+	};
+	struct wmi_buffer out;
+
+	if (bitland_mifs_wmi_invoke(data, &input, &out))
+		return false;
+
+	void *reply __free(kfree) = out.data;
+
+	return out.length == sizeof(input) && !memcmp(reply, &input, sizeof(input));
 }
 
 static int laptop_profile_get(struct device *dev,
@@ -923,23 +951,51 @@ static int bitland_notifier_callback(struct notifier_block *nb,
 		brightness = data;
 		led_classdev_notify_brightness_hw_changed(&data_ctx->kbd_led,
 							  *brightness);
-		break;
+		return NOTIFY_OK;
 	case BITLAND_NOTIFY_PLATFORM_PROFILE:
+		if (!data_ctx->pp_dev)
+			return NOTIFY_DONE;
+
 		platform_profile_notify(data_ctx->pp_dev);
-		break;
+		return NOTIFY_OK;
 	case BITLAND_NOTIFY_PLATFORM_PROFILE_CYCLE:
-		if (data_ctx->pp_dev)
-			platform_profile_cycle();
-		break;
+		if (!data_ctx->pp_dev)
+			return NOTIFY_DONE;
+
+		platform_profile_cycle();
+		return NOTIFY_OK;
 	case BITLAND_NOTIFY_HWMON:
 		fan_info = data;
 
 		hwmon_notify_event(data_ctx->hwmon_dev, hwmon_fan,
 				   hwmon_fan_input, fan_info->channel);
-		break;
+		return NOTIFY_OK;
+	default:
+		return NOTIFY_DONE;
 	}
+}
 
-	return NOTIFY_OK;
+static int bitland_mifs_register_profile(struct bitland_mifs_wmi_data *data)
+{
+	struct device *dev = &data->wdev->dev;
+	int ret;
+
+	if (bitland_mifs_query_echoed(data, WMI_FN_SYSTEM_PER_MODE))
+		return 0;
+
+	data->pp_dev = devm_platform_profile_register(dev, DRV_NAME, data, &laptop_profile_ops);
+	if (IS_ERR(data->pp_dev))
+		return PTR_ERR(data->pp_dev);
+
+	if (!bitland_has_battery_entries(data->quirks))
+		return 0;
+
+	data->ac_notifier.notifier_call = bitland_ac_notify;
+	ret = register_acpi_notifier(&data->ac_notifier);
+	if (ret)
+		return ret;
+
+	return devm_add_action_or_reset(dev, bitland_ac_notifier_unregister, &data->ac_notifier);
 }
 
 static int bitland_mifs_wmi_probe(struct wmi_device *wdev, const void *context)
@@ -996,23 +1052,9 @@ static int bitland_mifs_wmi_probe(struct wmi_device *wdev, const void *context)
 	}
 
 	/* Register platform profile */
-	drv_data->pp_dev = devm_platform_profile_register(&wdev->dev, DRV_NAME, drv_data,
-							  &laptop_profile_ops);
-	if (IS_ERR(drv_data->pp_dev))
-		return PTR_ERR(drv_data->pp_dev);
-
-	if (bitland_has_battery_entries(drv_data->quirks)) {
-		drv_data->ac_notifier.notifier_call = bitland_ac_notify;
-		ret = register_acpi_notifier(&drv_data->ac_notifier);
-		if (ret)
-			return ret;
-
-		ret = devm_add_action_or_reset(&wdev->dev,
-					       bitland_ac_notifier_unregister,
-					       &drv_data->ac_notifier);
-		if (ret)
-			return ret;
-	}
+	ret = bitland_mifs_register_profile(drv_data);
+	if (ret)
+		return ret;
 
 	/* Register hwmon */
 	drv_data->hwmon_dev = devm_hwmon_device_register_with_info(&wdev->dev,
