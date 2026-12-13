@@ -232,7 +232,7 @@ static __ref void *alloc_page_ext(size_t size, int nid)
 
 	if (!slab_is_available()) {
 		addr = memblock_alloc_try_nid(size, PAGE_SIZE, __pa(MAX_DMA_ADDRESS),
-					      MEMBLOCK_ALLOC_ACCESSIBLE, nid);
+					      MEMBLOCK_ALLOC_NOLEAKTRACE, nid);
 		if (addr)
 			memmap_boot_pages_add(DIV_ROUND_UP(size, PAGE_SIZE));
 		return addr;
@@ -258,18 +258,20 @@ static int __meminit init_section_page_ext(unsigned long pfn, int nid)
 
 	table_size = PAGE_ALIGN(page_ext_size * PAGES_PER_SECTION);
 	base = alloc_page_ext(table_size, nid);
-
-	/*
-	 * The value stored in section->page_ext is (base - pfn)
-	 * and it does not point to the memory block allocated above,
-	 * causing kmemleak false positives.
-	 */
-	kmemleak_not_leak(base);
-
 	if (!base) {
 		pr_err("page ext allocation failure\n");
 		return -ENOMEM;
 	}
+
+	/*
+	 * The value stored in section->page_ext is (base - pfn)
+	 * and it does not point to the memory block allocated above,
+	 * causing kmemleak false positives.  Boot-time allocations are
+	 * not tracked by kmemleak, so only the vmalloc-backed sections
+	 * need this.
+	 */
+	if (is_vmalloc_addr(base))
+		kmemleak_not_leak(base);
 
 	/*
 	 * The passed "pfn" may not be aligned to SECTION.  For the calculation
@@ -294,7 +296,6 @@ static void free_page_ext(void *addr)
 
 	VM_WARN_ON_ONCE(!PageReserved(virt_to_page(addr)));
 	memmap_boot_pages_add(-nr_pages);
-	kmemleak_free_part_phys(__pa(addr), table_size);
 	free_reserved_area(addr, addr + table_size, -1, NULL);
 }
 
