@@ -310,10 +310,12 @@ struct hvutil_transport *hvutil_transport_init(const char *name,
 	/* Use cn_id.idx/cn_id.val to determine if we need to setup netlink */
 	if (hvt->cn_id.idx > 0 && hvt->cn_id.val > 0 &&
 	    cn_add_callback(&hvt->cn_id, name, hvt_cn_callback))
-		goto err_free_hvt;
+		goto err_misc_deregister;
 
 	return hvt;
 
+err_misc_deregister:
+	misc_deregister(&hvt->mdev);
 err_free_hvt:
 	spin_lock(&hvt_list_lock);
 	list_del(&hvt->list);
