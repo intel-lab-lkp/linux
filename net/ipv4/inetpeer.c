@@ -97,7 +97,7 @@ int inet_peer_threshold __read_mostly;	/* start to throw entries more
 int inet_peer_minttl __read_mostly = 120 * HZ;	/* TTL under high load: 120 sec */
 int inet_peer_maxttl __read_mostly = 10 * 60 * HZ;	/* usual time to live: 10 min */
 
-/* Called from ip_output.c:ip_init  */
+/* Called from af_inet.c:inet_init  */
 void __init inet_initpeers(void)
 {
 	u64 nr_entries;
