@@ -35,6 +35,15 @@ config TYPEC_MT6360
 	  USB Type-C. It works with Type-C Port Controller Manager
 	  to provide USB PD and USB Type-C functionalities.
 
+config TYPEC_TCPCI_MT6375
+	tristate "MediaTek MT6375 Type-C driver"
+	depends on MFD_MT6375
+	help
+	  Say Y or M here to support the USB Type-C and Power Delivery port
+	  controller of the MediaTek MT6375 SubPMIC, including its BC1.2
+	  charger detection. It is a TCPCI compliant controller which works
+	  with the TCPM framework.
+
 config TYPEC_TCPCI_MT6370
 	tristate "MediaTek MT6370 Type-C driver"
 	depends on MFD_MT6370
