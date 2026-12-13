@@ -114,6 +114,13 @@ patternProperties:
           eUSB2 repeater PHY connected between this port and the USB connector.
         maxItems: 1
 
+      mediatek,force-vbus:
+        type: boolean
+        description:
+          The VBUS and ID inputs of the U2 port aren't wired, VBUS is sensed
+          by a PMIC or charger instead. The session signals then follow the
+          mode the PHY is set to.
+
       # The following optional vendor properties are only for debug or HQA test
       mediatek,eye-src:
         description:
