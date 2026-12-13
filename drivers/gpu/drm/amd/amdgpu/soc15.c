@@ -24,6 +24,7 @@
 #include <linux/slab.h>
 #include <linux/module.h>
 #include <linux/pci.h>
+#include <linux/pm_runtime.h>
 
 #include <drm/amdgpu_drm.h>
 
@@ -1332,16 +1333,78 @@ static bool soc15_reset_needs_post(struct amdgpu_device *adev)
 	}
 }
 
+/*
+ * A full reset also resets the HD audio function of the GPU, after the PCI
+ * core restored its config space for this resume. Save the live state of
+ * the function before the reset, so that it can be put back afterwards.
+ * The device link from quirk_gpu_hda() makes its driver resume after ours,
+ * but a runtime-suspended function may skip its system resume and be
+ * runtime resumed at any time. Keep runtime PM off it across the reset. A
+ * pending resume request is dropped rather than run before the reset, and
+ * soc15_restore_audio_state() requests it again.
+ */
+static struct pci_dev *soc15_save_audio_state(struct amdgpu_device *adev,
+					      bool *suspended)
+{
+	struct pci_dev *pdev = adev->pdev;
+	struct pci_dev *audio;
+
+	if (PCI_FUNC(pdev->devfn) != 0 ||
+	    (pdev->class >> 16) != PCI_BASE_CLASS_DISPLAY)
+		return NULL;
+
+	audio = pci_get_slot(pdev->bus, PCI_DEVFN(PCI_SLOT(pdev->devfn), 1));
+	if (!audio)
+		return NULL;
+
+	if ((audio->class >> 8) != PCI_CLASS_MULTIMEDIA_HD_AUDIO) {
+		pci_dev_put(audio);
+		return NULL;
+	}
+
+	__pm_runtime_disable(&audio->dev, false);
+	*suspended = pm_runtime_status_suspended(&audio->dev);
+	pci_save_state(audio);
+	return audio;
+}
+
+static void soc15_restore_audio_state(struct pci_dev *audio, bool suspended)
+{
+	if (!audio)
+		return;
+
+	pci_restore_state(audio);
+	if (suspended) {
+		/*
+		 * The reset left the function in D0, while the PCI core still
+		 * has the power state it was runtime suspended in. Keep a
+		 * saved state for its runtime resume, and resume it so that
+		 * its driver sets it up again, as pci_pm_complete() does for
+		 * a suspended device that the firmware reset.
+		 */
+		pci_save_state(audio);
+	}
+	pm_runtime_enable(&audio->dev);
+	if (suspended)
+		pm_request_resume(&audio->dev);
+	pci_dev_put(audio);
+}
+
 static int soc15_common_resume(struct amdgpu_ip_block *ip_block)
 {
 	struct amdgpu_device *adev = ip_block->adev;
+	struct pci_dev *audio = NULL;
+	bool audio_suspended = false;
 	bool need_post;
 	int r;
 
 	if (soc15_need_reset_on_resume(adev)) {
 		dev_info(adev->dev, "S3 suspend abort case, let's reset ASIC.\n");
 		need_post = soc15_reset_needs_post(adev);
+		if (need_post)
+			audio = soc15_save_audio_state(adev, &audio_suspended);
 		r = soc15_asic_reset(adev);
+		soc15_restore_audio_state(audio, audio_suspended);
 		if (r) {
 			dev_err(adev->dev, "ASIC reset failed (%d)\n", r);
 		} else if (need_post) {
