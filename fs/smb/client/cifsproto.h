@@ -171,6 +171,7 @@ void cifs_done_oplock_break(struct cifsInodeInfo *cinode);
 int cifs_unlock_range(struct cifsFileInfo *cfile, struct file_lock *flock,
 		      unsigned int xid);
 int cifs_push_mandatory_locks(struct cifsFileInfo *cfile);
+bool cifs_fh_lock_valid(struct cifsFileInfo *cfile);
 
 void cifs_down_write(struct rw_semaphore *sem);
 struct cifsFileInfo *cifs_new_fileinfo(struct cifs_fid *fid, struct file *file,

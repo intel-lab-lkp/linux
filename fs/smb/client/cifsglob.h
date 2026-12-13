@@ -1387,11 +1387,14 @@ struct cifsLockInfo {
 	wait_queue_head_t block_q;
 	__u64 offset;
 	__u64 length;
+	u64 id;
 	fl_owner_t owner;
 	__u32 pid;
 	__u16 type;
 	__u16 flags;
+	unsigned int epoch;
 	bool pending;
+	bool rejected;
 };
 
 /*
@@ -1481,6 +1484,7 @@ struct cifsFileInfo {
 	spinlock_t file_info_lock; /* protects four flag/count fields above */
 	struct mutex fh_mutex; /* prevents reopen race after dead ses*/
 	unsigned int reopens;
+	unsigned int lock_epoch;
 	bool reopen_fresh; /* durable handle gone: reopen opens afresh */
 	bool reopen_replay; /* reopen replays its last create */
 	int reopen_access; /* desired access of that create */
@@ -1492,6 +1496,12 @@ struct cifsFileInfo {
 	bool deferred_close_scheduled; /* Flag to indicate close is scheduled */
 	char *symlink_target;
 };
+
+static inline bool cifs_lock_held(struct cifsFileInfo *cfile,
+				  struct cifsLockInfo *li)
+{
+	return READ_ONCE(li->epoch) == READ_ONCE(cfile->lock_epoch);
+}
 
 struct cifs_io_parms {
 	__u16 netfid;

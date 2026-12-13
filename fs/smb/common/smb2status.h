@@ -356,7 +356,7 @@ struct ntstatus {
 #define STATUS_INVALID_IMAGE_FORMAT		cpu_to_le32(0xC000007B) // -EIO
 #define STATUS_NO_TOKEN				cpu_to_le32(0xC000007C) // -EIO
 #define STATUS_BAD_INHERITANCE_ACL		cpu_to_le32(0xC000007D) // -EIO
-#define STATUS_RANGE_NOT_LOCKED			cpu_to_le32(0xC000007E) // -EIO
+#define STATUS_RANGE_NOT_LOCKED			cpu_to_le32(0xC000007E) // -ENOLCK
 #define STATUS_DISK_FULL			cpu_to_le32(0xC000007F) // -ENOSPC
 #define STATUS_SERVER_DISABLED			cpu_to_le32(0xC0000080) // -EIO
 #define STATUS_SERVER_NOT_DISABLED		cpu_to_le32(0xC0000081) // -EIO
