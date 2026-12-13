@@ -9114,156 +9114,6 @@ lpfc_send_rrq(struct lpfc_hba *phba, struct lpfc_node_rrq *rrq)
 }
 
 /**
- * lpfc_els_rsp_rpl_acc - Issue an accept rpl els command
- * @vport: pointer to a host virtual N_Port data structure.
- * @cmdsize: size of the ELS command.
- * @oldiocb: pointer to the original lpfc command iocb data structure.
- * @ndlp: pointer to a node-list data structure.
- *
- * This routine issuees an Accept (ACC) Read Port List (RPL) ELS command.
- * It is to be called by the lpfc_els_rcv_rpl() routine to accept the RPL.
- *
- * Note that the ndlp reference count will be incremented by 1 for holding the
- * ndlp and the reference to ndlp will be stored into the ndlp field of
- * the IOCB for the completion callback function to the RPL Accept Response
- * ELS command.
- *
- * Return code
- *   0 - Successfully issued ACC RPL ELS command
- *   1 - Failed to issue ACC RPL ELS command
- **/
-static int
-lpfc_els_rsp_rpl_acc(struct lpfc_vport *vport, uint16_t cmdsize,
-		     struct lpfc_iocbq *oldiocb, struct lpfc_nodelist *ndlp)
-{
-	int rc = 0;
-	struct lpfc_hba *phba = vport->phba;
-	IOCB_t *icmd;
-	union lpfc_wqe128 *wqe;
-	RPL_RSP rpl_rsp;
-	struct lpfc_iocbq *elsiocb;
-	uint8_t *pcmd;
-	u32 ulp_context;
-
-	elsiocb = lpfc_prep_els_iocb(vport, 0, cmdsize, oldiocb->retry, ndlp,
-				     ndlp->nlp_DID, ELS_CMD_ACC);
-
-	if (!elsiocb)
-		return 1;
-
-	ulp_context = get_job_ulpcontext(phba, elsiocb);
-	if (phba->sli_rev == LPFC_SLI_REV4) {
-		wqe = &elsiocb->wqe;
-		/* Xri / rx_id */
-		bf_set(wqe_ctxt_tag, &wqe->generic.wqe_com,
-		       get_job_ulpcontext(phba, oldiocb));
-		bf_set(wqe_rcvoxid, &wqe->xmit_els_rsp.wqe_com,
-		       get_job_rcvoxid(phba, oldiocb));
-	} else {
-		icmd = &elsiocb->iocb;
-		icmd->ulpContext = get_job_ulpcontext(phba, oldiocb);
-		icmd->unsli3.rcvsli3.ox_id = get_job_rcvoxid(phba, oldiocb);
-	}
-
-	pcmd = elsiocb->cmd_dmabuf->virt;
-	*((uint32_t *) (pcmd)) = ELS_CMD_ACC;
-	pcmd += sizeof(uint16_t);
-	*((uint16_t *)(pcmd)) = be16_to_cpu(cmdsize);
-	pcmd += sizeof(uint16_t);
-
-	/* Setup the RPL ACC payload */
-	rpl_rsp.listLen = be32_to_cpu(1);
-	rpl_rsp.index = 0;
-	rpl_rsp.port_num_blk.portNum = 0;
-	rpl_rsp.port_num_blk.portID = be32_to_cpu(vport->fc_myDID);
-	memcpy(&rpl_rsp.port_num_blk.portName, &vport->fc_portname,
-	    sizeof(struct lpfc_name));
-	memcpy(pcmd, &rpl_rsp, cmdsize - sizeof(uint32_t));
-	/* Xmit ELS RPL ACC response tag <ulpIoTag> */
-	lpfc_printf_vlog(vport, KERN_INFO, LOG_ELS,
-			 "0120 Xmit ELS RPL ACC response tag x%x "
-			 "xri x%x, did x%x, nlp_flag x%lx, nlp_state x%x, "
-			 "rpi x%x\n",
-			 elsiocb->iotag, ulp_context,
-			 ndlp->nlp_DID, ndlp->nlp_flag, ndlp->nlp_state,
-			 ndlp->nlp_rpi);
-	elsiocb->cmd_cmpl = lpfc_cmpl_els_rsp;
-	phba->fc_stat.elsXmitACC++;
-	elsiocb->ndlp = lpfc_nlp_get(ndlp);
-	if (!elsiocb->ndlp) {
-		lpfc_els_free_iocb(phba, elsiocb);
-		return 1;
-	}
-
-	rc = lpfc_sli_issue_iocb(phba, LPFC_ELS_RING, elsiocb, 0);
-	if (rc == IOCB_ERROR) {
-		lpfc_els_free_iocb(phba, elsiocb);
-		lpfc_nlp_put(ndlp);
-		return 1;
-	}
-
-	return 0;
-}
-
-/**
- * lpfc_els_rcv_rpl - Process an unsolicited rpl iocb
- * @vport: pointer to a host virtual N_Port data structure.
- * @cmdiocb: pointer to lpfc command iocb data structure.
- * @ndlp: pointer to a node-list data structure.
- *
- * This routine processes Read Port List (RPL) IOCB received as an ELS
- * unsolicited event. It first checks the remote port state. If the remote
- * port is not in NLP_STE_UNMAPPED_NODE and NLP_STE_MAPPED_NODE states, it
- * invokes the lpfc_els_rsp_reject() routine to send reject response.
- * Otherwise, this routine then invokes the lpfc_els_rsp_rpl_acc() routine
- * to accept the RPL.
- *
- * Return code
- *   0 - Successfully processed rpl iocb (currently always return 0)
- **/
-static int
-lpfc_els_rcv_rpl(struct lpfc_vport *vport, struct lpfc_iocbq *cmdiocb,
-		 struct lpfc_nodelist *ndlp)
-{
-	struct lpfc_dmabuf *pcmd;
-	uint32_t *lp;
-	uint32_t maxsize;
-	uint16_t cmdsize;
-	RPL *rpl;
-	struct ls_rjt stat;
-
-	if ((ndlp->nlp_state != NLP_STE_UNMAPPED_NODE) &&
-	    (ndlp->nlp_state != NLP_STE_MAPPED_NODE)) {
-		/* issue rejection response */
-		stat.un.b.lsRjtRsvd0 = 0;
-		stat.un.b.lsRjtRsnCode = LSRJT_UNABLE_TPC;
-		stat.un.b.lsRjtRsnCodeExp = LSEXP_CANT_GIVE_DATA;
-		stat.un.b.vendorUnique = 0;
-		lpfc_els_rsp_reject(vport, stat.un.lsRjtError, cmdiocb, ndlp,
-			NULL);
-		/* rejected the unsolicited RPL request and done with it */
-		return 0;
-	}
-
-	pcmd = cmdiocb->cmd_dmabuf;
-	lp = (uint32_t *) pcmd->virt;
-	rpl = (RPL *) (lp + 1);
-	maxsize = be32_to_cpu(rpl->maxsize);
-
-	/* We support only one port */
-	if ((rpl->index == 0) &&
-	    ((maxsize == 0) ||
-	     ((maxsize * sizeof(uint32_t)) >= sizeof(RPL_RSP)))) {
-		cmdsize = sizeof(uint32_t) + sizeof(RPL_RSP);
-	} else {
-		cmdsize = sizeof(uint32_t) + maxsize * sizeof(uint32_t);
-	}
-	lpfc_els_rsp_rpl_acc(vport, cmdsize, cmdiocb, ndlp);
-
-	return 0;
-}
-
-/**
  * lpfc_els_rcv_farp - Process an unsolicited farp request els command
  * @vport: pointer to a virtual N_Port data structure.
  * @cmdiocb: pointer to lpfc command iocb data structure.
@@ -10773,17 +10623,6 @@ lpfc_els_unsol_buffer(struct lpfc_hba *phba, struct lpfc_sli_ring *pring,
 			lpfc_disc_state_machine(vport, ndlp, NULL,
 					NLP_EVT_DEVICE_RM);
 		break;
-	case ELS_CMD_RPL:
-		lpfc_debugfs_disc_trc(vport, LPFC_DISC_TRC_ELS_UNSOL,
-			"RCV RPL:         did:x%x/ste:x%x flg:x%lx",
-			did, vport->port_state, ndlp->nlp_flag);
-
-		phba->fc_stat.elsRcvRPL++;
-		lpfc_els_rcv_rpl(vport, elsiocb, ndlp);
-		if (newnode)
-			lpfc_disc_state_machine(vport, ndlp, NULL,
-					NLP_EVT_DEVICE_RM);
-		break;
 	case ELS_CMD_RNID:
 		lpfc_debugfs_disc_trc(vport, LPFC_DISC_TRC_ELS_UNSOL,
 			"RCV RNID:        did:x%x/ste:x%x flg:x%lx",
@@ -10869,10 +10708,10 @@ lpfc_els_unsol_buffer(struct lpfc_hba *phba, struct lpfc_sli_ring *pring,
 		rjt_err = LSRJT_CMD_UNSUPPORTED;
 		rjt_exp = LSEXP_NOTHING_MORE;
 
-		/* Unknown ELS command <elsCmd> received from NPORT <did> */
-		lpfc_printf_vlog(vport, KERN_ERR, LOG_ELS,
-				 "0115 Unknown ELS command x%x "
-				 "received from NPORT x%x\n", cmd, did);
+		/* Unsupported ELS command <elsCmd> received from NPORT <did> */
+		lpfc_vlog_msg(vport, KERN_NOTICE, LOG_ELS,
+			      "0115 Unsupported ELS command x%x received from "
+			      "NPORT x%x\n", cmd, did);
 		if (newnode)
 			lpfc_disc_state_machine(vport, ndlp, NULL,
 					NLP_EVT_DEVICE_RM);
