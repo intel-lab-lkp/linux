@@ -1072,11 +1072,30 @@ static int acpi_bus_extract_wakeup_device_power_package(struct acpi_device *dev)
 	return err;
 }
 
+static const struct dmi_system_id acpi_lid_no_wakeup_dmi_table[] = {
+	{
+		/*
+		 * MSI Creator A16 AI+ A3HVFG (MS-15FK): LID0 declares a
+		 * handlerless _PRW GPE (0x03) with S0 wake state whose status
+		 * bit stays asserted regardless of lid state, aborting s2idle
+		 * immediately when armed for wakeup.
+		 */
+		.matches = {
+			DMI_MATCH(DMI_BOARD_VENDOR,
+				  "Micro-Star International Co., Ltd."),
+			DMI_MATCH(DMI_BOARD_NAME, "MS-15FK"),
+		},
+	},
+	{}
+};
+
+#define ACPI_BUTTON_LID		BIT(0)
+
 static bool acpi_wakeup_gpe_init(struct acpi_device *device)
 {
 	static const struct acpi_device_id button_device_ids[] = {
-		{"PNP0C0D", 0},	/* Lid */
-		{"PNP0C0E", 0},	/* Sleep button */
+		{"PNP0C0D", ACPI_BUTTON_LID},	/* Lid */
+		{"PNP0C0E", 0},			/* Sleep button */
 		{"", 0},
 	};
 	struct acpi_device_wakeup *wakeup = &device->wakeup;
@@ -1086,8 +1105,16 @@ static bool acpi_wakeup_gpe_init(struct acpi_device *device)
 	wakeup->flags.notifier_present = 0;
 
 	match = acpi_match_acpi_device(button_device_ids, device);
-	if (match && wakeup->sleep_state == ACPI_STATE_S5)
-		wakeup->sleep_state = ACPI_STATE_S4;
+	if (match) {
+		if ((match->driver_data & ACPI_BUTTON_LID) &&
+		    dmi_first_match(acpi_lid_no_wakeup_dmi_table)) {
+			acpi_handle_info(device->handle,
+					 "Disabling ACPI wakeup due to DMI quirk\n");
+			return false;
+		}
+		if (wakeup->sleep_state == ACPI_STATE_S5)
+			wakeup->sleep_state = ACPI_STATE_S4;
+	}
 
 	status = acpi_setup_gpe_for_wake(device->handle, wakeup->gpe_device,
 					 wakeup->gpe_number);
@@ -1109,6 +1136,8 @@ static void acpi_bus_get_wakeup_device_flags(struct acpi_device *device)
 	}
 
 	device->wakeup.flags.valid = acpi_wakeup_gpe_init(device);
+	if (!device->wakeup.flags.valid)
+		acpi_power_resources_list_free(&device->wakeup.resources);
 	device->wakeup.prepare_count = 0;
 	/*
 	 * Call _PSW/_DSW object to disable its ability to wake the sleeping
