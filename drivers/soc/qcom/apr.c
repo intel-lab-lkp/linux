@@ -263,6 +263,7 @@ static int gpr_do_rx_callback(struct packet_router *gpr, struct apr_rx_buf *abuf
 {
 	uint16_t hdr_size, ver;
 	struct pkt_router_svc *svc = NULL;
+	gpr_port_cb callback;
 	struct gpr_resp_pkt resp;
 	struct gpr_hdr *hdr;
 	unsigned long flags;
@@ -306,8 +307,10 @@ static int gpr_do_rx_callback(struct packet_router *gpr, struct apr_rx_buf *abuf
 		return -EINVAL;
 	}
 
-	if (svc->callback)
-		svc->callback(&resp, svc->priv, 0);
+	/* Pairs with the release store in gpr_set_callback(). */
+	callback = smp_load_acquire(&svc->callback);
+	if (callback)
+		callback(&resp, svc->priv, 0);
 
 	return 0;
 }
@@ -342,11 +345,24 @@ static int apr_device_probe(struct device *dev)
 {
 	struct apr_device *adev = to_apr_device(dev);
 	struct apr_driver *adrv = to_apr_driver(dev->driver);
+	struct packet_router *apr = dev_get_drvdata(dev->parent);
 	int ret;
 
 	ret = adrv->probe(adev);
-	if (!ret)
-		adev->svc.callback = adrv->gpr_callback;
+	if (ret) {
+		/*
+		 * The driver may have installed its callback before it failed.
+		 * Drop it and drain the receive workqueue before devres frees
+		 * the driver data, and make sure the stale driver data cannot
+		 * be observed on a re-probe.
+		 */
+		WRITE_ONCE(adev->svc.callback, NULL);
+		flush_workqueue(apr->rxwq);
+		dev_set_drvdata(dev, NULL);
+	} else if (!READ_ONCE(adev->svc.callback)) {
+		/* Drivers that need replies while probing install it earlier. */
+		WRITE_ONCE(adev->svc.callback, adrv->gpr_callback);
+	}
 
 	return ret;
 }

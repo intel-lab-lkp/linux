@@ -149,6 +149,20 @@ struct apr_device {
 
 typedef struct apr_device gpr_device_t;
 
+/**
+ * gpr_set_callback() - install the service callback
+ * @gdev: the GPR device
+ * @cb: the callback, or NULL to remove it
+ *
+ * Publishers use release semantics, so everything the driver set up
+ * before this call is visible to the callback.
+ */
+static inline void gpr_set_callback(gpr_device_t *gdev, gpr_port_cb cb)
+{
+	/* Pairs with the acquire load in gpr_do_rx_callback(). */
+	smp_store_release(&gdev->svc.callback, cb);
+}
+
 #define to_apr_device(d) container_of(d, struct apr_device, dev)
 #define svc_to_apr_device(d) container_of(d, struct apr_device, svc)
 
