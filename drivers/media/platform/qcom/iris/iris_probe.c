@@ -251,6 +251,11 @@ static void iris_remove(struct platform_device *pdev)
 	if (!core)
 		return;
 
+	/*
+	 * Drain IRQs before cancelling recovery and tearing down the queues;
+	 * keep this extra disable depth until devres frees the IRQ.
+	 */
+	disable_irq(core->irq);
 	cancel_delayed_work_sync(&core->sys_error_handler);
 
 	iris_core_deinit(core);

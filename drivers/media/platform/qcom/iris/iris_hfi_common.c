@@ -100,19 +100,32 @@ irqreturn_t iris_hfi_isr(int irq, void *data)
 irqreturn_t iris_hfi_isr_handler(int irq, void *data)
 {
 	struct iris_core *core = data;
+	bool watchdog;
 
 	if (!core)
 		return IRQ_NONE;
 
 	mutex_lock(&core->lock);
+	if (!core->powered) {
+		mutex_unlock(&core->lock);
+		/* Balance the hard IRQ's mask, leaving the power-off mask. */
+		enable_irq(irq);
+		return IRQ_HANDLED;
+	}
+	core->handling_response = true;
 	pm_runtime_mark_last_busy(core->dev);
 	iris_vpu_clear_interrupt(core);
+	watchdog = iris_vpu_watchdog(core, core->intr_status);
 	mutex_unlock(&core->lock);
 
 	if (core->hfi_sys_ops)
 		core->hfi_sys_ops->sys_hfi_response_handler(core);
 
-	if (!iris_vpu_watchdog(core, core->intr_status))
+	mutex_lock(&core->lock);
+	core->handling_response = false;
+	mutex_unlock(&core->lock);
+
+	if (!watchdog)
 		enable_irq(irq);
 
 	return IRQ_HANDLED;
@@ -121,6 +134,11 @@ irqreturn_t iris_hfi_isr_handler(int irq, void *data)
 int iris_hfi_pm_suspend(struct iris_core *core)
 {
 	int ret;
+
+	if (core->handling_response) {
+		pm_runtime_mark_last_busy(core->dev);
+		return -EAGAIN;
+	}
 
 	ret = iris_vpu_prepare_pc(core);
 	if (ret) {
