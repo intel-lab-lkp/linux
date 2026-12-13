@@ -195,6 +195,22 @@ enum cons_flags {
 };
 
 /**
+ * enum nbcon_unsafe_flush_policy - Unsafe atomic flush policy flags
+ * @NBCON_UF_POLICY_PANIC_RESTART:	In panic, unsafe flush before kexec
+ *					or reboot.
+ * @NBCON_UF_POLICY_EMERGENCY_RESTART:	Unsafe flush before emergency restart.
+ *
+ * NBCON unsafe atomic flushing always occurs at the end of panic() before
+ * the kernel enters an infinite loop. Users may choose to perform unsafe
+ * flushing for additional kernel ending scenarios in order to increase the
+ * chances of seeing console messages, even if it is not safe to do so.
+ */
+enum nbcon_unsafe_flush_policy {
+	NBCON_UF_POLICY_PANIC_RESTART		= BIT(0),
+	NBCON_UF_POLICY_EMERGENCY_RESTART	= BIT(1),
+};
+
+/**
  * struct nbcon_state - console state for nbcon consoles
  * @atom:	Compound of the state fields for atomic operations
  *
@@ -326,6 +342,7 @@ struct nbcon_write_context {
  * @data:		Driver private data
  * @node:		hlist node for the console list
  *
+ * @unsafe_flush_policy: Unsafe atomic flush policy. See nbcon_unsafe_flush_policy
  * @nbcon_state:	State for nbcon consoles
  * @nbcon_seq:		Sequence number of the next record for nbcon to print
  * @nbcon_device_ctxt:	Context available for non-printing operations
@@ -460,6 +477,8 @@ struct console {
 	 * passed to device_lock().
 	 */
 	void (*device_unlock)(struct console *con, unsigned long flags);
+
+	unsigned int		unsafe_flush_policy;
 
 	atomic_t		__private nbcon_state;
 	atomic_long_t		__private nbcon_seq;

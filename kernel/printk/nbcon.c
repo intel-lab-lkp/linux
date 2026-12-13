@@ -1461,8 +1461,9 @@ enum nbcon_prio nbcon_get_default_prio(void)
 
 /**
  * nbcon_check_unsafe - Check if unsafe console usage is allowed for a
- *			specified reason
+ *			specified console and reason
  *
+ * @con:			The console to check
  * @reason:			The reason for the unsafe usage
  * @allow_unsafe_takeover:	True, when unsafe hostile takeovers are
  *				allowed (output)
@@ -1472,9 +1473,11 @@ enum nbcon_prio nbcon_get_default_prio(void)
  * In addition, @allow_unsafe_takeover is set to true when it is allowed
  * to perform unsafe hostile takeovers. Otherwise it is set to false.
  */
-static bool nbcon_check_unsafe(enum pr_flush_reason reason, bool *allow_unsafe_takeover)
+static bool nbcon_check_unsafe(struct console *con, enum pr_flush_reason reason,
+			       bool *allow_unsafe_takeover)
 {
 	enum nbcon_prio prio = nbcon_get_default_prio();
+	int uf_policy = con->unsafe_flush_policy;
 	bool ret = false;
 
 	*allow_unsafe_takeover = false;
@@ -1482,6 +1485,12 @@ static bool nbcon_check_unsafe(enum pr_flush_reason reason, bool *allow_unsafe_t
 	switch (reason) {
 	case PR_FLUSH_REASON_RUNTIME:
 		/* Never unsafe flush during runtime. */
+		break;
+	case PR_FLUSH_REASON_RESTART:
+		if (prio == NBCON_PRIO_PANIC)
+			ret = (uf_policy & NBCON_UF_POLICY_PANIC_RESTART);
+		else if (prio == NBCON_PRIO_EMERGENCY)
+			ret = (uf_policy & NBCON_UF_POLICY_EMERGENCY_RESTART);
 		break;
 	case PR_FLUSH_REASON_HANG:
 		/*
@@ -1698,7 +1707,7 @@ static void __nbcon_atomic_flush_pending(enum pr_flush_reason reason, u64 stop_s
 		if (!(flags & CON_NBCON))
 			continue;
 
-		allow_unsafe = nbcon_check_unsafe(reason, &allow_unsafe_takeover);
+		allow_unsafe = nbcon_check_unsafe(con, reason, &allow_unsafe_takeover);
 
 		/*
 		 * Include consoles with unsafe write_atomic() implementations
