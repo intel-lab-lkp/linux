@@ -1076,6 +1076,7 @@ const struct iris_firmware_data iris_hfi_gen1_ar50lt_data = {
 	.init_hfi_ops = &iris_hfi_gen1_sys_ops_init,
 
 	.query_buffer_requirements = true,
+	.h264_interlaced = true,
 
 	.inst_fw_caps_dec = iris_inst_fw_cap_gen1_ar50lt_dec,
 	.inst_fw_caps_dec_size = ARRAY_SIZE(iris_inst_fw_cap_gen1_ar50lt_dec),
