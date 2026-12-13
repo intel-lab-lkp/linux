@@ -125,6 +125,7 @@ struct hci_pio_dev_ibi_data {
 
 struct hci_pio_ibi_data {
 	struct i3c_ibi_slot *slot;
+	struct i3c_generic_ibi_pool *pool;
 	void *data_ptr;
 	unsigned int addr;
 	unsigned int seg_len, seg_cnt;
@@ -953,6 +954,7 @@ static bool hci_pio_prep_new_ibi(struct i3c_hci *hci, struct hci_pio_data *pio)
 	if (!ibi->slot) {
 		dev_err(&hci->master.dev, "no free slot for IBI\n");
 	} else {
+		ibi->pool = dev_ibi->pool;
 		ibi->slot->len = 0;
 		ibi->data_ptr = ibi->slot->data;
 	}
@@ -962,11 +964,9 @@ static bool hci_pio_prep_new_ibi(struct i3c_hci *hci, struct hci_pio_data *pio)
 static void hci_pio_free_ibi_slot(struct i3c_hci *hci, struct hci_pio_data *pio)
 {
 	struct hci_pio_ibi_data *ibi = &pio->ibi;
-	struct hci_pio_dev_ibi_data *dev_ibi;
 
 	if (ibi->slot) {
-		dev_ibi = ibi->slot->dev->common.master_priv;
-		i3c_generic_ibi_recycle_slot(dev_ibi->pool, ibi->slot);
+		i3c_generic_ibi_recycle_slot(ibi->pool, ibi->slot);
 		ibi->slot = NULL;
 	}
 }
