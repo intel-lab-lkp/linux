@@ -71,11 +71,24 @@
 #define P2D_FORCE_TERMSEL	BIT(17)
 
 #define XSP_U2PHYDTM1		((SSUSB_SIFSLV_U2PHY_COM) + 0x06C)
+#define P2D_FORCE_VBUSVALID	BIT(13)
+#define P2D_FORCE_SESSEND	BIT(12)
+#define P2D_FORCE_BVALID	BIT(11)
+#define P2D_FORCE_AVALID	BIT(10)
 #define P2D_FORCE_IDDIG		BIT(9)
+#define P2D_FORCE_IDPULLUP	BIT(8)
 #define P2D_RG_VBUSVALID	BIT(5)
 #define P2D_RG_SESSEND		BIT(4)
+#define P2D_RG_BVALID		BIT(3)
 #define P2D_RG_AVALID		BIT(2)
 #define P2D_RG_IDDIG		BIT(1)
+#define P2D_RG_IDPULLUP		BIT(0)
+#define P2D_FORCE_SESSION	(P2D_FORCE_VBUSVALID | P2D_FORCE_SESSEND | \
+				 P2D_FORCE_BVALID | P2D_FORCE_AVALID | \
+				 P2D_FORCE_IDPULLUP)
+#define P2D_RG_SESSION		(P2D_RG_VBUSVALID | P2D_RG_SESSEND | \
+				 P2D_RG_BVALID | P2D_RG_AVALID | \
+				 P2D_RG_IDPULLUP)
 
 #define SSPXTP_PHYA_GLB_00		((SSPXTP_SIFSLV_PHYA_GLB) + 0x00)
 #define RG_XTP_GLB_BIAS_INTR_CTRL		GENMASK(21, 16)
@@ -116,6 +129,9 @@ struct xsphy_instance {
 	int eye_src;
 	int eye_vrt;
 	int eye_term;
+	/* VBUS and ID aren't wired to the port */
+	bool force_vbus;
+	enum phy_mode mode;
 };
 
 struct mtk_xsphy {
@@ -201,36 +217,6 @@ static void u2_phy_instance_init(struct mtk_xsphy *xsphy,
 	mtk_phy_set_bits(pbase + XSP_USBPHYACR0, P2A0_RG_INTR_EN);
 }
 
-static void u2_phy_instance_power_on(struct mtk_xsphy *xsphy,
-				     struct xsphy_instance *inst)
-{
-	void __iomem *pbase = inst->port_base;
-	u32 index = inst->index;
-
-	mtk_phy_set_bits(pbase + XSP_USBPHYACR6, P2A6_RG_OTG_VBUSCMP_EN);
-
-	mtk_phy_update_bits(pbase + XSP_U2PHYDTM1,
-			    P2D_RG_VBUSVALID | P2D_RG_AVALID | P2D_RG_SESSEND,
-			    P2D_RG_VBUSVALID | P2D_RG_AVALID);
-
-	dev_dbg(xsphy->dev, "%s(%d)\n", __func__, index);
-}
-
-static void u2_phy_instance_power_off(struct mtk_xsphy *xsphy,
-				      struct xsphy_instance *inst)
-{
-	void __iomem *pbase = inst->port_base;
-	u32 index = inst->index;
-
-	mtk_phy_clear_bits(pbase + XSP_USBPHYACR6, P2A6_RG_OTG_VBUSCMP_EN);
-
-	mtk_phy_update_bits(pbase + XSP_U2PHYDTM1,
-			    P2D_RG_VBUSVALID | P2D_RG_AVALID | P2D_RG_SESSEND,
-			    P2D_RG_SESSEND);
-
-	dev_dbg(xsphy->dev, "%s(%d)\n", __func__, index);
-}
-
 static void u2_phy_instance_set_mode(struct mtk_xsphy *xsphy,
 				     struct xsphy_instance *inst,
 				     enum phy_mode mode)
@@ -252,7 +238,59 @@ static void u2_phy_instance_set_mode(struct mtk_xsphy *xsphy,
 	default:
 		return;
 	}
+	inst->mode = mode;
+
+	/*
+	 * Without VBUS and ID inputs, the mode is the only source of a session:
+	 * report a valid one in host and device modes, and an ended one in OTG
+	 * mode, which the controller sees as VBUS going away.
+	 */
+	if (inst->force_vbus) {
+		tmp &= ~P2D_RG_SESSION;
+		tmp |= P2D_FORCE_SESSION | P2D_RG_IDPULLUP;
+		if (mode == PHY_MODE_USB_OTG)
+			tmp |= P2D_RG_SESSEND;
+		else
+			tmp |= P2D_RG_VBUSVALID | P2D_RG_BVALID | P2D_RG_AVALID;
+	}
 	writel(tmp, inst->port_base + XSP_U2PHYDTM1);
+}
+
+static void u2_phy_instance_power_on(struct mtk_xsphy *xsphy,
+				     struct xsphy_instance *inst)
+{
+	void __iomem *pbase = inst->port_base;
+	u32 index = inst->index;
+
+	mtk_phy_set_bits(pbase + XSP_USBPHYACR6, P2A6_RG_OTG_VBUSCMP_EN);
+
+	/* Forced session signals follow the mode, not the power state */
+	if (inst->force_vbus)
+		u2_phy_instance_set_mode(xsphy, inst, inst->mode);
+	else
+		mtk_phy_update_bits(pbase + XSP_U2PHYDTM1,
+				    P2D_RG_VBUSVALID | P2D_RG_AVALID |
+				    P2D_RG_SESSEND,
+				    P2D_RG_VBUSVALID | P2D_RG_AVALID);
+
+	dev_dbg(xsphy->dev, "%s(%d)\n", __func__, index);
+}
+
+static void u2_phy_instance_power_off(struct mtk_xsphy *xsphy,
+				      struct xsphy_instance *inst)
+{
+	void __iomem *pbase = inst->port_base;
+	u32 index = inst->index;
+
+	mtk_phy_clear_bits(pbase + XSP_USBPHYACR6, P2A6_RG_OTG_VBUSCMP_EN);
+
+	if (!inst->force_vbus)
+		mtk_phy_update_bits(pbase + XSP_U2PHYDTM1,
+				    P2D_RG_VBUSVALID | P2D_RG_AVALID |
+				    P2D_RG_SESSEND,
+				    P2D_RG_SESSEND);
+
+	dev_dbg(xsphy->dev, "%s(%d)\n", __func__, index);
 }
 
 static void phy_parse_property(struct mtk_xsphy *xsphy,
@@ -270,6 +308,10 @@ static void phy_parse_property(struct mtk_xsphy *xsphy,
 					 &inst->eye_vrt);
 		device_property_read_u32(dev, "mediatek,eye-term",
 					 &inst->eye_term);
+		inst->force_vbus =
+			device_property_read_bool(dev, "mediatek,force-vbus");
+		/* No session until the controller gives the port a role */
+		inst->mode = PHY_MODE_USB_OTG;
 		dev_dbg(dev, "intr:%d, src:%d, vrt:%d, term:%d\n",
 			inst->efuse_intr, inst->eye_src,
 			inst->eye_vrt, inst->eye_term);
