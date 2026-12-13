@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config MTK_SCP_SENSORHUB
+	tristate "MediaTek SCP sensor hub"
+	depends on MTK_TINYSYS_SCP
+	select IIO_BUFFER
+	select IIO_KFIFO_BUF
+	help
+	  Say Y here to support the sensors (accelerometer, gyroscope, light,
+	  proximity, ...) that MediaTek phone SoCs connect to the SCP
+	  co-processor and expose through its "sensorhub" firmware protocol.
+	  The sensor samples are read from rings in memory shared with the
+	  SCP, and are made available as IIO buffers.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called mtk_scp_sensorhub.
