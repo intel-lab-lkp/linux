@@ -17367,6 +17367,7 @@ S:	Maintained
 F:	Documentation/devicetree/bindings/mfd/mediatek,mt6375.yaml
 F:	Documentation/devicetree/bindings/power/supply/mediatek,mt6375-*.yaml
 F:	Documentation/devicetree/bindings/usb/mediatek,mt6375-tcpc.yaml
+F:	drivers/iio/adc/mt6375-adc.c
 F:	drivers/mfd/mt6375.c
 F:	include/dt-bindings/iio/adc/mediatek,mt6375-adc.h
 
