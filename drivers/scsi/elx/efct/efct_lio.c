@@ -523,7 +523,7 @@ efct_lio_queue_data_in(struct se_cmd *cmd)
 
 	efct_set_lio_io_state(io, EFCT_LIO_STATE_SCSI_SEND_RD_DATA);
 
-	return efct_scsi_send_rd_data(io, flags, sgl, curcnt, length,
+	return efct_scsi_send_rd_data(io, flags, sgl, cnt, length,
 				    efct_lio_datamove_done, NULL);
 }
 
