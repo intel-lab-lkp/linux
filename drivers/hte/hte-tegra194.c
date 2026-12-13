@@ -695,22 +695,22 @@ static int tegra_hte_release(struct hte_chip *chip, struct hte_ts_desc *desc,
 	gs = chip->data;
 	attr = &desc->attr;
 
-	if (gs->prov_data->type == HTE_TEGRA_TYPE_GPIO) {
-		ret = gpiod_disable_hw_timestamp_ns(attr->line_data,
-						    gs->line_data[line_id].flags);
-		if (ret)
-			return ret;
+	ret = tegra_hte_en_dis_common(chip, line_id, false);
+	if (ret)
+		return ret;
 
+	/* wait for a handler that accepted a timestamp before the disable */
+	synchronize_irq(gs->hte_irq);
+
+	if (gs->prov_data->type == HTE_TEGRA_TYPE_GPIO) {
+		/* capture has stopped: forget the line even if this fails */
+		gpiod_disable_hw_timestamp_ns(attr->line_data,
+					      gs->line_data[line_id].flags);
 		gs->line_data[line_id].data = NULL;
 		gs->line_data[line_id].flags = 0;
 	}
 
-	ret = tegra_hte_en_dis_common(chip, line_id, false);
-	/* wait for a handler that accepted a timestamp before the disable */
-	if (!ret)
-		synchronize_irq(gs->hte_irq);
-
-	return ret;
+	return 0;
 }
 
 static int tegra_hte_clk_src_info(struct hte_chip *chip,
