@@ -9,8 +9,9 @@
  *
  ******************************************************************************/
 
-#include <linux/slab.h>
+#include <linux/limits.h>
 #include <linux/random.h>
+#include <linux/slab.h>
 
 #include <target/iscsi/iscsi_target_core.h>
 #include "iscsi_target_util.h"
@@ -202,7 +203,8 @@ static void iscsit_determine_counts_for_list(
 	struct iscsit_cmd *cmd,
 	struct iscsi_build_list *bl,
 	u32 *seq_count,
-	u32 *pdu_count)
+	u32 *pdu_count,
+	bool *length_overflow)
 {
 	int check_immediate = 0;
 	u32 burstlength = 0, offset = 0;
@@ -214,6 +216,10 @@ static void iscsit_determine_counts_for_list(
 		mdsl = cmd->conn->conn_ops->MaxXmitDataSegmentLength;
 	else
 		mdsl = cmd->conn->conn_ops->MaxRecvDataSegmentLength;
+
+	*length_overflow = cmd->se_cmd.data_length > U32_MAX - mdsl;
+	if (*length_overflow)
+		return;
 
 	if ((bl->type == PDULIST_IMMEDIATE) ||
 	    (bl->type == PDULIST_IMMEDIATE_AND_UNSOLICITED))
@@ -495,6 +501,7 @@ int iscsit_build_pdu_and_seq_lists(
 
 	struct iscsit_session *sess = conn->sess;
 	struct iscsi_node_attrib *na;
+	bool length_overflow;
 
 	/*
 	 * Do nothing if no OOO shenanigans
@@ -532,7 +539,10 @@ int iscsit_build_pdu_and_seq_lists(
 			bl.type = PDULIST_IMMEDIATE_AND_UNSOLICITED;
 	}
 
-	iscsit_determine_counts_for_list(cmd, &bl, &seq_count, &pdu_count);
+	iscsit_determine_counts_for_list(cmd, &bl, &seq_count, &pdu_count,
+					 &length_overflow);
+	if (length_overflow)
+		return -E2BIG;
 
 	if (!conn->sess->sess_ops->DataSequenceInOrder) {
 		seq = kzalloc_objs(struct iscsi_seq, seq_count, GFP_ATOMIC);
