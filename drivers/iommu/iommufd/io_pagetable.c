@@ -218,7 +218,8 @@ static int iopt_insert_area(struct io_pagetable *iopt, struct iopt_area *area,
 
 	area->iommu_prot = iommu_prot;
 	area->page_offset = start_byte % PAGE_SIZE;
-	if (area->page_offset & (iopt->iova_alignment - 1))
+	if (!length ||
+	    ((iova | length | area->page_offset) & (iopt->iova_alignment - 1)))
 		return -EINVAL;
 
 	area->node.start = iova;

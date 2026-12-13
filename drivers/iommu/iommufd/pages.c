@@ -483,9 +483,8 @@ static int batch_iommu_map_small(struct iommu_domain *domain,
 	unsigned long start_iova = iova;
 	int rc;
 
-	if (IS_ENABLED(CONFIG_IOMMUFD_TEST))
-		WARN_ON(paddr % PAGE_SIZE || iova % PAGE_SIZE ||
-			size % PAGE_SIZE);
+	if (WARN_ON(paddr % PAGE_SIZE || iova % PAGE_SIZE || size % PAGE_SIZE))
+		return -EINVAL;
 
 	while (size) {
 		rc = iommu_map(domain, iova, paddr, PAGE_SIZE, prot,
