@@ -3479,12 +3479,15 @@ lpfc_decode_firmware_rev(struct lpfc_hba *phba, char *fwrevision, int flag)
 	lpfc_vpd_t *vp = &phba->vpd;
 	uint32_t b1, b2, b3, b4, i, rev;
 	char c;
-	uint32_t *ptr, str[4];
+	uint32_t *ptr, str[4] = {0};
 	uint8_t *fwname;
 
-	if (phba->sli_rev == LPFC_SLI_REV4)
-		snprintf(fwrevision, FW_REV_STR_SIZE, "%s", vp->rev.opFwName);
-	else if (vp->rev.rBit) {
+	if (phba->sli_rev == LPFC_SLI_REV4) {
+		char opfwname[sizeof(vp->rev.opFwName) + 1] = {0};
+
+		memcpy(opfwname, vp->rev.opFwName, sizeof(vp->rev.opFwName));
+		snprintf(fwrevision, FW_REV_STR_SIZE, "%s", opfwname);
+	} else if (vp->rev.rBit) {
 		if (psli->sli_flag & LPFC_SLI_ACTIVE)
 			rev = vp->rev.sli2FwRev;
 		else
@@ -3525,21 +3528,22 @@ lpfc_decode_firmware_rev(struct lpfc_hba *phba, char *fwrevision, int flag)
 
 		ptr = (uint32_t*)fwname;
 
-		for (i = 0; i < 3; i++)
+		for (i = 0; i < 4; i++)
 			str[i] = be32_to_cpu(*ptr++);
 
 		if (c == 0) {
 			if (flag)
-				sprintf(fwrevision, "%d.%d%d (%s)",
-					b1, b2, b3, (char *)str);
+				snprintf(fwrevision, FW_REV_STR_SIZE,
+					 "%d.%d%d (%s)",
+					 b1, b2, b3, (char *)str);
 			else
 				sprintf(fwrevision, "%d.%d%d", b1,
 					b2, b3);
 		} else {
 			if (flag)
-				sprintf(fwrevision, "%d.%d%d%c%d (%s)",
-					b1, b2, b3, c,
-					b4, (char *)str);
+				snprintf(fwrevision, FW_REV_STR_SIZE,
+					 "%d.%d%d%c%d (%s)",
+					 b1, b2, b3, c, b4, (char *)str);
 			else
 				sprintf(fwrevision, "%d.%d%d%c%d",
 					b1, b2, b3, c, b4);
