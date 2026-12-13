@@ -87,6 +87,18 @@ config MDIO_BCM_UNIMAC
 config MDIO_CAVIUM
 	tristate
 
+config MDIO_CS75XX
+	tristate "Cortina Systems CS7542 MDIO controller"
+	depends on OF_MDIO && HAS_IOMEM && COMMON_CLK
+	help
+	  Support Clause 22 PHY register access through the CS7542 MDIO
+	  controller. Set MDC from clock-frequency if present. Otherwise
+	  keep a nonzero firmware divider or choose a rate up to 2.5 MHz.
+	  Transactions use bounded polling.
+
+	  To compile this driver as a module, choose M here. The module
+	  will be called mdio-cs75xx.
+
 config MDIO_GPIO
 	tristate "GPIO lib-based bitbanged MDIO buses"
 	depends on MDIO_BITBANG
