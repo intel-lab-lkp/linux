@@ -121,17 +121,56 @@ static int nsim_forward_skb(struct net_device *tx_dev,
 	return nsim_napi_rx(tx_dev, rx_dev, rq, skb);
 }
 
+static u32 nsim_tx_avail(const struct nsim_tx_ring *ring)
+{
+	return ring->size - (ring->prod - ring->cons);
+}
+
+static void nsim_tx_ring_put(struct netdevsim *ns, unsigned int qid)
+{
+	struct nsim_tx_ring *ring = &ns->tx_ring[qid];
+
+	ring->prod++;
+	netif_txq_maybe_stop(netdev_get_tx_queue(ns->netdev, qid),
+			     nsim_tx_avail(ring), 1, 1);
+}
+
 static netdev_tx_t nsim_start_xmit(struct sk_buff *skb, struct net_device *dev)
 {
 	struct netdevsim *ns = netdev_priv(dev);
+	struct nsim_tx_ring *ring = NULL;
 	struct skb_ext *psp_ext = NULL;
 	struct net_device *peer_dev;
 	unsigned int len = skb->len;
 	struct netdevsim *peer_ns;
 	struct netdev_config *cfg;
+	struct netdev_queue *txq;
 	struct nsim_rq *rq;
+	unsigned int qid;
 	int rxq;
 	int dr;
+
+	qid = skb_get_queue_mapping(skb);
+	if (unlikely(qid >= dev->real_num_tx_queues))
+		qid = 0;
+	txq = netdev_get_tx_queue(dev, qid);
+
+	/* Fault injection: emulate a driver that discovers its ring is full
+	 * only after it was handed the skb.
+	 */
+	if (unlikely(READ_ONCE(ns->tx_busy))) {
+		netif_tx_stop_queue(txq);
+		return NETDEV_TX_BUSY;
+	}
+
+	if (unlikely(ns->tx_ring)) {
+		ring = &ns->tx_ring[qid];
+		if (unlikely(!nsim_tx_avail(ring))) {
+			/* Filled between the queue check and this call. */
+			netif_tx_stop_queue(txq);
+			return NETDEV_TX_BUSY;
+		}
+	}
 
 	rcu_read_lock();
 	if (!skb_frags_readable(skb) ||
@@ -180,7 +219,7 @@ static netdev_tx_t nsim_start_xmit(struct sk_buff *skb, struct net_device *dev)
 
 	rcu_read_unlock();
 	dev_dstats_tx_add(dev, len);
-	return NETDEV_TX_OK;
+	goto out;
 
 out_drop_any:
 	dr = SKB_DROP_REASON_NOT_SPECIFIED;
@@ -189,6 +228,10 @@ out_drop_free:
 out_drop_cnt:
 	rcu_read_unlock();
 	dev_dstats_tx_dropped(dev);
+out:
+	/* The slot is consumed either way: the skb left the qdisc. */
+	if (ring)
+		nsim_tx_ring_put(ns, qid);
 	return NETDEV_TX_OK;
 }
 
@@ -525,6 +568,7 @@ static int nsim_open(struct net_device *dev)
 {
 	struct netdevsim *ns = netdev_priv(dev);
 	struct netdevsim *peer;
+	unsigned int i;
 	int err;
 
 	netdev_assert_locked(dev);
@@ -534,6 +578,11 @@ static int nsim_open(struct net_device *dev)
 		return err;
 
 	nsim_enable_napi(ns);
+
+	for (i = 0; ns->tx_ring && i < dev->num_tx_queues; i++) {
+		ns->tx_ring[i].prod = 0;
+		ns->tx_ring[i].cons = 0;
+	}
 
 	peer = rtnl_dereference(ns->peer);
 	if (peer && netif_running(peer->netdev)) {
@@ -885,6 +934,71 @@ static const struct netdev_queue_mgmt_ops nsim_queue_mgmt_ops = {
 	.ndo_queue_stop		= nsim_queue_stop,
 };
 
+/* A write completes up to that many slots on every queue, not that many
+ * slots in total.
+ */
+static ssize_t
+nsim_tx_complete_write(struct file *file, const char __user *data,
+		       size_t count, loff_t *ppos)
+{
+	struct netdevsim *ns = file->private_data;
+	struct net_device *dev = ns->netdev;
+	unsigned int pkts, i;
+	char buf[32];
+
+	if (count >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, data, count))
+		return -EFAULT;
+	buf[count] = '\0';
+
+	if (kstrtouint(buf, 0, &pkts))
+		return -EINVAL;
+
+	/* Update and wake under the same lock the transmit path holds, so a
+	 * stop cannot land between the freed slot and the wake, and a resize
+	 * cannot free the ring under the walk.
+	 */
+	netif_tx_lock_bh(dev);
+	if (!ns->tx_ring) {
+		netif_tx_unlock_bh(dev);
+		return -EINVAL;
+	}
+	for (i = 0; i < dev->num_tx_queues; i++) {
+		struct netdev_queue *txq = netdev_get_tx_queue(dev, i);
+		struct nsim_tx_ring *ring = &ns->tx_ring[i];
+		u32 done = min_t(u32, pkts, ring->prod - ring->cons);
+
+		ring->cons += done;
+		if (nsim_tx_avail(ring) && netif_tx_queue_stopped(txq))
+			netif_tx_wake_queue(txq);
+	}
+	netif_tx_unlock_bh(dev);
+
+	return count;
+}
+
+static const struct file_operations nsim_tx_complete_fops = {
+	.open = simple_open,
+	.write = nsim_tx_complete_write,
+	.owner = THIS_MODULE,
+};
+
+static int nsim_tx_busy_get(void *data, u64 *val)
+{
+	*val = READ_ONCE(*(u32 *)data);
+	return 0;
+}
+
+static int nsim_tx_busy_set(void *data, u64 val)
+{
+	WRITE_ONCE(*(u32 *)data, (u32)val);
+	return 0;
+}
+
+DEFINE_DEBUGFS_ATTRIBUTE(nsim_tx_busy_fops, nsim_tx_busy_get,
+			 nsim_tx_busy_set, "%llu\n");
+
 static ssize_t
 nsim_qreset_write(struct file *file, const char __user *data,
 		  size_t count, loff_t *ppos)
@@ -1196,6 +1310,12 @@ struct netdevsim *nsim_create(struct nsim_dev *nsim_dev,
 	ns->qr_dfs = debugfs_create_file("queue_reset", 0200,
 					 nsim_dev_port->ddir, ns,
 					 &nsim_qreset_fops);
+	ns->tx_busy_dfs = debugfs_create_file("tx_busy", 0600,
+					      nsim_dev_port->ddir, &ns->tx_busy,
+					      &nsim_tx_busy_fops);
+	ns->tx_complete_dfs = debugfs_create_file("tx_complete", 0200,
+						  nsim_dev_port->ddir, ns,
+						  &nsim_tx_complete_fops);
 	ns->vlan_dfs = debugfs_create_file("vlan", 0400, nsim_dev_port->ddir,
 					   ns, &nsim_vlan_fops);
 	return ns;
@@ -1215,6 +1335,10 @@ void nsim_destroy(struct netdevsim *ns)
 	debugfs_remove(ns->vlan_dfs);
 	debugfs_remove(ns->qr_dfs);
 	debugfs_remove(ns->pp_dfs);
+	debugfs_remove(ns->tx_complete_dfs);
+	debugfs_remove(ns->tx_busy_dfs);
+	kvfree(ns->tx_ring);
+	ns->tx_ring = NULL;
 	nsim_ethtool_fini(ns);
 
 	if (ns->nb.notifier_call)

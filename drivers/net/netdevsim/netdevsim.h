@@ -113,6 +113,15 @@ struct nsim_ethtool {
 	struct ethtool_fecparam fec;
 };
 
+/* A modelled transmit ring: one producer and one consumer index per queue,
+ * sized from the tx_pending value ethtool already stores.
+ */
+struct nsim_tx_ring {
+	u32 size;
+	u32 prod;
+	u32 cons;
+};
+
 struct nsim_rq {
 	struct napi_struct napi;
 	struct sk_buff_head skb_queue;
@@ -166,11 +175,15 @@ struct netdevsim {
 		struct debugfs_u32_array dfs_ports[2];
 	} udp_ports;
 
-	struct page *page;
-	struct dentry *pp_dfs;
-	struct dentry *qr_dfs;
-	struct dentry *vlan_dfs;
+	struct dentry *tx_complete_dfs;
+	struct nsim_tx_ring *tx_ring;
 	struct dentry *ethtool_ddir;
+	struct dentry *tx_busy_dfs;
+	struct dentry *vlan_dfs;
+	struct dentry *qr_dfs;
+	struct dentry *pp_dfs;
+	struct page *page;
+	u32 tx_busy;
 
 	struct nsim_ethtool ethtool;
 	struct netdevsim __rcu *peer;

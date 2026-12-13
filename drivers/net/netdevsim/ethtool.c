@@ -84,11 +84,45 @@ static int nsim_set_ringparam(struct net_device *dev,
 			      struct netlink_ext_ack *extack)
 {
 	struct netdevsim *ns = netdev_priv(dev);
+	struct nsim_tx_ring *tx_ring = NULL;
+	u32 tx_pending = ring->tx_pending;
+	struct nsim_tx_ring *old;
+	unsigned int i;
+
+	/* tx_pending sizes a modelled ring.  A resize only discards the
+	 * outstanding slot count: the frames themselves were forwarded or
+	 * freed in nsim_start_xmit(), and the wake lets the qdisc dequeue
+	 * what it still holds.
+	 */
+	if (tx_pending) {
+		tx_ring = kvcalloc(dev->num_tx_queues, sizeof(*tx_ring),
+				   GFP_KERNEL);
+		if (!tx_ring)
+			return -ENOMEM;
+		for (i = 0; i < dev->num_tx_queues; i++)
+			tx_ring[i].size = tx_pending;
+	}
+
+	if (netif_running(dev))
+		netif_tx_disable(dev);
+
+	/* Publish the new ring under the lock the transmit and completion
+	 * paths read it under, and free the old one only after no path can
+	 * still hold it.
+	 */
+	old = ns->tx_ring;
+	netif_tx_lock_bh(dev);
+	ns->tx_ring = tx_ring;
+	netif_tx_unlock_bh(dev);
+	kvfree(old);
+
+	if (netif_running(dev))
+		netif_tx_wake_all_queues(dev);
 
 	ns->ethtool.ring.rx_pending = ring->rx_pending;
 	ns->ethtool.ring.rx_jumbo_pending = ring->rx_jumbo_pending;
 	ns->ethtool.ring.rx_mini_pending = ring->rx_mini_pending;
-	ns->ethtool.ring.tx_pending = ring->tx_pending;
+	ns->ethtool.ring.tx_pending = tx_pending;
 	return 0;
 }
 
@@ -292,7 +326,10 @@ static void nsim_ethtool_ring_init(struct netdevsim *ns)
 	ns->ethtool.ring.rx_max_pending = 4096;
 	ns->ethtool.ring.rx_jumbo_max_pending = 4096;
 	ns->ethtool.ring.rx_mini_max_pending = 4096;
-	ns->ethtool.ring.tx_pending = 512;
+	/* tx_pending sizes the modelled ring and reports it, so it starts
+	 * at 0: no ring is armed until -G sets a size.
+	 */
+	ns->ethtool.ring.tx_pending = 0;
 	ns->ethtool.ring.tx_max_pending = 4096;
 }
 
