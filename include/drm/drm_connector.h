@@ -2433,7 +2433,8 @@ struct drm_connector {
 	/**
 	 * @modes:
 	 * Modes available on this connector (from fill_modes() + user).
-	 * Protected by &drm_mode_config.mutex.
+	 * Protected by &drm_mode_config.mutex. Walk it with
+	 * drm_connector_for_each_mode(), which asserts the lock.
 	 */
 	struct list_head modes;
 
@@ -3061,5 +3062,30 @@ int drm_connector_attach_color_format_property(struct drm_connector *connector,
 #define drm_connector_for_each_possible_encoder(connector, encoder) \
 	drm_for_each_encoder_mask(encoder, (connector)->dev, \
 				  (connector)->possible_encoders)
+
+/**
+ * drm_connector_assert_modes_held - check that the mode list of a connector is locked
+ * @connector: &struct drm_connector pointer
+ *
+ * Asserts with lockdep that the caller holds &drm_mode_config.mutex, which
+ * protects &drm_connector.modes
+ */
+#define drm_connector_assert_modes_held(connector) \
+	lockdep_assert_held(&(connector)->dev->mode_config.mutex)
+
+/**
+ * drm_connector_for_each_mode - iterate over the modes of a connector
+ * @mode: &struct drm_display_mode pointer used as cursor
+ * @connector: &struct drm_connector pointer
+ *
+ * Iterates over &drm_connector.modes. The caller must hold
+ * &drm_mode_config.mutex. The loop body must not remove @mode from the list
+ */
+#define drm_connector_for_each_mode(mode, connector) \
+	for (({ drm_connector_assert_modes_held(connector); }), \
+	     mode = list_first_entry(&(connector)->modes, \
+				     struct drm_display_mode, head); \
+	     !list_entry_is_head(mode, &(connector)->modes, head); \
+	     mode = list_next_entry(mode, head))
 
 #endif
