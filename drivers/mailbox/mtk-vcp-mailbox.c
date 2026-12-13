@@ -21,6 +21,7 @@ struct mtk_vcp_mbox {
 	const struct mtk_vcp_mbox_cfg *cfg;
 	struct mtk_ipi_info ipi_recv;
 	struct mbox_chan chans;
+	int irq;
 };
 
 struct mtk_vcp_mbox_cfg {
@@ -95,9 +96,26 @@ static bool mtk_vcp_mbox_last_tx_done(struct mbox_chan *chan)
 	return !(readl(priv->base + priv->cfg->set_in) & BIT(ipi_info->index));
 }
 
+static int mtk_vcp_mbox_startup(struct mbox_chan *chan)
+{
+	struct mtk_vcp_mbox *priv = chan->con_priv;
+
+	enable_irq(priv->irq);
+	return 0;
+}
+
+static void mtk_vcp_mbox_shutdown(struct mbox_chan *chan)
+{
+	struct mtk_vcp_mbox *priv = chan->con_priv;
+
+	disable_irq(priv->irq);
+}
+
 static const struct mbox_chan_ops mtk_vcp_mbox_chan_ops = {
 	.send_data	= mtk_vcp_mbox_send_data,
 	.last_tx_done	= mtk_vcp_mbox_last_tx_done,
+	.startup	= mtk_vcp_mbox_startup,
+	.shutdown	= mtk_vcp_mbox_shutdown,
 };
 
 static int mtk_vcp_mbox_probe(struct platform_device *pdev)
@@ -105,7 +123,7 @@ static int mtk_vcp_mbox_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	struct mtk_vcp_mbox *priv;
 	struct mbox_controller *mbox;
-	int ret, irq;
+	int ret;
 
 	priv = devm_kzalloc_obj(dev, *priv);
 	if (!priv)
@@ -138,12 +156,13 @@ static int mtk_vcp_mbox_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, priv);
 
-	irq = platform_get_irq(pdev, 0);
-	if (irq < 0)
-		return irq;
+	priv->irq = platform_get_irq(pdev, 0);
+	if (priv->irq < 0)
+		return priv->irq;
 
-	ret = devm_request_threaded_irq(dev, irq, NULL,
-					mtk_vcp_mbox_irq_thread, IRQF_ONESHOT,
+	ret = devm_request_threaded_irq(dev, priv->irq, NULL,
+					mtk_vcp_mbox_irq_thread,
+					IRQF_ONESHOT | IRQF_NO_AUTOEN,
 					dev_name(dev), priv);
 	if (ret < 0)
 		return ret;
