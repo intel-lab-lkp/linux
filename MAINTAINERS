@@ -11872,6 +11872,12 @@ F:	include/uapi/linux/hid*
 F:	samples/hid/
 F:	tools/testing/selftests/hid/
 
+HID FLYDIGI DRIVER
+M:	Mirian Shilakadze <mirian@msh.ge>
+L:	linux-input@vger.kernel.org
+S:	Maintained
+F:	drivers/hid/hid-flydigi.c
+
 HID HP DRIVER
 M:	Sofia Schneider <sofia@schn.dev>
 L:	linux-input@vger.kernel.org

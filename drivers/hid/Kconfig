@@ -385,6 +385,18 @@ config HID_EZKEY
 	help
 	Support for Ezkey BTC 8193 keyboard.
 
+config HID_FLYDIGI
+	tristate "Flydigi gaming controller"
+	depends on USB_HID
+	select POWER_SUPPLY
+	help
+	  Provides battery support for Flydigi Apex 5 controllers over their
+	  USB dongle or a USB cable. The battery is exposed as a power supply.
+	  Gamepad input itself is handled by the xpad driver.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called hid-flydigi.
+
 config HID_FT260
 	tristate "FTDI FT260 USB HID to I2C host support"
 	depends on USB_HID && HIDRAW && I2C
