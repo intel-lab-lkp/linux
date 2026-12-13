@@ -222,8 +222,8 @@ static irqreturn_t nxp_nci_i2c_irq_thread_fn(int irq, void *phy_id)
 		r = nxp_nci_i2c_fw_read(phy, &skb);
 		break;
 	case NXP_NCI_MODE_COLD:
-		r = -EREMOTEIO;
-		break;
+		/* Chip is powered down: nothing to read and no fault to latch */
+		goto exit_irq_handled;
 	}
 
 	if (r == -EREMOTEIO) {
