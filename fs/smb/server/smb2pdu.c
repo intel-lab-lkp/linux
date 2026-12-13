@@ -1090,6 +1090,12 @@ static size_t smb2_rsp_bound(const struct smb_version_values *vals,
 		*req_size = sizeof(*req);
 		if (len < *req_size)
 			return 0;
+		if (req->InfoType == SMB2_O_INFO_FILE &&
+		    req->FileInfoClass == FILE_STREAM_INFORMATION) {
+			bound = offsetof(struct smb2_query_info_rsp, Buffer) +
+				min(le32_to_cpu(req->OutputBufferLength), vals->max_trans_size);
+			return max(min_payload, bound);
+		}
 		bound = smb2_query_info_rsp_bound(req->InfoType, req->FileInfoClass);
 		if (!bound)
 			return 0;
@@ -1157,6 +1163,7 @@ int smb2_allocate_rsp_buf(struct ksmbd_work *work)
 	size_t large_sz = small_sz + vals->max_trans_size;
 	size_t sz = smb2_min_rsp_size(vals, hdr->Command), pad_sz = 0;
 	int cmd = le16_to_cpu(hdr->Command);
+	bool stream_info = false;
 
 	if (cmd == SMB2_QUERY_INFO_HE) {
 		struct smb2_query_info_req *req;
@@ -1171,9 +1178,11 @@ int smb2_allocate_rsp_buf(struct ksmbd_work *work)
 			sz = min(large_sz, sizeof(__be32) +
 				 smb2_query_info_rsp_bound(req->InfoType, req->FileInfoClass));
 		else if (req->InfoType == SMB2_O_INFO_FILE &&
+			 req->FileInfoClass == FILE_STREAM_INFORMATION)
+			stream_info = true;
+		else if (req->InfoType == SMB2_O_INFO_FILE &&
 			 (req->FileInfoClass == FILE_FULL_EA_INFORMATION ||
-			  req->FileInfoClass == FILE_NORMALIZED_NAME_INFORMATION ||
-			  req->FileInfoClass == FILE_STREAM_INFORMATION))
+			  req->FileInfoClass == FILE_NORMALIZED_NAME_INFORMATION))
 			sz = large_sz;
 	}
 
@@ -1185,7 +1194,7 @@ int smb2_allocate_rsp_buf(struct ksmbd_work *work)
 		 * Leave room for the padding. kvzalloc() zeroes it.
 		 */
 		pad_sz = ALIGN(sz - sizeof(__be32), 8) - (sz - sizeof(__be32));
-	} else if (cmd == SMB2_QUERY_DIRECTORY_HE || cmd == SMB2_IOCTL_HE) {
+	} else if (cmd == SMB2_QUERY_DIRECTORY_HE || cmd == SMB2_IOCTL_HE || stream_info) {
 		unsigned int len = get_rfc1002_len(work->request_buf);
 		unsigned int req_size;
 		size_t bound = smb2_rsp_bound(vals, hdr, len, &req_size);
