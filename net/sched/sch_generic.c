@@ -216,6 +216,9 @@ static inline void dev_requeue_skb(struct sk_buff *skb, struct Qdisc *q)
 			qdisc_qstats_cpu_qlen_inc(q);
 		} else {
 			q->qstats.requeues++;
+			/* Each segment carries its share, so re-booking the
+			 * list adds exactly what the dequeue removed.
+			 */
 			qdisc_qstats_backlog_inc(q, skb);
 			qdisc_qlen_inc(q);
 		}
@@ -823,6 +826,12 @@ static int pfifo_fast_enqueue(struct sk_buff *skb, struct Qdisc *qdisc,
 	struct skb_array *q = band2list(priv, band);
 	unsigned int pkt_len = qdisc_pkt_len(skb);
 	int err;
+
+	/* qdisc_clear_nolock() can strip TCQ_F_CPUSTATS on graft, after which
+	 * this books the shared (u32) backlog; guard it like the others.
+	 */
+	if (unlikely(qdisc_backlog_overflow(qdisc, skb)))
+		return qdisc_drop_overlimit(skb, qdisc, to_free);
 
 	err = skb_array_produce(q, skb);
 

@@ -844,7 +844,7 @@ static int qdisc_alloc_handle(struct net_device *dev, u32 *handlep)
 	return 0;
 }
 
-void qdisc_tree_reduce_backlog(struct Qdisc *sch, int n, int len)
+void qdisc_tree_reduce_backlog(struct Qdisc *sch, int n, s64 len)
 {
 	const struct Qdisc_class_ops *cops;
 	unsigned long cl;
@@ -877,12 +877,67 @@ void qdisc_tree_reduce_backlog(struct Qdisc *sch, int n, int len)
 			cops->qlen_notify(sch, cl);
 		}
 		WRITE_ONCE(sch->q.qlen, sch->q.qlen - n);
-		qstats_backlog_sub(sch, len);
+		/* A pass-through parent never booked these bytes. */
+		if (!(READ_ONCE(sch->flags) & TCQ_F_NO_BACKLOG))
+			qdisc_qstats_backlog_apply(sch, len);
 		__qdisc_qstats_drop(sch, drops);
 	}
 	rcu_read_unlock();
 }
 EXPORT_SYMBOL(qdisc_tree_reduce_backlog);
+
+/* Is there room for @extra more bytes on every ancestor of @sch?  A split's
+ * growth reaches them without passing their enqueue guard.
+ *
+ * @extra is the segment sum: the original is not booked yet, and the
+ * reduce's `len` cancels the booking the parent makes after the split
+ * returns, so the net growth is exactly the sum.
+ */
+bool qdisc_ancestors_backlog_room(struct Qdisc *sch, u64 extra)
+{
+	struct Qdisc *p = sch;
+	u32 parentid;
+
+	if (!extra)
+		return true;
+
+	rcu_read_lock();
+	while ((parentid = p->parent)) {
+		if (parentid == TC_H_ROOT)
+			break;
+
+		/* Cross NOPARENT: a mirror parent books the child's growth,
+		 * a pass-through parent never does.
+		 */
+		p = qdisc_lookup_rcu(qdisc_dev(p), TC_H_MAJ(parentid));
+		if (!p)
+			break;
+
+		/* Hardware bytes are not ours to bound. */
+		if (unlikely(READ_ONCE(p->flags) &
+			     (TCQ_F_OFFLOADED | TCQ_F_NO_BACKLOG)))
+			continue;
+
+		if (unlikely((u64)READ_ONCE(p->qstats.backlog) + extra >
+			     QDISC_MAX_BACKLOG)) {
+			/* A mirror can lag a child's ->change()/->reset(),
+			 * whose tree reduce stops at TCQ_F_NOPARENT.
+			 */
+			if (p->ops->reconcile_backlog) {
+				p->ops->reconcile_backlog(p);
+				if ((u64)READ_ONCE(p->qstats.backlog) + extra <=
+				    QDISC_MAX_BACKLOG)
+					continue;
+			}
+			rcu_read_unlock();
+			return false;
+		}
+	}
+	rcu_read_unlock();
+
+	return true;
+}
+EXPORT_SYMBOL(qdisc_ancestors_backlog_room);
 
 int qdisc_offload_dump_helper(struct Qdisc *sch, enum tc_setup_type type,
 			      void *type_data)
@@ -890,7 +945,7 @@ int qdisc_offload_dump_helper(struct Qdisc *sch, enum tc_setup_type type,
 	struct net_device *dev = qdisc_dev(sch);
 	int err;
 
-	sch->flags &= ~TCQ_F_OFFLOADED;
+	qdisc_flag_clear(sch, TCQ_F_OFFLOADED);
 	if (!tc_can_offload(dev) || !dev->netdev_ops->ndo_setup_tc)
 		return 0;
 
@@ -899,7 +954,7 @@ int qdisc_offload_dump_helper(struct Qdisc *sch, enum tc_setup_type type,
 		return 0;
 
 	if (!err)
-		sch->flags |= TCQ_F_OFFLOADED;
+		qdisc_flag_set(sch, TCQ_F_OFFLOADED);
 
 	return err;
 }

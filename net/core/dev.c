@@ -4288,11 +4288,35 @@ out_null:
 	return NULL;
 }
 
+/* __copy_skb_header() gives every segment the GSO parent's accounted
+ * length, so a requeue would book the whole packet per segment.  Give each
+ * segment its share; the sum is the parent's length.
+ */
+static void qdisc_split_pkt_len(struct sk_buff *list, unsigned int pkt_len)
+{
+	unsigned int nseg = 0, each, last;
+	struct sk_buff *skb = list;
+
+	for (; skb; skb = skb->next)
+		nseg++;
+	if (nseg < 2)
+		return;
+
+	each = pkt_len / nseg;
+	last = pkt_len - each * (nseg - 1);
+	for (skb = list; --nseg; skb = skb->next)
+		qdisc_skb_cb(skb)->pkt_len = each;
+	qdisc_skb_cb(skb)->pkt_len = last;
+}
+
 struct sk_buff *validate_xmit_skb_list(struct sk_buff *skb, struct net_device *dev, bool *again)
 {
 	struct sk_buff *next, *head = NULL, *tail;
 
 	for (; skb != NULL; skb = next) {
+		unsigned int pkt_len = qdisc_pkt_len(skb);
+		struct sk_buff *orig = skb;
+
 		next = skb->next;
 		skb_mark_not_on_list(skb);
 
@@ -4302,6 +4326,9 @@ struct sk_buff *validate_xmit_skb_list(struct sk_buff *skb, struct net_device *d
 		skb = validate_xmit_skb(skb, dev, again);
 		if (IS_ERR_OR_NULL(skb))
 			continue;
+
+		if (skb != orig)
+			qdisc_split_pkt_len(skb, pkt_len);
 
 		if (!head)
 			head = skb;
