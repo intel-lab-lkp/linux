@@ -197,6 +197,17 @@ static ssize_t efi_pstore_read(struct pstore_record *record)
 		if (efi_guidcmp(guid, LINUX_EFI_CRASH_GUID))
 			continue;
 
+		/*
+		 * efi_pstore_read_func() parses the name as a C string from a
+		 * DUMP_NAME_LEN byte buffer. Skip names that do not fit there
+		 * with their terminating NUL; efi_pstore_write() never creates
+		 * such names. The ucs2_strnlen() check bounds the walk of
+		 * ucs2_utf8size() to the first DUMP_NAME_LEN characters.
+		 */
+		if (ucs2_strnlen(varname, DUMP_NAME_LEN) == DUMP_NAME_LEN ||
+		    ucs2_utf8size(varname) >= DUMP_NAME_LEN)
+			continue;
+
 		return efi_pstore_read_func(record, varname);
 	}
 }
