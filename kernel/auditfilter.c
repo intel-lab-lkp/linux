@@ -621,7 +621,7 @@ static struct audit_entry *audit_data_to_entry(struct audit_rule_data *data,
 				err = PTR_ERR(str);
 				goto exit_free;
 			}
-			audit_mark = audit_alloc_mark(&entry->rule, str, f_val, NULL);
+			audit_mark = audit_alloc_mark(str, f_val);
 			if (IS_ERR(audit_mark)) {
 				kfree(str);
 				err = PTR_ERR(audit_mark);
@@ -842,14 +842,16 @@ static inline int audit_dupe_lsm_field(struct audit_field *df,
 	return ret;
 }
 
-/* Duplicate an audit rule.  This will be a deep copy with the exception
- * of the watch - that pointer is carried over.  The LSM specific fields
- * will be updated in the copy.  The point is to be able to replace the old
- * rule with the new rule in the filterlist, then free the old rule.
- * The rlist element is undefined; list manipulations are handled apart from
- * the initial copy. */
-struct audit_entry *audit_dupe_rule(struct audit_krule *old,
-				    struct audit_watch_ctx *ctx)
+/*
+ * Duplicate an audit rule.  This will be a deep copy with the exception
+ * of the watch and exe mark - those pointers are carried over.  The LSM
+ * specific fields will be updated in the copy.  The point is to be able
+ * to replace the old rule with the new rule in the filterlist, then free
+ * the old rule.  The rlist element is undefined; list manipulations are
+ * handled apart from the initial copy.  Caller must hold
+ * audit_filter_mutex.
+ */
+struct audit_entry *audit_dupe_rule(struct audit_krule *old)
 {
 	u32 fcount = old->field_count;
 	struct audit_entry *entry;
@@ -907,13 +909,8 @@ struct audit_entry *audit_dupe_rule(struct audit_krule *old,
 			else
 				new->filterkey = fk;
 			break;
-		case AUDIT_EXE:
-			err = audit_dupe_exe(new, old, ctx);
-			break;
 		}
 		if (err) {
-			if (new->exe)
-				audit_remove_mark(new->exe);
 			audit_free_rule(entry);
 			return ERR_PTR(err);
 		}
@@ -922,6 +919,11 @@ struct audit_entry *audit_dupe_rule(struct audit_krule *old,
 	if (old->watch) {
 		audit_get_watch(old->watch);
 		new->watch = old->watch;
+	}
+
+	if (old->exe) {
+		new->exe = old->exe;
+		audit_set_mark_rule(new->exe, new);
 	}
 
 	return entry;
@@ -1028,25 +1030,24 @@ static inline int audit_add_rule(struct audit_entry *entry)
 			      &audit_rules_list[entry->rule.listnr]);
 		list_add_tail_rcu(&entry->list, list);
 	}
+	if (entry->rule.exe)
+		audit_set_mark_rule(entry->rule.exe, &entry->rule);
 	audit_rule_account(&entry->rule);
 	mutex_unlock(&audit_filter_mutex);
 
 	return err;
 }
 
-/* Remove an existing rule from filterlist. */
-int audit_del_rule(struct audit_entry *entry)
+/* Remove an existing rule from filterlist; caller must hold audit_filter_mutex. */
+int audit_del_rule_locked(struct audit_entry *entry)
 {
 	struct audit_entry  *e;
 	struct list_head *list;
-	int ret = 0;
 
-	mutex_lock(&audit_filter_mutex);
+	lockdep_assert_held(&audit_filter_mutex);
 	e = audit_find_rule(entry, &list);
-	if (!e) {
-		ret = -ENOENT;
-		goto out;
-	}
+	if (!e)
+		return -ENOENT;
 
 	list_del_rcu(&e->list);
 	list_del(&e->rule.list);
@@ -1064,7 +1065,16 @@ int audit_del_rule(struct audit_entry *entry)
 	audit_rule_unaccount(&e->rule);
 	call_rcu(&e->rcu, audit_free_rule_rcu);
 
-out:
+	return 0;
+}
+
+/* Remove an existing rule from filterlist. */
+int audit_del_rule(struct audit_entry *entry)
+{
+	int ret;
+
+	mutex_lock(&audit_filter_mutex);
+	ret = audit_del_rule_locked(entry);
 	mutex_unlock(&audit_filter_mutex);
 
 	return ret;
@@ -1412,9 +1422,7 @@ static int update_lsm_rule(struct audit_krule *r)
 	if (!security_audit_rule_known(r))
 		return 0;
 
-	nentry = audit_dupe_rule(r, NULL);
-	if (entry->rule.exe)
-		audit_remove_mark(entry->rule.exe);
+	nentry = audit_dupe_rule(r);
 	if (IS_ERR(nentry)) {
 		/* save the first error encountered for the
 		 * return value */
@@ -1424,6 +1432,8 @@ static int update_lsm_rule(struct audit_krule *r)
 			list_del(&r->rlist);
 		list_del_rcu(&entry->list);
 		list_del(&r->list);
+		if (entry->rule.exe)
+			audit_remove_mark_rule(&entry->rule);
 		audit_rule_unaccount(r);
 	} else {
 		if (r->watch || r->tree)

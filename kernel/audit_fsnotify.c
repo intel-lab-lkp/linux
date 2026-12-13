@@ -71,30 +71,21 @@ static void audit_update_mark(struct audit_fsnotify_mark *audit_mark,
 	audit_mark->ino = inode ? inode->i_ino : AUDIT_INO_UNSET;
 }
 
-struct audit_fsnotify_mark *audit_alloc_mark(struct audit_krule *krule, char *pathname,
-					     int len, struct audit_watch_ctx *ctx)
+struct audit_fsnotify_mark *audit_alloc_mark(char *pathname, int len)
 {
 	struct audit_fsnotify_mark *audit_mark;
 	struct path path;
 	struct dentry *dentry;
-	struct inode *dir, *child;
-	int ret, allow_dups;
+	struct inode *inode;
+	int ret;
 
 	if (pathname[0] != '/' || pathname[len-1] == '/')
 		return ERR_PTR(-EINVAL);
 
-	if (!ctx) {
-		dentry = kern_path_parent(pathname, &path);
-		if (IS_ERR(dentry))
-			return ERR_CAST(dentry); /* returning an error */
-		dir = d_inode(path.dentry);
-		child = d_inode(dentry);
-		allow_dups = 0;
-	} else {
-		dir = ctx->dir;
-		child = ctx->child;
-		allow_dups = 1;
-	}
+	dentry = kern_path_parent(pathname, &path);
+	if (IS_ERR(dentry))
+		return ERR_CAST(dentry); /* returning an error */
+	inode = d_inode(path.dentry);
 
 	audit_mark = kzalloc_obj(*audit_mark);
 	if (unlikely(!audit_mark)) {
@@ -105,10 +96,9 @@ struct audit_fsnotify_mark *audit_alloc_mark(struct audit_krule *krule, char *pa
 	fsnotify_init_mark(&audit_mark->mark, audit_fsnotify_group);
 	audit_mark->mark.mask = AUDIT_FS_EVENTS;
 	audit_mark->path = pathname;
-	audit_mark->rule = krule;
 
-	audit_update_mark(audit_mark, child);
-	ret = fsnotify_add_inode_mark(&audit_mark->mark, dir, allow_dups);
+	audit_update_mark(audit_mark, d_inode(dentry));
+	ret = fsnotify_add_inode_mark(&audit_mark->mark, inode, 0);
 
 	if (ret < 0) {
 		audit_mark->path = NULL;
@@ -116,10 +106,8 @@ struct audit_fsnotify_mark *audit_alloc_mark(struct audit_krule *krule, char *pa
 		audit_mark = ERR_PTR(ret);
 	}
 out:
-	if (!ctx) {
-		dput(dentry);
-		path_put(&path);
-	}
+	dput(dentry);
+	path_put(&path);
 	return audit_mark;
 }
 
@@ -147,20 +135,38 @@ void audit_remove_mark(struct audit_fsnotify_mark *audit_mark)
 	fsnotify_put_mark(&audit_mark->mark);
 }
 
+void audit_set_mark_rule(struct audit_fsnotify_mark *audit_mark,
+			 struct audit_krule *krule)
+{
+	lockdep_assert_held(&audit_filter_mutex);
+	audit_mark->rule = krule;
+}
+
 void audit_remove_mark_rule(struct audit_krule *krule)
 {
 	struct audit_fsnotify_mark *mark = krule->exe;
 
+	lockdep_assert_held(&audit_filter_mutex);
+	mark->rule = NULL;
 	audit_remove_mark(mark);
 }
 
 static void audit_autoremove_mark_rule(struct audit_fsnotify_mark *audit_mark)
 {
-	struct audit_krule *rule = audit_mark->rule;
-	struct audit_entry *entry = container_of(rule, struct audit_entry, rule);
+	struct audit_krule *rule;
+	struct audit_entry *entry;
+
+	mutex_lock(&audit_filter_mutex);
+	rule = audit_mark->rule;
+	if (!rule) {
+		mutex_unlock(&audit_filter_mutex);
+		return;
+	}
+	entry = container_of(rule, struct audit_entry, rule);
 
 	audit_mark_log_rule_change(audit_mark, "autoremove_rule");
-	audit_del_rule(entry);
+	audit_del_rule_locked(entry);
+	mutex_unlock(&audit_filter_mutex);
 }
 
 /* Update mark data in audit rules based on fsnotify events. */
