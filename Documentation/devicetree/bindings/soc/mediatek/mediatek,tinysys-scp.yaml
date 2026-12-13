@@ -1,0 +1,87 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/mediatek/mediatek,tinysys-scp.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek Tinysys system companion processor
+
+maintainers:
+  - Venkat Yadlapati <venkat.yadlapati@yahoo.com>
+
+description:
+  The Tinysys system companion processor runs RISC-V firmware loaded by
+  the bootloader. Linux requests startup through the secure monitor and
+  exchanges messages through a set of mailbox banks.
+
+properties:
+  compatible:
+    enum:
+      - mediatek,mt6983-scp
+
+  reg:
+    maxItems: 1
+
+  reg-names:
+    const: core0
+
+  mboxes:
+    minItems: 4
+    maxItems: 5
+
+  clocks:
+    maxItems: 1
+
+  mediatek,infracfg:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Infracfg syscon containing the AP-to-SCP awake request registers.
+
+  sensorhub:
+    type: object
+    description: Sensor Hub 2.0 service running on the SCP
+    properties:
+      compatible:
+        enum:
+          - mediatek,mt6983-scp-sensorhub
+
+      memory-region:
+        maxItems: 1
+        description: Shared DRAM region containing the sensor firmware data rings.
+
+    patternProperties:
+      "^(accel|gyro|magn)-mount-matrix$":
+        $ref: /schemas/types.yaml#/definitions/non-unique-string-array
+        minItems: 9
+        maxItems: 9
+        description: Rotation matrix from the firmware coordinate system to the board.
+
+    required:
+      - compatible
+      - memory-region
+
+    additionalProperties: false
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - mboxes
+  - mediatek,infracfg
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          const: mediatek,mt6983-scp
+    then:
+      properties:
+        mboxes:
+          minItems: 5
+      required:
+        - clocks
+    else:
+      properties:
+        mboxes:
+          maxItems: 4
+
+additionalProperties: false
