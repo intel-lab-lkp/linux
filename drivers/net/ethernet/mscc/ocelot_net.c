@@ -1500,10 +1500,17 @@ static int ocelot_netdevice_lag_leave(struct net_device *dev,
 	struct ocelot_port_private *priv = netdev_priv(dev);
 	struct ocelot_port *ocelot_port = &priv->port;
 	struct ocelot *ocelot = ocelot_port->ocelot;
+	bool offloaded = ocelot_port->bond == bond;
 	struct net_device *bridge_dev;
 	int port = priv->port.index;
 
+	/* In a nested LAG, the bond of a port is the outer LAG, and the
+	 * port must clear it too when it leaves the inner LAG.
+	 */
 	ocelot_port_lag_leave(ocelot, port, bond);
+
+	if (!offloaded)
+		return 0;
 
 	bridge_dev = netdev_master_upper_dev_get(bond);
 	if (!bridge_dev || !netif_is_bridge_master(bridge_dev))
