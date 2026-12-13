@@ -19,15 +19,18 @@ properties:
 
   compatible:
     enum:
+      - mediatek,mt6983-gpufreq
       - mediatek,mt8196-gpufreq
 
   reg:
+    minItems: 2
     items:
       - description: GPR memory area
       - description: RPC memory area
       - description: SoC variant ID register
 
   reg-names:
+    minItems: 2
     items:
       - const: gpr
       - const: rpc
@@ -48,24 +51,12 @@ properties:
       - const: stack1
 
   mboxes:
-    items:
-      - description: FastDVFS events
-      - description: frequency control
-      - description: sleep control
-      - description: timer control
-      - description: frequency hopping control
-      - description: hardware voter control
-      - description: FastDVFS control
+    minItems: 2
+    maxItems: 7
 
   mbox-names:
-    items:
-      - const: fast-dvfs-event
-      - const: gpufreq
-      - const: sleep
-      - const: timer
-      - const: fhctl
-      - const: ccf
-      - const: fast-dvfs
+    minItems: 2
+    maxItems: 7
 
   memory-region:
     items:
@@ -90,13 +81,70 @@ required:
   - compatible
   - reg
   - reg-names
-  - clocks
-  - clock-names
   - mboxes
   - mbox-names
   - memory-region
   - "#clock-cells"
   - "#power-domain-cells"
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: mediatek,mt6983-gpufreq
+    then:
+      description:
+        The MT6983 GPUEB is always on and manages its own clocks; it runs an
+        older gpufreq firmware that only uses the frequency and sleep control
+        mailbox channels.
+      properties:
+        reg:
+          maxItems: 2
+        reg-names:
+          maxItems: 2
+        clocks: false
+        clock-names: false
+        mboxes:
+          items:
+            - description: frequency control
+            - description: sleep control
+        mbox-names:
+          items:
+            - const: gpufreq
+            - const: sleep
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: mediatek,mt8196-gpufreq
+    then:
+      properties:
+        reg:
+          minItems: 3
+        reg-names:
+          minItems: 3
+        mboxes:
+          items:
+            - description: FastDVFS events
+            - description: frequency control
+            - description: sleep control
+            - description: timer control
+            - description: frequency hopping control
+            - description: hardware voter control
+            - description: FastDVFS control
+        mbox-names:
+          items:
+            - const: fast-dvfs-event
+            - const: gpufreq
+            - const: sleep
+            - const: timer
+            - const: fhctl
+            - const: ccf
+            - const: fast-dvfs
+      required:
+        - clocks
+        - clock-names
 
 additionalProperties: false
 
