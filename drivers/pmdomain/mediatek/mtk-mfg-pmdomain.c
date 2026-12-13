@@ -888,7 +888,7 @@ static int mtk_mfg_init_nvmem_provider(struct mtk_mfg *mfg)
 	config.dev = dev;
 	config.read_only = true;
 	config.priv = mfg;
-	config.size = 4;
+	config.size = mfg->shared_mem_size;
 	config.word_size = 4;
 
 	nvdev = devm_nvmem_register(dev, &config);
