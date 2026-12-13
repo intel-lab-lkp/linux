@@ -9,6 +9,7 @@
 #ifndef __LINUX_CLK_H
 #define __LINUX_CLK_H
 
+#include <linux/cleanup.h>
 #include <linux/err.h>
 #include <linux/kernel.h>
 #include <linux/notifier.h>
@@ -1283,5 +1284,53 @@ static inline struct clk *of_clk_get_from_provider(struct of_phandle_args *clksp
 {
 	return of_dev_clk_get_from_provider(NULL, clkspec);
 }
+
+/*
+ * Scope-based clock enable/disable helpers.
+ *
+ *	guard(clk)(clk);
+ *		=> clk_enable() on entry, clk_disable() on scope exit
+ *
+ *	guard(clk_prepare)(clk);
+ *		=> clk_prepare_enable() on entry, clk_disable_unprepare() on exit
+ *
+ * NULL clocks are supported as successful no-ops. Cleanup only runs after a
+ * successful enable operation.
+ *
+ * The unconditional guards above do not report enable errors. Use the
+ * conditional variants together with ACQUIRE()/ACQUIRE_ERR() when the enable
+ * operation may fail:
+ *
+ *	int ret;
+ *
+ *	ACQUIRE(clk_enabled, c)(clk);
+ *	ret = ACQUIRE_ERR(clk_enabled, &c);
+ *	if (ret)
+ *		return ret;
+ */
+#define DEFINE_CLK_GUARD(_name, _enable, _disable, _conditional)		\
+	DEFINE_CLASS(_name, struct clk *,				\
+		if (!IS_ERR_OR_NULL(_T))					\
+			_disable(_T),					\
+		({							\
+			int ret = _enable(clk);				\
+									\
+			ret ? ERR_PTR(ret) : clk;				\
+		}), struct clk *clk)					\
+	__DEFINE_CLASS_IS_CONDITIONAL(_name, _conditional);		\
+	static __always_inline void *					\
+	class_##_name##_lock_ptr(struct clk **_T)				\
+	{ return IS_ERR(*_T) ? NULL : (*_T ?: (void *)1); }			\
+	static __always_inline int					\
+	class_##_name##_lock_err(struct clk **_T)				\
+	{ return PTR_ERR_OR_ZERO(*_T); }
+
+DEFINE_CLK_GUARD(clk, clk_enable, clk_disable, false)
+DEFINE_CLK_GUARD(clk_enabled, clk_enable, clk_disable, true)
+DEFINE_CLK_GUARD(clk_prepare, clk_prepare_enable, clk_disable_unprepare, false)
+DEFINE_CLK_GUARD(clk_prepare_enabled, clk_prepare_enable, clk_disable_unprepare,
+		 true)
+
+#undef DEFINE_CLK_GUARD
 
 #endif
