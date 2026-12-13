@@ -1573,6 +1573,7 @@ msm_ioctl_vm_bind(struct drm_device *dev, void *data, struct drm_file *file)
 	struct sync_file *sync_file = NULL;
 	struct dma_fence *fence, *last_fence;
 	int out_fence_fd = -1;
+	bool pushed = false;
 	int ret, nr_bos = 0;
 	unsigned i;
 
@@ -1692,15 +1693,6 @@ msm_ioctl_vm_bind(struct drm_device *dev, void *data, struct drm_file *file)
 
 	job->fence = dma_fence_get(&job->base.s_fence->finished);
 
-	if (args->flags & MSM_VM_BIND_FENCE_FD_OUT) {
-		sync_file = sync_file_create(job->fence);
-		if (!sync_file)
-			ret = -ENOMEM;
-	}
-
-	if (ret)
-		goto out;
-
 	vm_bind_job_attach_fences(job);
 
 	/*
@@ -1710,6 +1702,7 @@ msm_ioctl_vm_bind(struct drm_device *dev, void *data, struct drm_file *file)
 	fence = dma_fence_get(job->fence);
 
 	drm_sched_entity_push_job(&job->base);
+	pushed = true;
 
 	msm_syncobj_reset(syncobjs_to_reset, args->nr_in_syncobjs);
 	msm_syncobj_process_post_deps(post_deps, args->nr_out_syncobjs, fence);
@@ -1725,10 +1718,21 @@ msm_ioctl_vm_bind(struct drm_device *dev, void *data, struct drm_file *file)
 		to_msm_vm(vm)->last_fence = last_fence;
 	}
 
+	/*
+	 * Only once the job is pushed, as an armed job must be pushed, and
+	 * vm_bind_job_prepare() has changed the VM already.  So if this fails,
+	 * the job runs nevertheless.
+	 */
+	if (args->flags & MSM_VM_BIND_FENCE_FD_OUT) {
+		sync_file = sync_file_create(fence);
+		if (!sync_file)
+			ret = -ENOMEM;
+	}
+
 	dma_fence_put(fence);
 
 out:
-	if (ret)
+	if (ret && !pushed)
 		vm_bind_job_unpin_objects(job);
 
 	drm_exec_fini(&exec);
@@ -1738,8 +1742,6 @@ out_post_unlock:
 	if (ret) {
 		if (out_fence_fd >= 0)
 			put_unused_fd(out_fence_fd);
-		if (sync_file)
-			fput(sync_file->file);
 	} else if (sync_file) {
 		fd_install(out_fence_fd, sync_file->file);
 		args->fence_fd = out_fence_fd;
@@ -1751,7 +1753,7 @@ out_post_unlock:
 		 * previous jobs of the queue may not have completed, so its
 		 * queued updates must not be applied here.
 		 */
-		if (ret)
+		if (ret && !pushed)
 			vm_bind_job_free(job);
 	} else {
 		/*
