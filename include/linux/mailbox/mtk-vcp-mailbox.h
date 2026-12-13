@@ -11,11 +11,11 @@
 /**
  * struct mtk_ipi_info - mailbox message info for mtk-vcp-mailbox
  * @msg: The share buffer between IPC and mailbox driver
- * @len: Message length
+ * @len: Message length in 32-bit words.
  * @id: This is for identification purposes and not actually used
  *	by the mailbox hardware.
  * @index: The signal number of the mailbox message.
- * @slot_ofs: Data slot offset.
+ * @slot_ofs: Data slot offset in bytes.
  * @irq_status: Captures incoming signals for the RX path.
  *
  * It is used between IPC with mailbox driver.

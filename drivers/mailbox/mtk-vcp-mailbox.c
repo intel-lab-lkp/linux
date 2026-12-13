@@ -66,10 +66,12 @@ static int mtk_vcp_mbox_send_data(struct mbox_chan *chan, void *data)
 	struct mtk_ipi_info *ipi_info = data;
 	u32 status;
 
-	if (!ipi_info->msg) {
-		dev_err(priv->dev, "msg buffer is NULL.\n");
+	if (!ipi_info || !ipi_info->msg || ipi_info->index >= 32 ||
+	    !IS_ALIGNED(ipi_info->slot_ofs, sizeof(u32)) ||
+	    ipi_info->slot_ofs > MTK_VCP_MBOX_SLOT_MAX_SIZE ||
+	    ipi_info->len >
+	    (MTK_VCP_MBOX_SLOT_MAX_SIZE - ipi_info->slot_ofs) / sizeof(u32))
 		return -EINVAL;
-	}
 
 	status = readl(priv->base + priv->cfg->set_in);
 	if (status & BIT(ipi_info->index)) {
@@ -77,8 +79,6 @@ static int mtk_vcp_mbox_send_data(struct mbox_chan *chan, void *data)
 		return -EBUSY;
 	}
 
-	if (ipi_info->slot_ofs + ipi_info->len > MTK_VCP_MBOX_SLOT_MAX_SIZE)
-		return -EINVAL;
 	__iowrite32_copy(priv->base + ipi_info->slot_ofs, ipi_info->msg,
 			 ipi_info->len);
 
