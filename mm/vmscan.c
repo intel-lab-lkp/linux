@@ -4852,68 +4852,6 @@ unlock:
 	}
 }
 
-bool recheck_lru_gen_max_memcg(struct mem_cgroup *memcg, int nid)
-{
-	struct lruvec *lruvec = mem_cgroup_lruvec(memcg, NODE_DATA(nid));
-	int type;
-
-	for (type = 0; type < ANON_AND_FILE; type++) {
-		if (get_nr_gens(lruvec, type) != MAX_NR_GENS)
-			return false;
-	}
-
-	return true;
-}
-
-static void try_to_inc_max_seq_nowalk(struct mem_cgroup *memcg,
-				      struct lruvec *lruvec)
-{
-	struct lru_gen_mm_list *mm_list = get_mm_list(memcg);
-	struct lru_gen_mm_state *mm_state = get_mm_state(lruvec);
-	int swappiness = mem_cgroup_swappiness(memcg);
-	DEFINE_MAX_SEQ(lruvec);
-	bool success = false;
-
-	/*
-	 * We are not iterating the mm_list here, updating mm_state->seq is just
-	 * to make mm walkers work properly.
-	 */
-	if (mm_state) {
-		spin_lock(&mm_list->lock);
-		VM_WARN_ON_ONCE(mm_state->seq + 1 < max_seq);
-		if (max_seq > mm_state->seq) {
-			mm_state->head = NULL;
-			mm_state->tail = NULL;
-			WRITE_ONCE(mm_state->seq, mm_state->seq + 1);
-			success = true;
-		}
-		spin_unlock(&mm_list->lock);
-	} else {
-		success = true;
-	}
-
-	if (success)
-		inc_max_seq(lruvec, max_seq, swappiness);
-}
-
-/*
- * We need to ensure that the folios of child memcg can be reparented to the
- * same gen of the parent memcg, so the gens of the parent memcg needed be
- * incremented to the MAX_NR_GENS before reparenting.
- */
-void max_lru_gen_memcg(struct mem_cgroup *memcg, int nid)
-{
-	struct lruvec *lruvec = mem_cgroup_lruvec(memcg, NODE_DATA(nid));
-	int type;
-
-	for (type = 0; type < ANON_AND_FILE; type++) {
-		while (get_nr_gens(lruvec, type) < MAX_NR_GENS) {
-			try_to_inc_max_seq_nowalk(memcg, lruvec);
-			cond_resched();
-		}
-	}
-}
-
 /*
  * Compared to traditional LRU, MGLRU faces the following challenges:
  *
