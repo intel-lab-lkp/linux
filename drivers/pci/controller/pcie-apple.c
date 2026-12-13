@@ -185,6 +185,7 @@ struct apple_pcie {
 	struct device		*dev;
 	void __iomem            *base;
 	const struct hw_info	*hw;
+	struct irq_domain	*msi_domain;
 	unsigned long		*bitmap;
 	struct list_head	ports;
 	struct completion	event;
@@ -713,7 +714,9 @@ static int apple_msi_init(struct apple_pcie *pcie)
 		return -ENXIO;
 	}
 
-	if (!msi_create_parent_irq_domain(&info, &apple_msi_parent_ops)) {
+	pcie->msi_domain = msi_create_parent_irq_domain(&info,
+							&apple_msi_parent_ops);
+	if (!pcie->msi_domain) {
 		dev_err(pcie->dev, "failed to create IRQ domain\n");
 		return -ENOMEM;
 	}
@@ -874,7 +877,11 @@ static int apple_pcie_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	return pci_host_common_init(pdev, bridge, &apple_pcie_cfg_ecam_ops);
+	ret = pci_host_common_init(pdev, bridge, &apple_pcie_cfg_ecam_ops);
+	if (ret)
+		irq_domain_remove(pcie->msi_domain);
+
+	return ret;
 }
 
 static const struct of_device_id apple_pcie_of_match[] = {
