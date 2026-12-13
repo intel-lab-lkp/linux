@@ -5477,17 +5477,24 @@ void lpfc_vmid_vport_cleanup(struct lpfc_vport *vport)
 {
 	u32 bucket;
 	struct lpfc_vmid *cur;
+	struct hlist_node *tmp;
 
 	if (vport->port_type == LPFC_PHYSICAL_PORT)
 		timer_delete_sync(&vport->phba->inactive_vmid_poll);
 
+	if (!hash_empty(vport->hash_table)) {
+		hash_for_each_safe(vport->hash_table, bucket, tmp, cur, hnode) {
+			if (cur->last_io_time) {
+				free_percpu(cur->last_io_time);
+				cur->last_io_time = NULL;
+			}
+			hash_del(&cur->hnode);
+		}
+	}
+
 	kfree(vport->qfpa_res);
 	kfree(vport->vmid_priority.vmid_range);
 	kfree(vport->vmid);
-
-	if (!hash_empty(vport->hash_table))
-		hash_for_each(vport->hash_table, bucket, cur, hnode)
-			hash_del(&cur->hnode);
 
 	vport->qfpa_res = NULL;
 	vport->vmid_priority.vmid_range = NULL;

@@ -1,7 +1,7 @@
 /*******************************************************************
  * This file is part of the Emulex Linux Device Driver for         *
  * Fibre Channel Host Bus Adapters.                                *
- * Copyright (C) 2017-2024 Broadcom. All Rights Reserved. The term *
+ * Copyright (C) 2017-2026 Broadcom. All Rights Reserved. The term *
  * “Broadcom” refers to Broadcom Inc. and/or its subsidiaries.     *
  * Copyright (C) 2004-2016 Emulex.  All rights reserved.           *
  * EMULEX and SLI are trademarks of Emulex.                        *
@@ -179,9 +179,9 @@ int lpfc_vmid_get_appid(struct lpfc_vport *vport, char *uuid,
 	vmp = lpfc_get_vmid_from_hashtable(vport, hash, uuid);
 
 	/* if found, check if its already registered  */
-	if (vmp  && vmp->flag & LPFC_VMID_REGISTERED) {
-		read_unlock(&vport->vmid_lock);
+	if (vmp && vmp->flag & LPFC_VMID_REGISTERED) {
 		lpfc_vmid_update_entry(vport, iodir, vmp, tag);
+		read_unlock(&vport->vmid_lock);
 		rc = 0;
 	} else if (vmp && (vmp->flag & LPFC_VMID_REQ_REGISTER ||
 			   vmp->flag & LPFC_VMID_DE_REGISTER)) {
@@ -270,6 +270,7 @@ int lpfc_vmid_get_appid(struct lpfc_vport *vport, char *uuid,
 			hash_del(&vmp->hnode);
 			vmp->flag = LPFC_VMID_SLOT_FREE;
 			free_percpu(vmp->last_io_time);
+			vmp->last_io_time = NULL;
 			write_unlock(&vport->vmid_lock);
 			return -EIO;
 		}
