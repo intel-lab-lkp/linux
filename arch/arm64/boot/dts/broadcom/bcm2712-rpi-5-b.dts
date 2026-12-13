@@ -16,6 +16,14 @@
 	aliases {
 		ethernet0 = &rp1_eth;
 	};
+
+	rp1_vdd_3v3: regulator-rp1-vdd-3v3 {
+		compatible = "regulator-fixed";
+		regulator-name = "vdd-3v3";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-always-on;
+	};
 };
 
 &pcie2 {
@@ -39,6 +47,11 @@
 			#include "rp1-common.dtsi"
 		};
 	};
+};
+
+&rp1_adc {
+	vref-supply = <&rp1_vdd_3v3>;
+	status = "okay";
 };
 
 &rp1_eth {
