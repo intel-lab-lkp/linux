@@ -1242,6 +1242,7 @@ static void virtio_fs_stop_all_queues(struct virtio_fs *fs)
 static void virtio_fs_remove(struct virtio_device *vdev)
 {
 	struct virtio_fs *fs = vdev->priv;
+	int i;
 
 	mutex_lock(&virtio_fs_mutex);
 	/* This device is going away. No one should get new reference */
@@ -1253,6 +1254,9 @@ static void virtio_fs_remove(struct virtio_device *vdev)
 	virtio_fs_stop_all_queues(fs);
 	virtio_fs_drain_all_queues_locked(fs);
 	virtio_reset_device(vdev);
+	/* Callbacks before the reset may have queued done_work again */
+	for (i = 0; i < fs->nvqs; i++)
+		flush_work(&fs->vqs[i].done_work);
 	virtio_fs_cleanup_vqs(vdev);
 
 	vdev->priv = NULL;
