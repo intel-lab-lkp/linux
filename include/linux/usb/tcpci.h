@@ -213,6 +213,10 @@ struct tcpci;
  * @set_orientation:
  *		Optional; Enable setting the connector orientation
  *		CONFIG_STANDARD_OUTPUT (0x18) bit0.
+ * @start_bc12:
+ *		Optional; TCPC-specific BC1.2 start callback.
+ * @stop_bc12:
+ *		Required with start_bc12; stops BC1.2 and returns the result.
  */
 struct tcpci_data {
 	struct regmap *regmap;
@@ -228,6 +232,8 @@ struct tcpci_data {
 	int (*start_drp_toggling)(struct tcpci *tcpci, struct tcpci_data *data,
 				  enum typec_cc_status cc);
 	int (*set_vbus)(struct tcpci *tcpci, struct tcpci_data *data, bool source, bool sink);
+	int (*start_bc12)(struct tcpci *tcpci, struct tcpci_data *data);
+	int (*stop_bc12)(struct tcpci *tcpci, struct tcpci_data *data);
 	void (*frs_sourcing_vbus)(struct tcpci *tcpci, struct tcpci_data *data);
 	void (*set_partner_usb_comm_capable)(struct tcpci *tcpci, struct tcpci_data *data,
 					     bool capable);
