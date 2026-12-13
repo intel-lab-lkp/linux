@@ -1539,18 +1539,54 @@ struct gpio_device *gpio_device_find_by_label(const char *label)
 }
 EXPORT_SYMBOL_GPL(gpio_device_find_by_label);
 
-static int gpio_chip_match_by_fwnode(struct gpio_chip *gc, const void *fwnode)
+static int gpio_chip_match_by_dev(struct gpio_chip *gc, const void *dev)
 {
-	struct device *dev = &gc->gpiodev->dev;
-	struct fwnode_handle *node = dev_fwnode(dev);
+	return &gc->gpiodev->dev == dev;
+}
 
-	if (IS_ERR(fwnode))
-		return 0;
+/**
+ * gpio_device_find_by_dev() - find a registered GPIO device by its struct device
+ * @dev: Embedded struct device of the GPIO device to look up
+ *
+ * This function may sleep.
+ *
+ * Returns:
+ * Reference to the GPIO device or NULL if it is not registered. The returned
+ * reference must be released with gpio_device_put().
+ */
+struct gpio_device *gpio_device_find_by_dev(struct device *dev)
+{
+	return gpio_device_find(dev, gpio_chip_match_by_dev);
+}
+
+/**
+ * gpio_device_matches_fwnode() - check if a device is a gpio_device matching
+ *                                a firmware node
+ * @dev: Device to check, must be the embedded struct device of a gpio_device
+ * @fwnode: Firmware node to match against @dev's primary or secondary fwnode
+ *
+ * Returns:
+ * True if @dev is a gpio_device whose primary or secondary fwnode matches
+ * @fwnode, false otherwise.
+ */
+bool gpio_device_matches_fwnode(struct device *dev,
+				const struct fwnode_handle *fwnode)
+{
+	struct fwnode_handle *node;
+
+	if (!dev || dev->type != &gpio_dev_type || IS_ERR_OR_NULL(fwnode))
+		return false;
 
 	if (device_match_fwnode(dev, fwnode))
-		return 1;
+		return true;
 
+	node = dev_fwnode(dev);
 	return node && node->secondary == fwnode;
+}
+
+static int gpio_chip_match_by_fwnode(struct gpio_chip *gc, const void *fwnode)
+{
+	return gpio_device_matches_fwnode(&gc->gpiodev->dev, fwnode);
 }
 
 /**
@@ -4880,7 +4916,7 @@ static struct gpio_desc *gpiod_find_by_fwnode(struct fwnode_handle *fwnode,
 		desc = acpi_find_gpio(fwnode, con_id, idx, flags, lookupflags);
 	} else if (is_software_node(fwnode)) {
 		dev_dbg(consumer, "using swnode '%pfw' for '%s' GPIO lookup\n", fwnode, name);
-		desc = swnode_find_gpio(fwnode, con_id, idx, lookupflags);
+		desc = swnode_find_gpio(consumer, fwnode, con_id, idx, lookupflags);
 	}
 
 	return desc;
