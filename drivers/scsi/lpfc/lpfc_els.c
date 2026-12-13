@@ -3489,15 +3489,6 @@ lpfc_cmpl_els_disc_cmd(struct lpfc_hba *phba, struct lpfc_iocbq *cmdiocb,
 		lpfc_printf_vlog(vport, KERN_WARNING, LOG_ELS | LOG_CGN_MGMT,
 				 "4203 ELS cmd x%x error: x%x x%X\n", cmd,
 				 ulp_status, ulp_word4);
-
-		/* In the case where the ELS cmd completes with an error and
-		 * the node does not have RPI registered, the node is
-		 * outstanding and should put its initial reference.
-		 */
-		if ((cmd == ELS_CMD_SCR || cmd == ELS_CMD_RDF) &&
-		    !(ndlp->fc4_xpt_flags & SCSI_XPT_REGD) &&
-		    !test_and_set_bit(NLP_DROPPED, &ndlp->nlp_flag))
-			lpfc_nlp_put(ndlp);
 		goto out;
 	}
 
