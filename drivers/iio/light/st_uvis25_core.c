@@ -192,19 +192,19 @@ static int st_uvis25_allocate_trigger(struct iio_dev *iio_dev)
 	if (err < 0)
 		return err;
 
-	err = devm_request_threaded_irq(dev, hw->irq, NULL,
-					st_uvis25_trigger_handler_thread,
-					irq_type | IRQF_ONESHOT,
-					iio_dev->name, hw);
-	if (err)
-		return err;
-
 	hw->trig = devm_iio_trigger_alloc(dev, "%s-trigger",
 					  iio_dev->name);
 	if (!hw->trig)
 		return -ENOMEM;
 
 	iio_trigger_set_drvdata(hw->trig, iio_dev);
+
+	err = devm_request_threaded_irq(dev, hw->irq, NULL,
+					st_uvis25_trigger_handler_thread,
+					irq_type | IRQF_ONESHOT,
+					iio_dev->name, hw);
+	if (err)
+		return err;
 
 	return devm_iio_trigger_register(dev, hw->trig);
 }
