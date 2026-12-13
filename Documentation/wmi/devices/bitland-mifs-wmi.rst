@@ -154,9 +154,10 @@ The following Command IDs know to be used on some models:
 WMI Events (HID_EVENT20)
 ========================
 
-The driver listens for events from the ``HID_EVENT20`` class
-(GUID: ``{46c93e13-ee9b-4262-8488-563bca757fef}``). These events are triggered
-by hotkeys or system state changes (e.g., plugging in AC power).
+The ``mifs-wmi-events`` driver listens for events from the ``HID_EVENT20`` class
+(GUID: ``{46c93e13-ee9b-4262-8488-563bca757fef}``) and forwards notifications to
+subscribed control drivers such as ``bitland-mifs-wmi``. These events are
+triggered by hotkeys or system state changes (e.g., plugging in AC power).
 
 Event Structure
 ---------------

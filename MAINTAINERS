@@ -23698,6 +23698,7 @@ M:	Ilya Gladyshev <ilya.gladyshev@linux.dev>
 L:	platform-driver-x86@vger.kernel.org
 S:	Maintained
 F:	drivers/platform/x86/bitland-mifs-wmi.c
+F:	drivers/platform/x86/mifs-wmi-events.[ch]
 
 REDPINE WIRELESS DRIVER
 L:	linux-wireless@vger.kernel.org

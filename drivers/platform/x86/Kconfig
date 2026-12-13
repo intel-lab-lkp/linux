@@ -109,6 +109,12 @@ config GIGABYTE_WMI
 	  To compile this driver as a module, choose M here: the module will
 	  be called gigabyte-wmi.
 
+config MIFS_WMI_EVENTS
+	tristate
+	depends on ACPI_WMI
+	depends on INPUT
+	select INPUT_SPARSEKMAP
+
 config BITLAND_MIFS_WMI
 	tristate "Bitland MIFS (MiInterface) WMI driver"
 	depends on ACPI_WMI
@@ -118,7 +124,7 @@ config BITLAND_MIFS_WMI
 	depends on POWER_SUPPLY
 	default REDMI_WMI if REDMI_WMI
 	select ACPI_PLATFORM_PROFILE
-	select INPUT_SPARSEKMAP
+	select MIFS_WMI_EVENTS
 	help
 	  This is a driver for Bitland MiInterface based laptops.
 
