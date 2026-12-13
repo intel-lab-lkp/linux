@@ -1688,9 +1688,16 @@ static void vicodec_stop_streaming(struct vb2_queue *q)
 static void vicodec_buf_request_complete(struct vb2_buffer *vb)
 {
 	struct vicodec_ctx *ctx = vb2_get_drv_priv(vb->vb2_queue);
+	struct media_request *req = vb->req_obj.req;
 
-	v4l2_ctrl_request_complete(vb->req_obj.req, &ctx->hdl);
-	media_request_manual_complete(vb->req_obj.req);
+	v4l2_ctrl_request_complete(req, &ctx->hdl);
+	/*
+	 * The buffer was never queued to the driver, and vb2 unbinds it
+	 * from the request only after this callback. Complete its request
+	 * object now, so the request can be completed manually.
+	 */
+	media_request_object_complete(&vb->req_obj);
+	media_request_manual_complete(req);
 }
 
 
