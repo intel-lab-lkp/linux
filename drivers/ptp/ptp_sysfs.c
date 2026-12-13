@@ -287,7 +287,12 @@ static ssize_t max_vclocks_show(struct device *dev,
 	struct ptp_clock *ptp = dev_get_drvdata(dev);
 	ssize_t size;
 
+	if (mutex_lock_interruptible(&ptp->n_vclocks_mux))
+		return -ERESTARTSYS;
+
 	size = sysfs_emit(page, "%u\n", ptp->max_vclocks);
+
+	mutex_unlock(&ptp->n_vclocks_mux);
 
 	return size;
 }
@@ -305,11 +310,13 @@ static ssize_t max_vclocks_store(struct device *dev,
 	if (kstrtou32(buf, 0, &max) || max == 0 || max > PTP_MAX_VCLOCKS_LIMIT)
 		return -EINVAL;
 
-	if (max == ptp->max_vclocks)
-		return count;
-
 	if (mutex_lock_interruptible(&ptp->n_vclocks_mux))
 		return -ERESTARTSYS;
+
+	if (max == ptp->max_vclocks) {
+		mutex_unlock(&ptp->n_vclocks_mux);
+		return count;
+	}
 
 	if (max < ptp->n_vclocks)
 		goto out;
