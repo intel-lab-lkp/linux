@@ -723,6 +723,8 @@ static int qcom_swrm_enumerate(struct sdw_bus *bus)
 	struct qcom_swrm_ctrl *ctrl = to_qcom_sdw(bus);
 	struct sdw_slave *slave, *_s;
 	struct sdw_slave_id id;
+	bool clock_stop_not_supported = false;
+	bool enumerated = false;
 	u32 val1, val2;
 	bool found;
 	u64 addr;
@@ -748,14 +750,14 @@ static int qcom_swrm_enumerate(struct sdw_bus *bus)
 			((u64)buf1[0] << 40);
 
 		sdw_extract_slave_id(bus, addr, &id);
+		enumerated = true;
 		found = false;
-		ctrl->clock_stop_not_supported = false;
 		/* Now compare with entries */
 		list_for_each_entry_safe(slave, _s, &bus->slaves, node) {
 			if (sdw_compare_devid(slave, id) == 0) {
 				qcom_swrm_set_slave_dev_num(bus, slave, i);
 				if (slave->prop.clk_stop_mode1)
-					ctrl->clock_stop_not_supported = true;
+					clock_stop_not_supported = true;
 
 				found = true;
 				break;
@@ -767,6 +769,10 @@ static int qcom_swrm_enumerate(struct sdw_bus *bus)
 			sdw_slave_add(bus, &id, NULL);
 		}
 	}
+
+	/* keep the last value while no device is present */
+	if (enumerated)
+		ctrl->clock_stop_not_supported = clock_stop_not_supported;
 
 	complete(&ctrl->enumeration);
 	return 0;
