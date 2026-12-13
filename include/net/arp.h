@@ -20,7 +20,7 @@ static inline u32 arp_hashfn(const void *pkey, const struct net_device *dev, u32
 	return val * hash_rnd[0];
 }
 
-#ifdef CONFIG_INET
+#if IS_ENABLED(CONFIG_IPV4)
 static inline struct neighbour *__ipv4_neigh_lookup_noref(struct net_device *dev, u32 key)
 {
 	struct neigh_table *tbl = arp_table(dev_net(dev));
@@ -51,6 +51,7 @@ static inline struct neighbour *__ipv4_neigh_lookup(struct net_device *dev, u32 
 	return n;
 }
 
+#if IS_ENABLED(CONFIG_IPV4)
 static inline struct neighbour *ipv4_neigh_lookup(struct net_device *dev,
 						  const void *pkey)
 {
@@ -66,6 +67,19 @@ static inline struct neighbour *ipv4_neigh_create(struct net_device *dev,
 
 	return neigh_create(tbl, pkey, dev);
 }
+#else
+static inline struct neighbour *ipv4_neigh_lookup(struct net_device *dev,
+						  const void *pkey)
+{
+	return NULL;
+}
+
+static inline struct neighbour *ipv4_neigh_create(struct net_device *dev,
+						  const void *pkey)
+{
+	return ERR_PTR(-EAFNOSUPPORT);
+}
+#endif
 
 static inline void __ipv4_confirm_neigh(struct net_device *dev, u32 key)
 {
