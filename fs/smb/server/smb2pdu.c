@@ -1050,6 +1050,30 @@ static size_t smb2_rsp_bound(const struct smb_version_values *vals,
 	case SMB2_CLOSE:
 		*req_size = sizeof(struct smb2_close_req);
 		break;
+	case SMB2_IOCTL: {
+		const struct smb2_ioctl_req *req = (const void *)hdr;
+
+		*req_size = sizeof(*req);
+		if (len < *req_size)
+			return 0;
+		/* These FSCTLs return at most a 64-byte object ID buffer. */
+		switch (le32_to_cpu(req->CtlCode)) {
+		case FSCTL_GET_COMPRESSION:
+		case FSCTL_SET_COMPRESSION:
+		case FSCTL_CREATE_OR_GET_OBJECT_ID:
+		case FSCTL_VALIDATE_NEGOTIATE_INFO:
+		case FSCTL_SRV_REQUEST_RESUME_KEY:
+		case FSCTL_SRV_COPYCHUNK:
+		case FSCTL_SRV_COPYCHUNK_WRITE:
+		case FSCTL_SET_SPARSE:
+		case FSCTL_SET_ZERO_DATA:
+		case FSCTL_FILE_LEVEL_TRIM:
+		case FSCTL_DUPLICATE_EXTENTS_TO_FILE:
+			return min_payload;
+		default:
+			return 0;
+		}
+	}
 	case SMB2_QUERY_DIRECTORY: {
 		const struct smb2_query_directory_req *req = (const void *)hdr;
 
@@ -1134,9 +1158,6 @@ int smb2_allocate_rsp_buf(struct ksmbd_work *work)
 	size_t sz = smb2_min_rsp_size(vals, hdr->Command), pad_sz = 0;
 	int cmd = le16_to_cpu(hdr->Command);
 
-	if (cmd == SMB2_IOCTL_HE)
-		sz = large_sz;
-
 	if (cmd == SMB2_QUERY_INFO_HE) {
 		struct smb2_query_info_req *req;
 
@@ -1164,7 +1185,7 @@ int smb2_allocate_rsp_buf(struct ksmbd_work *work)
 		 * Leave room for the padding. kvzalloc() zeroes it.
 		 */
 		pad_sz = ALIGN(sz - sizeof(__be32), 8) - (sz - sizeof(__be32));
-	} else if (cmd == SMB2_QUERY_DIRECTORY_HE) {
+	} else if (cmd == SMB2_QUERY_DIRECTORY_HE || cmd == SMB2_IOCTL_HE) {
 		unsigned int len = get_rfc1002_len(work->request_buf);
 		unsigned int req_size;
 		size_t bound = smb2_rsp_bound(vals, hdr, len, &req_size);
