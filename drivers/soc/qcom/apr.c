@@ -263,6 +263,7 @@ static int gpr_do_rx_callback(struct packet_router *gpr, struct apr_rx_buf *abuf
 {
 	uint16_t hdr_size, ver;
 	struct pkt_router_svc *svc = NULL;
+	gpr_port_cb callback;
 	struct gpr_resp_pkt resp;
 	struct gpr_hdr *hdr;
 	unsigned long flags;
@@ -306,8 +307,9 @@ static int gpr_do_rx_callback(struct packet_router *gpr, struct apr_rx_buf *abuf
 		return -EINVAL;
 	}
 
-	if (svc->callback)
-		svc->callback(&resp, svc->priv, 0);
+	callback = READ_ONCE(svc->callback);
+	if (callback)
+		callback(&resp, svc->priv, 0);
 
 	return 0;
 }
@@ -342,11 +344,25 @@ static int apr_device_probe(struct device *dev)
 {
 	struct apr_device *adev = to_apr_device(dev);
 	struct apr_driver *adrv = to_apr_driver(dev->driver);
+	struct packet_router *apr = dev_get_drvdata(dev->parent);
 	int ret;
 
+	/*
+	 * Install the callback before probing: a driver may send a command
+	 * and wait for its response from its probe, and that response is
+	 * dropped while the service has no callback.
+	 */
+	WRITE_ONCE(adev->svc.callback, adrv->gpr_callback);
+
 	ret = adrv->probe(adev);
-	if (!ret)
-		adev->svc.callback = adrv->gpr_callback;
+	if (ret) {
+		WRITE_ONCE(adev->svc.callback, NULL);
+		/*
+		 * A callback may already be running on the receive
+		 * workqueue, drain it before devres frees the driver data.
+		 */
+		flush_workqueue(apr->rxwq);
+	}
 
 	return ret;
 }
