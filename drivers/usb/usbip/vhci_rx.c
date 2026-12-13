@@ -60,6 +60,7 @@ static void vhci_recv_ret_submit(struct vhci_device *vdev,
 	struct usbip_device *ud = &vdev->ud;
 	struct urb *urb;
 	unsigned long flags;
+	int i;
 
 	spin_lock_irqsave(&vdev->priv_lock, flags);
 	urb = pickup_urb_and_free_priv(vdev, pdu->base.seqnum);
@@ -86,7 +87,29 @@ static void vhci_recv_ret_submit(struct vhci_device *vdev,
 	/* recv iso_packet_descriptor */
 	if (usbip_recv_iso(ud, urb) < 0) {
 		urb->status = -EPROTO;
+		urb->actual_length = 0;
 		goto error;
+	}
+
+	if (usb_pipeisoc(urb->pipe) && usb_pipein(urb->pipe)) {
+		for (i = 0; i < urb->number_of_packets; i++) {
+			struct usb_iso_packet_descriptor *frame =
+				&urb->iso_frame_desc[i];
+
+			if (frame->offset >
+			    (unsigned int)urb->transfer_buffer_length ||
+			    frame->actual_length >
+			    (unsigned int)urb->transfer_buffer_length -
+				frame->offset) {
+				dev_err(&urb->dev->dev,
+					"recv iso: frame %d outside transfer buffer\n",
+					i);
+				urb->status = -EPROTO;
+				urb->actual_length = 0;
+				usbip_event_add(ud, VDEV_EVENT_ERROR_TCP);
+				goto error;
+			}
+		}
 	}
 
 	/* restore the padding in iso packets */
