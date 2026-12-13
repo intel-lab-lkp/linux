@@ -91,11 +91,18 @@ enum mmc5633_axis {
 	MMC5633_TEMPERATURE,
 };
 
+/* X,Y,Z 3 channels, each channel has 3 byte and TEMP */
+#define MMC5633_ALL_SIZE (3 * 3 + 1)
+
 struct mmc5633_data {
 	struct regmap *regmap;
 	struct i3c_device *i3cdev;
 	struct mutex mutex; /* protect to finish one whole measurement */
 	struct iio_mount_matrix orientation;
+	/* DMA-safe buffers, serialised by mutex */
+	u8 data_cmd[2] __aligned(IIO_DMA_MINALIGN);
+	u8 status[2];
+	u8 buf[MMC5633_ALL_SIZE];
 };
 
 static int mmc5633_samp_freq[][2] = {
@@ -221,7 +228,6 @@ static bool mmc5633_is_support_hdr(struct mmc5633_data *data)
 static int mmc5633_read_measurement(struct mmc5633_data *data, int address, void *buf, size_t sz)
 {
 	struct device *dev = regmap_get_device(data->regmap);
-	u8 data_cmd[2], status[2];
 	unsigned int val, ready;
 	int ret;
 
@@ -230,14 +236,14 @@ static int mmc5633_read_measurement(struct mmc5633_data *data, int address, void
 			{
 				.cmd = 0x3b,
 				.len = 2,
-				.data.out = data_cmd,
+				.data.out = data->data_cmd,
 			}
 		};
 		struct i3c_xfer xfers_rd_sta_cmd[] = {
 			{
 				.cmd = 0x23 | BIT(7), /* RDSTA CMD */
 				.len = 2,
-				.data.in = status,
+				.data.in = data->status,
 			},
 		};
 		struct i3c_xfer xfers_rd_data_cmd[] = {
@@ -248,9 +254,10 @@ static int mmc5633_read_measurement(struct mmc5633_data *data, int address, void
 			},
 		};
 
-		data_cmd[0] = 0;
-		data_cmd[1] = (address == MMC5633_TEMPERATURE) ?
-			      MMC5633_HDR_CTRL0_MEAS_T : MMC5633_HDR_CTRL0_MEAS_M;
+		data->data_cmd[0] = 0;
+		data->data_cmd[1] = (address == MMC5633_TEMPERATURE) ?
+				    MMC5633_HDR_CTRL0_MEAS_T :
+				    MMC5633_HDR_CTRL0_MEAS_M;
 
 		ret = i3c_device_do_xfers(data->i3cdev, xfers_wr_cmd,
 					  ARRAY_SIZE(xfers_wr_cmd), I3C_HDR_DDR);
@@ -260,7 +267,7 @@ static int mmc5633_read_measurement(struct mmc5633_data *data, int address, void
 		ready = (address == MMC5633_TEMPERATURE) ?
 			MMC5633_STATUS1_MEAS_T_DONE_BIT : MMC5633_STATUS1_MEAS_M_DONE_BIT;
 		ret = read_poll_timeout(i3c_device_do_xfers, val,
-					val || (status[0] & ready),
+					val || (data->status[0] & ready),
 					10 * USEC_PER_MSEC,
 					100 * 10 * USEC_PER_MSEC, 0,
 					data->i3cdev, xfers_rd_sta_cmd,
@@ -293,9 +300,6 @@ static int mmc5633_read_measurement(struct mmc5633_data *data, int address, void
 	return regmap_bulk_read(data->regmap, MMC5633_REG_XOUT0, buf, sz);
 }
 
-/* X,Y,Z 3 channels, each channel has 3 byte and TEMP */
-#define MMC5633_ALL_SIZE (3 * 3 + 1)
-
 static int mmc5633_get_raw(struct mmc5633_data *data, int index, unsigned char *buf, int *val)
 {
 	if (index == MMC5633_TEMPERATURE) {
@@ -316,21 +320,23 @@ static int mmc5633_read_raw(struct iio_dev *indio_dev,
 			    int *val2, long mask)
 {
 	struct mmc5633_data *data = iio_priv(indio_dev);
-	char buf[MMC5633_ALL_SIZE];
 	unsigned int reg, i;
 	int ret;
 
 	switch (mask) {
 	case IIO_CHAN_INFO_RAW:
 		scoped_guard(mutex, &data->mutex) {
-			ret = mmc5633_read_measurement(data, chan->address, buf, MMC5633_ALL_SIZE);
+			ret = mmc5633_read_measurement(data, chan->address,
+						       data->buf,
+						       sizeof(data->buf));
+			if (ret < 0)
+				return ret;
+
+			ret = mmc5633_get_raw(data, chan->address, data->buf,
+					      val);
 			if (ret < 0)
 				return ret;
 		}
-
-		ret = mmc5633_get_raw(data, chan->address, buf, val);
-		if (ret < 0)
-			return ret;
 		return IIO_VAL_INT;
 	case IIO_CHAN_INFO_SCALE:
 		if (chan->type == IIO_MAGN) {
