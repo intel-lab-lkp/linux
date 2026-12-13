@@ -173,12 +173,12 @@ static void igmpv3_add_delrec(struct in_device *in_dev, struct ip_mc_list *im,
 			      gfp_t gfp);
 static void igmpv3_del_delrec(struct in_device *in_dev, struct ip_mc_list *im);
 static void igmpv3_clear_delrec(struct in_device *in_dev);
-static int sf_setstate(struct ip_mc_list *pmc);
+static int sf_setstate(struct ip_mc_list *pmc, gfp_t gfp);
 static void sf_markstate(struct ip_mc_list *pmc);
 #endif
 static void ip_mc_clear_src(struct ip_mc_list *pmc);
 static int ip_mc_add_src(struct in_device *in_dev, __be32 *pmca, int sfmode,
-			 int sfcount, __be32 *psfsrc, int delta);
+			 int sfcount, __be32 *psfsrc, int delta, gfp_t gfp);
 
 static void ip_ma_put(struct ip_mc_list *im)
 {
@@ -1574,8 +1574,8 @@ error:
 /*
  *	A socket has joined a multicast group on device dev.
  */
-static void ____ip_mc_inc_group(struct in_device *in_dev, __be32 addr,
-				unsigned int mode, gfp_t gfp)
+static int ____ip_mc_inc_group(struct in_device *in_dev, __be32 addr,
+			       unsigned int mode, gfp_t gfp)
 {
 	struct ip_mc_list __rcu **mc_hash;
 	struct ip_mc_list *im;
@@ -1601,13 +1601,13 @@ static void ____ip_mc_inc_group(struct in_device *in_dev, __be32 addr,
 
 	if  (im) {
 		WRITE_ONCE(im->users, im->users + 1);
-		ip_mc_add_src(in_dev, &addr, mode, 0, NULL, 0);
-		goto out;
+		ip_mc_add_src(in_dev, &addr, mode, 0, NULL, 0, gfp);
+		return 0;
 	}
 
 	im = kzalloc_obj(*im, gfp);
 	if (!im)
-		goto out;
+		return -ENOBUFS;
 
 	WRITE_ONCE(im->users, 1);
 	im->interface = in_dev;
@@ -1637,8 +1637,7 @@ static void ____ip_mc_inc_group(struct in_device *in_dev, __be32 addr,
 	inet_ifmcaddr_notify(in_dev->dev, im, RTM_NEWMULTICAST);
 	if (!in_dev->dead)
 		ip_rt_multicast_event(in_dev);
-out:
-	return;
+	return 0;
 }
 
 void __ip_mc_inc_group(struct in_device *in_dev, __be32 addr, gfp_t gfp)
@@ -2062,7 +2061,9 @@ static int ip_mc_del1_src(struct ip_mc_list *pmc, int sfmode,
 #ifdef CONFIG_IP_MULTICAST
 		if (psf->sf_oldin &&
 		    !IGMP_V1_SEEN(in_dev) && !IGMP_V2_SEEN(in_dev)) {
-			struct ip_sf_list *dpsf = kmalloc_obj(*dpsf, GFP_ATOMIC);
+			struct ip_sf_list *dpsf;
+
+			dpsf = kmalloc_obj(*dpsf, GFP_NOWAIT | __GFP_ACCOUNT);
 
 			if (dpsf) {
 				*dpsf = *psf;
@@ -2138,7 +2139,7 @@ static int ip_mc_del_src(struct in_device *in_dev, __be32 *pmca, int sfmode,
 		for_each_psf_mclock(pmc, psf)
 			psf->sf_crcount = 0;
 		igmp_ifc_event(pmc->interface);
-	} else if (sf_setstate(pmc) || changerec) {
+	} else if (sf_setstate(pmc, GFP_NOWAIT | __GFP_ACCOUNT) || changerec) {
 		igmp_ifc_event(pmc->interface);
 #endif
 	}
@@ -2151,7 +2152,7 @@ out_unlock:
  * Add multicast single-source filter to the interface list
  */
 static int ip_mc_add1_src(struct ip_mc_list *pmc, int sfmode,
-	__be32 *psfsrc)
+	__be32 *psfsrc, struct ip_sf_list **spare)
 {
 	struct ip_sf_list *psf, *psf_prev;
 
@@ -2162,9 +2163,11 @@ static int ip_mc_add1_src(struct ip_mc_list *pmc, int sfmode,
 		psf_prev = psf;
 	}
 	if (!psf) {
-		psf = kzalloc_obj(*psf, GFP_ATOMIC);
+		psf = *spare;
 		if (!psf)
 			return -ENOBUFS;
+		*spare = pmc_dereference(psf->sf_next, pmc);
+		RCU_INIT_POINTER(psf->sf_next, NULL);
 		psf->sf_inaddr = *psfsrc;
 		if (psf_prev)
 			rcu_assign_pointer(psf_prev->sf_next, psf);
@@ -2195,7 +2198,7 @@ static void sf_markstate(struct ip_mc_list *pmc)
 	}
 }
 
-static int sf_setstate(struct ip_mc_list *pmc)
+static int sf_setstate(struct ip_mc_list *pmc, gfp_t gfp)
 {
 	struct ip_sf_list *psf, *dpsf;
 	int mca_xcount = pmc->sfcount[MCAST_EXCLUDE];
@@ -2244,7 +2247,7 @@ static int sf_setstate(struct ip_mc_list *pmc)
 					break;
 			}
 			if (!dpsf) {
-				dpsf = kmalloc_obj(*dpsf, GFP_ATOMIC);
+				dpsf = kmalloc_obj(*dpsf, gfp);
 				if (!dpsf)
 					continue;
 				*dpsf = *psf;
@@ -2265,14 +2268,25 @@ static int sf_setstate(struct ip_mc_list *pmc)
  * Add multicast source filter list to the interface list
  */
 static int ip_mc_add_src(struct in_device *in_dev, __be32 *pmca, int sfmode,
-			 int sfcount, __be32 *psfsrc, int delta)
+			 int sfcount, __be32 *psfsrc, int delta, gfp_t gfp)
 {
+	struct ip_sf_list *new, *spare = NULL;
 	struct ip_mc_list *pmc;
 	int	isexclude;
 	int	i, err;
 
 	if (!in_dev)
 		return -ENODEV;
+	/* new source entries are linked in under pmc->lock */
+	for (i = 0; i < sfcount; i++) {
+		new = kzalloc_obj(*new, gfp);
+		if (!new) {
+			err = -ENOBUFS;
+			goto out_free;
+		}
+		RCU_INIT_POINTER(new->sf_next, spare);
+		spare = new;
+	}
 	rcu_read_lock();
 	for_each_pmc_rcu(in_dev, pmc) {
 		if (*pmca == pmc->multiaddr)
@@ -2281,7 +2295,8 @@ static int ip_mc_add_src(struct in_device *in_dev, __be32 *pmca, int sfmode,
 	if (!pmc) {
 		/* MCA not found?? bug */
 		rcu_read_unlock();
-		return -ESRCH;
+		err = -ESRCH;
+		goto out_free;
 	}
 	spin_lock_bh(&pmc->lock);
 	rcu_read_unlock();
@@ -2294,7 +2309,7 @@ static int ip_mc_add_src(struct in_device *in_dev, __be32 *pmca, int sfmode,
 		WRITE_ONCE(pmc->sfcount[sfmode], pmc->sfcount[sfmode] + 1);
 	err = 0;
 	for (i = 0; i < sfcount; i++) {
-		err = ip_mc_add1_src(pmc, sfmode, &psfsrc[i]);
+		err = ip_mc_add1_src(pmc, sfmode, &psfsrc[i], &spare);
 		if (err)
 			break;
 	}
@@ -2325,11 +2340,18 @@ static int ip_mc_add_src(struct in_device *in_dev, __be32 *pmca, int sfmode,
 		for_each_psf_mclock(pmc, psf)
 			psf->sf_crcount = 0;
 		igmp_ifc_event(in_dev);
-	} else if (sf_setstate(pmc)) {
+	} else if (sf_setstate(pmc, gfp & __GFP_ACCOUNT ?
+			       GFP_NOWAIT | __GFP_ACCOUNT : GFP_ATOMIC)) {
 		igmp_ifc_event(in_dev);
 #endif
 	}
 	spin_unlock_bh(&pmc->lock);
+out_free:
+	while (spare) {
+		new = rcu_dereference_protected(spare->sf_next, true);
+		kfree(spare);
+		spare = new;
+	}
 	return err;
 }
 
@@ -2392,13 +2414,17 @@ static int __ip_mc_join_group(struct sock *sk, struct ip_mreqn *imr,
 	if (!iml)
 		goto done;
 
+	err = ____ip_mc_inc_group(in_dev, addr, mode, GFP_KERNEL_ACCOUNT);
+	if (err) {
+		sock_kfree_s(sk, iml, sizeof(*iml));
+		goto done;
+	}
+
 	memcpy(&iml->multi, imr, sizeof(*imr));
 	iml->next_rcu = inet->mc_list;
 	iml->sflist = NULL;
 	iml->sfmode = mode;
 	rcu_assign_pointer(inet->mc_list, iml);
-	____ip_mc_inc_group(in_dev, addr, mode, GFP_KERNEL);
-	err = 0;
 done:
 	return err;
 }
@@ -2477,7 +2503,8 @@ int ip_mc_leave_group(struct sock *sk, struct ip_mreqn *imr)
 		*imlp = iml->next_rcu;
 
 		if (in_dev)
-			ip_mc_dec_group(in_dev, group);
+			__ip_mc_dec_group(in_dev, group,
+					  GFP_NOWAIT | __GFP_ACCOUNT);
 
 		/* decrease mem now to avoid the memleak warning */
 		atomic_sub(sizeof(*iml), &sk->sk_omem_alloc);
@@ -2625,7 +2652,8 @@ int ip_mc_source(int add, int omode, struct sock *sk, struct
 	 * together with its first source
 	 */
 	err = ip_mc_add_src(in_dev, &mreqs->imr_multiaddr, omode, 1,
-			    &mreqs->imr_sourceaddr, pmc->sfmode == omode);
+			    &mreqs->imr_sourceaddr, pmc->sfmode == omode,
+			    GFP_KERNEL_ACCOUNT);
 	/* -ESRCH: no device entry for the group, update the socket only */
 	if (err && err != -ESRCH) {
 		sock_kfree_s(sk, newpsl,
@@ -2710,7 +2738,8 @@ int ip_mc_msfilter(struct sock *sk, struct ip_msfilter *msf, int ifindex)
 		memcpy(newpsl->sl_addr, msf->imsf_slist_flex,
 		       flex_array_size(msf, imsf_slist_flex, msf->imsf_numsrc));
 		err = ip_mc_add_src(in_dev, &msf->imsf_multiaddr,
-			msf->imsf_fmode, newpsl->sl_count, newpsl->sl_addr, 0);
+			msf->imsf_fmode, newpsl->sl_count, newpsl->sl_addr, 0,
+			GFP_KERNEL_ACCOUNT);
 		if (err) {
 			sock_kfree_s(sk, newpsl,
 				     struct_size(newpsl, sl_addr,
@@ -2720,7 +2749,8 @@ int ip_mc_msfilter(struct sock *sk, struct ip_msfilter *msf, int ifindex)
 	} else {
 		newpsl = NULL;
 		(void) ip_mc_add_src(in_dev, &msf->imsf_multiaddr,
-				     msf->imsf_fmode, 0, NULL, 0);
+				     msf->imsf_fmode, 0, NULL, 0,
+				     GFP_KERNEL_ACCOUNT);
 	}
 	psl = rtnl_dereference(pmc->sflist);
 	if (psl) {
@@ -2933,7 +2963,9 @@ void ip_mc_drop_socket(struct sock *sk)
 		in_dev = inetdev_by_index(net, iml->multi.imr_ifindex);
 		(void) ip_mc_leave_src(sk, iml, in_dev);
 		if (in_dev)
-			ip_mc_dec_group(in_dev, iml->multi.imr_multiaddr.s_addr);
+			__ip_mc_dec_group(in_dev,
+					  iml->multi.imr_multiaddr.s_addr,
+					  GFP_NOWAIT | __GFP_ACCOUNT);
 		/* decrease mem now to avoid the memleak warning */
 		atomic_sub(sizeof(*iml), &sk->sk_omem_alloc);
 		kfree_rcu(iml, rcu);
