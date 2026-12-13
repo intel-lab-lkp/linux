@@ -20,6 +20,20 @@ config LEDS_AS3645A
 	  controller. V4L2 flash API is provided as well if
 	  CONFIG_V4L2_FLASH_API is enabled.
 
+config LEDS_AW36515
+	tristate "LED support for the Awinic AW36515"
+	depends on I2C && OF && GPIOLIB
+	depends on V4L2_FLASH_LED_CLASS || !V4L2_FLASH_LED_CLASS
+	select REGMAP_I2C
+	help
+	  Enable support for both LED outputs of the Awinic AW36515 flash
+	  and torch controller, controlled over I2C. The LEDs are registered
+	  as flash LED class devices, and as V4L2 flash sub-devices when
+	  V4L2 flash support is enabled.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called leds-aw36515.
+
 config LEDS_KTD2692
 	tristate "LED support for Kinetic KTD2692 flash LED controller"
 	depends on OF
