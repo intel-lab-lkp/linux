@@ -8157,8 +8157,10 @@ static inline bool ftrace_mod_rec_is_valid(struct module *mod,
 
 void ftrace_module_enable(struct module *mod)
 {
+	/* Were the weak functions already dropped when the module was linked? */
+	bool check = !IS_ENABLED(CONFIG_BUILDTIME_MCOUNT_MODULE_WEAK);
 	struct ftrace_mod_syms *syms __free(kvfree) =
-		ftrace_disabled ? NULL : ftrace_mod_syms_alloc(mod);
+		ftrace_disabled || !check ? NULL : ftrace_mod_syms_alloc(mod);
 	struct dyn_ftrace *rec;
 	struct ftrace_page *pg;
 
@@ -8197,7 +8199,7 @@ void ftrace_module_enable(struct module *mod)
 		cond_resched();
 
 		/* Weak functions should still be ignored */
-		if (!ftrace_mod_rec_is_valid(mod, syms, rec)) {
+		if (check && !ftrace_mod_rec_is_valid(mod, syms, rec)) {
 			/* Clear all other flags. Should not be enabled anyway */
 			rec->flags = FTRACE_FL_DISABLED;
 			continue;
