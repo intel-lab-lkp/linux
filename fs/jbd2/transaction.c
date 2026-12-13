@@ -30,6 +30,8 @@
 
 #include <trace/events/jbd2.h>
 
+#include "jbd2-test.h"
+
 static void __jbd2_journal_temp_unlink_buffer(struct journal_head *jh);
 static void __jbd2_journal_unfile_buffer(struct journal_head *jh);
 
@@ -61,6 +63,7 @@ void jbd2_journal_free_transaction(transaction_t *transaction)
 		return;
 	kmem_cache_free(transaction_cache, transaction);
 }
+EXPORT_SYMBOL_FOR_JBD2_TEST(jbd2_journal_free_transaction);
 
 /*
  * jbd2_get_transaction: obtain a new transaction_t object.
@@ -846,6 +849,7 @@ void jbd2_journal_wait_updates(journal_t *journal)
 		write_lock(&journal->j_state_lock);
 	}
 }
+EXPORT_SYMBOL_FOR_JBD2_TEST(jbd2_journal_wait_updates);
 
 /**
  * jbd2_journal_lock_updates () - establish a transaction barrier.
@@ -1481,6 +1485,7 @@ void jbd2_buffer_frozen_trigger(struct journal_head *jh, void *mapped_data,
 
 	triggers->t_frozen(triggers, bh, mapped_data, bh->b_size);
 }
+EXPORT_SYMBOL_FOR_JBD2_TEST(jbd2_buffer_frozen_trigger);
 
 void jbd2_buffer_abort_trigger(struct journal_head *jh,
 			       struct jbd2_buffer_trigger_type *triggers)
@@ -1490,6 +1495,7 @@ void jbd2_buffer_abort_trigger(struct journal_head *jh,
 
 	triggers->t_abort(triggers, jh2bh(jh));
 }
+EXPORT_SYMBOL_FOR_JBD2_TEST(jbd2_buffer_abort_trigger);
 
 /**
  * jbd2_journal_dirty_metadata() -  mark a buffer as containing dirty metadata
@@ -2598,6 +2604,7 @@ void __jbd2_journal_file_buffer(struct journal_head *jh,
 	if (was_dirty)
 		set_buffer_jbddirty(bh);
 }
+EXPORT_SYMBOL_FOR_JBD2_TEST(__jbd2_journal_file_buffer);
 
 void jbd2_journal_file_buffer(struct journal_head *jh,
 				transaction_t *transaction, int jlist)
@@ -2608,6 +2615,7 @@ void jbd2_journal_file_buffer(struct journal_head *jh,
 	spin_unlock(&transaction->t_journal->j_list_lock);
 	spin_unlock(&jh->b_state_lock);
 }
+EXPORT_SYMBOL_FOR_JBD2_TEST(jbd2_journal_file_buffer);
 
 /*
  * Remove a buffer from its current buffer list in preparation for
@@ -2671,6 +2679,7 @@ bool __jbd2_journal_refile_buffer(struct journal_head *jh)
 		set_buffer_jbddirty(bh);
 	return false;
 }
+EXPORT_SYMBOL_FOR_JBD2_TEST(__jbd2_journal_refile_buffer);
 
 /*
  * __jbd2_journal_refile_buffer() with necessary locking added. We take our
@@ -2690,6 +2699,7 @@ void jbd2_journal_refile_buffer(journal_t *journal, struct journal_head *jh)
 	if (drop)
 		jbd2_journal_put_journal_head(jh);
 }
+EXPORT_SYMBOL_FOR_JBD2_TEST(jbd2_journal_refile_buffer);
 
 /*
  * File inode in the inode list of the handle's transaction

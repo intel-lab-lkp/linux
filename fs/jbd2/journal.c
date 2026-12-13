@@ -2884,6 +2884,7 @@ repeat:
 		journal_free_journal_head(new_jh);
 	return bh->b_private;
 }
+EXPORT_SYMBOL_FOR_JBD2_TEST(jbd2_journal_add_journal_head);
 
 /*
  * Grab a ref against this buffer_head's journal_head.  If it ended up not
