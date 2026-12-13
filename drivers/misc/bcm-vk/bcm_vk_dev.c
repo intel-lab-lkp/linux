@@ -1364,34 +1364,6 @@ static int bcm_vk_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 		}
 	}
 
-	for (vk->num_irqs = 0;
-	     vk->num_irqs < VK_MSIX_MSGQ_MAX;
-	     vk->num_irqs++) {
-		err = devm_request_irq(dev, pci_irq_vector(pdev, vk->num_irqs),
-				       bcm_vk_msgq_irqhandler,
-				       IRQF_SHARED, DRV_MODULE_NAME, vk);
-		if (err)
-			goto err_irq;
-	}
-	/* one irq for notification from VK */
-	err = devm_request_irq(dev, pci_irq_vector(pdev, vk->num_irqs),
-			       bcm_vk_notf_irqhandler,
-			       IRQF_SHARED, DRV_MODULE_NAME, vk);
-	if (err)
-		goto err_irq;
-	vk->num_irqs++;
-
-	for (i = 0;
-	     (i < VK_MSIX_TTY_MAX) && (vk->num_irqs < irq);
-	     i++, vk->num_irqs++) {
-		err = devm_request_irq(dev, pci_irq_vector(pdev, vk->num_irqs),
-				       bcm_vk_tty_irqhandler,
-				       IRQF_SHARED, DRV_MODULE_NAME, vk);
-		if (err)
-			goto err_irq;
-		bcm_vk_tty_set_irq_enabled(vk, i);
-	}
-
 	id = ida_alloc(&bcm_vk_ida, GFP_KERNEL);
 	if (id < 0) {
 		err = id;
@@ -1408,13 +1380,7 @@ static int bcm_vk_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 		err = -ENOMEM;
 		goto err_ida_remove;
 	}
-	misc_device->fops = &bcm_vk_fops,
-
-	err = misc_register(misc_device);
-	if (err) {
-		dev_err(dev, "failed to register device\n");
-		goto err_kfree_name;
-	}
+	misc_device->fops = &bcm_vk_fops;
 
 	INIT_WORK(&vk->wq_work, bcm_vk_wq_handler);
 
@@ -1423,7 +1389,7 @@ static int bcm_vk_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 	if (!vk->wq_thread) {
 		dev_err(dev, "Fail to create workqueue thread\n");
 		err = -ENOMEM;
-		goto err_misc_deregister;
+		goto err_kfree_name;
 	}
 
 	err = bcm_vk_msg_init(vk);
@@ -1449,6 +1415,40 @@ static int bcm_vk_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 	if (err)
 		goto err_unregister_panic_notifier;
 
+	for (vk->num_irqs = 0;
+	     vk->num_irqs < VK_MSIX_MSGQ_MAX;
+	     vk->num_irqs++) {
+		err = devm_request_irq(dev, pci_irq_vector(pdev, vk->num_irqs),
+				       bcm_vk_msgq_irqhandler,
+				       IRQF_SHARED, DRV_MODULE_NAME, vk);
+		if (err)
+			goto err_bcm_vk_tty_exit;
+	}
+	/* one irq for notification from VK */
+	err = devm_request_irq(dev, pci_irq_vector(pdev, vk->num_irqs),
+			       bcm_vk_notf_irqhandler,
+			       IRQF_SHARED, DRV_MODULE_NAME, vk);
+	if (err)
+		goto err_bcm_vk_tty_exit;
+	vk->num_irqs++;
+
+	for (i = 0;
+	     (i < VK_MSIX_TTY_MAX) && (vk->num_irqs < irq);
+	     i++, vk->num_irqs++) {
+		err = devm_request_irq(dev, pci_irq_vector(pdev, vk->num_irqs),
+				       bcm_vk_tty_irqhandler,
+				       IRQF_SHARED, DRV_MODULE_NAME, vk);
+		if (err)
+			goto err_bcm_vk_tty_exit;
+		bcm_vk_tty_set_irq_enabled(vk, i);
+	}
+
+	err = misc_register(misc_device);
+	if (err) {
+		dev_err(dev, "failed to register device\n");
+		goto err_bcm_vk_tty_exit;
+	}
+
 	/*
 	 * lets trigger an auto download.  We don't want to do it serially here
 	 * because at probing time, it is not supposed to block for a long time.
@@ -1458,7 +1458,7 @@ static int bcm_vk_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 		if ((boot_status & BOOT_STATE_MASK) == BROM_RUNNING) {
 			err = bcm_vk_trigger_autoload(vk);
 			if (err)
-				goto err_bcm_vk_tty_exit;
+				goto err_misc_deregister;
 		} else {
 			dev_err(dev,
 				"Auto-load skipped - BROM not in proper state (0x%x)\n",
@@ -1473,6 +1473,9 @@ static int bcm_vk_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 
 	return 0;
 
+err_misc_deregister:
+	misc_deregister(misc_device);
+
 err_bcm_vk_tty_exit:
 	bcm_vk_tty_exit(vk);
 
@@ -1482,9 +1485,6 @@ err_unregister_panic_notifier:
 
 err_destroy_workqueue:
 	destroy_workqueue(vk->wq_thread);
-
-err_misc_deregister:
-	misc_deregister(misc_device);
 
 err_kfree_name:
 	kfree(misc_device->name);
@@ -1496,6 +1496,11 @@ err_ida_remove:
 err_irq:
 	for (i = 0; i < vk->num_irqs; i++)
 		devm_free_irq(dev, pci_irq_vector(pdev, i), vk);
+
+#ifdef CONFIG_BCM_VK_TTY
+	if (vk->tty_wq_thread)
+		bcm_vk_tty_wq_exit(vk);
+#endif
 
 	pci_disable_msix(pdev);
 	pci_disable_msi(pdev);
