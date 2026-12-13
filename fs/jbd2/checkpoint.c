@@ -22,6 +22,8 @@
 #include <linux/blkdev.h>
 #include <trace/events/jbd2.h>
 
+#include "jbd2-test.h"
+
 /*
  * Unlink a buffer from a transaction checkpoint list.
  *
@@ -122,6 +124,7 @@ __releases(&journal->j_state_lock)
 		mutex_unlock(&journal->j_checkpoint_mutex);
 	}
 }
+EXPORT_SYMBOL_FOR_JBD2_TEST(__jbd2_log_wait_for_space);
 
 static void
 __flush_batch(journal_t *journal, int *batch_count)
@@ -304,6 +307,7 @@ out:
 
 	return (result < 0) ? result : 0;
 }
+EXPORT_SYMBOL_FOR_JBD2_TEST(jbd2_log_do_checkpoint);
 
 /*
  * Check the list of checkpoint transactions for the journal to see if
@@ -357,6 +361,7 @@ int jbd2_cleanup_journal_tail(journal_t *journal)
 
 	return __jbd2_update_log_tail(journal, first_tid, blocknr);
 }
+EXPORT_SYMBOL_FOR_JBD2_TEST(jbd2_cleanup_journal_tail);
 
 
 /* Checkpoint list management */
@@ -494,6 +499,7 @@ out:
 
 	return nr_freed;
 }
+EXPORT_SYMBOL_FOR_JBD2_TEST(jbd2_journal_shrink_checkpoint_list);
 
 /*
  * journal_clean_checkpoint_list
@@ -541,6 +547,7 @@ void __jbd2_journal_clean_checkpoint_list(journal_t *journal,
 			return;
 	} while (transaction != last_transaction);
 }
+EXPORT_SYMBOL_FOR_JBD2_TEST(__jbd2_journal_clean_checkpoint_list);
 
 /*
  * Remove buffers from all checkpoint lists as journal is aborted and we just
@@ -563,6 +570,7 @@ void jbd2_journal_destroy_checkpoint(journal_t *journal)
 		cond_resched();
 	}
 }
+EXPORT_SYMBOL_FOR_JBD2_TEST(jbd2_journal_destroy_checkpoint);
 
 /*
  * journal_remove_checkpoint: called after a buffer has been committed
@@ -635,6 +643,7 @@ int __jbd2_journal_remove_checkpoint(struct journal_head *jh)
 	jbd2_journal_free_transaction(transaction);
 	return 1;
 }
+EXPORT_SYMBOL_FOR_JBD2_TEST(__jbd2_journal_remove_checkpoint);
 
 /*
  * Check the checkpoint buffer and try to remove it from the checkpoint
@@ -665,6 +674,7 @@ int jbd2_journal_try_remove_checkpoint(struct journal_head *jh)
 	JBUFFER_TRACE(jh, "remove from checkpoint list");
 	return __jbd2_journal_remove_checkpoint(jh);
 }
+EXPORT_SYMBOL_FOR_JBD2_TEST(jbd2_journal_try_remove_checkpoint);
 
 /*
  * journal_insert_checkpoint: put a committed buffer onto a checkpoint
