@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/mediatek,mt6983-camsv.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6983 CAMSV camera DMA engine
+
+maintainers:
+  - Venkat Yadlapati <venkat.yadlapati@yahoo.com>
+
+properties:
+  compatible:
+    const: mediatek,mt6983-camsv
+
+  reg:
+    items:
+      - description: CAMSV configuration registers
+      - description: CAMSV active register bank
+
+  reg-names:
+    items:
+      - const: camsv
+      - const: inner
+
+  interrupts:
+    maxItems: 1
+
+  iommus:
+    maxItems: 1
+
+  clocks:
+    minItems: 11
+    maxItems: 11
+
+  clock-names:
+    items:
+      - const: cam2mm0
+      - const: cam2mm1
+      - const: cam2sys
+      - const: cam
+      - const: tg
+      - const: larb
+      - const: engine
+      - const: top
+      - const: cq-a
+      - const: cq-c
+      - const: adl
+
+  power-domains:
+    maxItems: 1
+
+  port:
+    $ref: /schemas/graph.yaml#/properties/port
+    description: Parallel pixel input from the sensor interface
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - interrupts
+  - iommus
+  - clocks
+  - clock-names
+  - power-domains
+  - port
+
+additionalProperties: false
