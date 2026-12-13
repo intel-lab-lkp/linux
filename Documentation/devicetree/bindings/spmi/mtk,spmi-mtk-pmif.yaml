@@ -21,6 +21,7 @@ properties:
     oneOf:
       - enum:
           - mediatek,mt6873-spmi
+          - mediatek,mt6983-spmi
           - mediatek,mt8195-spmi
       - items:
           - enum:
@@ -36,6 +37,19 @@ properties:
     items:
       - const: pmif
       - const: spmimst
+
+  interrupts:
+    maxItems: 1
+    description: Remote Control Slave (RCS) interrupt, only on SPMI 2.x controllers
+
+  interrupt-names:
+    items:
+      - const: rcs
+
+  interrupt-controller: true
+
+  '#interrupt-cells':
+    const: 3
 
   clocks:
     minItems: 3
@@ -59,6 +73,18 @@ required:
   - reg-names
   - clocks
   - clock-names
+
+if:
+  properties:
+    compatible:
+      contains:
+        const: mediatek,mt6983-spmi
+then:
+  required:
+    - interrupts
+    - interrupt-names
+    - interrupt-controller
+    - '#interrupt-cells'
 
 unevaluatedProperties: false
 
