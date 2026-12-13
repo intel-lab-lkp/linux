@@ -45,6 +45,8 @@ The following HWMON attributes are implemented:
  - fanX_div: internal RPM divisor
  - fanX_input: current RPM
  - fanX_target: target RPM (tunable, 0=auto)
+ - pwmX: simulated PWM
+ - pwmX_enable: fan speed control method
 
 When LENOVO_FAN_TEST_DATA is unavailable, only read-only attributes (fanX_div
 and fanX_input) are exposed by default; other attributes remain hidden unless
@@ -52,6 +54,18 @@ both expose_all_fans and relax_fan_constraint are set.
 
 Due to the internal RPM divisor, the current/target RPMs are rounded down to
 its nearest multiple. The divisor itself is not necessary to be a power of two.
+
+By default, pwmX maps 0-255 to fanX_min-fanX_max (see LENOVO_FAN_TEST_DATA)
+using fanX_input. When relax_fan_constraint is set, it maps to 1-25500 RPM. If
+fanX_input is unavailable, it uses fanX_target as long as it's not in auto mode.
+
+It is not required to configure pwmX_enable before using pwmX. Writing to pwmX
+automatically switches pwmX_enable to 1 (manual). Writing 1 to pwmX_enable pins
+the current fanX_input (or 50% mapped RPM when it's unavailable) if it's not
+currently in manual mode. Writing 2 to pwmX_enable resets the fan to auto mode.
+Writing 0 (no fan speed control) to pwmX_enable sets the fan to the maximum
+mapped RPM, but reading back in this case will return 1 (manual) because the
+full speed behavior is simulated using manual control.
 
 LENOVO_CAPABILITY_DATA_01
 -------------------------
