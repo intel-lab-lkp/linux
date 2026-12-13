@@ -2332,19 +2332,19 @@ static void test_fc_replay_inode_and_dentries(struct kunit *test)
 			-EIO);
 	ctx->fail_sync_dirty_buffer = false;
 
-	/* Successful full replay of block 0 */
+	/* Successful full replay of block 0 finalizes bitmaps and stops */
 	sbi->s_fc_replay_state.fc_replay_num_tags = 8;
 	KUNIT_EXPECT_EQ(test,
 			ext4_fc_replay_test(&ctx->journal, &ctx->fc_bhs[0],
 					    PASS_REPLAY, 0, 10),
-			JBD2_FC_REPLAY_CONTINUE);
+			JBD2_FC_REPLAY_STOP);
 	KUNIT_EXPECT_EQ(test, sbi->s_fc_replay_state.fc_replay_num_tags, 0);
 
-	/* Calling PASS_REPLAY once fc_replay_num_tags == 0 runs bitmaps & stops */
+	/* Calling PASS_REPLAY when fc_replay_num_tags is already 0 stops cleanly */
 	KUNIT_EXPECT_EQ(test,
 			ext4_fc_replay_test(&ctx->journal, &ctx->fc_bhs[0],
 					    PASS_REPLAY, 1, 10),
-			0);
+			JBD2_FC_REPLAY_STOP);
 
 	/* Verify replayed state: file1 generation restored, file1 unlinked, file1_ln & subdir present */
 	KUNIT_EXPECT_EQ(test, file1->i_generation, 0x4242U);
@@ -2424,7 +2424,7 @@ static void test_fc_replay_inode_and_dentries(struct kunit *test)
 		KUNIT_EXPECT_EQ(test,
 				ext4_fc_replay_test(&ctx->journal, &ctx->fc_bhs[0],
 						    PASS_REPLAY, 0, 10),
-				JBD2_FC_REPLAY_CONTINUE);
+				JBD2_FC_REPLAY_STOP);
 		KUNIT_EXPECT_EQ(test,
 				memcmp(raw_f2->i_block, "inline-test-payload", 20),
 				0);
@@ -2440,7 +2440,7 @@ static void test_fc_replay_inode_and_dentries(struct kunit *test)
 		KUNIT_EXPECT_EQ(test,
 				ext4_fc_replay_test(&ctx->journal, &ctx->fc_bhs[0],
 						    PASS_REPLAY, 0, 10),
-				JBD2_FC_REPLAY_CONTINUE);
+				JBD2_FC_REPLAY_STOP);
 
 		/* Verify "file1" still points to file2 after UNLINK(file1, ino=file1) */
 		bh = ext4_find_entry_test(dir, &q_f1, &de, NULL);
@@ -2567,14 +2567,11 @@ static void test_fc_replay_ranges_and_end_to_end(struct kunit *test)
 	KUNIT_EXPECT_TRUE(test, ext4_fc_replay_check_excluded(sb, 300));
 	KUNIT_EXPECT_TRUE(test, ext4_fc_replay_check_excluded(sb, 312));
 
-	KUNIT_ASSERT_EQ(test,
+	KUNIT_EXPECT_EQ(test,
 			ext4_fc_replay_test(&ctx->journal, &ctx->fc_bhs[0],
 					    PASS_REPLAY, 0, 10),
-			JBD2_FC_REPLAY_CONTINUE);
-	KUNIT_ASSERT_EQ(test,
-			ext4_fc_replay_test(&ctx->journal, &ctx->fc_bhs[0],
-					    PASS_REPLAY, 1, 10),
-			0);
+			JBD2_FC_REPLAY_STOP);
+	KUNIT_EXPECT_EQ(test, sbi->s_fc_replay_state.fc_replay_num_tags, 0);
 
 	/* 1) Verify directory entry "e2e_file" was created in dir */
 	bh = ext4_find_entry_test(dir, &q_f1, &de, NULL);
@@ -2601,8 +2598,25 @@ static void test_fc_replay_ranges_and_end_to_end(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, map.m_pblk, 310ULL);
 	KUNIT_EXPECT_TRUE(test, (map.m_flags & EXT4_MAP_UNWRITTEN) != 0);
 
-	/* 5) Verify ext4_mb_mark_bb was invoked to free old blocks & mark new ones */
+	/* 5) Verify ext4_mb_mark_bb marked final blocks immediately without an extra block */
 	KUNIT_EXPECT_GT(test, ctx->nr_bb_marks, 0U);
+	{
+		unsigned int i;
+		bool marked_300 = false, marked_310 = false;
+
+		for (i = 0; i < ctx->nr_bb_marks && i < TEST_MAX_BB_MARKS; i++) {
+			if (ctx->bb_marks[i].block == 300 &&
+			    ctx->bb_marks[i].len == 4 &&
+			    ctx->bb_marks[i].state)
+				marked_300 = true;
+			if (ctx->bb_marks[i].block == 310 &&
+			    ctx->bb_marks[i].len == 4 &&
+			    ctx->bb_marks[i].state)
+				marked_310 = true;
+		}
+		KUNIT_EXPECT_TRUE(test, marked_300);
+		KUNIT_EXPECT_TRUE(test, marked_310);
+	}
 
 	/*
 	 * 6) Error handling in ADD_RANGE and DEL_RANGE replay:

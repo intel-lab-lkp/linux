@@ -2649,11 +2649,6 @@ static int ext4_fc_replay(journal_t *journal, struct buffer_head *bh,
 		ext4_fc_get_tl(&tl, cur);
 		val = cur + EXT4_FC_TAG_BASE_LEN;
 
-		if (state->fc_replay_num_tags == 0) {
-			ret = ext4_fc_set_bitmaps_and_counters(sb);
-			break;
-		}
-
 		ext4_debug("Replay phase, tag:%s\n", tag2str(tl.fc_tag));
 		state->fc_replay_num_tags--;
 		switch (tl.fc_tag) {
@@ -2694,6 +2689,10 @@ static int ext4_fc_replay(journal_t *journal, struct buffer_head *bh,
 		}
 		if (ret < 0)
 			break;
+		if (state->fc_replay_num_tags == 0) {
+			ret = ext4_fc_set_bitmaps_and_counters(sb);
+			break;
+		}
 		ret = JBD2_FC_REPLAY_CONTINUE;
 	}
 	return ret;
