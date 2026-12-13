@@ -488,17 +488,13 @@ static int lwmi_om_hwmon_write(struct device *dev, enum hwmon_sensor_types type,
 	return -EOPNOTSUPP;
 }
 
+#define LWMI_FAN_CHANNEL_INFO(_type, _flags) \
+	HWMON_CHANNEL_INFO(_type, [0 ... LWMI_FAN_NR - 1] = (_flags))
+
 static const struct hwmon_channel_info * const lwmi_om_hwmon_info[] = {
-	/* Must match LWMI_FAN_NR. */
-	HWMON_CHANNEL_INFO(fan,
-			   HWMON_F_INPUT | HWMON_F_TARGET | HWMON_F_DIV |
-			   HWMON_F_MIN | HWMON_F_MAX,
-			   HWMON_F_INPUT | HWMON_F_TARGET | HWMON_F_DIV |
-			   HWMON_F_MIN | HWMON_F_MAX,
-			   HWMON_F_INPUT | HWMON_F_TARGET | HWMON_F_DIV |
-			   HWMON_F_MIN | HWMON_F_MAX,
-			   HWMON_F_INPUT | HWMON_F_TARGET | HWMON_F_DIV |
-			   HWMON_F_MIN | HWMON_F_MAX),
+	LWMI_FAN_CHANNEL_INFO(fan,
+			      HWMON_F_INPUT | HWMON_F_TARGET | HWMON_F_DIV |
+			      HWMON_F_MIN | HWMON_F_MAX),
 	NULL
 };
 
