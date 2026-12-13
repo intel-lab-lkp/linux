@@ -1046,10 +1046,11 @@ static int xgmac_stop(struct net_device *dev)
 {
 	struct xgmac_priv *priv = netdev_priv(dev);
 
-	if (readl(priv->base + XGMAC_DMA_INTR_ENA))
-		napi_disable(&priv->napi);
-
 	writel(0, priv->base + XGMAC_DMA_INTR_ENA);
+	synchronize_irq(dev->irq);
+	cancel_work_sync(&priv->tx_timeout_work);
+
+	napi_disable(&priv->napi);
 
 	netif_tx_disable(dev);
 
@@ -1825,11 +1826,12 @@ static void xgmac_remove(struct platform_device *pdev)
 
 	xgmac_mac_disable(priv->base);
 
-	/* Free the IRQ lines */
+	unregister_netdev(ndev);
+	disable_work_sync(&priv->tx_timeout_work);
+
 	free_irq(ndev->irq, ndev);
 	free_irq(priv->pmt_irq, ndev);
 
-	unregister_netdev(ndev);
 	netif_napi_del(&priv->napi);
 
 	iounmap(priv->base);
@@ -1862,8 +1864,10 @@ static int xgmac_suspend(struct device *dev)
 		return 0;
 
 	netif_device_detach(ndev);
-	napi_disable(&priv->napi);
 	writel(0, priv->base + XGMAC_DMA_INTR_ENA);
+	synchronize_irq(ndev->irq);
+	cancel_work_sync(&priv->tx_timeout_work);
+	napi_disable(&priv->napi);
 
 	if (device_may_wakeup(priv->device)) {
 		/* Stop TX/RX DMA Only */
