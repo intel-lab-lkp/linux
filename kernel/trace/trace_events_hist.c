@@ -6474,6 +6474,14 @@ static bool compatible_field(struct ftrace_event_field *field,
 	return true;
 }
 
+static bool compatible_optional_string(const char *str, const char *test_str)
+{
+	if (!str || !test_str)
+		return str == test_str;
+
+	return strcmp(str, test_str) == 0;
+}
+
 static bool hist_trigger_match(struct event_trigger_data *data,
 			       struct event_trigger_data *data_test,
 			       struct event_trigger_data *named_data,
@@ -6523,6 +6531,28 @@ static bool hist_trigger_match(struct event_trigger_data *data,
 			return false;
 		if (key_field->var.name &&
 		    strcmp(key_field->var.name, key_field_test->var.name) != 0)
+			return false;
+		if (key_field->fn_num != key_field_test->fn_num)
+			return false;
+		if (key_field->buckets != key_field_test->buckets)
+			return false;
+		if (key_field->operator != key_field_test->operator)
+			return false;
+		if ((key_field->flags & HIST_FIELD_FL_CONST) &&
+		    key_field->constant != key_field_test->constant)
+			return false;
+		if (!compatible_optional_string(key_field->type,
+						key_field_test->type))
+			return false;
+		if (!(key_field->flags & HIST_FIELD_FL_CONST) &&
+		    !compatible_optional_string(key_field->name,
+						key_field_test->name))
+			return false;
+		if (!compatible_optional_string(key_field->system,
+						key_field_test->system))
+			return false;
+		if (!compatible_optional_string(key_field->event_name,
+						key_field_test->event_name))
 			return false;
 	}
 
