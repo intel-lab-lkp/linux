@@ -557,7 +557,13 @@ static int nbcon_context_try_acquire_hostile(struct nbcon_context *ctxt,
 	if (!ctxt->allow_unsafe_takeover)
 		return -EPERM;
 
-	/* Ensure caller is allowed to perform unsafe hostile takeovers. */
+	/*
+	 * Ensure caller is allowed to perform unsafe hostile takeovers.
+	 * It is deeply hard-coded that hostile takeovers must only occur
+	 * on the panic CPU. For example, the single dedicated buffer
+	 * @panic_nbcon_pbufs and the wide use of panic_on_other_cpu() to
+	 * satisfy ownership and waiter rules.
+	 */
 	if (WARN_ON_ONCE(ctxt->prio != NBCON_PRIO_PANIC))
 		return -EPERM;
 
@@ -1454,17 +1460,24 @@ enum nbcon_prio nbcon_get_default_prio(void)
 }
 
 /**
- * nbcon_allow_unsafe_takeover - Check if unsafe console takeovers are allowed
- *					for a specified reason
+ * nbcon_check_unsafe - Check if unsafe console usage is allowed for a
+ *			specified reason
  *
- * @reason:	The reason for the unsafe takeover
+ * @reason:			The reason for the unsafe usage
+ * @allow_unsafe_takeover:	True, when unsafe hostile takeovers are
+ *				allowed (output)
  *
- * Return:	True, when it is permitted to perform unsafe console printing
+ * Return:	True, when allowed to perform unsafe console usage
+ *
+ * In addition, @allow_unsafe_takeover is set to true when it is allowed
+ * to perform unsafe hostile takeovers. Otherwise it is set to false.
  */
-static bool nbcon_allow_unsafe_takeover(enum pr_flush_reason reason)
+static bool nbcon_check_unsafe(enum pr_flush_reason reason, bool *allow_unsafe_takeover)
 {
 	enum nbcon_prio prio = nbcon_get_default_prio();
 	bool ret = false;
+
+	*allow_unsafe_takeover = false;
 
 	switch (reason) {
 	case PR_FLUSH_REASON_RUNTIME:
@@ -1472,10 +1485,11 @@ static bool nbcon_allow_unsafe_takeover(enum pr_flush_reason reason)
 		break;
 	case PR_FLUSH_REASON_HANG:
 		/*
-		 * Always unsafe flush
+		 * Always unsafe flush and allow hostile takeover
 		 * on panic hang.
 		 */
 		if (prio == NBCON_PRIO_PANIC) {
+			*allow_unsafe_takeover = true;
 			ret = true;
 		}
 		break;
@@ -1674,6 +1688,7 @@ static void __nbcon_atomic_flush_pending(enum pr_flush_reason reason, u64 stop_s
 {
 	bool allow_unsafe_takeover;
 	struct console *con;
+	bool allow_unsafe;
 	int cookie;
 
 	cookie = console_srcu_read_lock();
@@ -1683,13 +1698,13 @@ static void __nbcon_atomic_flush_pending(enum pr_flush_reason reason, u64 stop_s
 		if (!(flags & CON_NBCON))
 			continue;
 
-		allow_unsafe_takeover = nbcon_allow_unsafe_takeover(reason);
+		allow_unsafe = nbcon_check_unsafe(reason, &allow_unsafe_takeover);
 
 		/*
 		 * Include consoles with unsafe write_atomic() implementations
-		 * when unsafe hostile takeovers are allowed.
+		 * when console unsafe usage is allowed.
 		 */
-		if (!console_is_usable_unsafe(con, flags, true, allow_unsafe_takeover))
+		if (!console_is_usable_unsafe(con, flags, true, allow_unsafe))
 			continue;
 
 		if (nbcon_seq_read(con) >= stop_seq)
