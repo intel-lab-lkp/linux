@@ -1556,13 +1556,25 @@ EXPORT_SYMBOL_GPL(clk_rcg2_shared_ops);
 static int clk_rcg2_shared_no_init_park(struct clk_hw *hw)
 {
 	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
+	int ret;
 
 	/*
 	 * Read the config register so that the parent is properly mapped at
 	 * registration time.
 	 */
-	return regmap_read(rcg->clkr.regmap, rcg->cmd_rcgr + CFG_REG,
-			   &rcg->parked_cfg);
+	ret = regmap_read(rcg->clkr.regmap, rcg->cmd_rcgr + CFG_REG,
+			  &rcg->parked_cfg);
+	if (ret)
+		return ret;
+
+	/*
+	 * The force enable bit is only meant to be set while the RCG is
+	 * parked or its parent is being switched, so drop whatever the
+	 * bootloader left behind.  A force enabled RCG keeps running with
+	 * all its branches off, and the clock framework can then turn off
+	 * the parent PLL and wedge the GDSC that owns the RCG.
+	 */
+	return clk_rcg2_clear_force_enable(hw);
 }
 
 const struct clk_ops clk_rcg2_shared_floor_ops = {
