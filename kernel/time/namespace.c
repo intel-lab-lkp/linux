@@ -85,10 +85,11 @@ static struct time_namespace *clone_time_ns(struct user_namespace *user_ns,
 	struct ucounts *ucounts;
 	int err;
 
-	err = -ENOSPC;
 	ucounts = inc_time_namespaces(user_ns);
-	if (!ucounts)
+	if (IS_ERR(ucounts)) {
+		err = PTR_ERR(ucounts);
 		goto fail;
+	}
 
 	err = -ENOMEM;
 	ns = kzalloc_obj(*ns, GFP_KERNEL_ACCOUNT);

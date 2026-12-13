@@ -44,10 +44,9 @@ static struct ipc_namespace *create_ipc_ns(struct user_namespace *user_ns,
 	struct ucounts *ucounts;
 	int err;
 
-	err = -ENOSPC;
  again:
 	ucounts = inc_ipc_namespaces(user_ns);
-	if (!ucounts) {
+	if (IS_ERR(ucounts)) {
 		/*
 		 * IPC namespaces are freed asynchronously, by free_ipc_work.
 		 * If frees were pending, flush_work will wait, and
@@ -55,6 +54,7 @@ static struct ipc_namespace *create_ipc_ns(struct user_namespace *user_ns,
 		 */
 		if (flush_work(&free_ipc_work))
 			goto again;
+		err = PTR_ERR(ucounts);
 		goto fail;
 	}
 

@@ -97,8 +97,10 @@ int create_user_ns(struct cred *new)
 		goto fail;
 
 	ucounts = inc_user_namespaces(parent_ns, owner);
-	if (!ucounts)
+	if (IS_ERR(ucounts)) {
+		ret = PTR_ERR(ucounts);
 		goto fail;
+	}
 
 	/*
 	 * Verify that we can not violate the policy of which files

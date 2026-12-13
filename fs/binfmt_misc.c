@@ -335,8 +335,8 @@ static int entry_attach_interpreter(struct binfmt_misc_entry *e,
 	/* The binding keeps a file open, so charge it to whoever binds it. */
 	ucounts = inc_ucount(current_user_ns(), current_euid(),
 			     UCOUNT_BINFMT_MISC_INTERPRETERS);
-	if (!ucounts)
-		return -ENOSPC;
+	if (IS_ERR(ucounts))
+		return PTR_ERR(ucounts);
 
 	/* One allocation, both strings in it, like the entry's own buffer. */
 	interp = kmalloc_flex(*interp, name, nlen + plen + 2,

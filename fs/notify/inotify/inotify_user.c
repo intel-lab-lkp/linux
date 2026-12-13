@@ -579,6 +579,7 @@ static int inotify_new_watch(struct fsnotify_group *group,
 			     u32 arg)
 {
 	struct inotify_inode_mark *tmp_i_mark;
+	struct ucounts *ucounts;
 	int ret;
 	struct idr *idr = &group->inotify_data.idr;
 	spinlock_t *idr_lock = &group->inotify_data.idr_lock;
@@ -597,9 +598,10 @@ static int inotify_new_watch(struct fsnotify_group *group,
 		goto out_err;
 
 	/* increment the number of watches the user has */
-	if (!inc_inotify_watches(group->inotify_data.ucounts)) {
+	ucounts = inc_inotify_watches(group->inotify_data.ucounts);
+	if (IS_ERR(ucounts)) {
 		inotify_remove_from_idr(group, tmp_i_mark);
-		ret = -ENOSPC;
+		ret = PTR_ERR(ucounts);
 		goto out_err;
 	}
 
@@ -642,6 +644,7 @@ static struct fsnotify_group *inotify_new_group(unsigned int max_events)
 {
 	struct fsnotify_group *group;
 	struct inotify_event_info *oevent;
+	struct ucounts *ucounts;
 
 	group = fsnotify_alloc_group(&inotify_fsnotify_ops,
 				     FSNOTIFY_GROUP_USER);
@@ -665,14 +668,14 @@ static struct fsnotify_group *inotify_new_group(unsigned int max_events)
 
 	spin_lock_init(&group->inotify_data.idr_lock);
 	idr_init(&group->inotify_data.idr);
-	group->inotify_data.ucounts = inc_ucount(current_user_ns(),
-						 current_euid(),
-						 UCOUNT_INOTIFY_INSTANCES);
-
-	if (!group->inotify_data.ucounts) {
+	ucounts = inc_ucount(current_user_ns(), current_euid(),
+			     UCOUNT_INOTIFY_INSTANCES);
+	if (IS_ERR(ucounts)) {
 		fsnotify_destroy_group(group);
-		return ERR_PTR(-EMFILE);
+		return PTR_ERR(ucounts) == -ENOSPC ? ERR_PTR(-EMFILE) :
+						     ERR_CAST(ucounts);
 	}
+	group->inotify_data.ucounts = ucounts;
 
 	return group;
 }

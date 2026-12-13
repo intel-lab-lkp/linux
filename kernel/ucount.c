@@ -215,12 +215,20 @@ static inline bool atomic_long_inc_below(atomic_long_t *v, long u)
 	return true;
 }
 
+/*
+ * Return: the charged ucounts, ERR_PTR(-ENOMEM) if it cannot be allocated, or
+ * ERR_PTR(-ENOSPC) if a limit of @ns or of one of its ancestors is reached.
+ */
 struct ucounts *inc_ucount(struct user_namespace *ns, kuid_t uid,
 			   enum ucount_type type)
 {
 	struct ucounts *ucounts, *iter, *bad;
 	struct user_namespace *tns;
+
 	ucounts = alloc_ucounts(ns, uid);
+	if (!ucounts)
+		return ERR_PTR(-ENOMEM);
+
 	for (iter = ucounts; iter; iter = tns->ucounts) {
 		long max;
 		tns = iter->ns;
@@ -235,7 +243,7 @@ fail:
 		atomic_long_dec(&iter->ucount[type]);
 
 	put_ucounts(ucounts);
-	return NULL;
+	return ERR_PTR(-ENOSPC);
 }
 EXPORT_SYMBOL_FOR_MODULES(inc_ucount, "binfmt_misc");
 

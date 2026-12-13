@@ -565,8 +565,8 @@ struct net *copy_net_ns(u64 flags,
 		return get_net(old_net);
 
 	ucounts = inc_net_namespaces(user_ns);
-	if (!ucounts)
-		return ERR_PTR(-ENOSPC);
+	if (IS_ERR(ucounts))
+		return ERR_CAST(ucounts);
 
 	net = net_alloc();
 	if (!net) {
