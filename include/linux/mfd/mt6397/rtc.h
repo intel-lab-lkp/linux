@@ -58,6 +58,10 @@
 #define RTC_AL_MTH             0x0022
 #define RTC_SPARE_MASK         GENMASK(15, 8)
 
+/* MT6685 fuel gauge bytes (vendor RTC_RG_FG2/3, relative to BBPU) */
+#define RTC_RG_FG2_MT6685      0x004c
+#define RTC_RG_FG3_MT6685      0x004e
+
 #define RTC_AL_SEC_MASK        0x003f
 #define RTC_AL_MIN_MASK        0x003f
 #define RTC_AL_HOU_MASK        0x001f
@@ -82,6 +86,7 @@ struct mtk_rtc_spare {
 
 struct mtk_rtc_data {
 	u32                     wrtgr;
+	bool                    spmi;
 	/* Years between 1900 and the year 0 of the hardware, if not handled by the core */
 	int                     year_offset;
 	/* The alarm status in BBPU must be reset before the next alarm */
