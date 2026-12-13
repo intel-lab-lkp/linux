@@ -1299,6 +1299,8 @@ extern struct efi_runtime_work efi_rts_work;
 
 /* Workqueue to queue EFI Runtime Services */
 extern struct workqueue_struct *efi_rts_wq;
+extern unsigned long efi_rts_timeout;
+extern bool efi_rts_native;
 
 void __noreturn efi_rts_park_worker(void);
 

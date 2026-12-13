@@ -74,6 +74,23 @@ struct mm_struct efi_mm = {
 
 struct workqueue_struct *efi_rts_wq;
 
+/*
+ * Upper bound on how long we wait for a single EFI runtime service call to
+ * finish before declaring firmware wedged, in jiffies. The default bounds
+ * a reasonable userspace wait time. The firmware updates that legitimately
+ * take longer can raise it, or remove the bound, through
+ * /sys/firmware/efi/runtime_timeout.
+ */
+#define EFI_RTS_TIMEOUT		(120 * HZ)
+unsigned long efi_rts_timeout = EFI_RTS_TIMEOUT;
+
+/*
+ * Set by efi_native_runtime_setup(). Paravirt (Xen) and x86 mixed mode
+ * install runtime service callbacks that bypass efi_rts_wq, and with it
+ * efi_rts_timeout.
+ */
+bool efi_rts_native __initdata;
+
 static bool disable_runtime = IS_ENABLED(CONFIG_EFI_DISABLE_RUNTIME);
 static int __init setup_noefi(char *arg)
 {
@@ -156,11 +173,43 @@ static ssize_t fw_platform_size_show(struct kobject *kobj,
 	return sysfs_emit(buf, "%d\n", efi_enabled(EFI_64BIT) ? 64 : 32);
 }
 
+static ssize_t runtime_timeout_show(struct kobject *kobj,
+				    const struct kobj_attribute *attr, char *buf)
+{
+	unsigned long timeout = READ_ONCE(efi_rts_timeout);
+
+	return sysfs_emit(buf, "%lu\n", timeout == MAX_SCHEDULE_TIMEOUT ? 0 : timeout / HZ);
+}
+
+static ssize_t runtime_timeout_store(struct kobject *kobj,
+				     const struct kobj_attribute *attr,
+				     const char *buf, size_t count)
+{
+	unsigned long secs, timeout;
+	int ret;
+
+	ret = kstrtoul(buf, 10, &secs);
+	if (ret)
+		return ret;
+
+	if (!secs)
+		timeout = MAX_SCHEDULE_TIMEOUT;
+	else if (secs >= EFI_RTS_TIMEOUT / HZ && secs <= MAX_SCHEDULE_TIMEOUT / HZ)
+		timeout = secs * HZ;
+	else
+		return -EINVAL;
+
+	WRITE_ONCE(efi_rts_timeout, timeout);
+	return count;
+}
+
 extern __weak const struct kobj_attribute efi_attr_fw_vendor;
 extern __weak const struct kobj_attribute efi_attr_runtime;
 extern __weak const struct kobj_attribute efi_attr_config_table;
 static const struct kobj_attribute efi_attr_fw_platform_size =
 	__KOBJ_ATTR_RO(fw_platform_size);
+static const struct kobj_attribute efi_attr_runtime_timeout =
+	__KOBJ_ATTR_RW_MODE(runtime_timeout, 0644);
 
 static const struct attribute *const efi_subsys_attrs[] = {
 	&efi_attr_systab.attr,
@@ -535,6 +584,11 @@ static int __init efisubsys_init(void)
 	if (IS_ENABLED(CONFIG_PREEMPT_RT) && efi.runtime_supported_mask) {
 		if (sysfs_create_file(efi_kobj, &efi_runtime_attr.attr))
 			pr_warn("unable to register efi dynamic sysfs interface\n");
+	}
+
+	if (efi_rts_wq && efi_rts_native) {
+		if (sysfs_create_file(efi_kobj, &efi_attr_runtime_timeout.attr))
+			pr_warn("unable to register runtime_timeout sysfs interface\n");
 	}
 
 	if (efi_rt_services_supported(EFI_RT_SUPPORTED_GET_VARIABLE |
