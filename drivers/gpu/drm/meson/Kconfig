@@ -8,6 +8,7 @@ config DRM_MESON
 	select DRM_DISPLAY_HELPER
 	select DRM_BRIDGE_CONNECTOR
 	select DRM_GEM_DMA_HELPER
+	select REGMAP
 	select DRM_DISPLAY_CONNECTOR
 	select VIDEOMODE_HELPERS
 	select REGMAP_MMIO
@@ -27,3 +28,25 @@ config DRM_MESON_DW_MIPI_DSI
 	default y if DRM_MESON
 	select DRM_DW_MIPI_DSI
 	select GENERIC_PHY_MIPI_DPHY
+
+config DRM_MESON_T7
+	tristate "Amlogic T7 VPU and HDMI TX support"
+	depends on DRM && OF
+	depends on ARCH_MESON || COMPILE_TEST
+	depends on MESON_SM
+	select DRM_CLIENT_SELECTION
+	select DRM_KMS_HELPER
+	select DRM_DISPLAY_HDMI_HELPER
+	select DRM_DISPLAY_HDMI_STATE_HELPER
+	select DRM_DISPLAY_HELPER
+	select DRM_GEM_DMA_HELPER
+	select GENERIC_PHY
+	select MFD_SYSCON
+	select REGMAP_MMIO
+	help
+	  Choose this option for the HDMI output of the Amlogic T7 SoC
+	  (A311D2), used on the Khadas VIM4. The driver handles the video
+	  processing unit, its OSD planes and the HDMI transmitter.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called meson-t7-drm.
