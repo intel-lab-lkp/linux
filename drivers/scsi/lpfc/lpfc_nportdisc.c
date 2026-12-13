@@ -271,7 +271,6 @@ lpfc_els_abort(struct lpfc_hba *phba, struct lpfc_nodelist *ndlp)
 		spin_lock_irq(&phba->hbalock);
 		list_del_init(&iocb->dlist);
 		retval = lpfc_sli_issue_abort_iotag(phba, pring, iocb, NULL);
-		spin_unlock_irq(&phba->hbalock);
 
 		/* An abort that fails here is just cancelled when the driver is
 		 * going offline.  However, if the abort failure is because the
@@ -280,9 +279,17 @@ lpfc_els_abort(struct lpfc_hba *phba, struct lpfc_nodelist *ndlp)
 		 */
 		if (test_bit(FC_UNLOADING, &phba->pport->load_flag) &&
 		    retval && retval != IOCB_ABORTING) {
+			if (phba->sli_rev == LPFC_SLI_REV4)
+				spin_lock(&pring->ring_lock);
 			list_del_init(&iocb->list);
+			if (iocb->cmd_flag & LPFC_IO_ON_TXCMPLQ)
+				pring->txcmplq_cnt--;
+			iocb->cmd_flag &= ~LPFC_IO_ON_TXCMPLQ;
 			list_add_tail(&iocb->list, &drv_cmpl_list);
+			if (phba->sli_rev == LPFC_SLI_REV4)
+				spin_unlock(&pring->ring_lock);
 		}
+		spin_unlock_irq(&phba->hbalock);
 	}
 
 	lpfc_sli_cancel_iocbs(phba, &drv_cmpl_list, IOSTAT_LOCAL_REJECT,
