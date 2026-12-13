@@ -204,7 +204,11 @@ int iris_vdec_try_fmt(struct iris_inst *inst, struct v4l2_format *f)
 		return -EINVAL;
 	}
 
-	if (pixmp->field == V4L2_FIELD_ANY)
+	if (V4L2_TYPE_IS_CAPTURE(f->type))
+		pixmp->field = inst->fmt_dst->fmt.pix_mp.field;
+	else if (pixmp->field != V4L2_FIELD_INTERLACED &&
+		 pixmp->field != V4L2_FIELD_INTERLACED_TB &&
+		 pixmp->field != V4L2_FIELD_INTERLACED_BT)
 		pixmp->field = V4L2_FIELD_NONE;
 
 	pixmp->num_planes = 1;
@@ -241,6 +245,7 @@ int iris_vdec_s_fmt(struct iris_inst *inst, struct v4l2_format *f)
 		fmt = inst->fmt_src;
 		fmt->type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
 		fmt->fmt.pix_mp.pixelformat = f->fmt.pix_mp.pixelformat;
+		fmt->fmt.pix_mp.field = f->fmt.pix_mp.field;
 		inst->codec = fmt->fmt.pix_mp.pixelformat;
 		codec_align = inst->codec == V4L2_PIX_FMT_HEVC ? 32 : 16;
 		fmt->fmt.pix_mp.width = ALIGN(f->fmt.pix_mp.width, codec_align);
