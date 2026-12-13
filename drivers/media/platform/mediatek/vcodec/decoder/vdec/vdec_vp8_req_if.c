@@ -309,6 +309,7 @@ static int vdec_vp8_slice_init(struct mtk_vcodec_dec_ctx *ctx)
 
 error_deinit:
 	vpu_dec_deinit(&inst->vpu);
+	vdec_vp8_slice_free_working_buf(inst);
 error_free_inst:
 	kfree(inst);
 	return err;
