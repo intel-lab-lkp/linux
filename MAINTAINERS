@@ -12349,6 +12349,13 @@ L:	linux-hwmon@vger.kernel.org
 S:	Maintained
 F:	drivers/hwmon/htu31.c
 
+HUAQIN HQWI PLATFORM PROFILE DRIVER
+M:	Miqi Zhang <tsubakui39@gmail.com>
+L:	platform-driver-x86@vger.kernel.org
+S:	Maintained
+F:	Documentation/wmi/devices/huaqin-hqwi-wmi.rst
+F:	drivers/platform/x86/huaqin-hqwi-wmi.c
+
 HUAWEI ETHERNET DRIVER
 M:	Cai Huoqing <cai.huoqing@linux.dev>
 L:	netdev@vger.kernel.org
