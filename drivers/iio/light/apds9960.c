@@ -1088,7 +1088,7 @@ static int apds9960_probe(struct i2c_client *client)
 
 	ret = pm_runtime_set_active(&client->dev);
 	if (ret)
-		goto error_power_down;
+		return ret;
 
 	pm_runtime_enable(&client->dev);
 	pm_runtime_set_autosuspend_delay(&client->dev, 5000);
@@ -1126,7 +1126,10 @@ static int apds9960_probe(struct i2c_client *client)
 	return 0;
 
 error_power_down:
-	pm_runtime_put_autosuspend(&client->dev);
+	pm_runtime_disable(&client->dev);
+	pm_runtime_set_suspended(&client->dev);
+	pm_runtime_put_noidle(&client->dev);
+	apds9960_set_powermode(data, 0);
 
 	return ret;
 }
