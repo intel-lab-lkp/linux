@@ -770,6 +770,15 @@ config CHARGER_MT6360
 	  Average Input Current Regulation, Battery Temperature Sensing,
 	  Over-Temperature Protection, DPDM Detection for BC1.2.
 
+config CHARGER_MT6375
+	tristate "MediaTek MT6375 charger"
+	depends on MFD_MT6375 && REGULATOR
+	help
+	  Say Y or M here to support the battery charger of the MediaTek
+	  MT6375 SubPMIC. It reports the charger input, applies the charge
+	  current and voltage limits of the battery and the USB port, and
+	  provides the USB OTG VBUS boost regulator.
+
 config CHARGER_MT6370
 	tristate "MediaTek MT6370 Charger Driver"
 	depends on MFD_MT6370
