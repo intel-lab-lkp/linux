@@ -393,8 +393,11 @@ vhost_vsock_alloc_skb(struct vhost_virtqueue *vq,
 	if (payload_len > len - sizeof(hdr))
 		return NULL;
 
-	/* Allocate only for the payload declared in the header. */
-	skb = virtio_vsock_alloc_skb(payload_len + sizeof(hdr), GFP_KERNEL);
+	/* Allocate only for the payload declared in the header, and only
+	 * charge packets that carry payload, as on the TX side.
+	 */
+	skb = virtio_vsock_alloc_skb(payload_len + sizeof(hdr),
+				     payload_len ? GFP_KERNEL_ACCOUNT : GFP_KERNEL);
 	if (!skb)
 		return NULL;
 
