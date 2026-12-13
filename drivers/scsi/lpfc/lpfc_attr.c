@@ -5430,28 +5430,34 @@ LPFC_VPORT_ATTR(discovery_threads, 32, 1, 64, "Maximum number of ELS commands "
 		 "during discovery");
 
 /*
-# lpfc_max_luns: maximum allowed LUN ID. This is the highest LUN ID that
-#    will be scanned by the SCSI midlayer when sequential scanning is
-#    used; and is also the highest LUN ID allowed when the SCSI midlayer
-#    parses REPORT_LUN responses. The lpfc driver has no LUN count or
-#    LUN ID limit, but the SCSI midlayer requires this field for the uses
-#    above. The lpfc driver limits the default value to 255 for two reasons.
-#    As it bounds the sequential scan loop, scanning for thousands of luns
-#    on a target can take minutes of wall clock time.  Additionally,
-#    there are FC targets, such as JBODs, that only recognize 8-bits of
-#    LUN ID. When they receive a value greater than 8 bits, they chop off
-#    the high order bits. In other words, they see LUN IDs 0, 256, 512,
-#    and so on all as LUN ID 0. This causes the linux kernel, which sees
-#    valid responses at each of the LUN IDs, to believe there are multiple
-#    devices present, when in fact, there is only 1.
-#    A customer that is aware of their target behaviors, and the results as
-#    indicated above, is welcome to increase the lpfc_max_luns value.
-#    As mentioned, this value is not used by the lpfc driver, only the
-#    SCSI midlayer.
-# Value range is [0,65535]. Default value is 255.
-# NOTE: The SCSI layer might probe all allowed LUN on some old targets.
+# lpfc_max_luns: maximum allowed LUN ID. The SCSI midlayer requires the
+#    LLD to set this value in its scsi_host template. This is the highest
+#    LUN ID that the midlayer allows on the LLD's shost when parsing a
+#    REPORT_LUNS response. It is also the highest LUN ID the SCSI midlayer
+#    scans when sequential scanning is used.  In modern linux distributions,
+#    REPORT_LUNS is the default behavior and sequential scan is only used
+#    when the target's REPORT_LUNS response is invalid. This value used to
+#    be 255 for three reasons.
+#    (1) It bounded the sequential scan loop. A higher LUN ID can take
+#        minutes of wall clock time. This was a concern when many targets
+#        did not support SPC-3 so sequential scan was a concern.
+#    (2) There were FC targets, such as JBODs, that only recognized 8-bits of
+#        LUN ID. When they received a value greater than 8 bits, these targets
+#        removed the high order bits and only saw LUN IDs 0, 256, 512,
+#        and so on as LUN ID 0. This caused the linux kernel, which sees
+#        valid responses at each of the LUN IDs, to believe there are multiple
+#        devices present, when in fact, there is only 1.
+#    (3) The work-around for customers that wanted larger LUN_IDs was
+#        to increase the lpfc_max_luns value and rebuild their initrd.
+#    This value now defaults to 65535 as production targets support SPC-3
+#    REPORT_LUNS and competitive FC solutions default to 65535.
+#
+# Value range is [0,65535]. Default value is 65535
+# NOTE: There is a chance the SCSI layer might execute sequential scan for a
+# target that does not support REPORT_LUNS.  For those customers, the work-around
+# is to set this value to 255 and rebuild the initrd.
 */
-LPFC_VPORT_ULL_ATTR_R(max_luns, 255, 0, 65535, "Maximum allowed LUN ID");
+LPFC_VPORT_ULL_ATTR_R(max_luns, 65535, 0, 65535, "Maximum allowed LUN ID");
 
 /*
 # lpfc_poll_tmo: .Milliseconds driver will wait between polling FCP ring.
