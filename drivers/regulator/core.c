@@ -103,7 +103,6 @@ static struct regulator *create_regulator(struct regulator_dev *rdev,
 					  struct device *dev,
 					  const char *supply_name);
 static void destroy_regulator(struct regulator *regulator);
-static void _regulator_put(struct regulator *regulator);
 
 const char *rdev_get_name(struct regulator_dev *rdev)
 {
@@ -1667,11 +1666,8 @@ static int set_machine_constraints(struct regulator_dev *rdev,
 			ret = (is_locked
 			       ? _regulator_enable(rdev->supply, NULL)
 			       : regulator_enable(rdev->supply));
-			if (ret < 0) {
-				_regulator_put(rdev->supply);
-				rdev->supply = NULL;
+			if (ret < 0)
 				return ret;
-			}
 			supply_enabled = true;
 		}
 
@@ -6356,12 +6352,13 @@ regulator_register(struct device *dev,
 	}
 
 	/*
-	 * If we have a supply but couldn't resolve it yet, register a device
-	 * with our bus, so that the bus probe gets called whenever any new
-	 * driver binds, allowing us to retry matching supplies and which then
-	 * triggers (re)probe of consumers if successful.
+	 * If we have a supply but couldn't resolve it yet or still have
+	 * pending constraints, register a device with our bus so that the bus
+	 * probe gets called whenever any new driver binds, allowing us to
+	 * retry supply resolution and machine constraints and then trigger
+	 * (re)probe of consumers if successful.
 	 */
-	if (rdev->supply_name && !rdev->supply) {
+	if (rdev->supply_name && (!rdev->supply || rdev->constraints_pending)) {
 		device_initialize(&rdev->bdev);
 		rdev->bdev.bus = &regulator_bus;
 		rdev->bdev.parent = &rdev->dev;
