@@ -65,6 +65,15 @@ enum tcpm_transmit_type {
  *		current-limit detection method for the cc=Rp-def case.
  *		For example, some tcpcs may include BC1.2 charger detection
  *		and use that in this case.
+ * @start_bc12:
+ *		Optional; starts BC1.2 detection with USB data disconnected
+ *		when attaching as a sink with default Rp. Returns the time in
+ *		ms before checking the result, 0 if detection was not
+ *		started, or a negative error.
+ * @stop_bc12:
+ *		Required with start_bc12. Stops detection and returns a
+ *		POWER_SUPPLY_USB_TYPE_SDP, CDP, DCP, or UNKNOWN result, or a
+ *		negative error. USB data comes back with the next USB role.
  * @set_cc:	Called to set value of CC pins
  * @apply_rc:	Optional; Needed to move TCPCI based chipset to APPLY_RC state
  *		as stated by the TCPCI specification.
@@ -137,6 +146,8 @@ struct tcpc_dev {
 	int (*init)(struct tcpc_dev *dev);
 	int (*get_vbus)(struct tcpc_dev *dev);
 	int (*get_current_limit)(struct tcpc_dev *dev);
+	int (*start_bc12)(struct tcpc_dev *dev);
+	int (*stop_bc12)(struct tcpc_dev *dev);
 	int (*set_cc)(struct tcpc_dev *dev, enum typec_cc_status cc);
 	int (*apply_rc)(struct tcpc_dev *dev, enum typec_cc_status cc,
 			enum typec_cc_polarity polarity);
