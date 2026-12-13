@@ -17,6 +17,16 @@ config MTK_CMDQ
 	  time limitation, such as updating display configuration during the
 	  vblank.
 
+config MTK_VCP
+	tristate "MediaTek Video Control Processor"
+	depends on ARM64 && PM && MTK_VCP_MBOX
+	select DMA_SHARED_BUFFER
+	help
+	  Enable the MediaTek MT6983 Video Control Processor. The firmware
+	  controls the hardware video codecs and is loaded by the boot chain.
+	  This driver provides the shared DMA window, releases the core from
+	  reset, and handles the firmware's startup notification.
+
 config MTK_DEVAPC
 	tristate "Mediatek Device APC Support"
 	help
