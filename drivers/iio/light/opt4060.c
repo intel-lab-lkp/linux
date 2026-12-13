@@ -1201,13 +1201,13 @@ static int opt4060_setup_trigger(struct opt4060_chip *chip, struct iio_dev *idev
 	if (!name)
 		return -ENOMEM;
 
+	init_completion(&chip->completion);
+
 	ret = devm_request_threaded_irq(chip->dev, chip->irq, NULL, opt4060_irq_thread,
 					IRQF_TRIGGER_FALLING | IRQF_ONESHOT,
 					name, idev);
 	if (ret)
 		return ret;
-
-	init_completion(&chip->completion);
 
 	ret = devm_mutex_init(chip->dev, &chip->irq_setting_lock);
 	if (ret)
