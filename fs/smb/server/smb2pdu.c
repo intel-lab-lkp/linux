@@ -1050,6 +1050,17 @@ static size_t smb2_rsp_bound(const struct smb_version_values *vals,
 	case SMB2_CLOSE:
 		*req_size = sizeof(struct smb2_close_req);
 		break;
+	case SMB2_READ: {
+		const struct smb2_read_req *req = (const void *)hdr;
+
+		*req_size = sizeof(*req);
+		if (len < *req_size || req->Channel != SMB2_CHANNEL_NONE ||
+		    le32_to_cpu(req->Length) > vals->max_read_size)
+			return 0;
+		/* The next header offset includes the separate data iov. */
+		bound = offsetof(struct smb2_read_rsp, Buffer) + le32_to_cpu(req->Length);
+		return max(min_payload, bound);
+	}
 	case SMB2_IOCTL: {
 		const struct smb2_ioctl_req *req = (const void *)hdr;
 
