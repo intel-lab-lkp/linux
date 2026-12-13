@@ -149,6 +149,8 @@ struct apr_device {
 
 typedef struct apr_device gpr_device_t;
 
+void gpr_set_callback(gpr_device_t *gdev, gpr_port_cb cb);
+
 #define to_apr_device(d) container_of(d, struct apr_device, dev)
 #define svc_to_apr_device(d) container_of(d, struct apr_device, svc)
 
