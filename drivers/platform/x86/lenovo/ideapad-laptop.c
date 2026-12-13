@@ -12,6 +12,7 @@
 #include <linux/backlight.h>
 #include <linux/bitfield.h>
 #include <linux/bitops.h>
+#include <linux/bits.h>
 #include <linux/bug.h>
 #include <linux/cleanup.h>
 #include <linux/compiler.h>
@@ -56,6 +57,12 @@
 
 /* Offset of the temperature word in the GSBI buffer */
 #define IDEAPAD_GSBI_TEMP_OFFSET 0x0e
+
+/* Manufacture date word in the GSBI buffer: day, month, year since 1980 */
+#define IDEAPAD_GSBI_DATE_OFFSET 0x10
+#define IDEAPAD_GSBI_DATE_YEAR GENMASK(15, 9)
+#define IDEAPAD_GSBI_DATE_MONTH GENMASK(8, 5)
+#define IDEAPAD_GSBI_DATE_DAY GENMASK(4, 0)
 
 enum {
 	CFG_CAP_BT_BIT       = 16,
@@ -2660,6 +2667,9 @@ static int ideapad_battery_check(struct ideapad_private *priv)
 
 static const enum power_supply_property ideapad_power_supply_gsbi_props[] = {
 	POWER_SUPPLY_PROP_TEMP,
+	POWER_SUPPLY_PROP_MANUFACTURE_YEAR,
+	POWER_SUPPLY_PROP_MANUFACTURE_MONTH,
+	POWER_SUPPLY_PROP_MANUFACTURE_DAY,
 };
 
 static int ideapad_gsbi_get_property(struct power_supply *psy,
@@ -2669,6 +2679,7 @@ static int ideapad_gsbi_get_property(struct power_supply *psy,
 				     union power_supply_propval *val)
 {
 	struct ideapad_private *priv = ext_data;
+	unsigned int year, month, day;
 	u16 word;
 	int err;
 
@@ -2681,6 +2692,29 @@ static int ideapad_gsbi_get_property(struct power_supply *psy,
 
 		/* Deci-kelvin with a 273 offset to deci-degrees Celsius */
 		val->intval = word - 2730;
+		return 0;
+
+	case POWER_SUPPLY_PROP_MANUFACTURE_YEAR:
+	case POWER_SUPPLY_PROP_MANUFACTURE_MONTH:
+	case POWER_SUPPLY_PROP_MANUFACTURE_DAY:
+		err = eval_gsbi_word(priv->adev->handle,
+				     IDEAPAD_GSBI_DATE_OFFSET, &word);
+		if (err)
+			return err;
+
+		year = FIELD_GET(IDEAPAD_GSBI_DATE_YEAR, word) + 1980;
+		month = FIELD_GET(IDEAPAD_GSBI_DATE_MONTH, word);
+		day = FIELD_GET(IDEAPAD_GSBI_DATE_DAY, word);
+
+		if (month < 1 || month > 12 || day < 1)
+			return -ENODATA;
+
+		if (psp == POWER_SUPPLY_PROP_MANUFACTURE_YEAR)
+			val->intval = year;
+		else if (psp == POWER_SUPPLY_PROP_MANUFACTURE_MONTH)
+			val->intval = month;
+		else
+			val->intval = day;
 		return 0;
 	default:
 		return -EINVAL;
