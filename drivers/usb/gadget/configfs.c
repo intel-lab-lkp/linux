@@ -862,21 +862,35 @@ static const struct config_item_type gadget_string_type = {
 	.ct_owner	= THIS_MODULE,
 };
 
+/*
+ * The strings of a language are read by configfs_composite_bind() and the
+ * function bind callbacks under gi->lock, so change them under it as well.
+ */
+static struct gadget_info *language_to_gadget_info(struct gadget_language *language)
+{
+	return container_of(to_config_group(language->group.cg_item.ci_parent),
+			    struct gadget_info, strings_group);
+}
+
 static struct config_item *gadget_language_string_make(struct config_group *group,
 						       const char *name)
 {
 	struct gadget_language *language;
 	struct gadget_string *string;
+	struct gadget_info *gi;
 
 	language = to_gadget_language(&group->cg_item);
+	gi = language_to_gadget_info(language);
 
 	string = kzalloc_obj(*string);
 	if (!string)
 		return ERR_PTR(-ENOMEM);
 
+	mutex_lock(&gi->lock);
 	string->usb_string.id = language->nstrings++;
 	string->usb_string.s = string->string;
 	list_add_tail(&string->list, &language->gadget_strings);
+	mutex_unlock(&gi->lock);
 
 	config_item_init_type_name(&string->item, name, &gadget_string_type);
 
@@ -889,9 +903,13 @@ static void gadget_language_string_drop(struct config_group *group,
 	struct gadget_language *language;
 	struct gadget_string *string;
 	unsigned int i = USB_GADGET_FIRST_AVAIL_IDX;
+	struct gadget_info *gi;
 
 	language = to_gadget_language(&group->cg_item);
+	gi = language_to_gadget_info(language);
 	string = to_gadget_string(item);
+
+	mutex_lock(&gi->lock);
 
 	list_del(&string->list);
 	language->nstrings--;
@@ -899,6 +917,8 @@ static void gadget_language_string_drop(struct config_group *group,
 	/* Reset the ids for the language's strings to guarantee a continuous set */
 	list_for_each_entry(string, &language->gadget_strings, list)
 		string->usb_string.id = i++;
+
+	mutex_unlock(&gi->lock);
 }
 
 static const struct configfs_group_operations gadget_language_langid_group_ops = {
