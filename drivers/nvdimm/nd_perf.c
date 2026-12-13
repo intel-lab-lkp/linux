@@ -115,8 +115,8 @@ ssize_t nvdimm_events_sysfs_show(struct device *dev,
 	return sprintf(page, "event=0x%02llx\n", pmu_attr->id);
 }
 
-static ssize_t nvdimm_pmu_cpumask_show(struct device *dev,
-				       struct device_attribute *attr, char *buf)
+static ssize_t cpumask_show(struct device *dev,
+			    struct device_attribute *attr, char *buf)
 {
 	struct pmu *pmu = dev_get_drvdata(dev);
 	struct nvdimm_pmu *nd_pmu;
@@ -125,6 +125,16 @@ static ssize_t nvdimm_pmu_cpumask_show(struct device *dev,
 
 	return sysfs_emit(buf, "%*pbl\n", cpumask_pr_args(cpumask_of(nd_pmu->cpu)));
 }
+static DEVICE_ATTR_RO(cpumask);
+
+static struct attribute *nvdimm_pmu_cpumask_attrs[] = {
+	&dev_attr_cpumask.attr,
+	NULL,
+};
+
+static const struct attribute_group nvdimm_pmu_cpumask_group = {
+	.attrs = nvdimm_pmu_cpumask_attrs,
+};
 
 static int nvdimm_pmu_cpu_offline(unsigned int cpu, struct hlist_node *node)
 {
@@ -178,42 +188,6 @@ static int nvdimm_pmu_cpu_online(unsigned int cpu, struct hlist_node *node)
 	return 0;
 }
 
-static int create_cpumask_attr_group(struct nvdimm_pmu *nd_pmu)
-{
-	struct perf_pmu_events_attr *pmu_events_attr;
-	struct attribute **attrs_group;
-	struct attribute_group *nvdimm_pmu_cpumask_group;
-
-	pmu_events_attr = kzalloc_obj(*pmu_events_attr);
-	if (!pmu_events_attr)
-		return -ENOMEM;
-
-	attrs_group = kzalloc(2 * sizeof(struct attribute *), GFP_KERNEL);
-	if (!attrs_group) {
-		kfree(pmu_events_attr);
-		return -ENOMEM;
-	}
-
-	/* Allocate memory for cpumask attribute group */
-	nvdimm_pmu_cpumask_group = kzalloc_obj(*nvdimm_pmu_cpumask_group);
-	if (!nvdimm_pmu_cpumask_group) {
-		kfree(pmu_events_attr);
-		kfree(attrs_group);
-		return -ENOMEM;
-	}
-
-	sysfs_attr_init(&pmu_events_attr->attr.attr);
-	pmu_events_attr->attr.attr.name = "cpumask";
-	pmu_events_attr->attr.attr.mode = 0444;
-	pmu_events_attr->attr.show = nvdimm_pmu_cpumask_show;
-	attrs_group[0] = &pmu_events_attr->attr.attr;
-	attrs_group[1] = NULL;
-
-	nvdimm_pmu_cpumask_group->attrs = attrs_group;
-	nd_pmu->pmu.attr_groups[NVDIMM_PMU_CPUMASK_ATTR] = nvdimm_pmu_cpumask_group;
-	return 0;
-}
-
 static int nvdimm_pmu_cpu_hotplug_init(struct nvdimm_pmu *nd_pmu)
 {
 	int nodeid, rc;
@@ -249,14 +223,6 @@ static int nvdimm_pmu_cpu_hotplug_init(struct nvdimm_pmu *nd_pmu)
 		return rc;
 	}
 
-	/* Create cpumask attribute group */
-	rc = create_cpumask_attr_group(nd_pmu);
-	if (rc) {
-		cpuhp_state_remove_instance_nocalls(nd_pmu->cpuhp_state, &nd_pmu->node);
-		cpuhp_remove_multi_state(nd_pmu->cpuhp_state);
-		return rc;
-	}
-
 	return 0;
 }
 
@@ -264,10 +230,6 @@ static void nvdimm_pmu_free_hotplug_memory(struct nvdimm_pmu *nd_pmu)
 {
 	cpuhp_state_remove_instance_nocalls(nd_pmu->cpuhp_state, &nd_pmu->node);
 	cpuhp_remove_multi_state(nd_pmu->cpuhp_state);
-
-	if (nd_pmu->pmu.attr_groups[NVDIMM_PMU_CPUMASK_ATTR])
-		kfree(nd_pmu->pmu.attr_groups[NVDIMM_PMU_CPUMASK_ATTR]->attrs);
-	kfree(nd_pmu->pmu.attr_groups[NVDIMM_PMU_CPUMASK_ATTR]);
 }
 
 int register_nvdimm_pmu(struct nvdimm_pmu *nd_pmu, struct platform_device *pdev)
@@ -296,9 +258,9 @@ int register_nvdimm_pmu(struct nvdimm_pmu *nd_pmu, struct platform_device *pdev)
 	/* Fill attribute groups for the nvdimm pmu device */
 	nd_pmu->pmu.attr_groups[NVDIMM_PMU_FORMAT_ATTR] = &nvdimm_pmu_format_group;
 	nd_pmu->pmu.attr_groups[NVDIMM_PMU_EVENT_ATTR] = &nvdimm_pmu_events_group;
+	nd_pmu->pmu.attr_groups[NVDIMM_PMU_CPUMASK_ATTR] = &nvdimm_pmu_cpumask_group;
 	nd_pmu->pmu.attr_groups[NVDIMM_PMU_NULL_ATTR] = NULL;
 
-	/* Fill attribute group for cpumask */
 	rc = nvdimm_pmu_cpu_hotplug_init(nd_pmu);
 	if (rc) {
 		pr_info("cpu hotplug feature failed for device: %s\n", nd_pmu->pmu.name);
