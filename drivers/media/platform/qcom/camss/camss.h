@@ -26,6 +26,8 @@
 #include "camss-vfe.h"
 #include "camss-format.h"
 
+struct clk_bulk_data;
+
 #define to_camss(ptr_module)	\
 	container_of(ptr_module, struct camss, ptr_module)
 
@@ -126,6 +128,9 @@ struct camss_resources {
 };
 
 struct camss {
+	struct clk_bulk_data *pm_clks;
+	unsigned int num_pm_clks;
+	bool pm_clks_on;
 	struct v4l2_device v4l2_dev;
 	struct v4l2_async_notifier notifier;
 	struct media_device media_dev;

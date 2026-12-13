@@ -18,7 +18,6 @@
 #include <linux/of_graph.h>
 #include <linux/pm_runtime.h>
 #include <linux/pm_domain.h>
-#include <linux/pm_clock.h>
 #include <linux/slab.h>
 #include <linux/videodev2.h>
 
@@ -5970,38 +5969,51 @@ static void camss_genpd_cleanup(struct camss *camss)
 	dev_pm_domain_detach(camss->genpd, true);
 }
 
+static void camss_disable_pm_clks(void *data)
+{
+	struct camss *camss = data;
+
+	if (!camss->pm_clks_on)
+		return;
+
+	clk_bulk_disable_unprepare(camss->num_pm_clks, camss->pm_clks);
+	camss->pm_clks_on = false;
+}
+
 /*
- * camss_init_pm_clks - set up shared CAMSS clocks
- *
- * Clocks listed in res->pm_clks are shared across all CAMSS sub-devices
- * (e.g. top_ahb, axi).
+ * pm_clk_add() prepares branch clocks at probe time, which keeps parent RPMh
+ * oscillator clocks (such as bi_tcxo) requested even while CAMSS is idle.
+ * Manage the shared clocks with clk_bulk so prepare/unprepare tracks runtime PM.
  */
 static int camss_init_pm_clks(struct camss *camss)
 {
 	struct device *dev = camss->dev;
-	unsigned int i;
+	const char * const *names = camss->res->pm_clks;
+	unsigned int i, count = 0;
 	int ret;
 
-	if (!camss->res->pm_clks[0])
+	while (count < CAMSS_RES_MAX && names[count])
+		count++;
+	if (!count)
 		return 0;
 
-	if (IS_ENABLED(CONFIG_PM_CLK)) {
-		ret = devm_pm_clk_create(dev);
-		if (ret)
-			return ret;
-	}
+	camss->pm_clks = devm_kzalloc_objs(dev, *camss->pm_clks, count);
+	if (!camss->pm_clks)
+		return -ENOMEM;
 
-	for (i = 0; i < CAMSS_RES_MAX && camss->res->pm_clks[i]; i++) {
-		if (IS_ENABLED(CONFIG_PM_CLK))
-			ret = pm_clk_add(dev, camss->res->pm_clks[i]);
-		else
-			ret = PTR_ERR_OR_ZERO(devm_clk_get_enabled(dev, camss->res->pm_clks[i]));
-		if (ret)
-			return dev_err_probe(dev, ret, "failed to set up pm clock %s\n",
-					     camss->res->pm_clks[i]);
-	}
+	for (i = 0; i < count; i++)
+		camss->pm_clks[i].id = names[i];
 
-	return 0;
+	if (!IS_ENABLED(CONFIG_PM))
+		return devm_clk_bulk_get_enable(dev, count, camss->pm_clks);
+
+	ret = devm_clk_bulk_get(dev, count, camss->pm_clks);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to get shared clocks\n");
+
+	camss->num_pm_clks = count;
+
+	return devm_add_action_or_reset(dev, camss_disable_pm_clks, camss);
 }
 
 /*
@@ -6500,12 +6512,9 @@ static int __maybe_unused camss_runtime_suspend(struct device *dev)
 	}
 
 	cpu_latency_qos_remove_request(&camss->cpu_latency);
+	camss_disable_pm_clks(camss);
 
-#if IS_ENABLED(CONFIG_PM_CLK)
-	return pm_clk_suspend(dev);
-#else
 	return 0;
-#endif
 }
 
 static int __maybe_unused camss_runtime_resume(struct device *dev)
@@ -6515,11 +6524,10 @@ static int __maybe_unused camss_runtime_resume(struct device *dev)
 	int i;
 	int ret;
 
-#if IS_ENABLED(CONFIG_PM_CLK)
-	ret = pm_clk_resume(dev);
+	ret = clk_bulk_prepare_enable(camss->num_pm_clks, camss->pm_clks);
 	if (ret)
 		return ret;
-#endif
+	camss->pm_clks_on = camss->num_pm_clks != 0;
 
 	cpu_latency_qos_add_request(&camss->cpu_latency,
 				    CAMSS_CPU_LATENCY_US);
@@ -6529,7 +6537,10 @@ static int __maybe_unused camss_runtime_resume(struct device *dev)
 				 icc_res[i].icc_bw_tbl.avg,
 				 icc_res[i].icc_bw_tbl.peak);
 		if (ret) {
+			while (i > 0)
+				icc_set_bw(camss->icc_path[--i], 0, 0);
 			cpu_latency_qos_remove_request(&camss->cpu_latency);
+			camss_disable_pm_clks(camss);
 			return ret;
 		}
 	}
