@@ -1,0 +1,99 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/mediatek/mediatek,mt6983-vcp.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6983 Video Control Processor
+
+maintainers:
+  - Venkat Yadlapati <venkat.yadlapati@yahoo.com>
+
+description:
+  The Video Control Processor runs firmware for video decode and encode. The
+  boot chain loads its firmware. Linux supplies a shared DMA window and uses
+  the VCP mailboxes to communicate with the firmware after releasing reset.
+
+properties:
+  compatible:
+    const: mediatek,mt6983-vcp
+
+  reg:
+    items:
+      - description: VCP configuration registers
+      - description: Core configuration and status registers
+      - description: VCP tightly coupled SRAM
+
+  reg-names:
+    items:
+      - const: cfg
+      - const: core
+      - const: tcm
+
+  clocks:
+    items:
+      - description: VCP clock mux
+      - description: PLL-derived operational clock
+      - description: Reference clock for switching the mux
+
+  clock-names:
+    items:
+      - const: mmup
+      - const: pll
+      - const: ref
+
+  power-domains:
+    maxItems: 1
+
+  iommus:
+    maxItems: 1
+
+  memory-region:
+    maxItems: 1
+    description: Optional reference to the bootloader's VCP firmware reservation.
+
+  mboxes:
+    minItems: 1
+    items:
+      - description: Firmware ready mailbox
+      - description: Video decoder mailbox
+      - description: Video encoder mailbox
+
+  mbox-names:
+    minItems: 1
+    items:
+      - const: ready
+      - const: vdec
+      - const: venc
+
+  mediatek,vdec-hw:
+    $ref: /schemas/types.yaml#/definitions/phandle-array
+    description: Decoder engines controlled by the VCP firmware.
+    items:
+      - items:
+          - description: Decoder core
+      - items:
+          - description: Latency engine
+
+  mediatek,venc-hw:
+    $ref: /schemas/types.yaml#/definitions/phandle-array
+    description: Encoder engines controlled by the VCP firmware.
+    minItems: 1
+    items:
+      - items:
+          - description: Encoder engine of VENC subsystem 0
+      - items:
+          - description: Encoder engine of VENC subsystem 1
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - clocks
+  - clock-names
+  - power-domains
+  - iommus
+  - mboxes
+  - mbox-names
+
+additionalProperties: false
