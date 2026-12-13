@@ -190,23 +190,21 @@ static const struct irq_chip cs75xx_gpio_irq_chip = {
 	.flags			= IRQCHIP_IMMUTABLE | IRQCHIP_MASK_ON_SUSPEND,
 };
 
-static void cs75xx_gpio_irq_handler(struct irq_desc *desc)
+static irqreturn_t cs75xx_gpio_irq_handler(int irq, void *data)
 {
-	struct gpio_chip *gc = irq_desc_get_handler_data(desc);
+	struct irq_domain *domain = data;
+	struct gpio_chip *gc = domain->host_data;
 	struct cs75xx_gpio *g = gpiochip_get_data(gc);
-	struct irq_chip *chip = irq_desc_get_chip(desc);
 	unsigned long pending;
 	unsigned int offset;
-
-	chained_irq_enter(chip, desc);
 
 	pending = readl(g->base + CS75XX_GPIO_INT) &
 		  readl(g->base + CS75XX_GPIO_IE);
 
 	for_each_set_bit(offset, &pending, gc->ngpio)
-		generic_handle_domain_irq(gc->irq.domain, offset);
+		generic_handle_domain_irq(domain, offset);
 
-	chained_irq_exit(chip, desc);
+	return IRQ_RETVAL(pending);
 }
 
 static int cs75xx_gpio_probe(struct platform_device *pdev)
@@ -251,7 +249,7 @@ static int cs75xx_gpio_probe(struct platform_device *pdev)
 
 	girq = &g->chip.gc.irq;
 	gpio_irq_chip_set_chip(girq, &cs75xx_gpio_irq_chip);
-	girq->parent_handler = cs75xx_gpio_irq_handler;
+	girq->parent_irq_handler = cs75xx_gpio_irq_handler;
 	girq->num_parents = 1;
 	girq->parents = devm_kcalloc(dev, 1, sizeof(*girq->parents),
 				     GFP_KERNEL);
@@ -279,5 +277,6 @@ static struct platform_driver cs75xx_gpio_driver = {
 };
 module_platform_driver(cs75xx_gpio_driver);
 
+MODULE_AUTHOR("Fil Dunsky <filipp.dunsky@gmail.com>");
 MODULE_DESCRIPTION("Cortina Systems CS75xx GPIO driver");
 MODULE_LICENSE("GPL");
