@@ -17371,6 +17371,7 @@ F:	drivers/iio/adc/mt6375-adc.c
 F:	drivers/mfd/mt6375.c
 F:	drivers/power/supply/mt6375-charger.*
 F:	drivers/power/supply/mt6375-gauge.c
+F:	drivers/usb/typec/tcpm/tcpci_mt6375.c
 F:	include/dt-bindings/iio/adc/mediatek,mt6375-adc.h
 
 MEDIATEK MT6397 PMIC AUXADC DRIVER
