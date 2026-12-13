@@ -25,14 +25,49 @@
 #ifdef CONFIG_SUSPEND
 
 /*
- * First GPE armed for wake via an _Ixx method, U32_MAX if none.  On
- * platforms without an ACPI-enumerated EC, this GPE plays the role of
+ * First GPE armed for wake via an _Ixx method (or DMI quirk), U32_MAX if none.
+ * On platforms without an ACPI-enumerated EC, this GPE plays the role of
  * the EC GPE in acpi_ec_dispatch_gpe().
  */
 static u32 acpi_s2idle_ixx_gpe = U32_MAX;
 
-static void acpi_setup_ixx_gpes(void)
+static const struct dmi_system_id s2idle_gpe_dmi_table[] __initconst = {
+	{
+		/*
+		 * ASUS TUF Gaming F17 FX707VV: EC events (power button, lid,
+		 * battery, UCSI) are delivered via \_GPE._L02 without an
+		 * active PNP0C09 EC, _PRW on LID0/PWRB, or an _I02 indicator.
+		 */
+		.ident = "ASUS TUF Gaming F17 FX707VV",
+		.matches = {
+			DMI_EXACT_MATCH(DMI_SYS_VENDOR, "ASUSTeK COMPUTER INC."),
+			DMI_EXACT_MATCH(DMI_BOARD_NAME, "FX707VV"),
+		},
+		.driver_data = (void *)0x02UL,
+	},
+	{}
+};
+
+static bool __init acpi_s2idle_arm_ixx_gpe(unsigned int gpe)
 {
+	/*
+	 * Enable the GPE if it has a handler method because marking it
+	 * as wake-capable causes acpi_update_all_gpes() to skip it.
+	 */
+	if (ACPI_FAILURE(acpi_enable_gpe_cond(NULL, gpe, ACPI_GPE_DISPATCH_METHOD)))
+		return false;
+
+	acpi_mark_gpe_for_wake(NULL, gpe);
+	acpi_set_gpe_wake_mask(NULL, gpe, ACPI_GPE_ENABLE);
+	if (acpi_s2idle_ixx_gpe == U32_MAX)
+		acpi_s2idle_ixx_gpe = gpe;
+
+	return true;
+}
+
+static void __init acpi_setup_ixx_gpes(void)
+{
+	const struct dmi_system_id *dmi_id;
 	acpi_handle gpe_root;
 	unsigned int i;
 	char gpe_nr_str[5];
@@ -45,20 +80,22 @@ static void acpi_setup_ixx_gpes(void)
 		if (!acpi_has_method(gpe_root, gpe_nr_str))
 			continue;
 
-		/*
-		 * Enable the GPE if it has a handler method because marking it
-		 * as wake-capable causes acpi_update_all_gpes() to skip it.
-		 */
-		if (ACPI_FAILURE(acpi_enable_gpe_cond(NULL, i, ACPI_GPE_DISPATCH_METHOD)))
-			continue;
-
-		acpi_mark_gpe_for_wake(NULL, i);
-		acpi_set_gpe_wake_mask(NULL, i, ACPI_GPE_ENABLE);
-		if (acpi_s2idle_ixx_gpe == U32_MAX)
-			acpi_s2idle_ixx_gpe = i;
-
-		pm_pr_dbg("ACPI: GPE0x%02x armed for wake via %s\n", i, gpe_nr_str);
+		if (acpi_s2idle_arm_ixx_gpe(i))
+			pm_pr_dbg("ACPI: GPE0x%02x armed for wake via %s\n",
+				  i, gpe_nr_str);
 	}
+
+	if (acpi_s2idle_ixx_gpe != U32_MAX)
+		return;
+
+	dmi_id = dmi_first_match(s2idle_gpe_dmi_table);
+	if (!dmi_id)
+		return;
+
+	i = (unsigned long)dmi_id->driver_data;
+	if (acpi_s2idle_arm_ixx_gpe(i))
+		pr_info("ACPI: GPE0x%02x armed for s2idle wake via DMI quirk (%s)\n",
+			i, dmi_id->ident);
 }
 
 /*
