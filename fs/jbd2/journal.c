@@ -3125,4 +3125,14 @@ module_exit(journal_exit);
 
 #if IS_ENABLED(CONFIG_JBD2_KUNIT_TESTS)
 EXPORT_SYMBOL_FOR_JBD2_TEST(journal_tag_bytes);
+EXPORT_SYMBOL_FOR_JBD2_TEST(jbd2_journal_init_revoke);
+EXPORT_SYMBOL_FOR_JBD2_TEST(jbd2_journal_destroy_revoke);
+EXPORT_SYMBOL_FOR_JBD2_TEST(jbd2_journal_init_revoke_table);
+EXPORT_SYMBOL_FOR_JBD2_TEST(jbd2_journal_destroy_revoke_table);
+EXPORT_SYMBOL_FOR_JBD2_TEST(jbd2_journal_set_revoke);
+EXPORT_SYMBOL_FOR_JBD2_TEST(jbd2_journal_test_revoke);
+EXPORT_SYMBOL_FOR_JBD2_TEST(jbd2_journal_clear_revoke);
+EXPORT_SYMBOL_FOR_JBD2_TEST(jbd2_journal_switch_revoke_table);
+EXPORT_SYMBOL_FOR_JBD2_TEST(jbd2_clear_buffer_revoked_flags);
+EXPORT_SYMBOL_FOR_JBD2_TEST(jbd2_journal_cancel_revoke);
 #endif
