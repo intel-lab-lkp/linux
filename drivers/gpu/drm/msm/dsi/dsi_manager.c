@@ -80,6 +80,7 @@ static int dsi_mgr_setup_components(int id)
 		 */
 		msm_dsi_phy_set_usecase(msm_dsi->phy, MSM_DSI_PHY_STANDALONE);
 		msm_dsi_host_set_phy_mode(msm_dsi->host, msm_dsi->phy);
+		msm_dsi_host_set_clock_master(msm_dsi->host, msm_dsi->host);
 
 		ret = msm_dsi_host_register(msm_dsi->host);
 		if (ret)
@@ -102,6 +103,15 @@ static int dsi_mgr_setup_components(int id)
 					MSM_DSI_PHY_SLAVE);
 		msm_dsi_host_set_phy_mode(msm_dsi->host, msm_dsi->phy);
 		msm_dsi_host_set_phy_mode(other_dsi->host, other_dsi->phy);
+
+		/*
+		 * A bonded DSI slave is clocked by the PHY PLLs of the clock
+		 * master, so both hosts have to reparent to it.
+		 */
+		msm_dsi_host_set_clock_master(master_link_dsi->host,
+					      clk_master_dsi->host);
+		msm_dsi_host_set_clock_master(slave_link_dsi->host,
+					      clk_master_dsi->host);
 
 		/* Register slave host first, so that slave DSI device
 		 * has a chance to probe, and do not block the master

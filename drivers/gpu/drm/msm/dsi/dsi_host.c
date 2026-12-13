@@ -128,6 +128,9 @@ struct msm_dsi_host {
 	struct clk *dsi_pll_byte_clk;
 	struct clk *dsi_pll_pixel_clk;
 
+	/* For bonded DSI, the host whose PHY PLLs clock this link */
+	struct msm_dsi_host *clock_master;
+
 	unsigned long byte_clk_rate;
 	bool byte_intf_clk_div_2;
 	unsigned long pixel_clk_rate;
@@ -267,6 +270,7 @@ int dsi_clk_init_v2(struct msm_dsi_host *msm_host)
 int dsi_clk_init_6g_v2(struct msm_dsi_host *msm_host)
 {
 	struct platform_device *pdev = msm_host->pdev;
+	struct device *dev = &pdev->dev;
 	int ret = 0;
 
 	msm_host->byte_intf_clk = msm_clk_get(pdev, "byte_intf");
@@ -276,39 +280,33 @@ int dsi_clk_init_6g_v2(struct msm_dsi_host *msm_host)
 			__func__, ret);
 	}
 
-	return ret;
-}
-
-int dsi_clk_init_6g_v2_9(struct msm_dsi_host *msm_host)
-{
-	struct device *dev = &msm_host->pdev->dev;
-	int ret;
-
-	ret = dsi_clk_init_6g_v2(msm_host);
-	if (ret)
-		return ret;
-
-	msm_host->byte_src_clk = devm_clk_get(dev, "byte_src");
+	/*
+	 * The DISPCC byte and pixel RCGs can only be reparented to the DSI PHY
+	 * PLLs while the PLLs run, so platforms that reparent them at runtime
+	 * provide these clocks explicitly.  Older platforms rely on
+	 * assigned-clock-parents and do not have them.
+	 */
+	msm_host->byte_src_clk = devm_clk_get_optional(dev, "byte_src");
 	if (IS_ERR(msm_host->byte_src_clk))
 		return dev_err_probe(dev, PTR_ERR(msm_host->byte_src_clk),
-				     "can't get byte_src clock\n");
+				     "failed to get byte_src clock\n");
 
-	msm_host->dsi_pll_byte_clk = devm_clk_get(dev, "dsi_pll_byte");
-	if (IS_ERR(msm_host->dsi_pll_byte_clk))
-		return dev_err_probe(dev, PTR_ERR(msm_host->dsi_pll_byte_clk),
-				     "can't get dsi_pll_byte clock\n");
-
-	msm_host->pixel_src_clk = devm_clk_get(dev, "pixel_src");
+	msm_host->pixel_src_clk = devm_clk_get_optional(dev, "pixel_src");
 	if (IS_ERR(msm_host->pixel_src_clk))
 		return dev_err_probe(dev, PTR_ERR(msm_host->pixel_src_clk),
-				     "can't get pixel_src clock\n");
+				     "failed to get pixel_src clock\n");
 
-	msm_host->dsi_pll_pixel_clk = devm_clk_get(dev, "dsi_pll_pixel");
+	msm_host->dsi_pll_byte_clk = devm_clk_get_optional(dev, "dsi_pll_byte");
+	if (IS_ERR(msm_host->dsi_pll_byte_clk))
+		return dev_err_probe(dev, PTR_ERR(msm_host->dsi_pll_byte_clk),
+				     "failed to get dsi_pll_byte clock\n");
+
+	msm_host->dsi_pll_pixel_clk = devm_clk_get_optional(dev, "dsi_pll_pixel");
 	if (IS_ERR(msm_host->dsi_pll_pixel_clk))
 		return dev_err_probe(dev, PTR_ERR(msm_host->dsi_pll_pixel_clk),
-				     "can't get dsi_pll_pixel clock\n");
+				     "failed to get dsi_pll_pixel clock\n");
 
-	return 0;
+	return ret;
 }
 
 static int dsi_clk_init(struct msm_dsi_host *msm_host)
@@ -382,9 +380,38 @@ int msm_dsi_runtime_resume(struct device *dev)
 
 int dsi_link_clk_set_rate_6g(struct msm_dsi_host *msm_host)
 {
+	struct msm_dsi_host *clk_master = msm_host->clock_master;
 	unsigned long byte_intf_clk_rate;
 	long rounded_byte_clk_rate;
 	int ret;
+
+	if (!clk_master)
+		clk_master = msm_host;
+
+	/*
+	 * The DISPCC byte and pixel RCGs can only be reparented to the DSI PHY
+	 * PLLs while the PLLs run, so this cannot be done through
+	 * assigned-clock-parents at probe time.  Do it here, where the PHY has
+	 * already been enabled.  A bonded DSI slave is clocked by the PLLs of
+	 * the clock master.
+	 */
+	if (msm_host->byte_src_clk && clk_master->dsi_pll_byte_clk) {
+		ret = clk_set_parent(msm_host->byte_src_clk,
+				     clk_master->dsi_pll_byte_clk);
+		if (ret)
+			dev_err(&msm_host->pdev->dev,
+				"Failed to parent byte_src -> dsi_pll_byte: %d\n",
+				ret);
+	}
+
+	if (msm_host->pixel_src_clk && clk_master->dsi_pll_pixel_clk) {
+		ret = clk_set_parent(msm_host->pixel_src_clk,
+				     clk_master->dsi_pll_pixel_clk);
+		if (ret)
+			dev_err(&msm_host->pdev->dev,
+				"Failed to parent pixel_src -> dsi_pll_pixel: %d\n",
+				ret);
+	}
 
 	rounded_byte_clk_rate = clk_round_rate(msm_host->byte_clk,
 					       msm_host->byte_clk_rate);
@@ -426,26 +453,6 @@ int dsi_link_clk_set_rate_6g(struct msm_dsi_host *msm_host)
 	}
 
 	return 0;
-}
-
-int dsi_link_clk_set_rate_6g_v2_9(struct msm_dsi_host *msm_host)
-{
-	struct device *dev = &msm_host->pdev->dev;
-	int ret;
-
-	/*
-	 * DSI PHY PLLs have to be enabled to allow reparenting to them, so
-	 * cannot use assigned-clock-parents.
-	 */
-	ret = clk_set_parent(msm_host->byte_src_clk, msm_host->dsi_pll_byte_clk);
-	if (ret)
-		dev_err(dev, "Failed to parent byte_src -> dsi_pll_byte: %d\n", ret);
-
-	ret = clk_set_parent(msm_host->pixel_src_clk, msm_host->dsi_pll_pixel_clk);
-	if (ret)
-		dev_err(dev, "Failed to parent pixel_src -> dsi_pll_pixel: %d\n", ret);
-
-	return dsi_link_clk_set_rate_6g(msm_host);
 }
 
 int dsi_link_clk_enable_6g(struct msm_dsi_host *msm_host)
@@ -2382,6 +2389,14 @@ void msm_dsi_host_set_phy_mode(struct mipi_dsi_host *host,
 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
 
 	msm_host->cphy_mode = src_phy->cphy_mode;
+}
+
+void msm_dsi_host_set_clock_master(struct mipi_dsi_host *host,
+				   struct mipi_dsi_host *master)
+{
+	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+
+	msm_host->clock_master = master ? to_msm_dsi_host(master) : msm_host;
 }
 
 void msm_dsi_host_reset_phy(struct mipi_dsi_host *host)
