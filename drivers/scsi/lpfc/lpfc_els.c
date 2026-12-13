@@ -9466,13 +9466,12 @@ lpfc_els_timeout_handler(struct lpfc_vport *vport)
 	struct lpfc_hba  *phba = vport->phba;
 	struct lpfc_sli_ring *pring;
 	struct lpfc_iocbq *tmp_iocb, *piocb;
-	IOCB_t *cmd = NULL;
 	struct lpfc_dmabuf *pcmd;
 	uint32_t els_command = 0;
 	uint32_t timeout;
-	uint32_t remote_ID = 0xffffffff;
 	LIST_HEAD(abort_list);
-	u32 ulp_command = 0, ulp_context = 0, did = 0, iotag = 0;
+	u32 ulp_command = 0, did = 0, iotag = 0, ndlp_did = 0;
+	struct lpfc_nodelist *ndlp;
 
 
 	timeout = (uint32_t)(phba->fc_ratov << 1);
@@ -9490,15 +9489,6 @@ lpfc_els_timeout_handler(struct lpfc_vport *vport)
 
 	list_for_each_entry_safe(piocb, tmp_iocb, &pring->txcmplq, list) {
 		ulp_command = get_job_cmnd(phba, piocb);
-		ulp_context = get_job_ulpcontext(phba, piocb);
-		did = get_job_els_rsp64_did(phba, piocb);
-
-		if (phba->sli_rev == LPFC_SLI_REV4) {
-			iotag = get_wqe_reqtag(piocb);
-		} else {
-			cmd = &piocb->iocb;
-			iotag = cmd->ulpIoTag;
-		}
 
 		if ((piocb->cmd_flag & LPFC_IO_LIBDFC) != 0 ||
 		    ulp_command == CMD_ABORT_XRI_CX ||
@@ -9509,6 +9499,7 @@ lpfc_els_timeout_handler(struct lpfc_vport *vport)
 		if (piocb->vport != vport)
 			continue;
 
+		els_command = 0;
 		pcmd = piocb->cmd_dmabuf;
 		if (pcmd)
 			els_command = *(uint32_t *) (pcmd->virt);
@@ -9526,15 +9517,6 @@ lpfc_els_timeout_handler(struct lpfc_vport *vport)
 			continue;
 		}
 
-		remote_ID = 0xffffffff;
-		if (ulp_command != CMD_GEN_REQUEST64_CR) {
-			remote_ID = did;
-		} else {
-			struct lpfc_nodelist *ndlp;
-			ndlp = __lpfc_findnode_rpi(vport, ulp_context);
-			if (ndlp)
-				remote_ID = ndlp->nlp_DID;
-		}
 		list_add_tail(&piocb->dlist, &abort_list);
 	}
 	if (phba->sli_rev == LPFC_SLI_REV4)
@@ -9542,15 +9524,46 @@ lpfc_els_timeout_handler(struct lpfc_vport *vport)
 	spin_unlock_irq(&phba->hbalock);
 
 	list_for_each_entry_safe(piocb, tmp_iocb, &abort_list, dlist) {
-		lpfc_printf_vlog(vport, KERN_ERR, LOG_TRACE_EVENT,
-			 "0127 ELS timeout Data: x%x x%x x%x "
-			 "x%x\n", els_command,
-			 remote_ID, ulp_command, iotag);
-
 		spin_lock_irq(&phba->hbalock);
+		if (phba->sli_rev == LPFC_SLI_REV4)
+			spin_lock(&pring->ring_lock);
 		list_del_init(&piocb->dlist);
+
+		/* Skip iocbs that completed after the first loop dropped
+		 * the locks.  Completion clears LPFC_IO_ON_TXCMPLQ under
+		 * ring_lock (SLI4) and the ndlp ref may already be gone.
+		 */
+		if (!(piocb->cmd_flag & LPFC_IO_ON_TXCMPLQ)) {
+			if (phba->sli_rev == LPFC_SLI_REV4)
+				spin_unlock(&pring->ring_lock);
+			spin_unlock_irq(&phba->hbalock);
+			continue;
+		}
+
+		/* Snapshot the log data while the iocb and its ndlp ref are held */
+		els_command = 0;
+		if (piocb->cmd_dmabuf)
+			els_command = *(uint32_t *)piocb->cmd_dmabuf->virt;
+		ulp_command = get_job_cmnd(phba, piocb);
+		did = 0xffffffff;
+		if (ulp_command != CMD_GEN_REQUEST64_CR)
+			did = get_job_els_rsp64_did(phba, piocb);
+		if (phba->sli_rev == LPFC_SLI_REV4)
+			iotag = get_wqe_reqtag(piocb);
+		else
+			iotag = piocb->iocb.ulpIoTag;
+		ndlp = piocb->ndlp;
+		ndlp_did = ndlp ? ndlp->nlp_DID : 0;
+
+		/* The abort takes ring_lock itself; only hbalock may be held */
+		if (phba->sli_rev == LPFC_SLI_REV4)
+			spin_unlock(&pring->ring_lock);
 		lpfc_sli_issue_abort_iotag(phba, pring, piocb, NULL);
 		spin_unlock_irq(&phba->hbalock);
+
+		lpfc_printf_vlog(vport, KERN_ERR, LOG_TRACE_EVENT,
+				 "0127 ELS timeout Data: x%x x%x x%x x%x x%x\n",
+				 els_command, did, ndlp_did, ulp_command, iotag);
 	}
 
 	/* Make sure HBA is alive */
