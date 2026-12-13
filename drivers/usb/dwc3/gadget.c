@@ -4838,10 +4838,35 @@ static void dwc3_err_recovery_work(struct work_struct *work)
 {
 	struct dwc3 *dwc = container_of(work, struct dwc3, err_recovery_work);
 	unsigned long flags;
+	bool stale;
 	int ret;
 
-	/* serializes against dwc3_gadget_pullup() */
+	/*
+	 * The recovery stops and restarts the controller, so the controller
+	 * must stay powered for all of it. Leave a controller that is
+	 * suspended, or on its way there, alone: the suspend stops it and the
+	 * resume initializes it again.
+	 */
+	if (IS_ENABLED(CONFIG_PM) && pm_runtime_get_if_active(dwc->dev) <= 0) {
+		spin_lock_irqsave(&dwc->lock, flags);
+		if (dwc->err_state == DWC3_ERR_RECOVERY)
+			dwc->err_state = DWC3_ERR_NONE;
+		spin_unlock_irqrestore(&dwc->lock, flags);
+		return;
+	}
+
+	/* serializes against dwc3_gadget_pullup() and dwc3_gadget_suspend() */
 	mutex_lock(&dwc->connect_mutex);
+
+	/* A suspend since the error has already stopped the controller */
+	spin_lock_irqsave(&dwc->lock, flags);
+	stale = dwc->err_state != DWC3_ERR_RECOVERY;
+	spin_unlock_irqrestore(&dwc->lock, flags);
+	if (stale) {
+		mutex_unlock(&dwc->connect_mutex);
+		pm_runtime_put(dwc->dev);
+		return;
+	}
 
 	ret = dwc3_gadget_soft_disconnect(dwc);
 
@@ -4870,19 +4895,20 @@ static void dwc3_err_recovery_work(struct work_struct *work)
 		if (ret)
 			goto err_unrecoverable;
 	}
-	mutex_unlock(&dwc->connect_mutex);
-
 	spin_lock_irqsave(&dwc->lock, flags);
 	dwc->err_state = DWC3_ERR_NONE;
 	spin_unlock_irqrestore(&dwc->lock, flags);
+	mutex_unlock(&dwc->connect_mutex);
+	pm_runtime_put(dwc->dev);
 	return;
 
 err_unrecoverable:
 	dev_err(dwc->dev, "Unable to recover the controller\n");
-	mutex_unlock(&dwc->connect_mutex);
 	spin_lock_irqsave(&dwc->lock, flags);
 	dwc->err_state = DWC3_ERR_UNRECOVERABLE;
 	spin_unlock_irqrestore(&dwc->lock, flags);
+	mutex_unlock(&dwc->connect_mutex);
+	pm_runtime_put(dwc->dev);
 }
 
 /**
@@ -5040,7 +5066,11 @@ EXPORT_SYMBOL_GPL(dwc3_gadget_exit);
 
 int dwc3_gadget_suspend(struct dwc3 *dwc)
 {
+	unsigned long flags;
 	int ret;
+
+	/* Serialize against dwc3_err_recovery_work() */
+	mutex_lock(&dwc->connect_mutex);
 
 	ret = dwc3_gadget_soft_disconnect(dwc);
 	/*
@@ -5050,12 +5080,31 @@ int dwc3_gadget_suspend(struct dwc3 *dwc)
 	 */
 	if (ret && dwc->softconnect) {
 		dwc3_gadget_soft_connect(dwc);
-		return -EAGAIN;
+		ret = -EAGAIN;
+	} else {
+		dwc3_disconnect_gadget_sleepable(dwc);
+		ret = 0;
 	}
 
-	dwc3_disconnect_gadget_sleepable(dwc);
+	/*
+	 * The controller was stopped above, and it is reset before it runs
+	 * again: just now if the suspend is refused, by the resume otherwise.
+	 * That is all an error recovery does, so a pending one has nothing
+	 * left to do. The resume also initializes the core again, which gives
+	 * a controller that could not be recovered a new start.
+	 */
+	spin_lock_irqsave(&dwc->lock, flags);
+	if (!ret) {
+		dwc->err_state = DWC3_ERR_NONE;
+		dwc->err_recovery_count = 0;
+	} else if (dwc->err_state == DWC3_ERR_RECOVERY) {
+		dwc->err_state = DWC3_ERR_NONE;
+	}
+	spin_unlock_irqrestore(&dwc->lock, flags);
 
-	return 0;
+	mutex_unlock(&dwc->connect_mutex);
+
+	return ret;
 }
 
 int dwc3_gadget_resume(struct dwc3 *dwc)
