@@ -76,6 +76,7 @@
 #include <linux/sockios.h>
 #include <linux/net.h>
 #include <linux/capability.h>
+#include <linux/security.h>
 #include <linux/fcntl.h>
 #include <linux/mm.h>
 #include <linux/interrupt.h>
@@ -181,10 +182,21 @@ EXPORT_SYMBOL(inet_sock_destruct);
 static int inet_autobind(struct sock *sk)
 {
 	struct inet_sock *inet;
+	int err;
+
 	/* We may need to bind the socket. */
 	lock_sock(sk);
 	inet = inet_sk(sk);
 	if (!inet->inet_num) {
+		/*
+		 * Checked under the socket lock, atomically with the
+		 * ->get_port() allocation below.
+		 */
+		err = security_socket_autobind(sk);
+		if (err) {
+			release_sock(sk);
+			return err;
+		}
 		if (sk->sk_prot->get_port(sk, 0)) {
 			release_sock(sk);
 			return -EAGAIN;
@@ -594,8 +606,12 @@ int inet_dgram_connect(struct socket *sock, struct sockaddr_unsized *uaddr,
 			return err;
 	}
 
-	if (data_race(!inet_sk(sk)->inet_num) && inet_autobind(sk))
-		return -EAGAIN;
+	/* Lockless peek; inet_autobind() rechecks inet_num under the lock. */
+	if (data_race(!inet_sk(sk)->inet_num)) {
+		err = inet_autobind(sk);
+		if (err)
+			return err;
+	}
 	return prot->connect(sk, uaddr, addr_len);
 }
 EXPORT_SYMBOL(inet_dgram_connect);
@@ -842,12 +858,16 @@ EXPORT_SYMBOL(inet_getname);
 
 int inet_send_prepare(struct sock *sk)
 {
+	int err;
+
 	sock_rps_record_flow(sk);
 
-	/* We may need to bind the socket. */
-	if (data_race(!inet_sk(sk)->inet_num) && !sk->sk_prot->no_autobind &&
-	    inet_autobind(sk))
-		return -EAGAIN;
+	/* Lockless peek; inet_autobind() rechecks inet_num under the lock. */
+	if (data_race(!inet_sk(sk)->inet_num) && !sk->sk_prot->no_autobind) {
+		err = inet_autobind(sk);
+		if (err)
+			return err;
+	}
 
 	return 0;
 }
@@ -856,9 +876,11 @@ int inet_sendmsg(struct socket *sock, struct msghdr *msg, size_t size)
 {
 	struct sock *sk = sock->sk;
 	const struct proto *prot;
+	int err;
 
-	if (unlikely(inet_send_prepare(sk)))
-		return -EAGAIN;
+	err = inet_send_prepare(sk);
+	if (unlikely(err))
+		return err;
 
 	prot = READ_ONCE(sk->sk_prot);
 	return INDIRECT_CALL_2(prot->sendmsg, tcp_sendmsg, udp_sendmsg,

@@ -1701,6 +1701,7 @@ int security_socket_post_create(struct socket *sock, int family,
 int security_socket_socketpair(struct socket *socka, struct socket *sockb);
 int security_socket_bind(struct socket *sock, struct sockaddr *address, int addrlen);
 int security_socket_connect(struct socket *sock, struct sockaddr *address, int addrlen);
+int security_socket_autobind(struct sock *sk);
 int security_socket_listen(struct socket *sock, int backlog);
 int security_socket_accept(struct socket *sock, struct socket *newsock);
 int security_socket_sendmsg(struct socket *sock, struct msghdr *msg, int size);
@@ -1796,6 +1797,11 @@ static inline int security_socket_bind(struct socket *sock,
 static inline int security_socket_connect(struct socket *sock,
 					  struct sockaddr *address,
 					  int addrlen)
+{
+	return 0;
+}
+
+static inline int security_socket_autobind(struct sock *sk)
 {
 	return 0;
 }

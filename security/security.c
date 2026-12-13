@@ -4347,6 +4347,21 @@ int security_socket_connect(struct socket *sock,
 }
 
 /**
+ * security_socket_autobind() - Check if an implicit local bind is allowed
+ * @sk: sock
+ *
+ * Check permission before the network stack implicitly binds @sk to a local
+ * (ephemeral) port as a side effect of a send, connect or splice on an
+ * as-yet unbound socket.
+ *
+ * Return: Returns 0 if permission is granted.
+ */
+int security_socket_autobind(struct sock *sk)
+{
+	return call_int_hook(socket_autobind, sk);
+}
+
+/**
  * security_socket_listen() - Check if a socket is allowed to listen
  * @sock: socket
  * @backlog: connection queue size

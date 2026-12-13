@@ -343,6 +343,7 @@ LSM_HOOK(int, 0, socket_bind, struct socket *sock, struct sockaddr *address,
 	 int addrlen)
 LSM_HOOK(int, 0, socket_connect, struct socket *sock, struct sockaddr *address,
 	 int addrlen)
+LSM_HOOK(int, 0, socket_autobind, struct sock *sk)
 LSM_HOOK(int, 0, socket_listen, struct socket *sock, int backlog)
 LSM_HOOK(int, 0, socket_accept, struct socket *sock, struct socket *newsock)
 LSM_HOOK(int, 0, socket_sendmsg, struct socket *sock, struct msghdr *msg,

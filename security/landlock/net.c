@@ -70,7 +70,7 @@ static bool unmask_layers_net(const struct landlock_domain *const domain,
 	return ret;
 }
 
-static int current_check_access_socket(struct socket *const sock,
+static int current_check_access_socket(struct sock *const sk,
 				       struct sockaddr *const address,
 				       const int addrlen,
 				       access_mask_t access_request,
@@ -100,7 +100,7 @@ static int current_check_access_socket(struct socket *const sock,
 	 * The socket is not locked, so sk_family can change concurrently due to
 	 * e.g. setsockopt(IPV6_ADDRFORM).
 	 */
-	sock_family = READ_ONCE(sock->sk->sk_family);
+	sock_family = READ_ONCE(sk->sk_family);
 
 	switch (address->sa_family) {
 	case AF_UNSPEC:
@@ -132,7 +132,7 @@ static int current_check_access_socket(struct socket *const sock,
 				 * which would then treat AF_UNSPEC as AF_INET.
 				 */
 				audit_net.family = AF_UNSPEC;
-				audit_net.sk = sock->sk;
+				audit_net.sk = sk;
 				landlock_init_layer_masks(
 					subject->domain, access_request,
 					&layer_masks, LANDLOCK_KEY_NET_PORT);
@@ -286,7 +286,7 @@ static int current_check_access_socket(struct socket *const sock,
 		return 0;
 
 	audit_net.family = address->sa_family;
-	audit_net.sk = sock->sk;
+	audit_net.sk = sk;
 	landlock_log_denial(
 		subject, &(struct landlock_request){
 				 .type = LANDLOCK_REQUEST_NET_ACCESS,
@@ -306,41 +306,32 @@ static int current_check_access_socket(struct socket *const sock,
 	return -EACCES;
 }
 
-static int current_check_autobind_udp_socket(struct socket *const sock)
+/*
+ * A UDP autobind allocates an ephemeral local port, which is equivalent to an
+ * explicit bind() to port 0 and must be denied unless the domain allows
+ * %LANDLOCK_ACCESS_NET_BIND_UDP on port 0.
+ */
+static int hook_socket_autobind(struct sock *const sk)
 {
 	const struct access_masks bind_udp = {
 		.net = LANDLOCK_ACCESS_NET_BIND_UDP,
 	};
 	struct sockaddr_storage port0 = {};
-	unsigned short num;
-	bool slow;
+
+	if (!sk_is_udp(sk))
+		return 0;
 
 	/* Quick return for non-Landlocked tasks. */
 	if (!landlock_get_applicable_subject(current_cred(), bind_udp, NULL))
 		return 0;
 
 	/*
-	 * On UDP sockets, if a local port has not already been bound, calling
-	 * connect() or sending a first datagram has the side effect of
-	 * autobinding an ephemeral port: we also have to check that the process
-	 * would have had the right to bind(0) explicitly.  Hold the socket lock
-	 * around the inet_num read to exclude udp_lib_get_port()'s transient
-	 * inet_num = snum write that is reverted to 0 on a failing reuseport
-	 * bind.
-	 */
-	slow = lock_sock_fast(sock->sk);
-	num = inet_sk(sock->sk)->inet_num;
-	unlock_sock_fast(sock->sk, slow);
-	if (num != 0)
-		return 0;
-
-	/*
 	 * Construct a struct sockaddr* with port 0 to pretend the process tried
 	 * to bind() on that address.
 	 */
-	port0.ss_family = READ_ONCE(sock->sk->sk_family);
+	port0.ss_family = sk->sk_family;
 
-	return current_check_access_socket(sock, (struct sockaddr *)&port0,
+	return current_check_access_socket(sk, (struct sockaddr *)&port0,
 					   sizeof(port0), bind_udp.net, false);
 }
 
@@ -356,7 +347,7 @@ static int hook_socket_bind(struct socket *const sock,
 	else
 		return 0;
 
-	return current_check_access_socket(sock, address, addrlen,
+	return current_check_access_socket(sock->sk, address, addrlen,
 					   access_request, false);
 }
 
@@ -374,17 +365,8 @@ static int hook_socket_connect(struct socket *const sock,
 	else
 		return 0;
 
-	ret = current_check_access_socket(sock, address, addrlen,
+	ret = current_check_access_socket(sock->sk, address, addrlen,
 					  access_request, true);
-
-	/*
-	 * connect()ing to an AF_UNSPEC address does not trigger an autobind and
-	 * should never be restricted.
-	 */
-	if (ret == 0 && sk_is_udp(sock->sk) &&
-	    addrlen >= offsetofend(typeof(*address), sa_family) &&
-	    address->sa_family != AF_UNSPEC)
-		ret = current_check_autobind_udp_socket(sock);
 
 	return ret;
 }
@@ -399,8 +381,8 @@ static int hook_socket_sendmsg(struct socket *const sock,
 
 	if ((msg->msg_flags & MSG_FASTOPEN) && address && sk_is_tcp(sock->sk)) {
 		ret = current_check_access_socket(
-			sock, address, addrlen, LANDLOCK_ACCESS_NET_CONNECT_TCP,
-			true);
+			sock->sk, address, addrlen,
+			LANDLOCK_ACCESS_NET_CONNECT_TCP, true);
 		if (ret != 0)
 			return ret;
 	}
@@ -411,11 +393,8 @@ static int hook_socket_sendmsg(struct socket *const sock,
 		return 0;
 
 	if (address != NULL)
-		ret = current_check_access_socket(sock, address, addrlen,
+		ret = current_check_access_socket(sock->sk, address, addrlen,
 						  access_request, false);
-
-	if (ret == 0)
-		ret = current_check_autobind_udp_socket(sock);
 
 	return ret;
 }
@@ -423,6 +402,7 @@ static int hook_socket_sendmsg(struct socket *const sock,
 static struct security_hook_list landlock_hooks[] __ro_after_init = {
 	LSM_HOOK_INIT(socket_bind, hook_socket_bind),
 	LSM_HOOK_INIT(socket_connect, hook_socket_connect),
+	LSM_HOOK_INIT(socket_autobind, hook_socket_autobind),
 	LSM_HOOK_INIT(socket_sendmsg, hook_socket_sendmsg),
 };
 
