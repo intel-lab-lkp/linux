@@ -57,4 +57,11 @@ config NET_DSA_REALTEK_RTL8366RB_LEDS
 	depends on NET_DSA_REALTEK_RTL8366RB
 	default NET_DSA_REALTEK_RTL8366RB
 
+config NET_DSA_REALTEK_RTL9607C
+	tristate "Realtek RTL9607C embedded switch driver"
+	depends on NET_DSA_REALTEK_MMIO
+	select NET_DSA_TAG_RTL8_4
+	help
+	  Select to enable support for Realtek RTL9607C embedded switch.
+
 endif
