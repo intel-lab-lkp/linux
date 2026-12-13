@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <linux/in.h>
 #include <linux/landlock.h>
+#include <pthread.h>
 #include <sched.h>
 #include <stdint.h>
 #include <string.h>
@@ -3892,6 +3893,200 @@ TEST_F(trace_net_check_rule, check_rule_net_fields)
 	EXPECT_STREQ("{bind_tcp}", field);
 
 	free(buf);
+}
+
+/*
+ * Small batch so the test fits a default RLIMIT_NOFILE; many rounds and a
+ * delay swept across them make up for it.
+ */
+#define UDP_AUTOBIND_RACE_ROUNDS 500
+#define UDP_AUTOBIND_RACE_SOCKETS 400
+#define UDP_AUTOBIND_RACE_DELAY 3000
+
+struct udp_autobind_race_ctx {
+	int *fds;
+	uint16_t *inits;
+	int n;
+	int round;
+	const struct sockaddr *dst;
+	socklen_t dstlen;
+	const struct protocol_variant *prot;
+	pthread_barrier_t go;
+	volatile int idx;
+	/* An autobound port the policy should have forbidden: a bypass. */
+	volatile uint16_t bypass_port;
+};
+
+static void udp_autobind_race_pin(int cpu)
+{
+	cpu_set_t set;
+
+	CPU_ZERO(&set);
+	CPU_SET(cpu, &set);
+	sched_setaffinity(0, sizeof(set), &set);
+}
+
+static void *udp_autobind_race_sender(void *arg)
+{
+	struct udp_autobind_race_ctx *const ctx = arg;
+	const char buf = 'x';
+	int i;
+
+	udp_autobind_race_pin(0);
+	for (i = 0; i < ctx->n; i++) {
+		uint16_t port;
+
+		ctx->idx = i;
+		pthread_barrier_wait(&ctx->go);
+		sendto(ctx->fds[i], &buf, sizeof(buf), MSG_NOSIGNAL, ctx->dst,
+		       ctx->dstlen);
+		/* Read the port before the disconnector can clear it. */
+		port = get_binded_port(ctx->fds[i], ctx->prot);
+		if (port != 0 && port != ctx->inits[i])
+			ctx->bypass_port = port;
+		pthread_barrier_wait(&ctx->go);
+	}
+	return NULL;
+}
+
+/* connect(AF_UNSPEC) is always allowed and clears the unpinned local port. */
+static void *udp_autobind_race_disconnector(void *arg)
+{
+	struct udp_autobind_race_ctx *const ctx = arg;
+	struct sockaddr unspec = {
+		.sa_family = AF_UNSPEC,
+	};
+	int i;
+
+	udp_autobind_race_pin(1);
+	for (i = 0; i < ctx->n; i++) {
+		volatile unsigned long spin;
+		/*
+		 * Sweep the delay across rounds and sockets so the disconnect
+		 * lands at many points inside the sender's syscall; some fall
+		 * in the gap between the autobind check and inet_autobind().
+		 */
+		unsigned long delay =
+			((unsigned long)ctx->round * UDP_AUTOBIND_RACE_SOCKETS +
+			 i) % UDP_AUTOBIND_RACE_DELAY;
+
+		pthread_barrier_wait(&ctx->go);
+		for (spin = 0; spin < delay; spin++)
+			continue;
+		connect(ctx->fds[ctx->idx], &unspec, sizeof(unspec));
+		pthread_barrier_wait(&ctx->go);
+	}
+	return NULL;
+}
+
+/*
+ * A task denied LANDLOCK_ACCESS_NET_BIND_UDP on port 0 must not acquire an
+ * ephemeral port by racing a send against connect(AF_UNSPEC) on a shared
+ * socket.  The race is one-shot per socket, so each round pre-binds a small
+ * batch of sockets before enforcing and races each once, sweeping the
+ * disconnect delay across rounds.  Fails without the socket_autobind hook,
+ * passes with it.
+ */
+TEST_F(protocol, udp_autobind_race)
+{
+	const struct landlock_ruleset_attr ruleset_attr = {
+		.handled_access_net = LANDLOCK_ACCESS_NET_BIND_UDP |
+				      LANDLOCK_ACCESS_NET_CONNECT_SEND_UDP,
+	};
+	const struct landlock_net_port_attr send_p0 = {
+		.allowed_access = LANDLOCK_ACCESS_NET_CONNECT_SEND_UDP,
+		.port = self->srv0.port,
+	};
+	int fds[UDP_AUTOBIND_RACE_SOCKETS];
+	uint16_t inits[UDP_AUTOBIND_RACE_SOCKETS];
+	struct sockaddr_storage dst;
+	int srv0_fd, child, status = 0, round;
+	long ncpu;
+
+	if (variant->sandbox != UDP_SANDBOX)
+		return;
+	if (variant->prot.type != SOCK_DGRAM)
+		return;
+	if (variant->prot.domain != AF_INET && variant->prot.domain != AF_INET6)
+		return;
+
+	/* The race needs the two threads to run on different CPUs. */
+	ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+	if (ncpu < 2)
+		SKIP(return, "the autobind race needs more than one online CPU");
+
+	ASSERT_LE(0, srv0_fd = socket_variant(&self->srv0));
+	ASSERT_EQ(0, bind_variant(srv0_fd, &self->srv0));
+
+	memcpy(&dst, &self->srv0.ipv4_addr, get_addrlen(&self->srv0, false));
+
+	for (round = 0; round < UDP_AUTOBIND_RACE_ROUNDS; round++) {
+		child = fork();
+		ASSERT_LE(0, child);
+		if (child == 0) {
+			struct udp_autobind_race_ctx ctx = {
+				.fds = fds,
+				.inits = inits,
+				.round = round,
+				.dst = (const struct sockaddr *)&dst,
+				.dstlen = get_addrlen(&self->srv0, false),
+				.prot = &variant->prot,
+			};
+			pthread_t sender, disconnector;
+			int ruleset_fd, fd, i;
+
+			/* Reserves the ruleset fd before the socket batch. */
+			ruleset_fd = landlock_create_ruleset(&ruleset_attr,
+							     sizeof(ruleset_attr),
+							     0);
+			ASSERT_LE(0, ruleset_fd);
+			ASSERT_EQ(0, landlock_add_rule(ruleset_fd,
+						       LANDLOCK_RULE_NET_PORT,
+						       &send_p0, 0));
+
+			/* Autobinds a batch of sockets before enforcing. */
+			for (i = 0; i < UDP_AUTOBIND_RACE_SOCKETS; i++) {
+				fd = socket_variant(&self->srv0);
+				if (fd < 0)
+					break;
+				if (connect_variant(fd, &self->srv0)) {
+					close(fd);
+					break;
+				}
+				inits[ctx.n] = get_binded_port(fd,
+							       &variant->prot);
+				if (inits[ctx.n] == 0) {
+					close(fd);
+					break;
+				}
+				fds[ctx.n++] = fd;
+			}
+			ASSERT_LT(0, ctx.n);
+
+			enforce_ruleset(_metadata, ruleset_fd);
+			EXPECT_EQ(0, close(ruleset_fd));
+
+			pthread_barrier_init(&ctx.go, NULL, 2);
+			ASSERT_EQ(0, pthread_create(&sender, NULL,
+						    udp_autobind_race_sender,
+						    &ctx));
+			ASSERT_EQ(0, pthread_create(&disconnector, NULL,
+						    udp_autobind_race_disconnector,
+						    &ctx));
+			EXPECT_EQ(0, pthread_join(sender, NULL));
+			EXPECT_EQ(0, pthread_join(disconnector, NULL));
+
+			EXPECT_EQ(0, ctx.bypass_port);
+			_exit(_metadata->exit_code);
+		}
+		ASSERT_EQ(child, waitpid(child, &status, 0));
+		ASSERT_EQ(1, WIFEXITED(status));
+		if (WEXITSTATUS(status) != EXIT_SUCCESS)
+			break;
+	}
+	EXPECT_EQ(EXIT_SUCCESS, WEXITSTATUS(status));
+
+	EXPECT_EQ(0, close(srv0_fd));
 }
 
 TEST_HARNESS_MAIN
