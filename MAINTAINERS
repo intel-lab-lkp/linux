@@ -12597,6 +12597,13 @@ S:	Maintained
 F:	Documentation/devicetree/bindings/usb/hynetek,husb320.yaml
 F:	drivers/usb/typec/husb320.c
 
+HYNIX HI1336 SENSOR DRIVER
+M:	Venkat Yadlapati <venkat.yadlapati@yahoo.com>
+L:	linux-media@vger.kernel.org
+S:	Maintained
+F:	Documentation/devicetree/bindings/media/i2c/hynix,hi1336.yaml
+F:	drivers/media/i2c/hi1336*
+
 HYNIX HI556 SENSOR DRIVER
 M:	Sakari Ailus <sakari.ailus@linux.intel.com>
 L:	linux-media@vger.kernel.org
