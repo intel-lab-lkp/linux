@@ -21,6 +21,7 @@ struct i2c_mux_core {
 	unsigned int mux_locked:1;
 	unsigned int arbitrator:1;
 	unsigned int gate:1;
+	unsigned int no_atomic:1;
 
 	void *priv;
 
@@ -42,6 +43,8 @@ struct i2c_mux_core *i2c_mux_alloc(struct i2c_adapter *parent,
 #define I2C_MUX_LOCKED     BIT(0)
 #define I2C_MUX_ARBITRATOR BIT(1)
 #define I2C_MUX_GATE       BIT(2)
+/* select() may sleep; atomic callbacks fail without calling it */
+#define I2C_MUX_NO_ATOMIC  BIT(3)
 
 static inline void *i2c_mux_priv(struct i2c_mux_core *muxc)
 {

@@ -37,6 +37,24 @@ struct i2c_mux_priv {
 	u32 chan_id;
 };
 
+static int i2c_mux_atomic_xfer(struct i2c_adapter *adap,
+			       struct i2c_msg *msgs, int num)
+{
+	return -EOPNOTSUPP;
+}
+
+static int i2c_mux_atomic_smbus(struct i2c_adapter *adap, u16 addr,
+				unsigned short flags, char read_write,
+				u8 command, int size,
+				union i2c_smbus_data *data)
+{
+	/*
+	 * -EOPNOTSUPP would make __i2c_smbus_xfer() emulate the
+	 * transaction, and that emulation can sleep.
+	 */
+	return -EIO;
+}
+
 static int __i2c_mux_master_xfer(struct i2c_adapter *adap,
 				 struct i2c_msg msgs[], int num)
 {
@@ -245,6 +263,7 @@ struct i2c_mux_core *i2c_mux_alloc(struct i2c_adapter *parent,
 	muxc->mux_locked = !!(flags & I2C_MUX_LOCKED);
 	muxc->arbitrator = !!(flags & I2C_MUX_ARBITRATOR);
 	muxc->gate = !!(flags & I2C_MUX_GATE);
+	muxc->no_atomic = !!(flags & I2C_MUX_NO_ATOMIC);
 	muxc->select = select;
 	muxc->deselect = deselect;
 	muxc->max_adapters = max_adapters;
@@ -340,7 +359,9 @@ int i2c_mux_add_adapter(struct i2c_mux_core *muxc,
 		else
 			priv->algo.xfer = __i2c_mux_master_xfer;
 	}
-	if (parent->algo->master_xfer_atomic)
+	if (muxc->no_atomic)
+		priv->algo.xfer_atomic = i2c_mux_atomic_xfer;
+	else if (parent->algo->master_xfer_atomic)
 		priv->algo.xfer_atomic = priv->algo.master_xfer;
 
 	if (parent->algo->smbus_xfer) {
@@ -349,7 +370,9 @@ int i2c_mux_add_adapter(struct i2c_mux_core *muxc,
 		else
 			priv->algo.smbus_xfer = __i2c_mux_smbus_xfer;
 	}
-	if (parent->algo->smbus_xfer_atomic)
+	if (muxc->no_atomic)
+		priv->algo.smbus_xfer_atomic = i2c_mux_atomic_smbus;
+	else if (parent->algo->smbus_xfer_atomic)
 		priv->algo.smbus_xfer_atomic = priv->algo.smbus_xfer;
 
 	priv->algo.functionality = i2c_mux_functionality;
