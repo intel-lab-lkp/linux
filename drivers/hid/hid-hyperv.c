@@ -272,13 +272,26 @@ static void mousevsc_on_receive(struct hv_device *device,
 	struct synthhid_msg_hdr *hid_msg_hdr;
 	struct mousevsc_dev *input_dev = hv_get_drvdata(device);
 	struct synthhid_input_report *input_report;
+	u32 pkt_len = hv_pkt_datalen(packet);
 	size_t len;
+
+	if (pkt_len < sizeof(struct pipe_prt_msg) + sizeof(struct synthhid_msg_hdr)) {
+		pr_err_ratelimited("HID packet too small: %u\n", pkt_len);
+		return;
+	}
 
 	pipe_msg = (struct pipe_prt_msg *)((unsigned long)packet +
 						(packet->offset8 << 3));
 
 	if (pipe_msg->type != PIPE_MESSAGE_DATA)
 		return;
+
+	if (pipe_msg->size < sizeof(struct synthhid_msg_hdr) ||
+	    pipe_msg->size > pkt_len - sizeof(struct pipe_prt_msg)) {
+		pr_err_ratelimited("Invalid HID pipe message size: %u (pkt_len %u)\n",
+				   pipe_msg->size, pkt_len);
+		return;
+	}
 
 	hid_msg_hdr = (struct synthhid_msg_hdr *)pipe_msg->data;
 
@@ -316,6 +329,14 @@ static void mousevsc_on_receive(struct hv_device *device,
 			(struct synthhid_input_report *)pipe_msg->data;
 		if (!input_dev->init_complete)
 			break;
+
+		if (input_report->header.size >
+		    pipe_msg->size - sizeof(*input_report)) {
+			pr_err_ratelimited("Invalid HID input report size: %u (pipe size %u)\n",
+					   input_report->header.size,
+					   pipe_msg->size);
+			break;
+		}
 
 		len = min(input_report->header.size,
 			  (u32)sizeof(input_dev->input_buf));
