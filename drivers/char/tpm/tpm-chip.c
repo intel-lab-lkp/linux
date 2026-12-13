@@ -222,9 +222,7 @@ static void tpm_dev_release(struct device *dev)
 
 	kfree(chip->work_space.context_buf);
 	kfree(chip->work_space.session_buf);
-#ifdef CONFIG_TCG_TPM2_HMAC
 	kfree_sensitive(chip->auth);
-#endif
 	kfree(chip);
 }
 
@@ -615,15 +613,10 @@ EXPORT_SYMBOL_GPL(tpm_chip_register);
  */
 void tpm_chip_unregister(struct tpm_chip *chip)
 {
-#ifdef CONFIG_TCG_TPM2_HMAC
-	int rc;
-
-	rc = tpm_try_get_ops(chip);
-	if (!rc) {
+	if (tpm_integrity && !tpm_try_get_ops(chip)) {
 		tpm2_end_auth_session(chip);
 		tpm_put_ops(chip);
 	}
-#endif
 
 	tpm_del_legacy_sysfs(chip);
 	if (tpm_is_hwrng_enabled(chip))

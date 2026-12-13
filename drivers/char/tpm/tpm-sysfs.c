@@ -313,7 +313,6 @@ static ssize_t tpm_version_major_show(struct device *dev,
 }
 static DEVICE_ATTR_RO(tpm_version_major);
 
-#ifdef CONFIG_TCG_TPM2_HMAC
 static ssize_t null_name_show(struct device *dev, struct device_attribute *attr,
 			      char *buf)
 {
@@ -326,7 +325,6 @@ static ssize_t null_name_show(struct device *dev, struct device_attribute *attr,
 	return size;
 }
 static DEVICE_ATTR_RO(null_name);
-#endif
 
 static struct attribute *tpm1_dev_attrs[] = {
 	&dev_attr_pubek.attr,
@@ -345,9 +343,7 @@ static struct attribute *tpm1_dev_attrs[] = {
 
 static struct attribute *tpm2_dev_attrs[] = {
 	&dev_attr_tpm_version_major.attr,
-#ifdef CONFIG_TCG_TPM2_HMAC
 	&dev_attr_null_name.attr,
-#endif
 	NULL
 };
 
@@ -355,8 +351,18 @@ static const struct attribute_group tpm1_dev_group = {
 	.attrs = tpm1_dev_attrs,
 };
 
+static umode_t tpm2_attr_is_visible(struct kobject *kobj, struct attribute *attr,
+				    int n)
+{
+	if (attr == &dev_attr_null_name.attr && !tpm_integrity)
+		return 0;
+
+	return attr->mode;
+}
+
 static const struct attribute_group tpm2_dev_group = {
 	.attrs = tpm2_dev_attrs,
+	.is_visible = tpm2_attr_is_visible,
 };
 
 struct tpm_pcr_attr {

@@ -140,7 +140,6 @@ struct tpm2_auth {
 	u8 name[AUTH_MAX_NAMES][2 + SHA512_DIGEST_SIZE];
 };
 
-#ifdef CONFIG_TCG_TPM2_HMAC
 /*
  * Name Size based on TPM algorithm (assumes no hash bigger than 255)
  */
@@ -212,7 +211,6 @@ static int tpm2_read_public(struct tpm_chip *chip, u32 handle, void *name)
 	memcpy(name, &buf->data[offset], rc);
 	return name_size_alg;
 }
-#endif /* CONFIG_TCG_TPM2_HMAC */
 
 /**
  * tpm_buf_append_name() - add a handle area to the buffer
@@ -241,27 +239,23 @@ static int tpm2_read_public(struct tpm_chip *chip, u32 handle, void *name)
 int tpm_buf_append_name(struct tpm_chip *chip, struct tpm_buf *buf,
 			u32 handle, u8 *name)
 {
-#ifdef CONFIG_TCG_TPM2_HMAC
 	enum tpm2_mso_type mso = tpm2_handle_mso(handle);
-	struct tpm2_auth *auth;
+	struct tpm2_auth *auth = chip->auth;
 	u16 name_size_alg;
 	int slot;
 	int ret;
-#endif
 
-	if (!tpm2_chip_auth(chip)) {
+	if (!auth) {
 		tpm_buf_append_handle(buf, handle);
 		return 0;
 	}
 
-#ifdef CONFIG_TCG_TPM2_HMAC
 	slot = (tpm_buf_length(buf) - TPM_HEADER_SIZE) / 4;
 	if (slot >= AUTH_MAX_NAMES) {
 		dev_err(&chip->dev, "too many handles\n");
 		ret = -EIO;
 		goto err;
 	}
-	auth = chip->auth;
 	if (auth->session != tpm_buf_length(buf)) {
 		dev_err(&chip->dev, "session state malformed");
 		ret = -EIO;
@@ -295,14 +289,11 @@ int tpm_buf_append_name(struct tpm_chip *chip, struct tpm_buf *buf,
 	auth->name_h[slot] = handle;
 	if (name)
 		memcpy(auth->name[slot], name, name_size_alg);
-#endif
 	return 0;
 
-#ifdef CONFIG_TCG_TPM2_HMAC
 err:
 	tpm2_end_auth_session(chip);
 	return tpm_ret_to_err(ret);
-#endif
 }
 EXPORT_SYMBOL_GPL(tpm_buf_append_name);
 
@@ -361,18 +352,15 @@ void tpm_buf_append_hmac_session(struct tpm_chip *chip, struct tpm_buf *buf,
 				 u8 attributes, u8 *passphrase,
 				 int passphrase_len)
 {
-#ifdef CONFIG_TCG_TPM2_HMAC
 	u8 nonce[SHA256_DIGEST_SIZE];
-	struct tpm2_auth *auth;
+	struct tpm2_auth *auth = chip->auth;
 	u32 len;
-#endif
 
-	if (!tpm2_chip_auth(chip)) {
+	if (!auth) {
 		tpm_buf_append_auth(chip, buf, passphrase, passphrase_len);
 		return;
 	}
 
-#ifdef CONFIG_TCG_TPM2_HMAC
 	/* The first write to /dev/tpm{rm0} will flush the session. */
 	attributes |= TPM2_SA_CONTINUE_SESSION;
 
@@ -383,7 +371,6 @@ void tpm_buf_append_hmac_session(struct tpm_chip *chip, struct tpm_buf *buf,
 	while (passphrase && passphrase_len > 0 && passphrase[passphrase_len - 1] == '\0')
 		passphrase_len--;
 
-	auth = chip->auth;
 	auth->attrs = attributes;
 	auth->passphrase_len = passphrase_len;
 	if (passphrase_len)
@@ -415,11 +402,8 @@ void tpm_buf_append_hmac_session(struct tpm_chip *chip, struct tpm_buf *buf,
 	/* and put a placeholder for the hmac */
 	tpm_buf_append_u16(buf, SHA256_DIGEST_SIZE);
 	tpm_buf_append(buf, nonce, SHA256_DIGEST_SIZE);
-#endif
 }
 EXPORT_SYMBOL_GPL(tpm_buf_append_hmac_session);
-
-#ifdef CONFIG_TCG_TPM2_HMAC
 
 static int tpm2_create_primary(struct tpm_chip *chip, u32 hierarchy,
 			       u32 *handle, u8 *name);
@@ -608,6 +592,9 @@ int tpm_buf_fill_hmac_session(struct tpm_chip *chip, struct tpm_buf *buf)
 	struct sha256_ctx sctx;
 	struct hmac_sha256_ctx hctx;
 	int ret;
+
+	if (!tpm_integrity)
+		return 0;
 
 	if (!auth) {
 		ret = -EIO;
@@ -1006,6 +993,9 @@ int tpm2_start_auth_session(struct tpm_chip *chip)
 	struct tpm2_auth *auth;
 	u32 null_key;
 	int rc;
+
+	if (!tpm_integrity)
+		return 0;
 
 	if (chip->auth) {
 		dev_dbg_once(&chip->dev, "auth session is active\n");
@@ -1425,4 +1415,3 @@ int tpm2_sessions_init(struct tpm_chip *chip)
 
 	return rc;
 }
-#endif /* CONFIG_TCG_TPM2_HMAC */

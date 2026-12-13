@@ -17,6 +17,10 @@
 #include <crypto/hash_info.h>
 #include <linux/unaligned.h>
 
+bool tpm_integrity __ro_after_init;
+module_param_named(integrity, tpm_integrity, bool, 0444);
+MODULE_PARM_DESC(integrity, "Use TPM 2.0 HMAC sessions and parameter encryption");
+
 static bool disable_pcr_integrity;
 module_param(disable_pcr_integrity, bool, 0444);
 MODULE_PARM_DESC(disable_pcr_integrity, "Disable integrity protection of TPM2_PCR_Extend");
@@ -174,10 +178,11 @@ int tpm2_pcr_extend(struct tpm_chip *chip, u32 pcr_idx,
 		    struct tpm_digest *digests)
 {
 	struct tpm_buf *buf __free(kfree) = NULL;
+	bool integrity = tpm_integrity && !disable_pcr_integrity;
 	int rc;
 	int i;
 
-	if (!disable_pcr_integrity) {
+	if (integrity) {
 		rc = tpm2_start_auth_session(chip);
 		if (rc)
 			return rc;
@@ -185,7 +190,7 @@ int tpm2_pcr_extend(struct tpm_chip *chip, u32 pcr_idx,
 
 	buf = kzalloc(TPM_BUFSIZE, GFP_KERNEL);
 	if (!buf) {
-		if (!disable_pcr_integrity)
+		if (integrity)
 			tpm2_end_auth_session(chip);
 		return -ENOMEM;
 	}
@@ -193,7 +198,7 @@ int tpm2_pcr_extend(struct tpm_chip *chip, u32 pcr_idx,
 	tpm_buf_init(buf, TPM_BUFSIZE);
 	tpm_buf_reset(buf, TPM2_ST_SESSIONS, TPM2_CC_PCR_EXTEND);
 
-	if (!disable_pcr_integrity) {
+	if (integrity) {
 		rc = tpm_buf_append_name(chip, buf, pcr_idx, NULL);
 		if (rc) {
 			tpm2_end_auth_session(chip);
@@ -213,14 +218,14 @@ int tpm2_pcr_extend(struct tpm_chip *chip, u32 pcr_idx,
 			       chip->allocated_banks[i].digest_size);
 	}
 
-	if (!disable_pcr_integrity) {
+	if (integrity) {
 		rc = tpm_buf_fill_hmac_session(chip, buf);
 		if (rc)
 			return rc;
 	}
 
 	rc = tpm_transmit_cmd(chip, buf, 0, "attempting extend a PCR value");
-	if (!disable_pcr_integrity)
+	if (integrity)
 		rc = tpm_buf_check_hmac_response(chip, buf, rc);
 
 	return rc;
@@ -268,7 +273,7 @@ int tpm2_get_random(struct tpm_chip *chip, u8 *dest, size_t max)
 
 	do {
 		tpm_buf_reset(buf, TPM2_ST_SESSIONS, TPM2_CC_GET_RANDOM);
-		if (tpm2_chip_auth(chip)) {
+		if (chip->auth) {
 			tpm_buf_append_hmac_session(chip, buf,
 						    TPM2_SA_ENCRYPT |
 						    TPM2_SA_CONTINUE_SESSION,
@@ -746,7 +751,8 @@ int tpm2_auto_startup(struct tpm_chip *chip)
 	if (rc)
 		goto out;
 
-	rc = tpm2_sessions_init(chip);
+	if (tpm_integrity)
+		rc = tpm2_sessions_init(chip);
 
 out:
 	/*

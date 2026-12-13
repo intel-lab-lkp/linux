@@ -8,7 +8,11 @@ menuconfig TCG_TPM
 	depends on HAS_IOMEM
 	imply SECURITYFS
 	select CRYPTO
+	select CRYPTO_ECDH
 	select CRYPTO_HASH_INFO
+	select CRYPTO_LIB_AESCFB
+	select CRYPTO_LIB_SHA256
+	select CRYPTO_LIB_UTILS
 	help
 	  If you have a TPM security chip in your system, which
 	  implements the Trusted Computing Group's specification,
@@ -26,21 +30,6 @@ menuconfig TCG_TPM
 	  which is required to validate the PCR 0-7 values.
 
 if TCG_TPM
-
-config TCG_TPM2_HMAC
-	bool "Use HMAC and encrypted transactions on the TPM bus"
-	default n
-	select CRYPTO_ECDH
-	select CRYPTO_LIB_AESCFB
-	select CRYPTO_LIB_SHA256
-	select CRYPTO_LIB_UTILS
-	help
-	  Setting this causes us to deploy a scheme which uses request
-	  and response HMACs in addition to encryption for
-	  communicating with the TPM to prevent or detect bus snooping
-	  and interposer attacks (see tpm-security.rst).  Saying Y
-	  here adds some encryption overhead to all kernel to TPM
-	  transactions.
 
 config HW_RANDOM_TPM
 	bool "TPM HW Random Number Generator support"

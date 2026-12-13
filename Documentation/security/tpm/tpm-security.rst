@@ -147,10 +147,14 @@ decryption sessions.
 Protection Types
 ----------------
 
-For every in-kernel operation we use null primary salted HMAC to
-protect the integrity.  Additionally, we use parameter encryption to
-protect key sealing and parameter decryption to protect key unsealing
-and random number generation.
+Set ``tpm.integrity=1`` on the kernel command line to enable TPM 2.0
+HMAC sessions salted with the null primary key.  By default, the kernel
+neither creates this key nor exposes its name in sysfs.
+
+The kernel uses HMAC sessions for PCR extensions, trusted key sealing
+and unsealing, and random number generation.  It also encrypts sensitive
+parameters for sealing, unsealing and random number generation.  Set
+``tpm.disable_pcr_integrity=1`` to exclude PCR extensions.
 
 Null Primary Key Certification in Userspace
 ===========================================

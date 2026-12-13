@@ -7825,13 +7825,19 @@ Kernel parameters
 			Duration of each verbose-printk() sleep in jiffies.
 
 	tpm.disable_pcr_integrity= [HW,TPM]
-			Do not protect PCR registers from unintended physical
-			access, or interposers in the bus by the means of
-			having an integrity protected session wrapped around
-			TPM2_PCR_Extend command. Consider this in a situation
-			where TPM is heavily utilized by IMA, thus protection
-			causing a major performance hit, and the space where
-			machines are deployed is by other means guarded.
+			Disable HMAC protection for TPM2_PCR_Extend only.
+			This can reduce the overhead of frequent IMA
+			measurements. Has no effect unless tpm.integrity=1.
+			Format: <bool>
+			Default: 0
+
+	tpm.integrity= [HW,TPM]
+			Use HMAC sessions to authenticate supported TPM 2.0
+			commands and responses issued by the kernel and to
+			encrypt sensitive parameters. This does not affect
+			commands submitted from userspace.
+			Format: <bool>
+			Default: 0
 
 	tpm_crb_ffa.busy_timeout_ms= [ARM64,TPM]
 			Maximum time in milliseconds to retry sending a message
