@@ -397,6 +397,18 @@ Cascaded GPIO irqchips usually fall in one of three categories:
   with IRQ enabled and the same work-around as for "CHAINED GPIO irqchips" can
   be applied.
 
+  A non-sleeping controller with a single dedicated parent IRQ can set
+  ``gpio_irq_chip.parent_irq_handler`` to let gpiolib request the IRQ with
+  ``IRQF_NO_THREAD``. This requires an immutable irqchip, a simple IRQ domain
+  and dynamic IRQ numbers. Mask the interrupt sources before registering
+  the GPIO chip and populate ``parents`` and ``num_parents`` as usual.
+
+  The handler receives the IRQ domain as its data argument and can get
+  the GPIO chip from ``domain->host_data``. Use that domain for dispatch.
+  The handler can run before the domain is published and before
+  ``gc->irq.domain`` is set. When removing the chip, gpiolib frees the
+  parent IRQ and waits for the handler before removing child mappings.
+
 - NESTED THREADED GPIO IRQCHIPS: these are off-chip GPIO expanders and any
   other GPIO irqchip residing on the other side of a sleeping bus such as I2C
   or SPI.

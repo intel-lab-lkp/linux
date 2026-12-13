@@ -2058,6 +2058,38 @@ static const struct irq_domain_ops gpiochip_domain_ops = {
 	.xlate	= irq_domain_xlate_twothreecell,
 };
 
+static int gpiochip_request_parent_irq(struct irq_domain *domain)
+{
+	struct gpio_chip *gc = domain->host_data;
+	struct gpio_irq_chip *girq = &gc->irq;
+
+	return request_irq(girq->parents[0], girq->parent_irq_handler,
+			   IRQF_NO_THREAD, dev_name(&gc->gpiodev->dev), domain);
+}
+
+static struct irq_domain *gpiochip_create_cascade_domain(struct gpio_chip *gc)
+{
+	struct gpio_irq_chip *girq = &gc->irq;
+	struct irq_domain_info info = {
+		.fwnode		= dev_fwnode(&gc->gpiodev->dev),
+		.size		= gc->ngpio,
+		.hwirq_max	= gc->ngpio,
+		.ops		= &gpiochip_domain_ops,
+		.host_data	= gc,
+		.init		= gpiochip_request_parent_irq,
+	};
+
+	if (gc->can_sleep || girq->threaded || girq->parent_handler ||
+	    girq->per_parent_data || girq->parent_handler_data ||
+	    girq->num_parents != 1 || !girq->parents || !girq->parents[0] ||
+	    girq->first || gpiochip_hierarchy_is_hierarchical(gc) ||
+	    !(girq->chip->flags & IRQCHIP_IMMUTABLE))
+		return ERR_PTR(-EINVAL);
+
+	/* Install the parent action before publishing the child domain. */
+	return irq_domain_instantiate(&info);
+}
+
 static struct irq_domain *gpiochip_simple_create_domain(struct gpio_chip *gc)
 {
 	struct fwnode_handle *fwnode = dev_fwnode(&gc->gpiodev->dev);
@@ -2272,8 +2304,9 @@ static int gpiochip_add_irqchip(struct gpio_chip *gc,
 	gc->irq.lock_key = lock_key;
 	gc->irq.request_key = request_key;
 
-	/* If a parent irqdomain is provided, let's build a hierarchy */
-	if (gpiochip_hierarchy_is_hierarchical(gc)) {
+	if (gc->irq.parent_irq_handler) {
+		domain = gpiochip_create_cascade_domain(gc);
+	} else if (gpiochip_hierarchy_is_hierarchical(gc)) {
 		domain = gpiochip_hierarchy_create_domain(gc);
 	} else {
 		domain = gpiochip_simple_create_domain(gc);
@@ -2337,6 +2370,10 @@ static void gpiochip_irqchip_remove(struct gpio_chip *gc)
 	/* Remove all IRQ mappings and delete the domain */
 	if (!gc->irq.domain_is_allocated_externally && gc->irq.domain) {
 		unsigned int irq;
+
+		/* Drain parent dispatch before disposing of any child IRQ. */
+		if (gc->irq.parent_irq_handler)
+			free_irq(gc->irq.parents[0], gc->irq.domain);
 
 		for (offset = 0; offset < gc->ngpio; offset++) {
 			if (!gpiochip_irqchip_irq_valid(gc, offset))

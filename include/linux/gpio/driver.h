@@ -5,6 +5,7 @@
 #include <linux/bits.h>
 #include <linux/cleanup.h>
 #include <linux/err.h>
+#include <linux/interrupt.h>
 #include <linux/irqchip/chained_irq.h>
 #include <linux/irqdomain.h>
 #include <linux/irqhandler.h>
@@ -178,6 +179,19 @@ struct gpio_irq_chip {
 	 * NULL if the parent interrupts are nested rather than cascaded.
 	 */
 	irq_flow_handler_t parent_handler;
+
+	/**
+	 * @parent_irq_handler:
+	 *
+	 * Optional hard IRQ handler for a single dedicated parent interrupt.
+	 * The argument passed as dev_id is the GPIO IRQ domain. Its host_data
+	 * points to the GPIO chip. The handler may run before @domain is set.
+	 *
+	 * Use with an immutable IRQ chip, a simple domain and dynamic IRQ
+	 * numbers. Mask all sources before registering the chip. Do not set
+	 * @parent_handler or its data fields when using this callback.
+	 */
+	irq_handler_t parent_irq_handler;
 
 	union {
 		/**
