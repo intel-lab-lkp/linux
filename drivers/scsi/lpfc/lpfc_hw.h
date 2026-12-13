@@ -1447,8 +1447,6 @@ struct fc_qfpa_res {
 #define SLI_CTAS_RAPP_IDENT    0x0200	/* Register Application Identifier */
 #define SLI_CTAS_DAPP_IDENT    0x0300	/* Deregister Application */
 					/* Identifier */
-#define SLI_CTAS_DALLAPP_ID    0x0301	/* Deregister All Application */
-					/* Identifier */
 
 struct entity_id_object {
 	uint8_t entity_id_len;
@@ -1481,7 +1479,6 @@ struct lpfc_vmid_gallapp_ident_list {
 #define RAPP_IDENT_OFFSET  (offsetof(struct lpfc_sli_ct_request, un) + 4)
 #define DAPP_IDENT_OFFSET  (offsetof(struct lpfc_sli_ct_request, un) + 4)
 #define GALLAPPIA_ID_SIZE  (offsetof(struct lpfc_sli_ct_request, un) + 4)
-#define DALLAPP_ID_SIZE    (offsetof(struct lpfc_sli_ct_request, un) + 4)
 
 /******** FDMI ********/
 

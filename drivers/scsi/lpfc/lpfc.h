@@ -605,7 +605,6 @@ enum lpfc_load_flag {
 	FC_UNLOADING,			/* HBA in process of unloading drvr */
 	FC_ALLOW_FDMI,			/* port is ready for FDMI requests */
 	FC_ALLOW_VMID,			/* Allow VMID I/Os */
-	FC_DEREGISTER_ALL_APP_ID	/* Deregister all VMIDs */
 };
 
 struct lpfc_vport {

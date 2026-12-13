@@ -5182,8 +5182,7 @@ lpfc_vmid_poll(struct timer_list *t)
 	}
 
 	/* Is the vmid inactivity timer enabled */
-	if (phba->pport->vmid_inactivity_timeout ||
-	    test_bit(FC_DEREGISTER_ALL_APP_ID, &phba->pport->load_flag)) {
+	if (phba->pport->vmid_inactivity_timeout) {
 		wake_up = 1;
 		phba->pport->work_port_events |= WORKER_CHECK_INACTIVE_VMID;
 	}

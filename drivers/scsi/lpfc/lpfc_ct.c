@@ -3574,33 +3574,22 @@ lpfc_cmpl_ct_cmd_vmid(struct lpfc_hba *phba, struct lpfc_iocbq *cmdiocb,
 	__be16 rsp = ctrsp->CommandResponse.bits.CmdRsp;
 	struct app_id_object *app;
 	struct lpfc_nodelist *ndlp = cmdiocb->ndlp;
-	u32 cmd, hash, bucket;
-	struct lpfc_vmid *vmp, *cur;
+	u32 cmd, hash;
+	struct lpfc_vmid *vmp;
 	u8 *data = outp->virt;
-	int i;
 
 	cmd = be16_to_cpu(ctcmd->CommandResponse.bits.CmdRsp);
 
-	if (lpfc_els_chk_latt(vport) || get_job_ulpstatus(phba, rspiocb)) {
-		if (cmd != SLI_CTAS_DALLAPP_ID)
-			goto free_res;
-	}
+	if (lpfc_els_chk_latt(vport) || get_job_ulpstatus(phba, rspiocb))
+		goto free_res;
+
 	/* Check for a CT LS_RJT response */
 	if (be16_to_cpu(rsp) == SLI_CT_RESPONSE_FS_RJT) {
-		if (cmd != SLI_CTAS_DALLAPP_ID)
-			lpfc_printf_vlog(vport, KERN_DEBUG, LOG_DISCOVERY,
-					 "3306 VMID FS_RJT Data: x%x x%x x%x\n",
-					 cmd, ctrsp->ReasonCode,
-					 ctrsp->Explanation);
-		if ((cmd != SLI_CTAS_DALLAPP_ID) ||
-		    (ctrsp->ReasonCode != SLI_CT_UNABLE_TO_PERFORM_REQ) ||
-		    (ctrsp->Explanation != SLI_CT_APP_ID_NOT_AVAILABLE)) {
-			/* If DALLAPP_ID failed retry later */
-			if (cmd == SLI_CTAS_DALLAPP_ID)
-				set_bit(FC_DEREGISTER_ALL_APP_ID,
-					&vport->load_flag);
-			goto free_res;
-		}
+		lpfc_printf_vlog(vport, KERN_DEBUG, LOG_DISCOVERY,
+				 "3306 VMID FS_RJT Data: x%x x%x x%x\n",
+				 cmd, ctrsp->ReasonCode,
+				 ctrsp->Explanation);
+		goto free_res;
 	}
 
 	switch (cmd) {
@@ -3639,22 +3628,6 @@ lpfc_cmpl_ct_cmd_vmid(struct lpfc_hba *phba, struct lpfc_iocbq *cmdiocb,
 				 "6713 DAPP_IDENT app id %d  port id x%x\n",
 				 be32_to_cpu(app->app_id),
 				 be32_to_cpu(app->port_id));
-		break;
-	case SLI_CTAS_DALLAPP_ID:
-		lpfc_printf_vlog(vport, KERN_DEBUG, LOG_DISCOVERY,
-				 "8856 Deregistered all app ids\n");
-		read_lock(&vport->vmid_lock);
-		for (i = 0; i < phba->cfg_max_vmid; i++) {
-			vmp = &vport->vmid[i];
-			if (vmp->flag != LPFC_VMID_SLOT_FREE)
-				memset(vmp, 0, sizeof(struct lpfc_vmid));
-		}
-		read_unlock(&vport->vmid_lock);
-		/* for all elements in the hash table */
-		if (!hash_empty(vport->hash_table))
-			hash_for_each(vport->hash_table, bucket, cur, hnode)
-				hash_del(&cur->hnode);
-		set_bit(FC_ALLOW_VMID, &vport->load_flag);
 		break;
 	default:
 		lpfc_printf_vlog(vport, KERN_DEBUG, LOG_DISCOVERY,
@@ -3772,11 +3745,6 @@ lpfc_vmid_cmd(struct lpfc_vport *vport,
 		vmid->flag &= ~LPFC_VMID_REGISTERED;
 		write_unlock(&vport->vmid_lock);
 		retry = 1;
-		break;
-
-	case SLI_CTAS_DALLAPP_ID:
-		ctreq->un.PortID = cpu_to_be32(vport->fc_myDID);
-		size = DALLAPP_ID_SIZE;
 		break;
 
 	default:
