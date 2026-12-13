@@ -30,6 +30,8 @@
 #include "cifsglob.h"
 #include "cifsproto.h"
 #include "smb1proto.h"
+#include "nterr.h"
+#include "smberr.h"
 #include "../common/smbfsctl.h"
 #include "cifsfs.h"
 #include "cifsacl.h"
@@ -2226,6 +2228,20 @@ int cifs_lockv(const unsigned int xid, struct cifs_tcon *tcon,
 	return rc;
 }
 
+static bool smb1_lock_conflict(struct smb_hdr *smb)
+{
+	if (!smb)
+		return false;
+	if (smb->Flags2 & SMBFLG2_ERR_STATUS) {
+		__u32 err = le32_to_cpu(smb->Status.CifsError);
+
+		return err == NT_STATUS_LOCK_NOT_GRANTED ||
+		       err == NT_STATUS_FILE_LOCK_CONFLICT;
+	}
+	return smb->Status.DosError.ErrorClass == ERRDOS &&
+	       le16_to_cpu(smb->Status.DosError.Error) == ERRlock;
+}
+
 int
 CIFSSMBLock(const unsigned int xid, struct cifs_tcon *tcon,
 	    const __u16 smb_file_id, const __u32 netpid, const __u64 len,
@@ -2238,6 +2254,8 @@ CIFSSMBLock(const unsigned int xid, struct cifs_tcon *tcon,
 	unsigned int in_len;
 	int bytes_returned;
 	int flags = CIFS_WINDOWS_LOCK | CIFS_INTERRUPTIBLE_WAIT;
+	int resp_buf_type = CIFS_NO_BUFFER;
+	struct kvec iov, rsp_iov = { };
 	__u16 count;
 
 	cifs_dbg(FYI, "CIFSSMBLock timeout %d numLock %d\n",
@@ -2281,12 +2299,20 @@ CIFSSMBLock(const unsigned int xid, struct cifs_tcon *tcon,
 	in_len += count;
 	pSMB->ByteCount = cpu_to_le16(count);
 
-	if (waitFlag)
+	if (waitFlag) {
 		rc = SendReceive(xid, tcon->ses, (struct smb_hdr *) pSMB, in_len,
 				 (struct smb_hdr *) pSMB, &bytes_returned,
 				 flags);
-	else
-		rc = SendReceiveNoRsp(xid, tcon->ses, (char *)pSMB, in_len, flags);
+	} else {
+		iov.iov_base = pSMB;
+		iov.iov_len = in_len;
+		rc = SendReceive2(xid, tcon->ses, &iov, 1, &resp_buf_type,
+				  flags, &rsp_iov);
+		if (rc == -EACCES && numLock &&
+		    !smb1_lock_conflict(rsp_iov.iov_base))
+			rc = -EPERM;
+		free_rsp_buf(resp_buf_type, rsp_iov.iov_base);
+	}
 	cifs_small_buf_release(pSMB);
 	cifs_stats_inc(&tcon->stats.cifs_stats.num_locks);
 	if (rc)

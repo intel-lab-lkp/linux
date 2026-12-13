@@ -6489,6 +6489,15 @@ qfsattr_exit:
 	return rc;
 }
 
+static bool smb2_lock_conflict(struct smb2_hdr *shdr,
+			       struct smb2_lock_element *buf)
+{
+	if (buf->Flags & cpu_to_le32(SMB2_LOCKFLAG_UNLOCK))
+		return true;
+	return shdr && (shdr->Status == STATUS_LOCK_NOT_GRANTED ||
+			shdr->Status == STATUS_FILE_LOCK_CONFLICT);
+}
+
 int
 smb2_lockv(const unsigned int xid, struct cifs_tcon *tcon,
 	   const __u64 persist_fid, const __u64 volatile_fid, const __u32 pid,
@@ -6501,14 +6510,16 @@ smb2_lockv(const unsigned int xid, struct cifs_tcon *tcon,
 	struct kvec rsp_iov;
 	int resp_buf_type;
 	unsigned int count;
-	int flags = CIFS_NO_RSP_BUF;
+	int flags = 0;
 	unsigned int total_len;
 	struct TCP_Server_Info *server;
 	int retries = 0, cur_sleep = 0;
 
 replay_again:
 	/* reinitialize for possible replay */
-	flags = CIFS_NO_RSP_BUF;
+	flags = 0;
+	rsp_iov = (struct kvec) { };
+	resp_buf_type = CIFS_NO_BUFFER;
 	server = cifs_pick_channel(tcon->ses);
 
 	cifs_dbg(FYI, "smb2_lockv num lock %d\n", num_lock);
@@ -6556,6 +6567,9 @@ replay_again:
 			    &rqst, &resp_buf_type, flags,
 			    &rsp_iov);
 	cifs_small_buf_release(req);
+	if (rc == -EACCES && !smb2_lock_conflict(rsp_iov.iov_base, buf))
+		rc = -EPERM;
+	free_rsp_buf(resp_buf_type, rsp_iov.iov_base);
 	if (rc) {
 		cifs_dbg(FYI, "Send error in smb2_lockv = %d\n", rc);
 		cifs_stats_fail_inc(tcon, SMB2_LOCK_HE);
