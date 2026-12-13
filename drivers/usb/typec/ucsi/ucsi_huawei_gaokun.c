@@ -42,7 +42,7 @@
 
 #define GET_IDX(updt) (ffs(updt) - 1)
 
-#define CCX_TO_ORI(ccx) (++(ccx) % 3) /* convert ccx to enum typec_orientation */
+#define CCX_TO_ORI(ccx) (((ccx) + 1) % 3) /* convert ccx to enum typec_orientation */
 
 /* Configuration Channel Extension */
 enum gaokun_ucsi_ccx {
@@ -87,11 +87,12 @@ struct gaokun_ucsi_port {
 	struct delayed_work usb_fallback;
 	unsigned long usb_fallback_deadline;
 	bool usb_fallback_pending;
-	spinlock_t lock; /* serializing port resource access */
+	struct mutex lock; /* serialize CCX updates and orientation changes */
 
 	struct gaokun_ucsi *ucsi;
 	struct auxiliary_device *bridge;
 
+	struct typec_switch *sw;
 	struct typec_mux *typec_mux;
 	struct typec_mux_state state;
 	struct typec_altmode dp_alt;
@@ -185,14 +186,10 @@ static void gaokun_ucsi_update_connector(struct ucsi_connector *con)
 static void gaokun_set_orientation(struct ucsi_connector *con,
 				   struct gaokun_ucsi_port *port)
 {
-	enum gaokun_ucsi_ccx ccx;
-	unsigned long flags;
+	guard(mutex)(&port->lock);
 
-	spin_lock_irqsave(&port->lock, flags);
-	ccx = port->ccx;
-	spin_unlock_irqrestore(&port->lock, flags);
-
-	typec_set_orientation(con->port, CCX_TO_ORI(ccx));
+	if (port->ccx <= USBC_CCX_NONE)
+		typec_set_orientation(con->port, CCX_TO_ORI(port->ccx));
 }
 
 static void gaokun_ucsi_connector_status(struct ucsi_connector *con)
@@ -228,13 +225,13 @@ static void gaokun_ucsi_port_update(struct gaokun_ucsi_port *port,
 {
 	struct gaokun_ucsi *uec = port->ucsi;
 	int offset = port->idx * GAOKUN_UCSI_PORT_DATA_SIZE;
-	unsigned long flags;
 	u8 dcc, ddi;
+	int ret;
 
 	dcc = port_data[offset];
 	ddi = port_data[offset + 1];
 
-	spin_lock_irqsave(&port->lock, flags);
+	guard(mutex)(&port->lock);
 
 	port->ccx = FIELD_GET(GAOKUN_CCX_MASK, dcc);
 	port->mux = FIELD_GET(GAOKUN_MUX_MASK, dcc);
@@ -274,13 +271,23 @@ static void gaokun_ucsi_port_update(struct gaokun_ucsi_port *port,
 	case USBC_MUX_DP_4L:
 	case USBC_MUX_USB_DP:
 		port->svid = USB_SID_DISPLAYPORT;
+		/*
+		 * The connector status callback may have sampled the old CC
+		 * pin. Route the lanes using this report before setting the
+		 * DP mux and notifying the bridge.
+		 */
+		if (port->sw && port->ccx < USBC_CCX_NONE) {
+			ret = typec_switch_set(port->sw, CCX_TO_ORI(port->ccx));
+			if (ret)
+				dev_err_ratelimited(uec->dev,
+						    "failed to set port %d orientation: %d\n",
+						    port->idx, ret);
+		}
 		break;
 	default:
 		dev_warn(uec->dev, "unknown mux state %d\n", port->mux);
 		break;
 	}
-
-	spin_unlock_irqrestore(&port->lock, flags);
 }
 
 /* Return a one-based connector number, zero for an empty mask, or an errno. */
@@ -423,6 +430,17 @@ static int gaokun_ucsi_notify(struct notifier_block *nb,
 	}
 }
 
+static void gaokun_ucsi_put_switches(void *data)
+{
+	struct gaokun_ucsi *uec = data;
+	int i;
+
+	for (i = 0; i < uec->num_ports; i++) {
+		typec_switch_put(uec->ports[i].sw);
+		typec_mux_put(uec->ports[i].typec_mux);
+	}
+}
+
 static int gaokun_ucsi_ports_init(struct gaokun_ucsi *uec)
 {
 	struct gaokun_ucsi_port *ucsi_port;
@@ -444,13 +462,17 @@ static int gaokun_ucsi_ports_init(struct gaokun_ucsi *uec)
 	if (!uec->ports)
 		return -ENOMEM;
 
+	ret = devm_add_action_or_reset(dev, gaokun_ucsi_put_switches, uec);
+	if (ret)
+		return ret;
+
 	for (i = 0; i < num_ports; ++i) {
 		ucsi_port = &uec->ports[i];
 		ucsi_port->ccx = USBC_CCX_NONE;
 		ucsi_port->idx = i;
 		ucsi_port->ucsi = uec;
 		INIT_DELAYED_WORK(&ucsi_port->usb_fallback, gaokun_ucsi_usb_fallback);
-		spin_lock_init(&ucsi_port->lock);
+		mutex_init(&ucsi_port->lock);
 	}
 
 	device_for_each_child_node(dev, fwnode) {
@@ -471,6 +493,14 @@ static int gaokun_ucsi_ports_init(struct gaokun_ucsi *uec)
 		if (IS_ERR(ucsi_port->bridge)) {
 			fwnode_handle_put(fwnode);
 			return PTR_ERR(ucsi_port->bridge);
+		}
+
+		ucsi_port->sw = fwnode_typec_switch_get(fwnode);
+		if (IS_ERR(ucsi_port->sw)) {
+			fwnode_handle_put(fwnode);
+			return dev_err_probe(dev, PTR_ERR(ucsi_port->sw),
+					     "failed to get orientation switch for port %u\n",
+					     port);
 		}
 
 		ucsi_port->typec_mux = fwnode_typec_mux_get(fwnode);
@@ -569,9 +599,6 @@ static void gaokun_ucsi_remove(struct auxiliary_device *adev)
 
 	if (uec->registered)
 		ucsi_unregister(uec->ucsi);
-
-	for (i = 0; i < uec->num_ports; ++i)
-		typec_mux_put(uec->ports[i].typec_mux);
 
 	ucsi_destroy(uec->ucsi);
 }
