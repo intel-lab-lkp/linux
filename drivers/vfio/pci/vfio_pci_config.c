@@ -32,6 +32,9 @@
 /* Fake capability ID for standard config space */
 #define PCI_CAP_ID_BASIC	0
 
+/* Fake capability ID for the placeholder of a hidden first ecap */
+#define PCI_EXT_CAP_ID_HIDDEN	0xFD
+
 #define is_bar(offset)	\
 	((offset >= PCI_BASE_ADDRESS_0 && offset < PCI_BASE_ADDRESS_5 + 4) || \
 	 (offset >= PCI_ROM_ADDRESS && offset < PCI_ROM_ADDRESS + 4))
@@ -282,6 +285,26 @@ static int vfio_raw_config_write(struct vfio_pci_core_device *vdev, int pos,
 		return ret;
 
 	return count;
+}
+
+static int vfio_dvsec_config_write(struct vfio_pci_core_device *vdev, int pos,
+				   int count, struct perm_bits *perm,
+				   int offset, __le32 val)
+{
+	int start = pos - offset;
+
+	/*
+	 * Writes to a CXL DVSEC can disable CXL.mem or CXL.cache, start a
+	 * CXL Reset or set CONFIG_LOCK (CXL r4.0 sec 8.1.3).  vfio-pci does
+	 * not track any of this, so drop all writes to DVSECs with the CXL
+	 * vendor ID.  vfio_ext_cap_len() includes the whole DVSEC header, so
+	 * the vendor ID is in vconfig.
+	 */
+	if (le16_to_cpu(*(__le16 *)&vdev->vconfig[start + PCI_DVSEC_HEADER1]) ==
+	    PCI_VENDOR_ID_CXL)
+		return count;
+
+	return vfio_raw_config_write(vdev, pos, count, perm, offset, val);
 }
 
 static int vfio_raw_config_read(struct vfio_pci_core_device *vdev, int pos,
@@ -1122,7 +1145,7 @@ int __init vfio_pci_init_perm_bits(void)
 	ret |= init_pci_ext_cap_err_perm(&ecap_perms[PCI_EXT_CAP_ID_ERR]);
 	ret |= init_pci_ext_cap_pwr_perm(&ecap_perms[PCI_EXT_CAP_ID_PWR]);
 	ecap_perms[PCI_EXT_CAP_ID_VNDR].writefn = vfio_raw_config_write;
-	ecap_perms[PCI_EXT_CAP_ID_DVSEC].writefn = vfio_raw_config_write;
+	ecap_perms[PCI_EXT_CAP_ID_DVSEC].writefn = vfio_dvsec_config_write;
 
 	if (ret)
 		vfio_pci_uninit_perm_bits();
@@ -1720,11 +1743,12 @@ static int vfio_ecap_init(struct vfio_pci_core_device *vdev)
 		/*
 		 * Even though ecap is 2 bytes, we're currently a long way
 		 * from exceeding 1 byte capabilities.  If we ever make it
-		 * up to 0xFE we'll need to up this to a two-byte, byte map.
+		 * up to 0xFD we'll need to up this to a two-byte, byte map.
 		 */
-		BUILD_BUG_ON(PCI_EXT_CAP_ID_MAX >= PCI_CAP_ID_INVALID_VIRT);
+		BUILD_BUG_ON(PCI_EXT_CAP_ID_MAX >= PCI_EXT_CAP_ID_HIDDEN);
 
-		vfio_fill_cap_map(vdev, epos, len, ecap);
+		vfio_fill_cap_map(vdev, epos, len,
+				  hidden ? PCI_EXT_CAP_ID_HIDDEN : ecap);
 		ret = vfio_fill_vconfig_bytes(vdev, epos, len);
 		if (ret)
 			return ret;
@@ -1964,7 +1988,7 @@ ssize_t vfio_pci_config_rw_single(struct vfio_pci_core_device *vdev,
 		if (*ppos >= PCI_CFG_SPACE_SIZE) {
 			/*
 			 * We can get a cap_id that exceeds PCI_EXT_CAP_ID_MAX
-			 * if we're hiding an unknown capability at the start
+			 * if we're hiding a capability at the start
 			 * of the extended capability list.  Use default, ro
 			 * access, which will virtualize the id and next values.
 			 */
