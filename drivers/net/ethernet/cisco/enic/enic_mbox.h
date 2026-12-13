@@ -91,6 +91,11 @@ struct enic_mbox_pf_link_state_ack_msg {
 };
 
 /* ENIC_MBOX_PF_SET_ADMIN_MAC_NOTIF / _ACK */
+/* For an administrative MAC change on a running registered VF, the PF
+ * installs the nonzero station filter before sending this notification.
+ * A zero address delegates station selection. The VF installs the
+ * station filter on open when consuming initial registration policy.
+ */
 struct enic_mbox_pf_set_admin_mac_notif_msg {
 	u8 mac_addr[ETH_ALEN];
 	__le16 pad;

@@ -38,6 +38,28 @@ static void enic_mbox_fill_hdr(struct enic *enic, struct enic_mbox_hdr *hdr,
 	hdr->msg_num = cpu_to_le64(msg_num);
 }
 
+static bool enic_mbox_send_allowed(struct enic *enic, u8 msg_type)
+{
+	bool allowed;
+
+	if (!enic->has_admin_channel)
+		return false;
+	if (!READ_ONCE(enic->mbox_send_disabled))
+		return true;
+	if (msg_type != ENIC_MBOX_VF_UNREGISTER_REQUEST)
+		return false;
+
+	/* The teardown caller keeps admin RX live until UNREGISTER returns. */
+	spin_lock_bh(&enic->mbox_state_lock);
+	allowed = READ_ONCE(enic->vf_mbox_reconnect_required) &&
+		  READ_ONCE(enic->vf_registered) &&
+		  READ_ONCE(enic->admin_chan_state) == ENIC_ADMIN_CHAN_LIVE &&
+		  !READ_ONCE(enic->mbox_tx_poisoned);
+	spin_unlock_bh(&enic->mbox_state_lock);
+
+	return allowed;
+}
+
 static int enic_mbox_send_msg_id(struct enic *enic, u8 msg_type,
 				 u16 dst_vnic_id, void *payload,
 				 u16 payload_len, u64 msg_num, bool reuse_msg_num,
@@ -66,7 +88,7 @@ static int enic_mbox_send_msg_id(struct enic *enic, u8 msg_type,
 	 */
 	mutex_lock(&enic->mbox_lock);
 
-	if (!enic->has_admin_channel || READ_ONCE(enic->mbox_send_disabled)) {
+	if (!enic_mbox_send_allowed(enic, msg_type)) {
 		err = -ENODEV;
 		goto unlock;
 	}
@@ -886,6 +908,25 @@ static void enic_mbox_vf_handle_link_state(struct enic *enic, void *payload,
 			       ret_major);
 }
 
+static void enic_mbox_vf_handle_admin_mac(struct enic *enic, void *payload,
+					  u64 msg_num)
+{
+	struct enic_mbox_pf_set_admin_mac_notif_msg *notif = payload;
+	u16 ret_major = 0;
+
+	if (is_multicast_ether_addr(notif->mac_addr)) {
+		netdev_warn(enic->netdev,
+			    "MBOX: rejecting multicast admin MAC %pM\n",
+			    notif->mac_addr);
+		ret_major = ENIC_MBOX_ERR_GENERIC;
+	} else {
+		enic_vf_admin_mac_notify(enic, notif->mac_addr);
+	}
+
+	enic_mbox_vf_queue_ack(enic, ENIC_MBOX_PF_SET_ADMIN_MAC_ACK,
+			       msg_num, ret_major);
+}
+
 void enic_mbox_vf_link_state_reset(struct enic *enic)
 {
 	spin_lock_bh(&enic->vf_link_state_lock);
@@ -1008,6 +1049,17 @@ static void enic_mbox_vf_process_msg(struct enic *enic,
 			return;
 		}
 		enic_mbox_vf_handle_link_state(enic, payload, msg_num);
+		break;
+	}
+	case ENIC_MBOX_PF_SET_ADMIN_MAC_NOTIF: {
+		size_t exp = sizeof(struct enic_mbox_pf_set_admin_mac_notif_msg);
+
+		if (!enic_mbox_vf_payload_ok(enic, hdr->msg_type,
+					     payload_len, exp)) {
+			enic_mbox_vf_malformed_msg(enic, hdr->msg_type, msg_num);
+			return;
+		}
+		enic_mbox_vf_handle_admin_mac(enic, payload, msg_num);
 		break;
 	}
 	case ENIC_MBOX_VF_ADD_DEL_MAC_REPLY:
