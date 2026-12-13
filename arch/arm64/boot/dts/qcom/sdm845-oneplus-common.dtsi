@@ -19,7 +19,11 @@
 #include "pm8998.dtsi"
 #include "pmi8998.dtsi"
 
+/delete-node/ &cdsp_mem;
+/delete-node/ &mba_region;
 /delete-node/ &rmtfs_mem;
+/delete-node/ &slpi_mem;
+/delete-node/ &spss_mem;
 
 / {
 	chassis-type = "handset";
@@ -123,6 +127,26 @@
 	};
 
 	reserved-memory {
+		cdsp_mem: memory@95d00000 {
+			reg = <0 0x95d00000 0 0x900000>;
+			no-map;
+		};
+
+		mba_region: memory@96600000 {
+			reg = <0 0x96600000 0 0x200000>;
+			no-map;
+		};
+
+		slpi_mem: memory@96800000 {
+			reg = <0 0x96800000 0 0x1400000>;
+			no-map;
+		};
+
+		spss_mem: memory@97c00000 {
+			reg = <0 0x97c00000 0 0x100000>;
+			no-map;
+		};
+
 		cont_splash_mem: splash@9d400000 {
 			reg = <0 0x9d400000 0 0x02400000>;
 			no-map;
