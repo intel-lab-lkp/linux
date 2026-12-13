@@ -75,6 +75,7 @@ struct mtk_gpueb_mbox_chan_desc {
 };
 
 struct mtk_gpueb_mbox_variant {
+	bool irq_no_suspend;
 	const u8 num_channels;
 	const struct mtk_gpueb_mbox_chan_desc channels[] __counted_by(num_channels);
 };
@@ -150,6 +151,7 @@ static int mtk_gpueb_mbox_send_data(struct mbox_chan *chan, void *data)
 static int mtk_gpueb_mbox_startup(struct mbox_chan *chan)
 {
 	struct mtk_gpueb_mbox_chan *ch = chan->con_priv;
+	unsigned long irq_flags = IRQF_SHARED | IRQF_ONESHOT;
 	int ret;
 
 	atomic_set(&ch->rx_status, 0);
@@ -163,8 +165,12 @@ static int mtk_gpueb_mbox_startup(struct mbox_chan *chan)
 
 	writel(BIT(ch->num), ch->ebm->mbox_ctl + GPUEB_MBOX_CTL_IRQ_CLR);
 
+	/* The GPU power domain waits for GPUEB replies in the noirq phases. */
+	if (ch->ebm->v->irq_no_suspend)
+		irq_flags |= IRQF_NO_SUSPEND;
+
 	ret = devm_request_threaded_irq(ch->ebm->dev, ch->ebm->irq, mtk_gpueb_mbox_isr,
-					mtk_gpueb_mbox_thread, IRQF_SHARED | IRQF_ONESHOT,
+					mtk_gpueb_mbox_thread, irq_flags,
 					ch->full_name, ch);
 	if (ret) {
 		dev_err(ch->ebm->dev, "Failed to request IRQ: %pe\n",
@@ -224,7 +230,7 @@ static int mtk_gpueb_mbox_probe(struct platform_device *pdev)
 	if (ebm->irq < 0)
 		return ebm->irq;
 
-	ebm->clk = devm_clk_get_prepared(ebm->dev, NULL);
+	ebm->clk = devm_clk_get_optional_prepared(ebm->dev, NULL);
 	if (IS_ERR(ebm->clk))
 		return dev_err_probe(ebm->dev, PTR_ERR(ebm->clk),
 				     "Failed to get 'eb' clock\n");
@@ -298,7 +304,23 @@ static const struct mtk_gpueb_mbox_variant mtk_gpueb_mbox_mt8196 = {
 	},
 };
 
+static const struct mtk_gpueb_mbox_variant mtk_gpueb_mbox_mt6983 = {
+	.irq_no_suspend = true,
+	.num_channels = 8,
+	.channels = {
+		{ "fast-dvfs-event", 0, 0x0000, 16, 0x00ac, 16 },
+		{ "gpufreq",         1, 0x0010, 32, 0x00bc, 32 },
+		{ "sleep",           2, 0x0030, 12, 0x00dc,  4 },
+		{ "timer",           3, 0x003c, 12, 0x00e0,  4 },
+		{ "fhctl",           4, 0x0048, 36, 0x00e4,  4 },
+		{ "ccf",             5, 0x006c, 16, 0x00e8, 16 },
+		{ "gpumpu",          6, 0x007c, 24, 0x00f8,  4 },
+		{ "fast-dvfs",       7, 0x0094, 24, 0x00fc, 24 },
+	},
+};
+
 static const struct of_device_id mtk_gpueb_mbox_of_ids[] = {
+	{ .compatible = "mediatek,mt6983-gpueb-mbox", .data = &mtk_gpueb_mbox_mt6983 },
 	{ .compatible = "mediatek,mt8196-gpueb-mbox", .data = &mtk_gpueb_mbox_mt8196 },
 	{ /* Sentinel */ }
 };
