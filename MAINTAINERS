@@ -17402,6 +17402,14 @@ F:	Documentation/devicetree/bindings/soc/mediatek/mediatek,mt6983-vcp.yaml
 F:	drivers/soc/mediatek/mtk-vcp.c
 F:	include/linux/soc/mediatek/mtk-vcp.h
 
+MEDIATEK MT6983 VCP VIDEO CODEC DRIVERS
+M:	Venkat Yadlapati <venkat.yadlapati@yahoo.com>
+L:	linux-media@vger.kernel.org
+S:	Maintained
+F:	Documentation/devicetree/bindings/media/mediatek,mt6983-vdec.yaml
+F:	Documentation/devicetree/bindings/media/mediatek,mt6983-venc.yaml
+F:	drivers/media/platform/mediatek/mtk-vcp-vdec*
+
 MEDIATEK MT76 WIRELESS LAN DRIVER
 M:	Felix Fietkau <nbd@nbd.name>
 M:	Lorenzo Bianconi <lorenzo@kernel.org>

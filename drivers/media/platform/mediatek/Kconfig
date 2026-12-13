@@ -2,6 +2,18 @@
 
 comment "Mediatek media platform drivers"
 
+config VIDEO_MEDIATEK_VCP
+	tristate "MediaTek MT6983 VCP video decoder"
+	depends on VIDEO_DEV && MTK_VCP
+	select V4L2_MEM2MEM_DEV
+	select VIDEOBUF2_DMA_CONTIG
+	help
+	  Expose the video decoder of the MediaTek MT6983, which the firmware
+	  of the Video Companion Processor (VCP) controls, through the
+	  stateful V4L2 memory-to-memory interface, for H.264 and VP9.
+
+	  To compile this driver as a module, choose M here.
+
 source "drivers/media/platform/mediatek/jpeg/Kconfig"
 source "drivers/media/platform/mediatek/mdp/Kconfig"
 source "drivers/media/platform/mediatek/vcodec/Kconfig"
