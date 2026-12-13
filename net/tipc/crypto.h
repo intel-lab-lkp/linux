@@ -174,7 +174,7 @@ void tipc_crypto_msg_rcv(struct net *net, struct sk_buff *skb);
 void tipc_crypto_rekeying_sched(struct tipc_crypto *tx, bool changed,
 				u32 new_intv);
 int tipc_aead_key_validate(struct tipc_aead_key *ukey, struct genl_info *info);
-bool tipc_ehdr_validate(struct sk_buff *skb);
+int tipc_ehdr_validate(struct net *net, struct sk_buff *skb);
 
 static inline u32 msg_key_gen(struct tipc_msg *m)
 {

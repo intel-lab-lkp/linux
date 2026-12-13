@@ -220,9 +220,9 @@ struct tipc_crypto {
 
 	unsigned long timer1;
 	unsigned long timer2;
+	bool working;
 	union {
 		struct {
-			u8 working:1;
 			u8 key_master:1;
 			u8 legacy_user:1;
 			u8 nokey: 1;
@@ -999,29 +999,35 @@ static inline int tipc_ehdr_size(struct tipc_ehdr *ehdr)
 }
 
 /**
- * tipc_ehdr_validate - Validate an encryption message
+ * tipc_ehdr_validate - Check whether an incoming message needs decryption
+ * @net: receiving network namespace
  * @skb: the message buffer
  *
- * Return: "true" if this is a valid encryption message, otherwise "false"
+ * Return: The encryption header size, zero for permitted plaintext, or
+ * a negative error code if the packet must be dropped.
  */
-bool tipc_ehdr_validate(struct sk_buff *skb)
+int tipc_ehdr_validate(struct net *net, struct sk_buff *skb)
 {
 	struct tipc_ehdr *ehdr;
 	int ehsz;
 
 	if (unlikely(!pskb_may_pull(skb, EHDR_MIN_SIZE)))
-		return false;
+		return -EINVAL;
 
 	ehdr = (struct tipc_ehdr *)skb->data;
-	if (unlikely(ehdr->version != TIPC_EVERSION))
-		return false;
+	if (unlikely(ehdr->version != TIPC_EVERSION)) {
+		if (READ_ONCE(tipc_net(net)->crypto_tx->working))
+			return -EACCES;
+		return 0;
+	}
+
 	ehsz = tipc_ehdr_size(ehdr);
 	if (unlikely(!pskb_may_pull(skb, ehsz)))
-		return false;
+		return -EINVAL;
 	if (unlikely(skb->len <= ehsz + TIPC_AES_GCM_TAG_SIZE))
-		return false;
+		return -EINVAL;
 
-	return true;
+	return ehsz;
 }
 
 /**
@@ -1193,9 +1199,9 @@ attach:
 	if (likely(c->key.keys != key.keys))
 		tipc_crypto_key_set_state(c, key.passive, key.active,
 					  key.pending);
-	c->working = 1;
 	c->nokey = 0;
 	c->key_master |= master_key;
+	WRITE_ONCE(c->working, true);
 	rc = new_key;
 
 exit:
@@ -1228,6 +1234,7 @@ void tipc_crypto_key_flush(struct tipc_crypto *c)
 		}
 	}
 
+	WRITE_ONCE(c->working, false);
 	c->flags = 0;
 	tipc_crypto_key_set_state(c, 0, 0, 0);
 	for (k = KEY_MIN; k <= KEY_MAX; k++)
@@ -1692,7 +1699,7 @@ int tipc_crypto_xmit(struct net *net, struct sk_buff **skb,
 	u8 tx_key = 0;
 
 	/* No encryption? */
-	if (!tx->working)
+	if (!READ_ONCE(tx->working))
 		return 0;
 
 	/* Pending key if peer has active on it or probing time */

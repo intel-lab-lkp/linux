@@ -2102,9 +2102,16 @@ void tipc_rcv(struct net *net, struct sk_buff *skb, struct tipc_bearer *b)
 	u16 bc_ack;
 #ifdef CONFIG_TIPC_CRYPTO
 	struct tipc_ehdr *ehdr;
+	int ehsz;
 
 	/* Check if message must be decrypted first */
-	if (TIPC_SKB_CB(skb)->decrypted || !tipc_ehdr_validate(skb))
+	if (TIPC_SKB_CB(skb)->decrypted)
+		goto rcv;
+
+	ehsz = tipc_ehdr_validate(net, skb);
+	if (unlikely(ehsz < 0))
+		goto discard;
+	if (!ehsz)
 		goto rcv;
 
 	ehdr = (struct tipc_ehdr *)skb->data;
@@ -3057,6 +3064,7 @@ static int __tipc_nl_node_set_key(struct sk_buff *skb, struct genl_info *info)
 rekeying:
 		/* Schedule TX rekeying if needed */
 		tipc_crypto_rekeying_sched(tx, rekeying, intv);
+		return rc != -ENODATA;
 	}
 
 	return 0;
@@ -3069,6 +3077,11 @@ int tipc_nl_node_set_key(struct sk_buff *skb, struct genl_info *info)
 	rtnl_lock();
 	err = __tipc_nl_node_set_key(skb, info);
 	rtnl_unlock();
+	if (err > 0) {
+		/* Drain plaintext packets admitted before key activation */
+		synchronize_net();
+		err = 0;
+	}
 
 	return err;
 }
