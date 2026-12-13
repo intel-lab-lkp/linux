@@ -523,7 +523,7 @@ struct dma_features {
 #define BUF_SIZE_16KiB 16368
 #define BUF_SIZE_8KiB 8188
 #define BUF_SIZE_4KiB 4096
-#define BUF_SIZE_2KiB 2048
+#define BUF_SIZE_2KiB 2032
 
 /* Power Down and WOL */
 #define PMT_NOT_SUPPORTED 0
