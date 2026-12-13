@@ -125,6 +125,7 @@ TEST_PROGS := \
 	tfo_passive.sh \
 	traceroute.sh \
 	txtimestamp.sh \
+	udp_tunnel_md_netns.sh \
 	udpgro.sh \
 	udpgro_bench.sh \
 	udpgro_frglist.sh \
