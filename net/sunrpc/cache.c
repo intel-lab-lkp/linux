@@ -867,8 +867,10 @@ static ssize_t cache_read(struct file *filp, char __user *buf, size_t count,
 
 	if (rq->len == 0) {
 		err = cache_request(cd, rq);
-		if (err < 0)
+		if (err < 0) {
+			rp->next_seqno = rq->seqno + 1;
 			goto out;
+		}
 		rq->len = err;
 	}
 
