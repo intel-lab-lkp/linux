@@ -206,6 +206,7 @@ struct lwmi_om_priv {
 	struct {
 		bool capdata00_collected : 1;
 		bool capdata_fan_collected : 1;
+		bool has_fan_test_data : 1;
 	} fan_flags;
 
 	enum power_supply_charge_behaviour charge_behaviour;
@@ -215,19 +216,27 @@ struct lwmi_om_priv {
 };
 
 /*
- * Visibility of fan channels:
+ * Visibility of fan channels (assuming required GET/SET capability bits):
  *
- * +-------------------+---------+------------------+-----------------------+------------+
- * |                   | default | +expose_all_fans | +relax_fan_constraint | +both      |
- * +-------------------+---------+------------------+-----------------------+------------+
- * | canonical         | RW      | RW               | RW+relaxed            | RW+relaxed |
- * +-------------------+---------+------------------+-----------------------+------------+
- * | -capdata_fan[idx] | N       | RO               | N                     | RW+relaxed |
- * +-------------------+---------+------------------+-----------------------+------------+
+ * +-------------------------+---------+------------------+-----------------------+------------+
+ * |                         | default | +expose_all_fans | +relax_fan_constraint | +both      |
+ * +-------------------------+---------+------------------+-----------------------+------------+
+ * | canonical               | RW      | RW               | RW+relaxed            | RW+relaxed |
+ * +-------------------------+---------+------------------+-----------------------+------------+
+ * | no Fan Test Data list   | RO / N  | RO               | RO / N                | RW+relaxed |
+ * +-------------------------+---------+------------------+-----------------------+------------+
+ * | missing/invalid cd_fan  | N       | RO               | N                     | RW+relaxed |
+ * +-------------------------+---------+------------------+-----------------------+------------+
  *
  * Note:
  * 1. LWMI_ATTR_ID_FAN_RPM[idx].supported is always checked before exposing a channel.
- * 2. -capdata_fan implies -capdata_fan[idx].
+ * 2. When Fan Test Data list is unavailable, readable channels are probed and exposed
+ *    read-only; channels that fail the probe are hidden.
+ * 3. When Fan Test Data list is present, channels absent from it, or with an unusable
+ *    constraint, are treated as dummy fans and hidden by default.
+ * 4. expose_all_fans skips the probe and keeps channels without a usable constraint;
+ *    relax_fan_constraint makes fanX_target tunable, but only for channels kept by
+ *    expose_all_fans.
  */
 static bool expose_all_fans;
 module_param(expose_all_fans, bool, 0444);
@@ -238,8 +247,8 @@ MODULE_PARM_DESC(expose_all_fans,
 static bool relax_fan_constraint;
 module_param(relax_fan_constraint, bool, 0444);
 MODULE_PARM_DESC(relax_fan_constraint,
-	"Do not enforce fan RPM constraint (div/min/max) "
-	"and enables fan tuning when such data is missing. "
+	"Do not enforce fan RPM constraint (div/min/max) from capdata; "
+	"combined with expose_all_fans, this enables fan tuning when such data is missing. "
 	"Enabling this may results in HWMON attributes being out-of-sync, "
 	"and setting a too low RPM stops the fan. Use with caution.");
 
@@ -329,12 +338,6 @@ static umode_t lwmi_om_hwmon_is_visible(const void *drvdata, enum hwmon_sensor_t
 			     priv->fan_info[channel].max_rpm >= 0))
 				return 0644;
 
-			/*
-			 * Reaching here implies expose_all_fans is set.
-			 * See lwmi_om_hwmon_add().
-			 */
-			dev_warn_once(&priv->wdev->dev,
-				      "fan tuning disabled due to missing RPM constraint\n");
 			return 0;
 		case hwmon_fan_div:
 		case hwmon_fan_input:
@@ -511,6 +514,34 @@ static const struct hwmon_chip_info lwmi_om_hwmon_chip_info = {
 };
 
 /**
+ * lwmi_om_fan_probe_ro() - Probe a fan channel for read-only reporting
+ * @priv: Driver private data
+ * @channel: Fan channel index (0-based)
+ *
+ * Verify that reading @channel via GetFeatureValue() succeeds before exposing
+ * it read-only when Fan Test Data is unavailable.
+ *
+ * Return: true if the channel can be exposed read-only, false otherwise.
+ */
+static bool lwmi_om_fan_probe_ro(struct lwmi_om_priv *priv, int channel)
+{
+	u32 rpm;
+	int err;
+
+	if (!(priv->fan_info[channel].supported & LWMI_SUPP_GET))
+		return false;
+
+	err = lwmi_om_fan_get_set(priv, channel, &rpm, false);
+	if (err) {
+		dev_dbg(&priv->wdev->dev, "fan%d read probe failed: %d\n",
+			LWMI_FAN_ID(channel), err);
+		return false;
+	}
+
+	return true;
+}
+
+/**
  * lwmi_om_hwmon_add() - Register HWMON device if all info is collected
  * @priv: Driver private data
  */
@@ -536,17 +567,34 @@ static void lwmi_om_hwmon_add(struct lwmi_om_priv *priv)
 
 	valid = 0;
 	for (i = 0; i < LWMI_FAN_NR; i++) {
+		bool tunable;
+
 		if (!(priv->fan_info[i].supported & LWMI_SUPP_VALID))
 			continue;
 
-		valid++;
+		if (priv->fan_info[i].min_rpm >= 0 && priv->fan_info[i].max_rpm >= 0) {
+			valid++;
+			continue;
+		}
 
-		if (!expose_all_fans &&
-		    (priv->fan_info[i].min_rpm < 0 || priv->fan_info[i].max_rpm < 0)) {
+		if (expose_all_fans) {
+			tunable = relax_fan_constraint;
+		} else if (!priv->fan_flags.has_fan_test_data && lwmi_om_fan_probe_ro(priv, i)) {
+			priv->fan_info[i].supported &= ~LWMI_SUPP_SET;
+			tunable = false;
+		} else {
 			dev_dbg(&priv->wdev->dev, "missing RPM constraint for fan%d, hiding\n",
 				LWMI_FAN_ID(i));
 			priv->fan_info[i].supported = 0;
-			valid--;
+			continue;
+		}
+
+		valid++;
+
+		if (!tunable) {
+			dev_warn(&priv->wdev->dev,
+				 "fan%d tuning disabled due to missing RPM constraint\n",
+				 LWMI_FAN_ID(i));
 		}
 	}
 
@@ -614,6 +662,7 @@ static void lwmi_om_fan_info_init(struct lwmi_om_priv *priv)
 
 	priv->fan_flags.capdata00_collected = false;
 	priv->fan_flags.capdata_fan_collected = false;
+	priv->fan_flags.has_fan_test_data = false;
 }
 
 /**
@@ -652,6 +701,8 @@ static void lwmi_om_fan_info_collect_cd_fan(struct device *dev, struct cd_list *
 
 	if (!cd_fan_list)
 		goto out;
+
+	priv->fan_flags.has_fan_test_data = true;
 
 	for (i = 0; i < LWMI_FAN_NR; i++) {
 		err = lwmi_cd_fan_get_data(cd_fan_list, LWMI_FAN_ID(i), &capdata_fan);
