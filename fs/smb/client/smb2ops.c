@@ -5688,6 +5688,9 @@ static int smb2_next_header(struct TCP_Server_Info *server, char *buf,
 		*noff = le32_to_cpu(t_hdr->OriginalMessageSize);
 		if (unlikely(check_add_overflow(*noff, sizeof(*t_hdr), noff)))
 			return -EINVAL;
+		/* The advertised transform length must fit in the received PDU. */
+		if (unlikely(*noff > server->pdu_size))
+			return -EINVAL;
 	} else {
 		*noff = le32_to_cpu(hdr->NextCommand);
 	}
