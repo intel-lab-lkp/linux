@@ -292,6 +292,7 @@ config SND_SOC_ALL_CODECS
 	imply SND_SOC_TDA7419
 	imply SND_SOC_TFA9865
 	imply SND_SOC_TFA9879
+	imply SND_SOC_TFA9873
 	imply SND_SOC_TFA989X
 	imply SND_SOC_TLV320ADC3XXX
 	imply SND_SOC_TLV320ADCX140
@@ -2396,6 +2397,16 @@ config SND_SOC_TFA9865
 config SND_SOC_TFA9879
 	tristate "NXP Semiconductors TFA9879 amplifier"
 	depends on I2C
+
+config SND_SOC_TFA9873
+	tristate "NXP TFA9873/TFA9874 speaker amplifiers"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  Enable support for the NXP TFA9873 and TFA9874 class-D speaker
+	  amplifiers. The board settings are loaded from an NXP container
+	  file (tfa98xx.cnt by default). Speaker protection, which runs on a
+	  DSP outside of the amplifier, is not supported.
 
 config SND_SOC_TFA989X
 	tristate "NXP/Goodix TFA989X (TFA1) amplifiers"
