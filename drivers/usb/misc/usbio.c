@@ -202,6 +202,10 @@ static int usbio_ctrl_msg(struct usbio_device *usbio, u8 type, u8 cmd,
 	if (ibuf_len < cpkt->len)
 		return -ENOSPC;
 
+	/* The device must not claim more payload than it actually sent. */
+	if (cpkt->len > ret - sizeof(*cpkt))
+		return -EPROTO;
+
 	memcpy(ibuf, cpkt->data, cpkt->len);
 
 	return cpkt->len;
