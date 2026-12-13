@@ -393,11 +393,12 @@ static void ionic_lif_qcq_deinit(struct ionic_lif *lif, struct ionic_qcq *qcq)
 		return;
 
 	ionic_unregister_rxq_info(&qcq->q);
-	if (qcq->flags & IONIC_QCQ_F_INTR) {
+	if (qcq->flags & IONIC_QCQ_F_INTR)
 		ionic_intr_mask(idev->intr_ctrl, qcq->intr.index,
 				IONIC_INTR_MASK_SET);
+
+	if (test_bit(NAPI_STATE_LISTED, &qcq->napi.state))
 		netif_napi_del(&qcq->napi);
-	}
 
 	qcq->flags &= ~IONIC_QCQ_F_INITED;
 }
