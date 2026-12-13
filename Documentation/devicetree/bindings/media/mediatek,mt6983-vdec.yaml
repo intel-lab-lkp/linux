@@ -1,0 +1,102 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/mediatek,mt6983-vdec.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6983 video decoder engines
+
+maintainers:
+  - Venkat Yadlapati <venkat.yadlapati@yahoo.com>
+
+description:
+  The video decoder splits decoding between a latency engine and a core.
+  The Video Control Processor firmware programs the engines and the host
+  handles their completion interrupts.
+
+properties:
+  compatible:
+    enum:
+      - mediatek,mt6983-vdec-core
+      - mediatek,mt6983-vdec-lat
+
+  reg:
+    minItems: 1
+    items:
+      - description: Decoder engine miscellaneous registers
+      - description: Latency-to-core racing controller registers
+
+  reg-names:
+    minItems: 1
+    items:
+      - const: misc
+      - const: racing
+
+  interrupts:
+    maxItems: 1
+
+  clocks:
+    minItems: 3
+    maxItems: 3
+
+  assigned-clocks:
+    maxItems: 1
+
+  assigned-clock-parents:
+    maxItems: 1
+
+  power-domains:
+    maxItems: 1
+
+  iommus:
+    minItems: 9
+    maxItems: 11
+
+  mediatek,larb:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: SMI local arbiter that supplies the decoder core.
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - interrupts
+  - clocks
+  - power-domains
+  - iommus
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          const: mediatek,mt6983-vdec-core
+    then:
+      required:
+        - mediatek,larb
+      properties:
+        reg:
+          maxItems: 1
+        reg-names:
+          maxItems: 1
+        clocks:
+          items:
+            - description: Decoder clock
+            - description: Active decoder clock
+            - description: Core engine clock
+        iommus:
+          minItems: 11
+    else:
+      properties:
+        reg:
+          minItems: 2
+        reg-names:
+          minItems: 2
+        clocks:
+          items:
+            - description: Decoder clock
+            - description: Latency subsystem clock
+            - description: Latency engine clock
+        iommus:
+          maxItems: 9
+
+additionalProperties: false
