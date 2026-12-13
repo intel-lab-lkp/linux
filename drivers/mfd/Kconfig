@@ -1179,6 +1179,18 @@ config MFD_MT6360
 	  PMIC part includes 2-channel BUCKs and 2-channel LDOs
 	  LDO part includes 4-channel LDOs
 
+config MFD_MT6375
+	tristate "MediaTek MT6375 SubPMIC"
+	select MFD_CORE
+	select REGMAP
+	select REGMAP_IRQ
+	depends on I2C
+	help
+	  Say Y or M here to support the MediaTek MT6375 SubPMIC, an I2C power
+	  management IC with a battery charger, a fuel gauge, a USB Type-C
+	  port controller and an ADC. This driver provides the register
+	  access and the interrupt controller shared by its function drivers.
+
 config MFD_MT6370
 	tristate "MediaTek MT6370 SubPMIC"
 	select MFD_CORE

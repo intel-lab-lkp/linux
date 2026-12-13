@@ -17361,6 +17361,15 @@ M:	Roman Vivchar <rva333@protonmail.com>
 S:	Maintained
 F:	drivers/nvmem/mt6323-efuse.c
 
+MEDIATEK MT6375 SUBPMIC DRIVERS
+M:	Venkat Yadlapati <venkat.yadlapati@yahoo.com>
+S:	Maintained
+F:	Documentation/devicetree/bindings/mfd/mediatek,mt6375.yaml
+F:	Documentation/devicetree/bindings/power/supply/mediatek,mt6375-*.yaml
+F:	Documentation/devicetree/bindings/usb/mediatek,mt6375-tcpc.yaml
+F:	drivers/mfd/mt6375.c
+F:	include/dt-bindings/iio/adc/mediatek,mt6375-adc.h
+
 MEDIATEK MT6397 PMIC AUXADC DRIVER
 M:	Ryan Brue <ryanbrue.dev@gmail.com>
 L:	linux-iio@vger.kernel.org
