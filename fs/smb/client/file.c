@@ -44,6 +44,8 @@
 
 static int cifs_reopen_file(struct cifsFileInfo *cfile, bool can_flush,
 			    unsigned int flags);
+static int cifs_wait_writeback_killable(struct address_space *mapping,
+					loff_t start, loff_t end);
 
 bool cifs_io_stopped(struct cifs_io_subrequest *subreq)
 {
@@ -1997,6 +1999,18 @@ int cifs_close(struct inode *inode, struct file *file)
 	struct cifs_sb_info *cifs_sb = CIFS_SB(inode->i_sb);
 	struct cifs_deferred_close *dclose;
 	struct cifs_tcon *tcon;
+
+	if (file->private_data && (file->f_mode & FMODE_WRITE) &&
+	    !fatal_signal_pending(current) &&
+	    filemap_range_needs_writeback(inode->i_mapping, 0, LLONG_MAX)) {
+		if (current->flags & PF_KTHREAD) {
+			filemap_flush(inode->i_mapping);
+		} else {
+			filemap_fdatawrite(inode->i_mapping);
+			cifs_wait_writeback_killable(inode->i_mapping, 0,
+						     LLONG_MAX);
+		}
+	}
 
 	cifs_fscache_unuse_inode_cookie(inode, file->f_mode & FMODE_WRITE);
 
