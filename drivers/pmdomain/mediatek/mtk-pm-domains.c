@@ -271,7 +271,9 @@ static int scpsys_bus_protect_set(struct scpsys_domain *pd,
 					MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
 }
 
-static int scpsys_bus_protect_enable(struct scpsys_domain *pd, u8 flags)
+static int scpsys_bus_protect_disable(struct scpsys_domain *pd, u8 flags, int last);
+
+static int scpsys_bus_protect_enable(struct scpsys_domain *pd, u8 flags, bool rollback)
 {
 	for (int i = 0; i < SPM_MAX_BUS_PROT_DATA; i++) {
 		const struct scpsys_bus_prot_data *bpd = &pd->data->bp_cfg[i];
@@ -288,6 +290,14 @@ static int scpsys_bus_protect_enable(struct scpsys_domain *pd, u8 flags)
 			ret = scpsys_bus_protect_clear(pd, bpd);
 		else
 			ret = scpsys_bus_protect_set(pd, bpd);
+		if (ret && rollback) {
+			int undo = scpsys_bus_protect_disable(pd, flags, i);
+
+			dev_warn_ratelimited(pd->scpsys->dev,
+					     "%s: bus protection %#x at %#x failed: %d (rollback %d)\n",
+					     pd->genpd.name, bpd->bus_prot_set_clr_mask,
+					     bpd->bus_prot_sta, ret, undo);
+		}
 		if (ret)
 			return ret;
 	}
@@ -295,9 +305,9 @@ static int scpsys_bus_protect_enable(struct scpsys_domain *pd, u8 flags)
 	return 0;
 }
 
-static int scpsys_bus_protect_disable(struct scpsys_domain *pd, u8 flags)
+static int scpsys_bus_protect_disable(struct scpsys_domain *pd, u8 flags, int last)
 {
-	for (int i = SPM_MAX_BUS_PROT_DATA - 1; i >= 0; i--) {
+	for (int i = last; i >= 0; i--) {
 		const struct scpsys_bus_prot_data *bpd = &pd->data->bp_cfg[i];
 		int ret;
 
@@ -743,7 +753,7 @@ static int scpsys_power_on(struct generic_pm_domain *genpd)
 	 * into two parts, one is set before subsys clocks enabled, and another
 	 * need to enable after subsys clocks enable.
 	 */
-	ret = scpsys_bus_protect_disable(pd, BUS_PROT_IGNORE_SUBCLK);
+	ret = scpsys_bus_protect_disable(pd, BUS_PROT_IGNORE_SUBCLK, SPM_MAX_BUS_PROT_DATA - 1);
 	if (ret < 0)
 		goto err_pwr_ack;
 
@@ -766,7 +776,7 @@ static int scpsys_power_on(struct generic_pm_domain *genpd)
 			goto err_disable_subsys_clks;
 	}
 
-	ret = scpsys_bus_protect_disable(pd, 0);
+	ret = scpsys_bus_protect_disable(pd, 0, SPM_MAX_BUS_PROT_DATA - 1);
 	if (ret < 0)
 		goto err_disable_sram;
 
@@ -780,7 +790,7 @@ static int scpsys_power_on(struct generic_pm_domain *genpd)
 	return 0;
 
 err_enable_bus_protect:
-	scpsys_bus_protect_enable(pd, 0);
+	scpsys_bus_protect_enable(pd, 0, false);
 err_disable_sram:
 	if (!MTK_SCPD_CAPS(pd, MTK_SCPD_SIMPLE_PWRSEQ) &&
 	    !MTK_SCPD_CAPS(pd, MTK_SCPD_MODEM_SECURE_PWRSEQ))
@@ -801,7 +811,8 @@ static int scpsys_power_off_internal(struct scpsys_domain *pd)
 	struct scpsys *scpsys = pd->scpsys;
 	int ret;
 
-	ret = scpsys_bus_protect_enable(pd, 0);
+	/* genpd leaves an unsuccessful power-off domain on. Restore its bus. */
+	ret = scpsys_bus_protect_enable(pd, 0, true);
 	if (ret < 0)
 		return ret;
 
@@ -821,7 +832,7 @@ static int scpsys_power_off_internal(struct scpsys_domain *pd)
 
 	clk_bulk_disable_unprepare(pd->num_subsys_clks, pd->subsys_clks);
 
-	ret = scpsys_bus_protect_enable(pd, BUS_PROT_IGNORE_SUBCLK);
+	ret = scpsys_bus_protect_enable(pd, BUS_PROT_IGNORE_SUBCLK, false);
 	if (ret < 0)
 		return ret;
 
