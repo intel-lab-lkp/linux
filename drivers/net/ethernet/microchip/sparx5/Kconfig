@@ -6,6 +6,7 @@ config SPARX5_SWITCH
 	depends on ARCH_SPARX5 || ARCH_LAN969X || COMPILE_TEST
 	depends on PTP_1588_CLOCK_OPTIONAL
 	depends on BRIDGE || BRIDGE=n
+	depends on IPV4 || !INET
 	select PHYLINK
 	select PHY_SPARX5_SERDES
 	select RESET_CONTROLLER

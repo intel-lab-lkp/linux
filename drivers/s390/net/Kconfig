@@ -62,6 +62,7 @@ config QETH_L3
 	def_tristate y
 	prompt "qeth layer 3 device support"
 	depends on QETH
+	depends on IPV4 || !INET
 	help
 	  Select this option to be able to run qeth devices in layer 3 mode.
 	  To compile as a module choose M. The module name is qeth_l3.
