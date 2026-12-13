@@ -1524,21 +1524,23 @@ static void vicodec_return_bufs(struct vb2_queue *q, u32 state)
 	struct vb2_v4l2_buffer *vbuf;
 
 	for (;;) {
+		struct media_request *req = NULL;
+
 		if (V4L2_TYPE_IS_OUTPUT(q->type))
 			vbuf = v4l2_m2m_src_buf_remove(ctx->fh.m2m_ctx);
 		else
 			vbuf = v4l2_m2m_dst_buf_remove(ctx->fh.m2m_ctx);
 		if (vbuf == NULL)
 			return;
-		if (ctx->is_stateless && V4L2_TYPE_IS_OUTPUT(q->type)) {
-			struct media_request *req = vbuf->vb2_buf.req_obj.req;
-
-			v4l2_ctrl_request_complete(req, &ctx->hdl);
-			media_request_manual_complete(req);
-		}
+		if (ctx->is_stateless && V4L2_TYPE_IS_OUTPUT(q->type))
+			req = vbuf->vb2_buf.req_obj.req;
 		spin_lock(ctx->lock);
 		v4l2_m2m_buf_done(vbuf, state);
 		spin_unlock(ctx->lock);
+		if (req) {
+			v4l2_ctrl_request_complete(req, &ctx->hdl);
+			media_request_manual_complete(req);
+		}
 	}
 }
 
