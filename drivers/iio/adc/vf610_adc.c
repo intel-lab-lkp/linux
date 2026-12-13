@@ -153,6 +153,7 @@ struct vf610_adc {
 	struct device *dev;
 	void __iomem *regs;
 	struct clk *clk;
+	int irq;
 
 	/* lock to protect against multiple access to the device */
 	struct mutex lock;
@@ -301,6 +302,16 @@ static void vf610_adc_calibration(struct vf610_adc *info)
 
 	if (!info->adc_feature.calibration)
 		return;
+
+	/*
+	 * Disable the interrupt and clear any pending conversion before
+	 * reinitializing the completion, so a stale interrupt cannot
+	 * complete the calibration wait early.
+	 */
+	writel(VF610_ADC_CONV_DISABLE, info->regs + VF610_REG_ADC_HC0);
+	readl(info->regs + VF610_REG_ADC_HS);
+	synchronize_irq(info->irq);
+	reinit_completion(&info->completion);
 
 	/* enable calibration interrupt */
 	hc_cfg = VF610_ADC_AIEN | VF610_ADC_CONV_DISABLE;
@@ -846,6 +857,9 @@ static int vf610_adc_probe(struct platform_device *pdev)
 	if (irq < 0)
 		return irq;
 
+	info->irq = irq;
+	init_completion(&info->completion);
+
 	ret = devm_request_irq(info->dev, irq,
 				vf610_adc_isr, 0,
 				dev_name(&pdev->dev), indio_dev);
@@ -876,8 +890,6 @@ static int vf610_adc_probe(struct platform_device *pdev)
 	device_property_read_u32(dev, "min-sample-time", &info->adc_feature.default_sample_time);
 
 	platform_set_drvdata(pdev, indio_dev);
-
-	init_completion(&info->completion);
 
 	indio_dev->name = dev_name(&pdev->dev);
 	indio_dev->info = &vf610_adc_iio_info;
