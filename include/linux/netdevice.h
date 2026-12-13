@@ -2119,6 +2119,8 @@ enum netdev_reg_state {
  *	@change_proto_down: device supports setting carrier via IFLA_PROTO_DOWN
  *	@netns_immutable: interface can't change network namespaces
  *	@fcoe_mtu:	device supports maximum FCoE MTU, 2158 bytes
+ *	@bql:		expose BQL sysfs although the device is IFF_NO_QUEUE or
+ *			lltx, must be set before register_netdevice()
  *
  *	@net_notifier_list:	List of per-net netdev notifier block
  *				that follow this device when it is moved
@@ -2546,6 +2548,7 @@ struct net_device {
 	 *	upper and can't be replaced or removed through this device.
 	 */
 	unsigned long		xdp_from_upper:1;
+	unsigned long		bql:1;
 
 	struct list_head	net_notifier_list;
 
