@@ -1639,7 +1639,18 @@ static ssize_t bql_set_stall_thrs(struct kobject *kobj, struct attribute *attr,
 		dql->last_reap = jiffies;
 	/* Force last_reap to be live */
 	smp_wmb();
-	dql->stall_thrs = value;
+	WRITE_ONCE(dql->stall_thrs, value);
+
+	/* Let every completion keep last_reap current from now on, see
+	 * dql_completed_batched()
+	 */
+	if (value) {
+		/* Pairs with the smp_mb() in __dql_completed_batched(), so
+		 * that it does not undo the reset
+		 */
+		smp_mb();
+		WRITE_ONCE(dql->coal_step_shift, 0);
+	}
 
 	return len;
 }
@@ -1706,9 +1717,67 @@ static struct netdev_queue_attribute bql_ ## NAME ## _attribute __ro_after_init 
 	= __ATTR(NAME, 0644,				\
 		 bql_show_ ## NAME, bql_set_ ## NAME)
 
-BQL_ATTR(limit, limit);
+static ssize_t bql_show_limit(struct kobject *kobj, struct attribute *attr,
+			      struct netdev_queue *queue, char *buf)
+{
+	return bql_show(buf, queue->dql.limit);
+}
+
+static ssize_t bql_set_limit(struct kobject *kobj, struct attribute *attr,
+			     struct netdev_queue *queue, const char *buf,
+			     size_t len)
+{
+	/* Read-only with coalescing, see dql_attr_is_visible(). The mode
+	 * alone does not enforce this, as it can be changed with chmod.
+	 */
+	if (queue->dev->bql_coal)
+		return -EOPNOTSUPP;
+
+	return bql_set(buf, len, &queue->dql.limit);
+}
+
+static struct netdev_queue_attribute bql_limit_attribute __ro_after_init =
+	__ATTR(limit, 0644, bql_show_limit, bql_set_limit);
+
 BQL_ATTR(limit_max, max_limit);
 BQL_ATTR(limit_min, min_limit);
+
+static ssize_t bql_show_coal_usecs(struct kobject *kobj, struct attribute *attr,
+				   struct netdev_queue *queue, char *buf)
+{
+	return sysfs_emit(buf, "%u\n", READ_ONCE(queue->dql.coal_usecs));
+}
+
+static ssize_t bql_set_coal_usecs(struct kobject *kobj, struct attribute *attr,
+				  struct netdev_queue *queue, const char *buf,
+				  size_t len)
+{
+	unsigned int value;
+	int err;
+
+	err = kstrtouint(buf, 10, &value);
+	if (err < 0)
+		return err;
+
+	if (value > DQL_COAL_MAX_USECS)
+		return -EINVAL;
+
+	WRITE_ONCE(queue->dql.coal_usecs, value);
+
+	/* Pass every completion on from now on, see dql_completed_batched() */
+	if (!value) {
+		/* Pairs with the smp_mb() in __dql_completed_batched(), so
+		 * that it does not undo the reset
+		 */
+		smp_mb();
+		WRITE_ONCE(queue->dql.coal_step_shift, 0);
+	}
+
+	return len;
+}
+
+static struct netdev_queue_attribute bql_coal_usecs_attribute __ro_after_init =
+	__ATTR(coal_usecs, 0644, bql_show_coal_usecs, bql_set_coal_usecs);
 
 static struct attribute *dql_attrs[] __ro_after_init = {
 	&bql_limit_attribute.attr,
@@ -1719,12 +1788,32 @@ static struct attribute *dql_attrs[] __ro_after_init = {
 	&bql_stall_thrs_attribute.attr,
 	&bql_stall_cnt_attribute.attr,
 	&bql_stall_max_attribute.attr,
+	&bql_coal_usecs_attribute.attr,
 	NULL
 };
+
+static umode_t dql_attr_is_visible(struct kobject *kobj,
+				   struct attribute *attr, int n)
+{
+	struct netdev_queue *queue = to_netdev_queue(kobj);
+
+	if (attr == &bql_coal_usecs_attribute.attr && !queue->dev->bql_coal)
+		return 0;
+
+	/* The starvation flush in dql_completed_batched() relies on ->limit
+	 * only being changed by DQL itself, or a held-back batch can keep the
+	 * queue stopped.
+	 */
+	if (attr == &bql_limit_attribute.attr && queue->dev->bql_coal)
+		return 0444;
+
+	return attr->mode;
+}
 
 static const struct attribute_group dql_group = {
 	.name  = "byte_queue_limits",
 	.attrs  = dql_attrs,
+	.is_visible = dql_attr_is_visible,
 };
 #else
 /* Fake declaration, all the code using it should be dead */

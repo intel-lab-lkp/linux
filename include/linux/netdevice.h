@@ -2121,6 +2121,8 @@ enum netdev_reg_state {
  *	@fcoe_mtu:	device supports maximum FCoE MTU, 2158 bytes
  *	@bql:		expose BQL sysfs although the device is IFF_NO_QUEUE or
  *			lltx, must be set before register_netdevice()
+ *	@bql_coal:	BQL completions are coalesced on all TX queues, see
+ *			netif_set_bql_coalesce_usecs()
  *
  *	@net_notifier_list:	List of per-net netdev notifier block
  *				that follow this device when it is moved
@@ -2549,6 +2551,7 @@ struct net_device {
 	 */
 	unsigned long		xdp_from_upper:1;
 	unsigned long		bql:1;
+	unsigned long		bql_coal:1;
 
 	struct list_head	net_notifier_list;
 
@@ -4083,11 +4086,71 @@ static inline void netdev_completed_queue(struct net_device *dev,
 	netdev_tx_completed_queue(netdev_get_tx_queue(dev, 0), pkts, bytes);
 }
 
+/**
+ *	netdev_tx_completed_queue_batched - report TX completions per packet
+ *	@dev_queue: network device queue
+ *	@pkts: number of packets (currently ignored)
+ *	@bytes: number of bytes dequeued from the device queue
+ *
+ *	Variant of netdev_tx_completed_queue() for software interfaces that
+ *	complete one packet at a time, which may call it per packet as DQL
+ *	batches the completions. The device must enable this with
+ *	netif_set_bql_coalesce_usecs() and then use it instead of
+ *	netdev_tx_completed_queue(). No barrier is needed after consuming a
+ *	packet, as DQL issues one before it applies a batch.
+ */
+static inline void
+netdev_tx_completed_queue_batched(struct netdev_queue *dev_queue,
+				  unsigned int pkts, unsigned int bytes)
+{
+#ifdef CONFIG_BQL
+	if (!dql_completed_batched(&dev_queue->dql, bytes))
+		return;
+
+	/* Same as in netdev_tx_completed_queue() */
+	smp_mb();
+
+	if (unlikely(dql_avail(&dev_queue->dql) < 0))
+		return;
+
+	if (test_and_clear_bit(__QUEUE_STATE_STACK_XOFF, &dev_queue->state))
+		netif_schedule_queue(dev_queue);
+#endif
+}
+
 static inline void netdev_tx_reset_queue(struct netdev_queue *q)
 {
 #ifdef CONFIG_BQL
 	clear_bit(__QUEUE_STATE_STACK_XOFF, &q->state);
 	dql_reset(&q->dql);
+#endif
+}
+
+/**
+ * netif_set_bql_coalesce_usecs - set the BQL completion coalescing window
+ * @dev: network device
+ * @usecs: window in microseconds, 0 disables coalescing
+ *
+ * Enable DQL completion coalescing on all TX queues of @dev, which must then
+ * report completions with netdev_tx_completed_queue_batched(). This also lets
+ * userspace change the window per queue through byte_queue_limits/coal_usecs,
+ * and makes byte_queue_limits/limit read-only. Must be called before
+ * register_netdevice(), as both sysfs attributes are set up at registration.
+ * IFF_NO_QUEUE and lltx devices also need dev->bql for both attributes.
+ * @usecs must not exceed DQL_COAL_MAX_USECS, larger values are clamped.
+ */
+static inline void netif_set_bql_coalesce_usecs(struct net_device *dev,
+						unsigned int usecs)
+{
+#ifdef CONFIG_BQL
+	unsigned int i;
+
+	if (WARN_ON_ONCE(usecs > DQL_COAL_MAX_USECS))
+		usecs = DQL_COAL_MAX_USECS;
+
+	dev->bql_coal = 1;
+	for (i = 0; i < dev->num_tx_queues; i++)
+		WRITE_ONCE(netdev_get_tx_queue(dev, i)->dql.coal_usecs, usecs);
 #endif
 }
 
