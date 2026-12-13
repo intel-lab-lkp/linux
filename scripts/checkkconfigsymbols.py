@@ -13,6 +13,7 @@ import difflib
 import os
 import re
 import signal
+import string
 import subprocess
 import sys
 from multiprocessing import Pool, cpu_count
@@ -27,6 +28,7 @@ DEFAULT = r"default\s+.*?(?:if\s.+){,1}"
 STMT = (r"^\s*(?:if|select|imply|depends\s+on|visible\s+if|(?:"
         + DEFAULT + r"))\s+" + EXPR)
 SOURCE_SYMBOL = r"(?:\W|\b)+[D]{,1}CONFIG_(" + SYMBOL + r")"
+KCONFIG_WORD_CHARS = string.ascii_letters + string.digits + "_-$"
 
 # regex objects
 REGEX_FILE_KCONFIG = re.compile(r".*Kconfig[\.\w+\-]*$")
@@ -35,6 +37,11 @@ REGEX_SOURCE_SYMBOL = re.compile(SOURCE_SYMBOL)
 REGEX_KCONFIG_DEF = re.compile(DEF)
 REGEX_KCONFIG_EXPR = re.compile(EXPR)
 REGEX_KCONFIG_STMT = re.compile(STMT)
+REGEX_KCONFIG_TYPE_DEFAULT = re.compile(r"^\s*def_(?:bool|tristate)(?![\w$-])")
+REGEX_KCONFIG_HELP = re.compile(r"^[ \t]*help[ \t]*(?:#.*|\\)?$")
+REGEX_TYPE_DEFAULT_TOKEN = re.compile(r"""#|\\$|\$\(|["']""")
+REGEX_KCONFIG_WORD = re.compile("[" + re.escape(KCONFIG_WORD_CHARS) + "]+")
+REGEX_KCONFIG_SYMBOL_WORD = re.compile(r"[a-z_]*[A-Z0-9][a-z_]*[A-Z0-9]\w*")
 REGEX_FILTER_SYMBOLS = re.compile(r"[A-Za-z0-9]$")
 REGEX_NUMERIC = re.compile(r"0[xX][0-9a-fA-F]+|[0-9]+")
 REGEX_QUOTES = re.compile("(\"(.*?)\")")
@@ -411,6 +418,63 @@ def get_symbols_in_line(line):
     return REGEX_SYMBOL.findall(line)
 
 
+def get_kconfig_macro_end(line, pos):
+    """Skip a macro body, starting just after its opening parenthesis."""
+    depth = 1
+    while depth and pos < len(line):
+        if line[pos] == "(":
+            depth += 1
+        elif line[pos] == ")":
+            depth -= 1
+        pos += 1
+    return pos
+
+
+def get_kconfig_string_end(line, pos, quote):
+    """Skip a quoted string, including any macros inside it."""
+    while pos < len(line):
+        if line[pos] == quote:
+            return pos + 1
+        if line[pos] == "\\":
+            pos += 2
+        elif line.startswith("$(", pos):
+            pos = get_kconfig_macro_end(line, pos + 2)
+        else:
+            pos += 1
+    return pos
+
+
+def get_type_default_symbols(line, remaining_lines):
+    """Return explicit symbol references in a def_bool or def_tristate."""
+    parts = []
+    pos = 0
+    while match := REGEX_TYPE_DEFAULT_TOKEN.search(line, pos):
+        parts.append(line[pos:match.start()])
+        pos = match.end()
+        token = match.group()
+        if token == "#":
+            break
+        if token == "\\":
+            _, line = next(remaining_lines, (None, ""))
+            line = line.rstrip("\n")
+            pos = 0
+        elif token == "$(":
+            # A macro can expand within a word. Ignore the whole word.
+            parts[-1] = parts[-1].rstrip(KCONFIG_WORD_CHARS)
+            pos = get_kconfig_macro_end(line, pos)
+            while (pos < len(line) and line[pos] in KCONFIG_WORD_CHARS
+                   and not line.startswith("$(", pos)):
+                pos += 1
+        else:
+            pos = get_kconfig_string_end(line, pos, token)
+    else:
+        parts.append(line[pos:])
+
+    return {word for word in REGEX_KCONFIG_WORD.findall(" ".join(parts))
+            if REGEX_KCONFIG_SYMBOL_WORD.fullmatch(word)
+            and not REGEX_NUMERIC.fullmatch(word)}
+
+
 def parse_kconfig_files(args):
     """Parse kconfig files and return tuple of defined and references Kconfig
     symbols.  Note, @args is a tuple of a list of files and the @ignore
@@ -442,9 +506,32 @@ def parse_kconfig_file(kfile):
     with open(kfile, "r", encoding='utf-8', errors='replace') as stream:
         lines = stream.readlines()
 
-    for i in range(len(lines)):
-        line = lines[i]
+    remaining_lines = iter(enumerate(lines))
+    help_start = None
+    help_indent = 0
+    for i, line in remaining_lines:
         line = line.strip('\n')
+        if help_start is not None and line.strip():
+            expanded = line.expandtabs()
+            indent = len(expanded) - len(expanded.lstrip(" "))
+            # A non-indented line ends help after its first physical line.
+            if indent < help_indent or (not indent and i > help_start + 1):
+                help_start = None
+            elif not help_indent:
+                help_indent = indent
+
+        if help_start is None:
+            if REGEX_KCONFIG_HELP.match(line):
+                while line.endswith("\\") and "#" not in line:
+                    i, line = next(remaining_lines, (i, ""))
+                    line = line.rstrip("\n")
+                # The first nonempty help line sets the indentation.
+                help_start = i
+                help_indent = 0
+            elif REGEX_KCONFIG_TYPE_DEFAULT.match(line):
+                references.extend(get_type_default_symbols(line, remaining_lines))
+                continue
+
         line = line.split("#")[0]  # ignore comments
 
         if REGEX_KCONFIG_DEF.match(line):
