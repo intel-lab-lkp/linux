@@ -203,6 +203,12 @@ extern struct vm_layout vm_layout;
 #endif
 #define ident_map_size		vm_layout.identity_size
 
+/*
+ * The identity mapping and the vmemmap only cover ident_map_size.  This is
+ * the maximum physical address for which the kernel can create struct pages.
+ */
+#define DIRECT_MAP_PHYSMEM_END (ident_map_size - 1)
+
 static inline unsigned long kaslr_offset(void)
 {
 	return __kaslr_offset;
