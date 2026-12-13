@@ -637,7 +637,9 @@ bool bch_alloc_sectors(struct cache_set *c,
 	for (i = 0; i < KEY_PTRS(&b->key); i++)
 		k->ptr[i] = b->key.ptr[i];
 
-	sectors = min(sectors, b->sectors_free);
+	sectors = min3(sectors, b->sectors_free,
+		       round_down((1U << KEY_SIZE_BITS) - 1,
+				  c->cache->sb.block_size));
 
 	SET_KEY_OFFSET(k, KEY_OFFSET(k) + sectors);
 	SET_KEY_SIZE(k, sectors);
