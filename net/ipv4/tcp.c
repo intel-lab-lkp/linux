@@ -4894,13 +4894,16 @@ int tcp_getsockopt(struct sock *sk, int level, int optname, char __user *optval,
 void tcp_md5_hash_skb_data(struct md5_ctx *ctx, const struct sk_buff *skb,
 			   unsigned int header_len)
 {
+	const u8 *data = skb->data;
 	const unsigned int head_data_len = skb_headlen(skb) > header_len ?
 					   skb_headlen(skb) - header_len : 0;
 	const struct skb_shared_info *shi = skb_shinfo(skb);
 	struct sk_buff *frag_iter;
 	unsigned int i;
 
-	md5_update(ctx, (const u8 *)tcp_hdr(skb) + header_len, head_data_len);
+	if (header_len)
+		data = (const u8 *)tcp_hdr(skb) + header_len;
+	md5_update(ctx, data, head_data_len);
 
 	for (i = 0; i < shi->nr_frags; ++i) {
 		const skb_frag_t *f = &shi->frags[i];
