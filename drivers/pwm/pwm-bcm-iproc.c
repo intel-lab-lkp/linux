@@ -97,7 +97,7 @@ static int iproc_pwmc_get_state(struct pwm_chip *chip, struct pwm_device *pwm,
 	prescale = value >> IPROC_PWM_PRESCALE_SHIFT(pwm->hwpwm);
 	prescale &= IPROC_PWM_PRESCALE_MAX;
 
-	multi = NSEC_PER_SEC * (prescale + 1);
+	multi = (u64)NSEC_PER_SEC * (prescale + 1);
 
 	value = readl(ip->base + IPROC_PWM_PERIOD_OFFSET(pwm->hwpwm));
 	tmp = (value & IPROC_PWM_PERIOD_MAX) * multi;
@@ -133,7 +133,7 @@ static int iproc_pwmc_apply(struct pwm_chip *chip, struct pwm_device *pwm,
 	while (1) {
 		u64 value, div;
 
-		div = NSEC_PER_SEC * (prescale + 1);
+		div = (u64)NSEC_PER_SEC * (prescale + 1);
 		value = rate * state->period;
 		period = div64_u64(value, div);
 		value = rate * state->duty_cycle;
