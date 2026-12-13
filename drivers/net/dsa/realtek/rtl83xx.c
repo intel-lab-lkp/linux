@@ -538,12 +538,41 @@ void rtl83xx_port_bridge_leave(struct dsa_switch *ds, int port,
 EXPORT_SYMBOL_NS_GPL(rtl83xx_port_bridge_leave, "REALTEK_DSA");
 
 /**
- * rtl83xx_port_fast_age() - flush dynamic FDB entries learned on a port
+ * rtl83xx_port_fast_age_checked() - flush dynamic FDB entries on a port
  * @ds: DSA switch instance
  * @port: port index
  *
  * This function requests the switch to age out dynamic FDB entries learned on
  * @port.
+ *
+ * Context: Can sleep.
+ * Return: 0 on success, -EOPNOTSUPP if priv->ops->l2_flush is not defined,
+ * or another negative error code on failure.
+ */
+int rtl83xx_port_fast_age_checked(struct dsa_switch *ds, int port)
+{
+	struct realtek_priv *priv = ds->priv;
+	int ret;
+
+	if (!priv->ops->l2_flush)
+		return -EOPNOTSUPP;
+
+	dev_dbg(priv->dev, "fast_age port %d\n", port);
+
+	mutex_lock(&priv->l2_lock);
+	ret = priv->ops->l2_flush(priv, port, 0);
+	mutex_unlock(&priv->l2_lock);
+
+	return ret;
+}
+EXPORT_SYMBOL_NS_GPL(rtl83xx_port_fast_age_checked, "REALTEK_DSA");
+
+/**
+ * rtl83xx_port_fast_age() - flush dynamic FDB entries learned on a port
+ * @ds: DSA switch instance
+ * @port: port index
+ *
+ * Wrapper around rtl83xx_port_fast_age_checked() that only logs errors.
  *
  * Context: Can sleep.
  * Return: Nothing.
@@ -553,16 +582,12 @@ void rtl83xx_port_fast_age(struct dsa_switch *ds, int port)
 	struct realtek_priv *priv = ds->priv;
 	int ret;
 
-	if (!priv->ops->l2_flush) {
+	ret = rtl83xx_port_fast_age_checked(ds, port);
+	if (ret == -EOPNOTSUPP) {
 		dev_warn_once(priv->dev, "l2_flush op not defined\n");
 		return;
 	}
 
-	dev_dbg(priv->dev, "fast_age port %d\n", port);
-
-	mutex_lock(&priv->l2_lock);
-	ret = priv->ops->l2_flush(priv, port, 0);
-	mutex_unlock(&priv->l2_lock);
 	if (ret)
 		dev_err(priv->dev, "failed to fast age on port %d: %d\n", port,
 			ret);
