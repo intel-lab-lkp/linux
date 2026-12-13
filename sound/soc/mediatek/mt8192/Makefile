@@ -9,7 +9,8 @@ snd-soc-mt8192-afe-y := \
 	mt8192-afe-control.o \
 	mt8192-dai-i2s.o \
 	mt8192-dai-pcm.o \
-	mt8192-dai-tdm.o
+	mt8192-dai-tdm.o \
+	mt8192-dai-etdm.o
 
 obj-$(CONFIG_SND_SOC_MT8192) += snd-soc-mt8192-afe.o
 obj-$(CONFIG_SND_SOC_MT8192_MT6359_RT1015_RT5682) += \

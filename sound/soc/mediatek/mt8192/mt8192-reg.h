@@ -3126,6 +3126,54 @@ enum {
 
 #define AFE_MAX_REGISTER AFE_SECURE_MASK_TINY_CONN7
 
+/* MT6983 */
+#define AFE_CONN62                                     0x1410
+#define AFE_CONN63                                     0x1414
+#define AFE_CONN64                                     0x1418
+#define AFE_CONN65                                     0x141c
+#define ETDM_OUT1_CON0                                 0x1454
+#define ETDM_OUT1_CON1                                 0x1458
+#define ETDM_OUT1_CON2                                 0x145c
+#define ETDM_OUT1_CON3                                 0x1460
+#define ETDM_OUT1_CON4                                 0x1464
+#define ETDM_0_3_COWORK_CON0                           0x18b0
+#define ETDM_0_3_COWORK_CON1                           0x18b4
+
+/* ETDM_OUT1_CON0 */
+#define ETDM_OUT_EN_SFT                                0
+#define ETDM_FMT_SFT                                   6
+#define ETDM_FMT_MASK_SFT                              (0x7 << 6)
+#define ETDM_BIT_LENGTH_SFT                            11
+#define ETDM_BIT_LENGTH_MASK_SFT                       (0x1f << 11)
+#define ETDM_WORD_LENGTH_SFT                           16
+#define ETDM_WORD_LENGTH_MASK_SFT                      (0x1f << 16)
+#define ETDM_CH_NUM_SFT                                23
+#define ETDM_CH_NUM_MASK_SFT                           (0x1f << 23)
+#define ETDM_RELATCH_DOMAIN_SFT                        28
+#define ETDM_RELATCH_DOMAIN_MASK_SFT                   (0x7 << 28)
+/* ETDM_OUT1_CON1 */
+#define ETDM_INITIAL_COUNT_SFT                         0
+#define ETDM_INITIAL_COUNT_MASK_SFT                    (0x1f << 0)
+#define ETDM_INITIAL_POINT_SFT                         5
+#define ETDM_INITIAL_POINT_MASK_SFT                    (0x1f << 5)
+#define ETDM_LRCK_RESET_SFT                            15
+#define ETDM_LRCK_RESET_MASK_SFT                       (0x1 << 15)
+/* ETDM_OUT1_CON4 */
+#define ETDM_OUT_FS_TIMING_SEL_SFT                     0
+#define ETDM_OUT_FS_TIMING_SEL_MASK_SFT                (0x1f << 0)
+#define ETDM_OUT_CLOCK_SOURCE_SEL_SFT                  6
+#define ETDM_OUT_CLOCK_SOURCE_SEL_MASK_SFT             (0x7 << 6)
+#define ETDM_OUT_INTERCONN_EN_SEL_SFT                  24
+#define ETDM_OUT_INTERCONN_EN_SEL_MASK_SFT             (0x1f << 24)
+/* ETDM_0_3_COWORK_CON0 */
+#define ETDM_OUT0_SLAVE_SEL_SFT                        8
+#define ETDM_OUT0_SLAVE_SEL_MASK_SFT                   (0xf << 8)
+#define ETDM_OUT1_SLAVE_SEL_SFT                        20
+#define ETDM_OUT1_SLAVE_SEL_MASK_SFT                   (0xf << 20)
+/* ETDM_0_3_COWORK_CON1 */
+#define ETDM_OUT0_INTERCONN_MUX_SEL_SFT                25
+#define ETDM_OUT0_INTERCONN_MUX_SEL_MASK_SFT           (0x1 << 25)
+
 #define AFE_IRQ_STATUS_BITS 0x87FFFFFF
 #define AFE_IRQ_CNT_SHIFT 0
 #define AFE_IRQ_CNT_MASK 0x3ffff

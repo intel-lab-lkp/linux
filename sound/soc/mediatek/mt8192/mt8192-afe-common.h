@@ -62,6 +62,7 @@ enum {
 	MT8192_DAI_PCM_1,
 	MT8192_DAI_PCM_2,
 	MT8192_DAI_TDM,
+	MT8192_DAI_ETDM_OUT,
 	MT8192_DAI_NUM,
 };
 
@@ -133,6 +134,7 @@ struct clk;
  * @max_register: highest AFE register
  * @has_audiosys_reset: the AFE has an "audiosys" reset
  * @has_infra_dcm: the bus DCM of the AFE is controlled in infracfg
+ * @has_etdm: the AFE has the enhanced TDM interfaces (MT6983)
  * @own_regmap: the AFE has its own MMIO regmap, not the one of its parent
  */
 struct mt8192_afe_data {
@@ -140,6 +142,7 @@ struct mt8192_afe_data {
 	unsigned int max_register;
 	bool has_audiosys_reset;
 	bool has_infra_dcm;
+	bool has_etdm;
 	bool own_regmap;
 };
 
@@ -173,6 +176,7 @@ int mt8192_dai_adda_register(struct mtk_base_afe *afe);
 int mt8192_dai_i2s_register(struct mtk_base_afe *afe);
 int mt8192_dai_pcm_register(struct mtk_base_afe *afe);
 int mt8192_dai_tdm_register(struct mtk_base_afe *afe);
+int mt8192_dai_etdm_register(struct mtk_base_afe *afe);
 
 int mt8192_dai_i2s_set_share(struct mtk_base_afe *afe, const char *main_i2s_name,
 			     const char *secondary_i2s_name);
