@@ -52,7 +52,7 @@ static struct drm_display_mode *find_preferred_mode(struct drm_connector *connec
 
 	mutex_lock(&drm->mode_config.mutex);
 	preferred = list_first_entry_or_null(&connector->modes, struct drm_display_mode, head);
-	list_for_each_entry(mode, &connector->modes, head)
+	drm_connector_for_each_mode(mode, connector)
 		if (mode->type & DRM_MODE_TYPE_PREFERRED)
 			preferred = mode;
 	mutex_unlock(&drm->mode_config.mutex);
@@ -66,7 +66,7 @@ static struct drm_display_mode *find_420_only_mode(struct drm_connector *connect
 	struct drm_display_mode *mode;
 
 	mutex_lock(&drm->mode_config.mutex);
-	list_for_each_entry(mode, &connector->modes, head) {
+	drm_connector_for_each_mode(mode, connector) {
 		if (drm_mode_is_420_only(&connector->display_info, mode)) {
 			mutex_unlock(&drm->mode_config.mutex);
 			return mode;
@@ -83,7 +83,7 @@ static struct drm_display_mode *find_420_also_mode(struct drm_connector *connect
 	struct drm_display_mode *mode;
 
 	mutex_lock(&drm->mode_config.mutex);
-	list_for_each_entry(mode, &connector->modes, head) {
+	drm_connector_for_each_mode(mode, connector) {
 		if (drm_mode_is_420_also(&connector->display_info, mode)) {
 			mutex_unlock(&drm->mode_config.mutex);
 			return mode;
