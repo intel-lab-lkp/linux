@@ -236,8 +236,8 @@ int mt7601u_write_reg_pairs(struct mt7601u_dev *dev, u32 base,
 	return mt7601u_write_reg_pairs(dev, base, data + cnt, n - cnt);
 }
 
-int mt7601u_burst_write_regs(struct mt7601u_dev *dev, u32 offset,
-			     const u32 *data, int n)
+static int mt7601u_burst_write(struct mt7601u_dev *dev, u32 offset,
+			       const void *data, int n, bool raw)
 {
 	const int max_regs_per_cmd = INBAND_PACKET_MAX_LEN / 4 - 1;
 	struct sk_buff *skb;
@@ -254,15 +254,37 @@ int mt7601u_burst_write_regs(struct mt7601u_dev *dev, u32 offset,
 	skb_reserve(skb, MT_DMA_HDR_LEN);
 
 	skb_put_le32(skb, MT_MCU_MEMMAP_WLAN + offset);
-	for (i = 0; i < cnt; i++)
-		skb_put_le32(skb, data[i]);
+	/* Keys and IVs are byte strings, already in device order. */
+	if (raw) {
+		skb_put_data(skb, data, cnt * 4);
+	} else {
+		const u32 *regs = data;
+
+		for (i = 0; i < cnt; i++)
+			skb_put_le32(skb, regs[i]);
+	}
 
 	ret = mt7601u_mcu_msg_send(dev, skb, CMD_BURST_WRITE, cnt == n);
 	if (ret)
 		return ret;
 
-	return mt7601u_burst_write_regs(dev, offset + cnt * 4,
-					data + cnt, n - cnt);
+	return mt7601u_burst_write(dev, offset + cnt * 4,
+				   (const u8 *)data + cnt * 4, n - cnt, raw);
+}
+
+int mt7601u_burst_write_regs(struct mt7601u_dev *dev, u32 offset,
+			     const u32 *data, int n)
+{
+	return mt7601u_burst_write(dev, offset, data, n, false);
+}
+
+void mt7601u_wr_copy(struct mt7601u_dev *dev, u32 offset,
+		     const void *data, int len)
+{
+	WARN_ONCE(offset & 3, "unaligned write copy off:%08x", offset);
+	WARN_ONCE(len & 3, "short write copy off:%08x", offset);
+
+	mt7601u_burst_write(dev, offset, data, len / 4, true);
 }
 
 struct mt76_fw_header {

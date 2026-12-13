@@ -210,15 +210,6 @@ u32 mt7601u_rmc(struct mt7601u_dev *dev, u32 offset, u32 mask, u32 val)
 	return val;
 }
 
-void mt7601u_wr_copy(struct mt7601u_dev *dev, u32 offset,
-		     const void *data, int len)
-{
-	WARN_ONCE(offset & 3, "unaligned write copy off:%08x", offset);
-	WARN_ONCE(len & 3, "short write copy off:%08x", offset);
-
-	mt7601u_burst_write_regs(dev, offset, data, len / 4);
-}
-
 void mt7601u_addr_wr(struct mt7601u_dev *dev, const u32 offset, const u8 *addr)
 {
 	mt7601u_wr(dev, offset, get_unaligned_le32(addr));
