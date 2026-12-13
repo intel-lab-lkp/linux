@@ -384,6 +384,36 @@ config COMMON_CLK_MT6983
 	  They are needed by nearly every peripheral of the SoC, so say Y
 	  here when building a kernel for an MT6983 based device.
 
+config COMMON_CLK_MT6983_AUDSYS
+	tristate "Clock driver for MediaTek MT6983 audsys"
+	depends on COMMON_CLK_MT6983
+	default COMMON_CLK_MT6983
+	help
+	  This driver supports the clock gates of the MediaTek MT6983
+	  audio subsystem, which feed the audio front end, its interfaces
+	  and the audio codec connection.
+	  Say Y or M here if you want audio on an MT6983 based device.
+
+config COMMON_CLK_MT6983_IMP_IIC_WRAP
+	tristate "Clock driver for MediaTek MT6983 imp_iic_wrap"
+	depends on COMMON_CLK_MT6983
+	default COMMON_CLK_MT6983
+	help
+	  This driver supports the clock gates of the MediaTek MT6983
+	  IMP IIC wrappers, which feed the I2C controllers of the SoC.
+	  Most boards have their PMIC companions, sensors and touch
+	  controllers on I2C, so say Y or M here.
+
+config COMMON_CLK_MT6983_UFS
+	tristate "Clock driver for MediaTek MT6983 ufscfg"
+	depends on COMMON_CLK_MT6983
+	default COMMON_CLK_MT6983 && SCSI_UFS_MEDIATEK
+	help
+	  This driver supports the clock gates and resets of the
+	  MediaTek MT6983 UFS host controller and its M-PHY, in the
+	  UFSCFG_AO and UFSCFG_PDN blocks.
+	  Say Y or M here if the device boots from UFS storage.
+
 
 config COMMON_CLK_MT7622
 	tristate "Clock driver for MediaTek MT7622"
