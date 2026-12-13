@@ -38,6 +38,15 @@ enum {
 
 #define SDM_AUTO_RESET_THRESHOLD 0x190000
 
+#define MT6983_AFE_ADDA_MTKAIFV4_RX_CFG0		0x07c4
+#define MT6983_AFE_ADDA_MTKAIF_SYNCWORD_CFG	0x0e14
+#define MT6983_MTKAIF_RX_ADDA_EN			BIT(9)
+#define MT6983_MTKAIF_RX_PROTOCOL3		BIT(11)
+#define MT6983_MTKAIF_RX_48KHZ			(5 << 4)
+#define MT6983_MTKAIF_RX_FOUR_CHANNELS		BIT(1)
+#define MT6983_MTKAIF_RX_EN			BIT(0)
+#define MT6983_MTKAIF_MISO1_SYNC_DISABLE		BIT(15)
+
 /* dai component */
 static const struct snd_kcontrol_new mtk_adda_dl_ch1_mix[] = {
 	SOC_DAPM_SINGLE_AUTODISABLE("DL1_CH1", AFE_CONN3, I_DL1_CH1, 1, 0),
@@ -220,6 +229,14 @@ static int mtk_adda_ul_event(struct snd_soc_dapm_widget *w,
 	int mtkaif_dmic = afe_priv->mtkaif_dmic;
 	int ret;
 
+	if (afe_priv->data->mtkaif_v4) {
+		if (event == SND_SOC_DAPM_POST_PMD)
+			return regmap_clear_bits(afe->regmap,
+						 MT6983_AFE_ADDA_MTKAIFV4_RX_CFG0,
+						 MT6983_MTKAIF_RX_EN);
+		return 0;
+	}
+
 	switch (event) {
 	case SND_SOC_DAPM_PRE_PMU:
 		ret = mt8192_afe_gpio_request(afe->dev, true, MT8192_DAI_ADDA, 1);
@@ -330,6 +347,8 @@ static int mtk_adda_pad_top_event(struct snd_soc_dapm_widget *w,
 
 	switch (event) {
 	case SND_SOC_DAPM_PRE_PMU:
+		if (afe_priv->data->mtkaif_v4)
+			return regmap_write(afe->regmap, AFE_AUD_PAD_TOP, 0xb8);
 		if (afe_priv->mtkaif_protocol == MTKAIF_PROTOCOL_2_CLK_P2)
 			regmap_write(afe->regmap, AFE_AUD_PAD_TOP, 0x38);
 		else
@@ -351,6 +370,21 @@ static int mtk_adda_mtkaif_cfg_event(struct snd_soc_dapm_widget *w,
 	struct mt8192_afe_private *afe_priv = afe->platform_priv;
 	int delay_data;
 	int delay_cycle;
+
+	if (event == SND_SOC_DAPM_PRE_PMU &&
+	    afe_priv->data->mtkaif_v4) {
+		unsigned int rx = MT6983_MTKAIF_RX_ADDA_EN | MT6983_MTKAIF_RX_PROTOCOL3 |
+				  MT6983_MTKAIF_RX_48KHZ | MT6983_MTKAIF_RX_FOUR_CHANNELS |
+				  MT6983_MTKAIF_RX_EN;
+		int ret;
+
+		/* Only the first MTKAIF data line is used: don't sync on the second */
+		ret = regmap_set_bits(afe->regmap, MT6983_AFE_ADDA_MTKAIF_SYNCWORD_CFG,
+				      MT6983_MTKAIF_MISO1_SYNC_DISABLE);
+		if (ret)
+			return ret;
+		return regmap_write(afe->regmap, MT6983_AFE_ADDA_MTKAIFV4_RX_CFG0, rx);
+	}
 
 	switch (event) {
 	case SND_SOC_DAPM_PRE_PMU:

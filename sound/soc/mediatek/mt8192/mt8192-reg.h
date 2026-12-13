@@ -3127,6 +3127,10 @@ enum {
 #define AFE_MAX_REGISTER AFE_SECURE_MASK_TINY_CONN7
 
 /* MT6983 */
+#define AFE_AGENT_ON                                   0x1b00
+#define AFE_AGENT_ON_SET                               0x1b04
+#define AFE_AGENT_ON_CLR                               0x1b08
+
 #define AFE_CONN62                                     0x1410
 #define AFE_CONN63                                     0x1414
 #define AFE_CONN64                                     0x1418
