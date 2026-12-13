@@ -1727,7 +1727,7 @@
 			device_type = "pci";
 			linux,pci-domain = <0>;
 			bus-range = <0x00 0xff>;
-			num-lanes = <2>;
+			num-lanes = <1>;
 
 			#address-cells = <3>;
 			#size-cells = <2>;
@@ -1806,7 +1806,7 @@
 		};
 
 		pcie0_phy: phy@1c06000 {
-			compatible = "qcom,sc8180x-qmp-pcie-phy";
+			compatible = "qcom,sm8150-qmp-gen3x1-pcie-phy";
 			reg = <0 0x01c06000 0 0x1000>;
 			clocks = <&gcc GCC_PCIE_PHY_AUX_CLK>,
 				 <&gcc GCC_PCIE_0_CFG_AHB_CLK>,
