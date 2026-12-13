@@ -2337,8 +2337,26 @@ static void sync_request_write(struct mddev *mddev, struct r10bio *r10_bio)
 		    sync_copy_valid(conf, r10_bio, i))
 			break;
 
-	if (i == conf->copies)
+	if (i == conf->copies) {
+		/*
+		 * No valid copy could be read. Mark the row bad on a member
+		 * that is not Faulty and not recovered here, like
+		 * fix_recovery_read_error().
+		 */
+		for (i = 0; i < conf->copies; i++) {
+			struct md_rdev *rdev;
+
+			if (r10_bio->devs[i].bio->bi_end_io != end_sync_read)
+				continue;
+			rdev = conf->mirrors[r10_bio->devs[i].devnum].rdev;
+			if (test_bit(Faulty, &rdev->flags) ||
+			    sync_copy_valid(conf, r10_bio, i))
+				continue;
+			rdev_set_badblocks(rdev, r10_bio->devs[i].addr,
+					   r10_bio->sectors, 0);
+		}
 		goto done;
+	}
 
 	first = i;
 	fbio = r10_bio->devs[i].bio;
