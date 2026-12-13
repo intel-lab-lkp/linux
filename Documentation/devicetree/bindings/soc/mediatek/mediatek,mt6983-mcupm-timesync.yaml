@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/mediatek/mediatek,mt6983-mcupm-timesync.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6983 CPU power management microcontroller timer mailbox
+
+maintainers:
+  - Venkat Yadlapati <venkat.yadlapati@yahoo.com>
+
+description:
+  The MT6983 CPU power management microcontroller uses a dedicated mailbox
+  window to correlate the ARM architectural counter with the host kernel's
+  timer reference. The firmware waits for the first reference during CPU idle
+  initialization.
+
+properties:
+  compatible:
+    const: mediatek,mt6983-mcupm-timesync
+
+  reg:
+    maxItems: 1
+
+required:
+  - compatible
+  - reg
+
+additionalProperties: false
+
+examples:
+  - |
+    mcupm@c0afdb0 {
+        compatible = "mediatek,mt6983-mcupm-timesync";
+        reg = <0x0c0afdb0 0x10>;
+    };
