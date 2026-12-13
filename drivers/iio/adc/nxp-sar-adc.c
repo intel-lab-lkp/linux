@@ -917,6 +917,7 @@ static int nxp_sar_adc_probe(struct platform_device *pdev)
 	info = iio_priv(indio_dev);
 	info->vref_mV = data->vref_mV;
 	spin_lock_init(&info->lock);
+	init_completion(&info->completion);
 	info->regs = devm_platform_get_and_ioremap_resource(pdev, 0, &mem);
 	if (IS_ERR(info->regs))
 		return dev_err_probe(dev, PTR_ERR(info->regs),
@@ -928,19 +929,17 @@ static int nxp_sar_adc_probe(struct platform_device *pdev)
 	if (irq < 0)
 		return irq;
 
-	ret = devm_request_irq(dev, irq, nxp_sar_adc_isr, 0, dev_name(dev),
-			       indio_dev);
-	if (ret < 0)
-		return ret;
-
 	info->clk = devm_clk_get_enabled(dev, NULL);
 	if (IS_ERR(info->clk))
 		return dev_err_probe(dev, PTR_ERR(info->clk),
 				     "Failed to get the clock\n");
 
-	platform_set_drvdata(pdev, indio_dev);
+	ret = devm_request_irq(dev, irq, nxp_sar_adc_isr, 0, dev_name(dev),
+			       indio_dev);
+	if (ret < 0)
+		return ret;
 
-	init_completion(&info->completion);
+	platform_set_drvdata(pdev, indio_dev);
 
 	indio_dev->name = data->model;
 	indio_dev->info = &nxp_sar_adc_iio_info;
