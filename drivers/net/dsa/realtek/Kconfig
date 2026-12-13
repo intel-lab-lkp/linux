@@ -30,6 +30,13 @@ config NET_DSA_REALTEK_SMI
 	  Select to enable support for registering switches connected
 	  through SMI.
 
+config NET_DSA_REALTEK_MMIO
+	bool "Realtek MMIO interface support"
+	depends on MFD_SYSCON
+	help
+	  Select to enable support for registering switches connected
+	  through MMIO.
+
 config NET_DSA_REALTEK_RTL8365MB
 	tristate "Realtek RTL8365MB switch driver"
 	depends on NET_DSA_REALTEK_SMI || NET_DSA_REALTEK_MDIO

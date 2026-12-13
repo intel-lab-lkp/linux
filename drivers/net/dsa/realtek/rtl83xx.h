@@ -6,6 +6,7 @@
 struct realtek_interface_info {
 	int (*reg_read)(void *ctx, u32 reg, u32 *val);
 	int (*reg_write)(void *ctx, u32 reg, u32 val);
+	bool syscon;
 };
 
 void rtl83xx_lock(void *ctx);
