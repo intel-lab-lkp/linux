@@ -27,6 +27,7 @@ properties:
       - mediatek,mt6795-power-controller
       - mediatek,mt6858-power-controller
       - mediatek,mt6893-power-controller
+      - mediatek,mt6983-power-controller
       - mediatek,mt8167-power-controller
       - mediatek,mt8173-power-controller
       - mediatek,mt8183-power-controller
@@ -58,6 +59,10 @@ properties:
       For example, this may hold phandles to INFRACFG and SMI.
     minItems: 1
     maxItems: 6
+
+  mediatek,vlpcfg:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: The passive VLPCFG syscon contains the VCP bus protection registers.
 
 patternProperties:
   "^power-domain@[0-9a-f]+$":
@@ -174,6 +179,23 @@ allOf:
             - description: handle to CAM_SUB0 register block
             - description: handle to IPE_SUB0 register block
             - description: handle to VLPCFG register block
+
+  - if:
+      properties:
+        compatible:
+          contains:
+            enum:
+              - mediatek,mt6983-power-controller
+    then:
+      properties:
+        access-controllers:
+          minItems: 1
+          items:
+            - description: handle to INFRACFG_AO register block
+            - description: handle to VLPCFG register block
+    else:
+      properties:
+        mediatek,vlpcfg: false
 
   - if:
       properties:
