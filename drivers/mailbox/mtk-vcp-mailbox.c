@@ -34,14 +34,19 @@ static irqreturn_t mtk_vcp_mbox_irq_thread(int irq, void *data)
 
 	/* get irq status */
 	priv->ipi_recv.irq_status = readl(priv->base + priv->cfg->clr_out);
+	if (!priv->ipi_recv.irq_status)
+		return IRQ_NONE;
 
 	__ioread32_copy(priv->ipi_recv.msg, priv->base,
 			MTK_VCP_MBOX_SLOT_MAX_SIZE / 4);
 
-	mbox_chan_received_data(&priv->chans, &priv->ipi_recv);
-
-	/* clear irq status */
+	/*
+	 * A client can reply as soon as it gets the message: clear the
+	 * interrupt before the firmware can send the next message on it.
+	 */
 	writel(priv->ipi_recv.irq_status, priv->base + priv->cfg->clr_out);
+	readl(priv->base + priv->cfg->clr_out);
+	mbox_chan_received_data(&priv->chans, &priv->ipi_recv);
 
 	return IRQ_HANDLED;
 }
