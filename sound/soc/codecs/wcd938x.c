@@ -2060,9 +2060,9 @@ static int wcd938x_mbhc_micb_ctrl_threshold_mic(struct snd_soc_component *compon
 	return wcd938x_mbhc_micb_adjust_voltage(component, micb_mv, MIC_BIAS_2);
 }
 
-static void wcd938x_mbhc_get_result_params(struct snd_soc_component *component,
-						s16 *d1_a, u16 noff,
-						int32_t *zdet)
+static bool wcd938x_mbhc_get_result_params(struct snd_soc_component *component,
+					   s16 *d1_a, u16 noff,
+					   int32_t *zdet)
 {
 	struct wcd938x_priv *wcd938x = snd_soc_component_get_drvdata(component);
 	int i;
@@ -2070,6 +2070,7 @@ static void wcd938x_mbhc_get_result_params(struct snd_soc_component *component,
 	s16 c1;
 	s32 x1, d1;
 	int32_t denom;
+	bool valid = false;
 	static const int minCode_param[] = {
 		3277, 1639, 820, 410, 205, 103, 52, 26
 	};
@@ -2091,16 +2092,19 @@ static void wcd938x_mbhc_get_result_params(struct snd_soc_component *component,
 		usleep_range(5000, 5050);
 
 	if (!c1 || !x1) {
-		dev_err(component->dev, "Impedance detect ramp error, c1=%d, x1=0x%x\n",
-			c1, x1);
+		dev_warn(component->dev, "Impedance ramp failed, c1=%d, x1=0x%x\n",
+			 c1, x1);
 		goto ramp_down;
 	}
 	d1 = d1_a[c1];
 	denom = (x1 * d1) - (1 << (14 - noff));
-	if (denom > 0)
+	if (denom > 0) {
 		*zdet = (WCD938X_MBHC_ZDET_CONST * 1000) / denom;
-	else if (x1 < minCode_param[noff])
+		valid = true;
+	} else if (x1 < minCode_param[noff]) {
 		*zdet = WCD938X_ZDET_FLOATING_IMPEDANCE;
+		valid = true;
+	}
 
 	dev_dbg(component->dev, "%s: d1=%d, c1=%d, x1=0x%x, z_val=%d (milliohm)\n",
 		__func__, d1, c1, x1, *zdet);
@@ -2118,14 +2122,17 @@ ramp_down:
 		if (i == WCD938X_ZDET_NUM_MEASUREMENTS)
 			break;
 	}
+
+	return valid;
 }
 
-static void wcd938x_mbhc_zdet_ramp(struct snd_soc_component *component,
-				 struct wcd938x_mbhc_zdet_param *zdet_param,
-				 int32_t *zl, int32_t *zr, s16 *d1_a)
+static bool wcd938x_mbhc_zdet_ramp(struct snd_soc_component *component,
+				   struct wcd938x_mbhc_zdet_param *zdet_param,
+				   int32_t *zl, int32_t *zr, s16 *d1_a)
 {
 	struct wcd938x_priv *wcd938x = snd_soc_component_get_drvdata(component);
 	int32_t zdet = 0;
+	bool ok = true;
 
 	snd_soc_component_write_field(component, WCD938X_MBHC_NEW_ZDET_ANA_CTL,
 				WCD938X_ZDET_MAXV_CTL_MASK, zdet_param->ldo_ctl);
@@ -2147,7 +2154,8 @@ static void wcd938x_mbhc_zdet_ramp(struct snd_soc_component *component,
 			   WCD938X_ANA_MBHC_ZDET, 0x80, 0x80);
 	dev_dbg(component->dev, "%s: ramp for HPH_L, noff = %d\n",
 		__func__, zdet_param->noff);
-	wcd938x_mbhc_get_result_params(component, d1_a, zdet_param->noff, &zdet);
+	ok &= wcd938x_mbhc_get_result_params(component, d1_a, zdet_param->noff,
+					     &zdet);
 	regmap_update_bits(wcd938x->regmap,
 			   WCD938X_ANA_MBHC_ZDET, 0x80, 0x00);
 
@@ -2155,17 +2163,20 @@ static void wcd938x_mbhc_zdet_ramp(struct snd_soc_component *component,
 
 z_right:
 	if (!zr)
-		return;
+		return ok;
 	/* Start impedance measurement for HPH_R */
 	regmap_update_bits(wcd938x->regmap,
 			   WCD938X_ANA_MBHC_ZDET, 0x40, 0x40);
 	dev_dbg(component->dev, "%s: ramp for HPH_R, noff = %d\n",
 		__func__, zdet_param->noff);
-	wcd938x_mbhc_get_result_params(component, d1_a, zdet_param->noff, &zdet);
+	ok &= wcd938x_mbhc_get_result_params(component, d1_a, zdet_param->noff,
+					     &zdet);
 	regmap_update_bits(wcd938x->regmap,
 			   WCD938X_ANA_MBHC_ZDET, 0x40, 0x00);
 
 	*zr = zdet;
+
+	return ok;
 }
 
 static void wcd938x_wcd_mbhc_qfuse_cal(struct snd_soc_component *component,
@@ -2196,6 +2207,7 @@ static void wcd938x_wcd_mbhc_calc_impedance(struct snd_soc_component *component,
 	int32_t z1L, z1R, z1Ls;
 	int zMono, z_diff1, z_diff2;
 	bool is_fsm_disable = false;
+	bool zdet_ok;
 	struct wcd938x_mbhc_zdet_param zdet_param[] = {
 		{4, 0, 4, 0x08, 0x14, 0x18}, /* < 32ohm */
 		{2, 0, 3, 0x18, 0x7C, 0x90}, /* 32ohm < Z < 400ohm */
@@ -2243,7 +2255,8 @@ static void wcd938x_wcd_mbhc_calc_impedance(struct snd_soc_component *component,
 	/* First get impedance on Left */
 	d1 = d1_a[1];
 	zdet_param_ptr = &zdet_param[1];
-	wcd938x_mbhc_zdet_ramp(component, zdet_param_ptr, &z1L, NULL, d1);
+	if (!wcd938x_mbhc_zdet_ramp(component, zdet_param_ptr, &z1L, NULL, d1))
+		goto zdet_failed;
 
 	if (!WCD938X_MBHC_IS_SECOND_RAMP_REQUIRED(z1L))
 		goto left_ch_impedance;
@@ -2260,7 +2273,8 @@ static void wcd938x_wcd_mbhc_calc_impedance(struct snd_soc_component *component,
 		zdet_param_ptr = &zdet_param[3];
 		d1 = d1_a[3];
 	}
-	wcd938x_mbhc_zdet_ramp(component, zdet_param_ptr, &z1L, NULL, d1);
+	if (!wcd938x_mbhc_zdet_ramp(component, zdet_param_ptr, &z1L, NULL, d1))
+		goto zdet_failed;
 
 left_ch_impedance:
 	if ((z1L == WCD938X_ZDET_FLOATING_IMPEDANCE) ||
@@ -2276,7 +2290,8 @@ left_ch_impedance:
 		__func__, *zl);
 
 	/* Start of right impedance ramp and calculation */
-	wcd938x_mbhc_zdet_ramp(component, zdet_param_ptr, NULL, &z1R, d1);
+	if (!wcd938x_mbhc_zdet_ramp(component, zdet_param_ptr, NULL, &z1R, d1))
+		goto zdet_failed;
 	if (WCD938X_MBHC_IS_SECOND_RAMP_REQUIRED(z1R)) {
 		if (((z1R > WCD938X_ZDET_VAL_1200) &&
 			(zdet_param_ptr->noff == 0x6)) ||
@@ -2294,7 +2309,8 @@ left_ch_impedance:
 			zdet_param_ptr = &zdet_param[3];
 			d1 = d1_a[3];
 		}
-		wcd938x_mbhc_zdet_ramp(component, zdet_param_ptr, NULL, &z1R, d1);
+		if (!wcd938x_mbhc_zdet_ramp(component, zdet_param_ptr, NULL, &z1R, d1))
+			goto zdet_failed;
 	}
 right_ch_impedance:
 	if ((z1R == WCD938X_ZDET_FLOATING_IMPEDANCE) ||
@@ -2330,13 +2346,17 @@ right_ch_impedance:
 	snd_soc_component_write_field(component, WCD938X_HPH_PA_CTL2,
 				      WCD938X_HPHPA_GND_R_MASK, 1);
 	if (*zl < (WCD938X_ZDET_VAL_32/1000))
-		wcd938x_mbhc_zdet_ramp(component, &zdet_param[0], &z1Ls, NULL, d1);
+		zdet_ok = wcd938x_mbhc_zdet_ramp(component, &zdet_param[0],
+						 &z1Ls, NULL, d1);
 	else
-		wcd938x_mbhc_zdet_ramp(component, &zdet_param[1], &z1Ls, NULL, d1);
+		zdet_ok = wcd938x_mbhc_zdet_ramp(component, &zdet_param[1],
+						 &z1Ls, NULL, d1);
 	snd_soc_component_write_field(component, WCD938X_HPH_PA_CTL2,
 				      WCD938X_HPHPA_GND_R_MASK, 0);
 	snd_soc_component_write_field(component, WCD938X_HPH_R_ATEST,
 				      WCD938X_HPHPA_GND_OVR_MASK, 0);
+	if (!zdet_ok)
+		goto zdet_failed;
 	z1Ls /= 1000;
 	wcd938x_wcd_mbhc_qfuse_cal(component, &z1Ls, 0);
 	/* Parallel of left Z and 9 ohm pull down resistor */
@@ -2353,10 +2373,22 @@ right_ch_impedance:
 		wcd_mbhc_set_hph_type(wcd938x->wcd_mbhc, WCD_MBHC_HPH_MONO);
 	}
 
+	goto zdet_complete;
+
+zdet_failed:
+	/*
+	 * The impedance could not be measured.  Report zero so that the
+	 * callers treat it as "not measured" instead of a valid, very low
+	 * impedance, and leave the plug type as it was.
+	 */
+	dev_dbg(component->dev, "impedance measurement failed, plug type unchanged\n");
+	*zl = 0;
+	*zr = 0;
+
+zdet_complete:
 	/* Enable surge protection again after impedance detection */
 	regmap_update_bits(wcd938x->regmap,
 			   WCD938X_HPH_SURGE_HPHLR_SURGE_EN, 0xC0, 0xC0);
-zdet_complete:
 	snd_soc_component_write(component, WCD938X_ANA_MBHC_BTN5, reg0);
 	snd_soc_component_write(component, WCD938X_ANA_MBHC_BTN6, reg1);
 	snd_soc_component_write(component, WCD938X_ANA_MBHC_BTN7, reg2);
