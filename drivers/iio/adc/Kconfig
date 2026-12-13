@@ -1312,6 +1312,15 @@ config MEDIATEK_MT6360_ADC
 	  is used in smartphones and tablets and supports a 11 channel
 	  general purpose ADC.
 
+config MEDIATEK_MT6375_ADC
+	tristate "MediaTek MT6375 SubPMIC ADC"
+	depends on MFD_MT6375
+	help
+	  Say Y or M here to support the ADC of the MediaTek MT6375 SubPMIC,
+	  which measures the charger input, battery and system voltages, the
+	  input and battery currents, the USB Type-C pin voltages and the
+	  battery and die temperatures.
+
 config MEDIATEK_MT6370_ADC
 	tristate "MediaTek MT6370 ADC driver"
 	depends on MFD_MT6370
