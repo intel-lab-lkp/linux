@@ -764,6 +764,7 @@ static inline int notrace psz_kmsg_write_record(struct psz_context *cxt,
 		zone->buffer = kzalloc(len, GFP_ATOMIC);
 		if (!zone->buffer) {
 			zone->buffer = zone->oldbuf;
+			zone->oldbuf = NULL;
 			return -ENOMEM;
 		}
 		zone->buffer->sig = zone->oldbuf->sig;
@@ -1118,6 +1119,7 @@ static void psz_free_zone(struct pstore_zone **pszone)
 	if (!zone)
 		return;
 
+	kfree(zone->oldbuf);
 	kfree(zone->buffer);
 	kfree(zone);
 	*pszone = NULL;
