@@ -373,6 +373,18 @@ config COMMON_CLK_MT6797_VENCSYS
 	help
 	  This driver supports MediaTek MT6797 vencsys clocks.
 
+config COMMON_CLK_MT6983
+	tristate "Clock driver for MediaTek MT6983"
+	depends on ARM64 || COMPILE_TEST
+	select COMMON_CLK_MEDIATEK
+	default ARCH_MEDIATEK
+	help
+	  This driver supports MediaTek MT6983 basic clocks: the PLLs, the
+	  topckgen and VLP muxes and the infracfg_ao and pericfg_ao gates.
+	  They are needed by nearly every peripheral of the SoC, so say Y
+	  here when building a kernel for an MT6983 based device.
+
+
 config COMMON_CLK_MT7622
 	tristate "Clock driver for MediaTek MT7622"
 	depends on ARCH_MEDIATEK || COMPILE_TEST
