@@ -717,7 +717,8 @@ int vmw_cmdbuf_cur_flush(struct vmw_cmdbuf_man *man,
  *
  * Wait until the command buffer manager has processed all command buffers,
  * or until a timeout occurs. If a timeout occurs, the function will return
- * -EBUSY.
+ * -EBUSY. If @interruptible is true, the function may also return
+ * -ERESTARTSYS if interrupted while flushing the current command buffer.
  */
 int vmw_cmdbuf_idle(struct vmw_cmdbuf_man *man, bool interruptible,
 		    unsigned long timeout)
@@ -725,6 +726,9 @@ int vmw_cmdbuf_idle(struct vmw_cmdbuf_man *man, bool interruptible,
 	int ret;
 
 	ret = vmw_cmdbuf_cur_flush(man, interruptible);
+	if (ret)
+		return ret;
+
 	vmw_generic_waiter_add(man->dev_priv,
 			       SVGA_IRQFLAG_COMMAND_BUFFER,
 			       &man->dev_priv->cmdbuf_waiters);
