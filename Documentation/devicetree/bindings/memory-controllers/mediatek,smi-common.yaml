@@ -51,6 +51,10 @@ properties:
           - mediatek,mt6795-smi-common
           - mediatek,mt6797-smi-common
           - mediatek,mt6893-smi-common
+          - mediatek,mt6983-smi-common
+          - mediatek,mt6983-smi-common-disp
+          - mediatek,mt6983-smi-common-mdp
+          - mediatek,mt6983-smi-sub-common
           - mediatek,mt8167-smi-common
           - mediatek,mt8173-smi-common
           - mediatek,mt8183-smi-common
@@ -101,11 +105,23 @@ properties:
 required:
   - compatible
   - reg
-  - power-domains
   - clocks
   - clock-names
 
 allOf:
+  - if:
+      not:
+        properties:
+          compatible:
+            contains:
+              enum:
+                - mediatek,mt6983-smi-common
+                - mediatek,mt6983-smi-common-disp
+                - mediatek,mt6983-smi-common-mdp
+    then:
+      required:
+        - power-domains
+
   - if:  # only for gen1 HW
       properties:
         compatible:
@@ -128,12 +144,26 @@ allOf:
         compatible:
           contains:
             enum:
+              - mediatek,mt6983-smi-sub-common
               - mediatek,mt8188-smi-sub-common
               - mediatek,mt8189-smi-sub-common
               - mediatek,mt8195-smi-sub-common
     then:
       required:
         - mediatek,smi
+    else:
+      properties:
+        mediatek,smi: false
+
+  - if:
+      properties:
+        compatible:
+          contains:
+            enum:
+              - mediatek,mt8188-smi-sub-common
+              - mediatek,mt8189-smi-sub-common
+              - mediatek,mt8195-smi-sub-common
+    then:
       properties:
         clocks:
           minItems: 3
@@ -143,15 +173,13 @@ allOf:
             - const: apb
             - const: smi
             - const: gals0
-    else:
-      properties:
-        mediatek,smi: false
 
   - if:  # for gen2 HW that have gals
       properties:
         compatible:
           enum:
             - mediatek,mt6779-smi-common
+            - mediatek,mt6983-smi-sub-common
             - mediatek,mt8183-smi-common
             - mediatek,mt8186-smi-common
             - mediatek,mt8192-smi-common
@@ -178,6 +206,9 @@ allOf:
             - mediatek,mt2712-smi-common
             - mediatek,mt6795-smi-common
             - mediatek,mt6797-smi-common
+            - mediatek,mt6983-smi-common
+            - mediatek,mt6983-smi-common-disp
+            - mediatek,mt6983-smi-common-mdp
             - mediatek,mt8167-smi-common
             - mediatek,mt8173-smi-common
             - mediatek,mt8189-smi-common
