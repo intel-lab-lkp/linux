@@ -1841,28 +1841,11 @@ static struct rdma_id_private *cma_find_listener(
 }
 
 static struct rdma_id_private *
-cma_ib_id_from_event(struct ib_cm_id *cm_id,
-		     const struct ib_cm_event *ib_event,
-		     struct cma_req_info *req,
-		     struct net_device **net_dev)
+cma_lookup_listener(struct ib_cm_id *cm_id, const struct ib_cm_event *ib_event,
+		    struct cma_req_info *req, struct net_device **net_dev)
 {
 	struct rdma_bind_list *bind_list;
 	struct rdma_id_private *id_priv;
-	int err;
-
-	err = cma_save_req_info(ib_event, req);
-	if (err)
-		return ERR_PTR(err);
-
-	*net_dev = cma_get_net_dev(ib_event, req);
-	if (IS_ERR(*net_dev)) {
-		if (PTR_ERR(*net_dev) == -EAFNOSUPPORT) {
-			/* Assuming the protocol is AF_IB */
-			*net_dev = NULL;
-		} else {
-			return ERR_CAST(*net_dev);
-		}
-	}
 
 	mutex_lock(&lock);
 	/*
@@ -1911,6 +1894,36 @@ err:
 		dev_put(*net_dev);
 		*net_dev = NULL;
 	}
+	return id_priv;
+}
+
+static struct rdma_id_private *
+cma_ib_id_from_event(struct ib_cm_id *cm_id,
+		     const struct ib_cm_event *ib_event,
+		     struct cma_req_info *req,
+		     struct net_device **net_dev)
+{
+	struct rdma_id_private *id_priv;
+	int err;
+
+	err = cma_save_req_info(ib_event, req);
+	if (err)
+		return ERR_PTR(err);
+
+	*net_dev = cma_get_net_dev(ib_event, req);
+	if (IS_ERR(*net_dev)) {
+		err = PTR_ERR(*net_dev);
+		*net_dev = NULL;
+	} else {
+		id_priv = cma_lookup_listener(cm_id, ib_event, req, net_dev);
+		if (!IS_ERR(id_priv))
+			return id_priv;
+		err = PTR_ERR(id_priv);
+	}
+
+	id_priv = cma_lookup_listener(cm_id, ib_event, req, net_dev);
+	if (IS_ERR(id_priv) && err != -EAFNOSUPPORT)
+		return ERR_PTR(err);
 	return id_priv;
 }
 
@@ -4222,6 +4235,9 @@ EXPORT_SYMBOL(rdma_bind_addr);
 static int cma_format_hdr(void *hdr, struct rdma_id_private *id_priv)
 {
 	struct cma_hdr *cma_hdr;
+
+	if (cma_family(id_priv) == AF_IB)
+		return 0;
 
 	cma_hdr = hdr;
 	cma_hdr->cma_version = CMA_VERSION;
