@@ -146,6 +146,13 @@ static int scpsys_sram_enable(struct scpsys_domain *pd)
 	unsigned int tmp;
 	int ret;
 
+	if (pd->data->sram_bank_bits) {
+		ret = regmap_set_bits(scpsys->base, pd->data->sram_bank_offs,
+				      pd->data->sram_bank_bits);
+		if (ret)
+			return ret;
+	}
+
 	if (MTK_SCPD_CAPS(pd, MTK_SCPD_SRAM_PDN_INVERTED)) {
 		regmap_set_bits(scpsys->base, pd->data->ctl_offs, pd->data->sram_pdn_bits);
 		expected_ack = pdn_ack;
@@ -175,6 +182,14 @@ static int scpsys_sram_disable(struct scpsys_domain *pd)
 	u32 expected_ack, pdn_ack = pd->data->sram_pdn_ack_bits;
 	struct scpsys *scpsys = pd->scpsys;
 	unsigned int tmp;
+	int ret;
+
+	if (pd->data->sram_bank_bits) {
+		ret = regmap_clear_bits(scpsys->base, pd->data->sram_bank_offs,
+					pd->data->sram_bank_bits);
+		if (ret)
+			return ret;
+	}
 
 	if (MTK_SCPD_CAPS(pd, MTK_SCPD_SRAM_ISO)) {
 		regmap_set_bits(scpsys->base, pd->data->ctl_offs, PWR_SRAM_CLKISO_BIT);
