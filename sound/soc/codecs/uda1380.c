@@ -739,8 +739,6 @@ static int uda1380_probe(struct snd_soc_component *component)
 			return ret;
 	}
 
-	INIT_WORK(&uda1380->work, uda1380_flush_work);
-
 	/* set clock input */
 	switch (uda1380->dac_clk) {
 	case UDA1380_DAC_CLK_SYSCLK:
@@ -805,10 +803,20 @@ static int uda1380_i2c_probe(struct i2c_client *i2c)
 
 	i2c_set_clientdata(i2c, uda1380);
 	uda1380->i2c = i2c;
+	INIT_WORK(&uda1380->work, uda1380_flush_work);
 
-	ret = devm_snd_soc_register_component(&i2c->dev,
-			&soc_component_dev_uda1380, uda1380_dai, ARRAY_SIZE(uda1380_dai));
+	ret = snd_soc_register_component(&i2c->dev,
+					 &soc_component_dev_uda1380,
+					 uda1380_dai, ARRAY_SIZE(uda1380_dai));
 	return ret;
+}
+
+static void uda1380_i2c_remove(struct i2c_client *i2c)
+{
+	struct uda1380_priv *uda1380 = i2c_get_clientdata(i2c);
+
+	snd_soc_unregister_component(&i2c->dev);
+	cancel_work_sync(&uda1380->work);
 }
 
 static const struct i2c_device_id uda1380_i2c_id[] = {
@@ -829,6 +837,7 @@ static struct i2c_driver uda1380_i2c_driver = {
 		.of_match_table = uda1380_of_match,
 	},
 	.probe = uda1380_i2c_probe,
+	.remove = uda1380_i2c_remove,
 	.id_table = uda1380_i2c_id,
 };
 
