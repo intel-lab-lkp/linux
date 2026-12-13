@@ -32,3 +32,29 @@ config JBD2_DEBUG
 	  number between 1 and 5. The higher the number, the more debugging
 	  output is generated.  To turn debugging off again, do
 	  "echo 0 > /sys/module/jbd2/parameters/jbd2_debug".
+
+config JBD2_KUNIT_TESTS
+	tristate "KUnit tests for jbd2" if !KUNIT_ALL_TESTS
+	depends on JBD2 && KUNIT
+	default KUNIT_ALL_TESTS
+	help
+	  This builds the jbd2 KUnit tests.
+
+	  KUnit tests run during boot and output the results to the debug log
+	  in TAP format (https://testanything.org/). Only useful for kernel devs
+	  running KUnit test harness and are not for inclusion into a production
+	  build.
+
+	  For more information on KUnit and unit tests in general please refer
+	  to the KUnit documentation in Documentation/dev-tools/kunit/.
+
+	  If unsure, say N.
+
+config GCOV_PROFILE_JBD2
+	bool "Enable GCOV profiling on jbd2"
+	depends on JBD2 && GCOV_KERNEL
+	help
+	  Enable GCOV profiling on the jbd2 production object files for checking
+	  which functions, lines, and branches are covered during testing.
+
+	  If unsure, say N.
