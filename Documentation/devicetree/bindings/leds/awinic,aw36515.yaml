@@ -1,0 +1,72 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/leds/awinic,aw36515.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Awinic AW36515 dual flash LED controller
+
+maintainers:
+  - Venkat Yadlapati <venkat.yadlapati@yahoo.com>
+
+description:
+  An I2C-controlled dual LED driver with selectable torch current, flash
+  current, and a hardware flash timeout.
+
+properties:
+  compatible:
+    const: awinic,aw36515
+
+  reg:
+    maxItems: 1
+
+  enable-gpios:
+    maxItems: 1
+    description: Active-high HWEN input.
+
+  "#address-cells":
+    const: 1
+
+  "#size-cells":
+    const: 0
+
+patternProperties:
+  "^led@[01]$":
+    type: object
+    $ref: common.yaml#
+    unevaluatedProperties: false
+
+    properties:
+      reg:
+        enum: [0, 1]
+
+      led-max-microamp:
+        minimum: 980
+        maximum: 249900
+
+      flash-max-microamp:
+        minimum: 3910
+        maximum: 2000000
+
+      flash-max-timeout-us:
+        minimum: 200000
+        maximum: 1600000
+
+    required:
+      - reg
+      - led-max-microamp
+      - flash-max-microamp
+      - flash-max-timeout-us
+
+required:
+  - compatible
+  - reg
+  - enable-gpios
+  - "#address-cells"
+  - "#size-cells"
+
+anyOf:
+  - required: [led@0]
+  - required: [led@1]
+
+additionalProperties: false
