@@ -283,6 +283,8 @@ static int lwmi_om_fan_get_set(struct lwmi_om_priv *priv, int channel, u32 *val,
 		return err;
 
 	if (!set) {
+		if (retval > LWMI_FAN_RPM_MAX)
+			return -EIO;
 		*val = retval;
 		return 0;
 	}
