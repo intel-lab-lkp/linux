@@ -75,6 +75,8 @@ properties:
           - mediatek,mt6779-m4u  # generation two
           - mediatek,mt6795-m4u  # generation two
           - mediatek,mt6893-iommu-mm         # generation two
+          - mediatek,mt6983-disp-iommu      # generation two
+          - mediatek,mt6983-mdp-iommu       # generation two
           - mediatek,mt8167-m4u  # generation two
           - mediatek,mt8173-m4u  # generation two
           - mediatek,mt8183-m4u  # generation two
@@ -117,6 +119,10 @@ properties:
     $ref: /schemas/types.yaml#/definitions/phandle
     description: The phandle to the mediatek infracfg syscon
 
+  mediatek,smi:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: SMI common for MDP IOMMU masters connected without a larb.
+
   mediatek,larbs:
     $ref: /schemas/types.yaml#/definitions/phandle-array
     minItems: 1
@@ -140,6 +146,7 @@ properties:
       dt-binding/memory/mt6779-larb-port.h for mt6779,
       dt-binding/memory/mt6795-larb-port.h for mt6795,
       dt-binding/memory/mediatek,mt6893-memory-port.h for mt6893,
+      dt-binding/memory/mediatek,mt6983-memory-port.h for mt6983,
       dt-binding/memory/mt8167-larb-port.h for mt8167,
       dt-binding/memory/mt8173-larb-port.h for mt8173,
       dt-binding/memory/mt8183-larb-port.h for mt8183,
@@ -180,6 +187,8 @@ allOf:
               - mediatek,mt2712-m4u
               - mediatek,mt6795-m4u
               - mediatek,mt6893-iommu-mm
+              - mediatek,mt6983-disp-iommu
+              - mediatek,mt6983-mdp-iommu
               - mediatek,mt8173-m4u
               - mediatek,mt8186-iommu-mm
               - mediatek,mt8188-iommu-vdo
@@ -223,12 +232,25 @@ allOf:
       required:
         - mediatek,infracfg
 
-  - if: # The IOMMUs don't have larbs.
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: mediatek,mt6983-mdp-iommu
+    then:
+      required:
+        - mediatek,smi
+    else:
+      properties:
+        mediatek,smi: false
+
+  - if: # The IOMMUs don't have larbs or support direct masters.
       not:
         properties:
           compatible:
             contains:
               enum:
+                - mediatek,mt6983-mdp-iommu
                 - mediatek,mt8188-iommu-infra
                 - mediatek,mt8189-iommu-apu
                 - mediatek,mt8189-iommu-infra

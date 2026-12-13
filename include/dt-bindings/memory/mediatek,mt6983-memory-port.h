@@ -1,0 +1,12 @@
+/* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
+#ifndef _DT_BINDINGS_MEMORY_MEDIATEK_MT6983_MEMORY_PORT_H_
+#define _DT_BINDINGS_MEMORY_MEDIATEK_MT6983_MEMORY_PORT_H_
+
+#include <dt-bindings/memory/mtk-memory-port.h>
+
+#define M4U_PORT_L33_VIDEO_UP_512MB1	MTK_M4U_ID(33, 0)
+#define M4U_PORT_L33_VIDEO_UP_512MB2	MTK_M4U_ID(33, 1)
+#define M4U_PORT_L33_VIDEO_UP_256MB1	MTK_M4U_ID(33, 2)
+#define M4U_PORT_L33_VIDEO_UP_256MB2	MTK_M4U_ID(33, 3)
+
+#endif
