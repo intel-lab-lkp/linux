@@ -1,0 +1,20 @@
+/* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
+/*
+ * Copyright (c) 2026 Venkat Yadlapati <venkat.yadlapati@yahoo.com>
+ */
+
+#ifndef _DT_BINDINGS_RESET_MEDIATEK_MT6983_H
+#define _DT_BINDINGS_RESET_MEDIATEK_MT6983_H
+
+/* UFSCFG_AO */
+/* INFRACFG_AO */
+#define MT6983_INFRA_RST0_THERM_CTRL_SWRST	0
+#define MT6983_INFRA_RST4_THERM_CTRL_MCU_SWRST	1
+
+#define MT6983_UFSAO_RST_UNIPRO		0
+
+/* UFSCFG_PDN */
+#define MT6983_UFSPDN_RST_CRYPTO	0
+#define MT6983_UFSPDN_RST_UFSHCI	1
+
+#endif /* _DT_BINDINGS_RESET_MEDIATEK_MT6983_H */

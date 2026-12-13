@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/clock/mediatek,mt6983-vencsys.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6983 video encoder clock controllers
+
+maintainers:
+  - Venkat Yadlapati <venkat.yadlapati@yahoo.com>
+
+description:
+  Each video encoder subsystem provides clock gates for its encoder, JPEG
+  engines, local SMI arbiter and asynchronous bridges.
+
+properties:
+  compatible:
+    enum:
+      - mediatek,mt6983-vencsys
+      - mediatek,mt6983-vencsys-c1
+
+  reg:
+    maxItems: 1
+
+  power-domains:
+    maxItems: 1
+
+  '#clock-cells':
+    const: 1
+
+required:
+  - compatible
+  - reg
+  - power-domains
+  - '#clock-cells'
+
+additionalProperties: false
+
+examples:
+  - |
+    clock-controller@17000000 {
+        compatible = "mediatek,mt6983-vencsys";
+        reg = <0x17000000 0x1000>;
+        power-domains = <&spm 16>;
+        #clock-cells = <1>;
+    };

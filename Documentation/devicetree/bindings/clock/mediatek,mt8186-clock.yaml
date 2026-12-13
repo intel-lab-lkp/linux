@@ -23,6 +23,11 @@ properties:
   compatible:
     items:
       - enum:
+          - mediatek,mt6983-imp-iic-wrap-c
+          - mediatek,mt6983-imp-iic-wrap-s
+          - mediatek,mt6983-imp-iic-wrap-w
+          - mediatek,mt6983-ufscfg-ao
+          - mediatek,mt6983-ufscfg-pdn
           - mediatek,mt8186-camsys
           - mediatek,mt8186-camsys_rawa
           - mediatek,mt8186-camsys_rawb
@@ -137,6 +142,8 @@ allOf:
         compatible:
           contains:
             enum:
+              - mediatek,mt6983-ufscfg-ao
+              - mediatek,mt6983-ufscfg-pdn
               - mediatek,mt8188-camsys-rawa
               - mediatek,mt8188-camsys-rawb
               - mediatek,mt8188-camsys-yuva

@@ -27,6 +27,11 @@ properties:
   compatible:
     items:
       - enum:
+          - mediatek,mt6983-apmixedsys
+          - mediatek,mt6983-infracfg-ao
+          - mediatek,mt6983-pericfg-ao
+          - mediatek,mt6983-topckgen
+          - mediatek,mt6983-vlpckgen
           - mediatek,mt8186-apmixedsys
           - mediatek,mt8186-infracfg_ao
           - mediatek,mt8186-mcusys
