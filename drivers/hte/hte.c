@@ -190,6 +190,18 @@ int hte_ts_put(struct hte_ts_desc *desc)
 		goto mod_put;
 	}
 
+	/*
+	 * The release itself can produce a timestamp. The consumer can free
+	 * its data when this returns, even if the release fails. So stop
+	 * deliveries and wait for the callback work first.
+	 */
+	spin_lock_irqsave(&ei->slock, flag);
+	clear_bit(HTE_TS_REGISTERED, &ei->flags);
+	spin_unlock_irqrestore(&ei->slock, flag);
+
+	if (ei->tcb)
+		flush_work(&ei->cb_work);
+
 	ret = gdev->chip->ops->release(gdev->chip, desc, ei->xlated_id);
 	if (ret) {
 		dev_err(gdev->sdev, "id: %d free failed\n",
@@ -204,12 +216,6 @@ int hte_ts_put(struct hte_ts_desc *desc)
 	debugfs_remove_recursive(ei->ts_dbg_root);
 
 	spin_lock_irqsave(&ei->slock, flag);
-
-	if (test_bit(HTE_TS_QUEUE_WK, &ei->flags)) {
-		spin_unlock_irqrestore(&ei->slock, flag);
-		flush_work(&ei->cb_work);
-		spin_lock_irqsave(&ei->slock, flag);
-	}
 
 	atomic_dec(&gdev->ts_req);
 	atomic_set(&ei->dropped_ts, 0);
