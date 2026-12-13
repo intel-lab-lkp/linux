@@ -86,6 +86,36 @@ void mal_unregister_commac(struct mal_instance	*mal,
 	netdev_unlock(mal->napi.dev);
 }
 
+/* Keep the MAL NAPI instance, which is shared by all EMACs on this MAL, from
+ * running. A page pool that recycles directly into it may then be used from
+ * process context or destroyed. Must be paired with mal_napi_start().
+ */
+void mal_napi_stop(struct mal_instance *mal)
+	__acquires(&mal->napi.dev->lock)
+{
+	netdev_lock(mal->napi.dev);
+	if (!list_empty(&mal->list))
+		napi_disable_locked(&mal->napi);
+}
+
+void mal_napi_start(struct mal_instance *mal)
+	__releases(&mal->napi.dev->lock)
+{
+	if (!list_empty(&mal->list)) {
+		napi_enable_locked(&mal->napi);
+
+		/* Interrupts that came in while NAPI was disabled were acked
+		 * without scheduling a poll, and a poll cut short by the
+		 * disable left the EOB interrupts masked. Poll once to catch
+		 * up, which also unmasks them.
+		 */
+		local_bh_disable();
+		napi_schedule(&mal->napi);
+		local_bh_enable();
+	}
+	netdev_unlock(mal->napi.dev);
+}
+
 int mal_set_rcbs(struct mal_instance *mal, int channel, unsigned long size)
 {
 	BUG_ON(channel < 0 || channel >= mal->num_rx_chans ||
