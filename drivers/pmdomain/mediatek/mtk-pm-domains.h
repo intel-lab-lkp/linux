@@ -219,6 +219,7 @@ struct scpsys_soc_data {
 	int num_hwv_domains;
 	enum scpsys_bus_prot_block *bus_prot_blocks;
 	int num_bus_prot_blocks;
+	int num_optional_bus_prot_blocks;
 	enum scpsys_mtcmos_type type;
 };
 

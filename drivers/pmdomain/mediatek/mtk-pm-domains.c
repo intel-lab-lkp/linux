@@ -926,6 +926,20 @@ generic_pm_domain *scpsys_add_one_domain(struct scpsys *scpsys, struct device_no
 	pd->hwv_data = hwv_domain_data;
 	pd->scpsys = scpsys;
 
+	if (domain_data && scpsys->soc_data->num_optional_bus_prot_blocks) {
+		for (i = 0; i < SPM_MAX_BUS_PROT_DATA; i++) {
+			const struct scpsys_bus_prot_data *bpd = &domain_data->bp_cfg[i];
+
+			if (!bpd->bus_prot_set_clr_mask)
+				break;
+			if (!scpsys_bus_protect_get_regmap(pd, bpd) ||
+			    !scpsys_bus_protect_get_sta_regmap(pd, bpd))
+				return dev_err_ptr_probe(scpsys->dev, -EINVAL,
+							 "%pOF: missing bus protection controller\n",
+							 node);
+		}
+	}
+
 	if (MTK_SCPD_CAPS(pd, MTK_SCPD_DOMAIN_SUPPLY)) {
 		pd->supply = devm_of_regulator_get_optional(scpsys->dev, node, "domain");
 		if (IS_ERR(pd->supply))
@@ -1269,32 +1283,40 @@ static int scpsys_get_bus_protection(struct device *dev, struct scpsys *scpsys)
 	int i, num_handles;
 
 	num_handles = of_count_phandle_with_args(np, "access-controllers", NULL);
-	if (num_handles < 0 || num_handles != soc->num_bus_prot_blocks)
+	if (num_handles < 0 ||
+	    num_handles < soc->num_bus_prot_blocks - soc->num_optional_bus_prot_blocks ||
+	    num_handles > soc->num_bus_prot_blocks)
 		return dev_err_probe(dev, -EINVAL,
 				     "Cannot get access controllers: expected %u, got %d\n",
 				     soc->num_bus_prot_blocks, num_handles);
 
-	scpsys->bus_prot = devm_kmalloc_objs(dev, *scpsys->bus_prot,
+	scpsys->bus_prot = devm_kzalloc_objs(dev, *scpsys->bus_prot,
 					     soc->num_bus_prot_blocks);
 	if (!scpsys->bus_prot)
 		return -ENOMEM;
 
 	for (i = 0; i < soc->num_bus_prot_blocks; i++) {
-		enum scpsys_bus_prot_block bp_type;
+		enum scpsys_bus_prot_block bp_type = soc->bus_prot_blocks[i];
 		struct device_node *node;
-
-		node = of_parse_phandle(np, "access-controllers", i);
-		if (!node)
-			return -EINVAL;
 
 		/*
 		 * Index the bus protection regmaps so that we don't have to
 		 * find the right one by type with a loop at every execution
 		 * of power sequence(s).
 		 */
-		bp_type = soc->bus_prot_blocks[i];
 		scpsys->bus_prot_index[bp_type] = i;
+		if (i < num_handles)
+			node = of_parse_phandle(np, "access-controllers", i);
+		else if (bp_type == BUS_PROT_BLOCK_VLP)
+			node = of_parse_phandle(np, "mediatek,vlpcfg", 0);
+		else
+			continue;
 
+		if (!node) {
+			if (i < num_handles)
+				return -EINVAL;
+			continue;
+		}
 		scpsys->bus_prot[i] = device_node_to_regmap(node);
 		of_node_put(node);
 		if (IS_ERR_OR_NULL(scpsys->bus_prot[i]))
