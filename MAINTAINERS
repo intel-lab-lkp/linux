@@ -13016,6 +13016,13 @@ M:	Stanislaw Gruszka <stf_xl@wp.pl>
 S:	Maintained
 F:	drivers/usb/atm/ueagle-atm.c
 
+IMAGIS ISG5320A SAR SENSOR DRIVER
+M:	Adil Hüsrev Tepe <tadilhusrev@gmail.com>
+L:	linux-iio@vger.kernel.org
+S:	Maintained
+F:	Documentation/devicetree/bindings/iio/proximity/imagis,isg5320a.yaml
+F:	drivers/iio/proximity/isg5320a.c
+
 IMAGIS TOUCHSCREEN DRIVER
 M:	Markuss Broks <markuss.broks@gmail.com>
 S:	Maintained
