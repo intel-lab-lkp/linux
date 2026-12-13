@@ -864,6 +864,9 @@ static void mali_c55_remove(struct platform_device *pdev)
 {
 	struct mali_c55 *mali_c55 = platform_get_drvdata(pdev);
 
+	if (irq_has_action(mali_c55->irqnum))
+		free_irq(mali_c55->irqnum, &pdev->dev);
+
 	mali_c55_media_frameworks_deinit(mali_c55);
 	if (!pm_runtime_suspended(&pdev->dev)) {
 		__mali_c55_power_off(mali_c55);
