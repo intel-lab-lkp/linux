@@ -11,6 +11,7 @@
  */
 #include <linux/compat.h>
 #include <linux/compiler.h>
+#include <linux/hash.h>
 #include <linux/init.h>
 #include <linux/jhash.h>
 #include <linux/interrupt.h>
@@ -32,9 +33,9 @@
 
 /*
  * Timers are managed in a hash table for lockless lookup. The hash key is
- * constructed from current::signal and the timer ID and the timer is
- * matched against current::signal and the timer ID when walking the hash
- * bucket list.
+ * constructed from the thread group's pidfs inode number and the timer ID,
+ * and the timer is matched against current::signal and the timer ID when
+ * walking the hash bucket list.
  *
  * This allows checkpoint/restore to reconstruct the exact timer IDs for
  * a process.
@@ -83,7 +84,9 @@ DEFINE_CLASS_IS_COND_GUARD(lock_timer);
 
 static struct timer_hash_bucket *hash_bucket(struct signal_struct *sig, unsigned int nr)
 {
-	return &timer_buckets[jhash2((u32 *)&sig, sizeof(sig) / sizeof(u32), nr) & timer_hashmask];
+	const u32 seed = hash_64(sig->pids[PIDTYPE_TGID]->ino, 32);
+
+	return &timer_buckets[jhash_1word(nr, seed) & timer_hashmask];
 }
 
 static struct k_itimer *posix_timer_by_id(timer_t id)
