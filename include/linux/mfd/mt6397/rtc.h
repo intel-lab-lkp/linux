@@ -70,8 +70,19 @@
 #define MTK_RTC_POLL_DELAY_US  10
 #define MTK_RTC_POLL_TIMEOUT   (jiffies_to_usecs(HZ))
 
+/* A byte of battery backed storage */
+struct mtk_rtc_spare {
+	u32                     reg;
+	u32                     mask;
+	/* Written to the register before each value, if not all zero */
+	u16                     key[3];
+};
+
 struct mtk_rtc_data {
 	u32                     wrtgr;
+	/* Spare bytes, if not the ones of the alarm registers */
+	const struct mtk_rtc_spare *spares;
+	unsigned int            num_spares;
 };
 
 struct mt6397_rtc {

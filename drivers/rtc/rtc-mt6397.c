@@ -249,32 +249,49 @@ static const struct rtc_class_ops mtk_rtc_ops = {
  * The spare byte of each of these registers, in the order a board addresses
  * them as RTC_NEW_SPARE0 to RTC_NEW_SPARE3.
  */
-static const u32 mtk_rtc_spare_reg[] = {
-	RTC_AL_HOU, RTC_AL_DOM, RTC_AL_DOW, RTC_AL_MTH,
+static const struct mtk_rtc_spare mtk_rtc_alarm_spares[] = {
+	{ .reg = RTC_AL_HOU, .mask = RTC_SPARE_MASK },
+	{ .reg = RTC_AL_DOM, .mask = RTC_SPARE_MASK },
+	{ .reg = RTC_AL_DOW, .mask = RTC_SPARE_MASK },
+	{ .reg = RTC_AL_MTH, .mask = RTC_SPARE_MASK },
 };
+
+static const struct mtk_rtc_spare *mtk_rtc_spares(struct mt6397_rtc *rtc,
+						  unsigned int *num)
+{
+	if (rtc->data->spares) {
+		*num = rtc->data->num_spares;
+		return rtc->data->spares;
+	}
+
+	*num = ARRAY_SIZE(mtk_rtc_alarm_spares);
+	return mtk_rtc_alarm_spares;
+}
 
 static int mtk_rtc_nvram_read(void *priv, unsigned int offset, void *val,
 			      size_t bytes)
 {
 	struct mt6397_rtc *rtc = priv;
+	const struct mtk_rtc_spare *spares;
+	unsigned int num;
 	u8 *buf = val;
 	u32 data;
 	int ret = 0;
 
-	if (offset >= ARRAY_SIZE(mtk_rtc_spare_reg) ||
-	    bytes > ARRAY_SIZE(mtk_rtc_spare_reg) - offset)
+	spares = mtk_rtc_spares(rtc, &num);
+	if (offset >= num || bytes > num - offset)
 		return -EINVAL;
 
 	mutex_lock(&rtc->lock);
 
 	while (bytes--) {
-		ret = regmap_read(rtc->regmap,
-				  rtc->addr_base + mtk_rtc_spare_reg[offset++],
-				  &data);
+		const struct mtk_rtc_spare *sp = &spares[offset++];
+
+		ret = regmap_read(rtc->regmap, rtc->addr_base + sp->reg, &data);
 		if (ret)
 			break;
 
-		*buf++ = FIELD_GET(RTC_SPARE_MASK, data);
+		*buf++ = (data & sp->mask) >> __ffs(sp->mask);
 	}
 
 	mutex_unlock(&rtc->lock);
@@ -286,31 +303,48 @@ static int mtk_rtc_nvram_write(void *priv, unsigned int offset, void *val,
 			       size_t bytes)
 {
 	struct mt6397_rtc *rtc = priv;
+	const struct mtk_rtc_spare *spares;
+	bool trigger = false;
+	unsigned int num, i;
 	u8 *buf = val;
 	int ret = 0;
 
-	if (offset >= ARRAY_SIZE(mtk_rtc_spare_reg) ||
-	    bytes > ARRAY_SIZE(mtk_rtc_spare_reg) - offset)
+	spares = mtk_rtc_spares(rtc, &num);
+	if (offset >= num || bytes > num - offset)
 		return -EINVAL;
 
 	mutex_lock(&rtc->lock);
 
 	while (bytes--) {
-		ret = regmap_update_bits(rtc->regmap,
-					 rtc->addr_base + mtk_rtc_spare_reg[offset++],
-					 RTC_SPARE_MASK,
-					 FIELD_PREP(RTC_SPARE_MASK, *buf++));
+		const struct mtk_rtc_spare *sp = &spares[offset++];
+
+		if (sp->key[0] || sp->key[1] || sp->key[2]) {
+			for (i = 0; i < ARRAY_SIZE(sp->key); i++) {
+				ret = regmap_write(rtc->regmap,
+						   rtc->addr_base + sp->reg,
+						   sp->key[i]);
+				if (ret)
+					goto out;
+			}
+		} else {
+			trigger = true;
+		}
+
+		ret = regmap_update_bits(rtc->regmap, rtc->addr_base + sp->reg,
+					 sp->mask,
+					 (u32)*buf++ << __ffs(sp->mask));
 		if (ret)
 			goto out;
 	}
 
 	/*
-	 * None of it reaches the always-on domain until the write trigger,
-	 * which commits every pending alarm register at once -- so this runs
-	 * under the same lock the alarm paths take, rather than landing in
-	 * the middle of one of them.
+	 * The alarm register bytes do not reach the always-on domain until
+	 * the write trigger, which commits every pending alarm register at
+	 * once -- so this runs under the same lock the alarm paths take,
+	 * rather than landing in the middle of one of them.
 	 */
-	ret = mtk_rtc_write_trigger(rtc);
+	if (trigger)
+		ret = mtk_rtc_write_trigger(rtc);
 out:
 	mutex_unlock(&rtc->lock);
 
@@ -325,11 +359,11 @@ static int mtk_rtc_probe(struct platform_device *pdev)
 		.name = "mt6397_rtc_spare",
 		.word_size = 1,
 		.stride = 1,
-		.size = ARRAY_SIZE(mtk_rtc_spare_reg),
 		.type = NVMEM_TYPE_BATTERY_BACKED,
 		.reg_read = mtk_rtc_nvram_read,
 		.reg_write = mtk_rtc_nvram_write,
 	};
+	unsigned int num_spares;
 	struct mt6397_rtc *rtc;
 	int ret;
 
@@ -381,6 +415,8 @@ static int mtk_rtc_probe(struct platform_device *pdev)
 		return ret;
 
 	nvmem_cfg.priv = rtc;
+	mtk_rtc_spares(rtc, &num_spares);
+	nvmem_cfg.size = num_spares;
 
 	return devm_rtc_nvmem_register(rtc->rtc_dev, &nvmem_cfg);
 }
