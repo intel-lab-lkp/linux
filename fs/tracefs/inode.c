@@ -157,8 +157,13 @@ static void set_tracefs_inode_owner(struct inode *inode)
 	kuid_t uid;
 	kgid_t gid;
 
-	uid = root_inode->i_uid;
-	gid = root_inode->i_gid;
+	/*
+	 * This runs from ->permission() and ->getattr() without any lock,
+	 * so the owner of any of these inodes can be read and updated
+	 * concurrently by other callers and by the VFS.
+	 */
+	uid = KUIDT_INIT(READ_ONCE(root_inode->i_uid.val));
+	gid = KGIDT_INIT(READ_ONCE(root_inode->i_gid.val));
 
 	/*
 	 * If the root is not the mount point, then check the root's
@@ -172,21 +177,24 @@ static void set_tracefs_inode_owner(struct inode *inode)
 		root_inode = d_inode(root_inode->i_sb->s_root);
 
 		if (!(rti->flags & TRACEFS_UID_PERM_SET))
-			uid = root_inode->i_uid;
+			uid = KUIDT_INIT(READ_ONCE(root_inode->i_uid.val));
 
 		if (!(rti->flags & TRACEFS_GID_PERM_SET))
-			gid = root_inode->i_gid;
+			gid = KGIDT_INIT(READ_ONCE(root_inode->i_gid.val));
 	}
 
 	/*
 	 * If this inode has never been referenced, then update
-	 * the permissions to the superblock.
+	 * the permissions to the superblock. Only store when the
+	 * owner actually changes.
 	 */
-	if (!(ti->flags & TRACEFS_UID_PERM_SET))
-		inode->i_uid = uid;
+	if (!(ti->flags & TRACEFS_UID_PERM_SET) &&
+	    !uid_eq(KUIDT_INIT(READ_ONCE(inode->i_uid.val)), uid))
+		WRITE_ONCE(inode->i_uid.val, __kuid_val(uid));
 
-	if (!(ti->flags & TRACEFS_GID_PERM_SET))
-		inode->i_gid = gid;
+	if (!(ti->flags & TRACEFS_GID_PERM_SET) &&
+	    !gid_eq(KGIDT_INIT(READ_ONCE(inode->i_gid.val)), gid))
+		WRITE_ONCE(inode->i_gid.val, __kgid_val(gid));
 }
 
 static int tracefs_permission(const struct mnt_idmap *idmap,
