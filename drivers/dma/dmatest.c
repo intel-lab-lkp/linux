@@ -457,6 +457,9 @@ static unsigned int min_odd(unsigned int x, unsigned int y)
 {
 	unsigned int val = min(x, y);
 
+	if (!val)
+		return 0;
+
 	return val % 2 ? val : val - 1;
 }
 
@@ -649,6 +652,9 @@ static int dmatest_func(void *data)
 			pq_coefs[i] = 1;
 	} else
 		goto err_thread_type;
+
+	if (!src->cnt)
+		goto err_free_coefs;
 
 	/* Check if buffer count fits into map count variable (u8) */
 	if ((src->cnt + dst->cnt) >= 255) {
