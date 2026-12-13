@@ -73,6 +73,9 @@ const unsigned int debounce_time_mt6878[] = {
 };
 EXPORT_SYMBOL_GPL(debounce_time_mt6878);
 
+/* pin_list[] entry for an index with no pin behind it */
+#define MTK_EINT_NO_PIN		U16_MAX
+
 static void __iomem *mtk_eint_get_offset(struct mtk_eint *eint,
 					 unsigned int eint_num,
 					 unsigned int offset)
@@ -371,6 +374,23 @@ static void mtk_eint_irq_handler(struct irq_desc *desc)
 				shift = __ffs(status);
 				status &= ~BIT(shift);
 				mask = BIT(shift);
+
+				/*
+				 * An index with no pin behind it, from a hole
+				 * in the instance or past its last pin: mask
+				 * and ack it, there is nobody to hand it to.
+				 */
+				if (shift + j >= eint->base_pin_num[i] ||
+				    eint->pin_list[i][shift + j] == MTK_EINT_NO_PIN) {
+					reg = eint->base[i] + port * 4;
+					writel_relaxed(mask, reg + eint->regs->mask_set);
+					writel(mask, reg + eint->regs->ack);
+					dev_warn_ratelimited(eint->dev,
+							     "spurious EINT, instance %u index %u\n",
+							     i, shift + j);
+					continue;
+				}
+
 				eint_num = eint->pin_list[i][shift + j];
 
 				/*
@@ -557,7 +577,13 @@ int mtk_eint_do_init(struct mtk_eint *eint, struct mtk_eint_pin *eint_pin)
 			inst = eint->pins[i].instance;
 			if (inst >= eint->nbase)
 				continue;
-			eint->base_pin_num[inst]++;
+			/*
+			 * The indices within an instance are not necessarily
+			 * contiguous, size the per-instance tables by the
+			 * highest one.
+			 */
+			eint->base_pin_num[inst] = max_t(u16, eint->base_pin_num[inst],
+							 eint->pins[i].index + 1);
 		}
 	} else {
 		size = eint->hw->ap_num * sizeof(struct mtk_eint_pin);
@@ -589,9 +615,10 @@ int mtk_eint_do_init(struct mtk_eint *eint, struct mtk_eint_pin *eint_pin)
 		goto err_cur_mask;
 
 	for (i = 0; i < eint->nbase; i++) {
-		eint->pin_list[i] = devm_kzalloc(eint->dev,
-						 eint->base_pin_num[i] * sizeof(**eint->pin_list),
-						 GFP_KERNEL);
+		eint->pin_list[i] = devm_kmalloc_array(eint->dev, eint->base_pin_num[i],
+						       sizeof(**eint->pin_list), GFP_KERNEL);
+		if (eint->pin_list[i])
+			memset16(eint->pin_list[i], MTK_EINT_NO_PIN, eint->base_pin_num[i]);
 		port = DIV_ROUND_UP(eint->base_pin_num[i], 32);
 		eint->wake_mask[i] = devm_kzalloc(eint->dev,
 						  port * sizeof(**eint->wake_mask),
