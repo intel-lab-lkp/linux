@@ -357,6 +357,8 @@ static struct tegra_clk_pll_params pll_p_params = {
 };
 
 static struct tegra_clk_pll_freq_table pll_a_freq_table[] = {
+	{  9600000, 564480000, 294,  5, 1, 4 },
+	{  9600000, 552960000, 288,  5, 1, 4 },
 	{  9600000, 282240000, 147,  5, 1, 4 },
 	{  9600000, 368640000, 192,  5, 1, 4 },
 	{  9600000, 240000000, 200,  8, 1, 8 },
