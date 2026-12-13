@@ -1600,6 +1600,12 @@ lpfc_bsg_send_mgmt_rsp(struct bsg_job *job)
 	/* in case no data is transferred */
 	bsg_reply->reply_payload_rcv_len = 0;
 
+	/* validate tag is within range */
+	if (tag >= LPFC_CT_CTX_MAX) {
+		rc = -ERANGE;
+		goto send_mgmt_rsp_exit;
+	}
+
 	if (!reqbfrcnt || (reqbfrcnt > (80 * BUF_SZ_4K))) {
 		rc = -ERANGE;
 		goto send_mgmt_rsp_exit;
