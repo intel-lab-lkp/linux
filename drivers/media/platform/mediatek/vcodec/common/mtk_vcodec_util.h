@@ -14,10 +14,13 @@
 #define MTK_DBG_VCODEC_STR "[MTK_VCODEC]"
 #define MTK_DBG_V4L2_STR "[MTK_V4L2]"
 
+struct dma_buf;
+
 struct mtk_vcodec_mem {
 	size_t size;
 	void *va;
 	dma_addr_t dma_addr;
+	struct dma_buf *dmabuf;
 };
 
 struct mtk_vcodec_fb {

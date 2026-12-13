@@ -25,7 +25,10 @@ int venc_if_init(struct mtk_vcodec_enc_ctx *ctx, unsigned int fourcc)
 		ctx->enc_if = &venc_vp8_if;
 		break;
 	case V4L2_PIX_FMT_H264:
-		ctx->enc_if = &venc_h264_if;
+		if (IS_REACHABLE(CONFIG_MTK_VCP) && ctx->dev->venc_pdata->uses_vcp)
+			ctx->enc_if = &venc_vcp_if;
+		else
+			ctx->enc_if = &venc_h264_if;
 		break;
 	default:
 		return -EINVAL;
@@ -59,6 +62,11 @@ int venc_if_encode(struct mtk_vcodec_enc_ctx *ctx,
 	unsigned long flags;
 
 	mtk_venc_lock(ctx);
+
+	if (ctx->dev->venc_pdata->uses_vcp) {
+		ret = ctx->enc_if->encode(ctx->drv_handle, opt, frm_buf, bs_buf, result);
+		goto venc_if_encode_pw_on_err;
+	}
 
 	spin_lock_irqsave(&ctx->dev->irqlock, flags);
 	ctx->dev->curr_ctx = ctx;

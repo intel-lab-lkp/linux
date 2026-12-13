@@ -17409,6 +17409,7 @@ S:	Maintained
 F:	Documentation/devicetree/bindings/media/mediatek,mt6983-vdec.yaml
 F:	Documentation/devicetree/bindings/media/mediatek,mt6983-venc.yaml
 F:	drivers/media/platform/mediatek/mtk-vcp-vdec*
+F:	drivers/media/platform/mediatek/vcodec/encoder/venc_vcp_if.c
 
 MEDIATEK MT76 WIRELESS LAN DRIVER
 M:	Felix Fietkau <nbd@nbd.name>

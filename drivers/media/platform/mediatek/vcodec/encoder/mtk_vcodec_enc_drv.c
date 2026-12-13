@@ -12,6 +12,7 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/soc/mediatek/mtk-vcp.h>
 #include <media/v4l2-event.h>
 #include <media/v4l2-mem2mem.h>
 #include <media/videobuf2-dma-contig.h>
@@ -154,7 +155,7 @@ static int fops_vcodec_open(struct file *file)
 	ctx->empty_flush_buf.vb.vb2_buf.vb2_queue = src_vq;
 	mtk_vcodec_enc_set_default_params(ctx);
 
-	if (v4l2_fh_is_singular(&ctx->fh)) {
+	if (dev->fw_handler && v4l2_fh_is_singular(&ctx->fh)) {
 		/*
 		 * load fireware to checks if it was loaded already and
 		 * does nothing in that case
@@ -241,6 +242,11 @@ static const struct v4l2_file_operations mtk_vcodec_fops = {
 	.mmap		= v4l2_m2m_fop_mmap,
 };
 
+static void mtk_vcodec_put_dma_dev(void *data)
+{
+	put_device(data);
+}
+
 static int mtk_vcodec_probe(struct platform_device *pdev)
 {
 	struct mtk_vcodec_enc_dev *dev;
@@ -255,7 +261,24 @@ static int mtk_vcodec_probe(struct platform_device *pdev)
 
 	INIT_LIST_HEAD(&dev->ctx_list);
 	dev->plat_dev = pdev;
+	dev->dma_dev = &pdev->dev;
 	spin_lock_init(&dev->dev_ctx_lock);
+	dev->venc_pdata = of_device_get_match_data(&pdev->dev);
+	if (pdev->id_entry)
+		dev->venc_pdata = (const void *)pdev->id_entry->driver_data;
+	if (!dev->venc_pdata)
+		return -EINVAL;
+
+	if (IS_REACHABLE(CONFIG_MTK_VCP) && dev->venc_pdata->uses_vcp) {
+		dev->dma_dev = mtk_vcp_venc_get_dma_dev(pdev->dev.parent);
+		if (IS_ERR(dev->dma_dev))
+			return dev_err_probe(&pdev->dev, PTR_ERR(dev->dma_dev),
+					     "getting the VCP encoder DMA device\n");
+		ret = devm_add_action_or_reset(&pdev->dev, mtk_vcodec_put_dma_dev, dev->dma_dev);
+		if (ret)
+			return ret;
+		goto register_v4l2;
+	}
 
 	if (!of_property_read_u32(pdev->dev.of_node, "mediatek,vpu",
 				  &rproc_phandle)) {
@@ -273,7 +296,6 @@ static int mtk_vcodec_probe(struct platform_device *pdev)
 	if (IS_ERR(dev->fw_handler))
 		return PTR_ERR(dev->fw_handler);
 
-	dev->venc_pdata = of_device_get_match_data(&pdev->dev);
 	ret = mtk_vcodec_init_enc_clk(dev);
 	if (ret < 0) {
 		dev_err(&pdev->dev, "[MTK VCODEC] Failed to get mtk vcodec clock source!");
@@ -307,6 +329,7 @@ static int mtk_vcodec_probe(struct platform_device *pdev)
 		goto err_res;
 	}
 
+register_v4l2:
 	mutex_init(&dev->enc_mutex);
 	mutex_init(&dev->dev_mutex);
 	spin_lock_init(&dev->irqlock);
@@ -380,9 +403,11 @@ err_enc_mem_init:
 err_enc_alloc:
 	v4l2_device_unregister(&dev->v4l2_dev);
 err_res:
-	pm_runtime_disable(dev->pm.dev);
+	if (dev->pm.dev)
+		pm_runtime_disable(dev->pm.dev);
 err_enc_pm:
-	mtk_vcodec_fw_release(dev->fw_handler);
+	if (dev->fw_handler)
+		mtk_vcodec_fw_release(dev->fw_handler);
 	return ret;
 }
 
@@ -464,6 +489,25 @@ static const struct of_device_id mtk_vcodec_enc_match[] = {
 };
 MODULE_DEVICE_TABLE(of, mtk_vcodec_enc_match);
 
+#if IS_REACHABLE(CONFIG_MTK_VCP)
+static const struct mtk_vcodec_enc_pdata mt6983_vcp_pdata = {
+	.capture_formats = mtk_video_formats_capture_h264,
+	.num_capture_formats = ARRAY_SIZE(mtk_video_formats_capture_h264),
+	.output_formats = mtk_video_formats_output,
+	.num_output_formats = ARRAY_SIZE(mtk_video_formats_output),
+	.min_bitrate = 64,
+	.max_bitrate = 40000000,
+	.core_id = VENC_SYS,
+	.uses_vcp = true,
+};
+
+static const struct platform_device_id mtk_vcodec_enc_ids[] = {
+	{ MTK_VCP_VENC_DEVICE_NAME, (kernel_ulong_t)&mt6983_vcp_pdata },
+	{ }
+};
+MODULE_DEVICE_TABLE(platform, mtk_vcodec_enc_ids);
+#endif
+
 static void mtk_vcodec_enc_remove(struct platform_device *pdev)
 {
 	struct mtk_vcodec_enc_dev *dev = platform_get_drvdata(pdev);
@@ -477,13 +521,18 @@ static void mtk_vcodec_enc_remove(struct platform_device *pdev)
 
 	mtk_vcodec_dbgfs_deinit(&dev->dbgfs);
 	v4l2_device_unregister(&dev->v4l2_dev);
-	pm_runtime_disable(dev->pm.dev);
-	mtk_vcodec_fw_release(dev->fw_handler);
+	if (dev->pm.dev)
+		pm_runtime_disable(dev->pm.dev);
+	if (dev->fw_handler)
+		mtk_vcodec_fw_release(dev->fw_handler);
 }
 
 static struct platform_driver mtk_vcodec_enc_driver = {
 	.probe	= mtk_vcodec_probe,
 	.remove = mtk_vcodec_enc_remove,
+#if IS_REACHABLE(CONFIG_MTK_VCP)
+	.id_table = mtk_vcodec_enc_ids,
+#endif
 	.driver	= {
 		.name	= MTK_VCODEC_ENC_NAME,
 		.of_match_table = mtk_vcodec_enc_match,

@@ -225,7 +225,10 @@ static int vidioc_venc_querycap(struct file *file, void *priv,
 	int platform_name = mtk_vcodec_enc_get_chip_name(ctx);
 
 	strscpy(cap->driver, dev->driver->name, sizeof(cap->driver));
-	snprintf(cap->card, sizeof(cap->card), "MT%d video encoder", platform_name);
+	if (ctx->dev->venc_pdata->uses_vcp)
+		strscpy(cap->card, "MediaTek VCP encoder", sizeof(cap->card));
+	else
+		snprintf(cap->card, sizeof(cap->card), "MT%d video encoder", platform_name);
 
 	return 0;
 }
@@ -1015,6 +1018,7 @@ static int mtk_venc_encode_header(void *priv)
 	bs_buf.va = vb2_plane_vaddr(&dst_buf->vb2_buf, 0);
 	bs_buf.dma_addr = vb2_dma_contig_plane_dma_addr(&dst_buf->vb2_buf, 0);
 	bs_buf.size = (size_t)dst_buf->vb2_buf.planes[0].length;
+	bs_buf.dmabuf = dst_buf->vb2_buf.planes[0].dbuf;
 
 	mtk_v4l2_venc_dbg(1, ctx,
 			  "[%d] buf id=%d va=0x%p dma_addr=0x%llx size=%zu",
@@ -1161,6 +1165,7 @@ static void mtk_venc_worker(struct work_struct *work)
 	bs_buf.va = vb2_plane_vaddr(&dst_buf->vb2_buf, 0);
 	bs_buf.dma_addr = vb2_dma_contig_plane_dma_addr(&dst_buf->vb2_buf, 0);
 	bs_buf.size = (size_t)dst_buf->vb2_buf.planes[0].length;
+	bs_buf.dmabuf = dst_buf->vb2_buf.planes[0].dbuf;
 
 	mtk_v4l2_venc_dbg(2, ctx,
 			  "Framebuf PA=%llx Size=0x%zx;PA=0x%llx Size=0x%zx;PA=0x%llx Size=%zu",
@@ -1380,7 +1385,7 @@ int mtk_vcodec_enc_queue_init(void *priv, struct vb2_queue *src_vq,
 	src_vq->mem_ops		= &vb2_dma_contig_memops;
 	src_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
 	src_vq->lock		= &ctx->q_mutex;
-	src_vq->dev		= &ctx->dev->plat_dev->dev;
+	src_vq->dev		= ctx->dev->dma_dev;
 
 	ret = vb2_queue_init(src_vq);
 	if (ret)
@@ -1388,13 +1393,15 @@ int mtk_vcodec_enc_queue_init(void *priv, struct vb2_queue *src_vq,
 
 	dst_vq->type		= V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
 	dst_vq->io_modes	= VB2_DMABUF | VB2_MMAP | VB2_USERPTR;
+	if (ctx->dev->venc_pdata->uses_vcp)
+		dst_vq->io_modes &= ~VB2_USERPTR; /* The CPU copies the SPS/PPS. */
 	dst_vq->drv_priv	= ctx;
 	dst_vq->buf_struct_size = sizeof(struct v4l2_m2m_buffer);
 	dst_vq->ops		= &mtk_venc_vb2_ops;
 	dst_vq->mem_ops		= &vb2_dma_contig_memops;
 	dst_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
 	dst_vq->lock		= &ctx->q_mutex;
-	dst_vq->dev		= &ctx->dev->plat_dev->dev;
+	dst_vq->dev		= ctx->dev->dma_dev;
 
 	return vb2_queue_init(dst_vq);
 }

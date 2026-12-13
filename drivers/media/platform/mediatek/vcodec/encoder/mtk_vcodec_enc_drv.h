@@ -29,6 +29,7 @@
  * @num_output_formats: number of entries in output_formats
  * @core_id: stand for h264 or vp8 encode index
  * @uses_34bit: whether the encoder uses 34-bit iova
+ * @uses_vcp: whether the VCP backend manages the encoder hardware
  */
 struct mtk_vcodec_enc_pdata {
 	bool uses_ext;
@@ -40,6 +41,7 @@ struct mtk_vcodec_enc_pdata {
 	size_t num_output_formats;
 	u8 core_id;
 	bool uses_34bit;
+	bool uses_vcp;
 };
 
 /*
@@ -194,6 +196,7 @@ struct mtk_vcodec_enc_dev {
 
 	struct v4l2_m2m_dev *m2m_dev_enc;
 	struct platform_device *plat_dev;
+	struct device *dma_dev;
 	struct list_head ctx_list;
 	struct mtk_vcodec_enc_ctx *curr_ctx;
 
