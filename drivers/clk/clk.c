@@ -4710,6 +4710,13 @@ void clk_unregister(struct clk *clk)
 	hash_del(&clk->core->hashtable_node);
 	hlist_del_init(&clk->core->child_node);
 
+	/*
+	 * A lookup may still hold the clk_hw. Let clk_hw_create_clk() see that
+	 * it has no clk_core any more, instead of taking a reference on one
+	 * that is about to be freed.
+	 */
+	clk->core->hw->core = NULL;
+
 	if (clk->core->prepare_count)
 		pr_warn("%s: unregistering prepared clock: %s\n",
 					__func__, clk->core->name);
