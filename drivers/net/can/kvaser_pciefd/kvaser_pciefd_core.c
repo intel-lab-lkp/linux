@@ -1556,6 +1556,7 @@ static int kvaser_pciefd_read_packet(struct kvaser_pciefd *pcie, int *start_pos,
 	struct kvaser_pciefd_rx_packet packet;
 	struct kvaser_pciefd_rx_packet *p = &packet;
 	u8 type;
+	const int max_pos = KVASER_PCIEFD_DMA_SIZE / sizeof(__le32);
 	int pos = *start_pos;
 	int size;
 	int ret = 0;
@@ -1565,6 +1566,9 @@ static int kvaser_pciefd_read_packet(struct kvaser_pciefd *pcie, int *start_pos,
 		*start_pos = 0;
 		return 0;
 	}
+
+	if (pos + 4 > max_pos)
+		return -EIO;
 
 	p->header[0] = le32_to_cpu(buffer[pos++]);
 	p->header[1] = le32_to_cpu(buffer[pos++]);
@@ -1577,13 +1581,24 @@ static int kvaser_pciefd_read_packet(struct kvaser_pciefd *pcie, int *start_pos,
 	type = FIELD_GET(KVASER_PCIEFD_PACKET_TYPE_MASK, p->header[1]);
 	switch (type) {
 	case KVASER_PCIEFD_PACK_TYPE_DATA:
-		ret = kvaser_pciefd_handle_data_packet(pcie, p, &buffer[pos]);
 		if (!(p->header[0] & KVASER_PCIEFD_RPACKET_RTR)) {
+			u8 dlc = FIELD_GET(KVASER_PCIEFD_RPACKET_DLC_MASK,
+					   p->header[1]);
 			u8 data_len;
+			int nr_words;
 
-			data_len = can_fd_dlc2len(FIELD_GET(KVASER_PCIEFD_RPACKET_DLC_MASK,
-							    p->header[1]));
-			pos += DIV_ROUND_UP(data_len, 4);
+			if (p->header[1] & KVASER_PCIEFD_RPACKET_FDF)
+				data_len = can_fd_dlc2len(dlc);
+			else
+				data_len = can_cc_dlc2len(dlc);
+			nr_words = DIV_ROUND_UP(data_len, 4);
+			if (pos + nr_words > max_pos)
+				return -EIO;
+
+			ret = kvaser_pciefd_handle_data_packet(pcie, p, &buffer[pos]);
+			pos += nr_words;
+		} else {
+			ret = kvaser_pciefd_handle_data_packet(pcie, p, &buffer[pos]);
 		}
 		break;
 
@@ -1640,7 +1655,7 @@ static int kvaser_pciefd_read_buffer(struct kvaser_pciefd *pcie, int dma_buf)
 
 	do {
 		res = kvaser_pciefd_read_packet(pcie, &pos, dma_buf);
-	} while (!res && pos > 0 && pos < KVASER_PCIEFD_DMA_SIZE);
+	} while (!res && pos > 0 && pos < KVASER_PCIEFD_DMA_SIZE / sizeof(__le32));
 
 	/* Report ACKs in this buffer to BQL en masse for correct periods */
 	for (i = 0; i < pcie->nr_channels; ++i) {
