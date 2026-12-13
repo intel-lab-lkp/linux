@@ -29,3 +29,34 @@ ext4-test-objs				+= inode-test.o mballoc-test.o \
 obj-$(CONFIG_EXT4_KUNIT_TESTS)		+= ext4-test.o
 ext4-$(CONFIG_FS_VERITY)		+= verity.o
 ext4-$(CONFIG_FS_ENCRYPTION)		+= crypto.o
+
+# Standalone convenience target for UML KUnit GCOV coverage reports.
+# Usage: make -C fs/ext4 kunit-gcov [EXT4_GCOV_BUILD_DIR=/tmp/kunit-ext4-gcov]
+KSRC ?= $(abspath ../..)
+EXT4_GCOV_BUILD_DIR ?= $(KSRC)/.kunit-ext4-gcov
+EXT4_GCOV_BUILD_ABSPATH := $(abspath $(EXT4_GCOV_BUILD_DIR))
+EXT4_GCOV_MAKE_OPTS ?=
+EXT4_LCOV_OPTS ?= --branch-coverage --ignore-errors inconsistent,inconsistent
+EXT4_GENHTML_OPTS ?= --branch-coverage --ignore-errors inconsistent,inconsistent,missing
+
+.PHONY: kunit-gcov
+kunit-gcov:
+	rm -f $(EXT4_GCOV_BUILD_ABSPATH)/fs/ext4/*.gcda
+	$(KSRC)/tools/testing/kunit/kunit.py run \
+		--kunitconfig=$(KSRC)/fs/ext4/.kunitconfig \
+		--kunitconfig=$(KSRC)/tools/testing/kunit/configs/coverage_uml.config \
+		--build_dir=$(EXT4_GCOV_BUILD_ABSPATH) \
+		$(addprefix --make_options=,$(EXT4_GCOV_MAKE_OPTS)) \
+		--jobs=$$(nproc)
+	lcov $(EXT4_LCOV_OPTS) --capture --directory $(EXT4_GCOV_BUILD_ABSPATH)/fs/ext4 \
+		--base-directory $(KSRC) \
+		--output-file $(EXT4_GCOV_BUILD_ABSPATH)/ext4-raw.info
+	lcov $(EXT4_LCOV_OPTS) --extract $(EXT4_GCOV_BUILD_ABSPATH)/ext4-raw.info \
+		'*/fs/ext4/*.c' \
+		--output-file $(EXT4_GCOV_BUILD_ABSPATH)/ext4-all.info
+	lcov $(EXT4_LCOV_OPTS) --remove $(EXT4_GCOV_BUILD_ABSPATH)/ext4-all.info \
+		'*/fs/ext4/*-test.c' \
+		--output-file $(EXT4_GCOV_BUILD_ABSPATH)/ext4.info
+	lcov $(EXT4_LCOV_OPTS) --summary $(EXT4_GCOV_BUILD_ABSPATH)/ext4.info
+	genhtml $(EXT4_GENHTML_OPTS) --output-directory $(EXT4_GCOV_BUILD_ABSPATH)/html \
+		$(EXT4_GCOV_BUILD_ABSPATH)/ext4.info $(EXT4_GCOV_BUILD_ABSPATH)/jbd2.info
