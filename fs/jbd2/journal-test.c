@@ -478,6 +478,190 @@ static void test_smoke_pause_gates_bio_and_callback(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, w->ret, 0);
 }
 
+/*
+ * Enabling FAST_COMMIT after a clean load with JBD2_CYCLE_RECORD whose s_head
+ * lies in the last num_fc_blks blocks must reset j_head/j_tail below the new
+ * j_last without writing the superblock (JBD2_FLUSHED remains set).
+ */
+static void test_fc_enable_after_cycle_record_clean(struct kunit *test)
+{
+	struct jbd2_test_disk *disk;
+	struct jbd2_test_fx *fx;
+	struct jbd2_test_sb_params p;
+	int i;
+
+	disk = jbd2_test_disk_create(test, JBD2_TEST_DEFAULT_BLKSIZE, 1088, 0);
+	fx = jbd2_test_fx_create_with_disks(test, disk, disk, 64, 1088);
+
+	jbd2_test_sb_params_default(&p, JBD2_TEST_DEFAULT_BLKSIZE, false);
+	p.s_maxlen = 1088;
+	p.s_sequence = 10;
+	p.s_start = 0;
+	p.s_head = 1080;
+	p.s_num_fc_blks = 16;
+	jbd2_test_format(disk, &p);
+
+	KUNIT_ASSERT_EQ(test, jbd2_test_open(fx), 0);
+	fx->journal->j_flags |= JBD2_CYCLE_RECORD | JBD2_BARRIER;
+	KUNIT_ASSERT_EQ(test, jbd2_test_load(fx), 0);
+	KUNIT_EXPECT_EQ(test, fx->journal->j_head, 1080UL);
+	KUNIT_EXPECT_EQ(test, fx->journal->j_tail, 1080UL);
+	KUNIT_EXPECT_NE(test, fx->journal->j_flags & JBD2_FLUSHED, 0UL);
+
+	jbd2_test_io_log_reset(disk);
+	KUNIT_ASSERT_EQ(test,
+			jbd2_journal_set_features(fx->journal, 0, 0,
+						  JBD2_FEATURE_INCOMPAT_FAST_COMMIT),
+			1);
+	KUNIT_EXPECT_EQ(test, fx->journal->j_last, 1072UL);
+	KUNIT_EXPECT_EQ(test, fx->journal->j_fc_first, 1073UL);
+	KUNIT_EXPECT_EQ(test, fx->journal->j_fc_last, 1088UL);
+	KUNIT_EXPECT_EQ(test, fx->journal->j_head, 65UL);
+	KUNIT_EXPECT_EQ(test, fx->journal->j_tail, 65UL);
+	KUNIT_EXPECT_EQ(test, fx->journal->j_free, 1007UL);
+	KUNIT_EXPECT_EQ(test, jbd2_test_io_log_count(disk, JBD2_IO_WRITE, true),
+			0U);
+
+	for (i = 0; i < 4; i++) {
+		KUNIT_ASSERT_EQ(test,
+				jbd2_test_journal_block(fx, 10 + i,
+							(u8)(0x20 + i)),
+				0);
+		KUNIT_ASSERT_EQ(test, jbd2_journal_force_commit(fx->journal),
+				0);
+		KUNIT_EXPECT_FALSE(test, is_journal_aborted(fx->journal));
+		KUNIT_EXPECT_LT(test, fx->journal->j_head, fx->journal->j_last);
+	}
+}
+
+/*
+ * Enabling FAST_COMMIT after crash recovery with JBD2_CYCLE_RECORD where the
+ * recovered head landed inside the last num_fc_blks blocks must reset
+ * j_head/j_tail AND persist the updated s_start on disk with REQ_FUA.
+ */
+static void test_fc_enable_after_cycle_record_post_recovery(struct kunit *test)
+{
+	struct jbd2_test_disk *disk;
+	struct jbd2_test_fx *fx;
+	struct jbd2_test_sb_params p;
+	struct jbd2_img_tag tag;
+	journal_superblock_t *disk_sb;
+	u8 *payload;
+	int i;
+
+	disk = jbd2_test_disk_create(test, JBD2_TEST_DEFAULT_BLKSIZE, 1088, 0);
+	fx = jbd2_test_fx_create_with_disks(test, disk, disk, 64, 1088);
+
+	jbd2_test_sb_params_default(&p, JBD2_TEST_DEFAULT_BLKSIZE, false);
+	p.s_maxlen = 1088;
+	p.s_sequence = 10;
+	p.s_start = 1077;
+	p.s_num_fc_blks = 16;
+	jbd2_test_format(disk, &p);
+
+	payload = kunit_kzalloc(test, JBD2_TEST_DEFAULT_BLKSIZE, GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, payload);
+	memset(payload, 0x5c, JBD2_TEST_DEFAULT_BLKSIZE);
+
+	tag.blocknr = 16;
+	tag.flags = 0;
+	tag.data = payload;
+	jbd2_img_write_descriptor(disk, 1077, 10, p.s_feature_incompat, p.uuid,
+				  &tag, 1, false);
+	jbd2_img_write_data(disk, 1078, payload, JBD2_TEST_DEFAULT_BLKSIZE);
+	jbd2_img_write_commit(disk, 1079, 10, 0, p.s_feature_incompat, p.uuid,
+			      100, 0, 0, false, false);
+
+	KUNIT_ASSERT_EQ(test, jbd2_test_open(fx), 0);
+	fx->journal->j_flags |= JBD2_CYCLE_RECORD | JBD2_BARRIER;
+	KUNIT_ASSERT_EQ(test, jbd2_test_load(fx), 0);
+	KUNIT_EXPECT_EQ(test, jbd2_test_block(disk, 16)[0], (u8)0x5c);
+	KUNIT_EXPECT_EQ(test, fx->journal->j_head, 1080UL);
+	KUNIT_EXPECT_EQ(test, fx->journal->j_tail, 1080UL);
+	KUNIT_EXPECT_EQ(test, fx->journal->j_flags & JBD2_FLUSHED, 0UL);
+
+	disk_sb = (journal_superblock_t *)jbd2_test_block(disk, 64);
+	KUNIT_EXPECT_EQ(test, be32_to_cpu(disk_sb->s_start), 1080U);
+
+	jbd2_test_io_log_reset(disk);
+	KUNIT_ASSERT_EQ(test,
+			jbd2_journal_set_features(fx->journal, 0, 0,
+						  JBD2_FEATURE_INCOMPAT_FAST_COMMIT),
+			1);
+	KUNIT_EXPECT_EQ(test, fx->journal->j_last, 1072UL);
+	KUNIT_EXPECT_EQ(test, fx->journal->j_head, 65UL);
+	KUNIT_EXPECT_EQ(test, fx->journal->j_tail, 65UL);
+	KUNIT_EXPECT_EQ(test, be32_to_cpu(disk_sb->s_start), 65U);
+	KUNIT_EXPECT_TRUE(test,
+			  jbd2_test_io_log_has(disk, JBD2_IO_WRITE, true, 64,
+					       REQ_FUA, true));
+
+	for (i = 0; i < 4; i++) {
+		KUNIT_ASSERT_EQ(test,
+				jbd2_test_journal_block(fx, 20 + i,
+							(u8)(0x30 + i)),
+				0);
+		KUNIT_ASSERT_EQ(test, jbd2_journal_force_commit(fx->journal),
+				0);
+		KUNIT_EXPECT_FALSE(test, is_journal_aborted(fx->journal));
+		KUNIT_EXPECT_LT(test, fx->journal->j_head, fx->journal->j_last);
+	}
+}
+
+/*
+ * If updating the superblock tail fails while enabling FAST_COMMIT on a
+ * post-recovery cycle-recorded head, jbd2_journal_set_features() must fail
+ * cleanly without mutating j_last or leaking j_fc_wbuf.
+ */
+static void test_fc_enable_after_cycle_record_sb_err(struct kunit *test)
+{
+	struct jbd2_test_disk *disk;
+	struct jbd2_test_fx *fx;
+	struct jbd2_test_sb_params p;
+	struct jbd2_img_tag tag;
+	u8 *payload;
+
+	disk = jbd2_test_disk_create(test, JBD2_TEST_DEFAULT_BLKSIZE, 1088, 0);
+	fx = jbd2_test_fx_create_with_disks(test, disk, disk, 64, 1088);
+
+	jbd2_test_sb_params_default(&p, JBD2_TEST_DEFAULT_BLKSIZE, false);
+	p.s_maxlen = 1088;
+	p.s_sequence = 10;
+	p.s_start = 1077;
+	p.s_num_fc_blks = 16;
+	jbd2_test_format(disk, &p);
+
+	payload = kunit_kzalloc(test, JBD2_TEST_DEFAULT_BLKSIZE, GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, payload);
+	memset(payload, 0x5d, JBD2_TEST_DEFAULT_BLKSIZE);
+
+	tag.blocknr = 17;
+	tag.flags = 0;
+	tag.data = payload;
+	jbd2_img_write_descriptor(disk, 1077, 10, p.s_feature_incompat, p.uuid,
+				  &tag, 1, false);
+	jbd2_img_write_data(disk, 1078, payload, JBD2_TEST_DEFAULT_BLKSIZE);
+	jbd2_img_write_commit(disk, 1079, 10, 0, p.s_feature_incompat, p.uuid,
+			      100, 0, 0, false, false);
+
+	KUNIT_ASSERT_EQ(test, jbd2_test_open(fx), 0);
+	fx->journal->j_flags |= JBD2_CYCLE_RECORD | JBD2_BARRIER;
+	KUNIT_ASSERT_EQ(test, jbd2_test_load(fx), 0);
+
+	KUNIT_ASSERT_GE(test,
+			jbd2_test_fault_add_write(disk, JBD2_IO_WRITE, true,
+						  64, 64, 0, BLK_STS_IOERR),
+			0);
+	KUNIT_EXPECT_EQ(test,
+			jbd2_journal_set_features(fx->journal, 0, 0,
+						  JBD2_FEATURE_INCOMPAT_FAST_COMMIT),
+			0);
+	KUNIT_EXPECT_NULL(test, fx->journal->j_fc_wbuf);
+	KUNIT_EXPECT_EQ(test, fx->journal->j_last, 1088UL);
+	KUNIT_EXPECT_FALSE(test, jbd2_has_feature_fast_commit(fx->journal));
+	KUNIT_EXPECT_TRUE(test, is_journal_aborted(fx->journal));
+}
+
 static struct kunit_case jbd2_journal_test_cases[] = {
 	KUNIT_CASE_PARAM(test_smoke_load_commit_destroy,
 			 jbd2_blksize_gen_params),
@@ -491,6 +675,9 @@ static struct kunit_case jbd2_journal_test_cases[] = {
 	KUNIT_CASE(test_smoke_worker_blocked_and_released),
 	KUNIT_CASE(test_smoke_procfs_info_read),
 	KUNIT_CASE(test_smoke_pause_gates_bio_and_callback),
+	KUNIT_CASE(test_fc_enable_after_cycle_record_clean),
+	KUNIT_CASE(test_fc_enable_after_cycle_record_post_recovery),
+	KUNIT_CASE(test_fc_enable_after_cycle_record_sb_err),
 	{}
 };
 
