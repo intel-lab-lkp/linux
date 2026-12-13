@@ -874,12 +874,16 @@ svcauth_gss_unwrap_integ(struct svc_rqst *rqstp, u32 seq, struct gss_ctx *ctx)
 	struct xdr_buf databody_integ;
 	struct xdr_netobj checksum;
 
-	/* Did we already verify the signature on the original pass through? */
-	if (rqstp->rq_deferred)
-		return 0;
-
 	if (xdr_stream_decode_u32(xdr, &len) < 0)
 		goto unwrap_failed;
+	if (rqstp->rq_deferred) {
+		/* The original pass verified and trimmed the checksum. */
+		if (xdr_stream_decode_u32(xdr, &seq_num) < 0)
+			goto unwrap_failed;
+		if (seq_num != seq)
+			goto bad_seqno;
+		return 0;
+	}
 	if (len & 3)
 		goto unwrap_failed;
 	offset = xdr_stream_pos(xdr);
