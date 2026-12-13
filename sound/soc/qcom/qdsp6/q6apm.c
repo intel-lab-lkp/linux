@@ -29,6 +29,8 @@ struct apm_graph_mgmt_cmd {
 
 static struct q6apm *g_apm;
 
+static int apm_callback(const struct gpr_resp_pkt *data, void *priv, int op);
+
 int q6apm_send_cmd_sync(struct q6apm *apm, struct gpr_pkt *pkt,
 			uint32_t rsp_opcode)
 {
@@ -904,6 +906,14 @@ static int apm_probe(gpr_device_t *gdev)
 	idr_init(&apm->modules_idr);
 
 	dev_set_drvdata(dev, apm);
+	g_apm = apm;
+
+	/*
+	 * Install the callback once the driver data is in place: the state
+	 * query below is answered asynchronously and the reply is handled by
+	 * apm_callback().
+	 */
+	gpr_set_callback(gdev, apm_callback);
 	g_apm = apm;
 
 	q6apm_get_apm_state(apm);
