@@ -1137,6 +1137,7 @@ vm_bind_job_create(struct drm_device *dev, struct drm_file *file, struct drm_gpu
 
 	job->vm = vm;
 	job->queue = queue;
+	kref_get(&queue->ref);
 	INIT_LIST_HEAD(&job->vm_ops);
 
 	return job;
@@ -1842,13 +1843,14 @@ out_post_unlock:
 		 */
 		if (ret && !pushed)
 			vm_bind_job_free(job);
-	} else {
-		/*
-		 * If the submit hasn't yet taken ownership of the queue
-		 * then we need to drop the reference ourself:
-		 */
-		msm_submitqueue_put(queue);
 	}
+
+	/*
+	 * The job holds a reference of its own, and once pushed, it may have
+	 * been freed already, so drop ours only now that the queue is no
+	 * longer used.
+	 */
+	msm_submitqueue_put(queue);
 
 	if (!IS_ERR_OR_NULL(post_deps)) {
 		for (i = 0; i < args->nr_out_syncobjs; ++i) {
