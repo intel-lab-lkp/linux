@@ -43,6 +43,10 @@ static void quic_timer_sack_timeout(struct timer_list *t)
 
 void quic_timer_loss_handler(struct sock *sk)
 {
+	if (quic_is_closed(sk))
+		return;
+
+	quic_outq_transmit_pto(sk);
 }
 
 static void quic_timer_loss_timeout(struct timer_list *t)
@@ -74,6 +78,7 @@ void quic_timer_path_handler(struct sock *sk)
 		}
 		/* Probing failed; drop the alternate path. */
 		quic_path_unbind(sk, paths, 1);
+		quic_outq_update_path(sk);
 	}
 
 	/* Send PING to keep the path alive and help detect NAT rebinding. */
