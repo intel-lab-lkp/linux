@@ -105,6 +105,7 @@ struct qcom_smsm {
  * @remote_state: pointer to this entry's state bits
  * @subscription: pointer to a row in the subscription matrix representing this
  *		entry
+ * @irq:	Linux IRQ number of this entry's threaded interrupt handler
  */
 struct smsm_entry {
 	struct qcom_smsm *smsm;
@@ -117,6 +118,7 @@ struct smsm_entry {
 
 	u32 __iomem *remote_state;
 	u32 __iomem *subscription;
+	int irq;
 };
 
 /**
@@ -446,6 +448,8 @@ static int smsm_inbound_entry(struct qcom_smsm *smsm,
 	if (ret)
 		return ret;
 
+	entry->irq = irq;
+
 	entry->domain = irq_domain_create_linear(of_fwnode_handle(node), 32, &smsm_irq_ops, entry);
 	if (!entry->domain) {
 		dev_err(smsm->dev, "failed to add irq_domain\n");
@@ -636,9 +640,14 @@ static int qcom_smsm_probe(struct platform_device *pdev)
 
 unwind_interfaces:
 	of_node_put(node);
-	for (id = 0; id < smsm->num_entries; id++)
-		if (smsm->entries[id].domain)
-			irq_domain_remove(smsm->entries[id].domain);
+	for (id = 0; id < smsm->num_entries; id++) {
+		if (!smsm->entries[id].domain)
+			continue;
+
+		if (smsm->entries[id].irq > 0)
+			disable_irq(smsm->entries[id].irq);
+		irq_domain_remove(smsm->entries[id].domain);
+	}
 
 	qcom_smem_state_unregister(smsm->state);
 out_put:
@@ -654,9 +663,14 @@ static void qcom_smsm_remove(struct platform_device *pdev)
 	struct qcom_smsm *smsm = platform_get_drvdata(pdev);
 	unsigned id;
 
-	for (id = 0; id < smsm->num_entries; id++)
-		if (smsm->entries[id].domain)
-			irq_domain_remove(smsm->entries[id].domain);
+	for (id = 0; id < smsm->num_entries; id++) {
+		if (!smsm->entries[id].domain)
+			continue;
+
+		if (smsm->entries[id].irq > 0)
+			disable_irq(smsm->entries[id].irq);
+		irq_domain_remove(smsm->entries[id].domain);
+	}
 
 	for (id = 0; id < smsm->num_hosts; id++)
 		mbox_free_channel(smsm->hosts[id].mbox_chan);
