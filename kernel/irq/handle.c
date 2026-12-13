@@ -163,7 +163,7 @@ static int __init irqhandler_duration_check_setup(char *arg)
 		return 0;
 	}
 
-	irqhandler_duration_threshold_ns = val * 1000;
+	irqhandler_duration_threshold_ns = (u64)val * NSEC_PER_USEC;
 	static_branch_enable(&irqhandler_duration_check_enabled);
 
 	return 1;
