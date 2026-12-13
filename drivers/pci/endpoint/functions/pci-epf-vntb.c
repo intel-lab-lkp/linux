@@ -160,6 +160,7 @@ struct epf_ntb {
 	 */
 	bool msi_doorbell;
 	u32 spad_size;
+	u32 spad_offset;
 	u32 msix_table_offset;
 
 	enum pci_barno epf_ntb_bar[VNTB_BAR_NUM];
@@ -541,6 +542,7 @@ static int epf_ntb_config_spad_bar_alloc(struct epf_ntb *ntb)
 
 	ctrl = ntb->reg;
 	ctrl->spad_offset = ctrl_size;
+	ntb->spad_offset = ctrl_size;
 
 	ctrl->spad_count = spad_count;
 	ctrl->num_mws = ntb->num_mws;
@@ -1565,20 +1567,25 @@ static int vntb_epf_link_enable(struct ntb_dev *ntb,
 static u32 vntb_epf_spad_read(struct ntb_dev *ndev, int idx)
 {
 	struct epf_ntb *ntb = ntb_ndev(ndev);
-	int off = ntb->reg->spad_offset, ct = ntb->reg->spad_count * sizeof(u32);
-	u32 val;
+	u32 off = ntb->spad_offset;
+	size_t ct = (size_t)ntb->spad_count * sizeof(u32);
 	void __iomem *base = (void __iomem *)ntb->reg;
 
-	val = readl(base + off + ct + idx * sizeof(u32));
-	return val;
+	if (idx < 0 || idx >= ntb->spad_count)
+		return 0;
+
+	return readl(base + off + ct + idx * sizeof(u32));
 }
 
 static int vntb_epf_spad_write(struct ntb_dev *ndev, int idx, u32 val)
 {
 	struct epf_ntb *ntb = ntb_ndev(ndev);
-	struct epf_ntb_ctrl *ctrl = ntb->reg;
-	int off = ctrl->spad_offset, ct = ctrl->spad_count * sizeof(u32);
+	u32 off = ntb->spad_offset;
+	size_t ct = (size_t)ntb->spad_count * sizeof(u32);
 	void __iomem *base = (void __iomem *)ntb->reg;
+
+	if (idx < 0 || idx >= ntb->spad_count)
+		return -EINVAL;
 
 	writel(val, base + off + ct + idx * sizeof(u32));
 	return 0;
@@ -1587,21 +1594,23 @@ static int vntb_epf_spad_write(struct ntb_dev *ndev, int idx, u32 val)
 static u32 vntb_epf_peer_spad_read(struct ntb_dev *ndev, int pidx, int idx)
 {
 	struct epf_ntb *ntb = ntb_ndev(ndev);
-	struct epf_ntb_ctrl *ctrl = ntb->reg;
-	int off = ctrl->spad_offset;
+	u32 off = ntb->spad_offset;
 	void __iomem *base = (void __iomem *)ntb->reg;
-	u32 val;
 
-	val = readl(base + off + idx * sizeof(u32));
-	return val;
+	if (idx < 0 || idx >= ntb->spad_count)
+		return 0;
+
+	return readl(base + off + idx * sizeof(u32));
 }
 
 static int vntb_epf_peer_spad_write(struct ntb_dev *ndev, int pidx, int idx, u32 val)
 {
 	struct epf_ntb *ntb = ntb_ndev(ndev);
-	struct epf_ntb_ctrl *ctrl = ntb->reg;
-	int off = ctrl->spad_offset;
+	u32 off = ntb->spad_offset;
 	void __iomem *base = (void __iomem *)ntb->reg;
+
+	if (idx < 0 || idx >= ntb->spad_count)
+		return -EINVAL;
 
 	writel(val, base + off + idx * sizeof(u32));
 	return 0;
