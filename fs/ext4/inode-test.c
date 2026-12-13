@@ -3100,6 +3100,12 @@ static void inode_test_trans_credits_and_disksize(struct kunit *test)
 			0);
 	KUNIT_EXPECT_EQ(test, ctx->ei.i_disksize, 4096LL);
 
+	/* So is a punch that starts at i_size */
+	KUNIT_EXPECT_EQ(test,
+			ext4_update_disksize_before_punch(inode, 12000, 4096),
+			0);
+	KUNIT_EXPECT_EQ(test, ctx->ei.i_disksize, 4096LL);
+
 	/* Punch within [0, 8192) advances i_disksize to 8192 */
 	KUNIT_EXPECT_EQ(test,
 			ext4_update_disksize_before_punch(inode, 4096, 4096),
@@ -3225,7 +3231,7 @@ static void inode_test_punch_hole_and_truncate(struct kunit *test)
 			      EXTENT_STATUS_WRITTEN, 0);
 	up_write(&ctx->ei.i_data_sem);
 
-	/* 1. Punch past i_size is a no-op */
+	/* 1. Punch past i_size frees nothing: no block is allocated there */
 	inode_lock(inode);
 	err = ext4_punch_hole(dummy_file, 5 * INODE_TEST_BLK_SIZE,
 			      INODE_TEST_BLK_SIZE);
@@ -3233,7 +3239,29 @@ static void inode_test_punch_hole_and_truncate(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, err, 0);
 	KUNIT_EXPECT_EQ(test, ctx->total_freed_blocks, 0UL);
 
-	/* 2. Punch middle 2 blocks [4096, 12288) -> frees pblk 101..102 */
+	/* 2. Punch lblk 5 of the preallocated lblk 5..6 -> frees pblk 104 */
+	inode_test_insert_leaf_extent(inode, 5, 2, INODE_TEST_DATA_BLK0 + 4,
+				      true);
+	inode_lock(inode);
+	err = ext4_punch_hole(dummy_file, 5 * INODE_TEST_BLK_SIZE,
+			      INODE_TEST_BLK_SIZE);
+	KUNIT_EXPECT_EQ(test, err, 0);
+	KUNIT_EXPECT_EQ(test, ctx->total_freed_blocks, 1UL);
+	KUNIT_EXPECT_EQ(test, ctx->last_free_pblk,
+			(ext4_fsblk_t)(INODE_TEST_DATA_BLK0 + 4));
+
+	/* Punch from i_size to the end of lblk 6 -> frees pblk 105 */
+	err = ext4_punch_hole(dummy_file, inode->i_size,
+			      3 * INODE_TEST_BLK_SIZE);
+	inode_unlock(inode);
+	KUNIT_EXPECT_EQ(test, err, 0);
+	KUNIT_EXPECT_EQ(test, ctx->total_freed_blocks, 2UL);
+	KUNIT_EXPECT_EQ(test, ctx->last_free_pblk,
+			(ext4_fsblk_t)(INODE_TEST_DATA_BLK0 + 5));
+	KUNIT_EXPECT_EQ(test, inode->i_size, 4LL * INODE_TEST_BLK_SIZE);
+	ctx->total_freed_blocks = 0;
+
+	/* 3. Punch middle 2 blocks [4096, 12288) -> frees pblk 101..102 */
 	inode_lock(inode);
 	err = ext4_punch_hole(dummy_file, INODE_TEST_BLK_SIZE,
 			      2 * INODE_TEST_BLK_SIZE);
@@ -3245,7 +3273,7 @@ static void inode_test_punch_hole_and_truncate(struct kunit *test)
 	KUNIT_EXPECT_TRUE(test, ext4_es_is_hole(&es));
 	KUNIT_EXPECT_EQ(test, es.es_len, 2U);
 
-	/* 3. Truncate down to 1 block (4096B) -> frees trailing pblk 103 */
+	/* 4. Truncate down to 1 block (4096B) -> frees trailing pblk 103 */
 	ctx->total_freed_blocks = 0;
 	ctx->orphan_add_calls = 0;
 	ctx->orphan_del_calls = 0;
@@ -3260,7 +3288,7 @@ static void inode_test_punch_hole_and_truncate(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, ctx->last_free_pblk,
 			(ext4_fsblk_t)(INODE_TEST_DATA_BLK0 + 3));
 
-	/* 4. Truncate to 0 sets EXT4_STATE_DA_ALLOC_CLOSE & frees pblk 100 */
+	/* 5. Truncate to 0 sets EXT4_STATE_DA_ALLOC_CLOSE & frees pblk 100 */
 	ctx->total_freed_blocks = 0;
 	inode->i_size = 0;
 	inode_lock(inode);
