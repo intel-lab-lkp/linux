@@ -1663,8 +1663,8 @@ static int epf_ntb_init_epc_bar(struct epf_ntb *ntb)
  * @ntb: NTB device that facilitates communication between HOST1 and HOST2
  * @type: PRIMARY interface or SECONDARY interface
  *
- * Wrapper to initialize a particular EPC interface and start the workqueue
- * to check for commands from host. This function will write to the
+ * Wrapper to initialize a particular EPC interface. This function will
+ * write to the
  * EP controller HW for configuring it.
  */
 static int epf_ntb_epc_init_interface(struct epf_ntb *ntb,
@@ -1722,7 +1722,6 @@ static int epf_ntb_epc_init_interface(struct epf_ntb *ntb,
 	}
 
 	INIT_DELAYED_WORK(&ntb->epc[type]->cmd_handler, epf_ntb_cmd_handler);
-	queue_work(kpcintb_workqueue, &ntb->epc[type]->cmd_handler.work);
 
 	return 0;
 
@@ -1754,7 +1753,6 @@ static void epf_ntb_epc_cleanup_interface(struct epf_ntb *ntb,
 		return;
 
 	ntb_epc = ntb->epc[type];
-	cancel_delayed_work_sync(&ntb_epc->cmd_handler);
 	epf_ntb_db_mw_bar_cleanup(ntb, type);
 	epf_ntb_peer_spad_bar_clear(ntb_epc);
 	epf_ntb_config_sspad_bar_clear(ntb_epc);
@@ -1769,6 +1767,11 @@ static void epf_ntb_epc_cleanup_interface(struct epf_ntb *ntb,
 static void epf_ntb_epc_cleanup(struct epf_ntb *ntb)
 {
 	enum pci_epc_interface_type type;
+
+	for (type = PRIMARY_INTERFACE; type <= SECONDARY_INTERFACE; type++) {
+		if (ntb->epc[type])
+			cancel_delayed_work_sync(&ntb->epc[type]->cmd_handler);
+	}
 
 	for (type = PRIMARY_INTERFACE; type <= SECONDARY_INTERFACE; type++)
 		epf_ntb_epc_cleanup_interface(ntb, type);
@@ -1797,6 +1800,9 @@ static int epf_ntb_epc_init(struct epf_ntb *ntb)
 			goto err_init_type;
 		}
 	}
+
+	for (type = PRIMARY_INTERFACE; type <= SECONDARY_INTERFACE; type++)
+		queue_work(kpcintb_workqueue, &ntb->epc[type]->cmd_handler.work);
 
 	return 0;
 
