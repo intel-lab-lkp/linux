@@ -6559,29 +6559,6 @@ out_mutex:
 /*
  * Can probably be eliminated, but still used by hugetlb_mfill_atomic_pte().
  */
-static struct folio *alloc_hugetlb_folio_vma(struct hstate *h,
-		struct vm_area_struct *vma, unsigned long address)
-{
-	struct mempolicy *mpol;
-	nodemask_t *nodemask;
-	struct folio *folio;
-	gfp_t gfp_mask;
-	int node;
-
-	gfp_mask = htlb_alloc_mask(h);
-	node = huge_node(vma, address, gfp_mask, &mpol, &nodemask);
-	/*
-	 * This is used to allocate a temporary hugetlb to hold the copied
-	 * content, which will then be copied again to the final hugetlb
-	 * consuming a reservation. Set the alloc_fallback to false to indicate
-	 * that breaking the per-node hugetlb pool is not allowed in this case.
-	 */
-	folio = alloc_hugetlb_folio_nodemask(h, node, nodemask, gfp_mask, false);
-	mpol_cond_put(mpol);
-
-	return folio;
-}
-
 /*
  * Used by userfaultfd UFFDIO_* ioctls. Based on userfaultfd's mfill_atomic_pte
  * with modifications for hugetlb pages.
@@ -6590,8 +6567,7 @@ int hugetlb_mfill_atomic_pte(pte_t *dst_pte,
 			     struct vm_area_struct *dst_vma,
 			     unsigned long dst_addr,
 			     unsigned long src_addr,
-			     uffd_flags_t flags,
-			     struct folio **foliop)
+			     uffd_flags_t flags)
 {
 	const int vm_shared = dst_vma->vm_flags & VM_SHARED;
 	const bool is_continue = uffd_flags_mode_is(flags, MFILL_ATOMIC_CONTINUE);
@@ -6617,10 +6593,6 @@ int hugetlb_mfill_atomic_pte(pte_t *dst_pte,
 	if (!is_continue) {
 		filemap_invalidate_lock_shared(mapping);
 		if (!hugetlb_pgoff_valid(mapping, idx, /* partial= */ false)) {
-			if (*foliop) {
-				folio_put(*foliop);
-				*foliop = NULL;
-			}
 			ret = -EFAULT;
 			goto out;
 		}
@@ -6654,7 +6626,7 @@ int hugetlb_mfill_atomic_pte(pte_t *dst_pte,
 		if (IS_ERR(folio))
 			goto out;
 		folio_in_pagecache = true;
-	} else if (!*foliop) {
+	} else {
 		/* If a folio already exists, then it's UFFDIO_COPY for
 		 * a non-missing case. Return -EEXIST.
 		 */
@@ -6670,50 +6642,12 @@ int hugetlb_mfill_atomic_pte(pte_t *dst_pte,
 			goto out;
 		}
 
-		/* fallback to copy_from_user outside mmap_lock */
+		/* Let the caller fault in the source outside mmap_lock */
 		if (unlikely(copy_folio_from_user(folio, (const void __user *)src_addr, false))) {
 			ret = -ENOENT;
 			/* Free the allocated folio which may have
 			 * consumed a reservation.
 			 */
-			restore_reserve_on_error(h, dst_vma, dst_addr, folio);
-			folio_put(folio);
-
-			/* Allocate a temporary folio to hold the copied
-			 * contents.
-			 */
-			folio = alloc_hugetlb_folio_vma(h, dst_vma, dst_addr);
-			if (!folio) {
-				ret = -ENOMEM;
-				goto out;
-			}
-			*foliop = folio;
-			/* Set the outparam foliop and return to the caller to
-			 * copy the contents outside the lock. Don't free the
-			 * folio.
-			 */
-			goto out;
-		}
-	} else {
-		if (vm_shared &&
-		    hugetlbfs_pagecache_present(h, dst_vma, dst_addr)) {
-			folio_put(*foliop);
-			ret = -EEXIST;
-			*foliop = NULL;
-			goto out;
-		}
-
-		folio = alloc_hugetlb_folio(dst_vma, dst_addr, false);
-		if (IS_ERR(folio)) {
-			folio_put(*foliop);
-			ret = -ENOMEM;
-			*foliop = NULL;
-			goto out;
-		}
-		ret = copy_user_large_folio(folio, *foliop, dst_addr, dst_vma);
-		folio_put(*foliop);
-		*foliop = NULL;
-		if (ret) {
 			restore_reserve_on_error(h, dst_vma, dst_addr, folio);
 			folio_put(folio);
 			goto out;
