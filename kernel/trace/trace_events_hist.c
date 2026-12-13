@@ -92,6 +92,7 @@ typedef u64 (*hist_field_fn_t) (struct hist_field *field,
 				void *event);
 
 #define HIST_FIELD_OPERANDS_MAX	2
+#define HIST_FIELD_DEPTH_MAX	4
 #define HIST_FIELDS_MAX		(TRACING_MAP_FIELDS_MAX + TRACING_MAP_VARS_MAX)
 #define HIST_ACTIONS_MAX	8
 #define HIST_DIV_SHIFT		20  /* For optimizing division by constants */
@@ -6482,6 +6483,68 @@ static bool compatible_optional_string(const char *str, const char *test_str)
 	return strcmp(str, test_str) == 0;
 }
 
+static bool compatible_hist_field(struct hist_field *key_field,
+				  struct hist_field *key_field_test,
+				  unsigned int level)
+{
+	unsigned int i;
+
+	/* Three parsed subexpressions plus one modifier or alias wrapper */
+	if (level > HIST_FIELD_DEPTH_MAX)
+		return false;
+
+	if (key_field->flags != key_field_test->flags)
+		return false;
+	if (!compatible_field(key_field->field, key_field_test->field))
+		return false;
+	if (key_field->offset != key_field_test->offset)
+		return false;
+	if (key_field->size != key_field_test->size)
+		return false;
+	if (key_field->is_signed != key_field_test->is_signed)
+		return false;
+	if (!!key_field->var.name != !!key_field_test->var.name)
+		return false;
+	if (key_field->var.name &&
+	    strcmp(key_field->var.name, key_field_test->var.name) != 0)
+		return false;
+	if (key_field->fn_num != key_field_test->fn_num)
+		return false;
+	if (key_field->buckets != key_field_test->buckets)
+		return false;
+	if (key_field->operator != key_field_test->operator)
+		return false;
+	if ((key_field->flags & HIST_FIELD_FL_CONST) &&
+	    key_field->constant != key_field_test->constant)
+		return false;
+	if (!compatible_optional_string(key_field->type,
+					key_field_test->type))
+		return false;
+	if (!(key_field->flags & HIST_FIELD_FL_CONST) &&
+	    !compatible_optional_string(key_field->name,
+					key_field_test->name))
+		return false;
+	if (!compatible_optional_string(key_field->system,
+					key_field_test->system))
+		return false;
+	if (!compatible_optional_string(key_field->event_name,
+					key_field_test->event_name))
+		return false;
+
+	for (i = 0; i < HIST_FIELD_OPERANDS_MAX; i++) {
+		struct hist_field *operand = key_field->operands[i];
+		struct hist_field *operand_test = key_field_test->operands[i];
+
+		if (!operand && !operand_test)
+			continue;
+		if (!operand || !operand_test ||
+		    !compatible_hist_field(operand, operand_test, level + 1))
+			return false;
+	}
+
+	return true;
+}
+
 static bool hist_trigger_match(struct event_trigger_data *data,
 			       struct event_trigger_data *data_test,
 			       struct event_trigger_data *named_data,
@@ -6489,7 +6552,6 @@ static bool hist_trigger_match(struct event_trigger_data *data,
 {
 	struct tracing_map_sort_key *sort_key, *sort_key_test;
 	struct hist_trigger_data *hist_data, *hist_data_test;
-	struct hist_field *key_field, *key_field_test;
 	unsigned int i;
 
 	if (named_data && (named_data != data_test) &&
@@ -6514,45 +6576,8 @@ static bool hist_trigger_match(struct event_trigger_data *data,
 	}
 
 	for_each_hist_field(i, hist_data) {
-		key_field = hist_data->fields[i];
-		key_field_test = hist_data_test->fields[i];
-
-		if (key_field->flags != key_field_test->flags)
-			return false;
-		if (!compatible_field(key_field->field, key_field_test->field))
-			return false;
-		if (key_field->offset != key_field_test->offset)
-			return false;
-		if (key_field->size != key_field_test->size)
-			return false;
-		if (key_field->is_signed != key_field_test->is_signed)
-			return false;
-		if (!!key_field->var.name != !!key_field_test->var.name)
-			return false;
-		if (key_field->var.name &&
-		    strcmp(key_field->var.name, key_field_test->var.name) != 0)
-			return false;
-		if (key_field->fn_num != key_field_test->fn_num)
-			return false;
-		if (key_field->buckets != key_field_test->buckets)
-			return false;
-		if (key_field->operator != key_field_test->operator)
-			return false;
-		if ((key_field->flags & HIST_FIELD_FL_CONST) &&
-		    key_field->constant != key_field_test->constant)
-			return false;
-		if (!compatible_optional_string(key_field->type,
-						key_field_test->type))
-			return false;
-		if (!(key_field->flags & HIST_FIELD_FL_CONST) &&
-		    !compatible_optional_string(key_field->name,
-						key_field_test->name))
-			return false;
-		if (!compatible_optional_string(key_field->system,
-						key_field_test->system))
-			return false;
-		if (!compatible_optional_string(key_field->event_name,
-						key_field_test->event_name))
+		if (!compatible_hist_field(hist_data->fields[i],
+					   hist_data_test->fields[i], 0))
 			return false;
 	}
 
