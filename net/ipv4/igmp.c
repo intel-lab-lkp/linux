@@ -2534,17 +2534,9 @@ int ip_mc_source(int add, int omode, struct sock *sk, struct
 		goto done;	/* err = -EADDRNOTAVAIL */
 
 	/* if a source filter was set, must be the same mode as before */
-	if (pmc->sflist) {
-		if (pmc->sfmode != omode) {
-			err = -EINVAL;
-			goto done;
-		}
-	} else if (pmc->sfmode != omode) {
-		/* allow mode switches for empty-set filters */
-		ip_mc_add_src(in_dev, &mreqs->imr_multiaddr, omode, 0, NULL, 0);
-		ip_mc_del_src(in_dev, &mreqs->imr_multiaddr, pmc->sfmode, 0,
-			NULL, 0);
-		pmc->sfmode = omode;
+	if (psl && pmc->sfmode != omode) {
+		err = -EINVAL;
+		goto done;
 	}
 
 	if (!add) {
@@ -2629,9 +2621,22 @@ int ip_mc_source(int add, int omode, struct sock *sk, struct
 	}
 	newpsl->sl_addr[i - 1] = mreqs->imr_sourceaddr;
 
-	/* update the interface list */
-	ip_mc_add_src(in_dev, &mreqs->imr_multiaddr, omode, 1,
-		&mreqs->imr_sourceaddr, 1);
+	/* update the interface list; an empty filter takes the new mode
+	 * together with its first source
+	 */
+	err = ip_mc_add_src(in_dev, &mreqs->imr_multiaddr, omode, 1,
+			    &mreqs->imr_sourceaddr, pmc->sfmode == omode);
+	/* -ESRCH: no device entry for the group, update the socket only */
+	if (err && err != -ESRCH) {
+		sock_kfree_s(sk, newpsl,
+			     struct_size(newpsl, sl_addr, newpsl->sl_max));
+		goto done;
+	}
+	if (pmc->sfmode != omode) {
+		ip_mc_del_src(in_dev, &mreqs->imr_multiaddr, pmc->sfmode, 0,
+			      NULL, 0);
+		pmc->sfmode = omode;
+	}
 
 	if (psl) {
 		/* decrease mem now to avoid the memleak warning */
