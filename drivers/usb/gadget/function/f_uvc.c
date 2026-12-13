@@ -781,9 +781,9 @@ uvc_function_bind(struct usb_configuration *c, struct usb_function *f)
 	 */
 	scoped_guard(mutex, &opts->lock) {
 		list_for_each_entry(xu, &opts->extension_units, list)
-			if (xu->string_descriptor_index)
+			if (xu->string)
 				xu->desc.iExtension =
-					cdev->usb_strings[xu->string_descriptor_index].id;
+					cdev->usb_strings[xu->string->usb_string.id].id;
 	}
 
 	/*
