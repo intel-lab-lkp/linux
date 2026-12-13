@@ -116,6 +116,7 @@ struct bitland_mifs_quirks {
 
 	bool return_code_at_end;
 	bool skip_ac_type_check;
+	bool skip_profile_restore; /* Firmware handles the profile on resume */
 };
 
 static const struct bitland_profile_entry default_profile_entries[] = {
@@ -563,8 +564,7 @@ static int bitland_mifs_wmi_suspend(struct device *dev)
 	enum platform_profile_option profile;
 	int ret;
 
-	/* Skip event device */
-	if (!data->pp_dev)
+	if (!data->pp_dev || data->quirks->skip_profile_restore)
 		return 0;
 
 	ret = laptop_profile_get(data->pp_dev, &profile);
@@ -584,8 +584,16 @@ static int bitland_mifs_wmi_resume(struct device *dev)
 	struct bitland_mifs_wmi_data *data = dev_get_drvdata(dev);
 	int ret;
 
-	/* Skip event device, or nothing was saved on suspend */
-	if (!data->pp_dev || !data->profile_saved)
+	if (!data->pp_dev)
+		return 0;
+
+	if (data->quirks->skip_profile_restore) {
+		/* The firmware may have changed the profile during sleep. */
+		platform_profile_notify(data->pp_dev);
+		return 0;
+	}
+
+	if (!data->profile_saved)
 		return 0;
 
 	ret = laptop_profile_set(dev, data->saved_profile);
