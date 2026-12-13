@@ -56,6 +56,15 @@ config MTK_INFRACFG
 	  INFRACFG controller contains various infrastructure registers not
 	  directly associated to any device.
 
+config MTK_MCUPM_TIMESYNC
+	bool "MediaTek MCUPM timer synchronization"
+	depends on ARM64 && ARM_ARCH_TIMER
+	help
+	  Publish the kernel timer reference to the CPU power management
+	  microcontroller (MCUPM) on MT6983. Its firmware uses the reference
+	  to initialize CPU idle support and synchronize its timestamps, and
+	  needs it before the PSCI CPU idle states are used.
+
 config MTK_PMIC_WRAP
 	tristate "MediaTek PMIC Wrapper Support"
 	depends on RESET_CONTROLLER

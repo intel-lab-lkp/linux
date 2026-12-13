@@ -17488,6 +17488,16 @@ L:	netdev@vger.kernel.org
 S:	Supported
 F:	drivers/net/wwan/t7xx/
 
+MEDIATEK TINYSYS SCP DRIVER
+M:	Venkat Yadlapati <venkat.yadlapati@yahoo.com>
+L:	linux-mediatek@lists.infradead.org (moderated for non-subscribers)
+S:	Maintained
+F:	Documentation/devicetree/bindings/soc/mediatek/mediatek,mt6983-mcupm-timesync.yaml
+F:	Documentation/devicetree/bindings/soc/mediatek/mediatek,tinysys-scp.yaml
+F:	drivers/soc/mediatek/mtk-mcupm-timesync.c
+F:	drivers/soc/mediatek/mtk-tinysys-scp.c
+F:	include/linux/soc/mediatek/mtk-tinysys-scp.h
+
 MEDIATEK USB3 DRD IP DRIVER
 M:	Chunfeng Yun <chunfeng.yun@mediatek.com>
 L:	linux-usb@vger.kernel.org
