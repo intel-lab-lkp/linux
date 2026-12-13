@@ -823,17 +823,17 @@ static int do_one_pass(journal_t *journal,
 			 * much to do other than move on to the next sequence
 			 * number.
 			 */
+			if (info->end_transaction) {
+				journal->j_failed_commit =
+					info->end_transaction;
+				goto done;
+			}
+
 			if (jbd2_has_feature_checksum(journal)) {
 				struct commit_header *cbh =
 					(struct commit_header *)bh->b_data;
 				unsigned found_chksum =
 					be32_to_cpu(cbh->h_chksum[0]);
-
-				if (info->end_transaction) {
-					journal->j_failed_commit =
-						info->end_transaction;
-					break;
-				}
 
 				/* Neither checksum match nor unused? */
 				if (!((crc32_sum == found_chksum &&
@@ -868,7 +868,7 @@ chksum_error:
 
 			if (!jbd2_has_feature_async_commit(journal)) {
 				journal->j_failed_commit = next_commit_ID;
-				break;
+				goto done;
 			}
 
 chksum_ok:
