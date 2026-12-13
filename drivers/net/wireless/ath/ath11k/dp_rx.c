@@ -492,6 +492,34 @@ static int ath11k_dp_rxdma_ring_buf_setup(struct ath11k *ar,
 	return 0;
 }
 
+int ath11k_dp_rxdma_mon_buf_ring_setup(struct ath11k *ar)
+{
+	struct dp_rxdma_ring *rx_ring = &ar->dp.rxdma_mon_buf_ring;
+	bool empty;
+	int ret;
+
+	if (!ar->ab->hw_params.rxdma1_enable)
+		return 0;
+
+	spin_lock_bh(&rx_ring->idr_lock);
+	empty = idr_is_empty(&rx_ring->bufs_idr);
+	spin_unlock_bh(&rx_ring->idr_lock);
+
+	if (!empty)
+		return 0;
+
+	ret = ath11k_dp_rxdma_ring_buf_setup(ar, rx_ring,
+					     HAL_RXDMA_MONITOR_BUF);
+	if (ret)
+		return ret;
+
+	spin_lock_bh(&rx_ring->idr_lock);
+	empty = idr_is_empty(&rx_ring->bufs_idr);
+	spin_unlock_bh(&rx_ring->idr_lock);
+
+	return empty ? -ENOMEM : 0;
+}
+
 static int ath11k_dp_rxdma_pdev_buf_setup(struct ath11k *ar)
 {
 	struct ath11k_pdev_dp *dp = &ar->dp;
@@ -500,11 +528,6 @@ static int ath11k_dp_rxdma_pdev_buf_setup(struct ath11k *ar)
 	int i;
 
 	ath11k_dp_rxdma_ring_buf_setup(ar, rx_ring, HAL_RXDMA_BUF);
-
-	if (ar->ab->hw_params.rxdma1_enable) {
-		rx_ring = &dp->rxdma_mon_buf_ring;
-		ath11k_dp_rxdma_ring_buf_setup(ar, rx_ring, HAL_RXDMA_MONITOR_BUF);
-	}
 
 	for (i = 0; i < ab->hw_params.num_rxdma_per_pdev; i++) {
 		rx_ring = &dp->rx_mon_status_refill_ring[i];
