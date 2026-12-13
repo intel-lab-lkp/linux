@@ -115,6 +115,8 @@ void intel_gsc_uc_heci_cmd_emit_mtl_header(struct intel_gsc_mtl_header *header,
 	if (host_session_id && heci_client_id == HECI_MEADDRESS_PXP)
 		host_session_id |= HOST_SESSION_PXP_SINGLE;
 
+	memset(header, 0, sizeof(*header));
+
 	header->validity_marker = GSC_HECI_VALIDITY_MARKER;
 	header->heci_client_id = heci_client_id;
 	header->host_session_handle = host_session_id;
