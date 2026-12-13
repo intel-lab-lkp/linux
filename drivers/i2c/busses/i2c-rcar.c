@@ -1257,6 +1257,7 @@ static void rcar_i2c_remove(struct platform_device *pdev)
 	if (priv->host_notify_client)
 		i2c_free_slave_host_notify_device(priv->host_notify_client);
 	i2c_del_adapter(&priv->adap);
+	devm_free_irq(dev, priv->irq, priv);
 	rcar_i2c_release_dma(priv);
 	if (priv->flags & ID_P_PM_BLOCKED)
 		pm_runtime_put(dev);
