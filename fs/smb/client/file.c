@@ -2320,6 +2320,22 @@ cifs_find_lock_conflict(struct cifsFileInfo *cfile, __u64 offset, __u64 length,
 	return rc;
 }
 
+static bool excl_lock_same_range(struct cifsFileInfo *cfile, __u64 offset,
+				 __u64 length, __u32 shared_type)
+{
+	struct cifsLockInfo *li;
+
+	if (READ_ONCE(cfile->invalidHandle))
+		return false;
+	list_for_each_entry(li, &cfile->llist->locks, llist) {
+		if (li->offset == offset && li->length == length &&
+		    !(li->type & shared_type) && !li->pending &&
+		    cifs_lock_held(cfile, li))
+			return true;
+	}
+	return false;
+}
+
 /*
  * Check if there is another lock that prevents us to set the lock (mandatory
  * style). If such a lock exists, update the flock structure with its
@@ -2337,8 +2353,7 @@ cifs_lock_test(struct cifsFileInfo *cfile, __u64 offset, __u64 length,
 	struct TCP_Server_Info *server = tlink_tcon(cfile->tlink)->ses->server;
 	bool exist;
 
-	down_read(&cinode->lock_sem);
-
+	lockdep_assert_held_write(&cinode->lock_sem);
 	exist = cifs_find_lock_conflict(cfile, offset, length, type,
 					flock->c.flc_flags, flock->c.flc_owner,
 					&conf_lock, CIFS_LOCK_OP);
@@ -2350,12 +2365,13 @@ cifs_lock_test(struct cifsFileInfo *cfile, __u64 offset, __u64 length,
 			flock->c.flc_type = F_RDLCK;
 		else
 			flock->c.flc_type = F_WRLCK;
-	} else if (!cinode->can_cache_brlcks)
+	} else if (!cinode->can_cache_brlcks &&
+		   !excl_lock_same_range(cfile, offset, length,
+					 server->vals->shared_lock_type))
 		rc = 1;
 	else
 		flock->c.flc_type = F_UNLCK;
 
-	up_read(&cinode->lock_sem);
 	return rc;
 }
 
@@ -3045,6 +3061,7 @@ cifs_getlk(struct file *file, struct file_lock *flock, __u32 type,
 	int rc = 0;
 	__u64 length = cifs_flock_len(flock);
 	struct cifsFileInfo *cfile = (struct cifsFileInfo *)file->private_data;
+	struct cifsInodeInfo *cinode = CIFS_I(d_inode(cfile->dentry));
 	struct cifs_tcon *tcon = tlink_tcon(cfile->tlink);
 	struct TCP_Server_Info *server = tcon->ses->server;
 #ifdef CONFIG_CIFS_ALLOW_INSECURE_LEGACY
@@ -3069,9 +3086,10 @@ cifs_getlk(struct file *file, struct file_lock *flock, __u32 type,
 	}
 #endif /* CONFIG_CIFS_ALLOW_INSECURE_LEGACY */
 
+	cifs_down_write(&cinode->lock_sem);
 	rc = cifs_lock_test(cfile, flock->fl_start, length, type, flock);
 	if (!rc)
-		return rc;
+		goto out;
 
 	/* BB we could chain these into one lock request BB */
 	rc = server->ops->mand_lock(xid, cfile, flock->fl_start, length, type,
@@ -3083,12 +3101,12 @@ cifs_getlk(struct file *file, struct file_lock *flock, __u32 type,
 		if (rc != 0)
 			cifs_dbg(VFS, "Error unlocking previously locked range %d during test of lock\n",
 				 rc);
-		return 0;
+		goto out;
 	}
 
 	if (type & server->vals->shared_lock_type) {
 		flock->c.flc_type = F_WRLCK;
-		return 0;
+		goto out;
 	}
 
 	type &= ~server->vals->exclusive_lock_type;
@@ -3106,6 +3124,8 @@ cifs_getlk(struct file *file, struct file_lock *flock, __u32 type,
 	} else
 		flock->c.flc_type = F_WRLCK;
 
+out:
+	up_write(&cinode->lock_sem);
 	return 0;
 }
 
