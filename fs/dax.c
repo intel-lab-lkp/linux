@@ -675,7 +675,9 @@ void dax_unlock_mapping_entry(struct address_space *mapping, pgoff_t index,
  *
  * The exception to this downgrade path is for PMD entries that have
  * real storage backing them.  We will leave these real PMD entries in
- * the tree, and PTE writes will simply dirty the entire PMD entry.
+ * the tree for non-CoW faults, and non-CoW PTE writes will simply dirty
+ * the entire PMD entry.  PTE CoW write faults downgrade real PMD entries
+ * via dax_downgrade_pmd_entry().
  *
  * Note: Unlike filemap_fault() we don't honor FAULT_FLAG_RETRY flags. For
  * persistent memory the benefit is doubtful. We can add that later if we can
@@ -769,6 +771,135 @@ out_unlock:
 fallback:
 	xas_unlock_irq(xas);
 	return xa_mk_internal(VM_FAULT_FALLBACK);
+}
+
+/*
+ * Downgrade an existing locked real PMD entry to a locked order-0 DAX_EMPTY
+ * entry at xas->xa_index before inserting a PTE CoW entry, so xas_store()
+ * does not overwrite a multi-index PMD entry with an order-0 entry while
+ * leaving sibling slots and mapping->nrpages stale.  grab_mapping_entry(xas,
+ * mapping, 0) already downgrades zero and empty PMD entries, so *@entryp
+ * always refers to a real PFN.
+ *
+ * Split the entry in place with xas_try_split() while keeping all split
+ * slots locked with the original DAX_PMD entry until the shift-0 leaf slot
+ * for xas->xa_index exists.  That way neither an -ENOMEM retry in
+ * xas_nomem() nor fatal OOM ever drops the entry lock while a CoW iomap is
+ * active, and the order-0 DAX_EMPTY entry is installed under the same
+ * i_pages lock section that wakes PMD waiters so concurrent PMD faults hit
+ * dax_is_conflict() instead of livelocking.
+ *
+ * On success, updates *@entryp to the locked order-0 DAX_EMPTY entry and
+ * returns 0.  On failure (-ENOMEM or -ENXIO), leaves *@entryp as the
+ * original locked PMD entry.
+ */
+static int dax_downgrade_pmd_entry(struct xa_state *xas,
+				   struct address_space *mapping,
+				   struct dax_device *dax_dev, void **entryp)
+{
+	void *entry = *entryp;
+	void *locked = xa_mk_value(xa_to_value(entry) | DAX_LOCKED);
+	unsigned long index = xas->xa_index;
+	unsigned long pmd_start = index & ~PG_PMD_COLOUR;
+	unsigned long pmd_end = index | PG_PMD_COLOUR;
+	gfp_t gfp = mapping_gfp_mask(mapping) & ~__GFP_HIGHMEM;
+	XA_STATE(split_xas, &mapping->i_pages, index);
+	XA_STATE(clear_xas, &mapping->i_pages, pmd_start);
+	void *new_entry, *tmp;
+	int id;
+
+	id = dax_read_lock();
+	if (!dax_alive(dax_dev)) {
+		dax_read_unlock(id);
+		return -ENXIO;
+	}
+
+	unmap_mapping_pages(mapping, pmd_start, PG_PMD_NR, false);
+
+	xas_reset(xas);
+	xas_lock_irq(xas);
+	xas_load(xas);	/* Walk the xa_state */
+	if (xas_get_mark(xas, PAGECACHE_TAG_DIRTY) ||
+	    xas_get_mark(xas, PAGECACHE_TAG_TOWRITE)) {
+		xas_unlock_irq(xas);
+		dax_flush(dax_dev,
+			  page_address(pfn_to_page(dax_to_pfn(entry))),
+			  PMD_SIZE);
+		xas_reset(xas);
+		xas_lock_irq(xas);
+		xas_load(xas);	/* Walk the xa_state */
+		xas_clear_mark(xas, PAGECACHE_TAG_DIRTY);
+		xas_clear_mark(xas, PAGECACHE_TAG_TOWRITE);
+	}
+
+	for (;;) {
+		unsigned int cur_order;
+
+		xas_set_order(&split_xas, index, 0);
+		xas_load(&split_xas);
+		cur_order = xas_get_order(&split_xas);
+
+		while (cur_order > 0) {
+			unsigned int split_order =
+				xas_try_split_min_order(cur_order);
+
+			xas_set_order(&split_xas, index, split_order);
+			xas_try_split(&split_xas, locked, cur_order);
+			if (xas_error(&split_xas))
+				break;
+			cur_order = split_order;
+		}
+
+		if (!xas_error(&split_xas))
+			break;
+
+		xas_unlock_irq(xas);
+		if (!xas_nomem(&split_xas, gfp)) {
+			int err = xas_error(&split_xas);
+
+			/*
+			 * Fatal OOM: restore the original locked PMD entry
+			 * (requires no allocations; frees any split subnodes).
+			 */
+			WARN_ON_ONCE(err != -ENOMEM);
+			xas_set_order(&split_xas, pmd_start, PMD_ORDER);
+			xas_lock_irq(xas);
+			xas_store(&split_xas, locked);
+			WARN_ON_ONCE(xas_error(&split_xas));
+			xas_unlock_irq(xas);
+			xas_reset(xas);
+			dax_read_unlock(id);
+			return err;
+		}
+		xas_lock_irq(xas);
+	}
+
+	/*
+	 * index now sits in a shift-0 leaf slot, so installing DAX_EMPTY and
+	 * clearing the remaining split slots in [pmd_start, pmd_end] cannot
+	 * allocate or fail.
+	 */
+	dax_disassociate_entry(entry, mapping, false);
+
+	new_entry = dax_make_entry(0, DAX_EMPTY);
+	xas_reset(xas);
+	dax_lock_entry(xas, new_entry);
+
+	xas_for_each(&clear_xas, tmp, pmd_end) {
+		if (clear_xas.xa_index == index)
+			continue;
+		xas_store(&clear_xas, NULL);
+	}
+
+	mapping->nrpages -= PG_PMD_NR - 1;
+	dax_wake_entry(xas, entry, WAKE_ALL);
+	xas_unlock_irq(xas);
+	xas_destroy(&split_xas);
+	xas_reset(xas);
+	dax_read_unlock(id);
+
+	*entryp = new_entry;
+	return 0;
 }
 
 /**
@@ -1063,11 +1194,11 @@ static bool dax_fault_is_synchronous(const struct iomap_iter *iter,
 }
 
 /*
- * By this point grab_mapping_entry() has ensured that we have a locked entry
- * of the appropriate size so we don't have to worry about downgrading PMDs to
- * PTEs.  If we happen to be trying to insert a PTE and there is a PMD
- * already in the tree, we will skip the insertion and just dirty the PMD as
- * appropriate.
+ * By this point grab_mapping_entry() (and dax_downgrade_pmd_entry() for PTE
+ * CoW faults) has ensured that we have a locked entry of the appropriate size
+ * so we don't have to worry about downgrading PMDs to PTEs.  If we happen to
+ * be trying to insert a PTE and there is a PMD already in the tree, we will
+ * skip the insertion and just dirty the PMD as appropriate.
  */
 static void *dax_insert_entry(struct xa_state *xas, struct vm_fault *vmf,
 		const struct iomap_iter *iter, void *entry, unsigned long pfn,
@@ -1867,6 +1998,15 @@ static vm_fault_t dax_fault_iter(struct vm_fault *vmf,
 	err = dax_iomap_direct_access(iomap, pos, size, &kaddr, &pfn);
 	if (err)
 		return pmd ? VM_FAULT_FALLBACK : dax_fault_return(err);
+
+	if (!pmd && write && (iomap->flags & IOMAP_F_SHARED) &&
+	    dax_is_pmd_entry(*entry)) {
+		err = dax_downgrade_pmd_entry(xas,
+					      vmf->vma->vm_file->f_mapping,
+					      iomap->dax_dev, entry);
+		if (err)
+			return dax_fault_return(err);
+	}
 
 	*entry = dax_insert_entry(xas, vmf, iter, *entry, pfn, entry_flags);
 
