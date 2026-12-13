@@ -15,19 +15,6 @@ err=0
 perfdata=$(mktemp /tmp/__perf_test.perf.data.XXXXX)
 perfout=$(mktemp /tmp/__perf_test.perf.out.XXXXX)
 
-# Check for support of perf mem before trap handler
-perf mem record -o /dev/null -- true  2>&1 | \
-  		grep -q "failed: no PMU supports the memory events" && exit 2
-
-# Skip if per-thread mem record is not supported on this PMU (e.g. AMD IBS
-# needs system-wide '-a'): it is what the test records with below, and a
-# failing record must not be reported as a test failure.
-if ! perf mem record -o /dev/null -- true 2>/dev/null
-then
-  echo "Skip: cannot record memory events on this PMU"
-  exit 2
-fi
-
 cleanup() {
   rm -rf "${perfdata}" "${perfout}"
   rm -rf "${perfdata}".old
@@ -40,7 +27,24 @@ trap_cleanup() {
   cleanup
   exit 1
 }
-trap trap_cleanup EXIT TERM INT
+
+# Install the traps before the skip guards below, so their 'exit 2'
+# doesn't leak the mktemp files. EXIT goes straight to cleanup, which
+# preserves the exit status; only signals report via trap_cleanup.
+trap cleanup EXIT
+trap trap_cleanup TERM INT
+
+perf mem record -o /dev/null -- true  2>&1 | \
+  		grep -q "failed: no PMU supports the memory events" && exit 2
+
+# Skip if per-thread mem record is not supported on this PMU (e.g. AMD IBS
+# needs system-wide '-a'): it is what the test records with below, and a
+# failing record must not be reported as a test failure.
+if ! perf mem record -o /dev/null -- true 2>/dev/null
+then
+  echo "Skip: cannot record memory events on this PMU"
+  exit 2
+fi
 
 test_basic_annotate() {
   mode=$1
