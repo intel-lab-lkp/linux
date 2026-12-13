@@ -4,7 +4,7 @@
 $id: http://devicetree.org/schemas/mailbox/mediatek,mt8196-vcp-mbox.yaml#
 $schema: http://devicetree.org/meta-schemas/core.yaml#
 
-title: MediaTek Video Companion Processor (VCP) mailbox
+title: MediaTek SCP and VCP mailbox
 
 maintainers:
   - Jjian Zhou <Jjian.Zhou@mediatek.com>
@@ -16,8 +16,13 @@ description:
 
 properties:
   compatible:
-    enum:
-      - mediatek,mt8196-vcp-mbox
+    oneOf:
+      - items:
+          - enum:
+              - mediatek,mt6983-scp-mbox
+              - mediatek,mt6983-vcp-mbox
+          - const: mediatek,mt8196-vcp-mbox
+      - const: mediatek,mt8196-vcp-mbox
 
   reg:
     maxItems: 1
