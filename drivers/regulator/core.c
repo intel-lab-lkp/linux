@@ -87,19 +87,6 @@ struct regulator_supply_alias {
 	const char *alias_supply;
 };
 
-/*
- * Work item used to forward regulator events.
- *
- * @work: workqueue entry
- * @rdev: regulator device to notify (consumer receiving the forwarded event)
- * @event: event code to be forwarded
- */
-struct regulator_event_work {
-	struct work_struct work;
-	struct regulator_dev *rdev;
-	unsigned long event;
-};
-
 static int _regulator_enable(struct regulator *regulator, ktime_t *last_on);
 static int _regulator_is_enabled(struct regulator_dev *rdev);
 static int _regulator_disable(struct regulator *regulator);
@@ -1710,27 +1697,27 @@ static int set_machine_constraints(struct regulator_dev *rdev,
 }
 
 /**
- * regulator_event_work_fn - process a deferred regulator event
- * @work: work_struct queued by the notifier
+ * regulator_event_work_fn - process deferred regulator events
+ * @work: work_struct embedded in the regulator device
  *
  * Calls the regulator's notifier chain in process context while holding
- * the rdev lock, then releases the device reference.
+ * the rdev lock for any pending forwarded supply events.
  */
 static void regulator_event_work_fn(struct work_struct *work)
 {
-	struct regulator_event_work *rew =
-		container_of(work, struct regulator_event_work, work);
-	struct regulator_dev *rdev = rew->rdev;
+	struct regulator_dev *rdev =
+		container_of(work, struct regulator_dev, supply_fwd_work);
+	unsigned long events = atomic_long_xchg(&rdev->supply_fwd_events, 0);
 	int ret;
 
+	if (!events)
+		return;
+
 	regulator_lock(rdev);
-	ret = regulator_notifier_call_chain(rdev, rew->event, NULL);
+	ret = regulator_notifier_call_chain(rdev, events, NULL);
 	regulator_unlock(rdev);
 	if (ret == NOTIFY_BAD)
 		dev_err(rdev_get_dev(rdev), "failed to forward regulator event\n");
-
-	put_device(rdev_get_dev(rdev));
-	kfree(rew);
 }
 
 /**
@@ -1739,9 +1726,8 @@ static void regulator_event_work_fn(struct work_struct *work)
  * @event: regulator event code
  * @data:  unused
  *
- * Packages the event into a work item and schedules it in process context.
- * Takes a reference on @rdev->dev to pin the regulator until the work
- * completes (see put_device() in the worker).
+ * Records the event bitmask and schedules the embedded work item in
+ * process context.
  *
  * Return: NOTIFY_OK on success, NOTIFY_DONE for events that are not forwarded.
  */
@@ -1751,7 +1737,6 @@ static int regulator_event_forward_notifier(struct notifier_block *nb,
 {
 	struct regulator_dev *rdev = container_of(nb, struct regulator_dev,
 						  supply_fwd_nb);
-	struct regulator_event_work *rew;
 
 	switch (event) {
 	case REGULATOR_EVENT_UNDER_VOLTAGE:
@@ -1761,16 +1746,8 @@ static int regulator_event_forward_notifier(struct notifier_block *nb,
 		return NOTIFY_DONE;
 	}
 
-	rew = kmalloc_obj(*rew, GFP_ATOMIC);
-	if (!rew)
-		return NOTIFY_DONE;
-
-	get_device(rdev_get_dev(rdev));
-	rew->rdev = rdev;
-	rew->event = event;
-	INIT_WORK(&rew->work, regulator_event_work_fn);
-
-	queue_work(system_highpri_wq, &rew->work);
+	atomic_long_or(event, &rdev->supply_fwd_events);
+	queue_work(system_highpri_wq, &rdev->supply_fwd_work);
 
 	return NOTIFY_OK;
 }
@@ -1809,11 +1786,27 @@ static int register_regulator_event_forwarding(struct regulator_dev *rdev)
 
 static void unregister_regulator_event_forwarding(struct regulator_dev *rdev)
 {
-	if (!rdev->supply_fwd_nb.notifier_call)
+	if (!rdev->supply || !rdev->supply_fwd_nb.notifier_call)
 		return;
 
 	regulator_unregister_notifier(rdev->supply, &rdev->supply_fwd_nb);
 	rdev->supply_fwd_nb.notifier_call = NULL;
+}
+
+static struct regulator *regulator_teardown_supply(struct regulator_dev *rdev)
+{
+	struct regulator *supply;
+
+	regulator_lock(rdev);
+	WRITE_ONCE(rdev->unregistered, true);
+	supply = rdev->supply;
+	unregister_regulator_event_forwarding(rdev);
+	WRITE_ONCE(rdev->supply, NULL);
+	regulator_unlock(rdev);
+
+	disable_work_sync(&rdev->supply_fwd_work);
+
+	return supply;
 }
 
 /**
@@ -1837,7 +1830,8 @@ static int set_supply(struct regulator_dev *rdev,
 	if (!try_module_get(supply_rdev->owner))
 		return -ENODEV;
 
-	rdev->supply = create_regulator(supply_rdev, &rdev->dev, "SUPPLY");
+	WRITE_ONCE(rdev->supply,
+		   create_regulator(supply_rdev, &rdev->dev, "SUPPLY"));
 	if (rdev->supply == NULL) {
 		module_put(supply_rdev->owner);
 		err = -ENOMEM;
@@ -2243,7 +2237,7 @@ static int regulator_resolve_supply(struct regulator_dev *rdev)
 		return 0;
 
 	/* Supply already resolved? (fast-path without locking contention) */
-	if (rdev->supply && !rdev->constraints_pending)
+	if (READ_ONCE(rdev->supply) && !rdev->constraints_pending)
 		return 0;
 
 	/* first do a dt based lookup on the node described in the virtual
@@ -2323,6 +2317,12 @@ static int regulator_resolve_supply(struct regulator_dev *rdev)
 	 */
 	regulator_lock_two(rdev, r, &ww_ctx);
 
+	if (rdev->unregistered) {
+		regulator_unlock_two(rdev, r, &ww_ctx);
+		ret = -ENODEV;
+		goto out_put;
+	}
+
 	/* Supply just resolved by a concurrent task? */
 	if (rdev->supply) {
 		/* Constraints might still be pending due to concurrency. */
@@ -2373,6 +2373,12 @@ static int regulator_resolve_supply(struct regulator_dev *rdev)
 	 * constraints, if necessary.
 	 */
 	regulator_lock_dependent(rdev, &ww_ctx);
+	if (rdev->unregistered) {
+		regulator_unlock_dependent(rdev, &ww_ctx);
+		ret = -ENODEV;
+		goto out_put;
+	}
+
 	if (rdev->constraints_pending) {
 		if (!rdev->supply) {
 			/*
@@ -2422,11 +2428,14 @@ static int regulator_resolve_supply(struct regulator_dev *rdev)
 
 	regulator_unlock_dependent(rdev, &ww_ctx);
 
-	if (!do_final_setup)
-		goto out_put;
-
-	/* rdev->supply was created in set_supply() */
-	link_and_create_debugfs(rdev->supply, rdev->supply->rdev, &rdev->dev);
+	if (do_final_setup) {
+		mutex_lock(&regulator_list_mutex);
+		if (!READ_ONCE(rdev->unregistered) &&
+		    READ_ONCE(rdev->supply) == supply)
+			/* rdev->supply was created in set_supply() */
+			link_and_create_debugfs(supply, r, &rdev->dev);
+		mutex_unlock(&regulator_list_mutex);
+	}
 
 out_put:
 	put_device(&r->dev);
@@ -2436,7 +2445,7 @@ out:
 unset_supply:
 	lockdep_assert_held_once(&rdev->mutex.base);
 	lockdep_assert_held_once(&r->mutex.base);
-	rdev->supply = NULL;
+	WRITE_ONCE(rdev->supply, NULL);
 	regulator_unlock_two(rdev, supply->rdev, &ww_ctx);
 
 	regulator_put(supply);
@@ -6224,6 +6233,7 @@ regulator_register(struct device *dev,
 	INIT_LIST_HEAD(&rdev->list);
 	BLOCKING_INIT_NOTIFIER_HEAD(&rdev->notifier);
 	INIT_DELAYED_WORK(&rdev->disable_work, regulator_disable_work);
+	INIT_WORK(&rdev->supply_fwd_work, regulator_event_work_fn);
 
 	if (init_data && init_data->supply_regulator)
 		rdev->supply_name = init_data->supply_regulator;
@@ -6392,7 +6402,7 @@ unset_supplies:
 	regulator_remove_coupling(rdev);
 	mutex_unlock(&regulator_list_mutex);
 wash:
-	regulator_put(rdev->supply);
+	regulator_put(regulator_teardown_supply(rdev));
 	kfree(rdev->coupling_desc.coupled_rdevs);
 	mutex_lock(&regulator_list_mutex);
 	regulator_ena_gpio_free(rdev);
@@ -6417,18 +6427,23 @@ EXPORT_SYMBOL_GPL(regulator_register);
  */
 void regulator_unregister(struct regulator_dev *rdev)
 {
+	struct regulator *supply;
+
 	if (rdev == NULL)
 		return;
 
+	if (rdev->bdev.bus == &regulator_bus)
+		/* only if the device was added in the first place */
+		device_unregister(&rdev->bdev);
+
 	disable_delayed_work_sync(&rdev->disable_work);
 
-	if (rdev->supply) {
-		regulator_unregister_notifier(rdev->supply,
-					      &rdev->supply_fwd_nb);
+	supply = regulator_teardown_supply(rdev);
 
+	if (supply) {
 		while (rdev->use_count--)
-			regulator_disable(rdev->supply);
-		regulator_put(rdev->supply);
+			regulator_disable(supply);
+		regulator_put(supply);
 	}
 
 	mutex_lock(&regulator_list_mutex);
@@ -6438,9 +6453,6 @@ void regulator_unregister(struct regulator_dev *rdev)
 	unset_regulator_supplies(rdev);
 	list_del(&rdev->list);
 	regulator_ena_gpio_free(rdev);
-	if (rdev->bdev.bus == &regulator_bus)
-		/* only if the device was added in the first place */
-		device_unregister(&rdev->bdev);
 	device_unregister(&rdev->dev);
 
 	mutex_unlock(&regulator_list_mutex);

@@ -672,6 +672,9 @@ struct regulator_dev {
 
 	/* regulator notification forwarding */
 	struct notifier_block supply_fwd_nb;
+	struct work_struct supply_fwd_work;
+	atomic_long_t supply_fwd_events;
+	bool unregistered;
 };
 
 /*
