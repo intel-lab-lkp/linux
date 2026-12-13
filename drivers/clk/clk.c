@@ -1547,8 +1547,17 @@ static void __init clk_disable_unused_subtree(struct clk_core *core)
 	hlist_for_each_entry(child, &core->children, child_node)
 		clk_disable_unused_subtree(child);
 
-	if (core->flags & CLK_OPS_PARENT_ENABLE)
+	if (core->flags & CLK_OPS_PARENT_ENABLE) {
+		/*
+		 * Do not power up a parent that nothing has prepared yet just
+		 * to look at an unused clock.  This can hit a PHY PLL that is
+		 * not initialised yet, and the clock is off anyway.
+		 */
+		if (!core->parent || !core->parent->prepare_count)
+			return;
+
 		clk_core_prepare_enable(core->parent);
+	}
 
 	flags = clk_enable_lock();
 
