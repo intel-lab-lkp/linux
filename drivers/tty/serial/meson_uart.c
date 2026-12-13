@@ -122,6 +122,19 @@ static void meson_uart_stop_rx(struct uart_port *port)
 	writel(val, port->membase + AML_UART_CONTROL);
 }
 
+static void meson_uart_start_rx(struct uart_port *port)
+{
+	u32 val;
+
+	/* A hibernation restore leaves these as the boot stages set them */
+	writel(AML_UART_RECV_IRQ(1) | AML_UART_XMIT_IRQ(port->fifosize / 2),
+	       port->membase + AML_UART_MISC);
+
+	val = readl(port->membase + AML_UART_CONTROL);
+	val |= AML_UART_RX_EN | AML_UART_RX_INT_EN;
+	writel(val, port->membase + AML_UART_CONTROL);
+}
+
 static void meson_uart_shutdown(struct uart_port *port)
 {
 	unsigned long flags;
@@ -516,6 +529,7 @@ static const struct uart_ops meson_uart_ops = {
 	.start_tx	= meson_uart_start_tx,
 	.stop_tx	= meson_uart_stop_tx,
 	.stop_rx	= meson_uart_stop_rx,
+	.start_rx	= meson_uart_start_rx,
 	.startup	= meson_uart_startup,
 	.shutdown	= meson_uart_shutdown,
 	.set_termios	= meson_uart_set_termios,
@@ -805,6 +819,23 @@ static void meson_uart_remove(struct platform_device *pdev)
 	uart_unregister_driver(uart_driver);
 }
 
+static int meson_uart_suspend(struct device *dev)
+{
+	struct uart_port *port = dev_get_drvdata(dev);
+
+	return uart_suspend_port(meson_uart_current(port->private_data), port);
+}
+
+static int meson_uart_resume(struct device *dev)
+{
+	struct uart_port *port = dev_get_drvdata(dev);
+
+	return uart_resume_port(meson_uart_current(port->private_data), port);
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(meson_uart_pm_ops, meson_uart_suspend,
+				meson_uart_resume);
+
 static struct meson_uart_data meson_g12a_uart_data = {
 	.has_xtal_div2 = true,
 };
@@ -846,6 +877,7 @@ static  struct platform_driver meson_uart_platform_driver = {
 	.driver		= {
 		.name		= "meson_uart",
 		.of_match_table	= meson_uart_dt_match,
+		.pm		= pm_sleep_ptr(&meson_uart_pm_ops),
 	},
 };
 
