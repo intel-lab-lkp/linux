@@ -1,0 +1,152 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/mfd/mediatek,mt6375.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6375 SubPMIC
+
+maintainers:
+  - Venkat Yadlapati <venkat.yadlapati@yahoo.com>
+
+description:
+  The MT6375 is an I2C power management IC for single cell battery devices,
+  with a switching battery charger and its USB OTG boost, a coulomb counter
+  fuel gauge, a USB Type-C and Power Delivery port controller with BC1.2
+  charger detection, and an ADC monitoring the system.
+
+properties:
+  compatible:
+    const: mediatek,mt6375
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  interrupt-controller: true
+
+  "#interrupt-cells":
+    const: 1
+
+  wakeup-source: true
+
+  adc:
+    type: object
+    additionalProperties: false
+    description:
+      ADC monitoring the battery, charger input, system and USB Type-C
+      voltages and currents, and the battery and die temperatures. The
+      channel numbers are in dt-bindings/iio/adc/mediatek,mt6375-adc.h.
+
+    properties:
+      compatible:
+        const: mediatek,mt6375-adc
+
+      "#io-channel-cells":
+        const: 1
+
+    required:
+      - compatible
+      - "#io-channel-cells"
+
+  charger:
+    type: object
+    $ref: /schemas/power/supply/mediatek,mt6375-charger.yaml#
+
+  gauge:
+    type: object
+    $ref: /schemas/power/supply/mediatek,mt6375-gauge.yaml#
+
+  tcpc:
+    type: object
+    $ref: /schemas/usb/mediatek,mt6375-tcpc.yaml#
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - interrupt-controller
+  - "#interrupt-cells"
+  - adc
+  - charger
+  - gauge
+  - tcpc
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/iio/adc/mediatek,mt6375-adc.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+    #include <dt-bindings/phy/phy.h>
+    #include <dt-bindings/usb/pd.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        pmic@34 {
+            compatible = "mediatek,mt6375";
+            reg = <0x34>;
+            interrupts-extended = <&pio 66 IRQ_TYPE_LEVEL_LOW>;
+            interrupt-controller;
+            #interrupt-cells = <1>;
+            wakeup-source;
+
+            mt6375_adc: adc {
+                compatible = "mediatek,mt6375-adc";
+                #io-channel-cells = <1>;
+            };
+
+            charger {
+                compatible = "mediatek,mt6375-charger";
+                interrupts = <0>, <1>;
+                interrupt-names = "pwr-rdy", "detach";
+                monitored-battery = <&battery>;
+
+                mt6375_otg_vbus: usb-otg-vbus-regulator {
+                    regulator-name = "usb-otg-vbus";
+                    regulator-min-microvolt = <5000000>;
+                    regulator-max-microvolt = <5000000>;
+                    regulator-min-microamp = <500000>;
+                    regulator-max-microamp = <500000>;
+                };
+            };
+
+            gauge {
+                compatible = "mediatek,mt6375-gauge";
+                io-channels = <&mt6375_adc MT6375_ADC_VBAT>,
+                              <&mt6375_adc MT6375_ADC_BATON>,
+                              <&mt6375_adc MT6375_ADC_BIF_VREF>;
+                io-channel-names = "vbat", "baton", "bif-vref";
+                monitored-battery = <&battery>;
+                shunt-resistor-micro-ohms = <2000>;
+                pullup-ohm = <12000>;
+                pulldown-ohm = <24000>;
+                mediatek,thermistor-resistance-table =
+                    <(-200) 68237>, <0 27219>, <250 10000>, <500 4161>;
+            };
+
+            tcpc {
+                compatible = "mediatek,mt6375-tcpc";
+                interrupts = <120>, <31>;
+                interrupt-names = "pd", "bc12-done";
+                otg-vbus-supply = <&mt6375_otg_vbus>;
+                phys = <&u2port0 PHY_TYPE_USB2>;
+                phy-names = "usb2";
+
+                connector {
+                    compatible = "usb-c-connector";
+                    label = "USB-C";
+                    data-role = "dual";
+                    power-role = "dual";
+                    try-power-role = "sink";
+                    source-pdos = <PDO_FIXED(5000, 500, PDO_FIXED_USB_COMM)>;
+                    sink-pdos = <PDO_FIXED(5000, 2000, PDO_FIXED_USB_COMM)>;
+                    op-sink-microwatt = <10000000>;
+                };
+            };
+        };
+    };
