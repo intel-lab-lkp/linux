@@ -376,6 +376,32 @@ static void string_stream_append_auto_newline_test(struct kunit *test)
 			   "Original string\nAppended content\nMore stuff\nAnotherAnd again\n");
 }
 
+/* Appending a stream containing format specifiers preserves literal text. */
+static void string_stream_append_format_specifier_test(struct kunit *test)
+{
+	struct string_stream *stream, *other, *newline_stream;
+
+	stream = kunit_alloc_string_stream(test, GFP_KERNEL);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, stream);
+
+	other = kunit_alloc_string_stream(test, GFP_KERNEL);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, other);
+
+	newline_stream = kunit_alloc_string_stream(test, GFP_KERNEL);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, newline_stream);
+	string_stream_set_append_newlines(newline_stream, true);
+
+	string_stream_add(stream, "prefix ");
+	string_stream_add(other, "%%s%%s%%s%%s%%n");
+	KUNIT_EXPECT_EQ(test, string_stream_append(stream, other), 0);
+	KUNIT_EXPECT_STREQ(test, get_concatenated_string(test, stream),
+			   "prefix %s%s%s%s%n");
+
+	KUNIT_EXPECT_EQ(test, string_stream_append(newline_stream, other), 0);
+	KUNIT_EXPECT_STREQ(test, get_concatenated_string(test, newline_stream),
+			   "%s%s%s%s%n\n");
+}
+
 /* Adding an empty string should not create a fragment. */
 static void string_stream_append_empty_string_test(struct kunit *test)
 {
@@ -523,6 +549,7 @@ static struct kunit_case string_stream_test_cases[] = {
 	KUNIT_CASE(string_stream_append_test),
 	KUNIT_CASE(string_stream_append_auto_newline_test),
 	KUNIT_CASE(string_stream_append_empty_string_test),
+	KUNIT_CASE(string_stream_append_format_specifier_test),
 	KUNIT_CASE(string_stream_no_auto_newline_test),
 	KUNIT_CASE(string_stream_auto_newline_test),
 	KUNIT_CASE(string_stream_performance_test),
