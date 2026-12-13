@@ -537,8 +537,12 @@ static int __init ttc_timer_probe(struct platform_device *pdev)
 		goto put_clk_ce;
 
 	ret = ttc_setup_clockevent(clk_ce, timer_baseaddr + 4, irq);
-	if (ret)
-		goto put_clk_ce;
+	if (ret) {
+		/* The clocksource keeps using clk_cs and the registers */
+		pr_err("ERROR: clockevent setup failed: %d\n", ret);
+		clk_put(clk_ce);
+		return 0;
+	}
 
 	pr_info("%pOFn #0 at %p, irq=%d\n", timer, timer_baseaddr, irq);
 
