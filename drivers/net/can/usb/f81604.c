@@ -877,8 +877,10 @@ static int f81604_set_mode(struct net_device *netdev, enum can_mode mode)
 
 	switch (mode) {
 	case CAN_MODE_START:
+		if (!netif_running(netdev))
+			return -ENETDOWN;
 		ret = f81604_start(netdev, false);
-		if (!ret && netif_queue_stopped(netdev))
+		if (!ret && netif_running(netdev) && netif_queue_stopped(netdev))
 			netif_wake_queue(netdev);
 		break;
 
@@ -949,6 +951,12 @@ static netdev_tx_t f81604_start_xmit(struct sk_buff *skb,
 	struct f81604_can_frame *frame;
 	struct urb *write_urb;
 	int ret;
+
+	if (!netif_running(netdev)) {
+		kfree_skb(skb);
+		stats->tx_dropped++;
+		return NETDEV_TX_OK;
+	}
 
 	if (can_dev_dropped_skb(netdev, skb))
 		return NETDEV_TX_OK;
@@ -1079,13 +1087,12 @@ static int f81604_close(struct net_device *netdev)
 {
 	struct f81604_port_priv *priv = netdev_priv(netdev);
 
-	f81604_set_reset_mode(priv);
-
-	netif_stop_queue(netdev);
-	cancel_work_sync(&priv->clear_reg_work);
-	close_candev(netdev);
-
+	netif_tx_disable(netdev);
 	f81604_unregister_urbs(priv);
+	close_candev(netdev);
+	cancel_work_sync(&priv->clear_reg_work);
+	netif_tx_disable(netdev);
+	f81604_set_reset_mode(priv);
 
 	return 0;
 }
