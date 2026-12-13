@@ -297,6 +297,26 @@ static long hugepage_subpool_commit_pages(struct hugepage_subpool *spool,
 }
 
 /*
+ * Drop a charge that never obtained global backing. It did not consume
+ * rsv_hpages, so there is no global reservation to return.
+ */
+static void hugepage_subpool_unuse_pages(struct hugepage_subpool *spool,
+					 long delta)
+{
+	unsigned long flags;
+
+	if (!spool || !delta)
+		return;
+
+	spin_lock_irqsave(&spool->lock, flags);
+	if (subpool_tracks_pending(spool))
+		spool->pending_hpages -= delta;
+	else if (spool->max_hpages != -1)
+		spool->used_hpages -= delta;
+	unlock_or_release_subpool(spool, flags);
+}
+
+/*
  * Subpool accounting for freeing and unreserving pages.
  * Return the number of global page reservations that must be dropped.
  * The return value may only be different than the passed value (delta)
@@ -3384,6 +3404,9 @@ out_subpool_put:
 	if (map_chg && !gbl_chg) {
 		gbl_reserve = hugepage_subpool_put_pages(spool, 1);
 		hugetlb_acct_memory(h, -gbl_reserve);
+	} else if (map_chg) {
+		/* No subpool reservation was used, drop the charge. */
+		hugepage_subpool_unuse_pages(spool, gbl_chg);
 	}
 
 out_end_reservation:
@@ -7210,17 +7233,8 @@ retry:
 
 out_put_pages:
 	spool_resv = chg - gbl_reserve;
-	/* Restore used_hpages for pages that failed global reservation */
-	if (gbl_reserve && spool) {
-		unsigned long flags;
-
-		spin_lock_irqsave(&spool->lock, flags);
-		if (subpool_tracks_pending(spool))
-			spool->pending_hpages -= gbl_reserve;
-		else if (spool->max_hpages != -1)
-			spool->used_hpages -= gbl_reserve;
-		unlock_or_release_subpool(spool, flags);
-	}
+	/* Drop the subpool charge for pages that failed global reservation */
+	hugepage_subpool_unuse_pages(spool, gbl_reserve);
 	if (spool_resv) {
 		/* put sub pool's reservation back, chg - gbl_reserve */
 		gbl_resv = hugepage_subpool_put_pages(spool, spool_resv);
