@@ -96,6 +96,7 @@ struct msm_dsi_dphy_timing {
 
 struct msm_dsi_phy {
 	struct platform_device *pdev;
+	struct clk *iface_clk;
 	void __iomem *base;
 	void __iomem *pll_base;
 	void __iomem *reg_base;
@@ -123,6 +124,7 @@ struct msm_dsi_phy {
 	struct clk_hw_onecell_data *provided_clocks;
 
 	bool state_saved;
+	bool iface_prepared;
 };
 
 /*
