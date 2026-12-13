@@ -42,7 +42,7 @@ Example of usage::
 
     % modprobe dmatest timeout=2000 iterations=1 channel=dma0chan0 run=1
 
-...or::
+or::
 
     % modprobe dmatest
     % echo 2000 > /sys/module/dmatest/parameters/timeout
@@ -50,7 +50,7 @@ Example of usage::
     % echo dma0chan0 > /sys/module/dmatest/parameters/channel
     % echo 1 > /sys/module/dmatest/parameters/run
 
-...or on the kernel command line::
+or on the kernel command line::
 
     dmatest.timeout=2000 dmatest.iterations=1 dmatest.channel=dma0chan0 dmatest.run=1
 
@@ -102,7 +102,7 @@ Example::
     % modprobe dmatest run=1 iterations=42 wait=1
     % modprobe -r dmatest
 
-...or::
+or::
 
     % modprobe dmatest run=1 iterations=42
     % cat /sys/module/dmatest/parameters/wait
