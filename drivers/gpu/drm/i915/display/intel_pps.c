@@ -31,6 +31,8 @@ static void vlv_steal_power_sequencer(struct intel_display *display,
 static void pps_init_delays(struct intel_dp *intel_dp);
 static void pps_init_registers(struct intel_dp *intel_dp, bool force_disable_vdd);
 
+#define EDP_PANEL_POWER_UP_MAX_MS (10 + 200) /* T1+T3 */
+
 static const char *pps_name(struct intel_dp *intel_dp)
 {
 	struct intel_display *display = to_intel_display(intel_dp);
@@ -820,11 +822,18 @@ bool intel_pps_vdd_on_unlocked(struct intel_dp *intel_dp)
 	 * If the panel wasn't on, delay before accessing aux channel
 	 */
 	if (!edp_have_panel_power(intel_dp)) {
+		int delay = intel_dp->pps.panel_power_up_delay;
+
+		/* Panel-specific timings may be unavailable until EDID is read. */
+		if (intel_dp->pps.initializing &&
+		    !intel_dp->attached_connector->panel.vbt.edp.pps.power_up)
+			delay = max(delay, EDP_PANEL_POWER_UP_MAX_MS);
+
 		drm_dbg_kms(display->drm,
-			    "[ENCODER:%d:%s] %s panel power wasn't enabled\n",
+			    "[ENCODER:%d:%s] %s panel power wasn't enabled, waiting %d ms for AUX\n",
 			    dig_port->base.base.base.id, dig_port->base.base.name,
-			    pps_name(intel_dp));
-		msleep(intel_dp->pps.panel_power_up_delay);
+			    pps_name(intel_dp), delay);
+		msleep(delay);
 	}
 
 	return need_to_disable;
@@ -1545,7 +1554,7 @@ static void pps_init_delays_spec(struct intel_dp *intel_dp,
 	lockdep_assert_held(&display->pps.mutex);
 
 	/* Upper limits from eDP 1.3 spec */
-	spec->power_up = msecs_to_pps_units(10 + 200); /* T1+T3 */
+	spec->power_up = msecs_to_pps_units(EDP_PANEL_POWER_UP_MAX_MS);
 	spec->backlight_on = msecs_to_pps_units(50); /* no limit for T8, use T7 instead */
 	spec->backlight_off = msecs_to_pps_units(50); /* no limit for T9, make it symmetric with T8 */
 	spec->power_down = msecs_to_pps_units(500); /* T10 */
