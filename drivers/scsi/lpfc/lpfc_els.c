@@ -8780,6 +8780,8 @@ lpfc_els_rsp_rls_acc(struct lpfc_hba *phba, LPFC_MBOXQ_t *pmb)
 
 	if (mb->mbxStatus) {
 		mempool_free(pmb, phba->mbox_mem_pool);
+		/* Decrement reference held for previous mbox command */
+		lpfc_nlp_put(ndlp);
 		return;
 	}
 
