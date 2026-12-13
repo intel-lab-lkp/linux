@@ -2015,6 +2015,7 @@ typedef struct {		/* FireFly BIU registers */
 #define MBX_LOAD_AREA       0x81
 #define MBX_RUN_BIU_DIAG64  0x84
 #define MBX_CONFIG_PORT     0x88
+#define MBX_CMIS_RAL_ACCESS 0x8B
 #define MBX_READ_SPARM64    0x8D
 #define MBX_READ_RPI64      0x8F
 #define MBX_REG_LOGIN64     0x93
