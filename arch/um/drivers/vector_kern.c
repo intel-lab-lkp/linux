@@ -1760,7 +1760,7 @@ static struct mc_device vector_mc = {
 	.remove		= vector_remove,
 };
 
-#ifdef CONFIG_INET
+#if IS_ENABLED(CONFIG_IPV4)
 static int vector_inetaddr_event(
 	struct notifier_block *this,
 	unsigned long event,
