@@ -1615,6 +1615,7 @@ static int imx7_csi_video_register(struct imx7_csi *csi)
 	ret = video_register_device(vdev, VFL_TYPE_VIDEO, -1);
 	if (ret) {
 		dev_err(csi->dev, "Failed to register video device\n");
+		video_device_release(vdev);
 		return ret;
 	}
 
