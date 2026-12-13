@@ -8,6 +8,7 @@
 #include <linux/dma-mapping.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/iopoll.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -197,6 +198,7 @@ static struct dcp *global_sdcp;
 #define MXS_DCP_STAT				0x10
 #define MXS_DCP_STAT_CLR			0x18
 #define MXS_DCP_STAT_IRQ_MASK			0xf
+#define MXS_DCP_STAT_CUR_CHANNEL_MASK		(0xf << 24)
 
 #define MXS_DCP_CHANNELCTRL			0x20
 #define MXS_DCP_CHANNELCTRL_ENABLE_CHANNEL_MASK	0xff
@@ -380,13 +382,72 @@ static void dcp_chan_fail(struct dcp *sdcp, int chan, int err,
 	ch->busy = false;
 }
 
+static int dcp_init_hw(struct dcp *sdcp)
+{
+	int i, ret;
+
+	/* Restart the DCP block. */
+	ret = stmp_reset_block(sdcp->base);
+	if (ret)
+		return ret;
+
+	/*
+	 * Initialize control register. The hardware has to save and restore
+	 * the contexts of the channels in memory, so that the state of the
+	 * hash can be saved and restored by the driver.
+	 */
+	writel(MXS_DCP_CTRL_GATHER_RESIDUAL_WRITES |
+	       MXS_DCP_CTRL_ENABLE_CONTEXT_SWITCHING | 0xf,
+	       sdcp->base + MXS_DCP_CTRL);
+
+	/* Enable all DCP DMA channels. */
+	writel(MXS_DCP_CHANNELCTRL_ENABLE_CHANNEL_MASK,
+	       sdcp->base + MXS_DCP_CHANNELCTRL);
+
+	writel(dcp_phys(sdcp, sdcp->coh->context), sdcp->base + MXS_DCP_CONTEXT);
+	for (i = 0; i < DCP_MAX_CHANS; i++)
+		writel(0xffffffff, sdcp->base + MXS_DCP_CH_N_STAT_CLR(i));
+	writel(0xffffffff, sdcp->base + MXS_DCP_STAT_CLR);
+
+	return 0;
+}
+
+/*
+ * Fail all requests being processed and reset the hardware, which stays in
+ * the error state otherwise. Called with the lock held.
+ */
+static void dcp_recover(struct dcp *sdcp, int err, struct dcp_done *done)
+{
+	uint32_t stat;
+	int chan;
+
+	for (chan = 0; chan < DCP_MAX_CHANS; chan++) {
+		if (sdcp->chan[chan].ops)
+			dcp_chan_fail(sdcp, chan, err, done);
+	}
+
+	/*
+	 * A reset during a transfer can lock up the bus, so let the transfer
+	 * of the other channel finish first.
+	 */
+	readl_poll_timeout_atomic(sdcp->base + MXS_DCP_STAT, stat,
+				  !(stat & MXS_DCP_STAT_CUR_CHANNEL_MASK),
+				  1, 1000);
+
+	if (dcp_init_hw(sdcp))
+		dev_err(sdcp->dev, "Failed reset\n");
+
+	/* Forget the interrupts of the aborted transfers. */
+	atomic_set(&sdcp->irq_stat, 0);
+}
+
 static void mxs_dcp_done_work(struct work_struct *work)
 {
 	struct dcp *sdcp = container_of(work, struct dcp, done_work);
 	struct dcp_done done = { };
 	struct dcp_channel *ch;
 	unsigned int stat;
-	int chan, ret;
+	int chan, ret, err = 0;
 
 	spin_lock(&sdcp->lock);
 
@@ -400,14 +461,17 @@ static void mxs_dcp_done_work(struct work_struct *work)
 		if (stat & BIT(chan)) {
 			ret = dcp_chan_done(sdcp, chan, &done);
 			if (ret)
-				dcp_chan_fail(sdcp, chan, ret, &done);
+				err = ret;
 		} else if (time_after_eq(jiffies, ch->started + DCP_TIMEOUT)) {
 			dev_err(sdcp->dev,
 				"Channel %i timeout (DCP_STAT=0x%08x)\n",
 				chan, readl(sdcp->base + MXS_DCP_STAT));
-			dcp_chan_fail(sdcp, chan, -ETIMEDOUT, &done);
+			err = -ETIMEDOUT;
 		}
 	}
+
+	if (err)
+		dcp_recover(sdcp, err, &done);
 
 	for (chan = 0; chan < DCP_MAX_CHANS; chan++) {
 		ch = &sdcp->chan[chan];
@@ -1133,7 +1197,7 @@ static int mxs_dcp_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct dcp *sdcp = NULL;
-	int i, ret;
+	int ret;
 	int dcp_vmi_irq, dcp_irq;
 
 	if (global_sdcp) {
@@ -1196,30 +1260,11 @@ static int mxs_dcp_probe(struct platform_device *pdev)
 	if (IS_ERR(sdcp->dcp_clk))
 		return PTR_ERR(sdcp->dcp_clk);
 
-	/* Restart the DCP block. */
-	ret = stmp_reset_block(sdcp->base);
+	ret = dcp_init_hw(sdcp);
 	if (ret) {
 		dev_err(dev, "Failed reset\n");
 		return ret;
 	}
-
-	/*
-	 * Initialize control register. The hardware has to save and restore
-	 * the contexts of the channels in memory, so that the state of the
-	 * hash can be saved and restored by the driver.
-	 */
-	writel(MXS_DCP_CTRL_GATHER_RESIDUAL_WRITES |
-	       MXS_DCP_CTRL_ENABLE_CONTEXT_SWITCHING | 0xf,
-	       sdcp->base + MXS_DCP_CTRL);
-
-	/* Enable all DCP DMA channels. */
-	writel(MXS_DCP_CHANNELCTRL_ENABLE_CHANNEL_MASK,
-	       sdcp->base + MXS_DCP_CHANNELCTRL);
-
-	writel(dcp_phys(sdcp, sdcp->coh->context), sdcp->base + MXS_DCP_CONTEXT);
-	for (i = 0; i < DCP_MAX_CHANS; i++)
-		writel(0xffffffff, sdcp->base + MXS_DCP_CH_N_STAT_CLR(i));
-	writel(0xffffffff, sdcp->base + MXS_DCP_STAT_CLR);
 
 	global_sdcp = sdcp;
 
