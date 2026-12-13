@@ -111,23 +111,28 @@ EXPORT_SYMBOL(kcs_bmc_init_device);
 int kcs_bmc_add_device(struct kcs_bmc_device *kcs_bmc)
 {
 	struct kcs_bmc_driver *drv;
-	int error = 0;
 	int rc;
 
 	mutex_lock(&kcs_bmc_lock);
 	list_add(&kcs_bmc->entry, &kcs_bmc_devices);
 	list_for_each_entry(drv, &kcs_bmc_drivers, entry) {
 		rc = drv->ops->add_device(kcs_bmc);
-		if (!rc)
-			continue;
-
-		dev_err(kcs_bmc->dev, "Failed to add chardev for KCS channel %d: %d",
-			kcs_bmc->channel, rc);
-		error = rc;
+		if (rc)
+			goto err_remove;
 	}
 	mutex_unlock(&kcs_bmc_lock);
 
-	return error;
+	return 0;
+
+err_remove:
+	dev_err(kcs_bmc->dev, "Failed to add chardev for KCS channel %d: %d\n",
+		kcs_bmc->channel, rc);
+	list_for_each_entry_continue_reverse(drv, &kcs_bmc_drivers, entry)
+		drv->ops->remove_device(kcs_bmc);
+	list_del(&kcs_bmc->entry);
+	mutex_unlock(&kcs_bmc_lock);
+
+	return rc;
 }
 EXPORT_SYMBOL(kcs_bmc_add_device);
 
