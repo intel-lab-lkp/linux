@@ -762,7 +762,7 @@ static int sof_es8336_probe(struct platform_device *pdev)
 	if (IS_ERR(priv->gpio_headphone)) {
 		ret = dev_err_probe(dev, PTR_ERR(priv->gpio_headphone),
 				    "could not get headphone-enable GPIO\n");
-		goto err_put_codec;
+		goto err_put_speakers;
 	}
 
 	INIT_LIST_HEAD(&priv->hdmi_pcm_list);
@@ -778,13 +778,16 @@ static int sof_es8336_probe(struct platform_device *pdev)
 
 	ret = snd_soc_register_card(card);
 	if (ret) {
-		gpiod_put(priv->gpio_speakers);
 		dev_err(dev, "snd_soc_register_card failed: %d\n", ret);
-		goto err_put_codec;
+		goto err_put_headphone;
 	}
 	platform_set_drvdata(pdev, &sof_es8336_card);
 	return 0;
 
+err_put_headphone:
+	gpiod_put(priv->gpio_headphone);
+err_put_speakers:
+	gpiod_put(priv->gpio_speakers);
 err_put_codec:
 	device_remove_software_node(priv->codec_dev);
 	put_device(codec_dev);
@@ -799,6 +802,7 @@ static void sof_es8336_remove(struct platform_device *pdev)
 	snd_soc_unregister_card(card);
 	flush_delayed_work(&priv->pcm_pop_work);
 	gpiod_put(priv->gpio_speakers);
+	gpiod_put(priv->gpio_headphone);
 	device_remove_software_node(priv->codec_dev);
 	put_device(priv->codec_dev);
 }
