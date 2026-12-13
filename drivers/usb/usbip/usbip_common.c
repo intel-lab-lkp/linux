@@ -717,6 +717,15 @@ int usbip_recv_iso(struct usbip_device *ud, struct urb *urb)
 	iso = (struct usbip_iso_packet_descriptor *) buff;
 	for (i = 0; i < np; i++) {
 		usbip_iso_packet_correct_endian(&iso[i], 0);
+		if (ud->side == USBIP_STUB &&
+		    (iso[i].offset > urb->transfer_buffer_length ||
+		     iso[i].length > urb->transfer_buffer_length - iso[i].offset)) {
+			dev_err(&urb->dev->dev,
+				"recv iso: frame %d outside transfer buffer\n", i);
+			kfree(buff);
+			usbip_event_add(ud, SDEV_EVENT_ERROR_TCP);
+			return -EPROTO;
+		}
 		usbip_pack_iso(&iso[i], &urb->iso_frame_desc[i], 0);
 		if (urb->iso_frame_desc[i].actual_length >
 				(unsigned int)urb->transfer_buffer_length) {
