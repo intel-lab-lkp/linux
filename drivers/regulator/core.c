@@ -1691,8 +1691,12 @@ static int set_machine_constraints(struct regulator_dev *rdev,
 		ret = _regulator_do_enable(rdev);
 		if (ret < 0 && ret != -EINVAL) {
 			rdev_err(rdev, "failed to enable: %pe\n", ERR_PTR(ret));
-			if (supply_enabled)
-				regulator_disable(rdev->supply);
+			if (supply_enabled) {
+				if (is_locked)
+					_regulator_disable(rdev->supply);
+				else
+					regulator_disable(rdev->supply);
+			}
 			return ret;
 		}
 
