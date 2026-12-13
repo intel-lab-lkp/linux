@@ -1373,7 +1373,7 @@ static void ocelot_bridge_num_put(struct ocelot *ocelot,
 	/* Check if the bridge is still in use, otherwise it is time
 	 * to clean it up so we can reuse this bridge_num later.
 	 */
-	if (!ocelot_bridge_num_find(ocelot, bridge_dev))
+	if (ocelot_bridge_num_find(ocelot, bridge_dev) < 0)
 		clear_bit(bridge_num, &ocelot->bridges);
 }
 
