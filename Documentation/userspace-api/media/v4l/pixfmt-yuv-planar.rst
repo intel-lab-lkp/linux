@@ -376,6 +376,7 @@ with no padding between each component. A group of 4 components are stored over
 .. _V4L2-PIX-FMT-NV12M-8L128:
 .. _V4L2-PIX-FMT-NV12-8L128:
 .. _V4L2-PIX-FMT-MM21:
+.. _V4L2-PIX-FMT-MT21S:
 
 Tiled NV12
 ----------
@@ -445,6 +446,10 @@ image height must be aligned to a multiple of 32. The number of luma and chroma
 tiles are identical, even though the tile size differ. The image is formed of
 two non-contiguous planes.
 
+``V4L2_PIX_FMT_MT21S`` stores the same tiles as ``V4L2_PIX_FMT_MM21`` in
+one memory plane. The chroma tiles start at ``bytesperline * height``,
+where ``height`` is the aligned capture height from the format ioctl.
+The compose rectangle gives the visible portion of the frame.
 
 .. _V4L2-PIX-FMT-NV15-4L4:
 .. _V4L2-PIX-FMT-NV12M-10BE-8L128:
