@@ -836,6 +836,11 @@ const char *gpio_device_get_label(struct gpio_device *gdev);
 
 struct gpio_device *gpio_device_find_by_label(const char *label);
 struct gpio_device *gpio_device_find_by_fwnode(const struct fwnode_handle *fwnode);
+struct gpio_device *
+gpio_device_find_by_reference(const struct fwnode_handle *fwnode,
+			      const char *propname,
+			      struct fwnode_reference_args *args,
+			      unsigned int *offset, unsigned long *lflags);
 
 #else /* CONFIG_GPIOLIB */
 
@@ -887,6 +892,16 @@ static inline struct gpio_device *gpio_device_find_by_fwnode(const struct fwnode
 {
 	WARN_ON(1);
 	return NULL;
+}
+
+static inline struct gpio_device *
+gpio_device_find_by_reference(const struct fwnode_handle *fwnode,
+			      const char *propname,
+			      struct fwnode_reference_args *args,
+			      unsigned int *offset, unsigned long *lflags)
+{
+	WARN_ON(1);
+	return ERR_PTR(-ENODEV);
 }
 #endif /* CONFIG_GPIOLIB */
 

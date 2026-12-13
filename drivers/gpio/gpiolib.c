@@ -1568,6 +1568,72 @@ struct gpio_device *gpio_device_find_by_fwnode(const struct fwnode_handle *fwnod
 }
 EXPORT_SYMBOL_GPL(gpio_device_find_by_fwnode);
 
+static struct gpio_device *
+gpio_device_find_by_fwnode_reference(const struct fwnode_handle *fwnode,
+				     const char *propname,
+				     struct fwnode_reference_args *args,
+				     unsigned int *offset,
+				     unsigned long *lflags)
+{
+	if (is_of_node(fwnode))
+		return of_gpio_device_find_by_reference(to_of_node(fwnode),
+							propname, args,
+							offset, lflags);
+
+	if (is_software_node(fwnode))
+		return swnode_gpio_device_find_by_reference(fwnode, propname,
+							    args, offset,
+							    lflags);
+
+	return ERR_PTR(-ENOENT);
+}
+
+/**
+ * gpio_device_find_by_reference() - find a GPIO device and translate a
+ *                                   fwnode GPIO reference property
+ * @fwnode: Firmware node holding the GPIO reference property
+ * @propname: Name of the reference property
+ * @args: Optional output for the parsed reference arguments
+ * @offset: Optional output for the chip-relative GPIO hardware offset
+ * @lflags: Optional output for the Linux enum gpio_lookup_flags bitmask
+ *
+ * Parses the first GPIO reference in @propname on @fwnode, falling back to
+ * @fwnode->secondary when @propname is not present on @fwnode, resolves the
+ * target GPIO device, and translates the firmware arguments into a
+ * chip-relative hardware offset and Linux lookup flags.
+ *
+ * This function may sleep and must not be called from atomic context.
+ *
+ * Returns:
+ * Reference to the GPIO device on success, or an ERR_PTR() encoded error code
+ * such as -ENOENT when @propname is missing, -EPROBE_DEFER when no matching
+ * GPIO controller device is registered yet, or -EINVAL on invalid arguments.
+ * On success, the caller must release the returned GPIO device with
+ * gpio_device_put(), and if @args is non-NULL, release @args->fwnode with
+ * fwnode_handle_put().
+ */
+struct gpio_device *
+gpio_device_find_by_reference(const struct fwnode_handle *fwnode,
+			      const char *propname,
+			      struct fwnode_reference_args *args,
+			      unsigned int *offset, unsigned long *lflags)
+{
+	struct gpio_device *gdev;
+
+	if (IS_ERR_OR_NULL(fwnode) || !propname)
+		return ERR_PTR(-EINVAL);
+
+	gdev = gpio_device_find_by_fwnode_reference(fwnode, propname, args,
+						    offset, lflags);
+	if (PTR_ERR(gdev) == -ENOENT && !IS_ERR_OR_NULL(fwnode->secondary))
+		gdev = gpio_device_find_by_fwnode_reference(fwnode->secondary,
+							    propname, args,
+							    offset, lflags);
+
+	return gdev;
+}
+EXPORT_SYMBOL_GPL(gpio_device_find_by_reference);
+
 /**
  * gpio_device_get() - Increase the reference count of this GPIO device
  * @gdev: GPIO device to increase the refcount for
