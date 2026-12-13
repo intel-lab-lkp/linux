@@ -768,6 +768,10 @@ static int mt6359_auxadc_read_raw(struct iio_dev *indio_dev,
 	const struct mtk_pmic_auxadc_chan *desc = &cinfo->desc[chan->scan_index];
 	int ret;
 
+	/* A channel the PMIC does not have */
+	if (!desc->r_ratio.denominator)
+		return -EOPNOTSUPP;
+
 	if (mask == IIO_CHAN_INFO_SCALE) {
 		*val = desc->r_ratio.numerator * cinfo->vref_mV;
 		*val2 = desc->r_ratio.denominator << chan->scan_type.realbits;
