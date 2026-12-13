@@ -6,6 +6,8 @@
 #include <kunit/test.h>
 #include <linux/blkdev.h>
 #include <linux/buffer_head.h>
+#include <linux/completion.h>
+#include <linux/fs.h>
 #include <linux/jbd2.h>
 #include <linux/mm.h>
 #include <linux/module.h>
@@ -4869,6 +4871,596 @@ static void test_procfs_info_stats_branches(struct kunit *test)
 	KUNIT_EXPECT_NOT_NULL(test, strstr(buf, "logged blocks per transaction"));
 }
 
+/* Phase 8: concurrency ([2nd-thread], [pause-gate]) and [anon-sb] tests. */
+
+static const struct address_space_operations j_p8_empty_aops = {
+};
+
+static int j_p8_worker_force_commit_fn(void *arg)
+{
+	return jbd2_journal_force_commit(arg);
+}
+
+struct j_p8_nested_ctx {
+	journal_t *journal;
+	tid_t running_tid;
+	tid_t commit_seq_after;
+	bool running_still_alive;
+};
+
+static int j_p8_worker_force_commit_nested_fn(void *arg)
+{
+	struct j_p8_nested_ctx *ctx = arg;
+	journal_t *j = ctx->journal;
+	handle_t *h;
+	int ret;
+
+	h = jbd2_journal_start(j, 1);
+	if (IS_ERR(h))
+		return PTR_ERR(h);
+
+	ctx->running_tid = h->h_transaction->t_tid;
+
+	/*
+	 * With current->journal_info active, force_commit_nested() skips
+	 * j_running_transaction (avoiding deadlock) and waits for the
+	 * already-committing transaction instead.
+	 */
+	ret = jbd2_journal_force_commit_nested(j);
+
+	read_lock(&j->j_state_lock);
+	ctx->commit_seq_after = j->j_commit_sequence;
+	ctx->running_still_alive = j->j_running_transaction &&
+				   j->j_running_transaction->t_tid ==
+				   ctx->running_tid;
+	read_unlock(&j->j_state_lock);
+
+	jbd2_journal_stop(h);
+	return ret;
+}
+
+struct j_p8_fc_begin_ctx {
+	journal_t *journal;
+	tid_t tid;
+};
+
+static int j_p8_worker_fc_begin_fn(void *arg)
+{
+	struct j_p8_fc_begin_ctx *ctx = arg;
+
+	return jbd2_fc_begin_commit(ctx->journal, ctx->tid);
+}
+
+static void test_init_inode_errors_and_devname_iput(struct kunit *test)
+{
+	struct jbd2_test_disk *disk;
+	struct jbd2_test_anon_sb *asb;
+	struct jbd2_test_fx *fx;
+	struct jbd2_test_sb_params p;
+	struct inode *nobmap_inode, *hole_inode, *valid_inode;
+	journal_t *bad_j;
+	char expected_name[64];
+	int icount_before, open_err;
+
+	/* Register disk -> anon_sb -> fx so LIFO cleanup destroys journal first. */
+	disk = jbd2_test_disk_create(test, JBD2_TEST_DEFAULT_BLKSIZE,
+				     JBD2_TEST_DEFAULT_DISK_BLOCKS,
+				     JBD2_TEST_DISK_SLASH_NAME);
+	asb = jbd2_test_anon_sb_create(test, disk);
+	asb->bmap_cfg.phys_base = 64;
+
+	/* 1. a_ops->bmap == NULL -> ERR_PTR(-EINVAL). */
+	nobmap_inode = jbd2_test_create_journal_inode(test, asb, 1536, false);
+	bad_j = jbd2_journal_init_inode(nobmap_inode);
+	KUNIT_EXPECT_TRUE(test, IS_ERR(bad_j));
+	if (IS_ERR(bad_j))
+		KUNIT_EXPECT_EQ(test, PTR_ERR(bad_j), -EINVAL);
+
+	/* 2. bmap() returning block 0 for logical block 0 -> ERR_PTR(-EINVAL). */
+	asb->bmap_cfg.hole_lblk = 0;
+	hole_inode = jbd2_test_create_journal_inode(test, asb, 1536, true);
+	bad_j = jbd2_journal_init_inode(hole_inode);
+	KUNIT_EXPECT_TRUE(test, IS_ERR(bad_j));
+	if (IS_ERR(bad_j))
+		KUNIT_EXPECT_EQ(test, PTR_ERR(bad_j), -EINVAL);
+	asb->bmap_cfg.hole_lblk = ~0ULL;
+
+	/* 3. Valid inode: sets j_inode, formats j_devname ('/'->'!'), iput(). */
+	valid_inode = jbd2_test_create_journal_inode(test, asb, 1536, true);
+	valid_inode->i_ino = 4242;
+
+	fx = jbd2_test_fx_create_with_disks(test, disk, disk, 64, 1536);
+	fx->anon_sb = asb;
+
+	jbd2_test_sb_params_default(&p, JBD2_TEST_DEFAULT_BLKSIZE, true);
+	p.sb_blk = 64;
+	p.s_first = 1;
+	p.s_maxlen = 1536;
+	p.s_head = 1;
+	jbd2_test_format(disk, &p);
+
+	icount_before = atomic_read(&valid_inode->i_count);
+	open_err = jbd2_test_open_inode(fx, valid_inode);
+
+	KUNIT_ASSERT_EQ(test, open_err, 0);
+	KUNIT_EXPECT_PTR_EQ(test, fx->journal->j_inode, valid_inode);
+	KUNIT_EXPECT_EQ(test, atomic_read(&valid_inode->i_count),
+			icount_before + 1);
+
+	snprintf(expected_name, sizeof(expected_name), "jbd2!kunit%d-4242",
+		 disk->ida_id);
+	KUNIT_EXPECT_STREQ(test, fx->journal->j_devname, expected_name);
+	KUNIT_EXPECT_NULL(test, strchr(fx->journal->j_devname, '/'));
+
+	KUNIT_ASSERT_EQ(test, jbd2_test_load(fx), 0);
+	KUNIT_ASSERT_EQ(test, jbd2_test_close(fx), 0);
+	KUNIT_EXPECT_EQ(test, atomic_read(&valid_inode->i_count),
+			icount_before);
+}
+
+static void test_bmap_inode_journal_extents_and_errors(struct kunit *test)
+{
+	struct jbd2_test_disk *disk, *disk2;
+	struct jbd2_test_anon_sb *asb, *asb2;
+	struct jbd2_test_fx *fx, *fx_err;
+	struct jbd2_test_sb_params p;
+	struct inode *j_inode, *err_inode;
+	const struct address_space_operations *saved_aops;
+	unsigned long long phys = 0;
+
+	disk = jbd2_test_disk_create(test, JBD2_TEST_DEFAULT_BLKSIZE, 2560, 0);
+	asb = jbd2_test_anon_sb_create(test, disk);
+	asb->bmap_cfg.phys_base = 64;
+	asb->bmap_cfg.split_extents = true;
+	asb->bmap_cfg.split_at = 512;
+	asb->bmap_cfg.second_phys_base = 1200;
+	asb->bmap_cfg.hole_lblk = 10;
+
+	j_inode = jbd2_test_create_journal_inode(test, asb, 1280, true);
+	fx = jbd2_test_fx_create_with_disks(test, disk, disk, 64, 1280);
+	fx->anon_sb = asb;
+
+	jbd2_test_sb_params_default(&p, JBD2_TEST_DEFAULT_BLKSIZE, true);
+	p.sb_blk = 64;
+	p.s_first = 1;
+	p.s_maxlen = 1280;
+	p.s_head = 1;
+	jbd2_test_format(disk, &p);
+
+	KUNIT_ASSERT_EQ(test, jbd2_test_open_inode(fx, j_inode), 0);
+	KUNIT_ASSERT_EQ(test, jbd2_test_load(fx), 0);
+
+	/* First extent: linear mapping from phys_base (64). */
+	KUNIT_EXPECT_EQ(test, jbd2_journal_bmap(fx->journal, 0, &phys), 0);
+	KUNIT_EXPECT_EQ(test, phys, 64ULL);
+	KUNIT_EXPECT_EQ(test, jbd2_journal_bmap(fx->journal, 5, &phys), 0);
+	KUNIT_EXPECT_EQ(test, phys, 69ULL);
+
+	/* Second discontiguous extent starting at logical block 512 -> 1200. */
+	KUNIT_EXPECT_EQ(test, jbd2_journal_bmap(fx->journal, 512, &phys), 0);
+	KUNIT_EXPECT_EQ(test, phys, 1200ULL);
+	KUNIT_EXPECT_EQ(test, jbd2_journal_bmap(fx->journal, 520, &phys), 0);
+	KUNIT_EXPECT_EQ(test, phys, 1208ULL);
+
+	/* Hole (bmap returns 0) aborts journal (-EFSCORRUPTED) and returns -EIO. */
+	KUNIT_EXPECT_EQ(test, jbd2_journal_bmap(fx->journal, 10, &phys), -EIO);
+	KUNIT_EXPECT_TRUE(test, is_journal_aborted(fx->journal));
+	KUNIT_EXPECT_EQ(test, fx->journal->j_errno, -EFSCORRUPTED);
+	KUNIT_EXPECT_EQ(test, jbd2_test_close(fx), -EIO);
+
+	/* bmap() returning negative error aborts journal (-EINVAL) and returns -EIO. */
+	disk2 = jbd2_test_disk_create(test, JBD2_TEST_DEFAULT_BLKSIZE, 2048, 0);
+	asb2 = jbd2_test_anon_sb_create(test, disk2);
+	asb2->bmap_cfg.phys_base = 64;
+	err_inode = jbd2_test_create_journal_inode(test, asb2, 1280, true);
+	fx_err = jbd2_test_fx_create_with_disks(test, disk2, disk2, 64, 1280);
+	fx_err->anon_sb = asb2;
+	jbd2_test_format(disk2, &p);
+
+	KUNIT_ASSERT_EQ(test, jbd2_test_open_inode(fx_err, err_inode), 0);
+	KUNIT_ASSERT_EQ(test, jbd2_test_load(fx_err), 0);
+
+	saved_aops = err_inode->i_mapping->a_ops;
+	err_inode->i_mapping->a_ops = &j_p8_empty_aops;
+	KUNIT_EXPECT_EQ(test, jbd2_journal_bmap(fx_err->journal, 5, &phys),
+			-EIO);
+	err_inode->i_mapping->a_ops = saved_aops;
+
+	KUNIT_EXPECT_TRUE(test, is_journal_aborted(fx_err->journal));
+	KUNIT_EXPECT_EQ(test, fx_err->journal->j_errno, -EINVAL);
+}
+
+static void test_start_commit_committing_only(struct kunit *test)
+{
+	struct jbd2_test_fx *fx;
+	struct jbd2_test_sb_params p;
+	struct jbd2_test_worker *w;
+	tid_t expected_tid = 0, got_tid = 0;
+	bool running_null = false, committing_present = false;
+
+	fx = jbd2_test_fx_create(test, JBD2_TEST_DEFAULT_BLKSIZE, false, 0, 0);
+	jbd2_test_sb_params_default(&p, JBD2_TEST_DEFAULT_BLKSIZE, false);
+	jbd2_test_format(fx->j_disk, &p);
+
+	KUNIT_ASSERT_EQ(test, jbd2_test_open(fx), 0);
+	fx->journal->j_flags |= JBD2_BARRIER;
+	KUNIT_ASSERT_EQ(test, jbd2_test_load(fx), 0);
+
+	KUNIT_ASSERT_EQ(test, jbd2_test_journal_block(fx, 10, 0x31), 0);
+	read_lock(&fx->journal->j_state_lock);
+	if (fx->journal->j_running_transaction)
+		expected_tid = fx->journal->j_running_transaction->t_tid;
+	read_unlock(&fx->journal->j_state_lock);
+	KUNIT_ASSERT_NE(test, expected_tid, 0U);
+
+	/* Pause commit in T_COMMIT_JFLUSH on the synchronous commit record. */
+	jbd2_test_gate_arm(fx->j_disk, JBD2_IO_WRITE, false, 0,
+			   REQ_PREFLUSH | REQ_FUA);
+	w = jbd2_test_worker_start(test, fx, j_p8_worker_force_commit_fn,
+				   fx->journal);
+	KUNIT_EXPECT_TRUE(test, jbd2_test_gate_wait_hit(fx->j_disk, 2 * HZ));
+
+	read_lock(&fx->journal->j_state_lock);
+	running_null = (fx->journal->j_running_transaction == NULL);
+	committing_present = (fx->journal->j_committing_transaction != NULL);
+	read_unlock(&fx->journal->j_state_lock);
+	KUNIT_EXPECT_TRUE(test, running_null);
+	KUNIT_EXPECT_TRUE(test, committing_present);
+
+	KUNIT_EXPECT_EQ(test, jbd2_journal_start_commit(fx->journal, &got_tid),
+			1);
+	KUNIT_EXPECT_EQ(test, got_tid, expected_tid);
+	KUNIT_EXPECT_EQ(test, jbd2_journal_start_commit(fx->journal, NULL), 1);
+
+	jbd2_test_gate_release(fx->j_disk);
+	KUNIT_EXPECT_TRUE(test, jbd2_test_worker_join(w, 2 * HZ));
+	KUNIT_EXPECT_EQ(test, w->ret, 0);
+}
+
+static void test_force_commit_nested_active_handle_waits_committing(
+		struct kunit *test)
+{
+	struct jbd2_test_fx *fx;
+	struct jbd2_test_sb_params p;
+	struct jbd2_test_worker *w_nested;
+	struct j_p8_nested_ctx *ctx;
+	handle_t *h;
+	tid_t tid1 = 0;
+	int ret;
+
+	fx = jbd2_test_fx_create(test, JBD2_TEST_DEFAULT_BLKSIZE, false, 0, 0);
+	ctx = jbd2_test_fx_zalloc(fx, sizeof(*ctx));
+	KUNIT_ASSERT_NOT_NULL(test, ctx);
+	jbd2_test_sb_params_default(&p, JBD2_TEST_DEFAULT_BLKSIZE, false);
+	jbd2_test_format(fx->j_disk, &p);
+
+	KUNIT_ASSERT_EQ(test, jbd2_test_open(fx), 0);
+	fx->journal->j_flags |= JBD2_BARRIER;
+	KUNIT_ASSERT_EQ(test, jbd2_test_load(fx), 0);
+
+	/*
+	 * Subcase 1: active handle with only a running txn and no committing
+	 * txn returns 0 immediately without deadlocking on our own handle.
+	 */
+	h = jbd2_journal_start(fx->journal, 1);
+	KUNIT_ASSERT_FALSE(test, IS_ERR(h));
+	ret = jbd2_journal_force_commit_nested(fx->journal);
+	KUNIT_EXPECT_EQ(test, ret, 0);
+	KUNIT_EXPECT_EQ(test, jbd2_journal_stop(h), 0);
+
+	/*
+	 * Subcase 2: trigger T1 asynchronously via jbd2_journal_start_commit()
+	 * and pause T1 in T_COMMIT_JFLUSH so nobody else sleeps on
+	 * j_wait_done_commit. A worker holding an open handle on T2 calling
+	 * jbd2_journal_force_commit_nested() must skip T2 and be the sole
+	 * waiter sleeping on j_wait_done_commit until T1 finishes.
+	 */
+	KUNIT_ASSERT_EQ(test, jbd2_test_journal_block(fx, 12, 0x45), 0);
+
+	jbd2_test_gate_arm(fx->j_disk, JBD2_IO_WRITE, false, 0,
+			   REQ_PREFLUSH | REQ_FUA);
+	KUNIT_EXPECT_EQ(test, jbd2_journal_start_commit(fx->journal, &tid1), 1);
+	KUNIT_EXPECT_NE(test, tid1, 0U);
+	KUNIT_EXPECT_TRUE(test, jbd2_test_gate_wait_hit(fx->j_disk, 2 * HZ));
+
+	ctx->journal = fx->journal;
+	w_nested = jbd2_test_worker_start(test, fx,
+					  j_p8_worker_force_commit_nested_fn,
+					  ctx);
+
+	KUNIT_EXPECT_TRUE(test,
+			  jbd2_test_worker_wait_wq(w_nested,
+						   &fx->journal->j_wait_done_commit,
+						   2 * HZ));
+	KUNIT_EXPECT_FALSE(test, completion_done(&w_nested->done));
+
+	jbd2_test_gate_release(fx->j_disk);
+
+	KUNIT_EXPECT_TRUE(test, jbd2_test_worker_join(w_nested, 2 * HZ));
+	KUNIT_EXPECT_EQ(test, jbd2_log_wait_commit(fx->journal, tid1), 0);
+	KUNIT_EXPECT_EQ(test, w_nested->ret, 1);
+	KUNIT_EXPECT_EQ(test, ctx->running_tid, tid1 + 1);
+	KUNIT_EXPECT_TRUE(test, tid_geq(ctx->commit_seq_after, tid1));
+	KUNIT_EXPECT_TRUE(test, ctx->running_still_alive);
+}
+
+static void test_trans_will_send_data_barrier_external_committing(
+		struct kunit *test)
+{
+	struct jbd2_test_fx *fx;
+	struct jbd2_test_sb_params p;
+	struct jbd2_test_worker *w;
+	tid_t tid = 0;
+	unsigned long desc_blk;
+	int state = -1;
+
+	/* Separate j_disk != fs_disk (external journal) with JBD2_BARRIER. */
+	fx = jbd2_test_fx_create(test, JBD2_TEST_DEFAULT_BLKSIZE, true, 0, 0);
+	jbd2_test_sb_params_default(&p, JBD2_TEST_DEFAULT_BLKSIZE, true);
+	jbd2_test_format(fx->j_disk, &p);
+
+	KUNIT_ASSERT_EQ(test, jbd2_test_open(fx), 0);
+	fx->journal->j_flags |= JBD2_BARRIER;
+	KUNIT_ASSERT_EQ(test, jbd2_test_load(fx), 0);
+
+	/*
+	 * Case A: committing external txn with t_need_data_flush == 0 returns 0
+	 * even before T_COMMIT_DFLUSH.
+	 */
+	KUNIT_ASSERT_EQ(test, jbd2_test_journal_block(fx, 8, 0x11), 0);
+	read_lock(&fx->journal->j_state_lock);
+	if (fx->journal->j_running_transaction)
+		tid = fx->journal->j_running_transaction->t_tid;
+	desc_blk = fx->journal->j_head;
+	read_unlock(&fx->journal->j_state_lock);
+	KUNIT_ASSERT_NE(test, tid, 0U);
+
+	/* Match first descriptor block at j_head (T_COMMIT state). */
+	jbd2_test_gate_arm(fx->j_disk, JBD2_IO_WRITE, true, desc_blk, 0);
+	w = jbd2_test_worker_start(test, fx, j_p8_worker_force_commit_fn,
+				   fx->journal);
+	KUNIT_EXPECT_TRUE(test, jbd2_test_gate_wait_hit(fx->j_disk, 2 * HZ));
+
+	read_lock(&fx->journal->j_state_lock);
+	if (fx->journal->j_committing_transaction)
+		state = fx->journal->j_committing_transaction->t_state;
+	read_unlock(&fx->journal->j_state_lock);
+	KUNIT_EXPECT_EQ(test, state, T_COMMIT);
+	KUNIT_EXPECT_EQ(test,
+			jbd2_trans_will_send_data_barrier(fx->journal, tid), 0);
+
+	jbd2_test_gate_release(fx->j_disk);
+	KUNIT_EXPECT_TRUE(test, jbd2_test_worker_join(w, 2 * HZ));
+	KUNIT_EXPECT_EQ(test, w->ret, 0);
+
+	/*
+	 * Case B: committing external txn with t_need_data_flush == 1 returns 1
+	 * in T_COMMIT (< T_COMMIT_DFLUSH) and 0 once in T_COMMIT_DFLUSH.
+	 */
+	KUNIT_ASSERT_EQ(test, jbd2_test_journal_block(fx, 9, 0x22), 0);
+	tid = 0;
+	read_lock(&fx->journal->j_state_lock);
+	if (fx->journal->j_running_transaction)
+		tid = fx->journal->j_running_transaction->t_tid;
+	desc_blk = fx->journal->j_head;
+	read_unlock(&fx->journal->j_state_lock);
+	KUNIT_ASSERT_NE(test, tid, 0U);
+
+	/* Query while running sets t_need_data_flush = 1 and returns 1. */
+	KUNIT_EXPECT_EQ(test,
+			jbd2_trans_will_send_data_barrier(fx->journal, tid), 1);
+
+	jbd2_test_gate_arm(fx->j_disk, JBD2_IO_WRITE, true, desc_blk, 0);
+	w = jbd2_test_worker_start(test, fx, j_p8_worker_force_commit_fn,
+				   fx->journal);
+	KUNIT_EXPECT_TRUE(test, jbd2_test_gate_wait_hit(fx->j_disk, 2 * HZ));
+
+	state = -1;
+	read_lock(&fx->journal->j_state_lock);
+	if (fx->journal->j_committing_transaction)
+		state = fx->journal->j_committing_transaction->t_state;
+	read_unlock(&fx->journal->j_state_lock);
+	KUNIT_EXPECT_EQ(test, state, T_COMMIT);
+	KUNIT_EXPECT_EQ(test,
+			jbd2_trans_will_send_data_barrier(fx->journal, tid), 1);
+
+	/*
+	 * Arm gate on the distinct fs_disk FLUSH (T_COMMIT_DFLUSH) before
+	 * releasing j_disk so commit stops cleanly at the DFLUSH boundary.
+	 */
+	jbd2_test_gate_arm(fx->fs_disk, JBD2_IO_FLUSH, false, 0, 0);
+	jbd2_test_gate_release(fx->j_disk);
+	KUNIT_EXPECT_TRUE(test, jbd2_test_gate_wait_hit(fx->fs_disk, 2 * HZ));
+
+	state = -1;
+	read_lock(&fx->journal->j_state_lock);
+	if (fx->journal->j_committing_transaction)
+		state = fx->journal->j_committing_transaction->t_state;
+	read_unlock(&fx->journal->j_state_lock);
+	KUNIT_EXPECT_EQ(test, state, T_COMMIT_DFLUSH);
+	KUNIT_EXPECT_EQ(test,
+			jbd2_trans_will_send_data_barrier(fx->journal, tid), 0);
+
+	jbd2_test_gate_release(fx->fs_disk);
+	KUNIT_EXPECT_TRUE(test, jbd2_test_worker_join(w, 2 * HZ));
+	KUNIT_EXPECT_EQ(test, w->ret, 0);
+}
+
+static void test_trans_will_send_data_barrier_internal_committing(
+		struct kunit *test)
+{
+	struct jbd2_test_fx *fx;
+	struct jbd2_test_sb_params p;
+	struct jbd2_test_worker *w;
+	tid_t tid = 0;
+	unsigned long desc_blk;
+	int state = -1;
+
+	/* Single disk (internal journal: j_fs_dev == j_dev) with JBD2_BARRIER. */
+	fx = jbd2_test_fx_create(test, JBD2_TEST_DEFAULT_BLKSIZE, false, 0, 0);
+	jbd2_test_sb_params_default(&p, JBD2_TEST_DEFAULT_BLKSIZE, false);
+	jbd2_test_format(fx->j_disk, &p);
+
+	KUNIT_ASSERT_EQ(test, jbd2_test_open(fx), 0);
+	fx->journal->j_flags |= JBD2_BARRIER;
+	KUNIT_ASSERT_EQ(test, jbd2_test_load(fx), 0);
+
+	/*
+	 * Case A: committing internal txn in T_COMMIT (< T_COMMIT_JFLUSH)
+	 * returns 1 even when t_need_data_flush is 0.
+	 */
+	KUNIT_ASSERT_EQ(test, jbd2_test_journal_block(fx, 10, 0x33), 0);
+	read_lock(&fx->journal->j_state_lock);
+	if (fx->journal->j_running_transaction)
+		tid = fx->journal->j_running_transaction->t_tid;
+	desc_blk = fx->journal->j_head;
+	read_unlock(&fx->journal->j_state_lock);
+	KUNIT_ASSERT_NE(test, tid, 0U);
+
+	jbd2_test_gate_arm(fx->j_disk, JBD2_IO_WRITE, true, desc_blk, 0);
+	w = jbd2_test_worker_start(test, fx, j_p8_worker_force_commit_fn,
+				   fx->journal);
+	KUNIT_EXPECT_TRUE(test, jbd2_test_gate_wait_hit(fx->j_disk, 2 * HZ));
+
+	read_lock(&fx->journal->j_state_lock);
+	if (fx->journal->j_committing_transaction)
+		state = fx->journal->j_committing_transaction->t_state;
+	read_unlock(&fx->journal->j_state_lock);
+	KUNIT_EXPECT_EQ(test, state, T_COMMIT);
+	KUNIT_EXPECT_EQ(test,
+			jbd2_trans_will_send_data_barrier(fx->journal, tid), 1);
+
+	jbd2_test_gate_release(fx->j_disk);
+	KUNIT_EXPECT_TRUE(test, jbd2_test_worker_join(w, 2 * HZ));
+	KUNIT_EXPECT_EQ(test, w->ret, 0);
+
+	/*
+	 * Case B: committing internal txn in T_COMMIT_JFLUSH (sync commit
+	 * record carrying REQ_PREFLUSH | REQ_FUA) returns 0.
+	 */
+	KUNIT_ASSERT_EQ(test, jbd2_test_journal_block(fx, 11, 0x44), 0);
+	tid = 0;
+	read_lock(&fx->journal->j_state_lock);
+	if (fx->journal->j_running_transaction)
+		tid = fx->journal->j_running_transaction->t_tid;
+	read_unlock(&fx->journal->j_state_lock);
+	KUNIT_ASSERT_NE(test, tid, 0U);
+
+	jbd2_test_gate_arm(fx->j_disk, JBD2_IO_WRITE, false, 0,
+			   REQ_PREFLUSH | REQ_FUA);
+	w = jbd2_test_worker_start(test, fx, j_p8_worker_force_commit_fn,
+				   fx->journal);
+	KUNIT_EXPECT_TRUE(test, jbd2_test_gate_wait_hit(fx->j_disk, 2 * HZ));
+
+	state = -1;
+	read_lock(&fx->journal->j_state_lock);
+	if (fx->journal->j_committing_transaction)
+		state = fx->journal->j_committing_transaction->t_state;
+	read_unlock(&fx->journal->j_state_lock);
+	KUNIT_EXPECT_EQ(test, state, T_COMMIT_JFLUSH);
+	KUNIT_EXPECT_EQ(test,
+			jbd2_trans_will_send_data_barrier(fx->journal, tid), 0);
+
+	jbd2_test_gate_release(fx->j_disk);
+	KUNIT_EXPECT_TRUE(test, jbd2_test_worker_join(w, 2 * HZ));
+	KUNIT_EXPECT_EQ(test, w->ret, 0);
+}
+
+static void test_fc_begin_commit_waits_ongoing_fast_and_full(
+		struct kunit *test)
+{
+	struct jbd2_test_fx *fx;
+	struct jbd2_test_sb_params p;
+	struct jbd2_test_worker *w_fc, *w_full;
+	struct j_p8_fc_begin_ctx *fc_ctx1, *fc_ctx2;
+	tid_t future_tid, running_tid = 0;
+	unsigned long jflags;
+
+	fx = jbd2_test_fx_create(test, JBD2_TEST_DEFAULT_BLKSIZE, false, 0, 0);
+	fc_ctx1 = jbd2_test_fx_zalloc(fx, sizeof(*fc_ctx1));
+	fc_ctx2 = jbd2_test_fx_zalloc(fx, sizeof(*fc_ctx2));
+	KUNIT_ASSERT_NOT_NULL(test, fc_ctx1);
+	KUNIT_ASSERT_NOT_NULL(test, fc_ctx2);
+	jbd2_test_sb_params_default(&p, JBD2_TEST_DEFAULT_BLKSIZE, false);
+	p.s_num_fc_blks = 16;
+	jbd2_test_format(fx->j_disk, &p);
+
+	KUNIT_ASSERT_EQ(test, jbd2_test_open(fx), 0);
+	fx->journal->j_flags |= JBD2_BARRIER;
+	KUNIT_ASSERT_EQ(test, jbd2_test_load(fx), 0);
+	KUNIT_ASSERT_EQ(test,
+			jbd2_journal_set_features(fx->journal, 0, 0,
+						  JBD2_FEATURE_INCOMPAT_FAST_COMMIT),
+			1);
+
+	/* Perform one full commit so ts_tid > 0 and JBD2_FLUSHED is clear. */
+	KUNIT_ASSERT_EQ(test, jbd2_test_journal_block(fx, 10, 0x11), 0);
+	KUNIT_ASSERT_EQ(test, jbd2_journal_force_commit(fx->journal), 0);
+	KUNIT_ASSERT_TRUE(test, wait_for_stats_tid(fx->journal, 1));
+
+	/*
+	 * Subcase 1: worker blocks on j_fc_wait while JBD2_FAST_COMMIT_ONGOING
+	 * is set and wakes with -EALREADY once jbd2_fc_end_commit() clears it.
+	 */
+	future_tid = READ_ONCE(fx->journal->j_commit_sequence) + 1;
+	KUNIT_ASSERT_EQ(test, jbd2_fc_begin_commit(fx->journal, future_tid), 0);
+	KUNIT_EXPECT_NE(test,
+			fx->journal->j_flags & JBD2_FAST_COMMIT_ONGOING, 0UL);
+
+	fc_ctx1->journal = fx->journal;
+	fc_ctx1->tid = future_tid;
+	w_fc = jbd2_test_worker_start(test, fx, j_p8_worker_fc_begin_fn,
+				      fc_ctx1);
+	KUNIT_EXPECT_TRUE(test,
+			  jbd2_test_worker_wait_wq(w_fc,
+						   &fx->journal->j_fc_wait,
+						   2 * HZ));
+	KUNIT_EXPECT_FALSE(test, completion_done(&w_fc->done));
+
+	KUNIT_EXPECT_EQ(test, jbd2_fc_end_commit(fx->journal), 0);
+	KUNIT_EXPECT_TRUE(test, jbd2_test_worker_join(w_fc, 2 * HZ));
+	KUNIT_EXPECT_EQ(test, w_fc->ret, -EALREADY);
+
+	/*
+	 * Subcase 2: worker blocks on j_fc_wait while JBD2_FULL_COMMIT_ONGOING
+	 * is set (paused at T_COMMIT_JFLUSH before j_commit_sequence advances)
+	 * and wakes with -EALREADY once the full commit completes.
+	 */
+	KUNIT_ASSERT_EQ(test, jbd2_test_journal_block(fx, 11, 0x22), 0);
+	read_lock(&fx->journal->j_state_lock);
+	if (fx->journal->j_running_transaction)
+		running_tid = fx->journal->j_running_transaction->t_tid;
+	read_unlock(&fx->journal->j_state_lock);
+	KUNIT_ASSERT_NE(test, running_tid, 0U);
+
+	jbd2_test_gate_arm(fx->j_disk, JBD2_IO_WRITE, false, 0,
+			   REQ_PREFLUSH | REQ_FUA);
+	w_full = jbd2_test_worker_start(test, fx, j_p8_worker_force_commit_fn,
+					fx->journal);
+	KUNIT_EXPECT_TRUE(test, jbd2_test_gate_wait_hit(fx->j_disk, 2 * HZ));
+
+	read_lock(&fx->journal->j_state_lock);
+	jflags = fx->journal->j_flags;
+	read_unlock(&fx->journal->j_state_lock);
+	KUNIT_EXPECT_NE(test, jflags & JBD2_FULL_COMMIT_ONGOING, 0UL);
+
+	fc_ctx2->journal = fx->journal;
+	fc_ctx2->tid = running_tid;
+	w_fc = jbd2_test_worker_start(test, fx, j_p8_worker_fc_begin_fn,
+				      fc_ctx2);
+	KUNIT_EXPECT_TRUE(test,
+			  jbd2_test_worker_wait_wq(w_fc,
+						   &fx->journal->j_fc_wait,
+						   2 * HZ));
+	KUNIT_EXPECT_FALSE(test, completion_done(&w_fc->done));
+
+	jbd2_test_gate_release(fx->j_disk);
+	KUNIT_EXPECT_TRUE(test, jbd2_test_worker_join(w_full, 2 * HZ));
+	KUNIT_EXPECT_TRUE(test, jbd2_test_worker_join(w_fc, 2 * HZ));
+	KUNIT_EXPECT_EQ(test, w_full->ret, 0);
+	KUNIT_EXPECT_EQ(test, w_fc->ret, -EALREADY);
+}
+
 static struct kunit_case jbd2_journal_test_cases[] = {
 	KUNIT_CASE_PARAM(test_smoke_load_commit_destroy,
 			 jbd2_blksize_gen_params),
@@ -4969,6 +5561,14 @@ static struct kunit_case jbd2_journal_test_cases[] = {
 	KUNIT_CASE(test_jbd_inode_init_and_release),
 	KUNIT_CASE(test_shrinker_count_and_scan_objects),
 	KUNIT_CASE(test_procfs_info_stats_branches),
+	/* Phase 8: concurrency and anon-sb tests. */
+	KUNIT_CASE(test_init_inode_errors_and_devname_iput),
+	KUNIT_CASE(test_bmap_inode_journal_extents_and_errors),
+	KUNIT_CASE(test_start_commit_committing_only),
+	KUNIT_CASE(test_force_commit_nested_active_handle_waits_committing),
+	KUNIT_CASE(test_trans_will_send_data_barrier_external_committing),
+	KUNIT_CASE(test_trans_will_send_data_barrier_internal_committing),
+	KUNIT_CASE(test_fc_begin_commit_waits_ongoing_fast_and_full),
 	{}
 };
 

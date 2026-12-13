@@ -6,8 +6,10 @@
 #include <kunit/test.h>
 #include <linux/blkdev.h>
 #include <linux/buffer_head.h>
+#include <linux/fs.h>
 #include <linux/jbd2.h>
 #include <linux/module.h>
+#include <linux/pagemap.h>
 #include <linux/slab.h>
 #include <linux/string.h>
 
@@ -2140,6 +2142,112 @@ test_revoke_recover_relogged_after_revoke_replayed(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, jbd2_test_block(fx->fs_disk, 13)[1023], (u8)0x22);
 }
 
+/* Phase 8: concurrency ([2nd-thread], [pause-gate]) and [anon-sb] tests. */
+
+static void test_cancel_revoke_unhashed_file_buffer_clears_bdev_alias(
+		struct kunit *test)
+{
+	struct jbd2_test_disk *fs_disk, *j_disk;
+	struct jbd2_test_anon_sb *asb;
+	struct jbd2_test_fx *fx;
+	struct jbd2_test_sb_params p;
+	struct inode *inode;
+	struct folio *folio;
+	struct buffer_head *alias_bh, *file_bh;
+	struct journal_head *jh;
+	handle_t *h;
+	const u64 blk = 16;
+	int alias_ref_before, err;
+
+	/* Separate fs_disk keeps 1 KiB file folios clear of the log on 64K PAGE_SIZE. */
+	fs_disk = jbd2_test_disk_create(test, 1024,
+					JBD2_TEST_DEFAULT_DISK_BLOCKS, 0);
+	j_disk = jbd2_test_disk_create(test, 1024,
+				       JBD2_TEST_DEFAULT_DISK_BLOCKS, 0);
+	asb = jbd2_test_anon_sb_create(test, fs_disk);
+	inode = jbd2_test_create_data_inode(test, asb, PAGE_SIZE);
+	fx = jbd2_test_fx_create_with_disks(test, j_disk, fs_disk,
+					    JBD2_TEST_SEP_SB_BLK,
+					    JBD2_TEST_SEP_JMAXLEN);
+	fx->anon_sb = asb;
+
+	jbd2_test_sb_params_default(&p, 1024, true);
+	jbd2_test_format(j_disk, &p);
+	KUNIT_ASSERT_EQ(test, jbd2_test_open(fx), 0);
+	KUNIT_ASSERT_EQ(test, jbd2_test_load(fx), 0);
+
+	/* Create file folio before __getblk so no assert fires while holding alias_bh. */
+	folio = jbd2_test_folio_create(test, inode, 0, blk, 1024,
+				       fs_disk->bdev);
+	file_bh = folio_buffers(folio);
+	folio_unlock(folio);
+
+	alias_bh = __getblk(fs_disk->bdev, blk, 1024);
+	if (!alias_bh) {
+		folio_put(folio);
+		KUNIT_FAIL_AND_ABORT(test, "__getblk failed");
+	}
+	set_buffer_uptodate(alias_bh);
+
+	h = jbd2__journal_start(fx->journal, 2, 0, 2, GFP_NOFS, 0, 0);
+	if (IS_ERR(h)) {
+		brelse(alias_bh);
+		folio_put(folio);
+		KUNIT_FAIL_AND_ABORT(test, "jbd2__journal_start failed: %ld",
+				     PTR_ERR(h));
+	}
+
+	/*
+	 * Revoke block via hashed bdev alias (get_bh balances revoke's forget).
+	 * alias_bh now has BH_Revoked and BH_RevokeValid set, and a revoke
+	 * record exists in journal->j_revoke.
+	 */
+	get_bh(alias_bh);
+	err = jbd2_journal_revoke(h, blk, alias_bh);
+	KUNIT_EXPECT_EQ(test, err, 0);
+	KUNIT_EXPECT_TRUE(test, buffer_revoked(alias_bh));
+	KUNIT_EXPECT_TRUE(test, buffer_revokevalid(alias_bh));
+
+	alias_ref_before = atomic_read(&alias_bh->b_count);
+
+	/*
+	 * Cancel revoke through the unhashed file-mapping buffer
+	 * (!sb_is_blkdev_sb). Must delete the revoke record, clear BH_Revoked
+	 * on alias_bh, and balance alias_bh->b_count (commit 981fcc5674e6).
+	 */
+	jh = jbd2_journal_add_journal_head(file_bh);
+	jbd2_journal_cancel_revoke(h, jh);
+	jbd2_journal_put_journal_head(jh);
+
+	KUNIT_EXPECT_FALSE(test, buffer_revoked(alias_bh));
+	KUNIT_EXPECT_TRUE(test, buffer_revokevalid(alias_bh));
+	KUNIT_EXPECT_EQ(test, atomic_read(&alias_bh->b_count),
+			alias_ref_before);
+	KUNIT_EXPECT_TRUE(test, buffer_revokevalid(file_bh));
+	KUNIT_EXPECT_FALSE(test, buffer_revoked(file_bh));
+	KUNIT_EXPECT_EQ(test,
+			jbd2_journal_test_revoke(fx->journal, blk,
+						 h->h_transaction->t_tid),
+			0);
+
+	/*
+	 * Second cancel when file_bh already has BH_RevokeValid=1, BH_Revoked=0
+	 * (need_cancel == 0, no record in hash): must leave alias_bh untouched.
+	 */
+	set_buffer_revoked(alias_bh);
+	jh = jbd2_journal_add_journal_head(file_bh);
+	jbd2_journal_cancel_revoke(h, jh);
+	jbd2_journal_put_journal_head(jh);
+	KUNIT_EXPECT_TRUE(test, buffer_revoked(alias_bh));
+	KUNIT_EXPECT_EQ(test, atomic_read(&alias_bh->b_count),
+			alias_ref_before);
+	clear_buffer_revoked(alias_bh);
+
+	KUNIT_EXPECT_EQ(test, jbd2_journal_stop(h), 0);
+	brelse(alias_bh);
+	folio_put(folio);
+}
+
 static struct kunit_case jbd2_revoke_test_cases[] = {
 	KUNIT_CASE(test_revoke_init_destroy_dual_tables),
 	KUNIT_CASE_PARAM(test_revoke_standalone_table_sizes,
@@ -2173,6 +2281,8 @@ static struct kunit_case jbd2_revoke_test_cases[] = {
 	KUNIT_CASE(test_revoke_recover_next_txn_suppressed),
 	KUNIT_CASE(test_revoke_recover_prior_txn_replayed),
 	KUNIT_CASE(test_revoke_recover_relogged_after_revoke_replayed),
+	/* Phase 8: concurrency and anon-sb tests. */
+	KUNIT_CASE(test_cancel_revoke_unhashed_file_buffer_clears_bdev_alias),
 	{}
 };
 

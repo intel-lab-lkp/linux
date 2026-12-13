@@ -1887,10 +1887,20 @@ struct jbd2_test_sb_init {
 static int jbd2_test_fill_super(struct super_block *sb, struct fs_context *fc)
 {
 	struct jbd2_test_sb_init *init = fc->fs_private;
+	struct backing_dev_info *bdi;
 	struct inode *root;
 
+	bdi = bdi_alloc(NUMA_NO_NODE);
+	if (!bdi)
+		return -ENOMEM;
+
+	/*
+	 * Use an unregistered writeback-capable BDI so filemap_fdatawrite_range()
+	 * invokes a_ops->writepages synchronously while background flushers
+	 * remain disabled; generic_shutdown_super() calls bdi_put().
+	 */
 	sb->s_maxbytes = MAX_LFS_FILESIZE;
-	sb->s_bdi = &noop_backing_dev_info;
+	sb->s_bdi = bdi;
 	sb->s_bdev = init->disk->bdev;
 	sb->s_blocksize = init->disk->blocksize;
 	sb->s_blocksize_bits = init->disk->blkbits;
