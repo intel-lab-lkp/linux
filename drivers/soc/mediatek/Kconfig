@@ -16,6 +16,17 @@ config MTK_CMDQ
 	  driver. The CMDQ is used to help read/write registers with critical
 	  time limitation, such as updating display configuration during the
 	  vblank.
+config MTK_TINYSYS_SCP
+	tristate "MediaTek Tinysys SCP support"
+	depends on ARM64
+	select MAILBOX
+	select MTK_VCP_MBOX
+	help
+	  Say yes here to support the System Companion Processor (SCP) of
+	  the MediaTek MT6983. Its RISC-V cores run a firmware installed by
+	  the bootloader: start them, and provide the IPI services of the
+	  firmware to the drivers of its features, such as the sensor hub.
+
 
 config MTK_DEVAPC
 	tristate "Mediatek Device APC Support"
