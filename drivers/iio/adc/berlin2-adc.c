@@ -302,6 +302,8 @@ static int berlin2_adc_probe(struct platform_device *pdev)
 	}
 
 	priv = iio_priv(indio_dev);
+	init_waitqueue_head(&priv->wq);
+	mutex_init(&priv->lock);
 
 	priv->regmap = syscon_node_to_regmap(parent_np);
 	of_node_put(parent_np);
@@ -325,9 +327,6 @@ static int berlin2_adc_probe(struct platform_device *pdev)
 			       0, pdev->dev.driver->name, indio_dev);
 	if (ret)
 		return ret;
-
-	init_waitqueue_head(&priv->wq);
-	mutex_init(&priv->lock);
 
 	indio_dev->name = dev_name(&pdev->dev);
 	indio_dev->modes = INDIO_DIRECT_MODE;
