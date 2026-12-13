@@ -1247,6 +1247,13 @@ static bool tipc_data_input(struct tipc_link *l, struct sk_buff *skb,
 	struct sk_buff_head *mc_inputq = l->bc_rcvlink->inputq;
 	struct tipc_msg *hdr = buf_msg(skb);
 
+	if (unlikely(TIPC_SKB_CB(skb)->decrypted &&
+		     msg_prevnode(hdr) != l->addr)) {
+		pr_warn_ratelimited("Dropping encrypted message with invalid source\n");
+		kfree_skb(skb);
+		return true;
+	}
+
 	switch (msg_user(hdr)) {
 	case TIPC_LOW_IMPORTANCE:
 	case TIPC_MEDIUM_IMPORTANCE:

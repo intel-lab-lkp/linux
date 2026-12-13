@@ -1892,7 +1892,9 @@ static void tipc_crypto_rcv_complete(struct net *net, struct tipc_aead *aead,
 	struct tipc_crypto *rx = aead->crypto;
 	struct tipc_aead *tmp = NULL;
 	struct tipc_ehdr *ehdr;
+	struct tipc_msg *hdr;
 	struct tipc_node *n;
+	u8 peer_id[NODE_ID_LEN];
 
 	/* Is this completed by TX? */
 	if (unlikely(is_tx(aead->crypto))) {
@@ -1966,6 +1968,22 @@ rcv:
 	if (unlikely(!tipc_msg_validate(skb))) {
 		pr_err_ratelimited("Packet dropped after decryption!\n");
 		goto free_skb;
+	}
+
+	/* A per-node key authenticates one sender, not arbitrary node headers. */
+	ehdr = (struct tipc_ehdr *)skb_network_header(*skb);
+	hdr = buf_msg(*skb);
+	if (aead->mode == PER_NODE_KEY) {
+		if (ehdr->user == LINK_CONFIG) {
+			if (msg_user(hdr) != LINK_CONFIG ||
+			    msg_data_sz(hdr) < NODE_ID_LEN ||
+			    skb_copy_bits(*skb, msg_hdr_sz(hdr), peer_id,
+					  NODE_ID_LEN) ||
+			    memcmp(ehdr->id, peer_id, NODE_ID_LEN))
+				goto free_skb;
+		} else if (ntohl(ehdr->addr) != msg_prevnode(hdr)) {
+			goto free_skb;
+		}
 	}
 
 	/* Ok, everything's fine, try to synch own keys according to peers' */
