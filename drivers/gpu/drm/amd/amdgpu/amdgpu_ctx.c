@@ -439,6 +439,31 @@ void amdgpu_ctx_fini(struct kref *ref)
 	kfree(ctx);
 }
 
+/*
+ * Return the error of a recent job on this entity. Checking only the last
+ * scheduled job is not enough: when more jobs were queued behind the failed
+ * one, last_scheduled no longer has the error. A submission rejected here
+ * adds no fence, so the error stays in the ring.
+ */
+static int amdgpu_ctx_entity_error(struct amdgpu_ctx *ctx,
+				   struct amdgpu_ctx_entity *centity)
+{
+	int i, r;
+
+	r = drm_sched_entity_error(&centity->entity);
+	if (r)
+		return r;
+
+	spin_lock(&ctx->ring_lock);
+	for (i = 0; i < amdgpu_sched_jobs && !r; ++i) {
+		if (centity->fences[i])
+			r = READ_ONCE(centity->fences[i]->error);
+	}
+	spin_unlock(&ctx->ring_lock);
+
+	return r;
+}
+
 int amdgpu_ctx_get_entity(struct amdgpu_ctx *ctx, u32 hw_ip, u32 instance,
 			  u32 ring, struct drm_sched_entity **entity)
 {
@@ -471,7 +496,7 @@ int amdgpu_ctx_get_entity(struct amdgpu_ctx *ctx, u32 hw_ip, u32 instance,
 	}
 
 	ctx_entity = &ctx->entities[hw_ip][ring]->entity;
-	r = drm_sched_entity_error(ctx_entity);
+	r = amdgpu_ctx_entity_error(ctx, ctx->entities[hw_ip][ring]);
 	if (r) {
 		DRM_DEBUG("error entity %p\n", ctx_entity);
 		return r;
