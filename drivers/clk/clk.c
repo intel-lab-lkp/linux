@@ -1541,29 +1541,45 @@ static void __init clk_disable_unused_subtree(struct clk_core *core)
 {
 	struct clk_core *child;
 	unsigned long flags;
+	bool enabled;
 
 	lockdep_assert_held(&prepare_lock);
 
 	hlist_for_each_entry(child, &core->children, child_node)
 		clk_disable_unused_subtree(child);
 
-	if (core->flags & CLK_OPS_PARENT_ENABLE)
-		clk_core_prepare_enable(core->parent);
+	flags = clk_enable_lock();
+
+	/*
+	 * The parents are only needed for the gate operation below, so a
+	 * clock that is unused and already disabled must not wake them up.
+	 */
+	enabled = !core->enable_count &&
+		  !(core->flags & CLK_IGNORE_UNUSED) &&
+		  clk_core_is_enabled(core);
+
+	clk_enable_unlock(flags);
+
+	if (!enabled)
+		return;
+
+	if ((core->flags & CLK_OPS_PARENT_ENABLE) &&
+	    clk_core_prepare_enable(core->parent)) {
+		/*
+		 * Without a running parent the clock's registers cannot be
+		 * reached, so leave the clock as it is.
+		 */
+		return;
+	}
 
 	flags = clk_enable_lock();
 
-	if (core->enable_count)
-		goto unlock_out;
-
-	if (core->flags & CLK_IGNORE_UNUSED)
-		goto unlock_out;
-
-	/*
-	 * some gate clocks have special needs during the disable-unused
-	 * sequence.  call .disable_unused if available, otherwise fall
-	 * back to .disable
-	 */
-	if (clk_core_is_enabled(core)) {
+	if (!core->enable_count && clk_core_is_enabled(core)) {
+		/*
+		 * some gate clocks have special needs during the
+		 * disable-unused sequence.  call .disable_unused if
+		 * available, otherwise fall back to .disable
+		 */
 		trace_clk_disable(core);
 		if (core->ops->disable_unused)
 			core->ops->disable_unused(core->hw);
@@ -1572,8 +1588,8 @@ static void __init clk_disable_unused_subtree(struct clk_core *core)
 		trace_clk_disable_complete(core);
 	}
 
-unlock_out:
 	clk_enable_unlock(flags);
+
 	if (core->flags & CLK_OPS_PARENT_ENABLE)
 		clk_core_disable_unprepare(core->parent);
 }
