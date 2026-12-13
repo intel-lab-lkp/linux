@@ -2348,11 +2348,11 @@ static int a6xx_gmu_pdev_bind(struct a6xx_gpu *a6xx_gpu, struct device *dev)
 	/* Get the list of clocks */
 	ret = a6xx_gmu_clocks_probe(gmu);
 	if (ret)
-		return ret;
+		goto err_rpm;
 
 	ret = a6xx_gmu_memory_probe(adreno_gpu->base.dev, gmu);
 	if (ret)
-		return ret;
+		goto err_rpm;
 
 
 	/* A660 now requires handling "prealloc requests" in GMU firmware
@@ -2556,6 +2556,9 @@ err_mmio:
 
 err_memory:
 	a6xx_gmu_memory_free(gmu);
+
+err_rpm:
+	pm_runtime_disable(gmu->dev);
 
 	return ret;
 }
