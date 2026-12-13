@@ -779,6 +779,15 @@ config CHARGER_MT6375
 	  current and voltage limits of the battery and the USB port, and
 	  provides the USB OTG VBUS boost regulator.
 
+config BATTERY_MT6375
+	tristate "MediaTek MT6375 battery"
+	depends on MFD_MT6375 && IIO
+	help
+	  Say Y or M here to support the fuel gauge of the MediaTek MT6375
+	  SubPMIC. It reports the battery voltage, current, temperature and
+	  state of charge, which it tracks by coulomb counting from a shunt
+	  resistor.
+
 config CHARGER_MT6370
 	tristate "MediaTek MT6370 Charger Driver"
 	depends on MFD_MT6370
