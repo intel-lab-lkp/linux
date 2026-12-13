@@ -642,12 +642,13 @@ tcp_in_window(struct nf_conn *ct, enum ip_conntrack_dir dir,
 		 * If there is no ACK, just pretend it was set and OK.
 		 */
 		ack = sack = receiver->td_end;
-	} else if (((tcp_flag_word(tcph) & (TCP_FLAG_ACK|TCP_FLAG_RST)) ==
-		    (TCP_FLAG_ACK|TCP_FLAG_RST))
-		   && (ack == 0)) {
+	} else if (tcph->rst &&
+		   (ack == 0 || state->state == TCP_CONNTRACK_ESTABLISHED)) {
 		/*
-		 * Broken TCP stacks, that set ACK in RST packets as well
-		 * with zero ack value.
+		 * RFC 9293 Section 3.5.2: in synchronized states, RST segments
+		 * are validated by their sequence number regardless of ACK.
+		 * Also handle broken TCP stacks that set ACK in RST packets
+		 * with zero ack value during handshake.
 		 */
 		ack = sack = receiver->td_end;
 	}
@@ -667,7 +668,8 @@ tcp_in_window(struct nf_conn *ct, enum ip_conntrack_dir dir,
 		in_recv_win = receiver->td_maxwin &&
 			      after(end, sender->td_end - receiver->td_maxwin - 1);
 
-		if (in_recv_win &&
+		if (!tcph->rst &&
+		    in_recv_win &&
 		    ack_ok &&
 		    overshot <= receiver->td_maxwin &&
 		    before(sack, receiver->td_end + 1)) {
@@ -707,6 +709,9 @@ tcp_in_window(struct nf_conn *ct, enum ip_conntrack_dir dir,
 		return nf_tcp_store_invalid(ct, sender, log, NFCT_TCP_IGNORE,
 					   NF_TCP_LOG_ACK_UNDER,
 					   receiver->td_end - MAXACKWINDOW(sender) - 1);
+
+	if (tcph->rst)
+		return NFCT_TCP_ACCEPT;
 
 	/* Take into account window scaling (RFC 1323). */
 	if (!tcph->syn)
