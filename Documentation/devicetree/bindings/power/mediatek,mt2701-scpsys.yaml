@@ -20,7 +20,6 @@ description: >
   It provides the power domains defined in:
     - include/dt-bindings/power/mt2701-power.h
     - include/dt-bindings/power/mt2712-power.h
-    - include/dt-bindings/power/mt6797-power.h
     - include/dt-bindings/power/mt7622-power.h
     - include/dt-bindings/power/mt7623a-power.h
 
@@ -29,7 +28,6 @@ properties:
     oneOf:
       - enum:
           - mediatek,mt7623a-scpsys
-          - mediatek,mt6797-scpsys
       - items:
           - enum:
               - mediatek,mt2701-scpsys
@@ -152,21 +150,6 @@ allOf:
         clock-names:
           items:
             - const: hif_sel
-  - if:
-      properties:
-        compatible:
-          contains:
-            const: mediatek,mt6797-scpsys
-    then:
-      properties:
-        clocks:
-          minItems: 3
-          maxItems: 3
-        clock-names:
-          items:
-            - const: mfg
-            - const: mm
-            - const: vdec
 
 examples:
   - |
