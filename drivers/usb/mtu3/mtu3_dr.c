@@ -136,6 +136,21 @@ static void ssusb_mode_sw_work(struct work_struct *work)
 
 	current_role = ssusb->is_host ? USB_ROLE_HOST : USB_ROLE_DEVICE;
 
+	if (pm_runtime_resume_and_get(ssusb->dev) < 0)
+		return;
+
+	/*
+	 * Without a role, put the PHY back in OTG mode. A PHY whose VBUS input
+	 * isn't wired then reports the end of the session, which the device MAC
+	 * sees as VBUS dropping.
+	 */
+	if (desired_role == USB_ROLE_NONE)
+		ssusb_set_phy_mode(ssusb, PHY_MODE_USB_OTG);
+	else if (desired_role == USB_ROLE_HOST)
+		ssusb_set_phy_mode(ssusb, PHY_MODE_USB_HOST);
+	else
+		ssusb_set_phy_mode(ssusb, PHY_MODE_USB_DEVICE);
+
 	if (desired_role == USB_ROLE_NONE) {
 		/* the default mode is host as probe does */
 		desired_role = USB_ROLE_HOST;
@@ -144,11 +159,10 @@ static void ssusb_mode_sw_work(struct work_struct *work)
 	}
 
 	if (current_role == desired_role)
-		return;
+		goto out;
 
 	dev_dbg(ssusb->dev, "set role : %s\n", usb_role_string(desired_role));
 	mtu3_dbg_trace(ssusb->dev, "set role : %s", usb_role_string(desired_role));
-	pm_runtime_get_sync(ssusb->dev);
 
 	switch (desired_role) {
 	case USB_ROLE_HOST:
@@ -169,6 +183,7 @@ static void ssusb_mode_sw_work(struct work_struct *work)
 	default:
 		dev_err(ssusb->dev, "invalid role\n");
 	}
+out:
 	pm_runtime_put(ssusb->dev);
 }
 

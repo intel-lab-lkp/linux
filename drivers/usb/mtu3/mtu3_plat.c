@@ -128,6 +128,19 @@ static void ssusb_phy_power_off(struct ssusb_mtk *ssusb)
 		phy_power_off(ssusb->phys[i]);
 }
 
+/* Set the mode of the USB2 PHY, on SoCs where it needs it */
+void ssusb_set_phy_mode(struct ssusb_mtk *ssusb, enum phy_mode mode)
+{
+	int ret;
+
+	if (!ssusb->set_phy_mode || !ssusb->num_phys)
+		return;
+
+	ret = phy_set_mode(ssusb->phys[0], mode);
+	if (ret)
+		dev_warn(ssusb->dev, "failed to set USB2 PHY mode: %d\n", ret);
+}
+
 static int ssusb_rscs_init(struct ssusb_mtk *ssusb)
 {
 	int ret = 0;
@@ -326,6 +339,7 @@ out:
 
 static int mtu3_probe(struct platform_device *pdev)
 {
+	const struct mtu3_platform_data *pdata;
 	struct device_node *node = pdev->dev.of_node;
 	struct device *dev = &pdev->dev;
 	struct ssusb_mtk *ssusb;
@@ -344,6 +358,9 @@ static int mtu3_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, ssusb);
 	ssusb->dev = dev;
+
+	pdata = device_get_match_data(dev);
+	ssusb->set_phy_mode = pdata && pdata->set_phy_mode;
 
 	ret = get_ssusb_rscs(pdev, ssusb);
 	if (ret)
@@ -392,6 +409,7 @@ static int mtu3_probe(struct platform_device *pdev)
 
 	switch (ssusb->dr_mode) {
 	case USB_DR_MODE_PERIPHERAL:
+		ssusb_set_phy_mode(ssusb, PHY_MODE_USB_DEVICE);
 		ret = ssusb_gadget_init(ssusb);
 		if (ret) {
 			dev_err(dev, "failed to initialize gadget\n");
@@ -399,6 +417,7 @@ static int mtu3_probe(struct platform_device *pdev)
 		}
 		break;
 	case USB_DR_MODE_HOST:
+		ssusb_set_phy_mode(ssusb, PHY_MODE_USB_HOST);
 		ret = ssusb_host_init(ssusb, node);
 		if (ret) {
 			dev_err(dev, "failed to initialize host\n");
@@ -620,8 +639,14 @@ static const struct mtu3_platform_data mt8173_platform_data = {
 	.fifo_single_slot = false,
 };
 
+static const struct mtu3_platform_data mt6983_platform_data = {
+	.fifo_single_slot = false,
+	.set_phy_mode = true,
+};
+
 static const struct of_device_id mtu3_of_match[] = {
 	{ .compatible = "mediatek,mt6595-mtu3", .data = &mt6595_platform_data },
+	{ .compatible = "mediatek,mt6983-mtu3", .data = &mt6983_platform_data },
 	{ .compatible = "mediatek,mt8173-mtu3", .data = &mt8173_platform_data },
 	{ .compatible = "mediatek,mtu3", .data = &mt8173_platform_data },
 	{},
