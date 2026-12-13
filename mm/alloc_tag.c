@@ -483,7 +483,7 @@ static void alloc_tag_trace_toggle(struct alloc_tag *tag, bool enable)
  * ALLOCINFO_IOC_GET_AT. Tags already in the requested state are not an error.
  * Requires CAP_SYS_ADMIN.
  */
-static int allocinfo_ioctl_toggle_trace(struct seq_file *m, void __user *arg)
+static int allocinfo_ioctl_toggle_trace(struct seq_file *m, void *arg)
 {
 	struct allocinfo_toggle_traces params;
 	struct codetag_iterator iter;
@@ -496,8 +496,7 @@ static int allocinfo_ioctl_toggle_trace(struct seq_file *m, void __user *arg)
 	if (!capable(CAP_SYS_ADMIN))
 		return -EPERM;
 
-	if (copy_from_user(&params, arg, sizeof(params)))
-		return -EFAULT;
+	memcpy(&params, arg, sizeof(params));
 
 	if (!allocinfo_filter_valid(&params.filter))
 		return -EINVAL;
@@ -559,6 +558,7 @@ static const struct proc_ioctl_arg allocinfo_ioctl_args[] = {
 	PROC_IOCTL_IOC(ALLOCINFO_IOC_CONTENT_ID),
 	PROC_IOCTL_IOC(ALLOCINFO_IOC_GET_AT),
 	PROC_IOCTL_IOC(ALLOCINFO_IOC_GET_NEXT),
+	PROC_IOCTL_IOC(ALLOCINFO_IOC_TOGGLE_TRACE),
 };
 
 static const struct proc_ops allocinfo_proc_ops = {
