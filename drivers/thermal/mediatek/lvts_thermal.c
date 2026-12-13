@@ -126,6 +126,7 @@ struct lvts_sensor_data {
 
 struct lvts_ctrl_data {
 	struct lvts_sensor_data lvts_sensor[LVTS_SENSOR_MAX];
+	u8 rc_cal_offsets[LVTS_MAX_CAL_OFFSETS];
 	u8 valid_sensor_mask;
 	int offset;
 	enum lvts_msr_mode mode;
@@ -143,9 +144,13 @@ struct lvts_ctrl_data {
 			continue; \
 		else
 
+struct lvts_sensor;
+
 struct lvts_platform_ops {
 	int (*lvts_raw_to_temp)(u32 raw_temp, int temp_factor);
 	u32 (*lvts_temp_to_raw)(int temperature, int temp_factor);
+	u32 (*lvts_sensor_calibrate)(struct lvts_sensor *lvts_sensor,
+				     u32 calib, u32 rc_calib);
 };
 
 struct lvts_data {
@@ -154,6 +159,7 @@ struct lvts_data {
 	const u32 *conn_cmd;
 	const u32 *init_cmd;
 	int num_cal_offsets;
+	int num_rc_cal_offsets;
 	int num_lvts_ctrl;
 	int num_conn_cmd;
 	int num_init_cmd;
@@ -915,11 +921,27 @@ static int lvts_calibration_init(struct device *dev, struct lvts_ctrl *lvts_ctrl
 					size_t calib_len)
 {
 	const struct lvts_data *lvts_data = lvts_ctrl->lvts_data;
+	u32 rc_calib = 0;
 	int i, ret;
 	u32 gt;
 
 	/* A zero value for gt means that device has invalid efuse data */
 	gt = (((u32 *)efuse_calibration)[0] >> lvts_data->gt_calib_bit_offset) & 0xff;
+
+	/* Some controllers also have a resistor-capacitor count in the efuse */
+	if (lvts_data->num_rc_cal_offsets) {
+		struct lvts_sensor_data rc = { 0 };
+
+		memcpy(rc.cal_offsets, lvts_ctrl_data->rc_cal_offsets,
+		       sizeof(rc.cal_offsets));
+
+		ret = lvts_decode_sensor_calibration(&rc, efuse_calibration,
+						     calib_len,
+						     lvts_data->num_rc_cal_offsets,
+						     &rc_calib);
+		if (ret)
+			return ret;
+	}
 
 	lvts_for_each_valid_sensor(i, lvts_ctrl_data) {
 		const struct lvts_sensor_data *sensor =
@@ -932,6 +954,10 @@ static int lvts_calibration_init(struct device *dev, struct lvts_ctrl *lvts_ctrl
 						     &calib);
 		if (ret)
 			return ret;
+
+		if (gt && lvts_data->ops->lvts_sensor_calibrate)
+			calib = lvts_data->ops->lvts_sensor_calibrate(&lvts_ctrl->sensors[i],
+								      calib, rc_calib);
 
 		if (gt) {
 			lvts_ctrl->calibration[i] = calib;
