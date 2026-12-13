@@ -65,13 +65,17 @@ fill_buf_mode(struct hfi_plat_caps *cap, const void *data, unsigned int num)
 }
 
 static int
-parse_alloc_mode(struct venus_core *core, u32 codecs, u32 domain, void *data)
+parse_alloc_mode(struct venus_core *core, u32 codecs, u32 domain, void *data,
+		 u32 rem_bytes)
 {
 	struct hfi_buffer_alloc_mode_supported *mode = data;
 	u32 num_entries = mode->num_entries;
 	u32 *type;
 
 	if (num_entries > MAX_ALLOC_MODE_ENTRIES)
+		return -EINVAL;
+
+	if (num_entries * sizeof(u32) + sizeof(*mode) > rem_bytes)
 		return -EINVAL;
 
 	type = mode->data;
@@ -101,13 +105,17 @@ static void fill_profile_level(struct hfi_plat_caps *cap, const void *data,
 }
 
 static int
-parse_profile_level(struct venus_core *core, u32 codecs, u32 domain, void *data)
+parse_profile_level(struct venus_core *core, u32 codecs, u32 domain, void *data,
+		    u32 rem_bytes)
 {
 	struct hfi_profile_level_supported *pl = data;
 	struct hfi_profile_level *proflevel = pl->profile_level;
 	struct hfi_profile_level pl_arr[HFI_MAX_PROFILE_COUNT] = {};
 
 	if (pl->profile_count > HFI_MAX_PROFILE_COUNT)
+		return -EINVAL;
+
+	if (pl->profile_count * sizeof(*proflevel) + sizeof(u32) > rem_bytes)
 		return -EINVAL;
 
 	memcpy(pl_arr, proflevel, pl->profile_count * sizeof(*proflevel));
@@ -131,7 +139,8 @@ fill_caps(struct hfi_plat_caps *cap, const void *data, unsigned int num)
 }
 
 static int
-parse_caps(struct venus_core *core, u32 codecs, u32 domain, void *data)
+parse_caps(struct venus_core *core, u32 codecs, u32 domain, void *data,
+	   u32 rem_bytes)
 {
 	struct hfi_capabilities *caps = data;
 	struct hfi_capability *cap = caps->data;
@@ -139,6 +148,9 @@ parse_caps(struct venus_core *core, u32 codecs, u32 domain, void *data)
 	struct hfi_capability caps_arr[MAX_CAP_ENTRIES] = {};
 
 	if (num_caps > MAX_CAP_ENTRIES)
+		return -EINVAL;
+
+	if (num_caps * sizeof(*cap) + sizeof(u32) > rem_bytes)
 		return -EINVAL;
 
 	memcpy(caps_arr, cap, num_caps * sizeof(*cap));
@@ -162,7 +174,8 @@ static void fill_raw_fmts(struct hfi_plat_caps *cap, const void *fmts,
 }
 
 static int
-parse_raw_formats(struct venus_core *core, u32 codecs, u32 domain, void *data)
+parse_raw_formats(struct venus_core *core, u32 codecs, u32 domain, void *data,
+		  u32 rem_bytes)
 {
 	struct hfi_uncompressed_format_supported *fmt = data;
 	struct hfi_uncompressed_plane_info *pinfo = &fmt->plane_info;
@@ -174,6 +187,9 @@ parse_raw_formats(struct venus_core *core, u32 codecs, u32 domain, void *data)
 	u32 size = 2 * sizeof(u32);
 
 	while (entries) {
+		if (size + 2 * sizeof(u32) > rem_bytes)
+			return -EINVAL;
+
 		num_planes = pinfo->num_planes;
 
 		rawfmts[i].fmt = pinfo->format;
@@ -346,25 +362,29 @@ u32 hfi_parser(struct venus_core *core, struct venus_inst *inst, void *buf,
 			if (rem_bytes <= sizeof(struct hfi_uncompressed_format_supported))
 				return HFI_ERR_SYS_INSUFFICIENT_RESOURCES;
 
-			ret = parse_raw_formats(core, codecs, domain, payload);
+			ret = parse_raw_formats(core, codecs, domain, payload,
+						rem_bytes - sizeof(u32));
 			break;
 		case HFI_PROPERTY_PARAM_CAPABILITY_SUPPORTED:
 			if (rem_bytes <= sizeof(struct hfi_capabilities))
 				return HFI_ERR_SYS_INSUFFICIENT_RESOURCES;
 
-			ret = parse_caps(core, codecs, domain, payload);
+			ret = parse_caps(core, codecs, domain, payload,
+					 rem_bytes - sizeof(u32));
 			break;
 		case HFI_PROPERTY_PARAM_PROFILE_LEVEL_SUPPORTED:
 			if (rem_bytes <= sizeof(struct hfi_profile_level_supported))
 				return HFI_ERR_SYS_INSUFFICIENT_RESOURCES;
 
-			ret = parse_profile_level(core, codecs, domain, payload);
+			ret = parse_profile_level(core, codecs, domain, payload,
+						  rem_bytes - sizeof(u32));
 			break;
 		case HFI_PROPERTY_PARAM_BUFFER_ALLOC_MODE_SUPPORTED:
 			if (rem_bytes <= sizeof(struct hfi_buffer_alloc_mode_supported))
 				return HFI_ERR_SYS_INSUFFICIENT_RESOURCES;
 
-			ret = parse_alloc_mode(core, codecs, domain, payload);
+			ret = parse_alloc_mode(core, codecs, domain, payload,
+					       rem_bytes - sizeof(u32));
 			break;
 		default:
 			ret = sizeof(u32);
