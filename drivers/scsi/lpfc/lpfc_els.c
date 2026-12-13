@@ -3371,7 +3371,6 @@ lpfc_reg_fab_ctrl_node(struct lpfc_vport *vport, struct lpfc_nodelist *fc_ndlp)
 		goto out;
 	}
 
-	set_bit(NLP_REG_LOGIN_SEND, &fc_ndlp->nlp_flag);
 	mbox->mbox_cmpl = lpfc_mbx_cmpl_fc_reg_login;
 	mbox->ctx_ndlp = lpfc_nlp_get(fc_ndlp);
 	if (!mbox->ctx_ndlp) {
@@ -3380,9 +3379,12 @@ lpfc_reg_fab_ctrl_node(struct lpfc_vport *vport, struct lpfc_nodelist *fc_ndlp)
 	}
 
 	mbox->vport = vport;
+	set_bit(NLP_REG_LOGIN_SEND, &fc_ndlp->nlp_flag);
+
 	rc = lpfc_sli_issue_mbox(phba, mbox, MBX_NOWAIT);
 	if (rc == MBX_NOT_FINISHED) {
 		rc = -ENODEV;
+		clear_bit(NLP_REG_LOGIN_SEND, &fc_ndlp->nlp_flag);
 		lpfc_nlp_put(fc_ndlp);
 		goto out;
 	}
@@ -3618,7 +3620,7 @@ out_iocb_error:
 out_free_iocb:
 	lpfc_els_free_iocb(phba, elsiocb);
 out_node_created:
-	if (node_created)
+	if (node_created && !test_and_set_bit(NLP_DROPPED, &ndlp->nlp_flag))
 		lpfc_nlp_put(ndlp);
 	return 1;
 }
@@ -3918,7 +3920,7 @@ out_iocb_error:
 out_free_iocb:
 	lpfc_els_free_iocb(phba, elsiocb);
 out_node_created:
-	if (node_created)
+	if (node_created && !test_and_set_bit(NLP_DROPPED, &ndlp->nlp_flag))
 		lpfc_nlp_put(ndlp);
 	return err;
 }

@@ -4460,6 +4460,19 @@ lpfc_mbx_cmpl_fc_reg_login(struct lpfc_hba *phba, LPFC_MBOXQ_t *pmb)
 		lpfc_printf_vlog(vport, KERN_ERR, LOG_TRACE_EVENT,
 				 "0933 %s: Register FC login error: 0x%x\n",
 				 __func__, mb->mbxStatus);
+
+		clear_bit(NLP_REG_LOGIN_SEND, &ndlp->nlp_flag);
+
+		/* If node is not registered with either a transport or
+		 * fw call drop node to move the node state to UNUSED,
+		 * remove the initial reference and trigger node release
+		 * when other references are removed. If registered,
+		 * don't change node state.
+		 */
+		if (!test_bit(NLP_RPI_REGISTERED, &ndlp->nlp_flag) &&
+		    !(ndlp->fc4_xpt_flags & (SCSI_XPT_REGD | NVME_XPT_REGD)))
+			lpfc_drop_node(vport, ndlp);
+
 		goto out;
 	}
 
