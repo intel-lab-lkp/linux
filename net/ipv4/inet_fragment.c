@@ -9,7 +9,9 @@
 
 #include <linux/list.h>
 #include <linux/spinlock.h>
+#include <linux/memcontrol.h>
 #include <linux/module.h>
+#include <linux/sched/mm.h>
 #include <linux/timer.h>
 #include <linux/mm.h>
 #include <linux/random.h>
@@ -102,6 +104,84 @@ const u8 ip_frag_ecn_table[16] = {
 };
 EXPORT_SYMBOL(ip_frag_ecn_table);
 
+#ifdef CONFIG_MEMCG
+/* Queued fragments are orphaned, and might have been sent by someone else.
+ * Charge the memory of the queues of a netns to the memory cgroup which
+ * struct net is charged to, i.e. the one of the task which created the
+ * netns, so that raising the per netns limits does not let the netns use
+ * memory outside of this cgroup. Do not use the current task: fqdir_init()
+ * also runs when a module registers its pernet operations, for all the
+ * existing netns, in the context of the task loading the module.
+ */
+static void fqdir_memcg_init(struct fqdir *fqdir)
+{
+	struct obj_cgroup *objcg = NULL;
+	struct mem_cgroup *memcg, *old;
+
+	if (!memcg_kmem_online() || net_eq(fqdir->net, &init_net))
+		return;
+
+	rcu_read_lock();
+	memcg = mem_cgroup_from_virt(fqdir->net);
+	for (; memcg && !mem_cgroup_is_root(memcg);
+	     memcg = parent_mem_cgroup(memcg)) {
+		if (mem_cgroup_tryget_online(memcg)) {
+			old = set_active_memcg(memcg);
+			objcg = get_obj_cgroup_from_current();
+			set_active_memcg(old);
+			mem_cgroup_put(memcg);
+			break;
+		}
+	}
+	rcu_read_unlock();
+
+	/* Nothing to limit for the root cgroup, and no reference to put. */
+	if (objcg && obj_cgroup_is_root(objcg))
+		objcg = NULL;
+	fqdir->objcg = objcg;
+}
+
+static void fqdir_memcg_exit(struct fqdir *fqdir)
+{
+	obj_cgroup_put(fqdir->objcg);
+}
+
+/* Called in atomic context: a GFP_ATOMIC charge is forced and never fails.
+ * A GFP_NOWAIT charge does not reclaim, and fails if it needs pages above
+ * the cgroup limit. It can still be served by the per-cpu stock, so the
+ * limit is not strict: bytes force charged elsewhere can end up here.
+ */
+static bool frag_memcg_charge(struct fqdir *fqdir, unsigned int size,
+			      gfp_t gfp)
+{
+	return !fqdir->objcg || !obj_cgroup_charge(fqdir->objcg, gfp, size);
+}
+
+static void frag_memcg_uncharge(struct fqdir *fqdir, unsigned int size)
+{
+	if (fqdir->objcg)
+		obj_cgroup_uncharge(fqdir->objcg, size);
+}
+#else
+static void fqdir_memcg_init(struct fqdir *fqdir)
+{
+}
+
+static void fqdir_memcg_exit(struct fqdir *fqdir)
+{
+}
+
+static bool frag_memcg_charge(struct fqdir *fqdir, unsigned int size,
+			      gfp_t gfp)
+{
+	return true;
+}
+
+static void frag_memcg_uncharge(struct fqdir *fqdir, unsigned int size)
+{
+}
+#endif
+
 int inet_frags_init(struct inet_frags *f)
 {
 	f->frags_cachep = kmem_cache_create(f->frags_cache_name, f->qsize, 0, 0,
@@ -170,6 +250,7 @@ static void fqdir_free_fn(struct work_struct *work)
 		if (refcount_dec_and_test(&f->refcnt))
 			complete(&f->completion);
 
+		fqdir_memcg_exit(fqdir);
 		kfree(fqdir);
 	}
 }
@@ -200,6 +281,7 @@ int fqdir_init(struct fqdir **fqdirp, struct inet_frags *f, struct net *net)
 		kfree(fqdir);
 		return res;
 	}
+	fqdir_memcg_init(fqdir);
 	refcount_inc(&f->refcnt);
 	*fqdirp = fqdir;
 	return 0;
@@ -334,6 +416,7 @@ void inet_frag_queue_flush(struct inet_frag_queue *q,
 	reason = reason ?: SKB_DROP_REASON_FRAG_REASM_TIMEOUT;
 	sum = inet_frag_rbtree_purge(&q->rb_fragments, reason);
 	sub_frag_mem_limit(q->fqdir, sum);
+	frag_memcg_uncharge(q->fqdir, sum);
 	q->rb_fragments = RB_ROOT;
 	q->fragments_tail = NULL;
 	q->last_run_head = NULL;
@@ -363,6 +446,7 @@ void inet_frag_destroy(struct inet_frag_queue *q)
 	call_rcu(&q->rcu, inet_frag_destroy_rcu);
 
 	sub_frag_mem_limit(fqdir, sum);
+	frag_memcg_uncharge(fqdir, sum);
 }
 EXPORT_SYMBOL(inet_frag_destroy);
 
@@ -372,9 +456,14 @@ static struct inet_frag_queue *inet_frag_alloc(struct fqdir *fqdir,
 {
 	struct inet_frag_queue *q;
 
-	q = kmem_cache_zalloc(f->frags_cachep, GFP_ATOMIC);
-	if (!q)
+	if (!frag_memcg_charge(fqdir, f->qsize, GFP_NOWAIT))
 		return NULL;
+
+	q = kmem_cache_zalloc(f->frags_cachep, GFP_ATOMIC);
+	if (!q) {
+		frag_memcg_uncharge(fqdir, f->qsize);
+		return NULL;
+	}
 
 	q->fqdir = fqdir;
 	f->constructor(q, arg);
@@ -443,6 +532,16 @@ struct inet_frag_queue *inet_frag_find(struct fqdir *fqdir, void *key,
 }
 EXPORT_SYMBOL(inet_frag_find);
 
+/* Charged right before the fragment is linked, so that a duplicate is
+ * still dropped alone. Uncharged when the fragment leaves the queue, with
+ * fqdir->mem that the caller increases after a successful insertion.
+ */
+static bool frag_memcg_charge_skb(struct inet_frag_queue *q,
+				  struct sk_buff *skb)
+{
+	return frag_memcg_charge(q->fqdir, skb->truesize, GFP_NOWAIT);
+}
+
 int inet_frag_queue_insert(struct inet_frag_queue *q, struct sk_buff *skb,
 			   int offset, int end)
 {
@@ -471,13 +570,17 @@ int inet_frag_queue_insert(struct inet_frag_queue *q, struct sk_buff *skb,
 	 * Duplicates, however, should be ignored (i.e. skb dropped, but the
 	 * queue/fragments kept for later reassembly).
 	 */
-	if (!last)
+	if (!last) {
+		if (!frag_memcg_charge_skb(q, skb))
+			return IPFRAG_NOMEM;
 		fragrun_create(q, skb);  /* First fragment. */
-	else if (FRAG_CB(last)->ip_defrag_offset + last->len < end) {
+	} else if (FRAG_CB(last)->ip_defrag_offset + last->len < end) {
 		/* This is the common case: skb goes to the end. */
 		/* Detect and discard overlaps. */
 		if (offset < FRAG_CB(last)->ip_defrag_offset + last->len)
 			return IPFRAG_OVERLAP;
+		if (!frag_memcg_charge_skb(q, skb))
+			return IPFRAG_NOMEM;
 		if (offset == FRAG_CB(last)->ip_defrag_offset + last->len)
 			fragrun_append_to_last(q, skb);
 		else
@@ -510,6 +613,8 @@ int inet_frag_queue_insert(struct inet_frag_queue *q, struct sk_buff *skb,
 		/* Here we have parent properly set, and rbn pointing to
 		 * one of its NULL left/right children. Insert skb.
 		 */
+		if (!frag_memcg_charge_skb(q, skb))
+			return IPFRAG_NOMEM;
 		fragcb_clear(skb);
 		rb_link_node(&skb->rbnode, parent, rbn);
 		rb_insert_color(&skb->rbnode, &q->rb_fragments);
@@ -620,8 +725,13 @@ void *inet_frag_reasm_prepare(struct inet_frag_queue *q, struct sk_buff *skb,
 		goto out_restore_sk;
 
 	delta += head->truesize;
-	if (delta)
+	if (delta) {
 		add_frag_mem_limit(q->fqdir, delta);
+		/* skb_unclone() does not shrink truesize. The reassembly
+		 * is about to release all this memory, force the charge.
+		 */
+		frag_memcg_charge(q->fqdir, delta, GFP_ATOMIC);
+	}
 
 	/* If the first fragment is fragmented itself, we split
 	 * it to two chunks: the first with data and paged part
@@ -644,6 +754,7 @@ void *inet_frag_reasm_prepare(struct inet_frag_queue *q, struct sk_buff *skb,
 		clone->csum = 0;
 		clone->ip_summed = head->ip_summed;
 		add_frag_mem_limit(q->fqdir, clone->truesize);
+		frag_memcg_charge(q->fqdir, clone->truesize, GFP_ATOMIC);
 		skb_shinfo(head)->frag_list = clone;
 		nextp = &clone->next;
 	} else {
@@ -731,6 +842,7 @@ void inet_frag_reasm_finish(struct inet_frag_queue *q, struct sk_buff *head,
 		}
 	}
 	sub_frag_mem_limit(q->fqdir, sum_truesize);
+	frag_memcg_uncharge(q->fqdir, sum_truesize);
 
 	*nextp = NULL;
 	skb_mark_not_on_list(head);
@@ -767,6 +879,7 @@ struct sk_buff *inet_frag_pull_head(struct inet_frag_queue *q)
 		q->fragments_tail = NULL;
 
 	sub_frag_mem_limit(q->fqdir, head->truesize);
+	frag_memcg_uncharge(q->fqdir, head->truesize);
 
 	return head;
 }
