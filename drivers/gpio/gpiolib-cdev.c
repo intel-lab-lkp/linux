@@ -731,8 +731,12 @@ static int hte_edge_setup(struct line *line, u64 eflags)
 	if (ret)
 		return ret;
 
-	return hte_request_ts_ns(hdesc, process_hw_ts, process_hw_ts_thread,
-				 line);
+	ret = hte_request_ts_ns(hdesc, process_hw_ts, process_hw_ts_thread,
+				line);
+	if (ret)
+		hte_ts_put(hdesc);
+
+	return ret;
 }
 
 #else
