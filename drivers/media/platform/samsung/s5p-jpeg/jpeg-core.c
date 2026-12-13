@@ -1657,9 +1657,22 @@ static int s5p_jpeg_s_fmt(struct s5p_jpeg_ctx *ct, struct v4l2_format *f)
 	    ct->jpeg->variant->hw3250_compat &&
 	    pix->pixelformat == V4L2_PIX_FMT_YUV420 &&
 	    ct->scale_factor > 2) {
-		scale_rect.width = ct->out_q.w / 2;
-		scale_rect.height = ct->out_q.h / 2;
-		exynos3250_jpeg_try_downscale(ct, &scale_rect);
+		if (ct->out_q.w < 2 || ct->out_q.h < 2) {
+			/*
+			 * The JPEG header has not been parsed yet (or it
+			 * describes a degenerate 1-pixel image), so there is
+			 * no source size to derive a compose rectangle from.
+			 * Just cap the ratio; the downscale helper would
+			 * otherwise be handed a zero-sized rectangle.
+			 */
+			ct->scale_factor = 2;
+		} else {
+			scale_rect.width = ct->out_q.w / 2;
+			scale_rect.height = ct->out_q.h / 2;
+			/* Cannot fail: both dimensions are at least 1. */
+			WARN_ON_ONCE(exynos3250_jpeg_try_downscale(ct,
+								   &scale_rect));
+		}
 	}
 
 	return 0;
@@ -1702,6 +1715,14 @@ static int exynos3250_jpeg_try_downscale(struct s5p_jpeg_ctx *ctx,
 				   struct v4l2_rect *r)
 {
 	int w_ratio, h_ratio, scale_factor, cur_ratio, i;
+
+	/*
+	 * r comes straight from userspace via VIDIOC_S_SELECTION.  Reject a
+	 * zero-sized rectangle before dividing by it and before touching any
+	 * context state.
+	 */
+	if (!r->width || !r->height)
+		return -ERANGE;
 
 	w_ratio = ctx->out_q.w / r->width;
 	h_ratio = ctx->out_q.h / r->height;
