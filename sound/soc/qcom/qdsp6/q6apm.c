@@ -29,6 +29,8 @@ struct apm_graph_mgmt_cmd {
 
 static struct q6apm *g_apm;
 
+static int apm_callback(const struct gpr_resp_pkt *data, void *priv, int op);
+
 int q6apm_send_cmd_sync(struct q6apm *apm, struct gpr_pkt *pkt,
 			uint32_t rsp_opcode)
 {
@@ -156,8 +158,11 @@ static int q6apm_get_apm_state(struct q6apm *apm)
 
 bool q6apm_is_adsp_ready(void)
 {
-	if (g_apm)
-		return q6apm_get_apm_state(g_apm);
+	/* Pairs with the release store in apm_probe(). */
+	struct q6apm *apm = smp_load_acquire(&g_apm);
+
+	if (apm)
+		return q6apm_get_apm_state(apm);
 
 	return false;
 }
@@ -904,7 +909,17 @@ static int apm_probe(gpr_device_t *gdev)
 	idr_init(&apm->modules_idr);
 
 	dev_set_drvdata(dev, apm);
-	g_apm = apm;
+
+	/*
+	 * Install the callback once the driver data is in place: the state
+	 * query below is answered asynchronously and the reply is handled by
+	 * apm_callback().  Publish the driver with release semantics, so a
+	 * concurrent q6apm_is_adsp_ready() cannot observe it before the
+	 * callback is installed.
+	 */
+	gpr_set_callback(gdev, apm_callback);
+	/* Publish the driver only once its callback is installed. */
+	smp_store_release(&g_apm, apm);
 
 	q6apm_get_apm_state(apm);
 
@@ -923,7 +938,8 @@ static int apm_probe(gpr_device_t *gdev)
 
 static void apm_remove(gpr_device_t *gdev)
 {
-	g_apm = NULL;
+	/* Pairs with the acquire load in q6apm_is_adsp_ready(). */
+	smp_store_release(&g_apm, NULL);
 	of_platform_depopulate(&gdev->dev);
 	snd_soc_unregister_component(&gdev->dev);
 }
