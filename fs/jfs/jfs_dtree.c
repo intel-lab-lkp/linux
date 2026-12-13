@@ -3061,6 +3061,7 @@ static int dtReadFirst(struct inode *ip, struct btstack * btstack)
 	int psize = 288;	/* initial in-line directory */
 	struct metapage *mp;
 	dtpage_t *p;
+	int maxslot;
 	s8 *stbl;
 	struct btframe *btsp;
 	pxd_t *xd;
@@ -3104,8 +3105,9 @@ static int dtReadFirst(struct inode *ip, struct btstack * btstack)
 
 		/* get the leftmost entry */
 		stbl = DT_GETSTBL(p);
+		maxslot = bn ? DTPAGEMAXSLOT : DTROOTMAXSLOT;
 
-		if (stbl[0] < 0) {
+		if (!p->header.nextindex || stbl[0] < 0 || stbl[0] >= maxslot) {
 			DT_PUTPAGE(mp);
 			jfs_error(ip->i_sb, "stbl[0] out of bound\n");
 			return -EIO;
@@ -4358,6 +4360,10 @@ bool check_dtroot(dtroot_t *p)
 		jfs_err("Bad nextindex:%d in dtroot\n", p->header.nextindex);
 		return false;
 	}
+	if (unlikely(!(p->header.flag & BT_LEAF) && !p->header.nextindex)) {
+		jfs_err("Empty internal dtroot\n");
+		return false;
+	}
 
 	/* Validate index validity of stbl array (8 elements)
 	 * Each entry in stbl is a slot index, with valid range: -1 (invalid)
@@ -4454,6 +4460,10 @@ bool check_dtpage(dtpage_t *p)
 	if (unlikely(p->header.nextindex > (stblsize << L2DTSLOTSIZE))) {
 		jfs_err("Bad nextindex:%d in dtpage (stbl size %d)\n",
 				p->header.nextindex, stblsize);
+		return false;
+	}
+	if (unlikely(!(p->header.flag & BT_LEAF) && !p->header.nextindex)) {
+		jfs_err("Empty internal dtpage\n");
 		return false;
 	}
 
