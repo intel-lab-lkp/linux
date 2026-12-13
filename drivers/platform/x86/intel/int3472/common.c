@@ -54,16 +54,40 @@ out_free_obj:
 }
 EXPORT_SYMBOL_NS_GPL(skl_int3472_fill_cldb, "INTEL_INT3472");
 
+struct skl_int3472_dep_ctx {
+	acpi_handle supplier;
+	struct acpi_device *consumer;
+};
+
+static acpi_status skl_int3472_find_consumer(acpi_handle handle, u32 level,
+					     void *data, void **ret)
+{
+	struct skl_int3472_dep_ctx *ctx = data;
+
+	if (!acpi_device_dep(handle, ctx->supplier))
+		return AE_OK;
+
+	ctx->consumer = acpi_get_acpi_dev(handle);
+	return ctx->consumer ? AE_CTRL_TERMINATE : AE_OK;
+}
+
 /* sensor_adev_ret may be NULL, name_ret must not be NULL */
 int skl_int3472_get_sensor_adev_and_name(struct device *dev,
 					 struct acpi_device **sensor_adev_ret,
 					 const char **name_ret)
 {
 	struct acpi_device *adev = ACPI_COMPANION(dev);
+	struct skl_int3472_dep_ctx ctx = { .supplier = adev->handle };
 	struct acpi_device *sensor;
 	int ret = 0;
 
-	sensor = acpi_dev_get_next_consumer_dev(adev, NULL);
+	/*
+	 * acpi_dev_get_next_consumer_dev() would find nothing when probing again,
+	 * because our first probe meets the dependency and the entry is freed.
+	 */
+	acpi_walk_namespace(ACPI_TYPE_DEVICE, ACPI_ROOT_OBJECT, ACPI_UINT32_MAX,
+			    skl_int3472_find_consumer, NULL, &ctx, NULL);
+	sensor = ctx.consumer;
 	if (!sensor) {
 		dev_err(dev, "INT3472 seems to have no dependents.\n");
 		return -ENODEV;
