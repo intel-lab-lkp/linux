@@ -752,9 +752,13 @@ static void unlink_all_urbs(struct ems_usb *dev)
 
 	usb_kill_anchored_urbs(&dev->rx_submitted);
 
-	for (i = 0; i < MAX_RX_URBS; ++i)
-		usb_free_coherent(dev->udev, RX_BUFFER_SIZE,
-				  dev->rxbuf[i], dev->rxbuf_dma[i]);
+	for (i = 0; i < MAX_RX_URBS; ++i) {
+		if (dev->rxbuf[i]) {
+			usb_free_coherent(dev->udev, RX_BUFFER_SIZE,
+					  dev->rxbuf[i], dev->rxbuf_dma[i]);
+			dev->rxbuf[i] = NULL;
+		}
+	}
 
 	usb_kill_anchored_urbs(&dev->tx_submitted);
 	atomic_set(&dev->active_tx_urbs, 0);
