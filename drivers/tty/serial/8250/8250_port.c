@@ -562,6 +562,7 @@ static int serial8250_em485_init(struct uart_8250_port *p)
 	p->em485->port = p;
 	p->em485->active_timer = NULL;
 	p->em485->tx_stopped = true;
+	p->em485->rpm_held = false;
 
 deassert_rts:
 	if (p->em485->tx_stopped)
@@ -585,14 +586,24 @@ deassert_rts:
  */
 void serial8250_em485_destroy(struct uart_8250_port *p)
 {
+	bool put_rpm = false;
+
 	if (!p->em485)
 		return;
 
 	hrtimer_cancel(&p->em485->start_tx_timer);
 	hrtimer_cancel(&p->em485->stop_tx_timer);
 
+	if (p->em485->rpm_held) {
+		p->em485->rpm_held = false;
+		put_rpm = true;
+	}
+
 	kfree(p->em485);
 	p->em485 = NULL;
+
+	if (put_rpm)
+		pm_runtime_put_autosuspend(p->port.dev);
 }
 EXPORT_SYMBOL_GPL(serial8250_em485_destroy);
 
@@ -1330,15 +1341,29 @@ static enum hrtimer_restart serial8250_em485_handle_stop_tx(struct hrtimer *t)
 	struct uart_8250_em485 *em485 = container_of(t, struct uart_8250_em485,
 			stop_tx_timer);
 	struct uart_8250_port *p = em485->port;
+	bool put_rpm = false;
 
-	guard(serial8250_rpm)(p);
-	guard(uart_port_lock_irqsave)(&p->port);
+	scoped_guard(uart_port_lock_irqsave, &p->port) {
+		if (em485->active_timer == &em485->stop_tx_timer) {
+			p->rs485_stop_tx(p, true);
+			em485->active_timer = NULL;
+			em485->tx_stopped = true;
+		}
 
-	if (em485->active_timer == &em485->stop_tx_timer) {
-		p->rs485_stop_tx(p, true);
-		em485->active_timer = NULL;
-		em485->tx_stopped = true;
+		/*
+		 * This reference was taken in atomic context when the stop
+		 * delay timer was armed.  Release it only after leaving the
+		 * port lock, although the async runtime PM call itself is
+		 * also atomic safe.
+		 */
+		if (em485->rpm_held) {
+			em485->rpm_held = false;
+			put_rpm = true;
+		}
 	}
+
+	if (put_rpm)
+		pm_runtime_put_autosuspend(p->port.dev);
 
 	return HRTIMER_NORESTART;
 }
@@ -1362,6 +1387,18 @@ static void __stop_tx_rs485(struct uart_8250_port *p, u64 stop_delay)
 	 * AND flush RX FIFO if required.
 	 */
 	if (stop_delay > 0) {
+		/*
+		 * The hardware is active here: serial8250_start_tx() has the
+		 * TX runtime PM reference, or serial8250_stop_tx() has a
+		 * synchronous reference.  serial8250_rpm_put_tx() may drop the
+		 * TX reference before the stop delay expires, so keep another
+		 * reference until the timer has deasserted RTS.
+		 */
+		if ((p->capabilities & UART_CAP_RPM) && !em485->rpm_held) {
+			pm_runtime_get_noresume(p->port.dev);
+			em485->rpm_held = true;
+		}
+
 		em485->active_timer = &em485->stop_tx_timer;
 		hrtimer_start(&em485->stop_tx_timer, ns_to_ktime(stop_delay), HRTIMER_MODE_REL);
 	} else {
