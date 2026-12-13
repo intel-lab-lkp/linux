@@ -611,7 +611,6 @@ extern void nbcon_write_context_set_buf(struct nbcon_write_context *wctxt,
 extern bool nbcon_enter_unsafe(struct nbcon_write_context *wctxt);
 extern bool nbcon_exit_unsafe(struct nbcon_write_context *wctxt);
 extern void nbcon_reacquire_nobuf(struct nbcon_write_context *wctxt);
-extern bool nbcon_allow_unsafe_takeover(void);
 extern bool nbcon_kdb_try_acquire(struct console *con,
 				  struct nbcon_write_context *wctxt);
 extern void nbcon_kdb_release(struct nbcon_write_context *wctxt);
@@ -626,12 +625,11 @@ static inline bool nbcon_is_braille(struct console *con)
 }
 
 /*
- * Check if the given console is currently capable and allowed to print
- * records. Note that this function does not consider the current context,
- * which can also play a role in deciding if @con can be used to print
- * records.
+ * Similar to console_is_usable(), but also allows atomic unsafe consoles if
+ * specified in @allow_atomic_unsafe.
  */
-static inline bool console_is_usable(struct console *con, short flags, bool use_atomic)
+static inline bool console_is_usable_unsafe(struct console *con, short flags, bool use_atomic,
+					    bool allow_atomic_unsafe)
 {
 	if (!(flags & CON_ENABLED))
 		return false;
@@ -647,9 +645,9 @@ static inline bool console_is_usable(struct console *con, short flags, bool use_
 
 			/*
 			 * An unsafe write_atomic() callback is only usable
-			 * when unsafe takeovers are allowed.
+			 * when allowed by the caller.
 			 */
-			if ((flags & CON_NBCON_ATOMIC_UNSAFE) && !nbcon_allow_unsafe_takeover())
+			if ((flags & CON_NBCON_ATOMIC_UNSAFE) && !allow_atomic_unsafe)
 				return false;
 		}
 
@@ -675,6 +673,17 @@ static inline bool console_is_usable(struct console *con, short flags, bool use_
 	return true;
 }
 
+/*
+ * Check if the given console is currently capable and allowed to print
+ * records. Note that this function does not consider the current context,
+ * which can also play a role in deciding if @con can be used to print
+ * records.
+ */
+static inline bool console_is_usable(struct console *con, short flags, bool use_atomic)
+{
+	return console_is_usable_unsafe(con, flags, use_atomic, false);
+}
+
 #else
 static inline void nbcon_cpu_emergency_enter(void) { }
 static inline void nbcon_cpu_emergency_exit(void) { }
@@ -689,6 +698,8 @@ static inline bool nbcon_kdb_try_acquire(struct console *con,
 static inline void nbcon_kdb_release(struct nbcon_write_context *wctxt) { }
 static inline
 bool nbcon_write_context_is_braille(struct nbcon_write_context *wctxt) { return false; }
+static inline bool console_is_usable_unsafe(struct console *con, short flags, bool use_atomic,
+					    bool allow_atomic_unsafe) { return false; }
 static inline bool console_is_usable(struct console *con, short flags,
 				     bool use_atomic) { return false; }
 static inline bool nbcon_braille_try_acquire(struct console *con,

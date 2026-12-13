@@ -1468,7 +1468,7 @@ static bool panic_nbcon_allow_unsafe_takeover;
  * This is also used by console_is_usable() to determine if it is allowed to
  * call write_atomic() callbacks flagged as unsafe (CON_NBCON_ATOMIC_UNSAFE).
  */
-bool nbcon_allow_unsafe_takeover(void)
+static bool nbcon_allow_unsafe_takeover(void)
 {
 	return panic_on_this_cpu() && panic_nbcon_allow_unsafe_takeover;
 }
@@ -1672,10 +1672,14 @@ static void __nbcon_atomic_flush_pending(enum pr_flush_reason reason, u64 stop_s
 		if (!(flags & CON_NBCON))
 			continue;
 
-		if (!console_is_usable(con, flags, true))
-			continue;
-
 		allow_unsafe_takeover = nbcon_allow_unsafe_takeover();
+
+		/*
+		 * Include consoles with unsafe write_atomic() implementations
+		 * when unsafe hostile takeovers are allowed.
+		 */
+		if (!console_is_usable_unsafe(con, flags, true, allow_unsafe_takeover))
+			continue;
 
 		if (nbcon_seq_read(con) >= stop_seq)
 			continue;
