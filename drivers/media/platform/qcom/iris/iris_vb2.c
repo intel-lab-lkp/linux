@@ -270,6 +270,9 @@ int iris_vb2_buf_prepare(struct vb2_buffer *vb)
 			vbuf->field = V4L2_FIELD_NONE;
 	}
 
+	if (V4L2_TYPE_IS_CAPTURE(vb->type))
+		vb->planes[0].data_offset = 0;
+
 	if (!(inst->sub_state & IRIS_INST_SUB_DRC)) {
 		if (vb->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE &&
 		    vb2_plane_size(vb, 0) < iris_get_buffer_size(inst, BUF_OUTPUT))
