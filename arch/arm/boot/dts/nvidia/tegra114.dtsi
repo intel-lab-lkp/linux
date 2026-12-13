@@ -987,6 +987,7 @@
 		reset-names = "dvco";
 		#clock-cells = <0>;
 		clock-output-names = "dfllCPU_out";
+		nvidia,sample-rate = <12500>;
 		nvidia,droop-ctrl = <0x00000f00>;
 		nvidia,force-mode = <1>;
 		nvidia,cf = <10>;
