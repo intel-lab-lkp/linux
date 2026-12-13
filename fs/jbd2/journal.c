@@ -48,6 +48,8 @@
 #include <linux/uaccess.h>
 #include <asm/page.h>
 
+#include "jbd2-test.h"
+
 #ifdef CONFIG_JBD2_DEBUG
 static ushort jbd2_journal_enable_debug __read_mostly;
 
@@ -3120,3 +3122,7 @@ MODULE_DESCRIPTION("Generic filesystem journal-writing module");
 MODULE_LICENSE("GPL");
 module_init(journal_init);
 module_exit(journal_exit);
+
+#if IS_ENABLED(CONFIG_JBD2_KUNIT_TESTS)
+EXPORT_SYMBOL_FOR_JBD2_TEST(journal_tag_bytes);
+#endif
