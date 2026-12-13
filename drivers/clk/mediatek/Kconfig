@@ -394,6 +394,26 @@ config COMMON_CLK_MT6983_AUDSYS
 	  and the audio codec connection.
 	  Say Y or M here if you want audio on an MT6983 based device.
 
+config COMMON_CLK_MT6983_CAMSYS
+	tristate "Clock driver for MediaTek MT6983 camera subsystem"
+	depends on COMMON_CLK_MT6983
+	default COMMON_CLK_MT6983
+	help
+	  This driver supports the clock gates of the MediaTek MT6983
+	  camera subsystem, which feed the sensor interface, the camera
+	  DMA engines and the image signal processor.
+	  Say Y or M here if you want camera capture on an MT6983 device.
+
+config COMMON_CLK_MT6983_DISPSYS
+	tristate "Clock driver for MediaTek MT6983 display subsystems"
+	depends on COMMON_CLK_MT6983 && MTK_MMSYS
+	default COMMON_CLK_MT6983 && MTK_MMSYS
+	help
+	  This driver supports the clock gates of the MediaTek MT6983
+	  DISPSYS0 and DISPSYS1 display subsystems, which are provided by
+	  the multimedia system controller driver.
+	  Say Y or M here if you want the display of an MT6983 device.
+
 config COMMON_CLK_MT6983_IMP_IIC_WRAP
 	tristate "Clock driver for MediaTek MT6983 imp_iic_wrap"
 	depends on COMMON_CLK_MT6983
@@ -414,6 +434,26 @@ config COMMON_CLK_MT6983_UFS
 	  UFSCFG_AO and UFSCFG_PDN blocks.
 	  Say Y or M here if the device boots from UFS storage.
 
+config COMMON_CLK_MT6983_VDECSYS
+	tristate "Clock driver for MediaTek MT6983 video decoders"
+	depends on COMMON_CLK_MT6983
+	default COMMON_CLK_MT6983
+	help
+	  This driver supports the clock gates of the MediaTek MT6983
+	  video decoder core and latency engine, and of their local
+	  SMI arbiters.
+	  Say Y or M here if you want hardware video decoding.
+
+config COMMON_CLK_MT6983_VENCSYS
+	tristate "Clock driver for MediaTek MT6983 video encoders"
+	depends on COMMON_CLK_MT6983
+	default COMMON_CLK_MT6983
+	help
+	  This driver supports the clock gates of both MediaTek MT6983
+	  video encoder subsystems. The gates feed the video encoder, the
+	  JPEG engines, the local SMI arbiter, and the multimedia bus
+	  bridges.
+	  Say Y or M here if you want hardware video encoding.
 
 config COMMON_CLK_MT7622
 	tristate "Clock driver for MediaTek MT7622"
