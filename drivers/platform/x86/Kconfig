@@ -135,6 +135,21 @@ config BITLAND_MIFS_WMI
 	  To compile this driver as a module, choose M here: the module will
           be called bitland-mifs-wmi.
 
+config HUAQIN_HQWI_WMI
+	tristate "Huaqin HQWI platform profile driver"
+	depends on ACPI_EC
+	depends on ACPI_WMI
+	depends on DMI
+	depends on INPUT
+	select ACPI_PLATFORM_PROFILE
+	select MIFS_WMI_EVENTS
+	help
+	  Say Y here to control the platform profile on supported laptops
+	  with the Huaqin HQWI interface and report changes made with Fn+K.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called huaqin-hqwi-wmi.
+
 config ACERHDF
 	tristate "Acer Aspire One temperature and fan driver"
 	depends on ACPI_EC && THERMAL
