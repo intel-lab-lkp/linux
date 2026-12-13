@@ -1229,9 +1229,6 @@
 &mdss_dsi1 {
 	vdda-supply = <&vreg_l3i_1p2>;
 
-	assigned-clock-parents = <&mdss_dsi0_phy DSI_BYTE_PLL_CLK>,
-				 <&mdss_dsi0_phy DSI_PIXEL_PLL_CLK>;
-
 	qcom,dual-dsi-mode;
 	qcom,sync-dual-dsi;
 
