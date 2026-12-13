@@ -1083,7 +1083,7 @@ __efc_fabctl_wait_ls_acc_cmpl(struct efc_sm_ctx *ctx,
 static uint64_t
 efc_get_wwpn(struct fc_els_flogi *sp)
 {
-	return be64_to_cpu(sp->fl_wwnn);
+	return be64_to_cpu(sp->fl_wwpn);
 }
 
 static int
