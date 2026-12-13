@@ -2265,7 +2265,12 @@ static int
 jbd2_journal_initialize_fast_commit(journal_t *journal)
 {
 	journal_superblock_t *sb = journal->j_superblock;
+	struct buffer_head **wbuf;
 	unsigned long long num_fc_blks;
+	unsigned long new_last, tail_blk = 0;
+	tid_t tail_seq = 0;
+	bool reset_head = false, update_sb = false;
+	int err;
 
 	num_fc_blks = jbd2_journal_get_num_fc_blks(sb);
 	if (num_fc_blks > journal->j_last)
@@ -2274,17 +2279,50 @@ jbd2_journal_initialize_fast_commit(journal_t *journal)
 		return -ENOSPC;
 
 	/* Are we called twice? */
-	WARN_ON(journal->j_fc_wbuf != NULL);
-	journal->j_fc_wbuf = kmalloc_objs(struct buffer_head *, num_fc_blks);
-	if (!journal->j_fc_wbuf)
+	if (WARN_ON(journal->j_fc_wbuf != NULL))
+		return -EINVAL;
+
+	wbuf = kmalloc_objs(struct buffer_head *, num_fc_blks);
+	if (!wbuf)
 		return -ENOMEM;
 
+	read_lock(&journal->j_state_lock);
+	new_last = journal->j_last - num_fc_blks;
+	if ((journal->j_flags & JBD2_LOADED) &&
+	    (journal->j_head >= new_last || journal->j_tail >= new_last)) {
+		reset_head = true;
+		if (!(journal->j_flags & JBD2_FLUSHED)) {
+			update_sb = true;
+			tail_seq = journal->j_tail_sequence;
+			tail_blk = journal->j_first;
+		}
+	}
+	read_unlock(&journal->j_state_lock);
+
+	if (update_sb) {
+		mutex_lock_io(&journal->j_checkpoint_mutex);
+		err = jbd2_journal_update_sb_log_tail(journal, tail_seq,
+						      tail_blk, REQ_FUA);
+		mutex_unlock(&journal->j_checkpoint_mutex);
+		if (err) {
+			kfree(wbuf);
+			return err;
+		}
+	}
+
+	write_lock(&journal->j_state_lock);
+	journal->j_fc_wbuf = wbuf;
 	journal->j_fc_wbufsize = num_fc_blks;
 	journal->j_fc_last = journal->j_last;
-	journal->j_last = journal->j_fc_last - num_fc_blks;
+	journal->j_last = new_last;
 	journal->j_fc_first = journal->j_last + 1;
 	journal->j_fc_off = 0;
 	journal->j_free = journal->j_last - journal->j_first;
+	if (reset_head) {
+		journal->j_head = journal->j_first;
+		journal->j_tail = journal->j_first;
+	}
+	write_unlock(&journal->j_state_lock);
 
 	return 0;
 }
@@ -2296,8 +2334,10 @@ jbd2_journal_initialize_fast_commit(journal_t *journal)
  * @ro: bitmask of features that force read-only mount
  * @incompat: bitmask of incompatible features
  *
- * Mark a given journal feature as present on the
- * superblock.  Returns true if the requested features could be set.
+ * Mark a given journal feature as present on the superblock.  Returns true if
+ * the requested features could be set.  Enabling
+ * %JBD2_FEATURE_INCOMPAT_FAST_COMMIT must only be done on an idle, empty
+ * journal (immediately after jbd2_journal_load()).
  *
  */
 
@@ -2332,7 +2372,7 @@ int jbd2_journal_set_features(journal_t *journal, unsigned long compat,
 
 	sb = journal->j_superblock;
 
-	if (incompat & JBD2_FEATURE_INCOMPAT_FAST_COMMIT) {
+	if (INCOMPAT_FEATURE_ON(JBD2_FEATURE_INCOMPAT_FAST_COMMIT)) {
 		if (jbd2_journal_initialize_fast_commit(journal)) {
 			pr_err("JBD2: Cannot enable fast commits.\n");
 			return 0;
