@@ -1243,7 +1243,8 @@ static int load_scale_v4(struct venus_inst *inst)
 	struct dev_pm_opp *opp;
 	int i, ret = 0;
 
-	for (i = 0; i < inst->num_input_bufs; i++)
+	for (i = 0; i < min_t(unsigned int, inst->num_input_bufs,
+			      ARRAY_SIZE(inst->payloads)); i++)
 		filled_len = max(filled_len, inst->payloads[i]);
 
 	if (inst->session_type == VIDC_SESSION_TYPE_DEC && !filled_len)
