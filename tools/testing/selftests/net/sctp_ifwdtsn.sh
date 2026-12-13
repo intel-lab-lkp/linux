@@ -24,6 +24,10 @@ ALL_TESTS="
 	test_reset_pending_cli
 	test_pdapi
 	test_pdapi_uo
+	test_unsent_tail
+	test_unsent_tail_data
+	test_unsent_tail_long
+	test_unsent_tail_long_data
 "
 
 # nft matches on the first chunk of a packet: chunk type at byte 12 of the
@@ -69,7 +73,7 @@ setup()
 		setup_cmd ip -n "$ns" link set veth0 gso_max_size 1500 up ||
 			return
 		setup_cmd tc -n "$ns" qdisc add dev veth0 root netem \
-			delay 50ms || return
+			delay "${NETEM_DELAY:-50ms}" || return
 		setup_cmd ip netns exec "$ns" sysctl -wq \
 			net.sctp.intl_enable=1 net.sctp.prsctp_enable=1 \
 			net.sctp.reconf_enable=1 || return
@@ -216,6 +220,36 @@ test_pdapi_uo()
 	run_helper pdapi_uo \
 		"unordered partial delivery abort names its message" \
 		"$NFT_PDAPI"
+}
+
+# A PR-SCTP message whose lifetime runs out after its first fragments were
+# sent and acked: the rest are never sent, so the client must skip the
+# message with a FORWARD TSN. Otherwise the server waits for it forever,
+# and the next message on its stream is never delivered.
+test_unsent_tail()
+{
+	run_helper unsent_tail \
+		"expired message is skipped when only partly sent"
+}
+
+test_unsent_tail_data()
+{
+	run_helper unsent_tail_data \
+		"expired message is skipped when only partly sent (DATA)"
+}
+
+# The same with more fragments than the server's TSN map holds: a FORWARD
+# TSN past the map is dropped, so the client has to skip them in steps.
+test_unsent_tail_long()
+{
+	NETEM_DELAY=500ms run_helper unsent_tail_long \
+		"expired message longer than the TSN map is skipped"
+}
+
+test_unsent_tail_long_data()
+{
+	NETEM_DELAY=500ms run_helper unsent_tail_long_data \
+		"expired message longer than the TSN map is skipped (DATA)"
 }
 
 require_command nft
