@@ -114,6 +114,16 @@ struct posix_clock_context {
 };
 
 /**
+ * posix_clock_init() - initialize a posix_clock structure
+ * @clk:   Pointer to the clock to initialize
+ *
+ * Initializes the internal state of @clk prior to registration. Callers may
+ * adjust lockdep annotations on @clk->rwsem after this call and before
+ * calling posix_clock_register().
+ */
+void posix_clock_init(struct posix_clock *clk);
+
+/**
  * posix_clock_register() - register a new clock
  * @clk:   Pointer to the clock. Caller must provide 'ops' field
  * @dev:   Pointer to the initialized device. Caller must provide

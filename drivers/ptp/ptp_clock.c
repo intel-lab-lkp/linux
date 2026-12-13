@@ -19,6 +19,7 @@
 #include <linux/debugfs.h>
 #include <linux/xarray.h>
 #include <uapi/linux/sched/types.h>
+#include <linux/lockdep.h>
 
 #include "ptp_private.h"
 
@@ -449,6 +450,9 @@ struct ptp_clock *ptp_clock_register(struct ptp_clock_info *info,
 	dev_set_name(&ptp->dev, "ptp%d", ptp->index);
 
 	/* Create a posix clock and link it to the device. */
+	posix_clock_init(&ptp->clock);
+	if (ptp->is_virtual_clock)
+		lockdep_set_subclass(&ptp->clock.rwsem, PTP_LOCK_VIRTUAL);
 	err = posix_clock_register(&ptp->clock, &ptp->dev);
 	if (err) {
 		if (ptp->pps_source)

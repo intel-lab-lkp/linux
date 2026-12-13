@@ -157,13 +157,18 @@ static const struct file_operations posix_clock_file_operations = {
 	.release	= posix_clock_release,
 };
 
+void posix_clock_init(struct posix_clock *clk)
+{
+	init_rwsem(&clk->rwsem);
+	cdev_init(&clk->cdev, &posix_clock_file_operations);
+	clk->zombie = false;
+}
+EXPORT_SYMBOL_GPL(posix_clock_init);
+
 int posix_clock_register(struct posix_clock *clk, struct device *dev)
 {
 	int err;
 
-	init_rwsem(&clk->rwsem);
-
-	cdev_init(&clk->cdev, &posix_clock_file_operations);
 	/* cdev_device_add() can expose the cdev before it returns. */
 	clk->cdev.owner = clk->ops.owner;
 	clk->dev = dev;
