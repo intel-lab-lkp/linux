@@ -204,6 +204,8 @@ struct hi846_reg {
 	u16 val;
 };
 
+#include "hi846-24mhz.h"
+
 struct hi846_reg_list {
 	u32 num_of_regs;
 	const struct hi846_reg *regs;
@@ -1047,6 +1049,8 @@ static const s64 hi846_link_freqs[] = {
 	[FREQ_INDEX_1280] = 200000000,
 };
 
+static const s64 hi846_link_freqs_24mhz[] = { 360000000 };
+
 static const struct hi846_reg_list hi846_init_regs_list_2lane = {
 	.num_of_regs = ARRAY_SIZE(hi846_init_2lane),
 	.regs = hi846_init_2lane,
@@ -1055,6 +1059,30 @@ static const struct hi846_reg_list hi846_init_regs_list_2lane = {
 static const struct hi846_reg_list hi846_init_regs_list_4lane = {
 	.num_of_regs = ARRAY_SIZE(hi846_init_4lane),
 	.regs = hi846_init_4lane,
+};
+
+static const struct hi846_reg_list hi846_init_regs_list_24mhz = {
+	.num_of_regs = ARRAY_SIZE(hi846_init_24mhz),
+	.regs = hi846_init_24mhz,
+};
+
+static const struct hi846_mode supported_modes_24mhz[] = {
+	{
+		.width = 3264,
+		.height = 2448,
+		.link_freq_index = 0,
+		.fps = 30,
+		.frame_len = 2526,
+		.llp = HI846_LINE_LENGTH,
+		.reg_list_4lane = {
+			.num_of_regs = ARRAY_SIZE(hi846_3264x2448_24mhz),
+			.regs = hi846_3264x2448_24mhz,
+		},
+		.crop = {
+			.width = 3264,
+			.height = 2448,
+		},
+	},
 };
 
 static const struct hi846_mode supported_modes[] = {
@@ -1160,6 +1188,7 @@ struct hi846 {
 	struct media_pad pad;
 	struct v4l2_ctrl_handler ctrl_handler;
 	u8 nr_lanes;
+	bool clock_24mhz;
 
 	struct v4l2_ctrl *link_freq;
 	struct v4l2_ctrl *pixel_rate;
@@ -1201,6 +1230,8 @@ static u64 hi846_get_link_freq(struct hi846 *hi846)
 {
 	u8 index = hi846_get_link_freq_index(hi846);
 
+	if (hi846->clock_24mhz)
+		return hi846_link_freqs_24mhz[index];
 	return hi846_link_freqs[index];
 }
 
@@ -1413,6 +1444,9 @@ static const struct v4l2_ctrl_ops hi846_ctrl_ops = {
 static int hi846_init_controls(struct hi846 *hi846)
 {
 	struct v4l2_ctrl_handler *ctrl_hdlr;
+	const s64 *freqs = hi846->clock_24mhz ? hi846_link_freqs_24mhz : hi846_link_freqs;
+	unsigned int num_freqs = hi846->clock_24mhz ? ARRAY_SIZE(hi846_link_freqs_24mhz) :
+						     ARRAY_SIZE(hi846_link_freqs);
 	s64 exposure_max, h_blank;
 	int ret;
 	struct i2c_client *client = v4l2_get_subdevdata(&hi846->sd);
@@ -1427,9 +1461,8 @@ static int hi846_init_controls(struct hi846 *hi846)
 
 	hi846->link_freq =
 		v4l2_ctrl_new_int_menu(ctrl_hdlr, &hi846_ctrl_ops,
-				       V4L2_CID_LINK_FREQ,
-				       ARRAY_SIZE(hi846_link_freqs) - 1,
-				       0, hi846_link_freqs);
+				       V4L2_CID_LINK_FREQ, num_freqs - 1,
+				       hi846->cur_mode->link_freq_index, freqs);
 	if (hi846->link_freq)
 		hi846->link_freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 
@@ -1529,13 +1562,17 @@ static int hi846_set_video_mode(struct hi846 *hi846, int fps)
 static int hi846_start_streaming(struct hi846 *hi846)
 {
 	struct i2c_client *client = v4l2_get_subdevdata(&hi846->sd);
+	const struct hi846_reg_list *init;
 	int ret = 0;
 	u8 val;
 
-	if (hi846->nr_lanes == 2)
-		ret = hi846_write_reg_list(hi846, &hi846_init_regs_list_2lane);
+	if (hi846->clock_24mhz)
+		init = &hi846_init_regs_list_24mhz;
+	else if (hi846->nr_lanes == 2)
+		init = &hi846_init_regs_list_2lane;
 	else
-		ret = hi846_write_reg_list(hi846, &hi846_init_regs_list_4lane);
+		init = &hi846_init_regs_list_4lane;
+	ret = hi846_write_reg_list(hi846, init);
 	if (ret) {
 		dev_err(&client->dev, "failed to set plls: %d\n", ret);
 		return ret;
@@ -1558,7 +1595,11 @@ static int hi846_start_streaming(struct hi846 *hi846)
 		return ret;
 	}
 
-	hi846_set_video_mode(hi846, hi846->cur_mode->fps);
+	if (!hi846->clock_24mhz) {
+		ret = hi846_set_video_mode(hi846, hi846->cur_mode->fps);
+		if (ret)
+			return ret;
+	}
 
 	ret = __v4l2_ctrl_handler_setup(hi846->sd.ctrl_handler);
 	if (ret)
@@ -1578,8 +1619,10 @@ static int hi846_start_streaming(struct hi846 *hi846)
 	if (!(val & BIT(2)))
 		dev_info(&client->dev, "visible pixel width and height is 0\n");
 
-	ret = hi846_write_reg(hi846, HI846_REG_MODE_SELECT,
-			      HI846_MODE_STREAMING);
+	if (hi846->clock_24mhz)
+		hi846_write_reg_16(hi846, HI846_REG_MODE_SELECT, HI846_MODE_STREAMING << 8, &ret);
+	else
+		ret = hi846_write_reg(hi846, HI846_REG_MODE_SELECT, HI846_MODE_STREAMING);
 	if (ret) {
 		dev_err(&client->dev, "failed to start stream");
 		return ret;
@@ -1595,8 +1638,13 @@ static int hi846_start_streaming(struct hi846 *hi846)
 static void hi846_stop_streaming(struct hi846 *hi846)
 {
 	struct i2c_client *client = v4l2_get_subdevdata(&hi846->sd);
+	int ret = 0;
 
-	if (hi846_write_reg(hi846, HI846_REG_MODE_SELECT, HI846_MODE_STANDBY))
+	if (hi846->clock_24mhz)
+		hi846_write_reg_16(hi846, HI846_REG_MODE_SELECT, HI846_MODE_STANDBY, &ret);
+	else
+		ret = hi846_write_reg(hi846, HI846_REG_MODE_SELECT, HI846_MODE_STANDBY);
+	if (ret)
 		dev_err(&client->dev, "failed to stop stream");
 
 	hi846->streaming = 0;
@@ -1688,6 +1736,21 @@ static int __maybe_unused hi846_resume(struct device *dev)
 	return hi846_power_on(hi846);
 }
 
+static const struct hi846_mode *hi846_get_modes(struct hi846 *hi846,
+						unsigned int *count)
+{
+	/* The 640x480 mode only has a two-lane MIPI configuration. */
+	unsigned int first = hi846->nr_lanes == 4 ? 1 : 0;
+
+	if (hi846->clock_24mhz) {
+		*count = ARRAY_SIZE(supported_modes_24mhz);
+		return supported_modes_24mhz;
+	}
+
+	*count = ARRAY_SIZE(supported_modes) - first;
+	return &supported_modes[first];
+}
+
 static int hi846_set_format(struct v4l2_subdev *sd,
 			    const struct v4l2_subdev_client_info *ci,
 			    struct v4l2_subdev_state *sd_state,
@@ -1697,6 +1760,8 @@ static int hi846_set_format(struct v4l2_subdev *sd,
 	struct v4l2_mbus_framefmt *mf = &format->format;
 	struct i2c_client *client = v4l2_get_subdevdata(sd);
 	const struct hi846_datafmt *fmt = hi846_find_datafmt(mf->code);
+	const struct hi846_mode *modes, *mode;
+	unsigned int num_modes;
 	u32 tgt_fps;
 	s32 vblank_def, h_blank;
 
@@ -1706,23 +1771,15 @@ static int hi846_set_format(struct v4l2_subdev *sd,
 		fmt = &hi846_colour_fmts[0];
 	}
 
+	modes = hi846_get_modes(hi846, &num_modes);
+	mode = v4l2_find_nearest_size(modes, num_modes, width, height,
+				      mf->width, mf->height);
 	if (format->which == V4L2_SUBDEV_FORMAT_TRY) {
+		mf->width = mode->width;
+		mf->height = mode->height;
+		mf->field = V4L2_FIELD_NONE;
 		*v4l2_subdev_state_get_format(sd_state, format->pad) = *mf;
 		return 0;
-	}
-
-	if (hi846->nr_lanes == 2) {
-		if (!hi846->cur_mode->reg_list_2lane.num_of_regs) {
-			dev_err(&client->dev,
-				"this mode is not supported for 2 lanes\n");
-			return -EINVAL;
-		}
-	} else {
-		if (!hi846->cur_mode->reg_list_4lane.num_of_regs) {
-			dev_err(&client->dev,
-				"this mode is not supported for 4 lanes\n");
-			return -EINVAL;
-		}
 	}
 
 	mutex_lock(&hi846->mutex);
@@ -1734,10 +1791,7 @@ static int hi846_set_format(struct v4l2_subdev *sd,
 
 	hi846->fmt = fmt;
 
-	hi846->cur_mode =
-		v4l2_find_nearest_size(supported_modes,
-				       ARRAY_SIZE(supported_modes),
-				       width, height, mf->width, mf->height);
+	hi846->cur_mode = mode;
 	dev_dbg(&client->dev, "%s: found mode: %dx%d\n", __func__,
 		hi846->cur_mode->width, hi846->cur_mode->height);
 
@@ -1820,9 +1874,13 @@ static int hi846_enum_frame_size(struct v4l2_subdev *sd,
 				 struct v4l2_subdev_state *sd_state,
 				 struct v4l2_subdev_frame_size_enum *fse)
 {
+	struct hi846 *hi846 = to_hi846(sd);
 	struct i2c_client *client = v4l2_get_subdevdata(sd);
+	const struct hi846_mode *modes;
+	unsigned int num_modes;
 
-	if (fse->pad || fse->index >= ARRAY_SIZE(supported_modes))
+	modes = hi846_get_modes(hi846, &num_modes);
+	if (fse->pad || fse->index >= num_modes)
 		return -EINVAL;
 
 	if (fse->code != HI846_MEDIA_BUS_FORMAT) {
@@ -1830,10 +1888,10 @@ static int hi846_enum_frame_size(struct v4l2_subdev *sd,
 		return -EINVAL;
 	}
 
-	fse->min_width = supported_modes[fse->index].width;
-	fse->max_width = supported_modes[fse->index].width;
-	fse->min_height = supported_modes[fse->index].height;
-	fse->max_height = supported_modes[fse->index].height;
+	fse->min_width = modes[fse->index].width;
+	fse->max_width = modes[fse->index].width;
+	fse->min_height = modes[fse->index].height;
+	fse->max_height = modes[fse->index].height;
 
 	dev_dbg(&client->dev, "%s: max width: %d max height: %d\n", __func__,
 		fse->max_width, fse->max_height);
@@ -1951,8 +2009,9 @@ static int hi846_identify_module(struct hi846 *hi846)
 static s64 hi846_check_link_freqs(struct hi846 *hi846,
 				  struct v4l2_fwnode_endpoint *ep)
 {
-	const s64 *freqs = hi846_link_freqs;
-	int freqs_count = ARRAY_SIZE(hi846_link_freqs);
+	const s64 *freqs = hi846->clock_24mhz ? hi846_link_freqs_24mhz : hi846_link_freqs;
+	unsigned int freqs_count = hi846->clock_24mhz ? ARRAY_SIZE(hi846_link_freqs_24mhz) :
+						       ARRAY_SIZE(hi846_link_freqs);
 	int i, j;
 
 	for (i = 0; i < freqs_count; i++) {
@@ -1998,6 +2057,11 @@ static int hi846_parse_dt(struct hi846 *hi846, struct device *dev)
 	}
 
 	hi846->nr_lanes = bus_cfg.bus.mipi_csi2.num_data_lanes;
+	if (hi846->clock_24mhz && hi846->nr_lanes != 4) {
+		dev_err(dev, "24 MHz input requires four CSI-2 data lanes\n");
+		ret = -EINVAL;
+		goto check_hwcfg_error;
+	}
 
 	if (!bus_cfg.nr_of_link_frequencies) {
 		dev_err(dev, "link-frequency property not found in DT\n");
@@ -2040,6 +2104,7 @@ check_hwcfg_error:
 static int hi846_probe(struct i2c_client *client)
 {
 	struct hi846 *hi846;
+	unsigned int num_modes;
 	int ret;
 	int i;
 	u32 mclk_freq;
@@ -2048,13 +2113,6 @@ static int hi846_probe(struct i2c_client *client)
 	if (!hi846)
 		return -ENOMEM;
 
-	ret = hi846_parse_dt(hi846, &client->dev);
-	if (ret) {
-		dev_err(&client->dev, "failed to check HW configuration: %d",
-			ret);
-		return ret;
-	}
-
 	hi846->clock = devm_v4l2_sensor_clk_get(&client->dev, NULL);
 	if (IS_ERR(hi846->clock))
 		return dev_err_probe(&client->dev, PTR_ERR(hi846->clock),
@@ -2062,10 +2120,15 @@ static int hi846_probe(struct i2c_client *client)
 				     hi846->clock);
 
 	mclk_freq = clk_get_rate(hi846->clock);
-	if (mclk_freq != 25000000)
+	hi846->clock_24mhz = mclk_freq == 24000000;
+	if (!hi846->clock_24mhz && mclk_freq != 25000000)
 		dev_warn(&client->dev,
 			 "External clock freq should be 25000000, not %u.\n",
 			 mclk_freq);
+
+	ret = hi846_parse_dt(hi846, &client->dev);
+	if (ret)
+		return ret;
 
 	for (i = 0; i < HI846_NUM_SUPPLIES; i++)
 		hi846->supplies[i].supply = hi846_supply_names[i];
@@ -2088,7 +2151,7 @@ static int hi846_probe(struct i2c_client *client)
 	if (ret)
 		goto err_power_off;
 
-	hi846->cur_mode = &supported_modes[0];
+	hi846->cur_mode = hi846_get_modes(hi846, &num_modes);
 
 	ret = hi846_init_controls(hi846);
 	if (ret) {
