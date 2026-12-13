@@ -118,6 +118,7 @@ static int mtk_vcp_mbox_probe(struct platform_device *pdev)
 	mbox->ops = &mtk_vcp_mbox_chan_ops;
 	mbox->txdone_irq = false;
 	mbox->txdone_poll = true;
+	mbox->txpoll_period = 1;
 	mbox->of_xlate = mtk_vcp_mbox_xlate;
 	mbox->num_chans = 1;
 	mbox->chans = &priv->chans;
