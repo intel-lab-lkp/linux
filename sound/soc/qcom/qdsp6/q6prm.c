@@ -60,7 +60,7 @@ static int q6prm_send_cmd_sync(struct q6prm *prm, struct gpr_pkt *pkt, uint32_t 
 	pkt->hdr.dest_domain = audioreach_gpr_dest_domain(prm->gdev);
 
 	return audioreach_send_cmd_sync(prm->dev, prm->gdev, &prm->result, &prm->lock,
-					NULL, &prm->wait, pkt, rsp_opcode);
+					NULL, &prm->wait, pkt, rsp_opcode, false);
 }
 
 static int q6prm_set_hw_core_req(struct device *dev, uint32_t hw_block_id, bool enable)
