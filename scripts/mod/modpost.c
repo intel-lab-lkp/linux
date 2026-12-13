@@ -179,18 +179,6 @@ char *get_line(char **stringp)
 /* A list of all modules we processed */
 LIST_HEAD(modules);
 
-static struct module *find_module(const char *filename, const char *modname)
-{
-	struct module *mod;
-
-	list_for_each_entry(mod, &modules, list) {
-		if (!strcmp(mod->dump_file, filename) &&
-		    !strcmp(mod->name, modname))
-			return mod;
-	}
-	return NULL;
-}
-
 static struct module *new_module(const char *name, size_t namelen)
 {
 	struct module *mod;
@@ -2164,12 +2152,31 @@ free:
 	free(buf.p);
 }
 
+static HASHTABLE_DEFINE(dump_modules, 1U << 10);
+
+static struct module *get_dump_module(const char *filename, const char *name)
+{
+	unsigned int key = hash_str(name);
+	struct module *mod;
+
+	hash_for_each_possible(dump_modules, mod, dump_node, key) {
+		if (!strcmp(mod->name, name) && !strcmp(mod->dump_file, filename))
+			return mod;
+	}
+
+	mod = new_module(name, strlen(name));
+	mod->dump_file = filename;
+	hash_add(dump_modules, &mod->dump_node, key);
+	return mod;
+}
+
 /* parse Module.symvers file. line format:
  * 0x12345678<tab>symbol<tab>module<tab>export<tab>namespace
  **/
 static void read_dump(const char *fname)
 {
 	char *buf, *pos, *line;
+	struct module *mod = NULL;
 
 	buf = read_text_file(fname);
 	if (!buf)
@@ -2181,7 +2188,6 @@ static void read_dump(const char *fname)
 	while ((line = get_line(&pos))) {
 		char *symname, *namespace, *modname, *d, *export;
 		unsigned int crc;
-		struct module *mod;
 		struct symbol *s;
 		bool gpl_only;
 
@@ -2211,11 +2217,8 @@ static void read_dump(const char *fname)
 			continue;
 		}
 
-		mod = find_module(fname, modname);
-		if (!mod) {
-			mod = new_module(modname, strlen(modname));
-			mod->dump_file = fname;
-		}
+		if (!mod || strcmp(mod->name, modname))
+			mod = get_dump_module(fname, modname);
 		s = sym_add_exported(symname, mod, gpl_only, namespace);
 		sym_set_crc(s, crc);
 	}

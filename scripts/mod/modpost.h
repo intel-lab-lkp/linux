@@ -111,6 +111,7 @@ struct module_alias {
 /**
  * struct module - represent a module (vmlinux or *.ko)
  *
+ * @dump_node: hash table entry for modules loaded from a symbol dump
  * @dump_file: path to the .symvers file if loaded from a file
  * @aliases: list head for module_aliases
  * @no_trim_symbol: .no_trim_symbol section data
@@ -120,6 +121,7 @@ struct module {
 	struct list_head list;
 	struct list_head exported_symbols;
 	struct list_head unresolved_symbols;
+	struct hlist_node dump_node;
 	const char *dump_file;
 	bool is_gpl_compatible;
 	bool is_vmlinux;
