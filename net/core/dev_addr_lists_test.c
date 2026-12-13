@@ -3,6 +3,7 @@
 #include <kunit/test.h>
 #include <linux/etherdevice.h>
 #include <linux/math64.h>
+#include <linux/neighbour.h>
 #include <linux/netdevice.h>
 #include <linux/rtnetlink.h>
 
@@ -602,6 +603,82 @@ static void dev_addr_test_snapshot_benchmark(struct kunit *test)
 	rtnl_unlock();
 }
 
+static void dev_addr_test_fdb_sync_owner(struct kunit *test)
+{
+	struct net_device *netdev = test->priv;
+	struct dev_addr_test_priv *datp = netdev_priv(netdev);
+	struct ndmsg ndm = { .ndm_state = NUD_PERMANENT };
+	struct nlattr *tb[NDA_MAX + 1] = {};
+	const u8 addr[ETH_ALEN] = { 2, 2, 2, 2, 2, 2 };
+	struct ndo_fdb_parms parms = {
+		.dev = netdev,
+		.addr = addr,
+		.flags = NLM_F_EXCL,
+	};
+
+	rtnl_lock();
+	KUNIT_EXPECT_EQ(test, 0,
+			ndo_dflt_fdb_add(&ndm, tb, &parms));
+	__hw_addr_sync_dev(&netdev->uc, netdev, dev_addr_test_sync,
+			   dev_addr_test_unsync);
+	KUNIT_EXPECT_EQ(test, BIT(2), datp->addr_seen);
+
+	/* Both requests run before the next receive-mode pass. */
+	KUNIT_EXPECT_EQ(test, 0, ndo_dflt_fdb_del(&ndm, tb, &parms));
+	KUNIT_EXPECT_EQ(test, -ENOENT,
+			ndo_dflt_fdb_del(&ndm, tb, &parms));
+	KUNIT_EXPECT_EQ(test, 1, netdev_uc_count(netdev));
+
+	parms.flags = 0;
+	KUNIT_EXPECT_EQ(test, 0, ndo_dflt_fdb_add(&ndm, tb, &parms));
+	parms.flags = NLM_F_EXCL;
+	KUNIT_EXPECT_EQ(test, -EEXIST,
+			ndo_dflt_fdb_add(&ndm, tb, &parms));
+	__hw_addr_sync_dev(&netdev->uc, netdev, dev_addr_test_sync,
+			   dev_addr_test_unsync);
+	KUNIT_EXPECT_EQ(test, 0, datp->addr_unsynced);
+	KUNIT_EXPECT_EQ(test, BIT(2), datp->addr_seen);
+
+	KUNIT_EXPECT_EQ(test, 0, ndo_dflt_fdb_del(&ndm, tb, &parms));
+	__hw_addr_sync_dev(&netdev->uc, netdev, dev_addr_test_sync,
+			   dev_addr_test_unsync);
+	KUNIT_EXPECT_EQ(test, BIT(2), datp->addr_unsynced);
+	KUNIT_EXPECT_EQ(test, 0, netdev_uc_count(netdev));
+	rtnl_unlock();
+}
+
+static void dev_addr_test_fdb_multicast_owner(struct kunit *test)
+{
+	struct net_device *netdev = test->priv;
+	struct ndmsg ndm = { .ndm_state = NUD_PERMANENT };
+	struct nlattr *tb[NDA_MAX + 1] = {};
+	const u8 addr[ETH_ALEN] = { 1, 0, 0x5e, 0, 0, 0x42 };
+	struct ndo_fdb_parms parms = {
+		.dev = netdev,
+		.addr = addr,
+		.flags = NLM_F_EXCL,
+	};
+	int count;
+
+	rtnl_lock();
+	count = netdev_mc_count(netdev);
+	KUNIT_EXPECT_EQ(test, 0, dev_mc_add_global(netdev, addr));
+	KUNIT_EXPECT_EQ(test, 0,
+			ndo_dflt_fdb_add(&ndm, tb, &parms));
+	KUNIT_EXPECT_EQ(test, 0, dev_mc_del_global(netdev, addr));
+	KUNIT_EXPECT_EQ(test, -ENOENT, dev_mc_del_global(netdev, addr));
+	KUNIT_EXPECT_EQ(test, count + 1, netdev_mc_count(netdev));
+
+	KUNIT_EXPECT_EQ(test, 0, dev_mc_add_global(netdev, addr));
+	KUNIT_EXPECT_EQ(test, 0, ndo_dflt_fdb_del(&ndm, tb, &parms));
+	KUNIT_EXPECT_EQ(test, -ENOENT,
+			ndo_dflt_fdb_del(&ndm, tb, &parms));
+	KUNIT_EXPECT_EQ(test, count + 1, netdev_mc_count(netdev));
+	KUNIT_EXPECT_EQ(test, 0, dev_mc_del_global(netdev, addr));
+	KUNIT_EXPECT_EQ(test, count, netdev_mc_count(netdev));
+	rtnl_unlock();
+}
+
 static struct kunit_case dev_addr_test_cases[] = {
 	KUNIT_CASE(dev_addr_test_basic),
 	KUNIT_CASE(dev_addr_test_sync_one),
@@ -609,6 +686,8 @@ static struct kunit_case dev_addr_test_cases[] = {
 	KUNIT_CASE(dev_addr_test_del_main),
 	KUNIT_CASE(dev_addr_test_add_set),
 	KUNIT_CASE(dev_addr_test_add_excl),
+	KUNIT_CASE(dev_addr_test_fdb_sync_owner),
+	KUNIT_CASE(dev_addr_test_fdb_multicast_owner),
 	KUNIT_CASE(dev_addr_test_snapshot_sync),
 	KUNIT_CASE(dev_addr_test_snapshot_remove_during_sync),
 	KUNIT_CASE(dev_addr_test_snapshot_readd_during_unsync),

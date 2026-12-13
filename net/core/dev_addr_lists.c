@@ -7,6 +7,7 @@
  * addresses lists.
  */
 
+#include <linux/etherdevice.h>
 #include <linux/netdevice.h>
 #include <linux/rtnetlink.h>
 #include <linux/export.h>
@@ -583,6 +584,7 @@ int __hw_addr_list_snapshot(struct netdev_hw_addr_list *snap,
 			memcpy(entry->addr, ha->addr, addr_len);
 			entry->type = ha->type;
 			entry->global_use = false;
+			entry->fdb_use = false;
 			entry->synced = 0;
 		} else {
 			entry = __hw_addr_create(ha->addr, addr_len, ha->type,
@@ -1115,6 +1117,57 @@ int dev_mc_del_global(struct net_device *dev, const unsigned char *addr)
 }
 EXPORT_SYMBOL(dev_mc_del_global);
 
+/* The default self FDB owns one reference independent of receive-mode
+ * synchronization, protocol memberships and the global multicast ioctl.
+ */
+int dev_addr_fdb_update(struct net_device *dev, const unsigned char *addr,
+			bool add)
+{
+	struct netdev_hw_addr_list *list = &dev->uc;
+	struct netdev_hw_addr *ha;
+	u8 type = NETDEV_HW_ADDR_T_UNICAST;
+	int err;
+
+	if (dev->addr_len != ETH_ALEN)
+		return -EINVAL;
+
+	if (is_multicast_ether_addr(addr) && !is_link_local_ether_addr(addr)) {
+		list = &dev->mc;
+		type = NETDEV_HW_ADDR_T_MULTICAST;
+	}
+
+	netif_addr_lock_bh(dev);
+	ha = __hw_addr_lookup(list, addr, dev->addr_len, type);
+	if (add) {
+		err = -EEXIST;
+		if (ha && ha->fdb_use)
+			goto out;
+
+		if (ha) {
+			ha->refcount++;
+		} else {
+			err = __hw_addr_add(list, addr, dev->addr_len, type);
+			if (err)
+				goto out;
+			ha = __hw_addr_lookup(list, addr, dev->addr_len, type);
+		}
+		ha->fdb_use = true;
+		err = 0;
+	} else {
+		err = -ENOENT;
+		if (!ha || !ha->fdb_use)
+			goto out;
+
+		ha->fdb_use = false;
+		err = __hw_addr_del_entry(list, ha, false, false);
+	}
+
+	__dev_set_rx_mode(dev);
+out:
+	netif_addr_unlock_bh(dev);
+	return err;
+}
+
 /**
  *	dev_mc_sync - Synchronize device's multicast list to another device
  *	@to: destination device
@@ -1247,7 +1300,8 @@ static int dev_mc_fill_addr(struct sk_buff *skb, const struct net_device *dev,
 	     nla_put_s32(skb, IFA_TARGET_NETNSID, netnsid)) ||
 	    nla_put(skb, IFA_MULTICAST, dev->addr_len, ha->addr) ||
 	    nla_put_u32(skb, IFA_MC_USERS, ha->refcount) ||
-	    nla_put_u32(skb, IFA_FLAGS, ha->global_use ? IFA_F_GLOBAL : 0)) {
+	    nla_put_u32(skb, IFA_FLAGS,
+			dev_mc_addr_is_global(ha) ? IFA_F_GLOBAL : 0)) {
 		nlmsg_cancel(skb, nlh);
 		return -EMSGSIZE;
 	}

@@ -4788,11 +4788,7 @@ int ndo_dflt_fdb_add(struct ndmsg *ndm,
 		return err;
 	}
 
-	if (is_unicast_ether_addr(parms->addr) ||
-	    is_link_local_ether_addr(parms->addr))
-		err = dev_uc_add_excl(parms->dev, parms->addr);
-	else if (is_multicast_ether_addr(parms->addr))
-		err = dev_mc_add_excl(parms->dev, parms->addr);
+	err = dev_addr_fdb_update(parms->dev, parms->addr, true);
 
 	/* Only return duplicate errors if NLM_F_EXCL is set */
 	if (err == -EEXIST && !(parms->flags & NLM_F_EXCL))
@@ -4930,13 +4926,7 @@ int ndo_dflt_fdb_del(struct ndmsg *ndm,
 		return err;
 	}
 
-	if (is_unicast_ether_addr(parms->addr) ||
-	    is_link_local_ether_addr(parms->addr))
-		err = dev_uc_del(parms->dev, parms->addr);
-	else if (is_multicast_ether_addr(parms->addr))
-		err = dev_mc_del(parms->dev, parms->addr);
-
-	return err;
+	return dev_addr_fdb_update(parms->dev, parms->addr, false);
 }
 EXPORT_SYMBOL(ndo_dflt_fdb_del);
 
@@ -5096,7 +5086,8 @@ skip:
  * @filter_dev: ignored
  * @idx: the number of FDB table entries dumped is added to *@idx
  *
- * Default netdevice operation to dump the existing unicast address list.
+ * Default operation to dump the unicast and multicast address lists.
+ * These lists include addresses with users outside the self FDB.
  * Returns number of addresses from list put in skb.
  */
 int ndo_dflt_fdb_dump(struct sk_buff *skb,

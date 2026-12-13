@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0
 
+import errno
 import socket
 import struct
 import time
 from lib.py import bkg, ip, ksft_exit, ksft_run, ksft_eq, ksft_ge, ksft_true, KsftSkipEx
 from lib.py import ksft_in, ksft_not_in, ksft_not_none
 from lib.py import CmdExitFailure, NetNS, NetNSEnter, RtnlAddrFamily, RtnlRouteFamily
-from lib.py import defer
+from lib.py import Netlink, NlError, RtnlNeighFamily, defer, ksft_raises
 
 IPV4_ALL_HOSTS_MULTICAST = b'\xe0\x00\x00\x01'
 IPV4_TEST_MULTICAST = b'\xef\x01\x01\x01'
@@ -17,6 +18,8 @@ ETH_TEST_MULTICAST_STR = '01:00:5e:01:01:01'
 ETH_TEST_MULTICAST = bytes.fromhex(ETH_TEST_MULTICAST_STR.replace(':', ''))
 ETH_PEER_MULTICAST_STR = '01:00:5e:02:02:02'
 ETH_PEER_MULTICAST = bytes.fromhex(ETH_PEER_MULTICAST_STR.replace(':', ''))
+NUD_PERMANENT = 0x80
+NTF_SELF = 0x02
 
 
 def _users_for(rtnl: RtnlAddrFamily, family: int, grp: bytes, ifindex: int):
@@ -171,6 +174,89 @@ def dump_mcaddr_l2_check() -> None:
             ksft_in(ETH_PEER_MULTICAST,
                     {addr['multicast'] for addr in addresses},
                     "target-netnsid did not dump the peer device")
+
+
+def default_fdb_multicast_ownership() -> None:
+    """Check that the default self FDB owns its multicast reference."""
+
+    with NetNS() as ns, NetNSEnter(str(ns)):
+        ifname = "dummy1"
+        ip(f"link add name {ifname} type dummy")
+        ip(f"link set {ifname} up")
+        ifindex = socket.if_nametoindex(ifname)
+        mac = ETH_TEST_MULTICAST_STR
+
+        addr = RtnlAddrFamily()
+        fdb = RtnlNeighFamily()
+        events = RtnlNeighFamily()
+        defer(addr.close)
+        defer(fdb.close)
+        defer(events.close)
+        events.ntf_subscribe("rtnlgrp-neigh")
+
+        request = {"ndm-family": socket.AF_BRIDGE, "ndm-ifindex": ifindex,
+                   "ndm-state": NUD_PERMANENT, "ndm-flags": NTF_SELF,
+                   "lladdr": mac}
+        add_flags = [Netlink.NLM_F_CREATE, Netlink.NLM_F_EXCL]
+
+        def fdb_entries():
+            rows = fdb.getneigh({"ndm-family": socket.AF_BRIDGE,
+                                 "ifindex": ifindex}, dump=True)
+            return {row["lladdr"] for row in rows
+                    if row["ndm-ifindex"] == ifindex
+                    and "self" in row["ndm-flags"]
+                    and "permanent" in row["ndm-state"]}
+
+        def check_global(users):
+            rows = addr.getmulticast(
+                {"ifa-family": socket.AF_PACKET, "ifa-index": ifindex},
+                dump=True)
+            entries = [(row["mc-users"], "global" in row["flags"])
+                       for row in rows if row["multicast"] == ETH_TEST_MULTICAST]
+            ksft_eq(entries, [(users, True)], "AF_PACKET multicast users and global flag")
+
+            with open("/proc/net/dev_mcast", encoding="ascii") as proc:
+                rows = [line.split() for line in proc]
+            entries = [(int(row[2]), int(row[3])) for row in rows
+                       if row[1] == ifname and row[4] == ETH_TEST_MULTICAST.hex()]
+            ksft_eq(entries, [(users, 1)], "procfs multicast users and global flag")
+
+        # An interface going up joins the IPv4 all-hosts group.
+        all_hosts = "01:00:5e:00:00:01"
+        with ksft_raises(NlError) as cm:
+            fdb.delneigh(request | {"lladdr": all_hosts})
+        ksft_eq(getattr(cm.exception, "error", None), errno.ENOENT,
+                "FDB delete consumed a protocol-owned address")
+        ksft_in(all_hosts, fdb_entries(), "protocol address disappeared")
+
+        ip(f"maddr add {mac} dev {ifname}")
+        ksft_in(mac, fdb_entries(), "ioctl-owned address missing from dump")
+        fdb.newneigh(request.copy(), flags=add_flags)
+        check_global(2)
+        with ksft_raises(NlError) as cm:
+            fdb.newneigh(request.copy(), flags=add_flags)
+        ksft_eq(getattr(cm.exception, "error", None), errno.EEXIST,
+                "exclusive FDB add succeeded twice")
+
+        ip(f"maddr del {mac} dev {ifname}")
+        check_global(1)
+        ip(f"maddr add {mac} dev {ifname}")
+        fdb.delneigh(request.copy())
+        with ksft_raises(NlError) as cm:
+            fdb.delneigh(request.copy())
+        ksft_eq(getattr(cm.exception, "error", None), errno.ENOENT,
+                "FDB delete consumed the ioctl reference")
+        ksft_in(mac, fdb_entries(), "FDB delete removed an address still in use")
+        check_global(1)
+
+        # Each successful FDB operation has notified before returning its ACK.
+        events.check_ntf()
+        names = [event["name"] for event in events.poll_ntf(duration=0)
+                 if event["msg"].get("ndm-ifindex") == ifindex
+                 and event["msg"].get("lladdr") == mac]
+        ksft_eq(names, ["newneigh-ntf", "delneigh-ntf"], "self FDB notifications")
+        ip(f"maddr del {mac} dev {ifname}")
+        ksft_not_in(mac, fdb_entries(), "last owner left an address in the dump")
 
 
 def ipv4_devconf_notify() -> None:
@@ -493,7 +579,7 @@ def ipv6_verify_inter_scope_addr_order() -> None:
 
 def main() -> None:
     ksft_run([dump_mcaddr_check, dump_mcaddr6_check, dump_mcaddr_l2_check,
-              ipv4_devconf_notify,
+              default_fdb_multicast_ownership, ipv4_devconf_notify,
               ipv6_route_del_reason_expired,
               ipv6_route_del_reason_ra_withdrawn,
               ipv6_route_del_reason_absent,

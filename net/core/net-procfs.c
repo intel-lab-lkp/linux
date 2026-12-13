@@ -376,7 +376,7 @@ static int dev_mc_seq_show(struct seq_file *seq, void *v)
 	netdev_for_each_mc_addr(ha, dev) {
 		seq_printf(seq, "%-4d %-15s %-5d %-5d %*phN\n",
 			   dev->ifindex, dev->name,
-			   ha->refcount, ha->global_use,
+			   ha->refcount, dev_mc_addr_is_global(ha),
 			   (int)dev->addr_len, ha->addr);
 	}
 	netif_addr_unlock_bh(dev);

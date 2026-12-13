@@ -78,7 +78,14 @@ void linkwatch_run_queue(void);
 void dev_addr_flush(struct net_device *dev);
 int dev_addr_init(struct net_device *dev);
 void dev_addr_check(struct net_device *dev);
+int dev_addr_fdb_update(struct net_device *dev, const unsigned char *addr,
+			bool add);
 void __hw_addr_flush(struct netdev_hw_addr_list *list);
+
+static inline bool dev_mc_addr_is_global(const struct netdev_hw_addr *ha)
+{
+	return ha->global_use || ha->fdb_use;
+}
 
 #if IS_ENABLED(CONFIG_NET_SHAPER)
 void net_shaper_flush_netdev(struct net_device *dev);
