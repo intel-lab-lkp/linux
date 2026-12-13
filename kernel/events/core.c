@@ -1346,7 +1346,7 @@ static int perf_mux_hrtimer_interval_ipi(void *arg)
 {
 	struct pmu *pmu = arg;
 	struct perf_cpu_pmu_context *cpc = this_cpc(pmu);
-	int ms = pmu->hrtimer_interval_ms;
+	u64 ms = pmu->hrtimer_interval_ms;
 
 	cpc->hrtimer_interval = ns_to_ktime(NSEC_PER_MSEC * ms);
 	return perf_mux_hrtimer_restart(cpc);
