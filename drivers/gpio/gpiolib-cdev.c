@@ -416,6 +416,7 @@ static int linehandle_create(struct gpio_device *gdev, void __user *ip)
  * @raw_level: the line level at the time of event
  * @total_discard_seq: the running counter of the discarded events
  * @last_seqno: the last sequence number before debounce period expires
+ * @hte_seqno_base: @line_seqno when HTE was last requested for the line
  */
 struct line {
 	struct gpio_desc *desc;
@@ -481,6 +482,11 @@ struct line {
 	 * last sequence number before debounce period expires.
 	 */
 	u32 last_seqno;
+	/*
+	 * HTE numbers the timestamps of each request from 1; adding their
+	 * numbers to this keeps line_seqno increasing across reconfigurations.
+	 */
+	u32 hte_seqno_base;
 #endif /* CONFIG_HTE */
 };
 
@@ -675,26 +681,28 @@ static enum hte_return process_hw_ts(struct hte_ts_data *ts, void *p)
 	struct line *line;
 	struct linereq *lr;
 	int diff_seqno = 0;
+	u64 seqno;
 
 	if (!ts || !p)
 		return HTE_CB_HANDLED;
 
 	line = p;
+	seqno = line->hte_seqno_base + ts->seq;
 	line->timestamp_ns = ts->tsc;
 	line->raw_level = ts->raw_level;
 	lr = line->req;
 
 	if (READ_ONCE(line->sw_debounced)) {
 		line->total_discard_seq++;
-		line->last_seqno = ts->seq;
+		line->last_seqno = seqno;
 		mod_delayed_work(system_percpu_wq, &line->work,
 		  usecs_to_jiffies(READ_ONCE(line->desc->debounce_period_us)));
 	} else {
-		if (unlikely(ts->seq < line->line_seqno))
+		if (unlikely(seqno < line->line_seqno))
 			return HTE_CB_HANDLED;
 
-		diff_seqno = ts->seq - line->line_seqno;
-		line->line_seqno = ts->seq;
+		diff_seqno = seqno - line->line_seqno;
+		line->line_seqno = seqno;
 		if (lr->num_lines != 1)
 			line->req_seqno = atomic_add_return(diff_seqno,
 							    &lr->seqno);
@@ -721,6 +729,7 @@ static int hte_edge_setup(struct line *line, u64 eflags)
 				 HTE_FALLING_EDGE_TS;
 
 	line->total_discard_seq = 0;
+	line->hte_seqno_base = line->line_seqno;
 
 	hte_init_line_attr(hdesc, desc_to_gpio(line->desc), flags, NULL,
 			   line->desc);
