@@ -15,22 +15,6 @@
 #include "intel_rc6.h"
 #include "intel_ring.h"
 #include "shmem_utils.h"
-#include "intel_gt_regs.h"
-
-static void intel_gsc_idle_msg_enable(struct intel_engine_cs *engine)
-{
-	struct drm_i915_private *i915 = engine->i915;
-
-	if (MEDIA_VER(i915) >= 13 && engine->id == GSC0) {
-		intel_uncore_write(engine->gt->uncore,
-				   RC_PSMI_CTRL_GSCCS,
-				   REG_MASKED_FIELD_DISABLE(IDLE_MSG_DISABLE));
-		/* hysteresis 0xA=5us as recommended in spec*/
-		intel_uncore_write(engine->gt->uncore,
-				   PWRCTX_MAXCNT_GSCCS,
-				   0xA);
-	}
-}
 
 static void dbg_poison_ce(struct intel_context *ce)
 {
@@ -296,8 +280,6 @@ void intel_engine_init__pm(struct intel_engine_cs *engine)
 {
 	intel_wakeref_init(&engine->wakeref, engine->i915, &wf_ops, engine->name);
 	intel_engine_init_heartbeat(engine);
-
-	intel_gsc_idle_msg_enable(engine);
 }
 
 /**

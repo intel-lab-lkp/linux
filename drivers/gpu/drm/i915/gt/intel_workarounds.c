@@ -2227,6 +2227,17 @@ engine_fake_wa_init(struct intel_engine_cs *engine, struct i915_wa_list *wal)
 				    CMD_CCTL_MOCS_MASK,
 				    CMD_CCTL_MOCS_OVERRIDE(mocs_w, mocs_r));
 	}
+
+	/*
+	 * To allow the GSC engine to go idle on MTL we need to enable
+	 * idle messaging and set the hysteresis value (0xA = 5us as
+	 * recommended in spec). Program these via the engine WA list so
+	 * they are re-applied across engine resets and S3 resume.
+	 */
+	if (MEDIA_VER(engine->i915) >= 13 && engine->id == GSC0) {
+		wa_masked_dis(wal, RC_PSMI_CTRL_GSCCS, IDLE_MSG_DISABLE);
+		wa_write_clr_set(wal, PWRCTX_MAXCNT_GSCCS, IDLE_TIME_MASK, 0xA);
+	}
 }
 
 static void
