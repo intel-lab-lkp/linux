@@ -145,6 +145,7 @@ struct camss {
 	const struct camss_resources *res;
 	bool legacy_phy;
 	struct pm_qos_request cpu_latency;
+	bool has_iommu;
 };
 
 struct camss_camera_interface {
