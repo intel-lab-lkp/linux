@@ -1174,6 +1174,11 @@ static int _rtl_pci_init_tx_ring(struct ieee80211_hw *hw,
 		if (!buffer_desc || (unsigned long)buffer_desc & 0xFF) {
 			pr_err("Cannot allocate TX ring (prio = %d)\n",
 			       prio);
+			if (buffer_desc)
+				dma_free_coherent(&rtlpci->pdev->dev,
+						  sizeof(*buffer_desc) *
+						  entries, buffer_desc,
+						  buffer_desc_dma);
 			return -ENOMEM;
 		}
 
@@ -1190,6 +1195,10 @@ static int _rtl_pci_init_tx_ring(struct ieee80211_hw *hw,
 
 	if (!desc || (unsigned long)desc & 0xFF) {
 		pr_err("Cannot allocate TX ring (prio = %d)\n", prio);
+		if (desc)
+			dma_free_coherent(&rtlpci->pdev->dev,
+					  sizeof(*desc) * entries, desc,
+					  desc_dma);
 		return -ENOMEM;
 	}
 
@@ -1223,6 +1232,7 @@ static int _rtl_pci_init_rx_ring(struct ieee80211_hw *hw, int rxring_idx)
 {
 	struct rtl_pci *rtlpci = rtl_pcidev(rtl_pcipriv(hw));
 	struct rtl_priv *rtlpriv = rtl_priv(hw);
+	struct rtl8192_rx_ring *ring = &rtlpci->rx_ring[rxring_idx];
 	int i;
 
 	if (rtlpriv->use_new_trx_flow) {
@@ -1236,6 +1246,13 @@ static int _rtl_pci_init_rx_ring(struct ieee80211_hw *hw, int rxring_idx)
 		if (!rtlpci->rx_ring[rxring_idx].buffer_desc ||
 		    (ulong)rtlpci->rx_ring[rxring_idx].buffer_desc & 0xFF) {
 			pr_err("Cannot allocate RX ring\n");
+			if (ring->buffer_desc) {
+				dma_free_coherent(&rtlpci->pdev->dev,
+						  sizeof(*ring->buffer_desc) *
+						  rtlpci->rxringcount,
+						  ring->buffer_desc, ring->dma);
+				ring->buffer_desc = NULL;
+			}
 			return -ENOMEM;
 		}
 
@@ -1259,6 +1276,13 @@ static int _rtl_pci_init_rx_ring(struct ieee80211_hw *hw, int rxring_idx)
 		if (!rtlpci->rx_ring[rxring_idx].desc ||
 		    (unsigned long)rtlpci->rx_ring[rxring_idx].desc & 0xFF) {
 			pr_err("Cannot allocate RX ring\n");
+			if (ring->desc) {
+				dma_free_coherent(&rtlpci->pdev->dev,
+						  sizeof(*ring->desc) *
+						  rtlpci->rxringcount,
+						  ring->desc, ring->dma);
+				ring->desc = NULL;
+			}
 			return -ENOMEM;
 		}
 
