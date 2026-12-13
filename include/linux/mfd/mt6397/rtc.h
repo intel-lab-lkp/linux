@@ -15,6 +15,8 @@
 #include <linux/rtc.h>
 
 #define RTC_BBPU               0x0000
+#define RTC_BBPU_PWREN         BIT(0)
+#define RTC_BBPU_RESET_AL      BIT(3)
 #define RTC_BBPU_CBUSY         BIT(6)
 #define RTC_BBPU_KEY            (0x43 << 8)
 
@@ -80,6 +82,15 @@ struct mtk_rtc_spare {
 
 struct mtk_rtc_data {
 	u32                     wrtgr;
+	/* Years between 1900 and the year 0 of the hardware, if not handled by the core */
+	int                     year_offset;
+	/* The alarm status in BBPU must be reset before the next alarm */
+	bool                    reset_alarm_status;
+	/*
+	 * In one-shot mode the alarm enable is cleared before the alarm
+	 * interrupt status is latched, so no interrupt is ever raised
+	 */
+	bool                    alarm_no_oneshot;
 	/* Spare bytes, if not the ones of the alarm registers */
 	const struct mtk_rtc_spare *spares;
 	unsigned int            num_spares;
