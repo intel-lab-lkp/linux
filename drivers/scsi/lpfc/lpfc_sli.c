@@ -19043,6 +19043,7 @@ lpfc_sli4_seq_abort_rsp(struct lpfc_vport *vport,
 	uint32_t sid, fctl;
 	union lpfc_wqe128 *icmd;
 	int rc;
+	unsigned long flags;
 
 	if (!lpfc_is_link_up(phba))
 		return;
@@ -19171,12 +19172,15 @@ lpfc_sli4_seq_abort_rsp(struct lpfc_vport *vport,
 	/* if only usage of this nodelist is BLS response, release initial ref
 	 * to free ndlp when transmit completes
 	 */
+	spin_lock_irqsave(&ndlp->lock, flags);
 	if (ndlp->nlp_state == NLP_STE_UNUSED_NODE &&
-	    !test_bit(NLP_DROPPED, &ndlp->nlp_flag) &&
-	    !(ndlp->fc4_xpt_flags & (NVME_XPT_REGD | SCSI_XPT_REGD))) {
-		set_bit(NLP_DROPPED, &ndlp->nlp_flag);
+	    !(ndlp->fc4_xpt_flags & (NVME_XPT_REGD | SCSI_XPT_REGD)) &&
+	    !test_and_set_bit(NLP_DROPPED, &ndlp->nlp_flag)) {
+		spin_unlock_irqrestore(&ndlp->lock, flags);
 		lpfc_nlp_put(ndlp);
+		return;
 	}
+	spin_unlock_irqrestore(&ndlp->lock, flags);
 }
 
 /**

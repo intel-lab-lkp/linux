@@ -935,11 +935,14 @@ lpfc_cmpl_els_flogi(struct lpfc_hba *phba, struct lpfc_iocbq *cmdiocb,
 		 * trigger the release of the node.  Make sure the ndlp
 		 * is marked NLP_DROPPED.
 		 */
-		if (!test_bit(NLP_IN_DEV_LOSS, &ndlp->nlp_flag) &&
-		    !test_bit(NLP_DROPPED, &ndlp->nlp_flag) &&
-		    !(ndlp->fc4_xpt_flags & SCSI_XPT_REGD)) {
-			set_bit(NLP_DROPPED, &ndlp->nlp_flag);
+		spin_lock_irq(&ndlp->lock);
+		if (!(ndlp->fc4_xpt_flags & SCSI_XPT_REGD) &&
+		    !test_bit(NLP_IN_DEV_LOSS, &ndlp->nlp_flag) &&
+		    !test_and_set_bit(NLP_DROPPED, &ndlp->nlp_flag)) {
+			spin_unlock_irq(&ndlp->lock);
 			lpfc_nlp_put(ndlp);
+		} else {
+			spin_unlock_irq(&ndlp->lock);
 		}
 		goto out;
 	}
@@ -1018,11 +1021,14 @@ stop_rr_fcf_flogi:
 		 * registered with the SCSI transport, remove the initial
 		 * reference to trigger node release.
 		 */
-		if (!test_bit(NLP_IN_DEV_LOSS, &ndlp->nlp_flag) &&
-		    !test_bit(NLP_DROPPED, &ndlp->nlp_flag) &&
-		    !(ndlp->fc4_xpt_flags & SCSI_XPT_REGD)) {
-			set_bit(NLP_DROPPED, &ndlp->nlp_flag);
+		spin_lock_irq(&ndlp->lock);
+		if (!(ndlp->fc4_xpt_flags & SCSI_XPT_REGD) &&
+		    !test_bit(NLP_IN_DEV_LOSS, &ndlp->nlp_flag) &&
+		    !test_and_set_bit(NLP_DROPPED, &ndlp->nlp_flag)) {
+			spin_unlock_irq(&ndlp->lock);
 			lpfc_nlp_put(ndlp);
+		} else {
+			spin_unlock_irq(&ndlp->lock);
 		}
 
 		lpfc_printf_vlog(vport, KERN_WARNING, LOG_ELS,
@@ -5580,7 +5586,7 @@ out:
 	 */
 	if (phba->sli_rev == LPFC_SLI_REV4 &&
 	    vport->port_type == LPFC_NPIV_PORT &&
-	    !(ndlp->fc4_xpt_flags & SCSI_XPT_REGD)) {
+	    !(ndlp->fc4_xpt_flags & (NVME_XPT_REGD | SCSI_XPT_REGD))) {
 		if (ndlp->nlp_state != NLP_STE_PLOGI_ISSUE &&
 		    ndlp->nlp_state != NLP_STE_REG_LOGIN_ISSUE &&
 		    ndlp->nlp_state != NLP_STE_PRLI_ISSUE) {
