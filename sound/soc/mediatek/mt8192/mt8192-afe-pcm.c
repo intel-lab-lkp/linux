@@ -2168,6 +2168,11 @@ static const struct mt8192_afe_data mt8192_afe_data = {
 	.has_infra_dcm = true,
 };
 
+static void mt8192_afe_iounmap(void *base)
+{
+	iounmap(base);
+}
+
 static int mt8192_afe_pcm_dev_probe(struct platform_device *pdev)
 {
 	struct mtk_base_afe *afe;
@@ -2227,14 +2232,37 @@ static int mt8192_afe_pcm_dev_probe(struct platform_device *pdev)
 	regmap_config.max_register = afe_priv->data->max_register;
 	regmap_config.num_reg_defaults_raw = afe_priv->data->max_register;
 
-	afe->regmap = syscon_node_to_regmap(dev->parent->of_node);
-	if (IS_ERR(afe->regmap))
-		return dev_err_probe(dev, PTR_ERR(afe->regmap),
-				     "could not get regmap from parent");
+	if (afe_priv->data->own_regmap) {
+		/*
+		 * The audsys clock gates live in this register space and are
+		 * written through the syscon regmap of the parent. Keep our
+		 * cache out of that regmap: in cache only mode it would
+		 * swallow the gate writes done while resuming.
+		 */
+		afe->base_addr = of_iomap(dev->parent->of_node, 0);
+		if (!afe->base_addr)
+			return dev_err_probe(dev, -ENOMEM, "could not map registers\n");
 
-	ret = regmap_attach_dev(dev, afe->regmap, &regmap_config);
-	if (ret)
-		return dev_err_probe(dev, ret, "regmap_attach_dev fail\n");
+		ret = devm_add_action_or_reset(dev, mt8192_afe_iounmap,
+					       afe->base_addr);
+		if (ret)
+			return ret;
+
+		afe->regmap = devm_regmap_init_mmio(dev, afe->base_addr,
+						    &regmap_config);
+		if (IS_ERR(afe->regmap))
+			return dev_err_probe(dev, PTR_ERR(afe->regmap),
+					     "regmap init fail\n");
+	} else {
+		afe->regmap = syscon_node_to_regmap(dev->parent->of_node);
+		if (IS_ERR(afe->regmap))
+			return dev_err_probe(dev, PTR_ERR(afe->regmap),
+					     "could not get regmap from parent");
+
+		ret = regmap_attach_dev(dev, afe->regmap, &regmap_config);
+		if (ret)
+			return dev_err_probe(dev, ret, "regmap_attach_dev fail\n");
+	}
 
 	/* enable clock for regcache get default value from hw */
 	afe_priv->pm_runtime_bypass_reg_ctl = true;
