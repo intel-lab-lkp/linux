@@ -799,6 +799,8 @@ void *trace_find_next_entry_inc(struct trace_iterator *iter);
 
 void trace_init_global_iter(struct trace_iterator *iter);
 
+void trace_close_iter(struct trace_iterator *iter);
+
 void tracing_iter_reset(struct trace_iterator *iter, int cpu);
 
 unsigned long trace_total_entries_cpu(struct trace_array *tr, int cpu);

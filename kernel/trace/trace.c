@@ -9459,6 +9459,12 @@ void trace_init_global_iter(struct trace_iterator *iter)
 	trace_init_iter(iter, &global_trace);
 }
 
+void trace_close_iter(struct trace_iterator *iter)
+{
+	if (iter->trace && iter->trace->close)
+		iter->trace->close(iter);
+}
+
 static void ftrace_dump_one(struct trace_array *tr, enum ftrace_dump_mode dump_mode)
 {
 	/* use static because iter can be a bit big for the stack */
@@ -9539,6 +9545,8 @@ static void ftrace_dump_one(struct trace_array *tr, enum ftrace_dump_mode dump_m
 		printk(KERN_TRACE "   (ftrace buffer empty)\n");
 	else
 		printk(KERN_TRACE "---------------------------------\n");
+
+	trace_close_iter(&iter);
 
 	tr->trace_flags |= old_userobj;
 

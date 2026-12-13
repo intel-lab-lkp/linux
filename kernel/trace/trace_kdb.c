@@ -130,6 +130,8 @@ static int kdb_ftdump(int argc, const char **argv)
 
 	ftrace_dump_buf(skip_entries, cpu_file);
 
+	trace_close_iter(&iter);
+
 	tracer_tracing_enable(iter.tr);
 
 	kdb_trap_printk--;
