@@ -372,11 +372,9 @@ static int intel_num_pps(struct intel_display *display)
 	return 1;
 }
 
-static bool intel_pps_is_valid(struct intel_dp *intel_dp)
+static bool intel_pps_is_valid(struct intel_display *display, int pps_idx)
 {
-	struct intel_display *display = to_intel_display(intel_dp);
-
-	if (intel_dp->pps.pps_idx == 1 &&
+	if (pps_idx == 1 &&
 	    INTEL_PCH_TYPE(display) >= PCH_ICP &&
 	    INTEL_PCH_TYPE(display) <= PCH_ADP)
 		return intel_de_read(display, SOUTH_CHICKEN1) & ICP_SECOND_PPS_IO_SELECT;
@@ -409,7 +407,8 @@ bxt_initial_pps_idx(struct intel_dp *intel_dp, pps_check check)
 	int pps_idx, pps_num = intel_num_pps(display);
 
 	for (pps_idx = 0; pps_idx < pps_num; pps_idx++) {
-		if (pps_in_use(intel_dp, pps_idx))
+		if (!intel_pps_is_valid(display, pps_idx) ||
+		    pps_in_use(intel_dp, pps_idx))
 			continue;
 
 		if (check(display, pps_idx))
@@ -468,7 +467,7 @@ pps_initial_setup(struct intel_dp *intel_dp)
 	if (pps_in_use(intel_dp, intel_dp->pps.pps_idx))
 		return -EBUSY;
 
-	if (!intel_pps_is_valid(intel_dp))
+	if (!intel_pps_is_valid(display, intel_dp->pps.pps_idx))
 		return -ENODEV;
 
 	return 0;
