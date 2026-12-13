@@ -11,6 +11,21 @@ maintainers:
 
 allOf:
   - $ref: input.yaml#
+  - if:
+      properties:
+        compatible:
+          const: mediatek,mt6363-keys
+    then:
+      description:
+        The interrupts of the MT6363 keys come from the interrupt controller
+        of the SPMI PMIC, and are given in the keys node.
+      required:
+        - interrupts
+        - interrupt-names
+    else:
+      properties:
+        interrupts: false
+        interrupt-names: false
 
 description: |
   There are two key functions provided by MT6397, MT6323 and other MediaTek
@@ -31,11 +46,24 @@ properties:
           - mediatek,mt6357-keys
           - mediatek,mt6358-keys
           - mediatek,mt6359-keys
+          - mediatek,mt6363-keys
           - mediatek,mt6397-keys
       - items:
           - enum:
               - mediatek,mt6365-keys
           - const: mediatek,mt6359-keys
+
+  interrupts:
+    minItems: 2
+    maxItems: 4
+
+  interrupt-names:
+    minItems: 2
+    items:
+      - const: powerkey
+      - const: powerkey_r
+      - const: homekey
+      - const: homekey_r
 
   power-off-time-sec: true
 
