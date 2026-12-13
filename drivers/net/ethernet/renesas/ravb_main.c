@@ -3057,10 +3057,6 @@ static int ravb_probe(struct platform_device *pdev)
 		priv->num_rx_ring[RAVB_NC] = NC_RX_RING_SIZE;
 	}
 
-	error = ravb_setup_irqs(priv);
-	if (error)
-		goto out_reset_assert;
-
 	priv->clk = devm_clk_get(&pdev->dev, NULL);
 	if (IS_ERR(priv->clk)) {
 		error = PTR_ERR(priv->clk);
@@ -3099,6 +3095,7 @@ static int ravb_probe(struct platform_device *pdev)
 
 	spin_lock_init(&priv->lock);
 	INIT_WORK(&priv->work, ravb_tx_timeout_work);
+	INIT_LIST_HEAD(&priv->ts_skb_list);
 
 	error = of_get_phy_mode(np, &priv->phy_interface);
 	if (error && error != -ENODEV)
@@ -3139,9 +3136,6 @@ static int ravb_probe(struct platform_device *pdev)
 	for (q = RAVB_BE; q < info->dbat_entry_num; q++)
 		priv->desc_bat[q].die_dt = DT_EOS;
 
-	/* Initialise HW timestamp list */
-	INIT_LIST_HEAD(&priv->ts_skb_list);
-
 	/* Debug message level */
 	priv->msg_enable = RAVB_DEF_MSG_ENABLE;
 
@@ -3179,6 +3173,10 @@ static int ravb_probe(struct platform_device *pdev)
 		if (num_present_cpus() == 1)
 			netif_threaded_enable(ndev);
 	}
+
+	error = ravb_setup_irqs(priv);
+	if (error)
+		goto out_napi_del;
 
 	/* Network device register */
 	error = register_netdev(ndev);
