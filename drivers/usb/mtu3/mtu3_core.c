@@ -150,11 +150,23 @@ static void mtu3_dev_power_on(struct mtu3 *mtu)
 		mtu3_clrbits(ibase, SSUSB_U3_CTRL(0), SSUSB_U3_PORT_PDN);
 
 	mtu3_clrbits(ibase, SSUSB_U2_CTRL(0), SSUSB_U2_PORT_PDN);
+
+	if (mtu->ssusb->force_vbus) {
+		/* Select the device MAC's forced VBUS instead of the OTG input. */
+		mtu3_clrbits(ibase, SSUSB_U2_CTRL(0), SSUSB_U2_PORT_OTG_SEL);
+		mtu3_setbits(mtu->mac_base, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);
+	}
 }
 
 static void mtu3_dev_power_down(struct mtu3 *mtu)
 {
 	void __iomem *ibase = mtu->ippc_base;
+
+	if (mtu->ssusb->force_vbus) {
+		if (mtu->ssusb->dr_mode == USB_DR_MODE_OTG)
+			mtu3_setbits(ibase, SSUSB_U2_CTRL(0), SSUSB_U2_PORT_OTG_SEL);
+		mtu3_clrbits(mtu->mac_base, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);
+	}
 
 	if (mtu->u3_capable)
 		mtu3_setbits(ibase, SSUSB_U3_CTRL(0), SSUSB_U3_PORT_PDN);
@@ -376,7 +388,7 @@ void mtu3_stop(struct mtu3 *mtu)
 
 	mtu3_intr_disable(mtu);
 
-	if (mtu->softconnect)
+	if (mtu->pullup)
 		mtu3_dev_on_off(mtu, 0);
 
 	mtu->is_active = 0;
@@ -660,7 +672,6 @@ static void mtu3_regs_init(struct mtu3 *mtu)
 
 	/* U2/U3 detected by HW */
 	mtu3_writel(mbase, U3D_DEVICE_CONF, 0);
-	/* vbus detected by HW */
 	mtu3_clrbits(mbase, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);
 	/* use new QMU format when HW version >= 0x1003 */
 	if (mtu->gen2cp)
@@ -1020,11 +1031,11 @@ bool ssusb_gadget_ip_sleep_check(struct ssusb_mtk *ssusb)
 	struct mtu3 *mtu = ssusb->u3d;
 
 	/* host only, should wait for ip sleep */
-	if (!mtu)
+	if (!mtu || !mtu->is_active)
 		return true;
 
 	/* device is started and pullup D+, ip can sleep */
-	if (mtu->is_active && mtu->pullup)
+	if (mtu->pullup)
 		return true;
 
 	/* ip can't sleep if not pullup D+ when support device mode */
@@ -1035,7 +1046,7 @@ int ssusb_gadget_suspend(struct ssusb_mtk *ssusb, pm_message_t msg)
 {
 	struct mtu3 *mtu = ssusb->u3d;
 
-	if (!mtu->gadget_driver)
+	if (!mtu->gadget_driver || !mtu->is_active)
 		return 0;
 
 	/* Prevent runtime suspend when active connection exists */
@@ -1056,7 +1067,7 @@ int ssusb_gadget_resume(struct ssusb_mtk *ssusb, pm_message_t msg)
 {
 	struct mtu3 *mtu = ssusb->u3d;
 
-	if (!mtu->gadget_driver)
+	if (!mtu->gadget_driver || !mtu->is_active)
 		return 0;
 
 	mtu3_dev_resume(mtu);

@@ -590,7 +590,9 @@ static int mtu3_gadget_stop(struct usb_gadget *g)
 
 	spin_lock_irqsave(&mtu->lock, flags);
 
-	stop_activity(mtu);
+	if (mtu->is_active)
+		stop_activity(mtu);
+	mtu->softconnect = 0;
 	mtu->gadget_driver = NULL;
 
 	if (mtu->ssusb->dr_mode == USB_DR_MODE_PERIPHERAL)
@@ -647,6 +649,37 @@ static void mtu3_state_reset(struct mtu3 *mtu)
 	mtu->u2_enable = 0;
 	mtu->delayed_status = false;
 	mtu->test_mode = false;
+}
+
+void mtu3_gadget_start_session(struct mtu3 *mtu)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&mtu->lock, flags);
+	mtu3_start(mtu);
+	spin_unlock_irqrestore(&mtu->lock, flags);
+
+	usb_udc_vbus_handler_sync(&mtu->g, true);
+}
+
+void mtu3_gadget_stop_session(struct mtu3 *mtu)
+{
+	unsigned long flags;
+
+	/* Gadget functions may disable endpoints in their disconnect callback. */
+	disable_irq(mtu->irq);
+	usb_udc_vbus_handler_sync(&mtu->g, false);
+
+	spin_lock_irqsave(&mtu->lock, flags);
+	mtu->connected = false;
+	mtu->g.speed = USB_SPEED_UNKNOWN;
+	stop_activity(mtu);
+	mtu3_state_reset(mtu);
+	usb_gadget_set_state(&mtu->g, USB_STATE_NOTATTACHED);
+	mtu3_stop(mtu);
+	spin_unlock_irqrestore(&mtu->lock, flags);
+
+	enable_irq(mtu->irq);
 }
 
 static void init_hw_ep(struct mtu3 *mtu, struct mtu3_ep *mep,
