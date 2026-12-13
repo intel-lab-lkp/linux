@@ -17,6 +17,7 @@
 #include <linux/uaccess.h>
 #include <linux/gpio/driver.h>
 #include <linux/gpio/consumer.h>
+#include <clocksource/arm_arch_timer.h>
 
 #define HTE_SUSPEND	0
 
@@ -114,6 +115,7 @@ struct tegra_hte_line_mapped {
 struct tegra_hte_line_data {
 	unsigned long flags;
 	void *data;
+	u64 en_tsc;
 };
 
 struct tegra_hte_data {
@@ -609,7 +611,23 @@ static int tegra_hte_en_dis_common(struct hte_chip *chip, u32 line_id, bool en)
 		val = val | (1 << line_bit);
 	else
 		val = val & (~(1 << line_bit));
+	/*
+	 * Writing to the enable register can make the GTE capture a timestamp
+	 * for the line. tegra_hte_read_fifo() drops timestamps <= en_tsc, so
+	 * U64_MAX drops all of them until an enable sets the cutoff below.
+	 */
+	if (gs->line_data)
+		WRITE_ONCE(gs->line_data[line_id].en_tsc, U64_MAX);
 	tegra_hte_writel(gs, reg, val);
+	if (en && gs->line_data) {
+		/*
+		 * Flush the write to the GTE, then take the cutoff from the
+		 * system counter, which the GTE timestamps with.
+		 */
+		tegra_hte_readl(gs, reg);
+		WRITE_ONCE(gs->line_data[line_id].en_tsc,
+			   arch_timer_read_counter());
+	}
 
 	spin_unlock(&gs->sl[slice].s_lock);
 
@@ -687,7 +705,12 @@ static int tegra_hte_release(struct hte_chip *chip, struct hte_ts_desc *desc,
 		gs->line_data[line_id].flags = 0;
 	}
 
-	return tegra_hte_en_dis_common(chip, line_id, false);
+	ret = tegra_hte_en_dis_common(chip, line_id, false);
+	/* wait for a handler that accepted a timestamp before the disable */
+	if (!ret)
+		synchronize_irq(gs->hte_irq);
+
+	return ret;
 }
 
 static int tegra_hte_clk_src_info(struct hte_chip *chip,
@@ -742,10 +765,13 @@ static void tegra_hte_read_fifo(struct tegra_hte_soc *gs)
 		while (acv) {
 			bit_index = __builtin_ctz(acv);
 			line_id = bit_index + (slice << 5);
+			acv &= ~BIT(bit_index);
+			if (gs->line_data &&
+			    tsc <= READ_ONCE(gs->line_data[line_id].en_tsc))
+				continue;
 			el.tsc = tsc << tsc_ns_shift;
 			el.raw_level = tegra_hte_get_level(gs, line_id);
 			hte_push_ts_ns(gs->chip, line_id, &el);
-			acv &= ~BIT(bit_index);
 		}
 		tegra_hte_writel(gs, HTE_TECMD, HTE_TECMD_CMD_POP);
 	}
