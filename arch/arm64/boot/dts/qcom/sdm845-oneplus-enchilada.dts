@@ -16,8 +16,9 @@
 	battery: battery {
 		compatible = "simple-battery";
 
-		charge-full-design-microamp-hours = <3300000>;
-		voltage-min-design-microvolt = <3400000>;
+		charge-full-design-microamp-hours = <3240000>;
+		energy-full-design-microwatt-hours = <12474000>;
+		voltage-min-design-microvolt = <3200000>;
 		voltage-max-design-microvolt = <4400000>;
 
 		/*
