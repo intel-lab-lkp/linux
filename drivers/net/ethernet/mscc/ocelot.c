@@ -2250,7 +2250,19 @@ int ocelot_port_bridge_join(struct ocelot *ocelot, int port,
 	if (br_vlan_enabled(bridge))
 		return 0;
 
-	return ocelot_add_vlan_unaware_pvid(ocelot, port, bridge);
+	err = ocelot_add_vlan_unaware_pvid(ocelot, port, bridge);
+	if (err) {
+		mutex_lock(&ocelot->fwd_domain_lock);
+
+		ocelot_port->bridge = NULL;
+		ocelot_port->bridge_num = -1;
+
+		ocelot_apply_bridge_fwd_mask(ocelot, false);
+
+		mutex_unlock(&ocelot->fwd_domain_lock);
+	}
+
+	return err;
 }
 EXPORT_SYMBOL(ocelot_port_bridge_join);
 
