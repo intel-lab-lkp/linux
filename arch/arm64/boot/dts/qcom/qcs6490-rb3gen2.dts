@@ -914,6 +914,8 @@
 			ranges;
 			bus-range = <0x4 0xff>;
 			reset-gpios = <&tc9563 3 GPIO_ACTIVE_LOW>;
+			/* The USB controller dies if the link enters L1 */
+			aspm-no-l1;
 
 			/* Renesas μPD720201 PCIe USB3.0 Host Controller */
 			usb-controller@0,0 {
