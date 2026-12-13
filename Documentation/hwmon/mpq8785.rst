@@ -7,6 +7,7 @@ Supported chips:
 
   * MPS MPM3695 family
   * MPS MPM82504
+  * MPS MPQ8645P
   * MPS MPQ8785
 
     Prefix: 'mpq8785'
@@ -31,6 +32,12 @@ to provide 50A, 75A, or 100A of output current for flexible configurations.
 The device can also operate in parallel with the MPM3695-100 and additional
 MPM82504 devices to provide a higher output current. The MPM82504 operates
 at high efficiency across a wide load range.
+
+The MPQ8645P is a fully integrated, PMBus-compatible, high-frequency, synchronous
+buck converter. The MPQ8645P offers a very compact solution that achieves up to
+30A of output current per phase, with excellent load and line regulation over a
+wide input supply range. The MPQ8645P operates at high efficiency over a wide
+output current load range.
 
 The MPQ8785 is a fully integrated, PMBus-compatible, high-frequency, synchronous
 buck converter. The MPQ8785 offers a very compact solution that achieves up to
