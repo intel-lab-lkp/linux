@@ -59,6 +59,31 @@ static int vendor_command(struct usb_device *dev, unsigned char request,
 			       USB_CTRL_GET_TIMEOUT);
 }
 
+/*
+ * Read one byte from the device. The device returns it in the second byte of
+ * the reply, so a reply shorter than two bytes does not contain it.
+ */
+static int cytherm_read_byte(struct usb_cytherm *cytherm, unsigned char request,
+			     unsigned char value)
+{
+	unsigned char *buffer;
+	int retval;
+
+	buffer = kmalloc(8, GFP_KERNEL);
+	if (!buffer)
+		return -ENOMEM;
+
+	retval = vendor_command(cytherm->udev, request, value, 0, buffer, 8);
+	if (retval >= 2)
+		retval = buffer[1];
+	else if (retval >= 0)
+		retval = -EIO;
+
+	kfree(buffer);
+
+	return retval;
+}
+
 
 
 #define BRIGHTNESS 0x2c     /* RAM location for brightness value */
@@ -115,33 +140,20 @@ static DEVICE_ATTR_RW(brightness);
 
 static ssize_t temp_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
-
 	struct usb_interface *intf = to_usb_interface(dev);
 	struct usb_cytherm *cytherm = usb_get_intfdata(intf);
-
-	int retval;
-	unsigned char *buffer;
-
 	int temp, sign;
-   
-	buffer = kmalloc(8, GFP_KERNEL);
-	if (!buffer)
-		return 0;
 
 	/* read temperature */
-	retval = vendor_command(cytherm->udev, READ_RAM, TEMP, 0, buffer, 8);
-	if (retval)
-		dev_dbg(&cytherm->udev->dev, "retval = %d\n", retval);
-	temp = buffer[1];
-   
-	/* read sign */
-	retval = vendor_command(cytherm->udev, READ_RAM, SIGN, 0, buffer, 8);
-	if (retval)
-		dev_dbg(&cytherm->udev->dev, "retval = %d\n", retval);
-	sign = buffer[1];
+	temp = cytherm_read_byte(cytherm, READ_RAM, TEMP);
+	if (temp < 0)
+		return temp;
 
-	kfree(buffer);
-   
+	/* read sign */
+	sign = cytherm_read_byte(cytherm, READ_RAM, SIGN);
+	if (sign < 0)
+		return sign;
+
 	return sprintf(buf, "%c%i.%i", sign ? '-' : '+', temp >> 1,
 		       5*(temp - ((temp >> 1) << 1)));
 }
@@ -152,25 +164,14 @@ static DEVICE_ATTR_RO(temp);
 
 static ssize_t button_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
-
 	struct usb_interface *intf = to_usb_interface(dev);
 	struct usb_cytherm *cytherm = usb_get_intfdata(intf);
-
 	int retval;
-	unsigned char *buffer;
-
-	buffer = kmalloc(8, GFP_KERNEL);
-	if (!buffer)
-		return 0;
 
 	/* check button */
-	retval = vendor_command(cytherm->udev, READ_RAM, BUTTON, 0, buffer, 8);
-	if (retval)
-		dev_dbg(&cytherm->udev->dev, "retval = %d\n", retval);
-   
-	retval = buffer[1];
-
-	kfree(buffer);
+	retval = cytherm_read_byte(cytherm, READ_RAM, BUTTON);
+	if (retval < 0)
+		return retval;
 
 	if (retval)
 		return sprintf(buf, "1");
@@ -184,21 +185,11 @@ static ssize_t port0_show(struct device *dev, struct device_attribute *attr, cha
 {
 	struct usb_interface *intf = to_usb_interface(dev);
 	struct usb_cytherm *cytherm = usb_get_intfdata(intf);
-
 	int retval;
-	unsigned char *buffer;
 
-	buffer = kmalloc(8, GFP_KERNEL);
-	if (!buffer)
-		return 0;
-
-	retval = vendor_command(cytherm->udev, READ_PORT, 0, 0, buffer, 8);
-	if (retval)
-		dev_dbg(&cytherm->udev->dev, "retval = %d\n", retval);
-
-	retval = buffer[1];
-
-	kfree(buffer);
+	retval = cytherm_read_byte(cytherm, READ_PORT, 0);
+	if (retval < 0)
+		return retval;
 
 	return sprintf(buf, "%d", retval);
 }
@@ -239,21 +230,11 @@ static ssize_t port1_show(struct device *dev, struct device_attribute *attr, cha
 {
 	struct usb_interface *intf = to_usb_interface(dev);
 	struct usb_cytherm *cytherm = usb_get_intfdata(intf);
-
 	int retval;
-	unsigned char *buffer;
 
-	buffer = kmalloc(8, GFP_KERNEL);
-	if (!buffer)
-		return 0;
-
-	retval = vendor_command(cytherm->udev, READ_PORT, 1, 0, buffer, 8);
-	if (retval)
-		dev_dbg(&cytherm->udev->dev, "retval = %d\n", retval);
-   
-	retval = buffer[1];
-
-	kfree(buffer);
+	retval = cytherm_read_byte(cytherm, READ_PORT, 1);
+	if (retval < 0)
+		return retval;
 
 	return sprintf(buf, "%d", retval);
 }
