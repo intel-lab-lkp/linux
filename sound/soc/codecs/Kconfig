@@ -2959,6 +2959,16 @@ config SND_SOC_MT6358
 	  Enable support for the platform which uses MT6358 as
 	  external codec device.
 
+config SND_SOC_MT6338
+	tristate "MediaTek MT6338 analog microphone codec"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  Enable support for the MediaTek MT6338 audio codec, found on
+	  boards with the MediaTek Dimensity 9000 (MT6983). Only analog
+	  microphone capture is supported: the codec returns it to the AFE
+	  of the SoC over the MTKAIF interface.
+
 config SND_SOC_MT6359
 	tristate "MediaTek MT6359 Codec"
 	depends on MTK_PMIC_WRAP
