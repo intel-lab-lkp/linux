@@ -1319,12 +1319,27 @@ static int yt921x_isolate(struct yt921x_priv *priv, int port)
 	return 0;
 }
 
+static u32
+dsa_lag_ports(struct dsa_switch *ds, const struct dsa_lag *lag)
+{
+	struct dsa_port *dp;
+	u32 mask = 0;
+
+	dsa_lag_foreach_port(dp, ds->dst, lag)
+		if (dp->ds == ds)
+			mask |= BIT(dp->index);
+
+	return mask;
+}
+
 /* Make sure to include the CPU port in ports_mask, or your bridge will
  * not have it.
  */
 static int yt921x_bridge(struct yt921x_priv *priv, u16 ports_mask)
 {
 	unsigned long targets_mask = ports_mask & ~dsa_cpu_ports(&priv->ds);
+	struct dsa_switch *ds = &priv->ds;
+	struct dsa_port *dp;
 	u32 isolated_mask;
 	u32 ctrl;
 	int port;
@@ -1338,20 +1353,23 @@ static int yt921x_bridge(struct yt921x_priv *priv, u16 ports_mask)
 			isolated_mask |= BIT(port);
 	}
 
+	dp = dsa_to_port(ds, port);
+
 	/* Block from non-cpu bridge ports ... */
 	for_each_set_bit(port, &targets_mask, YT921X_PORT_NUM) {
 		struct yt921x_port *pp = &priv->ports[port];
+		u32 lag_mask;
+
+		lag_mask = dp->lag ? dsa_lag_ports(ds, dp->lag) : BIT(port);
 
 		/* to non-bridge ports */
 		ctrl = ~ports_mask;
 		/* to isolated ports when isolated */
 		if (pp->isolated)
 			ctrl |= isolated_mask;
-		/* to itself when non-hairpin */
+		/* to itself (or LAG members) when non-hairpin */
 		if (!pp->hairpin)
-			ctrl |= BIT(port);
-		else
-			ctrl &= ~BIT(port);
+			ctrl |= lag_mask;
 
 		res = yt921x_reg_write(priv, YT921X_PORTn_ISOLATION(port),
 				       ctrl);
