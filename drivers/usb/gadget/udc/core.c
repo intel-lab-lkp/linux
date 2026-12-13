@@ -1194,6 +1194,28 @@ void usb_udc_vbus_handler(struct usb_gadget *gadget, bool status)
 EXPORT_SYMBOL_GPL(usb_udc_vbus_handler);
 
 /**
+ * usb_udc_vbus_handler_sync - process a VBUS change before returning
+ * @gadget: gadget whose VBUS status changed
+ * @status: new VBUS status
+ *
+ * Use from sleepable context when the UDC must complete the gadget's
+ * disconnect callback before losing access to its endpoint registers.
+ */
+void usb_udc_vbus_handler_sync(struct usb_gadget *gadget, bool status)
+{
+	struct usb_udc *udc = gadget->udc;
+
+	if (!udc)
+		return;
+
+	mutex_lock(&udc->connect_lock);
+	udc->vbus = status;
+	usb_udc_connect_control_locked(udc);
+	mutex_unlock(&udc->connect_lock);
+}
+EXPORT_SYMBOL_GPL(usb_udc_vbus_handler_sync);
+
+/**
  * usb_gadget_udc_reset - notifies the udc core that bus reset occurs
  * @gadget: The gadget which bus reset occurs
  * @driver: The gadget driver we want to notify

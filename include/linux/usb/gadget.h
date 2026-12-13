@@ -980,6 +980,7 @@ extern int usb_gadget_ep_match_desc(struct usb_gadget *gadget,
 
 /* utility to update vbus status for udc core, it may be scheduled */
 extern void usb_udc_vbus_handler(struct usb_gadget *gadget, bool status);
+void usb_udc_vbus_handler_sync(struct usb_gadget *gadget, bool status);
 
 /*-------------------------------------------------------------------------*/
 
