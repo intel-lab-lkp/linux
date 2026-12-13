@@ -2063,6 +2063,17 @@ config SENSORS_RASPBERRYPI_HWMON
 	  This driver can also be built as a module. If so, the module
 	  will be called raspberrypi-hwmon.
 
+config SENSORS_RP1_ADC
+	tristate "Raspberry Pi RP1 ADC and temperature sensor"
+	depends on MISC_RP1 || COMPILE_TEST
+	help
+	  If you say yes here you get support for the ADC of the Raspberry
+	  Pi RP1 I/O controller, as found on the Raspberry Pi 5. It monitors
+	  four analog inputs and the RP1 die temperature.
+
+	  This driver can also be built as a module. If so, the module
+	  will be called rp1-adc.
+
 config SENSORS_SL28CPLD
 	tristate "Kontron sl28cpld hardware monitoring driver"
 	depends on MFD_SL28CPLD || COMPILE_TEST

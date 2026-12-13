@@ -23467,6 +23467,8 @@ M:	Cheng-Yang Chou <cheng-yang.chou@linux.dev>
 L:	linux-hwmon@vger.kernel.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/hwmon/raspberrypi,rp1-adc.yaml
+F:	Documentation/hwmon/rp1-adc.rst
+F:	drivers/hwmon/rp1-adc.c
 
 RASPBERRY PI RP1 PCI DRIVER
 M:	Andrea della Porta <andrea.porta@suse.com>
