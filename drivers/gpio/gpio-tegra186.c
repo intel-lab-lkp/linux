@@ -345,6 +345,11 @@ static int tegra186_gpio_en_hw_ts(struct gpio_chip *gc, u32 offset,
 		return -EINVAL;
 
 	value = readl(base + TEGRA186_GPIO_ENABLE_CONFIG);
+	/* neither edge: the trigger bits may belong to an IRQ on the line */
+	if (flags & (HTE_RISING_EDGE_TS | HTE_FALLING_EDGE_TS)) {
+		value &= ~TEGRA186_GPIO_ENABLE_CONFIG_TRIGGER_TYPE_MASK;
+		value &= ~TEGRA186_GPIO_ENABLE_CONFIG_TRIGGER_LEVEL;
+	}
 	value |= TEGRA186_GPIO_ENABLE_CONFIG_TIMESTAMP_FUNC;
 
 	if (flags == HTE_BOTH_EDGES) {
