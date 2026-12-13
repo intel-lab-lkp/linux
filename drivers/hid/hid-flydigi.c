@@ -535,6 +535,7 @@ static void flydigi_remove(struct hid_device *hdev)
 
 static const struct hid_device_id flydigi_devices[] = {
 	{ HID_USB_DEVICE(USB_VENDOR_ID_FLYDIGI, USB_DEVICE_ID_FLYDIGI_APEX5) },
+	{ HID_USB_DEVICE(USB_VENDOR_ID_FLYDIGI, USB_DEVICE_ID_FLYDIGI_APEX6) },
 	{ }
 };
 MODULE_DEVICE_TABLE(hid, flydigi_devices);

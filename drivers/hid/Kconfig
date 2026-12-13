@@ -390,9 +390,9 @@ config HID_FLYDIGI
 	depends on USB_HID
 	select POWER_SUPPLY
 	help
-	  Provides battery support for Flydigi Apex 5 controllers over their
-	  USB dongle or a USB cable. The battery is exposed as a power supply.
-	  Gamepad input itself is handled by the xpad driver.
+	  Provides battery support for Flydigi Apex 5 and Apex 6 controllers
+	  over their USB dongle or a USB cable. The battery is exposed as a
+	  power supply. Gamepad input itself is handled by the xpad driver.
 
 	  To compile this driver as a module, choose M here: the module
 	  will be called hid-flydigi.
