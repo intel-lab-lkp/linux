@@ -2853,13 +2853,15 @@ repeat:
 	 * First make sure individual recovery_offsets are correct
 	 * curr_resync_completed can only be used during recovery.
 	 * During reshape/resync it might use array-addresses rather
-	 * that device addresses.
+	 * than device addresses. MD_RECOVERY_RECOVER can be set
+	 * during a resync too, see md_error().
 	 */
 	rdev_for_each(rdev, mddev) {
 		if (rdev->raid_disk >= 0 &&
 		    mddev->delta_disks >= 0 &&
 		    test_bit(MD_RECOVERY_RUNNING, &mddev->recovery) &&
 		    test_bit(MD_RECOVERY_RECOVER, &mddev->recovery) &&
+		    !test_bit(MD_RECOVERY_SYNC, &mddev->recovery) &&
 		    !test_bit(MD_RECOVERY_RESHAPE, &mddev->recovery) &&
 		    !test_bit(Journal, &rdev->flags) &&
 		    !test_bit(In_sync, &rdev->flags) &&
