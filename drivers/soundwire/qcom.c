@@ -233,6 +233,8 @@ struct qcom_swrm_ctrl {
 	u32 ee;
 	unsigned int version;
 	int wake_irq;
+	/* wake_irq mask/unmask lock */
+	struct mutex wake_irq_lock;
 	int num_din_ports;
 	int num_dout_ports;
 	int nports;
@@ -778,6 +780,20 @@ static int qcom_swrm_enumerate(struct sdw_bus *bus)
 	return 0;
 }
 
+static void qcom_swrm_mask_wake_irq(struct qcom_swrm_ctrl *ctrl)
+{
+	guard(mutex)(&ctrl->wake_irq_lock);
+	if (!irqd_irq_disabled(irq_get_irq_data(ctrl->wake_irq)))
+		disable_irq_nosync(ctrl->wake_irq);
+}
+
+static void qcom_swrm_unmask_wake_irq(struct qcom_swrm_ctrl *ctrl)
+{
+	guard(mutex)(&ctrl->wake_irq_lock);
+	if (irqd_irq_disabled(irq_get_irq_data(ctrl->wake_irq)))
+		enable_irq(ctrl->wake_irq);
+}
+
 static irqreturn_t qcom_swrm_wake_irq_handler(int irq, void *dev_id)
 {
 	struct qcom_swrm_ctrl *ctrl = dev_id;
@@ -792,10 +808,8 @@ static irqreturn_t qcom_swrm_wake_irq_handler(int irq, void *dev_id)
 		return ret;
 	}
 
-	if (ctrl->wake_irq > 0) {
-		if (!irqd_irq_disabled(irq_get_irq_data(ctrl->wake_irq)))
-			disable_irq_nosync(ctrl->wake_irq);
-	}
+	if (ctrl->wake_irq > 0)
+		qcom_swrm_mask_wake_irq(ctrl);
 
 	pm_runtime_mark_last_busy(ctrl->dev);
 	pm_runtime_put_autosuspend(ctrl->dev);
@@ -1901,6 +1915,7 @@ static int qcom_swrm_probe(struct platform_device *pdev)
 	ctrl->dev = dev;
 	dev_set_drvdata(&pdev->dev, ctrl);
 	mutex_init(&ctrl->port_lock);
+	mutex_init(&ctrl->wake_irq_lock);
 	init_completion(&ctrl->broadcast);
 	init_completion(&ctrl->enumeration);
 
@@ -2091,10 +2106,8 @@ static int swrm_runtime_resume(struct device *dev)
 	if (ctrl->mm_role == QCOM_SWRM_MM_DEPENDENT)
 		return clk_prepare_enable(ctrl->hclk);
 
-	if (ctrl->wake_irq > 0) {
-		if (!irqd_irq_disabled(irq_get_irq_data(ctrl->wake_irq)))
-			disable_irq_nosync(ctrl->wake_irq);
-	}
+	if (ctrl->wake_irq > 0)
+		qcom_swrm_mask_wake_irq(ctrl);
 
 	clk_prepare_enable(ctrl->hclk);
 	enable_irq(ctrl->irq);
@@ -2200,8 +2213,22 @@ static int swrm_runtime_suspend(struct device *dev)
 
 	usleep_range(300, 305);
 
+	if (ctrl->wake_irq > 0)
+		qcom_swrm_unmask_wake_irq(ctrl);
+
+	return 0;
+}
+
+static int swrm_resume(struct device *dev)
+{
+	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(dev);
+
 	if (ctrl->wake_irq > 0) {
-		if (irqd_irq_disabled(irq_get_irq_data(ctrl->wake_irq)))
+		synchronize_irq(ctrl->wake_irq);
+		/* a runtime resume masks it under the same lock */
+		guard(mutex)(&ctrl->wake_irq_lock);
+		if (pm_runtime_status_suspended(dev) &&
+		    irqd_irq_disabled(irq_get_irq_data(ctrl->wake_irq)))
 			enable_irq(ctrl->wake_irq);
 	}
 
@@ -2209,6 +2236,7 @@ static int swrm_runtime_suspend(struct device *dev)
 }
 
 static const struct dev_pm_ops swrm_dev_pm_ops = {
+	SYSTEM_SLEEP_PM_OPS(NULL, swrm_resume)
 	RUNTIME_PM_OPS(swrm_runtime_suspend, swrm_runtime_resume, NULL)
 };
 
