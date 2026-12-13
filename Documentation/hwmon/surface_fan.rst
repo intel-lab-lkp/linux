@@ -5,7 +5,11 @@ Kernel driver surface_fan
 
 Supported Devices:
 
+  * Microsoft Surface Pro 8
   * Microsoft Surface Pro 9
+  * Microsoft Surface Pro 10
+  * Microsoft Surface Pro 11
+  * Microsoft Surface Pro 12 (Intel; same SSAM group, untested)
 
 Author: Ivor Wanders <ivor@iwanders.net>
 
@@ -13,7 +17,9 @@ Description
 -----------
 
 This provides monitoring of the fan found in some Microsoft Surface Pro devices,
-like the Surface Pro 9. The fan is always controlled by the onboard controller.
+like the Surface Pro 9.  The fan is normally controlled by the onboard
+controller; on devices that support it, ``fan1_min`` can request a minimum
+speed floor through the EC.
 
 Sysfs interface
 ---------------
@@ -22,4 +28,14 @@ Sysfs interface
 Name                    Perm    Description
 ======================= ======= =========================================
 ``fan1_input``          RO      Current fan speed in RPM.
+``fan1_min``            RW      Requested minimum RPM floor, 0 = default.
 ======================= ======= =========================================
+
+``fan1_min`` is available only where the fan node advertises support
+for the FAN 0x0b minimum-speed command.  It accepts a 16-bit RPM value; 0
+restores the EC default.  Reading it returns the last value written by
+the driver.  No ``fan1_min_alarm`` attribute is provided: this is a
+control setting, not an alarm threshold.
+
+The driver also binds on Surface Laptop 5/6/7 and Laptop Studio 2, where
+only ``fan1_input`` is available.
