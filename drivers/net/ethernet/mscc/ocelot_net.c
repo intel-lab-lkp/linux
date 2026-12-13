@@ -1541,6 +1541,38 @@ static int ocelot_netdevice_changeupper(struct net_device *dev,
 	return notifier_from_errno(err);
 }
 
+static bool ocelot_netdevice_offloads_lag(const struct net_device *dev,
+					  const struct net_device *bond)
+{
+	const struct ocelot_port_private *priv;
+
+	if (!ocelot_netdevice_dev_check(dev))
+		return false;
+
+	priv = netdev_priv(dev);
+
+	return priv->port.bond == bond;
+}
+
+static void ocelot_netdevice_lag_join_undo(struct net_device *dev,
+					   struct net_device *failed,
+					   struct net_device *bridge)
+{
+	struct net_device *lower;
+	struct list_head *iter;
+
+	netdev_for_each_lower_dev(dev, lower, iter) {
+		if (lower == failed)
+			break;
+
+		if (!ocelot_netdevice_offloads_lag(lower, dev))
+			continue;
+
+		ocelot_netdevice_pre_bridge_leave(lower, dev);
+		ocelot_netdevice_bridge_leave(lower, dev, bridge);
+	}
+}
+
 /* Treat CHANGEUPPER events on an offloaded LAG as individual CHANGEUPPER
  * events for the lower physical ports of the LAG.
  * If the LAG upper isn't offloaded, ignore its CHANGEUPPER events.
@@ -1556,18 +1588,18 @@ ocelot_netdevice_lag_changeupper(struct net_device *dev,
 	int err = NOTIFY_DONE;
 
 	netdev_for_each_lower_dev(dev, lower, iter) {
-		struct ocelot_port_private *priv;
-
-		if (!ocelot_netdevice_dev_check(lower))
+		if (!ocelot_netdevice_offloads_lag(lower, dev))
 			continue;
 
-		priv = netdev_priv(lower);
-		if (priv->port.bond != dev)
-			return NOTIFY_OK;
-
 		err = ocelot_netdevice_changeupper(lower, dev, info);
-		if (err)
-			return notifier_from_errno(err);
+		if (!info->linking || !notifier_to_errno(err))
+			continue;
+
+		if (netif_is_bridge_master(info->upper_dev))
+			ocelot_netdevice_lag_join_undo(dev, lower,
+						       info->upper_dev);
+
+		return err;
 	}
 
 	return NOTIFY_DONE;
@@ -1596,14 +1628,8 @@ ocelot_netdevice_lag_prechangeupper(struct net_device *dev,
 	int err = NOTIFY_DONE;
 
 	netdev_for_each_lower_dev(dev, lower, iter) {
-		struct ocelot_port_private *priv;
-
-		if (!ocelot_netdevice_dev_check(lower))
+		if (!ocelot_netdevice_offloads_lag(lower, dev))
 			continue;
-
-		priv = netdev_priv(lower);
-		if (priv->port.bond != dev)
-			return NOTIFY_OK;
 
 		err = ocelot_netdevice_prechangeupper(dev, lower, info);
 		if (err)
