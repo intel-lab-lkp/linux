@@ -33,6 +33,7 @@
 #include <linux/uaccess.h>
 #include <linux/pm_runtime.h>
 #include <linux/ktime.h>
+#include <linux/workqueue.h>
 
 #include <asm/io.h>
 #include <asm/irq.h>
@@ -522,6 +523,7 @@ EXPORT_SYMBOL_NS_GPL(serial8250_clear_fifos, "SERIAL_8250");
 
 static enum hrtimer_restart serial8250_em485_handle_start_tx(struct hrtimer *t);
 static enum hrtimer_restart serial8250_em485_handle_stop_tx(struct hrtimer *t);
+static void serial8250_em485_destroy_work(struct work_struct *work);
 
 void serial8250_clear_and_reinit_fifos(struct uart_8250_port *p)
 {
@@ -571,6 +573,10 @@ static int serial8250_em485_init(struct uart_8250_port *p)
 	/* Port locked to synchronize UART_IER access against the console. */
 	lockdep_assert_held_once(&p->port.lock);
 
+	/* A previous instance is still being released by destroy_work. */
+	if (READ_ONCE(p->em485_zombie))
+		return -EBUSY;
+
 	if (p->em485)
 		goto deassert_rts;
 
@@ -585,12 +591,29 @@ static int serial8250_em485_init(struct uart_8250_port *p)
 	p->em485->port = p;
 	p->em485->active_timer = NULL;
 	p->em485->tx_stopped = true;
+	p->em485->rpm_refs = 0;
 
 deassert_rts:
 	if (p->em485->tx_stopped)
 		p->rs485_stop_tx(p, true);
 
 	return 0;
+}
+
+/*
+ * The noresume references are taken only while the device is already active.
+ * They prevent it from autosuspending before the stop-delay callback has
+ * deasserted RTS.  The asynchronous put is safe in the hardirq callback.
+ */
+static void serial8250_em485_put_rpm_refs(struct uart_8250_port *p,
+					  struct uart_8250_em485 *em485)
+{
+	unsigned int refs = em485->rpm_refs;
+
+	em485->rpm_refs = 0;
+
+	while (refs--)
+		pm_runtime_put_autosuspend(p->port.dev);
 }
 
 /**
@@ -608,16 +631,51 @@ deassert_rts:
  */
 void serial8250_em485_destroy(struct uart_8250_port *p)
 {
+	struct uart_8250_em485 *em485 = p->em485;
+	bool defer = false;
+
 	if (!p->em485)
 		return;
 
-	hrtimer_cancel(&p->em485->start_tx_timer);
-	hrtimer_cancel(&p->em485->stop_tx_timer);
+	em485->active_timer = NULL;
+	em485->tx_stopped = true;
 
-	kfree(p->em485);
+	/*
+	 * hrtimer_cancel() may wait for a callback that takes p->port.lock, so
+	 * it cannot be called here.  Use the non-waiting fast path first.  If a
+	 * callback is already running, detach the instance and let a work item
+	 * cancel it outside the lock.  A detached callback no longer touches the
+	 * hardware.
+	 */
+	if (hrtimer_try_to_cancel(&em485->start_tx_timer) < 0)
+		defer = true;
+	if (hrtimer_try_to_cancel(&em485->stop_tx_timer) < 0)
+		defer = true;
+
+	if (!defer) {
+		serial8250_em485_put_rpm_refs(p, em485);
+		kfree(em485);
+		p->em485 = NULL;
+		return;
+	}
+
+	WRITE_ONCE(p->em485_zombie, em485);
 	p->em485 = NULL;
+	queue_work(system_wq, &p->em485_destroy_work);
 }
 EXPORT_SYMBOL_GPL(serial8250_em485_destroy);
+
+/**
+ * serial8250_em485_destroy_flush() - wait for a detached RS485 instance
+ * @p: uart_8250_port port instance
+ *
+ * This function may sleep and must not be called with p->port.lock held.
+ */
+void serial8250_em485_destroy_flush(struct uart_8250_port *p)
+{
+	flush_work(&p->em485_destroy_work);
+}
+EXPORT_SYMBOL_GPL(serial8250_em485_destroy_flush);
 
 struct serial_rs485 serial8250_em485_supported = {
 	.flags = SER_RS485_ENABLED | SER_RS485_RTS_ON_SEND | SER_RS485_RTS_AFTER_SEND |
@@ -1356,15 +1414,30 @@ static enum hrtimer_restart serial8250_em485_handle_stop_tx(struct hrtimer *t)
 	struct uart_8250_em485 *em485 = container_of(t, struct uart_8250_em485,
 			stop_tx_timer);
 	struct uart_8250_port *p = em485->port;
+	bool put_rpm = false;
 
-	guard(serial8250_rpm)(p);
-	guard(uart_port_lock_irqsave)(&p->port);
+	scoped_guard(uart_port_lock_irqsave, &p->port) {
+		if (p->em485 == em485 &&
+		    em485->active_timer == &em485->stop_tx_timer) {
+			p->rs485_stop_tx(p, true);
+			em485->active_timer = NULL;
+			em485->tx_stopped = true;
+		}
 
-	if (em485->active_timer == &em485->stop_tx_timer) {
-		p->rs485_stop_tx(p, true);
-		em485->active_timer = NULL;
-		em485->tx_stopped = true;
+		/*
+		 * Consume the pin even for a detached timer.  The noresume pin
+		 * keeps the device active through the delay, and the asynchronous
+		 * put is atomic-safe.  Any remaining pins are released by
+		 * destroy_work().
+		 */
+		if (em485->rpm_refs) {
+			em485->rpm_refs--;
+			put_rpm = true;
+		}
 	}
+
+	if (put_rpm)
+		pm_runtime_put_autosuspend(p->port.dev);
 
 	return HRTIMER_NORESTART;
 }
@@ -1388,9 +1461,31 @@ static void __stop_tx_rs485(struct uart_8250_port *p, u64 stop_delay)
 	 * AND flush RX FIFO if required.
 	 */
 	if (stop_delay > 0) {
+		/*
+		 * The hardware is active here because normal TX or stop_tx holds
+		 * the device.  serial8250_rpm_put_tx() may drop the TX reference
+		 * before the stop delay expires, so add a noresume reference that
+		 * is consumed by the callback.  This also keeps a stale callback
+		 * from having to synchronously resume the device in hardirq.
+		 */
+		if (p->capabilities & UART_CAP_RPM) {
+			pm_runtime_get_noresume(p->port.dev);
+			em485->rpm_refs++;
+		}
+
 		em485->active_timer = &em485->stop_tx_timer;
 		hrtimer_start(&em485->stop_tx_timer, ns_to_ktime(stop_delay), HRTIMER_MODE_REL);
 	} else {
+		/*
+		 * A previous stop-delay pin is no longer needed if its timer was
+		 * not running.  If try_to_cancel() reports that the callback is
+		 * already running, leave the pin for that callback.
+		 */
+		if (em485->rpm_refs &&
+		    (em485->active_timer != &em485->stop_tx_timer ||
+		     hrtimer_try_to_cancel(&em485->stop_tx_timer) >= 0))
+			serial8250_em485_put_rpm_refs(p, em485);
+
 		p->rs485_stop_tx(p, true);
 		em485->active_timer = NULL;
 		em485->tx_stopped = true;
@@ -1507,6 +1602,7 @@ static bool start_tx_rs485(struct uart_port *port)
 {
 	struct uart_8250_port *up = up_to_u8250p(port);
 	struct uart_8250_em485 *em485 = up->em485;
+	bool released = false;
 
 	/*
 	 * While serial8250_em485_handle_stop_tx() is a noop if
@@ -1518,9 +1614,19 @@ static bool start_tx_rs485(struct uart_port *port)
 	 * em485->active_timer when &em485->stop_tx_timer is armed again.
 	 */
 	if (em485->active_timer == &em485->stop_tx_timer)
-		hrtimer_try_to_cancel(&em485->stop_tx_timer);
+		released = hrtimer_try_to_cancel(&em485->stop_tx_timer) >= 0;
 
 	em485->active_timer = NULL;
+
+	/*
+	 * If the callback was cancelled successfully it cannot consume the
+	 * noresume reference.  If it is already running, leave the reference for
+	 * that callback.  This also fixes the stale-callback race in which the
+	 * callback could synchronously resume the device before seeing that the
+	 * instance had been detached.
+	 */
+	if (released && em485->rpm_refs)
+		serial8250_em485_put_rpm_refs(up, em485);
 
 	if (em485->tx_stopped) {
 		em485->tx_stopped = false;
@@ -1544,14 +1650,39 @@ static enum hrtimer_restart serial8250_em485_handle_start_tx(struct hrtimer *t)
 			start_tx_timer);
 	struct uart_8250_port *p = em485->port;
 
-	guard(uart_port_lock_irqsave)(&p->port);
+	scoped_guard(uart_port_lock_irqsave, &p->port) {
+		if (p->em485 != em485)
+			return HRTIMER_NORESTART;
 
-	if (em485->active_timer == &em485->start_tx_timer) {
-		__start_tx(&p->port);
-		em485->active_timer = NULL;
+		if (em485->active_timer == &em485->start_tx_timer) {
+			__start_tx(&p->port);
+			em485->active_timer = NULL;
+		}
 	}
 
 	return HRTIMER_NORESTART;
+}
+
+static void serial8250_em485_destroy_work(struct work_struct *work)
+{
+	struct uart_8250_port *p = container_of(work, struct uart_8250_port,
+					       em485_destroy_work);
+	struct uart_8250_em485 *em485 = READ_ONCE(p->em485_zombie);
+
+	if (!em485)
+		return;
+
+	/*
+	 * The port lock is not held here, so waiting for a running callback is
+	 * safe.  The callback has already checked p->em485 before touching the
+	 * hardware and consumes its own noresume reference.
+	 */
+	hrtimer_cancel(&em485->start_tx_timer);
+	hrtimer_cancel(&em485->stop_tx_timer);
+
+	serial8250_em485_put_rpm_refs(p, em485);
+	kfree(em485);
+	WRITE_ONCE(p->em485_zombie, NULL);
 }
 
 static void serial8250_start_tx(struct uart_port *port)
@@ -3236,6 +3367,7 @@ void serial8250_init_port(struct uart_8250_port *up)
 	struct uart_port *port = &up->port;
 
 	spin_lock_init(&port->lock);
+	INIT_WORK(&up->em485_destroy_work, serial8250_em485_destroy_work);
 	port->ctrl_id = 0;
 	port->pm = NULL;
 	port->ops = &serial8250_pops;
