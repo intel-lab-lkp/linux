@@ -17,6 +17,7 @@
 #include <linux/device.h>
 #include <linux/device/devres.h>
 #include <linux/err.h>
+#include <linux/export.h>
 #include <linux/hwmon.h>
 #include <linux/init.h>
 #include <linux/input-event-codes.h>
@@ -38,6 +39,8 @@
 #include <linux/unaligned.h>
 #include <linux/units.h>
 #include <linux/wmi.h>
+
+#include "bitland-mifs-wmi.h"
 
 #define BI_HOTKEY_CODE(id, low, high) \
 	(((u32)(high) << 24) | ((u32)(low) << 16) | ((u32)(id) << 8) | WMI_EVENT_TYPE_HOTKEY)
@@ -280,18 +283,6 @@ struct bitland_mifs_event {
 } __packed;
 
 static BLOCKING_NOTIFIER_HEAD(bitland_notifier_list);
-
-enum bitland_notifier_actions {
-	BITLAND_NOTIFY_KBD_BRIGHTNESS,
-	BITLAND_NOTIFY_PLATFORM_PROFILE,
-	BITLAND_NOTIFY_PLATFORM_PROFILE_CYCLE,
-	BITLAND_NOTIFY_HWMON,
-};
-
-struct bitland_fan_notify_data {
-	int channel; /* 0 = CPU, 1 = GPU */
-	u16 speed;
-};
 
 struct bitland_mifs_wmi_data {
 	struct wmi_device *wdev;
@@ -969,6 +960,20 @@ static const struct key_entry bitland_mifs_wmi_keymap[] = {
 	{ KE_END }
 };
 
+/**
+ * devm_bitland_mifs_register_notifier() - Subscribe to Bitland MIFS events
+ * @dev: Device for resource management
+ * @nb: Notifier block for the events
+ *
+ * Context: Process context. May sleep.
+ * Return: %0 on success or a negative error code on failure.
+ */
+int devm_bitland_mifs_register_notifier(struct device *dev, struct notifier_block *nb)
+{
+	return devm_blocking_notifier_chain_register(dev, &bitland_notifier_list, nb);
+}
+EXPORT_SYMBOL_NS_GPL(devm_bitland_mifs_register_notifier, "BITLAND_MIFS_WMI");
+
 static int bitland_notifier_callback(struct notifier_block *nb,
 				     unsigned long action, void *data)
 {
@@ -1108,9 +1113,7 @@ static int bitland_mifs_wmi_probe(struct wmi_device *wdev, const void *context)
 		return ret;
 
 	drv_data->notifier.notifier_call = bitland_notifier_callback;
-	return devm_blocking_notifier_chain_register(&wdev->dev,
-						     &bitland_notifier_list,
-						     &drv_data->notifier);
+	return devm_bitland_mifs_register_notifier(&wdev->dev, &drv_data->notifier);
 }
 
 static bool bitland_is_ai_key_scancode(unsigned int code)
