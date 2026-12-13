@@ -2310,6 +2310,214 @@ static int quic_sock_set_session_ticket(struct sock *sk, u8 *data, u32 len)
 	return quic_data_dup(quic_ticket(sk), data, len, GFP_KERNEL);
 }
 
+static int quic_sock_set_transport_params_ext(struct sock *sk, u8 *p, u32 len)
+{
+	struct quic_transport_param param = {};
+	u32 errcode;
+	int err;
+
+	if (!quic_is_establishing(sk))
+		return -EINVAL;
+
+	param.remote = 1;
+	err = quic_frame_parse_transport_params_ext(sk, &param, p, len);
+	if (err) {
+		if (err == -EBUSY)
+			return err;
+		errcode = QUIC_TRANSPORT_ERROR_TRANSPORT_PARAM;
+		if (err == -EPROTONOSUPPORT)
+			errcode = QUIC_TRANSPORT_ERROR_VERSION_NEGOTIATION;
+		quic_outq_transmit_close(sk, 0, errcode, QUIC_CRYPTO_INITIAL);
+		return err;
+	}
+
+	quic_sock_apply_transport_param(sk, &param);
+	return 0;
+}
+
+static int quic_sock_set_crypto_secret(struct sock *sk, void *kopt, u32 len)
+{
+	struct quic_path_group *paths = quic_paths(sk);
+	struct quic_packet *packet = quic_packet(sk);
+	struct quic_outqueue *outq = quic_outq(sk);
+	struct quic_inqueue *inq = quic_inq(sk);
+	struct quic_crypto_secret s = {};
+	struct quic_crypto *crypto;
+	struct sk_buff_head tmpq;
+	struct quic_frame *pos;
+	gfp_t gfp = GFP_KERNEL;
+	struct sk_buff *skb;
+	union quic_addr *a;
+	bool cork = false;
+	int err;
+
+	if (!quic_is_establishing(sk))
+		return -EINVAL;
+
+	quic_copy_common(&s, sizeof(s), kopt, len);
+
+	/* Accept only supported levels: Handshake, 0-RTT (Early), or 1-RTT
+	 * (App).  The initial secret was already derived in-kernel using the
+	 * original destination connection ID.
+	 */
+	if (s.level != QUIC_CRYPTO_APP &&
+	    s.level != QUIC_CRYPTO_EARLY &&
+	    s.level != QUIC_CRYPTO_HANDSHAKE) {
+		memzero_explicit(s.secret, sizeof(s.secret));
+		return -EINVAL;
+	}
+
+	crypto = quic_crypto(sk, s.level);
+	if ((s.send ? crypto->send_ready : crypto->recv_ready)) {
+		memzero_explicit(s.secret, sizeof(s.secret));
+		return -EINVAL;
+	}
+
+	/* Install keys into the crypto context. */
+	err = quic_crypto_set_secret(crypto, &s, packet->version);
+	memzero_explicit(s.secret, sizeof(s.secret));
+	if (err)
+		return err;
+
+	if (s.level != QUIC_CRYPTO_APP) {
+		if (s.send) { /* 0-RTT or Handshake send key is ready. */
+			/* If 0-RTT send key is ready, set data_level to EARLY.
+			 * This allows quic_outq_transmit_stream() to emit
+			 * stream frames in 0-RTT packets.
+			 */
+			if (s.level == QUIC_CRYPTO_EARLY) {
+				outq->data_level = QUIC_CRYPTO_EARLY;
+				quic_outq_transmit(sk, gfp);
+			}
+			return 0;
+		}
+		/* 0-RTT or Handshake receive key is ready; decrypt and process
+		 * all buffered 0-RTT or Handshake packets.
+		 */
+		__skb_queue_head_init(&tmpq);
+		skb_queue_splice_init(&packet->backlog_list, &tmpq);
+		while ((skb = __skb_dequeue(&tmpq)) != NULL)
+			quic_packet_process(sk, skb, gfp);
+		/* quic_packet_process() may close socket. */
+		if (quic_is_closed(sk))
+			return -EPIPE;
+		return 0;
+	}
+
+	if (s.send) {
+		/* App send key is ready, set data_level to APP. This allows
+		 * quic_outq_transmit_stream() to emit stream frames in 1-RTT
+		 * packets.
+		 */
+		outq->data_level = QUIC_CRYPTO_APP;
+		if (!crypto->recv_ready)
+			return 0;
+		/* Both send and receive keys are ready; handshake complete. */
+		goto done;
+	}
+
+	/* Free previously stored TLS session ticket and QUIC token data,
+	 * allowing reception of fresh NewSessionTicket message and regular
+	 * token in NEW_TOKEN frames from the peer during handshake completion.
+	 */
+	quic_data_free(quic_ticket(sk));
+	quic_data_free(quic_token(sk));
+	if (!list_empty(&inq->early_list)) {
+		/* If any 0-RTT data was buffered (early_list), move it to the
+		 * main receive list (recv_list) so it becomes available to the
+		 * application.
+		 */
+		list_for_each_entry(pos, &inq->early_list, list)
+			inq->unread_bytes += pos->bytes;
+		list_splice_init(&inq->early_list, &inq->recv_list);
+		sk->sk_data_ready(sk);
+	}
+	/* App receive key is ready; decrypt and process all buffered App/1-RTT
+	 * packets.
+	 */
+	__skb_queue_head_init(&tmpq);
+	skb_queue_splice_init(&packet->backlog_list, &tmpq);
+	while ((skb = __skb_dequeue(&tmpq)) != NULL)
+		quic_packet_process(sk, skb, gfp);
+	if (quic_is_closed(sk)) /* quic_packet_process() may close socket. */
+		return -EPIPE;
+
+	if (!crypto->send_ready)
+		return 0;
+done:
+	/* Both send and receive keys are ready; handshake complete. */
+	if (!quic_is_serv(sk)) {
+		/* Userspace may set app crypto secret before sending handshake
+		 * crypto data. Cork app-level frames if no handshake data has
+		 * been sent yet to avoid flushing them before handshake msgs.
+		 */
+		cork = !quic_crypto(sk, QUIC_CRYPTO_HANDSHAKE)->send_offset;
+		if (!paths->pref_addr)
+			goto out;
+		/* The peer offered a preferred address (stored in path 1).
+		 * Route the new path and set its local address, leaving
+		 * pref_addr set for handshake-done probing; the failure paths
+		 * below clear it to ignore the preferred address.
+		 */
+		if (quic_packet_config(sk, QUIC_CRYPTO_APP, 1)) {
+			paths->pref_addr = 0; /* Ignore preferred address. */
+			goto out;
+		}
+		/* If the local address for new path is different from the
+		 * current one, bind to the new address.
+		 */
+		a = quic_path_saddr(paths, 1);
+		a->v4.sin_port = quic_path_saddr(paths, 0)->v4.sin_port;
+		if (!quic_cmp_sk_addr(sk, quic_path_saddr(paths, 0), a)) {
+			a->v4.sin_port = 0;
+			if (quic_path_bind(sk, paths, 1)) {
+				/* Ignore preferred address. */
+				paths->pref_addr = 0;
+				goto out;
+			}
+		}
+		goto out;
+	}
+
+	/* Clean up transmitted handshake packets and disable handshake keys. */
+	quic_outq_space_discard(sk, QUIC_CRYPTO_HANDSHAKE, gfp);
+	if (paths->pref_addr) {
+		/* If a preferred address is set, bind to it to allow client
+		 * use at any time.
+		 */
+		err = quic_path_bind(sk, paths, 1);
+		if (err)
+			goto err;
+	}
+
+	/* Send NEW_TOKEN and HANDSHAKE_DONE frames (server only). */
+	err = quic_outq_transmit_frame(sk, QUIC_FRAME_NEW_TOKEN, NULL, 0, true,
+				       gfp);
+	if (err)
+		goto err;
+	err = quic_outq_transmit_frame(sk, QUIC_FRAME_HANDSHAKE_DONE, NULL, 0,
+				       true, gfp);
+	if (err)
+		goto err;
+out:
+	quic_crypto_discard(quic_crypto(sk, QUIC_CRYPTO_EARLY));
+	/* Send NEW_CONNECTION_ID frames to reach maximum connection IDs. */
+	err = quic_outq_transmit_new_conn_id(sk, 0, 0, cork, gfp);
+	if (err)
+		goto err;
+	/* Enter established state, and start PLPMTUD timer. */
+	quic_set_state(sk, QUIC_SS_ESTABLISHED);
+	quic_timer_start(sk, QUIC_TIMER_PMTU, paths->plpmtud_interval);
+	/* The server is confirmed now; arm the 1-RTT PTO. */
+	if (quic_is_serv(sk))
+		quic_outq_update_loss_timer(sk);
+	return 0;
+err:
+	quic_outq_transmit_close(sk, 0, QUIC_TRANSPORT_ERROR_INTERNAL,
+				 QUIC_CRYPTO_APP);
+	return err;
+}
+
 /**
  * quic_do_setsockopt - set a QUIC socket option
  * @sk: socket to configure
@@ -2374,6 +2582,14 @@ int quic_do_setsockopt(struct sock *sk, int optname, sockptr_t optval,
 		break;
 	case QUIC_SOCKOPT_SESSION_TICKET:
 		retval = quic_sock_set_session_ticket(sk, kopt, optlen);
+		break;
+	case QUIC_SOCKOPT_TRANSPORT_PARAM_EXT:
+		retval = quic_sock_set_transport_params_ext(sk, kopt, optlen);
+		break;
+	case QUIC_SOCKOPT_CRYPTO_SECRET:
+		retval = quic_sock_set_crypto_secret(sk, kopt, optlen);
+		if (kopt)
+			memzero_explicit(kopt, optlen);
 		break;
 	default:
 		retval = -ENOPROTOOPT;
@@ -2638,6 +2854,35 @@ out:
 	return err;
 }
 
+#define QUIC_TP_EXT_MAX_LEN	512
+
+static int quic_sock_get_transport_params_ext(struct sock *sk, u32 len,
+					      sockptr_t optval,
+					      sockptr_t optlen)
+{
+	struct quic_transport_param param = {};
+	u8 data[QUIC_TP_EXT_MAX_LEN];
+	u32 datalen = 0;
+	int err;
+
+	if (!quic_is_establishing(sk))
+		return -EINVAL;
+
+	quic_sock_fetch_transport_param(sk, &param);
+
+	err = quic_frame_build_transport_params_ext(sk, &param, data, &datalen);
+	if (err)
+		return err;
+	if (len < datalen)
+		return -EINVAL;
+	len = datalen;
+
+	if (copy_to_sockptr(optlen, &len, sizeof(len)) ||
+	    copy_to_sockptr(optval, data, len))
+		return -EFAULT;
+	return 0;
+}
+
 /**
  * quic_do_getsockopt - get a QUIC socket option
  * @sk: socket to query
@@ -2689,6 +2934,10 @@ int quic_do_getsockopt(struct sock *sk, int optname, sockptr_t optval,
 		break;
 	case QUIC_SOCKOPT_SESSION_TICKET:
 		retval = quic_sock_get_session_ticket(sk, len, optval, optlen);
+		break;
+	case QUIC_SOCKOPT_TRANSPORT_PARAM_EXT:
+		retval = quic_sock_get_transport_params_ext(sk, len, optval,
+							    optlen);
 		break;
 	default:
 		retval = -ENOPROTOOPT;
