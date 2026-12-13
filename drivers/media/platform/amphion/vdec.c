@@ -1878,7 +1878,7 @@ static int vdec_get_debug_info(struct vpu_inst *inst, char *str, u32 size, u32 i
 	return num;
 }
 
-static struct vpu_inst_ops vdec_inst_ops = {
+static const struct vpu_inst_ops vdec_inst_ops = {
 	.ctrl_init = vdec_ctrl_init,
 	.check_ready = vdec_check_ready,
 	.buf_done = vdec_buf_done,

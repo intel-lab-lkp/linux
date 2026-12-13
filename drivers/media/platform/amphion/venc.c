@@ -1242,7 +1242,7 @@ static int venc_get_debug_info(struct vpu_inst *inst, char *str, u32 size, u32 i
 	return num;
 }
 
-static struct vpu_inst_ops venc_inst_ops = {
+static const struct vpu_inst_ops venc_inst_ops = {
 	.ctrl_init = venc_ctrl_init,
 	.check_ready = venc_check_ready,
 	.input_done = venc_input_done,
