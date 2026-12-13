@@ -344,14 +344,34 @@ static void md_bitmap_checkfree(struct bitmap_counts *bitmap, unsigned long page
 
 /* IO operations when bitmap is stored near all superblocks */
 
-/* choose a good rdev and read the page from there */
+/*
+ * Choose a good rdev and read the page from there.
+ *
+ * A bit is set on all rdevs before the data is written to any of them, and it
+ * is cleared only after the data has reached all of them, so any copy will do
+ * as long as all rdevs got every update.  An rdev that failed did not, and if
+ * the array stopped before the superblocks recorded that, nothing tells this
+ * rdev from the others.  So with @merge a chunk is clean only if all good
+ * rdevs say so: the bytes from @skip on are ORed from all of them.
+ */
 static int read_sb_page(struct mddev *mddev, loff_t offset,
-		struct page *page, unsigned long index, int size)
+		struct page *page, unsigned long index, int size,
+		bool merge, unsigned int skip)
 {
-
 	sector_t sector = mddev->bitmap_info.offset + offset +
 		index * (PAGE_SIZE / SECTOR_SIZE);
+	unsigned int nbits = (round_up(size, sizeof(long)) - skip) *
+		BITS_PER_BYTE;
+	unsigned long *bits = page_address(page) + skip;
+	struct page *tmp = NULL, *dst = page;
 	struct md_rdev *rdev;
+	int ret = -EIO;
+
+	if (merge) {
+		tmp = alloc_page(GFP_KERNEL);
+		if (!tmp)
+			return -ENOMEM;
+	}
 
 	rdev_for_each(rdev, mddev) {
 		u32 iosize = roundup(size, bdev_logical_block_size(rdev->bdev));
@@ -361,10 +381,20 @@ static int read_sb_page(struct mddev *mddev, loff_t offset,
 		    test_bit(Bitmap_sync, &rdev->flags))
 			continue;
 
-		if (sync_page_io(rdev, sector, iosize, page, REQ_OP_READ, true))
+		if (!sync_page_io(rdev, sector, iosize, dst, REQ_OP_READ, true))
+			continue;
+		if (!merge)
 			return 0;
+
+		if (dst == tmp)
+			bitmap_or(bits, bits, page_address(tmp) + skip, nbits);
+		dst = tmp;
+		ret = 0;
 	}
-	return -EIO;
+
+	if (tmp)
+		__free_page(tmp);
+	return ret;
 }
 
 static struct md_rdev *next_active_rdev(struct md_rdev *rdev, struct mddev *mddev)
@@ -864,7 +894,7 @@ re_read:
 				bitmap, bytes, sb_page);
 	} else {
 		err = read_sb_page(bitmap->mddev, offset, sb_page, 0,
-				   sizeof(bitmap_super_t));
+				   sizeof(bitmap_super_t), false, 0);
 	}
 	if (err)
 		return err;
@@ -1370,8 +1400,11 @@ static int md_bitmap_init_from_disk(struct bitmap *bitmap, sector_t start)
 		if (file)
 			ret = read_file_page(file, i, bitmap, count, page);
 		else
+			/* the bitmap superblock is not part of the bits */
 			ret = read_sb_page(mddev, 0, page, i + node_offset,
-					   count);
+					   count, true,
+					   i == 0 && !mddev->bitmap_info.external ?
+					   sizeof(bitmap_super_t) : 0);
 		if (ret)
 			goto err;
 	}
