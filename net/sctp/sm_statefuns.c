@@ -653,7 +653,7 @@ static bool sctp_auth_chunk_verify(struct net *net, struct sctp_chunk *chunk,
 	 */
 
 	/* Make sure that we and the peer are AUTH capable */
-	if (!net->sctp.auth_enable || !asoc->peer.auth_capable)
+	if (!asoc->ep->auth_enable || !asoc->peer.auth_capable)
 		return false;
 
 	/* set-up our fake chunk so that we can process it */
@@ -1907,7 +1907,9 @@ static enum sctp_disposition sctp_sf_do_dupcook_a(
 		goto nomem;
 
 	if (!sctp_auth_chunk_verify(net, chunk, new_asoc))
-		return SCTP_DISPOSITION_DISCARD;
+		return sctp_sf_pdiscard(net, ep, asoc,
+					SCTP_ST_CHUNK(SCTP_CID_COOKIE_ECHO),
+					chunk, commands);
 
 	/* Make sure no new addresses are being added during the
 	 * restart.  Though this is a pretty complicated attack
@@ -2027,7 +2029,9 @@ static enum sctp_disposition sctp_sf_do_dupcook_b(
 		goto nomem;
 
 	if (!sctp_auth_chunk_verify(net, chunk, new_asoc))
-		return SCTP_DISPOSITION_DISCARD;
+		return sctp_sf_pdiscard(net, ep, asoc,
+					SCTP_ST_CHUNK(SCTP_CID_COOKIE_ECHO),
+					chunk, commands);
 
 	sctp_add_cmd_sf(commands, SCTP_CMD_NEW_STATE,
 			SCTP_STATE(SCTP_STATE_ESTABLISHED));
@@ -2130,7 +2134,9 @@ static enum sctp_disposition sctp_sf_do_dupcook_d(
 	 */
 
 	if (!sctp_auth_chunk_verify(net, chunk, asoc))
-		return SCTP_DISPOSITION_DISCARD;
+		return sctp_sf_pdiscard(net, ep, asoc,
+					SCTP_ST_CHUNK(SCTP_CID_COOKIE_ECHO),
+					chunk, commands);
 
 	/* Don't accidentally move back into established state. */
 	if (asoc->state < SCTP_STATE_ESTABLISHED) {
