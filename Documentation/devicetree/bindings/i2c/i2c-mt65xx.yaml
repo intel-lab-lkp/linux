@@ -12,6 +12,18 @@ description:
 
 allOf:
   - $ref: /schemas/i2c/i2c-controller.yaml#
+  - if:
+      properties:
+        compatible:
+          const: mediatek,mt6983-scp-i2c
+    then:
+      properties:
+        reg:
+          maxItems: 1
+    else:
+      properties:
+        reg:
+          minItems: 2
 
 maintainers:
   - Qii Wang <qii.wang@mediatek.com>
@@ -22,6 +34,7 @@ properties:
       - const: mediatek,mt2712-i2c
       - const: mediatek,mt6577-i2c
       - const: mediatek,mt6589-i2c
+      - const: mediatek,mt6983-scp-i2c
       - const: mediatek,mt7622-i2c
       - const: mediatek,mt7981-i2c
       - const: mediatek,mt7986-i2c
@@ -53,6 +66,7 @@ properties:
       - items:
           - enum:
               - mediatek,mt6878-i2c
+              - mediatek,mt6983-i2c
               - mediatek,mt6991-i2c
               - mediatek,mt8189-i2c
               - mediatek,mt8196-i2c
@@ -64,6 +78,7 @@ properties:
           - const: mediatek,mt8192-i2c
 
   reg:
+    minItems: 1
     items:
       - description: Physical base address
       - description: DMA base address
