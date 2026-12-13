@@ -196,7 +196,8 @@ config NET_DSA_TAG_RTL8_4
 	tristate "Tag driver for Realtek 8 byte protocol 4 tags"
 	help
 	  Say Y or M if you want to enable support for tagging frames for Realtek
-	  switches with 8 byte protocol 4 tags, such as the Realtek RTL8365MB-VC.
+	  switches with 8 byte protocol 4 tags, such as the Realtek RTL8365MB-VC
+	  or the Realtek RTL9607C.
 
 config NET_DSA_TAG_RZN1_A5PSW
 	tristate "Tag driver for Renesas RZ/N1 A5PSW and RZ/T2H, RZ/N2H ETHSW"
