@@ -890,6 +890,34 @@ retry:
 #endif
 
 /*
+ * With AT&T's sources-before-destination order, the memory reference may
+ * not be the first operand: advance @str to the one that carries it.
+ */
+static const char *skip_to_memory_operand(const char *str)
+{
+	const char *start = str;
+	const char *p;
+	int depth = 0;
+	bool mem = false;
+
+	/* @str always ends in a NUL, the NUL case below is the only way out. */
+	for (p = str; ; p++) {
+		if (*p == '(') {
+			depth++;
+			mem = true;
+		} else if (*p == ')') {
+			if (depth > 0)
+				depth--;
+		} else if (*p == ',' && depth == 0) {
+			if (mem)
+				return start;
+			start = p + 1;
+		} else if (*p == '\0')
+			return mem ? start : str;
+	}
+}
+
+/*
  * Get register number and access offset from the given instruction.
  * It assumes AT&T x86 asm format like OFFSET(REG).
  * Fills @reg and @offset when return 0.
@@ -901,6 +929,9 @@ static int extract_reg_offset(const struct arch *arch, const char *str,
 
 	if (arch->objdump.register_char == 0)
 		return -1;
+
+	/* With three or more operands the memory operand is not the first. */
+	str = skip_to_memory_operand(str);
 
 	/*
 	 * It should start from offset, but it's possible to skip 0
