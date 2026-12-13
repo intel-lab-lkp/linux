@@ -9,6 +9,7 @@
 #include <linux/in6.h>
 #include <net/udp.h>
 #include <net/udp_tunnel.h>
+#include <net/dst_metadata.h>
 #include <net/net_namespace.h>
 #include <net/netns/generic.h>
 #include <net/ip6_tunnel.h>
@@ -113,6 +114,23 @@ void udp_tunnel6_xmit_skb(struct dst_entry *dst, struct sock *sk,
 }
 EXPORT_SYMBOL_GPL(udp_tunnel6_xmit_skb);
 
+#ifdef CONFIG_DST_CACHE
+static bool udp_tunnel6_dst_cache_usable(const struct sk_buff *skb,
+					 const struct net_device *dev,
+					 const struct net *net,
+					 const struct dst_cache *dst_cache)
+{
+	const struct ip_tunnel_info *info;
+
+	if (net_eq(net, dev_net(dev)) || net_eq(net, &init_net))
+		return true;
+
+	info = skb_tunnel_info(skb);
+
+	return !info || dst_cache != &info->dst_cache;
+}
+#endif
+
 /**
  *      udp_tunnel6_dst_lookup - perform route lookup on UDP tunnel
  *      @skb: Packet for which lookup is done
@@ -146,6 +164,9 @@ struct dst_entry *udp_tunnel6_dst_lookup(struct sk_buff *skb,
 	struct flowi6 fl6;
 
 #ifdef CONFIG_DST_CACHE
+	if (!udp_tunnel6_dst_cache_usable(skb, dev, net, dst_cache))
+		dst_cache = NULL;
+
 	if (dst_cache) {
 		dst = dst_cache_get_ip6(dst_cache, saddr);
 		if (dst)
