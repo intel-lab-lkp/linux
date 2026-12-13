@@ -144,6 +144,7 @@ DEFINE_EVENT(xhci_log_trb, xhci_queue_trb,
 
 );
 
+#ifdef CONFIG_USB_XHCI_DBGCAP
 DEFINE_EVENT(xhci_log_trb, xhci_dbc_handle_event,
 	TP_PROTO(struct xhci_ring *ring, struct xhci_generic_trb *trb, dma_addr_t dma),
 	TP_ARGS(ring, trb, dma)
@@ -158,6 +159,52 @@ DEFINE_EVENT(xhci_log_trb, xhci_dbc_gadget_ep_queue,
 	TP_PROTO(struct xhci_ring *ring, struct xhci_generic_trb *trb, dma_addr_t dma),
 	TP_ARGS(ring, trb, dma)
 );
+
+DECLARE_EVENT_CLASS(xhci_dbc_log_request,
+	TP_PROTO(struct dbc_request *req),
+	TP_ARGS(req),
+	TP_STRUCT__entry(
+		__field(struct dbc_request *, req)
+		__field(bool, dir)
+		__field(unsigned int, actual)
+		__field(unsigned int, length)
+		__field(int, status)
+	),
+	TP_fast_assign(
+		__entry->req = req;
+		__entry->dir = req->direction;
+		__entry->actual = req->actual;
+		__entry->length = req->length;
+		__entry->status = req->status;
+	),
+	TP_printk("%s: req %p length %u/%u ==> %d",
+		__entry->dir ? "bulk-in" : "bulk-out",
+		__entry->req, __entry->actual,
+		__entry->length, __entry->status
+	)
+);
+
+DEFINE_EVENT(xhci_dbc_log_request, xhci_dbc_alloc_request,
+	TP_PROTO(struct dbc_request *req),
+	TP_ARGS(req)
+);
+
+DEFINE_EVENT(xhci_dbc_log_request, xhci_dbc_free_request,
+	TP_PROTO(struct dbc_request *req),
+	TP_ARGS(req)
+);
+
+DEFINE_EVENT(xhci_dbc_log_request, xhci_dbc_queue_request,
+	TP_PROTO(struct dbc_request *req),
+	TP_ARGS(req)
+);
+
+DEFINE_EVENT(xhci_dbc_log_request, xhci_dbc_giveback_request,
+	TP_PROTO(struct dbc_request *req),
+	TP_ARGS(req)
+);
+
+#endif /* CONFIG_USB_XHCI_DBGCAP */
 
 DECLARE_EVENT_CLASS(xhci_log_free_virt_dev,
 	TP_PROTO(struct xhci_virt_device *vdev),
@@ -596,49 +643,6 @@ DEFINE_EVENT(xhci_log_doorbell, xhci_ring_host_doorbell,
 	     TP_ARGS(slot, doorbell)
 );
 
-DECLARE_EVENT_CLASS(xhci_dbc_log_request,
-	TP_PROTO(struct dbc_request *req),
-	TP_ARGS(req),
-	TP_STRUCT__entry(
-		__field(struct dbc_request *, req)
-		__field(bool, dir)
-		__field(unsigned int, actual)
-		__field(unsigned int, length)
-		__field(int, status)
-	),
-	TP_fast_assign(
-		__entry->req = req;
-		__entry->dir = req->direction;
-		__entry->actual = req->actual;
-		__entry->length = req->length;
-		__entry->status = req->status;
-	),
-	TP_printk("%s: req %p length %u/%u ==> %d",
-		__entry->dir ? "bulk-in" : "bulk-out",
-		__entry->req, __entry->actual,
-		__entry->length, __entry->status
-	)
-);
-
-DEFINE_EVENT(xhci_dbc_log_request, xhci_dbc_alloc_request,
-	TP_PROTO(struct dbc_request *req),
-	TP_ARGS(req)
-);
-
-DEFINE_EVENT(xhci_dbc_log_request, xhci_dbc_free_request,
-	TP_PROTO(struct dbc_request *req),
-	TP_ARGS(req)
-);
-
-DEFINE_EVENT(xhci_dbc_log_request, xhci_dbc_queue_request,
-	TP_PROTO(struct dbc_request *req),
-	TP_ARGS(req)
-);
-
-DEFINE_EVENT(xhci_dbc_log_request, xhci_dbc_giveback_request,
-	TP_PROTO(struct dbc_request *req),
-	TP_ARGS(req)
-);
 #endif /* __XHCI_TRACE_H */
 
 /* this part must be outside header guard */
