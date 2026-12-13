@@ -2117,8 +2117,8 @@ void rtl8821ae_dm_txpower_tracking_callback_thermalmeter(
 			(thermal_value - rtlefuse->eeprom_thermalmeter) :
 			(rtlefuse->eeprom_thermalmeter - thermal_value);
 
-		if (delta >= TXSCALE_TABLE_SIZE)
-			delta = TXSCALE_TABLE_SIZE - 1;
+		if (delta >= TXPWR_TRACK_TABLE_SIZE)
+			delta = TXPWR_TRACK_TABLE_SIZE - 1;
 
 		/*7.1 The Final Power Index = BaseIndex + PowerIndexOffset*/
 
