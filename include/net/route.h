@@ -128,10 +128,14 @@ extern struct ip_rt_acct __percpu *ip_rt_acct;
 struct in_device;
 
 int ip_rt_init(void);
+#if IS_ENABLED(CONFIG_IPV4)
 void rt_cache_flush(struct net *net);
-#ifdef CONFIG_INET
 void rt_flush_dev(struct net_device *dev);
 #else
+static inline void rt_cache_flush(struct net *net)
+{
+}
+
 static inline void rt_flush_dev(struct net_device *dev)
 {
 }
