@@ -4,6 +4,7 @@
  */
 
 #include <linux/bitfield.h>
+#include <linux/log2.h>
 #include <media/v4l2-mem2mem.h>
 
 #include "iris_hfi_gen1.h"
@@ -20,6 +21,64 @@ static void iris_hfi_gen1_update_profile_level(struct iris_inst *inst,
 	struct v4l2_ctrl *ctrl;
 
 	switch (inst->codec) {
+	case V4L2_PIX_FMT_H264:
+		profile_id = V4L2_CID_MPEG_VIDEO_H264_PROFILE;
+		switch (hfi_profile) {
+		case HFI_H264_PROFILE_BASELINE:
+			profile = V4L2_MPEG_VIDEO_H264_PROFILE_BASELINE;
+			break;
+		case HFI_H264_PROFILE_CONSTRAINED_BASE:
+			profile = V4L2_MPEG_VIDEO_H264_PROFILE_CONSTRAINED_BASELINE;
+			break;
+		case HFI_H264_PROFILE_MAIN:
+			profile = V4L2_MPEG_VIDEO_H264_PROFILE_MAIN;
+			break;
+		case HFI_H264_PROFILE_HIGH:
+			profile = V4L2_MPEG_VIDEO_H264_PROFILE_HIGH;
+			break;
+		case HFI_H264_PROFILE_CONSTRAINED_HIGH:
+			profile = V4L2_MPEG_VIDEO_H264_PROFILE_CONSTRAINED_HIGH;
+			break;
+		}
+		level_id = V4L2_CID_MPEG_VIDEO_H264_LEVEL;
+		if (is_power_of_2(hfi_level) && hfi_level <= HFI_H264_LEVEL_52)
+			level = __ffs(hfi_level);
+		break;
+	case V4L2_PIX_FMT_HEVC:
+		profile_id = V4L2_CID_MPEG_VIDEO_HEVC_PROFILE;
+		switch (hfi_profile) {
+		case HFI_HEVC_PROFILE_MAIN:
+			profile = V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN;
+			break;
+		case HFI_HEVC_PROFILE_MAIN10:
+			profile = V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN_10;
+			break;
+		case HFI_HEVC_PROFILE_MAIN_STILL_PIC:
+			profile = V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN_STILL_PICTURE;
+			break;
+		}
+		level_id = V4L2_CID_MPEG_VIDEO_HEVC_LEVEL;
+		if (is_power_of_2(hfi_level) && hfi_level <= HFI_HEVC_LEVEL_62)
+			level = __ffs(hfi_level);
+		break;
+	case V4L2_PIX_FMT_VP9:
+		profile_id = V4L2_CID_MPEG_VIDEO_VP9_PROFILE;
+		switch (hfi_profile) {
+		case HFI_VP9_PROFILE_P0:
+			profile = V4L2_MPEG_VIDEO_VP9_PROFILE_0;
+			break;
+		case HFI_VP9_PROFILE_P2_10B:
+			profile = V4L2_MPEG_VIDEO_VP9_PROFILE_2;
+			break;
+		}
+		level_id = V4L2_CID_MPEG_VIDEO_VP9_LEVEL;
+		if (is_power_of_2(hfi_level) && hfi_level <= HFI_VP9_LEVEL_61) {
+			level = __ffs(hfi_level);
+			/* HFI has no level 5.2 */
+			if (hfi_level >= HFI_VP9_LEVEL_6)
+				level++;
+		}
+		break;
 	case V4L2_PIX_FMT_VP8:
 		/* the firmware reports the VP8 version as the level */
 		profile_id = V4L2_CID_MPEG_VIDEO_VP8_PROFILE;
