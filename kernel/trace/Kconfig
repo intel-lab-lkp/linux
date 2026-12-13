@@ -134,6 +134,15 @@ config BUILDTIME_MCOUNT_SORT
        help
          Sort the mcount_loc section at build time.
 
+config BUILDTIME_MCOUNT_MODULE_WEAK
+       bool
+       default y
+       depends on DYNAMIC_FTRACE && MODULES && X86_64
+       help
+         Drop the mcount_loc entries of weak functions that were
+         overridden from a module when it is linked, as is done for
+         vmlinux.
+
 config TRACER_MAX_TRACE
 	bool
 	select TRACER_SNAPSHOT
