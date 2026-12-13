@@ -10,6 +10,7 @@
 #include <linux/dynamic_queue_limits.h>
 #include <linux/compiler.h>
 #include <linux/export.h>
+#include <linux/sched/clock.h>
 #include <trace/events/napi.h>
 
 #define POSDIFF(A, B) ((int)((A) - (B)) > 0 ? (A) - (B) : 0)
@@ -187,6 +188,90 @@ void dql_completed(struct dql *dql, unsigned int count)
 }
 EXPORT_SYMBOL(dql_completed);
 
+/* local_clock() is in ns.  Shifting by 10 (dividing by 1024) instead of
+ * dividing by NSEC_PER_USEC (1000) is close enough for a coalescing window and
+ * avoids a division, at the cost of a window ~2.4% longer than configured.
+ */
+#define DQL_COAL_NS_TO_USECS_SHIFT	10
+
+/* Slow path of dql_completed_batched(), for a batch of @pending objects that
+ * crossed a step of limit/16 to limit/8 objects or holds more than ->limit
+ * objects
+ */
+bool __dql_completed_batched(struct dql *dql, unsigned int pending)
+{
+	unsigned int usecs = READ_ONCE(dql->coal_usecs);
+	unsigned long now_j;
+	unsigned int now;
+
+	if (!usecs)
+		goto flush;
+
+	/* Always flush more than ->limit, as the queue may be stopped */
+	now = local_clock() >> DQL_COAL_NS_TO_USECS_SHIFT;
+	if (now - dql->coal_last_flush < usecs && pending <= dql->limit)
+		goto hold;
+
+	dql->coal_last_flush = now;
+flush:
+	dql->coal_pending = 0;
+
+	/* dql_completed() reads ->num_queued, which is not reached through the
+	 * completed objects. Pairs with the write barrier with which the
+	 * producer publishes an object after dql_queued().
+	 */
+	smp_rmb();
+	dql_completed(dql, pending);
+
+	/* Check the window once per step of limit/16 to limit/8 objects,
+	 * which is often enough relative to the limit. Without a window the
+	 * step is 1, so that every object is flushed. With stall detection it
+	 * is 1 as well, so that every object takes this slow path and keeps
+	 * ->last_reap current. Each then reads the clock, so stall detection
+	 * makes completions slower. Setting stall_thrs, or coal_usecs to 0,
+	 * in sysfs also sets the shift to 0.
+	 */
+	if (!usecs || READ_ONCE(dql->stall_thrs)) {
+		WRITE_ONCE(dql->coal_step_shift, 0);
+		return true;
+	}
+
+	WRITE_ONCE(dql->coal_step_shift, fls(dql->limit >> 4));
+
+	/* sysfs may have changed a setting and reset the shift since the
+	 * settings were read, so read them again. Pairs with the smp_mb() in
+	 * the sysfs setters: either their reset comes after the store above,
+	 * or the new setting is seen here.
+	 */
+	smp_mb();
+	if (!READ_ONCE(dql->coal_usecs) || READ_ONCE(dql->stall_thrs))
+		WRITE_ONCE(dql->coal_step_shift, 0);
+
+	return true;
+
+hold:
+	/* With stall detection, which sets the shift to 0, keep last_reap
+	 * current for dql_check_stall(), once per jiffy. After a gap that
+	 * counts as a stall, flush instead so that it is detected.
+	 */
+	now_j = jiffies;
+	if (!READ_ONCE(dql->coal_step_shift) && dql->last_reap != now_j) {
+		unsigned short stall_thrs = READ_ONCE(dql->stall_thrs);
+
+		if (unlikely(stall_thrs) &&
+		    time_after_eq(now_j, dql->last_reap + stall_thrs)) {
+			dql->coal_last_flush = now;
+			goto flush;
+		}
+		dql->last_reap = now_j;
+	}
+
+	dql->coal_pending = pending;
+
+	return false;
+}
+EXPORT_SYMBOL(__dql_completed_batched);
+
 void dql_reset(struct dql *dql)
 {
 	/* Reset all dynamic values */
@@ -200,6 +285,8 @@ void dql_reset(struct dql *dql)
 	dql->prev_ovlimit = 0;
 	dql->lowest_slack = UINT_MAX;
 	dql->slack_start_time = jiffies;
+	dql->coal_pending = 0;
+	dql->coal_step_shift = 0;
 
 	dql->last_reap = jiffies;
 	dql->history_head = jiffies / BITS_PER_LONG;
@@ -213,6 +300,7 @@ void dql_init(struct dql *dql, unsigned int hold_time)
 	dql->min_limit = 0;
 	dql->slack_hold_time = hold_time;
 	dql->stall_thrs = 0;
+	dql->coal_usecs = 0;
 	dql_reset(dql);
 }
 EXPORT_SYMBOL(dql_init);
