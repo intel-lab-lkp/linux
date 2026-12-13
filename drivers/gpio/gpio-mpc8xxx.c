@@ -43,6 +43,7 @@ struct mpc8xxx_gpio_chip {
 
 	struct irq_domain *irq;
 	int irqn;
+	bool irq_teardown;
 };
 
 /*
@@ -134,11 +135,12 @@ static void mpc8xxx_irq_unmask(struct irq_data *d)
 
 	raw_spin_lock_irqsave(&mpc8xxx_gc->lock, flags);
 
-	gpio_generic_write_reg(&mpc8xxx_gc->chip,
-			       mpc8xxx_gc->regs + GPIO_IMR,
-		gpio_generic_read_reg(&mpc8xxx_gc->chip,
-				      mpc8xxx_gc->regs + GPIO_IMR)
-		| mpc_pin2mask(irqd_to_hwirq(d)));
+	if (!mpc8xxx_gc->irq_teardown)
+		gpio_generic_write_reg(&mpc8xxx_gc->chip,
+				       mpc8xxx_gc->regs + GPIO_IMR,
+			gpio_generic_read_reg(&mpc8xxx_gc->chip,
+					      mpc8xxx_gc->regs + GPIO_IMR)
+			| mpc_pin2mask(irqd_to_hwirq(d)));
 
 	raw_spin_unlock_irqrestore(&mpc8xxx_gc->lock, flags);
 }
@@ -320,6 +322,26 @@ static const struct of_device_id mpc8xxx_gpio_ids[] = {
 };
 MODULE_DEVICE_TABLE(of, mpc8xxx_gpio_ids);
 
+static void mpc8xxx_irq_mask_all(struct mpc8xxx_gpio_chip *mpc8xxx_gc,
+				 bool teardown)
+{
+	unsigned long flags;
+
+	raw_spin_lock_irqsave(&mpc8xxx_gc->lock, flags);
+	if (teardown)
+		mpc8xxx_gc->irq_teardown = true;
+	gpio_generic_write_reg(&mpc8xxx_gc->chip,
+			       mpc8xxx_gc->regs + GPIO_IMR, 0);
+	gpio_generic_write_reg(&mpc8xxx_gc->chip,
+			       mpc8xxx_gc->regs + GPIO_IER, 0xffffffff);
+	raw_spin_unlock_irqrestore(&mpc8xxx_gc->lock, flags);
+}
+
+static void mpc8xxx_irq_teardown(void *data)
+{
+	mpc8xxx_irq_mask_all(data, true);
+}
+
 static void mpc8xxx_irq_domain_remove(void *data)
 {
 	struct mpc8xxx_gpio_chip *mpc8xxx_gc = data;
@@ -434,15 +456,11 @@ static int mpc8xxx_probe(struct platform_device *pdev)
 						   MPC8XXX_GPIO_PINS,
 						   &mpc8xxx_gpio_irq_ops,
 						   mpc8xxx_gc);
-
 	if (!mpc8xxx_gc->irq)
 		return 0;
 
-	/* ack and mask all irqs */
-	gpio_generic_write_reg(&mpc8xxx_gc->chip,
-			       mpc8xxx_gc->regs + GPIO_IER, 0xffffffff);
-	gpio_generic_write_reg(&mpc8xxx_gc->chip,
-			       mpc8xxx_gc->regs + GPIO_IMR, 0);
+	/* Mask and ack all IRQs before requesting the shared parent IRQ. */
+	mpc8xxx_irq_mask_all(mpc8xxx_gc, false);
 
 	ret = devm_request_irq(dev, mpc8xxx_gc->irqn,
 			       mpc8xxx_gpio_irq_cascade,
@@ -454,19 +472,16 @@ static int mpc8xxx_probe(struct platform_device *pdev)
 		return ret;
 	}
 
+	/* Ensure all GPIO IRQs are masked before free_irq() runs on unbind. */
+	ret = devm_add_action_or_reset(dev, mpc8xxx_irq_teardown, mpc8xxx_gc);
+	if (ret)
+		return ret;
+
 	ret = devm_device_init_wakeup(dev);
 	if (ret)
 		return dev_err_probe(dev, ret, "Failed to init wakeup\n");
 
 	return 0;
-}
-
-static void mpc8xxx_remove(struct platform_device *pdev)
-{
-	struct mpc8xxx_gpio_chip *mpc8xxx_gc = platform_get_drvdata(pdev);
-
-	if (mpc8xxx_gc->irq)
-		irq_set_chained_handler_and_data(mpc8xxx_gc->irqn, NULL, NULL);
 }
 
 static int mpc8xxx_suspend(struct device *dev)
@@ -502,7 +517,6 @@ MODULE_DEVICE_TABLE(acpi, gpio_acpi_ids);
 
 static struct platform_driver mpc8xxx_plat_driver = {
 	.probe		= mpc8xxx_probe,
-	.remove		= mpc8xxx_remove,
 	.driver		= {
 		.name = "gpio-mpc8xxx",
 		.of_match_table	= mpc8xxx_gpio_ids,
