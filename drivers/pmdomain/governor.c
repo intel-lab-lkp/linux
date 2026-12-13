@@ -460,7 +460,7 @@ static int check_device_qos_latency(struct device *dev, void *data)
 
 static bool cpu_system_power_down_ok(struct dev_pm_domain *pd)
 {
-	s64 constraint_ns = cpu_wakeup_latency_qos_limit() * NSEC_PER_USEC;
+	s64 constraint_ns = (s64)cpu_wakeup_latency_qos_limit() * NSEC_PER_USEC;
 	struct generic_pm_domain *genpd = pd_to_genpd(pd);
 	int state_idx = genpd->state_count - 1;
 	s32 min_dev_latency = PM_QOS_RESUME_LATENCY_NO_CONSTRAINT;
