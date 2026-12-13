@@ -241,6 +241,10 @@ one would use::
 
    $ ./run_kselftest.sh --override-timeout 165
 
+The runner enforces the deadline with ``/usr/bin/timeout`` when it supports
+``--foreground``. Without a compatible utility, the runner executes tests
+directly.
+
 You can look at the TAP output to see if you ran into the timeout. Test
 runners which know a test must run under a specific time can then optionally
 treat these timeouts then as fatal.

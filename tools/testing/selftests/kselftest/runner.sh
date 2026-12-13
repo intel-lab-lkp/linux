@@ -46,14 +46,17 @@ tap_timeout()
 	# nommu doesn't support timeout command (missing fork(2))
 	if is_nommu; then
 		echo "timeout isn't supported for NOMMU"
-		$1
-	# Make sure tests will time out if utility is available.
 	elif [ -x /usr/bin/timeout ]; then
-		/usr/bin/timeout --foreground "$kselftest_timeout" \
-			/usr/bin/timeout "$kselftest_timeout" $1
-	else
-		$1
+		# BusyBox timeout does not support --foreground.
+		if /usr/bin/timeout --foreground --help >/dev/null 2>&1; then
+			/usr/bin/timeout --foreground "$kselftest_timeout" \
+				/usr/bin/timeout "$kselftest_timeout" $1
+			return
+		fi
+		echo "Running without a timeout because --foreground is unsupported"
 	fi
+
+	$1
 }
 
 run_one()
