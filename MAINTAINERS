@@ -5460,6 +5460,13 @@ N:	bcm[9]?6856
 N:	bcm[9]?6858
 N:	bcm[9]?6878
 
+BROADCOM BCMBCA SYSTEMPORT ETHERNET DRIVER
+M:	Wadim Mueller <wafgo01@gmail.com>
+L:	netdev@vger.kernel.org
+S:	Maintained
+F:	Documentation/devicetree/bindings/net/brcm,bcm47622-systemport.yaml
+F:	drivers/net/ethernet/broadcom/bcmbca_sysport.c
+
 BROADCOM BDC DRIVER
 M:	Justin Chen <justin.chen@broadcom.com>
 M:	Al Cooper <alcooperx@gmail.com>
