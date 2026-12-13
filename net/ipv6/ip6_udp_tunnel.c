@@ -113,6 +113,31 @@ void udp_tunnel6_xmit_skb(struct dst_entry *dst, struct sock *sk,
 }
 EXPORT_SYMBOL_GPL(udp_tunnel6_xmit_skb);
 
+#ifdef CONFIG_DST_CACHE
+/* The dst cache of a lightweight tunnel state lives as long as a dst of the
+ * route of that state. It only takes a route of the netns of the state, the
+ * one of the device when the state is on a route to the device: another
+ * netns may be freed before. And a route that keeps nothing: with a state or
+ * a bundle, two states could keep each other.
+ */
+static bool udp_tunnel6_dst_cacheable(const struct sk_buff *skb,
+				      const struct net_device *dev,
+				      const struct net *net,
+				      const struct dst_entry *dst,
+				      const struct dst_cache *dst_cache)
+{
+	const struct dst_entry *orig = skb_dst(skb);
+
+	if (!orig || !orig->lwtstate ||
+	    orig->lwtstate->type != LWTUNNEL_ENCAP_IP6 ||
+	    dst_cache != &lwt_tun_info(orig->lwtstate)->dst_cache)
+		return true;
+
+	return dst_dev(orig) == dev && net_eq(net, dev_net(dev)) &&
+	       !dst->lwtstate && !dst_xfrm(dst);
+}
+#endif
+
 /**
  *      udp_tunnel6_dst_lookup - perform route lookup on UDP tunnel
  *      @skb: Packet for which lookup is done
@@ -173,7 +198,8 @@ struct dst_entry *udp_tunnel6_dst_lookup(struct sk_buff *skb,
 		return ERR_PTR(-ELOOP);
 	}
 #ifdef CONFIG_DST_CACHE
-	if (dst_cache)
+	if (dst_cache &&
+	    udp_tunnel6_dst_cacheable(skb, dev, net, dst, dst_cache))
 		dst_cache_set_ip6(dst_cache, dst, &fl6.saddr);
 #endif
 	*saddr = fl6.saddr;
