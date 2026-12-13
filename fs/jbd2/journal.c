@@ -438,6 +438,7 @@ escape_done:
 
 	return do_escape;
 }
+EXPORT_SYMBOL_FOR_JBD2_TEST(jbd2_journal_write_metadata_buffer);
 
 /*
  * Allocation code for the journal file.  Manage the space left in the
@@ -494,6 +495,7 @@ int jbd2_log_start_commit(journal_t *journal, tid_t tid)
 	write_unlock(&journal->j_state_lock);
 	return ret;
 }
+EXPORT_SYMBOL_FOR_JBD2_TEST(jbd2_log_start_commit);
 
 /*
  * Force and wait any uncommitted transactions.  We can only force the running
@@ -844,6 +846,7 @@ int jbd2_journal_next_log_block(journal_t *journal, unsigned long long *retp)
 	write_unlock(&journal->j_state_lock);
 	return jbd2_journal_bmap(journal, blocknr, retp);
 }
+EXPORT_SYMBOL_FOR_JBD2_TEST(jbd2_journal_next_log_block);
 
 /* Map one fast commit buffer for use by the file system */
 int jbd2_fc_get_buf(journal_t *journal, struct buffer_head **bh_out)
@@ -965,6 +968,7 @@ int jbd2_journal_bmap(journal_t *journal, unsigned long blocknr,
 	}
 	return err;
 }
+EXPORT_SYMBOL_FOR_JBD2_TEST(jbd2_journal_bmap);
 
 /*
  * We play buffer_head aliasing tricks to write data/metadata blocks to
@@ -1005,6 +1009,7 @@ jbd2_journal_get_descriptor_buffer(transaction_t *transaction, int type)
 	BUFFER_TRACE(bh, "return this buffer");
 	return bh;
 }
+EXPORT_SYMBOL_FOR_JBD2_TEST(jbd2_journal_get_descriptor_buffer);
 
 void jbd2_descriptor_block_csum_set(journal_t *j, struct buffer_head *bh)
 {
@@ -1020,6 +1025,7 @@ void jbd2_descriptor_block_csum_set(journal_t *j, struct buffer_head *bh)
 	csum = jbd2_chksum(j->j_csum_seed, bh->b_data, j->j_blocksize);
 	tail->t_checksum = cpu_to_be32(csum);
 }
+EXPORT_SYMBOL_FOR_JBD2_TEST(jbd2_descriptor_block_csum_set);
 
 /*
  * Return tid of the oldest transaction in the journal and block in the journal
@@ -1059,6 +1065,7 @@ int jbd2_journal_get_log_tail(journal_t *journal, tid_t *tid,
 
 	return ret;
 }
+EXPORT_SYMBOL_FOR_JBD2_TEST(jbd2_journal_get_log_tail);
 
 /*
  * Update information in journal structure and in on disk journal superblock
@@ -1106,6 +1113,7 @@ int __jbd2_update_log_tail(journal_t *journal, tid_t tid, unsigned long block)
 out:
 	return ret;
 }
+EXPORT_SYMBOL_FOR_JBD2_TEST(__jbd2_update_log_tail);
 
 /*
  * This is a variation of __jbd2_update_log_tail which checks for validity of
@@ -1119,6 +1127,7 @@ void jbd2_update_log_tail(journal_t *journal, tid_t tid, unsigned long block)
 		__jbd2_update_log_tail(journal, tid, block);
 	mutex_unlock(&journal->j_checkpoint_mutex);
 }
+EXPORT_SYMBOL_FOR_JBD2_TEST(jbd2_update_log_tail);
 
 struct jbd2_stats_proc_session {
 	journal_t *journal;
@@ -1896,6 +1905,7 @@ int jbd2_journal_update_sb_log_tail(journal_t *journal, tid_t tail_tid,
 out:
 	return ret;
 }
+EXPORT_SYMBOL_FOR_JBD2_TEST(jbd2_journal_update_sb_log_tail);
 
 /**
  * jbd2_mark_journal_empty() - Mark on disk journal as empty.
