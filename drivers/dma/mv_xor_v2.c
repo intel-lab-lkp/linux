@@ -847,6 +847,8 @@ static int mv_xor_v2_probe(struct platform_device *pdev)
 	return 0;
 
 free_hw_desq:
+	devm_free_irq(&pdev->dev, xor_dev->irq, xor_dev);
+	tasklet_kill(&xor_dev->irq_tasklet);
 	dma_free_coherent(&pdev->dev,
 			  xor_dev->desc_size * MV_XOR_V2_DESC_NUM,
 			  xor_dev->hw_desq_virt, xor_dev->hw_desq);
@@ -861,15 +863,15 @@ static void mv_xor_v2_remove(struct platform_device *pdev)
 
 	dma_async_device_unregister(&xor_dev->dmadev);
 
-	dma_free_coherent(&pdev->dev,
-			  xor_dev->desc_size * MV_XOR_V2_DESC_NUM,
-			  xor_dev->hw_desq_virt, xor_dev->hw_desq);
-
 	devm_free_irq(&pdev->dev, xor_dev->irq, xor_dev);
 
 	platform_device_msi_free_irqs_all(&pdev->dev);
 
 	tasklet_kill(&xor_dev->irq_tasklet);
+
+	dma_free_coherent(&pdev->dev,
+			  xor_dev->desc_size * MV_XOR_V2_DESC_NUM,
+			  xor_dev->hw_desq_virt, xor_dev->hw_desq);
 }
 
 #ifdef CONFIG_OF
