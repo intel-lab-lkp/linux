@@ -20,6 +20,7 @@
  * must be negotiated with the underlying OS.
  */
 
+#include <linux/bitmap.h>
 #include <linux/fs.h>
 #include <linux/pci.h>
 #include <linux/uaccess.h>
@@ -1131,19 +1132,10 @@ int __init vfio_pci_init_perm_bits(void)
 
 static int vfio_find_cap_start(struct vfio_pci_core_device *vdev, int pos)
 {
-	u8 cap;
-	int base = (pos >= PCI_CFG_SPACE_SIZE) ? PCI_CFG_SPACE_SIZE :
-						 PCI_STD_HEADER_SIZEOF;
-	cap = vdev->pci_config_map[pos];
-
-	if (cap == PCI_CAP_ID_BASIC)
+	if (vdev->pci_config_map[pos] == PCI_CAP_ID_BASIC)
 		return 0;
 
-	/* XXX Can we have to abutting capabilities of the same type? */
-	while (pos - 1 >= base && vdev->pci_config_map[pos - 1] == cap)
-		pos--;
-
-	return pos;
+	return find_last_bit(vdev->pci_config_cap_starts, pos + 1);
 }
 
 static int vfio_msi_config_read(struct vfio_pci_core_device *vdev, int pos,
@@ -1353,7 +1345,7 @@ static int vfio_cap_len(struct vfio_pci_core_device *vdev, u8 cap, u8 pos)
 		if (ret)
 			return pcibios_err_to_errno(ret);
 
-		return byte;
+		return max_t(int, byte, PCI_CAP_FLAGS);
 	case PCI_CAP_ID_EXP:
 		if (pdev->cfg_size > PCI_CFG_SPACE_SIZE) {
 			/* Test for extended capabilities */
@@ -1410,7 +1402,7 @@ static int vfio_ext_cap_len(struct vfio_pci_core_device *vdev, u16 ecap, u16 epo
 		if (ret)
 			return pcibios_err_to_errno(ret);
 
-		return PCI_VNDR_HEADER_LEN(dword);
+		return max_t(int, PCI_VNDR_HEADER_LEN(dword), PCI_CAP_SIZEOF);
 	case PCI_EXT_CAP_ID_VC:
 	case PCI_EXT_CAP_ID_VC9:
 	case PCI_EXT_CAP_ID_MFVC:
@@ -1467,7 +1459,8 @@ static int vfio_ext_cap_len(struct vfio_pci_core_device *vdev, u16 ecap, u16 epo
 		ret = pci_read_config_dword(pdev, epos + PCI_DVSEC_HEADER1, &dword);
 		if (ret)
 			return pcibios_err_to_errno(ret);
-		return PCI_DVSEC_HEADER1_LEN(dword);
+		return max_t(int, PCI_DVSEC_HEADER1_LEN(dword),
+			     PCI_DVSEC_HEADER2 + 2);
 	default:
 		pci_warn(pdev, "%s: unknown length for PCI ecap %#x@%#x\n",
 			 __func__, ecap, epos);
@@ -1534,10 +1527,31 @@ static int vfio_fill_vconfig_bytes(struct vfio_pci_core_device *vdev,
 	return ret;
 }
 
+static void vfio_fill_cap_map(struct vfio_pci_core_device *vdev, int pos,
+			      int len, u8 id)
+{
+	u8 *map = vdev->pci_config_map;
+	u8 old = map[pos + len - 1];
+	int i;
+
+	bitmap_clear(vdev->pci_config_cap_starts, pos, len);
+	__set_bit(pos, vdev->pci_config_cap_starts);
+	memset(map + pos, id, len);
+
+	if (old == PCI_CAP_ID_BASIC || old >= PCI_CAP_ID_INVALID_VIRT)
+		return;
+
+	/* Serve the rest of a capability overlapped here from vconfig */
+	for (i = pos + len; i < vdev->pdev->cfg_size && map[i] == old &&
+	     !test_bit(i, vdev->pci_config_cap_starts); i++)
+		map[i] = PCI_CAP_ID_INVALID_VIRT;
+}
+
 static int vfio_cap_init(struct vfio_pci_core_device *vdev)
 {
 	struct pci_dev *pdev = vdev->pdev;
 	u8 *map = vdev->pci_config_map;
+	int end = min_t(int, pdev->cfg_size, PCI_CFG_SPACE_SIZE);
 	u16 status;
 	u8 pos, *prev, cap;
 	int loops, ret, caps = 0;
@@ -1586,6 +1600,12 @@ static int vfio_cap_init(struct vfio_pci_core_device *vdev)
 			}
 		}
 
+		if (pos + len > end) {
+			pci_warn(pdev, "%s: cap %#x@%#x runs past config space\n",
+				 __func__, cap, pos);
+			len = 0;
+		}
+
 		if (!len) {
 			pci_dbg(pdev, "%s: hiding cap %#x@%#x\n", __func__,
 				cap, pos);
@@ -1605,7 +1625,7 @@ static int vfio_cap_init(struct vfio_pci_core_device *vdev)
 
 		BUILD_BUG_ON(PCI_CAP_ID_MAX >= PCI_CAP_ID_INVALID_VIRT);
 
-		memset(map + pos, cap, len);
+		vfio_fill_cap_map(vdev, pos, len, cap);
 		ret = vfio_fill_vconfig_bytes(vdev, pos, len);
 		if (ret)
 			return ret;
@@ -1663,6 +1683,12 @@ static int vfio_ecap_init(struct vfio_pci_core_device *vdev)
 			}
 		}
 
+		if (epos + len > pdev->cfg_size) {
+			pci_warn(pdev, "%s: ecap %#x@%#x runs past config space\n",
+				 __func__, ecap, epos);
+			len = 0;
+		}
+
 		if (!len) {
 			pci_dbg(pdev, "%s: hiding ecap %#x@%#x\n",
 				__func__, ecap, epos);
@@ -1698,7 +1724,7 @@ static int vfio_ecap_init(struct vfio_pci_core_device *vdev)
 		 */
 		BUILD_BUG_ON(PCI_EXT_CAP_ID_MAX >= PCI_CAP_ID_INVALID_VIRT);
 
-		memset(map + epos, ecap, len);
+		vfio_fill_cap_map(vdev, epos, len, ecap);
 		ret = vfio_fill_vconfig_bytes(vdev, epos, len);
 		if (ret)
 			return ret;
@@ -1750,6 +1776,7 @@ static const struct pci_device_id known_bogus_vf_intx_pin[] = {
 int vfio_config_init(struct vfio_pci_core_device *vdev)
 {
 	struct pci_dev *pdev = vdev->pdev;
+	unsigned long *cap_starts;
 	u8 *map, *vconfig;
 	int ret;
 
@@ -1769,8 +1796,16 @@ int vfio_config_init(struct vfio_pci_core_device *vdev)
 		return -ENOMEM;
 	}
 
+	cap_starts = bitmap_zalloc(pdev->cfg_size, GFP_KERNEL_ACCOUNT);
+	if (!cap_starts) {
+		kfree(vconfig);
+		kfree(map);
+		return -ENOMEM;
+	}
+
 	vdev->pci_config_map = map;
 	vdev->vconfig = vconfig;
+	vdev->pci_config_cap_starts = cap_starts;
 
 	memset(map, PCI_CAP_ID_BASIC, PCI_STD_HEADER_SIZEOF);
 	memset(map + PCI_STD_HEADER_SIZEOF, PCI_CAP_ID_INVALID,
@@ -1849,6 +1884,8 @@ out:
 	vdev->pci_config_map = NULL;
 	kfree(vconfig);
 	vdev->vconfig = NULL;
+	bitmap_free(cap_starts);
+	vdev->pci_config_cap_starts = NULL;
 	return pcibios_err_to_errno(ret);
 }
 
@@ -1858,6 +1895,8 @@ void vfio_config_free(struct vfio_pci_core_device *vdev)
 	vdev->vconfig = NULL;
 	kfree(vdev->pci_config_map);
 	vdev->pci_config_map = NULL;
+	bitmap_free(vdev->pci_config_cap_starts);
+	vdev->pci_config_cap_starts = NULL;
 	if (vdev->msi_perm) {
 		free_perm_bits(vdev->msi_perm);
 		kfree(vdev->msi_perm);
@@ -1875,8 +1914,11 @@ static size_t vfio_pci_cap_remaining_dword(struct vfio_pci_core_device *vdev,
 	u8 cap = vdev->pci_config_map[pos];
 	size_t i;
 
-	for (i = 1; (pos + i) % 4 && vdev->pci_config_map[pos + i] == cap; i++)
-		/* nop */;
+	for (i = 1; (pos + i) % 4; i++) {
+		if (vdev->pci_config_map[pos + i] != cap ||
+		    test_bit(pos + i, vdev->pci_config_cap_starts))
+			break;
+	}
 
 	return i;
 }

@@ -107,6 +107,7 @@ struct vfio_pci_core_device {
 	bool			virq_disabled;
 	bool			bardirty;
 	u8			*pci_config_map;
+	unsigned long		*pci_config_cap_starts;
 	u8			*vconfig;
 	struct perm_bits	*msi_perm;
 	spinlock_t		irqlock;
