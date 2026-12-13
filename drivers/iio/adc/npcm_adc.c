@@ -219,6 +219,7 @@ static int npcm_adc_probe(struct platform_device *pdev)
 		return -EINVAL;
 
 	mutex_init(&info->lock);
+	init_waitqueue_head(&info->wq);
 
 	info->dev = &pdev->dev;
 
@@ -274,8 +275,6 @@ static int npcm_adc_probe(struct platform_device *pdev)
 		iowrite32(reg_con | NPCM_ADCCON_REFSEL,
 			  info->regs + NPCM_ADCCON);
 	}
-
-	init_waitqueue_head(&info->wq);
 
 	reg_con = ioread32(info->regs + NPCM_ADCCON);
 	reg_con |= NPCM_ADC_ENABLE;
