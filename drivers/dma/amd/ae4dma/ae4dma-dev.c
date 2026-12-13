@@ -23,8 +23,12 @@ static void ae4_pending_work(struct work_struct *work)
 
 	for (;;) {
 		wait_event_interruptible(ae4cmd_q->q_w,
+					 READ_ONCE(ae4cmd_q->stop) ||
 					 ((atomic64_read(&ae4cmd_q->done_cnt)) <
 					   atomic64_read(&ae4cmd_q->intr_cnt)));
+
+		if (READ_ONCE(ae4cmd_q->stop))
+			break;
 
 		atomic64_inc(&ae4cmd_q->done_cnt);
 
@@ -80,6 +84,10 @@ void ae4_destroy_work(struct ae4_device *ae4)
 
 		if (!ae4cmd_q->pws)
 			break;
+
+		/* Make ae4_pending_work() leave its loop so that it can be cancelled */
+		WRITE_ONCE(ae4cmd_q->stop, true);
+		wake_up(&ae4cmd_q->q_w);
 
 		cancel_delayed_work_sync(&ae4cmd_q->p_work);
 		destroy_workqueue(ae4cmd_q->pws);
