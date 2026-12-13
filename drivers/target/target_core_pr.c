@@ -1731,7 +1731,7 @@ core_scsi3_decode_spec_i_port(
 			dest_node_acl->initiatorname, dest_se_deve->mapped_lun);
 
 		/*
-		 * Skip any TransportIDs that already have a registration for
+		 * Reject any TransportIDs that already have a registration for
 		 * this target port.
 		 */
 		pr_reg_e = __core_scsi3_locate_pr_reg(dev, dest_node_acl,
@@ -1741,10 +1741,8 @@ core_scsi3_decode_spec_i_port(
 			core_scsi3_lunacl_undepend_item(dest_se_deve);
 			core_scsi3_nodeacl_undepend_item(dest_node_acl);
 			core_scsi3_tpg_undepend_item(dest_tpg);
-			ptr += tid_len;
-			tpdl -= tid_len;
-			tid_len = 0;
-			continue;
+			ret = TCM_INVALID_PARAMETER_LIST;
+			goto out_unmap;
 		}
 		/*
 		 * Allocate a struct pr_transport_id_holder and setup
