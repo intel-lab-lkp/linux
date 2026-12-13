@@ -118,6 +118,7 @@ int mi_read(struct mft_inode *mi, bool is_mft)
 	struct MFT_REC *rec = mi->mrec;
 	struct ntfs_sb_info *sbi = mi->sbi;
 	u32 bpr = sbi->record_size;
+	u32 used, ao;
 	u64 vbo = (u64)mi->rno << sbi->record_bits;
 	struct ntfs_inode *mft_ni = sbi->mft.ni;
 	struct runs_tree *run = mft_ni ? &mft_ni->file.run : NULL;
@@ -171,8 +172,11 @@ int mi_read(struct mft_inode *mi, bool is_mft)
 		goto out;
 
 ok:
-	/* Check field 'total' only here. */
-	if (le32_to_cpu(rec->total) != bpr) {
+	/* Validate record geometry; callers trust used and attr_off. */
+	used = le32_to_cpu(rec->used);
+	ao = le16_to_cpu(rec->attr_off);
+	if (le32_to_cpu(rec->total) != bpr || used > bpr || used < ao ||
+	    ao < MFTRECORD_FIXUP_OFFSET_1 || ao > bpr - SIZEOF_RESIDENT) {
 		err = -EINVAL;
 		goto out;
 	}
