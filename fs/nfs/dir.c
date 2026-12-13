@@ -1978,10 +1978,17 @@ static void nfs_d_release(struct dentry *dentry)
 	}
 }
 
+static int nfs_dentry_init(struct dentry *dentry)
+{
+	dentry->d_time = 0;
+	return 0;
+}
+
 const struct dentry_operations nfs_dentry_operations = {
 	.d_revalidate	= nfs_lookup_revalidate,
 	.d_weak_revalidate	= nfs_weak_revalidate,
 	.d_delete	= nfs_dentry_delete,
+	.d_init		= nfs_dentry_init,
 	.d_iput		= nfs_dentry_iput,
 	.d_automount	= nfs_d_automount,
 	.d_release	= nfs_d_release,
@@ -2070,6 +2077,7 @@ const struct dentry_operations nfs4_dentry_operations = {
 	.d_revalidate	= nfs4_lookup_revalidate,
 	.d_weak_revalidate	= nfs_weak_revalidate,
 	.d_delete	= nfs_dentry_delete,
+	.d_init		= nfs_dentry_init,
 	.d_iput		= nfs_dentry_iput,
 	.d_automount	= nfs_d_automount,
 	.d_release	= nfs_d_release,
