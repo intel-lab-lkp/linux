@@ -6,6 +6,7 @@
 
 #include "core.h"
 #include "dp_tx.h"
+#include "dp_rx.h"
 #include "debug.h"
 #include "debugfs_sta.h"
 #include "hw.h"
@@ -1190,6 +1191,12 @@ int ath11k_dp_tx_htt_monitor_mode_ring_config(struct ath11k *ar, bool reset)
 	struct ath11k_base *ab = ar->ab;
 	struct htt_rx_ring_tlv_filter tlv_filter = {};
 	int ret = 0, ring_id = 0, i;
+
+	if (!reset && ab->hw_params.rxdma1_enable) {
+		ret = ath11k_dp_rxdma_mon_buf_ring_setup(ar);
+		if (ret)
+			return ret;
+	}
 
 	if (ab->hw_params.full_monitor_mode) {
 		ret = ath11k_dp_tx_htt_rx_full_mon_setup(ab,
