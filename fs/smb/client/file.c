@@ -1175,6 +1175,10 @@ struct cifsFileInfo *cifs_new_fileinfo(struct cifs_fid *fid, struct file *file,
 		oplock = 0;
 	}
 
+	/* Invalidate a stale mapping before read caching is granted. */
+	if (cifs_revalidate_mapping(inode))
+		oplock = 0;
+
 	cifs_down_write(&cinode->lock_sem);
 	list_add(&fdlocks->llist, &cinode->llist);
 	up_write(&cinode->lock_sem);
@@ -1944,6 +1948,10 @@ reopen_success:
 		cifs_dbg(FYI, "Reset oplock val from read to None due to mand locks\n");
 		oplock = 0;
 	}
+
+	/* Do not grant read caching while a mapping invalidation is pending. */
+	if (test_bit(CIFS_INO_INVALID_MAPPING, &cinode->flags))
+		oplock = 0;
 
 	scoped_guard(spinlock, &cinode->open_file_lock)
 		server->ops->set_fid(cfile, &cfile->fid, oplock);
