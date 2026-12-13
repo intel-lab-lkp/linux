@@ -167,6 +167,13 @@ static void motorcomm_reset(struct dwmac_motorcomm_priv *priv)
 	reg |= SYS_RESET_RESET;
 	writel(reg, priv->base + SYS_RESET);
 
+	/*
+	 * After system reset, the eFuse controller needs time to load
+	 * its internal data. Without this delay, eFuse reads return
+	 * all zeros, causing MAC address detection to fail.
+	 */
+	usleep_range(2000, 5000);
+
 	motorcomm_deassert_mdio_phy_reset(priv);
 }
 
@@ -195,10 +202,13 @@ static int motorcomm_resume(struct device *dev, void *bsp_priv)
 		return ret;
 
 	/*
-	 * When recovering from D3hot, EPHY_MDIO_PHY_RESET is automatically
-	 * asserted, and must be deasserted for normal operation.
+	 * The controller may come back from suspend with its OOB WOL logic
+	 * still armed, which blocks DMA interrupts: the link comes up but
+	 * nothing is received. Writing OOB_WOL_CTRL_DIS does not reliably
+	 * disarm it, only a system reset does. The reset also deasserts
+	 * EPHY_MDIO_PHY_RESET, which is asserted when recovering from D3hot.
 	 */
-	motorcomm_deassert_mdio_phy_reset(priv);
+	motorcomm_reset(priv);
 	motorcomm_init(priv);
 
 	return 0;
@@ -328,13 +338,6 @@ static int motorcomm_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		dev_warn(&pdev->dev, "failed to disable L1 state: %d\n", ret);
 
 	motorcomm_reset(priv);
-
-	/*
-	 * After system reset, the eFuse controller needs time to load
-	 * its internal data. Without this delay, eFuse reads return
-	 * all zeros, causing MAC address detection to fail.
-	 */
-	usleep_range(2000, 5000);
 
 	ret = motorcomm_efuse_read_mac(&pdev->dev, priv, res.mac);
 	if (ret == -ENOENT) {
