@@ -1031,6 +1031,9 @@ EXPORT_SYMBOL_GPL(bio_poll);
 int iocb_bio_iopoll(struct kiocb *kiocb, struct io_comp_batch *iob,
 		    unsigned int flags)
 {
+	struct block_device *bdev;
+	struct request_queue *q;
+	blk_qc_t cookie;
 	struct bio *bio;
 	int ret = 0;
 
@@ -1051,15 +1054,42 @@ int iocb_bio_iopoll(struct kiocb *kiocb, struct io_comp_batch *iob,
 	 * For cases 2) and 3) above the RCU grace period ensures that bi_bdev
 	 * is still allocated. Because partitions hold a reference to the whole
 	 * device bdev and thus disk, the disk is also still valid.  Grabbing
-	 * a reference to the queue in bio_poll() ensures the hctxs and requests
-	 * are still valid as well.
+	 * a reference to the queue ensures the hctxs and requests are still
+	 * valid as well.
 	 */
 	rcu_read_lock();
 	bio = READ_ONCE(kiocb->private);
-	if (bio)
+	if (!bio)
+		goto out_unlock;
+
+	bdev = READ_ONCE(bio->bi_bdev);
+	cookie = READ_ONCE(bio->bi_cookie);
+	if (!bdev || cookie == BLK_QC_T_NONE)
+		goto out_unlock;
+
+	q = bdev_get_queue(bdev);
+	if (!queue_is_mq(q)) {
+		/* ->poll_bio is passed @bio, which only RCU keeps alive */
 		ret = bio_poll(bio, iob, flags);
+		goto out_unlock;
+	}
+
+	blk_flush_plug(current->plug, false);
+	if (!percpu_ref_tryget(&q->q_usage_counter))
+		goto out_unlock;
+
+	/*
+	 * The queue reference keeps the hctxs and the requests alive, and
+	 * nothing below dereferences @bio or @bdev, so ->poll may sleep.
+	 */
 	rcu_read_unlock();
 
+	ret = blk_mq_poll(q, cookie, iob, flags);
+	blk_queue_exit(q);
+	return ret;
+
+out_unlock:
+	rcu_read_unlock();
 	return ret;
 }
 EXPORT_SYMBOL_GPL(iocb_bio_iopoll);
