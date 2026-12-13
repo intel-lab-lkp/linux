@@ -749,7 +749,7 @@ sun4m_nmi_error:
 	wr	%l4, PSR_ET, %psr
 	WRITE_PAUSE
 	call	sun4m_nmi
-	 nop
+	 add	%sp, STACKFRAME_SZ, %o0
 	st	%l4, [%l5 + 0x08]	! sun4m_irq_global->mask_clear=0x80000000
 	WRITE_PAUSE
 	ld	[%l5 + 0x00], %g0	! sun4m_irq_global->pending
