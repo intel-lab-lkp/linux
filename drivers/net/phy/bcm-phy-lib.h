@@ -101,6 +101,9 @@ struct bcm_ptp_private *bcm_ptp_probe(struct phy_device *phydev);
 void bcm_ptp_config_init(struct phy_device *phydev);
 void bcm_ptp_stop(struct bcm_ptp_private *priv);
 void bcm_ptp_restore_hwtstamp(struct bcm_ptp_private *priv);
+void bcm_ptp_save_clock(struct bcm_ptp_private *priv);
+void bcm_ptp_restore_clock(struct bcm_ptp_private *priv);
+void bcm_ptp_discard_clock(struct bcm_ptp_private *priv);
 #else
 static inline struct bcm_ptp_private *bcm_ptp_probe(struct phy_device *phydev)
 {
@@ -116,6 +119,18 @@ static inline void bcm_ptp_stop(struct bcm_ptp_private *priv)
 }
 
 static inline void bcm_ptp_restore_hwtstamp(struct bcm_ptp_private *priv)
+{
+}
+
+static inline void bcm_ptp_save_clock(struct bcm_ptp_private *priv)
+{
+}
+
+static inline void bcm_ptp_restore_clock(struct bcm_ptp_private *priv)
+{
+}
+
+static inline void bcm_ptp_discard_clock(struct bcm_ptp_private *priv)
 {
 }
 #endif
