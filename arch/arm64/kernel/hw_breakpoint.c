@@ -927,6 +927,18 @@ bool try_step_suspended_breakpoints(struct pt_regs *regs)
 NOKPROBE_SYMBOL(try_step_suspended_breakpoints);
 
 /*
+ * Is @tsk single-stepping only to step over a breakpoint or watchpoint that
+ * do_breakpoint() or do_watchpoint() suspended?
+ */
+bool hw_breakpoint_step_only(struct task_struct *tsk)
+{
+	struct debug_info *debug_info = &tsk->thread.debug;
+
+	return (debug_info->bps_disabled || debug_info->wps_disabled) &&
+	       !debug_info->suspended_step;
+}
+
+/*
  * Context-switcher for restoring suspended CPU-bound breakpoints.
  *
  * Breakpoints of the previous task are uninstalled before
