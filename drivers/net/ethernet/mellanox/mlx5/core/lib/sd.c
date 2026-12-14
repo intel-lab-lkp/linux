@@ -252,6 +252,9 @@ static int sd_init(struct mlx5_core_dev *dev)
 	if (!mlx5_core_is_pf(dev))
 		return 0;
 
+	if (!mlx5_core_is_eth_enabled(dev) || !mlx5_eth_supported(dev))
+		return 0;
+
 	err = mlx5_query_nic_vport_sd_group(dev, &sd_group, &group_size);
 	if (err)
 		return err;

@@ -25,27 +25,10 @@ void mlx5_sd_put_adev(struct auxiliary_device *actual_adev,
 void mlx5_sd_eth_bind(struct mlx5_core_dev *dev, struct auxiliary_device *adev);
 void mlx5_sd_eth_unbind(struct mlx5_core_dev *dev);
 
-#ifdef CONFIG_MLX5_CORE_EN
 bool mlx5_sd_is_supported(struct mlx5_core_dev *dev);
-#else
-static inline bool mlx5_sd_is_supported(struct mlx5_core_dev *dev)
-{
-	return false;
-}
-#endif
-
 int mlx5_sd_init(struct mlx5_core_dev *dev);
 void mlx5_sd_cleanup(struct mlx5_core_dev *dev);
-
-#ifdef CONFIG_MLX5_CORE_EN
 struct mlx5_devcom_comp_dev *mlx5_sd_get_devcom(struct mlx5_core_dev *dev);
-#else
-static inline struct mlx5_devcom_comp_dev *
-mlx5_sd_get_devcom(struct mlx5_core_dev *dev)
-{
-	return NULL;
-}
-#endif
 
 #ifdef CONFIG_MLX5_ESWITCH
 void mlx5_sd_eswitch_mode_set(struct mlx5_core_dev *dev, u16 mlx5_mode);

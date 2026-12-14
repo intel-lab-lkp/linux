@@ -75,6 +75,7 @@
 #include "mlx5_irq.h"
 #include "hwmon.h"
 #include "lag/lag.h"
+#include "lib/sd.h"
 #include "sh_devlink.h"
 
 MODULE_AUTHOR("Eli Cohen <eli@mellanox.com>");
@@ -1331,6 +1332,12 @@ static int mlx5_load(struct mlx5_core_dev *dev)
 		goto err_sriov;
 	}
 
+	err = mlx5_sd_init(dev);
+	if (err) {
+		mlx5_core_err(dev, "SD init failed %d\n", err);
+		goto err_sd;
+	}
+
 	mlx5_sf_dev_table_create(dev);
 
 	err = mlx5_devlink_traps_register(priv_to_devlink(dev));
@@ -1347,6 +1354,8 @@ err_data_direct:
 	mlx5_devlink_traps_unregister(priv_to_devlink(dev));
 err_traps_reg:
 	mlx5_sf_dev_table_destroy(dev);
+	mlx5_sd_cleanup(dev);
+err_sd:
 	mlx5_sriov_detach(dev);
 err_sriov:
 	mlx5_lag_remove_mdev(dev);
@@ -1379,6 +1388,7 @@ static void mlx5_unload(struct mlx5_core_dev *dev)
 	mlx5_devlink_traps_unregister(priv_to_devlink(dev));
 	mlx5_vhca_event_stop(dev);
 	mlx5_sf_dev_table_destroy(dev);
+	mlx5_sd_cleanup(dev);
 	mlx5_sriov_detach(dev);
 	mlx5_lag_remove_mdev(dev);
 	mlx5_ec_cleanup(dev);
