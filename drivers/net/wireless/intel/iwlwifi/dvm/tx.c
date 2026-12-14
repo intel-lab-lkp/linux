@@ -1288,6 +1288,10 @@ void iwlagn_rx_reply_compressed_ba(struct iwl_priv *priv,
 
 	sta_id = ba_resp->sta_id;
 	tid = ba_resp->tid;
+	if (sta_id >= IWLAGN_STATION_COUNT || tid >= IWL_MAX_TID_COUNT) {
+		IWL_ERR(priv, "BA for invalid sta_id %d tid %d\n", sta_id, tid);
+		return;
+	}
 	agg = &priv->tid_data[sta_id][tid].agg;
 
 	spin_lock_bh(&priv->sta_lock);
