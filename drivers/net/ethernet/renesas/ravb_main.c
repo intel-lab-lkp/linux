@@ -3057,10 +3057,6 @@ static int ravb_probe(struct platform_device *pdev)
 		priv->num_rx_ring[RAVB_NC] = NC_RX_RING_SIZE;
 	}
 
-	error = ravb_setup_irqs(priv);
-	if (error)
-		goto out_reset_assert;
-
 	priv->clk = devm_clk_get(&pdev->dev, NULL);
 	if (IS_ERR(priv->clk)) {
 		error = PTR_ERR(priv->clk);
@@ -3179,6 +3175,10 @@ static int ravb_probe(struct platform_device *pdev)
 		if (num_present_cpus() == 1)
 			netif_threaded_enable(ndev);
 	}
+
+	error = ravb_setup_irqs(priv);
+	if (error)
+		goto out_napi_del;
 
 	/* Network device register */
 	error = register_netdev(ndev);
