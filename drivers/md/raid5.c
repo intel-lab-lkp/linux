@@ -2417,24 +2417,69 @@ static int grow_one_stripe(struct r5conf *conf, gfp_t gfp)
 	return 1;
 }
 
+/*
+ * Slab caches for struct stripe_head, one per number of devices, shared
+ * by all arrays and kept until the module is unloaded, so that stopping
+ * or reshaping an array does not wait for kmem_cache_destroy().
+ */
+struct raid5_stripe_cache {
+	struct list_head list;
+	int devs;
+	struct kmem_cache *cache;
+};
+
+static LIST_HEAD(raid5_stripe_caches);
+static DEFINE_MUTEX(raid5_stripe_caches_lock);
+
+static struct kmem_cache *raid5_get_stripe_cache(int devs)
+{
+	struct raid5_stripe_cache *sc;
+	struct kmem_cache *cache = NULL;
+	char name[32];
+
+	mutex_lock(&raid5_stripe_caches_lock);
+	list_for_each_entry(sc, &raid5_stripe_caches, list) {
+		if (sc->devs == devs) {
+			cache = sc->cache;
+			goto out;
+		}
+	}
+
+	sc = kmalloc_obj(*sc);
+	if (!sc)
+		goto out;
+	snprintf(name, sizeof(name), "raid5_stripe-%d", devs);
+	sc->cache = kmem_cache_create(name,
+				      struct_size_t(struct stripe_head, dev, devs),
+				      0, 0, NULL);
+	if (!sc->cache) {
+		kfree(sc);
+		goto out;
+	}
+	sc->devs = devs;
+	list_add(&sc->list, &raid5_stripe_caches);
+	cache = sc->cache;
+out:
+	mutex_unlock(&raid5_stripe_caches_lock);
+	return cache;
+}
+
+static void raid5_destroy_stripe_caches(void)
+{
+	struct raid5_stripe_cache *sc, *tmp;
+
+	list_for_each_entry_safe(sc, tmp, &raid5_stripe_caches, list) {
+		kmem_cache_destroy(sc->cache);
+		kfree(sc);
+	}
+}
+
 static int grow_stripes(struct r5conf *conf, int num)
 {
 	struct kmem_cache *sc;
-	size_t namelen = sizeof(conf->cache_name[0]);
 	int devs = max(conf->raid_disks, conf->previous_raid_disks);
 
-	if (mddev_is_dm(conf->mddev))
-		snprintf(conf->cache_name[0], namelen,
-			"raid%d-%p", conf->level, conf->mddev);
-	else
-		snprintf(conf->cache_name[0], namelen,
-			"raid%d-%s", conf->level, mdname(conf->mddev));
-	snprintf(conf->cache_name[1], namelen, "%.27s-alt", conf->cache_name[0]);
-
-	conf->active_name = 0;
-	sc = kmem_cache_create(conf->cache_name[conf->active_name],
-			       struct_size_t(struct stripe_head, dev, devs),
-			       0, 0, NULL);
+	sc = raid5_get_stripe_cache(devs);
 	if (!sc)
 		return 1;
 	conf->slab_cache = sc;
@@ -2524,14 +2569,13 @@ static int resize_stripes(struct r5conf *conf, int newsize)
 	 * New slots in each stripe get 'page' set to a new page.
 	 *
 	 * This happens in stages:
-	 * 1/ create a new kmem_cache and allocate the required number of
-	 *    stripe_heads.
+	 * 1/ get the kmem_cache for the new size and allocate the required
+	 *    number of stripe_heads.
 	 * 2/ gather all the old stripe_heads and transfer the pages across
 	 *    to the new stripe_heads.  This will have the side effect of
 	 *    freezing the array as once all stripe_heads have been collected,
 	 *    no IO will be possible.  Old stripe heads are freed once their
-	 *    pages have been transferred over, and the old kmem_cache is
-	 *    freed when all stripes are done.
+	 *    pages have been transferred over.
 	 * 3/ reallocate conf->disks to be suitable bigger.  If this fails,
 	 *    we simple return a failure status - no need to clean anything up.
 	 * 4/ allocate new pages for the new slots in the new stripe_heads.
@@ -2554,9 +2598,7 @@ static int resize_stripes(struct r5conf *conf, int newsize)
 	md_allow_write(conf->mddev);
 
 	/* Step 1 */
-	sc = kmem_cache_create(conf->cache_name[1-conf->active_name],
-			       struct_size_t(struct stripe_head, dev, newsize),
-			       0, 0, NULL);
+	sc = raid5_get_stripe_cache(newsize);
 	if (!sc)
 		return -ENOMEM;
 
@@ -2577,7 +2619,6 @@ static int resize_stripes(struct r5conf *conf, int newsize)
 			list_del(&nsh->lru);
 			free_stripe(sc, nsh);
 		}
-		kmem_cache_destroy(sc);
 		mutex_unlock(&conf->cache_size_mutex);
 		return -ENOMEM;
 	}
@@ -2616,7 +2657,6 @@ static int resize_stripes(struct r5conf *conf, int newsize)
 			cnt = 0;
 		}
 	}
-	kmem_cache_destroy(conf->slab_cache);
 
 	/* Step 3.
 	 * At this point, we are holding all the stripes so the array
@@ -2648,7 +2688,6 @@ static int resize_stripes(struct r5conf *conf, int newsize)
 		err = -ENOMEM;
 
 	conf->slab_cache = sc;
-	conf->active_name = 1-conf->active_name;
 
 	/* Step 4, return new stripes to service */
 	while(!list_empty(&newstripes)) {
@@ -2720,7 +2759,7 @@ static void shrink_stripes(struct r5conf *conf)
 	 * grow_one_stripe() parks new stripes on released_stripes when
 	 * mddev->thread is already set. Takeover leaves the previous
 	 * personality's thread there, so raid5d never moves them to
-	 * inactive_list. Drain them before the cache is destroyed.
+	 * inactive_list. Drain them so that they are freed below.
 	 * slab_cache is assigned only after device_lock and the hash
 	 * lists exist; earlier abort paths have nothing to drain.
 	 */
@@ -2748,7 +2787,6 @@ static void shrink_stripes(struct r5conf *conf)
 	       drop_one_stripe(conf))
 		;
 
-	kmem_cache_destroy(conf->slab_cache);
 	conf->slab_cache = NULL;
 }
 
@@ -9415,6 +9453,7 @@ static void __exit raid5_exit(void)
 	unregister_md_submodule(&raid4_personality.head);
 	cpuhp_remove_multi_state(CPUHP_MD_RAID5_PREPARE);
 	destroy_workqueue(raid5_wq);
+	raid5_destroy_stripe_caches();
 }
 
 module_init(raid5_init);

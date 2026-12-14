@@ -628,8 +628,6 @@ struct r5conf {
 	/* unfortunately we need two cache names as we temporarily have
 	 * two caches.
 	 */
-	int			active_name;
-	char			cache_name[2][48];
 	struct kmem_cache	*slab_cache; /* for allocating stripes */
 	struct mutex		cache_size_mutex; /* Protect changes to cache size */
 
