@@ -1175,10 +1175,14 @@ static int mock_get_poison(struct cxl_dev_state *cxlds,
 {
 	struct cxl_mbox_poison_in *pi = cmd->payload_in;
 	struct cxl_mbox_poison_out *po;
-	u64 offset = le64_to_cpu(pi->offset);
-	u64 length = le64_to_cpu(pi->length) * CXL_POISON_LEN_MULT;
+	u64 offset, length;
 	int nr_records;
 
+	if (cmd->size_in != sizeof(*pi))
+		return -EINVAL;
+
+	offset = le64_to_cpu(pi->offset);
+	length = le64_to_cpu(pi->length) * CXL_POISON_LEN_MULT;
 	po = cxl_get_injected_po(cxlds, offset, length);
 	if (!po)
 		return -ENOMEM;
@@ -1239,8 +1243,12 @@ static int mock_inject_poison(struct cxl_dev_state *cxlds,
 			      struct cxl_mbox_cmd *cmd)
 {
 	struct cxl_mbox_inject_poison *pi = cmd->payload_in;
-	u64 dpa = le64_to_cpu(pi->address);
+	u64 dpa;
 
+	if (cmd->size_in != sizeof(*pi))
+		return -EINVAL;
+
+	dpa = le64_to_cpu(pi->address);
 	if (mock_poison_found(cxlds, dpa)) {
 		/* Not an error to inject poison if already poisoned */
 		dev_dbg(cxlds->dev, "DPA: 0x%llx already poisoned\n", dpa);
@@ -1266,7 +1274,12 @@ static int mock_clear_poison(struct cxl_dev_state *cxlds,
 			     struct cxl_mbox_cmd *cmd)
 {
 	struct cxl_mbox_clear_poison *pi = cmd->payload_in;
-	u64 dpa = le64_to_cpu(pi->address);
+	u64 dpa;
+
+	if (cmd->size_in != sizeof(*pi))
+		return -EINVAL;
+
+	dpa = le64_to_cpu(pi->address);
 
 	/*
 	 * A real CXL device will write pi->write_data to the address
