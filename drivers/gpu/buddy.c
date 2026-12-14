@@ -173,6 +173,18 @@ next_extent(struct gpu_dirty_tracker *dirty_tracker, u64 offset)
 	return dirty_extent;
 }
 
+static struct gpu_dirty_extent *
+first_overlap_extent(struct gpu_dirty_tracker *dirty_tracker, u64 start)
+{
+	struct gpu_dirty_extent *dirty_extent;
+
+	dirty_extent = prev_extent(dirty_tracker, start + 1);
+	if (!dirty_extent || dirty_extent->end <= start)
+		dirty_extent = next_extent(dirty_tracker, start);
+
+	return dirty_extent;
+}
+
 static void insert_extent(struct gpu_dirty_tracker *dirty_tracker,
 			  struct gpu_dirty_extent *dirty_extent)
 {
@@ -236,9 +248,12 @@ static void gpu_dirty_tracker_fini(struct gpu_dirty_tracker *dirty_tracker)
 /*
  * Mark the range [start, start + size] as dirty. Merge with the neighbour on
  * each side if they are contiguous, so the tree never holds two adjacent ranges.
+ * When @reuse is non-NULL, it is consumed as the tree node if no neighbour
+ * merge occurs (avoiding allocation) and freed otherwise.
  */
-static void gpu_dirty_tracker_mark_dirty(struct gpu_dirty_tracker *dirty_tracker,
-					 u64 start, u64 size)
+static void __gpu_dirty_tracker_mark_dirty(struct gpu_dirty_tracker *dirty_tracker,
+					   u64 start, u64 size,
+					   struct gpu_dirty_extent *reuse)
 {
 	struct gpu_dirty_extent *left, *right, *dirty_extent;
 	u64 end = start + size;
@@ -260,20 +275,26 @@ static void gpu_dirty_tracker_mark_dirty(struct gpu_dirty_tracker *dirty_tracker
 		remove_extent(dirty_tracker, right);
 		left->end = right->end;
 		extent_free(dirty_tracker, right);
+		if (reuse)
+			extent_free(dirty_tracker, reuse);
 		insert_extent(dirty_tracker, left);
 	} else if (left) {
 		/* Extend left neighbour rightwards. */
 		remove_extent(dirty_tracker, left);
 		left->end = end;
+		if (reuse)
+			extent_free(dirty_tracker, reuse);
 		insert_extent(dirty_tracker, left);
 	} else if (right) {
 		/* Extend right neighbour leftwards. */
 		remove_extent(dirty_tracker, right);
 		right->start = start;
+		if (reuse)
+			extent_free(dirty_tracker, reuse);
 		insert_extent(dirty_tracker, right);
 	} else {
 		/* Standalone extent. */
-		dirty_extent = extent_alloc(dirty_tracker);
+		dirty_extent = reuse ?: extent_alloc(dirty_tracker);
 		if (!dirty_extent) {
 			pr_warn_once("dirty extent allocation failed, skipping tracker update\n");
 			return;
@@ -286,22 +307,43 @@ static void gpu_dirty_tracker_mark_dirty(struct gpu_dirty_tracker *dirty_tracker
 	dirty_tracker->total_dirty += size;
 }
 
+static void gpu_dirty_tracker_mark_dirty(struct gpu_dirty_tracker *dirty_tracker,
+					 u64 start, u64 size)
+{
+	__gpu_dirty_tracker_mark_dirty(dirty_tracker, start, size, NULL);
+}
+
+static void gpu_dirty_extents_free(struct list_head *extents)
+{
+	struct gpu_dirty_extent *ext, *tmp;
+
+	list_for_each_entry_safe(ext, tmp, extents, link) {
+		list_del(&ext->link);
+		kmem_cache_free(slab_extents, ext);
+	}
+}
+
 /*
  * Remove the range [start, start + size] from the dirty tracker. Punch the
  * range out of every overlapping dirty extent, splitting one extent in two if
  * the removed range falls strictly inside it.
+ *
+ * If @out is non-NULL, the dirty sub-ranges inside [start, start + size] are
+ * appended to @out in ascending address order. Interior extents are moved
+ * directly off the tree with zero allocation; boundary-straddling extents
+ * allocate a clipped node (at most two). On allocation failure @out is
+ * emptied so the caller falls back to clearing the whole block.
  */
 static void gpu_dirty_tracker_remove_range(struct gpu_dirty_tracker *dirty_tracker,
-					   u64 start, u64 size)
+					   u64 start, u64 size,
+					   struct list_head *out)
 {
 	struct gpu_dirty_extent *dirty_extent, *next;
 	u64 end = start + size;
 
 	gpu_buddy_assert(size);
 
-	dirty_extent = prev_extent(dirty_tracker, start + 1);
-	if (!dirty_extent)
-		dirty_extent = next_extent(dirty_tracker, start);
+	dirty_extent = first_overlap_extent(dirty_tracker, start);
 
 	while (dirty_extent && dirty_extent->start < end) {
 		struct rb_node *next_node = rb_next(&dirty_extent->rb);
@@ -313,18 +355,19 @@ static void gpu_dirty_tracker_remove_range(struct gpu_dirty_tracker *dirty_track
 		else
 			next = NULL;
 
-		/* Skip a non-overlapping neighbour returned by prev_extent(). */
-		if (extent_end <= start) {
-			dirty_extent = next;
-			continue;
-		}
-
 		if (extent_start < start && extent_end > end) {
 			/*
 			 * Removed range lies strictly inside this dirty extent:
 			 * split it into the dirty left and right halves.
+			 * The whole range is dirty, so drop @out to fall back
+			 * to clearing the entire block without allocating.
 			 */
 			struct gpu_dirty_extent *right = extent_alloc(dirty_tracker);
+
+			if (out) {
+				gpu_dirty_extents_free(out);
+				out = NULL;
+			}
 
 			if (!right) {
 				pr_warn_once("dirty extent allocation failed, skipping tracker update\n");
@@ -343,11 +386,14 @@ static void gpu_dirty_tracker_remove_range(struct gpu_dirty_tracker *dirty_track
 
 			dirty_tracker->total_dirty -= size;
 		} else if (extent_start >= start && extent_end <= end) {
-			/* Extent fully covered: drop it. */
+			/* Extent fully covered: detach onto @out or drop it. */
 			remove_extent(dirty_tracker, dirty_extent);
-			extent_free(dirty_tracker, dirty_extent);
-
 			dirty_tracker->total_dirty -= (extent_end - extent_start);
+
+			if (out)
+				list_add_tail(&dirty_extent->link, out);
+			else
+				extent_free(dirty_tracker, dirty_extent);
 		} else if (extent_start < start) {
 			/* Extent overlaps from the left: trim its right end. */
 			remove_extent(dirty_tracker, dirty_extent);
@@ -355,6 +401,19 @@ static void gpu_dirty_tracker_remove_range(struct gpu_dirty_tracker *dirty_track
 			insert_extent(dirty_tracker, dirty_extent);
 
 			dirty_tracker->total_dirty -= (extent_end - start);
+
+			if (out) {
+				struct gpu_dirty_extent *clip = extent_alloc(dirty_tracker);
+
+				if (clip) {
+					clip->start = start;
+					clip->end = extent_end;
+					list_add_tail(&clip->link, out);
+				} else {
+					gpu_dirty_extents_free(out);
+					out = NULL;
+				}
+			}
 		} else {
 			/* Extent overlaps from the right: trim its left end. */
 			remove_extent(dirty_tracker, dirty_extent);
@@ -362,6 +421,19 @@ static void gpu_dirty_tracker_remove_range(struct gpu_dirty_tracker *dirty_track
 			insert_extent(dirty_tracker, dirty_extent);
 
 			dirty_tracker->total_dirty -= (end - extent_start);
+
+			if (out) {
+				struct gpu_dirty_extent *clip = extent_alloc(dirty_tracker);
+
+				if (clip) {
+					clip->start = extent_start;
+					clip->end = end;
+					list_add_tail(&clip->link, out);
+				} else {
+					gpu_dirty_extents_free(out);
+					out = NULL;
+				}
+			}
 		}
 
 		dirty_extent = next;
@@ -610,10 +682,60 @@ static struct gpu_buddy_block *gpu_block_alloc(struct gpu_buddy *mm,
 	return block;
 }
 
+/**
+ * gpu_buddy_block_free_dirty_ranges - release dirty sub-ranges of an allocated block
+ * @block: allocated block
+ *
+ * Frees any detached dirty extents stored on @block once the driver has
+ * finished clearing them. Safe to call without holding the buddy allocator
+ * lock while the caller owns @block. Any unreleased extents are also freed
+ * automatically when @block is returned to the allocator.
+ */
+void gpu_buddy_block_free_dirty_ranges(struct gpu_buddy_block *block)
+{
+	gpu_buddy_assert(gpu_buddy_block_is_allocated(block));
+
+	gpu_dirty_extents_free(&block->dirty_extents);
+}
+EXPORT_SYMBOL(gpu_buddy_block_free_dirty_ranges);
+
 static void gpu_block_free(struct gpu_buddy *mm,
 			   struct gpu_buddy_block *block)
 {
+	if (gpu_buddy_block_is_allocated(block))
+		gpu_dirty_extents_free(&block->dirty_extents);
 	kmem_cache_free(slab_blocks, block);
+}
+
+static void gpu_buddy_remove_dirty(struct gpu_buddy *mm,
+				   struct gpu_buddy_block *block,
+				   unsigned long flags)
+{
+	u64 start = gpu_buddy_block_offset(block);
+	u64 size = gpu_buddy_block_size(mm, block);
+	struct list_head *out = NULL;
+
+	INIT_LIST_HEAD(&block->dirty_extents);
+
+	if (gpu_buddy_block_is_clear(block))
+		return;
+
+	if (block->has_clear && (flags & GPU_BUDDY_CLEAR_ALLOCATION))
+		out = &block->dirty_extents;
+
+	gpu_dirty_tracker_remove_range(&mm->dirty, start, size, out);
+}
+
+static void gpu_buddy_restore_dirty(struct gpu_buddy *mm,
+				    struct gpu_buddy_block *block)
+{
+	struct gpu_dirty_extent *ext, *tmp;
+
+	list_for_each_entry_safe(ext, tmp, &block->dirty_extents, link) {
+		list_del(&ext->link);
+		__gpu_dirty_tracker_mark_dirty(&mm->dirty, ext->start,
+					       ext->end - ext->start, ext);
+	}
 }
 
 static struct gpu_buddy_block *
@@ -758,8 +880,13 @@ static void __mark_free(struct gpu_buddy *mm,
 			struct gpu_buddy_block *block,
 			enum gpu_block_state block_state)
 {
-	if (gpu_buddy_block_is_allocated(block))
+	if (gpu_buddy_block_is_allocated(block)) {
+		gpu_dirty_extents_free(&block->dirty_extents);
 		mm->used_scoreboard[gpu_buddy_block_order(block)]--;
+	}
+
+	block->left = NULL;
+	block->right = NULL;
 
 	block->header &= ~GPU_BUDDY_HEADER_STATE;
 	block->header |= GPU_BUDDY_FREE;
@@ -1028,6 +1155,7 @@ static int split_block(struct gpu_buddy *mm,
 				       offset + (mm->chunk_size << block_order));
 	if (!block->right) {
 		gpu_block_free(mm, block->left);
+		block->left = NULL;
 		return -ENOMEM;
 	}
 
@@ -1192,11 +1320,25 @@ static void __gpu_buddy_free_list(struct gpu_buddy *mm,
 		 * Coalesce contiguous dirty blocks into one extent update so
 		 * a multi-block contiguous free costs a single mark_dirty().
 		 * Flush the pending extent and start over on a gap.
+		 *
+		 * On internal rollback (!mark_clear && !mark_dirty), restore
+		 * detached dirty extents of mixed blocks directly so their
+		 * clear sub-ranges are preserved.
 		 */
 		if (!gpu_buddy_block_is_clear(block)) {
-			if (dirty_size &&
-			    (dirty_start + dirty_size == offset ||
-			     offset + size == dirty_start)) {
+			if (!mark_clear && !mark_dirty &&
+			    !list_empty(&block->dirty_extents)) {
+				if (dirty_size) {
+					gpu_dirty_tracker_mark_dirty(&mm->dirty,
+								     dirty_start,
+								     dirty_size);
+					dirty_size = 0;
+				}
+				gpu_buddy_restore_dirty(mm, block);
+				block->has_clear = true;
+			} else if (dirty_size &&
+				   (dirty_start + dirty_size == offset ||
+				    offset + size == dirty_start)) {
 				dirty_start = min(dirty_start, offset);
 				dirty_size += size;
 			} else {
@@ -1634,18 +1776,12 @@ static int __alloc_range(struct gpu_buddy *mm,
 
 		if (contains(start, end, block_start, block_end)) {
 			if (gpu_buddy_block_is_free(block)) {
-				u64 block_offset;
 				u64 block_size;
 
 				block_size = gpu_buddy_block_size(mm, block);
-				block_offset = gpu_buddy_block_offset(block);
-
-				if (!gpu_buddy_block_is_clear(block))
-					gpu_dirty_tracker_remove_range(&mm->dirty,
-								       block_offset,
-								       block_size);
-
+				gpu_buddy_remove_dirty(mm, block, flags);
 				mark_allocated(mm, block);
+
 				total_allocated += block_size;
 				mm->avail -= block_size;
 
@@ -1827,9 +1963,9 @@ int gpu_buddy_block_trim(struct gpu_buddy *mm,
 {
 	struct gpu_buddy_block *parent;
 	struct gpu_buddy_block *block;
+	enum gpu_block_state orig_state;
 	u64 block_start, block_end;
 	LIST_HEAD(dfs);
-	bool was_clear;
 	u64 new_start;
 	int err;
 
@@ -1873,12 +2009,17 @@ int gpu_buddy_block_trim(struct gpu_buddy *mm,
 
 	list_del(&block->link);
 
-	was_clear = gpu_buddy_block_is_clear(block);
-
-	if (!was_clear)
+	if (gpu_buddy_block_is_clear(block)) {
+		orig_state = GPU_BLOCK_CLEAR;
+	} else if (!list_empty(&block->dirty_extents)) {
+		orig_state = GPU_BLOCK_MIXED;
+		gpu_buddy_restore_dirty(mm, block);
+	} else {
+		orig_state = GPU_BLOCK_DIRTY;
 		gpu_dirty_tracker_mark_dirty(&mm->dirty,
 					     gpu_buddy_block_offset(block),
 					     gpu_buddy_block_size(mm, block));
+	}
 
 	/*
 	 * Detach the block to prevent recursively freeing this node, and to
@@ -1888,22 +2029,21 @@ int gpu_buddy_block_trim(struct gpu_buddy *mm,
 	parent = block->parent;
 	block->parent = NULL;
 
-	__mark_free(mm, block, was_clear ? GPU_BLOCK_CLEAR : GPU_BLOCK_DIRTY);
+	__mark_free(mm, block, orig_state);
 	mm->avail += gpu_buddy_block_size(mm, block);
 
 	list_add(&block->tmp_link, &dfs);
 	err =  __alloc_range(mm, &dfs, new_start, new_size,
-			     was_clear ? GPU_BUDDY_CLEAR_ALLOCATION : 0,
+			     orig_state != GPU_BLOCK_DIRTY ?
+			     GPU_BUDDY_CLEAR_ALLOCATION : 0,
 			     blocks, NULL);
 	if (err) {
+		gpu_buddy_remove_dirty(mm, block,
+				       orig_state == GPU_BLOCK_MIXED ?
+				       GPU_BUDDY_CLEAR_ALLOCATION : 0);
 		mark_allocated(mm, block);
 		mm->avail -= gpu_buddy_block_size(mm, block);
-		if (!was_clear) {
-			gpu_dirty_tracker_remove_range(&mm->dirty,
-						       gpu_buddy_block_offset(block),
-						       gpu_buddy_block_size(mm, block));
-		}
-		if (was_clear)
+		if (orig_state == GPU_BLOCK_CLEAR)
 			block->header |= GPU_BUDDY_HEADER_CLEAR;
 		list_add(&block->link, blocks);
 	}
@@ -2112,10 +2252,7 @@ int gpu_buddy_alloc_blocks(struct gpu_buddy *mm,
 			goto err_free;
 		} while (1);
 
-		if (!gpu_buddy_block_is_clear(block))
-			gpu_dirty_tracker_remove_range(&mm->dirty,
-						       gpu_buddy_block_offset(block),
-						       gpu_buddy_block_size(mm, block));
+		gpu_buddy_remove_dirty(mm, block, flags);
 
 		mark_allocated(mm, block);
 		mm->avail -= gpu_buddy_block_size(mm, block);

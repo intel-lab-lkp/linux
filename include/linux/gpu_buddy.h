@@ -79,6 +79,23 @@ enum gpu_block_state {
 };
 
 /**
+ * struct gpu_dirty_range - a dirty address range inside an allocated block
+ *
+ * A dirty range of an allocated block that the driver must clear, populated
+ * by gpu_buddy_for_each_dirty_range().
+ *
+ * @start: absolute start address of the range
+ * @end: absolute end address of the range
+ */
+struct gpu_dirty_range {
+	u64 start;
+	u64 end;
+/* private: */
+	const struct list_head *__head;
+	const struct list_head *__pos;
+};
+
+/**
  * struct gpu_buddy_block - Block within a buddy allocator
  *
  * Each block in the buddy allocator is represented by this structure.
@@ -118,8 +135,19 @@ struct gpu_buddy_block {
 #define GPU_BUDDY_HEADER_ORDER  GENMASK_ULL(5, 0)
 	u64 header;
 
-	struct gpu_buddy_block *left;
-	struct gpu_buddy_block *right;
+	/*
+	 * While SPLIT, left/right hold the child blocks.
+	 * While ALLOCATED, dirty_extents holds detached gpu_dirty_extent nodes
+	 * describing the dirty sub-ranges of a partially clear (mixed) block
+	 * (empty for fully clear or fully dirty blocks).
+	 */
+	union {
+		struct {
+			struct gpu_buddy_block *left;
+			struct gpu_buddy_block *right;
+		};
+		struct list_head dirty_extents;
+	};
 	struct gpu_buddy_block *parent;
 /* public: */
 	void *private; /* owned by creator */
@@ -157,13 +185,18 @@ struct gpu_buddy_block {
  * struct gpu_dirty_extent - a contiguous dirty address range
  *
  * Tracks a single contiguous address range whose memory content is known
- * to be dirty.  Extents are non-overlapping and stored in an augmented
- * red-black tree sorted by @start.  The augmented value @subtree_max_size
- * allows O(log N) search for an extent of at least a given size.
+ * to be dirty.  When tracking free memory, extents are non-overlapping and
+ * stored in an augmented red-black tree sorted by @start; @subtree_max_size
+ * allows O(log N) search for an extent of at least a given size.  When a
+ * partially clear (mixed) block is allocated, its dirty extents are detached
+ * onto &gpu_buddy_block.dirty_extents via @link.
  */
 struct gpu_dirty_extent {
 /* private: */
-	struct rb_node	rb;
+	union {
+		struct rb_node	rb;
+		struct list_head link;
+	};
 	u64		start;
 	u64		end;
 	u64		subtree_max_size;
@@ -329,6 +362,79 @@ gpu_buddy_block_size(struct gpu_buddy *mm,
 {
 	return mm->chunk_size << gpu_buddy_block_order(block);
 }
+
+static inline void
+gpu_buddy_dirty_range_first(struct gpu_buddy *mm,
+			    struct gpu_buddy_block *block,
+			    struct gpu_dirty_range *range)
+{
+	const struct gpu_dirty_extent *ext;
+
+	if (gpu_buddy_block_is_clear(block)) {
+		range->start = 0;
+		range->end = 0;
+		range->__head = NULL;
+		range->__pos = NULL;
+		return;
+	}
+
+	if (list_empty(&block->dirty_extents)) {
+		range->start = gpu_buddy_block_offset(block);
+		range->end = range->start + gpu_buddy_block_size(mm, block);
+		range->__head = NULL;
+		range->__pos = NULL;
+		return;
+	}
+
+	ext = list_first_entry(&block->dirty_extents,
+			       struct gpu_dirty_extent, link);
+	range->start = ext->start;
+	range->end = ext->end;
+	range->__head = &block->dirty_extents;
+	range->__pos = &ext->link;
+}
+
+static inline void
+gpu_buddy_dirty_range_next(struct gpu_dirty_range *range)
+{
+	const struct gpu_dirty_extent *ext;
+
+	if (!range->__pos || range->__pos->next == range->__head) {
+		range->start = 0;
+		range->end = 0;
+		range->__head = NULL;
+		range->__pos = NULL;
+		return;
+	}
+
+	ext = list_entry(range->__pos->next, struct gpu_dirty_extent, link);
+	range->start = ext->start;
+	range->end = ext->end;
+	range->__pos = &ext->link;
+}
+
+/**
+ * gpu_buddy_for_each_dirty_range - iterate dirty ranges of an allocated block
+ * @mm: GPU buddy manager
+ * @block: allocated block
+ * @range: pointer to a &struct gpu_dirty_range cursor
+ *
+ * Iterates over the dirty address ranges [range->start, range->end) of @block
+ * in ascending address order:
+ *  - Fully clear block: 0 iterations.
+ *  - Partially clear (mixed) block: 1 iteration per dirty sub-range.
+ *  - Fully dirty block (or non-clear / OOM fallback): 1 iteration covering
+ *    the entire block.
+ *
+ * Safe to call without holding the buddy allocator lock while the caller
+ * owns @block.
+ */
+#define gpu_buddy_for_each_dirty_range(mm, block, range)		\
+	for (gpu_buddy_dirty_range_first((mm), (block), (range));	\
+	     (range)->start < (range)->end;				\
+	     gpu_buddy_dirty_range_next((range)))
+
+void gpu_buddy_block_free_dirty_ranges(struct gpu_buddy_block *block);
 
 int gpu_buddy_init(struct gpu_buddy *mm, u64 size, u64 chunk_size);
 
