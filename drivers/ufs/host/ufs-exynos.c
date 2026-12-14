@@ -267,11 +267,43 @@ static u32 get_mclk_period_unipro_18(struct exynos_ufs *ufs)
 	return div_u64(16ULL * NSEC_PER_SEC, ufs->mclk_rate);
 }
 
+static int exynos_ufs_get_available_lanes(struct exynos_ufs *ufs)
+{
+	struct ufs_hba *hba = ufs->hba;
+	u32 rx, tx;
+	int ret;
+
+	if (ufs->avail_ln_rx && ufs->avail_ln_tx)
+		return 0;
+
+	ret = ufshcd_dme_get(hba, UIC_ARG_MIB(PA_AVAILRXDATALANES), &rx);
+	if (ret)
+		return ret;
+
+	ret = ufshcd_dme_get(hba, UIC_ARG_MIB(PA_AVAILTXDATALANES), &tx);
+	if (ret)
+		return ret;
+
+	if (!rx || rx > PA_MAXDATALANES || !tx || tx > PA_MAXDATALANES) {
+		dev_err(hba->dev, "invalid available lanes (rx:%u, tx:%u)\n", rx, tx);
+		return -EINVAL;
+	}
+
+	WARN(rx != tx, "available data lane is not equal(rx:%u, tx:%u)\n", rx, tx);
+	ufs->avail_ln_rx = rx;
+	ufs->avail_ln_tx = tx;
+	return 0;
+}
+
 static int exynosauto_ufs_pre_link(struct exynos_ufs *ufs)
 {
 	struct ufs_hba *hba = ufs->hba;
-	int i;
+	int i, ret;
 	u32 tx_line_reset_period, rx_line_reset_period;
+
+	ret = exynos_ufs_get_available_lanes(ufs);
+	if (ret)
+		return ret;
 
 	rx_line_reset_period = (RX_LINE_RESET_TIME * ufs->mclk_rate) / NSEC_PER_MSEC;
 	tx_line_reset_period = (TX_LINE_RESET_TIME * ufs->mclk_rate) / NSEC_PER_MSEC;
@@ -1035,17 +1067,11 @@ static int exynos_ufs_phy_init(struct exynos_ufs *ufs)
 {
 	struct ufs_hba *hba = ufs->hba;
 	struct phy *generic_phy = ufs->phy;
-	int ret = 0;
+	int ret;
 
-	if (ufs->avail_ln_rx == 0 || ufs->avail_ln_tx == 0) {
-		ufshcd_dme_get(hba, UIC_ARG_MIB(PA_AVAILRXDATALANES),
-			&ufs->avail_ln_rx);
-		ufshcd_dme_get(hba, UIC_ARG_MIB(PA_AVAILTXDATALANES),
-			&ufs->avail_ln_tx);
-		WARN(ufs->avail_ln_rx != ufs->avail_ln_tx,
-			"available data lane is not equal(rx:%d, tx:%d)\n",
-			ufs->avail_ln_rx, ufs->avail_ln_tx);
-	}
+	ret = exynos_ufs_get_available_lanes(ufs);
+	if (ret)
+		return ret;
 
 	phy_set_bus_width(generic_phy, ufs->avail_ln_rx);
 
