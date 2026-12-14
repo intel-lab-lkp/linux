@@ -3176,7 +3176,7 @@ static void it6625_remove(struct i2c_client *client)
 		timer_shutdown_sync(&it6625->timer);
 
 	cancel_work_sync(&it6625->polling_work);
-	cancel_delayed_work_sync(&it6625->hpd_delayed_work);
+	disable_delayed_work_sync(&it6625->hpd_delayed_work);
 
 	v4l2_async_unregister_subdev(sd);
 	v4l2_device_unregister_subdev(sd);
