@@ -28,8 +28,9 @@ Output disassembly with objdump and auto detect vmlinux
 Output disassembly with llvm-objdump:
  perf script arm-cs-trace-disasm -- -d llvm-objdump-11 -k path/to/vmlinux
 
-Output accurate disassembly by passing kcore to script:
- perf script arm-cs-trace-disasm -- -d -k perf.data/kcore_dir/kcore
+Output accurate disassembly of a --kcore recording (the recorded
+kcore is used automatically):
+ perf script arm-cs-trace-disasm -- -d
 
 Output only source line and symbols:
  perf script arm-cs-trace-disasm
@@ -105,6 +106,10 @@ def get_dso_file_path(dso_name: str, dso_build_id: str, vmlinux: Optional[str]) 
             or dso_name.endswith("/vmlinux") or dso_name.endswith("/kcore")):
         if vmlinux:
             return vmlinux
+        # Use the same file that Perf loaded for decoding, e.g. the recorded
+        # kcore. The name is only a path once Perf has loaded a file for it.
+        if os.path.isfile(dso_name) and os.access(dso_name, os.R_OK):
+            return dso_name
         if dso_build_id and dso_build_id != "[unknown]" and len(dso_build_id) > 2:
             bid_candidate = os.path.join(
                 buildid_dir, ".build-id", dso_build_id[:2], dso_build_id[2:], "elf"
