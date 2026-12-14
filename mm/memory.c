@@ -2548,6 +2548,7 @@ static int insert_page_into_pte_locked(struct vm_area_struct *vma, pte_t *pte,
 		inc_mm_counter(vma->vm_mm, mm_counter_file(folio));
 		folio_add_file_rmap_pte(folio, page, vma);
 	}
+	sync_tlb_flush_for_bbm_range(vma, addr, PAGE_SIZE);
 	set_pte_at(vma->vm_mm, addr, pte, pteval);
 	return 0;
 }
@@ -2950,6 +2951,7 @@ static vm_fault_t insert_pfn(struct vm_area_struct *vma, unsigned long addr,
 	/* Ok, finally just insert the thing.. */
 	entry = pte_mkspecial(pfn_pte(pfn, prot));
 
+	sync_tlb_flush_for_bbm_range(vma, addr, PAGE_SIZE);
 	set_pte_at(mm, addr, pte, entry);
 	update_mmu_cache(vma, addr, pte); /* XXX: why not for insert_page? */
 
@@ -5620,9 +5622,9 @@ static vm_fault_t do_anonymous_page(struct vm_fault *vmf)
 		}
 		if (vmf_orig_pte_uffd_wp(vmf))
 			entry = pte_mkuffd(entry);
-		set_pte_at(vma->vm_mm, addr, vmf->pte, entry);
 
-		/* No need to invalidate - it was non-present before */
+		sync_tlb_flush_for_bbm_range(vma, addr, PAGE_SIZE);
+		set_pte_at(vma->vm_mm, addr, vmf->pte, entry);
 		update_mmu_cache(vma, addr, vmf->pte);
 		goto unlock;
 	}
@@ -5669,6 +5671,7 @@ static vm_fault_t do_anonymous_page(struct vm_fault *vmf)
 		folio_put(folio);
 		return handle_userfault(vmf, VM_UFFD_MISSING);
 	}
+	sync_tlb_flush_for_bbm_range(vma, addr, nr_pages * PAGE_SIZE);
 	map_anon_folio_pte_pf(folio, vmf->pte, vma, addr,
 			      vmf_orig_pte_uffd_wp(vmf));
 unlock:
@@ -5866,8 +5869,8 @@ vm_fault_t do_set_pmd(struct vm_fault *vmf, struct folio *folio, struct page *pa
 	if (arch_needs_pgtable_deposit())
 		deposit_prealloc_pte(vmf);
 
+	sync_tlb_flush_for_bbm_range(vma, haddr, HPAGE_PMD_SIZE);
 	set_pmd_at(vma->vm_mm, haddr, vmf->pmd, entry);
-
 	update_mmu_cache_pmd(vma, haddr, vmf->pmd);
 
 	/* fault is handled */
@@ -5927,7 +5930,8 @@ void set_pte_range(struct vm_fault *vmf, struct folio *folio,
 		VM_BUG_ON_FOLIO(nr != 1, folio);
 		/*
 		 * Concurrent zapping might have dropped the PTL but not flushed
-		 * the TLB yet. Flush before installing a new folio.
+		 * the TLB yet. Flush before installing a new folio. This also
+		 * covers BBM so no need to call sync_tlb_flush_for_bbm_range().
 		 */
 		if (mm_tlb_flush_pending(vma->vm_mm))
 			flush_tlb_page(vma, addr);
@@ -5935,10 +5939,10 @@ void set_pte_range(struct vm_fault *vmf, struct folio *folio,
 		folio_add_lru_vma(folio, vma);
 	} else {
 		folio_add_file_rmap_ptes(folio, page, nr, vma);
+		sync_tlb_flush_for_bbm_range(vma, addr, nr * PAGE_SIZE);
 	}
-	set_ptes(vma->vm_mm, addr, vmf->pte, entry, nr);
 
-	/* no need to invalidate: a not-present page won't be cached */
+	set_ptes(vma->vm_mm, addr, vmf->pte, entry, nr);
 	update_mmu_cache_range(vmf, vma, addr, vmf->pte, nr);
 }
 

@@ -834,6 +834,9 @@ static inline bool mm_tlb_flush_nested(const struct mm_struct *mm)
  * architectures requiring break-before-make, flush the whole mm before setting
  * replacement ptes if the mm has a pending invalidation.
  *
+ * Prefer sync_tlb_flush_for_bbm_range() if the caller has the vma and knows
+ * the range.
+ *
  * Context: The caller must hold the page-table lock protecting the entries
  * until the replacement is installed.
  */
@@ -842,6 +845,29 @@ static inline void sync_tlb_flush_for_bbm(struct mm_struct *mm)
 #ifdef CONFIG_ARCH_NEEDS_TLB_FLUSH_FOR_BBM
 	if (unlikely(mm_tlb_flush_pending(mm)))
 		flush_tlb_mm(mm);
+#endif
+}
+
+/**
+ * sync_tlb_flush_for_bbm_range() - Synchronize a range for break-before-make
+ * @vma: VMA containing the range.
+ * @start: First virtual address in the range.
+ * @size: Size of the range in bytes.
+ *
+ * A non-present page-table entry can still have a cached translation if the
+ * thread that cleared it dropped the page-table lock before flushing. On
+ * architectures requiring break-before-make, flush the range before setting
+ * replacement ptes if the vma has a pending invalidation.
+ *
+ * Context: The caller must hold the page-table lock protecting the entries
+ * until the replacement is installed.
+ */
+static inline void sync_tlb_flush_for_bbm_range(struct vm_area_struct *vma,
+						unsigned long start, unsigned long size)
+{
+#ifdef CONFIG_ARCH_NEEDS_TLB_FLUSH_FOR_BBM
+	if (unlikely(mm_tlb_flush_pending(vma->vm_mm)))
+		flush_tlb_range(vma, start, start + size);
 #endif
 }
 
