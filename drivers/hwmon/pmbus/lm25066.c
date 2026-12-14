@@ -14,6 +14,7 @@
 #include <linux/module.h>
 #include <linux/init.h>
 #include <linux/err.h>
+#include <linux/fs.h>
 #include <linux/slab.h>
 #include <linux/i2c.h>
 #include <linux/log2.h>
@@ -52,20 +53,44 @@ enum chips { lm25056, lm25066, lm5064, lm5066, lm5066i, lm5066h };
 
 /* LM5066Hx only */
 
+#define LM5066H_RESTORE_FACTORY_DEFAULTS	0x12
+#define LM5066H_STORE_USER_ALL		0x15
+#define LM5066H_RESTORE_USER_ALL	0x16
 #define LM5066H_READ_VIN_MIN		0xa0
 #define LM5066H_READ_VIN_PEAK		0xa1
 #define LM5066H_READ_IIN_PEAK		0xa2
 #define LM5066H_READ_PIN_PEAK		0xa3
 #define LM5066H_READ_VOUT_MIN		0xa4
+#define LM5066H_USER_DATA		0xbc
 #define LM5066H_READ_TEMP_AVG		0xc7
 #define LM5066H_READ_TEMP_PEAK		0xc8
+#define LM5066H_POWER_CYCLE		0xca
 #define LM5066H_DEVICE_SETUP1		0xcc
+#define LM5066H_DEVICE_SETUP4		0xcd
+#define LM5066H_DEVICE_SETUP5		0xce
+#define LM5066H_GATE_MASK		0xd7
+#define LM5066H_ALERT_MASK		0xd8
 #define LM5066H_READ_VAUX_AVG		0xd9
+#define LM5066H_BB_CLEAR		0xe0
 #define LM5066H_DIAGNOSTIC_WORD		0xe1
+#define LM5066H_BB_ERASE		0xe3
+#define LM5066H_BB_CONFIG		0xe4
+#define LM5066H_OC_BLANKING_TIMERS	0xe5
+#define LM5066H_DELAY_CONFIG		0xe7
+#define LM5066H_WD_PLB_TIMER		0xe8
 #define LM5066H_PK_MIN_AVG		0xe9
+#define LM5066H_P2T_TIMER		0xea
+#define LM5066H_FETCH_BB_EEPROM		0xeb
+#define LM5066H_READ_BB_RAM		0xec
+#define LM5066H_ADC_CONFIG_1		0xed
 #define LM5066H_ADC_CONFIG_2		0xee
 #define LM5066H_DEVICE_SETUP2		0xef
+#define LM5066H_DEVICE_SETUP3		0xf0
+#define LM5066H_IIN_OFFSET_CAL		0xf2
 #define LM5066H_STATUS_MFR_SPECIFIC_2	0xf3
+#define LM5066H_READ_BB_EEPROM		0xf4
+#define LM5066H_BB_TIMER		0xf6
+#define LM5066H_PMBUS_ADDR		0xf7
 
 /*
  * DEVICE_SETUP1 uses the same current limit setting and current limit
@@ -1072,7 +1097,40 @@ struct lm5066h_debugfs_entry {
 struct lm5066h_debugfs_reg {
 	const char *name;
 	u8 reg;
+	umode_t mode;
+	const struct file_operations *fops;
 };
+
+static int lm5066h_debugfs_get_byte(void *data, u64 *val)
+{
+	struct lm5066h_debugfs_entry *entry = data;
+	int ret;
+
+	scoped_guard(pmbus_lock, entry->client)
+		ret = pmbus_read_byte_data(entry->client, 0, entry->reg);
+	if (ret < 0)
+		return ret;
+
+	*val = ret;
+
+	return 0;
+}
+
+static int lm5066h_debugfs_set_byte(void *data, u64 val)
+{
+	struct lm5066h_debugfs_entry *entry = data;
+
+	if (val > U8_MAX)
+		return -EINVAL;
+
+	guard(pmbus_lock)(entry->client);
+
+	return pmbus_write_byte_data(entry->client, 0, entry->reg, val);
+}
+DEFINE_DEBUGFS_ATTRIBUTE(lm5066h_debugfs_byte_ro_ops, lm5066h_debugfs_get_byte,
+			 NULL, "0x%02llx\n");
+DEFINE_DEBUGFS_ATTRIBUTE(lm5066h_debugfs_byte_ops, lm5066h_debugfs_get_byte,
+			 lm5066h_debugfs_set_byte, "0x%02llx\n");
 
 static int lm5066h_debugfs_get_word(void *data, u64 *val)
 {
@@ -1088,16 +1146,129 @@ static int lm5066h_debugfs_get_word(void *data, u64 *val)
 
 	return 0;
 }
+
+static int lm5066h_debugfs_set_word(void *data, u64 val)
+{
+	struct lm5066h_debugfs_entry *entry = data;
+
+	if (val > U16_MAX)
+		return -EINVAL;
+
+	guard(pmbus_lock)(entry->client);
+
+	return pmbus_write_word_data(entry->client, 0, entry->reg, val);
+}
 DEFINE_DEBUGFS_ATTRIBUTE(lm5066h_debugfs_word_ro_ops, lm5066h_debugfs_get_word,
 			 NULL, "0x%04llx\n");
+DEFINE_DEBUGFS_ATTRIBUTE(lm5066h_debugfs_word_ops, lm5066h_debugfs_get_word,
+			 lm5066h_debugfs_set_word, "0x%04llx\n");
+
+/* Writing any value to an action attribute executes the command */
+static int lm5066h_debugfs_exec(void *data, u64 val)
+{
+	struct lm5066h_debugfs_entry *entry = data;
+
+	guard(pmbus_lock)(entry->client);
+
+	return pmbus_write_byte(entry->client, 0, entry->reg);
+}
+DEFINE_DEBUGFS_ATTRIBUTE(lm5066h_debugfs_action_ops, NULL,
+			 lm5066h_debugfs_exec, "%llu\n");
 
 /*
- * Manufacturer specific status words. STATUS_MFR_SPECIFIC is already exported
- * by the PMBus core as status0_mfr.
+ * Block reads are dumped as hex bytes. The chip reports the block length
+ * itself, so there is no need to know it up front.
  */
-static const struct lm5066h_debugfs_reg lm5066h_debugfs_status[] = {
-	{ "diagnostic_word", LM5066H_DIAGNOSTIC_WORD },
-	{ "status_mfr_2", LM5066H_STATUS_MFR_SPECIFIC_2 },
+static ssize_t lm5066h_debugfs_block_read(struct file *file, char __user *buf,
+					  size_t count, loff_t *ppos)
+{
+	struct lm5066h_debugfs_entry *entry = file->private_data;
+	char out[3 * I2C_SMBUS_BLOCK_MAX + 1];
+	char data[I2C_SMBUS_BLOCK_MAX];
+	int ret, i, len = 0;
+
+	scoped_guard(pmbus_lock, entry->client)
+		ret = pmbus_read_smbus_i2c_block_data(entry->client, entry->reg,
+						      data);
+	if (ret < 0)
+		return ret;
+
+	for (i = 0; i < ret; i++)
+		len += scnprintf(out + len, sizeof(out) - len, "%02x ",
+				 (u8)data[i]);
+
+	/* Overwrite the trailing separator, if any, with the newline */
+	if (len)
+		len--;
+	out[len++] = '\n';
+
+	return simple_read_from_buffer(buf, count, ppos, out, len);
+}
+
+static const struct file_operations lm5066h_debugfs_block_ops = {
+	.owner = THIS_MODULE,
+	.open = simple_open,
+	.read = lm5066h_debugfs_block_read,
+	.llseek = noop_llseek,
+};
+
+#define LM5066H_DEBUGFS_RO_BYTE(_name, _reg) \
+	{ (_name), (_reg), 0444, &lm5066h_debugfs_byte_ro_ops }
+#define LM5066H_DEBUGFS_RO_WORD(_name, _reg) \
+	{ (_name), (_reg), 0444, &lm5066h_debugfs_word_ro_ops }
+#define LM5066H_DEBUGFS_RO_BLOCK(_name, _reg) \
+	{ (_name), (_reg), 0444, &lm5066h_debugfs_block_ops }
+#define LM5066H_DEBUGFS_RW_WORD(_name, _reg) \
+	{ (_name), (_reg), 0644, &lm5066h_debugfs_word_ops }
+#define LM5066H_DEBUGFS_RW_BYTE(_name, _reg) \
+	{ (_name), (_reg), 0644, &lm5066h_debugfs_byte_ops }
+#define LM5066H_DEBUGFS_ACTION(_name, _reg) \
+	{ (_name), (_reg), 0200, &lm5066h_debugfs_action_ops }
+
+/*
+ * Manufacturer specific status, configuration and action commands which have
+ * no hwmon equivalent. STATUS_MFR_SPECIFIC is already exported by the PMBus
+ * core as status0_mfr, and SAMPLES_FOR_AVG and PK_MIN_AVG are reachable
+ * through the samples and reset_history attributes.
+ */
+static const struct lm5066h_debugfs_reg lm5066h_debugfs_regs[] = {
+	/* Status */
+	LM5066H_DEBUGFS_RO_WORD("diagnostic_word", LM5066H_DIAGNOSTIC_WORD),
+	LM5066H_DEBUGFS_RO_WORD("status_mfr_2", LM5066H_STATUS_MFR_SPECIFIC_2),
+	/* Configuration */
+	LM5066H_DEBUGFS_RW_BYTE("adc_config_1", LM5066H_ADC_CONFIG_1),
+	LM5066H_DEBUGFS_RW_BYTE("adc_config_2", LM5066H_ADC_CONFIG_2),
+	LM5066H_DEBUGFS_RW_WORD("alert_mask", LM5066H_ALERT_MASK),
+	LM5066H_DEBUGFS_RW_BYTE("bb_config", LM5066H_BB_CONFIG),
+	LM5066H_DEBUGFS_RW_BYTE("delay_config", LM5066H_DELAY_CONFIG),
+	LM5066H_DEBUGFS_RW_BYTE("device_setup1", LM5066H_DEVICE_SETUP1),
+	LM5066H_DEBUGFS_RW_BYTE("device_setup2", LM5066H_DEVICE_SETUP2),
+	LM5066H_DEBUGFS_RW_BYTE("device_setup3", LM5066H_DEVICE_SETUP3),
+	LM5066H_DEBUGFS_RW_BYTE("device_setup4", LM5066H_DEVICE_SETUP4),
+	LM5066H_DEBUGFS_RW_BYTE("device_setup5", LM5066H_DEVICE_SETUP5),
+	LM5066H_DEBUGFS_RW_BYTE("gate_mask", LM5066H_GATE_MASK),
+	LM5066H_DEBUGFS_RW_BYTE("iin_offset_calibration", LM5066H_IIN_OFFSET_CAL),
+	LM5066H_DEBUGFS_RW_BYTE("oc_blanking_timers", LM5066H_OC_BLANKING_TIMERS),
+	LM5066H_DEBUGFS_RW_BYTE("p2t_timer", LM5066H_P2T_TIMER),
+	LM5066H_DEBUGFS_RW_BYTE("pmbus_addr", LM5066H_PMBUS_ADDR),
+	LM5066H_DEBUGFS_RW_BYTE("user_data", LM5066H_USER_DATA),
+	LM5066H_DEBUGFS_RW_BYTE("wd_plb_timer", LM5066H_WD_PLB_TIMER),
+	/* Actions */
+	LM5066H_DEBUGFS_ACTION("bb_clear", LM5066H_BB_CLEAR),
+	LM5066H_DEBUGFS_ACTION("bb_erase", LM5066H_BB_ERASE),
+	LM5066H_DEBUGFS_ACTION("fetch_bb_eeprom", LM5066H_FETCH_BB_EEPROM),
+	LM5066H_DEBUGFS_ACTION("power_cycle", LM5066H_POWER_CYCLE),
+	LM5066H_DEBUGFS_ACTION("restore_factory_defaults",
+			       LM5066H_RESTORE_FACTORY_DEFAULTS),
+	LM5066H_DEBUGFS_ACTION("restore_user_all", LM5066H_RESTORE_USER_ALL),
+	LM5066H_DEBUGFS_ACTION("store_user_all", LM5066H_STORE_USER_ALL),
+	/*
+	 * Black box records. bb_eeprom returns the contents of the shadow
+	 * registers, which fetch_bb_eeprom loads from the internal EEPROM.
+	 */
+	LM5066H_DEBUGFS_RO_BLOCK("bb_eeprom", LM5066H_READ_BB_EEPROM),
+	LM5066H_DEBUGFS_RO_BLOCK("bb_ram", LM5066H_READ_BB_RAM),
+	LM5066H_DEBUGFS_RO_BYTE("bb_timer", LM5066H_BB_TIMER),
 };
 
 static void lm5066h_init_debugfs(struct i2c_client *client)
@@ -1110,15 +1281,17 @@ static void lm5066h_init_debugfs(struct i2c_client *client)
 		return;
 
 	entries = devm_kzalloc_objs(&client->dev, *entries,
-				    ARRAY_SIZE(lm5066h_debugfs_status));
+				    ARRAY_SIZE(lm5066h_debugfs_regs));
 	if (!entries)
 		return;
 
-	for (i = 0; i < ARRAY_SIZE(lm5066h_debugfs_status); i++) {
+	for (i = 0; i < ARRAY_SIZE(lm5066h_debugfs_regs); i++) {
+		const struct lm5066h_debugfs_reg *reg = &lm5066h_debugfs_regs[i];
+
 		entries[i].client = client;
-		entries[i].reg = lm5066h_debugfs_status[i].reg;
-		debugfs_create_file(lm5066h_debugfs_status[i].name, 0444, dir,
-				    &entries[i], &lm5066h_debugfs_word_ro_ops);
+		entries[i].reg = reg->reg;
+		debugfs_create_file(reg->name, reg->mode, dir, &entries[i],
+				    reg->fops);
 	}
 }
 
