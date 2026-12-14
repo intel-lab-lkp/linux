@@ -182,6 +182,11 @@ bool kvm_auth_eretax(struct kvm_vcpu *vcpu, u64 *elr)
 
 	pac = compute_pac(vcpu, cptr, ikey);
 
+	if (kvm_has_pauth(vcpu->kvm, PAuth2)) {
+		*elr = ptr ^ (pac & mask);
+		return *elr == cptr;
+	}
+
 	/*
 	 * Slightly deviate from the pseudocode: if we have a PAC
 	 * match with the signed pointer, then it must be good.
@@ -192,15 +197,7 @@ bool kvm_auth_eretax(struct kvm_vcpu *vcpu, u64 *elr)
 		return true;
 	}
 
-	/*
-	 * Authentication failed, corrupt the canonical address if
-	 * PAuth2 isn't implemented, or some XORing if it is.
-	 */
-	if (!kvm_has_pauth(vcpu->kvm, PAuth2))
-		cptr = corrupt_addr(vcpu, cptr);
-	else
-		cptr = ptr ^ (pac & mask);
-
-	*elr = cptr;
+	/* Authentication failed, corrupt the canonical address. */
+	*elr = corrupt_addr(vcpu, cptr);
 	return false;
 }
