@@ -2109,11 +2109,6 @@ static int svc_i3c_master_probe(struct platform_device *pdev)
 
 	mutex_init(&master->lock);
 
-	ret = devm_request_irq(dev, master->irq, svc_i3c_master_irq_handler,
-			       IRQF_NO_SUSPEND, "svc-i3c-irq", master);
-	if (ret)
-		goto err_disable_clks;
-
 	master->free_slots = GENMASK(SVC_I3C_MAX_DEVS - 1, 0);
 
 	spin_lock_init(&master->xferqueue.lock);
@@ -2128,6 +2123,11 @@ static int svc_i3c_master_probe(struct platform_device *pdev)
 		ret = -ENOMEM;
 		goto err_disable_clks;
 	}
+
+	ret = devm_request_irq(dev, master->irq, svc_i3c_master_irq_handler,
+			       IRQF_NO_SUSPEND, "svc-i3c-irq", master);
+	if (ret)
+		goto err_disable_clks;
 
 	platform_set_drvdata(pdev, master);
 
