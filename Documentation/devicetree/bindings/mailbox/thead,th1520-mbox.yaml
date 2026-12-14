@@ -22,6 +22,8 @@ properties:
       - thead,th1520-mbox-e902
       - thead,th1520-mbox-c906
       - thead,th1520-mbox-c910r
+      - zhihe,a210-mbox-aon
+      - zhihe,a210-mbox-ap
 
   clocks:
     items:
