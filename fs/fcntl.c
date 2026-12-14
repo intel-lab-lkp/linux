@@ -455,6 +455,39 @@ static int f_owner_sig(struct file *filp, int signum, bool setsig)
 	return ret;
 }
 
+/* Does a seal on the open file forbid this command? */
+static bool fcntl_sealed(struct file *filp, unsigned int cmd, unsigned long arg)
+{
+	unsigned int flags = arg, mask;
+
+	switch (cmd) {
+	case F_SETFL:
+		if (!file_sealed(filp, F_OFD_SEAL_FLAGS))
+			return false;
+		mask = SETFL_MASK & ~(O_NONBLOCK | O_NDELAY);
+		/* setfl() ignores FASYNC for files without ->fasync */
+		if (filp->f_op->fasync)
+			mask |= FASYNC;
+		return (flags ^ READ_ONCE(filp->f_flags)) & mask;
+	case F_SETOWN:
+	case F_SETOWN_EX:
+	case F_SETSIG:
+		return file_sealed(filp, F_OFD_SEAL_FLAGS);
+	/*
+	 * Taking a lease or a dnotify watch can change the owner and FASYNC.
+	 * Giving one up is fine, because whoever breaks the lease waits for it.
+	 */
+	case F_SETLEASE:
+		return (int)arg != F_UNLCK &&
+		       file_sealed(filp, F_OFD_SEAL_FLAGS);
+	case F_NOTIFY:
+		return (arg & ~DN_MULTISHOT) &&
+		       file_sealed(filp, F_OFD_SEAL_FLAGS);
+	default:
+		return false;
+	}
+}
+
 static long do_fcntl(int fd, unsigned int cmd, unsigned long arg,
 		struct file *filp)
 {
@@ -463,6 +496,9 @@ static long do_fcntl(int fd, unsigned int cmd, unsigned long arg,
 	int argi = (int)arg;
 	struct flock flock;
 	long err = -EINVAL;
+
+	if (fcntl_sealed(filp, cmd, arg))
+		return -EPERM;
 
 	switch (cmd) {
 	case F_CREATED_QUERY:
@@ -580,6 +616,10 @@ static long do_fcntl(int fd, unsigned int cmd, unsigned long arg,
 	case F_SETDELEG:
 		if (copy_from_user(&deleg, argp, sizeof(deleg)))
 			return -EFAULT;
+		/* like F_SETLEASE, see fcntl_sealed() */
+		if (deleg.d_type != F_UNLCK &&
+		    file_sealed(filp, F_OFD_SEAL_FLAGS))
+			return -EPERM;
 		err = fcntl_setdeleg(fd, filp, &deleg);
 		break;
 	default:

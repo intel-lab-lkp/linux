@@ -18,6 +18,8 @@
 #define F_OFD_SEAL_ALL		0x0001
 /* the file cannot be opened again through /proc/pid/fd or an empty path */
 #define F_OFD_SEAL_REOPEN	0x0002
+/* the file status flags except for O_NONBLOCK, the owner and the signal stay */
+#define F_OFD_SEAL_FLAGS	0x0004
 /* no more seals can be added */
 #define F_OFD_SEAL_SEAL		0x0080
 
