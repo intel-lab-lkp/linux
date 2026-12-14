@@ -256,18 +256,16 @@ again:
 
 		if (ret == -EAGAIN)
 			goto again;
-		if (ret == 0) {
-			if (unmapped)
-				flush_tlb_range(walk->vma, start, end);
+		if (ret == 0)
 			return 0;
-		}
 	}
 
-	ptep = pte_offset_map_lock(mm, pmdp, start, &ptl);
+	ptep = pte_offset_map_lock(mm, pmdp, addr, &ptl);
 	if (!ptep)
 		goto again;
 	lazy_mmu_mode_enable();
-	ptep += (addr - start) / PAGE_SIZE;
+	start = addr;
+	unmapped = 0;
 
 	for (; addr < end; addr += PAGE_SIZE, ptep++) {
 		struct dev_pagemap *pgmap;
@@ -312,16 +310,15 @@ again:
 				if (folio != fault_folio)
 					folio_get(folio);
 				lazy_mmu_mode_disable();
+				/* A zap and refault can replace our entries after unlock. */
+				if (unmapped)
+					flush_tlb_range(vma, start, addr);
 				pte_unmap_unlock(ptep, ptl);
 				ret = migrate_vma_split_folio(folio,
 							  migrate->fault_page);
 
-				if (ret) {
-					if (unmapped)
-						flush_tlb_range(walk->vma, start, end);
-
+				if (ret)
 					return migrate_vma_collect_skip(addr, end, walk);
-				}
 
 				goto again;
 			}
@@ -361,16 +358,15 @@ again:
 				if (folio != fault_folio)
 					folio_get(folio);
 				lazy_mmu_mode_disable();
+				/* A zap and refault can replace our entries after unlock. */
+				if (unmapped)
+					flush_tlb_range(vma, start, addr);
 				pte_unmap_unlock(ptep, ptl);
 				ret = migrate_vma_split_folio(folio,
 							  migrate->fault_page);
 
-				if (ret) {
-					if (unmapped)
-						flush_tlb_range(walk->vma, start, end);
-
+				if (ret)
 					return migrate_vma_collect_skip(addr, end, walk);
-				}
 
 				goto again;
 			}
