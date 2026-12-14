@@ -325,6 +325,46 @@ static void pseries_remove_processor(struct device_node *np)
 	cpu_maps_update_done();
 }
 
+/* Clear any pending cacheinfo or of_node referrence of an offline CPU */
+static void dlpar_clear_node_state(struct device_node *dn)
+{
+	const __be32 *intserv;
+	struct device *dev;
+	unsigned int cpu;
+	int len, nthreads, i;
+	u32 thread;
+
+	intserv = of_get_property(dn, "ibm,ppc-interrupt-server#s", &len);
+	if (!intserv)
+		return;
+
+	nthreads = len / sizeof(u32);
+
+	for (i = 0; i < nthreads; i++) {
+		thread = be32_to_cpu(intserv[i]);
+
+		for_each_present_cpu(cpu) {
+			if (get_hard_smp_processor_id(cpu) != thread)
+				continue;
+
+			if (WARN_ON_ONCE(cpu_online(cpu)))
+				break;
+
+			/*
+			 * CPUs already offline before DLPAR removal may
+			 * retain the OF-node reference acquired at boot.
+			 */
+			dev = get_cpu_device(cpu);
+			if (dev && dev->of_node == dn) {
+				dev->of_node = NULL;
+				of_node_put(dn);
+			}
+
+			break;
+		}
+	}
+}
+
 static int dlpar_offline_cpu(struct device_node *dn)
 {
 	int rc = 0;
@@ -616,6 +656,8 @@ static ssize_t dlpar_cpu_add(u32 drc_index)
 		pr_warn("Failed to online cpu %pOFn, rc: %d, drc index: %x\n",
 			dn, rc, drc_index);
 
+		dlpar_clear_node_state(dn);
+
 		rc = dlpar_detach_node(dn);
 		if (!rc)
 			dlpar_release_drc(drc_index);
@@ -702,6 +744,8 @@ static ssize_t dlpar_cpu_remove(struct device_node *dn, u32 drc_index)
 		dlpar_online_cpu(dn);
 		return rc;
 	}
+
+	dlpar_clear_node_state(dn);
 
 	rc = pseries_cpuhp_detach_nodes(dn);
 	if (rc) {
