@@ -1169,7 +1169,8 @@ xfs_fs_eofblocks_from_user(
 
 	dst->icw_flags = 0;
 	if (src->eof_flags & XFS_EOF_FLAGS_SYNC)
-		dst->icw_flags |= XFS_ICWALK_FLAG_SYNC;
+		dst->icw_flags |= XFS_ICWALK_FLAG_SYNC |
+				  XFS_ICWALK_FLAG_KILLABLE;
 	if (src->eof_flags & XFS_EOF_FLAGS_UID)
 		dst->icw_flags |= XFS_ICWALK_FLAG_UID;
 	if (src->eof_flags & XFS_EOF_FLAGS_GID)

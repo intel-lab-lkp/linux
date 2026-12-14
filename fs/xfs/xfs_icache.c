@@ -66,7 +66,8 @@ static int xfs_icwalk_ag(struct xfs_perag *pag,
 
 #define XFS_ICWALK_PRIVATE_FLAGS	(XFS_ICWALK_FLAG_SCAN_LIMIT | \
 					 XFS_ICWALK_FLAG_RECLAIM_SICK | \
-					 XFS_ICWALK_FLAG_UNION)
+					 XFS_ICWALK_FLAG_UNION | \
+					 XFS_ICWALK_FLAG_KILLABLE)
 
 /* Marks for the perag xarray */
 #define XFS_PERAG_RECLAIM_MARK	XA_MARK_0
@@ -1752,9 +1753,11 @@ xfs_icwalk_ag(
 	uint32_t		first_index;
 	int			last_error = 0;
 	int			skipped;
+	bool			killable;
 	bool			done;
 	int			nr_found;
 
+	killable = icw && (icw->icw_flags & XFS_ICWALK_FLAG_KILLABLE);
 restart:
 	done = false;
 	skipped = 0;
@@ -1767,6 +1770,12 @@ restart:
 		struct xfs_inode *batch[XFS_LOOKUP_BATCH];
 		int		error = 0;
 		int		i;
+
+		if (killable && fatal_signal_pending(current)) {
+			if (last_error == -EFSCORRUPTED)
+				return last_error;
+			return -EINTR;
+		}
 
 		rcu_read_lock();
 
@@ -1844,7 +1853,10 @@ restart:
 	}
 
 	if (skipped) {
-		delay(1);
+		if (killable)
+			schedule_timeout_killable(1);
+		else
+			delay(1);
 		goto restart;
 	}
 	return last_error;
@@ -1865,7 +1877,7 @@ xfs_icwalk(
 		error = xfs_icwalk_ag(pag, goal, icw);
 		if (error) {
 			last_error = error;
-			if (error == -EFSCORRUPTED) {
+			if (error == -EFSCORRUPTED || error == -EINTR) {
 				xfs_perag_rele(pag);
 				break;
 			}

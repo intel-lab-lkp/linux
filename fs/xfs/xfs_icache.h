@@ -31,6 +31,9 @@ struct xfs_icwalk {
 					 XFS_ICWALK_FLAG_PRID | \
 					 XFS_ICWALK_FLAG_MINFILESIZE)
 
+/* Internal flag for walks that can stop on a fatal signal. */
+#define XFS_ICWALK_FLAG_KILLABLE		BIT(25)
+
 /*
  * Flags for xfs_iget()
  */
