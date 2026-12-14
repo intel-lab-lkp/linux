@@ -18,7 +18,7 @@
 #include <linux/uidgid.h>
 #include <linux/user_namespace.h>
 
-#define OFD_SEALS_FILE		(F_OFD_SEAL_SEAL)
+#define OFD_SEALS_FILE		(F_OFD_SEAL_REOPEN | F_OFD_SEAL_SEAL)
 
 /*
  * The seals that this kind of file takes.  A directory takes none, because
@@ -53,6 +53,14 @@ int file_add_seals(struct file *file, unsigned int seals)
 	}
 	if (seals & ~known)
 		return -EINVAL;
+
+	/*
+	 * Opening the file again gives an open file without seals, so the other
+	 * seals need F_OFD_SEAL_REOPEN.  F_OFD_SEAL_SEAL alone only protects
+	 * this open file from being sealed.
+	 */
+	if (seals & ~F_OFD_SEAL_SEAL)
+		seals |= F_OFD_SEAL_REOPEN & known;
 
 	guard(spinlock)(&file->f_lock);
 	old = file->f_seals;

@@ -38,6 +38,7 @@
 #include <linux/ptrace.h>
 #include <linux/fs_struct.h>
 #include <linux/file.h>
+#include <linux/ofd_seals.h>
 #include <linux/mount.h>
 #include <linux/gfp.h>
 #include <linux/syscore_ops.h>
@@ -1978,6 +1979,10 @@ static int prctl_set_mm_exe_file(struct mm_struct *mm, unsigned int fd)
 	 */
 	if (!S_ISREG(inode->i_mode) || path_noexec(&fd_file(exe)->f_path))
 		return -EACCES;
+
+	/* It could be opened again with /proc/pid/exe or PIDFD_GET_EXE. */
+	if (file_sealed(fd_file(exe), F_OFD_SEAL_REOPEN))
+		return -EPERM;
 
 	err = file_permission(fd_file(exe), MAY_EXEC);
 	if (err)

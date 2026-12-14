@@ -33,6 +33,7 @@
 #include <linux/capability.h>
 #include <linux/file.h>
 #include <linux/fcntl.h>
+#include <linux/ofd_seals.h>
 #include <linux/device_cgroup.h>
 #include <linux/fs_struct.h>
 #include <linux/posix_acl.h>
@@ -760,6 +761,7 @@ struct nameidata {
 #define ND_ROOT_PRESET 1
 #define ND_ROOT_GRABBED 2
 #define ND_JUMPED 4
+#define ND_SEALED_FILE 8
 
 static void __set_nameidata(struct nameidata *p, int dfd, struct filename *name)
 {
@@ -1203,6 +1205,23 @@ int nd_jump_link(const struct path *path)
 err:
 	path_put(path);
 	return error;
+}
+
+/**
+ * nd_lands_on_file - tell the current walk that it gets to an open file
+ * @file: the open file that the walk starts at or is about to jump to
+ *
+ * If @file has F_OFD_SEAL_REOPEN, only a lookup with LOOKUP_INSPECT may end
+ * there.  Does nothing if there is no walk, as for readlink() of a link in
+ * /proc/pid/fd.
+ */
+void nd_lands_on_file(const struct file *file)
+{
+	struct nameidata *nd = current->nameidata;
+
+	/* a directory does not take the seal */
+	if (nd && file_sealed(file, F_OFD_SEAL_REOPEN))
+		nd->state |= ND_SEALED_FILE;
 }
 
 static inline void put_link(struct nameidata *nd)
@@ -2740,8 +2759,10 @@ static const char *path_init(struct nameidata *nd, unsigned flags)
 	else
 		nd->seq = nd->next_seq = 0;
 
-	nd->flags = flags;
+	/* only path_lookupat() needs LOOKUP_INSPECT */
+	nd->flags = flags & ~LOOKUP_INSPECT;
 	nd->state |= ND_JUMPED;
+	nd->state &= ~ND_SEALED_FILE;
 
 	/*
 	 * Restart the count for every attempt so that a retry after -ECHILD
@@ -2813,6 +2834,9 @@ static const char *path_init(struct nameidata *nd, unsigned flags)
 
 		if (*s && unlikely(!d_can_lookup(dentry)))
 			return ERR_PTR(-ENOTDIR);
+
+		if (!*s)
+			nd_lands_on_file(fd_file(f));
 
 		nd->path = fd_file(f)->f_path;
 		if (flags & LOOKUP_RCU) {
@@ -2886,6 +2910,9 @@ static int path_lookupat(struct nameidata *nd, unsigned flags, struct path *path
 	if (!err && nd->flags & LOOKUP_DIRECTORY)
 		if (!d_can_lookup(nd->path.dentry))
 			err = -ENOTDIR;
+	if (!err && unlikely(nd->state & ND_SEALED_FILE) &&
+	    !(flags & LOOKUP_INSPECT))
+		err = -EPERM;
 	if (!err) {
 		*path = nd->path;
 		nd->path.mnt = NULL;
@@ -4930,6 +4957,8 @@ static int do_open(struct nameidata *nd,
 		if (error)
 			return error;
 	}
+	if (unlikely(nd->state & ND_SEALED_FILE))
+		return -EPERM;
 	if (!(file->f_mode & FMODE_CREATED))
 		audit_inode(nd->name, nd->path.dentry, 0);
 	idmap = mnt_idmap(nd->path.mnt);

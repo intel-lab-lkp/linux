@@ -292,7 +292,7 @@ int vfs_fstat(int fd, struct kstat *stat)
 
 static int statx_lookup_flags(int flags)
 {
-	int lookup_flags = 0;
+	int lookup_flags = LOOKUP_INSPECT;
 
 	if (!(flags & AT_SYMLINK_NOFOLLOW))
 		lookup_flags |= LOOKUP_FOLLOW;
@@ -579,7 +579,7 @@ static int do_readlinkat(int dfd, const char __user *pathname,
 {
 	struct path path;
 	int error;
-	unsigned int lookup_flags = 0;
+	unsigned int lookup_flags = LOOKUP_INSPECT;
 
 	if (bufsiz <= 0)
 		return -EINVAL;
