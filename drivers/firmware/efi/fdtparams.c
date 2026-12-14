@@ -68,6 +68,12 @@ static int __init efi_get_fdt_prop(const void *fdt, int node, const char *pname,
 	if (!prop)
 		return 1;
 
+	if (len != 4 && len != 8) {
+		pr_err("DT property '%s' has an unexpected length %d\n",
+		       pname, len);
+		return -EINVAL;
+	}
+
 	val = (len == 4) ? (u64)be32_to_cpup(prop) : get_unaligned_be64(prop);
 
 	if (size == 8)
@@ -85,7 +91,7 @@ u64 __init efi_get_fdt_params(struct efi_memory_map_data *mm)
 {
 	const void *fdt = initial_boot_params;
 	unsigned long systab;
-	int i, j, node;
+	int i, j, node, ret;
 	struct {
 		void	*var;
 		int	size;
@@ -115,9 +121,12 @@ u64 __init efi_get_fdt_params(struct efi_memory_map_data *mm)
 		for (j = 0; j < ARRAY_SIZE(target); j++) {
 			const char *pname = dt_params[i].params[j];
 
-			if (!efi_get_fdt_prop(fdt, node, pname, name[j],
-					      target[j].var, target[j].size))
+			ret = efi_get_fdt_prop(fdt, node, pname, name[j],
+					       target[j].var, target[j].size);
+			if (!ret)
 				continue;
+			if (ret != 1)
+				return 0;       /* reported by efi_get_fdt_prop() */
 			if (!j)
 				goto notfound;
 			pr_err("Can't find property '%s' in DT!\n", pname);
