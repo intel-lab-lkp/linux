@@ -441,8 +441,8 @@ static unsigned long node_dirty_limit(struct pglist_data *pgdat)
 	unsigned long dirty;
 
 	if (vm_dirty_bytes)
-		dirty = DIV_ROUND_UP(vm_dirty_bytes, PAGE_SIZE) *
-			node_memory / global_dirtyable_memory();
+		dirty = mul_u64_u64_div_u64(DIV_ROUND_UP(vm_dirty_bytes, PAGE_SIZE),
+					    node_memory, global_dirtyable_memory());
 	else
 		dirty = vm_dirty_ratio * node_memory / 100;
 
