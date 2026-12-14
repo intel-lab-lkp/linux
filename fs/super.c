@@ -2000,6 +2000,17 @@ static void lockdep_sb_freeze_acquire(struct super_block *sb)
 		percpu_rwsem_acquire(sb->s_writers.rw_sem + level, 0, _THIS_IP_);
 }
 
+/* Start the grace period that sb_wait_write() at @level will need */
+static void sb_prepare_write(struct super_block *sb, int level)
+{
+	rcu_sync_enter_nowait(&sb->s_writers.rw_sem[level - 1].rss);
+}
+
+static void sb_unprepare_write(struct super_block *sb, int level)
+{
+	rcu_sync_exit(&sb->s_writers.rw_sem[level - 1].rss);
+}
+
 static void sb_freeze_unlock(struct super_block *sb, int level)
 {
 	for (level--; level >= 0; level--)
@@ -2238,16 +2249,21 @@ retry:
 	sb->s_writers.frozen = SB_FREEZE_WRITE;
 	/* Release s_umount to preserve sb_start_write -> s_umount ordering */
 	super_unlock_excl(sb);
+	/* Let the grace periods of all levels run concurrently */
+	sb_prepare_write(sb, SB_FREEZE_PAGEFAULT);
+	sb_prepare_write(sb, SB_FREEZE_FS);
 	sb_wait_write(sb, SB_FREEZE_WRITE);
 	__super_lock_excl(sb);
 
 	/* Now we go and block page faults... */
 	sb->s_writers.frozen = SB_FREEZE_PAGEFAULT;
 	sb_wait_write(sb, SB_FREEZE_PAGEFAULT);
+	sb_unprepare_write(sb, SB_FREEZE_PAGEFAULT);
 
 	/* All writers are done so after syncing there won't be dirty data */
 	ret = sync_filesystem(sb);
 	if (ret) {
+		sb_unprepare_write(sb, SB_FREEZE_FS);
 		sb->s_writers.frozen = SB_UNFROZEN;
 		sb_freeze_unlock(sb, SB_FREEZE_PAGEFAULT);
 		wake_up_var(&sb->s_writers.frozen);
@@ -2258,6 +2274,7 @@ retry:
 	/* Now wait for internal filesystem counter */
 	sb->s_writers.frozen = SB_FREEZE_FS;
 	sb_wait_write(sb, SB_FREEZE_FS);
+	sb_unprepare_write(sb, SB_FREEZE_FS);
 
 	if (sb->s_op->freeze_fs) {
 		ret = sb->s_op->freeze_fs(sb);
