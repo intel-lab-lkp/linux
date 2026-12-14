@@ -146,6 +146,9 @@ static int quirks_param_set(const char *value, const struct kernel_param *kp)
 			case 'r':
 				flags |= USB_QUIRK_WINDOWS_CONFIG_REQ_SIZE;
 				break;
+			case 's':
+				flags |= USB_QUIRK_STRINGS_BEFORE_CONFIG;
+				break;
 			/* Ignore unrecognized flag characters */
 			}
 		}

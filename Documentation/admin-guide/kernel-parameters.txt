@@ -8238,6 +8238,10 @@ Kernel parameters
 					9-bytes configuration descriptor request.
 					Ask for 255-bytes request instead to mirror
 					Windows' behavior);
+				s = USB_QUIRK_STRINGS_BEFORE_CONFIG (Read the
+					manufacturer/product/serial strings before
+					the configuration descriptors instead of
+					after them);
 			Example: quirks=0781:5580:bk,0a5c:5834:gij
 
 	usbhid.mousepoll=

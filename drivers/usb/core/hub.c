@@ -2518,6 +2518,15 @@ static int usb_enumerate_device_otg(struct usb_device *udev)
 }
 
 
+/* Read the standard strings and cache them if present */
+static void usb_cache_device_strings(struct usb_device *udev)
+{
+	udev->product = usb_cache_string(udev, udev->descriptor.iProduct);
+	udev->manufacturer = usb_cache_string(udev,
+					      udev->descriptor.iManufacturer);
+	udev->serial = usb_cache_string(udev, udev->descriptor.iSerialNumber);
+}
+
 /**
  * usb_enumerate_device - Read device configs/intfs/otg (usbcore-internal)
  * @udev: newly addressed device (in ADDRESS state)
@@ -2533,8 +2542,12 @@ static int usb_enumerate_device_otg(struct usb_device *udev)
  */
 static int usb_enumerate_device(struct usb_device *udev)
 {
+	bool strings_first = udev->quirks & USB_QUIRK_STRINGS_BEFORE_CONFIG;
 	int err;
 	struct usb_hcd *hcd = bus_to_hcd(udev->bus);
+
+	if (strings_first)
+		usb_cache_device_strings(udev);
 
 	if (udev->config == NULL) {
 		err = usb_get_configuration(udev);
@@ -2546,11 +2559,8 @@ static int usb_enumerate_device(struct usb_device *udev)
 		}
 	}
 
-	/* read the standard strings and cache them if present */
-	udev->product = usb_cache_string(udev, udev->descriptor.iProduct);
-	udev->manufacturer = usb_cache_string(udev,
-					      udev->descriptor.iManufacturer);
-	udev->serial = usb_cache_string(udev, udev->descriptor.iSerialNumber);
+	if (!strings_first)
+		usb_cache_device_strings(udev);
 
 	err = usb_enumerate_device_otg(udev);
 	if (err < 0)

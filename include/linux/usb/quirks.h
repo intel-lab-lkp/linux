@@ -84,4 +84,11 @@
 /* Use a 255 bytes config descriptor request mirroring windows behavior */
 #define USB_QUIRK_WINDOWS_CONFIG_REQ_SIZE	BIT(19)
 
+/*
+ * Read the manufacturer/product/serial strings before the configuration
+ * descriptors, for devices that pick a mode depending on whether a string
+ * descriptor was the last descriptor read before SET_CONFIGURATION.
+ */
+#define USB_QUIRK_STRINGS_BEFORE_CONFIG		BIT(20)
+
 #endif /* __LINUX_USB_QUIRKS_H */
