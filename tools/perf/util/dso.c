@@ -626,8 +626,10 @@ static char *__dso__get_filename(struct dso *dso, const char *root_dir,
 			goto out;
 
 		new_name = dso__filename_with_chroot(dso, name);
-		if (!new_name)
+		if (!new_name || !is_regular_file(new_name)) {
+			free(new_name);
 			goto out;
+		}
 
 		free(name);
 		name = new_name;
@@ -1968,6 +1970,7 @@ static void __dso__delete(struct dso *dso, bool close_data, bool unannotated)
 	dso__free_a2l_libbfd(dso);
 	dso__free_libdw(dso);
 	dso__free_symsrc_filename(dso);
+	dso__free_lazy_symtab(dso);
 	nsinfo__zput(RC_CHK_ACCESS(dso)->nsinfo);
 	mutex_destroy(dso__lock(dso));
 	RC_CHK_FREE(dso);
@@ -2145,6 +2148,7 @@ size_t dso__shrink(struct dso *dso)
 		    symbols__try_delete_unannotated(dso__symbols(dso),
 						    dso__delete_inlines_and_srclines, dso)) {
 			dso__set_lazy_names(dso, DSO_LAZY_NAMES__NONE);
+			dso__free_lazy_symtab(dso);
 			atomic_store_explicit(&RC_CHK_ACCESS(dso)->loaded, false,
 					      memory_order_release);
 			freed++;
@@ -2534,6 +2538,31 @@ void dso__set_symsrc_filename(struct dso *dso, char *val)
 	dso__free_a2l_libbfd(dso);
 	dso__set_has_srcline(dso, true);
 	dso__set_a2l_fails(dso, 0);
+}
+
+int dso__set_lazy_symtab(struct dso *dso, const char *path, dev_t dev, ino_t ino)
+{
+	struct dso_lazy_symtab *cur = RC_CHK_ACCESS(dso)->lazy_symtab;
+	struct dso_lazy_symtab *ls;
+	size_t len;
+
+	if (!path)
+		return -EINVAL;
+
+	if (cur && cur->dev == dev && cur->ino == ino && !strcmp(cur->path, path))
+		return 0;
+
+	len = strlen(path) + 1;
+	ls = malloc(sizeof(*ls) + len);
+	if (!ls)
+		return -ENOMEM;
+
+	ls->dev = dev;
+	ls->ino = ino;
+	memcpy(ls->path, path, len);
+	free(cur);
+	RC_CHK_ACCESS(dso)->lazy_symtab = ls;
+	return 0;
 }
 
 void dso__find_dbginfo_type(struct dso *dso)

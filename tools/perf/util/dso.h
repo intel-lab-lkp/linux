@@ -326,6 +326,12 @@ struct dso_bpf_prog {
 	struct perf_env	*env;
 };
 
+struct dso_lazy_symtab {
+	dev_t		dev;
+	ino_t		ino;
+	char		path[];
+};
+
 struct auxtrace_cache;
 
 DECLARE_RC_STRUCT(dso) {
@@ -349,6 +355,8 @@ DECLARE_RC_STRUCT(dso) {
 	void		 *libdw;
 #endif
 	char		 *symsrc_filename;
+	/* Cached symtab source for lazy symbol name loading, under dso__lock. */
+	struct dso_lazy_symtab *lazy_symtab;
 	struct nsinfo	*nsinfo;
 	struct auxtrace_cache *auxtrace_cache;
 	union { /* Tool specific area */
@@ -658,6 +666,18 @@ static inline enum dso_lazy_names dso__lazy_names(const struct dso *dso)
 static inline void dso__set_lazy_names(struct dso *dso, enum dso_lazy_names lazy_names)
 {
 	RC_CHK_ACCESS(dso)->lazy_names = lazy_names;
+}
+
+static inline const struct dso_lazy_symtab *dso__lazy_symtab(const struct dso *dso)
+{
+	return RC_CHK_ACCESS(dso)->lazy_symtab;
+}
+
+int dso__set_lazy_symtab(struct dso *dso, const char *path, dev_t dev, ino_t ino);
+
+static inline void dso__free_lazy_symtab(struct dso *dso)
+{
+	zfree(&RC_CHK_ACCESS(dso)->lazy_symtab);
 }
 
 static inline struct mutex *dso__lock(struct dso *dso)

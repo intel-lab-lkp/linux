@@ -4,9 +4,11 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <inttypes.h>
 
+#include <api/fs/fs.h>
 #include "compress.h"
 #include "dso.h"
 #include "libbfd.h"
@@ -1296,6 +1298,8 @@ int symsrc__init(struct symsrc *ss, struct dso *dso, const char *name,
 	GElf_Ehdr ehdr;
 	Elf *elf;
 	int fd;
+	struct stat st;
+	bool decompressed = false;
 
 	if (dso__needs_decompress(dso)) {
 		fd = dso__decompress_kmodule_fd(dso, name);
@@ -1303,6 +1307,7 @@ int symsrc__init(struct symsrc *ss, struct dso *dso, const char *name,
 			return -1;
 
 		type = dso__symtab_type(dso);
+		decompressed = true;
 	} else {
 		fd = open(name, O_RDONLY | O_CLOEXEC);
 		if (fd < 0) {
@@ -1398,6 +1403,15 @@ int symsrc__init(struct symsrc *ss, struct dso *dso, const char *name,
 	ss->ehdr   = ehdr;
 	ss->type   = type;
 	ss->chroot = false;
+	ss->stat_valid = false;
+	ss->dev    = 0;
+	ss->ino    = 0;
+	if (!decompressed && type != DSO_BINARY_TYPE__GNU_DEBUGDATA &&
+	    fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+		ss->dev = st.st_dev;
+		ss->ino = st.st_ino;
+		ss->stat_valid = true;
+	}
 
 	return 0;
 
@@ -1682,15 +1696,62 @@ static int read_symbol_names(struct dso *dso, int fd, struct symbol **syms, size
 	return err;
 }
 
+static int open_validated_symtab(const char *path,
+				 const struct dso_lazy_symtab *lazy_symtab)
+{
+	const char *procfs = procfs__mountpoint();
+	char proc_fd[PATH_MAX];
+	struct stat st;
+	int path_fd, fd;
+
+	/*
+	 * Open with O_PATH first so a concurrent swap to a FIFO or device node
+	 * cannot invoke f_op->open() before we verify S_ISREG and (dev, ino).
+	 */
+	path_fd = open(path, O_PATH | O_CLOEXEC);
+	if (path_fd < 0)
+		return -1;
+
+	if (fstat(path_fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+	    (lazy_symtab &&
+	     (st.st_dev != lazy_symtab->dev || st.st_ino != lazy_symtab->ino))) {
+		close(path_fd);
+		return -1;
+	}
+
+	if (snprintf(proc_fd, sizeof(proc_fd), "%s/self/fd/%d",
+		     procfs ?: "/proc", path_fd) >= (int)sizeof(proc_fd)) {
+		close(path_fd);
+		return -1;
+	}
+
+	fd = open(proc_fd, O_RDONLY | O_CLOEXEC);
+	close(path_fd);
+	if (fd < 0)
+		return -1;
+
+	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+	    (lazy_symtab &&
+	     (st.st_dev != lazy_symtab->dev || st.st_ino != lazy_symtab->ino))) {
+		close(fd);
+		return -1;
+	}
+
+	return fd;
+}
+
 /*
- * A name that cannot be read becomes "[unknown]". The file name is built
- * again and opened in perf's mount namespace, so lazy names must only be
- * created for a symbol table file that perf opened there by that name.
+ * A name that cannot be read becomes "[unknown]". For ELF DSOs loaded via
+ * symsrc__init(), reuse the cached symtab path and verify via fstat() that the
+ * reopened file is still the same regular file (matching st_dev and st_ino)
+ * opened at load time, avoiding both per-lookup debuglink ELF re-parsing and
+ * path-replacement hazards (such as symlinks or FIFOs).
  */
 void dso__load_symbol_names(struct dso *dso, struct symbol **syms, size_t nr)
 {
-	char *filename;
-	bool decomp;
+	const struct dso_lazy_symtab *lazy_symtab = dso__lazy_symtab(dso);
+	char *filename = NULL;
+	bool decomp = false;
 	int fd = -1;
 	size_t i;
 
@@ -1700,9 +1761,13 @@ void dso__load_symbol_names(struct dso *dso, struct symbol **syms, size_t nr)
 	if (i == nr)
 		return;
 
-	filename = dso__get_filename(dso, "", &decomp, dso__symtab_type(dso));
-	if (filename)
-		fd = open(filename, O_RDONLY | O_CLOEXEC);
+	if (lazy_symtab) {
+		fd = open_validated_symtab(lazy_symtab->path, lazy_symtab);
+	} else {
+		filename = dso__get_filename(dso, "", &decomp, dso__symtab_type(dso));
+		if (filename)
+			fd = open_validated_symtab(filename, NULL);
+	}
 	if (fd >= 0) {
 		read_symbol_names(dso, fd, syms, nr);
 		close(fd);
@@ -1775,7 +1840,7 @@ static bool dso__can_reopen_symtab(struct dso *dso, struct symsrc *ss)
 {
 	struct nsinfo *nsi = dso__nsinfo(dso);
 
-	if (ss->chroot)
+	if (ss->chroot || !ss->stat_valid || !ss->name)
 		return false;
 	return (ss->type == DSO_BINARY_TYPE__BUILD_ID_CACHE ||
 		ss->type == DSO_BINARY_TYPE__BUILD_ID_CACHE_DEBUGINFO ||
@@ -1853,7 +1918,8 @@ dso__load_sym_internal(struct dso *dso, struct map *map, struct symsrc *syms_ss,
 
 	/* Names are read with pread(), so the string table must be stored as is. */
 	if (lazy_allowed && gelf_getshdr(sec, &strshdr) &&
-	    strshdr.sh_type == SHT_STRTAB && !(strshdr.sh_flags & SHF_COMPRESSED))
+	    strshdr.sh_type == SHT_STRTAB && !(strshdr.sh_flags & SHF_COMPRESSED) &&
+	    dso__set_lazy_symtab(dso, syms_ss->name, syms_ss->dev, syms_ss->ino) == 0)
 		lazy_names = true;
 
 	sec_strndx = elf_getscn(runtime_ss->elf, runtime_ss->ehdr.e_shstrndx);
@@ -2128,6 +2194,8 @@ dso__load_sym_internal(struct dso *dso, struct map *map, struct symsrc *syms_ss,
 		dso__set_lazy_names(dso, DSO_LAZY_NAMES__PENDING);
 		pr_debug2("%s: %d %s symbols with lazy names\n", dso__long_name(dso),
 			  nr_lazy, dynsym ? ".dynsym" : ".symtab");
+	} else if (dso__lazy_names(dso) != DSO_LAZY_NAMES__PENDING) {
+		dso__free_lazy_symtab(dso);
 	}
 	return nr;
 out_elf_end:
@@ -2136,6 +2204,8 @@ out_elf_end:
 	/* The symbols inserted before the error stay in the DSO. */
 	if (nr_lazy)
 		dso__set_lazy_names(dso, DSO_LAZY_NAMES__PENDING);
+	else if (dso__lazy_names(dso) != DSO_LAZY_NAMES__PENDING)
+		dso__free_lazy_symtab(dso);
 	return -1;
 }
 

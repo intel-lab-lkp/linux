@@ -10,9 +10,11 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <linux/kernel.h>
 
+#include "copyfile.h"
 #include "debug.h"
 #include "dso.h"
 #include "env.h"
@@ -628,6 +630,129 @@ out:
 	return ret;
 }
 
+struct pick_lazy_addrs {
+	u64 addrs[3];
+	size_t nr;
+};
+
+static int pick_lazy_addrs_cb(struct symbol *sym, void *data)
+{
+	struct pick_lazy_addrs *p = data;
+
+	if (p->nr >= ARRAY_SIZE(p->addrs))
+		return 1;
+	if (!symbol__needs_lazy_name(sym) || sym->end <= sym->start)
+		return 0;
+	for (size_t i = 0; i < p->nr; i++) {
+		if (p->addrs[i] == sym->start)
+			return 0;
+	}
+	p->addrs[p->nr++] = sym->start;
+	return p->nr >= ARRAY_SIZE(p->addrs);
+}
+
+/*
+ * Verify dso__load_symbol_names() caches the opened symtab path and validates
+ * (st_dev, st_ino) + S_ISREG via O_PATH so replacing a binary with a symlink
+ * to another file or with a FIFO is rejected without reading unrelated data or
+ * hanging.
+ */
+static int test__symbol_lazy_reopen_validation(struct test_suite *test __maybe_unused,
+					       int subtest __maybe_unused)
+{
+	bool saved_lazy = symbol_conf.lazy_load_symbols;
+	char tmpdir[] = "/tmp/perf-test-lazy-reopen-XXXXXX";
+	char src_path[PATH_MAX], target_path[PATH_MAX], decoy_path[PATH_MAX];
+	struct pick_lazy_addrs pick = {};
+	struct sym_loader l;
+	struct dso *dso;
+	struct symbol *sym;
+	FILE *fp;
+	int ret = TEST_FAIL;
+
+	if (!mkdtemp(tmpdir))
+		return TEST_FAIL;
+
+	perf_exe(src_path, sizeof(src_path));
+	snprintf(target_path, sizeof(target_path), "%s/target", tmpdir);
+	snprintf(decoy_path, sizeof(decoy_path), "%s/decoy", tmpdir);
+
+	if (copyfile(src_path, target_path) < 0) {
+		pr_debug("copyfile %s -> %s failed\n", src_path, target_path);
+		goto out_rmdir;
+	}
+
+	ret = sym_loader__init(&l, target_path, true);
+	if (ret != TEST_OK)
+		goto out_unlink;
+
+	ret = TEST_FAIL;
+	dso = map__dso(l.map);
+	if (dso__symtab_type(dso) != DSO_BINARY_TYPE__SYSTEM_PATH_DSO) {
+		pr_debug("symtab loaded from non-system path (type=%d), skipping\n",
+			 dso__symtab_type(dso));
+		ret = TEST_SKIP;
+		goto out_loader;
+	}
+
+	symbols__visit(dso__symbols(dso), pick_lazy_addrs_cb, &pick);
+	if (pick.nr < 3) {
+		pr_debug("only found %zu lazy symbols in %s\n", pick.nr, target_path);
+		ret = TEST_SKIP;
+		goto out_loader;
+	}
+
+	if (!dso__lazy_symtab(dso) || strcmp(dso__lazy_symtab(dso)->path, target_path) != 0) {
+		pr_debug("lazy_symtab not cached for %s\n", target_path);
+		goto out_loader;
+	}
+
+	/* Baseline lookup succeeds while original file is in place. */
+	sym = dso__find_symbol_nocache(dso, pick.addrs[0]);
+	if (!sym || symbol__needs_lazy_name(sym)) {
+		pr_debug("baseline lazy symbol lookup failed\n");
+		goto out_loader;
+	}
+
+	/* Replace target with a symlink to a different regular file (new inode). */
+	fp = fopen(decoy_path, "wb");
+	if (!fp)
+		goto out_loader;
+	for (int i = 0; i < 4096; i++)
+		fputs("DECOY_SECRET_DATA\n", fp);
+	fclose(fp);
+
+	if (unlink(target_path) || symlink(decoy_path, target_path))
+		goto out_loader;
+
+	sym = dso__find_symbol_nocache(dso, pick.addrs[1]);
+	if (sym) {
+		pr_debug("symlink replacement unexpectedly resolved symbol %s\n", sym->name);
+		goto out_loader;
+	}
+
+	/* Replace target with a FIFO: O_PATH + S_ISREG must reject without hanging. */
+	if (unlink(target_path) || mkfifo(target_path, 0600))
+		goto out_loader;
+
+	sym = dso__find_symbol_nocache(dso, pick.addrs[2]);
+	if (sym) {
+		pr_debug("FIFO replacement unexpectedly resolved symbol %s\n", sym->name);
+		goto out_loader;
+	}
+
+	ret = TEST_OK;
+out_loader:
+	sym_loader__exit(&l);
+out_unlink:
+	unlink(target_path);
+	unlink(decoy_path);
+out_rmdir:
+	rmdir(tmpdir);
+	symbol_conf.lazy_load_symbols = saved_lazy;
+	return ret;
+}
+
 #endif
 
 static struct test_case tests__symbol_lazy[] = {
@@ -637,6 +762,7 @@ static struct test_case tests__symbol_lazy[] = {
 	TEST_CASE("Lazy symbol names loaded concurrently", symbol_lazy_race),
 	TEST_CASE("Lazy and eager symbol parity", symbol_lazy_parity),
 	TEST_CASE("Lazy symbol names after a failed open", symbol_lazy_open_failed),
+	TEST_CASE("Lazy symbol reopen file validation", symbol_lazy_reopen_validation),
 #endif
 	{ .name = NULL, }
 };

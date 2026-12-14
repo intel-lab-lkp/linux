@@ -1317,6 +1317,7 @@ struct symbols *dso__named_symbols(struct dso *dso)
 			up_read(&symbols->lock);
 		}
 		dso__set_lazy_names(dso, DSO_LAZY_NAMES__EAGER);
+		dso__free_lazy_symtab(dso);
 		mutex_unlock(dso__lock(dso));
 	}
 	return symbols;

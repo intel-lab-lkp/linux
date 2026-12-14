@@ -4,6 +4,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <sys/types.h>
 #include "dso.h"
 
 #ifdef HAVE_LIBELF_SUPPORT
@@ -37,6 +38,9 @@ struct symsrc {
 
 	bool		     adjust_symbols;
 	bool		     is_64_bit;
+	bool		     stat_valid;
+	dev_t		     dev;
+	ino_t		     ino;
 #endif
 };
 
