@@ -116,7 +116,7 @@ static void assert_kernel_matches_model(struct __test_metadata *_metadata,
 		}
 	}
 
-	if (ksys->rm && ksys->rm->fd >= 0 && sys->rm) {
+	if (ksys->rm && ksys->rm->fd >= 0 && sys->rm && sys->rm->shared) {
 		struct stat st;
 
 		ASSERT_EQ(fstat(ksys->rm->fd, &st), 0);
@@ -855,6 +855,54 @@ TEST_F(accounting, shared_pin_outlives_umount)
 	/* Unpin releases the folio, subpool reserves, and final subpool ref. */
 	ASSERT_EQ(kernel_unpin_detached_pages(&self->ksys, 1), 0);
 	ASSERT_EQ(action_unpin_detached_pages(&self->sys, 1), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+}
+
+/*
+ * Test unallocating an unpinned private folio back into its mapping
+ * reservation, verifying that the restored reservation can be re-faulted
+ * and that mapping teardown releases a restored reservation cleanly.
+ */
+TEST_F(accounting, unallocate_to_reserve)
+{
+	ASSERT_EQ(kernel_mount_subpool(&self->ksys, variant->min_hpages,
+				       variant->max_hpages), 0);
+	ASSERT_EQ(action_create_subpool(&self->sys, variant->min_hpages,
+					variant->max_hpages), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	ASSERT_EQ(kernel_create_resv_map_private(&self->ksys), 0);
+	ASSERT_EQ(action_create_resv_map_private(&self->sys), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	ASSERT_EQ(kernel_reserve_pages(&self->ksys, 1), 0);
+	ASSERT_EQ(action_reserve_pages(&self->sys, 1), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+	ASSERT_EQ(kernel_allocate_reserved_pages(&self->ksys, 1), 0);
+	ASSERT_EQ(action_allocate_reserved_pages(&self->sys, 1), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	/* Unpinned unallocate-to-reserve restores reservation to resv_map. */
+	ASSERT_EQ(kernel_unallocate_to_reserve(&self->ksys, 1), 0);
+	ASSERT_EQ(action_unallocate_to_reserve(&self->sys, 1), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	/*
+	 * Re-fault from the restored reservation and unallocate again so
+	 * teardown directly tests releasing a restored reservation.
+	 */
+	ASSERT_EQ(kernel_allocate_reserved_pages(&self->ksys, 1), 0);
+	ASSERT_EQ(action_allocate_reserved_pages(&self->sys, 1), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+	ASSERT_EQ(kernel_unallocate_to_reserve(&self->ksys, 1), 0);
+	ASSERT_EQ(action_unallocate_to_reserve(&self->sys, 1), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	ASSERT_EQ(kernel_destroy_resv_map(&self->ksys), 0);
+	ASSERT_EQ(action_destroy_resv_map(&self->sys), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+	ASSERT_EQ(kernel_umount_subpool(&self->ksys), 0);
+	ASSERT_EQ(action_remove_subpool(&self->sys), 0);
 	ASSERT_KERNEL_MATCHES_MODEL();
 }
 

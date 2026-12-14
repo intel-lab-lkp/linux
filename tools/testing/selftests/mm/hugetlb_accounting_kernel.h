@@ -22,6 +22,7 @@ struct kernel_resv_map {
 	size_t mapped_size;
 	size_t file_size;
 	void *mapped_addr;
+	bool shared;
 	int fd;
 };
 
@@ -51,6 +52,7 @@ int kernel_mount_subpool(struct kernel_system_state *ksys,
 int kernel_umount_subpool(struct kernel_system_state *ksys);
 
 int kernel_create_resv_map(struct kernel_system_state *ksys);
+int kernel_create_resv_map_private(struct kernel_system_state *ksys);
 int kernel_destroy_resv_map(struct kernel_system_state *ksys);
 
 int kernel_reserve_pages(struct kernel_system_state *ksys, long nr_pages);
@@ -64,5 +66,7 @@ int kernel_pin_pages(struct kernel_system_state *ksys, long nr_pages);
 int kernel_unpin_pages(struct kernel_system_state *ksys, long nr_pages);
 int kernel_unpin_detached_pages(struct kernel_system_state *ksys,
 				long nr_pages);
+int kernel_unallocate_to_reserve(struct kernel_system_state *ksys,
+				 long nr_pages);
 
 #endif /* _HUGETLB_ACCOUNTING_KERNEL_H */

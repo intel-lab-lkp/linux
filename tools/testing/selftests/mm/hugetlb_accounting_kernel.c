@@ -198,31 +198,46 @@ int kernel_umount_subpool(struct kernel_system_state *ksys)
 	return 0;
 }
 
-int kernel_create_resv_map(struct kernel_system_state *ksys)
+static int __kernel_create_resv_map(struct kernel_system_state *ksys,
+				    bool shared)
 {
 	struct kernel_resv_map *rm;
 
-	if (!ksys->spool || !ksys->spool->mounted || ksys->rm)
+	if (ksys->rm || (shared && (!ksys->spool || !ksys->spool->mounted)))
 		return -EINVAL;
 
 	rm = calloc(1, sizeof(*rm));
 	if (!rm)
 		return -ENOMEM;
 	init_pin_pipes(rm->pin_pipes);
+	rm->shared = shared;
+	rm->fd = -1;
 
-	snprintf(rm->file_path, sizeof(rm->file_path), "%s/testfile",
-		 ksys->spool->mount_dir);
-	rm->fd = open(rm->file_path, O_CREAT | O_RDWR, 0600);
-	if (rm->fd < 0) {
-		int err = -errno;
+	if (ksys->spool && ksys->spool->mounted) {
+		snprintf(rm->file_path, sizeof(rm->file_path), "%s/testfile",
+			 ksys->spool->mount_dir);
+		rm->fd = open(rm->file_path, O_CREAT | O_RDWR, 0600);
+		if (rm->fd < 0) {
+			int err = -errno;
 
-		free(rm);
-		return err;
+			free(rm);
+			return err;
+		}
 	}
 
 	rm->mapped_addr = MAP_FAILED;
 	ksys->rm = rm;
 	return 0;
+}
+
+int kernel_create_resv_map(struct kernel_system_state *ksys)
+{
+	return __kernel_create_resv_map(ksys, true);
+}
+
+int kernel_create_resv_map_private(struct kernel_system_state *ksys)
+{
+	return __kernel_create_resv_map(ksys, false);
 }
 
 int kernel_destroy_resv_map(struct kernel_system_state *ksys)
@@ -276,15 +291,19 @@ int kernel_reserve_pages(struct kernel_system_state *ksys, long nr_pages)
 	struct kernel_resv_map *rm = ksys->rm;
 	size_t new_size;
 	void *addr;
+	int flags;
 
-	if (!ksys->h || !rm || rm->fd < 0 || nr_pages < 0)
+	if (!ksys->h || !rm || (rm->shared && rm->fd < 0) || nr_pages < 0)
 		return -EINVAL;
 	if (nr_pages == 0)
 		return 0;
 
+	flags = rm->shared ? MAP_SHARED : MAP_PRIVATE;
+	if (rm->fd < 0)
+		flags |= MAP_ANONYMOUS | MAP_HUGETLB;
+
 	new_size = rm->file_size + (size_t)nr_pages * ksys->h->hpage_size;
-	addr = mmap(NULL, new_size, PROT_READ | PROT_WRITE, MAP_SHARED,
-		    rm->fd, 0);
+	addr = mmap(NULL, new_size, PROT_READ | PROT_WRITE, flags, rm->fd, 0);
 	if (addr == MAP_FAILED)
 		return -errno;
 
@@ -490,5 +509,31 @@ int kernel_unpin_detached_pages(struct kernel_system_state *ksys, long nr_pages)
 		return -EINVAL;
 	}
 
+	return 0;
+}
+
+int kernel_unallocate_to_reserve(struct kernel_system_state *ksys,
+				 long nr_pages)
+{
+	struct kernel_resv_map *rm = ksys->rm;
+	long unpinned;
+	long release;
+	size_t len;
+	size_t off;
+
+	if (!ksys->h || !rm || rm->shared || rm->mapped_addr == MAP_FAILED ||
+	    nr_pages < 0 || nr_pages > rm->allocated_pages)
+		return -EINVAL;
+	if (nr_pages == 0)
+		return 0;
+
+	off = (size_t)(rm->allocated_pages - nr_pages) * ksys->h->hpage_size;
+	len = (size_t)nr_pages * ksys->h->hpage_size;
+	if (madvise((char *)rm->mapped_addr + off, len, MADV_DONTNEED) < 0)
+		return -errno;
+
+	unpinned = rm->allocated_pages - rm->pinned_pages;
+	release = nr_pages < unpinned ? nr_pages : unpinned;
+	rm->allocated_pages -= release;
 	return 0;
 }

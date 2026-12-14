@@ -54,6 +54,8 @@ struct model_resv_map {
 	long allocated;
 	/* Subset of allocated folios pinned via get_user_pages / vmsplice. */
 	long pinned;
+	/* True for MAP_SHARED / file mappings, false for MAP_PRIVATE. */
+	bool shared;
 };
 
 struct model_hstate {
@@ -295,7 +297,8 @@ static inline int action_remove_subpool(struct model_system_state *sys)
 }
 
 /* Mirrors opening a hugetlbfs file or creating a resv_map in VMA. */
-static inline int action_create_resv_map(struct model_system_state *sys)
+static inline int __action_create_resv_map(struct model_system_state *sys,
+					   bool shared)
 {
 	struct model_resv_map *rm;
 
@@ -306,8 +309,19 @@ static inline int action_create_resv_map(struct model_system_state *sys)
 	if (!rm)
 		return -ENOMEM;
 
+	rm->shared = shared;
 	sys->rm = rm;
 	return 0;
+}
+
+static inline int action_create_resv_map(struct model_system_state *sys)
+{
+	return __action_create_resv_map(sys, true);
+}
+
+static inline int action_create_resv_map_private(struct model_system_state *sys)
+{
+	return __action_create_resv_map(sys, false);
 }
 
 /*
@@ -542,6 +556,36 @@ static inline int action_unpin_detached_pages(struct model_system_state *sys,
 
 	subpool_return_availability(sys->h, spool, nr_pages);
 	maybe_free_subpool(sys, spool);
+
+	return 0;
+}
+
+/*
+ * Unallocates folios from a MAP_PRIVATE mapping back into @sys->rm (mirroring
+ * MADV_DONTNEED): unpinned folios are freed and restore their reservation back
+ * into @sys->rm; pinned folios are detached without restoring reservations.
+ */
+static inline int action_unallocate_to_reserve(struct model_system_state *sys,
+					       long nr_pages)
+{
+	struct model_resv_map *rm = sys->rm;
+	long unpinned;
+	long release;
+
+	if (!rm || rm->shared || nr_pages < 0 || nr_pages > rm->allocated)
+		return -EINVAL;
+	if (nr_pages == 0)
+		return 0;
+
+	unpinned = rm->allocated - rm->pinned;
+	release = min(nr_pages, unpinned);
+	if (release > 0) {
+		rm->allocated -= release;
+		sys->h->allocated -= release;
+		if (sys->spool)
+			sys->spool->allocated -= release;
+		rm->available += release;
+	}
 
 	return 0;
 }
