@@ -1744,6 +1744,7 @@ static inline pte_t modify_prot_start_ptes(struct vm_area_struct *vma,
  * @old_pte: Old page table entry (for the first entry) which is now cleared.
  * @pte: New page table entry to be set.
  * @nr: Number of entries.
+ * @full_range: True if same range covered by matching modify_prot_start_ptes().
  *
  * May be overridden by the architecture; otherwise, implemented as a simple
  * loop over ptep_modify_prot_commit().
@@ -1756,7 +1757,7 @@ static inline pte_t modify_prot_start_ptes(struct vm_area_struct *vma,
  */
 #ifndef modify_prot_commit_ptes
 static inline void modify_prot_commit_ptes(struct vm_area_struct *vma, unsigned long addr,
-		pte_t *ptep, pte_t old_pte, pte_t pte, unsigned int nr)
+		pte_t *ptep, pte_t old_pte, pte_t pte, unsigned int nr, bool full_range)
 {
 	int i;
 

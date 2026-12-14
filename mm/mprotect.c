@@ -119,7 +119,8 @@ static int mprotect_folio_pte_batch(struct folio *folio, pte_t *ptep,
 /* Set nr_ptes number of ptes, starting from idx */
 static __always_inline void prot_commit_flush_ptes(struct vm_area_struct *vma,
 		unsigned long addr, pte_t *ptep, pte_t oldpte, pte_t ptent,
-		int nr_ptes, int idx, bool set_write, struct mmu_gather *tlb)
+		int nr_ptes, int idx, bool set_write, bool full_range,
+		struct mmu_gather *tlb)
 {
 	/*
 	 * Advance the position in the batch by idx; note that if idx > 0,
@@ -133,7 +134,7 @@ static __always_inline void prot_commit_flush_ptes(struct vm_area_struct *vma,
 	if (set_write)
 		ptent = pte_mkwrite(ptent, vma);
 
-	modify_prot_commit_ptes(vma, addr, ptep, oldpte, ptent, nr_ptes);
+	modify_prot_commit_ptes(vma, addr, ptep, oldpte, ptent, nr_ptes, full_range);
 	if (pte_needs_flush(oldpte, ptent))
 		tlb_flush_pte_range(tlb, addr, nr_ptes * PAGE_SIZE);
 }
@@ -173,7 +174,7 @@ static __always_inline void commit_anon_folio_batch(struct vm_area_struct *vma,
 		struct folio *folio, struct page *first_page, unsigned long addr, pte_t *ptep,
 		pte_t oldpte, pte_t ptent, int nr_ptes, struct mmu_gather *tlb)
 {
-	bool expected_anon_exclusive;
+	bool expected_anon_exclusive, full_range;
 	int batch_idx = 0;
 	int len;
 
@@ -181,8 +182,10 @@ static __always_inline void commit_anon_folio_batch(struct vm_area_struct *vma,
 		expected_anon_exclusive = PageAnonExclusive(first_page + batch_idx);
 		len = page_anon_exclusive_batch(batch_idx, nr_ptes,
 					first_page, expected_anon_exclusive);
+		full_range = !batch_idx && len == nr_ptes;
 		prot_commit_flush_ptes(vma, addr, ptep, oldpte, ptent, len,
-				       batch_idx, expected_anon_exclusive, tlb);
+				       batch_idx, expected_anon_exclusive,
+				       full_range, tlb);
 		batch_idx += len;
 		nr_ptes -= len;
 	}
@@ -197,7 +200,7 @@ static __always_inline void set_write_prot_commit_flush_ptes(struct vm_area_stru
 	if (vma_test(vma, VMA_SHARED_BIT)) {
 		set_write = can_change_shared_pte_writable(vma, ptent);
 		prot_commit_flush_ptes(vma, addr, ptep, oldpte, ptent, nr_ptes,
-				       /* idx = */ 0, set_write, tlb);
+				       /* idx = */ 0, set_write, true, tlb);
 		return;
 	}
 
@@ -205,7 +208,7 @@ static __always_inline void set_write_prot_commit_flush_ptes(struct vm_area_stru
 		    (folio && folio_test_anon(folio));
 	if (!set_write) {
 		prot_commit_flush_ptes(vma, addr, ptep, oldpte, ptent, nr_ptes,
-				       /* idx = */ 0, set_write, tlb);
+				       /* idx = */ 0, set_write, true, tlb);
 		return;
 	}
 	commit_anon_folio_batch(vma, folio, page, addr, ptep, oldpte, ptent, nr_ptes, tlb);
@@ -320,7 +323,8 @@ static __always_inline void change_present_ptes(struct mmu_gather *tlb,
 			addr, ptep, oldpte, ptent, nr_ptes, tlb);
 	else
 		prot_commit_flush_ptes(vma, addr, ptep, oldpte, ptent,
-			nr_ptes, /* idx = */ 0, /* set_write = */ false, tlb);
+				nr_ptes, /* idx = */ 0, /* set_write = */ false,
+				/* full_range = */ true, tlb);
 }
 
 static long change_pte_range(struct mmu_gather *tlb,
