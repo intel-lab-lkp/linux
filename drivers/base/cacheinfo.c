@@ -1117,6 +1117,99 @@ static int cacheinfo_cpu_pre_down(unsigned int cpu)
 	return 0;
 }
 
+/*
+ * Clear the cached values before destroying the info_list.
+ * The CPU must have completed cacheinfo_cpu_pre_down()
+ *
+ * Freeing info_list also discards retained firmware tokens, cache IDs
+ * and cache properties. A subsequent online operation must discover
+ * cacheinfo from the current firmware topology.
+ */
+static void cacheinfo_reset_cpu(unsigned int cpu)
+{
+	struct cpu_cacheinfo *ci = ci_cacheinfo(cpu);
+
+	ci->num_levels = 0;
+	ci->num_leaves = 0;
+	ci->per_cpu_data_slice_size = 0;
+	ci->cpu_map_populated = false;
+	ci->early_ci_levels = false;
+
+	kfree(ci->info_list);
+	ci->info_list = NULL;
+}
+
+/*
+ * Discard retained cacheinfo for an offline CPU before detaching firmware
+ * nodes referenced by its cache leaves.
+ *
+ * The CPU must have completed cacheinfo_cpu_pre_down(), so its cache devices
+ * and sharing-map membership are no longer present. The caller must hold the
+ * CPU hotplug read lock.
+ */
+void cacheinfo_invalidate_cpu(unsigned int cpu)
+{
+	lockdep_assert_cpus_held();
+
+	if (WARN_ON_ONCE(cpu_online(cpu)))
+		return;
+
+	cacheinfo_reset_cpu(cpu);
+	setup_pcp_cacheinfo(cpu);
+}
+
+/*
+ * Remove cacheinfo before replacing the underlying firmware node.
+ * The caller must hold the CPU hotplug read lock.
+ * Note that CPUs remain online. Only cacheinfo leaves get changed.
+ */
+void cacheinfo_teardown_all(void)
+{
+	unsigned int cpu;
+
+	lockdep_assert_cpus_held();
+
+	/*
+	 * Remove the sysfs entries for online CPUs first.
+	 * CPU may remain online.
+	 */
+	for_each_online_cpu(cpu)
+		cacheinfo_cpu_pre_down(cpu);
+
+	/* Offline CPUs may retain leaves while it was online. */
+	for_each_possible_cpu(cpu)
+		cacheinfo_reset_cpu(cpu);
+
+	/* Clear all derived state after resetting all the cache info. */
+	for_each_online_cpu(cpu)
+		setup_pcp_cacheinfo(cpu);
+
+	sched_update_llc_bytes(cpu_online_mask);
+}
+
+/*
+ * Rebuild all the cacheinfo again.
+ * Paired with cacheinfo_teardown_all after replacing the
+ * underlying firmware nodes while CPUs stay online.
+ * The caller must hold the CPU hotplug read lock.
+ */
+void cacheinfo_rebuild_all(void)
+{
+	unsigned int cpu;
+	int ret;
+
+	lockdep_assert_cpus_held();
+
+	for_each_online_cpu(cpu) {
+		ret = cacheinfo_cpu_online(cpu);
+		if (ret) {
+			pr_err("Failed to rebuild cacheinfo for CPU: %u ret: %d\n",
+			       cpu, ret);
+			cacheinfo_reset_cpu(cpu);
+		}
+	}
+}
+
 static int __init cacheinfo_sysfs_init(void)
 {
 	return cpuhp_setup_state(CPUHP_AP_BASE_CACHEINFO_ONLINE,
