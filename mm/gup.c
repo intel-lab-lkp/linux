@@ -1679,7 +1679,7 @@ static __always_inline long __get_user_pages_locked(struct mm_struct *mm,
 	 */
 	if (!*locked) {
 		if (mmap_read_lock_killable(mm))
-			return -EAGAIN;
+			return -EINTR;
 		must_unlock = true;
 		*locked = 1;
 	}
@@ -2013,7 +2013,7 @@ static long __get_user_pages_locked(struct mm_struct *mm, unsigned long start,
 	 */
 	if (!*locked) {
 		if (mmap_read_lock_killable(mm))
-			return -EAGAIN;
+			return -EINTR;
 		must_unlock = true;
 		*locked = 1;
 	}
