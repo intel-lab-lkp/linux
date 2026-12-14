@@ -13,10 +13,12 @@
 
 #include <linux/err.h>
 #include <poll.h>
+#include <stdarg.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include <internal/lib.h>
+#include <perf/core.h>
 #include <perf/cpumap.h>
 #include <perf/mmap.h>
 #include <structmember.h>
@@ -5500,6 +5502,12 @@ static PyMethodDef perf__methods[] = {
 	{ .ml_name = NULL, }
 };
 
+static int pyrf_libperf_print(enum libperf_print_level level,
+			      const char *fmt, va_list ap)
+{
+	return veprintf(level, verbose, fmt, ap);
+}
+
 PyMODINIT_FUNC PyInit_perf(void)
 {
 	PyObject *obj;
@@ -5540,6 +5548,7 @@ PyMODINIT_FUNC PyInit_perf(void)
 	/* The page_size is placed in util object. */
 	page_size = sysconf(_SC_PAGE_SIZE);
 	perf_debug_setup();
+	libperf_init(pyrf_libperf_print);
 
 	Py_INCREF(&pyrf_evlist__type);
 	PyModule_AddObject(module, "evlist", (PyObject *)&pyrf_evlist__type);
