@@ -299,9 +299,14 @@ static bool bl_map_stripe(struct pnfs_block_dev *dev, u64 offset,
 	return true;
 }
 
+struct bl_parse_ctx {
+	struct pnfs_block_volume	*volumes;
+	u32				nr_parsed;
+};
+
 static int
 bl_parse_deviceid(struct nfs_server *server, struct pnfs_block_dev *d,
-		  struct pnfs_block_volume *volumes, u32 idx, gfp_t gfp_mask);
+		  struct bl_parse_ctx *ctx, u32 idx, u32 depth, gfp_t gfp_mask);
 
 #ifdef CONFIG_PNFS_BLOCK_LAYOUT
 static int
@@ -482,15 +487,16 @@ bl_parse_scsi(struct nfs_server *server, struct pnfs_block_dev *d,
 
 static int
 bl_parse_slice(struct nfs_server *server, struct pnfs_block_dev *d,
-	       struct pnfs_block_volume *volumes, u32 idx, gfp_t gfp_mask)
+	       struct bl_parse_ctx *ctx, u32 idx, u32 depth, gfp_t gfp_mask)
 {
-	struct pnfs_block_volume *v = &volumes[idx];
+	struct pnfs_block_volume *v = &ctx->volumes[idx];
 	int ret;
 
 	if (v->slice.volume >= idx)
 		return -EINVAL;
 
-	ret = bl_parse_deviceid(server, d, volumes, v->slice.volume, gfp_mask);
+	ret = bl_parse_deviceid(server, d, ctx, v->slice.volume, depth + 1,
+				gfp_mask);
 	if (ret)
 		return ret;
 
@@ -501,9 +507,9 @@ bl_parse_slice(struct nfs_server *server, struct pnfs_block_dev *d,
 
 static int
 bl_parse_concat(struct nfs_server *server, struct pnfs_block_dev *d,
-		struct pnfs_block_volume *volumes, u32 idx, gfp_t gfp_mask)
+		struct bl_parse_ctx *ctx, u32 idx, u32 depth, gfp_t gfp_mask)
 {
-	struct pnfs_block_volume *v = &volumes[idx];
+	struct pnfs_block_volume *v = &ctx->volumes[idx];
 	u64 len = 0;
 	u32 i;
 	int ret;
@@ -521,8 +527,8 @@ bl_parse_concat(struct nfs_server *server, struct pnfs_block_dev *d,
 		return -ENOMEM;
 
 	for (i = 0; i < v->concat.volumes_count; i++) {
-		ret = bl_parse_deviceid(server, &d->children[i],
-					volumes, v->concat.volumes[i],
+		ret = bl_parse_deviceid(server, &d->children[i], ctx,
+					v->concat.volumes[i], depth + 1,
 					gfp_mask);
 		if (ret) {
 			bl_free_device(&d->children[i]);
@@ -542,9 +548,9 @@ bl_parse_concat(struct nfs_server *server, struct pnfs_block_dev *d,
 
 static int
 bl_parse_stripe(struct nfs_server *server, struct pnfs_block_dev *d,
-		struct pnfs_block_volume *volumes, u32 idx, gfp_t gfp_mask)
+		struct bl_parse_ctx *ctx, u32 idx, u32 depth, gfp_t gfp_mask)
 {
-	struct pnfs_block_volume *v = &volumes[idx];
+	struct pnfs_block_volume *v = &ctx->volumes[idx];
 	u64 len = 0;
 	u32 i;
 	int ret;
@@ -562,8 +568,8 @@ bl_parse_stripe(struct nfs_server *server, struct pnfs_block_dev *d,
 		return -ENOMEM;
 
 	for (i = 0; i < v->stripe.volumes_count; i++) {
-		ret = bl_parse_deviceid(server, &d->children[i],
-					volumes, v->stripe.volumes[i],
+		ret = bl_parse_deviceid(server, &d->children[i], ctx,
+					v->stripe.volumes[i], depth + 1,
 					gfp_mask);
 		if (ret) {
 			bl_free_device(&d->children[i]);
@@ -586,21 +592,26 @@ bl_parse_stripe(struct nfs_server *server, struct pnfs_block_dev *d,
 
 static int
 bl_parse_deviceid(struct nfs_server *server, struct pnfs_block_dev *d,
-		  struct pnfs_block_volume *volumes, u32 idx, gfp_t gfp_mask)
+		  struct bl_parse_ctx *ctx, u32 idx, u32 depth, gfp_t gfp_mask)
 {
-	d->type = volumes[idx].type;
+	if (depth >= PNFS_BLOCK_MAX_DEPTH ||
+	    ctx->nr_parsed >= PNFS_BLOCK_MAX_VOLUMES)
+		return -EINVAL;
+	ctx->nr_parsed++;
+
+	d->type = ctx->volumes[idx].type;
 
 	switch (d->type) {
 	case PNFS_BLOCK_VOLUME_SIMPLE:
-		return bl_parse_simple(server, d, volumes, idx, gfp_mask);
+		return bl_parse_simple(server, d, ctx->volumes, idx, gfp_mask);
 	case PNFS_BLOCK_VOLUME_SLICE:
-		return bl_parse_slice(server, d, volumes, idx, gfp_mask);
+		return bl_parse_slice(server, d, ctx, idx, depth, gfp_mask);
 	case PNFS_BLOCK_VOLUME_CONCAT:
-		return bl_parse_concat(server, d, volumes, idx, gfp_mask);
+		return bl_parse_concat(server, d, ctx, idx, depth, gfp_mask);
 	case PNFS_BLOCK_VOLUME_STRIPE:
-		return bl_parse_stripe(server, d, volumes, idx, gfp_mask);
+		return bl_parse_stripe(server, d, ctx, idx, depth, gfp_mask);
 	case PNFS_BLOCK_VOLUME_SCSI:
-		return bl_parse_scsi(server, d, volumes, idx, gfp_mask);
+		return bl_parse_scsi(server, d, ctx->volumes, idx, gfp_mask);
 	default:
 		dprintk("unsupported volume type: %d\n", d->type);
 		return -EIO;
@@ -613,6 +624,7 @@ bl_alloc_deviceid_node(struct nfs_server *server, struct pnfs_device *pdev,
 {
 	struct nfs4_deviceid_node *node = NULL;
 	struct pnfs_block_volume *volumes;
+	struct bl_parse_ctx ctx = {};
 	struct pnfs_block_dev *top;
 	struct xdr_stream xdr;
 	struct xdr_buf buf;
@@ -650,7 +662,8 @@ bl_alloc_deviceid_node(struct nfs_server *server, struct pnfs_device *pdev,
 	if (!top)
 		goto out_free_volumes;
 
-	ret = bl_parse_deviceid(server, top, volumes, nr_volumes - 1, gfp_mask);
+	ctx.volumes = volumes;
+	ret = bl_parse_deviceid(server, top, &ctx, nr_volumes - 1, 0, gfp_mask);
 
 	node = &top->node;
 	nfs4_init_deviceid_node(node, server, &pdev->dev_id);
