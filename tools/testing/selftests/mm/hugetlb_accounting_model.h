@@ -1,15 +1,18 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * Pure-userspace reference model and actions for HugeTLB reservation
- * accounting across a single hstate, subpool, and reservation map.
+ * Pure-userspace reference model and actions for HugeTLB reservation and
+ * allocation accounting across a single hstate, subpool, and reservation map.
  *
- * Accounting model: free hugepages are partitioned into availability buckets:
+ * Accounting model: a single hstate is a conserved tree of physical hugepages
+ * partitioned into allocated folios and free hugepages, where every free
+ * hugepage belongs to exactly one availability bucket:
  *
  *   nr_hugepages  (physical hugepages in this hstate)
+ *   |-- allocated  (faulted / fallocated folios currently in use)
  *   `-- free_hugepages  (unallocated folios on hugepage_freelists)
  *       |-- system_available   (unclaimed)
  *       |-- subpool.available  (promised to subpool's min_size)
- *       `-- resv_map.available (promised to mapping)
+ *       `-- resv_map.available (promised to mapping, not yet allocated)
  *
  * Global resv_hugepages exposed via sysfs is the promised portion of
  * free_hugepages:
@@ -34,13 +37,17 @@ struct model_subpool {
 	long max_hpages;
 	/* Unused min_size reserve held by this subpool (spool->rsv_hpages). */
 	long available;
-	/* Total reservations currently used from this subpool (spool->used_hpages). */
+	/* Total reservations and allocations used from this subpool. */
 	long used;
+	/* Allocated folios currently belonging to this subpool. */
+	long allocated;
 };
 
 struct model_resv_map {
 	/* Unconsumed reservations currently held by this mapping/file. */
 	long available;
+	/* Allocated folios currently owned by this mapping/file. */
+	long allocated;
 };
 
 struct model_hstate {
@@ -48,6 +55,8 @@ struct model_hstate {
 	long system_available;
 	/* Total physical hugepages in this hstate (h->nr_huge_pages). */
 	long nr_hugepages;
+	/* Total allocated folios currently in use in this hstate. */
+	long allocated;
 };
 
 struct model_system_state {
@@ -86,10 +95,11 @@ static inline void assert_model_invariants(struct __test_metadata *_metadata,
 
 	ASSERT_GE(h->nr_hugepages, 0L);
 	ASSERT_GE(h->system_available, 0L);
+	ASSERT_GE(h->allocated, 0L);
 
 	/* Core tree conservation law */
 	total_free = sys->h->system_available + total_resv;
-	ASSERT_EQ(total_free, h->nr_hugepages);
+	ASSERT_EQ(h->allocated + total_free, h->nr_hugepages);
 	ASSERT_LE(total_resv, total_free);
 
 	if (sys->spool) {
@@ -98,6 +108,9 @@ static inline void assert_model_invariants(struct __test_metadata *_metadata,
 
 		ASSERT_GE(spool->available, 0L);
 		ASSERT_GE(spool->used, 0L);
+		ASSERT_GE(spool->allocated, 0L);
+		ASSERT_LE(spool->allocated, spool->used);
+		ASSERT_LE(spool->allocated, h->allocated);
 
 		ASSERT_EQ(spool->available, max(floor - spool->used, 0L));
 
@@ -105,11 +118,16 @@ static inline void assert_model_invariants(struct __test_metadata *_metadata,
 			ASSERT_LE(spool->used, spool->max_hpages);
 	}
 
-	if (sys->rm)
+	if (sys->rm) {
 		ASSERT_GE(sys->rm->available, 0L);
+		ASSERT_GE(sys->rm->allocated, 0L);
+		ASSERT_EQ(sys->rm->allocated, h->allocated);
+	} else {
+		ASSERT_EQ(h->allocated, 0L);
+	}
 
 	subpool_used = sys->spool ? sys->spool->used : 0;
-	ASSERT_LE(subpool_used, resv_map_avail);
+	ASSERT_LE(subpool_used, resv_map_avail + h->allocated);
 }
 
 #define ASSERT_MODEL_INVARIANTS(sys) \
@@ -257,23 +275,32 @@ static inline int action_create_resv_map(struct model_system_state *sys)
 	return 0;
 }
 
-/* Mirrors evict_inode() or hugetlb_vm_op_close() releasing reservations. */
+/*
+ * Mirrors evict_inode() or hugetlb_vm_op_close(): frees allocated folios and
+ * releases unconsumed reservations upward.
+ */
 static inline int action_destroy_resv_map(struct model_system_state *sys)
 {
 	struct model_subpool *spool = sys->spool;
 	struct model_resv_map *rm = sys->rm;
 	long unconsumed_resv;
+	long allocated;
 
 	if (!rm)
 		return -EINVAL;
 
 	sys->rm = NULL;
 	unconsumed_resv = rm->available;
-	if (spool)
-		spool->used -= unconsumed_resv;
+	allocated = rm->allocated;
+	sys->h->allocated -= allocated;
+	if (spool) {
+		spool->allocated -= allocated;
+		spool->used -= unconsumed_resv + allocated;
+	}
 	free(rm);
 
-	subpool_return_availability(sys->h, spool, unconsumed_resv);
+	subpool_return_availability(sys->h, spool,
+				    unconsumed_resv + allocated);
 
 	return 0;
 }
@@ -329,6 +356,51 @@ static inline int action_unreserve_pages(struct model_system_state *sys,
 	rm->available -= nr_pages;
 	if (spool)
 		spool->used -= nr_pages;
+	subpool_return_availability(sys->h, spool, nr_pages);
+
+	return 0;
+}
+
+/* Mirrors faulting or fallocate()-ing pages already reserved in @sys->rm. */
+static inline int action_allocate_reserved_pages(struct model_system_state *sys,
+						 long nr_pages)
+{
+	struct model_subpool *spool = sys->spool;
+	struct model_resv_map *rm = sys->rm;
+
+	if (!rm || nr_pages < 0 || nr_pages > rm->available)
+		return -EINVAL;
+	if (nr_pages == 0)
+		return 0;
+
+	rm->available -= nr_pages;
+	rm->allocated += nr_pages;
+	sys->h->allocated += nr_pages;
+	if (spool)
+		spool->allocated += nr_pages;
+
+	return 0;
+}
+
+/* Mirrors truncating / hole-punching allocated pages. */
+static inline int action_free_pages(struct model_system_state *sys,
+				    long nr_pages)
+{
+	struct model_subpool *spool = sys->spool;
+	struct model_resv_map *rm = sys->rm;
+
+	if (!rm || nr_pages < 0 || nr_pages > rm->allocated)
+		return -EINVAL;
+	if (nr_pages == 0)
+		return 0;
+
+	rm->allocated -= nr_pages;
+	sys->h->allocated -= nr_pages;
+	if (spool) {
+		spool->allocated -= nr_pages;
+		spool->used -= nr_pages;
+	}
+
 	subpool_return_availability(sys->h, spool, nr_pages);
 
 	return 0;

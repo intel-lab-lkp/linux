@@ -120,8 +120,10 @@ static void assert_kernel_matches_model(struct __test_metadata *_metadata,
 
 		ASSERT_EQ(fstat(ksys->rm->fd, &st), 0);
 		ASSERT_EQ(st.st_size,
-			  (off_t)(sys->rm->available * hpage_size));
-		ASSERT_EQ(st.st_blocks, (blkcnt_t)0);
+			  (off_t)((sys->rm->allocated + sys->rm->available) *
+				  hpage_size));
+		ASSERT_EQ(st.st_blocks,
+			  (blkcnt_t)(sys->rm->allocated * (hpage_size / 512)));
 	}
 }
 
@@ -172,6 +174,7 @@ FIXTURE_TEARDOWN(accounting)
 	if (self->sys.h) {
 		EXPECT_EQ(model_resv_hugepages(&self->sys), 0L);
 		EXPECT_EQ(model_free_hugepages(&self->sys), TEST_NR_HUGEPAGES);
+		EXPECT_EQ(self->sys.h->allocated, 0L);
 		free(self->sys.h);
 	}
 
@@ -323,6 +326,44 @@ TEST_F(accounting, reserve_oom_preserves_state)
 		  -ENOMEM);
 	ASSERT_EQ(action_reserve_pages(&self->sys, TEST_NR_HUGEPAGES + 1),
 		  -ENOMEM);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	ASSERT_EQ(kernel_destroy_resv_map(&self->ksys), 0);
+	ASSERT_EQ(action_destroy_resv_map(&self->sys), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	ASSERT_EQ(kernel_umount_subpool(&self->ksys), 0);
+	ASSERT_EQ(action_remove_subpool(&self->sys), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+}
+
+/*
+ * Basic reserved allocation and free lifecycle across all subpool variants:
+ * allocate within min_size, full free back to zero, and teardown.
+ */
+TEST_F(accounting, allocate_and_free_reserved)
+{
+	ASSERT_EQ(kernel_mount_subpool(&self->ksys, variant->min_hpages,
+				       variant->max_hpages), 0);
+	ASSERT_EQ(action_create_subpool(&self->sys, variant->min_hpages,
+					variant->max_hpages), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	ASSERT_EQ(kernel_create_resv_map(&self->ksys), 0);
+	ASSERT_EQ(action_create_resv_map(&self->sys), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	/* Reserve and allocate 1 page (within min_size floor when min == 2). */
+	ASSERT_EQ(kernel_reserve_pages(&self->ksys, 1), 0);
+	ASSERT_EQ(action_reserve_pages(&self->sys, 1), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+	ASSERT_EQ(kernel_allocate_reserved_pages(&self->ksys, 1), 0);
+	ASSERT_EQ(action_allocate_reserved_pages(&self->sys, 1), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	/* Freeing the allocated page restores the subpool floor cleanly. */
+	ASSERT_EQ(kernel_free_pages(&self->ksys, 1), 0);
+	ASSERT_EQ(action_free_pages(&self->sys, 1), 0);
 	ASSERT_KERNEL_MATCHES_MODEL();
 
 	ASSERT_EQ(kernel_destroy_resv_map(&self->ksys), 0);

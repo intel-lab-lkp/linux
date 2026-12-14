@@ -211,7 +211,7 @@ int kernel_reserve_pages(struct kernel_system_state *ksys, long nr_pages)
 	if (nr_pages == 0)
 		return 0;
 
-	new_size = rm->mapped_size + (size_t)nr_pages * ksys->h->hpage_size;
+	new_size = rm->file_size + (size_t)nr_pages * ksys->h->hpage_size;
 	addr = mmap(NULL, new_size, PROT_READ | PROT_WRITE, MAP_SHARED,
 		    rm->fd, 0);
 	if (addr == MAP_FAILED)
@@ -222,6 +222,7 @@ int kernel_reserve_pages(struct kernel_system_state *ksys, long nr_pages)
 
 	rm->mapped_addr = addr;
 	rm->mapped_size = new_size;
+	rm->file_size = new_size;
 	return 0;
 }
 
@@ -237,10 +238,11 @@ int kernel_unreserve_pages(struct kernel_system_state *ksys, long nr_pages)
 		return 0;
 
 	drop_size = (size_t)nr_pages * ksys->h->hpage_size;
-	if (drop_size > rm->mapped_size)
+	if (drop_size > rm->file_size -
+	    (size_t)rm->allocated_pages * ksys->h->hpage_size)
 		return -EINVAL;
 
-	new_size = rm->mapped_size - drop_size;
+	new_size = rm->file_size - drop_size;
 	if (ftruncate(rm->fd, (off_t)new_size) < 0)
 		return -errno;
 
@@ -253,5 +255,75 @@ int kernel_unreserve_pages(struct kernel_system_state *ksys, long nr_pages)
 			rm->mapped_addr = MAP_FAILED;
 	}
 
+	rm->file_size = new_size;
+	return 0;
+}
+
+int kernel_allocate_reserved_pages(struct kernel_system_state *ksys,
+				   long nr_pages)
+{
+	struct kernel_resv_map *rm = ksys->rm;
+	unsigned long hpage_size;
+	long total_pages;
+	long i;
+
+	if (!ksys->h || !rm || rm->mapped_addr == MAP_FAILED || nr_pages < 0)
+		return -EINVAL;
+	if (nr_pages == 0)
+		return 0;
+
+	hpage_size = ksys->h->hpage_size;
+	total_pages = rm->mapped_size / hpage_size;
+	if (rm->allocated_pages + nr_pages > total_pages)
+		return -EINVAL;
+
+	for (i = 0; i < nr_pages; i++) {
+		size_t off = (rm->allocated_pages + i) * hpage_size;
+
+		memset((char *)rm->mapped_addr + off, 1, 1);
+	}
+
+	rm->allocated_pages += nr_pages;
+	return 0;
+}
+
+int kernel_free_pages(struct kernel_system_state *ksys, long nr_pages)
+{
+	struct kernel_resv_map *rm = ksys->rm;
+	unsigned long hpage_size;
+	size_t alloc_size;
+	size_t new_size;
+
+	if (!ksys->h || !rm || rm->fd < 0 || nr_pages < 0 ||
+	    nr_pages > rm->allocated_pages)
+		return -EINVAL;
+	if (nr_pages == 0)
+		return 0;
+
+	hpage_size = ksys->h->hpage_size;
+	alloc_size = (size_t)rm->allocated_pages * hpage_size;
+	new_size = alloc_size - (size_t)nr_pages * hpage_size;
+	if (alloc_size == rm->file_size) {
+		if (ftruncate(rm->fd, (off_t)new_size) < 0)
+			return -errno;
+		if (rm->mapped_addr != MAP_FAILED &&
+		    rm->mapped_size > new_size) {
+			if (munmap((char *)rm->mapped_addr + new_size,
+				   rm->mapped_size - new_size) < 0)
+				return -errno;
+			rm->mapped_size = new_size;
+			if (!new_size)
+				rm->mapped_addr = MAP_FAILED;
+		}
+		rm->file_size = new_size;
+	} else {
+		if (fallocate(rm->fd,
+			      FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
+			      (off_t)new_size,
+			      (off_t)((size_t)nr_pages * hpage_size)) < 0)
+			return -errno;
+	}
+
+	rm->allocated_pages -= nr_pages;
 	return 0;
 }
