@@ -243,7 +243,8 @@ static unsigned int dl_task_count_cpu(struct task_struct *p);
  *  - One less: the clear wiped the bandwidth. The clear puts back a
  *    departed task, and the walk counts a task in the class.
  *  - Older: an earlier rebuild dropped the bandwidth. A departed task
- *    stays out. A task in the class is counted again.
+ *    stays out. A task in the class is counted again. So is a departed
+ *    task that a boost brings back into the class.
  *
  * Outside a rebuild, a release removes the bandwidth only if the value is
  * equal.
@@ -309,9 +310,10 @@ static inline bool dl_bw_rebuilding(void)
  * has not reached @p yet. During the rebuild, the root domain @p moves to
  * is not final: it can be freed, or dl_clear_root_domains() can reset the
  * count added there. During the walk, only the walk counts the tasks it
- * has not reached yet, so each task has one writer. A task that the walk
- * left out, because it had no active CPU then, can move: nothing else
- * counts it.
+ * has not reached yet, so each task has one writer. While the walk runs,
+ * return false for a task that the rebuild left out, marked in
+ * dl_bw_skip_gen. The walk does not count it, so its move or a boost back
+ * into the class counts it at once.
  *
  * The answer is exact under dl_departed_lock. Without it, the answer is a
  * hint: dl_task_move_bw() tests again under the lock.
@@ -465,6 +467,8 @@ static void dl_task_depart(struct task_struct *p)
 		cpu = dl_task_count_cpu(p);
 		if (cpu < nr_cpu_ids)
 			dl_task_count_bw(p, cpu);
+		else
+			WRITE_ONCE(dl_se->dl_bw_skip_gen, dl_bw_gen);
 	}
 	list_add(&dl_se->dl_departed_node, &dl_departed_list);
 }
@@ -474,6 +478,13 @@ static void dl_task_depart(struct task_struct *p)
  * deadline class. It keeps the CPU recorded with its bandwidth, and
  * releases that bandwidth when it leaves the class again. The caller holds
  * the rq lock of @p.
+ *
+ * A rebuild may have dropped the bandwidth while @p was departed. No root
+ * domain counts it then, while @p runs in the class again. Count it on
+ * the CPU that the walk of the task list would pick. While the sched
+ * domains are rebuilt, leave it to the rebuild of the accounting that
+ * follows. Leave it to the move of @p to an active CPU if neither the
+ * mask nor the cpuset of @p has an active CPU.
  */
 static void dl_task_undepart(struct task_struct *p)
 {
@@ -484,6 +495,12 @@ static void dl_task_undepart(struct task_struct *p)
 		return;
 	guard(raw_spinlock)(&dl_departed_lock);
 	list_del_init(&dl_se->dl_departed_node);
+	if (dl_se->dl_bw_gen != dl_bw_gen && !dl_bw_move_blocked(p)) {
+		unsigned int cpu = dl_task_count_cpu(p);
+
+		if (cpu < nr_cpu_ids)
+			dl_task_count_bw(p, cpu);
+	}
 }
 
 /*
@@ -4576,6 +4593,11 @@ static unsigned int dl_task_rebuild_cpu(struct task_struct *p)
  * alone. While the walk runs, the rebuild holds cpuset_mutex, so the
  * answer is that of the walk. A new child before cgroup_post_fork() is
  * the exception: it is still in the top cpuset.
+ *
+ * Outside the walk, a cpuset change in progress can make this return a
+ * CPU of the old cpuset. The bandwidth of @p then stays in the root
+ * domain of that CPU until its release. If @p stays in the class, a
+ * wakeup, a move or a rebuild can move the bandwidth sooner.
  */
 static unsigned int dl_task_count_cpu(struct task_struct *p)
 {
@@ -4855,16 +4877,16 @@ static void dl_clear_root_domains(void)
 		 * (dl_task_release_bw()).
 		 */
 		if (dl_se->dl_bw_gen != dl_bw_gen - 1)
-			continue;
+			goto left_out;
 		/*
 		 * Drop the bandwidth of a task whose CPU is inactive.
 		 * dl_bw_rebuild_begin() recorded another CPU if the root
 		 * domain that counted the task had an active one left. The
-		 * release then removes nothing. A later rebuild counts the
-		 * bandwidth again only if it finds the task in the class.
+		 * release then removes nothing. A boost of the task back into
+		 * the class counts it again (dl_task_undepart()).
 		 */
 		if (cpu < 0 || !cpu_active(cpu))
-			continue;
+			goto left_out;
 		dl_b = dl_bw_of(cpu);
 		raw_spin_lock(&dl_b->lock);
 		__dl_add(dl_b, dl_se->dl_bw, dl_bw_cpus(cpu));
@@ -4875,6 +4897,14 @@ static void dl_clear_root_domains(void)
 		 */
 		dl_record_bw_cpu(dl_se, cpu);
 		WRITE_ONCE(dl_se->dl_bw_gen, dl_bw_gen);
+		continue;
+left_out:
+		/*
+		 * The walk counts only the tasks in the class. It can pass
+		 * this task before a boost brings it back. Mark the task, so
+		 * that dl_bw_move_blocked() lets the boost count it at once.
+		 */
+		WRITE_ONCE(dl_se->dl_bw_skip_gen, dl_bw_gen);
 	}
 }
 
@@ -4979,7 +5009,9 @@ static void switched_to_dl(struct rq *rq, struct task_struct *p)
 	 * moved to another root domain meanwhile, its next wakeup or migration
 	 * there moves the bandwidth and the record, as for any deadline task. A
 	 * rebuild while it is boosted counts it like any deadline task, and
-	 * records the CPU it picks.
+	 * records the CPU it picks. If a rebuild dropped the bandwidth while
+	 * the task was departed, dl_task_undepart() counts it again, or
+	 * leaves it to the walk or to the next move.
 	 */
 	dl_task_undepart(p);
 
