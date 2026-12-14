@@ -1153,7 +1153,7 @@ cxl_get_injected_po(struct cxl_dev_state *cxlds, u64 offset, u64 length)
 		if (mock_poison_list[i].cxlds != cxlds)
 			continue;
 		if (mock_poison_list[i].dpa < offset ||
-		    mock_poison_list[i].dpa > offset + length - 1)
+		    mock_poison_list[i].dpa - offset >= length)
 			continue;
 
 		dpa = mock_poison_list[i].dpa + CXL_POISON_SOURCE_INJECTED;
