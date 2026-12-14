@@ -35,6 +35,7 @@
 
 #define MAX_WIDTH	8191
 #define MAX_HEIGHT	8191
+#define MAX_STRIDE	(FIELD_MAX(GE2D_STRIDE_SIZE) * 8)
 
 /*
  * Missing features:
@@ -560,6 +561,20 @@ static int vidioc_s_selection(struct file *file, void *priv,
 	return ret;
 }
 
+/*
+ * The stride is programmed in units of 8 bytes and sizeimage must be able to
+ * hold height lines of it.
+ */
+static u32 ge2d_stride(u32 stride, const struct ge2d_fmt *fmt, u32 width,
+		       u32 height)
+{
+	u32 min_stride = ALIGN((width * fmt->depth) >> 3, 8);
+	u32 max_stride = round_down(min(MAX_STRIDE, U32_MAX / max(height, 1U)),
+				    8);
+
+	return ALIGN(clamp(stride, min_stride, max_stride), 8);
+}
+
 static void vidioc_setup_cap_fmt(struct ge2d_ctx *ctx, struct v4l2_pix_format *f)
 {
 	struct ge2d_frame *frm_out = get_frame(ctx, V4L2_BUF_TYPE_VIDEO_OUTPUT);
@@ -582,8 +597,8 @@ static int vidioc_try_fmt_cap(struct file *file, void *priv, struct v4l2_format 
 
 	fmt_cap.pixelformat = fmt->fourcc;
 
-	fmt_cap.bytesperline = max(f->fmt.pix.bytesperline,
-				   ALIGN((fmt_cap.width * fmt->depth) >> 3, 8));
+	fmt_cap.bytesperline = ge2d_stride(f->fmt.pix.bytesperline, fmt,
+					   fmt_cap.width, fmt_cap.height);
 
 	fmt_cap.sizeimage = max(f->fmt.pix.sizeimage,
 				fmt_cap.height * fmt_cap.bytesperline);
@@ -654,8 +669,9 @@ static int vidioc_try_fmt_out(struct file *file, void *priv, struct v4l2_format 
 	if (f->fmt.pix.height > MAX_HEIGHT)
 		f->fmt.pix.height = MAX_HEIGHT;
 
-	f->fmt.pix.bytesperline = max(f->fmt.pix.bytesperline,
-				      ALIGN((f->fmt.pix.width * fmt->depth) >> 3, 8));
+	f->fmt.pix.bytesperline = ge2d_stride(f->fmt.pix.bytesperline, fmt,
+					      f->fmt.pix.width,
+					      f->fmt.pix.height);
 
 	f->fmt.pix.sizeimage = max(f->fmt.pix.sizeimage,
 				   f->fmt.pix.height * f->fmt.pix.bytesperline);
