@@ -431,7 +431,7 @@ out_free:
 int auxtrace_queues__add_event(struct auxtrace_queues *queues,
 			       struct perf_session *session,
 			       union perf_event *event, off_t data_offset,
-			       struct auxtrace_buffer **buffer_ptr)
+			       u64 time, struct auxtrace_buffer **buffer_ptr)
 {
 	struct auxtrace_buffer buffer = {
 		.pid = -1,
@@ -441,6 +441,7 @@ int auxtrace_queues__add_event(struct auxtrace_queues *queues,
 		.offset = event->auxtrace.offset,
 		.reference = event->auxtrace.reference,
 		.size = event->auxtrace.size,
+		.time = time,
 	};
 	unsigned int idx = event->auxtrace.idx;
 
@@ -469,7 +470,7 @@ static int auxtrace_queues__add_indexed_event(struct auxtrace_queues *queues,
 		}
 		file_offset += event->header.size;
 		err = auxtrace_queues__add_event(queues, session, event,
-						 file_offset, NULL);
+						 file_offset, 0, NULL);
 	}
 out:
 	return err;

@@ -980,7 +980,7 @@ s390_cpumsf_process_auxtrace_event(struct perf_session *session,
 	}
 
 	err = auxtrace_queues__add_event(&sf->queues, session, event,
-					 data_offset, &buffer);
+					 data_offset, 0, &buffer);
 	if (err)
 		return err;
 
