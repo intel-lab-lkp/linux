@@ -8,6 +8,7 @@ import importlib
 import json
 import metric
 import os
+import subprocess
 import sys
 from typing import (Callable, Dict, NamedTuple, Optional, Sequence, Set, TextIO,
                     Tuple)
@@ -90,6 +91,39 @@ _valid_keys: Set[str] = {
     'RetirementLatencyMin', 'SampleAfterValue', 'ScaleUnit', 'SliceId',
     'ThreadMask', 'UMask', 'Unit',
 }
+
+
+def _warn_untracked_files(starting_dir: str, archs: Sequence[str],
+                          included_files: Set[str], output_name: str) -> None:
+  """Warn on stderr if any included files under starting_dir are untracked in git."""
+  if not archs or not included_files:
+    return
+  try:
+    result = subprocess.run(
+        ['git', '-C', os.path.abspath(starting_dir), 'ls-files', '-z',
+         '--', *archs],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+  except OSError:
+    return
+  if result.returncode != 0 or not result.stdout:
+    return
+  tracked = {os.fsdecode(raw) for raw in result.stdout.split(b'\0') if raw}
+  untracked = sorted(included_files - tracked)
+  if untracked:
+    shown = ', '.join(
+        os.fsencode(p).decode('utf-8', errors='replace') for p in untracked[:5]
+    )
+    extra = f' (and {len(untracked) - 5} more)' if len(untracked) > 5 else ''
+    print(
+        f'Warning: untracked files in {starting_dir} included in '
+        f'{output_name}:\n'
+        f'  {shown}{extra}\n'
+        f"  Remove stray/backup files or 'git add' new ones.",
+        file=sys.stderr,
+    )
 
 
 def _parents_match_model(parents: Sequence[str], model_arg: str) -> bool:
@@ -2307,6 +2341,22 @@ struct pmu_table_entry {
   skip_src_generated = bool(_args.gen_dir)
   for arch in archs:
     scan_arch_tree(arch, f'{_args.starting_dir}/{arch}', (), skip_src_generated)
+
+  included_src_files: Set[str] = set()
+  for arch in archs:
+    for filename in arch_std_files[arch]:
+      included_src_files.add(f'{arch}/{filename}')
+    for parents, files in arch_model_files[arch].items():
+      prefix = '/'.join((arch,) + parents)
+      for filename in files:
+        included_src_files.add(f'{prefix}/{filename}')
+    if (arch not in ('common', 'test') and
+        os.path.isfile(f'{_args.starting_dir}/{arch}/mapfile.csv')):
+      included_src_files.add(f'{arch}/mapfile.csv')
+  output_name = (os.path.basename(_args.output_file.name)
+                 if _args.output_file is not sys.stdout else 'pmu-events.c')
+  _warn_untracked_files(_args.starting_dir, archs, included_src_files,
+                        output_name)
 
   if _args.gen_dir:
     if _args.gen_manifest or _args.gen_file:
