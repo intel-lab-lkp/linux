@@ -79,6 +79,7 @@ MODULE_AUTHOR("Paul E. McKenney <paulmck@linux.ibm.com>");
  * test-end checks, and the pair of calls through pointers.
  */
 
+torture_param(int, fake_async, -1, "# of ->async() chains in the background, -1 for nr_cpu_ids");
 torture_param(bool, gp_async, false, "Use asynchronous GP wait primitives");
 torture_param(int, gp_async_max, 1000, "Max # outstanding waits per writer");
 torture_param(bool, gp_exp, false, "Use expedited GP wait primitives");
@@ -128,6 +129,7 @@ static int nrealwriters;
 static int nrealexp;
 static struct task_struct **reader_tasks;
 static struct task_struct **exp_tasks;
+static struct rcu_head *fake_async_rh;
 
 static struct writer_state *writer_states;
 static atomic_t n_rcu_scale_reader_started;
@@ -160,6 +162,7 @@ struct rcu_scale_ops {
 	void (*exp_sync)(void);
 	struct task_struct *(*rso_gp_kthread)(void);
 	void (*stats)(void);
+	bool default_async_chain;
 	const char *name;
 };
 
@@ -474,14 +477,17 @@ static void rcu_barrier_scale_read_unlock(int idx)
 }
 
 static struct rcu_scale_ops rcu_barrier_ops = {
-	.ptype		= RCU_TASKS_FLAVOR,
-	.init		= rcu_sync_scale_init,
-	.readlock	= rcu_barrier_scale_read_lock,
-	.readunlock	= rcu_barrier_scale_read_unlock,
-	.get_gp_seq	= rcu_get_barrier_seq,
-	.gp_diff	= rcu_seq_diff,
-	.sync		= rcu_barrier,
-	.name		= "rcu-barrier"
+	.ptype			= RCU_TASKS_FLAVOR,
+	.init			= rcu_sync_scale_init,
+	.readlock		= rcu_barrier_scale_read_lock,
+	.readunlock		= rcu_barrier_scale_read_unlock,
+	.get_gp_seq		= rcu_get_barrier_seq,
+	.gp_diff		= rcu_seq_diff,
+	.async			= call_rcu,
+	.gp_barrier		= rcu_barrier,
+	.sync			= rcu_barrier,
+	.default_async_chain	= true,
+	.name			= "rcu-barrier"
 };
 
 static unsigned long rcuscale_seq_diff(unsigned long new, unsigned long old)
@@ -763,12 +769,22 @@ rcu_scale_writer(void *arg)
 	return 0;
 }
 
+// Implement a callback chain.
+static void async_chain_cb(struct rcu_head *p)
+{
+	if (torture_must_stop_irq()) {
+		// Test is ending, so leave.
+		return;
+	}
+	cur_ops->async(p, async_chain_cb);
+}
+
 static void
 rcu_scale_print_module_parms(struct rcu_scale_ops *cur_ops, const char *tag)
 {
 	pr_alert("%s" SCALE_FLAG
-		 "--- %s: gp_async=%d gp_async_max=%d gp_exp=%d holdoff=%d minruntime=%d nreaders=%d nwriters=%d nexp=%d exp_interval=%d writer_holdoff=%d writer_holdoff_jiffies=%d verbose=%d shutdown_secs=%d\n",
-		 scale_type, tag, gp_async, gp_async_max, gp_exp, holdoff,
+		 "--- %s: fake_async=%d gp_async=%d gp_async_max=%d gp_exp=%d holdoff=%d minruntime=%d nreaders=%d nwriters=%d nexp=%d exp_interval=%d writer_holdoff=%d writer_holdoff_jiffies=%d verbose=%d shutdown_secs=%d\n",
+		 scale_type, tag, fake_async, gp_async, gp_async_max, gp_exp, holdoff,
 		 minruntime, nrealreaders, nrealwriters, nrealexp, exp_interval,
 		 writer_holdoff, writer_holdoff_jiffies, verbose, shutdown_secs);
 }
@@ -1161,6 +1177,14 @@ rcu_scale_cleanup(void)
 		writer_states = NULL;
 	}
 
+	// Clean up ->async() chains, if any.
+	if (fake_async_rh) {
+		synchronize_rcu(); // Wait for slow async_chain_cb() callbacks.
+		cur_ops->gp_barrier();
+		kfree(fake_async_rh);
+		fake_async_rh = NULL;
+	}
+
 	/* Do torture-type-specific cleanup operations.  */
 	if (cur_ops->cleanup != NULL)
 		cur_ops->cleanup();
@@ -1211,6 +1235,12 @@ rcu_scale_init(void)
 	if (kfree_rcu_test)
 		return kfree_scale_init();
 
+	if (fake_async < 0) {
+		if (cur_ops->default_async_chain)
+			fake_async = nr_cpu_ids;
+		else
+			fake_async = 0;
+	}
 	nrealwriters = compute_real(nwriters);
 	nrealreaders = compute_real(nreaders);
 	atomic_set(&n_rcu_scale_reader_started, 0);
@@ -1298,6 +1328,19 @@ rcu_scale_init(void)
 		if (torture_init_error(firsterr))
 			goto unwind;
 	}
+
+	// Create the specified number of fake ->async() chains.
+	if (fake_async > 0 && !WARN_ON_ONCE(!cur_ops->async || !cur_ops->gp_barrier)) {
+		fake_async_rh = kzalloc_objs(*fake_async_rh, fake_async);
+		if (!fake_async_rh) {
+			SCALEOUT_ERRSTRING("out of memory");
+			firsterr = -ENOMEM;
+			goto unwind;
+		}
+		for (i = 0; i < fake_async; i++)
+			cur_ops->async(&fake_async_rh[i], async_chain_cb);
+	}
+
 	torture_init_end();
 	return 0;
 
