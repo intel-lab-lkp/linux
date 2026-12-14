@@ -6,6 +6,7 @@
 
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/clock/thead,th1520-clk-ap.h>
+#include <dt-bindings/mailbox/thead,th1520-mbox.h>
 #include <dt-bindings/power/thead,th1520-power.h>
 #include <dt-bindings/reset/thead,th1520-reset.h>
 
@@ -252,7 +253,7 @@
 
 	aon: aon {
 		compatible = "thead,th1520-aon";
-		mboxes = <&mbox_910t 1>;
+		mboxes = <&mbox_910t 1 TH1520_MBOX_REMOTE_POLL_ACK>;
 		mbox-names = "aon";
 		resets = <&rst TH1520_RESET_ID_GPU_CLKGEN>;
 		reset-names = "gpu-clkgen";
@@ -834,7 +835,7 @@
 				      "clk-remote-icu2";
 			interrupt-parent = <&plic>;
 			interrupts = <28 IRQ_TYPE_LEVEL_HIGH>;
-			#mbox-cells = <1>;
+			#mbox-cells = <2>;
 		};
 
 		gpio@fffff41000 {
