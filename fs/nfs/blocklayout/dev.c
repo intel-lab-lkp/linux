@@ -301,7 +301,7 @@ static bool bl_map_stripe(struct pnfs_block_dev *dev, u64 offset,
 
 static int
 bl_parse_deviceid(struct nfs_server *server, struct pnfs_block_dev *d,
-		struct pnfs_block_volume *volumes, int idx, gfp_t gfp_mask);
+		  struct pnfs_block_volume *volumes, u32 idx, gfp_t gfp_mask);
 
 #ifdef CONFIG_PNFS_BLOCK_LAYOUT
 static int
@@ -482,10 +482,13 @@ bl_parse_scsi(struct nfs_server *server, struct pnfs_block_dev *d,
 
 static int
 bl_parse_slice(struct nfs_server *server, struct pnfs_block_dev *d,
-		struct pnfs_block_volume *volumes, int idx, gfp_t gfp_mask)
+	       struct pnfs_block_volume *volumes, u32 idx, gfp_t gfp_mask)
 {
 	struct pnfs_block_volume *v = &volumes[idx];
 	int ret;
+
+	if (v->slice.volume >= idx)
+		return -EINVAL;
 
 	ret = bl_parse_deviceid(server, d, volumes, v->slice.volume, gfp_mask);
 	if (ret)
@@ -498,11 +501,19 @@ bl_parse_slice(struct nfs_server *server, struct pnfs_block_dev *d,
 
 static int
 bl_parse_concat(struct nfs_server *server, struct pnfs_block_dev *d,
-		struct pnfs_block_volume *volumes, int idx, gfp_t gfp_mask)
+		struct pnfs_block_volume *volumes, u32 idx, gfp_t gfp_mask)
 {
 	struct pnfs_block_volume *v = &volumes[idx];
 	u64 len = 0;
-	int ret, i;
+	u32 i;
+	int ret;
+
+	if (!v->concat.volumes_count)
+		return -EINVAL;
+	for (i = 0; i < v->concat.volumes_count; i++) {
+		if (v->concat.volumes[i] >= idx)
+			return -EINVAL;
+	}
 
 	d->children = kzalloc_objs(struct pnfs_block_dev,
 				   v->concat.volumes_count, gfp_mask);
@@ -511,7 +522,8 @@ bl_parse_concat(struct nfs_server *server, struct pnfs_block_dev *d,
 
 	for (i = 0; i < v->concat.volumes_count; i++) {
 		ret = bl_parse_deviceid(server, &d->children[i],
-				volumes, v->concat.volumes[i], gfp_mask);
+					volumes, v->concat.volumes[i],
+					gfp_mask);
 		if (ret) {
 			bl_free_device(&d->children[i]);
 			bl_free_device(d);
@@ -530,14 +542,19 @@ bl_parse_concat(struct nfs_server *server, struct pnfs_block_dev *d,
 
 static int
 bl_parse_stripe(struct nfs_server *server, struct pnfs_block_dev *d,
-		struct pnfs_block_volume *volumes, int idx, gfp_t gfp_mask)
+		struct pnfs_block_volume *volumes, u32 idx, gfp_t gfp_mask)
 {
 	struct pnfs_block_volume *v = &volumes[idx];
 	u64 len = 0;
-	int ret, i;
+	u32 i;
+	int ret;
 
 	if (!v->stripe.chunk_size || !v->stripe.volumes_count)
 		return -EINVAL;
+	for (i = 0; i < v->stripe.volumes_count; i++) {
+		if (v->stripe.volumes[i] >= idx)
+			return -EINVAL;
+	}
 
 	d->children = kzalloc_objs(struct pnfs_block_dev,
 				   v->stripe.volumes_count, gfp_mask);
@@ -546,7 +563,8 @@ bl_parse_stripe(struct nfs_server *server, struct pnfs_block_dev *d,
 
 	for (i = 0; i < v->stripe.volumes_count; i++) {
 		ret = bl_parse_deviceid(server, &d->children[i],
-				volumes, v->stripe.volumes[i], gfp_mask);
+					volumes, v->stripe.volumes[i],
+					gfp_mask);
 		if (ret) {
 			bl_free_device(&d->children[i]);
 			bl_free_device(d);
@@ -568,7 +586,7 @@ bl_parse_stripe(struct nfs_server *server, struct pnfs_block_dev *d,
 
 static int
 bl_parse_deviceid(struct nfs_server *server, struct pnfs_block_dev *d,
-		struct pnfs_block_volume *volumes, int idx, gfp_t gfp_mask)
+		  struct pnfs_block_volume *volumes, u32 idx, gfp_t gfp_mask)
 {
 	d->type = volumes[idx].type;
 
