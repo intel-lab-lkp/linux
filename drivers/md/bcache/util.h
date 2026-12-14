@@ -541,8 +541,8 @@ static inline uint64_t bch_crc64(const void *p, size_t len)
  * The return value is 1.mantissa * 2^exponent.
  *
  * The way this is used, fract_bits is 6 and the largest possible
- * input is CONGESTED_MAX-1 = 1023 (exponent 16, mantissa 0x1.fc),
- * so the maximum output is 0x1fc00.
+ * input is CONGESTED_MAX-1 = 1023 (exponent 15, mantissa 0x1.fc),
+ * so the maximum output is 0xfe00.
  */
 static inline unsigned int fract_exp_two(unsigned int x,
 					 unsigned int fract_bits)
@@ -551,7 +551,7 @@ static inline unsigned int fract_exp_two(unsigned int x,
 
 	mantissa += x & (mantissa - 1);
 	x >>= fract_bits;	/* The exponent */
-	/* Largest intermediate value 0x7f0000 */
+	/* Largest intermediate value 0x3f8000 */
 	return mantissa << x >> fract_bits;
 }
 
