@@ -2585,7 +2585,8 @@ static int vdpa_dev_add(struct vdpa_mgmt_dev *mdev, const char *name,
 {
 	struct vduse_dev *dev;
 	size_t domain_bounce_size;
-	int ret, i;
+	bool domains_created = false;
+	int ret, i = 0;
 
 	mutex_lock(&vduse_lock);
 	dev = vduse_find_dev(name);
@@ -2599,18 +2600,18 @@ static int vdpa_dev_add(struct vdpa_mgmt_dev *mdev, const char *name,
 		return ret;
 
 	mutex_lock(&dev->domain_lock);
-	ret = 0;
-
-	domain_bounce_size = dev->bounce_size / dev->nas;
-	for (i = 0; i < dev->nas; ++i) {
-		dev->as[i].domain = vduse_domain_create(VDUSE_IOVA_SIZE - 1,
-							domain_bounce_size);
-		if (!dev->as[i].domain) {
-			ret = -ENOMEM;
-			goto err;
+	if (!dev->as[0].domain) {
+		domain_bounce_size = dev->bounce_size / dev->nas;
+		for (i = 0; i < dev->nas; ++i) {
+			dev->as[i].domain = vduse_domain_create(VDUSE_IOVA_SIZE - 1,
+								domain_bounce_size);
+			if (!dev->as[i].domain) {
+				ret = -ENOMEM;
+				goto err;
+			}
 		}
+		domains_created = true;
 	}
-
 	mutex_unlock(&dev->domain_lock);
 
 	ret = _vdpa_register_device(&dev->vdev->vdpa, dev->vq_num);
@@ -2620,6 +2621,9 @@ static int vdpa_dev_add(struct vdpa_mgmt_dev *mdev, const char *name,
 	return 0;
 
 err_register:
+	if (!domains_created)
+		goto err_put;
+
 	mutex_lock(&dev->domain_lock);
 
 err:
@@ -2631,6 +2635,7 @@ err:
 	}
 	mutex_unlock(&dev->domain_lock);
 
+err_put:
 	put_device(&dev->vdev->vdpa.dev);
 
 	return ret;
