@@ -58,8 +58,9 @@ struct __coeff {
  */
 #define PSC_CURRENT_IN_L	(PSC_NUM_CLASSES)
 #define PSC_POWER_L		(PSC_NUM_CLASSES + 1)
+#define PSC_VAUX		(PSC_NUM_CLASSES + 2)
 
-static const struct __coeff lm25066_coeff[][PSC_NUM_CLASSES + 2] = {
+static const struct __coeff lm25066_coeff[][PSC_NUM_CLASSES + 3] = {
 	[lm25056] = {
 		[PSC_VOLTAGE_IN] = {
 			.m = 16296,
@@ -90,6 +91,10 @@ static const struct __coeff lm25066_coeff[][PSC_NUM_CLASSES + 2] = {
 			.m = 1580,
 			.b = -14500,
 			.R = -2,
+		},
+		[PSC_VAUX] = {
+			.m = 3416,
+			.b = -4,
 		},
 	},
 	[lm25066] = {
@@ -126,6 +131,10 @@ static const struct __coeff lm25066_coeff[][PSC_NUM_CLASSES + 2] = {
 		[PSC_TEMPERATURE] = {
 			.m = 16,
 		},
+		[PSC_VAUX] = {
+			.m = 3546,
+			.b = -3,
+		},
 	},
 	[lm5064] = {
 		[PSC_VOLTAGE_IN] = {
@@ -160,6 +169,10 @@ static const struct __coeff lm25066_coeff[][PSC_NUM_CLASSES + 2] = {
 		},
 		[PSC_TEMPERATURE] = {
 			.m = 16,
+		},
+		[PSC_VAUX] = {
+			.m = 13808,
+			.R = -1,
 		},
 	},
 	[lm5066] = {
@@ -196,6 +209,10 @@ static const struct __coeff lm25066_coeff[][PSC_NUM_CLASSES + 2] = {
 		[PSC_TEMPERATURE] = {
 			.m = 16,
 		},
+		[PSC_VAUX] = {
+			.m = 13793,
+			.R = -1,
+		},
 	},
 	[lm5066i] = {
 		[PSC_VOLTAGE_IN] = {
@@ -231,6 +248,11 @@ static const struct __coeff lm25066_coeff[][PSC_NUM_CLASSES + 2] = {
 		[PSC_TEMPERATURE] = {
 			.m = 16,
 		},
+		[PSC_VAUX] = {
+			.m = 13774,
+			.b = 73,
+			.R = -1,
+		},
 	},
 };
 
@@ -241,6 +263,55 @@ struct lm25066_data {
 };
 
 #define to_lm25066_data(x)  container_of(x, struct lm25066_data, info)
+
+/*
+ * The VAUX input is reported through the vmon channel, but the PMBus core
+ * converts that channel with the VIN coefficients. Translate a raw VAUX
+ * value into the raw VIN value representing the same voltage:
+ *
+ *	voltage = (vaux * 10^-Rx - bx) / mx
+ *	vin     = (voltage * mi + bi) * 10^Ri
+ *
+ * with (mx, bx, Rx) the VAUX and (mi, bi, Ri) the VIN coefficients. Both
+ * exponents are negative or zero, and both results are unsigned, so a
+ * negative intermediate result simply saturates at zero.
+ */
+static int lm25066_vaux_to_vin(const struct __coeff *coeff, int word)
+{
+	const struct __coeff *vaux = &coeff[PSC_VAUX];
+	const struct __coeff *vin = &coeff[PSC_VOLTAGE_IN];
+	s64 vaux_scale = int_pow(10, -vaux->R);
+	s64 vin_scale = int_pow(10, -vin->R);
+	s64 num, den;
+
+	num = (s64)vin->m * ((s64)word * vaux_scale - vaux->b) +
+	      (s64)vin->b * vaux->m;
+	den = (s64)vaux->m * vin_scale;
+
+	if (num <= 0)
+		return 0;
+
+	return DIV_ROUND_CLOSEST_ULL(num, den);
+}
+
+/* Translate a raw VIN value into the raw VAUX value for the same voltage */
+static int lm25066_vin_to_vaux(const struct __coeff *coeff, int word)
+{
+	const struct __coeff *vaux = &coeff[PSC_VAUX];
+	const struct __coeff *vin = &coeff[PSC_VOLTAGE_IN];
+	s64 vaux_scale = int_pow(10, -vaux->R);
+	s64 vin_scale = int_pow(10, -vin->R);
+	s64 num, den;
+
+	num = (s64)vaux->m * ((s64)word * vin_scale - vin->b) +
+	      (s64)vaux->b * vin->m;
+	den = (s64)vin->m * vaux_scale;
+
+	if (num <= 0)
+		return 0;
+
+	return DIV_ROUND_CLOSEST_ULL(num, den);
+}
 
 static int lm25066_read_word_data(struct i2c_client *client, int page,
 				  int phase, int reg)
@@ -255,25 +326,7 @@ static int lm25066_read_word_data(struct i2c_client *client, int page,
 		if (ret < 0)
 			break;
 		/* Adjust returned value to match VIN coefficients */
-		switch (data->id) {
-		case lm25056:
-			/* VIN: 6.14 mV VAUX: 293 uV LSB */
-			ret = DIV_ROUND_CLOSEST(ret * 293, 6140);
-			break;
-		case lm25066:
-			/* VIN: 4.54 mV VAUX: 283.2 uV LSB */
-			ret = DIV_ROUND_CLOSEST(ret * 2832, 45400);
-			break;
-		case lm5064:
-			/* VIN: 4.53 mV VAUX: 700 uV LSB */
-			ret = DIV_ROUND_CLOSEST(ret * 70, 453);
-			break;
-		case lm5066:
-		case lm5066i:
-			/* VIN: 2.18 mV VAUX: 725 uV LSB */
-			ret = DIV_ROUND_CLOSEST(ret * 725, 2180);
-			break;
-		}
+		ret = lm25066_vaux_to_vin(&lm25066_coeff[data->id][0], ret);
 		break;
 	case PMBUS_READ_IIN:
 		ret = pmbus_read_word_data(client, 0, 0xff,
@@ -330,6 +383,7 @@ static int lm25066_read_word_data(struct i2c_client *client, int page,
 static int lm25056_read_word_data(struct i2c_client *client, int page,
 				  int phase, int reg)
 {
+	const struct __coeff *coeff = &lm25066_coeff[lm25056][0];
 	int ret;
 
 	switch (reg) {
@@ -339,7 +393,7 @@ static int lm25056_read_word_data(struct i2c_client *client, int page,
 		if (ret < 0)
 			break;
 		/* Adjust returned value to match VIN coefficients */
-		ret = DIV_ROUND_CLOSEST(ret * 293, 6140);
+		ret = lm25066_vaux_to_vin(coeff, ret);
 		break;
 	case PMBUS_VIRT_VMON_OV_WARN_LIMIT:
 		ret = pmbus_read_word_data(client, 0, 0xff,
@@ -347,7 +401,7 @@ static int lm25056_read_word_data(struct i2c_client *client, int page,
 		if (ret < 0)
 			break;
 		/* Adjust returned value to match VIN coefficients */
-		ret = DIV_ROUND_CLOSEST(ret * 293, 6140);
+		ret = lm25066_vaux_to_vin(coeff, ret);
 		break;
 	default:
 		ret = lm25066_read_word_data(client, page, phase, reg);
@@ -415,15 +469,17 @@ static int lm25066_write_word_data(struct i2c_client *client, int page, int reg,
 		break;
 	case PMBUS_VIRT_VMON_UV_WARN_LIMIT:
 		/* Adjust from VIN coefficients (for LM25056) */
-		word = DIV_ROUND_CLOSEST((int)word * 6140, 293);
-		word = ((s16)word < 0) ? 0 : clamp_val(word, 0, data->rlimit);
+		word = ((s16)word < 0) ? 0 :
+			lm25066_vin_to_vaux(&lm25066_coeff[data->id][0], word);
+		word = clamp_val(word, 0, data->rlimit);
 		ret = pmbus_write_word_data(client, 0,
 					    LM25056_VAUX_UV_WARN_LIMIT, word);
 		break;
 	case PMBUS_VIRT_VMON_OV_WARN_LIMIT:
 		/* Adjust from VIN coefficients (for LM25056) */
-		word = DIV_ROUND_CLOSEST((int)word * 6140, 293);
-		word = ((s16)word < 0) ? 0 : clamp_val(word, 0, data->rlimit);
+		word = ((s16)word < 0) ? 0 :
+			lm25066_vin_to_vaux(&lm25066_coeff[data->id][0], word);
+		word = clamp_val(word, 0, data->rlimit);
 		ret = pmbus_write_word_data(client, 0,
 					    LM25056_VAUX_OV_WARN_LIMIT, word);
 		break;
