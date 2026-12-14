@@ -98,8 +98,15 @@ static int drr_change_class(struct Qdisc *sch, u32 classid, u32 parentid,
 			}
 		}
 
-		if (tb[TCA_DRR_QUANTUM])
+		if (tb[TCA_DRR_QUANTUM]) {
+			/* The dequeue path reads the quantum under the tree
+			 * lock; take it here so that a bulk refill uses one
+			 * quantum for the class.
+			 */
+			sch_tree_lock(sch);
 			WRITE_ONCE(cl->quantum, quantum);
+			sch_tree_unlock(sch);
+		}
 
 		return 0;
 	}
@@ -369,9 +376,59 @@ static int drr_enqueue(struct sk_buff *skb, struct Qdisc *sch,
 	return err;
 }
 
+/* Called from drr_dequeue() when the first class of the active list cannot
+ * serve its head packet.
+ *
+ * As long as no class can be served, each round gives every class one of its
+ * own quanta and leaves the active list order unchanged. When packets are
+ * much bigger than the quantum (for example inflated by a size table),
+ * thousands of such rounds can be needed. Add them all at once.
+ *
+ * Returns true if the deficits changed, and the number of classes looked at
+ * in *scanned.
+ */
+static bool drr_skip_rounds(struct drr_sched *q, unsigned int *scanned)
+{
+	unsigned int rounds = UINT_MAX;
+	bool changed = false;
+	struct drr_class *cl;
+	unsigned int n = 0;
+
+	list_for_each_entry(cl, &q->active, alist) {
+		unsigned int pkt_len;
+		struct sk_buff *skb;
+
+		n++;
+		skb = cl->qdisc->ops->peek(cl->qdisc);
+		if (!skb)
+			goto out;
+		pkt_len = qdisc_pkt_len(skb);
+		/* A class that can already be served means no round is owed. */
+		if (pkt_len <= cl->deficit)
+			goto out;
+		rounds = min(rounds, DIV_ROUND_UP(pkt_len - cl->deficit,
+						  READ_ONCE(cl->quantum)));
+	}
+
+	list_for_each_entry(cl, &q->active, alist)
+		WRITE_ONCE(cl->deficit, cl->deficit +
+			   rounds * READ_ONCE(cl->quantum));
+	changed = true;
+out:
+	*scanned = n;
+	return changed;
+}
+
+/* Number of one-quantum refills in drr_dequeue() before drr_skip_rounds()
+ * is tried.
+ */
+#define DRR_SKIP_ROUNDS_THRESH  8
+
 static struct sk_buff *drr_dequeue(struct Qdisc *sch)
 {
+	unsigned int next_skip = DRR_SKIP_ROUNDS_THRESH;
 	struct drr_sched *q = qdisc_priv(sch);
+	unsigned int refills = 0;
 	struct drr_class *cl;
 	struct sk_buff *skb;
 	unsigned int len;
@@ -400,6 +457,16 @@ static struct sk_buff *drr_dequeue(struct Qdisc *sch)
 			qdisc_qstats_backlog_dec(sch, skb);
 			qdisc_qlen_dec(sch);
 			return skb;
+		}
+
+		if (unlikely(++refills >= next_skip)) {
+			unsigned int scanned;
+			bool skipped = drr_skip_rounds(q, &scanned);
+
+			/* Bound the cost of scans to the number of refills. */
+			next_skip = refills + scanned;
+			if (skipped)
+				continue;
 		}
 
 		WRITE_ONCE(cl->deficit, cl->deficit + READ_ONCE(cl->quantum));
