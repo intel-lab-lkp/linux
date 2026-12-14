@@ -1063,6 +1063,14 @@ static int wled4_setup(struct wled *wled)
 	}
 
 	if (sink_cfg == sink_en) {
+		rc = wled4_cabc_config(wled, wled->cfg.cabc);
+		if (rc < 0)
+			return rc;
+
+		rc = wled->wled_sync_toggle(wled);
+		if (rc < 0)
+			return rc;
+
 		rc = wled_auto_detection_at_init(wled);
 		return rc;
 	}
