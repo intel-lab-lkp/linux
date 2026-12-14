@@ -12,6 +12,17 @@ config COMMON_CLK_HI3516CV300
 	help
 	  Build the clock driver for hi3516cv300.
 
+config COMMON_CLK_HI3516CV610
+	tristate "HiSilicon Hi3516CV610 Clock and Reset Driver"
+	depends on ARCH_HISI || COMPILE_TEST
+	select RESET_CONTROLLER
+	default ARCH_HISI
+	help
+	  Build the clock and reset generator (CRG) driver for the HiSilicon
+	  Hi3516CV610 SoC. It provides fixed-rate PLL outputs, clock muxes,
+	  clock gates, and peripheral software reset controls. If unsure,
+	  say N.
+
 config COMMON_CLK_HI3519
 	tristate "Hi3519 Clock Driver"
 	depends on ARCH_HISI || COMPILE_TEST
