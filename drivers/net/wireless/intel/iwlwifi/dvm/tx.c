@@ -1116,9 +1116,10 @@ void iwlagn_rx_reply_tx(struct iwl_priv *priv, struct iwl_rx_cmd_buffer *rxb)
 	int txq_id = SEQ_TO_QUEUE(sequence);
 	int cmd_index __maybe_unused = SEQ_TO_INDEX(sequence);
 	struct iwlagn_tx_resp *tx_resp = (void *)pkt->data;
+	u32 len = iwl_rx_packet_payload_len(pkt);
 	struct ieee80211_hdr *hdr;
-	u32 status = le16_to_cpu(tx_resp->status.status);
-	u16 ssn = iwlagn_get_scd_ssn(tx_resp);
+	u32 status;
+	u16 ssn;
 	int tid;
 	int sta_id;
 	int freed;
@@ -1127,6 +1128,17 @@ void iwlagn_rx_reply_tx(struct iwl_priv *priv, struct iwl_rx_cmd_buffer *rxb)
 	struct sk_buff *skb;
 	struct iwl_rxon_context *ctx;
 	bool is_agg = (txq_id >= IWLAGN_FIRST_AMPDU_QUEUE);
+
+	/* the SCD SSN word follows the frame_count status entries */
+	if (len < sizeof(*tx_resp) ||
+	    len < offsetof(struct iwlagn_tx_resp, status) +
+		  (tx_resp->frame_count + 1) * sizeof(__le32)) {
+		IWL_ERR(priv, "Invalid REPLY_TX size %u\n", len);
+		return;
+	}
+
+	status = le16_to_cpu(tx_resp->status.status);
+	ssn = iwlagn_get_scd_ssn(tx_resp);
 
 	tid = (tx_resp->ra_tid & IWLAGN_TX_RES_TID_MSK) >>
 		IWLAGN_TX_RES_TID_POS;
