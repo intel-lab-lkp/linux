@@ -46,6 +46,7 @@
 #include <net/dst_metadata.h>
 #include "devlink.h"
 #include "en.h"
+#include "en_accel/ipsec.h"
 #include "en/tc/post_act.h"
 #include "en/tc/act_stats.h"
 #include "en_rep.h"
@@ -86,6 +87,12 @@ struct mlx5e_tc_table {
 	struct mlx5_flow_table		*miss_t;
 	struct mlx5_fs_chains           *chains;
 	struct mlx5e_post_act		*post_act;
+	/* TC chain for IPsec decrypted packets */
+	struct {
+		struct mlx5_fs_chains	*chains;
+		struct mlx5_flow_table	*t;
+		u32			index;
+	} postdecrypt;
 
 	struct rhashtable               ht;
 
@@ -166,6 +173,85 @@ void mlx5e_tc_table_free(struct mlx5e_tc_table *tc)
 struct mlx5_fs_chains *mlx5e_nic_chains(struct mlx5e_tc_table *tc)
 {
 	return tc->chains;
+}
+
+static u32
+mlx5e_get_devlink_param_postdecrypt_chain(struct mlx5_core_dev *mdev)
+{
+	const u32 param_id = MLX5_DEVLINK_PARAM_ID_POSTDECRYPT_CHAIN;
+	struct devlink *devlink = priv_to_devlink(mdev);
+	union devlink_param_value val;
+	int err;
+
+	err = devl_param_driverinit_value_get(devlink, param_id, &val);
+	return err ? 0 : val.vu32;
+}
+
+/* With a chain mapping, a miss overwrites the IPsec SA handle in reg_b.
+ * The TTC ESP flow group keeps decrypted ESP packets away from IPsec RX.
+ */
+static void mlx5e_tc_postdecrypt_init(struct mlx5e_priv *priv,
+				      struct mlx5e_tc_table *tc)
+{
+	u32 index = mlx5e_get_devlink_param_postdecrypt_chain(priv->mdev);
+	struct mlx5_ttc_table *ttc = mlx5e_fs_get_ttc(priv->fs, false);
+	struct mlx5_core_dev *mdev = priv->mdev;
+	struct mlx5_chains_attr attr = {};
+	struct mlx5_fs_chains *chains;
+	struct mlx5_flow_table *t;
+
+	tc->postdecrypt.index = index;
+	if (!index)
+		return;
+
+	/* The packet offload cap is not set yet when leaving switchdev */
+	if (!mlx5_ipsec_device_caps(mdev) ||
+	    !MLX5_CAP_FLOWTABLE_NIC_RX(mdev, ignore_flow_level) ||
+	    !mlx5_ttc_has_esp_flow_group(ttc))
+		goto err;
+
+	attr.flags = MLX5_CHAINS_AND_PRIOS_SUPPORTED |
+		     MLX5_CHAINS_IGNORE_FLOW_LEVEL_SUPPORTED;
+	attr.ns = MLX5_FLOW_NAMESPACE_KERNEL;
+	attr.max_grp_num = MLX5E_TC_TABLE_NUM_GROUPS;
+	attr.default_ft = mlx5_get_ttc_flow_table(ttc);
+	attr.fs_base_prio = MLX5E_NIC_PRIO;
+	attr.fs_base_level = MLX5E_TC_POSTDECRYPT_FT_LEVEL;
+
+	chains = mlx5_chains_create(mdev, &attr);
+	if (IS_ERR(chains))
+		goto err;
+
+	t = mlx5_chains_get_table(chains, 0, 1, MLX5E_TC_FT_LEVEL);
+	if (IS_ERR(t))
+		goto err_table;
+
+	tc->postdecrypt.chains = chains;
+	tc->postdecrypt.t = t;
+	return;
+
+err_table:
+	mlx5_chains_destroy(chains);
+err:
+	mlx5_core_warn(mdev, "postdecrypt_chain %u is not available\n", index);
+}
+
+static void mlx5e_tc_postdecrypt_cleanup(struct mlx5e_tc_table *tc)
+{
+	if (!tc->postdecrypt.chains)
+		return;
+
+	mlx5_chains_put_table(tc->postdecrypt.chains, 0, 1, MLX5E_TC_FT_LEVEL);
+	mlx5_chains_destroy(tc->postdecrypt.chains);
+	memset(&tc->postdecrypt, 0, sizeof(tc->postdecrypt));
+}
+
+struct mlx5_flow_table *
+mlx5e_tc_postdecrypt_get_ft(struct mlx5e_flow_steering *fs)
+{
+	struct mlx5e_tc_table *tc = mlx5e_fs_get_tc(fs);
+
+	return tc ? tc->postdecrypt.t : NULL;
 }
 
 /* To avoid false lock dependency warning set the tc_ht lock
@@ -5364,6 +5450,8 @@ int mlx5e_tc_nic_init(struct mlx5e_priv *priv)
 	tc->ct = mlx5_tc_ct_init(priv, tc->chains, &tc->mod_hdr,
 				 MLX5_FLOW_NAMESPACE_KERNEL, tc->post_act);
 
+	mlx5e_tc_postdecrypt_init(priv, tc);
+
 	tc->netdevice_nb.notifier_call = mlx5e_tc_netdev_event;
 	err = register_netdevice_notifier_dev_net(priv->netdev,
 						  &tc->netdevice_nb,
@@ -5389,6 +5477,7 @@ err_act_stats:
 					      &tc->netdevice_nb,
 					      &tc->netdevice_nn);
 err_reg:
+	mlx5e_tc_postdecrypt_cleanup(tc);
 	mlx5_tc_ct_clean(tc->ct);
 	mlx5e_tc_post_act_destroy(tc->post_act);
 	mlx5_chains_destroy(tc->chains);
@@ -5432,6 +5521,7 @@ void mlx5e_tc_nic_cleanup(struct mlx5e_priv *priv)
 	}
 	mutex_destroy(&tc->t_lock);
 
+	mlx5e_tc_postdecrypt_cleanup(tc);
 	mlx5_tc_ct_clean(tc->ct);
 	mlx5e_tc_post_act_destroy(tc->post_act);
 	mapping_destroy(tc->mapping);

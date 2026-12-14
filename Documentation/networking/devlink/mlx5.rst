@@ -160,6 +160,15 @@ parameters.
      - u32
      - driverinit
      - Control the size (in packets) of the hairpin queues.
+   * - ``postdecrypt_chain``
+     - u32
+     - driverinit
+     - Index of the TC chain for IPsec decrypted packets in NIC mode. The
+       parameter has no effect in switchdev mode.
+
+       The driver logs a warning when the device cannot provide the chain.
+
+       Default value: 0 (no chain).
    * - ``pcie_cong_inbound_high``
      - u16
      - driverinit
