@@ -29,6 +29,8 @@
 #include <linux/atomic.h>
 #include <linux/mutex.h>
 #include <linux/pm_runtime.h>
+#include <linux/rculist_nulls.h>
+#include <linux/rcupdate.h>
 #include <linux/wait.h>
 #include <linux/blkdev.h>
 #include <linux/blk-integrity.h>
@@ -37,7 +39,7 @@
 struct blk_crypto_keyslot {
 	atomic_t slot_refs;
 	struct list_head idle_slot_node;
-	struct hlist_node hash_node;
+	struct hlist_nulls_node hash_node;
 	const struct blk_crypto_key *key;
 	struct blk_crypto_profile *profile;
 };
@@ -52,13 +54,13 @@ static inline void blk_crypto_hw_enter(struct blk_crypto_profile *profile)
 	 */
 	if (profile->dev)
 		pm_runtime_get_sync(profile->dev);
-	down_write(&profile->lock);
+	mutex_lock(&profile->lock);
 }
 
 static inline void blk_crypto_hw_exit(struct blk_crypto_profile *profile)
 	__releases(&profile->lock)
 {
-	up_write(&profile->lock);
+	mutex_unlock(&profile->lock);
 	if (profile->dev)
 		pm_runtime_put_sync(profile->dev);
 }
@@ -88,7 +90,7 @@ int blk_crypto_profile_init(struct blk_crypto_profile *profile,
 	 * false-positive lockdep reports.
 	 */
 	lockdep_register_key(&profile->lockdep_key);
-	__init_rwsem(&profile->lock, "&profile->lock", &profile->lockdep_key);
+	__mutex_init(&profile->lock, "&profile->lock", &profile->lockdep_key);
 
 	if (num_slots == 0)
 		return 0;
@@ -126,7 +128,7 @@ int blk_crypto_profile_init(struct blk_crypto_profile *profile,
 	if (!profile->slot_hashtable)
 		goto err_destroy;
 	for (i = 0; i < slot_hashtable_size; i++)
-		INIT_HLIST_HEAD(&profile->slot_hashtable[i]);
+		INIT_HLIST_NULLS_HEAD(&profile->slot_hashtable[i], i);
 
 	return 0;
 
@@ -167,34 +169,31 @@ int devm_blk_crypto_profile_init(struct device *dev,
 }
 EXPORT_SYMBOL_GPL(devm_blk_crypto_profile_init);
 
-static inline struct hlist_head *
-blk_crypto_hash_bucket_for_key(struct blk_crypto_profile *profile,
-			       const struct blk_crypto_key *key)
+static inline unsigned int
+blk_crypto_hash_bucket_idx(const struct blk_crypto_profile *profile,
+			   const struct blk_crypto_key *key)
 {
-	return &profile->slot_hashtable[
-			hash_ptr(key, profile->log_slot_ht_size)];
+	return hash_ptr(key, profile->log_slot_ht_size);
 }
 
-static void
-blk_crypto_remove_slot_from_lru_list(struct blk_crypto_keyslot *slot)
-{
-	struct blk_crypto_profile *profile = slot->profile;
-	unsigned long flags;
-
-	spin_lock_irqsave(&profile->idle_slots_lock, flags);
-	list_del(&slot->idle_slot_node);
-	spin_unlock_irqrestore(&profile->idle_slots_lock, flags);
-}
-
+/*
+ * Find the keyslot for @key.  Caller must hold both profile->lock and
+ * profile->idle_slots_lock.
+ */
 static struct blk_crypto_keyslot *
 blk_crypto_find_keyslot(struct blk_crypto_profile *profile,
 			const struct blk_crypto_key *key)
 {
-	const struct hlist_head *head =
-		blk_crypto_hash_bucket_for_key(profile, key);
+	struct hlist_nulls_head *head =
+		&profile->slot_hashtable[blk_crypto_hash_bucket_idx(profile,
+								    key)];
+	struct hlist_nulls_node *node;
 	struct blk_crypto_keyslot *slotp;
 
-	hlist_for_each_entry(slotp, head, hash_node) {
+	lockdep_assert_held(&profile->lock);
+	lockdep_assert_held(&profile->idle_slots_lock);
+
+	hlist_nulls_for_each_entry(slotp, node, head, hash_node) {
 		if (slotp->key == key)
 			return slotp;
 	}
@@ -205,16 +204,64 @@ static struct blk_crypto_keyslot *
 blk_crypto_find_and_grab_keyslot(struct blk_crypto_profile *profile,
 				 const struct blk_crypto_key *key)
 {
+	unsigned int bucket = blk_crypto_hash_bucket_idx(profile, key);
+	struct hlist_nulls_head *head = &profile->slot_hashtable[bucket];
+	struct hlist_nulls_node *node;
 	struct blk_crypto_keyslot *slot;
 
-	slot = blk_crypto_find_keyslot(profile, key);
-	if (!slot)
-		return NULL;
-	if (atomic_inc_return(&slot->slot_refs) == 1) {
-		/* Took first reference to this slot; remove it from LRU list */
-		blk_crypto_remove_slot_from_lru_list(slot);
+	rcu_read_lock();
+restart:
+	hlist_nulls_for_each_entry_rcu(slot, node, head, hash_node) {
+		unsigned long flags;
+
+		if (READ_ONCE(slot->key) != key)
+			continue;
+
+		/* Fast path: slot is already active (slot_refs > 0). */
+		if (atomic_inc_not_zero(&slot->slot_refs)) {
+			/*
+			 * Re-verify slot->key after incrementing slot_refs to
+			 * guard against the slot having been reprogrammed to a
+			 * different key.  atomic_inc_not_zero() provides a full
+			 * memory barrier, pairing with atomic_set_release() on
+			 * publication.
+			 */
+			if (likely(READ_ONCE(slot->key) == key)) {
+				rcu_read_unlock();
+				return slot;
+			}
+			blk_crypto_put_keyslot(slot);
+			goto restart;
+		}
+
+		/*
+		 * Slow path: slot was idle (slot_refs == 0), or is being
+		 * evicted/reprogrammed.  Take idle_slots_lock to safely
+		 * re-verify slot->key, transition slot_refs from 0 -> 1, and
+		 * remove it from idle_slots.
+		 */
+		spin_lock_irqsave(&profile->idle_slots_lock, flags);
+		if (slot->key == key) {
+			if (atomic_inc_return(&slot->slot_refs) == 1)
+				list_del(&slot->idle_slot_node);
+			spin_unlock_irqrestore(&profile->idle_slots_lock,
+					       flags);
+			rcu_read_unlock();
+			return slot;
+		}
+		spin_unlock_irqrestore(&profile->idle_slots_lock, flags);
+		goto restart;
 	}
-	return slot;
+
+	/*
+	 * If the nulls value doesn't match our bucket, a slot we were visiting
+	 * was moved to a different bucket concurrently; restart the lookup.
+	 */
+	if (get_nulls_value(node) != bucket)
+		goto restart;
+
+	rcu_read_unlock();
+	return NULL;
 }
 
 /**
@@ -241,7 +288,7 @@ EXPORT_SYMBOL_GPL(blk_crypto_keyslot_index);
  * the specified key.  If the key is already in a slot, this reuses it;
  * otherwise this waits for a slot to become idle and programs the key into it.
  *
- * Context: Process context. Takes and releases profile->lock.
+ * Context: Process context. May take and release profile->lock.
  * Return: BLK_STS_OK on success, meaning that either a keyslot was allocated or
  *	   one wasn't needed; or a blk_status_t error on failure.
  */
@@ -250,6 +297,8 @@ blk_status_t blk_crypto_get_keyslot(struct blk_crypto_profile *profile,
 				    struct blk_crypto_keyslot **slot_ptr)
 {
 	struct blk_crypto_keyslot *slot;
+	unsigned long flags;
+	unsigned int bucket;
 	int slot_idx;
 	int err;
 
@@ -262,9 +311,7 @@ blk_status_t blk_crypto_get_keyslot(struct blk_crypto_profile *profile,
 	if (profile->num_slots == 0)
 		return BLK_STS_OK;
 
-	down_read(&profile->lock);
 	slot = blk_crypto_find_and_grab_keyslot(profile, key);
-	up_read(&profile->lock);
 	if (slot)
 		goto success;
 
@@ -277,10 +324,22 @@ blk_status_t blk_crypto_get_keyslot(struct blk_crypto_profile *profile,
 		}
 
 		/*
-		 * If we're here, that means there wasn't a slot that was
-		 * already programmed with the key. So try to program it.
+		 * No slot has this key programmed.  Pop an idle slot and unlink
+		 * it from the hash table before calling keyslot_program().
 		 */
-		if (!list_empty(&profile->idle_slots))
+		spin_lock_irqsave(&profile->idle_slots_lock, flags);
+		slot = list_first_entry_or_null(&profile->idle_slots,
+						struct blk_crypto_keyslot,
+						idle_slot_node);
+		if (slot) {
+			list_del(&slot->idle_slot_node);
+			if (slot->key) {
+				WRITE_ONCE(slot->key, NULL);
+				hlist_nulls_del_rcu(&slot->hash_node);
+			}
+		}
+		spin_unlock_irqrestore(&profile->idle_slots_lock, flags);
+		if (slot)
 			break;
 
 		blk_crypto_hw_exit(profile);
@@ -288,27 +347,30 @@ blk_status_t blk_crypto_get_keyslot(struct blk_crypto_profile *profile,
 			   !list_empty(&profile->idle_slots));
 	}
 
-	slot = list_first_entry(&profile->idle_slots, struct blk_crypto_keyslot,
-				idle_slot_node);
 	slot_idx = blk_crypto_keyslot_index(slot);
 
 	err = profile->ll_ops.keyslot_program(profile, key, slot_idx);
 	if (err) {
-		wake_up(&profile->idle_slots_wait_queue);
+		spin_lock_irqsave(&profile->idle_slots_lock, flags);
+		list_add(&slot->idle_slot_node, &profile->idle_slots);
+		spin_unlock_irqrestore(&profile->idle_slots_lock, flags);
 		blk_crypto_hw_exit(profile);
+		wake_up(&profile->idle_slots_wait_queue);
 		return errno_to_blk_status(err);
 	}
 
-	/* Move this slot to the hash list for the new key. */
-	if (slot->key)
-		hlist_del(&slot->hash_node);
-	slot->key = key;
-	hlist_add_head(&slot->hash_node,
-		       blk_crypto_hash_bucket_for_key(profile, key));
-
-	atomic_set(&slot->slot_refs, 1);
-
-	blk_crypto_remove_slot_from_lru_list(slot);
+	/* Publish this slot in the hash list for the new key. */
+	bucket = blk_crypto_hash_bucket_idx(profile, key);
+	spin_lock_irqsave(&profile->idle_slots_lock, flags);
+	WRITE_ONCE(slot->key, key);
+	/*
+	 * Ensure slot->key is visible before slot_refs becomes non-zero and
+	 * before the slot is published in the hash table.
+	 */
+	atomic_set_release(&slot->slot_refs, 1);
+	hlist_nulls_add_head_rcu(&slot->hash_node,
+				 &profile->slot_hashtable[bucket]);
+	spin_unlock_irqrestore(&profile->idle_slots_lock, flags);
 
 	blk_crypto_hw_exit(profile);
 success:
@@ -344,6 +406,8 @@ int __blk_crypto_evict_key(struct blk_crypto_profile *profile,
 			   const struct blk_crypto_key *key)
 {
 	struct blk_crypto_keyslot *slot;
+	unsigned long flags;
+	bool busy;
 	int err;
 
 	if (profile->num_slots == 0) {
@@ -357,8 +421,10 @@ int __blk_crypto_evict_key(struct blk_crypto_profile *profile,
 	}
 
 	blk_crypto_hw_enter(profile);
+	spin_lock_irqsave(&profile->idle_slots_lock, flags);
 	slot = blk_crypto_find_keyslot(profile, key);
 	if (!slot) {
+		spin_unlock_irqrestore(&profile->idle_slots_lock, flags);
 		/*
 		 * Not an error, since a key not in use by I/O is not guaranteed
 		 * to be in a keyslot.  There can be more keys than keyslots.
@@ -367,20 +433,33 @@ int __blk_crypto_evict_key(struct blk_crypto_profile *profile,
 		goto out;
 	}
 
-	if (WARN_ON_ONCE(atomic_read(&slot->slot_refs) != 0)) {
-		/* BUG: key is still in use by I/O */
-		err = -EBUSY;
-		goto out_remove;
+	/*
+	 * Callers free the key even on error, so unlink the key from the hash
+	 * table and clear slot->key before calling keyslot_evict().
+	 */
+	WRITE_ONCE(slot->key, NULL);
+	hlist_nulls_del_rcu(&slot->hash_node);
+	busy = atomic_read(&slot->slot_refs) != 0;
+	spin_unlock_irqrestore(&profile->idle_slots_lock, flags);
+
+	if (busy) {
+		/*
+		 * A concurrent lockless reader may have speculatively
+		 * incremented slot_refs before seeing the key change.  Wait for
+		 * it to drop its reference before treating the slot as busy.
+		 * This race is rare, so calling synchronize_rcu() while holding
+		 * profile->lock is acceptable.
+		 */
+		synchronize_rcu();
+		busy = WARN_ON_ONCE(atomic_read(&slot->slot_refs) != 0);
+		if (busy) {
+			/* BUG: key is still in use by I/O */
+			err = -EBUSY;
+			goto out;
+		}
 	}
 	err = profile->ll_ops.keyslot_evict(profile, key,
 					    blk_crypto_keyslot_index(slot));
-out_remove:
-	/*
-	 * Callers free the key even on error, so unlink the key from the hash
-	 * table and clear slot->key even on error.
-	 */
-	hlist_del(&slot->hash_node);
-	slot->key = NULL;
 out:
 	blk_crypto_hw_exit(profile);
 	return err;
@@ -403,7 +482,7 @@ void blk_crypto_reprogram_all_keys(struct blk_crypto_profile *profile)
 		return;
 
 	/* This is for device initialization, so don't resume the device */
-	down_write(&profile->lock);
+	mutex_lock(&profile->lock);
 	for (slot = 0; slot < profile->num_slots; slot++) {
 		const struct blk_crypto_key *key = profile->slots[slot].key;
 		int err;
@@ -414,7 +493,7 @@ void blk_crypto_reprogram_all_keys(struct blk_crypto_profile *profile)
 		err = profile->ll_ops.keyslot_program(profile, key, slot);
 		WARN_ON(err);
 	}
-	up_write(&profile->lock);
+	mutex_unlock(&profile->lock);
 }
 EXPORT_SYMBOL_GPL(blk_crypto_reprogram_all_keys);
 
@@ -422,6 +501,7 @@ void blk_crypto_profile_destroy(struct blk_crypto_profile *profile)
 {
 	if (!profile)
 		return;
+	mutex_destroy(&profile->lock);
 	lockdep_unregister_key(&profile->lockdep_key);
 	kvfree(profile->slot_hashtable);
 	kvfree_sensitive(profile->slots,

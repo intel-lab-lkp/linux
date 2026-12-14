@@ -8,6 +8,8 @@
 
 #include <linux/bio.h>
 #include <linux/blk-crypto.h>
+#include <linux/list_nulls.h>
+#include <linux/mutex.h>
 
 struct blk_crypto_profile;
 
@@ -169,10 +171,10 @@ struct blk_crypto_profile {
 
 	/*
 	 * Serializes all calls to functions in @ll_ops as well as all changes
-	 * to @slot_hashtable.  This can also be taken in read mode to look up
-	 * keyslots while ensuring that they can't be changed concurrently.
+	 * to @slot_hashtable (which also take @idle_slots_lock).  Lookups in
+	 * @slot_hashtable are lockless under RCU.
 	 */
-	struct rw_semaphore lock;
+	struct mutex lock;
 	struct lock_class_key lockdep_key;
 
 	/* List of idle slots, with least recently used slot at front */
@@ -183,9 +185,10 @@ struct blk_crypto_profile {
 	/*
 	 * Hash table which maps struct *blk_crypto_key to keyslots, so that we
 	 * can find a key's keyslot in O(1) time rather than O(num_slots).
-	 * Protected by 'lock'.
+	 * Updates are protected by both 'lock' and 'idle_slots_lock'.  Lookups
+	 * are lockless under RCU using hlist_nulls.
 	 */
-	struct hlist_head *slot_hashtable;
+	struct hlist_nulls_head *slot_hashtable;
 	unsigned int log_slot_ht_size;
 
 	/* Per-keyslot data */
