@@ -1552,6 +1552,10 @@ void rtl8xxxu_config_endpoints_sie(struct rtl8xxxu_priv *priv)
 {
 	u16 val16;
 
+	/* no need for non-usb devices */
+	if (!priv->udev)
+		return;
+
 	val16 = rtl8xxxu_read16(priv, REG_NORMAL_SIE_EP_TX);
 
 	if (val16 & NORMAL_SIE_EP_TX_HIGH_MASK) {
@@ -1573,6 +1577,10 @@ void rtl8xxxu_config_endpoints_sie(struct rtl8xxxu_priv *priv)
 int rtl8xxxu_config_endpoints_no_sie(struct rtl8xxxu_priv *priv)
 {
 	struct device *dev = priv->dev;
+
+	/* no need for non-usb devices */
+	if (!priv->udev)
+		return 0;
 
 	switch (priv->nr_out_eps) {
 	case 6:
