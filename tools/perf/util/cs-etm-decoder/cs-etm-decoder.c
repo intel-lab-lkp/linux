@@ -41,6 +41,7 @@ struct cs_etm_decoder {
 	cs_etm_mem_cb_type mem_access;
 	ocsd_datapath_resp_t prev_return;
 	const char *decoder_name;
+	struct cs_etm_traceid_ctxt *traceid_ctxt;
 };
 
 static u32
@@ -85,20 +86,6 @@ int cs_etm_decoder__reset(struct cs_etm_decoder *decoder)
 		return -1;
 
 	return 0;
-}
-
-int cs_etm_decoder__get_packet(struct cs_etm_traceid_ctxt *tidc,
-			       struct cs_etm_packet *packet)
-{
-	if (!tidc || !packet)
-		return -EINVAL;
-
-	/* Nothing to do, might as well just return */
-	if (tidc->packet_count == 0)
-		return 0;
-
-	tidc->packet_count--;
-	return 1;
 }
 
 static int cs_etm_decoder__gen_etmv3_config(struct cs_etm_trace_params *params,
@@ -222,7 +209,7 @@ cs_etm_decoder__init_def_logger_printing(struct cs_etm_decoder_params *d_params,
 	return 0;
 }
 
-static ocsd_datapath_resp_t
+static int
 cs_etm_decoder__do_hard_timestamp(struct cs_etm_queue *etmq,
 				  const ocsd_generic_trace_elem *elem,
 				  const uint8_t trace_chan_id,
@@ -231,14 +218,10 @@ cs_etm_decoder__do_hard_timestamp(struct cs_etm_queue *etmq,
 	struct cs_etm_traceid_ctxt *tidc;
 	u64 converted_timestamp;
 
-	/* Ignore trace timestamps when unavailable or disabled by --itrace=Z. */
-	if (!cs_etm__has_timestamps(etmq))
-		return OCSD_RESP_CONT;
-
 	/* First get the decode context for this traceID */
 	tidc = cs_etm__etmq_get_traceid_ctxt(etmq, trace_chan_id);
 	if (!tidc)
-		return OCSD_RESP_FATAL_SYS_ERR;
+		return -EINVAL;
 
 	/*
 	 * Coresight timestamps are raw timer values which need to be scaled to ns. Assume
@@ -251,16 +234,12 @@ cs_etm_decoder__do_hard_timestamp(struct cs_etm_queue *etmq,
 		pr_warning_once("Bad Coresight timestamp found at Idx:%" OCSD_TRC_IDX_STR
 				". Decode in order of trace collection by prepending 'Z' to your current --itrace arguments.\n",
 				indx);
-		return OCSD_RESP_CONT;
 	}
 
 	tidc->cs_timestamp = max(tidc->cs_timestamp, converted_timestamp);
+	tidc->packet->sample_type = CS_ETM_TIMESTAMP;
 
-	/* Tell the front end which decode context needs attention */
-	cs_etm__etmq_set_traceid_ctxt_ready(etmq, trace_chan_id);
-
-	/* Halt processing until we are being told to proceed */
-	return OCSD_RESP_WAIT;
+	return 0;
 }
 
 static enum cs_etm_isa
@@ -291,25 +270,19 @@ cs_etm_decoder__get_isa(const ocsd_generic_trace_elem *elem)
 	}
 }
 
-static ocsd_datapath_resp_t
+static int
 cs_etm_decoder__buffer_packet(struct cs_etm_queue *etmq,
 			      struct cs_etm_traceid_ctxt *tidc,
 			      const ocsd_generic_trace_elem *elem,
 			      const u8 trace_chan_id,
 			      enum cs_etm_sample_type sample_type)
 {
-	struct cs_etm_packet *packet;
+	struct cs_etm_packet *packet = tidc->packet;
 	int cpu;
 
-	if (tidc->packet_count)
-		return OCSD_RESP_FATAL_SYS_ERR;
-
 	if (cs_etm__get_cpu(etmq, trace_chan_id, &cpu) < 0)
-		return OCSD_RESP_FATAL_SYS_ERR;
+		return -EINVAL;
 
-	packet = tidc->packet;
-
-	tidc->packet_count++;
 	packet->sample_type = sample_type;
 	packet->isa = cs_etm_decoder__get_isa(elem);
 	packet->cpu = cpu;
@@ -327,11 +300,10 @@ cs_etm_decoder__buffer_packet(struct cs_etm_queue *etmq,
 	packet->el = ocsd_EL_unknown;
 	packet->tid = -1;
 
-	cs_etm__etmq_set_traceid_ctxt_ready(etmq, trace_chan_id);
-	return OCSD_RESP_WAIT;
+	return 0;
 }
 
-static ocsd_datapath_resp_t
+static int
 cs_etm_decoder__buffer_range(struct cs_etm_queue *etmq,
 			     struct cs_etm_traceid_ctxt *tidc,
 			     const ocsd_generic_trace_elem *elem,
@@ -342,7 +314,7 @@ cs_etm_decoder__buffer_range(struct cs_etm_queue *etmq,
 
 	ret = cs_etm_decoder__buffer_packet(etmq, tidc, elem,
 					    trace_chan_id, CS_ETM_RANGE);
-	if (ret != OCSD_RESP_CONT && ret != OCSD_RESP_WAIT)
+	if (ret)
 		return ret;
 
 	packet = tidc->packet;
@@ -366,7 +338,7 @@ cs_etm_decoder__buffer_range(struct cs_etm_queue *etmq,
 	return ret;
 }
 
-static ocsd_datapath_resp_t
+static int
 cs_etm_decoder__buffer_discontinuity(struct cs_etm_queue *etmq,
 				     struct cs_etm_traceid_ctxt *tidc,
 				     const ocsd_generic_trace_elem *elem,
@@ -376,7 +348,7 @@ cs_etm_decoder__buffer_discontinuity(struct cs_etm_queue *etmq,
 					     CS_ETM_DISCONTINUITY);
 }
 
-static ocsd_datapath_resp_t
+static int
 cs_etm_decoder__buffer_exception(struct cs_etm_queue *etmq,
 				 struct cs_etm_traceid_ctxt *tidc,
 				 const ocsd_generic_trace_elem *elem,
@@ -388,7 +360,7 @@ cs_etm_decoder__buffer_exception(struct cs_etm_queue *etmq,
 
 	ret = cs_etm_decoder__buffer_packet(etmq, tidc, elem, trace_chan_id,
 					    CS_ETM_EXCEPTION);
-	if (ret != OCSD_RESP_CONT && ret != OCSD_RESP_WAIT)
+	if (ret)
 		return ret;
 
 	packet = tidc->packet;
@@ -427,7 +399,7 @@ cs_etm_decoder__buffer_exception(struct cs_etm_queue *etmq,
 	return ret;
 }
 
-static ocsd_datapath_resp_t
+static int
 cs_etm_decoder__buffer_exception_ret(struct cs_etm_queue *etmq,
 				     struct cs_etm_traceid_ctxt *tidc,
 				     const ocsd_generic_trace_elem *elem,
@@ -437,7 +409,7 @@ cs_etm_decoder__buffer_exception_ret(struct cs_etm_queue *etmq,
 					     CS_ETM_EXCEPTION_RET);
 }
 
-static ocsd_datapath_resp_t
+static int
 cs_etm_decoder__set_tid(struct cs_etm_queue *etmq,
 			struct cs_etm_traceid_ctxt *tidc,
 			const ocsd_generic_trace_elem *elem,
@@ -468,7 +440,7 @@ cs_etm_decoder__set_tid(struct cs_etm_queue *etmq,
 
 	ret = cs_etm_decoder__buffer_packet(etmq, tidc, elem,
 					    trace_chan_id, CS_ETM_CONTEXT);
-	if (ret != OCSD_RESP_CONT && ret != OCSD_RESP_WAIT)
+	if (ret)
 		return ret;
 
 	packet = tidc->packet;
@@ -485,7 +457,7 @@ static ocsd_datapath_resp_t cs_etm_decoder__gen_trace_elem_printer(
 				const u8 trace_chan_id __maybe_unused,
 				const ocsd_generic_trace_elem *elem)
 {
-	ocsd_datapath_resp_t resp = OCSD_RESP_CONT;
+	int ret;
 	ocsd_gen_trc_elem_t type;
 	struct cs_etm_decoder *decoder = (struct cs_etm_decoder *) context;
 	struct cs_etm_queue *etmq = decoder->data;
@@ -500,27 +472,43 @@ static ocsd_datapath_resp_t cs_etm_decoder__gen_trace_elem_printer(
 	if (type == OCSD_GEN_TRC_ELEM_EO_TRACE ||
 	    type == OCSD_GEN_TRC_ELEM_NO_SYNC ||
 	    type == OCSD_GEN_TRC_ELEM_TRACE_ON ||
-	    type == OCSD_GEN_TRC_ELEM_ADDR_NACC)
-		resp = cs_etm_decoder__buffer_discontinuity(etmq, tidc,
-							    elem, trace_chan_id);
-	else if (type == OCSD_GEN_TRC_ELEM_INSTR_RANGE)
-		resp = cs_etm_decoder__buffer_range(etmq, tidc, elem,
-						    trace_chan_id);
-	else if (type == OCSD_GEN_TRC_ELEM_EXCEPTION)
-		resp = cs_etm_decoder__buffer_exception(etmq, tidc, elem,
-							trace_chan_id);
-	else if (type == OCSD_GEN_TRC_ELEM_EXCEPTION_RET)
-		resp = cs_etm_decoder__buffer_exception_ret(etmq, tidc,
-							    elem, trace_chan_id);
-	else if (type == OCSD_GEN_TRC_ELEM_TIMESTAMP)
-		resp = cs_etm_decoder__do_hard_timestamp(etmq, elem,
-							 trace_chan_id,
-							 indx);
-	else if (type == OCSD_GEN_TRC_ELEM_PE_CONTEXT)
-		resp = cs_etm_decoder__set_tid(etmq, tidc,
-					       elem, trace_chan_id);
+	    type == OCSD_GEN_TRC_ELEM_ADDR_NACC) {
+		ret = cs_etm_decoder__buffer_discontinuity(etmq, tidc,
+							   elem, trace_chan_id);
+	} else if (type == OCSD_GEN_TRC_ELEM_INSTR_RANGE) {
+		ret = cs_etm_decoder__buffer_range(etmq, tidc, elem,
+						   trace_chan_id);
+	} else if (type == OCSD_GEN_TRC_ELEM_EXCEPTION) {
+		ret = cs_etm_decoder__buffer_exception(etmq, tidc, elem,
+						       trace_chan_id);
+	} else if (type == OCSD_GEN_TRC_ELEM_EXCEPTION_RET) {
+		ret = cs_etm_decoder__buffer_exception_ret(etmq, tidc,
+							   elem, trace_chan_id);
+	} else if (type == OCSD_GEN_TRC_ELEM_TIMESTAMP &&
+		   cs_etm__has_timestamps(etmq)) {
+		/*
+		 * Do timestamps if we're not ignoring them, otherwise get the
+		 * next packet.
+		 */
+		ret = cs_etm_decoder__do_hard_timestamp(etmq, elem,
+							trace_chan_id,
+							indx);
+	} else if (type == OCSD_GEN_TRC_ELEM_PE_CONTEXT) {
+		ret = cs_etm_decoder__set_tid(etmq, tidc,
+					      elem, trace_chan_id);
+	} else {
+		/* Didn't handle this packet type, get the next packet */
+		return OCSD_RESP_CONT;
+	}
 
-	return resp;
+	if (ret)
+		return OCSD_RESP_FATAL_SYS_ERR;
+
+	/* Save what trace ID ctxt was processed last */
+	decoder->traceid_ctxt = tidc;
+
+	/* Break out of decoding to let the front end handle the packet */
+	return OCSD_RESP_WAIT;
 }
 
 static int
@@ -653,7 +641,8 @@ err_free_decoder:
 
 int cs_etm_decoder__process_data_block(struct cs_etm_decoder *decoder,
 				       u64 indx, const u8 *buf,
-				       size_t len, size_t *consumed)
+				       size_t len, size_t *consumed,
+				       struct cs_etm_traceid_ctxt **tidc)
 {
 	int ret = 0;
 	ocsd_datapath_resp_t cur = OCSD_RESP_CONT;
@@ -661,7 +650,10 @@ int cs_etm_decoder__process_data_block(struct cs_etm_decoder *decoder,
 	size_t processed = 0;
 	u32 count;
 
-	while (processed < len) {
+	decoder->traceid_ctxt = NULL;
+
+	/* Drain buffered output even if the last input byte was consumed. */
+	while (processed < len || OCSD_DATA_RESP_IS_WAIT(prev_return)) {
 		if (OCSD_DATA_RESP_IS_WAIT(prev_return)) {
 			cur = ocsd_dt_process_data(decoder->dcd_tree,
 						   OCSD_OP_FLUSH,
@@ -691,6 +683,10 @@ int cs_etm_decoder__process_data_block(struct cs_etm_decoder *decoder,
 
 	decoder->prev_return = cur;
 	*consumed = processed;
+	if (tidc)
+		*tidc = decoder->traceid_ctxt;
+	if (OCSD_DATA_RESP_IS_FATAL(cur))
+		return -EINVAL;
 
 	return ret;
 }
