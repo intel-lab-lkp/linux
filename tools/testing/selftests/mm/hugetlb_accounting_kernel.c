@@ -13,6 +13,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 #include "hugetlb_accounting_kernel.h"
@@ -68,10 +69,41 @@ int kernel_init_system_state(struct kernel_system_state *ksys,
 	return 0;
 }
 
+static void init_pin_pipes(int pipes[MAX_PIN_PAGES][2])
+{
+	int i;
+
+	for (i = 0; i < MAX_PIN_PAGES; i++) {
+		pipes[i][0] = -1;
+		pipes[i][1] = -1;
+	}
+}
+
+static void close_pin_pipes(int pipes[MAX_PIN_PAGES][2], long *count,
+			    long nr_pages)
+{
+	long i;
+
+	for (i = 0; i < nr_pages; i++) {
+		int *p = pipes[*count - 1 - i];
+
+		if (p[0] >= 0)
+			close(p[0]);
+		if (p[1] >= 0)
+			close(p[1]);
+		p[0] = -1;
+		p[1] = -1;
+	}
+	*count -= nr_pages;
+}
+
 void kernel_cleanup_system_state(struct kernel_system_state *ksys)
 {
-	if (ksys->rm)
+	if (ksys->rm) {
+		if (ksys->rm->pinned_pages > 0)
+			kernel_unpin_pages(ksys, ksys->rm->pinned_pages);
 		kernel_destroy_resv_map(ksys);
+	}
 	if (ksys->spool)
 		kernel_umount_subpool(ksys);
 	free(ksys->h);
@@ -152,6 +184,7 @@ int kernel_create_resv_map(struct kernel_system_state *ksys)
 	rm = calloc(1, sizeof(*rm));
 	if (!rm)
 		return -ENOMEM;
+	init_pin_pipes(rm->pin_pipes);
 
 	snprintf(rm->file_path, sizeof(rm->file_path), "%s/testfile",
 		 ksys->spool->mount_dir);
@@ -345,5 +378,54 @@ int kernel_free_pages(struct kernel_system_state *ksys, long nr_pages)
 	}
 
 	rm->allocated_pages -= nr_pages;
+	return 0;
+}
+
+int kernel_pin_pages(struct kernel_system_state *ksys, long nr_pages)
+{
+	long base_page_size = sysconf(_SC_PAGESIZE);
+	struct kernel_resv_map *rm = ksys->rm;
+	long i;
+
+	if (!ksys->h || !rm || rm->mapped_addr == MAP_FAILED || nr_pages < 0)
+		return -EINVAL;
+	if (nr_pages > rm->allocated_pages - rm->pinned_pages)
+		return -EINVAL;
+	if (rm->pinned_pages + nr_pages > MAX_PIN_PAGES)
+		return -ENOSPC;
+
+	for (i = 0; i < nr_pages; i++) {
+		size_t off = (rm->pinned_pages + i) * ksys->h->hpage_size;
+		struct iovec iov = {
+			.iov_base = (char *)rm->mapped_addr + off,
+			.iov_len = (size_t)base_page_size,
+		};
+		int *p = rm->pin_pipes[rm->pinned_pages + i];
+
+		if (pipe(p) < 0)
+			return -errno;
+		if (vmsplice(p[1], &iov, 1, 0) < 0) {
+			int err = -errno;
+
+			close(p[0]);
+			close(p[1]);
+			p[0] = -1;
+			p[1] = -1;
+			return err;
+		}
+	}
+
+	rm->pinned_pages += nr_pages;
+	return 0;
+}
+
+int kernel_unpin_pages(struct kernel_system_state *ksys, long nr_pages)
+{
+	struct kernel_resv_map *rm = ksys->rm;
+
+	if (!rm || nr_pages < 0 || nr_pages > rm->pinned_pages)
+		return -EINVAL;
+
+	close_pin_pipes(rm->pin_pipes, &rm->pinned_pages, nr_pages);
 	return 0;
 }

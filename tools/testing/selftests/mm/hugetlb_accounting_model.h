@@ -48,6 +48,8 @@ struct model_resv_map {
 	long available;
 	/* Allocated folios currently owned by this mapping/file. */
 	long allocated;
+	/* Subset of allocated folios pinned via get_user_pages / vmsplice. */
+	long pinned;
 };
 
 struct model_hstate {
@@ -121,6 +123,8 @@ static inline void assert_model_invariants(struct __test_metadata *_metadata,
 	if (sys->rm) {
 		ASSERT_GE(sys->rm->available, 0L);
 		ASSERT_GE(sys->rm->allocated, 0L);
+		ASSERT_GE(sys->rm->pinned, 0L);
+		ASSERT_LE(sys->rm->pinned, sys->rm->allocated);
 		ASSERT_EQ(sys->rm->allocated, h->allocated);
 	} else {
 		ASSERT_EQ(h->allocated, 0L);
@@ -391,6 +395,8 @@ static inline int action_free_pages(struct model_system_state *sys,
 
 	if (!rm || nr_pages < 0 || nr_pages > rm->allocated)
 		return -EINVAL;
+	if (nr_pages > rm->allocated - rm->pinned)
+		return -EBUSY;
 	if (nr_pages == 0)
 		return 0;
 
@@ -444,6 +450,34 @@ static inline int action_allocate_unreserved_pages(struct model_system_state *sy
 	rm->allocated += nr_pages;
 	sys->h->allocated += nr_pages;
 
+	return 0;
+}
+
+/* Mirrors pinning @nr_pages allocated folios via vmsplice / GUP. */
+static inline int action_pin_pages(struct model_system_state *sys,
+				   long nr_pages)
+{
+	struct model_resv_map *rm = sys->rm;
+
+	if (!rm || nr_pages < 0)
+		return -EINVAL;
+	if (nr_pages > rm->allocated - rm->pinned)
+		return -EINVAL;
+
+	rm->pinned += nr_pages;
+	return 0;
+}
+
+/* Mirrors releasing @nr_pages pins while the mapping is still open. */
+static inline int action_unpin_pages(struct model_system_state *sys,
+				     long nr_pages)
+{
+	struct model_resv_map *rm = sys->rm;
+
+	if (!rm || nr_pages < 0 || nr_pages > rm->pinned)
+		return -EINVAL;
+
+	rm->pinned -= nr_pages;
 	return 0;
 }
 

@@ -5,14 +5,18 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#define MAX_PIN_PAGES 8
+
 struct kernel_subpool {
 	char mount_dir[64];
 	bool mounted;
 };
 
 struct kernel_resv_map {
+	int pin_pipes[MAX_PIN_PAGES][2];
 	char file_path[128];
 	long allocated_pages;
+	long pinned_pages;
 	size_t mapped_size;
 	size_t file_size;
 	void *mapped_addr;
@@ -52,5 +56,7 @@ int kernel_allocate_reserved_pages(struct kernel_system_state *ksys,
 int kernel_allocate_unreserved_pages(struct kernel_system_state *ksys,
 				     long nr_pages);
 int kernel_free_pages(struct kernel_system_state *ksys, long nr_pages);
+int kernel_pin_pages(struct kernel_system_state *ksys, long nr_pages);
+int kernel_unpin_pages(struct kernel_system_state *ksys, long nr_pages);
 
 #endif /* _HUGETLB_ACCOUNTING_KERNEL_H */
