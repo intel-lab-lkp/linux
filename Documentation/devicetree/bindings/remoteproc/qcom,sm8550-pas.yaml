@@ -34,6 +34,7 @@ properties:
           - const: qcom,hawi-cdsp-pas
       - items:
           - enum:
+              - qcom,camano-adsp-pas
               - qcom,eliza-adsp-pas
               - qcom,glymur-adsp-pas
               - qcom,hawi-adsp-pas
@@ -144,6 +145,7 @@ allOf:
         compatible:
           contains:
             enum:
+              - qcom,camano-adsp-pas
               - qcom,eliza-adsp-pas
               - qcom,glymur-adsp-pas
               - qcom,glymur-cdsp-pas
