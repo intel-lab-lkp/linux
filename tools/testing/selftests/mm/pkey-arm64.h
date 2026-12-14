@@ -55,13 +55,13 @@ static inline void __write_pkey_reg(u64 pkey_reg)
 {
 	u64 por = pkey_reg;
 
-	dprintf4("%s() changing %016llx to %016llx\n",
+	dprintf4("%s() changing %016" PRIx64 " to %016" PRIx64 "\n",
 			 __func__, __read_pkey_reg(), pkey_reg);
 
 	// POR_EL0
 	asm volatile("msr S3_3_c10_c2_4, %0\nisb" :: "r" (por) :);
 
-	dprintf4("%s() pkey register after changing %016llx to %016llx\n",
+	dprintf4("%s() pkey register after changing %016" PRIx64 " to %016" PRIx64 "\n",
 			__func__, __read_pkey_reg(), pkey_reg);
 }
 

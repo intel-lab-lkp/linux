@@ -54,13 +54,13 @@ static inline void __write_pkey_reg(u64 pkey_reg)
 {
 	u64 amr = pkey_reg;
 
-	dprintf4("%s() changing %016llx to %016llx\n",
+	dprintf4("%s() changing %016" PRIx64 " to %016" PRIx64 "\n",
 			 __func__, __read_pkey_reg(), pkey_reg);
 
 	asm volatile("isync; mtspr 0xd, %0; isync"
 		     : : "r" ((unsigned long)(amr)) : "memory");
 
-	dprintf4("%s() pkey register after changing %016llx to %016llx\n",
+	dprintf4("%s() pkey register after changing %016" PRIx64 " to %016" PRIx64 "\n",
 			__func__, __read_pkey_reg(), pkey_reg);
 }
 
