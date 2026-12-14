@@ -1501,7 +1501,12 @@ static int lmk04832_probe(struct spi_device *spi)
 			return ret;
 	}
 
-	regmap_bulk_read(lmk->regmap, LMK04832_REG_ID_PROD_MSB, &tmp, 3);
+	ret = regmap_bulk_read(lmk->regmap, LMK04832_REG_ID_PROD_MSB, &tmp, 3);
+	if (ret) {
+		dev_err(lmk->dev, "failed to read device id: %d\n", ret);
+		return ret;
+	}
+
 	if ((tmp[0] << 8 | tmp[1]) != info->pid || tmp[2] != info->maskrev) {
 		dev_err(lmk->dev, "unsupported device type: pid 0x%04x, maskrev 0x%02x\n",
 			tmp[0] << 8 | tmp[1], tmp[2]);
