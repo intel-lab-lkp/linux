@@ -805,15 +805,24 @@ static int __init iommufd_init(void)
 {
 	int ret;
 
-	ret = misc_register(&iommu_misc_dev);
+	/*
+	 * Register for live update first, so no iommufd file can be preserved
+	 * while the live update registration is incomplete.
+	 */
+	ret = iommufd_liveupdate_register();
 	if (ret)
 		return ret;
+
+	ret = misc_register(&iommu_misc_dev);
+	if (ret)
+		goto err_liveupdate;
 
 	if (IS_ENABLED(CONFIG_IOMMUFD_VFIO_CONTAINER)) {
 		ret = misc_register(&vfio_misc_dev);
 		if (ret)
 			goto err_misc;
 	}
+
 	ret = iommufd_test_init();
 	if (ret)
 		goto err_vfio_misc;
@@ -824,6 +833,8 @@ err_vfio_misc:
 		misc_deregister(&vfio_misc_dev);
 err_misc:
 	misc_deregister(&iommu_misc_dev);
+err_liveupdate:
+	iommufd_liveupdate_unregister();
 	return ret;
 }
 
@@ -833,6 +844,7 @@ static void __exit iommufd_exit(void)
 	if (IS_ENABLED(CONFIG_IOMMUFD_VFIO_CONTAINER))
 		misc_deregister(&vfio_misc_dev);
 	misc_deregister(&iommu_misc_dev);
+	iommufd_liveupdate_unregister();
 }
 
 module_init(iommufd_init);

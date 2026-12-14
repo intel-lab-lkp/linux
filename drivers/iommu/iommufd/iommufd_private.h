@@ -48,6 +48,8 @@ struct iommufd_ctx {
 #define IOMMUFD_OBJ_LIVEUPDATE_MARK XA_MARK_1
 	/* @liveupdate_mutex: Protects the preservation of HWPTs. */
 	struct mutex liveupdate_mutex;
+	/* @liveupdate_preserved: The iommufd is preserved, protected by liveupdate_mutex */
+	bool liveupdate_preserved;
 #endif
 	wait_queue_head_t destroy_wait;
 	struct rw_semaphore ioas_creation_lock;
@@ -98,6 +100,9 @@ struct io_pagetable {
 	/* IOVA that cannot be allocated, struct iopt_reserved */
 	struct rb_root_cached reserved_itree;
 	u8 disable_large_pages;
+#ifdef CONFIG_IOMMU_LIVEUPDATE
+	u32 num_preserved_domains;
+#endif
 	unsigned long iova_alignment;
 };
 
@@ -399,6 +404,7 @@ struct iommufd_hwpt_paging {
 	bool enforce_cache_coherency : 1;
 	bool nest_parent : 1;
 #ifdef CONFIG_IOMMU_LIVEUPDATE
+	bool liveupdate_preserved;
 	u64 liveupdate_token;
 #endif
 	/* Head at iommufd_ioas::hwpt_list */
@@ -747,7 +753,19 @@ int iommufd_hw_queue_alloc_ioctl(struct iommufd_ucmd *ucmd);
 void iommufd_hw_queue_destroy(struct iommufd_object *obj);
 
 #ifdef CONFIG_IOMMU_LIVEUPDATE
+int iommufd_liveupdate_register(void);
+void iommufd_liveupdate_unregister(void);
+
 int iommufd_hwpt_liveupdate_mark_preserve(struct iommufd_ucmd *ucmd);
+#else
+static inline int iommufd_liveupdate_register(void)
+{
+	return 0;
+}
+
+static inline void iommufd_liveupdate_unregister(void)
+{
+}
 #endif
 
 #ifdef CONFIG_IOMMUFD_TEST

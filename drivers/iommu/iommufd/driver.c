@@ -244,6 +244,14 @@ int iommufd_sw_msi_install(struct iommufd_ctx *ictx,
 	if (!test_bit(msi_map->id, hwpt_paging->present_sw_msi.bitmap)) {
 		int rc;
 
+#ifdef CONFIG_IOMMU_LIVEUPDATE
+		struct io_pagetable *iopt = &hwpt_paging->ioas->iopt;
+
+		/* The IOAS is immutable while it has preserved domains */
+		guard(rwsem_read)(&iopt->domains_rwsem);
+		if (iopt->num_preserved_domains)
+			return -EBUSY;
+#endif
 		rc = iommu_map(hwpt_paging->common.domain, iova,
 			       msi_map->msi_addr, PAGE_SIZE,
 			       IOMMU_WRITE | IOMMU_READ | IOMMU_MMIO,
