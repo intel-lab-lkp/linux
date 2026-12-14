@@ -222,6 +222,8 @@ static irqreturn_t th1520_mbox_isr(int irq, void *p)
 	u32 sta, dat[TH_1520_MBOX_DATA_INFO_NUM];
 	u32 ack_magic = TH_1520_MBOX_ACK_MAGIC;
 	u32 info0_data, info7_data;
+	bool incoming = true;
+	bool handled = false;
 
 	sta = th1520_mbox_read(priv, TH_1520_MBOX_STA);
 	if (!(sta & BIT(mapbit)))
@@ -230,9 +232,13 @@ static irqreturn_t th1520_mbox_isr(int irq, void *p)
 	/* clear chan irq bit in STA register */
 	th1520_mbox_rmw(priv, TH_1520_MBOX_CLR, BIT(mapbit), 0);
 
-	/* info0 is the protocol word, should not be zero! */
-	info0_data = th1520_mbox_chan_read(cp, TH_1520_MBOX_INFO0, false);
-	if (info0_data) {
+	if (chan->txdone_method == MBOX_TXDONE_BY_IRQ) {
+		/* info0 is the protocol word, should not be zero! */
+		info0_data = th1520_mbox_chan_read(cp, TH_1520_MBOX_INFO0, false);
+		incoming = info0_data != 0;
+	}
+
+	if (incoming) {
 		/* read info0~info6 data */
 		th1520_mbox_chan_rd_data(cp, dat, false);
 
@@ -248,22 +254,25 @@ static irqreturn_t th1520_mbox_isr(int irq, void *p)
 
 		/* transfer the data to client */
 		mbox_chan_received_data(chan, (void *)dat);
+
+		handled = true;
 	}
 
-	/* info7 magic value mean the real ack signal, not generate bit7 */
-	info7_data = th1520_mbox_chan_read(cp, TH_1520_MBOX_INFO7, false);
-	if (info7_data == TH_1520_MBOX_ACK_MAGIC) {
-		/* clear local info7 */
-		th1520_mbox_chan_write(cp, 0x0, TH_1520_MBOX_INFO7, false);
+	if (chan->txdone_method == MBOX_TXDONE_BY_IRQ) {
+		/* info7 magic value mean the real ack signal, not generate bit7 */
+		info7_data = th1520_mbox_chan_read(cp, TH_1520_MBOX_INFO7, false);
+		if (info7_data == TH_1520_MBOX_ACK_MAGIC) {
+			/* clear local info7 */
+			th1520_mbox_chan_write(cp, 0x0, TH_1520_MBOX_INFO7, false);
 
-		/* notify framework the last TX has completed */
-		mbox_chan_txdone(chan, 0);
+			/* notify framework the last TX has completed */
+			mbox_chan_txdone(chan, 0);
+
+			handled = true;
+		}
 	}
 
-	if (!info0_data && !info7_data)
-		return IRQ_NONE;
-
-	return IRQ_HANDLED;
+	return handled ? IRQ_HANDLED : IRQ_NONE;
 }
 
 static int th1520_mbox_send_data(struct mbox_chan *chan, void *data)
@@ -388,6 +397,10 @@ static struct mbox_chan *th1520_mbox_xlate(struct mbox_controller *mbox,
 		flags = sp->args[1];
 
 		con_priv->remote_polls_ack = !!(flags & TH1520_MBOX_REMOTE_POLL_ACK);
+
+		/* TODO: implement poll for non-knows_txdone clients */
+		if (flags & TH1520_MBOX_LOCAL_POLL_ACK)
+			chan->txdone_method = MBOX_TXDONE_BY_ACK;
 	} else {
 		/* Handle legacy device trees for TH1520 */
 		switch (chan_id) {
