@@ -27,6 +27,7 @@
 
 /* flags for v9fs_stat2inode() & v9fs_stat2inode_dotl() */
 #define V9FS_STAT2INODE_KEEP_ISIZE 1
+#define V9FS_STAT2INODE_NEW_INODE 2
 
 /**
  * struct v9fs_dentry - v9fs specific dentry data
@@ -85,7 +86,7 @@ static inline void v9fs_invalidate_inode_attr(struct inode *inode)
 	struct v9fs_inode *v9inode;
 
 	v9inode = V9FS_I(inode);
-	v9inode->cache_validity |= V9FS_INO_INVALID_ATTR;
+	set_bit(V9FS_INO_INVALID_ATTR, &v9inode->cache_validity);
 }
 
 int v9fs_open_to_dotl_flags(int flags);

@@ -81,6 +81,7 @@ static void v9fs_issue_write(struct netfs_io_subrequest *subreq)
 
 		if (set)
 			netfs_write_sizes(inode, i_size, remote, zp);
+		set_bit(V9FS_INO_MTIME_UNCERTAIN, &V9FS_I(inode)->cache_validity);
 		spin_unlock(&inode->i_lock);
 
 		__set_bit(NETFS_SREQ_MADE_PROGRESS, &subreq->flags);

@@ -150,7 +150,7 @@ static int __v9fs_lookup_revalidate(struct dentry *dentry, unsigned int flags)
 		return !v9fs_ndentry_is_expired(dentry);
 
 	v9inode = V9FS_I(inode);
-	if (v9inode->cache_validity & V9FS_INO_INVALID_ATTR) {
+	if (test_bit(V9FS_INO_INVALID_ATTR, &v9inode->cache_validity)) {
 		int retval;
 		struct v9fs_session_info *v9ses;
 
@@ -175,7 +175,7 @@ static int __v9fs_lookup_revalidate(struct dentry *dentry, unsigned int flags)
 				 dentry, dentry);
 			return 0;
 		}
-		if (v9inode->cache_validity & V9FS_INO_INVALID_ATTR) {
+		if (test_bit(V9FS_INO_INVALID_ATTR, &v9inode->cache_validity)) {
 			p9_debug(P9_DEBUG_VFS, "dentry: %pd (%p) invalidated due to type change\n",
 				 dentry, dentry);
 			return 0;

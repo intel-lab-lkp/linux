@@ -153,12 +153,13 @@ struct v9fs_session_info {
 #define NDENTRY_TIMEOUT_NEVER (-1U)
 
 /* cache_validity flags */
-#define V9FS_INO_INVALID_ATTR 0x01
+#define V9FS_INO_INVALID_ATTR		0
+#define V9FS_INO_MTIME_UNCERTAIN	1
 
 struct v9fs_inode {
 	struct netfs_inode netfs; /* Netfslib context and vfs inode */
 	struct p9_qid qid;
-	unsigned int cache_validity;
+	unsigned long cache_validity;
 	struct mutex v_mutex;
 };
 

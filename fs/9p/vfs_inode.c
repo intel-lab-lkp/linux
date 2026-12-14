@@ -437,7 +437,7 @@ static struct inode *v9fs_qid_iget(struct super_block *sb,
 	if (retval)
 		goto error;
 
-	v9fs_stat2inode(st, inode, sb, 0);
+	v9fs_stat2inode(st, inode, sb, V9FS_STAT2INODE_NEW_INODE);
 	v9fs_set_netfs_context(inode);
 	v9fs_cache_inode_get_cookie(inode);
 	unlock_new_inode(inode);
@@ -989,23 +989,33 @@ v9fs_vfs_getattr(const struct mnt_idmap *idmap, const struct path *path,
 {
 	struct dentry *dentry = path->dentry;
 	struct inode *inode = d_inode(dentry);
-	struct v9fs_session_info *v9ses;
+	struct v9fs_session_info *v9ses = v9fs_dentry2v9ses(dentry);
+	struct v9fs_inode *v9inode = V9FS_I(inode);
 	struct p9_fid *fid;
-	struct p9_wstat *st;
+	struct p9_wstat *st = NULL;
+	bool force_sync = flags & AT_STATX_FORCE_SYNC;
+	int retval;
 
 	p9_debug(P9_DEBUG_VFS, "dentry: %p\n", dentry);
-	v9ses = v9fs_dentry2v9ses(dentry);
-	if (v9ses->cache & (CACHE_META|CACHE_LOOSE)) {
-		generic_fillattr(&nop_mnt_idmap, request_mask, inode, stat);
-		return 0;
-	} else if (v9ses->cache & CACHE_WRITEBACK) {
-		if (S_ISREG(inode->i_mode)) {
-			int retval = filemap_fdatawrite(inode->i_mapping);
 
-			if (retval)
-				p9_debug(P9_DEBUG_ERROR,
-				    "flushing writeback during getattr returned %d\n", retval);
-		}
+	if (v9ses->cache & (CACHE_META|CACHE_LOOSE))
+		goto fill;
+	if ((flags & AT_STATX_DONT_SYNC) && !force_sync)
+		goto fill;
+	if (test_bit(V9FS_INO_MTIME_UNCERTAIN, &v9inode->cache_validity) &&
+	    (request_mask & STATX_MTIME))
+		force_sync = true;
+
+	if (S_ISREG(inode->i_mode)) {
+		if (force_sync)
+			retval = filemap_write_and_wait(inode->i_mapping);
+		else if (v9ses->cache & CACHE_WRITEBACK)
+			retval = filemap_fdatawrite(inode->i_mapping);
+		else
+			retval = 0;
+		if (retval)
+			p9_debug(P9_DEBUG_ERROR,
+				 "flushing writeback during getattr returned %d\n", retval);
 	}
 	fid = v9fs_fid_lookup(dentry);
 	if (IS_ERR(fid))
@@ -1020,12 +1030,16 @@ v9fs_vfs_getattr(const struct mnt_idmap *idmap, const struct path *path,
 	 * With writeback caching, the client is authoritative for i_size.
 	 * Don't let the server overwrite it with a potentially stale value.
 	 */
-	v9fs_stat2inode(st, d_inode(dentry), dentry->d_sb,
-		(v9ses->cache & CACHE_WRITEBACK) ? V9FS_STAT2INODE_KEEP_ISIZE : 0);
-	generic_fillattr(&nop_mnt_idmap, request_mask, d_inode(dentry), stat);
+	v9fs_stat2inode(st, inode, dentry->d_sb,
+			(v9ses->cache & CACHE_WRITEBACK) ? V9FS_STAT2INODE_KEEP_ISIZE : 0);
 
-	p9stat_free(st);
-	kfree(st);
+fill:
+	generic_fillattr(&nop_mnt_idmap, request_mask, inode, stat);
+
+	if (st) {
+		p9stat_free(st);
+		kfree(st);
+	}
 	return 0;
 }
 
@@ -1042,6 +1056,7 @@ static int v9fs_vfs_setattr(const struct mnt_idmap *idmap,
 {
 	int retval, use_dentry = 0;
 	struct inode *inode = d_inode(dentry);
+	struct v9fs_inode *v9inode = V9FS_I(inode);
 	struct v9fs_session_info *v9ses;
 	struct p9_fid *fid = NULL;
 	struct p9_wstat wstat;
@@ -1089,7 +1104,7 @@ static int v9fs_vfs_setattr(const struct mnt_idmap *idmap,
 
 	/* Write all dirty data */
 	if (d_is_reg(dentry)) {
-		retval = filemap_fdatawrite(inode->i_mapping);
+		retval = filemap_write_and_wait(inode->i_mapping);
 		if (retval)
 			p9_debug(P9_DEBUG_ERROR,
 			    "flushing writeback during setattr returned %d\n", retval);
@@ -1103,6 +1118,8 @@ static int v9fs_vfs_setattr(const struct mnt_idmap *idmap,
 	if (retval < 0)
 		return retval;
 
+	if (iattr->ia_valid & ATTR_MTIME)
+		clear_bit(V9FS_INO_MTIME_UNCERTAIN, &v9inode->cache_validity);
 	if ((iattr->ia_valid & ATTR_SIZE) &&
 		 iattr->ia_size != i_size_read(inode)) {
 		truncate_setsize(inode, iattr->ia_size);
@@ -1145,6 +1162,7 @@ v9fs_stat2inode(struct p9_wstat *stat, struct inode *inode,
 	inode_set_atime(inode, stat->atime, 0);
 	inode_set_mtime(inode, stat->mtime, 0);
 	inode_set_ctime(inode, stat->mtime, 0);
+	clear_bit(V9FS_INO_MTIME_UNCERTAIN, &v9inode->cache_validity);
 
 	inode->i_uid = v9ses->dfltuid;
 	inode->i_gid = v9ses->dfltgid;
@@ -1173,14 +1191,26 @@ v9fs_stat2inode(struct p9_wstat *stat, struct inode *inode,
 	mode |= inode->i_mode & ~S_IALLUGO;
 	inode->i_mode = mode;
 
-	spin_lock(&inode->i_lock);
-	netfs_write_remote_i_size(inode, stat->length);
-	if (!(flags & V9FS_STAT2INODE_KEEP_ISIZE))
+	bool set_size;
+	if (flags & V9FS_STAT2INODE_NEW_INODE) {
+		set_size = true;
+	} else if (stat->length == netfs_read_remote_i_size(inode)) {
+		set_size = false;
+	} else {
+		/* Uh oh - the server copy appears to have changed. */
+		filemap_invalidate_inode(inode, false, 0, LLONG_MAX);
+		set_size = true;
+	}
+	if (set_size) {
+		spin_lock(&inode->i_lock);
+		netfs_write_remote_i_size(inode, stat->length);
 		i_size_write(inode, stat->length);
-	/* not real number of blocks, but 512 byte ones ... */
-	inode->i_blocks = (stat->length + 512 - 1) >> 9;
-	spin_unlock(&inode->i_lock);
-	v9inode->cache_validity &= ~V9FS_INO_INVALID_ATTR;
+		/* not real number of blocks, but 512 byte ones ... */
+		inode->i_blocks = (stat->length + 512 - 1) >> 9;
+		spin_unlock(&inode->i_lock);
+	}
+
+	clear_bit(V9FS_INO_INVALID_ATTR, &v9inode->cache_validity);
 }
 
 /**
