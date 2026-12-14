@@ -15937,8 +15937,10 @@ void bnxt_set_cp_rings(struct bnxt *bp, bool sh)
 
 int bnxt_setup_mq_tc(struct net_device *dev, u8 tc)
 {
+	int old_tx, old_tx_per_tc, old_tx_xdp, old_rx;
 	struct bnxt *bp = netdev_priv(dev);
 	bool sh = false;
+	u8 old_tc;
 	int rc;
 
 	if (tc > bp->max_tc) {
@@ -15958,6 +15960,12 @@ int bnxt_setup_mq_tc(struct net_device *dev, u8 tc)
 	if (rc)
 		return rc;
 
+	old_tc = bp->num_tc;
+	old_tx = bp->tx_nr_rings;
+	old_tx_per_tc = bp->tx_nr_rings_per_tc;
+	old_tx_xdp = bp->tx_nr_rings_xdp;
+	old_rx = bp->rx_nr_rings;
+
 	/* Needs to close the device and do hw resource re-allocations */
 	if (netif_running(bp->dev))
 		bnxt_close_nic(bp, true, false);
@@ -15974,10 +15982,23 @@ int bnxt_setup_mq_tc(struct net_device *dev, u8 tc)
 	bp->tx_nr_rings += bp->tx_nr_rings_xdp;
 	bnxt_set_cp_rings(bp, sh);
 
-	if (netif_running(bp->dev))
-		return bnxt_open_nic(bp, true, false);
-
-	return 0;
+	if (netif_running(bp->dev)) {
+		rc = bnxt_open_nic(bp, true, false);
+		/* a TC delete cannot be undone, only an add or a change */
+		if (rc && tc) {
+			bp->num_tc = old_tc;
+			bp->tx_nr_rings = old_tx;
+			bp->tx_nr_rings_per_tc = old_tx_per_tc;
+			bp->tx_nr_rings_xdp = old_tx_xdp;
+			bp->rx_nr_rings = old_rx;
+			bnxt_set_cp_rings(bp, sh);
+			if (old_tc)
+				netdev_set_num_tc(dev, old_tc);
+			else
+				netdev_reset_tc(dev);
+		}
+	}
+	return rc;
 }
 
 static int bnxt_setup_tc_block_cb(enum tc_setup_type type, void *type_data,
