@@ -37,6 +37,7 @@ struct ice_repr {
 		int (*add)(struct ice_repr *repr);
 		void (*rem)(struct ice_repr *repr);
 		int (*ready)(struct ice_repr *repr);
+		int (*disabled)(struct ice_repr *repr);
 	} ops;
 };
 

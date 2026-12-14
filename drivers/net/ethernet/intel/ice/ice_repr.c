@@ -64,7 +64,7 @@ ice_repr_get_stats64(struct net_device *netdev, struct rtnl_link_stats64 *stats)
 	struct ice_eth_stats *eth_stats;
 	struct ice_vsi *vsi;
 
-	if (repr->ops.ready(repr))
+	if (repr->ops.disabled(repr))
 		return;
 	vsi = repr->src_vsi;
 
@@ -320,6 +320,11 @@ static int ice_repr_ready_vf(struct ice_repr *repr)
 	return ice_check_vf_ready_for_cfg(repr->vf);
 }
 
+static int ice_repr_disabled_vf(struct ice_repr *repr)
+{
+	return ice_is_vf_disabled(repr->vf);
+}
+
 static int ice_repr_ready_sf(struct ice_repr *repr)
 {
 	return !repr->sf->active;
@@ -470,6 +475,7 @@ struct ice_repr *ice_repr_create_vf(struct ice_vf *vf)
 	repr->ops.add = ice_repr_add_vf;
 	repr->ops.rem = ice_repr_rem_vf;
 	repr->ops.ready = ice_repr_ready_vf;
+	repr->ops.disabled = ice_repr_disabled_vf;
 
 	ether_addr_copy(repr->parent_mac, vf->hw_lan_addr);
 
@@ -519,6 +525,7 @@ struct ice_repr *ice_repr_create_sf(struct ice_dynamic_port *sf)
 	repr->ops.add = ice_repr_add_sf;
 	repr->ops.rem = ice_repr_rem_sf;
 	repr->ops.ready = ice_repr_ready_sf;
+	repr->ops.disabled = ice_repr_ready_sf;
 
 	ether_addr_copy(repr->parent_mac, sf->hw_addr);
 
