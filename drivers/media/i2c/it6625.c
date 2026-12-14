@@ -3096,8 +3096,6 @@ static int it6625_probe(struct i2c_client *client)
 		goto err_clean_state;
 	}
 
-	it6625_debugfs_init(it6625, client);
-
 	err = it6625_initial_setup(it6625);
 	if (err) {
 		dev_err_probe(it6625->dev, err, "failed initial hardware setup");
@@ -3109,6 +3107,12 @@ static int it6625_probe(struct i2c_client *client)
 		dev_err_probe(it6625->dev, err, "failed to update controls");
 		goto err_clean_debugfs;
 	}
+
+	/*
+	 * After the initial control update: an InfoFrame read handles pending
+	 * interrupts, which update the same controls.
+	 */
+	it6625_debugfs_init(it6625, client);
 
 	err = v4l2_async_register_subdev(sd);
 	if (err < 0) {
