@@ -24,6 +24,8 @@
 #define F_OFD_SEAL_IOCTL	0x0008
 /* a socket cannot be bound, connected or made to listen */
 #define F_OFD_SEAL_ADDR		0x0010
+/* the options of a socket cannot be changed */
+#define F_OFD_SEAL_SOCKOPT	0x0020
 /* no fchmod(), fchown(), fsetxattr() and the like */
 #define F_OFD_SEAL_META		0x0040
 /* no more seals can be added */
