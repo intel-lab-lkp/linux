@@ -1929,6 +1929,7 @@ static void tb_dp_tunnel_active(struct tb_tunnel *tunnel)
 	struct tb_port *in = tunnel->src_port;
 	struct tb_port *out = tunnel->dst_port;
 	struct tb *tb = tunnel->tb;
+	struct tb_cm *tcm = tb_priv(tb);
 
 	/*
 	 * If the DPRX read was canceled the tunnel is already being torn
@@ -1937,6 +1938,12 @@ static void tb_dp_tunnel_active(struct tb_tunnel *tunnel)
 	 */
 	if (tunnel->dprx_canceled) {
 		tb_tunnel_dbg(tunnel, "DPRX read canceled, not activating\n");
+		return;
+	}
+
+	/* tb_freeze_noirq() does not cancel the DPRX work */
+	if (!tcm->hotplug_active) {
+		tb_tunnel_dbg(tunnel, "domain is frozen, leaving as is\n");
 		return;
 	}
 
