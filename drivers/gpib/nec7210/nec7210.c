@@ -52,12 +52,15 @@ int nec7210_parallel_poll(struct gpib_board *board, struct nec7210_priv *priv, u
 
 	// execute parallel poll
 	write_byte(priv, AUX_EPP, AUXMR);
-	// wait for result FIXME: support timeouts
-	ret = wait_event_interruptible(board->wait, test_bit(COMMAND_READY_BN, &priv->state));
+	ret = wait_event_interruptible(board->wait,
+				       test_bit(COMMAND_READY_BN, &priv->state) ||
+				       test_bit(TIMO_NUM, &board->status));
 	if (ret) {
 		dev_dbg(board->gpib_dev, "gpib: parallel poll interrupted\n");
 		return -ERESTARTSYS;
 	}
+	if (test_bit(TIMO_NUM, &board->status))
+		return -ETIMEDOUT;
 	*result = read_byte(priv, CPTR);
 
 	return 0;
