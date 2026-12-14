@@ -21,7 +21,8 @@
 # define __RWSEM_DEP_MAP_INIT(lockname)			\
 	.dep_map = {					\
 		.name = #lockname,			\
-		.wait_type_inner = LD_WAIT_SLEEP,	\
+		.wait_type_inner = LD_WAIT_FAULT,	\
+		.wait_type_outer = LD_WAIT_SLEEP,	\
 	},
 #else
 # define __RWSEM_DEP_MAP_INIT(lockname)

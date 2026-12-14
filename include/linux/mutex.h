@@ -28,7 +28,8 @@ struct device;
 # define __DEP_MAP_MUTEX_INITIALIZER(lockname)			\
 		, .dep_map = {					\
 			.name = #lockname,			\
-			.wait_type_inner = LD_WAIT_SLEEP,	\
+			.wait_type_inner = LD_WAIT_FAULT,	\
+			.wait_type_outer = LD_WAIT_SLEEP,	\
 		}
 #else
 # define __DEP_MAP_MUTEX_INITIALIZER(lockname)

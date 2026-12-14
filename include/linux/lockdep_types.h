@@ -26,6 +26,7 @@ enum lockdep_wait_type {
 	LD_WAIT_CONFIG = LD_WAIT_SPIN,
 #endif
 	LD_WAIT_SLEEP,		/* sleeping locks, mutex_t etc.. */
+	LD_WAIT_FAULT,		/* user page faults, mmap_lock */
 
 	LD_WAIT_MAX,		/* must be last */
 };

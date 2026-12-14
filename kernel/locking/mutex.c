@@ -182,7 +182,8 @@ void mutex_init_lockdep(struct mutex *lock, const char *name, struct lock_class_
 	 * Make sure we are not reinitializing a held lock:
 	 */
 	debug_check_no_locks_freed((void *)lock, sizeof(*lock));
-	lockdep_init_map_wait(&lock->dep_map, name, key, 0, LD_WAIT_SLEEP);
+	lockdep_init_map_waits(&lock->dep_map, name, key, 0, LD_WAIT_FAULT,
+			       LD_WAIT_SLEEP);
 }
 EXPORT_SYMBOL(mutex_init_lockdep);
 #endif /* !CONFIG_DEBUG_LOCK_ALLOC */

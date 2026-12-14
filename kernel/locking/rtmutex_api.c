@@ -257,7 +257,8 @@ void __sched __rt_mutex_init(struct rt_mutex *lock, const char *name,
 {
 	debug_check_no_locks_freed((void *)lock, sizeof(*lock));
 	__rt_mutex_base_init(&lock->rtmutex);
-	lockdep_init_map_wait(&lock->dep_map, name, key, 0, LD_WAIT_SLEEP);
+	lockdep_init_map_waits(&lock->dep_map, name, key, 0, LD_WAIT_FAULT,
+			       LD_WAIT_SLEEP);
 }
 EXPORT_SYMBOL_GPL(__rt_mutex_init);
 
@@ -571,7 +572,8 @@ static __always_inline int __mutex_lock_common(struct mutex *lock,
 void mutex_rt_init_lockdep(struct mutex *mutex, const char *name, struct lock_class_key *key)
 {
 	__mutex_rt_init_generic(mutex);
-	lockdep_init_map_wait(&mutex->dep_map, name, key, 0, LD_WAIT_SLEEP);
+	lockdep_init_map_waits(&mutex->dep_map, name, key, 0, LD_WAIT_FAULT,
+			       LD_WAIT_SLEEP);
 }
 EXPORT_SYMBOL(mutex_rt_init_lockdep);
 
