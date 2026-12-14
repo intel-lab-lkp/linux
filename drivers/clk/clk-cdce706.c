@@ -343,6 +343,8 @@ static int cdce706_divider_determine_rate(struct clk_hw *hw,
 		}
 
 		div = best_div;
+		if (!div)
+			return -EINVAL;
 
 		dev_dbg(&hwd->dev_data->client->dev,
 			"%s, altering parent rate: %lu -> %lu\n",
