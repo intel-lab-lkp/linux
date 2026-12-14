@@ -17,6 +17,7 @@ properties:
   compatible:
     oneOf:
       - enum:
+          - qcom,camano-rpmhpd
           - qcom,eliza-rpmhpd
           - qcom,glymur-rpmhpd
           - qcom,hawi-rpmhpd
