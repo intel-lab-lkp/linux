@@ -12,6 +12,7 @@
 #ifndef __LINUX_OCTEON_CRYPTO_H
 #define __LINUX_OCTEON_CRYPTO_H
 
+#include <linux/bitops.h>
 #include <linux/sched.h>
 #include <asm/mipsregs.h>
 
@@ -26,29 +27,39 @@ extern void octeon_crypto_disable(struct octeon_cop2_state *state,
  */
 
 /*
- * The index can be 0-1 (MD5) or 0-2 (SHA1), 0-3 (SHA256).
+ * The SHA-1 and SHA-256 state is an array of native-endian 32-bit words,
+ * moved to and from COP2 64 bits at a time.  COP2 holds the first word of
+ * each pair in the upper half of the register.
+ */
+static inline u64 octeon_sha_state_dword(u64 dword)
+{
+	return IS_ENABLED(CONFIG_CPU_BIG_ENDIAN) ? dword : ror64(dword, 32);
+}
+
+/*
+ * The index can be 0-2 (SHA1), 0-3 (SHA256).
  */
 #define write_octeon_64bit_hash_dword(value, index)	\
 do {							\
 	__asm__ __volatile__ (				\
 	"dmtc2 %[rt],0x0048+" STR(index)		\
 	:						\
-	: [rt] "d" (cpu_to_be64(value)));		\
+	: [rt] "d" (octeon_sha_state_dword(value)));	\
 } while (0)
 
 /*
- * The index can be 0-1 (MD5) or 0-2 (SHA1), 0-3 (SHA256).
+ * The index can be 0-2 (SHA1), 0-3 (SHA256).
  */
 #define read_octeon_64bit_hash_dword(index)		\
 ({							\
-	__be64 __value;					\
+	u64 __value;					\
 							\
 	__asm__ __volatile__ (				\
 	"dmfc2 %[rt],0x0048+" STR(index)		\
 	: [rt] "=d" (__value)				\
 	: );						\
 							\
-	be64_to_cpu(__value);				\
+	octeon_sha_state_dword(__value);		\
 })
 
 /*
@@ -81,7 +92,7 @@ do {							\
 	__asm__ __volatile__ (				\
 	"dmtc2 %[rt],0x4057"				\
 	:						\
-	: [rt] "d" (value));				\
+	: [rt] "d" (cpu_to_be64(value)));		\
 } while (0)
 
 /*
@@ -92,7 +103,7 @@ do {							\
 	__asm__ __volatile__ (				\
 	"dmtc2 %[rt],0x404f"				\
 	:						\
-	: [rt] "d" (value));				\
+	: [rt] "d" (cpu_to_be64(value)));		\
 } while (0)
 
 /*
