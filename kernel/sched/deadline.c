@@ -5537,6 +5537,76 @@ int dl_bw_deactivate(int cpu)
 	return ret;
 }
 
+/*
+ * Return false if the mask of @p holds a CPU of the root domain that
+ * counts the bandwidth of @p, and @new_mask holds none. A cpuset refuses
+ * such a mask: only a move to another cpuset asks the other root domain
+ * for room. Like __set_cpus_allowed_ptr(), test @new_mask within the user
+ * affinity of @p, if they intersect.
+ *
+ * @pending and @leaving are NULL, or describe the rebuild of the sched
+ * domains at the end of the cpuset change. @pending holds the CPUs that a
+ * partition root has after the change. The rebuild puts them all in one
+ * root domain. @leaving holds CPUs that leave their root domain at the
+ * rebuild, so they do not keep @p in it.
+ */
+bool dl_task_keeps_root_domain(struct task_struct *p,
+			       const struct cpumask *new_mask,
+			       const struct cpumask *pending,
+			       const struct cpumask *leaving)
+{
+	const struct cpumask *span, *user = cpu_possible_mask;
+
+	if (!dl_bandwidth_enabled() || !task_has_dl_policy(p))
+		return true;
+	/* A dead task does not run again, so its mask does not matter. */
+	if (READ_ONCE(p->__state) == TASK_DEAD)
+		return true;
+	/* pi_lock also protects p->user_cpus_ptr. */
+	guard(raw_spinlock_irqsave)(&p->pi_lock);
+	guard(rcu)();
+	span = dl_task_bw_span(p);
+	/*
+	 * Already out of that root domain, or counted nowhere: this change
+	 * takes nothing out. Test cpus_mask: in a migrate_disable() section,
+	 * cpus_ptr holds one CPU. Test the active CPUs only: offline CPUs
+	 * stay in the span of def_root_domain.
+	 */
+	if (!span || !cpumask_intersects_and(span, &p->cpus_mask, cpu_active_mask))
+		return true;
+	if (p->user_cpus_ptr && cpumask_intersects(new_mask, p->user_cpus_ptr))
+		user = p->user_cpus_ptr;
+	if (leaving) {
+		int cpu;
+
+		for_each_cpu_and(cpu, span, new_mask) {
+			if (cpumask_test_cpu(cpu, user) &&
+			    !cpumask_test_cpu(cpu, leaving))
+				return true;
+		}
+	} else if (cpumask_intersects_and(span, new_mask, user)) {
+		return true;
+	}
+	/*
+	 * If the root domain of @p holds CPUs of @pending now, it spans all
+	 * of @pending after the rebuild. So a CPU of @pending in @new_mask
+	 * also keeps @p in it.
+	 */
+	return pending && cpumask_intersects(span, pending) &&
+	       cpumask_intersects_and(pending, new_mask, user);
+}
+
+/*
+ * Return true if admission control is on and a task holds a bandwidth.
+ * Otherwise dl_task_keeps_root_domain() accepts any mask. The caller must
+ * hold cpuset_mutex. A task gets a bandwidth only under it, in
+ * __sched_setscheduler(), so none gets one while the caller holds it.
+ */
+bool dl_tasks_hold_bw(void)
+{
+	return dl_bandwidth_enabled() && atomic_read(&dl_nr_bw_tasks);
+}
+
 int dl_bw_alloc(int cpu, u64 dl_bw)
 {
 	return dl_bw_manage(dl_bw_req_alloc, cpu, dl_bw);
