@@ -48,15 +48,6 @@ extern void dl_accounting_unlock(void);
 extern void lockdep_assert_dl_accounting_held(void);
 #endif
 /*
- * Return whether moving DL task @p to @new_mask requires moving DL
- * bandwidth accounting between root domains. This helper is specific to
- * DL bandwidth move accounting semantics and is shared by
- * cpuset_can_attach() and set_cpus_allowed_dl() so both paths use the
- * same source root-domain test.
- */
-extern bool dl_task_needs_bw_move(struct task_struct *p,
-				  const struct cpumask *new_mask);
-/*
  * Return the CPU that a move of DL task @p to @new_mask should store in
  * p->dl.dl_bw_cpu, and save it in p->dl.dl_bw_resv_cpu. Return -1 if no
  * bandwidth moves. Like the move, keep within the user affinity of @p.

@@ -1392,6 +1392,10 @@ long sched_setaffinity(pid_t pid, const struct cpumask *in_mask)
 	 * of a deadline task, as a policy change does. The wait is for any
 	 * attach, not only one of @p, so a fatal signal ends it.
 	 *
+	 * cpuset_can_attach() picks the CPU of the reservation within the
+	 * affinity of the task, and cpuset_attach_task() moves the bandwidth
+	 * there. So the affinity must not change in between.
+	 *
 	 * Also keep a rebuild of the root domains out, as an admission does.
 	 * dl_task_check_affinity() reads the span of a root domain, which a
 	 * rebuild changes one CPU at a time. cpuset_mutex keeps a rebuild

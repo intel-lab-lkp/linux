@@ -3701,9 +3701,8 @@ static void task_woken_dl(struct rq *rq, struct task_struct *p)
 /*
  * Return a CPU of the root domain that counts the bandwidth of @p: the
  * CPU recorded with it. Without a record, no root domain counts that
- * bandwidth: return the CPU @p is on. Read the record once:
- * cpuset_can_attach() calls this through dl_task_needs_bw_move() without
- * the rq lock of @p.
+ * bandwidth: return the CPU @p is on. Read the record once: a rebuild of
+ * the accounting writes it without the rq lock of @p.
  */
 static unsigned int dl_task_root_domain_cpu(struct task_struct *p)
 {
@@ -3764,60 +3763,57 @@ static void set_cpus_allowed_dl(struct task_struct *p,
 	 * bandwidth stays where it is counted until the next rebuild of
 	 * the accounting.
 	 *
-	 * Report in @ctx the bandwidth moved. cpuset_attach_task() tested
-	 * dl_task() without the rq lock, so it counts only what this reports.
+	 * cpuset_can_attach() made room for @p in the root domain of
+	 * ctx->dl_bw_cpu, and saved that CPU in dl_bw_resv_cpu. Move the
+	 * bandwidth there. __set_cpus_allowed_ptr_locked() puts @p in that
+	 * root domain.
+	 *
+	 * Report in @ctx the bandwidth moved. The caller gives back the room
+	 * that no move used.
 	 */
 	if ((ctx->flags & SCA_DL_BW_RESERVED) &&
-	    dl_task_needs_bw_move(p, ctx->new_mask)) {
+	    p->dl.dl_bw_resv_cpu == ctx->dl_bw_cpu) {
 		unsigned int src_cpu = dl_task_root_domain_cpu(p);
 		struct dl_bw *src_dl_b = &rcu_dereference_root_domain(cpu_rq(src_cpu)->rd)->dl_bw;
-		unsigned int cpu;
 
+		WRITE_ONCE(p->dl.dl_bw_resv_cpu, -1);
 		/*
-		 * We now free resources of the root_domain we are migrating
-		 * off. In the worst case, sched_setattr() may temporary fail
-		 * until we complete the update. A rebuild that dropped the
-		 * bandwidth of @p leaves nothing to free. dl_departed_lock
-		 * keeps a rebuild from changing dl_bw_gen meanwhile.
+		 * Move nothing if the CPU with the room is no longer active
+		 * or in the new mask, or if its root domain counts @p
+		 * already. The attach holds cpus_read_lock().
+		 * sched_setaffinity(), a policy change and a cpuset write
+		 * wait for the attach to end. An execve() does not wait: on
+		 * arm64 it can shrink task_cpu_possible_mask(), and leave
+		 * that CPU out.
 		 */
-		guard(raw_spinlock)(&dl_departed_lock);
-		if (p->dl.dl_bw_gen == dl_bw_gen) {
-			raw_spin_lock(&src_dl_b->lock);
-			__dl_sub(src_dl_b, p->dl.dl_bw, dl_bw_cpus(src_cpu));
-			raw_spin_unlock(&src_dl_b->lock);
+		if (p->dl.dl_bw && !dl_entity_is_special(&p->dl) &&
+		    cpu_active(ctx->dl_bw_cpu) &&
+		    cpumask_test_cpu(ctx->dl_bw_cpu, ctx->new_mask) &&
+		    rcu_access_pointer(cpu_rq(src_cpu)->rd) !=
+		    rcu_access_pointer(cpu_rq(ctx->dl_bw_cpu)->rd)) {
+			/*
+			 * We now free resources of the root_domain we are
+			 * migrating off. In the worst case, sched_setattr()
+			 * may temporary fail until we complete the update. A
+			 * rebuild that dropped the bandwidth of @p leaves
+			 * nothing to free. dl_departed_lock keeps a rebuild
+			 * from changing dl_bw_gen meanwhile.
+			 */
+			guard(raw_spinlock)(&dl_departed_lock);
+			if (p->dl.dl_bw_gen == dl_bw_gen) {
+				raw_spin_lock(&src_dl_b->lock);
+				__dl_sub(src_dl_b, p->dl.dl_bw, dl_bw_cpus(src_cpu));
+				raw_spin_unlock(&src_dl_b->lock);
+			}
+
+			/* Record the CPU the caller made room on. */
+			WRITE_ONCE(p->dl.dl_bw_cpu, ctx->dl_bw_cpu);
+			WRITE_ONCE(p->dl.dl_bw_gen, dl_bw_gen);
+			ctx->dl_bw_moved = p->dl.dl_bw;
 		}
-
-		/*
-		 * Record an active CPU of the new mask. When the destination
-		 * cpuset is one root domain, cpuset_can_attach() made room
-		 * there.
-		 */
-		cpu = cpumask_any_and(ctx->new_mask, cpu_active_mask);
-		p->dl.dl_bw_cpu = cpu < nr_cpu_ids ? (int)cpu : -1;
-		WRITE_ONCE(p->dl.dl_bw_gen, dl_bw_gen);
-		ctx->dl_bw_moved = p->dl.dl_bw;
 	}
 
 	set_cpus_allowed_common(p, ctx);
-}
-
-bool dl_task_needs_bw_move(struct task_struct *p,
-			   const struct cpumask *new_mask)
-{
-	unsigned int cpu;
-
-	/*
-	 * No root domain counts the bandwidth of a special entity:
-	 * sched_dl_overflow() and dl_add_task_root_domain() leave it out.
-	 * A task boosted into the class with no bandwidth of its own has
-	 * nothing to move.
-	 */
-	if (!dl_task(p) || dl_entity_is_special(&p->dl) || !p->dl.dl_bw)
-		return false;
-
-	cpu = dl_task_root_domain_cpu(p);
-	guard(rcu)();
-	return !cpumask_intersects(rcu_dereference_root_domain(cpu_rq(cpu)->rd)->span, new_mask);
 }
 
 /*
