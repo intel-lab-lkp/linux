@@ -84,9 +84,16 @@ struct mshv_vtl {
 	u64 id;
 };
 
+enum mshv_vtl_reg_page_state {
+	MSHV_VTL_REG_PAGE_DISABLED = 0,
+	MSHV_VTL_REG_PAGE_ENABLED,
+	MSHV_VTL_REG_PAGE_PINNED,
+};
+
 struct mshv_vtl_per_cpu {
 	struct mshv_vtl_run *run;
 	struct page *reg_page;
+	enum mshv_vtl_reg_page_state reg_page_state;
 };
 
 /* SYNIC_OVERLAY_PAGE_MSR - internal, identical to hv_synic_simp */
@@ -164,7 +171,7 @@ mshv_ioctl_check_extension(void __user *user_arg)
 	case MSHV_CAP_CORE_API_STABLE:
 		return 0;
 	case MSHV_CAP_REGISTER_PAGE:
-		return mshv_has_reg_page;
+		return READ_ONCE(mshv_has_reg_page);
 	case MSHV_CAP_VTL_RETURN_ACTION:
 		return mshv_vsm_capabilities.return_action_available;
 	case MSHV_CAP_DR6_SHARED:
@@ -214,21 +221,38 @@ static struct mshv_vtl_run *mshv_vtl_cpu_run(int cpu)
 	return *per_cpu_ptr(&mshv_vtl_per_cpu.run, cpu);
 }
 
+/*
+ * Return the register page only while its hypervisor overlay is enabled.
+ * Existing mappings keep their backing page across CPU offline/re-online,
+ * though user space must not rely on register contents while a CPU is
+ * offline.
+ */
 static struct page *mshv_vtl_cpu_reg_page(int cpu)
 {
-	return *per_cpu_ptr(&mshv_vtl_per_cpu.reg_page, cpu);
+	struct mshv_vtl_per_cpu *per_cpu = per_cpu_ptr(&mshv_vtl_per_cpu, cpu);
+
+	/* Pairs with smp_store_release() in mshv_vtl_reg_page_online(). */
+	if (smp_load_acquire(&per_cpu->reg_page_state) !=
+	    MSHV_VTL_REG_PAGE_ENABLED)
+		return NULL;
+
+	return READ_ONCE(per_cpu->reg_page);
 }
 
-static void mshv_vtl_configure_reg_page(struct mshv_vtl_per_cpu *per_cpu)
+static int mshv_vtl_reg_page_online(unsigned int cpu)
 {
+	struct mshv_vtl_per_cpu *per_cpu = this_cpu_ptr(&mshv_vtl_per_cpu);
 	struct hv_register_assoc reg_assoc = {};
 	union hv_synic_overlay_page_msr overlay = {};
-	struct page *reg_page;
+	struct page *reg_page = per_cpu->reg_page;
+	int ret;
 
-	reg_page = alloc_page(GFP_KERNEL | __GFP_ZERO | __GFP_RETRY_MAYFAIL);
+	/* Reuse the page of a CPU coming back online; user space may map it. */
 	if (!reg_page) {
-		WARN(1, "failed to allocate register page\n");
-		return;
+		reg_page = alloc_page(GFP_KERNEL | __GFP_ZERO |
+				      __GFP_RETRY_MAYFAIL);
+		if (!reg_page)
+			return -ENOMEM;
 	}
 
 	overlay.enabled = 1;
@@ -236,15 +260,67 @@ static void mshv_vtl_configure_reg_page(struct mshv_vtl_per_cpu *per_cpu)
 	reg_assoc.name = HV_X64_REGISTER_REG_PAGE;
 	reg_assoc.value.reg64 = overlay.as_uint64;
 
-	if (hv_call_set_vp_registers(HV_VP_INDEX_SELF, HV_PARTITION_ID_SELF,
-				     1, input_vtl_zero, &reg_assoc)) {
-		WARN(1, "failed to setup register page\n");
-		__free_page(reg_page);
-		return;
+	ret = hv_call_set_vp_registers(HV_VP_INDEX_SELF, HV_PARTITION_ID_SELF,
+				       1, input_vtl_zero, &reg_assoc);
+	if (ret) {
+		if (!per_cpu->reg_page)
+			__free_page(reg_page);
+		if (READ_ONCE(mshv_has_reg_page))
+			pr_warn("%s: CPU %u: failed to setup register page: %d\n",
+				__func__, cpu, ret);
+		return ret;
 	}
 
-	per_cpu->reg_page = reg_page;
-	mshv_has_reg_page = true;
+	if (!per_cpu->reg_page)
+		WRITE_ONCE(per_cpu->reg_page, reg_page);
+	/* Publish after the page is zeroed and registered with the hypervisor. */
+	smp_store_release(&per_cpu->reg_page_state, MSHV_VTL_REG_PAGE_ENABLED);
+
+	return 0;
+}
+
+static int mshv_vtl_reg_page_offline(unsigned int cpu)
+{
+	struct mshv_vtl_per_cpu *per_cpu = this_cpu_ptr(&mshv_vtl_per_cpu);
+	struct hv_register_assoc reg_assoc = {
+		.name = HV_X64_REGISTER_REG_PAGE,
+	};
+	int ret;
+
+	if (!per_cpu->reg_page ||
+	    per_cpu->reg_page_state == MSHV_VTL_REG_PAGE_DISABLED)
+		return 0;
+
+	/* Withdraw fault readiness before disabling the hypervisor overlay. */
+	WRITE_ONCE(per_cpu->reg_page_state, MSHV_VTL_REG_PAGE_PINNED);
+
+	ret = hv_call_set_vp_registers(HV_VP_INDEX_SELF, HV_PARTITION_ID_SELF,
+				       1, input_vtl_zero, &reg_assoc);
+	if (ret) {
+		pr_warn("%s: CPU %u: failed to disable the register page: %d\n",
+			__func__, cpu, ret);
+		return 0;
+	}
+
+	WRITE_ONCE(per_cpu->reg_page_state, MSHV_VTL_REG_PAGE_DISABLED);
+
+	return 0;
+}
+
+static void mshv_vtl_free_disabled_reg_pages(void)
+{
+	unsigned int cpu;
+
+	for_each_possible_cpu(cpu) {
+		struct mshv_vtl_per_cpu *per_cpu =
+			per_cpu_ptr(&mshv_vtl_per_cpu, cpu);
+
+		if (per_cpu->reg_page &&
+		    per_cpu->reg_page_state == MSHV_VTL_REG_PAGE_DISABLED) {
+			__free_page(per_cpu->reg_page);
+			per_cpu->reg_page = NULL;
+		}
+	}
 }
 
 static void mshv_vtl_synic_enable_regs(unsigned int cpu)
@@ -343,12 +419,10 @@ static int mshv_vtl_alloc_context(unsigned int cpu)
 {
 	struct mshv_vtl_per_cpu *per_cpu = this_cpu_ptr(&mshv_vtl_per_cpu);
 
-	per_cpu->run = (struct mshv_vtl_run *)__get_free_page(GFP_KERNEL | __GFP_ZERO);
+	if (!per_cpu->run)
+		per_cpu->run = (struct mshv_vtl_run *)__get_free_page(GFP_KERNEL | __GFP_ZERO);
 	if (!per_cpu->run)
 		return -ENOMEM;
-
-	if (mshv_vsm_capabilities.intercept_page_available)
-		mshv_vtl_configure_reg_page(per_cpu);
 
 	mshv_vtl_synic_enable_regs(cpu);
 
@@ -356,6 +430,7 @@ static int mshv_vtl_alloc_context(unsigned int cpu)
 }
 
 static int mshv_vtl_cpuhp_online;
+static int mshv_vtl_cpuhp_reg_page;
 
 static int hv_vtl_setup_synic(void)
 {
@@ -373,11 +448,42 @@ static int hv_vtl_setup_synic(void)
 
 	mshv_vtl_cpuhp_online = ret;
 
+	if (!mshv_vsm_capabilities.intercept_page_available)
+		return 0;
+
+	/*
+	 * The hypervisor may not support the register page even though it
+	 * provides the intercept page. User space can do without it, so fall
+	 * back to hypercalls if setup fails on any online CPU.
+	 */
+	ret = cpuhp_setup_state(CPUHP_AP_ONLINE_DYN,
+				"hyperv/vtl/reg_page:online",
+				mshv_vtl_reg_page_online,
+				mshv_vtl_reg_page_offline);
+	if (ret < 0) {
+		/* Safe: mshv_has_reg_page was never true, so no mappings exist. */
+		mshv_vtl_free_disabled_reg_pages();
+		pr_info("%s: register page not available: %d\n", __func__, ret);
+		return 0;
+	}
+
+	mshv_vtl_cpuhp_reg_page = ret;
+	/* Publish after all online CPUs have set up per_cpu->reg_page. */
+	smp_store_release(&mshv_has_reg_page, true);
+
 	return 0;
 }
 
 static void hv_vtl_remove_synic(void)
 {
+	if (mshv_vtl_cpuhp_reg_page) {
+		WRITE_ONCE(mshv_has_reg_page, false);
+		cpuhp_remove_state(mshv_vtl_cpuhp_reg_page);
+		mshv_vtl_cpuhp_reg_page = 0;
+		/* Wait for in-flight mshv_vtl_fault() calls to finish get_page(). */
+		synchronize_rcu();
+		mshv_vtl_free_disabled_reg_pages();
+	}
 	cpuhp_remove_state(mshv_vtl_cpuhp_online);
 	hv_setup_vmbus_handler(vmbus_isr);
 }
@@ -918,15 +1024,13 @@ static vm_fault_t mshv_vtl_fault(struct vm_fault *vmf)
 
 	if (cpu >= nr_cpu_ids || !cpu_online(cpu))
 		return VM_FAULT_SIGBUS;
-	/*
-	 * CPU Hotplug is not supported in VTL2 in OpenHCL, where this kernel driver exists.
-	 * CPU is expected to remain online after above cpu_online() check.
-	 */
 
+	guard(rcu)();
 	if (real_off == MSHV_RUN_PAGE_OFFSET) {
 		page = virt_to_page(mshv_vtl_cpu_run(cpu));
 	} else if (real_off == MSHV_REG_PAGE_OFFSET) {
-		if (!mshv_has_reg_page)
+		/* Pairs with smp_store_release() in hv_vtl_setup_synic(). */
+		if (!smp_load_acquire(&mshv_has_reg_page))
 			return VM_FAULT_SIGBUS;
 		page = mshv_vtl_cpu_reg_page(cpu);
 	} else {
