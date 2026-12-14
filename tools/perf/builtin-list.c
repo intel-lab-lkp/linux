@@ -19,6 +19,7 @@
 #include "util/string2.h"
 #include "util/strlist.h"
 #include "util/strbuf.h"
+#include "util/nvme_pmu.h"
 #include "util/tool_pmu.h"
 #include <subcmd/pager.h>
 #include <subcmd/parse-options.h>
@@ -540,6 +541,25 @@ static bool default_skip_duplicate_pmus(void *ps)
 	return !print_state->long_desc;
 }
 
+static bool default_skip_pmu(void *ps, const struct perf_pmu *pmu)
+{
+	struct print_state *print_state = ps;
+
+	if (!perf_pmu__is_nvme(pmu))
+		return false;
+
+	if (print_state->pmu_glob &&
+	    (!pmu->name || !strglobmatch(pmu->name, print_state->pmu_glob)))
+		return true;
+
+	if (print_state->event_glob &&
+	    !strglobmatch_nocase("nvme", print_state->event_glob) &&
+	    !nvme_pmu__has_matching_event(pmu, print_state->event_glob))
+		return true;
+
+	return false;
+}
+
 /*
  * Launch the interactive textual based ilist python script via 'perf script'
  * that finds the script and sets up the python environment. Arguments are
@@ -584,6 +604,7 @@ int cmd_list(int argc, const char **argv)
 		.print_event = default_print_event,
 		.print_metric = default_print_metric,
 		.skip_duplicate_pmus = default_skip_duplicate_pmus,
+		.skip_pmu = default_skip_pmu,
 	};
 	const char *cputype = NULL;
 	const char *unit_name = NULL;
@@ -651,6 +672,7 @@ int cmd_list(int argc, const char **argv)
 			.print_event = json_print_event,
 			.print_metric = json_print_metric,
 			.skip_duplicate_pmus = json_skip_duplicate_pmus,
+			.skip_pmu = default_skip_pmu,
 		};
 	} else {
 		ps->last_topic = strdup("");

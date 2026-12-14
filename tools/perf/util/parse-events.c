@@ -22,6 +22,7 @@
 #include <util/parse-events-flex.h>
 #include "pmu.h"
 #include "pmus.h"
+#include "nvme_pmu.h"
 #include "tp_pmu.h"
 #include "asm/bug.h"
 #include "ui/ui.h"
@@ -270,6 +271,8 @@ __add_event(struct list_head *list, int *idx,
 	evsel->core.requires_cpu = pmu ? pmu->is_uncore : false;
 	evsel->core.is_pmu_core = is_pmu_core;
 	evsel->core.is_pmu_uncore = pmu ? pmu->is_uncore : false;
+	if (perf_pmu__is_nvme(pmu))
+		evsel->core.system_wide = true;
 	evsel->core.reads_only_on_cpu_idx0 = perf_pmu__reads_only_on_cpu_idx0(attr);
 	evsel->pmu = pmu;
 	evsel->alternate_hw_config = alternate_hw_config;
@@ -2037,7 +2040,8 @@ static int evsel__compute_group_pmu_name(struct evsel *evsel,
 	 * Aux event leaders, like intel_pt, expect a group with events from
 	 * other PMUs, so substitute the AUX event's PMU in this case.
 	 */
-	if (perf_pmu__is_software(pmu) || evsel__is_aux_event(leader)) {
+	if (!perf_pmu__is_nvme(pmu) &&
+	    (perf_pmu__is_software(pmu) || evsel__is_aux_event(leader))) {
 		struct perf_pmu *leader_pmu = evsel__find_pmu(leader);
 
 		if (!leader_pmu) {
@@ -2050,7 +2054,8 @@ static int evsel__compute_group_pmu_name(struct evsel *evsel,
 		 * the list isn't yet sorted putting evsel's in the same group
 		 * together.
 		 */
-		if (leader_pmu && !perf_pmu__is_software(leader_pmu)) {
+		if (leader_pmu && !perf_pmu__is_software(leader_pmu) &&
+		    !perf_pmu__is_nvme(leader_pmu)) {
 			group_pmu_name = leader_pmu->name;
 		} else if (leader->core.nr_members > 1) {
 			list_for_each_entry(pos, head, core.node) {
@@ -2063,7 +2068,8 @@ static int evsel__compute_group_pmu_name(struct evsel *evsel,
 					/* As with determining pmu above. */
 					pos_pmu = perf_pmus__scan_core(NULL);
 				}
-				if (pos_pmu && !perf_pmu__is_software(pos_pmu)) {
+				if (pos_pmu && !perf_pmu__is_software(pos_pmu) &&
+				    !perf_pmu__is_nvme(pos_pmu)) {
 					group_pmu_name = pos_pmu->name;
 					break;
 				}

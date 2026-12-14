@@ -63,6 +63,7 @@
 #include "hashmap.h"
 #include "hist.h"
 #include "hwmon_pmu.h"
+#include "nvme_pmu.h"
 #include "intel-tpebs.h"
 #include "memswap.h"
 #include "off_cpu.h"
@@ -1604,11 +1605,10 @@ void evsel__config(struct evsel *evsel, const struct record_opts *opts,
 
 		/*
 		 * Apply group format only if we belong to group
-		 * with more than one members.
+		 * with more than one members and a kernel perf_event leader.
 		 */
-		if (leader->core.nr_members > 1) {
+		if (leader->core.nr_members > 1 && !evsel__is_nvme(leader))
 			attr->read_format |= PERF_FORMAT_GROUP;
-		}
 
 		/*
 		 * Inherit + SAMPLE_READ requires SAMPLE_TID in the read_format
@@ -1906,6 +1906,8 @@ int evsel__enable_cpu(struct evsel *evsel, int cpu_map_idx)
 
 	if (evsel__is_tool(evsel))
 		err = evsel__tool_pmu_enable_cpu(evsel, cpu_map_idx);
+	else if (evsel__is_nvme(evsel))
+		err = evsel__nvme_pmu_enable_cpu(evsel, cpu_map_idx);
 	else
 		err = perf_evsel__enable_cpu(&evsel->core, cpu_map_idx);
 
@@ -1938,6 +1940,8 @@ int evsel__enable(struct evsel *evsel)
 
 	if (evsel__is_tool(evsel))
 		err = evsel__tool_pmu_enable(evsel);
+	else if (evsel__is_nvme(evsel))
+		err = evsel__nvme_pmu_enable(evsel);
 	else
 		err = perf_evsel__enable(&evsel->core);
 
@@ -1976,6 +1980,8 @@ int evsel__disable_cpu(struct evsel *evsel, int cpu_map_idx)
 
 	if (evsel__is_tool(evsel))
 		err = evsel__tool_pmu_disable_cpu(evsel, cpu_map_idx);
+	else if (evsel__is_nvme(evsel))
+		err = evsel__nvme_pmu_disable_cpu(evsel, cpu_map_idx);
 	else
 		err = perf_evsel__disable_cpu(&evsel->core, cpu_map_idx);
 
@@ -2007,6 +2013,8 @@ int evsel__disable(struct evsel *evsel)
 
 	if (evsel__is_tool(evsel))
 		err = evsel__tool_pmu_disable(evsel);
+	else if (evsel__is_nvme(evsel))
+		err = evsel__nvme_pmu_disable(evsel);
 	else
 		err = perf_evsel__disable(&evsel->core);
 
@@ -2104,6 +2112,8 @@ static void evsel__exit(struct evsel *evsel)
 		xyarray__delete(evsel->process_time.start_times);
 		xyarray__delete(evsel->process_time.accumulated_times);
 	}
+	if (evsel__is_nvme(evsel))
+		xyarray__delete(evsel->nvme.state);
 }
 
 void evsel__put(struct evsel *evsel)
@@ -2167,7 +2177,7 @@ static bool evsel__group_has_tpebs(struct evsel *leader)
 	struct evsel *evsel;
 
 	for_each_group_evsel(evsel, leader) {
-		if (evsel__is_retire_lat(evsel))
+		if (evsel__is_retire_lat(evsel) || evsel__is_nvme(evsel))
 			return true;
 	}
 	return false;
@@ -2179,7 +2189,7 @@ static u64 evsel__group_read_nr_members(struct evsel *leader)
 	struct evsel *evsel;
 
 	for_each_group_evsel(evsel, leader) {
-		if (evsel__is_retire_lat(evsel))
+		if (evsel__is_retire_lat(evsel) || evsel__is_nvme(evsel))
 			nr--;
 	}
 	return nr;
@@ -2303,17 +2313,19 @@ bool __evsel__match(const struct evsel *evsel, u32 type, u64 config)
 
 int evsel__read_counter(struct evsel *evsel, int cpu_map_idx, int thread)
 {
+	if (evsel__is_retire_lat(evsel))
+		return evsel__tpebs_read(evsel, cpu_map_idx, thread);
+
 	if (evsel__is_tool(evsel))
 		return evsel__tool_pmu_read(evsel, cpu_map_idx, thread);
 
 	if (evsel__is_hwmon(evsel))
 		return evsel__hwmon_pmu_read(evsel, cpu_map_idx, thread);
+	if (evsel__is_nvme(evsel))
+		return evsel__nvme_pmu_read(evsel, cpu_map_idx, thread);
 
 	if (evsel__is_drm(evsel))
 		return evsel__drm_pmu_read(evsel, cpu_map_idx, thread);
-
-	if (evsel__is_retire_lat(evsel))
-		return evsel__tpebs_read(evsel, cpu_map_idx, thread);
 
 	if (evsel->core.attr.read_format & PERF_FORMAT_GROUP)
 		return evsel__read_group(evsel, cpu_map_idx, thread);
@@ -2369,6 +2381,8 @@ static int get_group_fd(struct evsel *evsel, int cpu_map_idx, int thread)
 
 	if (!evsel->supported || evsel__is_group_leader(evsel))
 		return -1;
+	if (evsel__is_nvme(leader))
+		return leader->supported ? -1 : -2;
 
 	/*
 	 * Leader must be already processed/open,
@@ -3067,8 +3081,12 @@ fallback_missing_features:
 	}
 	if (evsel__is_hwmon(evsel)) {
 		err = evsel__hwmon_pmu_open(evsel, threads,
-					    start_cpu_map_idx,
-					    end_cpu_map_idx);
+					    start_cpu_map_idx, end_cpu_map_idx);
+		goto out;
+	}
+	if (evsel__is_nvme(evsel)) {
+		err = evsel__nvme_pmu_open(evsel, threads,
+					   start_cpu_map_idx, end_cpu_map_idx);
 		goto out;
 	}
 	if (evsel__is_drm(evsel)) {
@@ -3077,6 +3095,9 @@ fallback_missing_features:
 					  end_cpu_map_idx);
 		goto out;
 	}
+
+	if (evsel__is_nvme(evsel__leader(evsel)))
+		evsel->core.attr.read_format &= ~PERF_FORMAT_GROUP;
 
 	for (idx = start_cpu_map_idx; idx < end_cpu_map_idx; idx++) {
 		cpu = perf_cpu_map__cpu(cpus, idx);
@@ -4312,6 +4333,9 @@ bool evsel__fallback(struct evsel *evsel, struct target *target, int err,
 		     char *msg, size_t msgsize)
 {
 	int paranoid;
+
+	if (evsel__is_nvme(evsel))
+		goto no_fallback;
 
 	if ((err == ENODEV || err == ENOENT || err == ENXIO) &&
 	    evsel__match(evsel, HARDWARE, HW_CPU_CYCLES)) {

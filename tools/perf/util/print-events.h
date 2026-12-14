@@ -7,6 +7,7 @@
 #include <stdbool.h>
 
 struct event_symbol;
+struct perf_pmu;
 
 struct print_callbacks {
 	void (*print_start)(void *print_state);
@@ -28,6 +29,7 @@ struct print_callbacks {
 			const char *unit,
 			const char *pmu_name);
 	bool (*skip_duplicate_pmus)(void *print_state);
+	bool (*skip_pmu)(void *print_state, const struct perf_pmu *pmu);
 };
 
 /** Print all events, the default when no options are specified. */
