@@ -229,6 +229,10 @@ static const struct usb_device_id usb_quirk_list[] = {
 	/* Microsoft Wireless Laser Mouse 6000 Receiver */
 	{ USB_DEVICE(0x045e, 0x00e1), .driver_info = USB_QUIRK_RESET_RESUME },
 
+	/* Xbox 360 controller clones, such as ShanWan pads in XInput mode */
+	{ USB_DEVICE_VER(0x045e, 0x028e, 0x0110, 0x0110),
+	  .driver_info = USB_QUIRK_STRINGS_BEFORE_CONFIG },
+
 	/* Microsoft LifeCam-VX700 v2.0 */
 	{ USB_DEVICE(0x045e, 0x0770), .driver_info = USB_QUIRK_RESET_RESUME },
 
@@ -604,7 +608,9 @@ static const struct usb_device_id usb_quirk_list[] = {
 	{ USB_DEVICE(0x2386, 0x350e), .driver_info = USB_QUIRK_NO_LPM },
 
 	/* ShanWan Wireless Gamepad */
-	{ USB_DEVICE(0x2563, 0x0575), .driver_info = USB_QUIRK_WINDOWS_CONFIG_REQ_SIZE },
+	{ USB_DEVICE(0x2563, 0x0575), .driver_info =
+			USB_QUIRK_WINDOWS_CONFIG_REQ_SIZE |
+			USB_QUIRK_STRINGS_BEFORE_CONFIG },
 
 	/* UGREEN 35871 - BOS descriptor fetch hangs at SuperSpeed Plus */
 	{ USB_DEVICE(0x2b89, 0x5871), .driver_info = USB_QUIRK_NO_BOS },
