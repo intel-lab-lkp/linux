@@ -451,7 +451,124 @@ static bool bperf_cgrp__rt_consistent(const struct bperf_cgrp_runtime *rt_start,
 	       rt_start[slot].enabled == rt_end[slot].enabled;
 }
 
-#define BPERF_CGRP_REREAD_MAX_RETRIES	8
+#define BPERF_CGRP_REREAD_MAX_RETRIES		8
+#define BPERF_CGRP_PERCPU_REREAD_THRESHOLD	4
+#define BPERF_CGRP_PERCPU_MIN_RATIO		16
+
+static bool bperf_cgrp__has_bpf_f_cpu(int runtime_map_fd, int probe_cpu)
+{
+	static int supported = -1;
+
+	if (supported < 0) {
+		struct bperf_cgrp_runtime rt;
+		__u64 flags = BPF_F_CPU | ((__u64)(__u32)probe_cpu << 32);
+		__u32 key = 0;
+
+		if (bpf_map_lookup_elem_flags(runtime_map_fd, &key, &rt,
+					      flags) == 0)
+			supported = 1;
+		else
+			supported = 0;
+	}
+	return supported == 1;
+}
+
+/*
+ * Per-CPU dirty re-read using BPF_F_CPU (Linux 7.0+) when only a single CPU
+ * (or a small fraction of a high-CPU host) is dirty, copying single-CPU
+ * entries for those logical CPUs instead of all CPUs.
+ */
+static int bperf_cgrp__reread_dirty_percpu(int reading_map_fd,
+					   int runtime_map_fd,
+					   struct evsel *cgrp_first,
+					   int num_events, __u32 cgrp_idx,
+					   int nr_possible,
+					   const struct bperf_cgrp_runtime *rt_end,
+					   const bool *dirty_cpus)
+{
+	int slot;
+
+	for (slot = 0; slot < nr_possible; slot++) {
+		struct perf_cpu cpu;
+		__u64 flags;
+		struct bperf_cgrp_runtime rt0 = rt_end[slot], rt1;
+		struct evsel *ev = cgrp_first;
+		int k;
+
+		if (!dirty_cpus[slot])
+			continue;
+
+		cpu = perf_cpu_map__cpu(bperf_possible_cpus, slot);
+		flags = BPF_F_CPU | ((__u64)(__u32)cpu.cpu << 32);
+
+		for (k = 0; k < num_events; k++) {
+			__u32 idx = ev->core.idx;
+			int cpu_map_idx = perf_cpu_map__idx(ev->core.cpus, cpu);
+			bool ok = false;
+			int retry;
+
+			if (!ev->supported || cpu_map_idx < 0)
+				goto next_ev;
+
+			for (retry = 0; retry < BPERF_CGRP_REREAD_MAX_RETRIES;
+			     retry++) {
+				struct bperf_cgroup_val val;
+				int err;
+
+				if (rt0.seq & 1) {
+					err = bpf_map_lookup_elem_flags(runtime_map_fd,
+									&cgrp_idx,
+									&rt0,
+									flags);
+					if (err)
+						return err;
+					if (rt0.seq & 1) {
+						bperf_cgrp__sleep_us(20);
+						continue;
+					}
+				}
+
+				__atomic_thread_fence(__ATOMIC_ACQUIRE);
+				err = bpf_map_lookup_elem_flags(reading_map_fd,
+								&idx, &val,
+								flags);
+				if (err)
+					return err;
+				__atomic_thread_fence(__ATOMIC_ACQUIRE);
+				err = bpf_map_lookup_elem_flags(runtime_map_fd,
+								&cgrp_idx, &rt1,
+								flags);
+				if (err)
+					return err;
+
+				if (rt0.seq == rt1.seq &&
+				    rt0.enabled == rt1.enabled) {
+					bperf_cgrp__store_counts(ev,
+								 cpu_map_idx,
+								 &val,
+								 rt1.enabled);
+					ok = true;
+					break;
+				}
+				rt0 = rt1;
+			}
+
+			if (!ok) {
+				if (ev->prev_raw_counts)
+					*perf_counts(ev->counts, cpu_map_idx, 0) =
+						*perf_counts(ev->prev_raw_counts,
+							     cpu_map_idx, 0);
+				else
+					return -EAGAIN;
+			}
+next_ev:
+			if (k + 1 < num_events)
+				ev = evsel__next(ev);
+		}
+	}
+
+	return 0;
+}
 
 /*
  * Re-read a cgroup's events on CPUs whose cgrp_runtime.seq changed during the
@@ -461,6 +578,7 @@ static bool bperf_cgrp__rt_consistent(const struct bperf_cgrp_runtime *rt_start,
 static int bperf_cgrp__reread_dirty(int reading_map_fd, int runtime_map_fd,
 				    struct evsel *cgrp_first, int num_events,
 				    __u32 cgrp_idx, int nr_possible,
+				    int nr_dirty,
 				    struct bperf_cgroup_val *values,
 				    struct bperf_cgrp_runtime *rt_prev,
 				    struct bperf_cgrp_runtime *rt_cur,
@@ -468,6 +586,19 @@ static int bperf_cgrp__reread_dirty(int reading_map_fd, int runtime_map_fd,
 {
 	struct evsel *ev = cgrp_first;
 	int k;
+
+	if (nr_possible > 1 &&
+	    (nr_dirty == 1 ||
+	     (nr_dirty <= BPERF_CGRP_PERCPU_REREAD_THRESHOLD &&
+	      nr_possible >= nr_dirty * BPERF_CGRP_PERCPU_MIN_RATIO)) &&
+	    bperf_cgrp__has_bpf_f_cpu(runtime_map_fd,
+				      perf_cpu_map__cpu(bperf_possible_cpus,
+							0).cpu))
+		return bperf_cgrp__reread_dirty_percpu(reading_map_fd,
+						       runtime_map_fd,
+						       cgrp_first, num_events,
+						       cgrp_idx, nr_possible,
+						       rt_prev, dirty_cpus);
 
 	for (k = 0; k < num_events; k++) {
 		__u32 idx = ev->core.idx;
@@ -676,7 +807,7 @@ static int bperf_cgrp__read(struct evsel *evsel)
 		 * CPUs per event with a tight seqlock check.
 		 */
 		if (live && (idx + 1) % num_events == 0) {
-			bool any_dirty = false;
+			int nr_dirty = 0;
 			int slot;
 
 			__atomic_thread_fence(__ATOMIC_ACQUIRE);
@@ -693,16 +824,17 @@ static int bperf_cgrp__read(struct evsel *evsel)
 									      rt_end,
 									      slot);
 				if (dirty_cpus[slot])
-					any_dirty = true;
+					nr_dirty++;
 			}
 
-			if (any_dirty) {
+			if (nr_dirty > 0) {
 				err = bperf_cgrp__reread_dirty(reading_map_fd,
 							       runtime_map_fd,
 							       cgrp_first,
 							       num_events,
 							       cgrp_idx,
 							       nr_possible,
+							       nr_dirty,
 							       values, rt_end,
 							       rt_start,
 							       dirty_cpus,
