@@ -935,6 +935,9 @@ static ssize_t port_fops_splice_write(struct pipe_inode_info *pipe,
 	};
 	unsigned int occupancy;
 
+	if (!port->portdev)
+		return -ENODEV;
+
 	/*
 	 * Rproc_serial does not yet support splice. To support splice
 	 * pipe_to_sg() must allocate dma-buffers and copy content from
@@ -1962,6 +1965,9 @@ static void remove_vqs(struct ports_device *portdev)
 	struct virtqueue *vq;
 	bool multiport = use_multiport(portdev);
 
+	if (!portdev->in_vqs)
+		return;
+
 	virtio_device_for_each_vq(portdev->vdev, vq) {
 		struct port_buffer *buf;
 		unsigned int len;
@@ -1987,6 +1993,8 @@ static void remove_vqs(struct ports_device *portdev)
 	portdev->vdev->config->del_vqs(portdev->vdev);
 	kfree(portdev->in_vqs);
 	kfree(portdev->out_vqs);
+	portdev->in_vqs = NULL;
+	portdev->out_vqs = NULL;
 }
 
 static void virtcons_remove(struct virtio_device *vdev)
@@ -2188,6 +2196,9 @@ static int virtcons_freeze(struct virtio_device *vdev)
 
 	portdev = vdev->priv;
 
+	if (!portdev->in_vqs)
+		return 0;
+
 	/*
 	 * Block TX paths (put_chars, __send_to_port) before resetting the
 	 * device and tearing down virtqueues.  This prevents races with
@@ -2245,8 +2256,13 @@ static int virtcons_restore(struct virtio_device *vdev)
 	portdev = vdev->priv;
 
 	ret = init_vqs(portdev);
-	if (ret)
+	if (ret) {
+		list_for_each_entry(port, &portdev->ports, list)
+			port->portdev = NULL;
+		portdev->in_vqs = NULL;
+		portdev->out_vqs = NULL;
 		return ret;
+	}
 
 	virtio_device_ready(portdev->vdev);
 
