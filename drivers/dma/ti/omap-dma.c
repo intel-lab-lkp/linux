@@ -536,6 +536,18 @@ static int omap_dma_stop(struct omap_chan *c)
 	return 0;
 }
 
+static void omap_dma_abort(struct omap_chan *c)
+{
+	uint32_t val;
+
+	val = omap_dma_chan_read(c, CCR);
+	val &= ~CCR_ENABLE;
+	omap_dma_chan_write(c, CCR, val);
+
+	omap_dma_chan_write(c, CICR, 0);
+	c->running = false;
+}
+
 static void omap_dma_start_sg(struct omap_chan *c, struct omap_desc *d)
 {
 	struct omap_sg *sg = d->sg + c->sgidx;
@@ -612,19 +624,42 @@ static void omap_dma_callback(int ch, u16 status, void *data)
 	struct omap_chan *c = data;
 	struct omap_desc *d;
 	unsigned long flags;
+	struct omap_dmadev *od = to_omap_dma_dev(c->vc.chan.device);
 
 	spin_lock_irqsave(&c->vc.lock, flags);
 	d = c->desc;
-	if (d) {
-		if (c->cyclic) {
-			vchan_cyclic_callback(&d->vd);
-		} else if (d->using_ll || c->sgidx == d->sglen) {
+
+	if (!d)
+		goto out;
+
+	if (c->cyclic) {
+		vchan_cyclic_callback(&d->vd);
+	} else {
+		if (unlikely(status & OMAP2_DMA_TRANS_ERR_IRQ)) {
+			dev_warn_ratelimited(c->vc.chan.device->dev,
+				     "DMA error (csr 0x%04x) on channel %d\n",
+				     status, ch);
+			/*
+			 * Errata i378: the channel is not disabled by the hardware after a
+			 * transaction error, so make sure it is stopped before a new transfer
+			 * gets programmed.
+			 */
+			if (od->plat->errata & DMA_ERRATA_i378) {
+				omap_dma_abort(c);
+				d->vd.tx_result.result = DMA_TRANS_ABORTED;
+				omap_dma_start_desc(c);
+				vchan_cookie_complete(&d->vd);
+				goto out;
+			}
+		}
+		if (d->using_ll || c->sgidx == d->sglen) {
 			omap_dma_start_desc(c);
 			vchan_cookie_complete(&d->vd);
 		} else {
 			omap_dma_start_sg(c, d);
 		}
 	}
+out:
 	spin_unlock_irqrestore(&c->vc.lock, flags);
 }
 
