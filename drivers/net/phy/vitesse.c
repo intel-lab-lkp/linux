@@ -384,8 +384,7 @@ static int vsc73xx_mdix_set(struct phy_device *phydev, u8 mdix)
 	switch (mdix) {
 	case ETH_TP_MDI:
 		val |= MII_VSC73XX_PBC_FOR_SPD_AUTO_MDIX_DIS |
-		       MII_VSC73XX_PBC_PAIR_SWAP_DIS |
-		       MII_VSC73XX_PBC_POL_INV_DIS;
+		       MII_VSC73XX_PBC_PAIR_SWAP_DIS;
 		break;
 	case ETH_TP_MDI_X:
 		/* When MDI-X auto configuration is disabled, is possible
@@ -394,8 +393,7 @@ static int vsc73xx_mdix_set(struct phy_device *phydev, u8 mdix)
 		 */
 	case ETH_TP_MDI_AUTO:
 		val &= ~(MII_VSC73XX_PBC_FOR_SPD_AUTO_MDIX_DIS |
-			 MII_VSC73XX_PBC_PAIR_SWAP_DIS |
-			 MII_VSC73XX_PBC_POL_INV_DIS);
+			 MII_VSC73XX_PBC_PAIR_SWAP_DIS);
 		break;
 	default:
 		return -EINVAL;
