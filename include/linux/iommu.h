@@ -1663,6 +1663,8 @@ static inline u32 mm_get_enqcmd_pasid(struct mm_struct *mm)
 void mm_pasid_drop(struct mm_struct *mm);
 struct iommu_sva *iommu_sva_bind_device(struct device *dev,
 					struct mm_struct *mm);
+int iommu_sva_bind_device_no_iommu(struct device *dev,
+				   struct mm_struct *mm);
 void iommu_sva_unbind_device(struct iommu_sva *handle);
 u32 iommu_sva_get_pasid(struct iommu_sva *handle);
 void iommu_sva_invalidate_kva_range(unsigned long start, unsigned long end);
@@ -1671,6 +1673,12 @@ static inline struct iommu_sva *
 iommu_sva_bind_device(struct device *dev, struct mm_struct *mm)
 {
 	return ERR_PTR(-ENODEV);
+}
+
+static inline int iommu_sva_bind_device_no_iommu(struct device *dev,
+						 struct mm_struct *mm)
+{
+	return -ENODEV;
 }
 
 static inline void iommu_sva_unbind_device(struct iommu_sva *handle)
