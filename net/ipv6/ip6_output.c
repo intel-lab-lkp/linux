@@ -1663,8 +1663,41 @@ alloc_new_skb:
 			 */
 			datalen = length + fraggap;
 
-			if (datalen > (cork->length <= mtu ? mtu : maxfraglen) - fragheaderlen)
-				datalen = maxfraglen - fragheaderlen - rt->dst.trailer_len;
+			/* When the datagram has to be fragmented the clamp test below
+			 * wraps if maxfraglen < fragheaderlen, and is skipped.
+			 */
+			if (cork->length > mtu && maxfraglen < fragheaderlen) {
+				err = -EMSGSIZE;
+				goto error;
+			}
+
+			if (datalen > (cork->length <= mtu ? mtu : maxfraglen) - fragheaderlen) {
+				unsigned int need = (unsigned int)transhdrlen + fraggap;
+				unsigned int room = maxfraglen - fragheaderlen;
+				unsigned int trailer = (unsigned int)rt->dst.trailer_len;
+
+				/* With the clamp applied, the trailer add-back below
+				 * restores datalen to room, so skb_put() asks for
+				 * fragheaderlen + need + trailer bytes.  On the paged
+				 * path the payload is spliced by the append branch,
+				 * which is only entered while skb->len < maxfraglen,
+				 * so the allocation has to fit in maxfraglen.  On the
+				 * non-paged path
+				 * copy is room - need and the existing copy < 0 check
+				 * covers the rest, so only a room too small for need
+				 * can loop.  maxfraglen < fragheaderlen leaves room
+				 * wrapped; test it before room is used.
+				 */
+				unsigned int need_min = need ? need : 1;
+				unsigned int limit = paged ? trailer + need_min
+							   : need_min;
+
+				if (maxfraglen < fragheaderlen || room < limit) {
+					err = -EMSGSIZE;
+					goto error;
+				}
+				datalen = room - trailer;
+			}
 			fraglen = datalen + fragheaderlen;
 			pagedlen = 0;
 
