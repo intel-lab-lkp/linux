@@ -3049,8 +3049,16 @@ static int hci_resume_advertising_sync(struct hci_dev *hdev)
 		/* If current advertising instance is set to instance 0x00
 		 * then we need to re-enable it.
 		 */
-		if (hci_dev_test_and_clear_flag(hdev, HCI_LE_ADV_0))
-			err = hci_enable_ext_advertising_sync(hdev, 0x00);
+		if (hci_dev_test_and_clear_flag(hdev, HCI_LE_ADV_0)) {
+			/* Limited privacy may require a different address
+			 * if discoverability changed while paused.
+			 */
+			if (hci_dev_test_flag(hdev, HCI_LIMITED_PRIVACY))
+				err = hci_start_ext_adv_sync(hdev, 0x00);
+			else
+				err = hci_enable_ext_advertising_sync(hdev,
+								      0x00);
+		}
 	} else if (hdev->cur_adv_instance) {
 		/* Schedule for most recent instance to be restarted and begin
 		 * the software rotation loop
@@ -6882,9 +6890,12 @@ int hci_update_discoverable_sync(struct hci_dev *hdev)
 			return err;
 
 		/* Discoverable mode affects the local advertising
-		 * address in limited privacy mode.
+		 * address in limited privacy mode, unless advertising is
+		 * paused, e.g. while suspended, as it is then restarted
+		 * when resumed.
 		 */
-		if (hci_dev_test_flag(hdev, HCI_LIMITED_PRIVACY)) {
+		if (hci_dev_test_flag(hdev, HCI_LIMITED_PRIVACY) &&
+		    !hdev->advertising_paused) {
 			if (ext_adv_capable(hdev))
 				err = hci_start_ext_adv_sync(hdev, 0x00);
 			else
@@ -7395,6 +7406,12 @@ int hci_resume_sync(struct hci_dev *hdev)
 
 	/* Resume monitor filters */
 	hci_resume_monitor_sync(hdev);
+
+	/* Apply a discoverable timeout before enabling advertising. */
+	if (hdev->discov_update_pending) {
+		hdev->discov_update_pending = false;
+		hci_update_discoverable_sync(hdev);
+	}
 
 	/* Resume other advertisements */
 	hci_resume_advertising_sync(hdev);
