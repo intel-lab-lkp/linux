@@ -255,9 +255,7 @@ static void __blk_crypto_fallback_encrypt_bio(struct bio *src_bio,
 	struct bio *enc_bio;
 	unsigned int i;
 
-	skcipher_request_set_callback(ciph_req,
-			CRYPTO_TFM_REQ_MAY_BACKLOG | CRYPTO_TFM_REQ_MAY_SLEEP,
-			NULL, NULL);
+	skcipher_request_set_callback(ciph_req, 0, NULL, NULL);
 
 	memcpy(curr_dun, bc->bc_dun, sizeof(curr_dun));
 	sg_init_table(&src, 1);
@@ -384,9 +382,7 @@ static blk_status_t __blk_crypto_fallback_decrypt_bio(struct bio *bio,
 	const int data_unit_size = bc->bc_key->crypto_cfg.data_unit_size;
 	unsigned int i;
 
-	skcipher_request_set_callback(ciph_req,
-			CRYPTO_TFM_REQ_MAY_BACKLOG | CRYPTO_TFM_REQ_MAY_SLEEP,
-			NULL, NULL);
+	skcipher_request_set_callback(ciph_req, 0, NULL, NULL);
 
 	memcpy(curr_dun, bc->bc_dun, sizeof(curr_dun));
 	sg_init_table(&sg, 1);
