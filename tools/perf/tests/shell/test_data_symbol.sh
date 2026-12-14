@@ -46,7 +46,7 @@ check_result() {
 cleanup_files()
 {
 	echo "Cleaning up files..."
-	rm -f ${PERF_DATA}
+	rm -f ${PERF_DATA} ${ERR_FILE}
 }
 
 trap cleanup_files exit term int
@@ -80,12 +80,32 @@ if (($is_amd >= 1)); then
 		fi
 	fi
 
+	# Probe with a trivial workload, with the same flags as the real
+	# record below: '-C 0' needs CPU event access, denied to
+	# unprivileged users with kernel.perf_event_paranoid >= 1. An
+	# environment that cannot record at all is a skip, not a failure
+	# of the symbol resolution; failing to record the workload
+	# itself, checked below, is a failure.
+	if ! perf mem record -o /dev/null -C 0 -- true 2>/dev/null
+	then
+		echo "Skip: cannot record memory events on this system"
+		exit 2
+	fi
+
 	# perf mem/c2c internally uses IBS PMU on AMD CPU which doesn't
 	# support user/kernel filtering and per-process monitoring on older
 	# kernels, spin program on specific CPU and test in per-CPU mode.
-	perf mem record -vvv -o ${PERF_DATA} -C 0 -- taskset -c 0 $TEST_PROGRAM 2>"${ERR_FILE}"
+	perf mem record -vvv -o ${PERF_DATA} -C 0 -- taskset -c 0 $TEST_PROGRAM \
+		2>"${ERR_FILE}" || { cat "${ERR_FILE}" >&2; exit 1; }
 else
-	perf mem record -vvv --all-user -o ${PERF_DATA} -- $TEST_PROGRAM 2>"${ERR_FILE}"
+	if ! perf mem record --all-user -o /dev/null -- true 2>/dev/null
+	then
+		echo "Skip: cannot record memory events on this system"
+		exit 2
+	fi
+
+	perf mem record -vvv --all-user -o ${PERF_DATA} -- $TEST_PROGRAM \
+		2>"${ERR_FILE}" || { cat "${ERR_FILE}" >&2; exit 1; }
 fi
 
 check_result
