@@ -12,6 +12,7 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/vfs.h>
 #include <unistd.h>
@@ -652,6 +653,68 @@ TEST_F(accounting, unreserved_alloc_oom)
 	ASSERT_EQ(kernel_free_pages(&self->ksys, limit), 0);
 	ASSERT_EQ(action_free_pages(&self->sys, limit), 0);
 	ASSERT_KERNEL_MATCHES_MODEL();
+
+	ASSERT_EQ(kernel_destroy_resv_map(&self->ksys), 0);
+	ASSERT_EQ(action_destroy_resv_map(&self->sys), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	ASSERT_EQ(kernel_umount_subpool(&self->ksys), 0);
+	ASSERT_EQ(action_remove_subpool(&self->sys), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+}
+
+/*
+ * Test unreserved allocation failing due to global HugeTLB exhaustion while
+ * the subpool still has quota available (used_hpages < max_hpages) and its
+ * minimum reserve floor is already drained. On failure, alloc_hugetlb_folio()
+ * must undo the subpool usage charge taken before global allocation failed.
+ */
+TEST_F(accounting, unreserved_alloc_global_oom)
+{
+	long floor = variant->min_hpages > 0 ? variant->min_hpages : 0;
+	long outside_pages = TEST_NR_HUGEPAGES - floor;
+	size_t outside_len;
+	void *outside;
+
+	ASSERT_EQ(kernel_mount_subpool(&self->ksys, variant->min_hpages,
+				       variant->max_hpages), 0);
+	ASSERT_EQ(action_create_subpool(&self->sys, variant->min_hpages,
+					variant->max_hpages), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	ASSERT_EQ(kernel_create_resv_map(&self->ksys), 0);
+	ASSERT_EQ(action_create_resv_map(&self->sys), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	/* Drain subpool min_size reserves so the next alloc needs global. */
+	if (floor > 0) {
+		ASSERT_EQ(kernel_allocate_unreserved_pages(&self->ksys, floor),
+			  0);
+		ASSERT_EQ(action_allocate_unreserved_pages(&self->sys, floor),
+			  0);
+		ASSERT_KERNEL_MATCHES_MODEL();
+	}
+
+	/* Exhaust all remaining global hugepages outside the subpool. */
+	outside_len = (size_t)outside_pages * self->hpage_size;
+	outside = mmap(NULL, outside_len, PROT_READ | PROT_WRITE,
+		       MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB, -1, 0);
+	ASSERT_NE(outside, MAP_FAILED);
+
+	/*
+	 * Subpool quota still has room (used_hpages < max_hpages), so
+	 * hugepage_subpool_get_pages() succeeds and global allocation fails.
+	 */
+	ASSERT_EQ(kernel_allocate_unreserved_pages(&self->ksys, 1), -ENOSPC);
+
+	ASSERT_EQ(munmap(outside, outside_len), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	if (floor > 0) {
+		ASSERT_EQ(kernel_free_pages(&self->ksys, floor), 0);
+		ASSERT_EQ(action_free_pages(&self->sys, floor), 0);
+		ASSERT_KERNEL_MATCHES_MODEL();
+	}
 
 	ASSERT_EQ(kernel_destroy_resv_map(&self->ksys), 0);
 	ASSERT_EQ(action_destroy_resv_map(&self->sys), 0);
