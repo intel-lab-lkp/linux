@@ -1386,8 +1386,14 @@ void iommufd_access_notify_unmap(struct io_pagetable *iopt, unsigned long iova,
 
 	xa_lock(&ioas->iopt.access_list);
 	xa_for_each(&ioas->iopt.access_list, index, access) {
-		if (iommufd_access_is_internal(access) ||
-		    !iommufd_lock_obj(&access->obj))
+		bool locked;
+
+		if (iommufd_access_is_internal(access))
+			continue;
+		xa_lock_nested(&access->ictx->objects, SINGLE_DEPTH_NESTING);
+		locked = iommufd_lock_obj(&access->obj);
+		xa_unlock(&access->ictx->objects);
+		if (!locked)
 			continue;
 		xa_unlock(&ioas->iopt.access_list);
 
