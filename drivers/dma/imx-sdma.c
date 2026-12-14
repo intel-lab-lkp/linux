@@ -435,6 +435,7 @@ struct sdma_desc {
  * @data:		specific sdma interface structure
  * @terminate_worker:	used to call back into terminate work function
  * @terminated:		terminated list
+ * @terminate_wait:	pending descriptors include a stopped active transfer
  * @is_ram_script:	flag for script in ram
  * @n_fifos_src:	number of source device fifos
  * @n_fifos_dst:	number of destination device fifos
@@ -466,6 +467,7 @@ struct sdma_channel {
 	struct imx_dma_data		data;
 	struct work_struct		terminate_worker;
 	struct list_head                terminated;
+	bool				terminate_wait;
 	bool				is_ram_script;
 	unsigned int			n_fifos_src;
 	unsigned int			n_fifos_dst;
@@ -1178,21 +1180,33 @@ static void sdma_channel_terminate_work(struct work_struct *work)
 {
 	struct sdma_channel *sdmac = container_of(work, struct sdma_channel,
 						  terminate_worker);
+	unsigned long flags;
+	LIST_HEAD(head);
+	bool wait;
+
+	spin_lock_irqsave(&sdmac->vc.lock, flags);
+	list_splice_init(&sdmac->terminated, &head);
+	wait = sdmac->terminate_wait;
+	sdmac->terminate_wait = false;
+	spin_unlock_irqrestore(&sdmac->vc.lock, flags);
+
 	/*
 	 * According to NXP R&D team a delay of one BD SDMA cost time
 	 * (maximum is 1ms) should be added after disable of the channel
 	 * bit, to ensure SDMA core has really been stopped after SDMA
 	 * clients call .device_terminate_all.
 	 */
-	usleep_range(1000, 2000);
+	if (wait)
+		usleep_range(1000, 2000);
 
-	vchan_dma_desc_free_list(&sdmac->vc, &sdmac->terminated);
+	vchan_dma_desc_free_list(&sdmac->vc, &head);
 }
 
 static int sdma_terminate_all(struct dma_chan *chan)
 {
 	struct sdma_channel *sdmac = to_sdma_chan(chan);
 	unsigned long flags;
+	LIST_HEAD(head);
 
 	spin_lock_irqsave(&sdmac->vc.lock, flags);
 
@@ -1200,15 +1214,24 @@ static int sdma_terminate_all(struct dma_chan *chan)
 
 	if (sdmac->desc) {
 		vchan_terminate_vdesc(&sdmac->desc->vd);
-		/*
-		 * move out current descriptor into terminated list so that
-		 * it could be free in sdma_channel_terminate_work alone
-		 * later without potential involving next descriptor raised
-		 * up before the last descriptor terminated.
-		 */
-		vchan_get_all_descriptors(&sdmac->vc, &sdmac->terminated);
 		sdmac->desc = NULL;
-		schedule_work(&sdmac->terminate_worker);
+		sdmac->terminate_wait = true;
+	}
+
+	/*
+	 * Collect submitted work even if none is active. Leave prepared
+	 * descriptors on desc_allocated until submission or channel release.
+	 */
+	list_splice_tail_init(&sdmac->vc.desc_submitted, &head);
+	list_splice_tail_init(&sdmac->vc.desc_issued, &head);
+	list_splice_tail_init(&sdmac->vc.desc_completed, &head);
+	list_splice_tail_init(&sdmac->vc.desc_terminated, &head);
+	if (!list_empty(&head)) {
+		bool queue = list_empty(&sdmac->terminated);
+
+		list_splice_tail_init(&head, &sdmac->terminated);
+		if (queue)
+			schedule_work(&sdmac->terminate_worker);
 	}
 
 	spin_unlock_irqrestore(&sdmac->vc.lock, flags);
@@ -1511,6 +1534,7 @@ static void sdma_free_chan_resources(struct dma_chan *chan)
 	sdma_terminate_all(chan);
 
 	sdma_channel_synchronize(chan);
+	vchan_free_chan_resources(&sdmac->vc);
 
 	sdma_event_disable(sdmac, sdmac->event_id0);
 	if (sdmac->event_id1)
