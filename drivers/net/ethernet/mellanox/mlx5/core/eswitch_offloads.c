@@ -4636,6 +4636,13 @@ int mlx5_devlink_eswitch_mode_set(struct devlink *devlink, u16 mode,
 	if (cur_mlx5_mode == mlx5_mode)
 		goto unlock;
 
+	if (atomic64_read(&esw->mode_user_count) > 0) {
+		NL_SET_ERR_MSG_MOD(extack,
+				   "Can't change mode, E-Switch is busy");
+		err = -EBUSY;
+		goto unlock;
+	}
+
 	if (esw->offloads.num_block_mode) {
 		NL_SET_ERR_MSG_MOD(extack,
 				   "Can't change eswitch mode when IPsec SA and/or policies are configured");

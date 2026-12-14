@@ -411,6 +411,8 @@ struct mlx5_eswitch {
 	 */
 	struct rw_semaphore mode_lock;
 	atomic64_t user_count;
+	/* Users that only block the eswitch mode change */
+	atomic64_t mode_user_count;
 	wait_queue_head_t work_queue_wait;
 
 	/* QoS changes are serialized by either the shared devlink (dev->shd)
@@ -944,8 +946,8 @@ void mlx5_esw_event_notifier_unregister(struct mlx5_core_dev *dev,
 
 bool mlx5_esw_hold(struct mlx5_core_dev *dev);
 void mlx5_esw_release(struct mlx5_core_dev *dev);
-void mlx5_esw_get(struct mlx5_core_dev *dev);
-void mlx5_esw_put(struct mlx5_core_dev *dev);
+void mlx5_esw_get(struct mlx5_core_dev *dev, bool mode_only);
+void mlx5_esw_put(struct mlx5_core_dev *dev, bool mode_only);
 int mlx5_esw_try_lock(struct mlx5_eswitch *esw);
 int mlx5_esw_lock(struct mlx5_eswitch *esw);
 void mlx5_esw_lock_wait(struct mlx5_eswitch *esw);

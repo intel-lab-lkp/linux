@@ -5045,7 +5045,7 @@ int mlx5e_configure_flower(struct net_device *dev, struct mlx5e_priv *priv,
 	if (err)
 		goto esw_release;
 
-	mlx5_esw_get(priv->mdev);
+	mlx5_esw_get(priv->mdev, is_postdecrypt_chain_filter(priv, f));
 
 	rcu_read_lock();
 	flow = rhashtable_lookup(tc_ht, &f->cookie, tc_ht_params);
@@ -5091,7 +5091,7 @@ err_free:
 	mlx5e_flow_put(priv, flow);
 out:
 	mlx5e_tc_unblock_accel_offload(dev, priv);
-	mlx5_esw_put(priv->mdev);
+	mlx5_esw_put(priv->mdev, is_postdecrypt_chain_filter(priv, f));
 esw_release:
 	mlx5_esw_release(priv->mdev);
 	return err;
@@ -5134,7 +5134,7 @@ int mlx5e_delete_flower(struct net_device *dev, struct mlx5e_priv *priv,
 	mlx5e_flow_put(priv, flow);
 
 	mlx5e_tc_unblock_accel_offload(dev, priv);
-	mlx5_esw_put(priv->mdev);
+	mlx5_esw_put(priv->mdev, is_postdecrypt_chain_filter(priv, f));
 	return 0;
 
 errout:

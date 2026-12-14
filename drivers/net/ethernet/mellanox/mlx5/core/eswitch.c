@@ -2991,28 +2991,35 @@ void mlx5_esw_release(struct mlx5_core_dev *mdev)
 		up_read(&esw->mode_lock);
 }
 
+static atomic64_t *esw_user_count(struct mlx5_eswitch *esw, bool mode_only)
+{
+	return mode_only ? &esw->mode_user_count : &esw->user_count;
+}
+
 /**
  * mlx5_esw_get() - Increase esw user count.
  * @mdev: mlx5 core device.
+ * @mode_only: the user only blocks the eswitch mode change.
  */
-void mlx5_esw_get(struct mlx5_core_dev *mdev)
+void mlx5_esw_get(struct mlx5_core_dev *mdev, bool mode_only)
 {
 	struct mlx5_eswitch *esw = mdev->priv.eswitch;
 
 	if (mlx5_esw_allowed(esw))
-		atomic64_inc(&esw->user_count);
+		atomic64_inc(esw_user_count(esw, mode_only));
 }
 
 /**
  * mlx5_esw_put() - Decrease esw user count.
  * @mdev: mlx5 core device.
+ * @mode_only: the user only blocks the eswitch mode change.
  */
-void mlx5_esw_put(struct mlx5_core_dev *mdev)
+void mlx5_esw_put(struct mlx5_core_dev *mdev, bool mode_only)
 {
 	struct mlx5_eswitch *esw = mdev->priv.eswitch;
 
 	if (mlx5_esw_allowed(esw))
-		atomic64_dec_if_positive(&esw->user_count);
+		atomic64_dec_if_positive(esw_user_count(esw, mode_only));
 }
 
 /**
