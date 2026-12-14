@@ -17,11 +17,21 @@ description:
 allOf:
   - $ref: ethernet-phy.yaml#
   - $ref: /schemas/phy/phy-common-props.yaml#
+  - if:
+      not:
+        properties:
+          compatible:
+            contains:
+              const: ethernet-phy-idc0ff.04a0
+    then:
+      properties:
+        airoha,surge-5r: false
 
 properties:
   compatible:
     enum:
       - ethernet-phy-id03a2.a411
+      - ethernet-phy-idc0ff.04a0
 
   reg:
     maxItems: 1
@@ -44,6 +54,11 @@ properties:
       Documentation/devicetree/bindings/phy/phy-common-props.yaml
     deprecated: true
 
+  airoha,surge-5r:
+    type: boolean
+    description:
+      Enable the 5R surge protection mode of the AN8811HB PHY.
+
 required:
   - reg
 
@@ -61,5 +76,10 @@ examples:
             compatible = "ethernet-phy-id03a2.a411";
             reg = <1>;
             rx-polarity = <PHY_POL_INVERT>;
+        };
+        ethernet-phy@2 {
+            compatible = "ethernet-phy-idc0ff.04a0";
+            reg = <2>;
+            airoha,surge-5r;
         };
     };
