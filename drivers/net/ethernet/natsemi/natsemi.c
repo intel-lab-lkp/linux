@@ -669,7 +669,7 @@ static ssize_t natsemi_show_dspcfg_workaround(struct device *dev,
 				  	      struct device_attribute *attr,
 					      char *buf)
 {
-	struct netdev_private *np = netdev_priv(to_net_dev(dev));
+	struct netdev_private *np = netdev_priv(dev_get_drvdata(dev));
 
 	return sprintf(buf, "%s\n", np->dspcfg_workaround ? "on" : "off");
 }
@@ -678,7 +678,7 @@ static ssize_t natsemi_set_dspcfg_workaround(struct device *dev,
 					     struct device_attribute *attr,
 					     const char *buf, size_t count)
 {
-	struct netdev_private *np = netdev_priv(to_net_dev(dev));
+	struct netdev_private *np = netdev_priv(dev_get_drvdata(dev));
 	int new_setting;
 	unsigned long flags;
 
