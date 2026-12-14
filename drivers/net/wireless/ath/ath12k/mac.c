@@ -11886,8 +11886,45 @@ ath12k_mac_update_vif_chan(struct ath12k *ar,
 	int ret;
 	int i;
 	bool monitor_vif = false;
+	unsigned long stopped = 0;
 
 	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
+
+	/* Take every AP vdev that is up down and stop it before any of them
+	 * starts on the new channel, as a fresh start of the radio does.
+	 * When several AP vdevs of one radio are restarted in place, QCN9274
+	 * firmware sends no beacon on any of them after the switch. MLD
+	 * links keep the restart, as this was not tested with MLO.
+	 */
+	for (i = 0; i < n_vifs && i < BITS_PER_LONG; i++) {
+		vif = vifs[i].vif;
+		ahvif = ath12k_vif_to_ahvif(vif);
+		if (ahvif->vdev_type != WMI_VDEV_TYPE_AP ||
+		    ieee80211_vif_is_mld(vif))
+			continue;
+
+		link_id = vifs[i].link_conf->link_id;
+		arvif = wiphy_dereference(ath12k_ar_to_hw(ar)->wiphy,
+					  ahvif->link[link_id]);
+		if (!arvif || !arvif->is_started || !arvif->is_up)
+			continue;
+
+		ret = ath12k_wmi_vdev_down(ar, arvif->vdev_id);
+		if (ret) {
+			ath12k_warn(ab, "failed to down vdev %d: %d\n",
+				    arvif->vdev_id, ret);
+			continue;
+		}
+
+		ret = ath12k_mac_vdev_stop(arvif);
+		if (ret) {
+			ath12k_warn(ab, "failed to stop vdev %d: %d\n",
+				    arvif->vdev_id, ret);
+			continue;
+		}
+
+		stopped |= BIT(i);
+	}
 
 	for (i = 0; i < n_vifs; i++) {
 		vif = vifs[i].vif;
@@ -11921,7 +11958,25 @@ ath12k_mac_update_vif_chan(struct ath12k *ar,
 		/* Firmware expect vdev_restart only if vdev is up.
 		 * If vdev is down then it expect vdev_stop->vdev_start.
 		 */
-		if (arvif->is_up) {
+		if (i < BITS_PER_LONG && (stopped & BIT(i))) {
+			ret = ath12k_mac_vdev_start(arvif, vifs[i].new_ctx);
+			if (ret) {
+				ath12k_warn(ab, "failed to start vdev %d: %d\n",
+					    arvif->vdev_id, ret);
+				continue;
+			}
+
+			/* as enabling the beacon does after the first start */
+			ret = ath12k_mac_set_he_txbf_conf(arvif);
+			if (ret)
+				ath12k_warn(ab, "failed to set HE TXBF config for vdev %d: %d\n",
+					    arvif->vdev_id, ret);
+
+			ret = ath12k_mac_set_eht_txbf_conf(arvif);
+			if (ret)
+				ath12k_warn(ab, "failed to set EHT TXBF config for vdev %d: %d\n",
+					    arvif->vdev_id, ret);
+		} else if (arvif->is_up) {
 			ret = ath12k_mac_vdev_restart(arvif, vifs[i].new_ctx);
 			if (ret) {
 				ath12k_warn(ab, "failed to restart vdev %d: %d\n",
