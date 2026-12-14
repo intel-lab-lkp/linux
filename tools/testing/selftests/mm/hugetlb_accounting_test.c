@@ -6,8 +6,10 @@
  */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <linux/compiler.h>
 #include <linux/magic.h>
 #include <mm/hugepage_settings.h>
+#include <pthread.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -946,6 +948,81 @@ TEST_F(accounting, unallocate_to_reserve_pinned)
 	/* Releasing the detached pin before unmount isolates underflow. */
 	ASSERT_EQ(kernel_unpin_detached_pages(&self->ksys, 1), 0);
 	ASSERT_EQ(action_unpin_detached_pages(&self->sys, 1), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	ASSERT_EQ(kernel_umount_subpool(&self->ksys), 0);
+	ASSERT_EQ(action_remove_subpool(&self->sys), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+}
+
+#define COW_RACE_ITERS 1000
+
+struct mmap_lock_hammer_ctx {
+	bool stop;
+};
+
+static void *mmap_lock_hammer_fn(void *arg)
+{
+	struct mmap_lock_hammer_ctx *ctx = arg;
+	void *p;
+
+	while (!READ_ONCE(ctx->stop)) {
+		p = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+			 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		if (p != MAP_FAILED)
+			munmap(p, 4096);
+	}
+
+	return NULL;
+}
+
+/*
+ * Test failed CoW allocation rollback on a MAP_PRIVATE|MAP_NORESERVE mapping.
+ * Concurrent mmap/munmap in a worker thread contends on mmap_write_lock so
+ * hugetlb_wp() under FAULT_FLAG_VMA_LOCK hits VM_FAULT_RETRY in
+ * __vmf_anon_prepare() after alloc_hugetlb_folio() already consumed a subpool
+ * reserve. Rollback via restore_reserve_on_error() must return the subpool
+ * reservation rather than leaking it as a global reservation.
+ */
+TEST_F(accounting, private_unreserved_alloc_rollback)
+{
+	struct mmap_lock_hammer_ctx ctx;
+	pthread_t worker;
+	void *addr;
+	long i;
+
+	ASSERT_EQ(kernel_mount_subpool(&self->ksys, variant->min_hpages,
+				       variant->max_hpages), 0);
+	ASSERT_EQ(action_create_subpool(&self->sys, variant->min_hpages,
+					variant->max_hpages), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	ASSERT_EQ(kernel_create_resv_map(&self->ksys), 0);
+	ASSERT_EQ(action_create_resv_map(&self->sys), 0);
+	ASSERT_EQ(kernel_allocate_unreserved_pages(&self->ksys, 1), 0);
+	ASSERT_EQ(action_allocate_unreserved_pages(&self->sys, 1), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	ctx.stop = false;
+	ASSERT_EQ(pthread_create(&worker, NULL, mmap_lock_hammer_fn, &ctx), 0);
+
+	for (i = 0; i < COW_RACE_ITERS; i++) {
+		addr = mmap(NULL, self->hpage_size, PROT_READ | PROT_WRITE,
+			    MAP_PRIVATE | MAP_NORESERVE, self->ksys.rm->fd, 0);
+		ASSERT_NE(addr, MAP_FAILED);
+
+		ASSERT_EQ(READ_ONCE(*(char *)addr), 0);
+		WRITE_ONCE(*(char *)addr, 1);
+
+		ASSERT_EQ(munmap(addr, self->hpage_size), 0);
+	}
+
+	WRITE_ONCE(ctx.stop, true);
+	ASSERT_EQ(pthread_join(worker, NULL), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	ASSERT_EQ(kernel_destroy_resv_map(&self->ksys), 0);
+	ASSERT_EQ(action_destroy_resv_map(&self->sys), 0);
 	ASSERT_KERNEL_MATCHES_MODEL();
 
 	ASSERT_EQ(kernel_umount_subpool(&self->ksys), 0);
