@@ -17,6 +17,10 @@ description:
   can be assigned to either I2C controller.
   RTL9607C SoCs have equal capabilities but each controller only supports 1
   SCL/SDA line.
+  RTL9330 SoCs have four independent masters with dedicated SCL/SDA pairs.
+  Each master is represented by a controller node containing its I2C clients
+  directly, without an intermediate SDA channel node. Its reg property is
+  the switch-core-relative offset of that master's MST_CTRL_0 register.
 
 properties:
   compatible:
@@ -33,9 +37,15 @@ properties:
               - realtek,rtl9312-i2c
               - realtek,rtl9313-i2c
           - const: realtek,rtl9310-i2c
+      - items:
+          - enum:
+              - realtek,rtl9332-i2c
+              - realtek,rtl9335-i2c
+          - const: realtek,rtl9330-i2c
       - enum:
           - realtek,rtl9301-i2c
           - realtek,rtl9310-i2c
+          - realtek,rtl9330-i2c
           - realtek,rtl9607-i2c
 
   reg:
@@ -57,20 +67,41 @@ properties:
   clocks:
     maxItems: 1
 
-patternProperties:
-  '^i2c@[0-9ab]$':
-    $ref: /schemas/i2c/i2c-controller.yaml
-    unevaluatedProperties: false
-
-    properties:
-      reg:
-        description: The SDA line number associated with the I2C bus.
-        maxItems: 1
-
-    required:
-      - reg
-
 allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: realtek,rtl9330-i2c
+    then:
+      allOf:
+        - $ref: /schemas/i2c/i2c-controller.yaml#
+      properties:
+        reg:
+          items:
+            - description: Offset of this master's MST_CTRL_0 register.
+              items:
+                - enum: [0x1004, 0x1008, 0x100c, 0x1010]
+        clock-frequency:
+          enum: [50000, 100000, 400000]
+          default: 100000
+        realtek,scl: false
+      patternProperties:
+        '^i2c@[0-9ab]$': false
+    else:
+      patternProperties:
+        '^i2c@[0-9ab]$':
+          $ref: /schemas/i2c/i2c-controller.yaml
+          unevaluatedProperties: false
+
+          properties:
+            reg:
+              description: The SDA line number associated with the I2C bus.
+              maxItems: 1
+
+          required:
+            - reg
+
   - if:
       properties:
         compatible:
@@ -101,7 +132,7 @@ required:
   - compatible
   - reg
 
-additionalProperties: false
+unevaluatedProperties: false
 
 examples:
   - |
@@ -115,5 +146,25 @@ examples:
         reg = <2>;
         #address-cells = <1>;
         #size-cells = <0>;
+      };
+    };
+  - |
+    syscon@2000000 {
+      compatible = "syscon", "simple-mfd";
+      reg = <0x02000000 0x00300000>;
+      #address-cells = <1>;
+      #size-cells = <0>;
+
+      i2c@1004 {
+        compatible = "realtek,rtl9335-i2c", "realtek,rtl9330-i2c";
+        reg = <0x1004>;
+        #address-cells = <1>;
+        #size-cells = <0>;
+        clock-frequency = <100000>;
+
+        temperature-sensor@48 {
+          compatible = "national,lm75";
+          reg = <0x48>;
+        };
       };
     };
