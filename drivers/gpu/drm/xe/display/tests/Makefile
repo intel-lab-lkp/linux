@@ -10,4 +10,5 @@ $(obj)/i915-display/tests/%.o: $(srctree)/drivers/gpu/drm/i915/display/tests/%.c
 
 obj-$(CONFIG_DRM_XE_KUNIT_TEST) += xe_display_test.o
 xe_display_test-y = \
-		i915-display/tests/intel_dp_link_test.o
+		i915-display/tests/intel_dp_link_test.o \
+		i915-display/tests/intel_dp_msa_wa_test.o
