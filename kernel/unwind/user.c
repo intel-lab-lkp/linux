@@ -175,6 +175,11 @@ static int unwind_user_next_common(struct unwind_user_state *state,
 		if (!add_user_off(cfa, frame->sp_off, state->ws, &sp))
 			return -EINVAL;
 		break;
+	case UNWIND_USER_REG_REGISTER:
+		if (!state->regs_valid ||
+		    unwind_user_get_reg(state, &sp, frame->sp_reg))
+			return -EINVAL;
+		break;
 	default:
 		if (unwind_user_read_reg(state, frame->sp_rule, cfa,
 					 frame->sp_off, &sp))
@@ -203,6 +208,11 @@ static int unwind_user_next_common(struct unwind_user_state *state,
 			return -EINVAL;
 		ra = state->ra;
 		break;
+	case UNWIND_USER_REG_REGISTER:
+		if (!state->regs_valid ||
+		    unwind_user_get_reg(state, &ra, frame->ra_reg))
+			return -EINVAL;
+		break;
 	case UNWIND_USER_REG_UNDEFINED:
 		state->done = true;
 		return -ENOENT;
@@ -224,6 +234,11 @@ static int unwind_user_next_common(struct unwind_user_state *state,
 	case UNWIND_USER_REG_SAME:
 		fp = state->fp;
 		break;
+	case UNWIND_USER_REG_REGISTER:
+		if (!state->regs_valid ||
+		    unwind_user_get_reg(state, &fp, frame->fp_reg))
+			fp = 0;
+		break;
 	case UNWIND_USER_REG_UNDEFINED:
 		fp = 0;
 		break;
@@ -241,6 +256,7 @@ static int unwind_user_next_common(struct unwind_user_state *state,
 		state->nr_signals++;
 	state->signal = signal;
 	state->ra_valid = false;
+	state->regs_valid = false;
 	state->topmost = false;
 	return 0;
 }
@@ -343,15 +359,12 @@ static int unwind_user_start(struct unwind_user_state *state)
 		state->available_types |= UNWIND_USER_TYPE_FP;
 
 	state->ip = instruction_pointer(regs);
-	state->sp = user_stack_pointer(regs);
-	state->fp = unwind_user_frame_pointer(regs);
-	state->ra_valid = unwind_user_link_register(regs, &state->ra);
 	state->ws = unwind_user_word_size(regs);
 	if (!state->ws) {
 		state->done = true;
 		return -EINVAL;
 	}
-	state->sp_valid = true;
+	unwind_user_init_regs(state, regs);
 	state->topmost = true;
 
 	return 0;

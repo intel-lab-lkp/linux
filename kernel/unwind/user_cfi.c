@@ -476,6 +476,8 @@ static enum unwind_user_reg_rule cfi_to_user_reg_rule(u8 reg_rule)
 		return UNWIND_USER_REG_SP_OFFSET;
 	case DWARF_CFI_RULE_VAL_OFFSET:
 		return UNWIND_USER_REG_VAL_OFFSET;
+	case DWARF_CFI_RULE_REGISTER:
+		return UNWIND_USER_REG_REGISTER;
 	default:
 		return UNWIND_USER_REG_UNDEFINED;
 	}
@@ -557,16 +559,15 @@ int unwind_user_next_cfi(struct unwind_user_state *state,
 	}
 
 	/*
-	 * Generic user unwinding tracks SP, FP, and default RA rather than
-	 * arbitrary GPRs. Reject unsupported CFA/SP/RA rules so callers may
-	 * fall back to FP, while degrading FP REGISTER rules to UNDEFINED
-	 * (fp = 0) to avoid truncating an otherwise valid walk.
+	 * Reject unsupported CFA, SP, and RA rules so callers may fall back to
+	 * FP. Register rules for SP, FP, and RA are forwarded to
+	 * unwind_user_next_common(), which resolves them via
+	 * unwind_user_get_reg() when state->regs_valid is set (and degrades
+	 * unresolvable FP register rules to fp = 0).
 	 */
 	if (row.cfa_rule == DWARF_CFI_CFA_UNDEFINED ||
 	    row.cfa_rule == DWARF_CFI_CFA_REGISTER ||
-	    row.sp_rule == DWARF_CFI_RULE_REGISTER ||
 	    row.sp_rule == DWARF_CFI_RULE_UNDEFINED ||
-	    row.ra_rule == DWARF_CFI_RULE_REGISTER ||
 	    row.ra_rule == DWARF_CFI_RULE_VAL_OFFSET)
 		return -EINVAL;
 
@@ -577,8 +578,11 @@ int unwind_user_next_cfi(struct unwind_user_state *state,
 		.ra_off		= row.ra_off,
 		.cfa_rule	= cfi_to_user_cfa_rule(row.cfa_rule),
 		.sp_rule	= cfi_to_user_reg_rule(row.sp_rule),
+		.sp_reg		= row.sp_reg,
 		.fp_rule	= cfi_to_user_reg_rule(row.fp_rule),
+		.fp_reg		= row.fp_reg,
 		.ra_rule	= cfi_to_user_reg_rule(row.ra_rule),
+		.ra_reg		= row.ra_reg,
 		.ra_signed	= row.ra_signed,
 	};
 	*out_signal = row.signal;

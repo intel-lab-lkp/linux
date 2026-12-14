@@ -3,8 +3,10 @@
 #define _LINUX_UNWIND_USER_TYPES_H
 
 #include <linux/bits.h>
+#include <linux/stddef.h>
 #include <linux/types.h>
 #include <linux/unwind_dwarf_cfi.h>
+#include <asm/unwind_user_types.h>
 
 struct mm_struct;
 
@@ -70,6 +72,7 @@ enum unwind_user_cfa_rule {
  * @UNWIND_USER_REG_FP_OFFSET: Saved relative to FP at *(FP + off).
  * @UNWIND_USER_REG_SP_OFFSET: Saved relative to SP at *(SP + off).
  * @UNWIND_USER_REG_VAL_OFFSET: Value is CFA + off; only used for SP.
+ * @UNWIND_USER_REG_REGISTER: Saved in another register (DW_CFA_register).
  * @UNWIND_USER_REG_UNDEFINED: Explicitly undefined (marks bottom of stack for
  *                             RA, or untracked/zeroed for FP).
  */
@@ -79,6 +82,7 @@ enum unwind_user_reg_rule {
 	UNWIND_USER_REG_FP_OFFSET,
 	UNWIND_USER_REG_SP_OFFSET,
 	UNWIND_USER_REG_VAL_OFFSET,
+	UNWIND_USER_REG_REGISTER,
 	UNWIND_USER_REG_UNDEFINED,
 };
 
@@ -90,8 +94,14 @@ enum unwind_user_reg_rule {
  * @ra_off: Byte offset used to load saved RA when @ra_rule is an offset rule.
  * @cfa_rule: CFA computation mode (&enum unwind_user_cfa_rule).
  * @sp_rule: Recovery rule for SP (&enum unwind_user_reg_rule).
+ * @sp_reg: DWARF register number holding saved SP when @sp_rule is
+ *          %UNWIND_USER_REG_REGISTER.
  * @fp_rule: Recovery rule for FP (&enum unwind_user_reg_rule).
+ * @fp_reg: DWARF register number holding saved FP when @fp_rule is
+ *          %UNWIND_USER_REG_REGISTER.
  * @ra_rule: Recovery rule for RA (&enum unwind_user_reg_rule).
+ * @ra_reg: DWARF register number holding saved RA when @ra_rule is
+ *          %UNWIND_USER_REG_REGISTER.
  * @ra_signed: True if the recovered RA carries an AArch64 PAC signature.
  */
 struct unwind_user_frame {
@@ -101,8 +111,11 @@ struct unwind_user_frame {
 	s32 ra_off;
 	u8 cfa_rule;
 	u8 sp_rule;
+	u8 sp_reg;
 	u8 fp_rule;
+	u8 fp_reg;
 	u8 ra_rule;
+	u8 ra_reg;
 	bool ra_signed;
 };
 
@@ -142,10 +155,23 @@ struct unwind_user_cfi_table {
 
 #define UNWIND_USER_MAX_SIGNALS	4U
 
+/*
+ * ARCH_UNWIND_USER_REGS - Member declarations of struct unwind_user_regs
+ *
+ * An architecture may define this in <asm/unwind_user_types.h> to extend the
+ * register state, e.g. to provide all registers an unwind rule can refer to.
+ * Must include sp, fp, and ra, which the generic code accesses, and which
+ * may alias other members.
+ *
+ * The register state is populated by unwind_user_init_regs() and, in a frame
+ * interrupted by a signal, by unwind_user_sigreturn().
+ */
+
 /**
  * struct unwind_user_state - Iteration state for a user-space stack walk
  * @ip: Current frame's user instruction pointer.
- * @sp: Current frame's user stack pointer.
+ * @sp: Current frame's user stack pointer (part of &struct unwind_user_regs
+ *      @regs, which architectures may extend via ARCH_UNWIND_USER_REGS).
  * @fp: Current frame's user frame pointer.
  * @ra: Link register value for leaf/topmost frames when @ra_valid is true.
  * @ws: User word size in bytes (4 for compat 32-bit tasks, 8 for 64-bit tasks).
@@ -156,6 +182,9 @@ struct unwind_user_cfi_table {
  * @sp_valid: True if @sp holds the exact stack pointer of the current frame;
  *            false after an architectural FP step that only establishes a lower
  *            bound on the caller's SP.
+ * @regs_valid: True if all registers of @regs hold their values at the time
+ *              the current frame was interrupted, i.e. for the topmost frame
+ *              and for a frame interrupted by a signal.
  * @signal: True if the current frame was entered from a signal trampoline, so
  *          @ip points directly at the interrupted instruction rather than
  *          immediately after a call instruction.
@@ -164,15 +193,24 @@ struct unwind_user_cfi_table {
  */
 struct unwind_user_state {
 	unsigned long				ip;
-	unsigned long				sp;
-	unsigned long				fp;
-	unsigned long				ra;
+#ifdef ARCH_UNWIND_USER_REGS
+	/* private: */
+	struct_group_tagged(unwind_user_regs, regs, ARCH_UNWIND_USER_REGS);
+	/* public: */
+#else
+	struct_group_tagged(unwind_user_regs, regs,
+		unsigned long			sp;
+		unsigned long			fp;
+		unsigned long			ra;
+	);
+#endif
 	unsigned int				ws;
 	enum unwind_user_type			current_type;
 	unsigned int				available_types;
 	unsigned int				nr_signals;
 	bool					ra_valid;
 	bool					sp_valid;
+	bool					regs_valid;
 	bool					signal;
 	bool					topmost;
 	bool					done;
