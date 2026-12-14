@@ -168,6 +168,14 @@ static int ntfs_parse_param(struct fs_context *fc, struct fs_parameter *param)
 		break;
 	case Opt_nls:
 	case Opt_charset:
+		if (fc->purpose == FS_CONTEXT_FOR_RECONFIGURE) {
+			if (!strcmp(param->string,
+				    NTFS_SB(fc->root->d_sb)->nls_map->charset))
+				break;
+			ntfs_warning(fc->root->d_sb,
+				     "Cannot change iocharset on remount.");
+			return -EINVAL;
+		}
 		if (vol->nls_map)
 			unload_nls(vol->nls_map);
 		vol->nls_map = load_nls(param->string);
@@ -295,6 +303,30 @@ static int ntfs_parse_param(struct fs_context *fc, struct fs_parameter *param)
 	return 0;
 }
 
+static const unsigned int ntfs_option_flags[] = {
+	NV_ShowSystemFiles, NV_CaseSensitive, NV_SysImmutable,
+	NV_ShowHiddenFiles, NV_HideDotFiles, NV_CheckWindowsNames, NV_Discard,
+	NV_DisableSparse, NV_NativeSymlinkRel, NV_SymlinkNative,
+	NV_StreamsWindows,
+};
+
+static void ntfs_copy_options(struct ntfs_volume *to,
+			      const struct ntfs_volume *from)
+{
+	int i;
+
+	to->uid = from->uid;
+	to->gid = from->gid;
+	to->fmask = from->fmask;
+	to->dmask = from->dmask;
+	to->on_errors = from->on_errors;
+	to->mft_zone_multiplier = from->mft_zone_multiplier;
+	to->preallocated_size = from->preallocated_size;
+	for (i = 0; i < ARRAY_SIZE(ntfs_option_flags); i++)
+		assign_bit(ntfs_option_flags[i], &to->flags,
+			   test_bit(ntfs_option_flags[i], &from->flags));
+}
+
 static int ntfs_sync_volume_dirty_state(struct ntfs_volume *vol);
 
 static int ntfs_reconfigure(struct fs_context *fc)
@@ -304,6 +336,11 @@ static int ntfs_reconfigure(struct fs_context *fc)
 	int err;
 
 	ntfs_debug("Entering with remount");
+
+	if (NVolCaseSensitive(fc->s_fs_info) != NVolCaseSensitive(vol)) {
+		ntfs_warning(sb, "Cannot change case sensitivity on remount.");
+		return -EINVAL;
+	}
 
 	err = sync_filesystem(sb);
 	if (err) {
@@ -413,6 +450,17 @@ static int ntfs_reconfigure(struct fs_context *fc)
 				return err;
 			}
 		}
+	}
+
+	ntfs_copy_options(vol, fc->s_fs_info);
+	if (fc->sb_flags & SB_POSIXACL)
+		sb->s_flags |= SB_POSIXACL;
+	if (NVolDisableSparse(vol))
+		vol->preallocated_size = 0;
+	if (NVolDiscard(vol) && !bdev_max_discard_sectors(sb->s_bdev)) {
+		ntfs_warning(sb,
+			"Discard requested but device does not support discard.  Discard disabled.");
+		NVolClearDiscard(vol);
 	}
 
 	ntfs_debug("Done.");
@@ -3008,6 +3056,8 @@ static int ntfs_init_fs_context(struct fs_context *fc)
 
 	NVolSetShowHiddenFiles(vol);
 	NVolSetCaseSensitive(vol);
+	if (fc->purpose == FS_CONTEXT_FOR_RECONFIGURE)
+		ntfs_copy_options(vol, NTFS_SB(fc->root->d_sb));
 	init_rwsem(&vol->mftbmp_lock);
 	init_rwsem(&vol->lcnbmp_lock);
 	mutex_init(&vol->volume_label_lock);
