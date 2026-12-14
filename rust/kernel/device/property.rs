@@ -44,6 +44,7 @@ impl FwNode {
     /// - They relinquish that increment. That is, if there is only one
     ///   increment, callers must not use the underlying object anymore -- it is
     ///   only safe to do so via the newly created `ARef<FwNode>`.
+    #[inline]
     unsafe fn from_raw(raw: *mut bindings::fwnode_handle) -> ARef<Self> {
         // SAFETY: As per the safety requirements of this function:
         // - `NonNull::new_unchecked`:
@@ -59,11 +60,13 @@ impl FwNode {
     }
 
     /// Obtain the raw `struct fwnode_handle *`.
+    #[inline]
     pub(crate) fn as_raw(&self) -> *mut bindings::fwnode_handle {
         self.0.get()
     }
 
     /// Returns `true` if `&self` is an OF node, `false` otherwise.
+    #[inline]
     pub fn is_of_node(&self) -> bool {
         // SAFETY: The type invariant of `Self` guarantees that `self.as_raw() is a pointer to a
         // valid `struct fwnode_handle`.
@@ -97,12 +100,14 @@ impl FwNode {
     }
 
     /// Checks if property is present or not.
+    #[inline]
     pub fn property_present(&self, name: &CStr) -> bool {
         // SAFETY: By the invariant of `CStr`, `name` is null-terminated.
         unsafe { bindings::fwnode_property_present(self.as_raw().cast_const(), name.as_char_ptr()) }
     }
 
     /// Returns firmware property `name` boolean value.
+    #[inline]
     pub fn property_read_bool(&self, name: &CStr) -> bool {
         // SAFETY:
         // - `name` is non-null and null-terminated.
@@ -201,6 +206,7 @@ impl FwNode {
     }
 
     /// Returns first matching named child node handle.
+    #[inline]
     pub fn get_child_by_name(&self, name: &CStr) -> Option<ARef<Self>> {
         // SAFETY: `self` and `name` are valid by their type invariants.
         let child =
@@ -322,6 +328,7 @@ pub enum NArgs<'a> {
 pub struct FwNodeReferenceArgs(bindings::fwnode_reference_args);
 
 impl Drop for FwNodeReferenceArgs {
+    #[inline]
     fn drop(&mut self) {
         if !self.0.fwnode.is_null() {
             // SAFETY:
@@ -336,6 +343,7 @@ impl Drop for FwNodeReferenceArgs {
 
 impl FwNodeReferenceArgs {
     /// Returns the slice of reference arguments.
+    #[inline]
     pub fn as_slice(&self) -> &[u64] {
         // SAFETY: As per the safety invariant of `FwNodeReferenceArgs`, `nargs`
         // is the minimum number of elements in `args` that is valid.
@@ -343,11 +351,13 @@ impl FwNodeReferenceArgs {
     }
 
     /// Returns the number of reference arguments.
+    #[inline]
     pub fn len(&self) -> usize {
         self.0.nargs as usize
     }
 
     /// Returns `true` if there are no reference arguments.
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.0.nargs == 0
     }
@@ -361,12 +371,14 @@ impl fmt::Debug for FwNodeReferenceArgs {
 
 // SAFETY: Instances of `FwNode` are always reference-counted.
 unsafe impl crate::sync::aref::AlwaysRefCounted for FwNode {
+    #[inline]
     fn inc_ref(&self) {
         // SAFETY: The existence of a shared reference guarantees that the
         // refcount is non-zero.
         unsafe { bindings::fwnode_handle_get(self.as_raw()) };
     }
 
+    #[inline]
     unsafe fn dec_ref(obj: ptr::NonNull<Self>) {
         // SAFETY: The safety requirements guarantee that the refcount is
         // non-zero.
