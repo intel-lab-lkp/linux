@@ -15,6 +15,8 @@
 #include <linux/virtio_vsock.h>
 #include <linux/vhost.h>
 #include <linux/hashtable.h>
+#include <linux/memcontrol.h>
+#include <linux/sched/mm.h>
 
 #include <net/af_vsock.h>
 #include "vhost.h"
@@ -522,8 +524,20 @@ static void vhost_vsock_handle_tx_kick(struct vhost_work *work)
 						 dev);
 	int head, pkts = 0, total_len = 0;
 	unsigned int out, in;
+	struct mem_cgroup *memcg = NULL, *old_memcg = NULL;
+	bool kthread = current->flags & PF_KTHREAD;
 	struct sk_buff *skb;
 	bool added = false;
+
+	/* A kthread worker (fork_owner disabled) has no memcg of its own, so
+	 * charge the device owner explicitly, as the vhost_task worker is
+	 * charged implicitly. This covers the skbs allocated here and any
+	 * receive-queue collapse done while delivering them.
+	 */
+	if (kthread) {
+		memcg = get_mem_cgroup_from_mm(vsock->dev.mm);
+		old_memcg = set_active_memcg(memcg);
+	}
 
 	mutex_lock(&vq->mutex);
 
@@ -590,6 +604,11 @@ no_more_replies:
 
 out:
 	mutex_unlock(&vq->mutex);
+
+	if (kthread) {
+		set_active_memcg(old_memcg);
+		mem_cgroup_put(memcg);
+	}
 }
 
 static void vhost_vsock_handle_rx_kick(struct vhost_work *work)
