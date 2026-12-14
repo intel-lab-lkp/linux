@@ -603,6 +603,8 @@ static int svm_enable_virtualization_cpu(void)
 		__svm_write_tsc_multiplier(SVM_TSC_RATIO_DEFAULT);
 	}
 
+	sev_enable_idle_wakeup_icr();
+
 	svm_init_os_visible_workarounds();
 
 	svm_init_erratum_383();
@@ -3870,6 +3872,9 @@ static int svm_handle_exit(struct kvm_vcpu *vcpu, fastpath_t exit_fastpath)
 		return 0;
 	}
 
+	if (svm_is_smt_prot_exit(svm->vmcb->control.exit_code))
+		return 1;
+
 	if (exit_fastpath != EXIT_FASTPATH_NONE)
 		return 1;
 
@@ -4788,7 +4793,13 @@ static __no_kcsan fastpath_t svm_vcpu_run(struct kvm_vcpu *vcpu, u64 run_flags)
 		vcpu->arch.nested_run_pending = 0;
 	}
 
-	if (!svm_is_vmrun_failure(svm->vmcb->control.exit_code)) {
+	/*
+	 * VMRUN can exit with an SMT Protection exit code without entering
+	 * guest mode.  Keep the pending TLB flush, RAP clear and dirty VMCB
+	 * state for the retried VMRUN.
+	 */
+	if (!svm_is_vmrun_failure(svm->vmcb->control.exit_code) &&
+	    !svm_is_smt_prot_exit(svm->vmcb->control.exit_code)) {
 		this_cpu_ptr(&svm_data)->flush_all_asids = false;
 		svm->vmcb->control.tlb_ctl = TLB_CONTROL_DO_NOTHING;
 
