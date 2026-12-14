@@ -74,7 +74,7 @@ int relocate_vma_down(struct vm_area_struct *vma, unsigned long shift)
 		goto err_unacct;
 	}
 
-	tlb_gather_mmu(&tlb, mm);
+	tlb_gather_mmu_vma(&tlb, vma);
 	next = vma_next(&vmi);
 	if (new_end > old_start) {
 		/*

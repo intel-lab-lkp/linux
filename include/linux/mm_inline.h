@@ -813,6 +813,16 @@ static inline bool mm_tlb_flush_pending(const struct mm_struct *mm)
 	return atomic_read(&mm->tlb_flush_pending);
 }
 
+/* As with mm_tlb_flush_pending(), query after taking the relevant PTL. */
+static inline bool vma_tlb_flush_pending(const struct vm_area_struct *vma)
+{
+#ifdef CONFIG_VMA_TLB_FLUSH_PENDING
+	return atomic_read(&vma->tlb_flush_pending);
+#else
+	return mm_tlb_flush_pending(vma->vm_mm);
+#endif
+}
+
 static inline bool mm_tlb_flush_nested(const struct mm_struct *mm)
 {
 	/*
@@ -866,7 +876,7 @@ static inline void sync_tlb_flush_for_bbm_range(struct vm_area_struct *vma,
 						unsigned long start, unsigned long size)
 {
 #ifdef CONFIG_ARCH_NEEDS_TLB_FLUSH_FOR_BBM
-	if (unlikely(mm_tlb_flush_pending(vma->vm_mm)))
+	if (unlikely(vma_tlb_flush_pending(vma)))
 		flush_tlb_range(vma, start, start + size);
 #endif
 }

@@ -80,6 +80,9 @@ static void vm_area_init_from(const struct vm_area_struct *src,
 #ifdef __HAVE_PFNMAP_TRACKING
 	dest->pfnmap_track_ctx = NULL;
 #endif
+#ifdef CONFIG_VMA_TLB_FLUSH_PENDING
+	atomic_set(&dest->tlb_flush_pending, 0);
+#endif
 }
 
 #ifdef __HAVE_PFNMAP_TRACKING

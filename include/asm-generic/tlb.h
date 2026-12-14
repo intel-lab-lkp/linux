@@ -338,6 +338,10 @@ struct mmu_gather {
 	unsigned int page_size;
 #endif
 #endif
+
+#ifdef CONFIG_VMA_TLB_FLUSH_PENDING
+	struct vm_area_struct	*vma;
+#endif
 };
 
 void tlb_flush_mmu(struct mmu_gather *tlb);
@@ -503,6 +507,25 @@ static inline unsigned long tlb_get_unmap_size(struct mmu_gather *tlb)
 	return 1UL << tlb_get_unmap_shift(tlb);
 }
 
+#ifdef CONFIG_VMA_TLB_FLUSH_PENDING
+static inline void tlb_track_vma(struct mmu_gather *tlb, struct vm_area_struct *vma)
+{
+	WARN_ON(tlb->vma);
+	tlb->vma = vma;
+	atomic_inc(&vma->tlb_flush_pending);
+}
+
+static inline void tlb_untrack_vma(struct mmu_gather *tlb, struct vm_area_struct *vma)
+{
+	WARN_ON(tlb->vma != vma);
+	tlb->vma = NULL;
+	atomic_dec(&vma->tlb_flush_pending);
+}
+#else
+static inline void tlb_track_vma(struct mmu_gather *tlb, struct vm_area_struct *vma) {}
+static inline void tlb_untrack_vma(struct mmu_gather *tlb, struct vm_area_struct *vma) {}
+#endif
+
 /*
  * In the case of tlb vma handling, we can optimise these away in the
  * case where we're doing a full MM flush.  When we're doing a munmap,
@@ -513,6 +536,7 @@ static inline void tlb_start_vma(struct mmu_gather *tlb, struct vm_area_struct *
 	if (tlb->fullmm)
 		return;
 
+	tlb_track_vma(tlb, vma);
 	tlb_update_vma_flags(tlb, vma);
 #ifndef CONFIG_MMU_GATHER_NO_FLUSH_CACHE
 	flush_cache_range(vma, vma->vm_start, vma->vm_end);
@@ -531,6 +555,7 @@ static inline void tlb_end_vma(struct mmu_gather *tlb, struct vm_area_struct *vm
 	 * this.
 	 */
 	tlb_flush_mmu_tlbonly(tlb);
+	tlb_untrack_vma(tlb, vma);
 }
 
 static inline void tlb_free_vmas(struct mmu_gather *tlb)
