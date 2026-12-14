@@ -2736,9 +2736,12 @@ static ssize_t target_store(struct device *dev, struct device_attribute *attr,
 			    const char *buf, size_t count)
 {
 	struct cpuhp_cpu_state *st = per_cpu_ptr(&cpuhp_state, dev->id);
+	struct cpu *cpu_device = container_of(dev, struct cpu, dev);
 	struct cpuhp_step *sp;
 	int target, ret;
 
+	if (!cpu_device->hotpluggable)
+		return -EINVAL;
 	ret = kstrtoint(buf, 10, &target);
 	if (ret)
 		return ret;
