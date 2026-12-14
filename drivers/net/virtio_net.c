@@ -5844,7 +5844,8 @@ static int virtnet_clear_guest_offloads(struct virtnet_info *vi)
 {
 	u64 offloads = 0;
 
-	if (!vi->guest_offloads)
+	if (!vi->guest_offloads ||
+	    !virtio_has_feature(vi->vdev, VIRTIO_NET_F_CTRL_GUEST_OFFLOADS))
 		return 0;
 
 	return virtnet_set_guest_offloads(vi, offloads);
@@ -5854,7 +5855,8 @@ static int virtnet_restore_guest_offloads(struct virtnet_info *vi)
 {
 	u64 offloads = vi->guest_offloads;
 
-	if (!vi->guest_offloads)
+	if (!vi->guest_offloads ||
+	    !virtio_has_feature(vi->vdev, VIRTIO_NET_F_CTRL_GUEST_OFFLOADS))
 		return 0;
 
 	return virtnet_set_guest_offloads(vi, offloads);
