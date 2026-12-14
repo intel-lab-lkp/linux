@@ -166,6 +166,23 @@ nvkm_cstate_prog(struct nvkm_clk *clk, struct nvkm_pstate *pstate, int cstatei)
 	struct nvkm_cstate *cstate;
 	int ret;
 
+	/*
+	 * nvkm_clk_tstate() has no callers, so clk->temp otherwise stays at the
+	 * init default of 90C.  Vmap entries with temperature terms (e.g. extra
+	 * voltage below 60C on GK107) are then evaluated for a hot chip, and a
+	 * cold chip runs below the VBIOS voltage for the chosen cstate.  Use the
+	 * current sensor reading when programming a cstate.
+	 */
+	if (therm) {
+		int temp = nvkm_therm_temp_get(therm);
+
+		if (temp >= 0 && temp != clk->temp) {
+			nvkm_debug(subdev, "cstate prog: temperature %d -> %d C\n",
+				   clk->temp, temp);
+			clk->temp = temp;
+		}
+	}
+
 	if (!list_empty(&pstate->list)) {
 		cstate = nvkm_cstate_get(clk, pstate, cstatei);
 		cstate = nvkm_cstate_find_best(clk, pstate, cstate);
