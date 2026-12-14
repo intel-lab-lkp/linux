@@ -702,12 +702,11 @@ static void update_top_cache_domain(int cpu)
 {
 	struct sched_domain_shared *sds = NULL;
 	struct sched_domain *sd;
-	int id = cpu;
 	int size = 1;
+	int id;
 
 	sd = highest_flag_domain(cpu, SD_SHARE_LLC);
 	if (sd) {
-		id = cpumask_first(sched_domain_span(sd));
 		size = cpumask_weight(sched_domain_span(sd));
 
 		/* If sd_llc exists, sd_llc_shared should exist too. */
@@ -720,13 +719,20 @@ static void update_top_cache_domain(int cpu)
 	rcu_assign_pointer(per_cpu(sd_llc_shared, cpu), sds);
 
 	sd = lowest_flag_domain(cpu, SD_CLUSTER);
-	if (sd)
+	if (sd) {
 		id = cpumask_first(sched_domain_span(sd));
-
+	} else {
+		sd = rcu_dereference_sched_domain(cpu_rq(cpu)->sd);
+		/*
+		 * Use the span of the base domain (rq->sd) to keep the
+		 * fallback ID within this CPU's sched domain partition
+		 * when SMT siblings are split across partitions.
+		 */
+		id = sd ? cpumask_first_and(cpu_smt_mask(cpu), sched_domain_span(sd)) : cpu;
+	}
 	/*
-	 * This assignment should be placed after the sd_llc_id as
-	 * we want this id equals to cluster id on cluster machines
-	 * but equals to LLC id on non-Cluster machines.
+	 * The first CPU of the cluster domain, or of the SMT domain
+	 * without one, or the CPU itself.
 	 */
 	per_cpu(sd_share_id, cpu) = id;
 
