@@ -12,6 +12,7 @@
 #include <linux/i2c.h>
 #include <linux/interrupt.h>
 #include <linux/kernel.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/of_graph.h>
 #include <linux/regmap.h>
@@ -335,7 +336,6 @@ struct it6625 {
 	struct v4l2_ctrl *ctrl_audio_sampling_rate;
 	struct v4l2_ctrl *ctrl_audio_present;
 	struct v4l2_ctrl *ctrl_audio_type;
-	struct v4l2_ctrl *ctrl_link_freq;
 
 	struct delayed_work hpd_delayed_work;
 
@@ -400,22 +400,6 @@ struct it6625 {
 };
 
 /*
- * Reported link frequency for every topology except the reference
- * exception below: D-PHY (any lane count) and one-/two-trio C-PHY.
- */
-static const s64 it6625_link_freq_default[] = {
-	445500000,
-};
-
-/*
- * IT6626 C-PHY, three trios: the confirmed hardware max C-PHY
- * capability, tested single-port/three-trio.
- */
-static const s64 it6626_cphy_3trio_link_freq[] = {
-	2500000000LL,
-};
-
-/*
  * Shared cap for every topology except the reference exception below:
  * IT6625 (no C-PHY support at all), IT6626 running D-PHY, and IT6626
  * running C-PHY with fewer than three trios. This is conservative
@@ -462,11 +446,12 @@ it6625_get_timings_cap(struct it6625 *it6625)
 
 static const struct it6625_format_info {
 	u8 csi_format;
+	u8 bpp;
 	u32 mbus_fmt_code;
 } it6625_formats[] = {
-	{ CSI_YUV422_8b, MEDIA_BUS_FMT_UYVY8_1X16 },
-	{ CSI_RGB888, MEDIA_BUS_FMT_RGB888_1X24 },
-	{ CSI_YUV444_8b, MEDIA_BUS_FMT_YUV8_1X24 },
+	{ CSI_YUV422_8b, 16, MEDIA_BUS_FMT_UYVY8_1X16 },
+	{ CSI_RGB888, 24, MEDIA_BUS_FMT_RGB888_1X24 },
+	{ CSI_YUV444_8b, 24, MEDIA_BUS_FMT_YUV8_1X24 },
 };
 
 static inline int it6625_csi_format_idx(u8 csi_format)
@@ -487,6 +472,23 @@ static inline int it6625_csi_mbus_code_idx(u32 mbus_fmt_code)
 	}
 
 	return -EINVAL;
+}
+
+/*
+ * The firmware sets the MIPI rate from the HDMI pixel clock and the
+ * output format; report the matching link frequency as described in
+ * Documentation/driver-api/media/tx-rx.rst. In split mode each port
+ * carries half of the image at half the rate.
+ */
+static u64 it6625_link_freq(const struct it6625 *it6625, u64 pixelclock,
+			    unsigned int bpp)
+{
+	if (it6625->bus_type == V4L2_MBUS_CSI2_CPHY)
+		return div_u64(pixelclock * bpp * 7,
+			       32 * it6625->csi_lanes * it6625->port_num);
+
+	return div_u64(pixelclock * bpp,
+		       2 * it6625->csi_lanes * it6625->port_num);
 }
 
 static inline struct it6625 *sd_to_6625(struct v4l2_subdev *sd)
@@ -1826,13 +1828,37 @@ static int it6625_get_mbus_config(struct v4l2_subdev *sd,
 				  struct v4l2_mbus_config *cfg)
 {
 	struct it6625 *it6625 = sd_to_6625(sd);
+	struct v4l2_subdev_state *state;
+	unsigned int bpp;
+	u64 pclk = 0;
+	u32 code;
+	int idx;
 
 	if (pad != 0)
 		return -EINVAL;
 
+	/*
+	 * .get_mbus_config isn't core-locked. Keep the active state locked
+	 * until the pixel clock has been read, so that the format and the
+	 * clock come from the same configuration.
+	 */
+	state = v4l2_subdev_lock_and_get_active_state(sd);
+	code = v4l2_subdev_state_get_format(state, 0)->code;
+	idx = it6625_csi_mbus_code_idx(code);
+	if (idx < 0)
+		idx = 0;
+	bpp = it6625_formats[idx].bpp;
+
+	if (!no_signal(it6625)) {
+		scoped_guard(mutex, &it6625->it6625_lock)
+			pclk = it6625_get_pclk(it6625);
+	}
+	v4l2_subdev_unlock_state(state);
+
 	cfg->type = it6625->bus_type;
 	cfg->bus.mipi_csi2.flags = 0;
 	cfg->bus.mipi_csi2.num_data_lanes = it6625->csi_lanes;
+	cfg->link_freq = pclk ? it6625_link_freq(it6625, pclk, bpp) : 0;
 
 	return 0;
 }
@@ -2142,10 +2168,8 @@ static int it6625_v4l2_init_controls(struct v4l2_subdev *sd)
 {
 	struct it6625 *it6625 = sd_to_6625(sd);
 	struct v4l2_ctrl_handler *hdl = &it6625->hdl;
-	bool cphy_3trio = it6625->bus_type == V4L2_MBUS_CSI2_CPHY &&
-			   it6625->csi_lanes == 3;
 
-	v4l2_ctrl_handler_init(hdl, 5);
+	v4l2_ctrl_handler_init(hdl, 4);
 
 	it6625->ctrl_5v_detect =
 		v4l2_ctrl_new_std(hdl, NULL, V4L2_CID_DV_RX_POWER_PRESENT,
@@ -2161,10 +2185,6 @@ static int it6625_v4l2_init_controls(struct v4l2_subdev *sd)
 		v4l2_ctrl_new_std_menu(hdl, NULL, V4L2_CID_DV_RX_AUDIO_TYPE,
 				       V4L2_DV_RX_AUDIO_TYPE_ONE_BIT, 0,
 				       V4L2_DV_RX_AUDIO_TYPE_LPCM);
-	it6625->ctrl_link_freq =
-		v4l2_ctrl_new_int_menu(hdl, NULL, V4L2_CID_LINK_FREQ, 0, 0,
-				       cphy_3trio ? it6626_cphy_3trio_link_freq :
-						    it6625_link_freq_default);
 	if (hdl->error) {
 		v4l2_err(sd, "Failed to initialize controls");
 		v4l2_ctrl_handler_free(hdl);
