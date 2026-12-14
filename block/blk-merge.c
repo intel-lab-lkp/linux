@@ -619,8 +619,7 @@ static inline int ll_new_hw_segment(struct request *req, struct bio *bio,
 	 */
 	req->nr_phys_segments += nr_phys_segs;
 	if (bio_integrity(bio))
-		req->nr_integrity_segments += blk_rq_count_integrity_sg(req->q,
-									bio);
+		req->nr_integrity_segments += bio_integrity(bio)->bip_nr_segs;
 	return 1;
 
 no_merge:

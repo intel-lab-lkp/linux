@@ -470,6 +470,8 @@ static inline struct bio *__bio_split_to_limits(struct bio *bio,
 		if (bio_may_need_split(bio, lim))
 			return bio_split_rw(bio, lim, nr_segs);
 		*nr_segs = 1;
+		if (bio_integrity(bio))
+			bio_integrity(bio)->bip_nr_segs = 1;
 		return bio;
 	case REQ_OP_ZONE_APPEND:
 		return bio_split_zone_append(bio, lim, nr_segs);

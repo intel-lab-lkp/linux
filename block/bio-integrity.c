@@ -88,6 +88,7 @@ void bio_integrity_alloc_buf(struct bio *bio, gfp_t gfp, bool zero_buffer)
 	}
 
 	bip->bip_vcnt = 1;
+	bip->bip_nr_segs = 1;
 	bip->bip_iter.bi_size = len;
 }
 
@@ -414,6 +415,7 @@ unsigned int __bio_integrity_max_split_bytes(struct bio *bio)
 	unsigned int segs, bytes;
 
 	segs = bip_count_segs(q, bip, max_segs, &bytes);
+	bip->bip_nr_segs = segs;
 	if (segs <= max_segs)
 		return UINT_MAX;
 	return (bytes / bi->metadata_size) << bi->interval_exp;
@@ -587,6 +589,8 @@ void bio_integrity_trim(struct bio *bio)
 	struct blk_integrity *bi = blk_get_integrity(bio->bi_bdev->bd_disk);
 
 	bip->bip_iter.bi_size = bio_integrity_bytes(bi, bio_sectors(bio));
+	bip->bip_nr_segs = bip_count_segs(bdev_get_queue(bio->bi_bdev), bip,
+					  UINT_MAX, NULL);
 }
 EXPORT_SYMBOL(bio_integrity_trim);
 

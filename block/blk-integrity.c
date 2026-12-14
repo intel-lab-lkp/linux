@@ -189,7 +189,7 @@ bool blk_integrity_merge_bio(struct request_queue *q, struct request *req,
 	    bip->app_tag != bip_bio->app_tag)
 		return false;
 
-	nr_integrity_segs = blk_rq_count_integrity_sg(q, bio);
+	nr_integrity_segs = bip_bio->bip_nr_segs;
 	if (req->nr_integrity_segments + nr_integrity_segs >
 	    q->limits.max_integrity_segments)
 		return false;

@@ -27,6 +27,7 @@ struct bio_integrity_payload {
 	unsigned short		bip_max_vcnt;	/* integrity bio_vec slots */
 	unsigned short		bip_flags;	/* control flags */
 	u16			app_tag;	/* application tag value */
+	unsigned short		bip_nr_segs;	/* cached segment count or 0 */
 
 	struct bio_vec		*bip_vec;
 };
