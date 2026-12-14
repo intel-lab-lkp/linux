@@ -475,13 +475,70 @@ enqueue:
 	return NET_XMIT_SUCCESS;
 }
 
+/* Called from sfq_dequeue() when the first slot of the round has no allot.
+ *
+ * As long as no slot can be served, each round gives one quantum to every
+ * slot and leaves the round robin order unchanged. When packets are much
+ * bigger than the quantum (for example inflated by a size table), thousands
+ * of such rounds can be needed. Add them all at once.
+ *
+ * A slot is unlinked from the ring as soon as its last packet is dequeued,
+ * so every slot in the ring has a packet.
+ *
+ * Returns true if the allots changed, and the number of slots looked at in
+ * *scanned.
+ */
+static bool sfq_skip_rounds(struct sfq_sched_data *q, unsigned int *scanned)
+{
+	sfq_index a = q->tail->next;
+	int max_allot = INT_MIN;
+	bool changed = false;
+	unsigned int n = 0;
+	u32 add;
+
+	do {
+		struct sfq_slot *slot = &q->slots[a];
+
+		n++;
+		/* A slot that can already be served means no round is owed. */
+		if (slot->allot > 0)
+			goto out;
+		max_allot = max(max_allot, slot->allot);
+		a = slot->next;
+	} while (a != q->tail->next);
+
+	/* All slots have the same quantum: the slot with the highest allot
+	 * is the first one to get credit.
+	 */
+	add = DIV_ROUND_UP(1U - (u32)max_allot, q->quantum) * q->quantum;
+
+	a = q->tail->next;
+	do {
+		struct sfq_slot *slot = &q->slots[a];
+
+		WRITE_ONCE(slot->allot, slot->allot + add);
+		a = slot->next;
+	} while (a != q->tail->next);
+	changed = true;
+out:
+	*scanned = n;
+	return changed;
+}
+
+/* Number of one-quantum refills in sfq_dequeue() before sfq_skip_rounds()
+ * is tried.
+ */
+#define SFQ_SKIP_ROUNDS_THRESH  8
+
 static struct sk_buff *
 sfq_dequeue(struct Qdisc *sch)
 {
+	unsigned int next_skip = SFQ_SKIP_ROUNDS_THRESH;
 	struct sfq_sched_data *q = qdisc_priv(sch);
+	unsigned int refills = 0;
+	struct sfq_slot *slot;
 	struct sk_buff *skb;
 	sfq_index a, next_a;
-	struct sfq_slot *slot;
 
 	/* No active slots */
 	if (q->tail == NULL)
@@ -491,6 +548,15 @@ next_slot:
 	a = q->tail->next;
 	slot = &q->slots[a];
 	if (slot->allot <= 0) {
+		if (unlikely(++refills >= next_skip)) {
+			unsigned int scanned;
+			bool skipped = sfq_skip_rounds(q, &scanned);
+
+			/* Bound the cost of scans to the number of refills. */
+			next_skip = refills + scanned;
+			if (skipped)
+				goto next_slot;
+		}
 		q->tail = slot;
 		WRITE_ONCE(slot->allot, slot->allot + q->quantum);
 		goto next_slot;
