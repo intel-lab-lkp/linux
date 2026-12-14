@@ -95,21 +95,16 @@ int mlx5_sd_pf_num_get(struct mlx5_core_dev *dev)
 {
 	struct mlx5_sd *sd = mlx5_get_sd(dev);
 	int pf_num = mlx5_get_dev_index(dev);
-	struct mlx5_core_dev *pos;
-	int i;
+	int idx;
 
 	if (!sd)
-		return pf_num;
+		return dev->sd_single ? pf_num * MLX5_SD_MAX_GROUP_SZ : pf_num;
 
-	mlx5_devcom_comp_assert_locked(sd->devcom);
-	if (!mlx5_devcom_comp_is_ready(sd->devcom))
-		return -ENODEV;
+	idx = mlx5_devcom_comp_get_index(sd->devcom);
+	if (idx < 0 || idx >= sd->group_size)
+		return -EINVAL;
 
-	mlx5_sd_for_each_dev(i, mlx5_sd_get_primary(dev), pos)
-		if (pos == dev)
-			break;
-
-	return pf_num * sd->group_size + i;
+	return pf_num * MLX5_SD_MAX_GROUP_SZ + idx;
 }
 
 struct mlx5_core_dev *
@@ -259,6 +254,7 @@ static int sd_init(struct mlx5_core_dev *dev)
 	if (err)
 		return err;
 
+	dev->sd_single = sd_group && group_size == 1;
 	if (!sd_group || group_size < MLX5_SD_MIN_GROUP_SZ)
 		return 0;
 
@@ -883,6 +879,7 @@ void mlx5_sd_cleanup(struct mlx5_core_dev *dev)
 	struct mlx5_sd *primary_sd;
 	int i;
 
+	dev->sd_single = false;
 	if (!sd)
 		return;
 
