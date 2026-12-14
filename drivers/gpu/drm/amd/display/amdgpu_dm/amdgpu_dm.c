@@ -5578,6 +5578,13 @@ STATIC_IFN_KUNIT int dm_update_crtc_state(struct amdgpu_display_manager *dm,
 		 * TODO: Check VSDB bits to decide whether this should
 		 * be enabled or not.
 		 */
+		dm_new_crtc_state->dpia_dsc_capped =
+			new_stream->link &&
+			new_stream->link->ep_type == DISPLAY_ENDPOINT_USB4_DPIA &&
+			!new_stream->link->dpia_bw_alloc_config.bw_alloc_enabled &&
+			amdgpu_dm_dpia_port_shared_active(adev_to_drm(adev), state,
+							  new_stream->link);
+
 		new_stream->triggered_crtc_reset.enabled =
 			dm->force_timing_sync;
 
@@ -6211,6 +6218,71 @@ STATIC_IFN_KUNIT int add_affected_mst_dsc_crtcs(struct drm_atomic_commit *state,
 }
 EXPORT_IF_KUNIT(add_affected_mst_dsc_crtcs);
 
+/*
+ * Without USB4 bandwidth allocation, a USB4 DPIA link keeps its full DSC range
+ * unless another active DPIA link shares the same USB4 host router and root
+ * port. When a modeset changes which tunnels are active, lock all CRTCs so
+ * active-tunnel checks are serialized and force a modeset on any surviving
+ * DPIA stream whose shared-cap state flips in either direction.
+ */
+static int dm_update_dpia_dsc_streams(struct drm_atomic_commit *state)
+{
+	struct drm_crtc_state *new_crtc_state;
+	struct drm_crtc *crtc;
+	bool modeset = false;
+	int i, ret;
+
+	for_each_new_crtc_in_state(state, crtc, new_crtc_state, i) {
+		if (drm_atomic_crtc_needs_modeset(new_crtc_state)) {
+			modeset = true;
+			break;
+		}
+	}
+
+	if (!modeset)
+		return 0;
+
+	drm_for_each_crtc(crtc, state->dev) {
+		ret = drm_modeset_lock(&crtc->mutex, state->acquire_ctx);
+		if (ret)
+			return ret;
+	}
+
+	drm_for_each_crtc(crtc, state->dev) {
+		const struct drm_crtc_state *cur_state;
+		const struct dc_link *link;
+		bool shared;
+
+		new_crtc_state = drm_atomic_get_new_crtc_state(state, crtc);
+		if (new_crtc_state && drm_atomic_crtc_needs_modeset(new_crtc_state))
+			continue;
+
+		cur_state = new_crtc_state ? new_crtc_state : crtc->state;
+		link = amdgpu_dm_crtc_active_link(state, crtc, cur_state);
+		if (!link || link->ep_type != DISPLAY_ENDPOINT_USB4_DPIA ||
+		    link->dpia_bw_alloc_config.bw_alloc_enabled)
+			continue;
+
+		shared = amdgpu_dm_dpia_port_shared_active(state->dev, state,
+							   link);
+		if (to_dm_crtc_state(cur_state)->dpia_dsc_capped == shared)
+			continue;
+
+		new_crtc_state = drm_atomic_get_crtc_state(state, crtc);
+		if (IS_ERR(new_crtc_state))
+			return PTR_ERR(new_crtc_state);
+
+		new_crtc_state->mode_changed = true;
+		to_dm_crtc_state(new_crtc_state)->mode_changed_independent_from_dsc = true;
+
+		ret = add_affected_mst_dsc_crtcs(state, crtc);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
+}
+
 STATIC_IFN_KUNIT bool amdgpu_dm_crtc_mem_type_changed(struct drm_device *dev,
 						      struct drm_atomic_commit *state,
 						      struct drm_crtc_state *crtc_state)
@@ -6323,6 +6395,13 @@ STATIC_IFN_KUNIT int amdgpu_dm_atomic_check(struct drm_device *dev,
 					goto fail;
 				}
 			}
+		}
+
+		ret = dm_update_dpia_dsc_streams(state);
+		if (ret) {
+			drm_dbg_atomic(dev, "dm_update_dpia_dsc_streams() failed: %pe\n",
+				       ERR_PTR(ret));
+			goto fail;
 		}
 	}
 	for_each_oldnew_crtc_in_state(state, crtc, old_crtc_state, new_crtc_state, i) {

@@ -1394,9 +1394,26 @@ static int compute_mst_dsc_configs_for_link(struct drm_atomic_commit *state,
 		min_target_bpp_x16 = dsc_policy.min_target_bpp * 16;
 		max_target_bpp_x16 = dsc_policy.max_target_bpp * 16;
 		if (dc_link->ep_type == DISPLAY_ENDPOINT_USB4_DPIA) {
-			max_target_bpp_x16 = min_t(u32, max_target_bpp_x16, 8 * 16);
-			if (dc_link->dpia_bw_alloc_config.bw_alloc_enabled)
+			bool bw_alloc = dc_link->dpia_bw_alloc_config.bw_alloc_enabled;
+			bool shared = !bw_alloc &&
+				amdgpu_dm_dpia_port_shared_active(state->dev,
+								  state,
+								  dc_link);
+
+			if (bw_alloc || shared)
+				max_target_bpp_x16 = min_t(u32, max_target_bpp_x16,
+							   8 * 16);
+			if (bw_alloc)
 				max_target_bpp_x16 = min_target_bpp_x16;
+
+			if (new_conn_state->crtc) {
+				struct drm_crtc_state *crtc_state =
+					drm_atomic_get_new_crtc_state(state,
+								      new_conn_state->crtc);
+
+				if (crtc_state)
+					to_dm_crtc_state(crtc_state)->dpia_dsc_capped = shared;
+			}
 		}
 		is_frl_endpoint_present = get_conv_frl_bw(aconnector, &frl_conv_bw_in_kbps, &frl_conv_dsc_bw_in_kbps);
 		if (stream->sink->dsc_caps.dsc_dec_caps.is_dsc_supported &&
