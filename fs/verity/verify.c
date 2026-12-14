@@ -471,6 +471,76 @@ ioerr:
 	bio->bi_status = BLK_STS_IOERR;
 }
 EXPORT_SYMBOL_GPL(fsverity_verify_bio);
+
+/*
+ * Infrastructure for deferring fsverity bio completions to task-context via
+ * a per-CPU workqueue.
+ */
+struct fsverity_bio_complete_batch {
+	struct bio_list list;
+	struct work_struct work;
+	int cpu;
+};
+
+static DEFINE_PER_CPU(struct fsverity_bio_complete_batch,
+		fsverity_bio_complete_batch);
+
+static void fsverity_bio_complete_work_fn(struct work_struct *w)
+{
+	struct fsverity_bio_complete_batch *batch =
+		container_of(w, struct fsverity_bio_complete_batch, work);
+
+	while (1) {
+		struct bio_list list;
+		struct bio *bio;
+
+		local_irq_disable();
+		list = batch->list;
+		bio_list_init(&batch->list);
+		local_irq_enable();
+
+		if (bio_list_empty(&list))
+			break;
+
+		while ((bio = bio_list_pop(&list)))
+			bio->bi_end_io(bio);
+	}
+}
+
+void fsverity_bio_complete_in_task(struct bio *bio)
+{
+	struct fsverity_bio_complete_batch *batch;
+	unsigned long flags;
+	bool was_empty;
+
+	local_irq_save(flags);
+	batch = this_cpu_ptr(&fsverity_bio_complete_batch);
+	was_empty = bio_list_empty(&batch->list);
+	bio_list_add(&batch->list, bio);
+	local_irq_restore(flags);
+
+	if (!was_empty)
+		return;
+	queue_work_on(batch->cpu, fsverity_read_workqueue, &batch->work);
+}
+EXPORT_SYMBOL_GPL(fsverity_bio_complete_in_task);
+
+static void __init fsverity_bio_complete_batch_init(int cpu)
+{
+	struct fsverity_bio_complete_batch *batch =
+		per_cpu_ptr(&fsverity_bio_complete_batch, cpu);
+
+	bio_list_init(&batch->list);
+	INIT_WORK(&batch->work, fsverity_bio_complete_work_fn);
+	batch->cpu = cpu;
+
+	if (!cpu_online(cpu))
+		disable_work_sync(&batch->work);
+}
+#else /* CONFIG_BLOCK */
+static inline void __init fsverity_bio_complete_batch_init(int cpu)
+{
+}
 #endif /* CONFIG_BLOCK */
 
 /**
@@ -487,6 +557,8 @@ EXPORT_SYMBOL_GPL(fsverity_enqueue_verify_work);
 
 void __init fsverity_init_workqueue(void)
 {
+	int i;
+
 	/*
 	 * Use a high-priority workqueue to prioritize verification work, which
 	 * blocks reads from completing, over regular application tasks.
@@ -500,4 +572,7 @@ void __init fsverity_init_workqueue(void)
 						  num_online_cpus());
 	if (!fsverity_read_workqueue)
 		panic("failed to allocate fsverity_read_queue");
+
+	for_each_possible_cpu(i)
+		fsverity_bio_complete_batch_init(i);
 }

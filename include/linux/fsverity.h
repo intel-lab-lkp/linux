@@ -206,6 +206,7 @@ void fsverity_readahead(struct fsverity_info *vi, pgoff_t index,
 bool fsverity_verify_blocks(struct fsverity_info *vi, struct folio *folio,
 			    size_t len, size_t offset);
 void fsverity_verify_bio(struct fsverity_info *vi, struct bio *bio);
+void fsverity_bio_complete_in_task(struct bio *bio);
 void fsverity_enqueue_verify_work(struct work_struct *work);
 void fsverity_fill_zerohash(struct folio *folio, size_t offset, size_t len,
 			    struct fsverity_info *vi);
