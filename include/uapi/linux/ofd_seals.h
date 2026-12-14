@@ -1,0 +1,22 @@
+/* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
+#ifndef _UAPI_LINUX_OFD_SEALS_H
+#define _UAPI_LINUX_OFD_SEALS_H
+
+/*
+ * Seals on an open file description, see
+ * Documentation/userspace-api/ofd-seals.rst.
+ *
+ * fcntl(fd, F_ADD_SEALS, F_SEAL_OFD | seals) adds F_OFD_SEAL_* seals to the
+ * open file and returns all of its seals.  With no seals it only reads them.
+ *
+ * Without F_SEAL_OFD, F_ADD_SEALS adds F_SEAL_* seals to the inode of a memfd,
+ * which have nothing to do with these.
+ */
+#define F_SEAL_OFD		0x80000000U
+
+/* every seal that the running kernel has for this kind of file */
+#define F_OFD_SEAL_ALL		0x0001
+/* no more seals can be added */
+#define F_OFD_SEAL_SEAL		0x0080
+
+#endif /* _UAPI_LINUX_OFD_SEALS_H */

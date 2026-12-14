@@ -1250,6 +1250,7 @@ static inline int ra_has_index(struct file_ra_state *ra, pgoff_t index)
  * @f_security: LSM security context of this file
  * @f_wb_err: writeback error
  * @f_sb_err: per sb writeback errors
+ * @f_seals: F_OFD_SEAL_* seals, protected by @f_lock for writes
  * @f_ep: link of all epoll hooks for this file
  * @f_task_work: task work entry point
  * @f_llist: work queue entrypoint
@@ -1286,6 +1287,7 @@ struct file {
 	/* --- cacheline 2 boundary (128 bytes) --- */
 	errseq_t			f_wb_err;
 	errseq_t			f_sb_err;
+	unsigned int			f_seals;
 #ifdef CONFIG_EPOLL
 	struct hlist_head		*f_ep;
 #endif

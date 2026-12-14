@@ -24,6 +24,7 @@
 #include <linux/pid_namespace.h>
 #include <linux/user_namespace.h>
 #include <linux/memfd.h>
+#include <linux/ofd_seals.h>
 #include <linux/compat.h>
 #include <linux/mount.h>
 #include <linux/rw_hint.h>
@@ -555,6 +556,11 @@ static long do_fcntl(int fd, unsigned int cmd, unsigned long arg,
 		err = pipe_fcntl(filp, cmd, argi);
 		break;
 	case F_ADD_SEALS:
+		if (arg & F_SEAL_OFD) {
+			err = ofd_seals_fcntl(filp, arg);
+			break;
+		}
+		fallthrough;
 	case F_GET_SEALS:
 		err = memfd_fcntl(filp, cmd, argi);
 		break;
@@ -582,9 +588,11 @@ static long do_fcntl(int fd, unsigned int cmd, unsigned long arg,
 	return err;
 }
 
-static int check_fcntl_cmd(unsigned cmd)
+static int check_fcntl_cmd(unsigned int cmd, unsigned long arg)
 {
 	switch (cmd) {
+	case F_ADD_SEALS:
+		return !!(arg & F_SEAL_OFD);
 	case F_CREATED_QUERY:
 	case F_DUPFD:
 	case F_DUPFD_CLOEXEC:
@@ -606,7 +614,7 @@ SYSCALL_DEFINE3(fcntl, unsigned int, fd, unsigned int, cmd, unsigned long, arg)
 		return -EBADF;
 
 	if (unlikely(fd_file(f)->f_mode & FMODE_PATH)) {
-		if (!check_fcntl_cmd(cmd))
+		if (!check_fcntl_cmd(cmd, arg))
 			return -EBADF;
 	}
 
@@ -630,7 +638,7 @@ SYSCALL_DEFINE3(fcntl64, unsigned int, fd, unsigned int, cmd,
 		return -EBADF;
 
 	if (unlikely(fd_file(f)->f_mode & FMODE_PATH)) {
-		if (!check_fcntl_cmd(cmd))
+		if (!check_fcntl_cmd(cmd, arg))
 			return -EBADF;
 	}
 
@@ -764,7 +772,7 @@ static long do_compat_fcntl64(unsigned int fd, unsigned int cmd,
 		return -EBADF;
 
 	if (unlikely(fd_file(f)->f_mode & FMODE_PATH)) {
-		if (!check_fcntl_cmd(cmd))
+		if (!check_fcntl_cmd(cmd, arg))
 			return -EBADF;
 	}
 
