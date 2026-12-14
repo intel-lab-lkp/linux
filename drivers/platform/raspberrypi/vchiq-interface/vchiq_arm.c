@@ -409,6 +409,7 @@ int vchiq_shutdown(struct vchiq_instance *instance)
 	dev_dbg(state->dev, "core: (%p): returning %d\n", instance, ret);
 
 	free_bulk_waiter(instance);
+	synchronize_rcu();
 	kfree(instance);
 
 	return ret;
@@ -858,13 +859,15 @@ void vchiq_dump_platform_instances(struct vchiq_state *state, struct seq_file *f
 	 * marking those that have been dumped.
 	 */
 
+	mutex_lock(&state->mutex);
 	rcu_read_lock();
 	for (i = 0; i < state->unused_service; i++) {
 		struct vchiq_service *service;
 		struct vchiq_instance *instance;
 
 		service = rcu_dereference(state->services[i]);
-		if (!service || service->base.callback != service_callback)
+		if (!service || service->srvstate == VCHIQ_SRVSTATE_FREE ||
+		    service->base.callback != service_callback)
 			continue;
 
 		instance = service->instance;
@@ -879,7 +882,8 @@ void vchiq_dump_platform_instances(struct vchiq_state *state, struct seq_file *f
 
 		rcu_read_lock();
 		service = rcu_dereference(state->services[i]);
-		if (!service || service->base.callback != service_callback) {
+		if (!service || service->srvstate == VCHIQ_SRVSTATE_FREE ||
+		    service->base.callback != service_callback) {
 			rcu_read_unlock();
 			continue;
 		}
@@ -889,7 +893,6 @@ void vchiq_dump_platform_instances(struct vchiq_state *state, struct seq_file *f
 			rcu_read_unlock();
 			continue;
 		}
-		rcu_read_unlock();
 
 		seq_printf(f, "Instance %pK: pid %d,%s completions %d/%d\n",
 			   instance, instance->pid,
@@ -899,7 +902,9 @@ void vchiq_dump_platform_instances(struct vchiq_state *state, struct seq_file *f
 			   instance->completion_remove,
 			   MAX_COMPLETIONS);
 		instance->mark = 1;
+		rcu_read_unlock();
 	}
+	mutex_unlock(&state->mutex);
 }
 
 void vchiq_dump_platform_service_state(struct seq_file *f,

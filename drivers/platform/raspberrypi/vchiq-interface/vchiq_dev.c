@@ -10,6 +10,7 @@
 #include <linux/slab.h>
 #include <linux/compat.h>
 #include <linux/miscdevice.h>
+#include <linux/rcupdate.h>
 
 #include <linux/raspberrypi/vchiq_core.h>
 #include <linux/raspberrypi/vchiq_arm.h>
@@ -1305,6 +1306,7 @@ static int vchiq_release(struct inode *inode, struct file *file)
 
 	vchiq_debugfs_remove_instance(instance);
 
+	synchronize_rcu();
 	kfree(instance);
 	file->private_data = NULL;
 
