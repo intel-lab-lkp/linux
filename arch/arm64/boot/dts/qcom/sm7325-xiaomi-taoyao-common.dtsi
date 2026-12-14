@@ -3,8 +3,6 @@
  * Copyright (c) 2025, Stanislav Zaikin <zstaseg@gmail.com>
  */
 
-/dts-v1/;
-
 /* PM7250B is configured to use SID8/9 */
 #define PM7250B_SID 8
 #define PM7250B_SID1 9
@@ -31,8 +29,6 @@
 /delete-node/ &rmtfs_mem;
 
 / {
-	model = "Xiaomi 12 Lite 5G";
-	compatible = "xiaomi,taoyao", "qcom,sm7325";
 	chassis-type = "handset";
 
 	aliases {
@@ -950,30 +946,6 @@
 	firmware-name = "qcom/sm7325/xiaomi/taoyao/wpss.mbn";
 
 	status = "okay";
-};
-
-&spi13 {
-	status = "okay";
-
-	touchscreen@0 {
-		compatible = "goodix,gt9916";
-		reg = <0>;
-
-		interrupts-extended = <&tlmm 81 IRQ_TYPE_LEVEL_LOW>;
-
-		reset-gpios = <&tlmm 105 GPIO_ACTIVE_LOW>;
-
-		avdd-supply = <&vreg_l7c_3p0>;
-		vddio-supply = <&vreg_l2c_1p8>;
-
-		spi-max-frequency = <5000000>;
-
-		touchscreen-size-x = <10800>;
-		touchscreen-size-y = <24000>;
-
-		pinctrl-0 = <&ts_irq>, <&ts_reset>;
-		pinctrl-names = "default";
-	};
 };
 
 &spi15 {
