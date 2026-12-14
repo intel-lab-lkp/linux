@@ -38,4 +38,5 @@ obj-$(CONFIG_BLK_PM)		+= blk-pm.o
 obj-$(CONFIG_BLK_INLINE_ENCRYPTION)	+= blk-crypto.o blk-crypto-profile.o \
 					   blk-crypto-sysfs.o
 obj-$(CONFIG_BLK_INLINE_ENCRYPTION_FALLBACK)	+= blk-crypto-fallback.o
+obj-$(CONFIG_BLK_INLINE_ENCRYPTION_KUNIT_TEST)	+= blk-crypto-profile_kunit.o
 obj-$(CONFIG_BLOCK_HOLDER_DEPRECATED)	+= holder.o

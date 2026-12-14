@@ -209,6 +209,18 @@ config BLK_INLINE_ENCRYPTION_FALLBACK
 	  by falling back to the kernel crypto API when inline
 	  encryption hardware is not present.
 
+# Built-in only because the test calls internal non-exported blk-crypto symbols.
+config BLK_INLINE_ENCRYPTION_KUNIT_TEST
+	bool "KUnit tests for blk-crypto" if !KUNIT_ALL_TESTS
+	depends on BLK_INLINE_ENCRYPTION && KUNIT=y
+	default KUNIT_ALL_TESTS
+	help
+	  This builds KUnit tests for blk-crypto keyslot management,
+	  including LRU slot reuse, error recovery, key eviction,
+	  reprogramming, and concurrent RCU lookups.
+
+	  If unsure, say N.
+
 source "block/partitions/Kconfig"
 
 config BLK_PM
