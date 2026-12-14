@@ -28,11 +28,14 @@
 				 F_OFD_SEAL_SEAL)
 #define OFD_SEALS_DIR		(F_OFD_SEAL_FLAGS | F_OFD_SEAL_IOCTL | \
 				 F_OFD_SEAL_SEAL | F_OFD_SEAL_BENEATH)
+#define OFD_SEALS_SOCK		(OFD_SEALS_FILE | F_OFD_SEAL_ADDR)
 
 static unsigned int ofd_seals_known(const struct file *file)
 {
 	if (d_is_dir(file->f_path.dentry))
 		return OFD_SEALS_DIR;
+	if (S_ISSOCK(file_inode(file)->i_mode))
+		return OFD_SEALS_SOCK;
 	return OFD_SEALS_FILE;
 }
 

@@ -22,6 +22,8 @@
 #define F_OFD_SEAL_FLAGS	0x0004
 /* no ioctl() except for a few harmless ones */
 #define F_OFD_SEAL_IOCTL	0x0008
+/* a socket cannot be bound, connected or made to listen */
+#define F_OFD_SEAL_ADDR		0x0010
 /* no fchmod(), fchown(), fsetxattr() and the like */
 #define F_OFD_SEAL_META		0x0040
 /* no more seals can be added */
