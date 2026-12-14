@@ -126,6 +126,7 @@ struct nfs4_state_owner {
 	unsigned long	     so_flags;
 	struct list_head     so_states;
 	struct nfs_seqid_counter so_seqid;
+	struct rpc_wait_queue so_close_wq;
 	struct mutex	     so_delegreturn_mutex;
 };
 
@@ -180,6 +181,7 @@ enum {
 	NFS_CLNT_DST_SSC_COPY_STATE,    /* dst server open state on client*/
 	NFS_CLNT_SRC_SSC_COPY_STATE,    /* src server open state on client*/
 	NFS_SRV_SSC_COPY_STATE,		/* ssc state on the dst server */
+	NFS_STATE_CLOSE_CLAIMED,	/* CLOSE/OPEN_DOWNGRADE in flight */
 };
 
 struct nfs4_state {

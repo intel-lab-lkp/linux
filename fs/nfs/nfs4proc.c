@@ -3566,7 +3566,39 @@ struct nfs4_closedata {
 	struct nfs_fattr fattr;
 	unsigned long timestamp;
 	unsigned short retrans;
+	bool state_claimed;
 };
+
+static bool nfs4_close_claim_state_locked(struct rpc_task *task,
+					  struct nfs4_closedata *calldata)
+{
+	struct nfs4_state *state = calldata->state;
+	struct nfs4_state_owner *sp = state->owner;
+
+	lockdep_assert_held(&sp->so_lock);
+	if (calldata->arg.seqid || calldata->state_claimed)
+		return true;
+	if (test_and_set_bit(NFS_STATE_CLOSE_CLAIMED, &state->flags)) {
+		rpc_sleep_on(&sp->so_close_wq, task, NULL);
+		return false;
+	}
+	calldata->state_claimed = true;
+	return true;
+}
+
+static void nfs4_close_release_state(struct nfs4_closedata *calldata)
+{
+	struct nfs4_state *state = calldata->state;
+	struct nfs4_state_owner *sp = state->owner;
+
+	if (!calldata->state_claimed)
+		return;
+	calldata->state_claimed = false;
+	spin_lock(&sp->so_lock);
+	clear_bit(NFS_STATE_CLOSE_CLAIMED, &state->flags);
+	rpc_wake_up(&sp->so_close_wq);
+	spin_unlock(&sp->so_lock);
+}
 
 static void nfs4_free_closedata(void *data)
 {
@@ -3574,6 +3606,7 @@ static void nfs4_free_closedata(void *data)
 	struct nfs4_state_owner *sp = calldata->state->owner;
 	struct super_block *sb = calldata->state->inode->i_sb;
 
+	nfs4_close_release_state(calldata);
 	if (calldata->lr.roc)
 		pnfs_roc_release(&calldata->lr.arg, &calldata->lr.res,
 				calldata->res.lr_ret);
@@ -3650,6 +3683,7 @@ static void nfs4_close_done(struct rpc_task *task, void *data)
 			res_stateid, calldata->arg.fmode);
 out_release:
 	task->tk_status = 0;
+	nfs4_close_release_state(calldata);
 	nfs_release_seqid(calldata->arg.seqid);
 	nfs_refresh_inode(calldata->inode, &calldata->fattr);
 	dprintk("%s: ret = %d\n", __func__, task->tk_status);
@@ -3668,6 +3702,7 @@ static void nfs4_close_prepare(struct rpc_task *task, void *data)
 	struct nfs_server *server = NFS_SERVER(inode);
 	struct pnfs_layout_hdr *lo;
 	bool is_rdonly, is_wronly, is_rdwr;
+	bool state_busy;
 	int call_close = 0;
 
 	if (nfs_wait_on_sequence(calldata->arg.seqid, task) != 0)
@@ -3697,7 +3732,11 @@ static void nfs4_close_prepare(struct rpc_task *task, void *data)
 	nfs4_sync_open_stateid(&calldata->arg.stateid, state);
 	if (!nfs4_valid_open_stateid(state))
 		call_close = 0;
+	state_busy = call_close && !nfs4_close_claim_state_locked(task, calldata);
 	spin_unlock(&state->owner->so_lock);
+
+	if (state_busy)
+		goto out_wait;
 
 	if (!call_close) {
 		/* Note: exit _without_ calling nfs4_close_done */
@@ -3705,6 +3744,7 @@ static void nfs4_close_prepare(struct rpc_task *task, void *data)
 	}
 
 	if (!calldata->lr.roc && nfs4_wait_on_layoutreturn(inode, task)) {
+		nfs4_close_release_state(calldata);
 		nfs_release_seqid(calldata->arg.seqid);
 		goto out_wait;
 	}
@@ -3740,10 +3780,13 @@ static void nfs4_close_prepare(struct rpc_task *task, void *data)
 	if (nfs4_setup_sequence(NFS_SERVER(inode)->nfs_client,
 				&calldata->arg.seq_args,
 				&calldata->res.seq_res,
-				task) != 0)
+				task) != 0) {
+		nfs4_close_release_state(calldata);
 		nfs_release_seqid(calldata->arg.seqid);
+	}
 	return;
 out_no_action:
+	nfs4_close_release_state(calldata);
 	task->tk_action = NULL;
 out_wait:
 	nfs4_sequence_done(task, &calldata->res.seq_res);

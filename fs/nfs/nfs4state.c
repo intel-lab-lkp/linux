@@ -477,6 +477,7 @@ nfs4_alloc_state_owner(struct nfs_server *server,
 	spin_lock_init(&sp->so_lock);
 	INIT_LIST_HEAD(&sp->so_states);
 	nfs4_init_seqid_counter(&sp->so_seqid);
+	rpc_init_wait_queue(&sp->so_close_wq, "Close waitqueue");
 	atomic_set(&sp->so_count, 1);
 	INIT_LIST_HEAD(&sp->so_lru);
 	mutex_init(&sp->so_delegreturn_mutex);
@@ -500,6 +501,7 @@ nfs4_reset_state_owner(struct nfs4_state_owner *sp)
 
 static void nfs4_free_state_owner(struct nfs4_state_owner *sp)
 {
+	rpc_destroy_wait_queue(&sp->so_close_wq);
 	nfs4_destroy_seqid_counter(&sp->so_seqid);
 	put_cred(sp->so_cred);
 	kfree(sp);
