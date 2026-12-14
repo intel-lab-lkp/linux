@@ -57,6 +57,7 @@ feature::
                 libelf                  /  HAVE_LIBELF_SUPPORT
                 libLLVM                 /  HAVE_LIBLLVM_SUPPORT
                 libnuma                 /  HAVE_LIBNUMA_SUPPORT
+                libnvme                 /  HAVE_LIBNVME_SUPPORT
                 libopencsd              /  HAVE_CSTRACE_SUPPORT
                 libpfm4                 /  HAVE_LIBPFM
                 libslang                /  HAVE_SLANG_SUPPORT

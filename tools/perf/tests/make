@@ -102,6 +102,7 @@ make_libunwind      := LIBUNWIND=1
 make_no_backtrace   := NO_BACKTRACE=1
 make_no_libcapstone := NO_CAPSTONE=1
 make_libcapstone_dlopen := LIBCAPSTONE_DLOPEN=1
+make_no_libnvme     := NO_LIBNVME=1
 make_no_libnuma     := NO_LIBNUMA=1
 make_no_libbionic   := NO_LIBBIONIC=1
 make_no_libbpf	    := NO_LIBBPF=1
@@ -138,7 +139,7 @@ make_minimal        += NO_DEMANGLE=1 NO_LIBELF=1 NO_BACKTRACE=1
 make_minimal        += NO_LIBNUMA=1 NO_LIBBIONIC=1 NO_LIBDW=1
 make_minimal        += NO_LIBBPF=1
 make_minimal        += NO_SDT=1 NO_JVMTI=1 NO_LIBZSTD=1
-make_minimal        += NO_CAPSTONE=1
+make_minimal        += NO_CAPSTONE=1 NO_LIBNVME=1
 
 override FEATURE_OUTPUT := $(shell mktemp -d)
 ifeq ($(FEATURE_OUTPUT),)
@@ -237,6 +238,7 @@ run += make_libunwind
 run += make_no_backtrace
 run += make_no_libcapstone
 run += make_libcapstone_dlopen
+run += make_no_libnvme
 run += make_no_libnuma
 run += make_no_libbionic
 run += make_no_libbpf
