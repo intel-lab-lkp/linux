@@ -1,0 +1,133 @@
+# SPDX-License-Identifier: (GPL-2.0 OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/interconnect/qcom,camano-rpmh.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Qualcomm RPMh Network-On-Chip Interconnect on Camano SoC
+
+maintainers:
+  - Aditya Choudhury <mail@inferno0230.in>
+
+description: |
+  RPMh interconnect providers support system bandwidth requirements through
+  RPMh hardware accelerators known as Bus Clock Manager (BCM). The provider is
+  able to communicate with the BCM through the Resource State Coordinator (RSC)
+  associated with each execution environment. Provider nodes must point to at
+  least one RPMh device child node pertaining to their RSC and each provider
+  can map to multiple RPMh resources.
+
+  See also: include/dt-bindings/interconnect/qcom,camano-rpmh.h
+
+properties:
+  compatible:
+    enum:
+      - qcom,camano-aggre1-noc
+      - qcom,camano-aggre2-noc
+      - qcom,camano-clk-virt
+      - qcom,camano-cnoc-cfg
+      - qcom,camano-cnoc-main
+      - qcom,camano-gem-noc
+      - qcom,camano-lpass-ag-noc
+      - qcom,camano-mc-virt
+      - qcom,camano-mmss-noc
+      - qcom,camano-nsp-noc
+      - qcom,camano-pcie-anoc
+      - qcom,camano-system-noc
+
+  reg:
+    maxItems: 1
+
+  clocks:
+    minItems: 1
+    maxItems: 2
+
+required:
+  - compatible
+
+allOf:
+  - $ref: qcom,rpmh-common.yaml#
+  - if:
+      properties:
+        compatible:
+          contains:
+            enum:
+              - qcom,camano-clk-virt
+              - qcom,camano-mc-virt
+    then:
+      properties:
+        reg: false
+    else:
+      required:
+        - reg
+
+  - if:
+      properties:
+        compatible:
+          contains:
+            enum:
+              - qcom,camano-pcie-anoc
+    then:
+      properties:
+        clocks:
+          items:
+            - description: aggre-NOC PCIe AXI clock
+            - description: cfg-NOC PCIe a-NOC AHB clock
+
+  - if:
+      properties:
+        compatible:
+          contains:
+            enum:
+              - qcom,camano-aggre1-noc
+    then:
+      properties:
+        clocks:
+          items:
+            - description: aggre USB3 PRIM AXI clock
+            - description: aggre UFS PHY AXI clock
+
+  - if:
+      properties:
+        compatible:
+          contains:
+            enum:
+              - qcom,camano-aggre2-noc
+    then:
+      properties:
+        clocks:
+          items:
+            - description: RPMH CC IPA clock
+
+  - if:
+      properties:
+        compatible:
+          contains:
+            enum:
+              - qcom,camano-aggre1-noc
+              - qcom,camano-aggre2-noc
+              - qcom,camano-pcie-anoc
+    then:
+      required:
+        - clocks
+    else:
+      properties:
+        clocks: false
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    interconnect-0 {
+        compatible = "qcom,camano-clk-virt";
+        #interconnect-cells = <2>;
+        qcom,bcm-voters = <&apps_bcm_voter>;
+    };
+
+    interconnect@16e0000 {
+        compatible = "qcom,camano-aggre1-noc";
+        reg = <0x016e0000 0x14400>;
+        #interconnect-cells = <2>;
+        clocks = <&gcc_usb3_prim_axi_clk>, <&gcc_ufs_phy_axi_clk>;
+        qcom,bcm-voters = <&apps_bcm_voter>;
+    };
