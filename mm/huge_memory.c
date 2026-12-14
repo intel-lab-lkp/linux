@@ -3607,8 +3607,9 @@ void vma_adjust_trans_huge(struct vm_area_struct *vma,
 			   unsigned long end,
 			   struct vm_area_struct *next)
 {
-	/* Check if we need to split start first. */
-	split_huge_leaf(vma, start);
+	/* A huge leaf crossing start must begin within the old VMA. */
+	if (start > vma->vm_start)
+		split_huge_leaf(vma, start);
 
 	/* Check if we need to split end next. */
 	split_huge_leaf(vma, end);
