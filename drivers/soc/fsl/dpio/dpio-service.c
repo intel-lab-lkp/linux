@@ -299,6 +299,7 @@ int dpaa2_io_service_register(struct dpaa2_io *d,
 {
 	struct device_link *link;
 	unsigned long irqflags;
+	int err;
 
 	d = service_select_by_cpu(d, ctx->desired_cpu);
 	if (!d)
@@ -316,11 +317,22 @@ int dpaa2_io_service_register(struct dpaa2_io *d,
 	spin_unlock_irqrestore(&d->lock_notifications, irqflags);
 
 	/* Enable the generation of CDAN notifications */
-	if (ctx->is_cdan)
-		return qbman_swp_CDAN_set_context_enable(d->swp,
-							 (u16)ctx->id,
-							 ctx->qman64);
+	if (ctx->is_cdan) {
+		err = qbman_swp_CDAN_set_context_enable(d->swp,
+							(u16)ctx->id,
+							ctx->qman64);
+		if (err)
+			goto err_cdan_enable;
+	}
+
 	return 0;
+
+err_cdan_enable:
+	spin_lock_irqsave(&d->lock_notifications, irqflags);
+	list_del(&ctx->node);
+	spin_unlock_irqrestore(&d->lock_notifications, irqflags);
+
+	return err;
 }
 EXPORT_SYMBOL_GPL(dpaa2_io_service_register);
 
