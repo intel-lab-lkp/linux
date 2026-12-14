@@ -15,7 +15,12 @@ description: |
   controllers or eFuses in various contexts) are PMBus devices that
   offer temperature, current, voltage, and power monitoring.
 
+  The LM5066H1 and LM5066H2 are the single and the dual gate drive
+  variant of the same die. They are otherwise identical from a PMBus
+  point of view.
+
   Datasheet: https://www.ti.com/lit/ds/symlink/lm25066.pdf
+  Datasheet: https://www.ti.com/lit/ds/symlink/lm5066h.pdf
 
 properties:
   compatible:
@@ -25,6 +30,8 @@ properties:
       - ti,lm5064
       - ti,lm5066
       - ti,lm5066i
+      - ti,lm5066h1
+      - ti,lm5066h2
 
   reg:
     maxItems: 1
@@ -67,6 +74,30 @@ properties:
       - low
       - high
 
+  ti,current-limit-microvolt:
+    description: |
+      Current limit threshold voltage across the sense resistor, for chips
+      which offer more than the two settings of 'ti,current-range'. When
+      present, this property overrides the hardware setting of the physical
+      CL pin by configuring the DEVICE_SETUP1 and DEVICE_SETUP2 registers.
+
+      The threshold also selects the conversion coefficients used for the
+      current and power telemetry. The CL pin state can not be read back, so
+      when this property is absent the default state of the CL pin (tied to
+      GND or left open) is assumed, which selects 50 mV on the LM5066Hx.
+    enum: [10000, 12500, 15000, 17500, 20000, 22500, 25000, 50000]
+
+  ti,adc-full-scale-ratio:
+    description: |
+      Ratio between the full scale range of the current sense ADC and the
+      current limit threshold voltage. The wider range trades resolution
+      for the ability to measure currents beyond the current limit. It
+      selects the conversion coefficients used for the current and power
+      telemetry as well.
+    $ref: /schemas/types.yaml#/definitions/uint32
+    enum: [1, 2]
+    default: 1
+
 required:
   - compatible
   - reg
@@ -81,6 +112,20 @@ allOf:
     then:
       properties:
         ti,current-range: false
+  - if:
+      properties:
+        compatible:
+          contains:
+            enum:
+              - ti,lm5066h1
+              - ti,lm5066h2
+    then:
+      properties:
+        ti,current-range: false
+    else:
+      properties:
+        ti,current-limit-microvolt: false
+        ti,adc-full-scale-ratio: false
 
 unevaluatedProperties: false
 
@@ -94,5 +139,13 @@ examples:
             compatible = "ti,lm25066";
             reg = <0x40>;
             shunt-resistor-micro-ohms = <675>;
+        };
+
+        pmic@41 {
+            compatible = "ti,lm5066h1";
+            reg = <0x41>;
+            shunt-resistor-micro-ohms = <500>;
+            ti,current-limit-microvolt = <20000>;
+            ti,adc-full-scale-ratio = <2>;
         };
     };
