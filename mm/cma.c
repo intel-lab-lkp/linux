@@ -678,8 +678,8 @@ int __init cma_declare_contiguous_nid(phys_addr_t base,
 		pr_err("Failed to reserve %ld MiB\n",
 				(unsigned long)size / SZ_1M);
 	else
-		pr_info("Reserved %ld MiB at %pa\n",
-				(unsigned long)size / SZ_1M, &base);
+		pr_info("Reserved %lu MiB at %pa\n",
+			cma_get_size(*res_cma) / SZ_1M, &base);
 
 	return ret;
 }
