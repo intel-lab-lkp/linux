@@ -33,6 +33,8 @@
 #include <linux/capability.h>
 #include <linux/syscalls.h>
 #include <linux/memcontrol.h>
+#include <linux/cgroup.h>
+#include <linux/debugfs.h>
 #include <linux/poll.h>
 #include <linux/oom.h>
 #include <linux/swapfile.h>
@@ -1430,10 +1432,179 @@ static bool get_swap_device_info(struct swap_info_struct *si)
 /* SWAP_PRIO_MAX, the highest swap priority, means no limit. */
 #define SWAP_PRIO_MAX	SHRT_MAX
 
+#if defined(CONFIG_MEMCG) && defined(CONFIG_DEBUG_FS)
+/*
+ * Per-memcg max swap priority, set through debugfs. The effective max of a
+ * memcg is the lowest one among the memcg and all its ancestors.
+ */
+struct memcg_swap_prio {
+	struct list_head node;
+	u64 id;
+	short max;
+	struct rcu_head rcu;
+};
+
+static LIST_HEAD(memcg_prio_list);
+static DEFINE_MUTEX(memcg_prio_lock);
+
+static struct memcg_swap_prio *memcg_prio_find(u64 id)
+{
+	struct memcg_swap_prio *r;
+
+	list_for_each_entry_rcu(r, &memcg_prio_list, node,
+				lockdep_is_held(&memcg_prio_lock)) {
+		if (r->id == id)
+			return r;
+	}
+
+	return NULL;
+}
+
+static short memcg_max_swap_prio(struct mem_cgroup *memcg)
+{
+	struct memcg_swap_prio *r;
+	short max = SWAP_PRIO_MAX;
+
+	for (; memcg; memcg = parent_mem_cgroup(memcg)) {
+		r = memcg_prio_find(mem_cgroup_id(memcg));
+		if (r)
+			max = min_t(short, max, READ_ONCE(r->max));
+	}
+
+	return max;
+}
+
+static short folio_max_swap_prio(struct folio *folio)
+{
+	short max = SWAP_PRIO_MAX;
+
+	rcu_read_lock();
+	if (!list_empty(&memcg_prio_list))
+		max = memcg_max_swap_prio(folio_memcg(folio));
+	rcu_read_unlock();
+
+	return max;
+}
+
+static int memcg_prio_show(struct seq_file *m, void *v)
+{
+	struct memcg_swap_prio *r;
+	char *buf;
+
+	buf = kmalloc(PATH_MAX, GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+
+	mutex_lock(&memcg_prio_lock);
+	list_for_each_entry(r, &memcg_prio_list, node) {
+		/* buf is left untouched if the cgroup is gone */
+		strscpy(buf, "[removed]", PATH_MAX);
+		cgroup_path_from_kernfs_id(r->id, buf, PATH_MAX);
+		seq_printf(m, "%llu %s %d\n", r->id, buf, r->max);
+	}
+	mutex_unlock(&memcg_prio_lock);
+	kfree(buf);
+
+	return 0;
+}
+
+static int memcg_prio_check_id(u64 id)
+{
+	struct mem_cgroup *memcg;
+	int ret = 0;
+
+	memcg = mem_cgroup_get_from_id(id);
+	if (!memcg)
+		return -ENOENT;
+	/* An ancestor is returned if the memory controller is off on @id */
+	if (mem_cgroup_id(memcg) != id)
+		ret = -EINVAL;
+	mem_cgroup_put(memcg);
+
+	return ret;
+}
+
+static int memcg_prio_set(u64 id, short max)
+{
+	struct memcg_swap_prio *r;
+	int ret = 0;
+
+	mutex_lock(&memcg_prio_lock);
+	r = memcg_prio_find(id);
+	if (max == SWAP_PRIO_MAX) {
+		if (r) {
+			list_del_rcu(&r->node);
+			kfree_rcu(r, rcu);
+		}
+	} else if (r) {
+		WRITE_ONCE(r->max, max);
+	} else {
+		r = kzalloc_obj(*r);
+		if (r) {
+			r->id = id;
+			r->max = max;
+			list_add_tail_rcu(&r->node, &memcg_prio_list);
+		} else {
+			ret = -ENOMEM;
+		}
+	}
+	mutex_unlock(&memcg_prio_lock);
+
+	return ret;
+}
+
+/* "<memcg_id> <max_prio>" sets the limit, "<memcg_id> max" removes it. */
+static ssize_t memcg_prio_write(struct file *file, const char __user *ubuf,
+				size_t count, loff_t *ppos)
+{
+	char buf[64], *target, *maxs, *rest;
+	short max;
+	u64 id;
+	int ret;
+
+	if (count >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, ubuf, count))
+		return -EFAULT;
+	buf[count] = '\0';
+
+	rest = strim(buf);
+	target = strsep(&rest, " \t");
+	maxs = rest ? strsep(&rest, " \t") : NULL;
+	if (!maxs || !*maxs || (rest && *rest) || kstrtou64(target, 0, &id))
+		return -EINVAL;
+	if (!strcmp(maxs, "max"))
+		max = SWAP_PRIO_MAX;
+	else if (kstrtos16(maxs, 0, &max))
+		return -EINVAL;
+
+	if (max != SWAP_PRIO_MAX) {
+		ret = memcg_prio_check_id(id);
+		if (ret)
+			return ret;
+	}
+
+	ret = memcg_prio_set(id, max);
+
+	return ret ? ret : count;
+}
+DEFINE_SHOW_STORE_ATTRIBUTE(memcg_prio);
+
+static int __init swap_memcg_debugfs_init(void)
+{
+	struct dentry *root = debugfs_create_dir("swap", NULL);
+
+	debugfs_create_file("memcg_prio_max", 0644, root, NULL,
+			    &memcg_prio_fops);
+	return 0;
+}
+late_initcall(swap_memcg_debugfs_init);
+#else
 static inline short folio_max_swap_prio(struct folio *folio)
 {
 	return SWAP_PRIO_MAX;
 }
+#endif /* CONFIG_MEMCG && CONFIG_DEBUG_FS */
 
 /*
  * Fast path try to get swap entries with specified order from current
