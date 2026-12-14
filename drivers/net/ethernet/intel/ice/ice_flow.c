@@ -2290,6 +2290,8 @@ ice_rss_config_xor_word(struct ice_hw *hw, u8 prof_id, u8 src, u8 dst)
 	u8 reg_idx;
 
 	reg_idx = src / GLQF_HSYMM_REG_SIZE;
+	if (reg_idx >= GLQF_HSYMM_REG_PER_PROF)
+		return;
 	bits_shift = ((src % GLQF_HSYMM_REG_SIZE) << 3);
 	val = dst | GLQF_HSYMM_ENABLE_BIT;
 
@@ -2312,6 +2314,9 @@ ice_rss_config_xor(struct ice_hw *hw, u8 prof_id, u8 src, u8 dst, u8 len)
 	int fv_last_word =
 		ICE_FLOW_SW_FIELD_VECTOR_MAX / ICE_FLOW_FV_EXTRACT_SZ - 1;
 	int i;
+
+	if (src + len > fv_last_word + 1 || dst + len > fv_last_word + 1)
+		return;
 
 	for (i = 0; i < len; i++) {
 		ice_rss_config_xor_word(hw, prof_id,
