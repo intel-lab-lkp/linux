@@ -55,9 +55,12 @@ properties:
     maxItems: 1
 
   '#mbox-cells':
-    const: 1
-    description:
-      The one and only cell describes destination CPU ID.
+    oneOf:
+      - const: 1
+        deprecated: true
+        description: The one and only cell describes destination channel ID.
+      - const: 2
+        description: The destination channel ID and flags for the channel.
 
 required:
   - compatible
@@ -88,6 +91,6 @@ examples:
         clock-names = "clk-local", "clk-remote-icu0", "clk-remote-icu1",
                       "clk-remote-icu2";
         interrupts = <28>;
-        #mbox-cells = <1>;
+        #mbox-cells = <2>;
       };
     };
