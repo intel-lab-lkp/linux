@@ -1007,8 +1007,17 @@ bool blk_update_request(struct request *req, blk_status_t error,
 		struct bio *bio = req->bio;
 		unsigned bio_bytes = min(bio->bi_iter.bi_size, nr_bytes);
 
-		if (unlikely(error))
-			bio->bi_status = error;
+		if (unlikely(error)) {
+			/*
+			 * BLK_STS_AGAIN is only valid with REQ_NOWAIT, and a
+			 * request can hold bios with and without that flag.
+			 */
+			if (error == BLK_STS_AGAIN &&
+			    !(bio->bi_opf & REQ_NOWAIT))
+				bio->bi_status = BLK_STS_IOERR;
+			else
+				bio->bi_status = error;
+		}
 
 		if (bio_bytes == bio->bi_iter.bi_size) {
 			req->bio = bio->bi_next;
