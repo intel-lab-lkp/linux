@@ -13,6 +13,8 @@
 #include <linux/platform_device.h>
 #include <linux/slab.h>
 
+#include <dt-bindings/mailbox/thead,th1520-mbox.h>
+
 /* Status Register */
 #define TH_1520_MBOX_STA 0x0
 #define TH_1520_MBOX_CLR 0x4
@@ -62,6 +64,7 @@ struct th1520_mbox_con_priv {
 	void __iomem *comm_remote_base;
 	char irq_desc[TH_1520_MBOX_CHAN_NAME_SIZE];
 	struct mbox_chan *chan;
+	bool remote_polls_ack;
 };
 
 struct th1520_mbox_priv {
@@ -239,8 +242,7 @@ static irqreturn_t th1520_mbox_isr(int irq, void *p)
 		/* notify remote cpu */
 		th1520_mbox_chan_wr_ack(cp, &ack_magic, true);
 		/* CPU1 902/906 use polling mode to monitor info7 */
-		if (cp->idx != TH_1520_MBOX_ICU_CPU1 &&
-		    cp->idx != TH_1520_MBOX_ICU_CPU2)
+		if (!cp->remote_polls_ack)
 			th1520_mbox_chan_rmw(cp, TH_1520_MBOX_GEN,
 					     TH_1520_MBOX_GEN_TX_ACK, 0, true);
 
@@ -356,27 +358,50 @@ static struct mbox_chan *th1520_mbox_xlate(struct mbox_controller *mbox,
 					   const struct of_phandle_args *sp)
 {
 	struct th1520_mbox_priv *priv = to_th1520_mbox_priv(mbox);
-	u32 chan;
+	struct th1520_mbox_con_priv *con_priv;
+	struct mbox_chan *chan;
+	u32 chan_id;
+	u32 flags;
 
-	if (sp->args_count != 1) {
+	if (sp->args_count != 1 && sp->args_count != 2) {
 		dev_err(mbox->dev, "Invalid argument count %d\n",
 			sp->args_count);
 		return ERR_PTR(-EINVAL);
 	}
 
-	chan = sp->args[0]; /* comm remote channel */
+	chan_id = sp->args[0]; /* comm remote channel */
 
-	if (chan >= mbox->num_chans) {
-		dev_err(mbox->dev, "Not supported channel number: %d\n", chan);
+	if (chan_id >= mbox->num_chans) {
+		dev_err(mbox->dev, "Not supported channel number: %u\n", chan_id);
 		return ERR_PTR(-EINVAL);
 	}
 
-	if (chan == priv->data->idx) {
+	if (chan_id == priv->data->idx) {
 		dev_err(mbox->dev, "Cannot communicate with yourself\n");
 		return ERR_PTR(-EINVAL);
 	}
 
-	return &mbox->chans[chan];
+	chan = &mbox->chans[chan_id];
+	con_priv = chan->con_priv;
+
+	if (sp->args_count == 2) {
+		flags = sp->args[1];
+
+		con_priv->remote_polls_ack = !!(flags & TH1520_MBOX_REMOTE_POLL_ACK);
+	} else {
+		/* Handle legacy device trees for TH1520 */
+		switch (chan_id) {
+		case TH_1520_MBOX_ICU_CPU1:
+		case TH_1520_MBOX_ICU_CPU2:
+			con_priv->remote_polls_ack = true;
+			break;
+		default:
+			con_priv->remote_polls_ack = false;
+			break;
+		}
+	}
+
+	return chan;
 }
 
 static void __iomem *th1520_map_mmio(struct platform_device *pdev,
