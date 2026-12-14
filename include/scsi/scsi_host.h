@@ -667,6 +667,9 @@ struct Scsi_Host {
 	/* Don't resume host in EH */
 	bool eh_noresume;
 
+	/* scsi_eh_scmd_add() queued an RCU callback, protected by host_lock */
+	bool eh_rcu_queued;
+
 	unsigned active_mode:2;
 
 	/*
