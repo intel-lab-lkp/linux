@@ -158,7 +158,7 @@ int phy_pm_runtime_get(struct phy *phy)
 	if (!phy)
 		return 0;
 
-	if (!pm_runtime_enabled(&phy->dev))
+	if (!phy->rpm_enabled)
 		return -ENOTSUPP;
 
 	ret = pm_runtime_get(&phy->dev);
@@ -176,7 +176,7 @@ int phy_pm_runtime_get_sync(struct phy *phy)
 	if (!phy)
 		return 0;
 
-	if (!pm_runtime_enabled(&phy->dev))
+	if (!phy->rpm_enabled)
 		return -ENOTSUPP;
 
 	ret = pm_runtime_get_sync(&phy->dev);
@@ -192,7 +192,7 @@ void phy_pm_runtime_put(struct phy *phy)
 	if (!phy)
 		return;
 
-	if (!pm_runtime_enabled(&phy->dev))
+	if (!phy->rpm_enabled)
 		return;
 
 	pm_runtime_put(&phy->dev);
@@ -204,7 +204,7 @@ int phy_pm_runtime_put_sync(struct phy *phy)
 	if (!phy)
 		return 0;
 
-	if (!pm_runtime_enabled(&phy->dev))
+	if (!phy->rpm_enabled)
 		return -ENOTSUPP;
 
 	return pm_runtime_put_sync(&phy->dev);
@@ -1142,6 +1142,7 @@ struct phy *phy_create(struct device *dev, struct device_node *node,
 	if (pm_runtime_enabled(dev)) {
 		pm_runtime_enable(&phy->dev);
 		pm_runtime_no_callbacks(&phy->dev);
+		phy->rpm_enabled = true;
 	}
 
 	phy->debugfs = debugfs_create_dir(dev_name(&phy->dev), phy_debugfs_root);
@@ -1198,7 +1199,8 @@ EXPORT_SYMBOL_GPL(devm_phy_create);
  */
 void phy_destroy(struct phy *phy)
 {
-	pm_runtime_disable(&phy->dev);
+	if (phy->rpm_enabled)
+		pm_runtime_disable(&phy->dev);
 	device_unregister(&phy->dev);
 }
 EXPORT_SYMBOL_GPL(phy_destroy);

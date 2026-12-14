@@ -165,6 +165,7 @@ struct phy_attrs {
  * struct phy - represents the phy device
  * @dev: phy device
  * @id: id of the phy device
+ * @rpm_enabled: whether runtime PM is managed for @dev
  * @ops: function pointers for performing phy operations
  * @mutex: mutex to protect phy_ops
  * @lockdep_key: lockdep information for this mutex
@@ -177,6 +178,7 @@ struct phy_attrs {
 struct phy {
 	struct device		dev;
 	int			id;
+	bool			rpm_enabled;
 	const struct phy_ops	*ops;
 	struct mutex		mutex;
 	struct lock_class_key	lockdep_key;
