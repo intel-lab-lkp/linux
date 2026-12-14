@@ -322,6 +322,17 @@ proxy_error:
 	return ret < 0 ? ret : 0;
 }
 
+bool xe_gsc_proxy_component_bound(struct xe_gsc *gsc)
+{
+	bool bound;
+
+	mutex_lock(&gsc->proxy.mutex);
+	bound = !!gsc->proxy.component;
+	mutex_unlock(&gsc->proxy.mutex);
+
+	return bound;
+}
+
 int xe_gsc_proxy_request_handler(struct xe_gsc *gsc)
 {
 	struct xe_gt *gt = gsc_to_gt(gsc);

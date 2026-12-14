@@ -15,6 +15,7 @@ bool xe_gsc_proxy_init_done(struct xe_gsc *gsc);
 int xe_gsc_wait_for_proxy_init_done(struct xe_gsc *gsc);
 int xe_gsc_proxy_start(struct xe_gsc *gsc);
 
+bool xe_gsc_proxy_component_bound(struct xe_gsc *gsc);
 int xe_gsc_proxy_request_handler(struct xe_gsc *gsc);
 void xe_gsc_proxy_irq_handler(struct xe_gsc *gsc, u32 iir);
 
