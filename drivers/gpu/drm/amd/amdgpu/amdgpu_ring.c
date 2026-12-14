@@ -428,6 +428,33 @@ void amdgpu_ring_emit_reg_write_reg_wait_helper(struct amdgpu_ring *ring,
 	amdgpu_ring_emit_reg_wait(ring, reg1, mask, mask);
 }
 
+/*
+ * Fail the jobs of the guilty context that are already on the ring, so that
+ * none of them signals without an error. Jobs not yet on the ring get the
+ * error from amdgpu_job_prepare_job().
+ */
+static void amdgpu_ring_set_context_error(struct amdgpu_ring *ring,
+					  struct dma_fence *guilty, int error)
+{
+	u64 context = container_of(guilty, struct amdgpu_fence, base)->context;
+	struct drm_sched_job *s_job;
+	struct dma_fence *f;
+	unsigned long flags;
+
+	spin_lock(&ring->sched.job_list_lock);
+	list_for_each_entry(s_job, &ring->sched.pending_list, list) {
+		f = &s_job->s_fence->finished;
+		if (f->context != context)
+			continue;
+
+		dma_fence_lock_irqsave(f, flags);
+		if (!dma_fence_is_signaled_locked(f))
+			dma_fence_set_error(f, error);
+		dma_fence_unlock_irqrestore(f, flags);
+	}
+	spin_unlock(&ring->sched.job_list_lock);
+}
+
 /**
  * amdgpu_ring_soft_recovery - try to soft recover a ring lockup
  *
@@ -453,6 +480,7 @@ bool amdgpu_ring_soft_recovery(struct amdgpu_ring *ring, unsigned int vmid,
 	if (!dma_fence_is_signaled_locked(fence))
 		dma_fence_set_error(fence, -ENODATA);
 	dma_fence_unlock_irqrestore(fence, flags);
+	amdgpu_ring_set_context_error(ring, fence, -ENODATA);
 
 	while (!dma_fence_is_signaled(fence) &&
 	       ktime_to_ns(ktime_sub(deadline, ktime_get())) > 0)
