@@ -344,10 +344,8 @@ struct nct6683_data {
 	u8 have_pwm;
 	u8 pwm[NCT6683_NUM_REG_PWM];
 
-#ifdef CONFIG_PM
 	/* Remember extra register values over suspend/resume */
 	u8 hwm_cfg;
-#endif
 };
 
 struct nct6683_sio_data {
@@ -1322,7 +1320,6 @@ static int nct6683_probe(struct platform_device *pdev)
 	return PTR_ERR_OR_ZERO(hwmon_dev);
 }
 
-#ifdef CONFIG_PM
 static int nct6683_suspend(struct device *dev)
 {
 	struct nct6683_data *data = nct6683_update_device(dev);
@@ -1349,22 +1346,12 @@ static int nct6683_resume(struct device *dev)
 	return 0;
 }
 
-static const struct dev_pm_ops nct6683_dev_pm_ops = {
-	.suspend = nct6683_suspend,
-	.resume = nct6683_resume,
-	.freeze = nct6683_suspend,
-	.restore = nct6683_resume,
-};
-
-#define NCT6683_DEV_PM_OPS	(&nct6683_dev_pm_ops)
-#else
-#define NCT6683_DEV_PM_OPS	NULL
-#endif /* CONFIG_PM */
+static DEFINE_SIMPLE_DEV_PM_OPS(nct6683_dev_pm_ops, nct6683_suspend, nct6683_resume);
 
 static struct platform_driver nct6683_driver = {
 	.driver = {
 		.name	= DRVNAME,
-		.pm	= NCT6683_DEV_PM_OPS,
+		.pm	= pm_sleep_ptr(&nct6683_dev_pm_ops),
 	},
 	.probe		= nct6683_probe,
 };
