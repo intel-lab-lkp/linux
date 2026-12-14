@@ -6882,9 +6882,12 @@ int hci_update_discoverable_sync(struct hci_dev *hdev)
 			return err;
 
 		/* Discoverable mode affects the local advertising
-		 * address in limited privacy mode.
+		 * address in limited privacy mode, unless advertising is
+		 * paused, e.g. while suspended, as it is then restarted
+		 * when resumed.
 		 */
-		if (hci_dev_test_flag(hdev, HCI_LIMITED_PRIVACY)) {
+		if (hci_dev_test_flag(hdev, HCI_LIMITED_PRIVACY) &&
+		    !hdev->advertising_paused) {
 			if (ext_adv_capable(hdev))
 				err = hci_start_ext_adv_sync(hdev, 0x00);
 			else
