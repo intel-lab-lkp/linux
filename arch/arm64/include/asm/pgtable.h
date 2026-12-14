@@ -1713,6 +1713,16 @@ static __always_inline void set_ptes(struct mm_struct *mm, unsigned long addr,
 	}
 }
 
+#define restore_ptes restore_ptes
+static __always_inline void restore_ptes(struct mm_struct *mm, unsigned long addr,
+				pte_t *ptep, pte_t pte, unsigned int nr)
+{
+	if (pte_valid_cont(pte))
+		contpte_set_ptes(mm, addr, ptep, pte, nr);
+	else
+		__set_ptes(mm, addr, ptep, pte, nr);
+}
+
 static inline void pte_clear(struct mm_struct *mm,
 				unsigned long addr, pte_t *ptep)
 {

@@ -501,8 +501,24 @@ pte_t contpte_get_and_clear_full_ptes(struct mm_struct *mm,
 				unsigned long addr, pte_t *ptep,
 				unsigned int nr, int full)
 {
+	unsigned long first = ALIGN(addr, CONT_PTE_SIZE);
+	unsigned long end = addr + nr * PAGE_SIZE;
+	bool cont = false;
+	pte_t pte;
+
 	contpte_try_unfold_partial(mm, addr, ptep, nr);
-	return __get_and_clear_full_ptes(mm, addr, ptep, nr, full);
+
+	/*
+	 * Whole blocks in a restorable batch have the same PTE_CONT value.
+	 * Sample the first whole block to record the layout left by unfolding.
+	 */
+	if (first < ALIGN_DOWN(end, CONT_PTE_SIZE)) {
+		pte = __ptep_get(ptep + PFN_DOWN(first - addr));
+		cont = pte_valid_cont(pte);
+	}
+
+	pte = __get_and_clear_full_ptes(mm, addr, ptep, nr, full);
+	return cont ? pte_mkcont(pte) : pte_mknoncont(pte);
 }
 EXPORT_SYMBOL_GPL(contpte_get_and_clear_full_ptes);
 
