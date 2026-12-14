@@ -169,7 +169,7 @@ int tls_push_sg(struct sock *sk,
 		struct tls_context *ctx,
 		struct scatterlist *sg,
 		u16 first_offset,
-		int flags)
+		int flags, bool force)
 {
 	struct bio_vec bvec;
 	struct msghdr msg = {
@@ -190,7 +190,8 @@ retry:
 		bvec_set_page(&bvec, p, size, offset);
 		iov_iter_bvec(&msg.msg_iter, ITER_SOURCE, &bvec, 1, size);
 
-		ret = tcp_sendmsg_locked(sk, &msg, size);
+		ret = force ? tcp_sendmsg_locked_force(sk, &msg, size) :
+			      tcp_sendmsg_locked(sk, &msg, size);
 
 		if (ret != size) {
 			if (ret > 0) {
@@ -264,7 +265,7 @@ int tls_process_cmsg(struct sock *sk, struct msghdr *msg,
 }
 
 int tls_push_partial_record(struct sock *sk, struct tls_context *ctx,
-			    int flags)
+			    int flags, bool force)
 {
 	struct scatterlist *sg;
 	u16 offset;
@@ -273,7 +274,7 @@ int tls_push_partial_record(struct sock *sk, struct tls_context *ctx,
 	offset = ctx->partially_sent_offset;
 
 	ctx->partially_sent_record = NULL;
-	return tls_push_sg(sk, ctx, sg, offset, flags);
+	return tls_push_sg(sk, ctx, sg, offset, flags, force);
 }
 
 void tls_free_partial_record(struct sock *sk, struct tls_context *ctx)
