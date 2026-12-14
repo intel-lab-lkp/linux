@@ -6939,8 +6939,9 @@ static int mlx5e_resume(struct auxiliary_device *adev)
 	err = mlx5_sd_init(mdev);
 	if (err)
 		return err;
+	mlx5_sd_eth_bind(mdev, adev);
 
-	actual_adev = mlx5_sd_get_adev(mdev, adev, edev->idx);
+	actual_adev = mlx5_sd_get_adev(mdev, adev);
 	if (actual_adev) {
 		err = _mlx5e_resume(actual_adev);
 		mlx5_sd_put_adev(actual_adev, adev);
@@ -6979,10 +6980,11 @@ static int mlx5e_suspend(struct auxiliary_device *adev, pm_message_t state)
 	struct auxiliary_device *actual_adev;
 	int err = 0;
 
-	actual_adev = mlx5_sd_get_adev(mdev, adev, edev->idx);
+	actual_adev = mlx5_sd_get_adev(mdev, adev);
 	if (actual_adev)
 		err = _mlx5e_suspend(actual_adev, false);
 
+	mlx5_sd_eth_unbind(mdev);
 	mlx5_sd_cleanup(mdev);
 	if (actual_adev)
 		mlx5_sd_put_adev(actual_adev, adev);
@@ -7081,8 +7083,9 @@ static int mlx5e_probe(struct auxiliary_device *adev,
 	err = mlx5_sd_init(mdev);
 	if (err)
 		return err;
+	mlx5_sd_eth_bind(mdev, adev);
 
-	actual_adev = mlx5_sd_get_adev(mdev, adev, edev->idx);
+	actual_adev = mlx5_sd_get_adev(mdev, adev);
 	if (actual_adev) {
 		err = _mlx5e_probe(actual_adev);
 		if (err)
@@ -7092,6 +7095,7 @@ static int mlx5e_probe(struct auxiliary_device *adev,
 	return 0;
 
 sd_cleanup:
+	mlx5_sd_eth_unbind(mdev);
 	mlx5_sd_cleanup(mdev);
 	if (actual_adev)
 		mlx5_sd_put_adev(actual_adev, adev);
@@ -7142,10 +7146,11 @@ static void mlx5e_remove(struct auxiliary_device *adev)
 	struct mlx5_core_dev *mdev = edev->mdev;
 	struct auxiliary_device *actual_adev;
 
-	actual_adev = mlx5_sd_get_adev(mdev, adev, edev->idx);
+	actual_adev = mlx5_sd_get_adev(mdev, adev);
 	if (actual_adev)
 		_mlx5e_remove(actual_adev);
 
+	mlx5_sd_eth_unbind(mdev);
 	mlx5_sd_cleanup(mdev);
 	if (actual_adev)
 		mlx5_sd_put_adev(actual_adev, adev);

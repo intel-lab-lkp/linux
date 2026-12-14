@@ -25,6 +25,8 @@ struct mlx5_sd {
 	u8 state;
 	bool primary;
 	bool fw_silents_secondaries;
+	bool eth_bound;
+	struct auxiliary_device *eth_adev;
 	union {
 		struct { /* primary */
 			struct mlx5_core_dev *secondaries[MLX5_SD_MAX_GROUP_SZ - 1];
@@ -919,48 +921,96 @@ out_unlock:
 	sd_cleanup(dev);
 }
 
-/* Lock order:
- *   primary:   actual_adev_lock -> SD devcom comp lock
- *   secondary: SD devcom comp lock -> (drop) -> actual_adev_lock
- * The two locks are never held together, so no ABBA.
- */
-struct auxiliary_device *mlx5_sd_get_adev(struct mlx5_core_dev *dev,
-					  struct auxiliary_device *adev,
-					  int idx)
+static bool mlx5_sd_eth_ready(struct mlx5_core_dev *dev)
 {
 	struct mlx5_sd *sd = mlx5_get_sd(dev);
+	struct mlx5_core_dev *primary, *pos;
+	int i;
+
+	mlx5_devcom_comp_assert_locked(sd->devcom);
+	primary = mlx5_sd_get_primary(dev);
+	if (!primary)
+		return false;
+
+	mlx5_sd_for_each_dev(i, primary, pos) {
+		if (!mlx5_get_sd(pos)->eth_bound)
+			return false;
+	}
+	return true;
+}
+
+void mlx5_sd_eth_bind(struct mlx5_core_dev *dev, struct auxiliary_device *adev)
+{
+	struct mlx5_sd *sd = mlx5_get_sd(dev);
+
+	if (!sd)
+		return;
+
+	mlx5_devcom_comp_lock(sd->devcom);
+	sd->eth_adev = adev;
+	sd->eth_bound = true;
+	mlx5_devcom_comp_unlock(sd->devcom);
+}
+
+void mlx5_sd_eth_unbind(struct mlx5_core_dev *dev)
+{
+	struct mlx5_sd *sd = mlx5_get_sd(dev);
+
+	if (!sd)
+		return;
+
+	mlx5_devcom_comp_lock(sd->devcom);
+	sd->eth_bound = false;
+	sd->eth_adev = NULL;
+	mlx5_devcom_comp_unlock(sd->devcom);
+}
+
+/* Lock order:
+ *   primary:   actual_adev_lock -> SD devcom comp lock
+ *   secondary: SD devcom comp lock -> (drop) -> actual_adev_lock ->
+ *              SD devcom comp lock
+ * SD devcom is never held while taking actual_adev_lock, so no ABBA.
+ */
+struct auxiliary_device *mlx5_sd_get_adev(struct mlx5_core_dev *dev,
+					  struct auxiliary_device *adev)
+{
+	struct mlx5_sd *sd = mlx5_get_sd(dev);
+	struct auxiliary_device *primary_adev;
 	struct mlx5_core_dev *primary;
-	struct mlx5_adev *primary_adev;
+	bool ready;
 
 	if (!sd)
 		return adev;
 
 	mlx5_devcom_comp_lock(sd->devcom);
-	if (!mlx5_devcom_comp_is_ready(sd->devcom)) {
+	if (!mlx5_sd_eth_ready(dev)) {
 		mlx5_devcom_comp_unlock(sd->devcom);
 		return NULL;
 	}
 
 	primary = mlx5_sd_get_primary(dev);
-	if (!primary || dev == primary) {
+	if (dev == primary) {
 		mlx5_devcom_comp_unlock(sd->devcom);
 		return adev;
 	}
 
-	primary_adev = primary->priv.adev[idx];
-	get_device(&primary_adev->adev.dev);
+	primary_adev = mlx5_get_sd(primary)->eth_adev;
+	get_device(&primary_adev->dev);
 	mlx5_devcom_comp_unlock(sd->devcom);
 
-	device_lock(&primary_adev->adev.dev);
+	device_lock(&primary_adev->dev);
 	/* Primary may have completed remove between dropping devcom and
 	 * acquiring device_lock; recheck.
 	 */
-	if (!mlx5_devcom_comp_is_ready(sd->devcom)) {
-		device_unlock(&primary_adev->adev.dev);
-		put_device(&primary_adev->adev.dev);
+	mlx5_devcom_comp_lock(sd->devcom);
+	ready = mlx5_sd_eth_ready(dev);
+	mlx5_devcom_comp_unlock(sd->devcom);
+	if (!ready) {
+		device_unlock(&primary_adev->dev);
+		put_device(&primary_adev->dev);
 		return NULL;
 	}
-	return &primary_adev->adev;
+	return primary_adev;
 }
 
 #ifdef CONFIG_MLX5_ESWITCH

@@ -19,10 +19,11 @@ int mlx5_sd_ch_ix_get_dev_ix(struct mlx5_core_dev *dev, int ch_ix);
 int mlx5_sd_ch_ix_get_vec_ix(struct mlx5_core_dev *dev, int ch_ix);
 struct mlx5_core_dev *mlx5_sd_ch_ix_get_dev(struct mlx5_core_dev *primary, int ch_ix);
 struct auxiliary_device *mlx5_sd_get_adev(struct mlx5_core_dev *dev,
-					  struct auxiliary_device *adev,
-					  int idx);
+					  struct auxiliary_device *adev);
 void mlx5_sd_put_adev(struct auxiliary_device *actual_adev,
 		      struct auxiliary_device *adev);
+void mlx5_sd_eth_bind(struct mlx5_core_dev *dev, struct auxiliary_device *adev);
+void mlx5_sd_eth_unbind(struct mlx5_core_dev *dev);
 
 #ifdef CONFIG_MLX5_CORE_EN
 bool mlx5_sd_is_supported(struct mlx5_core_dev *dev);
