@@ -687,6 +687,7 @@ restart:
 		u64 extent_end;
 		u64 extent_len;
 		u64 extent_offset = 0;
+		u64 hole_start;
 		u64 extent_gen;
 		u64 disk_bytenr = 0;
 		u64 flags = 0;
@@ -731,6 +732,11 @@ restart:
 			}
 		}
 
+		/*
+		 * The first extent may start before our range. Don't report
+		 * the delalloc and prealloc sections in front of our range.
+		 */
+		hole_start = max(key.offset, prev_extent_end);
 		extent_len = extent_end - key.offset;
 		ei = btrfs_item_ptr(leaf, path->slots[0],
 				    struct btrfs_file_extent_item);
@@ -756,15 +762,16 @@ restart:
 			ret = fiemap_process_hole(inode, fieinfo, &cache,
 						  &delalloc_cached_state,
 						  backref_ctx,
-						  disk_bytenr, extent_offset,
-						  extent_gen, key.offset,
+						  disk_bytenr,
+						  extent_offset + hole_start - key.offset,
+						  extent_gen, hole_start,
 						  extent_end - 1);
 		} else if (disk_bytenr == 0) {
 			/* We have an explicit hole. */
 			ret = fiemap_process_hole(inode, fieinfo, &cache,
 						  &delalloc_cached_state,
 						  backref_ctx, 0, 0, 0,
-						  key.offset, extent_end - 1);
+						  hole_start, extent_end - 1);
 		} else {
 			/* We have a regular extent. */
 			if (fieinfo->fi_extents_max) {
