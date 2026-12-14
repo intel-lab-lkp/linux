@@ -1427,11 +1427,19 @@ static bool get_swap_device_info(struct swap_info_struct *si)
 	return true;
 }
 
+/* SWAP_PRIO_MAX, the highest swap priority, means no limit. */
+#define SWAP_PRIO_MAX	SHRT_MAX
+
+static inline short folio_max_swap_prio(struct folio *folio)
+{
+	return SWAP_PRIO_MAX;
+}
+
 /*
  * Fast path try to get swap entries with specified order from current
  * CPU's swap entry pool (a cluster).
  */
-static bool swap_alloc_fast(struct folio *folio)
+static bool swap_alloc_fast(struct folio *folio, short max_prio)
 {
 	unsigned int order = folio_order(folio);
 	struct swap_cluster_info *ci;
@@ -1441,10 +1449,11 @@ static bool swap_alloc_fast(struct folio *folio)
 	/*
 	 * Once allocated, swap_info_struct will never be completely freed,
 	 * so checking it's liveness by get_swap_device_info is enough.
+	 * The cluster is shared by all memcgs, so check the limit as well.
 	 */
 	si = this_cpu_read(percpu_swap_cluster.si[order]);
 	offset = this_cpu_read(percpu_swap_cluster.offset[order]);
-	if (!si || !offset || !get_swap_device_info(si))
+	if (!si || !offset || si->prio > max_prio || !get_swap_device_info(si))
 		return false;
 
 	ci = swap_cluster_lock(si, offset);
@@ -1461,13 +1470,15 @@ static bool swap_alloc_fast(struct folio *folio)
 }
 
 /* Rotate the device and switch to a new cluster */
-static void swap_alloc_slow(struct folio *folio)
+static void swap_alloc_slow(struct folio *folio, short max_prio)
 {
 	struct swap_info_struct *si, *next;
 
 	spin_lock(&swap_avail_lock);
 start_over:
 	plist_for_each_entry_safe(si, next, &swap_avail_head, avail_list) {
+		if (si->prio > max_prio)
+			continue;
 		/* Rotate the device and switch to a new cluster */
 		plist_requeue(&si->avail_list, &swap_avail_head);
 		spin_unlock(&swap_avail_lock);
@@ -1497,11 +1508,28 @@ start_over:
 	spin_unlock(&swap_avail_lock);
 }
 
+static bool swap_avail_within(short max_prio)
+{
+	struct swap_info_struct *si;
+	bool ret = false;
+
+	spin_lock(&swap_avail_lock);
+	if (!plist_head_empty(&swap_avail_head)) {
+		/* The last device has the lowest priority */
+		si = plist_last_entry(&swap_avail_head, struct swap_info_struct,
+				      avail_list);
+		ret = si->prio <= max_prio;
+	}
+	spin_unlock(&swap_avail_lock);
+
+	return ret;
+}
+
 /*
  * Discard pending clusters in a synchronized way when under high pressure.
  * Return: true if any cluster is discarded.
  */
-static bool swap_sync_discard(void)
+static bool swap_sync_discard(short max_prio)
 {
 	bool ret = false;
 	struct swap_info_struct *si, *next;
@@ -1509,7 +1537,7 @@ static bool swap_sync_discard(void)
 	spin_lock(&swap_lock);
 start_over:
 	plist_for_each_entry_safe(si, next, &swap_active_head, list) {
-		if (!(si->flags & SWP_PAGE_DISCARD))
+		if (!(si->flags & SWP_PAGE_DISCARD) || si->prio > max_prio)
 			continue;
 		spin_unlock(&swap_lock);
 		if (get_swap_device_info(si)) {
@@ -1807,6 +1835,7 @@ int folio_alloc_swap(struct folio *folio)
 {
 	unsigned int order = folio_order(folio);
 	unsigned int size = 1 << order;
+	short max_prio = folio_max_swap_prio(folio);
 
 	VM_BUG_ON_FOLIO(!folio_test_locked(folio), folio);
 	VM_BUG_ON_FOLIO(!folio_test_uptodate(folio), folio);
@@ -1831,12 +1860,12 @@ int folio_alloc_swap(struct folio *folio)
 
 again:
 	local_lock(&percpu_swap_cluster.lock);
-	if (!swap_alloc_fast(folio))
-		swap_alloc_slow(folio);
+	if (!swap_alloc_fast(folio, max_prio))
+		swap_alloc_slow(folio, max_prio);
 	local_unlock(&percpu_swap_cluster.lock);
 
 	if (!order && unlikely(!folio_test_swapcache(folio))) {
-		if (swap_sync_discard())
+		if (swap_sync_discard(max_prio))
 			goto again;
 	}
 
@@ -1855,6 +1884,9 @@ failed:
 	if (get_nr_swap_pages() <= 0)
 		return -ENOSPC;
 	if (mem_cgroup_get_folio_swap_margin(folio) <= 0)
+		return -ENOMEM;
+	/* Splitting does not help if no device within the limit has space */
+	if (order && max_prio != SWAP_PRIO_MAX && !swap_avail_within(max_prio))
 		return -ENOMEM;
 
 	return order ? -E2BIG : -ENOMEM;
