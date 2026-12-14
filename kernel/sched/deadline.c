@@ -215,6 +215,8 @@ __dl_overflow(struct dl_bw *dl_b, unsigned long cap, u64 old_bw, u64 new_bw)
 	       cap_scale(dl_b->bw, cap) < dl_b->total_bw - old_bw + new_bw;
 }
 
+static unsigned int dl_task_count_cpu(struct task_struct *p);
+
 /*
  * A task that leaves SCHED_DEADLINE, or dies, before its 0-lag time keeps
  * its bandwidth in total_bw until that time. Then the inactive timer
@@ -253,14 +255,14 @@ __dl_overflow(struct dl_bw *dl_b, unsigned long cap, u64 old_bw, u64 new_bw)
  *
  *  - The root domain has no active CPU left.
  *  - The task leaves the class while the sched domains are rebuilt,
- *    for example at the end of a boost. If it leaves after the clear,
- *    the walk finds it out of the class. If it leaves before the clear,
- *    on a CPU that is not active, the clear drops it:
- *    dl_bw_rebuild_begin() ran before the task joined the list, so it
- *    recorded no active CPU for it.
- *  - The task dies while the rebuild runs, and is reaped before the walk
- *    starts. The walk does not find it, and it was not dead yet when the
- *    list was put back.
+ *    after dl_bw_rebuild_begin(), and its recorded CPU goes offline.
+ *  - release_task() takes the task off the task list, and its last
+ *    schedule comes after the walk. The walk does not find the task, and
+ *    it was not on the departed list when the list was put back.
+ *
+ * A task can also depart after dl_clear_root_domains(), and before the
+ * walk reaches it. Priority inheritance can deboost it, or it can die.
+ * dl_task_depart() then counts it, as the walk would have.
  *
  * dl_departed_lock protects the list, dl_bw_gen, and the dl_bw_cpu and
  * dl_bw_gen of each task. sched_dl_overflow() also writes the dl_bw_cpu
@@ -419,6 +421,24 @@ bool dl_task_holds_bw(struct task_struct *p)
 }
 
 /*
+ * Add the bandwidth of @p to the root domain of @cpu, for a task that no
+ * root domain counts now. Record @cpu, and set the dl_bw_gen of @p to
+ * dl_bw_gen, so that the walk skips @p. The caller must hold
+ * dl_departed_lock.
+ */
+static void dl_task_count_bw(struct task_struct *p, int cpu)
+{
+	struct dl_bw *dl_b = dl_bw_of(cpu);
+
+	lockdep_assert_held(&dl_departed_lock);
+	raw_spin_lock(&dl_b->lock);
+	__dl_add(dl_b, p->dl.dl_bw, dl_bw_cpus(cpu));
+	raw_spin_unlock(&dl_b->lock);
+	dl_record_bw_cpu(&p->dl, cpu);
+	WRITE_ONCE(p->dl.dl_bw_gen, dl_bw_gen);
+}
+
+/*
  * Put @p on dl_departed_list. The root domain of the CPU recorded with @p
  * keeps the bandwidth of @p. @p leaves SCHED_DEADLINE, or dies, before its
  * 0-lag time. Do nothing if @p is on the list already, or if no CPU is
@@ -428,11 +448,24 @@ bool dl_task_holds_bw(struct task_struct *p)
 static void dl_task_depart(struct task_struct *p)
 {
 	struct sched_dl_entity *dl_se = &p->dl;
+	int cpu;
 
 	lockdep_assert_irqs_disabled();
 	guard(raw_spinlock)(&dl_departed_lock);
 	if (!list_empty(&dl_se->dl_departed_node) || dl_se->dl_bw_cpu < 0)
 		return;
+	/*
+	 * Count @p now if it departs after dl_clear_root_domains(), before
+	 * the walk of the task list reaches it, as the walk would have. See
+	 * the comment above dl_departed_list. While the sched domains are
+	 * rebuilt, the clear has not run yet. It will find @p on the list,
+	 * so count nothing then.
+	 */
+	if (dl_bw_move_blocked(p) && !dl_bw_rebuilding()) {
+		cpu = dl_task_count_cpu(p);
+		if (cpu < nr_cpu_ids)
+			dl_task_count_bw(p, cpu);
+	}
 	list_add(&dl_se->dl_departed_node, &dl_departed_list);
 }
 
@@ -4408,7 +4441,8 @@ void __init init_sched_dl_class(void)
  * CPUs isolated at boot, put the active isolated CPUs instead. @cpus is
  * then empty if all the CPUs isolated at boot are offline.
  */
-static void dl_get_task_effective_cpus(struct task_struct *p, struct cpumask *cpus)
+static void dl_get_task_effective_cpus(struct task_struct *p, struct cpumask *cpus,
+				       bool cpuset_locked)
 {
 	const struct cpumask *hk_msk;
 
@@ -4434,9 +4468,13 @@ static void dl_get_task_effective_cpus(struct task_struct *p, struct cpumask *cp
 	 * take those of the closest ancestor that has one, up to the top
 	 * cpuset. @cpus then holds an active CPU. But that ancestor can be
 	 * outside the partition of @p, so its CPUs can be in another root
-	 * domain.
+	 * domain. Without cpuset_mutex, a change of the cpusets in
+	 * progress can make the CPUs stale.
 	 */
-	cpuset_cpus_allowed_locked(p, cpus);
+	if (cpuset_locked)
+		cpuset_cpus_allowed_locked(p, cpus);
+	else
+		cpuset_cpus_allowed_rcu(p, cpus);
 }
 
 /*
@@ -4475,13 +4513,16 @@ static void dl_get_task_effective_cpus(struct task_struct *p, struct cpumask *cp
  * on if it is a candidate. Else take the first candidate, a housekeeping
  * one if there is one. A task on isolated CPUs that all went offline can
  * have no candidate at all.
+ *
+ * @cpuset_locked tells whether the caller holds cpuset_mutex, for the
+ * read of the cpuset when no CPU of the mask of @p is active.
  */
-static unsigned int dl_task_rebuild_cpu(struct task_struct *p)
+static unsigned int __dl_task_rebuild_cpu(struct task_struct *p, bool cpuset_locked)
 {
 	struct cpumask *msk = this_cpu_cpumask_var_ptr(local_cpu_mask_dl);
 	/*
-	 * Read the record once. The caller holds only the pi_lock. Under the
-	 * rq lock of @p, the release of a task that died or left the class
+	 * Read the record once. Some callers do not hold the rq lock of @p.
+	 * Under that lock, the release of a task that died or left the class
 	 * clears the record. It runs at the last schedule of a dead task, or
 	 * later in the inactive timer.
 	 */
@@ -4494,7 +4535,7 @@ static unsigned int dl_task_rebuild_cpu(struct task_struct *p)
 	    (cpu == recorded || !cpumask_test_cpu(cpu, &p->cpus_mask)))
 		return cpu;
 	if (cpumask_empty(msk)) {
-		dl_get_task_effective_cpus(p, msk);
+		dl_get_task_effective_cpus(p, msk, cpuset_locked);
 		cpumask_and(msk, msk, cpu_active_mask);
 	}
 	if (recorded >= 0) {
@@ -4516,6 +4557,29 @@ static unsigned int dl_task_rebuild_cpu(struct task_struct *p)
 	if (cpu < nr_cpu_ids)
 		return cpu;
 	return cpumask_first(msk);
+}
+
+static unsigned int dl_task_rebuild_cpu(struct task_struct *p)
+{
+	return __dl_task_rebuild_cpu(p, true);
+}
+
+/*
+ * Return the CPU on which the walk of the task list would count @p, for a
+ * task counted outside the walk. Return nr_cpu_ids if neither the mask nor
+ * the cpuset of @p has an active CPU. This happens to a task on isolated
+ * CPUs that all went offline. The caller must disable interrupts: the mask
+ * is built in the per-CPU local_cpu_mask_dl.
+ *
+ * The callers hold raw spinlocks. They can take neither cpuset_mutex nor
+ * callback_lock, which sleeps on PREEMPT_RT. So read the cpuset under RCU
+ * alone. While the walk runs, the rebuild holds cpuset_mutex, so the
+ * answer is that of the walk. A new child before cgroup_post_fork() is
+ * the exception: it is still in the top cpuset.
+ */
+static unsigned int dl_task_count_cpu(struct task_struct *p)
+{
+	return __dl_task_rebuild_cpu(p, false);
 }
 
 /*
@@ -4567,7 +4631,9 @@ static void dl_add_task_root_domain(struct task_struct *p)
 	 *  - a departed task that priority inheritance boosted back into
 	 *    the class after the clear: the clear counted it too;
 	 *  - a task that died after the clear, whose bandwidth
-	 *    dl_task_release_bw() released.
+	 *    dl_task_release_bw() released;
+	 *  - a task that departed before the walk reached it:
+	 *    dl_task_depart() counted it.
 	 */
 	if (p->dl.dl_bw_gen == dl_bw_gen)
 		goto unlock;
