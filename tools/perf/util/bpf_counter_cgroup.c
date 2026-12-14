@@ -58,6 +58,15 @@ static void setup_rodata(struct bperf_cgroup_bpf *sk, int evlist_size)
 	map_size = total_cpus * evlist_size / nr_cgroups;
 	bpf_map__set_max_entries(sk->maps.events, map_size);
 	bpf_map__set_max_entries(sk->maps.cgrp_idx, nr_cgroups);
+	/*
+	 * Per-CPU 2-way set-associative cache from leaf cgroup id to
+	 * monitored ancestor indices (512..4096 leaf cgroups per CPU).
+	 */
+	map_size = 256;
+	while (map_size < 2048 && map_size < nr_cgroups)
+		map_size <<= 1;
+	sk->rodata->cgrp_cache_mask = map_size - 1;
+	bpf_map__set_max_entries(sk->maps.cgrp_ancestors, map_size);
 	/* previous result is saved in a per-cpu array */
 	map_size = evlist_size / nr_cgroups;
 	bpf_map__set_max_entries(sk->maps.prev_readings, map_size);
