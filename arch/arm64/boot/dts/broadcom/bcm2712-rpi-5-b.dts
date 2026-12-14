@@ -16,6 +16,18 @@
 	aliases {
 		ethernet0 = &rp1_eth;
 	};
+
+	/*
+	 * The PMIC is controlled by the VideoCore firmware, so the RP1 ADC
+	 * reference rail is described as a fixed regulator.
+	 */
+	vref_3v3: regulator-vref-3v3 {
+		compatible = "regulator-fixed";
+		regulator-name = "VREF_3V3";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-always-on;
+	};
 };
 
 &pcie2 {
@@ -39,6 +51,11 @@
 			#include "rp1-common.dtsi"
 		};
 	};
+};
+
+&rp1_adc {
+	vref-supply = <&vref_3v3>;
+	status = "okay";
 };
 
 &rp1_eth {
