@@ -155,17 +155,6 @@ static int get_ucode_type(struct otx_cpt_ucode_hdr *ucode_hdr, int *ucode_type)
 	return 0;
 }
 
-static int is_mem_zero(const char *ptr, int size)
-{
-	int i;
-
-	for (i = 0; i < size; i++) {
-		if (ptr[i])
-			return 0;
-	}
-	return 1;
-}
-
 static int cpt_set_ucode_base(struct otx_cpt_eng_grp_info *eng_grp, void *obj)
 {
 	struct otx_cpt_device *cpt = (struct otx_cpt_device *) obj;
@@ -462,7 +451,7 @@ static struct tar_arch_info_t *load_tar_archive(struct device *dev,
 			goto release_tar_arch;
 		}
 
-		if (is_mem_zero(&tar_arch->fw->data[tar_offs],
+		if (mem_is_zero(&tar_arch->fw->data[tar_offs],
 		    2*TAR_BLOCK_LEN))
 			break;
 
