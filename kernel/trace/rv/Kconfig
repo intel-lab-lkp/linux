@@ -128,7 +128,7 @@ config RV_REACTORS_KUNIT
 
 config RV_MONITORS_KUNIT_TEST
 	tristate "KUnit tests for RV monitors" if !KUNIT_ALL_TESTS
-	depends on KUNIT && RV && RV_REACTORS
+	depends on KUNIT && RV && (RV_REACTORS || RV_HA_MONITOR)
 	default KUNIT_ALL_TESTS
 	help
 	  Enable KUnit tests for the RV (Runtime Verification) monitors.
