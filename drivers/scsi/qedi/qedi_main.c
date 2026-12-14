@@ -2714,7 +2714,7 @@ retry_probe:
 			QEDI_ERR(&qedi->dbg_ctx,
 				 "Could not add iscsi host\n");
 			rc = -ENOMEM;
-			goto remove_host;
+			goto dbg_host_exit;
 		}
 
 		/* Allocate uio buffers */
@@ -2802,10 +2802,11 @@ free_cid_que:
 free_uio:
 	qedi_free_uio(qedi->udev);
 remove_host:
+	iscsi_host_remove(qedi->shost, false);
+dbg_host_exit:
 #ifdef CONFIG_DEBUG_FS
 	qedi_dbg_host_exit(&qedi->dbg_ctx);
 #endif
-	iscsi_host_remove(qedi->shost, false);
 stop_iscsi_func:
 	qedi_ops->stop(qedi->cdev);
 stop_slowpath:
