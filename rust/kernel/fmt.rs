@@ -299,12 +299,18 @@ mod tests {
     // On 32-bit ARM, `core` formats `u64` with `__aeabi_uldivmod()`, which is
     // implemented in `rust/core_builtins.rs`.
     //
+    // With recent Rust versions, `core` does not call it for `{}`, but still
+    // calls it for `{:.3e}` when it rounds the value.
+    //
     // TODO: Use `not(CONFIG_64BIT)` once PPC32 is fixed.
     #[cfg(CONFIG_ARM)]
     #[test]
     fn test_u64_formatting() -> core::result::Result<(), crate::error::Error> {
         let cstr = CString::try_from_fmt(fmt!("{}", u64::MAX))?;
         assert_eq!(cstr.to_str()?, "18446744073709551615");
+
+        let cstr = CString::try_from_fmt(fmt!("{:.3e}", u64::MAX))?;
+        assert_eq!(cstr.to_str()?, "1.845e19");
 
         Ok(())
     }
