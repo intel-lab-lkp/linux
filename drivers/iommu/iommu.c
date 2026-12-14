@@ -3277,7 +3277,9 @@ static ssize_t iommu_group_store_type(struct iommu_group *group,
 	/* We can bring up a flush queue without tearing down the domain. */
 	if (req_type == IOMMU_DOMAIN_DMA_FQ &&
 	    group->default_domain->type == IOMMU_DOMAIN_DMA) {
-		ret = iommu_dma_init_fq(group->default_domain);
+		gdev = list_first_entry(&group->devices,
+					struct group_device, list);
+		ret = iommu_dma_init_fq(group->default_domain, gdev->dev);
 		if (ret)
 			goto out_unlock;
 

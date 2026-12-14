@@ -15,7 +15,7 @@ int iommu_get_dma_cookie(struct iommu_domain *domain);
 void iommu_put_dma_cookie(struct iommu_domain *domain);
 void iommu_put_msi_cookie(struct iommu_domain *domain);
 
-int iommu_dma_init_fq(struct iommu_domain *domain);
+int iommu_dma_init_fq(struct iommu_domain *domain, struct device *dev);
 
 void iommu_dma_get_resv_regions(struct device *dev, struct list_head *list);
 
@@ -31,7 +31,8 @@ static inline void iommu_setup_dma_ops(struct device *dev,
 {
 }
 
-static inline int iommu_dma_init_fq(struct iommu_domain *domain)
+static inline int iommu_dma_init_fq(struct iommu_domain *domain,
+				    struct device *dev)
 {
 	return -EINVAL;
 }

@@ -86,6 +86,9 @@ struct iommu_dma_msi_cookie {
 static DEFINE_STATIC_KEY_FALSE(iommu_deferred_attach_enabled);
 bool iommu_dma_forcedac __read_mostly;
 
+static bool iommu_domain_supports_fq(struct device *dev,
+				     struct iommu_domain *domain);
+
 static int __init iommu_dma_forcedac_setup(char *str)
 {
 	int ret = kstrtobool(str, &iommu_dma_forcedac);
@@ -331,10 +334,13 @@ static int iommu_dma_init_fq_percpu(struct iommu_dma_cookie *cookie)
 }
 
 /* sysfs updates are serialised by the mutex of the group owning @domain */
-int iommu_dma_init_fq(struct iommu_domain *domain)
+int iommu_dma_init_fq(struct iommu_domain *domain, struct device *dev)
 {
 	struct iommu_dma_cookie *cookie = domain->iova_cookie;
 	int rc;
+
+	if (!iommu_domain_supports_fq(dev, domain))
+		return -EOPNOTSUPP;
 
 	if (cookie->fq_domain)
 		return 0;
@@ -717,8 +723,7 @@ static int iommu_dma_init_domain(struct iommu_domain *domain, struct device *dev
 
 	/* If the FQ fails we can simply fall back to strict mode */
 	if (domain->type == IOMMU_DOMAIN_DMA_FQ &&
-	    (!iommu_domain_supports_fq(dev, domain) ||
-	     iommu_dma_init_fq(domain)))
+	    iommu_dma_init_fq(domain, dev))
 		domain->type = IOMMU_DOMAIN_DMA;
 
 	return iova_reserve_iommu_regions(dev, domain);
