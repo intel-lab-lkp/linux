@@ -1038,6 +1038,37 @@ static void kvaser_usb_leaf_tx_acknowledge(const struct kvaser_usb *dev,
 
 	context = &priv->tx_contexts[tid % dev->max_tx_urbs];
 
+	switch (dev->driver_info->family) {
+	case KVASER_LEAF:
+		hwtstamp = kvaser_usb_timestamp48_to_ktime(dev->cfg, cmd->u.leaf.tx_ack.time);
+		break;
+	case KVASER_USBCAN:
+		hwtstamp = kvaser_usb_usbcan_timestamp_to_ktime(dev, cmd->u.usbcan.tx_ack.time);
+		break;
+	}
+
+	spin_lock_irqsave(&priv->tx_contexts_lock, flags);
+
+	/* An idle context acknowledges nothing that was sent */
+	if (context->echo_index == dev->max_tx_urbs) {
+		spin_unlock_irqrestore(&priv->tx_contexts_lock, flags);
+		dev_err_ratelimited(&dev->intf->dev,
+				    "Spurious TX acknowledge (tid %u)\n", tid);
+		return;
+	}
+
+	skb = priv->can.echo_skb[context->echo_index];
+	if (skb)
+		skb_hwtstamps(skb)->hwtstamp = hwtstamp;
+	stats->tx_packets++;
+	stats->tx_bytes += can_get_echo_skb(priv->netdev,
+					    context->echo_index, NULL);
+	context->echo_index = dev->max_tx_urbs;
+	--priv->active_tx_contexts;
+	netif_wake_queue(priv->netdev);
+
+	spin_unlock_irqrestore(&priv->tx_contexts_lock, flags);
+
 	/* Sometimes the state change doesn't come after a bus-off event */
 	if (priv->can.restart_ms && priv->can.state == CAN_STATE_BUS_OFF) {
 		struct sk_buff *err_skb;
@@ -1058,28 +1089,6 @@ static void kvaser_usb_leaf_tx_acknowledge(const struct kvaser_usb *dev,
 
 		priv->can.state = CAN_STATE_ERROR_ACTIVE;
 	}
-	switch (dev->driver_info->family) {
-	case KVASER_LEAF:
-		hwtstamp = kvaser_usb_timestamp48_to_ktime(dev->cfg, cmd->u.leaf.tx_ack.time);
-		break;
-	case KVASER_USBCAN:
-		hwtstamp = kvaser_usb_usbcan_timestamp_to_ktime(dev, cmd->u.usbcan.tx_ack.time);
-		break;
-	}
-
-	spin_lock_irqsave(&priv->tx_contexts_lock, flags);
-
-	skb = priv->can.echo_skb[context->echo_index];
-	if (skb)
-		skb_hwtstamps(skb)->hwtstamp = hwtstamp;
-	stats->tx_packets++;
-	stats->tx_bytes += can_get_echo_skb(priv->netdev,
-					    context->echo_index, NULL);
-	context->echo_index = dev->max_tx_urbs;
-	--priv->active_tx_contexts;
-	netif_wake_queue(priv->netdev);
-
-	spin_unlock_irqrestore(&priv->tx_contexts_lock, flags);
 }
 
 static int kvaser_usb_leaf_simple_cmd_async(struct kvaser_usb_net_priv *priv,

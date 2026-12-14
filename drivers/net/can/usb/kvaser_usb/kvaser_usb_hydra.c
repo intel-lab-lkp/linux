@@ -1195,6 +1195,30 @@ static void kvaser_usb_hydra_tx_acknowledge(const struct kvaser_usb *dev,
 	if (!netif_device_present(priv->netdev))
 		return;
 
+
+	context = &priv->tx_contexts[transid % dev->max_tx_urbs];
+
+	spin_lock_irqsave(&priv->tx_contexts_lock, irq_flags);
+
+	/* An idle context acknowledges nothing that was sent */
+	if (context->echo_index == dev->max_tx_urbs) {
+		spin_unlock_irqrestore(&priv->tx_contexts_lock, irq_flags);
+		dev_err_ratelimited(&dev->intf->dev,
+				    "Spurious TX acknowledge (transid %u)\n",
+				    transid);
+		return;
+	}
+
+	skb = priv->can.echo_skb[context->echo_index];
+	if (skb)
+		skb_hwtstamps(skb)->hwtstamp = kvaser_usb_hydra_ktime_from_cmd(dev->cfg, cmd);
+	len = can_get_echo_skb(priv->netdev, context->echo_index, NULL);
+	context->echo_index = dev->max_tx_urbs;
+	--priv->active_tx_contexts;
+	netif_wake_queue(priv->netdev);
+
+	spin_unlock_irqrestore(&priv->tx_contexts_lock, irq_flags);
+
 	if (cmd->header.cmd_no == CMD_EXTENDED) {
 		struct kvaser_cmd_ext *cmd_ext = (struct kvaser_cmd_ext *)cmd;
 		u32 flags = le32_to_cpu(cmd_ext->tx_ack.flags);
@@ -1208,20 +1232,6 @@ static void kvaser_usb_hydra_tx_acknowledge(const struct kvaser_usb *dev,
 		is_err_frame = flags & KVASER_USB_HYDRA_CF_FLAG_TX_ACK &&
 			       flags & KVASER_USB_HYDRA_CF_FLAG_ERROR_FRAME;
 	}
-
-	context = &priv->tx_contexts[transid % dev->max_tx_urbs];
-
-	spin_lock_irqsave(&priv->tx_contexts_lock, irq_flags);
-
-	skb = priv->can.echo_skb[context->echo_index];
-	if (skb)
-		skb_hwtstamps(skb)->hwtstamp = kvaser_usb_hydra_ktime_from_cmd(dev->cfg, cmd);
-	len = can_get_echo_skb(priv->netdev, context->echo_index, NULL);
-	context->echo_index = dev->max_tx_urbs;
-	--priv->active_tx_contexts;
-	netif_wake_queue(priv->netdev);
-
-	spin_unlock_irqrestore(&priv->tx_contexts_lock, irq_flags);
 
 	if (!one_shot_fail && !is_err_frame) {
 		struct net_device_stats *stats = &priv->netdev->stats;
