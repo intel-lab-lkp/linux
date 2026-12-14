@@ -11,6 +11,10 @@
 #include <linux/leafops.h>
 #include <linux/page_idle.h>
 
+#ifdef CONFIG_ARCH_NEEDS_TLB_FLUSH_FOR_BBM
+#include <asm/tlbflush.h>
+#endif
+
 /**
  * folio_is_file_lru - Should the folio be on a file LRU or anon LRU?
  * @folio: The folio to test.
@@ -819,6 +823,26 @@ static inline bool mm_tlb_flush_nested(const struct mm_struct *mm)
 	 * (no requirement on actually still holding the PTL, that is irrelevant)
 	 */
 	return atomic_read(&mm->tlb_flush_pending) > 1;
+}
+
+/**
+ * sync_tlb_flush_for_bbm() - Synchronize an address space for break-before-make
+ * @mm: Address space.
+ *
+ * A non-present page-table entry can still have a cached translation if the
+ * thread that cleared it dropped the page-table lock before flushing. On
+ * architectures requiring break-before-make, flush the whole mm before setting
+ * replacement ptes if the mm has a pending invalidation.
+ *
+ * Context: The caller must hold the page-table lock protecting the entries
+ * until the replacement is installed.
+ */
+static inline void sync_tlb_flush_for_bbm(struct mm_struct *mm)
+{
+#ifdef CONFIG_ARCH_NEEDS_TLB_FLUSH_FOR_BBM
+	if (unlikely(mm_tlb_flush_pending(mm)))
+		flush_tlb_mm(mm);
+#endif
 }
 
 #ifdef CONFIG_MMU

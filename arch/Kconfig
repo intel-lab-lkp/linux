@@ -1118,6 +1118,14 @@ config HAVE_ARCH_HUGE_VMALLOC
 	depends on HAVE_ARCH_HUGE_VMAP
 	bool
 
+config ARCH_NEEDS_TLB_FLUSH_FOR_BBM
+	bool
+	help
+	  For architectures like arm64, which require break-before-make
+	  semantics when changing a page-table entry. This ensures any pending
+	  TLB invalidation is completed before installing a replacement present
+	  page-table entry.
+
 config ARCH_WANT_HUGE_PMD_SHARE
 	bool
 
