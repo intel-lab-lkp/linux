@@ -503,12 +503,16 @@ posix_state_to_acl(struct posix_acl_state *state, unsigned int flags)
 	int i;
 
 	/*
-	 * ACLs with no ACEs are treated differently in the inheritable
-	 * and effective cases: when there are no inheritable ACEs,
-	 * calls ->set_acl with a NULL ACL structure.
+	 * An empty default ACL tells nfsd_setattr() to remove a
+	 * directory's default ACL. nfsd_setattr() rejects any default
+	 * ACL on a non-directory, so return NULL there.
 	 */
-	if (!state->valid && (flags & NFS4_ACL_TYPE_DEFAULT))
-		return NULL;
+	if (!state->valid && (flags & NFS4_ACL_TYPE_DEFAULT)) {
+		if (!(flags & NFS4_ACL_DIR))
+			return NULL;
+		pacl = posix_acl_alloc(0, GFP_KERNEL);
+		return pacl ? pacl : ERR_PTR(-ENOMEM);
+	}
 
 	/*
 	 * When there are no effective ACEs, the following will end

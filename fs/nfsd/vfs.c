@@ -655,17 +655,26 @@ retry:
 		attr->na_labelerr = security_inode_setsecctx(dentry,
 			attr->na_seclabel->data, attr->na_seclabel->len);
 	if (IS_ENABLED(CONFIG_FS_POSIX_ACL) && attr->na_dpacl) {
-		if (!S_ISDIR(inode->i_mode))
+		if (!S_ISDIR(inode->i_mode)) {
 			attr->na_dpaclerr = -EINVAL;
-		else if (attr->na_dpacl->a_count > 0)
+		} else if (attr->na_dpacl->a_count > 0) {
 			/* a_count == 0 means delete the ACL. */
 			attr->na_dpaclerr = set_posix_acl(&nop_mnt_idmap,
 						dentry, ACL_TYPE_DEFAULT,
 						attr->na_dpacl);
-		else
-			attr->na_dpaclerr = set_posix_acl(&nop_mnt_idmap,
-						dentry, ACL_TYPE_DEFAULT,
-						NULL);
+		} else {
+			struct posix_acl *acl;
+
+			acl = get_inode_acl(inode, ACL_TYPE_DEFAULT);
+			if (IS_ERR(acl)) {
+				attr->na_dpaclerr = PTR_ERR(acl);
+			} else if (acl) {
+				posix_acl_release(acl);
+				attr->na_dpaclerr = set_posix_acl(&nop_mnt_idmap,
+								  dentry, ACL_TYPE_DEFAULT,
+								  NULL);
+			}
+		}
 	}
 	if (IS_ENABLED(CONFIG_FS_POSIX_ACL) && attr->na_pacl) {
 		/*
