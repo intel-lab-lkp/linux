@@ -43,6 +43,8 @@ struct model_subpool {
 	long allocated;
 	/* Pinned folios detached from closed/unlinked files on this subpool. */
 	long detached_pinned;
+	/* True while the hugetlbfs superblock is mounted. */
+	bool mounted;
 };
 
 struct model_resv_map {
@@ -248,28 +250,46 @@ static inline int action_create_subpool(struct model_system_state *sys,
 		.min_hpages = min_hpages,
 		.max_hpages = max_hpages,
 		.available = floor,
+		.mounted = true,
 	};
 	sys->spool = spool;
 
 	return 0;
 }
 
-/* Mirrors unmounting. */
+static inline void maybe_free_subpool(struct model_system_state *sys,
+				      struct model_subpool *spool)
+{
+	long release;
+
+	if (!spool || spool->mounted)
+		return;
+	if (spool->used > 0 || spool->detached_pinned > 0)
+		return;
+
+	release = spool->available;
+	spool->available = 0;
+	hstate_return_availability(sys->h, release);
+
+	if (sys->spool == spool)
+		sys->spool = NULL;
+	free(spool);
+}
+
+/* Mirrors unmounting (hugetlbfs_put_super -> hugepage_put_subpool). */
 static inline int action_remove_subpool(struct model_system_state *sys)
 {
 	struct model_subpool *spool = sys->spool;
-	long release;
 
 	if (!spool)
 		return 0;
-
-	if (spool->used > 0)
+	if (!spool->mounted)
+		return -EINVAL;
+	if (sys->rm)
 		return -EBUSY;
 
-	sys->spool = NULL;
-	release = spool->available;
-	free(spool);
-	hstate_return_availability(sys->h, release);
+	spool->mounted = false;
+	maybe_free_subpool(sys, spool);
 
 	return 0;
 }
@@ -319,6 +339,7 @@ static inline int action_destroy_resv_map(struct model_system_state *sys)
 
 	subpool_return_availability(sys->h, spool,
 				    unconsumed_resv + unpinned_alloc);
+	maybe_free_subpool(sys, spool);
 
 	return 0;
 }
@@ -495,7 +516,7 @@ static inline int action_unpin_pages(struct model_system_state *sys,
 	return 0;
 }
 
-/* Mirrors unpinning detached folios after close/unlink. */
+/* Mirrors unpinning detached folios after close/unlink (and possibly umount). */
 static inline int action_unpin_detached_pages(struct model_system_state *sys,
 					      long nr_pages)
 {
@@ -520,6 +541,7 @@ static inline int action_unpin_detached_pages(struct model_system_state *sys,
 	sys->h->allocated -= nr_pages;
 
 	subpool_return_availability(sys->h, spool, nr_pages);
+	maybe_free_subpool(sys, spool);
 
 	return 0;
 }

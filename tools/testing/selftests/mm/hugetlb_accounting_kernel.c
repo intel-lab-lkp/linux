@@ -101,6 +101,17 @@ static void close_pin_pipes(int pipes[MAX_PIN_PAGES][2], long *count,
 	*count -= nr_pages;
 }
 
+static void maybe_free_kernel_subpool(struct kernel_system_state *ksys,
+				      struct kernel_subpool *spool)
+{
+	if (!spool || spool->mounted || spool->detached_pinned > 0)
+		return;
+
+	if (ksys->spool == spool)
+		ksys->spool = NULL;
+	free(spool);
+}
+
 void kernel_cleanup_system_state(struct kernel_system_state *ksys)
 {
 	if (ksys->rm) {
@@ -109,12 +120,13 @@ void kernel_cleanup_system_state(struct kernel_system_state *ksys)
 		kernel_destroy_resv_map(ksys);
 	}
 	if (ksys->spool) {
-		if (ksys->spool->detached_pinned > 0) {
+		if (ksys->spool->mounted)
+			kernel_umount_subpool(ksys);
+		if (ksys->spool && ksys->spool->detached_pinned > 0) {
 			long nr = ksys->spool->detached_pinned;
 
 			kernel_unpin_detached_pages(ksys, nr);
 		}
-		kernel_umount_subpool(ksys);
 	}
 	if (ksys->h && ksys->h->detached_pinned > 0)
 		kernel_unpin_detached_pages(ksys, ksys->h->detached_pinned);
@@ -182,8 +194,7 @@ int kernel_umount_subpool(struct kernel_system_state *ksys)
 		spool->mounted = false;
 	}
 
-	ksys->spool = NULL;
-	free(spool);
+	maybe_free_kernel_subpool(ksys, spool);
 	return 0;
 }
 
@@ -469,6 +480,7 @@ int kernel_unpin_detached_pages(struct kernel_system_state *ksys, long nr_pages)
 			return -EINVAL;
 		close_pin_pipes(ksys->spool->detached_pin_pipes,
 				&ksys->spool->detached_pinned, nr_pages);
+		maybe_free_kernel_subpool(ksys, ksys->spool);
 	} else if (ksys->h) {
 		if (nr_pages > ksys->h->detached_pinned)
 			return -EINVAL;
