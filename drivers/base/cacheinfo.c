@@ -320,6 +320,7 @@ static int cache_setup_of_node(unsigned int cpu)
 {
 	struct cacheinfo *this_leaf;
 	unsigned int index = 0;
+	unsigned int level = 1;
 
 	struct device_node *np __free(device_node) = of_cpu_device_node_get(cpu);
 	if (!np) {
@@ -333,11 +334,12 @@ static int cache_setup_of_node(unsigned int cpu)
 
 	while (index < cache_leaves(cpu)) {
 		this_leaf = per_cpu_cacheinfo_idx(cpu, index);
-		if (this_leaf->level != 1) {
+		if (this_leaf->level != level) {
 			struct device_node *prev __free(device_node) = np;
 			np = of_find_next_cache_node(np);
 			if (!np)
 				break;
+			level = this_leaf->level;
 		}
 		cache_of_set_props(this_leaf, np, cpu);
 		this_leaf->fw_token = np;
