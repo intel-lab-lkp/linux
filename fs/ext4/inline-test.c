@@ -63,6 +63,7 @@ struct inline_test_ctx {
 	int dirty_metadata_calls;
 	int da_get_block_prep_err;
 	int journal_mode;
+	int ensure_credits_fail;
 };
 
 static struct inline_test_ctx *t_ctx;
@@ -174,6 +175,17 @@ static int stub_da_get_block_prep(struct inode *inode, sector_t iblock,
 static int stub_inode_journal_mode(struct inode *inode)
 {
 	return t_ctx->journal_mode;
+}
+
+/* Fail the next ensure_credits_fail extensions as if the journal was full. */
+static int stub_journal_ensure_credits(handle_t *handle, int check_cred,
+				       int extend_cred, int revoke_cred)
+{
+	if (t_ctx->ensure_credits_fail > 0) {
+		t_ctx->ensure_credits_fail--;
+		return 1;
+	}
+	return 0;
 }
 
 /* --- Helpers --- */
@@ -1122,6 +1134,35 @@ static void test_inline_data_truncate(struct kunit *test)
  * =========================================================================
  */
 
+/*
+ * Check that a regular file's inline data was moved into folio 0, dirty and
+ * mapped to the new block, so that writeback writes it out.
+ */
+static void expect_converted_folio(struct kunit *test, struct inode *inode,
+				   const void *buf, size_t len)
+{
+	struct buffer_head *bh;
+	struct folio *folio;
+	void *kaddr;
+
+	folio = filemap_lock_folio(inode->i_mapping, 0);
+	KUNIT_ASSERT_FALSE(test, IS_ERR(folio));
+	KUNIT_EXPECT_TRUE(test, folio_test_uptodate(folio));
+	KUNIT_EXPECT_TRUE(test, folio_test_dirty(folio));
+	bh = folio_buffers(folio);
+	KUNIT_EXPECT_NOT_NULL(test, bh);
+	if (bh) {
+		KUNIT_EXPECT_TRUE(test, buffer_mapped(bh));
+		KUNIT_EXPECT_TRUE(test, buffer_dirty(bh));
+		KUNIT_EXPECT_EQ(test, bh->b_blocknr, (sector_t)TEST_PBLK);
+	}
+	kaddr = kmap_local_folio(folio, 0);
+	KUNIT_EXPECT_MEMEQ(test, kaddr, buf, len);
+	kunmap_local(kaddr);
+	folio_unlock(folio);
+	folio_put(folio);
+}
+
 static void test_convert_inline_data_and_rollback(struct kunit *test)
 {
 	struct inline_test_ctx *ctx = test->priv;
@@ -1177,6 +1218,37 @@ static void test_convert_inline_data_and_rollback(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, ret, 0);
 	KUNIT_EXPECT_FALSE(test, ext4_has_inline_data(inode));
 	KUNIT_EXPECT_TRUE(test, ext4_test_inode_flag(inode, EXT4_INODE_EXTENTS));
+}
+
+/*
+ * A buffered write that converts inline data must retry when the handle
+ * cannot be extended for the new extent, as ext4_write_begin() does, and
+ * still map and dirty block 0 with the inline data.
+ */
+static void test_write_conversion_retries_eagain(struct kunit *test)
+{
+	struct inline_test_ctx *ctx = test->priv;
+	struct inode *inode = &ctx->ei.vfs_inode;
+	struct folio *folio = NULL;
+	char buf[50];
+	int ret;
+
+	memset(buf, 'K', sizeof(buf));
+	ret = create_inline_file(inode, buf, sizeof(buf));
+	KUNIT_ASSERT_EQ(test, ret, 0);
+
+	kunit_activate_static_stub(test, __ext4_journal_ensure_credits,
+				   stub_journal_ensure_credits);
+	ctx->ensure_credits_fail = 1;
+
+	inode_lock(inode);
+	ret = ext4_try_to_write_inline_data(&inode->i_data, inode, 0, 200,
+					    &folio);
+	inode_unlock(inode);
+	KUNIT_EXPECT_EQ(test, ctx->ensure_credits_fail, 0);
+	KUNIT_EXPECT_EQ(test, ret, 0);
+	KUNIT_EXPECT_FALSE(test, ext4_has_inline_data(inode));
+	expect_converted_folio(test, inode, buf, sizeof(buf));
 }
 
 static void test_write_triggers_inline_to_extent_conversion(struct kunit *test)
@@ -1817,6 +1889,7 @@ static struct kunit_case ext4_inline_test_cases[] = {
 	KUNIT_CASE(test_inline_data_truncate),
 	KUNIT_CASE(test_convert_inline_data_and_rollback),
 	KUNIT_CASE(test_write_triggers_inline_to_extent_conversion),
+	KUNIT_CASE(test_write_conversion_retries_eagain),
 	KUNIT_CASE(test_update_final_de),
 	KUNIT_CASE(test_inline_dir_lifecycle_and_operations),
 	KUNIT_CASE(test_inline_dir_conversion_and_corruptions),
