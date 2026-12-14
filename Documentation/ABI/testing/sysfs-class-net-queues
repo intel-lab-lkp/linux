@@ -79,7 +79,9 @@ Description:
 		on this network device transmit queue. This value is clamped
 		to be within the bounds defined by limit_max and limit_min.
 		Read-only if the driver supports completion coalescing, see
-		coal_usecs.
+		coal_usecs. veth counts packets instead of bytes, here and in
+		inflight, limit_max and limit_min, as it takes about the same
+		time per packet regardless of its size.
 
 What:		/sys/class/net/<iface>/queues/tx-<queue>/byte_queue_limits/limit_max
 Date:		November 2011

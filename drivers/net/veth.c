@@ -34,8 +34,11 @@
 #define DRV_VERSION	"1.0"
 
 #define VETH_XDP_FLAG		BIT(0)
+#define VETH_BQL_FLAG		BIT(1)
 #define VETH_RING_SIZE		256
 #define VETH_XDP_HEADROOM	(XDP_PACKET_HEADROOM + NET_IP_ALIGN)
+
+#define VETH_BQL_COAL_USECS	100
 
 #define VETH_XDP_TX_BULK_SIZE	16
 #define VETH_XDP_BATCH		16
@@ -286,6 +289,21 @@ static bool veth_is_xdp_frame(void *ptr)
 	return (unsigned long)ptr & VETH_XDP_FLAG;
 }
 
+static bool veth_ptr_is_bql(void *ptr)
+{
+	return (unsigned long)ptr & VETH_BQL_FLAG;
+}
+
+static struct sk_buff *veth_ptr_to_skb(void *ptr)
+{
+	return (void *)((unsigned long)ptr & ~VETH_BQL_FLAG);
+}
+
+static void *veth_skb_to_ptr(struct sk_buff *skb, bool bql)
+{
+	return bql ? (void *)((unsigned long)skb | VETH_BQL_FLAG) : skb;
+}
+
 static struct xdp_frame *veth_ptr_to_xdp(void *ptr)
 {
 	return (void *)((unsigned long)ptr & ~VETH_XDP_FLAG);
@@ -301,7 +319,21 @@ static void veth_ptr_free(void *ptr)
 	if (veth_is_xdp_frame(ptr))
 		xdp_return_frame(veth_ptr_to_xdp(ptr));
 	else
-		kfree_skb(ptr);
+		kfree_skb(veth_ptr_to_skb(ptr));
+}
+
+static unsigned int veth_ptr_ring_drain(struct ptr_ring *ring)
+{
+	unsigned int n_bql = 0;
+	void *ptr;
+
+	while ((ptr = ptr_ring_consume(ring))) {
+		if (!veth_is_xdp_frame(ptr) && veth_ptr_is_bql(ptr))
+			n_bql++;
+		veth_ptr_free(ptr);
+	}
+
+	return n_bql;
 }
 
 static void __veth_xdp_flush(struct veth_rq *rq)
@@ -322,15 +354,28 @@ static void __veth_xdp_flush(struct veth_rq *rq)
 	preempt_enable_nested();
 }
 
-static int veth_xdp_rx(struct veth_rq *rq, struct sk_buff *skb)
+static int veth_xdp_rx(struct veth_rq *rq, struct sk_buff *skb, bool do_bql,
+		       struct netdev_queue *txq)
 {
 	struct ptr_ring *ring = &rq->xdp_ring;
 	int ret = NET_RX_SUCCESS; /* same as NETDEV_TX_OK */
 
 	spin_lock(&ring->producer_lock);
-	if (__ptr_ring_produce(ring, skb))
-		ret = NETDEV_TX_BUSY; /* signal qdisc layer */
-	else if (__ptr_ring_check_produce(ring) == -ENOSPC)
+	if (__ptr_ring_check_produce(ring)) {
+		spin_unlock(&ring->producer_lock);
+		return NETDEV_TX_BUSY; /* signal qdisc layer */
+	}
+
+	if (do_bql)
+		netdev_tx_sent_queue(txq, 1); /* one unit per packet */
+
+	/* __ptr_ring_produce() cannot fail here, as the slot was checked
+	 * above under the lock. Its smp_wmb() orders the BQL charge ahead of
+	 * the entry, so the peer NAPI cannot see the skb without its charge.
+	 * Pairs with the smp_rmb() in __dql_completed_batched().
+	 */
+	__ptr_ring_produce(ring, veth_skb_to_ptr(skb, do_bql));
+	if (__ptr_ring_check_produce(ring) == -ENOSPC)
 		ret = VETH_RING_FULL;
 	spin_unlock(&ring->producer_lock);
 
@@ -338,10 +383,11 @@ static int veth_xdp_rx(struct veth_rq *rq, struct sk_buff *skb)
 }
 
 static int veth_forward_skb(struct net_device *dev, struct sk_buff *skb,
-			    struct veth_rq *rq, bool xdp)
+			    struct veth_rq *rq, bool xdp, bool do_bql,
+			    struct netdev_queue *txq)
 {
 	return __dev_forward_skb(dev, skb) ?: xdp ?
-		veth_xdp_rx(rq, skb) :
+		veth_xdp_rx(rq, skb, do_bql, txq) :
 		__netif_rx(skb);
 }
 
@@ -367,11 +413,12 @@ static bool veth_skb_is_eligible_for_gro(const struct net_device *dev,
 static netdev_tx_t veth_xmit(struct sk_buff *skb, struct net_device *dev)
 {
 	struct veth_priv *rcv_priv, *priv = netdev_priv(dev);
+	struct netdev_queue *txq = NULL;
 	struct veth_rq *rq = NULL;
-	struct netdev_queue *txq;
 	struct net_device *rcv;
 	int length = skb->len;
 	bool use_napi = false;
+	bool do_bql = false;
 	int ret, rxq;
 
 	rcu_read_lock();
@@ -396,10 +443,15 @@ static netdev_tx_t veth_xmit(struct sk_buff *skb, struct net_device *dev)
 
 	skb_tx_timestamp(skb);
 
+	if (rxq < dev->real_num_tx_queues) {
+		txq = netdev_get_tx_queue(dev, rxq);
+		do_bql = use_napi && !qdisc_txq_has_no_queue(txq);
+	}
+
 	/* tx queue index of this device, meaningless as rx queue of the peer */
 	skb_set_queue_mapping(skb, 0);
 
-	ret = veth_forward_skb(rcv, skb, rq, use_napi);
+	ret = veth_forward_skb(rcv, skb, rq, use_napi, do_bql, txq);
 	switch (ret) {
 	case NET_RX_SUCCESS: /* same as NETDEV_TX_OK */
 		if (!use_napi)
@@ -408,8 +460,7 @@ static netdev_tx_t veth_xmit(struct sk_buff *skb, struct net_device *dev)
 			__veth_xdp_flush(rq);
 		break;
 	case VETH_RING_FULL:
-		txq = netdev_get_tx_queue(dev, rxq);
-		if (!qdisc_txq_has_no_queue(txq))
+		if (txq && !qdisc_txq_has_no_queue(txq))
 			netif_tx_stop_queue(txq);
 		__veth_xdp_flush(rq);
 		ret = NETDEV_TX_OK;
@@ -418,9 +469,7 @@ static netdev_tx_t veth_xmit(struct sk_buff *skb, struct net_device *dev)
 		/* If a qdisc is attached to our virtual device, returning
 		 * NETDEV_TX_BUSY is allowed.
 		 */
-		txq = netdev_get_tx_queue(dev, rxq);
-
-		if (qdisc_txq_has_no_queue(txq)) {
+		if (!txq || qdisc_txq_has_no_queue(txq)) {
 			dev_kfree_skb_any(skb);
 			goto drop;
 		}
@@ -974,9 +1023,14 @@ static int veth_xdp_rcv(struct veth_rq *rq, int budget,
 			}
 		} else {
 			/* ndo_start_xmit */
-			struct sk_buff *skb = ptr;
+			struct sk_buff *skb = veth_ptr_to_skb(ptr);
+			bool bql_charged = veth_ptr_is_bql(ptr);
 
 			stats->xdp_bytes += skb->len;
+			if (peer_txq && bql_charged)
+				netdev_tx_completed_queue_batched(peer_txq,
+								  1, 1);
+
 			skb = veth_xdp_rcv_skb(rq, skb, bq, stats);
 			if (skb) {
 				if (skb_shared(skb) || skb_unclone(skb, GFP_ATOMIC))
@@ -1153,13 +1207,24 @@ static void veth_napi_del_range(struct net_device *dev, int start, int end)
 
 	for (i = start; i < end; i++) {
 		struct veth_rq *rq = &priv->rq[i];
+		struct netdev_queue *txq;
+		unsigned int n_bql;
 
 		rq->rx_notify_masked = false;
+
+		/* Drain leftover frames, counting the BQL-charged skbs */
+		n_bql = veth_ptr_ring_drain(&rq->xdp_ring);
 		ptr_ring_cleanup(&rq->xdp_ring, veth_ptr_free);
 
+		if (!peer || i >= peer->num_tx_queues)
+			continue;
+
+		txq = netdev_get_tx_queue(peer, i);
+		if (n_bql)
+			netdev_tx_completed_queue_batched(txq, n_bql, n_bql);
+
 		/* veth_poll() can no longer wake a txq stopped on a full ring */
-		if (peer && i < peer->num_tx_queues)
-			netif_wake_subqueue(peer, i);
+		netif_wake_subqueue(peer, i);
 	}
 
 	for (i = start; i < end; i++) {
@@ -1769,6 +1834,7 @@ static void veth_setup(struct net_device *dev)
 	dev->priv_flags |= IFF_PHONY_HEADROOM;
 	dev->priv_flags |= IFF_DISABLE_NETPOLL;
 	dev->lltx = true;
+	dev->bql = true;
 
 	dev->netdev_ops = &veth_netdev_ops;
 	dev->xdp_metadata_ops = &veth_xdp_metadata_ops;
@@ -1890,6 +1956,8 @@ static int veth_newlink(struct net_device *dev,
 	if (err)
 		goto err_register_peer;
 
+	netif_set_bql_coalesce_usecs(peer, VETH_BQL_COAL_USECS);
+
 	err = register_netdevice(peer);
 	if (err < 0)
 		goto err_register_peer;
@@ -1922,6 +1990,8 @@ static int veth_newlink(struct net_device *dev,
 	err = veth_init_queues(dev, tb);
 	if (err)
 		goto err_register_dev;
+
+	netif_set_bql_coalesce_usecs(dev, VETH_BQL_COAL_USECS);
 
 	err = register_netdevice(dev);
 	if (err < 0)
