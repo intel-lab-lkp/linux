@@ -276,6 +276,17 @@ config BMA400_SPI
 	select REGMAP_SPI
 	depends on BMA400
 
+config BMA530
+	tristate "Bosch BMA530/BMA580 3-Axis Accelerometer Driver"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  Say Y here if you want to build a driver for the Bosch BMA530 and
+	  BMA580 triaxial acceleration sensors on an I2C bus.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called bma530.
+
 config BMC150_ACCEL
 	tristate "Bosch BMC150 Accelerometer Driver"
 	select IIO_BUFFER
