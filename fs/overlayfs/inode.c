@@ -1212,6 +1212,20 @@ static bool ovl_hash_bylower(struct super_block *sb, struct dentry *upper,
 	return true;
 }
 
+/*
+ * Return the inode that an overlay inode with these real dentries is hashed
+ * by, or NULL if it is not hashed (a lower hardlink that will be broken on
+ * copy up).
+ */
+struct inode *ovl_hash_key(struct super_block *sb, struct dentry *upper,
+			   struct dentry *lower, bool index)
+{
+	if (ovl_hash_bylower(sb, upper, lower, index))
+		return d_inode(lower);
+
+	return upper ? d_inode(upper) : NULL;
+}
+
 static struct inode *ovl_iget5(struct super_block *sb, struct inode *newinode,
 			       struct inode *key)
 {
@@ -1234,8 +1248,9 @@ struct inode *ovl_get_inode(struct super_block *sb,
 		.dentry = upperdentry ?: lowerdentry,
 		.mnt = upperdentry ? ovl_upper_mnt(ofs) : lowerpath->layer->mnt,
 	};
-	bool bylower = ovl_hash_bylower(sb, upperdentry, lowerdentry,
-					oip->index);
+	struct inode *key = ovl_hash_key(sb, upperdentry, lowerdentry,
+					 oip->index);
+	bool bylower = lowerdentry && key == d_inode(lowerdentry);
 	int fsid = bylower ? lowerpath->layer->fsid : 0;
 	bool is_dir;
 	unsigned long ino = 0;
@@ -1249,9 +1264,7 @@ struct inode *ovl_get_inode(struct super_block *sb,
 	 * not use lower as hash key if this is a broken hardlink.
 	 */
 	is_dir = S_ISDIR(realinode->i_mode);
-	if (upperdentry || bylower) {
-		struct inode *key = d_inode(bylower ? lowerdentry :
-						      upperdentry);
+	if (key) {
 		unsigned int nlink = is_dir ? 1 : realinode->i_nlink;
 
 		inode = ovl_iget5(sb, oip->newinode, key);

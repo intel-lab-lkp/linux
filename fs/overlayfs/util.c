@@ -589,9 +589,14 @@ void ovl_dentry_set_redirect(struct dentry *dentry, const char *redirect)
 	oi->redirect = redirect;
 }
 
-void ovl_inode_update(struct inode *inode, struct dentry *upperdentry)
+/*
+ * @lowerdentry is the lower dentry that a lookup of @upperdentry would find,
+ * if any.
+ */
+void ovl_inode_update(struct inode *inode, struct dentry *upperdentry,
+		      struct dentry *lowerdentry, bool index)
 {
-	struct inode *upperinode = d_inode(upperdentry);
+	struct inode *key;
 
 	WARN_ON(OVL_I(inode)->__upperdentry);
 
@@ -600,9 +605,29 @@ void ovl_inode_update(struct inode *inode, struct dentry *upperdentry)
 	 */
 	smp_wmb();
 	OVL_I(inode)->__upperdentry = upperdentry;
-	if (inode_unhashed(inode)) {
-		inode->i_private = upperinode;
-		__insert_inode_hash(inode, (unsigned long) upperinode);
+
+	/*
+	 * The inode was hashed at lookup time, before copy up.  Rehash it if
+	 * a lookup of the upper dentry would now use another key, so that the
+	 * lookup finds this inode instead of creating a second one for the
+	 * same upper inode.  This hashes a lower hardlink that was broken on
+	 * copy up and was not hashed at all, and rehashes a non-dir whose
+	 * origin file handle cannot be decoded, which a lookup finds only by
+	 * its upper inode.
+	 *
+	 * The inode is not hashed between remove_inode_hash() and
+	 * __insert_inode_hash(), but no lookup looks for it in between.  The
+	 * key only changes for a non-dir whose lower is not a hardlink and is
+	 * not found by redirect, so only the dentry that is being copied up
+	 * leads to it, and that dentry is in use.  The upper inode can get
+	 * another name only by ovl_link(), which copies up first and so waits
+	 * for this copy up to finish.
+	 */
+	key = ovl_hash_key(inode->i_sb, upperdentry, lowerdentry, index);
+	if (inode->i_private != key) {
+		remove_inode_hash(inode);
+		inode->i_private = key;
+		__insert_inode_hash(inode, (unsigned long) key);
 	}
 }
 

@@ -754,6 +754,24 @@ DEFINE_CLASS(copy_up_creds, const struct cred *,
 	     ovl_prepare_copy_up_creds(dentry), struct dentry *dentry)
 
 /*
+ * The lower dentry that a lookup of the copied up dentry will find: a dir or
+ * a metacopy file finds its lower by name or by redirect, and another non-dir
+ * finds it only by decoding the origin file handle, so not with a null one,
+ * nor on a lower fs with a bad uuid.
+ */
+static struct dentry *ovl_copy_up_lookup_lower(struct ovl_copy_up_ctx *c,
+					       bool has_origin_fh)
+{
+	if (S_ISDIR(c->stat.mode) || c->metacopy)
+		return c->lowerpath.dentry;
+
+	if (has_origin_fh && !ovl_layer_bad_uuid(ovl_layer_lower(c->dentry)))
+		return c->lowerpath.dentry;
+
+	return NULL;
+}
+
+/*
  * Copyup using workdir to prepare temp file.  Used when copying up directories,
  * special files or when upper fs doesn't support O_TMPFILE.
  */
@@ -839,7 +857,8 @@ static int ovl_copy_up_workdir(struct ovl_copy_up_ctx *c)
 		ovl_set_upperdata(inode);
 	if (S_ISDIR(inode->i_mode))
 		ovl_set_flag(OVL_WHITEOUTS, inode);
-	ovl_inode_update(inode, temp);
+	ovl_inode_update(inode, temp, ovl_copy_up_lookup_lower(c, c->origin_fh),
+			 c->indexed);
 out:
 	ovl_end_write(c->dentry);
 
@@ -914,7 +933,9 @@ static int ovl_copy_up_tmpfile(struct ovl_copy_up_ctx *c)
 
 	if (!c->metacopy)
 		ovl_set_upperdata(d_inode(c->dentry));
-	ovl_inode_update(d_inode(c->dentry), newdentry);
+	ovl_inode_update(d_inode(c->dentry), newdentry,
+			 ovl_copy_up_lookup_lower(c, c->origin_fh),
+			 c->indexed);
 
 out:
 	ovl_end_write(c->dentry);

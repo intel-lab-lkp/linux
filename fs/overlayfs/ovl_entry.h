@@ -112,6 +112,15 @@ static inline const struct mnt_idmap *ovl_upper_mnt_idmap(struct ovl_fs *ofs)
 	return mnt_idmap(ovl_upper_mnt(ofs));
 }
 
+/*
+ * If a lower fs uuid is null or not unique among the lower fs, a file handle
+ * cannot be matched to the layer, so origin file handles are not decoded.
+ */
+static inline bool ovl_layer_bad_uuid(const struct ovl_layer *layer)
+{
+	return layer->fsid && layer->fs->bad_uuid;
+}
+
 extern struct file_system_type ovl_fs_type;
 
 static inline struct ovl_fs *OVL_FS(struct super_block *sb)
