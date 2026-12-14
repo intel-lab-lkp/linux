@@ -12,6 +12,9 @@ static bool __blk_map_iter_next(struct blk_map_iter *iter)
 		return true;
 	if (!iter->bio || !iter->bio->bi_next)
 		return false;
+	/* passthrough attaches the whole integrity payload to the first bio */
+	if (iter->is_integrity && !bio_integrity(iter->bio->bi_next))
+		return false;
 
 	iter->bio = iter->bio->bi_next;
 	if (iter->is_integrity) {
