@@ -552,27 +552,29 @@ static bool lm25066_alt_coeff(int id, int config)
 	return config & LM25066_DEV_SETUP_CL;
 }
 
-static int lm25066_probe(struct i2c_client *client)
+/* Assign one set of direct format coefficients to a sensor class */
+static void lm25066_set_coeff(struct pmbus_driver_info *info,
+			      int class, const struct __coeff *coeff)
 {
+	info->m[class] = coeff->m;
+	info->b[class] = coeff->b;
+	info->R[class] = coeff->R;
+}
+
+/*
+ * Read DEVICE_SETUP, apply the current limit setting requested through
+ * 'ti,current-range', and install the callbacks and conversion coefficients
+ * of the LM25056, LM25066, LM5064, LM5066 and LM5066i.
+ */
+static int lm25066_setup(struct i2c_client *client, struct lm25066_data *data)
+{
+	struct pmbus_driver_info *info = &data->info;
+	const struct __coeff *coeff = &lm25066_coeff[data->id][0];
 	int config;
-	u32 shunt;
-	struct lm25066_data *data;
-	struct pmbus_driver_info *info;
-	const struct __coeff *coeff;
-
-	if (!i2c_check_functionality(client->adapter,
-				     I2C_FUNC_SMBUS_READ_BYTE_DATA))
-		return -ENODEV;
-
-	data = devm_kzalloc_obj(&client->dev, struct lm25066_data);
-	if (!data)
-		return -ENOMEM;
 
 	config = i2c_smbus_read_byte_data(client, LM25066_DEVICE_SETUP);
 	if (config < 0)
 		return config;
-
-	data->id = (enum chips)(unsigned long)i2c_get_match_data(client);
 
 	if (data->id != lm25056) {
 		int config_new = config;
@@ -610,6 +612,49 @@ static int lm25066_probe(struct i2c_client *client)
 		}
 	}
 
+	if (data->id == lm25056) {
+		info->func[0] |= PMBUS_HAVE_STATUS_VMON;
+		info->read_word_data = lm25056_read_word_data;
+		info->read_byte_data = lm25056_read_byte_data;
+	} else {
+		info->func[0] |= PMBUS_HAVE_VOUT | PMBUS_HAVE_STATUS_VOUT;
+		info->read_word_data = lm25066_read_word_data;
+	}
+	info->write_word_data = lm25066_write_word_data;
+	data->rlimit = 0x0fff;
+
+	lm25066_set_coeff(info, PSC_TEMPERATURE, &coeff[PSC_TEMPERATURE]);
+	lm25066_set_coeff(info, PSC_VOLTAGE_IN, &coeff[PSC_VOLTAGE_IN]);
+	lm25066_set_coeff(info, PSC_VOLTAGE_OUT, &coeff[PSC_VOLTAGE_OUT]);
+
+	if (lm25066_alt_coeff(data->id, config)) {
+		lm25066_set_coeff(info, PSC_CURRENT_IN, &coeff[PSC_CURRENT_IN_L]);
+		lm25066_set_coeff(info, PSC_POWER, &coeff[PSC_POWER_L]);
+	} else {
+		lm25066_set_coeff(info, PSC_CURRENT_IN, &coeff[PSC_CURRENT_IN]);
+		lm25066_set_coeff(info, PSC_POWER, &coeff[PSC_POWER]);
+	}
+
+	return 0;
+}
+
+static int lm25066_probe(struct i2c_client *client)
+{
+	struct pmbus_driver_info *info;
+	struct lm25066_data *data;
+	u32 shunt;
+	int ret;
+
+	if (!i2c_check_functionality(client->adapter,
+				     I2C_FUNC_SMBUS_READ_BYTE_DATA))
+		return -ENODEV;
+
+	data = devm_kzalloc_obj(&client->dev, struct lm25066_data);
+	if (!data)
+		return -ENOMEM;
+
+	data->id = (enum chips)(unsigned long)i2c_get_match_data(client);
+
 	info = &data->info;
 
 	info->pages = 1;
@@ -623,43 +668,9 @@ static int lm25066_probe(struct i2c_client *client)
 	  | PMBUS_HAVE_PIN | PMBUS_HAVE_IIN | PMBUS_HAVE_STATUS_INPUT
 	  | PMBUS_HAVE_TEMP | PMBUS_HAVE_STATUS_TEMP | PMBUS_HAVE_SAMPLES;
 
-	if (data->id == lm25056) {
-		info->func[0] |= PMBUS_HAVE_STATUS_VMON;
-		info->read_word_data = lm25056_read_word_data;
-		info->read_byte_data = lm25056_read_byte_data;
-		data->rlimit = 0x0fff;
-	} else {
-		info->func[0] |= PMBUS_HAVE_VOUT | PMBUS_HAVE_STATUS_VOUT;
-		info->read_word_data = lm25066_read_word_data;
-		data->rlimit = 0x0fff;
-	}
-	info->write_word_data = lm25066_write_word_data;
-
-	coeff = &lm25066_coeff[data->id][0];
-	info->m[PSC_TEMPERATURE] = coeff[PSC_TEMPERATURE].m;
-	info->b[PSC_TEMPERATURE] = coeff[PSC_TEMPERATURE].b;
-	info->R[PSC_TEMPERATURE] = coeff[PSC_TEMPERATURE].R;
-	info->m[PSC_VOLTAGE_IN] = coeff[PSC_VOLTAGE_IN].m;
-	info->b[PSC_VOLTAGE_IN] = coeff[PSC_VOLTAGE_IN].b;
-	info->R[PSC_VOLTAGE_IN] = coeff[PSC_VOLTAGE_IN].R;
-	info->m[PSC_VOLTAGE_OUT] = coeff[PSC_VOLTAGE_OUT].m;
-	info->b[PSC_VOLTAGE_OUT] = coeff[PSC_VOLTAGE_OUT].b;
-	info->R[PSC_VOLTAGE_OUT] = coeff[PSC_VOLTAGE_OUT].R;
-	if (lm25066_alt_coeff(data->id, config)) {
-		info->m[PSC_CURRENT_IN] = coeff[PSC_CURRENT_IN_L].m;
-		info->b[PSC_CURRENT_IN] = coeff[PSC_CURRENT_IN_L].b;
-		info->R[PSC_CURRENT_IN] = coeff[PSC_CURRENT_IN_L].R;
-		info->m[PSC_POWER] = coeff[PSC_POWER_L].m;
-		info->b[PSC_POWER] = coeff[PSC_POWER_L].b;
-		info->R[PSC_POWER] = coeff[PSC_POWER_L].R;
-	} else {
-		info->m[PSC_CURRENT_IN] = coeff[PSC_CURRENT_IN].m;
-		info->b[PSC_CURRENT_IN] = coeff[PSC_CURRENT_IN].b;
-		info->R[PSC_CURRENT_IN] = coeff[PSC_CURRENT_IN].R;
-		info->m[PSC_POWER] = coeff[PSC_POWER].m;
-		info->b[PSC_POWER] = coeff[PSC_POWER].b;
-		info->R[PSC_POWER] = coeff[PSC_POWER].R;
-	}
+	ret = lm25066_setup(client, data);
+	if (ret)
+		return ret;
 
 	/*
 	 * Values in the TI datasheets are normalized for a 1mOhm sense
