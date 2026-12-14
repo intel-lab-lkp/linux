@@ -1382,14 +1382,11 @@ static int pca953x_regcache_sync(struct pca953x_chip *chip)
 	return 0;
 }
 
-static int pca953x_restore_context(struct pca953x_chip *chip)
+static int pca953x_restore_regs(struct pca953x_chip *chip)
+	__must_hold(&chip->i2c_lock)
 {
 	int ret;
 
-	guard(mutex)(&chip->i2c_lock);
-
-	if (chip->client->irq > 0)
-		enable_irq(chip->client->irq);
 	regcache_cache_only(chip->regmap, false);
 	regcache_mark_dirty(chip->regmap);
 	ret = pca953x_regcache_sync(chip);
@@ -1403,20 +1400,37 @@ static int pca953x_restore_context(struct pca953x_chip *chip)
 	return 0;
 
 err:
-	if (chip->client->irq > 0)
-		disable_irq(chip->client->irq);
 	regcache_cache_only(chip->regmap, true);
 
 	return ret;
 }
 
+static int pca953x_restore_context(struct pca953x_chip *chip)
+{
+	int ret;
+
+	scoped_guard(mutex, &chip->i2c_lock) {
+		ret = pca953x_restore_regs(chip);
+		if (ret)
+			return ret;
+	}
+
+	/* Only once the IRQ thread can read the inputs */
+	if (chip->client->irq > 0)
+		enable_irq(chip->client->irq);
+
+	return 0;
+}
+
 static void pca953x_save_context(struct pca953x_chip *chip)
 {
-	guard(mutex)(&chip->i2c_lock);
-
 	/* Disable IRQ to prevent early triggering while regmap "cache only" is on */
 	if (chip->client->irq > 0)
 		disable_irq(chip->client->irq);
+
+	/* Lock now: disable_irq() waits for the IRQ thread, which takes it */
+	guard(mutex)(&chip->i2c_lock);
+
 	regcache_cache_only(chip->regmap, true);
 }
 
