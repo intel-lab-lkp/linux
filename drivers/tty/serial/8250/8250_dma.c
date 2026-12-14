@@ -17,7 +17,6 @@ static void __dma_tx_complete(void *param)
 	struct uart_8250_dma	*dma = p->dma;
 	struct tty_port		*tport = &p->port.state->port;
 	unsigned long	flags;
-	int		ret;
 
 	dma_sync_single_for_cpu(dmaengine_get_dma_device(dma->txchan), dma->tx_addr,
 				UART_XMIT_SIZE, DMA_TO_DEVICE);
@@ -31,8 +30,7 @@ static void __dma_tx_complete(void *param)
 	if (kfifo_len(&tport->xmit_fifo) < WAKEUP_CHARS)
 		uart_write_wakeup(&p->port);
 
-	ret = serial8250_tx_dma(p);
-	if (ret || !dma->tx_running)
+	if (!p->tx_shutdown && (serial8250_tx_dma(p) || !dma->tx_running))
 		serial8250_set_THRI(p);
 
 	uart_port_unlock_irqrestore(&p->port, flags);

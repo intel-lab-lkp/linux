@@ -234,6 +234,17 @@ void serial8250_em485_stop_tx(struct uart_8250_port *p, bool toggle_ier);
 void serial8250_em485_destroy(struct uart_8250_port *p);
 extern struct serial_rs485 serial8250_em485_supported;
 
+/* Call after stopping TX IRQ and DMA, before disabling the FIFOs. */
+static inline void serial8250_em485_finish_shutdown(struct uart_8250_port *up)
+{
+	lockdep_assert_held_once(&up->port.lock);
+
+	if (up->tx_shutdown && up->em485 && !up->em485->tx_stopped) {
+		up->rs485_stop_tx(up, false);
+		up->em485->tx_stopped = true;
+	}
+}
+
 /* MCR <-> TIOCM conversion */
 static inline int serial8250_TIOCM_to_MCR(int tiocm)
 {

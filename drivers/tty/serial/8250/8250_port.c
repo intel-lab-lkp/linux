@@ -653,6 +653,8 @@ static void serial8250_rpm_put_tx(struct uart_8250_port *p)
 {
 	unsigned char rpm_active;
 
+	lockdep_assert_held_once(&p->port.lock);
+
 	if (!(p->capabilities & UART_CAP_RPM))
 		return;
 
@@ -1375,7 +1377,7 @@ static inline void __stop_tx(struct uart_8250_port *p)
 {
 	struct uart_8250_em485 *em485 = p->em485;
 
-	if (em485) {
+	if (em485 && !p->tx_shutdown) {
 		u16 lsr = serial_lsr_in(p);
 		u64 stop_delay = 0;
 
@@ -1536,7 +1538,8 @@ static void serial8250_start_tx(struct uart_port *port)
 	/* Port locked to synchronize UART_IER access against the console. */
 	lockdep_assert_held_once(&port->lock);
 
-	if (!port->x_char && kfifo_is_empty(&port->state->port.xmit_fifo))
+	if (up->tx_shutdown ||
+	    (!port->x_char && kfifo_is_empty(&port->state->port.xmit_fifo)))
 		return;
 
 	serial8250_rpm_get_tx(up);
@@ -1685,6 +1688,9 @@ void serial8250_tx_chars(struct uart_8250_port *up)
 	struct uart_port *port = &up->port;
 	struct tty_port *tport = &port->state->port;
 	int count;
+
+	if (up->tx_shutdown)
+		return;
 
 	if (port->x_char) {
 		uart_xchar_out(port, UART_TX);
@@ -2400,9 +2406,18 @@ EXPORT_SYMBOL_GPL(serial8250_do_startup);
 
 static int serial8250_startup(struct uart_port *port)
 {
+	struct uart_8250_port *up = up_to_u8250p(port);
+	int ret;
+
 	if (port->startup)
-		return port->startup(port);
-	return serial8250_do_startup(port);
+		ret = port->startup(port);
+	else
+		ret = serial8250_do_startup(port);
+	if (!ret) {
+		guard(uart_port_lock_irqsave)(port);
+		up->tx_shutdown = false;
+	}
+	return ret;
 }
 
 void serial8250_do_shutdown(struct uart_port *port)
@@ -2427,6 +2442,8 @@ void serial8250_do_shutdown(struct uart_port *port)
 		serial8250_release_dma(up);
 
 	scoped_guard(uart_port_lock_irqsave, port) {
+		serial8250_em485_finish_shutdown(up);
+
 		if (port->flags & UPF_FOURPORT) {
 			/* reset interrupts on the AST Fourport board */
 			inb((port->iobase & 0xfe0) | 0x1f);
@@ -2463,10 +2480,28 @@ EXPORT_SYMBOL_GPL(serial8250_do_shutdown);
 
 static void serial8250_shutdown(struct uart_port *port)
 {
+	struct uart_8250_port *up = up_to_u8250p(port);
+	struct uart_8250_em485 *em485 = up->em485;
+
+	scoped_guard(uart_port_lock_irqsave, port) {
+		/* A CTS change must not restart TX while the port is closed. */
+		up->tx_shutdown = true;
+		if (em485)
+			em485->active_timer = NULL;
+	}
+	if (em485) {
+		/* Both callbacks take the port lock. */
+		hrtimer_cancel(&em485->start_tx_timer);
+		hrtimer_cancel(&em485->stop_tx_timer);
+	}
+
 	if (port->shutdown)
 		port->shutdown(port);
 	else
 		serial8250_do_shutdown(port);
+
+	guard(uart_port_lock_irqsave)(port);
+	serial8250_rpm_put_tx(up);
 }
 
 static void serial8250_flush_buffer(struct uart_port *port)
