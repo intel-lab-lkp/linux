@@ -1239,7 +1239,9 @@ static int nfs23_parse_monolithic(struct fs_context *fc,
 		if (!(data->flags & NFS_MOUNT_TCP))
 			ctx->nfs_server.protocol = XPRT_TRANSPORT_UDP;
 		/* N.B. caller will free nfs_server.hostname in all cases */
-		ctx->nfs_server.hostname = kstrdup(data->hostname, GFP_KERNEL);
+		ctx->nfs_server.hostname = kstrndup(data->hostname,
+						    sizeof(data->hostname) - 1,
+						    GFP_KERNEL);
 		if (!ctx->nfs_server.hostname)
 			goto out_nomem;
 
