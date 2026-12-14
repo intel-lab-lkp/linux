@@ -5040,6 +5040,38 @@ void lockdep_init_map_type(struct lockdep_map *lock, const char *name,
 }
 EXPORT_SYMBOL_GPL(lockdep_init_map_type);
 
+/**
+ * lockdep_set_lock_nofault - disallow page faults while a lock is held
+ * @lock: lock to mark
+ *
+ * A lock class copies the wait types of the first lock that is taken. Update
+ * the classes that are registered already so that it doesn't matter whether
+ * a lock of the class has been used before.
+ */
+void lockdep_set_lock_nofault(struct lockdep_map *lock)
+{
+	unsigned long flags;
+
+	lockdep_set_lock_wait_type(lock, LD_WAIT_SLEEP);
+
+	if (unlikely(!debug_locks))
+		return;
+
+	raw_local_irq_save(flags);
+	lockdep_recursion_inc();
+	for (int i = 0; i < MAX_LOCKDEP_SUBCLASSES; i++) {
+		struct lock_class *class = look_up_lock_class(lock, i);
+
+		if (class) {
+			class->wait_type_inner = LD_WAIT_SLEEP;
+			class->wait_type_outer = LD_WAIT_SLEEP;
+		}
+	}
+	lockdep_recursion_finish();
+	raw_local_irq_restore(flags);
+}
+EXPORT_SYMBOL_GPL(lockdep_set_lock_nofault);
+
 struct lock_class_key __lockdep_no_validate__;
 EXPORT_SYMBOL_GPL(__lockdep_no_validate__);
 
