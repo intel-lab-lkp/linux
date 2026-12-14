@@ -6,9 +6,13 @@
 #ifndef __KSMBD_TRANSPORT_IPC_H__
 #define __KSMBD_TRANSPORT_IPC_H__
 
+#include <linux/jiffies.h>
 #include <linux/wait.h>
 
 #define KSMBD_IPC_MAX_PAYLOAD	4096
+/* One deadline covers all IPC round trips belonging to an SMB quota request. */
+#define KSMBD_QUOTA_TIMEOUT		(30 * HZ)
+#define KSMBD_QUOTA_PROBE_TIMEOUT	(2 * HZ)
 
 struct ksmbd_login_response *
 ksmbd_ipc_login_request(const char *account);
@@ -20,6 +24,18 @@ struct ksmbd_session_rpc;
 struct ksmbd_share_config;
 struct ksmbd_tree_connect;
 struct sockaddr;
+struct path;
+struct ksmbd_work;
+struct ksmbd_quota_request;
+struct ksmbd_quota_response;
+
+struct ksmbd_quota_request *
+ksmbd_ipc_quota_alloc(struct ksmbd_work *work, const struct path *path);
+int ksmbd_ipc_quota_request(struct ksmbd_work *work,
+			    struct ksmbd_quota_request *req,
+			    struct ksmbd_quota_response *resp,
+			    unsigned long deadline);
+int ksmbd_ipc_quota_probe(struct ksmbd_work *work);
 
 struct ksmbd_tree_connect_response *
 ksmbd_ipc_tree_connect_request(struct ksmbd_session *sess,
