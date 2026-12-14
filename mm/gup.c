@@ -3548,6 +3548,18 @@ long memfd_pin_folios(struct file *memfd, loff_t start, loff_t end,
 					break;
 				}
 
+				/*
+				 * The memfd might have been truncated after the
+				 * i_size check above.
+				 */
+				if (unlikely(folio_pos(folio) >=
+					     i_size_read(file_inode(memfd)))) {
+					folio_unlock(folio);
+					folio_batch_release(&fbatch);
+					ret = -EINVAL;
+					goto err;
+				}
+
 				ret = try_grab_folio(folio, 1, FOLL_PIN);
 				if (ret) {
 					folio_unlock(folio);
