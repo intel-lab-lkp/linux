@@ -51,7 +51,6 @@ use crate::{
         KernelBoVaAlloc, //
     },
     gpu::GpuInfo,
-
     mmu::Mmu,
     regs::{
         gpu_control::{
@@ -230,7 +229,7 @@ impl<'mmu> Firmware<'mmu> {
     ) -> impl PinInit<Self, Error> + use<'a, 'mmu, 'res> {
         try_pin_init!(Self {
             iomem,
-            vm <- Vm::new(dev, ddev, mmu, gpu_info),
+            vm <- Vm::new_for_fw(dev, ddev, mmu, gpu_info),
             sections: {
                 let vm = vm.get_ref();
                 vm.activate()?;
