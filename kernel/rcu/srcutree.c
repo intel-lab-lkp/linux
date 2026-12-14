@@ -2369,7 +2369,11 @@ void synchronize_srcu_atomic(struct srcu_struct *ssp)
 	}
 
 	// OK, we really have to do it ourselves.  Start the grace period.
-	non_block_start();  // We must not voluntarily block!
+	// We must not voluntarily block!  As in srcu_read_lock_atomic(),
+	// annotate this only in task context: elsewhere, current is the
+	// interrupted task.
+	if (in_task())
+		non_block_start();
 	smp_store_release(&sup->srcu_gp_seq_needed, srcu_state); // See srcu_funnel_gp_start().
 	ASSERT_EXCLUSIVE_WRITER(ssp->srcu_sup->srcu_gp_seq);
 	srcu_gp_start(ssp);
@@ -2417,7 +2421,8 @@ void synchronize_srcu_atomic(struct srcu_struct *ssp)
 		WARN_ON_ONCE(!poll_state_synchronize_srcu(ssp, srcu_state));
 		atomic_set_release(&sup->srcu_atomic_gp_flag, 0);
 		preempt_enable();
-		non_block_end();
+		if (in_task())
+			non_block_end();
 		return;
 	}
 
@@ -2429,7 +2434,8 @@ void synchronize_srcu_atomic(struct srcu_struct *ssp)
 	ASSERT_EXCLUSIVE_WRITER(sup->srcu_atomic_gp_flag);
 	atomic_set_release(&sup->srcu_atomic_gp_flag, 0);
 	preempt_enable();
-	non_block_end();
+	if (in_task())
+		non_block_end();
 }
 EXPORT_SYMBOL_GPL(synchronize_srcu_atomic);
 
