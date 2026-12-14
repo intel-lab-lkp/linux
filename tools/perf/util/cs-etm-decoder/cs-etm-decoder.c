@@ -40,6 +40,7 @@ struct cs_etm_decoder {
 	dcd_tree_handle_t dcd_tree;
 	cs_etm_mem_cb_type mem_access;
 	ocsd_datapath_resp_t prev_return;
+	bool eot_sent;
 	const char *decoder_name;
 	struct cs_etm_traceid_ctxt *traceid_ctxt;
 };
@@ -73,11 +74,12 @@ int cs_etm_decoder__add_mem_access_cb(struct cs_etm_decoder *decoder,
 	return 0;
 }
 
-int cs_etm_decoder__reset(struct cs_etm_decoder *decoder)
+static int cs_etm_decoder__reset(struct cs_etm_decoder *decoder)
 {
 	ocsd_datapath_resp_t dp_ret;
 
 	decoder->prev_return = OCSD_RESP_CONT;
+	decoder->eot_sent = false;
 	decoder->suppress_printing = true;
 	dp_ret = ocsd_dt_process_data(decoder->dcd_tree, OCSD_OP_RESET,
 				      0, 0, NULL, NULL);
@@ -210,11 +212,12 @@ cs_etm_decoder__init_def_logger_printing(struct cs_etm_decoder_params *d_params,
 }
 
 static int
-cs_etm_decoder__do_hard_timestamp(struct cs_etm_queue *etmq,
+cs_etm_decoder__do_hard_timestamp(struct cs_etm_decoder *decoder,
 				  const ocsd_generic_trace_elem *elem,
 				  const uint8_t trace_chan_id,
 				  const ocsd_trc_index_t indx)
 {
+	struct cs_etm_queue *etmq = decoder->data;
 	struct cs_etm_traceid_ctxt *tidc;
 	u64 converted_timestamp;
 
@@ -490,7 +493,7 @@ static ocsd_datapath_resp_t cs_etm_decoder__gen_trace_elem_printer(
 		 * Do timestamps if we're not ignoring them, otherwise get the
 		 * next packet.
 		 */
-		ret = cs_etm_decoder__do_hard_timestamp(etmq, elem,
+		ret = cs_etm_decoder__do_hard_timestamp(decoder, elem,
 							trace_chan_id,
 							indx);
 	} else if (type == OCSD_GEN_TRC_ELEM_PE_CONTEXT) {
@@ -506,6 +509,8 @@ static ocsd_datapath_resp_t cs_etm_decoder__gen_trace_elem_printer(
 
 	/* Save what trace ID ctxt was processed last */
 	decoder->traceid_ctxt = tidc;
+	/* Every packet type gets the last seen timestamp */
+	tidc->packet->timestamp = tidc->cs_timestamp;
 
 	/* Break out of decoding to let the front end handle the packet */
 	return OCSD_RESP_WAIT;
@@ -554,6 +559,15 @@ cs_etm_decoder__create_etm_decoder(struct cs_etm_decoder_params *d_params,
 		decode_flags |= OCSD_OPFLG_N_UNCOND_DIR_BR_CHK | OCSD_OPFLG_CHK_RANGE_CONTINUE |
 				ETM4_OPFLG_PKTDEC_AA64_OPCODE_CHK;
 #endif
+		/*
+		 * Ask OpenCSD to copy the next timestamp to just before each
+		 * context. Only ETMv4 and ETE support this and it requires
+		 * timestamps.
+		 */
+		if (cs_etm__has_timestamps(decoder->data) &&
+		    (t_params->protocol == CS_ETM_PROTO_ETMV4i ||
+		     t_params->protocol == CS_ETM_PROTO_ETE))
+			decode_flags |= ETM4_OPFLG_PKTDEC_CONTEXT_TS;
 		if (ocsd_dt_create_decoder(decoder->dcd_tree,
 					   decoder->decoder_name,
 					   decode_flags,
@@ -639,43 +653,61 @@ err_free_decoder:
 	return NULL;
 }
 
+/*
+ * Decode until a packet is returned. If @reset is set, flush packets when data
+ * is used up then reset the decoder. The packet decoded is returned in @tidc,
+ * which is NULL when there was no data left.
+ */
 int cs_etm_decoder__process_data_block(struct cs_etm_decoder *decoder,
 				       u64 indx, const u8 *buf,
-				       size_t len, size_t *consumed,
+				       size_t len, bool reset, size_t *consumed,
 				       struct cs_etm_traceid_ctxt **tidc)
 {
 	int ret = 0;
 	ocsd_datapath_resp_t cur = OCSD_RESP_CONT;
 	ocsd_datapath_resp_t prev_return = decoder->prev_return;
+	ocsd_datapath_op_t op = OCSD_OP_DATA;
 	size_t processed = 0;
 	u32 count;
 
 	decoder->traceid_ctxt = NULL;
 
-	/* Drain buffered output even if the last input byte was consumed. */
-	while (processed < len || OCSD_DATA_RESP_IS_WAIT(prev_return)) {
+	while (1) {
 		if (OCSD_DATA_RESP_IS_WAIT(prev_return)) {
-			cur = ocsd_dt_process_data(decoder->dcd_tree,
-						   OCSD_OP_FLUSH,
-						   0,
-						   0,
-						   NULL,
-						   NULL);
-		} else if (OCSD_DATA_RESP_IS_CONT(prev_return)) {
-			cur = ocsd_dt_process_data(decoder->dcd_tree,
-						   OCSD_OP_DATA,
-						   indx + processed,
-						   len - processed,
-						   &buf[processed],
-						   &count);
-			processed += count;
+			/*
+			 * From OpenCSD programmers guide: "After a WAIT, the
+			 * input side must respond with flush operations, until
+			 * a CONT is seen again".
+			 */
+			op = OCSD_OP_FLUSH;
+		} else if (processed < len) {
+			/* Must be CONT and we have more data, so feed more. */
+			op = OCSD_OP_DATA;
+		} else if (reset && !decoder->eot_sent) {
+			/*
+			 * Data used up, send end of trace if we're planning to
+			 * reset. This triggers a full flush, even of streams
+			 * with ongoing timestamp searches.
+			 */
+			op = OCSD_OP_EOT;
+			decoder->eot_sent = true;
 		} else {
-			ret = -EINVAL;
+			/* Data used up and EOT has completed */
+			if (reset && cs_etm_decoder__reset(decoder))
+				ret = -EINVAL;
 			break;
 		}
 
+		count = 0;
+		cur = ocsd_dt_process_data(decoder->dcd_tree, op,
+					   indx + processed,
+					   len - processed,
+					   &buf[processed],
+					   &count);
+		processed += count;
+
 		/* Return to the input code if processing was paused. */
-		if (OCSD_DATA_RESP_IS_WAIT(cur))
+		if (OCSD_DATA_RESP_IS_WAIT(cur) || OCSD_DATA_RESP_IS_FATAL(cur))
 			break;
 
 		prev_return = cur;
@@ -683,6 +715,7 @@ int cs_etm_decoder__process_data_block(struct cs_etm_decoder *decoder,
 
 	decoder->prev_return = cur;
 	*consumed = processed;
+	/* Pass last decoded context back to frontend */
 	if (tidc)
 		*tidc = decoder->traceid_ctxt;
 	if (OCSD_DATA_RESP_IS_FATAL(cur))

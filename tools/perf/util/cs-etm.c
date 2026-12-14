@@ -79,6 +79,8 @@ enum cs_etm_format {
 struct cs_etm_queue {
 	struct cs_etm_auxtrace *etm;
 	struct cs_etm_decoder *decoder;
+	/* current packet/context */
+	struct cs_etm_traceid_ctxt *tidc;
 	struct auxtrace_buffer *buffer;
 	unsigned int queue_nr;
 	enum cs_etm_format format;
@@ -101,8 +103,8 @@ struct cs_etm_queue {
 static int cs_etm__pop_heap(struct cs_etm_auxtrace *etm, u64 timestamp);
 static int cs_etm__flush_queues(struct cs_etm_auxtrace *etm);
 static int cs_etm__get_data_block(struct cs_etm_queue *etmq);
-static int cs_etm__decode_data_block(struct cs_etm_queue *etmq,
-				     struct cs_etm_traceid_ctxt **tidc);
+static int cs_etm__decode_packet(struct cs_etm_queue *etmq,
+				 struct cs_etm_traceid_ctxt **tidc);
 static int cs_etm__metadata_get_trace_id(u8 *trace_chan_id, u64 *cpu_metadata);
 static u64 *get_cpu_data(struct cs_etm_auxtrace *etm, int cpu);
 static int cs_etm__metadata_set_trace_id(u8 trace_chan_id, u64 *cpu_metadata);
@@ -110,16 +112,6 @@ static int cs_etm__metadata_set_trace_id(u8 trace_chan_id, u64 *cpu_metadata);
 /* PTMs ETMIDR [11:8] set to b0011 */
 #define ETMIDR_PTM_VERSION 0x00000300
 
-/*
- * A struct auxtrace_heap_item only has a queue_nr and a timestamp to
- * work with.  One option is to modify to auxtrace_heap_XYZ() API or simply
- * encode the etm queue number as the upper 16 bit and the channel as
- * the lower 16 bit.
- */
-#define TO_CS_QUEUE_NR(queue_nr, trace_chan_id)	\
-		      (queue_nr << 16 | trace_chan_id)
-#define TO_QUEUE_NR(cs_queue_nr) (cs_queue_nr >> 16)
-#define TO_TRACE_CHAN_ID(cs_queue_nr) (cs_queue_nr & 0x0000ffff)
 #define SINK_UNSET ((u32) -1)
 #define MAX_TIMESTAMP (~0ULL)
 
@@ -543,32 +535,6 @@ out:
 	return err;
 }
 
-/*
- * Timestamp used to order sample generation between queues.
- *
- * This can either be a virtual or non-virtual CoreSight timestamp value, or the
- * kernel time from the AUX record if there are no timestamps. The only
- * requirement is that it's the same timebase between queues so comparisons
- * work, the absolute value isn't important.
- *
- * This is not the same as the timestamp assigned to synthesized samples
- * (cs_etm__resolve_sample_time()) and may be zero before a timestamp is
- * received, at which point sample generation is still un-ordered.
- */
-static u64 cs_etm__etmq_get_sort_timestamp(struct cs_etm_queue *etmq,
-					struct cs_etm_traceid_ctxt *tidc)
-{
-	/*
-	 * If there are no timestamps, use the TS from the AUX records to sort
-	 * in order of trace collection.
-	 */
-	if (!etmq->etm->has_timestamps)
-		return etmq->buffer->time;
-
-	/* Use the last trace timestamp, or zero if none has been found yet. */
-	return tidc->cs_timestamp;
-}
-
 static int cs_etm__init_traceid_ctxt(struct cs_etm_queue *etmq,
 				      struct cs_etm_traceid_ctxt *tidc,
 				      u8 trace_chan_id)
@@ -836,14 +802,12 @@ static void cs_etm__dump_event(struct cs_etm_queue *etmq,
 		ret = cs_etm_decoder__process_data_block(
 				etmq->decoder, buffer->offset,
 				&((u8 *)buffer->data)[buffer_used],
-				buffer->size - buffer_used, &consumed, NULL);
+				buffer->size - buffer_used, true, &consumed, NULL);
 		if (ret)
 			break;
 
 		buffer_used += consumed;
 	} while (buffer_used < buffer->size);
-
-	cs_etm_decoder__reset(etmq->decoder);
 }
 
 static int cs_etm__flush_events(struct perf_session *session,
@@ -1213,25 +1177,24 @@ static int cs_etm__setup_queue(struct cs_etm_auxtrace *etm,
 	return 0;
 }
 
-static int cs_etm__add_to_heap(struct cs_etm_queue *etmq,
-			       struct cs_etm_traceid_ctxt *tidc)
+static int cs_etm__add_to_heap(struct cs_etm_queue *etmq, u64 timestamp)
 {
 	struct cs_etm_auxtrace *etm = etmq->etm;
-	unsigned int cs_queue_nr;
 
-	if (!tidc) {
-		struct int_node *inode = intlist__first(etmq->traceid_list);
+	/*
+	 * Use collection time only when trace timestamps are unavailable or
+	 * disabled. Otherwise keep the last trace timestamp, or zero until
+	 * one is found.
+	 */
+	if (!etm->has_timestamps)
+		timestamp = etmq->buffer->time;
 
-		if (!inode)
-			return -EINVAL;
-		tidc = cs_etm__etmq_get_traceid_ctxt(etmq, inode->i);
-	}
-	if (!tidc)
-		return -ENOMEM;
+	return auxtrace_heap__add(&etm->heap, etmq->queue_nr, timestamp);
+}
 
-	cs_queue_nr = TO_CS_QUEUE_NR(etmq->queue_nr, tidc->trace_chan_id);
-	return auxtrace_heap__add(&etm->heap, cs_queue_nr,
-				  cs_etm__etmq_get_sort_timestamp(etmq, tidc));
+static void cs_etm__end_queue(struct cs_etm_queue *etmq)
+{
+	etmq->buf = NULL;
 }
 
 static inline int cs_etm__t32_instr_size(struct cs_etm_queue *etmq,
@@ -1450,12 +1413,12 @@ u64 cs_etm__convert_sample_time(struct cs_etm_queue *etmq, u64 cs_timestamp)
 }
 
 static inline u64 cs_etm__resolve_sample_time(struct cs_etm_queue *etmq,
-					       struct cs_etm_traceid_ctxt *tidc)
+					       struct cs_etm_packet *packet)
 {
 	struct cs_etm_auxtrace *etm = etmq->etm;
 
 	if (etm->has_virtual_ts)
-		return tidc->cs_timestamp;
+		return packet->timestamp;
 
 	/*
 	 * Timestamps were disabled or no virtual TS. All samples are assigned
@@ -1557,7 +1520,7 @@ static int cs_etm__synth_instruction_sample(struct cs_etm_queue *etmq,
 	event->sample.header.size = sizeof(struct perf_event_header);
 
 	/* Set time field based on etm auxtrace config. */
-	sample.time = cs_etm__resolve_sample_time(etmq, tidc);
+	sample.time = cs_etm__resolve_sample_time(etmq, packet);
 
 	sample.ip = addr;
 	sample.pid = thread__pid(tidc->thread);
@@ -1653,7 +1616,7 @@ static int cs_etm__synth_branch_sample(struct cs_etm_queue *etmq,
 	event->sample.header.size = sizeof(struct perf_event_header);
 
 	/* Set time field based on etm auxtrace config. */
-	sample.time = cs_etm__resolve_sample_time(etmq, tidc);
+	sample.time = cs_etm__resolve_sample_time(etmq, tidc->packet);
 
 	sample.ip = ip;
 	sample.pid = thread__pid(tidc->thread);
@@ -2044,20 +2007,6 @@ static int cs_etm__get_data_block(struct cs_etm_queue *etmq)
 	/* No more buffer to read */
 	if (!etmq->buf_len)
 		return 0;
-
-	/*
-	 * We cannot assume consecutive blocks in the data file
-	 * are contiguous, reset the decoder to force re-sync.
-	 */
-	ret = cs_etm_decoder__reset(etmq->decoder);
-	if (ret)
-		return ret;
-
-	/*
-	 * Since the decoder is reset, this causes a global trace
-	 * discontinuity. Flush all thread stacks.
-	 */
-	cs_etm__flush_all_stack(etmq);
 
 	/*
 	 * When the TID on the trace buffer changes in per-thread mode, use it
@@ -2465,17 +2414,27 @@ static int cs_etm__set_sample_flags(struct cs_etm_queue *etmq,
 	return 0;
 }
 
-static int cs_etm__decode_data_block(struct cs_etm_queue *etmq,
-				     struct cs_etm_traceid_ctxt **tidc)
+/*
+ * Decode the next packet and put its context in tidc.
+ */
+static int cs_etm__decode_packet(struct cs_etm_queue *etmq,
+				 struct cs_etm_traceid_ctxt **tidc)
 {
 	int ret = 0;
 	size_t processed = 0;
+
+	/*
+	 * We cannot assume consecutive blocks in the data file are
+	 * contiguous, reset the decoder at the end of each one to force
+	 * re-sync.
+	 */
+	bool reset = true;
 
 	/* Stop at a packet, a timestamp update, or the end of the buffer. */
 	ret = cs_etm_decoder__process_data_block(etmq->decoder,
 						 etmq->offset,
 						 &etmq->buf[etmq->buf_used],
-						 etmq->buf_len,
+						 etmq->buf_len, reset,
 						 &processed, tidc);
 	if (ret < 0)
 		goto out;
@@ -2483,6 +2442,13 @@ static int cs_etm__decode_data_block(struct cs_etm_queue *etmq,
 	etmq->offset += processed;
 	etmq->buf_used += processed;
 	etmq->buf_len -= processed;
+
+	/*
+	 * No packet means the buffer is finished and the decoder was reset.
+	 * This causes a global trace discontinuity. Flush all thread stacks.
+	 */
+	if (reset && !*tidc)
+		cs_etm__flush_all_stack(etmq);
 
 out:
 	return ret;
@@ -2492,6 +2458,10 @@ static int cs_etm__process_traceid_ctxt(struct cs_etm_queue *etmq,
 				 struct cs_etm_traceid_ctxt *tidc)
 {
 	int ret;
+
+	/* A timestamp update only reschedules decoding; it consumes no trace. */
+	if (tidc->packet->sample_type == CS_ETM_TIMESTAMP)
+		return 0;
 
 	/*
 	 * Since packet addresses are swapped in packet
@@ -2533,7 +2503,7 @@ static int cs_etm__process_traceid_ctxt(struct cs_etm_queue *etmq,
 		 * Discontinuity in trace, flush
 		 * previous branch stack
 		 */
-		cs_etm__flush(etmq, tidc);
+		ret = cs_etm__flush(etmq, tidc);
 		break;
 	case CS_ETM_EMPTY:
 		/*
@@ -2553,11 +2523,11 @@ static int cs_etm__process_traceid_ctxt(struct cs_etm_queue *etmq,
 static int cs_etm__pop_heap(struct cs_etm_auxtrace *etm, u64 timestamp)
 {
 	int ret = 0;
-	unsigned int cs_queue_nr, queue_nr;
-	u8 trace_chan_id;
+	unsigned int queue_nr;
+	u64 cs_timestamp;
 	struct auxtrace_queue *queue;
 	struct cs_etm_queue *etmq;
-	struct cs_etm_traceid_ctxt *tidc, *decoded;
+	struct cs_etm_traceid_ctxt *heap_tidc;
 	u64 queue_time;
 
 	while (1) {
@@ -2565,61 +2535,63 @@ static int cs_etm__pop_heap(struct cs_etm_auxtrace *etm, u64 timestamp)
 			break;
 
 		/* Take the entry at the top of the min heap */
-		cs_queue_nr = etm->heap.heap_array[0].queue_nr;
-		queue_nr = TO_QUEUE_NR(cs_queue_nr);
-		trace_chan_id = TO_TRACE_CHAN_ID(cs_queue_nr);
+		queue_nr = etm->heap.heap_array[0].queue_nr;
+		cs_timestamp = etm->heap.heap_array[0].ordinal;
 		queue = &etm->queues.queue_array[queue_nr];
 		etmq = queue->priv;
 
-		/* Don't go further than the trace timestamp or collection time */
-		queue_time = etm->has_virtual_ts ? etm->heap.heap_array[0].ordinal :
+		/*
+		 * Non-virtual timestamps only order queues against each other,
+		 * wait for the buffer collection time before decoding. The heap
+		 * is still sorted by trace timestamp, so a queue at the top
+		 * with a later collection time can hold back other queues. This
+		 * only delays decoding, which is the trade-off for keeping
+		 * trace ordered between queues.
+		 */
+		queue_time = etm->has_virtual_ts ? cs_timestamp :
 						   etmq->buffer->time;
 		/* MAX_TIMESTAMP implies no time on AUX samples, don't use it */
 		if (timestamp != MAX_TIMESTAMP && queue_time >= timestamp)
 			break;
 
 		/*
-		 * Remove the top entry from the heap since we are about
-		 * to process it.
+		 * Remove the top entry from the heap since we are about to
+		 * process it.
 		 */
 		auxtrace_heap__pop(&etm->heap);
 
-		tidc  = cs_etm__etmq_get_traceid_ctxt(etmq, trace_chan_id);
-		if (!tidc) {
-			/*
-			 * No traceID queue has been allocated for this traceID,
-			 * which means something somewhere went very wrong.  No
-			 * other choice than simply exit.
-			 */
-			ret = -EINVAL;
-			goto out;
-		}
-
-		ret = cs_etm__decode_data_block(etmq, &decoded);
-		if (ret < 0)
-			goto out;
-		if (decoded) {
-			tidc = decoded;
-			ret = cs_etm__process_traceid_ctxt(etmq, tidc);
+		/* Process what was already on the heap */
+		heap_tidc = etmq->tidc;
+		etmq->tidc = NULL;
+		if (heap_tidc) {
+			ret = cs_etm__process_traceid_ctxt(etmq, heap_tidc);
 			if (ret)
 				goto out;
-			goto add_to_heap;
 		}
 
-		ret = cs_etm__get_data_block(etmq);
+		/* Get the next packet to insert back into the heap */
+		ret = cs_etm__decode_packet(etmq, &etmq->tidc);
 		if (ret < 0)
 			goto out;
 
-		/*
-		 * No more auxtrace_buffers to process in this etmq, simply
-		 * move on to another entry in the auxtrace_heap.
-		 */
-		if (!ret)
-			continue;
+		if (etmq->tidc) {
+			/* Got a new packet */
+			cs_timestamp = etmq->tidc->packet->timestamp;
+		} else {
+			/* Must have finished the buffer, get the next one */
+			ret = cs_etm__get_data_block(etmq);
+			if (ret < 0)
+				goto out;
 
-add_to_heap:
-		/* Schedule the next decode step after consuming the current packet. */
-		ret = cs_etm__add_to_heap(etmq, tidc);
+			/* No more data, handle the very end. */
+			if (!ret) {
+				cs_etm__end_queue(etmq);
+				continue;
+			}
+		}
+
+		/* Re-insert into heap */
+		ret = cs_etm__add_to_heap(etmq, cs_timestamp);
 		if (ret)
 			goto out;
 	}
@@ -3279,7 +3251,7 @@ static int cs_etm__prime_heap(struct cs_etm_auxtrace *etm)
 		 * Add at 0 timestamp. The pop loop will decode the first
 		 * packet, find its timestamp and re-add.
 		 */
-		ret = cs_etm__add_to_heap(etmq, NULL);
+		ret = cs_etm__add_to_heap(etmq, 0);
 		if (ret)
 			return ret;
 	}

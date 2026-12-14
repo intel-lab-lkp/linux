@@ -172,6 +172,7 @@ enum cs_etm_isa {
 struct cs_etm_queue;
 
 struct cs_etm_packet {
+	u64 timestamp; /* Timestamp, in ns when has_virtual_ts == true */
 	enum cs_etm_sample_type sample_type;
 	enum cs_etm_isa isa;
 	/* For exceptions: source PC, or CS_ETM_INVAL_ADDR. */
