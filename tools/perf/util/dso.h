@@ -6,6 +6,7 @@
 #include <linux/types.h>
 #include <linux/rbtree.h>
 #include <sys/types.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <linux/bitops.h>
@@ -303,6 +304,7 @@ struct dso_cache {
 };
 
 struct dso_data {
+	struct rw_semaphore cache_lock;
 	struct rb_root	 cache;
 	struct list_head open_entry;
 	int		 fd;
@@ -369,7 +371,6 @@ DECLARE_RC_STRUCT(dso) {
 	 * the binary or the debug file.  Let's separate them.
 	 */
 	enum dso_binary_type	symtab_type:8;
-	enum dso_binary_type	binary_type:8;
 	enum dso_binary_type	dbginfo_type:8;
 	enum dso_space_type	kernel:2;
 	enum dso_swap_type	needs_swap:2;
@@ -384,9 +385,10 @@ DECLARE_RC_STRUCT(dso) {
 	u8		 short_name_allocated:1;
 	u8		 long_name_allocated:1;
 	u8		 is_64_bit:1;
-	u8		 bintype_searched:1;
 	u8		 debuginfo_searched:1;
-	bool		 loaded;
+	_Atomic u8	 binary_type;
+	_Atomic bool	 bintype_searched;
+	_Atomic bool	 loaded;
 	/* Under the DSO lock. */
 	enum dso_lazy_names lazy_names;
 	u8		 rel;
@@ -644,7 +646,7 @@ static inline enum dso_load_errno *dso__load_errno(struct dso *dso)
 
 static inline void dso__set_loaded(struct dso *dso)
 {
-	RC_CHK_ACCESS(dso)->loaded = true;
+	atomic_store_explicit(&RC_CHK_ACCESS(dso)->loaded, true, memory_order_release);
 }
 
 static inline enum dso_lazy_names dso__lazy_names(const struct dso *dso)
@@ -661,6 +663,12 @@ static inline struct mutex *dso__lock(struct dso *dso)
 	__returns_ctx_lock(&RC_CHK_ACCESS(dso)->lock)
 {
 	return &RC_CHK_ACCESS(dso)->lock;
+}
+
+static inline struct rw_semaphore *dso__cache_lock(struct dso *dso)
+	__returns_ctx_lock(&RC_CHK_ACCESS(dso)->data.cache_lock)
+{
+	return &RC_CHK_ACCESS(dso)->data.cache_lock;
 }
 
 static inline const char *dso__long_name(const struct dso *dso)
@@ -979,22 +987,26 @@ enum dso_binary_type dso__find_binary_type(struct dso *dso);
 
 static inline enum dso_binary_type dso__binary_type(const struct dso *dso)
 {
-	return RC_CHK_ACCESS(dso)->binary_type;
+	return atomic_load_explicit(&RC_CHK_ACCESS(dso)->binary_type,
+				    memory_order_relaxed);
 }
 
 static inline void dso__set_binary_type(struct dso *dso, enum dso_binary_type bt)
 {
-	RC_CHK_ACCESS(dso)->binary_type = bt;
+	atomic_store_explicit(&RC_CHK_ACCESS(dso)->binary_type, bt,
+			      memory_order_relaxed);
 }
 
 static inline bool dso__bintype_searched(const struct dso *dso)
 {
-	return RC_CHK_ACCESS(dso)->bintype_searched;
+	return atomic_load_explicit(&RC_CHK_ACCESS(dso)->bintype_searched,
+				    memory_order_acquire);
 }
 
 static inline void dso__set_bintype_searched(struct dso *dso)
 {
-	RC_CHK_ACCESS(dso)->bintype_searched = 1;
+	atomic_store_explicit(&RC_CHK_ACCESS(dso)->bintype_searched, true,
+			      memory_order_release);
 }
 
 static inline bool dso__is_vmlinux(const struct dso *dso)
