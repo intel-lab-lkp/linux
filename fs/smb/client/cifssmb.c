@@ -3556,9 +3556,18 @@ queryAclRetry:
 		else {
 			__u16 data_offset = le16_to_cpu(pSMBr->t2.DataOffset);
 			__u16 count = le16_to_cpu(pSMBr->t2.DataCount);
-			rc = cifs_to_posix_acl(acl,
-				(char *)&pSMBr->hdr.Protocol+data_offset,
-				acl_type, count);
+			unsigned int rsp_len = smbCalcSize(&pSMBr->hdr);
+
+			if (data_offset > rsp_len ||
+			    count > rsp_len - data_offset) {
+				cifs_dbg(VFS, "%s: data area offset %u count %u past response length %u\n",
+					 __func__, data_offset, count, rsp_len);
+				rc = -EINVAL;
+			} else {
+				rc = cifs_to_posix_acl(acl,
+					(char *)&pSMBr->hdr.Protocol+data_offset,
+					acl_type, count);
+			}
 		}
 	}
 	cifs_buf_release(pSMB);
