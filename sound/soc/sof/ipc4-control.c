@@ -662,7 +662,7 @@ static int sof_ipc4_bytes_ext_put(struct snd_sof_control *scontrol,
 	 * the length (as bytes) is needed to know the correct copy
 	 * length of data from tlvd->tlv.
 	 */
-	if (copy_from_user(&header, tlvd, sizeof(struct snd_ctl_tlv)))
+	if (copy_from_user(&header, tlvd, sizeof(header)))
 		return -EFAULT;
 
 	/* make sure TLV info is consistent */
@@ -681,6 +681,13 @@ static int sof_ipc4_bytes_ext_put(struct snd_sof_control *scontrol,
 		return -EINVAL;
 	}
 
+	if (header.length < sizeof(*data)) {
+		dev_err_ratelimited(scomp->dev,
+				    "Bytes data size %d less than ABI header %zu\n",
+				    header.length, sizeof(*data));
+		return -EINVAL;
+	}
+
 	/* Check header id */
 	if (header.numid != SOF_CTRL_CMD_BINARY) {
 		dev_err_ratelimited(scomp->dev,
@@ -689,19 +696,17 @@ static int sof_ipc4_bytes_ext_put(struct snd_sof_control *scontrol,
 		return -EINVAL;
 	}
 
-	/* Verify the ABI header first */
 	if (copy_from_user(&abi_hdr, tlvd->tlv, sizeof(abi_hdr)))
 		return -EFAULT;
 
 	if (abi_hdr.magic != SOF_IPC4_ABI_MAGIC) {
-		dev_err_ratelimited(scomp->dev, "Wrong ABI magic 0x%08x\n",
-				    abi_hdr.magic);
+		dev_err_ratelimited(scomp->dev, "Wrong ABI magic 0x%08x\n", abi_hdr.magic);
 		return -EINVAL;
 	}
 
 	if (abi_hdr.size > scontrol->max_size - sizeof(abi_hdr)) {
 		dev_err_ratelimited(scomp->dev,
-				    "%u bytes of control data is invalid, max is %zu\n",
+				    "Bytes data size %u exceeds max %zu\n",
 				    abi_hdr.size, scontrol->max_size - sizeof(abi_hdr));
 		return -EINVAL;
 	}
@@ -721,25 +726,46 @@ static int sof_ipc4_bytes_ext_put(struct snd_sof_control *scontrol,
 			return -ENOMEM;
 	}
 
-	/* Copy the whole binary data which includes the ABI header and the payload */
 	if (copy_from_user(data, tlvd->tlv, header.length)) {
-		memcpy(scontrol->ipc_control_data, scontrol->old_ipc_control_data,
-		       sizeof(*cdata) + scontrol->max_size);
-		scontrol->size = sizeof(*cdata) + sizeof(*data) + data->size;
-		kfree(scontrol->old_ipc_control_data);
-		scontrol->old_ipc_control_data = NULL;
-		return -EFAULT;
+		ret = -EFAULT;
+		goto err_restore;
+	}
+
+	if (data->magic != SOF_IPC4_ABI_MAGIC) {
+		dev_err_ratelimited(scomp->dev, "Wrong ABI magic 0x%08x\n", data->magic);
+		ret = -EINVAL;
+		goto err_restore;
+	}
+
+	if (data->size > scontrol->max_size - sizeof(*data)) {
+		dev_err_ratelimited(scomp->dev,
+				    "Bytes data size %u exceeds max %zu\n",
+				    data->size, scontrol->max_size - sizeof(*data));
+		ret = -EINVAL;
+		goto err_restore;
+	}
+
+	if (data->size > header.length - sizeof(*data)) {
+		dev_err_ratelimited(scomp->dev,
+				    "%u bytes of control data exceeds the %zu bytes provided\n",
+				    data->size, header.length - sizeof(*data));
+		ret = -EINVAL;
+		goto err_restore;
 	}
 
 	ret = sof_ipc4_set_get_bytes_data(sdev, scontrol, true, true);
 	if (!ret)
-		/*
-		 * Update the cdata size. Use the payload size from the control
-		 * data so that a restore of the last known good configuration
-		 * does not get overwritten with the size of rejected data.
-		 */
 		scontrol->size = sizeof(*cdata) + sizeof(*data) + data->size;
 
+	return ret;
+
+err_restore:
+	/* Restore the last known good configuration */
+	memcpy(scontrol->ipc_control_data, scontrol->old_ipc_control_data,
+	       sizeof(*cdata) + scontrol->max_size);
+	scontrol->size = sizeof(*cdata) + sizeof(*data) + data->size;
+	kfree(scontrol->old_ipc_control_data);
+	scontrol->old_ipc_control_data = NULL;
 	return ret;
 }
 
