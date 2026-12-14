@@ -10,6 +10,8 @@
 #include <net/ieee80211_radiotap.h>
 #include <asm/div64.h>
 #include <linux/kernel.h>
+#include <linux/limits.h>
+#include <linux/overflow.h>
 #include "hif.h"
 #include "mac.h"
 #include "bus.h"
@@ -21,7 +23,7 @@
  * the command does not exceed page/MTU size. This will be far greater than
  * the number of filters supported by the firmware.
  */
-#define MCAST_FILTER_COUNT_MAX (1024 / sizeof(filter->addr_list[0]))
+#define MCAST_FILTER_COUNT_MAX min_t(int, 1024 / sizeof(__le32), U8_MAX)
 
 /* Calculate average RSSI for Rx status */
 #define CALC_AVG_RSSI(_avg, _sample) ((((_avg) * 9 + (_sample)) / 10))
@@ -1612,29 +1614,32 @@ static void mm81x_mac_ops_bss_info_changed(struct ieee80211_hw *hw,
 static u64 mm81x_mac_ops_prepare_multicast(struct ieee80211_hw *hw,
 					   struct netdev_hw_addr_list *mc_list)
 {
-	struct mm81x *mors = hw->priv;
+	int addr_count = netdev_hw_addr_list_count(mc_list);
 	struct mm81x_mcast_filter *filter;
+	struct mm81x *mors = hw->priv;
 	struct netdev_hw_addr *addr;
-	u16 addr_count = netdev_hw_addr_list_count(mc_list);
-	u16 len = sizeof(*filter) + addr_count * sizeof(filter->addr_list[0]);
+	size_t len;
 
+	if (addr_count < 0 || addr_count > MCAST_FILTER_COUNT_MAX) {
+		dev_warn(mors->dev,
+			 "Multicast filtering disabled - too many groups (%d) > %d",
+			 addr_count, MCAST_FILTER_COUNT_MAX);
+		filter = kzalloc_obj(*filter, GFP_ATOMIC);
+		if (!filter)
+			return 0;
+		filter->count = 0;
+		return (u64)(unsigned long)filter;
+	}
+
+	len = struct_size(filter, addr_list, addr_count);
 	filter = kzalloc(len, GFP_ATOMIC);
 	if (!filter)
 		return 0;
 
-	if (addr_count > MCAST_FILTER_COUNT_MAX) {
-		dev_warn(
-			mors->dev,
-			"Multicast filtering disabled - too many groups (%d) > %u",
-			addr_count, (u16)MCAST_FILTER_COUNT_MAX);
-		filter->count = 0;
-	} else {
-		netdev_hw_addr_list_for_each(addr, mc_list) {
-			dev_dbg(mors->dev, "mcast whitelist (%d): %pM",
-				filter->count, addr->addr);
-			filter->addr_list[filter->count++] =
-				mac2le32(addr->addr);
-		}
+	netdev_hw_addr_list_for_each(addr, mc_list) {
+		dev_dbg(mors->dev, "mcast whitelist (%d): %pM",
+			filter->count, addr->addr);
+		filter->addr_list[filter->count++] = mac2le32(addr->addr);
 	}
 
 	return (u64)(unsigned long)filter;
