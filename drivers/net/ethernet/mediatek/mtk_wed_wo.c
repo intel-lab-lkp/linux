@@ -396,12 +396,6 @@ mtk_wed_wo_hardware_init(struct mtk_wed_wo *wo)
 	spin_lock_init(&wo->mmio.lock);
 	tasklet_setup(&wo->mmio.irq_tasklet, mtk_wed_wo_irq_tasklet);
 
-	ret = devm_request_irq(wo->hw->dev, wo->mmio.irq,
-			       mtk_wed_wo_irq_handler, IRQF_TRIGGER_HIGH,
-			       KBUILD_MODNAME, wo);
-	if (ret)
-		goto error;
-
 	regs.desc_base = MTK_WED_WO_CCIF_DUMMY1;
 	regs.ring_size = MTK_WED_WO_CCIF_DUMMY2;
 	regs.dma_idx = MTK_WED_WO_CCIF_SHADOW4;
@@ -411,7 +405,7 @@ mtk_wed_wo_hardware_init(struct mtk_wed_wo *wo)
 				     MTK_WED_WO_CMD_LEN, MTK_WED_WO_TXCH_NUM,
 				     &regs);
 	if (ret)
-		goto error;
+		goto error_put;
 
 	mtk_wed_wo_queue_refill(wo, &wo->q_tx, false);
 	mtk_wed_wo_queue_reset(wo, &wo->q_tx);
@@ -425,18 +419,22 @@ mtk_wed_wo_hardware_init(struct mtk_wed_wo *wo)
 				     MTK_WED_WO_CMD_LEN, MTK_WED_WO_RXCH_NUM,
 				     &regs);
 	if (ret)
-		goto error;
+		goto error_put;
 
 	mtk_wed_wo_queue_refill(wo, &wo->q_rx, true);
 	mtk_wed_wo_queue_reset(wo, &wo->q_rx);
+
+	ret = devm_request_irq(wo->hw->dev, wo->mmio.irq,
+			       mtk_wed_wo_irq_handler, IRQF_TRIGGER_HIGH,
+			       KBUILD_MODNAME, wo);
+	if (ret)
+		goto error_put;
 
 	/* rx queue irqmask */
 	mtk_wed_wo_set_isr(wo, wo->mmio.irq_mask);
 
 	return 0;
 
-error:
-	devm_free_irq(wo->hw->dev, wo->mmio.irq, wo);
 error_put:
 	of_node_put(np);
 	return ret;
