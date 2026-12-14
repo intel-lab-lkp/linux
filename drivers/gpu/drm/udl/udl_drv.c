@@ -29,6 +29,9 @@ static int udl_usb_suspend(struct usb_interface *interface,
 	if (ret)
 		return ret;
 
+	/* Stop damage flushing before the USB device goes to sleep */
+	drm_plane_damage_worker_cleanup(&udl->damage_worker);
+
 	udl_sync_pending_urbs(udl);
 	return 0;
 }

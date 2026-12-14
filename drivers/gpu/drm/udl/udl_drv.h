@@ -16,6 +16,7 @@
 
 #include <drm/drm_connector.h>
 #include <drm/drm_crtc.h>
+#include <drm/drm_plane_damage_worker.h>
 #include <drm/drm_device.h>
 #include <drm/drm_encoder.h>
 #include <drm/drm_framebuffer.h>
@@ -59,6 +60,8 @@ struct udl_device {
 	struct drm_connector connector;
 
 	struct urb_list urbs;
+
+	struct drm_plane_damage_worker damage_worker;
 };
 
 #define to_udl(x) container_of(x, struct udl_device, drm)

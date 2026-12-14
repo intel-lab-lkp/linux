@@ -9,15 +9,15 @@
  */
 
 #include <linux/bitfield.h>
+#include <linux/iosys-map.h>
 
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_crtc_helper.h>
-#include <drm/drm_damage_helper.h>
+#include <drm/drm_plane_damage_worker.h>
 #include <drm/drm_drv.h>
 #include <drm/drm_edid.h>
 #include <drm/drm_fourcc.h>
-#include <drm/drm_gem_atomic_helper.h>
 #include <drm/drm_gem_framebuffer_helper.h>
 #include <drm/drm_gem_shmem_helper.h>
 #include <drm/drm_modeset_helper_vtables.h>
@@ -202,12 +202,12 @@ static long udl_log_cpp(unsigned int cpp)
 }
 
 static int udl_handle_damage(struct drm_framebuffer *fb,
-			     const struct iosys_map *map,
+			     const struct iosys_map *data,
 			     const struct drm_rect *clip)
 {
 	struct drm_device *dev = fb->dev;
 	struct udl_device *udl = to_udl(dev);
-	void *vaddr = map->vaddr; /* TODO: Use mapping abstraction properly */
+	void *vaddr = data->vaddr; /* TODO: Use mapping abstraction properly */
 	int i, ret;
 	char *cmd;
 	struct urb *urb;
@@ -250,6 +250,22 @@ static int udl_handle_damage(struct drm_framebuffer *fb,
 }
 
 /*
+ * Flush callback of the damage worker. Uploads the accumulated damage
+ * area from the framebuffer's current content to the device.
+ */
+static void udl_damage_flush(struct drm_plane_damage_worker *worker,
+			     struct drm_framebuffer *fb,
+			     struct iosys_map *data,
+			     const struct drm_rect *clip)
+{
+	int ret;
+
+	ret = udl_handle_damage(fb, data, clip);
+	if (ret)
+		drm_warn(fb->dev, "Failed to flush plane damage: %d\n", ret);
+}
+
+/*
  * Primary plane
  */
 
@@ -282,38 +298,15 @@ static int udl_primary_plane_helper_atomic_check(struct drm_plane *plane,
 static void udl_primary_plane_helper_atomic_update(struct drm_plane *plane,
 						   struct drm_atomic_commit *state)
 {
-	struct drm_device *dev = plane->dev;
-	struct drm_plane_state *plane_state = drm_atomic_get_new_plane_state(state, plane);
-	struct drm_shadow_plane_state *shadow_plane_state = to_drm_shadow_plane_state(plane_state);
-	struct drm_framebuffer *fb = plane_state->fb;
+	struct udl_device *udl = to_udl(plane->dev);
 	struct drm_plane_state *old_plane_state = drm_atomic_get_old_plane_state(state, plane);
-	struct drm_atomic_helper_damage_iter iter;
-	struct drm_rect damage;
-	int ret, idx;
+	struct drm_plane_state *plane_state = drm_atomic_get_new_plane_state(state, plane);
 
-	if (!fb)
-		return; /* no framebuffer; plane is disabled */
-
-	ret = drm_gem_fb_begin_cpu_access(fb, DMA_FROM_DEVICE);
-	if (ret)
-		return;
-
-	if (!drm_dev_enter(dev, &idx))
-		goto out_drm_gem_fb_end_cpu_access;
-
-	drm_atomic_helper_damage_iter_init(&iter, old_plane_state, plane_state);
-	drm_atomic_for_each_plane_damage(&iter, &damage) {
-		udl_handle_damage(fb, &shadow_plane_state->data[0], &damage);
-	}
-
-	drm_dev_exit(idx);
-
-out_drm_gem_fb_end_cpu_access:
-	drm_gem_fb_end_cpu_access(fb, DMA_FROM_DEVICE);
+	drm_plane_damage_worker_update(&udl->damage_worker, old_plane_state,
+				       plane_state);
 }
 
 static const struct drm_plane_helper_funcs udl_primary_plane_helper_funcs = {
-	DRM_GEM_SHADOW_PLANE_HELPER_FUNCS,
 	.atomic_check = udl_primary_plane_helper_atomic_check,
 	.atomic_update = udl_primary_plane_helper_atomic_update,
 };
@@ -322,7 +315,9 @@ static const struct drm_plane_funcs udl_primary_plane_funcs = {
 	.update_plane = drm_atomic_helper_update_plane,
 	.disable_plane = drm_atomic_helper_disable_plane,
 	.destroy = drm_plane_cleanup,
-	DRM_GEM_SHADOW_PLANE_FUNCS,
+	.atomic_create_state = drm_atomic_helper_plane_create_state,
+	.atomic_duplicate_state = drm_atomic_helper_plane_duplicate_state,
+	.atomic_destroy_state = drm_atomic_helper_plane_destroy_state,
 };
 
 /*
@@ -543,6 +538,9 @@ int udl_modeset_init(struct udl_device *udl)
 	ret = drm_mode_config_create_initial_state(dev);
 	if (ret)
 		return ret;
+
+	drm_plane_damage_worker_init(&udl->damage_worker, dev, udl_damage_flush);
+
 	drmm_kms_helper_poll_init(dev);
 
 	return 0;
