@@ -4794,9 +4794,9 @@ static __no_kcsan fastpath_t svm_vcpu_run(struct kvm_vcpu *vcpu, u64 run_flags)
 	}
 
 	/*
-	 * VMRUN can exit with an SMT Protection exit code without entering
-	 * guest mode.  Keep the pending TLB flush, RAP clear and dirty VMCB
-	 * state for the retried VMRUN.
+	 * VMRUN can exit with an SMT Protection or ESMTP exit code without
+	 * entering guest mode.  Keep the pending TLB flush, RAP clear and
+	 * dirty VMCB state for the retried VMRUN.
 	 */
 	if (!svm_is_vmrun_failure(svm->vmcb->control.exit_code) &&
 	    !svm_is_smt_prot_exit(svm->vmcb->control.exit_code)) {

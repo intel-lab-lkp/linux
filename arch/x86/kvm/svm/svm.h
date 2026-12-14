@@ -495,7 +495,10 @@ static inline bool svm_is_vmrun_failure(u64 exit_code)
 
 static inline bool svm_is_smt_prot_exit(u64 exit_code)
 {
-	return exit_code == SVM_EXIT_IDLE_REQUIRED;
+	return exit_code == SVM_EXIT_IDLE_REQUIRED ||
+	       exit_code == SVM_EXIT_ESMTP_RETRY ||
+	       exit_code == SVM_EXIT_ESMTP_ILLSIB ||
+	       exit_code == SVM_EXIT_ESMTP_TIMEOUT;
 }
 
 /*
