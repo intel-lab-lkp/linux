@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * Hardware monitoring driver for LM25056 / LM25066 / LM5064 / LM5066
+ * Hardware monitoring driver for LM25056 / LM25066 / LM5064 / LM5066 /
+ * LM5066H1 / LM5066H2
  *
  * Copyright (c) 2011 Ericsson AB.
  * Copyright (c) 2013 Guenter Roeck
  */
 
+#include <linux/bitfield.h>
 #include <linux/bitops.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
@@ -18,7 +20,7 @@
 #include <linux/of.h>
 #include "pmbus.h"
 
-enum chips { lm25056, lm25066, lm5064, lm5066, lm5066i };
+enum chips { lm25056, lm25066, lm5064, lm5066, lm5066i, lm5066h };
 
 #define LM25066_READ_VAUX		0xd0
 #define LM25066_MFR_READ_IIN		0xd1
@@ -46,6 +48,58 @@ enum chips { lm25056, lm25066, lm5064, lm5066, lm5066i };
 
 #define LM25056_MFR_STS_VAUX_OV_WARN	BIT(1)
 #define LM25056_MFR_STS_VAUX_UV_WARN	BIT(0)
+
+/* LM5066Hx only */
+
+#define LM5066H_READ_VIN_MIN		0xa0
+#define LM5066H_READ_VIN_PEAK		0xa1
+#define LM5066H_READ_IIN_PEAK		0xa2
+#define LM5066H_READ_PIN_PEAK		0xa3
+#define LM5066H_READ_VOUT_MIN		0xa4
+#define LM5066H_READ_TEMP_AVG		0xc7
+#define LM5066H_READ_TEMP_PEAK		0xc8
+#define LM5066H_DEVICE_SETUP1		0xcc
+#define LM5066H_READ_VAUX_AVG		0xd9
+#define LM5066H_PK_MIN_AVG		0xe9
+#define LM5066H_ADC_CONFIG_2		0xee
+#define LM5066H_DEVICE_SETUP2		0xef
+
+/*
+ * DEVICE_SETUP1 uses the same current limit setting and current limit
+ * configuration bits as LM25066_DEVICE_SETUP, DEVICE_SETUP2 extends the
+ * setting from two to eight thresholds.
+ */
+#define LM5066H_DEV_SETUP2_CL		GENMASK(5, 3)
+
+#define LM5066H_ADC_CONFIG_2_FSR_2X	BIT(6)
+
+#define LM5066H_PK_MIN_AVG_RESET_PEAK	BIT(7)
+#define LM5066H_PK_MIN_AVG_RESET_AVG	BIT(6)
+#define LM5066H_PK_MIN_AVG_RESET_MIN	BIT(5)
+
+/* Current limit thresholds, in the order of the DEVICE_SETUP2 encoding */
+enum lm5066h_cl {
+	LM5066H_CL_10MV,
+	LM5066H_CL_12MV5,
+	LM5066H_CL_15MV,
+	LM5066H_CL_17MV5,
+	LM5066H_CL_20MV,
+	LM5066H_CL_22MV5,
+	LM5066H_CL_25MV,
+	LM5066H_CL_50MV,
+	LM5066H_CL_COUNT
+};
+
+static const u32 lm5066h_cl_microvolt[LM5066H_CL_COUNT] = {
+	[LM5066H_CL_10MV]  = 10000,
+	[LM5066H_CL_12MV5] = 12500,
+	[LM5066H_CL_15MV]  = 15000,
+	[LM5066H_CL_17MV5] = 17500,
+	[LM5066H_CL_20MV]  = 20000,
+	[LM5066H_CL_22MV5] = 22500,
+	[LM5066H_CL_25MV]  = 25000,
+	[LM5066H_CL_50MV]  = 50000,
+};
 
 struct __coeff {
 	short m, b, R;
@@ -253,6 +307,130 @@ static const struct __coeff lm25066_coeff[][PSC_NUM_CLASSES + 3] = {
 			.b = 73,
 			.R = -1,
 		},
+	},
+	/*
+	 * The current and power coefficients of the LM5066Hx depend on the
+	 * current limit threshold and on the ADC full scale range, see
+	 * the lm5066h_*_coeff tables below.
+	 */
+	[lm5066h] = {
+		[PSC_VOLTAGE_IN] = {
+			.m = 4596,
+			.b = 255,
+			.R = -2,
+		},
+		[PSC_VOLTAGE_OUT] = {
+			.m = 4596,
+			.b = 455,
+			.R = -2,
+		},
+		/*
+		 * The datasheet is ambiguous about the temperature offset:
+		 * the conversion coefficient table gives -264.37 degrees C
+		 * for a raw value of 0, the register descriptions give
+		 * -256 degrees C. Follow the coefficient table, which is
+		 * the one the datasheet tells to use.
+		 */
+		[PSC_TEMPERATURE] = {
+			.m = 100,
+			.b = 26437,
+			.R = -2,
+		},
+		[PSC_VAUX] = {
+			.m = 13788,
+			.b = 23,
+			.R = -1,
+		},
+	},
+};
+
+/*
+ * Current and power conversion coefficients of the LM5066Hx, rounded to the
+ * nearest integer from the datasheet values, which are normalized for a 1mOhm
+ * sense resistor. READ_POUT shares its coefficients with READ_PIN.
+ *
+ * The datasheet lists slightly different offsets for the averaging registers
+ * READ_VIN_AVG, READ_VOUT_AVG, READ_IIN_AVG and READ_PIN_AVG. Their slope and
+ * exponent are the same, so the difference is a constant offset of at most
+ * 0.85 counts of the 12 bit register, which is below the non-linearity of the
+ * ADC itself. The averages are therefore reported with the coefficients of
+ * the corresponding instantaneous register, and no second set is kept.
+ */
+/* Input current, indexed by ADC full scale range and current limit */
+static const struct __coeff lm5066h_iin_coeff[2][LM5066H_CL_COUNT] = {
+	/* ADC full scale range = 1 x VCL */
+	{
+		[LM5066H_CL_10MV]  = { .m =  3792, .b =   10, .R = -1 },
+		[LM5066H_CL_12MV5] = { .m = 30333, .b =  396, .R = -2 },
+		[LM5066H_CL_15MV]  = { .m = 25278, .b = -209, .R = -2 },
+		[LM5066H_CL_17MV5] = { .m = 21667, .b =    4, .R = -2 },
+		[LM5066H_CL_20MV]  = { .m = 18958, .b = -246, .R = -2 },
+		[LM5066H_CL_22MV5] = { .m = 16852, .b =  -55, .R = -2 },
+		[LM5066H_CL_25MV]  = { .m = 15167, .b =   64, .R = -2 },
+		[LM5066H_CL_50MV]  = { .m =  7583, .b =  237, .R = -2 },
+	},
+	/* ADC full scale range = 2 x VCL */
+	{
+		[LM5066H_CL_10MV]  = { .m = 18958, .b =  461, .R = -2 },
+		[LM5066H_CL_12MV5] = { .m = 15167, .b =  622, .R = -2 },
+		[LM5066H_CL_15MV]  = { .m = 12639, .b =  121, .R = -2 },
+		[LM5066H_CL_17MV5] = { .m = 10833, .b =  251, .R = -2 },
+		[LM5066H_CL_20MV]  = { .m =  9479, .b =   58, .R = -2 },
+		[LM5066H_CL_22MV5] = { .m =  8426, .b =  194, .R = -2 },
+		[LM5066H_CL_25MV]  = { .m =  7583, .b =  282, .R = -2 },
+		[LM5066H_CL_50MV]  = { .m =  3792, .b =  415, .R = -2 },
+	},
+};
+
+/* Output current, indexed by ADC full scale range and current limit */
+static const struct __coeff lm5066h_iout_coeff[2][LM5066H_CL_COUNT] = {
+	/* ADC full scale range = 1 x VCL */
+	{
+		[LM5066H_CL_10MV]  = { .m =  3792, .b =   19, .R = -1 },
+		[LM5066H_CL_12MV5] = { .m = 30333, .b =  442, .R = -2 },
+		[LM5066H_CL_15MV]  = { .m = 25278, .b = -150, .R = -2 },
+		[LM5066H_CL_17MV5] = { .m = 21667, .b =   28, .R = -2 },
+		[LM5066H_CL_20MV]  = { .m = 18958, .b = -240, .R = -2 },
+		[LM5066H_CL_22MV5] = { .m = 16852, .b =  -51, .R = -2 },
+		[LM5066H_CL_25MV]  = { .m = 15167, .b =   58, .R = -2 },
+		[LM5066H_CL_50MV]  = { .m =  7583, .b =  221, .R = -2 },
+	},
+	/* ADC full scale range = 2 x VCL */
+	{
+		[LM5066H_CL_10MV]  = { .m = 18958, .b =  458, .R = -2 },
+		[LM5066H_CL_12MV5] = { .m = 15167, .b =  614, .R = -2 },
+		[LM5066H_CL_15MV]  = { .m = 12639, .b =  104, .R = -2 },
+		[LM5066H_CL_17MV5] = { .m = 10833, .b =  260, .R = -2 },
+		[LM5066H_CL_20MV]  = { .m =  9479, .b =   53, .R = -2 },
+		[LM5066H_CL_22MV5] = { .m =  8426, .b =  178, .R = -2 },
+		[LM5066H_CL_25MV]  = { .m =  7583, .b =  334, .R = -2 },
+		[LM5066H_CL_50MV]  = { .m =  3792, .b =  402, .R = -2 },
+	},
+};
+
+/* Input and output power, indexed by ADC full scale range and current limit */
+static const struct __coeff lm5066h_pin_coeff[2][LM5066H_CL_COUNT] = {
+	/* ADC full scale range = 1 x VCL */
+	{
+		[LM5066H_CL_10MV]  = { .m =  4256, .b = 6690, .R = -3 },
+		[LM5066H_CL_12MV5] = { .m =  3404, .b = 8003, .R = -3 },
+		[LM5066H_CL_15MV]  = { .m = 28370, .b = 4699, .R = -4 },
+		[LM5066H_CL_17MV5] = { .m = 24317, .b = 5764, .R = -4 },
+		[LM5066H_CL_20MV]  = { .m = 21278, .b = 4422, .R = -4 },
+		[LM5066H_CL_22MV5] = { .m = 18913, .b = 5378, .R = -4 },
+		[LM5066H_CL_25MV]  = { .m = 17022, .b = 6005, .R = -4 },
+		[LM5066H_CL_50MV]  = { .m =  8511, .b = 6868, .R = -4 },
+	},
+	/* ADC full scale range = 2 x VCL */
+	{
+		[LM5066H_CL_10MV]  = { .m = 22980, .b = 6692, .R = -4 },
+		[LM5066H_CL_12MV5] = { .m = 18384, .b = 7998, .R = -4 },
+		[LM5066H_CL_15MV]  = { .m = 15320, .b = 4711, .R = -4 },
+		[LM5066H_CL_17MV5] = { .m = 13131, .b = 5779, .R = -4 },
+		[LM5066H_CL_20MV]  = { .m = 11490, .b = 4418, .R = -4 },
+		[LM5066H_CL_22MV5] = { .m = 10213, .b = 5387, .R = -4 },
+		[LM5066H_CL_25MV]  = { .m =  9192, .b = 6026, .R = -4 },
+		[LM5066H_CL_50MV]  = { .m =  4596, .b = 6871, .R = -4 },
 	},
 };
 
@@ -498,6 +676,108 @@ static int lm25066_write_word_data(struct i2c_client *client, int page, int reg,
 	return ret;
 }
 
+static int lm5066h_read_word_data(struct i2c_client *client, int page,
+				  int phase, int reg)
+{
+	const struct pmbus_driver_info *info = pmbus_get_driver_info(client);
+	const struct lm25066_data *data = to_lm25066_data(info);
+	int ret;
+
+	switch (reg) {
+	case PMBUS_VIRT_READ_VMON_AVG:
+		ret = pmbus_read_word_data(client, 0, 0xff,
+					   LM5066H_READ_VAUX_AVG);
+		if (ret < 0)
+			break;
+		/* Adjust returned value to match VIN coefficients */
+		ret = lm25066_vaux_to_vin(&lm25066_coeff[data->id][0], ret);
+		break;
+	case PMBUS_VIRT_READ_VIN_MIN:
+		ret = pmbus_read_word_data(client, 0, 0xff,
+					   LM5066H_READ_VIN_MIN);
+		break;
+	case PMBUS_VIRT_READ_VIN_MAX:
+		ret = pmbus_read_word_data(client, 0, 0xff,
+					   LM5066H_READ_VIN_PEAK);
+		break;
+	case PMBUS_VIRT_READ_VOUT_MIN:
+		ret = pmbus_read_word_data(client, 0, 0xff,
+					   LM5066H_READ_VOUT_MIN);
+		break;
+	case PMBUS_VIRT_READ_IIN_MAX:
+		ret = pmbus_read_word_data(client, 0, 0xff,
+					   LM5066H_READ_IIN_PEAK);
+		break;
+	case PMBUS_VIRT_READ_PIN_MAX:
+		/* The LM5066Hx has READ_PIN_PEAK at another address */
+		ret = pmbus_read_word_data(client, 0, 0xff,
+					   LM5066H_READ_PIN_PEAK);
+		break;
+	case PMBUS_VIRT_READ_TEMP_AVG:
+		ret = pmbus_read_word_data(client, 0, 0xff,
+					   LM5066H_READ_TEMP_AVG);
+		break;
+	case PMBUS_VIRT_READ_TEMP_MAX:
+		ret = pmbus_read_word_data(client, 0, 0xff,
+					   LM5066H_READ_TEMP_PEAK);
+		break;
+	case PMBUS_VIRT_RESET_VIN_HISTORY:
+	case PMBUS_VIRT_RESET_VOUT_HISTORY:
+	case PMBUS_VIRT_RESET_IIN_HISTORY:
+	case PMBUS_VIRT_RESET_TEMP_HISTORY:
+		ret = 0;
+		break;
+	default:
+		ret = lm25066_read_word_data(client, page, phase, reg);
+		break;
+	}
+	return ret;
+}
+
+static int lm5066h_write_word_data(struct i2c_client *client, int page, int reg,
+				   u16 word)
+{
+	switch (reg) {
+	case PMBUS_VIRT_RESET_VIN_HISTORY:
+	case PMBUS_VIRT_RESET_VOUT_HISTORY:
+	case PMBUS_VIRT_RESET_IIN_HISTORY:
+	case PMBUS_VIRT_RESET_PIN_HISTORY:
+	case PMBUS_VIRT_RESET_TEMP_HISTORY:
+		/*
+		 * PK_MIN_AVG clears the peak, minimum and average registers of
+		 * every channel at once, the chip has no per channel control.
+		 */
+		return pmbus_write_byte_data(client, 0, LM5066H_PK_MIN_AVG,
+					     LM5066H_PK_MIN_AVG_RESET_PEAK |
+					     LM5066H_PK_MIN_AVG_RESET_AVG |
+					     LM5066H_PK_MIN_AVG_RESET_MIN);
+	default:
+		return lm25066_write_word_data(client, page, reg, word);
+	}
+}
+
+static int lm5066h_write_byte_data(struct i2c_client *client, int page,
+				   int reg, u8 value)
+{
+	switch (reg) {
+	case PMBUS_STATUS_BYTE:
+	case PMBUS_STATUS_VOUT:
+	case PMBUS_STATUS_IOUT:
+	case PMBUS_STATUS_INPUT:
+	case PMBUS_STATUS_TEMPERATURE:
+	case PMBUS_STATUS_CML:
+	case PMBUS_STATUS_OTHER:
+	case PMBUS_STATUS_MFR_SPECIFIC:
+		/*
+		 * The LM5066Hx reports PMBus revision 1.3, but its status bits
+		 * are not write-1-to-clear: they only clear with CLEAR_FAULTS.
+		 */
+		return pmbus_write_byte(client, 0, PMBUS_CLEAR_FAULTS);
+	default:
+		return -ENODATA;
+	}
+}
+
 #if IS_ENABLED(CONFIG_SENSORS_LM25066_REGULATOR)
 static const struct regulator_desc lm25066_reg_desc[] = {
 	PMBUS_REGULATOR_ONE_NODE("vout"),
@@ -510,6 +790,8 @@ static const struct i2c_device_id lm25066_id[] = {
 	{ .name = "lm5064", .driver_data = lm5064 },
 	{ .name = "lm5066", .driver_data = lm5066 },
 	{ .name = "lm5066i", .driver_data = lm5066i },
+	{ .name = "lm5066h1", .driver_data = lm5066h },
+	{ .name = "lm5066h2", .driver_data = lm5066h },
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, lm25066_id);
@@ -520,6 +802,8 @@ static const struct of_device_id __maybe_unused lm25066_of_match[] = {
 	{ .compatible = "ti,lm5064",  .data = (void *)lm5064,  },
 	{ .compatible = "ti,lm5066",  .data = (void *)lm5066,  },
 	{ .compatible = "ti,lm5066i", .data = (void *)lm5066i, },
+	{ .compatible = "ti,lm5066h1", .data = (void *)lm5066h, },
+	{ .compatible = "ti,lm5066h2", .data = (void *)lm5066h, },
 	{ },
 };
 MODULE_DEVICE_TABLE(of, lm25066_of_match);
@@ -638,6 +922,145 @@ static int lm25066_setup(struct i2c_client *client, struct lm25066_data *data)
 	return 0;
 }
 
+/* Current limit threshold selected by DEVICE_SETUP1 and DEVICE_SETUP2 */
+static enum lm5066h_cl lm5066h_get_current_limit(int setup1, int setup2)
+{
+	int sel;
+
+	/*
+	 * Without register control the CL pin selects the threshold, and the
+	 * setting bits are don't cares. The pin can not be read back, so
+	 * assume its default state, which selects 50 mV on the LM5066Hx.
+	 */
+	if (!(setup1 & LM25066_DEV_SETUP_CL_CFG))
+		return LM5066H_CL_50MV;
+
+	sel = FIELD_GET(LM5066H_DEV_SETUP2_CL, setup2);
+	if (!sel)
+		return (setup1 & LM25066_DEV_SETUP_CL) ? LM5066H_CL_25MV :
+							 LM5066H_CL_50MV;
+
+	/* Both 110 and 111 select 22.5 mV */
+	return min(sel - 1, LM5066H_CL_22MV5);
+}
+
+static int lm5066h_set_current_limit(struct i2c_client *client,
+				     enum lm5066h_cl cl, int *setup1,
+				     int *setup2)
+{
+	int new1 = *setup1 | LM25066_DEV_SETUP_CL_CFG;
+	int new2 = *setup2 & ~LM5066H_DEV_SETUP2_CL;
+	int ret;
+
+	if (cl == LM5066H_CL_25MV || cl == LM5066H_CL_50MV) {
+		if (cl == LM5066H_CL_25MV)
+			new1 |= LM25066_DEV_SETUP_CL;
+		else
+			new1 &= ~LM25066_DEV_SETUP_CL;
+	} else {
+		new2 |= FIELD_PREP(LM5066H_DEV_SETUP2_CL, cl + 1);
+	}
+
+	if (new2 != *setup2) {
+		ret = i2c_smbus_write_byte_data(client, LM5066H_DEVICE_SETUP2,
+						new2);
+		if (ret < 0)
+			return ret;
+		*setup2 = new2;
+	}
+
+	if (new1 != *setup1) {
+		ret = i2c_smbus_write_byte_data(client, LM5066H_DEVICE_SETUP1,
+						new1);
+		if (ret < 0)
+			return ret;
+		*setup1 = new1;
+	}
+
+	return 0;
+}
+
+static int lm5066h_setup(struct i2c_client *client, struct lm25066_data *data)
+{
+	struct pmbus_driver_info *info = &data->info;
+	const struct __coeff *coeff = &lm25066_coeff[data->id][0];
+	int setup1, setup2, adc2, fsr, ret;
+	enum lm5066h_cl cl;
+	u32 val;
+
+	setup1 = i2c_smbus_read_byte_data(client, LM5066H_DEVICE_SETUP1);
+	if (setup1 < 0)
+		return setup1;
+
+	setup2 = i2c_smbus_read_byte_data(client, LM5066H_DEVICE_SETUP2);
+	if (setup2 < 0)
+		return setup2;
+
+	adc2 = i2c_smbus_read_byte_data(client, LM5066H_ADC_CONFIG_2);
+	if (adc2 < 0)
+		return adc2;
+
+	if (!of_property_read_u32(client->dev.of_node,
+				  "ti,current-limit-microvolt", &val)) {
+		for (cl = 0; cl < LM5066H_CL_COUNT; cl++)
+			if (lm5066h_cl_microvolt[cl] == val)
+				break;
+
+		if (cl == LM5066H_CL_COUNT)
+			return dev_err_probe(&client->dev, -EINVAL,
+					     "invalid current limit: %u uV\n",
+					     val);
+
+		ret = lm5066h_set_current_limit(client, cl, &setup1, &setup2);
+		if (ret < 0)
+			return ret;
+	} else {
+		cl = lm5066h_get_current_limit(setup1, setup2);
+	}
+
+	if (!of_property_read_u32(client->dev.of_node,
+				  "ti,adc-full-scale-ratio", &val)) {
+		int new2 = adc2;
+
+		if (val == 2)
+			new2 |= LM5066H_ADC_CONFIG_2_FSR_2X;
+		else if (val == 1)
+			new2 &= ~LM5066H_ADC_CONFIG_2_FSR_2X;
+		else
+			return dev_err_probe(&client->dev, -EINVAL,
+					     "invalid ADC full scale ratio: %u\n",
+					     val);
+
+		if (new2 != adc2) {
+			ret = i2c_smbus_write_byte_data(client,
+							LM5066H_ADC_CONFIG_2,
+							new2);
+			if (ret < 0)
+				return ret;
+			adc2 = new2;
+		}
+	}
+
+	fsr = !!(adc2 & LM5066H_ADC_CONFIG_2_FSR_2X);
+
+	info->format[PSC_CURRENT_OUT] = direct;
+	info->func[0] |= PMBUS_HAVE_VOUT | PMBUS_HAVE_STATUS_VOUT |
+			 PMBUS_HAVE_IOUT | PMBUS_HAVE_POUT;
+	info->read_word_data = lm5066h_read_word_data;
+	info->write_word_data = lm5066h_write_word_data;
+	info->write_byte_data = lm5066h_write_byte_data;
+	data->rlimit = 0x0fff;
+
+	lm25066_set_coeff(info, PSC_TEMPERATURE, &coeff[PSC_TEMPERATURE]);
+	lm25066_set_coeff(info, PSC_VOLTAGE_IN, &coeff[PSC_VOLTAGE_IN]);
+	lm25066_set_coeff(info, PSC_VOLTAGE_OUT, &coeff[PSC_VOLTAGE_OUT]);
+	lm25066_set_coeff(info, PSC_CURRENT_IN, &lm5066h_iin_coeff[fsr][cl]);
+	lm25066_set_coeff(info, PSC_CURRENT_OUT, &lm5066h_iout_coeff[fsr][cl]);
+	lm25066_set_coeff(info, PSC_POWER, &lm5066h_pin_coeff[fsr][cl]);
+
+	return 0;
+}
+
 static int lm25066_probe(struct i2c_client *client)
 {
 	struct pmbus_driver_info *info;
@@ -645,8 +1068,7 @@ static int lm25066_probe(struct i2c_client *client)
 	u32 shunt;
 	int ret;
 
-	if (!i2c_check_functionality(client->adapter,
-				     I2C_FUNC_SMBUS_READ_BYTE_DATA))
+	if (!i2c_check_functionality(client->adapter, I2C_FUNC_SMBUS_BYTE_DATA))
 		return -ENODEV;
 
 	data = devm_kzalloc_obj(&client->dev, struct lm25066_data);
@@ -668,7 +1090,10 @@ static int lm25066_probe(struct i2c_client *client)
 	  | PMBUS_HAVE_PIN | PMBUS_HAVE_IIN | PMBUS_HAVE_STATUS_INPUT
 	  | PMBUS_HAVE_TEMP | PMBUS_HAVE_STATUS_TEMP | PMBUS_HAVE_SAMPLES;
 
-	ret = lm25066_setup(client, data);
+	if (data->id == lm5066h)
+		ret = lm5066h_setup(client, data);
+	else
+		ret = lm25066_setup(client, data);
 	if (ret)
 		return ret;
 
@@ -680,6 +1105,8 @@ static int lm25066_probe(struct i2c_client *client)
 		shunt = 1000;
 
 	info->m[PSC_CURRENT_IN] = DIV_ROUND_CLOSEST_ULL((u64)info->m[PSC_CURRENT_IN] * shunt, 1000);
+	info->m[PSC_CURRENT_OUT] = DIV_ROUND_CLOSEST_ULL((u64)info->m[PSC_CURRENT_OUT] * shunt,
+							 1000);
 	info->m[PSC_POWER] = DIV_ROUND_CLOSEST_ULL((u64)info->m[PSC_POWER] * shunt, 1000);
 
 #if IS_ENABLED(CONFIG_SENSORS_LM25066_REGULATOR)
