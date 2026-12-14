@@ -4005,7 +4005,9 @@ int perf_session__cpu_bitmap(struct perf_session *session,
 	unsigned int i;
 	int err = -1;
 	struct perf_cpu_map *map;
-	int nr_cpus = min(perf_session__env(session)->nr_cpus_avail, MAX_NR_CPUS);
+	int nr_cpus = min(atomic_load_explicit(&perf_session__env(session)->nr_cpus_avail,
+					       memory_order_acquire),
+			  MAX_NR_CPUS);
 	struct perf_cpu cpu;
 
 	for (i = 0; i < PERF_TYPE_MAX; ++i) {
@@ -4240,8 +4242,15 @@ uint16_t perf_session__e_machine(struct perf_session *session, uint32_t *e_flags
 	 * more accurate threads.
 	 */
 	env = perf_session__env(session);
-	if (env && env->e_machine != EM_NONE)
-		return perf_env__e_machine(env, e_flags);
+	if (env) {
+		uint16_t e_machine = atomic_load_explicit(&env->e_machine, memory_order_acquire);
+
+		if (e_machine != EM_NONE) {
+			if (e_flags)
+				*e_flags = env->e_flags;
+			return e_machine;
+		}
+	}
 
 	/*
 	 * Compute from threads, note this is more accurate than
@@ -4254,8 +4263,14 @@ uint16_t perf_session__e_machine(struct perf_session *session, uint32_t *e_flags
 
 	if (args.e_machine != EM_NONE) {
 		if (env) {
-			env->e_machine = args.e_machine;
-			env->e_flags = args.e_flags;
+			mutex_lock(&env->lock);
+			if (atomic_load_explicit(&env->e_machine,
+						 memory_order_relaxed) == EM_NONE) {
+				env->e_flags = args.e_flags;
+				atomic_store_explicit(&env->e_machine, args.e_machine,
+						      memory_order_release);
+			}
+			mutex_unlock(&env->lock);
 		}
 		if (e_flags)
 			*e_flags = args.e_flags;
