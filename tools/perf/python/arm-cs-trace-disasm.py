@@ -381,7 +381,10 @@ class TraceDisasm:
                 "sample": self.process_event,
                 "itrace": self.options.itrace,
             }
-            if self.options.vmlinux:
+            # Perf can't load kcore as a vmlinux, and it already decodes
+            # --kcore recordings with the recorded kcore, so only objdump
+            # needs it.
+            if self.options.vmlinux and path.basename(self.options.vmlinux) != "kcore":
                 session_kwargs["vmlinux"] = self.options.vmlinux
             try:
                 self.session = perf.session(perf.data(input_file), **session_kwargs)
