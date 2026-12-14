@@ -13542,9 +13542,10 @@ static void account_event(struct perf_event *event)
 			/*
 			 * Guarantee that all CPUs observe they key change and
 			 * call the perf scheduling hooks before proceeding to
-			 * install events that need them.
+			 * install events that need them. Expedite the grace
+			 * period, the first event of a task waits for it.
 			 */
-			synchronize_rcu();
+			synchronize_rcu_expedited();
 		}
 		/*
 		 * Now that we have waited for the sync_sched(), allow further
