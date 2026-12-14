@@ -3116,10 +3116,6 @@ static int pcie_bus_configure_set(struct pci_dev *dev, void *data)
 	if (!pci_is_pcie(dev))
 		return 0;
 
-	if (pcie_bus_config == PCIE_BUS_TUNE_OFF ||
-	    pcie_bus_config == PCIE_BUS_DEFAULT)
-		return 0;
-
 	mps = 128 << *(u8 *)data;
 	orig_mps = pcie_get_mps(dev);
 
@@ -3261,6 +3257,9 @@ void pcie_bus_configure_settings(struct pci_bus *bus)
 		pcie_bus_configure_default_mps(bus);
 		return;
 	}
+
+	if (pcie_bus_config == PCIE_BUS_TUNE_OFF)
+		return;
 
 	/*
 	 * FIXME - Peer to peer DMA is possible, though the endpoint would need
