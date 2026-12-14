@@ -107,11 +107,13 @@ pub struct Monotonic;
 unsafe impl ClockId for Monotonic {
     const ID: bindings::clockid_t = bindings::CLOCK_MONOTONIC as bindings::clockid_t;
 
+    #[inline]
     fn ktime_get() -> bindings::ktime_t {
         // SAFETY: It is always safe to call `ktime_get()` outside of NMI context.
         unsafe { bindings::ktime_get() }
     }
 
+    #[inline]
     fn ktime_get_seconds() -> bindings::time64_t {
         // SAFETY: It is always safe to call `ktime_get_seconds()` outside of NMI context.
         unsafe { bindings::ktime_get_seconds() }
@@ -139,11 +141,13 @@ pub struct RealTime;
 unsafe impl ClockId for RealTime {
     const ID: bindings::clockid_t = bindings::CLOCK_REALTIME as bindings::clockid_t;
 
+    #[inline]
     fn ktime_get() -> bindings::ktime_t {
         // SAFETY: It is always safe to call `ktime_get_real()` outside of NMI context.
         unsafe { bindings::ktime_get_real() }
     }
 
+    #[inline]
     fn ktime_get_seconds() -> bindings::time64_t {
         // SAFETY: It is always safe to call `ktime_get_real_seconds()` outside of NMI context.
         unsafe { bindings::ktime_get_real_seconds() }
@@ -164,11 +168,13 @@ pub struct BootTime;
 unsafe impl ClockId for BootTime {
     const ID: bindings::clockid_t = bindings::CLOCK_BOOTTIME as bindings::clockid_t;
 
+    #[inline]
     fn ktime_get() -> bindings::ktime_t {
         // SAFETY: It is always safe to call `ktime_get_boottime()` outside of NMI context.
         unsafe { bindings::ktime_get_boottime() }
     }
 
+    #[inline]
     fn ktime_get_seconds() -> bindings::time64_t {
         // SAFETY: It is always safe to call `ktime_get_boottime_seconds()` outside of NMI context.
         unsafe { bindings::ktime_get_boottime_seconds() }
@@ -193,11 +199,13 @@ pub struct Tai;
 unsafe impl ClockId for Tai {
     const ID: bindings::clockid_t = bindings::CLOCK_TAI as bindings::clockid_t;
 
+    #[inline]
     fn ktime_get() -> bindings::ktime_t {
         // SAFETY: It is always safe to call `ktime_get_tai()` outside of NMI context.
         unsafe { bindings::ktime_get_clocktai() }
     }
 
+    #[inline]
     fn ktime_get_seconds() -> bindings::time64_t {
         // SAFETY: It is always safe to call `ktime_get_clocktai_seconds()` outside of NMI context.
         unsafe { bindings::ktime_get_clocktai_seconds() }
