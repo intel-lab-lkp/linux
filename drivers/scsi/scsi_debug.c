@@ -9055,6 +9055,9 @@ static void __exit scsi_debug_exit(void)
 	xa_destroy(per_store_ap);
 	async_synchronize_full_domain(&sdebug_async_domain);
 	debugfs_remove(sdebug_debugfs_root);
+
+	/* Wait for sdebug_err_free() before the module text goes away */
+	rcu_barrier();
 }
 
 device_initcall(scsi_debug_init);
