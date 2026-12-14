@@ -590,14 +590,29 @@ void ovl_dentry_set_redirect(struct dentry *dentry, const char *redirect)
 }
 
 /*
+ * Hash @inode by the key that a lookup of @upperdentry would use.
+ * @lowerdentry is the lower dentry that such a lookup would find, if any.
+ */
+void ovl_inode_rehash(struct inode *inode, struct dentry *upperdentry,
+		      struct dentry *lowerdentry, bool index)
+{
+	struct inode *key;
+
+	key = ovl_hash_key(inode->i_sb, upperdentry, lowerdentry, index);
+	if (inode->i_private != key) {
+		remove_inode_hash(inode);
+		inode->i_private = key;
+		__insert_inode_hash(inode, (unsigned long) key);
+	}
+}
+
+/*
  * @lowerdentry is the lower dentry that a lookup of @upperdentry would find,
  * if any.
  */
 void ovl_inode_update(struct inode *inode, struct dentry *upperdentry,
 		      struct dentry *lowerdentry, bool index)
 {
-	struct inode *key;
-
 	WARN_ON(OVL_I(inode)->__upperdentry);
 
 	/*
@@ -615,20 +630,14 @@ void ovl_inode_update(struct inode *inode, struct dentry *upperdentry,
 	 * origin file handle cannot be decoded, which a lookup finds only by
 	 * its upper inode.
 	 *
-	 * The inode is not hashed between remove_inode_hash() and
-	 * __insert_inode_hash(), but no lookup looks for it in between.  The
-	 * key only changes for a non-dir whose lower is not a hardlink and is
-	 * not found by redirect, so only the dentry that is being copied up
-	 * leads to it, and that dentry is in use.  The upper inode can get
-	 * another name only by ovl_link(), which copies up first and so waits
-	 * for this copy up to finish.
+	 * The inode is not hashed for a moment while it is rehashed, but no
+	 * lookup looks for it in between.  The key only changes for a non-dir
+	 * whose lower is not a hardlink and is not found by redirect, so only
+	 * the dentry that is being copied up leads to it, and that dentry is
+	 * in use.  The upper inode can get another name only by ovl_link(),
+	 * which copies up first and so waits for this copy up to finish.
 	 */
-	key = ovl_hash_key(inode->i_sb, upperdentry, lowerdentry, index);
-	if (inode->i_private != key) {
-		remove_inode_hash(inode);
-		inode->i_private = key;
-		__insert_inode_hash(inode, (unsigned long) key);
-	}
+	ovl_inode_rehash(inode, upperdentry, lowerdentry, index);
 }
 
 static void ovl_dir_version_inc(struct dentry *dentry, bool impurity)

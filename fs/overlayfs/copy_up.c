@@ -1126,6 +1126,7 @@ static int ovl_copy_up_meta_inode_data(struct ovl_copy_up_ctx *c)
 {
 	struct ovl_fs *ofs = OVL_FS(c->dentry->d_sb);
 	struct path upperpath;
+	bool has_origin_fh;
 	int err;
 	char *capability = NULL;
 	ssize_t cap_size = 0;
@@ -1133,6 +1134,14 @@ static int ovl_copy_up_meta_inode_data(struct ovl_copy_up_ctx *c)
 	ovl_path_upper(c->dentry, &upperpath);
 	if (WARN_ON(upperpath.dentry == NULL))
 		return -EIO;
+
+	/*
+	 * Without the metacopy xattr, a lookup of the upper finds the lower
+	 * only by decoding the origin file handle, so the inode may need to
+	 * be rehashed by its upper inode below.
+	 */
+	has_origin_fh = ovl_path_getxattr(ofs, &upperpath, OVL_XATTR_ORIGIN,
+					  NULL, 0) > 0;
 
 	if (c->stat.size) {
 		err = cap_size = ovl_getxattr_value(&upperpath, XATTR_NAME_CAPS,
@@ -1167,6 +1176,9 @@ static int ovl_copy_up_meta_inode_data(struct ovl_copy_up_ctx *c)
 	ovl_clear_flag(OVL_HAS_DIGEST, d_inode(c->dentry));
 	ovl_clear_flag(OVL_VERIFIED_DIGEST, d_inode(c->dentry));
 	ovl_set_upperdata(d_inode(c->dentry));
+	ovl_inode_rehash(d_inode(c->dentry), upperpath.dentry,
+			 ovl_copy_up_lookup_lower(c, has_origin_fh),
+			 ovl_test_flag(OVL_INDEX, d_inode(c->dentry)));
 out_free:
 	kvfree(capability);
 out:
