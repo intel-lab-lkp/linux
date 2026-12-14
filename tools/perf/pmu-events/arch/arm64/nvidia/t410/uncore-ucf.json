@@ -760,5 +760,32 @@
         "BriefDescription": "Average SLC-to-memory write bandwidth for remote memory, for traffic initiated by a remote socket.",
         "PublicDescription": "Average SLC-to-memory write bandwidth for remote memory, for traffic initiated by a remote socket. Includes write-backs, attributed as described for UCF_SLC_WB. Data-bearing snoop responses to evictions by a home SLC in another socket or a connected GPU's GL2 are not counted (see UCF_SLC_WB).",
         "Unit": "nvidia_ucf_pmu_"
+    },
+    {
+        "MetricName": "ucf_slc_rd_access_rate",
+        "MetricGroup": "UCF_SLC;l3",
+        "MetricExpr": "d_ratio(UCF_SLC_ACCESS_RD, duration_time)",
+        "ScaleUnit": "1requests per sec",
+        "BriefDescription": "Average rate of inbound read requests to the SLC (L3 cache).",
+        "PublicDescription": "Average rate of inbound read requests to the SLC (L3 cache), in requests per second, across all sources and destinations. On Tegra410, the SLC in the UCF serves as the per-socket unified L3 cache.",
+        "Unit": "nvidia_ucf_pmu_"
+    },
+    {
+        "MetricName": "ucf_slc_rd_hit_ratio",
+        "MetricGroup": "UCF_SLC;l3",
+        "MetricExpr": "d_ratio(UCF_SLC_HIT_RD, max(UCF_SLC_ACCESS_RD, UCF_SLC_HIT_RD))",
+        "ScaleUnit": "100%",
+        "BriefDescription": "Hit ratio of inbound read requests to the SLC (L3 cache).",
+        "PublicDescription": "Percentage of inbound read requests across all sources and destinations that hit in the SLC (L3 cache) or in a peer requester cache.",
+        "Unit": "nvidia_ucf_pmu_"
+    },
+    {
+        "MetricName": "ucf_slc_rd_miss_ratio",
+        "MetricGroup": "UCF_SLC;l3",
+        "MetricExpr": "d_ratio(max(UCF_SLC_ACCESS_RD, UCF_SLC_HIT_RD) - UCF_SLC_HIT_RD, max(UCF_SLC_ACCESS_RD, UCF_SLC_HIT_RD))",
+        "ScaleUnit": "100%",
+        "BriefDescription": "Miss ratio of inbound read requests to the SLC (L3 cache).",
+        "PublicDescription": "Percentage of inbound read requests across all sources and destinations that miss in the SLC (L3 cache) and peer requester caches.",
+        "Unit": "nvidia_ucf_pmu_"
     }
 ]
