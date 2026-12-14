@@ -1,7 +1,13 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0
 
+cleanup() {
+   ip netns delete "${NS}"
+}
+
 NS="ns-peer-$(mktemp -u XXXXXX)"
+
+trap cleanup EXIT
 
 ip netns add "${NS}"
 ip -netns "${NS}" link set lo up
