@@ -241,8 +241,17 @@ EXPORT_SYMBOL_GPL(bcm_phy_handle_interrupt);
 
 int bcm_phy_read_shadow(struct phy_device *phydev, u16 shadow)
 {
-	phy_write(phydev, MII_BCM54XX_SHD, MII_BCM54XX_SHD_VAL(shadow));
-	return MII_BCM54XX_SHD_DATA(phy_read(phydev, MII_BCM54XX_SHD));
+	int ret;
+
+	ret = phy_write(phydev, MII_BCM54XX_SHD, MII_BCM54XX_SHD_VAL(shadow));
+	if (ret < 0)
+		return ret;
+
+	ret = phy_read(phydev, MII_BCM54XX_SHD);
+	if (ret < 0)
+		return ret;
+
+	return MII_BCM54XX_SHD_DATA(ret);
 }
 EXPORT_SYMBOL_GPL(bcm_phy_read_shadow);
 
