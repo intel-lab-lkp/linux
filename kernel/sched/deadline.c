@@ -1241,6 +1241,7 @@ static void replenish_dl_entity(struct sched_dl_entity *dl_se)
 	u64 runtime = READ_ONCE(pi_se->dl_runtime);
 	u64 deadline = READ_ONCE(pi_se->dl_deadline);
 	u64 period = READ_ONCE(pi_se->dl_period);
+	bool new_period = false;
 
 	/*
 	 * A boosted entity runs on the parameters of its donor, the top
@@ -1301,7 +1302,19 @@ static void replenish_dl_entity(struct sched_dl_entity *dl_se)
 		dl_se->deadline += period;
 		dl_se->period_start += period;
 		dl_se->runtime += runtime;
+		new_period = true;
 	}
+	/*
+	 * The loop moves the deadline and period_start together. After
+	 * sched_setattr(), deadline - period_start can differ from
+	 * dl_deadline. Set the deadline from period_start for the new
+	 * period. A boosted task runs on the parameters of its donor:
+	 * leave its deadline as the loop moved it. A dl_server needs no
+	 * fix: sched_setattr() does not change its parameters, and
+	 * dl_server_apply_params() resets its period.
+	 */
+	if (new_period && !is_dl_boosted(dl_se) && !dl_server(dl_se))
+		dl_se->deadline = dl_se->period_start + dl_se->dl_deadline;
 
 	/*
 	 * At this point, the deadline really should be "in
@@ -1491,7 +1504,9 @@ static void update_dl_entity(struct sched_dl_entity *dl_se)
 	 * that allows more than dl_runtime. So cap the runtime at dl_runtime
 	 * first. An implicit task is checked against its bandwidth, which
 	 * keeps it within its reservation for any deadline. A boosted task
-	 * runs on the parameters of its donor.
+	 * runs on the parameters of its donor. dl_setattr_period() leaves a
+	 * task boosted at the change as it is: its first enqueue after the
+	 * deboost needs this cap.
 	 */
 	if (!dl_is_implicit(dl_se) && !is_dl_boosted(dl_se) &&
 	    dl_se->runtime > (s64)dl_se->dl_runtime)
@@ -1527,9 +1542,15 @@ static void update_dl_entity(struct sched_dl_entity *dl_se)
 	}
 }
 
+/*
+ * Return the start of the next period of @dl_se. Do not work it out
+ * from the deadline. A PI boost sets the deadline from the relative
+ * deadline of the donor, and sched_setattr() can change dl_deadline
+ * during the period.
+ */
 static inline u64 dl_next_period(struct sched_dl_entity *dl_se)
 {
-	return dl_se->deadline - dl_se->dl_deadline + dl_se->dl_period;
+	return dl_se->period_start + dl_se->dl_period;
 }
 
 /*
@@ -1582,7 +1603,7 @@ static int start_dl_timer(struct sched_dl_entity *dl_se)
 		WARN_ON_ONCE(!dl_se->dl_throttled);
 		act = ns_to_ktime(dl_se->deadline - dl_se->runtime);
 	} else {
-		/* act = deadline - rel-deadline + period */
+		/* act = the start of the next period */
 		act = ns_to_ktime(dl_next_period(dl_se));
 	}
 
@@ -1723,8 +1744,9 @@ static enum hrtimer_restart dl_task_timer(struct hrtimer *timer)
 
 	/*
 	 * The timer was armed again while this handler waited for the rq
-	 * lock: the task ran and was throttled again. A refill now would come
-	 * before its next period. Leave the task to the new expiry.
+	 * lock. Either the task ran and was throttled again, or
+	 * sched_setattr() moved its next period. A refill now would come
+	 * before that period. Leave the task to the new expiry.
 	 */
 	if (hrtimer_is_queued(timer))
 		goto unlock;
@@ -1756,7 +1778,9 @@ static enum hrtimer_restart dl_task_timer(struct hrtimer *timer)
 
 	/*
 	 * Spurious timer due to start_dl_timer() race; or we already received
-	 * a replenishment from rt_mutex_setprio().
+	 * a replenishment from rt_mutex_setprio(). sched_setattr() can also
+	 * lift the throttle while this handler waits for the rq lock: see
+	 * dl_setattr_period().
 	 */
 	if (!dl_se->dl_throttled)
 		goto unlock;
@@ -2982,12 +3006,15 @@ enqueue_dl_entity(struct sched_dl_entity *dl_se, int flags)
 		 */
 		if (new_params && !is_dl_boosted(dl_se))
 			update_dl_entity(dl_se);
-	} else if (((flags & ENQUEUE_CLASS) || new_params) &&
-		   !is_dl_boosted(dl_se)) {
+	} else if (new_params && !is_dl_boosted(dl_se)) {
 		/*
-		 * The task enters the class while it is runnable, or it has
-		 * dl_new_params set. Its runtime left may come from older
-		 * parameters. Check it as a wakeup does.
+		 * The runtime left may come from older parameters. Check it
+		 * as a wakeup does. A task that enters the class while it is
+		 * runnable has the flag set. __setparam_dl() clears it when
+		 * dl_setattr_period() fits the period to the new parameters.
+		 * The check here would round the fitted runtime and
+		 * deadline. It could then find an overflow and start a new
+		 * period, which drops the debt.
 		 */
 		update_dl_entity(dl_se);
 	} else if ((flags & ENQUEUE_MOVE) &&
@@ -2997,10 +3024,10 @@ enqueue_dl_entity(struct sched_dl_entity *dl_se, int flags)
 	}
 
 	/*
-	 * A task can be enqueued with no runtime left before its deadline,
-	 * for example when update_dl_revised_wakeup() leaves it none at a
-	 * wakeup just before that deadline. It would run until the next
-	 * tick. Throttle it now, as update_curr_dl_se() would.
+	 * A task can be enqueued with no runtime left before its deadline:
+	 * woken or requeued after sched_setattr() left it none, or deboosted.
+	 * It would run until the next tick. Throttle it now, until its next
+	 * period, as update_curr_dl_se() would.
 	 */
 	if (!dl_server(dl_se) && !is_dl_boosted(dl_se) &&
 	    !dl_entity_is_special(dl_se) && dl_se->dl_runtime &&
@@ -3027,9 +3054,19 @@ enqueue_dl_entity(struct sched_dl_entity *dl_se, int flags)
 	 * Also cancel earlier timers, since letting those run is pointless.
 	 */
 	if (dl_se->dl_throttled) {
-		hrtimer_try_to_cancel(&dl_se->dl_timer);
+		cancel_replenish_timer(dl_se);
 		dl_se->dl_defer_armed = 0;
 		dl_se->dl_throttled = 0;
+		/*
+		 * The timer was not started: the next period of the task has
+		 * begun already. With no runtime, start a new period now, as a
+		 * wakeup after the next period would.
+		 */
+		if (!dl_server(dl_se) && !is_dl_boosted(dl_se) &&
+		    dl_se->dl_runtime && dl_se->runtime <= 0) {
+			dl_se->dl_yielded = 0;
+			replenish_dl_new_period(dl_se, rq_of_dl_se(dl_se));
+		}
 	}
 
 	__enqueue_dl_entity(dl_se);
@@ -5219,12 +5256,245 @@ static inline bool dl_task_pi_blocked(struct task_struct *p)
 #endif
 }
 
+/*
+ * Return @a * @b / @c rounded up, capped at @cap. With a raised
+ * sched_deadline_period_max_us, a runtime times a ratio of period to
+ * runtime can exceed 64 bits. mul_u64_u64_div_u64() then traps on
+ * x86-64, so compare with @cap first.
+ */
+static u64 dl_mul_div_cap(u64 a, u64 b, u64 c, u64 cap)
+{
+	if (b > c && a > mul_u64_u64_div_u64(cap, c, b))
+		return cap;
+	return min(mul_u64_u64_div_u64_roundup(a, b, c), cap);
+}
+
+/* The longest wait that sched_setattr() sets, far longer than any period. */
+#define DL_SETATTR_WAIT_MAX	(1ULL << 62)
+
+/*
+ * Fit a period of @dl_se to its new parameters. sched_setattr() changed
+ * them from @old_runtime, @old_deadline and @old_period. At @now,
+ * *@start, *@deadline and *@runtime describe the period in progress
+ * under the old parameters. On return, they describe a period under the
+ * new ones. Return true if the task must wait for that period, with no
+ * runtime.
+ *
+ * These terms are used below:
+ *  - The release of the job is *@deadline - @old_deadline.
+ *  - The 0-lag time is when the task, served at its old bandwidth since
+ *    *@start, would have received the runtime it used.
+ *  - The debt is the runtime that the old bandwidth gives from @now to
+ *    a 0-lag time ahead. A task with a debt ran ahead of its
+ *    reservation.
+ *  - The repayment is when the new bandwidth, from @now, has supplied
+ *    the debt and the runtime that the job keeps.
+ *
+ * Keep the debt across the change. Admission control already counts the
+ * new bandwidth, so repay the debt at that bandwidth. Otherwise, a change
+ * could give the task a new period at once, ahead of the tasks it was
+ * admitted with.
+ *
+ * If @run, the task goes on in its current job, with the runtime left
+ * capped at dl_runtime. The next period starts at the repayment. With a
+ * new implicit deadline, the job ends there too.
+ *
+ * A constrained deadline, old or new, adds these rules:
+ *  - A job past its old deadline, or past its release plus dl_deadline,
+ *    keeps no runtime.
+ *  - A job keeps no more than the runtime left of a job of the new
+ *    parameters.
+ *  - Two releases are at least dl_period apart.
+ *
+ * A new constrained deadline adds these rules:
+ *  - The job keeps no more runtime than the new density allows before
+ *    its release plus dl_deadline.
+ *  - A job that keeps runtime ends at max(release + dl_deadline,
+ *    min(repayment, old deadline)). Any other job ends at its old
+ *    deadline.
+ *  - A job that ran counts as a whole job of the new parameters. So the
+ *    next period starts no earlier than the end of the job - dl_deadline
+ *    + dl_period. Otherwise, an old job followed closely by new jobs
+ *    could put more demand in a window than either set of parameters
+ *    does.
+ *
+ * Without a job to go on with, the task waits for its next period with no
+ * runtime, or starts it now if it is due. A task @asleep with a new
+ * constrained deadline does not wait: its wakeup starts its next period,
+ * or throttles it until then. Throttling it while it sleeps could waste
+ * a period. Its timer could start a period that ends before the wakeup.
+ * The wakeup would then throttle it until the period after.
+ */
+static bool dl_setattr_place(struct sched_dl_entity *dl_se, u64 now,
+			     u64 *start, u64 *deadline, s64 *runtime,
+			     u64 old_runtime, u64 old_deadline, u64 old_period,
+			     bool run, bool asleep)
+{
+	u64 dl_runtime = dl_se->dl_runtime;
+	u64 dl_deadline = dl_se->dl_deadline;
+	u64 dl_period = dl_se->dl_period;
+	bool constrained = dl_deadline < dl_period || old_deadline < old_period;
+	u64 release = *deadline - old_deadline;
+	u64 zerolag = *start + old_period;
+	u64 debt = 0, keep = 0, used = 0, next = now, end = *deadline;
+
+	/*
+	 * Round against the task, here and below: up for a debt or a
+	 * wait, down for a runtime. A boost can leave more runtime than
+	 * old_runtime. Capping it there still gives no debt, and keeps
+	 * the quotient within 64 bits.
+	 */
+	if (*runtime > 0)
+		zerolag -= mul_u64_u64_div_u64(min_t(u64, *runtime, old_runtime),
+					       old_period, old_runtime);
+	else
+		zerolag += dl_mul_div_cap(-*runtime, old_period, old_runtime,
+					  DL_SETATTR_WAIT_MAX);
+	if (dl_time_before(now, zerolag))
+		debt = mul_u64_u64_div_u64_roundup(zerolag - now, old_runtime, old_period);
+
+	if (*runtime < (s64)old_runtime)
+		used = old_runtime - max_t(s64, *runtime, 0);
+
+	if (run && *runtime > 0) {
+		if (!constrained) {
+			keep = min_t(u64, *runtime, dl_runtime);
+		} else if (dl_time_before(now, *deadline) &&
+			   dl_time_before(now, release + dl_deadline)) {
+			if (used < dl_runtime)
+				keep = min_t(u64, *runtime, dl_runtime - used);
+			if (dl_deadline < dl_period)
+				keep = min(keep, mul_u64_u64_div_u64(release + dl_deadline - now,
+								     dl_runtime, dl_deadline));
+		}
+	}
+
+	next += dl_mul_div_cap(debt + keep, dl_period, dl_runtime, DL_SETATTR_WAIT_MAX);
+	if (dl_deadline < dl_period && keep) {
+		if (dl_time_before(next, end))
+			end = next;
+		if (dl_time_before(end, release + dl_deadline))
+			end = release + dl_deadline;
+	}
+	if (constrained && dl_time_before(next, release + dl_period))
+		next = release + dl_period;
+	/* A job that ran counts as a whole job: see above. */
+	if (dl_deadline < dl_period && (keep || used) &&
+	    dl_time_before(next, end - dl_deadline + dl_period))
+		next = end - dl_deadline + dl_period;
+	/*
+	 * The steps above can move next later at each change. Cap the wait,
+	 * so that repeated changes cannot make the timer of the task wrap.
+	 */
+	if (dl_time_before(now + DL_SETATTR_WAIT_MAX, next)) {
+		next = now + DL_SETATTR_WAIT_MAX;
+		if (dl_time_before(next, end))
+			end = next;
+	}
+
+	if (keep) {
+		*runtime = keep;
+		*start = next - dl_period;
+		*deadline = dl_deadline < dl_period ? end : next;
+		return false;
+	}
+	*runtime = 0;
+	if (asleep && dl_deadline < dl_period) {
+		if (dl_time_before(next, now))
+			next = now;
+		*start = next - dl_period;
+		*deadline = *start + dl_deadline;
+		return false;
+	}
+	if (!dl_time_before(now, next)) {
+		*start = now;
+		*deadline = now + dl_deadline;
+		*runtime = dl_runtime;
+		return false;
+	}
+	*start = next - dl_period;
+	*deadline = *start + dl_deadline;
+	return true;
+}
+
+/*
+ * Fit the period in progress of @dl_se to its new parameters, by the
+ * rules of dl_setattr_place(). @old_runtime, @old_deadline and
+ * @old_period are the parameters before sched_setattr() changed them.
+ * A task that must wait for its next period is throttled until then.
+ *
+ * Treat a task blocked on an rt_mutex as awake. The chain walk copies
+ * its deadline into its waiter node before any wakeup, so that deadline
+ * must be right at once.
+ *
+ * A boosted task runs on the reservation of its donor. Leave its period
+ * as it is.
+ *
+ * Return true if the runtime left still needs the check that a wakeup
+ * does. This is the case for a task with no period in progress: its
+ * next enqueue checks it. It is also the case for a boosted task: its
+ * first enqueue after the deboost checks it. Return false for any
+ * other task: it is now in a period of the new parameters. A wakeup
+ * check would round its runtime and deadline to about a microsecond. It
+ * could then find an overflow and start a new period, which would drop
+ * the debt.
+ *
+ * The caller holds the rq lock and the pi_lock of the task, and has
+ * updated the rq clock. The task is not on its dl_rq: every caller runs
+ * inside a change of the task, which dequeues it first.
+ */
+static bool dl_setattr_period(struct sched_dl_entity *dl_se, u64 old_runtime,
+			      u64 old_deadline, u64 old_period)
+{
+	struct task_struct *p = dl_task_of(dl_se);
+	struct rq *rq = task_rq(p);
+	u64 now = rq_clock(rq);
+	bool asleep = !task_on_rq_queued(p) && !dl_task_pi_blocked(p);
+
+	if (!dl_se->deadline || !dl_se->dl_runtime || !old_runtime || !old_period)
+		return true;
+
+	if (is_dl_boosted(dl_se))
+		return true;
+
+	/*
+	 * start_dl_timer() does not move a queued timer: cancel it first. If
+	 * its handler is already running, the cancel fails. The handler then
+	 * waits for the rq lock. It finds the task no longer throttled, or
+	 * the timer queued again below, and returns.
+	 */
+	cancel_replenish_timer(dl_se);
+	/* A yield gave up the rest of the old period only. */
+	dl_se->dl_yielded = 0;
+	if (!dl_setattr_place(dl_se, now, &dl_se->period_start, &dl_se->deadline,
+			      &dl_se->runtime, old_runtime, old_deadline,
+			      old_period, !dl_se->dl_throttled && !asleep, asleep)) {
+		dl_se->dl_throttled = 0;
+		return false;
+	}
+
+	/*
+	 * The next period is ahead, so the timer can be armed. The task
+	 * stays off the dl_rq when the change enqueues it again. If it is
+	 * running, reschedule, as a throttle in update_curr_dl_se() does.
+	 */
+	trace_sched_dl_throttle_tp(dl_se, cpu_of(rq), dl_get_type(dl_se, rq));
+	dl_se->dl_throttled = 1;
+	if (WARN_ON_ONCE(!start_dl_timer(dl_se)))
+		replenish_dl_entity(dl_se);
+	if (task_current_donor(rq, p))
+		resched_curr(rq);
+	return false;
+}
+
 #ifdef CONFIG_RT_MUTEXES
 /*
  * If @p waits on an rt_mutex and has dl_new_params set, check its
  * runtime left now, as a wakeup does. __sched_setscheduler() calls
  * rt_mutex_adjust_pi() next. It copies the deadline of @p into its
- * waiter.
+ * waiter. dl_setattr_period() has already fitted a blocked task with a
+ * period in progress. This function covers a task that had none, or
+ * that came back to the class with the same parameters.
  *
  * Leave the flag set for a task that is boosted, throttled, or in its
  * constrained gap. Its first enqueue after the deboost, its
@@ -5250,17 +5520,25 @@ void dl_check_blocked_params(struct task_struct *p)
 #endif /* CONFIG_RT_MUTEXES */
 
 /*
- * This function initializes the sched_dl_entity of a newly becoming
- * SCHED_DEADLINE task.
- *
- * Only the static values are considered here, the actual runtime and the
- * absolute deadline will be properly calculated when the task is enqueued
- * for the first time with its new policy.
+ * Set the deadline parameters of @p from @attr. A task new to the class
+ * gets its runtime and its absolute deadline at its first enqueue with
+ * its new policy. For a task with a period in progress, fit that period
+ * to the new parameters with dl_setattr_period().
  */
 void __setparam_dl(struct task_struct *p, const struct sched_attr *attr)
 {
 	struct sched_dl_entity *dl_se = &p->dl;
+	u64 period = attr->sched_period ?: attr->sched_deadline;
+	u64 old_runtime = dl_se->dl_runtime;
+	u64 old_deadline = dl_se->dl_deadline;
+	u64 old_period = dl_se->dl_period;
+	bool pending = dl_se->dl_new_params;
 	bool held;
+
+	if (attr->sched_runtime != dl_se->dl_runtime ||
+	    attr->sched_deadline != dl_se->dl_deadline ||
+	    period != dl_se->dl_period)
+		dl_se->dl_new_params = 1;
 
 	held = dl_se_holds_bw(dl_se);
 	dl_se->dl_runtime = attr->sched_runtime;
@@ -5273,6 +5551,30 @@ void __setparam_dl(struct task_struct *p, const struct sched_attr *attr)
 	else if (!dl_se_holds_bw(dl_se) && held)
 		atomic_dec(&dl_nr_bw_tasks);
 	dl_se->dl_density = to_ratio(dl_se->dl_deadline, dl_se->dl_runtime);
+	/*
+	 * Fit the period in progress to the new parameters. Then clear
+	 * dl_new_params if the runtime left needs no check. Keep it if it
+	 * was set before this change: that check is still due.
+	 */
+	if (dl_se->dl_new_params &&
+	    !dl_setattr_period(dl_se, old_runtime, old_deadline, old_period) &&
+	    !pending)
+		dl_se->dl_new_params = 0;
+
+	/*
+	 * The inactive timer of a task asleep in the class is armed for the
+	 * 0-lag time of its old period. dl_change_utilization() cancels it
+	 * when dl_bw changes. sched_dl_overflow() does not call it when dl_bw
+	 * stays the same. Arm the timer again from the period set above. If
+	 * its handler is already running, it releases the bandwidth.
+	 */
+	if (dl_prio(p->prio) && !is_dl_boosted(dl_se) &&
+	    dl_se->dl_non_contending &&
+	    hrtimer_try_to_cancel(&dl_se->inactive_timer) == 1) {
+		dl_se->dl_non_contending = 0;
+		put_task_struct(p);
+		task_non_contending(dl_se, true);
+	}
 }
 
 void __getparam_dl(struct task_struct *p, struct sched_attr *attr, unsigned int flags)
