@@ -12,6 +12,16 @@ menuconfig B53
 	  BCM5325E, BCM5365, BCM539x, BCM53115 and BCM53125 as well as BCM63XX
 	  integrated switches.
 
+config B53_LEDS
+	bool "LED support for BCM53125 switches"
+	depends on B53
+	depends on LEDS_CLASS=y || LEDS_CLASS=B53
+	depends on LEDS_TRIGGERS
+	help
+	  Register the port LEDs described in the device tree as LED class
+	  devices that the netdev trigger can offload to the switch's LED
+	  controller.
+
 config B53_SPI_DRIVER
 	tristate "B53 SPI connected switch driver"
 	depends on B53 && SPI
