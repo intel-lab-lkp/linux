@@ -106,6 +106,12 @@
 			brcm,dma-channel-mask = <0x07f5>;
 		};
 
+		axiperf: pmu@7e009800 {
+			compatible = "brcm,bcm2711-axiperf";
+			reg = <0x7e009800 0x100>,
+			      <0x7ee00000 0x100>;
+		};
+
 		pm: watchdog@7e100000 {
 			compatible = "brcm,bcm2711-pm", "brcm,bcm2835-pm-wdt";
 			#power-domain-cells = <1>;
