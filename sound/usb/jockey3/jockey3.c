@@ -18,6 +18,7 @@
 #include <linux/log2.h>
 #include <linux/mutex.h>
 #include <linux/wait.h>
+#include <linux/workqueue.h>
 #include <linux/cleanup.h>
 #include <sound/core.h>
 #include <sound/initval.h>
@@ -88,6 +89,10 @@ MODULE_PARM_DESC(enable, "Enable " CARD_NAME " soundcard.");
  * carries MIDI OUT, and the device expects a continuous packet stream. The PCM
  * callbacks therefore only toggle whether a URB's payload is filled from (or
  * copied to) an ALSA buffer.
+ *
+ * For the same reason a direction that stops completing URBs is a fault
+ * whenever it happens. jockey3_stall_work() looks for that once a second and
+ * reports it. It does not try to bring the device back.
  */
 
 /**
@@ -180,6 +185,9 @@ MODULE_PARM_DESC(enable, "Enable " CARD_NAME " soundcard.");
 /* Consecutive URB transport errors tolerated before a direction is given up on */
 #define JOCKEY3_MAX_URB_ERRORS 8
 
+/* How often jockey3_stall_work() checks that each direction completed URBs */
+#define JOCKEY3_STALL_POLL_MS 1000
+
 /**
  * struct jockey3_pcm_urb_stream - per-direction PCM streaming state
  * @substream: the open ALSA substream, or NULL; @lock
@@ -206,6 +214,13 @@ MODULE_PARM_DESC(enable, "Enable " CARD_NAME " soundcard.");
  *	successful completion while below JOCKEY3_MAX_URB_ERRORS, and by
  *	jockey3_start_urbs(). Once it reaches the limit the direction has given
  *	up: no URB of it is resubmitted, successful or not, until the next start.
+ * @completions: URBs completed with data; @lock. Wraps, and is only ever
+ *	compared with @completions_seen.
+ * @completions_seen: @completions at the last jockey3_stall_work() tick, or at
+ *	the last jockey3_start_urbs(); @lock
+ * @stalled: the last tick found no completion since the one before; @lock.
+ *	Cleared by a tick that finds one, and by jockey3_start_urbs().
+ *	jockey3_pcm_prepare() fails while it is set.
  * @n_shift: log2 of the Ploytec packets per URB ("N") the next resubmission
  *	will carry, in [0, 3]; @lock. Set by jockey3_pcm_hw_params() from the
  *	period size and reset to the default by jockey3_pcm_close(), so an idle
@@ -227,6 +242,9 @@ struct jockey3_pcm_urb_stream {
 	wait_queue_head_t drain_wait;
 	bool stopping;
 	unsigned int consec_errors;
+	unsigned int completions;
+	unsigned int completions_seen;
+	bool stalled;
 	u8 n_shift;
 	u8 n_pkts;
 };
@@ -243,6 +261,9 @@ struct jockey3_pcm_urb_stream {
  * @pcm: the PCM device; read-only after probe
  * @flags: JOCKEY3_FLAG_* bits, atomic bitops
  * @dev_idx: card slot held in jockey3_devices_used
+ * @stall_work: checks once a second that both directions complete URBs; see
+ *	jockey3_stall_work(). Scheduled by jockey3_start_urbs() and cancelled by
+ *	jockey3_stop_urbs(), so it runs exactly while the URBs are meant to flow.
  * @midi_in_urb: the single MIDI IN URB; not anchored, killed directly
  * @midi_in_buf: transfer buffer for @midi_in_urb
  * @midi_lock: protects the MIDI fields; IRQ-safe leaf
@@ -259,6 +280,7 @@ struct jockey3_chip {
 	struct snd_pcm *pcm;
 	unsigned long flags;
 	unsigned int dev_idx;
+	struct delayed_work stall_work;
 
 	/* MIDI Path */
 	struct urb *midi_in_urb;
@@ -685,8 +707,10 @@ static void jockey3_capture_callback(struct urb *urb)
 
 	/* Step 1: Safely fetch the pointer and join the safe zone */
 	scoped_guard(spinlock_irqsave, &urb_stream->lock) {
-		if (data_valid && urb_stream->consec_errors < JOCKEY3_MAX_URB_ERRORS)
+		if (data_valid && urb_stream->consec_errors < JOCKEY3_MAX_URB_ERRORS) {
 			urb_stream->consec_errors = 0;
+			urb_stream->completions++;
+		}
 
 		if (data_valid && !urb_stream->consec_errors &&
 		    !urb_stream->stopping &&
@@ -825,8 +849,10 @@ static void jockey3_playback_callback(struct urb *urb)
 	scoped_guard(spinlock_irqsave, &urb_stream->lock) {
 		submit_pkts = urb_stream->n_pkts;
 
-		if (data_valid && urb_stream->consec_errors < JOCKEY3_MAX_URB_ERRORS)
+		if (data_valid && urb_stream->consec_errors < JOCKEY3_MAX_URB_ERRORS) {
 			urb_stream->consec_errors = 0;
+			urb_stream->completions++;
+		}
 
 		if (data_valid && !urb_stream->consec_errors &&
 		    !urb_stream->stopping &&
@@ -952,6 +978,85 @@ static void jockey3_midi_in_callback(struct urb *urb)
 }
 
 /**
+ * jockey3_stall_check() - one direction's share of a jockey3_stall_work() tick
+ * @chip: driver state
+ * @urb_stream: the direction to check
+ * @type: direction name, for the log messages
+ *
+ * A direction is stalled when a whole tick has passed without one URB
+ * completing with data. A URB that failed, or a capture URB too short to hold
+ * a packet, does not count: a device that fails every transfer still completes
+ * URBs.
+ *
+ * The stall is logged once and a running substream gets an xrun.
+ * jockey3_pcm_prepare() then fails for as long as the stall lasts, because
+ * nothing in the driver brings the device back and a stream must not be
+ * started into it.
+ *
+ * A direction that gave up after JOCKEY3_MAX_URB_ERRORS is marked stalled as
+ * well, but jockey3_urb_error_give_up() has logged and reported that already.
+ * It is also what an unplug looks like until the hub notices it.
+ */
+static void jockey3_stall_check(struct jockey3_chip *chip,
+				struct jockey3_pcm_urb_stream *urb_stream, const char *type)
+{
+	bool stalled, was_stalled, gave_up;
+
+	scoped_guard(spinlock_irqsave, &urb_stream->lock) {
+		gave_up = urb_stream->consec_errors >= JOCKEY3_MAX_URB_ERRORS;
+		was_stalled = urb_stream->stalled;
+		stalled = urb_stream->completions == urb_stream->completions_seen;
+		urb_stream->completions_seen = urb_stream->completions;
+		urb_stream->stalled = stalled;
+	}
+
+	if (stalled == was_stalled || (stalled && gave_up))
+		return;
+
+	if (!stalled) {
+		dev_info(&chip->intf0->dev, "%s stream is completing URBs again\n", type);
+		return;
+	}
+
+	dev_err(&chip->intf0->dev,
+		"%s stream stalled: no URB completed for at least %u ms\n",
+		type, JOCKEY3_STALL_POLL_MS);
+	jockey3_report_xrun(urb_stream);
+}
+
+/**
+ * jockey3_stall_work() - look for a direction that stopped completing URBs
+ * @work: the chip's stall_work
+ *
+ * Every error path in this driver hangs off a URB completion, so a device
+ * that simply stops completing URBs is invisible to all of them. A playback
+ * stream in that state does not even produce an xrun, because the hardware
+ * pointer stops advancing. The URBs run for as long as the device is bound,
+ * so this does too: there is no state in which "no completions" is
+ * legitimate.
+ *
+ * Detection only. See jockey3_stall_check() for what a stall leads to.
+ */
+static void jockey3_stall_work(struct work_struct *work)
+{
+	struct jockey3_chip *chip = container_of(to_delayed_work(work),
+						 struct jockey3_chip, stall_work);
+
+	/*
+	 * usb_disconnect() marks the device before it unbinds the interfaces.
+	 * In that window a stall is the device leaving, and
+	 * jockey3_disconnect() is on its way.
+	 */
+	if (chip->dev->state == USB_STATE_NOTATTACHED)
+		return;
+
+	jockey3_stall_check(chip, &chip->playback, "Playback");
+	jockey3_stall_check(chip, &chip->capture, "Capture");
+
+	schedule_delayed_work(&chip->stall_work, msecs_to_jiffies(JOCKEY3_STALL_POLL_MS));
+}
+
+/**
  * jockey3_stop_urbs() - stop all PCM and MIDI URBs
  * @chip: driver state
  *
@@ -962,6 +1067,13 @@ static void jockey3_midi_in_callback(struct urb *urb)
 static void jockey3_stop_urbs(struct jockey3_chip *chip)
 {
 	dev_dbg(&chip->intf0->dev, "Stopping all URBs\n");
+
+	/*
+	 * First, so that no tick reads a ring stopped on purpose as stalled.
+	 * Waiting for a running tick is safe here: it takes the stream
+	 * spinlocks and the ALSA stream lock, and no caller holds either.
+	 */
+	cancel_delayed_work_sync(&chip->stall_work);
 
 	/*
 	 * Fence the completion handlers before killing anything. Each 'stopping'
@@ -1069,10 +1181,14 @@ static int jockey3_start_urbs(struct jockey3_chip *chip)
 	scoped_guard(spinlock_irqsave, &chip->playback.lock) {
 		chip->playback.stopping = false;
 		chip->playback.consec_errors = 0;
+		chip->playback.completions_seen = chip->playback.completions;
+		chip->playback.stalled = false;
 	}
 	scoped_guard(spinlock_irqsave, &chip->capture.lock) {
 		chip->capture.stopping = false;
 		chip->capture.consec_errors = 0;
+		chip->capture.completions_seen = chip->capture.completions;
+		chip->capture.stalled = false;
 	}
 	scoped_guard(spinlock_irqsave, &chip->midi_lock) {
 		chip->midi_stopping = false;
@@ -1143,6 +1259,12 @@ static int jockey3_start_urbs(struct jockey3_chip *chip)
 				"Started only %d/%d playback and %d/%d capture URBs; ring will not refill\n",
 				n_playback, JOCKEY3_N_URBS, n_capture, JOCKEY3_N_URBS);
 	}
+
+	/*
+	 * Whatever first_err is. A ring that did not come up at all completes
+	 * nothing, and that is the state the check exists to report.
+	 */
+	schedule_delayed_work(&chip->stall_work, msecs_to_jiffies(JOCKEY3_STALL_POLL_MS));
 
 	return first_err;
 }
@@ -1376,6 +1498,10 @@ static int jockey3_pcm_prepare(struct snd_pcm_substream *substream)
 		return -ENODEV;
 
 	scoped_guard(spinlock_irqsave, &urb_stream->lock) {
+		/* Nothing would move its data; see jockey3_stall_check() */
+		if (urb_stream->stalled)
+			return -EIO;
+
 		urb_stream->dma_off = 0;
 		urb_stream->period_off = 0;
 	}
@@ -1903,6 +2029,7 @@ static int jockey3_probe(struct usb_interface *intf, const struct usb_device_id 
 	chip->playback.n_pkts = JOCKEY3_PLAYBACK_N;
 	chip->capture.n_shift = ilog2(JOCKEY3_CAPTURE_N);
 	chip->capture.n_pkts = JOCKEY3_CAPTURE_N;
+	INIT_DELAYED_WORK(&chip->stall_work, jockey3_stall_work);
 
 	ret = jockey3_init_midi_urb(chip);
 	if (ret < 0)
@@ -1945,9 +2072,9 @@ err_free_card:
 	/*
 	 * Same order as jockey3_disconnect(): latch DISCONNECTED, kill the URBs,
 	 * and only then let go of interface 1 and the card. All of it is safe on
-	 * a half-built chip -- the locks and anchors are initialized above with
-	 * no failure point between, and everything jockey3_free_resources()
-	 * touches is NULL until it is allocated.
+	 * a half-built chip -- the locks, anchors and work item are initialized
+	 * above with no failure point between, and everything
+	 * jockey3_free_resources() touches is NULL until it is allocated.
 	 *
 	 * snd_card_free_when_closed() rather than snd_card_free(), as in
 	 * jockey3_disconnect(); see DOC: Resource lifetime.
