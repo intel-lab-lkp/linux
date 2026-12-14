@@ -1621,9 +1621,6 @@ static int st_pctl_probe_dt(struct platform_device *pdev,
 		info->irqmux_base = devm_platform_ioremap_resource_byname(pdev, "irqmux");
 		if (IS_ERR(info->irqmux_base))
 			return PTR_ERR(info->irqmux_base);
-
-		irq_set_chained_handler_and_data(irq, st_gpio_irqmux_handler,
-						 info);
 	}
 
 	pctl_desc->npins = info->nbanks * ST_GPIO_PINS_PER_BANK;
@@ -1666,6 +1663,10 @@ static int st_pctl_probe_dt(struct platform_device *pdev,
 			}
 		}
 	}
+
+	if (irq > 0)
+		irq_set_chained_handler_and_data(irq, st_gpio_irqmux_handler,
+						 info);
 
 	return 0;
 }
