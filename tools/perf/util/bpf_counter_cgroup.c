@@ -19,6 +19,7 @@
 #include <linux/perf_event.h>
 #include <api/fs/fs.h>
 #include <bpf/bpf.h>
+#include <bpf/btf.h>
 #include <perf/bpf_perf.h>
 
 #include "affinity.h"
@@ -130,9 +131,10 @@ static inline int bperf_cgrp__cpu_slot(struct perf_cpu cpu)
 
 static void setup_rodata(struct bperf_cgroup_bpf *sk, int evlist_size)
 {
+	int num_events = evlist_size / nr_cgroups;
 	int map_size, total_cpus = cpu__max_cpu().cpu;
 
-	sk->rodata->num_events = evlist_size / nr_cgroups;
+	sk->rodata->num_events = num_events;
 
 	if (cgroup_is_v2("perf_event") > 0)
 		sk->rodata->use_cgroup_v2 = 1;
@@ -140,7 +142,7 @@ static void setup_rodata(struct bperf_cgroup_bpf *sk, int evlist_size)
 	BUG_ON(evlist_size % nr_cgroups != 0);
 
 	/* we need one copy of events per cpu for reading */
-	map_size = total_cpus * evlist_size / nr_cgroups;
+	map_size = total_cpus * num_events;
 	bpf_map__set_max_entries(sk->maps.events, map_size);
 	bpf_map__set_max_entries(sk->maps.cgrp_idx, nr_cgroups);
 	/*
@@ -159,6 +161,116 @@ static void setup_rodata(struct bperf_cgroup_bpf *sk, int evlist_size)
 	bpf_map__set_max_entries(sk->maps.cgrp_readings, map_size);
 }
 
+static bool bperf_use_iter;
+
+static void bperf_cgrp__select_progs(struct bperf_cgroup_bpf *sk, bool use_iter)
+{
+	bpf_program__set_autoload(sk->progs.on_cgrp_switch, use_iter);
+	bpf_program__set_autoload(sk->progs.trigger_read, use_iter);
+	bpf_program__set_autoload(sk->progs.on_cgrp_switch_legacy, !use_iter);
+	bpf_program__set_autoload(sk->progs.trigger_read_legacy, !use_iter);
+}
+
+static struct bpf_program *
+bperf_cgrp__on_switch_prog(struct bperf_cgroup_bpf *sk)
+{
+	return bperf_use_iter ? sk->progs.on_cgrp_switch :
+				sk->progs.on_cgrp_switch_legacy;
+}
+
+static struct bpf_program *
+bperf_cgrp__trigger_prog(struct bperf_cgroup_bpf *sk)
+{
+	return bperf_use_iter ? sk->progs.trigger_read :
+				sk->progs.trigger_read_legacy;
+}
+
+/* Kernel-internal errno 524 returned by verifier when kfuncs lack JIT. */
+#define BPERF_BPF_KFUNC_UNSUPP 524
+
+/*
+ * Probe whether bpf_iter_num kfuncs are usable at runtime (requires libbpf
+ * >= 1.2 at build time, Linux 6.4+ vmlinux BTF, BPF JIT enabled, and arch
+ * kfunc JIT support). A minimal load probe catches bpf_jit_enable=0 and
+ * architectures where bpf_add_kfunc_call() rejects kfuncs with -ENOTSUPP.
+ */
+static bool bperf_cgrp__probe_iter(void)
+{
+	struct btf *btf;
+	struct bperf_cgroup_bpf *probe_skel = NULL;
+	libbpf_print_fn_t prev_print;
+	bool has_sym, ok = false;
+	int err;
+
+	prev_print = libbpf_set_print(NULL);
+	btf = btf__load_vmlinux_btf();
+	has_sym = !IS_ERR_OR_NULL(btf) &&
+		  btf__find_by_name_kind(btf, "bpf_iter_num_new",
+					 BTF_KIND_FUNC) > 0;
+	if (!IS_ERR_OR_NULL(btf))
+		btf__free(btf);
+	if (!has_sym)
+		goto out;
+
+	set_max_rlimit();
+
+	probe_skel = bperf_cgroup_bpf__open();
+	if (!probe_skel)
+		goto out;
+
+	if (!probe_skel->rodata->has_bpf_iter_num) {
+		pr_debug("bperf_cgroup: built without bpf_iter_num support\n");
+		goto out;
+	}
+
+	probe_skel->rodata->num_events = 1;
+	if (cgroup_is_v2("perf_event") > 0)
+		probe_skel->rodata->use_cgroup_v2 = 1;
+
+	bpf_program__set_autoload(probe_skel->progs.on_cgrp_switch, true);
+	bpf_program__set_autoload(probe_skel->progs.trigger_read, false);
+	bpf_program__set_autoload(probe_skel->progs.on_cgrp_switch_legacy,
+				  false);
+	bpf_program__set_autoload(probe_skel->progs.trigger_read_legacy, false);
+
+	err = bperf_cgroup_bpf__load(probe_skel);
+	if (err == 0) {
+		ok = true;
+	} else if (err == -EPERM) {
+		/*
+		 * Unprivileged caller: report iterator cap so cmd_stat() does
+		 * not print a misleading 128-event limit warning and lets the
+		 * main BPF load surface the permission failure.
+		 */
+		pr_debug("bperf_cgroup: bpf_iter_num probe hit permission error (%d)\n",
+			 err);
+		ok = true;
+	} else if (err == -BPERF_BPF_KFUNC_UNSUPP || err == -EOPNOTSUPP) {
+		pr_debug("bperf_cgroup: kernel does not support bpf_iter_num kfuncs (%d)\n",
+			 err);
+	} else {
+		pr_debug("bperf_cgroup: bpf_iter_num probe load failed (%d)\n",
+			 err);
+	}
+
+out:
+	bperf_cgroup_bpf__destroy(probe_skel);
+	libbpf_set_print(prev_print);
+	return ok;
+}
+
+int bperf_cgroup__max_events(void)
+{
+	static int max_events;
+
+	if (!max_events) {
+		bperf_use_iter = bperf_cgrp__probe_iter();
+		max_events = bperf_use_iter ? BPERF_CGROUP__MAX_EVENTS :
+					      BPERF_CGROUP__MAX_EVENTS_LEGACY;
+	}
+	return max_events;
+}
+
 static void test_max_events_program_load(void)
 {
 #ifndef NDEBUG
@@ -166,19 +278,27 @@ static void test_max_events_program_load(void)
 	 * Test that the program verifies with the maximum number of events. If
 	 * this test fails unfortunately perf needs recompiling with a lower
 	 * BPERF_CGROUP__MAX_EVENTS to avoid BPF verifier issues.
+	 *
+	 * Verification depends only on rodata->num_events and use_cgroup_v2, so
+	 * leave per-CPU/hash maps at minimal max_entries to avoid large
+	 * transient per-CPU allocations when nr_cgroups is high.
 	 */
-	int err, max_events = BPERF_CGROUP__MAX_EVENTS * nr_cgroups;
+	int max_per_cgrp = bperf_cgroup__max_events();
+	int err;
 	struct bperf_cgroup_bpf *test_skel = bperf_cgroup_bpf__open();
 
 	if (!test_skel) {
 		pr_err("Failed to open cgroup skeleton\n");
 		return;
 	}
-	setup_rodata(test_skel, max_events);
+	test_skel->rodata->num_events = max_per_cgrp;
+	if (cgroup_is_v2("perf_event") > 0)
+		test_skel->rodata->use_cgroup_v2 = 1;
+	bperf_cgrp__select_progs(test_skel, bperf_use_iter);
 	err = bperf_cgroup_bpf__load(test_skel);
 	if (err) {
 		pr_err("Failed to load cgroup skeleton with max events %d.\n",
-			BPERF_CGROUP__MAX_EVENTS);
+		       max_per_cgrp);
 	}
 	bperf_cgroup_bpf__destroy(test_skel);
 #endif
@@ -206,6 +326,7 @@ static int bperf_load_program(struct evlist *evlist)
 	if (err)
 		return err;
 
+	bperf_cgroup__max_events();
 	test_max_events_program_load();
 
 	skel = bperf_cgroup_bpf__open();
@@ -215,6 +336,7 @@ static int bperf_load_program(struct evlist *evlist)
 		goto out;
 	}
 	setup_rodata(skel, evlist__nr_entries(evlist));
+	bperf_cgrp__select_progs(skel, bperf_use_iter);
 
 	err = bperf_cgroup_bpf__load(skel);
 	if (err) {
@@ -294,7 +416,7 @@ static int bperf_load_program(struct evlist *evlist)
 	}
 
 	perf_cpu_map__for_each_cpu(cpu, i, evlist__core(evlist)->all_cpus) {
-		link = bpf_program__attach_perf_event(skel->progs.on_cgrp_switch,
+		link = bpf_program__attach_perf_event(bperf_cgrp__on_switch_prog(skel),
 						      FD(cgrp_switch, i));
 		if (IS_ERR(link)) {
 			pr_err("Failed to attach cgroup program\n");
@@ -307,7 +429,7 @@ static int bperf_load_program(struct evlist *evlist)
 	 * bperf uses BPF_PROG_TEST_RUN to get accurate reading. Check
 	 * whether the kernel support it
 	 */
-	prog_fd = bpf_program__fd(skel->progs.trigger_read);
+	prog_fd = bpf_program__fd(bperf_cgrp__trigger_prog(skel));
 	err = bperf_trigger_reading(prog_fd, 0);
 	if (err) {
 		pr_warning("The kernel does not support test_run for raw_tp BPF programs.\n"
@@ -355,7 +477,7 @@ static int bperf_cgrp__sync_counters(struct evlist *evlist)
 {
 	struct perf_cpu cpu;
 	unsigned int idx;
-	int prog_fd = bpf_program__fd(skel->progs.trigger_read);
+	int prog_fd = bpf_program__fd(bperf_cgrp__trigger_prog(skel));
 	int ret = 0;
 
 	perf_cpu_map__for_each_cpu(cpu, idx, evlist__core(evlist)->all_cpus) {

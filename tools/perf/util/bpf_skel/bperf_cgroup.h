@@ -3,14 +3,20 @@
 #ifndef __BPERF_CGROUP_H
 #define __BPERF_CGROUP_H
 
-// These constants impact code size of bperf_cgroup.bpf.c that may result in BPF
-// verifier issues. They are exposed to control the size and also to disable BPF
-// counters when the number of user events is too large.
+/*
+ * These constants bound the per-CPU state map size and loop bounds in
+ * bperf_cgroup.bpf.c. Kernels with open-coded BPF numeric iterators
+ * (bpf_iter_num_new, Linux 6.4+) verify up to BPERF_CGROUP__MAX_EVENTS in
+ * O(1) verifier states; older kernels fall back to a bounded loop capped at
+ * BPERF_CGROUP__MAX_EVENTS_LEGACY.
+ */
 
-// max cgroup hierarchy level: arbitrary
-#define BPERF_CGROUP__MAX_LEVELS  10
-// max events per cgroup: arbitrary
-#define BPERF_CGROUP__MAX_EVENTS  128
+/* max cgroup hierarchy level: arbitrary */
+#define BPERF_CGROUP__MAX_LEVELS        10
+/* max events per cgroup when bpf_iter_num_new is available */
+#define BPERF_CGROUP__MAX_EVENTS        1024
+/* max events per cgroup on older kernels using the bounded loop fallback */
+#define BPERF_CGROUP__MAX_EVENTS_LEGACY 128
 
 /**
  * struct bperf_cgrp_ancestors - Cached monitored ancestor cgroups for a leaf.

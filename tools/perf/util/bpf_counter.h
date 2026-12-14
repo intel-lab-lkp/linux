@@ -33,6 +33,8 @@ int bpf_counter__install_pe(struct evsel *evsel, int cpu_map_idx, int fd);
 
 int bperf_trigger_reading(int prog_fd, int cpu);
 void set_max_rlimit(void);
+/* Max events per cgroup supported by bperf_cgroup on the running kernel. */
+int bperf_cgroup__max_events(void);
 
 #else /* HAVE_BPF_SKEL */
 
@@ -66,6 +68,11 @@ static inline void bpf_counter__destroy(struct evsel *evsel __maybe_unused)
 static inline int bpf_counter__install_pe(struct evsel *evsel __maybe_unused,
 					  int cpu __maybe_unused,
 					  int fd __maybe_unused)
+{
+	return 0;
+}
+
+static inline int bperf_cgroup__max_events(void)
 {
 	return 0;
 }
