@@ -356,6 +356,96 @@ extern int  sched_dl_global_validate(void);
 extern void sched_dl_do_global(void);
 extern int  sched_dl_overflow(struct task_struct *p, int policy, const struct sched_attr *attr);
 extern void __setparam_dl(struct task_struct *p, const struct sched_attr *attr);
+#ifdef CONFIG_RT_MUTEXES
+/*
+ * Make @pi_se the deadline donor of @dl_se. Unless @pi_se is @dl_se, the
+ * caller has taken a reference on the task of @pi_se, and @dl_se keeps
+ * it. Return the task of the old donor, or NULL if @dl_se was its own
+ * donor. The caller puts the returned task after it releases the rq
+ * lock: put_task_struct() can call call_rcu(), which can take the rq
+ * lock with Tiny RCU.
+ */
+static inline struct task_struct *dl_replace_donor(struct sched_dl_entity *dl_se,
+						   struct sched_dl_entity *pi_se)
+{
+	struct sched_dl_entity *old = dl_se->pi_se;
+
+	WRITE_ONCE(dl_se->pi_se, pi_se);
+	if (old == dl_se)
+		return NULL;
+	return container_of(old, struct task_struct, dl);
+}
+
+/* dl_set_donor() reads the donor of the top waiter at most this many times. */
+#define DL_DONOR_TRIES	8
+
+/*
+ * Make the deadline donor of the waiter @pi_task the donor of @dl_se. A
+ * boosted entity holds a reference on the task of its donor. The deadline
+ * task at the head of the chain can stop waiting and exit before the
+ * chain walk reaches @dl_se: that walk can be preempted. The donor can
+ * also be @pi_task itself (see below).
+ *
+ * The donor of @pi_task is read without the locks of @pi_task. Another
+ * CPU can change it meanwhile, and put the last reference on the old
+ * donor. That CPU stores the new donor before it puts the old one. So
+ * read the donor again when tryget_task_struct() fails. The old
+ * task_struct stays readable while the rq lock is held:
+ * put_task_struct() frees it through call_rcu(), and the rq lock holds
+ * off the grace period.
+ *
+ * The loop runs with interrupts off, so it stops after DL_DONOR_TRIES
+ * reads. Stopping there only delays the update. Each failed
+ * tryget_task_struct() means that another CPU changed the donor of
+ * @pi_task. That CPU then walks the chain from @pi_task, and the walk
+ * sets the donor of @dl_se again. Until then, a boosted @dl_se keeps
+ * its current donor. The bound also stops the loop if a bug leaves a
+ * dead donor in pi_se.
+ *
+ * If the loop stops and @dl_se is not boosted yet, use @pi_task itself
+ * as its donor: there is no old donor to keep. A task outside the
+ * deadline class needs a donor: without one, enqueue_task_dl() would
+ * not queue it. @pi_task waits on a lock, so it cannot exit. If it has
+ * no parameters of its own, replenish_dl_entity() handles it as a donor
+ * that left the class. The task of @dl_se then runs with a deadline of
+ * now, ahead of the deadline tasks of its CPU. This lasts until the walk
+ * of the other CPU sets its donor.
+ *
+ * The caller holds the rq lock and the pi_lock of the task of @dl_se.
+ * Return the old donor to put, as dl_replace_donor() does.
+ */
+static inline struct task_struct *dl_set_donor(struct sched_dl_entity *dl_se,
+					       struct task_struct *pi_task)
+{
+	struct sched_dl_entity *pi_se;
+	int tries;
+
+	for (tries = 0; tries < DL_DONOR_TRIES; tries++) {
+		pi_se = READ_ONCE(pi_task->dl.pi_se);
+		if (pi_se == dl_se->pi_se)
+			return NULL;
+		if (pi_se == dl_se ||
+		    tryget_task_struct(container_of(pi_se, struct task_struct, dl)))
+			return dl_replace_donor(dl_se, pi_se);
+		/* Pairs with the release in refcount_dec_and_test(). */
+		smp_rmb();
+	}
+	if (dl_se->pi_se == dl_se) {
+		get_task_struct(pi_task);
+		return dl_replace_donor(dl_se, &pi_task->dl);
+	}
+	return NULL;
+}
+
+/*
+ * Make @dl_se its own donor. The caller holds the rq lock of its task.
+ * Return the old donor to put, as dl_replace_donor() does.
+ */
+static inline struct task_struct *dl_clear_donor(struct sched_dl_entity *dl_se)
+{
+	return dl_replace_donor(dl_se, dl_se);
+}
+#endif
 extern void __getparam_dl(struct task_struct *p, struct sched_attr *attr, unsigned int flags);
 extern bool __checkparam_dl(const struct sched_attr *attr);
 extern bool dl_param_changed(struct task_struct *p, const struct sched_attr *attr);

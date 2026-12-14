@@ -4097,7 +4097,9 @@ bool __checkparam_dl(const struct sched_attr *attr)
 
 /*
  * Clear the static parameters of @dl_se. Also reset its deadline and its
- * runtime, so that its next enqueue starts a new period.
+ * runtime, so that its next enqueue starts a new period. Leave pi_se
+ * alone: switched_from_dl() can call this on a boosted entity, and the
+ * deboost must still find the old donor to put.
  */
 static void __dl_clear_params(struct sched_dl_entity *dl_se)
 {
@@ -4120,10 +4122,6 @@ static void __dl_clear_params(struct sched_dl_entity *dl_se)
 	dl_se->dl_defer_running		= 0;
 	dl_se->dl_defer_armed		= 0;
 	dl_se->dl_bw_oncpu		= 0;
-
-#ifdef CONFIG_RT_MUTEXES
-	dl_se->pi_se			= dl_se;
-#endif
 }
 
 void init_dl_entity(struct sched_dl_entity *dl_se)
@@ -4132,6 +4130,10 @@ void init_dl_entity(struct sched_dl_entity *dl_se)
 	init_dl_task_timer(dl_se);
 	init_dl_inactive_task_timer(dl_se);
 	__dl_clear_params(dl_se);
+#ifdef CONFIG_RT_MUTEXES
+	/* A new task has a copy of its parent's pi_se, without a reference. */
+	dl_se->pi_se = dl_se;
+#endif
 }
 
 bool dl_param_changed(struct task_struct *p, const struct sched_attr *attr)
