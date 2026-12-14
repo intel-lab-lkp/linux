@@ -1657,6 +1657,20 @@ struct rtl8723bu_c2h {
 } __packed;
 
 struct rtl8xxxu_fileops;
+struct rtl8xxxu_priv;
+/* Register and firmware-download access provided by the bus frontend. */
+struct rtl8xxxu_bus_ops {
+	u8 (*read8)(struct rtl8xxxu_priv *priv, u16 addr);
+	u16 (*read16)(struct rtl8xxxu_priv *priv, u16 addr);
+	u32 (*read32)(struct rtl8xxxu_priv *priv, u16 addr);
+	int (*write8)(struct rtl8xxxu_priv *priv, u16 addr, u8 val);
+	int (*write16)(struct rtl8xxxu_priv *priv, u16 addr, u16 val);
+	int (*write32)(struct rtl8xxxu_priv *priv, u16 addr, u32 val);
+	int (*writeN)(struct rtl8xxxu_priv *priv, u16 addr, u8 *buf, u16 len);
+	int (*tx)(struct rtl8xxxu_priv *priv, struct sk_buff *skb, u32 queue);
+	int (*start)(struct ieee80211_hw *hw);
+	void (*stop)(struct ieee80211_hw *hw, bool suspend);
+};
 
 /*mlme related.*/
 enum wireless_mode {
@@ -1796,6 +1810,7 @@ struct rtl8xxxu_hw_feature {
 struct rtl8xxxu_priv {
 	struct ieee80211_hw *hw;
 	struct device *dev;
+	const struct rtl8xxxu_bus_ops *bus_ops;
 	struct usb_device *udev;
 	struct rtl8xxxu_fileops *fops;
 
@@ -2112,6 +2127,8 @@ void rtl8188f_set_tx_power(struct rtl8xxxu_priv *priv,
 			   int channel, bool ht40);
 void rtl8xxxu_gen1_config_channel(struct ieee80211_hw *hw);
 void rtl8xxxu_gen2_config_channel(struct ieee80211_hw *hw);
+void rtl8xxxu_init_priv(struct rtl8xxxu_priv *priv);
+int rtl8xxxu_init_hw(struct ieee80211_hw *hw);
 void rtl8xxxu_gen1_usb_quirks(struct rtl8xxxu_priv *priv);
 void rtl8xxxu_gen2_usb_quirks(struct rtl8xxxu_priv *priv);
 void rtl8xxxu_update_rate_mask(struct rtl8xxxu_priv *priv,

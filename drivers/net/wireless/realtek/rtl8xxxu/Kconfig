@@ -2,9 +2,9 @@
 #
 # RTL8XXXU Wireless LAN device configuration
 #
-config RTL8XXXU
-	tristate "Realtek 802.11n USB wireless chips support"
-	depends on MAC80211 && USB
+config RTL8XXX
+	tristate "Realtek 802.11n wireless chips support"
+	depends on MAC80211
 	depends on LEDS_CLASS
 	help
 	  This is an alternative driver for various Realtek RTL8XXX
@@ -22,6 +22,16 @@ config RTL8XXXU
 
 	  It can coexist with the rtlwifi driver but you will need
 	  to control which module you wish to load.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called rtl8xxx.  If unsure, say N.
+
+config RTL8XXXU
+	tristate "Realtek 802.11n USB wireless chips support"
+	depends on RTL8XXX && USB
+	help
+	  This option enable detection of Realtek 8723/8188/8191/8192 WiFi
+	  USB devices which are reported to be working with this driver.
 
 	  To compile this driver as a module, choose M here: the module will
 	  be called rtl8xxxu.  If unsure, say N.
