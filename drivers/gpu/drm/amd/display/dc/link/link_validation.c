@@ -639,6 +639,20 @@ enum dc_status link_validate_mode_timing(
 				link,
 				timing))
 			return DC_NO_DP_LINK_BANDWIDTH;
+		if (stream->signal == SIGNAL_TYPE_DISPLAY_PORT &&
+		    !timing->flags.DSC &&
+		    dc_dp_is_disguised_hdmi_frl_converter(link, stream->sink)) {
+			u8 max_frl = stream->sink->edid_caps.max_frl_rate;
+			u32 sink_frl_bw =
+				dc_link_bw_kbps_from_raw_frl_link_rate_data(link->dc,
+									    max_frl);
+			u32 timing_frl_bw =
+				dc_bandwidth_in_kbps_from_timing(timing,
+								 DC_LINK_ENCODING_HDMI_FRL);
+
+			if (sink_frl_bw && timing_frl_bw > sink_frl_bw)
+				return DC_EXCEED_DONGLE_CAP;
+		}
 		break;
 
 	case SIGNAL_TYPE_HDMI_FRL:

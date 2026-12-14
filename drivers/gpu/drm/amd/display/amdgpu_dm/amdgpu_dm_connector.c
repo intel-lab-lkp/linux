@@ -1386,6 +1386,87 @@ static void apply_dsc_policy_for_edp(struct amdgpu_dm_connector *aconnector,
 	}
 }
 
+static u32 amdgpu_dm_edid_frl_dsc_bw_kbps(const struct dc *dc,
+					  const struct dc_sink *sink,
+					  const struct dc_crtc_timing *timing)
+{
+	u8 rate = sink->edid_caps.frl_dsc_max_frl_rate;
+	u64 frl_payload_kbps, hblank_kbps, target_kbps;
+	u32 raw_kbps, hblank_pixels;
+
+	if (!sink->edid_caps.frl_dsc_support || !rate ||
+	    !timing->h_addressable || timing->h_total < timing->h_addressable)
+		return 0;
+
+	raw_kbps = dc_link_bw_kbps_from_raw_frl_link_rate_data(dc, rate);
+	if (!raw_kbps)
+		return 0;
+
+	/*
+	 * Usable HDMI 2.1 FRL payload after 16b/18b coding and Section 7.7.4.2
+	 * superblock, Reed-Solomon FEC, map, and clock-tolerance overhead
+	 * (~86.5% of raw FRL link rate). Autonomous DP-to-HDMI converters
+	 * forward HBlank at 1 uncompressed tri-byte (24 bits) per pixel clock;
+	 * scale the remaining active-line budget back to h_total/h_addressable
+	 * because dc_dsc divides target_bandwidth_kbps by full pixel clock.
+	 */
+	frl_payload_kbps = mul_u64_u32_div(raw_kbps, 865, 1000);
+	hblank_pixels = timing->h_total - timing->h_addressable;
+	hblank_kbps = mul_u64_u32_div((u64)(timing->pix_clk_100hz / 10) * 24,
+				      hblank_pixels, timing->h_total);
+	if (frl_payload_kbps <= hblank_kbps)
+		return 0;
+
+	target_kbps = mul_u64_u32_div(frl_payload_kbps - hblank_kbps,
+				      timing->h_total, timing->h_addressable);
+	return min_t(u64, target_kbps, U32_MAX);
+}
+
+static bool amdgpu_dm_bound_dp_frl_dsc(struct amdgpu_dm_connector *aconnector,
+				       const struct dc_sink *sink,
+				       const struct dc_stream_state *stream,
+				       struct dc_dsc_config_options *dsc_options,
+				       u32 link_bw_kbps,
+				       u32 *target_bw_kbps)
+{
+	const struct dc *dc = sink->ctx->dc;
+	enum dc_link_encoding_format dp_enc;
+	u32 timing_dp_kbps, timing_frl_kbps, uncomp_frl_kbps, frl_dsc_kbps;
+	bool force_dsc;
+
+	*target_bw_kbps = link_bw_kbps;
+	if (!dc_dp_is_disguised_hdmi_frl_converter(aconnector->dc_link, sink))
+		return true;
+
+	dp_enc = dc_link_get_highest_encoding_format(aconnector->dc_link);
+	timing_dp_kbps = dc_bandwidth_in_kbps_from_timing(&stream->timing,
+							  dp_enc);
+	timing_frl_kbps = dc_bandwidth_in_kbps_from_timing(&stream->timing,
+							   DC_LINK_ENCODING_HDMI_FRL);
+	uncomp_frl_kbps = dc_link_bw_kbps_from_raw_frl_link_rate_data(dc,
+								      sink->edid_caps.max_frl_rate);
+	force_dsc = aconnector->dsc_settings.dsc_force_enable == DSC_CLK_FORCE_ENABLE ||
+		    dsc_options->force_dsc_when_not_needed;
+
+	if (!force_dsc && timing_dp_kbps <= link_bw_kbps &&
+	    (!uncomp_frl_kbps || timing_frl_kbps <= uncomp_frl_kbps))
+		return false;
+
+	frl_dsc_kbps = amdgpu_dm_edid_frl_dsc_bw_kbps(dc, sink, &stream->timing);
+	if (!frl_dsc_kbps)
+		return false;
+
+	*target_bw_kbps = min(link_bw_kbps, frl_dsc_kbps);
+	if (!sink->edid_caps.frl_dsc_all_bpp &&
+	    (stream->timing.pixel_encoding == PIXEL_ENCODING_RGB ||
+	     stream->timing.pixel_encoding == PIXEL_ENCODING_YCBCR444) &&
+	    (!dsc_options->max_target_bpp_limit_override_x16 ||
+	     dsc_options->max_target_bpp_limit_override_x16 > 12 * 16))
+		dsc_options->max_target_bpp_limit_override_x16 = 12 * 16;
+
+	return true;
+}
+
 static void apply_dsc_policy_for_stream(struct amdgpu_dm_connector *aconnector,
 					struct dc_sink *sink,
 					struct dc_stream_state *stream,
@@ -1446,13 +1527,21 @@ static void apply_dsc_policy_for_stream(struct amdgpu_dm_connector *aconnector,
 
 	} else if (sink->sink_signal == SIGNAL_TYPE_DISPLAY_PORT) {
 		if (sink->link->dpcd_caps.dongle_type == DISPLAY_DONGLE_NONE) {
-			if (dc_dsc_compute_config(aconnector->dc_link->ctx->dc->res_pool->dscs[0],
-						dsc_caps,
-						&dsc_options,
-						link_bandwidth_kbps,
-						&stream->timing,
-						dc_link_get_highest_encoding_format(aconnector->dc_link),
-						&stream->timing.dsc_cfg)) {
+			enum dc_link_encoding_format dp_enc =
+				dc_link_get_highest_encoding_format(aconnector->dc_link);
+			u32 target_bw_kbps;
+
+			if (amdgpu_dm_bound_dp_frl_dsc(aconnector, sink, stream,
+						       &dsc_options,
+						       link_bandwidth_kbps,
+						       &target_bw_kbps) &&
+			    dc_dsc_compute_config(aconnector->dc_link->ctx->dc->res_pool->dscs[0],
+						  dsc_caps,
+						  &dsc_options,
+						  target_bw_kbps,
+						  &stream->timing,
+						  dp_enc,
+						  &stream->timing.dsc_cfg)) {
 				stream->timing.flags.DSC = 1;
 				drm_dbg_driver(drm_connector->dev, "%s: SST_DSC [%s] DSC is selected from SST RX\n",
 							__func__, drm_connector->name);

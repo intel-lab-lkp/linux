@@ -2810,6 +2810,9 @@ bool dc_link_update_dsc_config(struct pipe_ctx *pipe_ctx);
 /* translate a raw link rate data to bandwidth in kbps */
 uint32_t dc_link_bw_kbps_from_raw_frl_link_rate_data(const struct dc *dc, uint8_t bw);
 
+bool dc_dp_is_disguised_hdmi_frl_converter(const struct dc_link *link,
+					   const struct dc_sink *sink);
+
 /* determine the optimal bandwidth given link and required bw.
  * @link - current detected link
  * @req_bw - requested bandwidth in kbps

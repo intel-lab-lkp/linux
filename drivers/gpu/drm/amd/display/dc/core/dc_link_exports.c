@@ -331,6 +331,32 @@ uint32_t dc_link_bw_kbps_from_raw_frl_link_rate_data(const struct dc *dc, uint8_
 	return dc->link_srv->bw_kbps_from_raw_frl_link_rate_data(bw);
 }
 
+bool dc_dp_is_disguised_hdmi_frl_converter(const struct dc_link *link,
+					   const struct dc_sink *sink)
+{
+	unsigned int i;
+
+	if (!link || !sink ||
+	    link->dpcd_caps.dongle_type != DISPLAY_DONGLE_NONE ||
+	    !sink->edid_caps.edid_hdmi || !sink->edid_caps.max_frl_rate)
+		return false;
+
+	if (link->dpcd_caps.is_branch_dev ||
+	    link->dpcd_caps.branch_dev_id ||
+	    link->dpcd_caps.branch_hw_revision ||
+	    link->dpcd_caps.branch_fw_revision[0] ||
+	    link->dpcd_caps.branch_fw_revision[1] ||
+	    link->dpcd_caps.dsc_caps.dsc_basic_caps.fields.dsc_support.DSC_PASSTHROUGH_SUPPORT)
+		return true;
+
+	for (i = 0; i < sizeof(link->dpcd_caps.branch_dev_name); i++) {
+		if (link->dpcd_caps.branch_dev_name[i])
+			return true;
+	}
+
+	return false;
+}
+
 bool dc_link_decide_edp_link_settings(struct dc_link *link,
 		struct dc_link_settings *link_setting, uint32_t req_bw)
 {
