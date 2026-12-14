@@ -25,6 +25,8 @@
  *      on the object limit and how many objects are already enqueued
  *    dql_completed - called at completion time to indicate how many objects
  *      were retired from the queue
+ *    dql_completed_batched - used instead of dql_completed by queues that
+ *      retire objects one at a time, batches them for dql_completed
  *
  * The dql implementation does not implement any locking for the dql data
  * structures, the higher layer should provide this.  dql_queued should
@@ -39,6 +41,7 @@
 #ifdef __KERNEL__
 
 #include <linux/bitops.h>
+#include <linux/types.h>
 #include <asm/bug.h>
 
 #define DQL_HIST_LEN		4
@@ -52,6 +55,10 @@ struct dql {
 
 	/* Stall threshold (in jiffies), defined by user */
 	unsigned short	stall_thrs;
+
+	/* Reported to user, written only when a stall is detected */
+	unsigned short	stall_max;		/* Longest stall detected */
+	unsigned long	stall_cnt;		/* Number of stalls */
 
 	unsigned long	history_head;		/* top 58 bits of jiffies */
 	/* stall entries, a bit per entry */
@@ -74,15 +81,21 @@ struct dql {
 	unsigned int	min_limit;		/* Minimum limit */
 	unsigned int	slack_hold_time;	/* Time to measure slack */
 
-	/* Longest stall detected, reported to user */
-	unsigned short	stall_max;
+	/* Completion coalescing, see dql_completed_batched() */
+	unsigned int	coal_pending;		/* Held-back completions */
+	unsigned short	coal_step_shift;	/* log2 of window check step */
+	unsigned short	coal_usecs;		/* Window in us, 0: off */
+	unsigned int	coal_last_flush;	/* Last flush, in ~us */
+
 	unsigned long	last_reap;		/* Last reap (in jiffies) */
-	unsigned long	stall_cnt;		/* Number of stalls */
 };
 
 /* Set some static maximums */
 #define DQL_MAX_OBJECT (UINT_MAX / 16)
 #define DQL_MAX_LIMIT ((UINT_MAX / 2) - DQL_MAX_OBJECT)
+
+/* Maximum coalescing window, bounded by the width of ->coal_usecs */
+#define DQL_COAL_MAX_USECS		USHRT_MAX
 
 /* Populate the bitmap to be processed later in dql_check_stall() */
 static inline void dql_queue_stall(struct dql *dql)
@@ -151,6 +164,36 @@ static inline int dql_avail(const struct dql *dql)
 
 /* Record number of completed objects and recalculate the limit. */
 void dql_completed(struct dql *dql, unsigned int count);
+
+bool __dql_completed_batched(struct dql *dql, unsigned int pending);
+
+/*
+ * Record number of completed objects on a queue that completes objects one at
+ * a time, such as a software queue without a completion interrupt. The objects
+ * are collected and passed to dql_completed() together once ->coal_usecs has
+ * elapsed or more than ->limit are pending, so that the limit is not sized from
+ * a single object.
+ *
+ * Returns true if dql_completed() was called.
+ */
+static inline bool dql_completed_batched(struct dql *dql, unsigned int count)
+{
+	unsigned int shift = READ_ONCE(dql->coal_step_shift);
+	unsigned int old = dql->coal_pending;
+	unsigned int pending = old + count;
+
+	/* Read the clock in __dql_completed_batched() only once per step of
+	 * limit/16 to limit/8 objects, to save cycles. More than ->limit
+	 * pending always goes there and flushes, as the queue may be stopped.
+	 */
+	if (likely((old >> shift) == (pending >> shift) &&
+		   pending <= dql->limit)) {
+		dql->coal_pending = pending;
+		return false;
+	}
+
+	return __dql_completed_batched(dql, pending);
+}
 
 /* Reset dql state */
 void dql_reset(struct dql *dql);
