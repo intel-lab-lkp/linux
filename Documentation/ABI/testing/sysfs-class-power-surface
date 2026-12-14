@@ -109,3 +109,17 @@ Description:
 		controller is known to provide the data.
 
 		Access: Read
+
+What:		/sys/class/power_supply/<supply_name>/dptf/adapter_rating_mw
+Date:		December 2026
+KernelVersion:	7.5
+Contact:	Lars Schellhas van Kisfeld <lars.schellhas-van-kisfeld@schellhasconsulting.de>
+Description:
+		Power rating of the connected adapter, in mW (DPTF ARTG), as
+		reported by the embedded controller. It reads 0 while no adapter
+		is connected (seen on the Surface Book 3). Reading it fails with
+		ENODATA if the embedded controller has no value to give. The
+		attribute is only present on devices whose embedded controller
+		is known to provide the value.
+
+		Access: Read
