@@ -94,6 +94,7 @@
 #include "intel_panel.h"
 #include "intel_pch_display.h"
 #include "intel_pfit.h"
+#include "intel_pipelock.h"
 #include "intel_pps.h"
 #include "intel_psr.h"
 #include "intel_quirks.h"
@@ -7658,6 +7659,12 @@ int intel_dp_compute_config_late(struct intel_encoder *encoder,
 	int ret;
 
 	intel_psr_compute_config_late(intel_dp, crtc_state);
+
+	if (intel_pipelock_enabled(crtc_state)) {
+		crtc_state->infoframes.enable &= ~intel_hdmi_infoframe_enable(DP_SDP_VSC);
+		memset(&crtc_state->infoframes.vsc, 0, sizeof(crtc_state->infoframes.vsc));
+		intel_dp_compute_vsc_sdp(intel_dp, crtc_state, conn_state);
+	}
 
 	ret = intel_dp_sdp_compute_config_late(crtc_state);
 	if (ret)
