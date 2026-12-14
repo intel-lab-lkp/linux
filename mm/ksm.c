@@ -2930,7 +2930,7 @@ no_vmas:
 
 	/* Repeat until we've completed scanning the whole list */
 	mm_slot = ksm_scan.mm_slot;
-	if (mm_slot != &ksm_mm_head)
+	if (!scan_should_start_new_cycle())
 		goto next_mm;
 
 	advisor_stop_scan();
