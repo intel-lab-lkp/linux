@@ -97,10 +97,6 @@
 #include <perf/evlist.h>
 #include <internal/threadmap.h>
 
-#ifdef HAVE_BPF_SKEL
-#include "util/bpf_skel/bperf_cgroup.h"
-#endif
-
 #define DEFAULT_SEPARATOR	" "
 #define FREEZE_ON_SMI_PATH	"bus/event_source/devices/cpu/freeze_on_smi"
 
@@ -2923,12 +2919,15 @@ int cmd_stat(int argc, const char **argv)
 		}
 	}
 #ifdef HAVE_BPF_SKEL
-	if (target.use_bpf && nr_cgroups &&
-	    (evlist__nr_entries(evsel_list) / nr_cgroups) > BPERF_CGROUP__MAX_EVENTS) {
-		pr_warning("Disabling BPF counters due to more events (%d) than the max (%d)\n",
-			   evlist__nr_entries(evsel_list) / nr_cgroups,
-			   BPERF_CGROUP__MAX_EVENTS);
-		target.use_bpf = false;
+	if (target.use_bpf && nr_cgroups) {
+		int max_events = bperf_cgroup__max_events();
+
+		if ((evlist__nr_entries(evsel_list) / nr_cgroups) > max_events) {
+			pr_warning("Disabling BPF counters due to more events (%d) than the max (%d)\n",
+				   evlist__nr_entries(evsel_list) / nr_cgroups,
+				   max_events);
+			target.use_bpf = false;
+		}
 	}
 #endif // HAVE_BPF_SKEL
 	evlist__warn_user_requested_cpus(evsel_list, target.cpu_list);

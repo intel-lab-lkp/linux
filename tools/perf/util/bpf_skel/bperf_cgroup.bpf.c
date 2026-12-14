@@ -441,7 +441,7 @@ __noinline int bperf_process_event_legacy(__u64 base, __u64 idx,
 	struct bperf_cpu_state *state;
 	__u32 zero = 0, cgrp_cnt;
 
-	if (idx >= BPERF_CGROUP__MAX_EVENTS)
+	if (idx >= BPERF_CGROUP__MAX_EVENTS_LEGACY)
 		return 0;
 
 	state = bpf_map_lookup_elem(&cpu_state, &zero);
@@ -458,7 +458,6 @@ __noinline int bperf_process_event_legacy(__u64 base, __u64 idx,
 
 static __always_inline int bperf_cgroup_count(void)
 {
-	register __u32 idx = 0;  /* to have it in a register to pass BPF verifier */
 	__u32 zero = 0;
 	__u32 cpu = bpf_get_smp_processor_id();
 	__u32 base = cpu * num_events;
@@ -478,7 +477,6 @@ static __always_inline int bperf_cgroup_count(void)
 	}
 
 	delta_ena = bperf_cgroup_delta_ena(state);
-	state->anc.cnt = cgrp_cnt;
 
 	/* Snapshot once so begin/end seqlock increments always stay paired. */
 	seqlock = cgrp_cnt && reading;
@@ -487,12 +485,28 @@ static __always_inline int bperf_cgroup_count(void)
 	if (seqlock)
 		begin_cgrp_runtime(state, cgrp_cnt);
 
-	for ( ; idx < BPERF_CGROUP__MAX_EVENTS; idx++) {
-		barrier_var(idx);
-		if (idx == num_events)
-			break;
+	if (bpf_ksym_exists(bpf_iter_num_new)) {
+		int i;
 
-		bperf_process_event_legacy(base, idx, delta_ena);
+		bpf_for(i, 0, num_events) {
+			if ((__u32)i >= BPERF_CGROUP__MAX_EVENTS)
+				break;
+
+			process_event(state, cgrp_cnt, base, (__u32)i,
+				      delta_ena);
+		}
+	} else {
+		__u32 idx;
+
+		state->anc.cnt = cgrp_cnt;
+
+		for (idx = 0; idx < BPERF_CGROUP__MAX_EVENTS_LEGACY; idx++) {
+			barrier_var(idx);
+			if (idx == num_events)
+				break;
+
+			bperf_process_event_legacy(base, idx, delta_ena);
+		}
 	}
 
 	if (cgrp_cnt)

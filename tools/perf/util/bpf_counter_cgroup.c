@@ -15,6 +15,7 @@
 #include <linux/perf_event.h>
 #include <api/fs/fs.h>
 #include <bpf/bpf.h>
+#include <bpf/btf.h>
 #include <perf/bpf_perf.h>
 
 #include "affinity.h"
@@ -75,6 +76,26 @@ static void setup_rodata(struct bperf_cgroup_bpf *sk, int evlist_size)
 	bpf_map__set_max_entries(sk->maps.cgrp_readings, map_size);
 }
 
+int bperf_cgroup__max_events(void)
+{
+	static int max_events;
+
+	if (!max_events) {
+		struct btf *btf = btf__load_vmlinux_btf();
+
+		if (!IS_ERR_OR_NULL(btf) &&
+		    btf__find_by_name_kind(btf, "bpf_iter_num_new",
+					   BTF_KIND_FUNC) > 0)
+			max_events = BPERF_CGROUP__MAX_EVENTS;
+		else
+			max_events = BPERF_CGROUP__MAX_EVENTS_LEGACY;
+
+		if (!IS_ERR_OR_NULL(btf))
+			btf__free(btf);
+	}
+	return max_events;
+}
+
 static void test_max_events_program_load(void)
 {
 #ifndef NDEBUG
@@ -82,19 +103,26 @@ static void test_max_events_program_load(void)
 	 * Test that the program verifies with the maximum number of events. If
 	 * this test fails unfortunately perf needs recompiling with a lower
 	 * BPERF_CGROUP__MAX_EVENTS to avoid BPF verifier issues.
+	 *
+	 * Verification depends only on rodata->num_events and use_cgroup_v2, so
+	 * leave per-CPU/hash maps at minimal max_entries to avoid large
+	 * transient per-CPU allocations when nr_cgroups is high.
 	 */
-	int err, max_events = BPERF_CGROUP__MAX_EVENTS * nr_cgroups;
+	int max_per_cgrp = bperf_cgroup__max_events();
+	int err;
 	struct bperf_cgroup_bpf *test_skel = bperf_cgroup_bpf__open();
 
 	if (!test_skel) {
 		pr_err("Failed to open cgroup skeleton\n");
 		return;
 	}
-	setup_rodata(test_skel, max_events);
+	test_skel->rodata->num_events = max_per_cgrp;
+	if (cgroup_is_v2("perf_event") > 0)
+		test_skel->rodata->use_cgroup_v2 = 1;
 	err = bperf_cgroup_bpf__load(test_skel);
 	if (err) {
 		pr_err("Failed to load cgroup skeleton with max events %d.\n",
-			BPERF_CGROUP__MAX_EVENTS);
+		       max_per_cgrp);
 	}
 	bperf_cgroup_bpf__destroy(test_skel);
 #endif
