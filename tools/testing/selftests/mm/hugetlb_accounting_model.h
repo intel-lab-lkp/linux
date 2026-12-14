@@ -293,6 +293,10 @@ static inline int action_reserve_pages(struct model_system_state *sys,
 	if (nr_pages == 0)
 		return 0;
 
+	if (spool && spool->max_hpages != -1 &&
+	    nr_pages > spool->max_hpages - spool->used)
+		return -ENOMEM;
+
 	if (spool)
 		from_spool = min(nr_pages, spool->available);
 	from_system = nr_pages - from_spool;
