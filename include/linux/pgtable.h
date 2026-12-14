@@ -910,6 +910,33 @@ static inline pte_t get_and_clear_ptes(struct mm_struct *mm, unsigned long addr,
 	return get_and_clear_full_ptes(mm, addr, ptep, nr, 0);
 }
 
+#ifndef restore_ptes
+/**
+ * restore_ptes - Restore a batch of PTEs after clearing them.
+ * @mm: Address space the pages are mapped into.
+ * @addr: Address of the first page in the range.
+ * @ptep: Page table pointer for the first entry.
+ * @pte: Unmodified PTE returned by the matching clear.
+ * @nr: Number of entries to restore.
+ *
+ * Restore the exact range cleared by get_and_clear_ptes() or by
+ * get_and_clear_full_ptes() with full set to 0. Pass the same @mm, @addr,
+ * @ptep and @nr as for the clear. All entries must still be non-present.
+ * Before the clear, the entries must have been identical apart from their
+ * PFNs and young and dirty bits.
+ *
+ * May be overridden by the architecture.
+ *
+ * Context: The caller holds the same page table lock continuously from the
+ * clear through the restore.
+ */
+static inline void restore_ptes(struct mm_struct *mm, unsigned long addr,
+		pte_t *ptep, pte_t pte, unsigned int nr)
+{
+	set_ptes(mm, addr, ptep, pte, nr);
+}
+#endif
+
 #ifndef clear_full_ptes
 /**
  * clear_full_ptes - Clear present PTEs that map consecutive pages of the same

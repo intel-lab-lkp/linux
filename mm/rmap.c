@@ -2390,7 +2390,12 @@ static bool try_to_unmap_one(struct folio *folio, struct vm_area_struct *vma,
 		} else if (folio_test_anon(folio)) {
 			if (!ttu_anon_folio(vma, folio, page, address,
 					    pvmw.pte, pteval, nr_pages)) {
-				set_ptes(mm, address, pvmw.pte, pteval, nr_pages);
+				if (pte_present(pteval))
+					restore_ptes(mm, address, pvmw.pte,
+						     pteval, nr_pages);
+				else
+					set_ptes(mm, address, pvmw.pte, pteval,
+						 nr_pages);
 				goto walk_abort;
 			}
 
