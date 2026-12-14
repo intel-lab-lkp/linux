@@ -296,17 +296,21 @@ void lockdep_assert_cpuset_lock_held(void)
 	lockdep_assert_held(&cpuset_mutex);
 }
 
+static void wait_attach_done_lock(void) __acquires(&cpuset_mutex);
+
 /**
  * cpuset_full_lock - Acquire full protection for cpuset modification
  *
- * Takes both CPU hotplug read lock (cpus_read_lock()) and cpuset mutex
- * to safely modify cpuset data.
+ * Takes cpuset_top_mutex, the CPU hotplug read lock (cpus_read_lock())
+ * and cpuset_mutex, to safely modify cpuset data. Waits for an attach in
+ * progress before it takes cpuset_mutex, so that cpuset_attach() can rely
+ * on what cpuset_can_attach() set up.
  */
 void cpuset_full_lock(void)
 {
 	mutex_lock(&cpuset_top_mutex);
 	cpus_read_lock();
-	mutex_lock(&cpuset_mutex);
+	wait_attach_done_lock();
 }
 
 void cpuset_full_unlock(void)
@@ -1005,7 +1009,13 @@ void rebuild_sched_domains_locked(void)
 
 static void rebuild_sched_domains_cpuslocked(void)
 {
-	mutex_lock(&cpuset_mutex);
+	/*
+	 * Wait for an attach in progress. cpuset_can_attach() reserved the
+	 * deadline bandwidth of the moving tasks in their new root domain.
+	 * cpuset_attach() relies on that reservation. A rebuild of the
+	 * accounting in between would drop it.
+	 */
+	wait_attach_done_lock();
 	rebuild_sched_domains_locked();
 	mutex_unlock(&cpuset_mutex);
 }
@@ -3385,10 +3395,7 @@ ssize_t cpuset_write_resmask(struct kernfs_open_file *of,
 
 	buf = strstrip(buf);
 
-	/* cpuset_mutex acquired in wait_attach_done_lock() */
-	mutex_lock(&cpuset_top_mutex);
-	cpus_read_lock();
-	wait_attach_done_lock();
+	cpuset_full_lock();
 
 	if (!is_cpuset_online(cs))
 		goto out_unlock;
@@ -3520,9 +3527,7 @@ static ssize_t cpuset_partition_write(struct kernfs_open_file *of, char *buf,
 	else
 		return -EINVAL;
 
-	mutex_lock(&cpuset_top_mutex);
-	cpus_read_lock();
-	wait_attach_done_lock();
+	cpuset_full_lock();
 
 	if (is_cpuset_online(cs))
 		retval = update_prstate(cs, val);
