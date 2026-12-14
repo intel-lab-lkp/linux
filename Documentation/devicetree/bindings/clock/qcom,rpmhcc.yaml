@@ -18,6 +18,7 @@ properties:
   compatible:
     oneOf:
       - enum:
+          - qcom,camano-rpmh-clk
           - qcom,eliza-rpmh-clk
           - qcom,glymur-rpmh-clk
           - qcom,halliday-rpmh-clk
