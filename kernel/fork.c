@@ -1083,6 +1083,8 @@ static void mm_init_uprobes_state(struct mm_struct *mm)
 static void mmap_init_lock(struct mm_struct *mm)
 {
 	init_rwsem(&mm->mmap_lock);
+	/* Waiting for mmap_lock can take as long as a page fault. */
+	lockdep_set_wait_type(&mm->mmap_lock, LD_WAIT_FAULT);
 	mm_lock_seqcount_init(mm);
 	rcuwait_init(&mm->vma_writer_wait);
 }
