@@ -2508,8 +2508,11 @@ restore:
 
 		pci_dev_res_restore(dev_res);
 
-		if (pci_claim_resource(dev, i))
+		if (pci_claim_resource(dev, i)) {
+			/* Disable the window left decoding the released range */
+			pci_setup_one_bridge_window(dev, i);
 			continue;
+		}
 
 		if (i < PCI_BRIDGE_RESOURCES) {
 			const char *res_name = pci_resource_name(dev, i);
