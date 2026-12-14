@@ -475,6 +475,10 @@ int crypto_ahash_update(struct ahash_request *req)
 		return 0;
 	}
 
+	/* The fallback takes over the partial block with the state. */
+	if (ahash_request_isvirt(req) && !crypto_ahash_req_virt(tfm))
+		return ahash_do_req_chain(req, &crypto_ahash_alg(tfm)->update);
+
 	if (blen) {
 		memset(req->sg_head, 0, sizeof(req->sg_head[0]));
 		sg_set_buf(req->sg_head, buf, blen);
@@ -540,6 +544,10 @@ int crypto_ahash_finup(struct ahash_request *req)
 	if (!crypto_ahash_alg(tfm)->finup)
 		return ahash_def_finup(req);
 	if (!crypto_ahash_block_only(tfm))
+		return ahash_do_req_chain(req, &crypto_ahash_alg(tfm)->finup);
+
+	/* The fallback takes over the partial block with the state. */
+	if (ahash_request_isvirt(req) && !crypto_ahash_req_virt(tfm))
 		return ahash_do_req_chain(req, &crypto_ahash_alg(tfm)->finup);
 
 	blenp += crypto_ahash_reqsize(tfm) - 1;
