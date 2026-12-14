@@ -2093,7 +2093,7 @@ bfa_fcs_lport_fdmi_build_rhba_pyld(struct bfa_fcs_lport_fdmi_s *fdmi, u8 *pyld)
 		attr->type = cpu_to_be16(FDMI_HBA_ATTRIB_BIOS_VER);
 		templen = sizeof(fcs_hba_attr->bios_ver);
 		memcpy(attr->value, &fcs_hba_attr->bios_ver, templen);
-		templen = fc_roundup(attr->len, sizeof(u32));
+		templen = fc_roundup(templen, sizeof(u32));
 		curr_ptr += sizeof(attr->type) + sizeof(templen) + templen;
 		len += templen;
 		count++;
