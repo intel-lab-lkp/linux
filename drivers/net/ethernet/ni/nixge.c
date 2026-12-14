@@ -241,6 +241,26 @@ static u32 nixge_ctrl_read_reg(struct nixge_priv *priv, off_t offset)
 	readl_poll_timeout((priv)->dma_regs + (addr), (val), (cond), \
 			   (sleep_us), (timeout_us))
 
+static void nixge_tx_skb_unmap(struct nixge_priv *priv,
+			       struct nixge_tx_skb *tx_skb)
+{
+	if (tx_skb->mapping) {
+		if (tx_skb->mapped_as_page)
+			dma_unmap_page(priv->ndev->dev.parent, tx_skb->mapping,
+				       tx_skb->size, DMA_TO_DEVICE);
+		else
+			dma_unmap_single(priv->ndev->dev.parent,
+					 tx_skb->mapping,
+					 tx_skb->size, DMA_TO_DEVICE);
+		tx_skb->mapping = 0;
+	}
+
+	if (tx_skb->skb) {
+		dev_kfree_skb_any(tx_skb->skb);
+		tx_skb->skb = NULL;
+	}
+}
+
 static void nixge_hw_dma_bd_release(struct net_device *ndev)
 {
 	struct nixge_priv *priv = netdev_priv(ndev);
@@ -271,6 +291,12 @@ static void nixge_hw_dma_bd_release(struct net_device *ndev)
 	}
 
 	if (priv->tx_skb) {
+		for (i = 0; i < TX_BD_NUM; i++) {
+			u32 idx = (priv->tx_bd_ci + i) % TX_BD_NUM;
+
+			nixge_tx_skb_unmap(priv, &priv->tx_skb[idx]);
+		}
+
 		devm_kfree(ndev->dev.parent, priv->tx_skb);
 		priv->tx_skb = NULL;
 	}
@@ -438,26 +464,6 @@ static void nixge_handle_link_change(struct net_device *ndev)
 		priv->speed = phydev->speed;
 		priv->duplex = phydev->duplex;
 		phy_print_status(phydev);
-	}
-}
-
-static void nixge_tx_skb_unmap(struct nixge_priv *priv,
-			       struct nixge_tx_skb *tx_skb)
-{
-	if (tx_skb->mapping) {
-		if (tx_skb->mapped_as_page)
-			dma_unmap_page(priv->ndev->dev.parent, tx_skb->mapping,
-				       tx_skb->size, DMA_TO_DEVICE);
-		else
-			dma_unmap_single(priv->ndev->dev.parent,
-					 tx_skb->mapping,
-					 tx_skb->size, DMA_TO_DEVICE);
-		tx_skb->mapping = 0;
-	}
-
-	if (tx_skb->skb) {
-		dev_kfree_skb_any(tx_skb->skb);
-		tx_skb->skb = NULL;
 	}
 }
 
