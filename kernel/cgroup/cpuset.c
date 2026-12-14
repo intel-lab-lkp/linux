@@ -1143,6 +1143,41 @@ static void update_partition_sd_lb(struct cpuset *cs, int old_prs)
 }
 
 /*
+ * Return false if @new_cpus as the CPUs of @cp would take a deadline
+ * task of @cp out of the root domain that counts its bandwidth.
+ * @pending and @leaving are NULL, or describe the rebuild at the end
+ * of the change, as for dl_task_keeps_root_domain(). The caller must
+ * hold rcu_read_lock(). This function drops it and takes it again.
+ */
+static bool dl_tasks_keep_cpus(struct cpuset *cp, const struct cpumask *new_cpus,
+			       const struct cpumask *pending,
+			       const struct cpumask *leaving)
+{
+	struct css_task_iter it;
+	struct task_struct *task;
+	bool keep = true;
+
+	if (!dl_tasks_hold_bw() || !css_tryget_online(&cp->css))
+		return true;
+	rcu_read_unlock();
+
+	css_task_iter_start(&cp->css, 0, &it);
+	while (keep && (task = css_task_iter_next(&it))) {
+		/* The top cpuset leaves the mask of these tasks alone. */
+		if (cp == &top_cpuset &&
+		    (task->flags & (PF_KTHREAD | PF_NO_SETAFFINITY)))
+			continue;
+		keep = dl_task_keeps_root_domain(task, new_cpus, pending,
+						 leaving);
+	}
+	css_task_iter_end(&it);
+
+	rcu_read_lock();
+	css_put(&cp->css);
+	return keep;
+}
+
+/*
  * Set @new_cpus to the effective CPUs that @cp gets. On entry, @new_cpus
  * holds those that @from gets. @from is @cp or one of its ancestors. Work
  * down from the child of @from to @cp, as compute_effective_cpumask() does
@@ -2509,6 +2544,72 @@ static void partition_cpus_change(struct cpuset *cs, struct cpuset *trialcs,
 	}
 }
 
+/*
+ * Set @new_cpus to the effective CPUs that @cp gets if @cs takes the CPUs
+ * of @trialcs. @cp is @cs or one of its descendants.
+ */
+static void trial_effective_cpus(struct cpuset *cp, struct cpuset *cs,
+				 struct cpuset *trialcs, struct cpumask *new_cpus)
+{
+	struct cpuset *parent = parent_cs(cs);
+
+	if (!cpumask_and(new_cpus, trialcs->cpus_allowed, parent->effective_cpus) &&
+	    is_in_v2_mode())
+		cpumask_copy(new_cpus, parent->effective_cpus);
+	effective_cpus_below(cp, cs, new_cpus);
+}
+
+/*
+ * Return false if the CPUs of @trialcs make a deadline task of @cs, or of
+ * a descendant, leave the root domain that counts its bandwidth. A cpuset
+ * can hold CPUs of several root domains: with isolcpus="domain", or on
+ * cgroup v1 with sched_load_balance off. If the task gets only CPUs of
+ * another root domain, it runs there, but that root domain did not admit
+ * it. Only a move to another cpuset may take the task there: the move
+ * asks that root domain for room.
+ *
+ * Valid partition roots and the cpusets below them are not checked here.
+ * This includes @cs if it is one.
+ */
+static bool dl_tasks_keep_root_domain(struct cpuset *cs, struct cpuset *trialcs,
+				      struct cpumask *new_cpus)
+{
+	struct cgroup_subsys_state *pos_css;
+	struct cpuset *cp;
+	bool keep = true;
+
+	if (is_partition_valid(cs) || !dl_tasks_hold_bw())
+		return true;
+	rcu_read_lock();
+	cpuset_for_each_descendant_pre(cp, pos_css, cs) {
+		if (is_partition_valid(cp)) {
+			pos_css = css_rightmost_descendant(pos_css);
+			continue;
+		}
+		trial_effective_cpus(cp, cs, trialcs, new_cpus);
+		/*
+		 * Check a mask that grows too, not only one that shrinks. A
+		 * task whose user affinity holds some new CPUs and none of
+		 * the old ones gets only the new ones.
+		 *
+		 * Skip @cp if its mask stays the same. Skip the cpusets below
+		 * it too, unless @cp is an invalid partition root. Their masks
+		 * stay the same, and update_cpumasks_hier() skips them in the
+		 * same case.
+		 */
+		if (cpumask_equal(cp->effective_cpus, new_cpus)) {
+			if (!cp->partition_root_state)
+				pos_css = css_rightmost_descendant(pos_css);
+			continue;
+		}
+		keep = dl_tasks_keep_cpus(cp, new_cpus, NULL, NULL);
+		if (!keep)
+			break;
+	}
+	rcu_read_unlock();
+	return keep;
+}
+
 /**
  * update_cpumask - update the cpus_allowed mask of a cpuset and all tasks in it
  * @cs: the cpuset to consider
@@ -2540,6 +2641,11 @@ static int update_cpumask(struct cpuset *cs, struct cpuset *trialcs,
 
 	if (alloc_tmpmasks(&tmp))
 		return -ENOMEM;
+
+	if (!dl_tasks_keep_root_domain(cs, trialcs, tmp.new_cpus)) {
+		free_tmpmasks(&tmp);
+		return -EBUSY;
+	}
 
 	/*
 	 * Check all the descendants in update_cpumasks_hier() if
