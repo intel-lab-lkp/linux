@@ -50,6 +50,33 @@ static inline void null_unlock_zone(struct nullb_device *dev,
 		mutex_unlock(&zone->mutex);
 }
 
+/*
+ * Lock and unlock a zone that null_close_imp_open_zone() may close. These
+ * functions must be used only in null_close_imp_open_zone(), which is called
+ * with the zone of the command locked and with zone_res_lock held. The holder
+ * of the zone lock may be waiting for zone_res_lock, so only try to lock the
+ * zone. For devices that are not memory backed, interrupts are already
+ * disabled by the lock of the zone of the command, so they are not enabled
+ * again on unlock. A zone locked with null_trylock_imp_open_zone() must thus
+ * be unlocked with null_unlock_imp_open_zone().
+ */
+static inline bool null_trylock_imp_open_zone(struct nullb_device *dev,
+					      struct nullb_zone *zone)
+{
+	if (!dev->memory_backed)
+		return spin_trylock(&zone->spinlock);
+	return mutex_trylock(&zone->mutex);
+}
+
+static inline void null_unlock_imp_open_zone(struct nullb_device *dev,
+					     struct nullb_zone *zone)
+{
+	if (!dev->memory_backed)
+		spin_unlock(&zone->spinlock);
+	else
+		mutex_unlock(&zone->mutex);
+}
+
 int null_init_zoned_dev(struct nullb_device *dev,
 			struct queue_limits *lim)
 {
@@ -270,7 +297,17 @@ size_t null_zone_valid_read_len(struct nullb *nullb,
 	return (zone->wp - sector) << SECTOR_SHIFT;
 }
 
-static void null_close_imp_open_zone(struct nullb_device *dev)
+/*
+ * Implicitly close an implicitly open zone to free an open zone resource for
+ * the command on @cmd_zone. This is called with @cmd_zone locked and with
+ * zone_res_lock held. The zone to close must be locked to change its
+ * condition, so zones that cannot be locked immediately are skipped. If no
+ * implicitly open zone can be closed, fail with BLK_STS_ZONE_OPEN_RESOURCE, as
+ * a device may do when it does not have enough zone resources for the commands
+ * it is executing.
+ */
+static blk_status_t null_close_imp_open_zone(struct nullb_device *dev,
+					     struct nullb_zone *cmd_zone)
 {
 	struct nullb_zone *zone;
 	unsigned int zno, i;
@@ -285,6 +322,9 @@ static void null_close_imp_open_zone(struct nullb_device *dev)
 		if (zno >= dev->nr_zones)
 			zno = dev->zone_nr_conv;
 
+		if (zone == cmd_zone || !null_trylock_imp_open_zone(dev, zone))
+			continue;
+
 		if (zone->cond == BLK_ZONE_COND_IMP_OPEN) {
 			dev->nr_zones_imp_open--;
 			if (zone->wp == zone->start) {
@@ -293,10 +333,15 @@ static void null_close_imp_open_zone(struct nullb_device *dev)
 				zone->cond = BLK_ZONE_COND_CLOSED;
 				dev->nr_zones_closed++;
 			}
+			null_unlock_imp_open_zone(dev, zone);
 			dev->imp_close_zone_no = zno;
-			return;
+			return BLK_STS_OK;
 		}
+
+		null_unlock_imp_open_zone(dev, zone);
 	}
+
+	return BLK_STS_ZONE_OPEN_RESOURCE;
 }
 
 static blk_status_t null_check_active(struct nullb_device *dev)
@@ -311,7 +356,8 @@ static blk_status_t null_check_active(struct nullb_device *dev)
 	return BLK_STS_ZONE_ACTIVE_RESOURCE;
 }
 
-static blk_status_t null_check_open(struct nullb_device *dev)
+static blk_status_t null_check_open(struct nullb_device *dev,
+				    struct nullb_zone *zone)
 {
 	if (!dev->zone_max_open)
 		return BLK_STS_OK;
@@ -319,10 +365,8 @@ static blk_status_t null_check_open(struct nullb_device *dev)
 	if (dev->nr_zones_exp_open + dev->nr_zones_imp_open < dev->zone_max_open)
 		return BLK_STS_OK;
 
-	if (dev->nr_zones_imp_open) {
-		null_close_imp_open_zone(dev);
-		return BLK_STS_OK;
-	}
+	if (dev->nr_zones_imp_open)
+		return null_close_imp_open_zone(dev, zone);
 
 	return BLK_STS_ZONE_OPEN_RESOURCE;
 }
@@ -355,7 +399,7 @@ static blk_status_t null_check_zone_resources(struct nullb_device *dev,
 			return ret;
 		fallthrough;
 	case BLK_ZONE_COND_CLOSED:
-		return null_check_open(dev);
+		return null_check_open(dev, zone);
 	default:
 		/* Should never be called for other states */
 		WARN_ON(1);
