@@ -1410,11 +1410,11 @@ archprepare: outputmakefile archheaders archscripts scripts include/config/kerne
 prepare0: archprepare
 	$(Q)$(MAKE) $(build)=. prepare $(if $(single-build),,prepare_checks)
 
-modpost_prepare: prepare
+modpost_prepare: prepare0
 	$(Q)$(MAKE) $(build)=scripts/mod
 
 # All the preparing..
-prepare: prepare0
+prepare: prepare0 $(if $(single-build),,modpost_prepare)
 ifdef CONFIG_RUST
 	+$(Q)$(CONFIG_SHELL) $(srctree)/scripts/rust_is_available.sh
 	$(Q)$(MAKE) $(build)=rust
@@ -1750,7 +1750,7 @@ endif
 modules: modules_prepare
 
 # Target to prepare building external modules
-modules_prepare: modpost_prepare
+modules_prepare: prepare modpost_prepare
 	$(Q)$(MAKE) $(build)=scripts scripts/module.lds
 
 endif # CONFIG_MODULES
