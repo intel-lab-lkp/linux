@@ -1372,6 +1372,7 @@ vhost_scsi_handle_vq(struct vhost_scsi *vs, struct vhost_virtqueue *vq)
 	struct iov_iter in_iter, prot_iter, data_iter;
 	u64 tag;
 	u32 exp_data_len, data_direction;
+	size_t data_len;
 	int ret, prot_bytes, c = 0;
 	u16 lun;
 	u8 task_attr;
@@ -1451,12 +1452,24 @@ vhost_scsi_handle_vq(struct vhost_scsi *vs, struct vhost_virtqueue *vq)
 		prot_bytes = 0;
 
 		if (vc.out_size > vc.req_size) {
+			data_len = vc.out_size - vc.req_size;
+			if (unlikely(data_len > U32_MAX)) {
+				vq_err(vq, "Data length %zu exceeds U32_MAX\n",
+				       data_len);
+				goto err;
+			}
 			data_direction = DMA_TO_DEVICE;
-			exp_data_len = vc.out_size - vc.req_size;
+			exp_data_len = data_len;
 			data_iter = vc.out_iter;
 		} else if (vc.in_size > vc.rsp_size) {
+			data_len = vc.in_size - vc.rsp_size;
+			if (unlikely(data_len > U32_MAX)) {
+				vq_err(vq, "Data length %zu exceeds U32_MAX\n",
+				       data_len);
+				goto err;
+			}
 			data_direction = DMA_FROM_DEVICE;
-			exp_data_len = vc.in_size - vc.rsp_size;
+			exp_data_len = data_len;
 
 			iov_iter_init(&in_iter, ITER_DEST, &vq->iov[vc.out], vc.in,
 				      vc.rsp_size + exp_data_len);
