@@ -11,6 +11,7 @@
 #include <linux/string.h>
 #include <linux/zalloc.h>
 #include <errno.h>
+#include <stdlib.h>
 #include <time.h>
 
 #include "../../../util/cpumap.h"
@@ -518,6 +519,11 @@ struct auxtrace_record *arm_spe_recording_init(int *err,
 
 	if (!arm_spe_pmu) {
 		*err = -ENODEV;
+		return NULL;
+	}
+
+	if (setenv("JITDUMP_USE_ARCH_TIMESTAMP", "1", 1)) {
+		*err = -errno;
 		return NULL;
 	}
 

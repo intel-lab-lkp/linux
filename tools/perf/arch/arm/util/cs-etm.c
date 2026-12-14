@@ -909,6 +909,14 @@ struct auxtrace_record *cs_etm_record_init(int *err)
 		goto out;
 	}
 
+#if defined(__aarch64__)
+	/* The JVMTI agent only supports arch timestamps on arm64 */
+	if (setenv("JITDUMP_USE_ARCH_TIMESTAMP", "1", 1)) {
+		*err = -errno;
+		return NULL;
+	}
+#endif
+
 	ptr = zalloc(sizeof(struct cs_etm_recording));
 	if (!ptr) {
 		*err = -ENOMEM;
