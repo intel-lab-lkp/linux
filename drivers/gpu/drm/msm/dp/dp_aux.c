@@ -454,6 +454,9 @@ static ssize_t msm_dp_aux_transfer(struct drm_dp_aux *msm_dp_aux,
 			break;
 		case DP_AUX_ERR_TOUT:
 			ret = -ETIMEDOUT;
+			/* A hardware timeout can leave the AUX controller stuck too */
+			if (msm_dp_aux_should_reset(aux))
+				msm_dp_aux_reset(aux);
 			break;
 		}
 	}
