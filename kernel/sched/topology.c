@@ -3430,6 +3430,15 @@ static void partition_sched_domains_locked(int ndoms_new, cpumask_var_t doms_new
 		n = ndoms_new;
 	}
 
+	/*
+	 * Before CPUs leave their root domains, record an active CPU for
+	 * each departed deadline task whose recorded CPU is inactive.
+	 * dl_rebuild_rd_accounting() below uses it. Without cpusets, that
+	 * function does nothing.
+	 */
+	if (IS_ENABLED(CONFIG_CPUSETS))
+		dl_bw_rebuild_begin();
+
 	/* Destroy deleted domains: */
 	for (i = 0; i < ndoms_cur; i++) {
 		for (j = 0; j < n && !new_topology; j++) {
