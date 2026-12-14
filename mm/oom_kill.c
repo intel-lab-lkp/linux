@@ -988,12 +988,13 @@ static void __oom_kill_process(struct task_struct *victim, const char *message)
 
 /*
  * Kill provided task unless it's secured by setting
- * oom_score_adj to OOM_SCORE_ADJ_MIN.
+ * oom_score_adj to OOM_SCORE_ADJ_MIN.  Killing a vfork() child would kill
+ * the process whose mm it is on, which may not be in this memcg.
  */
 static int oom_kill_memcg_member(struct task_struct *task, void *message)
 {
 	if (task->signal->oom_score_adj != OOM_SCORE_ADJ_MIN &&
-	    !is_global_init(task)) {
+	    !is_global_init(task) && !in_vfork(task)) {
 		get_task_struct(task);
 		__oom_kill_process(task, message);
 	}
@@ -1139,7 +1140,7 @@ bool out_of_memory(struct oom_control *oc)
 
 	if (!is_memcg_oom(oc) && sysctl_oom_kill_allocating_task &&
 	    current->mm && !oom_unkillable_task(current) &&
-	    oom_cpuset_eligible(current, oc) &&
+	    oom_cpuset_eligible(current, oc) && !in_vfork(current) &&
 	    current->signal->oom_score_adj != OOM_SCORE_ADJ_MIN) {
 		get_task_struct(current);
 		oc->chosen = current;
