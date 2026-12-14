@@ -204,8 +204,8 @@ static int kvm_sbi_ext_sta_set_reg(struct kvm_vcpu *vcpu, unsigned long reg_num,
 
 			new_shmem = ((gpa_t)value << 32);
 			new_shmem |= lo;
-		} else if (value != 0) {
-			return -EINVAL;
+		} else {
+			return value ? -EINVAL : 0;
 		}
 		break;
 	default:
