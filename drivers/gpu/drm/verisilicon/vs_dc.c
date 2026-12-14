@@ -28,7 +28,7 @@ static const struct of_device_id vs_dc_driver_dt_match[] = {
 };
 MODULE_DEVICE_TABLE(of, vs_dc_driver_dt_match);
 
-static irqreturn_t vs_dc_irq_handler(int irq, void *private)
+irqreturn_t vs_dc_irq_handler(int irq, void *private)
 {
 	struct vs_dc *dc = private;
 	u32 irqs;
@@ -152,16 +152,9 @@ static int vs_dc_probe(struct platform_device *pdev)
 		}
 	}
 
-	ret = devm_request_irq(dev, irq, vs_dc_irq_handler, 0,
-			       dev_name(dev), dc);
-	if (ret) {
-		dev_err(dev, "can't request irq\n");
-		goto err_rst_assert;
-	}
-
 	dev_set_drvdata(dev, dc);
 
-	ret = vs_drm_initialize(dc, pdev);
+	ret = vs_drm_initialize(dc, pdev, irq);
 	if (ret)
 		goto err_rst_assert;
 

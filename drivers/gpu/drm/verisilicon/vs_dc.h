@@ -10,6 +10,7 @@
 #define _VS_DC_H_
 
 #include <linux/clk.h>
+#include <linux/irqreturn.h>
 #include <linux/regmap.h>
 #include <linux/reset.h>
 
@@ -34,5 +35,7 @@ struct vs_dc {
 	struct vs_drm_dev *drm_dev;
 	struct vs_chip_identity identity;
 };
+
+irqreturn_t vs_dc_irq_handler(int irq, void *private);
 
 #endif /* _VS_DC_H_ */

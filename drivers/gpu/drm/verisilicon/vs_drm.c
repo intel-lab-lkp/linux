@@ -5,6 +5,7 @@
 
 #include <linux/aperture.h>
 #include <linux/dma-mapping.h>
+#include <linux/interrupt.h>
 #include <linux/platform_device.h>
 #include <linux/module.h>
 #include <linux/regmap.h>
@@ -82,7 +83,7 @@ static void vs_mode_config_init(struct drm_device *drm)
 	drm->mode_config.helper_private = &vs_mode_config_helper_funcs;
 }
 
-int vs_drm_initialize(struct vs_dc *dc, struct platform_device *pdev)
+int vs_drm_initialize(struct vs_dc *dc, struct platform_device *pdev, int irq)
 {
 	struct device *dev = &pdev->dev;
 	struct vs_drm_dev *vdrm;
@@ -131,6 +132,13 @@ int vs_drm_initialize(struct vs_dc *dc, struct platform_device *pdev)
 	drm_kms_helper_poll_init(drm);
 
 	drm_mode_config_reset(drm);
+
+	ret = devm_request_irq(dev, irq, vs_dc_irq_handler, 0,
+			       dev_name(dev), dc);
+	if (ret) {
+		dev_err(dev, "can't request irq\n");
+		goto err_fini_poll;
+	}
 
 	ret = drm_dev_register(drm, 0);
 	if (ret)

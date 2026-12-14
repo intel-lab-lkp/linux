@@ -20,7 +20,7 @@ struct vs_drm_dev {
 	struct vs_crtc *crtcs[VSDC_MAX_OUTPUTS];
 };
 
-int vs_drm_initialize(struct vs_dc *dc, struct platform_device *pdev);
+int vs_drm_initialize(struct vs_dc *dc, struct platform_device *pdev, int irq);
 void vs_drm_finalize(struct vs_dc *dc);
 void vs_drm_shutdown_handler(struct vs_dc *dc);
 void vs_drm_handle_irq(struct vs_dc *dc, u32 irqs);
