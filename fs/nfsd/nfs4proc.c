@@ -2062,9 +2062,6 @@ nfsd4_interssc_connect(struct nl4_server *nss, struct svc_rqst *rqstp,
 	snprintf(raw_data, raw_len, NFSD42_INTERSSC_MOUNTOPS, ipaddr);
 
 	status = nfserr_nodev;
-	type = get_fs_type("nfs");
-	if (!type)
-		goto out_free_rawdata;
 
 	/* Set the server:<export> for the vfs_kern_mount call */
 	dev_name = kzalloc(len + 5, GFP_KERNEL);
@@ -2077,6 +2074,13 @@ nfsd4_interssc_connect(struct nl4_server *nss, struct svc_rqst *rqstp,
 		goto out_free_devname;
 	if ((*nsui)->nsui_vfsmount)
 		goto out_done;
+
+	type = get_fs_type("nfs");
+	if (!type) {
+		status = nfserr_nodev;
+		nfsd4_ssc_cancel_dul(nn, *nsui);
+		goto out_free_devname;
+	}
 
 	/* Use an 'internal' mount: SB_KERNMOUNT -> MNT_INTERNAL */
 	ss_mnt = vfs_kern_mount(type, SB_KERNMOUNT, dev_name, raw_data);
