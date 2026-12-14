@@ -2368,9 +2368,11 @@ static int bpf_out_neigh_v4(struct net *net, struct sk_buff *skb,
 
 	rcu_read_lock();
 	if (!nh && netif_is_l3_master(dev)) {
+		static const __be32 inaddr_any = htonl(INADDR_ANY);
+
 		/* The route leads to another device, this one looks it up again */
 		skb_dst_drop(skb);
-		neigh = ip_neigh_gw4(dev, htonl(INADDR_ANY));
+		neigh = ip_neigh_gw4(dev, &inaddr_any);
 	} else if (!nh) {
 		struct rtable *rt = skb_rtable(skb);
 
@@ -2383,7 +2385,7 @@ static int bpf_out_neigh_v4(struct net *net, struct sk_buff *skb,
 		neigh = ip_neigh_gw6(dev, &nh->ipv6_nh);
 		is_v6gw = true;
 	} else if (nh->nh_family == AF_INET) {
-		neigh = ip_neigh_gw4(dev, nh->ipv4_nh);
+		neigh = ip_neigh_gw4(dev, &nh->ipv4_nh);
 	} else {
 		rcu_read_unlock();
 		goto out_drop;
