@@ -2265,14 +2265,17 @@ static int ibmvscsi_probe(struct vio_dev *vdev, const struct vio_device_id *id)
 		goto init_crq_failed;
 	}
 
+	rc = initialize_event_pool(&hostdata->pool, max_events, hostdata);
+	if (rc != 0) {
+		dev_err(&vdev->dev, "couldn't initialize event pool\n");
+		goto kill_kthread;
+	}
+
 	rc = ibmvscsi_init_crq_queue(&hostdata->queue, hostdata, max_events);
 	if (rc != 0 && rc != H_RESOURCE) {
 		dev_err(&vdev->dev, "couldn't initialize crq. rc=%d\n", rc);
+		release_event_pool(&hostdata->pool, hostdata);
 		goto kill_kthread;
-	}
-	if (initialize_event_pool(&hostdata->pool, max_events, hostdata) != 0) {
-		dev_err(&vdev->dev, "couldn't initialize event pool\n");
-		goto init_pool_failed;
 	}
 
 	host->max_lun = IBMVSCSI_MAX_LUN;
@@ -2329,7 +2332,6 @@ static int ibmvscsi_probe(struct vio_dev *vdev, const struct vio_device_id *id)
 	scsi_remove_host(hostdata->host);
       add_host_failed:
 	release_event_pool(&hostdata->pool, hostdata);
-      init_pool_failed:
 	ibmvscsi_release_crq_queue(&hostdata->queue, hostdata, max_events);
       kill_kthread:
       kthread_stop(hostdata->work_thread);
