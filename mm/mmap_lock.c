@@ -456,8 +456,34 @@ static bool vma_rcu_iter_may_have_skipped(const struct vma_rcu_iter *rvmi,
 	       !vma_range_is_empty(rvmi->mm, from, to);
 }
 
-struct vm_area_struct *lock_next_vma(struct vma_rcu_iter *rvmi,
-				     unsigned long from_addr)
+/**
+ * trylock_next_vma() - Read-lock the next VMA without falling back to
+ * the mmap lock.
+ * @rvmi: the RCU VMA iterator, see vma_rcu_iter_init()
+ * @from_addr: the address to continue from, normally the end of the previously
+ *             returned VMA
+ *
+ * Finds the first VMA which ends above @from_addr and read-locks it, confirming
+ * that no VMA between @from_addr and the returned one could have been missed
+ * due to concurrent modification of the address space.
+ *
+ * Never sleeps and never takes the mmap lock, so it is usable where
+ * lock_next_vma() is not. In exchange the caller has to deal with the
+ * cases which that function resolves by taking the mmap lock.
+ *
+ * Context: The RCU read lock must be held.
+ *
+ * Return: The read-locked VMA, NULL if there are no more VMAs, or
+ *
+ * ERR_PTR(-EBUSY) if the next VMA is write-locked, or ERR_PTR(-EOVERFLOW) if it
+ * has too many readers. The iterator is left at that VMA, so the caller may
+ * skip it by continuing from vma_rcu_iter_last_end().
+ *
+ * ERR_PTR(-EAGAIN) if the address space changed during the lookup in a way
+ * which could have made it miss a VMA. The caller should repeat the call.
+ */
+struct vm_area_struct *trylock_next_vma(struct vma_rcu_iter *rvmi,
+					unsigned long from_addr)
 {
 	struct mm_struct *mm = rvmi->mm;
 	struct vma_iterator *vmi = rvmi->vmi;
@@ -472,11 +498,11 @@ retry:
 	}
 	vma = vma_next(vmi);
 	if (!vma) {
-		/* No reason to fallback if nothing left in range. */
+		/* We are done if there is nothing left in the range. */
 		if (!vma_rcu_iter_may_have_skipped(rvmi, from_addr, ULONG_MAX))
 			return NULL;
 
-		goto fallback;
+		return ERR_PTR(-EAGAIN);
 	}
 
 	vma = vma_start_read(mm, vma);
@@ -492,12 +518,14 @@ retry:
 			goto retry;
 		}
 
-		goto fallback;
+		return vma;
 	}
 
 	/* Verify the vma is not behind the last search position. */
-	if (unlikely(from_addr >= vma->vm_end))
-		goto fallback;
+	if (unlikely(from_addr >= vma->vm_end)) {
+		vma_end_read(vma);
+		return ERR_PTR(-EAGAIN);
+	}
 
 	/*
 	 * vma can be ahead of the last search position but we need to verify
@@ -506,16 +534,27 @@ retry:
 	 * not be there.
 	 */
 	if (from_addr < vma->vm_start &&
-	    vma_rcu_iter_may_have_skipped(rvmi, from_addr, vma->vm_start - 1))
-		goto fallback;
+	    vma_rcu_iter_may_have_skipped(rvmi, from_addr, vma->vm_start - 1)) {
+		vma_end_read(vma);
+		return ERR_PTR(-EAGAIN);
+	}
 
 	return vma;
+}
 
-fallback:
+struct vm_area_struct *lock_next_vma(struct vma_rcu_iter *rvmi,
+				     unsigned long from_addr)
+{
+	struct vma_iterator *vmi = rvmi->vmi;
+	struct vm_area_struct *vma;
+
+	vma = trylock_next_vma(rvmi, from_addr);
+	if (!IS_ERR(vma))
+		return vma;
+
+	/* Wait for the writers to finish by taking the mmap lock. */
 	rcu_read_unlock();
-	if (!IS_ERR_OR_NULL(vma))
-		vma_end_read(vma);
-	vma = lock_next_vma_under_mmap_lock(mm, vmi, from_addr);
+	vma = lock_next_vma_under_mmap_lock(rvmi->mm, vmi, from_addr);
 	rcu_read_lock();
 	/* Reinitialize the iterator after re-entering rcu read section */
 	vma_iter_set(vmi, IS_ERR_OR_NULL(vma) ? from_addr : vma->vm_end);

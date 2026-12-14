@@ -549,6 +549,18 @@ static inline void vma_rcu_iter_init(struct vma_rcu_iter *rvmi,
  */
 struct vm_area_struct *lock_next_vma(struct vma_rcu_iter *rvmi,
 				     unsigned long from_addr);
+struct vm_area_struct *trylock_next_vma(struct vma_rcu_iter *rvmi,
+					unsigned long from_addr);
+
+/*
+ * The end of the range occupied by the VMA the iterator looked at last. Meant
+ * for skipping a VMA which trylock_next_vma() could not lock.
+ */
+static inline unsigned long
+vma_rcu_iter_last_end(const struct vma_rcu_iter *rvmi)
+{
+	return rvmi->vmi->mas.last + 1;
+}
 
 static inline void vma_assert_can_modify(struct vm_area_struct *vma)
 {
