@@ -533,6 +533,7 @@ int __sched_setscheduler(struct task_struct *p,
 	int queue_flags = DEQUEUE_SAVE | DEQUEUE_MOVE | DEQUEUE_NOCLOCK;
 	struct rq *rq;
 	bool dl_locked = false;
+	unsigned int dl_cpu;
 
 	/* The pi code expects interrupts enabled */
 	BUG_ON(pi && in_interrupt());
@@ -647,6 +648,7 @@ recheck:
 		goto unlock;
 	}
 change:
+	dl_cpu = nr_cpu_ids;
 
 	if (user) {
 #ifdef CONFIG_RT_GROUP_SCHED
@@ -664,15 +666,28 @@ change:
 #endif /* CONFIG_RT_GROUP_SCHED */
 		if (dl_bandwidth_enabled() && dl_policy(policy) &&
 				!(attr->sched_flags & SCHED_FLAG_SUGOV)) {
-			struct root_domain *rd = rcu_dereference_root_domain(rq->rd);
+			struct root_domain *rd;
+			cpumask_t *span;
+
+			/*
+			 * Test the root domain in which @p will run. A
+			 * sleeping task can still be on a CPU of another
+			 * root domain. Pass the CPU to sched_dl_overflow(),
+			 * so that it admits @p in the same root domain. CPU
+			 * hotplug changes cpu_active() without the rq lock. A
+			 * second call could pick another CPU.
+			 */
+			dl_cpu = dl_task_admit_cpu(p);
+			rd = rcu_dereference_root_domain(cpu_rq(dl_cpu)->rd);
+			span = rd->span;
 
 			/*
 			 * Don't allow tasks with an affinity mask smaller than
 			 * the entire root_domain to become SCHED_DEADLINE. We
 			 * will also fail if there's no bandwidth available.
 			 */
-			if (!cpumask_subset(rd->span, &p->cpus_mask) ||
-			    rq->rd->dl_bw.bw == 0) {
+			if (!cpumask_subset(span, &p->cpus_mask) ||
+			    rd->dl_bw.bw == 0) {
 				retval = -EPERM;
 				goto unlock;
 			}
@@ -766,7 +781,7 @@ change:
 	 */
 	if (!(attr->sched_flags & SCHED_FLAG_KEEP_PARAMS) &&
 	    (dl_policy(policy) || task_has_dl_policy(p)) &&
-	    sched_dl_overflow(p, policy, attr)) {
+	    sched_dl_overflow(p, policy, attr, dl_cpu)) {
 		retval = -EBUSY;
 		goto unlock;
 	}
@@ -1209,6 +1224,8 @@ SYSCALL_DEFINE4(sched_getattr, pid_t, pid, struct sched_attr __user *, uattr,
 
 int dl_task_check_affinity(struct task_struct *p, const struct cpumask *mask)
 {
+	unsigned int cpu;
+
 	/*
 	 * If the task isn't a deadline task or admission control is
 	 * disabled then we don't care about affinity changes.
@@ -1228,9 +1245,13 @@ int dl_task_check_affinity(struct task_struct *p, const struct cpumask *mask)
 	 * if admission test is enabled, we only admit -deadline
 	 * tasks allowed to run on all the CPUs in the task's
 	 * root_domain.
+	 *
+	 * That is the root domain in which @p will run. dl_task_admit_cpu()
+	 * gives a CPU of it, as for sched_setattr().
 	 */
+	cpu = dl_task_admit_cpu(p);
 	guard(rcu)();
-	if (!cpumask_subset(rcu_dereference_root_domain(task_rq(p)->rd)->span, mask))
+	if (!cpumask_subset(rcu_dereference_root_domain(cpu_rq(cpu)->rd)->span, mask))
 		return -EBUSY;
 
 	return 0;

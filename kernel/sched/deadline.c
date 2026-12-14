@@ -3714,19 +3714,37 @@ static unsigned int dl_task_root_domain_cpu(struct task_struct *p)
 }
 
 /*
- * Return a CPU of the root domain that admits new parameters for @p, in
- * sched_dl_overflow(). It is the CPU recorded with the bandwidth of a
- * deadline task, if that bandwidth is counted and not 0. Else it is the
- * CPU @p is on. The caller holds the rq lock of @p. It also holds
- * cpuset_mutex, or dl_accounting_mutex without cpusets. So no rebuild
- * writes the record meanwhile.
+ * Return a CPU of the root domain in which @p will run, to admit new
+ * parameters for @p. A sleeping task can still be on a CPU out of its
+ * mask, or offline. So for a deadline task whose bandwidth is counted
+ * and not 0, return the CPU recorded with it. Else return the CPU of @p
+ * if it is active and in its mask. Else return an active CPU of that
+ * mask, or the CPU of @p if the mask has none.
+ *
+ * sched_setattr() holds the rq lock of @p. It also holds cpuset_mutex, or
+ * dl_accounting_mutex without cpusets. So no rebuild writes the record
+ * meanwhile. sched_setaffinity() holds the rq lock of @p, and may hold
+ * neither mutex. A rebuild can then write the record while it is read,
+ * but a rebuild writes only valid CPUs. On arm64, compat_elf_check_arch()
+ * holds no lock at all. A policy change or a release of the bandwidth can
+ * then write -1 meanwhile. So read the record once.
  */
 static unsigned int dl_task_admit_cpu(struct task_struct *p)
 {
-	if (task_has_dl_policy(p) && p->dl.dl_bw && p->dl.dl_bw_cpu >= 0 &&
-	    p->dl.dl_bw_gen == dl_bw_gen)
-		return p->dl.dl_bw_cpu;
-	return task_cpu(p);
+	int rec = READ_ONCE(p->dl.dl_bw_cpu);
+	unsigned int cpu;
+
+	if (task_has_dl_policy(p) && READ_ONCE(p->dl.dl_bw) && rec >= 0 &&
+	    READ_ONCE(p->dl.dl_bw_gen) == READ_ONCE(dl_bw_gen))
+		return rec;
+	cpu = task_cpu(p);
+	if (!cpumask_test_cpu(cpu, &p->cpus_mask) || !cpu_active(cpu)) {
+		unsigned int other = cpumask_first_and(cpu_active_mask, &p->cpus_mask);
+
+		if (other < nr_cpu_ids)
+			cpu = other;
+	}
+	return cpu;
 }
 
 static void set_cpus_allowed_dl(struct task_struct *p,
@@ -4402,9 +4420,12 @@ void sched_dl_do_global(void)
  * allocated bandwidth to reflect the new situation.
  *
  * This function is called while holding p's rq->lock.
+ *
+ * @admit_cpu is the CPU whose root domain the span check of
+ * __sched_setscheduler() tested, or nr_cpu_ids if it tested none.
  */
 int sched_dl_overflow(struct task_struct *p, int policy,
-		      const struct sched_attr *attr)
+		      const struct sched_attr *attr, unsigned int admit_cpu)
 {
 	u64 period = attr->sched_period ?: attr->sched_deadline;
 	u64 runtime = attr->sched_runtime;
@@ -4434,7 +4455,7 @@ int sched_dl_overflow(struct task_struct *p, int policy,
 	 */
 	counted = task_has_dl_policy(p) && p->dl.dl_bw_cpu >= 0 &&
 		  p->dl.dl_bw_gen == dl_bw_gen;
-	cpu = dl_task_admit_cpu(p);
+	cpu = admit_cpu < nr_cpu_ids ? admit_cpu : dl_task_admit_cpu(p);
 	dl_b = dl_bw_of(cpu);
 
 	/*
