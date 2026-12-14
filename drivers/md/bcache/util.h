@@ -358,7 +358,7 @@ struct time_stats {
 
 void bch_time_stats_update(struct time_stats *stats, uint64_t time);
 
-static inline unsigned int local_clock_us(void)
+static inline u64 local_clock_us(void)
 {
 	return local_clock() >> 10;
 }

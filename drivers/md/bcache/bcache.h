@@ -702,7 +702,7 @@ struct cache_set {
 	struct journal		journal;
 
 #define CONGESTED_MAX		1024
-	unsigned int		congested_last_us;
+	u64			congested_last_us;
 	atomic_t		congested;
 
 	/* The rest of this all shows up in sysfs */
@@ -743,7 +743,7 @@ struct cache_set {
 };
 
 struct bbio {
-	unsigned int		submit_time_us;
+	u64			submit_time_us;
 	union {
 		struct bkey	key;
 		uint64_t	_pad[3];

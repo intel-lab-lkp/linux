@@ -329,7 +329,8 @@ unsigned int bch_get_congested(const struct cache_set *c)
 	    !c->congested_write_threshold_us)
 		return 0;
 
-	i = (local_clock_us() - c->congested_last_us) / 1024;
+	i = min_t(s64, div_s64(local_clock_us() - c->congested_last_us, 1024),
+		  INT_MAX);
 	if (i < 0)
 		return 0;
 
