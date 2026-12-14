@@ -7858,20 +7858,31 @@ unsigned long perf_misc_flags(struct perf_event *event,
 unsigned long perf_instruction_pointer(struct perf_event *event,
 				       struct pt_regs *regs)
 {
+	unsigned long ip;
+	bool user;
+
+	if (should_sample_guest(event)) {
+		ip = perf_guest_get_ip();
+		user = perf_guest_state() & PERF_GUEST_USER;
+	} else {
+		ip = perf_arch_instruction_pointer(regs);
+		user = user_mode(regs);
+	}
+
 	/*
 	 * Hardware skid can lead to a scenario where a PMI is
 	 * delivered after the CPU has already entered kernel mode.
 	 * In that case, user-space sampling must not expose kernel
 	 * register state.
+	 *
+	 * A user mode IP can still be a kernel address: a debug trap
+	 * can be taken right after a jump to a kernel address, and a
+	 * guest picks its own IPs.  Hide those as well.
 	 */
-	if (should_sample_guest(event)) {
-		return event->attr.exclude_kernel &&
-		       !(perf_guest_state() & PERF_GUEST_USER) ?
-			0 : perf_guest_get_ip();
-	}
+	if (event->attr.exclude_kernel && (!user || ip >= TASK_SIZE_MAX))
+		return 0;
 
-	return event->attr.exclude_kernel && !user_mode(regs) ?
-		0 : perf_arch_instruction_pointer(regs);
+	return ip;
 }
 
 u64 __weak perf_reg_value(struct pt_regs *regs, int idx)
