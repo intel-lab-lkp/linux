@@ -377,6 +377,12 @@ static void do_idle(void)
 	smp_mb__after_atomic();
 
 	/*
+	 * Account the pending iowait vtime before the queued wakeups below
+	 * wake up the iowait tasks and decrement rq->nr_iowait.
+	 */
+	vtime_flush_iowait();
+
+	/*
 	 * RCU relies on this call to be done outside of an RCU read-side
 	 * critical section.
 	 */

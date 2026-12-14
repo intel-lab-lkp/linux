@@ -684,6 +684,8 @@ asmlinkage __visible void __softirq_entry __do_softirq(void)
  */
 void irq_enter_rcu(void)
 {
+	bool idle_irq;
+
 	__irq_enter_raw();
 
 	/*
@@ -693,9 +695,13 @@ void irq_enter_rcu(void)
 	 */
 	hrtimer_rearm_deferred();
 
-	if (tick_nohz_full_cpu(smp_processor_id()) ||
-	    (is_idle_task(current) && (irq_count() == HARDIRQ_OFFSET)))
+	idle_irq = is_idle_task(current) && irq_count() == HARDIRQ_OFFSET;
+	if (tick_nohz_full_cpu(smp_processor_id()) || idle_irq)
 		tick_irq_enter();
+
+	/* Account pending iowait before the IRQ can wake the waiting tasks. */
+	if (idle_irq)
+		vtime_flush_iowait();
 
 	account_hardirq_enter(current);
 }

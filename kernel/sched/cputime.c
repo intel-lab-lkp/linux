@@ -966,6 +966,22 @@ static void __vtime_account_idle(struct vtime *vtime)
 	account_idle_time(get_vtime_delta(vtime));
 }
 
+void vtime_flush_iowait(void)
+{
+	struct vtime *vtime = &current->vtime;
+	unsigned long flags;
+
+	if (!vtime_generic_enabled_this_cpu() || vtime->state != VTIME_IDLE ||
+	    !cpu_has_iowait(smp_processor_id()))
+		return;
+
+	local_irq_save(flags);
+	write_seqcount_begin(&vtime->seqcount);
+	__vtime_account_idle(vtime);
+	write_seqcount_end(&vtime->seqcount);
+	local_irq_restore(flags);
+}
+
 void vtime_task_switch_generic(struct task_struct *prev)
 {
 	struct vtime *vtime = &prev->vtime;
