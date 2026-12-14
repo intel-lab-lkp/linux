@@ -2652,6 +2652,102 @@ static int amdgpu_ttm_fill_mem(struct amdgpu_device *adev,
 	return 0;
 }
 
+static void amdgpu_ttm_emit_fill(struct amdgpu_device *adev,
+				 struct amdgpu_ib *ib, u64 addr, u64 size,
+				 u32 max_bytes)
+{
+	while (size) {
+		u32 len = min_t(u64, size, max_bytes);
+
+		amdgpu_emit_fill_buffer(adev, ib, 0, addr, len);
+		addr += len;
+		size -= len;
+	}
+}
+
+/*
+ * Fill the dirty ranges of the VRAM @block inside [start, start + size)
+ * with one job. If they need more fill packets than fit in one IB pool
+ * slot, fill the whole range instead. @fence is set to NULL if nothing
+ * in the range is dirty.
+ */
+static int amdgpu_ttm_fill_dirty(struct amdgpu_device *adev,
+				 struct amdgpu_ttm_buffer_entity *entity,
+				 struct gpu_buddy_block *block,
+				 u64 start, u64 size,
+				 struct dma_resv *resv,
+				 struct dma_fence **fence,
+				 u64 k_job_id)
+{
+	const struct amdgpu_buffer_funcs *funcs = adev->mman.buffer_funcs;
+	struct gpu_buddy *mm = &adev->mman.vram_mgr.mm;
+	unsigned int num_packets, max_packets, num_dw;
+	u64 range_start, range_end, base, end;
+	struct gpu_dirty_range range;
+	struct amdgpu_job *job;
+	bool fill_window;
+	u32 max_bytes;
+	int r;
+
+	*fence = NULL;
+
+	base = amdgpu_ttm_domain_start(adev, TTM_PL_VRAM);
+	end = start + size;
+	max_bytes = ALIGN_DOWN(funcs->fill_max_bytes, SZ_256);
+	max_packets = SZ_256 / (funcs->fill_num_dw * 4);
+
+	/* Count the fill packets, stop once they exceed one IB pool slot */
+	num_packets = 0;
+	gpu_buddy_for_each_dirty_range(mm, block, &range) {
+		range_start = max(range.start, start);
+		range_end = min(range.end, end);
+		if (range_start >= range_end)
+			continue;
+
+		num_packets += DIV_ROUND_UP_ULL(range_end - range_start,
+						max_bytes);
+		if (num_packets > max_packets)
+			break;
+	}
+
+	if (!num_packets)
+		return 0;
+
+	/* Too many packets for one IB pool slot, fill the whole window */
+	fill_window = false;
+	if (num_packets > max_packets) {
+		num_packets = DIV_ROUND_UP_ULL(size, max_bytes);
+		fill_window = true;
+	}
+
+	num_dw = ALIGN(num_packets * funcs->fill_num_dw, 8);
+	r = amdgpu_ttm_prepare_job(adev, entity, num_dw, resv,
+				   false, &job, k_job_id);
+	if (r)
+		return r;
+
+	if (fill_window) {
+		/* Fill the whole window */
+		amdgpu_ttm_emit_fill(adev, &job->ibs[0], base + start, size,
+				     max_bytes);
+	} else {
+		/* Fill only the dirty ranges inside the window */
+		gpu_buddy_for_each_dirty_range(mm, block, &range) {
+			range_start = max(range.start, start);
+			range_end = min(range.end, end);
+			if (range_start >= range_end)
+				continue;
+
+			amdgpu_ttm_emit_fill(adev, &job->ibs[0],
+					     base + range_start,
+					     range_end - range_start, max_bytes);
+		}
+	}
+
+	*fence = amdgpu_ttm_job_submit(adev, entity, job, num_dw);
+	return 0;
+}
+
 /**
  * amdgpu_ttm_clear_buffer - fill a buffer with 0
  * @entity: entity to use
@@ -2685,7 +2781,7 @@ int amdgpu_ttm_clear_buffer(struct amdgpu_ttm_buffer_entity *entity,
 	mutex_lock(&entity->lock);
 	while (dst.remaining) {
 		struct dma_fence *next;
-		uint64_t cur_size, to;
+		u64 cur_size, to;
 
 		if (consider_clear_status && amdgpu_res_cleared(&dst)) {
 			amdgpu_res_next(&dst, dst.size);
@@ -2695,19 +2791,35 @@ int amdgpu_ttm_clear_buffer(struct amdgpu_ttm_buffer_entity *entity,
 		/* Never fill more than 256MiB at once to avoid timeouts */
 		cur_size = min(dst.size, 256ULL << 20);
 
-		r = amdgpu_ttm_map_buffer(entity, &bo->tbo, bo->tbo.resource, &dst,
-					  0, false, &cur_size, &to, &vm_needs_flush, false);
+		/* Only clear the dirty parts of a partially clear block */
+		if (consider_clear_status && dst.mem_type == TTM_PL_VRAM) {
+			r = amdgpu_ttm_fill_dirty(adev, entity, dst.node,
+						  dst.start, cur_size, resv,
+						  &next, k_job_id);
+		} else {
+			r = amdgpu_ttm_map_buffer(entity, &bo->tbo,
+						  bo->tbo.resource, &dst, 0,
+						  false, &cur_size, &to,
+						  &vm_needs_flush, false);
+			if (r)
+				goto error;
+
+			r = amdgpu_ttm_fill_mem(adev, entity,
+						0, to, cur_size, resv,
+						&next, vm_needs_flush, k_job_id);
+		}
 		if (r)
 			goto error;
 
-		r = amdgpu_ttm_fill_mem(adev, entity,
-					0, to, cur_size, resv,
-					&next, vm_needs_flush, k_job_id);
-		if (r)
-			goto error;
+		if (next) {
+			dma_fence_put(fence);
+			fence = next;
+		}
 
-		dma_fence_put(fence);
-		fence = next;
+		/* The dirty ranges of a block are not needed once it is cleared */
+		if (consider_clear_status && dst.mem_type == TTM_PL_VRAM &&
+		    cur_size == dst.size)
+			gpu_buddy_block_free_dirty_ranges(dst.node);
 
 		amdgpu_res_next(&dst, cur_size);
 	}
