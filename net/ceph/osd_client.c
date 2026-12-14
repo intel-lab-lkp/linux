@@ -1545,7 +1545,8 @@ static bool target_should_be_paused(struct ceph_osd_client *osdc,
 	WARN_ON(pi->id != t->target_oloc.pool);
 	return ((t->flags & CEPH_OSD_FLAG_READ) && pauserd) ||
 	       ((t->flags & CEPH_OSD_FLAG_WRITE) && pausewr) ||
-	       (osdc->osdmap->epoch < osdc->epoch_barrier);
+	       (osdc->osdmap->epoch < osdc->epoch_barrier) ||
+	       osdc->osdmap_invalid;
 }
 
 static int pick_random_replica(const struct ceph_osds *acting)
@@ -1640,11 +1641,8 @@ static enum calc_target_result calc_target(struct ceph_osd_client *osdc,
 
 	t->epoch = osdc->osdmap->epoch;
 	pi = ceph_pg_pool_by_id(osdc->osdmap, t->base_oloc.pool);
-	if (!pi) {
-		t->osd = CEPH_HOMELESS_OSD;
-		ct_res = CALC_TARGET_POOL_DNE;
-		goto out;
-	}
+	if (!pi)
+		goto pool_dne;
 
 	force_resend = target_force_resend(osdc, t, pi);
 
@@ -1658,11 +1656,8 @@ static enum calc_target_result calc_target(struct ceph_osd_client *osdc,
 			t->target_oloc.pool = pi->write_tier;
 
 		pi = ceph_pg_pool_by_id(osdc->osdmap, t->target_oloc.pool);
-		if (!pi) {
-			t->osd = CEPH_HOMELESS_OSD;
-			ct_res = CALC_TARGET_POOL_DNE;
-			goto out;
-		}
+		if (!pi)
+			goto pool_dne;
 
 		/*
 		 * The monitor bumps the resend epoch of the pool whose
@@ -1765,6 +1760,18 @@ static enum calc_target_result calc_target(struct ceph_osd_client *osdc,
 		ct_res = CALC_TARGET_NEED_RESEND;
 	else
 		ct_res = CALC_TARGET_NO_ACTION;
+	goto out;
+
+pool_dne:
+	/*
+	 * Forget the mapping as well, as for a new target.  A pool that
+	 * is missing only from an invalid map (see osdmap_invalid) comes
+	 * back with the full map, and the request must then be sent
+	 * again, also if its PG still maps to the same OSDs.
+	 */
+	t->osd = CEPH_HOMELESS_OSD;
+	ceph_osds_init(&t->acting);
+	ct_res = CALC_TARGET_POOL_DNE;
 
 out:
 	dout("%s t %p -> %d%d%d%d ct_res %d osd%d\n", __func__, t, unpaused,
@@ -2416,6 +2423,7 @@ static void send_request(struct ceph_osd_request *req)
 static void maybe_request_map(struct ceph_osd_client *osdc)
 {
 	bool continuous = false;
+	u32 epoch;
 
 	verify_osdc_locked(osdc);
 	WARN_ON(!osdc->osdmap->epoch);
@@ -2429,8 +2437,10 @@ static void maybe_request_map(struct ceph_osd_client *osdc)
 		dout("%s osdc %p onetime\n", __func__, osdc);
 	}
 
-	if (ceph_monc_want_map(&osdc->client->monc, CEPH_SUB_OSDMAP,
-			       osdc->osdmap->epoch + 1, continuous))
+	/* epoch 0 asks for the latest full map */
+	epoch = osdc->osdmap_invalid ? 0 : osdc->osdmap->epoch + 1;
+	if (ceph_monc_want_map(&osdc->client->monc, CEPH_SUB_OSDMAP, epoch,
+			       continuous))
 		ceph_monc_renew_subs(&osdc->client->monc);
 }
 
@@ -2463,9 +2473,11 @@ again:
 	if (osdc->abort_err) {
 		dout("req %p abort_err %d\n", req, osdc->abort_err);
 		err = osdc->abort_err;
-	} else if (osdc->osdmap->epoch < osdc->epoch_barrier) {
-		dout("req %p epoch %u barrier %u\n", req, osdc->osdmap->epoch,
-		     osdc->epoch_barrier);
+	} else if (osdc->osdmap->epoch < osdc->epoch_barrier ||
+		   osdc->osdmap_invalid) {
+		dout("req %p epoch %u barrier %u invalid %d\n", req,
+		     osdc->osdmap->epoch, osdc->epoch_barrier,
+		     osdc->osdmap_invalid);
 		req->r_t.paused = true;
 		maybe_request_map(osdc);
 	} else if ((req->r_flags & CEPH_OSD_FLAG_WRITE) &&
@@ -2658,15 +2670,18 @@ void ceph_osdc_abort_requests(struct ceph_osd_client *osdc, int err)
 	dout("%s osdc %p err %d\n", __func__, osdc, err);
 	down_write(&osdc->lock);
 	for_each_request(osdc, abort_fn, &err);
-	osdc->abort_err = err;
+	WRITE_ONCE(osdc->abort_err, err);
 	up_write(&osdc->lock);
+
+	/* for ceph_osdc_wait_map_valid() */
+	wake_up_all(&osdc->client->auth_wq);
 }
 EXPORT_SYMBOL(ceph_osdc_abort_requests);
 
 void ceph_osdc_clear_abort_err(struct ceph_osd_client *osdc)
 {
 	down_write(&osdc->lock);
-	osdc->abort_err = 0;
+	WRITE_ONCE(osdc->abort_err, 0);
 	up_write(&osdc->lock);
 }
 EXPORT_SYMBOL(ceph_osdc_clear_abort_err);
@@ -2743,6 +2758,19 @@ static void check_pool_dne(struct ceph_osd_request *req)
 
 	verify_osdc_wrlocked(osdc);
 	WARN_ON(!map->epoch);
+
+	/*
+	 * An invalid map may lack the pool only because the incremental
+	 * that failed to apply did not get to it, while its epoch is
+	 * already the one the monitor reports as the latest.  Decide
+	 * once the full map has replaced it: scan_requests() gets back
+	 * here then.
+	 */
+	if (osdc->osdmap_invalid) {
+		dout("%s req %p tid %llu map invalid\n", __func__, req,
+		     req->r_tid);
+		return;
+	}
 
 	if (req->r_attempts) {
 		/*
@@ -3387,6 +3415,13 @@ static void check_linger_pool_dne(struct ceph_osd_linger_request *lreq)
 	verify_osdc_wrlocked(osdc);
 	WARN_ON(!map->epoch);
 
+	/* see check_pool_dne() */
+	if (osdc->osdmap_invalid) {
+		dout("%s lreq %p linger_id %llu map invalid\n", __func__,
+		     lreq, lreq->linger_id);
+		return;
+	}
+
 	if (lreq->register_gen) {
 		lreq->map_dne_bound = map->epoch;
 		dout("%s lreq %p linger_id %llu pool disappeared\n", __func__,
@@ -3578,6 +3613,16 @@ static void handle_timeout(struct work_struct *work)
 
 	if (atomic_read(&osdc->num_homeless) || !list_empty(&slow_osds))
 		maybe_request_map(osdc);
+
+	/*
+	 * Ask for the full map again if the last one could not be
+	 * decoded either, once per tick rather than right away, so a
+	 * map that keeps failing does not turn into a request loop.
+	 */
+	if (osdc->osdmap_invalid) {
+		maybe_request_map(osdc);
+		ceph_monc_renew_subs(&osdc->client->monc);
+	}
 
 	while (!list_empty(&slow_osds)) {
 		struct ceph_osd *osd = list_first_entry(&slow_osds,
@@ -4135,14 +4180,16 @@ static int handle_one_map(struct ceph_osd_client *osdc,
 				WARN_ON(pi->was_full);
 		}
 
-		if (osdc->osdmap->epoch &&
-		    osdc->osdmap->epoch + 1 < newmap->epoch) {
+		if ((osdc->osdmap->epoch &&
+		     osdc->osdmap->epoch + 1 < newmap->epoch) ||
+		    osdc->osdmap_invalid) {
 			WARN_ON(incremental);
 			skipped_map = true;
 		}
 
 		ceph_osdmap_destroy(osdc->osdmap);
 		osdc->osdmap = newmap;
+		WRITE_ONCE(osdc->osdmap_invalid, false);
 	}
 
 	was_full &= !ceph_osdmap_flag(osdc, CEPH_OSDMAP_FULL);
@@ -4185,6 +4232,14 @@ static void kick_requests(struct ceph_osd_client *osdc,
 			ct_res = calc_target(osdc, &req->r_t, false);
 			if (ct_res == CALC_TARGET_POOL_DNE) {
 				erase_request(need_resend, req);
+				/*
+				 * Link it to the homeless OSD, so that it is
+				 * scanned again if check_pool_dne() does not
+				 * complete it.
+				 */
+				link_request(lookup_create_osd(osdc,
+							       req->r_t.osd,
+							       true), req);
 				check_pool_dne(req);
 			}
 		}
@@ -4259,14 +4314,27 @@ void ceph_osdc_handle_map(struct ceph_osd_client *osdc, struct ceph_msg *msg)
 		epoch = ceph_decode_32(&p);
 		maplen = ceph_decode_32(&p);
 		ceph_decode_need(&p, end, maplen, bad);
-		if (osdc->osdmap->epoch &&
+		if (osdc->osdmap->epoch && !osdc->osdmap_invalid &&
 		    osdc->osdmap->epoch + 1 == epoch) {
 			dout("applying incremental map %u len %d\n",
 			     epoch, maplen);
 			err = handle_one_map(osdc, p, p + maplen, true,
 					     &need_resend, &need_resend_linger);
-			if (err)
+			if (err) {
+				/*
+				 * The map may have been changed in part,
+				 * and a repeat of this epoch would not be
+				 * applied: stop routing requests with it
+				 * until a full map replaces it.  This is
+				 * done for any error, also for one hit
+				 * before the map was changed.
+				 */
+				pr_err("osdc failed to apply incremental map %u, requesting a full map\n",
+				       epoch);
+				WRITE_ONCE(osdc->osdmap_invalid, true);
+				maybe_request_map(osdc);
 				goto bad;
+			}
 			handled_incremental = true;
 		} else {
 			dout("ignoring incremental map %u len %d\n",
@@ -4289,7 +4357,9 @@ void ceph_osdc_handle_map(struct ceph_osd_client *osdc, struct ceph_msg *msg)
 		if (nr_maps > 1) {
 			dout("skipping non-latest full map %u len %d\n",
 			     epoch, maplen);
-		} else if (osdc->osdmap->epoch >= epoch) {
+		} else if (osdc->osdmap->epoch > epoch ||
+			   (osdc->osdmap->epoch == epoch &&
+			    !osdc->osdmap_invalid)) {
 			dout("skipping full map %u len %d, "
 			     "older than our %u\n", epoch, maplen,
 			     osdc->osdmap->epoch);
@@ -4320,9 +4390,15 @@ done:
 
 	kick_requests(osdc, &need_resend, &need_resend_linger);
 
-	ceph_osdc_abort_on_full(osdc);
-	ceph_monc_got_map(&osdc->client->monc, CEPH_SUB_OSDMAP,
-			  osdc->osdmap->epoch);
+	/*
+	 * Keep asking for the full map while the current one is invalid,
+	 * and do not take FULL flags from it either.
+	 */
+	if (!osdc->osdmap_invalid) {
+		ceph_osdc_abort_on_full(osdc);
+		ceph_monc_got_map(&osdc->client->monc, CEPH_SUB_OSDMAP,
+				  osdc->osdmap->epoch);
+	}
 	up_write(&osdc->lock);
 	wake_up_all(&osdc->client->auth_wq);
 	return;
@@ -5231,6 +5307,38 @@ void ceph_osdc_flush_completions(struct ceph_osd_client *osdc)
 	flush_workqueue(osdc->completion_wq);
 }
 EXPORT_SYMBOL(ceph_osdc_flush_completions);
+
+/*
+ * Wait until the map is valid (see osdmap_invalid), i.e. until the full
+ * map that replaces an invalid one is installed.  For those who decide
+ * something from the map outside of a request: its pools and flags
+ * cannot be trusted before.
+ *
+ * Returns 0 if the map is valid, the abort error if requests are being
+ * aborted (see ceph_osdc_abort_requests()), -ETIMEDOUT or -ERESTARTSYS
+ * otherwise.  The map can turn invalid again right after.
+ */
+int ceph_osdc_wait_map_valid(struct ceph_osd_client *osdc,
+			     unsigned long timeout)
+{
+	long ret;
+	int err;
+
+	might_sleep();
+	ret = wait_event_interruptible_timeout(osdc->client->auth_wq,
+					       !READ_ONCE(osdc->osdmap_invalid) ||
+					       READ_ONCE(osdc->abort_err),
+					       ceph_timeout_jiffies(timeout));
+	if (ret < 0)
+		return ret;
+
+	if (!READ_ONCE(osdc->osdmap_invalid))
+		return 0;
+
+	err = READ_ONCE(osdc->abort_err);
+	return err ?: -ETIMEDOUT;
+}
+EXPORT_SYMBOL(ceph_osdc_wait_map_valid);
 
 void ceph_osdc_maybe_request_map(struct ceph_osd_client *osdc)
 {
