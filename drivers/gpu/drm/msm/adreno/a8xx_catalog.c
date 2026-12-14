@@ -1662,6 +1662,11 @@ static const struct adreno_info a8xx_gpus[] = {
 			{ 388, 1 },
 			{ 357, 2 },
 			{ 284, 3 },
+			{ 325, 4 },
+			{ 249, 5 },
+			{ 225, 6 },
+			{ 202, 7 },
+			{ 193, 8 },
 		),
 		.snapshot_block_list = &glymur_snapshot_block_list,
 	}, {
