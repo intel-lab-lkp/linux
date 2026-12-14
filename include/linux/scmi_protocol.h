@@ -738,6 +738,8 @@ struct scmi_powercap_info {
  *				enabled it will also trigger, transparently, a
  *				proper update of the power thresholds configured
  *				in the SCMI backend server.
+ *				V3+ of this protocol can receive MAI-change
+ *				notifications without non-zero thresholds.
  * @measurements_threshold_get: get the currently configured low and high power
  *				thresholds used when registering callbacks for
  *				notification POWERCAP_MEASUREMENTS_NOTIFY.
@@ -1138,5 +1140,6 @@ struct scmi_powercap_meas_changed_report {
 	unsigned int	agent_id;
 	unsigned int	domain_id;
 	unsigned int	power;
+	unsigned int	mai;
 };
 #endif /* _LINUX_SCMI_PROTOCOL_H */
