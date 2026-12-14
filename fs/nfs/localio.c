@@ -40,6 +40,7 @@ struct nfs_local_kiocb {
 	struct work_struct	work;
 	void (*aio_complete_work)(struct work_struct *);
 	struct nfsd_file	*localio;
+	bool			marked_written;
 	/* Begin mostly DIO-specific members */
 	size_t                  end_len;
 	short int		end_iter_index;
@@ -958,6 +959,15 @@ static void nfs_local_write_done(struct nfs_local_kiocb *iocb)
 
 	if (status < 0)
 		nfs_reset_boot_verifier(hdr->inode);
+
+	/*
+	 * A delegation with delegated timestamps can be granted during the
+	 * write, after nfs_local_call_write() looked, and keep the write
+	 * from setting the times.
+	 */
+	if (unlikely(!iocb->marked_written &&
+		     (READ_ONCE(iocb->kiocb.ki_filp->f_mode) & FMODE_NOCMTIME)))
+		nfs_to->nfsd_file_mark_written(iocb->localio);
 }
 
 static inline void nfs_local_write_iocb_done(struct nfs_local_kiocb *iocb)
@@ -997,6 +1007,15 @@ static void nfs_local_call_write(struct work_struct *work)
 	int n_iters;
 
 	current->flags |= PF_LOCAL_THROTTLE | PF_MEMALLOC_NOIO;
+
+	/*
+	 * A delegation with delegated timestamps keeps writes through this
+	 * file from setting the times. Tell nfsd, so that it sets them if
+	 * the delegation is revoked or returned without them.
+	 */
+	iocb->marked_written = READ_ONCE(filp->f_mode) & FMODE_NOCMTIME;
+	if (unlikely(iocb->marked_written))
+		nfs_to->nfsd_file_mark_written(iocb->localio);
 
 	file_start_write(filp);
 	n_iters = atomic_read(&iocb->n_iters);
