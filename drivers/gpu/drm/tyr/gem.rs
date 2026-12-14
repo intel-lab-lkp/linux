@@ -19,6 +19,7 @@ use kernel::{
     page::PAGE_SIZE,
     prelude::*,
     sync::aref::ARef, //
+    uapi,             //
 };
 
 use crate::{
@@ -69,6 +70,11 @@ impl gem::DriverObject for BoData {
 /// Type alias for Tyr GEM buffer objects.
 pub(crate) type Bo = gem::shmem::Object<BoData>;
 
+/// Returns whether a BO should be mapped write-combine.
+pub(crate) fn should_map_wc(flags: u32) -> bool {
+    flags & uapi::drm_panthor_bo_flags_DRM_PANTHOR_BO_WB_MMAP == 0
+}
+
 /// Create a new GEM buffer object.
 #[expect(dead_code)]
 pub(crate) fn new_object(
@@ -87,7 +93,7 @@ pub(crate) fn new_object(
         ddev,
         aligned_size,
         shmem::ObjectConfig {
-            map_wc: true,
+            map_wc: should_map_wc(flags),
             parent_resv_obj: None,
         },
         BoCreateArgs { flags },
