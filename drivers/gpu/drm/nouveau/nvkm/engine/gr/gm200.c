@@ -221,26 +221,34 @@ gm200_gr = {
 int
 gm200_gr_load(struct gf100_gr *gr, int ver, const struct gf100_gr_fwif *fwif)
 {
+	struct nvkm_subdev *subdev = &gr->base.engine.subdev;
 	int ret;
 
-	ret = nvkm_acr_lsfw_load_bl_inst_data_sig(&gr->base.engine.subdev,
-						  &gr->fecs.falcon,
+	ret = nvkm_acr_lsfw_load_bl_inst_data_sig(subdev, &gr->fecs.falcon,
 						  NVKM_ACR_LSF_FECS,
 						  "gr/fecs_", ver, fwif->fecs);
 	if (ret)
 		return ret;
 
-	ret = nvkm_acr_lsfw_load_bl_inst_data_sig(&gr->base.engine.subdev,
-						  &gr->gpccs.falcon,
+	ret = nvkm_acr_lsfw_load_bl_inst_data_sig(subdev, &gr->gpccs.falcon,
 						  NVKM_ACR_LSF_GPCCS,
 						  "gr/gpccs_", ver,
 						  fwif->gpccs);
 	if (ret)
-		return ret;
+		goto err_fecs;
+
+	ret = gk20a_gr_load_sw(gr, "gr/", ver);
+	if (ret)
+		goto err_gpccs;
 
 	gr->firmware = true;
+	return 0;
 
-	return gk20a_gr_load_sw(gr, "gr/", ver);
+err_gpccs:
+	nvkm_acr_lsfw_remove(subdev->device->acr, NVKM_ACR_LSF_GPCCS);
+err_fecs:
+	nvkm_acr_lsfw_remove(subdev->device->acr, NVKM_ACR_LSF_FECS);
+	return ret;
 }
 
 MODULE_FIRMWARE("nvidia/gm200/gr/fecs_bl.bin");

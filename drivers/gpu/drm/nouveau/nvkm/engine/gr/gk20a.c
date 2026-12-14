@@ -287,19 +287,46 @@ gk20a_gr_load_net(struct gf100_gr *gr, const char *path, const char *name, int v
 
 	ret = load(&blob, ppack);
 	nvkm_blob_dtor(&blob);
-	return 0;
+	return ret;
 }
 
 int
 gk20a_gr_load_sw(struct gf100_gr *gr, const char *path, int ver)
 {
-	if (gk20a_gr_load_net(gr, path, "sw_nonctx", ver, gk20a_gr_av_to_init, &gr->sw_nonctx) ||
-	    gk20a_gr_load_net(gr, path, "sw_ctx", ver, gk20a_gr_aiv_to_init, &gr->sw_ctx) ||
-	    gk20a_gr_load_net(gr, path, "sw_bundle_init", ver, gk20a_gr_av_to_init, &gr->bundle) ||
-	    gk20a_gr_load_net(gr, path, "sw_method_init", ver, gk20a_gr_av_to_method, &gr->method))
-		return -ENOENT;
+	int ret;
+
+	ret = gk20a_gr_load_net(gr, path, "sw_nonctx", ver,
+				gk20a_gr_av_to_init, &gr->sw_nonctx);
+	if (ret)
+		return ret;
+
+	ret = gk20a_gr_load_net(gr, path, "sw_ctx", ver,
+				gk20a_gr_aiv_to_init, &gr->sw_ctx);
+	if (ret)
+		goto err_nonctx;
+
+	ret = gk20a_gr_load_net(gr, path, "sw_bundle_init", ver,
+				gk20a_gr_av_to_init, &gr->bundle);
+	if (ret)
+		goto err_ctx;
+
+	ret = gk20a_gr_load_net(gr, path, "sw_method_init", ver,
+				gk20a_gr_av_to_method, &gr->method);
+	if (ret)
+		goto err_bundle;
 
 	return 0;
+
+err_bundle:
+	vfree(gr->bundle);
+	gr->bundle = NULL;
+err_ctx:
+	vfree(gr->sw_ctx);
+	gr->sw_ctx = NULL;
+err_nonctx:
+	vfree(gr->sw_nonctx);
+	gr->sw_nonctx = NULL;
+	return ret;
 }
 
 #if IS_ENABLED(CONFIG_ARCH_TEGRA_124_SOC) || IS_ENABLED(CONFIG_ARCH_TEGRA_132_SOC)
