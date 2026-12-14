@@ -1138,6 +1138,7 @@ static void process_write(struct rtrs_srv_con *con,
 	struct rtrs_srv_op *id;
 
 	size_t data_len, usr_len;
+	__le16 raw_usr_len;
 	void *data;
 	int ret;
 
@@ -1147,7 +1148,14 @@ static void process_write(struct rtrs_srv_con *con,
 			     rtrs_srv_state_str(srv_path->state));
 		return;
 	}
-	usr_len = le16_to_cpu(req->usr_len);
+	/*
+	 * Copy usr_len out of the client-writable chunk once; off may be
+	 * unaligned, so avoid READ_ONCE() on req directly.
+	 */
+	memcpy(&raw_usr_len, &req->usr_len, sizeof(raw_usr_len));
+	/* Keep the compiler from reloading usr_len from the chunk. */
+	barrier();
+	usr_len = le16_to_cpu(raw_usr_len);
 	if (usr_len > off) {
 		pr_debug("rtrs-srv: Invalid usr_len %zu > off %u\n", usr_len, off);
 		return;
@@ -1188,14 +1196,20 @@ static void process_io_req(struct rtrs_srv_con *con, void *msg,
 {
 	struct rtrs_path *s = con->c.path;
 	struct rtrs_srv_path *srv_path = to_srv_path(s);
-	struct rtrs_msg_rdma_hdr *hdr;
+	struct rtrs_msg_rdma_hdr hdr;
 	unsigned int type;
 
 	ib_dma_sync_single_for_cpu(srv_path->s.dev->ib_dev,
 				   srv_path->dma_addr[id],
 				   max_chunk_size, DMA_BIDIRECTIONAL);
-	hdr = msg;
-	type = le16_to_cpu(hdr->type);
+	/*
+	 * Copy the header out of the client-writable chunk once; off may be
+	 * unaligned, so avoid READ_ONCE() on msg directly.
+	 */
+	memcpy(&hdr, msg, sizeof(hdr));
+	/* Keep the compiler from reloading type from the chunk. */
+	barrier();
+	type = le16_to_cpu(hdr.type);
 
 	switch (type) {
 	case RTRS_MSG_WRITE:
