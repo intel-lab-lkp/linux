@@ -3414,19 +3414,26 @@ static void cpuset_attach(struct cgroup_taskset *tset)
 	 * and mems. In that case, we can optimize out by skipping the task
 	 * iteration and the destination cpuset list is iterated to set
 	 * old_mems_allowed.
+	 *
+	 * Tasks in top_cpuset get task_cpu_possible_mask() instead of active
+	 * CPUs, so don't skip if top_cpuset is the source or destination (it
+	 * is on an attach list only then) and not all possible CPUs are active.
 	 */
-	if (cpuset_v2() && !attach_ctx.cpus_updated && !attach_ctx.mems_updated) {
+	if (cpuset_v2() && !attach_ctx.cpus_updated && !attach_ctx.mems_updated &&
+	    (!llist_on_list(&top_cpuset.attach_node) ||
+	     cpumask_equal(cpu_possible_mask, cpu_active_mask))) {
 		llist_for_each_entry(cs, dst_cs_head.first, attach_node)
 			cs->old_mems_allowed = attach_ctx.nodemask_to;
 		goto out;
 	}
 
 	cgroup_taskset_for_each(task, css, tset)
-		cpuset_attach_task(cs, task);
+		cpuset_attach_task(css_cs(css), task);
 
 	if (attach_ctx.task_work_queued)
 		schedule_flush_migrate_mm();
-	cs->old_mems_allowed = attach_ctx.nodemask_to;
+	llist_for_each_entry(cs, dst_cs_head.first, attach_node)
+		cs->old_mems_allowed = attach_ctx.nodemask_to;
 out:
 	clear_attach_data(&src_cs_head, false);
 	clear_attach_data(&dst_cs_head, false);
