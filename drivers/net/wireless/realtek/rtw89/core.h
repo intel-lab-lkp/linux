@@ -8400,6 +8400,8 @@ rtw89_raw_write8_mask(struct rtw89_dev *rtwdev, u32 addr, u32 mask, u8 data)
 {
 	u8 orig, set;
 
+	data <<= __ffs(mask);
+
 	orig = rtw89_read8(rtwdev, addr);
 	set = (orig & ~mask) | (data & mask);
 	rtw89_raw_write8(rtwdev, addr, set);
@@ -8409,6 +8411,8 @@ static inline void
 rtw89_raw_write16_mask(struct rtw89_dev *rtwdev, u32 addr, u32 mask, u16 data)
 {
 	u16 orig, set;
+
+	data <<= __ffs(mask);
 
 	orig = rtw89_read16(rtwdev, addr);
 	set = (orig & ~mask) | (data & mask);
@@ -8420,6 +8424,8 @@ rtw89_raw_write32_mask(struct rtw89_dev *rtwdev, u32 addr, u32 mask, u32 data)
 {
 	u32 orig, set;
 
+	data <<= __ffs(mask);
+
 	orig = rtw89_read32(rtwdev, addr);
 	set = (orig & ~mask) | (data & mask);
 	rtw89_raw_write32(rtwdev, addr, set);
@@ -8428,33 +8434,25 @@ rtw89_raw_write32_mask(struct rtw89_dev *rtwdev, u32 addr, u32 mask, u32 data)
 static inline void
 rtw89_write32_mask(struct rtw89_dev *rtwdev, u32 addr, u32 mask, u32 data)
 {
-	u32 shift = __ffs(mask);
-
 	WARN(addr & 0x3, "should be 4-byte aligned, addr = 0x%08x\n", addr);
 
-	rtwdev->io->write32_mask(rtwdev, addr, mask, (data << shift) & mask);
+	rtwdev->io->write32_mask(rtwdev, addr, mask, data);
 }
 
 static inline void
 rtw89_write16_mask(struct rtw89_dev *rtwdev, u32 addr, u32 mask, u16 data)
 {
-	u32 shift;
-
 	mask &= 0xffff;
-	shift = __ffs(mask);
 
-	rtwdev->io->write16_mask(rtwdev, addr, mask, (data << shift) & mask);
+	rtwdev->io->write16_mask(rtwdev, addr, mask, data);
 }
 
 static inline void
 rtw89_write8_mask(struct rtw89_dev *rtwdev, u32 addr, u32 mask, u8 data)
 {
-	u32 shift;
-
 	mask &= 0xff;
-	shift = __ffs(mask);
 
-	rtwdev->io->write8_mask(rtwdev, addr, mask, (data << shift) & mask);
+	rtwdev->io->write8_mask(rtwdev, addr, mask, data);
 }
 
 static inline u32
