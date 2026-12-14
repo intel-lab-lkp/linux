@@ -192,12 +192,12 @@ fiemap_prep() helper::
   int fiemap_prep(struct inode *inode, struct fiemap_extent_info *fieinfo,
 		  u64 start, u64 *len, u32 supported_flags);
 
-The struct fieinfo should be passed in as received from ioctl_fiemap(). The
+The struct fieinfo should be passed in as received from vfs_fiemap(). The
 set of fiemap flags which the fs understands should be passed via fs_flags. If
 fiemap_prep finds invalid user flags, it will place the bad values in
 fieinfo->fi_flags and return -EBADR. If the file system gets -EBADR, from
 fiemap_prep(), it should immediately exit, returning that error back to
-ioctl_fiemap().  Additionally the range is validate against the supported
+vfs_fiemap().  Additionally the range is validate against the supported
 maximum file size.
 
 
@@ -213,5 +213,14 @@ automatically be set from specific flags on behalf of the calling file
 system so that the userspace API is not broken.
 
 fiemap_fill_next_extent() returns 0 on success, and 1 when the
-user-supplied fm_extents array is full. If an error is encountered
-while copying the extent to user memory, -EFAULT will be returned.
+extent array is full.
+
+The extents are not written to user memory while ->fiemap runs. They are
+collected in a kernel buffer of one page and copied to the user-supplied
+fm_extents array after ->fiemap returned, so a page fault in that array
+never happens under the locks of the file system. If the user-supplied
+array is larger than the kernel buffer, ->fiemap is called again for the
+range behind the last extent it reported until the array is full, the
+range is exhausted or an extent with FIEMAP_EXTENT_LAST was reported.
+FIEMAP_FLAG_SYNC and FIEMAP_FLAG_CACHE are only passed to the first call.
+An extent can't be changed once it was passed to fiemap_fill_next_extent().

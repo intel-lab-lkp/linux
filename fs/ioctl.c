@@ -30,6 +30,9 @@
 /* So that the fiemap access checks can't overflow on 32 bit machines. */
 #define FIEMAP_MAX_EXTENTS	(UINT_MAX / sizeof(struct fiemap_extent))
 
+/* A page of extents is mapped at a time and then copied to userspace. */
+#define FIEMAP_BATCH_EXTENTS	(PAGE_SIZE / sizeof(struct fiemap_extent))
+
 /**
  * vfs_ioctl - call filesystem specific ioctl methods
  * @filp:	open file to invoke ioctl method on
@@ -102,17 +105,18 @@ static int ioctl_fibmap(struct file *filp, int __user *p)
  * @flags:	FIEMAP_EXTENT flags that describe this extent
  *
  * Called from file system ->fiemap callback. Will populate extent
- * info as passed in via arguments and copy to user memory. On
- * success, extent count on fieinfo is incremented.
+ * info as passed in via arguments and store it in the extent array of
+ * @fieinfo. The extent count on fieinfo is incremented. The extent is
+ * final once it has been passed in. It will be copied to user memory
+ * after ->fiemap returned.
  *
- * Returns 0 on success, -errno on error, 1 if this was the last
- * extent that will fit in user array.
+ * Returns 0 on success, 1 if this was the last extent that will fit
+ * in the extent array.
  */
 int fiemap_fill_next_extent(struct fiemap_extent_info *fieinfo, u64 logical,
 			    u64 phys, u64 len, u32 flags)
 {
-	struct fiemap_extent extent;
-	struct fiemap_extent __user *dest = fieinfo->fi_extents_start;
+	struct fiemap_extent *extent;
 
 	/* only count the extents */
 	if (fieinfo->fi_extents_max == 0) {
@@ -134,17 +138,13 @@ int fiemap_fill_next_extent(struct fiemap_extent_info *fieinfo, u64 logical,
 	if (flags & SET_NOT_ALIGNED_FLAGS)
 		flags |= FIEMAP_EXTENT_NOT_ALIGNED;
 
-	memset(&extent, 0, sizeof(extent));
-	extent.fe_logical = logical;
-	extent.fe_physical = phys;
-	extent.fe_length = len;
-	extent.fe_flags = flags;
+	extent = &fieinfo->fi_extents_start[fieinfo->fi_extents_mapped++];
+	memset(extent, 0, sizeof(*extent));
+	extent->fe_logical = logical;
+	extent->fe_physical = phys;
+	extent->fe_length = len;
+	extent->fe_flags = flags;
 
-	dest += fieinfo->fi_extents_mapped;
-	if (copy_to_user(dest, &extent, sizeof(extent)))
-		return -EFAULT;
-
-	fieinfo->fi_extents_mapped++;
 	if (fieinfo->fi_extents_mapped == fieinfo->fi_extents_max)
 		return 1;
 	return (flags & FIEMAP_EXTENT_LAST) ? 1 : 0;
@@ -196,6 +196,39 @@ int fiemap_prep(struct inode *inode, struct fiemap_extent_info *fieinfo,
 }
 EXPORT_SYMBOL(fiemap_prep);
 
+/*
+ * The filesystem returned from ->fiemap(). Figure out whether it stopped
+ * because the kernel buffer is full and where it has to continue.
+ */
+static bool fiemap_next_range(const struct inode *inode,
+			      const struct fiemap_extent_info *fieinfo,
+			      u64 *start, u64 *len)
+{
+	const struct fiemap_extent *last;
+	u64 next;
+
+	if (fieinfo->fi_extents_mapped < fieinfo->fi_extents_max)
+		return false;
+
+	last = &fieinfo->fi_extents_start[fieinfo->fi_extents_mapped - 1];
+	if (last->fe_flags & FIEMAP_EXTENT_LAST)
+		return false;
+
+	if (check_add_overflow(last->fe_logical, last->fe_length, &next))
+		return false;
+
+	if (next <= *start || next - *start >= *len)
+		return false;
+
+	/* fiemap_prep() fails a request that starts here. */
+	if (next >= inode->i_sb->s_maxbytes)
+		return false;
+
+	*len -= next - *start;
+	*start = next;
+	return true;
+}
+
 /**
  * vfs_fiemap - handle a fiemap request from userspace
  * @inode:	Inode to operate on
@@ -205,6 +238,12 @@ EXPORT_SYMBOL(fiemap_prep);
  * Read the request from @ufiemap, have @fiemap_fn map the extents and
  * write the result back to @ufiemap. @fiemap_fn is called like ->fiemap().
  *
+ * The extents are mapped into a kernel buffer and copied to userspace
+ * after @fiemap_fn returned so that a page fault in the caller's extent
+ * array can't happen under the locks of the filesystem. If the caller's
+ * extent array is larger than the kernel buffer @fiemap_fn is called
+ * again for the range behind the last extent it mapped.
+ *
  * Returns 0 on success, or a negative error on failure.
  */
 int vfs_fiemap(struct inode *inode, struct fiemap __user *ufiemap,
@@ -212,8 +251,11 @@ int vfs_fiemap(struct inode *inode, struct fiemap __user *ufiemap,
 				struct fiemap_extent_info *fieinfo,
 				u64 start, u64 len))
 {
-	struct fiemap fiemap;
+	struct fiemap_extent *extents __free(kfree) = NULL;
 	struct fiemap_extent_info fieinfo = { 0, };
+	struct fiemap fiemap;
+	unsigned int flags, left;
+	u64 start, len;
 	int error;
 
 	if (copy_from_user(&fiemap, ufiemap, sizeof(fiemap)))
@@ -222,14 +264,57 @@ int vfs_fiemap(struct inode *inode, struct fiemap __user *ufiemap,
 	if (fiemap.fm_extent_count > FIEMAP_MAX_EXTENTS)
 		return -EINVAL;
 
-	fieinfo.fi_flags = fiemap.fm_flags;
-	fieinfo.fi_extents_max = fiemap.fm_extent_count;
-	fieinfo.fi_extents_start = ufiemap->fm_extents;
+	if (fiemap.fm_extent_count) {
+		extents = kmalloc_objs(struct fiemap_extent,
+				       FIEMAP_BATCH_EXTENTS);
+		if (!extents)
+			return -ENOMEM;
+	}
 
-	error = fiemap_fn(inode, &fieinfo, fiemap.fm_start, fiemap.fm_length);
+	start = fiemap.fm_start;
+	len = fiemap.fm_length;
+	flags = fiemap.fm_flags;
+	left = fiemap.fm_extent_count;
+	fiemap.fm_mapped_extents = 0;
+	fieinfo.fi_extents_start = extents;
 
-	fiemap.fm_flags = fieinfo.fi_flags;
-	fiemap.fm_mapped_extents = fieinfo.fi_extents_mapped;
+	for (;;) {
+		fieinfo.fi_flags = flags;
+		fieinfo.fi_extents_mapped = 0;
+		fieinfo.fi_extents_max = min_t(unsigned int, left,
+					       FIEMAP_BATCH_EXTENTS);
+
+		error = fiemap_fn(inode, &fieinfo, start, len);
+
+		/* The caller gets the flags of the first pass. */
+		if (!fiemap.fm_mapped_extents)
+			fiemap.fm_flags = fieinfo.fi_flags;
+
+		/* Only count the extents. */
+		if (!extents) {
+			fiemap.fm_mapped_extents = fieinfo.fi_extents_mapped;
+			break;
+		}
+
+		if (copy_to_user(&ufiemap->fm_extents[fiemap.fm_mapped_extents],
+				 extents, array_size(fieinfo.fi_extents_mapped,
+						     sizeof(*extents)))) {
+			error = -EFAULT;
+			break;
+		}
+		fiemap.fm_mapped_extents += fieinfo.fi_extents_mapped;
+		left -= fieinfo.fi_extents_mapped;
+
+		if (error || !left)
+			break;
+
+		if (!fiemap_next_range(inode, &fieinfo, &start, &len))
+			break;
+
+		/* Sync and precache once. */
+		flags &= ~(FIEMAP_FLAG_SYNC | FIEMAP_FLAG_CACHE);
+	}
+
 	if (copy_to_user(ufiemap, &fiemap, sizeof(fiemap)))
 		error = -EFAULT;
 
