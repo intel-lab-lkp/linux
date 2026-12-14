@@ -477,6 +477,7 @@ static int amd_pmf_register_input_device(struct amd_pmf_dev *dev)
 	err = input_register_device(dev->pmf_idev);
 	if (err) {
 		dev_err(dev->dev, "Failed to register input device: %d\n", err);
+		dev->pmf_idev = NULL;
 		return err;
 	}
 
