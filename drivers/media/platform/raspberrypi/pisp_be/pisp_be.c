@@ -1578,6 +1578,8 @@ err_unregister_nodes:
 	while (num_regist-- > 0) {
 		video_unregister_device(&pispbe->node[num_regist].vfd);
 		vb2_queue_release(&pispbe->node[num_regist].queue);
+		mutex_destroy(&pispbe->node[num_regist].node_lock);
+		mutex_destroy(&pispbe->node[num_regist].queue_lock);
 	}
 	v4l2_device_unregister_subdev(&pispbe->sd);
 	media_entity_cleanup(&pispbe->sd.entity);
@@ -1739,14 +1741,12 @@ static int pispbe_probe(struct platform_device *pdev)
 
 	ret = pispbe_init_devices(pispbe);
 	if (ret)
-		goto disable_devs_err;
+		goto pm_runtime_suspend_err;
 
 	pm_runtime_put_autosuspend(pispbe->dev);
 
 	return 0;
 
-disable_devs_err:
-	pispbe_destroy_devices(pispbe);
 pm_runtime_suspend_err:
 	pm_runtime_put(pispbe->dev);
 pm_runtime_disable_err:
