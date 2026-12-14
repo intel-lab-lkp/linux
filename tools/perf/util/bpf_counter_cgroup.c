@@ -9,6 +9,8 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <sys/file.h>
 #include <sys/time.h>
@@ -150,6 +152,8 @@ static void setup_rodata(struct bperf_cgroup_bpf *sk, int evlist_size)
 		map_size <<= 1;
 	sk->rodata->cgrp_cache_mask = map_size - 1;
 	bpf_map__set_max_entries(sk->maps.cgrp_ancestors, map_size);
+	/* per-cgroup enabled runtime is stored once per cgroup (per-cpu) */
+	bpf_map__set_max_entries(sk->maps.cgrp_runtime, nr_cgroups);
 	/* cgroup result needs all events (per-cpu) */
 	map_size = evlist_size;
 	bpf_map__set_max_entries(sk->maps.cgrp_readings, map_size);
@@ -352,11 +356,17 @@ static int bperf_cgrp__sync_counters(struct evlist *evlist)
 	struct perf_cpu cpu;
 	unsigned int idx;
 	int prog_fd = bpf_program__fd(skel->progs.trigger_read);
+	int ret = 0;
 
-	perf_cpu_map__for_each_cpu(cpu, idx, evlist__core(evlist)->all_cpus)
-		bperf_trigger_reading(prog_fd, cpu.cpu);
+	perf_cpu_map__for_each_cpu(cpu, idx, evlist__core(evlist)->all_cpus) {
+		int err = bperf_trigger_reading(prog_fd, cpu.cpu);
 
-	return 0;
+		/* Ignore offline CPUs; flag real test_run failures for quiesce. */
+		if (err && err != -ENXIO)
+			ret = err;
+	}
+
+	return ret;
 }
 
 static int bperf_cgrp__enable(struct evsel *evsel)
@@ -366,7 +376,7 @@ static int bperf_cgrp__enable(struct evsel *evsel)
 
 	bperf_cgrp__sync_counters(evsel->evlist);
 
-	skel->bss->enabled = 1;
+	__atomic_store_n(&skel->bss->enabled, 1, __ATOMIC_RELEASE);
 	return 0;
 }
 
@@ -377,7 +387,183 @@ static int bperf_cgrp__disable(struct evsel *evsel)
 
 	bperf_cgrp__sync_counters(evsel->evlist);
 
-	skel->bss->enabled = 0;
+	__atomic_store_n(&skel->bss->enabled, 0, __ATOMIC_RELEASE);
+	return 0;
+}
+
+static void bperf_cgrp__sleep_us(long usec)
+{
+	struct timespec rem = {
+		.tv_sec = usec / 1000000,
+		.tv_nsec = (usec % 1000000) * 1000,
+	};
+
+	while (nanosleep(&rem, &rem) == -1 && errno == EINTR)
+		;
+}
+
+/*
+ * Pinned events and their group siblings are never multiplexed: they are either
+ * active (running == enabled) or frozen in PERF_EVENT_STATE_ERROR. Pairing them
+ * with shared cgrp_runtime.enabled would spuriously scale counts after an error.
+ */
+static bool bperf_cgrp__is_pinned(const struct evsel *evsel)
+{
+	const struct evsel *leader = evsel__leader(evsel);
+
+	return evsel->core.attr.pinned || (leader && leader->core.attr.pinned);
+}
+
+static void bperf_cgrp__store_counts(struct evsel *evsel, int cpu_map_idx,
+				     const struct bperf_cgroup_val *val,
+				     __u64 rt_enabled)
+{
+	struct perf_counts_values *counts = perf_counts(evsel->counts,
+							cpu_map_idx, 0);
+	__u64 run = val->running;
+	__u64 ena;
+
+	if (bperf_cgrp__is_pinned(evsel)) {
+		ena = run;
+	} else {
+		if (val->ena_adj >= 0) {
+			ena = rt_enabled + (__u64)val->ena_adj;
+		} else {
+			__u64 neg = (__u64)(-(val->ena_adj + 1)) + 1;
+
+			ena = rt_enabled > neg ? rt_enabled - neg : 0;
+		}
+		if (run > ena)
+			ena = run;
+	}
+
+	counts->val = val->counter;
+	counts->ena = ena;
+	counts->run = run;
+}
+
+static bool bperf_cgrp__rt_consistent(const struct bperf_cgrp_runtime *rt_start,
+				      const struct bperf_cgrp_runtime *rt_end,
+				      int slot)
+{
+	return !(rt_start[slot].seq & 1) &&
+	       rt_start[slot].seq == rt_end[slot].seq &&
+	       rt_start[slot].enabled == rt_end[slot].enabled;
+}
+
+#define BPERF_CGRP_REREAD_MAX_RETRIES	8
+
+/*
+ * Re-read a cgroup's events on CPUs whose cgrp_runtime.seq changed during the
+ * initial pass, refreshing odd-seq runtime snapshots before reading counts and
+ * restoring prev_raw_counts on retry exhaustion so torn counts are never saved.
+ */
+static int bperf_cgrp__reread_dirty(int reading_map_fd, int runtime_map_fd,
+				    struct evsel *cgrp_first, int num_events,
+				    __u32 cgrp_idx, int nr_possible,
+				    struct bperf_cgroup_val *values,
+				    struct bperf_cgrp_runtime *rt_prev,
+				    struct bperf_cgrp_runtime *rt_cur,
+				    const bool *dirty_cpus, bool *pending)
+{
+	struct evsel *ev = cgrp_first;
+	int k;
+
+	for (k = 0; k < num_events; k++) {
+		__u32 idx = ev->core.idx;
+		unsigned int i;
+		struct perf_cpu cpu;
+		int remaining = 0, retry;
+
+		if (ev->supported) {
+			memset(pending, 0, nr_possible * sizeof(*pending));
+			perf_cpu_map__for_each_cpu(cpu, i, ev->core.cpus) {
+				int slot = bperf_cgrp__cpu_slot(cpu);
+
+				if (slot >= 0 && dirty_cpus[slot]) {
+					pending[slot] = true;
+					remaining++;
+				}
+			}
+		}
+
+		for (retry = 0; retry < BPERF_CGRP_REREAD_MAX_RETRIES &&
+		     remaining > 0; retry++) {
+			struct bperf_cgrp_runtime *tmp;
+			bool any_odd = false, any_even = false;
+			int slot, err;
+
+			for (slot = 0; slot < nr_possible; slot++) {
+				if (pending[slot] && (rt_prev[slot].seq & 1)) {
+					any_odd = true;
+					break;
+				}
+			}
+
+			if (any_odd) {
+				err = bpf_map_lookup_elem(runtime_map_fd,
+							  &cgrp_idx, rt_prev);
+				if (err)
+					return err;
+				for (slot = 0; slot < nr_possible; slot++) {
+					if (pending[slot] &&
+					    !(rt_prev[slot].seq & 1)) {
+						any_even = true;
+						break;
+					}
+				}
+				if (!any_even) {
+					bperf_cgrp__sleep_us(20);
+					continue;
+				}
+			}
+
+			__atomic_thread_fence(__ATOMIC_ACQUIRE);
+			err = bpf_map_lookup_elem(reading_map_fd, &idx, values);
+			if (err)
+				return err;
+			__atomic_thread_fence(__ATOMIC_ACQUIRE);
+			err = bpf_map_lookup_elem(runtime_map_fd, &cgrp_idx,
+						  rt_cur);
+			if (err)
+				return err;
+
+			perf_cpu_map__for_each_cpu(cpu, i, ev->core.cpus) {
+				slot = bperf_cgrp__cpu_slot(cpu);
+				if (slot < 0 || !pending[slot])
+					continue;
+				if (!bperf_cgrp__rt_consistent(rt_prev, rt_cur,
+							       slot))
+					continue;
+
+				bperf_cgrp__store_counts(ev, i, &values[slot],
+							 rt_cur[slot].enabled);
+				pending[slot] = false;
+				remaining--;
+			}
+
+			tmp = rt_prev;
+			rt_prev = rt_cur;
+			rt_cur = tmp;
+		}
+
+		if (remaining > 0) {
+			if (!ev->prev_raw_counts)
+				return -EAGAIN;
+			perf_cpu_map__for_each_cpu(cpu, i, ev->core.cpus) {
+				int slot = bperf_cgrp__cpu_slot(cpu);
+
+				if (slot < 0 || !pending[slot])
+					continue;
+				*perf_counts(ev->counts, i, 0) =
+					*perf_counts(ev->prev_raw_counts, i, 0);
+			}
+		}
+
+		if (k + 1 < num_events)
+			ev = evsel__next(ev);
+	}
+
 	return 0;
 }
 
@@ -385,9 +571,14 @@ static int bperf_cgrp__read(struct evsel *evsel)
 {
 	struct evlist *evlist = evsel->evlist;
 	int nr_possible;
+	int num_events = evlist__nr_entries(evlist) / nr_cgroups;
 	struct perf_counts_values *counts;
-	struct bpf_perf_event_value *values;
-	int reading_map_fd, err = 0;
+	struct bperf_cgroup_val *values = NULL;
+	struct bperf_cgrp_runtime *rt_start = NULL, *rt_end = NULL;
+	bool *dirty_cpus = NULL, *pending = NULL;
+	struct evsel *cgrp_first = NULL;
+	bool live, reading_set = false;
+	int reading_map_fd, runtime_map_fd, err = 0;
 
 	if (evsel->core.idx)
 		return 0;
@@ -397,18 +588,60 @@ static int bperf_cgrp__read(struct evsel *evsel)
 	if (!bperf_possible_cpus || nr_possible <= 0)
 		return -EINVAL;
 
-	bperf_cgrp__sync_counters(evsel->evlist);
+	live = __atomic_load_n(&skel->bss->enabled, __ATOMIC_ACQUIRE) != 0;
 
 	values = calloc(nr_possible, sizeof(*values));
-	if (values == NULL)
-		return -ENOMEM;
+	rt_start = calloc(nr_possible, sizeof(*rt_start));
+	if (live) {
+		rt_end = calloc(nr_possible, sizeof(*rt_end));
+		dirty_cpus = calloc(nr_possible, sizeof(*dirty_cpus));
+		pending = calloc(nr_possible, sizeof(*pending));
+	}
+	if (!values || !rt_start ||
+	    (live && (!rt_end || !dirty_cpus || !pending))) {
+		err = -ENOMEM;
+		goto out;
+	}
+
+	/*
+	 * In interval mode (perf stat -I), enabled remains non-zero during
+	 * bperf_cgrp__read(). Signal on_cgrp_switch() to bracket cgroup
+	 * updates with cgrp_runtime.seq atomics before syncing all CPUs;
+	 * bperf_cgrp__sync_counters() runs trigger_read on every CPU once so
+	 * any prior unlocked switch has completed without repeating per-CPU
+	 * IPIs for every cgroup. If BPF_PROG_TEST_RUN fails (e.g.
+	 * CONFIG_NET=n), wait briefly for in-flight IRQ-disabled switches to
+	 * complete before reading maps.
+	 */
+	if (live) {
+		__atomic_store_n(&skel->bss->reading, 1, __ATOMIC_RELEASE);
+		reading_set = true;
+	}
+
+	if (bperf_cgrp__sync_counters(evsel->evlist))
+		bperf_cgrp__sleep_us(2000);
 
 	reading_map_fd = bpf_map__fd(skel->maps.cgrp_readings);
+	runtime_map_fd = bpf_map__fd(skel->maps.cgrp_runtime);
 
 	evlist__for_each_entry(evlist, evsel) {
 		__u32 idx = evsel->core.idx;
+		__u32 cgrp_idx = idx / num_events;
 		unsigned int i;
 		struct perf_cpu cpu;
+
+		if (idx % num_events == 0) {
+			cgrp_first = evsel;
+			err = bpf_map_lookup_elem(runtime_map_fd, &cgrp_idx,
+						  rt_start);
+			if (err) {
+				pr_err("bpf runtime lookup failed: cgrp_idx=%u, cgrp=%s\n",
+				       cgrp_idx, evsel->cgrp->name);
+				goto out;
+			}
+			if (live)
+				__atomic_thread_fence(__ATOMIC_ACQUIRE);
+		}
 
 		err = bpf_map_lookup_elem(reading_map_fd, &idx, values);
 		if (err) {
@@ -418,19 +651,75 @@ static int bperf_cgrp__read(struct evsel *evsel)
 		}
 
 		perf_cpu_map__for_each_cpu(cpu, i, evsel->core.cpus) {
-			int slot = bperf_cgrp__cpu_slot(cpu);
+			int slot;
 
+			if (!evsel->supported) {
+				counts = perf_counts(evsel->counts, i, 0);
+				counts->val = 0;
+				counts->ena = 0;
+				counts->run = 0;
+				continue;
+			}
+
+			slot = bperf_cgrp__cpu_slot(cpu);
 			if (slot < 0)
 				continue;
 
-			counts = perf_counts(evsel->counts, i, 0);
-			counts->val = values[slot].counter;
-			counts->ena = values[slot].enabled;
-			counts->run = values[slot].running;
+			bperf_cgrp__store_counts(evsel, i, &values[slot],
+						 rt_start[slot].enabled);
+		}
+
+		/*
+		 * Verify runtime seq stayed even and unchanged across this
+		 * cgroup's event reads. In interval mode (perf stat -I),
+		 * on_cgrp_switch() can race on active CPUs; re-read only those
+		 * CPUs per event with a tight seqlock check.
+		 */
+		if (live && (idx + 1) % num_events == 0) {
+			bool any_dirty = false;
+			int slot;
+
+			__atomic_thread_fence(__ATOMIC_ACQUIRE);
+			err = bpf_map_lookup_elem(runtime_map_fd, &cgrp_idx,
+						  rt_end);
+			if (err) {
+				pr_err("bpf runtime lookup failed: cgrp_idx=%u, cgrp=%s\n",
+				       cgrp_idx, evsel->cgrp->name);
+				goto out;
+			}
+
+			for (slot = 0; slot < nr_possible; slot++) {
+				dirty_cpus[slot] = !bperf_cgrp__rt_consistent(rt_start,
+									      rt_end,
+									      slot);
+				if (dirty_cpus[slot])
+					any_dirty = true;
+			}
+
+			if (any_dirty) {
+				err = bperf_cgrp__reread_dirty(reading_map_fd,
+							       runtime_map_fd,
+							       cgrp_first,
+							       num_events,
+							       cgrp_idx,
+							       nr_possible,
+							       values, rt_end,
+							       rt_start,
+							       dirty_cpus,
+							       pending);
+				if (err)
+					goto out;
+			}
 		}
 	}
 
 out:
+	if (reading_set)
+		__atomic_store_n(&skel->bss->reading, 0, __ATOMIC_RELEASE);
+	free(pending);
+	free(dirty_cpus);
+	free(rt_end);
+	free(rt_start);
 	free(values);
 	return err;
 }

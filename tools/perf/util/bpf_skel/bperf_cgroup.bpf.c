@@ -39,10 +39,20 @@ struct {
 
 /**
  * struct bperf_cpu_state - Per-CPU scratch and previous counter snapshots.
- * @anc:  Monitored ancestor cgroups for the current cgroup switch.
- * @prev: Last observed perf_event values per event index (for delta calc).
+ * @ref_idx: Event index used as this CPU's reference enabled-time clock.
+ * @seeded:  Non-zero once at least one valid event has seeded @prev and
+ *           @ref_idx on this CPU.
+ * @ref_ok:  Non-zero if @ref_idx produced a positive enabled delta in the
+ *           current pass (otherwise healed to the first advancing event).
+ * @pad:     Reserved alignment padding.
+ * @anc:     Monitored ancestor cgroups for the current cgroup switch.
+ * @prev:    Last observed perf_event values per event index.
  */
 struct bperf_cpu_state {
+	__u32 ref_idx;
+	__u8 seeded;
+	__u8 ref_ok;
+	__u16 pad;
 	struct bperf_cgrp_ancestors anc;
 	struct bpf_perf_event_value prev[BPERF_CGROUP__MAX_EVENTS];
 };
@@ -55,12 +65,20 @@ struct {
 	__uint(max_entries, 1);
 } cpu_state SEC(".maps");
 
+/* per-cgroup enabled runtime and seqlock (updated O(depth) per switch) */
+struct {
+	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+	__uint(key_size, sizeof(__u32));
+	__uint(value_size, sizeof(struct bperf_cgrp_runtime));
+	__uint(max_entries, 1);
+} cgrp_runtime SEC(".maps");
+
 // aggregated event values for each cgroup (per-cpu)
 // will be read from the user-space
 struct {
 	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
 	__uint(key_size, sizeof(__u32));
-	__uint(value_size, sizeof(struct bpf_perf_event_value));
+	__uint(value_size, sizeof(struct bperf_cgroup_val));
 } cgrp_readings SEC(".maps");
 
 /* new kernel cgroup definition */
@@ -80,6 +98,7 @@ const volatile __u32 cgrp_cache_mask;
 const volatile int use_cgroup_v2 = 0;
 
 int enabled = 0;
+int reading;
 int perf_subsys_id = -1;
 
 /* Keep out-of-line so compilers do not hoist CO-RE relocations out of loops. */
@@ -307,12 +326,141 @@ static __noinline __u32 get_cgroup_ancestors(struct bperf_cgrp_ancestors *out,
 	}
 }
 
+/*
+ * Open a per-cgroup seqlock write section before updating cgrp_readings when
+ * userspace is actively reading during interval mode (reading != 0).
+ */
+static __always_inline void
+begin_cgrp_runtime(struct bperf_cpu_state *state, __u32 cgrp_cnt)
+{
+	__u32 c;
+
+	for (c = 0; c < BPERF_CGROUP__MAX_LEVELS; c++) {
+		struct bperf_cgrp_runtime *rt;
+		__u32 cgrp;
+
+		barrier_var(c);
+		if (c >= cgrp_cnt)
+			break;
+
+		cgrp = state->anc.idx[c];
+		rt = bpf_map_lookup_elem(&cgrp_runtime, &cgrp);
+		if (rt) {
+			/* Full barrier orders seq (odd) before cgrp_readings */
+			__u64 seq = __sync_fetch_and_add(&rt->seq, 1);
+
+			barrier_var(seq);
+		}
+	}
+}
+
+/*
+ * Accumulate enabled runtime once per monitored ancestor (O(depth)) and close
+ * the seqlock write section if begin_cgrp_runtime() opened it.
+ */
+static __always_inline void
+end_cgrp_runtime(struct bperf_cpu_state *state, __u32 cgrp_cnt,
+		 __u64 d_ena, bool seqlock)
+{
+	__u32 c;
+
+	for (c = 0; c < BPERF_CGROUP__MAX_LEVELS; c++) {
+		struct bperf_cgrp_runtime *rt;
+		__u32 cgrp;
+
+		barrier_var(c);
+		if (c >= cgrp_cnt)
+			break;
+
+		cgrp = state->anc.idx[c];
+		rt = bpf_map_lookup_elem(&cgrp_runtime, &cgrp);
+		if (rt) {
+			if (d_ena)
+				rt->enabled += d_ena;
+			if (seqlock) {
+				/* Full barrier orders updates before seq (even) */
+				__u64 seq = __sync_fetch_and_add(&rt->seq, 1);
+
+				barrier_var(seq);
+			}
+		}
+	}
+}
+
+static __always_inline void
+process_event_val(struct bperf_cpu_state *state, __u32 cgrp_cnt,
+		  __u32 idx, __u64 delta_ena,
+		  const struct bpf_perf_event_value *val)
+{
+	struct bpf_perf_event_value *prev_val;
+	__u64 delta_cnt, delta_run, delta_ena_ev;
+	__u32 c;
+
+	barrier_var(idx);
+	if (idx >= BPERF_CGROUP__MAX_EVENTS)
+		return;
+
+	prev_val = &state->prev[idx];
+	delta_ena_ev = val->enabled > prev_val->enabled ?
+		       val->enabled - prev_val->enabled : 0;
+	prev_val->enabled = val->enabled;
+
+	if (!state->seeded) {
+		state->ref_idx = idx;
+		state->seeded = 1;
+		state->ref_ok = delta_ena_ev > 0;
+	} else if (!state->ref_ok && delta_ena_ev) {
+		state->ref_idx = idx;
+		state->ref_ok = 1;
+	}
+
+	delta_cnt = val->counter - prev_val->counter;
+	delta_run = val->running - prev_val->running;
+
+	if (delta_run == 0 && delta_cnt == 0) {
+		/*
+		 * Inactive events skip cgrp_readings updates and inherit
+		 * cgrp_runtime.enabled. On coarse clocks where a tick fell
+		 * between ref_idx and idx on the previous pass, adjust ena_adj
+		 * once for an active never-multiplexed event whose enabled time
+		 * stayed unchanged so ena == running remains exact.
+		 */
+		if (delta_ena_ev || !delta_ena || !val->enabled ||
+		    val->running != val->enabled)
+			return;
+	}
+
+	if (cgrp_cnt) {
+		__s64 ena_adj = (__s64)delta_ena_ev - (__s64)delta_ena;
+
+		for (c = 0; c < BPERF_CGROUP__MAX_LEVELS; c++) {
+			__u32 key;
+			struct bperf_cgroup_val *cgrp_val;
+
+			barrier_var(c);
+			if (c >= cgrp_cnt)
+				break;
+
+			key = state->anc.idx[c] * num_events + idx;
+			cgrp_val = bpf_map_lookup_elem(&cgrp_readings, &key);
+			if (cgrp_val) {
+				cgrp_val->counter += delta_cnt;
+				cgrp_val->running += delta_run;
+				if (ena_adj)
+					cgrp_val->ena_adj += ena_adj;
+			}
+		}
+	}
+
+	prev_val->counter = val->counter;
+	prev_val->running = val->running;
+}
+
 static __always_inline void
 process_event(struct bperf_cpu_state *state, __u32 cgrp_cnt,
-	      __u32 base, __u32 idx)
+	      __u32 base, __u32 idx, __u64 delta_ena)
 {
-	struct bpf_perf_event_value val, delta, *prev_val, *cgrp_val;
-	__u32 c, key, cgrp;
+	struct bpf_perf_event_value val;
 	long err;
 
 	if (idx >= BPERF_CGROUP__MAX_EVENTS)
@@ -323,31 +471,7 @@ process_event(struct bperf_cpu_state *state, __u32 cgrp_cnt,
 	if (err)
 		return;
 
-	prev_val = &state->prev[idx];
-	if (cgrp_cnt) {
-		delta.counter = val.counter - prev_val->counter;
-		delta.enabled = val.enabled - prev_val->enabled;
-		delta.running = val.running - prev_val->running;
-
-		for (c = 0; c < BPERF_CGROUP__MAX_LEVELS; c++) {
-			barrier_var(c);
-			if (c >= cgrp_cnt)
-				break;
-
-			cgrp = state->anc.idx[c];
-
-			/* aggregate the result by cgroup */
-			key = cgrp * num_events + idx;
-			cgrp_val = bpf_map_lookup_elem(&cgrp_readings, &key);
-			if (cgrp_val) {
-				cgrp_val->counter += delta.counter;
-				cgrp_val->enabled += delta.enabled;
-				cgrp_val->running += delta.running;
-			}
-		}
-	}
-
-	*prev_val = val;
+	process_event_val(state, cgrp_cnt, idx, delta_ena, &val);
 }
 
 /*
@@ -355,7 +479,8 @@ process_event(struct bperf_cpu_state *state, __u32 cgrp_cnt,
  * loop stays within the BPF verifier instruction limit under clang and bpf-gcc.
  */
 __noinline int bperf_process_event_legacy(struct bperf_cpu_state *state,
-					  __u64 base, __u64 idx)
+					  __u64 base, __u64 idx,
+					  __u64 delta_ena)
 {
 	__u32 cgrp_cnt;
 
@@ -366,7 +491,7 @@ __noinline int bperf_process_event_legacy(struct bperf_cpu_state *state,
 	if (cgrp_cnt > BPERF_CGROUP__MAX_LEVELS)
 		cgrp_cnt = BPERF_CGROUP__MAX_LEVELS;
 
-	process_event(state, cgrp_cnt, (__u32)base, (__u32)idx);
+	process_event(state, cgrp_cnt, (__u32)base, (__u32)idx, delta_ena);
 	return 0;
 }
 
@@ -377,26 +502,78 @@ static __always_inline int bperf_cgroup_count(bool allow_insert)
 	__u32 cpu = bpf_get_smp_processor_id();
 	__u32 base = cpu * num_events;
 	struct bperf_cpu_state *state;
+	struct bpf_perf_event_value ref_val;
 	__u32 cgrp_cnt = 0;
+	__u32 ref_idx = BPERF_CGROUP__MAX_EVENTS;
+	__u64 delta_ena = 0;
+	bool have_ref = false;
+	bool seqlock;
 
 	state = bpf_map_lookup_elem(&cpu_state, &zero);
 	if (!state)
 		return 0;
 
-	if (enabled) {
+	if (enabled && state->seeded) {
 		cgrp_cnt = get_cgroup_ancestors(&state->anc, allow_insert);
 		if (cgrp_cnt > BPERF_CGROUP__MAX_LEVELS)
 			cgrp_cnt = BPERF_CGROUP__MAX_LEVELS;
 	}
+
+	/*
+	 * Read this CPU's reference perf_event first to obtain the shared
+	 * enabled-time delta in perf_clock() without an extra ktime call,
+	 * automatically excluding CPU offline/hotplug and frozen-event gaps.
+	 */
+	if (state->seeded) {
+		__u32 ridx = state->ref_idx;
+
+		barrier_var(ridx);
+		if (ridx < BPERF_CGROUP__MAX_EVENTS && ridx < num_events) {
+			__u64 prev_ena = state->prev[ridx].enabled;
+
+			if (!bpf_perf_event_read_value(&events, base + ridx,
+						       &ref_val,
+						       sizeof(ref_val))) {
+				delta_ena = ref_val.enabled > prev_ena ?
+					    ref_val.enabled - prev_ena : 0;
+				ref_idx = ridx;
+				have_ref = true;
+				state->ref_ok = delta_ena > 0;
+			} else {
+				state->ref_ok = 0;
+			}
+		} else {
+			state->ref_ok = 0;
+		}
+	} else {
+		state->ref_ok = 0;
+	}
+
 	state->anc.cnt = cgrp_cnt;
+
+	/* Snapshot once so begin/end seqlock increments always stay paired. */
+	seqlock = cgrp_cnt && reading;
+	barrier_var(seqlock);
+
+	if (seqlock)
+		begin_cgrp_runtime(state, cgrp_cnt);
+
+	if (have_ref)
+		process_event_val(state, cgrp_cnt, ref_idx, delta_ena,
+				  &ref_val);
 
 	for ( ; idx < BPERF_CGROUP__MAX_EVENTS; idx++) {
 		barrier_var(idx);
 		if (idx == num_events)
 			break;
+		if (idx == ref_idx)
+			continue;
 
-		bperf_process_event_legacy(state, base, idx);
+		bperf_process_event_legacy(state, base, idx, delta_ena);
 	}
+
+	if (cgrp_cnt)
+		end_cgrp_runtime(state, cgrp_cnt, delta_ena, seqlock);
 	return 0;
 }
 
