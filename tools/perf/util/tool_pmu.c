@@ -265,6 +265,9 @@ int evsel__tool_pmu_open(struct evsel *evsel,
 	enum tool_pmu_event ev = evsel__tool_event(evsel);
 	int pid = -1, idx = 0, thread = 0, nthreads, err = 0, old_errno;
 
+	if (evsel->pmu && evsel->pmu->from_env)
+		return -EINVAL;
+
 	if (ev == TOOL_PMU__EVENT_NUM_CPUS)
 		return 0;
 
@@ -627,6 +630,9 @@ int evsel__tool_pmu_read(struct evsel *evsel, int cpu_map_idx, int thread)
 	bool adjust = false;
 	enum tool_pmu_event ev = evsel__tool_event(evsel);
 
+	if (evsel->pmu && evsel->pmu->from_env)
+		return -EINVAL;
+
 	count = perf_counts(evsel->counts, cpu_map_idx, thread);
 	if (evsel->prev_raw_counts)
 		old_count = perf_counts(evsel->prev_raw_counts, cpu_map_idx, thread);
@@ -714,7 +720,7 @@ struct perf_pmu *tool_pmu__new(void)
 	if (!tool)
 		return NULL;
 
-	if (perf_pmu__init(tool, PERF_PMU_TYPE_TOOL, "tool") != 0) {
+	if (perf_pmu__init(tool, PERF_PMU_TYPE_TOOL, "tool", /*from_env=*/false) != 0) {
 		perf_pmu__delete(tool);
 		return NULL;
 	}
