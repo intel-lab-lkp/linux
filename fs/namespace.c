@@ -6481,6 +6481,8 @@ void __init mnt_init(void)
 {
 	int err;
 
+	lockdep_set_nofault(&namespace_sem);
+
 	mnt_cache = kmem_cache_create("mnt_cache", sizeof(struct mount),
 			0, SLAB_HWCACHE_ALIGN|SLAB_PANIC|SLAB_ACCOUNT, NULL);
 
