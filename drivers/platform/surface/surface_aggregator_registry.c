@@ -10,6 +10,7 @@
  */
 
 #include <linux/acpi.h>
+#include <linux/dmi.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -105,6 +106,17 @@ static const struct software_node ssam_node_tmp_sensors_sb3base = {
 static const struct software_node ssam_node_fan_speed = {
 	.name = "ssam:01:05:01:01:01",
 	.parent = &ssam_node_root,
+};
+
+/* Fan speed functions of the Surface Book 3 base (KIP, two fans). */
+static const struct software_node ssam_node_fan_speed_sb3base_1 = {
+	.name = "ssam:01:05:02:01:01",
+	.parent = &ssam_node_hub_base,
+};
+
+static const struct software_node ssam_node_fan_speed_sb3base_2 = {
+	.name = "ssam:01:05:02:02:01",
+	.parent = &ssam_node_hub_base,
 };
 
 /* Tablet-mode switch via KIP subsystem. */
@@ -249,6 +261,32 @@ static const struct software_node *ssam_node_group_sb3[] = {
 	&ssam_node_tmp_perf_profile,
 	&ssam_node_tmp_sensors,
 	&ssam_node_tmp_sensors_sb3base,
+	&ssam_node_bas_dtx,
+	&ssam_node_hid_base_keyboard,
+	&ssam_node_hid_base_touchpad,
+	&ssam_node_hid_base_iid5,
+	&ssam_node_hid_base_iid6,
+	NULL,
+};
+
+/*
+ * Devices for Surface Book 3 (15"), selected by DMI: the devices of the
+ * Surface Book 3 group and the fans. The EC does not answer the fan speed
+ * request for a fan that does not exist, and the 13.5" model shares the ACPI
+ * ID, so only the model whose fans are known gets the fan nodes.
+ */
+static const struct software_node *ssam_node_group_sb3_15in[] = {
+	&ssam_node_root,
+	&ssam_node_hub_base,
+	&ssam_node_bat_ac,
+	&ssam_node_bat_main,
+	&ssam_node_bat_sb3base,
+	&ssam_node_tmp_perf_profile,
+	&ssam_node_tmp_sensors,
+	&ssam_node_tmp_sensors_sb3base,
+	&ssam_node_fan_speed,
+	&ssam_node_fan_speed_sb3base_1,
+	&ssam_node_fan_speed_sb3base_2,
 	&ssam_node_bas_dtx,
 	&ssam_node_hid_base_keyboard,
 	&ssam_node_hid_base_touchpad,
@@ -535,6 +573,17 @@ static const struct of_device_id ssam_platform_hub_of_match[] __maybe_unused = {
 	{ },
 };
 
+/* Surface Book 3 (15"), see ssam_node_group_sb3_15in. */
+static const struct dmi_system_id ssam_platform_hub_sb3_15in_dmi[] = {
+	{
+		.matches = {
+			DMI_EXACT_MATCH(DMI_SYS_VENDOR, "Microsoft Corporation"),
+			DMI_EXACT_MATCH(DMI_PRODUCT_SKU, "Surface_Book_3_1899"),
+		},
+	},
+	{ }
+};
+
 static int ssam_platform_hub_probe(struct platform_device *pdev)
 {
 	const struct software_node **nodes;
@@ -548,6 +597,9 @@ static int ssam_platform_hub_probe(struct platform_device *pdev)
 		if (!nodes)
 			return -ENODEV;
 	}
+
+	if (nodes == ssam_node_group_sb3 && dmi_check_system(ssam_platform_hub_sb3_15in_dmi))
+		nodes = ssam_node_group_sb3_15in;
 
 	/*
 	 * As we're adding the SSAM client devices as children under this device
