@@ -49,6 +49,8 @@ struct gadget_info {
 
 	struct usb_composite_driver composite;
 	struct usb_composite_dev cdev;
+	/* Serialize bind callbacks with configfs updates to their lists. */
+	struct mutex bind_lock;
 	bool use_os_desc;
 	char b_vendor_code;
 	char qw_sign[OS_STRING_QW_SIGN_LEN];
@@ -59,6 +61,8 @@ struct gadget_info {
 
 	spinlock_t spinlock;
 	bool unbind;
+	/* Protected by bind_lock and kept set through unbind cleanup. */
+	bool bound;
 };
 
 static inline struct gadget_info *to_gadget_info(struct config_item *item)
@@ -68,12 +72,15 @@ static inline struct gadget_info *to_gadget_info(struct config_item *item)
 
 struct config_usb_cfg {
 	struct config_group group;
+	struct gadget_info *gi;
 	struct config_group strings_group;
 	struct list_head string_list;
 	struct usb_configuration c;
 	struct list_head func_list;
 	struct usb_gadget_strings *gstrings[MAX_USB_STRING_LANGS + 1];
 };
+
+#define USB_MAX_STRING_WITH_NULL_LEN	(USB_MAX_STRING_LEN + 1)
 
 static inline struct config_usb_cfg *to_config_usb_cfg(struct config_item *item)
 {
@@ -89,11 +96,13 @@ static inline struct gadget_info *cfg_to_gadget_info(struct config_usb_cfg *cfg)
 struct gadget_language {
 	struct usb_gadget_strings stringtab_dev;
 	struct usb_string strings[USB_GADGET_FIRST_AVAIL_IDX];
-	char *manufacturer;
-	char *product;
-	char *serialnumber;
+	/* Keep the backing storage stable while USB string tables reference it. */
+	char manufacturer[USB_MAX_STRING_WITH_NULL_LEN];
+	char product[USB_MAX_STRING_WITH_NULL_LEN];
+	char serialnumber[USB_MAX_STRING_WITH_NULL_LEN];
 
 	struct config_group group;
+	struct gadget_info *gi;
 	struct list_head list;
 	struct list_head gadget_strings;
 	unsigned int nstrings;
@@ -102,19 +111,19 @@ struct gadget_language {
 struct gadget_config_name {
 	struct usb_gadget_strings stringtab_dev;
 	struct usb_string strings;
-	char *configuration;
+	/* Keep the backing storage stable while USB string tables reference it. */
+	char configuration[USB_MAX_STRING_WITH_NULL_LEN];
 
 	struct config_group group;
+	struct gadget_info *gi;
 	struct list_head list;
 };
 
-#define USB_MAX_STRING_WITH_NULL_LEN	(USB_MAX_STRING_LEN+1)
-
-static int usb_string_copy(const char *s, char **s_copy)
+static int usb_string_copy(const char *s, char *s_copy,
+			   struct gadget_info *gi)
 {
 	int ret;
-	char *str;
-	char *copy = *s_copy;
+	unsigned long flags;
 
 	ret = strlen(s);
 	if (ret > USB_MAX_STRING_LEN)
@@ -122,17 +131,11 @@ static int usb_string_copy(const char *s, char **s_copy)
 	if (ret < 1)
 		return -EINVAL;
 
-	if (copy) {
-		str = copy;
-	} else {
-		str = kzalloc(USB_MAX_STRING_WITH_NULL_LEN, GFP_KERNEL);
-		if (!str)
-			return -ENOMEM;
-	}
-	memcpy(str, s, ret + 1);
-	if (str[ret - 1] == '\n')
-		str[ret - 1] = '\0';
-	*s_copy = str;
+	spin_lock_irqsave(&gi->spinlock, flags);
+	memcpy(s_copy, s, ret + 1);
+	if (s_copy[ret - 1] == '\n')
+		s_copy[ret - 1] = '\0';
+	spin_unlock_irqrestore(&gi->spinlock, flags);
 	return 0;
 }
 
@@ -266,6 +269,20 @@ static int unregister_gadget(struct gadget_info *gi)
 	kfree(gi->composite.gadget_driver.udc_name);
 	gi->composite.gadget_driver.udc_name = NULL;
 	return 0;
+}
+
+static void configfs_unbind_gadget(struct gadget_info *gi)
+{
+	lockdep_assert_held(&gi->lock);
+
+	/* Return with bind_lock held so callers can update bind-visible state. */
+	mutex_lock(&gi->bind_lock);
+	if (gi->bound) {
+		/* The unbind callback takes bind_lock, so drop it around unregister. */
+		mutex_unlock(&gi->bind_lock);
+		unregister_gadget(gi);
+		mutex_lock(&gi->bind_lock);
+	}
 }
 
 static ssize_t gadget_dev_desc_UDC_store(struct config_item *item,
@@ -418,7 +435,6 @@ static void gadget_config_attr_release(struct config_item *item)
 	struct config_usb_cfg *cfg = to_config_usb_cfg(item);
 
 	WARN_ON(!list_empty(&cfg->c.functions));
-	list_del(&cfg->c.list);
 	kfree(cfg->c.label);
 	kfree(cfg);
 }
@@ -437,13 +453,14 @@ static int config_usb_cfg_link(
 	int ret;
 
 	mutex_lock(&gi->lock);
+	mutex_lock(&gi->bind_lock);
 	/*
 	 * Make sure this function is from within our _this_ gadget and not
 	 * from another gadget or a random directory.
 	 * Also a function instance can only be linked once.
 	 */
 
-	if (gi->composite.gadget_driver.udc_name) {
+	if (gi->bound) {
 		ret = -EINVAL;
 		goto out;
 	}
@@ -476,6 +493,7 @@ static int config_usb_cfg_link(
 	list_add_tail(&f->list, &cfg->func_list);
 	ret = 0;
 out:
+	mutex_unlock(&gi->bind_lock);
 	mutex_unlock(&gi->lock);
 	return ret;
 }
@@ -492,24 +510,22 @@ static void config_usb_cfg_unlink(
 	struct usb_function *f;
 
 	/*
-	 * ideally I would like to forbid to unlink functions while a gadget is
-	 * bound to an UDC. Since this isn't possible at the moment, we simply
-	 * force an unbind, the function is available here and then we can
-	 * remove the function.
+	 * If the gadget is bound, unbind it before removing the function. If a
+	 * UDC was removed dynamically, keep the driver registered so it can bind
+	 * again with the updated function list.
 	 */
 	mutex_lock(&gi->lock);
-	if (gi->composite.gadget_driver.udc_name)
-		unregister_gadget(gi);
-	WARN_ON(gi->composite.gadget_driver.udc_name);
-
+	configfs_unbind_gadget(gi);
 	list_for_each_entry(f, &cfg->func_list, list) {
 		if (f->fi == fi) {
 			list_del(&f->list);
+			mutex_unlock(&gi->bind_lock);
 			usb_put_function(f);
 			mutex_unlock(&gi->lock);
 			return;
 		}
 	}
+	mutex_unlock(&gi->bind_lock);
 	mutex_unlock(&gi->lock);
 	WARN(1, "Unable to locate function to unbind\n");
 }
@@ -643,7 +659,9 @@ static struct config_group *function_make(
 	gi = container_of(group, struct gadget_info, functions_group);
 
 	mutex_lock(&gi->lock);
+	mutex_lock(&gi->bind_lock);
 	list_add_tail(&fi->cfs_list, &gi->available_func);
+	mutex_unlock(&gi->bind_lock);
 	mutex_unlock(&gi->lock);
 	return &fi->group;
 }
@@ -658,7 +676,9 @@ static void function_drop(
 	gi = container_of(group, struct gadget_info, functions_group);
 
 	mutex_lock(&gi->lock);
+	mutex_lock(&gi->bind_lock);
 	list_del(&fi->cfs_list);
+	mutex_unlock(&gi->bind_lock);
 	mutex_unlock(&gi->lock);
 	config_item_put(item);
 }
@@ -684,9 +704,6 @@ static void gadget_config_name_attr_release(struct config_item *item)
 {
 	struct gadget_config_name *cn = to_gadget_config_name(item);
 
-	kfree(cn->configuration);
-
-	list_del(&cn->list);
 	kfree(cn);
 }
 
@@ -730,6 +747,7 @@ static struct config_group *config_desc_make(
 	cfg = kzalloc_obj(*cfg);
 	if (!cfg)
 		return ERR_PTR(-ENOMEM);
+	cfg->gi = gi;
 	cfg->c.label = kstrdup(buf, GFP_KERNEL);
 	if (!cfg->c.label) {
 		ret = -ENOMEM;
@@ -740,19 +758,35 @@ static struct config_group *config_desc_make(
 	cfg->c.bmAttributes = USB_CONFIG_ATT_ONE;
 	INIT_LIST_HEAD(&cfg->string_list);
 	INIT_LIST_HEAD(&cfg->func_list);
+	INIT_LIST_HEAD(&cfg->c.functions);
+
+	mutex_lock(&gi->lock);
+	mutex_lock(&gi->bind_lock);
+	if (gi->bound) {
+		ret = -EBUSY;
+		goto err_bind_unlock;
+	}
 
 	config_group_init_type_name(&cfg->group, name,
 				&gadget_config_type);
-
 	config_group_init_type_name(&cfg->strings_group, "strings",
 			&gadget_config_name_strings_type);
 	configfs_add_default_group(&cfg->strings_group, &cfg->group);
 
 	ret = usb_add_config_only(&gi->cdev, &cfg->c);
+	mutex_unlock(&gi->bind_lock);
+	mutex_unlock(&gi->lock);
 	if (ret)
-		goto err;
+		goto err_item;
 
 	return &cfg->group;
+err_item:
+	config_item_put(&cfg->group.cg_item);
+	return ERR_PTR(ret);
+err_bind_unlock:
+	mutex_unlock(&gi->bind_lock);
+	mutex_unlock(&gi->lock);
+	goto err;
 err:
 	kfree(cfg->c.label);
 	kfree(cfg);
@@ -763,6 +797,16 @@ static void config_desc_drop(
 		struct config_group *group,
 		struct config_item *item)
 {
+	struct gadget_info *gi = container_of(group, struct gadget_info,
+						      configs_group);
+	struct config_usb_cfg *cfg = to_config_usb_cfg(item);
+
+	mutex_lock(&gi->lock);
+	configfs_unbind_gadget(gi);
+	list_del(&cfg->c.list);
+	mutex_unlock(&gi->bind_lock);
+	mutex_unlock(&gi->lock);
+
 	config_item_put(item);
 }
 
@@ -791,11 +835,6 @@ static void gadget_language_attr_release(struct config_item *item)
 {
 	struct gadget_language *gs = to_gadget_language(item);
 
-	kfree(gs->manufacturer);
-	kfree(gs->product);
-	kfree(gs->serialnumber);
-
-	list_del(&gs->list);
 	kfree(gs);
 }
 
@@ -805,38 +844,54 @@ static const struct configfs_item_operations gadget_language_langid_item_ops = {
 
 static ssize_t gadget_string_id_show(struct config_item *item, char *page)
 {
+	struct gadget_language *language = to_gadget_language(item->ci_parent);
 	struct gadget_string *string = to_gadget_string(item);
 	int ret;
 
+	mutex_lock(&language->gi->lock);
 	ret = sprintf(page, "%u\n", string->usb_string.id);
+	mutex_unlock(&language->gi->lock);
 	return ret;
 }
+
 CONFIGFS_ATTR_RO(gadget_string_, id);
 
 static ssize_t gadget_string_s_show(struct config_item *item, char *page)
 {
+	struct gadget_language *language = to_gadget_language(item->ci_parent);
 	struct gadget_string *string = to_gadget_string(item);
 	int ret;
 
+	mutex_lock(&language->gi->lock);
 	ret = sysfs_emit(page, "%s\n", string->string);
+	mutex_unlock(&language->gi->lock);
 	return ret;
 }
 
 static ssize_t gadget_string_s_store(struct config_item *item, const char *page,
 				     size_t len)
 {
+	struct gadget_language *language = to_gadget_language(item->ci_parent);
 	struct gadget_string *string = to_gadget_string(item);
+	unsigned long flags;
 	int size = min(sizeof(string->string), len + 1);
 	ssize_t cpy_len;
 
 	if (len > USB_MAX_STRING_LEN)
 		return -EINVAL;
 
+	mutex_lock(&language->gi->lock);
+	mutex_lock(&language->gi->bind_lock);
+	spin_lock_irqsave(&language->gi->spinlock, flags);
 	cpy_len = strscpy(string->string, page, size);
 	if (cpy_len > 0 && string->string[cpy_len - 1] == '\n')
 		string->string[cpy_len - 1] = 0;
+	spin_unlock_irqrestore(&language->gi->spinlock, flags);
+	mutex_unlock(&language->gi->bind_lock);
+	mutex_unlock(&language->gi->lock);
 	return len;
 }
+
 CONFIGFS_ATTR(gadget_string_, s);
 
 static struct configfs_attribute *gadget_string_attrs[] = {
@@ -874,11 +929,15 @@ static struct config_item *gadget_language_string_make(struct config_group *grou
 	if (!string)
 		return ERR_PTR(-ENOMEM);
 
-	string->usb_string.id = language->nstrings++;
 	string->usb_string.s = string->string;
-	list_add_tail(&string->list, &language->gadget_strings);
 
+	mutex_lock(&language->gi->lock);
+	mutex_lock(&language->gi->bind_lock);
 	config_item_init_type_name(&string->item, name, &gadget_string_type);
+	string->usb_string.id = language->nstrings++;
+	list_add_tail(&string->list, &language->gadget_strings);
+	mutex_unlock(&language->gi->bind_lock);
+	mutex_unlock(&language->gi->lock);
 
 	return &string->item;
 }
@@ -893,12 +952,18 @@ static void gadget_language_string_drop(struct config_group *group,
 	language = to_gadget_language(&group->cg_item);
 	string = to_gadget_string(item);
 
+	mutex_lock(&language->gi->lock);
+	configfs_unbind_gadget(language->gi);
 	list_del(&string->list);
 	language->nstrings--;
 
 	/* Reset the ids for the language's strings to guarantee a continuous set */
 	list_for_each_entry(string, &language->gadget_strings, list)
 		string->usb_string.id = i++;
+	mutex_unlock(&language->gi->bind_lock);
+	mutex_unlock(&language->gi->lock);
+
+	config_item_put(item);
 }
 
 static const struct configfs_group_operations gadget_language_langid_group_ops = {
@@ -929,26 +994,33 @@ static struct config_group *gadget_language_make(struct config_group *group,
 	ret = check_user_usb_string(name, &new->stringtab_dev);
 	if (ret)
 		goto err;
-	config_group_init_type_name(&new->group, name,
-				    &gadget_language_type);
 
 	gi = container_of(group, struct gadget_info, strings_group);
+	mutex_lock(&gi->lock);
+	mutex_lock(&gi->bind_lock);
 	ret = -EEXIST;
 	list_for_each_entry(gs, &gi->string_list, list) {
 		if (gs->stringtab_dev.language == new->stringtab_dev.language)
-			goto err;
+			goto err_unlock;
 		langs++;
 	}
 	ret = -EOVERFLOW;
 	if (langs >= MAX_USB_STRING_LANGS)
-		goto err;
+		goto err_unlock;
 
-	list_add_tail(&new->list, &gi->string_list);
+	config_group_init_type_name(&new->group, name,
+				    &gadget_language_type);
+	new->gi = gi;
 	INIT_LIST_HEAD(&new->gadget_strings);
-
-	/* We have the default manufacturer, product and serialnumber strings */
 	new->nstrings = 3;
+	list_add_tail(&new->list, &gi->string_list);
+	mutex_unlock(&gi->bind_lock);
+	mutex_unlock(&gi->lock);
+
 	return &new->group;
+err_unlock:
+	mutex_unlock(&gi->bind_lock);
+	mutex_unlock(&gi->lock);
 err:
 	kfree(new);
 	return ERR_PTR(ret);
@@ -957,6 +1029,16 @@ err:
 static void gadget_language_drop(struct config_group *group,
 				 struct config_item *item)
 {
+	struct gadget_info *gi = container_of(group, struct gadget_info,
+					      strings_group);
+	struct gadget_language *language = to_gadget_language(item);
+
+	mutex_lock(&gi->lock);
+	configfs_unbind_gadget(gi);
+	list_del(&language->list);
+	mutex_unlock(&gi->bind_lock);
+	mutex_unlock(&gi->lock);
+
 	config_item_put(item);
 }
 
@@ -1228,6 +1310,7 @@ static int os_desc_link(struct config_item *os_desc_ci,
 	int ret;
 
 	mutex_lock(&gi->lock);
+	mutex_lock(&gi->bind_lock);
 	list_for_each_entry(iter, &cdev->configs, list) {
 		if (iter != &c_target->c)
 			continue;
@@ -1248,6 +1331,7 @@ static int os_desc_link(struct config_item *os_desc_ci,
 	ret = 0;
 
 out:
+	mutex_unlock(&gi->bind_lock);
 	mutex_unlock(&gi->lock);
 	return ret;
 }
@@ -1259,10 +1343,9 @@ static void os_desc_unlink(struct config_item *os_desc_ci,
 	struct usb_composite_dev *cdev = &gi->cdev;
 
 	mutex_lock(&gi->lock);
-	if (gi->composite.gadget_driver.udc_name)
-		unregister_gadget(gi);
+	configfs_unbind_gadget(gi);
 	cdev->os_desc_config = NULL;
-	WARN_ON(gi->composite.gadget_driver.udc_name);
+	mutex_unlock(&gi->bind_lock);
 	mutex_unlock(&gi->lock);
 }
 
@@ -1585,6 +1668,8 @@ static void purge_configs_funcs(struct gadget_info *gi)
 {
 	struct usb_configuration	*c;
 
+	lockdep_assert_held(&gi->bind_lock);
+
 	list_for_each_entry(c, &gi->cdev.configs, list) {
 		struct usb_function *f, *tmp;
 		struct config_usb_cfg *cfg;
@@ -1622,6 +1707,8 @@ configfs_attach_gadget_strings(struct gadget_info *gi)
 	unsigned int i = 0;
 	int nstrings = -1;
 	unsigned int j;
+
+	lockdep_assert_held(&gi->bind_lock);
 
 	list_for_each(iter, &gi->string_list)
 		nlangs++;
@@ -1683,6 +1770,25 @@ cleanup:
 	return us;
 }
 
+static void configfs_reset_device_string_ids(struct gadget_info *gi)
+{
+	gi->cdev.usb_strings = NULL;
+	gi->cdev.desc.iManufacturer = 0;
+	gi->cdev.desc.iProduct = 0;
+	gi->cdev.desc.iSerialNumber = 0;
+}
+
+static void configfs_reset_string_ids(struct gadget_info *gi)
+{
+	struct usb_configuration *config;
+
+	lockdep_assert_held(&gi->bind_lock);
+
+	configfs_reset_device_string_ids(gi);
+	list_for_each_entry(config, &gi->cdev.configs, list)
+		config->iConfiguration = 0;
+}
+
 static int configfs_composite_bind(struct usb_gadget *gadget,
 		struct usb_gadget_driver *gdriver)
 {
@@ -1694,14 +1800,25 @@ static int configfs_composite_bind(struct usb_gadget *gadget,
 	struct usb_string		*s;
 	unsigned			i;
 	int				ret;
+	unsigned long			flags;
 
-	/* the gi->lock is hold by the caller */
+	mutex_lock(&gi->bind_lock);
+	lockdep_assert_held(&gi->bind_lock);
+	configfs_reset_string_ids(gi);
+	spin_lock_irqsave(&gi->spinlock, flags);
 	gi->unbind = 0;
+	spin_unlock_irqrestore(&gi->spinlock, flags);
+	gi->bound = false;
 	cdev->gadget = gadget;
 	set_gadget_data(gadget, cdev);
 	ret = composite_dev_prepare(composite, cdev);
-	if (ret)
+	if (ret) {
+		spin_lock_irqsave(&gi->spinlock, flags);
+		gi->unbind = 1;
+		spin_unlock_irqrestore(&gi->spinlock, flags);
+		mutex_unlock(&gi->bind_lock);
 		return ret;
+	}
 	/* and now the gadget bind */
 	ret = -EINVAL;
 
@@ -1819,12 +1936,19 @@ static int configfs_composite_bind(struct usb_gadget *gadget,
 	}
 
 	usb_ep_autoconfig_reset(cdev->gadget);
+	gi->bound = true;
+	mutex_unlock(&gi->bind_lock);
 	return 0;
 
 err_purge_funcs:
 	purge_configs_funcs(gi);
 err_comp_cleanup:
 	composite_dev_cleanup(cdev);
+	configfs_reset_string_ids(gi);
+	spin_lock_irqsave(&gi->spinlock, flags);
+	gi->unbind = 1;
+	spin_unlock_irqrestore(&gi->spinlock, flags);
+	mutex_unlock(&gi->bind_lock);
 	return ret;
 }
 
@@ -1832,12 +1956,13 @@ static void configfs_composite_unbind(struct usb_gadget *gadget)
 {
 	struct usb_composite_dev	*cdev;
 	struct gadget_info		*gi;
+	struct usb_configuration	*config;
 	unsigned long flags;
-
-	/* the gi->lock is hold by the caller */
 
 	cdev = get_gadget_data(gadget);
 	gi = container_of(cdev, struct gadget_info, cdev);
+	mutex_lock(&gi->bind_lock);
+	lockdep_assert_held(&gi->bind_lock);
 	spin_lock_irqsave(&gi->spinlock, flags);
 	gi->unbind = 1;
 	spin_unlock_irqrestore(&gi->spinlock, flags);
@@ -1846,13 +1971,18 @@ static void configfs_composite_unbind(struct usb_gadget *gadget)
 	otg_desc[0] = NULL;
 	purge_configs_funcs(gi);
 	composite_dev_cleanup(cdev);
+	configfs_reset_device_string_ids(gi);
 	usb_ep_autoconfig_reset(cdev->gadget);
 	spin_lock_irqsave(&gi->spinlock, flags);
 	cdev->gadget = NULL;
 	cdev->deactivations = 0;
 	gadget->deactivated = false;
+	list_for_each_entry(config, &gi->cdev.configs, list)
+		config->iConfiguration = 0;
+	gi->bound = false;
 	set_gadget_data(gadget, NULL);
 	spin_unlock_irqrestore(&gi->spinlock, flags);
+	mutex_unlock(&gi->bind_lock);
 }
 
 static int configfs_composite_setup(struct usb_gadget *gadget,
@@ -2026,6 +2156,7 @@ static struct config_group *gadgets_make(
 
 	spin_lock_init(&gi->spinlock);
 	mutex_init(&gi->lock);
+	mutex_init(&gi->bind_lock);
 	INIT_LIST_HEAD(&gi->string_list);
 	INIT_LIST_HEAD(&gi->available_func);
 
