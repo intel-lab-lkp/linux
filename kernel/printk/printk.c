@@ -798,25 +798,36 @@ static ssize_t devkmsg_write(struct kiocb *iocb, struct iov_iter *from)
 	return ret;
 }
 
-static ssize_t devkmsg_read(struct file *file, char __user *buf,
-			    size_t count, loff_t *ppos)
+static ssize_t devkmsg_read(struct kiocb *iocb, struct iov_iter *to)
 {
+	struct file *file = iocb->ki_filp;
 	struct devkmsg_user *user = file->private_data;
 	char *outbuf = &user->pbufs.outbuf[0];
 	struct printk_message pmsg = {
 		.pbufs = &user->pbufs,
 	};
+	size_t copied;
 	ssize_t ret;
 
-	ret = mutex_lock_interruptible(&user->lock);
-	if (ret)
-		return ret;
+again:
+	/*
+	 * IOCB_NOWAIT takes the lock as well. Nobody holds it while waiting
+	 * for a record, or over a page fault for the copy of one. Not
+	 * interruptibly, as pending task_work isn't a reason to fail a
+	 * nonblocking read.
+	 */
+	if (iocb->ki_flags & IOCB_NOWAIT) {
+		mutex_lock(&user->lock);
+	} else {
+		ret = mutex_lock_interruptible(&user->lock);
+		if (ret)
+			return ret;
+	}
 
 	if (!printk_get_next_message(&pmsg, atomic64_read(&user->seq), true, false)) {
-		if (file->f_flags & O_NONBLOCK) {
-			ret = -EAGAIN;
-			goto out;
-		}
+		mutex_unlock(&user->lock);
+		if (file->f_flags & O_NONBLOCK || iocb->ki_flags & IOCB_NOWAIT)
+			return -EAGAIN;
 
 		/*
 		 * Guarantee this task is visible on the waitqueue before
@@ -829,10 +840,11 @@ static ssize_t devkmsg_read(struct file *file, char __user *buf,
 		 * This pairs with __wake_up_klogd:A.
 		 */
 		ret = wait_event_interruptible(log_wait,
-				printk_get_next_message(&pmsg, atomic64_read(&user->seq), true,
-							false)); /* LMM(devkmsg_read:A) */
+				prb_read_valid(prb, atomic64_read(&user->seq),
+					       NULL)); /* LMM(devkmsg_read:A) */
 		if (ret)
-			goto out;
+			return ret;
+		goto again;
 	}
 
 	if (pmsg.dropped) {
@@ -842,17 +854,26 @@ static ssize_t devkmsg_read(struct file *file, char __user *buf,
 		goto out;
 	}
 
-	atomic64_set(&user->seq, pmsg.seq + 1);
-
-	if (pmsg.outbuf_len > count) {
+	if (pmsg.outbuf_len > iov_iter_count(to)) {
+		atomic64_set(&user->seq, pmsg.seq + 1);
 		ret = -EINVAL;
 		goto out;
 	}
 
-	if (copy_to_user(buf, outbuf, pmsg.outbuf_len)) {
-		ret = -EFAULT;
-		goto out;
+	/* the lock is never held over a page fault */
+	pagefault_disable();
+	copied = copy_to_iter(outbuf, pmsg.outbuf_len, to);
+	pagefault_enable();
+	if (copied != pmsg.outbuf_len) {
+		iov_iter_revert(to, copied);
+		mutex_unlock(&user->lock);
+		/* fault the buffer in without the lock, and start over */
+		if (fault_in_iov_iter_writeable(to, pmsg.outbuf_len))
+			return -EFAULT;
+		goto again;
 	}
+
+	atomic64_set(&user->seq, pmsg.seq + 1);
 	ret = pmsg.outbuf_len;
 out:
 	mutex_unlock(&user->lock);
@@ -961,7 +982,7 @@ static int devkmsg_release(struct inode *inode, struct file *file)
 
 const struct file_operations kmsg_fops = {
 	.open = devkmsg_open,
-	.read = devkmsg_read,
+	.read_iter = devkmsg_read,
 	.write_iter = devkmsg_write,
 	.llseek = devkmsg_llseek,
 	.poll = devkmsg_poll,
