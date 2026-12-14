@@ -98,6 +98,7 @@ static int tpm2_key_encode(struct trusted_key_payload *payload,
 }
 
 #define TPM2_MAX_POLICY_COMMANDS	24
+#define TPM2_MAX_POLICY_BRANCHES	8
 #define TPM2_MAX_POLICY_PCR_BANKS	16
 #define TPM2_MAX_POLICY_PCR_SELECT	4
 
@@ -110,6 +111,7 @@ enum tpm2_policy_auth_mode {
 struct tpm2_policy_cmd {
 	u32 code;
 	u16 len;
+	u16 next;
 	const u8 *params;
 	const u8 *pcr_digest;
 };
@@ -122,6 +124,14 @@ struct tpm2_policy {
 	u8 locality;
 	struct tpm2_policy_cmd cmds[TPM2_MAX_POLICY_COMMANDS];
 };
+
+/* Each PolicyRestart opens a branch, and PolicyOR folds its children. */
+struct tpm2_policy_branch {
+	u8 digest[TPM2_MAX_DIGEST_SIZE];
+	unsigned int start;
+	bool populated;
+};
+
 struct tpm2_key_context {
 	u32 parent;
 	const u8 *pub;
@@ -253,13 +263,72 @@ static int tpm2_policy_step(struct tpm2_policy *policy,
 	return 0;
 }
 
+static int tpm2_policy_or(struct tpm2_policy *policy, unsigned int index,
+			  struct tpm2_policy_branch *stack, unsigned int *depth)
+{
+	static const u8 zero[TPM2_MAX_DIGEST_SIZE];
+	const struct tpm2_policy_cmd *cmd = &policy->cmds[index];
+	const u8 *p = cmd->params;
+	u16 size = policy->digest_size;
+	u16 alg = policy->hash_alg;
+	__be32 code = cpu_to_be32(cmd->code);
+	struct tpm2_policy_branch *parent;
+	union tcg_hash_ctx hash;
+	unsigned int count, i;
+	bool matched = false;
+
+	if (cmd->len < sizeof(u32))
+		return -EINVAL;
+	count = get_unaligned_be32(p);
+	p += sizeof(u32);
+	if (count < 2 || count > TPM2_MAX_POLICY_BRANCHES ||
+	    cmd->len != sizeof(u32) + count * (sizeof(u16) + size))
+		return -EINVAL;
+
+	/* A plain PolicyOR may also list digests for paths not in the file. */
+	if (*depth) {
+		if (count > *depth)
+			return -EINVAL;
+		*depth -= count;
+		if (stack[*depth].populated)
+			return -EINVAL;
+	}
+	parent = &stack[*depth];
+	tcg_hash_init(alg, &hash);
+	tcg_hash_update(alg, &hash, zero, size);
+	tcg_hash_update(alg, &hash, &code, sizeof(code));
+	for (i = 0; i < count; i++, p += size) {
+		if (get_unaligned_be16(p) != size)
+			return -EINVAL;
+		p += sizeof(u16);
+		if (parent->populated) {
+			if (!crypto_memneq(parent->digest, p, size))
+				matched = true;
+		} else {
+			struct tpm2_policy_branch *child = &parent[i + 1];
+
+			if (!child->populated || crypto_memneq(child->digest, p, size))
+				return -EINVAL;
+			/* A successful branch jumps over its remaining siblings. */
+			if (i)
+				policy->cmds[child->start - 1].next = index;
+		}
+		tcg_hash_update(alg, &hash, p, size);
+	}
+	if (parent->populated && !matched)
+		return -EINVAL;
+	tcg_hash_final(alg, &hash, parent->digest);
+	parent->populated = true;
+	return 0;
+}
+
 static int tpm2_policy_verify(const struct tpm2_key_context *ctx)
 {
 	/* TPM2B size, type, nameAlg, objectAttributes, authPolicy size. */
 	const size_t auth_policy_offset = 4 * sizeof(u16) + sizeof(u32);
 	struct tpm2_policy *policy = ctx->policy;
-	u8 digest[TPM2_MAX_DIGEST_SIZE] = {};
-	unsigned int i;
+	struct tpm2_policy_branch *stack __free(kfree) = NULL;
+	unsigned int depth = 0, i;
 	int rc;
 
 	if (ctx->pub_len < auth_policy_offset || ctx->priv_len < sizeof(u16) ||
@@ -275,13 +344,41 @@ static int tpm2_policy_verify(const struct tpm2_key_context *ctx)
 	    policy->digest_size || ctx->pub_len < auth_policy_offset + policy->digest_size)
 		return -EINVAL;
 
+	/* One root plus at most one new branch per command. */
+	stack = kzalloc_objs(*stack, policy->count + 1);
+	if (!stack)
+		return -ENOMEM;
+
 	for (i = 0; i < policy->count; i++) {
-		rc = tpm2_policy_step(policy, &policy->cmds[i], digest);
+		struct tpm2_policy_cmd *cmd = &policy->cmds[i];
+
+		cmd->next = i + 1;
+		switch (cmd->code) {
+		case TPM2_CC_POLICY_RESTART:
+			if (cmd->len)
+				return -EINVAL;
+			stack[++depth] = (struct tpm2_policy_branch){ .start = i };
+			continue;
+		case TPM2_CC_POLICY_OR:
+			if (!depth && !stack[0].populated)
+				return -EINVAL;
+			rc = tpm2_policy_or(policy, i, stack, &depth);
+			break;
+		default:
+			/* Keep authorization and locality common to all paths. */
+			if (depth && cmd->code != TPM2_CC_POLICY_PCR &&
+			    cmd->code != TPM2_CC_POLICY_COUNTER_TIMER)
+				return -EOPNOTSUPP;
+			rc = tpm2_policy_step(policy, cmd, stack[depth].digest);
+			stack[depth].populated = true;
+			break;
+		}
 		if (rc)
 			return rc;
 	}
 
-	if (crypto_memneq(digest, ctx->pub + auth_policy_offset, policy->digest_size))
+	if (depth || crypto_memneq(stack[0].digest, ctx->pub + auth_policy_offset,
+				   policy->digest_size))
 		return -EINVAL;
 
 	return 0;
@@ -787,7 +884,7 @@ static int tpm2_policy_replay(struct tpm_chip *chip, struct tpm_buf *buf,
 	unsigned int i;
 	int rc;
 
-	for (i = 0; i < policy->count; i++) {
+	for (i = 0; i < policy->count; ) {
 		const struct tpm2_policy_cmd *cmd = &policy->cmds[i];
 
 		tpm_buf_reset(buf, TPM2_ST_NO_SESSIONS, cmd->code);
@@ -799,8 +896,26 @@ static int tpm2_policy_replay(struct tpm_chip *chip, struct tpm_buf *buf,
 			tpm_buf_append_u16(buf, cmd->len - 2 * sizeof(u16));
 		}
 		tpm_buf_append(buf, cmd->params, cmd->len);
-		rc = tpm_transmit_cmd(chip, buf, 0, "replaying TPMKey policy");
-		if (rc)
+		rc = tpm_transmit_cmd(chip, buf, 0, NULL);
+		if (!rc) {
+			i = cmd->next;
+			continue;
+		}
+
+		/* Only a failed assertion can select an alternative branch. */
+		if (rc < 0)
+			return rc;
+		if (cmd->code == TPM2_CC_POLICY_PCR) {
+			if (tpm2_rc_value(rc) != TPM2_RC_VALUE)
+				return rc;
+		} else if (cmd->code != TPM2_CC_POLICY_COUNTER_TIMER ||
+			   rc != TPM2_RC_POLICY) {
+			return rc;
+		}
+		while (++i < policy->count &&
+		       policy->cmds[i].code != TPM2_CC_POLICY_RESTART)
+			;
+		if (i == policy->count)
 			return rc;
 	}
 
