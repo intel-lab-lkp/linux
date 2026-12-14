@@ -3518,9 +3518,18 @@ unsigned int pci_rescan_bus(struct pci_bus *bus)
 {
 	unsigned int max;
 
+	/*
+	 * New devices are added active, which needs an active parent, but
+	 * the bridge may have runtime-suspended once its last child was
+	 * removed.  bus->bridge is NULL on an SR-IOV virtual bus.
+	 */
+	if (bus->bridge)
+		pm_runtime_get_sync(bus->bridge);
 	max = pci_scan_child_bus(bus);
 	pci_assign_unassigned_bus_resources(bus);
 	pci_bus_add_devices(bus);
+	if (bus->bridge)
+		pm_runtime_put(bus->bridge);
 
 	return max;
 }
