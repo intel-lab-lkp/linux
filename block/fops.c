@@ -226,6 +226,8 @@ static ssize_t __blkdev_direct_IO(struct kiocb *iocb, struct iov_iter *iter,
 	blk_start_plug(&plug);
 
 	for (;;) {
+		size_t shorted = 0;
+
 		bio->bi_iter.bi_sector = pos >> SECTOR_SHIFT;
 		bio->bi_write_hint = file_inode(iocb->ki_filp)->i_write_hint;
 		bio->bi_write_stream = iocb->ki_write_stream;
@@ -233,7 +235,19 @@ static ssize_t __blkdev_direct_IO(struct kiocb *iocb, struct iov_iter *iter,
 		bio->bi_end_io = blkdev_bio_end_io;
 		bio->bi_ioprio = iocb->ki_ioprio;
 
+		/* Cap the bio so its metadata can be mapped */
+		if (iocb->ki_flags & IOCB_HAS_METADATA) {
+			size_t len = round_down(bio_integrity_max_map_bytes(
+					bdev, iocb->private),
+					bdev_logical_block_size(bdev));
+
+			if (iov_iter_count(iter) > len) {
+				shorted = iov_iter_count(iter) - len;
+				iov_iter_truncate(iter, len);
+			}
+		}
 		ret = blkdev_iov_iter_get_pages(bio, iter, bdev);
+		iov_iter_reexpand(iter, iov_iter_count(iter) + shorted);
 		if (unlikely(ret)) {
 			bio_endio_status(bio, errno_to_blk_status(ret));
 			break;
@@ -270,11 +284,11 @@ static ssize_t __blkdev_direct_IO(struct kiocb *iocb, struct iov_iter *iter,
 		dio->size += bio->bi_iter.bi_size;
 		pos += bio->bi_iter.bi_size;
 
-		nr_pages = bio_iov_vecs_to_alloc(iter, BIO_MAX_VECS);
-		if (!nr_pages) {
+		if (!iov_iter_count(iter)) {
 			submit_bio(bio);
 			break;
 		}
+		nr_pages = bio_iov_vecs_to_alloc(iter, BIO_MAX_VECS);
 		atomic_inc(&dio->ref);
 		submit_bio(bio);
 		bio = bio_alloc(bdev, nr_pages, opf, GFP_KERNEL);

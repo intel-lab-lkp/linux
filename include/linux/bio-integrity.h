@@ -81,6 +81,8 @@ int bio_integrity_add_page(struct bio *bio, struct page *page, unsigned int len,
 		unsigned int offset);
 int bio_integrity_map_user(struct bio *bio, struct iov_iter *iter);
 int bio_integrity_map_iter(struct bio *bio, struct uio_meta *meta);
+unsigned int bio_integrity_max_map_bytes(struct block_device *bdev,
+		struct uio_meta *meta);
 void bio_integrity_unmap_user(struct bio *bio);
 void bio_integrity_prep(struct bio *bio, unsigned int action);
 void bio_integrity_advance(struct bio *bio, unsigned int bytes_done);
@@ -102,6 +104,12 @@ static inline int bio_integrity_map_user(struct bio *bio, struct iov_iter *iter)
 static inline int bio_integrity_map_iter(struct bio *bio, struct uio_meta *meta)
 {
 	return -EINVAL;
+}
+
+static inline unsigned int bio_integrity_max_map_bytes(struct block_device *bdev,
+		struct uio_meta *meta)
+{
+	return BIO_MAX_SIZE;
 }
 
 static inline void bio_integrity_unmap_user(struct bio *bio)
