@@ -299,6 +299,18 @@ config TURRIS_MOX_RWTM_KEYCTL
 
 endif # TURRIS_MOX_RWTM
 
+config IBM_SFA
+	tristate "IBM Specialized-function-assist (SFA) driver"
+	depends on ARM64 || COMPILE_TEST
+	depends on IOMMU_SUPPORT
+	select IOMMU_SVA
+	select IOMMU_API
+	help
+	  Say y here to enable the platform driver for providing a userspace
+	  device to utilize acceleration in s390 ARM KVM guests. This works by
+	  providing a misc device which can be used to mmap() the required
+	  memory region and perform functions with st64bv0 on it.
+
 source "drivers/firmware/arm_ffa/Kconfig"
 source "drivers/firmware/arm_rmm/Kconfig"
 source "drivers/firmware/broadcom/Kconfig"

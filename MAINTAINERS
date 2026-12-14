@@ -24749,6 +24749,7 @@ M:	Sven Schnelle <svens@linux.ibm.com>
 L:	linux-s390@vger.kernel.org
 S:	Supported
 F:	Documentation/devicetree/bindings/firmware/ibm,sfa.yaml
+F:	drivers/firmware/ibm-sfa.c
 
 S390 COMMON I/O LAYER
 M:	Vineeth Vijayan <vneethv@linux.ibm.com>
