@@ -255,6 +255,15 @@ amdgpu_devcoredump_print_ibs(struct drm_printer *p,
 	}
 
 	/*
+	 * amdgpu_coredump() queues this worker right before the recovery from
+	 * the hang starts, so wait for the reset to finish before reading the
+	 * GPU. Do it before locking anything, since the reset can need the
+	 * reservation locks taken below.
+	 */
+	down_read(&adev->reset_domain->sem);
+	up_read(&adev->reset_domain->sem);
+
+	/*
 	 * Lock the VM root PD and every IB BO together in a single drm_exec
 	 * ticket. Reserving the IB BOs one by one while the root PD is held
 	 * would be a recursive reservation_ww_class_mutex acquire without a
@@ -323,9 +332,29 @@ amdgpu_devcoredump_print_ibs(struct drm_printer *p,
 			struct amdgpu_res_cursor cursor;
 			int idx;
 
-			/* The aperture path doesn't check for unplug itself. */
-			if (!drm_dev_enter(adev_to_drm(bo_adev), &idx))
+			/*
+			 * Don't wait for a reset that started since, as it can
+			 * need the reservations held here.
+			 */
+			if (!down_read_trylock(&bo_adev->reset_domain->sem))
 				break;
+
+			/*
+			 * The IB is gone if a reset lost VRAM since the hang.
+			 * The devices of an XGMI hive are reset together, so
+			 * this covers the VRAM of a peer as well.
+			 */
+			if (atomic_read(&adev->vram_lost_counter) !=
+			    coredump->vram_lost_counter) {
+				up_read(&bo_adev->reset_domain->sem);
+				break;
+			}
+
+			/* The aperture path doesn't check for unplug itself. */
+			if (!drm_dev_enter(adev_to_drm(bo_adev), &idx)) {
+				up_read(&bo_adev->reset_domain->sem);
+				break;
+			}
 
 			off = 0;
 			amdgpu_res_first(abo->tbo.resource, offset, size,
@@ -346,6 +375,7 @@ amdgpu_devcoredump_print_ibs(struct drm_printer *p,
 				cond_resched();
 			}
 			drm_dev_exit(idx);
+			up_read(&bo_adev->reset_domain->sem);
 			emit_content = true;
 			break;
 		}
@@ -632,6 +662,7 @@ void amdgpu_coredump(struct amdgpu_device *adev, bool skip_vram_check,
 
 	coredump->skip_vram_check = skip_vram_check;
 	coredump->reset_vram_lost = vram_lost;
+	coredump->vram_lost_counter = atomic_read(&adev->vram_lost_counter);
 
 	if (job && job->pasid) {
 		struct amdgpu_task_info *ti;
