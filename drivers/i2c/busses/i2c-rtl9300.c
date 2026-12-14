@@ -522,6 +522,10 @@ static int rtl9300_i2c_probe(struct platform_device *pdev)
 	if (IS_ERR(i2c->clk))
 		return dev_err_probe(dev, PTR_ERR(i2c->clk), "Failed to enable i2c clock\n");
 
+	ret = drv_data->misc_init(i2c);
+	if (ret)
+		return ret;
+
 	i = 0;
 	for_each_child_of_node_scoped(dev->of_node, child) {
 		struct rtl9300_i2c_chan *chan = &i2c->chans[i];
@@ -555,10 +559,6 @@ static int rtl9300_i2c_probe(struct platform_device *pdev)
 		if (ret)
 			return ret;
 	}
-
-	ret = drv_data->misc_init(i2c);
-	if (ret)
-		return ret;
 
 	return 0;
 }
