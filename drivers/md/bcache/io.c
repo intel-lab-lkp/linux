@@ -149,7 +149,7 @@ void bch_bbio_count_io_errors(struct cache_set *c, struct bio *bio,
 		int us = t - b->submit_time_us;
 		int congested = atomic_read(&c->congested);
 
-		if (us > (int) threshold) {
+		if (us > 0 && (unsigned int)us > threshold) {
 			int ms = us / 1024;
 
 			c->congested_last_us = t;
