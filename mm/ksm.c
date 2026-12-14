@@ -2745,6 +2745,27 @@ static struct ksm_mm_slot *scan_get_first_mm(void)
 	return mm_slot;
 }
 
+static struct page *ksm_scan_vma_next_page(struct vm_area_struct *vma,
+					   unsigned long addr,
+					   unsigned long *next_addr,
+					   struct folio **out_folio)
+{
+	struct ksm_next_page_arg ksm_next_page_arg;
+	int found;
+
+	found = walk_page_range_vma(vma, addr, vma->vm_end,
+				    &ksm_next_page_ops, &ksm_next_page_arg);
+	if (found > 0) {
+		*out_folio = ksm_next_page_arg.folio;
+		*next_addr = ksm_next_page_arg.addr;
+		return ksm_next_page_arg.page;
+	}
+
+	VM_WARN_ON_ONCE(found < 0);
+	*next_addr = vma->vm_end - PAGE_SIZE;
+	return NULL;
+}
+
 static struct ksm_rmap_item *scan_get_next_rmap_item(struct page **page)
 {
 	struct mm_struct *mm;
@@ -2804,29 +2825,15 @@ next_mm:
 			ksm_scan.address = vma->vm_end;
 
 		while (ksm_scan.address < vma->vm_end) {
-			struct ksm_next_page_arg ksm_next_page_arg;
-			struct page *tmp_page = NULL;
+			struct page *tmp_page;
 			struct folio *folio;
 
 			if (ksm_test_exit(mm))
 				goto no_vmas;
 
-			int found;
-
-			found = walk_page_range_vma(vma, ksm_scan.address,
-						    vma->vm_end,
-						    &ksm_next_page_ops,
-						    &ksm_next_page_arg);
-
-			if (found > 0) {
-				folio = ksm_next_page_arg.folio;
-				tmp_page = ksm_next_page_arg.page;
-				ksm_scan.address = ksm_next_page_arg.addr;
-			} else {
-				VM_WARN_ON_ONCE(found < 0);
-				ksm_scan.address = vma->vm_end - PAGE_SIZE;
-			}
-
+			tmp_page = ksm_scan_vma_next_page(vma, ksm_scan.address,
+							  &ksm_scan.address,
+							  &folio);
 			if (tmp_page) {
 				flush_anon_page(vma, tmp_page, ksm_scan.address);
 				flush_dcache_page(tmp_page);
