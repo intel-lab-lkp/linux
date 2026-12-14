@@ -1312,7 +1312,7 @@ const struct clk_ops clk_gfx3d_ops = {
 };
 EXPORT_SYMBOL_GPL(clk_gfx3d_ops);
 
-static int clk_rcg2_set_force_enable(struct clk_hw *hw)
+static int clk_rcg2_set_force_enable(struct clk_hw *hw, bool quiet)
 {
 	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
 	const char *name = clk_hw_get_name(hw);
@@ -1334,7 +1334,10 @@ static int clk_rcg2_set_force_enable(struct clk_hw *hw)
 		udelay(1);
 	}
 
-	pr_err("%s: RCG did not turn on\n", name);
+	if (quiet)
+		pr_debug("%s: RCG did not turn on at init\n", name);
+	else
+		pr_err("%s: RCG did not turn on\n", name);
 	return -ETIMEDOUT;
 }
 
@@ -1352,7 +1355,7 @@ clk_rcg2_shared_force_enable_clear(struct clk_hw *hw, const struct freq_tbl *f)
 	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
 	int ret;
 
-	ret = clk_rcg2_set_force_enable(hw);
+	ret = clk_rcg2_set_force_enable(hw, false);
 	if (ret)
 		return ret;
 
@@ -1427,7 +1430,7 @@ static int clk_rcg2_shared_enable(struct clk_hw *hw)
 	 * Set the update bit because required configuration has already
 	 * been written in clk_rcg2_shared_set_rate()
 	 */
-	ret = clk_rcg2_set_force_enable(hw);
+	ret = clk_rcg2_set_force_enable(hw, false);
 	if (ret)
 		return ret;
 
@@ -1443,7 +1446,7 @@ static int clk_rcg2_shared_enable(struct clk_hw *hw)
 	return clk_rcg2_clear_force_enable(hw);
 }
 
-static void clk_rcg2_shared_disable(struct clk_hw *hw)
+static void clk_rcg2_shared_disable_common(struct clk_hw *hw, bool quiet)
 {
 	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
 
@@ -1461,7 +1464,7 @@ static void clk_rcg2_shared_disable(struct clk_hw *hw)
 	 * the safe source is always on while application processor subsystem
 	 * is online. Therefore, the RCG can safely switch its parent.
 	 */
-	clk_rcg2_set_force_enable(hw);
+	clk_rcg2_set_force_enable(hw, quiet);
 
 	regmap_write(rcg->clkr.regmap, rcg->cmd_rcgr + CFG_REG,
 		     rcg->safe_src_index << CFG_SRC_SEL_SHIFT);
@@ -1509,6 +1512,11 @@ clk_rcg2_shared_recalc_rate(struct clk_hw *hw, unsigned long parent_rate)
 	return clk_rcg2_recalc_rate(hw, parent_rate);
 }
 
+static void clk_rcg2_shared_disable(struct clk_hw *hw)
+{
+	clk_rcg2_shared_disable_common(hw, false);
+}
+
 static int clk_rcg2_shared_init(struct clk_hw *hw)
 {
 	/*
@@ -1535,7 +1543,7 @@ static int clk_rcg2_shared_init(struct clk_hw *hw)
 	 * can never get stuck on or off. This ensures the GDSC can't get
 	 * wedged.
 	 */
-	clk_rcg2_shared_disable(hw);
+	clk_rcg2_shared_disable_common(hw, true);
 
 	return 0;
 }
