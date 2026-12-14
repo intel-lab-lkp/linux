@@ -714,6 +714,48 @@ int usbip_recv_iso(struct usbip_device *ud, struct urb *urb)
 		return -EPIPE;
 	}
 
+	if (ud->side == USBIP_VHCI) {
+		struct usbip_iso_packet_descriptor *wire = buff;
+		unsigned int buffer_length;
+		u32 validated_total = 0;
+
+		if (urb->transfer_buffer_length < 0) {
+			dev_err(&urb->dev->dev,
+				"recv iso: negative transfer buffer length\n");
+			goto vhci_error;
+		}
+		buffer_length = urb->transfer_buffer_length;
+
+		/* Check every wire descriptor before changing any URB frame. */
+		for (i = 0; i < np; i++) {
+			struct usb_iso_packet_descriptor *frame =
+				&urb->iso_frame_desc[i];
+			u32 offset = be32_to_cpu(wire[i].offset);
+			u32 length = be32_to_cpu(wire[i].length);
+			u32 actual = be32_to_cpu(wire[i].actual_length);
+
+			if (frame->offset > buffer_length ||
+			    frame->length > buffer_length - frame->offset ||
+			    offset != frame->offset ||
+			    length != frame->length ||
+			    actual > frame->length ||
+			    actual > buffer_length - validated_total) {
+				dev_err(&urb->dev->dev,
+					"recv iso: frame %d outside submitted range\n",
+					i);
+				goto vhci_error;
+			}
+			validated_total += actual;
+		}
+
+		if (validated_total != (u32)urb->actual_length) {
+			dev_err(&urb->dev->dev,
+				"recv iso: total length %u != actual length %d\n",
+				validated_total, urb->actual_length);
+			goto vhci_error;
+		}
+	}
+
 	iso = (struct usbip_iso_packet_descriptor *) buff;
 	for (i = 0; i < np; i++) {
 		usbip_iso_packet_correct_endian(&iso[i], 0);
@@ -746,6 +788,11 @@ int usbip_recv_iso(struct usbip_device *ud, struct urb *urb)
 	}
 
 	return ret;
+
+vhci_error:
+	kfree(buff);
+	usbip_event_add(ud, VDEV_EVENT_ERROR_TCP);
+	return -EPROTO;
 }
 EXPORT_SYMBOL_GPL(usbip_recv_iso);
 
