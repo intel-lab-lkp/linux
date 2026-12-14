@@ -245,6 +245,7 @@ enum usb4_switch_op {
 #define TMU_RTR_CS_0				0x00
 #define TMU_RTR_CS_0_FREQ_WIND_MASK		GENMASK(26, 16)
 #define TMU_RTR_CS_0_TD				BIT(27)
+#define TMU_RTR_CS_0_TSNS			BIT(29)
 #define TMU_RTR_CS_0_UCAP			BIT(30)
 #define TMU_RTR_CS_1				0x01
 #define TMU_RTR_CS_1_LOCAL_TIME_NS_MASK		GENMASK(31, 16)

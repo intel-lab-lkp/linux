@@ -329,6 +329,10 @@ static int tb_enable_tmu(struct tb_switch *sw)
 {
 	int ret;
 
+	/* Keep TMU off if the router does not support time sync */
+	if (!sw->tmu.supported)
+		return 0;
+
 	/*
 	 * If both routers at the end of the link are v2 we simply
 	 * enable the enhanced uni-directional mode. That covers all

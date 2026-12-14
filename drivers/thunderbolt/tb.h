@@ -96,6 +96,7 @@ enum tb_switch_tmu_mode {
 /**
  * struct tb_switch_tmu - Structure holding router TMU configuration
  * @cap: Offset to the TMU capability (%0 if not found)
+ * @supported: Does the switch support the Time Synchronization Protocol
  * @has_ucap: Does the switch support uni-directional mode
  * @mode: TMU mode related to the upstream router. Reflects the HW
  *	  setting. Don't care for host router.
@@ -104,6 +105,7 @@ enum tb_switch_tmu_mode {
  */
 struct tb_switch_tmu {
 	int cap;
+	bool supported;
 	bool has_ucap;
 	enum tb_switch_tmu_mode mode;
 	enum tb_switch_tmu_mode mode_request;

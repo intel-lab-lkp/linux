@@ -119,6 +119,19 @@ static int tb_switch_set_tmu_mode_params(struct tb_switch *sw,
 	return ret;
 }
 
+static bool tb_switch_tmu_is_supported(struct tb_switch *sw)
+{
+	int ret;
+	u32 val;
+
+	ret = tb_sw_read(sw, &val, TB_CFG_SWITCH,
+			 sw->tmu.cap + TMU_RTR_CS_0, 1);
+	if (ret)
+		return false;
+
+	return !(val & TMU_RTR_CS_0_TSNS);
+}
+
 static bool tb_switch_tmu_ucap_is_supported(struct tb_switch *sw)
 {
 	int ret;
@@ -359,6 +372,23 @@ static int tmu_mode_init(struct tb_switch *sw)
 	bool enhanced, ucap;
 	int ret, rate;
 
+	/* Off by default */
+	sw->tmu.mode = TB_SWITCH_TMU_MODE_OFF;
+
+	sw->tmu.supported = tb_switch_tmu_is_supported(sw);
+	if (!sw->tmu.supported) {
+		/*
+		 * The USB4 spec does not allow enabling TMU on the
+		 * downstream facing port connected to the upstream
+		 * facing port of a router that does not support the
+		 * Time Synchronization Protocol so keep it off.
+		 */
+		sw->tmu.has_ucap = false;
+		sw->tmu.mode_request = TB_SWITCH_TMU_MODE_OFF;
+		tb_sw_dbg(sw, "TMU: time synchronization not supported\n");
+		return 0;
+	}
+
 	ucap = tb_switch_tmu_ucap_is_supported(sw);
 	if (ucap)
 		tb_sw_dbg(sw, "TMU: supports uni-directional mode\n");
@@ -370,9 +400,6 @@ static int tmu_mode_init(struct tb_switch *sw)
 	if (ret < 0)
 		return ret;
 	rate = ret;
-
-	/* Off by default */
-	sw->tmu.mode = TB_SWITCH_TMU_MODE_OFF;
 
 	if (tb_route(sw)) {
 		struct tb_port *up = tb_upstream_port(sw);
@@ -943,13 +970,17 @@ out:
  *
  * Enables TMU of a router to be in uni-directional Normal/HiFi or
  * bi-directional HiFi mode. Calling tb_switch_tmu_configure() is
- * required before calling this function.
+ * required before calling this function. Does nothing if the router
+ * does not support the Time Synchronization Protocol.
  *
  * Return: %0 on success, negative errno otherwise.
  */
 int tb_switch_tmu_enable(struct tb_switch *sw)
 {
 	int ret;
+
+	if (!sw->tmu.supported)
+		return 0;
 
 	if (tb_switch_tmu_is_enabled(sw))
 		return 0;
@@ -1033,6 +1064,9 @@ int tb_switch_tmu_enable(struct tb_switch *sw)
  */
 int tb_switch_tmu_configure(struct tb_switch *sw, enum tb_switch_tmu_mode mode)
 {
+	if (mode != TB_SWITCH_TMU_MODE_OFF && !sw->tmu.supported)
+		return -EOPNOTSUPP;
+
 	switch (mode) {
 	case TB_SWITCH_TMU_MODE_OFF:
 		break;
