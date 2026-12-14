@@ -935,6 +935,7 @@ static int migrate_vma_insert_huge_pmd_page(struct migrate_vma *migrate,
 	} else {
 		pgtable_trans_huge_deposit(vma->vm_mm, pmdp, pgtable);
 		mm_inc_nr_ptes(vma->vm_mm);
+		sync_tlb_flush_for_bbm_range(vma, addr, HPAGE_PMD_SIZE);
 	}
 	set_pmd_at(vma->vm_mm, addr, pmdp, entry);
 	update_mmu_cache_pmd(vma, addr, pmdp);
@@ -1138,6 +1139,8 @@ static void migrate_vma_insert_page(struct migrate_vma *migrate,
 	if (flush) {
 		flush_cache_page(vma, addr, pte_pfn(orig_pte));
 		ptep_clear_flush(vma, addr, ptep);
+	} else {
+		sync_tlb_flush_for_bbm_range(vma, addr, PAGE_SIZE);
 	}
 	set_pte_at(mm, addr, ptep, entry);
 	update_mmu_cache(vma, addr, ptep);
