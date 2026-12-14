@@ -7,6 +7,7 @@
  */
 
 #include <linux/unaligned.h>
+#include <linux/efi.h>
 #include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
@@ -108,6 +109,41 @@ SSAM_DEFINE_SYNC_REQUEST_CL_W(ssam_bat_set_btp, __le32, {
 	.command_id      = 0x04,
 });
 
+/*
+ * The Surface UEFI battery limit is a UEFI variable, not an SSAM request: the
+ * EC only implements the policy and exposes the resulting state through the
+ * protection event.  The variable holds a single enable flag; the limit itself
+ * is fixed at 50% by the firmware.
+ */
+#define SPWR_BATTERY_LIMIT_GUID \
+	EFI_GUID(0x41d9f172, 0xa9e9, 0x4f9f, 0x81, 0xa9, 0x13, 0x3e, 0x2d, \
+		 0x59, 0x02, 0xd4)
+#define SPWR_BATTERY_LIMIT_NAME	u"BatteryLimitEnable"
+
+static int spwr_battery_get_uefi_limit(bool *enabled)
+{
+	efi_guid_t guid = SPWR_BATTERY_LIMIT_GUID;
+	efi_char16_t name[] = SPWR_BATTERY_LIMIT_NAME;
+	unsigned long size = 16;
+	u32 attr;
+	u8 data[16];
+	efi_status_t status;
+	int ret;
+
+	ret = efivar_lock();
+	if (ret)
+		return -ENODATA;
+
+	status = efivar_get_variable(name, &guid, &attr, &size, data);
+	efivar_unlock();
+
+	if (status != EFI_SUCCESS || size < sizeof(u64))
+		return -ENODATA;
+
+	*enabled = get_unaligned_le64(data) != 0;
+	return 0;
+}
+
 
 /* -- Device structures. ---------------------------------------------------- */
 
@@ -134,6 +170,9 @@ struct spwr_battery_device {
 	struct spwr_bix bix;
 	struct spwr_bst bst;
 	u32 alarm;
+
+	bool limit_supported;
+	bool limit_enabled;
 };
 
 
@@ -438,6 +477,7 @@ static const enum power_supply_property spwr_battery_props_chg[] = {
 	POWER_SUPPLY_PROP_CHARGE_NOW,
 	POWER_SUPPLY_PROP_CAPACITY,
 	POWER_SUPPLY_PROP_CAPACITY_LEVEL,
+	POWER_SUPPLY_PROP_CHARGE_TYPE,
 	POWER_SUPPLY_PROP_MODEL_NAME,
 	POWER_SUPPLY_PROP_MANUFACTURER,
 	POWER_SUPPLY_PROP_SERIAL_NUMBER,
@@ -456,6 +496,7 @@ static const enum power_supply_property spwr_battery_props_eng[] = {
 	POWER_SUPPLY_PROP_ENERGY_NOW,
 	POWER_SUPPLY_PROP_CAPACITY,
 	POWER_SUPPLY_PROP_CAPACITY_LEVEL,
+	POWER_SUPPLY_PROP_CHARGE_TYPE,
 	POWER_SUPPLY_PROP_MODEL_NAME,
 	POWER_SUPPLY_PROP_MANUFACTURER,
 	POWER_SUPPLY_PROP_SERIAL_NUMBER,
@@ -578,6 +619,15 @@ static int spwr_battery_get_property(struct power_supply *psy, enum power_supply
 			val->intval = value;
 		else
 			status = -ENODATA;
+		break;
+
+	case POWER_SUPPLY_PROP_CHARGE_TYPE:
+		if (!bat->limit_supported) {
+			status = -ENODATA;
+			break;
+		}
+		val->intval = bat->limit_enabled ? POWER_SUPPLY_CHARGE_TYPE_LONGLIFE
+						 : POWER_SUPPLY_CHARGE_TYPE_STANDARD;
 		break;
 
 	case POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN:
@@ -776,6 +826,10 @@ static int spwr_battery_register(struct spwr_battery_device *bat)
 
 	mutex_unlock(&bat->lock);
 
+	bat->limit_supported = !spwr_battery_get_uefi_limit(&bat->limit_enabled);
+	if (!bat->limit_supported)
+		dev_dbg(&bat->sdev->dev, "UEFI battery limit not available\n");
+
 	bat->psy_desc.external_power_changed = spwr_external_power_changed;
 
 	switch (get_unaligned_le32(&bat->bix.power_unit)) {
@@ -874,6 +928,8 @@ static struct ssam_device_driver surface_battery_driver = {
 	},
 };
 module_ssam_device_driver(surface_battery_driver);
+
+MODULE_IMPORT_NS("EFIVAR");
 
 MODULE_AUTHOR("Maximilian Luz <luzmaximilian@gmail.com>");
 MODULE_DESCRIPTION("Battery driver for Surface System Aggregator Module");
