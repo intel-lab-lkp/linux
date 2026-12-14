@@ -1351,6 +1351,23 @@ bool amdgpu_dm_dpia_port_shared_active(struct drm_device *dev,
 	return false;
 }
 
+static u32 amdgpu_dm_edid_frl_dsc_bw_kbps(const struct dc *dc,
+					  const struct dc_sink *sink,
+					  const struct dc_crtc_timing *timing)
+{
+	u8 rate = sink->edid_caps.frl_dsc_max_frl_rate;
+	u64 payload_kbps;
+	u32 raw_kbps;
+
+	if (!sink->edid_caps.frl_dsc_support || !rate || !timing->h_total)
+		return 0;
+
+	raw_kbps = dc_link_bw_kbps_from_raw_frl_link_rate_data(dc, rate);
+	payload_kbps = div_u64((u64)raw_kbps * 8, 9);
+
+	return div_u64(payload_kbps * timing->h_addressable, timing->h_total);
+}
+
 static void apply_dsc_policy_for_stream(struct amdgpu_dm_connector *aconnector,
 					struct dc_sink *sink,
 					struct dc_stream_state *stream,
@@ -1405,10 +1422,24 @@ static void apply_dsc_policy_for_stream(struct amdgpu_dm_connector *aconnector,
 
 	} else if (sink->sink_signal == SIGNAL_TYPE_DISPLAY_PORT) {
 		if (sink->link->dpcd_caps.dongle_type == DISPLAY_DONGLE_NONE) {
+			u32 target_bw_kbps = link_bandwidth_kbps;
+			u32 frl_dsc_kbps =
+				amdgpu_dm_edid_frl_dsc_bw_kbps(dc, sink,
+							       &stream->timing);
+
+			/*
+			 * Converters that clear DOWNSTREAMPORT_PRESENT appear
+			 * as SST DP sinks while forwarding the HDMI sink's
+			 * HF-VSDB; bound DSC to that FRL ceiling.
+			 */
+			if (frl_dsc_kbps)
+				target_bw_kbps = min(target_bw_kbps,
+						     frl_dsc_kbps);
+
 			if (dc_dsc_compute_config(aconnector->dc_link->ctx->dc->res_pool->dscs[0],
 						dsc_caps,
 						&dsc_options,
-						link_bandwidth_kbps,
+						target_bw_kbps,
 						&stream->timing,
 						dc_link_get_highest_encoding_format(aconnector->dc_link),
 						&stream->timing.dsc_cfg)) {
