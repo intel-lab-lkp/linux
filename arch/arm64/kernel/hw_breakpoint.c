@@ -701,7 +701,7 @@ unlock:
 			return;
 
 		if (test_thread_flag(TIF_SINGLESTEP))
-			debug_info->suspended_step = 1;
+			debug_info->also_user_step = 1;
 		else
 			user_enable_single_step(current);
 	} else {
@@ -849,7 +849,7 @@ void do_watchpoint(unsigned long addr, unsigned long esr, struct pt_regs *regs)
 			return;
 
 		if (test_thread_flag(TIF_SINGLESTEP))
-			debug_info->suspended_step = 1;
+			debug_info->also_user_step = 1;
 		else
 			user_enable_single_step(current);
 	} else {
@@ -898,8 +898,8 @@ static bool finish_user_step_over(struct task_struct *task)
 	if (!stepping_over)
 		return false;
 
-	if (debug_info->suspended_step) {
-		debug_info->suspended_step = 0;
+	if (debug_info->also_user_step) {
+		debug_info->also_user_step = 0;
 		return false;
 	}
 
@@ -974,8 +974,27 @@ bool hw_breakpoint_step_only(struct task_struct *tsk)
 	struct debug_info *debug_info = &tsk->thread.debug;
 
 	return (debug_info->bps_disabled || debug_info->wps_disabled) &&
-	       !debug_info->suspended_step;
+	       !debug_info->also_user_step;
 }
+NOKPROBE_SYMBOL(hw_breakpoint_step_only);
+
+/*
+ * ptrace and uprobes must not cancel the step over a breakpoint or
+ * watchpoint, which would leave the task's breakpoints or watchpoints
+ * disabled, only change whether the step is reported as a single-step.
+ * Returns false if @tsk isn't stepping over a breakpoint or watchpoint.
+ */
+bool hw_breakpoint_step_set_user(struct task_struct *tsk, bool step)
+{
+	struct debug_info *debug_info = &tsk->thread.debug;
+
+	if (!debug_info->bps_disabled && !debug_info->wps_disabled)
+		return false;
+
+	debug_info->also_user_step = step;
+	return true;
+}
+NOKPROBE_SYMBOL(hw_breakpoint_step_set_user);
 
 /*
  * Context-switcher for restoring suspended CPU-bound breakpoints.

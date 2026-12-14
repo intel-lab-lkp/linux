@@ -382,13 +382,23 @@ void user_enable_single_step(struct task_struct *task)
 {
 	struct thread_info *ti = task_thread_info(task);
 
-	if (!test_and_set_ti_thread_flag(ti, TIF_SINGLESTEP))
+	if (!test_and_set_ti_thread_flag(ti, TIF_SINGLESTEP)) {
 		set_regs_spsr_ss(task_pt_regs(task));
+	} else if (hw_breakpoint_step_only(task)) {
+		/*
+		 * We were already stepping over a hardware
+		 * break/watchpoint. The handling for that runs
+		 * first, so it needs to know that we also want this
+		 * single step.
+		 */
+		hw_breakpoint_step_set_user(task, true);
+	}
 }
 NOKPROBE_SYMBOL(user_enable_single_step);
 
 void user_disable_single_step(struct task_struct *task)
 {
-	clear_ti_thread_flag(task_thread_info(task), TIF_SINGLESTEP);
+	if (!hw_breakpoint_step_set_user(task, false))
+		clear_ti_thread_flag(task_thread_info(task), TIF_SINGLESTEP);
 }
 NOKPROBE_SYMBOL(user_disable_single_step);

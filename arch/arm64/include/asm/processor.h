@@ -107,8 +107,8 @@ extern phys_addr_t arm64_dma_phys_limit;
 
 struct debug_info {
 #ifdef CONFIG_HAVE_HW_BREAKPOINT
-	/* Have we suspended stepping by a debugger? */
-	int			suspended_step;
+	/* Is the step over a breakpoint also a single-step to report? */
+	int			also_user_step;
 	/* Allow breakpoints and watchpoints to be disabled for this thread. */
 	int			bps_disabled;
 	int			wps_disabled;
