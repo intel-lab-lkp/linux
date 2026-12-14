@@ -196,6 +196,10 @@ struct sev_user_data_get_id2 {
  * @api_minor: API minor version
  * @state: current platform state
  * @is_rmp_initialized: whether RMP is initialized or not
+ * @alias_check_complete: whether memory alias detection has completed since
+ *			  the last reset and found no aliased addresses
+ * @iommu_w_safe: whether the IOMMU write buffer vulnerability is resolved
+ * @is_tio_initialized: whether SEV-TIO is initialized or not
  * @rsvd: reserved
  * @build_id: firmware build id for the API version
  * @mask_chip_id: whether chip id is present in attestation reports or not
@@ -215,7 +219,10 @@ struct sev_user_data_snp_status {
 	__u8 api_minor;			/* Out */
 	__u8 state;			/* Out */
 	__u8 is_rmp_initialized:1;	/* Out */
-	__u8 rsvd:7;
+	__u8 alias_check_complete:1;	/* Out */
+	__u8 iommu_w_safe:1;		/* Out */
+	__u8 is_tio_initialized:1;	/* Out */
+	__u8 rsvd:4;
 	__u32 build_id;			/* Out */
 	__u32 mask_chip_id:1;		/* Out */
 	__u32 mask_chip_key:1;		/* Out */
