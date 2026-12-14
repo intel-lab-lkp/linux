@@ -1682,9 +1682,14 @@ static int dpaa2_switch_port_connect_mac(struct ethsw_port_priv *port_priv)
 		}
 	}
 
+	rtnl_lock();
 	mutex_lock(&port_priv->mac_lock);
 	port_priv->mac = mac;
 	mutex_unlock(&port_priv->mac_lock);
+
+	if (dpaa2_mac_is_type_phy(mac) && netif_running(port_priv->netdev))
+		dpaa2_mac_start(mac);
+	rtnl_unlock();
 
 	return 0;
 
@@ -1701,10 +1706,15 @@ static void dpaa2_switch_port_disconnect_mac(struct ethsw_port_priv *port_priv)
 {
 	struct dpaa2_mac *mac;
 
+	rtnl_lock();
 	mutex_lock(&port_priv->mac_lock);
 	mac = port_priv->mac;
 	port_priv->mac = NULL;
 	mutex_unlock(&port_priv->mac_lock);
+
+	if (dpaa2_mac_is_type_phy(mac) && netif_running(port_priv->netdev))
+		dpaa2_mac_stop(mac);
+	rtnl_unlock();
 
 	if (!mac)
 		return;
