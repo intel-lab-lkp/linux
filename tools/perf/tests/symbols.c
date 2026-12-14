@@ -8,6 +8,8 @@
 #include <errno.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -19,6 +21,7 @@
 #include "dso.h"
 #include "env.h"
 #include "machine.h"
+#include "session.h"
 #include "srcline.h"
 #include "thread.h"
 #include "symbol.h"
@@ -362,6 +365,245 @@ out_put_all:
 	dso__put(bid_dso);
 	dso__put(ann_dso);
 	dsos__exit(&dsos);
+	return ret;
+}
+
+struct shrink_lock_race_args {
+	struct dso *dso;
+	atomic_bool stop;
+};
+
+static void *shrink_lock_race_worker(void *arg)
+{
+	struct shrink_lock_race_args *args = arg;
+
+	while (!atomic_load_explicit(&args->stop, memory_order_relaxed)) {
+		mutex_lock(dso__lock(args->dso));
+		RC_CHK_ACCESS(args->dso)->bintype_searched = 0;
+		mutex_unlock(dso__lock(args->dso));
+		dso__find_binary_type(args->dso);
+		(void)dso__named_symbols(args->dso);
+	}
+
+	return NULL;
+}
+
+static int first_thread_tid_cb(struct thread *thread, void *data)
+{
+	*(pid_t *)data = thread__tid(thread);
+	return 1;
+}
+
+static int test_session_alloc_shrink(void)
+{
+	struct perf_session *session = zalloc(sizeof(*session));
+	struct dso *dso;
+	struct thread *th, *leader;
+	pid_t pid = getpid();
+	char tmpdir[] = "/tmp/perf-test-shrink-XXXXXX";
+	char session_path[PATH_MAX], contended_path[PATH_MAX], evict_path[PATH_MAX];
+	char *p1 = NULL, *p2 = NULL, *p3 = NULL, *s = NULL, *tmp;
+	bool tmpdir_created = false;
+	int ret = TEST_FAIL;
+
+	if (!session)
+		return TEST_FAIL;
+
+	perf_env__init(&session->header.env);
+	if (machines__init(&session->machines, session))
+		goto out;
+	session->machines.host.env = &session->header.env;
+	if (machine__session(&session->machines.host) != session) {
+		pr_debug("machine__session did not return owning session!\n");
+		goto out;
+	}
+
+	if (!mkdtemp(tmpdir)) {
+		pr_debug("mkdtemp failed!\n");
+		goto out;
+	}
+	tmpdir_created = true;
+	snprintf(session_path, sizeof(session_path), "%s/session_dso", tmpdir);
+	snprintf(contended_path, sizeof(contended_path), "%s/contended_dso", tmpdir);
+	snprintf(evict_path, sizeof(evict_path), "%s/evict_dso", tmpdir);
+
+	dso = machine__findnew_dso(&session->machines.host, session_path);
+	if (!dso)
+		goto out;
+	if (dso__session(dso) != session) {
+		pr_debug("dso__session did not return owning session!\n");
+		dso__put(dso);
+		goto out;
+	}
+	dso__put(dso);
+
+	p1 = perf_session__malloc(session, 64);
+	p2 = perf_session__zalloc(session, 64);
+	p3 = perf_session__calloc(session, 4, 16);
+	s = perf_session__strdup(session, "perf_session_alloc_test");
+	if (!p1 || !p2 || !p3 || !s || strcmp(s, "perf_session_alloc_test") != 0) {
+		pr_debug("perf_session allocation wrappers failed!\n");
+		goto out;
+	}
+
+	tmp = perf_session__realloc(session, p1, 128);
+	if (!tmp) {
+		pr_debug("perf_session__realloc failed!\n");
+		goto out;
+	}
+	p1 = tmp;
+
+	if (!perf_session__try_shrink(session)) {
+		pr_debug("perf_session__try_shrink failed to evict unreferenced DSO!\n");
+		goto out;
+	}
+	if (perf_session__try_shrink(session)) {
+		pr_debug("perf_session__try_shrink unexpectedly reported freed on empty dsos!\n");
+		goto out;
+	}
+	down_read(&session->machines.host.dsos.lock);
+	if (session->machines.host.dsos.cnt != 0) {
+		up_read(&session->machines.host.dsos.lock);
+		pr_debug("perf_session__try_shrink failed to evict unreferenced DSO!\n");
+		goto out;
+	}
+	up_read(&session->machines.host.dsos.lock);
+
+	/*
+	 * Stress concurrent unlocked perf_session__shrink() (acquiring
+	 * dsos->lock and trylocking dso__data_open_lock and dso__lock())
+	 * against a worker thread acquiring dso__data_open_lock and
+	 * dso__lock() via dso__find_binary_type() and dso__named_symbols().
+	 */
+	dso = machine__findnew_dso(&session->machines.host, contended_path);
+	if (!dso)
+		goto out;
+	{
+		bool was_singlethreaded = perf_singlethreaded;
+		bool saved_lazy = symbol_conf.lazy_load_symbols;
+		struct shrink_lock_race_args race_args = {
+			.dso = dso,
+			.stop = false,
+		};
+		pthread_t worker;
+
+		symbol_conf.lazy_load_symbols = true;
+		perf_set_multithreaded();
+		if (pthread_create(&worker, NULL, shrink_lock_race_worker, &race_args) != 0) {
+			if (was_singlethreaded)
+				perf_set_singlethreaded();
+			symbol_conf.lazy_load_symbols = saved_lazy;
+			dso__put(dso);
+			goto out;
+		}
+		for (int i = 0; i < 200; i++) {
+			struct dso *evict = machine__findnew_dso(&session->machines.host,
+								 evict_path);
+
+			dso__put(evict);
+			perf_session__shrink(session);
+		}
+		atomic_store_explicit(&race_args.stop, true, memory_order_relaxed);
+		pthread_join(worker, NULL);
+		if (was_singlethreaded)
+			perf_set_singlethreaded();
+		symbol_conf.lazy_load_symbols = saved_lazy;
+	}
+	dso__put(dso);
+	perf_session__shrink(session);
+
+	/*
+	 * Verify perf_session__e_machine() -> threads__for_each_thread() does
+	 * not self-deadlock on table->lock when a non-leader thread looks up
+	 * its leader thread in the same shard via machine__find_thread() and
+	 * updates table->last_match under down_write(&table->lock).
+	 */
+	{
+		bool was_singlethreaded = perf_singlethreaded;
+		struct threads_table_entry *table =
+			&session->machines.host.threads.table[(unsigned int)pid %
+							      THREADS__TABLE_SIZE];
+		bool last_match_was_th = false, last_match_updated = false;
+		uint16_t e_machine;
+		pid_t tid = 0;
+
+		perf_set_multithreaded();
+		leader = machine__findnew_thread(&session->machines.host, pid, pid);
+		th = NULL;
+		if (!leader) {
+			if (was_singlethreaded)
+				perf_set_singlethreaded();
+			goto out;
+		}
+		/*
+		 * Pick a non-leader tid in the same shard that
+		 * threads__for_each_thread() visits before @leader so
+		 * perf_session__e_machine_cb() does not short-circuit on
+		 * @leader first.
+		 */
+		for (int k = 1; k <= 64; k++) {
+			pid_t cand_tid = pid + k * THREADS__TABLE_SIZE;
+			pid_t first_tid = -1;
+			struct thread *cand = machine__findnew_thread(&session->machines.host,
+								      pid, cand_tid);
+			if (!cand)
+				break;
+			threads__for_each_thread(&session->machines.host.threads,
+						 first_thread_tid_cb, &first_tid);
+			if (first_tid == cand_tid) {
+				th = cand;
+				tid = cand_tid;
+				break;
+			}
+			machine__remove_thread(&session->machines.host, cand);
+			thread__put(cand);
+		}
+		if (!th) {
+			thread__put(leader);
+			if (was_singlethreaded)
+				perf_set_singlethreaded();
+			pr_debug("failed to place non-leader thread before leader in shard!\n");
+			goto out;
+		}
+		/*
+		 * Creating @th ran thread__init_maps() which reset
+		 * table->last_match back to @leader. Look up @th so
+		 * table->last_match points to @th before calling
+		 * perf_session__e_machine(), forcing threads__find(pid) to miss
+		 * last_match and acquire down_write(&table->lock) to set
+		 * table->last_match = @leader.
+		 */
+		thread__put(machine__find_thread(&session->machines.host, pid, tid));
+		down_read(&table->lock);
+		last_match_was_th = table->last_match && RC_CHK_EQUAL(table->last_match, th);
+		up_read(&table->lock);
+		thread__put(th);
+
+		e_machine = perf_session__e_machine(session, NULL);
+		down_read(&table->lock);
+		last_match_updated = table->last_match && RC_CHK_EQUAL(table->last_match, leader);
+		up_read(&table->lock);
+		thread__put(leader);
+		if (was_singlethreaded)
+			perf_set_singlethreaded();
+		if (e_machine == EM_NONE || !last_match_was_th || !last_match_updated) {
+			pr_debug("perf_session__e_machine failed (e_machine=%u, was_th=%d, updated=%d)!\n",
+				 e_machine, last_match_was_th, last_match_updated);
+			goto out;
+		}
+	}
+
+	ret = TEST_OK;
+out:
+	if (tmpdir_created)
+		rmdir(tmpdir);
+	free(p1);
+	free(p2);
+	free(p3);
+	free(s);
+	machines__exit(&session->machines);
+	perf_env__exit(&session->header.env);
+	free(session);
 	return ret;
 }
 
@@ -989,6 +1231,10 @@ static int test__symbols(struct test_suite *test __maybe_unused, int subtest __m
 		return ret;
 
 	ret = test_dsos_shrink();
+	if (ret != TEST_OK)
+		return ret;
+
+	ret = test_session_alloc_shrink();
 	if (ret != TEST_OK)
 		return ret;
 
