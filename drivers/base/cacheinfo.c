@@ -165,24 +165,19 @@ static inline int get_cacheinfo_idx(enum cache_type type, struct device_node *np
 	return 0;
 }
 
-static void cache_size(struct cacheinfo *this_leaf, struct device_node *np)
+static void cache_size(struct cacheinfo *this_leaf, struct device_node *np, int ct_idx)
 {
-	const char *propname;
-	int ct_idx;
-
-	ct_idx = get_cacheinfo_idx(this_leaf->type, np);
-	propname = cache_type_info[ct_idx].size_prop;
+	const char *propname = cache_type_info[ct_idx].size_prop;
 
 	of_property_read_u32(np, propname, &this_leaf->size);
 }
 
 /* not cache_line_size() because that's a macro in include/linux/cache.h */
 static void cache_get_line_size(struct cacheinfo *this_leaf,
-				struct device_node *np)
+				struct device_node *np, int ct_idx)
 {
-	int i, lim, ct_idx;
+	int i, lim;
 
-	ct_idx = get_cacheinfo_idx(this_leaf->type, np);
 	lim = ARRAY_SIZE(cache_type_info[ct_idx].line_size_props);
 
 	for (i = 0; i < lim; i++) {
@@ -199,13 +194,9 @@ static void cache_get_line_size(struct cacheinfo *this_leaf,
 	}
 }
 
-static void cache_nr_sets(struct cacheinfo *this_leaf, struct device_node *np)
+static void cache_nr_sets(struct cacheinfo *this_leaf, struct device_node *np, int ct_idx)
 {
-	const char *propname;
-	int ct_idx;
-
-	ct_idx = get_cacheinfo_idx(this_leaf->type, np);
-	propname = cache_type_info[ct_idx].nr_sets_prop;
+	const char *propname = cache_type_info[ct_idx].nr_sets_prop;
 
 	of_property_read_u32(np, propname, &this_leaf->number_of_sets);
 }
@@ -306,6 +297,8 @@ static void cache_of_set_props(struct cacheinfo *this_leaf,
 			       struct device_node *np,
 			       unsigned int cpu)
 {
+	int ct_idx;
+
 	/*
 	 * init_cache_level must setup the cache level correctly
 	 * overriding the architecturally specified levels, so
@@ -314,9 +307,11 @@ static void cache_of_set_props(struct cacheinfo *this_leaf,
 	if (this_leaf->type == CACHE_TYPE_NOCACHE &&
 	    cache_node_is_unified(this_leaf, np))
 		this_leaf->type = CACHE_TYPE_UNIFIED;
-	cache_size(this_leaf, np);
-	cache_get_line_size(this_leaf, np);
-	cache_nr_sets(this_leaf, np);
+
+	ct_idx = get_cacheinfo_idx(this_leaf->type, np);
+	cache_size(this_leaf, np, ct_idx);
+	cache_get_line_size(this_leaf, np, ct_idx);
+	cache_nr_sets(this_leaf, np, ct_idx);
 	cache_associativity(this_leaf);
 	cache_of_set_id(this_leaf, np, cpu);
 }
