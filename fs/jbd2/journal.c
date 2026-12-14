@@ -1230,8 +1230,7 @@ static void jbd2_stats_proc_init(journal_t *journal)
 
 static void jbd2_stats_proc_exit(journal_t *journal)
 {
-	remove_proc_entry("info", journal->j_proc_entry);
-	remove_proc_entry(journal->j_devname, proc_jbd2_stats);
+	proc_remove(journal->j_proc_entry);
 }
 
 /* Minimum size of descriptor tag */
