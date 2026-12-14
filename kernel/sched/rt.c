@@ -8,15 +8,6 @@
 #include "pelt.h"
 
 int sched_rr_timeslice = RR_TIMESLICE;
-/* More than 4 hours if BW_SHIFT equals 20. */
-static const u64 max_rt_runtime = MAX_BW;
-
-/*
- * period over which we measure -rt task CPU usage in us.
- * default: 1s
- */
-int sysctl_sched_rt_period = 1000000;
-
 /*
  * part of the period that we allow rt tasks to run in us.
  * default: 1s
@@ -25,28 +16,22 @@ int sysctl_sched_rt_runtime = 1000000;
 
 #ifdef CONFIG_SYSCTL
 static int sysctl_sched_rr_timeslice = (MSEC_PER_SEC * RR_TIMESLICE) / HZ;
-static int sched_rt_handler(const struct ctl_table *table, int write, void *buffer,
-		size_t *lenp, loff_t *ppos);
+static int sched_rt_period_handler(const struct ctl_table *table, int write,
+				   void *buffer, size_t *lenp, loff_t *ppos);
+static int sched_rt_runtime_handler(const struct ctl_table *table, int write,
+				    void *buffer, size_t *lenp, loff_t *ppos);
 static int sched_rr_handler(const struct ctl_table *table, int write, void *buffer,
 		size_t *lenp, loff_t *ppos);
 static const struct ctl_table sched_rt_sysctls[] = {
 	{
 		.procname       = "sched_rt_period_us",
-		.data           = &sysctl_sched_rt_period,
-		.maxlen         = sizeof(int),
 		.mode           = 0644,
-		.proc_handler   = sched_rt_handler,
-		.extra1         = SYSCTL_ONE,
-		.extra2         = SYSCTL_INT_MAX,
+		.proc_handler   = sched_rt_period_handler,
 	},
 	{
 		.procname       = "sched_rt_runtime_us",
-		.data           = &sysctl_sched_rt_runtime,
-		.maxlen         = sizeof(int),
 		.mode           = 0644,
-		.proc_handler   = sched_rt_handler,
-		.extra1         = SYSCTL_NEG_ONE,
-		.extra2         = (void *)&sysctl_sched_rt_period,
+		.proc_handler   = sched_rt_runtime_handler,
 	},
 	{
 		.procname       = "sched_rr_timeslice_ms",
@@ -2645,6 +2630,9 @@ DEFINE_SCHED_CLASS(rt) = {
 };
 
 #ifdef CONFIG_RT_GROUP_SCHED
+/* More than 4 hours if BW_SHIFT equals 20. */
+static const u64 max_rt_runtime = MAX_BW;
+
 /*
  * Ensure that the real time constraints are schedulable.
  */
@@ -2682,6 +2670,7 @@ static int tg_rt_schedulable(struct task_group *tg, void *data)
 	struct task_group *child;
 	u64 total, sum = 0;
 	u64 period, runtime;
+	bool rt_bandwidth_en = false;
 
 	period = ktime_to_ns(tg->rt_bandwidth.rt_period);
 	runtime = tg->rt_bandwidth.rt_runtime;
@@ -2700,7 +2689,13 @@ static int tg_rt_schedulable(struct task_group *tg, void *data)
 	/*
 	 * Ensure we don't starve existing RT tasks if runtime turns zero.
 	 */
-	if (rt_bandwidth_enabled() && !runtime &&
+	if (d->tg == NULL) {
+		if (d->rt_runtime != RUNTIME_INF)
+			rt_bandwidth_en = true;
+	} else {
+		rt_bandwidth_en = rt_bandwidth_enabled();
+	}
+	if (rt_bandwidth_en && !runtime &&
 	    tg->rt_bandwidth.rt_runtime && tg_has_rt_tasks(tg))
 		return -EBUSY;
 
@@ -2709,8 +2704,13 @@ static int tg_rt_schedulable(struct task_group *tg, void *data)
 	/*
 	 * Nobody can have more than the global setting allows.
 	 */
-	if (total > to_ratio(global_rt_period(), global_rt_runtime()))
-		return -EINVAL;
+	if (d->tg == NULL) {
+		if (total > to_ratio(d->rt_period, d->rt_runtime))
+			return -EINVAL;
+	} else {
+		if (total > to_ratio(global_rt_period(), global_rt_runtime()))
+			return -EINVAL;
+	}
 
 	/*
 	 * The sum of our children's runtime should not exceed our own.
@@ -2855,64 +2855,64 @@ int sched_rt_can_attach(struct task_group *tg, struct task_struct *tsk)
 #endif /* !CONFIG_RT_GROUP_SCHED */
 
 #ifdef CONFIG_SYSCTL
-static int sched_rt_global_validate(void)
-{
-	if ((sysctl_sched_rt_runtime != RUNTIME_INF) &&
-		((sysctl_sched_rt_runtime > sysctl_sched_rt_period) ||
-		 ((u64)sysctl_sched_rt_runtime *
-			NSEC_PER_USEC > max_rt_runtime)))
-		return -EINVAL;
-
 #ifdef CONFIG_RT_GROUP_SCHED
+int sched_rt_global_validate(u64 rt_period, u64 rt_runtime)
+{
 	if (!rt_group_sched_enabled())
 		return 0;
 
 	scoped_guard(mutex, &rt_constraints_mutex)
-		return __rt_schedulable(NULL, 0, 0);
-#endif
-	return 0;
+		return __rt_schedulable(NULL, rt_period, rt_runtime);
+}
+#endif /* !CONFIG_RT_GROUP_SCHED */
+
+static int sched_rt_period_handler(const struct ctl_table *table, int write,
+				   void *buffer, size_t *lenp, loff_t *ppos)
+{
+	int ret, sysctl_value;
+	struct ctl_table tmp_table = {
+		.data	= &sysctl_value,
+		.maxlen	= sizeof(int),
+	};
+
+	guard(mutex)(&sched_dl_update_lock);
+
+	sysctl_value = sysfs_dl_period;
+	ret = proc_dointvec(&tmp_table, write, buffer, lenp, ppos);
+	if (ret)
+		return ret;
+	if (!write)
+		return 0;
+
+	if (sysctl_value <= 0)
+		return -EINVAL;
+
+	return sched_dl_try_boundary(&sysctl_value, NULL);
 }
 
-static int sched_rt_handler(const struct ctl_table *table, int write, void *buffer,
-		size_t *lenp, loff_t *ppos)
+static int sched_rt_runtime_handler(const struct ctl_table *table, int write,
+				    void *buffer, size_t *lenp, loff_t *ppos)
+
 {
-	int old_period, old_runtime;
-	static DEFINE_MUTEX(mutex);
-	int ret;
+	int ret, sysctl_value;
+	struct ctl_table tmp_table = {
+		.data	= &sysctl_value,
+		.maxlen	= sizeof(int),
+	};
 
-	mutex_lock(&mutex);
-	sched_domains_mutex_lock();
-	old_period = sysctl_sched_rt_period;
-	old_runtime = sysctl_sched_rt_runtime;
+	guard(mutex)(&sched_dl_update_lock);
 
-	ret = proc_dointvec_minmax(table, write, buffer, lenp, ppos);
+	sysctl_value = sysfs_dl_runtime;
+	ret = proc_dointvec(&tmp_table, write, buffer, lenp, ppos);
+	if (ret)
+		return ret;
+	if (!write)
+		return 0;
 
-	if (!ret && write) {
-		ret = sched_rt_global_validate();
-		if (ret)
-			goto undo;
+	if (!(sysctl_value == -1 || sysctl_value >= 0))
+		return -EINVAL;
 
-		ret = sched_dl_global_validate();
-		if (ret)
-			goto undo;
-
-		sched_dl_do_global();
-	}
-	if (0) {
-undo:
-		sysctl_sched_rt_period = old_period;
-		sysctl_sched_rt_runtime = old_runtime;
-	}
-	sched_domains_mutex_unlock();
-	mutex_unlock(&mutex);
-
-	/*
-	 * After changing maximum available bandwidth for DEADLINE, we need to
-	 * recompute per root domain and per cpus variables accordingly.
-	 */
-	rebuild_sched_domains();
-
-	return ret;
+	return sched_dl_try_boundary(NULL, &sysctl_value);
 }
 
 static int sched_rr_handler(const struct ctl_table *table, int write, void *buffer,

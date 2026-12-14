@@ -109,9 +109,11 @@ extern long calc_load_fold_active(struct rq *this_rq, long adjust);
 
 extern void call_trace_sched_update_nr_running(struct rq *rq, int count);
 
-extern int sysctl_sched_rt_period;
+extern int sysfs_dl_period;
+extern int sysfs_dl_runtime;
 extern int sysctl_sched_rt_runtime;
 extern int sched_rr_timeslice;
+extern struct mutex sched_dl_update_lock;
 
 /*
  * Asymmetric CPU capacity bits
@@ -324,9 +326,22 @@ struct rt_bandwidth {
 };
 #endif
 
+static inline u64 global_dl_period(void)
+{
+	return (u64)sysfs_dl_period * NSEC_PER_USEC;
+}
+
+static inline u64 global_dl_runtime(void)
+{
+	if (sysfs_dl_runtime < 0)
+		return RUNTIME_INF;
+
+	return (u64)sysfs_dl_runtime * NSEC_PER_USEC;
+}
+
 static inline int dl_bandwidth_enabled(void)
 {
-	return sysctl_sched_rt_runtime >= 0;
+	return sysfs_dl_runtime >= 0;
 }
 
 /*
@@ -354,8 +369,6 @@ struct dl_bw {
 };
 
 extern void init_dl_bw(struct dl_bw *dl_b);
-extern int  sched_dl_global_validate(void);
-extern void sched_dl_do_global(void);
 extern int  sched_dl_overflow(struct task_struct *p, int policy, const struct sched_attr *attr);
 extern void __setparam_dl(struct task_struct *p, const struct sched_attr *attr);
 extern void __getparam_dl(struct task_struct *p, struct sched_attr *attr, unsigned int flags);
@@ -364,6 +377,8 @@ extern bool dl_param_changed(struct task_struct *p, const struct sched_attr *att
 extern int  dl_cpuset_cpumask_can_shrink(const struct cpumask *cur, const struct cpumask *trial);
 extern int  dl_bw_deactivate(int cpu);
 extern s64 dl_scaled_delta_exec(struct rq *rq, struct sched_dl_entity *dl_se, s64 delta_exec);
+extern int sched_dl_try_boundary(int *period, int *runtime);
+
 /*
  * SCHED_DEADLINE supports servers (nested scheduling) with the following
  * interface:
@@ -597,7 +612,26 @@ extern bool sched_rt_bandwidth_account(struct rt_rq *rt_rq);
 
 static inline int rt_bandwidth_enabled(void)
 {
-	return sysctl_sched_rt_runtime >= 0;
+	return sysfs_dl_runtime >= 0;
+}
+
+static inline u64 global_rt_period(void)
+{
+	return global_dl_period();
+}
+
+static inline u64 global_rt_runtime(void)
+{
+	return global_dl_runtime();
+}
+#endif
+
+#if defined(CONFIG_RT_GROUP_SCHED) && defined(CONFIG_SYSCTL)
+extern int sched_rt_global_validate(u64 rt_period, u64 rt_runtime);
+#else
+static inline int sched_rt_global_validate(u64 rt_period, u64 rt_runtime)
+{
+	return 0;
 }
 #endif
 
@@ -2561,19 +2595,6 @@ extern union sched_feat_key sched_feat_keys[__SCHED_FEAT_NR];
 
 extern struct static_key_false sched_numa_balancing;
 extern struct static_key_false sched_schedstats;
-
-static inline u64 global_rt_period(void)
-{
-	return (u64)sysctl_sched_rt_period * NSEC_PER_USEC;
-}
-
-static inline u64 global_rt_runtime(void)
-{
-	if (sysctl_sched_rt_runtime < 0)
-		return RUNTIME_INF;
-
-	return (u64)sysctl_sched_rt_runtime * NSEC_PER_USEC;
-}
 
 /*
  * Is p the current execution context?
