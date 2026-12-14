@@ -836,7 +836,7 @@ static int kraken3_get_fw_ver(struct hid_device *hdev)
 	return 0;
 }
 
-static int __maybe_unused kraken3_reset_resume(struct hid_device *hdev)
+static int kraken3_reset_resume(struct hid_device *hdev)
 {
 	int ret;
 
@@ -1012,9 +1012,7 @@ static struct hid_driver kraken3_driver = {
 	.probe = kraken3_probe,
 	.remove = kraken3_remove,
 	.raw_event = kraken3_raw_event,
-#ifdef CONFIG_PM
-	.reset_resume = kraken3_reset_resume,
-#endif
+	.reset_resume = pm_ptr(kraken3_reset_resume),
 };
 
 static int __init kraken3_init(void)
