@@ -474,15 +474,22 @@ static bool fcntl_sealed(struct file *filp, unsigned int cmd, unsigned long arg)
 	case F_SETSIG:
 		return file_sealed(filp, F_OFD_SEAL_FLAGS);
 	/*
-	 * Taking a lease or a dnotify watch can change the owner and FASYNC.
-	 * Giving one up is fine, because whoever breaks the lease waits for it.
+	 * Taking a lease or a dnotify watch can change the owner and FASYNC,
+	 * and a lease is on the inode.  Giving one up is fine, because whoever
+	 * breaks the lease waits for it.
 	 */
 	case F_SETLEASE:
 		return (int)arg != F_UNLCK &&
-		       file_sealed(filp, F_OFD_SEAL_FLAGS);
+		       file_sealed(filp, F_OFD_SEAL_FLAGS | F_OFD_SEAL_META);
 	case F_NOTIFY:
 		return (arg & ~DN_MULTISHOT) &&
 		       file_sealed(filp, F_OFD_SEAL_FLAGS);
+	case F_SETPIPE_SZ:
+	case F_SET_RW_HINT:
+		return file_sealed(filp, F_OFD_SEAL_META);
+	case F_ADD_SEALS:
+		/* the seals of a memfd are on the inode */
+		return !(arg & F_SEAL_OFD) && file_sealed(filp, F_OFD_SEAL_META);
 	default:
 		return false;
 	}
@@ -618,7 +625,7 @@ static long do_fcntl(int fd, unsigned int cmd, unsigned long arg,
 			return -EFAULT;
 		/* like F_SETLEASE, see fcntl_sealed() */
 		if (deleg.d_type != F_UNLCK &&
-		    file_sealed(filp, F_OFD_SEAL_FLAGS))
+		    file_sealed(filp, F_OFD_SEAL_FLAGS | F_OFD_SEAL_META))
 			return -EPERM;
 		err = fcntl_setdeleg(fd, filp, &deleg);
 		break;

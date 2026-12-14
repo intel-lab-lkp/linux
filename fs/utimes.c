@@ -8,6 +8,7 @@
 #include <linux/compat.h>
 #include <asm/unistd.h>
 #include <linux/filelock.h>
+#include <linux/ofd_seals.h>
 #include "internal.h"
 
 static bool nsec_valid(long nsec)
@@ -113,6 +114,8 @@ static int do_utimes_fd(int fd, struct timespec64 *times, int flags)
 	CLASS(fd, f)(fd);
 	if (fd_empty(f))
 		return -EBADF;
+	if (file_sealed(fd_file(f), F_OFD_SEAL_META))
+		return -EPERM;
 	return vfs_utimes(&fd_file(f)->f_path, times);
 }
 
