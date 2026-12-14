@@ -389,6 +389,13 @@ static void rt712_sdca_sdw_remove(struct sdw_slave *slave)
 	cancel_delayed_work_sync(&rt712->jack_detect_work);
 	cancel_delayed_work_sync(&rt712->jack_btn_check_work);
 
+	/*
+	 * The devm LED class devices are unregistered after this callback
+	 * runs; keep their brightness callback from touching hardware or
+	 * runtime PM.
+	 */
+	rt712->hw_init = false;
+
 	pm_runtime_disable(&slave->dev);
 
 	mutex_destroy(&rt712->calibrate_mutex);
