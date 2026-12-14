@@ -11,6 +11,12 @@ tc_act_can_offload_ct(struct mlx5e_tc_act_parse_state *parse_state,
 		      int act_index,
 		      struct mlx5_flow_attr *attr)
 {
+	if (attr->flags & MLX5_ATTR_FLAG_POSTDECRYPT) {
+		NL_SET_ERR_MSG_MOD(parse_state->extack,
+				   "ct action is not supported in postdecrypt_chain");
+		return false;
+	}
+
 	return !((act->ct.action & TCA_CT_ACT_COMMIT) &&
 		 flow_action_is_last_entry(parse_state->flow_action, act));
 }

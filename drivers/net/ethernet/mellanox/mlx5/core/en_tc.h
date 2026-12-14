@@ -56,6 +56,7 @@
 			    NIC_FLOW_ATTR_SZ)
 
 struct mlx5_fs_chains *mlx5e_nic_chains(struct mlx5e_tc_table *tc);
+bool mlx5e_tc_is_postdecrypt_chain(struct mlx5e_tc_table *tc, u32 chain);
 int mlx5e_tc_num_filters(struct mlx5e_priv *priv, unsigned long flags);
 
 struct mlx5e_tc_update_priv {
@@ -117,6 +118,7 @@ enum {
 	MLX5_ATTR_FLAG_CT            = BIT(6),
 	MLX5_ATTR_FLAG_TERMINATING   = BIT(7),
 	MLX5_ATTR_FLAG_MTU           = BIT(8),
+	MLX5_ATTR_FLAG_POSTDECRYPT   = BIT(9),
 };
 
 /* Returns true if any of the flags that require skipping further TC/NF processing are set. */

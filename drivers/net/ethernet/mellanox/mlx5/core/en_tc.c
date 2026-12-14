@@ -254,6 +254,56 @@ mlx5e_tc_postdecrypt_get_ft(struct mlx5e_flow_steering *fs)
 	return tc ? tc->postdecrypt.t : NULL;
 }
 
+bool mlx5e_tc_is_postdecrypt_chain(struct mlx5e_tc_table *tc, u32 chain)
+{
+	return tc && tc->postdecrypt.index && chain == tc->postdecrypt.index;
+}
+
+static bool is_postdecrypt_chain_filter(struct mlx5e_priv *priv,
+					struct flow_cls_offload *f)
+{
+	return mlx5e_tc_is_postdecrypt_chain(mlx5e_fs_get_tc(priv->fs),
+					     f->common.chain_index);
+}
+
+static int mlx5e_tc_postdecrypt_attr_init(struct mlx5e_priv *priv,
+					  struct flow_cls_offload *f,
+					  struct mlx5_flow_attr *attr)
+{
+	struct mlx5e_tc_table *tc = mlx5e_fs_get_tc(priv->fs);
+
+	if (!is_postdecrypt_chain_filter(priv, f))
+		return 0;
+
+	if (!tc->postdecrypt.chains) {
+		NL_SET_ERR_MSG_MOD(f->common.extack,
+				   "postdecrypt_chain is not available");
+		return -EOPNOTSUPP;
+	}
+
+	/* IPsec RX rules write the CT zone and state register */
+	if (flow_rule_match_key(flow_cls_offload_flow_rule(f),
+				FLOW_DISSECTOR_KEY_CT)) {
+		NL_SET_ERR_MSG_MOD(f->common.extack,
+				   "ct matching is not supported in postdecrypt_chain");
+		return -EOPNOTSUPP;
+	}
+
+	/* postdecrypt_chain is chain 0 of its own chains instance */
+	attr->flags |= MLX5_ATTR_FLAG_POSTDECRYPT;
+	attr->chain = 0;
+	return 0;
+}
+
+static struct mlx5_fs_chains *
+mlx5e_nic_attr_chains(struct mlx5e_tc_table *tc, struct mlx5_flow_attr *attr)
+{
+	if (attr->flags & MLX5_ATTR_FLAG_POSTDECRYPT)
+		return tc->postdecrypt.chains;
+
+	return tc->chains;
+}
+
 /* To avoid false lock dependency warning set the tc_ht lock
  * class different than the lock class of the ht being used when deleting
  * last flow from a group and then deleting a group, we get into del_sw_flow_group()
@@ -1331,7 +1381,7 @@ mlx5e_add_offloaded_nic_rule(struct mlx5e_priv *priv,
 	struct mlx5e_tc_table *tc = mlx5e_fs_get_tc(priv->fs);
 	struct mlx5_nic_flow_attr *nic_attr = attr->nic_attr;
 	struct mlx5_flow_destination dest[2] = {};
-	struct mlx5_fs_chains *nic_chains;
+	struct mlx5_fs_chains *nic_chains, *attr_chains;
 	struct mlx5_flow_act flow_act = {
 		.action = attr->action,
 		.flags    = FLOW_ACT_NO_APPEND,
@@ -1341,8 +1391,14 @@ mlx5e_add_offloaded_nic_rule(struct mlx5e_priv *priv,
 	int dest_ix = 0;
 
 	nic_chains = mlx5e_nic_chains(tc);
+	attr_chains = mlx5e_nic_attr_chains(tc, attr);
 	flow_context->flags |= FLOW_CONTEXT_HAS_TAG;
 	flow_context->flow_tag = nic_attr->flow_tag;
+	/* A rule writes the whole flow_tag. Keep the IPsec marker. */
+	if (attr->flags & MLX5_ATTR_FLAG_POSTDECRYPT)
+		flow_context->flow_tag |=
+			FIELD_PREP(MLX5E_ACCEL_FLOW_TAG_PROTO_MASK,
+				   MLX5E_ACCEL_FLOW_TAG_PROTO_IPSEC);
 
 	if (attr->dest_ft) {
 		dest[dest_ix].type = MLX5_FLOW_DESTINATION_TYPE_FLOW_TABLE;
@@ -1364,6 +1420,9 @@ mlx5e_add_offloaded_nic_rule(struct mlx5e_priv *priv,
 								 MLX5E_TC_FT_LEVEL);
 			if (IS_ERR(dest[dest_ix].ft))
 				return ERR_CAST(dest[dest_ix].ft);
+		} else if (attr->flags & MLX5_ATTR_FLAG_POSTDECRYPT) {
+			dest[dest_ix].ft =
+				mlx5_chains_get_tc_end_ft(attr_chains);
 		} else {
 			dest[dest_ix].ft = mlx5e_vlan_get_flowtable(vlan);
 		}
@@ -1400,7 +1459,7 @@ mlx5e_add_offloaded_nic_rule(struct mlx5e_priv *priv,
 	mutex_unlock(&tc->t_lock);
 
 	if (attr->chain || attr->prio)
-		ft = mlx5_chains_get_table(nic_chains,
+		ft = mlx5_chains_get_table(attr_chains,
 					   attr->chain, attr->prio,
 					   MLX5E_TC_FT_LEVEL);
 	else
@@ -1423,7 +1482,7 @@ mlx5e_add_offloaded_nic_rule(struct mlx5e_priv *priv,
 
 err_rule:
 	if (attr->chain || attr->prio)
-		mlx5_chains_put_table(nic_chains,
+		mlx5_chains_put_table(attr_chains,
 				      attr->chain, attr->prio,
 				      MLX5E_TC_FT_LEVEL);
 err_ft_get:
@@ -1495,7 +1554,8 @@ void mlx5e_del_offloaded_nic_rule(struct mlx5e_priv *priv,
 	mlx5_del_flow_rules(rule);
 
 	if (attr->chain || attr->prio)
-		mlx5_chains_put_table(nic_chains, attr->chain, attr->prio,
+		mlx5_chains_put_table(mlx5e_nic_attr_chains(tc, attr),
+				      attr->chain, attr->prio,
 				      MLX5E_TC_FT_LEVEL);
 
 	if (attr->dest_chain)
@@ -4848,6 +4908,10 @@ mlx5e_add_nic_flow(struct mlx5e_priv *priv,
 
 	parse_attr->filter_dev = filter_dev;
 	mlx5e_flow_attr_init(flow->attr, parse_attr, f);
+
+	err = mlx5e_tc_postdecrypt_attr_init(priv, f, flow->attr);
+	if (err)
+		goto err_free;
 
 	err = parse_cls_flower(flow->priv, flow, &parse_attr->spec,
 			       f, filter_dev);

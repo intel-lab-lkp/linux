@@ -33,6 +33,14 @@ validate_goto_chain(struct mlx5e_priv *priv,
 		return -EOPNOTSUPP;
 	}
 
+	/* A goto would skip IPsec decryption or go back before it */
+	if ((attr->flags & MLX5_ATTR_FLAG_POSTDECRYPT) ||
+	    mlx5e_tc_is_postdecrypt_chain(tc, dest_chain)) {
+		NL_SET_ERR_MSG_MOD(extack,
+				   "Goto is not supported with postdecrypt_chain");
+		return -EOPNOTSUPP;
+	}
+
 	if (!mlx5_chains_backwards_supported(chains) &&
 	    dest_chain <= attr->chain) {
 		NL_SET_ERR_MSG_MOD(extack, "Goto lower numbered chain isn't supported");

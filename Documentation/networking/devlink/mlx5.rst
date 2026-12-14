@@ -164,9 +164,14 @@ parameters.
      - u32
      - driverinit
      - Index of the TC chain for IPsec decrypted packets in NIC mode. The
-       parameter has no effect in switchdev mode.
+       parameter has no effect in switchdev mode. The chain supports
+       neither the ``goto`` action nor connection tracking.
+
+       In software, a filter of this chain is only reached through a
+       ``goto`` action.
 
        The driver logs a warning when the device cannot provide the chain.
+       It then refuses to offload the filters of this chain.
 
        Default value: 0 (no chain).
    * - ``pcie_cong_inbound_high``
