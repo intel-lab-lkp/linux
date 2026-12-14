@@ -1,0 +1,49 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+#ifndef _HUGETLB_ACCOUNTING_KERNEL_H
+#define _HUGETLB_ACCOUNTING_KERNEL_H
+
+#include <stdbool.h>
+#include <stddef.h>
+
+struct kernel_subpool {
+	char mount_dir[64];
+	bool mounted;
+};
+
+struct kernel_resv_map {
+	char file_path[128];
+	size_t mapped_size;
+	void *mapped_addr;
+	int fd;
+};
+
+struct kernel_hstate {
+	unsigned long hpage_size;
+};
+
+struct kernel_system_state {
+	struct kernel_resv_map *rm;
+	struct kernel_subpool *spool;
+	struct kernel_hstate *h;
+};
+
+int read_hugetlb_sysfs(unsigned long hpage_size, const char *attr,
+		       unsigned long *val);
+int write_hugetlb_sysfs(unsigned long hpage_size, const char *attr,
+			unsigned long val);
+
+int kernel_init_system_state(struct kernel_system_state *ksys,
+			     unsigned long hpage_size, long nr_hugepages);
+void kernel_cleanup_system_state(struct kernel_system_state *ksys);
+
+int kernel_mount_subpool(struct kernel_system_state *ksys,
+			 long min_hpages, long max_hpages);
+int kernel_umount_subpool(struct kernel_system_state *ksys);
+
+int kernel_create_resv_map(struct kernel_system_state *ksys);
+int kernel_destroy_resv_map(struct kernel_system_state *ksys);
+
+int kernel_reserve_pages(struct kernel_system_state *ksys, long nr_pages);
+int kernel_unreserve_pages(struct kernel_system_state *ksys, long nr_pages);
+
+#endif /* _HUGETLB_ACCOUNTING_KERNEL_H */

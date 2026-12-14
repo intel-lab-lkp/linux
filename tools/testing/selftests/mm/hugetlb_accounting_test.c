@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Usage-flow tests for HugeTLB reservation and allocation accounting,
+ * matching real kernel userspace-visible counters against the reference
+ * model in hugetlb_accounting_model.h.
+ */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <linux/magic.h>
+#include <mm/hugepage_settings.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/vfs.h>
+#include <unistd.h>
+
+#include "kselftest_harness.h"
+#include "hugetlb_accounting_kernel.h"
+#include "hugetlb_accounting_model.h"
+
+#define TEST_NR_HUGEPAGES 6L
+
+FIXTURE(accounting)
+{
+	struct kernel_system_state ksys;
+	struct model_system_state sys;
+	unsigned long orig_nr_hugepages;
+	unsigned long orig_overcommit;
+	unsigned long hpage_size;
+	bool settings_saved;
+};
+
+FIXTURE_VARIANT(accounting)
+{
+	long min_hpages;
+	long max_hpages;
+};
+
+FIXTURE_VARIANT_ADD(accounting, no_subpool)
+{
+	.min_hpages = -1,
+	.max_hpages = -1,
+};
+
+FIXTURE_VARIANT_ADD(accounting, min_zero)
+{
+	.min_hpages = 0,
+	.max_hpages = -1,
+};
+
+FIXTURE_VARIANT_ADD(accounting, min_only)
+{
+	.min_hpages = 2,
+	.max_hpages = -1,
+};
+
+FIXTURE_VARIANT_ADD(accounting, max_only)
+{
+	.min_hpages = -1,
+	.max_hpages = 4,
+};
+
+FIXTURE_VARIANT_ADD(accounting, min_and_max)
+{
+	.min_hpages = 2,
+	.max_hpages = 4,
+};
+
+static void assert_kernel_matches_model(struct __test_metadata *_metadata,
+					const struct kernel_system_state *ksys,
+					const struct model_system_state *sys)
+{
+	unsigned long hpage_size = ksys->h->hpage_size;
+	unsigned long free_pages = hugetlb_free_pages(hpage_size);
+	unsigned long resv = hugetlb_nr_resv_pages(hpage_size);
+	unsigned long nr = hugetlb_nr_pages(hpage_size);
+	unsigned long surplus;
+
+	ASSERT_MODEL_INVARIANTS(sys);
+
+	ASSERT_EQ(read_hugetlb_sysfs(hpage_size, "surplus_hugepages",
+				     &surplus), 0);
+	ASSERT_EQ(nr, (unsigned long)sys->h->nr_hugepages);
+	ASSERT_EQ(free_pages, (unsigned long)model_free_hugepages(sys));
+	ASSERT_EQ(resv, (unsigned long)model_resv_hugepages(sys));
+	ASSERT_EQ(surplus, 0UL);
+	ASSERT_EQ(free_pages - resv, (unsigned long)sys->h->system_available);
+
+	if (ksys->spool && ksys->spool->mounted) {
+		const struct model_subpool *spool = sys->spool;
+		struct statfs sfs;
+
+		ASSERT_EQ(statfs(ksys->spool->mount_dir, &sfs), 0);
+		ASSERT_EQ((unsigned long)sfs.f_type,
+			  (unsigned long)HUGETLBFS_MAGIC);
+		ASSERT_EQ((unsigned long)sfs.f_bsize, hpage_size);
+
+		if (!spool) {
+			ASSERT_EQ(sfs.f_blocks, (fsblkcnt_t)0);
+			ASSERT_EQ(sfs.f_bfree, (fsblkcnt_t)0);
+			ASSERT_EQ(sfs.f_bavail, (fsblkcnt_t)0);
+		} else if (spool->max_hpages != -1) {
+			fsblkcnt_t expected_free =
+				(fsblkcnt_t)(spool->max_hpages - spool->used);
+
+			ASSERT_EQ(sfs.f_blocks, (fsblkcnt_t)spool->max_hpages);
+			ASSERT_EQ(sfs.f_bfree, expected_free);
+			ASSERT_EQ(sfs.f_bavail, expected_free);
+		} else {
+			ASSERT_EQ(sfs.f_blocks, (fsblkcnt_t)-1);
+			ASSERT_EQ(sfs.f_bfree, (fsblkcnt_t)-1);
+			ASSERT_EQ(sfs.f_bavail, (fsblkcnt_t)-1);
+		}
+	}
+
+	if (ksys->rm && ksys->rm->fd >= 0 && sys->rm) {
+		struct stat st;
+
+		ASSERT_EQ(fstat(ksys->rm->fd, &st), 0);
+		ASSERT_EQ(st.st_size,
+			  (off_t)(sys->rm->available * hpage_size));
+		ASSERT_EQ(st.st_blocks, (blkcnt_t)0);
+	}
+}
+
+#define ASSERT_KERNEL_MATCHES_MODEL() \
+	assert_kernel_matches_model(_metadata, &self->ksys, &self->sys)
+
+FIXTURE_SETUP(accounting)
+{
+	int ret;
+
+	memset(self, 0, sizeof(*self));
+
+	if (geteuid() != 0)
+		SKIP(return,
+		     "Requires root to configure HugeTLB and mount hugetlbfs");
+
+	self->hpage_size = default_huge_page_size();
+	if (!self->hpage_size)
+		SKIP(return, "HugeTLB not available");
+
+	self->orig_nr_hugepages = hugetlb_nr_pages(self->hpage_size);
+	ASSERT_EQ(read_hugetlb_sysfs(self->hpage_size,
+				     "nr_overcommit_hugepages",
+				     &self->orig_overcommit), 0);
+	self->settings_saved = true;
+
+	ret = kernel_init_system_state(&self->ksys, self->hpage_size,
+				       TEST_NR_HUGEPAGES);
+	if (ret == -EBUSY)
+		SKIP(return, "Could not obtain clean %ld-page HugeTLB pool",
+		     TEST_NR_HUGEPAGES);
+	ASSERT_EQ(ret, 0);
+
+	ASSERT_EQ(model_init_system_state(&self->sys, TEST_NR_HUGEPAGES), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+}
+
+FIXTURE_TEARDOWN(accounting)
+{
+	bool has_pool = self->ksys.h;
+
+	EXPECT_EQ(self->sys.spool, NULL);
+	EXPECT_EQ(self->ksys.spool, NULL);
+	EXPECT_EQ(self->ksys.rm, NULL);
+
+	kernel_cleanup_system_state(&self->ksys);
+
+	if (self->sys.h) {
+		EXPECT_EQ(model_resv_hugepages(&self->sys), 0L);
+		EXPECT_EQ(model_free_hugepages(&self->sys), TEST_NR_HUGEPAGES);
+		free(self->sys.h);
+	}
+
+	if (has_pool) {
+		EXPECT_EQ(hugetlb_nr_resv_pages(self->hpage_size), 0UL);
+		EXPECT_EQ(hugetlb_free_pages(self->hpage_size),
+			  (unsigned long)TEST_NR_HUGEPAGES);
+	}
+
+	if (self->settings_saved) {
+		write_hugetlb_sysfs(self->hpage_size, "nr_overcommit_hugepages",
+				    self->orig_overcommit);
+		hugetlb_set_nr_pages(self->hpage_size, self->orig_nr_hugepages);
+	}
+}
+
+/*
+ * Basic reservation lifecycle across all subpool variants: reserve within
+ * min_size, full unreserve back to zero, and mapping/subpool teardown.
+ */
+TEST_F(accounting, reserve_and_unreserve)
+{
+	ASSERT_EQ(kernel_mount_subpool(&self->ksys, variant->min_hpages,
+				       variant->max_hpages), 0);
+	ASSERT_EQ(action_create_subpool(&self->sys, variant->min_hpages,
+					variant->max_hpages), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	ASSERT_EQ(kernel_create_resv_map(&self->ksys), 0);
+	ASSERT_EQ(action_create_resv_map(&self->sys), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	/* Reserve 1 page (within min_size floor when min_hpages == 2). */
+	ASSERT_EQ(kernel_reserve_pages(&self->ksys, 1), 0);
+	ASSERT_EQ(action_reserve_pages(&self->sys, 1), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	/* Full unreserve back to 0 refills the subpool floor cleanly. */
+	ASSERT_EQ(kernel_unreserve_pages(&self->ksys, 1), 0);
+	ASSERT_EQ(action_unreserve_pages(&self->sys, 1), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	ASSERT_EQ(kernel_destroy_resv_map(&self->ksys), 0);
+	ASSERT_EQ(action_destroy_resv_map(&self->sys), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	ASSERT_EQ(kernel_umount_subpool(&self->ksys), 0);
+	ASSERT_EQ(action_remove_subpool(&self->sys), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+}
+
+TEST_HARNESS_MAIN

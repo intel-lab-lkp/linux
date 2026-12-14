@@ -1,0 +1,257 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Real-kernel syscall counterparts for HugeTLB reservation and allocation
+ * accounting tests.
+ */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <mm/file_utils.h>
+#include <mm/hugepage_settings.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/mount.h>
+#include <unistd.h>
+
+#include "hugetlb_accounting_kernel.h"
+
+int read_hugetlb_sysfs(unsigned long hpage_size, const char *attr,
+		       unsigned long *val)
+{
+	char path[128];
+
+	snprintf(path, sizeof(path),
+		 "/sys/kernel/mm/hugepages/hugepages-%lukB/%s",
+		 hpage_size / 1024, attr);
+	return read_num(path, val);
+}
+
+int write_hugetlb_sysfs(unsigned long hpage_size, const char *attr,
+			unsigned long val)
+{
+	char path[128];
+
+	snprintf(path, sizeof(path),
+		 "/sys/kernel/mm/hugepages/hugepages-%lukB/%s",
+		 hpage_size / 1024, attr);
+	return write_num(path, val);
+}
+
+int kernel_init_system_state(struct kernel_system_state *ksys,
+			     unsigned long hpage_size, long nr_hugepages)
+{
+	unsigned long surplus;
+	int err;
+
+	memset(ksys, 0, sizeof(*ksys));
+
+	err = write_hugetlb_sysfs(hpage_size, "nr_overcommit_hugepages", 0);
+	if (err)
+		return err;
+
+	hugetlb_set_nr_pages(hpage_size, nr_hugepages);
+
+	if (read_hugetlb_sysfs(hpage_size, "surplus_hugepages", &surplus) ||
+	    hugetlb_nr_pages(hpage_size) != (unsigned long)nr_hugepages ||
+	    hugetlb_free_pages(hpage_size) != (unsigned long)nr_hugepages ||
+	    hugetlb_nr_resv_pages(hpage_size) != 0 ||
+	    surplus != 0)
+		return -EBUSY;
+
+	ksys->h = calloc(1, sizeof(*ksys->h));
+	if (!ksys->h)
+		return -ENOMEM;
+
+	ksys->h->hpage_size = hpage_size;
+	return 0;
+}
+
+void kernel_cleanup_system_state(struct kernel_system_state *ksys)
+{
+	if (ksys->rm)
+		kernel_destroy_resv_map(ksys);
+	if (ksys->spool)
+		kernel_umount_subpool(ksys);
+	free(ksys->h);
+	ksys->h = NULL;
+}
+
+int kernel_mount_subpool(struct kernel_system_state *ksys,
+			 long min_hpages, long max_hpages)
+{
+	struct kernel_subpool *spool;
+	unsigned long hpage_size;
+	char opts[128];
+	int len;
+
+	if (!ksys->h || ksys->spool)
+		return -EINVAL;
+
+	spool = calloc(1, sizeof(*spool));
+	if (!spool)
+		return -ENOMEM;
+
+	strcpy(spool->mount_dir, "/tmp/hugetlb_acct_XXXXXX");
+	if (!mkdtemp(spool->mount_dir)) {
+		int err = -errno;
+
+		free(spool);
+		return err;
+	}
+
+	hpage_size = ksys->h->hpage_size;
+	len = snprintf(opts, sizeof(opts), "pagesize=%lu", hpage_size);
+	if (min_hpages != -1)
+		len += snprintf(opts + len, sizeof(opts) - len, ",min_size=%lu",
+				(unsigned long)min_hpages * hpage_size);
+	if (max_hpages != -1)
+		snprintf(opts + len, sizeof(opts) - len, ",size=%lu",
+			 (unsigned long)max_hpages * hpage_size);
+
+	if (mount("none", spool->mount_dir, "hugetlbfs", 0, opts) < 0) {
+		int err = -errno;
+
+		rmdir(spool->mount_dir);
+		free(spool);
+		return err;
+	}
+
+	spool->mounted = true;
+	ksys->spool = spool;
+	return 0;
+}
+
+int kernel_umount_subpool(struct kernel_system_state *ksys)
+{
+	struct kernel_subpool *spool = ksys->spool;
+
+	if (!spool)
+		return 0;
+
+	if (spool->mounted) {
+		if (umount(spool->mount_dir) < 0)
+			return -errno;
+		rmdir(spool->mount_dir);
+		spool->mounted = false;
+	}
+
+	ksys->spool = NULL;
+	free(spool);
+	return 0;
+}
+
+int kernel_create_resv_map(struct kernel_system_state *ksys)
+{
+	struct kernel_resv_map *rm;
+
+	if (!ksys->spool || !ksys->spool->mounted || ksys->rm)
+		return -EINVAL;
+
+	rm = calloc(1, sizeof(*rm));
+	if (!rm)
+		return -ENOMEM;
+
+	snprintf(rm->file_path, sizeof(rm->file_path), "%s/testfile",
+		 ksys->spool->mount_dir);
+	rm->fd = open(rm->file_path, O_CREAT | O_RDWR, 0600);
+	if (rm->fd < 0) {
+		int err = -errno;
+
+		free(rm);
+		return err;
+	}
+
+	rm->mapped_addr = MAP_FAILED;
+	ksys->rm = rm;
+	return 0;
+}
+
+int kernel_destroy_resv_map(struct kernel_system_state *ksys)
+{
+	struct kernel_resv_map *rm = ksys->rm;
+	int err = 0;
+
+	if (!rm)
+		return -EINVAL;
+
+	if (rm->mapped_addr != MAP_FAILED) {
+		if (munmap(rm->mapped_addr, rm->mapped_size) < 0)
+			err = -errno;
+		rm->mapped_addr = MAP_FAILED;
+		rm->mapped_size = 0;
+	}
+
+	if (rm->file_path[0]) {
+		if (unlink(rm->file_path) < 0 && !err)
+			err = -errno;
+		rm->file_path[0] = '\0';
+	}
+
+	if (rm->fd >= 0) {
+		if (close(rm->fd) < 0 && !err)
+			err = -errno;
+		rm->fd = -1;
+	}
+
+	ksys->rm = NULL;
+	free(rm);
+	return err;
+}
+
+int kernel_reserve_pages(struct kernel_system_state *ksys, long nr_pages)
+{
+	struct kernel_resv_map *rm = ksys->rm;
+	size_t new_size;
+	void *addr;
+
+	if (!ksys->h || !rm || rm->fd < 0 || nr_pages < 0)
+		return -EINVAL;
+	if (nr_pages == 0)
+		return 0;
+
+	new_size = rm->mapped_size + (size_t)nr_pages * ksys->h->hpage_size;
+	addr = mmap(NULL, new_size, PROT_READ | PROT_WRITE, MAP_SHARED,
+		    rm->fd, 0);
+	if (addr == MAP_FAILED)
+		return -errno;
+
+	if (rm->mapped_addr != MAP_FAILED)
+		munmap(rm->mapped_addr, rm->mapped_size);
+
+	rm->mapped_addr = addr;
+	rm->mapped_size = new_size;
+	return 0;
+}
+
+int kernel_unreserve_pages(struct kernel_system_state *ksys, long nr_pages)
+{
+	struct kernel_resv_map *rm = ksys->rm;
+	size_t drop_size;
+	size_t new_size;
+
+	if (!ksys->h || !rm || rm->fd < 0 || nr_pages < 0)
+		return -EINVAL;
+	if (nr_pages == 0)
+		return 0;
+
+	drop_size = (size_t)nr_pages * ksys->h->hpage_size;
+	if (drop_size > rm->mapped_size)
+		return -EINVAL;
+
+	new_size = rm->mapped_size - drop_size;
+	if (ftruncate(rm->fd, (off_t)new_size) < 0)
+		return -errno;
+
+	if (rm->mapped_addr != MAP_FAILED && rm->mapped_size > new_size) {
+		if (munmap((char *)rm->mapped_addr + new_size,
+			   rm->mapped_size - new_size) < 0)
+			return -errno;
+		rm->mapped_size = new_size;
+		if (!new_size)
+			rm->mapped_addr = MAP_FAILED;
+	}
+
+	return 0;
+}
