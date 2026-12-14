@@ -48,8 +48,11 @@
 };
 
 &edma2 {
-	/* channels 30-63 owned by M7 */
-	dma-channels = <30>;
+	/*
+	 * channels 0-1 reserved for V2X fast hash
+	 * channels 30-63 reserved for M7
+	 */
+	dma-channel-mask = <0xc0000003>, <0xffffffff>;
 };
 
 &enetc_port0 {
