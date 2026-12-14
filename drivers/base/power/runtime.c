@@ -12,6 +12,8 @@
 #include <linux/pm_runtime.h>
 #include <linux/pm_wakeirq.h>
 #include <linux/rculist.h>
+#include <linux/debugfs.h>
+#include <linux/seq_file.h>
 #include <trace/events/rpm.h>
 
 #include "../base.h"
@@ -2202,3 +2204,122 @@ bool pm_runtime_need_not_resume(struct device *dev)
 }
 
 #endif /* CONFIG_PM_SLEEP */
+
+const char *rpm_status_str(enum rpm_status status)
+{
+	switch (status) {
+	case RPM_SUSPENDED:
+		return "suspended";
+	case RPM_SUSPENDING:
+		return "suspending";
+	case RPM_RESUMING:
+		return "resuming";
+	case RPM_ACTIVE:
+		return "active";
+	default:
+		return NULL;
+	}
+}
+
+#ifdef CONFIG_DEBUG_FS
+static void *rpm_summary_seq_start(struct seq_file *s, loff_t *pos)
+	__acquires(&devices_kset->list_lock)
+{
+	spin_lock(&devices_kset->list_lock);
+	return seq_list_start_head(&devices_kset->list, *pos);
+}
+
+static void *rpm_summary_seq_next(struct seq_file *s, void *v, loff_t *pos)
+{
+	return seq_list_next(v, &devices_kset->list, pos);
+}
+
+static void rpm_summary_seq_stop(struct seq_file *s, void *v)
+	__releases(&devices_kset->list_lock)
+{
+	spin_unlock(&devices_kset->list_lock);
+}
+
+static int rpm_summary_seq_show(struct seq_file *s, void *v)
+{
+	struct device *dev;
+	unsigned long flags;
+	u64 active_time, suspended_time;
+	u64 last_suspended, min_suspended, max_suspended;
+	u64 resumes, suspends;
+	const char *status_str;
+	bool enabled;
+
+	if (v == &devices_kset->list) {
+		seq_printf(s, "%-32s %-12s %8s %8s %12s %12s %10s %10s %10s\n",
+			   "Device", "Status", "Resumes", "Suspends",
+			   "Active(ms)", "Suspend(ms)", "Last(ms)", "Min(ms)",
+			   "Max(ms)");
+		seq_puts(s, "--------------------------------------------------------------------------------------------------------------------------\n");
+		return 0;
+	}
+
+	dev = list_entry(v, struct device, kobj.entry);
+
+	spin_lock_irqsave(&dev->power.lock, flags);
+
+	enabled = pm_runtime_enabled(dev);
+	if (!enabled && !dev->power.runtime_error &&
+	    !dev->power.resume_count && !dev->power.suspend_count) {
+		spin_unlock_irqrestore(&dev->power.lock, flags);
+		return 0;
+	}
+
+	update_pm_runtime_accounting(dev);
+
+	if (dev->power.runtime_error)
+		status_str = "error";
+	else if (!enabled)
+		status_str = "disabled";
+	else
+		status_str = rpm_status_str(dev->power.runtime_status) ?: "unknown";
+
+	active_time = dev->power.active_time;
+	suspended_time = dev->power.suspended_time;
+	resumes = dev->power.resume_count;
+	suspends = dev->power.suspend_count;
+	last_suspended = dev->power.last_suspended_time;
+	min_suspended = dev->power.min_suspended_time;
+	max_suspended = dev->power.max_suspended_time;
+
+	spin_unlock_irqrestore(&dev->power.lock, flags);
+
+	do_div(active_time, NSEC_PER_MSEC);
+	do_div(suspended_time, NSEC_PER_MSEC);
+	do_div(last_suspended, NSEC_PER_MSEC);
+	do_div(min_suspended, NSEC_PER_MSEC);
+	do_div(max_suspended, NSEC_PER_MSEC);
+
+	seq_printf(s, "%-32s %-12s %8llu %8llu %12llu %12llu %10llu %10llu %10llu\n",
+		   dev_name(dev), status_str, resumes, suspends,
+		   active_time, suspended_time,
+		   last_suspended, min_suspended, max_suspended);
+
+	return 0;
+}
+
+static const struct seq_operations pm_runtime_summary_sops = {
+	.start	= rpm_summary_seq_start,
+	.next	= rpm_summary_seq_next,
+	.stop	= rpm_summary_seq_stop,
+	.show	= rpm_summary_seq_show,
+};
+DEFINE_SEQ_ATTRIBUTE(pm_runtime_summary);
+
+static int __init pm_runtime_debugfs_init(void)
+{
+	if (!devices_kset)
+		return -ENODEV;
+
+	debugfs_create_file("pm_runtime_summary", 0444, NULL, NULL,
+			    &pm_runtime_summary_fops);
+
+	return 0;
+}
+late_initcall(pm_runtime_debugfs_init);
+#endif /* CONFIG_DEBUG_FS */

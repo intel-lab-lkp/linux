@@ -156,22 +156,9 @@ static ssize_t runtime_status_show(struct device *dev,
 	} else if (dev->power.disable_depth) {
 		output = "unsupported";
 	} else {
-		switch (dev->power.runtime_status) {
-		case RPM_SUSPENDED:
-			output = "suspended";
-			break;
-		case RPM_SUSPENDING:
-			output = "suspending";
-			break;
-		case RPM_RESUMING:
-			output = "resuming";
-			break;
-		case RPM_ACTIVE:
-			output = "active";
-			break;
-		default:
+		output = rpm_status_str(dev->power.runtime_status);
+		if (!output)
 			return -EIO;
-		}
 	}
 	return sysfs_emit(buf, "%s\n", output);
 }
