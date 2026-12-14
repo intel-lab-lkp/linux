@@ -211,6 +211,7 @@ struct brcmuart_priv {
 	const u32	*rate_table;
 	ktime_t		char_wait;
 	struct uart_8250_port *uport;
+	int		dma_irq;
 	struct hrtimer	hrt;
 	bool		shutdown;
 	bool		dma_enabled;
@@ -1093,6 +1094,7 @@ static int brcmuart_probe(struct platform_device *pdev)
 			ret = dev_err_probe(dev, dma_irq, "no IRQ resource info\n");
 			goto err1;
 		}
+		priv->dma_irq = dma_irq;
 		ret = devm_request_irq(dev, dma_irq, brcmuart_isr,
 				IRQF_SHARED, "uart DMA irq", &priv->uport->port);
 		if (ret)
@@ -1118,6 +1120,8 @@ static void brcmuart_remove(struct platform_device *pdev)
 
 	debugfs_remove_recursive(priv->debugfs_dir);
 	serial8250_unregister_port(priv->uport);
+	if (priv->dma_enabled)
+		devm_free_irq(&pdev->dev, priv->dma_irq, &priv->uport->port);
 	hrtimer_cancel(&priv->hrt);
 	brcmuart_free_bufs(&pdev->dev, priv);
 	if (priv->dma_enabled)
