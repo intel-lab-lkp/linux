@@ -886,11 +886,25 @@ static const struct sectioncheck sectioncheck[] = {
 }
 };
 
-static const struct sectioncheck *section_mismatch(
-		const char *fromsec, const char *tosec)
+#define NR_SECTION_CHECKS	ARRAY_SIZE(sectioncheck)
+
+/* The entries' source sections are disjoint, so at most one applies. */
+static const struct sectioncheck *section_check(const char *fromsec)
 {
 	int i;
 
+	for (i = 0; i < NR_SECTION_CHECKS; i++) {
+		if (match(fromsec, sectioncheck[i].fromsec))
+			return &sectioncheck[i];
+	}
+
+	return NULL;
+}
+
+/* Does the check forbid a relocation into the destination section? */
+static bool section_check_fails(const struct sectioncheck *check,
+				const char *tosec)
+{
 	/*
 	 * The target section could be the SHT_NUL section when we're
 	 * handling relocations to un-resolved symbols, trying to match it
@@ -898,19 +912,14 @@ static const struct sectioncheck *section_mismatch(
 	 * architectures.
 	 */
 	if (*tosec == '\0')
-		return NULL;
+		return false;
 
-	for (i = 0; i < ARRAY_SIZE(sectioncheck); i++) {
-		const struct sectioncheck *check = &sectioncheck[i];
+	if (check->bad_tosec[0] && match(tosec, check->bad_tosec))
+		return true;
+	if (check->good_tosec[0] && !match(tosec, check->good_tosec))
+		return true;
 
-		if (match(fromsec, check->fromsec)) {
-			if (check->bad_tosec[0] && match(tosec, check->bad_tosec))
-				return check;
-			if (check->good_tosec[0] && !match(tosec, check->good_tosec))
-				return check;
-		}
-	}
-	return NULL;
+	return false;
 }
 
 /**
@@ -1155,12 +1164,78 @@ static void check_export_symbol(struct module *mod, struct elf_info *elf,
 			 name);
 }
 
+/* What a section mismatch cache entry holds. */
+enum {
+	MISMATCH_UNCACHED,
+	MISMATCH_NONE,
+	MISMATCH_FOUND,
+};
+
+static void init_mismatch_caches(struct elf_info *elf)
+{
+	elf->mismatch_caches = xcalloc(NR_SECTION_CHECKS * elf->num_sections,
+				       sizeof(*elf->mismatch_caches));
+}
+
+/* Use the check that applies to the source section and its cache, if any. */
+static void select_mismatch_cache(struct elf_info *elf, const char *fromsec)
+{
+	const struct sectioncheck *check = section_check(fromsec);
+	size_t row;
+
+	elf->mismatch_check = check;
+	elf->mismatch_cache = NULL;
+	if (!check)
+		return;
+
+	row = check - sectioncheck;
+	elf->mismatch_cache = &elf->mismatch_caches[row * elf->num_sections];
+}
+
+static void free_mismatch_caches(struct elf_info *elf)
+{
+	free(elf->mismatch_caches);
+	elf->mismatch_caches = NULL;
+	elf->mismatch_cache = NULL;
+	elf->mismatch_check = NULL;
+}
+
+static const struct sectioncheck *get_section_mismatch(const struct elf_info *elf,
+		unsigned int to_secndx)
+{
+	const struct sectioncheck *check = elf->mismatch_check;
+	unsigned char *cached;
+
+	if (!check)
+		return NULL;
+
+	/* Reserved indices (absolute, common) lie beyond the cache. */
+	if (to_secndx >= elf->num_sections) {
+		if (section_check_fails(check, sec_name(elf, to_secndx)))
+			return check;
+		return NULL;
+	}
+
+	cached = &elf->mismatch_cache[to_secndx];
+	if (*cached == MISMATCH_UNCACHED) {
+		if (section_check_fails(check, sec_name(elf, to_secndx)))
+			*cached = MISMATCH_FOUND;
+		else
+			*cached = MISMATCH_NONE;
+	}
+
+	if (*cached == MISMATCH_FOUND)
+		return check;
+	return NULL;
+}
+
 static void check_section_mismatch(struct module *mod, struct elf_info *elf,
 				   Elf_Sym *sym,
 				   unsigned int fsecndx, const char *fromsec,
 				   Elf_Addr faddr, Elf_Addr taddr)
 {
-	const char *tosec = sec_name(elf, get_secindex(elf, sym));
+	unsigned int to_secndx = get_secindex(elf, sym);
+	const char *tosec = sec_name(elf, to_secndx);
 	const struct sectioncheck *mismatch;
 
 	if (module_enabled && elf->export_symbol_secndx == fsecndx) {
@@ -1168,7 +1243,7 @@ static void check_section_mismatch(struct module *mod, struct elf_info *elf,
 		return;
 	}
 
-	mismatch = section_mismatch(fromsec, tosec);
+	mismatch = get_section_mismatch(elf, to_secndx);
 	if (!mismatch)
 		return;
 
@@ -1445,6 +1520,8 @@ static void check_sec_ref(struct module *mod, struct elf_info *elf)
 {
 	int i;
 
+	init_mismatch_caches(elf);
+
 	/* Walk through all sections */
 	for (i = 0; i < elf->num_sections; i++) {
 		Elf_Shdr *sechdr = &elf->sechdrs[i];
@@ -1461,6 +1538,8 @@ static void check_sec_ref(struct module *mod, struct elf_info *elf)
 			if (match(secname, section_white_list))
 				continue;
 
+			select_mismatch_cache(elf, secname);
+
 			start = sym_get_data_by_offset(elf, i, 0);
 			stop = start + sechdr->sh_size;
 
@@ -1472,6 +1551,8 @@ static void check_sec_ref(struct module *mod, struct elf_info *elf)
 					    start, stop);
 		}
 	}
+
+	free_mismatch_caches(elf);
 }
 
 static char *remove_dot(char *s)
