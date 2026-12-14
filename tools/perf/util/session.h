@@ -226,4 +226,24 @@ uint16_t perf_session__e_machine(struct perf_session *session, uint32_t *e_flags
  */
 size_t perf_session__shrink(struct perf_session *session);
 
+/*
+ * Coordinated shrink helper and session-scoped allocation wrappers that invoke
+ * perf_session__shrink(@session) once and retry on allocation failure.
+ * Concurrent OOM callers on the same session are coalesced via
+ * machines->shrink_lock and a generation counter so waiting threads reuse a
+ * concurrent shrink's outcome instead of repeating scans or skipping retries.
+ *
+ * Must follow the same unlocked-caller rules as perf_session__shrink(): do not
+ * call while holding machines->lock for write, dsos->lock, dso__lock(),
+ * dso__cache_lock(), or symbols->lock.
+ */
+unsigned long perf_session__shrink_gen(struct perf_session *session);
+bool perf_session__try_shrink_since(struct perf_session *session, unsigned long gen);
+bool perf_session__try_shrink(struct perf_session *session);
+void *perf_session__malloc(struct perf_session *session, size_t size);
+void *perf_session__zalloc(struct perf_session *session, size_t size);
+void *perf_session__calloc(struct perf_session *session, size_t nmemb, size_t size);
+void *perf_session__realloc(struct perf_session *session, void *ptr, size_t size);
+char *perf_session__strdup(struct perf_session *session, const char *s);
+
 #endif /* __PERF_SESSION_H */

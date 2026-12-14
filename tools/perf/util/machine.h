@@ -2,6 +2,7 @@
 #ifndef __PERF_MACHINE_H
 #define __PERF_MACHINE_H
 
+#include <stdatomic.h>
 #include <sys/types.h>
 #include <linux/compiler-context-analysis.h>
 #include <linux/rbtree.h>
@@ -153,6 +154,9 @@ struct machines {
 	/** @session: back link to owning session if there is one. */
 	struct perf_session *session;
 	struct rw_semaphore lock;
+	struct mutex shrink_lock;
+	atomic_ulong shrink_gen;
+	unsigned long shrink_freed_gen __guarded_by(&shrink_lock);
 	struct machine host;
 	struct rb_root_cached guests __guarded_by(&lock);
 };
@@ -163,6 +167,11 @@ void machines__exit(struct machines *machines);
 static inline struct perf_session *machines__session(struct machines *machines)
 {
 	return machines->session;
+}
+
+static inline struct perf_session *machine__session(const struct machine *machine)
+{
+	return machine && machine->machines ? machine->machines->session : NULL;
 }
 
 void machines__process_guests(struct machines *machines,

@@ -85,6 +85,7 @@ int machine__init(struct machine *machine, const char *root_dir, pid_t pid)
 	memset(machine, 0, sizeof(*machine));
 	RB_CLEAR_NODE(&machine->rb_node);
 	dsos__init(&machine->dsos);
+	machine->dsos.machine = machine;
 	threads__init(&machine->threads);
 
 	machine->kmaps = maps__new(machine);
@@ -243,6 +244,9 @@ int machines__init(struct machines *machines, struct perf_session *session)
 	int err = machine__init(&machines->host, "", HOST_KERNEL_ID);
 
 	init_rwsem(&machines->lock);
+	mutex_init(&machines->shrink_lock);
+	atomic_init(&machines->shrink_gen, 0);
+	machines->shrink_freed_gen = 0;
 	machines->session = session;
 	machines->host.machines = machines;
 	machines->guests = RB_ROOT_CACHED;
@@ -253,6 +257,7 @@ void machines__exit(struct machines *machines)
 {
 	machine__exit(&machines->host);
 	/* XXX exit guest */
+	mutex_destroy(&machines->shrink_lock);
 	exit_rwsem(&machines->lock);
 }
 
