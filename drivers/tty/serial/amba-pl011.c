@@ -40,6 +40,7 @@
 #include <linux/pinctrl/consumer.h>
 #include <linux/sizes.h>
 #include <linux/io.h>
+#include <linux/math64.h>
 #include <linux/acpi.h>
 
 #define UART_NR			14
@@ -2327,7 +2328,8 @@ pl011_set_termios(struct uart_port *port, struct ktermios *termios,
 	 * with the given baud rate. We use this as the poll interval when we
 	 * wait for the tx queue to empty.
 	 */
-	uap->rs485_tx_drain_interval = ns_to_ktime(DIV_ROUND_UP(bits * NSEC_PER_SEC, baud));
+	uap->rs485_tx_drain_interval =
+		ns_to_ktime(DIV_ROUND_UP_ULL((u64)bits * NSEC_PER_SEC, baud));
 
 	pl011_setup_status_masks(port, termios);
 
