@@ -55,4 +55,10 @@ struct dso *dsos__find_kernel_dso(struct dsos *dsos);
 
 int dsos__for_each_dso(struct dsos *dsos, int (*cb)(struct dso *dso, void *data), void *data);
 
+/*
+ * dsos__shrink() acquires dsos->lock for write internally and must not be
+ * called while holding dsos->lock.
+ */
+size_t dsos__shrink(struct dsos *dsos);
+
 #endif /* __PERF_DSOS */

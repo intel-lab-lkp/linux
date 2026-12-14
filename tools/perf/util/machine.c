@@ -2,6 +2,9 @@
 #include <dirent.h>
 #include <errno.h>
 #include <inttypes.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include <regex.h>
 #include <stdlib.h>
 #include <string.h>
@@ -3447,4 +3450,44 @@ fail:
 int machine__hit_all_dsos(struct machine *machine)
 {
 	return dsos__hit_all(&machine->dsos);
+}
+
+size_t machine__shrink(struct machine *machine)
+{
+	size_t freed;
+
+	if (!machine)
+		return 0;
+
+	freed = dsos__shrink(&machine->dsos);
+#ifdef __GLIBC__
+	malloc_trim(0);
+#endif
+	return freed;
+}
+
+size_t machines__shrink(struct machines *machines)
+{
+	struct rb_node *nd;
+	size_t freed;
+
+	if (!machines)
+		return 0;
+
+	freed = dsos__shrink(&machines->host.dsos);
+
+	if (down_read_trylock(&machines->lock)) {
+		for (nd = rb_first_cached(&machines->guests); nd; nd = rb_next(nd)) {
+			struct machine *pos = rb_entry(nd, struct machine, rb_node);
+
+			freed += dsos__shrink(&pos->dsos);
+		}
+		up_read(&machines->lock);
+	}
+
+#ifdef __GLIBC__
+	malloc_trim(0);
+#endif
+
+	return freed;
 }
