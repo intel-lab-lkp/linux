@@ -1176,7 +1176,7 @@ static int mock_get_poison(struct cxl_dev_state *cxlds,
 	struct cxl_mbox_poison_in *pi = cmd->payload_in;
 	struct cxl_mbox_poison_out *po;
 	u64 offset = le64_to_cpu(pi->offset);
-	u64 length = le64_to_cpu(pi->length);
+	u64 length = le64_to_cpu(pi->length) * CXL_POISON_LEN_MULT;
 	int nr_records;
 
 	po = cxl_get_injected_po(cxlds, offset, length);
