@@ -259,10 +259,36 @@ static int apr_do_rx_callback(struct packet_router *apr, struct apr_rx_buf *abuf
 	return 0;
 }
 
+/**
+ * gpr_set_callback() - install or remove the service callback
+ * @gdev: the GPR device
+ * @cb: the callback, or NULL to remove it
+ *
+ * The callback is published with release semantics, so everything the
+ * driver set up before this call is visible to it.  Clearing a callback
+ * drains the receive workqueue, so no callback is in flight when the
+ * function returns.  Callers must serialize with other users of the same
+ * device, as the driver core does for probe and remove, and must not call
+ * this from the callback itself.
+ */
+void gpr_set_callback(gpr_device_t *gdev, gpr_port_cb cb)
+{
+	struct packet_router *pr = dev_get_drvdata(gdev->dev.parent);
+	gpr_port_cb old;
+
+	/* Pairs with the acquire load in gpr_do_rx_callback(). */
+	old = xchg_release(&gdev->svc.callback, cb);
+
+	if (!cb && old)
+		flush_workqueue(pr->rxwq);
+}
+EXPORT_SYMBOL_GPL(gpr_set_callback);
+
 static int gpr_do_rx_callback(struct packet_router *gpr, struct apr_rx_buf *abuf)
 {
 	uint16_t hdr_size, ver;
 	struct pkt_router_svc *svc = NULL;
+	gpr_port_cb callback;
 	struct gpr_resp_pkt resp;
 	struct gpr_hdr *hdr;
 	unsigned long flags;
@@ -306,8 +332,10 @@ static int gpr_do_rx_callback(struct packet_router *gpr, struct apr_rx_buf *abuf
 		return -EINVAL;
 	}
 
-	if (svc->callback)
-		svc->callback(&resp, svc->priv, 0);
+	/* Pairs with the release store in gpr_set_callback(). */
+	callback = smp_load_acquire(&svc->callback);
+	if (callback)
+		callback(&resp, svc->priv, 0);
 
 	return 0;
 }
@@ -345,8 +373,18 @@ static int apr_device_probe(struct device *dev)
 	int ret;
 
 	ret = adrv->probe(adev);
-	if (!ret)
-		adev->svc.callback = adrv->gpr_callback;
+	if (ret) {
+		/*
+		 * The driver may have installed its callback before it failed.
+		 * Remove it and drain the receive workqueue before devres
+		 * frees the driver data.  The driver core clears the driver
+		 * data after devres_release_all().
+		 */
+		gpr_set_callback(adev, NULL);
+	} else if (!READ_ONCE(adev->svc.callback)) {
+		/* Drivers that need replies while probing install it earlier. */
+		gpr_set_callback(adev, adrv->gpr_callback);
+	}
 
 	return ret;
 }
@@ -359,6 +397,10 @@ static void apr_device_remove(struct device *dev)
 
 	if (adrv->remove)
 		adrv->remove(adev);
+
+	/* No callback may run after the driver data is gone. */
+	gpr_set_callback(adev, NULL);
+
 	spin_lock(&apr->svcs_lock);
 	idr_remove(&apr->svcs_idr, adev->svc.id);
 	spin_unlock(&apr->svcs_lock);
