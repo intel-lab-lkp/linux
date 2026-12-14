@@ -1038,35 +1038,10 @@ out:
 	return err;
 }
 
-/* So that the fiemap access checks can't overflow on 32 bit machines. */
-#define FIEMAP_MAX_EXTENTS	(UINT_MAX / sizeof(struct fiemap_extent))
-
 static int ext4_ioctl_get_es_cache(struct file *filp, unsigned long arg)
 {
-	struct fiemap fiemap;
-	struct fiemap __user *ufiemap = (struct fiemap __user *) arg;
-	struct fiemap_extent_info fieinfo = { 0, };
-	struct inode *inode = file_inode(filp);
-	int error;
-
-	if (copy_from_user(&fiemap, ufiemap, sizeof(fiemap)))
-		return -EFAULT;
-
-	if (fiemap.fm_extent_count > FIEMAP_MAX_EXTENTS)
-		return -EINVAL;
-
-	fieinfo.fi_flags = fiemap.fm_flags;
-	fieinfo.fi_extents_max = fiemap.fm_extent_count;
-	fieinfo.fi_extents_start = ufiemap->fm_extents;
-
-	error = ext4_get_es_cache(inode, &fieinfo, fiemap.fm_start,
-			fiemap.fm_length);
-	fiemap.fm_flags = fieinfo.fi_flags;
-	fiemap.fm_mapped_extents = fieinfo.fi_extents_mapped;
-	if (copy_to_user(ufiemap, &fiemap, sizeof(fiemap)))
-		error = -EFAULT;
-
-	return error;
+	return vfs_fiemap(file_inode(filp), (struct fiemap __user *)arg,
+			  ext4_get_es_cache);
 }
 
 static int ext4_ioctl_checkpoint(struct file *filp, unsigned long arg)
