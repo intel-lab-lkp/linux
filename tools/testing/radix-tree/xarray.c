@@ -10,8 +10,25 @@
 #undef XA_DEBUG
 #include "../../../lib/test_xarray.c"
 
+/*
+ * Erasing the only entry frees a leaf node and then the root node; both
+ * must be unlinked before they are freed.
+ */
+static void check_free_unlinked(void)
+{
+	DEFINE_XARRAY(xa);
+
+	xa_store(&xa, XA_CHUNK_SIZE, xa_mk_value(0), GFP_KERNEL);
+	xa_linked_frees = 0;
+	xa_check_unlinked = &xa;
+	xa_erase(&xa, XA_CHUNK_SIZE);
+	xa_check_unlinked = NULL;
+	XA_BUG_ON(&xa, xa_linked_frees);
+}
+
 void xarray_tests(void)
 {
+	check_free_unlinked();
 	xarray_checks();
 	xarray_exit();
 }
