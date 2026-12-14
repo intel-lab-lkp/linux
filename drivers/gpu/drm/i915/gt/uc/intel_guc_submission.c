@@ -693,6 +693,42 @@ int intel_guc_wait_for_idle(struct intel_guc *guc, long timeout)
 static int guc_context_policy_init_v70(struct intel_context *ce, bool loop);
 static int try_context_registration(struct intel_context *ce, bool loop);
 
+static void __guc_cancel_context_requests(struct intel_context *ce)
+{
+	struct i915_request *rq;
+
+	lockdep_assert_held(&ce_to_guc(ce)->sched_engine->lock);
+	lockdep_assert_held(&ce->guc_state.lock);
+
+	list_for_each_entry(rq, &ce->guc_state.requests, sched.link)
+		i915_request_put(i915_request_mark_eio(rq));
+}
+
+/*
+ * Like __guc_cancel_context_requests(), for a context that may have had its
+ * requests cancelled already. On a single-LRC context the revoke or a reset
+ * unwind leaves no incomplete request before a complete one, so if the first
+ * is complete, complete only those after the last complete one, in order.
+ */
+static void guc_cancel_new_context_requests(struct intel_context *ce)
+{
+	struct list_head *requests = &ce->guc_state.requests;
+	struct i915_request *rq;
+
+	rq = list_first_entry(requests, typeof(*rq), sched.link);
+	if (intel_context_is_parallel(ce) || !__i915_request_is_complete(rq)) {
+		__guc_cancel_context_requests(ce);
+		return;
+	}
+
+	list_for_each_entry_reverse(rq, requests, sched.link)
+		if (__i915_request_is_complete(rq))
+			break;
+
+	list_for_each_entry_continue(rq, requests, sched.link)
+		i915_request_put(i915_request_mark_eio(rq));
+}
+
 static int __guc_add_request(struct intel_guc *guc, struct i915_request *rq)
 {
 	int err = 0;
@@ -709,7 +745,16 @@ static int __guc_add_request(struct intel_guc *guc, struct i915_request *rq)
 	 * request resubmitted after the context was banned.
 	 */
 	if (unlikely(!intel_context_is_schedulable(ce))) {
-		i915_request_put(i915_request_mark_eio(rq));
+		/*
+		 * rq and the requests merged before it are at the tail of
+		 * ce->guc_state.requests. If the context is off the HW, complete
+		 * them here; otherwise the schedule disable done handler will.
+		 */
+		spin_lock(&ce->guc_state.lock);
+		if (!context_enabled(ce) && !context_pending_disable(ce))
+			guc_cancel_new_context_requests(ce);
+		spin_unlock(&ce->guc_state.lock);
+
 		intel_engine_signal_breadcrumbs(ce->engine);
 		return 0;
 	}
@@ -1959,14 +2004,12 @@ void intel_guc_submission_reset(struct intel_guc *guc, intel_engine_mask_t stall
 static void guc_cancel_context_requests(struct intel_context *ce)
 {
 	struct i915_sched_engine *sched_engine = ce_to_guc(ce)->sched_engine;
-	struct i915_request *rq;
 	unsigned long flags;
 
 	/* Mark all executing requests as skipped. */
 	spin_lock_irqsave(&sched_engine->lock, flags);
 	spin_lock(&ce->guc_state.lock);
-	list_for_each_entry(rq, &ce->guc_state.requests, sched.link)
-		i915_request_put(i915_request_mark_eio(rq));
+	__guc_cancel_context_requests(ce);
 	spin_unlock(&ce->guc_state.lock);
 	spin_unlock_irqrestore(&sched_engine->lock, flags);
 }
