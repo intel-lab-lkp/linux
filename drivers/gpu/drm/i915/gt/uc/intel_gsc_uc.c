@@ -30,11 +30,14 @@ static void gsc_work(struct work_struct *work)
 
 	if (actions & GSC_ACTION_FW_LOAD) {
 		ret = intel_gsc_uc_fw_upload(gsc);
-		if (!ret)
-			/* setup proxy on a new load */
-			actions |= GSC_ACTION_SW_PROXY;
-		else if (ret != -EEXIST)
+		if (!ret) {
+			/* setup proxy on a new load unless proxy init previously failed */
+			if (!gsc->proxy.init_failed ||
+			    intel_gsc_proxy_component_bound(gsc))
+				actions |= GSC_ACTION_SW_PROXY;
+		} else if (ret != -EEXIST) {
 			goto out_put;
+		}
 
 		/*
 		 * The HuC auth can be done both before or after the proxy init;
@@ -53,6 +56,12 @@ static void gsc_work(struct work_struct *work)
 		if (intel_uc_uses_huc(&gt->uc) &&
 		    intel_huc_is_authenticated(&gt->uc.huc, INTEL_HUC_AUTH_BY_GUC))
 			intel_huc_auth(&gt->uc.huc, INTEL_HUC_AUTH_BY_GSC);
+
+		if (!ret && !(actions & GSC_ACTION_SW_PROXY)) {
+			gt_info(gt,
+				"GSC FW reloaded without proxy (previous proxy init failed)\n");
+			intel_uc_fw_change_status(&gsc->fw, INTEL_UC_FIRMWARE_LOAD_FAIL);
+		}
 	}
 
 	if (actions & GSC_ACTION_SW_PROXY) {
@@ -69,6 +78,7 @@ static void gsc_work(struct work_struct *work)
 				 * step has failed so mark GSC as not usable after this
 				 */
 				gt_err(gt, "GSC proxy handler failed to init\n");
+				gsc->proxy.init_failed = true;
 				intel_uc_fw_change_status(&gsc->fw, INTEL_UC_FIRMWARE_LOAD_FAIL);
 			}
 			goto out_put;
@@ -83,9 +93,11 @@ static void gsc_work(struct work_struct *work)
 			 */
 			if (intel_gsc_uc_fw_proxy_init_done(gsc, false)) {
 				gt_dbg(gt, "GSC Proxy initialized\n");
+				gsc->proxy.init_failed = false;
 				intel_uc_fw_change_status(&gsc->fw, INTEL_UC_FIRMWARE_RUNNING);
 			} else {
 				gt_err(gt, "GSC status reports proxy init not complete\n");
+				gsc->proxy.init_failed = true;
 				intel_uc_fw_change_status(&gsc->fw, INTEL_UC_FIRMWARE_LOAD_FAIL);
 			}
 		}
@@ -302,8 +314,15 @@ void intel_gsc_uc_load_start(struct intel_gsc_uc *gsc)
 {
 	struct intel_gt *gt = gsc_uc_to_gt(gsc);
 
-	if (!intel_uc_fw_is_loadable(&gsc->fw) || intel_uc_fw_is_in_error(&gsc->fw))
+	if (!intel_uc_fw_is_loadable(&gsc->fw))
 		return;
+
+	if (intel_uc_fw_is_in_error(&gsc->fw)) {
+		if (!gsc->proxy.init_failed || !intel_gsc_uc_fw_is_in_reset(gsc))
+			return;
+
+		intel_uc_fw_change_status(&gsc->fw, INTEL_UC_FIRMWARE_LOADABLE);
+	}
 
 	if (intel_gsc_uc_fw_init_done(gsc))
 		return;

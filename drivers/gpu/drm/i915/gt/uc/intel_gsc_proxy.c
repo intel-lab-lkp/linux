@@ -254,6 +254,17 @@ proxy_error:
 	return ret < 0 ? ret : 0;
 }
 
+bool intel_gsc_proxy_component_bound(struct intel_gsc_uc *gsc)
+{
+	bool bound;
+
+	mutex_lock(&gsc->proxy.mutex);
+	bound = !!gsc->proxy.component;
+	mutex_unlock(&gsc->proxy.mutex);
+
+	return bound;
+}
+
 int intel_gsc_proxy_request_handler(struct intel_gsc_uc *gsc)
 {
 	struct intel_gt *gt = gsc_uc_to_gt(gsc);

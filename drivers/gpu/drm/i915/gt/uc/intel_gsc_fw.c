@@ -65,6 +65,11 @@ bool intel_gsc_uc_fw_init_done(struct intel_gsc_uc *gsc)
 	       HECI1_FWSTS1_INIT_COMPLETE;
 }
 
+bool intel_gsc_uc_fw_is_in_reset(struct intel_gsc_uc *gsc)
+{
+	return gsc_is_in_reset(gsc_uc_to_gt(gsc)->uncore);
+}
+
 static inline u32 cpd_entry_offset(const struct intel_gsc_cpd_entry *entry)
 {
 	return entry->offset & INTEL_GSC_CPD_ENTRY_OFFSET_MASK;

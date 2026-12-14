@@ -50,6 +50,7 @@ struct intel_gsc_uc {
 	struct {
 		struct i915_gsc_proxy_component *component;
 		bool component_added;
+		bool init_failed;
 		struct i915_vma *vma;
 		void *to_gsc;
 		void *to_csme;
