@@ -32,10 +32,31 @@
 #include <linux/decompress/mm.h>
 
 #define GZIP_IOBUF_SIZE (16*1024)
+#define GZIP_OUTBUF_MIN (32 * 1024)
+#define GZIP_OUTBUF_MAX (256 * 1024)
 
 static long INIT nofill(void *buffer, unsigned long len)
 {
 	return -1;
+}
+
+static u8 *INIT gzip_alloc_output_buffer(long *size)
+{
+#ifndef PREBOOT
+	u8 *buf;
+
+	/*
+	 * Inflate saves up to 32 KiB of history on each return. Amortize
+	 * that copy over more output when a larger buffer is available.
+	 */
+	for (*size = GZIP_OUTBUF_MAX; *size > GZIP_OUTBUF_MIN; *size >>= 1) {
+		buf = kmalloc(*size, GFP_KERNEL | __GFP_NORETRY | __GFP_NOWARN);
+		if (buf)
+			return buf;
+	}
+#endif
+	*size = GZIP_OUTBUF_MIN;
+	return malloc(*size);
 }
 
 /* Included from initramfs et al code */
@@ -51,8 +72,7 @@ static int INIT __gunzip(unsigned char *buf, long len,
 
 	rc = -1;
 	if (flush) {
-		out_len = 0x8000; /* 32 K */
-		out_buf = malloc(out_len);
+		out_buf = gzip_alloc_output_buffer(&out_len);
 	} else {
 		if (!out_len)
 			out_len = ((size_t)~0) - (size_t)out_buf; /* no limit */
