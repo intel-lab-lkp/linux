@@ -88,6 +88,9 @@ int blk_rq_integrity_map_user(struct request *rq, void __user *ubuf,
 	int ret;
 	struct iov_iter iter;
 
+	if (bytes >> SECTOR_SHIFT > queue_max_hw_sectors(rq->q))
+		return -E2BIG;
+
 	iov_iter_ubuf(&iter, rq_data_dir(rq), ubuf, bytes);
 	ret = bio_integrity_map_user(rq->bio, &iter);
 	if (ret)
