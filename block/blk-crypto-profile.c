@@ -379,6 +379,27 @@ success:
 }
 
 /**
+ * blk_crypto_try_get_keyslot() - Try to get a keyslot without sleeping
+ * @profile: the crypto profile of the device the key will be used on
+ * @key: the key that will be used
+ *
+ * Try to acquire a reference to a keyslot that is already programmed with @key,
+ * without blocking or programming a new keyslot.
+ *
+ * Context: Any context.
+ * Return: The keyslot if @key is already programmed, or NULL otherwise.
+ */
+struct blk_crypto_keyslot *
+blk_crypto_try_get_keyslot(struct blk_crypto_profile *profile,
+			   const struct blk_crypto_key *key)
+{
+	if (profile->num_slots == 0)
+		return NULL;
+
+	return blk_crypto_find_and_grab_keyslot(profile, key);
+}
+
+/**
  * blk_crypto_put_keyslot() - Release a reference to a keyslot
  * @slot: The keyslot to release the reference of
  *

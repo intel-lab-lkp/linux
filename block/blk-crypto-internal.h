@@ -75,6 +75,10 @@ blk_status_t blk_crypto_get_keyslot(struct blk_crypto_profile *profile,
 				    const struct blk_crypto_key *key,
 				    struct blk_crypto_keyslot **slot_ptr);
 
+struct blk_crypto_keyslot *
+blk_crypto_try_get_keyslot(struct blk_crypto_profile *profile,
+			   const struct blk_crypto_key *key);
+
 void blk_crypto_put_keyslot(struct blk_crypto_keyslot *slot);
 
 int __blk_crypto_evict_key(struct blk_crypto_profile *profile,
