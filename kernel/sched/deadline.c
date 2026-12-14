@@ -3722,13 +3722,17 @@ static unsigned int dl_task_root_domain_cpu(struct task_struct *p)
  * if it is active and in its mask. Else return an active CPU of that
  * mask, or the CPU of @p if the mask has none.
  *
- * sched_setattr() holds the rq lock of @p. It also holds cpuset_mutex, or
- * dl_accounting_mutex without cpusets. So no rebuild writes the record
- * meanwhile. sched_setaffinity() holds the rq lock of @p, and may hold
- * neither mutex. A rebuild can then write the record while it is read,
- * but a rebuild writes only valid CPUs. On arm64, compat_elf_check_arch()
- * holds no lock at all. A policy change or a release of the bandwidth can
- * then write -1 meanwhile. So read the record once.
+ * sched_setattr() and sched_setaffinity() hold the rq lock of @p. They
+ * also hold cpuset_mutex, or dl_accounting_mutex without cpusets. So no
+ * rebuild writes the record meanwhile. relax_compatible_cpus_allowed_ptr()
+ * holds the rq lock and the pi_lock of @p, and neither mutex. The walk of
+ * a rebuild writes the record under the pi_lock. The other writes of a
+ * rebuild are to tasks on dl_departed_list, and @p is not on it then. A
+ * rebuild can still increment dl_bw_gen meanwhile. The test of dl_bw_gen
+ * then fails, and the CPU of @p is used, as for a task that the walk has
+ * not reached. On arm64, compat_elf_check_arch() holds no lock at all. A
+ * policy change or a release of the bandwidth can then write -1 meanwhile.
+ * So read the record once.
  */
 static unsigned int dl_task_admit_cpu(struct task_struct *p)
 {

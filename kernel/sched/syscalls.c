@@ -1392,6 +1392,11 @@ long sched_setaffinity(pid_t pid, const struct cpumask *in_mask)
 	 * of a deadline task, as a policy change does. The wait is for any
 	 * attach, not only one of @p, so a fatal signal ends it.
 	 *
+	 * Also keep a rebuild of the root domains out, as an admission does.
+	 * dl_task_check_affinity() reads the span of a root domain, which a
+	 * rebuild changes one CPU at a time. cpuset_mutex keeps a rebuild
+	 * out with cpusets, and dl_accounting_lock() without them.
+	 *
 	 * The policy is read here with no lock. If sched_setattr() makes @p
 	 * a deadline task after this, SCA_DL_NOWAIT makes
 	 * __set_cpus_allowed_ptr_locked() return -EAGAIN. Then try again,
@@ -1409,10 +1414,13 @@ long sched_setaffinity(pid_t pid, const struct cpumask *in_mask)
 			retval = cpuset_lock_no_attach(true);
 			if (retval)
 				break;
+			dl_accounting_lock();
 		}
 		retval = __sched_setaffinity(p, &ac);
-		if (dl)
+		if (dl) {
+			dl_accounting_unlock();
 			cpuset_unlock();
+		}
 		if (dl || retval != -EAGAIN)
 			break;
 		dl = true;
