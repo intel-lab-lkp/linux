@@ -17,46 +17,6 @@
 
 #include "blk.h"
 
-/**
- * blk_rq_count_integrity_sg - Count number of integrity scatterlist elements
- * @q:		request queue
- * @bio:	bio with integrity metadata attached
- *
- * Description: Returns the number of elements required in a
- * scatterlist corresponding to the integrity metadata in a bio.
- */
-int blk_rq_count_integrity_sg(struct request_queue *q, struct bio *bio)
-{
-	struct bio_vec iv, ivprv = { NULL };
-	unsigned int segments = 0;
-	unsigned int seg_size = 0;
-	struct bvec_iter iter;
-	int prev = 0;
-
-	for (; bio && bio_integrity(bio); bio = bio->bi_next) {
-		bip_for_each_vec(iv, bio->bi_integrity, iter) {
-			if (prev) {
-				if (!biovec_phys_mergeable(q, &ivprv, &iv))
-					goto new_segment;
-				if (seg_size + iv.bv_len >
-				    queue_max_segment_size(q))
-					goto new_segment;
-
-				seg_size += iv.bv_len;
-			} else {
-new_segment:
-				segments++;
-				seg_size = iv.bv_len;
-			}
-
-			prev = 1;
-			ivprv = iv;
-		}
-	}
-
-	return segments;
-}
-
 int blk_get_meta_cap(struct block_device *bdev, unsigned int cmd,
 		     struct logical_block_metadata_cap __user *argp)
 {
@@ -133,7 +93,7 @@ int blk_rq_integrity_map_user(struct request *rq, void __user *ubuf,
 	if (ret)
 		return ret;
 
-	rq->nr_integrity_segments = blk_rq_count_integrity_sg(rq->q, rq->bio);
+	rq->nr_integrity_segments = bio_integrity_nr_segs(rq->q, rq->bio);
 	rq->cmd_flags |= REQ_INTEGRITY;
 	return 0;
 }

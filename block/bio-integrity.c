@@ -402,6 +402,12 @@ static unsigned int bip_count_segs(struct request_queue *q,
 	return segs;
 }
 
+/* Count the integrity segments of @bio against the limits of @q */
+unsigned int bio_integrity_nr_segs(struct request_queue *q, struct bio *bio)
+{
+	return bip_count_segs(q, bio_integrity(bio), UINT_MAX, NULL);
+}
+
 /*
  * Largest data length of @bio whose integrity payload fits in the queue's
  * integrity segment limit.
