@@ -337,6 +337,7 @@ static int ds1307_set_time(struct device *dev, struct rtc_time *t)
 	const struct chip_desc *chip = &chips[ds1307->type];
 	int		result;
 	int		tmp;
+	int		wday = t->tm_wday;
 	u8		regs[7];
 
 	dev_dbg(dev, "%s secs=%d, mins=%d, "
@@ -356,12 +357,27 @@ static int ds1307_set_time(struct device *dev, struct rtc_time *t)
 		return -EINVAL;
 #endif
 
+	/*
+	 * The rx8130 takes the day of the week as a bit position, and the
+	 * RTC core does not check tm_wday: userspace is not required to
+	 * populate it, and ds1307_get_time() returns -1 when the weekday
+	 * register reads 0.  Take the day of the week from the validated
+	 * date for any value that names no bit of the register, as pl031
+	 * does, instead of rejecting the call.
+	 */
+	if (ds1307->type == rx_8130 && (wday < 0 || wday > 6)) {
+		struct rtc_time calc_tm;
+
+		rtc_time64_to_tm(rtc_tm_to_time64(t), &calc_tm);
+		wday = calc_tm.tm_wday;
+	}
+
 	regs[DS1307_REG_SECS] = bin2bcd(t->tm_sec);
 	regs[DS1307_REG_MIN] = bin2bcd(t->tm_min);
 	regs[DS1307_REG_HOUR] = bin2bcd(t->tm_hour);
 	/* rx8130 is bit position, not BCD */
 	if (ds1307->type == rx_8130)
-		regs[DS1307_REG_WDAY] = 1 << t->tm_wday;
+		regs[DS1307_REG_WDAY] = 1 << wday;
 	else
 		regs[DS1307_REG_WDAY] = bin2bcd(t->tm_wday + 1);
 	regs[DS1307_REG_MDAY] = bin2bcd(t->tm_mday);
