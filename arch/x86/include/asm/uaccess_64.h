@@ -74,6 +74,7 @@ static inline void __user *mask_user_address(const void __user *ptr)
 #define masked_user_access_begin(x) ({				\
 	auto __masked_ptr = (x);				\
 	__masked_ptr = mask_user_address(__masked_ptr);		\
+	might_fault();						\
 	__uaccess_begin(); __masked_ptr; })
 
 /*
