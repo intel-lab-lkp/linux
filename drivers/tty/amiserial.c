@@ -1333,6 +1333,13 @@ static void rs_hangup(struct tty_struct *tty)
 	wake_up_interruptible(&info->tport.open_wait);
 }
 
+static void rs_hangup_console(struct tty_struct *tty, int num_consoles)
+{
+	struct serial_state *info = tty->driver_data;
+
+	return tty_port_hangup_console(&info->tport, num_consoles);
+}
+
 /*
  * This routine is called whenever a serial port is opened.  It
  * enables interrupts for a serial port, linking in its async structure into
@@ -1443,6 +1450,7 @@ static const struct tty_operations serial_ops = {
 	.stop = rs_stop,
 	.start = rs_start,
 	.hangup = rs_hangup,
+	.hangup_console = rs_hangup_console,
 	.break_ctl = rs_break,
 	.send_xchar = rs_send_xchar,
 	.wait_until_sent = rs_wait_until_sent,

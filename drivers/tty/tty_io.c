@@ -571,6 +571,7 @@ static void __tty_hangup(struct tty_struct *tty, int exit_session)
 	struct file *filp, *f;
 	struct tty_file_private *priv;
 	int    closecount = 0, n;
+	int num_consoles = 0;
 	int refs;
 
 	if (!tty)
@@ -603,8 +604,10 @@ static void __tty_hangup(struct tty_struct *tty, int exit_session)
 	/* This breaks for file handles being sent over AF_UNIX sockets ? */
 	list_for_each_entry(priv, &tty->tty_files, list) {
 		filp = priv->file;
-		if (filp->f_op->write_iter == redirected_tty_write)
+		if (filp->f_op->write_iter == redirected_tty_write) {
+			num_consoles++;
 			cons_filp = filp;
+		}
 		if (filp->f_op->write_iter != tty_write)
 			continue;
 		closecount++;
@@ -639,9 +642,12 @@ static void __tty_hangup(struct tty_struct *tty, int exit_session)
 	 * So we just call close() the right number of times.
 	 */
 	if (cons_filp) {
-		if (tty->ops->close)
+		if (tty->ops->hangup_console) {
+			tty->ops->hangup_console(tty, num_consoles);
+		} else if (tty->ops->close) {
 			for (n = 0; n < closecount; n++)
 				tty->ops->close(tty, cons_filp);
+		}
 	} else if (tty->ops->hangup)
 		tty->ops->hangup(tty);
 	/*

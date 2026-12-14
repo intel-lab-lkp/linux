@@ -411,6 +411,22 @@ void tty_port_hangup(struct tty_port *port)
 EXPORT_SYMBOL(tty_port_hangup);
 
 /**
+ * tty_port_hangup_console - hangup helper for consoles
+ * @port: tty port
+ * @num_consoles: number of open consoles
+ *
+ * Drop all tty references but for the open consoles.
+ *
+ * Caller holds tty lock.
+ */
+void tty_port_hangup_console(struct tty_port *port, int num_consoles)
+{
+	guard(spinlock_irq)(&port->lock);
+	port->count = num_consoles;
+}
+EXPORT_SYMBOL(tty_port_hangup_console);
+
+/**
  * tty_port_tty_hangup - helper to hang up a tty asynchronously
  * @port: tty port
  * @check_clocal: hang only ttys with %CLOCAL unset?

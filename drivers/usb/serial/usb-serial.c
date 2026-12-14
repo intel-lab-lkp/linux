@@ -317,6 +317,15 @@ static void serial_hangup(struct tty_struct *tty)
 	tty_port_hangup(&port->port);
 }
 
+static void serial_hangup_console(struct tty_struct *tty, int num_consoles)
+{
+	struct usb_serial_port *port = tty->driver_data;
+
+	dev_dbg(&port->dev, "%s - %d\n", __func__, num_consoles);
+
+	return tty_port_hangup_console(&port->port, num_consoles);
+}
+
 static void serial_close(struct tty_struct *tty, struct file *filp)
 {
 	struct usb_serial_port *port = tty->driver_data;
@@ -1346,6 +1355,7 @@ static const struct tty_operations serial_ops = {
 	.close =		serial_close,
 	.write =		serial_write,
 	.hangup =		serial_hangup,
+	.hangup_console =	serial_hangup_console,
 	.write_room =		serial_write_room,
 	.ioctl =		serial_ioctl,
 	.set_termios =		serial_set_termios,

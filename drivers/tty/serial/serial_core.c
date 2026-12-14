@@ -1896,6 +1896,14 @@ static void uart_hangup(struct tty_struct *tty)
 	}
 }
 
+static void uart_hangup_console(struct tty_struct *tty, int num_consoles)
+{
+	struct uart_state *state = tty->driver_data;
+	struct tty_port *port = &state->port;
+
+	return tty_port_hangup_console(port, num_consoles);
+}
+
 /* uport == NULL if uart_port has already been removed */
 static void uart_port_shutdown(struct tty_port *port)
 {
@@ -2775,6 +2783,7 @@ static const struct tty_operations uart_ops = {
 	.stop		= uart_stop,
 	.start		= uart_start,
 	.hangup		= uart_hangup,
+	.hangup_console	= uart_hangup_console,
 	.break_ctl	= uart_break_ctl,
 	.wait_until_sent= uart_wait_until_sent,
 #ifdef CONFIG_PROC_FS

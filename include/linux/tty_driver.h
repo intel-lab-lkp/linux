@@ -312,6 +312,13 @@ enum tty_driver_subtype {
  *
  *	Optional. Called with tty lock held.
  *
+ * @hangup_console: ``void ()(struct tty_struct *tty, int num_consoles)``
+ *
+ *	This routine notifies the @tty driver that it should hang up the @tty
+ *	device when it is used as a console.
+ *
+ *	Optional. Called with tty lock held.
+ *
  * @break_ctl: ``int ()(struct tty_struct *tty, int state)``
  *
  *	This optional routine requests the @tty driver to turn on or off BREAK
@@ -474,6 +481,7 @@ struct tty_operations {
 	void (*stop)(struct tty_struct *tty);
 	void (*start)(struct tty_struct *tty);
 	void (*hangup)(struct tty_struct *tty);
+	void (*hangup_console)(struct tty_struct *tty, int num_consoles);
 	int (*break_ctl)(struct tty_struct *tty, int state);
 	void (*flush_buffer)(struct tty_struct *tty);
 	int (*ldisc_ok)(struct tty_struct *tty, int ldisc);
