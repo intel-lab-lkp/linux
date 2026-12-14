@@ -267,16 +267,21 @@ static void nixge_hw_dma_bd_release(struct net_device *ndev)
 				  sizeof(*priv->rx_bd_v) * RX_BD_NUM,
 				  priv->rx_bd_v,
 				  priv->rx_bd_p);
+		priv->rx_bd_v = NULL;
 	}
 
-	if (priv->tx_skb)
+	if (priv->tx_skb) {
 		devm_kfree(ndev->dev.parent, priv->tx_skb);
+		priv->tx_skb = NULL;
+	}
 
-	if (priv->tx_bd_v)
+	if (priv->tx_bd_v) {
 		dma_free_coherent(ndev->dev.parent,
 				  sizeof(*priv->tx_bd_v) * TX_BD_NUM,
 				  priv->tx_bd_v,
 				  priv->tx_bd_p);
+		priv->tx_bd_v = NULL;
+	}
 }
 
 static int nixge_hw_dma_bd_init(struct net_device *ndev)
