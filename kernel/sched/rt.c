@@ -2866,6 +2866,18 @@ int sched_rt_global_validate(u64 rt_period, u64 rt_runtime)
 }
 #endif /* !CONFIG_RT_GROUP_SCHED */
 
+static void sched_rt_proc_warning(void)
+{
+	const char *msg =
+		"sched_rt_{period,runtime}_us only control SCHED_DEADLINE admission control,\n"
+		"now also available in /sys/kernel/sched/dl_{period,runtime}_us.\n"
+		"RT throttling is done by the fair server, see /sys/kernel/sched/cpuX/fair_server_{period,runtime}_ns\n";
+
+	if (!rt_group_sched_enabled())
+		return;
+	pr_warn_once("%s", msg);
+}
+
 static int sched_rt_period_handler(const struct ctl_table *table, int write,
 				   void *buffer, size_t *lenp, loff_t *ppos)
 {
@@ -2886,6 +2898,8 @@ static int sched_rt_period_handler(const struct ctl_table *table, int write,
 
 	if (sysctl_value <= 0)
 		return -EINVAL;
+
+	sched_rt_proc_warning();
 
 	return sched_dl_try_boundary(&sysctl_value, NULL);
 }
@@ -2911,6 +2925,8 @@ static int sched_rt_runtime_handler(const struct ctl_table *table, int write,
 
 	if (!(sysctl_value == -1 || sysctl_value >= 0))
 		return -EINVAL;
+
+	sched_rt_proc_warning();
 
 	return sched_dl_try_boundary(NULL, &sysctl_value);
 }
