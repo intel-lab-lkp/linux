@@ -920,6 +920,7 @@ static int iommu_ga_log_enable(struct amd_iommu *iommu)
 {
 	u32 status, i;
 	u64 entry;
+	const u32 GALOG_TIMEOUT = 10000;
 
 	if (!iommu->ga_log)
 		return -EINVAL;
@@ -938,14 +939,14 @@ static int iommu_ga_log_enable(struct amd_iommu *iommu)
 	iommu_feature_enable(iommu, CONTROL_GAINT_EN);
 	iommu_feature_enable(iommu, CONTROL_GALOG_EN);
 
-	for (i = 0; i < MMIO_STATUS_TIMEOUT; ++i) {
+	for (i = 0; i < GALOG_TIMEOUT; ++i) {
 		status = readl(iommu->mmio_base + MMIO_STATUS_OFFSET);
 		if (status & (MMIO_STATUS_GALOG_RUN_MASK))
 			break;
 		udelay(10);
 	}
 
-	if (WARN_ON(i >= MMIO_STATUS_TIMEOUT))
+	if (WARN_ON(i >= GALOG_TIMEOUT))
 		return -EINVAL;
 
 	return 0;
@@ -2979,6 +2980,7 @@ static void enable_iommus_vapic(void)
 #ifdef CONFIG_IRQ_REMAP
 	u32 status, i;
 	struct amd_iommu *iommu;
+	const u32 GALOG_TIMEOUT = 10000;
 
 	for_each_iommu(iommu) {
 		/*
@@ -2996,14 +2998,14 @@ static void enable_iommus_vapic(void)
 		 * Need to set and poll check the GALOGRun bit to zero before
 		 * we can set/ modify GA Log registers safely.
 		 */
-		for (i = 0; i < MMIO_STATUS_TIMEOUT; ++i) {
+		for (i = 0; i < GALOG_TIMEOUT; ++i) {
 			status = readl(iommu->mmio_base + MMIO_STATUS_OFFSET);
 			if (!(status & MMIO_STATUS_GALOG_RUN_MASK))
 				break;
 			udelay(10);
 		}
 
-		if (WARN_ON(i >= MMIO_STATUS_TIMEOUT))
+		if (WARN_ON(i >= GALOG_TIMEOUT))
 			return;
 	}
 
