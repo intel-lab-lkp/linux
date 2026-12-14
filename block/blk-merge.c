@@ -382,6 +382,8 @@ int bio_split_io_at(struct bio *bio, const struct queue_limits *lim,
 		len_align_mask |= (bc->bc_key->crypto_cfg.data_unit_size - 1);
 	}
 
+	max_bytes = min(max_bytes, bio_integrity_max_split_bytes(bio));
+
 	if (op_is_dmabuf(bio->bi_opf)) {
 		int ret;
 

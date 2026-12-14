@@ -249,6 +249,13 @@ static inline unsigned int blk_queue_get_max_sectors(struct request *rq)
 #ifdef CONFIG_BLK_DEV_INTEGRITY
 void blk_flush_integrity(void);
 void bio_integrity_free(struct bio *bio);
+unsigned int __bio_integrity_max_split_bytes(struct bio *bio);
+static inline unsigned int bio_integrity_max_split_bytes(struct bio *bio)
+{
+	if (!bio_integrity(bio))
+		return UINT_MAX;
+	return __bio_integrity_max_split_bytes(bio);
+}
 
 /*
  * Integrity payloads can either be owned by the submitter, in which case
@@ -325,6 +332,10 @@ static inline bool bio_integrity_endio(struct bio *bio)
 }
 static inline void bio_integrity_free(struct bio *bio)
 {
+}
+static inline unsigned int bio_integrity_max_split_bytes(struct bio *bio)
+{
+	return UINT_MAX;
 }
 #endif /* CONFIG_BLK_DEV_INTEGRITY */
 
@@ -410,6 +421,7 @@ struct bio *bio_split_zone_append(struct bio *bio,
 static inline bool bio_may_need_split(struct bio *bio,
 		const struct queue_limits *lim)
 {
+	struct bio_integrity_payload *bip;
 	const struct bio_vec *bv;
 
 	if (lim->chunk_sectors)
@@ -425,7 +437,15 @@ static inline bool bio_may_need_split(struct bio *bio,
 		return true;
 	if ((bv->bv_offset | bv->bv_len) & lim->dma_alignment)
 		return true;
-	return bv->bv_len + bv->bv_offset > lim->max_fast_segment_size;
+	if (bv->bv_len + bv->bv_offset > lim->max_fast_segment_size)
+		return true;
+
+	/* integrity payload may exceed max_integrity_segments */
+	bip = bio_integrity(bio);
+	if (!bip)
+		return false;
+	bv = __bvec_iter_bvec(bip->bip_vec, bip->bip_iter);
+	return bip->bip_iter.bi_size > bv->bv_len - bip->bip_iter.bi_offset;
 }
 
 /**

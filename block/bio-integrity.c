@@ -365,6 +365,60 @@ static unsigned int bvec_from_pages(struct bio_vec *bvec, struct page **pages,
 	return nr_bvecs;
 }
 
+/* Returns true if @iv starts a new integrity segment after @ivprv */
+static bool bip_new_segment(struct request_queue *q, struct bio_vec *ivprv,
+		struct bio_vec *iv, unsigned int seg_size)
+{
+	return !biovec_phys_mergeable(q, ivprv, iv) ||
+		seg_size + iv->bv_len > queue_max_segment_size(q);
+}
+
+/*
+ * Count the integrity segments of @bip, stopping once @max_segs is exceeded.
+ * @bytes returns the payload length covered by the first @max_segs segments.
+ */
+static unsigned int bip_count_segs(struct request_queue *q,
+		struct bio_integrity_payload *bip, unsigned int max_segs,
+		unsigned int *bytes)
+{
+	unsigned int segs = 0, seg_size = 0, len = 0;
+	struct bio_vec iv, ivprv;
+	struct bvec_iter iter;
+
+	bip_for_each_vec(iv, bip, iter) {
+		if (segs && !bip_new_segment(q, &ivprv, &iv, seg_size)) {
+			seg_size += iv.bv_len;
+		} else {
+			if (++segs > max_segs)
+				break;
+			seg_size = iv.bv_len;
+		}
+		len += iv.bv_len;
+		ivprv = iv;
+	}
+	if (bytes)
+		*bytes = len;
+	return segs;
+}
+
+/*
+ * Largest data length of @bio whose integrity payload fits in the queue's
+ * integrity segment limit.
+ */
+unsigned int __bio_integrity_max_split_bytes(struct bio *bio)
+{
+	struct bio_integrity_payload *bip = bio_integrity(bio);
+	struct request_queue *q = bdev_get_queue(bio->bi_bdev);
+	unsigned int max_segs = queue_max_integrity_segments(q) ?: UINT_MAX;
+	struct blk_integrity *bi = &q->limits.integrity;
+	unsigned int segs, bytes;
+
+	segs = bip_count_segs(q, bip, max_segs, &bytes);
+	if (segs <= max_segs)
+		return UINT_MAX;
+	return (bytes / bi->metadata_size) << bi->interval_exp;
+}
+
 int bio_integrity_map_user(struct bio *bio, struct iov_iter *iter)
 {
 	struct request_queue *q = bdev_get_queue(bio->bi_bdev);
