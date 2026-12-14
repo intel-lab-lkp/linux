@@ -315,6 +315,180 @@ static int preserve_iommu_context_tables(struct device_domain_info *info)
 	return 0;
 }
 
+static int restore_context_table(struct intel_iommu *iommu,
+				 struct iommu_hw_ser *ser,
+				 u8 bus, u8 devfn, u64 root_val)
+{
+	bool present = root_val & 1;
+
+	/*
+	 * The root entries of unpreserved context tables are cleared during
+	 * shutdown, so the preserved bitmap must match the present bits.
+	 */
+	if (is_context_table_preserved(iommu, ser, bus, devfn) != present)
+		return -EINVAL;
+
+	if (present)
+		iommu_restore_pages(root_val & VTD_PAGE_MASK);
+
+	return 0;
+}
+
+static int restore_iommu_context(struct intel_iommu *iommu,
+				 struct iommu_hw_ser *ser)
+{
+	struct root_entry *root;
+	int ret;
+	int i;
+
+	for (i = 0; i < ROOT_ENTRY_NR; i++) {
+		root = &iommu->root_entry[i];
+
+		ret = restore_context_table(iommu, ser, i, 0, root->lo);
+		if (ret)
+			return ret;
+
+		if (!sm_supported(iommu))
+			continue;
+
+		ret = restore_context_table(iommu, ser, i, 0x80, root->hi);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
+}
+
+static int restore_used_domain_ids(struct iommu_device_ser *ser, void *arg)
+{
+	u64 id = ser->attachment.attachment_id;
+	struct iommu_hw_ser *iommu_hw_ser;
+	struct intel_iommu *iommu = arg;
+
+	if (WARN_ON(!ser->iommu_phys))
+		return -EINVAL;
+
+	iommu_hw_ser = phys_to_virt(ser->iommu_phys);
+	if (iommu_hw_ser->type != IOMMU_SER_TYPE_INTEL)
+		return 0;
+
+	/* Only allocate domain ID from associated IOMMU HW unit */
+	if (iommu_hw_ser->intel.phys_addr != iommu->reg_phys)
+		return 0;
+
+	/* An out of range domain ID means the preserved state is corrupt. */
+	if (id >= iommu->max_domain_id)
+		return -EINVAL;
+
+	return reserve_domain_id(iommu, id);
+}
+
+/**
+ * intel_iommu_liveupdate_restore() - Look up and check the restored IOMMU state
+ * @iommu: Target IOMMU
+ *
+ * Looks up the state preserved by the previous kernel for @iommu, checks that
+ * it matches the hardware, and reclaims all domain IDs previously allocated to
+ * preserved devices so they are not reused. The restored state is kept in
+ * @iommu until intel_iommu_init() is done.
+ *
+ * The preserved devices keep doing DMA through the preserved translation
+ * tables, so a failure to restore them is fatal.
+ *
+ * Return: Restored state of @iommu, or NULL if it was not preserved.
+ */
+struct iommu_hw_ser *intel_iommu_liveupdate_restore(struct intel_iommu *iommu)
+{
+	struct iommu_hw_ser *iommu_ser;
+	u64 rtaddr;
+	u32 gsts;
+	int ret;
+
+	iommu_ser = iommu_get_restored_state(iommu->reg_phys,
+					     IOMMU_SER_TYPE_INTEL);
+	if (!iommu_ser)
+		return NULL;
+
+	if (iommu_ser->hdr.size <
+	    offsetofend(struct iommu_hw_ser, intel.context_tables_bitmap))
+		panic("%s: preserved state is too small (size %u)\n",
+		      iommu->name, iommu_ser->hdr.size);
+
+	/* No Intel specific features are defined yet */
+	if (iommu_ser->intel.features)
+		panic("%s: unsupported preserved state features 0x%x\n",
+		      iommu->name, iommu_ser->intel.features);
+
+	/*
+	 * The kernel command line might have changed across kexec, e.g.
+	 * intel_iommu=sm_off, so make sure the preserved tables are in the
+	 * format this kernel is going to use.
+	 */
+	if (iommu_ser->intel.sm_enabled != sm_supported(iommu))
+		panic("%s: preserved scalable mode %u does not match current %u\n",
+		      iommu->name, iommu_ser->intel.sm_enabled,
+		      sm_supported(iommu));
+
+	/*
+	 * The preserved devices are still translated by the hardware, so it
+	 * must be using the preserved root table.
+	 */
+	gsts = readl(iommu->reg + DMAR_GSTS_REG);
+	rtaddr = readq(iommu->reg + DMAR_RTADDR_REG);
+	if (!(gsts & DMA_GSTS_TES) ||
+	    (rtaddr & VTD_PAGE_MASK) != iommu_ser->intel.root_table ||
+	    !!(rtaddr & DMA_RTADDR_SMT) != !!iommu_ser->intel.sm_enabled)
+		panic("%s: hardware state does not match preserved state (GSTS 0x%x, RTADDR 0x%llx)\n",
+		      iommu->name, gsts, rtaddr);
+
+	ret = iommu_for_each_restored_device(restore_used_domain_ids, iommu);
+	if (ret)
+		panic("%s: failed to reclaim preserved domain IDs: %d\n",
+		      iommu->name, ret);
+
+	iommu->restored_state = iommu_ser;
+	return iommu_ser;
+}
+
+/**
+ * intel_iommu_liveupdate_restore_root_table() - Restore root and context tables
+ * @iommu: Target IOMMU
+ *
+ * Restores the preserved root table and context tables for the IOMMU hardware
+ * instance across Live Update.
+ *
+ * The preserved devices keep doing DMA through the preserved translation
+ * tables, so a failure to restore them is fatal.
+ */
+void intel_iommu_liveupdate_restore_root_table(struct intel_iommu *iommu)
+{
+	struct iommu_hw_ser *iommu_ser = iommu->restored_state;
+	int ret;
+
+	iommu_restore_pages(iommu_ser->intel.root_table);
+	iommu->root_entry = phys_to_virt(iommu_ser->intel.root_table);
+
+	ret = restore_iommu_context(iommu, iommu_ser);
+	if (ret)
+		panic("%s: failed to restore preserved context tables\n",
+		      iommu->name);
+}
+
+/**
+ * intel_iommu_assert_not_restored() - Panic if an IOMMU has unrestored state
+ * @iommu: Target IOMMU
+ *
+ * The devices preserved by the previous kernel keep doing DMA through the
+ * restored translation tables, so an IOMMU with restored state can't be
+ * disabled, released, left unregistered or hot-added.
+ */
+void intel_iommu_assert_not_restored(struct intel_iommu *iommu)
+{
+	if (iommu_get_restored_state(iommu->reg_phys, IOMMU_SER_TYPE_INTEL))
+		panic("%s: IOMMU has preserved state for live update\n",
+		      iommu->name);
+}
+
 /**
  * intel_iommu_preserve_device() - Intel IOMMU callback to preserve device state
  * @dev: Target device

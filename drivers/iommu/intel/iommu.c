@@ -987,6 +987,8 @@ static void iommu_disable_translation(struct intel_iommu *iommu)
 
 static void release_dmar_iommu(struct intel_iommu *iommu)
 {
+	intel_iommu_assert_not_restored(iommu);
+
 	/*
 	 * All iommu domains must have been detached from the devices,
 	 * hence there should be no domain IDs in use.
@@ -1452,7 +1454,7 @@ static void intel_iommu_init_qi(struct intel_iommu *iommu)
  * Returns 0 when the ID is reserved, was already reserved, or cannot be
  * re-assigned, and a negative errno for a genuine allocation failure.
  */
-static int reserve_domain_id(struct intel_iommu *iommu, int did)
+int reserve_domain_id(struct intel_iommu *iommu, int did)
 {
 	int ret;
 
@@ -1743,15 +1745,19 @@ err_free_bitmap:
 
 static int __init init_dmars(void)
 {
+	struct iommu_hw_ser *iommu_ser;
 	struct dmar_drhd_unit *drhd;
 	struct intel_iommu *iommu;
 	int ret;
 
 	for_each_iommu(iommu, drhd) {
 		if (drhd->ignored) {
+			intel_iommu_assert_not_restored(iommu);
 			iommu_disable_translation(iommu);
 			continue;
 		}
+
+		iommu_ser = intel_iommu_liveupdate_restore(iommu);
 
 		/*
 		 * Find the max pasid size of all IOMMU's in the system.
@@ -1766,7 +1772,9 @@ static int __init init_dmars(void)
 		}
 
 		intel_iommu_init_qi(iommu);
-		init_translation_status(iommu);
+
+		if (!iommu_ser)
+			init_translation_status(iommu);
 
 		if (translation_pre_enabled(iommu) && !is_kdump_kernel()) {
 			iommu_disable_translation(iommu);
@@ -1775,14 +1783,18 @@ static int __init init_dmars(void)
 				iommu->name);
 		}
 
-		/*
-		 * TBD:
-		 * we could share the same root & context tables
-		 * among all IOMMU's. Need to Split it later.
-		 */
-		ret = iommu_alloc_root_entry(iommu);
-		if (ret)
-			goto free_iommu;
+		if (iommu_ser) {
+			intel_iommu_liveupdate_restore_root_table(iommu);
+		} else {
+			/*
+			 * TBD:
+			 * we could share the same root & context tables
+			 * among all IOMMU's. Need to Split it later.
+			 */
+			ret = iommu_alloc_root_entry(iommu);
+			if (ret)
+				goto free_iommu;
+		}
 
 		if (translation_pre_enabled(iommu)) {
 			pr_info("Translation already enabled - trying to copy translation structures\n");
@@ -1818,7 +1830,9 @@ static int __init init_dmars(void)
 	 */
 	for_each_active_iommu(iommu, drhd) {
 		iommu_flush_write_buffer(iommu);
-		iommu_set_root_entry(iommu);
+
+		if (!intel_iommu_restored_state(iommu))
+			iommu_set_root_entry(iommu);
 	}
 
 	check_tylersburg_isoch();
@@ -2248,6 +2262,13 @@ static int intel_iommu_add(struct dmar_drhd_unit *dmaru)
 	int ret;
 
 	/*
+	 * Hot-add of an IOMMU with preserved state is not supported. A
+	 * preserved IOMMU is restored during boot, so it should never get
+	 * here.
+	 */
+	intel_iommu_assert_not_restored(iommu);
+
+	/*
 	 * Disable translation if already enabled prior to OS handover.
 	 */
 	if (iommu->gcmd & DMA_GCMD_TE)
@@ -2488,8 +2509,10 @@ static void intel_disable_iommus(void)
 	struct intel_iommu *iommu = NULL;
 	struct dmar_drhd_unit *drhd;
 
-	for_each_iommu(iommu, drhd)
+	for_each_iommu(iommu, drhd) {
+		intel_iommu_assert_not_restored(iommu);
 		iommu_disable_translation(iommu);
+	}
 }
 
 void intel_iommu_shutdown(void)
@@ -2797,7 +2820,8 @@ int __init intel_iommu_init(void)
 		 * to avoid unnecessary lock order splat.
 		 */
 		up_read(&dmar_global_lock);
-		iommu_device_register(&iommu->iommu, &intel_iommu_ops, NULL);
+		if (iommu_device_register(&iommu->iommu, &intel_iommu_ops, NULL))
+			intel_iommu_assert_not_restored(iommu);
 		down_read(&dmar_global_lock);
 
 		iommu_pmu_register(iommu);
@@ -2808,10 +2832,18 @@ int __init intel_iommu_init(void)
 
 	/* Finally, we enable the DMA remapping hardware. */
 	for_each_iommu(iommu, drhd) {
-		if (!drhd->ignored && !translation_pre_enabled(iommu))
+		/*
+		 * The translation of a restored IOMMU was never disabled, so
+		 * don't touch its GCMD register.
+		 */
+		if (!drhd->ignored && !translation_pre_enabled(iommu) &&
+		    !intel_iommu_restored_state(iommu))
 			iommu_enable_translation(iommu);
 
 		iommu_disable_protect_mem_regions(iommu);
+
+		/* The restored state is only needed during init. */
+		intel_iommu_clear_restored_state(iommu);
 	}
 	up_read(&dmar_global_lock);
 
@@ -2822,6 +2854,11 @@ int __init intel_iommu_init(void)
 	return 0;
 
 out_free_dmar:
+	/*
+	 * A preserved IOMMU that was not restored keeps translating through
+	 * the preserved tables, and a late initcall asserts that every
+	 * preserved IOMMU was restored.
+	 */
 	intel_iommu_free_dmars();
 	up_write(&dmar_global_lock);
 	return ret;
