@@ -47,44 +47,18 @@
 #include "ext4.h"
 #include <trace/events/ext4.h>
 
-#define NUM_VERITY_WORKS 128
-
-static struct kmem_cache *ext4_verity_work_cache;
-static mempool_t *ext4_verity_work_pool;
-
-struct ext4_verity_work {
-	struct bio *bio;
-	struct fsverity_info *vi;
-	struct work_struct work;
-};
-
 static void __read_end_io(struct bio *bio)
 {
 	struct folio_iter fi;
 
 	bio_for_each_folio_all(fi, bio)
 		folio_end_read(fi.folio, bio->bi_status == 0);
-	if (bio->bi_private)
-		mempool_free(bio->bi_private, ext4_verity_work_pool);
 	bio_put(bio);
 }
 
-static void verity_work(struct work_struct *work)
+static void ext4_verity_end_io(struct bio *bio)
 {
-	struct ext4_verity_work *ctx =
-		container_of(work, struct ext4_verity_work, work);
-	struct bio *bio = ctx->bio;
-	struct fsverity_info *vi = ctx->vi;
-
-	/*
-	 * Free the ext4_verity_work right away, since it's no longer needed.
-	 * This relieves the pressure on the mempool as much as possible.
-	 */
-	mempool_free(ctx, ext4_verity_work_pool);
-	bio->bi_private = NULL;
-
-	fsverity_verify_bio(vi, bio);
-
+	fsverity_verify_bio(bio->bi_private, bio);
 	__read_end_io(bio);
 }
 
@@ -104,26 +78,11 @@ static void mpage_end_io(struct bio *bio)
 {
 	if (IS_ENABLED(CONFIG_FS_VERITY) && bio->bi_private &&
 	    !bio->bi_status) {
-		struct ext4_verity_work *ctx = bio->bi_private;
-
-		INIT_WORK(&ctx->work, verity_work);
-		fsverity_enqueue_verify_work(&ctx->work);
+		bio->bi_end_io = ext4_verity_end_io;
+		fsverity_bio_complete_in_task(bio);
 		return;
 	}
 	__read_end_io(bio);
-}
-
-static void ext4_set_verity_work(struct bio *bio, struct fsverity_info *vi)
-{
-	if (vi) {
-		/* Due to the mempool, this never fails. */
-		struct ext4_verity_work *ctx =
-			mempool_alloc(ext4_verity_work_pool, GFP_NOFS);
-
-		ctx->bio = bio;
-		ctx->vi = vi;
-		bio->bi_private = ctx;
-	}
 }
 
 static inline loff_t ext4_readpage_limit(struct inode *inode)
@@ -282,7 +241,7 @@ static int ext4_mpage_readpages(struct inode *inode, struct fsverity_info *vi,
 			bio = bio_alloc(bdev, bio_max_segs(nr_pages),
 					REQ_OP_READ, GFP_KERNEL);
 			fscrypt_set_bio_crypt_ctx(bio, inode, pos, GFP_KERNEL);
-			ext4_set_verity_work(bio, vi);
+			bio->bi_private = vi;
 			bio->bi_iter.bi_sector = first_block << (blkbits - 9);
 			bio->bi_end_io = mpage_end_io;
 			if (rac)
@@ -354,33 +313,4 @@ void ext4_readahead(struct readahead_control *rac)
 		fsverity_readahead(vi, readahead_index(rac),
 				   readahead_count(rac));
 	ext4_mpage_readpages(inode, vi, rac, NULL);
-}
-
-int __init ext4_init_verity_caches(void)
-{
-	if (!IS_ENABLED(CONFIG_FS_VERITY))
-		return 0;
-	ext4_verity_work_cache =
-		KMEM_CACHE(ext4_verity_work, SLAB_RECLAIM_ACCOUNT);
-
-	if (!ext4_verity_work_cache)
-		goto fail;
-	ext4_verity_work_pool = mempool_create_slab_pool(
-		NUM_VERITY_WORKS, ext4_verity_work_cache);
-	if (!ext4_verity_work_pool)
-		goto fail_free_cache;
-	return 0;
-
-fail_free_cache:
-	kmem_cache_destroy(ext4_verity_work_cache);
-fail:
-	return -ENOMEM;
-}
-
-void ext4_exit_verity_caches(void)
-{
-	if (!IS_ENABLED(CONFIG_FS_VERITY))
-		return;
-	mempool_destroy(ext4_verity_work_pool);
-	kmem_cache_destroy(ext4_verity_work_cache);
 }
