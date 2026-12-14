@@ -761,7 +761,8 @@ int mddev_init(struct mddev *mddev)
 		mddev->bitmap_id = ID_BITMAP;
 
 	if (percpu_ref_init(&mddev->active_io, active_io_release,
-			    PERCPU_REF_ALLOW_REINIT, GFP_KERNEL))
+			    PERCPU_REF_ALLOW_REINIT | PERCPU_REF_INIT_ATOMIC,
+			    GFP_KERNEL))
 		return -ENOMEM;
 
 	if (percpu_ref_init(&mddev->writes_pending, no_op,
@@ -6869,6 +6870,7 @@ int md_run(struct mddev *mddev)
 	spin_lock(&mddev->lock);
 	mddev->pers = pers;
 	spin_unlock(&mddev->lock);
+	percpu_ref_switch_to_percpu(&mddev->active_io);
 	rdev_for_each(rdev, mddev)
 		if (rdev->raid_disk >= 0)
 			sysfs_link_rdev(mddev, rdev); /* failure here is OK */
@@ -7119,6 +7121,7 @@ static void __md_stop(struct mddev *mddev)
 	spin_lock(&mddev->lock);
 	mddev->pers = NULL;
 	spin_unlock(&mddev->lock);
+	percpu_ref_switch_to_atomic(&mddev->active_io, NULL);
 	if (mddev->private)
 		pers->free(mddev, mddev->private);
 	mddev->private = NULL;
