@@ -172,6 +172,7 @@ struct iosm_devlink {
 	struct iosm_coredump_file_info *cd_file_info;
 	struct devlink_region_ops iosm_devlink_mdm_coredump[IOSM_NOF_CD_REGION];
 	struct devlink_region *cd_regions[IOSM_NOF_CD_REGION];
+	bool registered;
 };
 
 /**
@@ -197,6 +198,8 @@ struct iosm_rpsi_cmd {
 };
 
 struct iosm_devlink *ipc_devlink_init(struct iosm_imem *ipc_imem);
+
+void ipc_devlink_register(struct iosm_devlink *ipc_devlink);
 
 void ipc_devlink_deinit(struct iosm_devlink *ipc_devlink);
 

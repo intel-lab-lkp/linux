@@ -284,9 +284,6 @@ struct iosm_devlink *ipc_devlink_init(struct iosm_imem *ipc_imem)
 	init_completion(&ipc_devlink->devlink_sio.read_sem);
 	skb_queue_head_init(&ipc_devlink->devlink_sio.rx_list);
 
-	devlink_register(devlink_ctx);
-	dev_dbg(ipc_devlink->dev, "iosm devlink register success");
-
 	return ipc_devlink;
 
 chnl_get_fail:
@@ -300,6 +297,13 @@ devlink_alloc_fail:
 	return NULL;
 }
 
+void ipc_devlink_register(struct iosm_devlink *ipc_devlink)
+{
+	devlink_register(ipc_devlink->devlink_ctx);
+	ipc_devlink->registered = true;
+	dev_dbg(ipc_devlink->dev, "iosm devlink register success");
+}
+
 /**
  * ipc_devlink_deinit - To unintialize the devlink from IOSM driver.
  * @ipc_devlink:        Devlink instance
@@ -308,7 +312,8 @@ void ipc_devlink_deinit(struct iosm_devlink *ipc_devlink)
 {
 	struct devlink *devlink_ctx = ipc_devlink->devlink_ctx;
 
-	devlink_unregister(devlink_ctx);
+	if (ipc_devlink->registered)
+		devlink_unregister(devlink_ctx);
 	ipc_devlink_destroy_region(ipc_devlink);
 	devlink_params_unregister(devlink_ctx, iosm_devlink_params,
 				  ARRAY_SIZE(iosm_devlink_params));

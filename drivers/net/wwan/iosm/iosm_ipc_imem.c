@@ -1412,6 +1412,8 @@ struct iosm_imem *ipc_imem_init(struct iosm_pcie *pcie, unsigned int device_id,
 		if (ipc_flash_link_establish(ipc_imem))
 			goto devlink_channel_fail;
 
+		ipc_imem->pcie->imem = ipc_imem;
+		ipc_devlink_register(ipc_imem->ipc_devlink);
 		set_bit(IOSM_DEVLINK_INIT, &ipc_imem->flag);
 	}
 	return ipc_imem;
