@@ -1,0 +1,16 @@
+What:		/sys/class/rtc/rtcX/timestamp0
+Date:		December 2026
+KernelVersion:	7.5
+Contact:	linux-rtc@vger.kernel.org
+Description:
+		(RW) Time of the first event on the TS input since the last
+		clear, in seconds since the epoch. Empty if no event was
+		captured. Writing any value clears it.
+
+What:		/sys/class/rtc/rtcX/last_set_time
+Date:		December 2026
+KernelVersion:	7.5
+Contact:	linux-rtc@vger.kernel.org
+Description:
+		(RO) Time of the last calendar write, in seconds since the
+		epoch. Empty if none was recorded.
