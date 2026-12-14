@@ -1670,7 +1670,23 @@ static char *read_name_at(int fd, u64 off)
 	return NULL;
 }
 
-static int read_symbol_names(struct dso *dso, int fd, struct symbol **syms, size_t nr)
+#define LAZY_NAME_READ_BUF_SIZE	(32 * 1024)
+
+static int load_raw_symbol_name(struct dso *dso, struct symbol *sym, const char *raw)
+{
+	char *name = dso__demangle_sym(dso, /*kmodule=*/0, raw);
+
+	if (!name) {
+		name = strdup(raw);
+		if (!name)
+			return -1;
+	}
+	symbol__set_loaded_name(sym, name);
+	return 0;
+}
+
+static int read_symbol_names_unbuffered(struct dso *dso, int fd,
+					struct symbol **syms, size_t nr)
 {
 	int err = 0;
 
@@ -1693,6 +1709,101 @@ static int read_symbol_names(struct dso *dso, int fd, struct symbol **syms, size
 		}
 		symbol__set_loaded_name(syms[i], name);
 	}
+	return err;
+}
+
+static int cmp_sym_name_off(const void *a, const void *b)
+{
+	const struct symbol *sa = *(const struct symbol *const *)a;
+	const struct symbol *sb = *(const struct symbol *const *)b;
+
+	if (sa->name_off < sb->name_off)
+		return -1;
+	if (sa->name_off > sb->name_off)
+		return 1;
+	return 0;
+}
+
+static int load_buffered_lazy_name(struct dso *dso, int fd, struct symbol *sym,
+				   char *buf, u64 *buf_off, size_t *buf_len)
+{
+	u64 off;
+	const char *raw = NULL;
+
+	if (!symbol__needs_lazy_name(sym))
+		return 0;
+	off = sym->name_off;
+
+	if (*buf_len > 0 && off >= *buf_off && off - *buf_off < *buf_len) {
+		size_t pos = off - *buf_off;
+
+		if (memchr(buf + pos, '\0', *buf_len - pos))
+			raw = buf + pos;
+	}
+	if (!raw) {
+		ssize_t n = pread(fd, buf, LAZY_NAME_READ_BUF_SIZE, off);
+
+		if (n <= 0) {
+			*buf_len = 0;
+			pr_debug("%s: cannot read the symbol name at %#" PRIx64 "\n",
+				 dso__long_name(dso), off);
+			return -1;
+		}
+		*buf_off = off;
+		*buf_len = n;
+		if (!memchr(buf, '\0', *buf_len)) {
+			if (*buf_len == LAZY_NAME_READ_BUF_SIZE)
+				return read_symbol_names_unbuffered(dso, fd, &sym, 1);
+
+			pr_debug("%s: cannot read the symbol name at %#" PRIx64 "\n",
+				 dso__long_name(dso), off);
+			return -1;
+		}
+		raw = buf;
+	}
+
+	return load_raw_symbol_name(dso, sym, raw);
+}
+
+static int read_symbol_names(struct dso *dso, int fd, struct symbol **syms, size_t nr)
+{
+	struct symbol **sorted;
+	char *buf;
+	size_t lazy_cnt = 0, idx = 0, buf_len = 0;
+	u64 buf_off = 0;
+	int err = 0;
+
+	for (size_t i = 0; i < nr; i++) {
+		if (symbol__needs_lazy_name(syms[i]))
+			lazy_cnt++;
+	}
+	if (lazy_cnt == 0)
+		return 0;
+	if (lazy_cnt == 1)
+		return read_symbol_names_unbuffered(dso, fd, syms, nr);
+
+	sorted = malloc(lazy_cnt * sizeof(*sorted));
+	buf = malloc(LAZY_NAME_READ_BUF_SIZE);
+	if (!sorted || !buf) {
+		free(sorted);
+		free(buf);
+		return read_symbol_names_unbuffered(dso, fd, syms, nr);
+	}
+
+	for (size_t i = 0; i < nr; i++) {
+		if (symbol__needs_lazy_name(syms[i]))
+			sorted[idx++] = syms[i];
+	}
+	qsort(sorted, lazy_cnt, sizeof(*sorted), cmp_sym_name_off);
+
+	for (size_t i = 0; i < lazy_cnt; i++) {
+		if (load_buffered_lazy_name(dso, fd, sorted[i], buf,
+					    &buf_off, &buf_len) < 0)
+			err = -1;
+	}
+
+	free(buf);
+	free(sorted);
 	return err;
 }
 
@@ -1783,38 +1894,205 @@ void dso__load_symbol_names(struct dso *dso, struct symbol **syms, size_t nr)
 	}
 }
 
+struct symsrc_strtab {
+	u64         offset;
+	size_t      size;
+	const char *buf;
+};
+
+struct symsrc_strtabs {
+	struct symsrc_strtab tables[2];
+	size_t nr;
+};
+
+static void symsrc__add_strtab(struct symsrc *ss, u32 sh_link, struct symsrc_strtabs *st)
+{
+	Elf_Scn *sec;
+	GElf_Shdr shdr;
+	Elf_Data *data;
+
+	if (st->nr >= ARRAY_SIZE(st->tables))
+		return;
+
+	sec = elf_getscn(ss->elf, sh_link);
+	if (!sec || !gelf_getshdr(sec, &shdr) ||
+	    shdr.sh_type != SHT_STRTAB || (shdr.sh_flags & SHF_COMPRESSED))
+		return;
+
+	for (size_t i = 0; i < st->nr; i++) {
+		if (st->tables[i].offset == shdr.sh_offset)
+			return;
+	}
+
+	data = elf_getdata(sec, NULL);
+	if (!data || !data->d_buf || !data->d_size)
+		return;
+
+	st->tables[st->nr++] = (struct symsrc_strtab) {
+		.offset = shdr.sh_offset,
+		.size   = data->d_size,
+		.buf    = data->d_buf,
+	};
+}
+
+static void symsrc__collect_strtabs(struct symsrc *ss, struct symsrc_strtabs *st)
+{
+	st->nr = 0;
+	if (ss->symtab)
+		symsrc__add_strtab(ss, ss->symshdr.sh_link, st);
+	if (ss->dynsym)
+		symsrc__add_strtab(ss, ss->dynshdr.sh_link, st);
+}
+
+static const char *symsrc_strtabs__name(const struct symsrc_strtabs *st, u64 off)
+{
+	for (size_t i = 0; i < st->nr; i++) {
+		const struct symsrc_strtab *t = &st->tables[i];
+
+		if (off >= t->offset && off - t->offset < t->size) {
+			size_t pos = off - t->offset;
+
+			if (memchr(t->buf + pos, '\0', t->size - pos))
+				return t->buf + pos;
+			return NULL;
+		}
+	}
+	return NULL;
+}
+
+static int load_lazy_sym_from_strtabs(struct dso *dso, int fd,
+				      const struct symsrc_strtabs *st,
+				      struct symbol *sym)
+{
+	const char *raw;
+
+	if (!symbol__needs_lazy_name(sym))
+		return 0;
+
+	raw = symsrc_strtabs__name(st, sym->name_off);
+	if (raw)
+		return load_raw_symbol_name(dso, sym, raw);
+
+	return read_symbol_names_unbuffered(dso, fd, &sym, 1);
+}
+
+static bool lazy_syms_identical_raw_name(const struct symsrc_strtabs *st,
+					 const struct symbol *a,
+					 const struct symbol *b)
+{
+	const char *raw_a, *raw_b;
+
+	if (!symbol__needs_lazy_name(a) || !symbol__needs_lazy_name(b))
+		return false;
+	if (a->end != b->end ||
+	    symbol__type(a) != symbol__type(b) ||
+	    symbol__binding(a) != symbol__binding(b) ||
+	    a->arch_sym != b->arch_sym)
+		return false;
+
+	raw_a = symsrc_strtabs__name(st, a->name_off);
+	raw_b = symsrc_strtabs__name(st, b->name_off);
+	return raw_a && raw_b && strcmp(raw_a, raw_b) == 0;
+}
+
+static bool group_has_ifunc(struct symbol **syms, unsigned int start, unsigned int end)
+{
+	for (unsigned int k = start; k < end; k++) {
+		if (symbol__type(syms[k]) == STT_GNU_IFUNC)
+			return true;
+	}
+	return false;
+}
+
+static bool group_contains_identical_lazy(const struct symsrc_strtabs *st,
+					struct symbol **syms,
+					unsigned int start, unsigned int end,
+					const struct symbol *sym)
+{
+	for (unsigned int p = start; p < end; p++) {
+		if (lazy_syms_identical_raw_name(st, syms[p], sym))
+			return true;
+	}
+	return false;
+}
+
 /*
- * symbols__fixup_duplicate() compares the names of symbols at the same
- * address only when their size, type and binding tie. Load those names.
+ * Deduplicate identical lazy symbols appearing in both .symtab and .dynsym
+ * directly from the in-memory ELF string tables without demangling or forcing
+ * their names resident, and load names from memory only for distinct aliases
+ * whose size, type, and binding tie in symbols__fixup_duplicate().
  */
-static int dso__load_alias_names(struct dso *dso, int fd)
+static int dso__load_alias_names(struct dso *dso, int fd,
+				 const struct symsrc_strtabs *st)
 {
 	struct symbols *symbols = dso__symbols(dso);
-	unsigned int i, end, a, b;
+	unsigned int i, end, write_idx = 0;
 	int err = 0;
 
 	symbols__sort_read_lock(symbols);
-	for (i = 0; i < symbols->cnt && !err; i = end) {
+	up_read(&symbols->lock);
+
+	down_write(&symbols->lock);
+	for (i = 0; i < symbols->cnt; i = end) {
+		unsigned int group_start = write_idx;
+		bool has_ifunc;
+
 		for (end = i + 1; end < symbols->cnt &&
 		     symbols->symbols[end]->start == symbols->symbols[i]->start; end++)
 			;
-		for (a = i; a < end && !err; a++) {
-			for (b = a + 1; b < end && !err; b++) {
-				struct symbol *pair[2] = {
-					symbols->symbols[a], symbols->symbols[b]
-				};
 
-				if (symbol__choice_needs_names(pair[0], pair[1]))
-					err = read_symbol_names(dso, fd, pair, 2);
+		if (end - i == 1 || err) {
+			for (unsigned int k = i; k < end; k++)
+				symbols->symbols[write_idx++] = symbols->symbols[k];
+			continue;
+		}
+
+		/*
+		 * Drop exact duplicates (e.g. an exported symbol present in
+		 * both .symtab and .dynsym with identical attributes and raw
+		 * name) so the surviving symbol stays lazy. Skip groups
+		 * containing an STT_GNU_IFUNC symbol because duplicate
+		 * selection order determines ifunc_alias propagation.
+		 */
+		has_ifunc = group_has_ifunc(symbols->symbols, i, end);
+		for (unsigned int k = i; k < end; k++) {
+			struct symbol *sym = symbols->symbols[k];
+
+			if (!has_ifunc &&
+			    group_contains_identical_lazy(st, symbols->symbols,
+							  group_start, write_idx, sym))
+				symbol__delete(sym);
+			else
+				symbols->symbols[write_idx++] = sym;
+		}
+
+		/* Load names for any remaining aliases that tie on attributes. */
+		for (unsigned int a = group_start; a < write_idx && !err; a++) {
+			for (unsigned int b = a + 1; b < write_idx && !err; b++) {
+				if (!symbol__choice_needs_names(symbols->symbols[a],
+								symbols->symbols[b]))
+					continue;
+				err = load_lazy_sym_from_strtabs(dso, fd, st, symbols->symbols[a]);
+				if (!err)
+					err = load_lazy_sym_from_strtabs(dso, fd, st,
+									 symbols->symbols[b]);
 			}
 		}
 	}
-	up_read(&symbols->lock);
+
+	if (write_idx < symbols->cnt) {
+		symbols->cnt = write_idx;
+		symbols->sorted_cnt = write_idx;
+		symbols->sorted_tail_cnt = 0;
+		zfree(&symbols->symbols_by_name);
+	}
+	up_write(&symbols->lock);
 	return err;
 }
 
 /* PLT synthesis names IRELATIVE slots after IFUNC symbols. Load those names. */
-static int dso__load_ifunc_names(struct dso *dso, int fd)
+static int dso__load_ifunc_names(struct dso *dso, int fd,
+				 const struct symsrc_strtabs *st)
 {
 	struct symbols *symbols = dso__symbols(dso);
 	int err = 0;
@@ -1824,7 +2102,7 @@ static int dso__load_ifunc_names(struct dso *dso, int fd)
 		struct symbol *pos = symbols->symbols[i];
 
 		if (symbol__type(pos) == STT_GNU_IFUNC || symbol__ifunc_alias(pos))
-			err = read_symbol_names(dso, fd, &pos, 1);
+			err = load_lazy_sym_from_strtabs(dso, fd, st, pos);
 	}
 	up_read(&symbols->lock);
 	return err;
@@ -2276,12 +2554,19 @@ int dso__load_sym(struct dso *dso, struct map *map, struct symsrc *syms_ss,
 		bool lazy = (dso__lazy_names(dso) == DSO_LAZY_NAMES__PENDING);
 
 		symbols__fixup_end(dso__symbols(dso), false);
-		if (lazy && !symbol_conf.allow_aliases &&
-		    dso__load_alias_names(dso, syms_ss->fd))
-			return -1;
-		symbols__fixup_duplicate(dso__symbols(dso));
-		if (lazy && dso__load_ifunc_names(dso, syms_ss->fd))
-			return -1;
+		if (lazy) {
+			struct symsrc_strtabs strtabs = {};
+
+			symsrc__collect_strtabs(syms_ss, &strtabs);
+			if (!symbol_conf.allow_aliases &&
+			    dso__load_alias_names(dso, syms_ss->fd, &strtabs))
+				return -1;
+			symbols__fixup_duplicate(dso__symbols(dso));
+			if (dso__load_ifunc_names(dso, syms_ss->fd, &strtabs))
+				return -1;
+		} else {
+			symbols__fixup_duplicate(dso__symbols(dso));
+		}
 		if (kmap) {
 			/*
 			 * We need to fixup this here too because we create new

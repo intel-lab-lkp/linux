@@ -91,7 +91,8 @@ static void lazy_fixture__exit(struct lazy_fixture *f)
  * whose symbol table file is that file. Name i is @len[i] characters long,
  * or has no terminating NUL before the end of the file if @len[i] is 0.
  */
-static int lazy_fixture__init(struct lazy_fixture *f, const size_t *len, size_t nr)
+static int lazy_fixture__init_opts(struct lazy_fixture *f, const size_t *len,
+				   size_t nr, bool reverse_addrs)
 {
 	u64 off = 1;
 	size_t i;
@@ -119,24 +120,25 @@ static int lazy_fixture__init(struct lazy_fixture *f, const size_t *len, size_t 
 	dso__set_symtab_type(f->dso, DSO_BINARY_TYPE__SYSTEM_PATH_DSO);
 
 	for (i = 0; i < nr; i++) {
-		size_t n = len[i] ?: 32;
+		size_t idx = reverse_addrs ? (nr - 1 - i) : i;
+		size_t n = len[idx] ?: 32;
 		struct symbol *sym;
 
-		f->names[i] = malloc(n + 1);
-		if (!f->names[i])
+		f->names[idx] = malloc(n + 1);
+		if (!f->names[idx])
 			goto out_close;
 		for (size_t j = 0; j < n; j++)
-			f->names[i][j] = 'a' + (i + j) % 26;
-		f->names[i][n] = '\0';
-		if (fwrite(f->names[i], 1, n + !!len[i], fp) != n + !!len[i])
+			f->names[idx][j] = 'a' + (idx + j) % 26;
+		f->names[idx][n] = '\0';
+		if (fwrite(f->names[idx], 1, n + !!len[idx], fp) != n + !!len[idx])
 			goto out_close;
 
-		sym = symbol__new_lazy(LAZY_SYM_START + i * LAZY_SYM_SIZE,
+		sym = symbol__new_lazy(LAZY_SYM_START + idx * LAZY_SYM_SIZE,
 				       LAZY_SYM_SIZE, STB_GLOBAL, STT_FUNC, off);
 		if (!sym)
 			goto out_close;
 		symbols__insert(dso__symbols(f->dso), sym);
-		off += n + !!len[i];
+		off += n + !!len[idx];
 	}
 	dso__set_lazy_names(f->dso, DSO_LAZY_NAMES__PENDING);
 	dso__set_loaded(f->dso);
@@ -150,6 +152,11 @@ out_close:
 	fclose(fp);
 	lazy_fixture__exit(f);
 	return -1;
+}
+
+static int lazy_fixture__init(struct lazy_fixture *f, const size_t *len, size_t nr)
+{
+	return lazy_fixture__init_opts(f, len, nr, /*reverse_addrs=*/false);
 }
 
 /* Add a lazy symbol at index @i whose name is past the end of the file. */
@@ -753,6 +760,52 @@ out_rmdir:
 	return ret;
 }
 
+/*
+ * Exercise buffered bulk read_symbol_names() across multiple 32 KiB read
+ * refills, non-monotonic file offsets, and a name exceeding the 32 KiB buffer.
+ */
+static int test__symbol_lazy_bulk_read(struct test_suite *test __maybe_unused,
+				       int subtest __maybe_unused)
+{
+	bool saved_lazy = symbol_conf.lazy_load_symbols;
+	const size_t nr = 600;
+	size_t *len = NULL;
+	struct lazy_fixture f;
+	struct lazy_walk walk = { .nr_ok = nr, };
+	int ret = TEST_FAIL;
+
+	len = calloc(nr, sizeof(*len));
+	if (!len)
+		return TEST_FAIL;
+
+	for (size_t i = 0; i < nr; i++)
+		len[i] = 100 + (i * 37) % 150;
+	/* Include one symbol name larger than the 32 KiB bulk read buffer (and <= UINT16_MAX). */
+	len[nr / 2] = 40000;
+
+	symbol_conf.lazy_load_symbols = true;
+	if (lazy_fixture__init_opts(&f, len, nr, /*reverse_addrs=*/true))
+		goto out_free;
+
+	/* Trigger bulk promotion via dso__sort_by_name(). */
+	dso__sort_by_name(f.dso);
+	walk.f = &f;
+	dso__for_each_symbol(f.dso, lazy_walk_cb, &walk);
+	if (walk.failed || walk.i != nr) {
+		pr_debug("bulk lazy read verification failed (walk.i=%zu, failed=%d)\n",
+			 walk.i, walk.failed);
+		goto out_exit;
+	}
+
+	ret = TEST_OK;
+out_exit:
+	lazy_fixture__exit(&f);
+out_free:
+	free(len);
+	symbol_conf.lazy_load_symbols = saved_lazy;
+	return ret;
+}
+
 #endif
 
 static struct test_case tests__symbol_lazy[] = {
@@ -763,6 +816,7 @@ static struct test_case tests__symbol_lazy[] = {
 	TEST_CASE("Lazy and eager symbol parity", symbol_lazy_parity),
 	TEST_CASE("Lazy symbol names after a failed open", symbol_lazy_open_failed),
 	TEST_CASE("Lazy symbol reopen file validation", symbol_lazy_reopen_validation),
+	TEST_CASE("Lazy symbol bulk read", symbol_lazy_bulk_read),
 #endif
 	{ .name = NULL, }
 };
