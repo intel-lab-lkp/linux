@@ -43,6 +43,9 @@
 #include <linux/kexec_handover.h>
 #include <linux/kho/block.h>
 #include <linux/liveupdate.h>
+#include <linux/pci.h>
+
+#include "iommu-priv.h"
 
 /**
  * struct iommu_ser_set - Set of serialized objects of one type
@@ -57,6 +60,14 @@ struct iommu_ser_set {
 	u64 count;
 	u64 *head_pa;
 };
+
+/* Iterate over the serialized objects of a set, skipping the deleted ones */
+#define iommu_ser_set_for_each(_set, _it, _obj)				\
+	for (kho_block_set_it_init(&(_it), &(_set)->bs);		\
+	     ((_obj) = kho_block_set_it_read_entry(&(_it)));)		\
+		if ((_obj)->hdr.flags & IOMMU_SER_FLAG_DELETED)		\
+			continue;					\
+		else
 
 struct iommu_flb_obj {
 	/* Protects the serialized state and the object sets */
@@ -282,6 +293,53 @@ void iommu_liveupdate_unregister_flb(struct liveupdate_file_handler *handler)
 }
 EXPORT_SYMBOL_GPL(iommu_liveupdate_unregister_flb);
 
+/*
+ * iommu_liveupdate_flb_get_incoming() - Helper function to get FLB state
+ * @flb_objp: Pointer to get the restored FLB object
+ *
+ * Return: 0 if FLB state found and restored, error if no data found
+ */
+static int iommu_liveupdate_flb_get_incoming(struct iommu_flb_obj **flb_objp)
+{
+	int ret;
+
+	ret = liveupdate_flb_get_incoming(&iommu_flb, (void **)flb_objp);
+	if (ret == -ENODATA || ret == -ENOENT || ret == -EOPNOTSUPP)
+		return ret;
+
+	if (ret)
+		panic("Failed to restore IOMMU Live Update FLB\n");
+
+	return 0;
+}
+
+/*
+ * The driver of every preserved IOMMU must restore its state. The IOMMU
+ * drivers are initialized before the late initcalls, so preserved IOMMU state
+ * that nobody looked up by now was never restored.
+ */
+static int __init iommu_liveupdate_assert_restored(void)
+{
+	struct iommu_hw_ser *iommu_ser;
+	struct iommu_flb_obj *flb_obj;
+	struct kho_block_set_it it;
+
+	if (iommu_liveupdate_flb_get_incoming(&flb_obj))
+		return 0;
+
+	mutex_lock(&flb_obj->lock);
+	iommu_ser_set_for_each(&flb_obj->iommu_set, it, iommu_ser) {
+		if (!(iommu_ser->hdr.flags & IOMMU_SER_FLAG_INCOMING))
+			panic("IOMMU 0x%llx has preserved state for live update but was not restored\n",
+			      iommu_ser->token);
+	}
+	mutex_unlock(&flb_obj->lock);
+
+	liveupdate_flb_put_incoming(&iommu_flb);
+	return 0;
+}
+late_initcall(iommu_liveupdate_assert_restored);
+
 /**
  * iommu_preserve_domain() - Preserve an IOMMU domain across live update
  * @domain: Domain to preserve
@@ -371,3 +429,184 @@ out_unlock:
 	liveupdate_flb_put_outgoing(&iommu_flb);
 }
 EXPORT_SYMBOL_GPL(iommu_unpreserve_domain);
+
+static int iommu_preserve_locked(struct iommu_device *iommu,
+				 struct iommu_flb_obj *flb_obj)
+{
+	struct iommu_hw_ser *iommu_hw_ser = READ_ONCE(iommu->iommu_ser);
+	int ret;
+
+	lockdep_assert_held(&flb_obj->lock);
+	if (iommu_hw_ser) {
+		iommu_hw_ser->hdr.ref_count++;
+		return 0;
+	}
+
+	iommu_hw_ser = iommu_ser_set_alloc(&flb_obj->iommu_set);
+	if (IS_ERR(iommu_hw_ser))
+		return PTR_ERR(iommu_hw_ser);
+
+	ret = iommu->ops->preserve_iommu(iommu, iommu_hw_ser);
+	if (ret) {
+		iommu_hw_ser->hdr.flags |= IOMMU_SER_FLAG_DELETED;
+		return ret;
+	}
+
+	WRITE_ONCE(iommu->iommu_ser, iommu_hw_ser);
+	return ret;
+}
+
+static void iommu_unpreserve_locked(struct iommu_device *iommu,
+				    struct iommu_flb_obj *flb_obj)
+{
+	struct iommu_hw_ser *iommu_hw_ser = READ_ONCE(iommu->iommu_ser);
+
+	lockdep_assert_held(&flb_obj->lock);
+	if (WARN_ON(!iommu_hw_ser))
+		return;
+
+	iommu_hw_ser->hdr.ref_count--;
+	if (iommu_hw_ser->hdr.ref_count)
+		return;
+
+	WRITE_ONCE(iommu->iommu_ser, NULL);
+	iommu->ops->unpreserve_iommu(iommu, iommu_hw_ser);
+	iommu_hw_ser->hdr.flags |= IOMMU_SER_FLAG_DELETED;
+}
+
+/* Reject any requester ID other than the device's own */
+static int iommu_check_dma_alias(struct pci_dev *pdev, u16 alias, void *data)
+{
+	return alias != pci_dev_id(data) ? -EOPNOTSUPP : 0;
+}
+
+/**
+ * iommu_preserve_device() - Preserve device state across live update
+ * @domain: Associated IOMMU domain
+ * @dev: Device to preserve
+ * @dma_owner_token: Token to identify DMA owner of this device
+ *
+ * Return: 0 on success, or negative error code.
+ */
+int iommu_preserve_device(struct iommu_domain *domain,
+			  struct device *dev, u64 dma_owner_token)
+{
+	struct iommu_device_ser *device_ser;
+	struct iommu_flb_obj *flb_obj;
+	const struct iommu_ops *ops;
+	struct dev_iommu *iommu;
+	struct pci_dev *pdev;
+	int ret;
+
+	if (!dev_is_pci(dev))
+		return -EOPNOTSUPP;
+
+	pdev = to_pci_dev(dev);
+	iommu = dev->iommu;
+	ops = dev_iommu_ops(dev);
+	if (!ops->preserve_device || !ops->unpreserve_device ||
+	    !ops->preserve_iommu || !ops->unpreserve_iommu)
+		return -EOPNOTSUPP;
+
+	/* Live update does not support preserving devices with DMA aliases */
+	ret = pci_for_each_dma_alias(pdev, iommu_check_dma_alias, pdev);
+	if (ret)
+		return ret;
+
+	ret = iommu_group_reserve_liveupdate(dev->iommu_group, domain);
+	if (ret)
+		return ret;
+
+	ret = liveupdate_flb_get_outgoing(&iommu_flb, (void **)&flb_obj);
+	if (ret)
+		goto out_unreserve;
+
+	mutex_lock(&flb_obj->lock);
+	if (!domain->domain_ser) {
+		ret = -EINVAL;
+		goto out_unlock;
+	}
+
+	device_ser = iommu_ser_set_alloc(&flb_obj->device_set);
+	if (IS_ERR(device_ser)) {
+		ret = PTR_ERR(device_ser);
+		goto out_unlock;
+	}
+
+	ret = iommu_preserve_locked(iommu->iommu_dev, flb_obj);
+	if (ret) {
+		device_ser->hdr.flags |= IOMMU_SER_FLAG_DELETED;
+		goto out_unlock;
+	}
+
+	device_ser->attachment.domain_phys = virt_to_phys(domain->domain_ser);
+	device_ser->iommu_phys = virt_to_phys(iommu_preserved_state(iommu->iommu_dev));
+	device_ser->devid = pci_dev_id(pdev);
+	device_ser->pci_domain_nr = pci_domain_nr(pdev->bus);
+	device_ser->dma_owner_token = dma_owner_token;
+
+	ret = ops->preserve_device(dev, device_ser);
+	if (ret) {
+		device_ser->hdr.flags |= IOMMU_SER_FLAG_DELETED;
+		iommu_unpreserve_locked(iommu->iommu_dev, flb_obj);
+		goto out_unlock;
+	}
+
+	WRITE_ONCE(dev->iommu->device_ser, device_ser);
+
+out_unlock:
+	mutex_unlock(&flb_obj->lock);
+	liveupdate_flb_put_outgoing(&iommu_flb);
+out_unreserve:
+	if (ret)
+		iommu_group_unreserve_liveupdate(dev->iommu_group);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(iommu_preserve_device);
+
+/**
+ * iommu_unpreserve_device() - Unpreserve device state
+ * @dev: Device to unpreserve
+ */
+void iommu_unpreserve_device(struct device *dev)
+{
+	struct iommu_device_ser *iommu_device_ser;
+	struct iommu_flb_obj *flb_obj;
+	const struct iommu_ops *ops;
+	struct dev_iommu *iommu;
+	int ret;
+
+	/* Only called for a device that was preserved successfully */
+	if (WARN_ON(!dev_is_pci(dev) ||
+		    !iommu_group_dma_owner_claimed(dev->iommu_group)))
+		return;
+
+	iommu = dev->iommu;
+	ops = dev_iommu_ops(dev);
+	if (WARN_ON(!ops->unpreserve_device || !ops->unpreserve_iommu))
+		return;
+
+	ret = liveupdate_flb_get_outgoing(&iommu_flb, (void **)&flb_obj);
+	if (WARN_ON(ret))
+		return;
+
+	mutex_lock(&flb_obj->lock);
+	iommu_device_ser = dev_iommu_preserved_state(dev);
+	if (WARN_ON(!iommu_device_ser)) {
+		ret = -ENOENT;
+		goto out_unlock;
+	}
+
+	ops->unpreserve_device(dev, iommu_device_ser);
+	WRITE_ONCE(iommu_device_ser->hdr.flags,
+		   iommu_device_ser->hdr.flags | IOMMU_SER_FLAG_DELETED);
+	WRITE_ONCE(dev->iommu->device_ser, NULL);
+
+	iommu_unpreserve_locked(iommu->iommu_dev, flb_obj);
+out_unlock:
+	mutex_unlock(&flb_obj->lock);
+	liveupdate_flb_put_outgoing(&iommu_flb);
+	if (!ret)
+		iommu_group_unreserve_liveupdate(dev->iommu_group);
+}
+EXPORT_SYMBOL_GPL(iommu_unpreserve_device);
