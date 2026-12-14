@@ -780,7 +780,7 @@ static void iwlagn_rx_reply_rx(struct iwl_priv *priv,
 	struct iwl_rx_phy_res *phy_res;
 	__le32 rx_pkt_status;
 	struct iwl_rx_mpdu_res_start *amsdu;
-	u32 len, pkt_len = iwl_rx_packet_len(pkt);
+	u32 len, pkt_len = iwl_rx_packet_payload_len(pkt);
 	u32 ampdu_status;
 	u32 rate_n_flags;
 
