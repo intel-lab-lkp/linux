@@ -661,12 +661,11 @@ retry:
 	if (ret)
 		goto out;
 
-	if (ext4_should_dioread_nolock(inode)) {
-		ret = ext4_block_write_begin(handle, folio, from, to,
-					     ext4_get_block_unwritten);
-	} else
-		ret = ext4_block_write_begin(handle, folio, from, to,
-					     ext4_get_block);
+	/*
+	 * A written extent goes on the ordered list, so in data=ordered mode
+	 * the commit that drops the inline data writes block 0 first.
+	 */
+	ret = ext4_block_write_begin(handle, folio, from, to, ext4_get_block);
 	/*
 	 * Block 0 is not mapped, so put the inline data back: a retry would
 	 * find nothing to convert, and the data would survive only in the
@@ -686,20 +685,10 @@ retry:
 		folio_unlock(folio);
 		folio_put(folio);
 		folio = NULL;
-		ext4_orphan_add(handle, inode);
 		ext4_write_unlock_xattr(inode, &no_expand);
 		sem_held = 0;
 		ext4_journal_stop(handle);
 		handle = NULL;
-		ext4_truncate_failed_write(inode);
-		/*
-		 * If truncate failed early the inode might
-		 * still be on the orphan list; we need to
-		 * make sure the inode is removed from the
-		 * orphan list in that case.
-		 */
-		if (inode->i_nlink)
-			ext4_orphan_del(NULL, inode);
 		kfree(buf);
 		buf = NULL;
 	}
@@ -708,8 +697,14 @@ retry:
 	    (ret == -ENOSPC && ext4_should_retry_alloc(inode->i_sb, &retries)))
 		goto retry;
 
-	if (folio)
+	if (folio && ext4_should_journal_data(inode)) {
+		/* There is no write_end to journal the buffer, so do it here. */
+		folio_mark_dirty(folio);
+		ret = ext4_handle_dirty_metadata(handle, NULL,
+						 folio_buffers(folio));
+	} else if (folio) {
 		block_commit_write(folio, from, to);
+	}
 out:
 	if (folio) {
 		folio_unlock(folio);
@@ -2047,6 +2042,14 @@ int ext4_convert_inline_data(struct inode *inode)
 		if (!ext4_has_inline_data(inode))
 			return 0;
 	}
+
+	/*
+	 * A regular file's data block is written through the page cache.
+	 * Converting it as metadata would leave a journalled copy that a
+	 * checkpoint writes over the file's later writes.
+	 */
+	if (S_ISREG(inode->i_mode))
+		return ext4_convert_inline_data_to_extent(inode->i_mapping, inode);
 
 	needed_blocks = ext4_chunk_trans_extent(inode, 1);
 
