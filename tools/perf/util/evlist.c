@@ -69,6 +69,7 @@
 #include "string2.h"
 #include "target.h"
 #include "thread_map.h"
+#include "tool_pmu.h"
 #include "units.h"
 #include "util.h"
 
@@ -748,14 +749,28 @@ static int evsel__strcmp(struct evsel *pos, char *evsel_name)
 	return !evsel__name_is(pos, evsel_name);
 }
 
+static bool evsel__is_orphaned_tool_member(struct evsel *evsel)
+{
+	struct evsel *leader = evsel__leader(evsel);
+
+	return evsel__is_tool(evsel) && !evsel__is_group_leader(evsel) &&
+	       (!leader || !leader->core.fd);
+}
+
+static bool evsel__should_toggle_directly(struct evsel *evsel)
+{
+	if (!evsel->core.fd)
+		return false;
+	return evsel__is_group_leader(evsel) || evsel->merged_hybrid_group ||
+	       evsel__is_orphaned_tool_member(evsel);
+}
+
 static bool evlist__is_enabled(struct evlist *evlist)
 {
 	struct evsel *pos;
 
 	evlist__for_each_entry(evlist, pos) {
-		if (!pos->core.fd)
-			continue;
-		if (!evsel__is_group_leader(pos) && !pos->merged_hybrid_group)
+		if (!evsel__should_toggle_directly(pos))
 			continue;
 		/* If at least one event is enabled, evlist is enabled. */
 		if (!pos->disabled)
@@ -776,12 +791,13 @@ static void __evlist__disable(struct evlist *evlist, char *evsel_name, bool excl
 		evlist__for_each_cpu(evlist_cpu_itr, evlist) {
 			pos = evlist_cpu_itr.evsel;
 			match = !evsel__strcmp(pos, evsel_name);
-			if (!match && pos->merged_hybrid_group && evsel__leader(pos))
+			if (!match && (pos->merged_hybrid_group ||
+				       evsel__is_orphaned_tool_member(pos)) &&
+			    evsel__leader(pos))
 				match = !evsel__strcmp(evsel__leader(pos), evsel_name);
 			if (!match)
 				continue;
-			if (pos->disabled || (!evsel__is_group_leader(pos) &&
-					      !pos->merged_hybrid_group) || !pos->core.fd)
+			if (pos->disabled || !evsel__should_toggle_directly(pos))
 				continue;
 			if (excl_dummy && evsel__is_dummy_event(pos))
 				continue;
@@ -797,11 +813,13 @@ static void __evlist__disable(struct evlist *evlist, char *evsel_name, bool excl
 
 	evlist__for_each_entry(evlist, pos) {
 		match = !evsel__strcmp(pos, evsel_name);
-		if (!match && pos->merged_hybrid_group && evsel__leader(pos))
+		if (!match && (pos->merged_hybrid_group ||
+			       evsel__is_orphaned_tool_member(pos)) &&
+		    evsel__leader(pos))
 			match = !evsel__strcmp(evsel__leader(pos), evsel_name);
 		if (!match)
 			continue;
-		if ((!evsel__is_group_leader(pos) && !pos->merged_hybrid_group) || !pos->core.fd)
+		if (!evsel__should_toggle_directly(pos))
 			continue;
 		if (excl_dummy && evsel__is_dummy_event(pos))
 			continue;
@@ -842,11 +860,13 @@ static void __evlist__enable(struct evlist *evlist, char *evsel_name, bool excl_
 	evlist__for_each_cpu(evlist_cpu_itr, evlist) {
 		pos = evlist_cpu_itr.evsel;
 		match = !evsel__strcmp(pos, evsel_name);
-		if (!match && pos->merged_hybrid_group && evsel__leader(pos))
+		if (!match && (pos->merged_hybrid_group ||
+			       evsel__is_orphaned_tool_member(pos)) &&
+		    evsel__leader(pos))
 			match = !evsel__strcmp(evsel__leader(pos), evsel_name);
 		if (!match)
 			continue;
-		if ((!evsel__is_group_leader(pos) && !pos->merged_hybrid_group) || !pos->core.fd)
+		if (!evsel__should_toggle_directly(pos))
 			continue;
 		if (excl_dummy && evsel__is_dummy_event(pos))
 			continue;
@@ -854,11 +874,13 @@ static void __evlist__enable(struct evlist *evlist, char *evsel_name, bool excl_
 	}
 	evlist__for_each_entry(evlist, pos) {
 		match = !evsel__strcmp(pos, evsel_name);
-		if (!match && pos->merged_hybrid_group && evsel__leader(pos))
+		if (!match && (pos->merged_hybrid_group ||
+			       evsel__is_orphaned_tool_member(pos)) &&
+		    evsel__leader(pos))
 			match = !evsel__strcmp(evsel__leader(pos), evsel_name);
 		if (!match)
 			continue;
-		if ((!evsel__is_group_leader(pos) && !pos->merged_hybrid_group) || !pos->core.fd)
+		if (!evsel__should_toggle_directly(pos))
 			continue;
 		if (excl_dummy && evsel__is_dummy_event(pos))
 			continue;

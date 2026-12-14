@@ -808,6 +808,14 @@ static int create_perf_stat_counter(struct evsel *evsel,
 
 		if (target__enable_on_exec(&target))
 			attr->enable_on_exec = 1;
+	} else if (evsel__is_tool(evsel)) {
+		/*
+		 * A tool member on an earlier CPU may be opened before a group
+		 * leader whose CPU map starts on a higher CPU (e.g. hybrid
+		 * PMUs). Mark the leader disabled early so
+		 * evsel__tool_pmu_open() sees the group's initial state.
+		 */
+		leader->core.attr.disabled = 1;
 	}
 
 	return evsel__open_per_cpu_and_thread(evsel, evsel__cpus(evsel), cpu_map_idx,
