@@ -94,6 +94,18 @@ config PWM_ARGON_FAN_HAT
 	  To compile this driver as a module, choose M here: the module
 	  will be called pwm-argon-fan-hat.
 
+config PWM_ATCPIT100
+	tristate "Andes ATCPIT100 PWM support"
+	depends on ARCH_ANDES || COMPILE_TEST
+	depends on HAS_IOMEM && COMMON_CLK
+	select REGMAP_MMIO
+	help
+	  Generic PWM framework driver for the Andes ATCPIT100 PWM controller,
+	  found in the AE350 platform and the QiLai SoC.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called pwm-atcpit100.
+
 config PWM_ATMEL
 	tristate "Atmel PWM support"
 	depends on ARCH_AT91 || COMPILE_TEST
