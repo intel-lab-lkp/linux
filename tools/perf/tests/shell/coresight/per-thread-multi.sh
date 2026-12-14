@@ -1,5 +1,5 @@
 #!/bin/bash -e
-# CoreSight per-thread multiple threads (exclusive)
+# CoreSight per-thread multiple threads
 
 # SPDX-License-Identifier: GPL-2.0
 
@@ -16,10 +16,6 @@ cleanup_files()
 	if [[ $parent ]]; then
 		kill -9 $parent
 		wait $parent || true
-	fi
-	if [[ $perf ]]; then
-		kill -9 $perf
-		wait $perf || true
 	fi
 	rm -rf "$tmpdir"
 	trap - EXIT TERM INT
@@ -51,16 +47,13 @@ while kill -0 "$parent" 2>/dev/null; do
 done
 
 echo "Recording..."
-perf record -o "$tmpdir/data" -e cs_etm//u --per-thread -Se -m,128K --pid $parent > /dev/null 2>&1 &
-perf=$!
-
-sleep 1
+# Record named_threads for 1 second
+perf record -o "$tmpdir/data" -e cs_etm//u --per-thread -Se -m,128K --pid $parent \
+	-- sleep 1 > /dev/null 2>&1
 
 kill $parent
 wait $parent || true
 unset parent
-wait $perf
-unset perf
 
 echo "Decoding..."
 perf script -i "$tmpdir/data" > "$tmpdir/script" 2>/dev/null
