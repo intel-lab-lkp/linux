@@ -659,6 +659,17 @@ static ssize_t fuse_get_res_by_io(struct fuse_io_priv *io)
 	return io->bytes < 0 ? io->size : io->bytes;
 }
 
+/*
+ * The submitter doesn't advance ki_pos for a queued request, so do it here,
+ * like the other direct I/O implementations do before ->ki_complete().
+ */
+static void fuse_aio_ki_complete(struct fuse_io_priv *io, ssize_t res)
+{
+	if (res > 0)
+		io->iocb->ki_pos = io->offset + res;
+	io->iocb->ki_complete(io->iocb, res);
+}
+
 static void fuse_aio_invalidate_worker(struct work_struct *work)
 {
 	struct fuse_io_priv *io = container_of(work, struct fuse_io_priv, work);
@@ -668,7 +679,7 @@ static void fuse_aio_invalidate_worker(struct work_struct *work)
 	pgoff_t end = (io->offset + res - 1) >> PAGE_SHIFT;
 
 	invalidate_inode_pages2_range(mapping, start, end);
-	io->iocb->ki_complete(io->iocb, res);
+	fuse_aio_ki_complete(io, res);
 	kref_put(&io->refcnt, fuse_io_release);
 }
 
@@ -728,7 +739,7 @@ static void fuse_aio_complete(struct fuse_io_priv *io, int err, ssize_t pos)
 			return;
 		}
 
-		io->iocb->ki_complete(io->iocb, res);
+		fuse_aio_ki_complete(io, res);
 	}
 
 	kref_put(&io->refcnt, fuse_io_release);
@@ -1834,6 +1845,8 @@ static ssize_t fuse_direct_read_iter(struct kiocb *iocb, struct iov_iter *to)
 
 	if (!is_sync_kiocb(iocb)) {
 		res = __fuse_direct_IO(iocb, to, true);
+		if (res > 0)
+			iocb->ki_pos += res;
 	} else {
 		struct fuse_io_priv io = FUSE_IO_PRIV_SYNC(iocb);
 
@@ -1858,6 +1871,8 @@ static ssize_t fuse_direct_write_iter(struct kiocb *iocb, struct iov_iter *from)
 		task_io_account_write(res);
 		if (!is_sync_kiocb(iocb)) {
 			res = __fuse_direct_IO(iocb, from, exclusive);
+			if (res > 0)
+				iocb->ki_pos = pos + res;
 		} else {
 			struct fuse_io_priv io = FUSE_IO_PRIV_SYNC(iocb);
 
