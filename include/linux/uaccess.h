@@ -685,7 +685,14 @@ do {							\
 #endif /* arch_unsafe_get_user */
 
 #else /* user_access_begin */
-#define user_access_begin(ptr,len) access_ok(ptr, len)
+static __must_check __always_inline bool user_access_begin(const void __user *ptr, size_t len)
+{
+	if (unlikely(!access_ok(ptr, len)))
+		return false;
+	might_fault();
+	return true;
+}
+#define user_access_begin user_access_begin
 #define user_access_end() do { } while (0)
 #define unsafe_op_wrap(op, err) do { if (unlikely(op)) goto err; } while (0)
 #define unsafe_get_user(x,p,e) unsafe_op_wrap(__get_user(x,p),e)
