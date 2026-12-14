@@ -154,15 +154,7 @@ static void bio_put_slab(struct bio_set *bs)
 	WARN_ON_ONCE(bslab->slab != bs->bio_slab);
 
 	WARN_ON(!bslab->slab_ref);
-
-	if (--bslab->slab_ref)
-		goto out;
-
-	xa_erase(&bio_slabs, slab_size);
-
-	kmem_cache_destroy(bslab->slab);
-	kfree(bslab);
-
+	bslab->slab_ref--;
 out:
 	mutex_unlock(&bio_slab_lock);
 }
