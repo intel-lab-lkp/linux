@@ -130,7 +130,7 @@ static int rx8581_rtc_read_time(struct device *dev, struct rtc_time *tm)
 static int rx8581_rtc_set_time(struct device *dev, struct rtc_time *tm)
 {
 	struct i2c_client *client = to_i2c_client(dev);
-	int err;
+	int err, wday;
 	unsigned char buf[7];
 	struct regmap *regmap = i2c_get_clientdata(client);
 
@@ -139,6 +139,21 @@ static int rx8581_rtc_set_time(struct device *dev, struct rtc_time *tm)
 		__func__,
 		tm->tm_sec, tm->tm_min, tm->tm_hour,
 		tm->tm_mday, tm->tm_mon, tm->tm_year, tm->tm_wday);
+
+	/*
+	 * The RTC core does not check tm_wday: userspace is not required to
+	 * populate it, and rx8581_rtc_read_time() returns -1 when the day
+	 * of the week register reads 0.  Take the day of the week from the
+	 * validated date for any value that names no bit of the register,
+	 * as pl031 does, instead of rejecting the call.
+	 */
+	wday = tm->tm_wday;
+	if (wday < 0 || wday > 6) {
+		struct rtc_time calc_tm;
+
+		rtc_time64_to_tm(rtc_tm_to_time64(tm), &calc_tm);
+		wday = calc_tm.tm_wday;
+	}
 
 	/* hours, minutes and seconds */
 	buf[RX8581_REG_SC] = bin2bcd(tm->tm_sec);
@@ -152,7 +167,7 @@ static int rx8581_rtc_set_time(struct device *dev, struct rtc_time *tm)
 
 	/* year and century */
 	buf[RX8581_REG_YR] = bin2bcd(tm->tm_year - 100);
-	buf[RX8581_REG_DW] = (0x1 << tm->tm_wday);
+	buf[RX8581_REG_DW] = (0x1 << wday);
 
 	/* Stop the clock */
 	err = regmap_update_bits(regmap, RX8581_REG_CTRL,
