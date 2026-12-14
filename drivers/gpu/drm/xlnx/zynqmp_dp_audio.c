@@ -31,6 +31,7 @@
 
 struct zynqmp_dpsub_audio {
 	void __iomem *base;
+	struct zynqmp_dpsub *dpsub;
 
 	struct snd_soc_card card;
 
@@ -102,9 +103,8 @@ static int dp_dai_hw_params(struct snd_pcm_substream *substream,
 			    struct snd_soc_dai *socdai)
 {
 	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
-	struct zynqmp_dpsub *dpsub =
-		snd_soc_dai_get_drvdata(snd_soc_rtd_to_cpu(rtd, 0));
-	struct zynqmp_dpsub_audio *audio = dpsub->audio;
+	struct zynqmp_dpsub_audio *audio = snd_soc_card_get_drvdata(rtd->card);
+	struct zynqmp_dpsub *dpsub = audio->dpsub;
 	int ret;
 	u32 sample_rate;
 	struct snd_aes_iec958 iec = { 0 };
@@ -194,9 +194,8 @@ static int dp_dai_hw_free(struct snd_pcm_substream *substream,
 			  struct snd_soc_dai *socdai)
 {
 	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
-	struct zynqmp_dpsub *dpsub =
-		snd_soc_dai_get_drvdata(snd_soc_rtd_to_cpu(rtd, 0));
-	struct zynqmp_dpsub_audio *audio = dpsub->audio;
+	struct zynqmp_dpsub_audio *audio = snd_soc_card_get_drvdata(rtd->card);
+	struct zynqmp_dpsub *dpsub = audio->dpsub;
 
 	guard(mutex)(&audio->enable_lock);
 
@@ -262,8 +261,8 @@ static const struct snd_kcontrol_new zynqmp_dp_snd_controls[] = {
 static unsigned int zynqmp_dp_dai_read(struct snd_soc_component *component,
 				       unsigned int reg)
 {
-	struct zynqmp_dpsub *dpsub = dev_get_drvdata(component->dev);
-	struct zynqmp_dpsub_audio *audio = dpsub->audio;
+	struct zynqmp_dpsub_audio *audio =
+		snd_soc_card_get_drvdata(component->card);
 
 	return audio->volumes[reg];
 }
@@ -271,8 +270,8 @@ static unsigned int zynqmp_dp_dai_read(struct snd_soc_component *component,
 static int zynqmp_dp_dai_write(struct snd_soc_component *component,
 			       unsigned int reg, unsigned int val)
 {
-	struct zynqmp_dpsub *dpsub = dev_get_drvdata(component->dev);
-	struct zynqmp_dpsub_audio *audio = dpsub->audio;
+	struct zynqmp_dpsub_audio *audio =
+		snd_soc_card_get_drvdata(component->card);
 
 	guard(mutex)(&audio->enable_lock);
 
@@ -313,6 +312,7 @@ int zynqmp_audio_init(struct zynqmp_dpsub *dpsub)
 		return -ENOMEM;
 
 	dpsub->audio = audio;
+	audio->dpsub = dpsub;
 
 	mutex_init(&audio->enable_lock);
 
@@ -414,6 +414,7 @@ int zynqmp_audio_init(struct zynqmp_dpsub *dpsub)
 	 * HACK: devm_snd_soc_register_card() overwrites current drvdata
 	 * so we need to hack it back.
 	 */
+	snd_soc_card_set_drvdata(card, audio);
 	dev_data = dev_get_drvdata(dev);
 	ret = devm_snd_soc_register_card(dev, card);
 	dev_set_drvdata(dev, dev_data);
