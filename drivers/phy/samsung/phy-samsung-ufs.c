@@ -102,7 +102,7 @@ static int samsung_ufs_phy_calibrate(struct phy *phy)
 		    ufs_phy->drvdata->wait_for_cal) {
 			err = ufs_phy->drvdata->wait_for_cal(phy, i);
 			if (err)
-				goto out;
+				return err;
 		}
 
 		if (ufs_phy->ufs_phy_state == CFG_POST_PWR_HS &&
