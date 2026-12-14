@@ -2757,6 +2757,10 @@ static ssize_t target_store(struct device *dev, struct device_attribute *attr,
 	ret = lock_device_hotplug_sysfs();
 	if (ret)
 		return ret;
+	if (dev_offline_disabled(dev)) {
+		unlock_device_hotplug();
+		return -EPERM;
+	}
 
 	mutex_lock(&cpuhp_state_mutex);
 	sp = cpuhp_get_step(target);
