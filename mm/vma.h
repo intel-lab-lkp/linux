@@ -589,6 +589,15 @@ int split_vma(struct vma_iterator *vmi, struct vm_area_struct *vma,
 	      unsigned long addr, int new_below);
 #endif
 
+#ifdef CONFIG_TRANSPARENT_HUGEPAGE
+void vma_split_huge_leaf(struct vm_area_struct *vma, unsigned long address);
+#else
+static inline void vma_split_huge_leaf(struct vm_area_struct *vma,
+				      unsigned long address)
+{
+}
+#endif
+
 static inline bool vma_wants_manual_pte_write_upgrade(struct vm_area_struct *vma)
 {
 	/*

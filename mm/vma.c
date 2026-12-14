@@ -588,7 +588,7 @@ __split_vma(struct vma_iterator *vmi, struct vm_area_struct *vma,
 	 * Get rid of huge pages and shared page tables straddling the split
 	 * boundary.
 	 */
-	vma_adjust_trans_huge(vma, vma->vm_start, addr, NULL);
+	vma_split_huge_leaf(vma, addr);
 	if (vma_is_hugetlb(vma))
 		hugetlb_split(vma, addr);
 

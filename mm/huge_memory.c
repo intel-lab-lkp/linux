@@ -3617,8 +3617,7 @@ static bool pmd_split_required(const struct vm_area_struct *vma,
 			    ALIGN(address, HPAGE_PMD_SIZE));
 }
 
-static void split_huge_leaf(struct vm_area_struct *vma,
-		unsigned long address)
+void vma_split_huge_leaf(struct vm_area_struct *vma, unsigned long address)
 {
 	const bool split_pud = pud_split_required(vma, address);
 	const bool split_pmd = pmd_split_required(vma, address);
@@ -3658,14 +3657,14 @@ void vma_adjust_trans_huge(struct vm_area_struct *vma,
 			   struct vm_area_struct *next)
 {
 	/* Check if we need to split start first. */
-	split_huge_leaf(vma, start);
+	vma_split_huge_leaf(vma, start);
 
 	/* Check if we need to split end next. */
-	split_huge_leaf(vma, end);
+	vma_split_huge_leaf(vma, end);
 
 	/* If we're incrementing next->vm_start, we might need to split it. */
 	if (next)
-		split_huge_leaf(next, end);
+		vma_split_huge_leaf(next, end);
 }
 
 /*
