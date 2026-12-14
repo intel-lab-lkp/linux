@@ -38,6 +38,8 @@ struct scmi_powercap_zone {
 };
 
 struct scmi_powercap_root {
+	bool ready;
+	bool removing;
 	struct kref kref;
 	unsigned int num_zones;
 	bool enabled;
@@ -501,10 +503,119 @@ static int instance_root_get_constraint(struct powercap_zone *pz, int cid, u64 *
 	return -EOPNOTSUPP;
 }
 
+static int scmi_powercap_set_root_children_enable_state(struct scmi_powercap_root *pr,
+							bool mode)
+{
+	struct scmi_powercap_zone_state *states;
+	struct scmi_powercap_zone *spz;
+	int nr_states = 0;
+	int i, ret = 0;
+
+	states = kcalloc(pr->num_zones, sizeof(*states), GFP_KERNEL);
+	if (!states)
+		return -ENOMEM;
+
+	for (i = 0; i < pr->num_zones; i++) {
+		spz = &pr->spzones[i];
+
+		if (!scmi_powercap_is_control_type_child(spz))
+			continue;
+
+		if (!spz->info->cpli[0].cap_config) {
+			ret = -EOPNOTSUPP;
+			goto out_free;
+		}
+
+		states[nr_states].spz = spz;
+
+		ret = powercap_ops->cap_enable_get(spz->ph, spz->info->id,
+						   &states[nr_states].prev_enabled);
+
+		if (ret)
+			goto out_free;
+
+		nr_states++;
+	}
+
+	for (i = 0; i < nr_states; i++) {
+		spz = states[i].spz;
+
+		if (states[i].prev_enabled == mode)
+			continue;
+
+		ret = powercap_ops->cap_enable_set(spz->ph, spz->info->id, mode);
+		if (ret)
+			goto revert;
+
+		states[i].changed = true;
+	}
+
+	pr->enabled = mode;
+	goto out_free;
+
+revert:
+	while (i--) {
+		spz = states[i].spz;
+
+		if (!states[i].changed)
+			continue;
+
+		powercap_ops->cap_enable_set(spz->ph, spz->info->id,
+					     states[i].prev_enabled);
+	}
+
+out_free:
+	kfree(states);
+	return ret;
+}
+
+static int instance_root_set_enable(struct powercap_zone *pz, bool mode)
+{
+	struct scmi_powercap_root *pr = to_scmi_powercap_root(pz);
+	int ret;
+
+	mutex_lock(&scmi_powercap_roots_lock);
+	if (!pr->ready || pr->removing) {
+		ret = -EBUSY;
+		goto out_unlock;
+	}
+
+	ret = scmi_powercap_set_root_children_enable_state(pr, mode);
+
+out_unlock:
+	mutex_unlock(&scmi_powercap_roots_lock);
+	return ret;
+}
+
+static int instance_root_get_enable(struct powercap_zone *pz, bool *mode)
+{
+	struct scmi_powercap_root *pr = to_scmi_powercap_root(pz);
+	int ret;
+
+	if (!mode)
+		return -EINVAL;
+
+	mutex_lock(&scmi_powercap_roots_lock);
+
+	if (!pr->ready || pr->removing) {
+		ret = -EBUSY;
+		goto out_unlock;
+	}
+	ret = scmi_powercap_read_root_children_enable_state(pr, mode);
+	if (!ret)
+		pr->enabled = *mode;
+
+out_unlock:
+	mutex_unlock(&scmi_powercap_roots_lock);
+	return ret;
+}
+
 static const struct powercap_zone_ops instance_root_ops = {
 	.get_max_power_range_uw = scmi_powercap_get_max_power_range_uw,
 	.get_power_uw = instance_root_get_power_uw,
 	.release = instance_root_release,
+	.set_enable = instance_root_set_enable,
+	.get_enable = instance_root_get_enable,
 };
 
 static const struct powercap_zone_constraint_ops instance_root_const_ops = {
@@ -814,6 +925,8 @@ static int scmi_powercap_probe(struct scmi_device *sdev)
 	if (ret)
 		goto err_unlock_unregister;
 
+	pr->ready = true;
+
 	list_add_tail(&pr->node, &scmi_powercap_roots);
 	mutex_unlock(&scmi_powercap_roots_lock);
 
@@ -835,6 +948,8 @@ static void scmi_powercap_remove(struct scmi_device *sdev)
 	struct scmi_powercap_root *pr = dev_get_drvdata(dev);
 
 	mutex_lock(&scmi_powercap_roots_lock);
+	pr->removing = true;
+	pr->ready = false;
 	list_del(&pr->node);
 	scmi_powercap_unregister_all_zones(pr);
 	mutex_unlock(&scmi_powercap_roots_lock);
