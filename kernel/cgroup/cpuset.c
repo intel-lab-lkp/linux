@@ -2942,12 +2942,24 @@ bool current_cpuset_is_being_rebound(void)
  */
 static int update_prstate(struct cpuset *cs, int new_prs)
 {
+	/* Scratch masks are protected by cpuset_mutex. */
+#ifdef CONFIG_CPUMASK_OFFSTACK
+	static cpumask_t new_cpus, addmask, delmask;
+	static struct tmpmasks tmpmask = {
+		.new_cpus = &new_cpus,
+		.addmask = &addmask,
+		.delmask = &delmask,
+	};
+#else
+	static struct tmpmasks tmpmask;
+#endif
 	int err = PERR_NONE, old_prs = cs->partition_root_state;
 	struct cpuset *parent = parent_cs(cs);
-	struct tmpmasks tmpmask;
 	int parent_prs = parent->partition_root_state;
 	bool isolcpus_updated = false;
 	bool disable_partition = false;
+
+	lockdep_assert_held(&cpuset_mutex);
 
 	if (old_prs == new_prs)
 		return 0;
@@ -2958,8 +2970,9 @@ static int update_prstate(struct cpuset *cs, int new_prs)
 	if (new_prs && is_partition_invalid(cs))
 		old_prs = PRS_MEMBER;
 
-	if (alloc_tmpmasks(&tmpmask))
-		return -ENOMEM;
+	cpumask_clear(tmpmask.new_cpus);
+	cpumask_clear(tmpmask.addmask);
+	cpumask_clear(tmpmask.delmask);
 
 	if (!old_prs) {
 		/*
@@ -3088,7 +3101,6 @@ out:
 	update_partition_sd_lb(cs, old_prs);
 
 	notify_partition_change(cs, old_prs);
-	free_tmpmasks(&tmpmask);
 	return 0;
 }
 
