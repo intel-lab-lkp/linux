@@ -8,4 +8,6 @@
 !*.mk
 !.gitignore
 !Makefile
+!config
+!config.*
 !settings
