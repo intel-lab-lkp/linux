@@ -102,6 +102,21 @@ greater than this limit a corresponding error (EMSGSIZE) is posted on the TCP
 socket. The BPF program may also enforce a maximum messages size and report an
 error when it is exceeded.
 
+On transmit, each KCM message has a memory budget derived from the socket's
+SO_SNDBUF when construction starts. The budget accounts for payload bytes,
+skb metadata, and conservatively charged backing memory retained by page
+fragments. Consequently, the payload limit can be smaller than SO_SNDBUF;
+small SO_SNDBUF values can reject a small payload when the required backing
+allocation does not fit.
+Backing shared by separate messages may be charged to each message.
+
+Increasing SO_SNDBUF does not enlarge an already-started message. Lowering
+the live SO_SNDBUF can prevent further appends; an unfinished SOCK_DGRAM
+message can be discarded, while SOCK_SEQPACKET preserves its partial-message
+semantics. An impossible message budget can return EMSGSIZE. Temporary
+socket-wide write-space exhaustion follows the normal blocking or EAGAIN
+semantics, and SOCK_SEQPACKET can return a partial byte count after progress.
+
 A timeout may be set for assembling messages on a receive socket. The timeout
 value is taken from the receive timeout of the attached TCP socket (this is set
 by SO_RCVTIMEO). If the timer expires before assembly is complete an error
