@@ -15211,7 +15211,7 @@ static int perf_event_init_context(struct task_struct *child, u64 clone_flags)
 		ret = inherit_task_group(event, parent, parent_ctx,
 					 child, clone_flags, &inherited_all);
 		if (ret)
-			goto out_unlock;
+			break;
 	}
 
 	raw_spin_lock_irqsave(&parent_ctx->lock, flags);
@@ -15219,7 +15219,7 @@ static int perf_event_init_context(struct task_struct *child, u64 clone_flags)
 
 	child_ctx = child->perf_event_ctxp;
 
-	if (child_ctx && inherited_all) {
+	if (!ret && child_ctx && inherited_all) {
 		/*
 		 * Mark the child context as a clone of the parent
 		 * context, or of whatever the parent is a clone of.
