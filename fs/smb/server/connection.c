@@ -24,6 +24,8 @@ static DEFINE_MUTEX(init_lock);
 static struct ksmbd_conn_ops default_conn_ops;
 static struct delayed_work session_expiration_work;
 static bool stopping_session_expiration_work;
+/* Shared by TCP and SMB Direct admission control. */
+static atomic_t active_num_conn = ATOMIC_INIT(0);
 
 DEFINE_HASHTABLE(conn_list, CONN_HASH_BITS);
 DECLARE_RWSEM(conn_list_lock);
@@ -275,6 +277,24 @@ void ksmbd_conn_free(struct ksmbd_conn *conn)
 	kfree(conn->mechToken);
 	ksmbd_preauth_session_destroy(conn);
 	ksmbd_conn_put(conn);
+}
+
+bool ksmbd_conn_limit_acquire(void)
+{
+	int active = atomic_inc_return(&active_num_conn);
+	unsigned int limit = READ_ONCE(server_conf.max_connections);
+
+	if (limit && active > limit) {
+		atomic_dec(&active_num_conn);
+		return false;
+	}
+
+	return true;
+}
+
+void ksmbd_conn_limit_release(void)
+{
+	atomic_dec(&active_num_conn);
 }
 
 /**

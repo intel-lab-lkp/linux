@@ -158,7 +158,8 @@ static int proc_show_ksmbd_stats(struct seq_file *m, void *v)
 		   server_conf.enforced_signing ? "yes" : "no");
 	seq_printf(m, "bind_interfaces_only:\t%s\n",
 		   server_conf.bind_interfaces_only ? "yes" : "no");
-	seq_printf(m, "max_connections:\t%u\n", server_conf.max_connections);
+	seq_printf(m, "max_connections:\t%u\n",
+		   READ_ONCE(server_conf.max_connections));
 	seq_printf(m, "max_connections_per_ip:\t%u\n",
 		   server_conf.max_ip_connections);
 	seq_printf(m, "max_sessions_per_connection:\t%u\n",

@@ -224,6 +224,8 @@ void ksmbd_conn_wait_idle(struct ksmbd_conn *conn);
 int ksmbd_conn_wait_idle_sess(struct ksmbd_conn *curr_conn,
 			      struct ksmbd_session *sess);
 struct ksmbd_conn *ksmbd_conn_alloc(void);
+bool ksmbd_conn_limit_acquire(void);
+void ksmbd_conn_limit_release(void);
 void ksmbd_conn_free(struct ksmbd_conn *conn);
 struct ksmbd_conn *ksmbd_conn_get(struct ksmbd_conn *conn);
 void ksmbd_conn_put(struct ksmbd_conn *conn);
