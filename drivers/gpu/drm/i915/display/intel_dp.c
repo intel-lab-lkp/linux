@@ -3017,11 +3017,21 @@ int intel_dp_dsc_compute_config(struct intel_atomic_state *state,
 	if (!intel_dp_dsc_supports_format(connector, pipe_config->output_format))
 		return -EINVAL;
 
+	if (!intel_dp_dsc_get_slice_config(connector, adjusted_mode->crtc_clock,
+					   adjusted_mode->crtc_hdisplay, num_joined_pipes,
+					   &pipe_config->dsc.slice_config))
+		return -EINVAL;
+
 	/*
 	 * Link parameters, pipe bpp and compressed bpp have already been
 	 * figured out for DP MST DSC.
 	 */
 	if (!is_mst) {
+		/*
+		 * The link configuration selection in
+		 * intel_dp_dsc_compute_pipe_bpp() needs the slice config
+		 * computed by intel_dp_dsc_get_slice_config() above.
+		 */
 		ret = intel_dp_dsc_compute_pipe_bpp(state, intel_dp,
 						    pipe_config, conn_state,
 						    limits);
@@ -3031,11 +3041,6 @@ int intel_dp_dsc_compute_config(struct intel_atomic_state *state,
 			return ret;
 		}
 	}
-
-	if (!intel_dp_dsc_get_slice_config(connector, adjusted_mode->crtc_clock,
-					   adjusted_mode->crtc_hdisplay, num_joined_pipes,
-					   &pipe_config->dsc.slice_config))
-		return -EINVAL;
 
 	ret = intel_dp_dsc_compute_params(connector, pipe_config);
 	if (ret < 0) {
