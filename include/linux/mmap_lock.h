@@ -276,6 +276,29 @@ static inline void vma_end_read(struct vm_area_struct *vma)
 	vma_refcount_put(vma);
 }
 
+/**
+ * struct vma_read_ctx - A VMA stabilised by whichever lock could be obtained.
+ * @mm: The address space the VMA belongs to. Set by the user.
+ * @vma: The VMA which is read-locked, or NULL if no VMA read lock is held.
+ * @mmap_locked: Whether the mmap read lock is held.
+ *
+ * For readers which want to use the VMA read lock, but have to be able to make
+ * do with the mmap read lock: because VMA locks are not available
+ * (!CONFIG_MMU), because the VMA could not be read-locked, or because they
+ * need to look at more than a single VMA at times.
+ *
+ * A context is unlocked if @vma is NULL and @mmap_locked is false, which is
+ * how it must start out. vma_read_ctx_unlock() releases whatever is held.
+ */
+struct vma_read_ctx {
+	struct mm_struct *mm;
+	struct vm_area_struct *vma;
+	bool mmap_locked;
+};
+
+struct vm_area_struct *vma_read_ctx_trylock(struct vma_read_ctx *ctx,
+					    unsigned long address);
+
 static inline unsigned int __vma_raw_mm_seqnum(const struct vm_area_struct *vma)
 {
 	const struct mm_struct *mm = vma->vm_mm;
@@ -670,6 +693,24 @@ static inline void mmap_read_unlock(struct mm_struct *mm)
 {
 	__mmap_lock_trace_released(mm, false);
 	up_read(&mm->mmap_lock);
+}
+
+/**
+ * vma_read_ctx_unlock() - Release the lock held by a VMA read context, if any.
+ * @ctx: The context to unlock.
+ *
+ * The VMA must not be used afterwards.
+ */
+static inline void vma_read_ctx_unlock(struct vma_read_ctx *ctx)
+{
+	if (ctx->vma) {
+		vma_end_read(ctx->vma);
+		ctx->vma = NULL;
+	}
+	if (ctx->mmap_locked) {
+		mmap_read_unlock(ctx->mm);
+		ctx->mmap_locked = false;
+	}
 }
 
 DEFINE_GUARD(mmap_read_lock, struct mm_struct *,
