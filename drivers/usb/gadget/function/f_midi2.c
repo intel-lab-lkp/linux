@@ -1453,12 +1453,26 @@ static int f_midi2_setup(struct usb_function *fn,
 	return usb_ep_queue(cdev->gadget->ep0, req, GFP_ATOMIC);
 }
 
+static void f_midi2_usb_ep_disable(struct f_midi2_usb_ep *usb_ep)
+{
+	if (usb_ep->usb_ep)
+		usb_ep_disable(usb_ep->usb_ep);
+}
+
 /* gadget function disable callback */
 static void f_midi2_disable(struct usb_function *fn)
 {
 	struct f_midi2 *midi2 = func_to_midi2(fn);
+	int i;
 
 	midi2->operation_mode = MIDI_OP_MODE_UNSET;
+
+	f_midi2_usb_ep_disable(&midi2->midi1_ep_in);
+	f_midi2_usb_ep_disable(&midi2->midi1_ep_out);
+	for (i = 0; i < midi2->num_eps; i++) {
+		f_midi2_usb_ep_disable(&midi2->midi2_eps[i].ep_in);
+		f_midi2_usb_ep_disable(&midi2->midi2_eps[i].ep_out);
+	}
 }
 
 /*
