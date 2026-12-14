@@ -3761,6 +3761,9 @@ static void cpuset_css_killed(struct cgroup_subsys_state *css)
 	/* Reset valid partition back to member */
 	if (is_partition_valid(cs))
 		update_prstate(cs, PRS_MEMBER);
+
+	/* Block partition writes before releasing cpuset_mutex. */
+	css->flags |= CSS_DYING;
 	cpuset_update_sd_hk_unlock();
 }
 

@@ -6285,9 +6285,7 @@ static void kill_css_sync(struct cgroup_subsys_state *css)
 	if (css->flags & CSS_DYING)
 		return;
 
-	/*
-	 * Call css_killed(), if defined, before setting the CSS_DYING flag
-	 */
+	/* A controller may set CSS_DYING under its own lock. */
 	if (css->ss->css_killed)
 		css->ss->css_killed(css);
 
