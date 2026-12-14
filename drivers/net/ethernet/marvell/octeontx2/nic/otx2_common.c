@@ -887,8 +887,17 @@ void otx2_sqb_flush(struct otx2_nic *pfvf)
 
 int otx2_rq_init(struct otx2_nic *pfvf, u16 qidx, u16 lpb_aura)
 {
+	u32 lpb_sizem1 = (DMA_BUFFER_LEN(pfvf->rbsize) / 8) - 1;
+	struct otx2_pool *pool = &pfvf->qset.pool[lpb_aura];
 	struct otx2_qset *qset = &pfvf->qset;
 	struct nix_aq_enq_req *aq;
+
+	if (pool->xsk_pool) {
+		u32 frame_sizem1 = xsk_pool_get_rx_frame_size(pool->xsk_pool) / 8 - 1;
+
+		/* lpb_sizem1 is a 12 bit field */
+		lpb_sizem1 = min_t(u32, frame_sizem1, GENMASK(11, 0));
+	}
 
 	/* Get memory to put this msg */
 	aq = otx2_mbox_alloc_msg_nix_aq_enq(&pfvf->mbox);
@@ -899,7 +908,7 @@ int otx2_rq_init(struct otx2_nic *pfvf, u16 qidx, u16 lpb_aura)
 	aq->rq.ena = 1;
 	aq->rq.pb_caching = 1;
 	aq->rq.lpb_aura = lpb_aura; /* Use large packet buffer aura */
-	aq->rq.lpb_sizem1 = (DMA_BUFFER_LEN(pfvf->rbsize) / 8) - 1;
+	aq->rq.lpb_sizem1 = lpb_sizem1;
 	aq->rq.xqe_imm_size = 0; /* Copying of packet to CQE not needed */
 	aq->rq.flow_tagw = 32; /* Copy full 32bit flow_tag to CQE header */
 	aq->rq.qint_idx = 0;
