@@ -974,26 +974,39 @@ static void setup_itct_v2_hw(struct hisi_hba *hisi_hba,
 static int clear_itct_v2_hw(struct hisi_hba *hisi_hba,
 			    struct hisi_sas_device *sas_dev)
 {
-	DECLARE_COMPLETION_ONSTACK(completion);
 	u64 dev_id = sas_dev->device_id;
 	struct hisi_sas_itct *itct = &hisi_hba->itct[dev_id];
-	u32 reg_val = hisi_sas_read32(hisi_hba, ENT_INT_SRC3);
 	struct device *dev = hisi_hba->dev;
+	unsigned long flags;
+	u32 reg_val;
 	int i;
-
-	sas_dev->completion = &completion;
-
-	/* clear the itct interrupt state */
-	if (ENT_INT_SRC3_ITC_INT_MSK & reg_val)
-		hisi_sas_write32(hisi_hba, ENT_INT_SRC3,
-				 ENT_INT_SRC3_ITC_INT_MSK);
 
 	/* need to set register twice to clear ITCT for v2 hw */
 	for (i = 0; i < 2; i++) {
+		spin_lock_irqsave(&hisi_hba->itct_clr_lock, flags);
+		/* clear the itct interrupt state */
+		reg_val = hisi_sas_read32(hisi_hba, ENT_INT_SRC3);
+		if (ENT_INT_SRC3_ITC_INT_MSK & reg_val)
+			hisi_sas_write32(hisi_hba, ENT_INT_SRC3,
+					 ENT_INT_SRC3_ITC_INT_MSK);
+		reinit_completion(&hisi_hba->itct_clr_comp);
+		hisi_hba->itct_clr_active = true;
 		reg_val = ITCT_CLR_EN_MSK | (dev_id & ITCT_DEV_MSK);
 		hisi_sas_write32(hisi_hba, ITCT_CLR, reg_val);
-		if (!wait_for_completion_timeout(sas_dev->completion,
+		spin_unlock_irqrestore(&hisi_hba->itct_clr_lock, flags);
+
+		if (!wait_for_completion_timeout(&hisi_hba->itct_clr_comp,
 						 HISI_SAS_CLEAR_ITCT_TIMEOUT)) {
+			spin_lock_irqsave(&hisi_hba->itct_clr_lock, flags);
+			hisi_hba->itct_clr_active = false;
+			hisi_sas_write32(hisi_hba, ITCT_CLR, 0);
+			reg_val = hisi_sas_read32(hisi_hba, ENT_INT_SRC3);
+			if (ENT_INT_SRC3_ITC_INT_MSK & reg_val)
+				hisi_sas_write32(hisi_hba, ENT_INT_SRC3,
+						 ENT_INT_SRC3_ITC_INT_MSK);
+			spin_unlock_irqrestore(&hisi_hba->itct_clr_lock, flags);
+			if (hisi_hba->irq_map && hisi_hba->irq_map[82] > 0)
+				synchronize_irq(hisi_hba->irq_map[82]);
 			dev_warn(dev, "failed to clear ITCT\n");
 			return -ETIMEDOUT;
 		}
@@ -3066,6 +3079,8 @@ static irqreturn_t fatal_axi_int_v2_hw(int irq_no, void *p)
 	u32 irq_value, irq_msk, err_value;
 	struct device *dev = hisi_hba->dev;
 	const struct hisi_sas_hw_error *axi_error;
+	bool complete_itct = false;
+	unsigned long flags;
 	int i;
 
 	irq_msk = hisi_sas_read32(hisi_hba, ENT_INT_SRC_MSK3);
@@ -3098,18 +3113,27 @@ static irqreturn_t fatal_axi_int_v2_hw(int irq_no, void *p)
 		}
 	}
 
-	if (irq_value & BIT(ENT_INT_SRC3_ITC_INT_OFF)) {
-		u32 reg_val = hisi_sas_read32(hisi_hba, ITCT_CLR);
-		u32 dev_id = reg_val & ITCT_DEV_MSK;
-		struct hisi_sas_device *sas_dev = &hisi_hba->devices[dev_id];
+	irq_value &= ~ENT_INT_SRC3_ITC_INT_MSK;
+	if (irq_value)
+		hisi_sas_write32(hisi_hba, ENT_INT_SRC3, irq_value);
 
+	spin_lock_irqsave(&hisi_hba->itct_clr_lock, flags);
+	if (!(irq_msk & ENT_INT_SRC3_ITC_INT_MSK) &&
+	    (hisi_sas_read32(hisi_hba, ENT_INT_SRC3) &
+	     ENT_INT_SRC3_ITC_INT_MSK)) {
+		hisi_sas_write32(hisi_hba, ENT_INT_SRC3,
+				 ENT_INT_SRC3_ITC_INT_MSK);
 		hisi_sas_write32(hisi_hba, ITCT_CLR, 0);
 		dev_dbg(dev, "clear ITCT ok\n");
-		complete(sas_dev->completion);
+		if (hisi_hba->itct_clr_active) {
+			hisi_hba->itct_clr_active = false;
+			complete_itct = true;
+		}
 	}
-
-	hisi_sas_write32(hisi_hba, ENT_INT_SRC3, irq_value);
 	hisi_sas_write32(hisi_hba, ENT_INT_SRC_MSK3, irq_msk);
+	if (complete_itct)
+		complete(&hisi_hba->itct_clr_comp);
+	spin_unlock_irqrestore(&hisi_hba->itct_clr_lock, flags);
 
 	return IRQ_HANDLED;
 }

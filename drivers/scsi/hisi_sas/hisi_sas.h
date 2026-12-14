@@ -10,6 +10,7 @@
 #include <linux/acpi.h>
 #include <linux/blk-mq.h>
 #include <linux/clk.h>
+#include <linux/completion.h>
 #include <linux/debugfs.h>
 #include <linux/dmapool.h>
 #include <linux/iopoll.h>
@@ -232,7 +233,6 @@ struct hisi_sas_dq {
 struct hisi_sas_device {
 	struct hisi_hba		*hisi_hba;
 	struct domain_device	*sas_device;
-	struct completion *completion;
 	struct hisi_sas_dq	*dq;
 	struct list_head	list;
 	enum sas_device_type	dev_type;
@@ -423,6 +423,9 @@ struct hisi_hba {
 	int n_phy;
 	spinlock_t lock;
 	struct semaphore sem;
+	spinlock_t itct_clr_lock; /* protects itct_clr_comp and ITCT_CLR */
+	struct completion itct_clr_comp;
+	bool itct_clr_active;
 
 	struct timer_list timer;
 	struct workqueue_struct *wq;
