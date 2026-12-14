@@ -800,10 +800,12 @@ static int tpm2_unseal_cmd(struct tpm_chip *chip,
 			   u32 blob_handle)
 {
 	struct trusted_key_tpm *private = options->private;
+	struct tpm_buf *buf;
+	unsigned int min_len = payload->old_format ? MIN_KEY_SIZE : 1;
 	u8 blob_name[TPM2_MAX_NAME_SIZE];
-	struct tpm_buf *buf __free(kfree) = NULL;
-	unsigned int data_len;
-	u16 blob_name_size = 0;
+	off_t offset = TPM_HEADER_SIZE;
+	u16 blob_name_size = 0, data_len;
+	u32 param_len;
 	u8 *data;
 	int rc;
 
@@ -830,7 +832,7 @@ static int tpm2_unseal_cmd(struct tpm_chip *chip,
 	rc = tpm_buf_append_name(chip, buf, blob_handle, blob_name,
 				 blob_name_size);
 	if (rc)
-		return rc;
+		goto out_free;
 
 	if (!private->policyhandle) {
 		tpm_buf_append_hmac_session(chip, buf, TPM2_SA_ENCRYPT,
@@ -862,38 +864,34 @@ static int tpm2_unseal_cmd(struct tpm_chip *chip,
 
 	rc = tpm_buf_fill_hmac_session(chip, buf);
 	if (rc)
-		return rc;
+		goto out_free;
 
 	rc = tpm_transmit_cmd(chip, buf, 6, "unsealing");
 	rc = tpm_buf_check_hmac_response(chip, buf, rc);
+	if (rc)
+		goto out_free;
 
-	if (!rc) {
-		unsigned int min_len = payload->old_format ? MIN_KEY_SIZE : 1;
-
-		data_len = be16_to_cpup(
-			(__be16 *)&buf->data[TPM_HEADER_SIZE + 4]);
-		if (data_len < min_len || data_len > MAX_KEY_SIZE)
-			return -EFAULT;
-
-		if (tpm_buf_length(buf) < TPM_HEADER_SIZE + 6 + data_len)
-			return -EFAULT;
-		data = &buf->data[TPM_HEADER_SIZE + 6];
-
-		if (payload->old_format) {
-			/* migratable flag is at the end of the key */
-			memcpy(payload->key, data, data_len - 1);
-			payload->key_len = data_len - 1;
-			payload->migratable = data[data_len - 1];
-		} else {
-			/*
-			 * migratable flag already collected from key
-			 * attributes
-			 */
-			memcpy(payload->key, data, data_len);
-			payload->key_len = data_len;
-		}
+	if (get_unaligned_be16(buf->data) != TPM2_ST_SESSIONS ||
+	    !tpm_buf_read_u32(buf, &offset, &param_len) ||
+	    !tpm_buf_read_u16(buf, &offset, &data_len) ||
+	    data_len < min_len || data_len > MAX_KEY_SIZE ||
+	    param_len != sizeof(data_len) + data_len ||
+	    offset + data_len > tpm_buf_length(buf)) {
+		rc = -EFAULT;
+		goto out_free;
 	}
 
+	data = &buf->data[offset];
+	if (payload->old_format) {
+		/* The migratable flag is at the end of the legacy payload. */
+		data_len--;
+		payload->migratable = data[data_len];
+	}
+	memcpy(payload->key, data, data_len);
+	payload->key_len = data_len;
+
+out_free:
+	kfree_sensitive(buf);
 	return tpm_ret_to_err(rc);
 }
 
