@@ -4,7 +4,17 @@
 #include <linux/module.h>
 #include "../nvdimm/pfn.h"
 #include "../nvdimm/nd.h"
+#include "dax-private.h"
 #include "bus.h"
+
+/* Forward a dev_dax discard to the nd_region provider (e.g. virtio-pmem) */
+static int dax_pmem_discard(struct dax_region *dax_region,
+			    const struct range *ranges, unsigned int nr)
+{
+	struct nd_region *nd_region = to_nd_region(dax_region->dev->parent);
+
+	return nvdimm_discard(nd_region, ranges, nr);
+}
 
 static struct dev_dax *__dax_pmem_probe(struct device *dev)
 {
@@ -56,6 +66,11 @@ static struct dev_dax *__dax_pmem_probe(struct device *dev)
 			IORESOURCE_DAX_STATIC);
 	if (!dax_region)
 		return ERR_PTR(-ENOMEM);
+	if (nd_region->discard &&
+	    IS_ALIGNED(range.start - nd_region->ndr_start,
+		       nd_region->discard_granularity))
+		dax_region_set_discard(dax_region, dax_pmem_discard,
+				       nd_region->discard_granularity);
 
 	data = (struct dev_dax_data) {
 		.dax_region = dax_region,
