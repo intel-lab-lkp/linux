@@ -1201,15 +1201,10 @@ static int mixer_bind(struct device *dev, struct device *manager, void *data)
 			EXYNOS_DISPLAY_TYPE_HDMI, &mixer_crtc_ops, ctx);
 	if (IS_ERR(ctx->crtc)) {
 		mixer_ctx_remove(ctx);
-		ret = PTR_ERR(ctx->crtc);
-		goto free_ctx;
+		return PTR_ERR(ctx->crtc);
 	}
 
 	return 0;
-
-free_ctx:
-	devm_kfree(dev, ctx);
-	return ret;
 }
 
 static void mixer_unbind(struct device *dev, struct device *master, void *data)
