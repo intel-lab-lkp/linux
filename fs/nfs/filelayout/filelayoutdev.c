@@ -69,7 +69,7 @@ nfs4_fl_alloc_deviceid_node(struct nfs_server *server, struct pnfs_device *pdev,
 	u8 *indexp;
 	__be32 *p;
 	u8 *stripe_indices;
-	u8 max_stripe_index;
+	u32 max_stripe_index;
 	struct nfs4_file_layout_dsaddr *dsaddr = NULL;
 	struct xdr_stream stream;
 	struct xdr_buf buf;
@@ -93,6 +93,8 @@ nfs4_fl_alloc_deviceid_node(struct nfs_server *server, struct pnfs_device *pdev,
 
 	cnt = be32_to_cpup(p);
 	dprintk("%s stripe count  %d\n", __func__, cnt);
+	if (cnt == 0)
+		goto out_err_free_scratch;
 	if (cnt > NFS4_PNFS_MAX_STRIPE_CNT) {
 		printk(KERN_WARNING "NFS: %s: stripe count %d greater than "
 		       "supported maximum %d\n", __func__,
@@ -112,9 +114,10 @@ nfs4_fl_alloc_deviceid_node(struct nfs_server *server, struct pnfs_device *pdev,
 	indexp = &stripe_indices[0];
 	max_stripe_index = 0;
 	for (i = 0; i < cnt; i++) {
-		*indexp = be32_to_cpup(p++);
-		max_stripe_index = max(max_stripe_index, *indexp);
-		indexp++;
+		u32 idx = be32_to_cpup(p++);
+
+		max_stripe_index = max(max_stripe_index, idx);
+		*indexp++ = idx;
 	}
 
 	/* Check the multipath list count */
