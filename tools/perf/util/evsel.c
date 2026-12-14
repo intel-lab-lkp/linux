@@ -2406,10 +2406,16 @@ static int update_fds(struct evsel *evsel,
 	if (cpu_map_idx >= nr_cpus || thread_idx >= nr_threads)
 		return -EINVAL;
 
-	evlist__for_each_entry(evsel->evlist, pos) {
-		nr_cpus = pos != evsel ? nr_cpus : cpu_map_idx;
+	if (!evsel->evlist) {
+		evsel__remove_fd(evsel, cpu_map_idx, nr_threads, thread_idx);
+		return 0;
+	}
 
-		evsel__remove_fd(pos, nr_cpus, nr_threads, thread_idx);
+	evlist__for_each_entry(evsel->evlist, pos) {
+		int pos_cpus = pos != evsel ? (pos->core.fd ? xyarray__max_x(pos->core.fd) : 0)
+					    : cpu_map_idx;
+
+		evsel__remove_fd(pos, pos_cpus, nr_threads, thread_idx);
 
 		/*
 		 * Since fds for next evsel has not been created,
@@ -2421,10 +2427,10 @@ static int update_fds(struct evsel *evsel,
 	return 0;
 }
 
-static bool evsel__ignore_missing_thread(struct evsel *evsel,
-					 int nr_cpus, int cpu_map_idx,
-					 struct perf_thread_map *threads,
-					 int thread, int err)
+bool evsel__ignore_missing_thread(struct evsel *evsel,
+				  int nr_cpus, int cpu_map_idx,
+				  struct perf_thread_map *threads,
+				  int thread, int err)
 {
 	pid_t ignore_pid = perf_thread_map__pid(threads, thread);
 
