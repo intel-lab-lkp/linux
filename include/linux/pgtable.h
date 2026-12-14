@@ -450,7 +450,9 @@ static inline pte_t pte_advance_pfn(pte_t pte, unsigned long nr)
  *
  * When nr==1, initial state of pte may be present or not present, and new state
  * may be present or not present. When nr>1, initial state of all ptes must be
- * not present, and new state must be present.
+ * not present, and new state must be present. On architectures that require
+ * break-before-make, the caller must ensure that any TLB invalidation required
+ * for the replacement has completed before calling set_ptes().
  *
  * May be overridden by the architecture, or the architecture can define
  * set_pte() and PFN_PTE_SHIFT.

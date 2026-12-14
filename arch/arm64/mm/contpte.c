@@ -453,9 +453,8 @@ void contpte_set_ptes(struct mm_struct *mm, unsigned long addr,
 	pgprot_t prot;
 
 	/*
-	 * The set_ptes() spec guarantees that when nr > 1, the initial state of
-	 * all ptes is not-present. Therefore we never need to unfold or
-	 * otherwise invalidate a range before we set the new ptes.
+	 * The destination PTEs must be non-present. The caller handles any
+	 * TLB invalidation required before installing the new layout.
 	 *
 	 * For present-invalid PTEs, preserve PTE_CONT for whole blocks so later
 	 * updates can invalidate any stale contiguous TLB entries. Create new
