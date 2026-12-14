@@ -220,11 +220,20 @@ impl Error {
     /// assert_eq!(Error::from_errno(-2), ENOENT);
     /// ```
     ///
+    /// The valid range includes its lower boundary:
+    ///
+    /// ```
+    /// # use kernel::bindings;
+    /// let max_errno = -(bindings::MAX_ERRNO as i32);
+    /// assert_eq!(Error::from_errno(max_errno).to_errno(), max_errno);
+    /// ```
+    ///
     /// The following calls are considered a bug:
     ///
     /// ```
+    /// # use kernel::bindings;
     /// assert_eq!(Error::from_errno(0), EINVAL);
-    /// assert_eq!(Error::from_errno(-1000000), EINVAL);
+    /// assert_eq!(Error::from_errno(-(bindings::MAX_ERRNO as i32) - 1), EINVAL);
     /// ```
     pub fn from_errno(errno: crate::ffi::c_int) -> Error {
         if let Some(error) = Self::try_from_errno(errno) {
@@ -253,6 +262,8 @@ impl Error {
 
     /// Creates an [`Error`] from a kernel error code.
     ///
+    /// This is the unchecked counterpart of [`Error::from_errno()`].
+    ///
     /// # Safety
     ///
     /// `errno` must be within error code range (i.e. `>= -MAX_ERRNO && < 0`).
@@ -264,6 +275,16 @@ impl Error {
     }
 
     /// Returns the kernel error code.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// assert_eq!(EPERM.to_errno(), -1);
+    /// assert_eq!(ENOENT.to_errno(), -2);
+    ///
+    /// // The conversion round-trips.
+    /// assert_eq!(Error::from_errno(EINVAL.to_errno()), EINVAL);
+    /// ```
     pub fn to_errno(self) -> crate::ffi::c_int {
         self.0.get()
     }
@@ -275,12 +296,32 @@ impl Error {
     }
 
     /// Returns the error encoded as a pointer.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use kernel::error::from_err_ptr;
+    /// let ptr = ENOMEM.to_ptr::<c_void>();
+    /// assert_eq!(from_err_ptr(ptr), Err(ENOMEM));
+    /// ```
     pub fn to_ptr<T>(self) -> *mut T {
         // SAFETY: `self.0` is a valid error due to its invariant.
         unsafe { bindings::ERR_PTR(self.0.get() as crate::ffi::c_long).cast() }
     }
 
     /// Returns a string representing the error, if one exists.
+    ///
+    /// Whether a name is available depends on `CONFIG_SYMBOLIC_ERRNAME`; when the
+    /// option is disabled, there is no name to report.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// #[cfg(CONFIG_SYMBOLIC_ERRNAME)]
+    /// assert_eq!(EPERM.name(), Some(c"EPERM"));
+    /// #[cfg(not(CONFIG_SYMBOLIC_ERRNAME))]
+    /// assert_eq!(EPERM.name(), None);
+    /// ```
     #[cfg(not(testlib))]
     pub fn name(&self) -> Option<&'static CStr> {
         // SAFETY: Just an FFI call, there are no extra safety requirements.
@@ -666,3 +707,40 @@ where
 /// Error message for calling a default function of a [`#[vtable]`](macros::vtable) trait.
 pub const VTABLE_DEFAULT_ERROR: &str =
     "This function must not be called, see the #[vtable] documentation.";
+
+#[cfg(CONFIG_RUST_ERROR_KUNIT_TEST)]
+#[macros::kunit_tests(rust_kernel_error)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn try_from_errno_bounds() {
+        let max_errno = -(crate::bindings::MAX_ERRNO as i32);
+
+        // The valid range is accepted, including its boundaries.
+        assert_eq!(Error::try_from_errno(-1).map(Error::to_errno), Some(-1));
+        assert_eq!(
+            Error::try_from_errno(max_errno).map(Error::to_errno),
+            Some(max_errno)
+        );
+
+        // Out-of-range values are rejected.
+        assert_eq!(Error::try_from_errno(0), None);
+        assert_eq!(Error::try_from_errno(1), None);
+        assert_eq!(Error::try_from_errno(max_errno - 1), None);
+        assert_eq!(Error::try_from_errno(i32::MIN), None);
+    }
+
+    #[test]
+    fn from_errno_unchecked_round_trips() {
+        let max_errno = -(crate::bindings::MAX_ERRNO as i32);
+
+        // SAFETY: `-1` is within the valid errno range.
+        assert_eq!(unsafe { Error::from_errno_unchecked(-1) }.to_errno(), -1);
+        // SAFETY: `max_errno` is within the valid errno range.
+        assert_eq!(
+            unsafe { Error::from_errno_unchecked(max_errno) }.to_errno(),
+            max_errno
+        );
+    }
+}
