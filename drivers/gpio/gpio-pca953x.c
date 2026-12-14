@@ -24,6 +24,7 @@
 #include <linux/regulator/consumer.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
+#include <linux/suspend.h>
 
 #include <linux/gpio/consumer.h>
 #include <linux/gpio/driver.h>
@@ -1171,6 +1172,31 @@ static int pca953x_irq_setup(struct pca953x_chip *chip, int irq_base)
 	return 0;
 }
 
+/* An active level raises no new interrupt: wake up for it right away */
+static void pca953x_irq_suspend(struct pca953x_chip *chip)
+{
+	struct gpio_chip *gc = &chip->gpio_chip;
+	DECLARE_BITMAP(active, MAX_LINE);
+	DECLARE_BITMAP(low, MAX_LINE);
+	int level;
+
+	guard(mutex)(&chip->i2c_lock);
+
+	/* As last seen by the handler: a change since then keeps the interrupt asserted */
+	bitmap_and(active, chip->irq_stat, chip->irq_trig_level_high, gc->ngpio);
+	bitmap_andnot(low, chip->irq_trig_level_low, chip->irq_stat, gc->ngpio);
+	bitmap_or(active, active, low, gc->ngpio);
+
+	for_each_set_bit(level, active, gc->ngpio) {
+		int irq = irq_find_mapping(gc->irq.domain, level);
+
+		if (irq > 0 && irqd_is_wakeup_set(irq_get_irq_data(irq))) {
+			pm_system_wakeup();
+			return;
+		}
+	}
+}
+
 #else /* CONFIG_GPIO_PCA953X_IRQ */
 static int pca953x_irq_setup(struct pca953x_chip *chip, int irq_base)
 {
@@ -1181,6 +1207,10 @@ static int pca953x_irq_setup(struct pca953x_chip *chip, int irq_base)
 		dev_warn(dev, "interrupt support not compiled in\n");
 
 	return 0;
+}
+
+static void pca953x_irq_suspend(struct pca953x_chip *chip)
+{
 }
 #endif
 
@@ -1493,10 +1523,12 @@ static int pca953x_suspend(struct device *dev)
 
 	pca953x_save_context(chip);
 
-	if (atomic_read(&chip->wakeup_path))
+	if (atomic_read(&chip->wakeup_path)) {
+		pca953x_irq_suspend(chip);
 		device_set_wakeup_path(dev);
-	else
+	} else {
 		regulator_disable(chip->regulator);
+	}
 
 	return 0;
 }
