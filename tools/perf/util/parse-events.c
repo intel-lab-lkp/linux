@@ -1815,7 +1815,7 @@ static int parse_events__modifier_list(struct parse_events_state *parse_state,
 		int eH = group ? evsel->core.attr.exclude_host : 0;
 		int eG = group ? evsel->core.attr.exclude_guest : 0;
 		int exclude = eu | ek | eh;
-		int exclude_GH = eG | eH;
+		int exclude_GH = evsel->exclude_GH;
 
 		if (mod.user) {
 			if (!exclude)

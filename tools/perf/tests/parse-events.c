@@ -5,6 +5,7 @@
 #include "evlist.h"
 #include <api/fs/fs.h>
 #include "tests.h"
+#include "util.h"
 #include "debug.h"
 #include "pmu.h"
 #include "pmus.h"
@@ -400,6 +401,7 @@ static int test__checkevent_exclude_host_modifier(struct evlist *evlist)
 	evlist__for_each_entry(evlist, evsel) {
 		TEST_ASSERT_EVSEL("wrong exclude guest", !evsel->core.attr.exclude_guest, evsel);
 		TEST_ASSERT_EVSEL("wrong exclude host", evsel->core.attr.exclude_host, evsel);
+		TEST_ASSERT_EVSEL("wrong exclude_GH", evsel->exclude_GH, evsel);
 	}
 	return test__checkevent_symbolic_name(evlist);
 }
@@ -415,8 +417,42 @@ static int test__checkevent_exclude_guest_modifier(struct evlist *evlist)
 	evlist__for_each_entry(evlist, evsel) {
 		TEST_ASSERT_EVSEL("wrong exclude guest", evsel->core.attr.exclude_guest, evsel);
 		TEST_ASSERT_EVSEL("wrong exclude host", !evsel->core.attr.exclude_host, evsel);
+		TEST_ASSERT_EVSEL("wrong exclude_GH", evsel->exclude_GH, evsel);
 	}
 	return test__checkevent_symbolic_name(evlist);
+}
+
+static int test__implicit_gh(struct evlist *evlist)
+{
+	struct evsel *evsel = evlist__first(evlist);
+
+	TEST_ASSERT_EVSEL("wrong implicit exclude_GH", !evsel->exclude_GH, evsel);
+	TEST_ASSERT_EVSEL("wrong implicit exclude guest",
+			  !evsel->core.attr.exclude_guest, evsel);
+	TEST_ASSERT_EVSEL("wrong implicit exclude host",
+			  evsel->core.attr.exclude_host, evsel);
+	return test__checkevent_symbolic_name(evlist);
+}
+
+static int test__group_implicit_gh(struct evlist *evlist)
+{
+	struct evsel *evsel;
+
+	TEST_ASSERT_EVLIST("wrong number of entries",
+			   evlist__nr_entries(evlist) == (2 * num_core_entries(evlist)),
+			   evlist);
+	TEST_ASSERT_EVLIST("wrong number of groups",
+			   evlist__nr_groups(evlist) == num_core_entries(evlist),
+			   evlist);
+
+	evlist__for_each_entry(evlist, evsel) {
+		TEST_ASSERT_EVSEL("wrong implicit exclude_GH", !evsel->exclude_GH, evsel);
+		TEST_ASSERT_EVSEL("wrong implicit exclude guest",
+				  !evsel->core.attr.exclude_guest, evsel);
+		TEST_ASSERT_EVSEL("wrong implicit exclude host",
+				  evsel->core.attr.exclude_host, evsel);
+	}
+	return TEST_OK;
 }
 
 static int test__checkevent_symbolic_alias_modifier(struct evlist *evlist)
@@ -1283,6 +1319,16 @@ static int test__group5(struct evlist *evlist __maybe_unused)
 	return TEST_OK;
 }
 
+static int test__explicit_gh_evlist(struct evlist *evlist)
+{
+	struct evsel *evsel;
+
+	evlist__for_each_entry(evlist, evsel) {
+		TEST_ASSERT_EVSEL("wrong exclude_GH", evsel->exclude_GH, evsel);
+	}
+	return TEST_OK;
+}
+
 static int test__group_gh1(struct evlist *evlist)
 {
 	struct evsel *evsel = NULL, *leader;
@@ -1325,7 +1371,7 @@ static int test__group_gh1(struct evlist *evlist)
 		TEST_ASSERT_EVSEL("wrong leader", evsel__has_leader(evsel, leader), evsel);
 		TEST_ASSERT_EVSEL("wrong group_idx", evsel__group_idx(evsel) == 1, evsel);
 	}
-	return TEST_OK;
+	return test__explicit_gh_evlist(evlist);
 }
 
 static int test__group_gh2(struct evlist *evlist)
@@ -1370,7 +1416,7 @@ static int test__group_gh2(struct evlist *evlist)
 		TEST_ASSERT_EVSEL("wrong leader", evsel__has_leader(evsel, leader), evsel);
 		TEST_ASSERT_EVSEL("wrong group_idx", evsel__group_idx(evsel) == 1, evsel);
 	}
-	return TEST_OK;
+	return test__explicit_gh_evlist(evlist);
 }
 
 static int test__group_gh3(struct evlist *evlist)
@@ -1415,7 +1461,7 @@ static int test__group_gh3(struct evlist *evlist)
 		TEST_ASSERT_EVSEL("wrong leader", evsel__has_leader(evsel, leader), evsel);
 		TEST_ASSERT_EVSEL("wrong group_idx", evsel__group_idx(evsel) == 1, evsel);
 	}
-	return TEST_OK;
+	return test__explicit_gh_evlist(evlist);
 }
 
 static int test__group_gh4(struct evlist *evlist)
@@ -1460,7 +1506,7 @@ static int test__group_gh4(struct evlist *evlist)
 		TEST_ASSERT_EVSEL("wrong leader", evsel__has_leader(evsel, leader), evsel);
 		TEST_ASSERT_EVSEL("wrong group_idx", evsel__group_idx(evsel) == 1, evsel);
 	}
-	return TEST_OK;
+	return test__explicit_gh_evlist(evlist);
 }
 
 static int test__leader_sample1(struct evlist *evlist)
@@ -1972,6 +2018,7 @@ struct evlist_test {
 	const char *name;
 	bool (*valid)(void);
 	int (*check)(struct evlist *evlist);
+	bool implicit_gh;
 };
 
 static const struct evlist_test test__events[] = {
@@ -2532,6 +2579,43 @@ static const struct evlist_test test__events_pmu[] = {
 	},
 };
 
+static const struct evlist_test test__gh_events[] = {
+	{
+		.name = "instructions:u",
+		.check = test__implicit_gh,
+		.implicit_gh = true,
+	},
+	{
+		.name = "{cpu-cycles,instructions}:u",
+		.check = test__group_implicit_gh,
+		.implicit_gh = true,
+	},
+	{
+		.name = "instructions:G",
+		.check = test__checkevent_exclude_host_modifier,
+	},
+	{
+		.name = "instructions:H",
+		.check = test__checkevent_exclude_guest_modifier,
+	},
+	{
+		.name = "{cpu-cycles,cache-misses:G}:H",
+		.check = test__group_gh1,
+	},
+	{
+		.name = "{cpu-cycles,cache-misses:H}:G",
+		.check = test__group_gh2,
+	},
+	{
+		.name = "{cpu-cycles:G,cache-misses:H}:u",
+		.check = test__group_gh3,
+	},
+	{
+		.name = "{cpu-cycles:G,cache-misses:H}:uG",
+		.check = test__group_gh4,
+	},
+};
+
 struct terms_test {
 	const char *str;
 	int (*check)(struct parse_events_terms *terms);
@@ -2548,6 +2632,9 @@ static int test_event(const struct evlist_test *e)
 {
 	struct parse_events_error err;
 	struct evlist *evlist;
+	bool saved_exclude_gh = exclude_GH_default;
+	bool saved_perf_host = perf_host;
+	bool saved_perf_guest = perf_guest;
 	int ret;
 
 	if (e->valid && !e->valid()) {
@@ -2561,6 +2648,11 @@ static int test_event(const struct evlist_test *e)
 		return TEST_FAIL;
 	}
 	parse_events_error__init(&err);
+	if (e->implicit_gh) {
+		exclude_GH_default = true;
+		perf_host = false;
+		perf_guest = true;
+	}
 	ret = __parse_events(evlist, e->name, /*pmu_filter=*/NULL,
 			     /*cputype_filter=*/false, &err, /*fake_pmu=*/false,
 			     /*warn_if_reordered=*/true,
@@ -2576,6 +2668,9 @@ static int test_event(const struct evlist_test *e)
 	}
 	parse_events_error__exit(&err);
 	evlist__put(evlist);
+	exclude_GH_default = saved_exclude_gh;
+	perf_host = saved_perf_host;
+	perf_guest = saved_perf_guest;
 
 	return ret;
 }
@@ -2653,6 +2748,11 @@ static int test_events(const struct evlist_test *events, int cnt)
 static int test__events2(struct test_suite *test __maybe_unused, int subtest __maybe_unused)
 {
 	return test_events(test__events, ARRAY_SIZE(test__events));
+}
+
+static int test__gh_modifiers(struct test_suite *test __maybe_unused, int subtest __maybe_unused)
+{
+	return test_events(test__gh_events, ARRAY_SIZE(test__gh_events));
 }
 
 static int test_term(const struct terms_test *t)
@@ -2952,6 +3052,7 @@ static struct test_case tests__parse_events[] = {
 			 "no aliases in sysfs"),
 	TEST_CASE("Parsing of aliased events", pmu_events_alias2),
 	TEST_CASE("Parsing of terms (event modifiers)", terms2),
+	TEST_CASE("Parsing of implicit and explicit GH modifiers", gh_modifiers),
 	{	.name = NULL, }
 };
 

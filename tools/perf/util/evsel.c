@@ -2572,7 +2572,8 @@ static void evsel__disable_missing_features(struct evsel *evsel)
 		evsel->open_flags &= ~(unsigned long)PERF_FLAG_FD_CLOEXEC;
 	if (perf_missing_features.mmap2)
 		evsel->core.attr.mmap2 = 0;
-	if (evsel->pmu && evsel->pmu->missing_features.exclude_guest)
+	if (!evsel->exclude_GH && evsel->pmu &&
+	    evsel->pmu->missing_features.exclude_guest)
 		evsel->core.attr.exclude_guest = evsel->core.attr.exclude_host = 0;
 	if (perf_missing_features.lbr_flags)
 		evsel->core.attr.branch_sample_type &= ~(PERF_SAMPLE_BRANCH_NO_FLAGS |
@@ -2943,6 +2944,11 @@ found:
 	errno = old_errno;
 
 check:
+	if ((evsel->core.attr.exclude_guest || evsel->core.attr.exclude_host) &&
+	    !evsel->exclude_GH && evsel->pmu &&
+	    evsel->pmu->missing_features.exclude_guest)
+		return true;
+
 	if ((evsel->core.attr.defer_callchain || evsel->core.attr.defer_output) &&
 	    perf_missing_features.defer_callchain)
 		return true;
