@@ -538,6 +538,23 @@ static int elf_add_symbol(struct elf *elf, struct symbol *sym)
 		entry = &sym->sec->symbol_list;
 	list_add(&sym->list, entry);
 
+	if (strstarts(sym->name, ".klp.sym"))
+		sym->klp = 1;
+
+	if (!sym->klp && !is_sec_sym(sym) && strstr(sym->name, ".cold")) {
+		sym->cold = 1;
+
+		/*
+		 * Clang doesn't mark cold subfunctions as STT_FUNC, which
+		 * breaks several objtool assumptions.  Fake it.
+		 *
+		 * Do this before demangling: demangle_name() only handles
+		 * functions and objects, so an STT_NOTYPE foo.llvm.<hash>.cold
+		 * would keep its TU-specific hash in the demangled name.
+		 */
+		sym->type = STT_FUNC;
+	}
+
 	sym->demangled_name = demangle_name(sym);
 	if (!sym->demangled_name)
 		return -1;
@@ -552,19 +569,6 @@ static int elf_add_symbol(struct elf *elf, struct symbol *sym)
 	     strstarts(sym->name, "__pi___pfx_") ||
 	     strstarts(sym->name, "__pi___cfi_")))
 		sym->prefix = 1;
-
-	if (strstarts(sym->name, ".klp.sym"))
-		sym->klp = 1;
-
-	if (!sym->klp && !is_sec_sym(sym) && strstr(sym->name, ".cold")) {
-		sym->cold = 1;
-
-		/*
-		 * Clang doesn't mark cold subfunctions as STT_FUNC, which
-		 * breaks several objtool assumptions.  Fake it.
-		 */
-		sym->type = STT_FUNC;
-	}
 
 	sym->pfunc = sym->cfunc = sym;
 
