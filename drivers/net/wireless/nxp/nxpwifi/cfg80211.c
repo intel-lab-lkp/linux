@@ -2970,7 +2970,8 @@ static int nxpwifi_get_coalesce_pkt_type(u8 *byte_seq)
 	if ((byte_seq[0] & 0x01) &&
 	    byte_seq[NXPWIFI_COALESCE_MAX_BYTESEQ] == 1)
 		return PACKET_TYPE_UNICAST;
-	else if (is_broadcast_ether_addr(byte_seq))
+	else if (!memcmp(byte_seq, "\xff\xff\xff\xff", 4) &&
+		 byte_seq[NXPWIFI_COALESCE_MAX_BYTESEQ] == 4)
 		return PACKET_TYPE_BROADCAST;
 	else if ((!memcmp(byte_seq, "\x33\x33", 2) &&
 		  byte_seq[NXPWIFI_COALESCE_MAX_BYTESEQ] == 2) ||
