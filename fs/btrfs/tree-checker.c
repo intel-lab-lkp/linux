@@ -1443,6 +1443,21 @@ static int check_root_item(struct extent_buffer *leaf, struct btrfs_key *key,
 			    btrfs_disk_key_objectid(&ri.drop_progress));
 		return -EUCLEAN;
 	}
+	/*
+	 * The recorded drop_level is the level of the node the progress key
+	 * was saved for, so it can never be larger than the level of the root
+	 * itself.  btrfs_drop_snapshot() walks down from the root level until
+	 * it reaches drop_level and would run past the bottom of the path
+	 * array (and merge_reloc_root() would look up a node that was never
+	 * read) if a corrupted root item asked for a deeper level.
+	 */
+	if (unlikely(btrfs_disk_key_objectid(&ri.drop_progress) != 0 &&
+		     btrfs_root_drop_level(&ri) > btrfs_root_level(&ri))) {
+		generic_err(leaf, slot,
+			    "invalid root drop_level %u larger than root level %u",
+			    btrfs_root_drop_level(&ri), btrfs_root_level(&ri));
+		return -EUCLEAN;
+	}
 
 	/* Flags check */
 	if (unlikely(btrfs_root_flags(&ri) & ~valid_root_flags)) {
