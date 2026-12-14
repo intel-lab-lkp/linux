@@ -541,8 +541,15 @@ virtio_transport_collapse_rx_queue(struct virtio_vsock_sock *vvs,
 				goto next;
 			}
 
+			/* The merged skb replaces charged ones, so charge it
+			 * too, to the context delivering the packet (for vhost,
+			 * the device owner). Failing is fine: the queue is
+			 * just left as it is.
+			 */
 			new_skb = virtio_vsock_alloc_linear_skb(alloc_size +
-					VIRTIO_VSOCK_SKB_HEADROOM, GFP_KERNEL);
+					VIRTIO_VSOCK_SKB_HEADROOM,
+					GFP_KERNEL_ACCOUNT | __GFP_NORETRY |
+					__GFP_NOWARN);
 			if (!new_skb)
 				break;
 
