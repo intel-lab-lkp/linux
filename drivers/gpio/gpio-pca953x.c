@@ -834,6 +834,12 @@ static void pca953x_irq_unmask(struct irq_data *d)
 	set_bit(hwirq, chip->irq_mask);
 }
 
+static bool pca953x_irq_is_level(struct pca953x_chip *chip, irq_hw_number_t hwirq)
+{
+	return test_bit(hwirq, chip->irq_trig_level_low) ||
+	       test_bit(hwirq, chip->irq_trig_level_high);
+}
+
 static int pca953x_irq_set_wake(struct irq_data *d, unsigned int on)
 {
 	struct gpio_chip *gc = irq_data_get_irq_chip_data(d);
@@ -1035,18 +1041,24 @@ static irqreturn_t pca953x_irq_handler(int irq, void *devid)
 	struct pca953x_chip *chip = devid;
 	struct gpio_chip *gc = &chip->gpio_chip;
 	DECLARE_BITMAP(pending, MAX_LINE);
+	bool handled = false;
+	bool rescan;
 	int level;
 	bool ret;
 
-	bitmap_zero(pending, MAX_LINE);
+	/* The chip only interrupts on input changes: rescan while a level stays enabled */
+	do {
+		bitmap_zero(pending, MAX_LINE);
+		rescan = false;
 
-	scoped_guard(mutex, &chip->i2c_lock)
-		ret = pca953x_irq_pending(chip, pending);
-	if (ret) {
-		ret = 0;
+		scoped_guard(mutex, &chip->i2c_lock)
+			ret = pca953x_irq_pending(chip, pending);
+		if (!ret)
+			break;
 
 		for_each_set_bit(level, pending, gc->ngpio) {
 			int nested_irq = irq_find_mapping(gc->irq.domain, level);
+			struct irq_data *d;
 
 			if (unlikely(nested_irq <= 0)) {
 				dev_warn_ratelimited(gc->parent, "unmapped interrupt %d\n", level);
@@ -1054,11 +1066,24 @@ static irqreturn_t pca953x_irq_handler(int irq, void *devid)
 			}
 
 			handle_nested_irq(nested_irq);
-			ret = 1;
-		}
-	}
+			handled = true;
 
-	return IRQ_RETVAL(ret);
+			if (!pca953x_irq_is_level(chip, level))
+				continue;
+
+			/* Unbinding frees the descriptor under RCU */
+			guard(rcu)();
+			d = irq_get_irq_data(nested_irq);
+			if (d && !irqd_irq_disabled(d))
+				rescan = true;
+		}
+
+		/* disable_irq() waits for this handler: leave the rest to resume */
+		if (irqd_irq_disabled(irq_get_irq_data(irq)))
+			break;
+	} while (rescan);
+
+	return IRQ_RETVAL(handled);
 }
 
 static int pca953x_irq_setup(struct pca953x_chip *chip, int irq_base)
@@ -1416,8 +1441,11 @@ static int pca953x_restore_context(struct pca953x_chip *chip)
 	}
 
 	/* Only once the IRQ thread can read the inputs */
-	if (chip->client->irq > 0)
+	if (chip->client->irq > 0) {
 		enable_irq(chip->client->irq);
+		/* For levels that stayed active */
+		irq_wake_thread(chip->client->irq, chip);
+	}
 
 	return 0;
 }
