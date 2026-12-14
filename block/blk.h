@@ -254,6 +254,22 @@ static inline unsigned int bio_split_alignment(struct bio *bio,
 	return lim->logical_block_size;
 }
 
+static inline unsigned int bvec_seg_gap(struct bio_vec *bvprv,
+					struct bio_vec *bv)
+{
+	return bv->bv_offset | (bvprv->bv_offset + bvprv->bv_len);
+}
+
+/* Integrity payloads in a single vector have one segment and no gaps */
+static inline void bip_set_single_seg(struct bio_integrity_payload *bip)
+{
+	struct bio_vec bv = mp_bvec_iter_bvec(bip->bip_vec, bip->bip_iter);
+
+	bip->bip_nr_segs = 1;
+	bip->bip_gap_bit = 0;
+	bip->bip_tail_bit = ffs(bv.bv_offset + bv.bv_len);
+}
+
 #ifdef CONFIG_BLK_DEV_INTEGRITY
 void blk_flush_integrity(void);
 void bio_integrity_free(struct bio *bio);
@@ -485,7 +501,7 @@ static inline struct bio *__bio_split_to_limits(struct bio *bio,
 			return bio_split_rw(bio, lim, nr_segs);
 		*nr_segs = 1;
 		if (bio_integrity(bio))
-			bio_integrity(bio)->bip_nr_segs = 1;
+			bip_set_single_seg(bio_integrity(bio));
 		return bio;
 	case REQ_OP_ZONE_APPEND:
 		return bio_split_zone_append(bio, lim, nr_segs);

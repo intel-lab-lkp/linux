@@ -88,8 +88,8 @@ void bio_integrity_alloc_buf(struct bio *bio, gfp_t gfp, bool zero_buffer)
 	}
 
 	bip->bip_vcnt = 1;
-	bip->bip_nr_segs = 1;
 	bip->bip_iter.bi_size = len;
+	bip_set_single_seg(bip);
 }
 
 void bio_integrity_free_buf(struct bio_integrity_payload *bip)
@@ -375,14 +375,15 @@ static bool bip_new_segment(struct request_queue *q, struct bio_vec *ivprv,
 }
 
 /*
- * Count the integrity segments of @bip, stopping once @max_segs is exceeded.
+ * Count the integrity segments of @bip, stopping once @max_segs is exceeded,
+ * and cache the gaps between them.
  * @bytes returns the payload length covered by the first @max_segs segments.
  */
 static unsigned int bip_count_segs(struct request_queue *q,
 		struct bio_integrity_payload *bip, unsigned int max_segs,
 		unsigned int *bytes)
 {
-	unsigned int segs = 0, seg_size = 0, len = 0;
+	unsigned int segs = 0, seg_size = 0, len = 0, gaps = 0;
 	struct bio_vec iv, ivprv;
 	struct bvec_iter iter;
 
@@ -392,11 +393,15 @@ static unsigned int bip_count_segs(struct request_queue *q,
 		} else {
 			if (++segs > max_segs)
 				break;
+			if (segs > 1)
+				gaps |= bvec_seg_gap(&ivprv, &iv);
 			seg_size = iv.bv_len;
 		}
 		len += iv.bv_len;
 		ivprv = iv;
 	}
+	bip->bip_gap_bit = ffs(gaps);
+	bip->bip_tail_bit = segs ? ffs(ivprv.bv_offset + ivprv.bv_len) : 0;
 	if (bytes)
 		*bytes = len;
 	return segs;

@@ -306,12 +306,6 @@ static bool bvec_split_segs(const struct queue_limits *lim,
 	return len > 0 || bv->bv_len > max_len;
 }
 
-static inline unsigned int bvec_seg_gap(struct bio_vec *bvprv,
-					struct bio_vec *bv)
-{
-	return bv->bv_offset | (bvprv->bv_offset + bvprv->bv_len);
-}
-
 static inline int bio_split_io_at_dmabuf(struct bio *bio,
 		const struct queue_limits *lim, unsigned *segs,
 		unsigned max_bytes, unsigned len_align_mask,

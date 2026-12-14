@@ -28,6 +28,8 @@ struct bio_integrity_payload {
 	unsigned short		bip_flags;	/* control flags */
 	u16			app_tag;	/* application tag value */
 	unsigned short		bip_nr_segs;	/* cached segment count or 0 */
+	u8			bip_gap_bit;	/* lowest bit of segment gaps */
+	u8			bip_tail_bit;	/* lowest bit of the end offset */
 
 	struct bio_vec		*bip_vec;
 };
