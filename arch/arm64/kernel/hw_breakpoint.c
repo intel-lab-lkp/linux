@@ -870,6 +870,45 @@ void do_watchpoint(unsigned long addr, unsigned long esr, struct pt_regs *regs)
 NOKPROBE_SYMBOL(do_watchpoint);
 
 /*
+ * Called whenever @task has finished stepping over an instruction for which
+ * we disabled break- and/or watchpoints.
+ * Returns true if the step was only to step over a breakpoint or watchpoint.
+ */
+static bool finish_user_step_over(struct task_struct *task)
+{
+	struct debug_info *debug_info = &task->thread.debug;
+	bool stepping_over = false;
+
+	if (debug_info->bps_disabled) {
+		debug_info->bps_disabled = 0;
+		if (task == current)
+			toggle_bp_registers(AARCH64_DBG_REG_BCR,
+					    DBG_ACTIVE_EL0, 1);
+		stepping_over = true;
+	}
+
+	if (debug_info->wps_disabled) {
+		debug_info->wps_disabled = 0;
+		if (task == current)
+			toggle_bp_registers(AARCH64_DBG_REG_WCR,
+					    DBG_ACTIVE_EL0, 1);
+		stepping_over = true;
+	}
+
+	if (!stepping_over)
+		return false;
+
+	if (debug_info->suspended_step) {
+		debug_info->suspended_step = 0;
+		return false;
+	}
+
+	user_disable_single_step(task);
+	return true;
+}
+NOKPROBE_SYMBOL(finish_user_step_over);
+
+/*
  * Handle single-step exception.
  */
 bool try_step_suspended_breakpoints(struct pt_regs *regs)
@@ -884,27 +923,7 @@ bool try_step_suspended_breakpoints(struct pt_regs *regs)
 	 * false if we need to handle a single-step.
 	 */
 	if (user_mode(regs)) {
-		if (debug_info->bps_disabled) {
-			debug_info->bps_disabled = 0;
-			toggle_bp_registers(AARCH64_DBG_REG_BCR, DBG_ACTIVE_EL0, 1);
-			handled_exception = true;
-		}
-
-		if (debug_info->wps_disabled) {
-			debug_info->wps_disabled = 0;
-			toggle_bp_registers(AARCH64_DBG_REG_WCR, DBG_ACTIVE_EL0, 1);
-			handled_exception = true;
-		}
-
-		if (handled_exception) {
-			if (debug_info->suspended_step) {
-				debug_info->suspended_step = 0;
-				/* Allow exception handling to fall-through. */
-				handled_exception = false;
-			} else {
-				user_disable_single_step(current);
-			}
-		}
+		handled_exception = finish_user_step_over(current);
 	} else if (*kernel_step != ARM_KERNEL_STEP_NONE) {
 		toggle_bp_registers(AARCH64_DBG_REG_BCR, DBG_ACTIVE_EL1, 1);
 		toggle_bp_registers(AARCH64_DBG_REG_WCR, DBG_ACTIVE_EL1, 1);
