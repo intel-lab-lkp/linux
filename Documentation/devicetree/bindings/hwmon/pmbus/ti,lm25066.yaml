@@ -53,6 +53,15 @@ properties:
       the DEVICE_SETUP register.
       - "low": maps to 25 mV (LM25066) or 26 mV (LM5064, LM5066, LM5066i)
       - "high": maps to 46 mV (LM25066) or 50 mV (LM5064, LM5066, LM5066i)
+
+      The current limit setting also selects the conversion coefficients
+      used for the current and power telemetry. The CL pin state can not be
+      read back, so when this property is absent the default state of the CL
+      pin is assumed, which is the setting a cleared DEVICE_SETUP current
+      limit bit selects. Note that this is the 25 mV setting on the LM25066
+      and the 50 mV one on the LM5064, LM5066 and LM5066i. Boards which strap
+      CL for the other setting have to describe it with this property,
+      otherwise the reported current and power values are wrong.
     $ref: /schemas/types.yaml#/definitions/string
     enum:
       - low
