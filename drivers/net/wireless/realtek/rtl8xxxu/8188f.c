@@ -709,7 +709,11 @@ static int rtl8188fu_parse_efuse(struct rtl8xxxu_priv *priv)
 	if (efuse->rtl_id != cpu_to_le16(0x8129))
 		return -EINVAL;
 
-	ether_addr_copy(priv->mac_addr, efuse->mac_addr);
+	/* SDIO devices store the mac address at a different location */
+	if (priv->udev)
+		ether_addr_copy(priv->mac_addr, efuse->mac_addr);
+	else
+		ether_addr_copy(priv->mac_addr, efuse->mac_addr_sdio);
 
 	memcpy(priv->cck_tx_power_index_A, efuse->tx_power_index_A.cck_base,
 	       sizeof(efuse->tx_power_index_A.cck_base));

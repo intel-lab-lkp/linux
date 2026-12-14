@@ -1202,9 +1202,11 @@ struct rtl8188fu_efuse {
 	u8 vendor_name[7];
 	u8 res9[2];
 	u8 device_name[7];		/* 0xe8 */
-	u8 res10[0x41];
+	u8 res10[0x2b];
+	u8 mac_addr_sdio[ETH_ALEN];	/* 0x11A */
+	u8 res11[0x10];
 	u8 unknown[0x0d];		/* 0x130 */
-	u8 res11[0xc3];
+	u8 res12[0xc3];
 };
 
 struct rtl8188eu_efuse {
