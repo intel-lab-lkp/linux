@@ -103,6 +103,7 @@ struct gaokun_ucsi_port {
 	u16 svid;
 	u8 hpd_state;
 	u8 hpd_irq;
+	bool hpd_connected;
 };
 
 struct gaokun_ucsi {
@@ -326,12 +327,17 @@ static void gaokun_ucsi_handle_usb_mode(struct gaokun_ucsi_port *port)
 	if (ret)
 		dev_err(uec->dev, "failed to set mux %d\n", ret);
 
-	/* UCSI callback .connector_status() have set orientation */
-	if (port->bridge && port->svid == USB_TYPEC_DP_SID)
+	/* A physical detach can clear the DP SVID together with HPD. */
+	if (port->bridge &&
+	    (port->svid == USB_TYPEC_DP_SID ||
+	     (port->hpd_connected && port->ccx == USBC_CCX_NONE &&
+	      port->mux == USBC_MUX_NONE && !port->hpd_state))) {
+		port->hpd_connected = port->hpd_state;
 		drm_aux_hpd_bridge_notify(&port->bridge->dev,
 					  port->hpd_state ?
 					  connector_status_connected :
 					  connector_status_disconnected);
+	}
 
 	gaokun_ec_ucsi_write_pan_ack(uec->ec, BIT(idx));
 }
