@@ -4608,6 +4608,15 @@ static int intel_ddi_compute_config(struct intel_atomic_state *state,
 	if (ret)
 		return ret;
 
+	/*
+	 * TODO: The Type-C mode is only checked at atomic check time, so if it
+	 * changes before the link is enabled, the tiles could briefly end up
+	 * on different PLLs.
+	 */
+	if (intel_pipelock_connector_possible(to_intel_connector(conn_state->connector)))
+		pipe_config->pipelock.tbt_alt_mode =
+			intel_tc_port_link_in_tbt_alt_mode(enc_to_dig_port(encoder));
+
 	if (display->platform.haswell && crtc->pipe == PIPE_A &&
 	    pipe_config->cpu_transcoder == TRANSCODER_EDP)
 		pipe_config->pfit.force_thru =

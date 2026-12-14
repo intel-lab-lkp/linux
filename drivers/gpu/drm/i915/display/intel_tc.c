@@ -1936,6 +1936,29 @@ void intel_tc_port_unlock(struct intel_digital_port *dig_port)
 	mutex_unlock(&tc->lock);
 }
 
+/**
+ * intel_tc_port_link_in_tbt_alt_mode - check if a link on the port would use TBT-alt mode
+ * @dig_port: digital port
+ *
+ * Unlike intel_tc_port_in_tbt_alt_mode() this returns the mode a link enabled
+ * now would use: the target mode from the HPD live status. The PHY isn't
+ * touched, so this can be used from atomic check.
+ */
+bool intel_tc_port_link_in_tbt_alt_mode(struct intel_digital_port *dig_port)
+{
+	struct intel_tc_port *tc = to_tc_port(dig_port);
+	enum tc_port_mode mode;
+
+	if (!intel_encoder_is_tc(&dig_port->base))
+		return false;
+
+	mutex_lock(&tc->lock);
+	mode = tc_phy_get_target_mode(tc);
+	mutex_unlock(&tc->lock);
+
+	return mode == TC_PORT_TBT_ALT;
+}
+
 bool intel_tc_port_ref_held(struct intel_digital_port *dig_port)
 {
 	struct intel_tc_port *tc = to_tc_port(dig_port);
