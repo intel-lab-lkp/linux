@@ -45,6 +45,9 @@
 #define TH_1520_MBOX_ICU_CPU2 2 /* 906 */
 #define TH_1520_MBOX_ICU_CPU3 3 /* 910R */
 
+#define A210_MBOX_ICU_AON 0
+#define A210_MBOX_ICU_AP 1
+
 #ifdef CONFIG_PM_SLEEP
 /* store MBOX context across system-wide suspend/resume transitions */
 struct th1520_mbox_context {
@@ -557,8 +560,13 @@ static const struct th1520_mbox_driver_data th1520_c910t_data = {
 	.idx = TH_1520_MBOX_ICU_KERNEL_CPU0,
 };
 
+static const struct th1520_mbox_driver_data a210_ap_data = {
+	.idx = A210_MBOX_ICU_AP,
+};
+
 static const struct of_device_id th1520_mbox_dt_ids[] = {
 	{ .compatible = "thead,th1520-mbox", .data = &th1520_c910t_data },
+	{ .compatible = "zhihe,a210-mbox-ap", .data = &a210_ap_data },
 	{}
 };
 MODULE_DEVICE_TABLE(of, th1520_mbox_dt_ids);
