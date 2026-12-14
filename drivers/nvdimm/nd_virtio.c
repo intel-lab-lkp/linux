@@ -38,7 +38,7 @@ static bool virtio_pmem_req_done(struct virtio_pmem_request *req)
 
 static void virtio_pmem_complete_err(struct virtio_pmem_request *req)
 {
-	req->resp.ret = cpu_to_le32(1);
+	req->resp.ret = cpu_to_le32(VIRTIO_PMEM_RESP_TYPE_EIO);
 	virtio_pmem_signal_done(req);
 }
 
@@ -128,7 +128,7 @@ void virtio_pmem_host_ack(struct virtqueue *vq)
 	while ((req_data = virtqueue_get_buf(vq, &len)) != NULL) {
 		virtio_pmem_clear_inflight(vpmem, req_data);
 		virtio_pmem_wake_one_waiter(vpmem);
-		if (READ_ONCE(vpmem->broken))
+		if (READ_ONCE(vpmem->broken) || len < sizeof(req_data->resp))
 			virtio_pmem_complete_err(req_data);
 		else
 			virtio_pmem_signal_done(req_data);
@@ -137,6 +137,22 @@ void virtio_pmem_host_ack(struct virtqueue *vq)
 	spin_unlock_irqrestore(&vpmem->pmem_lock, flags);
 }
 EXPORT_SYMBOL_GPL(virtio_pmem_host_ack);
+
+/* Translate a VIRTIO_PMEM_RESP_TYPE_* wire status into an errno. */
+static int virtio_pmem_resp_to_errno(u32 ret)
+{
+	switch (ret) {
+	case VIRTIO_PMEM_RESP_TYPE_OK:
+		return 0;
+	case VIRTIO_PMEM_RESP_TYPE_EINVAL:
+		return -EINVAL;
+	case VIRTIO_PMEM_RESP_TYPE_ENOTSUP:
+		return -EOPNOTSUPP;
+	case VIRTIO_PMEM_RESP_TYPE_EIO:
+	default:
+		return -EIO;
+	}
+}
 
 /*
  * Submit one request buffer to the device and wait for the host to complete
@@ -281,6 +297,67 @@ static int virtio_pmem_flush(struct nd_region *nd_region)
 		return err;
 	return status ? -EIO : 0;
 }
+
+struct virtio_pmem_discard_request {
+	struct virtio_pmem_request base;
+	struct virtio_pmem_discard_req dreq;
+};
+
+/* virtio_pmem_req_release() frees the allocation through &base */
+static_assert(offsetof(struct virtio_pmem_discard_request, base) == 0);
+
+/**
+ * virtio_pmem_discard - ask the host to release the backing of ranges
+ * @nd_region: region created by virtio_pmem_probe()
+ * @ranges: physical address ranges (inclusive end), validated by
+ *          nvdimm_discard()
+ * @nr: number of ranges
+ *
+ * Sends the ranges in requests of at most vpmem->max_discard_extents
+ * extents.  The host releases all extents of a request, or none if it
+ * rejects one, before completing it; the ranges then read back as zeroes.
+ * A failure leaves the requests sent before it applied.
+ *
+ * Return: 0 on success, -ENOMEM, or the error reported by the host.
+ */
+int virtio_pmem_discard(struct nd_region *nd_region, const struct range *ranges,
+			unsigned int nr)
+{
+	struct virtio_device *vdev = nd_region->provider_data;
+	struct virtio_pmem *vpmem = vdev->priv;
+	struct virtio_pmem_discard_request *vreq;
+	unsigned int i, chunk;
+	u32 status;
+	int err;
+
+	for (; nr; ranges += chunk, nr -= chunk) {
+		chunk = min(nr, vpmem->max_discard_extents);
+		vreq = kzalloc(struct_size(vreq, dreq.extents, chunk),
+			       GFP_NOIO);
+		if (!vreq)
+			return -ENOMEM;
+
+		vreq->dreq.type = cpu_to_le32(VIRTIO_PMEM_REQ_TYPE_DISCARD);
+		vreq->dreq.count = cpu_to_le16(chunk);
+		for (i = 0; i < chunk; i++) {
+			vreq->dreq.extents[i].offset =
+				cpu_to_le64(ranges[i].start - vpmem->start);
+			vreq->dreq.extents[i].len =
+				cpu_to_le64(range_len(&ranges[i]));
+		}
+
+		err = virtio_pmem_submit(vpmem, &vreq->base, &vreq->dreq,
+					 struct_size(&vreq->dreq, extents,
+						     chunk), &status);
+		if (err)
+			return err;
+		err = virtio_pmem_resp_to_errno(status);
+		if (err)
+			return err;
+	}
+	return 0;
+}
+EXPORT_SYMBOL_GPL(virtio_pmem_discard);
 
 static void virtio_pmem_flush_work(struct work_struct *work)
 {

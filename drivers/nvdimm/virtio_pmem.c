@@ -45,9 +45,22 @@ static void virtio_pmem_del_vqs(struct virtio_pmem *vpmem)
 	vpmem->req_vq = NULL;
 }
 
+/* Read the discard parameters; false if the device advertises unusable ones */
+static bool virtio_pmem_discard_config(struct virtio_device *vdev,
+				       u64 *granularity, u32 *max_extents)
+{
+	virtio_cread_le(vdev, struct virtio_pmem_config, discard_granularity,
+			granularity);
+	virtio_cread_le(vdev, struct virtio_pmem_config, max_discard_extents,
+			max_extents);
+	return nvdimm_discard_granularity_valid(*granularity) && *max_extents;
+}
+
 static int virtio_pmem_validate(struct virtio_device *vdev)
 {
 	struct virtio_shm_region shm_reg;
+	u64 granularity;
+	u32 max_extents;
 
 	if (virtio_has_feature(vdev, VIRTIO_PMEM_F_SHMEM_REGION) &&
 		!virtio_get_shm_region(vdev, &shm_reg, (u8)VIRTIO_PMEM_SHMEM_REGION_ID)
@@ -55,6 +68,13 @@ static int virtio_pmem_validate(struct virtio_device *vdev)
 		dev_notice(&vdev->dev, "failed to get shared memory region %d\n",
 				VIRTIO_PMEM_SHMEM_REGION_ID);
 		__virtio_clear_bit(vdev, VIRTIO_PMEM_F_SHMEM_REGION);
+	}
+	if (virtio_has_feature(vdev, VIRTIO_PMEM_F_DISCARD) &&
+	    (!vdev->config->get ||
+	     !virtio_pmem_discard_config(vdev, &granularity, &max_extents))) {
+		dev_notice(&vdev->dev,
+			   "invalid discard config, disabling discard\n");
+		__virtio_clear_bit(vdev, VIRTIO_PMEM_F_DISCARD);
 	}
 	return 0;
 }
@@ -66,6 +86,8 @@ static int virtio_pmem_probe(struct virtio_device *vdev)
 	struct virtio_pmem *vpmem;
 	struct resource res;
 	struct virtio_shm_region shm_reg;
+	u64 granularity;
+	u32 max_extents;
 	int err = 0;
 
 	if (!vdev->config->get) {
@@ -133,6 +155,14 @@ static int virtio_pmem_probe(struct virtio_device *vdev)
 	}
 
 	ndr_desc.flush = async_pmem_flush;
+	/* The config is read again here, so it is checked again */
+	if (virtio_has_feature(vdev, VIRTIO_PMEM_F_DISCARD) &&
+	    virtio_pmem_discard_config(vdev, &granularity, &max_extents)) {
+		vpmem->max_discard_extents =
+			min_t(u32, max_extents, ND_DISCARD_MAX_RANGES);
+		ndr_desc.discard = virtio_pmem_discard;
+		ndr_desc.discard_granularity = granularity;
+	}
 	ndr_desc.provider_data = vdev;
 	set_bit(ND_REGION_PAGEMAP, &ndr_desc.flags);
 	set_bit(ND_REGION_ASYNC, &ndr_desc.flags);
@@ -219,6 +249,7 @@ static int virtio_pmem_restore(struct virtio_device *vdev)
 
 static unsigned int features[] = {
 	VIRTIO_PMEM_F_SHMEM_REGION,
+	VIRTIO_PMEM_F_DISCARD,
 };
 
 static struct virtio_driver virtio_pmem_driver = {
