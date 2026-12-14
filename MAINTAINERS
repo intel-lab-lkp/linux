@@ -9777,6 +9777,15 @@ L:	linux-edac@vger.kernel.org
 S:	Maintained
 F:	drivers/edac/qcom_edac.c
 
+EDAC-RISCV-RERI
+M:	Lianfeng Ouyang <lianfeng.ouyang@starfivetech.com>
+L:	linux-edac@vger.kernel.org
+L:	linux-riscv@lists.infradead.org
+S:	Supported
+F:	Documentation/ABI/testing/sysfs-devices-edac-riscv-reri
+F:	Documentation/devicetree/bindings/edac/riscv,reri.yaml
+F:	drivers/edac/riscv_reri_edac.c
+
 EDAC-SBRIDGE
 M:	Tony Luck <tony.luck@intel.com>
 R:	Qiuxu Zhuo <qzhuo@nvidia.com>

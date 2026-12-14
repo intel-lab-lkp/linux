@@ -1,0 +1,8 @@
+What:		/sys/devices/system/edac/reri-<bank>/reri-<bank>0/<bank><N>/name
+Date:		December 2026
+KernelVersion:	7.5
+Contact:	linux-edac@vger.kernel.org
+Description:	(RO) Name of the error source that is wired to error record
+		<N> of the RISC-V RERI error bank <bank>, as given by the
+		"riscv,record-names" property of the device tree node of the
+		error bank.
