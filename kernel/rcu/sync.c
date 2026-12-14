@@ -88,6 +88,26 @@ static void rcu_sync_func(struct rcu_head *rhp)
 }
 
 /**
+ * rcu_sync_enter_nowait() - Start forcing readers onto slowpath
+ * @rsp: Pointer to rcu_sync structure to use for synchronization
+ *
+ * Like rcu_sync_enter(), but start the grace period in the background
+ * instead of waiting for it, so that a later rcu_sync_enter() finds it
+ * already elapsed or in flight. Pair with rcu_sync_exit().
+ */
+void rcu_sync_enter_nowait(struct rcu_sync *rsp)
+{
+	spin_lock_irq(&rsp->rss_lock);
+	if (rsp->gp_state == GP_IDLE) {
+		WRITE_ONCE(rsp->gp_state, GP_ENTER);
+		WARN_ON_ONCE(rsp->gp_count);
+		rcu_sync_call(rsp);
+	}
+	rsp->gp_count++;
+	spin_unlock_irq(&rsp->rss_lock);
+}
+
+/**
  * rcu_sync_enter() - Force readers onto slowpath
  * @rsp: Pointer to rcu_sync structure to use for synchronization
  *
