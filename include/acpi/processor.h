@@ -339,7 +339,7 @@ static inline void acpi_processor_ppc_has_changed(struct acpi_processor *pr,
 								int event_flag)
 {
 	static unsigned int printout = 1;
-	if (printout) {
+	if (event_flag && printout) {
 		printk(KERN_WARNING
 		       "Warning: Processor Platform Limit event detected, but not handled.\n");
 		printk(KERN_WARNING
