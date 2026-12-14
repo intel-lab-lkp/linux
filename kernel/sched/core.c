@@ -3209,6 +3209,18 @@ static int __set_cpus_allowed_ptr_locked(struct task_struct *p,
 	}
 
 	/*
+	 * sched_setaffinity() read the policy with no lock, and did not
+	 * wait for a cpuset attach. If @p is a deadline task now, return
+	 * -EAGAIN, so that the caller waits and tries again. Return before
+	 * the swap of user_cpus_ptr, so that the caller can pass the same
+	 * user_mask again.
+	 */
+	if ((ctx->flags & SCA_DL_NOWAIT) && task_has_dl_policy(p)) {
+		ret = -EAGAIN;
+		goto out;
+	}
+
+	/*
 	 * Check under the same lock that __sched_setscheduler() holds for
 	 * its admission test, so that p cannot become SCHED_DEADLINE
 	 * between this check and the mask update below.

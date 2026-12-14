@@ -1294,10 +1294,13 @@ int __sched_setaffinity(struct task_struct *p, struct affinity_context *ctx)
 
 	cpuset_cpus_allowed(p, cpus_allowed);
 	if (!cpumask_subset(new_mask, cpus_allowed)) {
+		bool locked = false;
+
 		/*
 		 * We must have raced with a concurrent cpuset update.
 		 * Just reset the cpumask to the cpuset's cpus_allowed.
 		 */
+retry:
 		cpumask_copy(new_mask, cpus_allowed);
 
 		/*
@@ -1321,7 +1324,24 @@ int __sched_setaffinity(struct task_struct *p, struct affinity_context *ctx)
 		 * cpuset_update_tasks_cpumask() sets it on a deadline task.
 		 */
 		ctx->flags &= ~SCA_DL_CHECK;
-		__set_cpus_allowed_ptr(p, ctx);
+		/*
+		 * Keep SCA_DL_NOWAIT, so that a task of another policy does
+		 * not wait. -EAGAIN means that sched_setattr() made @p a
+		 * deadline task after the first call. Then wait for a cpuset
+		 * attach, and try again. The attach can move @p, so read the
+		 * cpuset mask again. No signal ends the wait: the first call
+		 * set a mask outside the cpuset, and this call must bring it
+		 * back.
+		 */
+		if (__set_cpus_allowed_ptr(p, ctx) == -EAGAIN) {
+			ctx->flags &= ~SCA_DL_NOWAIT;
+			cpuset_lock_no_attach(false);
+			locked = true;
+			cpuset_cpus_allowed(p, cpus_allowed);
+			goto retry;
+		}
+		if (locked)
+			cpuset_unlock();
 		retval = -EINVAL;
 	}
 
@@ -1337,6 +1357,7 @@ long sched_setaffinity(pid_t pid, const struct cpumask *in_mask)
 	struct affinity_context ac;
 	struct cpumask *user_mask;
 	int retval;
+	bool dl = false;
 
 	CLASS(find_get_task, p)(pid);
 	if (!p)
@@ -1366,13 +1387,36 @@ long sched_setaffinity(pid_t pid, const struct cpumask *in_mask)
 		return -ENOMEM;
 	}
 
-	ac = (struct affinity_context){
-		.new_mask  = in_mask,
-		.user_mask = user_mask,
-		.flags     = SCA_USER,
-	};
-
-	retval = __sched_setaffinity(p, &ac);
+	/*
+	 * Wait for a cpuset attach in progress before changing the affinity
+	 * of a deadline task, as a policy change does. The wait is for any
+	 * attach, not only one of @p, so a fatal signal ends it.
+	 *
+	 * The policy is read here with no lock. If sched_setattr() makes @p
+	 * a deadline task after this, SCA_DL_NOWAIT makes
+	 * __set_cpus_allowed_ptr_locked() return -EAGAIN. Then try again,
+	 * with the waits of a deadline task whatever the policy. So a thread
+	 * that keeps changing the policy cannot make the loop run forever.
+	 */
+	for (;;) {
+		dl = dl || dl_policy(READ_ONCE(p->policy));
+		ac = (struct affinity_context){
+			.new_mask  = in_mask,
+			.user_mask = user_mask,
+			.flags     = SCA_USER | (dl ? 0 : SCA_DL_NOWAIT),
+		};
+		if (dl) {
+			retval = cpuset_lock_no_attach(true);
+			if (retval)
+				break;
+		}
+		retval = __sched_setaffinity(p, &ac);
+		if (dl)
+			cpuset_unlock();
+		if (dl || retval != -EAGAIN)
+			break;
+		dl = true;
+	}
 	kfree(ac.user_mask);
 
 	return retval;
