@@ -164,6 +164,13 @@ static bool ha_verify_constraint(struct ha_monitor *ha_mon,
 				 enum events event,
 				 enum states next_state,
 				 u64 time_ns);
+#if HA_TIMER_TYPE != HA_TIMER_NONE
+static inline bool ha_verify_invariants(struct ha_monitor *ha_mon,
+					enum states curr_state,
+					enum events event,
+					enum states next_state,
+					u64 time_ns);
+#endif
 
 /*
  * ha_monitor_reset_all_stored - reset all environment variables in the monitor
@@ -186,7 +193,8 @@ static inline void ha_monitor_init_env(struct da_monitor *da_mon)
 	struct ha_monitor *ha_mon = to_ha_monitor(da_mon);
 
 	ha_monitor_reset_all_stored(ha_mon);
-	ha_setup_timer(ha_mon);
+	if (!da_monitor_started(da_mon))
+		ha_setup_timer(ha_mon);
 }
 
 /*
@@ -201,7 +209,7 @@ static inline void ha_monitor_reset_env(struct da_monitor *da_mon)
 {
 	struct ha_monitor *ha_mon = to_ha_monitor(da_mon);
 
-	if (likely(da_monitoring(da_mon)))
+	if (likely(da_monitor_started(da_mon)))
 		ha_cancel_timer(ha_mon);
 }
 
@@ -249,7 +257,8 @@ static void ha_handle_sched_process_exit(void *data, struct task_struct *p,
 {
 	struct da_monitor *da_mon = da_get_monitor(p);
 
-	if (likely(da_monitoring(da_mon))) {
+	WRITE_ONCE(da_mon->dead, true);
+	if (likely(da_monitor_started(da_mon))) {
 		da_monitor_reset(da_mon);
 		ha_cancel_timer_sync(to_ha_monitor(da_mon));
 	}
@@ -293,6 +302,21 @@ static bool ha_monitor_handle_constraint(struct da_monitor *da_mon,
 	return false;
 }
 
+/* A timer can outlive the session that armed it. */
+#if HA_TIMER_TYPE != HA_TIMER_NONE
+static inline bool ha_timer_stale(struct ha_monitor *ha_mon,
+				  enum states state, u64 time_ns)
+{
+	return ha_verify_invariants(ha_mon, state, EVENT_NONE, state, time_ns);
+}
+#else
+static inline bool ha_timer_stale(struct ha_monitor *ha_mon,
+				  enum states state, u64 time_ns)
+{
+	return false;
+}
+#endif
+
 /*
  * __ha_monitor_timer_callback - generic callback representation
  *
@@ -317,6 +341,8 @@ static inline void __ha_monitor_timer_callback(struct ha_monitor *ha_mon)
 		return;
 
 	time_ns = ha_get_ns();
+	if (ha_timer_stale(ha_mon, curr_state, time_ns))
+		return;
 	ha_get_env_string(&env_string, ha_mon, time_ns);
 	ha_react(curr_state, EVENT_NONE, env_string.buffer);
 	ha_trace_error_env(ha_mon, model_get_state_name(curr_state),

@@ -33,6 +33,8 @@ typedef unsigned int da_state_t;
  */
 struct da_monitor {
 	bool		monitoring;
+	bool		started;
+	bool		dead;
 	da_state_t	curr_state;
 };
 
