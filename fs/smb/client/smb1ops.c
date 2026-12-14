@@ -1256,9 +1256,18 @@ static struct reparse_data_buffer *cifs_get_reparse_point_buffer(const struct kv
 								 u32 *plen)
 {
 	TRANSACT_IOCTL_RSP *io = rsp_iov->iov_base;
-	*plen = le16_to_cpu(io->ByteCount);
-	return (struct reparse_data_buffer *)((__u8 *)&io->hdr.Protocol +
-					      le32_to_cpu(io->DataOffset));
+	u32 offset = le32_to_cpu(io->DataOffset);
+	u32 len = le16_to_cpu(io->ByteCount);
+
+	/*
+	 * ByteCount covers the data area including any padding, so it can be
+	 * larger than what is left after DataOffset in the received response.
+	 * Clamp it so the reparse parser cannot read beyond the response.
+	 */
+	if (offset < rsp_iov->iov_len && len > rsp_iov->iov_len - offset)
+		len = rsp_iov->iov_len - offset;
+	*plen = len;
+	return (struct reparse_data_buffer *)((__u8 *)&io->hdr.Protocol + offset);
 }
 
 static bool
