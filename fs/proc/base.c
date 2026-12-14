@@ -2621,15 +2621,24 @@ struct timers_private {
 	struct pid		*pid;
 	struct task_struct	*task;
 	struct pid_namespace	*ns;
+	u64			*exec_id;
 };
 
 static void *timers_start(struct seq_file *m, loff_t *pos)
 {
 	struct timers_private *tp = m->private;
+	int err;
 
 	tp->task = get_pid_task(tp->pid, PIDTYPE_PID);
 	if (!tp->task)
 		return ERR_PTR(-ESRCH);
+
+	err = proc_exec_id_lock(m->file, tp->task, tp->exec_id);
+	if (err) {
+		put_task_struct(tp->task);
+		tp->task = NULL;
+		return ERR_PTR(err);
+	}
 
 	rcu_read_lock();
 	return seq_hlist_start_rcu(&tp->task->signal->posix_timers, *pos);
@@ -2647,9 +2656,10 @@ static void timers_stop(struct seq_file *m, void *v)
 	struct timers_private *tp = m->private;
 
 	if (tp->task) {
+		rcu_read_unlock();
+		proc_exec_id_unlock(tp->task);
 		put_task_struct(tp->task);
 		tp->task = NULL;
-		rcu_read_unlock();
 	}
 }
 
@@ -2695,7 +2705,11 @@ static const struct seq_operations proc_timers_seq_ops = {
 
 static int proc_timers_open(struct inode *inode, struct file *file)
 {
+	u64 *exec_id __free(kfree) = proc_exec_id_open(inode, file);
 	struct timers_private *tp;
+
+	if (IS_ERR(exec_id))
+		return PTR_ERR(exec_id);
 
 	tp = __seq_open_private(file, &proc_timers_seq_ops,
 			sizeof(struct timers_private));
@@ -2704,14 +2718,24 @@ static int proc_timers_open(struct inode *inode, struct file *file)
 
 	tp->pid = proc_pid(inode);
 	tp->ns = proc_pid_ns(inode->i_sb);
+	tp->exec_id = no_free_ptr(exec_id);
 	return 0;
+}
+
+static int proc_timers_release(struct inode *inode, struct file *file)
+{
+	struct seq_file *m = file->private_data;
+	struct timers_private *tp = m->private;
+
+	kfree(tp->exec_id);
+	return seq_release_private(inode, file);
 }
 
 static const struct file_operations proc_timers_operations = {
 	.open		= proc_timers_open,
 	.read		= seq_read,
 	.llseek		= seq_lseek,
-	.release	= seq_release_private,
+	.release	= proc_timers_release,
 };
 #endif
 
