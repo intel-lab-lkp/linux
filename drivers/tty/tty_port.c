@@ -632,9 +632,9 @@ static void tty_port_drain_delay(struct tty_port *port, struct tty_struct *tty)
  * @filp: passed file pointer
  *
  * Decrements and checks open count. Flushes the port if this is the last
- * close. That means, dropping the data from the outpu buffer on the device and
- * waiting for sending logic to finish. The rest of close handling is performed
- * in tty_port_close_end().
+ * close. That means, dropping the data from the output buffer on the device
+ * and waiting for sending logic to finish. Releases the line discipline. The
+ * rest of close handling is performed in tty_port_close_end().
  *
  * Locking: Caller holds tty lock.
  *
@@ -673,8 +673,11 @@ int tty_port_close_start(struct tty_port *port,
 		if (port->drain_delay)
 			tty_port_drain_delay(port, tty);
 	}
-	/* Flush the ldisc buffering */
-	tty_ldisc_flush(tty);
+
+	/* Release the ldisc */
+	tty_ldisc_release(tty);
+
+	tty->closing = 0;
 
 	/* Report to caller this is the last port reference */
 	return 1;
@@ -687,8 +690,8 @@ EXPORT_SYMBOL(tty_port_close_start);
  * @tty: tty being closed
  *
  * This is a continuation of the first part: tty_port_close_start(). This
- * should be called after turning off the device. It flushes the data from the
- * line discipline and delays the close by @port->close_delay.
+ * should be called after turning off the device. It flushes the tty port
+ * buffers and delays the close by @port->close_delay.
  *
  * Locking: Caller holds tty lock.
  */
@@ -696,8 +699,7 @@ void tty_port_close_end(struct tty_port *port, struct tty_struct *tty)
 {
 	unsigned long flags;
 
-	tty_ldisc_flush(tty);
-	tty->closing = 0;
+	tty_buffer_flush(tty, NULL);
 
 	spin_lock_irqsave(&port->lock, flags);
 
