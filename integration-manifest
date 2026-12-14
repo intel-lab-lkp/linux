@@ -1,0 +1,46 @@
+drm drm-fixes 0c2bc7e77f8a46125d6da37a048612fe7dd4be24
+	Linux 7.4-rc7
+drm-misc drm-misc-fixes 91c6675cf1b62b61fcdf3f9c245857e1dbb7a135
+	drm/bridge: ite-it66121: fix silent probe regression due to reset timing
+drm-rust drm-rust-fixes 6628e7d4c6b25c8d18f1345e3a20d21829aae7e4
+	Linux 7.4-rc1
+drm-intel drm-intel-fixes cdf370cd9feb6407fd05af9b7161e6c931d3ba8d
+	drm/i915/perf: Remove sysfs group on OA config idr_alloc() failure
+drm-xe drm-xe-fixes 705ecb07a5fa51b70b6abba800817daebe93571c
+	drm/xe/pm: update the platforms supported for PM PME
+drm-amdgpu drm-amdgpu-fixes 8e81983738d6f3a494e0a7c7b2687f0e3b7ab1cd
+	drm/amdgpu: run prepare-phase eviction for hibernation on APUs
+drm drm-next 43e52d5ab5d7e8ef6919de6e02f666e9716cdd01
+	Merge tag 'drm-misc-next-2026-12-12' of https://gitlab.freedesktop.org/drm/misc/kernel into drm-next
+drm-misc drm-misc-next-fixes 9a96e169c9267af918d28fb291df948d83112807
+	drm/panthor: Move cache-flush after UPDATE(UNMAPPED)
+drm-rust drm-rust-next-fixes a4c8dd96fdb1fce27ca86bbf060b4f0706393be4
+	nova-core: only bind to GPUs when explicitly requested
+drm-intel drm-intel-next-fixes 6628e7d4c6b25c8d18f1345e3a20d21829aae7e4
+	Linux 7.4-rc1
+drm-xe drm-xe-next-fixes 0305271b007d331df4ca0a60ce864aa31bee472f
+	drm/xe/cri: Drop force_probe requirement
+drm-amdgpu drm-amdgpu-next-fixes fbb201890156e04b062c4488d1b500de52367684
+	drm/amd/display: refresh cached HDMI FreeSync state
+drm-rust for-linux-next a4c8dd96fdb1fce27ca86bbf060b4f0706393be4
+	nova-core: only bind to GPUs when explicitly requested
+drm-misc drm-misc-next 23a2cb3f31a6ce404d389cece9c48111793e67c3
+	drm/panel: novatek-nt36672a: Make use of prepare_prev_first
+drm-rust drm-rust-next a419016dfb5419993790b900be28ab9ef88b601e
+	drm/tyr: unmap regions out-of-sync with gpuvm
+drm-intel drm-intel-next 9d7671a1aa63e3b9832013016faf2d3c1d3093a4
+	drm/xe/display: reduce intel_display_core.h include to intel_display_power.h
+drm-intel drm-intel-gt-next 508ef3a1c389c1e24eb9a96d673bc09297527d2c
+	drm/i915/perf: Remove sysfs group on OA config idr_alloc() failure
+drm-xe drm-xe-next 58a892034de79697e6bb5015841d04ac529cc440
+	drm/xe: Fix unused tjmax_fan_control_enable attribute without hwmon
+drm-amdgpu drm-amdgpu-next 9d51c9ed1cd033a1aa7318dee554635ca4a6661e
+	drm/amdgpu: run prepare-phase eviction for hibernation on APUs
+drm-intel topic/core-for-CI 94e077045a3b724e08614a2b462a4f9dd17e5b0b
+	ALSA: hda: intel: Remove unused free_on_error from azx_probe_continue()
+drm-xe topic/xe-for-CI 2a3310be28182bbbe040fae6c8dfca24c1812c26
+	drm/xe/pvc: Add GuC firmware definition
+drm topic/drm-next-nouveau-r570 6cc6e08d4542473d79ea83d9123d9d35e9c01c92
+	drm/nouveau/kms: add support for GB20x
+drm topic/pci-vgaarb-rework 93d41424caf7569ab50092a922477e2a881232b4
+	PCI/VGA: pass a data pointer to be used in the decode callback (v2)
