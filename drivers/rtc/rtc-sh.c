@@ -450,6 +450,7 @@ static void __exit sh_rtc_remove(struct platform_device *pdev)
 
 	sh_rtc_alarm_irq_enable(&pdev->dev, 0);
 
+	devm_free_irq(&pdev->dev, rtc->alarm_irq, rtc);
 	clk_disable(rtc->clk);
 }
 
