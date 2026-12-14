@@ -150,9 +150,6 @@ static void setup_rodata(struct bperf_cgroup_bpf *sk, int evlist_size)
 		map_size <<= 1;
 	sk->rodata->cgrp_cache_mask = map_size - 1;
 	bpf_map__set_max_entries(sk->maps.cgrp_ancestors, map_size);
-	/* previous result is saved in a per-cpu array */
-	map_size = evlist_size / nr_cgroups;
-	bpf_map__set_max_entries(sk->maps.prev_readings, map_size);
 	/* cgroup result needs all events (per-cpu) */
 	map_size = evlist_size;
 	bpf_map__set_max_entries(sk->maps.cgrp_readings, map_size);

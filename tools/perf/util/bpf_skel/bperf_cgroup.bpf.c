@@ -37,12 +37,23 @@ struct {
 	__uint(max_entries, 1);
 } cgrp_ancestors SEC(".maps");
 
-// per-cpu event snapshots to calculate delta
+/**
+ * struct bperf_cpu_state - Per-CPU scratch and previous counter snapshots.
+ * @anc:  Monitored ancestor cgroups for the current cgroup switch.
+ * @prev: Last observed perf_event values per event index (for delta calc).
+ */
+struct bperf_cpu_state {
+	struct bperf_cgrp_ancestors anc;
+	struct bpf_perf_event_value prev[BPERF_CGROUP__MAX_EVENTS];
+};
+
+/* per-cpu scratch state and previous event readings (single entry) */
 struct {
 	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
 	__uint(key_size, sizeof(__u32));
-	__uint(value_size, sizeof(struct bpf_perf_event_value));
-} prev_readings SEC(".maps");
+	__uint(value_size, sizeof(struct bperf_cpu_state));
+	__uint(max_entries, 1);
+} cpu_state SEC(".maps");
 
 // aggregated event values for each cgroup (per-cpu)
 // will be read from the user-space
@@ -296,65 +307,95 @@ static __noinline __u32 get_cgroup_ancestors(struct bperf_cgrp_ancestors *out,
 	}
 }
 
+static __always_inline void
+process_event(struct bperf_cpu_state *state, __u32 cgrp_cnt,
+	      __u32 base, __u32 idx)
+{
+	struct bpf_perf_event_value val, delta, *prev_val, *cgrp_val;
+	__u32 c, key, cgrp;
+	long err;
+
+	if (idx >= BPERF_CGROUP__MAX_EVENTS)
+		return;
+
+	/* read from global perf_event array */
+	err = bpf_perf_event_read_value(&events, base + idx, &val, sizeof(val));
+	if (err)
+		return;
+
+	prev_val = &state->prev[idx];
+	if (cgrp_cnt) {
+		delta.counter = val.counter - prev_val->counter;
+		delta.enabled = val.enabled - prev_val->enabled;
+		delta.running = val.running - prev_val->running;
+
+		for (c = 0; c < BPERF_CGROUP__MAX_LEVELS; c++) {
+			barrier_var(c);
+			if (c >= cgrp_cnt)
+				break;
+
+			cgrp = state->anc.idx[c];
+
+			/* aggregate the result by cgroup */
+			key = cgrp * num_events + idx;
+			cgrp_val = bpf_map_lookup_elem(&cgrp_readings, &key);
+			if (cgrp_val) {
+				cgrp_val->counter += delta.counter;
+				cgrp_val->enabled += delta.enabled;
+				cgrp_val->running += delta.running;
+			}
+		}
+	}
+
+	*prev_val = val;
+}
+
+/*
+ * Global BPF subprog wrapper kept out-of-line so the legacy 128-event bounded
+ * loop stays within the BPF verifier instruction limit under clang and bpf-gcc.
+ */
+__noinline int bperf_process_event_legacy(struct bperf_cpu_state *state,
+					  __u64 base, __u64 idx)
+{
+	__u32 cgrp_cnt;
+
+	if (!state || idx >= BPERF_CGROUP__MAX_EVENTS)
+		return 0;
+
+	cgrp_cnt = state->anc.cnt;
+	if (cgrp_cnt > BPERF_CGROUP__MAX_LEVELS)
+		cgrp_cnt = BPERF_CGROUP__MAX_LEVELS;
+
+	process_event(state, cgrp_cnt, (__u32)base, (__u32)idx);
+	return 0;
+}
+
 static __always_inline int bperf_cgroup_count(bool allow_insert)
 {
 	register __u32 idx = 0;  /* to have it in a register to pass BPF verifier */
-	register __u32 c = 0;
-	struct bpf_perf_event_value val, delta, *prev_val, *cgrp_val;
+	__u32 zero = 0;
 	__u32 cpu = bpf_get_smp_processor_id();
 	__u32 base = cpu * num_events;
-	struct bperf_cgrp_ancestors anc = {};
+	struct bperf_cpu_state *state;
 	__u32 cgrp_cnt = 0;
-	__u32 key, cgrp;
-	long err;
+
+	state = bpf_map_lookup_elem(&cpu_state, &zero);
+	if (!state)
+		return 0;
 
 	if (enabled) {
-		cgrp_cnt = get_cgroup_ancestors(&anc, allow_insert);
+		cgrp_cnt = get_cgroup_ancestors(&state->anc, allow_insert);
 		if (cgrp_cnt > BPERF_CGROUP__MAX_LEVELS)
 			cgrp_cnt = BPERF_CGROUP__MAX_LEVELS;
 	}
+	state->anc.cnt = cgrp_cnt;
 
 	for ( ; idx < BPERF_CGROUP__MAX_EVENTS; idx++) {
+		barrier_var(idx);
 		if (idx == num_events)
 			break;
 
-		/* XXX: do not pass idx directly (for verifier) */
-		key = idx;
-		/* this is per-cpu array for diff */
-		prev_val = bpf_map_lookup_elem(&prev_readings, &key);
-		if (!prev_val)
-			continue;
-
-		/* read from global perf_event array */
-		key = base + idx;
-		err = bpf_perf_event_read_value(&events, key, &val, sizeof(val));
-		if (err)
-			continue;
-
-		if (enabled && cgrp_cnt > 0) {
-			delta.counter = val.counter - prev_val->counter;
-			delta.enabled = val.enabled - prev_val->enabled;
-			delta.running = val.running - prev_val->running;
-
-			for (c = 0; c < BPERF_CGROUP__MAX_LEVELS; c++) {
-				barrier_var(c);
-				if (c >= cgrp_cnt)
-					break;
-
-				cgrp = anc.idx[c];
-
-				/* aggregate the result by cgroup */
-				key = cgrp * num_events + idx;
-				cgrp_val = bpf_map_lookup_elem(&cgrp_readings, &key);
-				if (cgrp_val) {
-					cgrp_val->counter += delta.counter;
-					cgrp_val->enabled += delta.enabled;
-					cgrp_val->running += delta.running;
-				}
-			}
-		}
-
-		*prev_val = val;
+		bperf_process_event_legacy(state, base, idx);
 	}
 	return 0;
 }
