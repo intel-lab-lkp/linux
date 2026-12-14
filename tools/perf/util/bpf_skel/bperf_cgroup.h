@@ -44,4 +44,40 @@ struct bperf_cgrp_cache_set {
 	__u32 pad;
 };
 
+/**
+ * struct bperf_cgrp_runtime - Per-cgroup wall-clock enabled runtime and seq.
+ * @enabled: Cumulative time (ns) this cgroup was enabled on this CPU.
+ * @seq:     Seqlock counter (odd while a cgroup switch is updating readings
+ *           for this cgroup on this CPU, even once runtime + readings match).
+ */
+struct bperf_cgrp_runtime {
+	__u64 enabled;
+	__u64 seq;
+};
+
+/**
+ * struct bperf_cgroup_val - Aggregated counter and running time for one event.
+ * @counter: Cumulative event count.
+ * @running: Cumulative time (ns) the event was actively scheduled on a PMU.
+ */
+struct bperf_cgroup_val {
+	__u64 counter;
+	__u64 running;
+};
+
+/**
+ * struct bperf_cpu_state - Consolidated per-CPU state for bperf_cgroup.
+ * @prev_now: Previous per-CPU monotonic timestamp (ns) used to compute each
+ *            interval's delta_ena for cgrp_runtime, or 0 until this CPU's
+ *            initial baseline snapshot has been seeded.
+ * @anc: Per-CPU snapshot of the current cgroup's monitored ancestor indices.
+ * @prev: Last observed (counter, running) snapshot per event index, used to
+ *        compute per-interval deltas on each cgroup switch.
+ */
+struct bperf_cpu_state {
+	__u64 prev_now;
+	struct bperf_cgrp_ancestors anc;
+	struct bperf_cgroup_val prev[BPERF_CGROUP__MAX_EVENTS];
+};
+
 #endif /* __BPERF_CGROUP_H */
