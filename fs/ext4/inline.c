@@ -24,6 +24,9 @@
 
 static int ext4_da_convert_inline_data_to_extent(struct address_space *mapping,
 						 struct inode *inode);
+static void ext4_restore_inline_data(handle_t *handle, struct inode *inode,
+				     struct ext4_iloc *iloc,
+				     void *buf, int inline_size);
 
 static int ext4_get_inline_size(struct inode *inode)
 {
@@ -594,6 +597,7 @@ static int ext4_convert_inline_data_to_extent(struct address_space *mapping,
 	struct folio *folio = NULL;
 	unsigned from, to;
 	struct ext4_iloc iloc;
+	void *buf = NULL;
 
 	if (!ext4_has_inline_data(inode)) {
 		/*
@@ -643,6 +647,15 @@ retry:
 			goto out;
 	}
 
+	buf = kmalloc(to, GFP_NOFS);
+	if (!buf) {
+		ret = -ENOMEM;
+		goto out;
+	}
+	ret = ext4_read_inline_data(inode, buf, to, &iloc);
+	if (ret < 0)
+		goto out;
+
 	ext4_fc_track_inode(handle, inode);
 	ret = ext4_destroy_inline_data_nolock(handle, inode);
 	if (ret)
@@ -654,6 +667,13 @@ retry:
 	} else
 		ret = ext4_block_write_begin(handle, folio, from, to,
 					     ext4_get_block);
+	/*
+	 * Block 0 is not mapped, so put the inline data back: a retry would
+	 * find nothing to convert, and the data would survive only in the
+	 * clean folio.
+	 */
+	if (ret)
+		ext4_restore_inline_data(handle, inode, &iloc, buf, to);
 	clear_buffer_new(folio_buffers(folio));
 
 	if (!ret && ext4_should_journal_data(inode)) {
@@ -680,6 +700,8 @@ retry:
 		 */
 		if (inode->i_nlink)
 			ext4_orphan_del(NULL, inode);
+		kfree(buf);
+		buf = NULL;
 	}
 
 	if (ret == -ENOSPC && ext4_should_retry_alloc(inode->i_sb, &retries))
@@ -697,6 +719,7 @@ out_nofolio:
 		ext4_write_unlock_xattr(inode, &no_expand);
 	if (handle)
 		ext4_journal_stop(handle);
+	kfree(buf);
 	brelse(iloc.bh);
 	return ret;
 }
