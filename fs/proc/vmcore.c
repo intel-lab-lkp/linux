@@ -1623,6 +1623,9 @@ static int vmcore_add_device_ram_elf64(struct list_head *list, size_t count)
 	/* Modify our used elfcore buffer size to cover the new entries. */
 	elfcorebuf_sz = new_size;
 
+	ehdr = (void *)elfcorebuf;
+	phdr_start = (void *)(elfcorebuf + sizeof(*ehdr));
+
 	/* Fill the added PT_LOAD entries. */
 	phdr = phdr_start + ehdr->e_phnum;
 	list_for_each_entry(cur, list, list) {
