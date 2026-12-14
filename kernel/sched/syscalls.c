@@ -628,6 +628,13 @@ recheck:
 			return retval;
 		dl_locked = true;
 		dl_accounting_lock();
+		/*
+		 * exit_notify() and release_task() take tasklist_lock for
+		 * writing. Hold it for reading, so that this admission runs
+		 * before or after them. The test of exit_state below then
+		 * refuses a task that has exited. See dl_task_unhash().
+		 */
+		read_lock(&tasklist_lock);
 	}
 
 	/*
@@ -739,6 +746,7 @@ change:
 		policy = oldpolicy = -1;
 		task_rq_unlock(rq, p, &rf);
 		if (dl_locked) {
+			read_unlock(&tasklist_lock);
 			dl_accounting_unlock();
 			cpuset_unlock();
 			dl_locked = false;
@@ -853,6 +861,7 @@ change:
 
 	if (pi) {
 		if (dl_locked) {
+			read_unlock(&tasklist_lock);
 			dl_accounting_unlock();
 			cpuset_unlock();
 		}
@@ -868,6 +877,7 @@ change:
 unlock:
 	task_rq_unlock(rq, p, &rf);
 	if (dl_locked) {
+		read_unlock(&tasklist_lock);
 		dl_accounting_unlock();
 		cpuset_unlock();
 	}
