@@ -237,11 +237,15 @@ static int ath12k_dp_rxdma_ring_buf_setup(struct ath12k_base *ab,
 					  struct dp_rxdma_ring *rx_ring)
 {
 	LIST_HEAD(list);
+	int num_bufs;
 
 	rx_ring->bufs_max = rx_ring->refill_buf_ring.size /
 			ath12k_hal_srng_get_entrysize(ab, HAL_RXDMA_BUF);
 
-	ath12k_dp_rx_bufs_replenish(ath12k_ab_to_dp(ab), rx_ring, &list, 0);
+	num_bufs = ath12k_dp_rx_bufs_replenish(ath12k_ab_to_dp(ab), rx_ring,
+					       &list, 0);
+	if (!num_bufs)
+		return -ENOMEM;
 
 	return 0;
 }
