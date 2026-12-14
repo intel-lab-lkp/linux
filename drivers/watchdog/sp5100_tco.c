@@ -591,6 +591,7 @@ static int sp5100_tco_probe(struct platform_device *pdev)
 	watchdog_stop_on_reboot(wdd);
 	watchdog_stop_on_unregister(wdd);
 	watchdog_set_drvdata(wdd, tco);
+	platform_set_drvdata(pdev, tco);
 
 	ret = sp5100_tco_setupdevice(dev, wdd);
 	if (ret)
@@ -607,10 +608,142 @@ static int sp5100_tco_probe(struct platform_device *pdev)
 	return 0;
 }
 
+/*
+ * Nothing pings the watchdog while the system sleeps, so stop an active
+ * timer across sleep. Platform firmware can reset the watchdog PM decode and
+ * resolution bits across sleep, leaving the timer disabled or at a different
+ * resolution on wake, so re-enable the layout's PM registers before restoring
+ * the action bit, timeout, and running state.
+ */
+static int sp5100_tco_suspend(struct device *dev)
+{
+	struct sp5100_tco *tco = dev_get_drvdata(dev);
+
+	if (watchdog_active(&tco->wdd))
+		return tco_timer_stop(&tco->wdd);
+
+	return 0;
+}
+
+static int sp5100_tco_reenable_mmio(struct device *dev)
+{
+	void __iomem *addr;
+	int ret = 0;
+	u8 val;
+
+	if (!request_mem_region_muxed(EFCH_PM_ACPI_MMIO_PM_ADDR,
+				      EFCH_PM_ACPI_MMIO_PM_SIZE,
+				      "sp5100_tco")) {
+		dev_err(dev, "Memory region 0x%08x already in use\n",
+			EFCH_PM_ACPI_MMIO_PM_ADDR);
+		return -EBUSY;
+	}
+
+	addr = ioremap(EFCH_PM_ACPI_MMIO_PM_ADDR, EFCH_PM_ACPI_MMIO_PM_SIZE);
+	if (!addr) {
+		dev_err(dev, "Address mapping failed\n");
+		ret = -ENOMEM;
+		goto out;
+	}
+
+	val = efch_read_pm_reg8(addr, EFCH_PM_DECODEEN);
+	if (!(val & EFCH_PM_DECODEEN_WDT_TMREN))
+		efch_update_pm_reg8(addr, EFCH_PM_DECODEEN, 0xff,
+				    EFCH_PM_DECODEEN_WDT_TMREN);
+
+	val = efch_read_pm_reg8(addr, EFCH_PM_DECODEEN);
+	if (!(val & EFCH_PM_DECODEEN_WDT_TMREN)) {
+		dev_err(dev, "Failed to enable the timer\n");
+		ret = -EFAULT;
+		goto out;
+	}
+
+	tco_timer_enable_mmio(addr);
+
+out:
+	if (addr)
+		iounmap(addr);
+
+	release_mem_region(EFCH_PM_ACPI_MMIO_PM_ADDR,
+			   EFCH_PM_ACPI_MMIO_PM_SIZE);
+
+	return ret;
+}
+
+static int sp5100_tco_reenable(struct device *dev, struct sp5100_tco *tco)
+{
+	int ret = 0;
+	u8 val;
+
+	if (tco->tco_reg_layout == efch_mmio)
+		return sp5100_tco_reenable_mmio(dev);
+
+	if (!request_muxed_region(SP5100_IO_PM_INDEX_REG,
+				  SP5100_PM_IOPORTS_SIZE, "sp5100_tco")) {
+		dev_err(dev, "I/O address 0x%04x already in use\n",
+			SP5100_IO_PM_INDEX_REG);
+		return -EBUSY;
+	}
+
+	if (tco->tco_reg_layout == efch) {
+		val = sp5100_tco_read_pm_reg8(EFCH_PM_DECODEEN);
+		if (!(val & EFCH_PM_DECODEEN_WDT_TMREN))
+			sp5100_tco_update_pm_reg8(EFCH_PM_DECODEEN, 0xff,
+						  EFCH_PM_DECODEEN_WDT_TMREN);
+
+		val = sp5100_tco_read_pm_reg8(EFCH_PM_DECODEEN);
+		if (!(val & EFCH_PM_DECODEEN_WDT_TMREN)) {
+			dev_err(dev, "Failed to enable the timer\n");
+			ret = -EFAULT;
+			goto out;
+		}
+	}
+
+	tco_timer_enable(tco);
+
+out:
+	release_region(SP5100_IO_PM_INDEX_REG, SP5100_PM_IOPORTS_SIZE);
+	return ret;
+}
+
+static int sp5100_tco_resume(struct device *dev)
+{
+	struct sp5100_tco *tco = dev_get_drvdata(dev);
+	int ret;
+	u32 val;
+
+	ret = sp5100_tco_reenable(dev, tco);
+	if (ret)
+		return ret;
+
+	val = readl(SP5100_WDT_CONTROL(tco->tcobase));
+	if (val & SP5100_WDT_DISABLED) {
+		dev_err(dev, "Watchdog hardware is disabled\n");
+		return -ENODEV;
+	}
+
+	if (action)
+		val |= SP5100_WDT_ACTION_RESET;
+	else
+		val &= ~SP5100_WDT_ACTION_RESET;
+	writel(val, SP5100_WDT_CONTROL(tco->tcobase));
+
+	tco_timer_set_timeout(&tco->wdd, tco->wdd.timeout);
+
+	if (watchdog_active(&tco->wdd))
+		return tco_timer_start(&tco->wdd);
+
+	return tco_timer_stop(&tco->wdd);
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(sp5100_tco_pm_ops, sp5100_tco_suspend,
+				sp5100_tco_resume);
+
 static struct platform_driver sp5100_tco_driver = {
 	.probe		= sp5100_tco_probe,
 	.driver		= {
 		.name	= TCO_DRIVER_NAME,
+		.pm	= pm_sleep_ptr(&sp5100_tco_pm_ops),
 	},
 };
 
