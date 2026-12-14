@@ -1386,6 +1386,7 @@ static void it6625_cec_handler(struct it6625 *it6625, u8 intstatus)
 {
 	struct cec_msg rxmsg = {};
 	int val = 0;
+	int err = 0;
 
 	if (intstatus & B_CEC_TX_UPDATE) {
 		val = it6625_read_byte(it6625, REG_CEC_STATUS);
@@ -1408,15 +1409,16 @@ static void it6625_cec_handler(struct it6625 *it6625, u8 intstatus)
 		scoped_guard(mutex, &it6625->it6625_lock) {
 			val = it6625_read_byte(it6625, REG_CEC_RX_DATA_LEN);
 			if (val > 0 && val <= CEC_MAX_MSG_SIZE)
-				it6625_read_bytes(it6625, REG_CEC_RX_DATA, &rxmsg.msg[0], val);
+				err = it6625_read_bytes(it6625, REG_CEC_RX_DATA,
+							&rxmsg.msg[0], val);
 			it6625_write_byte(it6625, REG_CEC_RX_DATA_LEN, 0);
 		}
 
-		if (val > 0 && val <= CEC_MAX_MSG_SIZE) {
+		if (val <= 0 || val > CEC_MAX_MSG_SIZE) {
+			dev_err(it6625->dev, "invalid CEC RX length %d", val);
+		} else if (!err) {
 			rxmsg.len = val;
 			cec_received_msg(it6625->cec_adap, &rxmsg);
-		} else {
-			dev_err(it6625->dev, "invalid CEC RX length %d", val);
 		}
 	}
 }
