@@ -8,6 +8,7 @@
  * Copyright (C) 2015-2018 Linaro Ltd.
  */
 #include <linux/clk.h>
+#include <linux/iommu.h>
 #include <linux/interconnect.h>
 #include <linux/media-bus-format.h>
 #include <linux/media.h>
@@ -6014,6 +6015,7 @@ static int camss_init_pm_clks(struct camss *camss)
  */
 static int camss_probe(struct platform_device *pdev)
 {
+	struct iommu_domain *domain = iommu_get_domain_for_dev(&pdev->dev);
 	struct device *dev = &pdev->dev;
 	struct camss *camss;
 	int ret;
@@ -6026,6 +6028,7 @@ static int camss_probe(struct platform_device *pdev)
 
 	atomic_set(&camss->ref_count, 0);
 	camss->dev = dev;
+	camss->has_iommu = domain && iommu_is_dma_domain(domain);
 	platform_set_drvdata(pdev, camss);
 
 	camss->csiphy = devm_kcalloc(dev, camss->res->csiphy_num,
