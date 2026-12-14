@@ -9,6 +9,7 @@
 
 #include <drm/drm_atomic.h>
 #include <drm/drm_blend.h>
+#include <drm/drm_color_mgmt.h>
 #include <drm/drm_mode.h>
 #include <drm/drm_crtc.h>
 #include <drm/drm_flip_work.h>
@@ -22,6 +23,19 @@
 
 #define CURSOR_WIDTH	64
 #define CURSOR_HEIGHT	64
+
+#define MDP5_DSPP_V1_7_GC_OFF		0x17c0
+#define MDP5_DSPP_PGC_ENTRIES		1024
+#define MDP5_DSPP_PGC_TBL_LEN		(MDP5_DSPP_PGC_ENTRIES / 2)
+#define MDP5_DSPP_PGC_EN		BIT(0)
+#define MDP5_DSPP_PGC_C0_DATA_OFF	0x04
+#define MDP5_DSPP_PGC_C0_INDEX_OFF	0x08
+#define MDP5_DSPP_PGC_C1_DATA_OFF	0x0c
+#define MDP5_DSPP_PGC_C1_INDEX_OFF	0x10
+#define MDP5_DSPP_PGC_C2_DATA_OFF	0x14
+#define MDP5_DSPP_PGC_C2_INDEX_OFF	0x18
+#define MDP5_DSPP_PGC_SWAP_OFF		0x1c
+#define MDP5_DSPP_PGC_SWAP_EN		BIT(0)
 
 struct mdp5_crtc {
 	struct drm_crtc base;
@@ -102,6 +116,33 @@ static u32 crtc_flush(struct drm_crtc *crtc, u32 flush_mask)
 	return mdp5_ctl_commit(ctl, pipeline, flush_mask, start);
 }
 
+static bool mdp5_dspp_has_pgc_v1_7(int rev)
+{
+	/*
+	 * MDSS PP v3 (PGC at dspp.base + 0x17c0) was introduced in MDP5 v1.7
+	 * (msm8996) and used on v1.11+ (msm8976/8952/8937/8917/8953).
+	 * Revisions v1.8 (msm8939) and v1.9 (msm8994) still use pre-v1.7 layout.
+	 */
+	return rev == 7 || rev >= 11;
+}
+
+static bool mdp5_crtc_needs_gamma_update(const struct drm_crtc_state *cstate)
+{
+	return cstate->color_mgmt_changed ||
+	       drm_atomic_crtc_needs_modeset(cstate);
+}
+
+static u32 mdp_ctl_flush_mask_dspp(int dspp)
+{
+	switch (dspp) {
+	case 0: return MDP5_CTL_FLUSH_DSPP0;
+	case 1: return MDP5_CTL_FLUSH_DSPP1;
+	case 2: return MDP5_CTL_FLUSH_DSPP2;
+	case 3: return MDP5_CTL_FLUSH_DSPP3;
+	default: return 0;
+	}
+}
+
 /*
  * flush updates, to make sure hw is updated to new scanout fb,
  * so that we can safely queue unref to current fb (ie. next
@@ -130,6 +171,10 @@ static u32 crtc_flush_all(struct drm_crtc *crtc)
 	r_mixer = mdp5_cstate->pipeline.r_mixer;
 	if (r_mixer)
 		flush_mask |= mdp_ctl_flush_mask_lm(r_mixer->lm);
+
+	if (mdp5_crtc_needs_gamma_update(crtc->state) && mixer->dspp >= 0 &&
+	    mdp5_dspp_has_pgc_v1_7(mdp5_cfg_get_hw_rev(get_kms(crtc)->cfg)))
+		flush_mask |= mdp_ctl_flush_mask_dspp(mixer->dspp);
 
 	return crtc_flush(crtc, flush_mask);
 }
@@ -792,6 +837,67 @@ static void mdp5_crtc_atomic_begin(struct drm_crtc *crtc,
 	DBG("%s: begin", crtc->name);
 }
 
+static void mdp5_crtc_setup_gamma(struct drm_crtc *crtc)
+{
+	struct mdp5_crtc_state *mdp5_cstate = to_mdp5_crtc_state(crtc->state);
+	struct mdp5_hw_mixer *mixer = mdp5_cstate->pipeline.mixer;
+	struct mdp5_kms *mdp5_kms = get_kms(crtc);
+	const struct mdp5_cfg_hw *hw_cfg = mdp5_cfg_get_hw_config(mdp5_kms->cfg);
+	struct drm_color_lut *lut;
+	u32 gc_base;
+	int i;
+
+	if (!crtc->state->active || !mdp5_crtc_needs_gamma_update(crtc->state))
+		return;
+
+	if (!mixer || mixer->dspp < 0 || mixer->dspp >= hw_cfg->dspp.count)
+		return;
+
+	if (!mdp5_dspp_has_pgc_v1_7(mdp5_cfg_get_hw_rev(mdp5_kms->cfg)))
+		return;
+
+	gc_base = hw_cfg->dspp.base[mixer->dspp] + MDP5_DSPP_V1_7_GC_OFF;
+
+	if (!crtc->state->gamma_lut) {
+		mdp5_write(mdp5_kms, gc_base, 0);
+		return;
+	}
+
+	if (crtc->state->gamma_lut->length <
+	    MDP5_DSPP_PGC_ENTRIES * sizeof(*lut))
+		return;
+
+	lut = (struct drm_color_lut *)crtc->state->gamma_lut->data;
+
+	/* Qualcomm DSPP PGC maps C0=Green, C1=Blue, C2=Red */
+	mdp5_write(mdp5_kms, gc_base + MDP5_DSPP_PGC_C0_INDEX_OFF, 0);
+	mdp5_write(mdp5_kms, gc_base + MDP5_DSPP_PGC_C1_INDEX_OFF, 0);
+	mdp5_write(mdp5_kms, gc_base + MDP5_DSPP_PGC_C2_INDEX_OFF, 0);
+
+	for (i = 0; i < MDP5_DSPP_PGC_TBL_LEN; i++) {
+		u32 even, odd;
+
+		even = (lut[i * 2].green >> 6) & 0x3ff;
+		odd = (lut[i * 2 + 1].green >> 6) & 0x3ff;
+		mdp5_write(mdp5_kms, gc_base + MDP5_DSPP_PGC_C0_DATA_OFF,
+			   even | (odd << 16));
+
+		even = (lut[i * 2].blue >> 6) & 0x3ff;
+		odd = (lut[i * 2 + 1].blue >> 6) & 0x3ff;
+		mdp5_write(mdp5_kms, gc_base + MDP5_DSPP_PGC_C1_DATA_OFF,
+			   even | (odd << 16));
+
+		even = (lut[i * 2].red >> 6) & 0x3ff;
+		odd = (lut[i * 2 + 1].red >> 6) & 0x3ff;
+		mdp5_write(mdp5_kms, gc_base + MDP5_DSPP_PGC_C2_DATA_OFF,
+			   even | (odd << 16));
+	}
+
+	mdp5_write(mdp5_kms, gc_base + MDP5_DSPP_PGC_SWAP_OFF,
+		   MDP5_DSPP_PGC_SWAP_EN);
+	mdp5_write(mdp5_kms, gc_base, MDP5_DSPP_PGC_EN);
+}
+
 static void mdp5_crtc_atomic_flush(struct drm_crtc *crtc,
 				   struct drm_atomic_commit *state)
 {
@@ -819,6 +925,7 @@ static void mdp5_crtc_atomic_flush(struct drm_crtc *crtc,
 		return;
 
 	blend_setup(crtc);
+	mdp5_crtc_setup_gamma(crtc);
 
 	/* PP_DONE irq is only used by command mode for now.
 	 * It is better to request pending before FLUSH and START trigger
@@ -1354,6 +1461,21 @@ struct drm_crtc *mdp5_crtc_init(struct drm_device *dev,
 		return ERR_PTR(ret);
 
 	drm_crtc_helper_add(crtc, &mdp5_crtc_helper_funcs);
+
+	{
+		struct mdp5_kms *mdp5_kms = get_kms(crtc);
+		const struct mdp5_cfg_hw *hw_cfg =
+			mdp5_cfg_get_hw_config(mdp5_kms->cfg);
+
+		if (mdp5_dspp_has_pgc_v1_7(mdp5_cfg_get_hw_rev(mdp5_kms->cfg)) &&
+		    hw_cfg->dspp.count > 0 &&
+		    id < hw_cfg->lm.count &&
+		    hw_cfg->lm.instances[id].dspp >= 0) {
+			drm_mode_crtc_set_gamma_size(crtc, MDP5_DSPP_PGC_ENTRIES);
+			drm_crtc_enable_color_mgmt(crtc, 0, false,
+						   MDP5_DSPP_PGC_ENTRIES);
+		}
+	}
 
 	return crtc;
 }
