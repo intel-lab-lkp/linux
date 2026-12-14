@@ -569,6 +569,8 @@ static int get_dst_timing(unsigned char *block, struct fb_videomode *mode,
 static void get_detailed_timing(unsigned char *block,
 				struct fb_videomode *mode)
 {
+	int htotal, vtotal;
+
 	mode->xres = H_ACTIVE;
 	mode->yres = V_ACTIVE;
 	mode->pixclock = PIXEL_CLOCK;
@@ -586,8 +588,13 @@ static void get_detailed_timing(unsigned char *block,
 		mode->sync |= FB_SYNC_HOR_HIGH_ACT;
 	if (VSYNC_POSITIVE)
 		mode->sync |= FB_SYNC_VERT_HIGH_ACT;
-	mode->refresh = PIXEL_CLOCK/((H_ACTIVE + H_BLANKING) *
-				     (V_ACTIVE + V_BLANKING));
+	htotal = H_ACTIVE + H_BLANKING;
+	vtotal = V_ACTIVE + V_BLANKING;
+	/* a mode must have htotal and vtotal != 0 or it is invalid */
+	if (htotal && vtotal)
+		mode->refresh = PIXEL_CLOCK / (htotal * vtotal);
+	else
+		mode->refresh = 0;
 	if (INTERLACED) {
 		mode->yres *= 2;
 		mode->upper_margin *= 2;
@@ -746,6 +753,10 @@ static int fb_get_monitor_limits(unsigned char *edid, struct fb_monspecs *specs)
 
 			if (mode->vmode & FB_VMODE_DOUBLE)
 				vtotal *= 2;
+
+			/* a mode with a zero total is invalid */
+			if (!htotal || !vtotal)
+				continue;
 
 			hscan = (pixclock + htotal / 2) / htotal;
 			hscan = (hscan + 500) / 1000 * 1000;
