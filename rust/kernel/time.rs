@@ -196,7 +196,7 @@ unsafe impl ClockId for Tai {
     const ID: bindings::clockid_t = bindings::CLOCK_TAI as bindings::clockid_t;
 
     fn ktime_get() -> bindings::ktime_t {
-        // SAFETY: It is always safe to call `ktime_get_tai()` outside of NMI context.
+        // SAFETY: It is always safe to call `ktime_get_clocktai()` outside of NMI context.
         unsafe { bindings::ktime_get_clocktai() }
     }
 
