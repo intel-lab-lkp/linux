@@ -131,6 +131,20 @@ static __always_inline bool riscv_v_is_on(void)
 	return !!(csr_read(CSR_SSTATUS) & SR_VS);
 }
 
+/*
+ * XTheadVector uses separate CSRs. The C906 requires FS for both.
+ * A clean vector context can also reach here with the vector unit off.
+ */
+static __always_inline unsigned long __xthead_vcsr_read(void)
+{
+	unsigned long status, vcsr;
+
+	status = csr_read_set(CSR_STATUS, SR_FS_DIRTY | SR_VS_THEAD);
+	vcsr = csr_read(CSR_VXSAT) | (csr_read(CSR_VXRM) << CSR_VXRM_SHIFT);
+	csr_write(CSR_STATUS, status);
+	return vcsr;
+}
+
 static __always_inline void __vstate_csr_save(struct __riscv_v_ext_state *dest)
 {
 	asm volatile (
@@ -141,28 +155,8 @@ static __always_inline void __vstate_csr_save(struct __riscv_v_ext_state *dest)
 		: :);
 
 	if (has_xtheadvector()) {
-		unsigned long status;
-
-		/*
-		 * CSR_VCSR is defined as
-		 * [2:1] - vxrm[1:0]
-		 * [0] - vxsat
-		 * The earlier vector spec implemented by T-Head uses separate
-		 * registers for the same bit-elements, so just combine those
-		 * into the existing output field.
-		 *
-		 * Additionally T-Head cores need FS to be enabled when accessing
-		 * the VXRM and VXSAT CSRs, otherwise ending in illegal instructions.
-		 * Though the cores do not implement the VXRM and VXSAT fields in the
-		 * FCSR CSR that vector-0.7.1 specifies.
-		 */
-		status = csr_read_set(CSR_STATUS, SR_FS_DIRTY);
-		dest->vcsr = csr_read(CSR_VXSAT) | csr_read(CSR_VXRM) << CSR_VXRM_SHIFT;
-
+		dest->vcsr = __xthead_vcsr_read();
 		dest->vlenb = riscv_v_vsize / 32;
-
-		if ((status & SR_FS) != SR_FS_DIRTY)
-			csr_write(CSR_STATUS, status);
 	} else {
 		dest->vcsr = csr_read(CSR_VCSR);
 		dest->vlenb = csr_read(CSR_VLENB);
@@ -314,6 +308,16 @@ static inline void riscv_v_vstate_save(struct __riscv_v_ext_state *vstate,
 	if (__riscv_v_vstate_check(regs->status, DIRTY)) {
 		__riscv_v_vstate_save(vstate, vstate->datap);
 		__riscv_v_vstate_clean(regs);
+	} else if (has_xtheadvector() &&
+		   __riscv_v_vstate_check(regs->status, CLEAN)) {
+		/*
+		 * C906 aliases VXRM/VXSAT in FCSR. Writing these CSRs can
+		 * leave VS clean, yet the deferred vector restore writes
+		 * them back after FCSR. Refresh only the shared fields.
+		 * INITIAL can mean a restore is pending, so hardware need
+		 * not belong to this task in that state.
+		 */
+		vstate->vcsr = __xthead_vcsr_read();
 	}
 }
 
