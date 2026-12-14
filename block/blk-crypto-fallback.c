@@ -9,6 +9,7 @@
 
 #define pr_fmt(fmt) "blk-crypto-fallback: " fmt
 
+#include <asm/local.h>
 #include <crypto/skcipher.h>
 #include <linux/blk-crypto.h>
 #include <linux/blk-crypto-profile.h>
@@ -16,8 +17,11 @@
 #include <linux/crypto.h>
 #include <linux/mempool.h>
 #include <linux/module.h>
+#include <linux/percpu.h>
+#include <linux/preempt.h>
 #include <linux/random.h>
 #include <linux/scatterlist.h>
+#include <linux/sched.h>
 
 #include "blk-cgroup.h"
 #include "blk-crypto-internal.h"
@@ -37,6 +41,31 @@ module_param(num_prealloc_fallback_crypt_ctxs, uint, 0);
 MODULE_PARM_DESC(num_prealloc_crypt_fallback_ctxs,
 		 "Number of preallocated bio fallback crypto contexts for blk-crypto to use during crypto API fallback");
 
+/*
+ * Maximum size of a single bio to decrypt inline or in softirq context.  16 KiB
+ * covers single-page reads on both 4 KiB and 16 KiB page-size systems, where
+ * kworker overhead is significant, while keeping single-bio softirq latency
+ * small.
+ */
+#define BLK_CRYPTO_BH_MAX_BYTES 16384
+
+/*
+ * Maximum total bytes queued to system_bh_wq per CPU for softirq decryption.
+ * This bounds softirq latency and spills high queue-depth bursts to
+ * blk_crypto_wq so other CPUs can decrypt them in parallel.  32 KiB fits up to
+ * eight 4-KiB bios or two 16-KiB bios, keeping typical batches below
+ * BH_WORKER_RESTARTS so they get drained without the softirq being re-raised.
+ */
+#define BLK_CRYPTO_BH_MAX_QUEUED_BYTES 32768
+
+/*
+ * Per-CPU bytes currently queued to system_bh_wq for decryption.  local_t
+ * protects against same-CPU IRQ preemption without SMP atomic overhead.
+ * (Normally only the owning CPU accesses its counter, and if a CPU goes offline
+ * its queued BH work is drained before it can come back online.)
+ */
+static DEFINE_PER_CPU(local_t, blk_crypto_bh_queued_bytes);
+
 struct bio_fallback_crypt_ctx {
 	struct bio_crypt_ctx crypt_ctx;
 	/*
@@ -50,6 +79,7 @@ struct bio_fallback_crypt_ctx {
 		struct {
 			struct work_struct work;
 			struct bio *bio;
+			int bh_cpu;
 		};
 		struct {
 			void *bi_private_orig;
@@ -370,9 +400,9 @@ static void blk_crypto_fallback_encrypt_bio(struct bio *src_bio)
 	blk_crypto_put_keyslot(slot);
 }
 
-static blk_status_t __blk_crypto_fallback_decrypt_bio(struct bio *bio,
-		struct bio_crypt_ctx *bc, struct bvec_iter iter,
-		struct crypto_sync_skcipher *tfm)
+static noinline_for_stack blk_status_t __blk_crypto_fallback_decrypt_bio(
+	struct bio *bio, struct bio_crypt_ctx *bc, struct bvec_iter iter,
+	struct crypto_sync_skcipher *tfm)
 {
 	SYNC_SKCIPHER_REQUEST_ON_STACK(ciph_req, tfm);
 	u64 curr_dun[BLK_CRYPTO_DUN_ARRAY_SIZE];
@@ -412,9 +442,8 @@ static blk_status_t __blk_crypto_fallback_decrypt_bio(struct bio *bio,
 }
 
 /*
- * The crypto API fallback's main decryption routine.
- *
- * Decrypts input bio in place, and calls bio_endio on the bio.
+ * Decrypt the input bio in place, then call bio_endio.  Sleepable variant,
+ * called only in task context by a kworker.
  */
 static void blk_crypto_fallback_decrypt_bio(struct work_struct *work)
 {
@@ -428,9 +457,9 @@ static void blk_crypto_fallback_decrypt_bio(struct work_struct *work)
 	status = blk_crypto_get_keyslot(blk_crypto_fallback_profile,
 					bc->bc_key, &slot);
 	if (status == BLK_STS_OK) {
-		status = __blk_crypto_fallback_decrypt_bio(bio, bc,
-				f_ctx->crypt_iter,
-				blk_crypto_fallback_tfm(slot));
+		status = __blk_crypto_fallback_decrypt_bio(
+			bio, bc, f_ctx->crypt_iter,
+			blk_crypto_fallback_tfm(slot));
 		blk_crypto_put_keyslot(slot);
 	}
 	mempool_free(f_ctx, bio_fallback_crypt_ctx_pool);
@@ -438,31 +467,130 @@ static void blk_crypto_fallback_decrypt_bio(struct work_struct *work)
 	bio_endio_status(bio, status);
 }
 
+static inline void
+blk_crypto_fallback_queue_decrypt(struct bio_fallback_crypt_ctx *f_ctx)
+{
+	INIT_WORK(&f_ctx->work, blk_crypto_fallback_decrypt_bio);
+	queue_work(blk_crypto_wq, &f_ctx->work);
+}
+
+/*
+ * Decrypt the input bio in place, then call bio_endio.  Atomic variant, usually
+ * called in softirq context (though it can also be called in task context).
+ */
+static void
+blk_crypto_fallback_decrypt_bio_atomic(struct bio_fallback_crypt_ctx *f_ctx)
+{
+	struct bio *bio = f_ctx->bio;
+	struct bio_crypt_ctx *bc = &f_ctx->crypt_ctx;
+	struct blk_crypto_keyslot *slot;
+	blk_status_t status;
+
+	slot = blk_crypto_try_get_keyslot(blk_crypto_fallback_profile,
+					  bc->bc_key);
+	if (!slot) {
+		/* Keyslot programming may sleep, so fall back to kworker. */
+		blk_crypto_fallback_queue_decrypt(f_ctx);
+		return;
+	}
+
+	status = __blk_crypto_fallback_decrypt_bio(
+		bio, bc, f_ctx->crypt_iter, blk_crypto_fallback_tfm(slot));
+	blk_crypto_put_keyslot(slot);
+	mempool_free(f_ctx, bio_fallback_crypt_ctx_pool);
+	bio_endio_status(bio, status);
+}
+
+static void blk_crypto_fallback_decrypt_bio_bh_work(struct work_struct *work)
+{
+	struct bio_fallback_crypt_ctx *f_ctx =
+		container_of(work, struct bio_fallback_crypt_ctx, work);
+	/*
+	 * Use the bh_cpu saved at enqueue time instead of current
+	 * smp_processor_id(), as the original CPU may have been offlined.
+	 */
+	int cpu = f_ctx->bh_cpu;
+	unsigned int bytes = f_ctx->crypt_iter.bi_size;
+
+	if (need_resched())
+		blk_crypto_fallback_queue_decrypt(f_ctx);
+	else
+		blk_crypto_fallback_decrypt_bio_atomic(f_ctx);
+
+	local_sub(bytes, &per_cpu(blk_crypto_bh_queued_bytes, cpu));
+}
+
 /**
- * blk_crypto_fallback_decrypt_endio - queue bio for fallback decryption
+ * blk_crypto_fallback_decrypt_endio - decrypt bio or queue for decryption
  *
- * @bio: the bio to queue
+ * @bio: the bio to decrypt
  *
- * Restore bi_private and bi_end_io, and queue the bio for decryption into a
- * workqueue, since this function will be called from an atomic context.
+ * Restore bi_private and bi_end_io, then decrypt the bio (either inline or
+ * deferred to a softirq or a kworker, depending on various conditions).
  */
 static void blk_crypto_fallback_decrypt_endio(struct bio *bio)
 {
 	struct bio_fallback_crypt_ctx *f_ctx = bio->bi_private;
+	unsigned int bytes = f_ctx->crypt_iter.bi_size;
 
 	bio->bi_private = f_ctx->bi_private_orig;
 	bio->bi_end_io = f_ctx->bi_end_io_orig;
 
-	/* If there was an IO error, don't queue for decrypt. */
+	/* If there was an IO error, don't decrypt. */
 	if (bio->bi_status) {
 		mempool_free(f_ctx, bio_fallback_crypt_ctx_pool);
 		bio_endio(bio);
 		return;
 	}
 
-	INIT_WORK(&f_ctx->work, blk_crypto_fallback_decrypt_bio);
 	f_ctx->bio = bio;
-	queue_work(blk_crypto_wq, &f_ctx->work);
+
+	/*
+	 * For small reads on fast storage, waking a kworker typically dominates
+	 * the cost of decryption.
+	 *
+	 * Consider decrypting the bio inline or in softirq context if the bio
+	 * is small and the scheduler doesn't want to switch away from current.
+	 */
+	if (bytes <= BLK_CRYPTO_BH_MAX_BYTES && !need_resched()) {
+		int cpu;
+		local_t *queued;
+
+		/*
+		 * If not in hardirq context and hardirqs are enabled, then just
+		 * decrypt inline.  If the block layer completes a lot of
+		 * consecutive bios in softirq, we're still limited by
+		 * !need_resched() above.
+		 */
+		if (!in_hardirq() && !irqs_disabled()) {
+			blk_crypto_fallback_decrypt_bio_atomic(f_ctx);
+			return;
+		}
+		/*
+		 * Otherwise, decrypting inline would delay hardirqs.  (Also,
+		 * crypto_skcipher doesn't support hardirq context.)  Defer to
+		 * softirq context, but limit the amount deferred per CPU so
+		 * that the length of the softirq work committed to during a
+		 * hardirq burst is bounded.
+		 */
+		cpu = smp_processor_id();
+		queued = &per_cpu(blk_crypto_bh_queued_bytes, cpu);
+		if (local_read(queued) + bytes <=
+		    BLK_CRYPTO_BH_MAX_QUEUED_BYTES) {
+			local_add(bytes, queued);
+			f_ctx->bh_cpu = cpu;
+			INIT_WORK(&f_ctx->work,
+				  blk_crypto_fallback_decrypt_bio_bh_work);
+			queue_work_on(cpu, system_bh_wq, &f_ctx->work);
+			return;
+		}
+	}
+
+	/*
+	 * Fall back to decrypting in a kworker.  Use an unbound workqueue so
+	 * that large sequential reads are parallelized across CPUs.
+	 */
+	blk_crypto_fallback_queue_decrypt(f_ctx);
 }
 
 /**
