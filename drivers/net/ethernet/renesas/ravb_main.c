@@ -595,6 +595,18 @@ static void ravb_emac_init_rcar_gen4(struct net_device *ndev)
 	ravb_emac_init_rcar(ndev);
 }
 
+/* Update promiscuous bit */
+static void ravb_set_rx_mode(struct net_device *ndev)
+{
+	struct ravb_private *priv = netdev_priv(ndev);
+	unsigned long flags;
+
+	spin_lock_irqsave(&priv->lock, flags);
+	ravb_modify(ndev, ECMR, ECMR_PRM,
+		    ndev->flags & IFF_PROMISC ? ECMR_PRM : 0);
+	spin_unlock_irqrestore(&priv->lock, flags);
+}
+
 /* E-MAC init function */
 static void ravb_emac_init(struct net_device *ndev)
 {
@@ -602,6 +614,8 @@ static void ravb_emac_init(struct net_device *ndev)
 	const struct ravb_hw_info *info = priv->info;
 
 	info->emac_init(ndev);
+
+	ravb_set_rx_mode(ndev);
 }
 
 static int ravb_dmac_init_gbeth(struct net_device *ndev)
@@ -2324,18 +2338,6 @@ out_rpm_put:
 	return nstats;
 }
 
-/* Update promiscuous bit */
-static void ravb_set_rx_mode(struct net_device *ndev)
-{
-	struct ravb_private *priv = netdev_priv(ndev);
-	unsigned long flags;
-
-	spin_lock_irqsave(&priv->lock, flags);
-	ravb_modify(ndev, ECMR, ECMR_PRM,
-		    ndev->flags & IFF_PROMISC ? ECMR_PRM : 0);
-	spin_unlock_irqrestore(&priv->lock, flags);
-}
-
 /* Device close function for Ethernet AVB */
 static int ravb_close(struct net_device *ndev)
 {
@@ -3363,7 +3365,6 @@ static int ravb_resume(struct device *dev)
 	if (ret < 0)
 		goto out_rpm_put;
 
-	ravb_set_rx_mode(ndev);
 	netif_device_attach(ndev);
 
 	return 0;
