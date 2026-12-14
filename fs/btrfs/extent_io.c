@@ -2407,6 +2407,9 @@ static struct extent_buffer *find_extent_buffer_nolock(
 static void end_bbio_meta_write(struct btrfs_bio *bbio)
 {
 	struct extent_buffer *eb = bbio->private;
+	struct btrfs_fs_info *fs_info = eb->fs_info;
+	XA_STATE(xas, &fs_info->buffer_tree, eb->start >> fs_info->nodesize_bits);
+	unsigned long flags;
 
 	if (bbio->bio.bi_status != BLK_STS_OK)
 		set_btree_ioerr(eb);
@@ -2419,8 +2422,27 @@ static void end_bbio_meta_write(struct btrfs_bio *bbio)
 	for (int i = 0; i < num_extent_folios(eb); i++)
 		btrfs_meta_folio_clear_writeback(eb->folios[i], eb);
 
-	buffer_tree_clear_mark(eb, PAGECACHE_TAG_WRITEBACK);
+	/*
+	 * Clear EXTENT_BUFFER_WRITEBACK before PAGECACHE_TAG_WRITEBACK while
+	 * holding the buffer_tree lock:
+	 *
+	 * 1) btrfs_btree_wait_writeback_range() scans buffer_tree by
+	 *    PAGECACHE_TAG_WRITEBACK under RCU. Clearing the flag (with the
+	 *    barrier in clear_and_wake_up_bit()) before clearing the xarray
+	 *    mark ensures a waiter that misses @eb in buffer_tree always sees
+	 *    EXTENT_BUFFER_WRITEBACK already cleared.
+	 *
+	 * 2) Holding the xarray lock prevents release_extent_buffer() from
+	 *    erasing and freeing @eb and prevents lock_extent_buffer_for_io()
+	 *    from setting PAGECACHE_TAG_WRITEBACK for a new writeback before we
+	 *    clear the old mark.
+	 */
+	xas_lock_irqsave(&xas, flags);
+	xas_load(&xas);
 	clear_and_wake_up_bit(EXTENT_BUFFER_WRITEBACK, &eb->bflags);
+	xas_clear_mark(&xas, PAGECACHE_TAG_WRITEBACK);
+	xas_unlock_irqrestore(&xas, flags);
+
 	bio_put(&bbio->bio);
 }
 
