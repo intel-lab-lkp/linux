@@ -24,6 +24,7 @@
 #define MOCK_INJECT_TEST_MAX 128
 
 static unsigned int poison_inject_dev_max = MOCK_INJECT_DEV_MAX;
+static unsigned int poison_list_chunk;
 
 enum cxl_command_effects {
 	CONF_CHANGE_COLD_RESET = 0,
@@ -182,6 +183,11 @@ struct cxl_mockmem_data {
 	unsigned long sanitize_timeout;
 	struct vendor_test_feat test_feat;
 	u8 shutdown_state;
+	struct {
+		u64 offset;
+		u64 length;
+		int next;
+	} poison_read;
 };
 
 static struct mock_event_log *event_find_log(struct device *dev, int log_type)
@@ -1138,54 +1144,78 @@ static struct mock_poison {
 	u64 dpa;
 } mock_poison_list[MOCK_INJECT_TEST_MAX];
 
-static struct cxl_mbox_poison_out *
-cxl_get_injected_po(struct cxl_dev_state *cxlds, u64 offset, u64 length)
+static bool mock_poison_in_range(const struct mock_poison *mp,
+				 struct cxl_dev_state *cxlds, u64 offset,
+				 u64 length)
 {
-	struct cxl_mbox_poison_out *po;
-	int nr_records = 0;
-	u64 dpa;
-
-	po = kzalloc(struct_size(po, record, poison_inject_dev_max), GFP_KERNEL);
-	if (!po)
-		return NULL;
-
-	for (int i = 0; i < MOCK_INJECT_TEST_MAX; i++) {
-		if (mock_poison_list[i].cxlds != cxlds)
-			continue;
-		if (mock_poison_list[i].dpa < offset ||
-		    mock_poison_list[i].dpa > offset + length - 1)
-			continue;
-
-		dpa = mock_poison_list[i].dpa + CXL_POISON_SOURCE_INJECTED;
-		po->record[nr_records].address = cpu_to_le64(dpa);
-		po->record[nr_records].length = cpu_to_le32(1);
-		nr_records++;
-		if (nr_records == poison_inject_dev_max)
-			break;
-	}
-
-	/* Always return count, even when zero */
-	po->count = cpu_to_le16(nr_records);
-
-	return po;
+	return mp->cxlds == cxlds && mp->dpa >= offset &&
+	       mp->dpa <= offset + length - 1;
 }
 
-static int mock_get_poison(struct cxl_dev_state *cxlds,
+/*
+ * CXL 4.0 Section 8.2.10.9.4.1 Get Poison List (Opcode 4300h), More
+ * Media Error Records flag: a device with more records than fit in one
+ * reply sets the flag, and the host reissues the command with the same
+ * Physical Address and Length until the flag is clear. A request with
+ * a different Physical Address or Length returns the entries within
+ * the new range.
+ *
+ * Model that here: a reply holds at most poison_list_chunk records (0:
+ * as many as the payload holds), and the read position is kept per
+ * device and starts over when the requested range changes.
+ */
+static int mock_get_poison(struct cxl_mockmem_data *mdata,
+			   struct cxl_dev_state *cxlds,
 			   struct cxl_mbox_cmd *cmd)
 {
 	struct cxl_mbox_poison_in *pi = cmd->payload_in;
-	struct cxl_mbox_poison_out *po;
+	struct cxl_mbox_poison_out *po = cmd->payload_out;
 	u64 offset = le64_to_cpu(pi->offset);
 	u64 length = le64_to_cpu(pi->length);
-	int nr_records;
+	struct mock_poison *mp;
+	int nr_records = 0, nr_max, i;
 
-	po = cxl_get_injected_po(cxlds, offset, length);
-	if (!po)
-		return -ENOMEM;
-	nr_records = le16_to_cpu(po->count);
-	memcpy(cmd->payload_out, po, struct_size(po, record, nr_records));
+	if (cmd->size_out < sizeof(*po))
+		return -EINVAL;
+
+	nr_max = (cmd->size_out - sizeof(*po)) / sizeof(po->record[0]);
+	if (poison_list_chunk)
+		nr_max = min_t(unsigned int, nr_max, poison_list_chunk);
+
+	/* A new range starts from the first record */
+	if (mdata->poison_read.offset != offset ||
+	    mdata->poison_read.length != length) {
+		mdata->poison_read.offset = offset;
+		mdata->poison_read.length = length;
+		mdata->poison_read.next = 0;
+	}
+
+	memset(po, 0, sizeof(*po));
+	for (i = mdata->poison_read.next; i < MOCK_INJECT_TEST_MAX; i++) {
+		mp = &mock_poison_list[i];
+		if (!mock_poison_in_range(mp, cxlds, offset, length))
+			continue;
+
+		/* A match that does not fit goes in the next reply */
+		if (nr_records == nr_max) {
+			po->flags = CXL_POISON_FLAG_MORE;
+			break;
+		}
+
+		po->record[nr_records] = (struct cxl_poison_record) {
+			.address = cpu_to_le64(mp->dpa +
+					       CXL_POISON_SOURCE_INJECTED),
+			.length = cpu_to_le32(1),
+		};
+		nr_records++;
+	}
+
+	/* Continue from the record that did not fit, or start over */
+	mdata->poison_read.next = (po->flags & CXL_POISON_FLAG_MORE) ? i : 0;
+
+	/* Always return count, even when zero */
+	po->count = cpu_to_le16(nr_records);
 	cmd->size_out = struct_size(po, record, nr_records);
-	kfree(po);
 
 	return 0;
 }
@@ -1314,8 +1344,29 @@ static ssize_t poison_inject_max_store(struct device_driver *drv,
 
 static DRIVER_ATTR_RW(poison_inject_max);
 
+static ssize_t poison_list_chunk_show(struct device_driver *drv, char *buf)
+{
+	return sysfs_emit(buf, "%u\n", poison_list_chunk);
+}
+
+static ssize_t poison_list_chunk_store(struct device_driver *drv,
+				       const char *buf, size_t len)
+{
+	unsigned int val;
+
+	if (kstrtouint(buf, 0, &val) < 0)
+		return -EINVAL;
+
+	poison_list_chunk = val;
+
+	return len;
+}
+
+static DRIVER_ATTR_RW(poison_list_chunk);
+
 static struct attribute *cxl_mock_mem_core_attrs[] = {
 	&driver_attr_poison_inject_max.attr,
+	&driver_attr_poison_list_chunk.attr,
 	NULL
 };
 ATTRIBUTE_GROUPS(cxl_mock_mem_core);
@@ -1626,7 +1677,7 @@ static int cxl_mock_mbox_send(struct cxl_mailbox *cxl_mbox,
 		rc = mock_set_shutdown_state(mdata, cmd);
 		break;
 	case CXL_MBOX_OP_GET_POISON:
-		rc = mock_get_poison(cxlds, cmd);
+		rc = mock_get_poison(mdata, cxlds, cmd);
 		break;
 	case CXL_MBOX_OP_INJECT_POISON:
 		rc = mock_inject_poison(cxlds, cmd);
