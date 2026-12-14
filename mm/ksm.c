@@ -2766,6 +2766,59 @@ static struct page *ksm_scan_vma_next_page(struct vm_area_struct *vma,
 	return NULL;
 }
 
+/*
+ * Advance ksm_scan.mm_slot to the next mm in the list, and clean up the
+ * current mm_slot if no VM_MERGEABLE areas were found.
+ *
+ * Called with mmap_read_lock(mm) held, and returns with it released.
+ */
+static void ksm_scan_to_next_mm_slot(struct ksm_mm_slot *mm_slot,
+				struct mm_struct *mm, bool should_remove_mm)
+{
+	struct mm_slot *slot;
+
+	spin_lock(&ksm_mmlist_lock);
+	slot = list_entry(mm_slot->slot.mm_node.next, struct mm_slot, mm_node);
+	ksm_scan.mm_slot = mm_slot_entry(slot, struct ksm_mm_slot, slot);
+	if (should_remove_mm) {
+		/*
+		 * We've completed a full scan of all vmas, holding mmap_lock
+		 * throughout, and found no VM_MERGEABLE: so do the same as
+		 * __ksm_exit does to remove this mm from all our lists now.
+		 * This applies either when cleaning up after __ksm_exit
+		 * (but beware: we can reach here even before __ksm_exit),
+		 * or when all VM_MERGEABLE areas have been unmapped (and
+		 * mmap_lock then protects against race with MADV_MERGEABLE).
+		 */
+		mm_slot_remove(&mm_slot->slot);
+		spin_unlock(&ksm_mmlist_lock);
+
+		mm_slot_free(mm_slot_cache, mm_slot);
+		/*
+		 * Only clear MMF_VM_MERGEABLE. MMF_VM_MERGE_ANY is the
+		 * per-process setting inherited across exec, so it must
+		 * stay set until userspace disables it with
+		 * prctl(PR_SET_MEMORY_MERGE, 0). A later mergeable VMA
+		 * re-registers the mm through ksm_vma_flags().
+		 */
+		mm_flags_clear(MMF_VM_MERGEABLE, mm);
+		mmap_read_unlock(mm);
+		mmdrop(mm);
+	} else {
+		mmap_read_unlock(mm);
+		/*
+		 * mmap_read_unlock(mm) first because after
+		 * spin_unlock(&ksm_mmlist_lock) run, the "mm" may
+		 * already have been freed under us by __ksm_exit()
+		 * because the "mm_slot" is still hashed and
+		 * ksm_scan.mm_slot doesn't point to it anymore.
+		 */
+		spin_unlock(&ksm_mmlist_lock);
+	}
+}
+
+
+
 static struct ksm_rmap_item *scan_get_next_rmap_item(struct page **page)
 {
 	struct mm_struct *mm;
@@ -2873,45 +2926,7 @@ no_vmas:
 	 */
 	remove_trailing_rmap_items(ksm_scan.rmap_list);
 
-	spin_lock(&ksm_mmlist_lock);
-	slot = list_entry(mm_slot->slot.mm_node.next,
-			  struct mm_slot, mm_node);
-	ksm_scan.mm_slot = mm_slot_entry(slot, struct ksm_mm_slot, slot);
-	if (ksm_scan.address == 0) {
-		/*
-		 * We've completed a full scan of all vmas, holding mmap_lock
-		 * throughout, and found no VM_MERGEABLE: so do the same as
-		 * __ksm_exit does to remove this mm from all our lists now.
-		 * This applies either when cleaning up after __ksm_exit
-		 * (but beware: we can reach here even before __ksm_exit),
-		 * or when all VM_MERGEABLE areas have been unmapped (and
-		 * mmap_lock then protects against race with MADV_MERGEABLE).
-		 */
-		mm_slot_remove(&mm_slot->slot);
-		spin_unlock(&ksm_mmlist_lock);
-
-		mm_slot_free(mm_slot_cache, mm_slot);
-		/*
-		 * Only clear MMF_VM_MERGEABLE. MMF_VM_MERGE_ANY is the
-		 * per-process setting inherited across exec, so it must
-		 * stay set until userspace disables it with
-		 * prctl(PR_SET_MEMORY_MERGE, 0). A later mergeable VMA
-		 * re-registers the mm through ksm_vma_flags().
-		 */
-		mm_flags_clear(MMF_VM_MERGEABLE, mm);
-		mmap_read_unlock(mm);
-		mmdrop(mm);
-	} else {
-		mmap_read_unlock(mm);
-		/*
-		 * mmap_read_unlock(mm) first because after
-		 * spin_unlock(&ksm_mmlist_lock) run, the "mm" may
-		 * already have been freed under us by __ksm_exit()
-		 * because the "mm_slot" is still hashed and
-		 * ksm_scan.mm_slot doesn't point to it anymore.
-		 */
-		spin_unlock(&ksm_mmlist_lock);
-	}
+	ksm_scan_to_next_mm_slot(mm_slot, mm, ksm_scan.address == 0);
 
 	/* Repeat until we've completed scanning the whole list */
 	mm_slot = ksm_scan.mm_slot;
