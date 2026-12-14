@@ -56,3 +56,13 @@ config RTL8XXXU_UNTESTED
 	  author or reported to be working by third parties.
 
 	  Please report your results!
+
+config RTL8XXXS_UNTESTED
+	bool "Include support for untested Realtek 8xxx SDIO devices (EXPERIMENTAL)"
+	depends on RTL8XXXS
+	help
+	  This option enables detection of Realtek 8723/8188/8191/8192 SDIO
+	  USB devices which have not been tested directly by the driver
+	  author or reported to be working by third parties.
+
+	  Please report your results!

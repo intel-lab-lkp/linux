@@ -1004,6 +1004,18 @@ static void rtl8xxxu_sdio_remove(struct sdio_func *func)
 static const struct sdio_device_id rtl8xxxu_sdio_ids[] = {
 	{ SDIO_DEVICE(0x024c, 0xf179),
 	  .driver_data = (kernel_ulong_t)&rtl8188fu_fops },
+#ifdef CONFIG_RTL8XXXS_UNTESTED
+	{ SDIO_DEVICE(0x024c, 0xb723),
+	  .driver_data = (kernel_ulong_t)&rtl8723bu_fops },
+	{ SDIO_DEVICE(0x024c, 0x8179),
+	  .driver_data = (kernel_ulong_t)&rtl8188eu_fops },
+	{ SDIO_DEVICE(0x024c, 0x818B),
+	  .driver_data = (kernel_ulong_t)&rtl8192eu_fops},
+	{ SDIO_DEVICE(0x024c, 0x818C),
+	  .driver_data = (kernel_ulong_t)&rtl8192fu_fops},
+	{ SDIO_DEVICE(0x024c, 0xF192),
+	  .driver_data = (kernel_ulong_t)&rtl8192fu_fops},
+#endif
 	{ }
 };
 MODULE_DEVICE_TABLE(sdio, rtl8xxxu_sdio_ids);
