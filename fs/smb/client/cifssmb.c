@@ -2964,20 +2964,28 @@ querySymLinkRetry:
 		else {
 			bool is_unicode;
 			u16 count = le16_to_cpu(pSMBr->t2.DataCount);
+			u16 data_offset = le16_to_cpu(pSMBr->t2.DataOffset);
+			unsigned int rsp_len = smbCalcSize(&pSMBr->hdr);
 
-			data_start = ((char *) &pSMBr->hdr.Protocol) +
-					   le16_to_cpu(pSMBr->t2.DataOffset);
+			data_start = ((char *) &pSMBr->hdr.Protocol) + data_offset;
 
-			if (pSMBr->hdr.Flags2 & SMBFLG2_UNICODE)
-				is_unicode = true;
-			else
-				is_unicode = false;
+			if (data_offset > rsp_len ||
+			    count > rsp_len - data_offset) {
+				cifs_dbg(VFS, "%s: data area offset %u count %u past response length %u\n",
+					 __func__, data_offset, count, rsp_len);
+				rc = -EINVAL;
+			} else {
+				if (pSMBr->hdr.Flags2 & SMBFLG2_UNICODE)
+					is_unicode = true;
+				else
+					is_unicode = false;
 
-			/* BB FIXME investigate remapping reserved chars here */
-			*symlinkinfo = cifs_strndup_from_utf16(data_start,
-					count, is_unicode, nls_codepage);
-			if (!*symlinkinfo)
-				rc = -ENOMEM;
+				/* BB FIXME investigate remapping reserved chars here */
+				*symlinkinfo = cifs_strndup_from_utf16(data_start,
+						count, is_unicode, nls_codepage);
+				if (!*symlinkinfo)
+					rc = -ENOMEM;
+			}
 		}
 	}
 	cifs_buf_release(pSMB);
