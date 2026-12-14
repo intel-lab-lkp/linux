@@ -683,7 +683,12 @@ void do_breakpoint(unsigned long esr, struct pt_regs *regs)
 		perf_bp_event(bp, regs);
 
 		/* Do we need to handle the stepping? */
-		if (is_default_overflow_handler(bp))
+		/*
+		 * Per-cpu events (no task target) have no userspace/ptrace
+		 * consumer to manage stepping, so the framework must step
+		 * them as it does for the default handler.
+		 */
+		if (is_default_overflow_handler(bp) || !bp->hw.target)
 			step = 1;
 unlock:
 		rcu_read_unlock();
@@ -760,7 +765,12 @@ static u64 get_distance_from_watchpoint(unsigned long addr, u64 val,
 static int watchpoint_report(struct perf_event *wp, unsigned long addr,
 			     struct pt_regs *regs)
 {
-	int step = is_default_overflow_handler(wp);
+	/*
+	 * Per-cpu events (no task target) have no userspace/ptrace
+	 * consumer to manage stepping, so the framework must step
+	 * them as it does for the default handler.
+	 */
+	int step = is_default_overflow_handler(wp) || !wp->hw.target;
 	struct arch_hw_breakpoint *info = counter_arch_bp(wp);
 
 	info->trigger = addr;
