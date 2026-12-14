@@ -46,6 +46,7 @@ static int vp3028_frontend_init(struct mantis_pci *mantis, struct dvb_frontend *
 		msleep(250);
 		dprintk(MANTIS_ERROR, 1, "Probing for 10353 (DVB-T)");
 		fe = dvb_attach(zl10353_attach, &hopper_vp3028_config, adapter);
+		mantis->fe = fe;
 
 		if (!fe)
 			return -1;

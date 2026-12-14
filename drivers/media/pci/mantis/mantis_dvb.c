@@ -222,9 +222,7 @@ int mantis_dvb_init(struct mantis_pci *mantis)
 			if (result) {
 				dprintk(MANTIS_ERROR, 1, "ERROR: Frontend registration failed");
 
-				if (mantis->fe->ops.release)
-					mantis->fe->ops.release(mantis->fe);
-
+				dvb_frontend_detach(mantis->fe);
 				mantis->fe = NULL;
 				goto err5;
 			}
