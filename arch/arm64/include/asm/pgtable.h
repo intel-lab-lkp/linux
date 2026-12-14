@@ -182,6 +182,12 @@ static __always_inline bool pte_present(pte_t pte)
  * Returns true if the pte is valid and has the contiguous bit set.
  */
 #define pte_valid_cont(pte)	(pte_valid(pte) && pte_cont(pte))
+
+/*
+ * Returns true if the pte is present (including present-invalid) and has the
+ * contiguous bit set.
+ */
+#define pte_present_cont(pte)	(pte_present(pte) && pte_cont(pte))
 /*
  * Could the pte be present in the TLB? We must check mm_tlb_flush_pending
  * so that we don't erroneously return false for pages that have been
@@ -1574,9 +1580,6 @@ extern void modify_prot_commit_ptes(struct vm_area_struct *vma, unsigned long ad
  * The contpte APIs are used to transparently manage the contiguous bit in ptes
  * where it is possible and makes sense to do so. The PTE_CONT bit is considered
  * a private implementation detail of the public ptep API (see below).
- * Single-PTE transparent contpte helpers use pte_valid_cont() to identify
- * grouped PTEs; explicit contiguous-encoding users such as hugetlb manage
- * their entries separately.
  */
 extern void __contpte_try_fold(struct mm_struct *mm, unsigned long addr,
 				pte_t *ptep, pte_t pte);
@@ -1613,6 +1616,8 @@ static __always_inline void contpte_try_fold(struct mm_struct *mm,
 	 * code mostly modifies ranges from low to high, so this is the likely
 	 * the last modification in the contig range, so a good time to fold.
 	 * We can't fold special mappings, because there is no associated folio.
+	 * The pte_valid() check excludes present-invalid ptes; don't fold those
+	 * to avoid the extra tlb flushes.
 	 */
 
 	const unsigned long contmask = CONT_PTES - 1;
@@ -1630,14 +1635,14 @@ static __always_inline void contpte_try_fold(struct mm_struct *mm,
 static __always_inline void contpte_try_unfold(struct mm_struct *mm,
 				unsigned long addr, pte_t *ptep, pte_t pte)
 {
-	if (unlikely(pte_valid_cont(pte)))
+	if (unlikely(pte_present_cont(pte)))
 		__contpte_try_unfold(mm, addr, ptep, pte);
 }
 
 #define pte_batch_hint pte_batch_hint
 static inline unsigned int pte_batch_hint(pte_t *ptep, pte_t pte)
 {
-	if (!pte_valid_cont(pte))
+	if (!pte_present_cont(pte))
 		return 1;
 
 	return CONT_PTES - (((unsigned long)ptep >> 3) & (CONT_PTES - 1));
@@ -1666,6 +1671,10 @@ static inline pte_t ptep_get(pte_t *ptep)
 {
 	pte_t pte = __ptep_get(ptep);
 
+	/*
+	 * For the PROT_NONE (present-invalid) case, HW cannot update the
+	 * access/dirty bits, so no need to gather.
+	 */
 	if (likely(!pte_valid_cont(pte)))
 		return pte;
 
@@ -1677,6 +1686,7 @@ static inline pte_t ptep_get_lockless(pte_t *ptep)
 {
 	pte_t pte = __ptep_get(ptep);
 
+	/* See comment in ptep_get(). */
 	if (likely(!pte_valid_cont(pte)))
 		return pte;
 
@@ -1694,7 +1704,7 @@ static inline void set_pte(pte_t *ptep, pte_t pte)
 	 */
 	pte_t orig_pte = __ptep_get(ptep);
 
-	WARN_ON_ONCE(pte_valid_cont(orig_pte));
+	WARN_ON_ONCE(pte_present_cont(orig_pte));
 	__set_pte(ptep, pte_mknoncont(pte));
 }
 
@@ -1717,7 +1727,7 @@ static __always_inline void set_ptes(struct mm_struct *mm, unsigned long addr,
 static __always_inline void restore_ptes(struct mm_struct *mm, unsigned long addr,
 				pte_t *ptep, pte_t pte, unsigned int nr)
 {
-	if (pte_valid_cont(pte))
+	if (pte_present_cont(pte))
 		contpte_set_ptes(mm, addr, ptep, pte, nr);
 	else
 		__set_ptes(mm, addr, ptep, pte, nr);
@@ -1818,7 +1828,7 @@ static inline bool ptep_clear_flush_young(struct vm_area_struct *vma,
 {
 	pte_t orig_pte = __ptep_get(ptep);
 
-	if (likely(!pte_valid_cont(orig_pte)))
+	if (likely(!pte_present_cont(orig_pte)))
 		return __ptep_clear_flush_young(vma, addr, ptep);
 
 	return contpte_clear_flush_young_ptes(vma, addr, ptep, 1);
@@ -1874,7 +1884,7 @@ static inline int ptep_set_access_flags(struct vm_area_struct *vma,
 
 	entry = pte_mknoncont(entry);
 
-	if (likely(!pte_valid_cont(orig_pte)))
+	if (likely(!pte_present_cont(orig_pte)))
 		return __ptep_set_access_flags(vma, addr, ptep, entry, dirty);
 
 	return contpte_ptep_set_access_flags(vma, addr, ptep, entry, dirty);

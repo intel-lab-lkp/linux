@@ -2336,7 +2336,41 @@ void modify_prot_commit_ptes(struct vm_area_struct *vma, unsigned long addr,
 			     pte_t *ptep, pte_t old_pte, pte_t pte,
 			     unsigned int nr)
 {
-	set_ptes(vma->vm_mm, addr, ptep, pte, nr);
+#ifdef CONFIG_ARM64_CONTPTE
+	VM_WARN_ON(pte_cont(old_pte) != pte_cont(pte));
+
+	if (pte_present_cont(old_pte)) {
+		unsigned long end = addr + nr * PAGE_SIZE;
+
+		/*
+		 * A commit can cover only part of the range cleared at start
+		 * and split a block that was cleared in full. Invalidate the
+		 * addresses which may be transitioning contpte -> !contpte
+		 * before installing their PTEs.
+		 */
+		if (!IS_ALIGNED(addr | end, CONT_PTE_SIZE) &&
+		    !system_supports_bbml3()) {
+			unsigned long head_end = ALIGN(addr, CONT_PTE_SIZE);
+			unsigned long tail_start = ALIGN_DOWN(end, CONT_PTE_SIZE);
+
+			if (addr < head_end)
+				__flush_tlb_range(vma, addr, min(head_end, end),
+						  PAGE_SIZE, 3, TLBF_NOWALKCACHE);
+
+			if (tail_start < end && tail_start >= head_end)
+				__flush_tlb_range(vma, tail_start, end,
+						  PAGE_SIZE, 3, TLBF_NOWALKCACHE);
+		}
+
+		contpte_set_ptes(vma->vm_mm, addr, ptep, pte, nr);
+	} else {
+		__set_ptes(vma->vm_mm, addr, ptep, pte, nr);
+		if (nr == 1)
+			contpte_try_fold(vma->vm_mm, addr, ptep, pte);
+	}
+#else
+	__set_ptes(vma->vm_mm, addr, ptep, pte, nr);
+#endif
 }
 
 void ptep_modify_prot_commit(struct vm_area_struct *vma, unsigned long addr, pte_t *ptep,

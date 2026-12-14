@@ -456,12 +456,13 @@ void contpte_set_ptes(struct mm_struct *mm, unsigned long addr,
 	 * The set_ptes() spec guarantees that when nr > 1, the initial state of
 	 * all ptes is not-present. Therefore we never need to unfold or
 	 * otherwise invalidate a range before we set the new ptes.
-	 * contpte_set_ptes() should never be called for nr < 2.
+	 *
+	 * For present-invalid PTEs, preserve PTE_CONT for whole blocks so later
+	 * updates can invalidate any stale contiguous TLB entries. Create new
+	 * contiguous blocks only for valid PTEs.
 	 */
-	VM_WARN_ON(nr == 1);
-
-	if (!mm_is_user(mm) || !pte_valid(pte)) {
-		VM_WARN_ON_ONCE(!pte_valid(pte) && pte_cont(pte));
+	if (!mm_is_user(mm) || (!pte_valid(pte) && !pte_present_cont(pte))) {
+		VM_WARN_ON_ONCE(!pte_present(pte) && pte_cont(pte));
 		return __set_ptes(mm, addr, ptep, pte, nr);
 	}
 
@@ -514,7 +515,7 @@ pte_t contpte_get_and_clear_full_ptes(struct mm_struct *mm,
 	 */
 	if (first < ALIGN_DOWN(end, CONT_PTE_SIZE)) {
 		pte = __ptep_get(ptep + PFN_DOWN(first - addr));
-		cont = pte_valid_cont(pte);
+		cont = pte_present_cont(pte);
 	}
 
 	pte = __get_and_clear_full_ptes(mm, addr, ptep, nr, full);
