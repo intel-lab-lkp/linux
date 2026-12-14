@@ -579,17 +579,13 @@ available are::
                     RSA2048 or Elliptic Curve) which can be imported by a
                     TPM2_Import() operation.
 
-    2.23.133.10.1.5 TPM Sealed Data.  This is a set of data (up to 128
-                    bytes) which is sealed by the TPM.  It usually
-                    represents a symmetric key and must be unsealed before
-                    use.
+    2.23.133.10.1.5 TPM Sealed Data.  This holds 1 to 128 bytes of data
+                    which must be unsealed before use.
 
 The trusted key code only uses the TPM Sealed Data OID.
 
-emptyAuth is true if the key has well known authorization "".  If it
-is false or not present, the key requires an explicit authorization
-phrase.  This is used by most user space consumers to decide whether
-to prompt for a password.
+``emptyAuth`` is a hint to userspace about whether the object has an empty
+``authValue``. The kernel does not use it to authorize unseal.
 
 parent represents the parent key handle, either in the 0x81 MSO space,
 like 0x81000001 for the RSA primary storage key.  Userspace programmes
@@ -599,13 +595,8 @@ TCG defined template will be generated on the fly into a volatile
 object and used as the parent.  The current kernel code only supports
 the 0x81 MSO form.
 
-pubkey is the binary representation of TPM2B_PRIVATE excluding the
-initial TPM2B header, which can be reconstructed from the ASN.1 octet
-string length.
-
-privkey is the binary representation of TPM2B_PUBLIC excluding the
-initial TPM2B header which can be reconstructed from the ASN.1 octed
-string length.
+``pubkey`` and ``privkey`` contain the complete marshalled ``TPM2B_PUBLIC``
+and ``TPM2B_PRIVATE``, respectively, including each two-byte size field.
 
 DCP Blob Format
 ---------------
