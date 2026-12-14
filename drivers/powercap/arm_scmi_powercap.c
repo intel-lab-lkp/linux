@@ -6,6 +6,7 @@
  */
 
 #include <linux/device.h>
+#include <linux/kref.h>
 #include <linux/math.h>
 #include <linux/limits.h>
 #include <linux/list.h>
@@ -26,22 +27,38 @@ struct scmi_powercap_zone {
 	struct device *dev;
 	struct scmi_protocol_handle *ph;
 	const struct scmi_powercap_info *info;
+	struct scmi_powercap_root *root;
 	struct scmi_powercap_zone *spzones;
 	struct powercap_zone zone;
 	struct list_head node;
 };
 
 struct scmi_powercap_root {
+	struct kref kref;
 	unsigned int num_zones;
 	struct scmi_powercap_zone *spzones;
 	struct list_head *registered_zones;
 	struct list_head scmi_zones;
 };
 
+static void scmi_powercap_root_release(struct kref *kref)
+{
+	struct scmi_powercap_root *pr;
+
+	pr = container_of(kref, struct scmi_powercap_root, kref);
+
+	kfree(pr->registered_zones);
+	kfree(pr->spzones);
+	kfree(pr);
+}
+
 static struct powercap_control_type *scmi_top_pcntrl;
 
 static int scmi_powercap_zone_release(struct powercap_zone *pz)
 {
+	struct scmi_powercap_zone *spz = to_scmi_powercap_zone(pz);
+
+	kref_put(&spz->root->kref, scmi_powercap_root_release);
 	return 0;
 }
 
@@ -268,9 +285,13 @@ static void scmi_powercap_unregister_all_zones(struct scmi_powercap_root *pr)
 		if (!list_empty(&pr->registered_zones[i])) {
 			struct scmi_powercap_zone *spz;
 
-			list_for_each_entry(spz, &pr->registered_zones[i], node)
+			list_for_each_entry(spz, &pr->registered_zones[i], node) {
+				if (!spz->registered)
+					continue;
+				spz->registered = false;
 				powercap_unregister_zone(scmi_top_pcntrl,
 							 &spz->zone);
+			}
 		}
 	}
 }
@@ -309,6 +330,7 @@ static int scmi_powercap_register_zone(struct scmi_powercap_root *pr,
 				   parent ? &parent->zone : NULL,
 				   &zone_ops, 1, &constraint_ops);
 	if (!IS_ERR(z)) {
+		kref_get(&pr->kref);
 		spz->height = scmi_powercap_get_zone_height(spz);
 		spz->registered = true;
 		list_move(&spz->node, &pr->registered_zones[spz->height]);
@@ -432,26 +454,33 @@ static int scmi_powercap_probe(struct scmi_device *sdev)
 	if (IS_ERR(powercap_ops))
 		return PTR_ERR(powercap_ops);
 
-	pr = devm_kzalloc_obj(dev, *pr);
+	pr = kzalloc_obj(*pr, GFP_KERNEL);
 	if (!pr)
 		return -ENOMEM;
+
+	kref_init(&pr->kref);
 
 	ret = powercap_ops->num_domains_get(ph);
 	if (ret < 0) {
 		dev_err(dev, "number of powercap domains not found\n");
-		return ret;
+		goto err_put_root;
 	}
 	pr->num_zones = ret;
 
-	pr->spzones = devm_kzalloc_objs(dev, *pr->spzones, pr->num_zones);
-	if (!pr->spzones)
-		return -ENOMEM;
+	pr->spzones = kcalloc(pr->num_zones, sizeof(*pr->spzones), GFP_KERNEL);
+	if (!pr->spzones) {
+		ret = -ENOMEM;
+		goto err_put_root;
+	}
 
 	/* Allocate for worst possible scenario of maximum tree height. */
-	pr->registered_zones = devm_kzalloc_objs(dev, *pr->registered_zones,
-						 pr->num_zones);
-	if (!pr->registered_zones)
-		return -ENOMEM;
+	pr->registered_zones = kcalloc(pr->num_zones,
+				       sizeof(*pr->registered_zones),
+				       GFP_KERNEL);
+	if (!pr->registered_zones) {
+		ret = -ENOMEM;
+		goto err_put_root;
+	}
 
 	INIT_LIST_HEAD(&pr->scmi_zones);
 
@@ -465,6 +494,7 @@ static int scmi_powercap_probe(struct scmi_device *sdev)
 
 		spz->dev = dev;
 		spz->ph = ph;
+		spz->root = pr;
 		spz->spzones = pr->spzones;
 		INIT_LIST_HEAD(&spz->node);
 		INIT_LIST_HEAD(&pr->registered_zones[i]);
@@ -491,10 +521,16 @@ static int scmi_powercap_probe(struct scmi_device *sdev)
 	 */
 	ret = scmi_zones_register(dev, pr);
 	if (ret)
-		return ret;
+		goto err_unregister;
 
 	dev_set_drvdata(dev, pr);
 
+	return ret;
+
+err_unregister:
+	scmi_powercap_unregister_all_zones(pr);
+err_put_root:
+	kref_put(&pr->kref, scmi_powercap_root_release);
 	return ret;
 }
 
@@ -504,6 +540,7 @@ static void scmi_powercap_remove(struct scmi_device *sdev)
 	struct scmi_powercap_root *pr = dev_get_drvdata(dev);
 
 	scmi_powercap_unregister_all_zones(pr);
+	kref_put(&pr->kref, scmi_powercap_root_release);
 }
 
 static const struct scmi_device_id scmi_id_table[] = {
