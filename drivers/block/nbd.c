@@ -1242,12 +1242,20 @@ static struct socket *nbd_get_socket(struct nbd_device *nbd, unsigned long fd,
 static struct lock_class_key nbd_key[3];
 static struct lock_class_key nbd_slock_key[3];
 
-static void nbd_reclassify_socket(struct socket *sock)
+/*
+ * The socket comes from a user supplied fd, so user space or softirq
+ * processing may hold its lock while we try to reclassify it, and
+ * reinitialising a lock that is in use is not safe.  Do not use a socket
+ * that is left in the generic class either: lockdep would then tie the
+ * NBD I/O path to every other socket of that family and report false
+ * deadlocks.  Let user space retry instead.
+ */
+static int nbd_reclassify_socket(struct socket *sock)
 {
 	struct sock *sk = sock->sk;
 
 	if (!sock_allow_reclassification(sk))
-		return;
+		return -EBUSY;
 
 	switch (sk->sk_family) {
 	case AF_INET:
@@ -1269,9 +1277,14 @@ static void nbd_reclassify_socket(struct socket *sock)
 					      &nbd_key[2]);
 		break;
 	}
+
+	return 0;
 }
 #else
-static inline void nbd_reclassify_socket(struct socket *sock) {}
+static inline int nbd_reclassify_socket(struct socket *sock)
+{
+	return 0;
+}
 #endif
 
 static int nbd_add_socket(struct nbd_device *nbd, unsigned long arg,
@@ -1296,7 +1309,9 @@ static int nbd_add_socket(struct nbd_device *nbd, unsigned long arg,
 	sock = nbd_get_socket(nbd, arg, &err);
 	if (!sock)
 		return err;
-	nbd_reclassify_socket(sock);
+	err = nbd_reclassify_socket(sock);
+	if (err)
+		goto put_socket;
 
 	if (!netlink && !nbd->task_setup &&
 	    !test_bit(NBD_RT_BOUND, &config->runtime_flags))
@@ -1356,7 +1371,11 @@ static int nbd_genl_reconnect_sock_cb(struct nbd_device *nbd, unsigned long arg)
 	sock = nbd_get_socket(nbd, arg, &err);
 	if (!sock)
 		return err;
-	nbd_reclassify_socket(sock);
+	err = nbd_reclassify_socket(sock);
+	if (err) {
+		sockfd_put(sock);
+		return err;
+	}
 
 	args = kzalloc_obj(*args);
 	if (!args) {
