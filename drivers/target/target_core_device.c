@@ -235,9 +235,10 @@ void core_free_device_list_for_node(
 	struct se_portal_group *tpg)
 {
 	struct se_dev_entry *deve;
+	struct hlist_node *tmp;
 
 	mutex_lock(&nacl->lun_entry_mutex);
-	hlist_for_each_entry_rcu(deve, &nacl->lun_entry_hlist, link)
+	hlist_for_each_entry_safe(deve, tmp, &nacl->lun_entry_hlist, link)
 		core_disable_device_list_for_node(deve->se_lun, deve, nacl, tpg);
 	mutex_unlock(&nacl->lun_entry_mutex);
 }
@@ -257,13 +258,14 @@ void core_update_device_list_access(
 }
 
 /*
- * Called with rcu_read_lock or nacl->device_list_lock held.
+ * Called with rcu_read_lock or nacl->lun_entry_mutex held.
  */
 struct se_dev_entry *target_nacl_find_deve(struct se_node_acl *nacl, u64 mapped_lun)
 {
 	struct se_dev_entry *deve;
 
-	hlist_for_each_entry_rcu(deve, &nacl->lun_entry_hlist, link)
+	hlist_for_each_entry_rcu(deve, &nacl->lun_entry_hlist, link,
+				 lockdep_is_held(&nacl->lun_entry_mutex))
 		if (deve->mapped_lun == mapped_lun)
 			return deve;
 
@@ -490,12 +492,13 @@ void core_clear_lun_from_tpg(struct se_lun *lun, struct se_portal_group *tpg)
 {
 	struct se_node_acl *nacl;
 	struct se_dev_entry *deve;
+	struct hlist_node *tmp;
 
 	mutex_lock(&tpg->acl_node_mutex);
 	list_for_each_entry(nacl, &tpg->acl_node_list, acl_list) {
 
 		mutex_lock(&nacl->lun_entry_mutex);
-		hlist_for_each_entry_rcu(deve, &nacl->lun_entry_hlist, link) {
+		hlist_for_each_entry_safe(deve, tmp, &nacl->lun_entry_hlist, link) {
 			if (lun != deve->se_lun)
 				continue;
 
