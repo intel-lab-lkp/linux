@@ -336,6 +336,23 @@ static inline void nfs_local_file_put(struct nfsd_file *localio)
 }
 
 /*
+ * The NFSv4 client ID of @state_clp, so that nfsd doesn't recall that
+ * client's own delegations, or 0 if there is none. It is only used if
+ * @state_clp talks to the server the file is on, since client IDs are
+ * only unique within one server.
+ */
+static u64 nfs_local_clientid(const struct nfs_client *state_clp)
+{
+#if IS_ENABLED(CONFIG_NFS_V4)
+	if (!state_clp || state_clp->rpc_ops->version != 4)
+		return 0;
+	return state_clp->cl_clientid;
+#else
+	return 0;
+#endif
+}
+
+/*
  * __nfs_local_open_fh - open a local filehandle in terms of nfsd_file.
  *
  * Returns a pointer to a struct nfsd_file or ERR_PTR.
@@ -1002,6 +1019,14 @@ static void nfs_local_call_write(struct work_struct *work)
 	struct nfs_local_kiocb *iocb =
 		container_of(work, struct nfs_local_kiocb, work);
 	struct file *filp = iocb->kiocb.ki_filp;
+	/*
+	 * The client whose open state covers the write: for pNFS, the
+	 * metadata server's, as nfs_initiate_pgio() passes to
+	 * nfs_local_doio().
+	 */
+	const struct nfs_client *state_clp =
+		NFS_SERVER(iocb->hdr->inode)->nfs_client;
+	u64 clientid = nfs_local_clientid(state_clp);
 	unsigned long old_flags = current->flags;
 	ssize_t status;
 	int n_iters;
@@ -1035,7 +1060,9 @@ static void nfs_local_call_write(struct work_struct *work)
 		/* write_iter() advances the iterator: measure it beforehand */
 		expected = iov_iter_count(&iocb->iters[i]);
 		scoped_with_creds(filp->f_cred)
-			status = filp->f_op->write_iter(&iocb->kiocb, &iocb->iters[i]);
+			status = nfs_to->nfsd_file_write_iter(iocb->localio,
+					&state_clp->cl_uuid, clientid,
+					&iocb->kiocb, &iocb->iters[i]);
 
 		if (status == -EIOCBQUEUED)
 			continue;

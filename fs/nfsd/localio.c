@@ -144,6 +144,43 @@ static void nfsd_file_mark_written(struct nfsd_file *nf)
 	nfsd4_deleg_file_written(nf->nf_file);
 }
 
+/**
+ * nfsd_file_write_iter - write through a LOCALIO file
+ * @nf: nfsd_file to write to
+ * @state_uuid: LOCALIO uuid of the NFSv4 client whose open state covers
+ *	the write, or NULL
+ * @clientid: NFSv4 client ID of that client, or 0
+ * @iocb: kiocb for the write
+ * @iter: data to write
+ *
+ * A write that has to remove setuid, setgid or file capabilities breaks
+ * leases, without waiting, in file_remove_privs(). Like the open, it runs
+ * in the NFS client's task, not for an nfsd request, so tell
+ * nfsd_breaker_owns_lease() which client it is for, as
+ * nfsd_open_local_fh() does. Otherwise the client's own delegation is
+ * recalled and the write fails with -EAGAIN.
+ */
+static ssize_t nfsd_file_write_iter(struct nfsd_file *nf,
+				    const nfs_uuid_t *state_uuid, u64 clientid,
+				    struct kiocb *iocb, struct iov_iter *iter)
+{
+	struct file *file = nf->nf_file;
+	struct nfsd_localio_breaker breaker;
+	ssize_t ret;
+
+	/* No privileges to remove, so no leases to break */
+	if (IS_NOSEC(file_inode(file)))
+		return file->f_op->write_iter(iocb, iter);
+
+	/* Client IDs are only unique within one server */
+	if (!state_uuid || rcu_access_pointer(state_uuid->net) != nf->nf_net)
+		clientid = 0;
+	nfsd4_localio_breaker_begin(nf->nf_net, clientid, &breaker);
+	ret = file->f_op->write_iter(iocb, iter);
+	nfsd4_localio_breaker_end(&breaker);
+	return ret;
+}
+
 static void nfsd_file_dio_alignment(struct nfsd_file *nf,
 				    u32 *nf_dio_mem_align,
 				    u32 *nf_dio_offset_align,
@@ -162,6 +199,7 @@ static const struct nfsd_localio_operations nfsd_localio_ops = {
 	.nfsd_file_file = nfsd_file_file,
 	.nfsd_file_dio_alignment = nfsd_file_dio_alignment,
 	.nfsd_file_mark_written = nfsd_file_mark_written,
+	.nfsd_file_write_iter = nfsd_file_write_iter,
 };
 
 void nfsd_localio_ops_init(void)
