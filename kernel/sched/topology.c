@@ -3430,14 +3430,8 @@ static void partition_sched_domains_locked(int ndoms_new, cpumask_var_t doms_new
 		n = ndoms_new;
 	}
 
-	/*
-	 * Before CPUs leave their root domains, record an active CPU for
-	 * each departed deadline task whose recorded CPU is inactive.
-	 * dl_rebuild_rd_accounting() below uses it. Without cpusets, that
-	 * function does nothing.
-	 */
-	if (IS_ENABLED(CONFIG_CPUSETS))
-		dl_bw_rebuild_begin();
+	/* dl_clear_root_domains() runs after it, in dl_rebuild_rd_accounting(). */
+	dl_bw_rebuild_begin();
 
 	/* Destroy deleted domains: */
 	for (i = 0; i < ndoms_cur; i++) {
@@ -3539,7 +3533,14 @@ match3:
 void partition_sched_domains(int ndoms_new, cpumask_var_t doms_new[],
 			     struct sched_domain_attr *dattr_new)
 {
+	/*
+	 * The root domains attached here count no task's bandwidth until
+	 * dl_rebuild_rd_accounting() at the end. Keep admissions out
+	 * meanwhile (see dl_accounting_lock()).
+	 */
+	dl_accounting_lock();
 	sched_domains_mutex_lock();
 	partition_sched_domains_locked(ndoms_new, doms_new, dattr_new);
 	sched_domains_mutex_unlock();
+	dl_accounting_unlock();
 }

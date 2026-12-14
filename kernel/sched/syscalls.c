@@ -532,7 +532,7 @@ int __sched_setscheduler(struct task_struct *p,
 	int reset_on_fork;
 	int queue_flags = DEQUEUE_SAVE | DEQUEUE_MOVE | DEQUEUE_NOCLOCK;
 	struct rq *rq;
-	bool cpuset_locked = false;
+	bool dl_locked = false;
 
 	/* The pi code expects interrupts enabled */
 	BUG_ON(pi && in_interrupt());
@@ -584,13 +584,15 @@ recheck:
 
 	/*
 	 * SCHED_DEADLINE bandwidth accounting relies on stable cpusets
-	 * information. Do not take cpuset_mutex when pi is unset: the
-	 * caller is normalize_rt_tasks(), which holds tasklist_lock and
-	 * cannot sleep.
+	 * information. An admission must also not run during a rebuild of
+	 * the accounting. Take cpuset_mutex, or dl_accounting_mutex without
+	 * cpusets. Do not take them when pi is unset: the caller is
+	 * normalize_rt_tasks(), which holds tasklist_lock and cannot sleep.
 	 */
 	if (pi && (dl_policy(policy) || dl_policy(p->policy))) {
-		cpuset_locked = true;
+		dl_locked = true;
 		cpuset_lock();
+		dl_accounting_lock();
 	}
 
 	/*
@@ -618,10 +620,8 @@ recheck:
 	/*
 	 * Reject SCHED_DEADLINE on exited tasks. A zombie will never be
 	 * scheduled again, so sched_dl_overflow() would charge total_bw
-	 * that nothing will ever release. And reject a change of policy of
-	 * one in the class: cgroup_task_dead() took it off the count of
-	 * deadline tasks of its cpuset, which switched_from_dl() would
-	 * decrement a second time.
+	 * that nothing will ever release. A change of policy of one in the
+	 * class is rejected too.
 	 */
 	if ((dl_policy(policy) || dl_task(p)) && p->exit_state) {
 		retval = -ESRCH;
@@ -683,15 +683,16 @@ change:
 	 * The caller gave no policy (SETPARAM_POLICY): the request was
 	 * derived from an unlocked read of p->policy above. If the task
 	 * changed policy since, re-derive the request from scratch, and
-	 * release cpuset_mutex: the re-derived request re-decides whether
-	 * it is needed.
+	 * release the locks: the re-derived request re-decides whether
+	 * they are needed.
 	 */
 	if (unlikely(oldpolicy != -1 && oldpolicy != p->policy)) {
 		policy = oldpolicy = -1;
 		task_rq_unlock(rq, p, &rf);
-		if (cpuset_locked) {
+		if (dl_locked) {
+			dl_accounting_unlock();
 			cpuset_unlock();
-			cpuset_locked = false;
+			dl_locked = false;
 		}
 		goto recheck;
 	}
@@ -699,11 +700,11 @@ change:
 	/*
 	 * The caller gave an explicit policy, so the request needs no
 	 * re-derivation (oldpolicy is -1 above). But the decision to
-	 * take cpuset_mutex used the same unlocked read: the task
-	 * entered SCHED_DEADLINE since, and the change below would take
-	 * it out of the class. Retry to take the mutex.
+	 * take the locks used the same unlocked read: the task entered
+	 * SCHED_DEADLINE since, and the change below would take it out of
+	 * the class. Retry to take the locks.
 	 */
-	if (unlikely(pi && !cpuset_locked && task_has_dl_policy(p))) {
+	if (unlikely(pi && !dl_locked && task_has_dl_policy(p))) {
 		task_rq_unlock(rq, p, &rf);
 		goto recheck;
 	}
@@ -802,8 +803,10 @@ change:
 		put_task_struct(old_donor);
 
 	if (pi) {
-		if (cpuset_locked)
+		if (dl_locked) {
+			dl_accounting_unlock();
 			cpuset_unlock();
+		}
 		rt_mutex_adjust_pi(p);
 	}
 
@@ -815,8 +818,10 @@ change:
 
 unlock:
 	task_rq_unlock(rq, p, &rf);
-	if (cpuset_locked)
+	if (dl_locked) {
+		dl_accounting_unlock();
 		cpuset_unlock();
+	}
 	return retval;
 }
 
