@@ -103,6 +103,7 @@
 
 /* Registers on BUCKPBUS */
 #define AIR_PHY_CONTROL			0x3a9c
+#define   AIR_PHY_CONTROL_SURGE_5R		BIT(3)
 #define   AIR_PHY_CONTROL_INTERNAL		BIT(11)
 
 #define EN8811H_2P5G_LPA		0x3b30
@@ -343,9 +344,33 @@ static int air_write_buf(struct phy_device *phydev, u32 address,
 	return phy_restore_page(phydev, saved_page, ret);
 }
 
+static int an8811hb_surge_protect_cfg(struct phy_device *phydev)
+{
+	struct device *dev = &phydev->mdio.dev;
+	int ret;
+
+	if (!device_property_read_bool(dev, "airoha,surge-5r"))
+		return 0;
+
+	ret = air_phy_buckpbus_reg_modify(phydev, AIR_PHY_CONTROL,
+					  AIR_PHY_CONTROL_SURGE_5R,
+					  AIR_PHY_CONTROL_SURGE_5R);
+	if (ret < 0)
+		return ret;
+
+	phydev_dbg(phydev, "Surge protection mode: 5R");
+	return 0;
+}
+
 static int en8811h_wait_mcu_ready(struct phy_device *phydev)
 {
 	int ret, reg_value;
+
+	if (phy_id_compare_model(phydev->phy_id, AN8811HB_PHY_ID)) {
+		ret = an8811hb_surge_protect_cfg(phydev);
+		if (ret < 0)
+			return ret;
+	}
 
 	ret = air_phy_buckpbus_reg_write(phydev, EN8811H_FW_CTRL_1,
 					 EN8811H_FW_CTRL_1_FINISH);
