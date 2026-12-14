@@ -64,6 +64,9 @@ static void wcn36xx_dxe_free_ctl_block(struct wcn36xx_dxe_ch *ch)
 		kfree(ctl);
 		ctl = next;
 	}
+
+	ch->head_blk_ctl = NULL;
+	ch->tail_blk_ctl = NULL;
 }
 
 static int wcn36xx_dxe_allocate_ctl_block(struct wcn36xx_dxe_ch *ch)
