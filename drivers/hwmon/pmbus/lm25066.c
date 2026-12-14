@@ -51,6 +51,11 @@ struct __coeff {
 	short m, b, R;
 };
 
+/*
+ * Alternate coefficient slots, selected by bit 4 of DEVICE_SETUP. The _L
+ * suffix is historical and does not stand for a low range, see the comment
+ * on lm25066_alt_coeff().
+ */
 #define PSC_CURRENT_IN_L	(PSC_NUM_CLASSES)
 #define PSC_POWER_L		(PSC_NUM_CLASSES + 1)
 
@@ -463,6 +468,34 @@ static const struct of_device_id __maybe_unused lm25066_of_match[] = {
 };
 MODULE_DEVICE_TABLE(of, lm25066_of_match);
 
+/*
+ * Returns true if the alternate current and power coefficients, the ones in
+ * the PSC_CURRENT_IN_L and PSC_POWER_L slots, are in effect. That is the case
+ * whenever bit 4 of DEVICE_SETUP applies.
+ *
+ * Beware that bit 4 does not describe the same thing on every chip: it selects
+ * the wider sense voltage range on the LM25056 and the LM25066, and the
+ * narrower one on the LM5064, LM5066, LM5066i and LM5066Hx. Only the mapping
+ * onto the coefficient slots is common to all of them, so key off the bit and
+ * not off the range it stands for.
+ *
+ * On the LM25056 bit 4 is a plain current sense gain select which always
+ * applies. On all other chips it only applies if the current limit
+ * configuration bit (bit 2) puts DEVICE_SETUP in charge of the current limit.
+ * Otherwise the CL pin selects the current limit and bit 4 is a don't care
+ * that reads back whatever it was last programmed with, so assume the default
+ * state of the CL pin, which selects the same setting as a cleared bit 4 on
+ * all affected chips.
+ */
+static bool lm25066_alt_coeff(int id, int config)
+{
+	/* Every chip but the LM25056 needs bit 2 to put bit 4 in effect */
+	if (id != lm25056 && !(config & LM25066_DEV_SETUP_CL_CFG))
+		return false;
+
+	return config & LM25066_DEV_SETUP_CL;
+}
+
 static int lm25066_probe(struct i2c_client *client)
 {
 	int config;
@@ -556,7 +589,7 @@ static int lm25066_probe(struct i2c_client *client)
 	info->m[PSC_VOLTAGE_OUT] = coeff[PSC_VOLTAGE_OUT].m;
 	info->b[PSC_VOLTAGE_OUT] = coeff[PSC_VOLTAGE_OUT].b;
 	info->R[PSC_VOLTAGE_OUT] = coeff[PSC_VOLTAGE_OUT].R;
-	if (config & LM25066_DEV_SETUP_CL) {
+	if (lm25066_alt_coeff(data->id, config)) {
 		info->m[PSC_CURRENT_IN] = coeff[PSC_CURRENT_IN_L].m;
 		info->b[PSC_CURRENT_IN] = coeff[PSC_CURRENT_IN_L].b;
 		info->R[PSC_CURRENT_IN] = coeff[PSC_CURRENT_IN_L].R;
