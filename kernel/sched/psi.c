@@ -1004,7 +1004,6 @@ void psi_account_irqtime(struct rq *rq, struct task_struct *curr, struct task_st
 	struct psi_group_cpu *groupc;
 	s64 delta;
 	u64 irq;
-	u64 now;
 
 	if (static_branch_likely(&psi_disabled) || !irqtime_enabled())
 		return;
@@ -1023,15 +1022,11 @@ void psi_account_irqtime(struct rq *rq, struct task_struct *curr, struct task_st
 	rq->psi_irq_time = irq;
 
 	psi_write_begin(cpu);
-	now = cpu_clock(cpu);
-
 	for_each_group(group, task_psi_group(curr)) {
 		if (!group->enabled)
 			continue;
 
 		groupc = per_cpu_ptr(group->pcpu, cpu);
-
-		record_times(groupc, now);
 		groupc->times[PSI_IRQ_FULL] += delta;
 
 		if (group->rtpoll_states & (1 << PSI_IRQ_FULL))
