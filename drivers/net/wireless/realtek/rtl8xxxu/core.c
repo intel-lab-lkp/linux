@@ -901,7 +901,7 @@ u32 rtl8xxxu_read_rfreg(struct rtl8xxxu_priv *priv,
 	retval &= 0xfffff;
 
 	if (rtl8xxxu_debug & RTL8XXXU_DEBUG_RFREG_READ)
-		dev_info(&priv->udev->dev, "%s(%02x) = 0x%06x\n",
+		dev_info(priv->dev, "%s(%02x) = 0x%06x\n",
 			 __func__, reg, retval);
 	return retval;
 }
@@ -918,7 +918,7 @@ int rtl8xxxu_write_rfreg(struct rtl8xxxu_priv *priv,
 	u32 dataaddr, val32;
 
 	if (rtl8xxxu_debug & RTL8XXXU_DEBUG_RFREG_WRITE)
-		dev_info(&priv->udev->dev, "%s(%02x) = 0x%06x\n",
+		dev_info(priv->dev, "%s(%02x) = 0x%06x\n",
 			 __func__, reg, data);
 
 	data &= FPGA0_LSSI_PARM_DATA_MASK;
@@ -951,7 +951,7 @@ int rtl8xxxu_write_rfreg(struct rtl8xxxu_priv *priv,
 static int
 rtl8xxxu_gen1_h2c_cmd(struct rtl8xxxu_priv *priv, struct h2c_cmd *h2c, int len)
 {
-	struct device *dev = &priv->udev->dev;
+	struct device *dev = priv->dev;
 	int mbox_nr, retry, retval = 0;
 	int mbox_reg, mbox_ext_reg;
 	u8 val8;
@@ -1001,7 +1001,7 @@ error:
 int
 rtl8xxxu_gen2_h2c_cmd(struct rtl8xxxu_priv *priv, struct h2c_cmd *h2c, int len)
 {
-	struct device *dev = &priv->udev->dev;
+	struct device *dev = priv->dev;
 	int mbox_nr, retry, retval = 0;
 	int mbox_reg, mbox_ext_reg;
 	u8 val8;
@@ -1502,7 +1502,7 @@ rtl8xxxu_gen1_set_tx_power(struct rtl8xxxu_priv *priv, int channel, bool ht40)
 	}
 
 	if (rtl8xxxu_debug & RTL8XXXU_DEBUG_CHANNEL)
-		dev_info(&priv->udev->dev,
+		dev_info(priv->dev,
 			 "%s: Setting TX power CCK A: %02x, "
 			 "CCK B: %02x, OFDM A: %02x, OFDM B: %02x\n",
 			 __func__, cck[0], cck[1], ofdm[0], ofdm[1]);
@@ -1652,7 +1652,7 @@ rtl8xxxu_set_spec_sifs(struct rtl8xxxu_priv *priv, u16 cck, u16 ofdm)
 
 static void rtl8xxxu_print_chipinfo(struct rtl8xxxu_priv *priv)
 {
-	struct device *dev = &priv->udev->dev;
+	struct device *dev = priv->dev;
 	char cut = 'A' + priv->chip_cut;
 
 	dev_info(dev,
@@ -1718,7 +1718,7 @@ void rtl8xxxu_config_endpoints_sie(struct rtl8xxxu_priv *priv)
 
 int rtl8xxxu_config_endpoints_no_sie(struct rtl8xxxu_priv *priv)
 {
-	struct device *dev = &priv->udev->dev;
+	struct device *dev = priv->dev;
 
 	switch (priv->nr_out_eps) {
 	case 6:
@@ -1781,7 +1781,7 @@ rtl8xxxu_read_efuse8(struct rtl8xxxu_priv *priv, u16 offset, u8 *data)
 
 int rtl8xxxu_read_efuse(struct rtl8xxxu_priv *priv)
 {
-	struct device *dev = &priv->udev->dev;
+	struct device *dev = priv->dev;
 	int i, ret = 0;
 	u8 val8, word_mask, header, extheader;
 	u16 val16, efuse_addr, offset;
@@ -1893,7 +1893,7 @@ exit:
 
 static void rtl8xxxu_dump_efuse(struct rtl8xxxu_priv *priv)
 {
-	dev_info(&priv->udev->dev,
+	dev_info(priv->dev,
 		 "Dumping efuse for RTL%s (0x%02x bytes):\n",
 		 priv->chip_name, EFUSE_MAP_LEN);
 
@@ -1945,7 +1945,7 @@ void rtl8xxxu_reset_8051(struct rtl8xxxu_priv *priv)
 
 static int rtl8xxxu_start_firmware(struct rtl8xxxu_priv *priv)
 {
-	struct device *dev = &priv->udev->dev;
+	struct device *dev = priv->dev;
 	u16 reg_mcu_fw_dl;
 	int ret = 0, i;
 	u32 val32;
@@ -2035,7 +2035,7 @@ static int rtl8xxxu_download_firmware(struct rtl8xxxu_priv *priv)
 
 	val8 = rtl8xxxu_read8(priv, reg_mcu_fw_dl);
 	if (val8 & MCU_FW_RAM_SEL) {
-		dev_info(&priv->udev->dev,
+		dev_info(priv->dev,
 			 "Firmware is already running, resetting the MCU.\n");
 		rtl8xxxu_write8(priv, reg_mcu_fw_dl, 0x00);
 		priv->fops->reset_8051(priv);
@@ -2107,13 +2107,13 @@ fw_abort:
 
 int rtl8xxxu_load_firmware(struct rtl8xxxu_priv *priv, const char *fw_name)
 {
-	struct device *dev = &priv->udev->dev;
+	struct device *dev = priv->dev;
 	const struct firmware *fw;
 	int ret = 0;
 	u16 signature;
 
 	dev_info(dev, "%s: Loading firmware %s\n", DRIVER_NAME, fw_name);
-	if (request_firmware(&fw, fw_name, &priv->udev->dev)) {
+	if (request_firmware(&fw, fw_name, priv->dev)) {
 		dev_warn(dev, "request_firmware(%s) failed\n", fw_name);
 		ret = -EAGAIN;
 		goto exit;
@@ -2170,7 +2170,7 @@ void rtl8xxxu_firmware_self_reset(struct rtl8xxxu_priv *priv)
 		val16 = rtl8xxxu_read16(priv, REG_SYS_FUNC);
 
 		if (!(val16 & SYS_FUNC_CPU_ENABLE)) {
-			dev_dbg(&priv->udev->dev,
+			dev_dbg(priv->dev,
 				"%s: Firmware self reset success!\n", __func__);
 			break;
 		}
@@ -2202,7 +2202,7 @@ rtl8xxxu_init_mac(struct rtl8xxxu_priv *priv)
 
 		ret = rtl8xxxu_write8(priv, reg, val);
 		if (ret != 1) {
-			dev_warn(&priv->udev->dev,
+			dev_warn(priv->dev,
 				 "Failed to initialize MAC "
 				 "(reg: %04x, val %02x)\n", reg, val);
 			return -EAGAIN;
@@ -2243,7 +2243,7 @@ int rtl8xxxu_init_phy_regs(struct rtl8xxxu_priv *priv,
 
 		ret = rtl8xxxu_write32(priv, reg, val);
 		if (ret != sizeof(val)) {
-			dev_warn(&priv->udev->dev,
+			dev_warn(priv->dev,
 				 "Failed to initialize PHY\n");
 			return -EAGAIN;
 		}
@@ -2422,7 +2422,7 @@ static int rtl8xxxu_init_rf_regs(struct rtl8xxxu_priv *priv,
 
 		ret = rtl8xxxu_write_rfreg(priv, path, reg, val);
 		if (ret) {
-			dev_warn(&priv->udev->dev,
+			dev_warn(priv->dev,
 				 "Failed to initialize RF\n");
 			return -EAGAIN;
 		}
@@ -2452,7 +2452,7 @@ int rtl8xxxu_init_phy_rf(struct rtl8xxxu_priv *priv,
 		reg_hssi_parm2 = REG_FPGA0_XB_HSSI_PARM2;
 		break;
 	default:
-		dev_err(&priv->udev->dev, "%s:Unsupported RF path %c\n",
+		dev_err(priv->dev, "%s:Unsupported RF path %c\n",
 			__func__, path + 'A');
 		return -EINVAL;
 	}
@@ -2576,7 +2576,7 @@ int rtl8xxxu_auto_llt_table(struct rtl8xxxu_priv *priv)
 
 	if (!i) {
 		ret = -EBUSY;
-		dev_warn(&priv->udev->dev, "LLT table init failed\n");
+		dev_warn(priv->dev, "LLT table init failed\n");
 	}
 
 	return ret;
@@ -2766,7 +2766,7 @@ void rtl8xxxu_fill_iqk_matrix_a(struct rtl8xxxu_priv *priv, bool iqk_ok,
 	rtl8xxxu_write32(priv, REG_OFDM0_ENERGY_CCA_THRES, val32);
 
 	if (tx_only) {
-		dev_dbg(&priv->udev->dev, "%s: only TX\n", __func__);
+		dev_dbg(priv->dev, "%s: only TX\n", __func__);
 		return;
 	}
 
@@ -2843,7 +2843,7 @@ void rtl8xxxu_fill_iqk_matrix_b(struct rtl8xxxu_priv *priv, bool iqk_ok,
 	rtl8xxxu_write32(priv, REG_OFDM0_ENERGY_CCA_THRES, val32);
 
 	if (tx_only) {
-		dev_dbg(&priv->udev->dev, "%s: only TX\n", __func__);
+		dev_dbg(priv->dev, "%s: only TX\n", __func__);
 		return;
 	}
 
@@ -3139,7 +3139,7 @@ static int rtl8xxxu_iqk_path_a(struct rtl8xxxu_priv *priv)
 	    ((reg_eac & 0x03ff0000) != 0x00360000))
 		result |= 0x02;
 	else
-		dev_warn(&priv->udev->dev, "%s: Path A RX IQK failed!\n",
+		dev_warn(priv->dev, "%s: Path A RX IQK failed!\n",
 			 __func__);
 out:
 	return result;
@@ -3175,7 +3175,7 @@ static int rtl8xxxu_iqk_path_b(struct rtl8xxxu_priv *priv)
 	    (((reg_ecc & 0x03ff0000) >> 16) != 0x36))
 		result |= 0x02;
 	else
-		dev_warn(&priv->udev->dev, "%s: Path B RX IQK failed!\n",
+		dev_warn(priv->dev, "%s: Path B RX IQK failed!\n",
 			 __func__);
 out:
 	return result;
@@ -3184,7 +3184,7 @@ out:
 static void rtl8xxxu_phy_iqcalibrate(struct rtl8xxxu_priv *priv,
 				     int result[][8], int t)
 {
-	struct device *dev = &priv->udev->dev;
+	struct device *dev = priv->dev;
 	u32 i, val32;
 	int path_a_ok, path_b_ok;
 	int retry = 2;
@@ -3399,7 +3399,7 @@ void rtl8xxxu_gen2_prepare_calibrate(struct rtl8xxxu_priv *priv, u8 start)
 
 void rtl8xxxu_gen1_phy_iq_calibrate(struct rtl8xxxu_priv *priv)
 {
-	struct device *dev = &priv->udev->dev;
+	struct device *dev = priv->dev;
 	int result[4][8];	/* last is final result */
 	int i, candidate;
 	bool path_a_ok, path_b_ok;
@@ -3585,7 +3585,7 @@ static int rtl8xxxu_set_bssid(struct rtl8xxxu_priv *priv, const u8 *bssid, int p
 	int i;
 	u16 reg;
 
-	dev_dbg(&priv->udev->dev, "%s: (%pM)\n", __func__, bssid);
+	dev_dbg(priv->dev, "%s: (%pM)\n", __func__, bssid);
 
 	switch (port_num) {
 	case 0:
@@ -3656,7 +3656,7 @@ int rtl8xxxu_active_to_lps(struct rtl8xxxu_priv *priv)
 	}
 
 	if (!count) {
-		dev_warn(&priv->udev->dev,
+		dev_warn(priv->dev,
 			 "%s: RX poll timed out (0x05f8)\n", __func__);
 		ret = -EBUSY;
 		goto exit;
@@ -3715,7 +3715,7 @@ void rtl8xxxu_disabled_to_emu(struct rtl8xxxu_priv *priv)
 
 int rtl8xxxu_flush_fifo(struct rtl8xxxu_priv *priv)
 {
-	struct device *dev = &priv->udev->dev;
+	struct device *dev = priv->dev;
 	u32 val32;
 	int retry, retval;
 
@@ -3960,7 +3960,7 @@ static int rtl8xxxu_dump_hw_feature(struct rtl8xxxu_priv *priv)
 static int rtl8xxxu_init_device(struct ieee80211_hw *hw)
 {
 	struct rtl8xxxu_priv *priv = hw->priv;
-	struct device *dev = &priv->udev->dev;
+	struct device *dev = priv->dev;
 	struct rtl8xxxu_fileops *fops = priv->fops;
 	bool macpower;
 	int ret;
@@ -4557,7 +4557,7 @@ void rtl8xxxu_update_rate_mask(struct rtl8xxxu_priv *priv,
 	if (sgi)
 		h2c.ramask.arg |= 0x20;
 
-	dev_dbg(&priv->udev->dev, "%s: rate mask %08x, arg %02x, size %zi\n",
+	dev_dbg(priv->dev, "%s: rate mask %08x, arg %02x, size %zi\n",
 		__func__, ramask, h2c.ramask.arg, sizeof(h2c.ramask));
 	rtl8xxxu_gen1_h2c_cmd(priv, &h2c, sizeof(h2c.ramask));
 }
@@ -4589,7 +4589,7 @@ void rtl8xxxu_gen2_update_rate_mask(struct rtl8xxxu_priv *priv,
 
 	h2c.b_macid_cfg.data2 = bw;
 
-	dev_dbg(&priv->udev->dev, "%s: rate mask %08x, rateid %02x, sgi %d, size %zi\n",
+	dev_dbg(priv->dev, "%s: rate mask %08x, rateid %02x, sgi %d, size %zi\n",
 		__func__, ramask, rateid, sgi, sizeof(h2c.b_macid_cfg));
 	rtl8xxxu_gen2_h2c_cmd(priv, &h2c, sizeof(h2c.b_macid_cfg));
 }
@@ -4702,11 +4702,11 @@ void rtl8xxxu_gen1_init_aggregation(struct rtl8xxxu_priv *priv)
 		if (rtl8xxxu_dma_agg_pages <= page_thresh)
 			timeout = page_thresh;
 		else if (rtl8xxxu_dma_agg_pages <= 6)
-			dev_err(&priv->udev->dev,
+			dev_err(priv->dev,
 				"%s: dma_agg_pages=%i too small, minimum is 6\n",
 				__func__, rtl8xxxu_dma_agg_pages);
 		else
-			dev_err(&priv->udev->dev,
+			dev_err(priv->dev,
 				"%s: dma_agg_pages=%i larger than limit %i\n",
 				__func__, rtl8xxxu_dma_agg_pages, page_thresh);
 	}
@@ -4722,7 +4722,7 @@ void rtl8xxxu_gen1_init_aggregation(struct rtl8xxxu_priv *priv)
 		if (rtl8xxxu_dma_agg_timeout <= 127)
 			timeout = rtl8xxxu_dma_agg_timeout;
 		else
-			dev_err(&priv->udev->dev,
+			dev_err(priv->dev,
 				"%s: Invalid dma_agg_timeout: %i\n",
 				__func__, rtl8xxxu_dma_agg_timeout);
 	}
@@ -4763,7 +4763,7 @@ static void rtl8xxxu_set_basic_rates(struct rtl8xxxu_priv *priv, u32 rate_cfg)
 	val32 |= rate_cfg;
 	rtl8xxxu_write32(priv, REG_RESPONSE_RATE_SET, val32);
 
-	dev_dbg(&priv->udev->dev, "%s: rates %08x\n", __func__,	rate_cfg);
+	dev_dbg(priv->dev, "%s: rates %08x\n", __func__,	rate_cfg);
 
 	if (rate_cfg)
 		rate_idx = __fls(rate_cfg);
@@ -4887,7 +4887,7 @@ rtl8xxxu_bss_info_changed(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 {
 	struct rtl8xxxu_vif *rtlvif = (struct rtl8xxxu_vif *)vif->drv_priv;
 	struct rtl8xxxu_priv *priv = hw->priv;
-	struct device *dev = &priv->udev->dev;
+	struct device *dev = priv->dev;
 	struct rtl8xxxu_sta_info *sta_info;
 	struct ieee80211_sta *sta;
 	struct rtl8xxxu_ra_report *rarpt;
@@ -5019,7 +5019,7 @@ static int rtl8xxxu_start_ap(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 {
 	struct rtl8xxxu_vif *rtlvif = (struct rtl8xxxu_vif *)vif->drv_priv;
 	struct rtl8xxxu_priv *priv = hw->priv;
-	struct device *dev = &priv->udev->dev;
+	struct device *dev = priv->dev;
 
 	dev_dbg(dev, "Start AP mode\n");
 	rtl8xxxu_set_bssid(priv, vif->bss_conf.bssid, rtlvif->port_num);
@@ -5235,7 +5235,7 @@ rtl8xxxu_fill_txdesc_v1(struct ieee80211_hw *hw, struct ieee80211_hdr *hdr,
 			u8 macid)
 {
 	struct rtl8xxxu_priv *priv = hw->priv;
-	struct device *dev = &priv->udev->dev;
+	struct device *dev = priv->dev;
 	u8 *qc = ieee80211_get_qos_ctl(hdr);
 	u8 tid = qc[0] & IEEE80211_QOS_CTL_TID_MASK;
 	u32 rate = 0;
@@ -5310,7 +5310,7 @@ rtl8xxxu_fill_txdesc_v2(struct ieee80211_hw *hw, struct ieee80211_hdr *hdr,
 			u8 macid)
 {
 	struct rtl8xxxu_priv *priv = hw->priv;
-	struct device *dev = &priv->udev->dev;
+	struct device *dev = priv->dev;
 	struct rtl8xxxu_txdesc40 *tx_desc40;
 	u8 *qc = ieee80211_get_qos_ctl(hdr);
 	u8 tid = qc[0] & IEEE80211_QOS_CTL_TID_MASK;
@@ -5384,7 +5384,7 @@ rtl8xxxu_fill_txdesc_v3(struct ieee80211_hw *hw, struct ieee80211_hdr *hdr,
 			u8 macid)
 {
 	struct rtl8xxxu_priv *priv = hw->priv;
-	struct device *dev = &priv->udev->dev;
+	struct device *dev = priv->dev;
 	struct rtl8xxxu_ra_info *ra = &priv->ra_info;
 	u8 *qc = ieee80211_get_qos_ctl(hdr);
 	u8 tid = qc[0] & IEEE80211_QOS_CTL_TID_MASK;
@@ -5468,7 +5468,7 @@ static void rtl8xxxu_tx(struct ieee80211_hw *hw,
 	struct ieee80211_sta *sta = NULL;
 	struct ieee80211_vif *vif = tx_info->control.vif;
 	struct rtl8xxxu_vif *rtlvif = vif ? (struct rtl8xxxu_vif *)vif->drv_priv : NULL;
-	struct device *dev = &priv->udev->dev;
+	struct device *dev = priv->dev;
 	u32 queue, rts_rate;
 	u16 pktlen = skb->len;
 	int tx_desc_size = priv->fops->tx_desc_size;
@@ -5614,7 +5614,7 @@ static void rtl8xxxu_send_beacon_frame(struct ieee80211_hw *hw,
 {
 	struct rtl8xxxu_priv *priv = hw->priv;
 	struct sk_buff *skb = ieee80211_beacon_get(hw, vif, 0);
-	struct device *dev = &priv->udev->dev;
+	struct device *dev = priv->dev;
 	int retry;
 	u8 val8;
 
@@ -6189,7 +6189,7 @@ static void rtl8723bu_handle_c2h(struct rtl8xxxu_priv *priv,
 				 struct sk_buff *skb)
 {
 	struct rtl8723bu_c2h *c2h = (struct rtl8723bu_c2h *)skb->data;
-	struct device *dev = &priv->udev->dev;
+	struct device *dev = priv->dev;
 	int len;
 
 	len = skb->len - 2;
@@ -6237,7 +6237,7 @@ static void rtl8723bu_handle_c2h(struct rtl8xxxu_priv *priv,
 static void rtl8188e_c2hcmd_callback(struct work_struct *work)
 {
 	struct rtl8xxxu_priv *priv = container_of(work, struct rtl8xxxu_priv, c2hcmd_work);
-	struct device *dev = &priv->udev->dev;
+	struct device *dev = priv->dev;
 	struct sk_buff *skb = NULL;
 	struct rtl8xxxu_rxdesc16 *rx_desc;
 
@@ -6514,7 +6514,7 @@ int rtl8xxxu_parse_rxdesc24(struct rtl8xxxu_priv *priv, struct sk_buff *skb)
 		skb_trim(skb, pkt_len);
 
 		if (rx_desc->rpt_sel) {
-			struct device *dev = &priv->udev->dev;
+			struct device *dev = priv->dev;
 			dev_dbg(dev, "%s: C2H packet\n", __func__);
 			rtl8723bu_handle_c2h(priv, skb);
 		} else {
@@ -6843,7 +6843,7 @@ static void rtl8xxxu_remove_interface(struct ieee80211_hw *hw,
 	struct rtl8xxxu_vif *rtlvif = (struct rtl8xxxu_vif *)vif->drv_priv;
 	struct rtl8xxxu_priv *priv = hw->priv;
 
-	dev_dbg(&priv->udev->dev, "%s\n", __func__);
+	dev_dbg(priv->dev, "%s\n", __func__);
 
 	priv->vifs[rtlvif->port_num] = NULL;
 }
@@ -6851,7 +6851,7 @@ static void rtl8xxxu_remove_interface(struct ieee80211_hw *hw,
 static int rtl8xxxu_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)
 {
 	struct rtl8xxxu_priv *priv = hw->priv;
-	struct device *dev = &priv->udev->dev;
+	struct device *dev = priv->dev;
 	int ret = 0, channel;
 	bool ht40;
 
@@ -6892,7 +6892,7 @@ static int rtl8xxxu_conf_tx(struct ieee80211_hw *hw,
 			    const struct ieee80211_tx_queue_params *param)
 {
 	struct rtl8xxxu_priv *priv = hw->priv;
-	struct device *dev = &priv->udev->dev;
+	struct device *dev = priv->dev;
 	u32 val32;
 	u8 aifs, acm_ctrl, acm_bit;
 
@@ -6946,7 +6946,7 @@ static void rtl8xxxu_configure_filter(struct ieee80211_hw *hw,
 	struct rtl8xxxu_priv *priv = hw->priv;
 	u32 rcr = priv->regrcr;
 
-	dev_dbg(&priv->udev->dev, "%s: changed_flags %08x, total_flags %08x\n",
+	dev_dbg(priv->dev, "%s: changed_flags %08x, total_flags %08x\n",
 		__func__, changed_flags, *total_flags);
 
 	/*
@@ -7020,7 +7020,7 @@ static int rtl8xxxu_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 {
 	struct rtl8xxxu_vif *rtlvif = (struct rtl8xxxu_vif *)vif->drv_priv;
 	struct rtl8xxxu_priv *priv = hw->priv;
-	struct device *dev = &priv->udev->dev;
+	struct device *dev = priv->dev;
 	u8 mac_addr[ETH_ALEN];
 	u8 val8;
 	u16 val16;
@@ -7103,7 +7103,7 @@ rtl8xxxu_ampdu_action(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 		      struct ieee80211_ampdu_params *params)
 {
 	struct rtl8xxxu_priv *priv = hw->priv;
-	struct device *dev = &priv->udev->dev;
+	struct device *dev = priv->dev;
 	u8 ampdu_factor, ampdu_density;
 	struct ieee80211_sta *sta = params->sta;
 	u16 tid = params->tid;
@@ -7352,7 +7352,7 @@ static void rtl8xxxu_track_cfo(struct rtl8xxxu_priv *priv)
 	else
 		cfo_average = (cfo_khz_a + cfo_khz_b) / 2;
 
-	dev_dbg(&priv->udev->dev, "cfo_average: %d\n", cfo_average);
+	dev_dbg(priv->dev, "cfo_average: %d\n", cfo_average);
 
 	if (cfo->adjust) {
 		if (abs(cfo_average) < CFO_TH_XTAL_LOW)
@@ -7722,11 +7722,11 @@ static void rtl8xxxu_init_led(struct rtl8xxxu_priv *priv)
 	led->brightness_set_blocking = priv->fops->led_classdev_brightness_set;
 
 	snprintf(priv->led_name, sizeof(priv->led_name),
-		 "rtl8xxxu-usb%s", dev_name(&priv->udev->dev));
+		 "rtl8xxxu-usb%s", dev_name(priv->dev));
 	led->name = priv->led_name;
 	led->max_brightness = RTL8XXXU_HW_LED_CONTROL;
 
-	if (led_classdev_register(&priv->udev->dev, led))
+	if (led_classdev_register(priv->dev, led))
 		return;
 
 	priv->led_registered = true;
@@ -7857,8 +7857,8 @@ static int rtl8xxxu_probe(struct usb_interface *interface,
 
 	ret = priv->fops->identify_chip(priv);
 	if (ret) {
-		dev_err(&udev->dev, "Fatal - failed to identify chip\n");
-		goto err_set_intfdata;
+		dev_err(dev, "Fatal - failed to identify chip\n");
+		return ret;
 	}
 
 	hw->wiphy->available_antennas_tx = BIT(priv->tx_paths) - 1;
@@ -7871,7 +7871,7 @@ static int rtl8xxxu_probe(struct usb_interface *interface,
 
 	ret = priv->fops->read_efuse(priv);
 	if (ret) {
-		dev_err(&udev->dev, "Fatal - failed to read EFuse\n");
+		dev_err(dev, "Fatal - failed to read EFuse\n");
 		goto err_set_intfdata;
 	}
 
@@ -7880,7 +7880,7 @@ static int rtl8xxxu_probe(struct usb_interface *interface,
 
 	ret = priv->fops->parse_efuse(priv);
 	if (ret) {
-		dev_err(&udev->dev, "Fatal - failed to parse EFuse\n");
+		dev_err(dev, "Fatal - failed to parse EFuse\n");
 		goto err_set_intfdata;
 	}
 
@@ -7888,7 +7888,7 @@ static int rtl8xxxu_probe(struct usb_interface *interface,
 
 	ret = priv->fops->load_firmware(priv);
 	if (ret) {
-		dev_err(&udev->dev, "Fatal - failed to load firmware\n");
+		dev_err(dev, "Fatal - failed to load firmware\n");
 		goto err_set_intfdata;
 	}
 
@@ -7925,7 +7925,7 @@ static int rtl8xxxu_probe(struct usb_interface *interface,
 		sband->ht_cap.cap |= IEEE80211_HT_CAP_SGI_40;
 		sband->ht_cap.cap |= IEEE80211_HT_CAP_SUP_WIDTH_20_40;
 	} else {
-		dev_info(&udev->dev, "hardware doesn't support HT40\n");
+		dev_info(dev, "hardware doesn't support HT40\n");
 	}
 
 	memset(&sband->ht_cap.mcs, 0, sizeof(sband->ht_cap.mcs));
@@ -7939,7 +7939,7 @@ static int rtl8xxxu_probe(struct usb_interface *interface,
 
 	hw->wiphy->rts_threshold = 2347;
 
-	SET_IEEE80211_DEV(priv->hw, &interface->dev);
+	SET_IEEE80211_DEV(priv->hw, dev);
 	SET_IEEE80211_PERM_ADDR(hw, priv->mac_addr);
 
 	hw->extra_tx_headroom = priv->fops->tx_desc_size;
@@ -7958,7 +7958,7 @@ static int rtl8xxxu_probe(struct usb_interface *interface,
 
 	ret = ieee80211_register_hw(priv->hw);
 	if (ret) {
-		dev_err(&udev->dev, "%s: Failed to register: %i\n",
+		dev_err(dev, "%s: Failed to register: %i\n",
 			__func__, ret);
 		goto err_set_intfdata;
 	}

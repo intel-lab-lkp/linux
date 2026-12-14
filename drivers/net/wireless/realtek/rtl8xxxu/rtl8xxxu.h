@@ -1795,6 +1795,7 @@ struct rtl8xxxu_hw_feature {
 
 struct rtl8xxxu_priv {
 	struct ieee80211_hw *hw;
+	struct device *dev;
 	struct usb_device *udev;
 	struct rtl8xxxu_fileops *fops;
 
