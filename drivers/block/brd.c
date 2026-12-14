@@ -320,9 +320,6 @@ static int brd_alloc(int i)
 	xa_init(&brd->brd_pages);
 
 	snprintf(buf, DISK_NAME_LEN, "ram%d", i);
-	if (!IS_ERR_OR_NULL(brd_debugfs_dir))
-		debugfs_create_u64(buf, 0444, brd_debugfs_dir,
-				&brd->brd_nr_pages);
 
 	disk = brd->brd_disk = blk_alloc_disk(&lim, NUMA_NO_NODE);
 	if (IS_ERR(disk)) {
@@ -340,6 +337,10 @@ static int brd_alloc(int i)
 	err = add_disk(disk);
 	if (err)
 		goto out_cleanup_disk;
+
+	if (!IS_ERR_OR_NULL(brd_debugfs_dir))
+		debugfs_create_u64(buf, 0444, brd_debugfs_dir,
+				   &brd->brd_nr_pages);
 
 	return 0;
 
