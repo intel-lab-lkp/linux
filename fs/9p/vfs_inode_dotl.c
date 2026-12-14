@@ -492,9 +492,10 @@ v9fs_vfs_getattr_dotl(const struct mnt_idmap *idmap,
 fill:
 	generic_fillattr(&nop_mnt_idmap, request_mask, inode, stat);
 	/* Change block size to what the server returned */
-	stat->blksize = st->st_blksize;
-
-	kfree(st);
+	if (st) {
+		stat->blksize = st->st_blksize;
+		kfree(st);
+	}
 	return 0;
 }
 
