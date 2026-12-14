@@ -1517,7 +1517,8 @@ int inet_fill_ifmcaddr(struct sk_buff *skb, struct net_device *dev,
 	ifm->ifa_scope = RT_SCOPE_UNIVERSE;
 	ifm->ifa_index = dev->ifindex;
 
-	ci.cstamp = (READ_ONCE(im->mca_cstamp) - INITIAL_JIFFIES) * 100UL / HZ;
+	ci.cstamp = jiffies_to_clock_t(READ_ONCE(im->mca_cstamp) -
+				       INITIAL_JIFFIES);
 	ci.tstamp = ci.cstamp;
 	ci.ifa_prefered = INFINITY_LIFE_TIME;
 	ci.ifa_valid = INFINITY_LIFE_TIME;

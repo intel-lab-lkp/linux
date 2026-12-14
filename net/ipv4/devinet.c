@@ -1677,7 +1677,7 @@ static size_t inet_nlmsg_size(void)
 
 static inline u32 cstamp_delta(unsigned long cstamp)
 {
-	return (cstamp - INITIAL_JIFFIES) * 100UL / HZ;
+	return jiffies_to_clock_t(cstamp - INITIAL_JIFFIES);
 }
 
 static int put_cacheinfo(struct sk_buff *skb, unsigned long cstamp,
