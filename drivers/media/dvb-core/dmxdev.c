@@ -51,6 +51,7 @@ static int dvb_dmxdev_buffer_write(struct dvb_ringbuffer *buf,
 }
 
 static ssize_t dvb_dmxdev_buffer_read(struct dvb_ringbuffer *src,
+				      struct mutex *buffer_mutex,
 				      int non_blocking, char __user *buf,
 				      size_t count, loff_t *ppos)
 {
@@ -58,31 +59,61 @@ static ssize_t dvb_dmxdev_buffer_read(struct dvb_ringbuffer *src,
 	ssize_t avail;
 	ssize_t ret = 0;
 
-	if (!src->data)
+	/* Do not hold the buffer mutex while waiting for data. */
+	if (buffer_mutex)
+		mutex_lock(buffer_mutex);
+	if (!src->data) {
+		if (buffer_mutex)
+			mutex_unlock(buffer_mutex);
 		return 0;
+	}
 
 	if (src->error) {
 		ret = src->error;
 		dvb_ringbuffer_flush(src);
+		if (buffer_mutex)
+			mutex_unlock(buffer_mutex);
 		return ret;
 	}
+	if (buffer_mutex)
+		mutex_unlock(buffer_mutex);
 
-	for (todo = count; todo > 0; todo -= ret) {
-		if (non_blocking && dvb_ringbuffer_empty(src)) {
-			ret = -EWOULDBLOCK;
-			break;
+	for (todo = count; todo > 0; ) {
+		if (non_blocking) {
+			if (buffer_mutex)
+				mutex_lock(buffer_mutex);
+			if (dvb_ringbuffer_empty(src)) {
+				ret = -EWOULDBLOCK;
+				if (buffer_mutex)
+					mutex_unlock(buffer_mutex);
+				break;
+			}
+		} else {
+			ret = wait_event_interruptible(src->queue,
+						       !dvb_ringbuffer_empty(src) ||
+						       (src->error != 0));
+			if (ret < 0)
+				break;
+			if (buffer_mutex)
+				mutex_lock(buffer_mutex);
 		}
 
-		ret = wait_event_interruptible(src->queue,
-					       !dvb_ringbuffer_empty(src) ||
-					       (src->error != 0));
-		if (ret < 0)
+		if (!src->data) {
+			ret = 0;
+			if (buffer_mutex)
+				mutex_unlock(buffer_mutex);
 			break;
-
+		}
 		if (src->error) {
 			ret = src->error;
 			dvb_ringbuffer_flush(src);
+			if (buffer_mutex)
+				mutex_unlock(buffer_mutex);
 			break;
+		}
+		if (buffer_mutex && dvb_ringbuffer_empty(src)) {
+			mutex_unlock(buffer_mutex);
+			continue;
 		}
 
 		avail = dvb_ringbuffer_avail(src);
@@ -90,10 +121,13 @@ static ssize_t dvb_dmxdev_buffer_read(struct dvb_ringbuffer *src,
 			avail = todo;
 
 		ret = dvb_ringbuffer_read_user(src, buf, avail);
+		if (buffer_mutex)
+			mutex_unlock(buffer_mutex);
 		if (ret < 0)
 			break;
 
 		buf += ret;
+		todo -= ret;
 	}
 
 	return (count - todo) ? (count - todo) : ret;
@@ -158,19 +192,33 @@ static int dvb_dvr_open(struct inode *inode, struct file *file)
 
 	if (need_ringbuffer) {
 		void *mem;
+		void *old;
 
 		if (!dvbdev->readers) {
 			mutex_unlock(&dmxdev->mutex);
 			return -EBUSY;
 		}
+
 		mem = vmalloc(DVR_BUFFER_SIZE);
 		if (!mem) {
 			mutex_unlock(&dmxdev->mutex);
 			return -ENOMEM;
 		}
+
+		/*
+		 * A duplex O_RDWR file can read this buffer without owning the
+		 * reader slot. Serialize replacement with reads before freeing
+		 * the old allocation. The spinlock also excludes demux writes.
+		 */
+		mutex_lock(&dmxdev->dvr_buffer_mutex);
+		spin_lock_irq(&dmxdev->lock);
+		old = dmxdev->dvr_buffer.data;
 		dmxdev->dvr_buffer.data = mem;
 		dmxdev->dvr_buffer.size = DVR_BUFFER_SIZE;
 		dvb_ringbuffer_reset(&dmxdev->dvr_buffer);
+		spin_unlock_irq(&dmxdev->lock);
+		mutex_unlock(&dmxdev->dvr_buffer_mutex);
+		vfree(old);
 		if (dmxdev->may_do_mmap)
 			dvb_vb2_init(&dmxdev->dvr_vb2_ctx, "dvr",
 				     &dmxdev->mutex,
@@ -200,6 +248,24 @@ static int dvb_dvr_open(struct inode *inode, struct file *file)
 	return 0;
 }
 
+/*
+ * Detach the DVR ring buffer after any in-flight buffer access has finished.
+ */
+static void dvb_dvr_free_buffer(struct dmxdev *dmxdev)
+{
+	void *mem;
+
+	mutex_lock(&dmxdev->dvr_buffer_mutex);
+	spin_lock_irq(&dmxdev->lock);
+	mem = dmxdev->dvr_buffer.data;
+	dmxdev->dvr_buffer.data = NULL;
+	dmxdev->dvr_buffer.size = 0;
+	spin_unlock_irq(&dmxdev->lock);
+	mutex_unlock(&dmxdev->dvr_buffer_mutex);
+
+	vfree(mem);
+}
+
 static int dvb_dvr_release(struct inode *inode, struct file *file)
 {
 	struct dvb_device *dvbdev = file->private_data;
@@ -221,16 +287,14 @@ static int dvb_dvr_release(struct inode *inode, struct file *file)
 			dvb_vb2_release(&dmxdev->dvr_vb2_ctx);
 		}
 		dvbdev->readers++;
-		if (dmxdev->dvr_buffer.data) {
-			void *mem = dmxdev->dvr_buffer.data;
-			/*memory barrier*/
-			mb();
-			spin_lock_irq(&dmxdev->lock);
-			dmxdev->dvr_buffer.data = NULL;
-			spin_unlock_irq(&dmxdev->lock);
-			vfree(mem);
-		}
 	}
+	/*
+	 * Free the buffer when this is the last open DVR file. A duplex
+	 * O_RDWR file can read it without owning the reader slot.
+	 */
+	if (dvbdev->users == 2)
+		dvb_dvr_free_buffer(dmxdev);
+
 	/* TODO */
 	dvbdev->users--;
 	if (dvbdev->users == 1 && dmxdev->exit == 1) {
@@ -275,6 +339,7 @@ static ssize_t dvb_dvr_read(struct file *file, char __user *buf, size_t count,
 		return -ENODEV;
 
 	return dvb_dmxdev_buffer_read(&dmxdev->dvr_buffer,
+				      &dmxdev->dvr_buffer_mutex,
 				      file->f_flags & O_NONBLOCK,
 				      buf, count, ppos);
 }
@@ -297,8 +362,8 @@ static int dvb_dvr_set_buffer_size(struct dmxdev *dmxdev,
 	if (!newmem)
 		return -ENOMEM;
 
+	mutex_lock(&dmxdev->dvr_buffer_mutex);
 	oldmem = buf->data;
-
 	spin_lock_irq(&dmxdev->lock);
 	buf->data = newmem;
 	buf->size = size;
@@ -306,6 +371,7 @@ static int dvb_dvr_set_buffer_size(struct dmxdev *dmxdev,
 	/* reset and not flush in case the buffer shrinks */
 	dvb_ringbuffer_reset(buf);
 	spin_unlock_irq(&dmxdev->lock);
+	mutex_unlock(&dmxdev->dvr_buffer_mutex);
 
 	vfree(oldmem);
 
@@ -998,7 +1064,7 @@ static ssize_t dvb_dmxdev_read_sec(struct dmxdev_filter *dfil,
 		hcount = 3 + dfil->todo;
 		if (hcount > count)
 			hcount = count;
-		result = dvb_dmxdev_buffer_read(&dfil->buffer,
+		result = dvb_dmxdev_buffer_read(&dfil->buffer, NULL,
 						file->f_flags & O_NONBLOCK,
 						buf, hcount, ppos);
 		if (result < 0) {
@@ -1019,7 +1085,7 @@ static ssize_t dvb_dmxdev_read_sec(struct dmxdev_filter *dfil,
 	}
 	if (count > dfil->todo)
 		count = dfil->todo;
-	result = dvb_dmxdev_buffer_read(&dfil->buffer,
+	result = dvb_dmxdev_buffer_read(&dfil->buffer, NULL,
 					file->f_flags & O_NONBLOCK,
 					buf, count, ppos);
 	if (result < 0)
@@ -1041,7 +1107,7 @@ dvb_demux_read(struct file *file, char __user *buf, size_t count,
 	if (dmxdevfilter->type == DMXDEV_TYPE_SEC)
 		ret = dvb_dmxdev_read_sec(dmxdevfilter, file, buf, count, ppos);
 	else
-		ret = dvb_dmxdev_buffer_read(&dmxdevfilter->buffer,
+		ret = dvb_dmxdev_buffer_read(&dmxdevfilter->buffer, NULL,
 					     file->f_flags & O_NONBLOCK,
 					     buf, count, ppos);
 
@@ -1424,6 +1490,7 @@ int dvb_dmxdev_init(struct dmxdev *dmxdev, struct dvb_adapter *dvb_adapter)
 
 	mutex_init(&dmxdev->mutex);
 	spin_lock_init(&dmxdev->lock);
+	mutex_init(&dmxdev->dvr_buffer_mutex);
 	for (i = 0; i < dmxdev->filternum; i++) {
 		dmxdev->filter[i].dev = dmxdev;
 		dmxdev->filter[i].buffer.data = NULL;
@@ -1472,6 +1539,7 @@ void dvb_dmxdev_release(struct dmxdev *dmxdev)
 
 	dvb_unregister_device(dmxdev->dvbdev);
 	dvb_unregister_device(dmxdev->dvr_dvbdev);
+	dvb_dvr_free_buffer(dmxdev);
 
 	vfree(dmxdev->filter);
 	dmxdev->filter = NULL;

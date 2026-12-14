@@ -168,7 +168,8 @@ struct dmxdev_filter {
  * @dvr_buffer:		embedded &struct dvb_ringbuffer for DVB output.
  * @dvr_vb2_ctx:	control struct for VB2 handler
  * @mutex:		protects the usage of this structure.
- * @lock:		protects access to &dmxdev->filter->data.
+ * @lock:		protects access to filter and DVR buffer data.
+ * @dvr_buffer_mutex:	serializes DVR buffer access with replacement/free.
  */
 struct dmxdev {
 	struct dvb_device *dvbdev;
@@ -192,6 +193,7 @@ struct dmxdev {
 
 	struct mutex mutex;
 	spinlock_t lock;
+	struct mutex dvr_buffer_mutex; /* protects DVR buffer lifetime */
 };
 
 /**
