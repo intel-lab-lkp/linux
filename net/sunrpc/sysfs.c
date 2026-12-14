@@ -147,13 +147,17 @@ static ssize_t rpc_sysfs_xprt_dstaddr_show(struct kobject *kobj,
 					   char *buf)
 {
 	struct rpc_xprt *xprt = rpc_sysfs_xprt_kobj_get_xprt(kobj);
+	const char *addr;
 	ssize_t ret;
 
 	if (!xprt) {
 		ret = sprintf(buf, "<closed>\n");
 		goto out;
 	}
-	ret = sprintf(buf, "%s\n", xprt->address_strings[RPC_DISPLAY_ADDR]);
+	rcu_read_lock();
+	addr = rcu_dereference_raw(xprt->address_strings[RPC_DISPLAY_ADDR]);
+	ret = sysfs_emit(buf, "%s\n", addr);
+	rcu_read_unlock();
 	xprt_put(xprt);
 out:
 	return ret;
