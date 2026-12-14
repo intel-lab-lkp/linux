@@ -559,20 +559,29 @@ static int meson_pwm_init_channels_per_channel_clk(struct pwm_chip *chip)
 	struct device *dev = pwmchip_parent(chip);
 	struct meson_pwm *meson = to_meson_pwm(chip);
 	struct clk_bulk_data *clks;
+	struct clk *bus_clk;
 	unsigned int i;
 	int num;
+
+	bus_clk = devm_clk_get_optional_enabled(dev, "bus");
+	if (IS_ERR(bus_clk))
+		return dev_err_probe(dev, PTR_ERR(bus_clk), "Failed to get bus clock\n");
 
 	num = devm_clk_bulk_get_all(dev, &clks);
 	if (num < 0)
 		return dev_err_probe(dev, num, "Failed to get clocks\n");
 
-	if (num != chip->npwm)
+	if (num != chip->npwm + (bus_clk ? 1 : 0))
 		return dev_err_probe(dev, -EINVAL,
 				     "expected %u clocks, got %d\n",
-				     chip->npwm, num);
+				     chip->npwm + (bus_clk ? 1 : 0), num);
 
-	for (i = 0; i < chip->npwm; i++)
+	for (i = 0; i < chip->npwm; i++) {
+		if (clks[i].id && !strcmp(clks[i].id, "bus"))
+			continue;
+
 		meson->channels[i].clk = clks[i].clk;
+	}
 
 	return 0;
 }
