@@ -576,4 +576,45 @@ TEST_F(accounting, unreserved_alloc_above_floor_and_free)
 	ASSERT_KERNEL_MATCHES_MODEL();
 }
 
+/*
+ * Test partial freeing of unreservedly allocated folios while another folio
+ * still satisfies part of the minimum-size floor. Subpool floor refill must
+ * be capped to the remaining deficit below min_size.
+ */
+TEST_F(accounting, unreserved_partial_free)
+{
+	ASSERT_EQ(kernel_mount_subpool(&self->ksys, variant->min_hpages,
+				       variant->max_hpages), 0);
+	ASSERT_EQ(action_create_subpool(&self->sys, variant->min_hpages,
+					variant->max_hpages), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	ASSERT_EQ(kernel_create_resv_map(&self->ksys), 0);
+	ASSERT_EQ(action_create_resv_map(&self->sys), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	/* Allocate 3 pages unreserved (draws above min_hpages == 2 floor). */
+	ASSERT_EQ(kernel_allocate_unreserved_pages(&self->ksys, 3), 0);
+	ASSERT_EQ(action_allocate_unreserved_pages(&self->sys, 3), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	/* Free 2 pages while 1 remains allocated: floor refill is capped. */
+	ASSERT_EQ(kernel_free_pages(&self->ksys, 2), 0);
+	ASSERT_EQ(action_free_pages(&self->sys, 2), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	/* Free the remaining 1 page: restores the full subpool floor. */
+	ASSERT_EQ(kernel_free_pages(&self->ksys, 1), 0);
+	ASSERT_EQ(action_free_pages(&self->sys, 1), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	ASSERT_EQ(kernel_destroy_resv_map(&self->ksys), 0);
+	ASSERT_EQ(action_destroy_resv_map(&self->sys), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	ASSERT_EQ(kernel_umount_subpool(&self->ksys), 0);
+	ASSERT_EQ(action_remove_subpool(&self->sys), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+}
+
 TEST_HARNESS_MAIN
