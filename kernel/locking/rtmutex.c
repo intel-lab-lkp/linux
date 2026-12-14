@@ -532,9 +532,14 @@ rt_mutex_dequeue_pi(struct task_struct *task, struct rt_mutex_waiter *waiter)
 	RB_CLEAR_NODE(&waiter->pi_tree.entry);
 }
 
-static __always_inline void rt_mutex_adjust_prio(struct rt_mutex_base *lock,
+/*
+ * Return true if the deadline donor of @p changed. The donor can change
+ * while the priority and the deadline of @p stay the same.
+ */
+static __always_inline bool rt_mutex_adjust_prio(struct rt_mutex_base *lock,
 						 struct task_struct *p)
 {
+	struct sched_dl_entity *pi_se = p->dl.pi_se;
 	struct task_struct *pi_task = NULL;
 
 	lockdep_assert_held(&lock->wait_lock);
@@ -545,6 +550,7 @@ static __always_inline void rt_mutex_adjust_prio(struct rt_mutex_base *lock,
 		pi_task = task_top_pi_waiter(p)->task;
 
 	rt_mutex_setprio(p, pi_task);
+	return p->dl.pi_se != pi_se;
 }
 
 /* RT mutex specific wake_q wrappers */
@@ -628,6 +634,7 @@ static __always_inline struct rt_mutex_base *task_blocked_on_lock(struct task_st
  *		depicted above or if the top waiter is gone away and we are
  *		actually deboosting the owner)
  * @top_task:	the current top waiter
+ * @donor_changed: the deadline donor of @task changed, or may have changed
  *
  * Returns 0 or -EDEADLK.
  *
@@ -688,7 +695,8 @@ static int __sched rt_mutex_adjust_prio_chain(struct task_struct *task,
 					      struct rt_mutex_base *orig_lock,
 					      struct rt_mutex_base *next_lock,
 					      struct rt_mutex_waiter *orig_waiter,
-					      struct task_struct *top_task)
+					      struct task_struct *top_task,
+					      bool donor_changed)
 {
 	struct rt_mutex_waiter *waiter, *top_waiter = orig_waiter;
 	struct rt_mutex_waiter *prerequeue_top_waiter;
@@ -804,8 +812,14 @@ static int __sched rt_mutex_adjust_prio_chain(struct task_struct *task,
 	 * Drop out, when the task has no waiters. Note,
 	 * top_waiter can be NULL, when we are in the deboosting
 	 * mode!
+	 *
+	 * Continue if the deadline donor of the task changed: the
+	 * owners below must get the new one. Continue even if the task
+	 * lost its last waiter while the locks were dropped. The walk
+	 * of that waiter can find the donor already changed by this
+	 * walk, and stop at the task.
 	 */
-	if (top_waiter) {
+	if (top_waiter && !donor_changed) {
 		if (!task_has_pi_waiters(task))
 			goto out_unlock_pi;
 		/*
@@ -828,8 +842,13 @@ static int __sched rt_mutex_adjust_prio_chain(struct task_struct *task,
 	 * deadlock detection is off, we stop the chain walk. If its
 	 * enabled we continue, but stop the requeueing in the chain
 	 * walk.
+	 *
+	 * The deadline donor of a blocked task can change while its
+	 * priority and its deadline stay the same. Continue then, so
+	 * that the owners below get the new donor.
 	 */
-	if (rt_waiter_node_equal(&waiter->tree, task_to_waiter_node(task))) {
+	if (rt_waiter_node_equal(&waiter->tree, task_to_waiter_node(task)) &&
+	    !donor_changed) {
 		if (!detect_deadlock)
 			goto out_unlock_pi;
 		else
@@ -910,6 +929,7 @@ static int __sched rt_mutex_adjust_prio_chain(struct task_struct *task,
 		task = get_task_struct(rt_mutex_owner(lock));
 		raw_spin_lock(&task->pi_lock);
 
+		donor_changed = false;
 		/*
 		 * No requeue [11] here. We just do deadlock detection.
 		 *
@@ -997,6 +1017,7 @@ static int __sched rt_mutex_adjust_prio_chain(struct task_struct *task,
 	raw_spin_lock(&task->pi_lock);
 
 	/* [11] requeue the pi waiters if necessary */
+	donor_changed = false;
 	if (waiter == rt_mutex_top_waiter(lock)) {
 		/*
 		 * The waiter became the new top (highest priority)
@@ -1007,7 +1028,7 @@ static int __sched rt_mutex_adjust_prio_chain(struct task_struct *task,
 		rt_mutex_dequeue_pi(task, prerequeue_top_waiter);
 		waiter_clone_prio(waiter, task);
 		rt_mutex_enqueue_pi(task, waiter);
-		rt_mutex_adjust_prio(lock, task);
+		donor_changed = rt_mutex_adjust_prio(lock, task);
 
 	} else if (prerequeue_top_waiter == waiter) {
 		/*
@@ -1024,7 +1045,7 @@ static int __sched rt_mutex_adjust_prio_chain(struct task_struct *task,
 		waiter = rt_mutex_top_waiter(lock);
 		waiter_clone_prio(waiter, task);
 		rt_mutex_enqueue_pi(task, waiter);
-		rt_mutex_adjust_prio(lock, task);
+		donor_changed = rt_mutex_adjust_prio(lock, task);
 	} else {
 		/*
 		 * Nothing changed. No need to do any priority
@@ -1220,6 +1241,7 @@ static int __sched task_blocks_on_rt_mutex(struct rt_mutex_base *lock,
 	struct task_struct *owner = rt_mutex_owner(lock);
 	struct rt_mutex_waiter *top_waiter = waiter;
 	struct rt_mutex_base *next_lock;
+	bool donor_changed = false;
 	int chain_walk = 0, res;
 
 	lockdep_assert_held(&lock->wait_lock);
@@ -1278,7 +1300,7 @@ static int __sched task_blocks_on_rt_mutex(struct rt_mutex_base *lock,
 		rt_mutex_dequeue_pi(owner, top_waiter);
 		rt_mutex_enqueue_pi(owner, waiter);
 
-		rt_mutex_adjust_prio(lock, owner);
+		donor_changed = rt_mutex_adjust_prio(lock, owner);
 		if (owner->pi_blocked_on)
 			chain_walk = 1;
 	} else if (rt_mutex_cond_detect_deadlock(waiter, chwalk)) {
@@ -1307,7 +1329,7 @@ static int __sched task_blocks_on_rt_mutex(struct rt_mutex_base *lock,
 	raw_spin_unlock_irq_wake(&lock->wait_lock, wake_q);
 
 	res = rt_mutex_adjust_prio_chain(owner, chwalk, lock,
-					 next_lock, waiter, task);
+					 next_lock, waiter, task, donor_changed);
 
 	raw_spin_lock_irq(&lock->wait_lock);
 
@@ -1560,6 +1582,7 @@ static void __sched remove_waiter(struct rt_mutex_base *lock,
 	struct task_struct *owner = rt_mutex_owner(lock);
 	struct task_struct *waiter_task = waiter->task;
 	struct rt_mutex_base *next_lock;
+	bool donor_changed;
 
 	lockdep_assert_held(&lock->wait_lock);
 
@@ -1585,7 +1608,7 @@ static void __sched remove_waiter(struct rt_mutex_base *lock,
 	if (rt_mutex_has_waiters(lock))
 		rt_mutex_enqueue_pi(owner, rt_mutex_top_waiter(lock));
 
-	rt_mutex_adjust_prio(lock, owner);
+	donor_changed = rt_mutex_adjust_prio(lock, owner);
 
 	/* Store the lock on which owner is blocked or NULL */
 	next_lock = task_blocked_on_lock(owner);
@@ -1605,7 +1628,7 @@ static void __sched remove_waiter(struct rt_mutex_base *lock,
 	raw_spin_unlock_irq(&lock->wait_lock);
 
 	rt_mutex_adjust_prio_chain(owner, RT_MUTEX_MIN_CHAINWALK, lock,
-				   next_lock, NULL, waiter_task);
+				   next_lock, NULL, waiter_task, donor_changed);
 
 	raw_spin_lock_irq(&lock->wait_lock);
 }

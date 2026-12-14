@@ -506,11 +506,21 @@ void __sched rt_mutex_adjust_pi(struct task_struct *task)
 	struct rt_mutex_waiter *waiter;
 	struct rt_mutex_base *next_lock;
 	unsigned long flags;
+	bool dl;
 
 	raw_spin_lock_irqsave(&task->pi_lock, flags);
 
+	/*
+	 * sched_setscheduler() can change the deadline donor of a boosted
+	 * task, and keep its priority and its deadline. This function
+	 * cannot tell whether it did, so walk the chain for any task with
+	 * a deadline priority. The owners below then get the new donor.
+	 */
 	waiter = task->pi_blocked_on;
-	if (!waiter || rt_waiter_node_equal(&waiter->tree, task_to_waiter_node(task))) {
+	dl = dl_prio(task->prio);
+	if (!waiter ||
+	    (rt_waiter_node_equal(&waiter->tree, task_to_waiter_node(task)) &&
+	     !dl)) {
 		raw_spin_unlock_irqrestore(&task->pi_lock, flags);
 		return;
 	}
@@ -521,7 +531,7 @@ void __sched rt_mutex_adjust_pi(struct task_struct *task)
 	get_task_struct(task);
 
 	rt_mutex_adjust_prio_chain(task, RT_MUTEX_MIN_CHAINWALK, NULL,
-				   next_lock, NULL, task);
+				   next_lock, NULL, task, dl);
 }
 
 /*
