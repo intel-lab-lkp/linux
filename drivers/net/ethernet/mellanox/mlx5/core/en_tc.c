@@ -46,6 +46,7 @@
 #include <net/dst_metadata.h>
 #include "devlink.h"
 #include "en.h"
+#include "en_accel/en_accel.h"
 #include "en_accel/ipsec.h"
 #include "en/tc/post_act.h"
 #include "en/tc/act_stats.h"
@@ -4985,6 +4986,8 @@ static bool is_flow_rule_duplicate_allowed(struct net_device *dev,
  * same interface.
  * Additionally, as IPsec and TC order is not aligned between software and
  * hardware-offload, only one is allowed for a specific interface.
+ * A filter of postdecrypt_chain coexists with IPsec packet offload. It matches
+ * after IPsec decryption and keeps the IPsec marker in the flow_tag.
  */
 static bool is_tc_accel_check_needed(struct net_device *filter,
 				     struct mlx5e_priv *priv)
@@ -4998,9 +5001,18 @@ static bool is_tc_accel_check_needed(struct net_device *filter,
 	return true;
 }
 
-static int mlx5e_tc_block_accel_offload(struct net_device *filter,
-					struct mlx5e_priv *priv)
+static enum mlx5_offload_class
+mlx5e_tc_offload_class(struct mlx5e_priv *priv, struct flow_cls_offload *f)
 {
+	return is_postdecrypt_chain_filter(priv, f) ?
+	       MLX5_OFFLOAD_POSTDECRYPT : MLX5_OFFLOAD_EXCL;
+}
+
+static int mlx5e_tc_block_accel_offload(struct net_device *filter,
+					struct mlx5e_priv *priv,
+					struct flow_cls_offload *f)
+{
+	enum mlx5_offload_class class = mlx5e_tc_offload_class(priv, f);
 	struct mlx5_core_dev *mdev = priv->mdev;
 	int ret = 0;
 
@@ -5008,24 +5020,27 @@ static int mlx5e_tc_block_accel_offload(struct net_device *filter,
 		return 0;
 
 	spin_lock_bh(&mdev->offload_block.lock);
-	if (mdev->offload_block.num_block_tc)
+	if (mlx5e_offload_blocked(mdev->offload_block.num_block_tc, class))
 		ret = -EBUSY;
 	else
-		mdev->offload_block.num_block_accel++;
+		mdev->offload_block.num_block_accel[class]++;
 	spin_unlock_bh(&mdev->offload_block.lock);
 
 	return ret;
 }
 
 static void mlx5e_tc_unblock_accel_offload(struct net_device *filter,
-					   struct mlx5e_priv *priv)
+					   struct mlx5e_priv *priv,
+					   struct flow_cls_offload *f)
 {
+	enum mlx5_offload_class class = mlx5e_tc_offload_class(priv, f);
+
 	if (!is_tc_accel_check_needed(filter, priv))
 		return;
 
 	spin_lock_bh(&priv->mdev->offload_block.lock);
-	if (!WARN_ON_ONCE(!priv->mdev->offload_block.num_block_accel))
-		priv->mdev->offload_block.num_block_accel--;
+	if (!WARN_ON_ONCE(!priv->mdev->offload_block.num_block_accel[class]))
+		priv->mdev->offload_block.num_block_accel[class]--;
 	spin_unlock_bh(&priv->mdev->offload_block.lock);
 }
 
@@ -5041,7 +5056,7 @@ int mlx5e_configure_flower(struct net_device *dev, struct mlx5e_priv *priv,
 	if (!mlx5_esw_hold(priv->mdev))
 		return -EBUSY;
 
-	err = mlx5e_tc_block_accel_offload(dev, priv);
+	err = mlx5e_tc_block_accel_offload(dev, priv, f);
 	if (err)
 		goto esw_release;
 
@@ -5090,7 +5105,7 @@ rcu_unlock:
 err_free:
 	mlx5e_flow_put(priv, flow);
 out:
-	mlx5e_tc_unblock_accel_offload(dev, priv);
+	mlx5e_tc_unblock_accel_offload(dev, priv, f);
 	mlx5_esw_put(priv->mdev, is_postdecrypt_chain_filter(priv, f));
 esw_release:
 	mlx5_esw_release(priv->mdev);
@@ -5133,7 +5148,7 @@ int mlx5e_delete_flower(struct net_device *dev, struct mlx5e_priv *priv,
 	trace_mlx5e_delete_flower(f);
 	mlx5e_flow_put(priv, flow);
 
-	mlx5e_tc_unblock_accel_offload(dev, priv);
+	mlx5e_tc_unblock_accel_offload(dev, priv, f);
 	mlx5_esw_put(priv->mdev, is_postdecrypt_chain_filter(priv, f));
 	return 0;
 

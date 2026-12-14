@@ -164,8 +164,10 @@ parameters.
      - u32
      - driverinit
      - Index of the TC chain for IPsec decrypted packets in NIC mode. The
-       parameter has no effect in switchdev mode. The chain supports
-       neither the ``goto`` action nor connection tracking.
+       parameter has no effect in switchdev mode. An ingress filter of this
+       chain matches the packets that IPsec packet offload has decrypted.
+       It can be offloaded with IPsec packet offload SA and policies. The
+       chain supports neither the ``goto`` action nor connection tracking.
 
        In software, a filter of this chain is only reached through a
        ``goto`` action.

@@ -2589,13 +2589,23 @@ static bool accel_ipsec_should_block_tc(struct mlx5e_ipsec_sa_entry *sa_entry)
 		sa_entry->attrs.dir == XFRM_DEV_OFFLOAD_IN;
 }
 
+/* Crypto offload leaves the ESP header on the decrypted packet */
+static enum mlx5_offload_class
+accel_ipsec_offload_class(struct mlx5e_ipsec_sa_entry *sa_entry)
+{
+	return sa_entry->attrs.type == XFRM_DEV_OFFLOAD_PACKET ?
+	       MLX5_OFFLOAD_POSTDECRYPT : MLX5_OFFLOAD_EXCL;
+}
+
 int mlx5e_accel_ipsec_fs_add_rule(struct mlx5e_ipsec_sa_entry *sa_entry)
 {
+	enum mlx5_offload_class class = accel_ipsec_offload_class(sa_entry);
 	bool block_tc = accel_ipsec_should_block_tc(sa_entry);
 	int err;
 
 	if (block_tc) {
-		err = mlx5e_accel_block_tc_offload(sa_entry->ipsec->mdev);
+		err = __mlx5e_accel_block_tc_offload(sa_entry->ipsec->mdev,
+						     class);
 		if (err)
 			return err;
 	}
@@ -2612,12 +2622,13 @@ int mlx5e_accel_ipsec_fs_add_rule(struct mlx5e_ipsec_sa_entry *sa_entry)
 
 err_out:
 	if (block_tc)
-		mlx5e_accel_unblock_tc_offload(sa_entry->ipsec->mdev);
+		__mlx5e_accel_unblock_tc_offload(sa_entry->ipsec->mdev, class);
 	return err;
 }
 
 void mlx5e_accel_ipsec_fs_del_rule(struct mlx5e_ipsec_sa_entry *sa_entry)
 {
+	enum mlx5_offload_class class = accel_ipsec_offload_class(sa_entry);
 	struct mlx5e_ipsec_rule *ipsec_rule = &sa_entry->ipsec_rule;
 	struct mlx5_core_dev *mdev = mlx5e_ipsec_sa2dev(sa_entry);
 
@@ -2626,7 +2637,7 @@ void mlx5e_accel_ipsec_fs_del_rule(struct mlx5e_ipsec_sa_entry *sa_entry)
 		mlx5_packet_reformat_dealloc(mdev, ipsec_rule->pkt_reformat);
 
 	if (accel_ipsec_should_block_tc(sa_entry))
-		mlx5e_accel_unblock_tc_offload(mdev);
+		__mlx5e_accel_unblock_tc_offload(mdev, class);
 
 	if (sa_entry->attrs.dir == XFRM_DEV_OFFLOAD_OUT) {
 		tx_ft_put(sa_entry->ipsec, sa_entry->attrs.type);
@@ -2683,7 +2694,8 @@ int mlx5e_accel_ipsec_fs_add_pol(struct mlx5e_ipsec_pol_entry *pol_entry)
 {
 	int err;
 
-	err = mlx5e_accel_block_tc_offload(pol_entry->ipsec->mdev);
+	err = __mlx5e_accel_block_tc_offload(pol_entry->ipsec->mdev,
+					     MLX5_OFFLOAD_POSTDECRYPT);
 	if (err)
 		return err;
 
@@ -2698,7 +2710,8 @@ int mlx5e_accel_ipsec_fs_add_pol(struct mlx5e_ipsec_pol_entry *pol_entry)
 	return 0;
 
 err_out:
-	mlx5e_accel_unblock_tc_offload(pol_entry->ipsec->mdev);
+	__mlx5e_accel_unblock_tc_offload(pol_entry->ipsec->mdev,
+					 MLX5_OFFLOAD_POSTDECRYPT);
 	return err;
 }
 
@@ -2709,7 +2722,8 @@ void mlx5e_accel_ipsec_fs_del_pol(struct mlx5e_ipsec_pol_entry *pol_entry)
 
 	mlx5_del_flow_rules(ipsec_rule->rule);
 
-	mlx5e_accel_unblock_tc_offload(pol_entry->ipsec->mdev);
+	__mlx5e_accel_unblock_tc_offload(pol_entry->ipsec->mdev,
+					 MLX5_OFFLOAD_POSTDECRYPT);
 
 	if (pol_entry->attrs.dir == XFRM_DEV_OFFLOAD_IN) {
 		rx_ft_put_policy(pol_entry->ipsec,
