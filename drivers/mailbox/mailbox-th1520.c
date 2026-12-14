@@ -40,6 +40,11 @@
 
 #define TH_1520_MBOX_ACK_MAGIC 0xdeadbeaf
 
+#define TH_1520_MBOX_ICU_KERNEL_CPU0 0 /* 910T */
+#define TH_1520_MBOX_ICU_CPU1 1 /* 902 */
+#define TH_1520_MBOX_ICU_CPU2 2 /* 906 */
+#define TH_1520_MBOX_ICU_CPU3 3 /* 910R */
+
 #ifdef CONFIG_PM_SLEEP
 /* store MBOX context across system-wide suspend/resume transitions */
 struct th1520_mbox_context {
@@ -47,19 +52,12 @@ struct th1520_mbox_context {
 };
 #endif
 
-enum th1520_mbox_icu_cpu_id {
-	TH_1520_MBOX_ICU_KERNEL_CPU0, /* 910T */
-	TH_1520_MBOX_ICU_CPU1, /* 902 */
-	TH_1520_MBOX_ICU_CPU2, /* 906 */
-	TH_1520_MBOX_ICU_CPU3, /* 910R */
-};
-
 struct th1520_mbox_driver_data {
-	enum th1520_mbox_icu_cpu_id idx;
+	u32 idx;
 };
 
 struct th1520_mbox_con_priv {
-	enum th1520_mbox_icu_cpu_id idx;
+	u32 idx;
 	void __iomem *comm_local_base;
 	void __iomem *comm_remote_base;
 	char irq_desc[TH_1520_MBOX_CHAN_NAME_SIZE];
