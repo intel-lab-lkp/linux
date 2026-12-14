@@ -1033,7 +1033,7 @@ static bool first_level_by_default(struct intel_iommu *iommu)
 int domain_attach_iommu(struct dmar_domain *domain, struct intel_iommu *iommu)
 {
 	struct iommu_domain_info *info, *curr;
-	int num, ret = -ENOSPC;
+	int num;
 
 	if (domain->domain.type == IOMMU_DOMAIN_SVA)
 		return 0;
@@ -1054,7 +1054,8 @@ int domain_attach_iommu(struct dmar_domain *domain, struct intel_iommu *iommu)
 			      iommu->max_domain_id - 1, GFP_KERNEL);
 	if (num < 0) {
 		pr_err("%s: No free domain ids\n", iommu->name);
-		goto err_unlock;
+		kfree(info);
+		return -ENOSPC;
 	}
 
 	info->refcnt	= 1;
@@ -1063,17 +1064,12 @@ int domain_attach_iommu(struct dmar_domain *domain, struct intel_iommu *iommu)
 	curr = xa_cmpxchg(&domain->iommu_array, iommu->seq_id,
 			  NULL, info, GFP_KERNEL);
 	if (curr) {
-		ret = xa_err(curr) ? : -EBUSY;
-		goto err_clear;
+		ida_free(&iommu->domain_ida, info->did);
+		kfree(info);
+		return xa_err(curr) ? : -EBUSY;
 	}
 
 	return 0;
-
-err_clear:
-	ida_free(&iommu->domain_ida, info->did);
-err_unlock:
-	kfree(info);
-	return ret;
 }
 
 void domain_detach_iommu(struct dmar_domain *domain, struct intel_iommu *iommu)
