@@ -198,6 +198,7 @@ config USB_NET_AX8817X
 config USB_NET_AX88179
 	tristate "ASIX AX88179/179A/178A USB 2.0/3.0 to 100M/1G/2.5GbE Adapters"
 	depends on USB_USBNET
+	depends on PTP_1588_CLOCK_OPTIONAL
 	select PHYLINK
 	select AX88796B_PHY
 	select CRC32
