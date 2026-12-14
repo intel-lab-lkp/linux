@@ -302,7 +302,7 @@ int tpm2_seal_trusted(struct tpm_chip *chip,
 
 	/* public */
 	tpm_buf_reset_sized(sized);
-	tpm_buf_append_u16(sized, TPM_ALG_KEYEDHASH);
+	tpm_buf_append_u16(sized, TCG_ALG_KEYEDHASH);
 	tpm_buf_append_u16(sized, hash);
 
 	/* key properties */
@@ -318,7 +318,7 @@ int tpm2_seal_trusted(struct tpm_chip *chip,
 			       private->policydigest_len);
 
 	/* public parameters */
-	tpm_buf_append_u16(sized, TPM_ALG_NULL);
+	tpm_buf_append_u16(sized, TCG_ALG_NULL);
 	tpm_buf_append_u16(sized, 0);
 
 	tpm_buf_append(buf, sized->data, sized->length);
