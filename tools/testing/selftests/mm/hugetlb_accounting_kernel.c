@@ -287,6 +287,26 @@ int kernel_allocate_reserved_pages(struct kernel_system_state *ksys,
 	return 0;
 }
 
+int kernel_allocate_unreserved_pages(struct kernel_system_state *ksys,
+				     long nr_pages)
+{
+	struct kernel_resv_map *rm = ksys->rm;
+	size_t len;
+
+	if (!ksys->h || !rm || rm->fd < 0 || nr_pages < 0)
+		return -EINVAL;
+	if (nr_pages == 0)
+		return 0;
+
+	len = (size_t)nr_pages * ksys->h->hpage_size;
+	if (fallocate(rm->fd, 0, (off_t)rm->file_size, (off_t)len) < 0)
+		return -errno;
+
+	rm->allocated_pages += nr_pages;
+	rm->file_size += len;
+	return 0;
+}
+
 int kernel_free_pages(struct kernel_system_state *ksys, long nr_pages)
 {
 	struct kernel_resv_map *rm = ksys->rm;

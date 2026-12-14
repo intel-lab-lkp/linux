@@ -406,4 +406,45 @@ static inline int action_free_pages(struct model_system_state *sys,
 	return 0;
 }
 
+/*
+ * Mirrors MAP_NORESERVE faults or unreserved fallocate(): claims availability
+ * directly and allocates physical folios.
+ */
+static inline int action_allocate_unreserved_pages(struct model_system_state *sys,
+						   long nr_pages)
+{
+	struct model_subpool *spool = sys->spool;
+	struct model_resv_map *rm = sys->rm;
+	long from_spool = 0;
+	long from_system;
+	int err;
+
+	if (!rm || nr_pages < 0)
+		return -EINVAL;
+	if (nr_pages == 0)
+		return 0;
+
+	if (spool && spool->max_hpages != -1 &&
+	    nr_pages > spool->max_hpages - spool->used)
+		return -ENOSPC;
+
+	if (spool)
+		from_spool = min(nr_pages, spool->available);
+	from_system = nr_pages - from_spool;
+
+	err = hstate_take_availability(sys->h, from_system);
+	if (err)
+		return -ENOSPC;
+
+	if (spool) {
+		spool->available -= from_spool;
+		spool->used += nr_pages;
+		spool->allocated += nr_pages;
+	}
+	rm->allocated += nr_pages;
+	sys->h->allocated += nr_pages;
+
+	return 0;
+}
+
 #endif /* _HUGETLB_ACCOUNTING_MODEL_H */

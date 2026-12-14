@@ -49,6 +49,8 @@ int kernel_reserve_pages(struct kernel_system_state *ksys, long nr_pages);
 int kernel_unreserve_pages(struct kernel_system_state *ksys, long nr_pages);
 int kernel_allocate_reserved_pages(struct kernel_system_state *ksys,
 				   long nr_pages);
+int kernel_allocate_unreserved_pages(struct kernel_system_state *ksys,
+				     long nr_pages);
 int kernel_free_pages(struct kernel_system_state *ksys, long nr_pages);
 
 #endif /* _HUGETLB_ACCOUNTING_KERNEL_H */
