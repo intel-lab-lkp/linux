@@ -1,0 +1,96 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/edac/riscv,reri.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: RISC-V RAS Error-record Register Interface (RERI) Error Bank
+
+maintainers:
+  - Lianfeng Ouyang <lianfeng.ouyang@starfivetech.com>
+
+description: |
+  An error bank that implements the RISC-V RAS Error-record Register
+  Interface (RERI) logs the errors detected by a hardware component in its
+  error records. Each error source of the component is wired to one error
+  record of the bank. The bank signals the errors with a high-priority and a
+  low-priority RAS signal.
+
+  Visit https://github.com/riscv-non-isa/riscv-ras-eri for more details.
+
+properties:
+  compatible:
+    items:
+      - enum:
+          - starfive,jhb100-reri
+      - const: riscv,reri
+
+  reg:
+    maxItems: 1
+
+  clocks:
+    maxItems: 1
+
+  resets:
+    maxItems: 1
+
+  interrupts:
+    items:
+      - description: High-priority RAS signal
+      - description: Low-priority RAS signal
+
+  interrupt-names:
+    items:
+      - const: hp
+      - const: lp
+
+  label:
+    description: Name of the hardware component the error bank belongs to.
+
+  riscv,record-names:
+    $ref: /schemas/types.yaml#/definitions/string-array
+    minItems: 1
+    maxItems: 63
+    description:
+      Names of the error sources that are wired to the error records, one
+      for each error record the bank implements, starting with record 0.
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - interrupt-names
+  - label
+  - riscv,record-names
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: starfive,jhb100-reri
+    then:
+      required:
+        - clocks
+        - resets
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/clock/starfive,jhb100-crg.h>
+    #include <dt-bindings/reset/starfive,jhb100-crg.h>
+
+    reri@130e0000 {
+        compatible = "starfive,jhb100-reri", "riscv,reri";
+        reg = <0x130e0000 0x1000>;
+        clocks = <&per1crg JHB100_PER1CLK_MAIN_ICG_EN_RAS>;
+        resets = <&per1crg JHB100_PER1RST_MAIN_RSTN_PERIPH1_RAS>;
+        interrupts-extended = <&plic 79>, <&intc 0>;
+        interrupt-names = "hp", "lp";
+        label = "DDRSS";
+        riscv,record-names = "Port 0 Read SRAM ECC",
+                             "Port 1 Read SRAM ECC",
+                             "Port 2 Read SRAM ECC",
+                             "Port 3 Read SRAM ECC";
+    };
