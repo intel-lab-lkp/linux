@@ -5276,41 +5276,47 @@ static void tcp_sack_remove(struct tcp_sock *tp)
 	tp->rx_opt.num_sacks = num_sacks;
 }
 
+/* Result of an attempt to merge an skb to a prior one. */
+enum tcp_eaten {
+	TCP_NOT_EATEN,
+	TCP_EATEN,
+	TCP_EATEN_STOLEN,	/* skb->head was stolen */
+};
+
 /**
  * tcp_try_coalesce - try to merge skb to prior one
  * @sk: socket
  * @to: prior buffer
  * @from: buffer to add in queue
- * @fragstolen: pointer to boolean
  *
  * Before queueing skb @from after @to, try to merge them
  * to reduce overall memory use and queue lengths, if cost is small.
  * Packets in ofo or receive queues can stay a long time.
  * Better try to coalesce them right now to avoid future collapses.
- * Returns true if caller should free @from instead of queueing it
+ *
+ * Return: TCP_NOT_EATEN if @from has to be queued. Otherwise the caller
+ * should free @from with kfree_skb_partial().
  */
-static bool tcp_try_coalesce(struct sock *sk,
-			     struct sk_buff *to,
-			     struct sk_buff *from,
-			     bool *fragstolen)
+static enum tcp_eaten tcp_try_coalesce(struct sock *sk,
+				       struct sk_buff *to,
+				       struct sk_buff *from)
 {
+	bool fragstolen;
 	int delta;
-
-	*fragstolen = false;
 
 	/* Its possible this segment overlaps with prior segment in queue */
 	if (TCP_SKB_CB(from)->seq != TCP_SKB_CB(to)->end_seq)
-		return false;
+		return TCP_NOT_EATEN;
 
 	if (!tcp_skb_can_collapse_rx(to, from))
-		return false;
+		return TCP_NOT_EATEN;
 
 	/* Nothing follows a FIN. */
 	if (unlikely(TCP_SKB_CB(to)->tcp_flags & TCPHDR_FIN))
-		return false;
+		return TCP_NOT_EATEN;
 
-	if (!skb_try_coalesce(to, from, fragstolen, &delta))
-		return false;
+	if (!skb_try_coalesce(to, from, &fragstolen, &delta))
+		return TCP_NOT_EATEN;
 
 	atomic_add(delta, &sk->sk_rmem_alloc);
 	sk_mem_charge(sk, delta);
@@ -5325,15 +5331,14 @@ static bool tcp_try_coalesce(struct sock *sk,
 		skb_hwtstamps(to)->hwtstamp = skb_hwtstamps(from)->hwtstamp;
 	}
 
-	return true;
+	return fragstolen ? TCP_EATEN_STOLEN : TCP_EATEN;
 }
 
-static bool tcp_ooo_try_coalesce(struct sock *sk,
-			     struct sk_buff *to,
-			     struct sk_buff *from,
-			     bool *fragstolen)
+static enum tcp_eaten tcp_ooo_try_coalesce(struct sock *sk,
+					   struct sk_buff *to,
+					   struct sk_buff *from)
 {
-	bool res = tcp_try_coalesce(sk, to, from, fragstolen);
+	enum tcp_eaten res = tcp_try_coalesce(sk, to, from);
 
 	/* In case tcp_drop_reason() is called later, update to->gso_segs */
 	if (res) {
@@ -5359,9 +5364,10 @@ static void tcp_ofo_queue(struct sock *sk)
 {
 	struct tcp_sock *tp = tcp_sk(sk);
 	__u32 dsack_high = tp->rcv_nxt;
-	bool fin, fragstolen, eaten;
 	struct sk_buff *skb, *tail;
+	enum tcp_eaten eaten;
 	struct rb_node *p;
+	bool fin;
 
 	p = rb_first(&tp->out_of_order_queue);
 	while (p) {
@@ -5387,13 +5393,13 @@ static void tcp_ofo_queue(struct sock *sk)
 		bpf_tcp_ops_call_flag(enqueue_rcvq, RCVQ, sk, skb);
 
 		tail = skb_peek_tail(&sk->sk_receive_queue);
-		eaten = tail && tcp_try_coalesce(sk, tail, skb, &fragstolen);
+		eaten = tail ? tcp_try_coalesce(sk, tail, skb) : TCP_NOT_EATEN;
 		tcp_rcv_nxt_update(tp, TCP_SKB_CB(skb)->end_seq);
 		fin = TCP_SKB_CB(skb)->tcp_flags & TCPHDR_FIN;
 		if (!eaten)
 			tcp_add_receive_queue(sk, skb);
 		else
-			kfree_skb_partial(skb, fragstolen);
+			kfree_skb_partial(skb, eaten == TCP_EATEN_STOLEN);
 
 		if (unlikely(fin)) {
 			tcp_fin(sk);
@@ -5460,8 +5466,8 @@ static void tcp_data_queue_ofo(struct sock *sk, struct sk_buff *skb)
 	enum skb_drop_reason reason;
 	struct rb_node **p, *parent;
 	struct sk_buff *skb1;
+	enum tcp_eaten eaten;
 	u32 seq, end_seq;
-	bool fragstolen;
 	int rmem;
 
 	tcp_save_lrcv_flowlabel(sk, skb);
@@ -5504,15 +5510,15 @@ static void tcp_data_queue_ofo(struct sock *sk, struct sk_buff *skb)
 	/* In the typical case, we are adding an skb to the end of the list.
 	 * Use of ooo_last_skb avoids the O(Log(N)) rbtree lookup.
 	 */
-	if (tcp_ooo_try_coalesce(sk, tp->ooo_last_skb,
-				 skb, &fragstolen)) {
+	eaten = tcp_ooo_try_coalesce(sk, tp->ooo_last_skb, skb);
+	if (eaten) {
 coalesce_done:
 		/* For non sack flows, do not grow window to force DUPACK
 		 * and trigger fast retransmit.
 		 */
 		if (tcp_is_sack(tp))
 			tcp_grow_window(sk, skb, true);
-		kfree_skb_partial(skb, fragstolen);
+		kfree_skb_partial(skb, eaten == TCP_EATEN_STOLEN);
 		skb = NULL;
 		goto add_sack;
 	}
@@ -5561,9 +5567,10 @@ coalesce_done:
 						SKB_DROP_REASON_TCP_OFOMERGE);
 				goto merge_right;
 			}
-		} else if (tcp_ooo_try_coalesce(sk, skb1,
-						skb, &fragstolen)) {
-			goto coalesce_done;
+		} else {
+			eaten = tcp_ooo_try_coalesce(sk, skb1, skb);
+			if (eaten)
+				goto coalesce_done;
 		}
 		p = &parent->rb_right;
 	}
@@ -5614,18 +5621,16 @@ end:
 		tcp_rcvbuf_grow(sk, tp->rcvq_space.space);
 }
 
-static int __must_check tcp_queue_rcv(struct sock *sk, struct sk_buff *skb,
-				      bool *fragstolen)
+static enum tcp_eaten __must_check tcp_queue_rcv(struct sock *sk,
+						 struct sk_buff *skb)
 {
 	int rmem = atomic_read(&sk->sk_rmem_alloc);
 	struct sk_buff *tail = skb_peek_tail(&sk->sk_receive_queue);
-	int eaten;
+	enum tcp_eaten eaten;
 
 	bpf_tcp_ops_call_flag(enqueue_rcvq, RCVQ, sk, skb);
 
-	eaten = (tail &&
-		 tcp_try_coalesce(sk, tail,
-				  skb, fragstolen)) ? 1 : 0;
+	eaten = tail ? tcp_try_coalesce(sk, tail, skb) : TCP_NOT_EATEN;
 	tcp_rcv_nxt_update(tcp_sk(sk), TCP_SKB_CB(skb)->end_seq);
 	if (!eaten) {
 		tcp_add_receive_queue(sk, skb);
@@ -5637,10 +5642,10 @@ static int __must_check tcp_queue_rcv(struct sock *sk, struct sk_buff *skb,
 
 int tcp_send_rcvq(struct sock *sk, struct msghdr *msg, size_t size)
 {
+	enum tcp_eaten eaten;
 	struct sk_buff *skb;
 	int err = -ENOMEM;
 	int data_len = 0;
-	bool fragstolen;
 
 	if (size == 0)
 		return 0;
@@ -5674,8 +5679,9 @@ int tcp_send_rcvq(struct sock *sk, struct msghdr *msg, size_t size)
 	TCP_SKB_CB(skb)->end_seq = TCP_SKB_CB(skb)->seq + size;
 	TCP_SKB_CB(skb)->ack_seq = tcp_sk(sk)->snd_una - 1;
 
-	if (tcp_queue_rcv(sk, skb, &fragstolen)) {
-		WARN_ON_ONCE(fragstolen); /* should not happen */
+	eaten = tcp_queue_rcv(sk, skb);
+	if (eaten) {
+		WARN_ON_ONCE(eaten == TCP_EATEN_STOLEN); /* should not happen */
 		__kfree_skb(skb);
 	}
 	return size;
@@ -5697,8 +5703,7 @@ static void tcp_data_queue(struct sock *sk, struct sk_buff *skb)
 {
 	struct tcp_sock *tp = tcp_sk(sk);
 	enum skb_drop_reason reason;
-	bool fragstolen;
-	int eaten;
+	enum tcp_eaten eaten;
 
 	/* If a subflow has been reset, the packet should not continue
 	 * to be processed, drop the packet.
@@ -5756,7 +5761,7 @@ queue_and_out:
 			sk_forced_mem_schedule(sk, skb->truesize);
 		}
 
-		eaten = tcp_queue_rcv(sk, skb, &fragstolen);
+		eaten = tcp_queue_rcv(sk, skb);
 		if (skb->len)
 			tcp_event_data_recv(sk, skb);
 		if (TCP_SKB_CB(skb)->tcp_flags & TCPHDR_FIN)
@@ -5777,8 +5782,8 @@ queue_and_out:
 
 		tcp_fast_path_check(sk);
 
-		if (eaten > 0)
-			kfree_skb_partial(skb, fragstolen);
+		if (eaten)
+			kfree_skb_partial(skb, eaten == TCP_EATEN_STOLEN);
 		if (!sock_flag(sk, SOCK_DEAD))
 			tcp_data_ready(sk);
 		return;
@@ -6886,8 +6891,7 @@ void tcp_rcv_established(struct sock *sk, struct sk_buff *skb)
 				goto discard;
 			}
 		} else {
-			int eaten = 0;
-			bool fragstolen = false;
+			enum tcp_eaten eaten;
 
 			if (tcp_checksum_complete(skb))
 				goto csum_error;
@@ -6918,7 +6922,7 @@ void tcp_rcv_established(struct sock *sk, struct sk_buff *skb)
 			__skb_pull(skb, tcp_header_len);
 			tcp_ecn_received_counters(sk, skb,
 						  len - tcp_header_len);
-			eaten = tcp_queue_rcv(sk, skb, &fragstolen);
+			eaten = tcp_queue_rcv(sk, skb);
 
 			tcp_event_data_recv(sk, skb);
 
@@ -6935,7 +6939,8 @@ void tcp_rcv_established(struct sock *sk, struct sk_buff *skb)
 			__tcp_ack_snd_check(sk, 0);
 no_ack:
 			if (eaten)
-				kfree_skb_partial(skb, fragstolen);
+				kfree_skb_partial(skb,
+						  eaten == TCP_EATEN_STOLEN);
 			tcp_data_ready(sk);
 			return;
 		}
