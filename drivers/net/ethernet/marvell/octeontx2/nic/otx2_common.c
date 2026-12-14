@@ -1332,12 +1332,14 @@ void otx2_free_aura_ptr(struct otx2_nic *pfvf, int type)
 			iova = otx2_aura_allocptr(pfvf, pool_id);
 		}
 
-		for (idx = 0 ; idx < pool->xdp_cnt; idx++) {
+		for (idx = 0; idx < pool->xdp_top; idx++) {
 			if (!pool->xdp[idx])
 				continue;
 
 			xsk_buff_free(pool->xdp[idx]);
+			pool->xdp[idx] = NULL;
 		}
+		pool->xdp_top = 0;
 	}
 }
 
