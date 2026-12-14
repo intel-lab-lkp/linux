@@ -60,6 +60,8 @@ static int ice_sf_cfg_netdev(struct ice_dynamic_port *dyn_port,
 	netdev->netdev_ops = &ice_sf_netdev_ops;
 	SET_NETDEV_DEVLINK_PORT(netdev, devlink_port);
 
+	ice_napi_add(vsi);
+
 	err = register_netdev(netdev);
 	if (err) {
 		free_netdev(netdev);
@@ -145,8 +147,6 @@ static int ice_sf_dev_probe(struct auxiliary_device *adev,
 		dev_err(dev, "Can't link devlink instance to SF devlink port");
 		goto err_netdev_decfg;
 	}
-
-	ice_napi_add(vsi);
 
 	devl_register(devlink);
 	devl_unlock(devlink);

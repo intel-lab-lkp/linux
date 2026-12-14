@@ -5065,6 +5065,8 @@ int ice_load(struct ice_pf *pf)
 
 	SET_NETDEV_DEVLINK_PORT(vsi->netdev, &pf->devlink_port);
 
+	ice_napi_add(vsi);
+
 	err = ice_register_netdev(vsi);
 	if (err)
 		goto err_register_netdev;
@@ -5072,8 +5074,6 @@ int ice_load(struct ice_pf *pf)
 	err = ice_tc_indir_block_register(vsi);
 	if (err)
 		goto err_tc_indir_block_register;
-
-	ice_napi_add(vsi);
 
 	ice_init_features(pf);
 
