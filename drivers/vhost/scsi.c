@@ -2121,6 +2121,14 @@ vhost_scsi_set_endpoint(struct vhost_scsi *vs,
 		tv_tport = tpg->tport;
 
 		if (!strcmp(tv_tport->tport_name, t->vhost_wwpn)) {
+			if (vs_tpg[tpg->tport_tpgt]) {
+				pr_warn("Duplicate vhost-scsi tpgt %u for %s\n",
+					tpg->tport_tpgt, tv_tport->tport_name);
+				mutex_unlock(&tpg->tv_tpg_mutex);
+				mutex_unlock(&vhost_scsi_mutex);
+				ret = -EEXIST;
+				goto undepend;
+			}
 			/*
 			 * In order to ensure individual vhost-scsi configfs
 			 * groups cannot be removed while in use by vhost ioctl,
