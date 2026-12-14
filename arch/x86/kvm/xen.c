@@ -49,7 +49,6 @@ static int kvm_xen_shared_info_init(struct kvm *kvm)
 	read_lock_irq(&gpc->lock);
 	while (!kvm_gpc_check(gpc, PAGE_SIZE)) {
 		read_unlock_irq(&gpc->lock);
-
 		ret = kvm_gpc_refresh(gpc, PAGE_SIZE);
 		if (ret)
 			goto out;
@@ -317,6 +316,22 @@ static void kvm_xen_stop_timer(struct kvm_vcpu *vcpu)
 	atomic_set(&vcpu->arch.xen.timer_pending, 0);
 }
 
+static void kvm_xen_gpc_read_unlock(struct gfn_to_pfn_cache *gpc,
+				    unsigned long flags, bool atomic)
+{
+	/*
+	 * The atomic path took the lock with a manual local_irq_save() +
+	 * read_trylock(), so it must be released the same way. On PREEMPT_RT
+	 * read_unlock_irqrestore() ignores @flags and would leave IRQs off.
+	 */
+	if (atomic) {
+		read_unlock(&gpc->lock);
+		local_irq_restore(flags);
+	} else {
+		read_unlock_irqrestore(&gpc->lock, flags);
+	}
+}
+
 static void kvm_xen_update_runstate_guest(struct kvm_vcpu *v, bool atomic)
 {
 	struct kvm_vcpu_xen *vx = &v->arch.xen;
@@ -429,8 +444,7 @@ static void kvm_xen_update_runstate_guest(struct kvm_vcpu *v, bool atomic)
 		read_lock_irqsave(&gpc1->lock, flags);
 	}
 	while (!kvm_gpc_check(gpc1, user_len1)) {
-		read_unlock_irqrestore(&gpc1->lock, flags);
-
+		kvm_xen_gpc_read_unlock(gpc1, flags, atomic);
 		/* When invoked from kvm_sched_out() we cannot sleep */
 		if (atomic)
 			return;
@@ -466,7 +480,7 @@ static void kvm_xen_update_runstate_guest(struct kvm_vcpu *v, bool atomic)
 		lock_set_subclass(&gpc1->lock.dep_map, 1, _THIS_IP_);
 		if (atomic) {
 			if (!read_trylock(&gpc2->lock)) {
-				read_unlock_irqrestore(&gpc1->lock, flags);
+				kvm_xen_gpc_read_unlock(gpc1, flags, atomic);
 				return;
 			}
 		} else {
@@ -475,7 +489,7 @@ static void kvm_xen_update_runstate_guest(struct kvm_vcpu *v, bool atomic)
 
 		if (!kvm_gpc_check(gpc2, user_len2)) {
 			read_unlock(&gpc2->lock);
-			read_unlock_irqrestore(&gpc1->lock, flags);
+			kvm_xen_gpc_read_unlock(gpc1, flags, atomic);
 
 			/* When invoked from kvm_sched_out() we cannot sleep */
 			if (atomic)
@@ -580,7 +594,7 @@ static void kvm_xen_update_runstate_guest(struct kvm_vcpu *v, bool atomic)
 	}
 
 	kvm_gpc_mark_dirty_in_slot(gpc1);
-	read_unlock_irqrestore(&gpc1->lock, flags);
+	kvm_xen_gpc_read_unlock(gpc1, flags, atomic);
 }
 
 void kvm_xen_update_runstate(struct kvm_vcpu *v, int state)
