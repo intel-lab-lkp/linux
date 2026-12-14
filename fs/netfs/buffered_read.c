@@ -213,33 +213,39 @@ static void netfs_issue_read(struct netfs_io_request *rreq,
  * Mark folios that we want to copy to the cache.  For filesystems that use
  * netfslib fully, we set folio->private to NETFS_FOLIO_COPY_TO_CACHE;
  * otherwise we set the deprecated PG_private_2.
+ *
+ * Walk the folios from the subrequest's own iterator, before the subrequest
+ * is issued: nothing can free its folio_queue segments yet.  A cursor kept
+ * across the issue of earlier subrequests may point at a segment that the
+ * collector has already freed.
  */
 static void netfs_mark_copy_to_cache(struct netfs_io_request *rreq,
-				     struct folio_queue **fq,
-				     unsigned int *offset,
-				     int *slot,
-				     size_t len,
-				     bool copy)
+				     const struct iov_iter *iter,
+				     size_t len)
 {
+	struct folio_queue *fq = (struct folio_queue *)iter->folioq;
+	unsigned int slot = iter->folioq_slot;
+	size_t offset = iter->iov_offset;
+
 	while (len > 0) {
 		struct folio *folio;
 		size_t fsize, overlap;
 
-		if (!*fq)
+		if (!fq)
 			break;
-		if (*slot >= folioq_count(*fq)) {
-			*fq = (*fq)->next;
-			*slot = 0;
-			*offset = 0;
+		if (slot >= folioq_count(fq)) {
+			fq = fq->next;
+			slot = 0;
+			offset = 0;
 			continue;
 		}
 
 		/* Determine how much the subreq overlaps the folio, if at all. */
-		fsize = folioq_folio_size(*fq, *slot);
-		overlap = min(len, fsize - *offset);
+		fsize = folioq_folio_size(fq, slot);
+		overlap = min(len, fsize - offset);
 
-		if (overlap > 0 && copy) {
-			folio = folioq_folio(*fq, *slot);
+		if (overlap > 0) {
+			folio = folioq_folio(fq, slot);
 			if (netfs_using_pgpriv2(rreq)) {
 				if (!folio_test_private_2(folio))
 					folio_start_private_2(folio);
@@ -251,10 +257,10 @@ static void netfs_mark_copy_to_cache(struct netfs_io_request *rreq,
 		}
 
 		len -= overlap;
-		*offset += overlap;
-		if (*offset >= fsize) {
-			*slot += 1;
-			*offset = 0;
+		offset += overlap;
+		if (offset >= fsize) {
+			slot++;
+			offset = 0;
 		}
 	}
 }
@@ -275,11 +281,9 @@ static void netfs_read_to_pagecache(struct netfs_io_request *rreq)
 		.cached_to[1]	= ULLONG_MAX,
 	};
 	struct fscache_occupancy *occ = &_occ;
-	struct folio_queue *fq = rreq->buffer.tail;
-	unsigned int offset = 0;
 	ssize_t size = rreq->len;
 	uoff_t start = rreq->start;
-	int ret = 0, slot = 0;
+	int ret = 0;
 
 	do {
 		int (*prepare_read)(struct netfs_io_subrequest *subreq) = NULL;
@@ -408,11 +412,9 @@ static void netfs_read_to_pagecache(struct netfs_io_request *rreq)
 		if (size <= 0)
 			netfs_all_subreqs_queued(rreq);
 
-		if (fq) {
-			/* See if the cache indicated this should be cached. */
-			copy = test_bit(NETFS_SREQ_COPY_TO_CACHE, &subreq->flags);
-			netfs_mark_copy_to_cache(rreq, &fq, &slot, &offset, slice, copy);
-		}
+		/* See if the cache indicated this should be cached. */
+		if (test_bit(NETFS_SREQ_COPY_TO_CACHE, &subreq->flags))
+			netfs_mark_copy_to_cache(rreq, &subreq->io_iter, slice);
 
 		trace_netfs_sreq(subreq, netfs_sreq_trace_submit);
 		netfs_issue_read(rreq, subreq);
