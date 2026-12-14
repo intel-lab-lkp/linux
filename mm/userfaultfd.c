@@ -321,6 +321,18 @@ static bool mfill_file_over_size(struct vm_area_struct *dst_vma,
 	return offset >= max_off;
 }
 
+static void mfill_sync_tlb(struct vm_area_struct *vma, bool page_in_cache)
+{
+	/*
+	 * Reclaim can unmap a shmem folio and defer its TLB flush. A private
+	 * UFFDIO_COPY or UFFDIO_ZEROPAGE bypasses that folio's lock. Flush
+	 * before mapping the anonymous copy or the zero page so CPUs cannot
+	 * still read the old folio through a cached translation.
+	 */
+	if (!page_in_cache && vma->vm_file)
+		flush_tlb_batched_pending(vma->vm_mm);
+}
+
 /*
  * Install PTEs, to map dst_addr (within dst_vma) to page.
  *
@@ -395,12 +407,12 @@ static int mfill_atomic_install_pte(pmd_t *dst_pmd,
 	 */
 	inc_mm_counter(dst_mm, mm_counter(folio));
 
+	mfill_sync_tlb(dst_vma, page_in_cache);
 	set_pte_at(dst_mm, dst_addr, dst_pte, _dst_pte);
 
 	if (page_in_cache)
 		folio_unlock(folio);
 
-	/* No need to invalidate - it was non-present before */
 	update_mmu_cache(dst_vma, dst_addr, dst_pte);
 	ret = 0;
 out_unlock:
@@ -649,8 +661,9 @@ static int mfill_atomic_pte_zeropage(struct mfill_state *state)
 		ret = -EFAULT;
 		goto out_unlock;
 	}
+
+	mfill_sync_tlb(dst_vma, false);
 	set_pte_at(dst_vma->vm_mm, dst_addr, dst_pte, _dst_pte);
-	/* No need to invalidate - it was non-present before */
 	update_mmu_cache(dst_vma, dst_addr, dst_pte);
 	ret = 0;
 out_unlock:
