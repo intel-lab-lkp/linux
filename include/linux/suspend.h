@@ -392,6 +392,7 @@ extern u32 swsusp_hardware_signature;
 extern void hibernation_set_ops(const struct platform_hibernation_ops *ops);
 extern int hibernate(void);
 extern bool system_entering_hibernation(void);
+bool hibernation_syscore_restoring(void);
 extern bool hibernation_available(void);
 asmlinkage int swsusp_save(void);
 extern struct pbe *restore_pblist;
@@ -412,6 +413,7 @@ static inline void swsusp_unset_page_free(struct page *p) {}
 static inline void hibernation_set_ops(const struct platform_hibernation_ops *ops) {}
 static inline int hibernate(void) { return -ENOSYS; }
 static inline bool system_entering_hibernation(void) { return false; }
+static inline bool hibernation_syscore_restoring(void) { return false; }
 static inline bool hibernation_available(void) { return false; }
 
 static inline int hibernate_quiet_exec(int (*func)(void *data), void *data) {

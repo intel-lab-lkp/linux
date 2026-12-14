@@ -48,6 +48,14 @@ dev_t swsusp_resume_device;
 sector_t swsusp_resume_block;
 __visible int in_suspend __nosavedata;
 
+static bool restoring_syscore;
+
+/* True only for syscore callbacks running in the restored image. */
+bool hibernation_syscore_restoring(void)
+{
+	return restoring_syscore;
+}
+
 static char hibernate_compressor[CRYPTO_MAX_ALG_NAME] = CONFIG_HIBERNATION_DEF_COMP;
 
 /*
@@ -374,9 +382,11 @@ static int create_image(int platform_mode)
 	}
 
 	platform_leave(platform_mode);
+	restoring_syscore = !error && !in_suspend;
 
  Power_up:
 	syscore_resume();
+	restoring_syscore = false;
 
  Enable_irqs:
 	system_state = SYSTEM_RUNNING;
