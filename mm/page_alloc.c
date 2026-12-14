@@ -7407,30 +7407,32 @@ int alloc_contig_frozen_range_noprof(unsigned long start, unsigned long end,
 
 	drain_all_pages(cc.zone);
 
-	/*
-	 * In case of -EBUSY, we'd like to know which page causes problem.
-	 * So, just fall through. test_pages_isolated() has a tracepoint
-	 * which will report the busy page.
-	 *
-	 * It is possible that busy pages could become available before
-	 * the call to test_pages_isolated, and the range will actually be
-	 * allocated.  So, if we fall through be sure to clear ret so that
-	 * -EBUSY is not accidentally used or returned to caller.
-	 */
-	ret = __alloc_contig_migrate_range(&cc, start, end);
-	if (ret && ret != -EBUSY)
-		goto done;
-
-	/*
-	 * When in-use hugetlb pages are migrated, they may simply be released
-	 * back into the free hugepage pool instead of being returned to the
-	 * buddy system.  After the migration of in-use huge pages is completed,
-	 * we will invoke replace_free_hugepage_folios() to ensure that these
-	 * hugepages are properly released to the buddy system.
-	 */
-	ret = replace_free_hugepage_folios(start, end);
-	if (ret)
-		goto done;
+	if (!(alloc_flags & ACR_FLAGS_LAZY)) {
+		/*
+		 * In case of -EBUSY, we'd like to know which page causes problem.
+		 * So, just fall through. test_pages_isolated() has a tracepoint
+		 * which will report the busy page.
+		 *
+		 * It is possible that busy pages could become available before
+		 * the call to test_pages_isolated, and the range will actually
+		 * be allocated.  So, if we fall through be sure to clear ret so
+		 * that -EBUSY is not accidentally used or returned to caller.
+		 */
+		ret = __alloc_contig_migrate_range(&cc, start, end);
+		if (ret && ret != -EBUSY)
+			goto done;
+		/*
+		 * When in-use hugetlb pages are migrated, they may simply be
+		 * released back into the free hugepage pool instead of being
+		 * returned to the buddy system.  After the migration of in-use
+		 * huge pages is completed, we will invoke
+		 * replace_free_hugepage_folios() to ensure that these hugepages
+		 * are properly released to the buddy system.
+		 */
+		ret = replace_free_hugepage_folios(start, end);
+		if (ret)
+			goto done;
+	}
 
 	/*
 	 * Pages from [start, end) are within a pageblock_nr_pages
