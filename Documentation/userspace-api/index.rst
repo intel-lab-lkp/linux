@@ -21,6 +21,7 @@ System calls
    ebpf/index
    ioctl/index
    mseal
+   ofd-seals
    rseq
 
 Security-related interfaces
