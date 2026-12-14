@@ -1826,8 +1826,11 @@ void svc_process_bc(struct rpc_rqst *req, struct svc_rqst *rqstp)
 	 * been processed by the caller.
 	 */
 	svcxdr_init_decode(rqstp);
-	if (!xdr_inline_decode(&rqstp->rq_arg_stream, XDR_UNIT * 2))
+	if (!xdr_inline_decode(&rqstp->rq_arg_stream, XDR_UNIT * 2)) {
+		atomic_dec(&req->rq_xprt->bc_slot_count);
+		xprt_free_bc_request(req);
 		return;
+	}
 
 	/* Parse and execute the bc call */
 	proc_error = svc_process_common(rqstp);
