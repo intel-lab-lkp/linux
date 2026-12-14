@@ -5036,10 +5036,12 @@ err_dl_port_add:
 err_dl_trap_register:
 	dpaa2_eth_dl_free(priv);
 err_dl_register:
-	if (priv->do_link_poll)
+	if (priv->do_link_poll) {
 		kthread_stop(priv->poll_thread);
-	else
+	} else {
+		devm_free_irq(dev, dpni_dev->irqs[0]->virq, dev);
 		fsl_mc_free_irqs(dpni_dev);
+	}
 err_poll_thread:
 	dpaa2_eth_disconnect_mac(priv);
 err_connect_mac:
@@ -5096,10 +5098,12 @@ static void dpaa2_eth_remove(struct fsl_mc_device *ls_dev)
 	dpaa2_eth_dl_traps_unregister(priv);
 	dpaa2_eth_dl_free(priv);
 
-	if (priv->do_link_poll)
+	if (priv->do_link_poll) {
 		kthread_stop(priv->poll_thread);
-	else
+	} else {
+		devm_free_irq(dev, ls_dev->irqs[0]->virq, dev);
 		fsl_mc_free_irqs(ls_dev);
+	}
 
 	dpaa2_eth_disconnect_mac(priv);
 	dpaa2_eth_free_rings(priv);
