@@ -481,6 +481,7 @@ static struct platform_driver berlin4ct_pinctrl_driver = {
 	.probe	= berlin4ct_pinctrl_probe,
 	.driver	= {
 		.name = "berlin4ct-pinctrl",
+		.suppress_bind_attrs = true,
 		.of_match_table = berlin4ct_pinctrl_match,
 	},
 };

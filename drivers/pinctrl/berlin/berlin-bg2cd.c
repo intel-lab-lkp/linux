@@ -180,6 +180,7 @@ static struct platform_driver berlin2cd_pinctrl_driver = {
 	.probe	= berlin2cd_pinctrl_probe,
 	.driver	= {
 		.name = "berlin-bg2cd-pinctrl",
+		.suppress_bind_attrs = true,
 		.of_match_table = berlin2cd_pinctrl_match,
 	},
 };
