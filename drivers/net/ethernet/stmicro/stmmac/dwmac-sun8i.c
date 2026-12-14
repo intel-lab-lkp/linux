@@ -5,6 +5,7 @@
  * Copyright (C) 2017 Corentin Labbe <clabbe.montjoie@gmail.com>
  */
 
+#include <linux/cleanup.h>
 #include <linux/clk.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
@@ -20,15 +21,11 @@
 #include <linux/pm_runtime.h>
 #include <linux/regulator/consumer.h>
 #include <linux/regmap.h>
+#include <linux/spinlock.h>
 #include <linux/stmmac.h>
 
 #include "stmmac.h"
 #include "stmmac_platform.h"
-
-/* General notes on dwmac-sun8i:
- * Locking: no locking is necessary in this file because all necessary locking
- *		is done in the "stmmac files"
- */
 
 /* struct emac_variant - Describe dwmac-sun8i hardware variant
  * @syscon_field		reg_field for the syscon's gmac register
@@ -415,20 +412,22 @@ static void sun8i_dwmac_dma_start_tx(struct stmmac_priv *priv,
 {
 	u32 v;
 
+	guard(spinlock_irqsave)(&priv->hw->reg_lock);
 	v = readl(ioaddr + EMAC_TX_CTL1);
 	v |= EMAC_TX_DMA_START;
 	v |= EMAC_TX_DMA_EN;
 	writel(v, ioaddr + EMAC_TX_CTL1);
 }
 
-static void sun8i_dwmac_enable_dma_transmission(void __iomem *ioaddr, u32 chan)
+static void sun8i_dwmac_enable_dma_transmission(struct stmmac_priv *priv,
+						void __iomem *ioaddr, u32 chan)
 {
 	u32 v;
 
+	guard(spinlock_irqsave)(&priv->hw->reg_lock);
 	v = readl(ioaddr + EMAC_TX_CTL1);
-	v |= EMAC_TX_DMA_START;
-	v |= EMAC_TX_DMA_EN;
-	writel(v, ioaddr + EMAC_TX_CTL1);
+	if (v & EMAC_TX_DMA_EN)
+		writel(v | EMAC_TX_DMA_START, ioaddr + EMAC_TX_CTL1);
 }
 
 static void sun8i_dwmac_dma_stop_tx(struct stmmac_priv *priv,
@@ -436,6 +435,7 @@ static void sun8i_dwmac_dma_stop_tx(struct stmmac_priv *priv,
 {
 	u32 v;
 
+	guard(spinlock_irqsave)(&priv->hw->reg_lock);
 	v = readl(ioaddr + EMAC_TX_CTL1);
 	v &= ~EMAC_TX_DMA_EN;
 	writel(v, ioaddr + EMAC_TX_CTL1);
@@ -446,6 +446,7 @@ static void sun8i_dwmac_dma_start_rx(struct stmmac_priv *priv,
 {
 	u32 v;
 
+	guard(spinlock_irqsave)(&priv->hw->reg_lock);
 	v = readl(ioaddr + EMAC_RX_CTL1);
 	v |= EMAC_RX_DMA_START;
 	v |= EMAC_RX_DMA_EN;
@@ -457,6 +458,7 @@ static void sun8i_dwmac_dma_stop_rx(struct stmmac_priv *priv,
 {
 	u32 v;
 
+	guard(spinlock_irqsave)(&priv->hw->reg_lock);
 	v = readl(ioaddr + EMAC_RX_CTL1);
 	v &= ~EMAC_RX_DMA_EN;
 	writel(v, ioaddr + EMAC_RX_CTL1);
@@ -540,6 +542,7 @@ static void sun8i_dwmac_dma_operation_mode_rx(struct stmmac_priv *priv,
 {
 	u32 v;
 
+	guard(spinlock_irqsave)(&priv->hw->reg_lock);
 	v = readl(ioaddr + EMAC_RX_CTL1);
 	if (mode == SF_DMA_MODE) {
 		v |= EMAC_RX_MD;
@@ -564,6 +567,7 @@ static void sun8i_dwmac_dma_operation_mode_tx(struct stmmac_priv *priv,
 {
 	u32 v;
 
+	guard(spinlock_irqsave)(&priv->hw->reg_lock);
 	v = readl(ioaddr + EMAC_TX_CTL1);
 	if (mode == SF_DMA_MODE) {
 		v |= EMAC_TX_MD;
