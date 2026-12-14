@@ -358,8 +358,49 @@ out:
 	return ret;
 }
 
+/* The payload of a guest data packet could not be charged to the device
+ * owner's memcg. Like virtio_transport_recv_connected() does when a packet
+ * cannot be queued, reset the connection instead of losing data silently:
+ * send an RST to the guest and hand the host socket an RST in place of the
+ * data. Only reply to correctly addressed packets, so a guest cannot make
+ * us send resets on behalf of another CID.
+ */
 static struct sk_buff *
-vhost_vsock_alloc_skb(struct vhost_virtqueue *vq,
+vhost_vsock_reset_nomem(struct vhost_vsock *vsock, struct virtio_vsock_hdr *hdr)
+{
+	struct virtio_vsock_hdr *rhdr;
+	struct sk_buff *skb, *reply;
+
+	if (le64_to_cpu(hdr->src_cid) == vsock->guest_cid &&
+	    le64_to_cpu(hdr->dst_cid) == vhost_transport_get_local_cid()) {
+		reply = virtio_vsock_alloc_skb(sizeof(*rhdr), GFP_KERNEL);
+		if (reply) {
+			rhdr = virtio_vsock_hdr(reply);
+			memset(rhdr, 0, sizeof(*rhdr));
+			rhdr->src_cid = hdr->dst_cid;
+			rhdr->src_port = hdr->dst_port;
+			rhdr->dst_cid = hdr->src_cid;
+			rhdr->dst_port = hdr->src_port;
+			rhdr->type = hdr->type;
+			rhdr->op = cpu_to_le16(VIRTIO_VSOCK_OP_RST);
+			virtio_vsock_skb_set_reply(reply);
+			vhost_transport_send_pkt(reply, vsock->net);
+		}
+	}
+
+	skb = virtio_vsock_alloc_skb(sizeof(*hdr), GFP_KERNEL);
+	if (!skb)
+		return NULL;
+
+	hdr->op = cpu_to_le16(VIRTIO_VSOCK_OP_RST);
+	hdr->len = 0;
+	hdr->flags = 0;
+	memcpy(virtio_vsock_hdr(skb), hdr, sizeof(*hdr));
+	return skb;
+}
+
+static struct sk_buff *
+vhost_vsock_alloc_skb(struct vhost_vsock *vsock, struct vhost_virtqueue *vq,
 		      unsigned int out, unsigned int in)
 {
 	struct virtio_vsock_hdr hdr;
@@ -395,10 +436,31 @@ vhost_vsock_alloc_skb(struct vhost_virtqueue *vq,
 	if (payload_len > len - sizeof(hdr))
 		return NULL;
 
-	/* Allocate only for the payload declared in the header. */
-	skb = virtio_vsock_alloc_skb(payload_len + sizeof(hdr), GFP_KERNEL);
-	if (!skb)
-		return NULL;
+	/* Allocate only for the payload declared in the header. Charge data
+	 * packets, including empty ones, since they can be queued on the
+	 * receiving socket. Control packets are not charged, as on the TX
+	 * side. The charge must not reclaim hard or OOM-kill in the owner's
+	 * memcg while we hold the vq mutex: if it fails, reset the connection.
+	 */
+	if (le16_to_cpu(hdr.op) == VIRTIO_VSOCK_OP_RW) {
+		gfp_t gfp = GFP_KERNEL_ACCOUNT | __GFP_NORETRY | __GFP_NOWARN;
+
+		skb = virtio_vsock_alloc_skb(payload_len + sizeof(hdr), gfp);
+		/* A linear skb can need a high-order page, which
+		 * __GFP_NORETRY gives up on early. Retry with order-0
+		 * frags so fragmentation alone doesn't reset the connection.
+		 */
+		if (!skb && payload_len > SKB_WITH_OVERHEAD(PAGE_SIZE))
+			skb = __virtio_vsock_alloc_skb_with_frags(VIRTIO_VSOCK_SKB_HEADROOM,
+								  payload_len, gfp);
+		if (!skb)
+			return vhost_vsock_reset_nomem(vsock, &hdr);
+	} else {
+		skb = virtio_vsock_alloc_skb(payload_len + sizeof(hdr),
+					     GFP_KERNEL);
+		if (!skb)
+			return NULL;
+	}
 
 	memcpy(virtio_vsock_hdr(skb), &hdr, sizeof(hdr));
 
@@ -572,7 +634,7 @@ static void vhost_vsock_handle_tx_kick(struct vhost_work *work)
 			break;
 		}
 
-		skb = vhost_vsock_alloc_skb(vq, out, in);
+		skb = vhost_vsock_alloc_skb(vsock, vq, out, in);
 		if (!skb) {
 			vq_err(vq, "Faulted on pkt\n");
 			continue;
