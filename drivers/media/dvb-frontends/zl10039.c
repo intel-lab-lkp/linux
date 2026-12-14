@@ -278,6 +278,7 @@ struct dvb_frontend *zl10039_attach(struct dvb_frontend *fe,
 	state->id = state->id & 0x0f;
 	switch (state->id) {
 	case ID_ZL10039:
+		memcpy(&fe->ops.tuner_ops, &zl10039_ops, sizeof(zl10039_ops));
 		strscpy(fe->ops.tuner_ops.info.name,
 			"Zarlink ZL10039 DVB-S tuner",
 			sizeof(fe->ops.tuner_ops.info.name));
@@ -286,8 +287,6 @@ struct dvb_frontend *zl10039_attach(struct dvb_frontend *fe,
 		dprintk("Chip ID=%x does not match a known type\n", state->id);
 		goto error;
 	}
-
-	memcpy(&fe->ops.tuner_ops, &zl10039_ops, sizeof(struct dvb_tuner_ops));
 	fe->tuner_priv = state;
 	dprintk("Tuner attached @ i2c address 0x%02x\n", i2c_addr);
 	return fe;
