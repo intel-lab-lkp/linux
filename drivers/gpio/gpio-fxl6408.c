@@ -45,13 +45,16 @@
 
 static const struct regmap_range rd_range[] = {
 	{ FXL6408_REG_DEVICE_ID, FXL6408_REG_DEVICE_ID },
-	{ FXL6408_REG_IO_DIR, FXL6408_REG_OUTPUT },
+	{ FXL6408_REG_IO_DIR, FXL6408_REG_IO_DIR },
+	{ FXL6408_REG_OUTPUT, FXL6408_REG_OUTPUT },
+	{ FXL6408_REG_OUTPUT_HIGH_Z, FXL6408_REG_OUTPUT_HIGH_Z },
 	{ FXL6408_REG_INPUT_STATUS, FXL6408_REG_INPUT_STATUS },
 };
 
 static const struct regmap_range wr_range[] = {
 	{ FXL6408_REG_DEVICE_ID, FXL6408_REG_DEVICE_ID },
-	{ FXL6408_REG_IO_DIR, FXL6408_REG_OUTPUT },
+	{ FXL6408_REG_IO_DIR, FXL6408_REG_IO_DIR },
+	{ FXL6408_REG_OUTPUT, FXL6408_REG_OUTPUT },
 	{ FXL6408_REG_OUTPUT_HIGH_Z, FXL6408_REG_OUTPUT_HIGH_Z },
 };
 
@@ -78,6 +81,8 @@ static const struct regmap_access_table volatile_table = {
 static const struct regmap_config regmap = {
 	.reg_bits = 8,
 	.val_bits = 8,
+	.use_single_read = true,
+	.use_single_write = true,
 
 	.max_register = FXL6408_REG_INT_STS,
 	.wr_table = &wr_table,
@@ -85,7 +90,6 @@ static const struct regmap_config regmap = {
 	.volatile_table = &volatile_table,
 
 	.cache_type = REGCACHE_MAPLE,
-	.num_reg_defaults_raw = FXL6408_REG_INT_STS + 1,
 };
 
 static int fxl6408_identify(struct device *dev, struct regmap *regmap)
@@ -104,6 +108,7 @@ static int fxl6408_identify(struct device *dev, struct regmap *regmap)
 static int fxl6408_probe(struct i2c_client *client)
 {
 	struct device *dev = &client->dev;
+	unsigned int val;
 	int ret;
 	struct gpio_regmap_config gpio_config = {
 		.parent = dev,
@@ -124,6 +129,11 @@ static int fxl6408_probe(struct i2c_client *client)
 		return ret;
 
 	i2c_set_clientdata(client, gpio_config.regmap);
+
+	/* Populate OUTPUT in regcache in case bootloader configured outputs. */
+	ret = regmap_read(gpio_config.regmap, FXL6408_REG_OUTPUT, &val);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to read output register\n");
 
 	/* Disable High-Z of outputs, so that our OUTPUT updates actually take effect. */
 	ret = regmap_write(gpio_config.regmap, FXL6408_REG_OUTPUT_HIGH_Z, 0);
