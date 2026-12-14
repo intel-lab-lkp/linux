@@ -72,6 +72,10 @@ struct virt_dma_desc *vchan_find_desc(struct virt_dma_chan *vc,
 		if (vd->tx.cookie == cookie)
 			return vd;
 
+	list_for_each_entry(vd, &vc->desc_submitted, node)
+		if (vd->tx.cookie == cookie)
+			return vd;
+
 	return NULL;
 }
 EXPORT_SYMBOL_GPL(vchan_find_desc);
