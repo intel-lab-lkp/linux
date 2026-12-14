@@ -373,7 +373,7 @@ static struct mbox_chan *th1520_mbox_xlate(struct mbox_controller *mbox,
 }
 
 static void __iomem *th1520_map_mmio(struct platform_device *pdev,
-				     char *res_name, size_t offset)
+				     char *res_name)
 {
 	void __iomem *mapped;
 	struct resource *res;
@@ -385,8 +385,7 @@ static void __iomem *th1520_map_mmio(struct platform_device *pdev,
 		return ERR_PTR(-EINVAL);
 	}
 
-	mapped = devm_ioremap(&pdev->dev, res->start + offset,
-			      resource_size(res) - offset);
+	mapped = devm_ioremap(&pdev->dev, res->start, resource_size(res));
 	if (!mapped) {
 		dev_err(&pdev->dev, "Failed to map resource: %s\n", res_name);
 		return ERR_PTR(-ENOMEM);
@@ -438,27 +437,20 @@ static int th1520_mbox_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	/*
-	 * The address mappings in the device tree align precisely with those
-	 * outlined in the manual. However, register offsets within these
-	 * mapped regions are irregular, particularly for remote-icu0.
-	 * Consequently, th1520_map_mmio() requires an additional parameter to
-	 * handle this quirk.
-	 */
 	priv->local_icu[TH_1520_MBOX_ICU_KERNEL_CPU0] =
-		th1520_map_mmio(pdev, "local", 0x0);
+		th1520_map_mmio(pdev, "local");
 	if (IS_ERR(priv->local_icu[TH_1520_MBOX_ICU_KERNEL_CPU0]))
 		return PTR_ERR(priv->local_icu[TH_1520_MBOX_ICU_KERNEL_CPU0]);
 
-	priv->remote_icu[0] = th1520_map_mmio(pdev, "remote-icu0", 0x4000);
+	priv->remote_icu[0] = th1520_map_mmio(pdev, "remote-icu0");
 	if (IS_ERR(priv->remote_icu[0]))
 		return PTR_ERR(priv->remote_icu[0]);
 
-	priv->remote_icu[1] = th1520_map_mmio(pdev, "remote-icu1", 0x0);
+	priv->remote_icu[1] = th1520_map_mmio(pdev, "remote-icu1");
 	if (IS_ERR(priv->remote_icu[1]))
 		return PTR_ERR(priv->remote_icu[1]);
 
-	priv->remote_icu[2] = th1520_map_mmio(pdev, "remote-icu2", 0x0);
+	priv->remote_icu[2] = th1520_map_mmio(pdev, "remote-icu2");
 	if (IS_ERR(priv->remote_icu[2]))
 		return PTR_ERR(priv->remote_icu[2]);
 
