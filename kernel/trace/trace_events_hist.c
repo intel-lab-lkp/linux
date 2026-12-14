@@ -6470,6 +6470,8 @@ static bool compatible_field(struct ftrace_event_field *field,
 		return false;
 	if (field->is_signed != test_field->is_signed)
 		return false;
+	if (field->offset != test_field->offset)
+		return false;
 
 	return true;
 }
