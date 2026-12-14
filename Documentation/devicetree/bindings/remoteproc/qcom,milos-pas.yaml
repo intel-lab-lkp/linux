@@ -15,11 +15,21 @@ description:
 
 properties:
   compatible:
-    enum:
-      - qcom,milos-adsp-pas
-      - qcom,milos-cdsp-pas
-      - qcom,milos-mpss-pas
-      - qcom,milos-wpss-pas
+    oneOf:
+      - enum:
+          - qcom,camano-cdsp-pas
+          - qcom,milos-adsp-pas
+          - qcom,milos-cdsp-pas
+          - qcom,milos-mpss-pas
+          - qcom,milos-wpss-pas
+      - items:
+          - enum:
+              - qcom,camano-mpss-pas
+          - const: qcom,milos-mpss-pas
+      - items:
+          - enum:
+              - qcom,camano-wpss-pas
+          - const: qcom,milos-wpss-pas
 
   reg:
     maxItems: 1
@@ -86,9 +96,11 @@ allOf:
   - if:
       properties:
         compatible:
-          enum:
-            - qcom,milos-adsp-pas
-            - qcom,milos-cdsp-pas
+          contains:
+            enum:
+              - qcom,camano-cdsp-pas
+              - qcom,milos-adsp-pas
+              - qcom,milos-cdsp-pas
     then:
       properties:
         memory-region:
@@ -122,9 +134,10 @@ allOf:
   - if:
       properties:
         compatible:
-          enum:
-            - qcom,milos-cdsp-pas
-            - qcom,milos-wpss-pas
+          contains:
+            enum:
+              - qcom,milos-cdsp-pas
+              - qcom,milos-wpss-pas
     then:
       properties:
         power-domains:
@@ -139,8 +152,26 @@ allOf:
   - if:
       properties:
         compatible:
-          enum:
-            - qcom,milos-mpss-pas
+          contains:
+            enum:
+              - qcom,camano-cdsp-pas
+    then:
+      properties:
+        power-domains:
+          items:
+            - description: CX power domain
+            - description: MXC power domain
+        power-domain-names:
+          items:
+            - const: cx
+            - const: mxc
+
+  - if:
+      properties:
+        compatible:
+          contains:
+            enum:
+              - qcom,milos-mpss-pas
     then:
       properties:
         power-domains:
