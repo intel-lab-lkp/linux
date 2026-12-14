@@ -34,6 +34,7 @@ obj-$(CONFIG_SERIAL_ARC)		+= arc_uart.o
 obj-$(CONFIG_SERIAL_ATMEL)		+= atmel_serial.o
 obj-$(CONFIG_SERIAL_BCM63XX)		+= bcm63xx_uart.o
 obj-$(CONFIG_SERIAL_CLPS711X)		+= clps711x.o
+obj-$(CONFIG_SERIAL_CORTINA)		+= cortina-uart.o
 obj-$(CONFIG_SERIAL_CPM)		+= cpm_uart.o
 obj-$(CONFIG_SERIAL_CONEXANT_DIGICOLOR)	+= digicolor-usart.o
 obj-$(CONFIG_SERIAL_DZ)			+= dz.o
