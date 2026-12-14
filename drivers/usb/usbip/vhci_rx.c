@@ -60,6 +60,8 @@ static void vhci_recv_ret_submit(struct vhci_device *vdev,
 	struct usbip_device *ud = &vdev->ud;
 	struct urb *urb;
 	unsigned long flags;
+	int submitted_packets;
+	int i;
 
 	spin_lock_irqsave(&vdev->priv_lock, flags);
 	urb = pickup_urb_and_free_priv(vdev, pdu->base.seqnum);
@@ -73,6 +75,19 @@ static void vhci_recv_ret_submit(struct vhci_device *vdev,
 		return;
 	}
 
+	/* The peer must not change the number of submitted ISO frames. */
+	submitted_packets = urb->number_of_packets;
+	if (usb_pipeisoc(urb->pipe) &&
+	    pdu->u.ret_submit.number_of_packets != submitted_packets) {
+		dev_err(&urb->dev->dev,
+			"recv ret_submit: %d ISO packets returned, %d submitted\n",
+			pdu->u.ret_submit.number_of_packets, submitted_packets);
+		urb->status = -EPROTO;
+		urb->actual_length = 0;
+		usbip_event_add(ud, VDEV_EVENT_ERROR_TCP);
+		goto malformed;
+	}
+
 	/* unpack the pdu to a urb */
 	usbip_pack_pdu(pdu, urb, USBIP_RET_SUBMIT, 0);
 
@@ -80,17 +95,58 @@ static void vhci_recv_ret_submit(struct vhci_device *vdev,
 	if (usbip_recv_xbuff(ud, urb) < 0) {
 		urb->status = -EPROTO;
 		urb->actual_length = 0;
-		goto error;
+		goto malformed;
 	}
 
 	/* recv iso_packet_descriptor */
 	if (usbip_recv_iso(ud, urb) < 0) {
 		urb->status = -EPROTO;
+		urb->actual_length = 0;
+		goto malformed;
+	}
+
+	if (usb_pipeisoc(urb->pipe) && usb_pipein(urb->pipe) &&
+	    urb->num_sgs) {
+		unsigned int packed_offset = 0;
+		unsigned int buffer_length = urb->transfer_buffer_length;
+
+		/* SG receives compact wire data; only accept frames in place. */
+		for (i = 0; i < urb->number_of_packets; i++) {
+			struct usb_iso_packet_descriptor *frame =
+				&urb->iso_frame_desc[i];
+
+			if (packed_offset > buffer_length ||
+			    frame->actual_length > buffer_length - packed_offset ||
+			    (frame->actual_length &&
+			     frame->offset != packed_offset)) {
+				/* The reply was read completely; fail only this URB. */
+				dev_err_ratelimited(&urb->dev->dev,
+						    "recv iso: SG frame %d requires unsupported padding\n",
+						    i);
+				urb->status = -EPROTO;
+				urb->actual_length = 0;
+				goto malformed;
+			}
+			packed_offset += frame->actual_length;
+		}
 		goto error;
 	}
 
 	/* restore the padding in iso packets */
 	usbip_pad_iso(ud, urb);
+	goto error;
+
+malformed:
+	urb->error_count = 0;
+	if (usb_pipeisoc(urb->pipe)) {
+		/* usbip_recv_iso() clears the count when it rejects it. */
+		urb->number_of_packets = submitted_packets;
+		for (i = 0; i < urb->number_of_packets; i++) {
+			urb->iso_frame_desc[i].status = -EPROTO;
+			urb->iso_frame_desc[i].actual_length = 0;
+		}
+		urb->error_count = urb->number_of_packets;
+	}
 
 error:
 	if (usbip_dbg_flag_vhci_rx)
