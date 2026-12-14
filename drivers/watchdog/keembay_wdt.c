@@ -208,6 +208,16 @@ static int keembay_wdt_probe(struct platform_device *pdev)
 	if (!wdt->rate)
 		return dev_err_probe(dev, -EINVAL, "Failed to get clock rate\n");
 
+	wdt->wdd.parent		= dev;
+	wdt->wdd.info		= &keembay_wdt_info;
+	wdt->wdd.ops		= &keembay_wdt_ops;
+	wdt->wdd.min_timeout	= WDT_LOAD_MIN;
+	wdt->wdd.max_timeout	= WDT_LOAD_MAX / wdt->rate;
+	wdt->wdd.timeout	= WDT_TIMEOUT;
+	wdt->wdd.pretimeout	= WDT_PRETIMEOUT;
+
+	watchdog_set_drvdata(&wdt->wdd, wdt);
+
 	wdt->th_irq = platform_get_irq_byname(pdev, "threshold");
 	if (wdt->th_irq < 0)
 		return dev_err_probe(dev, wdt->th_irq, "Failed to get IRQ for threshold\n");
@@ -226,15 +236,6 @@ static int keembay_wdt_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	wdt->wdd.parent		= dev;
-	wdt->wdd.info		= &keembay_wdt_info;
-	wdt->wdd.ops		= &keembay_wdt_ops;
-	wdt->wdd.min_timeout	= WDT_LOAD_MIN;
-	wdt->wdd.max_timeout	= WDT_LOAD_MAX / wdt->rate;
-	wdt->wdd.timeout	= WDT_TIMEOUT;
-	wdt->wdd.pretimeout	= WDT_PRETIMEOUT;
-
-	watchdog_set_drvdata(&wdt->wdd, wdt);
 	watchdog_set_nowayout(&wdt->wdd, nowayout);
 	watchdog_init_timeout(&wdt->wdd, timeout, dev);
 	keembay_wdt_set_timeout(&wdt->wdd, wdt->wdd.timeout);
