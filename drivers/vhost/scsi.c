@@ -36,6 +36,7 @@
 #include <linux/virtio_scsi.h>
 #include <linux/llist.h>
 #include <linux/bitmap.h>
+#include <linux/rwsem.h>
 
 #include "vhost.h"
 
@@ -284,6 +285,12 @@ struct vhost_scsi {
 	int vs_events_nr; /* num of pending events, protected by vq->mutex */
 
 	unsigned int inline_sg_cnt;
+	/*
+	 * Serializes TMF flushes against VHOST_FREE_WORKER without taking
+	 * vs->dev.mutex (avoids deadlock with vhost_scsi_flush()).
+	 * Lock order: vs->dev.mutex -> tmf_flush_rwsem -> worker->mutex.
+	 */
+	struct rw_semaphore tmf_flush_rwsem;
 };
 
 struct vhost_scsi_tmf {
@@ -1663,12 +1670,16 @@ static void vhost_scsi_tmf_flush_work(struct work_struct *work)
 {
 	struct vhost_scsi_tmf *tmf = container_of(work, struct vhost_scsi_tmf,
 						 flush_work);
+	struct vhost_scsi *vs = tmf->vhost;
 	struct vhost_virtqueue *vq = &tmf->svq->vq;
+
 	/*
 	 * Make sure we have sent responses for other commands before we
 	 * send our response.
 	 */
+	down_read(&vs->tmf_flush_rwsem);
 	vhost_dev_flush(vq->dev);
+	up_read(&vs->tmf_flush_rwsem);
 	if (!vhost_vq_work_queue(vq, &tmf->vwork))
 		vhost_scsi_release_tmf_res(tmf);
 }
@@ -2401,6 +2412,7 @@ static int vhost_scsi_open(struct inode *inode, struct file *f)
 	if (!vqs)
 		goto err_local_vqs;
 
+	init_rwsem(&vs->tmf_flush_rwsem);
 	vhost_work_init(&vs->vs_event_work, vhost_scsi_evt_work);
 
 	vs->vs_events_nr = 0;
@@ -2513,8 +2525,14 @@ vhost_scsi_ioctl(struct file *f,
 		if (copy_from_user(&features, featurep, sizeof features))
 			return -EFAULT;
 		return vhost_scsi_set_features(vs, features);
-	case VHOST_NEW_WORKER:
 	case VHOST_FREE_WORKER:
+		mutex_lock(&vs->dev.mutex);
+		down_write(&vs->tmf_flush_rwsem);
+		r = vhost_worker_ioctl(&vs->dev, ioctl, argp);
+		up_write(&vs->tmf_flush_rwsem);
+		mutex_unlock(&vs->dev.mutex);
+		return r;
+	case VHOST_NEW_WORKER:
 	case VHOST_ATTACH_VRING_WORKER:
 	case VHOST_GET_VRING_WORKER:
 		mutex_lock(&vs->dev.mutex);
