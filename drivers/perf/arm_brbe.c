@@ -376,7 +376,7 @@ static u64 branch_type_to_brbfcr(int branch_type)
  */
 static u64 branch_type_to_brbcr(int branch_type)
 {
-	u64 brbcr = BRBCR_ELx_FZP | BRBCR_ELx_DEFAULT_TS;
+	u64 brbcr = BRBCR_ELx_DEFAULT_TS;
 
 	if (branch_type & PERF_SAMPLE_BRANCH_USER)
 		brbcr |= BRBCR_ELx_E0BRE;
@@ -511,6 +511,10 @@ void brbe_enable(const struct arm_pmu *arm_pmu)
 		}
 	}
 
+	/* Freeze only if the overflow handler's branches can be recorded */
+	if (brbcr & BRBCR_ELx_ExBRE)
+		brbcr |= BRBCR_ELx_FZP;
+
 	/*
 	 * In VHE mode with MDCR_EL2.HPMN equal to PMCR_EL0.N, BRBCR_EL1.FZP
 	 * controls freezing the branch records on counter overflow rather than
@@ -536,8 +540,7 @@ void brbe_disable(void)
 {
 	/*
 	 * No need for synchronization here as synchronization in PMCR write
-	 * ensures ordering and in the interrupt handler this is a NOP as
-	 * we're already paused.
+	 * ensures ordering.
 	 */
 	write_sysreg_s(BRBFCR_EL1_PAUSED, SYS_BRBFCR_EL1);
 	write_sysreg_s(0, SYS_BRBCR_EL1);
