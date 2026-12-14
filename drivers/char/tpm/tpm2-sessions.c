@@ -66,10 +66,10 @@
 #include "tpm.h"
 #include <linux/random.h>
 #include <linux/scatterlist.h>
+#include <linux/tcg_hash.h>
 #include <linux/unaligned.h>
 #include <crypto/kpp.h>
 #include <crypto/ecdh.h>
-#include <crypto/sha2.h>
 #include <crypto/utils.h>
 
 /* maximum number of names the TPM must remember for authorization */
@@ -97,6 +97,8 @@ struct tpm2_auth {
 	 * must be less than or equal to 5.
 	 */
 	u32 session;
+	u16 hash_alg;
+	u16 digest_size;
 	/*
 	 * the size here is variable and set by the size of our_nonce
 	 * which must be between 16 and the name hash length. we set
@@ -399,32 +401,32 @@ EXPORT_SYMBOL_GPL(tpm_buf_append_hmac_session);
 
 #ifdef CONFIG_TCG_TPM2_HMAC
 
-/*
- * assume hash sha256 and nonces u, v of size SHA256_DIGEST_SIZE but
- * otherwise standard KDFa.  Note output is in bytes not bits.
- */
-static void tpm2_kdfa(u8 *key, u32 key_len, const char *label, u8 *u,
-		      u8 *v, u32 bytes, u8 *out)
+/* Both contexts are session nonces. The requested length is in bytes. */
+static void tpm2_kdfa(const struct tpm2_auth *auth, const u8 *key, u32 key_len,
+		      const char *label, const u8 *u, const u8 *v,
+		      u32 bytes, u8 *out)
 {
-	u32 counter = 1;
 	const __be32 bits = cpu_to_be32(bytes * 8);
+	u16 alg = auth->hash_alg;
+	u8 block[TPM2_MAX_DIGEST_SIZE];
+	u32 counter = 1, offset = 0;
 
-	while (bytes > 0) {
-		struct hmac_sha256_ctx hctx;
-		__be32 c = cpu_to_be32(counter);
+	while (offset < bytes) {
+		u32 len = min_t(u32, bytes - offset, auth->digest_size);
+		__be32 c = cpu_to_be32(counter++);
+		union tcg_hmac_ctx hctx;
 
-		hmac_sha256_init_usingrawkey(&hctx, key, key_len);
-		hmac_sha256_update(&hctx, (u8 *)&c, sizeof(c));
-		hmac_sha256_update(&hctx, label, strlen(label) + 1);
-		hmac_sha256_update(&hctx, u, SHA256_DIGEST_SIZE);
-		hmac_sha256_update(&hctx, v, SHA256_DIGEST_SIZE);
-		hmac_sha256_update(&hctx, (u8 *)&bits, sizeof(bits));
-		hmac_sha256_final(&hctx, out);
-
-		bytes -= SHA256_DIGEST_SIZE;
-		counter++;
-		out += SHA256_DIGEST_SIZE;
+		tcg_hmac_init(alg, &hctx, key, key_len);
+		tcg_hmac_update(alg, &hctx, &c, sizeof(c));
+		tcg_hmac_update(alg, &hctx, label, strlen(label) + 1);
+		tcg_hmac_update(alg, &hctx, u, auth->digest_size);
+		tcg_hmac_update(alg, &hctx, v, auth->digest_size);
+		tcg_hmac_update(alg, &hctx, &bits, sizeof(bits));
+		tcg_hmac_final(alg, &hctx, block);
+		memcpy(out + offset, block, len);
+		offset += len;
 	}
+	memzero_explicit(block, sizeof(block));
 }
 
 /*
@@ -684,8 +686,9 @@ int tpm_buf_fill_hmac_session(struct tpm_chip *chip, struct tpm_buf *buf)
 		u16 len;
 
 		/* need key and IV */
-		tpm2_kdfa(auth->session_key, SHA256_DIGEST_SIZE
-			  + auth->passphrase_len, "CFB", auth->our_nonce,
+		tpm2_kdfa(auth, auth->session_key,
+			  SHA256_DIGEST_SIZE + auth->passphrase_len,
+			  "CFB", auth->our_nonce,
 			  auth->tpm_nonce, AES_KEY_BYTES + AES_BLOCK_SIZE,
 			  auth->scratch);
 
@@ -867,8 +870,9 @@ int tpm_buf_check_hmac_response(struct tpm_chip *chip, struct tpm_buf *buf,
 #ifdef CONFIG_TCG_TPM2_HMAC
 	if (auth->attrs & TPM2_SA_ENCRYPT) {
 		/* need key and IV */
-		tpm2_kdfa(auth->session_key, SHA256_DIGEST_SIZE
-			  + auth->passphrase_len, "CFB", auth->tpm_nonce,
+		tpm2_kdfa(auth, auth->session_key,
+			  SHA256_DIGEST_SIZE + auth->passphrase_len,
+			  "CFB", auth->tpm_nonce,
 			  auth->our_nonce, AES_KEY_BYTES + AES_BLOCK_SIZE,
 			  auth->scratch);
 
@@ -947,7 +951,8 @@ static int tpm2_parse_start_auth_session(struct tpm_chip *chip,
 	memcpy(auth->tpm_nonce, &buf->data[offset], nonce_len);
 #ifdef CONFIG_TCG_TPM2_HMAC
 	if (auth->salted)
-		tpm2_kdfa(auth->salt, sizeof(auth->salt), "ATH", auth->tpm_nonce,
+		tpm2_kdfa(auth, auth->salt, sizeof(auth->salt), "ATH",
+			  auth->tpm_nonce,
 			  auth->our_nonce, sizeof(auth->session_key),
 			  auth->session_key);
 #endif
@@ -1009,6 +1014,8 @@ static int tpm2_start_session(struct tpm_chip *chip, u8 type, bool track,
 		return -ENOMEM;
 
 	auth->session = TPM_HEADER_SIZE;
+	auth->hash_alg = TCG_ALG_SHA256;
+	auth->digest_size = SHA256_DIGEST_SIZE;
 	auth->salted = track && IS_ENABLED(CONFIG_TCG_TPM2_HMAC);
 	buf = kzalloc(TPM_BUFSIZE, GFP_KERNEL);
 	if (!buf) {
