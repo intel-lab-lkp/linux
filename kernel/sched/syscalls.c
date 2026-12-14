@@ -300,6 +300,12 @@ static inline void __setscheduler_dl_pi(int newprio, int policy,
 	 */
 	if (!dl_prio(newprio))
 		*old_donor = dl_clear_donor(&p->dl);
+
+	/*
+	 * Check a blocked task before rt_mutex_adjust_pi() requeues its
+	 * waiter.
+	 */
+	dl_check_blocked_params(p);
 }
 #else /* !CONFIG_RT_MUTEXES */
 static inline void __setscheduler_dl_pi(int newprio, int policy,

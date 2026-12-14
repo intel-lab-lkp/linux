@@ -438,6 +438,8 @@ static inline struct task_struct *dl_set_donor(struct sched_dl_entity *dl_se,
 	return NULL;
 }
 
+extern void dl_check_blocked_params(struct task_struct *p);
+
 /*
  * Make @dl_se its own donor. The caller holds the rq lock of its task.
  * Return the old donor to put, as dl_replace_donor() does.

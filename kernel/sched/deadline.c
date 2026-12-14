@@ -1533,6 +1533,21 @@ static inline u64 dl_next_period(struct sched_dl_entity *dl_se)
 }
 
 /*
+ * Return true if @dl_se is in its constrained gap. Its deadline is
+ * constrained, it has started a period, and the rq clock is between its
+ * deadline and its next period. dl_check_constrained_dl() then throttles
+ * it at its enqueue, until that period.
+ */
+static inline bool dl_in_constrained_gap(struct sched_dl_entity *dl_se)
+{
+	u64 now = rq_clock(rq_of_dl_se(dl_se));
+
+	return dl_se->deadline && !dl_is_implicit(dl_se) &&
+	       dl_time_before(dl_se->deadline, now) &&
+	       dl_time_before(now, dl_next_period(dl_se));
+}
+
+/*
  * If the entity depleted all its runtime, and if we want it to sleep
  * while waiting for some new execution time to become available, we
  * set the bandwidth replenishment timer to the replenishment instant
@@ -5193,6 +5208,46 @@ int sched_dl_overflow(struct task_struct *p, int policy,
 
 	return err;
 }
+
+/* Return true if @p waits on an rt_mutex. The caller holds its pi_lock. */
+static inline bool dl_task_pi_blocked(struct task_struct *p)
+{
+#ifdef CONFIG_RT_MUTEXES
+	return p->pi_blocked_on;
+#else
+	return false;
+#endif
+}
+
+#ifdef CONFIG_RT_MUTEXES
+/*
+ * If @p waits on an rt_mutex and has dl_new_params set, check its
+ * runtime left now, as a wakeup does. __sched_setscheduler() calls
+ * rt_mutex_adjust_pi() next. It copies the deadline of @p into its
+ * waiter.
+ *
+ * Leave the flag set for a task that is boosted, throttled, or in its
+ * constrained gap. Its first enqueue after the deboost, its
+ * replenishment, or its wakeup takes the new parameters into account.
+ * A deboost while @p stays blocked does not call this: its waiter keeps
+ * the unchecked deadline until the wakeup.
+ *
+ * The caller holds the rq lock and the pi_lock of @p, and has updated
+ * the rq clock.
+ */
+void dl_check_blocked_params(struct task_struct *p)
+{
+	struct sched_dl_entity *dl_se = &p->dl;
+
+	if (!dl_task(p) || task_on_rq_queued(p) || !dl_task_pi_blocked(p))
+		return;
+	if (dl_se->dl_new_params && !is_dl_boosted(dl_se) &&
+	    !dl_se->dl_throttled && !dl_in_constrained_gap(dl_se)) {
+		dl_se->dl_new_params = 0;
+		update_dl_entity(dl_se);
+	}
+}
+#endif /* CONFIG_RT_MUTEXES */
 
 /*
  * This function initializes the sched_dl_entity of a newly becoming
