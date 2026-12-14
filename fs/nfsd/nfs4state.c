@@ -1488,8 +1488,15 @@ static void nfsd4_finalize_deleg_timestamps(struct nfs4_delegation *dp, struct f
 	f->f_mode &= ~FMODE_NOCMTIME;
 	spin_unlock(&f->f_lock);
 
+	/*
+	 * A write in progress either finds FMODE_NOCMTIME clear and sets
+	 * the times itself, or marked the delegation written before it
+	 * looked. Pairs with the smp_mb() in nfsd4_deleg_file_written().
+	 */
+	smp_mb();
+
 	/* was it never written? */
-	if (!dp->dl_written)
+	if (!READ_ONCE(dp->dl_written))
 		return;
 
 	/* did it get a setattr for the timestamps at some point? */
@@ -1511,6 +1518,58 @@ static void nfsd4_finalize_deleg_timestamps(struct nfs4_delegation *dp, struct f
 	/* Stamp everything to "now" */
 	__nfsd_update_cmtime_attr(f, ATTR_ATIME);
 	file_end_write(f);
+}
+
+/**
+ * nfsd4_deleg_file_written - mark the delegation of a file being written
+ * @f: file being written, found with FMODE_NOCMTIME set
+ *
+ * nfsd sets FMODE_NOCMTIME on the file of a delegation with delegated
+ * timestamps, so writes through it don't set the times. When such a
+ * delegation is revoked, or returned without the times,
+ * nfsd4_finalize_deleg_timestamps() sets them if the delegation was
+ * written. Mark the delegation whose lease is on @f.
+ *
+ * Writers call this before writing if they find FMODE_NOCMTIME set, and
+ * otherwise test it again after writing: a delegation granted during the
+ * write can set it after the writer looked, and keep the write from
+ * setting the times. The grant adds the lease before it sets
+ * FMODE_NOCMTIME.
+ *
+ * Look for the delegation through its lease, not through fi_delegations.
+ * Unhashing takes a delegation off fi_delegations before
+ * nfsd4_finalize_deleg_timestamps() clears FMODE_NOCMTIME, but the lease
+ * is only removed after that, so a write through @f finds the delegation
+ * for as long as the write can find FMODE_NOCMTIME set.
+ */
+void nfsd4_deleg_file_written(struct file *f)
+{
+	struct file_lock_context *ctx = locks_inode_context(file_inode(f));
+	struct file_lease *fl;
+
+	if (!ctx)
+		return;
+	spin_lock(&ctx->flc_lock);
+	for_each_file_lock(fl, &ctx->flc_lease) {
+		struct nfs4_delegation *dp = fl->c.flc_owner;
+
+		if (fl->fl_lmops != &nfsd_lease_mng_ops || fl->c.flc_file != f)
+			continue;
+		/*
+		 * A write delegation's lease is the only nfsd lease on the
+		 * file. Don't dirty the delegation on every write.
+		 */
+		if (dp->dl_type == OPEN_DELEGATE_WRITE_ATTRS_DELEG &&
+		    !READ_ONCE(dp->dl_written))
+			WRITE_ONCE(dp->dl_written, true);
+		break;
+	}
+	spin_unlock(&ctx->flc_lock);
+	/*
+	 * Order the mark before the write tests FMODE_NOCMTIME. Pairs with
+	 * the smp_mb() in nfsd4_finalize_deleg_timestamps().
+	 */
+	smp_mb();
 }
 
 static void nfs4_unlock_deleg_lease(struct nfs4_delegation *dp, bool may_wait)

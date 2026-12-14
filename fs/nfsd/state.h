@@ -1003,6 +1003,7 @@ void nfsd4_revoke_export_states(struct nfsd_net *nn, const struct path *path);
 void nfsd4_cancel_copy_by_sb(struct net *net, struct super_block *sb);
 int nfsd_net_cb_init(struct nfsd_net *nn);
 void nfsd_net_cb_shutdown(struct nfsd_net *nn);
+void nfsd4_deleg_file_written(struct file *f);
 #else
 static inline void nfsd4_revoke_states(struct nfsd_net *nn, struct super_block *sb)
 {
@@ -1019,6 +1020,9 @@ static inline int nfsd_net_cb_init(struct nfsd_net *nn)
 	return 0;
 }
 static inline void nfsd_net_cb_shutdown(struct nfsd_net *nn)
+{
+}
+static inline void nfsd4_deleg_file_written(struct file *f)
 {
 }
 #endif
