@@ -43,6 +43,7 @@
 #define AX_PAUSE_WATERLVL_HIGH			0x55
 
 #define AX_FW_MODE_179A				0x01
+#define AX_USB_EP4_EN			0x02
 #define PHYSICAL_LINK_STATUS			0x02
 	#define	AX_USB_SS		0x04
 	#define	AX_USB_HS		0x02
@@ -121,8 +122,8 @@
 
 #define AX88179A_VLAN_ID_DATA0			0x2C
 #define AX88179A_VLAN_ID_DATA1			0x2D
+#define AX_RX_BULKIN_QCTRL			0x2E
 
-#define AX_RX_BULKIN_QCTRL			0x2e
 #define AX_GPHY_EEE_CTRL			0x01
 
 #define AX_CLK_SELECT				0x33
@@ -241,6 +242,7 @@
 	#define GMII_PHY_PGSEL_PAGE3	0x0003
 	#define GMII_PHY_PGSEL_PAGE5	0x0005
 
+#define AX88179A_HW_EC_VERSION		0xFB
 #define AX88179A_SW_REVISION		0xFC
 #define AX88179A_SW_VERSION		0xFD
 
@@ -261,11 +263,13 @@
 #define AX179A_RX_PD_L3_IP		0x20
 #define AX179A_RX_PD_L3_IP6		0x40
 
+#define AX179A_RX_PD_HDR_CRC_ERR	BIT(7)
 #define AX179A_RX_PD_VLAN		BIT(10)
 #define AX179A_RX_PD_RX_OK		BIT(11)
 #define AX179A_RX_PD_DROP		BIT(31)
 #define AX179A_RX_PD_LEN		GENMASK(30, 16)
 #define AX179A_RX_PD_VLAN_SHIFT		0x20
+#define AX179A_RX_PD_PTP		BIT_U64(56)
 
 /* RX Descriptor header */
 #define AX179A_RX_DH_PKT_CNT_MASK	0x1FFF
@@ -289,6 +293,8 @@ enum ax_chip_version {
 	AX_VERSION_AX88179A		= 0x6,	/* Also AX88772D */
 	AX_VERSION_AX88279		= 0x7,
 };
+
+struct ax88179a_ptp;
 
 struct ax88179_data {
 	struct mutex medium_status_mutex;  /* protect AX_MEDIUM_STATUS_MODE */
@@ -317,6 +323,7 @@ struct ax88179_data {
 	struct phylink_config phylink_config;
 	int (*resume)(struct usb_interface *intf);
 	int (*suspend)(struct usb_interface *intf, pm_message_t message);
+	struct ax88179a_ptp *ptp;
 };
 
 struct ax88179_int_data {
@@ -335,6 +342,7 @@ int ax88179_write_cmd(struct usbnet *dev, u8 cmd, u16 value, u16 index, u16 size
 		      const void *data);
 void ax88179_write_cmd_async(struct usbnet *dev, u8 cmd, u16 value, u16 index,
 			     u16 size, void *data);
+int ax88179_write_u32(struct usbnet *dev, u8 cmd, u16 value, u16 index, u32 data);
 int ax88179_write_u16(struct usbnet *dev, u8 cmd, u16 value, u16 index, u16 data);
 int ax88179_write_u8(struct usbnet *dev, u8 cmd, u16 value, u16 index, u8 data);
 int ax88179_mdio_read(struct net_device *netdev, int phy_id, int loc);
