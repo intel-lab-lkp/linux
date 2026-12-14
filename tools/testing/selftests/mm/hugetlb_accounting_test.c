@@ -617,4 +617,49 @@ TEST_F(accounting, unreserved_partial_free)
 	ASSERT_KERNEL_MATCHES_MODEL();
 }
 
+/*
+ * Test unreserved allocation ceiling enforcement and atomic failure
+ * preservation against both the subpool maximum ceiling and global
+ * availability.
+ */
+TEST_F(accounting, unreserved_alloc_oom)
+{
+	long limit = variant->max_hpages != -1 ?
+		     min(variant->max_hpages, TEST_NR_HUGEPAGES) :
+		     TEST_NR_HUGEPAGES;
+
+	ASSERT_EQ(kernel_mount_subpool(&self->ksys, variant->min_hpages,
+				       variant->max_hpages), 0);
+	ASSERT_EQ(action_create_subpool(&self->sys, variant->min_hpages,
+					variant->max_hpages), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	ASSERT_EQ(kernel_create_resv_map(&self->ksys), 0);
+	ASSERT_EQ(action_create_resv_map(&self->sys), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	/* Allocate up to the exact subpool or global ceiling. */
+	ASSERT_EQ(kernel_allocate_unreserved_pages(&self->ksys, limit), 0);
+	ASSERT_EQ(action_allocate_unreserved_pages(&self->sys, limit), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	/* Exceeding max_hpages or system_available by 1 fails atomically. */
+	ASSERT_EQ(kernel_allocate_unreserved_pages(&self->ksys, 1), -ENOSPC);
+	ASSERT_EQ(action_allocate_unreserved_pages(&self->sys, 1), -ENOSPC);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	/* Free all allocated pages: subpool floor returns cleanly. */
+	ASSERT_EQ(kernel_free_pages(&self->ksys, limit), 0);
+	ASSERT_EQ(action_free_pages(&self->sys, limit), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	ASSERT_EQ(kernel_destroy_resv_map(&self->ksys), 0);
+	ASSERT_EQ(action_destroy_resv_map(&self->sys), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	ASSERT_EQ(kernel_umount_subpool(&self->ksys), 0);
+	ASSERT_EQ(action_remove_subpool(&self->sys), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+}
+
 TEST_HARNESS_MAIN
