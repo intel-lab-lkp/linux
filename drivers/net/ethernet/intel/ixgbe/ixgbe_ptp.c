@@ -1375,8 +1375,10 @@ static long ixgbe_ptp_create_clock(struct ixgbe_adapter *adapter)
 	long err;
 
 	/* do nothing if we already have a clock device */
-	if (!IS_ERR_OR_NULL(adapter->ptp_clock))
+	if (!IS_ERR_OR_NULL(adapter->ptp_clock)) {
+		ixgbe_ptp_reset(adapter);
 		return 0;
+	}
 
 	switch (adapter->hw.mac.type) {
 	case ixgbe_mac_X540:
@@ -1436,6 +1438,8 @@ static long ixgbe_ptp_create_clock(struct ixgbe_adapter *adapter)
 		return -EOPNOTSUPP;
 	}
 
+	ixgbe_ptp_reset(adapter);
+
 	adapter->ptp_clock = ptp_clock_register(&adapter->ptp_caps,
 						&adapter->pdev->dev);
 	if (IS_ERR(adapter->ptp_clock)) {
@@ -1472,15 +1476,11 @@ void ixgbe_ptp_init(struct ixgbe_adapter *adapter)
 	 */
 	spin_lock_init(&adapter->tmreg_lock);
 
+	INIT_WORK(&adapter->ptp_tx_work, ixgbe_ptp_tx_hwtstamp_work);
+
 	/* obtain a PTP device, or re-use an existing device */
 	if (ixgbe_ptp_create_clock(adapter))
 		return;
-
-	/* we have a clock so we can initialize work now */
-	INIT_WORK(&adapter->ptp_tx_work, ixgbe_ptp_tx_hwtstamp_work);
-
-	/* reset the PTP related hardware bits */
-	ixgbe_ptp_reset(adapter);
 
 	/* enter the IXGBE_PTP_RUNNING state */
 	set_bit(__IXGBE_PTP_RUNNING, &adapter->state);
