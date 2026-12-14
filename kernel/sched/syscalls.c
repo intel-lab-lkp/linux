@@ -589,10 +589,22 @@ recheck:
 	 * the accounting. Take cpuset_mutex, or dl_accounting_mutex without
 	 * cpusets. Do not take them when pi is unset: the caller is
 	 * normalize_rt_tasks(), which holds tasklist_lock and cannot sleep.
+	 *
+	 * Wait for a task attach in progress. cpuset_can_attach() reserved
+	 * the bandwidth of the deadline tasks it saw, and cpuset_attach()
+	 * moves them. A task that enters or leaves the class, or changes its
+	 * bandwidth, in between would not match that reservation.
+	 *
+	 * The attach can be the move of any process. So a fatal signal ends
+	 * the wait when @user is set, as for a system call. The _nocheck()
+	 * calls (@user unset) come from the kernel, and might not expect
+	 * -EINTR: they wait to the end.
 	 */
 	if (pi && (dl_policy(policy) || dl_policy(p->policy))) {
+		retval = cpuset_lock_no_attach(user);
+		if (retval)
+			return retval;
 		dl_locked = true;
-		cpuset_lock();
 		dl_accounting_lock();
 	}
 
