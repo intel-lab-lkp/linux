@@ -89,7 +89,7 @@ static int samsung_ufs_phy_calibrate(struct phy *phy)
 
 	cfg = cfgs[ufs_phy->ufs_phy_state];
 	if (!cfg)
-		goto out;
+		goto next_state;
 
 	for_each_phy_cfg(cfg) {
 		for_each_phy_lane(ufs_phy, i) {
@@ -109,37 +109,14 @@ static int samsung_ufs_phy_calibrate(struct phy *phy)
 		    ufs_phy->drvdata->wait_for_cdr) {
 			err = ufs_phy->drvdata->wait_for_cdr(phy, i);
 			if (err)
-				goto out;
+				goto next_state;
 		}
 	}
 
-	/**
-	 * In Samsung ufshci, PHY need to be calibrated at different
-	 * stages / state mainly before Linkstartup, after Linkstartup,
-	 * before power mode change and after power mode change.
-	 * Below state machine to make sure to calibrate PHY in each
-	 * state. Here after configuring PHY in a given state, will
-	 * change the state to next state so that next state phy
-	 * calibration value can be programed
-	 */
-out:
-	switch (ufs_phy->ufs_phy_state) {
-	case CFG_PRE_INIT:
-		ufs_phy->ufs_phy_state = CFG_POST_INIT;
-		break;
-	case CFG_POST_INIT:
-		ufs_phy->ufs_phy_state = CFG_PRE_PWR_HS;
-		break;
-	case CFG_PRE_PWR_HS:
-		ufs_phy->ufs_phy_state = CFG_POST_PWR_HS;
-		break;
-	case CFG_POST_PWR_HS:
-		/* Change back to INIT state */
+next_state:
+	ufs_phy->ufs_phy_state++;
+	if (ufs_phy->ufs_phy_state == CFG_TAG_MAX)
 		ufs_phy->ufs_phy_state = CFG_PRE_INIT;
-		break;
-	default:
-		dev_err(ufs_phy->dev, "wrong state for phy calibration\n");
-	}
 
 	return err;
 }
