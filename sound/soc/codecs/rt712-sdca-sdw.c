@@ -167,7 +167,7 @@ static int rt712_sdca_update_status(struct sdw_slave *slave,
 	struct rt712_sdca_priv *rt712 = dev_get_drvdata(&slave->dev);
 
 	if (status == SDW_SLAVE_UNATTACHED)
-		rt712->hw_init = false;
+		WRITE_ONCE(rt712->hw_init, false);
 
 	if (status == SDW_SLAVE_ATTACHED) {
 		if (rt712->hs_jack) {
@@ -388,6 +388,9 @@ static void rt712_sdca_sdw_remove(struct sdw_slave *slave)
 
 	cancel_delayed_work_sync(&rt712->jack_detect_work);
 	cancel_delayed_work_sync(&rt712->jack_btn_check_work);
+
+	/* Turn the LEDs off while runtime PM and the codec are still usable */
+	rt712_sdca_leds_remove(rt712);
 
 	pm_runtime_disable(&slave->dev);
 
