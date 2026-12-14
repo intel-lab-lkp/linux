@@ -36,6 +36,7 @@ struct bcm54xx_phy_priv {
 	int	wake_irq;
 	bool	wake_irq_enabled;
 	bool	brr_mode;
+	bool	mode_1000bx_en;
 };
 
 /* Link modes for BCM58411 PHY */
@@ -814,20 +815,19 @@ static int bcm54811_config_aneg(struct phy_device *phydev)
 	return bcm5481x_config_delay_swap(phydev);
 }
 
-struct bcm54616s_phy_priv {
-	bool mode_1000bx_en;
-};
+static int bcm54xx_phy_probe(struct phy_device *phydev);
 
 static int bcm54616s_probe(struct phy_device *phydev)
 {
-	struct bcm54616s_phy_priv *priv;
-	int val;
+	struct bcm54xx_phy_priv *priv;
+	int val, ret;
 
-	priv = devm_kzalloc_obj(&phydev->mdio.dev, *priv);
-	if (!priv)
-		return -ENOMEM;
+	/* The shared bcm54xx callbacks expect a struct bcm54xx_phy_priv */
+	ret = bcm54xx_phy_probe(phydev);
+	if (ret)
+		return ret;
 
-	phydev->priv = priv;
+	priv = phydev->priv;
 
 	val = bcm_phy_read_shadow(phydev, BCM54XX_SHD_MODE);
 	if (val < 0)
@@ -860,7 +860,7 @@ static int bcm54616s_probe(struct phy_device *phydev)
 
 static int bcm54616s_config_aneg(struct phy_device *phydev)
 {
-	struct bcm54616s_phy_priv *priv = phydev->priv;
+	struct bcm54xx_phy_priv *priv = phydev->priv;
 	int ret;
 
 	/* Aneg firstly. */
@@ -877,7 +877,7 @@ static int bcm54616s_config_aneg(struct phy_device *phydev)
 
 static int bcm54616s_read_status(struct phy_device *phydev)
 {
-	struct bcm54616s_phy_priv *priv = phydev->priv;
+	struct bcm54xx_phy_priv *priv = phydev->priv;
 	bool changed;
 	int err;
 
