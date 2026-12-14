@@ -117,6 +117,13 @@ bool arch_uprobe_skip_sstep(struct arch_uprobe *auprobe, struct pt_regs *regs)
 	insn = le32_to_cpu(auprobe->insn);
 	addr = instruction_pointer(regs);
 
+	/*
+	 * The probed instruction is not executed, so PSTATE.BTYPE still holds
+	 * the value it was reached with. Clear it, as executing the instruction
+	 * would have done (BR and BLR would have set it, which is not emulated).
+	 */
+	regs->pstate &= ~PSR_BTYPE_MASK;
+
 	if (auprobe->api.handler)
 		auprobe->api.handler(insn, addr, regs);
 
