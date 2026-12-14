@@ -187,6 +187,14 @@
 #define USBDRD_UCTL_ECC				0xf0
 #define USBDRD_UCTL_SPARE1			0xf8
 
+/*
+ * GPIO Bit Configuration Registers
+ */
+/* Output select */
+# define GPIO_BIT_CFG_OUTPUT_SEL		GENMASK_ULL(20, 16)
+/* Output enable */
+# define GPIO_BIT_CFG_TX_OE			BIT_ULL(0)
+
 struct dwc3_octeon {
 	struct device *dev;
 	void __iomem *base;
@@ -208,25 +216,28 @@ static inline void dwc3_octeon_writeq(void __iomem *base, uint64_t val)
 
 static void dwc3_octeon_config_gpio(int index, int gpio)
 {
-	union cvmx_gpio_bit_cfgx gpio_bit;
+	u64 gpio_bit;
 
 	if ((OCTEON_IS_MODEL(OCTEON_CN73XX) ||
 	    OCTEON_IS_MODEL(OCTEON_CNF75XX))
 	    && gpio <= 31) {
-		gpio_bit.u64 = cvmx_read_csr(CVMX_GPIO_BIT_CFGX(gpio));
-		gpio_bit.s.tx_oe = 1;
-		gpio_bit.s.output_sel = (index == 0 ? 0x14 : 0x15);
-		cvmx_write_csr(CVMX_GPIO_BIT_CFGX(gpio), gpio_bit.u64);
+		gpio_bit = cvmx_read_csr(CVMX_GPIO_BIT_CFGX(gpio));
+		gpio_bit |= GPIO_BIT_CFG_TX_OE;
+		FIELD_MODIFY(GPIO_BIT_CFG_OUTPUT_SEL, &gpio_bit,
+			     index == 0 ? 0x14 : 0x15);
+		cvmx_write_csr(CVMX_GPIO_BIT_CFGX(gpio), gpio_bit);
 	} else if (gpio <= 15) {
-		gpio_bit.u64 = cvmx_read_csr(CVMX_GPIO_BIT_CFGX(gpio));
-		gpio_bit.s.tx_oe = 1;
-		gpio_bit.s.output_sel = (index == 0 ? 0x14 : 0x19);
-		cvmx_write_csr(CVMX_GPIO_BIT_CFGX(gpio), gpio_bit.u64);
+		gpio_bit = cvmx_read_csr(CVMX_GPIO_BIT_CFGX(gpio));
+		gpio_bit |= GPIO_BIT_CFG_TX_OE;
+		FIELD_MODIFY(GPIO_BIT_CFG_OUTPUT_SEL, &gpio_bit,
+			     index == 0 ? 0x14 : 0x19);
+		cvmx_write_csr(CVMX_GPIO_BIT_CFGX(gpio), gpio_bit);
 	} else {
-		gpio_bit.u64 = cvmx_read_csr(CVMX_GPIO_XBIT_CFGX(gpio));
-		gpio_bit.s.tx_oe = 1;
-		gpio_bit.s.output_sel = (index == 0 ? 0x14 : 0x19);
-		cvmx_write_csr(CVMX_GPIO_XBIT_CFGX(gpio), gpio_bit.u64);
+		gpio_bit = cvmx_read_csr(CVMX_GPIO_XBIT_CFGX(gpio));
+		gpio_bit |= GPIO_BIT_CFG_TX_OE;
+		FIELD_MODIFY(GPIO_BIT_CFG_OUTPUT_SEL, &gpio_bit,
+			     index == 0 ? 0x14 : 0x19);
+		cvmx_write_csr(CVMX_GPIO_XBIT_CFGX(gpio), gpio_bit);
 	}
 }
 #else
