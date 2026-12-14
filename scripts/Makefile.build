@@ -314,14 +314,16 @@ $(obj)/%.lst: $(obj)/%.c FORCE
 # This is for 'make HEADER_CHECK=(headers|dirs) headercheck'. Not to be confused
 # with CONFIG_UAPI_HEADER_TEST.
 #
+# Use -Werror unconditionally to keep producing warnings for repeated runs. This
+# is a static analyzer step, not part of the build.
+#
 # Please do *not* plug %.header-check into any configurable targets, unless you
 # also figure out a way to completely hide the %.header-check artefacts.
 
 quiet_cmd_header_check = HDRCHK  $(patsubst %.header-check,%.h,$@)
       cmd_header_check = \
-		$(CC) $(c_flags) -fsyntax-only -x c /dev/null -include $< -include $<; \
-		PYTHONDONTWRITEBYTECODE=1 $(PYTHON3) $(KERNELDOC) -none $(KDOCFLAGS) \
-			$(if $(findstring e, $(KBUILD_EXTRA_WARN))$(CONFIG_WERROR),-Werror) $<; \
+		$(CC) $(c_flags) -Werror -fsyntax-only -x c /dev/null -include $< -include $<; \
+		PYTHONDONTWRITEBYTECODE=1 $(PYTHON3) $(KERNELDOC) -none $(KDOCFLAGS) -Werror $<; \
 		touch $@
 
 $(obj)/%.header-check: $(obj)/%.h FORCE
