@@ -909,6 +909,26 @@ static bool finish_user_step_over(struct task_struct *task)
 NOKPROBE_SYMBOL(finish_user_step_over);
 
 /*
+ * @task's single-stepped instruction has completed without the step
+ * exception having been taken: an SVC, an instruction the kernel emulated,
+ * or one after which an interrupt was taken first.
+ * Re-arm the break-/watchpoints.
+ * Returns true if the step was only to step over a breakpoint or watchpoint.
+ */
+bool hw_breakpoint_step_completed(struct task_struct *task)
+{
+	unsigned long flags;
+	bool step_only;
+
+	local_irq_save(flags);
+	step_only = finish_user_step_over(task);
+	local_irq_restore(flags);
+
+	return step_only;
+}
+NOKPROBE_SYMBOL(hw_breakpoint_step_completed);
+
+/*
  * Handle single-step exception.
  */
 bool try_step_suspended_breakpoints(struct pt_regs *regs)

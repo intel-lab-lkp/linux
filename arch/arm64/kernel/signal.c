@@ -1619,6 +1619,13 @@ void arch_do_signal_or_restart(struct pt_regs *regs)
 	bool syscall = in_syscall(regs);
 
 	/*
+	 * An interrupt can be taken after a single-stepped instruction has
+	 * completed and before the step exception (SPSR.SS clear).
+	 */
+	if (test_thread_flag(TIF_SINGLESTEP) && !(regs->pstate & DBG_SPSR_SS))
+		hw_breakpoint_step_completed(current);
+
+	/*
 	 * If we were from a system call, check for system call restarting...
 	 */
 	if (syscall) {
