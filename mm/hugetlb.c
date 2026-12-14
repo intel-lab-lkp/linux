@@ -5312,6 +5312,21 @@ next:
 		hugetlb_vma_unlock_read(src_vma);
 	}
 
+	if (!ret && !vma_test(src_vma, VMA_MAYSHARE_BIT)) {
+		struct address_space *mapping = src_vma->vm_file->f_mapping;
+
+		/*
+		 * The reservation owner can unmap a source folio after
+		 * hugetlb_dup_vma_private() and before the child PTE is
+		 * installed, leaving the child VMA without the flag that
+		 * makes faults fail.
+		 */
+		i_mmap_lock_write(mapping);
+		if (is_vma_resv_set(src_vma, HPAGE_RESV_UNMAPPED))
+			set_vma_resv_flags(dst_vma, HPAGE_RESV_UNMAPPED);
+		i_mmap_unlock_write(mapping);
+	}
+
 	return ret;
 }
 
