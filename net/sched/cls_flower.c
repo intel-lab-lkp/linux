@@ -80,6 +80,7 @@ struct fl_flow_key {
 	struct flow_dissector_key_pppoe pppoe;
 	struct flow_dissector_key_l2tpv3 l2tpv3;
 	struct flow_dissector_key_ipsec ipsec;
+	struct flow_dissector_key_gtpu gtpu;
 	struct flow_dissector_key_cfm cfm;
 } __aligned(BITS_PER_LONG / 8); /* Ensure that we can do comparisons as longs. */
 
@@ -750,6 +751,8 @@ static const struct nla_policy fl_policy[TCA_FLOWER_MAX + 1] = {
 							  TCA_FLOWER_KEY_ENC_FLAGS_POLICY_MASK),
 	[TCA_FLOWER_KEY_ENC_FLAGS_MASK]	= NLA_POLICY_MASK(NLA_BE32,
 							  TCA_FLOWER_KEY_ENC_FLAGS_POLICY_MASK),
+	[TCA_FLOWER_KEY_GTPU_TEID]	= { .type = NLA_U32 },
+	[TCA_FLOWER_KEY_GTPU_TEID_MASK]	= { .type = NLA_U32 },
 };
 
 static const struct nla_policy
@@ -840,6 +843,25 @@ static int fl_set_key_spi(struct nlattr **tb, struct fl_flow_key *key,
 		       TCA_FLOWER_KEY_SPI,
 		       &mask->ipsec.spi, TCA_FLOWER_KEY_SPI_MASK,
 		       sizeof(key->ipsec.spi));
+	return 0;
+}
+
+static int fl_set_key_gtpu(struct nlattr **tb, struct fl_flow_key *key,
+			   struct fl_flow_key *mask,
+			   struct netlink_ext_ack *extack)
+{
+	/* Any other packet reads a TEID of zero */
+	if (key->basic.ip_proto != IPPROTO_UDP ||
+	    key->tp.dst != htons(GTP1U_PORT) ||
+	    mask->tp.dst != htons(U16_MAX)) {
+		NL_SET_ERR_MSG(extack,
+			       "GTP-U TEID requires UDP destination port 2152");
+		return -EINVAL;
+	}
+
+	fl_set_key_val(tb, &key->gtpu.teid, TCA_FLOWER_KEY_GTPU_TEID,
+		       &mask->gtpu.teid, TCA_FLOWER_KEY_GTPU_TEID_MASK,
+		       sizeof(key->gtpu.teid));
 	return 0;
 }
 
@@ -2077,6 +2099,12 @@ static int fl_set_key(struct net *net, struct nlattr *tca_opts,
 			return ret;
 	}
 
+	if (tb[TCA_FLOWER_KEY_GTPU_TEID]) {
+		ret = fl_set_key_gtpu(tb, key, mask, extack);
+		if (ret)
+			return ret;
+	}
+
 	if (tb[TCA_FLOWER_KEY_ENC_IPV4_SRC] ||
 	    tb[TCA_FLOWER_KEY_ENC_IPV4_DST]) {
 		key->enc_control.addr_type = FLOW_DISSECTOR_KEY_IPV4_ADDRS;
@@ -2261,6 +2289,8 @@ static void fl_init_dissector(struct flow_dissector *dissector,
 			     FLOW_DISSECTOR_KEY_L2TPV3, l2tpv3);
 	FL_KEY_SET_IF_MASKED(mask, keys, cnt,
 			     FLOW_DISSECTOR_KEY_IPSEC, ipsec);
+	FL_KEY_SET_IF_MASKED(mask, keys, cnt,
+			     FLOW_DISSECTOR_KEY_GTPU, gtpu);
 	FL_KEY_SET_IF_MASKED(mask, keys, cnt,
 			     FLOW_DISSECTOR_KEY_CFM, cfm);
 
@@ -3649,6 +3679,11 @@ static int fl_dump_key(struct sk_buff *skb, struct net *net,
 	    fl_dump_key_val(skb, &key->ipsec.spi, TCA_FLOWER_KEY_SPI,
 			    &mask->ipsec.spi, TCA_FLOWER_KEY_SPI_MASK,
 			    sizeof(key->ipsec.spi)))
+		goto nla_put_failure;
+
+	if (fl_dump_key_val(skb, &key->gtpu.teid, TCA_FLOWER_KEY_GTPU_TEID,
+			    &mask->gtpu.teid, TCA_FLOWER_KEY_GTPU_TEID_MASK,
+			    sizeof(key->gtpu.teid)))
 		goto nla_put_failure;
 
 	if ((key->basic.ip_proto == IPPROTO_TCP ||

@@ -2908,6 +2908,14 @@ attribute-sets:
         byte-order: big-endian
         enum: flower-key-ctrl-flags
         enum-as-flags: true
+      -
+        name: key-gtpu-teid
+        type: u32
+        byte-order: big-endian
+      -
+        name: key-gtpu-teid-mask
+        type: u32
+        byte-order: big-endian
   -
     name: flower-key-enc-opts-attrs
     name-prefix: tca-flower-key-enc-opts-
