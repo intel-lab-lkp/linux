@@ -1326,6 +1326,10 @@ void intel_iommu_shutdown_preserved(struct dmar_drhd_unit *drhd);
 struct iommu_hw_ser *intel_iommu_liveupdate_restore(struct intel_iommu *iommu);
 void intel_iommu_liveupdate_restore_root_table(struct intel_iommu *iommu);
 void intel_iommu_assert_not_restored(struct intel_iommu *iommu);
+int intel_iommu_attach_restored_device(struct iommu_domain *domain,
+				       struct device *dev);
+int intel_iommu_detach_restored_device(struct device *dev);
+u16 intel_iommu_restored_pgtt(struct device *dev);
 
 /*
  * The restored state of an IOMMU is only kept during intel_iommu_init(), and
@@ -1368,6 +1372,22 @@ intel_iommu_restored_state(struct intel_iommu *iommu)
 
 static inline void intel_iommu_clear_restored_state(struct intel_iommu *iommu)
 {
+}
+
+static inline int intel_iommu_attach_restored_device(struct iommu_domain *domain,
+						     struct device *dev)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int intel_iommu_detach_restored_device(struct device *dev)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline u16 intel_iommu_restored_pgtt(struct device *dev)
+{
+	return 0;
 }
 #endif
 
