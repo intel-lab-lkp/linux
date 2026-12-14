@@ -15588,6 +15588,12 @@ int ath12k_mac_mlo_setup(struct ath12k_hw_group *ag)
 			ret = __ath12k_mac_mlo_setup(ar);
 			if (ret) {
 				ath12k_err(ar->ab, "failed to setup MLO: %d\n", ret);
+
+				for (j--; j >= 0; j--) {
+					ar = &ah->radio[j];
+					__ath12k_mac_mlo_teardown(ar);
+				}
+
 				goto err_setup;
 			}
 		}
@@ -15601,13 +15607,8 @@ err_setup:
 		if (!ah)
 			continue;
 
-		for (j = j - 1; j >= 0; j--) {
-			ar = &ah->radio[j];
-			if (!ar)
-				continue;
-
+		for_each_ar(ah, ar, j)
 			__ath12k_mac_mlo_teardown(ar);
-		}
 	}
 
 	return ret;
