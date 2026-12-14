@@ -158,22 +158,32 @@ struct psi_trigger {
 };
 
 struct psi_group {
-	struct psi_group *parent;
-	bool enabled;
+	/* 1st cacheline read by the scheduler on every task state change */
 
-	/* Protects data used by the aggregator */
-	struct mutex avgs_lock;
+	struct psi_group *parent ____cacheline_aligned_in_smp;
 
 	/* Per-cpu task state & time tracking */
 	struct psi_group_cpu __percpu *pcpu;
+
+	bool enabled;
+
+	u32 rtpoll_states;
+	u64 rtpoll_min_period;
+
+	/*
+	 * Aggregator work control. The scheduler checks whether the work
+	 * is pending. Keep its timer out of the 1st cacheline, as the
+	 * timer wheel writes to it when other timers come and go.
+	 */
+	struct delayed_work avgs_work;
+
+	/* Protects data used by the aggregator */
+	struct mutex avgs_lock;
 
 	/* Running pressure averages */
 	u64 avg_total[NR_PSI_STATES - 1];
 	u64 avg_last_update;
 	u64 avg_next_update;
-
-	/* Aggregator work control */
-	struct delayed_work avgs_work;
 
 	/* Unprivileged triggers against N*PSI_FREQ windows */
 	struct list_head avg_triggers;
@@ -196,8 +206,6 @@ struct psi_group {
 	/* Configured RT polling triggers */
 	struct list_head rtpoll_triggers;
 	u32 rtpoll_nr_triggers[NR_PSI_STATES - 1];
-	u32 rtpoll_states;
-	u64 rtpoll_min_period;
 
 	/* Total stall times at the start of RT polling monitor activation */
 	u64 rtpoll_total[NR_PSI_STATES - 1];
