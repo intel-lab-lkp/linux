@@ -2477,6 +2477,9 @@ vhost_scsi_ioctl(struct file *f,
 			return -EFAULT;
 		if (backend.reserved != 0)
 			return -EOPNOTSUPP;
+		if (!memchr(backend.vhost_wwpn, '\0',
+			    sizeof(backend.vhost_wwpn)))
+			return -EINVAL;
 
 		return vhost_scsi_set_endpoint(vs, &backend);
 	case VHOST_SCSI_CLEAR_ENDPOINT:
@@ -2484,6 +2487,9 @@ vhost_scsi_ioctl(struct file *f,
 			return -EFAULT;
 		if (backend.reserved != 0)
 			return -EOPNOTSUPP;
+		if (!memchr(backend.vhost_wwpn, '\0',
+			    sizeof(backend.vhost_wwpn)))
+			return -EINVAL;
 
 		return vhost_scsi_clear_endpoint(vs, &backend);
 	case VHOST_SCSI_GET_ABI_VERSION:
