@@ -104,6 +104,7 @@ struct gaokun_ucsi_port {
 	u8 hpd_state;
 	u8 hpd_irq;
 	bool hpd_connected;
+	bool hpd_low_in_usb;
 };
 
 struct gaokun_ucsi {
@@ -305,6 +306,33 @@ static int gaokun_ucsi_refresh(struct gaokun_ucsi *uec, int expected)
 	return idx + 1;
 }
 
+static void gaokun_ucsi_notify_hpd(struct gaokun_ucsi_port *port)
+{
+	bool detached, usb_only;
+
+	detached = port->ccx == USBC_CCX_NONE && port->mux == USBC_MUX_NONE;
+	usb_only = port->mux == USBC_MUX_USB_2L &&
+		   (port->ccx == USBC_CCX_NORMAL || port->ccx == USBC_CCX_REVERSE);
+
+	/* A new partner must still get its first DP report, even if low. */
+	if (detached)
+		port->hpd_low_in_usb = false;
+
+	if (port->svid == USB_TYPEC_DP_SID) {
+		/* A DP low may follow the same disconnect reported in USB mode. */
+		if (!port->hpd_state && port->hpd_low_in_usb)
+			return;
+	} else if ((!detached && !usb_only) || port->hpd_state || !port->hpd_connected) {
+		return;
+	}
+
+	port->hpd_connected = port->hpd_state;
+	port->hpd_low_in_usb = usb_only;
+	drm_aux_hpd_bridge_notify(&port->bridge->dev,
+				  port->hpd_state ? connector_status_connected :
+				  connector_status_disconnected);
+}
+
 static void gaokun_ucsi_handle_usb_mode(struct gaokun_ucsi_port *port)
 {
 	struct gaokun_ucsi *uec = port->ucsi;
@@ -327,17 +355,8 @@ static void gaokun_ucsi_handle_usb_mode(struct gaokun_ucsi_port *port)
 	if (ret)
 		dev_err(uec->dev, "failed to set mux %d\n", ret);
 
-	/* A physical detach can clear the DP SVID together with HPD. */
-	if (port->bridge &&
-	    (port->svid == USB_TYPEC_DP_SID ||
-	     (port->hpd_connected && port->ccx == USBC_CCX_NONE &&
-	      port->mux == USBC_MUX_NONE && !port->hpd_state))) {
-		port->hpd_connected = port->hpd_state;
-		drm_aux_hpd_bridge_notify(&port->bridge->dev,
-					  port->hpd_state ?
-					  connector_status_connected :
-					  connector_status_disconnected);
-	}
+	if (port->bridge)
+		gaokun_ucsi_notify_hpd(port);
 
 	gaokun_ec_ucsi_write_pan_ack(uec->ec, BIT(idx));
 }
