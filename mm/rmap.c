@@ -802,8 +802,9 @@ static bool should_defer_flush(struct mm_struct *mm, enum ttu_flags flags)
  * This must be called under the PTL so that an access to the batch counters
  * that is potentially a "reclaim vs mprotect/munmap/etc" race will synchronize
  * via the PTL.
+ * Returns true if this call flushed the entire mm.
  */
-void flush_tlb_batched_pending(struct mm_struct *mm)
+bool flush_tlb_batched_pending(struct mm_struct *mm)
 {
 	/*
 	 * Read flushed before pending. Pairs with atomic_set_release() in
@@ -813,7 +814,7 @@ void flush_tlb_batched_pending(struct mm_struct *mm)
 	const int pending = atomic_read(&mm->tlb_flush_batch_pending);
 
 	if (pending == flushed)
-		return;
+		return false;
 
 	flush_tlb_mm(mm);
 	/*
@@ -822,6 +823,7 @@ void flush_tlb_batched_pending(struct mm_struct *mm)
 	 * flush.
 	 */
 	atomic_set(&mm->tlb_flush_batch_flushed, pending);
+	return true;
 }
 #else
 static void set_tlb_ubc_flush_pending(struct mm_struct *mm, pte_t pteval,

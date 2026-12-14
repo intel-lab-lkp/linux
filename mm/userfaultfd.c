@@ -321,16 +321,21 @@ static bool mfill_file_over_size(struct vm_area_struct *dst_vma,
 	return offset >= max_off;
 }
 
-static void mfill_sync_tlb(struct vm_area_struct *vma, bool page_in_cache)
+static void mfill_sync_tlb(struct vm_area_struct *vma, unsigned long addr,
+			   bool page_in_cache)
 {
 	/*
 	 * Reclaim can unmap a shmem folio and defer its TLB flush. A private
 	 * UFFDIO_COPY or UFFDIO_ZEROPAGE bypasses that folio's lock. Flush
 	 * before mapping the anonymous copy or the zero page so CPUs cannot
-	 * still read the old folio through a cached translation.
+	 * still read the old folio through a cached translation. The full-mm
+	 * flush also covers any pending BBM invalidation at addr.
 	 */
-	if (!page_in_cache && vma->vm_file)
-		flush_tlb_batched_pending(vma->vm_mm);
+	if (!page_in_cache && vma->vm_file &&
+	    flush_tlb_batched_pending(vma->vm_mm))
+		return;
+
+	sync_tlb_flush_for_bbm_range(vma, addr, PAGE_SIZE);
 }
 
 /*
@@ -407,7 +412,7 @@ static int mfill_atomic_install_pte(pmd_t *dst_pmd,
 	 */
 	inc_mm_counter(dst_mm, mm_counter(folio));
 
-	mfill_sync_tlb(dst_vma, page_in_cache);
+	mfill_sync_tlb(dst_vma, dst_addr, page_in_cache);
 	set_pte_at(dst_mm, dst_addr, dst_pte, _dst_pte);
 
 	if (page_in_cache)
@@ -662,7 +667,7 @@ static int mfill_atomic_pte_zeropage(struct mfill_state *state)
 		goto out_unlock;
 	}
 
-	mfill_sync_tlb(dst_vma, false);
+	mfill_sync_tlb(dst_vma, dst_addr, false);
 	set_pte_at(dst_vma->vm_mm, dst_addr, dst_pte, _dst_pte);
 	update_mmu_cache(dst_vma, dst_addr, dst_pte);
 	ret = 0;
@@ -1345,6 +1350,7 @@ static long move_present_ptes(struct mm_struct *mm,
 			orig_dst_pte = pte_mkuffd(orig_dst_pte);
 		}
 
+		sync_tlb_flush_for_bbm_range(dst_vma, dst_addr, PAGE_SIZE);
 		set_pte_at(mm, dst_addr, dst_pte, orig_dst_pte);
 
 		src_addr += PAGE_SIZE;
@@ -1434,6 +1440,7 @@ static int move_swap_pte(struct mm_struct *mm, struct vm_area_struct *dst_vma,
 	/* Re-arm RWP on the moved swap entry if dst_vma is RWP-registered. */
 	if (userfaultfd_rwp(dst_vma))
 		orig_src_pte = pte_swp_mkuffd(orig_src_pte);
+	sync_tlb_flush_for_bbm_range(dst_vma, dst_addr, PAGE_SIZE);
 	set_pte_at(mm, dst_addr, dst_pte, orig_src_pte);
 	double_pt_unlock(dst_ptl, src_ptl);
 
@@ -1474,6 +1481,7 @@ static int move_zeropage_pte(struct mm_struct *mm,
 	}
 
 	ptep_clear_flush(src_vma, src_addr, src_pte);
+	sync_tlb_flush_for_bbm_range(dst_vma, dst_addr, PAGE_SIZE);
 	set_pte_at(mm, dst_addr, dst_pte, zero_pte);
 	double_pt_unlock(dst_ptl, src_ptl);
 
