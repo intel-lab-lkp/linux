@@ -91,3 +91,6 @@ obj-$(CONFIG_RISCV_SBI_MPXY_MBOX)	+= riscv-sbi-mpxy-mbox.o
 obj-$(CONFIG_AXIADO_MAILBOX)	+= axiado-mailbox.o
 
 obj-$(CONFIG_ZHIHE_A210_MBOX) += mailbox-a210.o
+
+obj-$(CONFIG_GOOGLE_MBA)	+= goog-mba.o
+CFLAGS_goog-mba.o		:= -I$(src)
