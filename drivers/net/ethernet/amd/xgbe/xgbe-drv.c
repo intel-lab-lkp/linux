@@ -2333,6 +2333,7 @@ read_again:
 
 		if (error || packet->errors) {
 			dev_kfree_skb(skb);
+			skb = NULL;
 			goto next_packet;
 		}
 
