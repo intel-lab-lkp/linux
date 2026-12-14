@@ -1356,6 +1356,11 @@ void intel_connector_debugfs_add(struct intel_connector *connector)
 				    connector, &i915_joiner_fops);
 	}
 
+	if (connector_type == DRM_MODE_CONNECTOR_DisplayPort && !connector->mst.dp) {
+		debugfs_create_bool("intel_msa_wa_enable", 0644, root,
+				    &intel_attached_dp(connector)->msa_wa_enable);
+	}
+
 	if (connector_type == DRM_MODE_CONNECTOR_DSI ||
 	    connector_type == DRM_MODE_CONNECTOR_eDP ||
 	    connector_type == DRM_MODE_CONNECTOR_DisplayPort ||
