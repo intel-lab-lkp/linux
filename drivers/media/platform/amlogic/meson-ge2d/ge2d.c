@@ -100,6 +100,7 @@ struct meson_ge2d {
 	struct mutex mutex;
 
 	struct ge2d_ctx *curr;
+	int irq;
 };
 
 #define FMT(_fourcc, _alpha, _depth, _map)		\
@@ -941,14 +942,6 @@ static int ge2d_probe(struct platform_device *pdev)
 	if (IS_ERR(ge2d->map))
 		return PTR_ERR(ge2d->map);
 
-	irq = platform_get_irq(pdev, 0);
-	ret = devm_request_irq(ge2d->dev, irq, ge2d_isr, 0,
-			       dev_name(ge2d->dev), ge2d);
-	if (ret < 0) {
-		dev_err(ge2d->dev, "failed to request irq\n");
-		return ret;
-	}
-
 	rst = devm_reset_control_get(ge2d->dev, NULL);
 	if (IS_ERR(rst)) {
 		dev_err(ge2d->dev, "failed to get core reset controller\n");
@@ -997,10 +990,21 @@ static int ge2d_probe(struct platform_device *pdev)
 		goto rel_vdev;
 	}
 
+	irq = platform_get_irq(pdev, 0);
+	if (irq < 0) {
+		ret = irq;
+		goto rel_m2m;
+	}
+
+	ret = request_irq(irq, ge2d_isr, 0, dev_name(ge2d->dev), ge2d);
+	if (ret)
+		goto rel_m2m;
+	ge2d->irq = irq;
+
 	ret = video_register_device(vfd, VFL_TYPE_VIDEO, -1);
 	if (ret) {
 		v4l2_err(&ge2d->v4l2_dev, "Failed to register video device\n");
-		goto rel_m2m;
+		goto rel_irq;
 	}
 
 	v4l2_info(&ge2d->v4l2_dev, "Registered %s as /dev/%s\n",
@@ -1008,6 +1012,8 @@ static int ge2d_probe(struct platform_device *pdev)
 
 	return 0;
 
+rel_irq:
+	free_irq(ge2d->irq, ge2d);
 rel_m2m:
 	v4l2_m2m_release(ge2d->m2m_dev);
 rel_vdev:
@@ -1025,6 +1031,7 @@ static void ge2d_remove(struct platform_device *pdev)
 	struct meson_ge2d *ge2d = platform_get_drvdata(pdev);
 
 	video_unregister_device(ge2d->vfd);
+	free_irq(ge2d->irq, ge2d);
 	v4l2_m2m_release(ge2d->m2m_dev);
 	v4l2_device_unregister(&ge2d->v4l2_dev);
 	clk_disable_unprepare(ge2d->clk);
