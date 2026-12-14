@@ -519,6 +519,10 @@ static void enable_audio_hblank_early(struct intel_encoder *encoder,
 
 	val = intel_de_read(display, AUD_CONFIG_BE);
 
+	/* Don't inherit the Hblank Early values of a previous modeset */
+	val &= ~(HBLANK_START_COUNT_MASK(cpu_transcoder) |
+		 NUMBER_SAMPLES_PER_LINE_MASK(cpu_transcoder));
+
 	if (DISPLAY_VER(display) == 11)
 		val |= HBLANK_EARLY_ENABLE_ICL(cpu_transcoder);
 	else if (DISPLAY_VER(display) >= 12)
@@ -528,7 +532,6 @@ static void enable_audio_hblank_early(struct intel_encoder *encoder,
 	    crtc_state->hw.adjusted_mode.hdisplay >= 3840 &&
 	    crtc_state->hw.adjusted_mode.vdisplay >= 2160) {
 		/* Get hblank early enable value required */
-		val &= ~HBLANK_START_COUNT_MASK(cpu_transcoder);
 		hblank_early_prog = calc_hblank_early_prog(encoder, crtc_state);
 		if (hblank_early_prog < 32)
 			val |= HBLANK_START_COUNT(cpu_transcoder, HBLANK_START_COUNT_32);
@@ -540,7 +543,6 @@ static void enable_audio_hblank_early(struct intel_encoder *encoder,
 			val |= HBLANK_START_COUNT(cpu_transcoder, HBLANK_START_COUNT_128);
 
 		/* Get samples room value required */
-		val &= ~NUMBER_SAMPLES_PER_LINE_MASK(cpu_transcoder);
 		samples_room = calc_samples_room(crtc_state);
 		if (samples_room < 3)
 			val |= NUMBER_SAMPLES_PER_LINE(cpu_transcoder, samples_room);
