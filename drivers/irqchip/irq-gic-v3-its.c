@@ -31,6 +31,7 @@
 #include <linux/percpu.h>
 #include <linux/set_memory.h>
 #include <linux/slab.h>
+#include <linux/suspend.h>
 #include <linux/syscore_ops.h>
 
 #include <linux/irqchip.h>
@@ -5075,13 +5076,100 @@ err:
 	return err;
 }
 
-static void its_restore_enable(void *data)
+static bool its_rd_lpi_bases_match(void __iomem *rbase, phys_addr_t pend_pa)
 {
-	struct its_node *its;
+	u64 prop = gicr_read_propbaser(rbase + GICR_PROPBASER);
+	u64 pend = gicr_read_pendbaser(rbase + GICR_PENDBASER);
+
+	return GICR_PROPBASER_ADDRESS(prop) == gic_rdists->prop_table_pa &&
+	       GICR_PENDBASER_ADDRESS(pend) == pend_pa &&
+	       (prop & GICR_PROPBASER_IDBITS_MASK) == LPI_NRBITS - 1;
+}
+
+static int its_restore_rd_lpis(int cpu)
+{
+	void __iomem *rbase = gic_data_rdist_cpu(cpu)->rd_base;
+	struct page *page = gic_data_rdist_cpu(cpu)->pend_page;
+	phys_addr_t pend_pa;
+	u32 ctlr;
 	int ret;
 
-	raw_spin_lock(&its_lock);
+	if (!rbase || !page)
+		return -ENODEV;
+
+	pend_pa = page_to_phys(page);
+	ctlr = readl_relaxed(rbase + GICR_CTLR);
+	if (ctlr & GICR_CTLR_ENABLE_LPIS) {
+		/* Leave a live pending table alone, including on RES1 RDs. */
+		if (its_rd_lpi_bases_match(rbase, pend_pa))
+			return 0;
+
+		writel_relaxed(ctlr & ~GICR_CTLR_ENABLE_LPIS, rbase + GICR_CTLR);
+		dsb(sy);
+	}
+
+	ret = its_rd_wait_for_rwp(rbase, cpu, "before restoring LPI tables");
+	if (ret)
+		return ret;
+	ctlr = readl_relaxed(rbase + GICR_CTLR);
+	if (ctlr & GICR_CTLR_ENABLE_LPIS)
+		return -EBUSY;
+
+	gic_flush_dcache_to_poc(page_address(page), LPI_PENDBASE_SZ);
+	its_rd_program_lpis(rbase, pend_pa);
+	if (!its_rd_lpi_bases_match(rbase, pend_pa))
+		return -EIO;
+
+	writel_relaxed(ctlr | GICR_CTLR_ENABLE_LPIS, rbase + GICR_CTLR);
+	dsb(sy);
+	if (!(readl_relaxed(rbase + GICR_CTLR) & GICR_CTLR_ENABLE_LPIS))
+		return -EIO;
+
+	return 0;
+}
+
+static void its_restore_lpis(void)
+{
+	struct its_node *its;
+	int cpu, ret;
+
+	if (!gic_rdists->prop_table_va)
+		panic("GICv3: no LPI property table in restored image\n");
+
 	list_for_each_entry(its, &its_nodes, entry) {
+		ret = its_force_quiescent(its->base);
+		if (ret)
+			panic("ITS@%pa: cannot quiesce for image restore: %d\n",
+			      &its->phys_base, ret);
+	}
+
+	/* The image can replace the contents without changing the address. */
+	gic_flush_dcache_to_poc(gic_rdists->prop_table_va, LPI_PROPBASE_SZ);
+
+	/* CPU hotplug skips RDs marked as already initialized in the image. */
+	for_each_possible_cpu(cpu) {
+		if (!(gic_data_rdist_cpu(cpu)->flags & RD_LOCAL_LPI_ENABLED))
+			continue;
+
+		ret = its_restore_rd_lpis(cpu);
+		if (ret)
+			panic("GICv3: CPU%d: cannot restore LPI tables: %d\n",
+			      cpu, ret);
+	}
+}
+
+static void its_restore_enable(void *data)
+{
+	bool restore_lpis = hibernation_syscore_restoring() &&
+		!(gic_rdists->flags & RDIST_FLAGS_RD_TABLES_PREALLOCATED);
+	struct its_node *its;
+
+	raw_spin_lock(&its_lock);
+	if (restore_lpis)
+		its_restore_lpis();
+
+	list_for_each_entry(its, &its_nodes, entry) {
+		struct its_collection *col = &its->collections[smp_processor_id()];
 		void __iomem *base;
 		int i;
 
@@ -5095,12 +5183,16 @@ static void its_restore_enable(void *data)
 		 *
 		 * Firmware resuming with the ITS enabled is terminally broken.
 		 */
-		WARN_ON(readl_relaxed(base + GITS_CTLR) & GITS_CTLR_ENABLE);
-		ret = its_force_quiescent(base);
-		if (ret) {
-			pr_err("ITS@%pa: failed to quiesce on resume: %d\n",
-			       &its->phys_base, ret);
-			continue;
+		if (!restore_lpis) {
+			int ret;
+
+			WARN_ON(readl_relaxed(base + GITS_CTLR) & GITS_CTLR_ENABLE);
+			ret = its_force_quiescent(base);
+			if (ret) {
+				pr_err("ITS@%pa: failed to quiesce on resume: %d\n",
+				       &its->phys_base, ret);
+				continue;
+			}
 		}
 
 		gits_write_cbaser(its->cbaser_save, base + GITS_CBASER);
@@ -5124,13 +5216,14 @@ static void its_restore_enable(void *data)
 		writel_relaxed(its->ctlr_save, base + GITS_CTLR);
 
 		/*
-		 * Reinit the collection if it's stored in the ITS. This is
-		 * indicated by the col_id being less than the HCC field.
-		 * CID < HCC as specified in the GIC v3 Documentation.
+		 * Only internal collections need MAPC. External mappings survive
+		 * in the restored table. Collections skipped for Cavium 23144
+		 * have no SYNC target and must not receive INVALL.
 		 */
-		if (its->collections[smp_processor_id()].col_id <
-		    GITS_TYPER_HCC(gic_read_typer(base + GITS_TYPER)))
+		if (col->col_id < GITS_TYPER_HCC(gic_read_typer(base + GITS_TYPER)))
 			its_cpu_init_collection(its);
+		else if (restore_lpis && col->target_address != ~0ULL && valid_col(col))
+			its_send_invall(its, col);
 	}
 	raw_spin_unlock(&its_lock);
 }
