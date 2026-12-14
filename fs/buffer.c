@@ -468,7 +468,7 @@ static void __remove_assoc_queue(struct mapping_metadata_bhs *mmb,
 	lockdep_assert_held(&mmb->lock);
 	list_del_init(&bh->b_assoc_buffers);
 	WARN_ON(!bh->b_mmb);
-	bh->b_mmb = NULL;
+	WRITE_ONCE(bh->b_mmb, NULL);
 }
 
 static void remove_assoc_queue(struct buffer_head *bh)
@@ -483,12 +483,12 @@ static void remove_assoc_queue(struct buffer_head *bh)
 	 * opportunistically acquire the lock and then recheck the bh
 	 * didn't move under us.
 	 */
-	while (bh->b_mmb) {
+	while (READ_ONCE(bh->b_mmb)) {
 		rcu_read_lock();
 		mmb = READ_ONCE(bh->b_mmb);
 		if (mmb) {
 			spin_lock(&mmb->lock);
-			if (bh->b_mmb == mmb)
+			if (READ_ONCE(bh->b_mmb) == mmb)
 				__remove_assoc_queue(mmb, bh);
 			spin_unlock(&mmb->lock);
 		}
@@ -545,7 +545,7 @@ int mmb_sync(struct mapping_metadata_bhs *mmb)
 		smp_mb();
 		if (buffer_dirty(bh) || buffer_locked(bh)) {
 			list_add(&bh->b_assoc_buffers, &tmp);
-			bh->b_mmb = mmb;
+			WRITE_ONCE(bh->b_mmb, mmb);
 			if (buffer_dirty(bh)) {
 				get_bh(bh);
 				spin_unlock(&mmb->lock);
@@ -583,7 +583,7 @@ int mmb_sync(struct mapping_metadata_bhs *mmb)
 		smp_mb();
 		if (buffer_dirty(bh)) {
 			list_add(&bh->b_assoc_buffers, &mmb->list);
-			bh->b_mmb = mmb;
+			WRITE_ONCE(bh->b_mmb, mmb);
 		}
 		spin_unlock(&mmb->lock);
 		wait_on_buffer(bh);
@@ -631,7 +631,7 @@ void mmb_mark_buffer_dirty(struct buffer_head *bh,
 	struct inode *inode = mmb->mapping->host;
 
 	mark_buffer_dirty(bh);
-	if (!bh->b_mmb) {
+	if (!READ_ONCE(bh->b_mmb)) {
 		spin_lock(&mmb->lock);
 		/*
 		 * For a corrupted filesystem with multiply claimed blocks this
