@@ -97,7 +97,7 @@ static int tpm2_key_encode(struct trusted_key_payload *payload,
 	return work1 - payload->blob;
 }
 
-#define TPM2_MAX_POLICY_COMMANDS	8
+#define TPM2_MAX_POLICY_COMMANDS	24
 #define TPM2_MAX_POLICY_PCR_BANKS	16
 #define TPM2_MAX_POLICY_PCR_SELECT	4
 
