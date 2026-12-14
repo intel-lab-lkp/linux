@@ -163,6 +163,8 @@ static void __iommu_group_set_domain_nofail(struct iommu_group *group,
 		group, new_domain, IOMMU_SET_DOMAIN_MUST_SUCCEED));
 }
 
+static int __iommu_group_alloc_blocking_domain(struct iommu_group *group);
+
 static int iommu_setup_default_domain(struct iommu_group *group,
 				      int target_type);
 static int iommu_create_device_direct_mappings(struct iommu_domain *domain,
@@ -513,6 +515,10 @@ static int iommu_init_device(struct device *dev)
 		goto err_free;
 	}
 
+#ifdef CONFIG_IOMMU_LIVEUPDATE
+	iommu_init_device_restored_data(dev);
+#endif
+
 	iommu_dev = ops->probe_device(dev);
 	if (IS_ERR(iommu_dev)) {
 		ret = PTR_ERR(iommu_dev);
@@ -577,7 +583,8 @@ static void iommu_deinit_device(struct device *dev)
 	 * Regardless, if a delayed attach never occurred, then the release
 	 * should still avoid touching any hardware configuration either.
 	 */
-	if (!dev->iommu->attach_deferred && ops->release_domain) {
+	if (!dev->iommu->attach_deferred && ops->release_domain &&
+	    !dev_iommu_restored_state(dev)) {
 		struct iommu_domain *release_domain = ops->release_domain;
 
 		/*
@@ -635,10 +642,38 @@ static bool iommu_group_liveupdate_reserved(struct iommu_group *group)
 	lockdep_assert_held(&group->mutex);
 	return group->liveupdate_reserved;
 }
+
+static int __iommu_group_reserve_liveupdate(struct iommu_group *group)
+{
+	lockdep_assert_held(&group->mutex);
+	if (group->liveupdate_reserved)
+		return -EBUSY;
+
+	if (!list_is_singular(&group->devices))
+		return -EOPNOTSUPP;
+
+	group->liveupdate_reserved = true;
+	return 0;
+}
+
+static void __iommu_group_unreserve_liveupdate(struct iommu_group *group)
+{
+	lockdep_assert_held(&group->mutex);
+	group->liveupdate_reserved = false;
+}
 #else
 static inline bool iommu_group_liveupdate_reserved(struct iommu_group *group)
 {
 	return false;
+}
+
+static inline int __iommu_group_reserve_liveupdate(struct iommu_group *group)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline void __iommu_group_unreserve_liveupdate(struct iommu_group *group)
+{
 }
 #endif
 
@@ -678,6 +713,16 @@ static int __iommu_probe_device(struct device *dev, struct list_head *group_list
 		ret = PTR_ERR(gdev);
 		goto err_put_group;
 	}
+
+	/*
+	 * A restored device keeps doing DMA through its preserved translation,
+	 * so it can't join an existing group: attaching the group's domain would
+	 * replace that translation, and failing the probe would leave it without
+	 * a group, so any driver could bind to it.
+	 */
+	if (dev_iommu_restored_state(dev) && group->default_domain)
+		panic("%s: restored device added to a group in use\n",
+		      dev_name(dev));
 
 	if (iommu_group_liveupdate_reserved(group)) {
 		ret = -EBUSY;
@@ -723,6 +768,9 @@ err_remove_gdev:
 err_free_gdev:
 	__iommu_group_free_device(group, gdev);
 err_put_group:
+	/* Without a group, any driver could bind to a restored device */
+	if (dev_iommu_restored_state(dev))
+		panic("%s: failed to probe restored device\n", dev_name(dev));
 	iommu_deinit_device(dev);
 	mutex_unlock(&group->mutex);
 	iommu_group_put(group);
@@ -748,6 +796,25 @@ int iommu_probe_device(struct device *dev)
 	return 0;
 }
 
+static void __iommu_group_remove_restored_device(struct iommu_group *group,
+						 struct device *dev)
+{
+	struct iommu_device_ser *device_ser;
+
+	lockdep_assert_held(&group->mutex);
+	device_ser = dev_iommu_restored_state(dev);
+	if (!device_ser)
+		return;
+
+	__iommu_group_unreserve_liveupdate(group);
+
+	if (!group->owner_cnt || group->owner != device_ser)
+		return;
+
+	group->owner_cnt = 0;
+	group->owner = NULL;
+}
+
 static void __iommu_group_free_device(struct iommu_group *group,
 				      struct group_device *grp_dev)
 {
@@ -759,13 +826,16 @@ static void __iommu_group_free_device(struct iommu_group *group,
 	trace_remove_device_from_group(group->id, dev);
 
 	/*
-	 * If the group has become empty then ownership must have been
-	 * released, and the current domain must be set back to NULL or
-	 * the default domain.
+	 * If the group has become empty then ownership must have been released,
+	 * and the current domain must be set back to NULL or the default
+	 * domain. A restored domain remains attached to the restored device on
+	 * removal.
 	 */
 	if (list_empty(&group->devices))
 		WARN_ON(group->owner_cnt ||
-			group->domain != group->default_domain);
+			(group->domain &&
+			 group->domain != group->default_domain &&
+			 !iommu_domain_restored_state(group->domain)));
 
 	kfree(grp_dev->name);
 	kfree(grp_dev);
@@ -778,6 +848,7 @@ static void __iommu_group_remove_device(struct device *dev)
 	struct group_device *device;
 
 	mutex_lock(&group->mutex);
+	__iommu_group_remove_restored_device(group, dev);
 	for_each_group_device(group, device) {
 		if (device->dev != dev)
 			continue;
@@ -3201,6 +3272,66 @@ int iommu_fwspec_add_ids(struct device *dev, const u32 *ids, int num_ids)
 }
 EXPORT_SYMBOL_GPL(iommu_fwspec_add_ids);
 
+static struct device *__iommu_group_restored_device(struct iommu_group *group)
+{
+	struct group_device *gdev;
+
+	for_each_group_device(group, gdev) {
+		if (dev_is_pci(gdev->dev) && dev_iommu_restored_state(gdev->dev))
+			return gdev->dev;
+	}
+
+	return NULL;
+}
+
+static int __iommu_device_restore_domain(struct device *dev)
+{
+	struct iommu_group *group = dev->iommu_group;
+	struct iommu_device_ser *device_ser;
+	struct iommu_domain *domain;
+	int ret;
+
+	lockdep_assert_held(&group->mutex);
+	if (group->domain)
+		return -EBUSY;
+
+	device_ser = dev_iommu_restored_state(dev);
+	if (!device_ser)
+		return -ENOENT;
+
+	/*
+	 * Ownership of groups with preserved devices is set during boot. These
+	 * will be reclaimed later by the entity (iommufd) that preserved them.
+	 * Claim ownership first so that even if the domain restoration fails,
+	 * no driver can bind to the device using default_domain.
+	 */
+	WARN_ON(group->owner);
+	group->owner = device_ser;
+	group->owner_cnt = 1;
+
+	/* A restored device must be the only device in its group */
+	ret = __iommu_group_reserve_liveupdate(group);
+	if (ret)
+		panic("%s: restored device shares its IOMMU group\n",
+		      dev_name(dev));
+
+	ret = __iommu_group_alloc_blocking_domain(group);
+	if (ret)
+		return ret;
+
+	/*
+	 * If attaching the restored domain fails below, the domain is not
+	 * leaked; it remains cached in domain_ser->restored_domain and will be
+	 * reused if the device is rescanned.
+	 */
+	domain = iommu_restore_domain(dev, device_ser);
+	if (IS_ERR(domain))
+		return PTR_ERR(domain);
+
+	/* The restored domain is attached with the restored device. */
+	return __iommu_group_set_domain(group, domain);
+}
+
 /**
  * iommu_setup_default_domain - Set the default_domain for the group
  * @group: Group to change
@@ -3217,9 +3348,10 @@ static int iommu_setup_default_domain(struct iommu_group *group,
 	struct iommu_domain *old_dom = group->default_domain;
 	struct group_device *gdev;
 	struct iommu_domain *dom;
+	struct device *dev;
 	bool direct_failed;
 	int req_type;
-	int ret;
+	int ret = 0;
 
 	lockdep_assert_held(&group->mutex);
 
@@ -3259,6 +3391,18 @@ static int iommu_setup_default_domain(struct iommu_group *group,
 
 	/* We must set default_domain early for __iommu_device_set_domain */
 	group->default_domain = dom;
+
+	/*
+	 * Preserved devices need to be attached to the restored domain. If the
+	 * restore fails, the group stays owned, so the default_domain is never
+	 * attached or used.
+	 */
+	dev = __iommu_group_restored_device(group);
+	if (dev) {
+		WARN_ON(__iommu_device_restore_domain(dev));
+		goto out_free_old;
+	}
+
 	if (!group->domain) {
 		/*
 		 * Drivers are not allowed to fail the first domain attach.
@@ -3629,14 +3773,10 @@ int iommu_group_reserve_liveupdate(struct iommu_group *group,
 	if (!group->owner_cnt || group->domain != domain)
 		return -EINVAL;
 
-	if (group->liveupdate_reserved || group->recovery_cnt)
+	if (group->recovery_cnt)
 		return -EBUSY;
 
-	if (!list_is_singular(&group->devices))
-		return -EOPNOTSUPP;
-
-	group->liveupdate_reserved = true;
-	return 0;
+	return __iommu_group_reserve_liveupdate(group);
 }
 
 /**
@@ -3646,7 +3786,7 @@ int iommu_group_reserve_liveupdate(struct iommu_group *group,
 void iommu_group_unreserve_liveupdate(struct iommu_group *group)
 {
 	guard(mutex)(&group->mutex);
-	group->liveupdate_reserved = false;
+	__iommu_group_unreserve_liveupdate(group);
 }
 #endif
 
@@ -4189,6 +4329,18 @@ int pci_dev_reset_iommu_prepare(struct pci_dev *pdev)
 
 	guard(mutex)(&group->mutex);
 
+	/*
+	 * A restored device keeps its preserved translation across the reset.
+	 * ATS is never enabled on a preserved device, so there is no device
+	 * TLB to protect, and the restored state doesn't change while the
+	 * device is present, so pci_dev_reset_iommu_done() skips it as well.
+	 *
+	 * This is checked under the group mutex because the state of a
+	 * preserved device is only freed after its group is unreserved.
+	 */
+	if (dev_iommu_restored_state(&pdev->dev))
+		return 0;
+
 	/* A preserved device must keep its translation until the kexec */
 	if (iommu_group_liveupdate_reserved(group))
 		return -EBUSY;
@@ -4303,6 +4455,9 @@ void pci_dev_reset_iommu_done(struct pci_dev *pdev)
 		return;
 
 	guard(mutex)(&group->mutex);
+
+	if (dev_iommu_restored_state(&pdev->dev))
+		return;
 
 	gdev = __dev_to_gdev(&pdev->dev);
 	if (WARN_ON(!gdev))
