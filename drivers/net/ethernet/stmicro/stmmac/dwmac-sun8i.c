@@ -324,7 +324,8 @@ static int sun8i_dwmac_dma_reset(void __iomem *ioaddr)
 static void sun8i_dwmac_dma_init(void __iomem *ioaddr,
 				 struct stmmac_dma_cfg *dma_cfg)
 {
-	writel(EMAC_RX_INT | EMAC_TX_INT, ioaddr + EMAC_INT_EN);
+	writel(EMAC_RX_INT | EMAC_TX_INT | EMAC_TX_UNDERFLOW_INT,
+	       ioaddr + EMAC_INT_EN);
 	writel(0x1FFFFFF, ioaddr + EMAC_INT_STA);
 }
 
@@ -493,12 +494,14 @@ static int sun8i_dwmac_dma_interrupt(struct stmmac_priv *priv,
 	if (v & EMAC_TX_BUF_UA_INT)
 		x->tx_process_stopped_irq++;
 
-	if (v & EMAC_TX_TIMEOUT_INT)
-		ret |= tx_hard_error;
-
 	if (v & EMAC_TX_UNDERFLOW_INT) {
-		ret |= tx_hard_error;
+		ret |= tx_hard_error_bump_tc;
 		x->tx_undeflow_irq++;
+	}
+
+	if (v & EMAC_TX_TIMEOUT_INT) {
+		ret &= ~tx_hard_error_bump_tc;
+		ret |= tx_hard_error;
 	}
 
 	if (v & EMAC_TX_EARLY_INT)
