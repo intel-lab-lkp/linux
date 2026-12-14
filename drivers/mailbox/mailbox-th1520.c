@@ -278,6 +278,10 @@ static irqreturn_t th1520_mbox_isr(int irq, void *p)
 static int th1520_mbox_send_data(struct mbox_chan *chan, void *data)
 {
 	struct th1520_mbox_con_priv *cp = chan->con_priv;
+	u32 dummy_data[7] = { 0 };
+
+	if (data == NULL)
+		data = &dummy_data;
 
 	th1520_mbox_chan_wr_data(cp, data, true);
 	th1520_mbox_chan_rmw(cp, TH_1520_MBOX_GEN, TH_1520_MBOX_GEN_RX_DATA, 0,
