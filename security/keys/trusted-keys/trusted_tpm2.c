@@ -289,11 +289,11 @@ static int tpm2_policy_verify(const struct tpm2_key_context *ctx)
 
 static int tpm2_key_decode(struct trusted_key_payload *payload,
 			   struct trusted_key_options *options,
-			   u8 **buf, unsigned int *blob_len)
+			   struct tpm2_policy *policy, u8 **buf,
+			   unsigned int *blob_len)
 {
 	struct trusted_key_tpm *private = options->private;
-	struct tpm2_policy policy = {};
-	struct tpm2_key_context ctx = { .policy = &policy };
+	struct tpm2_key_context ctx = { .policy = policy };
 	u8 *blob;
 	int ret;
 
@@ -302,13 +302,12 @@ static int tpm2_key_decode(struct trusted_key_payload *payload,
 	if (ret < 0)
 		return ret;
 
-	if (policy.count) {
+	if (policy->count) {
 		if (private->policyhandle)
 			return -EINVAL;
 		ret = tpm2_policy_verify(&ctx);
 		if (ret)
 			return ret;
-		return -EOPNOTSUPP;
 	}
 
 	if (ctx.priv_len + ctx.pub_len > MAX_BLOB_SIZE)
@@ -782,12 +781,38 @@ out:
 	return tpm_ret_to_err(rc);
 }
 
+static int tpm2_policy_replay(struct tpm_chip *chip, struct tpm_buf *buf,
+			      const struct tpm2_policy *policy, u32 handle)
+{
+	unsigned int i;
+	int rc;
+
+	for (i = 0; i < policy->count; i++) {
+		const struct tpm2_policy_cmd *cmd = &policy->cmds[i];
+
+		tpm_buf_reset(buf, TPM2_ST_NO_SESSIONS, cmd->code);
+		tpm_buf_append_u32(buf, handle);
+		if (cmd->code == TPM2_CC_POLICY_PCR) {
+			tpm_buf_append_u16(buf, policy->digest_size);
+			tpm_buf_append(buf, cmd->pcr_digest, policy->digest_size);
+		} else if (cmd->code == TPM2_CC_POLICY_COUNTER_TIMER) {
+			tpm_buf_append_u16(buf, cmd->len - 2 * sizeof(u16));
+		}
+		tpm_buf_append(buf, cmd->params, cmd->len);
+		rc = tpm_transmit_cmd(chip, buf, 0, "replaying TPMKey policy");
+		if (rc)
+			return rc;
+	}
+
+	return 0;
+}
 /**
  * tpm2_unseal_cmd() - execute a TPM2_Unseal command
  *
  * @chip: TPM chip to use
  * @payload: the key data in clear and encrypted form
  * @options: authentication values and other options
+ * @policy: verified TPMKey policy, if present
  * @blob_handle: blob handle
  *
  * Return: 0 on success
@@ -797,9 +822,11 @@ out:
 static int tpm2_unseal_cmd(struct tpm_chip *chip,
 			   struct trusted_key_payload *payload,
 			   struct trusted_key_options *options,
-			   u32 blob_handle)
+			   const struct tpm2_policy *policy, u32 blob_handle)
 {
 	struct trusted_key_tpm *private = options->private;
+	bool auth_value = policy->auth_mode == TPM2_POLICY_AUTH_VALUE;
+	u32 policy_handle = private->policyhandle;
 	struct tpm_buf *buf;
 	unsigned int min_len = payload->old_format ? MIN_KEY_SIZE : 1;
 	u8 blob_name[TPM2_MAX_NAME_SIZE];
@@ -809,54 +836,60 @@ static int tpm2_unseal_cmd(struct tpm_chip *chip,
 	u8 *data;
 	int rc;
 
-	if (IS_ENABLED(CONFIG_TCG_TPM2_HMAC)) {
+	if (IS_ENABLED(CONFIG_TCG_TPM2_HMAC) || auth_value) {
 		rc = tpm2_read_public(chip, blob_handle, blob_name);
 		if (rc < 0)
 			return rc;
 		blob_name_size = rc;
 	}
 
-	rc = tpm2_start_auth_session(chip);
-	if (rc)
-		return rc;
-
 	buf = kzalloc(TPM_BUFSIZE, GFP_KERNEL);
-	if (!buf) {
-		tpm2_end_auth_session(chip);
+	if (!buf)
 		return -ENOMEM;
+	tpm_buf_init(buf, TPM_BUFSIZE);
+
+	if (policy->count) {
+		rc = tpm2_start_policy_session(chip, auth_value, policy->hash_alg,
+					       &policy_handle);
+		if (rc)
+			goto out_free;
+		rc = tpm2_policy_replay(chip, buf, policy, policy_handle);
+		if (rc)
+			goto out_session;
 	}
 
-	tpm_buf_init(buf, TPM_BUFSIZE);
-	tpm_buf_reset(buf, TPM2_ST_SESSIONS, TPM2_CC_UNSEAL);
+	if (!auth_value) {
+		rc = tpm2_start_auth_session(chip);
+		if (rc)
+			goto out_session;
+	}
 
+	tpm_buf_reset(buf, TPM2_ST_SESSIONS, TPM2_CC_UNSEAL);
 	rc = tpm_buf_append_name(chip, buf, blob_handle, blob_name,
 				 blob_name_size);
 	if (rc)
-		goto out_free;
+		goto out_session;
 
-	if (!private->policyhandle) {
-		tpm_buf_append_hmac_session(chip, buf, TPM2_SA_ENCRYPT,
-					    private->blobauth,
+	if (auth_value || !policy_handle) {
+		u8 attrs = IS_ENABLED(CONFIG_TCG_TPM2_HMAC) ? TPM2_SA_ENCRYPT : 0;
+
+		tpm_buf_append_hmac_session(chip, buf, attrs, private->blobauth,
 					    private->blobauth_len);
 	} else {
-		/*
-		 * FIXME: The policy session was generated outside the
-		 * kernel so we don't known the nonce and thus can't
-		 * calculate a HMAC on it.  Therefore, the user can
-		 * only really use TPM2_PolicyPassword and we must
-		 * send down the plain text password, which could be
-		 * intercepted.  We can still encrypt the returned
-		 * key, but that's small comfort since the interposer
-		 * could repeat our actions with the exfiltrated
-		 * password.
-		 */
-		tpm_buf_append_u32(buf, 9 + private->blobauth_len);
-		tpm_buf_append_u32(buf, private->policyhandle);
-		tpm_buf_append_u16(buf, 0);
-		tpm_buf_append_u8(buf, 0);
-		tpm_buf_append_u16(buf, private->blobauth_len);
-		tpm_buf_append(buf, private->blobauth, private->blobauth_len);
+		unsigned int len = 0;
 
+		/* External sessions can use PolicyPassword as before. */
+		if (!policy->count || policy->auth_mode == TPM2_POLICY_AUTH_PASSWORD)
+			len = private->blobauth_len;
+
+		tpm_buf_append_u32(buf, 9 + len);
+		tpm_buf_append_u32(buf, policy_handle);
+		tpm_buf_append_u16(buf, 0);
+		tpm_buf_append_u8(buf, policy->count ? TPM2_SA_CONTINUE_SESSION : 0);
+		tpm_buf_append_u16(buf, len);
+		tpm_buf_append(buf, private->blobauth, len);
+
+		/* Keep the response encryption key independent of the authValue. */
 		if (tpm2_chip_auth(chip))
 			tpm_buf_append_hmac_session(chip, buf, TPM2_SA_ENCRYPT,
 						    NULL, 0);
@@ -864,10 +897,15 @@ static int tpm2_unseal_cmd(struct tpm_chip *chip,
 
 	rc = tpm_buf_fill_hmac_session(chip, buf);
 	if (rc)
-		goto out_free;
+		goto out_session;
 
 	rc = tpm_transmit_cmd(chip, buf, 6, "unsealing");
 	rc = tpm_buf_check_hmac_response(chip, buf, rc);
+out_session:
+	if (auth_value)
+		tpm2_end_auth_session(chip);
+	else if (policy->count)
+		tpm2_flush_context(chip, policy_handle);
 	if (rc)
 		goto out_free;
 
@@ -889,6 +927,7 @@ static int tpm2_unseal_cmd(struct tpm_chip *chip,
 	}
 	memcpy(payload->key, data, data_len);
 	payload->key_len = data_len;
+	payload->has_policy = policy->count != 0;
 
 out_free:
 	kfree_sensitive(buf);
@@ -911,11 +950,12 @@ int tpm2_unseal_trusted(struct tpm_chip *chip,
 	u8 *decoded __free(kfree) = NULL;
 	const u8 *blob = payload->blob;
 	unsigned int blob_len = payload->blob_len;
+	struct tpm2_policy policy = {};
 	u32 blob_handle;
 	int rc;
 
 	if (blob_len && blob[0] == (ASN1_CONS_BIT | ASN1_SEQ)) {
-		rc = tpm2_key_decode(payload, options, &decoded, &blob_len);
+		rc = tpm2_key_decode(payload, options, &policy, &decoded, &blob_len);
 		if (rc)
 			return rc;
 		blob = decoded;
@@ -929,7 +969,7 @@ int tpm2_unseal_trusted(struct tpm_chip *chip,
 
 	rc = tpm2_load_cmd(chip, payload, options, blob, blob_len, &blob_handle);
 	if (!rc) {
-		rc = tpm2_unseal_cmd(chip, payload, options, blob_handle);
+		rc = tpm2_unseal_cmd(chip, payload, options, &policy, blob_handle);
 		tpm2_flush_context(chip, blob_handle);
 	}
 	tpm_put_ops(chip);
