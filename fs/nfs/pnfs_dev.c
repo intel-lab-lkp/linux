@@ -148,6 +148,7 @@ nfs4_get_device_info(struct nfs_server *server,
 	 * Found new device, need to decode it and then add it to the
 	 * list of known devices for this mountpoint.
 	 */
+	pdev->pglen = pdev->mincount;
 	d = server->pnfs_curr_ld->alloc_deviceid_node(server, pdev,
 			gfp_flags);
 	if (d && pdev->nocache)
