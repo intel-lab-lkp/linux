@@ -42,11 +42,6 @@
 unsigned int pci_flags;
 EXPORT_SYMBOL_GPL(pci_flags);
 
-static struct mutex *pci_res_setup_lock(const struct pci_bus *bus)
-{
-	return &pci_find_host_bridge(bus)->res_setup_lock;
-}
-
 struct pci_dev_resource {
 	struct list_head list;
 	struct resource *res;
@@ -1677,25 +1672,24 @@ static void __pci_bridge_assign_resources(struct pci_dev *bridge,
 		pci_dev_res_free_list(add_list);
 }
 
-static void pci_bridge_release_resources(struct pci_bus *bus,
-					 struct resource *b_win)
+static int pci_bridge_release_resources(struct pci_bus *bus,
+					struct resource *b_win)
 {
 	struct pci_dev *dev = bus->self;
 	int idx, ret;
 
 	if (!resource_assigned(b_win))
-		return;
+		return 0;
 
 	idx = pci_resource_num(dev, b_win);
 
-	/* If there are children, release them all */
-	release_child_resources(b_win);
-
-	ret = pci_release_resource(dev, idx);
+	ret = pci_release_resource_tree(dev, idx, false);
 	if (ret)
-		return;
+		return ret;
 
 	pci_setup_one_bridge_window(dev, idx);
+
+	return 0;
 }
 
 enum release_type {
@@ -1707,12 +1701,13 @@ enum release_type {
  * Try to release PCI bridge resources from leaf bridge, so we can allocate
  * a larger window later.
  */
-static void pci_bus_release_bridge_resources(struct pci_bus *bus,
-					     struct resource *b_win,
-					     enum release_type rel_type)
+static int pci_bus_release_bridge_resources(struct pci_bus *bus,
+					    struct resource *b_win,
+					    enum release_type rel_type)
 {
 	struct pci_dev *dev;
 	bool is_leaf_bridge = true;
+	int ret = 0;
 
 	list_for_each_entry(dev, &bus->devices, bus_list) {
 		struct pci_bus *b = dev->subordinate;
@@ -1733,18 +1728,25 @@ static void pci_bus_release_bridge_resources(struct pci_bus *bus,
 			if (res->parent != b_win)
 				continue;
 
-			pci_bus_release_bridge_resources(b, res, rel_type);
+			if (pci_bus_release_bridge_resources(b, res, rel_type))
+				ret = -EBUSY;
 		}
 	}
 
+	/* A window above an unreleased window cannot be released either */
+	if (ret)
+		return ret;
+
 	if (pci_is_root_bus(bus))
-		return;
+		return 0;
 
 	if (bus->self->hdr_type != PCI_HEADER_TYPE_BRIDGE)
-		return;
+		return 0;
 
 	if ((rel_type == whole_subtree) || is_leaf_bridge)
-		pci_bridge_release_resources(bus, b_win);
+		return pci_bridge_release_resources(bus, b_win);
+
+	return 0;
 }
 
 static void pci_bus_dump_res(struct pci_bus *bus)
@@ -2522,8 +2524,8 @@ restore:
 		if (!resource_assigned(res))
 			continue;
 
-		release_child_resources(res);
-		pci_release_resource(dev, i);
+		/* Fixed resources too, so their windows can be restored */
+		pci_release_resource_tree(dev, i, true);
 	}
 
 	/* Restore parents before their children */
@@ -2532,6 +2534,14 @@ restore:
 		struct pci_dev *dev = dev_res->dev;
 
 		i = pci_resource_num(dev, res);
+
+		/*
+		 * pdev_assign_fixed_resources() may have requested a fixed
+		 * resource from further below directly in this window, so the
+		 * window stays in place.
+		 */
+		if (resource_assigned(res))
+			continue;
 
 		pci_dev_res_restore(dev_res);
 

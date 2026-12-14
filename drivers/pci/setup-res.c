@@ -18,6 +18,7 @@
 #include <linux/pci.h>
 #include <linux/errno.h>
 #include <linux/ioport.h>
+#include <linux/lockdep.h>
 #include <linux/cache.h>
 #include <linux/slab.h>
 #include "pci.h"
@@ -522,6 +523,118 @@ int pci_release_resource(struct pci_dev *dev, int resno)
 	return 0;
 }
 EXPORT_SYMBOL(pci_release_resource);
+
+/*
+ * Check whether @res of @dev can be released together with everything
+ * underneath it. Directly underneath @res, only resources of the devices
+ * on the subordinate bus of @dev, or behind transparent bridges on it, are
+ * allowed, and the same applies to each of them in turn. Anything else,
+ * such as a region requested by a driver or the BARs of enabled VFs, pins
+ * @res in place. So does an IORESOURCE_PCI_FIXED resource anywhere in the
+ * tree, unless @release_fixed is set.
+ */
+static bool pci_can_release_resource_tree(struct pci_dev *dev,
+					  struct resource *res,
+					  bool release_fixed)
+{
+	unsigned int children = 0, pci_children = 0;
+	struct pci_bus *bus = dev->subordinate;
+	struct pci_dev *child;
+	int resno = pci_resource_num(dev, res);
+	const char *res_name = pci_resource_name(dev, resno);
+	struct resource *r;
+
+	lockdep_assert_held_write(&resource_lock);
+
+	if (!release_fixed && (res->flags & IORESOURCE_PCI_FIXED)) {
+		pci_info(dev, "%s %pR: can't release; fixed resource\n",
+			 res_name, res);
+		return false;
+	}
+
+	resource_tree_for_each(res, r, true)
+		children++;
+
+	if (!children)
+		return true;
+
+	if (bus) {
+		pci_bus_for_each_window_resource(bus, res, child, r) {
+			pci_children++;
+			if (!pci_can_release_resource_tree(child, r,
+							   release_fixed))
+				return false;
+		}
+	}
+
+	if (children != pci_children) {
+		pci_info(dev, "%s %pR: can't release; contains resources in use\n",
+			 res_name, res);
+		return false;
+	}
+
+	return true;
+}
+
+static void __pci_release_resource_tree(struct pci_dev *dev,
+					struct resource *res)
+{
+	int resno = pci_resource_num(dev, res);
+	struct pci_bus *bus = dev->subordinate;
+	struct pci_dev *child;
+	struct resource *r;
+
+	lockdep_assert_held_write(&resource_lock);
+
+	if (bus) {
+		pci_bus_for_each_window_resource(bus, res, child, r)
+			__pci_release_resource_tree(child, r);
+	}
+
+	if (release_resource_locked(res)) {
+		const char *res_name = pci_resource_name(dev, resno);
+
+		pci_dbg(dev, "%s %pR: can't release\n", res_name, res);
+		return;
+	}
+
+	pci_resource_post_release(dev, resno);
+}
+
+/**
+ * pci_release_resource_tree - Release a PCI resource and its PCI descendants
+ * @dev: PCI device
+ * @resno: Resource number
+ * @release_fixed: Also release IORESOURCE_PCI_FIXED resources
+ *
+ * Release @resno of @dev and, recursively, the resources of the devices
+ * on the subordinate bus underneath it, including those behind transparent
+ * bridges. If anything else resides underneath, nothing is released.
+ *
+ * Context: The caller must hold the host bridge's res_setup_lock and
+ * pci_bus_sem. Takes resource_lock for writing.
+ *
+ * Return: 0 on success, or -EBUSY if @resno could not be released.
+ */
+int pci_release_resource_tree(struct pci_dev *dev, int resno,
+			      bool release_fixed)
+{
+	struct resource *res = pci_resource_n(dev, resno);
+
+	lockdep_assert_held(pci_res_setup_lock(dev->bus));
+
+	guard(write_lock)(&resource_lock);
+
+	if (!resource_assigned(res))
+		return 0;
+
+	if (!pci_can_release_resource_tree(dev, res, release_fixed))
+		return -EBUSY;
+
+	__pci_release_resource_tree(dev, res);
+
+	return 0;
+}
 
 int pci_enable_resources(struct pci_dev *dev, int mask)
 {

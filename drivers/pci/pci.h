@@ -376,6 +376,11 @@ bool pci_hp_spurious_link_change(struct pci_dev *pdev);
 extern struct rw_semaphore pci_bus_sem;
 extern struct mutex pci_slot_mutex;
 
+static inline struct mutex *pci_res_setup_lock(const struct pci_bus *bus)
+{
+	return &pci_find_host_bridge(bus)->res_setup_lock;
+}
+
 extern raw_spinlock_t pci_lock;
 
 extern unsigned int pci_pm_d3hot_delay;
@@ -607,6 +612,8 @@ struct resource *pbus_select_window(struct pci_bus *bus,
 				    const struct resource *res);
 void pci_reassigndev_resource_alignment(struct pci_dev *dev);
 void pci_disable_bridge_window(struct pci_dev *dev);
+int pci_release_resource_tree(struct pci_dev *dev, int resno,
+			      bool release_fixed);
 struct pci_bus *pci_bus_get(struct pci_bus *bus);
 void pci_bus_put(struct pci_bus *bus);
 
