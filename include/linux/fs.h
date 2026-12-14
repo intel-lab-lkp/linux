@@ -141,8 +141,7 @@ typedef int (dio_iodone_t)(struct kiocb *iocb, loff_t offset,
 /* Expect random access pattern */
 #define FMODE_RANDOM		((__force fmode_t)(1 << 12))
 
-/* Supports IOCB_HAS_METADATA */
-#define FMODE_HAS_METADATA	((__force fmode_t)(1 << 13))
+/* FMODE_* bit 13 */
 
 /* File is opened with O_PATH; almost nothing can be done with it */
 #define FMODE_PATH		((__force fmode_t)(1 << 14))
@@ -1999,6 +1998,8 @@ struct file_operations {
 #define FOP_DIR_EOF		((__force fop_flags_t)(1 << 9))
 /* Directory: parked at LLONG_MAX for callers that take 63-bit positions */
 #define FOP_DIR_EOF64		((__force fop_flags_t)(1 << 10))
+/* Supports IOCB_HAS_METADATA, ->read_iter/->write_iter validate it */
+#define FOP_HAS_METADATA	((__force fop_flags_t)(1 << 11))
 
 /* Wrap a directory iterator that needs exclusive inode access */
 int wrap_directory_iterator(struct file *, struct dir_context *,
