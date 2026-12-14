@@ -667,6 +667,8 @@ out_put:
  * @chip: TPM chip to use
  * @payload: the key data in clear and encrypted form
  * @options: authentication values and other options
+ * @blob: marshalled TPM2B_PRIVATE and TPM2B_PUBLIC
+ * @blob_len: length of the marshalled blob
  * @blob_handle: returned blob handle
  *
  * Return: 0 on success.
@@ -677,37 +679,19 @@ out_put:
 static int tpm2_load_cmd(struct tpm_chip *chip,
 			 struct trusted_key_payload *payload,
 			 struct trusted_key_options *options,
-			 u32 *blob_handle)
+			 const u8 *blob, unsigned int blob_len, u32 *blob_handle)
 {
-	u8 *blob_ref __free(kfree) = NULL;
 	struct trusted_key_tpm *private = options->private;
 	u8 parent_name[TPM2_MAX_NAME_SIZE];
 	struct tpm_buf *buf __free(kfree) = NULL;
 	u16 parent_name_size;
 	unsigned int private_len;
 	unsigned int public_len;
-	unsigned int blob_len;
 	u32 parent_handle;
 	bool flush_parent;
-	u8 *blob, *pub;
+	const u8 *pub;
 	int rc;
 	u32 attrs;
-
-	rc = tpm2_key_decode(payload, options, &blob, &blob_len);
-	if (rc) {
-		if (rc != -EBADMSG ||
-		    (payload->blob_len &&
-		     payload->blob[0] == (ASN1_CONS_BIT | ASN1_SEQ)))
-			return rc;
-
-		/* old form */
-		blob = payload->blob;
-		blob_len = payload->blob_len;
-		payload->old_format = 1;
-	} else {
-		/* Bind for cleanup: */
-		blob_ref = blob;
-	}
 
 	/* new format carries keyhandle but old format doesn't */
 	if (!private->keyhandle)
@@ -926,21 +910,30 @@ int tpm2_unseal_trusted(struct tpm_chip *chip,
 			struct trusted_key_payload *payload,
 			struct trusted_key_options *options)
 {
+	u8 *decoded __free(kfree) = NULL;
+	const u8 *blob = payload->blob;
+	unsigned int blob_len = payload->blob_len;
 	u32 blob_handle;
 	int rc;
+
+	if (blob_len && blob[0] == (ASN1_CONS_BIT | ASN1_SEQ)) {
+		rc = tpm2_key_decode(payload, options, &decoded, &blob_len);
+		if (rc)
+			return rc;
+		blob = decoded;
+	} else {
+		payload->old_format = 1;
+	}
 
 	rc = tpm_try_get_ops(chip);
 	if (rc)
 		return rc;
 
-	rc = tpm2_load_cmd(chip, payload, options, &blob_handle);
-	if (rc)
-		goto out;
-
-	rc = tpm2_unseal_cmd(chip, payload, options, blob_handle);
-	tpm2_flush_context(chip, blob_handle);
-
-out:
+	rc = tpm2_load_cmd(chip, payload, options, blob, blob_len, &blob_handle);
+	if (!rc) {
+		rc = tpm2_unseal_cmd(chip, payload, options, blob_handle);
+		tpm2_flush_context(chip, blob_handle);
+	}
 	tpm_put_ops(chip);
 	return tpm_ret_to_err(rc);
 }
