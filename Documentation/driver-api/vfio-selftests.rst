@@ -24,6 +24,24 @@ Running VFIO selftests requires a device bound to the ``vfio-pci`` driver.
 There are scripts in ``tools/testing/selftests/vfio/scripts/`` to help with
 setting one up.
 
+Kernel Configuration
+--------------------
+
+The kernel configuration options required to run VFIO selftests are listed in
+``tools/testing/selftests/vfio/config`` along with architecture-specific
+fragments (``config.x86_64``, ``config.aarch64``).
+
+To merge them into an existing ``.config``, run:
+
+.. code-block:: sh
+
+    scripts/kconfig/merge_config.sh .config \
+        tools/testing/selftests/vfio/config \
+        tools/testing/selftests/vfio/config.$(uname -m)
+
+Alternatively, ``make kselftest-merge`` merges the config fragments for all
+selftest targets, including VFIO.
+
 Picking a Device
 ----------------
 
