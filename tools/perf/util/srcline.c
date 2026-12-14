@@ -466,7 +466,8 @@ struct inline_node *dso__parse_addr_inlines(struct dso *dso, u64 addr,
 	return node;
 }
 
-void inline_node__clear_frames(struct inline_node *node)
+static void __inline_node__clear_frames(struct inline_node *node,
+					bool delete_annotations)
 {
 	struct inline_list *ilist, *tmp;
 
@@ -477,10 +478,19 @@ void inline_node__clear_frames(struct inline_node *node)
 		list_del_init(&ilist->list);
 		zfree_srcline(&ilist->srcline);
 		/* only the inlined symbols are owned by the list */
-		if (ilist->symbol && symbol__inlined(ilist->symbol))
-			symbol__delete(ilist->symbol);
+		if (ilist->symbol && symbol__inlined(ilist->symbol)) {
+			if (delete_annotations)
+				symbol__delete(ilist->symbol);
+			else
+				symbol__delete_unannotated(ilist->symbol);
+		}
 		free(ilist);
 	}
+}
+
+void inline_node__clear_frames(struct inline_node *node)
+{
+	__inline_node__clear_frames(node, /*delete_annotations=*/true);
 }
 
 void inline_node__delete(struct inline_node *node)
@@ -531,7 +541,8 @@ struct inline_node *inlines__tree_find(struct rb_root_cached *tree, u64 addr)
 	return NULL;
 }
 
-void inlines__tree_delete(struct rb_root_cached *tree)
+static void __inlines__tree_delete(struct rb_root_cached *tree,
+				   bool delete_annotations)
 {
 	struct inline_node *pos;
 	struct rb_node *next = rb_first_cached(tree);
@@ -540,6 +551,17 @@ void inlines__tree_delete(struct rb_root_cached *tree)
 		pos = rb_entry(next, struct inline_node, rb_node);
 		next = rb_next(&pos->rb_node);
 		rb_erase_cached(&pos->rb_node, tree);
-		inline_node__delete(pos);
+		__inline_node__clear_frames(pos, delete_annotations);
+		free(pos);
 	}
+}
+
+void inlines__tree_delete(struct rb_root_cached *tree)
+{
+	__inlines__tree_delete(tree, /*delete_annotations=*/true);
+}
+
+void inlines__tree_delete_unannotated(struct rb_root_cached *tree)
+{
+	__inlines__tree_delete(tree, /*delete_annotations=*/false);
 }

@@ -206,6 +206,36 @@ bool symbol__annotated(const struct symbol *sym)
 	return found;
 }
 
+bool inline_nodes__any_annotated(struct rb_root_cached *tree)
+{
+	struct rb_node *nd;
+	bool found = false;
+
+	if (!tree || RB_EMPTY_ROOT(&tree->rb_root) ||
+	    atomic_load_explicit(&nr_annotations, memory_order_acquire) == 0)
+		return false;
+
+	if (!down_read_trylock(annotations_lock()))
+		return true;
+
+	if (annotations) {
+		for (nd = rb_first_cached(tree); nd && !found; nd = rb_next(nd)) {
+			struct inline_node *node = rb_entry(nd, struct inline_node, rb_node);
+			struct inline_list *ilist;
+
+			list_for_each_entry(ilist, &node->val, list) {
+				if (ilist->symbol &&
+				    hashmap__find(annotations, (long)ilist->symbol, NULL)) {
+					found = true;
+					break;
+				}
+			}
+		}
+	}
+	up_read(annotations_lock());
+	return found;
+}
+
 bool symbols__any_annotated(struct symbol *const *syms, size_t cnt)
 {
 	bool found = false;

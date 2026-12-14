@@ -372,7 +372,6 @@ DECLARE_RC_STRUCT(dso) {
 	 */
 	enum dso_binary_type	symtab_type:8;
 	enum dso_binary_type	dbginfo_type:8;
-	enum dso_space_type	kernel:2;
 	enum dso_swap_type	needs_swap:2;
 	bool			is_kmod:1;
 	u8		 adjust_symbols:1;
@@ -389,6 +388,7 @@ DECLARE_RC_STRUCT(dso) {
 	_Atomic u8	 binary_type;
 	_Atomic bool	 bintype_searched;
 	_Atomic bool	 loaded;
+	_Atomic u8	 kernel;
 	/* Under the DSO lock. */
 	enum dso_lazy_names lazy_names;
 	u8		 rel;
@@ -631,12 +631,12 @@ static inline void dso__set_is_kmod(struct dso *dso)
 
 static inline enum dso_space_type dso__kernel(const struct dso *dso)
 {
-	return RC_CHK_ACCESS(dso)->kernel;
+	return atomic_load_explicit(&RC_CHK_ACCESS(dso)->kernel, memory_order_acquire);
 }
 
 static inline void dso__set_kernel(struct dso *dso, enum dso_space_type kernel)
 {
-	RC_CHK_ACCESS(dso)->kernel = kernel;
+	atomic_store_explicit(&RC_CHK_ACCESS(dso)->kernel, kernel, memory_order_release);
 }
 
 static inline enum dso_load_errno *dso__load_errno(struct dso *dso)
@@ -850,6 +850,15 @@ static inline bool dso__has_symbols(const struct dso *dso)
 	up_read(&symbols->lock);
 	return res;
 }
+
+static inline refcount_t *dso__refcnt(struct dso *dso)
+{
+	return &RC_CHK_ACCESS(dso)->refcnt;
+}
+
+bool dso__can_shrink_symbols(const struct dso *dso);
+bool dso__try_evict(struct dso *dso);
+size_t dso__shrink(struct dso *dso);
 
 char *dso__filename_with_chroot(const struct dso *dso, const char *filename);
 
