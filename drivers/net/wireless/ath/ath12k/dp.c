@@ -700,13 +700,18 @@ err:
 }
 
 void ath12k_dp_link_desc_cleanup(struct ath12k_base *ab,
-				 struct dp_link_desc_bank *desc_bank,
-				 struct dp_srng *ring)
+				 struct dp_link_desc_bank *desc_bank)
 {
 	ath12k_dp_link_desc_bank_free(ab, desc_bank);
 
-	ath12k_dp_srng_cleanup(ab, ring);
 	ath12k_dp_scatter_idle_link_desc_cleanup(ab);
+}
+
+static void ath12k_wbm_idle_ring_cleanup(struct ath12k_base *ab)
+{
+	struct ath12k_dp *dp = ath12k_ab_to_dp(ab);
+
+	ath12k_dp_srng_cleanup(ab, &dp->wbm_idle_ring);
 }
 
 static int ath12k_wbm_idle_ring_setup(struct ath12k_base *ab, u32 *n_link_desc)
@@ -1146,8 +1151,8 @@ static void ath12k_dp_cleanup(struct ath12k_base *ab)
 	if (!dp->ab)
 		return;
 
-	ath12k_dp_link_desc_cleanup(ab, dp->link_desc_banks,
-				    &dp->wbm_idle_ring);
+	ath12k_dp_link_desc_cleanup(ab, dp->link_desc_banks);
+	ath12k_wbm_idle_ring_cleanup(ab);
 
 	ath12k_dp_cc_cleanup(ab);
 	ath12k_dp_reoq_lut_cleanup(ab);
@@ -1560,7 +1565,7 @@ static int ath12k_dp_setup(struct ath12k_base *ab)
 					srng, n_link_desc);
 	if (ret) {
 		ath12k_warn(ab, "failed to setup link desc: %d\n", ret);
-		goto rhash_destroy;
+		goto fail_wbm_idle_ring_cleanup;
 	}
 
 	ret = ath12k_dp_cc_init(ab);
@@ -1632,8 +1637,9 @@ fail_hw_cc_cleanup:
 	ath12k_dp_cc_cleanup(ab);
 
 fail_link_desc_cleanup:
-	ath12k_dp_link_desc_cleanup(ab, dp->link_desc_banks,
-				    &dp->wbm_idle_ring);
+	ath12k_dp_link_desc_cleanup(ab, dp->link_desc_banks);
+fail_wbm_idle_ring_cleanup:
+	ath12k_wbm_idle_ring_cleanup(ab);
 rhash_destroy:
 	ath12k_dp_link_peer_rhash_tbl_destroy(dp);
 
