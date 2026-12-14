@@ -16,6 +16,8 @@
 
 #define pr_fmt(fmt)     "pseries-hotplug-cpu: " fmt
 
+#include <linux/cacheinfo.h>
+#include <linux/cpuhplock.h>
 #include <linux/kernel.h>
 #include <linux/interrupt.h>
 #include <linux/delay.h>
@@ -340,6 +342,8 @@ static void dlpar_clear_node_state(struct device_node *dn)
 
 	nthreads = len / sizeof(u32);
 
+	guard(cpus_read_lock)();
+
 	for (i = 0; i < nthreads; i++) {
 		thread = be32_to_cpu(intserv[i]);
 
@@ -349,6 +353,8 @@ static void dlpar_clear_node_state(struct device_node *dn)
 
 			if (WARN_ON_ONCE(cpu_online(cpu)))
 				break;
+
+			cacheinfo_invalidate_cpu(cpu);
 
 			/*
 			 * CPUs already offline before DLPAR removal may

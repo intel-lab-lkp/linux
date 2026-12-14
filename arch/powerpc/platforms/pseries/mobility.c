@@ -6,10 +6,11 @@
  * Copyright (C) 2010 IBM Corporation
  */
 
-
 #define pr_fmt(fmt) "mobility: " fmt
 
+#include <linux/cacheinfo.h>
 #include <linux/cpu.h>
+#include <linux/cpuhplock.h>
 #include <linux/kernel.h>
 #include <linux/kobject.h>
 #include <linux/nmi.h>
@@ -29,7 +30,6 @@
 #include "pseries.h"
 #include "vas.h"	/* vas_migration_handler() */
 #include "papr-hvpipe.h"	/* hvpipe_migration_handler() */
-#include "../../kernel/cacheinfo.h"
 
 static struct kobject *mobility_kobj;
 
@@ -367,20 +367,20 @@ void post_mobility_fixup(void)
 	 * We don't want CPUs to go online/offline while the device
 	 * tree is being updated.
 	 */
-	cpus_read_lock();
 
+	cpus_read_lock();
 	/*
 	 * It's common for the destination firmware to replace cache
 	 * nodes.  Release all of the cacheinfo hierarchy's references
 	 * before updating the device tree.
 	 */
-	cacheinfo_teardown();
+	cacheinfo_teardown_all();
 
 	rc = pseries_devicetree_update(MIGRATION_SCOPE);
 	if (rc)
 		pr_err("device tree update failed: %d\n", rc);
 
-	cacheinfo_rebuild();
+	cacheinfo_rebuild_all();
 
 	cpus_read_unlock();
 
