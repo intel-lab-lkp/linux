@@ -277,6 +277,9 @@ ip -net "$ns2" addr add dead:2::99/64 dev eth0 nodad
 ip -net "$ns2" route add default via 10.0.2.1
 ip -net "$ns2" route add default via dead:2::1
 
+# Keep ns2 an end host, it may inherit ip_forward=1 from init_net.
+ip netns exec "$ns2" sysctl -q net.ipv4.ip_forward=0
+
 test_ping() {
   local daddr4=$1
   local daddr6=$2
