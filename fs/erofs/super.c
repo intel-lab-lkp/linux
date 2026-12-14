@@ -916,6 +916,16 @@ static int erofs_fc_reconfigure(struct fs_context *fc)
 	if (new_sbi->domain_id)
 		erofs_info(sb, "ignoring reconfiguration for domain_id.");
 
+	/* The DAX mode is decided when the filesystem is mounted. */
+	if ((new_sbi->opt.mount_opt ^ sbi->opt.mount_opt) &
+	    (EROFS_MOUNT_DAX_ALWAYS | EROFS_MOUNT_DAX_NEVER)) {
+		erofs_info(sb, "ignoring reconfiguration for dax.");
+		new_sbi->opt.mount_opt &= ~(EROFS_MOUNT_DAX_ALWAYS |
+					    EROFS_MOUNT_DAX_NEVER);
+		new_sbi->opt.mount_opt |= sbi->opt.mount_opt &
+			(EROFS_MOUNT_DAX_ALWAYS | EROFS_MOUNT_DAX_NEVER);
+	}
+
 	if (test_opt(&new_sbi->opt, POSIX_ACL))
 		fc->sb_flags |= SB_POSIXACL;
 	else
