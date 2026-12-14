@@ -323,6 +323,14 @@ struct flow_dissector_key_ipsec {
 };
 
 /**
+ * struct flow_dissector_key_gtpu - GTP-U header key
+ * @teid: tunnel endpoint identifier of a GTP-U packet
+ */
+struct flow_dissector_key_gtpu {
+	__be32 teid;
+};
+
+/**
  * struct flow_dissector_key_cfm
  * @mdl_ver: maintenance domain level (mdl) and cfm protocol version
  * @opcode: code specifying a type of cfm protocol packet
@@ -376,6 +384,7 @@ enum flow_dissector_key_id {
 	FLOW_DISSECTOR_KEY_L2TPV3, /* struct flow_dissector_key_l2tpv3 */
 	FLOW_DISSECTOR_KEY_CFM, /* struct flow_dissector_key_cfm */
 	FLOW_DISSECTOR_KEY_IPSEC, /* struct flow_dissector_key_ipsec */
+	FLOW_DISSECTOR_KEY_GTPU, /* struct flow_dissector_key_gtpu */
 
 	FLOW_DISSECTOR_KEY_MAX,
 };
