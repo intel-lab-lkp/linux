@@ -3061,13 +3061,21 @@ static int process_arch(struct feat_fd *ff, void *data __maybe_unused)
 
 static int process_e_machine(struct feat_fd *ff, void *data __maybe_unused)
 {
+	u32 e_machine;
 	int ret;
 
-	ret = do_read_u32(ff, &ff->ph->env.e_machine);
+	ret = do_read_u32(ff, &e_machine);
+	if (ret)
+		return ret;
+	if (e_machine > UINT16_MAX)
+		return -EINVAL;
+
+	ret = do_read_u32(ff, &ff->ph->env.e_flags);
 	if (ret)
 		return ret;
 
-	return do_read_u32(ff, &ff->ph->env.e_flags);
+	atomic_store_explicit(&ff->ph->env.e_machine, e_machine, memory_order_release);
+	return 0;
 }
 
 static int process_tracing_data(struct feat_fd *ff __maybe_unused, void *data __maybe_unused)
