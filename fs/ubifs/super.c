@@ -875,6 +875,7 @@ static void free_wbufs(struct ubifs_info *c)
 
 	if (c->jheads) {
 		for (i = 0; i < c->jhead_cnt; i++) {
+			hrtimer_cancel(&c->jheads[i].wbuf.timer);
 			kfree(c->jheads[i].wbuf.buf);
 			kfree(c->jheads[i].wbuf.inodes);
 			kfree(c->jheads[i].log_hash);
@@ -1187,6 +1188,20 @@ static int check_free_space(struct ubifs_info *c)
 		return -ENOSPC;
 	}
 	return 0;
+}
+
+static void ubifs_stop_bgt(struct ubifs_info *c)
+{
+	int i;
+
+	if (c->jheads) {
+		for (i = 0; i < c->jhead_cnt; i++)
+			hrtimer_cancel(&c->jheads[i].wbuf.timer);
+	}
+	if (c->bgt) {
+		kthread_stop(c->bgt);
+		c->bgt = NULL;
+	}
 }
 
 /**
@@ -1570,16 +1585,18 @@ out_infos:
 	list_del(&c->infos_list);
 	spin_unlock(&ubifs_infos_lock);
 out_orphans:
+	ubifs_stop_bgt(c);
 	free_orphans(c);
 out_journal:
+	ubifs_stop_bgt(c);
 	destroy_journal(c);
 out_lpt:
+	ubifs_stop_bgt(c);
 	ubifs_lpt_free(c, 0);
 out_master:
+	ubifs_stop_bgt(c);
 	kfree(c->mst_node);
 	kfree(c->rcvrd_mst_node);
-	if (c->bgt)
-		kthread_stop(c->bgt);
 out_wbufs:
 	free_wbufs(c);
 out_cbuf:
