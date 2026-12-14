@@ -53,6 +53,9 @@ enum dc_status dpcd_get_tunneling_device_data(struct dc_link *link)
 	uint8_t dpcd_topology_data[DPCD_USB4_TOPOLOGY_ID_LEN] = {0};
 	uint8_t i = 0;
 
+	memset(&link->dpcd_caps.usb4_dp_tun_info, 0,
+	       sizeof(link->dpcd_caps.usb4_dp_tun_info));
+
 	status = core_link_read_dpcd(
 			link,
 			DP_TUNNELING_CAPABILITIES_SUPPORT,
@@ -107,7 +110,11 @@ enum dc_status dpcd_get_tunneling_device_data(struct dc_link *link)
 	for (i = 0; i < DPCD_USB4_TOPOLOGY_ID_LEN; i++)
 		link->dpcd_caps.usb4_dp_tun_info.usb4_topology_id[i] = dpcd_topology_data[i];
 
+	return DC_OK;
+
 err:
+	memset(&link->dpcd_caps.usb4_dp_tun_info, 0,
+	       sizeof(link->dpcd_caps.usb4_dp_tun_info));
 	return status;
 }
 

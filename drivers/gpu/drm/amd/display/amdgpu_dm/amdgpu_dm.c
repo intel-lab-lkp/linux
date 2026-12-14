@@ -5964,6 +5964,9 @@ STATIC_IFN_KUNIT int dm_update_crtc_state(struct amdgpu_display_manager *dm,
 		if (!dm_old_crtc_state->stream)
 			goto skip_modeset;
 
+		if (!new_crtc_state->enable)
+			dm_new_crtc_state->dpia_dsc_capped = false;
+
 		/* Unset freesync video if it was active before */
 		if (dm_old_crtc_state->freesync_config.state == VRR_STATE_ACTIVE_FIXED) {
 			dm_new_crtc_state->freesync_config.state = VRR_STATE_INACTIVE;
@@ -6544,6 +6547,104 @@ STATIC_IFN_KUNIT int add_affected_mst_dsc_crtcs(struct drm_atomic_commit *state,
 }
 EXPORT_IF_KUNIT(add_affected_mst_dsc_crtcs);
 
+/*
+ * Without USB4 bandwidth allocation, a USB4 DPIA link keeps its full DSC range
+ * unless another enabled DPIA link shares the same USB4 host router and root
+ * port. Lock all CRTCs whenever a commit performs a modeset or enters MST DSC
+ * pre-validation on a DPIA link so peer CRTC states can be inspected safely,
+ * and mark any surviving DPIA DSC stream whose shared-cap state flips so its
+ * stream and MST topology state are rebuilt through the normal modeset path.
+ */
+static int dm_update_dpia_dsc_streams(struct drm_device *dev,
+				      struct dc *dc,
+				      struct drm_atomic_commit *state)
+{
+	struct drm_crtc_state *old_crtc_state, *new_crtc_state;
+	struct drm_crtc *crtc;
+	bool modeset = false;
+	bool dpia_mst = false;
+	bool added = false;
+	int i, ret;
+
+	if (!dc_resource_is_dsc_encoding_supported(dc) ||
+	    !dc->res_pool || !dc->res_pool->usb4_dpia_count)
+		return 0;
+
+	for_each_oldnew_crtc_in_state(state, crtc, old_crtc_state, new_crtc_state, i) {
+		struct dm_crtc_state *dm_old = to_dm_crtc_state(old_crtc_state);
+
+		if (drm_atomic_crtc_needs_modeset(new_crtc_state) ||
+		    dm_old->dsc_force_changed) {
+			modeset = true;
+			break;
+		}
+
+		if ((new_crtc_state->color_mgmt_changed ||
+		     old_crtc_state->vrr_enabled != new_crtc_state->vrr_enabled) &&
+		    dm_old->stream && dm_old->stream->link &&
+		    dm_old->stream->link->ep_type == DISPLAY_ENDPOINT_USB4_DPIA &&
+		    dm_old->stream->link->type == dc_connection_mst_branch)
+			dpia_mst = true;
+	}
+
+	if (!modeset && !dpia_mst)
+		return 0;
+
+	drm_for_each_crtc(crtc, dev) {
+		ret = drm_modeset_lock(&crtc->mutex, state->acquire_ctx);
+		if (ret)
+			return ret;
+	}
+
+	if (!modeset)
+		return 0;
+
+	drm_for_each_crtc(crtc, dev) {
+		const struct drm_crtc_state *cur_state;
+		const struct dm_crtc_state *dm_cur;
+		const struct dc_link *link;
+		bool shared;
+
+		new_crtc_state = drm_atomic_get_new_crtc_state(state, crtc);
+		old_crtc_state = drm_atomic_get_old_crtc_state(state, crtc);
+		if (new_crtc_state &&
+		    (drm_atomic_crtc_needs_modeset(new_crtc_state) ||
+		     (old_crtc_state && to_dm_crtc_state(old_crtc_state)->dsc_force_changed)))
+			continue;
+
+		cur_state = new_crtc_state ? new_crtc_state : crtc->state;
+		dm_cur = to_dm_crtc_state(cur_state);
+		if (!dm_cur->stream ||
+		    (!dm_cur->stream->timing.flags.DSC && !dm_cur->dpia_dsc_capped))
+			continue;
+
+		link = amdgpu_dm_crtc_dpia_link(state, crtc, cur_state);
+		if (!link || READ_ONCE(link->dpia_bw_alloc_config.bw_alloc_enabled))
+			continue;
+
+		shared = amdgpu_dm_dpia_port_shared_active(dev, state, link);
+		if (dm_cur->dpia_dsc_capped == shared)
+			continue;
+
+		new_crtc_state = drm_atomic_get_crtc_state(state, crtc);
+		if (IS_ERR(new_crtc_state))
+			return PTR_ERR(new_crtc_state);
+
+		new_crtc_state->mode_changed = true;
+
+		ret = drm_atomic_add_affected_connectors(state, crtc);
+		if (ret)
+			return ret;
+
+		added = true;
+	}
+
+	if (added)
+		return drm_atomic_helper_check_modeset(dev, state);
+
+	return 0;
+}
+
 STATIC_IFN_KUNIT bool amdgpu_dm_crtc_mem_type_changed(struct drm_device *dev,
 						      struct drm_atomic_commit *state,
 						      struct drm_crtc_state *crtc_state)
@@ -6653,6 +6754,13 @@ STATIC_IFN_KUNIT int amdgpu_dm_atomic_check(struct drm_device *dev,
 				goto fail;
 			}
 		}
+	}
+
+	ret = dm_update_dpia_dsc_streams(dev, dc, state);
+	if (ret) {
+		drm_dbg_atomic(dev, "dm_update_dpia_dsc_streams() failed: %pe\n",
+			       ERR_PTR(ret));
+		goto fail;
 	}
 
 	if (dc_resource_is_dsc_encoding_supported(dc)) {

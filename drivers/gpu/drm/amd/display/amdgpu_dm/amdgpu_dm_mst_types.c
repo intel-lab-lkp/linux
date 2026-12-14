@@ -1340,11 +1340,20 @@ static int compute_mst_dsc_configs_for_link(struct drm_atomic_commit *state,
 	struct drm_connector_state *new_conn_state;
 	bool is_frl_endpoint_present;
 	uint32_t frl_conv_bw_in_kbps, frl_conv_dsc_bw_in_kbps;
+	bool dpia_bw_alloc = false;
+	bool dpia_shared = false;
 
 	memset(params, 0, sizeof(params));
 
 	if (IS_ERR(mst_state))
 		return PTR_ERR(mst_state);
+
+	if (dc_link->ep_type == DISPLAY_ENDPOINT_USB4_DPIA) {
+		dpia_bw_alloc = READ_ONCE(dc_link->dpia_bw_alloc_config.bw_alloc_enabled);
+		dpia_shared = !dpia_bw_alloc &&
+			amdgpu_dm_dpia_port_shared_active(state->dev, state,
+							  dc_link);
+	}
 
 	/* Set up params */
 	DRM_DEBUG_DRIVER("%s: MST_DSC Try to set up params from %d streams\n", __func__, dc_state->stream_count);
@@ -1386,19 +1395,16 @@ static int compute_mst_dsc_configs_for_link(struct drm_atomic_commit *state,
 		params[count].num_slices_v = aconnector->dsc_settings.dsc_num_slices_v;
 		params[count].bpp_overwrite = aconnector->dsc_settings.dsc_bits_per_pixel;
 		params[count].compression_possible = stream->sink->dsc_caps.dsc_dec_caps.is_dsc_supported;
-		if (params[count].compression_possible &&
-		    dc_link->ep_type == DISPLAY_ENDPOINT_USB4_DPIA &&
-		    dc_link->dpia_bw_alloc_config.bw_alloc_enabled)
+		if (params[count].compression_possible && dpia_bw_alloc)
 			params[count].clock_force_enable = DSC_CLK_FORCE_ENABLE;
 
 		dc_dsc_get_policy_for_timing(params[count].timing, 0, &dsc_policy, dc_link_get_highest_encoding_format(stream->link));
 		min_target_bpp_x16 = dsc_policy.min_target_bpp * 16;
 		max_target_bpp_x16 = dsc_policy.max_target_bpp * 16;
-		if (dc_link->ep_type == DISPLAY_ENDPOINT_USB4_DPIA) {
+		if (dpia_bw_alloc || dpia_shared)
 			max_target_bpp_x16 = min_t(u32, max_target_bpp_x16, 8 * 16);
-			if (dc_link->dpia_bw_alloc_config.bw_alloc_enabled)
-				max_target_bpp_x16 = min_target_bpp_x16;
-		}
+		if (dpia_bw_alloc)
+			max_target_bpp_x16 = min_target_bpp_x16;
 		is_frl_endpoint_present = get_conv_frl_bw(aconnector, &frl_conv_bw_in_kbps, &frl_conv_dsc_bw_in_kbps);
 		if (stream->sink->dsc_caps.dsc_dec_caps.is_dsc_supported &&
 				is_frl_endpoint_present &&
@@ -1505,6 +1511,24 @@ static int compute_mst_dsc_configs_for_link(struct drm_atomic_commit *state,
 
 	set_dsc_configs_from_fairness_vars(params, vars, count, k);
 
+	for (i = 0; i < count; i++) {
+		struct drm_crtc_state *crtc_state;
+
+		if (!params[i].aconnector)
+			continue;
+
+		new_conn_state = drm_atomic_get_new_connector_state(state,
+								    &params[i].aconnector->base);
+		if (!new_conn_state || !new_conn_state->crtc)
+			continue;
+
+		crtc_state = drm_atomic_get_new_crtc_state(state,
+							   new_conn_state->crtc);
+		if (crtc_state)
+			to_dm_crtc_state(crtc_state)->dpia_dsc_capped =
+				params[i].timing->flags.DSC && dpia_shared;
+	}
+
 	return 0;
 }
 
@@ -1581,7 +1605,8 @@ STATIC_IFN_KUNIT bool is_dsc_need_re_compute(
 		if (IS_ERR(new_crtc_state))
 			continue;
 
-		if (new_crtc_state->enable && new_crtc_state->active) {
+		if (new_crtc_state->enable &&
+		    (new_crtc_state->active || new_crtc_state->mode_changed)) {
 			if (new_crtc_state->mode_changed || new_crtc_state->active_changed ||
 					new_crtc_state->connectors_changed) {
 				DRM_DEBUG_DRIVER("%s:%d MST_DSC dsc recompute required."

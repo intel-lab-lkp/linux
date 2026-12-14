@@ -1130,6 +1130,7 @@ struct dm_crtc_state {
 	bool freesync_vrr_info_changed;
 
 	bool mode_changed_independent_from_dsc;
+	bool dpia_dsc_capped;
 	bool dsc_force_changed;
 	bool vrr_supported;
 	struct mod_freesync_config freesync_config;
@@ -1443,5 +1444,15 @@ int fill_dc_plane_attributes(struct amdgpu_device *adev, struct dc_plane_state *
 			     struct drm_plane_state *plane_state,
 			     struct drm_crtc_state *crtc_state);
 #endif
+
+bool amdgpu_dm_dpia_links_share_usb4_port(const struct dc_link *a,
+					  const struct dc_link *b);
+const struct dc_link *
+amdgpu_dm_crtc_dpia_link(struct drm_atomic_commit *state,
+			 struct drm_crtc *crtc,
+			 const struct drm_crtc_state *crtc_state);
+bool amdgpu_dm_dpia_port_shared_active(struct drm_device *dev,
+				       struct drm_atomic_commit *state,
+				       const struct dc_link *link);
 
 #endif /* __AMDGPU_DM_H__ */

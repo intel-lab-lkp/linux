@@ -1170,6 +1170,122 @@ bool amdgpu_dm_is_freesync_video_mode(const struct drm_display_mode *mode,
 }
 EXPORT_IF_KUNIT(amdgpu_dm_is_freesync_video_mode);
 
+/*
+ * Two USB4 DPIA links contend for tunnel bandwidth only when they sit on the
+ * same USB4 host router and root downstream port. Separate host routers never
+ * share a 40 Gbps root link; on a multi-port host router, separate root ports
+ * report distinct non-zero usb4_topology_id[0] values when DP tunneling is
+ * active. Fail closed to true when tunneling topology data is absent.
+ */
+bool amdgpu_dm_dpia_links_share_usb4_port(const struct dc_link *a,
+					  const struct dc_link *b)
+{
+	struct dpcd_usb4_dp_tunneling_info ta, tb;
+	unsigned int hr_a, hr_b;
+
+	if (!a || !b || a == b ||
+	    a->ep_type != DISPLAY_ENDPOINT_USB4_DPIA ||
+	    b->ep_type != DISPLAY_ENDPOINT_USB4_DPIA)
+		return false;
+
+	if (a->ctx && b->ctx && a->ctx->dc && a->ctx->dc == b->ctx->dc &&
+	    a->ctx->dc->caps.num_of_dpias_per_host_router &&
+	    dc_get_host_router_index(a, &hr_a) &&
+	    dc_get_host_router_index(b, &hr_b) &&
+	    hr_a != hr_b)
+		return false;
+
+	if (a->ctx && a->ctx->driver_context) {
+		struct amdgpu_device *adev = a->ctx->driver_context;
+
+		scoped_guard(mutex, &adev->dm.dc_lock) {
+			ta = a->dpcd_caps.usb4_dp_tun_info;
+			tb = b->dpcd_caps.usb4_dp_tun_info;
+		}
+	} else {
+		ta = a->dpcd_caps.usb4_dp_tun_info;
+		tb = b->dpcd_caps.usb4_dp_tun_info;
+	}
+
+	if (ta.dp_tun_cap.bits.dp_tunneling &&
+	    tb.dp_tun_cap.bits.dp_tunneling &&
+	    ta.usb4_topology_id[0] && tb.usb4_topology_id[0] &&
+	    ta.usb4_topology_id[0] != tb.usb4_topology_id[0])
+		return false;
+
+	return true;
+}
+
+const struct dc_link *
+amdgpu_dm_crtc_dpia_link(struct drm_atomic_commit *state,
+			 struct drm_crtc *crtc,
+			 const struct drm_crtc_state *crtc_state)
+{
+	const struct dc_stream_state *stream;
+	const struct dc_link *link;
+
+	if (!crtc_state || !crtc_state->enable || !crtc_state->connector_mask)
+		return NULL;
+
+	if (state) {
+		struct drm_connector *conn;
+		struct drm_connector_state *conn_state;
+		int i;
+
+		for_each_new_connector_in_state(state, conn, conn_state, i) {
+			struct amdgpu_dm_connector *aconn;
+
+			if (conn_state->crtc != crtc)
+				continue;
+
+			if (conn->connector_type == DRM_MODE_CONNECTOR_WRITEBACK)
+				return NULL;
+
+			aconn = to_amdgpu_dm_connector(conn);
+			link = aconn->mst_root ?
+				aconn->mst_root->dc_link : aconn->dc_link;
+			return (link && link->ep_type == DISPLAY_ENDPOINT_USB4_DPIA) ?
+				link : NULL;
+		}
+	}
+
+	stream = to_dm_crtc_state(crtc_state)->stream;
+	if (!stream && crtc->state)
+		stream = to_dm_crtc_state(crtc->state)->stream;
+
+	link = stream ? stream->link : NULL;
+	return (link && link->ep_type == DISPLAY_ENDPOINT_USB4_DPIA) ? link : NULL;
+}
+
+bool amdgpu_dm_dpia_port_shared_active(struct drm_device *dev,
+				       struct drm_atomic_commit *state,
+				       const struct dc_link *link)
+{
+	struct drm_crtc *crtc;
+
+	if (!dev || !state || !link ||
+	    link->ep_type != DISPLAY_ENDPOINT_USB4_DPIA)
+		return false;
+
+	drm_for_each_crtc(crtc, dev) {
+		const struct drm_crtc_state *crtc_state;
+		const struct dc_link *other;
+
+		crtc_state = drm_atomic_get_new_crtc_state(state, crtc);
+		if (!crtc_state) {
+			if (drm_WARN_ON_ONCE(dev, !drm_modeset_is_locked(&crtc->mutex)))
+				return true;
+			crtc_state = crtc->state;
+		}
+
+		other = amdgpu_dm_crtc_dpia_link(state, crtc, crtc_state);
+		if (amdgpu_dm_dpia_links_share_usb4_port(link, other))
+			return true;
+	}
+
+	return false;
+}
+
 #if defined(CONFIG_DRM_AMD_DC_FP)
 static void update_dsc_caps(struct amdgpu_dm_connector *aconnector,
 			    struct dc_sink *sink, struct dc_stream_state *stream,
@@ -1271,8 +1387,10 @@ static void apply_dsc_policy_for_edp(struct amdgpu_dm_connector *aconnector,
 }
 
 static void apply_dsc_policy_for_stream(struct amdgpu_dm_connector *aconnector,
-					struct dc_sink *sink, struct dc_stream_state *stream,
-					struct dsc_dec_dpcd_caps *dsc_caps)
+					struct dc_sink *sink,
+					struct dc_stream_state *stream,
+					struct dsc_dec_dpcd_caps *dsc_caps,
+					const struct dm_connector_state *dm_state)
 {
 	struct drm_connector *drm_connector = &aconnector->base;
 	u32 link_bandwidth_kbps;
@@ -1286,6 +1404,7 @@ static void apply_dsc_policy_for_stream(struct amdgpu_dm_connector *aconnector,
 	u32 max_dsc_target_bpp_limit_override =
 		drm_connector->display_info.max_dsc_bpp;
 	struct dc_dsc_config_options dsc_options = {0};
+	bool dpia_shared_cap = false;
 
 	if (!aconnector->dc_link)
 		return;
@@ -1297,8 +1416,21 @@ static void apply_dsc_policy_for_stream(struct amdgpu_dm_connector *aconnector,
 							dc_link_get_link_cap(aconnector->dc_link));
 
 	if (aconnector->dc_link->ep_type == DISPLAY_ENDPOINT_USB4_DPIA) {
-		dsc_options.max_target_bpp_limit_override_x16 = 8 * 16;
-		if (aconnector->dc_link->dpia_bw_alloc_config.bw_alloc_enabled)
+		bool bw_alloc =
+			READ_ONCE(aconnector->dc_link->dpia_bw_alloc_config.bw_alloc_enabled);
+		struct drm_atomic_commit *state =
+			dm_state ? dm_state->base.state : NULL;
+
+		dpia_shared_cap = !bw_alloc &&
+			amdgpu_dm_dpia_port_shared_active(drm_connector->dev,
+							  state,
+							  aconnector->dc_link);
+		if (bw_alloc || dpia_shared_cap) {
+			if (!dsc_options.max_target_bpp_limit_override_x16 ||
+			    dsc_options.max_target_bpp_limit_override_x16 > 8 * 16)
+				dsc_options.max_target_bpp_limit_override_x16 = 8 * 16;
+		}
+		if (bw_alloc)
 			dsc_options.force_dsc_when_not_needed = true;
 	}
 
@@ -1399,6 +1531,16 @@ static void apply_dsc_policy_for_stream(struct amdgpu_dm_connector *aconnector,
 
 	if (stream->timing.flags.DSC && aconnector->dsc_settings.dsc_bits_per_pixel)
 		stream->timing.dsc_cfg.bits_per_pixel = aconnector->dsc_settings.dsc_bits_per_pixel;
+
+	if (dm_state && dm_state->base.state && dm_state->base.crtc) {
+		struct drm_crtc_state *crtc_state =
+			drm_atomic_get_new_crtc_state(dm_state->base.state,
+						      dm_state->base.crtc);
+
+		if (crtc_state)
+			to_dm_crtc_state(crtc_state)->dpia_dsc_capped =
+				stream->timing.flags.DSC && dpia_shared_cap;
+	}
 }
 #endif
 
@@ -1667,10 +1809,19 @@ create_stream_for_sink(struct drm_connector *connector,
 	}
 
 #if defined(CONFIG_DRM_AMD_DC_FP)
+	if (dm_state && dm_state->base.state && dm_state->base.crtc) {
+		struct drm_crtc_state *crtc_state =
+			drm_atomic_get_new_crtc_state(dm_state->base.state,
+						      dm_state->base.crtc);
+
+		if (crtc_state)
+			to_dm_crtc_state(crtc_state)->dpia_dsc_capped = false;
+	}
 	/* SST DSC determination policy */
 	update_dsc_caps(aconnector, sink, stream, &dsc_caps);
 	if (aconnector->dsc_settings.dsc_force_enable != DSC_CLK_FORCE_DISABLE && dsc_caps.is_dsc_supported)
-		apply_dsc_policy_for_stream(aconnector, sink, stream, &dsc_caps);
+		apply_dsc_policy_for_stream(aconnector, sink, stream, &dsc_caps,
+					    dm_state);
 #endif
 
 	amdgpu_dm_update_stream_scaling_settings(dev, &mode, dm_state, stream);

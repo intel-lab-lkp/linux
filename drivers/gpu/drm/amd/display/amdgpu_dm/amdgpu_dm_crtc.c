@@ -541,6 +541,7 @@ STATIC_IFN_KUNIT struct drm_crtc_state *amdgpu_dm_crtc_duplicate_state(struct dr
 	state->crc_skip_count = cur->crc_skip_count;
 	state->mpo_requested = cur->mpo_requested;
 	state->cursor_mode = cur->cursor_mode;
+	state->dpia_dsc_capped = cur->dpia_dsc_capped;
 	/* TODO Duplicate dc_stream after objects are stream object is flattened */
 
 	return &state->base;

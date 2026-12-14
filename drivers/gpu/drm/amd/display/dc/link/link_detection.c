@@ -500,6 +500,8 @@ static void link_disconnect_sink(struct dc_link *link)
 	}
 
 	link->dpcd_sink_count = 0;
+	memset(&link->dpcd_caps.usb4_dp_tun_info, 0,
+	       sizeof(link->dpcd_caps.usb4_dp_tun_info));
 	//link->dpcd_caps.dpcd_rev.raw = 0;
 }
 
