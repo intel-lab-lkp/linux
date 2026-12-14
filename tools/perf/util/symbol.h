@@ -163,9 +163,26 @@ struct symbols {
 };
 
 void symbol__delete(struct symbol *sym);
+void symbol__delete_unannotated(struct symbol *sym);
 void symbols__init(struct symbols *symbols);
 void symbols__exit(struct symbols *symbols);
 void symbols__delete(struct symbols *symbols);
+/*
+ * Delete all symbols under @symbols->lock (without blocking if contended) when
+ * none have entries in the annotations hashmap.
+ *
+ * Locking & lifetime:
+ * - Callers must externally guarantee that no borrowed struct symbol pointers
+ *   or concurrent symbol__annotation() calls exist (for example, the owning
+ *   struct dso has refcnt == 1 under write-locked dsos->lock).
+ * - @pre_delete(@ctx), if non-NULL, runs while @symbols->lock is write-held
+ *   and must not re-enter symbols__* helpers or acquire dso__lock() (which
+ *   would invert dso__named_symbols()'s lock order).
+ * - If @symbols->cnt == 0, @pre_delete(@ctx) still runs and true is returned.
+ */
+bool symbols__try_delete_unannotated(struct symbols *symbols,
+				     void (*pre_delete)(void *ctx), void *ctx);
+size_t symbols__shrink(struct symbols *symbols);
 void symbols__sort_read_lock(struct symbols *symbols) __acquires_shared(&symbols->lock);
 
 /* Pairs with the release in symbol__set_loaded_name(). */

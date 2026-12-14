@@ -247,11 +247,13 @@ void symbols__init(struct symbols *symbols)
 	symbols->allocated = 0;
 }
 
-static void symbols__delete_locked(struct symbols *symbols)
+static void __symbol__delete(struct symbol *sym, bool delete_annotation);
+
+static void symbols__delete_locked(struct symbols *symbols, bool delete_annotations)
 	__must_hold(&symbols->lock)
 {
 	for (unsigned int i = 0; i < symbols->cnt; i++)
-		symbol__delete(symbols->symbols[i]);
+		__symbol__delete(symbols->symbols[i], delete_annotations);
 
 	zfree(&symbols->symbols);
 	zfree(&symbols->symbols_by_name);
@@ -264,7 +266,7 @@ static void symbols__delete_locked(struct symbols *symbols)
 void symbols__delete(struct symbols *symbols)
 {
 	down_write(&symbols->lock);
-	symbols__delete_locked(symbols);
+	symbols__delete_locked(symbols, /*delete_annotations=*/true);
 	up_write(&symbols->lock);
 }
 
@@ -272,6 +274,69 @@ void symbols__exit(struct symbols *symbols)
 {
 	symbols__delete(symbols);
 	exit_rwsem(&symbols->lock);
+}
+
+bool symbols__try_delete_unannotated(struct symbols *symbols,
+				     void (*pre_delete)(void *ctx), void *ctx)
+{
+	if (!down_write_trylock(&symbols->lock))
+		return false;
+
+	if (symbols__any_annotated(symbols->symbols, symbols->cnt)) {
+		up_write(&symbols->lock);
+		return false;
+	}
+
+	if (pre_delete)
+		pre_delete(ctx);
+
+	symbols__delete_locked(symbols, /*delete_annotations=*/false);
+	up_write(&symbols->lock);
+	return true;
+}
+
+/*
+ * Reclaim auxiliary memory from @symbols without blocking on @symbols->lock or
+ * freeing live symbol entries (whose lifetimes are owned by the containing
+ * struct dso):
+ * - Free the secondary name-sorted index (@symbols_by_name), which is
+ *   rebuilt on demand by dso__sort_by_name().
+ * - Trim unused over-allocated tail capacity in @symbols->symbols.
+ *
+ * Returns the number of buffers reclaimed/shrunk.
+ */
+size_t symbols__shrink(struct symbols *symbols)
+{
+	size_t freed = 0;
+
+	if (!down_write_trylock(&symbols->lock))
+		return 0;
+
+	if (symbols->symbols_by_name) {
+		zfree(&symbols->symbols_by_name);
+		freed++;
+	}
+
+	if (symbols->cnt == 0) {
+		if (symbols->allocated > 0) {
+			zfree(&symbols->symbols);
+			symbols->sorted_cnt = 0;
+			symbols->sorted_tail_cnt = 0;
+			symbols->allocated = 0;
+			freed++;
+		}
+	} else if (symbols->cnt < symbols->allocated) {
+		struct symbol **shrunk = realloc(symbols->symbols,
+						 symbols->cnt * sizeof(struct symbol *));
+		if (shrunk) {
+			symbols->symbols = shrunk;
+			symbols->allocated = symbols->cnt;
+			freed++;
+		}
+	}
+
+	up_write(&symbols->lock);
+	return freed;
 }
 
 /*
@@ -735,15 +800,26 @@ void symbol__set_unknown_name(struct symbol *sym)
 	symbol__set_loaded_name(sym, (char *)unknown_name);
 }
 
-void symbol__delete(struct symbol *sym)
+static void __symbol__delete(struct symbol *sym, bool delete_annotation)
 {
 	if (!sym)
 		return;
 	if (atomic_load_explicit(&sym->flags, memory_order_relaxed) &
 	    SYMBOL_FLAG_NAME_ALLOCATED)
 		free(sym->name);
-	symbol__annotation_delete(sym);
+	if (delete_annotation)
+		symbol__annotation_delete(sym);
 	free(sym);
+}
+
+void symbol__delete(struct symbol *sym)
+{
+	__symbol__delete(sym, /*delete_annotation=*/true);
+}
+
+void symbol__delete_unannotated(struct symbol *sym)
+{
+	__symbol__delete(sym, /*delete_annotation=*/false);
 }
 
 void symbol__set_ignore(struct symbol *sym, bool ignore)
