@@ -207,6 +207,20 @@ bool seg6_hmac_validate_skb(struct sk_buff *skb, struct ipv6_sr_hdr *srh)
 	if (!hinfo)
 		return false;
 
+	/* RFC 8754, section 2.1.2.1: verify the current segment.
+	 *
+	 * The HMAC TLV D/RESERVED 16 bits are not part of the HMAC text in
+	 * this implementation, so the D bit is not authenticated and cannot
+	 * be used to skip this check.  Reject reduced-SRH packets until the
+	 * HMAC text is fixed; a separate RFC-compliance patch adds the
+	 * D/RESERVED bytes to seg6_hmac_compute().
+	 */
+	if (srh->segments_left > srh->first_segment)
+		return false;
+	if (!ipv6_addr_equal(&ipv6_hdr(skb)->daddr,
+			     &srh->segments[srh->segments_left]))
+		return false;
+
 	if (seg6_hmac_compute(hinfo, srh, &ipv6_hdr(skb)->saddr, hmac_output))
 		return false;
 
