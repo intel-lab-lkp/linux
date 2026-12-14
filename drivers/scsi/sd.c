@@ -227,6 +227,7 @@ cache_type_store(struct device *dev, struct device_attribute *attr,
 	char *buffer_data;
 	struct scsi_mode_data data;
 	struct scsi_sense_hdr sshdr;
+	size_t avail, offset;
 	static const char temp[] = "temporary ";
 	int len, ret;
 
@@ -268,10 +269,22 @@ cache_type_store(struct device *dev, struct device_attribute *attr,
 	if (scsi_mode_sense(sdp, 0x08, 8, 0, buffer, sizeof(buffer), SD_TIMEOUT,
 			    sdkp->max_retries, &data, NULL))
 		return -EINVAL;
-	len = min_t(size_t, sizeof(buffer), data.length - data.header_length -
-		  data.block_descriptor_length);
-	buffer_data = buffer + data.header_length +
-		data.block_descriptor_length;
+	avail = min_t(size_t, data.length, sizeof(buffer));
+	if (data.header_length > avail)
+		return -EINVAL;
+
+	offset = data.header_length;
+	avail -= data.header_length;
+	if (data.block_descriptor_length > avail)
+		return -EINVAL;
+
+	offset += data.block_descriptor_length;
+	avail -= data.block_descriptor_length;
+	if (avail < 3)
+		return -EINVAL;
+
+	buffer_data = buffer + offset;
+	len = avail;
 	buffer_data[2] &= ~0x05;
 	buffer_data[2] |= wce << 2 | rcd;
 	sp = buffer_data[0] & 0x80 ? 1 : 0;
