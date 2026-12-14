@@ -914,6 +914,13 @@ static void iwlagn_rx_noa_notification(struct iwl_priv *priv,
 		len += 1 + 2;
 		copylen += 1 + 2;
 
+		if (offsetof(struct iwl_wipan_noa_notification, noa_attribute) +
+		    copylen > iwl_rx_packet_payload_len(pkt)) {
+			IWL_ERR(priv, "NoA attribute of %u bytes too long\n",
+				copylen);
+			return;
+		}
+
 		new_data = kmalloc_flex(*new_data, data, len, GFP_ATOMIC);
 		if (new_data) {
 			new_data->length = len;
