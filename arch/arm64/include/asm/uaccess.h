@@ -415,6 +415,7 @@ static __must_check __always_inline bool user_access_begin(const void __user *pt
 {
 	if (unlikely(!access_ok(ptr,len)))
 		return 0;
+	might_fault();
 	uaccess_ttbr0_enable();
 	return 1;
 }
