@@ -315,6 +315,19 @@ gv100_gr = {
 	}
 };
 
+MODULE_FIRMWARE("nvidia/gv100/gr/fecs_bl-580.bin");
+MODULE_FIRMWARE("nvidia/gv100/gr/fecs_inst-580.bin");
+MODULE_FIRMWARE("nvidia/gv100/gr/fecs_data-580.bin");
+MODULE_FIRMWARE("nvidia/gv100/gr/fecs_sig-580.bin");
+MODULE_FIRMWARE("nvidia/gv100/gr/gpccs_bl-580.bin");
+MODULE_FIRMWARE("nvidia/gv100/gr/gpccs_inst-580.bin");
+MODULE_FIRMWARE("nvidia/gv100/gr/gpccs_data-580.bin");
+MODULE_FIRMWARE("nvidia/gv100/gr/gpccs_sig-580.bin");
+MODULE_FIRMWARE("nvidia/gv100/gr/sw_ctx-580.bin");
+MODULE_FIRMWARE("nvidia/gv100/gr/sw_nonctx-580.bin");
+MODULE_FIRMWARE("nvidia/gv100/gr/sw_bundle_init-580.bin");
+MODULE_FIRMWARE("nvidia/gv100/gr/sw_method_init-580.bin");
+
 MODULE_FIRMWARE("nvidia/gv100/gr/fecs_bl.bin");
 MODULE_FIRMWARE("nvidia/gv100/gr/fecs_inst.bin");
 MODULE_FIRMWARE("nvidia/gv100/gr/fecs_data.bin");
@@ -330,6 +343,7 @@ MODULE_FIRMWARE("nvidia/gv100/gr/sw_method_init.bin");
 
 static const struct gf100_gr_fwif
 gv100_gr_fwif[] = {
+	{ 580, gm200_gr_load, &gv100_gr, &gp108_gr_fecs_acr, &gp108_gr_gpccs_acr },
 	{  0, gm200_gr_load, &gv100_gr, &gp108_gr_fecs_acr, &gp108_gr_gpccs_acr },
 	{ -1, gm200_gr_nofw },
 	{}
