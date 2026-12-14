@@ -3430,7 +3430,10 @@ static void partition_sched_domains_locked(int ndoms_new, cpumask_var_t doms_new
 		n = ndoms_new;
 	}
 
-	/* dl_clear_root_domains() runs after it, in dl_rebuild_rd_accounting(). */
+	/*
+	 * Mark the start of the rebuild. dl_clear_root_domains(), called
+	 * from dl_rebuild_rd_accounting(), marks its end.
+	 */
 	dl_bw_rebuild_begin();
 
 	/* Destroy deleted domains: */
