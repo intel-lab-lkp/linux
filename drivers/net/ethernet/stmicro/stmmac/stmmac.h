@@ -362,6 +362,8 @@ struct stmmac_priv {
 	unsigned long active_vlans[BITS_TO_LONGS(VLAN_N_VID)];
 	unsigned int num_svlans;
 	int sfty_irq;
+	/* protect safety register reads/writes */
+	spinlock_t safety_lock;
 	struct stmmac_msi *msi;
 
 #ifdef CONFIG_DEBUG_FS
