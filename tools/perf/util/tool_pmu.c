@@ -93,6 +93,14 @@ static const char *const tool_pmu__event_names[TOOL_PMU__EVENT_MAX] = {
 	"net_tx_colls",
 	"net_tx_carrier",
 	"net_tx_compressed",
+	"schedstat_yield",
+	"schedstat_schedule",
+	"schedstat_schedule_idle",
+	"schedstat_wake",
+	"schedstat_wake_local",
+	"schedstat_runtime",
+	"schedstat_wait",
+	"schedstat_timeslices",
 };
 
 bool tool_pmu__skip_event(const char *name __maybe_unused)
@@ -212,6 +220,245 @@ static int read_stat_field(int fd, struct perf_cpu cpu, int field, __u64 *val)
 		i++;
 	}
 	return -EINVAL;
+}
+
+#define NR_SCHEDSTAT_EVENTS \
+	(TOOL_PMU__EVENT_SCHEDSTAT_TIMESLICES - TOOL_PMU__EVENT_SCHEDSTAT_YIELD + 1)
+#define SCHEDSTAT_MAX_CPU 65536
+
+enum schedstat_read_phase {
+	SCHEDSTAT_PHASE_NONE = 0,
+	SCHEDSTAT_PHASE_OPEN,
+	SCHEDSTAT_PHASE_ENABLE,
+	SCHEDSTAT_PHASE_DISABLE,
+	SCHEDSTAT_PHASE_READ,
+};
+
+struct schedstat_cpu_entry {
+	__u64 vals[NR_SCHEDSTAT_EVENTS];
+	bool present;
+};
+
+struct schedstat_cache {
+	pthread_mutex_t lock;
+	enum schedstat_read_phase phase;
+	dev_t dev;
+	ino_t ino;
+	off_t size;
+	struct timespec mtim;
+	u64 time_ns;
+	const struct evsel *first_evsel;
+	int first_cpu;
+	const struct evsel *last_evsel;
+	int last_cpu;
+	size_t nr_cpus;
+	size_t cap;
+	struct schedstat_cpu_entry *cpus;
+};
+
+static struct schedstat_cache schedstat_cache = {
+	.lock = PTHREAD_MUTEX_INITIALIZER,
+	.first_cpu = -1,
+	.last_cpu = -1,
+};
+
+static void __attribute__((destructor)) schedstat_cache__exit(void)
+{
+	free(schedstat_cache.cpus);
+	schedstat_cache.cpus = NULL;
+	schedstat_cache.nr_cpus = 0;
+	schedstat_cache.cap = 0;
+}
+
+bool tool_pmu__is_sched_stat_event(enum tool_pmu_event ev)
+{
+	return ev >= TOOL_PMU__EVENT_SCHEDSTAT_YIELD &&
+	       ev <= TOOL_PMU__EVENT_SCHEDSTAT_TIMESLICES;
+}
+
+static __u64 tool_pmu__counter_delta(enum tool_pmu_event ev, __u64 cur, __u64 start)
+{
+	if (ev >= TOOL_PMU__EVENT_SCHEDSTAT_YIELD &&
+	    ev <= TOOL_PMU__EVENT_SCHEDSTAT_WAKE_LOCAL)
+		return (__u32)(cur - start);
+	if (ev == TOOL_PMU__EVENT_SCHEDSTAT_TIMESLICES) {
+		if (cur >= start)
+			return cur - start;
+		if (start <= UINT_MAX && cur <= UINT_MAX)
+			return (__u32)(cur - start);
+		return cur - start;
+	}
+	return cur >= start ? cur - start : 0;
+}
+
+static int parse_sched_stat_cpu_line(struct io *io, __u64 vals[NR_SCHEDSTAT_EVENTS])
+{
+	__u64 v;
+	int sep;
+
+	for (int i = 1; i <= 9; i++) {
+		sep = io__get_dec(io, &v);
+		if (sep < 0 || (sep != ' ' && sep != '\n')) {
+			if (!(sep == -1 && io->eof))
+				read_until_char(io, '\n');
+			return -EINVAL;
+		}
+		if (i == 1)
+			vals[0] = v;
+		else if (i >= 3)
+			vals[i - 2] = v;
+		if (sep == '\n')
+			return i == 9 ? 0 : -EINVAL;
+	}
+	read_until_char(io, '\n');
+	return 0;
+}
+
+static int read_sched_stat_all(int fd, struct schedstat_cache *cache)
+{
+	size_t max_cpu = 0;
+	char buf[8192];
+	struct io io;
+	int ch;
+
+	for (size_t i = 0; i < cache->cap; i++)
+		cache->cpus[i].present = false;
+
+	io__init(&io, fd, buf, sizeof(buf));
+	lseek(fd, 0, SEEK_SET);
+
+	while (!((ch = io__get_char(&io)) == -1 && io.eof)) {
+		__u64 cpu_num, vals[NR_SCHEDSTAT_EVENTS];
+		int c;
+
+		if (ch != 'c') {
+			if (ch != '\n')
+				read_until_char(&io, '\n');
+			continue;
+		}
+		c = io__get_char(&io);
+		if (c != 'p') {
+			if (c != '\n' && !(c == -1 && io.eof))
+				read_until_char(&io, '\n');
+			continue;
+		}
+		c = io__get_char(&io);
+		if (c != 'u') {
+			if (c != '\n' && !(c == -1 && io.eof))
+				read_until_char(&io, '\n');
+			continue;
+		}
+		c = io__get_dec(&io, &cpu_num);
+		if (c != ' ' || cpu_num >= SCHEDSTAT_MAX_CPU) {
+			if (c != '\n' && !(c == -1 && io.eof))
+				read_until_char(&io, '\n');
+			continue;
+		}
+		if (parse_sched_stat_cpu_line(&io, vals))
+			continue;
+
+		if (cpu_num >= cache->cap) {
+			size_t new_cap = cache->cap ? cache->cap : 64;
+			struct schedstat_cpu_entry *tmp;
+
+			while (new_cap <= cpu_num)
+				new_cap *= 2;
+			if (new_cap > SCHEDSTAT_MAX_CPU)
+				new_cap = SCHEDSTAT_MAX_CPU;
+			tmp = realloc(cache->cpus, new_cap * sizeof(*tmp));
+			if (!tmp) {
+				cache->nr_cpus = 0;
+				return -ENOMEM;
+			}
+			memset(tmp + cache->cap, 0,
+			       (new_cap - cache->cap) * sizeof(*tmp));
+			cache->cpus = tmp;
+			cache->cap = new_cap;
+		}
+		memcpy(cache->cpus[cpu_num].vals, vals, sizeof(vals));
+		cache->cpus[cpu_num].present = true;
+		if (cpu_num + 1 > max_cpu)
+			max_cpu = cpu_num + 1;
+	}
+
+	if (!max_cpu) {
+		cache->nr_cpus = 0;
+		return -EINVAL;
+	}
+	cache->nr_cpus = max_cpu;
+	return 0;
+}
+
+static int read_sched_stat(const struct evsel *evsel, int fd,
+			   struct perf_cpu cpu, enum tool_pmu_event ev,
+			   enum schedstat_read_phase phase, __u64 *val)
+{
+	int ev_idx = ev - TOOL_PMU__EVENT_SCHEDSTAT_YIELD;
+	u64 now, read_start;
+	struct stat st;
+	int ret;
+
+	if (!tool_pmu__is_sched_stat_event(ev) || cpu.cpu < 0)
+		return -EINVAL;
+
+	if (fstat(fd, &st) < 0)
+		return -errno;
+
+	pthread_mutex_lock(&schedstat_cache.lock);
+	now = rdclock();
+	if (schedstat_cache.nr_cpus &&
+	    schedstat_cache.phase == phase &&
+	    schedstat_cache.dev == st.st_dev &&
+	    schedstat_cache.ino == st.st_ino &&
+	    schedstat_cache.size == st.st_size &&
+	    (st.st_size == 0 ||
+	     (schedstat_cache.mtim.tv_sec == st.st_mtim.tv_sec &&
+	      schedstat_cache.mtim.tv_nsec == st.st_mtim.tv_nsec)) &&
+	    now >= schedstat_cache.time_ns &&
+	    now - schedstat_cache.time_ns <= TOOL_PMU_CACHE_TTL_NS &&
+	    !(schedstat_cache.first_evsel == evsel &&
+	      schedstat_cache.first_cpu == cpu.cpu) &&
+	    !(schedstat_cache.last_evsel == evsel &&
+	      schedstat_cache.last_cpu == cpu.cpu)) {
+		schedstat_cache.last_evsel = evsel;
+		schedstat_cache.last_cpu = cpu.cpu;
+		if ((size_t)cpu.cpu >= schedstat_cache.nr_cpus ||
+		    !schedstat_cache.cpus[cpu.cpu].present) {
+			pthread_mutex_unlock(&schedstat_cache.lock);
+			return -EINVAL;
+		}
+		*val = schedstat_cache.cpus[cpu.cpu].vals[ev_idx];
+		pthread_mutex_unlock(&schedstat_cache.lock);
+		return 0;
+	}
+
+	read_start = rdclock();
+	ret = read_sched_stat_all(fd, &schedstat_cache);
+	if (ret) {
+		pthread_mutex_unlock(&schedstat_cache.lock);
+		return ret;
+	}
+
+	schedstat_cache.phase = phase;
+	schedstat_cache.dev = st.st_dev;
+	schedstat_cache.ino = st.st_ino;
+	schedstat_cache.size = st.st_size;
+	schedstat_cache.mtim = st.st_mtim;
+	schedstat_cache.time_ns = read_start;
+	schedstat_cache.first_evsel = evsel;
+	schedstat_cache.first_cpu = cpu.cpu;
+	schedstat_cache.last_evsel = evsel;
+	schedstat_cache.last_cpu = cpu.cpu;
+
+	if ((size_t)cpu.cpu >= schedstat_cache.nr_cpus ||
+	    !schedstat_cache.cpus[cpu.cpu].present) {
+		pthread_mutex_unlock(&schedstat_cache.lock);
+		return -EINVAL;
+	}
+
+	*val = schedstat_cache.cpus[cpu.cpu].vals[ev_idx];
+	pthread_mutex_unlock(&schedstat_cache.lock);
+	return 0;
 }
 
 static int read_pid_stat_field(int fd, int field, __u64 *val)
@@ -742,7 +989,8 @@ static bool tool_pmu__has_start_times(enum tool_pmu_event ev)
 {
 	return ev == TOOL_PMU__EVENT_USER_TIME ||
 	       ev == TOOL_PMU__EVENT_SYSTEM_TIME ||
-	       tool_pmu__is_net_event(ev);
+	       tool_pmu__is_net_event(ev) ||
+	       tool_pmu__is_sched_stat_event(ev);
 }
 
 static int read_net_dev_col(struct io *io, __u64 *val, int *term)
@@ -854,14 +1102,28 @@ int evsel__tool_pmu_prepare_open(struct evsel *evsel,
 
 #define FD(e, x, y) (*(int *)xyarray__entry(e->core.fd, x, y))
 
-static int tool_pmu__read_stat(struct evsel *evsel, int cpu_map_idx, int thread, __u64 *val)
+static int tool_pmu__read_stat(struct evsel *evsel, int cpu_map_idx, int thread,
+			       enum schedstat_read_phase phase, __u64 *val)
 {
 	enum tool_pmu_event ev = evsel__tool_event(evsel);
 	bool system = ev == TOOL_PMU__EVENT_SYSTEM_TIME;
-	int *fd_ptr = evsel->core.fd ? xyarray__entry(evsel->core.fd, cpu_map_idx, thread) : NULL;
-	int fd = fd_ptr ? *fd_ptr : -1;
-	int err = 0;
+	int *fd_ptr, fd, err = 0;
 
+	if (tool_pmu__is_sched_stat_event(ev)) {
+		fd_ptr = evsel->core.fd ? xyarray__entry(evsel->core.fd, 0, 0) : NULL;
+		fd = fd_ptr ? *fd_ptr : -1;
+		if (fd < 0 || thread != 0 || cpu_map_idx < 0 ||
+		    (unsigned int)cpu_map_idx >= perf_cpu_map__nr(evsel->core.cpus)) {
+			*val = 0;
+			return 0;
+		}
+		return read_sched_stat(evsel, fd,
+				       perf_cpu_map__cpu(evsel->core.cpus, cpu_map_idx),
+				       ev, phase, val);
+	}
+
+	fd_ptr = evsel->core.fd ? xyarray__entry(evsel->core.fd, cpu_map_idx, thread) : NULL;
+	fd = fd_ptr ? *fd_ptr : -1;
 	if (fd < 0) {
 		*val = 0;
 		return 0;
@@ -989,6 +1251,15 @@ static int evsel__tool_pmu_open_one(struct evsel *evsel, enum tool_pmu_event ev,
 				if (fd < 0)
 					return -errno;
 			}
+		} else if (tool_pmu__is_sched_stat_event(ev)) {
+			if (pid > -1 || evsel->cgrp)
+				return -EINVAL;
+			if (idx == 0 && thread == 0) {
+				snprintf(buf, sizeof(buf), "%s/schedstat", procfs__mountpoint());
+				fd = open(buf, O_RDONLY);
+				if (fd < 0)
+					return -errno;
+			}
 		} else {
 			if (pid > -1) {
 				snprintf(buf, sizeof(buf), "%s/%d/stat", procfs__mountpoint(), pid);
@@ -1011,7 +1282,8 @@ static int evsel__tool_pmu_open_one(struct evsel *evsel, enum tool_pmu_event ev,
 			*start_time = INVALID_START_TIME;
 		} else {
 			evsel->disabled = false;
-			err = tool_pmu__read_stat(evsel, idx, thread, start_time);
+			err = tool_pmu__read_stat(evsel, idx, thread,
+						  SCHEDSTAT_PHASE_OPEN, start_time);
 			if (err) {
 				if (fd >= 0)
 					close(fd);
@@ -1320,6 +1592,14 @@ bool tool_pmu__read_event(enum tool_pmu_event ev,
 	case TOOL_PMU__EVENT_NET_TX_COLLS:
 	case TOOL_PMU__EVENT_NET_TX_CARRIER:
 	case TOOL_PMU__EVENT_NET_TX_COMPRESSED:
+	case TOOL_PMU__EVENT_SCHEDSTAT_YIELD:
+	case TOOL_PMU__EVENT_SCHEDSTAT_SCHEDULE:
+	case TOOL_PMU__EVENT_SCHEDSTAT_SCHEDULE_IDLE:
+	case TOOL_PMU__EVENT_SCHEDSTAT_WAKE:
+	case TOOL_PMU__EVENT_SCHEDSTAT_WAKE_LOCAL:
+	case TOOL_PMU__EVENT_SCHEDSTAT_RUNTIME:
+	case TOOL_PMU__EVENT_SCHEDSTAT_WAIT:
+	case TOOL_PMU__EVENT_SCHEDSTAT_TIMESLICES:
 	case TOOL_PMU__EVENT_NONE:
 	case TOOL_PMU__EVENT_DURATION_TIME:
 	case TOOL_PMU__EVENT_USER_TIME:
@@ -1472,7 +1752,8 @@ int evsel__tool_pmu_enable_cpu(struct evsel *evsel, int cpu_map_idx)
 			__u64 val;
 			int err;
 
-			err = tool_pmu__read_stat(evsel, cpu_map_idx, thread, &val);
+			err = tool_pmu__read_stat(evsel, cpu_map_idx, thread,
+						  SCHEDSTAT_PHASE_ENABLE, &val);
 			if (!err)
 				*start_time = val;
 			else
@@ -1530,10 +1811,12 @@ int evsel__tool_pmu_disable_cpu(struct evsel *evsel, int cpu_map_idx)
 			__u64 val;
 			int err;
 
-			err = tool_pmu__read_stat(evsel, cpu_map_idx, thread, &val);
+			err = tool_pmu__read_stat(evsel, cpu_map_idx, thread,
+						  SCHEDSTAT_PHASE_DISABLE, &val);
 			if (!err) {
-				if (*start_time != INVALID_START_TIME && val >= *start_time)
-					*accumulated_time += (val - *start_time);
+				if (*start_time != INVALID_START_TIME)
+					*accumulated_time +=
+						tool_pmu__counter_delta(ev, val, *start_time);
 			}
 			*start_time = INVALID_START_TIME;
 		}
@@ -1622,7 +1905,15 @@ int evsel__tool_pmu_read(struct evsel *evsel, int cpu_map_idx, int thread)
 	case TOOL_PMU__EVENT_NET_TX_FIFO:
 	case TOOL_PMU__EVENT_NET_TX_COLLS:
 	case TOOL_PMU__EVENT_NET_TX_CARRIER:
-	case TOOL_PMU__EVENT_NET_TX_COMPRESSED: {
+	case TOOL_PMU__EVENT_NET_TX_COMPRESSED:
+	case TOOL_PMU__EVENT_SCHEDSTAT_YIELD:
+	case TOOL_PMU__EVENT_SCHEDSTAT_SCHEDULE:
+	case TOOL_PMU__EVENT_SCHEDSTAT_SCHEDULE_IDLE:
+	case TOOL_PMU__EVENT_SCHEDSTAT_WAKE:
+	case TOOL_PMU__EVENT_SCHEDSTAT_WAKE_LOCAL:
+	case TOOL_PMU__EVENT_SCHEDSTAT_RUNTIME:
+	case TOOL_PMU__EVENT_SCHEDSTAT_WAIT:
+	case TOOL_PMU__EVENT_SCHEDSTAT_TIMESLICES: {
 		__u64 *accumulated_ptr = evsel->process_time.accumulated_times ?
 			xyarray__entry(evsel->process_time.accumulated_times, cpu_map_idx, thread) :
 			NULL;
@@ -1635,11 +1926,12 @@ int evsel__tool_pmu_read(struct evsel *evsel, int cpu_map_idx, int thread)
 							   cpu_map_idx, thread);
 			__u64 cur_time;
 
-			err = tool_pmu__read_stat(evsel, cpu_map_idx, thread, &cur_time);
+			err = tool_pmu__read_stat(evsel, cpu_map_idx, thread,
+						  SCHEDSTAT_PHASE_READ, &cur_time);
 			if (!err) {
-				if (start_time && *start_time != INVALID_START_TIME &&
-				    cur_time >= *start_time)
-					delta_start = accumulated + (cur_time - *start_time);
+				if (start_time && *start_time != INVALID_START_TIME)
+					delta_start = accumulated +
+						tool_pmu__counter_delta(ev, cur_time, *start_time);
 				else
 					delta_start = accumulated;
 			}
