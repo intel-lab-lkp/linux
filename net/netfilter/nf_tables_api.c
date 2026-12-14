@@ -12134,6 +12134,19 @@ static void __nft_release_tables(struct net *net)
 	}
 }
 
+static bool nft_portid_owns_table(const struct nftables_pernet *nft_net,
+				  u32 portid)
+{
+	const struct nft_table *table;
+
+	list_for_each_entry(table, &nft_net->tables, list) {
+		if (nft_table_has_owner(table) && table->nlpid == portid)
+			return true;
+	}
+
+	return false;
+}
+
 static int nft_rcv_nl_event(struct notifier_block *this, unsigned long event,
 			    void *ptr)
 {
@@ -12151,6 +12164,12 @@ static int nft_rcv_nl_event(struct notifier_block *this, unsigned long event,
 	nft_net = nft_pernet(net);
 	deleted = 0;
 	mutex_lock(&nft_net->commit_mutex);
+
+	/* Skip sockets that own no table, they have nothing to release. */
+	if (!nft_portid_owns_table(nft_net, n->portid)) {
+		mutex_unlock(&nft_net->commit_mutex);
+		return NOTIFY_DONE;
+	}
 
 	gc_seq = nft_gc_seq_begin(nft_net);
 
