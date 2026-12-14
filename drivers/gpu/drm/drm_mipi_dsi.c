@@ -584,51 +584,6 @@ int mipi_dsi_create_packet(struct mipi_dsi_packet *packet,
 EXPORT_SYMBOL(mipi_dsi_create_packet);
 
 /**
- * mipi_dsi_shutdown_peripheral() - sends a Shutdown Peripheral command
- * @dsi: DSI peripheral device
- *
- * This function is deprecated. Use mipi_dsi_shutdown_peripheral_multi()
- * instead.
- *
- * Return: 0 on success or a negative error code on failure.
- */
-int mipi_dsi_shutdown_peripheral(struct mipi_dsi_device *dsi)
-{
-	struct mipi_dsi_msg msg = {
-		.channel = dsi->channel,
-		.type = MIPI_DSI_SHUTDOWN_PERIPHERAL,
-		.tx_buf = (u8 [2]) { 0, 0 },
-		.tx_len = 2,
-	};
-	int ret = mipi_dsi_device_transfer(dsi, &msg);
-
-	return (ret < 0) ? ret : 0;
-}
-EXPORT_SYMBOL(mipi_dsi_shutdown_peripheral);
-
-/**
- * mipi_dsi_turn_on_peripheral() - sends a Turn On Peripheral command
- * @dsi: DSI peripheral device
- *
- * This function is deprecated. Use mipi_dsi_turn_on_peripheral_multi() instead.
- *
- * Return: 0 on success or a negative error code on failure.
- */
-int mipi_dsi_turn_on_peripheral(struct mipi_dsi_device *dsi)
-{
-	struct mipi_dsi_msg msg = {
-		.channel = dsi->channel,
-		.type = MIPI_DSI_TURN_ON_PERIPHERAL,
-		.tx_buf = (u8 [2]) { 0, 0 },
-		.tx_len = 2,
-	};
-	int ret = mipi_dsi_device_transfer(dsi, &msg);
-
-	return (ret < 0) ? ret : 0;
-}
-EXPORT_SYMBOL(mipi_dsi_turn_on_peripheral);
-
-/*
  * mipi_dsi_set_maximum_return_packet_size() - specify the maximum size of
  *    the payload in a long packet transmitted from the peripheral back to the
  *    host processor
@@ -1771,20 +1726,24 @@ EXPORT_SYMBOL(mipi_dsi_dcs_set_tear_on_multi);
 /**
  * mipi_dsi_turn_on_peripheral_multi() - sends a Turn On Peripheral command
  * @ctx: Context for multiple DSI transactions
- *
- * Like mipi_dsi_turn_on_peripheral() but deals with errors in a way that
- * makes it convenient to make several calls in a row.
  */
 void mipi_dsi_turn_on_peripheral_multi(struct mipi_dsi_multi_context *ctx)
 {
 	struct mipi_dsi_device *dsi = ctx->dsi;
 	struct device *dev = &dsi->dev;
+	struct mipi_dsi_msg msg = {
+		.channel = dsi->channel,
+		.type = MIPI_DSI_TURN_ON_PERIPHERAL,
+		.tx_buf = (u8 [2]) { 0, 0 },
+		.tx_len = 2,
+	};
 	int ret;
 
 	if (ctx->accum_err)
 		return;
 
-	ret = mipi_dsi_turn_on_peripheral(dsi);
+	ret = mipi_dsi_device_transfer(dsi, &msg);
+
 	if (ret < 0) {
 		ctx->accum_err = ret;
 		dev_err(dev, "Failed to turn on peripheral: %d\n",
@@ -1986,20 +1945,23 @@ EXPORT_SYMBOL(mipi_dsi_dcs_set_tear_scanline_multi);
 /**
  * mipi_dsi_shutdown_peripheral_multi() - sends a Shutdown Peripheral command
  * @ctx: Context for multiple DSI transactions
- *
- * Like mipi_dsi_shutdown_peripheral() but deals with errors in a way that
- * makes it convenient to make several calls in a row.
  */
 void mipi_dsi_shutdown_peripheral_multi(struct mipi_dsi_multi_context *ctx)
 {
 	struct mipi_dsi_device *dsi = ctx->dsi;
 	struct device *dev = &dsi->dev;
-	int ret;
+	struct mipi_dsi_msg msg = {
+		.channel = dsi->channel,
+		.type = MIPI_DSI_SHUTDOWN_PERIPHERAL,
+		.tx_buf = (u8 [2]) { 0, 0 },
+		.tx_len = 2,
+	};
+	ssize_t ret;
 
 	if (ctx->accum_err)
 		return;
+	ret = mipi_dsi_device_transfer(dsi, &msg);
 
-	ret = mipi_dsi_shutdown_peripheral(dsi);
 	if (ret < 0) {
 		ctx->accum_err = ret;
 		dev_err(dev, "Failed to shutdown peripheral: %d\n",
