@@ -760,6 +760,12 @@ struct sched_dl_entity {
 	 * in progress reserved room for the bandwidth, or -1.
 	 * cpuset_can_attach() sets it, and cpuset_attach_task() moves the
 	 * bandwidth there.
+	 *
+	 * @dl_bw_def is true if def_root_domain counted the bandwidth when
+	 * @dl_bw_cpu was recorded. A rebuild changes the root domains, and
+	 * the CPU recorded can go offline. A rebuild then keeps the
+	 * bandwidth on that side, in def_root_domain or not, if the task has
+	 * an active CPU there.
 	 */
 	struct list_head		dl_departed_node;
 	int				dl_bw_cpu;
@@ -783,6 +789,8 @@ struct sched_dl_entity {
 	 */
 	struct sched_dl_entity *pi_se;
 #endif
+	/* See @dl_bw_def in the comment above @dl_bw_cpu. */
+	bool				dl_bw_def;
 };
 
 #ifdef CONFIG_UCLAMP_TASK
