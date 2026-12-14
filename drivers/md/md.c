@@ -8403,9 +8403,6 @@ static int md_ioctl(struct block_device *bdev, blk_mode_t mode,
 			return -ENODEV;
 		return get_disk_info(mddev, argp);
 
-	case SET_DISK_FAULTY:
-		return set_disk_faulty(mddev, new_decode_dev(arg));
-
 	case GET_BITMAP_FILE:
 		return get_bitmap_file(mddev, argp);
 	}
@@ -8469,6 +8466,10 @@ static int md_ioctl(struct block_device *bdev, blk_mode_t mode,
 
 	case HOT_REMOVE_DISK:
 		err = hot_remove_disk(mddev, new_decode_dev(arg));
+		goto unlock;
+
+	case SET_DISK_FAULTY:
+		err = set_disk_faulty(mddev, new_decode_dev(arg));
 		goto unlock;
 
 	case ADD_NEW_DISK:
