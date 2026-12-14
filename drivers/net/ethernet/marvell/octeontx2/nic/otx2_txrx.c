@@ -1293,12 +1293,8 @@ void otx2_cleanup_rx_cqes(struct otx2_nic *pfvf, struct otx2_cq_queue *cq, int q
 	pool_id = otx2_get_pool_idx(pfvf, AURA_NIX_RQ, qidx);
 	pool = &pfvf->qset.pool[pool_id];
 
-	if (pfvf->xdp_prog) {
-		if (pool->page_pool)
-			xdp_rxq_info_unreg_mem_model(&cq->xdp_rxq);
-
+	if (xdp_rxq_info_is_reg(&cq->xdp_rxq))
 		xdp_rxq_info_unreg(&cq->xdp_rxq);
-	}
 
 	if (otx2_nix_cq_op_status(pfvf, cq) || !cq->pend_cqe)
 		return;
