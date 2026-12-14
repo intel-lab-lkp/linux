@@ -1478,22 +1478,6 @@ static int exynos5_dmc_probe(struct platform_device *pdev)
 	irq[0] = platform_get_irq_byname(pdev, "drex_0");
 	irq[1] = platform_get_irq_byname(pdev, "drex_1");
 	if (irq[0] > 0 && irq[1] > 0 && irqmode) {
-		ret = devm_request_threaded_irq(dev, irq[0], NULL,
-						dmc_irq_thread, IRQF_ONESHOT,
-						dev_name(dev), dmc);
-		if (ret) {
-			dev_err(dev, "couldn't grab IRQ\n");
-			goto remove_clocks;
-		}
-
-		ret = devm_request_threaded_irq(dev, irq[1], NULL,
-						dmc_irq_thread, IRQF_ONESHOT,
-						dev_name(dev), dmc);
-		if (ret) {
-			dev_err(dev, "couldn't grab IRQ\n");
-			goto remove_clocks;
-		}
-
 		/*
 		 * Setup default thresholds for the devfreq governor.
 		 * The values are chosen based on experiments.
@@ -1528,6 +1512,24 @@ static int exynos5_dmc_probe(struct platform_device *pdev)
 	if (IS_ERR(dmc->df)) {
 		ret = PTR_ERR(dmc->df);
 		goto err_devfreq_add;
+	}
+
+	if (dmc->in_irq_mode) {
+		ret = devm_request_threaded_irq(dev, irq[0], NULL,
+						dmc_irq_thread, IRQF_ONESHOT,
+						dev_name(dev), dmc);
+		if (ret) {
+			dev_err(dev, "couldn't grab IRQ\n");
+			goto err_devfreq_add;
+		}
+
+		ret = devm_request_threaded_irq(dev, irq[1], NULL,
+						dmc_irq_thread, IRQF_ONESHOT,
+						dev_name(dev), dmc);
+		if (ret) {
+			dev_err(dev, "couldn't grab IRQ\n");
+			goto err_devfreq_add;
+		}
 	}
 
 	if (dmc->in_irq_mode)
