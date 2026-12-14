@@ -52,6 +52,10 @@ enum th1520_mbox_icu_cpu_id {
 	TH_1520_MBOX_ICU_CPU3, /* 910R */
 };
 
+struct th1520_mbox_driver_data {
+	enum th1520_mbox_icu_cpu_id idx;
+};
+
 struct th1520_mbox_con_priv {
 	enum th1520_mbox_icu_cpu_id idx;
 	void __iomem *comm_local_base;
@@ -71,6 +75,7 @@ struct th1520_mbox_priv {
 	struct mbox_chan mbox_chans[TH_1520_MBOX_CHANS];
 	struct clk_bulk_data clocks[TH_1520_MBOX_CHANS];
 	struct th1520_mbox_con_priv con_priv[TH_1520_MBOX_CHANS];
+	const struct th1520_mbox_driver_data *data;
 	int irq;
 #ifdef CONFIG_PM_SLEEP
 	struct th1520_mbox_context *ctx;
@@ -187,6 +192,7 @@ static void th1520_mbox_chan_wr_ack(struct th1520_mbox_con_priv *cp, void *data,
 
 static int th1520_mbox_chan_id_to_mapbit(struct th1520_mbox_con_priv *cp)
 {
+	struct th1520_mbox_priv *priv = to_th1520_mbox_priv(cp->chan->mbox);
 	int mapbit = 0;
 	int i;
 
@@ -194,7 +200,7 @@ static int th1520_mbox_chan_id_to_mapbit(struct th1520_mbox_con_priv *cp)
 		if (i == cp->idx)
 			return mapbit;
 
-		if (i != TH_1520_MBOX_ICU_KERNEL_CPU0)
+		if (i != priv->data->idx)
 			mapbit++;
 	}
 
@@ -349,6 +355,7 @@ static int th1520_mbox_init_generic(struct th1520_mbox_priv *priv)
 static struct mbox_chan *th1520_mbox_xlate(struct mbox_controller *mbox,
 					   const struct of_phandle_args *sp)
 {
+	struct th1520_mbox_priv *priv = to_th1520_mbox_priv(mbox);
 	u32 chan;
 
 	if (sp->args_count != 1) {
@@ -364,7 +371,7 @@ static struct mbox_chan *th1520_mbox_xlate(struct mbox_controller *mbox,
 		return ERR_PTR(-EINVAL);
 	}
 
-	if (chan == TH_1520_MBOX_ICU_KERNEL_CPU0) {
+	if (chan == priv->data->idx) {
 		dev_err(mbox->dev, "Cannot communicate with yourself\n");
 		return ERR_PTR(-EINVAL);
 	}
@@ -404,16 +411,22 @@ static void th1520_disable_clk(void *data)
 static int th1520_mbox_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
+	const struct th1520_mbox_driver_data *data;
 	struct th1520_mbox_priv *priv;
 	unsigned int remote_idx = 0;
 	unsigned int i;
 	int ret;
+
+	data = device_get_match_data(dev);
+	if (!data)
+		return -ENODEV;
 
 	priv = devm_kzalloc_obj(dev, *priv);
 	if (!priv)
 		return -ENOMEM;
 
 	priv->dev = dev;
+	priv->data = data;
 
 	priv->clocks[0].id = "clk-local";
 	priv->clocks[1].id = "clk-remote-icu0";
@@ -437,10 +450,13 @@ static int th1520_mbox_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	priv->local_icu[TH_1520_MBOX_ICU_KERNEL_CPU0] =
-		th1520_map_mmio(pdev, "local");
-	if (IS_ERR(priv->local_icu[TH_1520_MBOX_ICU_KERNEL_CPU0]))
-		return PTR_ERR(priv->local_icu[TH_1520_MBOX_ICU_KERNEL_CPU0]);
+	priv->local_icu[0] = th1520_map_mmio(pdev, "local");
+	if (IS_ERR(priv->local_icu[0]))
+		return PTR_ERR(priv->local_icu[0]);
+
+	priv->local_icu[1] = priv->local_icu[0] + TH_1520_MBOX_CHAN_RES_SIZE;
+	priv->local_icu[2] = priv->local_icu[1] + TH_1520_MBOX_CHAN_RES_SIZE;
+	priv->local_icu[3] = priv->local_icu[2] + TH_1520_MBOX_CHAN_RES_SIZE;
 
 	priv->remote_icu[0] = th1520_map_mmio(pdev, "remote-icu0");
 	if (IS_ERR(priv->remote_icu[0]))
@@ -454,17 +470,7 @@ static int th1520_mbox_probe(struct platform_device *pdev)
 	if (IS_ERR(priv->remote_icu[2]))
 		return PTR_ERR(priv->remote_icu[2]);
 
-	priv->local_icu[TH_1520_MBOX_ICU_CPU1] =
-		priv->local_icu[TH_1520_MBOX_ICU_KERNEL_CPU0] +
-		TH_1520_MBOX_CHAN_RES_SIZE;
-	priv->local_icu[TH_1520_MBOX_ICU_CPU2] =
-		priv->local_icu[TH_1520_MBOX_ICU_CPU1] +
-		TH_1520_MBOX_CHAN_RES_SIZE;
-	priv->local_icu[TH_1520_MBOX_ICU_CPU3] =
-		priv->local_icu[TH_1520_MBOX_ICU_CPU2] +
-		TH_1520_MBOX_CHAN_RES_SIZE;
-
-	priv->cur_cpu_ch_base = priv->local_icu[TH_1520_MBOX_ICU_KERNEL_CPU0];
+	priv->cur_cpu_ch_base = priv->local_icu[data->idx];
 
 	priv->irq = platform_get_irq(pdev, 0);
 	if (priv->irq < 0)
@@ -481,7 +487,7 @@ static int th1520_mbox_probe(struct platform_device *pdev)
 			 "th1520_mbox_chan[%i]", cp->idx);
 
 		cp->comm_local_base = priv->local_icu[i];
-		if (i != TH_1520_MBOX_ICU_KERNEL_CPU0) {
+		if (i != data->idx) {
 			cp->comm_remote_base = priv->remote_icu[remote_idx];
 			remote_idx++;
 		}
@@ -507,8 +513,12 @@ static int th1520_mbox_probe(struct platform_device *pdev)
 	return devm_mbox_controller_register(dev, &priv->mbox);
 }
 
+static const struct th1520_mbox_driver_data th1520_c910t_data = {
+	.idx = TH_1520_MBOX_ICU_KERNEL_CPU0,
+};
+
 static const struct of_device_id th1520_mbox_dt_ids[] = {
-	{ .compatible = "thead,th1520-mbox" },
+	{ .compatible = "thead,th1520-mbox", .data = &th1520_c910t_data },
 	{}
 };
 MODULE_DEVICE_TABLE(of, th1520_mbox_dt_ids);
