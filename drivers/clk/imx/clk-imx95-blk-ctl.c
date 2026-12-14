@@ -32,6 +32,7 @@ struct imx95_blk_ctl {
 	struct device *dev;
 	spinlock_t lock;
 	struct clk *clk_apb;
+	bool apb_prepared;
 
 	void __iomem *base;
 	/* clock gate register */
@@ -392,6 +393,7 @@ static int imx95_bc_probe(struct platform_device *pdev)
 		dev_err(dev, "failed to enable apb clock: %d\n", ret);
 		return ret;
 	}
+	bc->apb_prepared = true;
 
 	bc->pdata = of_device_get_match_data(dev);
 	if (!bc->pdata) {
@@ -461,7 +463,7 @@ static int imx95_bc_probe(struct platform_device *pdev)
 
 	if (pm_runtime_enabled(bc->dev)) {
 		pm_runtime_put_sync(&pdev->dev);
-		clk_disable_unprepare(bc->clk_apb);
+		clk_disable(bc->clk_apb);
 	}
 
 	return 0;
@@ -482,12 +484,17 @@ disable_apb:
 }
 
 #ifdef CONFIG_PM
+/*
+ * Don't take prepare_lock here: the clk core waits for runtime PM transitions
+ * of this device with prepare_lock held. The APB clock is prepared at probe and
+ * only unprepared during system sleep.
+ */
 static int imx95_bc_runtime_suspend(struct device *dev)
 {
 	struct imx95_blk_ctl *bc = dev_get_drvdata(dev);
 
 	bc->clk_reg_restore = readl(bc->base + bc->pdata->clk_reg_offset);
-	clk_disable_unprepare(bc->clk_apb);
+	clk_disable(bc->clk_apb);
 
 	return 0;
 }
@@ -497,7 +504,10 @@ static int imx95_bc_runtime_resume(struct device *dev)
 	struct imx95_blk_ctl *bc = dev_get_drvdata(dev);
 	int ret;
 
-	ret = clk_prepare_enable(bc->clk_apb);
+	if (!bc->apb_prepared)
+		return -EAGAIN;
+
+	ret = clk_enable(bc->clk_apb);
 	if (ret)
 		return ret;
 
@@ -508,11 +518,16 @@ static int imx95_bc_runtime_resume(struct device *dev)
 #endif
 
 #ifdef CONFIG_PM_SLEEP
+static bool imx95_bc_rpm_enabled(struct imx95_blk_ctl *bc)
+{
+	return bc->pdata && bc->pdata->rpm_enabled;
+}
+
 static int imx95_bc_suspend(struct device *dev)
 {
 	struct imx95_blk_ctl *bc = dev_get_drvdata(dev);
 
-	if (pm_runtime_suspended(dev))
+	if (imx95_bc_rpm_enabled(bc))
 		return 0;
 
 	bc->clk_reg_restore = readl(bc->base + bc->pdata->clk_reg_offset);
@@ -526,7 +541,7 @@ static int imx95_bc_resume(struct device *dev)
 	struct imx95_blk_ctl *bc = dev_get_drvdata(dev);
 	int ret;
 
-	if (pm_runtime_suspended(dev))
+	if (imx95_bc_rpm_enabled(bc))
 		return 0;
 
 	ret = clk_prepare_enable(bc->clk_apb);
@@ -537,11 +552,53 @@ static int imx95_bc_resume(struct device *dev)
 
 	return 0;
 }
+
+/*
+ * Unprepare the APB clock only here, where runtime PM is disabled and the
+ * runtime PM callbacks can't run on the unprepared clock.
+ */
+static int imx95_bc_suspend_late(struct device *dev)
+{
+	struct imx95_blk_ctl *bc = dev_get_drvdata(dev);
+	int ret;
+
+	if (!imx95_bc_rpm_enabled(bc))
+		return 0;
+
+	ret = pm_runtime_force_suspend(dev);
+	if (ret)
+		return ret;
+
+	if (bc->apb_prepared) {
+		clk_unprepare(bc->clk_apb);
+		bc->apb_prepared = false;
+	}
+
+	return 0;
+}
+
+static int imx95_bc_resume_early(struct device *dev)
+{
+	struct imx95_blk_ctl *bc = dev_get_drvdata(dev);
+	int ret, rpm_ret;
+
+	if (!imx95_bc_rpm_enabled(bc))
+		return 0;
+
+	ret = clk_prepare(bc->clk_apb);
+	bc->apb_prepared = !ret;
+
+	/* Only this re-enables runtime PM after pm_runtime_force_suspend() */
+	rpm_ret = pm_runtime_force_resume(dev);
+
+	return ret ? ret : rpm_ret;
+}
 #endif
 
 static const struct dev_pm_ops imx95_bc_pm_ops = {
 	SET_RUNTIME_PM_OPS(imx95_bc_runtime_suspend, imx95_bc_runtime_resume, NULL)
 	SET_SYSTEM_SLEEP_PM_OPS(imx95_bc_suspend, imx95_bc_resume)
+	SET_LATE_SYSTEM_SLEEP_PM_OPS(imx95_bc_suspend_late, imx95_bc_resume_early)
 };
 
 static const struct of_device_id imx95_bc_of_match[] = {
