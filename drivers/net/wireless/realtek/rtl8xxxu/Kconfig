@@ -36,6 +36,17 @@ config RTL8XXXU
 	  To compile this driver as a module, choose M here: the module will
 	  be called rtl8xxxu.  If unsure, say N.
 
+config RTL8XXXS
+	tristate "Realtek 802.11n SDIO wireless chips support"
+	depends on RTL8XXX && MMC
+	help
+	  Add support for SDIO variants of the chips. Limitations
+	  as for the core driver apply. Currently supported is the 8189FS
+	  found in several Ebook readers.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called rtl8xxxs.  If unsure, say N.
+
 config RTL8XXXU_UNTESTED
 	bool "Include support for untested Realtek 8xxx USB devices (EXPERIMENTAL)"
 	depends on RTL8XXXU

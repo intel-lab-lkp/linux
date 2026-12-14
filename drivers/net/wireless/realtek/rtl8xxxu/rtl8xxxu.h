@@ -1660,6 +1660,8 @@ struct rtl8723bu_c2h {
 
 struct rtl8xxxu_fileops;
 struct rtl8xxxu_priv;
+struct sdio_func;
+
 /* Register and firmware-download access provided by the bus frontend. */
 struct rtl8xxxu_bus_ops {
 	u8 (*read8)(struct rtl8xxxu_priv *priv, u16 addr);
@@ -1814,6 +1816,18 @@ struct rtl8xxxu_priv {
 	struct device *dev;
 	const struct rtl8xxxu_bus_ops *bus_ops;
 	struct usb_device *udev;
+	struct sdio_func *sdio_func;
+	bool sdio_func_enabled;
+	bool sdio_irq_claimed;
+	bool sdio_running;
+	bool sdio_hci_awake;
+	bool power_on_attempted;
+	u8 sdio_rx_seq;
+	u32 sdio_himr;
+	struct work_struct sdio_rx_work;
+	struct sk_buff_head sdio_tx_queue;
+	struct delayed_work sdio_tx_work;
+	atomic_t sdio_tx_stopped;
 	struct rtl8xxxu_fileops *fops;
 
 	struct rtl8xxxu_hw_feature hw_feature;
@@ -2131,6 +2145,7 @@ void rtl8xxxu_gen1_config_channel(struct ieee80211_hw *hw);
 void rtl8xxxu_gen2_config_channel(struct ieee80211_hw *hw);
 void rtl8xxxu_init_priv(struct rtl8xxxu_priv *priv);
 int rtl8xxxu_init_hw(struct ieee80211_hw *hw);
+
 void rtl8xxxu_gen1_usb_quirks(struct rtl8xxxu_priv *priv);
 void rtl8xxxu_gen2_usb_quirks(struct rtl8xxxu_priv *priv);
 void rtl8xxxu_update_rate_mask(struct rtl8xxxu_priv *priv,

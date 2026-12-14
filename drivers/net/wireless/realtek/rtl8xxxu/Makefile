@@ -7,3 +7,6 @@ rtl8xxx-y	:= core.o 8192e.o 8723b.o \
 
 obj-$(CONFIG_RTL8XXXU)  += rtl8xxxu.o
 rtl8xxxu-y	:= usb.o
+
+obj-$(CONFIG_RTL8XXXS)	+= rtl8xxxs.o
+rtl8xxxs-y	:= sdio.o
