@@ -730,6 +730,10 @@ struct pm_subsys_data {
  *   autosuspend rather than a normal suspend when the timer expires.
  * @memalloc_noio: Indicates memory allocation during runtime PM transitions
  *   must avoid I/O (GFP_NOIO).
+ * @suspend_tracked: Indicates whether a runtime suspension cycle is currently
+ *   being tracked for duration accounting.
+ * @has_suspended_time: Indicates whether at least one runtime suspension cycle
+ *   duration has been recorded.
  * @links_count: Number of device links that require runtime PM coordination.
  * @request: Type of pending runtime PM request (valid if request_pending is
  *   set).
@@ -747,6 +751,16 @@ struct pm_subsys_data {
  *   state.
  * @accounting_timestamp: Timestamp in nanoseconds of the last runtime PM state
  *   accounting update.
+ * @resume_count: Number of successful runtime resume transitions.
+ * @suspend_count: Number of successful runtime suspend transitions.
+ * @suspend_time: Snapshot of @suspended_time when the device entered
+ *   %RPM_SUSPENDED via runtime suspend.
+ * @last_suspended_time: Duration in nanoseconds of the last completed runtime
+ *   suspension period.
+ * @min_suspended_time: Shortest completed runtime suspension duration in
+ *   nanoseconds.
+ * @max_suspended_time: Longest completed runtime suspension duration in
+ *   nanoseconds.
  * @subsys_data: Subsystem-specific power management data.
  * @set_latency_tolerance: Callback for setting latency tolerance.
  * @qos: Per-device PM Quality of Service (QoS) constraints.
@@ -806,6 +820,10 @@ struct dev_pm_info {
 	bool			use_autosuspend:1;
 	bool			timer_autosuspends:1;
 	bool			memalloc_noio:1;
+#ifdef CONFIG_DEBUG_FS
+	bool			suspend_tracked:1;
+	bool			has_suspended_time:1;
+#endif
 	unsigned int		links_count;
 	enum rpm_request	request;
 	enum rpm_status		runtime_status;
@@ -816,7 +834,15 @@ struct dev_pm_info {
 	u64			active_time;
 	u64			suspended_time;
 	u64			accounting_timestamp;
+#ifdef CONFIG_DEBUG_FS
+	u64			resume_count;
+	u64			suspend_count;
+	u64			suspend_time;
+	u64			last_suspended_time;
+	u64			min_suspended_time;
+	u64			max_suspended_time;
 #endif
+#endif /* CONFIG_PM */
 	struct pm_subsys_data	*subsys_data;  /* Owned by the subsystem. */
 	void (*set_latency_tolerance)(struct device *, s32);
 	struct dev_pm_qos	*qos;

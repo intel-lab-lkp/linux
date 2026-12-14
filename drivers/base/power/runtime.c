@@ -103,6 +103,63 @@ static void update_pm_runtime_accounting(struct device *dev)
 		dev->power.active_time += delta;
 }
 
+#ifdef CONFIG_DEBUG_FS
+static void rpm_account_suspend(struct device *dev)
+{
+	dev->power.suspend_time = dev->power.suspended_time;
+	dev->power.suspend_count++;
+	dev->power.suspend_tracked = true;
+}
+
+static void rpm_account_resume(struct device *dev)
+{
+	u64 duration;
+
+	dev->power.resume_count++;
+
+	if (!dev->power.suspend_tracked)
+		return;
+
+	duration = dev->power.suspended_time - dev->power.suspend_time;
+	dev->power.last_suspended_time = duration;
+
+	if (!dev->power.has_suspended_time ||
+	    duration < dev->power.min_suspended_time) {
+		dev->power.min_suspended_time = duration;
+		dev->power.has_suspended_time = true;
+	}
+
+	if (duration > dev->power.max_suspended_time)
+		dev->power.max_suspended_time = duration;
+
+	dev->power.suspend_tracked = false;
+}
+
+static void rpm_account_set_status(struct device *dev, enum rpm_status status)
+{
+	if (status == RPM_ACTIVE)
+		dev->power.suspend_tracked = false;
+}
+
+static void rpm_init_debugfs_metrics(struct device *dev)
+{
+	dev->power.resume_count = 0;
+	dev->power.suspend_count = 0;
+	dev->power.suspend_time = 0;
+	dev->power.last_suspended_time = 0;
+	dev->power.min_suspended_time = 0;
+	dev->power.max_suspended_time = 0;
+	dev->power.suspend_tracked = false;
+	dev->power.has_suspended_time = false;
+}
+#else
+static inline void rpm_account_suspend(struct device *dev) {}
+static inline void rpm_account_resume(struct device *dev) {}
+static inline void rpm_account_set_status(struct device *dev,
+					  enum rpm_status status) {}
+static inline void rpm_init_debugfs_metrics(struct device *dev) {}
+#endif /* CONFIG_DEBUG_FS */
+
 static void __update_runtime_status(struct device *dev, enum rpm_status status)
 {
 	update_pm_runtime_accounting(dev);
@@ -704,6 +761,7 @@ static int rpm_suspend(struct device *dev, int rpmflags)
 
  no_callback:
 	__update_runtime_status(dev, RPM_SUSPENDED);
+	rpm_account_suspend(dev);
 	pm_runtime_deactivate_timer(dev);
 
 	if (dev->parent) {
@@ -954,6 +1012,7 @@ static int rpm_resume(struct device *dev, int rpmflags)
 	} else {
  no_callback:
 		__update_runtime_status(dev, RPM_ACTIVE);
+		rpm_account_resume(dev);
 		pm_runtime_mark_last_busy(dev);
 		if (parent)
 			atomic_inc(&parent->power.child_count);
@@ -1403,6 +1462,7 @@ int __pm_runtime_set_status(struct device *dev, unsigned int status)
 
  out_set:
 	__update_runtime_status(dev, status);
+	rpm_account_set_status(dev, status);
 	if (!error)
 		dev->power.runtime_error = 0;
 
@@ -1869,6 +1929,8 @@ void pm_runtime_init(struct device *dev)
 	atomic_set(&dev->power.child_count, 0);
 	pm_suspend_ignore_children(dev, false);
 	dev->power.runtime_auto = true;
+
+	rpm_init_debugfs_metrics(dev);
 
 	dev->power.request_pending = false;
 	dev->power.request = RPM_REQ_NONE;
