@@ -57,6 +57,16 @@ Supported chips:
 
     https://www.ti.com/product/LM5066I
 
+  * Texas Instruments LM5066H1, LM5066H2
+
+    Prefix: 'lm5066h1', 'lm5066h2'
+
+    Addresses scanned: -
+
+    Datasheet:
+
+	https://www.ti.com/lit/ds/symlink/lm5066h.pdf
+
 
 Author: Guenter Roeck <linux@roeck-us.net>
 
@@ -65,8 +75,11 @@ Description
 -----------
 
 This driver supports hardware monitoring for National Semiconductor / TI LM25056,
-LM25066, LM5064, and LM5066/LM5066I Power Management, Monitoring,
-Control, and Protection ICs.
+LM25066, LM5064, LM5066/LM5066I, and LM5066H1/LM5066H2 Power Management,
+Monitoring, Control, and Protection ICs.
+
+The LM5066H1 and LM5066H2 differ only in the number of gate drives and are
+identical from a PMBus point of view. Both are referred to as LM5066Hx below.
 
 The driver is a client driver to the core PMBus driver. Please see
 Documentation/hwmon/pmbus.rst for details on PMBus client drivers.
@@ -81,6 +94,15 @@ details.
 
 The shunt (sense) resistor value can be configured by a device tree property;
 see Documentation/devicetree/bindings/hwmon/pmbus/ti,lm25066.yaml for details.
+
+The current limit setting selects the conversion coefficients used for the
+current and power telemetry. It can be selected either by the CL pin or by the
+DEVICE_SETUP registers, and the state of the CL pin can not be read back. If
+the current limit is left to the CL pin, the driver assumes the default state
+of that pin, which is 25 mV on the LM25066 and 50 mV on the LM5064, LM5066,
+LM5066i and LM5066Hx. Boards which strap CL for the other setting have to
+describe it with the 'ti,current-range' property ('ti,current-limit-microvolt'
+on the LM5066Hx), otherwise the reported current and power values are wrong.
 
 Platform data support
 ---------------------
@@ -137,3 +159,80 @@ temp1_crit		Critical high temperature.
 temp1_max_alarm		Chip temperature high alarm.
 temp1_crit_alarm	Chip temperature critical high alarm.
 ======================= =======================================================
+
+The LM5066Hx supports the following additional attributes.
+
+======================= =======================================================
+in1_lowest		Historical minimum input voltage.
+in1_highest		Historical maximum input voltage.
+in1_reset_history	Write any value to reset the history.
+
+in2_average		Average measured voltage on VAUX pin.
+
+in3_lowest		Historical minimum output voltage.
+in3_reset_history	Write any value to reset the history.
+
+curr1_highest		Historical maximum input current.
+curr1_reset_history	Write any value to reset the history.
+
+curr2_label		"iout1"
+curr2_input		Measured output current.
+
+power2_label		"pout1"
+power2_input		Measured output power.
+
+temp1_average		Average measured temperature.
+temp1_highest		Historical maximum temperature.
+temp1_reset_history	Write any value to reset the history.
+======================= =======================================================
+
+The chip clears the minimum, maximum and average registers of all channels in
+a single operation, so writing to any of the reset_history attributes resets
+the history of every channel.
+
+
+Debugfs entries
+---------------
+
+For the LM5066Hx, the manufacturer specific status, configuration and action
+commands which have no hwmon equivalent are available below the debugfs
+directory of the device. Register values are read and written in hexadecimal,
+action commands execute on any value written to them, and block reads are
+dumped as space separated hexadecimal bytes.
+
+======================== =======================================================
+diagnostic_word          DIAGNOSTIC_WORD (E1h), read-only.
+status_mfr_2             STATUS_MFR_SPECIFIC_2 (F3h), read-only.
+
+adc_config_1             ADC_CONFIG_1 (EDh).
+adc_config_2             ADC_CONFIG_2 (EEh).
+alert_mask               ALERT_MASK (D8h).
+bb_config                BB_CONFIG (E4h).
+delay_config             DELAY_CONFIG (E7h).
+device_setup1            DEVICE_SETUP1 (CCh).
+device_setup2            DEVICE_SETUP2 (EFh).
+device_setup3            DEVICE_SETUP3 (F0h).
+device_setup4            DEVICE_SETUP4 (CDh).
+device_setup5            DEVICE_SETUP5 (CEh).
+gate_mask                GATE_MASK (D7h).
+iin_offset_calibration   IIN OFFSET CALIBRATION (F2h).
+oc_blanking_timers       OC_BLANKING_TIMERS (E5h).
+p2t_timer                P2t TIMER (EAh).
+pmbus_addr               PMBUS_ADDR (F7h).
+user_data                USER_DATA (BCh).
+wd_plb_timer             WD_PLB_TIMER (E8h).
+
+bb_clear                 BB_CLEAR (E0h), write-only.
+bb_erase                 BB_ERASE (E3h), write-only.
+fetch_bb_eeprom          FETCH_BB_EEPROM (EBh), write-only.
+power_cycle              POWER_CYCLE (CAh), write-only.
+restore_factory_defaults RESTORE_FACTORY_DEFAULTS (12h), write-only.
+restore_user_all         RESTORE_USER_ALL (16h), write-only.
+store_user_all           STORE_USER_ALL (15h), write-only.
+
+bb_eeprom                READ_BB_EEPROM (F4h), read-only. Returns the black
+                         box shadow registers, which FETCH_BB_EEPROM loads
+                         from the internal EEPROM.
+bb_ram                   READ_BB_RAM (ECh), read-only.
+bb_timer                 BB_TIMER (F6h), read-only.
+======================== =======================================================
