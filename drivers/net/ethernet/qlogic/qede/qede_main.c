@@ -1272,6 +1272,10 @@ static int __qede_probe(struct pci_dev *pdev, u32 dp_module, u8 dp_level,
 	if (rc)
 		goto err3;
 
+	/* PTP not supported on VFs */
+	if (!is_vf)
+		qede_ptp_enable(edev);
+
 	if (mode != QEDE_PROBE_RECOVERY) {
 		/* Prepare the lock prior to the registration of the netdev,
 		 * as once it's registered we might reach flows requiring it
@@ -1291,9 +1295,8 @@ static int __qede_probe(struct pci_dev *pdev, u32 dp_module, u8 dp_level,
 
 	edev->ops->common->set_name(cdev, edev->ndev->name);
 
-	/* PTP not supported on VFs */
 	if (!is_vf)
-		qede_ptp_enable(edev);
+		qede_ptp_register_clock(edev);
 
 	edev->ops->register_ops(cdev, &qede_ll_ops, edev);
 
@@ -1313,6 +1316,7 @@ static int __qede_probe(struct pci_dev *pdev, u32 dp_module, u8 dp_level,
 	return 0;
 
 err4:
+	qede_ptp_disable(edev);
 	qede_rdma_dev_remove(edev, (mode == QEDE_PROBE_RECOVERY));
 err3:
 	if (mode != QEDE_PROBE_RECOVERY)

@@ -408,14 +408,9 @@ void qede_ptp_disable(struct qede_dev *edev)
 	edev->ptp = NULL;
 }
 
-static int qede_ptp_init(struct qede_dev *edev)
+static int qede_ptp_init(struct qede_dev *edev, struct qede_ptp *ptp)
 {
-	struct qede_ptp *ptp;
 	int rc;
-
-	ptp = edev->ptp;
-	if (!ptp)
-		return -EINVAL;
 
 	spin_lock_init(&ptp->lock);
 
@@ -460,13 +455,27 @@ int qede_ptp_enable(struct qede_dev *edev)
 		goto err1;
 	}
 
-	edev->ptp = ptp;
-
-	rc = qede_ptp_init(edev);
+	rc = qede_ptp_init(edev, ptp);
 	if (rc)
 		goto err1;
 
+	edev->ptp = ptp;
+
 	qede_ptp_cfg_filters(edev);
+
+	return 0;
+
+err1:
+	kfree(ptp);
+	return rc;
+}
+
+void qede_ptp_register_clock(struct qede_dev *edev)
+{
+	struct qede_ptp *ptp = edev->ptp;
+
+	if (!ptp)
+		return;
 
 	/* Fill the ptp_clock_info struct and register PTP clock */
 	ptp->clock_info.owner = THIS_MODULE;
@@ -485,19 +494,9 @@ int qede_ptp_enable(struct qede_dev *edev)
 	ptp->clock = ptp_clock_register(&ptp->clock_info, &edev->pdev->dev);
 	if (IS_ERR(ptp->clock)) {
 		DP_ERR(edev, "PTP clock registration failed\n");
+		ptp->clock = NULL;
 		qede_ptp_disable(edev);
-		rc = -EINVAL;
-		goto err2;
 	}
-
-	return 0;
-
-err1:
-	kfree(ptp);
-err2:
-	edev->ptp = NULL;
-
-	return rc;
 }
 
 void qede_ptp_tx_ts(struct qede_dev *edev, struct sk_buff *skb)
