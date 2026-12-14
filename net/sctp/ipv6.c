@@ -235,6 +235,18 @@ static int sctp_v6_xmit(struct sk_buff *skb, struct sctp_transport *t)
 	if (t->dscp & SCTP_DSCP_SET_MASK)
 		tclass = t->dscp & SCTP_DSCP_VAL_MASK;
 
+	if (fl6->flowlabel & IPV6_FLOWLABEL_MASK) {
+		struct ip6_flowlabel *flowlabel;
+
+		flowlabel = fl6_sock_lookup(sk, fl6->flowlabel);
+		if (IS_ERR(flowlabel)) {
+			dst_release(dst);
+			kfree_skb(skb);
+			return -EINVAL;
+		}
+		fl6_sock_release(flowlabel);
+	}
+
 	if (INET_ECN_is_capable(tclass))
 		IP6_ECN_flow_xmit(sk, fl6->flowlabel);
 
