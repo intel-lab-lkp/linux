@@ -9,9 +9,16 @@ static ssize_t __struct##_##__name##_store(struct config_item *item, \
 		const char *page, size_t len)		\
 {							\
 	struct __struct *gs = to_##__struct(item);	\
+	struct gadget_info *gi = gs->gi;		\
 	int ret;					\
 							\
+	mutex_lock(&gi->lock);				\
+	if (gi->composite.gadget_driver.udc_name) {	\
+		mutex_unlock(&gi->lock);			\
+		return -EBUSY;				\
+	}						\
 	ret = usb_string_copy(page, &gs->__name);	\
+	mutex_unlock(&gi->lock);				\
 	if (ret)					\
 		return ret;				\
 	return len;					\
@@ -21,7 +28,13 @@ static ssize_t __struct##_##__name##_store(struct config_item *item, \
 static ssize_t __struct##_##__name##_show(struct config_item *item, char *page) \
 {	\
 	struct __struct *gs = to_##__struct(item);	\
-	return sprintf(page, "%s\n", gs->__name ?: "");	\
+	struct gadget_info *gi = gs->gi;		\
+	ssize_t ret;					\
+\
+	mutex_lock(&gi->lock);				\
+	ret = sprintf(page, "%s\n", gs->__name ?: "");	\
+	mutex_unlock(&gi->lock);			\
+	return ret;					\
 }
 
 #define GS_STRINGS_RW(struct_name, _name)	\
@@ -45,7 +58,8 @@ static const struct config_item_type struct_in##_langid_type = {	\
 			struct config_group *group,			\
 			const char *name)				\
 	{								\
-	struct struct_member *gi;					\
+	struct struct_member *parent;					\
+	struct gadget_info *gi;						\
 	struct struct_in *gs;						\
 	struct struct_in *new;						\
 	int langs = 0;							\
@@ -58,22 +72,31 @@ static const struct config_item_type struct_in##_langid_type = {	\
 	ret = check_user_usb_string(name, &new->stringtab_dev);		\
 	if (ret)							\
 		goto err;						\
-	config_group_init_type_name(&new->group, name,			\
-			&struct_in##_langid_type);			\
-									\
-	gi = container_of(group, struct struct_member, strings_group);	\
+	parent = container_of(group, struct struct_member, strings_group); \
+	gi = parent->gi;						\
+	mutex_lock(&gi->lock);						\
 	ret = -EEXIST;							\
-	list_for_each_entry(gs, &gi->string_list, list) {		\
+	list_for_each_entry(gs, &parent->string_list, list) {		\
 		if (gs->stringtab_dev.language == new->stringtab_dev.language) \
-			goto err;					\
+			goto err_unlock;				\
 		langs++;						\
 	}								\
 	ret = -EOVERFLOW;						\
 	if (langs >= MAX_USB_STRING_LANGS)				\
-		goto err;						\
+		goto err_unlock;					\
+	if (gi->composite.gadget_driver.udc_name) {		\
+		ret = -EBUSY;					\
+		goto err_unlock;				\
+	}							\
+	config_group_init_type_name(&new->group, name,			\
+			&struct_in##_langid_type);			\
 									\
-	list_add_tail(&new->list, &gi->string_list);			\
+	new->gi = gi;							\
+	list_add_tail(&new->list, &parent->string_list);		\
+	mutex_unlock(&gi->lock);					\
 	return &new->group;						\
+err_unlock:								\
+	mutex_unlock(&gi->lock);					\
 err:									\
 	kfree(new);							\
 	return ERR_PTR(ret);						\
@@ -83,6 +106,17 @@ static void struct_in##_strings_drop(					\
 		struct config_group *group,				\
 		struct config_item *item)				\
 {									\
+	struct struct_member *parent;					\
+	struct gadget_info *gi;						\
+	struct struct_in *gs;						\
+									\
+	parent = container_of(group, struct struct_member, strings_group); \
+	gi = parent->gi;						\
+	gs = container_of(to_config_group(item), struct struct_in, group); \
+	mutex_lock(&gi->lock);						\
+	configfs_unbind_gadget(gi);					\
+	list_del(&gs->list);						\
+	mutex_unlock(&gi->lock);					\
 	config_item_put(item);						\
 }									\
 									\
