@@ -578,7 +578,8 @@ void page_cache_sync_ra(struct readahead_control *ractl,
 		unsigned long req_count)
 {
 	pgoff_t index = readahead_index(ractl);
-	bool do_forced_ra = ractl->file && (ractl->file->f_mode & FMODE_RANDOM);
+	bool do_forced_ra = ractl->file &&
+			    (ractl->file->f_ra.flags & FILE_RA_RANDOM);
 	struct file_ra_state *ra = ractl->ra;
 	unsigned long max_pages, contig_count;
 	pgoff_t prev_index, miss;

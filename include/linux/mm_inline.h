@@ -660,7 +660,7 @@ static inline bool vma_has_recency(const struct vm_area_struct *vma)
 	if (vma->vm_flags & (VM_SEQ_READ | VM_RAND_READ))
 		return false;
 
-	if (vma->vm_file && (vma->vm_file->f_mode & FMODE_NOREUSE))
+	if (vma->vm_file && (vma->vm_file->f_ra.flags & FILE_RA_NOREUSE))
 		return false;
 
 	return true;

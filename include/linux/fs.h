@@ -138,10 +138,7 @@ typedef int (dio_iodone_t)(struct kiocb *iocb, loff_t offset,
  */
 #define FMODE_NOCMTIME		((__force fmode_t)(1 << 11))
 
-/* Expect random access pattern */
-#define FMODE_RANDOM		((__force fmode_t)(1 << 12))
-
-/* FMODE_* bit 13 */
+/* FMODE_* bits 12 to 13 */
 
 /* File is opened with O_PATH; almost nothing can be done with it */
 #define FMODE_PATH		((__force fmode_t)(1 << 14))
@@ -164,7 +161,7 @@ typedef int (dio_iodone_t)(struct kiocb *iocb, loff_t offset,
 /* File supports DIRECT IO */
 #define	FMODE_CAN_ODIRECT	((__force fmode_t)(1 << 22))
 
-#define	FMODE_NOREUSE		((__force fmode_t)(1 << 23))
+/* FMODE_* bit 23 */
 
 /* File is embedded in backing_file object */
 #define FMODE_BACKING		((__force fmode_t)(1 << 24))
@@ -1206,6 +1203,7 @@ struct fown_struct {
  *      the first of these pages is accessed.
  * @ra_pages: Maximum size of a readahead request, copied from the bdi.
  * @order: Preferred folio order used for most recent readahead.
+ * @flags: FILE_RA_* access hints, changed under file->f_lock.
  * @mmap_miss: How many mmap accesses missed in the page cache.
  * @prev_pos: The last byte in the most recent read request.
  *
@@ -1217,10 +1215,16 @@ struct file_ra_state {
 	unsigned int size;
 	unsigned int async_size;
 	unsigned int ra_pages;
-	unsigned short order;
+	u8 order;
+	u8 flags;
 	unsigned short mmap_miss;
 	loff_t prev_pos;
 };
+
+/* Expect random access pattern */
+#define FILE_RA_RANDOM		(1 << 0)
+/* Data will be accessed only once */
+#define FILE_RA_NOREUSE		(1 << 1)
 
 /*
  * Check if @index falls in the readahead windows.

@@ -1004,11 +1004,11 @@ void ksmbd_vfs_set_fadvise(struct file *filp, __le32 option)
 	} else if (option & FILE_SEQUENTIAL_ONLY_LE) {
 		filp->f_ra.ra_pages = inode_to_bdi(mapping->host)->ra_pages * 2;
 		spin_lock(&filp->f_lock);
-		filp->f_mode &= ~FMODE_RANDOM;
+		filp->f_ra.flags &= ~FILE_RA_RANDOM;
 		spin_unlock(&filp->f_lock);
 	} else if (option & FILE_RANDOM_ACCESS_LE) {
 		spin_lock(&filp->f_lock);
-		filp->f_mode |= FMODE_RANDOM;
+		filp->f_ra.flags |= FILE_RA_RANDOM;
 		spin_unlock(&filp->f_lock);
 	}
 }

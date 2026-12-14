@@ -509,7 +509,7 @@ static int ceph_init_request(struct netfs_io_request *rreq, struct file *file)
 		struct ceph_file_info *fi = file->private_data;
 
 		priv->file_ra_pages = file->f_ra.ra_pages;
-		priv->file_ra_disabled = file->f_mode & FMODE_RANDOM;
+		priv->file_ra_disabled = file->f_ra.flags & FILE_RA_RANDOM;
 
 		rw_ctx = ceph_find_rw_context(fi);
 		if (rw_ctx) {

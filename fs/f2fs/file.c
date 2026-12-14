@@ -5768,7 +5768,7 @@ static int f2fs_file_fadvise(struct file *filp, loff_t offset, loff_t len,
 		filp->f_ra.ra_pages = bdi->ra_pages *
 			F2FS_I_SB(inode)->seq_file_ra_mul;
 		spin_lock(&filp->f_lock);
-		filp->f_mode &= ~FMODE_RANDOM;
+		filp->f_ra.flags &= ~FILE_RA_RANDOM;
 		spin_unlock(&filp->f_lock);
 		return 0;
 	} else if (advice == POSIX_FADV_WILLNEED && offset == 0) {

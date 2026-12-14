@@ -1238,6 +1238,9 @@ new one go through these questions in order:
 5. Is the flag per open file and set or tested by the VFS?  Only then
    does it belong in ``f_mode``.
 
+Hints about the access pattern that only the page cache looks at, like
+POSIX_FADV_RANDOM and POSIX_FADV_NOREUSE, are kept in ``f_ra``.
+
 That leaves flags that are per open file and passed between other
 subsystems without the VFS ever looking at them, e.g., set by a
 filesystem and tested by io_uring.  None of the above fits those.
