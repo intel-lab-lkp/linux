@@ -788,9 +788,9 @@ static void record_times(struct psi_group_cpu *groupc, u64 now)
 #define for_each_group(iter, group) \
 	for (typeof(group) iter = group; iter; iter = iter->parent)
 
-static void psi_group_change(struct psi_group *group, int cpu,
-			     unsigned int clear, unsigned int set,
-			     u64 now, bool wake_clock)
+static __always_inline void psi_group_change(struct psi_group *group, int cpu,
+					     unsigned int clear, unsigned int set,
+					     u64 now, bool wake_clock)
 {
 	struct psi_group_cpu *groupc;
 	unsigned int t, m;
