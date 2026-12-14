@@ -2447,19 +2447,18 @@ static void report_syscall_exit(struct pt_regs *regs)
 	int regno;
 
 	saved_reg = ptrace_save_reg(regs, PTRACE_SYSCALL_EXIT, &regno);
-	if (!test_thread_flag(TIF_SINGLESTEP)) {
-		ptrace_report_syscall_exit(regs, 0);
-		regs->regs[regno] = saved_reg;
-	} else {
-		regs->regs[regno] = saved_reg;
+	ptrace_report_syscall_exit(regs, 0);
+	regs->regs[regno] = saved_reg;
+}
 
-		/*
-		 * Signal a pseudo-step exception since we are stepping but
-		 * tracer modifications to the registers may have rewound the
-		 * state machine.
-		 */
-		ptrace_report_syscall_exit(regs, 1);
-	}
+static void report_syscall_exit_step(struct pt_regs *regs)
+{
+	/*
+	 * Signal a pseudo-step exception since we are stepping but
+	 * tracer modifications to the registers may have rewound the
+	 * state machine.
+	 */
+	ptrace_report_syscall_exit(regs, 1);
 }
 
 int syscall_trace_enter(struct pt_regs *regs)
@@ -2495,7 +2494,9 @@ void syscall_trace_exit(struct pt_regs *regs)
 	if (flags & _TIF_SYSCALL_TRACEPOINT)
 		trace_sys_exit(regs, syscall_get_return_value(current, regs));
 
-	if (flags & (_TIF_SYSCALL_TRACE | _TIF_SINGLESTEP))
+	if (flags & _TIF_SINGLESTEP)
+		report_syscall_exit_step(regs);
+	else if (flags & _TIF_SYSCALL_TRACE)
 		report_syscall_exit(regs);
 
 	rseq_syscall(regs);
