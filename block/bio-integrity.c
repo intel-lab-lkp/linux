@@ -427,6 +427,29 @@ unsigned int __bio_integrity_max_split_bytes(struct bio *bio)
 	return (bytes / bi->metadata_size) << bi->interval_exp;
 }
 
+/*
+ * Bio splitting can keep the integrity payload within the segment limit if
+ * every vector boundary falls between the metadata of two split units.
+ */
+static bool bio_integrity_splittable(struct request_queue *q, struct bio *bio,
+		struct bio_vec *bv, unsigned int nr_bvecs)
+{
+	unsigned int unit = bio_integrity_bytes(&q->limits.integrity,
+			bio_split_alignment(bio, &q->limits) >> SECTOR_SHIFT);
+	unsigned int i, offset = 0;
+
+	if (blk_op_is_passthrough(bio->bi_opf) ||
+	    !queue_max_integrity_segments(q))
+		return false;
+
+	for (i = 0; i < nr_bvecs - 1; i++) {
+		offset += bv[i].bv_len;
+		if (offset % unit)
+			return false;
+	}
+	return true;
+}
+
 int bio_integrity_map_user(struct bio *bio, struct iov_iter *iter)
 {
 	struct request_queue *q = bdev_get_queue(bio->bi_bdev);
@@ -491,7 +514,8 @@ int bio_integrity_map_user(struct bio *bio, struct iov_iter *iter)
 				   &is_p2p);
 	if (pages != stack_pages)
 		kvfree(pages);
-	if (nr_bvecs > queue_max_integrity_segments(q))
+	if (nr_bvecs > queue_max_integrity_segments(q) &&
+	    !bio_integrity_splittable(q, bio, bvec, nr_bvecs))
 		copy = true;
 	if (is_p2p)
 		bio->bi_opf |= REQ_NOMERGE;
