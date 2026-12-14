@@ -6239,6 +6239,8 @@ static vm_fault_t hugetlb_no_page(struct address_space *mapping,
 	 */
 	if (unlikely(userfaultfd_wp(vma) && pte_is_uffd_wp_marker(vmf->orig_pte)))
 		new_pte = huge_pte_mkuffd(new_pte);
+
+	sync_tlb_flush_for_bbm_range(vma, vmf->address, huge_page_size(h));
 	set_huge_pte_at(mm, vmf->address, vmf->pte, new_pte, huge_page_size(h));
 
 	hugetlb_count_add(pages_per_huge_page(h), mm);
@@ -6790,11 +6792,11 @@ int hugetlb_mfill_atomic_pte(pte_t *dst_pte,
 	if (wp_enabled)
 		_dst_pte = huge_pte_mkuffd(_dst_pte);
 
+	sync_tlb_flush_for_bbm_range(dst_vma, dst_addr, size);
 	set_huge_pte_at(dst_mm, dst_addr, dst_pte, _dst_pte, size);
 
 	hugetlb_count_add(pages_per_huge_page(h), dst_mm);
 
-	/* No need to invalidate - it was non-present before */
 	update_mmu_cache(dst_vma, dst_addr, dst_pte);
 
 	if (!folio_in_pagecache)
