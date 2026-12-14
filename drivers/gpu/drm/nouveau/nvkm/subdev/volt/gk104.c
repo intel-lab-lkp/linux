@@ -28,6 +28,7 @@
 #include <subdev/bios.h>
 #include <subdev/bios/volt.h>
 #include <subdev/fuse.h>
+#include <core/option.h>
 
 #define gk104_volt(p) container_of((p), struct gk104_volt, base)
 struct gk104_volt {
@@ -94,6 +95,67 @@ gk104_volt_pwm = {
 	.speedo_read = gk104_volt_speedo_read,
 };
 
+/*
+ * EXPERIMENTAL, opt-in with nouveau.config=NvVoltGpioQuirk=<max VID>.
+ *
+ * Some boards (seen on a Quadro K1000M in a Dell Precision M4700, VBIOS
+ * 80.07.52.00.19) flag the v0x50 voltage table as PWM (byte 0x04 bit 0) but
+ * have no VID_PWM GPIO.  Their regulator is driven by plain VID GPIOs
+ * (vidmask in byte 0x06).  The entries carry the VID code in bits 30:23 like
+ * the regular v0x50 GPIO layout, but the voltage does not decode as uV in
+ * bits 20:0.  Hypothesis: voltage in 12.5mV units in bits 15:8.
+ *
+ * VIDs above <max VID> are not added, so they are never driven.
+ */
+static int
+gk104_volt_gpio_quirk(struct nvkm_volt *volt, long max_vid)
+{
+	struct nvkm_subdev *subdev = &volt->subdev;
+	struct nvkm_bios *bios = subdev->device->bios;
+	u8 ver, hdr, cnt, len, vidmask;
+	u32 data, entry, uv;
+	int i, vid;
+
+	data = nvbios_volt_table(bios, &ver, &hdr, &cnt, &len);
+	if (!data || ver != 0x50 || len < 4)
+		return -ENODEV;
+
+	vidmask = nvbios_rd08(bios, data + 0x06);
+	if (!vidmask)
+		return -ENODEV;
+
+	volt->vid_nr = 0;
+	volt->min_uv = U32_MAX;
+	volt->max_uv = 0;
+
+	for (i = 0; i < cnt && volt->vid_nr < ARRAY_SIZE(volt->vid); i++) {
+		entry = nvbios_rd32(bios, data + hdr + i * len);
+		vid = (entry >> 23) & 0xff;
+		uv = ((entry >> 8) & 0xff) * 12500;
+
+		if (vid & ~vidmask)
+			continue;
+		if (vid > max_vid) {
+			nvkm_info(subdev, "gpio quirk: VID %d (%duv) above limit, skipped\n",
+				  vid, uv);
+			continue;
+		}
+
+		volt->vid[volt->vid_nr].vid = vid;
+		volt->vid[volt->vid_nr].uv = uv;
+		volt->vid_nr++;
+		volt->min_uv = min(volt->min_uv, uv);
+		volt->max_uv = max(volt->max_uv, uv);
+		nvkm_info(subdev, "gpio quirk: VID %d = %duv\n", vid, uv);
+	}
+
+	if (!volt->vid_nr)
+		return -ENODEV;
+
+	volt->vid_mask = vidmask;
+	return 0;
+}
+
 int
 gk104_volt_new(struct nvkm_device *device, enum nvkm_subdev_type type, int inst,
 	       struct nvkm_volt **pvolt)
@@ -124,9 +186,17 @@ gk104_volt_new(struct nvkm_device *device, enum nvkm_subdev_type type, int inst,
 	 * did not find the right GPIO for it.
 	 */
 	if (bios.type == NVBIOS_VOLT_PWM && volt_func != &gk104_volt_pwm) {
-		nvkm_error(&volt->base.subdev,
-			   "Type mismatch between the voltage table type and "
-			   "the GPIO table. Fallback to GPIO mode.\n");
+		long max_vid = nvkm_longopt(device->cfgopt, "NvVoltGpioQuirk", -1);
+
+		if (max_vid >= 0 && !gk104_volt_gpio_quirk(&volt->base, max_vid)) {
+			nvkm_warn(&volt->base.subdev,
+				  "PWM voltage table without VID_PWM GPIO: using EXPERIMENTAL GPIO VID quirk (max VID %ld, %duv..%duv)\n",
+				  max_vid,
+				  volt->base.min_uv, volt->base.max_uv);
+		} else {
+			nvkm_error(&volt->base.subdev,
+				   "Type mismatch between the voltage table type and the GPIO table. Fallback to GPIO mode.\n");
+		}
 	}
 
 	if (volt_func == &gk104_volt_gpio) {
