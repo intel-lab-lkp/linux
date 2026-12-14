@@ -414,7 +414,8 @@ static int mvs_64xx_ioremap(struct mvs_info *mvi)
 static void mvs_64xx_iounmap(struct mvs_info *mvi)
 {
 	mvs_iounmap(mvi->regs);
-	mvs_iounmap(mvi->regs_ex);
+	if (pci_resource_flags(mvi->pdev, 2) & IORESOURCE_MEM)
+		mvs_iounmap(mvi->regs_ex);
 }
 
 static void mvs_64xx_interrupt_enable(struct mvs_info *mvi)
