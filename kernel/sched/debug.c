@@ -377,6 +377,13 @@ static ssize_t sched_server_write_common(struct file *filp, const char __user *u
 	if (err)
 		return err;
 
+	/*
+	 * A change of the server's bandwidth is an admission. Keep it out of
+	 * a rebuild of the root domains' accounting, like the admission of a
+	 * task (see dl_accounting_lock()).
+	 */
+	cpuset_lock();
+	dl_accounting_lock();
 	scoped_guard (rq_lock_irqsave, rq) {
 		old_runtime = runtime = dl_se->dl_runtime;
 		period = dl_se->dl_period;
@@ -397,7 +404,8 @@ static ssize_t sched_server_write_common(struct file *filp, const char __user *u
 		if (runtime > period ||
 		    period > dl_server_period_max ||
 		    period < dl_server_period_min) {
-			return  -EINVAL;
+			retval = -EINVAL;
+			break;
 		}
 
 		/*
@@ -409,17 +417,21 @@ static ssize_t sched_server_write_common(struct file *filp, const char __user *u
 		 * counts it. cpu_active() is set before that. On the way
 		 * down, cpu_active() is cleared first.
 		 */
-		if (!rq->online || !cpu_active(cpu_of(rq)))
-			return -EBUSY;
+		if (!rq->online || !cpu_active(cpu_of(rq))) {
+			retval = -EBUSY;
+			break;
+		}
 
 		update_rq_clock(rq);
 		dl_server_stop(dl_se);
 		retval = dl_server_apply_params(dl_se, runtime, period, 0);
 		dl_server_start(dl_se);
-
-		if (retval < 0)
-			return retval;
 	}
+	dl_accounting_unlock();
+	cpuset_unlock();
+
+	if (retval < 0)
+		return retval;
 
 	if (!!old_runtime ^ !!runtime) {
 		pr_info("%s server %sabled on CPU %d%s.\n",
