@@ -302,6 +302,8 @@ static irqreturn_t pm8001_interrupt_handler_intx(int irq, void *dev_id)
 	return pm8001_handle_irq(pm8001_ha, 0);
 }
 
+static u32 pm8001_setup_irq(struct pm8001_hba_info *pm8001_ha);
+static u32 pm8001_register_irq(struct pm8001_hba_info *pm8001_ha);
 static u32 pm8001_request_irq(struct pm8001_hba_info *pm8001_ha);
 static void pm8001_free_irq(struct pm8001_hba_info *pm8001_ha);
 
@@ -323,8 +325,8 @@ static int pm8001_alloc(struct pm8001_hba_info *pm8001_ha,
 	pm8001_dbg(pm8001_ha, INIT, "pm8001_alloc: PHY:%x\n",
 		   pm8001_ha->chip->n_phy);
 
-	/* Request Interrupt */
-	rc = pm8001_request_irq(pm8001_ha);
+	/* Set up interrupt vectors */
+	rc = pm8001_setup_irq(pm8001_ha);
 	if (rc)
 		goto err_out;
 
@@ -1043,10 +1045,10 @@ static u32 pm8001_request_msix(struct pm8001_hba_info *pm8001_ha)
 }
 
 /**
- * pm8001_request_irq - register interrupt
+ * pm8001_setup_irq - set up interrupt vectors
  * @pm8001_ha: our ha struct.
  */
-static u32 pm8001_request_irq(struct pm8001_hba_info *pm8001_ha)
+static u32 pm8001_setup_irq(struct pm8001_hba_info *pm8001_ha)
 {
 	struct pci_dev *pdev = pm8001_ha->pdev;
 	int rc;
@@ -1062,10 +1064,6 @@ static u32 pm8001_request_irq(struct pm8001_hba_info *pm8001_ha)
 		if (!pdev->msix_cap || !pci_msi_enabled())
 			goto use_intx;
 
-		rc = pm8001_request_msix(pm8001_ha);
-		if (rc)
-			return rc;
-
 		pm8001_ha->use_msix = true;
 
 		return 0;
@@ -1078,9 +1076,43 @@ use_intx:
 	pm8001_ha->irq_vector[0].irq_id = 0;
 	pm8001_ha->irq_vector[0].drv_inst = pm8001_ha;
 
+	return 0;
+}
+
+/**
+ * pm8001_register_irq - register interrupt handlers
+ * @pm8001_ha: our ha struct.
+ */
+static u32 pm8001_register_irq(struct pm8001_hba_info *pm8001_ha)
+{
+	struct pci_dev *pdev = pm8001_ha->pdev;
+	int rc;
+
+	if (pm8001_ha->use_msix) {
+		rc = pm8001_request_msix(pm8001_ha);
+		if (rc)
+			return rc;
+		return 0;
+	}
+
 	return request_irq(pdev->irq, pm8001_interrupt_handler_intx,
 			   IRQF_SHARED, pm8001_ha->name,
 			   SHOST_TO_SAS_HA(pm8001_ha->shost));
+}
+
+/**
+ * pm8001_request_irq - set up and register interrupt
+ * @pm8001_ha: our ha struct.
+ */
+static u32 pm8001_request_irq(struct pm8001_hba_info *pm8001_ha)
+{
+	u32 rc;
+
+	rc = pm8001_setup_irq(pm8001_ha);
+	if (rc)
+		return rc;
+
+	return pm8001_register_irq(pm8001_ha);
 }
 
 static void pm8001_free_irq(struct pm8001_hba_info *pm8001_ha)
@@ -1182,6 +1214,9 @@ static int pm8001_pci_probe(struct pci_dev *pdev,
 	if (rc)
 		goto err_out_enable;
 
+	rc = pm8001_register_irq(pm8001_ha);
+	if (rc)
+		goto err_out_ha_free;
 
 	PM8001_CHIP_DISP->chip_post_init(pm8001_ha);
 
