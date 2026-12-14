@@ -173,6 +173,7 @@ struct zfcp_adapter {
 	unsigned int		stat_read_buf_num;
 	struct work_struct	stat_work;
 	atomic_t		status;	           /* status of this adapter */
+	atomic_t                hw_stopped;        /* channel no longer accessible */
 	struct list_head	erp_ready_head;	   /* error recovery for this
 						      adapter/devices */
 	wait_queue_head_t	erp_ready_wq;
@@ -307,6 +308,25 @@ static inline u64 zfcp_scsi_dev_lun(struct scsi_device *sdev)
 	return fcp_lun;
 }
 
+/*
+ * zfcp_fsf_req.scsi_teardown bits: state of the DMA mappings of the SCSI
+ * command in req->data.  They must not live in req->status, because that
+ * word also has writers that do not take adapter->abort_lock (completion and
+ * dismissal set ZFCP_STATUS_FSFREQ_* with plain non-atomic read-modify-write
+ * outside of it), which would drop these bits on a concurrent update.
+ * scsi_teardown is written and read only under adapter->abort_lock.
+ */
+/* The SCSI command in req->data is owned by scsi_eh (set by the abort
+ * handler, never cleared): completion and dismissal may only unmap it, if
+ * not yet ZFCP_SCSI_TEARDOWN_UNMAPPED, and must not touch it otherwise.
+ */
+#define ZFCP_SCSI_TEARDOWN_EH_OWNED    0x00000001
+/* The DMA mappings of the SCSI command in req->data are already unmapped
+ * (by the abort handler or zfcp_scsi_forget_cmnd()) and scsi_eh may have
+ * finished the command: never unmap again and never touch the command.
+ */
+#define ZFCP_SCSI_TEARDOWN_UNMAPPED    0x00000002
+
 /**
  * struct zfcp_fsf_req - basic FSF request structure
  * @list: list of FSF requests
@@ -315,6 +335,9 @@ static inline u64 zfcp_scsi_dev_lun(struct scsi_device *sdev)
  * @qdio_req: qdio queue related values
  * @completion: used to signal the completion of the request
  * @status: status of the request
+ * @scsi_teardown: teardown state of a SCSI command, see
+		   %ZFCP_SCSI_TEARDOWN_EH_OWNED; protected by
+		   &zfcp_adapter.abort_lock
  * @qtcb: associated QTCB
  * @data: private data
  * @timer: timer data of this request
@@ -322,6 +345,8 @@ static inline u64 zfcp_scsi_dev_lun(struct scsi_device *sdev)
  * @pool: reference to memory pool if used for this request
  * @issued: time when request was send (STCK)
  * @handler: handler which should be called to process response
+ * @metadata_sgt: sg_table for metadata of a QTCB or SRB request
+ * @metadata_sg: scatterlist for metadata of a QTCB or SRB request
  */
 struct zfcp_fsf_req {
 	struct list_head	list;
@@ -330,6 +355,7 @@ struct zfcp_fsf_req {
 	struct zfcp_qdio_req	qdio_req;
 	struct completion	completion;
 	u32			status;
+	u32                     scsi_teardown;
 	struct fsf_qtcb		*qtcb;
 	void			*data;
 	struct timer_list	timer;
@@ -337,6 +363,8 @@ struct zfcp_fsf_req {
 	mempool_t		*pool;
 	unsigned long long	issued;
 	void			(*handler)(struct zfcp_fsf_req *);
+	struct sg_table		metadata_sgt;
+	struct scatterlist	metadata_sg;
 };
 
 static inline
