@@ -6,16 +6,20 @@
  */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
 #include <linux/compiler.h>
 #include <linux/magic.h>
+#include <linux/userfaultfd.h>
 #include <mm/hugepage_settings.h>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/vfs.h>
 #include <unistd.h>
 
@@ -1023,6 +1027,80 @@ TEST_F(accounting, private_unreserved_alloc_rollback)
 
 	ASSERT_EQ(kernel_destroy_resv_map(&self->ksys), 0);
 	ASSERT_EQ(action_destroy_resv_map(&self->sys), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	ASSERT_EQ(kernel_umount_subpool(&self->ksys), 0);
+	ASSERT_EQ(action_remove_subpool(&self->sys), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+}
+
+/*
+ * Test failed unreserved allocation rollback on a MAP_SHARED|MAP_NORESERVE
+ * mapping. A failing UFFDIO_COPY (invalid src) allocates a folio from the
+ * subpool minimum reserve and rolls it back via restore_reserve_on_error();
+ * rollback must return the reservation to the subpool rather than leaking a
+ * global reservation or subpool usage.
+ */
+TEST_F(accounting, shared_unreserved_alloc_rollback)
+{
+	struct uffdio_register uffd_reg = { 0 };
+	struct uffdio_copy uffd_copy = { 0 };
+	struct uffdio_api uffd_api = { 0 };
+	char file_path[128];
+	long nr_rollbacks;
+	void *addr;
+	long uffd;
+	long i;
+	int fd;
+
+	uffd = syscall(__NR_userfaultfd, O_CLOEXEC | O_NONBLOCK);
+	if (uffd < 0)
+		SKIP(return, "userfaultfd not available");
+
+	uffd_api.api = UFFD_API;
+	ASSERT_EQ(ioctl(uffd, UFFDIO_API, &uffd_api), 0);
+
+	ASSERT_EQ(kernel_mount_subpool(&self->ksys, variant->min_hpages,
+				       variant->max_hpages), 0);
+	ASSERT_EQ(action_create_subpool(&self->sys, variant->min_hpages,
+					variant->max_hpages), 0);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	snprintf(file_path, sizeof(file_path), "%s/shared_rollback",
+		 self->ksys.spool->mount_dir);
+	fd = open(file_path, O_CREAT | O_RDWR, 0600);
+	ASSERT_GE(fd, 0);
+	ASSERT_EQ(ftruncate(fd, (off_t)self->hpage_size), 0);
+
+	addr = mmap(NULL, self->hpage_size, PROT_READ | PROT_WRITE,
+		    MAP_SHARED | MAP_NORESERVE, fd, 0);
+	ASSERT_NE(addr, MAP_FAILED);
+	ASSERT_KERNEL_MATCHES_MODEL();
+
+	uffd_reg.range.start = (unsigned long)addr;
+	uffd_reg.range.len = self->hpage_size;
+	uffd_reg.mode = UFFDIO_REGISTER_MODE_MISSING;
+	ASSERT_EQ(ioctl(uffd, UFFDIO_REGISTER, &uffd_reg), 0);
+
+	/*
+	 * Trigger enough failed allocations to drain the subpool minimum
+	 * floor if rollback fails to return subpool reserves.
+	 */
+	nr_rollbacks = variant->min_hpages > 0 ? variant->min_hpages : 1;
+	for (i = 0; i < nr_rollbacks; i++) {
+		uffd_copy.dst = (unsigned long)addr;
+		uffd_copy.src = 0;
+		uffd_copy.len = self->hpage_size;
+		uffd_copy.mode = 0;
+		ASSERT_EQ(ioctl(uffd, UFFDIO_COPY, &uffd_copy), -1);
+		ASSERT_EQ(errno, EFAULT);
+		ASSERT_KERNEL_MATCHES_MODEL();
+	}
+
+	ASSERT_EQ(close(uffd), 0);
+	ASSERT_EQ(munmap(addr, self->hpage_size), 0);
+	ASSERT_EQ(close(fd), 0);
+	ASSERT_EQ(unlink(file_path), 0);
 	ASSERT_KERNEL_MATCHES_MODEL();
 
 	ASSERT_EQ(kernel_umount_subpool(&self->ksys), 0);
