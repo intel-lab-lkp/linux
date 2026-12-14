@@ -436,9 +436,19 @@ static void amdgpu_virt_ras_release_bp(struct amdgpu_device *adev)
 void amdgpu_virt_release_ras_err_handler_data(struct amdgpu_device *adev)
 {
 	struct amdgpu_virt *virt = &adev->virt;
-	struct amdgpu_virt_ras_err_handler_data *data = virt->virt_eh_data;
+	struct amdgpu_virt_ras_err_handler_data *data;
+
+	if (virt->req_bad_pages_work.func)
+		cancel_work_sync(&virt->req_bad_pages_work);
+	if (virt->handle_bad_pages_work.func)
+		cancel_work_sync(&virt->handle_bad_pages_work);
+	if (virt->vf2pf_work.work.func) {
+		cancel_delayed_work_sync(&virt->vf2pf_work);
+		virt->vf2pf_update_interval_ms = 0;
+	}
 
 	virt->ras_init_done = false;
+	data = virt->virt_eh_data;
 
 	if (!data)
 		return;
