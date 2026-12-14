@@ -265,6 +265,7 @@ struct resource *resource_tree_next(struct resource *p, bool skip_children,
 extern struct resource *request_resource_conflict(struct resource *root, struct resource *new);
 extern int request_resource(struct resource *root, struct resource *new);
 extern int release_resource(struct resource *new);
+int release_resource_locked(struct resource *old);
 int release_leaf_resource(struct resource *old);
 void release_child_resources(struct resource *new);
 extern void reserve_region_with_split(struct resource *root,
