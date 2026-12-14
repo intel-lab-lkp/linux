@@ -65,6 +65,32 @@ report::
 	Multiple PMU instances are typical for uncore PMUs, so the prefix
 	'uncore_' is also ignored when performing this match.
 
+	Tool events such as duration_time and user_time are read by perf
+	stat itself and have no event in the kernel; a hwmon event
+	reads a sysfs file and a drm event reads /proc/<pid>/fdinfo.
+	None of them is opened with perf_event_open.  A group that holds
+	both such an event and an event perf opens with
+	perf_event_open() is refused, whatever the order, as in
+	-e '{user_time,cycles}' and -e '{cycles,duration_time}', instead
+	of printing the events and leaving part of the group uncounted.
+	Put the event outside the braces instead, as in
+	-e '{cycles,instructions},duration_time'.  The parser splits a
+	group whose members are from different PMUs and warns that events
+	were regrouped, so a group the split reaches is not refused: a
+	member from a software PMU takes the PMU name of the first member
+	that is not, which keeps a tool event in a group led by a
+	hardware or uncore event and splits a tool event from cpu-clock,
+	since both of them are software PMUs.  A member whose CPUs do not
+	match the CPUs of the leader is taken out of the group before it
+	is checked, which is what -a can cause.  A group that holds no
+	event perf opens with perf_event_open() is accepted.  A weak
+	group (:W) led by such an event is left to the weak group
+	handling, which splits it when a member fails to open with EINVAL
+	or EBADF, so -e '{duration_time,cycles}:W' splits while
+	-e '{cycles,duration_time}:W' is refused: no member of the latter
+	fails to open, so nothing splits it.  A member perf stat does not
+	open itself keeps no descriptor of its own and is skipped when the
+	group is enabled or disabled.
 
 -i::
 --no-inherit::

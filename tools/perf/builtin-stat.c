@@ -2469,6 +2469,126 @@ static int parse_tpebs_mode(const struct option *opt, const char *str,
 }
 #endif // HAVE_ARCH_X86_64_SUPPORT
 
+/*
+ * An event perf does not open with perf_event_open has no event in the
+ * kernel: a tool event like user_time is read from a file such as
+ * /proc/stat or computed in perf itself, hwmon reads a sysfs file, and
+ * drm reads /proc/<pid>/fdinfo.  A group that mixes one with an event
+ * the kernel opens cannot be counted.  get_group_fd() has no group fd to
+ * hand to the members when the leader is such an event, so the members
+ * cannot be in a kernel group with it; with a kernel event as the leader
+ * the members do open, but the group read is rejected as the kernel
+ * knows only the members it opened.  perf stat used to leave the rest of
+ * the group uncounted in both cases, when the CPU maps had not split the
+ * group first; refuse the group instead.  A group with no event the
+ * kernel opens is left alone, as perf reads each event in it.  A weak
+ * group led by such an event is left to the weak group handling in the
+ * open loop, which splits it when a member fails to open.
+ */
+static int check_unopened_in_group(struct evlist *evlist)
+{
+	struct evsel *evsel, *leader;
+
+	/*
+	 * evlist__expand_cgroup() clones every group once per cgroup, so the
+	 * evlist can hold many copies of the same group: visit every group
+	 * once, from its leader, and stop the walk of a group once all of
+	 * its members are seen, which keeps the check linear in the size of
+	 * the evlist.
+	 *
+	 * A group only mixes them when it holds a member perf does not open,
+	 * so walk the groups and classify the members of each one.
+	 * The set is the members from a PMU that is not opened with
+	 * perf_event_open(); a retire-latency event is opened by the TPEBS
+	 * reader instead, and evsel__group_read_nr_members() takes it out of
+	 * the group read, so it is a member of the group like any other and
+	 * a group that holds one and a tool event is refused here too.
+	 * The check has to look at every group: the parser keeps a tool
+	 * event in a group led by an event from a PMU that is not a
+	 * software PMU, as the member then takes the PMU name of the
+	 * leader, so a group led by an event perf opens can mix them too.
+	 * perf stat has a few such members per group at most, and a group
+	 * is refused as a whole with the name of the member at fault.
+	 */
+	evlist__for_each_entry(evlist, evsel) {
+		struct evsel *pos, *unopened = NULL;
+		bool has_kernel = false, weak = false;
+		int nr_members = 0;
+
+		/*
+		 * Visit a group once, from its leader: a group holding
+		 * several members perf does not open would otherwise be
+		 * walked once for each of them.
+		 */
+		if (!evsel__is_group_leader(evsel))
+			continue;
+		leader = evsel;
+		if (leader->core.nr_members < 2)
+			continue;
+
+		/*
+		 * Classify the leader and its members in evlist order.  The
+		 * leader itself is included: it may be the event the message
+		 * names, and it has to be counted with the group.  The
+		 * parser puts the leader first and keeps the members of a
+		 * group together, so start at the leader rather than at the
+		 * head of the evlist, which --for-each-cgroup would walk
+		 * again for every clone of the group.
+		 */
+		pos = leader;
+		evlist__for_each_entry_from(evlist, pos) {
+			if (pos != leader && !evsel__has_leader(pos, leader))
+				continue;
+			if (evsel__is_non_perf_event_open_pmu(pos)) {
+				if (!unopened)
+					unopened = pos;
+			} else {
+				has_kernel = true;
+			}
+			weak |= pos->weak_group;
+			/*
+			 * nr_members is an upper bound, not an exact
+			 * count: perf_evlist__remove() unlinks a member
+			 * without decrementing it, as the CPU map check
+			 * does on a hybrid system, so such a group is
+			 * walked to the end of the evlist instead.
+			 */
+			if (++nr_members >= leader->core.nr_members)
+				break;
+		}
+
+		if (!has_kernel)
+			continue;
+
+		/*
+		 * A weak group led by an event perf does not open is left to
+		 * the weak group handling in the open loop for the kernel
+		 * events in it: get_group_fd() returns -2 for such a leader,
+		 * the open fails with EINVAL, and that is what splits the
+		 * group.  A weak group led by an event perf opens is refused
+		 * like a strong one, as no member of it fails to open and
+		 * splits it.
+		 */
+		if (weak && evsel__is_non_perf_event_open_pmu(leader))
+			continue;
+
+		if (!unopened)
+			continue;
+
+		if (evsel__is_tool(unopened)) {
+			pr_err("A tool event cannot be grouped with kernel events: %s\n",
+			       evsel__name(unopened));
+		} else {
+			pr_err("An event perf does not open cannot be grouped with kernel events: %s\n",
+			       evsel__name(unopened));
+		}
+		pr_err("Put it outside the braces, as in -e '{cycles,instructions},duration_time'.\n");
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
 int cmd_stat(int argc, const char **argv)
 {
 	struct opt_aggr_mode opt_mode = {};
@@ -2946,6 +3066,11 @@ int cmd_stat(int argc, const char **argv)
 	}
 
 	evlist__check_cpu_maps(evsel_list);
+
+	if (check_unopened_in_group(evsel_list)) {
+		status = -EINVAL;
+		goto out;
+	}
 
 	/*
 	 * Initialize thread_map with comm names,
