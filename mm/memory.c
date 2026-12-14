@@ -6635,7 +6635,7 @@ static void fix_spurious_fault(struct vm_fault *vmf,
 			flush_tlb_fix_spurious_fault(vmf->vma, vmf->address,
 						     vmf->pte);
 		else
-			flush_tlb_fix_spurious_fault_pmd(vmf->vma, vmf->address,
+			flush_tlb_fix_spurious_fault_pmd(vmf->vma, vmf->address & PMD_MASK,
 							 vmf->pmd);
 	}
 }

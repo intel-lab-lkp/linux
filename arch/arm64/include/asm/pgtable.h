@@ -104,7 +104,7 @@ static inline void arch_leave_lazy_mmu_mode(void)
 	__flush_tlb_page(vma, address, TLBF_NOBROADCAST | TLBF_NONOTIFY)
 
 #define flush_tlb_fix_spurious_fault_pmd(vma, address, pmdp)			\
-	__flush_tlb_range(vma, address, address + PMD_SIZE, PMD_SIZE, 2,	\
+	__flush_tlb_range(vma, address, (address) + PMD_SIZE, PMD_SIZE, 2,	\
 			  TLBF_NOBROADCAST | TLBF_NONOTIFY | TLBF_NOWALKCACHE)
 
 #ifdef CONFIG_ARM64_PA_BITS_52
