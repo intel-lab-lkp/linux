@@ -4222,6 +4222,8 @@ int vmw_execbuf_process(struct drm_file *file_priv,
 						sw_context);
 		header = NULL;
 	}
+	if (!ret)
+		vmw_bind_dx_query_mob(sw_context);
 	mutex_unlock(&dev_priv->binding_mutex);
 	if (ret)
 		goto out_err;
@@ -4238,7 +4240,6 @@ int vmw_execbuf_process(struct drm_file *file_priv,
 		VMW_DEBUG_USER("Fence submission error. Syncing.\n");
 
 	vmw_execbuf_bindings_commit(sw_context, false);
-	vmw_bind_dx_query_mob(sw_context);
 	vmw_validation_res_unreserve(&val_ctx, false);
 
 	vmw_validation_bo_fence(sw_context->ctx, fence);

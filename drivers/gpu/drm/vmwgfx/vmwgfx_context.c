@@ -688,11 +688,27 @@ static void vmw_user_context_free(struct vmw_resource *res)
 {
 	struct vmw_user_context *ctx =
 	    container_of(res, struct vmw_user_context, res);
+	struct vmw_private *dev_priv = res->dev_priv;
+	struct vmw_bo *dx_query_mob;
 
 	if (ctx->cbs)
 		vmw_binding_state_free(ctx->cbs);
 
-	(void) vmw_context_bind_dx_query(res, NULL);
+	/*
+	 * vmw_query_move_notify() dereferences the query MOB's context
+	 * pointer under the binding_mutex, so clear it under that lock
+	 * before the context is freed. Another context may have bound the
+	 * same MOB since, so only clear it if it still points at this one.
+	 * Drop the MOB reference only after unlocking, because the final
+	 * put may take the cmdbuf_mutex.
+	 */
+	mutex_lock(&dev_priv->binding_mutex);
+	dx_query_mob = ctx->dx_query_mob;
+	ctx->dx_query_mob = NULL;
+	if (dx_query_mob && dx_query_mob->dx_query_ctx == res)
+		dx_query_mob->dx_query_ctx = NULL;
+	mutex_unlock(&dev_priv->binding_mutex);
+	vmw_bo_unreference(&dx_query_mob);
 
 	ttm_base_object_kfree(ctx, base);
 }
@@ -845,32 +861,25 @@ vmw_context_binding_state(struct vmw_resource *ctx)
 }
 
 /**
- * vmw_context_bind_dx_query -
- * Sets query MOB for the context.  If @mob is NULL, then this function will
- * remove the association between the MOB and the context.  This function
- * assumes the binding_mutex is held.
+ * vmw_context_bind_dx_query - Set the query MOB of a DX context
  *
  * @ctx_res: The context resource
- * @mob: a reference to the query MOB
+ * @mob: The query MOB
  *
- * Returns -EINVAL if a MOB has already been set and does not match the one
- * specified in the parameter.  0 otherwise.
+ * Makes @mob the query MOB of the context and points the MOB's dx_query_ctx
+ * at the context. The context holds a reference to its query MOB until the
+ * context is freed. The MOB's dx_query_ctx is not reference counted; it is
+ * cleared when the queries are read back or the context is freed. The caller
+ * must hold the binding_mutex.
+ *
+ * Return: -EINVAL if the context already has a different query MOB,
+ * 0 otherwise.
  */
 int vmw_context_bind_dx_query(struct vmw_resource *ctx_res,
 			      struct vmw_bo *mob)
 {
 	struct vmw_user_context *uctx =
 		container_of(ctx_res, struct vmw_user_context, res);
-
-	if (mob == NULL) {
-		if (uctx->dx_query_mob) {
-			uctx->dx_query_mob->dx_query_ctx = NULL;
-			vmw_bo_unreference(&uctx->dx_query_mob);
-			uctx->dx_query_mob = NULL;
-		}
-
-		return 0;
-	}
 
 	/* Can only have one MOB per context for queries */
 	if (uctx->dx_query_mob && uctx->dx_query_mob != mob)
