@@ -9,6 +9,7 @@
 
 #include <linux/bitfield.h>
 #include <linux/bitops.h>
+#include <linux/debugfs.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/init.h>
@@ -60,9 +61,11 @@ enum chips { lm25056, lm25066, lm5064, lm5066, lm5066i, lm5066h };
 #define LM5066H_READ_TEMP_PEAK		0xc8
 #define LM5066H_DEVICE_SETUP1		0xcc
 #define LM5066H_READ_VAUX_AVG		0xd9
+#define LM5066H_DIAGNOSTIC_WORD		0xe1
 #define LM5066H_PK_MIN_AVG		0xe9
 #define LM5066H_ADC_CONFIG_2		0xee
 #define LM5066H_DEVICE_SETUP2		0xef
+#define LM5066H_STATUS_MFR_SPECIFIC_2	0xf3
 
 /*
  * DEVICE_SETUP1 uses the same current limit setting and current limit
@@ -1061,6 +1064,64 @@ static int lm5066h_setup(struct i2c_client *client, struct lm25066_data *data)
 	return 0;
 }
 
+struct lm5066h_debugfs_entry {
+	struct i2c_client *client;
+	u8 reg;
+};
+
+struct lm5066h_debugfs_reg {
+	const char *name;
+	u8 reg;
+};
+
+static int lm5066h_debugfs_get_word(void *data, u64 *val)
+{
+	struct lm5066h_debugfs_entry *entry = data;
+	int ret;
+
+	scoped_guard(pmbus_lock, entry->client)
+		ret = pmbus_read_word_data(entry->client, 0, 0xff, entry->reg);
+	if (ret < 0)
+		return ret;
+
+	*val = ret;
+
+	return 0;
+}
+DEFINE_DEBUGFS_ATTRIBUTE(lm5066h_debugfs_word_ro_ops, lm5066h_debugfs_get_word,
+			 NULL, "0x%04llx\n");
+
+/*
+ * Manufacturer specific status words. STATUS_MFR_SPECIFIC is already exported
+ * by the PMBus core as status0_mfr.
+ */
+static const struct lm5066h_debugfs_reg lm5066h_debugfs_status[] = {
+	{ "diagnostic_word", LM5066H_DIAGNOSTIC_WORD },
+	{ "status_mfr_2", LM5066H_STATUS_MFR_SPECIFIC_2 },
+};
+
+static void lm5066h_init_debugfs(struct i2c_client *client)
+{
+	struct dentry *dir = pmbus_get_debugfs_dir(client);
+	struct lm5066h_debugfs_entry *entries;
+	int i;
+
+	if (!dir)
+		return;
+
+	entries = devm_kzalloc_objs(&client->dev, *entries,
+				    ARRAY_SIZE(lm5066h_debugfs_status));
+	if (!entries)
+		return;
+
+	for (i = 0; i < ARRAY_SIZE(lm5066h_debugfs_status); i++) {
+		entries[i].client = client;
+		entries[i].reg = lm5066h_debugfs_status[i].reg;
+		debugfs_create_file(lm5066h_debugfs_status[i].name, 0444, dir,
+				    &entries[i], &lm5066h_debugfs_word_ro_ops);
+	}
+}
+
 static int lm25066_probe(struct i2c_client *client)
 {
 	struct pmbus_driver_info *info;
@@ -1117,7 +1178,14 @@ static int lm25066_probe(struct i2c_client *client)
 	}
 #endif
 
-	return pmbus_do_probe(client, info);
+	ret = pmbus_do_probe(client, info);
+	if (ret)
+		return ret;
+
+	if (data->id == lm5066h)
+		lm5066h_init_debugfs(client);
+
+	return 0;
 }
 
 /* This is the driver that will be inserted */
