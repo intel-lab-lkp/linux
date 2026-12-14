@@ -756,12 +756,16 @@ struct nameidata {
 	int		dfd;
 	vfsuid_t	dir_vfsuid;
 	umode_t		dir_mode;
+	unsigned int	start_seals;	/* if dfd has F_OFD_SEAL_BENEATH */
+	struct path	*start_out;	/* path of that dfd, for rename */
 } __randomize_layout;
 
 #define ND_ROOT_PRESET 1
 #define ND_ROOT_GRABBED 2
 #define ND_JUMPED 4
 #define ND_SEALED_FILE 8
+#define ND_SEALED_DIR 16
+#define ND_SEAL_SCOPED 32
 
 static void __set_nameidata(struct nameidata *p, int dfd, struct filename *name)
 {
@@ -779,6 +783,7 @@ static void __set_nameidata(struct nameidata *p, int dfd, struct filename *name)
 	 * e.g., when alloc_empty_file() fails in do_file_open().
 	 */
 	p->total_link_count = old ? old->total_link_count : 0;
+	p->start_out = NULL;
 	p->saved = old;
 	current->nameidata = p;
 }
@@ -1195,6 +1200,9 @@ int nd_jump_link(const struct path *path)
 	/* Not currently safe for scoped-lookups. */
 	if (unlikely(nd->flags & LOOKUP_IS_SCOPED))
 		goto err;
+	/* Nothing would keep the rest of the walk beneath the directory. */
+	if (unlikely(nd->state & ND_SEALED_DIR))
+		goto err;
 
 	path_put(&nd->path);
 	nd->path = *path;
@@ -1212,16 +1220,20 @@ err:
  * @file: the open file that the walk starts at or is about to jump to
  *
  * If @file has F_OFD_SEAL_REOPEN, only a lookup with LOOKUP_INSPECT may end
- * there.  Does nothing if there is no walk, as for readlink() of a link in
+ * there.  If it is a directory with F_OFD_SEAL_BENEATH, nd_jump_link() will not
+ * jump to it.  Does nothing if there is no walk, as for readlink() of a link in
  * /proc/pid/fd.
  */
 void nd_lands_on_file(const struct file *file)
 {
 	struct nameidata *nd = current->nameidata;
 
-	/* a directory does not take the seal */
-	if (nd && file_sealed(file, F_OFD_SEAL_REOPEN))
+	if (!nd)
+		return;
+	if (file_sealed(file, F_OFD_SEAL_REOPEN))
 		nd->state |= ND_SEALED_FILE;
+	if (file_sealed(file, F_OFD_SEAL_BENEATH))
+		nd->state |= ND_SEALED_DIR;
 }
 
 static inline void put_link(struct nameidata *nd)
@@ -2292,6 +2304,23 @@ in_root:
 	return dget(nd->path.dentry);
 }
 
+/*
+ * A rename or a mount raced with "..", which may have led above nd->root.
+ * Callers of openat2() asked for a scoped lookup and have to retry.  But if the
+ * lookup is scoped because of F_OFD_SEAL_BENEATH, the caller does not expect
+ * -EAGAIN, so check where the walk is.
+ */
+static const char *dotdot_raced(struct nameidata *nd)
+{
+	if (!(nd->state & ND_SEAL_SCOPED))
+		return ERR_PTR(-EAGAIN);
+	if (nd->flags & LOOKUP_RCU)
+		return ERR_PTR(-ECHILD);
+	if (!path_is_under(&nd->path, &nd->root))
+		return ERR_PTR(-EXDEV);
+	return NULL;
+}
+
 static const char *handle_dots(struct nameidata *nd, enum last_type type)
 {
 	if (type == LAST_DOTDOT) {
@@ -2322,9 +2351,9 @@ static const char *handle_dots(struct nameidata *nd, enum last_type type)
 			 */
 			smp_rmb();
 			if (__read_seqcount_retry(&mount_lock.seqcount, nd->m_seq))
-				return ERR_PTR(-EAGAIN);
+				return dotdot_raced(nd);
 			if (__read_seqcount_retry(&rename_lock.seqcount, nd->r_seq))
-				return ERR_PTR(-EAGAIN);
+				return dotdot_raced(nd);
 		}
 	}
 	return NULL;
@@ -2742,6 +2771,17 @@ OK:
 	}
 }
 
+/*
+ * A directory that is opened through one with F_OFD_SEAL_BENEATH gets the same
+ * seals, or openat(fd, ".") would get rid of them.
+ */
+static int nd_inherit_seals(const struct nameidata *nd, struct file *file)
+{
+	if (likely(!nd->start_seals) || !d_is_dir(file->f_path.dentry))
+		return 0;
+	return file_add_seals(file, nd->start_seals);
+}
+
 /* must be paired with terminate_walk() */
 static const char *path_init(struct nameidata *nd, unsigned flags)
 {
@@ -2759,10 +2799,11 @@ static const char *path_init(struct nameidata *nd, unsigned flags)
 	else
 		nd->seq = nd->next_seq = 0;
 
-	/* only path_lookupat() needs LOOKUP_INSPECT */
-	nd->flags = flags & ~LOOKUP_INSPECT;
+	/* only path_lookupat() and path_init() need these */
+	nd->flags = flags & ~(LOOKUP_INSPECT | LOOKUP_UNSEALED);
 	nd->state |= ND_JUMPED;
-	nd->state &= ~ND_SEALED_FILE;
+	nd->state &= ~(ND_SEALED_FILE | ND_SEALED_DIR | ND_SEAL_SCOPED);
+	nd->start_seals = 0;
 
 	/*
 	 * Restart the count for every attempt so that a retry after -ECHILD
@@ -2837,6 +2878,17 @@ static const char *path_init(struct nameidata *nd, unsigned flags)
 
 		if (!*s)
 			nd_lands_on_file(fd_file(f));
+
+		if (unlikely(file_sealed(fd_file(f), F_OFD_SEAL_BENEATH))) {
+			if (flags & LOOKUP_UNSEALED)
+				return ERR_PTR(-EPERM);
+			nd->start_seals = READ_ONCE(fd_file(f)->f_seals);
+			if (!(flags & LOOKUP_IS_SCOPED)) {
+				nd->state |= ND_SEAL_SCOPED;
+				nd->flags |= LOOKUP_BENEATH;
+				flags |= LOOKUP_BENEATH;
+			}
+		}
 
 		nd->path = fd_file(f)->f_path;
 		if (flags & LOOKUP_RCU) {
@@ -2955,6 +3007,11 @@ static int path_parentat(struct nameidata *nd, unsigned flags,
 		*parent = nd->path;
 		nd->path.mnt = NULL;
 		nd->path.dentry = NULL;
+		if (unlikely(nd->start_seals) && nd->start_out &&
+		    (nd->flags & LOOKUP_BENEATH)) {
+			*nd->start_out = nd->root;
+			path_get(nd->start_out);
+		}
 	}
 	terminate_walk(nd);
 	return err;
@@ -2964,7 +3021,7 @@ static int path_parentat(struct nameidata *nd, unsigned flags,
 static int __filename_parentat(int dfd, struct filename *name,
 			       unsigned int flags, struct path *parent,
 			       struct qstr *last, enum last_type *type,
-			       const struct path *root)
+			       const struct path *root, struct path *start)
 {
 	int retval;
 	struct nameidata nd;
@@ -2972,6 +3029,7 @@ static int __filename_parentat(int dfd, struct filename *name,
 	if (IS_ERR(name))
 		return PTR_ERR(name);
 	set_nameidata(&nd, dfd, name, root);
+	nd.start_out = start;
 	retval = path_parentat(&nd, flags | LOOKUP_RCU, parent);
 	if (unlikely(retval == -ECHILD))
 		retval = path_parentat(&nd, flags, parent);
@@ -2990,7 +3048,8 @@ static int filename_parentat(int dfd, struct filename *name,
 			     unsigned int flags, struct path *parent,
 			     struct qstr *last, enum last_type *type)
 {
-	return __filename_parentat(dfd, name, flags, parent, last, type, NULL);
+	return __filename_parentat(dfd, name, flags, parent, last, type, NULL,
+				   NULL);
 }
 
 static struct dentry *__start_dirop(struct dentry *parent, struct qstr *name,
@@ -3142,7 +3201,7 @@ int vfs_path_parent_lookup(struct filename *filename, unsigned int flags,
 {
 	enum last_type type;
 	int err =  __filename_parentat(AT_FDCWD, filename, flags, parent, last,
-				       &type, root);
+				       &type, root, NULL);
 	if (err)
 		return err;
 	if (unlikely(type != LAST_NORM)) {
@@ -5012,6 +5071,8 @@ static int do_open(struct nameidata *nd,
 		mnt_drop_write(mnt);
 		mntput(mnt);
 	}
+	if (!error)
+		error = nd_inherit_seals(nd, file);
 	return error;
 }
 
@@ -5139,6 +5200,8 @@ static int do_o_path(struct nameidata *nd, unsigned flags, struct file *file)
 	if (!error) {
 		audit_inode(nd->name, path.dentry, 0);
 		error = vfs_open(&path, file);
+		if (!error)
+			error = nd_inherit_seals(nd, file);
 		path_put(&path);
 	}
 	return error;
@@ -6393,6 +6456,25 @@ out:
 }
 EXPORT_SYMBOL(vfs_rename);
 
+/*
+ * A directory that is moved out of one with F_OFD_SEAL_BENEATH could be opened
+ * without the seals, and ".." of one that is moved into it would lead out.  So
+ * both lookups have to start at a sealed directory, and both parents have to be
+ * beneath both starts.
+ */
+static bool rename_crosses_seal(const struct path *old_start,
+				const struct path *old_parent,
+				const struct path *new_start,
+				const struct path *new_parent)
+{
+	if (!old_start->dentry || !new_start->dentry)
+		return true;
+	return !path_is_under(old_parent, old_start) ||
+	       !path_is_under(new_parent, old_start) ||
+	       !path_is_under(old_parent, new_start) ||
+	       !path_is_under(new_parent, new_start);
+}
+
 int filename_renameat2(int olddfd, struct filename *from,
 		       int newdfd, struct filename *to, unsigned int flags)
 {
@@ -6401,6 +6483,7 @@ int filename_renameat2(int olddfd, struct filename *from,
 	struct qstr old_last, new_last;
 	enum last_type old_type, new_type;
 	struct delegated_inode delegated_inode = { };
+	struct path old_start = {}, new_start = {};
 	unsigned int lookup_flags = 0;
 	bool should_retry = false;
 	int error;
@@ -6413,13 +6496,13 @@ int filename_renameat2(int olddfd, struct filename *from,
 		return -EINVAL;
 
 retry:
-	error = filename_parentat(olddfd, from, lookup_flags, &old_path,
-				  &old_last, &old_type);
+	error = __filename_parentat(olddfd, from, lookup_flags, &old_path,
+				    &old_last, &old_type, NULL, &old_start);
 	if (error)
 		return error;
 
-	error = filename_parentat(newdfd, to, lookup_flags, &new_path, &new_last,
-				  &new_type);
+	error = __filename_parentat(newdfd, to, lookup_flags, &new_path,
+				    &new_last, &new_type, NULL, &new_start);
 	if (error)
 		goto exit1;
 
@@ -6467,6 +6550,14 @@ retry_deleg:
 			goto exit_unlock;
 	}
 
+	if (unlikely(old_start.dentry || new_start.dentry) &&
+	    (d_is_dir(rd.old_dentry) ||
+	     ((flags & RENAME_EXCHANGE) && d_is_dir(rd.new_dentry))) &&
+	    rename_crosses_seal(&old_start, &old_path, &new_start, &new_path)) {
+		error = -EXDEV;
+		goto exit_unlock;
+	}
+
 	error = security_path_rename(&old_path, rd.old_dentry,
 				     &new_path, rd.new_dentry, flags);
 	if (error)
@@ -6485,8 +6576,12 @@ exit_lock_rename:
 exit2:
 	if (retry_estale(error, lookup_flags))
 		should_retry = true;
+	path_put(&new_start);
+	new_start = (struct path){};
 	path_put(&new_path);
 exit1:
+	path_put(&old_start);
+	old_start = (struct path){};
 	path_put(&old_path);
 	if (should_retry) {
 		should_retry = false;

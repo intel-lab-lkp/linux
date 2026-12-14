@@ -18,18 +18,21 @@
 #include <linux/uidgid.h>
 #include <linux/user_namespace.h>
 
+/*
+ * The seals that each kind of file takes.  A directory can always be opened
+ * again and changed through itself, with openat(fd, ".") and the like, so it
+ * takes F_OFD_SEAL_BENEATH instead of F_OFD_SEAL_REOPEN and F_OFD_SEAL_META.
+ */
 #define OFD_SEALS_FILE		(F_OFD_SEAL_REOPEN | F_OFD_SEAL_FLAGS | \
 				 F_OFD_SEAL_IOCTL | F_OFD_SEAL_META | \
 				 F_OFD_SEAL_SEAL)
+#define OFD_SEALS_DIR		(F_OFD_SEAL_FLAGS | F_OFD_SEAL_IOCTL | \
+				 F_OFD_SEAL_SEAL | F_OFD_SEAL_BENEATH)
 
-/*
- * The seals that this kind of file takes.  A directory takes none, because
- * openat(fd, ".") gives a new open file that would not have them.
- */
 static unsigned int ofd_seals_known(const struct file *file)
 {
 	if (d_is_dir(file->f_path.dentry))
-		return 0;
+		return OFD_SEALS_DIR;
 	return OFD_SEALS_FILE;
 }
 
@@ -58,11 +61,11 @@ int file_add_seals(struct file *file, unsigned int seals)
 
 	/*
 	 * Opening the file again gives an open file without seals, so the other
-	 * seals need F_OFD_SEAL_REOPEN.  F_OFD_SEAL_SEAL alone only protects
-	 * this open file from being sealed.
+	 * seals need F_OFD_SEAL_REOPEN, or F_OFD_SEAL_BENEATH for a directory.
+	 * F_OFD_SEAL_SEAL alone only protects this open file from being sealed.
 	 */
 	if (seals & ~F_OFD_SEAL_SEAL)
-		seals |= F_OFD_SEAL_REOPEN & known;
+		seals |= (F_OFD_SEAL_REOPEN | F_OFD_SEAL_BENEATH) & known;
 
 	guard(spinlock)(&file->f_lock);
 	old = file->f_seals;

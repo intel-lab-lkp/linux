@@ -26,6 +26,7 @@
 #include <linux/kernel_read_file.h>
 #include <linux/slab.h>
 #include <linux/file.h>
+#include <linux/ofd_seals.h>
 #include <linux/fdtable.h>
 #include <linux/mm.h>
 #include <linux/stat.h>
@@ -1510,6 +1511,13 @@ static void free_bprm(struct linux_binprm *bprm)
 	kfree(bprm);
 }
 
+static bool fd_sealed_beneath(int fd)
+{
+	CLASS(fd_raw, f)(fd);
+
+	return !fd_empty(f) && file_sealed(fd_file(f), F_OFD_SEAL_BENEATH);
+}
+
 static struct linux_binprm *alloc_bprm(int fd, struct filename *filename, int flags)
 {
 	struct linux_binprm *bprm;
@@ -1549,8 +1557,11 @@ static struct linux_binprm *alloc_bprm(int fd, struct filename *filename, int fl
 		 * the interpreter.  This makes for a better user experience
 		 * than having the interpreter start and then immediately fail
 		 * when it finds the executable is inaccessible.
+		 *
+		 * The interpreter cannot follow /dev/fd/N of a directory with
+		 * F_OFD_SEAL_BENEATH either.
 		 */
-		if (get_close_on_exec(fd))
+		if (get_close_on_exec(fd) || fd_sealed_beneath(fd))
 			bprm->interp_flags |= BINPRM_FLAGS_PATH_INACCESSIBLE;
 
 		bprm->filename = bprm->fdpath;

@@ -26,5 +26,7 @@
 #define F_OFD_SEAL_META		0x0040
 /* no more seals can be added */
 #define F_OFD_SEAL_SEAL		0x0080
+/* a lookup that starts at this directory stays beneath it */
+#define F_OFD_SEAL_BENEATH	0x0100
 
 #endif /* _UAPI_LINUX_OFD_SEALS_H */
