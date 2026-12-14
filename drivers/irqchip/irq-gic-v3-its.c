@@ -3153,6 +3153,24 @@ static u64 its_clear_vpend_valid(void __iomem *vlpi_base, u64 clr, u64 set)
 	return val;
 }
 
+static int its_rd_wait_for_rwp(void __iomem *rbase, int cpu,
+			       const char *when)
+{
+	u64 timeout = USEC_PER_SEC;
+
+	while (readl_relaxed(rbase + GICR_CTLR) & GICR_CTLR_RWP) {
+		if (!timeout) {
+			pr_err("GICv3: CPU%d: timeout waiting for RWP %s\n",
+			       cpu, when);
+			return -ETIMEDOUT;
+		}
+		udelay(1);
+		timeout--;
+	}
+
+	return 0;
+}
+
 static void its_cpu_init_lpis(void)
 {
 	void __iomem *rbase = gic_data_rdist_rd_base();
@@ -5377,7 +5395,6 @@ static bool gic_rdists_supports_plpis(void)
 static int redist_disable_lpis(void)
 {
 	void __iomem *rbase = gic_data_rdist_rd_base();
-	u64 timeout = USEC_PER_SEC;
 	u64 val;
 
 	if (!gic_rdists_supports_plpis()) {
@@ -5419,15 +5436,9 @@ static int redist_disable_lpis(void)
 	 * from 1 to 0 before programming GICR_PEND{PROP}BASER registers.
 	 * Error out if we time out waiting for RWP to clear.
 	 */
-	while (readl_relaxed(rbase + GICR_CTLR) & GICR_CTLR_RWP) {
-		if (!timeout) {
-			pr_err("CPU%d: Timeout while disabling LPIs\n",
-			       smp_processor_id());
-			return -ETIMEDOUT;
-		}
-		udelay(1);
-		timeout--;
-	}
+	if (its_rd_wait_for_rwp(rbase, smp_processor_id(),
+				"while disabling LPIs"))
+		return -ETIMEDOUT;
 
 	/*
 	 * After it has been written to 1, it is IMPLEMENTATION
