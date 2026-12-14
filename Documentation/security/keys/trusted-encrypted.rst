@@ -561,6 +561,11 @@ policy::
     TPMKey ::= SEQUENCE {
         type		OBJECT IDENTIFIER
         emptyAuth	[0] EXPLICIT BOOLEAN OPTIONAL
+        policy		[1] EXPLICIT SEQUENCE OF TPMPolicy OPTIONAL
+        secret		[2] EXPLICIT OCTET STRING OPTIONAL
+        authPolicy	[3] EXPLICIT SEQUENCE OF TPMAuthPolicy OPTIONAL
+        description	[4] EXPLICIT UTF8String OPTIONAL
+        rsaParent	[5] EXPLICIT BOOLEAN OPTIONAL
         parent		INTEGER
         pubkey		OCTET STRING
         privkey		OCTET STRING
@@ -587,13 +592,19 @@ The trusted key code only uses the TPM Sealed Data OID.
 ``emptyAuth`` is a hint to userspace about whether the object has an empty
 ``authValue``. The kernel does not use it to authorize unseal.
 
-parent represents the parent key handle, either in the 0x81 MSO space,
-like 0x81000001 for the RSA primary storage key.  Userspace programmes
-also support specifying the primary handle in the 0x40 MSO space.  If
-this happens the Elliptic Curve variant of the primary key using the
-TCG defined template will be generated on the fly into a volatile
-object and used as the parent.  The current kernel code only supports
-the 0x81 MSO form.
+``parent`` is the parent handle. It can name an existing storage key, for
+example the persistent handle ``0x81000001``, or one of these hierarchies:
+
+* Owner (``0x40000001``)
+* Endorsement (``0x4000000b``)
+* Platform (``0x4000000c``)
+
+For a hierarchy handle, the kernel creates a transient ECC P-256 storage
+primary from the TCG H-2 template with empty hierarchy authorization. The
+kernel flushes the primary once it is no longer needed. RSA primary creation
+via ``rsaParent`` and TPMKey import via ``secret`` are not supported.
+The kernel also rejects ``authPolicy``, the optional list of named, signed
+policies (``TPMAuthPolicy``).
 
 ``pubkey`` and ``privkey`` contain the complete marshalled ``TPM2B_PUBLIC``
 and ``TPM2B_PRIVATE``, respectively, including each two-byte size field.
