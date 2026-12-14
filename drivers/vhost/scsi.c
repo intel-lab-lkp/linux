@@ -1090,9 +1090,25 @@ vhost_scsi_mapal(struct vhost_scsi *vs, struct vhost_scsi_cmd *cmd,
 
 	ret = vhost_scsi_map_iov_to_sgl(cmd, data_iter, &cmd->table,
 					cmd->tvc_sgl_count, false);
-	if (ret == -EINVAL)
+	if (ret == -EINVAL) {
+		unsigned int bounce_sgls =
+			DIV_ROUND_UP(iov_iter_count(data_iter), PAGE_SIZE);
+
+		if (bounce_sgls < cmd->tvc_sgl_count) {
+			sg_free_table_chained(&cmd->table, vs->inline_sg_cnt);
+			cmd->table.sgl = cmd->sgl;
+			ret = sg_alloc_table_chained(&cmd->table, bounce_sgls,
+						     cmd->table.sgl,
+						     vs->inline_sg_cnt);
+			if (ret) {
+				cmd->tvc_sgl_count = 0;
+				return ret;
+			}
+			cmd->tvc_sgl_count = bounce_sgls;
+		}
 		ret = vhost_scsi_copy_iov_to_sgl(cmd, data_iter, &cmd->table,
 						 cmd->tvc_sgl_count, data_dir);
+	}
 	if (ret < 0) {
 		sg_free_table_chained(&cmd->table, vs->inline_sg_cnt);
 		cmd->tvc_sgl_count = 0;
