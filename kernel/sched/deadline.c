@@ -3816,6 +3816,88 @@ bool dl_task_needs_bw_move(struct task_struct *p,
 	return !cpumask_intersects(rcu_dereference_root_domain(cpu_rq(cpu)->rd)->span, new_mask);
 }
 
+/*
+ * Return the CPU that a move of @p to the CPUs of @new_mask should record
+ * with its bandwidth. That is the CPU @p is on, if @p can stay there. Else
+ * it is the first active CPU of @new_mask, a housekeeping one if there is
+ * one. Return -1 if no bandwidth moves. The caller holds the rq lock of
+ * @p.
+ */
+static int __dl_task_bw_move_cpu(struct task_struct *p,
+				 const struct cpumask *new_mask)
+{
+	unsigned int cpu;
+
+	/*
+	 * No root domain counts the bandwidth of a special entity:
+	 * sched_dl_overflow() and dl_add_task_root_domain() leave it out.
+	 * A task boosted into the class with no bandwidth of its own has
+	 * nothing to move.
+	 */
+	if (!dl_task(p) || dl_entity_is_special(&p->dl) || !p->dl.dl_bw)
+		return -1;
+
+	/*
+	 * Test the active CPUs only. The default root domain and the mask
+	 * of a move to the top cpuset both hold the offline CPUs. For a
+	 * task counted in the default root domain, they would always
+	 * intersect.
+	 */
+	cpu = dl_task_root_domain_cpu(p);
+	if (cpumask_intersects_and(rcu_dereference_root_domain(cpu_rq(cpu)->rd)->span, new_mask,
+				   cpu_active_mask))
+		return -1;
+	/*
+	 * Prefer the CPU @p is on, if the new mask holds it: the move leaves
+	 * @p there. A task moved while asleep is still on its old CPU. So that
+	 * CPU can be outside the root domain that counts @p.
+	 */
+	cpu = task_cpu(p);
+	if (cpu_active(cpu) && cpumask_test_cpu(cpu, new_mask))
+		return cpu;
+	cpu = cpumask_first_and_and(new_mask, cpu_active_mask,
+				    housekeeping_cpumask(HK_TYPE_DOMAIN_BOOT));
+	if (cpu >= nr_cpu_ids)
+		cpu = cpumask_any_and(new_mask, cpu_active_mask);
+	return cpu < nr_cpu_ids ? (int)cpu : -1;
+}
+
+int dl_task_bw_reserve_cpu(struct task_struct *p, const struct cpumask *new_mask)
+{
+	struct rq_flags rf;
+	struct rq *rq;
+	int cpu;
+
+	/* Like __set_cpus_allowed_ptr(), keep within the user affinity. */
+	rq = task_rq_lock(p, &rf);
+	if (p->user_cpus_ptr &&
+	    cpumask_and(rq->scratch_mask, new_mask, p->user_cpus_ptr))
+		new_mask = rq->scratch_mask;
+	cpu = __dl_task_bw_move_cpu(p, new_mask);
+	WRITE_ONCE(p->dl.dl_bw_resv_cpu, cpu);
+	task_rq_unlock(rq, p, &rf);
+	return cpu;
+}
+
+/* Return the CPU that dl_task_bw_reserve_cpu() saved with @p, or -1. */
+int dl_task_bw_reserved_cpu(struct task_struct *p)
+{
+	return READ_ONCE(p->dl.dl_bw_resv_cpu);
+}
+
+/* Forget the CPU that dl_task_bw_reserve_cpu() saved with @p. */
+void dl_task_bw_unreserve(struct task_struct *p)
+{
+	struct rq_flags rf;
+	struct rq *rq;
+
+	if (READ_ONCE(p->dl.dl_bw_resv_cpu) < 0)
+		return;
+	rq = task_rq_lock(p, &rf);
+	WRITE_ONCE(p->dl.dl_bw_resv_cpu, -1);
+	task_rq_unlock(rq, p, &rf);
+}
+
 /* Assumes rq->lock is held */
 static void rq_online_dl(struct rq *rq)
 {
@@ -4757,6 +4839,7 @@ void init_dl_entity(struct sched_dl_entity *dl_se)
 	dl_se->pi_se = dl_se;
 #endif
 	WRITE_ONCE(dl_se->dl_bw_cpu, -1);
+	WRITE_ONCE(dl_se->dl_bw_resv_cpu, -1);
 	INIT_LIST_HEAD(&dl_se->dl_departed_node);
 }
 
