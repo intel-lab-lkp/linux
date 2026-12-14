@@ -138,7 +138,7 @@ static int mlxbf3_get_group_pins(struct pinctrl_dev *pctldev,
 				 unsigned int *num_pins)
 {
 	/* return the dummy group for a single pin */
-	*pins = &selector;
+	*pins = &mlxbf3_pins[selector].number;
 	*num_pins = 1;
 
 	return 0;
