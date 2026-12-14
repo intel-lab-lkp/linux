@@ -1212,13 +1212,6 @@ static int hix5hd2_dev_probe(struct platform_device *pdev)
 		goto out_phy_node;
 	}
 
-	ret = devm_request_irq(dev, ndev->irq, hix5hd2_interrupt,
-			       0, pdev->name, ndev);
-	if (ret) {
-		netdev_err(ndev, "devm_request_irq failed\n");
-		goto out_phy_node;
-	}
-
 	ret = of_get_ethdev_address(node, ndev);
 	if (ret) {
 		eth_hw_addr_random(ndev);
@@ -1244,6 +1237,13 @@ static int hix5hd2_dev_probe(struct platform_device *pdev)
 		goto out_phy_node;
 
 	netif_napi_add(ndev, &priv->napi, hix5hd2_poll);
+
+	ret = devm_request_irq(dev, ndev->irq, hix5hd2_interrupt,
+			       0, pdev->name, ndev);
+	if (ret) {
+		netdev_err(ndev, "devm_request_irq failed\n");
+		goto out_destroy_queue;
+	}
 
 	if (HAS_CAP_TSO(priv->hw_cap)) {
 		ret = hix5hd2_init_sg_desc_queue(priv);
