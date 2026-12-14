@@ -103,6 +103,7 @@ int cs_etm_decoder__add_mem_access_cb(struct cs_etm_decoder *decoder,
 				      u64 start, u64 end,
 				      cs_etm_mem_cb_type cb_func);
 
+int cs_etm_decoder__invalidate_cache(struct cs_etm_decoder *decoder);
 
 const char *cs_etm_decoder__get_name(struct cs_etm_decoder *decoder);
 

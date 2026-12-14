@@ -74,6 +74,15 @@ int cs_etm_decoder__add_mem_access_cb(struct cs_etm_decoder *decoder,
 	return 0;
 }
 
+int cs_etm_decoder__invalidate_cache(struct cs_etm_decoder *decoder)
+{
+	if (ocsd_dt_set_mem_acc_cacheing(decoder->dcd_tree,
+					 OCSD_MEM_ACC_CACHE_INVALIDATE, 0, 0))
+		return -EINVAL;
+
+	return 0;
+}
+
 static int cs_etm_decoder__reset(struct cs_etm_decoder *decoder)
 {
 	ocsd_datapath_resp_t dp_ret;
