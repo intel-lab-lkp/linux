@@ -407,10 +407,13 @@ static unsigned int bip_count_segs(struct request_queue *q,
 	return segs;
 }
 
-/* Count the integrity segments of @bio against the limits of @q */
+/* Count and cache the integrity segments of @bio against the limits of @q */
 unsigned int bio_integrity_nr_segs(struct request_queue *q, struct bio *bio)
 {
-	return bip_count_segs(q, bio_integrity(bio), UINT_MAX, NULL);
+	struct bio_integrity_payload *bip = bio_integrity(bio);
+
+	bip->bip_nr_segs = bip_count_segs(q, bip, UINT_MAX, NULL);
+	return bip->bip_nr_segs;
 }
 
 /*
