@@ -609,6 +609,59 @@ policies (``TPMAuthPolicy``).
 ``pubkey`` and ``privkey`` contain the complete marshalled ``TPM2B_PUBLIC``
 and ``TPM2B_PRIVATE``, respectively, including each two-byte size field.
 
+When ``policy`` is present, the kernel can load the sealed data without an
+externally prepared session. It checks up to 24 commands and compares the
+computed policy digest with the object's public area before using the TPM.
+The session uses the object's name algorithm (SHA-1, SHA-256, SHA-384 or
+SHA-512), independently of the selected PCR banks. An embedded policy cannot
+be combined with ``policyhandle=``. Keys with an embedded policy do not
+support ``keyctl update``.
+
+The sequence contains ``TPMPolicy`` entries::
+
+    TPMPolicy ::= SEQUENCE {
+        commandCode	[0] EXPLICIT INTEGER
+        commandPolicy	[1] EXPLICIT OCTET STRING
+    }
+
+``commandPolicy`` omits the TPM command header and policy session handle.
+Supported commands are:
+
+* ``PolicyPCR`` (PCR selection followed by the expected digest without a
+  size field; the TPM wire encoding with a sized digest first is also
+  accepted)
+* ``PolicyAuthValue``
+* ``PolicyCommandCode``
+* ``PolicyLocality``
+* ``PolicyCounterTimer`` (operand without a size field, then the two-byte
+  offset and two-byte operation)
+* ``PolicyRestart`` and ``PolicyOR``
+* ``PolicyPassword`` (only when ``CONFIG_TCG_TPM2_HMAC`` is disabled)
+
+Provide the object authorization value with ``blobauth=`` when required by
+``PolicyAuthValue`` or ``PolicyPassword``. ``PolicyAuthValue`` uses HMAC
+authorization even when bus protection is disabled. ``PolicyPassword`` sends
+the authorization value in plaintext. With bus protection enabled, the kernel
+encrypts and authenticates the unseal response.
+
+``PolicyOR`` takes a marshalled ``TPML_DIGEST`` with two to eight digests.
+A single path can end in ``PolicyOR`` if its digest is in that list. To
+embed alternatives, start each branch with ``PolicyRestart`` and close the
+group with ``PolicyOR``. Each branch must produce the corresponding digest
+in list order. Branches may contain PCR and counter/timer assertions or
+nested alternatives. Put common authorization and locality commands after
+``PolicyOR``.
+
+For example, ``pcr(sha256:7) or pcr(sha256:5)`` is encoded as::
+
+    PolicyRestart
+    PolicyPCR (SHA-256 PCR 7)
+    PolicyRestart
+    PolicyPCR (SHA-256 PCR 5)
+    PolicyOR (digest of the first branch, digest of the second branch)
+
+The kernel tries the second branch only if the first assertion fails.
+
 DCP Blob Format
 ---------------
 
