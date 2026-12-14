@@ -722,11 +722,18 @@ assign:
 
 	pci_dev_res_free_list(&local_fail_head);
 	/* Release assigned resource */
-	list_for_each_entry(dev_res, head, list) {
+	list_for_each_entry_safe(dev_res, tmp_res, head, list) {
 		res = dev_res->res;
 		dev = dev_res->dev;
 
-		pci_release_resource(dev, pci_resource_num(dev, res));
+		/* Shouldn't fail, nothing is assigned underneath yet */
+		if (pci_release_resource(dev, pci_resource_num(dev, res))) {
+			pci_dev_res_remove_from_list(realloc_head, res);
+			pci_dev_res_remove_from_list(&save_head, res);
+			list_del(&dev_res->list);
+			kfree(dev_res);
+			continue;
+		}
 		pci_dev_res_restore(dev_res);
 	}
 	/* Restore start/end/flags from saved list */
@@ -2375,7 +2382,8 @@ static int pbus_reassign_bridge_resources(struct pci_bus *bus, struct resource *
 			if (ret)
 				return ret;
 
-			pci_release_resource(bridge, i);
+			if (pci_release_resource(bridge, i))
+				pci_dev_res_remove_from_list(saved, res);
 		} else {
 			const char *res_name = pci_resource_name(bridge, i);
 
@@ -2456,7 +2464,12 @@ static int __pci_do_resource_release_and_resize(struct pci_dev *pdev,
 		ret = pci_dev_res_add_to_list(&saved, pdev, r, 0, 0);
 		if (ret)
 			goto restore;
-		pci_release_resource(pdev, i);
+		ret = pci_release_resource(pdev, i);
+		if (ret) {
+			pci_dev_res_remove_from_list(&saved, r);
+			if (i == resno)
+				goto restore;
+		}
 	}
 
 	ret = pci_rebar_set_size(pdev, resno, size);
