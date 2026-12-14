@@ -1884,3 +1884,4 @@ struct rtl8xxxu_fileops rtl8188eu_fops = {
 	.page_num_norm = TX_PAGE_NUM_NORM_PQ_8188E,
 	.last_llt_entry = 175,
 };
+EXPORT_SYMBOL(rtl8188eu_fops);

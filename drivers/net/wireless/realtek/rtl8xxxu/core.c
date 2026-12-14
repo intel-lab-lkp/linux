@@ -21,6 +21,7 @@
 #define DRIVER_NAME "rtl8xxxu"
 
 int rtl8xxxu_debug;
+EXPORT_SYMBOL(rtl8xxxu_debug);
 static bool rtl8xxxu_dma_aggregation;
 static int rtl8xxxu_dma_agg_timeout = -1;
 static int rtl8xxxu_dma_agg_pages = -1;
@@ -811,6 +812,7 @@ int rtl8xxxu_write32_mask(struct rtl8xxxu_priv *priv, u16 addr,
 	new = (orig & ~mask) | ((val << shift) & mask);
 	return rtl8xxxu_write32(priv, addr, new);
 }
+EXPORT_SYMBOL(rtl8xxxu_write32_mask);
 
 int rtl8xxxu_write_rfreg_mask(struct rtl8xxxu_priv *priv,
 			      enum rtl8xxxu_rfpath path, u8 reg,
@@ -7608,7 +7610,7 @@ static int rtl8xxxu_sta_remove(struct ieee80211_hw *hw,
 	return 0;
 }
 
-static const struct ieee80211_ops rtl8xxxu_ops = {
+const struct ieee80211_ops rtl8xxxu_ops = {
 	.add_chanctx = ieee80211_emulate_add_chanctx,
 	.remove_chanctx = ieee80211_emulate_remove_chanctx,
 	.change_chanctx = ieee80211_emulate_change_chanctx,
@@ -7635,6 +7637,7 @@ static const struct ieee80211_ops rtl8xxxu_ops = {
 	.sta_add = rtl8xxxu_sta_add,
 	.sta_remove = rtl8xxxu_sta_remove,
 };
+EXPORT_SYMBOL(rtl8xxxu_ops);
 
 static int rtl8xxxu_parse_usb(struct rtl8xxxu_priv *priv,
 			      struct usb_interface *interface)
@@ -7735,7 +7738,7 @@ static void rtl8xxxu_init_led(struct rtl8xxxu_priv *priv)
 	priv->fops->led_classdev_brightness_set(led, led->brightness);
 }
 
-static void rtl8xxxu_deinit_led(struct rtl8xxxu_priv *priv)
+void rtl8xxxu_deinit_led(struct rtl8xxxu_priv *priv)
 {
 	struct led_classdev *led = &priv->led_cdev;
 
@@ -7745,6 +7748,7 @@ static void rtl8xxxu_deinit_led(struct rtl8xxxu_priv *priv)
 	priv->fops->led_classdev_brightness_set(led, LED_OFF);
 	led_classdev_unregister(led);
 }
+EXPORT_SYMBOL(rtl8xxxu_deinit_led);
 
 static const struct ieee80211_iface_limit rtl8xxxu_limits[] = {
 	{ .max = 2, .types = BIT(NL80211_IFTYPE_STATION), },

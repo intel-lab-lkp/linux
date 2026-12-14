@@ -2090,3 +2090,4 @@ struct rtl8xxxu_fileops rtl8192fu_fops = {
 	.page_num_lo = TX_PAGE_NUM_LO_PQ_8192F,
 	.page_num_norm = TX_PAGE_NUM_NORM_PQ_8192F,
 };
+EXPORT_SYMBOL(rtl8192fu_fops);
