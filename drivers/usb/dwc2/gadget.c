@@ -110,7 +110,7 @@ static inline bool using_desc_dma(struct dwc2_hsotg *hsotg)
  * @hs_ep: The endpoint
  *
  * This function will also check if the frame number overruns DSTS_SOFFN_LIMIT.
- * If an overrun occurs it will wrap the value and set the frame_overrun flag.
+ * If an overrun occurs it will wrap the value.
  */
 static inline void dwc2_gadget_incr_frame_num(struct dwc2_hsotg_ep *hs_ep)
 {
@@ -121,12 +121,8 @@ static inline void dwc2_gadget_incr_frame_num(struct dwc2_hsotg_ep *hs_ep)
 		limit >>= 3;
 
 	hs_ep->target_frame += hs_ep->interval;
-	if (hs_ep->target_frame > limit) {
-		hs_ep->frame_overrun = true;
+	if (hs_ep->target_frame > limit)
 		hs_ep->target_frame &= limit;
-	} else {
-		hs_ep->frame_overrun = false;
-	}
 }
 
 /**
@@ -1348,20 +1344,20 @@ static bool dwc2_gadget_target_frame_elapsed(struct dwc2_hsotg_ep *hs_ep)
 	struct dwc2_hsotg *hsotg = hs_ep->parent;
 	u32 target_frame = hs_ep->target_frame;
 	u32 current_frame = hsotg->frame_number;
-	bool frame_overrun = hs_ep->frame_overrun;
 	u16 limit = DSTS_SOFFN_LIMIT;
 
 	if (hsotg->gadget.speed != USB_SPEED_HIGH)
 		limit >>= 3;
 
-	if (!frame_overrun && current_frame >= target_frame)
-		return true;
+	if (target_frame == TARGET_FRAME_INITIAL)
+		return false;
 
-	if (frame_overrun && current_frame >= target_frame &&
-	    ((current_frame - target_frame) < limit / 2))
-		return true;
-
-	return false;
+	/*
+	 * Frame numbers wrap at limit, so compare modulo the frame number
+	 * range: the target has elapsed when the current frame is at it or
+	 * less than half the range past it.
+	 */
+	return ((current_frame - target_frame) & limit) < (limit + 1) / 2;
 }
 
 /*
