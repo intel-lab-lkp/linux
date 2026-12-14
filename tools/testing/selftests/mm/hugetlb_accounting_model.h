@@ -41,6 +41,8 @@ struct model_subpool {
 	long used;
 	/* Allocated folios currently belonging to this subpool. */
 	long allocated;
+	/* Pinned folios detached from closed/unlinked files on this subpool. */
+	long detached_pinned;
 };
 
 struct model_resv_map {
@@ -59,6 +61,8 @@ struct model_hstate {
 	long nr_hugepages;
 	/* Total allocated folios currently in use in this hstate. */
 	long allocated;
+	/* Pinned folios from closed mappings with no subpool. */
+	long unpooled_detached_pinned;
 };
 
 struct model_system_state {
@@ -92,6 +96,7 @@ static inline void assert_model_invariants(struct __test_metadata *_metadata,
 	long resv_map_avail = sys->rm ? sys->rm->available : 0;
 	long total_resv = subpool_avail + resv_map_avail;
 	const struct model_hstate *h = sys->h;
+	long detached_pinned;
 	long subpool_used;
 	long total_free;
 
@@ -104,6 +109,8 @@ static inline void assert_model_invariants(struct __test_metadata *_metadata,
 	ASSERT_EQ(h->allocated + total_free, h->nr_hugepages);
 	ASSERT_LE(total_resv, total_free);
 
+	ASSERT_GE(h->unpooled_detached_pinned, 0L);
+
 	if (sys->spool) {
 		const struct model_subpool *spool = sys->spool;
 		long floor = subpool_min_floor(spool);
@@ -111,6 +118,8 @@ static inline void assert_model_invariants(struct __test_metadata *_metadata,
 		ASSERT_GE(spool->available, 0L);
 		ASSERT_GE(spool->used, 0L);
 		ASSERT_GE(spool->allocated, 0L);
+		ASSERT_GE(spool->detached_pinned, 0L);
+		ASSERT_LE(spool->detached_pinned, spool->allocated);
 		ASSERT_LE(spool->allocated, spool->used);
 		ASSERT_LE(spool->allocated, h->allocated);
 
@@ -120,14 +129,16 @@ static inline void assert_model_invariants(struct __test_metadata *_metadata,
 			ASSERT_LE(spool->used, spool->max_hpages);
 	}
 
+	detached_pinned = h->unpooled_detached_pinned +
+			  (sys->spool ? sys->spool->detached_pinned : 0);
 	if (sys->rm) {
 		ASSERT_GE(sys->rm->available, 0L);
 		ASSERT_GE(sys->rm->allocated, 0L);
 		ASSERT_GE(sys->rm->pinned, 0L);
 		ASSERT_LE(sys->rm->pinned, sys->rm->allocated);
-		ASSERT_EQ(sys->rm->allocated, h->allocated);
+		ASSERT_EQ(sys->rm->allocated + detached_pinned, h->allocated);
 	} else {
-		ASSERT_EQ(h->allocated, 0L);
+		ASSERT_EQ(detached_pinned, h->allocated);
 	}
 
 	subpool_used = sys->spool ? sys->spool->used : 0;
@@ -288,23 +299,26 @@ static inline int action_destroy_resv_map(struct model_system_state *sys)
 	struct model_subpool *spool = sys->spool;
 	struct model_resv_map *rm = sys->rm;
 	long unconsumed_resv;
-	long allocated;
+	long unpinned_alloc;
 
 	if (!rm)
 		return -EINVAL;
 
 	sys->rm = NULL;
 	unconsumed_resv = rm->available;
-	allocated = rm->allocated;
-	sys->h->allocated -= allocated;
+	unpinned_alloc = rm->allocated - rm->pinned;
+	sys->h->allocated -= unpinned_alloc;
 	if (spool) {
-		spool->allocated -= allocated;
-		spool->used -= unconsumed_resv + allocated;
+		spool->detached_pinned += rm->pinned;
+		spool->allocated -= unpinned_alloc;
+		spool->used -= unconsumed_resv + unpinned_alloc;
+	} else {
+		sys->h->unpooled_detached_pinned += rm->pinned;
 	}
 	free(rm);
 
 	subpool_return_availability(sys->h, spool,
-				    unconsumed_resv + allocated);
+				    unconsumed_resv + unpinned_alloc);
 
 	return 0;
 }
@@ -478,6 +492,35 @@ static inline int action_unpin_pages(struct model_system_state *sys,
 		return -EINVAL;
 
 	rm->pinned -= nr_pages;
+	return 0;
+}
+
+/* Mirrors unpinning detached folios after close/unlink. */
+static inline int action_unpin_detached_pages(struct model_system_state *sys,
+					      long nr_pages)
+{
+	struct model_subpool *spool = sys->spool;
+
+	if (nr_pages < 0)
+		return -EINVAL;
+	if (nr_pages == 0)
+		return 0;
+
+	if (spool) {
+		if (nr_pages > spool->detached_pinned)
+			return -EINVAL;
+		spool->detached_pinned -= nr_pages;
+		spool->allocated -= nr_pages;
+		spool->used -= nr_pages;
+	} else {
+		if (nr_pages > sys->h->unpooled_detached_pinned)
+			return -EINVAL;
+		sys->h->unpooled_detached_pinned -= nr_pages;
+	}
+	sys->h->allocated -= nr_pages;
+
+	subpool_return_availability(sys->h, spool, nr_pages);
+
 	return 0;
 }
 

@@ -8,7 +8,9 @@
 #define MAX_PIN_PAGES 8
 
 struct kernel_subpool {
+	int detached_pin_pipes[MAX_PIN_PAGES][2];
 	char mount_dir[64];
+	long detached_pinned;
 	bool mounted;
 };
 
@@ -24,7 +26,9 @@ struct kernel_resv_map {
 };
 
 struct kernel_hstate {
+	int detached_pin_pipes[MAX_PIN_PAGES][2];
 	unsigned long hpage_size;
+	long detached_pinned;
 };
 
 struct kernel_system_state {
@@ -58,5 +62,7 @@ int kernel_allocate_unreserved_pages(struct kernel_system_state *ksys,
 int kernel_free_pages(struct kernel_system_state *ksys, long nr_pages);
 int kernel_pin_pages(struct kernel_system_state *ksys, long nr_pages);
 int kernel_unpin_pages(struct kernel_system_state *ksys, long nr_pages);
+int kernel_unpin_detached_pages(struct kernel_system_state *ksys,
+				long nr_pages);
 
 #endif /* _HUGETLB_ACCOUNTING_KERNEL_H */

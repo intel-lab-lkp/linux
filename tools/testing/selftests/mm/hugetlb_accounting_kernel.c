@@ -66,6 +66,10 @@ int kernel_init_system_state(struct kernel_system_state *ksys,
 		return -ENOMEM;
 
 	ksys->h->hpage_size = hpage_size;
+	for (err = 0; err < MAX_PIN_PAGES; err++) {
+		ksys->h->detached_pin_pipes[err][0] = -1;
+		ksys->h->detached_pin_pipes[err][1] = -1;
+	}
 	return 0;
 }
 
@@ -104,8 +108,16 @@ void kernel_cleanup_system_state(struct kernel_system_state *ksys)
 			kernel_unpin_pages(ksys, ksys->rm->pinned_pages);
 		kernel_destroy_resv_map(ksys);
 	}
-	if (ksys->spool)
+	if (ksys->spool) {
+		if (ksys->spool->detached_pinned > 0) {
+			long nr = ksys->spool->detached_pinned;
+
+			kernel_unpin_detached_pages(ksys, nr);
+		}
 		kernel_umount_subpool(ksys);
+	}
+	if (ksys->h && ksys->h->detached_pinned > 0)
+		kernel_unpin_detached_pages(ksys, ksys->h->detached_pinned);
 	free(ksys->h);
 	ksys->h = NULL;
 }
@@ -124,6 +136,7 @@ int kernel_mount_subpool(struct kernel_system_state *ksys,
 	spool = calloc(1, sizeof(*spool));
 	if (!spool)
 		return -ENOMEM;
+	init_pin_pipes(spool->detached_pin_pipes);
 
 	strcpy(spool->mount_dir, "/tmp/hugetlb_acct_XXXXXX");
 	if (!mkdtemp(spool->mount_dir)) {
@@ -226,6 +239,20 @@ int kernel_destroy_resv_map(struct kernel_system_state *ksys)
 		if (close(rm->fd) < 0 && !err)
 			err = -errno;
 		rm->fd = -1;
+	}
+
+	if (rm->pinned_pages > 0) {
+		int (*dst)[2] = ksys->spool ? ksys->spool->detached_pin_pipes :
+				ksys->h->detached_pin_pipes;
+		long *dst_cnt = ksys->spool ? &ksys->spool->detached_pinned :
+				&ksys->h->detached_pinned;
+		long i;
+
+		for (i = 0; i < rm->pinned_pages; i++) {
+			dst[*dst_cnt][0] = rm->pin_pipes[i][0];
+			dst[*dst_cnt][1] = rm->pin_pipes[i][1];
+			(*dst_cnt)++;
+		}
 	}
 
 	ksys->rm = NULL;
@@ -427,5 +454,29 @@ int kernel_unpin_pages(struct kernel_system_state *ksys, long nr_pages)
 		return -EINVAL;
 
 	close_pin_pipes(rm->pin_pipes, &rm->pinned_pages, nr_pages);
+	return 0;
+}
+
+int kernel_unpin_detached_pages(struct kernel_system_state *ksys, long nr_pages)
+{
+	if (nr_pages < 0)
+		return -EINVAL;
+	if (nr_pages == 0)
+		return 0;
+
+	if (ksys->spool) {
+		if (nr_pages > ksys->spool->detached_pinned)
+			return -EINVAL;
+		close_pin_pipes(ksys->spool->detached_pin_pipes,
+				&ksys->spool->detached_pinned, nr_pages);
+	} else if (ksys->h) {
+		if (nr_pages > ksys->h->detached_pinned)
+			return -EINVAL;
+		close_pin_pipes(ksys->h->detached_pin_pipes,
+				&ksys->h->detached_pinned, nr_pages);
+	} else {
+		return -EINVAL;
+	}
+
 	return 0;
 }
