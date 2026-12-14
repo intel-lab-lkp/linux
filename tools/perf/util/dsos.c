@@ -2,6 +2,8 @@
 #include "debug.h"
 #include "dsos.h"
 #include "dso.h"
+#include "machine.h"
+#include "session.h"
 #include "util.h"
 #include "vdso.h"
 #include <errno.h>
@@ -375,10 +377,21 @@ struct dso *dsos__findnew_id_build_id(struct dsos *dsos, const char *name,
 	up_read(&dsos->lock);
 	dso__put(dso);
 
-	down_write(&dsos->lock);
-	dso = __dsos__findnew_id(dsos, name, id);
-	dso__copy_build_id(dso, bid);
-	up_write(&dsos->lock);
+	{
+		struct perf_session *session = dsos->machine ? machine__session(dsos->machine) : NULL;
+		unsigned long shrink_gen = perf_session__shrink_gen(session);
+
+		down_write(&dsos->lock);
+		dso = __dsos__findnew_id(dsos, name, id);
+		dso__copy_build_id(dso, bid);
+		up_write(&dsos->lock);
+		if (!dso && perf_session__try_shrink_since(session, shrink_gen)) {
+			down_write(&dsos->lock);
+			dso = __dsos__findnew_id(dsos, name, id);
+			dso__copy_build_id(dso, bid);
+			up_write(&dsos->lock);
+		}
+	}
 	return dso;
 }
 
