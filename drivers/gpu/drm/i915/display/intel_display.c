@@ -5253,6 +5253,7 @@ intel_pipe_config_compare(const struct intel_crtc_state *current_config,
 	struct intel_crtc *crtc = to_intel_crtc(pipe_config->uapi.crtc);
 	struct drm_printer p;
 	u32 exclude_infoframes = 0;
+	u32 fastset_infoframes = 0;
 	bool ret = true;
 
 	if (fastset)
@@ -5607,11 +5608,22 @@ intel_pipe_config_compare(const struct intel_crtc_state *current_config,
 	if (current_config->vrr.enable || pipe_config->vrr.enable)
 		exclude_infoframes |= intel_hdmi_infoframe_enable(DP_SDP_ADAPTIVE_SYNC);
 
-	PIPE_CONF_CHECK_X_WITH_MASK(infoframes.enable, ~exclude_infoframes);
+	/* rewritten on the live transcoder by intel_hdmi_fastset_infoframes() */
+	if (fastset)
+		fastset_infoframes = intel_hdmi_fastset_infoframes_mask(pipe_config);
+
+	PIPE_CONF_CHECK_X_WITH_MASK(infoframes.enable,
+				    ~(exclude_infoframes | fastset_infoframes));
 	PIPE_CONF_CHECK_X(infoframes.gcp);
-	PIPE_CONF_CHECK_INFOFRAME(avi);
-	PIPE_CONF_CHECK_INFOFRAME(spd);
-	PIPE_CONF_CHECK_INFOFRAME(hdmi);
+	if (!(fastset_infoframes &
+	      intel_hdmi_infoframe_enable(HDMI_INFOFRAME_TYPE_AVI)))
+		PIPE_CONF_CHECK_INFOFRAME(avi);
+	if (!(fastset_infoframes &
+	      intel_hdmi_infoframe_enable(HDMI_INFOFRAME_TYPE_SPD)))
+		PIPE_CONF_CHECK_INFOFRAME(spd);
+	if (!(fastset_infoframes &
+	      intel_hdmi_infoframe_enable(HDMI_INFOFRAME_TYPE_VENDOR)))
+		PIPE_CONF_CHECK_INFOFRAME(hdmi);
 	if (!fastset) {
 		PIPE_CONF_CHECK_INFOFRAME(drm);
 		PIPE_CONF_CHECK_DP_AS_SDP(as_sdp);
