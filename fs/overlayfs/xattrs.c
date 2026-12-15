@@ -34,7 +34,8 @@ bool ovl_is_private_xattr(struct super_block *sb, const char *name)
 }
 
 static int ovl_xattr_set(struct dentry *dentry, struct inode *inode, const char *name,
-			 const void *value, size_t size, int flags)
+			 const void *value, size_t size, int flags,
+			 const struct cred *request_cred)
 {
 	int err;
 	struct ovl_fs *ofs = OVL_FS(dentry->d_sb);
@@ -64,10 +65,16 @@ static int ovl_xattr_set(struct dentry *dentry, struct inode *inode, const char 
 
 	with_ovl_creds(dentry->d_sb) {
 		if (value) {
-			err = ovl_do_setxattr(ofs, realdentry, name, value, size, flags);
+			err = ovl_do_setxattr_with_request_cred(ofs, realdentry,
+								name, value,
+								size, flags,
+								request_cred);
 		} else {
 			WARN_ON(flags != XATTR_REPLACE);
-			err = ovl_do_removexattr(ofs, realdentry, name);
+			err = ovl_do_removexattr_with_request_cred(ofs,
+								   realdentry,
+								   name,
+								   request_cred);
 		}
 	}
 	ovl_drop_write(dentry);
@@ -189,11 +196,11 @@ static int ovl_own_xattr_get(const struct xattr_handler *handler,
 	return r;
 }
 
-static int ovl_own_xattr_set(const struct xattr_handler *handler,
-			     const struct mnt_idmap *idmap,
-			     struct dentry *dentry, struct inode *inode,
-			     const char *name, const void *value,
-			     size_t size, int flags)
+static int ovl_own_xattr_set_common(const struct xattr_handler *handler,
+				    struct dentry *dentry, struct inode *inode,
+				    const char *name, const void *value,
+				    size_t size, int flags,
+				    const struct cred *request_cred)
 {
 	char *escaped;
 	int r;
@@ -202,11 +209,33 @@ static int ovl_own_xattr_set(const struct xattr_handler *handler,
 	if (IS_ERR(escaped))
 		return PTR_ERR(escaped);
 
-	r = ovl_xattr_set(dentry, inode, escaped, value, size, flags);
+	r = ovl_xattr_set(dentry, inode, escaped, value, size, flags,
+			  request_cred);
 
 	kfree(escaped);
 
 	return r;
+}
+
+static int ovl_own_xattr_set(const struct xattr_handler *handler,
+			     const struct mnt_idmap *idmap,
+			     struct dentry *dentry, struct inode *inode,
+			     const char *name, const void *value,
+			     size_t size, int flags)
+{
+	return ovl_own_xattr_set_common(handler, dentry, inode, name, value,
+					size, flags, current_cred());
+}
+
+static int ovl_own_xattr_set_request(const struct xattr_handler *handler,
+				     const struct xattr_request *request,
+				     const struct mnt_idmap *idmap,
+				     struct dentry *dentry, struct inode *inode,
+				     const char *name, const void *value,
+				     size_t size, int flags)
+{
+	return ovl_own_xattr_set_common(handler, dentry, inode, name, value,
+					size, flags, request->cred);
 }
 
 static int ovl_other_xattr_get(const struct xattr_handler *handler,
@@ -222,25 +251,40 @@ static int ovl_other_xattr_set(const struct xattr_handler *handler,
 			       const char *name, const void *value,
 			       size_t size, int flags)
 {
-	return ovl_xattr_set(dentry, inode, name, value, size, flags);
+	return ovl_xattr_set(dentry, inode, name, value, size, flags,
+			     current_cred());
+}
+
+static int ovl_other_xattr_set_request(const struct xattr_handler *handler,
+				       const struct xattr_request *request,
+				       const struct mnt_idmap *idmap,
+				       struct dentry *dentry, struct inode *inode,
+				       const char *name, const void *value,
+				       size_t size, int flags)
+{
+	return ovl_xattr_set(dentry, inode, name, value, size, flags,
+			     request->cred);
 }
 
 static const struct xattr_handler ovl_own_trusted_xattr_handler = {
 	.prefix	= OVL_XATTR_TRUSTED_PREFIX,
 	.get = ovl_own_xattr_get,
 	.set = ovl_own_xattr_set,
+	.set_request = ovl_own_xattr_set_request,
 };
 
 static const struct xattr_handler ovl_own_user_xattr_handler = {
 	.prefix	= OVL_XATTR_USER_PREFIX,
 	.get = ovl_own_xattr_get,
 	.set = ovl_own_xattr_set,
+	.set_request = ovl_own_xattr_set_request,
 };
 
 static const struct xattr_handler ovl_other_xattr_handler = {
 	.prefix	= "", /* catch all */
 	.get = ovl_other_xattr_get,
 	.set = ovl_other_xattr_set,
+	.set_request = ovl_other_xattr_set_request,
 };
 
 static const struct xattr_handler * const ovl_trusted_xattr_handlers[] = {

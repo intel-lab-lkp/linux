@@ -333,6 +333,22 @@ static inline int ovl_do_setxattr(struct ovl_fs *ofs, struct dentry *dentry,
 	return err;
 }
 
+static inline int
+ovl_do_setxattr_with_request_cred(struct ovl_fs *ofs, struct dentry *dentry,
+				  const char *name, const void *value,
+				  size_t size, int flags,
+				  const struct cred *request_cred)
+{
+	/* Use the VFS helper to idmap security.capability's rootid. */
+	int err = vfs_setxattr_with_request_cred(ovl_upper_mnt_idmap(ofs),
+						 dentry, name, value, size,
+						 flags, request_cred);
+
+	pr_debug("setxattr(%pd2, \"%s\", \"%*pE\", %zu, %d) = %i\n",
+		 dentry, name, min((int)size, 48), value, size, flags, err);
+	return err;
+}
+
 static inline int ovl_setxattr(struct ovl_fs *ofs, struct dentry *dentry,
 			       enum ovl_xattr ox, const void *value,
 			       size_t size)
@@ -344,6 +360,20 @@ static inline int ovl_do_removexattr(struct ovl_fs *ofs, struct dentry *dentry,
 				     const char *name)
 {
 	int err = vfs_removexattr(ovl_upper_mnt_idmap(ofs), dentry, name);
+	pr_debug("removexattr(%pd2, \"%s\") = %i\n", dentry, name, err);
+	return err;
+}
+
+static inline int
+ovl_do_removexattr_with_request_cred(struct ovl_fs *ofs, struct dentry *dentry,
+				     const char *name,
+				     const struct cred *request_cred)
+{
+	int err;
+
+	err = vfs_removexattr_with_request_cred(ovl_upper_mnt_idmap(ofs),
+						dentry, name, request_cred);
+
 	pr_debug("removexattr(%pd2, \"%s\") = %i\n", dentry, name, err);
 	return err;
 }

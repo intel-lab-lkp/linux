@@ -203,12 +203,40 @@ xattr_supports_user_prefix(struct inode *inode)
 }
 EXPORT_SYMBOL(xattr_supports_user_prefix);
 
-int
-__vfs_setxattr(const struct mnt_idmap *idmap, struct dentry *dentry,
-	       struct inode *inode, const char *name, const void *value,
-	       size_t size, int flags)
+static int xattr_invoke_set(const struct xattr_handler *handler,
+			    const struct xattr_request *request,
+			    const struct mnt_idmap *idmap,
+			    struct dentry *dentry, struct inode *inode,
+			    const char *name, const void *value, size_t size,
+			    int flags)
+{
+	int error;
+
+	if (handler->authorize) {
+		error = handler->authorize(handler, request, idmap, dentry,
+					   inode, name, value, size, flags);
+		if (error)
+			return error;
+	}
+
+	if (handler->set_request)
+		return handler->set_request(handler, request, idmap, dentry,
+					    inode, name, value, size, flags);
+
+	return handler->set(handler, idmap, dentry, inode, name, value,
+			    size, flags);
+}
+
+static int
+__vfs_setxattr_ctx(const struct mnt_idmap *idmap, struct dentry *dentry,
+		   struct inode *inode, const char *name, const void *value,
+		   size_t size, int flags, const struct cred *request_cred)
 {
 	const struct xattr_handler *handler;
+	struct xattr_request request = {
+		.cred = request_cred ?: current_cred(),
+		.op = XATTR_MUTATE_SET,
+	};
 
 	if (is_posix_acl_xattr(name))
 		return -EOPNOTSUPP;
@@ -216,12 +244,21 @@ __vfs_setxattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 	handler = xattr_resolve_name(inode, &name);
 	if (IS_ERR(handler))
 		return PTR_ERR(handler);
-	if (!handler->set)
+	if (!handler->set && !handler->set_request)
 		return -EOPNOTSUPP;
 	if (size == 0)
 		value = "";  /* empty EA, do not remove */
-	return handler->set(handler, idmap, dentry, inode, name, value,
-			    size, flags);
+	return xattr_invoke_set(handler, &request, idmap, dentry, inode, name,
+				value, size, flags);
+}
+
+int
+__vfs_setxattr(const struct mnt_idmap *idmap, struct dentry *dentry,
+	       struct inode *inode, const char *name, const void *value,
+	       size_t size, int flags)
+{
+	return __vfs_setxattr_ctx(idmap, dentry, inode, name, value, size,
+				  flags, NULL);
 }
 EXPORT_SYMBOL(__vfs_setxattr);
 
@@ -242,9 +279,10 @@ EXPORT_SYMBOL(__vfs_setxattr);
  *  is executed. It also assumes that the caller will make the appropriate
  *  permission checks.
  */
-int __vfs_setxattr_noperm(const struct mnt_idmap *idmap,
-			  struct dentry *dentry, const char *name,
-			  const void *value, size_t size, int flags)
+static int __vfs_setxattr_noperm_ctx(const struct mnt_idmap *idmap,
+				     struct dentry *dentry, const char *name,
+				     const void *value, size_t size, int flags,
+				     const struct cred *request_cred)
 {
 	struct inode *inode = dentry->d_inode;
 	int error = -EAGAIN;
@@ -254,8 +292,8 @@ int __vfs_setxattr_noperm(const struct mnt_idmap *idmap,
 	if (issec)
 		inode->i_flags &= ~S_NOSEC;
 	if (inode->i_opflags & IOP_XATTR) {
-		error = __vfs_setxattr(idmap, dentry, inode, name, value,
-				       size, flags);
+		error = __vfs_setxattr_ctx(idmap, dentry, inode, name, value,
+					   size, flags, request_cred);
 		if (!error) {
 			fsnotify_xattr(dentry);
 			security_inode_post_setxattr(dentry, name, value,
@@ -281,6 +319,14 @@ int __vfs_setxattr_noperm(const struct mnt_idmap *idmap,
 	return error;
 }
 
+int __vfs_setxattr_noperm(const struct mnt_idmap *idmap,
+			  struct dentry *dentry, const char *name,
+			  const void *value, size_t size, int flags)
+{
+	return __vfs_setxattr_noperm_ctx(idmap, dentry, name, value, size,
+					 flags, NULL);
+}
+
 /**
  * __vfs_setxattr_locked - set an extended attribute while holding the inode
  * lock
@@ -294,10 +340,12 @@ int __vfs_setxattr_noperm(const struct mnt_idmap *idmap,
  *  @delegated_inode: on return, will contain an inode pointer that
  *  a delegation was broken on, NULL if none.
  */
-int
-__vfs_setxattr_locked(const struct mnt_idmap *idmap, struct dentry *dentry,
-		      const char *name, const void *value, size_t size,
-		      int flags, struct delegated_inode *delegated_inode)
+static int
+__vfs_setxattr_locked_ctx(const struct mnt_idmap *idmap,
+			  struct dentry *dentry, const char *name,
+			  const void *value, size_t size, int flags,
+			  struct delegated_inode *delegated_inode,
+			  const struct cred *request_cred)
 {
 	struct inode *inode = dentry->d_inode;
 	int error;
@@ -315,17 +363,27 @@ __vfs_setxattr_locked(const struct mnt_idmap *idmap, struct dentry *dentry,
 	if (error)
 		goto out;
 
-	error = __vfs_setxattr_noperm(idmap, dentry, name, value,
-				      size, flags);
+	error = __vfs_setxattr_noperm_ctx(idmap, dentry, name, value, size,
+					  flags, request_cred);
 
 out:
 	return error;
 }
-EXPORT_SYMBOL_GPL(__vfs_setxattr_locked);
 
 int
-vfs_setxattr(const struct mnt_idmap *idmap, struct dentry *dentry,
-	     const char *name, const void *value, size_t size, int flags)
+__vfs_setxattr_locked(const struct mnt_idmap *idmap, struct dentry *dentry,
+		      const char *name, const void *value, size_t size,
+		      int flags, struct delegated_inode *delegated_inode)
+{
+	return __vfs_setxattr_locked_ctx(idmap, dentry, name, value, size,
+					 flags, delegated_inode, NULL);
+}
+EXPORT_SYMBOL_GPL(__vfs_setxattr_locked);
+
+static int
+vfs_setxattr_ctx(const struct mnt_idmap *idmap, struct dentry *dentry,
+		 const char *name, const void *value, size_t size, int flags,
+		 const struct cred *request_cred)
 {
 	struct inode *inode = dentry->d_inode;
 	struct delegated_inode delegated_inode = { };
@@ -341,8 +399,9 @@ vfs_setxattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 
 retry_deleg:
 	inode_lock(inode);
-	error = __vfs_setxattr_locked(idmap, dentry, name, value, size,
-				      flags, &delegated_inode);
+	error = __vfs_setxattr_locked_ctx(idmap, dentry, name, value, size,
+					  flags, &delegated_inode,
+					  request_cred);
 	inode_unlock(inode);
 
 	if (is_delegated(&delegated_inode)) {
@@ -355,7 +414,40 @@ retry_deleg:
 
 	return error;
 }
+
+int
+vfs_setxattr(const struct mnt_idmap *idmap, struct dentry *dentry,
+	     const char *name, const void *value, size_t size, int flags)
+{
+	return vfs_setxattr_ctx(idmap, dentry, name, value, size, flags, NULL);
+}
 EXPORT_SYMBOL_GPL(vfs_setxattr);
+
+/**
+ * vfs_setxattr_with_request_cred - set an xattr for a stacked filesystem
+ * @idmap: idmap of the mount the inode was found from
+ * @dentry: object to perform setxattr on
+ * @name: xattr name to set
+ * @value: value to set @name to
+ * @size: size of @value
+ * @flags: flags to pass into filesystem operations
+ * @request_cred: credentials of the original requestor
+ *
+ * The caller must keep @request_cred alive for the duration of the call.
+ * Generic VFS checks and backing filesystem access continue to use
+ * current_cred().  @request_cred is made available only to the optional
+ * filesystem authorization stage.
+ */
+int
+vfs_setxattr_with_request_cred(const struct mnt_idmap *idmap,
+			       struct dentry *dentry, const char *name,
+			       const void *value, size_t size, int flags,
+			       const struct cred *request_cred)
+{
+	return vfs_setxattr_ctx(idmap, dentry, name, value, size, flags,
+				request_cred);
+}
+EXPORT_SYMBOL_GPL(vfs_setxattr_with_request_cred);
 
 static ssize_t
 xattr_getsecurity(const struct mnt_idmap *idmap, struct inode *inode,
@@ -526,12 +618,16 @@ vfs_listxattr(struct dentry *dentry, char *list, size_t size)
 }
 EXPORT_SYMBOL_GPL(vfs_listxattr);
 
-int
-__vfs_removexattr(const struct mnt_idmap *idmap, struct dentry *dentry,
-		  const char *name)
+static int
+__vfs_removexattr_ctx(const struct mnt_idmap *idmap, struct dentry *dentry,
+		      const char *name, const struct cred *request_cred)
 {
 	struct inode *inode = d_inode(dentry);
 	const struct xattr_handler *handler;
+	struct xattr_request request = {
+		.cred = request_cred ?: current_cred(),
+		.op = XATTR_MUTATE_REMOVE,
+	};
 
 	if (is_posix_acl_xattr(name))
 		return -EOPNOTSUPP;
@@ -539,10 +635,17 @@ __vfs_removexattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 	handler = xattr_resolve_name(inode, &name);
 	if (IS_ERR(handler))
 		return PTR_ERR(handler);
-	if (!handler->set)
+	if (!handler->set && !handler->set_request)
 		return -EOPNOTSUPP;
-	return handler->set(handler, idmap, dentry, inode, name, NULL, 0,
-			    XATTR_REPLACE);
+	return xattr_invoke_set(handler, &request, idmap, dentry, inode, name,
+				NULL, 0, XATTR_REPLACE);
+}
+
+int
+__vfs_removexattr(const struct mnt_idmap *idmap, struct dentry *dentry,
+		  const char *name)
+{
+	return __vfs_removexattr_ctx(idmap, dentry, name, NULL);
 }
 EXPORT_SYMBOL(__vfs_removexattr);
 
@@ -556,10 +659,11 @@ EXPORT_SYMBOL(__vfs_removexattr);
  *  @delegated_inode: on return, will contain an inode pointer that
  *  a delegation was broken on, NULL if none.
  */
-int
-__vfs_removexattr_locked(const struct mnt_idmap *idmap,
-			 struct dentry *dentry, const char *name,
-			 struct delegated_inode *delegated_inode)
+static int
+__vfs_removexattr_locked_ctx(const struct mnt_idmap *idmap,
+			     struct dentry *dentry, const char *name,
+			     struct delegated_inode *delegated_inode,
+			     const struct cred *request_cred)
 {
 	struct inode *inode = dentry->d_inode;
 	int error;
@@ -576,7 +680,7 @@ __vfs_removexattr_locked(const struct mnt_idmap *idmap,
 	if (error)
 		goto out;
 
-	error = __vfs_removexattr(idmap, dentry, name);
+	error = __vfs_removexattr_ctx(idmap, dentry, name, request_cred);
 	if (error)
 		return error;
 
@@ -586,11 +690,20 @@ __vfs_removexattr_locked(const struct mnt_idmap *idmap,
 out:
 	return error;
 }
-EXPORT_SYMBOL_GPL(__vfs_removexattr_locked);
 
 int
-vfs_removexattr(const struct mnt_idmap *idmap, struct dentry *dentry,
-		const char *name)
+__vfs_removexattr_locked(const struct mnt_idmap *idmap,
+			 struct dentry *dentry, const char *name,
+			 struct delegated_inode *delegated_inode)
+{
+	return __vfs_removexattr_locked_ctx(idmap, dentry, name,
+					    delegated_inode, NULL);
+}
+EXPORT_SYMBOL_GPL(__vfs_removexattr_locked);
+
+static int
+vfs_removexattr_ctx(const struct mnt_idmap *idmap, struct dentry *dentry,
+		    const char *name, const struct cred *request_cred)
 {
 	struct inode *inode = dentry->d_inode;
 	struct delegated_inode delegated_inode = { };
@@ -598,8 +711,9 @@ vfs_removexattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 
 retry_deleg:
 	inode_lock(inode);
-	error = __vfs_removexattr_locked(idmap, dentry,
-					 name, &delegated_inode);
+	error = __vfs_removexattr_locked_ctx(idmap, dentry, name,
+					     &delegated_inode,
+					     request_cred);
 	inode_unlock(inode);
 
 	if (is_delegated(&delegated_inode)) {
@@ -610,7 +724,35 @@ retry_deleg:
 
 	return error;
 }
+
+int
+vfs_removexattr(const struct mnt_idmap *idmap, struct dentry *dentry,
+		const char *name)
+{
+	return vfs_removexattr_ctx(idmap, dentry, name, NULL);
+}
 EXPORT_SYMBOL_GPL(vfs_removexattr);
+
+/**
+ * vfs_removexattr_with_request_cred - remove an xattr for a stacked filesystem
+ * @idmap: idmap of the mount the inode was found from
+ * @dentry: object to perform removexattr on
+ * @name: xattr name to remove
+ * @request_cred: credentials of the original requestor
+ *
+ * The caller must keep @request_cred alive for the duration of the call.
+ * Generic VFS checks and backing filesystem access continue to use
+ * current_cred().  @request_cred is made available only to the optional
+ * filesystem authorization stage.
+ */
+int
+vfs_removexattr_with_request_cred(const struct mnt_idmap *idmap,
+				  struct dentry *dentry, const char *name,
+				  const struct cred *request_cred)
+{
+	return vfs_removexattr_ctx(idmap, dentry, name, request_cred);
+}
+EXPORT_SYMBOL_GPL(vfs_removexattr_with_request_cred);
 
 int import_xattr_name(struct xattr_name *kname, const char __user *name)
 {

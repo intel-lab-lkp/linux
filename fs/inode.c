@@ -2773,6 +2773,36 @@ bool inode_owner_or_capable(const struct mnt_idmap *idmap,
 }
 EXPORT_SYMBOL(inode_owner_or_capable);
 
+/**
+ * inode_owner_or_capable_cred - check explicit creds against an inode
+ * @idmap: idmap of the mount the inode was found from
+ * @inode: inode whose owner is checked
+ * @cred: credentials representing the actor
+ *
+ * Unlike inode_owner_or_capable(), this does not use current_cred().  It is
+ * intended for authorization stages where a stacked filesystem must retain
+ * the original requestor separately from the credentials used to access the
+ * backing filesystem.
+ */
+bool inode_owner_or_capable_cred(const struct mnt_idmap *idmap,
+				 const struct inode *inode,
+				 const struct cred *cred)
+{
+	vfsuid_t vfsuid;
+	struct user_namespace *ns;
+
+	vfsuid = i_uid_into_vfsuid(idmap, inode);
+	if (vfsuid_eq_kuid(vfsuid, cred->fsuid))
+		return true;
+
+	ns = cred->user_ns;
+	if (vfsuid_has_mapping(ns, vfsuid) &&
+	    security_capable(cred, ns, CAP_FOWNER, CAP_OPT_NONE) == 0)
+		return true;
+	return false;
+}
+EXPORT_SYMBOL_GPL(inode_owner_or_capable_cred);
+
 /*
  * Direct i/o helper functions
  */

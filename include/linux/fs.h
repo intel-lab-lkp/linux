@@ -1759,6 +1759,9 @@ static inline bool file_write_not_started(const struct file *file)
 
 bool inode_owner_or_capable(const struct mnt_idmap *idmap,
 			    const struct inode *inode);
+bool inode_owner_or_capable_cred(const struct mnt_idmap *idmap,
+				 const struct inode *inode,
+				 const struct cred *cred);
 
 /*
  * VFS helper functions..

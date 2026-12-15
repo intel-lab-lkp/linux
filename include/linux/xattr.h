@@ -26,6 +26,27 @@
 
 struct inode;
 struct dentry;
+struct cred;
+
+enum xattr_mutation {
+	XATTR_MUTATE_SET,
+	XATTR_MUTATE_REMOVE,
+};
+
+/**
+ * struct xattr_request - identity on whose behalf an xattr is modified
+ * @cred: credentials of the original requestor
+ * @op: the requested mutation
+ *
+ * Filesystem xattr handlers run with the credentials used to access the
+ * backing filesystem.  Stacked filesystems can delegate an operation after
+ * switching to mounter credentials, so that execution context is not
+ * necessarily the identity that requested the change.
+ */
+struct xattr_request {
+	const struct cred *cred;
+	enum xattr_mutation op;
+};
 
 static inline bool is_posix_acl_xattr(const char *name)
 {
@@ -50,6 +71,28 @@ struct xattr_handler {
 		   const struct mnt_idmap *idmap, struct dentry *dentry,
 		   struct inode *inode, const char *name, const void *buffer,
 		   size_t size, int flags);
+
+	/*
+	 * Optional read-only authorization.  This must use request->cred for
+	 * policy decisions and must not rely on current_cred() for the
+	 * requesting identity.  @buffer is NULL for removals.
+	 */
+	int (*authorize)(const struct xattr_handler *handler,
+			 const struct xattr_request *request,
+			 const struct mnt_idmap *idmap, struct dentry *dentry,
+			 struct inode *inode, const char *name,
+			 const void *buffer, size_t size, int flags);
+
+	/*
+	 * Optional mutation callback for stacked filesystems.  Like ->set(), it
+	 * runs with backing filesystem credentials, but preserves @request for
+	 * forwarding.  @buffer is NULL for removals.
+	 */
+	int (*set_request)(const struct xattr_handler *handler,
+			   const struct xattr_request *request,
+			   const struct mnt_idmap *idmap, struct dentry *dentry,
+			   struct inode *inode, const char *name,
+			   const void *buffer, size_t size, int flags);
 };
 
 /**
@@ -89,10 +132,17 @@ int __vfs_setxattr_locked(const struct mnt_idmap *, struct dentry *,
 			  struct delegated_inode *);
 int vfs_setxattr(const struct mnt_idmap *, struct dentry *, const char *,
 		 const void *, size_t, int);
+int vfs_setxattr_with_request_cred(const struct mnt_idmap *idmap,
+				   struct dentry *dentry, const char *name,
+				   const void *value, size_t size, int flags,
+				   const struct cred *request_cred);
 int __vfs_removexattr(const struct mnt_idmap *, struct dentry *, const char *);
 int __vfs_removexattr_locked(const struct mnt_idmap *, struct dentry *,
 			     const char *, struct delegated_inode *);
 int vfs_removexattr(const struct mnt_idmap *, struct dentry *, const char *);
+int vfs_removexattr_with_request_cred(const struct mnt_idmap *idmap,
+				      struct dentry *dentry, const char *name,
+				      const struct cred *request_cred);
 
 ssize_t generic_listxattr(struct dentry *dentry, char *buffer, size_t buffer_size);
 int vfs_getxattr_alloc(const struct mnt_idmap *idmap,

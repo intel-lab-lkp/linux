@@ -119,8 +119,6 @@ static int f2fs_xattr_advise_set(const struct xattr_handler *handler,
 	unsigned char old_advise = F2FS_I(inode)->i_advise;
 	unsigned char new_advise;
 
-	if (!inode_owner_or_capable(idmap, inode))
-		return -EPERM;
 	if (value == NULL)
 		return -EINVAL;
 
@@ -133,6 +131,19 @@ static int f2fs_xattr_advise_set(const struct xattr_handler *handler,
 
 	F2FS_I(inode)->i_advise = new_advise;
 	f2fs_mark_inode_dirty_sync(inode, true);
+	return 0;
+}
+
+static int
+f2fs_xattr_advise_authorize(const struct xattr_handler *handler,
+			    const struct xattr_request *request,
+			    const struct mnt_idmap *idmap,
+			    struct dentry *unused, struct inode *inode,
+			    const char *name, const void *value,
+			    size_t size, int flags)
+{
+	if (!inode_owner_or_capable_cred(idmap, inode, request->cred))
+		return -EPERM;
 	return 0;
 }
 
@@ -182,6 +193,7 @@ const struct xattr_handler f2fs_xattr_advise_handler = {
 	.flags	= F2FS_XATTR_INDEX_ADVISE,
 	.get	= f2fs_xattr_advise_get,
 	.set	= f2fs_xattr_advise_set,
+	.authorize = f2fs_xattr_advise_authorize,
 };
 
 const struct xattr_handler f2fs_xattr_security_handler = {
