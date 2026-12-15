@@ -7,6 +7,7 @@
 #define _XE_DEVICE_TYPES_H_
 
 #include <linux/pci.h>
+#include <linux/spinlock_types.h>
 #include <linux/workqueue.h>
 
 #include <drm/drm_device.h>
@@ -99,6 +100,9 @@ struct xe_device {
 #if IS_ENABLED(CONFIG_DRM_XE_DISPLAY)
 	/** @display: display device data, must be placed after drm device member */
 	struct intel_display *display;
+
+	/** @frontbuffer_lock: Protects BO frontbuffer lookup and lifetime. */
+	spinlock_t frontbuffer_lock;
 #endif
 
 	/** @devcoredump: device coredump */

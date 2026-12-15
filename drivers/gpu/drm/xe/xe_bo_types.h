@@ -21,6 +21,7 @@ struct xe_device;
 struct xe_mem_pool_node;
 struct xe_vm;
 struct xe_exec_queue;
+struct xe_frontbuffer;
 
 #define XE_BO_MAX_PLACEMENTS	3
 
@@ -39,6 +40,8 @@ struct xe_exec_queue;
 struct xe_bo {
 	/** @ttm: TTM base buffer object */
 	struct ttm_buffer_object ttm;
+	/** @frontbuffer: Shared display frontbuffer, protected by xe_frontbuffer_lock */
+	struct xe_frontbuffer *frontbuffer;
 	/** @backup_obj: The backup object when pinned and suspended (vram only) */
 	struct xe_bo *backup_obj;
 	/** @parent_obj: Ref to parent bo if this a backup_obj */
