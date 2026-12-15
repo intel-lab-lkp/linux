@@ -1688,10 +1688,21 @@ int nx_fw_cmd_set_phy(struct netxen_adapter *adapter, u32 reg, u32 val);
 	(adapter->crb_read(adapter, off))
 #define NXWR32(adapter, off, val) \
 	(adapter->crb_write(adapter, off, val))
-#define NXRDIO(adapter, addr) \
-	(adapter->io_read(adapter, addr))
-#define NXWRIO(adapter, addr, val) \
-	(adapter->io_write(adapter, addr, val))
+static inline u32 NXRDIO(struct netxen_adapter *adapter, void __iomem *addr)
+{
+	if (likely(NX_IS_REVISION_P3(adapter->ahw.revision_id)))
+		return readl(addr);
+	return adapter->io_read(adapter, addr);
+}
+
+static inline void NXWRIO(struct netxen_adapter *adapter, void __iomem *addr,
+			  u32 val)
+{
+	if (likely(NX_IS_REVISION_P3(adapter->ahw.revision_id)))
+		writel(val, addr);
+	else
+		adapter->io_write(adapter, addr, val);
+}
 
 int netxen_pcie_sem_lock(struct netxen_adapter *, int, u32);
 void netxen_pcie_sem_unlock(struct netxen_adapter *, int);
