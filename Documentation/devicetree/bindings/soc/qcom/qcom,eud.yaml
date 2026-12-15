@@ -19,6 +19,7 @@ properties:
       - enum:
           - qcom,qcm2290-eud
           - qcom,sc7280-eud
+          - qcom,seca-eud
           - qcom,sm8350-eud
       - const: qcom,eud
 
