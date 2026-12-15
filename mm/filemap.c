@@ -1914,6 +1914,46 @@ EXPORT_SYMBOL(page_cache_prev_miss);
  */
 
 /*
+ * PREEMPT_RT: whoever freezes a page cache folio (step A above) holds the
+ * xarray lock until the folio is deleted or replaced and unfrozen.  Without
+ * PREEMPT_RT that lock disables interrupts, so the lookup loops below that
+ * retry on a frozen folio end quickly.  With PREEMPT_RT the holder can be
+ * preempted by the very task that then retries here, and a retry loop that
+ * never sleeps is invisible to priority inheritance: the holder may never
+ * run again.
+ *
+ * So on PREEMPT_RT, when folio_try_get() fails in a preemptible context,
+ * lock the xarray once before retrying: the reader blocks on the rt_mutex,
+ * priority inheritance boosts the holder, and the retry sees the final
+ * state of the slot.  An atomic caller (for example a non-sleepable BPF
+ * program reading the page cache) must not sleep on the rt_mutex, so it
+ * keeps retrying, exactly as it does without this patch.  The lock is rare,
+ * so the loops tell lockdep up front
+ * with filemap_lock_annotate_xa_lock().
+ */
+static inline void filemap_lock_xa_lock(struct xa_state *xas)
+{
+	if (IS_ENABLED(CONFIG_PREEMPT_RT) && preemptible()) {
+		xas_lock_irq(xas);
+		xas_unlock_irq(xas);
+	}
+}
+
+/*
+ * Tell lockdep up front that a lookup loop below may acquire the xarray
+ * lock on PREEMPT_RT.  Annotate only there and in a preemptible context:
+ * on !PREEMPT_RT the helper above is compiled out, and the xarray lock is
+ * taken with interrupts disabled there, so an unconditional might_lock()
+ * from a process context would trip the IRQ-state usage check.
+ */
+static inline void filemap_lock_annotate_xa_lock(struct xa_state *xas)
+{
+	if (IS_ENABLED(CONFIG_PROVE_LOCKING) &&
+	    IS_ENABLED(CONFIG_PREEMPT_RT) && preemptible())
+		might_lock(&xas->xa->xa_lock);
+}
+
+/*
  * filemap_get_entry - Get a page cache entry.
  * @mapping: the address_space to search
  * @index: The page cache index.
@@ -1930,6 +1970,7 @@ void *filemap_get_entry(struct address_space *mapping, pgoff_t index)
 	XA_STATE(xas, &mapping->i_pages, index);
 	struct folio *folio;
 
+	filemap_lock_annotate_xa_lock(&xas);
 	rcu_read_lock();
 repeat:
 	xas_reset(&xas);
@@ -1943,8 +1984,10 @@ repeat:
 	if (!folio || xa_is_value(folio))
 		goto out;
 
-	if (!folio_try_get(folio))
+	if (!folio_try_get(folio)) {
+		filemap_lock_xa_lock(&xas);
 		goto repeat;
+	}
 
 	if (unlikely(folio != xas_reload(&xas))) {
 		folio_put(folio);
@@ -2125,8 +2168,10 @@ retry:
 	if (!folio || xa_is_value(folio))
 		return folio;
 
-	if (!folio_try_get(folio))
+	if (!folio_try_get(folio)) {
+		filemap_lock_xa_lock(xas);
 		goto reset;
+	}
 
 	if (unlikely(folio != xas_reload(xas))) {
 		folio_put(folio);
@@ -2165,6 +2210,7 @@ unsigned find_get_entries(struct address_space *mapping, pgoff_t *start,
 	XA_STATE(xas, &mapping->i_pages, *start);
 	struct folio *folio;
 
+	filemap_lock_annotate_xa_lock(&xas);
 	rcu_read_lock();
 	while ((folio = find_get_entry(&xas, end, XA_PRESENT)) != NULL) {
 		indices[fbatch->nr] = xas.xa_index;
@@ -2214,6 +2260,7 @@ unsigned find_lock_entries(struct address_space *mapping, pgoff_t *start,
 	XA_STATE(xas, &mapping->i_pages, *start);
 	struct folio *folio;
 
+	filemap_lock_annotate_xa_lock(&xas);
 	rcu_read_lock();
 	while ((folio = find_get_entry(&xas, end, XA_PRESENT))) {
 		unsigned long base;
@@ -2308,6 +2355,7 @@ unsigned filemap_get_folios_contig(struct address_space *mapping,
 	if (*start > end)
 		return 0;
 
+	filemap_lock_annotate_xa_lock(&xas);
 	rcu_read_lock();
 	for (folio = xas_load(&xas); folio; folio = xas_next(&xas)) {
 		if (xas_retry(&xas, folio))
@@ -2323,8 +2371,10 @@ unsigned filemap_get_folios_contig(struct address_space *mapping,
 		if (xa_is_sibling(folio))
 			break;
 
-		if (!folio_try_get(folio))
+		if (!folio_try_get(folio)) {
+			filemap_lock_xa_lock(&xas);
 			goto retry;
+		}
 
 		if (unlikely(folio != xas_reload(&xas)))
 			goto put_folio;
@@ -2378,6 +2428,7 @@ unsigned filemap_get_folios_tag(struct address_space *mapping, pgoff_t *start,
 	XA_STATE(xas, &mapping->i_pages, *start);
 	struct folio *folio;
 
+	filemap_lock_annotate_xa_lock(&xas);
 	rcu_read_lock();
 	while ((folio = find_get_entry(&xas, end, tag)) != NULL) {
 		/*
@@ -2432,6 +2483,7 @@ unsigned filemap_get_folios_dirty(struct address_space *mapping, pgoff_t *start,
 	XA_STATE(xas, &mapping->i_pages, *start);
 	struct folio *folio;
 
+	filemap_lock_annotate_xa_lock(&xas);
 	rcu_read_lock();
 	while ((folio = find_get_entry(&xas, end, XA_PRESENT)) != NULL) {
 		if (xa_is_value(folio))
@@ -2504,6 +2556,7 @@ static void filemap_get_read_batch(struct address_space *mapping,
 	if (index > max)
 		return;
 
+	filemap_lock_annotate_xa_lock(&xas);
 	rcu_read_lock();
 	for (folio = xas_load(&xas); folio; folio = xas_next(&xas)) {
 		if (xas_retry(&xas, folio))
@@ -2512,8 +2565,10 @@ static void filemap_get_read_batch(struct address_space *mapping,
 			break;
 		if (xa_is_sibling(folio))
 			break;
-		if (!folio_try_get(folio))
+		if (!folio_try_get(folio)) {
+			filemap_lock_xa_lock(&xas);
 			goto retry;
+		}
 
 		if (unlikely(folio != xas_reload(&xas)))
 			goto put_folio;
@@ -3266,6 +3321,7 @@ loff_t mapping_seek_hole_data(struct address_space *mapping, loff_t start,
 	if (end <= start)
 		return -ENXIO;
 
+	filemap_lock_annotate_xa_lock(&xas);
 	rcu_read_lock();
 	while ((folio = find_get_entry(&xas, max, XA_PRESENT))) {
 		loff_t pos = (u64)xas.xa_index << PAGE_SHIFT;
