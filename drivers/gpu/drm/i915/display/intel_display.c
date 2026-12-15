@@ -5614,7 +5614,9 @@ intel_pipe_config_compare(const struct intel_crtc_state *current_config,
 
 	PIPE_CONF_CHECK_X_WITH_MASK(infoframes.enable,
 				    ~(exclude_infoframes | fastset_infoframes));
-	PIPE_CONF_CHECK_X(infoframes.gcp);
+	if (!(fastset_infoframes &
+	      intel_hdmi_infoframe_enable(HDMI_PACKET_TYPE_GENERAL_CONTROL)))
+		PIPE_CONF_CHECK_X(infoframes.gcp);
 	if (!(fastset_infoframes &
 	      intel_hdmi_infoframe_enable(HDMI_INFOFRAME_TYPE_AVI)))
 		PIPE_CONF_CHECK_INFOFRAME(avi);
