@@ -31,6 +31,7 @@ static int __init imx_soc_device_init(void)
 	struct device_node *root;
 	struct regmap *ocotp = NULL;
 	const char *soc_id;
+	u32 soc_rev = imx_get_soc_revision();
 	u64 soc_uid = 0;
 	u32 val;
 	int ret;
@@ -96,7 +97,16 @@ static int __init imx_soc_device_init(void)
 		break;
 	case MXC_CPU_IMX6Q:
 		ocotp_compat = "fsl,imx6q-ocotp";
-		soc_id = "i.MX6Q";
+		/*
+		 * SoCs that identify as i.MX6Q >= rev 2.0 are really i.MX6QP,
+		 * with i.MX6QP revision = i.MX6Q revision - (1, 0).
+		 */
+		if (soc_rev >= IMX_CHIP_REVISION_2_0) {
+			soc_id = "i.MX6QP";
+			soc_rev -= 0x10;
+		} else {
+			soc_id = "i.MX6Q";
+		}
 		break;
 	case MXC_CPU_IMX6UL:
 		ocotp_compat = "fsl,imx6ul-ocotp";
@@ -179,8 +189,8 @@ static int __init imx_soc_device_init(void)
 	}
 
 	soc_dev_attr->revision = kasprintf(GFP_KERNEL, "%d.%d",
-					   (imx_get_soc_revision() >> 4) & 0xf,
-					   imx_get_soc_revision() & 0xf);
+					   (soc_rev >> 4) & 0xf,
+					   soc_rev & 0xf);
 	if (!soc_dev_attr->revision) {
 		ret = -ENOMEM;
 		goto free_soc;
