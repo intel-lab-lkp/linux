@@ -9075,7 +9075,7 @@ static void rtl8152_get_ethtool_stats(struct net_device *dev,
 				      struct ethtool_stats *stats, u64 *data)
 {
 	struct r8152 *tp = netdev_priv(dev);
-	struct tally_counter tally;
+	struct tally_counter tally = {};
 
 	if (usb_autopm_get_interface(tp->intf) < 0)
 		return;
