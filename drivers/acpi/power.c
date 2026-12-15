@@ -245,8 +245,6 @@ static int acpi_power_get_list_state(struct list_head *list, u8 *state)
 			break;
 	}
 
-	pr_debug("Power resource list is %s\n", str_on_off(cur_state));
-
 	*state = cur_state;
 	return 0;
 }
@@ -821,6 +819,9 @@ int acpi_power_get_inferred_state(struct acpi_device *device, int *state)
 		result = acpi_power_get_list_state(list, &list_state);
 		if (result)
 			return result;
+
+		acpi_handle_debug(device->handle, "Power resource list for %s is %s\n",
+				  acpi_power_state_string(i), str_on_off(list_state));
 
 		if (list_state == ACPI_POWER_RESOURCE_STATE_ON) {
 			*state = i;
