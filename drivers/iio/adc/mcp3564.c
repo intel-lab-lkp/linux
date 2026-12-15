@@ -950,8 +950,7 @@ static int mcp3564_write_raw(struct iio_dev *indio_dev,
 		mutex_lock(&adc->lock);
 		ret = mcp3564_update_8bits(adc, MCP3564_CONFIG1_REG,
 					   MCP3564_CONFIG1_OVERSPL_RATIO_MASK,
-					   FIELD_PREP(MCP3564_CONFIG1_OVERSPL_RATIO_MASK,
-						      adc->oversampling));
+					   FIELD_PREP(MCP3564_CONFIG1_OVERSPL_RATIO_MASK, tmp));
 		if (!ret)
 			adc->oversampling = tmp;
 		mutex_unlock(&adc->lock);
