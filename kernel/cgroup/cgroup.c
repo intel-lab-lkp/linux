@@ -5326,6 +5326,24 @@ bool css_has_online_children(struct cgroup_subsys_state *css)
 	return ret;
 }
 
+/**
+ * css_task_iter_clear_cur_cset - Drop the css_set a task iterator is walking
+ * @it: the iterator of interest
+ *
+ * Unregister @it from the css_set it is walking, if any, and unpin the css_set.
+ */
+static void css_task_iter_clear_cur_cset(struct css_task_iter *it)
+{
+	lockdep_assert_held(&css_set_lock);
+
+	if (it->cur_cset) {
+		list_del(&it->iters_node);
+		put_css_set_locked(it->cur_cset);
+		it->cur_cset = NULL;
+	}
+	it->task_pos = NULL;
+}
+
 static struct css_set *css_task_iter_next_css_set(struct css_task_iter *it)
 {
 	struct list_head *l;
@@ -5392,18 +5410,13 @@ static void css_task_iter_advance_css_set(struct css_task_iter *it)
 
 	cset = css_task_iter_next_css_set(it);
 	if (!cset) {
-		it->task_pos = NULL;
 		/*
 		 * The walk is over. Drop the css_sets now as the iterator may
 		 * stay around for long, e.g. in an open cgroup.procs file
 		 * which was read to the end, and would keep them from being
 		 * freed.
 		 */
-		if (it->cur_cset) {
-			list_del(&it->iters_node);
-			put_css_set_locked(it->cur_cset);
-			it->cur_cset = NULL;
-		}
+		css_task_iter_clear_cur_cset(it);
 		if (it->cur_dcset) {
 			put_css_set_locked(it->cur_dcset);
 			it->cur_dcset = NULL;
@@ -5426,10 +5439,7 @@ static void css_task_iter_advance_css_set(struct css_task_iter *it)
 	 * walked and making css_set_move_task() advance iterators whose
 	 * next task is leaving.
 	 */
-	if (it->cur_cset) {
-		list_del(&it->iters_node);
-		put_css_set_locked(it->cur_cset);
-	}
+	css_task_iter_clear_cur_cset(it);
 	get_css_set(cset);
 	it->cur_cset = cset;
 	list_add(&it->iters_node, &cset->task_iters);
@@ -5600,8 +5610,7 @@ void css_task_iter_end(struct css_task_iter *it)
 
 	if (it->cur_cset) {
 		spin_lock_irqsave(&css_set_lock, irqflags);
-		list_del(&it->iters_node);
-		put_css_set_locked(it->cur_cset);
+		css_task_iter_clear_cur_cset(it);
 		spin_unlock_irqrestore(&css_set_lock, irqflags);
 	}
 
