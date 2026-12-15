@@ -54,6 +54,8 @@ struct io_uring_bpf_ctx {
 		 * socket's already connected peer.
 		 */
 		struct io_uring_bpf_sockaddr sendmsg;
+		/* BIND local address */
+		struct io_uring_bpf_sockaddr bind;
 	};
 };
 
