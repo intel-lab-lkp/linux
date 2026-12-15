@@ -27,12 +27,15 @@
 #include "runl.h"
 #include "runq.h"
 
+#include <core/device.h>
 #include <core/gpuobj.h>
+#include <core/oclass.h>
 #include <subdev/bar.h>
 #include <subdev/mc.h>
 #include <subdev/mmu.h>
 
 #include <nvif/cl0080.h>
+#include <nvif/object.h>
 #include <nvif/unpack.h>
 
 bool
@@ -392,4 +395,87 @@ nvkm_fifo_new_(const struct nvkm_fifo_func *func, struct nvkm_device *device,
 	mutex_init(&fifo->mutex);
 
 	return nvkm_engine_ctor(&nvkm_fifo, device, type, inst, true, &fifo->engine);
+}
+
+static int
+nvkm_fifo_engine_sclass_add(struct nvif_sclass **psclass, int *pcount,
+			    const struct nvkm_sclass *sclass)
+{
+	struct nvif_sclass *ret;
+
+	ret = krealloc(*psclass, sizeof(**psclass) * (*pcount + 1), GFP_KERNEL);
+	if (!ret)
+		return -ENOMEM;
+
+	ret[*pcount].oclass = sclass->oclass;
+	ret[*pcount].minver = sclass->minver;
+	ret[*pcount].maxver = sclass->maxver;
+
+	*psclass = ret;
+	(*pcount)++;
+	return 0;
+}
+
+/* Enumerate the object classes that can be instantiated on a channel,
+ * across every runlist, without requiring a channel to exist.
+ *
+ * Everything walked here is static data (engine class tables are built
+ * during engine construction, including on RM from static info), so it
+ * is safe to call with the device runtime-suspended.
+ *
+ * The returned kmalloc()ed array (owned by the caller) may contain
+ * duplicates, eg. one entry per CE instance for the copy class.
+ */
+int
+nvkm_fifo_engine_sclass_get(struct nvkm_device *device, struct nvif_sclass **psclass)
+{
+	struct nvkm_engine *engine = nvkm_device_engine(device, NVKM_ENGINE_FIFO, 0);
+	struct nvif_sclass *sclass = NULL;
+	struct nvkm_fifo *fifo;
+	struct nvkm_runl *runl;
+	struct nvkm_engn *engn;
+	int ret = 0, count = 0;
+
+	*psclass = NULL;
+	if (!engine)
+		return 0;
+	fifo = nvkm_fifo(engine);
+
+	list_for_each_entry(runl, &fifo->runls, head) {
+		nvkm_runl_foreach_engn(engn, runl) {
+			const struct nvkm_engine_func *func = engn->engine->func;
+
+			if (func->fifo.sclass) {
+				struct nvkm_oclass oclass;
+
+				for (int index = 0; ; index++) {
+					memset(&oclass, 0x00, sizeof(oclass));
+					oclass.engine = engn->engine;
+
+					func->fifo.sclass(&oclass, index);
+					if (!oclass.base.oclass)
+						break;
+
+					ret = nvkm_fifo_engine_sclass_add(&sclass, &count, &oclass.base);
+					if (ret)
+						break;
+				}
+			} else {
+				for (int index = 0; func->sclass[index].oclass; index++) {
+					ret = nvkm_fifo_engine_sclass_add(&sclass, &count,
+									  &func->sclass[index]);
+					if (ret)
+						break;
+				}
+			}
+
+			if (ret) {
+				kfree(sclass);
+				return ret;
+			}
+		}
+	}
+
+	*psclass = sclass;
+	return count;
 }
