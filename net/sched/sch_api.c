@@ -2138,11 +2138,13 @@ static int tclass_del_notify(struct net *net,
 			     const struct Qdisc_class_ops *cops,
 			     struct sk_buff *oskb, struct nlmsghdr *n,
 			     struct Qdisc *q, unsigned long cl,
-			     struct netlink_ext_ack *extack)
+			     struct netlink_ext_ack *extack, bool *deleted)
 {
 	u32 portid = oskb ? NETLINK_CB(oskb).portid : 0;
 	struct sk_buff *skb = NULL;
 	int err = 0;
+
+	*deleted = false;
 
 	if (!cops->delete)
 		return -EOPNOTSUPP;
@@ -2165,10 +2167,12 @@ static int tclass_del_notify(struct net *net,
 		kfree_skb(skb);
 		return err;
 	}
+	*deleted = true;
 
 	err = rtnetlink_maybe_send(skb, net, portid, RTNLGRP_TC,
 				   n->nlmsg_flags & NLM_F_ECHO);
-	return err;
+	/* The delete is done; the notification is best-effort. */
+	return *deleted ? 0 : err;
 }
 
 #ifdef CONFIG_NET_CLS
@@ -2347,11 +2351,16 @@ static int __tc_ctl_tclass(struct sk_buff *skb, struct nlmsghdr *n,
 			if (n->nlmsg_flags & NLM_F_EXCL)
 				goto out;
 			break;
-		case RTM_DELTCLASS:
-			err = tclass_del_notify(net, cops, skb, n, q, cl, extack);
-			/* Unbind the class with flilters with 0 */
-			tc_bind_tclass(q, portid, clid, 0);
+		case RTM_DELTCLASS: {
+			bool deleted;
+
+			err = tclass_del_notify(net, cops, skb, n, q, cl,
+						extack, &deleted);
+			/* Unbind the filters only once the class is gone */
+			if (deleted)
+				tc_bind_tclass(q, portid, clid, 0);
 			goto out;
+		}
 		case RTM_GETTCLASS:
 			err = tclass_get_notify(net, skb, n, q, cl, extack);
 			goto out;
