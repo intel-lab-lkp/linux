@@ -423,20 +423,7 @@ static struct hid_driver waterforce_driver = {
 	.remove = waterforce_remove,
 	.raw_event = waterforce_raw_event,
 };
-
-static int __init waterforce_init(void)
-{
-	return hid_register_driver(&waterforce_driver);
-}
-
-static void __exit waterforce_exit(void)
-{
-	hid_unregister_driver(&waterforce_driver);
-}
-
-/* When compiled into the kernel, initialize after the HID bus */
-late_initcall(waterforce_init);
-module_exit(waterforce_exit);
+module_hid_driver(waterforce_driver);
 
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Aleksa Savic <savicaleksa83@gmail.com>");
