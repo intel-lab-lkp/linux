@@ -565,20 +565,7 @@ static struct hid_driver razer_pwm_driver = {
 	.resume = pm_ptr(razer_pwm_resume),
 	.reset_resume = pm_ptr(razer_pwm_resume),
 };
-
-static int __init razer_pwm_init(void)
-{
-	return hid_register_driver(&razer_pwm_driver);
-}
-
-static void __exit razer_pwm_exit(void)
-{
-	hid_unregister_driver(&razer_pwm_driver);
-}
-
-/* When compiled into the kernel, initialize after the HID bus. */
-late_initcall(razer_pwm_init);
-module_exit(razer_pwm_exit);
+module_hid_driver(razer_pwm_driver);
 
 MODULE_AUTHOR("Victor Chernyakin <chernyakin.victor.j@outlook.com>");
 MODULE_DESCRIPTION("Razer PWM PC Fan Controller driver");
