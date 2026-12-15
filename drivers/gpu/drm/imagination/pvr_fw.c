@@ -1526,8 +1526,7 @@ pvr_fw_hard_reset(struct pvr_device *pvr_dev)
  *
  * Returns:
  *  * 0 on success, or if size is requested using a NULL pointer, or
- *  * -%EINVAL if args contained non-zero reserved fields or
- *    if the input object is smaller than the minimum required, or
+ *  * -%EINVAL if the object is smaller than the minimum required, or
  *  * -%EFAULT if local memory could not be copied to userspace.
  */
 int
@@ -1541,12 +1540,6 @@ pvr_fw_info_get(const struct pvr_device *pvr_dev,
 		args->size = sizeof(struct drm_pvr_dev_query_fw_info);
 		return 0;
 	}
-
-	err = PVR_UOBJ_GET(fw_info, args->size, args->pointer);
-	if (err < 0)
-		return err;
-	if (fw_info._padding_4)
-		return -EINVAL;
 
 	fw_info.major_version = pvr_dev->fw_version.major;
 	fw_info.minor_version = pvr_dev->fw_version.minor;
