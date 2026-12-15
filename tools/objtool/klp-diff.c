@@ -1265,7 +1265,7 @@ static bool takes_func_addr(struct reloc *reloc)
  * the kernel arch relocation code knows to apply them and where to find the
  * symbols.  Particularly, duplicate static symbols need to be disambiguated.
  */
-static bool klp_reloc_needed(struct reloc *patched_reloc)
+static bool klp_reloc_needed(struct elfs *e, struct reloc *patched_reloc)
 {
 	struct symbol *patched_sym = patched_reloc->sym;
 	struct export *export;
@@ -1274,9 +1274,21 @@ static bool klp_reloc_needed(struct reloc *patched_reloc)
 	if (patched_sym->dont_correlate)
 		return false;
 
-	/* For included functions, a regular reloc will do. */
+	/*
+	 * For included functions, a regular reloc will do.  But if text takes
+	 * the address of a changed function, use the original function: the
+	 * pointer can be used after the patch module is unloaded.
+	 *
+	 * Calls, jumps and references into the middle of the function need the
+	 * copy.  Only a changed, not cold function has a klp_func, see
+	 * create_klp_sections().  If IBT does not let the original be called
+	 * indirectly, there is only the copy to point to.
+	 */
 	if (patched_sym->included)
-		return false;
+		return patched_sym->changed && !is_cold_func(patched_sym) &&
+		       is_text_sec(patched_reloc->sec->base) &&
+		       takes_func_addr(patched_reloc) &&
+		       orig_can_call_indirect(e, patched_sym);
 
 	/*
 	 * If exported by a module, it has to be a klp reloc.  Thanks to the
@@ -1476,40 +1488,11 @@ static int clone_reloc_klp(struct elfs *e, struct reloc *patched_reloc,
 	}
 
 	/*
-	 * Keep the original reloc intact for now to avoid breaking objtool run
-	 * which relies on proper relocations for many of its features.  This
-	 * reloc now targets a functionally dead tombstone symbol and will be
-	 * disabled later by "objtool klp post-link".
-	 *
-	 * Convert the symbol to UNDEF/WEAK and rename to
-	 * .klp.tombstone.sym_name to prevent modpost from printing warnings or
-	 * creating false module dependencies.  The prefix is hidden from the
-	 * objtool run itself by read_symbols().
+	 * Create the KLP symbol.  The original of an included function is in
+	 * this object, even if another object exports the same name.
 	 */
 
-	sym = patched_sym->clone;
-	if (!sym) {
-		if (snprintf_check(tombstone_name, SYM_NAME_LEN,
-				   KLP_TOMBSTONE_PREFIX "%s", patched_sym->name))
-			return -1;
-
-		sym = elf_create_symbol(e->out, tombstone_name, NULL,
-					STB_WEAK, patched_sym->type, 0, 0);
-		if (!sym)
-			return -1;
-
-		patched_sym->clone = sym;
-		sym->clone = patched_sym;
-	}
-
-	if (!elf_create_reloc(e->out, sec, offset, sym, addend, reloc_type(patched_reloc)))
-		return -1;
-
-	/*
-	 * Create the KLP symbol.
-	 */
-
-	if (export) {
+	if (export && !patched_sym->included) {
 		sym_modname = export->mod;
 		sym_orig_name = export->sym;
 		sympos = 0;
@@ -1539,6 +1522,40 @@ static int clone_reloc_klp(struct elfs *e, struct reloc *patched_reloc,
 		if (!klp_sym)
 			return -1;
 	}
+
+	/*
+	 * Keep the original reloc intact for now to avoid breaking objtool run
+	 * which relies on proper relocations for many of its features.  This
+	 * reloc now targets a functionally dead tombstone symbol and will be
+	 * disabled later by "objtool klp post-link".
+	 *
+	 * Convert the symbol to UNDEF/WEAK and rename to
+	 * .klp.tombstone.sym_name to prevent modpost from printing warnings or
+	 * creating false module dependencies.  The prefix is hidden from the
+	 * objtool run itself by read_symbols().
+	 *
+	 * For an included function use the KLP symbol instead.  Its clone is
+	 * the copy in the patch module, or is not created yet, and must not
+	 * become a tombstone.
+	 */
+
+	sym = patched_sym->included ? klp_sym : patched_sym->clone;
+	if (!sym) {
+		if (snprintf_check(tombstone_name, SYM_NAME_LEN,
+				   KLP_TOMBSTONE_PREFIX "%s", patched_sym->name))
+			return -1;
+
+		sym = elf_create_symbol(e->out, tombstone_name, NULL,
+					STB_WEAK, patched_sym->type, 0, 0);
+		if (!sym)
+			return -1;
+
+		patched_sym->clone = sym;
+		sym->clone = patched_sym;
+	}
+
+	if (!elf_create_reloc(e->out, sec, offset, sym, addend, reloc_type(patched_reloc)))
+		return -1;
 
 	/*
 	 * Create the __klp_relocs.<objname> entry.  This will be converted to
@@ -1621,7 +1638,7 @@ static int clone_reloc(struct elfs *e, struct reloc *patched_reloc,
 	struct symbol *out_sym;
 	bool klp;
 
-	klp = klp_reloc_needed(patched_reloc);
+	klp = klp_reloc_needed(e, patched_reloc);
 
 	dbg_clone_reloc(sec, offset, patched_sym, addend, export, klp);
 
@@ -1980,7 +1997,7 @@ static int validate_special_section_klp_reloc(struct elfs *e, struct symbol *sym
 			continue;
 		}
 
-		if (!klp_reloc_needed(reloc))
+		if (!klp_reloc_needed(e, reloc))
 			continue;
 
 		export = find_export(reloc->sym);
