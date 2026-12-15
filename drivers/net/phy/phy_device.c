@@ -2142,6 +2142,42 @@ int phy_resume(struct phy_device *phydev)
 EXPORT_SYMBOL(phy_resume);
 
 /**
+ * phy_init_hw_and_resume - initialize and resume a stopped PHY
+ * @phydev: PHY device to bring up
+ *
+ * The caller must serialize this with other power transitions and keep
+ * the PHY state machine stopped. On failure, try to suspend the PHY again
+ * before the caller removes access to the MDIO bus.
+ *
+ * Return: Zero on success or the original setup error.
+ */
+int phy_init_hw_and_resume(struct phy_device *phydev)
+{
+	int ret, err;
+
+	ret = phy_init_hw(phydev);
+
+	mutex_lock(&phydev->lock);
+	if (!ret)
+		ret = __phy_resume(phydev);
+	/* Even a failed reset or resume may have powered up the PHY. */
+	if (ret)
+		phydev->suspended = false;
+	mutex_unlock(&phydev->lock);
+
+	if (ret) {
+		/* Checking WoL in phy_suspend() can take phydev->lock. */
+		err = phy_suspend(phydev);
+		if (err)
+			phydev_warn(phydev, "failed to suspend after setup error: %d\n",
+				    err);
+	}
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(phy_init_hw_and_resume);
+
+/**
  * phy_reset_after_clk_enable - perform a PHY reset if needed
  * @phydev: target phy_device struct
  *
