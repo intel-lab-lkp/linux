@@ -33,6 +33,8 @@ ice_is_arfs_using_perfect_flow(struct ice_hw *hw, enum ice_fltr_ptype flow_type)
 		return false;
 
 	arfs_fltr_cntrs = vsi->arfs_fltr_cntrs;
+	if (!arfs_fltr_cntrs)
+		return false;
 
 	/* active counters can be updated by multiple CPUs */
 	smp_mb__before_atomic();
