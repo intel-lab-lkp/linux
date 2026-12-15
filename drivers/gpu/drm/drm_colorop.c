@@ -406,6 +406,47 @@ int drm_plane_colorop_ctm_3x3_init(struct drm_device *dev, struct drm_colorop *c
 EXPORT_SYMBOL(drm_plane_colorop_ctm_3x3_init);
 
 /**
+ * drm_plane_colorop_mult_range_init - Initialize a DRM_COLOROP_MULTIPLIER
+ * with a restricted range
+ *
+ * @dev: DRM device
+ * @colorop: The drm_colorop object to initialize
+ * @plane: The associated drm_plane
+ * @funcs: control functions for the new colorop
+ * @min: minimum value of the MULTIPLIER property, in S31.32
+ * @max: maximum value of the MULTIPLIER property, in S31.32
+ * @flags: bitmask of misc, see DRM_COLOROP_FLAG_* defines.
+ * @return zero on success, -E value on failure
+ */
+int drm_plane_colorop_mult_range_init(struct drm_device *dev, struct drm_colorop *colorop,
+				      struct drm_plane *plane,
+				      const struct drm_colorop_funcs *funcs,
+				      u64 min, u64 max, uint32_t flags)
+{
+	struct drm_property *prop;
+	int ret;
+
+	if (min > max)
+		return -EINVAL;
+
+	ret = drm_plane_colorop_init(dev, colorop, plane, funcs, DRM_COLOROP_MULTIPLIER, flags);
+	if (ret)
+		return ret;
+
+	prop = drm_property_create_range(dev, DRM_MODE_PROP_ATOMIC, "MULTIPLIER", min, max);
+	if (!prop)
+		return -ENOMEM;
+
+	colorop->multiplier_property = prop;
+	drm_object_attach_property(&colorop->base, colorop->multiplier_property, min);
+
+	drm_colorop_reset(colorop);
+
+	return 0;
+}
+EXPORT_SYMBOL(drm_plane_colorop_mult_range_init);
+
+/**
  * drm_plane_colorop_mult_init - Initialize a DRM_COLOROP_MULTIPLIER
  *
  * @dev: DRM device
@@ -419,23 +460,7 @@ int drm_plane_colorop_mult_init(struct drm_device *dev, struct drm_colorop *colo
 				struct drm_plane *plane, const struct drm_colorop_funcs *funcs,
 				uint32_t flags)
 {
-	struct drm_property *prop;
-	int ret;
-
-	ret = drm_plane_colorop_init(dev, colorop, plane, funcs, DRM_COLOROP_MULTIPLIER, flags);
-	if (ret)
-		return ret;
-
-	prop = drm_property_create_range(dev, DRM_MODE_PROP_ATOMIC, "MULTIPLIER", 0, U64_MAX);
-	if (!prop)
-		return -ENOMEM;
-
-	colorop->multiplier_property = prop;
-	drm_object_attach_property(&colorop->base, colorop->multiplier_property, 0);
-
-	drm_colorop_reset(colorop);
-
-	return 0;
+	return drm_plane_colorop_mult_range_init(dev, colorop, plane, funcs, 0, U64_MAX, flags);
 }
 EXPORT_SYMBOL(drm_plane_colorop_mult_init);
 
@@ -644,6 +669,13 @@ static void __drm_colorop_state_init(struct drm_colorop_state *colorop_state,
 							   colorop->fixed_matrix_type_property,
 							   &val))
 			colorop_state->fixed_matrix_type = val;
+	}
+
+	if (colorop->multiplier_property) {
+		if (!drm_object_property_get_default_value(&colorop->base,
+							   colorop->multiplier_property,
+							   &val))
+			colorop_state->multiplier = val;
 	}
 }
 

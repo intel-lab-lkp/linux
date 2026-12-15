@@ -930,7 +930,8 @@ enum drm_colorop_type {
 	 *
 	 * A simple multiplier, applied to all color values. The
 	 * multiplier is specified as a S31.32 via the MULTIPLIER
-	 * property.
+	 * property. Drivers may restrict the range of accepted values,
+	 * the valid range is advertised by the MULTIPLIER property.
 	 */
 	DRM_COLOROP_MULTIPLIER,
 
