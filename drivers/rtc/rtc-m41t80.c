@@ -229,16 +229,10 @@ static int m41t80_rtc_set_time(struct device *dev, struct rtc_time *in_tm)
 	struct rtc_time tm = *in_tm;
 	unsigned char buf[8];
 	int err, flags;
-	time64_t time = 0;
 
 	flags = i2c_smbus_read_byte_data(client, M41T80_REG_FLAGS);
 	if (flags < 0)
 		return flags;
-	if (flags & M41T80_FLAGS_OF) {
-		/* add 4sec of oscillator stablize time otherwise we are behind 4sec */
-		time = rtc_tm_to_time64(&tm);
-		rtc_time64_to_tm(time + 4, &tm);
-	}
 	buf[M41T80_REG_SSEC] = 0;
 	buf[M41T80_REG_SEC] = bin2bcd(tm.tm_sec);
 	buf[M41T80_REG_MIN] = bin2bcd(tm.tm_min);
@@ -273,7 +267,8 @@ static int m41t80_rtc_set_time(struct device *dev, struct rtc_time *in_tm)
 			dev_dbg(&client->dev, "Can't set ST bit\n");
 			return err;
 		}
-		err = i2c_smbus_write_byte_data(client, M41T80_REG_SEC, flags & ~M41T80_SEC_ST);
+		err = i2c_smbus_write_byte_data(client, M41T80_REG_SEC,
+						buf[M41T80_REG_SEC] & ~M41T80_SEC_ST);
 		if (err < 0) {
 			dev_dbg(&client->dev, "Can't clear ST bit\n");
 			return err;
