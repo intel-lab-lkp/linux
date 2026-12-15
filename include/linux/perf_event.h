@@ -231,9 +231,9 @@ struct hw_perf_event {
 	int				state;
 
 	/*
-	 * Set while the event is throttled. It is not kept in 'interrupts',
-	 * which an overflow handler updates even if an NMI has throttled the
-	 * event in the meantime.
+	 * Not zero while the event is throttled, see perf_event_throttle().
+	 * It is not kept in 'interrupts', which an overflow handler updates
+	 * even if an NMI has throttled the event in the meantime.
 	 */
 	unsigned int			throttled;
 
@@ -882,6 +882,9 @@ struct perf_event {
 	unsigned int			pending_wakeup;
 	unsigned int			pending_kill;
 	unsigned int			pending_disable;
+	unsigned int			pending_throttle;
+	/* leader: an event of the group is throttled or has asked for it */
+	unsigned int			group_throttled;
 	unsigned long			pending_addr;	/* SIGTRAP */
 	struct irq_work			pending_irq;
 	struct irq_work			pending_disable_irq;

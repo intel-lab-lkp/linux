@@ -2528,6 +2528,9 @@ event_sched_out(struct perf_event *event, struct perf_event_context *ctx)
 	event->pmu->del(event, 0);
 	event->oncpu = -1;
 
+	/* A throttle request is for this run of the event only. */
+	WRITE_ONCE(event->pending_throttle, 0);
+
 	if (event->pending_disable) {
 		event->pending_disable = 0;
 		perf_cgroup_event_disable(event, ctx);
@@ -2813,32 +2816,73 @@ void perf_event_disable_inatomic(struct perf_event *event)
 static void perf_log_throttle(struct perf_event *event, int enable);
 static void perf_log_itrace_start(struct perf_event *event);
 
+/*
+ * hw_perf_event::throttled says how the event was stopped, which is how
+ * the unthrottle starts it, see perf_event_throttle().
+ */
+#define PERF_THROTTLED_STOP	1	/* stop(0), start(0) */
+#define PERF_THROTTLED_UPDATE	2	/* PERF_EF_UPDATE, PERF_EF_RELOAD */
+
 static void perf_event_unthrottle(struct perf_event *event, bool start)
 {
+	unsigned int throttled;
+
 	if (event->state != PERF_EVENT_STATE_ACTIVE)
 		return;
 
 	event->hw.interrupts = 0;
+
+	/*
+	 * A group can be throttled in part: an event which overflows again
+	 * before the irq_work has stopped its group is stopped at once.
+	 * Start only what a throttle has stopped.
+	 */
+	throttled = READ_ONCE(event->hw.throttled);
+	if (!throttled)
+		return;
+
 	WRITE_ONCE(event->hw.throttled, 0);
 	if (start)
-		event->pmu->start(event, 0);
+		event->pmu->start(event, throttled == PERF_THROTTLED_UPDATE ?
+					 PERF_EF_RELOAD : 0);
 	if (event == event->group_leader)
 		perf_log_throttle(event, 1);
 }
 
-static void perf_event_throttle(struct perf_event *event)
+/*
+ * The overflow handler of an event has set its next period up, and the
+ * event is started again as it is.
+ *
+ * With @reload the event is stopped from outside its handler, while it runs,
+ * and its counter can be past an overflow which no handler has seen: on
+ * Intel the interrupt of an overflow can get lost when the period is short.
+ * Started as it is, the event would count on without a period. So a
+ * sampling event of a hardware PMU is stopped as the tick stops an event in
+ * frequency mode, and the unthrottle has its period set up again.
+ *
+ * Software events have no period of that kind, nor have the AUX events,
+ * which are in the software context too: they are stopped as before.
+ */
+static void perf_event_throttle(struct perf_event *event, bool reload)
 {
+	int flags = 0;
+
 	if (event->state != PERF_EVENT_STATE_ACTIVE)
 		return;
 
+	if (reload && is_sampling_event(event) && !is_software_event(event))
+		flags = PERF_EF_UPDATE;
+
 	/*
-	 * An NMI can throttle the group while a throttle from another context
-	 * is half way through it. Each event is stopped by one of them only.
+	 * An event can reach the limit in an NMI while its group is being
+	 * throttled. Stop each event only once.
 	 */
-	if (xchg(&event->hw.throttled, 1))
+	if (cmpxchg(&event->hw.throttled, 0, flags ? PERF_THROTTLED_UPDATE :
+						     PERF_THROTTLED_STOP))
 		return;
 
-	event->pmu->stop(event, 0);
+	WRITE_ONCE(event->group_leader->group_throttled, 1);
+	event->pmu->stop(event, flags);
 	if (event == event->group_leader)
 		perf_log_throttle(event, 0);
 }
@@ -2847,18 +2891,32 @@ static void perf_event_unthrottle_group(struct perf_event *event, bool skip_star
 {
 	struct perf_event *sibling, *leader = event->group_leader;
 
+	WRITE_ONCE(leader->group_throttled, 0);
 	perf_event_unthrottle(leader, skip_start_event ? leader != event : true);
 	for_each_sibling_event(sibling, leader)
 		perf_event_unthrottle(sibling, skip_start_event ? sibling != event : true);
 }
 
-static void perf_event_throttle_group(struct perf_event *event)
+static void perf_event_throttle_group(struct perf_event *event, bool reload)
 {
 	struct perf_event *sibling, *leader = event->group_leader;
 
-	perf_event_throttle(leader);
+	perf_event_throttle(leader, reload);
 	for_each_sibling_event(sibling, leader)
-		perf_event_throttle(sibling);
+		perf_event_throttle(sibling, reload);
+}
+
+/*
+ * A group can be throttled in part, with a leader which is not, and it can
+ * have a throttle requested which the irq_work has not done yet. The leader
+ * has a flag for both. An event which has lost its leader has its own mark
+ * and its own request.
+ */
+static bool perf_event_group_throttled(struct perf_event *event)
+{
+	return READ_ONCE(event->hw.throttled) ||
+	       READ_ONCE(event->pending_throttle) ||
+	       READ_ONCE(event->group_leader->group_throttled);
 }
 
 static int
@@ -2891,6 +2949,7 @@ event_sched_in(struct perf_event *event, struct perf_event_context *ctx)
 	 */
 	if (unlikely(READ_ONCE(event->hw.throttled)))
 		perf_event_unthrottle(event, false);
+	WRITE_ONCE(event->group_throttled, 0);
 
 	perf_pmu_disable(event->pmu);
 
@@ -4508,6 +4567,7 @@ static void perf_adjust_freq_unthr_events(struct list_head *event_list)
 	struct hw_perf_event *hwc;
 	u64 now, period = TICK_NSEC;
 	s64 delta;
+	bool reload;
 
 	list_for_each_entry(event, event_list, active_list) {
 		if (event->state != PERF_EVENT_STATE_ACTIVE)
@@ -4519,7 +4579,9 @@ static void perf_adjust_freq_unthr_events(struct list_head *event_list)
 
 		hwc = &event->hw;
 
-		if (READ_ONCE(hwc->throttled))
+		/* The irq_work has stopped it while it ran, see perf_event_throttle() */
+		reload = READ_ONCE(hwc->throttled) == PERF_THROTTLED_UPDATE;
+		if (perf_event_group_throttled(event))
 			perf_event_unthrottle_group(event, is_event_in_freq_mode(event));
 
 		if (!is_event_in_freq_mode(event))
@@ -4536,7 +4598,8 @@ static void perf_adjust_freq_unthr_events(struct list_head *event_list)
 
 		/*
 		 * restart the event
-		 * reload only if value has changed
+		 * reload only if value has changed, or if the event was
+		 * throttled while it ran
 		 * we have stopped the event so tell that
 		 * to perf_adjust_period() to avoid stopping it
 		 * twice.
@@ -4544,7 +4607,7 @@ static void perf_adjust_freq_unthr_events(struct list_head *event_list)
 		if (delta > 0)
 			perf_adjust_period(event, period, delta, false);
 
-		event->pmu->start(event, delta > 0 ? PERF_EF_RELOAD : 0);
+		event->pmu->start(event, delta > 0 || reload ? PERF_EF_RELOAD : 0);
 	}
 }
 
@@ -6618,7 +6681,7 @@ static void __perf_event_period(struct perf_event *event,
 		 * event/group now to avoid the next tick trying to unthrottle
 		 * while we already re-started the event/group.
 		 */
-		if (READ_ONCE(event->hw.throttled))
+		if (perf_event_group_throttled(event))
 			perf_event_unthrottle_group(event, true);
 		perf_pmu_enable(event->pmu);
 	}
@@ -7741,6 +7804,41 @@ static void __perf_pending_disable(struct perf_event *event)
 	 * Yay, we hit home and are in the context of the event.
 	 */
 	if (cpu == smp_processor_id()) {
+		if (READ_ONCE(event->pending_throttle)) {
+			struct pmu *pmu = event->group_leader->pmu_ctx->pmu;
+			struct perf_event_context *ctx = event->ctx;
+			struct hw_perf_event *hwc = &event->hw;
+
+			/*
+			 * ctx->lock keeps the group as it is: a sibling can
+			 * be added from another CPU.
+			 */
+			raw_spin_lock(&ctx->lock);
+			/*
+			 * Clear the request first: the event can reach the
+			 * limit again in an NMI right here.
+			 */
+			WRITE_ONCE(event->pending_throttle, 0);
+			perf_pmu_disable(pmu);
+			/*
+			 * Nothing to do if a tick has begun a new period or
+			 * the event was unthrottled since the request. The
+			 * tick may have used up the count which makes it
+			 * unthrottle, so count again.
+			 */
+			if (hwc->interrupts_seq == __this_cpu_read(perf_throttled_seq) &&
+			    hwc->interrupts >= max_samples_per_tick) {
+				__this_cpu_inc(perf_throttled_count);
+				tick_dep_set_cpu(smp_processor_id(), TICK_DEP_BIT_PERF_EVENTS);
+				perf_event_throttle_group(event, true);
+			}
+			perf_pmu_enable(pmu);
+			raw_spin_unlock(&ctx->lock);
+		}
+		/*
+		 * Throttle before the disable, as the overflow path did: the
+		 * disable schedules the event out, which drops the request.
+		 */
 		if (event->pending_disable) {
 			event->pending_disable = 0;
 			perf_event_disable_local(event);
@@ -10824,8 +10922,35 @@ __perf_event_account_interrupt(struct perf_event *event, int throttle,
 	if (unlikely(throttle && hwc->interrupts >= max_samples_per_tick)) {
 		__this_cpu_inc(perf_throttled_count);
 		tick_dep_set_cpu(smp_processor_id(), TICK_DEP_BIT_PERF_EVENTS);
-		perf_event_throttle_group(event);
-		ret = 1;
+		/*
+		 * The events of a group are stopped together, from an
+		 * irq_work: the interrupt handler of a PMU does not expect
+		 * other counters to be stopped under it. This event runs on
+		 * until then. If it overflows again before the irq_work has
+		 * run, it is stopped here: with a short period, or with
+		 * interrupts disabled, it would keep the CPU in its handler.
+		 *
+		 * A software event is not throttled from the interrupt
+		 * handler of a PMU and throttles its group here: a group can
+		 * hold thousands of them, and each can reach the limit before
+		 * an irq_work runs. So does every event where the irq_work
+		 * has no interrupt: it would run from the tick, which
+		 * unthrottles right after it.
+		 */
+		if (!event->group_leader->nr_siblings ||
+		    is_software_event(event) ||
+		    !arch_irq_work_has_interrupt()) {
+			perf_event_throttle_group(event, false);
+			ret = 1;
+		} else {
+			WRITE_ONCE(event->pending_throttle, 1);
+			WRITE_ONCE(event->group_leader->group_throttled, 1);
+			irq_work_queue(&event->pending_disable_irq);
+			if (hwc->interrupts > max_samples_per_tick) {
+				perf_event_throttle(event, false);
+				ret = 1;
+			}
+		}
 	}
 
 	if (event->attr.freq) {
