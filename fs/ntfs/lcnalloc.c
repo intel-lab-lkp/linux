@@ -19,6 +19,18 @@
 #include "bitmap.h"
 #include "ntfs.h"
 
+static void ntfs_discard_clusters(struct ntfs_volume *vol, s64 lcn, s64 count)
+{
+	u32 gran = bdev_discard_granularity(vol->sb->s_bdev);
+	sector_t start = ALIGN(NTFS_CLU_TO_B(vol, lcn), gran) >> SECTOR_SHIFT;
+	sector_t end = ALIGN_DOWN(NTFS_CLU_TO_B(vol, lcn + count), gran) >>
+		       SECTOR_SHIFT;
+
+	if (start < end)
+		blkdev_issue_discard(vol->sb->s_bdev, start, end - start,
+				     GFP_NOFS);
+}
+
 /*
  * ntfs_cluster_free_from_rl_nolock - free clusters from runlist
  * @vol:	mounted ntfs volume on which to free the clusters
@@ -57,6 +69,8 @@ int ntfs_cluster_free_from_rl_nolock(struct ntfs_volume *vol,
 			nr_freed += rl->length;
 		else if (!ret || ret == -ENOMEM)
 			ret = err;
+		if (!err && NVolDiscard(vol))
+			ntfs_discard_clusters(vol, rl->lcn, rl->length);
 	}
 	ntfs_inc_free_clusters(vol, nr_freed);
 	ntfs_debug("Done.");
