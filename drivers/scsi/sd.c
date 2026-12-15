@@ -227,6 +227,7 @@ cache_type_store(struct device *dev, struct device_attribute *attr,
 	char *buffer_data;
 	struct scsi_mode_data data;
 	struct scsi_sense_hdr sshdr;
+	size_t offset;
 	static const char temp[] = "temporary ";
 	int len, ret;
 
@@ -268,10 +269,13 @@ cache_type_store(struct device *dev, struct device_attribute *attr,
 	if (scsi_mode_sense(sdp, 0x08, 8, 0, buffer, sizeof(buffer), SD_TIMEOUT,
 			    sdkp->max_retries, &data, NULL))
 		return -EINVAL;
-	len = min_t(size_t, sizeof(buffer), data.length - data.header_length -
-		  data.block_descriptor_length);
-	buffer_data = buffer + data.header_length +
-		data.block_descriptor_length;
+	offset = data.header_length + data.block_descriptor_length;
+	if (data.length > sizeof(buffer) || offset > data.length ||
+	    data.length - offset < 3)
+		return -EINVAL;
+
+	buffer_data = buffer + offset;
+	len = data.length - offset;
 	buffer_data[2] &= ~0x05;
 	buffer_data[2] |= wce << 2 | rcd;
 	sp = buffer_data[0] & 0x80 ? 1 : 0;
@@ -282,6 +286,9 @@ cache_type_store(struct device *dev, struct device_attribute *attr,
 	 * received mode parameter buffer before doing MODE SELECT.
 	 */
 	data.device_specific = 0;
+	/* The payload contains only mode pages, not block descriptors. */
+	data.block_descriptor_length = 0;
+	data.longlba = 0;
 
 	ret = scsi_mode_select(sdp, 1, sp, buffer_data, len, SD_TIMEOUT,
 			       sdkp->max_retries, &data, &sshdr);
