@@ -49,7 +49,7 @@ static int psci_pd_init(struct device_node *np, bool use_osi)
 	struct generic_pm_domain *pd;
 	struct psci_pd_provider *pd_provider;
 	struct dev_power_governor *pd_gov;
-	int ret = -ENOMEM;
+	int i, ret = -ENOMEM;
 
 	pd = dt_idle_pd_alloc(np, psci_dt_parse_state_node);
 	if (!pd)
@@ -80,6 +80,18 @@ static int psci_pd_init(struct device_node *np, bool use_osi)
 	ret = pm_genpd_init(pd, pd_gov, use_osi);
 	if (ret)
 		goto free_pd_prov;
+
+	/*
+	 * Tell genpd which domain idle states keep the power: those whose PSCI
+	 * parameter does, and those without one, such as the default state of
+	 * a domain without domain idle states, which don't ask for anything.
+	 */
+	for (i = 0; i < pd->state_count; i++) {
+		u32 *pd_state = pd->states[i].data;
+
+		if (!pd_state || !psci_power_state_loses_context(*pd_state))
+			pd->states[i].flags |= GENPD_STATE_FLAG_RETENTION;
+	}
 
 	ret = of_genpd_add_provider_simple(np, pd);
 	if (ret)

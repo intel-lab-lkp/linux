@@ -76,11 +76,19 @@ static __cpuidle int __psci_enter_domain_idle_state(struct cpuidle_device *dev,
 	if (ret)
 		return -1;
 
-	/* Do runtime PM to manage a hierarchical CPU toplogy. */
-	if (s2idle)
-		dev_pm_genpd_suspend(pd_dev);
-	else
+	/*
+	 * Do runtime PM to manage a hierarchical CPU toplogy. In s2idle, tell
+	 * genpd if the CPU keeps its power, so it doesn't select a power-off
+	 * domain state above it.
+	 */
+	if (s2idle) {
+		if (psci_power_state_loses_context(state))
+			dev_pm_genpd_suspend(pd_dev);
+		else
+			dev_pm_genpd_suspend_retention(pd_dev);
+	} else {
 		pm_runtime_put_sync_suspend(pd_dev);
+	}
 
 	ds = this_cpu_ptr(&psci_domain_state);
 	if (ds->state)
