@@ -918,6 +918,7 @@ enum led_status {
 	ZD_LED_OFF = 0,
 	ZD_LED_SCANNING = 1,
 	ZD_LED_ASSOCIATED = 2,
+	ZD_LED_ON = 3,
 };
 
 int zd_chip_control_leds(struct zd_chip *chip, enum led_status status);

@@ -1400,6 +1400,10 @@ static int probe(struct usb_interface *intf, const struct usb_device_id *id)
 		goto error;
 	}
 
+	r = zd_mac_led_register(zd_hw_mac(hw));
+	if (r)
+		dev_warn(&intf->dev, "couldn't register led: %d\n", r);
+
 	r = ieee80211_register_hw(hw);
 	if (r) {
 		dev_dbg_f(&intf->dev,
@@ -1413,6 +1417,7 @@ static int probe(struct usb_interface *intf, const struct usb_device_id *id)
 error:
 	usb_reset_device(interface_to_usbdev(intf));
 	if (hw) {
+		zd_mac_led_unregister(zd_hw_mac(hw));
 		zd_mac_clear(zd_hw_mac(hw));
 		ieee80211_free_hw(hw);
 	}
@@ -1435,6 +1440,7 @@ static void disconnect(struct usb_interface *intf)
 
 	dev_dbg_f(zd_usb_dev(usb), "\n");
 
+	zd_mac_led_unregister(mac);
 	ieee80211_unregister_hw(hw);
 
 	/* Just in case something has gone wrong! */

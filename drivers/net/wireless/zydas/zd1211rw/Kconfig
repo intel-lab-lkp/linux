@@ -10,6 +10,11 @@ config ZD1211RW
 	  Device firmware is required alongside this driver. You can download
 	  the firmware distribution from http://sf.net/projects/zd1211/files/
 
+config ZD1211RW_LEDS
+	bool
+	depends on ZD1211RW && (LEDS_CLASS = y || LEDS_CLASS = ZD1211RW)
+	default y
+
 config ZD1211RW_DEBUG
 	bool "ZyDAS ZD1211 debugging"
 	depends on ZD1211RW

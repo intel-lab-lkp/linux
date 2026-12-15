@@ -1538,6 +1538,44 @@ static void housekeeping_enable(struct zd_mac *mac)
 			   0);
 }
 
+#ifdef CONFIG_ZD1211RW_LEDS
+static int zd_led_set(struct led_classdev *led_cdev,
+		      enum led_brightness brightness)
+{
+	struct zd_mac *mac =
+		container_of(led_cdev, struct zd_mac, housekeeping.led);
+	int r;
+
+	/* link_led_handler() picks this up on its next run. */
+	if (brightness == ZD_HW_LED_CONTROL)
+		return 0;
+
+	r = zd_chip_control_leds(&mac->chip,
+				 brightness ? ZD_LED_ON : ZD_LED_OFF);
+	return r == -EWOULDBLOCK ? 0 : r;
+}
+
+int zd_mac_led_register(struct zd_mac *mac)
+{
+	struct housekeeping *hk = &mac->housekeeping;
+
+	snprintf(hk->led_name, sizeof(hk->led_name), "zd1211rw-%s::link",
+		 wiphy_name(mac->hw->wiphy));
+	hk->led.name = hk->led_name;
+	hk->led.max_brightness = ZD_HW_LED_CONTROL;
+	hk->led.brightness = ZD_HW_LED_CONTROL;
+	hk->led.brightness_set_blocking = zd_led_set;
+	hk->led.flags = LED_HW_PLUGGABLE;
+
+	return led_classdev_register(zd_mac_dev(mac), &hk->led);
+}
+
+void zd_mac_led_unregister(struct zd_mac *mac)
+{
+	led_classdev_unregister(&mac->housekeeping.led);
+}
+#endif
+
 static void housekeeping_disable(struct zd_mac *mac)
 {
 	dev_dbg_f(zd_mac_dev(mac), "\n");

@@ -9,6 +9,7 @@
 #define _ZD_MAC_H
 
 #include <linux/kernel.h>
+#include <linux/leds.h>
 #include <net/mac80211.h>
 
 #include "zd_chip.h"
@@ -148,6 +149,10 @@ enum mac_flags {
 
 struct housekeeping {
 	struct delayed_work link_led_work;
+#ifdef CONFIG_ZD1211RW_LEDS
+	struct led_classdev led;
+	char led_name[32];
+#endif
 };
 
 struct beacon {
@@ -297,6 +302,25 @@ void zd_mac_clear(struct zd_mac *mac);
 
 int zd_mac_preinit_hw(struct ieee80211_hw *hw);
 int zd_mac_init_hw(struct ieee80211_hw *hw);
+
+#define ZD_HW_LED_CONTROL	2
+
+#ifdef CONFIG_ZD1211RW_LEDS
+int zd_mac_led_register(struct zd_mac *mac);
+void zd_mac_led_unregister(struct zd_mac *mac);
+
+static inline unsigned int zd_mac_led_brightness(struct zd_mac *mac)
+{
+	return READ_ONCE(mac->housekeeping.led.brightness);
+}
+#else
+static inline int zd_mac_led_register(struct zd_mac *mac) { return 0; }
+static inline void zd_mac_led_unregister(struct zd_mac *mac) {}
+static inline unsigned int zd_mac_led_brightness(struct zd_mac *mac)
+{
+	return ZD_HW_LED_CONTROL;
+}
+#endif
 
 int zd_mac_rx(struct ieee80211_hw *hw, const u8 *buffer, unsigned int length);
 void zd_mac_tx_failed(struct urb *urb);

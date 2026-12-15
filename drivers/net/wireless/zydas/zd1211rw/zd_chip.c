@@ -1312,8 +1312,14 @@ int zd_chip_control_leds(struct zd_chip *chip, enum led_status status)
 		[1] = { CR_LED },
 	};
 	u16 other_led;
+	unsigned int brightness;
 
 	mutex_lock(&chip->mutex);
+	brightness = zd_mac_led_brightness(zd_chip_to_mac(chip));
+	if (brightness == LED_OFF)
+		status = ZD_LED_OFF;
+	else if (brightness == LED_ON)
+		status = ZD_LED_ON;
 	r = zd_ioread16v_locked(chip, v, (const zd_addr_t *)a, ARRAY_SIZE(a));
 	if (r)
 		goto out;
@@ -1336,6 +1342,11 @@ int zd_chip_control_leds(struct zd_chip *chip, enum led_status status)
 		break;
 	case ZD_LED_ASSOCIATED:
 		ioreqs[0].value = FW_LINK_TX;
+		ioreqs[1].value = v[1] & ~other_led;
+		ioreqs[1].value |= chip->link_led;
+		break;
+	case ZD_LED_ON:
+		ioreqs[0].value = FW_LINK_OFF;
 		ioreqs[1].value = v[1] & ~other_led;
 		ioreqs[1].value |= chip->link_led;
 		break;
