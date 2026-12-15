@@ -137,3 +137,4 @@ obj-$(CONFIG_SOPHGO_SG2042_MSI)		+= irq-sg2042-msi.o
 obj-$(CONFIG_SUNPLUS_SP7021_INTC)	+= irq-sp7021-intc.o
 obj-$(CONFIG_IRQCHIP_XILINX_SMMU_CSR)	+= irq-xilinx-smmu-csr.o
 obj-$(CONFIG_CS75XX_INTC)		+= irq-cs75xx.o
+obj-$(CONFIG_NXP_MRU_MSI)		+= irq-mru-msi.o
