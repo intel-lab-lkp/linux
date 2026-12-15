@@ -6528,13 +6528,19 @@ static int __maybe_unused camss_runtime_resume(struct device *dev)
 		ret = icc_set_bw(camss->icc_path[i],
 				 icc_res[i].icc_bw_tbl.avg,
 				 icc_res[i].icc_bw_tbl.peak);
-		if (ret) {
-			cpu_latency_qos_remove_request(&camss->cpu_latency);
-			return ret;
-		}
+		if (ret)
+			goto err_icc_set_bw;
 	}
 
 	return 0;
+
+err_icc_set_bw:
+	while (i--)
+		icc_set_bw(camss->icc_path[i], 0, 0);
+
+	cpu_latency_qos_remove_request(&camss->cpu_latency);
+
+	return ret;
 }
 
 static const struct dev_pm_ops camss_pm_ops = {
