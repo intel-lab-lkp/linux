@@ -2066,6 +2066,7 @@ int f2fs_gc(struct f2fs_sb_info *sbi, struct f2fs_gc_control *gc_control)
 	};
 	unsigned int skipped_round = 0, round = 0;
 	unsigned int upper_secs;
+	bool node_flushed = false;
 
 	trace_f2fs_gc_begin(sbi->sb, gc_type, gc_control->no_bg_gc,
 				gc_control->nr_free_secs,
@@ -2121,6 +2122,36 @@ retry:
 	}
 	ret = __get_victim(sbi, &segno, gc_type, gc_control->one_time);
 	if (ret) {
+		/*
+		 * Re-dirtied nodes in the node cache can keep old checkpointed
+		 * node segments 100% valid, causing FG_GC to see -ENODATA with
+		 * no dirty or prefree segments to reclaim:
+		 * - ret == -ENODATA && gc_type == FG_GC: only when FG_GC finds
+		 *   no victim segment.
+		 * - !node_flushed: flush at most once per f2fs_gc() call to
+		 *   prevent looping when remaining dirty segments are pinned
+		 *   or concurrent writers keep dirtying nodes.
+		 * - has_not_enough_free_secs(): only intervene when free
+		 *   sections are actually below the required threshold.
+		 * - free_sections() > NR_CURSEG_NODE_TYPE: ensure writing one
+		 *   section of nodes across up to 3 node logs cannot exhaust
+		 *   free sections in get_new_segment().
+		 * - F2FS_DIRTY_NODES >= CAP_BLKS_PER_SEC(): batch at least one
+		 *   full section so repeated FG_GC calls do not issue tiny 4KB
+		 *   sync node writes on every file operation.
+		 */
+		if (ret == -ENODATA && gc_type == FG_GC && !node_flushed &&
+		    has_not_enough_free_secs(sbi, 0, 0) &&
+		    free_sections(sbi) > NR_CURSEG_NODE_TYPE &&
+		    get_nr_caches(sbi, F2FS_DIRTY_NODES) >=
+		    CAP_BLKS_PER_SEC(sbi)) {
+			f2fs_writeback_node_caches(sbi, CAP_BLKS_PER_SEC(sbi),
+						   true, false, FS_GC_NODE_IO,
+						   NULL);
+			node_flushed = true;
+			if (prefree_segments(sbi) || dirty_segments(sbi))
+				goto gc_more;
+		}
 		/* allow to search victim from sections has pinned data */
 		if (ret == -ENODATA && gc_type == FG_GC &&
 				f2fs_pinned_section_exists(DIRTY_I(sbi))) {
