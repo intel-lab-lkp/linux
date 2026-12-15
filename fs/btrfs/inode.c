@@ -9172,7 +9172,8 @@ out_inode:
 static struct btrfs_trans_handle *insert_prealloc_file_extent(
 				       struct btrfs_inode *inode,
 				       struct btrfs_key *ins,
-				       u64 file_offset, bool update_times)
+				       u64 file_offset, bool update_times,
+				       bool *extent_consumed)
 {
 	struct btrfs_file_extent_item stack_fi;
 	struct btrfs_replace_extent_info extent_info;
@@ -9217,8 +9218,19 @@ static struct btrfs_trans_handle *insert_prealloc_file_extent(
 				     file_offset + len - 1, &extent_info,
 				     update_times, &trans);
 	btrfs_free_path(path);
-	if (ret)
+	if (ret) {
+		/*
+		 * btrfs_replace_file_extents() can fail after a previous
+		 * transaction already inserted the extent, which then belongs
+		 * to a delayed ref together with the qgroup reservation. Tell
+		 * the caller, and free neither of them.
+		 */
+		if (extent_info.insertions > 0) {
+			*extent_consumed = true;
+			return ERR_PTR(ret);
+		}
 		goto free_qgroup;
+	}
 	return trans;
 
 free_qgroup:
@@ -9254,6 +9266,8 @@ int btrfs_prealloc_file_range(struct inode *inode, int mode,
 	u64 end = start + num_bytes - 1;
 
 	while (num_bytes > 0) {
+		bool extent_consumed = false;
+
 		cur_bytes = min_t(u64, num_bytes, SZ_256M);
 		cur_bytes = max(cur_bytes, min_size);
 		/*
@@ -9279,7 +9293,8 @@ int btrfs_prealloc_file_range(struct inode *inode, int mode,
 
 		last_alloc = ins.offset;
 		trans = insert_prealloc_file_extent(BTRFS_I(inode), &ins,
-						    cur_offset, update_times);
+						    cur_offset, update_times,
+						    &extent_consumed);
 		/*
 		 * Now that we inserted the prealloc extent we can finally
 		 * decrement the number of reservations in the block group.
@@ -9295,8 +9310,9 @@ int btrfs_prealloc_file_range(struct inode *inode, int mode,
 			 * one added, which a fast fsync would miss.
 			 */
 			btrfs_set_inode_full_sync(BTRFS_I(inode));
-			btrfs_free_reserved_extent(fs_info, ins.objectid,
-						   ins.offset, false);
+			if (!extent_consumed)
+				btrfs_free_reserved_extent(fs_info, ins.objectid,
+							   ins.offset, false);
 			break;
 		}
 
