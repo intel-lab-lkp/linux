@@ -280,6 +280,7 @@ static void dt_cpufreq_release(void)
 static int dt_cpufreq_probe(struct platform_device *pdev)
 {
 	struct cpufreq_dt_platform_data *data = dev_get_platdata(&pdev->dev);
+	struct private_data *priv;
 	int ret, cpu;
 
 	/* Request resources early so we can return in case of -EPROBE_DEFER */
@@ -292,6 +293,18 @@ static int dt_cpufreq_probe(struct platform_device *pdev)
 	if (data) {
 		if (data->have_governor_per_policy)
 			dt_cpufreq_driver.flags |= CPUFREQ_HAVE_GOVERNOR_PER_POLICY;
+
+		if (data->sync_initial_opp) {
+			list_for_each_entry(priv, &priv_list, node) {
+				ret = dev_pm_opp_sync(priv->cpu_dev);
+				if (ret) {
+					dev_err(priv->cpu_dev,
+						"failed to sync initial OPP: %d\n",
+						ret);
+					goto err;
+				}
+			}
+		}
 
 		dt_cpufreq_driver.resume = data->resume;
 		if (data->suspend)
