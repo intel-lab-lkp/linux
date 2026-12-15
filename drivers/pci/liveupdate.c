@@ -879,8 +879,9 @@ EXPORT_SYMBOL_GPL(pci_liveupdate_finish);
  * pci_bus_add_device(), so they are reapplied by pci_restore_state() if the
  * device is subsequently reset.
  *
- * Panics if the device has an ACS capability but no ACS save buffer, since the
- * adopted controls would be lost on the first reset.
+ * Panics if the device has an ACS capability but its ACS Control register is
+ * not saved, e.g. because its saved config store could not be allocated, since
+ * the adopted controls would be lost on the first reset.
  *
  * Return: 0 if the ACS controls were adopted, or -EINVAL if the device was not
  * preserved.
@@ -907,14 +908,10 @@ int pci_liveupdate_adopt_acs(struct pci_dev *dev)
 	if (pci_need_dev_specific_enable_acs(dev))
 		pci_warn(dev, "Ignoring device-specific ACS quirk, adopting ACS controls from previous kernel\n");
 
-	/*
-	 * The adopted controls must be captured in the ACS save buffer so that
-	 * they are reapplied if the device is later reset. Without it, e.g.
-	 * because it could not be allocated, the first reset would silently
-	 * drop them.
-	 */
-	if (dev->acs_cap && !pci_find_saved_ext_cap(dev, PCI_EXT_CAP_ID_ACS))
-		panic("%s: No ACS save buffer for preserved device\n",
+	/* Without saved ACS state, a reset would drop the adopted controls */
+	if (dev->acs_cap &&
+	    !pci_saved_config_reserved(dev, dev->acs_cap + PCI_ACS_CTRL))
+		panic("%s: No ACS save state for preserved device\n",
 		      pci_name(dev));
 
 	return 0;

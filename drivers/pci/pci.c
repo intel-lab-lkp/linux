@@ -1024,51 +1024,75 @@ static void pci_std_enable_acs(struct pci_dev *dev, struct pci_acs *caps)
 }
 
 /*
- * Layout of the ACS save buffer. @ecv holds the ACS Egress Control Vector, if
- * implemented, and is sized by pci_allocate_acs_save_buffer().
+ * Return the number of DWORDs in the ACS Egress Control Vector described by
+ * the ACS Capability register @cap, or 0 if the device does not implement P2P
+ * Egress Control. The Egress Control Vector Size (PCI_ACS_EGRESS_BITS) is the
+ * upper byte of the ACS Capability register.
  */
-struct pci_acs_saved_state {
-	u16 ctrl;
-	u32 ecv[];
-};
-
-/*
- * Return the number of DWORDs in the ACS Egress Control Vector, or 0 if the
- * device does not implement P2P Egress Control. The Egress Control Vector
- * Size is HwInit, so it is read directly from the ACS Capability register.
- */
-static unsigned int pci_acs_ecv_dwords(struct pci_dev *dev, int pos)
+static unsigned int pci_acs_ecv_dwords(u16 cap)
 {
 	unsigned int bits;
-	u16 cap;
-	u8 size;
 
-	pci_read_config_word(dev, pos + PCI_ACS_CAP, &cap);
 	if (!(cap & PCI_ACS_EC))
 		return 0;
 
 	/* An Egress Control Vector Size of 0 means 256 bits */
-	pci_read_config_byte(dev, pos + PCI_ACS_EGRESS_BITS, &size);
-	bits = size ?: 256;
+	bits = (cap >> 8) ?: 256;
 
 	return DIV_ROUND_UP(bits, 32);
 }
 
 /*
- * Return the number of Egress Control Vector DWORDs held in @save_state, as
- * sized by pci_allocate_acs_save_buffer().
+ * Return the number of DWORDs in the saved ACS Egress Control Vector. The ACS
+ * Capability register shares a DWORD with the ACS Control register, so it is
+ * saved along with it.
+ *
+ * The saved ACS Capability register can describe a larger vector than was
+ * reserved, e.g. if the device was surprise-removed and read as all ones when
+ * it was saved, so stop at the first DWORD that is not reserved.
  */
-static unsigned int
-pci_acs_saved_ecv_dwords(struct pci_cap_saved_state *save_state)
+static unsigned int pci_acs_saved_ecv_dwords(struct pci_dev *dev)
 {
-	return (save_state->cap.size -
-		offsetof(struct pci_acs_saved_state, ecv)) / sizeof(u32);
+	u16 cap = pci_saved_config_get_word(dev, dev->acs_cap + PCI_ACS_CAP);
+	unsigned int pos = dev->acs_cap + PCI_ACS_EGRESS_CTL_V;
+	unsigned int dwords = pci_acs_ecv_dwords(cap);
+	unsigned int i;
+
+	for (i = 0; i < dwords; i++) {
+		if (!pci_saved_config_reserved(dev, pos + i * sizeof(u32)))
+			break;
+	}
+
+	return i;
 }
 
-static void pci_allocate_acs_save_buffer(struct pci_dev *dev)
+/*
+ * Return true if the ACS Control register and Egress Control Vector are saved
+ * and restored, false if ACS has to be configured from scratch on restore.
+ */
+static bool pci_acs_has_saved_state(struct pci_dev *dev)
 {
-	size_t size;
+	if (!dev->acs_cap)
+		return false;
+
+	/* See pci_reserve_acs_state() */
+	if (pci_need_dev_specific_enable_acs(dev) &&
+	    !pci_liveupdate_was_incoming(dev))
+		return false;
+
+	/*
+	 * The reservation fails if the store could not be allocated, or if the
+	 * capability runs past the end of configuration space. Configure ACS
+	 * from scratch then, rather than leave it disabled.
+	 */
+	return pci_saved_config_reserved(dev, dev->acs_cap + PCI_ACS_CTRL);
+}
+
+static void pci_reserve_acs_state(struct pci_dev *dev)
+{
+	unsigned int dwords;
 	int pos;
+	u16 cap;
 
 	/*
 	 * Devices that rely on device-specific quirks to enable an ACS
@@ -1091,10 +1115,16 @@ static void pci_allocate_acs_save_buffer(struct pci_dev *dev)
 	if (!pos)
 		return;
 
-	size = struct_size_t(struct pci_acs_saved_state, ecv,
-			     pci_acs_ecv_dwords(dev, pos));
-	if (pci_add_ext_cap_save_buffer(dev, PCI_EXT_CAP_ID_ACS, size))
-		pci_err(dev, "unable to allocate suspend buffer for ACS\n");
+	pci_read_config_word(dev, pos + PCI_ACS_CAP, &cap);
+	dwords = pci_acs_ecv_dwords(cap);
+
+	/*
+	 * The Egress Control Vector directly follows ACS Control. Reserve both
+	 * at once, so that either both are saved or neither is, and
+	 * pci_acs_has_saved_state() need only check ACS Control.
+	 */
+	pci_saved_config_reserve(dev, pos + PCI_ACS_CTRL,
+				 sizeof(u16) + dwords * sizeof(u32));
 }
 
 /**
@@ -1106,27 +1136,18 @@ static void pci_allocate_acs_save_buffer(struct pci_dev *dev)
  */
 static void pci_save_acs_state(struct pci_dev *dev)
 {
-	struct pci_cap_saved_state *save_state;
-	struct pci_acs_saved_state *acs;
 	unsigned int i, dwords;
 	int ecv_pos;
 
-	if (!dev->acs_cap)
+	if (!pci_acs_has_saved_state(dev))
 		return;
 
-	save_state = pci_find_saved_ext_cap(dev, PCI_EXT_CAP_ID_ACS);
-	if (!save_state)
-		return;
-
-	acs = (struct pci_acs_saved_state *)save_state->cap.data;
-
-	pci_read_config_word(dev, dev->acs_cap + PCI_ACS_CTRL, &acs->ctrl);
+	pci_saved_config_save_word(dev, dev->acs_cap + PCI_ACS_CTRL);
 
 	ecv_pos = dev->acs_cap + PCI_ACS_EGRESS_CTL_V;
-	dwords = pci_acs_saved_ecv_dwords(save_state);
+	dwords = pci_acs_saved_ecv_dwords(dev);
 	for (i = 0; i < dwords; i++)
-		pci_read_config_dword(dev, ecv_pos + i * sizeof(u32),
-				      &acs->ecv[i]);
+		pci_saved_config_save_dword(dev, ecv_pos + i * sizeof(u32));
 }
 
 /**
@@ -1136,25 +1157,18 @@ static void pci_save_acs_state(struct pci_dev *dev)
  */
 static void pci_restore_acs_state(struct pci_dev *dev)
 {
-	struct pci_cap_saved_state *save_state = NULL;
-	struct pci_acs_saved_state *acs;
 	unsigned int i, dwords;
 	int ecv_pos;
-
-	if (dev->acs_cap)
-		save_state = pci_find_saved_ext_cap(dev, PCI_EXT_CAP_ID_ACS);
 
 	/*
 	 * Configure ACS from scratch for devices that have no saved ACS state,
 	 * e.g. devices that rely on device-specific quirks to enable an ACS
-	 * equivalent (see pci_allocate_acs_save_buffer()).
+	 * equivalent (see pci_reserve_acs_state()).
 	 */
-	if (!save_state) {
+	if (!pci_acs_has_saved_state(dev)) {
 		pci_enable_acs(dev);
 		return;
 	}
-
-	acs = (struct pci_acs_saved_state *)save_state->cap.data;
 
 	/*
 	 * Restore the Egress Control Vector before the ACS Control register.
@@ -1162,12 +1176,11 @@ static void pci_restore_acs_state(struct pci_dev *dev)
 	 * would briefly apply the reset vector instead of the saved one.
 	 */
 	ecv_pos = dev->acs_cap + PCI_ACS_EGRESS_CTL_V;
-	dwords = pci_acs_saved_ecv_dwords(save_state);
+	dwords = pci_acs_saved_ecv_dwords(dev);
 	for (i = 0; i < dwords; i++)
-		pci_write_config_dword(dev, ecv_pos + i * sizeof(u32),
-				       acs->ecv[i]);
+		pci_saved_config_restore_dword(dev, ecv_pos + i * sizeof(u32));
 
-	pci_write_config_word(dev, dev->acs_cap + PCI_ACS_CTRL, acs->ctrl);
+	pci_saved_config_restore_word(dev, dev->acs_cap + PCI_ACS_CTRL);
 }
 
 /**
@@ -3783,8 +3796,7 @@ void pci_allocate_cap_save_buffers(struct pci_dev *dev)
 	pci_reserve_pcix_state(dev);
 	pci_reserve_ltr_state(dev);
 	pci_reserve_aspm_l1ss_state(dev);
-
-	pci_allocate_acs_save_buffer(dev);
+	pci_reserve_acs_state(dev);
 	pci_allocate_vc_save_buffers(dev);
 }
 
