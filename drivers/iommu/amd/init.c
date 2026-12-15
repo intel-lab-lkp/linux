@@ -791,10 +791,25 @@ void amd_iommu_restart_log(struct amd_iommu *iommu, const char *evt_type,
 			   u32 status_run_mask, u32 status_overflow_mask)
 {
 	u32 status;
+	int ret;
 
-	status = readl(iommu->mmio_base + MMIO_STATUS_OFFSET);
-	if (status & status_run_mask)
+	/*
+	 * The restart procedures (IOMMU spec sections 2.5.1, 2.6.2 and
+	 * 2.7.4) require the Run bit to be clear before the log registers
+	 * can be modified safely; changing the log base or length while
+	 * Run is set leaves the IOMMU behaviour undefined.  A single read
+	 * may still see Run set while the hardware completes in-flight
+	 * entries.
+	 */
+	/* Here MMIO_STATUS_TIMEOUT is a timeout in us (2s), not an iteration count. */
+	ret = readl_poll_timeout_atomic(iommu->mmio_base + MMIO_STATUS_OFFSET, status,
+					!(status & status_run_mask), 10, MMIO_STATUS_TIMEOUT);
+	if (ret) {
+		WARN_ON_ONCE(1);
+		pr_err_ratelimited("IOMMU (ivhd%d) %s log failed to halt\n",
+				   iommu->index, evt_type);
 		return;
+	}
 
 	pr_info_ratelimited("IOMMU %s log restarting\n", evt_type);
 
