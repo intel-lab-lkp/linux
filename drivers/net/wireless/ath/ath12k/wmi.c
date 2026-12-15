@@ -6457,6 +6457,15 @@ static int ath12k_pull_reg_chan_list_ext_update_ev(struct ath12k_base *ab,
 			+ sizeof(*ev)
 			+ sizeof(struct wmi_tlv));
 
+	if ((u8 *)ext_wmi_reg_rule < skb->data ||
+	    (u8 *)ext_wmi_reg_rule > skb_tail_pointer(skb) ||
+	    size_mul(total_reg_rules, sizeof(*ext_wmi_reg_rule)) >
+	    (size_t)(skb_tail_pointer(skb) - (u8 *)ext_wmi_reg_rule)) {
+		ath12k_warn(ab, "Insufficient skb length for %u reg rules\n",
+			    total_reg_rules);
+		return -EINVAL;
+	}
+
 	if (num_2g_reg_rules) {
 		reg_info->reg_rules_2g_ptr =
 			create_ext_reg_rules_from_wmi(num_2g_reg_rules,
