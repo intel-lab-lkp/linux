@@ -1379,6 +1379,26 @@ static u8 geneve_get_dsfield(struct sk_buff *skb, struct net_device *dev,
 	return dsfield;
 }
 
+static __be16 geneve_flow_src_port(struct net *net, struct sk_buff *skb,
+				   const struct geneve_config *cfg)
+{
+	int min = cfg->port_min;
+	int max = cfg->port_max;
+	__be16 sport;
+
+	if (min >= max)
+		inet_get_local_port_range(net, &min, &max);
+
+	sport = udp_flow_src_port(net, skb, min, max, true);
+	if (unlikely(sport == cfg->info.key.tp_dst && min < max)) {
+		u16 port = ntohs(sport);
+
+		sport = htons(port == max ? min : port + 1);
+	}
+
+	return sport;
+}
+
 static int geneve_xmit_skb(struct sk_buff *skb, struct net_device *dev,
 			   struct geneve_dev *geneve,
 			   const struct geneve_config *cfg,
@@ -1402,9 +1422,7 @@ static int geneve_xmit_skb(struct sk_buff *skb, struct net_device *dev,
 
 	use_cache = ip_tunnel_dst_cache_usable(skb, info);
 	tos = geneve_get_dsfield(skb, dev, cfg, info, &use_cache);
-	sport = udp_flow_src_port(geneve->net, skb,
-				  cfg->port_min,
-				  cfg->port_max, true);
+	sport = geneve_flow_src_port(geneve->net, skb, cfg);
 
 	rt = udp_tunnel_dst_lookup(skb, dev, geneve->net, 0, &saddr,
 				   &info->key,
@@ -1520,9 +1538,7 @@ static int geneve6_xmit_skb(struct sk_buff *skb, struct net_device *dev,
 
 	use_cache = ip_tunnel_dst_cache_usable(skb, info);
 	prio = geneve_get_dsfield(skb, dev, cfg, info, &use_cache);
-	sport = udp_flow_src_port(geneve->net, skb,
-				  cfg->port_min,
-				  cfg->port_max, true);
+	sport = geneve_flow_src_port(geneve->net, skb, cfg);
 
 	dst = udp_tunnel6_dst_lookup(skb, dev, geneve->net, gs6->sk, 0,
 				     &saddr, key, sport,
@@ -1675,9 +1691,7 @@ static int geneve_fill_metadata_dst(struct net_device *dev, struct sk_buff *skb)
 
 		use_cache = ip_tunnel_dst_cache_usable(skb, info);
 		tos = geneve_get_dsfield(skb, dev, cfg, info, &use_cache);
-		sport = udp_flow_src_port(geneve->net, skb,
-					  cfg->port_min,
-					  cfg->port_max, true);
+		sport = geneve_flow_src_port(geneve->net, skb, cfg);
 
 		rt = udp_tunnel_dst_lookup(skb, dev, geneve->net, 0, &saddr,
 					   &info->key,
@@ -1702,9 +1716,7 @@ static int geneve_fill_metadata_dst(struct net_device *dev, struct sk_buff *skb)
 
 		use_cache = ip_tunnel_dst_cache_usable(skb, info);
 		prio = geneve_get_dsfield(skb, dev, cfg, info, &use_cache);
-		sport = udp_flow_src_port(geneve->net, skb,
-					  cfg->port_min,
-					  cfg->port_max, true);
+		sport = geneve_flow_src_port(geneve->net, skb, cfg);
 
 		dst = udp_tunnel6_dst_lookup(skb, dev, geneve->net, gs6->sk, 0,
 					     &saddr, &info->key, sport,
