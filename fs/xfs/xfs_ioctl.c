@@ -1245,8 +1245,9 @@ xfs_ioc_fs_counts(
 	struct xfs_fsop_counts	out = {
 		.allocino = percpu_counter_read_positive(&mp->m_icount),
 		.freeino  = percpu_counter_read_positive(&mp->m_ifree),
-		.freedata = xfs_estimate_freecounter(mp, XC_FREE_BLOCKS) -
-				xfs_freecounter_unavailable(mp, XC_FREE_BLOCKS),
+		.freedata = max_t(int64_t, 0,
+				xfs_estimate_freecounter(mp, XC_FREE_BLOCKS) -
+				xfs_freecounter_unavailable(mp, XC_FREE_BLOCKS)),
 		.freertx  = xfs_estimate_freecounter(mp, XC_FREE_RTEXTENTS),
 	};
 
