@@ -231,6 +231,13 @@ struct hw_perf_event {
 	int				state;
 
 	/*
+	 * Set while the event is throttled. It is not kept in 'interrupts',
+	 * which an overflow handler updates even if an NMI has throttled the
+	 * event in the meantime.
+	 */
+	unsigned int			throttled;
+
+	/*
 	 * The last observed hardware counter value, updated with a
 	 * local64_cmpxchg() such that pmu::read() can be called nested.
 	 */

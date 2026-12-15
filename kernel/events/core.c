@@ -2810,8 +2810,6 @@ void perf_event_disable_inatomic(struct perf_event *event)
 	irq_work_queue(&event->pending_disable_irq);
 }
 
-#define MAX_INTERRUPTS (~0ULL)
-
 static void perf_log_throttle(struct perf_event *event, int enable);
 static void perf_log_itrace_start(struct perf_event *event);
 
@@ -2821,6 +2819,7 @@ static void perf_event_unthrottle(struct perf_event *event, bool start)
 		return;
 
 	event->hw.interrupts = 0;
+	WRITE_ONCE(event->hw.throttled, 0);
 	if (start)
 		event->pmu->start(event, 0);
 	if (event == event->group_leader)
@@ -2832,7 +2831,13 @@ static void perf_event_throttle(struct perf_event *event)
 	if (event->state != PERF_EVENT_STATE_ACTIVE)
 		return;
 
-	event->hw.interrupts = MAX_INTERRUPTS;
+	/*
+	 * An NMI can throttle the group while a throttle from another context
+	 * is half way through it. Each event is stopped by one of them only.
+	 */
+	if (xchg(&event->hw.throttled, 1))
+		return;
+
 	event->pmu->stop(event, 0);
 	if (event == event->group_leader)
 		perf_log_throttle(event, 0);
@@ -2884,7 +2889,7 @@ event_sched_in(struct perf_event *event, struct perf_event_context *ctx)
 	 * ticks already, also for a heavily scheduling task there is little
 	 * guarantee it'll get a tick in a timely manner.
 	 */
-	if (unlikely(event->hw.interrupts == MAX_INTERRUPTS))
+	if (unlikely(READ_ONCE(event->hw.throttled)))
 		perf_event_unthrottle(event, false);
 
 	perf_pmu_disable(event->pmu);
@@ -4514,7 +4519,7 @@ static void perf_adjust_freq_unthr_events(struct list_head *event_list)
 
 		hwc = &event->hw;
 
-		if (hwc->interrupts == MAX_INTERRUPTS)
+		if (READ_ONCE(hwc->throttled))
 			perf_event_unthrottle_group(event, is_event_in_freq_mode(event));
 
 		if (!is_event_in_freq_mode(event))
@@ -6613,7 +6618,7 @@ static void __perf_event_period(struct perf_event *event,
 		 * event/group now to avoid the next tick trying to unthrottle
 		 * while we already re-started the event/group.
 		 */
-		if (event->hw.interrupts == MAX_INTERRUPTS)
+		if (READ_ONCE(event->hw.throttled))
 			perf_event_unthrottle_group(event, true);
 		perf_pmu_enable(event->pmu);
 	}
@@ -11118,7 +11123,7 @@ static void perf_swevent_overflow(struct perf_event *event, u64 overflow,
 	if (!overflow)
 		overflow = perf_swevent_set_period(event);
 
-	if (hwc->interrupts == MAX_INTERRUPTS)
+	if (READ_ONCE(hwc->throttled))
 		return;
 
 	for (; overflow; overflow--) {
@@ -11126,7 +11131,7 @@ static void perf_swevent_overflow(struct perf_event *event, u64 overflow,
 					    data, regs)) {
 			/*
 			 * We inhibit the overflow from happening when
-			 * hwc->interrupts == MAX_INTERRUPTS.
+			 * the event is throttled.
 			 */
 			break;
 		}
@@ -12538,7 +12543,7 @@ static void perf_swevent_cancel_hrtimer(struct perf_event *event)
 	 * which guarantees that perf_swevent_hrtimer() will stop the
 	 * hrtimer once it sees the PERF_HES_STOPPED flag.
 	 */
-	if (is_sampling_event(event) && (hwc->interrupts != MAX_INTERRUPTS)) {
+	if (is_sampling_event(event) && !READ_ONCE(hwc->throttled)) {
 		ktime_t remaining = hrtimer_get_remaining(&hwc->hrtimer);
 		local64_set(&hwc->period_left, ktime_to_ns(remaining));
 
