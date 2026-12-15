@@ -50,6 +50,7 @@ struct quirk_entry {
 	bool battery_reset;
 	bool ec_micmute;
 	bool report_brightness;
+	bool battery_off_stale;
 };
 
 static struct quirk_entry *quirks;
@@ -126,6 +127,10 @@ static struct quirk_entry quirk_matebook_x = {
 	.report_brightness = true,
 };
 
+static struct quirk_entry quirk_matebook_16s = {
+	.battery_off_stale = true,
+};
+
 static const struct dmi_system_id huawei_quirks[] = {
 	{
 		.callback = dmi_matched,
@@ -144,6 +149,15 @@ static const struct dmi_system_id huawei_quirks[] = {
 			DMI_MATCH(DMI_PRODUCT_NAME, "HUAWEI MateBook X")
 		},
 		.driver_data = &quirk_matebook_x
+	},
+	{
+		.callback = dmi_matched,
+		.ident = "Huawei MateBook 16s",
+		.matches = {
+			DMI_EXACT_MATCH(DMI_SYS_VENDOR, "HUAWEI"),
+			DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "CREF-XX"),
+		},
+		.driver_data = &quirk_matebook_16s
 	},
 	{  }
 };
@@ -327,7 +341,7 @@ static void huawei_wmi_leds_setup(struct device *dev)
 static int huawei_wmi_battery_get(int *start, int *end)
 {
 	u8 ret[0x100];
-	int err, i;
+	int err, i, s, e;
 
 	err = huawei_wmi_cmd(BATTERY_THRESH_GET, ret, sizeof(ret));
 	if (err)
@@ -336,11 +350,18 @@ static int huawei_wmi_battery_get(int *start, int *end)
 	/* Find the last two non-zero values. Return status is ignored. */
 	i = ARRAY_SIZE(ret) - 1;
 	do {
-		if (start)
-			*start = ret[i-1];
-		if (end)
-			*end = ret[i];
+		s = ret[i - 1];
+		e = ret[i];
 	} while (i > 2 && !ret[i--]);
+
+	/* 0-99 means "off", see huawei_wmi_battery_set(). 0-0 means never set. */
+	if (quirks && quirks->battery_off_stale && s == 0 && (e == 99 || e == 0))
+		e = 100;
+
+	if (start)
+		*start = s;
+	if (end)
+		*end = e;
 
 	return 0;
 }
@@ -368,6 +389,21 @@ static int huawei_wmi_battery_set(int start, int end)
 			return err;
 
 		msleep(1000);
+	}
+
+	/*
+	 * Other models silently ignore 0-0, but store 0-99. So set 0-99 before
+	 * turning battery protection off; huawei_wmi_battery_get() reports it
+	 * as 0-100. This means that 0-99 can't be used as a limit, so it turns
+	 * battery protection off, too.
+	 */
+	if (quirks && quirks->battery_off_stale && start == 0 && end >= 99) {
+		arg.args[3] = 99;
+		err = huawei_wmi_cmd(arg.cmd, NULL, 0);
+		if (err)
+			return err;
+
+		arg.args[3] = 100;
 	}
 
 	err = huawei_wmi_cmd(arg.cmd, NULL, 0);
