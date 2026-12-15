@@ -1620,6 +1620,7 @@ int otx2_rq_aura_pool_init(struct otx2_nic *pfvf)
 	struct otx2_pool *pool;
 	int err, ptr, num_ptrs;
 	dma_addr_t bufptr;
+	u32 refill;
 
 	num_ptrs = pfvf->qset.rqe_cnt;
 
@@ -1652,11 +1653,16 @@ int otx2_rq_aura_pool_init(struct otx2_nic *pfvf)
 		for (ptr = 0; ptr < num_ptrs; ptr++) {
 			err = otx2_alloc_rbuf(pfvf, pool, &bufptr, pool_id, ptr);
 			if (err) {
-				if (pool->xsk_pool) {
-					while (ptr)
-						xsk_buff_free(pool->xdp[--ptr]);
-				}
-				return -ENOMEM;
+				if (!pool->xsk_pool)
+					return -ENOMEM;
+
+				refill = min_t(u32, num_ptrs - ptr, U16_MAX);
+				if (refill < num_ptrs - ptr)
+					netdev_warn(pfvf->netdev,
+						    "RQ %d: %d buffers missing, refilling at most %u\n",
+						    pool_id, num_ptrs - ptr, refill);
+				pfvf->qset.cq[pool_id].pool_ptrs = refill;
+				break;
 			}
 
 			pfvf->hw_ops->aura_freeptr(pfvf, pool_id,

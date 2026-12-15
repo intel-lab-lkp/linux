@@ -33,89 +33,6 @@ int otx2_xsk_pool_alloc_buf(struct otx2_nic *pfvf, struct otx2_pool *pool,
 	return 0;
 }
 
-static int otx2_xsk_ctx_disable(struct otx2_nic *pfvf, u16 qidx, int aura_id)
-{
-	struct nix_cn10k_aq_enq_req *cn10k_rq_aq;
-	struct npa_aq_enq_req *aura_aq;
-	struct npa_aq_enq_req *pool_aq;
-	struct nix_aq_enq_req *rq_aq;
-
-	if (test_bit(CN10K_LMTST, &pfvf->hw.cap_flag)) {
-		cn10k_rq_aq = otx2_mbox_alloc_msg_nix_cn10k_aq_enq(&pfvf->mbox);
-		if (!cn10k_rq_aq)
-			return -ENOMEM;
-		cn10k_rq_aq->qidx = qidx;
-		cn10k_rq_aq->rq.ena = 0;
-		cn10k_rq_aq->rq_mask.ena = 1;
-		cn10k_rq_aq->ctype = NIX_AQ_CTYPE_RQ;
-		cn10k_rq_aq->op = NIX_AQ_INSTOP_WRITE;
-	} else {
-		rq_aq = otx2_mbox_alloc_msg_nix_aq_enq(&pfvf->mbox);
-		if (!rq_aq)
-			return -ENOMEM;
-		rq_aq->qidx = qidx;
-		rq_aq->sq.ena = 0;
-		rq_aq->sq_mask.ena = 1;
-		rq_aq->ctype = NIX_AQ_CTYPE_RQ;
-		rq_aq->op = NIX_AQ_INSTOP_WRITE;
-	}
-
-	aura_aq = otx2_mbox_alloc_msg_npa_aq_enq(&pfvf->mbox);
-	if (!aura_aq)
-		goto fail;
-
-	aura_aq->aura_id = aura_id;
-	aura_aq->aura.ena = 0;
-	aura_aq->aura_mask.ena = 1;
-	aura_aq->ctype = NPA_AQ_CTYPE_AURA;
-	aura_aq->op = NPA_AQ_INSTOP_WRITE;
-
-	pool_aq = otx2_mbox_alloc_msg_npa_aq_enq(&pfvf->mbox);
-	if (!pool_aq)
-		goto fail;
-
-	pool_aq->aura_id = aura_id;
-	pool_aq->pool.ena = 0;
-	pool_aq->pool_mask.ena = 1;
-
-	pool_aq->ctype = NPA_AQ_CTYPE_POOL;
-	pool_aq->op = NPA_AQ_INSTOP_WRITE;
-
-	return otx2_sync_mbox_msg(&pfvf->mbox);
-
-fail:
-	otx2_mbox_reset(&pfvf->mbox.mbox, 0);
-	return -ENOMEM;
-}
-
-static void otx2_clean_up_rq(struct otx2_nic *pfvf, int qidx)
-{
-	struct otx2_qset *qset = &pfvf->qset;
-	struct otx2_cq_queue *cq;
-	struct otx2_pool *pool;
-	u64 iova;
-
-	/* If the DOWN flag is set SQs are already freed */
-	if (pfvf->flags & OTX2_FLAG_INTF_DOWN)
-		return;
-
-	cq = &qset->cq[qidx];
-	if (cq)
-		otx2_cleanup_rx_cqes(pfvf, cq, qidx);
-
-	pool = &pfvf->qset.pool[qidx];
-	iova = otx2_aura_allocptr(pfvf, qidx);
-	while (iova) {
-		iova -= OTX2_HEAD_ROOM;
-		otx2_free_bufs(pfvf, pool, iova, pfvf->rbsize);
-		iova = otx2_aura_allocptr(pfvf, qidx);
-	}
-
-	mutex_lock(&pfvf->mbox.lock);
-	otx2_xsk_ctx_disable(pfvf, qidx, qidx);
-	mutex_unlock(&pfvf->mbox.lock);
-}
-
 int otx2_xsk_pool_enable(struct otx2_nic *pf, struct xsk_buff_pool *pool, u16 qidx)
 {
 	u16 rx_queues = pf->hw.rx_queues;
@@ -130,30 +47,50 @@ int otx2_xsk_pool_enable(struct otx2_nic *pf, struct xsk_buff_pool *pool, u16 qi
 		return err;
 
 	set_bit(qidx, pf->af_xdp_zc_qidx);
-	otx2_clean_up_rq(pf, qidx);
-	/* Reconfigure RSS table as 'qidx' cannot be part of RSS now */
-	otx2_set_rss_table(pf, DEFAULT_RSS_CONTEXT_GROUP, NULL);
-	/* Kick start the NAPI context so that receiving will start */
-	return otx2_xsk_wakeup(pf->netdev, qidx, XDP_WAKEUP_RX);
+
+	if (!(pf->flags & OTX2_FLAG_INTF_DOWN) && pf->xdp_prog) {
+		otx2_stop(pf->netdev);
+		err = otx2_open(pf->netdev);
+		if (err) {
+			netdev_err(pf->netdev,
+				   "Failed to reopen interface after binding XSK pool on queue %u: %d, interface is down\n",
+				   qidx, err);
+			clear_bit(qidx, pf->af_xdp_zc_qidx);
+			xsk_pool_dma_unmap(pool, DMA_ATTR_SKIP_CPU_SYNC |
+					   DMA_ATTR_WEAK_ORDERING);
+			return err;
+		}
+	}
+
+	return 0;
 }
 
 int otx2_xsk_pool_disable(struct otx2_nic *pf, u16 qidx)
 {
-	struct net_device *netdev = pf->netdev;
-	struct xsk_buff_pool *pool;
-	struct otx2_snd_queue *sq;
+	struct xsk_buff_pool *xsk_pool;
+	int err;
 
-	pool = xsk_get_pool_from_qid(netdev, qidx);
-	if (!pool)
+	xsk_pool = xsk_get_pool_from_qid(pf->netdev, qidx);
+	if (!xsk_pool)
 		return -EINVAL;
 
-	sq = &pf->qset.sq[qidx + pf->hw.tx_queues];
-	sq->xsk_pool = NULL;
-	otx2_clean_up_rq(pf, qidx);
+	if ((pf->flags & OTX2_FLAG_INTF_DOWN) || !pf->xdp_prog) {
+		clear_bit(qidx, pf->af_xdp_zc_qidx);
+		xsk_pool_dma_unmap(xsk_pool,
+				   DMA_ATTR_SKIP_CPU_SYNC | DMA_ATTR_WEAK_ORDERING);
+		return 0;
+	}
+
+	otx2_stop(pf->netdev);
 	clear_bit(qidx, pf->af_xdp_zc_qidx);
-	xsk_pool_dma_unmap(pool, DMA_ATTR_SKIP_CPU_SYNC | DMA_ATTR_WEAK_ORDERING);
-	/* Reconfigure RSS table as 'qidx' now need to be part of RSS now */
-	otx2_set_rss_table(pf, DEFAULT_RSS_CONTEXT_GROUP, NULL);
+	xsk_pool_dma_unmap(xsk_pool,
+			   DMA_ATTR_SKIP_CPU_SYNC | DMA_ATTR_WEAK_ORDERING);
+
+	err = otx2_open(pf->netdev);
+	if (err)
+		netdev_err(pf->netdev,
+			   "Failed to reopen interface after unbinding XSK pool on queue %u: %d, interface is down\n",
+			   qidx, err);
 
 	return 0;
 }
@@ -176,6 +113,9 @@ int otx2_xsk_wakeup(struct net_device *dev, u32 queue_id, u32 flags)
 		return -ENETDOWN;
 
 	if (queue_id >= pf->hw.rx_queues || queue_id >= pf->hw.tx_queues)
+		return -EINVAL;
+
+	if (!otx2_xsk_zc_active(pf, queue_id))
 		return -EINVAL;
 
 	cq_poll = &qset->napi[queue_id];

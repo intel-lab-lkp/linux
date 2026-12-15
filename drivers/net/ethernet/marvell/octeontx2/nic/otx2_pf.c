@@ -2199,6 +2199,11 @@ int otx2_open(struct net_device *netdev)
 
 	otx2_do_set_rx_mode(pf);
 
+	for (qidx = 0; qidx < pf->hw.rx_queues; qidx++) {
+		if (otx2_xsk_zc_active(pf, qidx) && qset->cq[qidx].pool_ptrs)
+			otx2_xsk_wakeup(netdev, qidx, XDP_WAKEUP_RX);
+	}
+
 	return 0;
 
 err_disable_rxtx:
@@ -2942,6 +2947,7 @@ static int otx2_xdp_setup(struct otx2_nic *pf, struct bpf_prog *prog)
 	struct net_device *dev = pf->netdev;
 	bool if_up = netif_running(pf->netdev);
 	struct bpf_prog *old_prog;
+	int err;
 
 	if (prog && dev->mtu > MAX_XDP_MTU) {
 		netdev_warn(dev, "Jumbo frames not yet supported with XDP\n");
@@ -2970,8 +2976,12 @@ static int otx2_xdp_setup(struct otx2_nic *pf, struct bpf_prog *prog)
 		xdp_features_clear_redirect_target(dev);
 	}
 
-	if (if_up)
-		otx2_open(pf->netdev);
+	if (if_up) {
+		err = otx2_open(pf->netdev);
+		if (err)
+			netdev_err(dev, "Failed to reopen interface after XDP program change: %d, interface is down\n",
+				   err);
+	}
 
 	return 0;
 }

@@ -595,7 +595,7 @@ struct otx2_nic {
 
 static inline bool otx2_xsk_zc_active(struct otx2_nic *pfvf, u32 qidx)
 {
-	return pfvf->af_xdp_zc_qidx &&
+	return pfvf->xdp_prog && pfvf->af_xdp_zc_qidx &&
 	       test_bit(qidx, pfvf->af_xdp_zc_qidx);
 }
 

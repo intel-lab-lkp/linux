@@ -938,7 +938,7 @@ static int otx2_get_rxfh(struct net_device *dev,
 	}
 
 	for (idx = 0; idx < rss->rss_size; idx++) {
-		/* Ignore if the rx queue is AF_XDP zero copy enabled */
+		/* Ignore if AF_XDP zero copy is active on the queue */
 		if (otx2_xsk_zc_active(pfvf, rss->ind_tbl[idx]))
 			continue;
 		indir[idx] = rss->ind_tbl[idx];
