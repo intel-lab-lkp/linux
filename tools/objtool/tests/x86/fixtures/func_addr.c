@@ -48,6 +48,9 @@ void arm(void)
 {
 	sink += K;
 	ptr = callback;
+#if defined(PATCHED) && defined(PATCH_SEALED)
+	ptr2 = sealed;
+#endif
 #if defined(PATCHED) && defined(PATCH_QUIET)
 	ptr2 = quiet;
 #endif
@@ -60,3 +63,25 @@ int caller(int x)
 {
 	return callback(x) + sealed(x) + quiet(x) + open_fn(x) + K;
 }
+
+/*
+ * A new function with a call, a jne, a jmp and a lea to callback(), each with
+ * a PC32 reloc.  Compilers use PLT32 for the branches, but an old assembler or
+ * hand-written asm does not.
+ */
+#if defined(PATCHED) && defined(PATCH_ASM)
+asm(".pushsection .text.branches, \"ax\", @progbits\n"
+	".globl branches\n"
+	".type branches, @function\n"
+	"branches:\n"
+	"	.byte 0xe8\n"
+	"	.long callback - . - 4\n"
+	"	.byte 0x0f, 0x85\n"
+	"	.long callback - . - 4\n"
+	"	.byte 0x48, 0x8d, 0x05\n"
+	"	.long callback - . - 4\n"
+	"	.byte 0xe9\n"
+	"	.long callback - . - 4\n"
+	".size branches, . - branches\n"
+	".popsection\n");
+#endif
