@@ -443,7 +443,8 @@ int tipc_bcast_rcv(struct net *net, struct tipc_link *l, struct sk_buff *skb)
 
 	__skb_queue_head_init(&xmitq);
 
-	if (msg_mc_netid(hdr) != tipc_netid(net) || !tipc_link_is_up(l)) {
+	if (msg_mc_netid(hdr) != tipc_netid(net) || !tipc_link_is_up(l) ||
+	    msg_user(hdr) == TUNNEL_PROTOCOL) {
 		kfree_skb(skb);
 		return 0;
 	}
