@@ -14,12 +14,14 @@
 /**
  * struct mtk_mdp_vpu - VPU instance for MDP
  * @pdev	: pointer to the VPU platform device
+ * @id		: XArray handle passed to VPU in place of raw pointer
  * @inst_addr	: VPU MDP instance address
  * @failure	: VPU execution result status
  * @vsi		: VPU shared information
  */
 struct mtk_mdp_vpu {
 	struct platform_device	*pdev;
+	u32			id;
 	uint32_t		inst_addr;
 	int32_t			failure;
 	struct mdp_process_vsi	*vsi;
