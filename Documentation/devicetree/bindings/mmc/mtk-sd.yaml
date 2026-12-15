@@ -31,6 +31,9 @@ properties:
           - mediatek,mt8196-mmc
           - mediatek,mt8516-mmc
       - items:
+          - const: mediatek,mt6572-mmc
+          - const: mediatek,mt8135-mmc
+      - items:
           - const: mediatek,mt7623-mmc
           - const: mediatek,mt2701-mmc
       - items:
@@ -256,6 +259,22 @@ allOf:
       properties:
         reg:
           maxItems: 1
+
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: mediatek,mt6572-mmc
+    then:
+      properties:
+        clocks:
+          items:
+            - description: source clock
+            - description: HCLK which used for host
+        clock-names:
+          items:
+            - const: source
+            - const: hclk
 
   - if:
       properties:
