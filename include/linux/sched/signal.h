@@ -740,6 +740,25 @@ static inline int get_nr_threads(struct task_struct *task)
 	return task->signal->nr_threads;
 }
 
+/*
+ * A signal_struct can stand for its process. It is shared by all threads of the
+ * process and lasts at least as long as the thread group does.
+ */
+void put_signal_struct(struct signal_struct *sig);
+
+/* the caller must know that @sig has a reference, e.g. from one of its tasks */
+static inline struct signal_struct *get_signal_struct(struct signal_struct *sig)
+{
+	refcount_inc(&sig->sigcnt);
+	return sig;
+}
+
+/* return @sig's leader with a reference, or NULL if it was reaped */
+static inline struct task_struct *signal_get_leader(struct signal_struct *sig)
+{
+	return get_pid_task(sig->pids[PIDTYPE_TGID], PIDTYPE_TGID);
+}
+
 static inline bool thread_group_leader(struct task_struct *p)
 {
 	return p->exit_signal >= 0;
