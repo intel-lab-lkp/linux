@@ -29,6 +29,12 @@
  * @new_func:	pointer to the patched function code
  * @old_sympos: a hint indicating which symbol position the old function
  *		can be found (optional)
+ * @stack_only:	don't patch anything; only make sure that no task is running
+ *		the given code when the transition completes.  @old_name, if
+ *		set, names the code to look for when patching, and @new_func,
+ *		if set, points to the code to look for when unpatching.  For
+ *		example, the "<func>.cold" parts the compiler split off the old
+ *		and the new function.
  * @old_func:	pointer to the function being patched
  * @kobj:	kobject for sysfs resources
  * @node:	list node for klp_object func_list
@@ -67,6 +73,7 @@ struct klp_func {
 	 * in kallsyms for the given object is used.
 	 */
 	unsigned long old_sympos;
+	bool stack_only;
 
 	/* internal */
 	void *old_func;
