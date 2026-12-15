@@ -52,6 +52,11 @@ static const enum intel_color_block sdr_plane_yuv_pipeline[] = {
 	INTEL_PLANE_CB_POST_CSC_LUT,
 };
 
+static const enum intel_color_block cursor_pipeline[] = {
+	INTEL_PLANE_CB_CSC_3X3,
+	INTEL_PLANE_CB_TM_MULTIPLIER,
+};
+
 static const u64 intel_plane_supported_csc_ff =
 		BIT(DRM_COLOROP_FM_YCBCR601_FULL_RGB) |
 		BIT(DRM_COLOROP_FM_YCBCR601_LIMITED_RGB) |
@@ -149,7 +154,10 @@ int _intel_color_pipeline_plane_init(struct drm_plane *plane, struct drm_prop_en
 	int ret = 0;
 	int i;
 
-	if (intel_color_plane_has_3dlut(display, pipe, to_intel_plane(plane)->id)) {
+	if (to_intel_plane(plane)->id == PLANE_CURSOR) {
+		pipeline = cursor_pipeline;
+		pipeline_len = ARRAY_SIZE(cursor_pipeline);
+	} else if (intel_color_plane_has_3dlut(display, pipe, to_intel_plane(plane)->id)) {
 		pipeline = xe3plpd_primary_plane_pipeline;
 		pipeline_len = ARRAY_SIZE(xe3plpd_primary_plane_pipeline);
 	} else if (icl_is_hdr_plane(display, to_intel_plane(plane)->id)) {

@@ -14,6 +14,7 @@
 
 #include "intel_atomic.h"
 #include "intel_color.h"
+#include "intel_color_pipeline.h"
 #include "intel_crtc.h"
 #include "intel_cursor.h"
 #include "intel_cursor_regs.h"
@@ -1256,6 +1257,9 @@ intel_cursor_plane_create(struct intel_display *display,
 
 	drm_plane_create_blend_mode_property(&cursor->base,
 					     BIT(DRM_MODE_BLEND_PREMULTI));
+
+	if (DISPLAY_VER(display) >= 12)
+		intel_color_pipeline_plane_init(&cursor->base, pipe);
 
 	zpos = DISPLAY_RUNTIME_INFO(display)->num_sprites[pipe] + 1;
 	drm_plane_create_zpos_immutable_property(&cursor->base, zpos);
