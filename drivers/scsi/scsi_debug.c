@@ -9816,7 +9816,11 @@ static enum scsi_qc_status scsi_debug_queuecommand(struct Scsi_Host *shost,
 				mk_sense_invalid_opcode(scp);
 			goto check_cond;
 		}
-	}	/* else (when na==0) we assume the oip is a match */
+	} else if (unlikely((devsel & oip->devsel) == 0)) {
+		/* the only definition of this opcode is for other device types */
+		mk_sense_invalid_opcode(scp);
+		goto check_cond;
+	}
 	flags = oip->flags;
 	if (unlikely(F_INV_OP & flags)) {
 		mk_sense_invalid_opcode(scp);
