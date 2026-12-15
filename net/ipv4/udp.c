@@ -916,11 +916,20 @@ static struct sock *__udp4_lib_err_encap(struct net *net,
 	}
 
 out:
+	/* __udp4_lib_err_encap_no_sk() runs the FOU/GUE error handler, which
+	 * dispatches to the inner protocol's err_handler. Those handlers are
+	 * otherwise reached from icmp_socket_deliver() with ip_hdr() on the
+	 * received ICMP packet, and several of them read it. Only the
+	 * encap_err_lookup() callbacks above need the network header on the
+	 * quoted packet, so put it back before the dispatch; gue_err() works
+	 * off the transport header, restored afterwards.
+	 */
+	skb_set_network_header(skb, network_offset);
+
 	if (!sk)
 		sk = ERR_PTR(__udp4_lib_err_encap_no_sk(skb, info));
 
 	skb_set_transport_header(skb, transport_offset);
-	skb_set_network_header(skb, network_offset);
 
 	return sk;
 }
