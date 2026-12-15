@@ -43,7 +43,7 @@ static DECLARE_RWSEM(minors_rwsem);
 
 static inline bool hidraw_is_revoked(struct hidraw_list *list)
 {
-	return list->revoked;
+	return READ_ONCE(list->revoked);
 }
 
 static ssize_t hidraw_read_report(struct kiocb *iocb, struct iov_iter *to)
@@ -64,6 +64,11 @@ static ssize_t hidraw_read_report(struct kiocb *iocb, struct iov_iter *to)
 	mutex_lock(&list->read_mutex);
 
 	while (ret == 0) {
+		/* revoke takes read_mutex, so nothing is copied once it returned */
+		if (hidraw_is_revoked(list)) {
+			ret = -ENODEV;
+			goto out;
+		}
 		/* nothing to wait for, so no signal check either */
 		if (list->head == list->tail && nonblock) {
 			ret = list->hidraw->exist ? -EAGAIN : -EIO;
@@ -76,6 +81,10 @@ static ssize_t hidraw_read_report(struct kiocb *iocb, struct iov_iter *to)
 			while (list->head == list->tail) {
 				if (signal_pending(current)) {
 					ret = -ERESTARTSYS;
+					break;
+				}
+				if (hidraw_is_revoked(list)) {
+					ret = -ENODEV;
 					break;
 				}
 				if (!list->hidraw->exist) {
@@ -437,7 +446,17 @@ static int hidraw_release(struct inode * inode, struct file * file)
 
 static int hidraw_revoke(struct hidraw_list *list)
 {
-	list->revoked = true;
+	/*
+	 * Take read_mutex so that a reader which already passed its revoked
+	 * check has finished copying before we return. Sleeping readers drop
+	 * the mutex while they wait, so this cannot deadlock against them.
+	 */
+	mutex_lock(&list->read_mutex);
+	WRITE_ONCE(list->revoked, true);
+	mutex_unlock(&list->read_mutex);
+
+	/* kick readers and pollers sleeping on this device */
+	wake_up_interruptible_all(&list->hidraw->wait);
 
 	return 0;
 }
