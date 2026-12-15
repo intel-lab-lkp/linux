@@ -1643,7 +1643,23 @@ static struct attribute *hp_wmi_attrs[] = {
 	&dev_attr_gpu_mux_mode.attr,
 	NULL,
 };
-ATTRIBUTE_GROUPS(hp_wmi);
+
+static umode_t hp_wmi_attr_is_visible(struct kobject *kobj,
+				      struct attribute *attr, int n)
+{
+	u8 mode;
+
+	if (attr == &dev_attr_gpu_mux_mode.attr && hp_wmi_get_mux_mode(&mode))
+		return 0;
+
+	return attr->mode;
+}
+
+static const struct attribute_group hp_wmi_group = {
+	.attrs = hp_wmi_attrs,
+	.is_visible = hp_wmi_attr_is_visible,
+};
+__ATTRIBUTE_GROUPS(hp_wmi);
 
 static void hp_wmi_notify(union acpi_object *obj, void *context)
 {
