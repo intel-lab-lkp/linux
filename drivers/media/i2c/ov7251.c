@@ -183,7 +183,7 @@ static const struct ov7251_pll1_cfg ov7251_pll1_cfg_19_2_mhz_319_2_mhz = {
 
 static const struct ov7251_pll1_cfg ov7251_pll1_cfg_24_mhz_240_mhz = {
 	.pre_div = 0x03,
-	.mult = 0x64,
+	.mult = 0x3c,
 	.div = 0x01,
 	.pix_div = 0x0a,
 	.mipi_div = 0x05,
