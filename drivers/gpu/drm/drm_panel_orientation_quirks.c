@@ -372,6 +372,12 @@ static const struct dmi_system_id orientation_data[] = {
 		  DMI_EXACT_MATCH(DMI_BOARD_NAME, "TW891"),
 		},
 		.driver_data = (void *)&itworks_tw891,
+	}, {	/* Juno Computers JunoTab 4 WiFi */
+		.matches = {
+		  DMI_EXACT_MATCH(DMI_SYS_VENDOR, "Juno Computers"),
+		  DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "junotab4-wifi"),
+		},
+		.driver_data = (void *)&lcd1600x2560_leftside_up,
 	}, {	/* KD Kurio Smart C15200 2-in-1 */
 		.matches = {
 		  DMI_EXACT_MATCH(DMI_SYS_VENDOR, "KD Interactive"),
