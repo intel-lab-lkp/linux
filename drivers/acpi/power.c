@@ -854,7 +854,8 @@ int acpi_power_transition(struct acpi_device *device, int state)
 	if (!device || (state < ACPI_STATE_D0) || (state > ACPI_STATE_D3_COLD))
 		return -EINVAL;
 
-	if (device->power.state == state || !device->flags.power_manageable)
+	if (device->power.state == state || !device->flags.power_manageable ||
+	    !device->power.flags.power_resources)
 		return 0;
 
 	if ((device->power.state < ACPI_STATE_D0)

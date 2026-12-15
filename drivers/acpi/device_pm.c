@@ -227,16 +227,13 @@ int acpi_device_set_power(struct acpi_device *device, int state)
 				goto end;
 		}
 
-		if (device->power.flags.power_resources)
-			result = acpi_power_transition(device, target_state);
+		result = acpi_power_transition(device, target_state);
 	} else {
 		int cur_state = device->power.state;
 
-		if (device->power.flags.power_resources) {
-			result = acpi_power_transition(device, ACPI_STATE_D0);
-			if (result)
-				goto end;
-		}
+		result = acpi_power_transition(device, ACPI_STATE_D0);
+		if (result)
+			goto end;
 
 		if (cur_state == ACPI_STATE_D0) {
 			int psc;
@@ -466,15 +463,14 @@ int acpi_device_update_power(struct acpi_device *device, int *state_p)
 		if (result)
 			return result;
 	} else {
-		if (device->power.flags.power_resources) {
-			/*
-			 * We don't need to really switch the state, bu we need
-			 * to update the power resources' reference counters.
-			 */
-			result = acpi_power_transition(device, state);
-			if (result)
-				return result;
-		}
+		/*
+		 * We don't need to really switch the state, but we need to
+		 * update the power resources' reference counters.
+		 */
+		result = acpi_power_transition(device, state);
+		if (result)
+			return result;
+
 		device->power.state = state;
 	}
 	if (state_p)
