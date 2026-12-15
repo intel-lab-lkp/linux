@@ -5,6 +5,7 @@
 #include <linux/netfilter.h>
 #include <linux/rhashtable.h>
 #include <linux/netdevice.h>
+#include <linux/etherdevice.h>
 #include <net/ip.h>
 #include <net/ip6_route.h>
 #include <net/netfilter/nf_tables.h>
@@ -140,8 +141,14 @@ static int flow_offload_fill_route(struct flow_offload *flow,
 		       ETH_ALEN);
 		flow_tuple->out.ifidx = route->tuple[dir].out.ifindex;
 		break;
-	case FLOW_OFFLOAD_XMIT_XFRM:
 	case FLOW_OFFLOAD_XMIT_NEIGH:
+		flow_tuple->needs_dest = route->tuple[dir].out.needs_dest;
+		if (route->tuple[dir].out.needs_dest) {
+			memcpy(flow_tuple->out.h_dest,
+			       route->tuple[dir].out.h_dest, ETH_ALEN);
+		}
+		fallthrough;
+	case FLOW_OFFLOAD_XMIT_XFRM:
 		flow_tuple->out.ifidx = route->tuple[dir].out.ifindex;
 		flow_tuple->dst_cache = dst;
 		flow_tuple->dst_cookie = flow_offload_dst_cookie(flow_tuple);
@@ -573,6 +580,108 @@ static void nf_flow_table_extend_ct_timeout(struct nf_conn *ct)
 	nf_ct_put(ct);
 }
 
+static inline bool nf_flow_dst_check_neigh(struct flow_offload *flow, int dir)
+{
+	struct flow_offload_tuple *tuple = &flow->tuplehash[dir].tuple;
+	struct flow_offload_tuple *other_tuple;
+	unsigned char ha[ETH_ALEN];
+	struct net_device *dev;
+	struct neighbour *n;
+	u8 state;
+	bool ret;
+
+	if (!tuple->dst_cache)
+		return true;
+
+	if (!dst_check(tuple->dst_cache, tuple->dst_cookie))
+		return false;
+
+	/* non-Ethernet device, skip check. */
+	if (!tuple->needs_dest)
+		return true;
+
+	other_tuple = &flow->tuplehash[!dir].tuple;
+
+	switch (other_tuple->l3proto) {
+	case NFPROTO_IPV4: {
+		const struct rtable *rt;
+		__be32 daddr;
+
+		if (other_tuple->tun_num)
+			daddr = other_tuple->tun.src_v4.s_addr;
+		else
+			daddr = other_tuple->src_v4.s_addr;
+
+		rt = container_of(tuple->dst_cache, struct rtable, dst);
+		dev = dst_dev_rcu(&rt->dst);
+		n = __ipv4_neigh_lookup_noref(dev, (__force u32)rt_nexthop(rt, daddr));
+		break;
+	}
+	case NFPROTO_IPV6: {
+		const struct rt6_info *rt6;
+		const void *daddr;
+
+		if (other_tuple->tun_num)
+			daddr = &other_tuple->tun.src_v6;
+		else
+			daddr = &other_tuple->src_v6;
+
+		rt6 = container_of(tuple->dst_cache, struct rt6_info, dst);
+		dev = dst_dev_rcu(&rt6->dst);
+		n = __ipv6_neigh_lookup_noref(dev, rt6_nexthop(rt6, daddr));
+		break;
+	default:
+		DEBUG_NET_WARN_ON_ONCE(1);
+		return false;
+	}
+	}
+
+	if (!n)
+		return false;
+
+	if (n->dev->addr_len != ETH_ALEN)
+		return false;
+
+	neigh_ha_snapshot(ha, n, n->dev);
+
+	state = READ_ONCE(n->nud_state);
+	if (state & NUD_VALID) {
+		if (ether_addr_equal_unaligned(ha, tuple->out.h_dest))
+			ret = true;
+		else
+			ret = false;
+
+		if (state & NUD_STALE)
+			neigh_event_send(n, NULL);
+	} else {
+		ret = false;
+	}
+
+	return ret;
+}
+
+static inline bool nf_flow_dst_check_gc(struct flow_offload *flow, int dir)
+{
+	struct flow_offload_tuple *tuple = &flow->tuplehash[dir].tuple;
+
+	switch (tuple->xmit_type) {
+	case FLOW_OFFLOAD_XMIT_NEIGH:
+		return nf_flow_dst_check_neigh(flow, dir);
+	case FLOW_OFFLOAD_XMIT_XFRM:
+		if (!dst_check(tuple->dst_cache, tuple->dst_cookie))
+			return false;
+
+		return true;
+	case FLOW_OFFLOAD_XMIT_DIRECT:
+		return true;
+	default:
+		DEBUG_NET_WARN_ON_ONCE(1);
+		break;
+	}
+
+	return false;
+}
+
 static void nf_flow_offload_gc_step(struct nf_flowtable *flow_table,
 				    struct flow_offload *flow, void *data)
 {
@@ -585,8 +694,8 @@ static void nf_flow_offload_gc_step(struct nf_flowtable *flow_table,
 	if (!teardown) {
 		if (nf_flow_has_expired(flow) ||
 		    nf_ct_is_dying(flow->ct) ||
-		    !nf_flow_dst_check(&flow->tuplehash[FLOW_OFFLOAD_DIR_ORIGINAL].tuple) ||
-		    !nf_flow_dst_check(&flow->tuplehash[FLOW_OFFLOAD_DIR_REPLY].tuple) ||
+		    !nf_flow_dst_check_gc(flow, FLOW_OFFLOAD_DIR_ORIGINAL) ||
+		    !nf_flow_dst_check_gc(flow, FLOW_OFFLOAD_DIR_REPLY) ||
 		    nf_flow_custom_gc(flow_table, flow)) {
 			flow_offload_teardown(flow);
 			teardown = true;
