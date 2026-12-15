@@ -1,5 +1,179 @@
 [
     {
+        "BriefDescription": "PRC Ownership requests",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x2C",
+        "EventName": "UNC_CPC_PRC_OWNERSHIP_REQ_INSERTS",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_CPC_PRC_OWNERSHIP_REQ_INSERTS",
+        "Unit": "CPC"
+    },
+    {
+        "BriefDescription": "Cycles when PRC is stalled",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x2B",
+        "EventName": "UNC_CPC_PRC_STALL",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_CPC_PRC_STALL",
+        "Unit": "CPC"
+    },
+    {
+        "BriefDescription": "Sent RspIHitFSE response",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x22",
+        "EventName": "UNC_CPC_SNOOP.HITFSE",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_CPC_SNOOP.HITFSE",
+        "UMask": "0x8",
+        "Unit": "CPC"
+    },
+    {
+        "BriefDescription": "Sent RspIFwdMO response",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x22",
+        "EventName": "UNC_CPC_SNOOP.HITMO",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_CPC_SNOOP.HITMO",
+        "UMask": "0x4",
+        "Unit": "CPC"
+    },
+    {
+        "BriefDescription": "UNC_ITC_DAT_OCC.CPL_ALL_PARTS",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x55",
+        "EventName": "UNC_ITC_DAT_OCC.CPL_ALL_PARTS",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "UMask": "0x4ff000",
+        "Unit": "ITC"
+    },
+    {
+        "BriefDescription": "UNC_ITC_DAT_OCC.NON_POSTED_ALL_PARTS",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x55",
+        "EventName": "UNC_ITC_DAT_OCC.NON_POSTED_ALL_PARTS",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "UMask": "0x2ff000",
+        "Unit": "ITC"
+    },
+    {
+        "BriefDescription": "UNC_ITC_DAT_OCC.POSTED_ALL_PARTS",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x55",
+        "EventName": "UNC_ITC_DAT_OCC.POSTED_ALL_PARTS",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "UMask": "0x1ff000",
+        "Unit": "ITC"
+    },
+    {
+        "BriefDescription": "UNC_ITC_DAT_OCC.POSTED_PART0",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x55",
+        "EventName": "UNC_ITC_DAT_OCC.POSTED_PART0",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "UMask": "0x101000",
+        "Unit": "ITC"
+    },
+    {
+        "BriefDescription": "UNC_ITC_DAT_OCC.POSTED_PART1",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x55",
+        "EventName": "UNC_ITC_DAT_OCC.POSTED_PART1",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "UMask": "0x102000",
+        "Unit": "ITC"
+    },
+    {
+        "BriefDescription": "UNC_ITC_DAT_OCC.POSTED_PART2",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x55",
+        "EventName": "UNC_ITC_DAT_OCC.POSTED_PART2",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "UMask": "0x104000",
+        "Unit": "ITC"
+    },
+    {
+        "BriefDescription": "UNC_ITC_DAT_OCC.POSTED_PART3",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x55",
+        "EventName": "UNC_ITC_DAT_OCC.POSTED_PART3",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "UMask": "0x108000",
+        "Unit": "ITC"
+    },
+    {
+        "BriefDescription": "UNC_ITC_DAT_OCC.POSTED_PART4",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x55",
+        "EventName": "UNC_ITC_DAT_OCC.POSTED_PART4",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "UMask": "0x110000",
+        "Unit": "ITC"
+    },
+    {
+        "BriefDescription": "UNC_ITC_DAT_OCC.POSTED_PART5",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x55",
+        "EventName": "UNC_ITC_DAT_OCC.POSTED_PART5",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "UMask": "0x120000",
+        "Unit": "ITC"
+    },
+    {
+        "BriefDescription": "UNC_ITC_DAT_OCC.POSTED_PART6",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x55",
+        "EventName": "UNC_ITC_DAT_OCC.POSTED_PART6",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "UMask": "0x140000",
+        "Unit": "ITC"
+    },
+    {
+        "BriefDescription": "UNC_ITC_DAT_OCC.POSTED_PART7",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x55",
+        "EventName": "UNC_ITC_DAT_OCC.POSTED_PART7",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "UMask": "0x180000",
+        "Unit": "ITC"
+    },
+    {
+        "BriefDescription": "HIOP received data for an atomic request targeting system memory",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x3B",
+        "EventName": "UNC_ITC_INB_DATA_MEM.ATOMIC_ANY_FC_PART0",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_ITC_INB_DATA_MEM.ATOMIC_ANY_FC_PART0",
+        "UMask": "0x701002",
+        "Unit": "ITC"
+    },
+    {
+        "BriefDescription": "HIOP received data for a completion targeting system memory",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x3B",
+        "EventName": "UNC_ITC_INB_DATA_MEM.CPL_ALL_PARTS",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_ITC_INB_DATA_MEM.CPL_ALL_PARTS",
+        "UMask": "0x4ff003",
+        "Unit": "ITC"
+    },
+    {
         "BriefDescription": "Inbound Traffic Controller (ITC) received data for a write request targeting system memory.  Increments once per 4 bytes of data.",
         "Counter": "0,1,2,3",
         "EventCode": "0x3B",
@@ -94,6 +268,27 @@
         "PerPkg": "1",
         "PublicDescription": "UNC_ITC_INB_DATA_MEM.MWR_POSTED_PART7",
         "UMask": "0x180001",
+        "Unit": "ITC"
+    },
+    {
+        "BriefDescription": "HIOP received data for a non-posted request targeting system memory",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x3B",
+        "EventName": "UNC_ITC_INB_DATA_MEM.NON_POSTED_ALL_PARTS",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_ITC_INB_DATA_MEM.NON_POSTED_ALL_PARTS",
+        "UMask": "0x2ff003",
+        "Unit": "ITC"
+    },
+    {
+        "BriefDescription": "HIOP received data for a posted request targeting system memory.  Counts once per 4 bytes on PCIE-&gt;DRAM writes.",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x3B",
+        "EventName": "UNC_ITC_INB_DATA_MEM.POSTED_ALL_PARTS",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_ITC_INB_DATA_MEM.POSTED_ALL_PARTS",
+        "UMask": "0x1ff003",
         "Unit": "ITC"
     },
     {
@@ -294,6 +489,26 @@
         "Unit": "ITC"
     },
     {
+        "BriefDescription": "HIOP received an inbound header for a read request targeting system memory",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x38",
+        "EventName": "UNC_ITC_INB_HDR_MEM.MRD_NON_POSTED_ALL_PARTS",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_ITC_INB_HDR_MEM.MRD_NON_POSTED_ALL_PARTS",
+        "UMask": "0x2ff002",
+        "Unit": "ITC"
+    },
+    {
+        "BriefDescription": "HIOP received an inbound header for a write request targeting system memory",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x38",
+        "EventName": "UNC_ITC_INB_HDR_MEM.MWR_POSTED_ALL_PARTS",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_ITC_INB_HDR_MEM.MWR_POSTED_ALL_PARTS",
+        "UMask": "0x1ff001",
+        "Unit": "ITC"
+    },
+    {
         "BriefDescription": "UNC_ITC_SFI0_DAT_INSERTS.CPL_ALL_PARTS",
         "Counter": "0,1,2,3",
         "EventCode": "0x11",
@@ -381,6 +596,96 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x480000",
+        "Unit": "ITC"
+    },
+    {
+        "BriefDescription": "UNC_ITC_SFI0_DAT_INSERTS.NON_POSTED_ALL_PARTS",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x11",
+        "EventName": "UNC_ITC_SFI0_DAT_INSERTS.NON_POSTED_ALL_PARTS",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "UMask": "0x2ff000",
+        "Unit": "ITC"
+    },
+    {
+        "BriefDescription": "UNC_ITC_SFI0_DAT_INSERTS.POSTED_ALL_PARTS",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x11",
+        "EventName": "UNC_ITC_SFI0_DAT_INSERTS.POSTED_ALL_PARTS",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "UMask": "0x1ff000",
+        "Unit": "ITC"
+    },
+    {
+        "BriefDescription": "UNC_ITC_SFI0_HDR_INSERTS.CPL_ALL_PARTS",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x10",
+        "EventName": "UNC_ITC_SFI0_HDR_INSERTS.CPL_ALL_PARTS",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "UMask": "0x4ff000",
+        "Unit": "ITC"
+    },
+    {
+        "BriefDescription": "UNC_ITC_SFI0_HDR_INSERTS.NON_POSTED_ALL_PARTS",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x10",
+        "EventName": "UNC_ITC_SFI0_HDR_INSERTS.NON_POSTED_ALL_PARTS",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "UMask": "0x2ff000",
+        "Unit": "ITC"
+    },
+    {
+        "BriefDescription": "UNC_ITC_SFI0_HDR_INSERTS.POSTED_ALL_PARTS",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x10",
+        "EventName": "UNC_ITC_SFI0_HDR_INSERTS.POSTED_ALL_PARTS",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "UMask": "0x1ff000",
+        "Unit": "ITC"
+    },
+    {
+        "BriefDescription": "UNC_ITC_SFI1_HDR_INSERTS.CPL_ALL_PARTS",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x2C",
+        "EventName": "UNC_ITC_SFI1_HDR_INSERTS.CPL_ALL_PARTS",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "UMask": "0x4ff000",
+        "Unit": "ITC"
+    },
+    {
+        "BriefDescription": "UNC_ITC_SFI1_HDR_INSERTS.NON_POSTED_ALL_PARTS",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x2C",
+        "EventName": "UNC_ITC_SFI1_HDR_INSERTS.NON_POSTED_ALL_PARTS",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "UMask": "0x2ff000",
+        "Unit": "ITC"
+    },
+    {
+        "BriefDescription": "UNC_ITC_SFI1_HDR_INSERTS.POSTED_ALL_PARTS",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x2C",
+        "EventName": "UNC_ITC_SFI1_HDR_INSERTS.POSTED_ALL_PARTS",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "UMask": "0x1ff000",
+        "Unit": "ITC"
+    },
+    {
+        "BriefDescription": "UNC_ITC_SFI3_HDR_INSERTS.POSTED_ALL_PARTS",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x13",
+        "EventName": "UNC_ITC_SFI3_HDR_INSERTS.POSTED_ALL_PARTS",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "UMask": "0x1ff000",
         "Unit": "ITC"
     }
 ]

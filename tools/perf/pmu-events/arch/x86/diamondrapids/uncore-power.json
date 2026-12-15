@@ -1,0 +1,11 @@
+[
+    {
+        "BriefDescription": "Counts PUnit fclk clocks",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x01",
+        "EventName": "UNC_P_CLOCKTICKS",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_P_CLOCKTICKS",
+        "Unit": "PCU"
+    }
+]

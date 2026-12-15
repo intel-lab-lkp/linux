@@ -35,6 +35,16 @@
         "CountersNumGeneric": "4"
     },
     {
+        "Unit": "sbo",
+        "CountersNumFixed": "0",
+        "CountersNumGeneric": "4"
+    },
+    {
+        "Unit": "SANTA",
+        "CountersNumFixed": "0",
+        "CountersNumGeneric": "4"
+    },
+    {
         "Unit": "OTC",
         "CountersNumFixed": "0",
         "CountersNumGeneric": "4"
@@ -45,7 +55,42 @@
         "CountersNumGeneric": "4"
     },
     {
+        "Unit": "PCU",
+        "CountersNumFixed": "0",
+        "CountersNumGeneric": "4"
+    },
+    {
         "Unit": "ULA",
+        "CountersNumFixed": "0",
+        "CountersNumGeneric": "4"
+    },
+    {
+        "Unit": "SNCU",
+        "CountersNumFixed": "0",
+        "CountersNumGeneric": "4"
+    },
+    {
+        "Unit": "CNCU",
+        "CountersNumFixed": "0",
+        "CountersNumGeneric": "4"
+    },
+    {
+        "Unit": "CRS",
+        "CountersNumFixed": "0",
+        "CountersNumGeneric": "4"
+    },
+    {
+        "Unit": "CMS",
+        "CountersNumFixed": "0",
+        "CountersNumGeneric": "4"
+    },
+    {
+        "Unit": "CPC",
+        "CountersNumFixed": "0",
+        "CountersNumGeneric": "4"
+    },
+    {
+        "Unit": "DDA",
         "CountersNumFixed": "0",
         "CountersNumGeneric": "4"
     }

@@ -9,6 +9,17 @@
         "Unit": "HAMVF"
     },
     {
+        "BriefDescription": "Lookups which hit the HAMVF's IO Snoop Filter",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x1A",
+        "EventName": "UNC_HAMVF_HSF_OPERATIONS.IOCAHP_LOOKUP_HIT",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_HAMVF_HSF_OPERATIONS.IOCAHP_LOOKUP_HIT",
+        "UMask": "0x3ffff81f3e",
+        "Unit": "HAMVF"
+    },
+    {
         "BriefDescription": "Updates to HAMVF's IO Snoop Filter",
         "Counter": "0,1,2,3",
         "EventCode": "0x1A",
@@ -46,6 +57,105 @@
         "PerPkg": "1",
         "PublicDescription": "UNC_HAMVF_HSF_OPERATIONS.LOCAL_IA_UPDATE",
         "UMask": "0x3ffff80075",
+        "Unit": "HAMVF"
+    },
+    {
+        "BriefDescription": "WbMtoI with Push Target bit set in the HSF:  Often occurs when WbMtoIPush is downgraded to WbMtoI.  Indicates a line which could have been pushed to a CBB cache, but wasn't due to high system load.",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x1A",
+        "EventName": "UNC_HAMVF_HSF_OPERATIONS.WBMTOI_WITH_PUSH_TARGET_SET_HSF_HIT",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_HAMVF_HSF_OPERATIONS.WBMTOI_WITH_PUSH_TARGET_SET_HSF_HIT",
+        "UMask": "0x1080000536",
+        "Unit": "HAMVF"
+    },
+    {
+        "BriefDescription": "HAMVF transaction did not make progress due to a 2LM set match",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x35",
+        "EventName": "UNC_HAMVF_PIPE_REJECT.2LM_SET_MATCH",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_HAMVF_PIPE_REJECT.2LM_SET_MATCH",
+        "UMask": "0x1",
+        "Unit": "HAMVF"
+    },
+    {
+        "BriefDescription": "HAMVF transaction did not make progress due to a CL Valid FIFO",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x35",
+        "EventName": "UNC_HAMVF_PIPE_REJECT.CL_VALID_FIFO",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_HAMVF_PIPE_REJECT.CL_VALID_FIFO",
+        "UMask": "0x40",
+        "Unit": "HAMVF"
+    },
+    {
+        "BriefDescription": "HAMVF transaction did not make progress due to a lack of credits to memory",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x35",
+        "EventName": "UNC_HAMVF_PIPE_REJECT.CMI_CRED",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_HAMVF_PIPE_REJECT.CMI_CRED",
+        "UMask": "0x80",
+        "Unit": "HAMVF"
+    },
+    {
+        "BriefDescription": "HAMVF transaction did not make progress due to a full tracker db",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x35",
+        "EventName": "UNC_HAMVF_PIPE_REJECT.DB_FULL",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_HAMVF_PIPE_REJECT.DB_FULL",
+        "UMask": "0x10",
+        "Unit": "HAMVF"
+    },
+    {
+        "BriefDescription": "HAMVF transaction did not make progress due to a full physical address match",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x35",
+        "EventName": "UNC_HAMVF_PIPE_REJECT.FULL_PA_MATCH",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_HAMVF_PIPE_REJECT.FULL_PA_MATCH",
+        "UMask": "0x2",
+        "Unit": "HAMVF"
+    },
+    {
+        "BriefDescription": "HAMVF transaction did not make progress due to a full tracker",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x35",
+        "EventName": "UNC_HAMVF_PIPE_REJECT.TRKR_FULL",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_HAMVF_PIPE_REJECT.TRKR_FULL",
+        "UMask": "0x8",
+        "Unit": "HAMVF"
+    },
+    {
+        "BriefDescription": "HAMVF transaction did not make progress due to a victim FIFO",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x35",
+        "EventName": "UNC_HAMVF_PIPE_REJECT.VIC_FIFO",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_HAMVF_PIPE_REJECT.VIC_FIFO",
+        "UMask": "0x20",
+        "Unit": "HAMVF"
+    },
+    {
+        "BriefDescription": "HAMVF transaction did not make progress due to a victim set match",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x35",
+        "EventName": "UNC_HAMVF_PIPE_REJECT.VIC_SET_MATCH_BLOCK",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_HAMVF_PIPE_REJECT.VIC_SET_MATCH_BLOCK",
+        "UMask": "0x4",
         "Unit": "HAMVF"
     },
     {
@@ -89,6 +199,82 @@
         "Unit": "HAMVF"
     },
     {
+        "BriefDescription": "Snoops sent from HAMVF to a remote IA agent due to capacity",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x27",
+        "EventName": "UNC_HAMVF_SNOOPS_SENT.REMOTE_IACA_CAPACITY",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_HAMVF_SNOOPS_SENT.REMOTE_IACA_CAPACITY",
+        "UMask": "0x25",
+        "Unit": "HAMVF"
+    },
+    {
+        "BriefDescription": "Snoops sent from HAMVF to a remote IA agent due to another agent's snoop request",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x27",
+        "EventName": "UNC_HAMVF_SNOOPS_SENT.REMOTE_IACA_DEMAND",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_HAMVF_SNOOPS_SENT.REMOTE_IACA_DEMAND",
+        "UMask": "0x26",
+        "Unit": "HAMVF"
+    },
+    {
+        "BriefDescription": "Snoops sent from HAMVF to a remote IO agent due to capacity",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x27",
+        "EventName": "UNC_HAMVF_SNOOPS_SENT.REMOTE_IOCA_CAPACITY",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_HAMVF_SNOOPS_SENT.REMOTE_IOCA_CAPACITY",
+        "UMask": "0x29",
+        "Unit": "HAMVF"
+    },
+    {
+        "BriefDescription": "Snoops sent from HAMVF to a remote IO agent due to another agent's snoop request",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x27",
+        "EventName": "UNC_HAMVF_SNOOPS_SENT.REMOTE_IOCA_DEMAND",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_HAMVF_SNOOPS_SENT.REMOTE_IOCA_DEMAND",
+        "UMask": "0x2a",
+        "Unit": "HAMVF"
+    },
+    {
+        "BriefDescription": "HAMVF received a response to a snoop that was sent out due to snoop filter capacity",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x28",
+        "EventName": "UNC_HAMVF_SNOOP_RESP.CAPACITY",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_HAMVF_SNOOP_RESP.CAPACITY",
+        "UMask": "0x1fff01",
+        "Unit": "HAMVF"
+    },
+    {
+        "BriefDescription": "HAMVF received a response to a snoop that was sent out due to another agent's snoop request",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x28",
+        "EventName": "UNC_HAMVF_SNOOP_RESP.DEMAND",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_HAMVF_SNOOP_RESP.DEMAND",
+        "UMask": "0x1fff02",
+        "Unit": "HAMVF"
+    },
+    {
+        "BriefDescription": "All tag hits.",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x1F",
+        "EventName": "UNC_HAMVF_TAG_HIT.ALL",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_HAMVF_TAG_HIT.ALL",
+        "UMask": "0xf",
+        "Unit": "HAMVF"
+    },
+    {
         "BriefDescription": "Read operation which hits near memory",
         "Counter": "0,1,2,3",
         "EventCode": "0x1F",
@@ -119,6 +305,28 @@
         "Unit": "HAMVF"
     },
     {
+        "BriefDescription": "Write operation which resulted in a tag hit with near memory matching far memory",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x1F",
+        "EventName": "UNC_HAMVF_TAG_HIT.WRNI_CLEAN",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_HAMVF_TAG_HIT.WRNI_CLEAN",
+        "UMask": "0x4",
+        "Unit": "HAMVF"
+    },
+    {
+        "BriefDescription": "Write operation which resulted in a tag hit with near memory different than far memory.  A swap would be required to replace this line in near memory.",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x1F",
+        "EventName": "UNC_HAMVF_TAG_HIT.WRNI_DIRTY",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_HAMVF_TAG_HIT.WRNI_DIRTY",
+        "UMask": "0x8",
+        "Unit": "HAMVF"
+    },
+    {
         "BriefDescription": "Read operation which hits far memory",
         "Counter": "0,1,2,3",
         "EventCode": "0x4B",
@@ -126,6 +334,59 @@
         "PerPkg": "1",
         "PublicDescription": "UNC_HAMVF_TAG_MISS.RD",
         "UMask": "0x3",
+        "Unit": "HAMVF"
+    },
+    {
+        "BriefDescription": "All inserts into HAMVF's TrackerDB",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x23",
+        "EventName": "UNC_HAMVF_TRACKERDB_INSERTS.ALL",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_HAMVF_TRACKERDB_INSERTS.ALL",
+        "UMask": "0xf0f",
+        "Unit": "HAMVF"
+    },
+    {
+        "BriefDescription": "HAMVF tracker inserts from a core to 1LM DDR",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x34",
+        "EventName": "UNC_HAMVF_TRACKER_INSERTS.LOCAL_IACA_1LM_DDR",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_HAMVF_TRACKER_INSERTS.LOCAL_IACA_1LM_DDR",
+        "UMask": "0xffd01",
+        "Unit": "HAMVF"
+    },
+    {
+        "BriefDescription": "HAMVF tracker inserts from a core to Flat2LM",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x34",
+        "EventName": "UNC_HAMVF_TRACKER_INSERTS.LOCAL_IACA_FLAT2LM",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_HAMVF_TRACKER_INSERTS.LOCAL_IACA_FLAT2LM",
+        "UMask": "0xffd04",
+        "Unit": "HAMVF"
+    },
+    {
+        "BriefDescription": "HAMVF tracker inserts from an IO device to 1LM DDR",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x34",
+        "EventName": "UNC_HAMVF_TRACKER_INSERTS.LOCAL_IOCA_1LM_DDR",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_HAMVF_TRACKER_INSERTS.LOCAL_IOCA_1LM_DDR",
+        "UMask": "0xffe01",
+        "Unit": "HAMVF"
+    },
+    {
+        "BriefDescription": "HAMVF tracker inserts from an IO device to Flat2LM",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x34",
+        "EventName": "UNC_HAMVF_TRACKER_INSERTS.LOCAL_IOCA_FLAT2LM",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_HAMVF_TRACKER_INSERTS.LOCAL_IOCA_FLAT2LM",
+        "UMask": "0xffe04",
         "Unit": "HAMVF"
     },
     {
@@ -249,12 +510,109 @@
         "Unit": "IMC"
     },
     {
+        "BriefDescription": "No. of inserts into the RDB",
+        "Counter": "0,1,2,3,4,5,6,7",
+        "EventCode": "0x28",
+        "EventName": "UNC_M_RDB_INSERTS",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_M_RDB_INSERTS",
+        "UMask": "0xc0",
+        "Unit": "IMC"
+    },
+    {
+        "BriefDescription": "No. of inserts into the RDB",
+        "Counter": "0,1,2,3,4,5,6,7",
+        "EventCode": "0x28",
+        "EventName": "UNC_M_RDB_INSERTS.PCH0",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_M_RDB_INSERTS.PCH0",
+        "UMask": "0x40",
+        "Unit": "IMC"
+    },
+    {
+        "BriefDescription": "No. of inserts into the RDB",
+        "Counter": "0,1,2,3,4,5,6,7",
+        "EventCode": "0x28",
+        "EventName": "UNC_M_RDB_INSERTS.PCH1",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_M_RDB_INSERTS.PCH1",
+        "UMask": "0x80",
+        "Unit": "IMC"
+    },
+    {
+        "BriefDescription": "RDB occupancy count per PCH",
+        "Counter": "0,1,2,3,4,5,6,7",
+        "EventCode": "0x2B",
+        "EventName": "UNC_M_RDB_OCCUPANCY",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_M_RDB_OCCUPANCY",
+        "UMask": "0xc0",
+        "Unit": "IMC"
+    },
+    {
+        "BriefDescription": "RDB occupancy count per PCH",
+        "Counter": "0,1,2,3,4,5,6,7",
+        "EventCode": "0x2B",
+        "EventName": "UNC_M_RDB_OCCUPANCY.PCH0",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_M_RDB_OCCUPANCY.PCH0",
+        "UMask": "0x40",
+        "Unit": "IMC"
+    },
+    {
+        "BriefDescription": "RDB occupancy count per PCH",
+        "Counter": "0,1,2,3,4,5,6,7",
+        "EventCode": "0x2B",
+        "EventName": "UNC_M_RDB_OCCUPANCY.PCH1",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_M_RDB_OCCUPANCY.PCH1",
+        "UMask": "0x80",
+        "Unit": "IMC"
+    },
+    {
+        "BriefDescription": "SR_ENTER_SUCCESS_CYCLES: # of cycles channel is in self refresh. SR_ENTER_SUCCESS: Channel has successfully entered self refresh without CAP errors. SR_ENTER_PSSRACTIVE: Power State Controller starting to work on Self Refresh PCh request SR_EXIT_PSSRACTIVE: Power State Controller done exiting from a Self Refresh SR_ENTER_PSSRREQ: Power State Controller requesting Self Refresh FSM to enter Self Refresh SR_EXIT_PSSRREQ: Power State Controller requesting Self Refresh FSM to exit Self Refresh SR_LINKFATAL_CYCLES: # of cycles Power State Controller is in FATAL FSM state. Example: CAP during SREF_sx attempt.",
+        "Counter": "0,1,2,3,4,5,6,7",
+        "EventCode": "0x43",
+        "EventName": "UNC_M_SELF_REFRESH.SR_ENTER_SUCCESS",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_M_SELF_REFRESH.SR_ENTER_SUCCESS",
+        "UMask": "0x2",
+        "Unit": "IMC"
+    },
+    {
+        "BriefDescription": "SR_ENTER_SUCCESS_CYCLES: # of cycles channel is in self refresh. SR_ENTER_SUCCESS: Channel has successfully entered self refresh without CAP errors. SR_ENTER_PSSRACTIVE: Power State Controller starting to work on Self Refresh PCh request SR_EXIT_PSSRACTIVE: Power State Controller done exiting from a Self Refresh SR_ENTER_PSSRREQ: Power State Controller requesting Self Refresh FSM to enter Self Refresh SR_EXIT_PSSRREQ: Power State Controller requesting Self Refresh FSM to exit Self Refresh SR_LINKFATAL_CYCLES: # of cycles Power State Controller is in FATAL FSM state. Example: CAP during SREF_sx attempt.",
+        "Counter": "0,1,2,3,4,5,6,7",
+        "EventCode": "0x43",
+        "EventName": "UNC_M_SELF_REFRESH.SR_ENTER_SUCCESS_CYCLES",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_M_SELF_REFRESH.SR_ENTER_SUCCESS_CYCLES",
+        "UMask": "0x1",
+        "Unit": "IMC"
+    },
+    {
         "BriefDescription": "Total Read Tracker Inserts",
         "Counter": "0,1,2,3,4,5,6,7",
         "EventCode": "0xD6",
         "EventName": "UNC_M_TRKR_RD_INSERT_TYPE.ALL",
         "PerPkg": "1",
         "PublicDescription": "UNC_M_TRKR_RD_INSERT_TYPE.ALL",
+        "UMask": "0xc0",
+        "Unit": "IMC"
+    },
+    {
+        "BriefDescription": "Counts types of RD x ADDDC pri/buddy in the selected PCH. Setting a particular subgroup to all 0s treats it as dont care and ignores that criteria.",
+        "Counter": "0,1,2,3,4,5,6,7",
+        "EventCode": "0xDB",
+        "EventName": "UNC_M_TRKR_RD_ISSUE_TYPE.ALL",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_M_TRKR_RD_ISSUE_TYPE.ALL",
         "UMask": "0xc0",
         "Unit": "IMC"
     },
@@ -277,6 +635,38 @@
         "PublicDescription": "UNC_M_TRKR_WR_INSERT_TYPE.ALL",
         "UMask": "0xc0",
         "Unit": "IMC"
+    },
+    {
+        "BriefDescription": "Counts all full line writes inserted into the write tracker.",
+        "Counter": "0,1,2,3,4,5,6,7",
+        "EventCode": "0xE8",
+        "EventName": "UNC_M_TRKR_WR_INSERT_TYPE.FULL",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_M_TRKR_WR_INSERT_TYPE.FULL",
+        "UMask": "0xc1",
+        "Unit": "IMC"
+    },
+    {
+        "BriefDescription": "Counts all partial writes inserted into the write tracker.",
+        "Counter": "0,1,2,3,4,5,6,7",
+        "EventCode": "0xE8",
+        "EventName": "UNC_M_TRKR_WR_INSERT_TYPE.PARTIAL_UFILL",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_M_TRKR_WR_INSERT_TYPE.PARTIAL_UFILL",
+        "UMask": "0xc2",
+        "Unit": "IMC"
+    },
+    {
+        "BriefDescription": "Outbound Traffic Controller Clockticks",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x01",
+        "EventName": "UNC_OTC_CLOCKTICKS",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_CLOCKTICKS",
+        "Unit": "OTC"
     },
     {
         "BriefDescription": "Counts once per 64 bytes of completion data sent back to a PCIE device in response to a read targeting coherent memory.",
@@ -651,6 +1041,345 @@
         "Unit": "OTC"
     },
     {
+        "BriefDescription": "Count Enq Confined Queue Occupancy",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x21",
+        "EventName": "UNC_OTC_ENQ_CONF_OCCUPANCY",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_ENQ_CONF_OCCUPANCY",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "All Txn including P2P and Msgs",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x10",
+        "EventName": "UNC_OTC_ENQ_F2A.ALL",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_ENQ_F2A.ALL",
+        "UMask": "0x80",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count Number of NcEnq transactions",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x10",
+        "EventName": "UNC_OTC_ENQ_F2A.NC_ENQ",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_ENQ_F2A.NC_ENQ",
+        "UMask": "0x40",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count Number of NcRd transactions",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x10",
+        "EventName": "UNC_OTC_ENQ_F2A.NC_RD",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_ENQ_F2A.NC_RD",
+        "UMask": "0x10",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count Number of NcRdPtl transactions",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x10",
+        "EventName": "UNC_OTC_ENQ_F2A.NC_RD_PTL",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_ENQ_F2A.NC_RD_PTL",
+        "UMask": "0x20",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count Number of NcWr transactions",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x10",
+        "EventName": "UNC_OTC_ENQ_F2A.NC_WR",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_ENQ_F2A.NC_WR",
+        "UMask": "0x1",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count Number of NcWrPtl transactions",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x10",
+        "EventName": "UNC_OTC_ENQ_F2A.NC_WR_PTL",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_ENQ_F2A.NC_WR_PTL",
+        "UMask": "0x2",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count Number of WcWr transactions",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x10",
+        "EventName": "UNC_OTC_ENQ_F2A.WC_WR",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_ENQ_F2A.WC_WR",
+        "UMask": "0x4",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count Number of WcWrPtl transactions",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x10",
+        "EventName": "UNC_OTC_ENQ_F2A.WC_WR_PTL",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_ENQ_F2A.WC_WR_PTL",
+        "UMask": "0x8",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count Enq Queue Occupancy",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x20",
+        "EventName": "UNC_OTC_ENQ_F2A_OCCUPANCY",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_ENQ_F2A_OCCUPANCY",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "P2P Completions",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x09",
+        "EventName": "UNC_OTC_ENQ_F2A_P2P.P2P_CPL",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_ENQ_F2A_P2P.P2P_CPL",
+        "UMask": "0x4",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Local P2P Reads",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x09",
+        "EventName": "UNC_OTC_ENQ_F2A_P2P.READS_LOCAL",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_ENQ_F2A_P2P.READS_LOCAL",
+        "UMask": "0x2",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Local P2P Writes",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x09",
+        "EventName": "UNC_OTC_ENQ_F2A_P2P.WRITES_LOCAL",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_ENQ_F2A_P2P.WRITES_LOCAL",
+        "UMask": "0x1",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count Post-Decode Queue Occupancy",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x22",
+        "EventName": "UNC_OTC_ENQ_POST_DECODE_OCCUPANCY",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_ENQ_POST_DECODE_OCCUPANCY",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "HIOP sent outbound data for a posted write P2P packet",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x2E",
+        "EventName": "UNC_OTC_OUTB_DATA_P2P.MWR_POSTED_ALL_PARTS",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_OUTB_DATA_P2P.MWR_POSTED_ALL_PARTS",
+        "UMask": "0x1ff001",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "HIOP sent outbound data for a posted write P2P packet",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x2E",
+        "EventName": "UNC_OTC_OUTB_DATA_P2P.MWR_POSTED_PART0",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_OUTB_DATA_P2P.MWR_POSTED_PART0",
+        "UMask": "0x101001",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "HIOP sent outbound data for a posted write P2P packet",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x2E",
+        "EventName": "UNC_OTC_OUTB_DATA_P2P.MWR_POSTED_PART1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_OUTB_DATA_P2P.MWR_POSTED_PART1",
+        "UMask": "0x102001",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "HIOP sent outbound data for a posted write P2P packet",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x2E",
+        "EventName": "UNC_OTC_OUTB_DATA_P2P.MWR_POSTED_PART2",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_OUTB_DATA_P2P.MWR_POSTED_PART2",
+        "UMask": "0x104001",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "HIOP sent outbound data for a posted write P2P packet",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x2E",
+        "EventName": "UNC_OTC_OUTB_DATA_P2P.MWR_POSTED_PART3",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_OUTB_DATA_P2P.MWR_POSTED_PART3",
+        "UMask": "0x108001",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "HIOP sent outbound data for a posted write P2P packet",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x2E",
+        "EventName": "UNC_OTC_OUTB_DATA_P2P.MWR_POSTED_PART4",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_OUTB_DATA_P2P.MWR_POSTED_PART4",
+        "UMask": "0x110001",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "HIOP sent outbound data for a posted write P2P packet",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x2E",
+        "EventName": "UNC_OTC_OUTB_DATA_P2P.MWR_POSTED_PART5",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_OUTB_DATA_P2P.MWR_POSTED_PART5",
+        "UMask": "0x120001",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "HIOP sent outbound data for a posted write P2P packet",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x2E",
+        "EventName": "UNC_OTC_OUTB_DATA_P2P.MWR_POSTED_PART6",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_OUTB_DATA_P2P.MWR_POSTED_PART6",
+        "UMask": "0x140001",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "HIOP sent outbound data for a posted write P2P packet",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x2E",
+        "EventName": "UNC_OTC_OUTB_DATA_P2P.MWR_POSTED_PART7",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_OUTB_DATA_P2P.MWR_POSTED_PART7",
+        "UMask": "0x180001",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "HIOP sent outbound data for a UXI-initiated (core-initiated) write request",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x30",
+        "EventName": "UNC_OTC_OUTB_DATA_UXIREQ.MWR_POSTED_ALL_PARTS",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_OUTB_DATA_UXIREQ.MWR_POSTED_ALL_PARTS",
+        "UMask": "0x1ff002",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "HIOP sent outbound data for a UXI-initiated (core-initiated) write request",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x30",
+        "EventName": "UNC_OTC_OUTB_DATA_UXIREQ.MWR_POSTED_PART0",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_OUTB_DATA_UXIREQ.MWR_POSTED_PART0",
+        "UMask": "0x101002",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "HIOP sent outbound data for a UXI-initiated (core-initiated) write request",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x30",
+        "EventName": "UNC_OTC_OUTB_DATA_UXIREQ.MWR_POSTED_PART1",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_OUTB_DATA_UXIREQ.MWR_POSTED_PART1",
+        "UMask": "0x102002",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "HIOP sent outbound data for a UXI-initiated (core-initiated) write request",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x30",
+        "EventName": "UNC_OTC_OUTB_DATA_UXIREQ.MWR_POSTED_PART2",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_OUTB_DATA_UXIREQ.MWR_POSTED_PART2",
+        "UMask": "0x104002",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "HIOP sent outbound data for a UXI-initiated (core-initiated) write request",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x30",
+        "EventName": "UNC_OTC_OUTB_DATA_UXIREQ.MWR_POSTED_PART3",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_OUTB_DATA_UXIREQ.MWR_POSTED_PART3",
+        "UMask": "0x108002",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "HIOP sent outbound data for a UXI-initiated (core-initiated) write request",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x30",
+        "EventName": "UNC_OTC_OUTB_DATA_UXIREQ.MWR_POSTED_PART4",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_OUTB_DATA_UXIREQ.MWR_POSTED_PART4",
+        "UMask": "0x110002",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "HIOP sent outbound data for a UXI-initiated (core-initiated) write request",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x30",
+        "EventName": "UNC_OTC_OUTB_DATA_UXIREQ.MWR_POSTED_PART5",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_OUTB_DATA_UXIREQ.MWR_POSTED_PART5",
+        "UMask": "0x120002",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "HIOP sent outbound data for a UXI-initiated (core-initiated) write request",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x30",
+        "EventName": "UNC_OTC_OUTB_DATA_UXIREQ.MWR_POSTED_PART6",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_OUTB_DATA_UXIREQ.MWR_POSTED_PART6",
+        "UMask": "0x140002",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "HIOP sent outbound data for a UXI-initiated (core-initiated) write request",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x30",
+        "EventName": "UNC_OTC_OUTB_DATA_UXIREQ.MWR_POSTED_PART7",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_OUTB_DATA_UXIREQ.MWR_POSTED_PART7",
+        "UMask": "0x180002",
+        "Unit": "OTC"
+    },
+    {
         "BriefDescription": "HIOP sent an outbound header for a posted write P2P packet",
         "Counter": "0,1,2,3",
         "EventCode": "0x2B",
@@ -736,6 +1465,17 @@
         "PerPkg": "1",
         "PublicDescription": "UNC_OTC_OUTB_HDR_P2P.MWR_POSTED_PART7",
         "UMask": "0x180001",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "HIOP sent the header for a non-posted UXI-initiated (core-initiated) MRD request",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x2A",
+        "EventName": "UNC_OTC_OUTB_HDR_UXIREQ.CPL_ALL_PARTS",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_OUTB_HDR_UXIREQ.CPL_ALL_PARTS",
+        "UMask": "0x4ff0ff",
         "Unit": "OTC"
     },
     {
@@ -934,6 +1674,421 @@
         "PerPkg": "1",
         "PublicDescription": "UNC_OTC_OUTB_HDR_UXIREQ.MWR_POSTED_PART7",
         "UMask": "0x180002",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Outbound Completion Buffer Inserts for All Parts",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x1C",
+        "EventName": "UNC_OTC_OUTPUT_BUFFER.CPL_ALL_PARTS",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_OUTPUT_BUFFER.CPL_ALL_PARTS",
+        "UMask": "0x4ff000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Outbound Non-Posted Buffer Inserts for All Parts",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x1C",
+        "EventName": "UNC_OTC_OUTPUT_BUFFER.NON_POSTED_ALL_PARTS",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_OUTPUT_BUFFER.NON_POSTED_ALL_PARTS",
+        "UMask": "0x2ff000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Outbound Posted Buffer Inserts for All Parts",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x1C",
+        "EventName": "UNC_OTC_OUTPUT_BUFFER.POSTED_ALL_PARTS",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_OUTPUT_BUFFER.POSTED_ALL_PARTS",
+        "UMask": "0x1ff000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count Out Buffer Occupancy",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x28",
+        "EventName": "UNC_OTC_OUTPUT_BUFFER_OCCUPANCY.CPL_PART0",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_OUTPUT_BUFFER_OCCUPANCY.CPL_PART0",
+        "UMask": "0x401000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count Out Buffer Occupancy",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x28",
+        "EventName": "UNC_OTC_OUTPUT_BUFFER_OCCUPANCY.CPL_PART1",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_OUTPUT_BUFFER_OCCUPANCY.CPL_PART1",
+        "UMask": "0x402000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count Out Buffer Occupancy",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x28",
+        "EventName": "UNC_OTC_OUTPUT_BUFFER_OCCUPANCY.CPL_PART2",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_OUTPUT_BUFFER_OCCUPANCY.CPL_PART2",
+        "UMask": "0x404000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count Out Buffer Occupancy",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x28",
+        "EventName": "UNC_OTC_OUTPUT_BUFFER_OCCUPANCY.CPL_PART3",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_OUTPUT_BUFFER_OCCUPANCY.CPL_PART3",
+        "UMask": "0x408000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count Out Buffer Occupancy",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x28",
+        "EventName": "UNC_OTC_OUTPUT_BUFFER_OCCUPANCY.CPL_PART4",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_OUTPUT_BUFFER_OCCUPANCY.CPL_PART4",
+        "UMask": "0x410000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count Out Buffer Occupancy",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x28",
+        "EventName": "UNC_OTC_OUTPUT_BUFFER_OCCUPANCY.CPL_PART5",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_OUTPUT_BUFFER_OCCUPANCY.CPL_PART5",
+        "UMask": "0x420000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count Out Buffer Occupancy",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x28",
+        "EventName": "UNC_OTC_OUTPUT_BUFFER_OCCUPANCY.CPL_PART6",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_OUTPUT_BUFFER_OCCUPANCY.CPL_PART6",
+        "UMask": "0x440000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count Out Buffer Occupancy",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x28",
+        "EventName": "UNC_OTC_OUTPUT_BUFFER_OCCUPANCY.CPL_PART7",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_OUTPUT_BUFFER_OCCUPANCY.CPL_PART7",
+        "UMask": "0x480000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Completion data for all parts",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x17",
+        "EventName": "UNC_OTC_P2P_DATA.CPL_ALL_PARTS",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_P2P_DATA.CPL_ALL_PARTS",
+        "UMask": "0x4ff000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Non-posted data for All Parts",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x17",
+        "EventName": "UNC_OTC_P2P_DATA.NON_POSTED_ALL_PARTS",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_P2P_DATA.NON_POSTED_ALL_PARTS",
+        "UMask": "0x2ff000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Posted data for All Parts",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x17",
+        "EventName": "UNC_OTC_P2P_DATA.POSTED_ALL_PARTS",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_P2P_DATA.POSTED_ALL_PARTS",
+        "UMask": "0x1ff000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count P2p Header Buffer Occupancy",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x27",
+        "EventName": "UNC_OTC_P2P_DATA_OCCUPANCY.CPL_PART0",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_P2P_DATA_OCCUPANCY.CPL_PART0",
+        "UMask": "0x401000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count P2p Header Buffer Occupancy",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x27",
+        "EventName": "UNC_OTC_P2P_DATA_OCCUPANCY.CPL_PART1",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_P2P_DATA_OCCUPANCY.CPL_PART1",
+        "UMask": "0x402000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count P2p Header Buffer Occupancy",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x27",
+        "EventName": "UNC_OTC_P2P_DATA_OCCUPANCY.CPL_PART2",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_P2P_DATA_OCCUPANCY.CPL_PART2",
+        "UMask": "0x404000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count P2p Header Buffer Occupancy",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x27",
+        "EventName": "UNC_OTC_P2P_DATA_OCCUPANCY.CPL_PART3",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_P2P_DATA_OCCUPANCY.CPL_PART3",
+        "UMask": "0x408000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count P2p Header Buffer Occupancy",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x27",
+        "EventName": "UNC_OTC_P2P_DATA_OCCUPANCY.CPL_PART4",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_P2P_DATA_OCCUPANCY.CPL_PART4",
+        "UMask": "0x410000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count P2p Header Buffer Occupancy",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x27",
+        "EventName": "UNC_OTC_P2P_DATA_OCCUPANCY.CPL_PART5",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_P2P_DATA_OCCUPANCY.CPL_PART5",
+        "UMask": "0x420000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count P2p Header Buffer Occupancy",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x27",
+        "EventName": "UNC_OTC_P2P_DATA_OCCUPANCY.CPL_PART6",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_P2P_DATA_OCCUPANCY.CPL_PART6",
+        "UMask": "0x440000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count P2p Header Buffer Occupancy",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x27",
+        "EventName": "UNC_OTC_P2P_DATA_OCCUPANCY.CPL_PART7",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_P2P_DATA_OCCUPANCY.CPL_PART7",
+        "UMask": "0x480000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count P2p Header Buffer Occupancy",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x27",
+        "EventName": "UNC_OTC_P2P_DATA_OCCUPANCY.NON_POSTED_PART0",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_P2P_DATA_OCCUPANCY.NON_POSTED_PART0",
+        "UMask": "0x201000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count P2p Header Buffer Occupancy",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x27",
+        "EventName": "UNC_OTC_P2P_DATA_OCCUPANCY.POSTED_PART0",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_P2P_DATA_OCCUPANCY.POSTED_PART0",
+        "UMask": "0x101000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Completion headers for all parts",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x16",
+        "EventName": "UNC_OTC_P2P_HDR.CPL_ALL_PARTS",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_P2P_HDR.CPL_ALL_PARTS",
+        "UMask": "0x4ff000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Non-posted headers for All Parts",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x16",
+        "EventName": "UNC_OTC_P2P_HDR.NON_POSTED_ALL_PARTS",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_P2P_HDR.NON_POSTED_ALL_PARTS",
+        "UMask": "0x2ff000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Posted headers for All Parts",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x16",
+        "EventName": "UNC_OTC_P2P_HDR.POSTED_ALL_PARTS",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_P2P_HDR.POSTED_ALL_PARTS",
+        "UMask": "0x1ff000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Posted headers for Part0",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x16",
+        "EventName": "UNC_OTC_P2P_HDR.POSTED_PART0",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_P2P_HDR.POSTED_PART0",
+        "UMask": "0x101000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count P2p Header Buffer Occupancy",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x26",
+        "EventName": "UNC_OTC_P2P_HDR_OCCUPANCY.CPL_PART0",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_P2P_HDR_OCCUPANCY.CPL_PART0",
+        "UMask": "0x401000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count P2p Header Buffer Occupancy",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x26",
+        "EventName": "UNC_OTC_P2P_HDR_OCCUPANCY.CPL_PART1",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_P2P_HDR_OCCUPANCY.CPL_PART1",
+        "UMask": "0x402000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count P2p Header Buffer Occupancy",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x26",
+        "EventName": "UNC_OTC_P2P_HDR_OCCUPANCY.CPL_PART2",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_P2P_HDR_OCCUPANCY.CPL_PART2",
+        "UMask": "0x404000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count P2p Header Buffer Occupancy",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x26",
+        "EventName": "UNC_OTC_P2P_HDR_OCCUPANCY.CPL_PART3",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_P2P_HDR_OCCUPANCY.CPL_PART3",
+        "UMask": "0x408000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count P2p Header Buffer Occupancy",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x26",
+        "EventName": "UNC_OTC_P2P_HDR_OCCUPANCY.CPL_PART4",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_P2P_HDR_OCCUPANCY.CPL_PART4",
+        "UMask": "0x410000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count P2p Header Buffer Occupancy",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x26",
+        "EventName": "UNC_OTC_P2P_HDR_OCCUPANCY.CPL_PART5",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_P2P_HDR_OCCUPANCY.CPL_PART5",
+        "UMask": "0x420000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count P2p Header Buffer Occupancy",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x26",
+        "EventName": "UNC_OTC_P2P_HDR_OCCUPANCY.CPL_PART6",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_P2P_HDR_OCCUPANCY.CPL_PART6",
+        "UMask": "0x440000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count P2p Header Buffer Occupancy",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x26",
+        "EventName": "UNC_OTC_P2P_HDR_OCCUPANCY.CPL_PART7",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_P2P_HDR_OCCUPANCY.CPL_PART7",
+        "UMask": "0x480000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count P2p Header Buffer Occupancy",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x26",
+        "EventName": "UNC_OTC_P2P_HDR_OCCUPANCY.NON_POSTED_PART0",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_P2P_HDR_OCCUPANCY.NON_POSTED_PART0",
+        "UMask": "0x201000",
+        "Unit": "OTC"
+    },
+    {
+        "BriefDescription": "Count P2p Header Buffer Occupancy",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x26",
+        "EventName": "UNC_OTC_P2P_HDR_OCCUPANCY.POSTED_PART0",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_OTC_P2P_HDR_OCCUPANCY.POSTED_PART0",
+        "UMask": "0x101000",
         "Unit": "OTC"
     }
 ]
