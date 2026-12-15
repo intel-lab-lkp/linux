@@ -33,6 +33,7 @@ static DEFINE_MUTEX(btrace_mutex);
 struct trace_bprintk_fmt {
 	struct list_head list;
 	const char *fmt;
+	bool tracepoint_str;
 };
 
 static inline struct trace_bprintk_fmt *lookup_format(const char *fmt)
@@ -73,13 +74,47 @@ void hold_module_trace_bprintk_format(const char **start, const char **end)
 		if (tb_fmt) {
 			fmt = kstrdup(*iter, GFP_KERNEL);
 			if (fmt) {
-				list_add_tail(&tb_fmt->list, &trace_bprintk_fmt_list);
 				tb_fmt->fmt = fmt;
+				tb_fmt->tracepoint_str = false;
+				list_add_tail(&tb_fmt->list, &trace_bprintk_fmt_list);
 			} else
 				kfree(tb_fmt);
 		}
 		*iter = fmt;
 
+	}
+	mutex_unlock(&btrace_mutex);
+}
+
+static void hold_module_tracepoint_str(const char **start, const char **end)
+{
+	const char **iter;
+	char *str;
+
+	mutex_lock(&btrace_mutex);
+	for (iter = start; iter < end; iter++) {
+		struct trace_bprintk_fmt *tb_fmt = lookup_format(*iter);
+
+		if (tb_fmt) {
+			if (!IS_ERR(tb_fmt)) {
+				tb_fmt->tracepoint_str = true;
+				*iter = tb_fmt->fmt;
+			}
+			continue;
+		}
+
+		str = NULL;
+		tb_fmt = kmalloc_obj(*tb_fmt);
+		if (tb_fmt) {
+			str = kstrdup(*iter, GFP_KERNEL);
+			if (str) {
+				tb_fmt->fmt = str;
+				tb_fmt->tracepoint_str = true;
+				list_add_tail(&tb_fmt->list, &trace_bprintk_fmt_list);
+			} else
+				kfree(tb_fmt);
+		}
+		*iter = str;
 	}
 	mutex_unlock(&btrace_mutex);
 }
@@ -94,6 +129,13 @@ static int module_trace_bprintk_format_notify(struct notifier_block *self,
 
 		if (val == MODULE_STATE_COMING)
 			hold_module_trace_bprintk_format(start, end);
+	}
+	if (mod->num_tracepoint_str) {
+		const char **start = mod->tracepoint_str_start;
+		const char **end = start + mod->num_tracepoint_str;
+
+		if (val == MODULE_STATE_COMING)
+			hold_module_tracepoint_str(start, end);
 	}
 	return NOTIFY_OK;
 }
@@ -259,7 +301,24 @@ bool trace_is_tracepoint_string(const char *str)
 		if (str == *ptr)
 			return true;
 	}
+#ifdef CONFIG_MODULES
+	{
+		struct trace_bprintk_fmt *p;
+		bool found = false;
+
+		mutex_lock(&btrace_mutex);
+		list_for_each_entry(p, &trace_bprintk_fmt_list, list) {
+			if (p->tracepoint_str && str == p->fmt) {
+				found = true;
+				break;
+			}
+		}
+		mutex_unlock(&btrace_mutex);
+		return found;
+	}
+#else
 	return false;
+#endif
 }
 
 static const char **find_next(void *v, loff_t *pos)
