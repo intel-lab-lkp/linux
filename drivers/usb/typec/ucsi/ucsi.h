@@ -63,7 +63,9 @@ struct dentry;
  * struct ucsi_operations - UCSI I/O operations
  * @read_version: Read implemented UCSI version
  * @read_cci: Read CCI register
- * @poll_cci: Read CCI register while polling with notifications disabled
+ * @poll_cci: Read CCI register, forcing a sync with the PPM. Used while
+ *	      polling with notifications disabled, and to check for a command
+ *	      completion whose notification was not delivered
  * @read_message_in: Read message data from UCSI
  * @write_message_out: Write message data to UCSI
  * @sync_control: Blocking control operation

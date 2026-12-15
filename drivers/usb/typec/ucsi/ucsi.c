@@ -92,8 +92,15 @@ int ucsi_sync_control_common(struct ucsi *ucsi, u64 command, u32 *cci,
 		goto out_clear_bit;
 
 	if (!wait_for_completion_timeout(&ucsi->complete,
-					 msecs_to_jiffies(UCSI_TIMEOUT_MS)))
-		ret = -ETIMEDOUT;
+					 msecs_to_jiffies(UCSI_TIMEOUT_MS))) {
+		u32 polled_cci;
+
+		if (!ucsi->ops->poll_cci(ucsi, &polled_cci))
+			ucsi_notify_common(ucsi, polled_cci);
+
+		if (test_bit(ack ? ACK_PENDING : COMMAND_PENDING, &ucsi->flags))
+			ret = -ETIMEDOUT;
+	}
 
 out_clear_bit:
 	if (ack)
