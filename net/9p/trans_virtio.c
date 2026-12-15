@@ -136,7 +136,7 @@ static void req_done(struct virtqueue *vq)
 	p9_debug(P9_DEBUG_TRANS, ": request done\n");
 
 	spin_lock_irqsave(&chan->lock, flags);
-	while ((req = virtqueue_get_buf(chan->vq, &len)) != NULL) {
+	while ((req = virtqueue_get_buf(vq, &len)) != NULL) {
 		if (!chan->ring_bufs_avail) {
 			chan->ring_bufs_avail = 1;
 			need_wakeup = true;
@@ -614,6 +614,8 @@ static int p9_virtio_probe(struct virtio_device *vdev)
 	}
 
 	chan->vdev = vdev;
+	vdev->priv = chan;
+	spin_lock_init(&chan->lock);
 
 	/* We expect one virtqueue, for requests. */
 	chan->vq = virtio_find_single_vq(vdev, req_done, "requests");
@@ -621,8 +623,6 @@ static int p9_virtio_probe(struct virtio_device *vdev)
 		err = PTR_ERR(chan->vq);
 		goto out_free_chan;
 	}
-	chan->vq->vdev->priv = chan;
-	spin_lock_init(&chan->lock);
 
 	sg_init_table(chan->sg, VIRTQUEUE_NUM);
 
