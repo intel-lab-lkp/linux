@@ -655,6 +655,10 @@ static int radeon_cs_ib_fill(struct radeon_device *rdev, struct radeon_cs_parser
 		}
 	}
 	ib_chunk = parser->chunk_ib;
+	if (ib_chunk->length_dw > RADEON_IB_POOL_SIZE * 64 * 1024 / 4) {
+		DRM_ERROR("cs IB too big: %u\n", ib_chunk->length_dw);
+		return -EINVAL;
+	}
 
 	r =  radeon_ib_get(rdev, parser->ring, &parser->ib,
 			   vm, ib_chunk->length_dw * 4);
