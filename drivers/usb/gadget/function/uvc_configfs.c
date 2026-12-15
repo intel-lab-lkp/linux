@@ -1190,6 +1190,7 @@ static int uvcg_extension_allow_link(struct config_item *src, struct config_item
 	struct config_item *gadget_item;
 	struct gadget_string *string;
 	struct config_item *strings;
+	struct f_uvc_opts *opts;
 	int ret = 0;
 
 	mutex_lock(su_mutex); /* for navigating configfs hierarchy */
@@ -1203,7 +1204,15 @@ static int uvcg_extension_allow_link(struct config_item *src, struct config_item
 	}
 
 	string = to_gadget_string(tgt);
-	xu->string_descriptor_index = string->usb_string.id;
+	opts = to_f_uvc_opts(src->ci_parent->ci_parent->ci_parent);
+	/* Keep the target alive while the configfs link exists. */
+	ret = configfs_depend_item_unlocked(src->ci_group->cg_subsys, tgt);
+	if (ret)
+		goto put_strings;
+
+	mutex_lock(&opts->lock);
+	xu->string = string;
+	mutex_unlock(&opts->lock);
 
 put_strings:
 	config_item_put(strings);
@@ -1226,9 +1235,10 @@ static void uvcg_extension_drop_link(struct config_item *src, struct config_item
 
 	mutex_lock(&opts->lock);
 
-	xu->string_descriptor_index = 0;
+	xu->string = NULL;
 
 	mutex_unlock(&opts->lock);
+	configfs_undepend_item_unlocked(tgt);
 
 	mutex_unlock(su_mutex);
 }
@@ -3672,18 +3682,27 @@ static int uvc_func_allow_link(struct config_item *src, struct config_item *tgt)
 	}
 
 	string = to_gadget_string(tgt);
+	if (strcmp(tgt->ci_name, "iad_desc") &&
+	    strcmp(tgt->ci_name, "vs0_desc") &&
+	    strcmp(tgt->ci_name, "vs1_desc")) {
+		ret = -EINVAL;
+		goto put_strings;
+	}
+
+	/* Keep the target alive while the configfs link exists. */
+	ret = configfs_depend_item_unlocked(src->ci_group->cg_subsys, tgt);
+	if (ret)
+		goto put_strings;
 
 	opts = to_f_uvc_opts(src);
 	mutex_lock(&opts->lock);
 
 	if (!strcmp(tgt->ci_name, "iad_desc"))
-		opts->iad_index = string->usb_string.id;
+		opts->iad_string = string;
 	else if (!strcmp(tgt->ci_name, "vs0_desc"))
-		opts->vs0_index = string->usb_string.id;
-	else if (!strcmp(tgt->ci_name, "vs1_desc"))
-		opts->vs1_index = string->usb_string.id;
+		opts->vs0_string = string;
 	else
-		ret = -EINVAL;
+		opts->vs1_string = string;
 
 	mutex_unlock(&opts->lock);
 
@@ -3702,13 +3721,14 @@ static void uvc_func_drop_link(struct config_item *src, struct config_item *tgt)
 	mutex_lock(&opts->lock);
 
 	if (!strcmp(tgt->ci_name, "iad_desc"))
-		opts->iad_index = 0;
+		opts->iad_string = NULL;
 	else if (!strcmp(tgt->ci_name, "vs0_desc"))
-		opts->vs0_index = 0;
+		opts->vs0_string = NULL;
 	else if (!strcmp(tgt->ci_name, "vs1_desc"))
-		opts->vs1_index = 0;
+		opts->vs1_string = NULL;
 
 	mutex_unlock(&opts->lock);
+	configfs_undepend_item_unlocked(tgt);
 }
 
 static const struct configfs_item_operations uvc_func_item_ops = {

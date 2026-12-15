@@ -783,8 +783,8 @@ uvc_function_bind(struct usb_configuration *c, struct usb_function *f)
 	 * have one pick up the ID.
 	 */
 	list_for_each_entry(xu, &opts->extension_units, list)
-		if (xu->string_descriptor_index)
-			xu->desc.iExtension = cdev->usb_strings[xu->string_descriptor_index].id;
+		xu->desc.iExtension = xu->string ?
+			cdev->usb_strings[xu->string->usb_string.id].id : 0;
 
 	/*
 	 * We attach the hard-coded defaults incase the user does not provide
@@ -798,14 +798,15 @@ uvc_function_bind(struct usb_configuration *c, struct usb_function *f)
 		goto error_unlock;
 	}
 
-	uvc_iad.iFunction = opts->iad_index ? cdev->usb_strings[opts->iad_index].id :
+	uvc_iad.iFunction = opts->iad_string ?
+			    cdev->usb_strings[opts->iad_string->usb_string.id].id :
 			    us[UVC_STRING_CONTROL_IDX].id;
-	uvc_streaming_intf_alt0.iInterface = opts->vs0_index ?
-					     cdev->usb_strings[opts->vs0_index].id :
-					     us[UVC_STRING_STREAMING_IDX].id;
-	uvc_streaming_intf_alt1.iInterface = opts->vs1_index ?
-					     cdev->usb_strings[opts->vs1_index].id :
-					     us[UVC_STRING_STREAMING_IDX].id;
+	uvc_streaming_intf_alt0.iInterface = opts->vs0_string ?
+			cdev->usb_strings[opts->vs0_string->usb_string.id].id :
+			us[UVC_STRING_STREAMING_IDX].id;
+	uvc_streaming_intf_alt1.iInterface = opts->vs1_string ?
+			cdev->usb_strings[opts->vs1_string->usb_string.id].id :
+			us[UVC_STRING_STREAMING_IDX].id;
 
 	/* Allocate interface IDs. */
 	if ((ret = usb_interface_id(c, f)) < 0)
