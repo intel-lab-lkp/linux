@@ -9289,6 +9289,12 @@ int btrfs_prealloc_file_range(struct inode *inode, int mode,
 		btrfs_dec_block_group_reservations(fs_info, ins.objectid);
 		if (IS_ERR(trans)) {
 			ret = PTR_ERR(trans);
+			/*
+			 * Part of the range may have been replaced in a previous
+			 * transaction, with its extent maps dropped and no new
+			 * one added, which a fast fsync would miss.
+			 */
+			btrfs_set_inode_full_sync(BTRFS_I(inode));
 			btrfs_free_reserved_extent(fs_info, ins.objectid,
 						   ins.offset, false);
 			break;
