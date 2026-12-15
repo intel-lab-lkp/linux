@@ -356,8 +356,12 @@ Flow director filters on each port must have the same input set". You may
 program multiple filters with the same fields, using different values, but on
 one port you may not program two tcp4 filters with different matching fields.
 
-The ice driver does not support matching on a subportion of a field, thus
-partial mask fields are not supported.
+Partial masks (matching on a subportion of a field) are supported only on
+devices with ACL support, and only for the src-ip and dst-ip fields of tcp4,
+udp4, sctp4 and ip4 filters and for the src-port and dst-port fields of
+tcp4, udp4 and sctp4 filters. Such filters are offloaded to the ACL block.
+Partial masks on other flow types or fields, or when ACL is unavailable, are
+not supported.
 
 
 Flex Byte Flow Director Filters

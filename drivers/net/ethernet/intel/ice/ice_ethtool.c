@@ -3131,8 +3131,9 @@ ice_get_rxnfc(struct net_device *netdev, struct ethtool_rxnfc *cmd,
 	switch (cmd->cmd) {
 	case ETHTOOL_GRXCLSRLCNT:
 		cmd->rule_cnt = hw->ntuple_active_fltr_cnt;
-		/* report max rule count */
-		cmd->data = ice_ntuple_get_max_fltr_cnt(hw);
+		mutex_lock(&hw->fdir_fltr_lock);
+		cmd->data = ice_ntuple_get_tbl_size(hw);
+		mutex_unlock(&hw->fdir_fltr_lock);
 		ret = 0;
 		break;
 	case ETHTOOL_GRXCLSRULE:
