@@ -3867,6 +3867,42 @@ static void icl_read_luts(struct intel_crtc_state *crtc_state)
 	}
 }
 
+static u16 ctm_to_csc_coeff(u64 input)
+{
+	u64 abs_coeff = ((1ULL << 63) - 1) & input;
+	u16 coeff = 0;
+
+	/*
+	 * Clamp input value to min/max supported by
+	 * hardware.
+	 */
+	abs_coeff = clamp_val(abs_coeff, 0, CTM_COEFF_4_0 - 1);
+
+	/* sign bit */
+	if (CTM_COEFF_NEGATIVE(input))
+		coeff |= 1 << 15;
+
+	if (abs_coeff < CTM_COEFF_0_125)
+		coeff |= (3 << 12) |
+			  ILK_CSC_COEFF_FP(abs_coeff, 12);
+	else if (abs_coeff < CTM_COEFF_0_25)
+		coeff |= (2 << 12) |
+			  ILK_CSC_COEFF_FP(abs_coeff, 11);
+	else if (abs_coeff < CTM_COEFF_0_5)
+		coeff |= (1 << 12) |
+			  ILK_CSC_COEFF_FP(abs_coeff, 10);
+	else if (abs_coeff < CTM_COEFF_1_0)
+		coeff |= ILK_CSC_COEFF_FP(abs_coeff, 9);
+	else if (abs_coeff < CTM_COEFF_2_0)
+		coeff |= (7 << 12) |
+			  ILK_CSC_COEFF_FP(abs_coeff, 8);
+	else
+		coeff |= (6 << 12) |
+			  ILK_CSC_COEFF_FP(abs_coeff, 7);
+
+	return coeff;
+}
+
 static void
 xelpd_load_plane_csc_matrix(struct intel_dsb *dsb,
 			    const struct intel_plane_state *plane_state)
@@ -3892,35 +3928,7 @@ xelpd_load_plane_csc_matrix(struct intel_dsb *dsb,
 	 * hardware.
 	 */
 	for (i = 0, j = 0; i < ARRAY_SIZE(coeffs); i++) {
-		u64 abs_coeff = ((1ULL << 63) - 1) & input[j];
-
-		/*
-		 * Clamp input value to min/max supported by
-		 * hardware.
-		 */
-		abs_coeff = clamp_val(abs_coeff, 0, CTM_COEFF_4_0 - 1);
-
-		/* sign bit */
-		if (CTM_COEFF_NEGATIVE(input[j]))
-			coeffs[i] |= 1 << 15;
-
-		if (abs_coeff < CTM_COEFF_0_125)
-			coeffs[i] |= (3 << 12) |
-				      ILK_CSC_COEFF_FP(abs_coeff, 12);
-		else if (abs_coeff < CTM_COEFF_0_25)
-			coeffs[i] |= (2 << 12) |
-				      ILK_CSC_COEFF_FP(abs_coeff, 11);
-		else if (abs_coeff < CTM_COEFF_0_5)
-			coeffs[i] |= (1 << 12) |
-				      ILK_CSC_COEFF_FP(abs_coeff, 10);
-		else if (abs_coeff < CTM_COEFF_1_0)
-			coeffs[i] |= ILK_CSC_COEFF_FP(abs_coeff, 9);
-		else if (abs_coeff < CTM_COEFF_2_0)
-			coeffs[i] |= (7 << 12) |
-				      ILK_CSC_COEFF_FP(abs_coeff, 8);
-		else
-			coeffs[i] |= (6 << 12) |
-				      ILK_CSC_COEFF_FP(abs_coeff, 7);
+		coeffs[i] = ctm_to_csc_coeff(input[j]);
 
 		/* Skip postoffs */
 		if (!((j + 2) % 4))
