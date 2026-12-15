@@ -13,6 +13,7 @@
 #include <linux/uaccess.h>
 #include <linux/skbuff.h>
 #include <linux/netdevice.h>
+#include <linux/sched.h>
 #include <linux/lwtunnel.h>
 #include <linux/in.h>
 #include <linux/init.h>
@@ -438,7 +439,8 @@ int lwtunnel_input(struct sk_buff *skb)
 
 	DEBUG_NET_WARN_ON_ONCE(!in_softirq());
 
-	if (dev_xmit_recursion()) {
+	if (unlikely(current->ipv6_rthdr_recursion + dev_recursion_level() >
+		     XMIT_RECURSION_LIMIT)) {
 		net_crit_ratelimited("%s(): recursion limit reached on datapath\n",
 				     __func__);
 		ret = -ENETDOWN;

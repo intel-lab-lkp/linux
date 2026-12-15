@@ -608,9 +608,8 @@ enum skb_drop_reason {
 	/** @SKB_DROP_REASON_PSP_OUTPUT: PSP output checks failed */
 	SKB_DROP_REASON_PSP_OUTPUT,
 	/**
-	 * @SKB_DROP_REASON_RECURSION_LIMIT: Dead loop on virtual device, e.g. a
-	 * tunnel whose route to its remote end goes out of the tunnel device
-	 * itself.
+	 * @SKB_DROP_REASON_RECURSION_LIMIT: Packet processing reached a
+	 * recursion or header nesting limit.
 	 */
 	SKB_DROP_REASON_RECURSION_LIMIT,
 	/**
