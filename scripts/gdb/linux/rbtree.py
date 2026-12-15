@@ -8,6 +8,7 @@ from linux import utils
 
 rb_root_type = utils.CachedType("struct rb_root")
 rb_node_type = utils.CachedType("struct rb_node")
+rb_node_linked_type = utils.CachedType("struct rb_node_linked")
 
 def rb_inorder_for_each(root):
     def inorder(node):
@@ -66,6 +67,10 @@ def rb_empty_node(node):
 def __rb_node(node):
     if node.type == rb_node_type.get_type():
         node = node.address.cast(rb_node_type.get_type().pointer())
+    elif node.type == rb_node_linked_type.get_type():
+        node = node['node'].address
+    elif node.type == rb_node_linked_type.get_type().pointer():
+        node = node['node'].address
     elif node.type != rb_node_type.get_type().pointer():
         raise gdb.GdbError("Must be struct rb_node not {}".format(node.type))
 
