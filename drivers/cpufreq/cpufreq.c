@@ -581,6 +581,7 @@ static ssize_t show_local_boost(struct cpufreq_policy *policy, char *buf)
 
 static int policy_set_boost(struct cpufreq_policy *policy, bool enable)
 {
+	unsigned int max_freq;
 	int ret;
 
 	lockdep_assert_held_write(&policy->rwsem);
@@ -596,7 +597,16 @@ static int policy_set_boost(struct cpufreq_policy *policy, bool enable)
 		return ret;
 	}
 
-	ret = freq_qos_update_request(&policy->boost_freq_req, policy->cpuinfo.max_freq);
+	max_freq = policy->cpuinfo.max_freq;
+
+	if (policy->cpuinfo.max_boost_freq) {
+		max_freq = max(policy->cpuinfo.max_base_freq,
+			       policy->cpuinfo.max_boost_freq);
+		if (!enable && policy->cpuinfo.max_base_freq)
+			max_freq = policy->cpuinfo.max_base_freq;
+	}
+
+	ret = freq_qos_update_request(&policy->boost_freq_req, max_freq);
 	if (ret < 0) {
 		policy->boost_enabled = !policy->boost_enabled;
 		cpufreq_driver->set_boost(policy, policy->boost_enabled);
@@ -1457,6 +1467,8 @@ static int cpufreq_policy_online(struct cpufreq_policy *policy,
 		ret = cpufreq_table_validate_and_sort(policy);
 		if (ret)
 			goto out_offline_policy;
+
+		cpufreq_frequency_table_init_limits(policy);
 
 		if (new_policy) {
 			ret = cpufreq_policy_init_qos(policy);

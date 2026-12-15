@@ -28,6 +28,26 @@ static bool policy_has_boost_freq(struct cpufreq_policy *policy)
 	return false;
 }
 
+/* Cache table limits independently of the current boost state. */
+void cpufreq_frequency_table_init_limits(struct cpufreq_policy *policy)
+{
+	struct cpufreq_frequency_table *pos;
+	unsigned int max_base_freq = 0, max_boost_freq = 0;
+
+	if (!policy->freq_table)
+		return;
+
+	cpufreq_for_each_valid_entry(pos, policy->freq_table) {
+		if (pos->flags & CPUFREQ_BOOST_FREQ)
+			max_boost_freq = max(max_boost_freq, pos->frequency);
+		else
+			max_base_freq = max(max_base_freq, pos->frequency);
+	}
+
+	policy->cpuinfo.max_base_freq = max_base_freq;
+	policy->cpuinfo.max_boost_freq = max_boost_freq;
+}
+
 int cpufreq_frequency_table_cpuinfo(struct cpufreq_policy *policy)
 {
 	struct cpufreq_frequency_table *pos, *table = policy->freq_table;
