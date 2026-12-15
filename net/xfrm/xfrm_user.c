@@ -1240,14 +1240,6 @@ static void xso_to_xuo_ifindex(const struct xfrm_dev_offload *xso, int ifindex,
 		xuo->flags |= XFRM_OFFLOAD_PACKET;
 }
 
-#ifdef CONFIG_XFRM_MIGRATE
-static void xso_to_xuo(const struct xfrm_dev_offload *xso,
-		       struct xfrm_user_offload *xuo)
-{
-	xso_to_xuo_ifindex(xso, xso->dev->ifindex, xuo);
-}
-#endif
-
 static int copy_user_offload_ifindex(const struct xfrm_dev_offload *xso,
 				     int ifindex, struct sk_buff *skb)
 {
@@ -3498,8 +3490,9 @@ static int xfrm_do_migrate_state(struct sk_buff *skb, struct nlmsghdr *nlh,
 	} else {
 		bool inherit_offload = !(um->flags & XFRM_MIGRATE_STATE_CLEAR_OFFLOAD);
 
-		if (inherit_offload && x->xso.dev) {
-			xso_to_xuo(&x->xso, &xuo);
+		if (inherit_offload && READ_ONCE(x->xso.dev)) {
+			xso_to_xuo_ifindex(&x->xso,
+					   READ_ONCE(x->xso.ifindex), &xuo);
 			m.xuo = &xuo;
 		}
 	}
