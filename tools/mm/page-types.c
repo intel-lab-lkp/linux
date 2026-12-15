@@ -977,7 +977,7 @@ static struct sigaction sigbus_action = {
 };
 
 static void walk_file_range(const char *name, int fd,
-			    unsigned long off, unsigned long end)
+			    uint64_t off, uint64_t end)
 {
 	uint8_t vec[PAGEMAP_BATCH];
 	uint64_t buf[PAGEMAP_BATCH], flags;
@@ -989,9 +989,8 @@ static void walk_file_range(const char *name, int fd,
 	int first = 1;
 
 	for (; off < end; off += len) {
-		nr_pages = (end - off + page_size - 1) / page_size;
-		if (nr_pages > PAGEMAP_BATCH)
-			nr_pages = PAGEMAP_BATCH;
+		nr_pages = min_t(uint64_t, (end - off + page_size - 1) / page_size,
+				 PAGEMAP_BATCH);
 		len = nr_pages * page_size;
 
 		ptr = mmap(NULL, len, PROT_READ, MAP_SHARED, fd, off);
@@ -1058,7 +1057,7 @@ static void walk_file(const char *name, const struct stat *st)
 	fd = checked_open(name, O_RDONLY|O_NOATIME|O_NOFOLLOW);
 
 	if (!nr_addr_ranges)
-		add_addr_range(0, st->st_size / page_size);
+		walk_file_range(name, fd, 0, st->st_size);
 
 	for (i = 0; i < nr_addr_ranges; i++)
 		walk_file_range(name, fd, opt_offset[i] * page_size,
