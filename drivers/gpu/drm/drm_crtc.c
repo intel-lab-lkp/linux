@@ -503,9 +503,10 @@ void drm_crtc_cleanup(struct drm_crtc *crtc)
 
 	/* Ensure our dma_fence_ops remain valid for an RCU grace period after
 	 * the fence is signaled. This is necessary because our dma_fence_ops
-	 * dereference crtc->dev.
+	 * dereference crtc->dev. Skip the wait if no fence was ever created.
 	 */
-	synchronize_rcu();
+	if (crtc->fence_seqno)
+		synchronize_rcu();
 
 	/* Note that the crtc_list is considered to be static; should we
 	 * remove the drm_crtc at runtime we would have to decrement all
