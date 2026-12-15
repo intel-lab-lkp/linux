@@ -8327,6 +8327,9 @@ static int __stmmac_dvr_probe(struct device *device,
 	/* Setup channels NAPI */
 	stmmac_napi_add(ndev);
 
+	if (priv->plat->flags & STMMAC_FLAG_USE_THREADED_NAPI)
+		netif_threaded_enable(ndev);
+
 	mutex_init(&priv->lock);
 	mutex_init(&priv->est_lock);
 	rwlock_init(&priv->ptp_lock);
