@@ -1000,6 +1000,7 @@ static int acpi_bus_extract_wakeup_device_power_package(struct acpi_device *dev)
 	union acpi_object *element = NULL;
 	acpi_status status;
 	int err = -ENODATA;
+	int sleep_state;
 
 	INIT_LIST_HEAD(&wakeup->resources);
 
@@ -1048,23 +1049,12 @@ static int acpi_bus_extract_wakeup_device_power_package(struct acpi_device *dev)
 	if (err)
 		goto out;
 
-	if (!list_empty(&wakeup->resources)) {
-		int sleep_state;
-
-		err = acpi_power_wakeup_list_init(&wakeup->resources,
-						  &sleep_state);
-		if (err) {
-			acpi_handle_warn(handle, "Retrieving current states "
-					 "of wakeup power resources failed\n");
-			acpi_power_resources_list_free(&wakeup->resources);
-			goto out;
-		}
-		if (sleep_state < wakeup->sleep_state) {
-			acpi_handle_warn(handle, "Overriding _PRW sleep state "
-					 "(S%d) by S%d from power resources\n",
-					 (int)wakeup->sleep_state, sleep_state);
-			wakeup->sleep_state = sleep_state;
-		}
+	sleep_state = acpi_power_wakeup_list_init(&wakeup->resources);
+	if (sleep_state < wakeup->sleep_state) {
+		acpi_handle_warn(handle,
+				 "Overriding _PRW sleep state (S%d) by inferred S%d\n",
+				 (int)wakeup->sleep_state, sleep_state);
+		wakeup->sleep_state = sleep_state;
 	}
 
  out:
