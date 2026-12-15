@@ -23,6 +23,23 @@ config PWRSEQ_SD8787
 	  This driver can also be built as a module. If so, the module
 	  will be called pwrseq_sd8787.
 
+config MMC_PSTORE
+	tristate "MMC pstore backend support"
+	depends on MMC_BLOCK && PSTORE
+	select PSTORE_BLK
+	help
+	  Use a partition of a non-removable eMMC as a pstore backend, so
+	  that kernel crash logs, console and pmsg data survive a reboot.
+
+	  The partition is selected with the pstore_blk.blkdev parameter.
+	  Crash dumps are written with polled I/O from the panic path, which
+	  needs a host driver that implements the panic ops, currently SDHCI
+	  controllers using ADMA and auto-CMD23.
+
+	  This can also be built as a module, called mmcpstore.
+
+	  If unsure, say N.
+
 config PWRSEQ_SIMPLE
 	tristate "Simple HW reset support for MMC"
 	default y
