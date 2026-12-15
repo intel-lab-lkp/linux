@@ -283,6 +283,8 @@ static int of_dra7_atl_clk_probe(struct platform_device *pdev)
 
 pm_put:
 	pm_runtime_put_sync(cinfo->dev);
+	if (ret)
+		pm_runtime_disable(cinfo->dev);
 	return ret;
 }
 
