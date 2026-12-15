@@ -32,6 +32,7 @@
 #include "intel_display.h"
 #include "intel_display_core.h"
 #include "intel_display_jiffies.h"
+#include "intel_display_regs.h"
 #include "intel_display_types.h"
 #include "intel_display_utils.h"
 #include "intel_dp.h"
@@ -1117,12 +1118,14 @@ static bool intel_dp_link_max_vswing_reached(struct intel_dp *intel_dp,
 
 void intel_dp_link_training_set_mode(struct intel_dp *intel_dp, int link_rate,
 				     bool is_vrr,
-				     bool pr_with_as_sdp_enable)
+				     bool pr_with_as_sdp_enable,
+				     bool ssc)
 {
 	u8 link_config[2];
 
 	link_config[0] = is_vrr ? DP_MSA_TIMING_PAR_IGNORE_EN : 0;
 	link_config[0] |= pr_with_as_sdp_enable ? DP_FIXED_VTOTAL_AS_SDP_EN_IN_PR_ACTIVE : 0;
+	link_config[0] |= ssc ? DP_SPREAD_AMP_0_5 : 0;
 	link_config[1] = drm_dp_is_uhbr_rate(link_rate) ?
 			 DP_SET_ANSI_128B132B : DP_SET_ANSI_8B10B;
 	drm_dp_dpcd_write_data(&intel_dp->aux, DP_DOWNSPREAD_CTRL, link_config, 2);
@@ -1135,6 +1138,17 @@ intel_dp_pr_with_as_sdp_enabled(struct intel_dp *intel_dp,
 	return intel_psr_needs_alpm_aux_less(intel_dp, crtc_state) &&
 		(crtc_state->infoframes.enable &
 		 intel_hdmi_infoframe_enable(DP_SDP_ADAPTIVE_SYNC));
+}
+
+/* We never enable SSC with these PLLs, but may have kept it from the GOP */
+static bool skl_edp_has_ssc(struct intel_dp *intel_dp,
+			    const struct intel_crtc_state *crtc_state)
+{
+	struct intel_display *display = to_intel_display(intel_dp);
+
+	return DISPLAY_VER(display) == 9 && !display->platform.broxton &&
+		intel_dp_is_edp(intel_dp) &&
+		crtc_state->dpll_hw_state.skl.ctrl1 & DPLL_CTRL1_SSC(0);
 }
 
 static void intel_dp_update_downspread_ctrl(struct intel_dp *intel_dp,
@@ -1156,7 +1170,8 @@ static void intel_dp_update_downspread_ctrl(struct intel_dp *intel_dp,
 	intel_dp_link_training_set_mode(intel_dp,
 					crtc_state->port_clock,
 					crtc_state->vrr.in_range,
-					intel_dp_pr_with_as_sdp_enabled(intel_dp, crtc_state));
+					intel_dp_pr_with_as_sdp_enabled(intel_dp, crtc_state),
+					skl_edp_has_ssc(intel_dp, crtc_state));
 }
 
 void intel_dp_link_training_set_bw(struct intel_dp *intel_dp,

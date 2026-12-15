@@ -5060,6 +5060,64 @@ intel_compare_link_m_n(const struct intel_link_m_n *m_n,
 		m_n->link_n == m2_n2->link_n;
 }
 
+/*
+ * The GOP may enable the spread spectrum clock on eDP, and then scales M/N up
+ * to make up for the lower average link clock (0.5% downspread, so 0.25% on
+ * average). We never enable SSC with these PLLs. If that is the only
+ * difference, the panel already gets the dotclock we want and there's no need
+ * to turn it off and on again.
+ */
+static bool skl_edp_ssc_matches(const struct intel_crtc_state *old_crtc_state,
+				const struct intel_crtc_state *new_crtc_state)
+{
+	struct intel_display *display = to_intel_display(new_crtc_state);
+	const struct skl_dpll_hw_state *old_pll = &old_crtc_state->dpll_hw_state.skl;
+	const struct skl_dpll_hw_state *new_pll = &new_crtc_state->dpll_hw_state.skl;
+	const struct intel_link_m_n *old_m_n = &old_crtc_state->dp_m_n;
+	const struct intel_link_m_n *new_m_n = &new_crtc_state->dp_m_n;
+	u32 link_m, data_m;
+
+	if (DISPLAY_VER(display) != 9 || display->platform.broxton)
+		return false;
+
+	if (!old_crtc_state->hw.active || !new_crtc_state->hw.active ||
+	    !intel_crtc_has_type(old_crtc_state, INTEL_OUTPUT_EDP) ||
+	    !intel_crtc_has_type(new_crtc_state, INTEL_OUTPUT_EDP))
+		return false;
+
+	if (old_pll->ctrl1 != (new_pll->ctrl1 | DPLL_CTRL1_SSC(0)) ||
+	    new_pll->ctrl1 & (DPLL_CTRL1_SSC(0) | DPLL_CTRL1_HDMI_MODE(0)))
+		return false;
+
+	if (old_m_n->tu != new_m_n->tu ||
+	    old_m_n->data_n != new_m_n->data_n ||
+	    old_m_n->link_n != new_m_n->link_n)
+		return false;
+
+	/* + 0.25% */
+	link_m = new_m_n->link_m + new_m_n->link_m / 400;
+	data_m = new_m_n->data_m + new_m_n->data_m / 400;
+
+	/* allow for rounding differences */
+	return abs_diff(old_m_n->link_m, link_m) <= 16 &&
+		abs_diff(old_m_n->data_m, data_m) <= 256;
+}
+
+/* Keep the parts of the state that were ignored because of skl_edp_ssc_matches() */
+static void skl_edp_ssc_copy_state(const struct intel_crtc_state *old_crtc_state,
+				   struct intel_crtc_state *new_crtc_state)
+{
+	new_crtc_state->dpll_hw_state = old_crtc_state->dpll_hw_state;
+	new_crtc_state->dp_m_n = old_crtc_state->dp_m_n;
+	new_crtc_state->hw.pipe_mode.crtc_clock =
+		old_crtc_state->hw.pipe_mode.crtc_clock;
+	new_crtc_state->hw.adjusted_mode.crtc_clock =
+		old_crtc_state->hw.adjusted_mode.crtc_clock;
+
+	/* derived from crtc_clock, but the panel fitter may have changed */
+	intel_crtc_compute_pixel_rate(new_crtc_state);
+}
+
 static bool
 intel_compare_infoframe(const union hdmi_infoframe *a,
 			const union hdmi_infoframe *b)
@@ -5253,6 +5311,7 @@ intel_pipe_config_compare(const struct intel_crtc_state *current_config,
 	struct intel_crtc *crtc = to_intel_crtc(pipe_config->uapi.crtc);
 	struct drm_printer p;
 	u32 exclude_infoframes = 0;
+	bool keep_ssc = fastset && skl_edp_ssc_matches(current_config, pipe_config);
 	bool ret = true;
 
 	if (fastset)
@@ -5484,7 +5543,7 @@ intel_pipe_config_compare(const struct intel_crtc_state *current_config,
 	PIPE_CONF_CHECK_I(min_hblank);
 
 	if (HAS_DOUBLE_BUFFERED_M_N(display)) {
-		if (!fastset || !pipe_config->update_m_n)
+		if (!keep_ssc && (!fastset || !pipe_config->update_m_n))
 			PIPE_CONF_CHECK_M_N(dp_m_n);
 	} else {
 		PIPE_CONF_CHECK_M_N(dp_m_n);
@@ -5584,7 +5643,7 @@ intel_pipe_config_compare(const struct intel_crtc_state *current_config,
 		PIPE_CONF_CHECK_P(intel_dpll);
 
 	/* FIXME convert everything over the dpll_mgr */
-	if (display->dpll.mgr || HAS_GMCH(display))
+	if (!keep_ssc && (display->dpll.mgr || HAS_GMCH(display)))
 		PIPE_CONF_CHECK_PLL(dpll_hw_state);
 
 	PIPE_CONF_CHECK_X(dsi_pll.ctrl);
@@ -5593,7 +5652,7 @@ intel_pipe_config_compare(const struct intel_crtc_state *current_config,
 	if (display->platform.g4x || DISPLAY_VER(display) >= 5)
 		PIPE_CONF_CHECK_I(pipe_bpp);
 
-	if (!fastset || !pipe_config->update_m_n) {
+	if (!keep_ssc && (!fastset || !pipe_config->update_m_n)) {
 		PIPE_CONF_CHECK_I(hw.pipe_mode.crtc_clock);
 		PIPE_CONF_CHECK_I(hw.adjusted_mode.crtc_clock);
 	}
@@ -5835,6 +5894,15 @@ int intel_modeset_all_pipes_late(struct intel_atomic_state *state,
 			return ret;
 
 		intel_crtc_flag_modeset(crtc_state);
+
+		/*
+		 * The DPLL was kept because no modeset was needed so far.
+		 * Now there's no point in keeping SSC anymore, so release it
+		 * to get one that matches the new state.
+		 */
+		if (skl_edp_ssc_matches(intel_atomic_get_old_crtc_state(state, crtc),
+					crtc_state))
+			intel_dpll_release(state, crtc);
 
 		crtc_state->update_planes |= crtc_state->active_planes;
 		crtc_state->async_flip_planes = 0;
@@ -6788,6 +6856,10 @@ int intel_atomic_check(struct drm_device *dev,
 		if (!intel_crtc_needs_modeset(new_crtc_state) &&
 		    !intel_crtc_needs_fastset(new_crtc_state))
 			continue;
+
+		if (intel_crtc_needs_fastset(new_crtc_state) &&
+		    skl_edp_ssc_matches(old_crtc_state, new_crtc_state))
+			skl_edp_ssc_copy_state(old_crtc_state, new_crtc_state);
 
 		intel_crtc_state_dump(new_crtc_state, state,
 				      intel_crtc_needs_modeset(new_crtc_state) ?
