@@ -593,6 +593,12 @@ struct otx2_nic {
 	unsigned long		*af_xdp_zc_qidx;
 };
 
+static inline bool otx2_xsk_zc_active(struct otx2_nic *pfvf, u32 qidx)
+{
+	return pfvf->af_xdp_zc_qidx &&
+	       test_bit(qidx, pfvf->af_xdp_zc_qidx);
+}
+
 static inline bool is_otx2_lbkvf(struct pci_dev *pdev)
 {
 	return (pdev->device == PCI_DEVID_OCTEONTX2_RVU_AFVF) ||
