@@ -958,6 +958,15 @@ static const struct rtw_rfe_def rtw8821a_rfe_defs[] = {
 		.pwr_track_tbl	= &rtw8821a_rtw_pwr_track_tbl, },
 };
 
+#ifdef CONFIG_PM
+static const struct wiphy_wowlan_support rtw_wowlan_stub_8821a = {
+	.flags = WIPHY_WOWLAN_MAGIC_PKT | WIPHY_WOWLAN_DISCONNECT,
+	.n_patterns = RTW_MAX_PATTERN_NUM,
+	.pattern_max_len = RTW_MAX_PATTERN_SIZE,
+	.pattern_min_len = 1,
+};
+#endif
+
 /* TODO */
 /* rssi in percentage % (dbm = % - 100) */
 static const u8 wl_rssi_step_8821a[] = {101, 45, 101, 40};
@@ -1200,6 +1209,11 @@ const struct rtw_chip_info rtw8821a_hw_spec = {
 	.iqk_threshold = 8,
 	.bfer_su_max_num = 2,
 	.ampdu_density = IEEE80211_HT_MPDU_DENSITY_16,
+#ifdef CONFIG_PM
+	.wow_fw_name = "rtw88/rtw8821a_wow_fw.bin",
+	.wowlan_stub = &rtw_wowlan_stub_8821a,
+	.max_sched_scan_ssids = 4,
+#endif
 	.max_scan_ie_len = IEEE80211_MAX_DATA_LEN,
 
 	.coex_para_ver = 20190509, /* glcoex_ver_date_8821a_1ant */
@@ -1236,6 +1250,7 @@ const struct rtw_chip_info rtw8821a_hw_spec = {
 EXPORT_SYMBOL(rtw8821a_hw_spec);
 
 MODULE_FIRMWARE("rtw88/rtw8821a_fw.bin");
+MODULE_FIRMWARE("rtw88/rtw8821a_wow_fw.bin");
 
 MODULE_AUTHOR("Realtek Corporation");
 MODULE_DESCRIPTION("Realtek 802.11ac wireless 8821a/8811a driver");
