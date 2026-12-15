@@ -112,6 +112,14 @@
 # define __weak			__attribute__((weak))
 #endif
 
+#ifndef __must_init
+# if __has_attribute(__require_explicit_initialization__)
+#  define __must_init __attribute__((__require_explicit_initialization__))
+# else
+#  define __must_init
+# endif
+#endif
+
 #ifndef likely
 # define likely(x)		__builtin_expect(!!(x), 1)
 #endif
