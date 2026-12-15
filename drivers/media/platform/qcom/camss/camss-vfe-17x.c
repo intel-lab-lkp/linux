@@ -491,8 +491,8 @@ static void vfe_isr_wm_done(struct vfe_device *vfe, u8 wm)
 	}
 
 	ready_buf->vb.vb2_buf.timestamp = ts;
-	if (line->sof_seq)
-		ready_buf->vb.sequence = atomic_read(line->sof_seq);
+	if (line->sof)
+		ready_buf->vb.sequence = atomic_read(&line->sof->seq);
 	else
 		ready_buf->vb.sequence = output->sequence++;
 

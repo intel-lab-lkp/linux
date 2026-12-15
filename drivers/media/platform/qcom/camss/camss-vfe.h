@@ -94,7 +94,7 @@ struct vfe_line {
 	struct vfe_output output;
 	const struct camss_format_info *formats;
 	unsigned int nformats;
-	atomic_t *sof_seq;
+	struct csid_sof *sof;
 };
 
 struct vfe_device;

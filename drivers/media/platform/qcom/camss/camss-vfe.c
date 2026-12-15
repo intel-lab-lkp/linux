@@ -457,8 +457,8 @@ void vfe_buf_done(struct vfe_device *vfe, int wm)
 	}
 
 	ready_buf->vb.vb2_buf.timestamp = ts;
-	if (line->sof_seq)
-		ready_buf->vb.sequence = atomic_read(line->sof_seq);
+	if (line->sof)
+		ready_buf->vb.sequence = atomic_read(&line->sof->seq);
 	else
 		ready_buf->vb.sequence = output->sequence++;
 
@@ -500,7 +500,7 @@ int vfe_enable_output_v2(struct vfe_line *line)
 	unsigned int i;
 
 	csid_pad = media_pad_remote_pad_first(&line->pads[MSM_VFE_PAD_SINK]);
-	line->sof_seq = csid_get_sof_seq(csid_pad);
+	line->sof = csid_get_sof(csid_pad);
 
 	spin_lock_irqsave(&vfe->output_lock, flags);
 

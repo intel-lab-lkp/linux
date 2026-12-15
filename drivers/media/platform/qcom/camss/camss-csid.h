@@ -112,6 +112,15 @@ struct csid_hw_ops {
 	int (*reset)(struct csid_device *csid);
 
 	/*
+	 * sof_ts - Read the counter value the hardware latched at SOF
+	 * @csid: CSID device
+	 * @id: CSID src-stream ID
+	 *
+	 * Return the raw counter value of the most recent SOF
+	 */
+	u64 (*sof_ts)(struct csid_device *csid, unsigned int id);
+
+	/*
 	 * src_pad_code - Pick an output/src format based on the input/sink format
 	 * @csid: CSID device
 	 * @sink_code: The sink format of the input
@@ -156,6 +165,16 @@ struct csid_subdev_resources {
 	u8 id;
 };
 
+/*
+ * struct csid_sof - What the CSID tracks at start of frame, per src stream
+ * @seq: Frame sequence number, -1 until the first SOF of the stream
+ * @ts: CLOCK_MONOTONIC time of the frame start, 0 until the first SOF
+ */
+struct csid_sof {
+	atomic_t seq;
+	atomic64_t ts;
+};
+
 struct csid_device {
 	struct camss *camss;
 	u8 id;
@@ -179,7 +198,7 @@ struct csid_device {
 	struct v4l2_ctrl *testgen_mode;
 	const struct csid_subdev_resources *res;
 	atomic_t frame_sync_users;
-	atomic_t sof_seq[MSM_CSID_MAX_SRC_STREAMS];
+	struct csid_sof sof[MSM_CSID_MAX_SRC_STREAMS];
 };
 
 struct camss_subdev_resources;
@@ -272,13 +291,13 @@ u32 csid_src_pad_code(struct csid_device *csid, u32 sink_code,
 void csid_sof_event(struct csid_device *csid, unsigned int id);
 
 /*
- * csid_get_sof_seq - Get a pointer to the SOF frame sequence variable.
+ * csid_get_sof - Get a pointer to the SOF state of a CSID source stream
  * @pad: Remote pad of a consumer's sink pad
  *
- * Return the counter or NULL if @pad isn't a CSID or the CSID doesn't support
+ * Return the state or NULL if @pad isn't a CSID or the CSID doesn't support
  * SOF tracking.
  */
-atomic_t *csid_get_sof_seq(struct media_pad *pad);
+struct csid_sof *csid_get_sof(struct media_pad *pad);
 
 /*
  * csid_index - Get the index of a CSI decoder
