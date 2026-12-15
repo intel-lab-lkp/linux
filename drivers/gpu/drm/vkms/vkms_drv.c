@@ -198,6 +198,12 @@ static int vkms_modeset_init(struct vkms_device *vkmsdev)
 	if (ret)
 		return ret;
 
+	ret = drm_vblank_init(dev, dev->mode_config.num_crtc);
+	if (ret) {
+		DRM_ERROR("Failed to init vblank\n");
+		return ret;
+	}
+
 	return vkms_modeset_init_output(vkmsdev);
 }
 
@@ -239,13 +245,6 @@ int vkms_create(struct vkms_config *config)
 	ret = vkms_modeset_init(vkms_device);
 	if (ret)
 		goto out_devres;
-
-	ret = drm_vblank_init(&vkms_device->drm,
-			      vkms_config_get_num_crtcs(config));
-	if (ret) {
-		DRM_ERROR("Failed to vblank\n");
-		goto out_devres;
-	}
 
 	vkms_config_register_debugfs(vkms_device);
 
