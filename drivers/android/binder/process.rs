@@ -1663,12 +1663,12 @@ fn ioctl_freeze(reader: &mut UserSliceReader) -> Result {
 
     // Very unlikely for there to be more than 3, since a process normally uses at most binder and
     // hwbinder.
-    let mut procs = KVec::with_capacity(3, GFP_KERNEL)?;
+    let mut procs = KVVec::with_capacity(3, GFP_KERNEL)?;
 
     let ctxs = crate::context::get_all_contexts()?;
     for ctx in ctxs {
         for proc in ctx.get_procs_with_pid(info.pid as i32)? {
-            procs.push(proc, GFP_KERNEL)?;
+            procs.push(proc, GFP_KERNEL | __GFP_NOWARN)?;
         }
     }
 
