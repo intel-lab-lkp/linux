@@ -178,25 +178,38 @@ static inline struct virt_dma_desc *vchan_next_desc(struct virt_dma_chan *vc)
 }
 
 /**
- * vchan_get_all_descriptors - obtain all submitted and issued descriptors
+ * vchan_get_engine_owned_descriptors - collect engine-owned descriptors from queues
  * @vc: virtual channel to get descriptors from
- * @head: list of descriptors found
+ * @head: list to append the descriptors to
  *
- * vc.lock must be held by caller
- *
- * Removes all submitted and issued descriptors from internal lists, and
- * provides a list of all descriptors found
+ * Leave allocated descriptors that have not been submitted (or are ready
+ * for reuse) on desc_allocated. The caller must hold vc.lock.
  */
-static inline void vchan_get_all_descriptors(struct virt_dma_chan *vc,
-	struct list_head *head)
+static inline void vchan_get_engine_owned_descriptors(struct virt_dma_chan *vc,
+						      struct list_head *head)
 {
 	lockdep_assert_held(&vc->lock);
 
-	list_splice_tail_init(&vc->desc_allocated, head);
 	list_splice_tail_init(&vc->desc_submitted, head);
 	list_splice_tail_init(&vc->desc_issued, head);
 	list_splice_tail_init(&vc->desc_completed, head);
 	list_splice_tail_init(&vc->desc_terminated, head);
+}
+
+/**
+ * vchan_get_all_descriptors - collect all descriptors from the queues
+ * @vc: virtual channel to get descriptors from
+ * @head: list to append the descriptors to
+ *
+ * Include allocated descriptors. The caller must hold vc.lock.
+ */
+static inline void vchan_get_all_descriptors(struct virt_dma_chan *vc,
+					     struct list_head *head)
+{
+	lockdep_assert_held(&vc->lock);
+
+	list_splice_tail_init(&vc->desc_allocated, head);
+	vchan_get_engine_owned_descriptors(vc, head);
 }
 
 static inline void vchan_free_chan_resources(struct virt_dma_chan *vc)
