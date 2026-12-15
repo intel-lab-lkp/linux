@@ -147,6 +147,7 @@ struct meson_mmc_data {
 	unsigned int always_on;
 	unsigned int adjust;
 	unsigned int irq_sdio_sleep;
+	unsigned long hs400_clkin0_rate;
 	bool has_pipeline_clk;
 	bool has_hs400;
 };
@@ -167,6 +168,8 @@ struct meson_host {
 	void __iomem *regs;
 	struct clk *mux_clk;
 	struct clk *mmc_clk;
+	struct clk *clkin0;
+	unsigned long clkin0_rate;
 	unsigned long req_rate;
 	bool ddr;
 	bool hs400;
@@ -410,6 +413,14 @@ static int meson_mmc_clk_set(struct meson_host *host, unsigned long rate,
 	writel(cfg, host->regs + SD_EMMC_CFG);
 	host->ddr = ddr;
 
+	if (host->data->hs400_clkin0_rate) {
+		ret = clk_set_rate(host->clkin0, host->hs400 ?
+				   host->data->hs400_clkin0_rate :
+				   host->clkin0_rate);
+		if (ret)
+			return ret;
+	}
+
 	ret = clk_set_rate(host->mmc_clk, rate);
 	if (ret) {
 		dev_err(host->dev, "Unable to set cfg_div_clk to %lu. ret=%d\n",
@@ -474,6 +485,10 @@ static int meson_mmc_clk_init(struct meson_host *host)
 					     "Missing clock %s\n", name);
 
 		mux_parent_names[i] = __clk_get_name(clk);
+		if (!i) {
+			host->clkin0 = clk;
+			host->clkin0_rate = clk_get_rate(clk);
+		}
 	}
 
 	/* create the mux */
@@ -1505,6 +1520,7 @@ static const struct meson_mmc_data meson_t7_data = {
 	.always_on	= CLK_V3_ALWAYS_ON,
 	.adjust		= SD_EMMC_V3_ADJUST,
 	.irq_sdio_sleep	= CLK_V3_IRQ_SDIO_SLEEP,
+	.hs400_clkin0_rate = 800000000,
 	.has_pipeline_clk = true,
 	.has_hs400	= true,
 };
