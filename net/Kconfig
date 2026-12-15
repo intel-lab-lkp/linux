@@ -252,6 +252,7 @@ endif # if NETFILTER
 
 source "net/quic/Kconfig"
 source "net/sctp/Kconfig"
+source "net/homa/Kconfig"
 source "net/rds/Kconfig"
 source "net/tipc/Kconfig"
 source "net/atm/Kconfig"
