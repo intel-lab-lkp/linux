@@ -10,6 +10,7 @@
  */
 
 #include <linux/sched.h>
+#include <linux/sched/signal.h>
 #include <linux/nodemask.h>
 #include <linux/list.h>
 #include <linux/rculist.h>
@@ -182,6 +183,8 @@ void cgroup_task_exit(struct task_struct *p);
 void cgroup_task_dead(struct task_struct *p);
 void cgroup_task_release(struct task_struct *p);
 void cgroup_task_free(struct task_struct *p);
+
+void put_css_set_locked(struct css_set *cset);
 
 int cgroup_init_early(void);
 int cgroup_init(void);
@@ -607,6 +610,60 @@ static inline struct cgroup *task_dfl_cgroup(struct task_struct *task)
 	return task_css_set(task)->dfl_cgrp;
 }
 
+/**
+ * signal_css_set - Obtain the css_set a process belongs to
+ * @sig: the signal_struct of the process
+ *
+ * The css_set of a process is tracked separately from those of its tasks and
+ * tells which cgroup the process is in.
+ *
+ * It is the domain css_set of the process's live tasks, which is the same for
+ * all of them on cgroup2, and changes when a migration changes that of a task.
+ * Exiting tasks aren't migrated, so the process stays where it is once no live
+ * task is left.
+ *
+ * The pointer is RCU protected and changes under css_set_lock. It is
+ * init_css_set until cgroup_post_fork() links the process, and stays so for an
+ * idle task, which is never linked.
+ */
+static inline struct css_set *signal_css_set(struct signal_struct *sig)
+{
+	return rcu_dereference_all(sig->css_set);
+}
+
+/**
+ * cgroup_signal_fork - Initialize the cgroup fields of a new signal_struct
+ * @sig: the signal_struct of the new process
+ *
+ * Like a new task, @sig points to init_css_set without being linked to it until
+ * cgroup_post_fork(). An idle task's signal_struct stays that way.
+ */
+static inline void cgroup_signal_fork(struct signal_struct *sig)
+{
+	init_rwsem(&sig->cgroup_threadgroup_rwsem);
+	RCU_INIT_POINTER(sig->css_set, &init_css_set);
+	INIT_LIST_HEAD(&sig->cset_node);
+}
+
+/**
+ * cgroup_signal_free - Unlink a process from its css_set
+ * @sig: the signal_struct being freed
+ *
+ * @sig is not linked if the fork which allocated it failed or if it belongs
+ * to an idle task.
+ */
+static inline void cgroup_signal_free(struct signal_struct *sig)
+{
+	if (list_empty(&sig->cset_node))
+		return;
+
+	WARN_ON_ONCE(sig->cset_nr_tasks);
+
+	guard(spinlock_irqsave)(&css_set_lock);
+	list_del(&sig->cset_node);
+	put_css_set_locked(signal_css_set(sig));
+}
+
 static inline struct cgroup *cgroup_parent(struct cgroup *cgrp)
 {
 	struct cgroup_subsys_state *parent_css = cgrp->self.parent;
@@ -808,6 +865,7 @@ static inline int cgroupstats_build(struct cgroupstats *stats,
 				    struct dentry *dentry) { return -EINVAL; }
 
 static inline void cgroup_fork(struct task_struct *p) {}
+static inline void cgroup_signal_fork(struct signal_struct *sig) {}
 static inline int cgroup_can_fork(struct task_struct *p,
 				  struct kernel_clone_args *kargs) { return 0; }
 static inline void cgroup_cancel_fork(struct task_struct *p,
@@ -818,6 +876,7 @@ static inline void cgroup_task_exit(struct task_struct *p) {}
 static inline void cgroup_task_dead(struct task_struct *p) {}
 static inline void cgroup_task_release(struct task_struct *p) {}
 static inline void cgroup_task_free(struct task_struct *p) {}
+static inline void cgroup_signal_free(struct signal_struct *sig) {}
 
 static inline int cgroup_init_early(void) { return 0; }
 static inline int cgroup_init(void) { return 0; }

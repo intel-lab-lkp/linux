@@ -37,6 +37,12 @@ static u64 debug_taskcount_read(struct cgroup_subsys_state *css,
 	return cgroup_task_count(css->cgroup);
 }
 
+/* the references that the tasks and processes of @cset hold on it */
+static int css_set_nr_member_refs(struct css_set *cset)
+{
+	return cset->nr_tasks + list_count_nodes(&cset->procs);
+}
+
 static int current_css_set_read(struct seq_file *seq, void *v)
 {
 	struct kernfs_open_file *of = seq->private;
@@ -52,8 +58,8 @@ static int current_css_set_read(struct seq_file *seq, void *v)
 	cset = task_css_set(current);
 	refcnt = refcount_read(&cset->refcount);
 	seq_printf(seq, "css_set %p %d", cset, refcnt);
-	if (refcnt > cset->nr_tasks)
-		seq_printf(seq, " +%d", refcnt - cset->nr_tasks);
+	if (refcnt > css_set_nr_member_refs(cset))
+		seq_printf(seq, " +%d", refcnt - css_set_nr_member_refs(cset));
 	seq_puts(seq, "\n");
 
 	/*
@@ -142,8 +148,8 @@ static int cgroup_css_links_read(struct seq_file *seq, void *v)
 			}
 		} else {
 			seq_printf(seq, " %d", refcnt);
-			if (refcnt - cset->nr_tasks > 0) {
-				int extra = refcnt - cset->nr_tasks;
+			if (refcnt - css_set_nr_member_refs(cset) > 0) {
+				int extra = refcnt - css_set_nr_member_refs(cset);
 
 				seq_printf(seq, " +%d", extra);
 				/*

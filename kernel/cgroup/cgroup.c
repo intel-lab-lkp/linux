@@ -721,6 +721,7 @@ struct css_set init_css_set = {
 	.tasks			= LIST_HEAD_INIT(init_css_set.tasks),
 	.mg_tasks		= LIST_HEAD_INIT(init_css_set.mg_tasks),
 	.dying_tasks		= LIST_HEAD_INIT(init_css_set.dying_tasks),
+	.procs			= LIST_HEAD_INIT(init_css_set.procs),
 	.task_iters		= LIST_HEAD_INIT(init_css_set.task_iters),
 	.threaded_csets		= LIST_HEAD_INIT(init_css_set.threaded_csets),
 	.cgrp_links		= LIST_HEAD_INIT(init_css_set.cgrp_links),
@@ -953,6 +954,39 @@ static void css_set_move_task(struct task_struct *task,
 		list_add_tail(&task->cg_list, use_mg_tasks ? &to_cset->mg_tasks :
 							     &to_cset->tasks);
 	}
+}
+
+/**
+ * css_set_move_proc - Move a process to the domain of a css_set
+ * @sig: the signal_struct of the process to move
+ * @to_cset: the css_set whose domain css_set to move it to
+ *
+ * Called for every task which is migrated, with the css_set the task is moving
+ * to. See signal_css_set() for where a process belongs.
+ *
+ * On cgroup2, all tasks of a process have the same domain css_set, so following
+ * any of them is following the process. On cgroup1 hierarchies, the tasks of a
+ * process can be moved one by one and to different cgroups. A process then has
+ * no one cgroup which it is in, and whichever its css_set points to is wrong
+ * for some of its tasks. It follows the task which was migrated last, which is
+ * as good as any other including the leader. Those css_sets differ only in
+ * their cgroup1 memberships, so the process is still in the right cgroup on
+ * cgroup2.
+ */
+static void css_set_move_proc(struct signal_struct *sig, struct css_set *to_cset)
+{
+	struct css_set *from_cset = signal_css_set(sig);
+
+	lockdep_assert_held(&css_set_lock);
+
+	to_cset = to_cset->dom_cset;
+	if (from_cset == to_cset)
+		return;
+
+	get_css_set(to_cset);
+	rcu_assign_pointer(sig->css_set, to_cset);
+	list_move_tail(&sig->cset_node, &to_cset->procs);
+	put_css_set_locked(from_cset);
 }
 
 /*
@@ -1430,6 +1464,7 @@ static struct css_set *find_css_set(struct css_set *old_cset,
 	INIT_LIST_HEAD(&cset->tasks);
 	INIT_LIST_HEAD(&cset->mg_tasks);
 	INIT_LIST_HEAD(&cset->dying_tasks);
+	INIT_LIST_HEAD(&cset->procs);
 	INIT_LIST_HEAD(&cset->task_iters);
 	INIT_LIST_HEAD(&cset->threaded_csets);
 	INIT_LIST_HEAD(&cset->cgrp_links);
@@ -2983,6 +3018,7 @@ static int cgroup_migrate_execute(struct cgroup_mgctx *mgctx)
 			css_set_add_nr_tasks(to_cset, 1);
 			css_set_move_task(task, from_cset, to_cset, true);
 			css_set_add_nr_tasks(from_cset, -1);
+			css_set_move_proc(task->signal, to_cset);
 			/*
 			 * If the source or destination cgroup is frozen,
 			 * the task might require to change its state.
@@ -6756,6 +6792,7 @@ int __init cgroup_init_early(void)
 	cgrp_dfl_root.cgrp.self.flags |= CSS_NO_REF;
 
 	RCU_INIT_POINTER(init_task.cgroups, &init_css_set);
+	cgroup_signal_fork(init_task.signal);
 
 	for_each_subsys(ss, i) {
 		WARN(!ss->css_alloc || !ss->css_free || ss->name || ss->id,
@@ -7372,6 +7409,18 @@ void cgroup_post_fork(struct task_struct *child,
 		WARN_ON_ONCE(!list_empty(&child->cg_list));
 		css_set_add_nr_tasks(cset, 1);
 		css_set_move_task(child, NULL, cset, false);
+
+		/*
+		 * A process stays linked to a css_set until its signal_struct
+		 * is freed. ->cset_nr_tasks counts its tasks on css_set task
+		 * lists, which are the ones the controllers see.
+		 */
+		if (!(kargs->flags & CLONE_THREAD)) {
+			get_css_set(cset->dom_cset);
+			rcu_assign_pointer(child->signal->css_set, cset->dom_cset);
+			list_add_tail(&child->signal->cset_node, &cset->dom_cset->procs);
+		}
+		child->signal->cset_nr_tasks++;
 	} else {
 		put_css_set(cset);
 		cset = NULL;
@@ -7462,6 +7511,7 @@ static void do_cgroup_task_dead(struct task_struct *tsk)
 	cset = task_css_set(tsk);
 	css_set_move_task(tsk, cset, NULL, false);
 	css_set_add_nr_tasks(cset, -1);
+	tsk->signal->cset_nr_tasks--;
 	/* matches the signal->live check in css_task_iter_advance() */
 	if (thread_group_leader(tsk) && atomic_read(&tsk->signal->live))
 		list_add_tail(&tsk->cg_list, &cset->dying_tasks);

@@ -230,6 +230,15 @@ struct signal_struct {
 
 #ifdef CONFIG_CGROUPS
 	struct rw_semaphore cgroup_threadgroup_rwsem;
+
+	/*
+	 * The css_set the process belongs to and the node on its ->procs.
+	 * Protected by css_set_lock. See cgroup_post_fork().
+	 */
+	struct css_set __rcu *css_set;
+	struct list_head cset_node;
+	/* the number of tasks on css_set task lists, see cgroup_post_fork() */
+	int cset_nr_tasks;
 #endif
 
 	/*

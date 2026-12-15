@@ -189,8 +189,6 @@ static inline bool notify_on_release(const struct cgroup *cgrp)
 	return test_bit(CGRP_NOTIFY_ON_RELEASE, &cgrp->flags);
 }
 
-void put_css_set_locked(struct css_set *cset);
-
 static inline void put_css_set(struct css_set *cset)
 {
 	unsigned long flags;
