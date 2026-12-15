@@ -8,6 +8,6 @@
 #include <asm-generic/cacheflush.h>
 #include <asm/special_insns.h>
 
-void clflush_cache_range(void *addr, unsigned int size);
+void clflush_cache_range(void *addr, size_t size);
 
 #endif /* _ASM_X86_CACHEFLUSH_H */
