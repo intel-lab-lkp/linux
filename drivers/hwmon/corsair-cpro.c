@@ -684,24 +684,8 @@ static struct hid_driver ccp_driver = {
 	.remove = ccp_remove,
 	.raw_event = ccp_raw_event,
 };
+module_hid_driver(ccp_driver);
 
 MODULE_DEVICE_TABLE(hid, ccp_devices);
 MODULE_DESCRIPTION("Corsair Commander Pro controller driver");
 MODULE_LICENSE("GPL");
-
-static int __init ccp_init(void)
-{
-	return hid_register_driver(&ccp_driver);
-}
-
-static void __exit ccp_exit(void)
-{
-	hid_unregister_driver(&ccp_driver);
-}
-
-/*
- * When compiling this driver as built-in, hwmon initcalls will get called before the
- * hid driver and this driver would fail to register. late_initcall solves this.
- */
-late_initcall(ccp_init);
-module_exit(ccp_exit);
