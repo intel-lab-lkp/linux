@@ -397,6 +397,7 @@ static struct platform_driver berlin2q_pinctrl_driver = {
 	.probe	= berlin2q_pinctrl_probe,
 	.driver	= {
 		.name = "berlin-bg2q-pinctrl",
+		.suppress_bind_attrs = true,
 		.of_match_table = berlin2q_pinctrl_match,
 	},
 };
