@@ -10123,10 +10123,18 @@ nfs4_layoutcommit_done(struct rpc_task *task, void *calldata)
 static void nfs4_layoutcommit_release(void *calldata)
 {
 	struct nfs4_layoutcommit_data *data = calldata;
+	struct inode *inode = data->args.inode;
 
+	/*
+	 * Take the barrier before pnfs_cleanup_layoutcommit() lets another
+	 * LAYOUTCOMMIT or GETATTR start, so that their attributes rank
+	 * newer than this reply's.
+	 */
+	nfs_fattr_set_barrier(data->res.fattr);
 	pnfs_cleanup_layoutcommit(data);
-	nfs_post_op_update_inode_force_wcc(data->args.inode,
-					   data->res.fattr);
+	spin_lock(&inode->i_lock);
+	nfs_post_op_update_inode_force_wcc_locked(inode, data->res.fattr);
+	spin_unlock(&inode->i_lock);
 	put_cred(data->cred);
 	nfs_iput_and_deactive(data->inode);
 	kfree(data);
