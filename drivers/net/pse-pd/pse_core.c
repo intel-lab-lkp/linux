@@ -343,6 +343,7 @@ static int _pse_pi_delivery_power_sw_pw_ctrl(struct pse_controller_dev *pcdev,
  *				   PSE power domain
  * @pcdev: a pointer to the PSE controller device
  * @pw_d: a pointer to the PSE power domain
+ * @skip: a PI that is being disabled and must not be enabled, or NULL
  *
  * Scans all ports in the specified power domain and attempts to enable power
  * delivery to any ports that have admin enable state set but don't yet have
@@ -351,7 +352,8 @@ static int _pse_pi_delivery_power_sw_pw_ctrl(struct pse_controller_dev *pcdev,
  * receive power, especially in over-budget conditions.
  */
 static void pse_pw_d_retry_power_delivery(struct pse_controller_dev *pcdev,
-					  struct pse_power_domain *pw_d)
+					  struct pse_power_domain *pw_d,
+					  const struct pse_pi *skip)
 {
 	int i, ret = 0;
 
@@ -359,7 +361,7 @@ static void pse_pw_d_retry_power_delivery(struct pse_controller_dev *pcdev,
 		int prio_max = pcdev->nr_lines;
 		struct netlink_ext_ack extack;
 
-		if (pcdev->pi[i].pw_d != pw_d)
+		if (pcdev->pi[i].pw_d != pw_d || &pcdev->pi[i] == skip)
 			continue;
 
 		if (!pse_pi_is_admin_enable_pending(pcdev, i))
@@ -470,7 +472,8 @@ static int _pse_pi_disable(struct pse_controller_dev *pcdev, int id)
 	pse_pi_deallocate_pw_budget(&pcdev->pi[id]);
 
 	if (pse_pw_d_is_sw_pw_control(pcdev, pcdev->pi[id].pw_d))
-		pse_pw_d_retry_power_delivery(pcdev, pcdev->pi[id].pw_d);
+		pse_pw_d_retry_power_delivery(pcdev, pcdev->pi[id].pw_d,
+					      &pcdev->pi[id]);
 
 	return 0;
 }
@@ -1937,7 +1940,8 @@ int pse_ethtool_set_prio(struct pse_control *psec,
 		}
 
 		pcdev->pi[psec->id].prio = prio;
-		pse_pw_d_retry_power_delivery(pcdev, pcdev->pi[psec->id].pw_d);
+		pse_pw_d_retry_power_delivery(pcdev, pcdev->pi[psec->id].pw_d,
+					      NULL);
 		break;
 
 	case PSE_BUDGET_EVAL_STRAT_DYNAMIC:
