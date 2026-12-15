@@ -25,6 +25,11 @@ struct rocket_soc_data {
 	unsigned int num_cores;
 	unsigned int dma_bits;
 	int (*noc_init)(struct rocket_core *core);
+	/*
+	 * PC_DATA_AMOUNT counts the command stream in units of this many
+	 * 64-bit register commands: 2 on RK3588/RK3576, 1 on RK3568.
+	 */
+	unsigned int pc_data_amount_scale;
 };
 
 #define rocket_pc_readl(core, reg) \
