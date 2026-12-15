@@ -336,6 +336,13 @@ extern int bpf_iter_css_task_new(struct bpf_iter_css_task *it,
 extern struct task_struct *bpf_iter_css_task_next(struct bpf_iter_css_task *it) __weak __ksym;
 extern void bpf_iter_css_task_destroy(struct bpf_iter_css_task *it) __weak __ksym;
 
+struct bpf_iter_css_proc;
+extern int bpf_iter_css_proc_new(struct bpf_iter_css_proc *it,
+		struct cgroup_subsys_state *css, unsigned int flags) __weak __ksym;
+extern struct signal_struct *
+bpf_iter_css_proc_next(struct bpf_iter_css_proc *it) __weak __ksym;
+extern void bpf_iter_css_proc_destroy(struct bpf_iter_css_proc *it) __weak __ksym;
+
 struct bpf_iter_task;
 extern int bpf_iter_task_new(struct bpf_iter_task *it,
 		struct task_struct *task, unsigned int flags) __weak __ksym;

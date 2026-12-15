@@ -9096,6 +9096,7 @@ static bool is_kfunc_arg_scalar_with_name(const struct btf *btf,
 static bool is_bpf_cast_to_kern_ctx_kfunc(const struct bpf_call_arg_meta *meta);
 static bool is_bpf_dynptr_clone_kfunc(const struct bpf_call_arg_meta *meta);
 static bool is_bpf_iter_css_task_new_kfunc(const struct bpf_call_arg_meta *meta);
+static bool is_bpf_iter_css_proc_new_kfunc(const struct bpf_call_arg_meta *meta);
 static bool is_kfunc_dynptr_write(struct bpf_call_arg_meta *meta);
 static bool is_bpf_obj_drop_kfunc(u32 func_id);
 static bool is_bpf_percpu_obj_drop_kfunc(u32 func_id);
@@ -9121,7 +9122,8 @@ static int process_kf_arg_ptr_to_rbtree_node(struct bpf_verifier_env *env,
 					     struct bpf_reg_state *reg,
 					     argno_t argno,
 					     struct bpf_call_arg_meta *meta);
-static bool check_css_task_iter_allowlist(struct bpf_verifier_env *env);
+static int check_css_task_iter_allowlist(struct bpf_verifier_env *env,
+					 struct bpf_call_arg_meta *meta);
 
 struct bpf_reg_types {
 	const enum bpf_reg_type types[10];
@@ -10179,10 +10181,11 @@ static int check_func_arg(struct bpf_verifier_env *env, u32 arg, u32 slot, u32 p
 		break;
 	}
 	case ARG_PTR_TO_ITER:
-		if (is_bpf_iter_css_task_new_kfunc(meta) &&
-		    !check_css_task_iter_allowlist(env)) {
-			verbose(env, "css_task_iter is only allowed in bpf_lsm, bpf_iter and sleepable progs\n");
-			return -EINVAL;
+		if (is_bpf_iter_css_task_new_kfunc(meta) ||
+		    is_bpf_iter_css_proc_new_kfunc(meta)) {
+			err = check_css_task_iter_allowlist(env, meta);
+			if (err)
+				return err;
 		}
 		err = process_iter_arg(env, reg, arg, argno, insn_idx, meta);
 		if (err < 0)
@@ -13667,6 +13670,7 @@ enum special_kfunc_type {
 	KF_bpf_preempt_disable,
 	KF_bpf_preempt_enable,
 	KF_bpf_iter_css_task_new,
+	KF_bpf_iter_css_proc_new,
 	KF_bpf_session_cookie,
 	KF_bpf_get_kmem_cache,
 	KF_bpf_local_irq_save,
@@ -13747,7 +13751,9 @@ BTF_ID(func, bpf_preempt_disable)
 BTF_ID(func, bpf_preempt_enable)
 #ifdef CONFIG_CGROUPS
 BTF_ID(func, bpf_iter_css_task_new)
+BTF_ID(func, bpf_iter_css_proc_new)
 #else
+BTF_ID_UNUSED
 BTF_ID_UNUSED
 #endif
 #ifdef CONFIG_BPF_EVENTS
@@ -13805,6 +13811,11 @@ static bool is_bpf_dynptr_clone_kfunc(const struct bpf_call_arg_meta *meta)
 static bool is_bpf_iter_css_task_new_kfunc(const struct bpf_call_arg_meta *meta)
 {
 	return is_kfunc_call(meta, special_kfunc_list[KF_bpf_iter_css_task_new]);
+}
+
+static bool is_bpf_iter_css_proc_new_kfunc(const struct bpf_call_arg_meta *meta)
+{
+	return is_kfunc_call(meta, special_kfunc_list[KF_bpf_iter_css_proc_new]);
 }
 
 static bool is_bpf_obj_new_kfunc(u32 func_id)
@@ -14884,19 +14895,38 @@ static int process_kf_arg_ptr_to_rbtree_node(struct bpf_verifier_env *env,
  * Any sleepable progs are also safe since bpf_check_attach_target() enforce
  * them can only be attached to some specific hook points.
  */
-static bool check_css_task_iter_allowlist(struct bpf_verifier_env *env)
+static int check_css_task_iter_allowlist(struct bpf_verifier_env *env,
+					 struct bpf_call_arg_meta *meta)
 {
 	enum bpf_prog_type prog_type = resolve_prog_type(env->prog);
+	bool is_task = is_bpf_iter_css_task_new_kfunc(meta);
+	int err;
+
+	/* bpf_for_each() ignores a failing constructor, deny the flags here */
+	if (is_task) {
+		if (!tnum_equals_const(cur_regs(env)[BPF_REG_3].var_off, 0)) {
+			verbose(env, "css_task_iter no longer supports CSS_TASK_ITER_PROCS and CSS_TASK_ITER_THREADED, use css_proc_iter\n");
+			return -EINVAL;
+		}
+		/* the check relied on the value, keep pruning from losing it */
+		err = mark_chain_precision(env, BPF_REG_3);
+		if (err)
+			return err;
+	}
 
 	switch (prog_type) {
 	case BPF_PROG_TYPE_LSM:
-		return true;
+		return 0;
 	case BPF_PROG_TYPE_TRACING:
 		if (env->prog->expected_attach_type == BPF_TRACE_ITER)
-			return true;
+			return 0;
 		fallthrough;
 	default:
-		return in_sleepable(env);
+		if (in_sleepable(env))
+			return 0;
+		verbose(env, "%s is only allowed in bpf_lsm, bpf_iter and sleepable progs\n",
+			is_task ? "css_task_iter" : "css_proc_iter");
+		return -EINVAL;
 	}
 }
 

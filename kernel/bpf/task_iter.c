@@ -1067,14 +1067,8 @@ __bpf_kfunc int bpf_iter_css_task_new(struct bpf_iter_css_task *it,
 	BUILD_BUG_ON(__alignof__(struct bpf_iter_css_task_kern) !=
 					__alignof__(struct bpf_iter_css_task));
 	kit->css_it = NULL;
-	switch (flags) {
-	case CSS_TASK_ITER_PROCS | CSS_TASK_ITER_THREADED:
-	case CSS_TASK_ITER_PROCS:
-	case 0:
-		break;
-	default:
+	if (flags)
 		return -EINVAL;
-	}
 
 	kit->css_it = bpf_mem_alloc(&bpf_global_ma, sizeof(struct css_task_iter));
 	if (!kit->css_it)
@@ -1099,6 +1093,56 @@ __bpf_kfunc void bpf_iter_css_task_destroy(struct bpf_iter_css_task *it)
 	if (!kit->css_it)
 		return;
 	css_task_iter_end(kit->css_it);
+	bpf_mem_free(&bpf_global_ma, kit->css_it);
+}
+
+__bpf_kfunc_end_defs();
+
+struct bpf_iter_css_proc {
+	__u64 __opaque[1];
+} __attribute__((aligned(8)));
+
+struct bpf_iter_css_proc_kern {
+	struct css_proc_iter *css_it;
+} __attribute__((aligned(8)));
+
+__bpf_kfunc_start_defs();
+
+__bpf_kfunc int bpf_iter_css_proc_new(struct bpf_iter_css_proc *it,
+		struct cgroup_subsys_state *css, unsigned int flags)
+{
+	struct bpf_iter_css_proc_kern *kit = (void *)it;
+
+	BUILD_BUG_ON(sizeof(struct bpf_iter_css_proc_kern) != sizeof(struct bpf_iter_css_proc));
+	BUILD_BUG_ON(__alignof__(struct bpf_iter_css_proc_kern) !=
+					__alignof__(struct bpf_iter_css_proc));
+	kit->css_it = NULL;
+	if (flags & ~CSS_PROC_ITER_WITH_DEAD)
+		return -EINVAL;
+
+	kit->css_it = bpf_mem_alloc(&bpf_global_ma, sizeof(struct css_proc_iter));
+	if (!kit->css_it)
+		return -ENOMEM;
+	css_proc_iter_start(css, flags, kit->css_it);
+	return 0;
+}
+
+__bpf_kfunc struct signal_struct *bpf_iter_css_proc_next(struct bpf_iter_css_proc *it)
+{
+	struct bpf_iter_css_proc_kern *kit = (void *)it;
+
+	if (!kit->css_it)
+		return NULL;
+	return css_proc_iter_next(kit->css_it);
+}
+
+__bpf_kfunc void bpf_iter_css_proc_destroy(struct bpf_iter_css_proc *it)
+{
+	struct bpf_iter_css_proc_kern *kit = (void *)it;
+
+	if (!kit->css_it)
+		return;
+	css_proc_iter_end(kit->css_it);
 	bpf_mem_free(&bpf_global_ma, kit->css_it);
 }
 

@@ -13,10 +13,31 @@ char _license[] SEC("license") = "GPL";
 struct cgroup *bpf_cgroup_acquire(struct cgroup *p) __ksym;
 struct cgroup *bpf_cgroup_from_id(u64 cgid) __ksym;
 void bpf_cgroup_release(struct cgroup *p) __ksym;
+struct task_struct *bpf_task_from_signal(struct signal_struct *sig) __ksym;
+void bpf_task_release(struct task_struct *p) __ksym;
 
 pid_t target_pid;
 int css_task_cnt;
 u64 cg_id;
+
+/* count the processes in @css whose leader is target_pid */
+static int count_target_procs(struct cgroup_subsys_state *css)
+{
+	struct signal_struct *sig;
+	struct task_struct *task;
+	int cnt = 0;
+
+	bpf_for_each(css_proc, sig, css, 0) {
+		task = bpf_task_from_signal(sig);
+		if (!task)
+			continue;
+		if (task->pid == target_pid)
+			cnt++;
+		bpf_task_release(task);
+	}
+
+	return cnt;
+}
 
 SEC("lsm/file_mprotect")
 int BPF_PROG(iter_css_task_for_each, struct vm_area_struct *vma,
@@ -24,7 +45,6 @@ int BPF_PROG(iter_css_task_for_each, struct vm_area_struct *vma,
 {
 	struct task_struct *cur_task = bpf_get_current_task_btf();
 	struct cgroup_subsys_state *css;
-	struct task_struct *task;
 	struct cgroup *cgrp;
 
 	if (cur_task->pid != target_pid)
@@ -36,11 +56,7 @@ int BPF_PROG(iter_css_task_for_each, struct vm_area_struct *vma,
 		return -EPERM;
 
 	css = &cgrp->self;
-	css_task_cnt = 0;
-
-	bpf_for_each(css_task, task, css, CSS_TASK_ITER_PROCS)
-		if (task->pid == target_pid)
-			css_task_cnt++;
+	css_task_cnt = count_target_procs(css);
 
 	bpf_cgroup_release(cgrp);
 
@@ -58,7 +74,6 @@ int cgroup_id_printer(struct bpf_iter__cgroup *ctx)
 	struct seq_file *seq = ctx->meta->seq;
 	struct cgroup *cgrp = ctx->cgroup;
 	struct cgroup_subsys_state *css;
-	struct task_struct *task;
 
 	/* epilogue */
 	if (cgrp == NULL) {
@@ -73,11 +88,7 @@ int cgroup_id_printer(struct bpf_iter__cgroup *ctx)
 	BPF_SEQ_PRINTF(seq, "%8llu\n", cgroup_id(cgrp));
 
 	css = &cgrp->self;
-	css_task_cnt = 0;
-	bpf_for_each(css_task, task, css, CSS_TASK_ITER_PROCS) {
-		if (task->pid == target_pid)
-			css_task_cnt++;
-	}
+	css_task_cnt = count_target_procs(css);
 
 	return 0;
 }
@@ -88,13 +99,17 @@ int BPF_PROG(iter_css_task_for_each_sleep)
 	u64 cgrp_id = bpf_get_current_cgroup_id();
 	struct cgroup *cgrp = bpf_cgroup_from_id(cgrp_id);
 	struct cgroup_subsys_state *css;
+	struct signal_struct *sig;
 	struct task_struct *task;
 
 	if (cgrp == NULL)
 		return 0;
 	css = &cgrp->self;
 
-	bpf_for_each(css_task, task, css, CSS_TASK_ITER_PROCS) {
+	bpf_for_each(css_task, task, css, 0) {
+
+	}
+	bpf_for_each(css_proc, sig, css, 0) {
 
 	}
 	bpf_cgroup_release(cgrp);
