@@ -13,7 +13,7 @@ maintainers:
 description: |
   This binding file is a collection of the DSI panels that
   requires only a single power-supply.
-  There are optionally a backlight and an enable GPIO.
+  There are optionally a backlight, an enable GPIO and a reset GPIO.
   The panel may use an OF graph binding for the association to the display,
   or it may be a direct child node of the display.
 
