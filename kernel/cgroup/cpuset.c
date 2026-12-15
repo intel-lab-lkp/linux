@@ -225,6 +225,9 @@ struct tmpmasks {
 	cpumask_var_t new_cpus;		/* For update_cpumasks_hier() */
 };
 
+/* Scratch masks for update_prstate(), protected by cpuset_mutex. */
+static struct tmpmasks partition_tmpmasks;
+
 void inc_dl_tasks_cs(struct task_struct *p)
 {
 	struct cpuset *cs = task_cs(p);
@@ -2936,21 +2939,22 @@ bool current_cpuset_is_being_rebound(void)
  * update_prstate - update partition_root_state
  * @cs: the cpuset to update
  * @new_prs: new partition root state
- * Return: 0 if successful, != 0 if error
  *
  * Call with cpuset_mutex held.
  */
-static int update_prstate(struct cpuset *cs, int new_prs)
+static void update_prstate(struct cpuset *cs, int new_prs)
 {
+	struct tmpmasks *tmp = &partition_tmpmasks;
 	int err = PERR_NONE, old_prs = cs->partition_root_state;
 	struct cpuset *parent = parent_cs(cs);
-	struct tmpmasks tmpmask;
 	int parent_prs = parent->partition_root_state;
 	bool isolcpus_updated = false;
 	bool disable_partition = false;
 
+	lockdep_assert_held(&cpuset_mutex);
+
 	if (old_prs == new_prs)
-		return 0;
+		return;
 
 	/*
 	 * Treat a previously invalid partition root as if it is a "member".
@@ -2958,8 +2962,9 @@ static int update_prstate(struct cpuset *cs, int new_prs)
 	if (new_prs && is_partition_invalid(cs))
 		old_prs = PRS_MEMBER;
 
-	if (alloc_tmpmasks(&tmpmask))
-		return -ENOMEM;
+	cpumask_clear(tmp->new_cpus);
+	cpumask_clear(tmp->addmask);
+	cpumask_clear(tmp->delmask);
 
 	if (!old_prs) {
 		/*
@@ -2999,9 +3004,9 @@ static int update_prstate(struct cpuset *cs, int new_prs)
 				err = PERR_ISOPARENT;
 				goto out;
 			}
-			err = update_parent_effective_cpumask(cs, cmd, NULL, &tmpmask);
+			err = update_parent_effective_cpumask(cs, cmd, NULL, tmp);
 		} else {
-			err = remote_partition_enable(cs, new_prs, &tmpmask);
+			err = remote_partition_enable(cs, new_prs, tmp);
 		}
 	} else if (old_prs && new_prs) {
 		int parent_prs = is_remote_partition(cs)
@@ -3031,12 +3036,12 @@ static int update_prstate(struct cpuset *cs, int new_prs)
 			 * invalidated in update_cpumasks_hier().
 			 */
 			isolcpus_updated = true;
-			cpumask_copy(tmpmask.new_cpus, cs->effective_xcpus);
+			cpumask_copy(tmp->new_cpus, cs->effective_xcpus);
 			rcu_read_lock();
 			cpuset_for_each_child(child, css, cs) {
 				if (!is_partition_valid(child))
 					continue;
-				cpumask_andnot(tmpmask.new_cpus, tmpmask.new_cpus,
+				cpumask_andnot(tmp->new_cpus, tmp->new_cpus,
 					       child->effective_xcpus);
 			}
 			rcu_read_unlock();
@@ -3051,10 +3056,10 @@ static int update_prstate(struct cpuset *cs, int new_prs)
 
 	if (disable_partition) {
 		if (is_remote_partition(cs))
-			remote_partition_disable(cs, &tmpmask);
+			remote_partition_disable(cs, tmp);
 		else
 			update_parent_effective_cpumask(cs, partcmd_disable,
-							NULL, &tmpmask);
+							NULL, tmp);
 
 		/*
 		 * Invalidation of child partitions will be done in
@@ -3074,11 +3079,11 @@ out:
 	if (!is_partition_valid(cs))
 		reset_partition_data(cs);
 	else if (isolcpus_updated)
-		isolated_cpus_update(new_prs, tmpmask.new_cpus);
+		isolated_cpus_update(new_prs, tmp->new_cpus);
 	spin_unlock_irq(&callback_lock);
 
 	/* Force update if partition is disabled & update effective_xcpus */
-	update_cpumasks_hier(cs, &tmpmask, disable_partition);
+	update_cpumasks_hier(cs, tmp, disable_partition);
 
 	/* A newly created partition must have effective_xcpus set */
 	WARN_ON_ONCE(!old_prs && (new_prs > 0)
@@ -3088,8 +3093,6 @@ out:
 	update_partition_sd_lb(cs, old_prs);
 
 	notify_partition_change(cs, old_prs);
-	free_tmpmasks(&tmpmask);
-	return 0;
 }
 
 /*
@@ -3582,8 +3585,10 @@ static ssize_t cpuset_partition_write(struct kernfs_open_file *of, char *buf,
 	cpus_read_lock();
 	wait_attach_done_lock();
 
-	if (is_cpuset_online(cs))
-		retval = update_prstate(cs, val);
+	if (is_cpuset_online(cs)) {
+		update_prstate(cs, val);
+		retval = 0;
+	}
 	cpuset_update_sd_hk_unlock();
 	return retval ?: nbytes;
 }
@@ -3923,6 +3928,8 @@ int __init cpuset_init(void)
 	BUG_ON(!zalloc_cpumask_var(&subpartitions_cpus, GFP_KERNEL));
 	BUG_ON(!zalloc_cpumask_var(&isolated_cpus, GFP_KERNEL));
 	BUG_ON(!zalloc_cpumask_var(&isolated_hk_cpus, GFP_KERNEL));
+	if (alloc_tmpmasks(&partition_tmpmasks))
+		panic("cpuset: Failed to allocate partition scratch masks");
 
 	cpumask_setall(top_cpuset.cpus_allowed);
 	nodes_setall(top_cpuset.mems_allowed);
