@@ -37,6 +37,16 @@ struct panthor_devfreq {
 	bool last_busy_state;
 
 	/**
+	 * @current_frequency: The OPP frequency last set.
+	 *
+	 * The clock may not run at the OPP's exact rate (396 MHz for 400 MHz
+	 * on RK3588), and devfreq expects get_cur_freq() to return a frequency
+	 * from its table. Written under devfreq's lock, read from sysfs
+	 * without it.
+	 */
+	unsigned long current_frequency;
+
+	/**
 	 * @lock: Lock used to protect busy_time, idle_time, time_last_update and
 	 * last_busy_state.
 	 *
@@ -73,6 +83,11 @@ static int panthor_devfreq_target(struct device *dev, unsigned long *freq,
 	dev_pm_opp_put(opp);
 
 	err = dev_pm_opp_set_rate(dev, *freq);
+	if (!err) {
+		struct panthor_device *ptdev = dev_get_drvdata(dev);
+
+		WRITE_ONCE(ptdev->devfreq->current_frequency, *freq);
+	}
 
 	return err;
 }
@@ -118,7 +133,7 @@ static int panthor_devfreq_get_cur_freq(struct device *dev, unsigned long *freq)
 {
 	struct panthor_device *ptdev = dev_get_drvdata(dev);
 
-	*freq = clk_get_rate(ptdev->clks.core);
+	*freq = READ_ONCE(ptdev->devfreq->current_frequency);
 
 	return 0;
 }
@@ -223,6 +238,7 @@ int panthor_devfreq_init(struct panthor_device *ptdev)
 		return PTR_ERR(opp);
 
 	panthor_devfreq_profile.initial_freq = cur_freq;
+	pdevfreq->current_frequency = cur_freq;
 
 	/*
 	 * Set the recommend OPP this will enable and configure the regulator
@@ -323,17 +339,6 @@ void panthor_devfreq_record_idle(struct panthor_device *ptdev)
 
 unsigned long panthor_devfreq_get_freq(struct panthor_device *ptdev)
 {
-	struct panthor_devfreq *pdevfreq = ptdev->devfreq;
-	unsigned long freq = 0;
-	int ret;
-
-	if (!pdevfreq->devfreq)
-		ret = panthor_devfreq_get_cur_freq(ptdev->base.dev, &freq);
-	else
-		ret = pdevfreq->devfreq->profile->get_cur_freq(ptdev->base.dev, &freq);
-
-	if (ret)
-		return 0;
-
-	return freq;
+	/* fdinfo's drm-curfreq: the clock's real rate, unlike get_cur_freq() */
+	return clk_get_rate(ptdev->clks.core);
 }
