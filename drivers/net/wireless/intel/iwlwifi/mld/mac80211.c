@@ -2565,7 +2565,7 @@ static void iwl_mld_sta_pre_rcu_remove(struct ieee80211_hw *hw,
 	 */
 	for_each_mld_link_sta(mld_sta, mld_link_sta, link_id)
 		RCU_INIT_POINTER(mld->fw_id_to_link_sta[mld_link_sta->fw_id],
-				 NULL);
+				 ERR_PTR(-ENOENT));
 
 	if (sta == mld_vif->ap_sta)
 		mld_vif->ap_sta = NULL;
