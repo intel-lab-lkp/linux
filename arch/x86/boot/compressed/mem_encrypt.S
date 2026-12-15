@@ -107,28 +107,28 @@ SYM_CODE_START_LOCAL(startup32_vc_handler)
 	movl	%ebx, %edx		# CPUID fn
 	call	sev_es_req_cpuid	# Call helper
 	testl	%eax, %eax		# Check return code
-	jnz	.Lfail
+	jnz	.Lfail_cpuid_hv
 	movl	%edx, 12(%esp)		# Store result
 
 	movl	$1, %eax		# Request CPUID[fn].EBX
 	movl	%ebx, %edx		# CPUID fn
 	call	sev_es_req_cpuid	# Call helper
 	testl	%eax, %eax		# Check return code
-	jnz	.Lfail
+	jnz	.Lfail_cpuid_hv
 	movl	%edx, 8(%esp)		# Store result
 
 	movl	$2, %eax		# Request CPUID[fn].ECX
 	movl	%ebx, %edx		# CPUID fn
 	call	sev_es_req_cpuid	# Call helper
 	testl	%eax, %eax		# Check return code
-	jnz	.Lfail
+	jnz	.Lfail_cpuid_hv
 	movl	%edx, 4(%esp)		# Store result
 
 	movl	$3, %eax		# Request CPUID[fn].EDX
 	movl	%ebx, %edx		# CPUID fn
 	call	sev_es_req_cpuid	# Call helper
 	testl	%eax, %eax		# Check return code
-	jnz	.Lfail
+	jnz	.Lfail_cpuid_hv
 	movl	%edx, 0(%esp)		# Store result
 
 	/*
@@ -140,7 +140,7 @@ SYM_CODE_START_LOCAL(startup32_vc_handler)
 	cmpl    $0x80000000, %ebx
 	jne     .Lcheck_sev
 	cmpl    $0x8000001f, 12(%esp)
-	jb      .Lfail
+	jb      .Lfail_cpuid
 	jmp     .Ldone
 
 .Lcheck_sev:
@@ -148,7 +148,7 @@ SYM_CODE_START_LOCAL(startup32_vc_handler)
 	cmpl    $0x8000001f, %ebx
 	jne     .Ldone
 	btl     $1, 12(%esp)
-	jnc     .Lfail
+	jnc     .Lfail_cpuid
 
 .Ldone:
 	popl	%edx
@@ -170,6 +170,16 @@ SYM_CODE_START_LOCAL(startup32_vc_handler)
 	 * asm/sev-common.h is not assembly-safe.
 	 */
 	movl    $0xe1100, %eax
+	jmp     .Lterminate
+
+.Lfail_cpuid:
+	/* As above, but with GHCB_TERM_CPUID as the reason code */
+	movl    $0x41100, %eax
+	jmp     .Lterminate
+
+.Lfail_cpuid_hv:
+	/* As above, but with GHCB_TERM_CPUID_HV as the reason code */
+	movl    $0x51100, %eax
 
 .Lterminate:
 	/* Send terminate request to Hypervisor */

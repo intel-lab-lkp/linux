@@ -441,6 +441,7 @@ int snp_cpuid(void (*cpuid_fn)(void *ctx, struct cpuid_leaf *leaf),
  */
 void do_vc_no_ghcb(struct pt_regs *regs, unsigned long exit_code)
 {
+	unsigned int reason = GHCB_TERM_VC_FAIL;
 	unsigned int subfn = lower_bits(regs->cx, 32);
 	unsigned int fn = lower_bits(regs->ax, 32);
 	u16 opcode = *(unsigned short *)regs->ip;
@@ -469,15 +470,19 @@ void do_vc_no_ghcb(struct pt_regs *regs, unsigned long exit_code)
 	if (!ret)
 		goto cpuid_done;
 
-	if (ret != -EOPNOTSUPP)
+	if (ret != -EOPNOTSUPP) {
+		reason = GHCB_TERM_CPUID;
 		goto fail;
+	}
 
 	/*
 	 * This is reached by a SEV-ES guest and needs to invoke the HV for
 	 * the CPUID data.
 	 */
-	if (__sev_cpuid_hv_msr(&leaf))
+	if (__sev_cpuid_hv_msr(&leaf)) {
+		reason = GHCB_TERM_CPUID_HV;
 		goto fail;
+	}
 
 cpuid_done:
 	regs->ax = leaf.eax;
@@ -500,6 +505,8 @@ cpuid_done:
 	 * can't be checked here.
 	 */
 
+	reason = GHCB_TERM_CPUID;
+
 	if (fn == 0x80000000 && (regs->ax < 0x8000001f))
 		/* SEV leaf check */
 		goto fail;
@@ -514,7 +521,7 @@ cpuid_done:
 
 fail:
 	/* Terminate the guest */
-	sev_es_terminate(SEV_TERM_SET_LINUX, GHCB_TERM_VC_FAIL);
+	sev_es_terminate(SEV_TERM_SET_LINUX, reason);
 }
 
 struct cc_setup_data {
