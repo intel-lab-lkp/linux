@@ -380,6 +380,7 @@ struct claw_drvdata {
 	bool rgb_enabled;
 	u32 rgb_gen; /* Bumped on every queued update, guards rgb_dirty */
 	bool rgb_dirty; /* State held by the driver that the MCU has not taken */
+	u8 rgb_retries; /* Consecutive write failures by the RGB queue worker */
 	u8 rgb_speed;
 	u16 rgb_addr;
 };
@@ -1597,8 +1598,32 @@ static void claw_rgb_queue_fn(struct work_struct *work)
 	}
 
 	ret = claw_apply_rgb_state(drvdata);
-	if (ret)
+	if (ret == -EBUSY) {
+		/* Suspend owns the drain, and re-arming here would survive
+		 * its cancel. The dirty flag replays the state on resume.
+		 * Any other busy source is transient, so try again.
+		 */
+		if (!READ_ONCE(drvdata->suspended))
+			mod_delayed_work(system_dfl_wq, &drvdata->rgb_queue,
+					 msecs_to_jiffies(500));
+		return;
+	}
+
+	if (ret) {
 		dev_err(&drvdata->hdev->dev, "Failed to apply RGB state: %d\n", ret);
+
+		/* Keep dirty. Retry a bounded number of times so a dead MCU
+		 * does not spin; the next store or resume picks the state up.
+		 */
+		if (drvdata->rgb_retries < 3) {
+			drvdata->rgb_retries++;
+			mod_delayed_work(system_dfl_wq, &drvdata->rgb_queue,
+					 msecs_to_jiffies(500));
+		}
+		return;
+	}
+
+	drvdata->rgb_retries = 0;
 
 	/* The write clears dirty only while the generation holds still. A
 	 * store that raced the work item start can lose its re-arm, so
@@ -2037,9 +2062,18 @@ update_kobjects:
 	 * event already see the re-synced state.
 	 */
 	if (was_resync && rgb_ready && rgb_registered) {
-		/* led_access before frame_lock, matching claw_rgb_snapshot_color() */
-		guard(mutex)(&drvdata->led_mc.led_cdev.led_access);
-		claw_rgb_publish(drvdata);
+		/* Re-read dirty after the sync: a queued update keeps the
+		 * user's values in the driver and LED class, so snapshot
+		 * those instead of publishing the stale copy the re-read
+		 * brought back. snapshot takes led_access itself.
+		 */
+		if (smp_load_acquire(&drvdata->rgb_dirty)) {
+			claw_rgb_snapshot_color(drvdata);
+		} else {
+			/* led_access before frame_lock, matching claw_rgb_snapshot_color() */
+			guard(mutex)(&drvdata->led_mc.led_cdev.led_access);
+			claw_rgb_publish(drvdata);
+		}
 	}
 
 	if (gp_registered)
