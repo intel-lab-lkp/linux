@@ -772,9 +772,7 @@ int acpi_disable_wakeup_device_power(struct acpi_device *dev)
 
 int acpi_power_get_inferred_state(struct acpi_device *device, int *state)
 {
-	u8 list_state = ACPI_POWER_RESOURCE_STATE_OFF;
-	int result = 0;
-	int i = 0;
+	int i;
 
 	if (!device || !state)
 		return -EINVAL;
@@ -785,6 +783,8 @@ int acpi_power_get_inferred_state(struct acpi_device *device, int *state)
 	 */
 	for (i = ACPI_STATE_D0; i <= ACPI_STATE_D3_HOT; i++) {
 		struct list_head *list = &device->power.states[i].resources;
+		u8 list_state;
+		int result;
 
 		if (list_empty(list))
 			continue;
