@@ -129,6 +129,7 @@ static int xgpu_ai_poll_msg(struct amdgpu_device *adev, enum idh_event event)
 static int xgpu_ai_mailbox_trans_msg (struct amdgpu_device *adev,
 	      enum idh_request req, u32 data1, u32 data2, u32 data3)
 {
+	unsigned long end = jiffies + msecs_to_jiffies(AI_MAILBOX_POLL_ACK_TIMEDOUT);
 	u32 reg;
 	int r;
 	uint8_t trn;
@@ -140,13 +141,22 @@ static int xgpu_ai_mailbox_trans_msg (struct amdgpu_device *adev,
 	 * will return immediatly
 	 */
 	do {
+		if (pci_dev_is_disconnected(adev->pdev))
+			return -ENODEV;
+
 		xgpu_ai_mailbox_set_valid(adev, false);
 		trn = xgpu_ai_peek_ack(adev);
 		if (trn) {
+			if (time_after(jiffies, end)) {
+				dev_err(adev->dev,
+					"TRN_MSG_ACK did not clear in %d msec\n",
+					AI_MAILBOX_POLL_ACK_TIMEDOUT);
+				return -ETIMEDOUT;
+			}
 			dev_err_ratelimited(adev->dev, "trn=%x ACK should not assert! wait again !\n", trn);
 			msleep(1);
 		}
-	} while(trn);
+	} while (trn);
 
 	reg = RREG32_NO_KIQ(SOC15_REG_OFFSET(NBIO, 0,
 					     mmBIF_BX_PF0_MAILBOX_MSGBUF_TRN_DW0));
@@ -178,7 +188,9 @@ static int xgpu_ai_send_access_requests(struct amdgpu_device *adev,
 {
 	int r;
 
-	xgpu_ai_mailbox_trans_msg(adev, req, 0, 0, 0);
+	r = xgpu_ai_mailbox_trans_msg(adev, req, 0, 0, 0);
+	if (r == -ENODEV || r == -ETIMEDOUT)
+		return r;
 
 	/* start to check msg if request is idh_req_gpu_init_access */
 	if (req == IDH_REQ_GPU_INIT_ACCESS ||
