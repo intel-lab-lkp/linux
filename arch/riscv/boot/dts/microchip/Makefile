@@ -8,3 +8,4 @@ dtb-$(CONFIG_ARCH_MICROCHIP) += mpfs-polarberry.dtb
 dtb-$(CONFIG_ARCH_MICROCHIP) += mpfs-sev-kit.dtb
 dtb-$(CONFIG_ARCH_MICROCHIP) += mpfs-tysom-m.dtb
 dtb-$(CONFIG_ARCH_MICROCHIP) += pic64gx-curiosity-kit.dtb
+dtb-$(CONFIG_ARCH_MICROCHIP) += mpfs-motor-control-kit.dtb
