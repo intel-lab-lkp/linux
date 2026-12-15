@@ -613,10 +613,10 @@ void acpi_power_add_remove_device(struct acpi_device *adev, bool add)
 				       &attr_groups[state], add);
 }
 
-int acpi_power_wakeup_list_init(struct list_head *list, int *system_level_p)
+int acpi_power_wakeup_list_init(struct list_head *list)
 {
 	struct acpi_power_resource_entry *entry;
-	int system_level = 5;
+	int system_level = ACPI_STATE_S5;
 
 	list_for_each_entry(entry, list, node) {
 		struct acpi_power_resource *resource = entry->resource;
@@ -630,8 +630,8 @@ int acpi_power_wakeup_list_init(struct list_head *list, int *system_level_p)
 
 		mutex_unlock(&resource->resource_lock);
 	}
-	*system_level_p = system_level;
-	return 0;
+
+	return system_level;
 }
 
 /* --------------------------------------------------------------------------
