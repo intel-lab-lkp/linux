@@ -101,7 +101,7 @@ static int vlan_validate(struct nlattr *tb[], struct nlattr *data[],
 	return 0;
 }
 
-static int vlan_changelink(struct net_device *dev, struct nlattr *tb[],
+static int __vlan_changelink(struct net_device *dev, struct nlattr *tb[],
 			   struct nlattr *data[],
 			   struct netlink_ext_ack *extack)
 {
@@ -133,6 +133,23 @@ static int vlan_changelink(struct net_device *dev, struct nlattr *tb[],
 		}
 	}
 	return 0;
+}
+
+static int vlan_changelink(struct net_device *dev, struct nlattr *tb[],
+			   struct nlattr *data[],
+			   struct netlink_ext_ack *extack)
+{
+	struct vlan_dev_priv *vlan = vlan_dev_priv(dev);
+
+	if (data[IFLA_VLAN_ID] &&
+	    nla_get_u16(data[IFLA_VLAN_ID]) != vlan->vlan_id)
+		return -EOPNOTSUPP;
+
+	if (data[IFLA_VLAN_PROTOCOL] &&
+	    nla_get_be16(data[IFLA_VLAN_PROTOCOL]) != vlan->vlan_proto)
+		return -EOPNOTSUPP;
+
+	return __vlan_changelink(dev, tb, data, extack);
 }
 
 static int vlan_newlink(struct net_device *dev,
@@ -188,7 +205,7 @@ static int vlan_newlink(struct net_device *dev,
 	/* Note: If this initial vlan_changelink() fails, we need
 	 * to call vlan_dev_free_egress_priority() to free memory.
 	 */
-	err = vlan_changelink(dev, tb, data, extack);
+	err = __vlan_changelink(dev, tb, data, extack);
 
 	if (!err)
 		err = register_vlan_dev(dev, extack);
