@@ -84,6 +84,8 @@ static ssize_t multi_intensity_store(struct device *dev,
 	ssize_t ret;
 
 	guard(mutex)(&led_cdev->led_access);
+	if (led_sysfs_is_disabled(led_cdev))
+		return -EBUSY;
 
 	for (i = 0; i < mcled_cdev->num_colors; i++) {
 		ret = sscanf(buf + offset, "%u%n",
