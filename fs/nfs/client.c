@@ -1063,8 +1063,6 @@ void nfs_server_remove_lists(struct nfs_server *server)
 		set_bit(NFS_CS_STOP_RENEW, &clp->cl_res_state);
 	list_del(&server->master_link);
 	spin_unlock(&nn->nfs_client_lock);
-
-	synchronize_rcu();
 }
 EXPORT_SYMBOL_GPL(nfs_server_remove_lists);
 
@@ -1132,6 +1130,7 @@ static void delayed_free(struct rcu_head *p)
 	struct nfs_server *server = container_of(p, struct nfs_server, rcu);
 
 	nfs_free_iostats(server->io_stats);
+	kfree(server->delegation_hash_table);
 	kfree(server);
 }
 
