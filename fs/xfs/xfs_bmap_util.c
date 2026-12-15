@@ -147,13 +147,14 @@ xfs_getbmap_report_one(
 	struct getbmapx		*bmv,
 	struct kgetbmap		*out,
 	int64_t			bmv_end,
-	struct xfs_bmbt_irec	*got)
+	struct xfs_bmbt_irec	*got,
+	struct xfs_reflink_shared_cache *cache)
 {
 	struct kgetbmap		*p = out + bmv->bmv_entries;
 	bool			shared = false;
 	int			error;
 
-	error = xfs_reflink_trim_around_shared(ip, got, &shared);
+	error = xfs_reflink_trim_around_shared(ip, got, &shared, cache);
 	if (error)
 		return error;
 
@@ -260,6 +261,8 @@ xfs_getbmap(
 	struct xfs_bmbt_irec	got, rec;
 	xfs_filblks_t		len;
 	struct xfs_iext_cursor	icur;
+	struct xfs_reflink_shared_cache cache = {};
+	unsigned int		nr_extents = 0;
 
 	if (bmv->bmv_iflags & ~BMV_IF_VALID)
 		return -EINVAL;
@@ -395,9 +398,14 @@ xfs_getbmap(
 		rec = got;
 		do {
 			error = xfs_getbmap_report_one(ip, bmv, out, bmv_end,
-					&rec);
+					&rec, &cache);
 			if (error || xfs_getbmap_full(bmv))
 				goto out_unlock_ilock;
+			/* Bound the AGF/cursor lock hold across a long walk. */
+			if (++nr_extents >= XFS_REFLINK_SHARED_BATCH) {
+				xfs_reflink_shared_cache_put(&cache, 0);
+				nr_extents = 0;
+			}
 		} while (xfs_getbmap_next_rec(&rec, bno));
 
 		if (!xfs_iext_next_extent(ifp, &icur, &got)) {
@@ -420,6 +428,7 @@ xfs_getbmap(
 	}
 
 out_unlock_ilock:
+	xfs_reflink_shared_cache_put(&cache, error);
 	xfs_iunlock(ip, lock);
 out_unlock_iolock:
 	xfs_iunlock(ip, XFS_IOLOCK_SHARED);
