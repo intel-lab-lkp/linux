@@ -3477,8 +3477,11 @@ static int __perf_event_stop(void *info)
 	 *
 	 * Since this is happening on an event-local CPU, no trace is lost
 	 * while restarting.
+	 *
+	 * A throttled event stays stopped. The unthrottle starts it, and
+	 * that start picks up the new filters.
 	 */
-	if (sd->restart)
+	if (sd->restart && !READ_ONCE(event->hw.throttled))
 		event->pmu->start(event, 0);
 
 	return 0;
