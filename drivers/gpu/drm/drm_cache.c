@@ -201,8 +201,15 @@ bool drm_need_swiotlb(int dma_bits)
 	if (cc_platform_has(CC_ATTR_MEM_ENCRYPT))
 		return true;
 
-	for (tmp = iomem_resource.child; tmp; tmp = tmp->sibling)
+	for (tmp = iomem_resource.child; tmp; tmp = tmp->sibling) {
+		/*
+		 * Device private ranges reserve synthetic PFNs for ZONE_DEVICE
+		 * pages and impose no DMA addressing requirements.
+		 */
+		if (tmp->desc == IORES_DESC_DEVICE_PRIVATE_MEMORY)
+			continue;
 		max_iomem = max(max_iomem,  tmp->end);
+	}
 
 	return max_iomem > ((u64)1 << dma_bits);
 }
