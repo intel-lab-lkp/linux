@@ -81,7 +81,10 @@ static const struct of_device_id allowlist[] __initconst = {
 		{ .have_governor_per_policy = true, },
 	},
 
-	{ .compatible = "spacemit,k1", },
+	{ .compatible = "spacemit,k1",
+	  .data = &(struct cpufreq_dt_platform_data)
+		{ .sync_initial_opp = true, },
+	},
 
 	{ .compatible = "st-ericsson,u8500", },
 	{ .compatible = "st-ericsson,u8540", },
