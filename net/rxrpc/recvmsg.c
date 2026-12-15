@@ -237,6 +237,7 @@ static int rxrpc_recvmsg_oob(struct socket *sock, struct msghdr *msg,
 	struct rxrpc_sock *rx = rxrpc_sk(sock->sk);
 	struct sk_buff *skb;
 	bool need_response = false;
+	u64 oob_id;
 	int ret;
 
 	skb = skb_peek(&rx->recvmsg_oobq);
@@ -244,8 +245,8 @@ static int rxrpc_recvmsg_oob(struct socket *sock, struct msghdr *msg,
 		return -EAGAIN;
 	rxrpc_see_skb(skb, rxrpc_skb_see_recvmsg);
 
-	ret = put_cmsg(msg, SOL_RXRPC, RXRPC_OOB_ID, sizeof(u64),
-		       &skb->skb_mstamp_ns);
+	oob_id = skb->skb_mstamp_ns;
+	ret = put_cmsg(msg, SOL_RXRPC, RXRPC_OOB_ID, sizeof(oob_id), &oob_id);
 	if (ret < 0)
 		return ret;
 
