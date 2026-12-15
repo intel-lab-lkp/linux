@@ -191,7 +191,7 @@ void serial8250_tx_dma_flush(struct uart_8250_port *p)
 	 * holding the uart port spinlock.
 	 */
 	ret = dmaengine_terminate_async(dma->txchan);
-	if (p->rs485_start_tx && !dma->shutting_down) {
+	if (p->rs485_start_tx && !dma->shutting_down && !p->tx_shutdown) {
 		/*
 		 * Cancellation can suppress the callback that requests the
 		 * final TX interrupt. Don't change direction or submit more
