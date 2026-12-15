@@ -1875,6 +1875,13 @@ static int protected_pkvm_mem_abort(const struct kvm_s2_fault_desc *s2fd)
 		kvm_send_hwpoison_signal(s2fd->hva, PAGE_SHIFT);
 		ret = 0;
 		goto dec_account;
+	} else if (ret == -ENOMEM) {
+		/*
+		 * GUP returns -ENOMEM when it can't migrate a folio for a
+		 * long-term pin, e.g. while another vCPU is pinning it.
+		 */
+		ret = 0;
+		goto dec_account;
 	} else if (ret != 1) {
 		ret = -EFAULT;
 		goto dec_account;
