@@ -4001,6 +4001,25 @@ intel_color_load_cursor_csc_matrix(struct intel_dsb *dsb,
 }
 
 static void
+intel_color_load_cursor_tone_map(struct intel_dsb *dsb,
+				 const struct intel_plane_state *plane_state)
+{
+	struct intel_display *display = to_intel_display(plane_state);
+	enum pipe pipe = to_intel_plane(plane_state->uapi.plane)->pipe;
+	u32 val = 0;
+
+	if (DISPLAY_VER(display) < 12)
+		return;
+
+	/* The factor is U0.10, the multiplier is in [0, 1.0) in S31.32 */
+	if (plane_state->hw.tm_enable)
+		val = CUR_TONE_MAP_ENABLE |
+			CUR_TONE_MAP_FACTOR(plane_state->hw.tm_multiplier >> 22);
+
+	intel_de_write_dsb(display, dsb, CUR_COLOR_CTL(display, pipe), val);
+}
+
+static void
 xelpd_program_plane_pre_csc_lut(struct intel_dsb *dsb,
 				const struct intel_plane_state *plane_state)
 {
@@ -4407,6 +4426,8 @@ void intel_color_cursor_program_pipeline(struct intel_dsb *dsb,
 {
 	if (plane_state->hw.ctm)
 		intel_color_load_cursor_csc_matrix(dsb, plane_state);
+
+	intel_color_load_cursor_tone_map(dsb, plane_state);
 }
 
 void intel_color_crtc_init(struct intel_crtc *crtc)
