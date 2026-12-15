@@ -767,9 +767,30 @@ static void mxc_isi_video_free_discard_buffers(struct mxc_isi_video *video)
 	}
 }
 
+static void
+mxc_isi_video_fill_contiguous_chroma_dma_addrs(const struct mxc_isi_format_info *info,
+					       const struct v4l2_pix_format_mplane *pix,
+					       dma_addr_t dma_addrs[3])
+{
+	unsigned int size;
+	unsigned int i;
+
+	if (info->color_planes == info->mem_planes)
+		return;
+
+	/* In a single memory plane, the chroma planes follow luma. */
+	size = pix->plane_fmt[0].bytesperline * pix->height;
+	for (i = 1; i < info->color_planes; ++i) {
+		unsigned int vsub = i > 1 ? info->vsub : 1;
+
+		dma_addrs[i] = dma_addrs[i - 1] + size / vsub;
+	}
+}
+
 static int mxc_isi_video_alloc_discard_buffers(struct mxc_isi_video *video)
 {
-	unsigned int i, j;
+	dma_addr_t dma_addrs[3] = { 0 };
+	unsigned int i;
 
 	/* Allocate memory for each plane. */
 	for (i = 0; i < video->pix.num_planes; i++) {
@@ -783,19 +804,22 @@ static int mxc_isi_video_alloc_discard_buffers(struct mxc_isi_video *video)
 			return -ENOMEM;
 		}
 
+		dma_addrs[i] = buf->dma;
+
 		dev_dbg(video->pipe->isi->dev,
 			"discard buffer plane %u: %zu bytes @%pad (CPU address %p)\n",
 			i, buf->size, &buf->dma, buf->addr);
 	}
 
-	/* Fill the DMA addresses in the discard buffers. */
+	mxc_isi_video_fill_contiguous_chroma_dma_addrs(video->fmtinfo,
+						       &video->pix, dma_addrs);
+
+	/* All discard buffers share the same memory. */
 	for (i = 0; i < ARRAY_SIZE(video->buf_discard); ++i) {
 		struct mxc_isi_buffer *buf = &video->buf_discard[i];
 
 		buf->discard = true;
-
-		for (j = 0; j < video->pix.num_planes; ++j)
-			buf->dma_addrs[j] = video->discard_buffer[j].dma;
+		memcpy(buf->dma_addrs, dma_addrs, sizeof(dma_addrs));
 	}
 
 	return 0;
@@ -946,19 +970,7 @@ void mxc_isi_video_buffer_init(struct vb2_buffer *vb2, dma_addr_t dma_addrs[3],
 	for (i = 0; i < info->mem_planes; ++i)
 		dma_addrs[i] = vb2_dma_contig_plane_dma_addr(vb2, i);
 
-	/*
-	 * For single-planar pixel formats with multiple color planes, split
-	 * the buffer into color planes.
-	 */
-	if (info->color_planes != info->mem_planes) {
-		unsigned int size = pix->plane_fmt[0].bytesperline * pix->height;
-
-		for (i = 1; i < info->color_planes; ++i) {
-			unsigned int vsub = i > 1 ? info->vsub : 1;
-
-			dma_addrs[i] = dma_addrs[i - 1] + size / vsub;
-		}
-	}
+	mxc_isi_video_fill_contiguous_chroma_dma_addrs(info, pix, dma_addrs);
 }
 
 int mxc_isi_video_buffer_prepare(struct mxc_isi_dev *isi, struct vb2_buffer *vb2,
