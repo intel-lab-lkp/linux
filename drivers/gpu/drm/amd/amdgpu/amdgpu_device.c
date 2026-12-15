@@ -4367,7 +4367,7 @@ void amdgpu_device_fini_hw(struct amdgpu_device *adev)
 	if (adev->mman.initialized)
 		drain_workqueue(adev->mman.bdev.wq);
 
-	adev->shutdown = true;
+	WRITE_ONCE(adev->shutdown, true);
 
 	unregister_pm_notifier(&adev->pm_nb);
 
@@ -4375,8 +4375,10 @@ void amdgpu_device_fini_hw(struct amdgpu_device *adev)
 	 * to avoid preemption on IB test
 	 */
 	if (amdgpu_sriov_vf(adev)) {
-		amdgpu_virt_request_full_gpu(adev, false);
+		cancel_work_sync(&adev->virt.req_bad_pages_work);
+		cancel_work_sync(&adev->virt.handle_bad_pages_work);
 		amdgpu_virt_xchg_stop_work(adev);
+		amdgpu_virt_request_full_gpu(adev, false);
 	}
 
 	amdgpu_device_set_pg_state(adev, AMD_PG_STATE_UNGATE);
@@ -4414,6 +4416,12 @@ void amdgpu_device_fini_hw(struct amdgpu_device *adev)
 	amdgpu_device_ip_fini_early(adev);
 
 	amdgpu_irq_fini_hw(adev);
+
+	if (amdgpu_sriov_vf(adev)) {
+		cancel_work_sync(&adev->virt.req_bad_pages_work);
+		cancel_work_sync(&adev->virt.handle_bad_pages_work);
+		amdgpu_virt_xchg_stop_work(adev);
+	}
 
 	if (adev->mman.initialized)
 		ttm_device_clear_dma_mappings(&adev->mman.bdev);
@@ -4664,11 +4672,13 @@ int amdgpu_device_suspend(struct drm_device *dev, bool notify_clients)
 
 	amdgpu_vm_flush_entities(adev);
 
-	adev->in_suspend = true;
+	WRITE_ONCE(adev->in_suspend, true);
 
 	if (amdgpu_sriov_vf(adev)) {
 		if (!adev->in_runpm)
 			amdgpu_amdkfd_suspend_process(adev);
+		cancel_work_sync(&adev->virt.req_bad_pages_work);
+		cancel_work_sync(&adev->virt.handle_bad_pages_work);
 		amdgpu_virt_xchg_stop_work(adev);
 		r = amdgpu_virt_request_full_gpu(adev, false);
 		if (r)
@@ -4768,7 +4778,15 @@ unwind_sriov:
 		}
 	}
 
-	adev->in_suspend = adev->in_s0ix = adev->in_s3 = false;
+	WRITE_ONCE(adev->in_suspend, false);
+	if (amdgpu_sriov_vf(adev) && !READ_ONCE(adev->shutdown)) {
+		if (xchg(&adev->virt.req_bad_pages_pending, false))
+			schedule_work(&adev->virt.req_bad_pages_work);
+		if (xchg(&adev->virt.handle_bad_pages_pending, false))
+			schedule_work(&adev->virt.handle_bad_pages_work);
+	}
+	adev->in_s0ix = false;
+	adev->in_s3 = false;
 
 	return r;
 }
@@ -4909,7 +4927,13 @@ exit:
 	}
 
 	amdgpu_vram_mgr_clear_reset_blocks(adev);
-	adev->in_suspend = false;
+	WRITE_ONCE(adev->in_suspend, false);
+	if (amdgpu_sriov_vf(adev) && !READ_ONCE(adev->shutdown)) {
+		if (xchg(&adev->virt.req_bad_pages_pending, false))
+			schedule_work(&adev->virt.req_bad_pages_work);
+		if (xchg(&adev->virt.handle_bad_pages_pending, false))
+			schedule_work(&adev->virt.handle_bad_pages_work);
+	}
 
 	if (amdgpu_acpi_smart_shift_update(adev, AMDGPU_SS_DEV_D0))
 		dev_warn(adev->dev, "smart shift update failed\n");

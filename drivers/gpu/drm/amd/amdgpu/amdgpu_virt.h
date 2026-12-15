@@ -319,6 +319,8 @@ struct amdgpu_virt {
 	struct work_struct		flr_work;
 	struct work_struct		req_bad_pages_work;
 	struct work_struct		handle_bad_pages_work;
+	bool				req_bad_pages_pending;
+	bool				handle_bad_pages_pending;
 
 	struct amdgpu_mm_table		mm_table;
 	const struct amdgpu_virt_ops	*ops;

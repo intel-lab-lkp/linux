@@ -273,6 +273,9 @@ void amdgpu_virt_update_vf2pf_work_item(struct work_struct *work)
 	struct amdgpu_device *adev = container_of(work, struct amdgpu_device, virt.vf2pf_work.work);
 	int ret;
 
+	if (READ_ONCE(adev->shutdown) || pci_dev_is_disconnected(adev->pdev))
+		return;
+
 	ret = amdgpu_virt_read_pf2vf_data(adev);
 	if (ret) {
 		adev->virt.vf2pf_update_retry_cnt++;
@@ -382,11 +385,14 @@ void amdgpu_virt_read_pf2vf_data_early(struct amdgpu_device *adev)
 
 void amdgpu_virt_xchg_stop_work(struct amdgpu_device *adev)
 {
-	if (adev->virt.vf2pf_update_interval_ms != 0) {
+	if (!amdgpu_sriov_vf(adev))
+		return;
+
+	if (adev->virt.vf2pf_update_interval_ms != 0)
 		dev_info(adev->dev, "clean up the vf2pf work item\n");
-		cancel_delayed_work_sync(&adev->virt.vf2pf_work);
-		adev->virt.vf2pf_update_interval_ms = 0;
-	}
+
+	cancel_delayed_work_sync(&adev->virt.vf2pf_work);
+	adev->virt.vf2pf_update_interval_ms = 0;
 }
 
 static int amdgpu_virt_xchg_set_data_table_va(struct amdgpu_device *adev)
@@ -467,6 +473,9 @@ int amdgpu_virt_exchange_data(struct amdgpu_device *adev)
 int amdgpu_virt_xchg_start_work(struct amdgpu_device *adev)
 {
 	int r;
+
+	if (READ_ONCE(adev->shutdown) || pci_dev_is_disconnected(adev->pdev))
+		return 0;
 
 	r = amdgpu_virt_exchange_data(adev);
 	if (r)

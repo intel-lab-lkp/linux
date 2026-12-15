@@ -602,24 +602,80 @@ static void amdgpu_virt_init_ras(struct amdgpu_device *adev)
 	adev->virt.ras.cper_rptr = 0;
 }
 
+static void amdgpu_virt_req_bad_pages_work(struct work_struct *work)
+{
+	struct amdgpu_virt *virt = container_of(work, struct amdgpu_virt,
+						req_bad_pages_work);
+	struct amdgpu_device *adev = container_of(virt, struct amdgpu_device,
+						  virt);
+
+	if (down_read_trylock(&adev->reset_domain->sem)) {
+		if (READ_ONCE(adev->shutdown) ||
+		    pci_dev_is_disconnected(adev->pdev))
+			goto out_unlock;
+		if (READ_ONCE(adev->in_suspend)) {
+			WRITE_ONCE(virt->req_bad_pages_pending, true);
+			smp_mb(); /* Order pending store before in_suspend re-check */
+			if (READ_ONCE(adev->in_suspend) ||
+			    !xchg(&virt->req_bad_pages_pending, false))
+				goto out_unlock;
+		}
+		amdgpu_virt_xchg_stop_work(adev);
+		amdgpu_virt_request_bad_pages(adev);
+out_unlock:
+		up_read(&adev->reset_domain->sem);
+	}
+}
+
+static void amdgpu_virt_handle_bad_pages_work(struct work_struct *work)
+{
+	struct amdgpu_virt *virt = container_of(work, struct amdgpu_virt,
+						handle_bad_pages_work);
+	struct amdgpu_device *adev = container_of(virt, struct amdgpu_device,
+						  virt);
+
+	if (down_read_trylock(&adev->reset_domain->sem)) {
+		if (READ_ONCE(adev->shutdown) ||
+		    pci_dev_is_disconnected(adev->pdev))
+			goto out_unlock;
+		if (READ_ONCE(adev->in_suspend)) {
+			WRITE_ONCE(virt->handle_bad_pages_pending, true);
+			smp_mb(); /* Order pending store before in_suspend re-check */
+			if (READ_ONCE(adev->in_suspend) ||
+			    !xchg(&virt->handle_bad_pages_pending, false))
+				goto out_unlock;
+		}
+		amdgpu_virt_xchg_stop_work(adev);
+		amdgpu_virt_xchg_start_work(adev);
+out_unlock:
+		up_read(&adev->reset_domain->sem);
+	}
+}
+
 void amdgpu_virt_init(struct amdgpu_device *adev)
 {
 	bool is_sriov = false;
 	uint32_t reg = amdgpu_virt_init_detect_asic(adev);
+
+	/*
+	 * Initialize SR-IOV exchange and bad-page work items once when a VF is
+	 * detected, before early init or IRQ setup, so teardown can safely
+	 * cancel them on any failure or unload path.
+	 */
+	if (amdgpu_sriov_vf(adev)) {
+		INIT_DELAYED_WORK(&adev->virt.vf2pf_work,
+				  amdgpu_virt_update_vf2pf_work_item);
+		INIT_WORK(&adev->virt.req_bad_pages_work,
+			  amdgpu_virt_req_bad_pages_work);
+		INIT_WORK(&adev->virt.handle_bad_pages_work,
+			  amdgpu_virt_handle_bad_pages_work);
+	}
 
 	is_sriov = amdgpu_virt_init_req_data(adev, reg);
 
 	if (is_sriov) {
 		amdgpu_virt_xchg_notify_region(adev);
 		amdgpu_virt_init_ras(adev);
-
-		/*
-		 * Initialize the vf2pf work here, before early init writes
-		 * vf2pf_update_interval_ms, so a teardown after a failed init
-		 * can cancel the work safely.
-		 */
-		INIT_DELAYED_WORK(&adev->virt.vf2pf_work,
-				  amdgpu_virt_update_vf2pf_work_item);
 	}
 }
 
