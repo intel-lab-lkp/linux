@@ -43,6 +43,9 @@
 #include <drm/drm_panel.h>
 #include <drm/drm_of.h>
 
+/* Reset hold time after power-up, while no panel describes its own */
+#define PANEL_SIMPLE_RESET_MS	10
+
 /**
  * struct panel_desc - Describes a simple panel.
  */
@@ -156,6 +159,7 @@ struct panel_simple {
 	struct i2c_adapter *ddc;
 
 	struct gpio_desc *enable_gpio;
+	struct gpio_desc *reset_gpio;
 
 	const struct drm_edid *drm_edid;
 
@@ -306,6 +310,7 @@ static int panel_simple_suspend(struct device *dev)
 {
 	struct panel_simple *p = dev_get_drvdata(dev);
 
+	gpiod_set_value_cansleep(p->reset_gpio, 1);
 	gpiod_set_value_cansleep(p->enable_gpio, 0);
 	regulator_disable(p->supply);
 	p->unprepared_time = ktime_get_boottime();
@@ -337,6 +342,11 @@ static int panel_simple_resume(struct device *dev)
 	}
 
 	gpiod_set_value_cansleep(p->enable_gpio, 1);
+
+	if (p->reset_gpio) {
+		msleep(PANEL_SIMPLE_RESET_MS);
+		gpiod_set_value_cansleep(p->reset_gpio, 0);
+	}
 
 	if (p->desc->delay.prepare)
 		msleep(p->desc->delay.prepare);
@@ -668,6 +678,12 @@ static struct panel_simple *panel_simple_probe(struct device *dev)
 	if (IS_ERR(panel->enable_gpio))
 		return dev_err_cast_probe(dev, panel->enable_gpio,
 					  "failed to request GPIO\n");
+
+	panel->reset_gpio = devm_gpiod_get_optional(dev, "reset",
+						    GPIOD_OUT_HIGH);
+	if (IS_ERR(panel->reset_gpio))
+		return dev_err_cast_probe(dev, panel->reset_gpio,
+					  "failed to request reset GPIO\n");
 
 	err = drm_of_get_panel_orientation(dev->of_node, &panel->orientation);
 	if (err) {
