@@ -9480,7 +9480,12 @@ static int hclge_set_autoneg_speed_dup(struct hclge_dev *hdev)
 			return ret;
 	}
 
-	if (!hdev->hw.mac.req_autoneg) {
+	/* Copper ports have their autoneg handled by the external PHY, so
+	 * support_autoneg is 0 and the MAC speed/duplex must always be
+	 * configured explicitly, regardless of req_autoneg. Otherwise the
+	 * firmware reports the port link down and tx_timeout storms follow.
+	 */
+	if (!hdev->hw.mac.support_autoneg || !hdev->hw.mac.req_autoneg) {
 		ret = hclge_cfg_mac_speed_dup_hw(hdev, hdev->hw.mac.req_speed,
 						 hdev->hw.mac.req_duplex,
 						 hdev->hw.mac.req_lane_num);
