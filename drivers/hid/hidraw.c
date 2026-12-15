@@ -43,7 +43,7 @@ static DECLARE_RWSEM(minors_rwsem);
 
 static inline bool hidraw_is_revoked(struct hidraw_list *list)
 {
-	return list->revoked;
+	return READ_ONCE(list->revoked);
 }
 
 static ssize_t hidraw_read_report(struct kiocb *iocb, struct iov_iter *to)
@@ -437,7 +437,10 @@ static int hidraw_release(struct inode * inode, struct file * file)
 
 static int hidraw_revoke(struct hidraw_list *list)
 {
-	list->revoked = true;
+	WRITE_ONCE(list->revoked, true);
+
+	/* kick readers and pollers sleeping on this device */
+	wake_up_interruptible(&list->hidraw->wait);
 
 	return 0;
 }
