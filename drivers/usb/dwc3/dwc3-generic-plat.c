@@ -30,12 +30,15 @@
 #define STM32MP2_USB3DRCR_USB2ONLYH				BIT(3)
 #define STM32MP2_USB3DRCR_USB2ONLYD				BIT(4)
 
+#define STARFIVE_JHB100_ADAPTER_PORT_EN		BIT(20)
+
 struct dwc3_generic {
 	struct device		*dev;
 	struct dwc3		dwc;
 	struct clk_bulk_data	*clks;
 	int			num_clocks;
 	struct reset_control	*resets;
+	void __iomem		*regs;
 };
 
 struct dwc3_generic_config {
@@ -49,6 +52,45 @@ struct dwc3_generic_config {
 static void dwc3_generic_reset_control_assert(void *data)
 {
 	reset_control_assert(data);
+}
+
+static void dwc3_starfive_jhb100_pre_run_stop(struct dwc3 *dwc3, bool start)
+{
+	struct dwc3_generic *data = to_dwc3_generic(dwc3);
+	u32	val;
+
+	val = readl(data->regs);
+
+	if (start)
+		val |= STARFIVE_JHB100_ADAPTER_PORT_EN;
+	else
+		val &= ~STARFIVE_JHB100_ADAPTER_PORT_EN;
+
+	writel(val, data->regs);
+}
+
+static const struct dwc3_glue_ops starfive_jhb100_glue_ops = {
+	.pre_run_stop = dwc3_starfive_jhb100_pre_run_stop,
+};
+
+static int starfive_dwc3_jhb100_init(struct dwc3_generic *dwc3g)
+{
+	struct platform_device *pdev = to_platform_device(dwc3g->dev);
+	struct resource *res;
+
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "adapter");
+	if (res) {
+		/* usb device controller with adapter */
+		dwc3g->regs = devm_ioremap_resource(&pdev->dev, res);
+		if (IS_ERR(dwc3g->regs))
+			return dev_err_probe(&pdev->dev, PTR_ERR(dwc3g->regs),
+					     "failed to get adapter regs\n");
+
+		dwc3_starfive_jhb100_pre_run_stop(&dwc3g->dwc, false);
+		dwc3g->dwc.glue_ops = &starfive_jhb100_glue_ops;
+	}
+
+	return 0;
 }
 
 static int dwc3_eic7700_init(struct dwc3_generic *dwc3g)
@@ -204,6 +246,14 @@ static void dwc3_generic_remove(struct platform_device *pdev)
 	dwc3_core_remove(dwc);
 }
 
+static void dwc3_generic_shutdown(struct platform_device *pdev)
+{
+	struct dwc3 *dwc = platform_get_drvdata(pdev);
+
+	if (dwc->glue_ops->pre_run_stop)
+		dwc->glue_ops->pre_run_stop(dwc, false);
+}
+
 static int dwc3_generic_suspend(struct device *dev)
 {
 	struct dwc3 *dwc = dev_get_drvdata(dev);
@@ -279,6 +329,10 @@ static const struct dwc3_generic_config stm32mp25_dwc3 =  {
 	.init = dwc3_stm32mp25_init,
 };
 
+static const struct dwc3_generic_config starfive_jhb100_dwc3 =  {
+	.init = starfive_dwc3_jhb100_init,
+};
+
 static const struct of_device_id dwc3_generic_of_match[] = {
 	{ .compatible = "altr,agilex5-dwc3", },
 	{ .compatible = "spacemit,k1-dwc3", &spacemit_k1_dwc3},
@@ -286,7 +340,7 @@ static const struct of_device_id dwc3_generic_of_match[] = {
 	{ .compatible = "fsl,ls1028a-dwc3", &fsl_ls1028_dwc3},
 	{ .compatible = "eswin,eic7700-dwc3", &eic7700_dwc3},
 	{ .compatible = "samsung,exynos8855-dwc3", },
-	{ .compatible = "starfive,jhb100-dwc3", },
+	{ .compatible = "starfive,jhb100-dwc3", &starfive_jhb100_dwc3},
 	{ .compatible = "st,stm32mp25-dwc3", &stm32mp25_dwc3 },
 	{ /* sentinel */ }
 };
@@ -295,6 +349,7 @@ MODULE_DEVICE_TABLE(of, dwc3_generic_of_match);
 static struct platform_driver dwc3_generic_driver = {
 	.probe		= dwc3_generic_probe,
 	.remove		= dwc3_generic_remove,
+	.shutdown	= dwc3_generic_shutdown,
 	.driver		= {
 		.name	= "dwc3-generic-plat",
 		.of_match_table = dwc3_generic_of_match,
