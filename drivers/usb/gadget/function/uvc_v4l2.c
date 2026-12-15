@@ -6,6 +6,7 @@
  *	    Laurent Pinchart (laurent.pinchart@ideasonboard.com)
  */
 
+#include <linux/compat.h>
 #include <linux/device.h>
 #include <linux/errno.h>
 #include <linux/kernel.h>
@@ -741,11 +742,25 @@ static unsigned long uvcg_v4l2_get_unmapped_area(struct file *file,
 }
 #endif
 
+#ifdef CONFIG_COMPAT
+static long uvc_v4l2_compat_ioctl32(struct file *file, unsigned int cmd,
+				    unsigned long arg)
+{
+	if (cmd != UVCIOC_SEND_RESPONSE)
+		return -ENOIOCTLCMD;
+
+	return video_ioctl2(file, cmd, (unsigned long)compat_ptr(arg));
+}
+#endif
+
 const struct v4l2_file_operations uvc_v4l2_fops = {
 	.owner		= THIS_MODULE,
 	.open		= uvc_v4l2_open,
 	.release	= uvc_v4l2_release,
 	.unlocked_ioctl	= video_ioctl2,
+#ifdef CONFIG_COMPAT
+	.compat_ioctl32	= uvc_v4l2_compat_ioctl32,
+#endif
 	.mmap		= uvc_v4l2_mmap,
 	.poll		= uvc_v4l2_poll,
 #ifndef CONFIG_MMU
