@@ -554,25 +554,49 @@ static int meson_pwm_init_channels_meson8b_v2(struct pwm_chip *chip)
 	return meson_pwm_init_clocks_meson8b(chip, mux_parent_data);
 }
 
+static void meson_pwm_disable_clk(void *data)
+{
+	struct clk *clk = data;
+
+	clk_disable_unprepare(clk);
+}
+
 static int meson_pwm_init_channels_per_channel_clk(struct pwm_chip *chip)
 {
 	struct device *dev = pwmchip_parent(chip);
 	struct meson_pwm *meson = to_meson_pwm(chip);
 	struct clk_bulk_data *clks;
-	unsigned int i;
-	int num;
+	unsigned int i, ch = 0;
+	int num, ret;
 
 	num = devm_clk_bulk_get_all(dev, &clks);
 	if (num < 0)
 		return dev_err_probe(dev, num, "Failed to get clocks\n");
 
-	if (num != chip->npwm)
-		return dev_err_probe(dev, -EINVAL,
-				     "expected %u clocks, got %d\n",
-				     chip->npwm, num);
+	for (i = 0; i < num; i++) {
+		if (clks[i].id && !strcmp(clks[i].id, "bus")) {
+			ret = clk_prepare_enable(clks[i].clk);
+			if (ret)
+				return dev_err_probe(dev, ret,
+						     "Failed to enable bus clock\n");
+			ret = devm_add_action_or_reset(dev, meson_pwm_disable_clk,
+						       clks[i].clk);
+			if (ret)
+				return dev_err_probe(dev, ret,
+						     "Failed to add clk_disable action\n");
+			continue;
+		}
 
-	for (i = 0; i < chip->npwm; i++)
-		meson->channels[i].clk = clks[i].clk;
+		if (ch >= chip->npwm)
+			return dev_err_probe(dev, -EINVAL,
+					     "too many channel clocks\n");
+		meson->channels[ch++].clk = clks[i].clk;
+	}
+
+	if (ch != chip->npwm)
+		return dev_err_probe(dev, -EINVAL,
+				     "expected %u channel clocks, got %u\n",
+				     chip->npwm, ch);
 
 	return 0;
 }
