@@ -314,12 +314,17 @@ pub trait ConfigOps {
 ///
 /// Returned by the OPP core when configuration is applied to a [`Device`]. The associated
 /// configuration is automatically cleared when the token is dropped.
-pub struct ConfigToken(i32);
+pub struct ConfigToken {
+    token: i32,
+    // The OPP core keeps the required device's pointer until the configuration is cleared, and
+    // takes no reference to it. Keep one here; it is dropped after `dev_pm_opp_clear_config`.
+    _required_dev: Option<ARef<Device>>,
+}
 
 impl Drop for ConfigToken {
     fn drop(&mut self) {
         // SAFETY: This is the same token value returned by the C code via `dev_pm_opp_set_config`.
-        unsafe { bindings::dev_pm_opp_clear_config(self.0) };
+        unsafe { bindings::dev_pm_opp_clear_config(self.token) };
     }
 }
 
@@ -492,10 +497,14 @@ impl<T: ConfigOps + Default> Config<T> {
 
             // SAFETY: The requirements are satisfied by the existence of [`Device`] and its safety
             // requirements. The OPP core guarantees not to access fields of [`Config`] after this
-            // call and so we don't need to save a copy of them for future use.
+            // call, except the required device, which it uses until the configuration is cleared.
+            // The returned [`ConfigToken`] keeps a reference to it until then.
             let ret = unsafe { bindings::dev_pm_opp_set_config(dev.as_raw(), &mut config) };
 
-            to_result(ret).map(|()| ConfigToken(ret))
+            to_result(ret).map(|()| ConfigToken {
+                token: ret,
+                _required_dev: self.required_dev.as_ref().map(|(req, _)| req.clone()),
+            })
         };
 
         // Ensure the closure does not accidentally drop owned data; if violated, the compiler
