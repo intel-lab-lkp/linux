@@ -1755,6 +1755,13 @@ static void icm_handle_notification(struct work_struct *work)
 	struct tb *tb = n->tb;
 	struct icm *icm = tb_priv(tb);
 
+	/*
+	 * Keep the domain powered while the event is handled. The
+	 * handlers send requests to the ICM, and runtime suspend stops
+	 * the control channel under them.
+	 */
+	pm_runtime_get_sync(&tb->dev);
+
 	mutex_lock(&tb->lock);
 
 	/*
@@ -1793,6 +1800,9 @@ static void icm_handle_notification(struct work_struct *work)
 	kfree(n);
 
 	tb_domain_unregister_unplugged_xdomains(tb);
+
+	pm_runtime_mark_last_busy(&tb->dev);
+	pm_runtime_put_autosuspend(&tb->dev);
 }
 
 static void icm_handle_event(struct tb *tb, enum tb_cfg_pkg_type type,
