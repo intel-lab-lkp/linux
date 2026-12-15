@@ -1120,6 +1120,28 @@ static inline struct dst_entry *xfrm_dst_child(const struct dst_entry *dst)
 	return NULL;
 }
 
+static inline bool xfrm_dst_has_sport_selector(const struct dst_entry *dst)
+{
+#ifdef CONFIG_XFRM
+	const struct dst_entry *iter;
+
+	for (iter = dst; iter && (iter->xfrm || (iter->flags & DST_XFRM_QUEUE));
+	     iter = xfrm_dst_child(iter)) {
+		const struct xfrm_dst *xdst = (const struct xfrm_dst *)iter;
+		int i;
+
+		if (iter->xfrm && iter->xfrm->sel.sport_mask)
+			return true;
+
+		for (i = 0; i < xdst->num_pols; i++) {
+			if (xdst->pols[i]->selector.sport_mask)
+				return true;
+		}
+	}
+#endif
+	return false;
+}
+
 #ifdef CONFIG_XFRM
 static inline void xfrm_dst_set_child(struct xfrm_dst *xdst, struct dst_entry *child)
 {
