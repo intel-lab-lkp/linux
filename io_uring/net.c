@@ -1756,45 +1756,51 @@ void io_socket_bpf_populate(struct io_uring_bpf_ctx *bctx, struct io_kiocb *req)
 	bctx->socket.protocol = sock->protocol;
 }
 
-void io_connect_bpf_populate(struct io_uring_bpf_ctx *bctx, struct io_kiocb *req)
+static void io_populate_sockaddr_bpf_ctx(struct io_uring_bpf_sockaddr *sctx,
+					 const struct sockaddr_storage *ss,
+					 int addr_len)
 {
-	struct io_connect *conn = io_kiocb_to_cmd(req, struct io_connect);
-	struct sockaddr_storage *ss = req->async_data;
-
 	/*
-	 * move_addr_to_kernel() skips the copy for addr_len == 0, so
-	 * iomsg->addr may hold stale data from a prior CONNECT. Bail
-	 * unless addr_len covers the family discriminator.
+	 * move_addr_to_kernel() skips the copy for addr_len == 0, so async
+	 * data may hold stale contents. Only expose fields covered by the
+	 * supplied length; the caller zeroes the rest of the context.
 	 */
-	if (conn->addr_len < (int)sizeof(sa_family_t))
+	if (addr_len < (int)sizeof(sa_family_t))
 		return;
 
-	bctx->connect.family = ss->ss_family;
+	sctx->family = ss->ss_family;
 	switch (ss->ss_family) {
 	case AF_INET: {
 		struct sockaddr_in *sin = (struct sockaddr_in *)ss;
 
-		if (conn->addr_len < (int)sizeof(*sin))
+		if (addr_len < (int)sizeof(*sin))
 			break;
-		bctx->connect.port = sin->sin_port;
-		bctx->connect.v4_addr = sin->sin_addr.s_addr;
+		sctx->port = sin->sin_port;
+		sctx->v4_addr = sin->sin_addr.s_addr;
 		break;
 	}
 	case AF_INET6: {
 		struct sockaddr_in6 *sin6 = (struct sockaddr_in6 *)ss;
 
 		/* The IPv6 stack accepts SIN6_LEN_RFC2133; port and addr are in it. */
-		if (conn->addr_len < SIN6_LEN_RFC2133)
+		if (addr_len < SIN6_LEN_RFC2133)
 			break;
-		bctx->connect.port = sin6->sin6_port;
-		memcpy(bctx->connect.v6_addr, &sin6->sin6_addr,
-		       sizeof(bctx->connect.v6_addr));
+		sctx->port = sin6->sin6_port;
+		memcpy(sctx->v6_addr, &sin6->sin6_addr, sizeof(sctx->v6_addr));
 		break;
 	}
 	default:
 		/* family is set; per-family fields stay zero - family-only filtering */
 		break;
 	}
+}
+
+void io_connect_bpf_populate(struct io_uring_bpf_ctx *bctx, struct io_kiocb *req)
+{
+	struct io_connect *conn = io_kiocb_to_cmd(req, struct io_connect);
+	struct sockaddr_storage *ss = req->async_data;
+
+	io_populate_sockaddr_bpf_ctx(&bctx->connect, ss, conn->addr_len);
 }
 
 int io_socket_prep(struct io_kiocb *req, const struct io_uring_sqe *sqe)
