@@ -3359,8 +3359,19 @@ void intel_psr_post_plane_update(struct intel_atomic_state *state,
 	struct intel_encoder *encoder;
 	bool dc3co_allowed;
 
-	if (!crtc_state->has_psr)
+	if (!crtc_state->has_psr) {
+		/* A pipe being enabled has no encoders in the old state */
+		for_each_intel_encoder_mask_with_psr(state->base.dev, encoder,
+						     crtc_state->uapi.encoder_mask) {
+			struct intel_psr *psr = &enc_to_intel_dp(encoder)->psr;
+
+			mutex_lock(&psr->lock);
+			psr->no_psr_reason = crtc_state->no_psr_reason;
+			mutex_unlock(&psr->lock);
+		}
+
 		return;
+	}
 
 	dc3co_allowed = intel_display_power_dc3co_allowed(display);
 
