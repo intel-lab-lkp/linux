@@ -1231,18 +1231,22 @@ static int ov2659_s_ctrl(struct v4l2_ctrl *ctrl)
 	struct ov2659 *ov2659 =
 			container_of(ctrl->handler, struct ov2659, ctrls);
 	struct i2c_client *client = ov2659->client;
+	int pm_ret, ret = 0;
 
 	/* V4L2 controls values will be applied only when power is already up */
-	if (!pm_runtime_get_if_in_use(&client->dev))
+	pm_ret = pm_runtime_get_if_in_use(&client->dev);
+	if (!pm_ret)
 		return 0;
 
 	switch (ctrl->id) {
 	case V4L2_CID_TEST_PATTERN:
-		return ov2659_set_test_pattern(ov2659, ctrl->val);
+		ret = ov2659_set_test_pattern(ov2659, ctrl->val);
+		break;
 	}
 
-	pm_runtime_put(&client->dev);
-	return 0;
+	if (pm_ret > 0)
+		pm_runtime_put(&client->dev);
+	return ret;
 }
 
 static const struct v4l2_ctrl_ops ov2659_ctrl_ops = {
