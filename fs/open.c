@@ -1301,6 +1301,15 @@ inline int build_open_flags(const struct open_how *how, struct open_flags *op)
 	if ((how->resolve & RESOLVE_BENEATH) && (how->resolve & RESOLVE_IN_ROOT))
 		return -EINVAL;
 
+	/*
+	 * An empty pathname always refers to an existing object.  O_CREAT cannot
+	 * create anything and would leave sticky-directory creation checks
+	 * without a containing directory.
+	 */
+	if ((flags & (O_EMPTYPATH | O_CREAT)) ==
+	    (O_EMPTYPATH | O_CREAT))
+		return -EINVAL;
+
 	/* Deal with the mode. */
 	if (WILL_CREATE(flags)) {
 		if (how->mode & ~S_IALLUGO)

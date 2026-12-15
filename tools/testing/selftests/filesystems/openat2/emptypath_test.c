@@ -74,4 +74,19 @@ TEST_F(emptypath, reopens_opath_fd)
 	close(fd);
 }
 
+TEST_F(emptypath, create_rejected)
+{
+	int fd = openat(self->opath_fd, "",
+			O_RDONLY | O_CREAT | O_EMPTYPATH, 0400);
+
+	if (fd >= 0)
+		close(fd);
+	ASSERT_LT(fd, 0) {
+		TH_LOG("O_EMPTYPATH|O_CREAT unexpectedly succeeded");
+	}
+	EXPECT_EQ(errno, EINVAL) {
+		TH_LOG("expected EINVAL, got %s", strerror(errno));
+	}
+}
+
 TEST_HARNESS_MAIN
