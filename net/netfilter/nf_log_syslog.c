@@ -555,6 +555,7 @@ dump_ipv6_packet(struct net *net, struct nf_log_buf *m,
 	unsigned int ptr;
 	u8 currenthdr;
 	int fragment;
+	int exthdr_cnt = 0;
 
 	if (info->type == NF_LOG_TYPE_LOG)
 		logflags = info->u.log.logflags;
@@ -583,6 +584,12 @@ dump_ipv6_packet(struct net *net, struct nf_log_buf *m,
 	while (currenthdr != NEXTHDR_NONE && nf_ip6_ext_hdr(currenthdr)) {
 		struct ipv6_opt_hdr _hdr;
 		const struct ipv6_opt_hdr *hp;
+
+		if (currenthdr != IPPROTO_ESP &&
+		    unlikely(exthdr_cnt++ >= IP6_MAX_EXT_HDRS_CNT)) {
+			nf_log_buf_add(m, "TOO MANY IPV6 EXTENSION HEADERS ");
+			return;
+		}
 
 		hp = skb_header_pointer(skb, ptr, sizeof(_hdr), &_hdr);
 		if (!hp) {
