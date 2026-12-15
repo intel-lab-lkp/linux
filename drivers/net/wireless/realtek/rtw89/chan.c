@@ -3546,5 +3546,7 @@ assign:
 
 	_rtw89_chan_update_punctured(rtwdev, rtwvif_link, &new_ctx->def);
 
+	rtw89_chip_rfk_channel(rtwdev, rtwvif_link);
+
 	return 0;
 }
