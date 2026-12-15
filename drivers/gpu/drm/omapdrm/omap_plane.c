@@ -208,6 +208,7 @@ static int omap_plane_atomic_check(struct drm_plane *plane,
 	struct omap_drm_private *priv = plane->dev->dev_private;
 	struct omap_plane_state *omap_state = to_omap_plane_state(new_plane_state);
 	struct omap_global_state *omap_overlay_global_state;
+	struct drm_plane **overlay_map;
 	struct drm_crtc_state *crtc_state;
 	bool new_r_hw_overlay = false;
 	bool new_hw_overlay = false;
@@ -249,6 +250,19 @@ static int omap_plane_atomic_check(struct drm_plane *plane,
 
 	DBG("%s: visible %d -> %d", plane->name,
 	    old_plane_state->visible, new_plane_state->visible);
+
+	/*
+	 * drm_atomic_helper_suspend() saves the plane states but not the
+	 * global state, so after resume the plane state can still hold hw
+	 * overlays that the global overlay map no longer assigns to this
+	 * plane.  Drop them: a visible plane then gets overlays assigned
+	 * again, and they are not released a second time.
+	 */
+	overlay_map = omap_overlay_global_state->hwoverlay_to_plane;
+	if (omap_state->overlay && overlay_map[omap_state->overlay->idx] != plane)
+		omap_state->overlay = NULL;
+	if (omap_state->r_overlay && overlay_map[omap_state->r_overlay->idx] != plane)
+		omap_state->r_overlay = NULL;
 
 	if (!new_plane_state->visible) {
 		omap_overlay_release(state, omap_state->overlay);
