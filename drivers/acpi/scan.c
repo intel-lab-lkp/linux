@@ -1129,26 +1129,29 @@ static void acpi_bus_get_wakeup_device_flags(struct acpi_device *device)
 		acpi_power_resources_list_free(&device->wakeup.resources);
 }
 
-static void acpi_bus_init_power_state(struct acpi_device *device, int state)
+static void acpi_bus_init_power_state(struct acpi_device *device, int state,
+				      bool extract_power_resources)
 {
 	struct acpi_device_power_state *ps = &device->power.states[state];
 	char pathname[5] = { '_', 'P', 'R', '0' + state, '\0' };
-	struct acpi_buffer buffer = { ACPI_ALLOCATE_BUFFER, NULL };
 	acpi_status status;
 
 	INIT_LIST_HEAD(&ps->resources);
 
-	/* Evaluate "_PRx" to get referenced power resources */
-	status = acpi_evaluate_object(device->handle, pathname, NULL, &buffer);
-	if (ACPI_SUCCESS(status)) {
-		union acpi_object *package = buffer.pointer;
+	if (extract_power_resources) {
+		struct acpi_buffer buffer = { ACPI_ALLOCATE_BUFFER, NULL };
 
-		if (buffer.length && package
-		    && package->type == ACPI_TYPE_PACKAGE
-		    && package->package.count)
-			acpi_extract_power_resources(package, 0, &ps->resources);
+		/* Evaluate "_PRx" to get referenced power resources */
+		status = acpi_evaluate_object_typed(device->handle, pathname,
+						    NULL, &buffer, ACPI_TYPE_PACKAGE);
+		if (ACPI_SUCCESS(status)) {
+			union acpi_object *package = buffer.pointer;
 
-		ACPI_FREE(buffer.pointer);
+			if (package && package->package.count)
+				acpi_extract_power_resources(package, 0, &ps->resources);
+
+			ACPI_FREE(buffer.pointer);
+		}
 	}
 
 	/* Evaluate "_PSx" to see if we can do explicit sets */
@@ -1194,8 +1197,19 @@ static void acpi_bus_get_power_flags(struct acpi_device *device)
 	/*
 	 * Enumerate supported power management states
 	 */
-	for (i = ACPI_STATE_D0; i <= ACPI_STATE_D3_HOT; i++)
-		acpi_bus_init_power_state(device, i);
+	acpi_bus_init_power_state(device, ACPI_STATE_D0, true);
+	/*
+	 * Use power resources only if the D0 list of them is populated, because
+	 * some platforms may provide _PR3 only to indicate D3cold support and
+	 * in those cases the power resources list returned by it may be bogus.
+	 */
+	if (!list_empty(&device->power.states[ACPI_STATE_D0].resources))
+		device->power.flags.power_resources = 1;
+
+	for (i = ACPI_STATE_D1; i <= ACPI_STATE_D3_HOT; i++) {
+		acpi_bus_init_power_state(device, i,
+					  device->power.flags.power_resources);
+	}
 
 	INIT_LIST_HEAD(&device->power.states[ACPI_STATE_D3_COLD].resources);
 
@@ -1205,19 +1219,11 @@ static void acpi_bus_get_power_flags(struct acpi_device *device)
 	device->power.states[ACPI_STATE_D3_HOT].flags.valid = 1;
 
 	/*
-	 * Use power resources only if the D0 list of them is populated, because
-	 * some platforms may provide _PR3 only to indicate D3cold support and
-	 * in those cases the power resources list returned by it may be bogus.
+	 * D3cold is supported if the D3hot (_PR3) list of power resources is
+	 * not empty.
 	 */
-	if (!list_empty(&device->power.states[ACPI_STATE_D0].resources)) {
-		device->power.flags.power_resources = 1;
-		/*
-		 * D3cold is supported if the D3hot list of power resources is
-		 * not empty.
-		 */
-		if (!list_empty(&device->power.states[ACPI_STATE_D3_HOT].resources))
-			device->power.states[ACPI_STATE_D3_COLD].flags.valid = 1;
-	}
+	if (!list_empty(&device->power.states[ACPI_STATE_D3_HOT].resources))
+		device->power.states[ACPI_STATE_D3_COLD].flags.valid = 1;
 
 	device->power.state = ACPI_STATE_UNKNOWN;
 }
