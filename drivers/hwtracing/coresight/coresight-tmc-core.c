@@ -307,9 +307,9 @@ static ssize_t tmc_get_sysfs_trace(struct tmc_drvdata *drvdata, loff_t pos, size
 		return tmc_etb_get_sysfs_trace(drvdata, pos, len, bufpp);
 	case TMC_CONFIG_TYPE_ETR:
 		return tmc_etr_get_sysfs_trace(drvdata, pos, len, bufpp);
+	default:
+		return -EINVAL;
 	}
-
-	return -EINVAL;
 }
 
 static ssize_t tmc_read(struct file *file, char __user *data, size_t len,
@@ -579,8 +579,18 @@ static struct attribute *coresight_tmc_attrs[] = {
 	NULL,
 };
 
+static struct attribute *coresight_tmc_ets_attrs[] = {
+	&dev_attr_trigger_cntr.attr,
+	&dev_attr_stop_on_flush.attr,
+	NULL,
+};
+
 static const struct attribute_group coresight_tmc_group = {
 	.attrs = coresight_tmc_attrs,
+};
+
+static const struct attribute_group coresight_tmc_ets_group = {
+	.attrs = coresight_tmc_ets_attrs,
 };
 
 static const struct attribute_group coresight_tmc_mgmt_group = {
@@ -597,6 +607,12 @@ static const struct attribute_group *coresight_etf_groups[] = {
 static const struct attribute_group *coresight_etr_groups[] = {
 	&coresight_etr_group,
 	&coresight_tmc_group,
+	&coresight_tmc_mgmt_group,
+	NULL,
+};
+
+static const struct attribute_group *coresight_ets_groups[] = {
+	&coresight_tmc_ets_group,
 	&coresight_tmc_mgmt_group,
 	NULL,
 };
@@ -798,8 +814,6 @@ static int __tmc_probe(struct device *dev, struct resource *res)
 	if (ret)
 		return ret;
 
-	ret = -ENOMEM;
-
 	/* Validity for the resource is already checked by the AMBA core */
 	base = devm_ioremap_resource(dev, res);
 	if (IS_ERR(base)) {
@@ -819,19 +833,13 @@ static int __tmc_probe(struct device *dev, struct resource *res)
 	drvdata->pid = -1;
 	drvdata->etr_mode = ETR_MODE_AUTO;
 
-	if (drvdata->config_type == TMC_CONFIG_TYPE_ETR) {
-		drvdata->size = tmc_etr_get_default_buffer_size(dev);
-		drvdata->max_burst_size = tmc_etr_get_max_burst_size(dev);
-	} else {
-		drvdata->size = readl_relaxed(drvdata->base + TMC_RSZ) * 4;
-	}
-
 	tmc_get_reserved_region(dev);
 
 	desc.dev = dev;
 
 	switch (drvdata->config_type) {
 	case TMC_CONFIG_TYPE_ETB:
+		drvdata->size = readl_relaxed(drvdata->base + TMC_RSZ) * 4;
 		desc.groups = coresight_etf_groups;
 		desc.type = CORESIGHT_DEV_TYPE_SINK;
 		desc.subtype.sink_subtype = CORESIGHT_DEV_SUBTYPE_SINK_BUFFER;
@@ -839,6 +847,8 @@ static int __tmc_probe(struct device *dev, struct resource *res)
 		dev_list = "tmc_etb";
 		break;
 	case TMC_CONFIG_TYPE_ETR:
+		drvdata->size = tmc_etr_get_default_buffer_size(dev);
+		drvdata->max_burst_size = tmc_etr_get_max_burst_size(dev);
 		desc.groups = coresight_etr_groups;
 		desc.type = CORESIGHT_DEV_TYPE_SINK;
 		desc.subtype.sink_subtype = CORESIGHT_DEV_SUBTYPE_SINK_SYSMEM;
@@ -851,12 +861,20 @@ static int __tmc_probe(struct device *dev, struct resource *res)
 		dev_list = "tmc_etr";
 		break;
 	case TMC_CONFIG_TYPE_ETF:
+		drvdata->size = readl_relaxed(drvdata->base + TMC_RSZ) * 4;
 		desc.groups = coresight_etf_groups;
 		desc.type = CORESIGHT_DEV_TYPE_LINKSINK;
 		desc.subtype.sink_subtype = CORESIGHT_DEV_SUBTYPE_SINK_BUFFER;
 		desc.subtype.link_subtype = CORESIGHT_DEV_SUBTYPE_LINK_FIFO;
 		desc.ops = &tmc_etf_cs_ops;
 		dev_list = "tmc_etf";
+		break;
+	case TMC_CONFIG_TYPE_ETS:
+		desc.groups = coresight_ets_groups;
+		desc.type = CORESIGHT_DEV_TYPE_SINK;
+		desc.subtype.sink_subtype = CORESIGHT_DEV_SUBTYPE_SINK_PORT;
+		desc.ops = &tmc_ets_cs_ops;
+		dev_list = "tmc_ets";
 		break;
 	default:
 		pr_err("%s: Unsupported TMC config\n", desc.name);
@@ -884,6 +902,10 @@ static int __tmc_probe(struct device *dev, struct resource *res)
 		ret = PTR_ERR(drvdata->csdev);
 		goto out;
 	}
+
+	/* ETS has no readable memory buffer, so skip miscdev registration */
+	if (drvdata->config_type == TMC_CONFIG_TYPE_ETS)
+		goto out;
 
 	drvdata->miscdev.name = desc.name;
 	drvdata->miscdev.minor = MISC_DYNAMIC_MINOR;
@@ -924,6 +946,8 @@ static void tmc_shutdown(struct amba_device *adev)
 
 	if (drvdata->config_type == TMC_CONFIG_TYPE_ETR)
 		tmc_etr_disable_hw(drvdata);
+	else if (drvdata->config_type == TMC_CONFIG_TYPE_ETS)
+		tmc_ets_disable_hw(drvdata);
 
 	/*
 	 * We do not care about coresight unregister here unlike remove
@@ -943,7 +967,8 @@ static void __tmc_remove(struct device *dev)
 	 * etb fops in this case, device is there until last file
 	 * handler to this device is closed.
 	 */
-	misc_deregister(&drvdata->miscdev);
+	if (drvdata->miscdev.fops)
+		misc_deregister(&drvdata->miscdev);
 	if (drvdata->crashdev.fops)
 		misc_deregister(&drvdata->crashdev);
 	coresight_unregister(drvdata->csdev);

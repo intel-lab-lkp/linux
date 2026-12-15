@@ -105,6 +105,7 @@ enum tmc_config_type {
 	TMC_CONFIG_TYPE_ETB,
 	TMC_CONFIG_TYPE_ETR,
 	TMC_CONFIG_TYPE_ETF,
+	TMC_CONFIG_TYPE_ETS,
 };
 
 enum tmc_mode {
@@ -342,6 +343,10 @@ void tmc_etr_disable_hw(struct tmc_drvdata *drvdata);
 extern const struct coresight_ops tmc_etr_cs_ops;
 ssize_t tmc_etr_get_sysfs_trace(struct tmc_drvdata *drvdata,
 				loff_t pos, size_t len, char **bufpp);
+
+/* ETS functions */
+void tmc_ets_disable_hw(struct tmc_drvdata *drvdata);
+extern const struct coresight_ops tmc_ets_cs_ops;
 
 
 #define TMC_REG_PAIR(name, lo_off, hi_off)				\
