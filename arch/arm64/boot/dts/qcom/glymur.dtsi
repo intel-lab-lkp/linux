@@ -6099,7 +6099,7 @@
 					  <130 717 12>,
 					  <142 251 5>,
 					  <147 796 16>,
-					  <171 4104 36>;
+					  <171 4136 36>;
 			#interrupt-cells = <2>;
 			interrupt-parent = <&intc>;
 			interrupt-controller;
