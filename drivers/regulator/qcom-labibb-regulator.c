@@ -2,6 +2,7 @@
 // Copyright (c) 2020, The Linux Foundation. All rights reserved.
 
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of_irq.h>
 #include <linux/of.h>
 #include <linux/of_device.h>
@@ -87,6 +88,7 @@ struct labibb_regulator {
 	struct labibb_current_limits	uA_limits;
 	struct delayed_work		ocp_recovery_work;
 	struct delayed_work		sc_recovery_work;
+	struct mutex			ocp_lock; /* serializes ocp_irq enable/disable */
 	u16				base;
 	u8				type;
 	u8				dischg_sel;
@@ -96,6 +98,8 @@ struct labibb_regulator {
 	int				ocp_irq;
 	int				ocp_irq_count;
 	int				fatal_count;
+	bool				ocp_configured;
+	bool				ocp_irq_enabled;
 };
 
 struct labibb_regulator_data {
@@ -126,10 +130,37 @@ static int qcom_labibb_ocp_hw_enable(struct regulator_dev *rdev)
 static int qcom_labibb_ocp_hw_disable(struct regulator_dev *rdev)
 {
 	struct labibb_regulator *vreg = rdev_get_drvdata(rdev);
+	int ret;
+
+	ret = regmap_update_bits(rdev->regmap,
+				 vreg->base + REG_LABIBB_INT_EN_CLR,
+				 LABIBB_INT_VREG_OK, 1);
+	if (ret)
+		return ret;
 
 	return regmap_update_bits(rdev->regmap,
-				  vreg->base + REG_LABIBB_INT_EN_CLR,
+				  vreg->base + REG_LABIBB_INT_LATCHED_CLR,
 				  LABIBB_INT_VREG_OK, 1);
+}
+
+static void qcom_labibb_ocp_irq_enable(struct labibb_regulator *vreg)
+{
+	mutex_lock(&vreg->ocp_lock);
+	if (vreg->ocp_configured && !vreg->ocp_irq_enabled) {
+		vreg->ocp_irq_enabled = true;
+		enable_irq(vreg->ocp_irq);
+	}
+	mutex_unlock(&vreg->ocp_lock);
+}
+
+static void qcom_labibb_ocp_irq_disable(struct labibb_regulator *vreg)
+{
+	mutex_lock(&vreg->ocp_lock);
+	if (vreg->ocp_configured && vreg->ocp_irq_enabled) {
+		vreg->ocp_irq_enabled = false;
+		disable_irq_nosync(vreg->ocp_irq);
+	}
+	mutex_unlock(&vreg->ocp_lock);
 }
 
 /**
@@ -186,6 +217,14 @@ static void qcom_labibb_ocp_recovery_worker(struct work_struct *work)
 			    ocp_recovery_work.work);
 	ops = vreg->rdev->desc->ops;
 
+	if (!ops->is_enabled(vreg->rdev)) {
+		qcom_labibb_ocp_irq_disable(vreg);
+		qcom_labibb_ocp_hw_disable(vreg->rdev);
+		vreg->ocp_irq_count = 0;
+		vreg->fatal_count = 0;
+		return;
+	}
+
 	if (vreg->ocp_irq_count >= LABIBB_MAX_OCP_COUNT) {
 		/*
 		 * If we tried to disable the regulator multiple times but
@@ -205,7 +244,6 @@ static void qcom_labibb_ocp_recovery_worker(struct work_struct *work)
 			vreg->fatal_count++;
 			goto reschedule;
 		}
-		enable_irq(vreg->ocp_irq);
 		vreg->fatal_count = 0;
 		return;
 	}
@@ -224,7 +262,7 @@ static void qcom_labibb_ocp_recovery_worker(struct work_struct *work)
 		goto reschedule;
 	}
 
-	enable_irq(vreg->ocp_irq);
+	qcom_labibb_ocp_irq_enable(vreg);
 	/* Everything went fine: reset the OCP count! */
 	vreg->ocp_irq_count = 0;
 	return;
@@ -259,8 +297,11 @@ static irqreturn_t qcom_labibb_ocp_isr(int irq, void *chip)
 	int ret;
 
 	/* If the regulator is not enabled, this is a fake event */
-	if (!ops->is_enabled(vreg->rdev))
+	if (!ops->is_enabled(vreg->rdev)) {
+		qcom_labibb_ocp_irq_disable(vreg);
+		qcom_labibb_ocp_hw_disable(vreg->rdev);
 		return IRQ_HANDLED;
+	}
 
 	/* If we tried to recover for too many times it's not getting better */
 	if (vreg->ocp_irq_count > LABIBB_MAX_OCP_COUNT)
@@ -283,7 +324,7 @@ static irqreturn_t qcom_labibb_ocp_isr(int irq, void *chip)
 	 * Disable the interrupt temporarily, or it will fire continuously;
 	 * we will re-enable it in the recovery worker function.
 	 */
-	disable_irq_nosync(irq);
+	qcom_labibb_ocp_irq_disable(vreg);
 
 	/* Warn the user for overcurrent */
 	dev_warn(vreg->dev, "Over-Current interrupt fired!\n");
@@ -312,7 +353,7 @@ static int qcom_labibb_set_ocp(struct regulator_dev *rdev, int lim,
 {
 	struct labibb_regulator *vreg = rdev_get_drvdata(rdev);
 	char *ocp_irq_name;
-	u32 irq_flags = IRQF_ONESHOT;
+	u32 irq_flags = IRQF_ONESHOT | IRQF_NO_AUTOEN;
 	int irq_trig_low, ret;
 
 	/*
@@ -365,13 +406,26 @@ static int qcom_labibb_set_ocp(struct regulator_dev *rdev, int lim,
 	if (ret)
 		return ret;
 
-	ret = qcom_labibb_ocp_hw_enable(rdev);
+	ret = qcom_labibb_ocp_hw_disable(rdev);
 	if (ret)
 		return ret;
 
-	return devm_request_threaded_irq(vreg->dev, vreg->ocp_irq, NULL,
-					 qcom_labibb_ocp_isr, irq_flags,
-					 ocp_irq_name, vreg);
+	ret = devm_request_threaded_irq(vreg->dev, vreg->ocp_irq, NULL,
+					qcom_labibb_ocp_isr, irq_flags,
+					ocp_irq_name, vreg);
+	if (ret)
+		return ret;
+
+	vreg->ocp_configured = true;
+	if (regulator_is_enabled_regmap(rdev) > 0) {
+		ret = qcom_labibb_ocp_hw_enable(rdev);
+		if (ret)
+			return ret;
+
+		qcom_labibb_ocp_irq_enable(vreg);
+	}
+
+	return 0;
 }
 
 /**
@@ -672,9 +726,51 @@ static int qcom_labibb_of_parse_cb(struct device_node *np,
 	return 0;
 }
 
+static int qcom_labibb_enable(struct regulator_dev *rdev)
+{
+	struct labibb_regulator *vreg = rdev_get_drvdata(rdev);
+	unsigned int status;
+	int ret;
+
+	ret = regulator_enable_regmap(rdev);
+	if (ret)
+		return ret;
+
+	if (vreg->ocp_configured) {
+		/*
+		 * Wait for VREG_OK to assert during soft-start before
+		 * re-enabling the level-low OCP interrupt; if it times out,
+		 * enabling OCP will still catch a real fault.
+		 */
+		regmap_read_poll_timeout(rdev->regmap,
+					 vreg->base + REG_LABIBB_STATUS1,
+					 status,
+					 status & LABIBB_STATUS1_VREG_OK_BIT,
+					 200, vreg->desc.enable_time);
+		ret = qcom_labibb_ocp_hw_enable(rdev);
+		if (ret)
+			return ret;
+		qcom_labibb_ocp_irq_enable(vreg);
+	}
+
+	return 0;
+}
+
+static int qcom_labibb_disable(struct regulator_dev *rdev)
+{
+	struct labibb_regulator *vreg = rdev_get_drvdata(rdev);
+
+	if (vreg->ocp_configured) {
+		qcom_labibb_ocp_irq_disable(vreg);
+		qcom_labibb_ocp_hw_disable(rdev);
+	}
+
+	return regulator_disable_regmap(rdev);
+}
+
 static const struct regulator_ops qcom_labibb_ops = {
-	.enable			= regulator_enable_regmap,
-	.disable		= regulator_disable_regmap,
+	.enable			= qcom_labibb_enable,
+	.disable		= qcom_labibb_disable,
 	.is_enabled		= regulator_is_enabled_regmap,
 	.set_voltage_sel	= regulator_set_voltage_sel_regmap,
 	.get_voltage_sel	= regulator_get_voltage_sel_regmap,
@@ -836,6 +932,7 @@ static int qcom_labibb_regulator_probe(struct platform_device *pdev)
 		vreg->dev = dev;
 		vreg->base = reg_data->base;
 		vreg->type = reg_data->type;
+		mutex_init(&vreg->ocp_lock);
 		INIT_DELAYED_WORK(&vreg->sc_recovery_work,
 				  qcom_labibb_sc_recovery_worker);
 
