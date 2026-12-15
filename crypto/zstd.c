@@ -182,10 +182,39 @@ static int zstd_compress(struct acomp_req *req)
 
 	pos = outbuf.pos;
 	num_bytes = zstd_end_stream(ctx->cctx, &outbuf);
-	if (ZSTD_isError(num_bytes))
+	if (ZSTD_isError(num_bytes)) {
 		ret = -EIO;
-	else
-		total_out += (outbuf.pos - pos);
+		goto out;
+	}
+
+	total_out += (outbuf.pos - pos);
+
+	/*
+	 * zstd_end_stream() must be called until it returns zero: a positive
+	 * return means that the rest of the frame is still buffered inside
+	 * the library.
+	 */
+	while (num_bytes) {
+		dcur = acomp_walk_next_dst(&walk);
+		if (!dcur) {
+			ret = -ENOSPC;
+			goto out;
+		}
+
+		outbuf.pos = 0;
+		outbuf.dst = (u8 *)walk.dst.virt.addr;
+		outbuf.size = dcur;
+
+		num_bytes = zstd_end_stream(ctx->cctx, &outbuf);
+		if (ZSTD_isError(num_bytes)) {
+			ret = -EIO;
+			goto out;
+		}
+
+		total_out += outbuf.pos;
+		acomp_walk_done_dst(&walk, outbuf.pos);
+	}
+
 
 out:
 	if (ret)
