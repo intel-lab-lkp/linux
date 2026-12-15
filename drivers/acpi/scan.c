@@ -1003,8 +1003,8 @@ static int acpi_bus_extract_wakeup_device_power_package(struct acpi_device *dev)
 
 	INIT_LIST_HEAD(&wakeup->resources);
 
-	/* _PRW */
-	status = acpi_evaluate_object(handle, "_PRW", NULL, &buffer);
+	status = acpi_evaluate_object_typed(handle, "_PRW", NULL, &buffer,
+					    ACPI_TYPE_PACKAGE);
 	if (ACPI_FAILURE(status)) {
 		acpi_handle_info(handle, "_PRW evaluation failed: %s\n",
 				 acpi_format_exception(status));
@@ -1021,16 +1021,16 @@ static int acpi_bus_extract_wakeup_device_power_package(struct acpi_device *dev)
 		goto out;
 
 	if (element->type == ACPI_TYPE_PACKAGE) {
-		if ((element->package.count < 2) ||
-		    (element->package.elements[0].type !=
-		     ACPI_TYPE_LOCAL_REFERENCE)
-		    || (element->package.elements[1].type != ACPI_TYPE_INTEGER))
+		union acpi_object *elem = element->package.elements;
+
+		if (element->package.count < 2 ||
+		    elem[0].type != ACPI_TYPE_LOCAL_REFERENCE ||
+		    elem[0].reference.actual_type != ACPI_TYPE_DEVICE ||
+		    elem[1].type != ACPI_TYPE_INTEGER)
 			goto out;
 
-		wakeup->gpe_device =
-		    element->package.elements[0].reference.handle;
-		wakeup->gpe_number =
-		    (u32) element->package.elements[1].integer.value;
+		wakeup->gpe_device = elem[0].reference.handle;
+		wakeup->gpe_number = elem[1].integer.value;
 	} else if (element->type == ACPI_TYPE_INTEGER) {
 		wakeup->gpe_device = NULL;
 		wakeup->gpe_number = element->integer.value;
