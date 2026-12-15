@@ -30,6 +30,9 @@ int einj_cxl_available_error_type_show(struct seq_file *m, void *v)
 	int cxl_err, rc;
 	u32 available_error_type = 0;
 
+	if (!einj_cxl_is_initialized())
+		return -ENODEV;
+
 	rc = einj_get_available_error_type(&available_error_type, ACPI_EINJ_GET_ERROR_TYPE);
 	if (rc)
 		return rc;
@@ -72,6 +75,9 @@ int einj_cxl_inject_rch_error(u64 rcrb, u64 type)
 {
 	int rc;
 
+	if (!einj_cxl_is_initialized())
+		return -ENODEV;
+
 	/* Only CXL error types can be specified */
 	if (!einj_is_cxl_error_type(type))
 		return -EINVAL;
@@ -89,6 +95,9 @@ int einj_cxl_inject_error(struct pci_dev *dport, u64 type)
 {
 	u64 param4 = 0;
 	int rc;
+
+	if (!einj_cxl_is_initialized())
+		return -ENODEV;
 
 	/* Only CXL error types can be specified */
 	if (!einj_is_cxl_error_type(type))
@@ -108,6 +117,54 @@ EXPORT_SYMBOL_NS_GPL(einj_cxl_inject_error, "CXL");
 
 bool einj_cxl_is_initialized(void)
 {
-	return einj_initialized;
+	return READ_ONCE(einj_initialized);
 }
 EXPORT_SYMBOL_NS_GPL(einj_cxl_is_initialized, "CXL");
+
+static DEFINE_MUTEX(einj_cxl_ready_lock);
+static bool einj_cxl_ready;
+static void (*einj_cxl_ready_cb)(void);
+
+/**
+ * einj_cxl_register_ready_cb - run a callback once EINJ is initialized
+ * @cb: callback to invoke, or NULL to cancel a pending registration
+ *
+ * cxl_core cannot tell at init time whether EINJ will come up.  If EINJ is
+ * already initialized, @cb runs immediately.
+ *
+ * einj_cxl_ready_lock guards the callback readiness state and the handoff
+ * between registration and einj_cxl_notify_ready(), so @cb runs exactly
+ * once no matter which side comes first.  Only one callback is supported:
+ * a later registration replaces the earlier one.
+ */
+void einj_cxl_register_ready_cb(void (*cb)(void))
+{
+	void (*call)(void) = NULL;
+
+	mutex_lock(&einj_cxl_ready_lock);
+	if (einj_cxl_ready) {
+		einj_cxl_ready_cb = NULL;
+		call = cb;
+	} else {
+		einj_cxl_ready_cb = cb;
+	}
+	mutex_unlock(&einj_cxl_ready_lock);
+
+	if (call)
+		call();
+}
+EXPORT_SYMBOL_NS_GPL(einj_cxl_register_ready_cb, "CXL");
+
+void einj_cxl_notify_ready(void)
+{
+	void (*cb)(void);
+
+	mutex_lock(&einj_cxl_ready_lock);
+	einj_cxl_ready = true;
+	cb = einj_cxl_ready_cb;
+	einj_cxl_ready_cb = NULL;
+	mutex_unlock(&einj_cxl_ready_lock);
+
+	if (cb)
+		cb();
+}

@@ -21,6 +21,7 @@ int einj_cxl_available_error_type_show(struct seq_file *m, void *v);
 int einj_cxl_inject_error(struct pci_dev *dport_dev, u64 type);
 int einj_cxl_inject_rch_error(u64 rcrb, u64 type);
 bool einj_cxl_is_initialized(void);
+void einj_cxl_register_ready_cb(void (*cb)(void));
 #else /* !IS_ENABLED(CONFIG_ACPI_APEI_EINJ_CXL) */
 static inline int einj_cxl_available_error_type_show(struct seq_file *m,
 						     void *v)
@@ -39,6 +40,8 @@ static inline int einj_cxl_inject_rch_error(u64 rcrb, u64 type)
 }
 
 static inline bool einj_cxl_is_initialized(void) { return false; }
+
+static inline void einj_cxl_register_ready_cb(void (*cb)(void)) { }
 #endif /* CONFIG_ACPI_APEI_EINJ_CXL */
 
 #endif /* EINJ_CXL_H */
