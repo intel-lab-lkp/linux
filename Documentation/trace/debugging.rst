@@ -138,6 +138,11 @@ layout and mark the buffer as invalid.
 
 NB: Both the mapped address and size must be page aligned for the architecture.
 
+NB: On x86, flushing the persistent ring buffer cache on panic requires CPU
+support for ``CLFLUSH`` (present on all x86_64 and SSE2-capable 32-bit CPUs).
+On older x86 CPUs without ``CLFLUSH``, cache flushing on panic is skipped with
+a warning and recent trace data may be lost across a reboot.
+
 Using trace_printk() in the boot instance
 -----------------------------------------
 By default, the content of trace_printk() goes into the top level tracing
