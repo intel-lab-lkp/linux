@@ -122,6 +122,7 @@ struct vfe_hw_ops {
 			     struct vfe_line *line);
 	void (*vfe_wm_stop)(struct vfe_device *vfe, u8 wm);
 	void (*vfe_buf_done)(struct vfe_device *vfe, int port_id);
+	u32 (*vfe_wm_curr_addr)(struct vfe_device *vfe, u8 wm);
 	void (*vfe_wm_update)(struct vfe_device *vfe, u8 wm, u32 addr,
 			      struct vfe_line *line);
 };
@@ -289,6 +290,14 @@ int vfe_enable_v2(struct vfe_line *line);
  * @wm: Write master id
  */
 void vfe_buf_done(struct vfe_device *vfe, int wm);
+
+/*
+ * vfe_sof_notify - Retrieve SOF information for the buffers currently being filled.
+ * @line: VFE line consuming the stream that started a frame
+ *
+ * Called from the CSID interrupt handler on every start of frame.
+ */
+void vfe_sof_notify(struct vfe_line *line);
 
 /*
  * vfe_get_output_v2 - Get vfe output line

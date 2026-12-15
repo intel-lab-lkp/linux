@@ -27,6 +27,7 @@
 
 #include "camss-csid.h"
 #include "camss-csid-gen1.h"
+#include "camss-vfe.h"
 #include "camss.h"
 
 /* offset of CSID registers in VFE region for VFE 480 */
@@ -1395,6 +1396,11 @@ struct csid_sof *csid_get_sof(struct media_pad *pad)
 	return &csid->sof[csid_pad_to_port(pad->index)];
 }
 
+void csid_set_sof_consumer(struct csid_sof *sof, struct vfe_line *line)
+{
+	WRITE_ONCE(sof->consumer, line);
+}
+
 static u64 csid_timestamp_to_ns(u64 ticks)
 {
 	return mul_u64_u32_div(ticks, CSID_TIMESTAMP_NS_MUL, CSID_TIMESTAMP_NS_DIV);
@@ -1484,6 +1490,7 @@ void csid_sof_event(struct csid_device *csid, unsigned int id)
 	/* Read before the sequence number below, which arms the first SOF */
 	u64 ts = csid_hw_sof_ts(csid, id);
 	struct timespec64 sof = ns_to_timespec64(ts);
+	struct vfe_line *consumer;
 	struct v4l2_event event = {
 		.type = V4L2_EVENT_FRAME_SYNC,
 		/* Ignored until the core takes a driver provided timestamp */
@@ -1495,6 +1502,12 @@ void csid_sof_event(struct csid_device *csid, unsigned int id)
 
 	atomic64_set(&csid->sof[id].ts, ts);
 
+	/* Internal notification, while this is still the frame being captured */
+	consumer = READ_ONCE(csid->sof[id].consumer);
+	if (consumer)
+		vfe_sof_notify(consumer);
+
+	/* User notification */
 	if (atomic_read(&csid->frame_sync_users))
 		v4l2_event_queue(csid->subdev.devnode, &event);
 }

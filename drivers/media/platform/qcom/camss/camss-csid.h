@@ -165,14 +165,18 @@ struct csid_subdev_resources {
 	u8 id;
 };
 
+struct vfe_line;
+
 /*
  * struct csid_sof - What the CSID tracks at start of frame, per src stream
  * @seq: Frame sequence number, -1 until the first SOF of the stream
  * @ts: CLOCK_MONOTONIC time of the frame start, 0 until the first SOF
+ * @consumer: VFE line to tell about a frame start, NULL if nobody asked
  */
 struct csid_sof {
 	atomic_t seq;
 	atomic64_t ts;
+	struct vfe_line *consumer;
 };
 
 struct csid_device {
@@ -315,5 +319,15 @@ unsigned int csid_index(struct csid_device *csid);
  * @Return CSI hw id
  */
 u8 csid_hwid(struct csid_device *csid);
+
+/*
+ * csid_set_sof_consumer - Ask for a VFE line to be told about every frame start
+ * @sof: SOF state of a CSID source stream, as returned by csid_get_sof()
+ * @line: VFE line consuming that stream
+ *
+ * vfe_sof_notify() is then called from the CSID interrupt handler with @sof
+ * describing the frame that just started.
+ */
+void csid_set_sof_consumer(struct csid_sof *sof, struct vfe_line *line);
 
 #endif /* QC_MSM_CAMSS_CSID_H */
