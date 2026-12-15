@@ -66,6 +66,9 @@
 #define TLBI_TTL_TG_16K		2
 #define TLBI_TTL_TG_64K		3
 
+#define flush_tlb_page_any_level(vma, addr)			\
+	flush_tlb_range(vma, addr, addr + PAGE_SIZE)
+
 static inline unsigned long get_trans_granule(void)
 {
 	switch (PAGE_SIZE) {

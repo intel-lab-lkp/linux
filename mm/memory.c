@@ -5867,7 +5867,7 @@ void set_pte_range(struct vm_fault *vmf, struct folio *folio,
 		 * the TLB yet. Flush before installing a new folio.
 		 */
 		if (mm_tlb_flush_pending(vma->vm_mm))
-			flush_tlb_page(vma, addr);
+			flush_tlb_page_any_level(vma, addr);
 		folio_add_new_anon_rmap(folio, vma, addr, RMAP_EXCLUSIVE);
 		folio_add_lru_vma(folio, vma);
 	} else {
