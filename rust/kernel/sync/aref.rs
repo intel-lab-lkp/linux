@@ -26,7 +26,11 @@ use core::{
 
 use crate::{
     prelude::*,
-    types::ForeignOwnable, //
+    types::{
+        ForeignOwnable,
+        OwnableIntoShared,
+        Owned, //
+    }, //
 };
 
 /// Types that are internally reference counted.
@@ -40,7 +44,10 @@ use crate::{
 /// Note: Implementing this trait allows types to be wrapped in an [`ARef<Self>`]. It requires an
 /// internal reference count and provides only shared references. If unique references are
 /// required, [`Ownable`](crate::types::Ownable) should be implemented, which allows types to be
-/// wrapped in an [`Owned<Self>`](crate::types::Owned).
+/// wrapped in an [`Owned<Self>`](crate::types::Owned). Implementing the trait
+/// [`OwnableIntoShared`] allows converting a unique reference into a shared one (i.e.
+/// [`Owned<Self>`](crate::types::Owned) into [`ARef<Self>`]), and implementing
+/// [`OwnableTryFromShared`](crate::types::OwnableTryFromShared) allows converting back.
 ///
 /// # Safety
 ///
@@ -217,6 +224,13 @@ impl<T: AlwaysRefCounted> From<&T> for ARef<T> {
         // SAFETY: We just incremented the refcount above. As `T` implements `AlwaysRefCounted`, it
         // is sound to upgrade a `&T` to an `ARef<T>`.
         unsafe { Self::from_raw(NonNull::from(b)) }
+    }
+}
+
+impl<T: OwnableIntoShared> From<Owned<T>> for ARef<T> {
+    #[inline]
+    fn from(b: Owned<T>) -> Self {
+        T::into_shared(b)
     }
 }
 
