@@ -101,7 +101,7 @@ static kdbmsg_t kdbmsgs[] = {
 	KDBMSG(NOENVVALUE, "Environment variable should have value"),
 	KDBMSG(NOTIMP, "Command not implemented"),
 	KDBMSG(ENVFULL, "Environment full"),
-	KDBMSG(KMALLOCFAILED, "Failed to allocate memory"),
+	KDBMSG(ENVTOOLONG, "Environment variable too long"),
 	KDBMSG(TOOMANYBPT, "Too many breakpoints defined"),
 #ifdef CONFIG_CPU_XSCALE
 	KDBMSG(TOOMANYDBREGS, "More breakpoints than ibcr registers defined"),
@@ -146,6 +146,12 @@ static char *__env[31] = {
 };
 
 static const int __nenv = ARRAY_SIZE(__env);
+
+/*
+ * kdb_setenv() must not allocate since it may run with the system stopped or
+ * otherwise borked
+ */
+static char kdb_envbuf[ARRAY_SIZE(__env)][CMD_BUFLEN];
 
 /*
  * Update the permissions flags (kdb_cmd_enabled) to match the
@@ -296,6 +302,12 @@ int kdbgetintenv(const char *match, int *value)
 	return diag;
 }
 
+static void kdb_setenv_slot(int i, const char *var, const char *val)
+{
+	scnprintf(kdb_envbuf[i], sizeof(kdb_envbuf[i]), "%s=%s", var, val);
+	__env[i] = kdb_envbuf[i];
+}
+
 /*
  * kdb_setenv() - Alter an existing environment variable or create a new one.
  * @var: Name of the variable
@@ -306,24 +318,19 @@ int kdbgetintenv(const char *match, int *value)
 static int kdb_setenv(const char *var, const char *val)
 {
 	int i;
-	char *ep;
 	size_t varlen, vallen;
 
 	varlen = strlen(var);
 	vallen = strlen(val);
-	ep = kmalloc(varlen + vallen + 2, GFP_KDB);
-	if (!ep)
-		return KDB_KMALLOCFAILED;
-
-	sprintf(ep, "%s=%s", var, val);
+	if (varlen + vallen + 2 > sizeof(kdb_envbuf[0]))
+		return KDB_ENVTOOLONG;
 
 	for (i = 0; i < __nenv; i++) {
 		if (__env[i]
 		 && ((strncmp(__env[i], var, varlen) == 0)
 		   && ((__env[i][varlen] == '\0')
 		    || (__env[i][varlen] == '=')))) {
-			kfree_const(__env[i]);
-			__env[i] = ep;
+			kdb_setenv_slot(i, var, val);
 			return 0;
 		}
 	}
@@ -333,12 +340,11 @@ static int kdb_setenv(const char *var, const char *val)
 	 */
 	for (i = 0; i < __nenv-1; i++) {
 		if (__env[i] == (char *)0) {
-			__env[i] = ep;
+			kdb_setenv_slot(i, var, val);
 			return 0;
 		}
 	}
 
-	kfree(ep);
 	return KDB_ENVFULL;
 }
 
