@@ -57,6 +57,7 @@ struct mag3110_data {
 	int sleep_val;
 	struct regulator *vdd_reg;
 	struct regulator *vddio_reg;
+	struct iio_mount_matrix orientation;
 	/* Ensure natural alignment of timestamp */
 	struct {
 		__be16 channels[3];
@@ -412,6 +413,20 @@ done:
 	return IRQ_HANDLED;
 }
 
+static const struct iio_mount_matrix *
+mag3110_get_mount_matrix(const struct iio_dev *indio_dev,
+			 const struct iio_chan_spec *chan)
+{
+	struct mag3110_data *data = iio_priv(indio_dev);
+
+	return &data->orientation;
+}
+
+static const struct iio_chan_spec_ext_info mag3110_ext_info[] = {
+	IIO_MOUNT_MATRIX(IIO_SHARED_BY_DIR, mag3110_get_mount_matrix),
+	{ }
+};
+
 #define MAG3110_CHANNEL(axis, idx) { \
 	.type = IIO_MAGN, \
 	.modified = 1, \
@@ -420,6 +435,7 @@ done:
 		BIT(IIO_CHAN_INFO_CALIBBIAS), \
 	.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SAMP_FREQ) | \
 		BIT(IIO_CHAN_INFO_SCALE), \
+	.ext_info = mag3110_ext_info, \
 	.scan_index = idx, \
 	.scan_type = { \
 		.sign = 's', \
@@ -476,6 +492,11 @@ static int mag3110_probe(struct i2c_client *client)
 		return -ENOMEM;
 
 	data = iio_priv(indio_dev);
+
+	ret = iio_read_mount_matrix(&client->dev, &data->orientation);
+	if (ret)
+		return dev_err_probe(&client->dev, ret,
+				     "failed to read mount matrix\n");
 
 	data->vdd_reg = devm_regulator_get(&client->dev, "vdd");
 	if (IS_ERR(data->vdd_reg))
