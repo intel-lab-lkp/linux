@@ -91,7 +91,7 @@ static int
 nouveau_uvmm_vmm_sparse_ref(struct nouveau_uvmm *uvmm,
 			    u64 addr, u64 range)
 {
-	struct nvif_vmm *vmm = &uvmm->vmm.vmm;
+	struct nvif_vmm *vmm = uvmm_nvif_vmm(uvmm);
 
 	return nvif_vmm_raw_sparse(vmm, addr, range, true);
 }
@@ -100,7 +100,7 @@ static int
 nouveau_uvmm_vmm_sparse_unref(struct nouveau_uvmm *uvmm,
 			      u64 addr, u64 range)
 {
-	struct nvif_vmm *vmm = &uvmm->vmm.vmm;
+	struct nvif_vmm *vmm = uvmm_nvif_vmm(uvmm);
 
 	return nvif_vmm_raw_sparse(vmm, addr, range, false);
 }
@@ -109,7 +109,7 @@ static int
 nouveau_uvmm_vmm_get(struct nouveau_uvmm *uvmm,
 		     u64 addr, u64 range, u8 page_shift)
 {
-	struct nvif_vmm *vmm = &uvmm->vmm.vmm;
+	struct nvif_vmm *vmm = uvmm_nvif_vmm(uvmm);
 
 	return nvif_vmm_raw_get(vmm, addr, range, page_shift);
 }
@@ -118,7 +118,7 @@ static int
 nouveau_uvmm_vmm_put(struct nouveau_uvmm *uvmm,
 		     u64 addr, u64 range, u8 page_shift)
 {
-	struct nvif_vmm *vmm = &uvmm->vmm.vmm;
+	struct nvif_vmm *vmm = uvmm_nvif_vmm(uvmm);
 
 	return nvif_vmm_raw_put(vmm, addr, range, page_shift);
 }
@@ -127,7 +127,7 @@ static int
 nouveau_uvmm_vmm_unmap(struct nouveau_uvmm *uvmm,
 		       u64 addr, u64 range, u8 page_shift, bool sparse)
 {
-	struct nvif_vmm *vmm = &uvmm->vmm.vmm;
+	struct nvif_vmm *vmm = uvmm_nvif_vmm(uvmm);
 
 	return nvif_vmm_raw_unmap(vmm, addr, range, page_shift, sparse);
 }
@@ -138,7 +138,7 @@ nouveau_uvmm_vmm_map(struct nouveau_uvmm *uvmm,
 		     u64 bo_offset, u8 kind,
 		     struct nouveau_mem *mem)
 {
-	struct nvif_vmm *vmm = &uvmm->vmm.vmm;
+	struct nvif_vmm *vmm = uvmm_nvif_vmm(uvmm);
 	union {
 		struct gf100_vmm_map_v0 gf100;
 	} args;
@@ -481,7 +481,7 @@ select_page_shift(struct nouveau_uvmm *uvmm, struct drm_gpuva_op_map *op)
 		return nvbo->page;
 
 	struct nouveau_mem *mem = nouveau_mem(nvbo->bo.resource);
-	struct nvif_vmm *vmm = &uvmm->vmm.vmm;
+	struct nvif_vmm *vmm = uvmm_nvif_vmm(uvmm);
 	int i;
 
 	/* If the given granularity doesn't fit, let's find one that will fit. */
@@ -1808,6 +1808,23 @@ nouveau_uvmm_vm_bind_ufree(struct nouveau_uvmm_bind_job_args *args)
 }
 
 int
+nouveau_uvmm_init_nvif_vmm(struct nouveau_cli *cli)
+{
+	int ret;
+	struct nouveau_uvmm *uvmm = nouveau_cli_uvmm(cli);
+
+	ret = nvif_vmm_ctor(&cli->mmu, "uvmm",
+			    cli->vmm.vmm.object.oclass, RAW,
+			    uvmm->kernel_managed_addr,
+			    uvmm->kernel_managed_size,
+			    NULL, 0, &uvmm->vmm.vmm);
+	if (ret)
+		return ret;
+	uvmm->vmm_init_done = true;
+	return 0;
+}
+
+int
 nouveau_uvmm_ioctl_vm_bind(struct drm_device *dev,
 			   void *data,
 			   struct drm_file *file_priv)
@@ -1817,8 +1834,12 @@ nouveau_uvmm_ioctl_vm_bind(struct drm_device *dev,
 	struct drm_nouveau_vm_bind *req = data;
 	int ret = 0;
 
-	if (unlikely(!nouveau_cli_uvmm_locked(cli)))
+	if (unlikely(!nouveau_cli_uvmm(cli)))
 		return -ENOSYS;
+
+	ret = uvmm_check_and_init(cli);
+	if (ret)
+		return ret;
 
 	ret = nouveau_uvmm_vm_bind_ucopy(&args, req);
 	if (ret)
@@ -1902,7 +1923,7 @@ nouveau_uvmm_ioctl_vm_init(struct drm_device *dev,
 			   struct drm_file *file_priv)
 {
 	struct nouveau_uvmm *uvmm;
-	struct nouveau_cli *cli = nouveau_cli(file_priv);
+	struct nouveau_cli *cli = nouveau_cli_ptr(file_priv);
 	struct drm_device *drm = cli->drm->dev;
 	struct drm_gem_object *r_obj;
 	struct drm_nouveau_vm_init *init = data;
@@ -1950,22 +1971,16 @@ nouveau_uvmm_ioctl_vm_init(struct drm_device *dev,
 	/* GPUVM takes care from here on. */
 	drm_gem_object_put(r_obj);
 
-	ret = nvif_vmm_ctor(&cli->mmu, "uvmm",
-			    cli->vmm.vmm.object.oclass, RAW,
-			    init->kernel_managed_addr,
-			    init->kernel_managed_size,
-			    NULL, 0, &uvmm->vmm.vmm);
-	if (ret)
-		goto out_gpuvm_fini;
-
+	uvmm->kernel_managed_addr = init->kernel_managed_addr;
+	uvmm->kernel_managed_size = init->kernel_managed_size;
+	uvmm->vmm_init_done = false;
 	uvmm->vmm.cli = cli;
-	cli->uvmm.ptr = uvmm;
+	/* pairs with acquire in nouveau_cli_uvmm */
+	smp_store_release(&cli->uvmm.ptr, uvmm);
 	mutex_unlock(&cli->mutex);
 
 	return 0;
 
-out_gpuvm_fini:
-	drm_gpuvm_put(&uvmm->base);
 out_unlock:
 	mutex_unlock(&cli->mutex);
 	return ret;

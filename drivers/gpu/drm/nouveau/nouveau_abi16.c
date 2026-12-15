@@ -41,9 +41,8 @@
 #include "nouveau_sched.h"
 
 static struct nouveau_abi16 *
-nouveau_abi16(struct drm_file *file_priv)
+nouveau_abi16_locked(struct nouveau_cli *cli)
 {
-	struct nouveau_cli *cli = nouveau_cli(file_priv);
 	if (!cli->abi16) {
 		struct nouveau_abi16 *abi16;
 		cli->abi16 = abi16 = kzalloc_obj(*abi16);
@@ -61,7 +60,18 @@ nouveau_abi16_get(struct drm_file *file_priv)
 {
 	struct nouveau_cli *cli = nouveau_cli(file_priv);
 	mutex_lock(&cli->mutex);
-	if (nouveau_abi16(file_priv))
+	if (nouveau_abi16_locked(cli))
+		return cli->abi16;
+	mutex_unlock(&cli->mutex);
+	return NULL;
+}
+
+static struct nouveau_abi16 *
+nouveau_abi16_get_lazy(struct drm_file *file_priv)
+{
+	struct nouveau_cli *cli = nouveau_cli_ptr(file_priv);
+	mutex_lock(&cli->mutex);
+	if (nouveau_abi16_locked(cli))
 		return cli->abi16;
 	mutex_unlock(&cli->mutex);
 	return NULL;
@@ -248,13 +258,16 @@ getparam_dma_ib_max(struct nvif_device *device)
 int
 nouveau_abi16_ioctl_getparam(ABI16_IOCTL_ARGS)
 {
-	struct nouveau_cli *cli = nouveau_cli(file_priv);
 	struct nouveau_drm *drm = nouveau_drm(dev);
 	struct nvif_device *device = &drm->client.device;
 	struct nvkm_device *nvkm_device = nvxx_device(drm);
 	struct nvkm_gr *gr = nvxx_gr(drm);
 	struct drm_nouveau_getparam *getparam = data;
 	struct pci_dev *pdev = to_pci_dev(dev->dev);
+
+	if (getparam->param == NOUVEAU_GETPARAM_PTIMER_TIME &&
+	    pm_runtime_suspended(dev->dev))
+		return -EDEADLK;
 
 	switch (getparam->param) {
 	case NOUVEAU_GETPARAM_CHIPSET_ID:
@@ -328,7 +341,7 @@ nouveau_abi16_ioctl_getparam(ABI16_IOCTL_ARGS)
 		getparam->value = 1;
 		break;
 	default:
-		NV_PRINTK(dbg, cli, "unknown parameter %lld\n", getparam->param);
+		NV_PRINTK(dbg, nouveau_cli_ptr(file_priv), "unknown parameter %lld\n", getparam->param);
 		return -EINVAL;
 	}
 
@@ -368,9 +381,9 @@ int
 nouveau_abi16_ioctl_channel_alloc(ABI16_IOCTL_ARGS)
 {
 	struct drm_nouveau_channel_alloc *init = data;
-	struct nouveau_cli *cli = nouveau_cli(file_priv);
 	struct nouveau_drm *drm = nouveau_drm(dev);
 	struct nouveau_abi16 *abi16 = nouveau_abi16_get(file_priv);
+	struct nouveau_cli *cli = abi16->cli;
 	struct nouveau_abi16_chan *chan;
 	struct nvif_device *device = &cli->device;
 	u64 engine, runm;
@@ -429,6 +442,10 @@ nouveau_abi16_ioctl_channel_alloc(ABI16_IOCTL_ARGS)
 
 	if (!runm || init->fb_ctxdma_handle == ~0 || init->tt_ctxdma_handle == ~0)
 		return nouveau_abi16_put(abi16, -EINVAL);
+
+	ret = uvmm_check_and_init(cli);
+	if (ret)
+		return nouveau_abi16_put(abi16, ret);
 
 	/* allocate "abi16 channel" data and make up a handle for it */
 	chan = kzalloc_obj(*chan);
@@ -751,7 +768,7 @@ nouveau_abi16_ioctl_gpuobj_free(ABI16_IOCTL_ARGS)
 }
 
 static int
-nouveau_abi16_ioctl_mthd(struct nouveau_abi16 *abi16, struct nvif_ioctl_v0 *ioctl, u32 argc)
+nouveau_abi16_ioctl_mthd(struct nouveau_abi16 *abi16, struct nvif_ioctl_v0 *ioctl, u32 argc, bool awake)
 {
 	struct nouveau_cli *cli = abi16->cli;
 	struct nvif_ioctl_mthd_v0 *args;
@@ -775,13 +792,16 @@ nouveau_abi16_ioctl_mthd(struct nouveau_abi16 *abi16, struct nvif_ioctl_v0 *ioct
 	if (info->version != 0x00)
 		return -EINVAL;
 
-	info = &cli->device.info;
+	if (!cli->cli_inited)
+		info = &cli->drm->client.device.info;
+	else
+		info = &cli->device.info;
 	memcpy(args->data, info, sizeof(*info));
 	return 0;
 }
 
 static int
-nouveau_abi16_ioctl_del(struct nouveau_abi16 *abi16, struct nvif_ioctl_v0 *ioctl, u32 argc)
+nouveau_abi16_ioctl_del(struct nouveau_abi16 *abi16, struct nvif_ioctl_v0 *ioctl, u32 argc, bool awake)
 {
 	struct nouveau_abi16_obj *obj;
 
@@ -790,8 +810,11 @@ nouveau_abi16_ioctl_del(struct nouveau_abi16 *abi16, struct nvif_ioctl_v0 *ioctl
 
 	obj = nouveau_abi16_obj_find(abi16, ioctl->object);
 	if (obj) {
-		if (obj->type == ENGOBJ)
+		if (obj->type == ENGOBJ) {
+			if (!awake)
+				return -EDEADLK;
 			nvif_object_dtor(&obj->engobj);
+		}
 		nouveau_abi16_obj_del(obj);
 	}
 
@@ -799,7 +822,7 @@ nouveau_abi16_ioctl_del(struct nouveau_abi16 *abi16, struct nvif_ioctl_v0 *ioctl
 }
 
 static int
-nouveau_abi16_ioctl_new(struct nouveau_abi16 *abi16, struct nvif_ioctl_v0 *ioctl, u32 argc)
+nouveau_abi16_ioctl_new(struct nouveau_abi16 *abi16, struct nvif_ioctl_v0 *ioctl, u32 argc, bool awake)
 {
 	struct nvif_ioctl_new_v0 *args;
 	struct nouveau_abi16_chan *chan;
@@ -825,6 +848,9 @@ nouveau_abi16_ioctl_new(struct nouveau_abi16 *abi16, struct nvif_ioctl_v0 *ioctl
 		return 0;
 	}
 
+	if (!awake)
+		return -EDEADLK;
+
 	chan = nouveau_abi16_chan(abi16, ioctl->token);
 	if (!chan)
 		return -EINVAL;
@@ -842,7 +868,7 @@ nouveau_abi16_ioctl_new(struct nouveau_abi16 *abi16, struct nvif_ioctl_v0 *ioctl
 }
 
 static int
-nouveau_abi16_ioctl_sclass(struct nouveau_abi16 *abi16, struct nvif_ioctl_v0 *ioctl, u32 argc)
+nouveau_abi16_ioctl_sclass(struct nouveau_abi16 *abi16, struct nvif_ioctl_v0 *ioctl, u32 argc, bool awake)
 {
 	struct nvif_ioctl_sclass_v0 *args;
 	struct nouveau_abi16_chan *chan = NULL;
@@ -859,6 +885,10 @@ nouveau_abi16_ioctl_sclass(struct nouveau_abi16 *abi16, struct nvif_ioctl_v0 *io
 		return -EINVAL;
 
 	if (ioctl->token != NVIF_IOCTL_V0_SCLASS_TOKEN_DEVICE) {
+
+		if (!awake)
+			return -EDEADLK;
+
 		chan = nouveau_abi16_chan(abi16, ioctl->token);
 		if (!chan)
 			return -EINVAL;
@@ -902,7 +932,7 @@ nouveau_abi16_ioctl_sclass(struct nouveau_abi16 *abi16, struct nvif_ioctl_v0 *io
 }
 
 int
-nouveau_abi16_ioctl(struct drm_file *filp, void __user *user, u32 size)
+nouveau_abi16_ioctl(struct drm_file *filp, void __user *user, u32 size, bool awake)
 {
 	struct nvif_ioctl_v0 *ioctl;
 	struct nouveau_abi16 *abi16;
@@ -927,17 +957,20 @@ nouveau_abi16_ioctl(struct drm_file *filp, void __user *user, u32 size)
 		goto done_free;
 	}
 
-	abi16 = nouveau_abi16_get(filp);
+	if (!awake)
+		abi16 = nouveau_abi16_get_lazy(filp);
+	else
+		abi16 = nouveau_abi16_get(filp);
 	if (unlikely(!abi16)) {
 		ret = -ENOMEM;
 		goto done_free;
 	}
 
 	switch (ioctl->type) {
-	case NVIF_IOCTL_V0_SCLASS: ret = nouveau_abi16_ioctl_sclass(abi16, ioctl, argc); break;
-	case NVIF_IOCTL_V0_NEW   : ret = nouveau_abi16_ioctl_new   (abi16, ioctl, argc); break;
-	case NVIF_IOCTL_V0_DEL   : ret = nouveau_abi16_ioctl_del   (abi16, ioctl, argc); break;
-	case NVIF_IOCTL_V0_MTHD  : ret = nouveau_abi16_ioctl_mthd  (abi16, ioctl, argc); break;
+	case NVIF_IOCTL_V0_SCLASS: ret = nouveau_abi16_ioctl_sclass(abi16, ioctl, argc, awake); break;
+	case NVIF_IOCTL_V0_NEW   : ret = nouveau_abi16_ioctl_new   (abi16, ioctl, argc, awake); break;
+	case NVIF_IOCTL_V0_DEL   : ret = nouveau_abi16_ioctl_del   (abi16, ioctl, argc, awake); break;
+	case NVIF_IOCTL_V0_MTHD  : ret = nouveau_abi16_ioctl_mthd  (abi16, ioctl, argc, awake); break;
 	default:
 		ret = -EINVAL;
 		break;

@@ -207,7 +207,7 @@ nouveau_cli_work_queue(struct nouveau_cli *cli, struct dma_fence *fence,
 static void
 nouveau_cli_fini(struct nouveau_cli *cli)
 {
-	struct nouveau_uvmm *uvmm = nouveau_cli_uvmm_locked(cli);
+	struct nouveau_uvmm *uvmm = nouveau_cli_uvmm(cli);
 
 	/* All our channels are dead now, which means all the fences they
 	 * own are signalled, and all callback functions have been called.
@@ -231,10 +231,24 @@ nouveau_cli_fini(struct nouveau_cli *cli)
 	mutex_unlock(&cli->drm->client_mutex);
 }
 
-static int
-nouveau_cli_init(struct nouveau_drm *drm, const char *sname,
-		 struct nouveau_cli *cli)
+static void
+nouveau_cli_lazy_only(struct nouveau_drm *drm,
+		      const char *sname,
+		      struct nouveau_cli *cli)
 {
+	snprintf(cli->name, sizeof(cli->name), "%s", sname);
+	cli->drm = drm;
+	mutex_init(&cli->mutex);
+
+	INIT_WORK(&cli->work, nouveau_cli_work);
+	INIT_LIST_HEAD(&cli->worker);
+	mutex_init(&cli->lock);
+}
+
+int
+nouveau_cli_init_locked(struct nouveau_cli *cli)
+{
+	struct nouveau_drm *drm = cli->drm;
 	static const struct nvif_mclass
 	mems[] = {
 		{ NVIF_CLASS_MEM_GF100, -1 },
@@ -252,15 +266,6 @@ nouveau_cli_init(struct nouveau_drm *drm, const char *sname,
 		{}
 	};
 	int ret;
-
-	snprintf(cli->name, sizeof(cli->name), "%s", sname);
-	cli->drm = drm;
-	mutex_init(&cli->mutex);
-
-	INIT_WORK(&cli->work, nouveau_cli_work);
-	INIT_LIST_HEAD(&cli->worker);
-	mutex_init(&cli->lock);
-
 	mutex_lock(&drm->client_mutex);
 	ret = nvif_client_ctor(&drm->_client, cli->name, &cli->base);
 	mutex_unlock(&drm->client_mutex);
@@ -318,6 +323,8 @@ nouveau_cli_init(struct nouveau_drm *drm, const char *sname,
 	if (ret)
 		goto done;
 
+	/* Pairs with the lockless fast path in nouveau_cli(). */
+	smp_store_release(&cli->cli_inited, true);
 	return 0;
 done:
 	if (ret)
@@ -645,7 +652,11 @@ nouveau_drm_device_init(struct nouveau_drm *drm)
 	if (!drm->sched_wq)
 		return -ENOMEM;
 
-	ret = nouveau_cli_init(drm, "DRM", &drm->client);
+	nouveau_cli_lazy_only(drm, "DRM", &drm->client);
+
+	mutex_lock(&drm->client.mutex);
+	ret = nouveau_cli_init_locked(&drm->client);
+	mutex_unlock(&drm->client.mutex);
 	if (ret)
 		goto fail_wq;
 	/*
@@ -1259,13 +1270,9 @@ nouveau_drm_open(struct drm_device *dev, struct drm_file *fpriv)
 	struct nouveau_drm *drm = nouveau_drm(dev);
 	struct nouveau_cli *cli;
 	char name[32];
-	int ret;
 
-	/* need to bring up power immediately if opening device */
-	ret = pm_runtime_get_sync(dev->dev);
-	if (ret < 0 && ret != -EACCES) {
-		pm_runtime_put_autosuspend(dev->dev);
-		return ret;
+	if (!(cli = kzalloc_obj(*cli))) {
+		return -ENOMEM;
 	}
 
 	rcu_read_lock();
@@ -1273,14 +1280,7 @@ nouveau_drm_open(struct drm_device *dev, struct drm_file *fpriv)
 		 current->comm, pid_nr(rcu_dereference(fpriv->pid)));
 	rcu_read_unlock();
 
-	if (!(cli = kzalloc_obj(*cli))) {
-		ret = -ENOMEM;
-		goto done;
-	}
-
-	ret = nouveau_cli_init(drm, name, cli);
-	if (ret)
-		goto done;
+	nouveau_cli_lazy_only(drm, name, cli);
 
 	fpriv->driver_priv = cli;
 
@@ -1288,20 +1288,14 @@ nouveau_drm_open(struct drm_device *dev, struct drm_file *fpriv)
 	list_add(&cli->head, &drm->clients);
 	mutex_unlock(&drm->clients_lock);
 
-done:
-	if (ret && cli)
-		kfree(cli);
-
-	pm_runtime_mark_last_busy(dev->dev);
-	pm_runtime_put_autosuspend(dev->dev);
-	return ret;
+	return 0;
 }
 
 static void
 nouveau_drm_postclose(struct drm_device *dev, struct drm_file *fpriv)
 {
-	struct nouveau_cli *cli = nouveau_cli(fpriv);
 	struct nouveau_drm *drm = nouveau_drm(dev);
+	struct nouveau_cli *cli = nouveau_cli_ptr(fpriv);
 	int dev_index;
 
 	/*
@@ -1313,7 +1307,10 @@ nouveau_drm_postclose(struct drm_device *dev, struct drm_file *fpriv)
 	if (!drm_dev_enter(dev, &dev_index))
 		return;
 
-	pm_runtime_get_sync(dev->dev);
+	bool do_pm = cli->cli_inited;
+
+	if (do_pm)
+		pm_runtime_get_sync(dev->dev);
 
 	mutex_lock(&cli->mutex);
 	if (cli->abi16)
@@ -1326,8 +1323,10 @@ nouveau_drm_postclose(struct drm_device *dev, struct drm_file *fpriv)
 
 	nouveau_cli_fini(cli);
 	kfree(cli);
-	pm_runtime_mark_last_busy(dev->dev);
-	pm_runtime_put_autosuspend(dev->dev);
+	if (do_pm) {
+		pm_runtime_mark_last_busy(dev->dev);
+		pm_runtime_put_autosuspend(dev->dev);
+	}
 	drm_dev_exit(dev_index);
 }
 
@@ -1359,6 +1358,31 @@ nouveau_drm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	struct drm_file *filp = file->private_data;
 	struct drm_device *dev = filp->minor->dev;
 	long ret;
+	int nv_cmd = _IOC_NR(cmd) - DRM_COMMAND_BASE;
+
+	/*
+	 * Some ioctls can be called without powering up the GPU.
+	 *
+	 * NVIF figures this out internally, other ioctls,
+	 * just list the few that are made safe.
+	 */
+	switch (nv_cmd) {
+	case DRM_NOUVEAU_NVIF:
+		ret = nouveau_abi16_ioctl(filp, (void __user *)arg, _IOC_SIZE(cmd), false);
+		if (ret != -EDEADLK)
+			return ret;
+		break;
+	default:
+		if (nv_cmd == DRM_NOUVEAU_GETPARAM ||
+		    nv_cmd == DRM_NOUVEAU_VM_INIT ||
+		    nv_cmd == DRM_NOUVEAU_GET_ZCULL_INFO ||
+		    cmd == DRM_IOCTL_VERSION ||
+		    cmd == DRM_IOCTL_GET_CAP) {
+			ret = drm_ioctl(file, cmd, arg);
+			if (ret != -EDEADLK)
+				return ret;
+		}
+	}
 
 	ret = pm_runtime_get_sync(dev->dev);
 	if (ret < 0 && ret != -EACCES) {
@@ -1366,9 +1390,9 @@ nouveau_drm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		return ret;
 	}
 
-	switch (_IOC_NR(cmd) - DRM_COMMAND_BASE) {
+	switch (nv_cmd) {
 	case DRM_NOUVEAU_NVIF:
-		ret = nouveau_abi16_ioctl(filp, (void __user *)arg, _IOC_SIZE(cmd));
+		ret = nouveau_abi16_ioctl(filp, (void __user *)arg, _IOC_SIZE(cmd), true);
 		break;
 	default:
 		ret = drm_ioctl(file, cmd, arg);

@@ -104,6 +104,7 @@ struct nouveau_cli {
 		bool disabled;
 	} uvmm;
 
+	bool cli_inited;
 	struct nouveau_sched *sched;
 
 	const struct nvif_mclass *mem;
@@ -130,19 +131,8 @@ struct nouveau_cli_work {
 static inline struct nouveau_uvmm *
 nouveau_cli_uvmm(struct nouveau_cli *cli)
 {
-	return cli ? cli->uvmm.ptr : NULL;
-}
-
-static inline struct nouveau_uvmm *
-nouveau_cli_uvmm_locked(struct nouveau_cli *cli)
-{
-	struct nouveau_uvmm *uvmm;
-
-	mutex_lock(&cli->mutex);
-	uvmm = nouveau_cli_uvmm(cli);
-	mutex_unlock(&cli->mutex);
-
-	return uvmm;
+	/* pairs with release in nouveau_uvmm_ioctl_vm_init */
+	return cli ? smp_load_acquire(&cli->uvmm.ptr) : NULL;
 }
 
 static inline struct nouveau_vmm *
@@ -158,6 +148,33 @@ nouveau_cli_vmm(struct nouveau_cli *cli)
 		return &cli->svm;
 
 	return &cli->vmm;
+}
+
+int nouveau_uvmm_init_nvif_vmm(struct nouveau_cli *cli);
+
+static inline int uvmm_check_and_init(struct nouveau_cli *cli)
+{
+	struct nouveau_uvmm *uvmm = nouveau_cli_uvmm(cli);
+	int ret;
+
+	/* pairs with release in this function */
+	if (!uvmm || smp_load_acquire(&uvmm->vmm_init_done))
+		return 0;
+
+	/* Locking order is cli->mutex -> uvmm->mutex; CHANNEL_ALLOC
+	 * arrives holding cli->mutex from nouveau_abi16_get().
+	 */
+	mutex_lock(&uvmm->mutex);
+	ret = 0;
+	if (!READ_ONCE(uvmm->vmm_init_done)) {
+		ret = nouveau_uvmm_init_nvif_vmm(cli);
+		if (!ret)
+			smp_store_release(&uvmm->vmm_init_done, true); /* pairs with acquire in this function */
+
+	}
+	mutex_unlock(&uvmm->mutex);
+
+	return ret;
 }
 
 static inline void
@@ -180,10 +197,37 @@ nouveau_cli_disable_uvmm_noinit(struct nouveau_cli *cli)
 void nouveau_cli_work_queue(struct nouveau_cli *, struct dma_fence *,
 			    struct nouveau_cli_work *);
 
+int nouveau_cli_init_locked(struct nouveau_cli *cli);
+
+static inline struct nouveau_cli *
+nouveau_cli_ptr(struct drm_file *fpriv)
+{
+	return fpriv ? fpriv->driver_priv : NULL;
+}
+
 static inline struct nouveau_cli *
 nouveau_cli(struct drm_file *fpriv)
 {
-	return fpriv ? fpriv->driver_priv : NULL;
+	struct nouveau_cli *cli = nouveau_cli_ptr(fpriv);
+
+	if (cli) {
+		WARN_ON(pm_runtime_suspended(fpriv->minor->dev->dev));
+
+		/* Pairs with the lockless fast path in nouveau_cli_init_locked(). */
+		if (smp_load_acquire(&cli->cli_inited))
+			return cli;
+
+		mutex_lock(&cli->mutex);
+		if (!READ_ONCE(cli->cli_inited)) {
+			int ret = nouveau_cli_init_locked(cli);
+			if (ret != 0) {
+				mutex_unlock(&cli->mutex);
+				return NULL;
+			}
+		}
+		mutex_unlock(&cli->mutex);
+	}
+	return cli;
 }
 
 static inline void

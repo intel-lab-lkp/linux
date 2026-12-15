@@ -212,7 +212,7 @@ nouveau_exec_job_init(struct nouveau_exec_job **pjob,
 		struct drm_nouveau_exec_push *p = &__args->push.s[i];
 
 		if (unlikely(p->va_len > NV50_DMA_PUSH_MAX_LENGTH)) {
-			NV_PRINTK(err, nouveau_cli(__args->file_priv),
+			NV_PRINTK(err, __args->chan->cli,
 				  "pushbuf size exceeds limit: 0x%x max 0x%x\n",
 				  p->va_len, NV50_DMA_PUSH_MAX_LENGTH);
 			return -EINVAL;
@@ -352,7 +352,7 @@ nouveau_exec_ioctl_exec(struct drm_device *dev,
 			struct drm_file *file_priv)
 {
 	struct nouveau_abi16 *abi16 = nouveau_abi16_get(file_priv);
-	struct nouveau_cli *cli = nouveau_cli(file_priv);
+	struct nouveau_cli *cli = abi16->cli;
 	struct nouveau_abi16_chan *chan16;
 	struct nouveau_channel *chan = NULL;
 	struct nouveau_exec_job_args args = {};

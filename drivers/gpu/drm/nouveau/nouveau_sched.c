@@ -32,7 +32,7 @@ nouveau_job_init(struct nouveau_job *job,
 	INIT_LIST_HEAD(&job->entry);
 
 	job->file_priv = args->file_priv;
-	job->cli = nouveau_cli(args->file_priv);
+	job->cli = nouveau_cli_ptr(args->file_priv);
 	job->sched = sched;
 
 	job->sync = args->sync;

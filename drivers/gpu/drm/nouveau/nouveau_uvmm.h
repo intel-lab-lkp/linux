@@ -12,6 +12,9 @@ struct nouveau_uvmm {
 	struct nouveau_vmm vmm;
 	struct maple_tree region_mt;
 	struct mutex mutex;
+	bool vmm_init_done;
+	u64 kernel_managed_addr;
+	u64 kernel_managed_size;
 };
 
 struct nouveau_uvma_region {
@@ -40,6 +43,13 @@ struct nouveau_uvma {
 #define uvma_from_va(x) container_of((x), struct nouveau_uvma, va)
 
 #define to_uvmm(x) uvmm_from_gpuvm((x)->va.vm)
+
+static inline struct nvif_vmm *
+uvmm_nvif_vmm(struct nouveau_uvmm *uvmm)
+{
+	WARN_ON(!uvmm->vmm_init_done);
+	return &uvmm->vmm.vmm;
+}
 
 struct nouveau_uvmm_bind_job {
 	struct nouveau_job base;
