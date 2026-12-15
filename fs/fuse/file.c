@@ -1272,6 +1272,7 @@ static ssize_t fuse_send_write_pages(struct fuse_io_args *ia,
 	struct file *file = iocb->ki_filp;
 	struct fuse_file *ff = file->private_data;
 	struct fuse_mount *fm = ff->fm;
+	bool dropped = false;
 	unsigned int i;
 	int err;
 
@@ -1290,10 +1291,22 @@ static ssize_t fuse_send_write_pages(struct fuse_io_args *ia,
 	for (i = 0; i < ap->num_folios; i++) {
 		struct folio *folio = ap->folios[i];
 
+		if (READ_ONCE(folio->mapping) != inode->i_mapping)
+			dropped = true;
 		if (ia->write.folio_locked && (i == ap->num_folios - 1))
 			folio_unlock(folio);
 		folio_put(folio);
 	}
+
+	/*
+	 * fuse_fill_write_pages() left the uptodate folios unlocked.  If one
+	 * was invalidated before the server had the new data, a read may have
+	 * cached the old data in its place: invalidate the range again, as
+	 * after a direct write.
+	 */
+	if (dropped)
+		invalidate_inode_pages2_range(inode->i_mapping, pos >> PAGE_SHIFT,
+					      (pos + count - 1) >> PAGE_SHIFT);
 
 	return err;
 }
