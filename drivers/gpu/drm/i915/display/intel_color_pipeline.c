@@ -86,6 +86,11 @@ struct intel_colorop *intel_color_pipeline_plane_add_colorop(struct drm_plane *p
 						     &intel_colorop_funcs,
 						     DRM_COLOROP_FLAG_ALLOW_BYPASS);
 		break;
+	case INTEL_PLANE_CB_CSC_3X3:
+		ret = drm_plane_colorop_ctm_3x3_init(dev, &colorop->base, plane,
+						     &intel_colorop_funcs,
+						     DRM_COLOROP_FLAG_ALLOW_BYPASS);
+		break;
 	case INTEL_PLANE_CB_3DLUT:
 		ret = drm_plane_colorop_3dlut_init(dev, &colorop->base, plane,
 						   &intel_colorop_funcs, LUT_3D_SIZE,

@@ -464,7 +464,8 @@ intel_plane_colorop_replace_blob(struct intel_plane_state *plane_state,
 				 struct intel_colorop *intel_colorop,
 				 struct drm_property_blob *blob)
 {
-	if (intel_colorop->id == INTEL_PLANE_CB_CSC)
+	if (intel_colorop->id == INTEL_PLANE_CB_CSC ||
+	    intel_colorop->id == INTEL_PLANE_CB_CSC_3X3)
 		drm_property_replace_blob(&plane_state->hw.ctm, blob);
 	else if (intel_colorop->id == INTEL_PLANE_CB_PRE_CSC_LUT)
 		drm_property_replace_blob(&plane_state->hw.degamma_lut, blob);
