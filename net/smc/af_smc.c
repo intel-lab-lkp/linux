@@ -633,7 +633,7 @@ static int smcr_clnt_conf_first_link(struct smc_sock *smc)
 	 * timeout by default can temporarily avoid decline messages of
 	 * both sides crossing or colliding
 	 */
-	qentry = smc_llc_wait(link->lgr, NULL, 2 * SMC_LLC_WAIT_TIME,
+	qentry = smc_llc_wait(link->lgr, NULL, 2 * link->lgr->llc_wait_time,
 			      SMC_LLC_CONFIRM_LINK);
 	if (!qentry) {
 		struct smc_clc_msg_decline dclc;
@@ -679,7 +679,7 @@ static int smcr_clnt_conf_first_link(struct smc_sock *smc)
 
 	if (link->lgr->max_links > 1) {
 		/* optional 2nd link, receive ADD LINK request from server */
-		qentry = smc_llc_wait(link->lgr, NULL, SMC_LLC_WAIT_TIME,
+		qentry = smc_llc_wait(link->lgr, NULL, link->lgr->llc_wait_time,
 				      SMC_LLC_ADD_LINK);
 		if (!qentry) {
 			struct smc_clc_msg_decline dclc;
@@ -1897,7 +1897,7 @@ static int smcr_serv_conf_first_link(struct smc_sock *smc)
 		return SMC_CLC_DECL_TIMEOUT_CL;
 
 	/* receive CONFIRM LINK response from client over the RoCE fabric */
-	qentry = smc_llc_wait(link->lgr, link, SMC_LLC_WAIT_TIME,
+	qentry = smc_llc_wait(link->lgr, link, link->lgr->llc_wait_time,
 			      SMC_LLC_CONFIRM_LINK);
 	if (!qentry) {
 		struct smc_clc_msg_decline dclc;

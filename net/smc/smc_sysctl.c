@@ -33,6 +33,10 @@ static int conns_per_lgr_min = SMC_CONN_PER_LGR_MIN;
 static int conns_per_lgr_max = SMC_CONN_PER_LGR_MAX;
 static unsigned int smcr_max_wr_min = 2;
 static unsigned int smcr_max_wr_max = 2048;
+static int smc_llc_wait_first_time_min = SMC_LLC_WAIT_FIRST_TIME_DEF;
+static int smc_llc_wait_first_time_max = SMC_LLC_WAIT_FIRST_TIME_MAX;
+static int smc_llc_wait_time_min = SMC_LLC_WAIT_TIME_DEF;
+static int smc_llc_wait_time_max = SMC_LLC_WAIT_TIME_MAX;
 
 #if IS_ENABLED(CONFIG_SMC_HS_CTRL_BPF)
 static int smc_net_replace_smc_hs_ctrl(struct net *net, const char *name)
@@ -120,6 +124,24 @@ static const struct ctl_table smc_table[] = {
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec_jiffies,
+	},
+	{
+		.procname	= "smcr_llc_wait_first_time",
+		.data		= &init_net.smc.sysctl_smcr_llc_wait_first_time,
+		.maxlen		= sizeof(int),
+		.mode		= 0644,
+		.proc_handler	= proc_dointvec_minmax,
+		.extra1		= &smc_llc_wait_first_time_min,
+		.extra2		= &smc_llc_wait_first_time_max,
+	},
+	{
+		.procname	= "smcr_llc_wait_time",
+		.data		= &init_net.smc.sysctl_smcr_llc_wait_time,
+		.maxlen		= sizeof(int),
+		.mode		= 0644,
+		.proc_handler	= proc_dointvec_minmax,
+		.extra1		= &smc_llc_wait_time_min,
+		.extra2		= &smc_llc_wait_time_max,
 	},
 	{
 		.procname	= "wmem",
@@ -240,6 +262,8 @@ int __net_init smc_sysctl_net_init(struct net *net)
 	net->smc.sysctl_autocorking_size = SMC_AUTOCORKING_DEFAULT_SIZE;
 	net->smc.sysctl_smcr_buf_type = SMCR_PHYS_CONT_BUFS;
 	net->smc.sysctl_smcr_testlink_time = SMC_LLC_TESTLINK_DEFAULT_TIME;
+	net->smc.sysctl_smcr_llc_wait_first_time = SMC_LLC_WAIT_FIRST_TIME_DEF;
+	net->smc.sysctl_smcr_llc_wait_time = SMC_LLC_WAIT_TIME_DEF;
 	WRITE_ONCE(net->smc.sysctl_wmem, net_smc_wmem_init);
 	WRITE_ONCE(net->smc.sysctl_rmem, net_smc_rmem_init);
 	net->smc.sysctl_max_links_per_lgr = SMC_LINKS_PER_LGR_MAX_PREFER;

@@ -308,6 +308,7 @@ int smc_llc_flow_initiate(struct smc_link_group *lgr,
 			  enum smc_llc_flowtype type)
 {
 	enum smc_llc_flowtype allowed_remote = SMC_LLC_FLOW_NONE;
+	unsigned long timeout;
 	int rc;
 
 	/* all flows except confirm_rkey and delete_rkey are exclusive,
@@ -327,13 +328,22 @@ again:
 		return 0;
 	}
 	spin_unlock_bh(&lgr->llc_flow_lock);
+	timeout = min_t(unsigned long, lgr->llc_wait_time * 10,
+			SMC_LLC_FLOW_WAIT_MAX);
 	rc = wait_event_timeout(lgr->llc_flow_waiter, (list_empty(&lgr->list) ||
 				(lgr->llc_flow_lcl.type == SMC_LLC_FLOW_NONE &&
 				 (lgr->llc_flow_rmt.type == SMC_LLC_FLOW_NONE ||
 				  lgr->llc_flow_rmt.type == allowed_remote))),
-				SMC_LLC_WAIT_TIME * 10);
-	if (!rc)
+				timeout);
+	if (!rc) {
+		pr_warn_ratelimited("smc: SMC-R lg %*phN net %llu LLC flow wait timeout: %u ms, flow %d, lcl %d, rmt %d\n",
+				    SMC_LGR_ID_SIZE, &lgr->id,
+				    lgr->net->net_cookie,
+				    jiffies_to_msecs(timeout),
+				    type, READ_ONCE(lgr->llc_flow_lcl.type),
+				    READ_ONCE(lgr->llc_flow_rmt.type));
 		return -ETIMEDOUT;
+	}
 	goto again;
 }
 
@@ -361,12 +371,23 @@ struct smc_llc_qentry *smc_llc_wait(struct smc_link_group *lgr,
 {
 	struct smc_llc_flow *flow = &lgr->llc_flow_lcl;
 	u8 rcv_msg;
+	int rc;
 
-	wait_event_timeout(lgr->llc_msg_waiter,
-			   (flow->qentry ||
-			    (lnk && !smc_link_usable(lnk)) ||
-			    list_empty(&lgr->list)),
-			   time_out);
+	rc = wait_event_timeout(lgr->llc_msg_waiter,
+				(flow->qentry ||
+				 (lnk && !smc_link_usable(lnk)) ||
+				 list_empty(&lgr->list)),
+				time_out);
+	/* the client treats a missing ADD LINK as "go with one link" */
+	if (!rc && (lgr->role != SMC_CLNT || exp_msg != SMC_LLC_ADD_LINK)) {
+		pr_warn_ratelimited("smc: SMC-R lg %*phN net %llu LLC wait timeout: %u ms, exp_msg 0x%x, flow %d, role %s, caller %pS\n",
+				    SMC_LGR_ID_SIZE, &lgr->id,
+				    lgr->net->net_cookie,
+				    jiffies_to_msecs(time_out), exp_msg,
+				    READ_ONCE(flow->type),
+				    lgr->role == SMC_CLNT ? "client" : "server",
+				    (void *)_RET_IP_);
+	}
 	if (!flow->qentry ||
 	    (lnk && !smc_link_usable(lnk)) || list_empty(&lgr->list)) {
 		smc_llc_flow_qentry_del(flow);
@@ -810,6 +831,7 @@ static int smc_llc_send_message_wait(struct smc_link *link, void *llcbuf)
 {
 	struct smc_wr_tx_pend_priv *pend;
 	struct smc_wr_buf *wr_buf;
+	u8 llc_type;
 	int rc;
 
 	if (!smc_wr_tx_link_hold(link))
@@ -818,7 +840,16 @@ static int smc_llc_send_message_wait(struct smc_link *link, void *llcbuf)
 	if (rc)
 		goto put_out;
 	memcpy(wr_buf, llcbuf, sizeof(union smc_llc_msg));
-	rc = smc_wr_tx_send_wait(link, pend, SMC_LLC_WAIT_TIME);
+	llc_type = ((union smc_llc_msg *)llcbuf)->raw.hdr.common.llc_type;
+	rc = smc_wr_tx_send_wait(link, pend, link->lgr->llc_wait_time);
+	if (rc == -ENODATA) {
+		pr_warn_ratelimited("smc: SMC-R lg %*phN net %llu LLC send completion timeout or interrupt: %u ms, type 0x%x, link id %*phN\n",
+				    SMC_LGR_ID_SIZE, &link->lgr->id,
+				    link->lgr->net->net_cookie,
+				    jiffies_to_msecs(link->lgr->llc_wait_time),
+				    llc_type,
+				    SMC_LGR_ID_SIZE, link->link_uid);
+	}
 put_out:
 	smc_wr_tx_link_put(link);
 	return rc;
@@ -922,7 +953,7 @@ static int smc_llc_cli_rkey_exchange(struct smc_link *link,
 	num_rkeys_send = lgr->conns_num;
 	buf_pos = smc_llc_get_first_rmb(lgr, &buf_lst);
 	do {
-		qentry = smc_llc_wait(lgr, NULL, SMC_LLC_WAIT_TIME,
+		qentry = smc_llc_wait(lgr, NULL, lgr->llc_wait_time,
 				      SMC_LLC_ADD_LINK_CONT);
 		if (!qentry) {
 			rc = -ETIMEDOUT;
@@ -970,7 +1001,7 @@ static int smc_llc_cli_conf_link(struct smc_link *link,
 	int rc = 0;
 
 	/* receive CONFIRM LINK request over RoCE fabric */
-	qentry = smc_llc_wait(lgr, NULL, SMC_LLC_WAIT_FIRST_TIME, 0);
+	qentry = smc_llc_wait(lgr, NULL, lgr->llc_wait_first_time, 0);
 	if (!qentry) {
 		rc = smc_llc_send_delete_link(link, link_new->link_id,
 					      SMC_LLC_REQ, false,
@@ -1333,7 +1364,7 @@ static void smc_llc_delete_asym_link(struct smc_link_group *lgr)
 		smcr_link_down_cond(lnk_new);
 		goto out_free;
 	}
-	qentry = smc_llc_wait(lgr, lnk_new, SMC_LLC_WAIT_TIME,
+	qentry = smc_llc_wait(lgr, lnk_new, lgr->llc_wait_time,
 			      SMC_LLC_DELETE_LINK);
 	if (!qentry) {
 		smcr_link_down_cond(lnk_new);
@@ -1362,7 +1393,7 @@ static int smc_llc_srv_rkey_exchange(struct smc_link *link,
 	do {
 		smc_llc_add_link_cont(link, link_new, &num_rkeys_send,
 				      &buf_lst, &buf_pos);
-		qentry = smc_llc_wait(lgr, link, SMC_LLC_WAIT_TIME,
+		qentry = smc_llc_wait(lgr, link, lgr->llc_wait_time,
 				      SMC_LLC_ADD_LINK_CONT);
 		if (!qentry) {
 			rc = -ETIMEDOUT;
@@ -1398,7 +1429,7 @@ static int smc_llc_srv_conf_link(struct smc_link *link,
 	if (rc)
 		return -ENOLINK;
 	/* receive CONFIRM LINK response over the RoCE fabric */
-	qentry = smc_llc_wait(lgr, link, SMC_LLC_WAIT_FIRST_TIME, 0);
+	qentry = smc_llc_wait(lgr, link, lgr->llc_wait_first_time, 0);
 	if (!qentry ||
 	    qentry->msg.raw.hdr.common.llc_type != SMC_LLC_CONFIRM_LINK) {
 		/* send DELETE LINK */
@@ -1499,7 +1530,7 @@ int smc_llc_srv_add_link(struct smc_link *link,
 		goto out_err;
 	send_req_add_link_resp = false;
 	/* receive ADD LINK response over the RoCE fabric */
-	qentry = smc_llc_wait(lgr, link, SMC_LLC_WAIT_TIME, SMC_LLC_ADD_LINK);
+	qentry = smc_llc_wait(lgr, link, lgr->llc_wait_time, SMC_LLC_ADD_LINK);
 	if (!qentry) {
 		rc = -ETIMEDOUT;
 		goto out_err;
@@ -1738,7 +1769,7 @@ static void smc_llc_process_srv_delete_link(struct smc_link_group *lgr)
 		if (!smc_llc_send_message(lnk, &qentry->msg)) {
 			struct smc_llc_qentry *qentry2;
 
-			qentry2 = smc_llc_wait(lgr, lnk, SMC_LLC_WAIT_TIME,
+			qentry2 = smc_llc_wait(lgr, lnk, lgr->llc_wait_time,
 					       SMC_LLC_DELETE_LINK);
 			if (qentry2)
 				smc_llc_flow_qentry_del(&lgr->llc_flow_lcl);
@@ -2203,10 +2234,16 @@ static void smc_llc_testlink_work(struct work_struct *work)
 	smc_llc_send_test_link(link, user_data);
 	/* receive TEST LINK response over RoCE fabric */
 	rc = wait_for_completion_interruptible_timeout(&link->llc_testlink_resp,
-						       SMC_LLC_WAIT_TIME);
+						       link->lgr->llc_wait_time);
 	if (!smc_link_active(link))
 		return;		/* link state changed */
 	if (rc <= 0) {
+		pr_warn_ratelimited("smc: SMC-R lg %*phN net %llu TEST LINK %s: %u ms, link id %*phN\n",
+				    SMC_LGR_ID_SIZE, &link->lgr->id,
+				    link->lgr->net->net_cookie,
+				    rc ? "wait interrupted" : "response timeout",
+				    jiffies_to_msecs(link->lgr->llc_wait_time),
+				    SMC_LGR_ID_SIZE, link->link_uid);
 		smcr_link_down_cond_sched(link);
 		return;
 	}
@@ -2229,6 +2266,10 @@ void smc_llc_lgr_init(struct smc_link_group *lgr, struct smc_sock *smc)
 	init_waitqueue_head(&lgr->llc_msg_waiter);
 	init_rwsem(&lgr->llc_conf_mutex);
 	lgr->llc_testlink_time = READ_ONCE(net->smc.sysctl_smcr_testlink_time);
+	/* the sysctls are in seconds, the link group copies in jiffies */
+	lgr->llc_wait_first_time =
+		READ_ONCE(net->smc.sysctl_smcr_llc_wait_first_time) * HZ;
+	lgr->llc_wait_time = READ_ONCE(net->smc.sysctl_smcr_llc_wait_time) * HZ;
 	lgr->max_send_wr = (u16)(READ_ONCE(net->smc.sysctl_smcr_max_send_wr));
 	lgr->max_recv_wr = (u16)(READ_ONCE(net->smc.sysctl_smcr_max_recv_wr));
 }
@@ -2299,7 +2340,7 @@ int smc_llc_do_confirm_rkey(struct smc_link *send_link,
 	if (rc)
 		goto out;
 	/* receive CONFIRM RKEY response from server over RoCE fabric */
-	qentry = smc_llc_wait(lgr, send_link, SMC_LLC_WAIT_TIME,
+	qentry = smc_llc_wait(lgr, send_link, lgr->llc_wait_time,
 			      SMC_LLC_CONFIRM_RKEY);
 	if (!qentry || (qentry->msg.raw.hdr.flags & SMC_LLC_FLAG_RKEY_NEG))
 		rc = -EFAULT;
@@ -2326,7 +2367,7 @@ int smc_llc_do_delete_rkey(struct smc_link_group *lgr,
 	if (rc)
 		goto out;
 	/* receive DELETE RKEY response from server over RoCE fabric */
-	qentry = smc_llc_wait(lgr, send_link, SMC_LLC_WAIT_TIME,
+	qentry = smc_llc_wait(lgr, send_link, lgr->llc_wait_time,
 			      SMC_LLC_DELETE_RKEY);
 	if (!qentry || (qentry->msg.raw.hdr.flags & SMC_LLC_FLAG_RKEY_NEG))
 		rc = -EFAULT;

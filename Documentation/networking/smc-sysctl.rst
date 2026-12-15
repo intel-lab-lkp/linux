@@ -42,6 +42,27 @@ smcr_testlink_time - INTEGER
 
 	Default: 30 seconds.
 
+smcr_llc_wait_first_time - INTEGER
+	How long the CONFIRM LINK exchange that confirms an additional SMC-R
+	link waits for the peer's response over the RoCE fabric. If it
+	expires, the additional link is not established and the existing link
+	is kept. The value is in seconds and ranges from 5 to 30. A link
+	group samples the value when it is created, so a change applies to
+	link groups created afterwards. Only for SMC-R.
+
+	Default: 5 seconds.
+
+smcr_llc_wait_time - INTEGER
+	How long all other LLC exchanges on an SMC-R link wait for the peer's
+	response before the exchange is abandoned. The value is in seconds and
+	ranges from 2 to 30. The link-group flow wait uses ten times this
+	value but is capped at 90 seconds, and the client's first CONFIRM_LINK
+	wait uses twice this value. A link group samples the value when it is
+	created, so a change applies to link groups created afterwards.
+	Configure the same value on both peers. Only for SMC-R.
+
+	Default: 2 seconds.
+
 wmem - INTEGER
 	Initial size of send buffer used by SMC sockets.
 

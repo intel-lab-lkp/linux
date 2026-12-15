@@ -17,8 +17,13 @@
 
 #define SMC_LLC_FLAG_RESP		0x80
 
-#define SMC_LLC_WAIT_FIRST_TIME		(5 * HZ)
-#define SMC_LLC_WAIT_TIME		(2 * HZ)
+/* LLC wait timeouts are configured per netns, in seconds */
+#define SMC_LLC_WAIT_FIRST_TIME_DEF	5
+#define SMC_LLC_WAIT_TIME_DEF		2
+#define SMC_LLC_WAIT_FIRST_TIME_MAX	30
+#define SMC_LLC_WAIT_TIME_MAX		30
+/* keep a stuck flow wait below the default hung-task threshold */
+#define SMC_LLC_FLOW_WAIT_MAX		(90 * HZ)
 #define SMC_LLC_TESTLINK_DEFAULT_TIME	(30 * HZ)
 
 enum smc_llc_reqresp {

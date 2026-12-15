@@ -359,6 +359,10 @@ struct smc_link_group {
 						/* protects llc flow */
 			int			llc_testlink_time;
 						/* link keep alive time */
+			int			llc_wait_first_time;
+						/* first-contact LLC wait, jiffies */
+			int			llc_wait_time;
+						/* steady-state LLC wait, jiffies */
 			u32			llc_termination_rsn;
 						/* rsn code for termination */
 			u8			nexthop_mac[ETH_ALEN];
