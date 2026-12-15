@@ -1491,6 +1491,40 @@ int dev_pm_opp_set_opp(struct device *dev, struct dev_pm_opp *opp)
 }
 EXPORT_SYMBOL_GPL(dev_pm_opp_set_opp);
 
+/**
+ * dev_pm_opp_sync() - Configure device for its current OPP
+ * @dev: device for which we do this operation
+ *
+ * Find the OPP for the current clock rate and apply it forcefully to
+ * register its constraints.
+ *
+ * Return: 0 on success, a negative error number otherwise.
+ */
+int dev_pm_opp_sync(struct device *dev)
+{
+	struct opp_table *opp_table __free(put_opp_table) =
+		_find_opp_table(dev);
+	struct dev_pm_opp *opp __free(put_opp) = NULL;
+	unsigned long freq;
+
+	if (IS_ERR(opp_table))
+		return PTR_ERR(opp_table);
+
+	if (IS_ERR(opp_table->clk))
+		return PTR_ERR(opp_table->clk);
+
+	freq = clk_get_rate(opp_table->clk);
+	if (!freq)
+		return -EINVAL;
+
+	opp = _find_freq_ceil(opp_table, &freq);
+	if (IS_ERR(opp))
+		return PTR_ERR(opp);
+
+	return _set_opp(dev, opp_table, opp, NULL, true);
+}
+EXPORT_SYMBOL_GPL(dev_pm_opp_sync);
+
 /* OPP-dev Helpers */
 static void _remove_opp_dev(struct opp_device *opp_dev,
 			    struct opp_table *opp_table)
