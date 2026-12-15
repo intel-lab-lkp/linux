@@ -5272,9 +5272,6 @@ action_store(struct mddev *mddev, const char *page, size_t len)
 	int ret;
 	enum sync_action action;
 
-	if (!mddev->pers || !mddev->pers->sync_request)
-		return -EINVAL;
-
 	action = md_sync_action_by_name(page);
 	if (action == ACTION_RESHAPE) {
 		ret = mddev_suspend(mddev, true);
@@ -5290,6 +5287,16 @@ retry:
 		if (action == ACTION_RESHAPE)
 			mddev_resume(mddev);
 		return ret;
+	}
+
+	/*
+	 * The array can be stopped or taken over while we are waiting for
+	 * reconfig_mutex. Re-check mddev->pers and ->sync_request after
+	 * taking the lock so the state is stable for the operation below.
+	 */
+	if (!mddev->pers || !mddev->pers->sync_request) {
+		ret = mddev->pers ? -EINVAL : -ENODEV;
+		goto out;
 	}
 
 	if (work_busy(&mddev->sync_work)) {
