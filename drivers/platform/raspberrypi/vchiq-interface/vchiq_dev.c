@@ -7,6 +7,8 @@
 #include <linux/cdev.h>
 #include <linux/fs.h>
 #include <linux/device.h>
+#include <linux/rculist.h>
+#include <linux/rcupdate.h>
 #include <linux/slab.h>
 #include <linux/compat.h>
 #include <linux/miscdevice.h>
@@ -1199,8 +1201,13 @@ static int vchiq_open(struct inode *inode, struct file *file)
 	mutex_init(&instance->completion_mutex);
 	mutex_init(&instance->bulk_waiter_list_mutex);
 	INIT_LIST_HEAD(&instance->bulk_waiter_list);
+	INIT_LIST_HEAD(&instance->list);
 
 	file->private_data = instance;
+
+	spin_lock(&mgmt->instances_lock);
+	list_add_tail_rcu(&instance->list, &mgmt->instances);
+	spin_unlock(&mgmt->instances_lock);
 
 	return 0;
 }
@@ -1209,6 +1216,7 @@ static int vchiq_release(struct inode *inode, struct file *file)
 {
 	struct vchiq_instance *instance = file->private_data;
 	struct vchiq_state *state = instance->state;
+	struct vchiq_drv_mgmt *mgmt = container_of(state, struct vchiq_drv_mgmt, state);
 	struct vchiq_service *service;
 	int ret = 0;
 	int i;
@@ -1303,12 +1311,16 @@ static int vchiq_release(struct inode *inode, struct file *file)
 
 	free_bulk_waiter(instance);
 
+out:
 	vchiq_debugfs_remove_instance(instance);
 
-	kfree(instance);
+	spin_lock(&mgmt->instances_lock);
+	list_del_rcu(&instance->list);
+	spin_unlock(&mgmt->instances_lock);
+
+	kfree_rcu(instance, rcu);
 	file->private_data = NULL;
 
-out:
 	return ret;
 }
 

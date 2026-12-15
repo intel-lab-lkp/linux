@@ -7,6 +7,8 @@
 #ifndef VCHIQ_ARM_H
 #define VCHIQ_ARM_H
 
+#include <linux/list.h>
+#include <linux/spinlock.h>
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
 #include <linux/semaphore.h>
@@ -51,6 +53,10 @@ struct vchiq_drv_mgmt {
 	char *free_fragments;
 	unsigned int fragments_size;
 
+	/* Protects instances list */
+	spinlock_t instances_lock;
+	struct list_head instances;
+
 	void __iomem *regs;
 
 	struct vchiq_state state;
@@ -80,6 +86,9 @@ struct bulk_waiter_node {
 
 struct vchiq_instance {
 	struct vchiq_state *state;
+	struct list_head list;
+	/* Keep rcu near the start so offsetof(..., rcu) < 4096 for kfree_rcu(). */
+	struct rcu_head rcu;
 	struct vchiq_completion_data_kernel completions[MAX_COMPLETIONS];
 	int completion_insert;
 	int completion_remove;
@@ -90,7 +99,6 @@ struct vchiq_instance {
 	int connected;
 	int closing;
 	int pid;
-	int mark;
 	int use_close_delivered;
 	int trace;
 

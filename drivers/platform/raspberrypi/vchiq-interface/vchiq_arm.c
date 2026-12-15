@@ -22,6 +22,7 @@
 #include <linux/platform_device.h>
 #include <linux/compat.h>
 #include <linux/dma-mapping.h>
+#include <linux/rculist.h>
 #include <linux/rcupdate.h>
 #include <linux/delay.h>
 #include <linux/slab.h>
@@ -848,58 +849,29 @@ service_callback(struct vchiq_instance *instance, enum vchiq_reason reason,
 
 void vchiq_dump_platform_instances(struct vchiq_state *state, struct seq_file *f)
 {
-	int i;
+	struct vchiq_drv_mgmt *mgmt = container_of(state, struct vchiq_drv_mgmt, state);
+	struct vchiq_instance *instance;
 
 	if (!vchiq_remote_initialised(state))
 		return;
 
-	/*
-	 * There is no list of instances, so instead scan all services,
-	 * marking those that have been dumped.
-	 */
-
 	rcu_read_lock();
-	for (i = 0; i < state->unused_service; i++) {
-		struct vchiq_service *service;
-		struct vchiq_instance *instance;
+	list_for_each_entry_rcu(instance, &mgmt->instances, list) {
+		int completions;
+		int connected;
 
-		service = rcu_dereference(state->services[i]);
-		if (!service || service->base.callback != service_callback)
-			continue;
-
-		instance = service->instance;
-		if (instance)
-			instance->mark = 0;
-	}
-	rcu_read_unlock();
-
-	for (i = 0; i < state->unused_service; i++) {
-		struct vchiq_service *service;
-		struct vchiq_instance *instance;
-
-		rcu_read_lock();
-		service = rcu_dereference(state->services[i]);
-		if (!service || service->base.callback != service_callback) {
-			rcu_read_unlock();
-			continue;
-		}
-
-		instance = service->instance;
-		if (!instance || instance->mark) {
-			rcu_read_unlock();
-			continue;
-		}
-		rcu_read_unlock();
+		/* Best-effort debugfs diagnostic snapshot */
+		connected = data_race(instance->connected);
+		/* Best-effort debugfs diagnostic snapshot */
+		completions = data_race(instance->completion_insert -
+					instance->completion_remove);
 
 		seq_printf(f, "Instance %pK: pid %d,%s completions %d/%d\n",
 			   instance, instance->pid,
-			   instance->connected ? " connected, " :
-			   "",
-			   instance->completion_insert -
-			   instance->completion_remove,
-			   MAX_COMPLETIONS);
-		instance->mark = 1;
+			   connected ? " connected, " : "",
+			   completions, MAX_COMPLETIONS);
 	}
+	rcu_read_unlock();
 }
 
 void vchiq_dump_platform_service_state(struct seq_file *f,
@@ -1396,6 +1368,8 @@ static int vchiq_probe(struct platform_device *pdev)
 		return -EPROBE_DEFER;
 
 	mgmt->info = info;
+	spin_lock_init(&mgmt->instances_lock);
+	INIT_LIST_HEAD(&mgmt->instances);
 	platform_set_drvdata(pdev, mgmt);
 
 	ret = vchiq_platform_init(pdev, &mgmt->state);
