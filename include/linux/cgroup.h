@@ -95,6 +95,18 @@ struct css_task_iter {
 	struct task_struct		*cur_task;
 };
 
+enum css_proc_iter_flags {
+	CSS_PROC_ITER_WITH_DEAD = (1U << 0), /* include processes with no live task */
+};
+
+/* a css_proc_iter should be treated as an opaque object */
+struct css_proc_iter {
+	struct css_set_iter		csi;
+	unsigned int			flags;
+
+	struct signal_struct		*cur_sig;
+};
+
 enum cgroup_lifetime_events {
 	CGROUP_LIFETIME_ONLINE,
 	CGROUP_LIFETIME_OFFLINE,
@@ -202,6 +214,7 @@ void cgroup_task_release(struct task_struct *p);
 void cgroup_task_free(struct task_struct *p);
 
 void put_css_set_locked(struct css_set *cset);
+void css_set_skip_iters(struct css_set *cset, struct list_head *node);
 
 int cgroup_init_early(void);
 int cgroup_init(void);
@@ -229,6 +242,11 @@ void css_task_iter_start(struct cgroup_subsys_state *css, unsigned int flags,
 			 struct css_task_iter *it);
 struct task_struct *css_task_iter_next(struct css_task_iter *it);
 void css_task_iter_end(struct css_task_iter *it);
+
+void css_proc_iter_start(struct cgroup_subsys_state *css, unsigned int flags,
+			 struct css_proc_iter *it);
+struct signal_struct *css_proc_iter_next(struct css_proc_iter *it);
+void css_proc_iter_end(struct css_proc_iter *it);
 
 /**
  * css_for_each_child - iterate through children of a css
@@ -677,6 +695,7 @@ static inline void cgroup_signal_free(struct signal_struct *sig)
 	WARN_ON_ONCE(sig->cset_nr_tasks);
 
 	guard(spinlock_irqsave)(&css_set_lock);
+	css_set_skip_iters(signal_css_set(sig), &sig->cset_node);
 	list_del(&sig->cset_node);
 	put_css_set_locked(signal_css_set(sig));
 }

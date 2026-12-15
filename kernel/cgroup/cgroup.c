@@ -864,7 +864,7 @@ static void css_set_update_populated(struct css_set *cset, bool populated)
  * The entry at @node is leaving a list of @cset. Advance the iterators which
  * are pointing to it so that they can resume at the next position.
  */
-static void css_set_skip_iters(struct css_set *cset, struct list_head *node)
+void css_set_skip_iters(struct css_set *cset, struct list_head *node)
 {
 	struct css_set_iter *csi;
 
@@ -979,6 +979,7 @@ static void css_set_move_proc(struct signal_struct *sig, struct css_set *to_cset
 	if (from_cset == to_cset)
 		return;
 
+	css_set_skip_iters(from_cset, &sig->cset_node);
 	get_css_set(to_cset);
 	rcu_assign_pointer(sig->css_set, to_cset);
 	list_move_tail(&sig->cset_node, &to_cset->procs);
@@ -5635,12 +5636,193 @@ void css_task_iter_end(struct css_task_iter *it)
 		put_task_struct(it->cur_task);
 }
 
+/**
+ * css_proc_iter_advance - Advance a process iterator by one process
+ * @it: the iterator to advance
+ *
+ * Return the next process which @it should visit and move @it past it, or %NULL
+ * if the walk is over. See css_task_iter_advance() for how ->csi.pos is used.
+ */
+static struct signal_struct *css_proc_iter_advance(struct css_proc_iter *it)
+{
+	struct signal_struct *sig;
+
+	lockdep_assert_held(&css_set_lock);
+repeat:
+	if (!it->csi.pos)
+		return NULL;
+
+	/* walk ->procs of the css_set, then move on to the next css_set */
+	if (it->csi.pos == &it->csi.cur_cset->procs) {
+		css_set_iter_next(&it->csi);
+		goto repeat;
+	}
+
+	sig = list_entry(it->csi.pos, struct signal_struct, cset_node);
+	it->csi.pos = it->csi.pos->next;
+
+	/*
+	 * Hide processes with no live task by default. CSS_PROC_ITER_WITH_DEAD
+	 * shows them for as long as any of their tasks is on a css_set task
+	 * list.
+	 */
+	if (it->flags & CSS_PROC_ITER_WITH_DEAD) {
+		if (!sig->cset_nr_tasks)
+			goto repeat;
+	} else if (!atomic_read(&sig->live)) {
+		goto repeat;
+	}
+
+	return sig;
+}
+
+/**
+ * css_proc_iter_start - Initiate process iteration
+ * @css: the css to walk processes of
+ * @flags: CSS_PROC_ITER_* flags
+ * @it: the process iterator to use
+ *
+ * Initiate iteration through the processes which belong to @css, see
+ * signal_css_set(). A process which stays in @css throughout the iteration is
+ * visited at least once. One which is migrated may be visited more than once or
+ * not at all.
+ *
+ * As with tasks, a process in a thread root can be missed if one of its tasks
+ * is moved on a cgroup1 hierarchy during the iteration. See
+ * find_existing_css_set().
+ *
+ * The caller can call css_proc_iter_next() to walk through the processes until
+ * the function returns NULL. On completion of iteration, css_proc_iter_end()
+ * must be called.
+ */
+void css_proc_iter_start(struct cgroup_subsys_state *css, unsigned int flags,
+			 struct css_proc_iter *it)
+{
+	memset(it, 0, sizeof(*it));
+
+	guard(spinlock_irqsave)(&css_set_lock);
+
+	it->flags = flags;
+	/* processes are on domain css_sets, there's nothing on threaded ones */
+	css_set_iter_start(&it->csi, css, false, offsetof(struct css_set, procs));
+	css_set_iter_next(&it->csi);
+}
+
+/**
+ * css_proc_iter_next - Return the next process for the iterator
+ * @it: the process iterator being iterated
+ *
+ * Return the signal_struct of the next process, or %NULL when the iteration
+ * reaches the end. The signal_struct stays pinned until the next call or
+ * css_proc_iter_end().
+ */
+struct signal_struct *css_proc_iter_next(struct css_proc_iter *it)
+{
+	struct signal_struct *sig;
+
+	if (it->cur_sig) {
+		put_signal_struct(it->cur_sig);
+		it->cur_sig = NULL;
+	}
+
+	guard(spinlock_irqsave)(&css_set_lock);
+
+	/*
+	 * @sig passed the filters, so one of its tasks is on a css_set task
+	 * list and can't be freed while css_set_lock is held. The task holds a
+	 * reference on @sig.
+	 */
+	sig = css_proc_iter_advance(it);
+	if (sig)
+		it->cur_sig = get_signal_struct(sig);
+
+	return it->cur_sig;
+}
+
+/**
+ * css_proc_iter_end - Finish process iteration
+ * @it: the process iterator to finish
+ *
+ * Finish process iteration started by css_proc_iter_start().
+ */
+void css_proc_iter_end(struct css_proc_iter *it)
+{
+	css_set_iter_end(&it->csi);
+
+	if (it->cur_sig)
+		put_signal_struct(it->cur_sig);
+}
+
+static void cgroup_procs_release(struct kernfs_open_file *of)
+{
+	struct cgroup_file_ctx *ctx = of->priv;
+
+	if (ctx->procs.started)
+		css_proc_iter_end(&ctx->procs.proc_iter);
+}
+
+static void *cgroup_procs_next(struct seq_file *s, void *v, loff_t *pos)
+{
+	struct kernfs_open_file *of = s->private;
+	struct cgroup_file_ctx *ctx = of->priv;
+
+	if (pos)
+		(*pos)++;
+
+	return css_proc_iter_next(&ctx->procs.proc_iter);
+}
+
+static void *cgroup_procs_start(struct seq_file *s, loff_t *pos)
+{
+	struct kernfs_open_file *of = s->private;
+	struct cgroup *cgrp = seq_css(s)->cgroup;
+	struct cgroup_file_ctx *ctx = of->priv;
+	struct css_proc_iter *it = &ctx->procs.proc_iter;
+
+	/*
+	 * All processes of a threaded subtree belong to the domain cgroup of
+	 * the subtree. Only threads can be distributed across the subtree.
+	 * Reject reads on cgroup.procs in the subtree proper. They're always
+	 * empty anyway.
+	 */
+	if (cgroup_is_threaded(cgrp))
+		return ERR_PTR(-EOPNOTSUPP);
+
+	/* see cgroup_threads_start() for the handling of *pos */
+	if (!ctx->procs.started) {
+		if (WARN_ON_ONCE((*pos)))
+			return ERR_PTR(-EINVAL);
+		css_proc_iter_start(&cgrp->self, 0, it);
+		ctx->procs.started = true;
+	} else if (!(*pos)) {
+		css_proc_iter_end(it);
+		css_proc_iter_start(&cgrp->self, 0, it);
+	} else {
+		return it->cur_sig;
+	}
+
+	return cgroup_procs_next(s, NULL, NULL);
+}
+
+static int cgroup_procs_show(struct seq_file *s, void *v)
+{
+	struct signal_struct *sig = v;
+	struct pid *tgid;
+
+	/* the tgid is detached when the process is reaped, skip it then */
+	guard(rcu)();
+	tgid = sig->pids[PIDTYPE_TGID];
+	if (tgid)
+		seq_printf(s, "%d\n", pid_vnr(tgid));
+	return 0;
+}
+
 static void cgroup_threads_release(struct kernfs_open_file *of)
 {
 	struct cgroup_file_ctx *ctx = of->priv;
 
 	if (ctx->procs.started)
-		css_task_iter_end(&ctx->procs.iter);
+		css_task_iter_end(&ctx->procs.task_iter);
 }
 
 static void *cgroup_threads_next(struct seq_file *s, void *v, loff_t *pos)
@@ -5651,48 +5833,32 @@ static void *cgroup_threads_next(struct seq_file *s, void *v, loff_t *pos)
 	if (pos)
 		(*pos)++;
 
-	return css_task_iter_next(&ctx->procs.iter);
+	return css_task_iter_next(&ctx->procs.task_iter);
 }
 
-static void *__cgroup_threads_start(struct seq_file *s, loff_t *pos, unsigned int iter_flags)
+static void *cgroup_threads_start(struct seq_file *s, loff_t *pos)
 {
 	struct kernfs_open_file *of = s->private;
 	struct cgroup *cgrp = seq_css(s)->cgroup;
 	struct cgroup_file_ctx *ctx = of->priv;
-	struct css_task_iter *it = &ctx->procs.iter;
+	struct css_task_iter *it = &ctx->procs.task_iter;
 
 	/*
-	 * When a seq_file is seeked, it's always traversed sequentially
-	 * from position 0, so we can simply keep iterating on !0 *pos.
+	 * When a seq_file is seeked, it's always traversed sequentially from
+	 * position 0, so we can simply keep iterating on !0 *pos.
 	 */
 	if (!ctx->procs.started) {
 		if (WARN_ON_ONCE((*pos)))
 			return ERR_PTR(-EINVAL);
-		css_task_iter_start(&cgrp->self, iter_flags, it);
+		css_task_iter_start(&cgrp->self, 0, it);
 		ctx->procs.started = true;
 	} else if (!(*pos)) {
 		css_task_iter_end(it);
-		css_task_iter_start(&cgrp->self, iter_flags, it);
+		css_task_iter_start(&cgrp->self, 0, it);
 	} else
 		return it->cur_task;
 
 	return cgroup_threads_next(s, NULL, NULL);
-}
-
-static void *cgroup_procs_start(struct seq_file *s, loff_t *pos)
-{
-	struct cgroup *cgrp = seq_css(s)->cgroup;
-
-	/*
-	 * All processes of a threaded subtree belong to the domain cgroup
-	 * of the subtree.  Only threads can be distributed across the
-	 * subtree.  Reject reads on cgroup.procs in the subtree proper.
-	 * They're always empty anyway.
-	 */
-	if (cgroup_is_threaded(cgrp))
-		return ERR_PTR(-EOPNOTSUPP);
-
-	return __cgroup_threads_start(s, pos, CSS_TASK_ITER_PROCS | CSS_TASK_ITER_THREADED);
 }
 
 static int cgroup_threads_show(struct seq_file *s, void *v)
@@ -5820,11 +5986,6 @@ static ssize_t cgroup_procs_write(struct kernfs_open_file *of,
 	return __cgroup_procs_write(of, buf, true) ?: nbytes;
 }
 
-static void *cgroup_threads_start(struct seq_file *s, loff_t *pos)
-{
-	return __cgroup_threads_start(s, pos, 0);
-}
-
 static ssize_t cgroup_threads_write(struct kernfs_open_file *of,
 				    char *buf, size_t nbytes, loff_t off)
 {
@@ -5843,10 +6004,10 @@ static struct cftype cgroup_base_files[] = {
 		.name = "cgroup.procs",
 		.flags = CFTYPE_NS_DELEGATABLE,
 		.file_offset = offsetof(struct cgroup, procs_file),
-		.release = cgroup_threads_release,
+		.release = cgroup_procs_release,
 		.seq_start = cgroup_procs_start,
-		.seq_next = cgroup_threads_next,
-		.seq_show = cgroup_threads_show,
+		.seq_next = cgroup_procs_next,
+		.seq_show = cgroup_procs_show,
 		.write = cgroup_procs_write,
 	},
 	{

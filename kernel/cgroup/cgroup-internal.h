@@ -75,7 +75,8 @@ struct cgroup_file_ctx {
 
 	struct {
 		bool			started;
-		struct css_task_iter	iter;
+		struct css_task_iter	task_iter;	/* cgroup.threads */
+		struct css_proc_iter	proc_iter;	/* cgroup.procs */
 	} procs;
 
 	struct {
