@@ -244,6 +244,7 @@ void lp55xx_firmware_loaded_cb(struct lp55xx_chip *chip)
 	const struct lp55xx_device_config *cfg = chip->cfg;
 	const struct firmware *fw = chip->fw;
 	int program_length;
+	char *prog;
 
 	program_length = LP55xx_BYTES_PER_PAGE;
 	if (cfg->pages_per_engine)
@@ -259,6 +260,11 @@ void lp55xx_firmware_loaded_cb(struct lp55xx_chip *chip)
 		return;
 	}
 
+	/* The firmware data is not NUL-terminated, the parser needs a string */
+	prog = kmemdup_nul(fw->data, fw->size, GFP_KERNEL);
+	if (!prog)
+		return;
+
 	/*
 	 * Program memory sequence
 	 *  1) set engine mode to "LOAD"
@@ -266,7 +272,8 @@ void lp55xx_firmware_loaded_cb(struct lp55xx_chip *chip)
 	 */
 
 	lp55xx_load_engine(chip);
-	lp55xx_update_program_memory(chip, fw->data, fw->size);
+	lp55xx_update_program_memory(chip, prog, fw->size);
+	kfree(prog);
 }
 EXPORT_SYMBOL_GPL(lp55xx_firmware_loaded_cb);
 
