@@ -14,7 +14,7 @@
 #define M68060_PCR_DFP		BIT(1)		/* disable the FPU */
 #define M68060_PCR_ESS		BIT(0)		/* enable superscalar dispatch */
 
-#ifndef __ASSEMBLY__
+#ifndef __ASSEMBLER__
 
 #include <linux/types.h>
 
@@ -31,6 +31,6 @@ static inline void m68060_set_pcr(u32 pcr)
 	asm volatile (".chip 68060; movec %0,%%pcr; .chip 68k" : : "d" (pcr));
 }
 
-#endif /* __ASSEMBLY__ */
+#endif /* __ASSEMBLER__ */
 
 #endif /* _ASM_M68K_M68060_H */
