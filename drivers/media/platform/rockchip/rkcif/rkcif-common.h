@@ -80,8 +80,16 @@ enum rkcif_mipi_format_type {
 	RKCIF_MIPI_TYPE_RAW12,
 	RKCIF_MIPI_TYPE_RGB888,
 	RKCIF_MIPI_TYPE_YUV422SP,
+	RKCIF_MIPI_TYPE_YUV422_PACKET,
 	RKCIF_MIPI_TYPE_YUV420SP,
 	RKCIF_MIPI_TYPE_YUV400,
+};
+
+enum rkcif_yuv_order {
+	RKCIF_YUV_ORDER_UYVY = 0,
+	RKCIF_YUV_ORDER_VYUY = 1,
+	RKCIF_YUV_ORDER_YUYV = 2,
+	RKCIF_YUV_ORDER_YVYU = 3,
 };
 
 struct rkcif_buffer {
@@ -126,6 +134,7 @@ struct rkcif_output_fmt {
 			u8 dt;
 			bool compact;
 			enum rkcif_mipi_format_type type;
+			enum rkcif_yuv_order yuv_order;
 		} mipi;
 	};
 };

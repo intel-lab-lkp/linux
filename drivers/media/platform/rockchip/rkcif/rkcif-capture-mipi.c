@@ -40,6 +40,8 @@
 
 #define RK3588_MIPI_CTRL0_DMA_EN      BIT(28)
 #define RK3588_MIPI_CTRL0_HIGH_ALIGN  BIT(27)
+#define RK3588_MIPI_CTRL0_YUV_OUT(o)  ((o) << 18)
+#define RK3588_MIPI_CTRL0_YUV_IN(o)   ((o) << 16)
 #define RK3588_MIPI_CTRL0_WRDDR(type) ((type) << 5)
 #define RK3588_MIPI_CTRL0_CROP_EN     BIT(4)
 #define RK3588_MIPI_CTRL0_PARSE(type) ((type) << 1)
@@ -62,7 +64,8 @@ static const struct rkcif_output_fmt mipi_out_fmts[] = {
 		.cplanes = 1,
 		.mipi = {
 			.dt = MIPI_CSI2_DT_YUV422_8B,
-			.type = RKCIF_MIPI_TYPE_RAW8,
+			.type = RKCIF_MIPI_TYPE_YUV422_PACKET,
+			.yuv_order = RKCIF_YUV_ORDER_YUYV,
 		},
 	},
 	{
@@ -72,7 +75,8 @@ static const struct rkcif_output_fmt mipi_out_fmts[] = {
 		.cplanes = 1,
 		.mipi = {
 			.dt = MIPI_CSI2_DT_YUV422_8B,
-			.type = RKCIF_MIPI_TYPE_RAW8,
+			.type = RKCIF_MIPI_TYPE_YUV422_PACKET,
+			.yuv_order = RKCIF_YUV_ORDER_UYVY,
 		},
 	},
 	{
@@ -82,7 +86,8 @@ static const struct rkcif_output_fmt mipi_out_fmts[] = {
 		.cplanes = 1,
 		.mipi = {
 			.dt = MIPI_CSI2_DT_YUV422_8B,
-			.type = RKCIF_MIPI_TYPE_RAW8,
+			.type = RKCIF_MIPI_TYPE_YUV422_PACKET,
+			.yuv_order = RKCIF_YUV_ORDER_YVYU,
 		},
 	},
 	{
@@ -92,7 +97,8 @@ static const struct rkcif_output_fmt mipi_out_fmts[] = {
 		.cplanes = 1,
 		.mipi = {
 			.dt = MIPI_CSI2_DT_YUV422_8B,
-			.type = RKCIF_MIPI_TYPE_RAW8,
+			.type = RKCIF_MIPI_TYPE_YUV422_PACKET,
+			.yuv_order = RKCIF_YUV_ORDER_VYUY,
 		},
 	},
 	{
@@ -690,6 +696,12 @@ rkcif_rk3588_mipi_ctrl0(struct rkcif_stream *stream,
 		break;
 	case RKCIF_MIPI_TYPE_YUV400:
 		ctrl0 |= RK3588_MIPI_CTRL0_WRDDR(0x3);
+		break;
+	case RKCIF_MIPI_TYPE_YUV422_PACKET:
+		ctrl0 |= RK3588_MIPI_CTRL0_PARSE(0x4);
+		ctrl0 |= RK3588_MIPI_CTRL0_WRDDR(0x2);
+		ctrl0 |= RK3588_MIPI_CTRL0_YUV_IN(RKCIF_YUV_ORDER_UYVY);
+		ctrl0 |= RK3588_MIPI_CTRL0_YUV_OUT(active_out_fmt->mipi.yuv_order);
 		break;
 	default:
 		break;
