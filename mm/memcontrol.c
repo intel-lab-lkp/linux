@@ -1429,13 +1429,13 @@ static void invalidate_reclaim_iterators(struct mem_cgroup *dead_memcg)
 /**
  * mem_cgroup_scan_tasks - iterate over tasks of a memory cgroup hierarchy
  * @memcg: hierarchy root
- * @fn: function to call for each task
+ * @fn: function to call for the leader of each process
  * @arg: argument passed to @fn
  *
- * This function iterates over tasks attached to @memcg or to any of its
- * descendants and calls @fn for each task. If @fn returns a non-zero
- * value, the function breaks the iteration loop. Otherwise, it will iterate
- * over all tasks and return 0.
+ * This function iterates over the processes which belong to @memcg or to any of
+ * its descendants and calls @fn for the leader of each. If @fn returns a
+ * non-zero value, the function breaks the iteration loop. Otherwise, it will
+ * iterate over all processes and return 0.
  *
  * This function must not be called for the root memory cgroup.
  */
@@ -1448,16 +1448,21 @@ void mem_cgroup_scan_tasks(struct mem_cgroup *memcg,
 	BUG_ON(mem_cgroup_is_root(memcg));
 
 	for_each_mem_cgroup_tree(iter, memcg) {
-		struct css_task_iter it;
+		struct css_proc_iter it;
+		struct signal_struct *sig;
 		struct task_struct *task;
 
-		css_task_iter_start(&iter->css, CSS_TASK_ITER_PROCS, &it);
-		while (!ret && (task = css_task_iter_next(&it))) {
-			ret = fn(task, arg);
+		css_proc_iter_start(&iter->css, 0, &it);
+		while (!ret && (sig = css_proc_iter_next(&it))) {
+			task = signal_get_leader(sig);
+			if (task) {
+				ret = fn(task, arg);
+				put_task_struct(task);
+			}
 			/* Avoid potential softlockup warning */
 			cond_resched();
 		}
-		css_task_iter_end(&it);
+		css_proc_iter_end(&it);
 		if (ret) {
 			mem_cgroup_iter_break(memcg, iter);
 			break;
@@ -1842,8 +1847,10 @@ void mem_cgroup_print_oom_context(const struct mem_cgroup *memcg,
 	} else
 		pr_cont(",global_oom");
 	if (p) {
+		struct css_set *cset = signal_css_set(p->signal);
+
 		pr_cont(",task_memcg=");
-		pr_cont_cgroup_path(task_cgroup(p, memory_cgrp_id));
+		pr_cont_cgroup_path(cset->subsys[memory_cgrp_id]->cgroup);
 	}
 	rcu_read_unlock();
 }
@@ -2023,7 +2030,8 @@ struct mem_cgroup *mem_cgroup_get_oom_group(struct task_struct *victim,
 
 	rcu_read_lock();
 
-	memcg = mem_cgroup_from_task(victim);
+	/* @victim's own cgroup is not its process's if it's an exited leader */
+	memcg = mem_cgroup_from_css(signal_css_set(victim->signal)->subsys[memory_cgrp_id]);
 	if (mem_cgroup_is_root(memcg))
 		goto out;
 
