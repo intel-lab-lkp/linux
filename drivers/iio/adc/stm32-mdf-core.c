@@ -516,6 +516,7 @@ static int stm32_mdf_core_register_clock_provider(struct platform_device *pdev,
 	int index = 0, ret, clk_id;
 	struct clk_hw *mdf_hw[] = { &clk_cck0.hw, &clk_cck1.hw };
 	struct clk_cckx_gate *gate;
+	struct stm32_mdf_sitf *sitf;
 
 	clk_cck.hw.init = CLK_HW_INIT_PARENTS_DATA("clk_cck", clk_cck_parent_data, &clk_cck_ops, 0);
 	clk_cck0.hw.init = CLK_HW_INIT_HW(STM32_MDF_CCK0, &clk_cck.hw, &clk_cckx_gate_ops,
@@ -529,15 +530,16 @@ static int stm32_mdf_core_register_clock_provider(struct platform_device *pdev,
 	if (ret)
 		return dev_err_probe(dev, ret, "Failed to register clk_cck");
 
-	clk_data = devm_kzalloc(dev, struct_size(clk_data, hws, STM32_MDF_MAX_CCK), GFP_KERNEL);
+	clk_data = devm_kzalloc(dev, struct_size(clk_data, hws, STM32_MDF_MAX_CCK + priv->mdf.nbf),
+				GFP_KERNEL);
 	if (!clk_data)
 		return -ENOMEM;
 
 	/*
-	 * Set num to max number of clock. This allows any clocks indice below maximum in
-	 * of_clk_hw_onecell_get, whatever the actual number of providers.
+	 * CCKx use fixed IDs 0 and 1, followed by one mux per SITF. IDs of unregistered clocks are
+	 * allowed in of_clk_hw_onecell_get.
 	 */
-	clk_data->num = STM32_MDF_MAX_CCK;
+	clk_data->num = STM32_MDF_MAX_CCK + priv->mdf.nbf;
 
 	of_property_for_each_string(node, "clock-output-names", prop, clk_name) {
 		if (index >= STM32_MDF_MAX_CCK) {
@@ -570,12 +572,20 @@ static int stm32_mdf_core_register_clock_provider(struct platform_device *pdev,
 		index++;
 	}
 
+	list_for_each_entry(sitf, &priv->mdf.sitf_list, entry)
+		clk_data->hws[STM32_MDF_MAX_CCK + sitf->id] = &sitf->mux;
 	ret = devm_of_clk_add_hw_provider(dev, of_clk_hw_onecell_get, clk_data);
 	if (ret) {
 		dev_err(dev, "Failed to add %s clock provider: %d\n",
 			clk_name ? clk_name : "", ret);
 		return ret;
 	}
+
+	/* The SITF mux parents are selected by the provider assigned clocks. */
+	list_for_each_entry(sitf, &priv->mdf.sitf_list, entry)
+		if (!clk_hw_get_parent(&sitf->mux))
+			return dev_err_probe(dev, -EINVAL, "Missing CCKx clock for SITF%u\n",
+					     sitf->id);
 
 	/* Configure CKGCR register */
 	return regmap_update_bits(priv->regmap, MDF_CKGCR_REG,
@@ -733,15 +743,21 @@ static int stm32_mdf_core_probe(struct platform_device *pdev)
 		return ret;
 
 	priv->kclk_rate_hz = clk_get_rate(priv->kclk);
-	ret = stm32_mdf_core_register_clock_provider(pdev, priv);
-	if (ret)
-		return ret;
 
 	ret = stm32_mdf_core_configure_interleave(priv);
 	if (ret)
 		return ret;
 
+	INIT_LIST_HEAD(&priv->mdf.sitf_list);
 	INIT_LIST_HEAD(&priv->mdf.filter_list);
+
+	ret = stm32_mdf_sitf_init(dev, &priv->mdf);
+	if (ret)
+		return ret;
+
+	ret = stm32_mdf_core_register_clock_provider(pdev, priv);
+	if (ret)
+		return ret;
 
 	platform_set_drvdata(pdev, &priv->mdf);
 
@@ -780,6 +796,7 @@ static int stm32_mdf_core_suspend(struct device *dev)
 {
 	struct stm32_mdf *mdf = dev_get_drvdata(dev);
 	struct stm32_mdf_priv *priv = to_stm32_mdf_priv(mdf);
+	struct stm32_mdf_sitf *sitf;
 	int ret;
 
 	ret = pm_runtime_force_suspend(dev);
@@ -795,7 +812,12 @@ static int stm32_mdf_core_suspend(struct device *dev)
 	regcache_cache_only(priv->regmap, true);
 	regcache_mark_dirty(priv->regmap);
 
-	/* Leave the clock prepared for the lifetime of the core regmap. */
+	list_for_each_entry(sitf, &mdf->sitf_list, entry) {
+		regcache_cache_only(sitf->regmap, true);
+		regcache_mark_dirty(sitf->regmap);
+	}
+
+	/* Leave the clock prepared for the lifetime of the core and SITF regmaps. */
 	return 0;
 }
 
@@ -803,6 +825,7 @@ static int stm32_mdf_core_resume(struct device *dev)
 {
 	struct stm32_mdf *mdf = dev_get_drvdata(dev);
 	struct stm32_mdf_priv *priv = to_stm32_mdf_priv(mdf);
+	struct stm32_mdf_sitf *sitf;
 	int ret;
 
 	ret = pinctrl_pm_select_default_state(dev);
@@ -818,9 +841,20 @@ static int stm32_mdf_core_resume(struct device *dev)
 		goto err_cache;
 	}
 
+	list_for_each_entry(sitf, &mdf->sitf_list, entry) {
+		regcache_cache_only(sitf->regmap, false);
+		ret = regcache_sync(sitf->regmap);
+		if (ret)
+			goto err_cache;
+	}
+
 	return pm_runtime_force_resume(dev);
 
 err_cache:
+	list_for_each_entry(sitf, &mdf->sitf_list, entry) {
+		regcache_cache_only(sitf->regmap, true);
+		regcache_mark_dirty(sitf->regmap);
+	}
 	regcache_cache_only(priv->regmap, true);
 	regcache_mark_dirty(priv->regmap);
 	pinctrl_pm_select_sleep_state(dev);

@@ -11,6 +11,7 @@
 
 #include <linux/bitfield.h>
 #include <linux/clk.h>
+#include <linux/clk-provider.h>
 #include <linux/err.h>
 #include <linux/regmap.h>
 
@@ -21,6 +22,9 @@
 #define MDF_VERR_REG 0xff4
 #define MDF_IPIDR_REG 0xff8
 #define MDF_SIDR_REG 0xffc
+
+/* Registers offsets relative to sitf base address */
+#define MDF_SITFCR_REG 0x00 /* 0x80 * x + offset */
 
 /* Registers offsets relative to filter base address */
 #define MDF_BSMXCR_REG 0x00 /* 0x84 * x + offset */
@@ -180,8 +184,45 @@
 #define STM32_MDF_CCK0 "clk_cck0"
 #define STM32_MDF_CCK1 "clk_cck1"
 
+enum stm32_sitf_mode {
+	STM32_MDF_MODE_LF_SPI,
+	STM32_MDF_MODE_SPI,
+	STM32_MDF_MODE_MANCHESTER_R,
+	STM32_MDF_MODE_MANCHESTER_F,
+	STM32_MDF_MODE_NB,
+};
+
+/*
+ * struct stm32_mdf_sitf - STM32 MDF serial interface data
+ * @entry: serial interface list head
+ * @dev: pointer to parent device
+ * @regmap: regmap for register read/write
+ * @mdf: mdf common data pointer
+ * @node: serial interface node handle
+ * @mux: serial clock mux hardware
+ * @sck: sitf clock handle
+ * @lock: sitf state manegement lock
+ * @refcnt: sitf usage reference counter
+ * @id: serial interface index
+ * @mode: sitf mode
+ */
+struct stm32_mdf_sitf {
+	struct list_head entry;
+	struct device *dev;
+	struct regmap *regmap;
+	struct stm32_mdf *mdf;
+	struct fwnode_handle *node;
+	struct clk_hw mux;
+	struct clk *sck;
+	spinlock_t lock; /* Manage race conditions on sitf state */
+	unsigned int refcnt;
+	u32 id;
+	u32 mode;
+};
+
 /*
  * struct stm32_mdf - STM32 MDF driver common data (for all instances)
+ * @sitf_list: pointer to serial interfaces list
  * @filter_list: pointer to filter interfaces list
  * @kclk: kernel clock shared by the core and its children
  * @fproc: processing clock frequency
@@ -189,6 +230,7 @@
  * @nb_interleave: number of interleaved filters
  */
 struct stm32_mdf {
+	struct list_head sitf_list;
 	struct list_head filter_list;
 	struct clk *kclk;
 	unsigned long fproc;
@@ -226,5 +268,9 @@ int stm32_mdf_core_restore_cck(struct stm32_mdf *mdf);
 int stm32_mdf_core_lock_kclk_rate(struct stm32_mdf *mdf);
 void stm32_mdf_core_unlock_kclk_rate(struct stm32_mdf *mdf);
 unsigned long stm32_mdf_core_get_cck(struct stm32_mdf *mdf);
+
+int stm32_mdf_sitf_init(struct device *dev, struct stm32_mdf *mdf);
+int stm32_mdf_sitf_start(struct stm32_mdf_sitf *sitf);
+int stm32_mdf_sitf_stop(struct stm32_mdf_sitf *sitf);
 
 #endif /* _STM32_MDF_H_ */
