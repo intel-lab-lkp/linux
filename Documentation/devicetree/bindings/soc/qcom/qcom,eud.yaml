@@ -17,6 +17,7 @@ properties:
   compatible:
     items:
       - enum:
+          - qcom,glymur-eud
           - qcom,qcm2290-eud
           - qcom,sc7280-eud
           - qcom,sm8350-eud
@@ -112,6 +113,20 @@ required:
   - reg
 
 allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: qcom,glymur-eud
+    then:
+      required:
+        - eud-path@0
+        - '#address-cells'
+        - '#size-cells'
+      properties:
+        ports: false
+        eud-path@1: false
+
   - if:
       properties:
         compatible:
