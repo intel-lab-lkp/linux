@@ -321,6 +321,8 @@
 #define GEM_CLK_SIZE		3
 #define GEM_DBW_OFFSET		21 /* Data bus width */
 #define GEM_DBW_SIZE		2
+#define GEM_DCPF_OFFSET		23 /* Disable copy of pause frames */
+#define GEM_DCPF_SIZE		1
 #define GEM_RXCOEN_OFFSET	24
 #define GEM_RXCOEN_SIZE		1
 #define GEM_SGMIIEN_OFFSET	27

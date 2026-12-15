@@ -990,6 +990,8 @@ static void macb_mac_link_up(struct phylink_config *config,
 
 			if (speed == SPEED_1000)
 				ctrl |= GEM_BIT(GBE);
+
+			ctrl |= GEM_BIT(DCPF);
 		}
 
 		if (rx_pause)
