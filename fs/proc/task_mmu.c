@@ -2896,7 +2896,7 @@ static int pagemap_scan_hugetlb_entry(pte_t *ptep, unsigned long hmask,
 		/* Partial HugeTLB page WP isn't possible. */
 		pagemap_scan_backout_range(p, start, end);
 		p->arg.walk_end = start;
-		ret = 0;
+		ret = -ENOSPC;
 		goto out_unlock;
 	}
 
@@ -3178,7 +3178,8 @@ static long do_pagemap_scan(struct mm_struct *mm, unsigned long uarg)
 		if (ret != -ENOSPC)
 			break;
 
-		if (p.arg.vec_len == 0 || p.found_pages == p.arg.max_pages)
+		if (p.arg.vec_len == 0 || p.found_pages == p.arg.max_pages ||
+		    p.arg.walk_end == walk_start)
 			break;
 	}
 
