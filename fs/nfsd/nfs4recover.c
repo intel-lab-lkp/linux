@@ -890,7 +890,7 @@ nfsd4_cld_tracking_init(struct net *net)
 	int status;
 	struct nfsd_net *nn = net_generic(net, nfsd_net_id);
 	bool running;
-	int retries = 10;
+	int retries = 100;
 
 	status = nfs4_cld_state_init(net);
 	if (status)
@@ -907,7 +907,7 @@ nfsd4_cld_tracking_init(struct net *net)
 	 * this wait is short.
 	 */
 	while (!(running = cld_running(nn)) && retries--)
-		msleep(100);
+		fsleep(10 * USEC_PER_MSEC);
 
 	if (!running) {
 		status = -ETIMEDOUT;
