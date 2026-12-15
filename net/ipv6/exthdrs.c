@@ -486,7 +486,7 @@ static int ipv6_rpl_srh_rcv(struct sk_buff *skb, struct inet6_dev *idev)
 	struct ipv6hdr *oldhdr;
 	unsigned int chdr_len, nhlen;
 	struct in6_addr addr;
-	unsigned char *buf;
+	unsigned char *buf, *mac_save;
 	int accept_rpl_seg;
 	int i, err;
 	u64 n = 0;
@@ -549,7 +549,8 @@ looped_back:
 		return -1;
 	}
 
-	buf = kcalloc(struct_size(hdr, segments.addr, n + 2), 2, GFP_ATOMIC);
+	buf = kzalloc(struct_size(hdr, segments.addr, n + 2) * 2 + skb->mac_len,
+		      GFP_ATOMIC);
 	if (unlikely(!buf)) {
 		kfree_skb(skb);
 		return -1;
@@ -560,6 +561,7 @@ looped_back:
 	ohdr->segments_left--;
 	i = n - ohdr->segments_left;
 	chdr = (struct ipv6_rpl_sr_hdr *)(buf + ((ohdr->hdrlen + 1) << 3));
+	mac_save = buf + struct_size(hdr, segments.addr, n + 2) * 2;
 
 	if (ipv6_addr_is_multicast(&ohdr->rpl_segaddr[i])) {
 		kfree_skb(skb);
@@ -595,13 +597,24 @@ looped_back:
 
 	oldhdr = ipv6_hdr(skb);
 
+	/* Either order of the MAC rebuild and the header-chain copy can
+	 * clobber the other's source (shrink vs grow); keep a private
+	 * copy of the MAC header and rebuild it last.
+	 */
+	if (skb_mac_header_was_set(skb))
+		memcpy(mac_save, skb_mac_header(skb), skb->mac_len);
+
 	skb_push(skb, chdr_len);
 	skb_reset_network_header(skb);
-	skb_mac_header_rebuild(skb);
 	skb_set_transport_header(skb, nhlen);
 
 	memmove(ipv6_hdr(skb), oldhdr, nhlen);
 	memcpy(skb_transport_header(skb), chdr, (chdr->hdrlen + 1) << 3);
+
+	if (skb_mac_header_was_set(skb)) {
+		skb_set_mac_header(skb, -skb->mac_len);
+		memcpy(skb_mac_header(skb), mac_save, skb->mac_len);
+	}
 
 	ipv6_hdr(skb)->daddr = addr;
 	ipv6_hdr(skb)->payload_len = htons(skb->len - sizeof(struct ipv6hdr));
