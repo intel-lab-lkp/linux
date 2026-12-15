@@ -2396,10 +2396,13 @@ s64 get_nr_free_clusters(struct ntfs_volume *vol)
 		nr_free += 64 - (vol->nr_clusters & 63);
 
 	/* If errors occurred we may well have gone below zero, fix this. */
-	if (nr_free < 0)
+	if (nr_free < 0) {
 		nr_free = 0;
-	else
+	} else {
+		spin_lock(&vol->cluster_count_lock);
 		atomic64_set(&vol->free_clusters, nr_free);
+		spin_unlock(&vol->cluster_count_lock);
+	}
 
 	NVolSetFreeClusterKnown(vol);
 	wake_up_all(&vol->free_waitq);
@@ -2407,27 +2410,41 @@ s64 get_nr_free_clusters(struct ntfs_volume *vol)
 	return nr_free;
 }
 
-/*
- * @nr_clusters is the number of clusters requested for allocation.
+/**
+ * ntfs_reserve_clusters - reserve free clusters
+ * @vol:	volume to reserve on
+ * @nr_clusters: number of clusters wanted
+ * @partial:	reserve fewer clusters when not @nr_clusters are free
  *
- * Return the number of clusters available for allocation within
- * the range of @nr_clusters, which is counts that considered
- * for delayed allocation.
+ * Add @nr_clusters to the clusters reserved on @vol if that many are free
+ * and not reserved yet. The check and the update are one step under
+ * cluster_count_lock, and every allocation reserves its clusters before
+ * it takes them from the bitmap, so no two callers can reserve the same
+ * free clusters. ntfs_release_dirty_clusters() drops the reservation, and
+ * ntfs_take_reserved_clusters() turns it into an allocation.
+ *
+ * Return: the number of clusters reserved, at least 1, or -ENOSPC.
  */
-s64 ntfs_available_clusters_count(struct ntfs_volume *vol, s64 nr_clusters)
+s64 ntfs_reserve_clusters(struct ntfs_volume *vol, s64 nr_clusters,
+			  bool partial)
 {
-	s64 free_clusters;
+	s64 avail;
 
-	/* wait event */
 	if (!NVolFreeClusterKnown(vol))
 		wait_event(vol->free_waitq, NVolFreeClusterKnown(vol));
 
-	free_clusters = atomic64_read(&vol->free_clusters) -
+	spin_lock(&vol->cluster_count_lock);
+	avail = atomic64_read(&vol->free_clusters) -
 		atomic64_read(&vol->dirty_clusters);
-	if (free_clusters <= 0)
-		return -ENOSPC;
-	else if (free_clusters < nr_clusters)
-		nr_clusters = free_clusters;
+	if (avail < nr_clusters) {
+		if (!partial || avail <= 0) {
+			spin_unlock(&vol->cluster_count_lock);
+			return -ENOSPC;
+		}
+		nr_clusters = avail;
+	}
+	atomic64_add(nr_clusters, &vol->dirty_clusters);
+	spin_unlock(&vol->cluster_count_lock);
 
 	return nr_clusters;
 }
@@ -3010,6 +3027,7 @@ static int ntfs_init_fs_context(struct fs_context *fc)
 	NVolSetCaseSensitive(vol);
 	init_rwsem(&vol->mftbmp_lock);
 	init_rwsem(&vol->lcnbmp_lock);
+	spin_lock_init(&vol->cluster_count_lock);
 	mutex_init(&vol->volume_label_lock);
 
 	fc->s_fs_info = vol;
