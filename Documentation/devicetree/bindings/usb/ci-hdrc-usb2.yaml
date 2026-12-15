@@ -103,6 +103,8 @@ allOf:
       properties:
         clocks:
           minItems: 2
+        required-opps:
+          maxItems: 1
         clock-names:
           minItems: 2
           items:
