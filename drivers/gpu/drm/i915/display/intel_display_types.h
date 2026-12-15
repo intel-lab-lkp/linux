@@ -677,6 +677,8 @@ struct intel_plane_state {
 		enum drm_scaling_filter scaling_filter;
 		struct drm_property_blob *ctm, *degamma_lut, *gamma_lut, *lut_3d;
 		bool csc_ff_enable;
+		bool tm_enable;
+		u64 tm_multiplier;
 	} hw;
 
 	struct i915_vma *ggtt_vma;

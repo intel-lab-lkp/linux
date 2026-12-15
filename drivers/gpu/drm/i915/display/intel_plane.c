@@ -542,6 +542,11 @@ intel_plane_color_copy_uapi_to_hw_state(struct intel_atomic_state *state,
 				fixedmatrix_colorop_to_encoding(fm_type);
 			plane_state->hw.color_range =
 				fixedmatrix_colorop_to_range(fm_type);
+		} else if (intel_colorop->id == INTEL_PLANE_CB_TM_MULTIPLIER) {
+			plane_state->hw.tm_enable =
+				!new_colorop_state->bypass;
+			plane_state->hw.tm_multiplier =
+				new_colorop_state->multiplier;
 		} else {
 			blob = new_colorop_state->bypass ?
 				NULL : new_colorop_state->data;

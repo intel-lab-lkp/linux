@@ -15,6 +15,8 @@
 #define MAX_COLOROP 5
 #define PLANE_DEGAMMA_SIZE 128
 #define PLANE_GAMMA_SIZE 32
+/* The cursor multiplier is a fraction in [0, 1.0), U0.32 in S31.32 */
+#define CURSOR_TM_MULTIPLIER_MAX U32_MAX
 
 static const struct drm_colorop_funcs intel_colorop_funcs = {
 	.destroy = intel_colorop_destroy,
@@ -90,6 +92,12 @@ struct intel_colorop *intel_color_pipeline_plane_add_colorop(struct drm_plane *p
 		ret = drm_plane_colorop_ctm_3x3_init(dev, &colorop->base, plane,
 						     &intel_colorop_funcs,
 						     DRM_COLOROP_FLAG_ALLOW_BYPASS);
+		break;
+	case INTEL_PLANE_CB_TM_MULTIPLIER:
+		ret = drm_plane_colorop_mult_range_init(dev, &colorop->base, plane,
+							&intel_colorop_funcs,
+							0, CURSOR_TM_MULTIPLIER_MAX,
+							DRM_COLOROP_FLAG_ALLOW_BYPASS);
 		break;
 	case INTEL_PLANE_CB_3DLUT:
 		ret = drm_plane_colorop_3dlut_init(dev, &colorop->base, plane,
