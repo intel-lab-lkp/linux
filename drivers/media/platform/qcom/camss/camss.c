@@ -6540,6 +6540,10 @@ err_icc_set_bw:
 
 	cpu_latency_qos_remove_request(&camss->cpu_latency);
 
+#if IS_ENABLED(CONFIG_PM_CLK)
+	pm_clk_suspend(dev);
+#endif
+
 	return ret;
 }
 
