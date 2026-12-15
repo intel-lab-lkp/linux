@@ -595,12 +595,19 @@ int vfio_pci_core_enable(struct vfio_pci_core_device *vdev)
 	if (ret)
 		goto out_power;
 
-	/* If reset fails because of the device lock, fail this path entirely */
-	ret = pci_try_reset_function(pdev);
-	if (ret == -EAGAIN)
-		goto out_disable_device;
+	/*
+	 * Skip the reset if the device was reset after its previous user
+	 * released it. If reset fails because of the device lock, fail this
+	 * path entirely.
+	 */
+	if (!vdev->reset_done) {
+		ret = pci_try_reset_function(pdev);
+		if (ret == -EAGAIN)
+			goto out_disable_device;
 
-	vdev->reset_works = !ret;
+		vdev->reset_works = !ret;
+	}
+	vdev->reset_done = false;
 	pci_save_state(pdev);
 	vdev->pci_saved_state = pci_store_saved_state(pdev);
 	if (!vdev->pci_saved_state)
@@ -781,8 +788,10 @@ void vfio_pci_core_disable(struct vfio_pci_core_device *vdev)
 		if (bridge && !pci_dev_trylock(bridge))
 			goto out_restore_state;
 		if (pci_dev_trylock(pdev)) {
-			if (!__pci_reset_function_locked(pdev))
+			if (!__pci_reset_function_locked(pdev)) {
 				vdev->needs_reset = false;
+				vdev->reset_done = true;
+			}
 			pci_dev_unlock(pdev);
 		}
 		if (bridge)
@@ -2319,6 +2328,8 @@ pci_ers_result_t vfio_pci_core_aer_err_detected(struct vfio_pci_core_device *vde
 {
 	struct vfio_pci_eventfd *eventfd;
 
+	vdev->reset_done = false;
+
 	rcu_read_lock();
 	eventfd = rcu_dereference(vdev->err_trigger);
 	if (eventfd)
@@ -2640,8 +2651,10 @@ static void vfio_pci_dev_set_try_reset(struct vfio_device_set *dev_set)
 		reset_done = true;
 
 	list_for_each_entry(cur, &dev_set->device_list, vdev.dev_set_list) {
-		if (reset_done)
+		if (reset_done) {
 			cur->needs_reset = false;
+			cur->reset_done = true;
+		}
 
 		pm_runtime_put(&cur->pdev->dev);
 	}

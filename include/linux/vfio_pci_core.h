@@ -133,6 +133,7 @@ struct vfio_pci_core_device {
 	bool			disable_vga:1;
 	/* Flags modified at runtime - dedicated storage unit */
 	bool			needs_reset;
+	bool			reset_done;
 	bool			pm_intx_masked;
 	bool			pm_runtime_engaged;
 	bool			sriov_active;
