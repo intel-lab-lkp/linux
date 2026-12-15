@@ -10,6 +10,7 @@
 #include <objtool/objtool.h>
 #include <objtool/warn.h>
 #include <objtool/arch.h>
+#include <objtool/check.h>
 #include <objtool/klp.h>
 #include <objtool/util.h>
 #include <objtool/special.h>
@@ -1206,6 +1207,58 @@ static const char *find_modname(struct elfs *e)
 }
 
 /*
+ * With IBT an indirect call must land on ENDBR.  A function can not be called
+ * through a pointer if it has no ENDBR, or if its ENDBR is listed in
+ * .ibt_endbr_seal: the kernel overwrites such ENDBR at boot or module load.
+ */
+static bool ibt_can_call_indirect(struct elf *elf, struct symbol *func)
+{
+	struct section *sec;
+	struct reloc *reloc;
+
+	if (!arch_func_has_endbr(func))
+		return false;
+
+	sec = find_section_by_name(elf, ".ibt_endbr_seal");
+	if (!sec || !sec->rsec)
+		return true;
+
+	for_each_reloc(sec->rsec, reloc) {
+		if (reloc->sym->sec == func->sec &&
+		    reloc->sym->offset + reloc_addend(reloc) == func->offset)
+			return false;
+	}
+
+	return true;
+}
+
+/*
+ * Can the original of a patched function be called through a pointer?  ENDBR
+ * in the patched function means the kernel is built with IBT.
+ */
+static bool orig_can_call_indirect(struct elfs *e, struct symbol *patched_sym)
+{
+	if (!arch_func_has_endbr(patched_sym))
+		return true;
+
+	return ibt_can_call_indirect(e->orig, patched_sym->twin);
+}
+
+/* Does the reloc take the address of the start of a function? */
+static bool takes_func_addr(struct reloc *reloc)
+{
+	struct section *sec = reloc->sec->base;
+
+	if (!is_func_sym(reloc->sym))
+		return false;
+
+	if (ibt_ignore_sec(sec))
+		return false;
+
+	return arch_reloc_takes_addr(reloc);
+}
+
+/*
  * Copying a function from its native compiled environment to a kernel module
  * removes its natural access to local functions/variables and unexported
  * globals.  References to such symbols need to be converted to KLP relocs so
@@ -1408,6 +1461,18 @@ static int clone_reloc_klp(struct elfs *e, struct reloc *patched_reloc,
 			      patched_sym->name, export->sym, export->mod);
 			return -1;
 		}
+	}
+
+	/*
+	 * If the reloc takes the address of a function, the original must be
+	 * callable through a pointer.
+	 */
+	if (patched_sym->twin && takes_func_addr(patched_reloc) &&
+	    !orig_can_call_indirect(e, patched_sym)) {
+		ERROR_FUNC(patched_reloc->sec->base, reloc_offset(patched_reloc),
+			   "can't take the address of %s(): with IBT the original can't be called indirectly",
+			   patched_sym->name);
+		return -1;
 	}
 
 	/*

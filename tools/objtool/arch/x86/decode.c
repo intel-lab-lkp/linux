@@ -134,6 +134,18 @@ u64 arch_adjusted_addend(struct reloc *reloc)
 	return addend + insn_off + insn.length - reloc_offset(reloc);
 }
 
+bool arch_func_has_endbr(struct symbol *func)
+{
+	static const unsigned char endbr64[] = { 0xf3, 0x0f, 0x1e, 0xfa };
+	struct section *sec = func->sec;
+
+	if (func->offset + sizeof(endbr64) > sec_size(sec))
+		return false;
+
+	return !memcmp(sec->data->d_buf + func->offset, endbr64,
+		       sizeof(endbr64));
+}
+
 /*
  * Does the reloc take the address of the start of its symbol?  A reloc in a
  * direct call or jump does not.  Other relocs in code, like "mov $func, %reg"
