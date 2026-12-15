@@ -29,7 +29,8 @@ struct adt7316_spi_state {
 	 * DMA (thus cache coherency maintenance) requires the
 	 * transfer buffers to live in their own cache lines.
 	 */
-	u8 buf[ADT7316_REG_MAX_ADDR + 2] __aligned(IIO_DMA_MINALIGN);
+	u8 tx_buf[ADT7316_REG_MAX_ADDR + 2] __aligned(IIO_DMA_MINALIGN);
+	u8 rx_buf[ADT7316_REG_MAX_ADDR] __aligned(IIO_DMA_MINALIGN);
 };
 
 /*
@@ -39,6 +40,15 @@ struct adt7316_spi_state {
 static int adt7316_spi_multi_read(void *client, u8 reg, u8 count, u8 *data)
 {
 	struct adt7316_spi_state *st = client;
+	struct spi_transfer xfers[2] = {
+		{
+			.tx_buf = st->tx_buf,
+			.len = 1,
+		},
+		{
+			.rx_buf = st->rx_buf,
+		},
+	};
 	int ret;
 
 	if (count > ADT7316_REG_MAX_ADDR)
@@ -46,22 +56,25 @@ static int adt7316_spi_multi_read(void *client, u8 reg, u8 count, u8 *data)
 
 	guard(mutex)(&st->lock);
 
-	st->buf[0] = ADT7316_SPI_CMD_WRITE;
-	st->buf[1] = reg;
+	st->tx_buf[0] = ADT7316_SPI_CMD_WRITE;
+	st->tx_buf[1] = reg;
 
-	ret = spi_write(st->spi, st->buf, 2);
+	ret = spi_write(st->spi, st->tx_buf, 2);
 	if (ret < 0) {
 		dev_err(&st->spi->dev, "SPI fail to select reg\n");
 		return ret;
 	}
 
-	st->buf[0] = ADT7316_SPI_CMD_READ;
+	st->tx_buf[0] = ADT7316_SPI_CMD_READ;
+	xfers[1].len = count;
 
-	ret = spi_write_then_read(st->spi, st->buf, 1, data, count);
+	ret = spi_sync_transfer(st->spi, xfers, ARRAY_SIZE(xfers));
 	if (ret < 0) {
 		dev_err(&st->spi->dev, "SPI read data error\n");
 		return ret;
 	}
+
+	memcpy(data, st->rx_buf, count);
 
 	return 0;
 }
@@ -76,11 +89,11 @@ static int adt7316_spi_multi_write(void *client, u8 reg, u8 count, u8 *data)
 
 	guard(mutex)(&st->lock);
 
-	st->buf[0] = ADT7316_SPI_CMD_WRITE;
-	st->buf[1] = reg;
-	memcpy(&st->buf[2], data, count);
+	st->tx_buf[0] = ADT7316_SPI_CMD_WRITE;
+	st->tx_buf[1] = reg;
+	memcpy(&st->tx_buf[2], data, count);
 
-	ret = spi_write(st->spi, st->buf, count + 2);
+	ret = spi_write(st->spi, st->tx_buf, count + 2);
 	if (ret < 0) {
 		dev_err(&st->spi->dev, "SPI write error\n");
 		return ret;
