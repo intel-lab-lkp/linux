@@ -979,6 +979,38 @@ static void tb_dp_post_deactivate(struct tb_tunnel *tunnel)
 	}
 }
 
+/* Read cap from tunnel DP IN */
+static int tb_dp_read_cap(struct tb_tunnel *tunnel, unsigned int cap, u32 *rate,
+			  u32 *lanes)
+{
+	struct tb_port *in = tunnel->src_port;
+	u32 val;
+	int ret;
+
+	switch (cap) {
+	case DP_LOCAL_CAP:
+	case DP_REMOTE_CAP:
+	case DP_COMMON_CAP:
+		break;
+
+	default:
+		tb_tunnel_WARN(tunnel, "invalid capability index %#x\n", cap);
+		return -EINVAL;
+	}
+
+	/*
+	 * Read from the copied remote cap so that we take into account
+	 * if capabilities were reduced during exchange.
+	 */
+	ret = tb_port_read(in, &val, TB_CFG_PORT, in->cap_adap + cap, 1);
+	if (ret)
+		return ret;
+
+	*rate = tb_dp_cap_get_rate(val);
+	*lanes = tb_dp_cap_get_lanes(val);
+	return 0;
+}
+
 static ktime_t dprx_timeout_to_ktime(int timeout_msec)
 {
 	return timeout_msec >= 0 ?
@@ -1015,9 +1047,26 @@ static int tb_dp_wait_dprx(struct tb_tunnel *tunnel, int timeout_msec)
 
 static int tb_dp_dprx_poll(struct tb_tunnel *tunnel)
 {
+	const struct tb_switch *sw = tunnel->src_port->sw;
+	u32 rate, lanes;
 	int ret;
 
-	ret = tb_dp_wait_dprx(tunnel, TB_DPRX_WAIT_TIMEOUT);
+	if (tb_dp_is_usb4(sw)) {
+		ret = tb_dp_wait_dprx(tunnel, TB_DPRX_WAIT_TIMEOUT);
+	} else if (sw->generation >= 2) {
+		/*
+		 * No DPRX done to wait for but this tells us if the
+		 * control channel is stopped. Any other failure is left
+		 * to tb_dp_tunnel_active() as before.
+		 */
+		ret = tb_dp_read_cap(tunnel, DP_REMOTE_CAP, &rate, &lanes);
+		if (ret != -ESHUTDOWN)
+			return 0;
+	} else {
+		/* Thunderbolt 1, the tunnel is already established */
+		return 0;
+	}
+
 	switch (ret) {
 	case 0:
 		return 0;
@@ -1044,16 +1093,14 @@ static void tb_dp_dprx_work(struct work_struct *work)
 	 */
 	mutex_lock(&tb->lock);
 	if (!tunnel->dprx_canceled) {
-		int ret = 0;
+		int ret;
 
-		if (tb_dp_is_usb4(tunnel->src_port->sw)) {
-			ret = tb_dp_dprx_poll(tunnel);
-			if (ret == -EINPROGRESS) {
-				queue_delayed_work(tb->wq, &tunnel->dprx_work,
-					msecs_to_jiffies(TB_DPRX_POLL_DELAY));
-				mutex_unlock(&tb->lock);
-				return;
-			}
+		ret = tb_dp_dprx_poll(tunnel);
+		if (ret == -EINPROGRESS) {
+			queue_delayed_work(tb->wq, &tunnel->dprx_work,
+					   msecs_to_jiffies(TB_DPRX_POLL_DELAY));
+			mutex_unlock(&tb->lock);
+			return;
 		}
 		if (!ret)
 			tb_tunnel_set_active(tunnel, true);
@@ -1284,38 +1331,6 @@ static int tb_dp_alloc_bandwidth(struct tb_tunnel *tunnel, int *alloc_up,
 	/* Now we can use BW mode registers to figure out the bandwidth */
 	/* TODO: need to handle discovery too */
 	tunnel->bw_mode = true;
-	return 0;
-}
-
-/* Read cap from tunnel DP IN */
-static int tb_dp_read_cap(struct tb_tunnel *tunnel, unsigned int cap, u32 *rate,
-			  u32 *lanes)
-{
-	struct tb_port *in = tunnel->src_port;
-	u32 val;
-	int ret;
-
-	switch (cap) {
-	case DP_LOCAL_CAP:
-	case DP_REMOTE_CAP:
-	case DP_COMMON_CAP:
-		break;
-
-	default:
-		tb_tunnel_WARN(tunnel, "invalid capability index %#x\n", cap);
-		return -EINVAL;
-	}
-
-	/*
-	 * Read from the copied remote cap so that we take into account
-	 * if capabilities were reduced during exchange.
-	 */
-	ret = tb_port_read(in, &val, TB_CFG_PORT, in->cap_adap + cap, 1);
-	if (ret)
-		return ret;
-
-	*rate = tb_dp_cap_get_rate(val);
-	*lanes = tb_dp_cap_get_lanes(val);
 	return 0;
 }
 
