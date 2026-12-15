@@ -3902,6 +3902,17 @@ static void rtl8xxxu_release_macid(struct rtl8xxxu_priv *priv, u8 macid)
 	clear_bit(macid, priv->mac_id_map);
 }
 
+static void rtl8xxxu_update_max_ra_report(struct rtl8xxxu_priv *priv)
+{
+	u8 macid;
+
+	if (priv->rtl_chip != RTL8188E)
+		return;
+
+	macid = find_last_bit(priv->mac_id_map, RTL8XXXU_MAX_MAC_ID_NUM);
+	rtl8xxxu_write8(priv, REG_TX_REPORT_CTRL + 1, macid + 1);
+}
+
 static inline u8 rtl8xxxu_get_macid(struct rtl8xxxu_priv *priv,
 				    struct ieee80211_sta *sta)
 {
@@ -7760,6 +7771,7 @@ static int rtl8xxxu_sta_add(struct ieee80211_hw *hw,
 			return -ENOSPC;
 		}
 
+		rtl8xxxu_update_max_ra_report(priv);
 		rtl8xxxu_refresh_rate_mask(priv, 0, sta, true);
 		priv->fops->report_connect(priv, sta_info->macid, H2C_MACID_ROLE_STA, true);
 	} else {
@@ -7787,8 +7799,10 @@ static int rtl8xxxu_sta_remove(struct ieee80211_hw *hw,
 	struct rtl8xxxu_priv *priv = hw->priv;
 
 	mutex_lock(&priv->sta_mutex);
-	if (vif->type == NL80211_IFTYPE_AP)
+	if (vif->type == NL80211_IFTYPE_AP) {
 		rtl8xxxu_release_macid(priv, sta_info->macid);
+		rtl8xxxu_update_max_ra_report(priv);
+	}
 	mutex_unlock(&priv->sta_mutex);
 
 	return 0;
