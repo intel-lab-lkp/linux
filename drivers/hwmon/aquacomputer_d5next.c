@@ -2028,20 +2028,7 @@ static struct hid_driver aqc_driver = {
 	.remove = aqc_remove,
 	.raw_event = aqc_raw_event,
 };
-
-static int __init aqc_init(void)
-{
-	return hid_register_driver(&aqc_driver);
-}
-
-static void __exit aqc_exit(void)
-{
-	hid_unregister_driver(&aqc_driver);
-}
-
-/* Request to initialize after the HID bus to ensure it's not being loaded before */
-late_initcall(aqc_init);
-module_exit(aqc_exit);
+module_hid_driver(aqc_driver);
 
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Aleksa Savic <savicaleksa83@gmail.com>");
