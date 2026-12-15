@@ -1629,6 +1629,9 @@ int lease_modify(struct file_lease *fl, int arg, struct list_head *dispose)
 
 	if (error)
 		return error;
+	if (arg == F_UNLCK && (fl->c.flc_flags & FL_DELEG) &&
+	    lease_breaking(fl))
+		block_delegations(delegation_hash(file_inode(fl->c.flc_file)));
 	lease_clear_pending(fl, arg);
 	locks_wake_up_blocks(&fl->c);
 	if (arg == F_UNLCK) {
@@ -2088,6 +2091,9 @@ generic_add_lease(struct file *filp, int arg, struct file_lease **flp, void **pr
 			goto out;
 		goto out_setup;
 	}
+
+	if (is_deleg && delegation_blocked(inode))
+		goto out;
 
 	error = -EINVAL;
 	if (!leases_enable)
