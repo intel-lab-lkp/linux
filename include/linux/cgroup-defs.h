@@ -326,8 +326,8 @@ struct css_set {
 	 */
 	struct list_head procs;
 
-	/* all css_task_iters currently walking this cset */
-	struct list_head task_iters;
+	/* all css_set_iters currently walking this cset */
+	struct list_head cset_iters;
 
 	/*
 	 * On the default hierarchy, ->subsys[ssid] may point to a css

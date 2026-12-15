@@ -60,9 +60,17 @@ enum css_task_iter_flags {
 /*
  * Walks the css_sets of a css and, in each, the entries on one of its lists.
  * Embedded in the iterators below.
+ *
+ * ->pos is the next entry to look at in ->cur_cset. css_set_iter_next() sets it
+ * when it moves to a css_set and the user moves it forward as it consumes
+ * entries. Between steps, while css_set_lock isn't held, it can also be moved
+ * by css_set_skip_iters() when the entry it is on leaves the list and by
+ * css_set_splice_mg_tasks().
  */
 struct css_set_iter {
 	struct cgroup_subsys		*ss;
+	bool				threaded;
+	size_t				head_offset;	/* of the list to walk in css_set */
 
 	struct list_head		*cset_pos;
 	struct list_head		*cset_head;
@@ -75,7 +83,7 @@ struct css_set_iter {
 	/* the css_set being walked and the next entry to look at in it */
 	struct css_set			*cur_cset;
 	struct list_head		*pos;
-	struct list_head		iters_node;	/* css_set->task_iters */
+	struct list_head		iters_node;	/* css_set->cset_iters */
 };
 
 /* a css_task_iter should be treated as an opaque object */
