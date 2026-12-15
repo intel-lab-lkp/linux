@@ -168,6 +168,22 @@ mod tests {
         }
     }
 
+    // Check that add and sub operations wrap around at the type's bounds.
+    macro_rules! check_wrapping {
+        ($integer_type:ty) => {{
+            let x = Atomic::new(<$integer_type>::MAX);
+
+            assert_eq!(<$integer_type>::MAX, x.fetch_add(1, Full));
+            assert_eq!(<$integer_type>::MIN, x.load(Relaxed));
+
+            assert_eq!(<$integer_type>::MIN, x.fetch_sub(1, Full));
+            assert_eq!(<$integer_type>::MAX, x.load(Relaxed));
+
+            x.add(1, Relaxed);
+            assert_eq!(<$integer_type>::MIN, x.load(Relaxed));
+        }};
+    }
+
     #[test]
     fn atomic_basic_tests() {
         for_each_type!(42 in [i8, i16, i32, i64, u32, u64, isize, usize] |v| {
@@ -273,6 +289,13 @@ mod tests {
 
             assert_eq!(v + 25, x.load(Relaxed));
         });
+
+        check_wrapping!(i32);
+        check_wrapping!(i64);
+        check_wrapping!(u32);
+        check_wrapping!(u64);
+        check_wrapping!(isize);
+        check_wrapping!(usize);
     }
 
     #[test]
