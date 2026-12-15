@@ -6128,6 +6128,8 @@ static int mlx5e_init_nic_rx(struct mlx5e_priv *priv)
 		features |= MLX5E_RX_RES_FEATURE_INNER_FT;
 	if (mlx5_get_sd(priv->mdev))
 		features |= MLX5E_RX_RES_FEATURE_MULTI_VHCA;
+	if (IS_ENABLED(CONFIG_MLX5_EN_ARFS))
+		features |= MLX5E_RX_RES_FEATURE_ARFS;
 
 	priv->rx_res = mlx5e_rx_res_create(priv->mdev, features, priv->max_nch, priv->drop_rq.rqn,
 					   &priv->channels.params.packet_merge,
@@ -6375,11 +6377,17 @@ mlx5e_calc_max_nch(struct mlx5_core_dev *mdev, struct net_device *netdev,
 
 int mlx5e_get_pf_num_tirs(struct mlx5_core_dev *mdev)
 {
-	/* Indirect TIRS: 2 sets of TTCs (inner + outer steering)
-	 * and 1 set of direct TIRS
+	int nch = mlx5e_profile_max_num_channels(mdev, &mlx5e_nic_profile);
+	int tirs_per_ch = 1;
+
+	/* Indirect TIRS: 2 sets of TTCs (inner + outer steering).
+	 * Per channel: 1 direct TIR and, with aRFS, 1 aRFS TIR per aRFS
+	 * traffic type.
 	 */
-	return 2 * MLX5E_NUM_INDIR_TIRS
-		+ mlx5e_profile_max_num_channels(mdev, &mlx5e_nic_profile);
+	if (IS_ENABLED(CONFIG_MLX5_EN_ARFS))
+		tirs_per_ch += MLX5E_RX_RES_NUM_ARFS_TT;
+
+	return 2 * MLX5E_NUM_INDIR_TIRS + tirs_per_ch * nch;
 }
 
 void mlx5e_set_rx_mode_work(struct work_struct *work)

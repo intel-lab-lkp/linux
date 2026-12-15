@@ -11,6 +11,10 @@
 #include "rss.h"
 
 #define MLX5E_MAX_NUM_RSS 16
+/* aRFS traffic types: IPv4/IPv6 x TCP/UDP, the first entries of
+ * enum mlx5_traffic_types
+ */
+#define MLX5E_RX_RES_NUM_ARFS_TT (MLX5_TT_IPV6_UDP + 1)
 
 struct mlx5e_rx_res;
 
@@ -22,6 +26,7 @@ enum mlx5e_rx_res_features {
 	MLX5E_RX_RES_FEATURE_PTP = BIT(1),
 	MLX5E_RX_RES_FEATURE_MULTI_VHCA = BIT(2),
 	MLX5E_RX_RES_FEATURE_SELF_LB_BLOCK = BIT(3),
+	MLX5E_RX_RES_FEATURE_ARFS = BIT(4),
 };
 
 /* Setup */
@@ -34,6 +39,8 @@ void mlx5e_rx_res_destroy(struct mlx5e_rx_res *res);
 
 /* TIRN getters for flow steering */
 u32 mlx5e_rx_res_get_tirn_direct(struct mlx5e_rx_res *res, unsigned int ix);
+u32 mlx5e_rx_res_get_tirn_arfs(struct mlx5e_rx_res *res, unsigned int ix,
+			       enum mlx5_traffic_types tt);
 u32 mlx5e_rx_res_get_tirn_rss(struct mlx5e_rx_res *res, enum mlx5_traffic_types tt);
 u32 mlx5e_rx_res_get_tirn_rss_inner(struct mlx5e_rx_res *res, enum mlx5_traffic_types tt);
 u32 mlx5e_rx_res_get_tirn_ptp(struct mlx5e_rx_res *res);

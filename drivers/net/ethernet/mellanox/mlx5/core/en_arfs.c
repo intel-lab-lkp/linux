@@ -504,6 +504,17 @@ static struct arfs_table *arfs_get_table(struct mlx5e_arfs_tables *arfs,
 	return NULL;
 }
 
+static enum mlx5_traffic_types arfs_rule_get_tt(struct mlx5e_arfs_tables *arfs,
+						const struct arfs_tuple *tuple)
+{
+	struct arfs_table *arfs_table;
+
+	arfs_table = arfs_get_table(arfs, tuple->ip_proto, tuple->etype);
+	if (!arfs_table)
+		return MLX5_NUM_TT;
+	return arfs_get_tt(arfs_table - arfs->arfs_tables);
+}
+
 static struct mlx5_flow_handle *arfs_add_rule(struct mlx5e_priv *priv,
 					      struct arfs_rule *arfs_rule)
 {
@@ -515,6 +526,7 @@ static struct mlx5_flow_handle *arfs_add_rule(struct mlx5e_priv *priv,
 	struct arfs_table *arfs_table;
 	struct mlx5_flow_spec *spec;
 	struct mlx5_flow_table *ft;
+	enum mlx5_traffic_types tt;
 	int err = 0;
 
 	spec = kvzalloc_obj(*spec);
@@ -588,7 +600,9 @@ static struct mlx5_flow_handle *arfs_add_rule(struct mlx5e_priv *priv,
 		       16);
 	}
 	dest.type = MLX5_FLOW_DESTINATION_TYPE_TIR;
-	dest.tir_num = mlx5e_rx_res_get_tirn_direct(priv->rx_res, arfs_rule->rxq);
+	tt = arfs_get_tt(arfs_table - arfs->arfs_tables);
+	dest.tir_num = mlx5e_rx_res_get_tirn_arfs(priv->rx_res,
+						  arfs_rule->rxq, tt);
 	rule = mlx5_add_flow_rules(ft, spec, &flow_act, &dest, 1);
 	if (IS_ERR(rule)) {
 		err = PTR_ERR(rule);
@@ -605,13 +619,18 @@ out:
 }
 
 static void arfs_modify_rule_rq(struct mlx5e_priv *priv,
-				struct mlx5_flow_handle *rule, u16 rxq)
+				struct arfs_rule *arfs_rule)
 {
+	struct mlx5e_arfs_tables *arfs = mlx5e_fs_get_arfs(priv->fs);
+	struct mlx5_flow_handle *rule = arfs_rule->rule;
 	struct mlx5_flow_destination dst = {};
+	enum mlx5_traffic_types tt;
+	u16 rxq = arfs_rule->rxq;
 	int err = 0;
 
 	dst.type = MLX5_FLOW_DESTINATION_TYPE_TIR;
-	dst.tir_num = mlx5e_rx_res_get_tirn_direct(priv->rx_res, rxq);
+	tt = arfs_rule_get_tt(arfs, &arfs_rule->tuple);
+	dst.tir_num = mlx5e_rx_res_get_tirn_arfs(priv->rx_res, rxq, tt);
 	err =  mlx5_modify_rule_destination(rule, &dst, NULL);
 	if (err) {
 		priv->channel_stats[rxq]->rq.arfs_err++;
@@ -640,8 +659,7 @@ static void arfs_handle_work(struct work_struct *work)
 		arfs_rule->rule = rule;
 		priv->channel_stats[arfs_rule->rxq]->rq.arfs_add++;
 	} else {
-		arfs_modify_rule_rq(priv, arfs_rule->rule,
-				    arfs_rule->rxq);
+		arfs_modify_rule_rq(priv, arfs_rule);
 	}
 out:
 	arfs_may_expire_flow(priv);
