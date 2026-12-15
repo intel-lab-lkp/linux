@@ -1788,6 +1788,7 @@ struct xe_vm *xe_vm_create(struct xe_device *xe, u32 flags, struct xe_file *xef)
 
 	ttm_lru_bulk_move_init(&vm->lru_bulk_move);
 
+	kref_init(&vm->refcount);
 	INIT_WORK(&vm->destroy_work, vm_destroy_work_func);
 
 	INIT_LIST_HEAD(&vm->preempt.exec_queues);
@@ -2106,6 +2107,31 @@ static void vm_destroy_work_func(struct work_struct *w)
 {
 	struct xe_vm *vm =
 		container_of(w, struct xe_vm, destroy_work);
+
+	/* VMAs and vm_bos hold @gpuvm references too, all dropped on close */
+	xe_assert(vm->xe, kref_read(&vm->gpuvm.kref) == 1);
+
+	drm_gpuvm_put(&vm->gpuvm);
+}
+
+/**
+ * xe_vm_release() - Release function for the VM reference count
+ * @ref: The VM reference count.
+ *
+ * Queues the final @gpuvm put on xe_destroy_wq, which device teardown
+ * doesn't wait for. xe->destroy_wq can't be used, as device teardown
+ * destroys it.
+ */
+void xe_vm_release(struct kref *ref)
+{
+	struct xe_vm *vm = container_of(ref, struct xe_vm, refcount);
+
+	xe_destroy_wq_queue(&vm->destroy_work);
+}
+
+static void xe_vm_free(struct drm_gpuvm *gpuvm)
+{
+	struct xe_vm *vm = container_of(gpuvm, struct xe_vm, gpuvm);
 	struct xe_device *xe = vm->xe;
 	struct xe_tile *tile;
 	u8 id;
@@ -2132,18 +2158,6 @@ static void vm_destroy_work_func(struct work_struct *w)
 		xe_file_put(vm->xef);
 
 	kfree(vm);
-}
-
-static void xe_vm_free(struct drm_gpuvm *gpuvm)
-{
-	struct xe_vm *vm = container_of(gpuvm, struct xe_vm, gpuvm);
-
-	/*
-	 * To destroy the VM we need to be able to sleep.
-	 * drm_gpuvm keeps at least one device reference at this
-	 * point so xe->destroy_wq must still be alive.
-	 */
-	queue_work(vm->xe->destroy_wq, &vm->destroy_work);
 }
 
 struct xe_vm *xe_vm_lookup(struct xe_file *xef, u32 id)
