@@ -151,6 +151,21 @@ static inline bool tb_tunnel_is_active(const struct tb_tunnel *tunnel)
 	return tunnel->state == TB_TUNNEL_ACTIVE;
 }
 
+/**
+ * tb_tunnel_is_activating() - Is tunnel activation in progress
+ * @tunnel: Tunnel to check
+ *
+ * Return: %true if tb_tunnel_activate() has been called for @tunnel but
+ * it is not fully activated yet.
+ *
+ * For DP tunnels this is the case until the DPRX capabilities read has
+ * completed.
+ */
+static inline bool tb_tunnel_is_activating(const struct tb_tunnel *tunnel)
+{
+	return tunnel->state == TB_TUNNEL_ACTIVATING;
+}
+
 bool tb_tunnel_is_invalid(struct tb_tunnel *tunnel);
 bool tb_tunnel_port_on_path(const struct tb_tunnel *tunnel,
 			    const struct tb_port *port);
