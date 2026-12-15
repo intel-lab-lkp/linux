@@ -632,6 +632,8 @@ nouveau_drm_device_fini(struct nouveau_drm *drm)
 	mutex_destroy(&drm->clients_lock);
 }
 
+static struct lock_class_key drm_client_mutex_class;
+
 static int
 nouveau_drm_device_init(struct nouveau_drm *drm)
 {
@@ -646,6 +648,15 @@ nouveau_drm_device_init(struct nouveau_drm *drm)
 	ret = nouveau_cli_init(drm, "DRM", &drm->client);
 	if (ret)
 		goto fail_wq;
+	/*
+	 * The mutex of the built-in "DRM" client serialises pushes on the
+	 * shared accel channel and is acquired from arbitrary contexts,
+	 * e.g. from TTM moves while holding a GEM object's reservation.
+	 * Give it a lockdep class of its own so it isn't conflated with
+	 * the per-file client mutexes initialised by the same call site,
+	 * which are only ever held as the outermost lock of an ioctl.
+	 */
+	lockdep_set_class(&drm->client.mutex, &drm_client_mutex_class);
 
 	INIT_LIST_HEAD(&drm->clients);
 	mutex_init(&drm->clients_lock);
