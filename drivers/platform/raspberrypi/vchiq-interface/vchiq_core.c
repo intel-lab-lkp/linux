@@ -312,7 +312,7 @@ find_closed_service_for_instance(struct vchiq_instance *instance, unsigned int h
 	}
 	rcu_read_unlock();
 	dev_dbg(instance->state->dev, "core: Invalid service handle 0x%x\n", handle);
-	return service;
+	return NULL;
 }
 
 struct vchiq_service *
