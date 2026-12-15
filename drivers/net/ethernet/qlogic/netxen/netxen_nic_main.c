@@ -145,11 +145,12 @@ static inline void netxen_nic_enable_int(struct nx_host_sds_ring *sds_ring)
 }
 
 static int
-netxen_alloc_sds_rings(struct netxen_recv_context *recv_ctx, int count)
+netxen_alloc_sds_rings(struct netxen_recv_context *recv_ctx, int count,
+		       int node)
 {
-	int size = sizeof(struct nx_host_sds_ring) * count;
-
-	recv_ctx->sds_rings = kzalloc(size, GFP_KERNEL);
+	recv_ctx->sds_rings = kcalloc_node(count,
+					   sizeof(struct nx_host_sds_ring),
+					   GFP_KERNEL, node);
 
 	return recv_ctx->sds_rings == NULL;
 }
@@ -168,7 +169,8 @@ netxen_napi_add(struct netxen_adapter *adapter, struct net_device *netdev)
 	struct nx_host_sds_ring *sds_ring;
 	struct netxen_recv_context *recv_ctx = &adapter->recv_ctx;
 
-	if (netxen_alloc_sds_rings(recv_ctx, adapter->max_sds_rings))
+	if (netxen_alloc_sds_rings(recv_ctx, adapter->max_sds_rings,
+				   dev_to_node(&adapter->pdev->dev)))
 		return -ENOMEM;
 
 	for (ring = 0; ring < adapter->max_sds_rings; ring++) {

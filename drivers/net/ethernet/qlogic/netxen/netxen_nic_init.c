@@ -184,8 +184,9 @@ int netxen_alloc_sw_resources(struct netxen_adapter *adapter)
 
 	struct netxen_cmd_buffer *cmd_buf_arr;
 	struct net_device *netdev = adapter->netdev;
+	int node = dev_to_node(&adapter->pdev->dev);
 
-	tx_ring = kzalloc_obj(struct nx_host_tx_ring);
+	tx_ring = kzalloc_node(sizeof(*tx_ring), GFP_KERNEL, node);
 	if (tx_ring == NULL)
 		return -ENOMEM;
 
@@ -194,7 +195,7 @@ int netxen_alloc_sw_resources(struct netxen_adapter *adapter)
 	tx_ring->num_desc = adapter->num_txd;
 	tx_ring->txq = netdev_get_tx_queue(netdev, 0);
 
-	cmd_buf_arr = vzalloc(TX_BUFF_RINGSIZE(tx_ring));
+	cmd_buf_arr = vzalloc_node(TX_BUFF_RINGSIZE(tx_ring), node);
 	if (cmd_buf_arr == NULL)
 		goto err_out;
 
@@ -202,7 +203,8 @@ int netxen_alloc_sw_resources(struct netxen_adapter *adapter)
 
 	recv_ctx = &adapter->recv_ctx;
 
-	rds_ring = kzalloc_objs(struct nx_host_rds_ring, adapter->max_rds_rings);
+	rds_ring = kcalloc_node(adapter->max_rds_rings, sizeof(*rds_ring),
+				GFP_KERNEL, node);
 	if (rds_ring == NULL)
 		goto err_out;
 
@@ -253,7 +255,8 @@ int netxen_alloc_sw_resources(struct netxen_adapter *adapter)
 			break;
 
 		}
-		rds_ring->rx_buf_arr = vzalloc(RCV_BUFF_RINGSIZE(rds_ring));
+		rds_ring->rx_buf_arr = vzalloc_node(RCV_BUFF_RINGSIZE(rds_ring),
+						    node);
 		if (rds_ring->rx_buf_arr == NULL)
 			/* free whatever was already allocated */
 			goto err_out;
