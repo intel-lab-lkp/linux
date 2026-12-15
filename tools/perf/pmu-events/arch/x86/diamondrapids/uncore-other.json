@@ -1,0 +1,89 @@
+[
+    {
+        "BriefDescription": "Clockticks of the CNCU Unit",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x01",
+        "EventName": "UNC_CNCU_CLOCKTICKS",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_CNCU_CLOCKTICKS",
+        "Unit": "CNCU"
+    },
+    {
+        "BriefDescription": "CNCU Doorbell Messages Received",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x42",
+        "EventName": "UNC_CNCU_MSG_RECEIVED.DOORBELL",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_CNCU_MSG_RECEIVED.DOORBELL",
+        "UMask": "0x8",
+        "Unit": "CNCU"
+    },
+    {
+        "BriefDescription": "CNCU INT Messages Received",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x42",
+        "EventName": "UNC_CNCU_MSG_RECEIVED.INT",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_CNCU_MSG_RECEIVED.INT",
+        "UMask": "0x2",
+        "Unit": "CNCU"
+    },
+    {
+        "BriefDescription": "CNCU VLW Messages Received",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x42",
+        "EventName": "UNC_CNCU_MSG_RECEIVED.VLW",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_CNCU_MSG_RECEIVED.VLW",
+        "UMask": "0x1",
+        "Unit": "CNCU"
+    },
+    {
+        "BriefDescription": "NCB MMIO Transactions",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x53",
+        "EventName": "UNC_CNCU_NCU_ALLOCATION.NCB_MMIO",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_CNCU_NCU_ALLOCATION.NCB_MMIO",
+        "UMask": "0x4",
+        "Unit": "CNCU"
+    },
+    {
+        "BriefDescription": "NCB Non-MMIO Transactions",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x53",
+        "EventName": "UNC_CNCU_NCU_ALLOCATION.NCB_NON_MMIO",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_CNCU_NCU_ALLOCATION.NCB_NON_MMIO",
+        "UMask": "0x1",
+        "Unit": "CNCU"
+    },
+    {
+        "BriefDescription": "NCS MMIO Transactions",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x53",
+        "EventName": "UNC_CNCU_NCU_ALLOCATION.NCS_MMIO",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_CNCU_NCU_ALLOCATION.NCS_MMIO",
+        "UMask": "0x8",
+        "Unit": "CNCU"
+    },
+    {
+        "BriefDescription": "NCS Non-MMIO Transactions",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x53",
+        "EventName": "UNC_CNCU_NCU_ALLOCATION.NCS_NON_MMIO",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_CNCU_NCU_ALLOCATION.NCS_NON_MMIO",
+        "UMask": "0x2",
+        "Unit": "CNCU"
+    }
+]
