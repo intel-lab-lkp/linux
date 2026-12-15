@@ -53,6 +53,7 @@ struct acpi_power_resource {
 	u32 order;
 	unsigned int ref_count;
 	u8 state;
+	bool sync_state;
 	struct mutex resource_lock;
 	struct list_head dependents;
 };
@@ -619,18 +620,10 @@ int acpi_power_wakeup_list_init(struct list_head *list, int *system_level_p)
 
 	list_for_each_entry(entry, list, node) {
 		struct acpi_power_resource *resource = entry->resource;
-		u8 state;
 
 		mutex_lock(&resource->resource_lock);
 
-		/*
-		 * Make sure that the power resource state and its reference
-		 * counter value are consistent with each other.
-		 */
-		if (!resource->ref_count &&
-		    !acpi_power_get_state(resource, &state) &&
-		    state == ACPI_POWER_RESOURCE_STATE_ON)
-			__acpi_power_off(resource);
+		resource->sync_state = true;
 
 		if (system_level > resource->system_level)
 			system_level = resource->system_level;
@@ -1166,24 +1159,33 @@ static const struct dmi_system_id dmi_leave_unused_power_resources_on[] = {
 
 /**
  * acpi_turn_off_unused_power_resources - Turn off power resources not in use.
+ * @full_sync: If set, check all of the registered power resources.
+ *
+ * If @full_sync is not set, power resources with sync_state unset are skipped
+ * and quirks are not taken into account.
  */
-void acpi_turn_off_unused_power_resources(void)
+void acpi_turn_off_unused_power_resources(bool full_sync)
 {
 	struct acpi_power_resource *resource;
 
-	if (unused_power_resources_quirk)
+	if (full_sync && unused_power_resources_quirk)
 		return;
 
 	mutex_lock(&power_resource_list_lock);
 
 	list_for_each_entry_reverse(resource, &acpi_power_resource_list, list_node) {
+		u8 state;
+
 		mutex_lock(&resource->resource_lock);
 
-		if (!resource->ref_count &&
+		if (!resource->ref_count && ((resource->sync_state &&
+		     !acpi_power_get_state(resource, &state)) || full_sync) &&
 		    resource->state == ACPI_POWER_RESOURCE_STATE_ON) {
 			acpi_handle_debug(resource->device.handle, "Turning OFF\n");
 			__acpi_power_off(resource);
 		}
+
+		resource->sync_state = false;
 
 		mutex_unlock(&resource->resource_lock);
 	}

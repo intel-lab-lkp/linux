@@ -2809,6 +2809,7 @@ fs_initcall(acpi_reserve_motherboard_resources);
 int acpi_bus_scan(acpi_handle handle)
 {
 	struct acpi_device *device = NULL;
+	int ret = 0;
 
 	/* Pass 1: Avoid enumerating devices with missing dependencies. */
 
@@ -2817,8 +2818,10 @@ int acpi_bus_scan(acpi_handle handle)
 				    acpi_bus_check_add_1, NULL, NULL,
 				    (void **)&device);
 
-	if (!device)
-		return -ENODEV;
+	if (!device) {
+		ret = -ENODEV;
+		goto exit;
+	}
 
 	/*
 	 * Set up ACPI _CRS CSI-2 software nodes using information extracted
@@ -2836,7 +2839,10 @@ int acpi_bus_scan(acpi_handle handle)
 
 	acpi_mipi_crs_csi2_cleanup();
 
-	return 0;
+exit:
+	acpi_turn_off_unused_power_resources(false);
+
+	return ret;
 }
 EXPORT_SYMBOL(acpi_bus_scan);
 
@@ -2965,7 +2971,7 @@ void __init acpi_scan_init(void)
 	if (!acpi_gbl_reduced_hardware)
 		acpi_bus_scan_fixed();
 
-	acpi_turn_off_unused_power_resources();
+	acpi_turn_off_unused_power_resources(true);
 
 	acpi_scan_initialized = true;
 
