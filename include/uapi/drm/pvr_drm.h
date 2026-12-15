@@ -33,8 +33,9 @@ extern "C" {
  *
  * In addition to the IOCTL argument structs, the PowerVR UAPI makes use of
  * DEV_QUERY argument structs. These are used to fetch information about the
- * device and runtime. These structs are subject to the same rules set out
- * above.
+ * device and runtime. DEV_QUERY IOCTL argument structures are subject to the
+ * same rules outlined above, except that zero-padding field validation is
+ * performed only when the structure is used to pass input parameters.
  */
 
 /**
