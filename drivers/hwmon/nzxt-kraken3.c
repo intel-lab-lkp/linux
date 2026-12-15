@@ -1025,20 +1025,7 @@ static struct hid_driver kraken3_driver = {
 	.raw_event = kraken3_raw_event,
 	.reset_resume = pm_ptr(kraken3_reset_resume),
 };
-
-static int __init kraken3_init(void)
-{
-	return hid_register_driver(&kraken3_driver);
-}
-
-static void __exit kraken3_exit(void)
-{
-	hid_unregister_driver(&kraken3_driver);
-}
-
-/* When compiled into the kernel, initialize after the HID bus */
-late_initcall(kraken3_init);
-module_exit(kraken3_exit);
+module_hid_driver(kraken3_driver);
 
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Jonas Malaco <jonas@protocubo.io>");
