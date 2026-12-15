@@ -2826,8 +2826,9 @@ repeat:
 alloced:
 	alloced = true;
 
+	/* folio_add_lru() may have already put the folio on a gen list */
 	if (sgp == SGP_WRITE)
-		folio_set_referenced(folio);
+		folio_inc_lru_refs_fast(folio);
 	/*
 	 * Let SGP_FALLOC use the SGP_WRITE optimization on a new folio.
 	 */

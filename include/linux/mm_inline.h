@@ -262,6 +262,50 @@ static inline unsigned int folio_lru_refs(const struct folio *folio)
 }
 
 /*
+ * Raw PG_referenced accessors.  Under MGLRU this bit is only bit 0 of the
+ * folio LRU refs count, so the mutators below warn on a folio still on a
+ * gen list, like folio_set_workingset() does.  For the classical LRU the
+ * bit is the whole referenced state.
+ */
+static __always_inline bool folio_test_referenced(const struct folio *folio)
+{
+	/* Under MGLRU use folio_test_lru_refs(): this misses refs 2, 4 and 6. */
+	return test_bit(PG_referenced, const_folio_flags(folio, 0));
+}
+
+static __always_inline void folio_set_referenced(struct folio *folio)
+{
+	set_bit(PG_referenced, folio_flags(folio, 0));
+
+	VM_WARN_ON_ONCE(lru_get_gen_flags(READ_ONCE(*const_folio_flags(folio, 0))) != -1);
+}
+
+static __always_inline void __folio_set_referenced(struct folio *folio)
+{
+	__set_bit(PG_referenced, folio_flags(folio, 0));
+
+	VM_WARN_ON_ONCE(lru_get_gen_flags(READ_ONCE(*const_folio_flags(folio, 0))) != -1);
+}
+
+static __always_inline void folio_clear_referenced(struct folio *folio)
+{
+	clear_bit(PG_referenced, folio_flags(folio, 0));
+
+	VM_WARN_ON_ONCE(lru_get_gen_flags(READ_ONCE(*const_folio_flags(folio, 0))) != -1);
+}
+
+static __always_inline bool folio_test_clear_referenced(struct folio *folio)
+{
+	bool referenced;
+
+	referenced = test_and_clear_bit(PG_referenced, folio_flags(folio, 0));
+
+	VM_WARN_ON_ONCE(lru_get_gen_flags(READ_ONCE(*const_folio_flags(folio, 0))) != -1);
+
+	return referenced;
+}
+
+/*
  * Referenced at least twice. Unlike lru_refs_is_active() this is not
  * bounds-checked: folio_inc_lru_refs() evaluates refs unclamped.
  */
