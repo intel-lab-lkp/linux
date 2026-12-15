@@ -9,17 +9,20 @@
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <linux/tls.h>
 #include <linux/tcp.h>
 #include <linux/socket.h>
+#include <linux/sock_diag.h>
 
 #include <sys/epoll.h>
 #include <sys/types.h>
 #include <sys/sendfile.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 
 #include "kselftest_harness.h"
 
@@ -107,6 +110,24 @@ static void memrnd(void *s, size_t n)
 	byte = (void *)dword;
 	while (n--)
 		*byte++ = rand();
+}
+
+static __u32 get_rmem(struct __test_metadata *_metadata, int fd)
+{
+	__u32 meminfo[SK_MEMINFO_VARS] = {};
+	socklen_t len = sizeof(meminfo);
+
+	EXPECT_EQ(getsockopt(fd, SOL_SOCKET, SO_MEMINFO, meminfo, &len), 0);
+	return meminfo[SK_MEMINFO_RMEM_ALLOC];
+}
+
+static long long monotonic_ms(void)
+{
+	struct timespec ts;
+
+	if (clock_gettime(CLOCK_MONOTONIC, &ts))
+		return -1;
+	return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
 static void ulp_sock_pair(struct __test_metadata *_metadata,
@@ -887,6 +908,265 @@ TEST_F(tls, splice_to_pipe)
 	EXPECT_EQ(splice(self->cfd, NULL, p[1], NULL, send_len, 0), send_len);
 	EXPECT_EQ(read(p[0], mem_recv, send_len), send_len);
 	EXPECT_EQ(memcmp(mem_send, mem_recv, send_len), 0);
+}
+
+TEST_F(tls, splice_requeue_rmem)
+{
+	__u32 rmem_before, rmem_first, rmem_second;
+	int send_len = TLS_PAYLOAD_MAX_LEN;
+	char mem_send[TLS_PAYLOAD_MAX_LEN];
+	char mem_recv[TLS_PAYLOAD_MAX_LEN];
+	int p[2];
+
+	if (self->notls)
+		SKIP(return, "no TLS support");
+
+	memrnd(mem_send, sizeof(mem_send));
+	ASSERT_GE(pipe(p), 0);
+	rmem_before = get_rmem(_metadata, self->cfd);
+
+	ASSERT_EQ(send(self->fd, mem_send, send_len, 0), send_len);
+	ASSERT_EQ(splice(self->cfd, NULL, p[1], NULL, 1, 0), 1);
+	ASSERT_EQ(read(p[0], mem_recv, 1), 1);
+	rmem_first = get_rmem(_metadata, self->cfd);
+	EXPECT_GE(rmem_first, rmem_before + send_len);
+
+	ASSERT_EQ(splice(self->cfd, NULL, p[1], NULL, 1, 0), 1);
+	ASSERT_EQ(read(p[0], mem_recv + 1, 1), 1);
+	rmem_second = get_rmem(_metadata, self->cfd);
+	TH_LOG("rmem before=%u first=%u second=%u",
+	       rmem_before, rmem_first, rmem_second);
+	EXPECT_EQ(rmem_second, rmem_first);
+
+	ASSERT_EQ(recv(self->cfd, mem_recv + 2, send_len - 2, MSG_WAITALL),
+		  send_len - 2);
+	EXPECT_EQ(memcmp(mem_send, mem_recv, send_len), 0);
+	EXPECT_EQ(get_rmem(_metadata, self->cfd), rmem_before);
+
+	close(p[0]);
+	close(p[1]);
+}
+
+TEST_F(tls, peek_window_update)
+{
+	char send_buf[TLS_PAYLOAD_MAX_LEN] = {};
+	char peek_buf[512 * 1024];
+	struct tcp_info info = {};
+	struct timeval tv = { .tv_sec = 2 };
+	__u32 rmem_before, rmem_after;
+	__u64 acked_before, acked_limit;
+	socklen_t info_len, rcvbuf_len;
+	ssize_t peeked = -1, sent;
+	long long started, setup_deadline, post_started, post_deadline;
+	int rcvbuf = 262144, seed_records, i, ready = 0, success = 0;
+
+	if (self->notls)
+		SKIP(return, "no TLS support");
+
+	started = monotonic_ms();
+	ASSERT_GE(started, 0);
+	setup_deadline = started + 15000;
+	ASSERT_EQ(setsockopt(self->cfd, SOL_SOCKET, SO_RCVBUF,
+			     &rcvbuf, sizeof(rcvbuf)), 0);
+	ASSERT_EQ(setsockopt(self->cfd, SOL_SOCKET, SO_RCVTIMEO,
+			     &tv, sizeof(tv)), 0);
+	rcvbuf_len = sizeof(rcvbuf);
+	ASSERT_EQ(getsockopt(self->cfd, SOL_SOCKET, SO_RCVBUF,
+			     &rcvbuf, &rcvbuf_len), 0);
+	seed_records = rcvbuf / (4 * sizeof(send_buf));
+	if (!seed_records)
+		SKIP(return, "receive buffer too small for window test");
+	if (seed_records > 8)
+		seed_records = 8;
+	for (i = 0; i < seed_records; i++) {
+		size_t offset = 0;
+
+		while (offset < sizeof(send_buf)) {
+			sent = send(self->fd, send_buf + offset,
+				    sizeof(send_buf) - offset, MSG_DONTWAIT);
+			if (sent > 0) {
+				offset += sent;
+				continue;
+			}
+			ASSERT_EQ(sent, -1);
+			ASSERT_EQ(errno, EAGAIN);
+			ASSERT_LT(monotonic_ms(), setup_deadline);
+			usleep(1000);
+		}
+	}
+	ASSERT_EQ(recv(self->cfd, peek_buf,
+		       seed_records * sizeof(send_buf), MSG_PEEK | MSG_WAITALL),
+		  (ssize_t)(seed_records * sizeof(send_buf)));
+	for (; i < 32; i++) {
+		sent = send(self->fd, send_buf, sizeof(send_buf),
+			    MSG_DONTWAIT);
+		if (sent < 0 && errno == EAGAIN)
+			break;
+		ASSERT_GT(sent, 0);
+	}
+	while (monotonic_ms() < setup_deadline) {
+		peeked = recv(self->cfd, peek_buf, sizeof(peek_buf) - 1,
+			      MSG_PEEK | MSG_DONTWAIT);
+		info_len = sizeof(info);
+		ASSERT_EQ(getsockopt(self->fd, IPPROTO_TCP, TCP_INFO,
+				     &info, &info_len), 0);
+		if (peeked > 0 && !info.tcpi_snd_wnd &&
+		    info.tcpi_backoff >= 2 && !info.tcpi_probes &&
+		    info.tcpi_last_ack_recv <= 100 &&
+		    info.tcpi_notsent_bytes) {
+			ready = 1;
+			break;
+		}
+		usleep(1000);
+	}
+	TH_LOG("seed=%zd wnd=%u bo=%u pr=%u age=%u ns=%u t=%lldms",
+	       peeked, info.tcpi_snd_wnd, info.tcpi_backoff,
+	       info.tcpi_probes, info.tcpi_last_ack_recv,
+	       info.tcpi_notsent_bytes, monotonic_ms() - started);
+	ASSERT_EQ(ready, 1);
+	ASSERT_GT(peeked, 0);
+	acked_before = info.tcpi_bytes_acked;
+	acked_limit = acked_before +
+		      (__u64)info.tcpi_unacked * info.tcpi_snd_mss;
+	rmem_before = get_rmem(_metadata, self->cfd);
+	ASSERT_GE(rmem_before, sizeof(send_buf));
+	ASSERT_EQ(recv(self->cfd, peek_buf, peeked, MSG_WAITALL), peeked);
+	rmem_after = get_rmem(_metadata, self->cfd);
+	post_started = monotonic_ms();
+	post_deadline = post_started + 500;
+	while (monotonic_ms() < post_deadline) {
+		info_len = sizeof(info);
+		ASSERT_EQ(getsockopt(self->fd, IPPROTO_TCP, TCP_INFO,
+				     &info, &info_len), 0);
+		if (monotonic_ms() >= post_deadline)
+			break;
+		if (info.tcpi_snd_wnd ||
+		    info.tcpi_bytes_acked > acked_limit) {
+			success = 1;
+			break;
+		}
+		usleep(1000);
+	}
+	TH_LOG("peek=%zd mem=%u/%u wnd=%u ack=%llu lim=%llu",
+	       peeked, rmem_before, rmem_after, info.tcpi_snd_wnd,
+	       (unsigned long long)(info.tcpi_bytes_acked - acked_before),
+	       (unsigned long long)(acked_limit - acked_before));
+	TH_LOG("wall=%lld ms post=%lld ms",
+	       monotonic_ms() - started, monotonic_ms() - post_started);
+	EXPECT_EQ(success, 1);
+}
+
+TEST(tls_peek_blocking_window)
+{
+	const char *path = "/proc/sys/net/ipv4/tcp_shrink_window";
+	const int records = 160;
+	const int total = records * TLS_PAYLOAD_MAX_LEN;
+	struct timeval tv = { .tv_sec = 2 };
+	struct tcp_info info = {};
+	char send_buf[TLS_PAYLOAD_MAX_LEN] = {};
+	char *peek_buf;
+	socklen_t len;
+	long long started, elapsed;
+	ssize_t peeked = -1;
+	FILE *file;
+	pid_t child;
+	struct tls_crypto_info_keys keys;
+	bool notls;
+	int fd, cfd;
+	int prior, written, close_err, rcvbuf = 1 << 20, status = 0;
+
+	tls_crypto_info_init(TLS_1_2_VERSION, TLS_CIPHER_AES_GCM_128,
+			     &keys, 0);
+	ulp_sock_pair(_metadata, &fd, &cfd, &notls);
+	if (notls)
+		SKIP(return, "no TLS support");
+	ASSERT_EQ(setsockopt(fd, SOL_TLS, TLS_TX, &keys, keys.len), 0);
+	ASSERT_EQ(setsockopt(cfd, SOL_TLS, TLS_RX, &keys, keys.len), 0);
+
+	peek_buf = malloc(total);
+	ASSERT_NE(peek_buf, NULL);
+	ASSERT_EQ(setsockopt(cfd, SOL_SOCKET, SO_RCVBUF,
+			     &rcvbuf, sizeof(rcvbuf)), 0);
+	ASSERT_EQ(setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO,
+			     &tv, sizeof(tv)), 0);
+	len = sizeof(rcvbuf);
+	ASSERT_EQ(getsockopt(cfd, SOL_SOCKET, SO_RCVBUF,
+			     &rcvbuf, &len), 0);
+	if (rcvbuf < 2 << 20) {
+		free(peek_buf);
+		SKIP(return, "receive buffer limit below 2 MiB");
+	}
+	file = fopen(path, "r");
+	if (!file) {
+		free(peek_buf);
+		SKIP(return, "TCP window shrink sysctl unavailable");
+	}
+	if (fscanf(file, "%d", &prior) != 1) {
+		fclose(file);
+		free(peek_buf);
+		SKIP(return, "cannot read TCP window shrink sysctl");
+	}
+	fclose(file);
+	file = fopen(path, "w");
+	if (!file) {
+		free(peek_buf);
+		SKIP(return, "TCP window shrink sysctl is read only");
+	}
+	written = fprintf(file, "1\n");
+	close_err = fclose(file);
+	if (written != 2 || close_err) {
+		free(peek_buf);
+		SKIP(return, "cannot enable TCP window shrink");
+	}
+
+	child = fork();
+	EXPECT_GE(child, 0);
+	if (child < 0)
+		goto restore;
+	if (!child) {
+		int i;
+
+		close(cfd);
+		for (i = 0; i < records; i++) {
+			if (send(fd, send_buf, sizeof(send_buf),
+				 MSG_DONTWAIT) != sizeof(send_buf))
+				_exit(1);
+			usleep(1000);
+		}
+		_exit(0);
+	}
+	started = monotonic_ms();
+	peeked = recv(cfd, peek_buf, total, MSG_PEEK | MSG_WAITALL);
+	elapsed = monotonic_ms() - started;
+	EXPECT_EQ(waitpid(child, &status, 0), child);
+	EXPECT_TRUE(WIFEXITED(status));
+	if (WIFEXITED(status))
+		EXPECT_EQ(WEXITSTATUS(status), 0);
+	len = sizeof(info);
+	EXPECT_EQ(getsockopt(fd, IPPROTO_TCP, TCP_INFO,
+			     &info, &len), 0);
+	TH_LOG("peek=%zd elapsed=%lld rmem=%u rcvbuf=%d wnd=%u ns=%u",
+	       peeked, elapsed, get_rmem(_metadata, cfd), rcvbuf,
+	       info.tcpi_snd_wnd, info.tcpi_notsent_bytes);
+	EXPECT_GT(peeked, 0);
+	EXPECT_LT(peeked, total);
+	EXPECT_LT(elapsed, 1500);
+	EXPECT_LT(get_rmem(_metadata, cfd), (__u32)rcvbuf);
+	EXPECT_EQ(info.tcpi_snd_wnd, 0);
+	EXPECT_GE(info.tcpi_notsent_bytes, TLS_PAYLOAD_MAX_LEN);
+
+restore:
+	file = fopen(path, "w");
+	EXPECT_NE(file, NULL);
+	if (file) {
+		written = fprintf(file, "%d\n", prior);
+		close_err = fclose(file);
+		EXPECT_GT(written, 0);
+		EXPECT_EQ(close_err, 0);
+	}
+	free(peek_buf);
+	close(cfd);
+	close(fd);
 }
 
 /* The socket's O_NONBLOCK governs the record wait, as on a plain TCP
