@@ -318,7 +318,7 @@ struct gpib_board {
 	atomic_t stuck_srq;
 	struct gpib_board_config config;
 	/* Flag that indicates whether board is system controller of the bus */
-	unsigned master : 1;
+	bool master;
 	/* individual status bit */
 	unsigned ist : 1;
 	/*

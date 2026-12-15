@@ -148,18 +148,11 @@ int ibgts(struct gpib_board *board)
 	return retval;
 }
 
-static int autospoll_wait_should_wake_up(struct gpib_board *board)
+static bool autospoll_wait_should_wake_up(struct gpib_board *board)
 {
-	int retval;
-
-	mutex_lock(&board->big_gpib_mutex);
-
-	retval = board->master && board->autospollers > 0 &&
+	return READ_ONCE(board->master) && READ_ONCE(board->autospollers) > 0 &&
 		!atomic_read(&board->stuck_srq) &&
-		test_and_clear_bit(SRQI_NUM, &board->status);
-
-	mutex_unlock(&board->big_gpib_mutex);
-	return retval;
+		test_bit(SRQI_NUM, &board->status);
 }
 
 static int autospoll_thread(void *board_void)
@@ -179,7 +172,9 @@ static int autospoll_thread(void *board_void)
 
 		mutex_lock(&board->big_gpib_mutex);
 		/* make sure we are still good after we have lock */
-		if (board->autospollers <= 0 || board->master == 0) {
+		if (board->autospollers <= 0 || !board->master ||
+		    atomic_read(&board->stuck_srq) ||
+		    !test_and_clear_bit(SRQI_NUM, &board->status)) {
 			mutex_unlock(&board->big_gpib_mutex);
 			continue;
 		}
