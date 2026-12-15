@@ -123,7 +123,7 @@ static int i915_gem_userptr_get_pages(struct drm_i915_gem_object *obj)
 
 alloc_table:
 	ret = sg_alloc_table_from_pages_segment(st, pvec, num_pages, 0,
-						num_pages << PAGE_SHIFT,
+						(unsigned long)num_pages << PAGE_SHIFT,
 						max_segment, GFP_KERNEL);
 	if (ret)
 		goto err;
