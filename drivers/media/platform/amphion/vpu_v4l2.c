@@ -24,6 +24,9 @@
 #include "vpu_msgs.h"
 #include "vpu_helpers.h"
 
+/* Keeps the plane size calculation within u32 for all supported heights */
+#define VPU_MAX_BYTESPERLINE	SZ_64K
+
 static char *vpu_type_name(u32 type)
 {
 	return V4L2_TYPE_IS_OUTPUT(type) ? "output" : "capture";
@@ -172,7 +175,8 @@ static int vpu_calc_fmt_bytesperline(struct v4l2_format *f, struct vpu_format *f
 	}
 	if (pixmp->num_planes == fmt->comp_planes) {
 		for (i = 0; i < fmt->comp_planes; i++)
-			fmt->bytesperline[i] = pixmp->plane_fmt[i].bytesperline;
+			fmt->bytesperline[i] = min(pixmp->plane_fmt[i].bytesperline,
+						   VPU_MAX_BYTESPERLINE);
 		return 0;
 	}
 	if (pixmp->num_planes > 1)
@@ -182,7 +186,8 @@ static int vpu_calc_fmt_bytesperline(struct v4l2_format *f, struct vpu_format *f
 	 * so the bytesperline of luma and chroma should be same
 	 */
 	for (i = 0; i < fmt->comp_planes; i++)
-		fmt->bytesperline[i] = pixmp->plane_fmt[0].bytesperline;
+		fmt->bytesperline[i] = min(pixmp->plane_fmt[0].bytesperline,
+					   VPU_MAX_BYTESPERLINE);
 
 	return 0;
 }
