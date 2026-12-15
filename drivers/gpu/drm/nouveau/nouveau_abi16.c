@@ -29,6 +29,8 @@
 #include <nvif/cl0002.h>
 #include <nvif/unpack.h>
 
+#include <engine/fifo.h>
+
 #include "nouveau_drv.h"
 #include "nouveau_dma.h"
 #include "nouveau_exec.h"
@@ -843,9 +845,10 @@ static int
 nouveau_abi16_ioctl_sclass(struct nouveau_abi16 *abi16, struct nvif_ioctl_v0 *ioctl, u32 argc)
 {
 	struct nvif_ioctl_sclass_v0 *args;
-	struct nouveau_abi16_chan *chan;
-	struct nvif_sclass *sclass;
-	int ret;
+	struct nouveau_abi16_chan *chan = NULL;
+	struct nouveau_drm *drm = abi16->cli->drm;
+	struct nvif_sclass *sclass, *esclass = NULL;
+	int ret, eret = 0;
 
 	if (!ioctl->route || argc < sizeof(*args))
 		return -EINVAL;
@@ -855,22 +858,46 @@ nouveau_abi16_ioctl_sclass(struct nouveau_abi16 *abi16, struct nvif_ioctl_v0 *io
 	if (argc != args->count * sizeof(args->oclass[0]))
 		return -EINVAL;
 
-	chan = nouveau_abi16_chan(abi16, ioctl->token);
-	if (!chan)
-		return -EINVAL;
+	if (ioctl->token != NVIF_IOCTL_V0_SCLASS_TOKEN_DEVICE) {
+		chan = nouveau_abi16_chan(abi16, ioctl->token);
+		if (!chan)
+			return -EINVAL;
 
-	ret = nvif_object_sclass_get(&chan->chan->user, &sclass);
-	if (ret < 0)
-		return ret;
+		ret = nvif_object_sclass_get(&chan->chan->user, &sclass);
+		if (ret < 0)
+			return ret;
+	} else {
+		ret = nvif_object_sclass_get(&drm->client.device.object, &sclass);
+		if (ret < 0)
+			return ret;
 
-	for (int i = 0; i < min_t(u8, args->count, ret); i++) {
-		args->oclass[i].oclass = sclass[i].oclass;
-		args->oclass[i].minver = sclass[i].minver;
-		args->oclass[i].maxver = sclass[i].maxver;
+		/* The engine classes are served from static kernel data
+		 * (also on RM), so this is safe while suspended and with
+		 * an uninitialised client.
+		 */
+		eret = nvkm_fifo_engine_sclass_get(nvxx_device(drm), &esclass);
+		if (eret < 0) {
+			nvif_object_sclass_put(&sclass);
+			return eret;
+		}
 	}
-	args->count = ret;
+
+	for (int i = 0; i < min_t(int, args->count, ret + eret); i++) {
+		const struct nvif_sclass *sc;
+
+		if (i < ret)
+			sc = &sclass[i];
+		else
+			sc = &esclass[i - ret];
+
+		args->oclass[i].oclass = sc->oclass;
+		args->oclass[i].minver = sc->minver;
+		args->oclass[i].maxver = sc->maxver;
+	}
+	args->count = ret + eret;
 
 	nvif_object_sclass_put(&sclass);
+	kfree(esclass);
 	return 0;
 }
 

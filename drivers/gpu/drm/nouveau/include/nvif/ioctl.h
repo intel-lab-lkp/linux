@@ -40,6 +40,9 @@ struct nvif_ioctl_sclass_v0 {
 	} oclass[];
 };
 
+/* nvif_ioctl_v0::token value for NVIF_IOCTL_V0_SCLASS */
+#define NVIF_IOCTL_V0_SCLASS_TOKEN_DEVICE         (~0ULL)         /* device-wide object classes, plus all runlist engine classes */
+
 struct nvif_ioctl_new_v0 {
 	/* nvif_ioctl ... */
 	__u8  version;
