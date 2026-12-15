@@ -4666,16 +4666,13 @@ static irqreturn_t dwc3_process_event_buf(struct dwc3_event_buffer *evt)
 		dwc3_process_event_entry(dwc, &event);
 
 		/*
-		 * FIXME we wrap around correctly to the next entry as
-		 * almost all entries are 4 bytes in size. There is one
-		 * entry which has 12 bytes which is a regular entry
-		 * followed by 8 bytes data. ATM I don't know how
-		 * things are organized if we get next to the a
-		 * boundary so I worry about that once we try to handle
-		 * that.
+		 * Gadget events are 4-byte words. This driver does not use
+		 * Event Data TRBs, which produce 12-byte event records.
+		 * dwc3_check_event_buf() handles copying data across the ring
+		 * boundary before this loop processes it.
 		 */
-		evt->lpos = (evt->lpos + 4) % evt->length;
-		left -= 4;
+		evt->lpos = (evt->lpos + sizeof(event.raw)) % evt->length;
+		left -= sizeof(event.raw);
 	}
 
 	evt->count = 0;
