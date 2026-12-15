@@ -141,6 +141,7 @@ static int poll_slot_status(struct dvb_ca_en50221 *ca, int slot, int open)
 }
 
 static struct dvb_ca_en50221 en_templ = {
+	.owner               = THIS_MODULE,
 	.read_attribute_mem  = read_attribute_mem,
 	.write_attribute_mem = write_attribute_mem,
 	.read_cam_control    = read_cam_control,
@@ -274,6 +275,7 @@ static int poll_slot_status_xo2(struct dvb_ca_en50221 *ca, int slot, int open)
 }
 
 static struct dvb_ca_en50221 en_xo2_templ = {
+	.owner               = THIS_MODULE,
 	.read_attribute_mem  = read_attribute_mem_xo2,
 	.write_attribute_mem = write_attribute_mem_xo2,
 	.read_cam_control    = read_cam_control_xo2,
