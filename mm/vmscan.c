@@ -4831,9 +4831,8 @@ static bool sort_folio(struct lruvec *lruvec, struct folio *folio, struct scan_c
 	int type = folio_is_file_lru(folio);
 	int zone = folio_zonenum(folio);
 	int delta = folio_nr_pages(folio);
-	int refs = folio_lru_refs(folio);
-	bool workingset = folio_test_workingset(folio);
-	int tier = lru_tier_from_refs(refs, workingset);
+	int refs, tier;
+	bool workingset;
 	struct lru_gen_folio *lrugen = &lruvec->lrugen;
 
 	VM_WARN_ON_ONCE_FOLIO(gen >= MAX_NR_GENS, folio);
@@ -4847,6 +4846,11 @@ static bool sort_folio(struct lruvec *lruvec, struct folio *folio, struct scan_c
 		list_move(&folio->lru, &lrugen->folios[gen][type][zone]);
 		return true;
 	}
+
+	/* Already-promoted folios do not need the tier decision. */
+	refs = folio_lru_refs(folio);
+	workingset = folio_test_workingset(folio);
+	tier = lru_tier_from_refs(refs, workingset);
 
 	/* protected */
 	if (tier > tier_idx || refs + workingset == BIT(LRU_REFS_WIDTH) + 1) {
