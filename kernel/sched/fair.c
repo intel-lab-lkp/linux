@@ -9755,7 +9755,8 @@ eenv_pd_max_util(struct energy_env *eenv, struct cpumask *pd_cpus,
  */
 static inline unsigned long
 compute_energy(struct energy_env *eenv, struct perf_domain *pd,
-	       struct cpumask *pd_cpus, struct task_struct *p, int dst_cpu)
+	       struct em_perf_state *table, struct cpumask *pd_cpus,
+	       struct task_struct *p, int dst_cpu)
 {
 	unsigned long max_util = eenv_pd_max_util(eenv, pd_cpus, p, dst_cpu);
 	unsigned long busy_time = eenv->pd_busy_time;
@@ -9764,7 +9765,8 @@ compute_energy(struct energy_env *eenv, struct perf_domain *pd,
 	if (dst_cpu >= 0)
 		busy_time = min(eenv->pd_cap, busy_time + eenv->task_busy_time);
 
-	energy = em_cpu_energy(pd->em_pd, max_util, busy_time, eenv->cpu_cap);
+	energy = em_cpu_energy(pd->em_pd, table, max_util, busy_time,
+			       eenv->cpu_cap);
 
 	trace_sched_compute_energy_tp(p, dst_cpu, energy, max_util, busy_time);
 
@@ -9853,6 +9855,7 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu)
 		long prev_spare_cap = -1, max_spare_cap = -1;
 		unsigned long rq_util_min, rq_util_max;
 		unsigned long cur_delta, base_energy;
+		struct em_perf_state *em_table;
 		int max_spare_cap_cpu = -1;
 		int fits, max_fits = -1;
 
@@ -9929,13 +9932,16 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu)
 			continue;
 
 		eenv_pd_busy_time(&eenv, cpus, p);
+
+		/* Get snapshot of EM table data for computing energy */
+		em_table = em_perf_state_from_pd_all(pd->em_pd);
 		/* Compute the 'base' energy of the pd, without @p */
-		base_energy = compute_energy(&eenv, pd, cpus, p, -1);
+		base_energy = compute_energy(&eenv, pd, em_table, cpus, p, -1);
 
 		/* Evaluate the energy impact of using prev_cpu. */
 		if (prev_spare_cap > -1) {
-			prev_delta = compute_energy(&eenv, pd, cpus, p,
-						    prev_cpu);
+			prev_delta = compute_energy(&eenv, pd, em_table, cpus,
+						    p, prev_cpu);
 			/* CPU utilization has changed */
 			if (prev_delta < base_energy)
 				return target;
@@ -9958,8 +9964,8 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu)
 			    (cpu_actual_cap <= best_actual_cap))
 				continue;
 
-			cur_delta = compute_energy(&eenv, pd, cpus, p,
-						   max_spare_cap_cpu);
+			cur_delta = compute_energy(&eenv, pd, em_table, cpus,
+						   p, max_spare_cap_cpu);
 			/* CPU utilization has changed */
 			if (cur_delta < base_energy)
 				return target;

@@ -225,9 +225,37 @@ em_pd_get_efficient_state(struct em_perf_state *table,
 }
 
 /**
+ * em_perf_state_from_pd_all() - Get the performance states of a PD
+ * @pd: Performance domain for which the states are requested
+ *
+ * Similar to em_perf_state_from_pd(), but accepts any RCU read-side
+ * critical section. An explicit rcu_read_lock() is not required when
+ * preemption or interrupts are already disabled, as in the scheduler
+ * wakeup path.
+ * This function must be used only for CPU devices. There is no validation.
+ * It is called from the scheduler code quite frequently.
+ *
+ * The caller must remain in the RCU read-side critical section for
+ * the entire duration of the performance states table access.
+ *
+ * Return: A pointer to the array of performance states of @pd.
+ */
+static inline struct em_perf_state *
+em_perf_state_from_pd_all(struct em_perf_domain *pd)
+{
+	struct em_perf_table *table;
+
+	lockdep_assert(rcu_read_lock_any_held());
+
+	table = rcu_dereference_all(pd->em_table);
+	return table->state;
+}
+
+/**
  * em_cpu_energy() - Estimates the energy consumed by the CPUs of a
  *		performance domain
  * @pd		: performance domain for which energy has to be estimated
+ * @table	: pointer to the performance states table
  * @max_util	: highest utilization among CPUs of the domain
  * @sum_util	: sum of the utilization of all CPUs in the domain
  * @allowed_cpu_cap	: maximum allowed CPU capacity for the @pd, which
@@ -241,14 +269,12 @@ em_pd_get_efficient_state(struct em_perf_state *table,
  * a capacity state satisfying the max utilization of the domain.
  */
 static inline unsigned long em_cpu_energy(struct em_perf_domain *pd,
+				struct em_perf_state *table,
 				unsigned long max_util, unsigned long sum_util,
 				unsigned long allowed_cpu_cap)
 {
-	struct em_perf_table *em_table;
 	struct em_perf_state *ps;
 	int i;
-
-	lockdep_assert(rcu_read_lock_any_held());
 
 	if (!sum_util)
 		return 0;
@@ -267,9 +293,8 @@ static inline unsigned long em_cpu_energy(struct em_perf_domain *pd,
 	 * Find the lowest performance state of the Energy Model above the
 	 * requested performance.
 	 */
-	em_table = rcu_dereference_all(pd->em_table);
-	i = em_pd_get_efficient_state(em_table->state, pd, max_util);
-	ps = &em_table->state[i];
+	i = em_pd_get_efficient_state(table, pd, max_util);
+	ps = &table[i];
 
 	/*
 	 * The performance (capacity) of a CPU in the domain at the performance
@@ -375,7 +400,13 @@ static inline struct em_perf_domain *em_pd_get(struct device *dev)
 {
 	return NULL;
 }
+static inline struct em_perf_state *
+em_perf_state_from_pd_all(struct em_perf_domain *pd)
+{
+	return NULL;
+}
 static inline unsigned long em_cpu_energy(struct em_perf_domain *pd,
+			struct em_perf_state *table,
 			unsigned long max_util, unsigned long sum_util,
 			unsigned long allowed_cpu_cap)
 {
