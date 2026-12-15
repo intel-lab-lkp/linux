@@ -6533,7 +6533,8 @@ specified via KVM_CREATE_GUEST_MEMFD.  Currently defined flags:
 When the KVM MMU performs a PFN lookup to service a guest fault, the fault will
 always be consumed from guest_memfd, regardless of whether it is a shared or a
 private fault (unless in-place conversion is disabled and the backing
-guest_memfd does not have the GUEST_MEMFD_FLAG_MMAP flag set).
+guest_memfd does not have the GUEST_MEMFD_FLAG_MMAP flag set or if the
+kvm.gmem_2MB_private_mem_from_buddy_for_testing is on).
 
 See KVM_SET_USER_MEMORY_REGION2 for additional details.
 

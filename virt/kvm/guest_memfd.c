@@ -1127,7 +1127,8 @@ int kvm_gmem_prepare_memory_region(struct kvm *kvm, struct kvm_memory_slot *slot
 	 */
 	slot->gmem.file = file;
 	slot->gmem.pgoff = offset >> PAGE_SHIFT;
-	if (gmem_in_place_conversion || kvm_gmem_supports_mmap(inode))
+	if ((gmem_in_place_conversion && !gmem_huge_private_mem_from_buddy) ||
+	    kvm_gmem_supports_mmap(inode))
 		slot->flags |= KVM_MEMSLOT_GMEM_ONLY;
 
 	/*
