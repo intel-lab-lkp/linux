@@ -219,11 +219,15 @@ static u32 __trace_ip_proto_seq(struct iphdr *iph)
 }
 #endif /*TRACEPOINTS_ENABLED*/
 
+/* The 64-bit ESP sequence number of an input skb. The upper half is the
+ * copy xfrm_input() keeps in XFRM_MODE_SKB_CB(): by the time the mode's input
+ * runs, XFRM_SKB_CB()'s seq.input.hi has been overwritten by ->protocol.
+ */
 static u64 __esp_seq(struct sk_buff *skb)
 {
 	u64 seq = ntohl(XFRM_SKB_CB(skb)->seq.input.low);
 
-	return seq | (u64)ntohl(XFRM_SKB_CB(skb)->seq.input.hi) << 32;
+	return seq | (u64)ntohl(XFRM_MODE_SKB_CB(skb)->seq_hi) << 32;
 }
 
 /* ======================= */
