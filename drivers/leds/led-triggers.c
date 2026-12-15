@@ -245,6 +245,10 @@ static int __led_trigger_set(struct led_classdev *led_cdev, struct led_trigger *
 	const char *name;
 	int ret;
 
+	/* A trigger attached while unregistering could outlive the LED. */
+	if (trig && (led_cdev->flags & LED_UNREGISTERING))
+		return -ENODEV;
+
 	if (!led_cdev->trigger && !trig)
 		return 0;
 
@@ -374,6 +378,10 @@ EXPORT_SYMBOL_GPL(led_trigger_remove_hw_control);
 static bool led_match_default_trigger(struct led_classdev *led_cdev,
 				      struct led_trigger *trig)
 {
+	/* Set no LED_INIT_DEFAULT_TRIGGER that no activate() will consume. */
+	if (led_cdev->flags & LED_UNREGISTERING)
+		return false;
+
 	if (!strcmp(led_cdev->default_trigger, trig->name) &&
 	    trigger_relevant(led_cdev, trig)) {
 		led_cdev->flags |= LED_INIT_DEFAULT_TRIGGER;
