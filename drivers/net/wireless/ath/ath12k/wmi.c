@@ -579,7 +579,9 @@ ath12k_pull_mac_phy_cap_svc_ready_ext(struct ath12k_wmi_pdev *wmi_handle,
 			cap_band->he_cap_phy_info[i] =
 				le32_to_cpu(mac_caps->he_cap_phy_info_2g[i]);
 
-		cap_band->he_ppet.numss_m1 = le32_to_cpu(mac_caps->he_ppet2g.numss_m1);
+		cap_band->he_ppet.numss_m1 =
+			min_t(u32, le32_to_cpu(mac_caps->he_ppet2g.numss_m1),
+			      WMI_MAX_NUM_SS - 1);
 		cap_band->he_ppet.ru_bit_mask = le32_to_cpu(mac_caps->he_ppet2g.ru_info);
 
 		for (i = 0; i < WMI_MAX_NUM_SS; i++)
@@ -600,7 +602,9 @@ ath12k_pull_mac_phy_cap_svc_ready_ext(struct ath12k_wmi_pdev *wmi_handle,
 			cap_band->he_cap_phy_info[i] =
 				le32_to_cpu(mac_caps->he_cap_phy_info_5g[i]);
 
-		cap_band->he_ppet.numss_m1 = le32_to_cpu(mac_caps->he_ppet5g.numss_m1);
+		cap_band->he_ppet.numss_m1 =
+			min_t(u32, le32_to_cpu(mac_caps->he_ppet5g.numss_m1),
+			      WMI_MAX_NUM_SS - 1);
 		cap_band->he_ppet.ru_bit_mask = le32_to_cpu(mac_caps->he_ppet5g.ru_info);
 
 		for (i = 0; i < WMI_MAX_NUM_SS; i++)
@@ -618,7 +622,9 @@ ath12k_pull_mac_phy_cap_svc_ready_ext(struct ath12k_wmi_pdev *wmi_handle,
 			cap_band->he_cap_phy_info[i] =
 				le32_to_cpu(mac_caps->he_cap_phy_info_5g[i]);
 
-		cap_band->he_ppet.numss_m1 = le32_to_cpu(mac_caps->he_ppet5g.numss_m1);
+		cap_band->he_ppet.numss_m1 =
+			min_t(u32, le32_to_cpu(mac_caps->he_ppet5g.numss_m1),
+			      WMI_MAX_NUM_SS - 1);
 		cap_band->he_ppet.ru_bit_mask = le32_to_cpu(mac_caps->he_ppet5g.ru_info);
 
 		for (i = 0; i < WMI_MAX_NUM_SS; i++)
@@ -5429,7 +5435,8 @@ static void ath12k_wmi_eht_caps_parse(struct ath12k_pdev *pdev, u32 band,
 		cap_band->eht_mcs_320 = le32_to_cpu(supp_mcs[3]);
 	}
 
-	cap_band->eht_ppet.numss_m1 = le32_to_cpu(ppet->numss_m1);
+	cap_band->eht_ppet.numss_m1 = min_t(u32, le32_to_cpu(ppet->numss_m1),
+					    WMI_MAX_NUM_SS - 1);
 	cap_band->eht_ppet.ru_bit_mask = le32_to_cpu(ppet->ru_info);
 	for (i = 0; i < WMI_MAX_NUM_SS; i++)
 		cap_band->eht_ppet.ppet16_ppet8_ru3_ru0[i] =
