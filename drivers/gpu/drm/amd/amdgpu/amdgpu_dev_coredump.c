@@ -253,20 +253,202 @@ static bool amdgpu_devcoredump_can_read_vram(struct amdgpu_device *adev)
 	       !amdgpu_ras_is_err_state(adev, AMDGPU_RAS_BLOCK__ANY);
 }
 
+/*
+ * Each dword takes 11 bytes in the dump, so no more of the IBs than this fits
+ * in it.
+ */
+#define AMDGPU_DEVCOREDUMP_IBS_MAX_BYTES (AMDGPU_CORE_DUMP_SIZE_MAX / 11 * 4)
+
+/* An IB of the hung job, as read by amdgpu_devcoredump_print_ibs(). */
+struct amdgpu_devcoredump_ib {
+	u32			*content;
+	/* The BO holding the IB if it is in VRAM, read separately. */
+	struct amdgpu_bo	*vram_bo;
+	u64			offset;
+	bool			valid;
+};
+
+/*
+ * Trylock the reservation of the BO of an IB, unless it is the root PD's,
+ * which always valid BOs share. *@resv is what the caller has to unlock.
+ */
+static bool amdgpu_devcoredump_trylock_bo(struct amdgpu_bo *abo,
+					  struct dma_resv *root_resv,
+					  struct dma_resv **resv)
+{
+	*resv = NULL;
+	if (abo->tbo.base.resv == root_resv)
+		return true;
+
+	if (!dma_resv_trylock(abo->tbo.base.resv))
+		return false;
+
+	*resv = abo->tbo.base.resv;
+	return true;
+}
+
+static bool amdgpu_devcoredump_alloc_ib(struct amdgpu_devcoredump_ib *ib,
+					u64 size, u64 *budget)
+{
+	if (size > *budget)
+		return false;
+
+	/* amdgpu_device_mm_access() can fail without telling us. */
+	ib->content = kvzalloc(size, GFP_KERNEL);
+	if (!ib->content)
+		return false;
+
+	*budget -= size;
+	return true;
+}
+
+/*
+ * Tell whether a reset lost the VRAM of @bo_adev since the hang. The IBs can
+ * be in the VRAM of another device in the XGMI hive, which can lose its VRAM
+ * in a reset while this one keeps it.
+ */
+static bool
+amdgpu_devcoredump_vram_lost(struct amdgpu_coredump_info *coredump,
+			     struct amdgpu_device *bo_adev)
+{
+	if (bo_adev == coredump->adev)
+		return atomic_read(&bo_adev->vram_lost_counter) !=
+		       coredump->vram_lost_counter;
+
+	for (u32 i = 0; i < coredump->num_peers; i++) {
+		if (coredump->peers[i].adev == bo_adev)
+			return atomic_read(&bo_adev->vram_lost_counter) !=
+			       coredump->peers[i].vram_lost_counter;
+	}
+
+	/*
+	 * Not recorded when the hang was detected, because allocating the
+	 * peers failed. Assume the VRAM was lost.
+	 */
+	return true;
+}
+
+/* Read the IBs in VRAM into the buffers amdgpu_devcoredump_print_ibs() set up. */
+static void
+amdgpu_devcoredump_read_vram_ibs(struct amdgpu_coredump_info *coredump,
+				 struct amdgpu_devcoredump_ib *ibs,
+				 struct dma_resv *root_resv)
+{
+	struct amdgpu_reset_domain *reset_domain = coredump->adev->reset_domain;
+
+	/*
+	 * This worker is only queued once the recovery from the hang is done,
+	 * so this only fails if another reset has started since. Don't wait
+	 * for it, for the same reason the reservations are only trylocked.
+	 *
+	 * Nothing here may allocate memory, since reclaim can wait for a
+	 * reset through the MMU notifiers.
+	 */
+	if (!down_read_trylock(&reset_domain->sem))
+		return;
+
+	for (int i = 0; i < coredump->num_ibs; i++) {
+		struct amdgpu_devcoredump_ib *ib = &ibs[i];
+		u64 size = (u64)coredump->ibs[i].ib_size_dw * 4;
+		struct amdgpu_bo *abo = ib->vram_bo;
+		struct amdgpu_res_cursor cursor;
+		struct amdgpu_device *bo_adev;
+		struct dma_resv *resv;
+		bool aborted = false;
+		u32 off = 0;
+		int idx;
+
+		if (!abo)
+			continue;
+
+		bo_adev = amdgpu_ttm_adev(abo->tbo.bdev);
+
+		/*
+		 * The devices of an XGMI hive share the reset domain, except
+		 * SR-IOV VFs, whose resets the lock taken here doesn't cover.
+		 */
+		if (bo_adev->reset_domain != reset_domain)
+			continue;
+
+		/* The IB is gone if a reset lost the VRAM since the hang. */
+		if (!amdgpu_devcoredump_can_read_vram(bo_adev) ||
+		    amdgpu_devcoredump_vram_lost(coredump, bo_adev))
+			continue;
+
+		if (!amdgpu_devcoredump_trylock_bo(abo, root_resv, &resv))
+			continue;
+
+		/* The BO was unlocked since it was found in VRAM. */
+		if (!abo->tbo.resource ||
+		    abo->tbo.resource->mem_type != TTM_PL_VRAM)
+			goto unlock_bo;
+
+		/* The aperture path doesn't check for unplug itself. */
+		if (!drm_dev_enter(adev_to_drm(bo_adev), &idx))
+			goto unlock_bo;
+
+		/*
+		 * Nothing keeps the device awake once the recovery is done, and
+		 * VRAM is evicted before runtime suspend. The PM core disables
+		 * runtime PM during system suspend, when the device can be
+		 * powered down as well.
+		 */
+		if (pm_runtime_get_if_active(bo_adev->dev) <= 0)
+			goto exit;
+
+		amdgpu_res_first(abo->tbo.resource, ib->offset, size, &cursor);
+		while (cursor.remaining) {
+			/*
+			 * The MM_INDEX/MM_DATA fallback for CPU invisible VRAM
+			 * keeps interrupts disabled for the whole call, so read
+			 * 4 KiB at a time.
+			 */
+			u64 len = min_t(u64, cursor.size, SZ_4K);
+
+			/*
+			 * Reading a large IB through MM_DATA is slow. Don't
+			 * hold up a reset that is waiting for the lock.
+			 */
+			if (amdgpu_reset_pending(reset_domain)) {
+				aborted = true;
+				break;
+			}
+
+			amdgpu_devcoredump_read_vram(bo_adev, cursor.start,
+						     &ib->content[off], len);
+			off += len / 4;
+			amdgpu_res_next(&cursor, len);
+			cond_resched();
+		}
+		ib->valid = !aborted;
+
+		pm_runtime_put_autosuspend(bo_adev->dev);
+exit:
+		drm_dev_exit(idx);
+unlock_bo:
+		if (resv)
+			dma_resv_unlock(resv);
+		if (aborted)
+			break;
+	}
+
+	up_read(&reset_domain->sem);
+}
+
 static void
 amdgpu_devcoredump_print_ibs(struct drm_printer *p,
 			     struct amdgpu_coredump_info *coredump,
 			     bool sizing_pass)
 {
+	u64 budget = AMDGPU_DEVCOREDUMP_IBS_MAX_BYTES;
 	struct amdgpu_device *adev = coredump->adev;
+	struct amdgpu_devcoredump_ib *ibs;
 	struct amdgpu_bo_va_mapping *mapping;
 	struct dma_resv *root_resv;
 	struct amdgpu_bo *abo;
 	struct amdgpu_vm *vm;
-	u32 *ib_content;
 	u64 va_start, offset;
 	u8 *kptr;
-	u32 off;
 	int r;
 
 	/*
@@ -286,6 +468,11 @@ amdgpu_devcoredump_print_ibs(struct drm_printer *p,
 		return;
 	}
 
+	/* Without the array, still print the headers. */
+	ibs = kvcalloc(coredump->num_ibs, sizeof(*ibs), GFP_KERNEL);
+	if (!ibs)
+		goto print;
+
 	/*
 	 * Only trylock the reservations. amdgpu_pci_remove() flushes this
 	 * worker with the device lock held, so waiting here for a reservation
@@ -295,29 +482,27 @@ amdgpu_devcoredump_print_ibs(struct drm_printer *p,
 	 */
 	vm = amdgpu_vm_trylock_by_pasid(adev, coredump->pasid);
 	if (IS_ERR(vm))
-		return;
+		goto print;
 	root_resv = vm->root.bo->tbo.base.resv;
 
+	/*
+	 * Copy the IBs that aren't in VRAM, and allocate the buffers for those
+	 * that are, which are read afterwards with the reset domain locked.
+	 */
 	for (int i = 0; i < coredump->num_ibs; i++) {
+		struct amdgpu_devcoredump_ib *ib = &ibs[i];
 		u64 size = (u64)coredump->ibs[i].ib_size_dw * 4;
-		struct dma_resv *resv = NULL;
-		bool emit_content = false;
-
-		/* amdgpu_device_mm_access() can fail without telling us. */
-		ib_content = kvcalloc(coredump->ibs[i].ib_size_dw, 4,
-				      GFP_KERNEL);
-		if (!ib_content)
-			continue;
+		struct dma_resv *resv;
 
 		va_start = coredump->ibs[i].gpu_addr & AMDGPU_GMC_HOLE_MASK;
 		mapping = amdgpu_vm_bo_lookup_mapping(vm, va_start);
 		abo = amdgpu_devcoredump_mapping_bo(mapping);
 		if (!abo)
-			goto output_ib_content;
+			continue;
 
 		if (va_start + size >
 		    (mapping->last + 1) * AMDGPU_GPU_PAGE_SIZE)
-			goto output_ib_content;
+			continue;
 
 		offset = va_start - mapping->start * AMDGPU_GPU_PAGE_SIZE +
 			 mapping->offset;
@@ -327,14 +512,10 @@ amdgpu_devcoredump_print_ibs(struct drm_printer *p,
 		 * aligned, which the VRAM access helpers refuse to read.
 		 */
 		if (!IS_ALIGNED(offset, 4))
-			goto output_ib_content;
+			continue;
 
-		/* Always valid BOs share the root PD's reservation. */
-		if (abo->tbo.base.resv != root_resv) {
-			if (!dma_resv_trylock(abo->tbo.base.resv))
-				goto output_ib_content;
-			resv = abo->tbo.base.resv;
-		}
+		if (!amdgpu_devcoredump_trylock_bo(abo, root_resv, &resv))
+			continue;
 
 		if (!abo->tbo.resource)
 			goto unlock_bo;
@@ -347,48 +528,21 @@ amdgpu_devcoredump_print_ibs(struct drm_printer *p,
 			 */
 			struct amdgpu_device *bo_adev =
 				amdgpu_ttm_adev(abo->tbo.bdev);
-			struct amdgpu_res_cursor cursor;
-			int idx, pm;
-
-			if (!amdgpu_devcoredump_can_read_vram(bo_adev))
-				break;
-
-			/* The aperture path doesn't check for unplug itself. */
-			if (!drm_dev_enter(adev_to_drm(bo_adev), &idx))
-				break;
 
 			/*
-			 * Nothing keeps the device awake once the recovery is
-			 * done, and VRAM is evicted before runtime suspend.
-			 * The PM core disables runtime PM during system suspend,
-			 * when the device can be powered down as well.
+			 * Don't allocate a buffer for an IB that can't be
+			 * read. This is checked again with the reset domain
+			 * locked.
 			 */
-			pm = pm_runtime_get_if_active(bo_adev->dev);
-			if (pm <= 0) {
-				drm_dev_exit(idx);
+			if (!amdgpu_devcoredump_can_read_vram(bo_adev) ||
+			    amdgpu_devcoredump_vram_lost(coredump, bo_adev) ||
+			    bo_adev->reset_domain != adev->reset_domain)
 				break;
-			}
 
-			off = 0;
-			amdgpu_res_first(abo->tbo.resource, offset, size,
-					 &cursor);
-			while (cursor.remaining) {
-				/*
-				 * The MM_INDEX/MM_DATA fallback for CPU invisible
-				 * VRAM keeps interrupts disabled for the whole
-				 * call, so read 4 KiB at a time.
-				 */
-				u64 len = min_t(u64, cursor.size, SZ_4K);
-
-				amdgpu_devcoredump_read_vram(bo_adev, cursor.start,
-							     &ib_content[off], len);
-				off += len / 4;
-				amdgpu_res_next(&cursor, len);
-				cond_resched();
-			}
-			pm_runtime_put_autosuspend(bo_adev->dev);
-			drm_dev_exit(idx);
-			emit_content = true;
+			if (!amdgpu_devcoredump_alloc_ib(ib, size, &budget))
+				break;
+			ib->vram_bo = abo;
+			ib->offset = offset;
 			break;
 		}
 		case TTM_PL_SYSTEM:
@@ -402,6 +556,9 @@ amdgpu_devcoredump_print_ibs(struct drm_printer *p,
 			unsigned long first = offset >> PAGE_SHIFT;
 			bool is_iomem;
 
+			if (!amdgpu_devcoredump_alloc_ib(ib, size, &budget))
+				break;
+
 			/*
 			 * Map only the pages backing the IB, into a local map
 			 * object so a kernel mapping held in abo->kmap is left
@@ -413,10 +570,10 @@ amdgpu_devcoredump_print_ibs(struct drm_printer *p,
 				break;
 
 			kptr = ttm_kmap_obj_virtual(&map, &is_iomem);
-			memcpy(ib_content, kptr + offset_in_page(offset), size);
+			memcpy(ib->content, kptr + offset_in_page(offset), size);
 
 			ttm_bo_kunmap(&map);
-			emit_content = true;
+			ib->valid = true;
 			break;
 		}
 		default:
@@ -430,17 +587,27 @@ amdgpu_devcoredump_print_ibs(struct drm_printer *p,
 unlock_bo:
 		if (resv)
 			dma_resv_unlock(resv);
-output_ib_content:
-		drm_printf(p, "\nIB #%d 0x%llx %d dw\n", i,
-			   coredump->ibs[i].gpu_addr, coredump->ibs[i].ib_size_dw);
-		if (emit_content) {
-			for (int j = 0; j < coredump->ibs[i].ib_size_dw; j++)
-				drm_printf(p, "0x%08x\n", ib_content[j]);
-		}
-		kvfree(ib_content);
 	}
 
+	amdgpu_devcoredump_read_vram_ibs(coredump, ibs, root_resv);
 	dma_resv_unlock(root_resv);
+
+print:
+	for (int i = 0; i < coredump->num_ibs; i++) {
+		drm_printf(p, "\nIB #%d 0x%llx %d dw\n", i,
+			   coredump->ibs[i].gpu_addr, coredump->ibs[i].ib_size_dw);
+		if (ibs && ibs[i].valid) {
+			for (int j = 0; j < coredump->ibs[i].ib_size_dw; j++)
+				drm_printf(p, "0x%08x\n", ibs[i].content[j]);
+		}
+	}
+
+	if (!ibs)
+		return;
+
+	for (int i = 0; i < coredump->num_ibs; i++)
+		kvfree(ibs[i].content);
+	kvfree(ibs);
 }
 
 static ssize_t
@@ -618,6 +785,7 @@ static void amdgpu_devcoredump_free(void *data)
 	for (i = 0; i < coredump->num_rings; i++)
 		kvfree(coredump->rings[i].ring_dw);
 	kvfree(coredump->rings);
+	kvfree(coredump->peers);
 	kvfree(data);
 }
 
@@ -655,6 +823,46 @@ static void amdgpu_devcoredump_deferred_work(struct work_struct *work)
 		      amdgpu_devcoredump_read, amdgpu_devcoredump_free);
 }
 
+/*
+ * Record the VRAM lost counters, so that the worker can tell whether a reset
+ * lost the VRAM holding an IB since the hang.
+ */
+static void amdgpu_coredump_save_vram_lost(struct amdgpu_device *adev,
+					   struct amdgpu_coredump_info *coredump)
+{
+	struct amdgpu_hive_info *hive = adev->hive;
+	struct amdgpu_device *tmp_adev;
+	u32 i = 0;
+
+	coredump->vram_lost_counter = atomic_read(&adev->vram_lost_counter);
+
+	if (!hive || adev->gmc.xgmi.num_physical_nodes <= 1)
+		return;
+
+	/*
+	 * The callers hold the hive lock, which keeps the device list stable.
+	 * Count it rather than trust number_devices, which a device being
+	 * removed only decrements after leaving the list.
+	 */
+	lockdep_assert_held(&hive->hive_lock);
+
+	coredump->peers = kvcalloc(list_count_nodes(&hive->device_list),
+				   sizeof(*coredump->peers), GFP_NOWAIT);
+	if (!coredump->peers)
+		return;
+
+	list_for_each_entry(tmp_adev, &hive->device_list, gmc.xgmi.head) {
+		if (tmp_adev == adev)
+			continue;
+
+		coredump->peers[i].adev = tmp_adev;
+		coredump->peers[i].vram_lost_counter =
+			atomic_read(&tmp_adev->vram_lost_counter);
+		i++;
+	}
+	coredump->num_peers = i;
+}
+
 void amdgpu_coredump(struct amdgpu_device *adev, bool skip_vram_check,
 		     bool vram_lost, struct amdgpu_job *job)
 {
@@ -690,6 +898,7 @@ void amdgpu_coredump(struct amdgpu_device *adev, bool skip_vram_check,
 
 	coredump->skip_vram_check = skip_vram_check;
 	coredump->reset_vram_lost = vram_lost;
+	amdgpu_coredump_save_vram_lost(adev, coredump);
 
 	if (job && job->pasid) {
 		struct amdgpu_task_info *ti;
