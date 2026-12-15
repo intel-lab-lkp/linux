@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# TUXEDO TUXI PLATFORM DRIVERS
+#
+
+config TUXEDO_NBXX_ACPI_TUXI
+	tristate "TUXEDO TUXI ACPI HWMON Driver"
+	depends on ACPI
+	depends on HWMON
+	help
+	  This driver implements the TUXI ACPI interface found on
+	  some TUXEDO notebooks and exposes fan control to
+	  userspace via HWMON.
+
+	  When compiled as a module it will be called tuxedo_nbxx_acpi_tuxi.
