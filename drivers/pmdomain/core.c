@@ -1511,6 +1511,11 @@ late_initcall_sync(genpd_power_off_unused);
  * Check if the given PM domain can be powered off (during system suspend or
  * hibernation) and do that if so.  Also, in that case propagate to its parents.
  *
+ * If a device of the domain, or of a domain below it, is suspended in retention
+ * (dev_pm_genpd_suspend_retention()), the domain may only enter a retention
+ * state: a power-off state can't be entered while a device below it still has
+ * its power.
+ *
  * This function is only called in "noirq" and "syscore" stages of system power
  * transitions. The "noirq" callbacks may be executed asynchronously, thus in
  * these cases the lock must be held.
@@ -1518,7 +1523,9 @@ late_initcall_sync(genpd_power_off_unused);
 static void genpd_sync_power_off(struct generic_pm_domain *genpd, bool use_lock,
 				 unsigned int depth)
 {
+	bool retention = genpd->retention_count > 0;
 	struct gpd_link *link;
+	int state_idx;
 
 	if (!genpd_status_on_unlocked(genpd) || genpd_is_always_on(genpd))
 		return;
@@ -1527,11 +1534,16 @@ static void genpd_sync_power_off(struct generic_pm_domain *genpd, bool use_lock,
 	    || atomic_read(&genpd->sd_count) > 0)
 		return;
 
-	/* Check that the children are in their deepest (powered-off) state. */
+	/*
+	 * Check that the children are in their deepest state, and whether any
+	 * has a device in retention below it.
+	 */
 	list_for_each_entry(link, &genpd->parent_links, parent_node) {
 		struct generic_pm_domain *child = link->child;
 		if (child->state_idx < child->state_count - 1)
 			return;
+		if (child->retention_below)
+			retention = true;
 	}
 
 	if (genpd->gov && genpd->gov->system_power_down_ok) {
@@ -1540,6 +1552,20 @@ static void genpd_sync_power_off(struct generic_pm_domain *genpd, bool use_lock,
 	} else {
 		/* Default to the deepest state. */
 		genpd->state_idx = genpd->state_count - 1;
+	}
+
+	/*
+	 * Above a device in retention, use the deepest retention state that is
+	 * no deeper than the selected one, or stay on if there is none.
+	 */
+	if (retention) {
+		for (state_idx = genpd->state_idx; state_idx >= 0; state_idx--)
+			if (genpd->states[state_idx].flags &
+			    GENPD_STATE_FLAG_RETENTION)
+				break;
+		if (state_idx < 0)
+			return;
+		genpd->state_idx = state_idx;
 	}
 
 	if (_genpd_power_off(genpd, false)) {
@@ -1557,6 +1583,7 @@ static void genpd_sync_power_off(struct generic_pm_domain *genpd, bool use_lock,
 	}
 
 	genpd->status = GENPD_STATE_OFF;
+	genpd->retention_below = retention;
 
 	list_for_each_entry(link, &genpd->child_links, child_node) {
 		genpd_sd_counter_dec(link->parent);
@@ -1603,6 +1630,7 @@ static void genpd_sync_power_on(struct generic_pm_domain *genpd, bool use_lock,
 
 	_genpd_power_on(genpd, false);
 	genpd->status = GENPD_STATE_ON;
+	genpd->retention_below = false;
 }
 
 /**
@@ -1848,8 +1876,10 @@ static void genpd_complete(struct device *dev)
 	genpd_unlock(genpd);
 }
 
-static void genpd_switch_state(struct device *dev, bool suspend)
+static void genpd_switch_state(struct device *dev, bool suspend,
+			       bool retention)
 {
+	struct generic_pm_domain_data *gpd_data;
 	struct generic_pm_domain *genpd;
 	bool use_lock;
 
@@ -1857,6 +1887,7 @@ static void genpd_switch_state(struct device *dev, bool suspend)
 	if (!genpd)
 		return;
 
+	gpd_data = dev_gpd_data(dev);
 	use_lock = genpd_is_irq_safe(genpd);
 
 	if (use_lock)
@@ -1864,10 +1895,18 @@ static void genpd_switch_state(struct device *dev, bool suspend)
 
 	if (suspend) {
 		genpd->suspended_count++;
+		if (retention) {
+			gpd_data->suspended_retention = true;
+			genpd->retention_count++;
+		}
 		genpd_sync_power_off(genpd, use_lock, 0);
 	} else {
 		genpd_sync_power_on(genpd, use_lock, 0);
 		genpd->suspended_count--;
+		if (gpd_data->suspended_retention) {
+			gpd_data->suspended_retention = false;
+			genpd->retention_count--;
+		}
 	}
 
 	if (use_lock)
@@ -1885,9 +1924,26 @@ static void genpd_switch_state(struct device *dev, bool suspend)
  */
 void dev_pm_genpd_suspend(struct device *dev)
 {
-	genpd_switch_state(dev, true);
+	genpd_switch_state(dev, true, false);
 }
 EXPORT_SYMBOL_GPL(dev_pm_genpd_suspend);
+
+/**
+ * dev_pm_genpd_suspend_retention - Synchronously try to suspend the genpd for
+ *				    @dev, which keeps its power
+ * @dev: The device that is attached to the genpd, that can be suspended.
+ *
+ * Like dev_pm_genpd_suspend(), for a device that enters a retention state: it
+ * is idle but keeps its power and context, as a CPU in a retention idle state
+ * during suspend-to-idle. Until the device is resumed, its genpd, and through
+ * it the genpd's parents, may then only enter a state flagged with
+ * GENPD_STATE_FLAG_RETENTION.
+ */
+void dev_pm_genpd_suspend_retention(struct device *dev)
+{
+	genpd_switch_state(dev, true, true);
+}
+EXPORT_SYMBOL_GPL(dev_pm_genpd_suspend_retention);
 
 /**
  * dev_pm_genpd_resume - Synchronously try to resume the genpd for @dev
@@ -1899,7 +1955,7 @@ EXPORT_SYMBOL_GPL(dev_pm_genpd_suspend);
  */
 void dev_pm_genpd_resume(struct device *dev)
 {
-	genpd_switch_state(dev, false);
+	genpd_switch_state(dev, false, false);
 }
 EXPORT_SYMBOL_GPL(dev_pm_genpd_resume);
 

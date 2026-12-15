@@ -183,8 +183,20 @@ struct genpd_governor_data {
 	bool cached_power_down_state_idx;
 };
 
+/*
+ * Flags for a genpd_power_state:
+ *
+ * GENPD_STATE_FLAG_RETENTION:	The domain keeps its power and context in this
+ *				state: it may be entered while a device below
+ *				it is only in retention. States without the
+ *				flag are power-off states, which need the
+ *				devices below them off.
+ */
+#define GENPD_STATE_FLAG_RETENTION	(1U << 0)
+
 struct genpd_power_state {
 	const char *name;
+	unsigned int flags;
 	s64 power_off_latency_ns;
 	s64 power_on_latency_ns;
 	s64 residency_ns;
@@ -219,6 +231,8 @@ struct generic_pm_domain {
 	unsigned int device_count;	/* Number of devices */
 	unsigned int device_id;		/* unique device id */
 	unsigned int suspended_count;	/* System suspend device counter */
+	unsigned int retention_count;	/* Of those, suspended in retention */
+	bool retention_below;		/* Off, with a device in retention below */
 	unsigned int prepared_count;	/* Suspend counter of prepared devices */
 	unsigned int performance_state;	/* Aggregated max performance state */
 	cpumask_var_t cpus;		/* A cpumask of the attached CPUs */
@@ -304,6 +318,7 @@ struct generic_pm_domain_data {
 	unsigned int opp_token;
 	bool hw_mode;
 	bool rpm_always_on;
+	bool suspended_retention;
 	void *data;
 };
 
@@ -443,9 +458,11 @@ static inline bool dev_pm_genpd_is_on(struct device *dev)
 
 #ifdef CONFIG_PM_GENERIC_DOMAINS_SLEEP
 void dev_pm_genpd_suspend(struct device *dev);
+void dev_pm_genpd_suspend_retention(struct device *dev);
 void dev_pm_genpd_resume(struct device *dev);
 #else
 static inline void dev_pm_genpd_suspend(struct device *dev) {}
+static inline void dev_pm_genpd_suspend_retention(struct device *dev) {}
 static inline void dev_pm_genpd_resume(struct device *dev) {}
 #endif
 
