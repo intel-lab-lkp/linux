@@ -3754,6 +3754,8 @@ static void cpuset_css_killed(struct cgroup_subsys_state *css)
 	/* Reset valid partition back to member */
 	if (is_partition_valid(cs))
 		update_prstate(cs, PRS_MEMBER);
+
+	set_bit(CS_DYING, &cs->flags);
 	cpuset_update_sd_hk_unlock();
 }
 
@@ -3996,6 +3998,9 @@ static void cpuset_hotplug_update_tasks(struct cpuset *cs, struct tmpmasks *tmp)
 	struct cpuset *parent;
 
 	wait_attach_done_lock();
+	if (!is_cpuset_online(cs))
+		goto unlock;
+
 	parent = parent_cs(cs);
 	compute_effective_cpumask(&new_cpus, cs, parent);
 	compute_effective_nodemask(&new_mems, cs, parent);
