@@ -645,7 +645,14 @@ static int rz_mtu3_action_read(struct counter_device *counter,
 	*action = COUNTER_SYNAPSE_ACTION_NONE;
 
 	if (count->id != RZ_MTU3_16_BIT_MTU1_CH) {
+		ret = pm_runtime_resume_and_get(counter->parent);
+		if (ret) {
+			mutex_unlock(&priv->lock);
+			return ret;
+		}
+
 		tmdr = rz_mtu3_shared_reg_read(priv->ch, RZ_MTU3_TMDR3);
+		pm_runtime_put(counter->parent);
 		mtclkc_mtclkd = test_bit(RZ_MTU3_TMDR3_PHCKSEL, &tmdr);
 		if ((mtclkc_mtclkd && is_signal_ab) ||
 		    (!mtclkc_mtclkd && !is_signal_ab)) {
