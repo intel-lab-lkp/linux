@@ -236,8 +236,8 @@ static void cleanup(void)
 /* race_async_fetch sets IOSQE_ASYNC on the io commands */
 static int io_cmd_sqe_flags;
 
-static void queue_io_cmd(struct io_uring *ring, __u32 op, int q, int tag,
-			 int res)
+static struct io_uring_sqe *
+queue_io_cmd(struct io_uring *ring, __u32 op, int q, int tag, int res)
 {
 	struct io_uring_sqe *sqe = get_sqe(ring);
 	struct ublksrv_io_cmd *cmd = (struct ublksrv_io_cmd *)sqe->cmd;
@@ -252,6 +252,7 @@ static void queue_io_cmd(struct io_uring *ring, __u32 op, int q, int tag,
 	cmd->result = res;
 	cmd->addr = (__u64)(uintptr_t)bufs[q][tag];
 	io_uring_sqe_set_data64(sqe, (q << 16) | tag);
+	return sqe;
 }
 
 struct async_arg {
@@ -911,6 +912,175 @@ static int test_recovery(void)
 	return ret;
 }
 
+/* Exercise late publication and a committed request retaining a buffer. */
+static int test_late_command(bool hold_buffer)
+{
+	const __u64 write_cookie = ~0ULL;
+	struct __kernel_timespec ts = { .tv_sec = 3 };
+	struct io_uring_sqe *sqe;
+	struct io_uring_cqe *cqe;
+	struct ublksrv_io_cmd *cmd;
+	struct io_uring ring, writes;
+	unsigned int aborted_tags = 0;
+	bool ring_live = true, writes_live = false;
+	void *buf = NULL;
+	char path[64];
+	int fd = -1, tag, state = -1, aborted = 0, ret = KSFT_FAIL;
+
+	if (add_dev(1, UBLK_F_QUIESCE | UBLK_F_USER_RECOVERY |
+		    UBLK_F_USER_RECOVERY_REISSUE |
+		    (hold_buffer ? UBLK_F_SUPPORT_ZERO_COPY : UBLK_F_NEED_GET_DATA)))
+		return KSFT_FAIL;
+	if (io_uring_queue_init(DEPTH + 4, &ring, 0))
+		return KSFT_FAIL;
+
+	if (hold_buffer && io_uring_register_buffers_sparse(&ring, 1))
+		goto out;
+	for (tag = 0; tag < DEPTH; tag++) {
+		sqe = queue_io_cmd(&ring, UBLK_U_IO_FETCH_REQ, 0, tag, 0);
+		if (hold_buffer) {
+			cmd = (struct ublksrv_io_cmd *)sqe->cmd;
+			cmd->addr = 0;
+		}
+	}
+	if (io_uring_submit(&ring) != DEPTH || start_dev())
+		goto out;
+
+	snprintf(path, sizeof(path), "/dev/ublkb%d", dev_id);
+	fd = open(path, O_RDWR | O_DIRECT);
+	if (fd < 0 || posix_memalign(&buf, getpagesize(), 4096))
+		goto out;
+	memset(buf, 0, 4096);
+	if (io_uring_queue_init(2, &writes, 0))
+		goto out;
+	writes_live = true;
+	sqe = get_sqe(&writes);
+	io_uring_prep_write(sqe, fd, buf, 4096, 0);
+	io_uring_sqe_set_data64(sqe, write_cookie);
+	if (io_uring_submit(&writes) != 1 ||
+	    io_uring_wait_cqe_timeout(&ring, &cqe, &ts))
+		goto out;
+	if (cqe->user_data >= DEPTH ||
+	    cqe->res != (hold_buffer ? UBLK_IO_RES_OK : UBLK_IO_RES_NEED_GET_DATA)) {
+		fprintf(stderr, "unexpected FETCH result %d\n", cqe->res);
+		io_uring_cqe_seen(&ring, cqe);
+		goto out;
+	}
+	tag = cqe->user_data;
+	io_uring_cqe_seen(&ring, cqe);
+
+	if (hold_buffer) {
+		sqe = queue_io_cmd(&ring, UBLK_U_IO_REGISTER_IO_BUF, 0, tag, 0);
+		cmd = (struct ublksrv_io_cmd *)sqe->cmd;
+		cmd->addr = 0;	/* index in the sparse buffer table */
+		if (io_uring_submit(&ring) != 1 ||
+		    io_uring_wait_cqe_timeout(&ring, &cqe, &ts))
+			goto out;
+		if (cqe->res || cqe->user_data != tag) {
+			fprintf(stderr, "buffer registration failed: %d\n", cqe->res);
+			io_uring_cqe_seen(&ring, cqe);
+			goto out;
+		}
+		io_uring_cqe_seen(&ring, cqe);
+		sqe = queue_io_cmd(&ring, UBLK_U_IO_COMMIT_AND_FETCH_REQ, 0, tag, 4096);
+		cmd = (struct ublksrv_io_cmd *)sqe->cmd;
+		cmd->addr = 0;
+		if (io_uring_submit(&ring) != 1)
+			goto out;
+		/* COMMIT has run, but the registered buffer keeps its write alive. */
+		if (io_uring_peek_cqe(&writes, &cqe) != -EAGAIN) {
+			fprintf(stderr, "write did not retain its buffer reference\n");
+			goto out;
+		}
+	}
+	/* The other tags are idle, so the control scan can finish now. */
+	if (ublk_ctrl_quiesce_dev(ctrl(), 1000))
+		goto out;
+	if (!hold_buffer) {
+		sqe = queue_io_cmd(&ring, UBLK_U_IO_NEED_GET_DATA, 0, tag, 0);
+		cmd = (struct ublksrv_io_cmd *)sqe->cmd;
+		/* No mapped buffer: ublk_start_io() must requeue the write. */
+		cmd->addr = ~0ULL;
+		if (io_uring_submit(&ring) != 1)
+			goto out;
+	}
+
+	while (aborted < DEPTH) {
+		if (io_uring_wait_cqe_timeout(&ring, &cqe, &ts)) {
+			fprintf(stderr, "%sonly %d/%d commands aborted\n",
+				hold_buffer ? "held COMMIT: " : "", aborted, DEPTH);
+			goto out;
+		}
+		if (cqe->user_data >= DEPTH || cqe->res != UBLK_IO_RES_ABORT) {
+			fprintf(stderr, "unexpected completion %llu: %d\n",
+				(unsigned long long)cqe->user_data, cqe->res);
+			io_uring_cqe_seen(&ring, cqe);
+			goto out;
+		}
+		if (aborted_tags & (1U << cqe->user_data)) {
+			fprintf(stderr, "duplicate ABORT completion\n");
+			io_uring_cqe_seen(&ring, cqe);
+			goto out;
+		}
+		aborted_tags |= 1U << cqe->user_data;
+		aborted++;
+		io_uring_cqe_seen(&ring, cqe);
+	}
+	/* Release the server ring's file references before closing /dev/ublkcN. */
+	io_uring_queue_exit(&ring);
+	ring_live = false;
+	close_cdev();
+	for (int i = 0; i < 30; i++) {
+		state = dev_state();
+		if (state == UBLK_S_DEV_QUIESCED)
+			break;
+		usleep(100000);
+	}
+	if (state != UBLK_S_DEV_QUIESCED) {
+		fprintf(stderr, "device did not quiesce after command cancellation\n");
+		goto out;
+	}
+	if (hold_buffer) {
+		if (io_uring_wait_cqe_timeout(&writes, &cqe, &ts))
+			goto out;
+		if (cqe->user_data != write_cookie || cqe->res != 4096) {
+			fprintf(stderr, "committed write failed: %d\n", cqe->res);
+			io_uring_cqe_seen(&writes, cqe);
+			goto out;
+		}
+		io_uring_cqe_seen(&writes, cqe);
+		printf("held COMMIT: %d aborts, write completed, device QUIESCED\n",
+		       aborted);
+	} else {
+		printf("late NEED_GET_DATA: %d aborts, device QUIESCED\n", aborted);
+	}
+	ret = KSFT_PASS;
+out:
+	/* A second scan is cleanup only, never part of the success condition. */
+	if (hold_buffer && ring_live)
+		io_uring_unregister_buffers(&ring);
+	ublk_ctrl_stop_dev(ctrl());
+	close_cdev();
+	if (ring_live)
+		io_uring_queue_exit(&ring);
+	if (writes_live)
+		io_uring_queue_exit(&writes);
+	if (fd >= 0)
+		close(fd);
+	free(buf);
+	return ret;
+}
+
+static int test_late_get_data(void)
+{
+	return test_late_command(false);
+}
+
+static int test_held_commit(void)
+{
+	return test_late_command(true);
+}
+
 static const struct {
 	const char *name;
 	int (*fn)(void);
@@ -924,6 +1094,8 @@ static const struct {
 	{ "race_async_fetch",	test_race_async_fetch },
 	{ "stop_attached",	test_stop_attached },
 	{ "stop_live_restart",	test_stop_live_restart },
+	{ "late_get_data",	test_late_get_data },
+	{ "held_commit",		test_held_commit },
 };
 
 int main(int argc, char **argv)
