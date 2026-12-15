@@ -996,11 +996,10 @@ static int acpi_bus_extract_wakeup_device_power_package(struct acpi_device *dev)
 	acpi_handle handle = dev->handle;
 	struct acpi_device_wakeup *wakeup = &dev->wakeup;
 	struct acpi_buffer buffer = { ACPI_ALLOCATE_BUFFER, NULL };
-	union acpi_object *package = NULL;
-	union acpi_object *element = NULL;
+	union acpi_object *element;
 	acpi_status status;
-	int err = -ENODATA;
 	int sleep_state;
+	int err;
 
 	INIT_LIST_HEAD(&wakeup->resources);
 
@@ -1009,17 +1008,17 @@ static int acpi_bus_extract_wakeup_device_power_package(struct acpi_device *dev)
 	if (ACPI_FAILURE(status)) {
 		acpi_handle_info(handle, "_PRW evaluation failed: %s\n",
 				 acpi_format_exception(status));
-		return err;
+		return -ENODATA;
 	}
 
-	package = (union acpi_object *)buffer.pointer;
+	union acpi_object *package __free(acpi_object_free) = buffer.pointer;
 
 	if (!package || package->package.count < 2)
-		goto out;
+		return -ENODATA;
 
 	element = &(package->package.elements[0]);
 	if (!element)
-		goto out;
+		return -ENODATA;
 
 	if (element->type == ACPI_TYPE_PACKAGE) {
 		union acpi_object *elem = element->package.elements;
@@ -1028,7 +1027,7 @@ static int acpi_bus_extract_wakeup_device_power_package(struct acpi_device *dev)
 		    elem[0].type != ACPI_TYPE_LOCAL_REFERENCE ||
 		    elem[0].reference.actual_type != ACPI_TYPE_DEVICE ||
 		    elem[1].type != ACPI_TYPE_INTEGER)
-			goto out;
+			return -ENODATA;
 
 		wakeup->gpe_device = elem[0].reference.handle;
 		wakeup->gpe_number = elem[1].integer.value;
@@ -1036,18 +1035,18 @@ static int acpi_bus_extract_wakeup_device_power_package(struct acpi_device *dev)
 		wakeup->gpe_device = NULL;
 		wakeup->gpe_number = element->integer.value;
 	} else {
-		goto out;
+		return -ENODATA;
 	}
 
 	element = &(package->package.elements[1]);
 	if (element->type != ACPI_TYPE_INTEGER)
-		goto out;
+		return -ENODATA;
 
 	wakeup->sleep_state = element->integer.value;
 
 	err = acpi_extract_power_resources(package, 2, &wakeup->resources);
 	if (err)
-		goto out;
+		return err;
 
 	sleep_state = acpi_power_wakeup_list_init(&wakeup->resources);
 	if (sleep_state < wakeup->sleep_state) {
@@ -1057,9 +1056,7 @@ static int acpi_bus_extract_wakeup_device_power_package(struct acpi_device *dev)
 		wakeup->sleep_state = sleep_state;
 	}
 
- out:
-	kfree(buffer.pointer);
-	return err;
+	return 0;
 }
 
 static bool acpi_wakeup_gpe_init(struct acpi_device *device)
@@ -1135,12 +1132,10 @@ static void acpi_bus_init_power_state(struct acpi_device *device, int state,
 		status = acpi_evaluate_object_typed(device->handle, pathname,
 						    NULL, &buffer, ACPI_TYPE_PACKAGE);
 		if (ACPI_SUCCESS(status)) {
-			union acpi_object *package = buffer.pointer;
+			union acpi_object *package __free(acpi_object_free) = buffer.pointer;
 
 			if (package && package->package.count)
 				acpi_extract_power_resources(package, 0, &ps->resources);
-
-			ACPI_FREE(buffer.pointer);
 		}
 	}
 
