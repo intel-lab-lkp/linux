@@ -930,6 +930,14 @@ intel_legacy_cursor_update(struct drm_plane *_plane,
 		goto slow;
 
 	/*
+	 * The fastpath rebuilds the hw state without the colorops, which
+	 * would drop the color pipeline. Take the slowpath, the color
+	 * state is then preserved by the atomic helpers.
+	 */
+	if (old_plane_state->uapi.color_pipeline)
+		goto slow;
+
+	/*
 	 * If any parameters change that may affect watermarks,
 	 * take the slowpath. Only changing fb or position should be
 	 * in the fastpath.
