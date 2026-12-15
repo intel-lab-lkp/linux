@@ -10959,8 +10959,12 @@ __perf_event_account_interrupt(struct perf_event *event, int throttle,
 
 		hwc->freq_time_stamp = now;
 
+		/*
+		 * An event which was throttled above is stopped. Tell that to
+		 * perf_adjust_period(), which would stop it and start it again.
+		 */
 		if (delta > 0 && delta < 2*TICK_NSEC)
-			perf_adjust_period(event, delta, period, true);
+			perf_adjust_period(event, delta, period, !ret);
 	}
 
 	return ret;
