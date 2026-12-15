@@ -6432,6 +6432,13 @@ static int intel_async_flip_check_hw(struct intel_atomic_state *state, struct in
 				    plane->base.base.id, plane->base.name);
 			return -EINVAL;
 		}
+
+		if (old_plane_state->force_black != new_plane_state->force_black) {
+			drm_dbg_kms(display->drm,
+				    "[PLANE:%d:%s] Force black cannot be changed in async flip\n",
+				    plane->base.base.id, plane->base.name);
+			return -EINVAL;
+		}
 	}
 
 	return 0;
@@ -7559,7 +7566,7 @@ commit_dsb_max_cmds(const struct intel_crtc_state *crtc_state)
 	 * ~4913 registers for 3DLUT
 	 * ~200 color registers * 3 HDR planes
 	 */
-	if (crtc_state->plane_color_changed)
+	if (crtc_state->need_plane_color_dsb_space)
 		return 8192;
 	else
 		return 1024;

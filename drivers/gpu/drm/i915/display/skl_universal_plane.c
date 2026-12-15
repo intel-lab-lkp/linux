@@ -925,6 +925,8 @@ icl_plane_disable_arm(struct intel_dsb *dsb,
 
 	icl_plane_disable_sel_fetch_arm(dsb, plane, crtc_state);
 
+	intel_color_plane_disable_arm(dsb, plane, crtc_state);
+
 	if (plane_has_normalizer(plane))
 		intel_de_write_dsb(display, dsb,
 				   PLANE_PIXEL_NORMALIZE(plane->pipe, plane->id), 0);
@@ -1580,7 +1582,9 @@ icl_plane_update_noarm(struct intel_dsb *dsb,
 	plane_color_ctl = plane_state->color_ctl |
 		glk_plane_color_ctl_crtc(crtc_state);
 
-	intel_color_plane_program_pipeline(dsb, plane_state);
+	if (plane_state->need_color_update ||
+	    intel_crtc_needs_modeset(crtc_state))
+		intel_color_plane_program_pipeline(dsb, plane_state);
 
 	/* The scaler will handle the output position */
 	if (plane_state->scaler_id >= 0) {
@@ -2458,6 +2462,12 @@ void icl_link_nv12_planes(struct intel_plane_state *uv_plane_state,
 	drm_WARN_ON(display->drm, !icl_is_nv12_y_plane(display, y_plane->id));
 
 	y_plane_state->ctl |= PLANE_CTL_YUV420_Y_PLANE;
+
+	y_plane_state->color_ctl &= ~(PLANE_COLOR_PRE_CSC_GAMMA_ENABLE |
+				      PLANE_COLOR_PLANE_CSC_ENABLE |
+				      PLANE_COLOR_INPUT_CSC_ENABLE |
+				      PLANE_COLOR_POST_CSC_GAMMA_MULTSEG_ENABLE);
+	y_plane_state->color_ctl |= PLANE_COLOR_PLANE_GAMMA_DISABLE;
 
 	if (icl_is_hdr_plane(display, uv_plane->id)) {
 		switch (y_plane->id) {
