@@ -1759,6 +1759,8 @@ config STM32_MDF_ADC
 	select STM32_MDF_CORE
 	select IIO_BUFFER
 	select IIO_BUFFER_HW_CONSUMER
+	select IIO_KFIFO_BUF
+	select IIO_TRIGGER
 	select IIO_BACKEND
 	help
 	  Select this option to support sigma-delta ADCs connected to the

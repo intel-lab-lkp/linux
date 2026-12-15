@@ -18,9 +18,8 @@
 #include <linux/iio/backend.h>
 #include <linux/iio/buffer.h>
 #include <linux/iio/iio.h>
+#include <linux/iio/kfifo_buf.h>
 #include <linux/iio/sysfs.h>
-#include <linux/iio/trigger_consumer.h>
-#include <linux/iio/triggered_buffer.h>
 #include <linux/int_log.h>
 #include <linux/interrupt.h>
 #include <linux/jiffies.h>
@@ -105,6 +104,7 @@ struct stm32_mdf_adc_chan {
  * @rsflt_bypass: reshape filter bypass flag
  * @synced: synchronous flag
  * @trgo: TRGO trigger flag
+ * @resume_trgo: issue TRGO after all filters have resumed
  * @interleaved: interleave flag
  */
 struct stm32_mdf_adc {
@@ -141,6 +141,7 @@ struct stm32_mdf_adc {
 	bool rsflt_bypass;
 	bool synced;
 	bool trgo;
+	bool resume_trgo;
 	bool interleaved;
 };
 
@@ -799,7 +800,7 @@ static int stm32_mdf_adc_start_conv(struct iio_dev *indio_dev)
 	if (ret < 0)
 		goto stop_filter;
 
-	if (adc->trgo) {
+	if (adc->trgo && !adc->resume_trgo) {
 		ret = stm32_mdf_core_trigger(adc->mdf);
 		if (ret < 0)
 			goto stop_filter;
@@ -821,6 +822,250 @@ static void stm32_mdf_adc_stop_conv(struct iio_dev *indio_dev)
 	stm32_mdf_adc_stop_filter(adc);
 
 	stm32_mdf_sitf_stop(adc->sitf);
+}
+
+static unsigned int stm32_mdf_adc_dma_residue(struct stm32_mdf_adc *adc)
+{
+	struct dma_tx_state state;
+	enum dma_status status;
+
+	status = dmaengine_tx_status(adc->dma_chan, adc->dma_chan->cookie, &state);
+	if (status == DMA_IN_PROGRESS) {
+		/* Residue is size in bytes from end of buffer */
+		unsigned int i = adc->buf_sz - state.residue;
+		unsigned int size;
+
+		/* Return available bytes */
+		if (i >= adc->bufi)
+			size = i - adc->bufi;
+		else
+			size = adc->buf_sz + i - adc->bufi;
+
+		return size;
+	}
+
+	return 0;
+}
+
+static void stm32_mdf_adc_dma_buffer_done(void *data)
+{
+	struct iio_dev *indio_dev = data;
+	struct stm32_mdf_adc *adc = iio_priv(indio_dev);
+	int available = stm32_mdf_adc_dma_residue(adc);
+	size_t old_pos;
+
+	dev_dbg(&indio_dev->dev, "pos = %d, available = %d\n", adc->bufi, available);
+	old_pos = adc->bufi;
+
+	while (available >= indio_dev->scan_bytes) {
+		s32 *buffer = (s32 *)&adc->rx_buf[adc->bufi];
+
+		adc->bufi += indio_dev->scan_bytes;
+		if (adc->bufi >= adc->buf_sz) {
+			if (adc->cb)
+				adc->cb(&adc->rx_buf[old_pos], adc->buf_sz - old_pos, adc->cb_priv);
+			adc->bufi = 0;
+			old_pos = 0;
+		}
+		if (adc->dev_data->type == STM32_MDF_IIO)
+			iio_push_to_buffers(indio_dev, buffer);
+		available -= indio_dev->scan_bytes;
+	}
+	if (adc->cb && adc->bufi != old_pos)
+		adc->cb(&adc->rx_buf[old_pos], adc->bufi - old_pos, adc->cb_priv);
+}
+
+static int stm32_mdf_adc_dma_start(struct iio_dev *indio_dev)
+{
+	struct stm32_mdf_adc *adc = iio_priv(indio_dev);
+	struct dma_slave_config config = {
+		.src_addr = (dma_addr_t)adc->phys_addr + MDF_DFLTDR_REG,
+		.src_addr_width = DMA_SLAVE_BUSWIDTH_4_BYTES,
+	};
+	struct dma_async_tx_descriptor *desc;
+	int ret;
+
+	if (!adc->dma_chan)
+		return -EINVAL;
+
+	if (!indio_dev->scan_bytes || !adc->buf_sz || (adc->buf_sz / 2) % indio_dev->scan_bytes)
+		return -EINVAL;
+
+	dev_dbg(&indio_dev->dev, "size=%d watermark=%d\n", adc->buf_sz, adc->buf_sz / 2);
+
+	ret = dmaengine_slave_config(adc->dma_chan, &config);
+	if (ret)
+		return ret;
+
+	/* Prepare a DMA cyclic transaction */
+	desc = dmaengine_prep_dma_cyclic(adc->dma_chan, adc->dma_buf, adc->buf_sz, adc->buf_sz / 2,
+					 DMA_DEV_TO_MEM, DMA_PREP_INTERRUPT);
+	if (!desc)
+		return -EBUSY;
+
+	desc->callback = stm32_mdf_adc_dma_buffer_done;
+	desc->callback_param = indio_dev;
+
+	ret = dma_submit_error(dmaengine_submit(desc));
+	if (ret)
+		goto err_stop_dma;
+
+	/* Issue pending DMA requests */
+	dma_async_issue_pending(adc->dma_chan);
+
+	/* Enable regular DMA transfer*/
+	ret = regmap_set_bits(adc->regmap, MDF_DFLTCR_REG, MDF_DFLTCR_DMAEN);
+	if (ret < 0)
+		goto err_stop_dma;
+
+	return 0;
+
+err_stop_dma:
+	dmaengine_terminate_sync(adc->dma_chan);
+
+	return ret;
+}
+
+static void stm32_mdf_adc_dma_stop(struct iio_dev *indio_dev)
+{
+	struct stm32_mdf_adc *adc = iio_priv(indio_dev);
+
+	if (!adc->dma_chan)
+		return;
+
+	regmap_clear_bits(adc->regmap, MDF_DFLTCR_REG, MDF_DFLTCR_DMAEN);
+
+	dmaengine_terminate_sync(adc->dma_chan);
+}
+
+static int stm32_mdf_adc_postenable(struct iio_dev *indio_dev)
+{
+	struct stm32_mdf_adc *adc = iio_priv(indio_dev);
+	int i = 0;
+	int ret;
+
+	/* Reset adc buffer index */
+	adc->bufi = 0;
+
+	while (i < indio_dev->num_channels && adc->channels[i].backend) {
+		ret = iio_backend_enable(adc->channels[i].backend);
+		if (ret < 0) {
+			while (i > 0)
+				iio_backend_disable(adc->channels[--i].backend);
+
+			return ret;
+		}
+		i++;
+	}
+
+	ret = stm32_mdf_adc_start_mdf(indio_dev);
+	if (ret < 0)
+		goto err_start;
+
+	ret = stm32_mdf_adc_filter_set_mode(adc, true);
+	if (ret)
+		goto err_dma;
+
+	ret = regmap_write(adc->regmap, MDF_DFLTISR_REG,
+			   MDF_DFLTISR_DOVRF_MASK | MDF_DFLTISR_SATF_MASK);
+	if (ret)
+		goto err_dma;
+
+	ret = regmap_set_bits(adc->regmap, MDF_DFLTIER_REG,
+			      MDF_DFLTIER_DOVRIE_MASK | MDF_DFLTIER_SATIE_MASK);
+	if (ret)
+		goto err_irq;
+
+	ret = stm32_mdf_adc_dma_start(indio_dev);
+	if (ret) {
+		dev_err(&indio_dev->dev, "Can't start DMA\n");
+		goto err_irq;
+	}
+
+	ret = stm32_mdf_adc_start_conv(indio_dev);
+	if (ret) {
+		dev_err(&indio_dev->dev, "Can't start conversion\n");
+		goto err_conv;
+	}
+
+	return 0;
+
+err_conv:
+	stm32_mdf_adc_dma_stop(indio_dev);
+err_irq:
+	regmap_clear_bits(adc->regmap, MDF_DFLTIER_REG,
+			  MDF_DFLTIER_DOVRIE_MASK | MDF_DFLTIER_SATIE_MASK);
+err_dma:
+	stm32_mdf_adc_stop_mdf(indio_dev);
+err_start:
+	i = 0;
+	while (i < indio_dev->num_channels && adc->channels[i].backend) {
+		iio_backend_disable(adc->channels[i].backend);
+		i++;
+	}
+
+	return ret;
+}
+
+static int stm32_mdf_adc_predisable(struct iio_dev *indio_dev)
+{
+	struct stm32_mdf_adc *adc = iio_priv(indio_dev);
+	int i = 0;
+
+	stm32_mdf_adc_stop_conv(indio_dev);
+
+	stm32_mdf_adc_dma_stop(indio_dev);
+
+	regmap_clear_bits(adc->regmap, MDF_DFLTIER_REG,
+			  MDF_DFLTIER_DOVRIE_MASK | MDF_DFLTIER_SATIE_MASK);
+
+	stm32_mdf_adc_stop_mdf(indio_dev);
+
+	while (i < indio_dev->num_channels && adc->channels[i].backend) {
+		iio_backend_disable(adc->channels[i].backend);
+		i++;
+	}
+
+	return 0;
+}
+
+static const struct iio_buffer_setup_ops stm32_mdf_buffer_setup_ops = {
+	.postenable = &stm32_mdf_adc_postenable,
+	.predisable = &stm32_mdf_adc_predisable,
+};
+
+static void stm32_mdf_dma_release(struct iio_dev *indio_dev)
+{
+	struct stm32_mdf_adc *adc = iio_priv(indio_dev);
+
+	if (adc && adc->dma_chan) {
+		dma_free_coherent(adc->dma_chan->device->dev, MDF_DMA_BUFFER_SIZE, adc->rx_buf,
+				  adc->dma_buf);
+		dma_release_channel(adc->dma_chan);
+	}
+}
+
+static int stm32_mdf_dma_request(struct device *dev, struct iio_dev *indio_dev)
+{
+	struct stm32_mdf_adc *adc = iio_priv(indio_dev);
+	struct dma_chan *dma_chan;
+
+	dma_chan = dma_request_chan(dev, "rx");
+	if (IS_ERR(dma_chan))
+		return PTR_ERR(dma_chan) ? PTR_ERR(dma_chan) : -ENODEV;
+	adc->dma_chan = dma_chan;
+
+	adc->rx_buf = dma_alloc_coherent(adc->dma_chan->device->dev, MDF_DMA_BUFFER_SIZE,
+					 &adc->dma_buf, GFP_KERNEL);
+	if (!adc->rx_buf) {
+		dma_release_channel(adc->dma_chan);
+		return -ENOMEM;
+	}
+
+	indio_dev->modes |= INDIO_BUFFER_SOFTWARE;
+	indio_dev->setup_ops = &stm32_mdf_buffer_setup_ops;
+
+	return 0;
 }
 
 static int stm32_mdf_channel_parse_properties(struct iio_dev *indio_dev, struct fwnode_handle *node,
@@ -932,6 +1177,27 @@ static int stm32_mdf_adc_chan_init(struct iio_dev *indio_dev, struct iio_chan_sp
 	}
 
 	return chan_idx;
+}
+
+static int stm32_mdf_set_watermark(struct iio_dev *indio_dev, unsigned int val)
+{
+	struct stm32_mdf_adc *adc = iio_priv(indio_dev);
+	unsigned int scan_bytes = indio_dev->scan_bytes;
+	unsigned int watermark;
+
+	/*
+	 * DMA cyclic transfers are used, buffer is split into two periods.
+	 * There should be :
+	 * - always one buffer (period) DMA is working on
+	 * - one buffer (period) driver pushed to ASoC side.
+	 */
+	if (!val || !scan_bytes || scan_bytes > MDF_DMA_BUFFER_SIZE / 2)
+		return -EINVAL;
+
+	watermark = min(val, MDF_DMA_BUFFER_SIZE / (2 * scan_bytes));
+	adc->buf_sz = 2 * watermark * scan_bytes;
+
+	return 0;
 }
 
 static int stm32_mdf_adc_single_conv(struct iio_dev *indio_dev,
@@ -1129,6 +1395,7 @@ static int stm32_mdf_adc_read_label(struct iio_dev *indio_dev, const struct iio_
 }
 
 static const struct iio_info stm32_mdf_info_adc = {
+	.hwfifo_set_watermark = stm32_mdf_set_watermark,
 	.write_raw = stm32_mdf_adc_write_raw,
 	.read_raw = stm32_mdf_adc_read_raw,
 	.read_label = stm32_mdf_adc_read_label,
@@ -1233,6 +1500,37 @@ static int stm32_mdf_adc_init(struct device *dev, struct iio_dev *indio_dev)
 	indio_dev->channels = ch;
 
 	init_completion(&adc->completion);
+
+	if (MDF_IS_INTERLEAVED_FILT_NOT_0(adc))
+		return 0;
+
+	if (num_ch > 1) {
+		unsigned long *scan_masks;
+
+		/* DMA always delivers the full interleaved scan. */
+		scan_masks = devm_kcalloc(dev, 2, sizeof(*scan_masks), GFP_KERNEL);
+		if (!scan_masks)
+			return -ENOMEM;
+
+		scan_masks[0] = GENMASK(num_ch - 1, 0);
+		indio_dev->available_scan_masks = scan_masks;
+	}
+
+	/* Optionally request DMA */
+	ret = stm32_mdf_dma_request(dev, indio_dev);
+	if (ret) {
+		if (ret != -ENODEV)
+			return dev_err_probe(dev, ret, "DMA channel request failed with\n");
+
+		dev_dbg(dev, "No DMA support\n");
+		return 0;
+	}
+
+	ret = devm_iio_kfifo_buffer_setup(dev, indio_dev, &stm32_mdf_buffer_setup_ops);
+	if (ret) {
+		stm32_mdf_dma_release(indio_dev);
+		return dev_err_probe(dev, ret, "Buffer setup failed\n");
+	}
 
 	return 0;
 }
@@ -1473,8 +1771,10 @@ static int stm32_mdf_adc_probe(struct platform_device *pdev)
 
 	if (!MDF_IS_INTERLEAVED_FILT_NOT_0(adc)) {
 		ret = iio_device_register(iio);
-		if (ret)
-			return dev_err_probe(dev, ret, "Failed to register IIO device: %d\n", ret);
+		if (ret < 0) {
+			dev_err_probe(dev, ret, "Failed to register IIO device: %d\n", ret);
+			goto err_cleanup;
+		}
 	}
 
 	if (MDF_IS_INTERLEAVED_FILT_NOT_0(adc)) {
@@ -1483,6 +1783,11 @@ static int stm32_mdf_adc_probe(struct platform_device *pdev)
 	}
 
 	return 0;
+
+err_cleanup:
+	stm32_mdf_dma_release(iio);
+
+	return ret;
 }
 
 static void stm32_mdf_adc_remove(struct platform_device *pdev)
@@ -1492,6 +1797,7 @@ static void stm32_mdf_adc_remove(struct platform_device *pdev)
 
 	if (!MDF_IS_INTERLEAVED_FILT_NOT_0(adc))
 		iio_device_unregister(indio_dev);
+	stm32_mdf_dma_release(indio_dev);
 
 	if (MDF_IS_INTERLEAVED_FILT_NOT_0(adc)) {
 		guard(mutex)(&stm32_mdf_filter_lock);
@@ -1499,10 +1805,64 @@ static void stm32_mdf_adc_remove(struct platform_device *pdev)
 	}
 }
 
+static int stm32_mdf_adc_suspend(struct device *dev)
+{
+	struct iio_dev *indio_dev = dev_get_drvdata(dev);
+	struct stm32_mdf_adc *adc = iio_priv(indio_dev);
+	int ret = 0;
+
+	if (iio_buffer_enabled(indio_dev))
+		ret = stm32_mdf_adc_predisable(indio_dev);
+
+	regcache_cache_only(adc->regmap, true);
+	regcache_mark_dirty(adc->regmap);
+
+	return ret;
+}
+
+static int stm32_mdf_adc_resume(struct device *dev)
+{
+	struct iio_dev *indio_dev = dev_get_drvdata(dev);
+	struct stm32_mdf_adc *adc = iio_priv(indio_dev);
+	int ret;
+
+	regcache_cache_only(adc->regmap, false);
+	ret = regcache_sync(adc->regmap);
+
+	if (!ret && iio_buffer_enabled(indio_dev)) {
+		/* Issue TRGO once all filters have resumed and are armed */
+		adc->resume_trgo = true;
+		ret = stm32_mdf_adc_postenable(indio_dev);
+		if (ret)
+			adc->resume_trgo = false;
+	}
+
+	return ret;
+}
+
+static void stm32_mdf_adc_complete(struct device *dev)
+{
+	struct iio_dev *indio_dev = dev_get_drvdata(dev);
+	struct stm32_mdf_adc *adc = iio_priv(indio_dev);
+
+	if (!adc->resume_trgo)
+		return;
+
+	adc->resume_trgo = false;
+	if (adc->trgo && stm32_mdf_core_trigger(adc->mdf))
+		dev_err(dev, "Failed to trigger resumed acquisition\n");
+}
+
+static const struct dev_pm_ops stm32_mdf_adc_pm_ops = {
+	SYSTEM_SLEEP_PM_OPS(stm32_mdf_adc_suspend, stm32_mdf_adc_resume)
+	.complete = pm_sleep_ptr(stm32_mdf_adc_complete),
+};
+
 static struct platform_driver stm32_mdf_adc_driver = {
 	.driver = {
 		.name = "stm32-mdf-adc",
 		.of_match_table = stm32_mdf_adc_match,
+		.pm = pm_sleep_ptr(&stm32_mdf_adc_pm_ops),
 	},
 	.probe = stm32_mdf_adc_probe,
 	.remove = stm32_mdf_adc_remove,
