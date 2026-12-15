@@ -865,6 +865,9 @@ static int q78_write(struct snd_soc_component *component,
 	if (val < 0 || val > mc->max - mc->min)
 		return -EINVAL;
 
+	if (mc->platform_max && val > mc->platform_max)
+		return -EINVAL;
+
 	reg_val = (val + mc->min) * mc->shift;
 
 	return snd_soc_component_update_bits(component, reg, mask, reg_val);
