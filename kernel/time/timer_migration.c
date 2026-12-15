@@ -2109,7 +2109,7 @@ static int tmigr_cpu_prepare(unsigned int cpu)
 
 static int __init tmigr_init(void)
 {
-	unsigned int cpulvl, nodelvl, cpus_per_node;
+	unsigned int cpulvl, nodelvl, cpus_per_node, ngroups;
 	unsigned int nnodes = num_possible_nodes();
 	unsigned int ncpus = num_possible_cpus();
 	int ret = -ENOMEM;
@@ -2141,8 +2141,20 @@ static int __init tmigr_init(void)
 	cpulvl = DIV_ROUND_UP(order_base_2(cpus_per_node),
 			      ilog2(TMIGR_CHILDREN_PER_GROUP));
 
-	/* Calculate the extra levels to connect all nodes */
-	nodelvl = DIV_ROUND_UP(order_base_2(nnodes),
+	/*
+	 * Groups below the crossnode level are never shared between NUMA
+	 * nodes, so every node may leave one partially filled group behind at
+	 * the last node-local level. When the CPUs are not spread evenly, a
+	 * node can also need more groups than a single crossnode group can
+	 * take as children. Bound the number of groups at the last node-local
+	 * level and calculate the extra levels needed to connect them.
+	 */
+	ngroups = DIV_ROUND_UP(ncpus, 1U << (ilog2(TMIGR_CHILDREN_PER_GROUP) * cpulvl));
+	if (cpulvl)
+		ngroups += nnodes - 1;
+
+	/* Calculate the extra levels to connect all groups */
+	nodelvl = DIV_ROUND_UP(order_base_2(ngroups),
 			       ilog2(TMIGR_CHILDREN_PER_GROUP));
 
 	tmigr_hierarchy_levels = cpulvl + nodelvl;
