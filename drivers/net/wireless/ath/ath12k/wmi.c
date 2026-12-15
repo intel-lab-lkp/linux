@@ -8996,6 +8996,8 @@ static int ath12k_wmi_tlv_fw_stats_parse(struct ath12k_base *ab,
 		ret = ath12k_wmi_tlv_fw_stats_data_parse(ab, parse, ptr, len);
 		break;
 	case WMI_TAG_PER_CHAIN_RSSI_STATS:
+		if (!parse->ev)
+			return -EPROTO;
 		parse->rssi = ptr;
 		if (le32_to_cpu(parse->ev->stats_id) & WMI_REQUEST_RSSI_PER_CHAIN_STAT)
 			parse->rssi_num = le32_to_cpu(parse->rssi->num_per_chain_rssi);
