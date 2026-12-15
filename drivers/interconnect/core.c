@@ -31,6 +31,7 @@ static int providers_count;
 static bool synced_state;
 static DEFINE_MUTEX(icc_lock);
 static DEFINE_MUTEX(icc_bw_lock);
+static DEFINE_MUTEX(icc_commit_lock);
 static struct dentry *icc_debugfs_dir;
 
 static void icc_summary_show_one(struct seq_file *s, struct icc_node *n)
@@ -301,6 +302,26 @@ static int aggregate_requests(struct icc_node *node)
 	return 0;
 }
 
+static int icc_provider_set(struct icc_provider *p, struct icc_node *src, struct icc_node *dst)
+{
+	int ret = p->set(src, dst);
+
+	if (!ret && p->commit)
+		p->commit_pending = true;
+
+	return ret;
+}
+
+static int icc_provider_commit(struct icc_provider *p)
+{
+	if (!p->commit_pending)
+		return 0;
+
+	p->commit_pending = false;
+
+	return p->commit(p);
+}
+
 static int apply_constraints(struct icc_path *path)
 {
 	struct icc_node *next, *prev = NULL;
@@ -319,7 +340,7 @@ static int apply_constraints(struct icc_path *path)
 		}
 
 		/* set the constraints */
-		ret = p->set(prev, next);
+		ret = icc_provider_set(p, prev, next);
 		if (ret)
 			goto out;
 
@@ -708,6 +729,32 @@ const char *icc_get_name(struct icc_path *path)
 }
 EXPORT_SYMBOL_GPL(icc_get_name);
 
+static bool icc_path_has_commit(struct icc_path *path)
+{
+	size_t i;
+
+	for (i = 0; i < path->num_nodes; i++)
+		if (path->reqs[i].node->provider->commit)
+			return true;
+
+	return false;
+}
+
+static int icc_path_commit(struct icc_path *path)
+{
+	int ret = 0;
+	size_t i;
+	int err;
+
+	for (i = 0; i < path->num_nodes; i++) {
+		err = icc_provider_commit(path->reqs[i].node->provider);
+		if (err && !ret)
+			ret = err;
+	}
+
+	return ret;
+}
+
 /**
  * icc_set_bw() - set bandwidth constraints on an interconnect path
  * @path: interconnect path
@@ -718,6 +765,7 @@ EXPORT_SYMBOL_GPL(icc_get_name);
  * in terms of bandwidth for a previously requested path between two endpoints.
  * The requests are aggregated and each node is updated accordingly. The entire
  * path is locked by a mutex to ensure that the set() is completed.
+ * commit() is called after set() under a separate mutex, without this mutex held.
  * The @path can be NULL when the "interconnects" DT properties is missing,
  * which will mean that no constraints will be set.
  *
@@ -727,6 +775,7 @@ int icc_set_bw(struct icc_path *path, u32 avg_bw, u32 peak_bw)
 {
 	struct icc_node *node;
 	u32 old_avg, old_peak;
+	bool commit;
 	size_t i;
 	int ret;
 
@@ -735,6 +784,10 @@ int icc_set_bw(struct icc_path *path, u32 avg_bw, u32 peak_bw)
 
 	if (WARN_ON(IS_ERR(path) || !path->num_nodes))
 		return -EINVAL;
+
+	commit = icc_path_has_commit(path);
+	if (commit)
+		mutex_lock(&icc_commit_lock);
 
 	mutex_lock(&icc_bw_lock);
 
@@ -755,6 +808,11 @@ int icc_set_bw(struct icc_path *path, u32 avg_bw, u32 peak_bw)
 	}
 
 	ret = apply_constraints(path);
+	if (!ret && commit) {
+		mutex_unlock(&icc_bw_lock);
+		ret = icc_path_commit(path);
+		mutex_lock(&icc_bw_lock);
+	}
 	if (ret) {
 		pr_debug("interconnect: error applying constraints (%d)\n",
 			 ret);
@@ -769,6 +827,11 @@ int icc_set_bw(struct icc_path *path, u32 avg_bw, u32 peak_bw)
 	}
 
 	mutex_unlock(&icc_bw_lock);
+
+	if (commit) {
+		icc_path_commit(path);
+		mutex_unlock(&icc_commit_lock);
+	}
 
 	trace_icc_set_bw_end(path, ret);
 
@@ -1100,10 +1163,14 @@ EXPORT_SYMBOL_GPL(icc_link_create);
  */
 void icc_node_add(struct icc_node *node, struct icc_provider *provider)
 {
+	bool commit = provider->commit;
+
 	if (WARN_ON(node->provider))
 		return;
 
 	mutex_lock(&icc_lock);
+	if (commit)
+		mutex_lock(&icc_commit_lock);
 	mutex_lock(&icc_bw_lock);
 
 	node->provider = provider;
@@ -1127,13 +1194,21 @@ void icc_node_add(struct icc_node *node, struct icc_provider *provider)
 			provider->aggregate(node, 0, node->init_avg, node->init_peak,
 					    &node->avg_bw, &node->peak_bw);
 		if (provider->set)
-			provider->set(node, node);
+			icc_provider_set(provider, node, node);
+	}
+
+	if (commit) {
+		mutex_unlock(&icc_bw_lock);
+		icc_provider_commit(provider);
+		mutex_lock(&icc_bw_lock);
 	}
 
 	node->avg_bw = 0;
 	node->peak_bw = 0;
 
 	mutex_unlock(&icc_bw_lock);
+	if (commit)
+		mutex_unlock(&icc_commit_lock);
 	mutex_unlock(&icc_lock);
 }
 EXPORT_SYMBOL_GPL(icc_node_add);
@@ -1250,6 +1325,7 @@ static int of_count_icc_providers(struct device_node *np)
 void icc_sync_state(struct device *dev)
 {
 	struct icc_provider *p;
+	bool commit = false;
 	struct icc_node *n;
 	static int count;
 
@@ -1259,6 +1335,11 @@ void icc_sync_state(struct device *dev)
 		return;
 
 	mutex_lock(&icc_lock);
+	list_for_each_entry(p, &icc_providers, provider_list)
+		if (p->commit)
+			commit = true;
+	if (commit)
+		mutex_lock(&icc_commit_lock);
 	mutex_lock(&icc_bw_lock);
 	synced_state = true;
 	list_for_each_entry(p, &icc_providers, provider_list) {
@@ -1268,11 +1349,16 @@ void icc_sync_state(struct device *dev)
 				n->init_avg = 0;
 				n->init_peak = 0;
 				aggregate_requests(n);
-				p->set(n, n);
+				icc_provider_set(p, n, n);
 			}
 		}
 	}
 	mutex_unlock(&icc_bw_lock);
+	if (commit) {
+		list_for_each_entry(p, &icc_providers, provider_list)
+			icc_provider_commit(p);
+		mutex_unlock(&icc_commit_lock);
+	}
 	mutex_unlock(&icc_lock);
 }
 EXPORT_SYMBOL_GPL(icc_sync_state);

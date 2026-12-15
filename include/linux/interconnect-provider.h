@@ -46,6 +46,12 @@ struct icc_node *of_icc_xlate_onecell(const struct of_phandle_args *spec,
  * @provider_list: list of the registered interconnect providers
  * @nodes: internal list of the interconnect provider nodes
  * @set: pointer to device specific set operation function
+ * @commit: pointer to device specific function that applies the state recorded by @set, called
+ *	    after @set without the bandwidth lock (optional). It can be called before all nodes of
+ *	    the provider are added. icc_node_add() and icc_sync_state() call it with the
+ *	    interconnect lock held. It must not take device_lock(), must not vote on paths with a
+ *	    provider that has @commit, and must not be used on paths that are used from memory
+ *	    reclaim
  * @aggregate: pointer to device specific aggregate operation function
  * @pre_aggregate: pointer to device specific function that is called
  *		   before the aggregation begins (optional)
@@ -55,12 +61,14 @@ struct icc_node *of_icc_xlate_onecell(const struct of_phandle_args *spec,
  * @dev: the device this interconnect provider belongs to
  * @users: count of active users
  * @inter_set: whether inter-provider pairs will be configured with @set
+ * @commit_pending: internal flag, the provider has state that @commit has not applied yet
  * @data: pointer to private data
  */
 struct icc_provider {
 	struct list_head	provider_list;
 	struct list_head	nodes;
 	int (*set)(struct icc_node *src, struct icc_node *dst);
+	int (*commit)(struct icc_provider *provider);
 	int (*aggregate)(struct icc_node *node, u32 tag, u32 avg_bw,
 			 u32 peak_bw, u32 *agg_avg, u32 *agg_peak);
 	void (*pre_aggregate)(struct icc_node *node);
@@ -71,6 +79,7 @@ struct icc_provider {
 	struct device		*dev;
 	int			users;
 	bool			inter_set;
+	bool			commit_pending;
 	void			*data;
 };
 
