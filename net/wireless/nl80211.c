@@ -14691,6 +14691,15 @@ static int nl80211_connect(struct sk_buff *skb, struct genl_info *info)
 	if (nla_get_flag(info->attrs[NL80211_ATTR_DISABLE_UHR]))
 		connect.flags |= ASSOC_REQ_DISABLE_UHR;
 
+	if (nla_get_flag(info->attrs[NL80211_ATTR_ASSOC_CIP])) {
+		if (!cfg80211_cigtk_supported(dev->ieee80211_ptr, info)) {
+			kfree_sensitive(connkeys);
+			return -EINVAL;
+		}
+
+		connect.flags |= ASSOC_REQ_CIP;
+	}
+
 	if (info->attrs[NL80211_ATTR_VHT_CAPABILITY_MASK])
 		memcpy(&connect.vht_capa_mask,
 		       nla_data(info->attrs[NL80211_ATTR_VHT_CAPABILITY_MASK]),
