@@ -82,6 +82,28 @@ static const struct xhci_plat_priv dwc3_xhci_plat_quirk = {
 	.plat_start = dwc3_xhci_plat_start,
 };
 
+enum usb_device_speed dwc3_host_get_usb2_speed(struct dwc3 *dwc,
+					       unsigned int port_index)
+{
+#ifdef CONFIG_USB
+	struct usb_device *udev;
+	struct usb_hcd *hcd;
+
+	if (!dwc->xhci)
+		return USB_SPEED_UNKNOWN;
+
+	hcd = platform_get_drvdata(dwc->xhci);
+	if (!hcd || !hcd->self.root_hub)
+		return USB_SPEED_UNKNOWN;
+
+	udev = usb_hub_find_child(hcd->self.root_hub, port_index + 1);
+	return udev ? udev->speed : USB_SPEED_UNKNOWN;
+#else
+	return USB_SPEED_UNKNOWN;
+#endif
+}
+EXPORT_SYMBOL_GPL(dwc3_host_get_usb2_speed);
+
 static void dwc3_host_fill_xhci_irq_res(struct dwc3 *dwc,
 					int irq, char *name)
 {

@@ -17,7 +17,6 @@
 #include <linux/usb/of.h>
 #include <linux/reset.h>
 #include <linux/iopoll.h>
-#include <linux/usb/hcd.h>
 #include <linux/usb.h>
 #include "core.h"
 #include "glue.h"
@@ -231,24 +230,7 @@ static bool dwc3_qcom_is_host(struct dwc3_qcom *qcom)
 
 static enum usb_device_speed dwc3_qcom_read_usb2_speed(struct dwc3_qcom *qcom, int port_index)
 {
-	struct usb_device *udev;
-	struct usb_hcd __maybe_unused *hcd;
-	struct dwc3 *dwc = &qcom->dwc;
-
-	/*
-	 * FIXME: Fix this layering violation.
-	 */
-	hcd = platform_get_drvdata(dwc->xhci);
-
-#ifdef CONFIG_USB
-	udev = usb_hub_find_child(hcd->self.root_hub, port_index + 1);
-#else
-	udev = NULL;
-#endif
-	if (!udev)
-		return USB_SPEED_UNKNOWN;
-
-	return udev->speed;
+	return dwc3_host_get_usb2_speed(&qcom->dwc, port_index);
 }
 
 static void dwc3_qcom_enable_wakeup_irq(int irq, unsigned int polarity)
