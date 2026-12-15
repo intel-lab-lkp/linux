@@ -7,33 +7,45 @@
 
 #include <linux/array_size.h>
 #include <linux/bitfield.h>
+#include <linux/bits.h>
 #include <linux/cleanup.h>
 #include <linux/clk.h>
 #include <linux/clk-provider.h>
+#include <linux/completion.h>
 #include <linux/dmaengine.h>
 #include <linux/dma-mapping.h>
+#include <linux/device-id/of.h>
 #include <linux/device.h>
 #include <linux/err.h>
 #include <linux/errno.h>
+#include <linux/export.h>
+#include <linux/fwnode.h>
+#include <linux/iio/adc/stm32-mdf-adc.h>
 #include <linux/iio/backend.h>
 #include <linux/iio/buffer.h>
 #include <linux/iio/iio.h>
 #include <linux/iio/kfifo_buf.h>
-#include <linux/iio/sysfs.h>
 #include <linux/iio/timer/stm32-lptim-trigger.h>
 #include <linux/iio/timer/stm32-timer-trigger.h>
 #include <linux/iio/trigger.h>
 #include <linux/int_log.h>
 #include <linux/interrupt.h>
+#include <linux/ioport.h>
 #include <linux/jiffies.h>
+#include <linux/limits.h>
+#include <linux/list.h>
+#include <linux/math.h>
+#include <linux/math64.h>
+#include <linux/minmax.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
-#include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
 #include <linux/property.h>
 #include <linux/regmap.h>
-#include <linux/slab.h>
+#include <linux/string.h>
+#include <linux/sysfs.h>
 #include <linux/types.h>
 
 #include "stm32-mdf.h"
@@ -1156,6 +1168,42 @@ static const struct iio_buffer_setup_ops stm32_mdf_buffer_setup_ops = {
 	.predisable = &stm32_mdf_adc_predisable,
 };
 
+/**
+ * stm32_mdf_get_sub_channels_nb() - Get the number of MDF sub-channels
+ * @indio_dev: MDF IIO device
+ *
+ * Return: Number of interleaved filters for filter 0 in interleaved mode, otherwise 1.
+ */
+unsigned int stm32_mdf_get_sub_channels_nb(struct iio_dev *indio_dev)
+{
+	struct stm32_mdf_adc *adc = iio_priv(indio_dev);
+
+	if (MDF_IS_FILTER0(adc) && adc->mdf->nb_interleave)
+		return adc->mdf->nb_interleave;
+
+	return 1;
+}
+EXPORT_SYMBOL_FOR_MODULES(stm32_mdf_get_sub_channels_nb, "stm32_amdf");
+
+static ssize_t stm32_mdf_adc_audio_get_channels(struct iio_dev *indio_dev, uintptr_t priv,
+						const struct iio_chan_spec *chan, char *buf)
+{
+	return sysfs_emit(buf, "%u\n", stm32_mdf_get_sub_channels_nb(indio_dev));
+}
+
+/*
+ * IIO channel extended info used by the audio device IIO channel consumer.
+ * sub_channels_nb: provides the number of audio channels associated to the IIO channel.
+ */
+static const struct iio_chan_spec_ext_info stm32_mdf_adc_audio_ext_info[] = {
+	{
+		.name = "sub_channels_nb",
+		.shared = IIO_SHARED_BY_TYPE,
+		.read = stm32_mdf_adc_audio_get_channels,
+	},
+	{},
+};
+
 static void stm32_mdf_dma_release(struct iio_dev *indio_dev)
 {
 	struct stm32_mdf_adc *adc = iio_priv(indio_dev);
@@ -1270,6 +1318,9 @@ static int stm32_mdf_adc_chan_init_one(struct iio_dev *indio_dev, struct fwnode_
 		ch->scan_type.shift = 8;
 	}
 
+	if (adc->dev_data->type == STM32_MDF_AUDIO)
+		ch->ext_info = stm32_mdf_adc_audio_ext_info;
+
 	ch->info_mask_shared_by_all = BIT(IIO_CHAN_INFO_SAMP_FREQ);
 	ch->scan_type.sign = 's';
 	ch->scan_type.realbits = STM32_MDF_DATA_RES;
@@ -1278,7 +1329,8 @@ static int stm32_mdf_adc_chan_init_one(struct iio_dev *indio_dev, struct fwnode_
 	return 0;
 }
 
-static int stm32_mdf_adc_chan_init(struct iio_dev *indio_dev, struct iio_chan_spec *channels)
+static int stm32_mdf_adc_chan_init(struct iio_dev *indio_dev, struct iio_chan_spec *channels,
+				   unsigned int num_channels)
 {
 	struct fwnode_handle *child;
 	int chan_idx = 0, ret;
@@ -1287,6 +1339,12 @@ static int stm32_mdf_adc_chan_init(struct iio_dev *indio_dev, struct iio_chan_sp
 		/* Skip the child nodes with a compatible. (e.g. DAI node for audio) */
 		if (fwnode_property_present(child, "compatible"))
 			continue;
+
+		if (chan_idx == num_channels) {
+			fwnode_handle_put(child);
+			return dev_err_probe(indio_dev->dev.parent, -EINVAL,
+					     "Too many channel nodes\n");
+		}
 
 		ret = stm32_mdf_adc_chan_init_one(indio_dev, child, &channels[chan_idx], chan_idx);
 		if (ret < 0) {
@@ -1297,6 +1355,9 @@ static int stm32_mdf_adc_chan_init(struct iio_dev *indio_dev, struct iio_chan_sp
 
 		chan_idx++;
 	}
+
+	if (!chan_idx)
+		return dev_err_probe(indio_dev->dev.parent, -EINVAL, "No channel nodes found\n");
 
 	return chan_idx;
 }
@@ -1516,6 +1577,13 @@ static int stm32_mdf_adc_read_label(struct iio_dev *indio_dev, const struct iio_
 	return sysfs_emit(label, "%s\n", name);
 }
 
+static const struct iio_info stm32_mdf_info_audio = {
+	.hwfifo_set_watermark = stm32_mdf_set_watermark,
+	.write_raw = stm32_mdf_adc_write_raw,
+	.read_raw = stm32_mdf_adc_read_raw,
+	.read_label = stm32_mdf_adc_read_label,
+};
+
 static const struct iio_info stm32_mdf_info_adc = {
 	.hwfifo_set_watermark = stm32_mdf_set_watermark,
 	.write_raw = stm32_mdf_adc_write_raw,
@@ -1579,6 +1647,42 @@ handle_errors:
 	return IRQ_HANDLED;
 }
 
+static int stm32_mdf_audio_init(struct device *dev, struct iio_dev *indio_dev)
+{
+	struct stm32_mdf_adc *adc = iio_priv(indio_dev);
+	struct iio_chan_spec *ch;
+	int ret;
+
+	/* Secondary filters feed filter 0 and expose no IIO channel. */
+	if (MDF_IS_INTERLEAVED_FILT_NOT_0(adc))
+		return 0;
+
+	ch = devm_kzalloc(&indio_dev->dev, sizeof(*ch), GFP_KERNEL);
+	if (!ch)
+		return -ENOMEM;
+
+	adc->channels = devm_kzalloc(&indio_dev->dev, sizeof(*adc->channels), GFP_KERNEL);
+	if (!adc->channels)
+		return -ENOMEM;
+
+	ret = stm32_mdf_adc_chan_init(indio_dev, ch, 1);
+	if (ret < 0)
+		return ret;
+
+	indio_dev->num_channels = 1;
+	indio_dev->channels = ch;
+
+	ret = stm32_mdf_dma_request(dev, indio_dev);
+	if (ret)
+		return dev_err_probe(dev, ret, "Failed to get DMA\n");
+
+	ret =  stm32_mdf_adc_filter_set_mode(adc, true);
+	if (ret)
+		stm32_mdf_dma_release(indio_dev);
+
+	return ret;
+}
+
 static int stm32_mdf_adc_init(struct device *dev, struct iio_dev *indio_dev)
 {
 	struct stm32_mdf_adc *adc = iio_priv(indio_dev);
@@ -1613,9 +1717,9 @@ static int stm32_mdf_adc_init(struct device *dev, struct iio_dev *indio_dev)
 		if (!adc->channels)
 			return -ENOMEM;
 
-		ret = stm32_mdf_adc_chan_init(indio_dev, ch);
+		ret = stm32_mdf_adc_chan_init(indio_dev, ch, num_ch);
 		if (ret < 0)
-			return dev_err_probe(dev, ret, "Channels init failed\n");
+			return ret;
 		num_ch = ret;
 	}
 
@@ -1666,12 +1770,78 @@ static const struct stm32_mdf_dev_data stm32h7_mdf_adc_data = {
 	.init = stm32_mdf_adc_init,
 };
 
+static const struct stm32_mdf_dev_data stm32_mdf_audio_data = {
+	.type = STM32_MDF_AUDIO,
+	.init = stm32_mdf_audio_init,
+};
+
+/**
+ * stm32_mdf_get_buff_cb() - register a callback that will be called when
+ *                           DMA transfer period is achieved.
+ *
+ * @iio_dev: Handle to IIO device.
+ * @cb: Pointer to callback function:
+ *      - data: pointer to data buffer
+ *      - size: size in byte of the data buffer
+ *      - private: pointer to consumer private structure.
+ * @private: Pointer to consumer private structure.
+ *
+ * Return: 0 on success, or a negative error code on failure.
+ */
+int stm32_mdf_get_buff_cb(struct iio_dev *iio_dev,
+			  int (*cb)(const void *data, size_t size, void *private), void *private)
+{
+	struct stm32_mdf_adc *adc;
+
+	if (!iio_dev)
+		return -EINVAL;
+	adc = iio_priv(iio_dev);
+
+	if (!adc)
+		return -EINVAL;
+
+	adc->cb = cb;
+	adc->cb_priv = private;
+
+	return 0;
+}
+EXPORT_SYMBOL_FOR_MODULES(stm32_mdf_get_buff_cb, "stm32_amdf");
+
+/**
+ * stm32_mdf_release_buff_cb() - Unregister the buffer callback
+ *
+ * @iio_dev: Handle to IIO device.
+ *
+ * Return: 0 on success, or a negative error code on failure.
+ */
+int stm32_mdf_release_buff_cb(struct iio_dev *iio_dev)
+{
+	struct stm32_mdf_adc *adc;
+
+	if (!iio_dev)
+		return -EINVAL;
+	adc = iio_priv(iio_dev);
+
+	if (!adc)
+		return -EINVAL;
+
+	adc->cb = NULL;
+	adc->cb_priv = NULL;
+
+	return 0;
+}
+EXPORT_SYMBOL_FOR_MODULES(stm32_mdf_release_buff_cb, "stm32_amdf");
+
 static const struct of_device_id stm32_mdf_adc_match[] = {
 	{
 		.compatible = "st,stm32mp25-mdf-adc",
 		.data = &stm32h7_mdf_adc_data,
 	},
-	{}
+	{
+		.compatible = "st,stm32mp25-mdf-dmic",
+		.data = &stm32_mdf_audio_data,
+	},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, stm32_mdf_adc_match);
 
@@ -1845,6 +2015,9 @@ static int stm32_mdf_adc_probe(struct platform_device *pdev)
 	int ret, irq;
 
 	dev_data = device_get_match_data(dev);
+	if (!dev_data)
+		return -ENODATA;
+
 	iio = devm_iio_device_alloc(dev, sizeof(*adc));
 	if (!iio) {
 		dev_err(dev, "Failed to allocate IIO device\n");
@@ -1882,7 +2055,10 @@ static int stm32_mdf_adc_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "Failed to request IRQ\n");
 
-	iio->info = &stm32_mdf_info_adc;
+	if (dev_data->type == STM32_MDF_AUDIO)
+		iio->info = &stm32_mdf_info_audio;
+	else
+		iio->info = &stm32_mdf_info_adc;
 	iio->name = dev_name(dev);
 
 	adc->dev = dev;
@@ -1903,6 +2079,14 @@ static int stm32_mdf_adc_probe(struct platform_device *pdev)
 		}
 	}
 
+	if (dev_data->type == STM32_MDF_AUDIO) {
+		ret = of_platform_populate(dev_of_node(dev), NULL, NULL, dev);
+		if (ret) {
+			dev_err_probe(dev, ret, "Failed to find an audio DAI\n");
+			goto err_unregister;
+		}
+	}
+
 	if (MDF_IS_INTERLEAVED_FILT_NOT_0(adc)) {
 		guard(mutex)(&stm32_mdf_filter_lock);
 		list_add(&adc->entry, &adc->mdf->filter_list);
@@ -1910,6 +2094,9 @@ static int stm32_mdf_adc_probe(struct platform_device *pdev)
 
 	return 0;
 
+err_unregister:
+	if (!MDF_IS_INTERLEAVED_FILT_NOT_0(adc))
+		iio_device_unregister(iio);
 err_cleanup:
 	stm32_mdf_dma_release(iio);
 
@@ -1921,6 +2108,8 @@ static void stm32_mdf_adc_remove(struct platform_device *pdev)
 	struct iio_dev *indio_dev = platform_get_drvdata(pdev);
 	struct stm32_mdf_adc *adc = iio_priv(indio_dev);
 
+	if (adc->dev_data->type == STM32_MDF_AUDIO)
+		of_platform_depopulate(&pdev->dev);
 	if (!MDF_IS_INTERLEAVED_FILT_NOT_0(adc))
 		iio_device_unregister(indio_dev);
 	stm32_mdf_dma_release(indio_dev);
