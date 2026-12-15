@@ -1210,7 +1210,8 @@ static void pt_buffer_reset_offsets(struct pt_buffer *buf, unsigned long head)
 		cur_tp = topa_entry_to_page(te);
 		buf->cur = &cur_tp->topa;
 		buf->cur_idx = te - TOPA_ENTRY(buf->cur, 0);
-		buf->output_off = head & (pt_buffer_region_size(buf) - 1);
+		buf->output_off = buf->data_pages[pg] - pt_buffer_region(buf) +
+				  offset_in_page(head);
 	} else {
 		buf->output_off = head;
 	}
