@@ -32,10 +32,15 @@
 #define DTHE_DMA_TIMEOUT_MS	2000
 #define DTHE_POLL_TIMEOUT_INTERVAL	(10 * USEC_PER_MSEC)
 /*
- * Size of largest possible key (of all algorithms) to be stored in dthe_aes_tfm_ctx
+ * Size of largest possible AES key to be stored in dthe_aes_tfm_ctx
  * This is currently the keysize of XTS-AES-256 which is 512 bits (64 bytes)
  */
-#define DTHE_MAX_KEYSIZE	(AES_MAX_KEY_SIZE * 2)
+#define DTHE_MAX_AES_KEYSIZE	(AES_MAX_KEY_SIZE * 2)
+/*
+ * Size of largest possible HMAC key to be stored in dthe_hash_tfm_ctx
+ * This is currently the keysize of HMAC-SHA512 which is 1024 bits (128 bytes)
+ */
+#define DTHE_MAX_HMAC_KEYSIZE	(SHA512_BLOCK_SIZE)
 
 enum dthe_hash_alg_sel {
 	DTHE_HASH_MD5		= 0,
@@ -112,7 +117,7 @@ struct dthe_aes_tfm_ctx {
 	struct device *dev;
 	unsigned int keylen;
 	unsigned int authsize;
-	u32 key[DTHE_MAX_KEYSIZE / sizeof(u32)];
+	u32 key[DTHE_MAX_AES_KEYSIZE / sizeof(u32)];
 	enum dthe_aes_mode aes_mode;
 	union {
 		struct crypto_sync_aead *aead_fb;
@@ -147,11 +152,23 @@ struct dthe_aes_req_ctx {
  * @dev: Device this transform is bound to.
  * @hash_mode: Hashing Engine mode
  * @idigest_size: intermediate digest size in bytes of the hash algorithm selected
+ * @keylen: Key length for HMAC algorithms
+ * @key: Buffer storing the raw HMAC key
+ * @istate: buffer to store the HMAC inner digest/ipad, in hardware register format
+ * @ostate: buffer to store the HMAC outer digest/opad, in hardware register
  */
 struct dthe_hash_tfm_ctx {
 	struct device *dev;
 	enum dthe_hash_alg_sel hash_mode;
 	unsigned int idigest_size;
+	unsigned int keylen;
+	union {
+		u32 key[DTHE_MAX_HMAC_KEYSIZE / sizeof(u32)];
+		struct {
+			u32 istate[SHA512_DIGEST_SIZE / sizeof(u32)];
+			u32 ostate[SHA512_DIGEST_SIZE / sizeof(u32)];
+		};
+	};
 };
 
 /**
