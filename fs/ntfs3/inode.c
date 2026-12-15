@@ -2318,6 +2318,19 @@ const struct inode_operations ntfs_link_inode_operations = {
 	.fileattr_set	= ntfs_fileattr_set,
 };
 
+static int ntfs_swap_activate(struct swap_info_struct *sis,
+			      struct file *swap_file, sector_t *span)
+{
+	struct inode *inode = file_inode(swap_file);
+	struct ntfs_inode *ni = ntfs_i(inode);
+
+	if (is_resident(ni) || is_compressed(ni) || is_encrypted(ni) ||
+	    is_dedup(ni) || unlikely(is_bad_ni(ni)))
+		return -EINVAL;
+
+	return iomap_swapfile_activate(sis, swap_file, span, ntfs_iomap_next);
+}
+
 const struct address_space_operations ntfs_aops = {
 	.read_folio	= ntfs_read_folio,
 	.readahead	= ntfs_readahead,
@@ -2327,6 +2340,7 @@ const struct address_space_operations ntfs_aops = {
 	.migrate_folio	= filemap_migrate_folio,
 	.release_folio	= iomap_release_folio,
 	.invalidate_folio = iomap_invalidate_folio,
+	.swap_activate	= ntfs_swap_activate,
 };
 
 const struct address_space_operations ntfs_aops_cmpr = {
