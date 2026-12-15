@@ -310,9 +310,9 @@ nouveau_gem_info(struct drm_file *file_priv, struct drm_gem_object *gem,
 		rep->domain = NOUVEAU_GEM_DOMAIN_GART;
 	else
 		rep->domain = NOUVEAU_GEM_DOMAIN_VRAM;
-	rep->offset = nvbo->offset;
-	if (vmm->vmm.object.oclass >= NVIF_CLASS_VMM_NV50 &&
-	    !nouveau_cli_uvmm(cli)) {
+	if (nouveau_cli_uvmm(cli)) {
+		rep->offset = 0;
+	} else if (vmm->vmm.object.oclass >= NVIF_CLASS_VMM_NV50) {
 		int ret;
 
 		ret = ttm_bo_reserve(&nvbo->bo, false, false, NULL);
@@ -327,8 +327,9 @@ nouveau_gem_info(struct drm_file *file_priv, struct drm_gem_object *gem,
 
 		rep->offset = vma->addr;
 		ttm_bo_unreserve(&nvbo->bo);
-	} else
-		rep->offset = 0;
+	} else {
+		rep->offset = nvbo->offset;
+	}
 
 	rep->size = nvbo->bo.base.size;
 	rep->map_handle = drm_vma_node_offset_addr(&nvbo->bo.base.vma_node);
