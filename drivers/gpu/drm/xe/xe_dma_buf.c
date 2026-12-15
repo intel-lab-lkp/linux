@@ -119,6 +119,7 @@ static struct sg_table *xe_dma_buf_map(struct dma_buf_attachment *attach,
 	struct xe_bo *bo = gem_to_xe_bo(obj);
 	struct drm_exec *exec = XE_VALIDATION_UNSUPPORTED;
 	struct sg_table *sgt;
+	unsigned int max_seg;
 	int r = 0;
 
 	if (xe_bo_is_purged(bo))
@@ -138,11 +139,34 @@ static struct sg_table *xe_dma_buf_map(struct dma_buf_attachment *attach,
 
 	switch (bo->ttm.resource->mem_type) {
 	case XE_PL_TT:
-		sgt = drm_prime_pages_to_sg(obj->dev,
-					    bo->ttm.ttm->pages,
-					    obj->size >> PAGE_SHIFT);
-		if (IS_ERR(sgt))
-			return sgt;
+		sgt = kmalloc_obj(*sgt);
+		if (!sgt)
+			return ERR_PTR(-ENOMEM);
+
+		/*
+		 * iommu_dma_map_sg() pads segments so that none of them crosses
+		 * the importer's DMA segment boundary, and the padding of a
+		 * segment close to 4 GiB can overflow sg->length. Limit the
+		 * segments to xe_sg_segment_size() of the importer instead of
+		 * the dma_max_mapping_size() that drm_prime_pages_to_sg() uses.
+		 *
+		 * Also round the limit down to 2 MiB. Otherwise the padding after
+		 * full-size segments can be a non-multiple of 2 MiB, which shifts
+		 * the DMA addresses of the rest of the BO off their 2 MiB phase
+		 * and rules out 2 MiB GPU pages for it in the importer.
+		 */
+		max_seg = xe_sg_segment_size(attach->dev);
+		if (max_seg >= SZ_2M)
+			max_seg = round_down(max_seg, SZ_2M);
+		r = sg_alloc_table_from_pages_segment(sgt, bo->ttm.ttm->pages,
+						      obj->size >> PAGE_SHIFT, 0,
+						      obj->size,
+						      max_seg,
+						      GFP_KERNEL);
+		if (r) {
+			kfree(sgt);
+			return ERR_PTR(r);
+		}
 
 		if (dma_map_sgtable(attach->dev, sgt, dir,
 				    DMA_ATTR_SKIP_CPU_SYNC))
