@@ -483,6 +483,14 @@ static const struct video_device dt3155_vdev = {
 		       V4L2_CAP_READWRITE,
 };
 
+static void dt3155_release(struct v4l2_device *v4l2_dev)
+{
+	struct dt3155_priv *pd = container_of(v4l2_dev, struct dt3155_priv,
+					      v4l2_dev);
+
+	kfree(pd);
+}
+
 static int dt3155_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 {
 	int err;
@@ -491,13 +499,16 @@ static int dt3155_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	err = dma_set_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(32));
 	if (err)
 		return -ENODEV;
-	pd = devm_kzalloc_obj(&pdev->dev, *pd);
+	pd = kzalloc_obj(*pd);
 	if (!pd)
 		return -ENOMEM;
 
+	pd->v4l2_dev.release = dt3155_release;
 	err = v4l2_device_register(&pdev->dev, &pd->v4l2_dev);
-	if (err)
+	if (err) {
+		kfree(pd);
 		return err;
+	}
 	pd->vdev = dt3155_vdev;
 	pd->vdev.v4l2_dev = &pd->v4l2_dev;
 	video_set_drvdata(&pd->vdev, pd);  /* for use in video_fops */
@@ -559,6 +570,7 @@ err_pci_disable:
 	pci_disable_device(pdev);
 err_v4l2_dev_unreg:
 	v4l2_device_unregister(&pd->v4l2_dev);
+	v4l2_device_put(&pd->v4l2_dev);
 	return err;
 }
 
@@ -574,6 +586,7 @@ static void dt3155_remove(struct pci_dev *pdev)
 	pci_iounmap(pdev, pd->regs);
 	pci_release_region(pdev, 0);
 	pci_disable_device(pdev);
+	v4l2_device_put(&pd->v4l2_dev);
 }
 
 static const struct pci_device_id pci_ids[] = {
