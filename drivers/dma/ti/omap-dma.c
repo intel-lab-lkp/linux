@@ -230,6 +230,8 @@ static struct of_dma_filter_info omap_dma_info = {
 	.filter_fn = omap_dma_filter_fn,
 };
 
+static u32 omap_dma_get_residue(struct omap_chan *c, struct omap_desc *d);
+
 static inline struct omap_dmadev *to_omap_dma_dev(struct dma_device *d)
 {
 	return container_of(d, struct omap_dmadev, ddev);
@@ -884,6 +886,20 @@ static dma_addr_t omap_dma_get_dst_pos(struct omap_chan *c)
 	return addr;
 }
 
+static u32 omap_dma_get_residue(struct omap_chan *c, struct omap_desc *d)
+{
+	dma_addr_t pos;
+
+	if (d->dir == DMA_MEM_TO_DEV)
+		pos = omap_dma_get_src_pos(c);
+	else if (d->dir == DMA_DEV_TO_MEM  || d->dir == DMA_MEM_TO_MEM)
+		pos = omap_dma_get_dst_pos(c);
+	else
+		pos = 0;
+
+	return omap_dma_desc_size_pos(d, pos);
+}
+
 static enum dma_status omap_dma_tx_status(struct dma_chan *chan,
 	dma_cookie_t cookie, struct dma_tx_state *txstate)
 {
@@ -904,16 +920,7 @@ static enum dma_status omap_dma_tx_status(struct dma_chan *chan,
 		goto out;
 
 	if (d) {
-		dma_addr_t pos;
-
-		if (d->dir == DMA_MEM_TO_DEV)
-			pos = omap_dma_get_src_pos(c);
-		else if (d->dir == DMA_DEV_TO_MEM  || d->dir == DMA_MEM_TO_MEM)
-			pos = omap_dma_get_dst_pos(c);
-		else
-			pos = 0;
-
-		txstate->residue = omap_dma_desc_size_pos(d, pos);
+		txstate->residue = omap_dma_get_residue(c, d);
 	} else {
 		struct virt_dma_desc *vd = vchan_find_desc(&c->vc, cookie);
 
