@@ -606,12 +606,16 @@ impl Process {
         seq_print!(m, "proc {}\n", self.pid_in_current_ns());
         seq_print!(m, "context {}\n", &*ctx.name);
 
-        let mut all_threads = KVec::new();
-        let mut all_nodes = KVec::new();
-        loop {
+        const MAX_DEBUG_PRINT_ITEMS: usize = 65536;
+
+        let mut all_threads = KVVec::new();
+        let mut all_nodes = KVVec::new();
+        let (threads_truncated, nodes_truncated) = loop {
             let inner = self.inner.lock();
-            let num_threads = inner.threads.iter().count();
-            let num_nodes = inner.nodes.iter().count();
+            let raw_threads_count = inner.threads.iter().take(MAX_DEBUG_PRINT_ITEMS + 1).count();
+            let raw_nodes_count = inner.nodes.iter().take(MAX_DEBUG_PRINT_ITEMS + 1).count();
+            let num_threads = usize::min(raw_threads_count, MAX_DEBUG_PRINT_ITEMS);
+            let num_nodes = usize::min(raw_nodes_count, MAX_DEBUG_PRINT_ITEMS);
 
             if all_threads.capacity() < num_threads || all_nodes.capacity() < num_nodes {
                 drop(inner);
@@ -620,21 +624,27 @@ impl Process {
                 continue;
             }
 
-            for thread in inner.threads.values() {
-                assert!(all_threads.len() < all_threads.capacity());
-                let _ = all_threads.push(thread.clone(), GFP_ATOMIC);
+            for thread in inner.threads.values().take(num_threads) {
+                let res = all_threads.push_within_capacity(thread.clone());
+                kernel::warn_on!(res.is_err());
             }
 
-            for node in inner.nodes.values() {
-                assert!(all_nodes.len() < all_nodes.capacity());
-                let _ = all_nodes.push(node.clone(), GFP_ATOMIC);
+            for node in inner.nodes.values().take(num_nodes) {
+                let res = all_nodes.push_within_capacity(node.clone());
+                kernel::warn_on!(res.is_err());
             }
 
-            break;
-        }
+            break (
+                raw_threads_count > MAX_DEBUG_PRINT_ITEMS,
+                raw_nodes_count > MAX_DEBUG_PRINT_ITEMS,
+            );
+        };
 
         for thread in all_threads {
             thread.debug_print(m, print_all, hashed)?;
+        }
+        if threads_truncated {
+            seq_print!(m, "  ... (more threads omitted)\n");
         }
 
         let mut inner = self.inner.lock();
@@ -644,6 +654,9 @@ impl Process {
             }
         }
         drop(inner);
+        if nodes_truncated {
+            seq_print!(m, "  ... (more nodes omitted)\n");
+        }
 
         if print_all {
             let mut refs = self.node_refs.lock();
