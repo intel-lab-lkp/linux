@@ -1045,7 +1045,7 @@ void acpi_resume_power_resources(void)
 				acpi_resume_on_eb_gp12pxp(resource);
 			} else {
 				acpi_handle_debug(resource->device.handle,
-						  "Turning ON\n");
+						  "Refcount out of sync, turning ON\n");
 				__acpi_power_on(resource);
 			}
 		}
@@ -1182,7 +1182,7 @@ void acpi_turn_off_unused_power_resources(bool full_sync)
 		if (!resource->ref_count && ((resource->sync_state &&
 		     !acpi_power_get_state(resource, &state)) || full_sync) &&
 		    resource->state == ACPI_POWER_RESOURCE_STATE_ON) {
-			acpi_handle_debug(resource->device.handle, "Turning OFF\n");
+			acpi_handle_debug(resource->device.handle, "Unused, turning OFF\n");
 			__acpi_power_off(resource);
 		}
 
