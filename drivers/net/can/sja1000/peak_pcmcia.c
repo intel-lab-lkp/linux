@@ -725,6 +725,7 @@ static void pcan_remove(struct pcmcia_device *pdev)
 }
 
 static struct pcmcia_driver pcan_driver = {
+	.owner = THIS_MODULE,
 	.name = PCC_NAME,
 	.probe = pcan_probe,
 	.remove = pcan_remove,
