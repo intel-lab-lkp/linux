@@ -13,6 +13,7 @@
 #include <drm/drm_vblank.h>
 
 #include "intel_atomic.h"
+#include "intel_color.h"
 #include "intel_crtc.h"
 #include "intel_cursor.h"
 #include "intel_cursor_regs.h"
@@ -426,6 +427,9 @@ static u32 i9xx_cursor_ctl(const struct intel_plane_state *plane_state)
 	if (plane_state->hw.rotation & DRM_MODE_ROTATE_180)
 		cntl |= MCURSOR_ROTATE_180;
 
+	if (plane_state->hw.ctm)
+		cntl |= MCURSOR_CSC_ENABLE;
+
 	/* Wa_22012358565:adl-p */
 	if (intel_display_wa(display, INTEL_DISPLAY_WA_22012358565))
 		cntl |= MCURSOR_ARB_SLOTS(1);
@@ -697,6 +701,11 @@ static void i9xx_cursor_update_arm(struct intel_dsb *dsb,
 
 	if (DISPLAY_VER(display) >= 9)
 		skl_write_cursor_wm(dsb, plane, crtc_state);
+
+	if (plane_state && plane_state->uapi.visible &&
+	    (plane_state->need_color_update ||
+	     intel_crtc_needs_modeset(crtc_state)))
+		intel_color_cursor_program_pipeline(dsb, plane_state);
 
 	if (plane_state)
 		i9xx_cursor_update_sel_fetch_arm(dsb, plane, crtc_state, plane_state);

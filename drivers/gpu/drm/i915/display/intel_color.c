@@ -28,6 +28,7 @@
 #include "intel_color.h"
 #include "intel_color_regs.h"
 #include "intel_crtc.h"
+#include "intel_cursor_regs.h"
 #include "intel_de.h"
 #include "intel_display_types.h"
 #include "intel_display_utils.h"
@@ -3971,6 +3972,35 @@ xelpd_load_plane_csc_matrix(struct intel_dsb *dsb,
 }
 
 static void
+intel_color_load_cursor_csc_matrix(struct intel_dsb *dsb,
+				   const struct intel_plane_state *plane_state)
+{
+	struct intel_display *display = to_intel_display(plane_state);
+	enum pipe pipe = to_intel_plane(plane_state->uapi.plane)->pipe;
+	const struct drm_color_ctm *ctm = plane_state->hw.ctm->data;
+	u16 coeffs[9];
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(coeffs); i++)
+		coeffs[i] = ctm_to_csc_coeff(ctm->matrix[i]);
+
+	intel_de_write_dsb(display, dsb, CUR_CSC_COEFF(display, pipe, 0),
+			   coeffs[0] << 16 | coeffs[1]);
+	intel_de_write_dsb(display, dsb, CUR_CSC_COEFF(display, pipe, 1),
+			   coeffs[2] << 16);
+
+	intel_de_write_dsb(display, dsb, CUR_CSC_COEFF(display, pipe, 2),
+			   coeffs[3] << 16 | coeffs[4]);
+	intel_de_write_dsb(display, dsb, CUR_CSC_COEFF(display, pipe, 3),
+			   coeffs[5] << 16);
+
+	intel_de_write_dsb(display, dsb, CUR_CSC_COEFF(display, pipe, 4),
+			   coeffs[6] << 16 | coeffs[7]);
+	intel_de_write_dsb(display, dsb, CUR_CSC_COEFF(display, pipe, 5),
+			   coeffs[8] << 16);
+}
+
+static void
 xelpd_program_plane_pre_csc_lut(struct intel_dsb *dsb,
 				const struct intel_plane_state *plane_state)
 {
@@ -4370,6 +4400,13 @@ void intel_color_plane_program_pipeline(struct intel_dsb *dsb,
 		intel_color_load_plane_luts(dsb, plane_state);
 	if (plane_state->hw.lut_3d)
 		intel_color_load_3dlut(dsb, plane_state);
+}
+
+void intel_color_cursor_program_pipeline(struct intel_dsb *dsb,
+					 const struct intel_plane_state *plane_state)
+{
+	if (plane_state->hw.ctm)
+		intel_color_load_cursor_csc_matrix(dsb, plane_state);
 }
 
 void intel_color_crtc_init(struct intel_crtc *crtc)
