@@ -2369,6 +2369,14 @@ int dwc3_core_probe(const struct dwc3_probe_data *data)
 	if (data->fixup_properties)
 		data->fixup_properties(dwc, &dwc->properties);
 
+	/*
+	 * Role-aware PHYs get the USB role as phy_set_mode_ext() submode. Skip
+	 * xHCI PHY handling: usb_add_hcd() would call phy_set_mode() with a 0
+	 * submode (USB_ROLE_NONE), and overwrite the role set by dwc3.
+	 */
+	if (dwc->role_aware_phy)
+		dwc->skip_phy_init = true;
+
 	if (dwc->sysdev_is_parent)
 		dwc->sysdev = dwc->dev->parent;
 	else

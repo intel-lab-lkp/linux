@@ -1145,6 +1145,8 @@ struct dwc3_glue_ops {
  * @needs_full_reinit: set to indicate the core may lose power and need full
  *			initialization during system pm
  * @skip_phy_init: skip xHCI PHY initialization on host init
+ * @role_aware_phy: generic PHYs use the USB role passed as submode and need
+ *		    to be updated on role changes that keep the same mode
  * @disable_scramble_quirk: set if we enable the disable scramble quirk
  * @u2exit_lfps_quirk: set if we enable u2exit lfps quirk
  * @u2ss_inp3_quirk: set if we enable P3 OK for U2/SS Inactive quirk
@@ -1418,6 +1420,7 @@ struct dwc3 {
 		unsigned		usb2_gadget_lpm_disable:1;
 		unsigned		needs_full_reinit:1;
 		unsigned		skip_phy_init:1;
+		unsigned		role_aware_phy:1;
 
 		unsigned		disable_scramble_quirk:1;
 		unsigned		u2exit_lfps_quirk:1;
