@@ -271,11 +271,16 @@ static void get_ipv6_ext_hdrs(struct sk_buff *skb, struct ipv6hdr *nh,
 	u8 next_type = nh->nexthdr;
 	unsigned int start = skb_network_offset(skb) + sizeof(struct ipv6hdr);
 	int dest_options_header_count = 0;
+	int exthdr_cnt = 0;
 
 	*ext_hdrs = 0;
 
 	while (ipv6_ext_hdr(next_type)) {
 		struct ipv6_opt_hdr _hdr, *hp;
+
+		if (next_type != IPPROTO_NONE &&
+		    unlikely(exthdr_cnt++ >= IP6_MAX_EXT_HDRS_CNT))
+			return;
 
 		switch (next_type) {
 		case IPPROTO_NONE:
