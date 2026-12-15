@@ -15,3 +15,17 @@ __rust_helper void rust_helper_init_work_with_key(struct work_struct *work,
 	INIT_LIST_HEAD(&work->entry);
 	work->func = func;
 }
+
+__rust_helper
+struct workqueue_struct *rust_helper_alloc_workqueue_str(unsigned int flags, int max_active,
+							 const char *name)
+{
+	return alloc_workqueue("%s", flags, max_active, name);
+}
+
+__rust_helper
+struct workqueue_struct *rust_helper_alloc_workqueue_fmt(unsigned int flags, int max_active,
+							 const void *fmt_args)
+{
+	return alloc_workqueue("%pA", flags, max_active, fmt_args);
+}
