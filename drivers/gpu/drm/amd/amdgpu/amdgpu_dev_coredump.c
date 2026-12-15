@@ -26,7 +26,6 @@
 #include <linux/pm_runtime.h>
 #include <linux/utsname.h>
 #include <drm/drm_drv.h>
-#include <drm/drm_exec.h>
 #include <drm/ttm/ttm_tt.h>
 #include "amdgpu_dev_coredump.h"
 #include "atom.h"
@@ -261,8 +260,8 @@ amdgpu_devcoredump_print_ibs(struct drm_printer *p,
 {
 	struct amdgpu_device *adev = coredump->adev;
 	struct amdgpu_bo_va_mapping *mapping;
+	struct dma_resv *root_resv;
 	struct amdgpu_bo *abo;
-	struct drm_exec exec;
 	struct amdgpu_vm *vm;
 	u32 *ib_content;
 	u64 va_start, offset;
@@ -288,35 +287,20 @@ amdgpu_devcoredump_print_ibs(struct drm_printer *p,
 	}
 
 	/*
-	 * Lock the VM root PD and every IB BO together in a single drm_exec
-	 * ticket. Reserving the IB BOs one by one while the root PD is held
-	 * would be a recursive reservation_ww_class_mutex acquire without a
-	 * ww_acquire_ctx, which trips lockdep and self-deadlocks for IB BOs
-	 * that share their dma_resv with the root PD (always-valid BOs).
+	 * Only trylock the reservations. amdgpu_pci_remove() flushes this
+	 * worker with the device lock held, so waiting here for a reservation
+	 * whose holder waits for a reset, which can need the device lock,
+	 * deadlocks. Holding the root PD keeps the mappings, and the BOs
+	 * behind them, from going away.
 	 */
-	drm_exec_init(&exec, DRM_EXEC_IGNORE_DUPLICATES, 1 + coredump->num_ibs);
-	drm_exec_until_all_locked(&exec) {
-		vm = amdgpu_vm_lock_by_pasid(adev, coredump->pasid, &exec);
-		if (!vm)
-			goto unlock;
-
-		for (int i = 0; i < coredump->num_ibs; i++) {
-			u64 addr = coredump->ibs[i].gpu_addr & AMDGPU_GMC_HOLE_MASK;
-
-			mapping = amdgpu_vm_bo_lookup_mapping(vm, addr);
-			abo = amdgpu_devcoredump_mapping_bo(mapping);
-			if (!abo)
-				continue;
-
-			r = drm_exec_lock_obj(&exec, &abo->tbo.base);
-			drm_exec_retry_on_contention(&exec);
-			if (r)
-				goto unlock;
-		}
-	}
+	vm = amdgpu_vm_trylock_by_pasid(adev, coredump->pasid);
+	if (IS_ERR(vm))
+		return;
+	root_resv = vm->root.bo->tbo.base.resv;
 
 	for (int i = 0; i < coredump->num_ibs; i++) {
 		u64 size = (u64)coredump->ibs[i].ib_size_dw * 4;
+		struct dma_resv *resv = NULL;
 		bool emit_content = false;
 
 		/* amdgpu_device_mm_access() can fail without telling us. */
@@ -328,7 +312,7 @@ amdgpu_devcoredump_print_ibs(struct drm_printer *p,
 		va_start = coredump->ibs[i].gpu_addr & AMDGPU_GMC_HOLE_MASK;
 		mapping = amdgpu_vm_bo_lookup_mapping(vm, va_start);
 		abo = amdgpu_devcoredump_mapping_bo(mapping);
-		if (!abo || !abo->tbo.resource)
+		if (!abo)
 			goto output_ib_content;
 
 		if (va_start + size >
@@ -344,6 +328,16 @@ amdgpu_devcoredump_print_ibs(struct drm_printer *p,
 		 */
 		if (!IS_ALIGNED(offset, 4))
 			goto output_ib_content;
+
+		/* Always valid BOs share the root PD's reservation. */
+		if (abo->tbo.base.resv != root_resv) {
+			if (!dma_resv_trylock(abo->tbo.base.resv))
+				goto output_ib_content;
+			resv = abo->tbo.base.resv;
+		}
+
+		if (!abo->tbo.resource)
+			goto unlock_bo;
 
 		switch (abo->tbo.resource->mem_type) {
 		case TTM_PL_VRAM: {
@@ -433,6 +427,9 @@ amdgpu_devcoredump_print_ibs(struct drm_printer *p,
 			break;
 		}
 
+unlock_bo:
+		if (resv)
+			dma_resv_unlock(resv);
 output_ib_content:
 		drm_printf(p, "\nIB #%d 0x%llx %d dw\n", i,
 			   coredump->ibs[i].gpu_addr, coredump->ibs[i].ib_size_dw);
@@ -443,8 +440,7 @@ output_ib_content:
 		kvfree(ib_content);
 	}
 
-unlock:
-	drm_exec_fini(&exec);
+	dma_resv_unlock(root_resv);
 }
 
 static ssize_t
