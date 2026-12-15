@@ -19,8 +19,6 @@
 #define IFACE_STATE_DOWN		BIT(0)
 #define IFACE_STATE_CONFIGURED		BIT(1)
 
-static atomic_t active_num_conn;
-
 struct interface {
 	struct task_struct	*ksmbd_kthread;
 	struct socket		*ksmbd_socket;
@@ -239,8 +237,7 @@ static int ksmbd_tcp_new_connection(struct socket *client_sk)
 	t = alloc_transport(client_sk);
 	if (!t) {
 		sock_release(client_sk);
-		if (server_conf.max_connections)
-			atomic_dec(&active_num_conn);
+		ksmbd_conn_limit_release();
 		return -ENOMEM;
 	}
 
@@ -336,11 +333,9 @@ static int ksmbd_kthread_fn(void *p)
 		}
 
 skip_max_ip_conns_limit:
-		if (server_conf.max_connections &&
-		    atomic_inc_return(&active_num_conn) > server_conf.max_connections) {
+		if (!ksmbd_conn_limit_acquire()) {
 			pr_info_ratelimited("Limit the maximum number of connections(%u)\n",
-					    atomic_read(&active_num_conn));
-			atomic_dec(&active_num_conn);
+					    READ_ONCE(server_conf.max_connections));
 			sock_release(client_sk);
 			continue;
 		}
@@ -895,8 +890,7 @@ static bool ksmbd_tcp_is_acked(struct ksmbd_transport *t,
 static void ksmbd_tcp_disconnect(struct ksmbd_transport *t)
 {
 	free_transport(TCP_TRANS(t));
-	if (server_conf.max_connections)
-		atomic_dec(&active_num_conn);
+	ksmbd_conn_limit_release();
 }
 
 static void ksmbd_tcp_shutdown(struct ksmbd_transport *t)

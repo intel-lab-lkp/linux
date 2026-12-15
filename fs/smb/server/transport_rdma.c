@@ -15,6 +15,7 @@
 
 #include "glob.h"
 #include "connection.h"
+#include "server.h"
 #include "smb_common.h"
 #include "../common/smb2status.h"
 #include "transport_rdma.h"
@@ -218,6 +219,7 @@ static void free_transport(struct smb_direct_transport *t)
 {
 	smbdirect_socket_shutdown(t->socket);
 	ksmbd_conn_free(KSMBD_TRANS(t)->conn);
+	ksmbd_conn_limit_release();
 }
 
 static int smb_direct_read(struct ksmbd_transport *t, char *buf,
@@ -306,9 +308,17 @@ static int smb_direct_new_connection(struct smb_direct_listener *listener,
 	struct task_struct *handler;
 	int ret;
 
+	if (!ksmbd_conn_limit_acquire()) {
+		pr_info_ratelimited("Limit the maximum number of connections(%u)\n",
+				    READ_ONCE(server_conf.max_connections));
+		smbdirect_socket_release(client_sc);
+		return -EAGAIN;
+	}
+
 	t = alloc_transport(client_sc);
 	if (!t) {
 		smbdirect_socket_release(client_sc);
+		ksmbd_conn_limit_release();
 		return -ENOMEM;
 	}
 

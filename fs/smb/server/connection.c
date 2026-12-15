@@ -6,6 +6,7 @@
 
 #include <linux/mutex.h>
 #include <linux/freezer.h>
+#include <linux/limits.h>
 #include <linux/module.h>
 
 #include "server.h"
@@ -24,6 +25,8 @@ static DEFINE_MUTEX(init_lock);
 static struct ksmbd_conn_ops default_conn_ops;
 static struct delayed_work session_expiration_work;
 static bool stopping_session_expiration_work;
+/* Shared by TCP and SMB Direct admission control. */
+static atomic_t active_num_conn = ATOMIC_INIT(0);
 
 DEFINE_HASHTABLE(conn_list, CONN_HASH_BITS);
 DECLARE_RWSEM(conn_list_lock);
@@ -275,6 +278,35 @@ void ksmbd_conn_free(struct ksmbd_conn *conn)
 	kfree(conn->mechToken);
 	ksmbd_preauth_session_destroy(conn);
 	ksmbd_conn_put(conn);
+}
+
+bool ksmbd_conn_limit_acquire(void)
+{
+	unsigned int limit = READ_ONCE(server_conf.max_connections);
+	int active = atomic_read(&active_num_conn);
+
+	if (!limit) {
+		atomic_inc(&active_num_conn);
+		return true;
+	}
+
+	/* Reject only if the count is still full at the cmpxchg. */
+	for (;;) {
+		if (active >= 0 && (unsigned int)active < limit &&
+		    active < INT_MAX) {
+			if (atomic_try_cmpxchg(&active_num_conn, &active,
+					       active + 1))
+				return true;
+		} else if (atomic_try_cmpxchg(&active_num_conn, &active,
+					     active)) {
+			return false;
+		}
+	}
+}
+
+void ksmbd_conn_limit_release(void)
+{
+	atomic_dec(&active_num_conn);
 }
 
 /**
