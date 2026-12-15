@@ -281,7 +281,7 @@ static int sunxi_musb_exit(struct musb *musb)
 	pm_runtime_put(musb->controller);
 
 	cancel_work_sync(&glue->work);
-	if (test_bit(SUNXI_MUSB_FL_PHY_ON, &glue->flags))
+	if (test_and_clear_bit(SUNXI_MUSB_FL_PHY_ON, &glue->flags))
 		phy_power_off(glue->phy);
 
 	phy_exit(glue->phy);
