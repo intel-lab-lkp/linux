@@ -305,11 +305,13 @@ struct vkms_output *vkms_crtc_init(struct drm_device *dev,
 				   struct drm_plane *cursor);
 
 /**
- * vkms_output_init() - Initialize all sub-components needed for a VKMS device.
+ * vkms_modeset_init_output() - Initialize the output components of a VKMS device
  *
  * @vkmsdev: VKMS device to initialize
+ *
+ * Returns: 0 on success, negative error code on failure.
  */
-int vkms_output_init(struct vkms_device *vkmsdev);
+int vkms_modeset_init_output(struct vkms_device *vkmsdev);
 
 /**
  * vkms_plane_init() - Initialize a plane

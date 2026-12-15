@@ -245,9 +245,9 @@ struct vkms_output *vkms_crtc_init(struct drm_device *dev, struct drm_plane *pri
 	spin_lock_init(&vkms_out->composer_lock);
 
 	/*
-	 * Allocate before composer_workq: drmm frees in reverse order, so the
-	 * workqueue (and any running worker) is destroyed before this table is
-	 * freed.
+	 * Register before the composer workqueue: drmm frees in reverse order,
+	 * so the workqueue (and any running worker) is destroyed before this
+	 * table is freed.
 	 */
 	vkms_out->gamma_lut_table = kvmalloc_array(LUT_RESERVED * LUT_TABLE_ENTRIES,
 						   sizeof(*vkms_out->gamma_lut_table),
@@ -258,10 +258,6 @@ struct vkms_output *vkms_crtc_init(struct drm_device *dev, struct drm_plane *pri
 	ret = drmm_add_action_or_reset(dev, vkms_release_gamma_lut, vkms_out);
 	if (ret)
 		return ERR_PTR(ret);
-
-	vkms_out->composer_workq = drmm_alloc_ordered_workqueue(dev, "vkms_composer", 0);
-	if (IS_ERR(vkms_out->composer_workq))
-		return ERR_CAST(vkms_out->composer_workq);
 
 	return vkms_out;
 }

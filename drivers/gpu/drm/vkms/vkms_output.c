@@ -6,38 +6,22 @@
 #include <drm/drm_managed.h>
 #include <drm/drm_print.h>
 
-int vkms_output_init(struct vkms_device *vkmsdev)
+int vkms_modeset_init_output(struct vkms_device *vkmsdev)
 {
 	struct drm_device *dev = &vkmsdev->drm;
-	struct vkms_config_plane *plane_cfg;
 	struct vkms_config_crtc *crtc_cfg;
 	struct vkms_config_encoder *encoder_cfg;
 	struct vkms_config_connector *connector_cfg;
 	int ret;
 	int writeback;
 
-	if (!vkms_config_is_valid(vkmsdev->config))
-		return -EINVAL;
-
-	vkms_config_for_each_plane(vkmsdev->config, plane_cfg) {
-		plane_cfg->plane = vkms_plane_init(vkmsdev, plane_cfg);
-		if (IS_ERR(plane_cfg->plane)) {
-			DRM_DEV_ERROR(dev->dev, "Failed to init vkms plane\n");
-			return PTR_ERR(plane_cfg->plane);
-		}
-	}
-
 	vkms_config_for_each_crtc(vkmsdev->config, crtc_cfg) {
-		struct vkms_config_plane *primary, *cursor;
+		struct vkms_output *out = crtc_cfg->crtc;
 
-		primary = vkms_config_crtc_primary_plane(vkmsdev->config, crtc_cfg);
-		cursor = vkms_config_crtc_cursor_plane(vkmsdev->config, crtc_cfg);
-
-		crtc_cfg->crtc = vkms_crtc_init(dev, &primary->plane->base,
-						cursor ? &cursor->plane->base : NULL);
-		if (IS_ERR(crtc_cfg->crtc)) {
-			DRM_ERROR("Failed to allocate CRTC\n");
-			return PTR_ERR(crtc_cfg->crtc);
+		out->composer_workq = drmm_alloc_ordered_workqueue(dev, "vkms_composer", 0);
+		if (IS_ERR(out->composer_workq)) {
+			DRM_ERROR("Failed to init composer workqueue\n");
+			return PTR_ERR(out->composer_workq);
 		}
 
 		/* Initialize the writeback component */
@@ -45,16 +29,6 @@ int vkms_output_init(struct vkms_device *vkmsdev)
 			writeback = vkms_enable_writeback_connector(vkmsdev, crtc_cfg->crtc);
 			if (writeback)
 				DRM_ERROR("Failed to init writeback connector\n");
-		}
-	}
-
-	vkms_config_for_each_plane(vkmsdev->config, plane_cfg) {
-		struct vkms_config_crtc *possible_crtc;
-		unsigned long idx = 0;
-
-		vkms_config_plane_for_each_possible_crtc(plane_cfg, idx, possible_crtc) {
-			plane_cfg->plane->base.possible_crtcs |=
-				drm_crtc_mask(&possible_crtc->crtc->crtc);
 		}
 	}
 
