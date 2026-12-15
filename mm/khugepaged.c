@@ -1929,6 +1929,13 @@ static enum scan_result try_collapse_pte_mapped_thp(struct mm_struct *mm, unsign
 			goto abort;
 		}
 
+		/*
+		 * Don't clear present PTEs in an mlocked VMA: we might not
+		 * install a PMD (or fail to do so), losing mlock protection.
+		 */
+		if (vma_test_any_mask(vma, VMA_LOCKED_MASK))
+			goto abort;
+
 		page = vm_normal_page(vma, addr, ptent);
 		if (WARN_ON_ONCE(page && is_zone_device_page(page)))
 			page = NULL;
