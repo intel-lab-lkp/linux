@@ -168,6 +168,14 @@ static int ntfs_parse_param(struct fs_context *fc, struct fs_parameter *param)
 		break;
 	case Opt_nls:
 	case Opt_charset:
+		if (fc->purpose == FS_CONTEXT_FOR_RECONFIGURE) {
+			if (!strcmp(param->string,
+				    NTFS_SB(fc->root->d_sb)->nls_map->charset))
+				break;
+			ntfs_warning(fc->root->d_sb,
+				     "Cannot change iocharset on remount.");
+			return -EINVAL;
+		}
 		if (vol->nls_map)
 			unload_nls(vol->nls_map);
 		vol->nls_map = load_nls(param->string);
@@ -292,7 +300,51 @@ static int ntfs_parse_param(struct fs_context *fc, struct fs_parameter *param)
 		return -EINVAL;
 	}
 
+	if (fc->purpose == FS_CONTEXT_FOR_RECONFIGURE)
+		__set_bit(opt, &vol->remount_opts);
 	return 0;
+}
+
+static const struct {
+	u8 opt;
+	u8 flag;
+} ntfs_flag_options[] = {
+	{ Opt_show_sys_files, NV_ShowSystemFiles },
+	{ Opt_show_meta, NV_ShowSystemFiles },
+	{ Opt_sys_immutable, NV_SysImmutable },
+	{ Opt_nohidden, NV_ShowHiddenFiles },
+	{ Opt_hide_dot_files, NV_HideDotFiles },
+	{ Opt_check_windows_names, NV_CheckWindowsNames },
+	{ Opt_discard, NV_Discard },
+	{ Opt_disable_sparse, NV_DisableSparse },
+	{ Opt_native_symlink, NV_NativeSymlinkRel },
+	{ Opt_symlink, NV_SymlinkNative },
+};
+
+static void ntfs_apply_options(struct ntfs_volume *vol,
+			       const struct ntfs_volume *new)
+{
+	unsigned long opts = new->remount_opts;
+	int i;
+
+	if (opts & BIT(Opt_uid))
+		vol->uid = new->uid;
+	if (opts & BIT(Opt_gid))
+		vol->gid = new->gid;
+	if (opts & (BIT(Opt_umask) | BIT(Opt_fmask)))
+		vol->fmask = new->fmask;
+	if (opts & (BIT(Opt_umask) | BIT(Opt_dmask)))
+		vol->dmask = new->dmask;
+	if (opts & BIT(Opt_errors))
+		vol->on_errors = new->on_errors;
+	if (opts & BIT(Opt_preallocated_size))
+		vol->preallocated_size = new->preallocated_size;
+	for (i = 0; i < ARRAY_SIZE(ntfs_flag_options); i++) {
+		if (opts & BIT(ntfs_flag_options[i].opt))
+			assign_bit(ntfs_flag_options[i].flag, &vol->flags,
+				   test_bit(ntfs_flag_options[i].flag,
+					    &new->flags));
+	}
 }
 
 static int ntfs_sync_volume_dirty_state(struct ntfs_volume *vol);
@@ -301,9 +353,16 @@ static int ntfs_reconfigure(struct fs_context *fc)
 {
 	struct super_block *sb = fc->root->d_sb;
 	struct ntfs_volume *vol = NTFS_SB(sb);
+	struct ntfs_volume *new = fc->s_fs_info;
 	int err;
 
 	ntfs_debug("Entering with remount");
+
+	if (new->remount_opts & (BIT(Opt_case_sensitive) | BIT(Opt_nocase)) &&
+	    NVolCaseSensitive(new) != NVolCaseSensitive(vol)) {
+		ntfs_warning(sb, "Cannot change case sensitivity on remount.");
+		return -EINVAL;
+	}
 
 	err = sync_filesystem(sb);
 	if (err) {
@@ -413,6 +472,17 @@ static int ntfs_reconfigure(struct fs_context *fc)
 				return err;
 			}
 		}
+	}
+
+	ntfs_apply_options(vol, new);
+	if (fc->sb_flags & SB_POSIXACL)
+		sb->s_flags |= SB_POSIXACL;
+	if (NVolDisableSparse(vol))
+		vol->preallocated_size = 0;
+	if (NVolDiscard(vol) && !bdev_max_discard_sectors(sb->s_bdev)) {
+		ntfs_warning(sb,
+			"Discard requested but device does not support discard.  Discard disabled.");
+		NVolClearDiscard(vol);
 	}
 
 	ntfs_debug("Done.");

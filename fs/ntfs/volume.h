@@ -93,6 +93,7 @@
  * @lcn_empty_bits_per_page: Number of empty bits per page in the LCN bitmap.
  * @precalc_work: Work structure for background pre-calculation tasks.
  * @preallocated_size: reallocation size (in bytes).
+ * @remount_opts: Options named by a remount, one bit for each Opt_* value.
  */
 struct ntfs_volume {
 	struct super_block *sb;
@@ -167,6 +168,7 @@ struct ntfs_volume {
 	unsigned int *lcn_empty_bits_per_page;
 	struct work_struct precalc_work;
 	loff_t preallocated_size;
+	unsigned long remount_opts;
 };
 
 /*
