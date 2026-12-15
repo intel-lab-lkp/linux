@@ -3282,7 +3282,7 @@ static void __exit hid_exit(void)
 	hid_quirks_exit(HID_BUS_ANY);
 }
 
-module_init(hid_init);
+subsys_initcall(hid_init);
 module_exit(hid_exit);
 
 MODULE_AUTHOR("Andreas Gal");
