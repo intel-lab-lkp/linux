@@ -967,6 +967,16 @@ enum drm_colorop_type {
 	 */
 	DRM_COLOROP_FIXED_MATRIX,
 
+	/**
+	 * @DRM_COLOROP_CTM_3X3:
+	 *
+	 * enum string "3x3 Matrix"
+	 *
+	 * A 3x3 matrix. Its values are specified via the &drm_color_ctm
+	 * struct provided via the DATA property. The DATA blob must contain
+	 * exactly one instance of the struct.
+	 */
+	DRM_COLOROP_CTM_3X3,
 };
 
 /**
