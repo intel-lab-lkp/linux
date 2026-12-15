@@ -196,6 +196,11 @@ static int ish_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 		return ret;
 	}
 
+	if (!(pci_resource_flags(pdev, 0) & IORESOURCE_MEM)) {
+		dev_err(dev, "ISH: BAR 0 is not IORESOURCE_MEM\n");
+		return -ENODEV;
+	}
+
 	/* set PCI host mastering */
 	pci_set_master(pdev);
 
