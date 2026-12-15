@@ -2053,6 +2053,31 @@ static int vop2_crtc_atomic_check_gamma(struct vop2_video_port *vp,
 	return 0;
 }
 
+static int vop2_crtc_atomic_check_dclk(struct vop2_video_port *vp,
+					struct drm_crtc *crtc,
+					struct drm_atomic_commit *state,
+					struct drm_crtc_state *crtc_state)
+{
+	struct rockchip_crtc_state *vcstate = to_rockchip_crtc_state(crtc_state);
+	unsigned long request_rate, round_rate;
+
+	if (crtc_state->active &&
+	    drm_atomic_crtc_needs_modeset(crtc_state) &&
+	    (vcstate->output_type == DRM_MODE_CONNECTOR_HDMIA ||
+	     vcstate->output_type == DRM_MODE_CONNECTOR_DisplayPort)) {
+		request_rate = crtc_state->mode.clock;
+		round_rate = clk_round_rate(vp->dclk, request_rate * 1000) / 1000;
+		if (round_rate != request_rate) {
+			drm_err(vp->vop2->drm,
+				"round rate %lu is not equal to request rate %lu\n",
+				round_rate, request_rate);
+			return -EINVAL;
+		}
+	}
+
+	return 0;
+}
+
 static int vop2_crtc_atomic_check(struct drm_crtc *crtc,
 				  struct drm_atomic_commit *state)
 {
@@ -2061,6 +2086,10 @@ static int vop2_crtc_atomic_check(struct drm_crtc *crtc,
 	int nplanes = 0;
 	struct drm_crtc_state *crtc_state = drm_atomic_get_new_crtc_state(state, crtc);
 	int ret;
+
+	ret = vop2_crtc_atomic_check_dclk(vp, crtc, state, crtc_state);
+	if (ret)
+		return ret;
 
 	ret = vop2_crtc_atomic_check_gamma(vp, crtc, state, crtc_state);
 	if (ret)
