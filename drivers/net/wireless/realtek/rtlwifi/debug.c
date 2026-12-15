@@ -324,6 +324,9 @@ static ssize_t rtl_debugfs_set_write_h2c(struct file *filp,
 	int h2c_data[8];	/* idx 0: cmd */
 	int i;
 
+	if (!rtlpriv->cfg->ops->fill_h2c_cmd)
+		return -EOPNOTSUPP;
+
 	if (count < 3)
 		return -EFAULT;
 
