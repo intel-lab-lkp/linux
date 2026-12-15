@@ -439,6 +439,11 @@ int blk_validate_limits(struct queue_limits *lim)
 
 	lim->max_discard_sectors =
 		min(lim->max_hw_discard_sectors, lim->max_user_discard_sectors);
+	if (lim->discard_granularity &&
+	    lim->discard_granularity < SECTOR_SIZE)
+		pr_warn_once("discard_granularity %u is smaller than a sector\n",
+			      lim->discard_granularity);
+
 
 	/*
 	 * When discard is not supported, discard_granularity should be reported
@@ -787,13 +792,19 @@ unsupported:
  *    ensure alignment with the bottom device. If no compatible sizes
  *    and alignments exist, -1 is returned and the resulting top
  *    queue_limits will have the misaligned flag set to indicate that
- *    the alignment_offset is undefined.
+ *    the alignment_offset is undefined.  If the bottom limits contain
+ *    a value that is invalid outright, -EINVAL is returned without
+ *    touching the top limits.
  */
 int blk_stack_limits(struct queue_limits *t, struct queue_limits *b,
 		     sector_t start)
 {
 	unsigned int top, bottom, alignment;
 	int ret = 0;
+
+	if (b->discard_granularity &&
+	    b->discard_granularity < SECTOR_SIZE)
+		return -EINVAL;
 
 	t->features |= (b->features & BLK_FEAT_INHERIT_MASK);
 

@@ -1765,6 +1765,7 @@ int dm_calculate_queue_limits(struct dm_table *t,
 	struct queue_limits ti_limits;
 	unsigned int zone_sectors = 0;
 	bool zoned = false;
+	int r;
 
 	dm_set_stacking_limits(limits);
 
@@ -1820,7 +1821,13 @@ combine_limits:
 		 * Merge this target's queue limits into the overall limits
 		 * for the table.
 		 */
-		if (blk_stack_limits(limits, &ti_limits, 0) < 0)
+		r = blk_stack_limits(limits, &ti_limits, 0);
+		if (r == -EINVAL) {
+			DMWARN("%s: target '%s' returned invalid queue limits",
+			       dm_device_name(t->md), ti->type->name);
+			return -EINVAL;
+		}
+		if (r < 0)
 			DMWARN("%s: adding target device (start sect %llu len %llu) "
 			       "caused an alignment inconsistency",
 			       dm_device_name(t->md),
