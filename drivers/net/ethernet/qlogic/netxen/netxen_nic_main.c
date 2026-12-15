@@ -1965,56 +1965,6 @@ netxen_tso_check(struct net_device *netdev,
 	barrier();
 }
 
-static int
-netxen_map_tx_skb(struct pci_dev *pdev,
-		struct sk_buff *skb, struct netxen_cmd_buffer *pbuf)
-{
-	struct netxen_skb_frag *nf;
-	skb_frag_t *frag;
-	int i, nr_frags;
-	dma_addr_t map;
-
-	nr_frags = skb_shinfo(skb)->nr_frags;
-	nf = &pbuf->frag_array[0];
-
-	map = dma_map_single(&pdev->dev, skb->data, skb_headlen(skb),
-			     DMA_TO_DEVICE);
-	if (dma_mapping_error(&pdev->dev, map))
-		goto out_err;
-
-	nf->dma = map;
-	nf->length = skb_headlen(skb);
-
-	for (i = 0; i < nr_frags; i++) {
-		frag = &skb_shinfo(skb)->frags[i];
-		nf = &pbuf->frag_array[i+1];
-
-		map = skb_frag_dma_map(&pdev->dev, frag, 0, skb_frag_size(frag),
-				       DMA_TO_DEVICE);
-		if (dma_mapping_error(&pdev->dev, map))
-			goto unwind;
-
-		nf->dma = map;
-		nf->length = skb_frag_size(frag);
-	}
-
-	return 0;
-
-unwind:
-	while (--i >= 0) {
-		nf = &pbuf->frag_array[i+1];
-		dma_unmap_page(&pdev->dev, nf->dma, nf->length, DMA_TO_DEVICE);
-		nf->dma = 0ULL;
-	}
-
-	nf = &pbuf->frag_array[0];
-	dma_unmap_single(&pdev->dev, nf->dma, skb_headlen(skb), DMA_TO_DEVICE);
-	nf->dma = 0ULL;
-
-out_err:
-	return -ENOMEM;
-}
-
 static inline void
 netxen_clear_cmddesc(u64 *desc)
 {
@@ -2028,12 +1978,14 @@ netxen_nic_xmit_frame(struct sk_buff *skb, struct net_device *netdev)
 	struct netxen_adapter *adapter = netdev_priv(netdev);
 	struct nx_host_tx_ring *tx_ring = adapter->tx_ring;
 	struct netxen_cmd_buffer *pbuf;
-	struct netxen_skb_frag *buffrag;
+	struct netxen_skb_frag *nf;
 	struct cmd_desc_type0 *hwdesc, *first_desc;
 	struct pci_dev *pdev;
-	int i, k;
+	int i, k, nr_frags;
 	int delta = 0;
 	skb_frag_t *frag;
+	dma_addr_t map;
+	unsigned int headlen, len;
 
 	u32 producer;
 	int frag_count;
@@ -2070,24 +2022,37 @@ netxen_nic_xmit_frame(struct sk_buff *skb, struct net_device *netdev)
 	pbuf = &tx_ring->cmd_buf_arr[producer];
 
 	pdev = adapter->pdev;
+	nr_frags = frag_count - 1;
+	headlen = skb_headlen(skb);
 
-	if (netxen_map_tx_skb(pdev, skb, pbuf))
+	map = dma_map_single(&pdev->dev, skb->data, headlen, DMA_TO_DEVICE);
+	if (dma_mapping_error(&pdev->dev, map))
 		goto drop_packet;
 
-	pbuf->skb = skb;
-	pbuf->frag_count = frag_count;
+	pbuf->frag_array[0].dma = map;
+	pbuf->frag_array[0].length = headlen;
 
 	first_desc = hwdesc = &tx_ring->desc_head[producer];
-	netxen_clear_cmddesc((u64 *)hwdesc);
+	netxen_clear_cmddesc((u64 *)first_desc);
 
 	netxen_set_tx_frags_len(first_desc, frag_count, skb->len);
 	netxen_set_tx_port(first_desc, adapter->portnum);
+	first_desc->buffer_length[0] = cpu_to_le16(headlen);
+	first_desc->addr_buffer1 = cpu_to_le64(map);
 
-	for (i = 0; i < frag_count; i++) {
+	for (i = 0; i < nr_frags; i++) {
+		frag = &skb_shinfo(skb)->frags[i];
+		len = skb_frag_size(frag);
+		map = skb_frag_dma_map(&pdev->dev, frag, 0, len, DMA_TO_DEVICE);
+		if (dma_mapping_error(&pdev->dev, map))
+			goto unwind;
 
-		k = i % 4;
+		nf = &pbuf->frag_array[i + 1];
+		nf->dma = map;
+		nf->length = len;
 
-		if ((k == 0) && (i > 0)) {
+		k = (i + 1) & 3;
+		if (k == 0) {
 			/* move to next desc.*/
 			producer = get_next_index(producer, num_txd);
 			hwdesc = &tx_ring->desc_head[producer];
@@ -2095,25 +2060,25 @@ netxen_nic_xmit_frame(struct sk_buff *skb, struct net_device *netdev)
 			tx_ring->cmd_buf_arr[producer].skb = NULL;
 		}
 
-		buffrag = &pbuf->frag_array[i];
-
-		hwdesc->buffer_length[k] = cpu_to_le16(buffrag->length);
+		hwdesc->buffer_length[k] = cpu_to_le16(len);
 		switch (k) {
 		case 0:
-			hwdesc->addr_buffer1 = cpu_to_le64(buffrag->dma);
+			hwdesc->addr_buffer1 = cpu_to_le64(map);
 			break;
 		case 1:
-			hwdesc->addr_buffer2 = cpu_to_le64(buffrag->dma);
+			hwdesc->addr_buffer2 = cpu_to_le64(map);
 			break;
 		case 2:
-			hwdesc->addr_buffer3 = cpu_to_le64(buffrag->dma);
+			hwdesc->addr_buffer3 = cpu_to_le64(map);
 			break;
 		case 3:
-			hwdesc->addr_buffer4 = cpu_to_le64(buffrag->dma);
+			hwdesc->addr_buffer4 = cpu_to_le64(map);
 			break;
 		}
 	}
 
+	pbuf->skb = skb;
+	pbuf->frag_count = frag_count;
 	tx_ring->producer = get_next_index(producer, num_txd);
 
 	netxen_tso_check(netdev, tx_ring, first_desc, skb);
@@ -2124,6 +2089,14 @@ netxen_nic_xmit_frame(struct sk_buff *skb, struct net_device *netdev)
 	netxen_nic_update_cmd_producer(adapter, tx_ring);
 
 	return NETDEV_TX_OK;
+
+unwind:
+	while (--i >= 0) {
+		nf = &pbuf->frag_array[i + 1];
+		dma_unmap_page(&pdev->dev, nf->dma, nf->length, DMA_TO_DEVICE);
+	}
+	dma_unmap_single(&pdev->dev, pbuf->frag_array[0].dma,
+			 headlen, DMA_TO_DEVICE);
 
 drop_packet:
 	adapter->stats.txdropped++;

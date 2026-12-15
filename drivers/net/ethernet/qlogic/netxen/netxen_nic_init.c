@@ -123,25 +123,21 @@ void netxen_release_tx_buffers(struct netxen_adapter *adapter)
 	spin_lock_bh(&adapter->tx_clean_lock);
 	cmd_buf = tx_ring->cmd_buf_arr;
 	for (i = 0; i < tx_ring->num_desc; i++) {
-		buffrag = cmd_buf->frag_array;
-		if (buffrag->dma) {
-			dma_unmap_single(&adapter->pdev->dev, buffrag->dma,
-					 buffrag->length, DMA_TO_DEVICE);
-			buffrag->dma = 0ULL;
+		if (!cmd_buf->skb) {
+			cmd_buf++;
+			continue;
 		}
+		buffrag = cmd_buf->frag_array;
+		dma_unmap_single(&adapter->pdev->dev, buffrag->dma,
+				 buffrag->length, DMA_TO_DEVICE);
 		for (j = 1; j < cmd_buf->frag_count; j++) {
 			buffrag++;
-			if (buffrag->dma) {
-				dma_unmap_page(&adapter->pdev->dev,
-					       buffrag->dma, buffrag->length,
-					       DMA_TO_DEVICE);
-				buffrag->dma = 0ULL;
-			}
+			dma_unmap_page(&adapter->pdev->dev,
+				       buffrag->dma, buffrag->length,
+				       DMA_TO_DEVICE);
 		}
-		if (cmd_buf->skb) {
-			dev_kfree_skb_any(cmd_buf->skb);
-			cmd_buf->skb = NULL;
-		}
+		dev_kfree_skb_any(cmd_buf->skb);
+		cmd_buf->skb = NULL;
 		cmd_buf++;
 	}
 	spin_unlock_bh(&adapter->tx_clean_lock);
@@ -1763,12 +1759,10 @@ int netxen_process_cmd_ring(struct netxen_adapter *adapter)
 			frag = &buffer->frag_array[0];
 			dma_unmap_single(&pdev->dev, frag->dma, frag->length,
 					 DMA_TO_DEVICE);
-			frag->dma = 0ULL;
 			for (i = 1; i < buffer->frag_count; i++) {
 				frag++;	/* Get the next frag */
 				dma_unmap_page(&pdev->dev, frag->dma,
 					       frag->length, DMA_TO_DEVICE);
-				frag->dma = 0ULL;
 			}
 
 			adapter->stats.xmitfinished++;
