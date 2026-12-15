@@ -2052,17 +2052,13 @@ static void ice_free_prof_map(struct ice_hw *hw, u8 blk_idx)
  * @hw: pointer to the hardware structure
  * @blk_idx: HW block index
  */
-static void ice_free_flow_profs(struct ice_hw *hw, u8 blk_idx)
+void ice_free_flow_profs(struct ice_hw *hw, u8 blk_idx)
 {
 	struct ice_flow_prof *p, *tmp;
 
 	mutex_lock(&hw->fl_profs_locks[blk_idx]);
 	list_for_each_entry_safe(p, tmp, &hw->fl_profs[blk_idx], l_entry) {
-		struct ice_flow_entry *e, *t;
-
-		list_for_each_entry_safe(e, t, &p->entries, l_entry)
-			ice_flow_rem_entry(hw, (enum ice_block)blk_idx,
-					   ICE_FLOW_ENTRY_HNDL(e));
+		ice_flow_free_prof_entries(hw, (enum ice_block)blk_idx, p);
 
 		list_del(&p->l_entry);
 
