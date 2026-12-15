@@ -143,6 +143,11 @@
  */
 extern void arch_static_call_transform(void *site, void *tramp, void *func, bool tail);
 
+#ifdef HAVE_STATIC_CALL_BATCH
+bool arch_static_call_transform_queue(void *site, void *tramp, void *func, bool tail);
+void arch_static_call_transform_apply(void);
+#endif
+
 #define STATIC_CALL_TRAMP_ADDR(name) &STATIC_CALL_TRAMP(name)
 
 #else
