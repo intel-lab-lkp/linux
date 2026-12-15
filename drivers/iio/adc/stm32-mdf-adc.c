@@ -21,6 +21,7 @@
 #include <linux/iio/sysfs.h>
 #include <linux/iio/trigger_consumer.h>
 #include <linux/iio/triggered_buffer.h>
+#include <linux/int_log.h>
 #include <linux/interrupt.h>
 #include <linux/jiffies.h>
 #include <linux/module.h>
@@ -39,6 +40,7 @@
 #define STM32_MDF_DATA_RES 24
 #define STM32_MDF_HPF_BYPASS -1
 #define STM32_MDF_TIMEOUT_MS msecs_to_jiffies(100)
+#define MDF_RSFLT_DECIM_RATIO 4
 /*
  * Choose a default sampling ratio supported for all filter orders with RSFLT active. 32 is the
  * maximum decimation ratio for filter order 5, with RSFLT active.
@@ -149,11 +151,6 @@ struct stm32_mdf_scales {
 	int gain_lin;
 };
 
-struct stm32_mdf_log10 {
-	unsigned int raw;
-	unsigned int log;
-};
-
 enum stm32_mdf_converter_type {
 	STM32_MDF_AUDIO,
 	STM32_MDF_IIO,
@@ -194,6 +191,55 @@ static const unsigned int stm32_mdf_hpf_cutoff_ratio[] = {
  * where N is filter order and D the CIC decimation factor.
  * Following table gives the maximum decimation ratio for filter order [0..5].
  */
+static const unsigned int stm32_mdf_cic_max_decim_sitf[] = {
+512, 512, 512, 322, 76, 32
+};
+
+/* Gain (dB) x 10 according to scale value in hex */
+static const struct stm32_mdf_scales stm32_mdf_scale_table[] = {
+	{0x20, -482, -2558},
+	{0x21, -446, -1706},
+	{0x22, -421, -1280},
+	{0x23, -386, -853},
+	{0x24, -361, -640},
+	{0x25, -326, -427},
+	{0x26, -301, -320},
+	{0x27, -266, -213},
+	{0x28, -241, -160},
+	{0x29, -206, -107},
+	{0x2A, -181, -80},
+	{0x2B, -145, -53},
+	{0x2C, -120, -40},
+	{0x2D, -85,  -27},
+	{0x2E, -60,  -20},
+	{0x2F, -25,  -13},
+	{0x00, 0,    10},
+	{0x01, 35,   15},
+	{0x02, 60,   20},
+	{0x03, 95,   30},
+	{0x04, 120,  40},
+	{0x05, 156,  60},
+	{0x06, 181,  80},
+	{0x07, 216,  120},
+	{0x08, 241,  160},
+	{0x09, 276,  240},
+	{0x0A, 301,  320},
+	{0x0B, 336,  480},
+	{0x0C, 361,  640},
+	{0x0D, 396,  960},
+	{0x0E, 421,  1280},
+	{0x0F, 457,  1920},
+	{0x10, 482,  2560},
+	{0x11, 517,  3840},
+	{0x12, 542,  5120},
+	{0x13, 577,  7680},
+	{0x14, 602,  10240},
+	{0x15, 637,  15360},
+	{0x16, 662,  20480},
+	{0x17, 697,  30720},
+	{0x18, 722,  40960},
+};
+
 static bool stm32_mdf_adc_readable_reg(struct device *dev, unsigned int reg)
 {
 	switch (reg) {
@@ -281,6 +327,309 @@ static struct stm32_mdf_adc *stm32_mdf_get_filter_by_handle(struct stm32_mdf *md
 			return adc;
 	}
 	return NULL;
+}
+
+static int stm32_mdf_adc_apply_filters_config(struct stm32_mdf_adc *adc, unsigned int scale)
+{
+	struct stm32_mdf_adc *adc_inter;
+	u32 msk, val;
+	int ret, cnt = 0;
+
+	/* Apply conf from filter0 to interleaved filters if any */
+	if (MDF_IS_FILTER0(adc) && adc->mdf->nb_interleave) {
+		list_for_each_entry(adc_inter, &adc->mdf->filter_list, entry) {
+			if (MDF_IS_INTERLEAVED_FILT_NOT_0(adc_inter)) {
+				adc_inter->datsrc = adc->datsrc;
+				adc_inter->cicmode = adc->cicmode;
+				adc_inter->decim_cic = adc->decim_cic;
+				adc_inter->nbdis = adc->nbdis;
+				adc_inter->hpf_cutoff = adc->hpf_cutoff;
+				adc_inter->rsflt_bypass = adc->rsflt_bypass;
+
+				ret = stm32_mdf_adc_apply_filters_config(adc_inter, scale);
+				if (ret)
+					return ret;
+				cnt++;
+			}
+		}
+		if (cnt != adc->mdf->nb_interleave - 1) {
+			dev_err(adc->dev, "Interleaved filter number [%d] / expected [%d]\n", cnt,
+				adc->mdf->nb_interleave - 1);
+			return -EINVAL;
+		}
+	}
+
+	/* Configure delay */
+	ret = regmap_update_bits(adc->regmap, MDF_DLYCR_REG, MDF_DLYCR_SKPDLY_MASK, adc->delay);
+	if (ret)
+		return ret;
+
+	/* Configure NBDIS */
+	if (adc->nbdis) {
+		ret = regmap_update_bits(adc->regmap, MDF_DFLTCR_REG, MDF_DFLTCR_NBDIS_MASK,
+					 FIELD_PREP(MDF_DFLTCR_NBDIS_MASK, adc->nbdis));
+		if (ret)
+			return ret;
+	}
+
+	/* Configure CICR */
+	msk = MDF_DFLTCICR_DATSRC_MASK | MDF_DFLTCICR_CICMOD_MASK |
+	      MDF_DFLTCICR_MCICD_MASK | MDF_DFLTCICR_SCALE_MASK;
+	val = FIELD_PREP(MDF_DFLTCICR_DATSRC_MASK, adc->datsrc) |
+	      FIELD_PREP(MDF_DFLTCICR_CICMOD_MASK, adc->cicmode) |
+	      FIELD_PREP(MDF_DFLTCICR_MCICD_MASK, adc->decim_cic - 1) |
+	      FIELD_PREP(MDF_DFLTCICR_SCALE_MASK, scale);
+
+	ret = regmap_update_bits(adc->regmap, MDF_DFLTCICR_REG, msk, val);
+	if (ret)
+		return ret;
+
+	/* Configure RSFR & HPF */
+	if (adc->hpf_cutoff == STM32_MDF_HPF_BYPASS)
+		val = MDF_DFLTRSFR_HPFBYP;
+	else
+		val = FIELD_PREP(MDF_DFLTRSFR_HPFC_MASK, adc->hpf_cutoff);
+	val |= adc->rsflt_bypass ? MDF_DFLTRSFR_RSFLTBYP : 0;
+	msk = MDF_DFLTRSFR_RSFLTBYP | MDF_DFLTRSFR_HPFBYP | MDF_DFLTRSFR_HPFC_MASK;
+
+	return regmap_update_bits(adc->regmap, MDF_DFLTRSFR_REG, msk, val);
+}
+
+static int stm32_mdf_adc_get_cic_decim(struct stm32_mdf_adc *adc, unsigned int decim)
+{
+	unsigned int decim_cic = decim;
+
+	if (!adc->rsflt_bypass) {
+		/* Check if total decimation factor is a multiple of reshape filter decimation */
+		if (decim % MDF_RSFLT_DECIM_RATIO) {
+			dev_err(adc->dev, "Total decimation factor [%u] not a multiple of %u\n",
+				decim, MDF_RSFLT_DECIM_RATIO);
+			return -EINVAL;
+		}
+		decim_cic = decim / MDF_RSFLT_DECIM_RATIO;
+	}
+
+	if (decim_cic < MDF_DFLTCICR_MCICD_MIN ||
+	    decim_cic > stm32_mdf_cic_max_decim_sitf[adc->cicmode]) {
+		dev_err(adc->dev, "Decimation factor [%u] out of range for CIC filter order [%u]\n",
+			decim_cic, adc->cicmode);
+		return -EINVAL;
+	}
+
+	return decim_cic;
+}
+
+static int stm32_mdf_adc_set_filters_config(struct iio_dev *indio_dev, unsigned int decim_cic)
+{
+	struct stm32_mdf_adc *adc = iio_priv(indio_dev);
+	struct device *dev = &indio_dev->dev;
+	unsigned int data_size = adc->rsflt_bypass ? STM32_MDF_DATA_RES : STM32_MDF_DATA_RES - 2;
+	unsigned int order = adc->cicmode;
+	s64 log2 = intlog10(2);
+	s64 log_decim, log_gain;
+	u64 max;
+	int i, scale, max_scale, gain_lin;
+
+	/* CIC gain: D^N for Sinc order N, 2 * D^2 for FastSinc. */
+	log_decim = intlog10(decim_cic);
+	log_gain = order ? order * log_decim : log2 + 2 * log_decim;
+
+	/*
+	 * Max scale = 20 * log10(2^(DS - 1) / CIC gain).
+	 * Keep Q24 precision until rounding to tenths of a dB for the scale table.
+	 */
+	max_scale = DIV_ROUND_CLOSEST(200 * ((data_size - 1) * log2 - log_gain), 1 << 24);
+
+	dev_dbg(dev, "Filter order [%d], decimation [%d], data size [%d], max scale [%d]\n", order,
+		decim_cic, data_size, max_scale / 10);
+
+	/* Find scale register setting. */
+	i = ARRAY_SIZE(stm32_mdf_scale_table) - 1;
+	while (i > 0) {
+		if (stm32_mdf_scale_table[i].gain_db < max_scale)
+			break;
+		i--;
+	};
+	scale = stm32_mdf_scale_table[i].scale;
+	gain_lin = stm32_mdf_scale_table[i].gain_lin;
+
+	dev_dbg(dev, "Set scale to [%d]dB: [0x%x]\n", stm32_mdf_scale_table[i].gain_db / 10, scale);
+
+	adc->decim_cic = decim_cic;
+
+	/*
+	 * Calculate maximum DFLT output filter
+	 * max = K * G
+	 * - Fastsinc (order 0):	G = 2 * d^2 * gain_lin
+	 * - Sinc order 1 to 5:		G = d^N * gain_lin
+	 * - RSFLT off:			K = 1
+	 * - RSFLT on:			K = 2.98
+	 * N = CIC filter order, d = CIC decimation ratio
+	 * gain_lin is multiplied by a 10 factor in stm32_mdf_scale_table, and K with a 100 factor.
+	 */
+	max = adc->rsflt_bypass ? 100 : 298;
+
+	if (order) {
+		i = 0;
+		while (i < order) {
+			max *= decim_cic;
+			i++;
+		}
+	} else {
+		max *= 2 * decim_cic * decim_cic;
+	}
+
+	if (gain_lin > 0) {
+		max *= gain_lin;
+		max = DIV_ROUND_CLOSEST_ULL(max, 1000);
+	}
+	if (gain_lin < 0) {
+		max = DIV_ROUND_CLOSEST_ULL(max, -gain_lin);
+		max = DIV_ROUND_CLOSEST_ULL(max,  10);
+	}
+
+	adc->dflt_max = max;
+
+	dev_dbg(dev, "DFLT maximum output [%d]\n", adc->dflt_max);
+
+	return stm32_mdf_adc_apply_filters_config(adc, scale);
+}
+
+static int stm32_mdf_adc_check_clock_config(struct stm32_mdf_adc *adc, unsigned long sck_freq,
+					    unsigned int decim_cic)
+{
+	unsigned long fproc;
+	int error = 0, ret;
+
+	ret = stm32_mdf_core_get_fproc(adc->mdf, &fproc);
+	if (ret)
+		return ret;
+
+	/*
+	 * Mode SPI:    check Fproc >= 4 * Fsck
+	 * Mode LF SPI: check Fproc >= 2 * Fsck
+	 */
+	if ((adc->sitf->mode == STM32_MDF_MODE_SPI && fproc < 4ULL * sck_freq) ||
+	    (adc->sitf->mode == STM32_MDF_MODE_LF_SPI && fproc < 2ULL * sck_freq)) {
+		dev_dbg(adc->dev, "Wrong Fproc/Fsck ratio [%lu/%lu]. SITF mode [%u]\n", fproc,
+			sck_freq, adc->sitf->mode);
+		error |= STM32_MDF_ERR_MODE_RATIO;
+	}
+
+	/* RSFLT enabled: check Fproc > 24 * Fsck / (MCICD+1) */
+	if (!adc->rsflt_bypass && (u64)fproc * decim_cic <= 24ULL * sck_freq)
+		error |= STM32_MDF_ERR_DECIM_RATIO;
+
+	return error;
+}
+
+static int __maybe_unused mdf_adc_set_samp_freq(struct iio_dev *indio_dev)
+{
+	struct stm32_mdf_adc *adc = iio_priv(indio_dev);
+	struct device *dev = &indio_dev->dev;
+	unsigned long decim_ratio;
+	unsigned long delta, delta_ppm, sck_freq, sample_freq;
+	unsigned long cck_expected_freq = stm32_mdf_core_get_cck(adc->mdf);
+	bool restored = false;
+	u64 nbdis;
+	int decim_cic, ret;
+
+retry:
+	sck_freq = clk_get_rate(adc->sitf->sck);
+	if (!sck_freq) {
+		dev_err(dev, "Unexpected serial clock frequency: 0Hz\n");
+		ret = -EINVAL;
+		goto err;
+	}
+
+	/* A changed CCK can make an otherwise valid sample rate unusable. */
+	if (cck_expected_freq && sck_freq != cck_expected_freq) {
+		dev_dbg(dev, "Wrong sck_freq [%lu]Hz. Expected [%lu]Hz.\n",
+			sck_freq, cck_expected_freq);
+		ret = STM32_MDF_ERR_SCK_FREQ;
+		goto restore_cck;
+	}
+
+	/*
+	 * In analog use cases, the sampling frequency may not be already set in IIO sysfs.
+	 * (In audio use cases, the sampling frequency is always provided on stream startup)
+	 * If requested sampling frequency is 0, set a default frequency. The default frequency is
+	 * computed from the default decimation ratio. This ensures that a filter configuration can
+	 * be found whatever the selected filter order. (Most constrained case is order 5)
+	 */
+	sample_freq = adc->requested_sample_freq;
+	if (!sample_freq)
+		sample_freq = sck_freq / MDF_DEFAULT_DECIM_RATIO;
+
+	if (!sample_freq || sample_freq > sck_freq) {
+		dev_err(dev, "Invalid sample frequency %lu Hz for serial clock %lu Hz\n",
+			sample_freq, sck_freq);
+		return -EINVAL;
+	}
+
+	decim_ratio = DIV_ROUND_CLOSEST(sck_freq, sample_freq);
+	if (decim_ratio > UINT_MAX)
+		return -EINVAL;
+
+	decim_cic = stm32_mdf_adc_get_cic_decim(adc, decim_ratio);
+	if (decim_cic < 0)
+		return decim_cic;
+
+	ret = stm32_mdf_adc_check_clock_config(adc, sck_freq, decim_cic);
+	if (ret < 0)
+		return ret;
+
+	if (ret)
+		goto restore_cck;
+
+	delta = abs(sck_freq - (decim_ratio * sample_freq));
+	delta_ppm = (1000000 * delta) / sck_freq;
+	if (delta_ppm > 1000)
+		dev_warn(dev, "Sample rate deviation [%lu] ppm: [%lu] vs [%lu] Hz\n", delta_ppm,
+			 sck_freq / decim_ratio, sample_freq);
+	else if (delta)
+		dev_dbg(dev, "Sample rate deviation [%lu] ppm: [%lu] vs [%lu] Hz\n", delta_ppm,
+			sck_freq / decim_ratio, sample_freq);
+
+	/*
+	 * Convert settling time into a minimum number of output sample to discard before releasing
+	 * the data. This allows to drop the samples affected by the impulse response of the filter
+	 * and wait for stable data.
+	 */
+	nbdis = DIV_ROUND_UP_ULL((u64)adc->stu * sample_freq, 1000000);
+	if (nbdis > MDF_DFLTCR_NBDIS_MAX) {
+		dev_warn(dev, "NBDIS [%llu] too large. Force to [%lu]\n",
+			 nbdis, MDF_DFLTCR_NBDIS_MAX);
+		adc->nbdis = MDF_DFLTCR_NBDIS_MAX;
+	} else {
+		adc->nbdis = nbdis;
+		dev_dbg(dev, "Settling time [%u] us. NBDIS set to [%u] samples\n", adc->stu,
+			adc->nbdis);
+	}
+
+	ret = stm32_mdf_adc_set_filters_config(indio_dev, decim_cic);
+	if (ret < 0)
+		goto err;
+
+	adc->sample_freq = DIV_ROUND_CLOSEST(sck_freq, decim_ratio);
+	adc->decim_ratio = decim_ratio;
+
+	return 0;
+
+restore_cck:
+	if (restored) {
+		dev_err(dev, "Wrong clock configuration after recovery [0x%x]\n", ret);
+		return -EINVAL;
+	}
+
+	ret = stm32_mdf_core_restore_cck(adc->mdf);
+	if (!ret) {
+		restored = true;
+		goto retry;
+	}
+
+err:
+	return ret;
 }
 
 static int stm32_mdf_get_sitf(struct device *dev, struct stm32_mdf_adc *adc,

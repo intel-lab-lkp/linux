@@ -225,7 +225,6 @@ struct stm32_mdf_sitf {
  * @sitf_list: pointer to serial interfaces list
  * @filter_list: pointer to filter interfaces list
  * @kclk: kernel clock shared by the core and its children
- * @fproc: processing clock frequency
  * @nbf: total number of digital filters
  * @nb_interleave: number of interleaved filters
  */
@@ -233,7 +232,6 @@ struct stm32_mdf {
 	struct list_head sitf_list;
 	struct list_head filter_list;
 	struct clk *kclk;
-	unsigned long fproc;
 	unsigned int nbf;
 	unsigned int nb_interleave;
 };
@@ -268,6 +266,7 @@ int stm32_mdf_core_restore_cck(struct stm32_mdf *mdf);
 int stm32_mdf_core_lock_kclk_rate(struct stm32_mdf *mdf);
 void stm32_mdf_core_unlock_kclk_rate(struct stm32_mdf *mdf);
 unsigned long stm32_mdf_core_get_cck(struct stm32_mdf *mdf);
+int stm32_mdf_core_get_fproc(struct stm32_mdf *mdf, unsigned long *fproc);
 
 int stm32_mdf_sitf_init(struct device *dev, struct stm32_mdf *mdf);
 int stm32_mdf_sitf_start(struct stm32_mdf_sitf *sitf);

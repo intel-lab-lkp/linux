@@ -230,6 +230,23 @@ unsigned long stm32_mdf_core_get_cck(struct stm32_mdf *mdf)
 }
 EXPORT_SYMBOL_FOR_MODULES(stm32_mdf_core_get_cck, "stm32-mdf-adc");
 
+int stm32_mdf_core_get_fproc(struct stm32_mdf *mdf, unsigned long *fproc)
+{
+	struct stm32_mdf_priv *priv = to_stm32_mdf_priv(mdf);
+	unsigned int val, procdiv;
+	int ret;
+
+	ret = regmap_read(priv->regmap, MDF_CKGCR_REG, &val);
+	if (ret)
+		return ret;
+
+	procdiv = FIELD_GET(MDF_CKG_PROCDIV_MASK, val) + 1;
+	*fproc = DIV_ROUND_CLOSEST(clk_get_rate(priv->kclk), procdiv);
+
+	return 0;
+}
+EXPORT_SYMBOL_FOR_MODULES(stm32_mdf_core_get_fproc, "stm32-mdf-adc");
+
 /**
  * stm32_mdf_core_lock_kclk_rate() - Prevent changes to the MDF kernel clock rate
  * @mdf: MDF instance
