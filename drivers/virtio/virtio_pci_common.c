@@ -264,6 +264,9 @@ static void vp_del_vq(struct virtqueue *vq, struct virtio_pci_vq_info *info)
 		spin_unlock_irqrestore(&vp_dev->lock, flags);
 	}
 
+	if (info == vp_dev->admin_vq.info)
+		vp_dev->admin_vq.info = NULL;
+
 	vp_dev->del_vq(info);
 	kfree(info);
 }
@@ -378,6 +381,27 @@ vp_find_one_vq_msix(struct virtio_device *vdev, int queue_idx,
 	return vq;
 }
 
+/* The admin virtqueue must not share an index with a regular virtqueue. */
+static int vp_check_avq_index(struct virtio_device *vdev, unsigned int nvqs,
+			      struct virtqueue_info vqs_info[], u16 avq_index)
+{
+	unsigned int i, nr_vqs = 0;
+
+	for (i = 0; i < nvqs; i++) {
+		if (vqs_info[i].name)
+			nr_vqs++;
+	}
+
+	if (avq_index < nr_vqs) {
+		dev_err(&vdev->dev,
+			"admin virtqueue %u aliases regular virtqueue\n",
+			avq_index);
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
 static int vp_find_vqs_msix(struct virtio_device *vdev, unsigned int nvqs,
 			    struct virtqueue *vqs[],
 			    struct virtqueue_info vqs_info[],
@@ -400,6 +424,12 @@ static int vp_find_vqs_msix(struct virtio_device *vdev, unsigned int nvqs,
 		err = vp_dev->avq_index(vdev, &avq->vq_index, &avq_num);
 		if (err)
 			goto error_find;
+		if (avq_num) {
+			err = vp_check_avq_index(vdev, nvqs, vqs_info,
+						 avq->vq_index);
+			if (err)
+				goto error_find;
+		}
 	}
 
 	per_vq_vectors = vector_policy != VP_VQ_VECTOR_POLICY_SHARED;
@@ -478,6 +508,12 @@ static int vp_find_vqs_intx(struct virtio_device *vdev, unsigned int nvqs,
 		err = vp_dev->avq_index(vdev, &avq->vq_index, &avq_num);
 		if (err)
 			goto out_del_vqs;
+		if (avq_num) {
+			err = vp_check_avq_index(vdev, nvqs, vqs_info,
+						 avq->vq_index);
+			if (err)
+				goto out_del_vqs;
+		}
 	}
 
 	err = request_irq(vp_dev->pci_dev->irq, vp_interrupt, IRQF_SHARED,

@@ -32,6 +32,7 @@ static void vp_get_features(struct virtio_device *vdev, u64 *features)
 static int vp_avq_index(struct virtio_device *vdev, u16 *index, u16 *num)
 {
 	struct virtio_pci_device *vp_dev = to_vp_device(vdev);
+	u16 num_queues;
 
 	*num = 0;
 	if (!virtio_has_feature(vdev, VIRTIO_F_ADMIN_VQ))
@@ -41,6 +42,14 @@ static int vp_avq_index(struct virtio_device *vdev, u16 *index, u16 *num)
 	if (!(*num))
 		return -EINVAL;
 	*index = vp_modern_avq_index(&vp_dev->mdev);
+	num_queues = vp_modern_get_num_queues(&vp_dev->mdev);
+	if (*index < num_queues || (u32)*index + *num > 0x10000) {
+		dev_err(&vdev->dev,
+			"invalid admin virtqueue range [%u, %u)\n",
+			*index, (u32)*index + *num);
+		return -EINVAL;
+	}
+
 	return 0;
 }
 
