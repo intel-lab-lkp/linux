@@ -9,7 +9,9 @@
 #include <linux/cleanup.h>
 #include <linux/debugfs.h>
 #include <linux/delay.h>
+#include <linux/devm-helpers.h>
 #include <linux/dmi.h>
+#include <linux/i8042.h>
 #include <linux/input.h>
 #include <linux/input/sparse-keymap.h>
 #include <linux/leds.h>
@@ -17,8 +19,10 @@
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
 #include <linux/power_supply.h>
+#include <linux/serio.h>
 #include <linux/sysfs.h>
 #include <linux/wmi.h>
+#include <linux/workqueue.h>
 #include <acpi/battery.h>
 
 /*
@@ -38,6 +42,8 @@ enum {
 	BATTERY_THRESH_SET		= 0x00001003, /* \SBTT */
 	FN_LOCK_GET			= 0x00000604, /* \GFRS */
 	FN_LOCK_SET			= 0x00000704, /* \SFRS */
+	KBD_BACKLIGHT_GET		= 0x00000602, /* \GLIV */
+	KBD_BACKLIGHT_SET		= 0x00000702, /* \SLIV */
 	MICMUTE_LED_SET			= 0x00000b04, /* \SMLS */
 };
 
@@ -51,6 +57,7 @@ struct quirk_entry {
 	bool ec_micmute;
 	bool report_brightness;
 	bool battery_off_stale;
+	bool kbd_backlight;
 };
 
 static struct quirk_entry *quirks;
@@ -66,6 +73,8 @@ struct huawei_wmi {
 
 	struct huawei_wmi_debug debug;
 	struct led_classdev cdev;
+	struct led_classdev kbd_cdev;
+	struct work_struct kbd_hotkey_work;
 	struct device *dev;
 
 	struct mutex wmi_lock;
@@ -129,6 +138,7 @@ static struct quirk_entry quirk_matebook_x = {
 
 static struct quirk_entry quirk_matebook_16s = {
 	.battery_off_stale = true,
+	.kbd_backlight = true,
 };
 
 static const struct dmi_system_id huawei_quirks[] = {
@@ -334,6 +344,121 @@ static void huawei_wmi_leds_setup(struct device *dev)
 	huawei->cdev.flags = LED_CORE_SUSPENDRESUME;
 
 	devm_led_classdev_register(dev, &huawei->cdev);
+}
+
+/* Keyboard backlight */
+
+#define KBD_BACKLIGHT_MAX	2
+
+/* Scancodes following 0xe0, sent when the EC has changed the backlight level */
+#define KBD_BACKLIGHT_KEYDOWN	0x77
+#define KBD_BACKLIGHT_KEYUP	0xf7
+
+static enum led_brightness huawei_wmi_kbd_backlight_get(struct led_classdev *led_cdev)
+{
+	u8 ret[0x100] = { 0 };
+	int err;
+
+	err = huawei_wmi_cmd(KBD_BACKLIGHT_GET, ret, sizeof(ret));
+	if (err)
+		return err;
+
+	/* The level is returned in percent: 0, 50 or 100 */
+	return min(ret[2] / 50, KBD_BACKLIGHT_MAX);
+}
+
+static int huawei_wmi_kbd_backlight_set(struct led_classdev *led_cdev,
+					enum led_brightness brightness)
+{
+	union hwmi_arg arg;
+
+	/* The EC takes 0, 2 or 4 */
+	arg.cmd = KBD_BACKLIGHT_SET;
+	arg.args[2] = brightness * 2;
+
+	return huawei_wmi_cmd(arg.cmd, NULL, 0);
+}
+
+static void huawei_wmi_kbd_hotkey_work(struct work_struct *work)
+{
+	struct huawei_wmi *huawei = container_of(work, struct huawei_wmi, kbd_hotkey_work);
+	int brightness;
+
+	brightness = huawei_wmi_kbd_backlight_get(&huawei->kbd_cdev);
+	if (brightness < 0)
+		return;
+
+	led_classdev_notify_brightness_hw_changed(&huawei->kbd_cdev, brightness);
+}
+
+static bool huawei_wmi_i8042_filter(unsigned char data, unsigned char str,
+				    struct serio *port, void *context)
+{
+	struct huawei_wmi *huawei = context;
+	static bool extended;
+
+	if (str & I8042_STR_AUXDATA)
+		return false;
+
+	if (data == 0xe0) {
+		extended = true;
+		return true;
+	}
+
+	if (!extended)
+		return false;
+
+	extended = false;
+
+	switch (data) {
+	case KBD_BACKLIGHT_KEYDOWN:
+		return true;
+	case KBD_BACKLIGHT_KEYUP:
+		schedule_work(&huawei->kbd_hotkey_work);
+		return true;
+	default:
+		/* Pass on the filtered 0xe0 before the current byte */
+		serio_interrupt(port, 0xe0, 0);
+		return false;
+	}
+}
+
+static void huawei_wmi_i8042_filter_remove(void *data)
+{
+	i8042_remove_filter(huawei_wmi_i8042_filter);
+}
+
+static int huawei_wmi_kbd_backlight_setup(struct device *dev)
+{
+	struct huawei_wmi *huawei = dev_get_drvdata(dev);
+	int err;
+
+	if (!quirks || !quirks->kbd_backlight)
+		return 0;
+
+	huawei->kbd_cdev.name = "huawei::kbd_backlight";
+	huawei->kbd_cdev.max_brightness = KBD_BACKLIGHT_MAX;
+	huawei->kbd_cdev.brightness_get = huawei_wmi_kbd_backlight_get;
+	huawei->kbd_cdev.brightness_set_blocking = huawei_wmi_kbd_backlight_set;
+	/* Don't turn off the backlight at shutdown */
+	huawei->kbd_cdev.flags = LED_BRIGHT_HW_CHANGED | LED_RETAIN_AT_SHUTDOWN;
+
+	err = devm_led_classdev_register(dev, &huawei->kbd_cdev);
+	if (err)
+		return err;
+
+	err = devm_work_autocancel(dev, &huawei->kbd_hotkey_work,
+				   huawei_wmi_kbd_hotkey_work);
+	if (err)
+		return err;
+
+	err = i8042_install_filter(huawei_wmi_i8042_filter, huawei);
+	if (err) {
+		dev_warn(dev, "Failed to set up keyboard backlight hotkey: %d\n", err);
+		return 0;
+	}
+
+	return devm_add_action_or_reset(dev, huawei_wmi_i8042_filter_remove, NULL);
 }
 
 /* Battery protection */
@@ -951,6 +1076,11 @@ static int huawei_wmi_probe(struct platform_device *pdev)
 		mutex_init(&huawei_wmi->wmi_lock);
 
 		huawei_wmi_leds_setup(&pdev->dev);
+
+		err = huawei_wmi_kbd_backlight_setup(&pdev->dev);
+		if (err)
+			dev_warn(&pdev->dev, "Failed to set up keyboard backlight: %d\n", err);
+
 		huawei_wmi_fn_lock_setup(&pdev->dev);
 		huawei_wmi_battery_setup(&pdev->dev);
 		huawei_wmi_debugfs_setup(&pdev->dev);
