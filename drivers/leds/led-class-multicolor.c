@@ -60,12 +60,10 @@ static ssize_t multi_max_intensity_show(struct device *dev,
 
 	for (int i = 0; i < mcled_cdev->num_colors; i++) {
 		max_intensity = led_mc_get_max_intensity(mcled_cdev, i);
-		len += sysfs_emit_at(buf, len, "%u", max_intensity);
-		if (i < mcled_cdev->num_colors - 1)
-			len += sprintf(buf + len, " ");
+		len += sysfs_emit_at(buf, len, "%u ", max_intensity);
 	}
 
-	buf[len++] = '\n';
+	buf[len - 1] = '\n';
 	return len;
 }
 
@@ -118,14 +116,10 @@ static ssize_t multi_intensity_show(struct device *dev,
 	int len = 0;
 	int i;
 
-	for (i = 0; i < mcled_cdev->num_colors; i++) {
-		len += sprintf(buf + len, "%d",
-			       mcled_cdev->subled_info[i].intensity);
-		if (i < mcled_cdev->num_colors - 1)
-			len += sprintf(buf + len, " ");
-	}
+	for (i = 0; i < mcled_cdev->num_colors; i++)
+		len += sysfs_emit_at(buf, len, "%u ", mcled_cdev->subled_info[i].intensity);
 
-	buf[len++] = '\n';
+	buf[len - 1] = '\n';
 	return len;
 }
 
@@ -142,12 +136,10 @@ static ssize_t multi_index_show(struct device *dev,
 
 	for (i = 0; i < mcled_cdev->num_colors; i++) {
 		index = mcled_cdev->subled_info[i].color_index;
-		len += sprintf(buf + len, "%s", led_get_color_name(index));
-		if (i < mcled_cdev->num_colors - 1)
-			len += sprintf(buf + len, " ");
+		len += sysfs_emit_at(buf, len, "%s ", led_get_color_name(index));
 	}
 
-	buf[len++] = '\n';
+	buf[len - 1] = '\n';
 	return len;
 }
 
