@@ -277,6 +277,9 @@ void mt792x_stop(struct ieee80211_hw *hw, bool suspend)
 	}
 
 	clear_bit(MT76_STATE_RUNNING, &phy->mt76->state);
+
+	/* wait for in-flight RX polls that passed the RUNNING check in mt76_rx() */
+	synchronize_net();
 }
 EXPORT_SYMBOL_GPL(mt792x_stop);
 
