@@ -198,6 +198,34 @@ static int rz_mtu3_count_write(struct counter_device *counter,
 	return 0;
 }
 
+static void rz_mtu3_count_stop(struct counter_device *counter, int id)
+{
+	struct rz_mtu3_channel *const ch = rz_mtu3_get_ch(counter, id);
+	struct rz_mtu3_channel *const ch1 = rz_mtu3_get_ch(counter, 0);
+	struct rz_mtu3_channel *const ch2 = rz_mtu3_get_ch(counter, 1);
+
+	if (id == RZ_MTU3_32_BIT_CH) {
+		rz_mtu3_disable(ch2);
+		rz_mtu3_disable(ch1);
+	} else {
+		rz_mtu3_disable(ch);
+	}
+}
+
+static void rz_mtu3_count_start(struct counter_device *counter, int id)
+{
+	struct rz_mtu3_channel *const ch = rz_mtu3_get_ch(counter, id);
+	struct rz_mtu3_channel *const ch1 = rz_mtu3_get_ch(counter, 0);
+	struct rz_mtu3_channel *const ch2 = rz_mtu3_get_ch(counter, 1);
+
+	if (id == RZ_MTU3_32_BIT_CH) {
+		rz_mtu3_enable(ch1);
+		rz_mtu3_enable(ch2);
+	} else {
+		rz_mtu3_enable(ch);
+	}
+}
+
 static int rz_mtu3_count_function_read_helper(struct rz_mtu3_channel *const ch,
 					      struct counter_device *const counter,
 					      enum counter_function *function)
@@ -280,7 +308,15 @@ static int rz_mtu3_count_function_write(struct counter_device *counter,
 	}
 
 	pm_runtime_get_sync(counter->parent);
+
+	if (priv->count_is_enabled[count->id])
+		rz_mtu3_count_stop(counter, count->id);
+
 	rz_mtu3_8bit_ch_write(ch, RZ_MTU3_TMDR1, timer_mode);
+
+	if (priv->count_is_enabled[count->id])
+		rz_mtu3_count_start(counter, count->id);
+
 	pm_runtime_put(counter->parent);
 	mutex_unlock(&priv->lock);
 
@@ -382,8 +418,6 @@ static int rz_mtu3_count_ceiling_write(struct counter_device *counter,
 		rz_mtu3_32bit_ch_write(ch, RZ_MTU3_TGRALW, ceiling);
 	else
 		rz_mtu3_16bit_ch_write(ch, RZ_MTU3_TGRA, ceiling);
-
-	rz_mtu3_8bit_ch_write(ch, RZ_MTU3_TCR, RZ_MTU3_TCR_CCLR_TGRA);
 	pm_runtime_put(counter->parent);
 	mutex_unlock(&priv->lock);
 
@@ -393,7 +427,6 @@ static int rz_mtu3_count_ceiling_write(struct counter_device *counter,
 static void rz_mtu3_32bit_cnt_setting(struct counter_device *counter)
 {
 	struct rz_mtu3_channel *const ch1 = rz_mtu3_get_ch(counter, 0);
-	struct rz_mtu3_channel *const ch2 = rz_mtu3_get_ch(counter, 1);
 
 	/* Phase counting mode 1 is used as default in initialization. */
 	rz_mtu3_8bit_ch_write(ch1, RZ_MTU3_TMDR1, RZ_MTU3_TMDR1_PH_CNT_MODE_1);
@@ -401,8 +434,7 @@ static void rz_mtu3_32bit_cnt_setting(struct counter_device *counter)
 	rz_mtu3_8bit_ch_write(ch1, RZ_MTU3_TCR, RZ_MTU3_TCR_CCLR_TGRA);
 	rz_mtu3_8bit_ch_write(ch1, RZ_MTU3_TIOR, RZ_MTU3_TIOR_IC_BOTH);
 
-	rz_mtu3_enable(ch1);
-	rz_mtu3_enable(ch2);
+	rz_mtu3_count_start(counter, RZ_MTU3_32_BIT_CH);
 }
 
 static void rz_mtu3_16bit_cnt_setting(struct counter_device *counter, int id)
@@ -414,7 +446,7 @@ static void rz_mtu3_16bit_cnt_setting(struct counter_device *counter, int id)
 
 	rz_mtu3_8bit_ch_write(ch, RZ_MTU3_TCR, RZ_MTU3_TCR_CCLR_TGRA);
 	rz_mtu3_8bit_ch_write(ch, RZ_MTU3_TIOR, RZ_MTU3_TIOR_NO_OUTPUT);
-	rz_mtu3_enable(ch);
+	rz_mtu3_count_start(counter, id);
 }
 
 static int rz_mtu3_initialize_counter(struct counter_device *counter, int id)
@@ -458,13 +490,12 @@ static void rz_mtu3_terminate_counter(struct counter_device *counter, int id)
 	struct rz_mtu3_channel *const ch1 = rz_mtu3_get_ch(counter, 0);
 	struct rz_mtu3_channel *const ch2 = rz_mtu3_get_ch(counter, 1);
 
+	rz_mtu3_count_stop(counter, id);
+
 	if (id == RZ_MTU3_32_BIT_CH) {
-		rz_mtu3_disable(ch2);
-		rz_mtu3_disable(ch1);
 		rz_mtu3_release_channel(ch2);
 		rz_mtu3_release_channel(ch1);
 	} else {
-		rz_mtu3_disable(ch);
 		rz_mtu3_release_channel(ch);
 	}
 }
