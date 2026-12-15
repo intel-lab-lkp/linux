@@ -155,15 +155,21 @@ static bool iris_hfi_gen2_validate_packet_payload(struct iris_hfi_packet *pkt)
 static int iris_hfi_gen2_validate_packet(u8 *response_pkt, u8 *core_resp_pkt)
 {
 	u8 *response_limit = core_resp_pkt + IFACEQ_CORE_PKT_SIZE;
-	u32 response_pkt_size = *(u32 *)response_pkt;
+	u32 response_pkt_size;
+	size_t remaining;
 
-	if (!response_pkt_size)
+	if (response_pkt < core_resp_pkt || response_pkt >= response_limit)
 		return -EINVAL;
 
+	remaining = response_limit - response_pkt;
+	if (remaining < sizeof(struct iris_hfi_packet))
+		return -EINVAL;
+
+	response_pkt_size = *(u32 *)response_pkt;
 	if (response_pkt_size < sizeof(struct iris_hfi_packet))
 		return -EINVAL;
 
-	if (response_pkt + response_pkt_size > response_limit)
+	if (response_pkt_size > remaining)
 		return -EINVAL;
 
 	return 0;
