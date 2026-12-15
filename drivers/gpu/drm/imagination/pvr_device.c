@@ -518,7 +518,9 @@ MODULE_PARM_DESC(exp_hw_support, "Bypass runtime checks for fully supported GPU 
  * version of the driver.
  *
  * @PVR_GPU_UNKNOWN: Cores that are unknown to the driver. These may not even exist.
- * @PVR_GPU_EXPERIMENTAL: Cores that have experimental support.
+ * @PVR_GPU_EXPERIMENTAL: Cores that have experimental support. This type of support
+ *                        comes with no guarantees: it may be broken, require UAPI,
+ *                        driver and/or firmware updates, and may be removed.
  * @PVR_GPU_SUPPORTED: Cores that are supported and maintained.
  */
 enum pvr_gpu_support_level {
@@ -560,7 +562,7 @@ pvr_check_gpu_supported(struct pvr_device *pvr_dev,
 			return -ENODEV;
 		}
 
-		drm_warn(drm_dev, "Running on unsupported hardware; you may encounter bugs!");
+		drm_warn(drm_dev, "Running on hardware with experimental support; you may encounter bugs!");
 		break;
 
 	/* NOTE: This code path may indicate misbehaving hardware. */
