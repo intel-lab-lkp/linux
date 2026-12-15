@@ -303,9 +303,9 @@ static int bq25980_set_input_curr_lim(struct bq25980_device *bq, int busocp)
 		busocp = BQ25980_BUSOCP_MIN_uA;
 
 	if (bq->state.bypass)
-		busocp = min(busocp, bq->chip_info->busocp_sc_max);
-	else
 		busocp = min(busocp, bq->chip_info->busocp_byp_max);
+	else
+		busocp = min(busocp, bq->chip_info->busocp_sc_max);
 
 	busocp_reg_code = (busocp - BQ25980_BUSOCP_OFFSET_uA)
 						/ BQ25980_BUSOCP_STEP_uA;
