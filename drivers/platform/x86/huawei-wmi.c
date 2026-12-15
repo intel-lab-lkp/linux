@@ -11,6 +11,7 @@
 #include <linux/delay.h>
 #include <linux/devm-helpers.h>
 #include <linux/dmi.h>
+#include <linux/hwmon.h>
 #include <linux/i8042.h>
 #include <linux/input.h>
 #include <linux/input/sparse-keymap.h>
@@ -21,6 +22,7 @@
 #include <linux/power_supply.h>
 #include <linux/serio.h>
 #include <linux/sysfs.h>
+#include <linux/unaligned.h>
 #include <linux/wmi.h>
 #include <linux/workqueue.h>
 #include <acpi/battery.h>
@@ -44,6 +46,7 @@ enum {
 	FN_LOCK_SET			= 0x00000704, /* \SFRS */
 	KBD_BACKLIGHT_GET		= 0x00000602, /* \GLIV */
 	KBD_BACKLIGHT_SET		= 0x00000702, /* \SLIV */
+	FAN_SPEED_GET			= 0x00000802, /* \GFNS */
 	MICMUTE_LED_SET			= 0x00000b04, /* \SMLS */
 };
 
@@ -58,6 +61,7 @@ struct quirk_entry {
 	bool report_brightness;
 	bool battery_off_stale;
 	bool kbd_backlight;
+	bool fans;
 };
 
 static struct quirk_entry *quirks;
@@ -139,6 +143,7 @@ static struct quirk_entry quirk_matebook_x = {
 static struct quirk_entry quirk_matebook_16s = {
 	.battery_off_stale = true,
 	.kbd_backlight = true,
+	.fans = true,
 };
 
 static const struct dmi_system_id huawei_quirks[] = {
@@ -459,6 +464,62 @@ static int huawei_wmi_kbd_backlight_setup(struct device *dev)
 	}
 
 	return devm_add_action_or_reset(dev, huawei_wmi_i8042_filter_remove, NULL);
+}
+
+/* Fans */
+
+#define FAN_SPEED_INVALID	0xffff
+
+static int huawei_wmi_hwmon_read(struct device *dev, enum hwmon_sensor_types type,
+				 u32 attr, int channel, long *val)
+{
+	union hwmi_arg arg;
+	u8 ret[0x100] = { 0 };
+	u16 speed;
+	int err;
+
+	arg.cmd = FAN_SPEED_GET;
+	arg.args[2] = channel;
+
+	err = huawei_wmi_cmd(arg.cmd, ret, sizeof(ret));
+	if (err)
+		return err;
+
+	speed = get_unaligned_le16(&ret[1]);
+	if (speed == FAN_SPEED_INVALID)
+		return -ENODATA;
+
+	*val = speed;
+
+	return 0;
+}
+
+static const struct hwmon_ops huawei_wmi_hwmon_ops = {
+	.visible = 0444,
+	.read = huawei_wmi_hwmon_read,
+};
+
+static const struct hwmon_channel_info * const huawei_wmi_hwmon_info[] = {
+	HWMON_CHANNEL_INFO(fan, HWMON_F_INPUT, HWMON_F_INPUT),
+	NULL
+};
+
+static const struct hwmon_chip_info huawei_wmi_hwmon_chip_info = {
+	.ops = &huawei_wmi_hwmon_ops,
+	.info = huawei_wmi_hwmon_info,
+};
+
+static int huawei_wmi_hwmon_setup(struct device *dev)
+{
+	struct device *hwmon;
+
+	if (!IS_ENABLED(CONFIG_HWMON) || !quirks || !quirks->fans)
+		return 0;
+
+	hwmon = devm_hwmon_device_register_with_info(dev, "huawei_wmi", NULL,
+						     &huawei_wmi_hwmon_chip_info, NULL);
+
+	return PTR_ERR_OR_ZERO(hwmon);
 }
 
 /* Battery protection */
@@ -1080,6 +1141,10 @@ static int huawei_wmi_probe(struct platform_device *pdev)
 		err = huawei_wmi_kbd_backlight_setup(&pdev->dev);
 		if (err)
 			dev_warn(&pdev->dev, "Failed to set up keyboard backlight: %d\n", err);
+
+		err = huawei_wmi_hwmon_setup(&pdev->dev);
+		if (err)
+			dev_warn(&pdev->dev, "Failed to set up hwmon: %d\n", err);
 
 		huawei_wmi_fn_lock_setup(&pdev->dev);
 		huawei_wmi_battery_setup(&pdev->dev);

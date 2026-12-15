@@ -21,6 +21,7 @@ config HUAWEI_WMI
 	depends on ACPI_BATTERY
 	depends on ACPI_EC
 	depends on ACPI_WMI
+	depends on HWMON || HWMON=n
 	depends on INPUT
 	depends on SERIO_I8042 || SERIO_I8042=n
 	select INPUT_SPARSEKMAP
@@ -28,8 +29,8 @@ config HUAWEI_WMI
 	select NEW_LEDS
 	help
 	  This driver provides support for Huawei WMI hotkeys, battery charge
-	  control, fn-lock, mic-mute LED, keyboard backlight, and other extra
-	  features.
+	  control, fn-lock, mic-mute LED, keyboard backlight, fan speeds, and
+	  other extra features.
 
 	  To compile this driver as a module, choose M here: the module
 	  will be called huawei-wmi.
