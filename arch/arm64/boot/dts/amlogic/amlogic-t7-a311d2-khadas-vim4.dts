@@ -53,6 +53,11 @@
 		regulator-always-on;
 	};
 
+	emmc_pwrseq: emmc-pwrseq {
+		compatible = "mmc-pwrseq-emmc";
+		reset-gpios = <&gpio GPIOB_9 GPIO_ACTIVE_LOW>;
+	};
+
 	pwm-leds {
 		compatible = "pwm-leds";
 
@@ -463,6 +468,7 @@
 	no-sdio;
 	no-sd;
 
+	mmc-pwrseq = <&emmc_pwrseq>;
 	power-domains = <&pwrc PWRC_T7_EMMC_ID>;
 
 	vmmc-supply = <&vddio_3v3>;
