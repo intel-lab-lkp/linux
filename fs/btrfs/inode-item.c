@@ -600,10 +600,24 @@ search_again:
 				size = btrfs_file_extent_calc_inline_size(size);
 				btrfs_truncate_item(trans, path, size, 1);
 			} else if (!del_item) {
+				u64 end = found_key.offset + fs_info->sectorsize;
+
 				/*
-				 * We have to bail so the last_size is set to
-				 * just before this extent.
+				 * We have to bail so the caller can truncate
+				 * the block outside the transaction. The
+				 * extent keeps all its data until then. If
+				 * that fails, btrfs_setsize() sets i_size to
+				 * the disk_i_size btrfs_truncate() set from
+				 * last_size, so keep the old size there. That
+				 * can differ from ram_bytes when an earlier
+				 * size change has not rewritten the extent
+				 * yet. An inline extent is never larger than
+				 * a block. Log trees have no inode here and do
+				 * not use last_size.
 				 */
+				if (control->inode)
+					end = min(end, control->inode->disk_i_size);
+				control->last_size = max(control->last_size, end);
 				ret = BTRFS_NEED_TRUNCATE_BLOCK;
 				break;
 			} else {
