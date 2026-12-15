@@ -57,10 +57,12 @@ enum css_task_iter_flags {
 	CSS_TASK_ITER_WITH_DEAD = (1U << 2),  /* include exiting tasks */
 };
 
-/* a css_task_iter should be treated as an opaque object */
-struct css_task_iter {
+/*
+ * Walks the css_sets of a css and, in each, the entries on one of its lists.
+ * Embedded in the iterators below.
+ */
+struct css_set_iter {
 	struct cgroup_subsys		*ss;
-	unsigned int			flags;
 
 	struct list_head		*cset_pos;
 	struct list_head		*cset_head;
@@ -68,13 +70,21 @@ struct css_task_iter {
 	struct list_head		*tcset_pos;
 	struct list_head		*tcset_head;
 
-	struct list_head		*task_pos;
+	struct css_set			*cur_dcset;
+
+	/* the css_set being walked and the next entry to look at in it */
+	struct css_set			*cur_cset;
+	struct list_head		*pos;
+	struct list_head		iters_node;	/* css_set->task_iters */
+};
+
+/* a css_task_iter should be treated as an opaque object */
+struct css_task_iter {
+	struct css_set_iter		csi;
+	unsigned int			flags;
 
 	struct list_head		*cur_tasks_head;
-	struct css_set			*cur_cset;
-	struct css_set			*cur_dcset;
 	struct task_struct		*cur_task;
-	struct list_head		iters_node;	/* css_set->task_iters */
 };
 
 enum cgroup_lifetime_events {
