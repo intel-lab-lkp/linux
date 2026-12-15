@@ -9,6 +9,7 @@ TEST_PROGS := \
 	test-shadow-vars.sh \
 	test-state.sh \
 	test-ftrace.sh \
+	test-func-stack-only.sh \
 	test-sysfs.sh \
 	test-syscall.sh \
 	test-kprobe.sh
