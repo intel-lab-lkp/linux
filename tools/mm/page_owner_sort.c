@@ -968,6 +968,11 @@ int main(int argc, char **argv)
 			goto out_free;
 	}
 
+	if (ferror(fin)) {
+		perror("read input");
+		exit(EXIT_FAILURE);
+	}
+
 	fout = fopen(argv[optind + 1], "w");
 	if (!fout) {
 		usage();
