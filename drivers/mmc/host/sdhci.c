@@ -15,6 +15,7 @@
 #include <linux/ktime.h>
 #include <linux/highmem.h>
 #include <linux/io.h>
+#include <linux/iopoll.h>
 #include <linux/module.h>
 #include <linux/dma-mapping.h>
 #include <linux/slab.h>
@@ -212,6 +213,23 @@ void sdhci_reset(struct sdhci_host *host, u8 mask)
 		/* Reset-all turns off SD Bus Power */
 		if (host->quirks2 & SDHCI_QUIRK2_CARD_ON_NEEDS_BUS_ON)
 			sdhci_runtime_pm_bus_off(host);
+	}
+
+	/*
+	 * In panic context ktime_get() may spin forever, if a stopped CPU was
+	 * updating the timekeeper, so count delays instead.
+	 */
+	if (panic_in_progress()) {
+		int i;
+
+		for (i = 0; i < 10000; i++) {
+			if (!(sdhci_readb(host, SDHCI_SOFTWARE_RESET) & mask))
+				return;
+			udelay(10);
+		}
+		pr_err("%s: Reset 0x%x never completed.\n",
+		       mmc_hostname(host->mmc), (int)mask);
+		return;
 	}
 
 	/* Wait max 100 ms */
@@ -507,6 +525,10 @@ static inline void sdhci_led_deactivate(struct sdhci_host *host)
 void sdhci_mod_timer(struct sdhci_host *host, struct mmc_request *mrq,
 		     unsigned long timeout)
 {
+	/* A stopped CPU may be inside the timer code; panic I/O is bounded by polling */
+	if (panic_in_progress())
+		return;
+
 	if (sdhci_data_line_cmd(mrq->cmd))
 		mod_timer(&host->data_timer, timeout);
 	else
@@ -3076,6 +3098,237 @@ static void sdhci_card_event(struct mmc_host *mmc)
 	spin_unlock_irqrestore(&host->lock, flags);
 }
 
+#define SDHCI_PANIC_POLL_COUNT		4000
+#define SDHCI_PANIC_POLL_DELAY_US	250
+#define SDHCI_PANIC_DRAIN_TRIES		50000
+#define SDHCI_PANIC_INHIBIT_TRIES	1000
+
+static int sdhci_panic_reset_lines(struct sdhci_host *host)
+{
+	sdhci_do_reset(host, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
+	if (sdhci_readb(host, SDHCI_SOFTWARE_RESET) &
+	    (SDHCI_RESET_CMD | SDHCI_RESET_DATA))
+		return -ETIMEDOUT;
+
+	return 0;
+}
+
+static void sdhci_panic_clear_state(struct sdhci_host *host)
+{
+	host->cmd = NULL;
+	host->data = NULL;
+	host->data_cmd = NULL;
+	host->mrqs_done[0] = NULL;
+	host->mrqs_done[1] = NULL;
+}
+
+/*
+ * Completion is polled, so keep sdhci_irq() away from the controller and do
+ * not leave latched status behind. sdhci_set_transfer_irqs() writes the
+ * signal enable again whenever a request with data is started.
+ */
+static void sdhci_panic_quiesce_irqs(struct sdhci_host *host)
+{
+	sdhci_writel(host, 0, SDHCI_SIGNAL_ENABLE);
+	sdhci_writel(host, SDHCI_INT_ALL_MASK, SDHCI_INT_STATUS);
+}
+
+/**
+ * sdhci_panic_prepare - quiesce the controller for panic-context I/O
+ * @mmc: MMC host
+ *
+ * Gives an in-flight request a bounded time to finish, masks the interrupt
+ * signal so that sdhci_irq() cannot run while the request is polled, resets
+ * the CMD and DATA lines through ->reset, restores the status enables, clears
+ * latched interrupt status and the software request state. A command queue
+ * engine that is on is switched off with ->cqe_panic_off(), which the CQE
+ * driver has to support.
+ *
+ * host->lock is never taken, as a stopped CPU, or the panicking one, may hold
+ * it.
+ *
+ * Return: 0 on success, -EOPNOTSUPP if the controller lacks ADMA or
+ * auto-CMD23 (completion is polled without the IRQ handler) or its driver
+ * has its own ->request, -EBUSY if the controller is dead, runtime
+ * suspended or the command queue engine cannot be switched off, -ETIMEDOUT if
+ * the reset did not complete.
+ */
+int sdhci_panic_prepare(struct mmc_host *mmc)
+{
+	struct sdhci_host *host = mmc_priv(mmc);
+	int ret, i;
+
+	if (!(host->flags & SDHCI_USE_ADMA) ||
+	    !(host->flags & SDHCI_AUTO_CMD23) ||
+	    mmc->ops->request != sdhci_request)
+		return -EOPNOTSUPP;
+
+	if ((host->flags & SDHCI_DEVICE_DEAD) || host->runtime_suspended)
+		return -EBUSY;
+
+	if (mmc->cqe_on) {
+		if (!mmc->cqe_ops->cqe_panic_off)
+			return -EOPNOTSUPP;
+
+		ret = mmc->cqe_ops->cqe_panic_off(mmc);
+		if (ret)
+			return ret;
+		if (mmc->cqe_on)
+			return -EBUSY;
+
+		/* What sdhci_cqe_disable() does, without host->lock */
+		sdhci_set_default_irqs(host);
+		host->cqe_on = false;
+	}
+
+	for (i = 0; i < SDHCI_PANIC_DRAIN_TRIES; i++) {
+		if (!(sdhci_readl(host, SDHCI_PRESENT_STATE) &
+		      (SDHCI_CMD_INHIBIT | SDHCI_DATA_INHIBIT)))
+			break;
+		udelay(10);
+	}
+
+	sdhci_writel(host, 0, SDHCI_SIGNAL_ENABLE);
+
+	ret = sdhci_panic_reset_lines(host);
+
+	sdhci_writel(host, host->ier, SDHCI_INT_ENABLE);
+	sdhci_panic_quiesce_irqs(host);
+	sdhci_panic_clear_state(host);
+
+	if (host->ops->panic_prepare)
+		host->ops->panic_prepare(host);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(sdhci_panic_prepare);
+
+/**
+ * sdhci_panic_request - start a request in panic context
+ * @mmc: MMC host
+ * @mrq: request to start
+ *
+ * Like sdhci_request(), but takes no lock and arms no timer or work item.
+ * The controller was drained and reset by sdhci_panic_prepare(), so waiting
+ * for the inhibit bits is bounded and uses delays only. A failure is reported
+ * in the command of @mrq.
+ */
+void sdhci_panic_request(struct mmc_host *mmc, struct mmc_request *mrq)
+{
+	struct sdhci_host *host = mmc_priv(mmc);
+	int i;
+
+	/* A manual CMD23 is sent by the interrupt handler */
+	if (sdhci_manual_cmd23(host, mrq)) {
+		mrq->cmd->error = -EOPNOTSUPP;
+		return;
+	}
+
+	for (i = 0; i < SDHCI_PANIC_INHIBIT_TRIES; i++) {
+		if (sdhci_send_command(host, mrq->cmd))
+			return;
+		udelay(10);
+	}
+
+	mrq->cmd->error = -EIO;
+}
+EXPORT_SYMBOL_GPL(sdhci_panic_request);
+
+static bool sdhci_panic_fail(struct sdhci_host *host, struct mmc_request *mrq,
+			     int err)
+{
+	mrq->cmd->error = err;
+	if (mrq->data)
+		mrq->data->error = err;
+	sdhci_panic_reset_lines(host);
+	sdhci_panic_quiesce_irqs(host);
+
+	return false;
+}
+
+/**
+ * sdhci_panic_poll_completion - poll the controller until @mrq completes
+ * @mmc: MMC host
+ * @mrq: request that was started with sdhci_panic_request()
+ *
+ * Waits for the end of the data phase, which also ends the busy phase of a
+ * command with a busy response, and for the response. Controllers with
+ * SDHCI_QUIRK_NO_BUSY_IRQ never raise the end of the data phase for a command
+ * with a busy response but no data, which completes at the response.
+ * Sets the command and data error codes of @mrq on failure.
+ *
+ * Return: true if the request completed without error, false otherwise.
+ */
+bool sdhci_panic_poll_completion(struct mmc_host *mmc, struct mmc_request *mrq)
+{
+	struct sdhci_host *host = mmc_priv(mmc);
+	u32 done = SDHCI_INT_RESPONSE;
+	u32 status;
+	int i;
+
+	if (mrq->cmd->error)
+		return false;
+
+	if (mrq->data ||
+	    ((mrq->cmd->flags & MMC_RSP_BUSY) &&
+	     !(host->quirks & SDHCI_QUIRK_NO_BUSY_IRQ)))
+		done |= SDHCI_INT_DATA_END;
+
+	/* The request has been started, which writes the signal enable again */
+	sdhci_writel(host, 0, SDHCI_SIGNAL_ENABLE);
+
+	for (i = 0; i < SDHCI_PANIC_POLL_COUNT; i++) {
+		status = sdhci_readl(host, SDHCI_INT_STATUS);
+
+		if (status & SDHCI_INT_ERROR_MASK)
+			return sdhci_panic_fail(host, mrq, -EIO);
+
+		if ((status & done) == done) {
+			sdhci_writel(host, status, SDHCI_INT_STATUS);
+			if ((mrq->cmd->flags & MMC_RSP_PRESENT) &&
+			    !(mrq->cmd->flags & MMC_RSP_136))
+				mrq->cmd->resp[0] = sdhci_readl(host, SDHCI_RESPONSE);
+			return true;
+		}
+
+		udelay(SDHCI_PANIC_POLL_DELAY_US);
+	}
+
+	/*
+	 * Like the polling this was built on, accept an idle controller
+	 * without an error as done, for a controller that does not raise all
+	 * the status bits waited for above.
+	 */
+	status = sdhci_readl(host, SDHCI_INT_STATUS);
+	if (!(status & SDHCI_INT_ERROR_MASK) &&
+	    !(sdhci_readl(host, SDHCI_PRESENT_STATE) &
+	      (SDHCI_CMD_INHIBIT | SDHCI_DATA_INHIBIT))) {
+		sdhci_writel(host, status, SDHCI_INT_STATUS);
+		if ((mrq->cmd->flags & MMC_RSP_PRESENT) &&
+		    !(mrq->cmd->flags & MMC_RSP_136))
+			mrq->cmd->resp[0] = sdhci_readl(host, SDHCI_RESPONSE);
+		return true;
+	}
+
+	return sdhci_panic_fail(host, mrq, -ETIMEDOUT);
+}
+EXPORT_SYMBOL_GPL(sdhci_panic_poll_completion);
+
+/**
+ * sdhci_panic_complete - clear controller state after a panic-context request
+ * @mmc: MMC host
+ * @mrq: completed request
+ */
+void sdhci_panic_complete(struct mmc_host *mmc, struct mmc_request *mrq)
+{
+	struct sdhci_host *host = mmc_priv(mmc);
+
+	sdhci_request_done_dma(host, mrq);
+	sdhci_panic_quiesce_irqs(host);
+	sdhci_panic_clear_state(host);
+}
+EXPORT_SYMBOL_GPL(sdhci_panic_complete);
+
 static const struct mmc_host_ops sdhci_ops = {
 	.request	= sdhci_request,
 	.post_req	= sdhci_post_req,
@@ -3091,6 +3344,10 @@ static const struct mmc_host_ops sdhci_ops = {
 	.execute_tuning			= sdhci_execute_tuning,
 	.card_event			= sdhci_card_event,
 	.card_busy	= sdhci_card_busy,
+	.panic_prepare			= sdhci_panic_prepare,
+	.panic_request			= sdhci_panic_request,
+	.panic_poll_completion		= sdhci_panic_poll_completion,
+	.panic_complete			= sdhci_panic_complete,
 };
 
 /*****************************************************************************\
@@ -4547,6 +4804,19 @@ int sdhci_setup_host(struct sdhci_host *host)
 		DBG("Auto-CMD23 available\n");
 	} else {
 		DBG("Auto-CMD23 unavailable\n");
+	}
+
+	/*
+	 * Panic I/O is polled, so it needs ADMA and auto-CMD23, and it starts
+	 * requests with sdhci_panic_request(), which only matches sdhci_request().
+	 */
+	if (!(host->flags & SDHCI_USE_ADMA) ||
+	    !(host->flags & SDHCI_AUTO_CMD23) ||
+	    mmc->ops->request != sdhci_request) {
+		host->mmc_host_ops.panic_prepare = NULL;
+		host->mmc_host_ops.panic_request = NULL;
+		host->mmc_host_ops.panic_poll_completion = NULL;
+		host->mmc_host_ops.panic_complete = NULL;
 	}
 
 	/*
