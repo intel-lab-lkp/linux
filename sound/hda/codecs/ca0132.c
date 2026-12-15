@@ -1141,6 +1141,8 @@ struct ca0132_spec {
 
 	struct hda_codec *codec;
 	struct delayed_work unsol_hp_work;
+	/* hp_callback() vs ca0132_unsol_hp_delayed() on block_report */
+	spinlock_t unsol_hp_lock;
 
 #ifdef ENABLE_TUNING_CONTROLS
 	long cur_ctl_vals[TUNING_CTLS_COUNT];
@@ -4914,13 +4916,22 @@ static void ca0132_unsol_hp_delayed(struct work_struct *work)
 	else
 		ca0132_select_out(spec->codec);
 
-	/* hp_callback() blocked the report of the jack that had the event */
-	jack = snd_hda_jack_tbl_get(spec->codec, spec->unsol_tag_hp);
-	if (jack)
-		jack->block_report = 0;
-	jack = snd_hda_jack_tbl_get(spec->codec, spec->unsol_tag_front_hp);
-	if (jack)
-		jack->block_report = 0;
+	/*
+	 * hp_callback() blocked the report of the jack that had the event.
+	 * If a newer event queued this work again meanwhile, keep the reports
+	 * blocked: the next run selects the output for it and unblocks them.
+	 */
+	spin_lock(&spec->unsol_hp_lock);
+	if (!delayed_work_pending(&spec->unsol_hp_work)) {
+		jack = snd_hda_jack_tbl_get(spec->codec, spec->unsol_tag_hp);
+		if (jack)
+			jack->block_report = 0;
+		jack = snd_hda_jack_tbl_get(spec->codec,
+					    spec->unsol_tag_front_hp);
+		if (jack)
+			jack->block_report = 0;
+	}
+	spin_unlock(&spec->unsol_hp_lock);
 	snd_hda_jack_report_sync(spec->codec);
 }
 
@@ -9133,10 +9144,12 @@ static void hp_callback(struct hda_codec *codec, struct hda_jack_callback *cb)
 	/* Delay enabling the HP amp, to let the mic-detection
 	 * state machine run.
 	 */
+	spin_lock(&spec->unsol_hp_lock);
 	tbl = snd_hda_jack_tbl_get(codec, cb->nid);
 	if (tbl)
 		tbl->block_report = 1;
 	schedule_delayed_work(&spec->unsol_hp_work, msecs_to_jiffies(500));
+	spin_unlock(&spec->unsol_hp_lock);
 }
 
 static void amic_callback(struct hda_codec *codec, struct hda_jack_callback *cb)
@@ -10582,6 +10595,7 @@ static int ca0132_codec_probe(struct hda_codec *codec,
 	spec->base_exit_verbs = ca0132_base_exit_verbs;
 
 	INIT_DELAYED_WORK(&spec->unsol_hp_work, ca0132_unsol_hp_delayed);
+	spin_lock_init(&spec->unsol_hp_lock);
 
 	ca0132_init_chip(codec);
 
