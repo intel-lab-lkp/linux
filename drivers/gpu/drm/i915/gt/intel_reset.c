@@ -125,6 +125,8 @@ static void mark_innocent(struct i915_request *rq)
 
 void __i915_request_reset(struct i915_request *rq, bool guilty)
 {
+	/* Already accounted by the request watchdog */
+	bool cancelled = READ_ONCE(rq->fence.error) == -EINTR;
 	bool banned = false;
 
 	RQ_TRACE(rq, "guilty? %s\n", str_yes_no(guilty));
@@ -135,15 +137,31 @@ void __i915_request_reset(struct i915_request *rq, bool guilty)
 		i915_request_set_error_once(rq, -EIO);
 		if (!i915_request_signaled(rq))
 			__i915_request_skip(rq);
-		banned = mark_guilty(rq);
+		if (!cancelled)
+			banned = mark_guilty(rq);
 	} else {
 		i915_request_set_error_once(rq, -EAGAIN);
-		mark_innocent(rq);
+		if (!cancelled)
+			mark_innocent(rq);
 	}
 	rcu_read_unlock();
 
 	if (banned)
 		intel_context_ban(rq->context, rq);
+}
+
+bool __i915_request_watchdog_reset(struct i915_request *rq)
+{
+	bool banned = false;
+
+	rcu_read_lock(); /* protect the GEM context */
+	if (i915_request_started(rq))
+		banned = mark_guilty(rq);
+	else
+		mark_innocent(rq);
+	rcu_read_unlock();
+
+	return banned;
 }
 
 static bool i915_in_reset(struct pci_dev *pdev)

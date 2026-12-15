@@ -760,14 +760,19 @@ void i915_request_unsubmit(struct i915_request *request)
 	spin_unlock_irqrestore(&engine->sched_engine->lock, flags);
 }
 
+void __i915_request_cancel(struct i915_request *rq)
+{
+	set_bit(I915_FENCE_FLAG_SENTINEL, &rq->fence.flags);
+
+	intel_context_cancel_request(rq->context, rq);
+}
+
 void i915_request_cancel(struct i915_request *rq, int error)
 {
 	if (!i915_request_set_error_once(rq, error))
 		return;
 
-	set_bit(I915_FENCE_FLAG_SENTINEL, &rq->fence.flags);
-
-	intel_context_cancel_request(rq->context, rq);
+	__i915_request_cancel(rq);
 }
 
 static int

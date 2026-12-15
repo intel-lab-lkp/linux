@@ -7,11 +7,13 @@
 
 #include "i915_drv.h" /* for_each_engine() */
 #include "i915_request.h"
+#include "intel_context.h"
 #include "intel_engine_heartbeat.h"
 #include "intel_execlists_submission.h"
 #include "intel_gt.h"
 #include "intel_gt_pm.h"
 #include "intel_gt_requests.h"
+#include "intel_reset.h"
 #include "intel_timeline.h"
 
 static bool retire_requests(struct intel_timeline *tl)
@@ -261,7 +263,19 @@ void intel_gt_watchdog_work(struct work_struct *work)
 				  rcu_dereference(timeline),
 				  f->seqno);
 			rcu_read_unlock();
-			i915_request_cancel(rq, -EINTR);
+
+			if (i915_request_set_error_once(rq, -EINTR) &&
+			    !i915_request_completed(rq)) {
+				bool banned = false;
+
+				if (!intel_context_is_banned(rq->context))
+					banned = __i915_request_watchdog_reset(rq);
+
+				__i915_request_cancel(rq);
+
+				if (banned)
+					intel_context_ban(rq->context, NULL);
+			}
 		}
 		i915_request_put(rq);
 	}
