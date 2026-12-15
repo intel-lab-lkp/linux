@@ -117,6 +117,7 @@ static int wg_stop(struct net_device *dev)
 	struct wg_device *wg = netdev_priv(dev);
 	struct wg_peer *peer;
 	struct sk_buff *skb;
+	int cpu;
 
 	mutex_lock(&wg->device_update_lock);
 	list_for_each_entry(peer, &wg->peer_list, peer_list) {
@@ -127,10 +128,20 @@ static int wg_stop(struct net_device *dev)
 		wg_noise_reset_last_sent_handshake(&peer->last_sent_handshake);
 	}
 	mutex_unlock(&wg->device_update_lock);
+	wg_socket_reinit(wg, NULL, NULL);
+	synchronize_net();
 	while ((skb = ptr_ring_consume(&wg->handshake_queue.ring)) != NULL)
 		kfree_skb(skb);
+	for_each_possible_cpu(cpu)
+		cancel_work_sync(&per_cpu_ptr(wg->handshake_queue.worker, cpu)->work);
 	atomic_set(&wg->handshake_queue_len, 0);
-	wg_socket_reinit(wg, NULL, NULL);
+	flush_workqueue(wg->packet_crypt_wq);
+	mutex_lock(&wg->device_update_lock);
+	list_for_each_entry(peer, &wg->peer_list, peer_list) {
+		napi_disable(&peer->napi);
+		napi_enable(&peer->napi);
+	}
+	mutex_unlock(&wg->device_update_lock);
 	return 0;
 }
 
