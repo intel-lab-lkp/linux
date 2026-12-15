@@ -163,7 +163,9 @@ void qcom_minidump(struct rproc *rproc, unsigned int minidump_id,
 	toc = qcom_smem_get(QCOM_SMEM_HOST_ANY, SBL_MINIDUMP_SMEM_ID, &toc_size);
 
 	/* check if global table pointer exists and init is set */
-	if (IS_ERR(toc) || !toc->status) {
+	if (IS_ERR(toc) ||
+	    toc_size < offsetof(struct minidump_global_toc, subsystems) ||
+	    !toc->status) {
 		dev_err(&rproc->dev, "Minidump TOC not found in SMEM\n");
 		return;
 	}
