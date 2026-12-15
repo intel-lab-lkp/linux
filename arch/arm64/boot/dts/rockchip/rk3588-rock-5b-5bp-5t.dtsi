@@ -1013,6 +1013,12 @@
 	status = "okay";
 };
 
+&uart2 {
+	/* Disable DMA for the default serial console */
+	/delete-property/ dmas;
+	/delete-property/ dma-names;
+};
+
 &usbdp_phy0 {
 	mode-switch;
 	orientation-switch;
