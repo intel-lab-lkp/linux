@@ -1759,7 +1759,7 @@ void rtl8188e_handle_ra_tx_report2(struct rtl8xxxu_priv *priv, struct sk_buff *s
 	}
 
 	if (tx_rpt.items && !(tx_rpt.macid_valid & BIT(0)))
-		dev_warn(dev, "%s: TX report item 0 not valid\n", __func__);
+		dev_dbg(dev, "%s: TX report item 0 not valid\n", __func__);
 
 	ieee80211_iterate_stations_atomic(priv->hw,
 					  rtl8188e_handle_ra_tx_report_sta,
