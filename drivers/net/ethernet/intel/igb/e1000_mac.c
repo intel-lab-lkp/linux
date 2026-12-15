@@ -679,12 +679,6 @@ s32 igb_setup_link(struct e1000_hw *hw)
 {
 	s32 ret_val = 0;
 
-	/* In the case of the phy reset being blocked, we already have a link.
-	 * We do not need to set it up again.
-	 */
-	if (igb_check_reset_block(hw))
-		goto out;
-
 	/* If requested flow control is set to default, set flow control
 	 * based on the EEPROM flow control settings.
 	 */
@@ -702,10 +696,17 @@ s32 igb_setup_link(struct e1000_hw *hw)
 
 	hw_dbg("After fix-ups FlowControl is now = %x\n", hw->fc.current_mode);
 
-	/* Call the necessary media_type subroutine to configure the link. */
-	ret_val = hw->mac.ops.setup_physical_interface(hw);
-	if (ret_val)
-		goto out;
+	/* In the case of the phy reset being blocked, we already have a link.
+	 * We do not need to set it up again.
+	 */
+	if (!igb_check_reset_block(hw)) {
+		/* Call the necessary media_type subroutine to configure the
+		 * link.
+		 */
+		ret_val = hw->mac.ops.setup_physical_interface(hw);
+		if (ret_val)
+			goto out;
+	}
 
 	/* Initialize the flow control address, type, and PAUSE timer
 	 * registers to their default values.  This is done even if flow
