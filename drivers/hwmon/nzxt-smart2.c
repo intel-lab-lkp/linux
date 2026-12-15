@@ -809,27 +809,9 @@ static struct hid_driver nzxt_smart2_hid_driver = {
 	.raw_event = nzxt_smart2_hid_raw_event,
 	.reset_resume = pm_ptr(nzxt_smart2_hid_reset_resume),
 };
-
-static int __init nzxt_smart2_init(void)
-{
-	return hid_register_driver(&nzxt_smart2_hid_driver);
-}
-
-static void __exit nzxt_smart2_exit(void)
-{
-	hid_unregister_driver(&nzxt_smart2_hid_driver);
-}
+module_hid_driver(nzxt_smart2_hid_driver);
 
 MODULE_DEVICE_TABLE(hid, nzxt_smart2_hid_id_table);
 MODULE_AUTHOR("Aleksandr Mezin <mezin.alexander@gmail.com>");
 MODULE_DESCRIPTION("Driver for NZXT RGB & Fan Controller/Smart Device V2");
 MODULE_LICENSE("GPL");
-
-/*
- * With module_init()/module_hid_driver() and the driver built into the kernel:
- *
- * Driver 'nzxt_smart2' was unable to register with bus_type 'hid' because the
- * bus was not initialized.
- */
-late_initcall(nzxt_smart2_init);
-module_exit(nzxt_smart2_exit);
