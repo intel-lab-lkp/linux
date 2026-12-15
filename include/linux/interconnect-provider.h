@@ -45,7 +45,7 @@ struct icc_node *of_icc_xlate_onecell(const struct of_phandle_args *spec,
  *
  * @provider_list: list of the registered interconnect providers
  * @nodes: internal list of the interconnect provider nodes
- * @set: pointer to device specific set operation function
+ * @set: pointer to device specific set operation function (optional if @commit is set)
  * @commit: pointer to device specific function that applies the state recorded by @set, called
  *	    after @set without the bandwidth lock (optional). It can be called before all nodes of
  *	    the provider are added. icc_node_add() and icc_sync_state() call it with the

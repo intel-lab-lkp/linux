@@ -304,7 +304,10 @@ static int aggregate_requests(struct icc_node *node)
 
 static int icc_provider_set(struct icc_provider *p, struct icc_node *src, struct icc_node *dst)
 {
-	int ret = p->set(src, dst);
+	int ret = 0;
+
+	if (p->set)
+		ret = p->set(src, dst);
 
 	if (!ret && p->commit)
 		p->commit_pending = true;
@@ -1193,8 +1196,7 @@ void icc_node_add(struct icc_node *node, struct icc_provider *provider)
 		if (provider->aggregate)
 			provider->aggregate(node, 0, node->init_avg, node->init_peak,
 					    &node->avg_bw, &node->peak_bw);
-		if (provider->set)
-			icc_provider_set(provider, node, node);
+		icc_provider_set(provider, node, node);
 	}
 
 	if (commit) {
@@ -1257,7 +1259,7 @@ EXPORT_SYMBOL_GPL(icc_nodes_remove);
  */
 void icc_provider_init(struct icc_provider *provider)
 {
-	WARN_ON(!provider->set);
+	WARN_ON(!provider->set && !provider->commit);
 
 	INIT_LIST_HEAD(&provider->nodes);
 }
