@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0
 
 import os
+import subprocess
 
 ksft_skip=4
 
@@ -18,6 +19,13 @@ if sysfs_root is None:
 if not os.path.exists(sysfs_root):
     print('Seems DAMON disabled?')
     exit(ksft_skip)
+
+def drgn_available():
+    try:
+        subprocess.check_output(['which', 'drgn'], stderr=subprocess.DEVNULL)
+    except:
+        return False
+    return True
 
 def write_file(path, string):
     "Returns error string if failed, or None otherwise"
