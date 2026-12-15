@@ -12,6 +12,103 @@
 	#address-cells = <2>;
 	#size-cells = <2>;
 
+	bus@40a00000 {
+		compatible = "simple-bus";
+		ranges = <0x40a00000 0x0 0x40a00000 0x2000000>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		mru_msi: msi-controller@40a40000 {
+			compatible = "nxp,s32n79-mru-msi";
+			ranges = <0x0 0x40a40000 0x1100000>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			msi-controller;
+			#msi-cells = <0>;
+			status = "disabled";
+
+			/* APS0 mru1 */
+			mailbox@0 {
+				compatible = "nxp,s32n79-mru";
+				reg = <0x0 0x40000>;
+				clocks = <&clks 0x10a>;
+				clock-names = "ipg";
+				interrupts = <GIC_SPI 705 IRQ_TYPE_LEVEL_HIGH>;
+				status = "disabled";
+			};
+
+			/* APS0 mru2 */
+			mailbox@40000 {
+				compatible = "nxp,s32n79-mru";
+				reg = <0x40000 0x40000>;
+				clocks = <&clks 0x10a>;
+				clock-names = "ipg";
+				interrupts = <GIC_SPI 706 IRQ_TYPE_LEVEL_HIGH>;
+				status = "disabled";
+			};
+
+			/* APS0 mru3 */
+			mailbox@80000 {
+				compatible = "nxp,s32n79-mru";
+				reg = <0x80000 0x40000>;
+				clocks = <&clks 0x10a>;
+				clock-names = "ipg";
+				interrupts = <GIC_SPI 707 IRQ_TYPE_LEVEL_HIGH>;
+				status = "disabled";
+			};
+
+			/* APS0 mru4 */
+			mailbox@c0000 {
+				compatible = "nxp,s32n79-mru";
+				reg = <0xc0000 0x40000>;
+				clocks = <&clks 0x10a>;
+				clock-names = "ipg";
+				interrupts = <GIC_SPI 708 IRQ_TYPE_LEVEL_HIGH>;
+				status = "disabled";
+			};
+
+			/* APS2 mru1 */
+			mailbox@1000000 {
+				compatible = "nxp,s32n79-mru";
+				reg = <0x1000000 0x40000>;
+				clocks = <&clks 0x12e>;
+				clock-names = "ipg";
+				interrupts = <GIC_SPI 735 IRQ_TYPE_LEVEL_HIGH>;
+				status = "disabled";
+			};
+
+			/* APS2 mru2 */
+			mailbox@1040000 {
+				compatible = "nxp,s32n79-mru";
+				reg = <0x1040000 0x40000>;
+				clocks = <&clks 0x12e>;
+				clock-names = "ipg";
+				interrupts = <GIC_SPI 736 IRQ_TYPE_LEVEL_HIGH>;
+				status = "disabled";
+			};
+
+			/* APS2 mru3 */
+			mailbox@1080000 {
+				compatible = "nxp,s32n79-mru";
+				reg = <0x1080000 0x40000>;
+				clocks = <&clks 0x12e>;
+				clock-names = "ipg";
+				interrupts = <GIC_SPI 737 IRQ_TYPE_LEVEL_HIGH>;
+				status = "disabled";
+			};
+
+			/* APS2 mru4 */
+			mailbox@10c0000 {
+				compatible = "nxp,s32n79-mru";
+				reg = <0x10c0000 0x40000>;
+				clocks = <&clks 0x12e>;
+				clock-names = "ipg";
+				interrupts = <GIC_SPI 738 IRQ_TYPE_LEVEL_HIGH>;
+				status = "disabled";
+			};
+		};
+	};
+
 	cis-bus {
 		compatible = "simple-bus";
 		ranges = <0x4f200000 0x0 0x4f200000 0xc00000>;
