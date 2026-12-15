@@ -955,6 +955,22 @@ static void gem_shuffle_tx_rings(struct macb *bp)
 		gem_shuffle_tx_one_ring(queue);
 }
 
+static void gem_set_tx_pause(struct macb *bp, bool tx_pause)
+{
+	u32 pause_quantum = GEM_TXPAUSEQUANTUM_DEFAULT;
+	u32 rx_watermark = 0;
+
+	if (tx_pause) {
+		pause_quantum = bp->pause_quantum;
+		rx_watermark = GEM_BF(RXWMARK_LOW, bp->rx_watermark_low) |
+			GEM_BF(RXWMARK_HIGH, bp->rx_watermark_high);
+	}
+
+	if (bp->caps & MACB_CAPS_GEM_HAS_RXWMARK)
+		gem_writel(bp, RXWMARK, rx_watermark);
+	gem_writel(bp, TXPAUSE, pause_quantum);
+}
+
 static void macb_mac_link_up(struct phylink_config *config,
 			     struct phy_device *phydev,
 			     unsigned int mode, phy_interface_t interface,
@@ -990,6 +1006,8 @@ static void macb_mac_link_up(struct phylink_config *config,
 
 			if (speed == SPEED_1000)
 				ctrl |= GEM_BIT(GBE);
+
+			gem_set_tx_pause(bp, tx_pause);
 
 			ctrl |= GEM_BIT(DCPF);
 		}
@@ -5402,6 +5420,17 @@ static int macb_init(struct platform_device *pdev,
 		return macb_init_dflt(pdev);
 }
 
+static void macb_init_rx_watermark(struct macb *bp, const struct macb_config *macb_config)
+{
+	u16 rx_pbuf_addr_width;
+	u32 total_words;
+
+	rx_pbuf_addr_width = GEM_BFEXT(RX_PBUF_ADDR, gem_readl(bp, DCFG2));
+	total_words = 1U << rx_pbuf_addr_width;
+	bp->rx_watermark_high = (total_words * macb_config->rx_watermark_high_percent) / 100;
+	bp->rx_watermark_low = (total_words * macb_config->rx_watermark_low_percent) / 100;
+}
+
 static const struct macb_usrio_config at91_default_usrio = {
 	.mii = MACB_BIT(MII),
 	.rmii = MACB_BIT(RMII),
@@ -6203,11 +6232,15 @@ static const struct macb_config versal_config = {
 		MACB_CAPS_GEM_HAS_PTP | MACB_CAPS_BD_RD_PREFETCH |
 		MACB_CAPS_NEED_TSUCLK | MACB_CAPS_QUEUE_DISABLE |
 		MACB_CAPS_QBV |
-		MACB_CAPS_USRIO_HAS_MII,
+		MACB_CAPS_USRIO_HAS_MII |
+		MACB_CAPS_GEM_HAS_RXWMARK,
 	.dma_burst_length = 16,
 	.init = init_reset_optional,
 	.jumbo_max_len = 10240,
 	.usrio = &at91_default_usrio,
+	.txpause_quantum = 0x7FFF,
+	.rx_watermark_high_percent = 90,
+	.rx_watermark_low_percent = 50,
 };
 
 static const struct macb_config eyeq5_config = {
@@ -6409,6 +6442,13 @@ static int macb_probe(struct platform_device *pdev)
 		bp->configured_rx_ring_size = DEFAULT_RX_RING_SIZE;
 		bp->configured_tx_ring_size = DEFAULT_TX_RING_SIZE;
 	}
+
+	if (bp->caps & MACB_CAPS_GEM_HAS_RXWMARK)
+		macb_init_rx_watermark(bp, macb_config);
+
+	bp->pause_quantum = macb_config->txpause_quantum;
+	if (!bp->pause_quantum)
+		bp->pause_quantum = GEM_TXPAUSEQUANTUM_DEFAULT;
 
 #ifdef CONFIG_ARCH_DMA_ADDR_T_64BIT
 	if (GEM_BFEXT(DAW64, gem_readl(bp, DCFG6))) {

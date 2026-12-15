@@ -79,9 +79,11 @@
 #define GEM_NCFGR		0x0004 /* Network Config */
 #define GEM_USRIO		0x000c /* User IO */
 #define GEM_DMACFG		0x0010 /* DMA Configuration */
+#define GEM_TXPAUSE		0x003C /* Transmit Pause Quantum */
 #define GEM_PBUFRXCUT		0x0044 /* RX Partial Store and Forward */
 #define GEM_JML			0x0048 /* Jumbo Max Length */
 #define GEM_HS_MAC_CONFIG	0x0050 /* GEM high speed config */
+#define GEM_RXWMARK		0x007C /* Receive Watermark Register */
 #define GEM_HRB			0x0080 /* Hash Bottom */
 #define GEM_HRT			0x0084 /* Hash Top */
 #define GEM_SA1B		0x0088 /* Specific1 Bottom */
@@ -489,6 +491,15 @@
 #define MACB_CLKEN_OFFSET			1
 #define MACB_CLKEN_SIZE				1
 
+/* Bitfields in RXWMARK */
+#define GEM_RXWMARK_HIGH_OFFSET			0
+#define GEM_RXWMARK_HIGH_SIZE			16
+#define GEM_RXWMARK_LOW_OFFSET			16
+#define GEM_RXWMARK_LOW_SIZE			16
+
+/* Default Pause Quantum Value */
+#define GEM_TXPAUSEQUANTUM_DEFAULT		0xFFFF
+
 /* Bitfields in WOL */
 #define MACB_IP_OFFSET				0
 #define MACB_IP_SIZE				16
@@ -787,6 +798,7 @@
 #define MACB_CAPS_USRIO_HAS_MII			BIT(26)
 #define MACB_CAPS_USRIO_HAS_REFCLK_SOURCE	BIT(27)
 #define MACB_CAPS_USRIO_HAS_TSUCLK_SOURCE	BIT(28)
+#define MACB_CAPS_GEM_HAS_RXWMARK		BIT(29)
 
 /* LSO settings */
 #define MACB_LSO_UFO_ENABLE			0x01
@@ -1246,6 +1258,9 @@ struct macb_config {
 	unsigned int		max_tx_length;
 	int	jumbo_max_len;
 	const struct macb_usrio_config *usrio;
+	u16	txpause_quantum;
+	u16	rx_watermark_high_percent;
+	u16	rx_watermark_low_percent;
 };
 
 struct tsu_incr {
@@ -1434,6 +1449,9 @@ struct macb {
 
 	struct macb_pm_data pm_data;
 	const struct macb_usrio_config *usrio;
+	u16	pause_quantum;
+	u16	rx_watermark_low;
+	u16	rx_watermark_high;
 };
 
 #ifdef CONFIG_MACB_USE_HWSTAMP
