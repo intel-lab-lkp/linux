@@ -2182,6 +2182,22 @@ static void a6xx_gmu_destroy(struct a6xx_gpu *a6xx_gpu)
 
 	mutex_unlock(&gmu->lock);
 
+	if (adreno_is_a7xx(adreno_gpu) || adreno_is_a8xx(adreno_gpu)) {
+		int ret = pm_runtime_resume_and_get(gmu->dev);
+
+		if (!ret) {
+			ret = clk_bulk_prepare_enable(gmu->nr_clocks, gmu->clocks);
+			if (!ret) {
+				a6xx_cx_misc_write(a6xx_gpu, REG_A7XX_CX_MISC_TCM_RET_CNTL, 0);
+				clk_bulk_disable_unprepare(gmu->nr_clocks, gmu->clocks);
+			}
+			pm_runtime_put_sync(gmu->dev);
+		}
+
+		if (ret)
+			dev_warn(gmu->dev, "failed to clear the TCM retention: %d\n", ret);
+	}
+
 	pm_runtime_force_suspend(gmu->dev);
 
 	/*
