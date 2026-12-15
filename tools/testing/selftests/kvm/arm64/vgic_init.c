@@ -774,6 +774,73 @@ static void test_v3_its_region(void)
 	vm_gic_destroy(&v);
 }
 
+#define ITS_RETRY_BASE		0x400000
+#define ITS_RETRY_ZONES_BASE	0x10000000
+#define ITS_RETRY_ZONE_SIZE	8
+#define ITS_RETRY_MAX_ZONES	2000
+
+static int its_retry_add_zone(struct kvm_vm *vm, int i)
+{
+	struct kvm_coalesced_mmio_zone zone = {
+		.addr = ITS_RETRY_ZONES_BASE + i * ITS_RETRY_ZONE_SIZE,
+		.size = ITS_RETRY_ZONE_SIZE,
+	};
+
+	return __vm_ioctl(vm, KVM_REGISTER_COALESCED_MMIO, &zone);
+}
+
+/*
+ * Coalesced MMIO zones count towards the limit of devices on the MMIO bus.
+ * Fill the bus with them so that registering the ITS frame fails, then free
+ * one zone and check that the ITS base address can be set.
+ */
+static void test_v3_its_region_retry(void)
+{
+	struct kvm_vcpu *vcpus[NR_VCPUS];
+	struct vm_gic v;
+	int its_fd, ret, i;
+	u64 addr;
+
+	v = vm_gic_create_with_vcpus(KVM_DEV_TYPE_ARM_VGIC_V3, NR_VCPUS,
+				     guest_code, vcpus);
+	its_fd = kvm_create_device(v.vm, KVM_DEV_TYPE_ARM_VGIC_ITS);
+
+	for (i = 0; i < ITS_RETRY_MAX_ZONES; i++) {
+		ret = its_retry_add_zone(v.vm, i);
+		if (ret)
+			break;
+	}
+	TEST_ASSERT(i && ret && errno == ENOSPC,
+		    "fill the MMIO bus with coalesced MMIO zones");
+
+	addr = ITS_RETRY_BASE;
+	ret = __kvm_device_attr_set(its_fd, KVM_DEV_ARM_VGIC_GRP_ADDR,
+				    KVM_VGIC_ITS_ADDR_TYPE, &addr);
+	TEST_ASSERT(ret && errno == ENOSPC,
+		    "register ITS region on a full MMIO bus");
+
+	kvm_device_attr_get(its_fd, KVM_DEV_ARM_VGIC_GRP_ADDR,
+			    KVM_VGIC_ITS_ADDR_TYPE, &addr);
+	TEST_ASSERT(addr != ITS_RETRY_BASE,
+		    "ITS base kept after a failed registration");
+
+	kvm_vm_unregister_coalesced_io(v.vm, ITS_RETRY_ZONES_BASE,
+				       ITS_RETRY_ZONE_SIZE, false);
+
+	addr = ITS_RETRY_BASE;
+	ret = __kvm_device_attr_set(its_fd, KVM_DEV_ARM_VGIC_GRP_ADDR,
+				    KVM_VGIC_ITS_ADDR_TYPE, &addr);
+	TEST_ASSERT(!ret, "retry ITS region after freeing a zone, errno = %d",
+		    errno);
+
+	kvm_device_attr_get(its_fd, KVM_DEV_ARM_VGIC_GRP_ADDR,
+			    KVM_VGIC_ITS_ADDR_TYPE, &addr);
+	TEST_ASSERT_EQ(addr, ITS_RETRY_BASE);
+
+	close(its_fd);
+	vm_gic_destroy(&v);
+}
+
 static void test_v3_nassgicap(void)
 {
 	struct kvm_vcpu *vcpus[NR_VCPUS];
@@ -1083,6 +1150,7 @@ void run_tests(u32 gic_dev_type)
 		test_v3_last_bit_single_rdist();
 		test_v3_redist_ipa_range_check_at_vcpu_run();
 		test_v3_its_region();
+		test_v3_its_region_retry();
 		test_v3_sysregs();
 		test_v3_nassgicap();
 	}
