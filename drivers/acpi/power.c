@@ -208,24 +208,17 @@ static int __get_state(acpi_handle handle, u8 *state)
 	return 0;
 }
 
-static int acpi_power_get_state(struct acpi_power_resource *resource, u8 *state)
+static int acpi_power_update_state(struct acpi_power_resource *resource)
 {
-	if (resource->state == ACPI_POWER_RESOURCE_STATE_UNKNOWN) {
-		int ret;
+	if (resource->state != ACPI_POWER_RESOURCE_STATE_UNKNOWN)
+		return 0;
 
-		ret = __get_state(resource->device.handle, &resource->state);
-		if (ret)
-			return ret;
-	}
-
-	*state = resource->state;
-	return 0;
+	return __get_state(resource->device.handle, &resource->state);
 }
 
 static int acpi_power_get_list_state(struct list_head *list, u8 *state)
 {
 	struct acpi_power_resource_entry *entry;
-	u8 cur_state = ACPI_POWER_RESOURCE_STATE_OFF;
 
 	if (!list || !state)
 		return -EINVAL;
@@ -237,15 +230,17 @@ static int acpi_power_get_list_state(struct list_head *list, u8 *state)
 
 		guard(mutex)(&resource->resource_lock);
 
-		result = acpi_power_get_state(resource, &cur_state);
+		result = acpi_power_update_state(resource);
 		if (result)
 			return result;
 
-		if (cur_state != ACPI_POWER_RESOURCE_STATE_ON)
-			break;
+		if (resource->state != ACPI_POWER_RESOURCE_STATE_ON) {
+			*state = ACPI_POWER_RESOURCE_STATE_OFF;
+			return 0;
+		}
 	}
 
-	*state = cur_state;
+	*state = ACPI_POWER_RESOURCE_STATE_ON;
 	return 0;
 }
 
@@ -913,7 +908,6 @@ struct acpi_device *acpi_add_power_resource(acpi_handle handle)
 	union acpi_object acpi_object;
 	struct acpi_buffer buffer = { sizeof(acpi_object), &acpi_object };
 	acpi_status status;
-	u8 state_dummy;
 	int result;
 
 	if (device)
@@ -941,7 +935,7 @@ struct acpi_device *acpi_add_power_resource(acpi_handle handle)
 	resource->state = ACPI_POWER_RESOURCE_STATE_UNKNOWN;
 
 	/* Get the initial state or just flip it on if that fails. */
-	if (acpi_power_get_state(resource, &state_dummy))
+	if (acpi_power_update_state(resource))
 		__acpi_power_on(resource);
 
 	acpi_handle_info(handle, "New power resource\n");
@@ -1007,16 +1001,16 @@ void acpi_resume_power_resources(void)
 
 	list_for_each_entry(resource, &acpi_power_resource_list, list_node) {
 		int result;
-		u8 state;
 
 		guard(mutex)(&resource->resource_lock);
 
 		resource->state = ACPI_POWER_RESOURCE_STATE_UNKNOWN;
-		result = acpi_power_get_state(resource, &state);
+		result = acpi_power_update_state(resource);
 		if (result)
 			continue;
 
-		if (state != ACPI_POWER_RESOURCE_STATE_OFF || !resource->ref_count)
+		if (resource->state == ACPI_POWER_RESOURCE_STATE_ON ||
+		    !resource->ref_count)
 			continue;
 
 		if (hp_eb_gp12pxp_quirk &&
@@ -1151,12 +1145,10 @@ void acpi_turn_off_unused_power_resources(bool full_sync)
 	guard(mutex)(&power_resource_list_lock);
 
 	list_for_each_entry_reverse(resource, &acpi_power_resource_list, list_node) {
-		u8 state;
-
 		guard(mutex)(&resource->resource_lock);
 
 		if (!resource->ref_count && ((resource->sync_state &&
-		     !acpi_power_get_state(resource, &state)) || full_sync) &&
+		     !acpi_power_update_state(resource)) || full_sync) &&
 		    resource->state == ACPI_POWER_RESOURCE_STATE_ON) {
 			acpi_handle_debug(resource->device.handle, "Unused, turning OFF\n");
 			__acpi_power_off(resource);
