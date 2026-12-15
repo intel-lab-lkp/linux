@@ -979,15 +979,20 @@ static void stm32_mdf_adc_dma_buffer_done(void *data)
 	struct iio_dev *indio_dev = data;
 	struct stm32_mdf_adc *adc = iio_priv(indio_dev);
 	int available = stm32_mdf_adc_dma_residue(adc);
+	unsigned int scan_bytes = indio_dev->scan_bytes;
 	size_t old_pos;
+
+	/* The audio consumer must always start on the first channel of a frame. */
+	if (adc->dev_data->type == STM32_MDF_AUDIO)
+		scan_bytes *= stm32_mdf_get_sub_channels_nb(indio_dev);
 
 	dev_dbg(&indio_dev->dev, "pos = %d, available = %d\n", adc->bufi, available);
 	old_pos = adc->bufi;
 
-	while (available >= indio_dev->scan_bytes) {
+	while (available >= scan_bytes) {
 		s32 *buffer = (s32 *)&adc->rx_buf[adc->bufi];
 
-		adc->bufi += indio_dev->scan_bytes;
+		adc->bufi += scan_bytes;
 		if (adc->bufi >= adc->buf_sz) {
 			if (adc->cb)
 				adc->cb(&adc->rx_buf[old_pos], adc->buf_sz - old_pos, adc->cb_priv);
@@ -996,7 +1001,7 @@ static void stm32_mdf_adc_dma_buffer_done(void *data)
 		}
 		if (adc->dev_data->type == STM32_MDF_IIO)
 			iio_push_to_buffers(indio_dev, buffer);
-		available -= indio_dev->scan_bytes;
+		available -= scan_bytes;
 	}
 	if (adc->cb && adc->bufi != old_pos)
 		adc->cb(&adc->rx_buf[old_pos], adc->bufi - old_pos, adc->cb_priv);
@@ -1378,6 +1383,11 @@ static int stm32_mdf_set_watermark(struct iio_dev *indio_dev, unsigned int val)
 		return -EINVAL;
 
 	watermark = min(val, MDF_DMA_BUFFER_SIZE / (2 * scan_bytes));
+	if (adc->dev_data->type == STM32_MDF_AUDIO)
+		watermark = rounddown(watermark, stm32_mdf_get_sub_channels_nb(indio_dev));
+	if (!watermark)
+		return -EINVAL;
+
 	adc->buf_sz = 2 * watermark * scan_bytes;
 
 	return 0;
