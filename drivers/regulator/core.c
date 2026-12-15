@@ -680,6 +680,19 @@ static ssize_t regulator_print_state(char *buf, int state)
 		return sprintf(buf, "unknown\n");
 }
 
+static ssize_t regulator_print_suspend_state(char *buf, int state)
+{
+	switch (state) {
+	case ENABLE_IN_SUSPEND:
+		return sprintf(buf, "enabled\n");
+	case DISABLE_IN_SUSPEND:
+		return sprintf(buf, "disabled\n");
+	case DO_NOTHING_IN_SUSPEND:
+	default:
+		return sprintf(buf, "unknown\n");
+	}
+}
+
 static ssize_t state_show(struct device *dev,
 			  struct device_attribute *attr, char *buf)
 {
@@ -891,7 +904,7 @@ static ssize_t suspend_mem_state_show(struct device *dev,
 {
 	struct regulator_dev *rdev = dev_get_drvdata(dev);
 
-	return regulator_print_state(buf,
+	return regulator_print_suspend_state(buf,
 			rdev->constraints->state_mem.enabled);
 }
 static DEVICE_ATTR_RO(suspend_mem_state);
@@ -901,7 +914,7 @@ static ssize_t suspend_disk_state_show(struct device *dev,
 {
 	struct regulator_dev *rdev = dev_get_drvdata(dev);
 
-	return regulator_print_state(buf,
+	return regulator_print_suspend_state(buf,
 			rdev->constraints->state_disk.enabled);
 }
 static DEVICE_ATTR_RO(suspend_disk_state);
@@ -911,7 +924,7 @@ static ssize_t suspend_standby_state_show(struct device *dev,
 {
 	struct regulator_dev *rdev = dev_get_drvdata(dev);
 
-	return regulator_print_state(buf,
+	return regulator_print_suspend_state(buf,
 			rdev->constraints->state_standby.enabled);
 }
 static DEVICE_ATTR_RO(suspend_standby_state);
