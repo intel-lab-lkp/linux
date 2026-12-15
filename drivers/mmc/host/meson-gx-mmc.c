@@ -48,6 +48,8 @@
 #define   CLK_V3_ALWAYS_ON BIT(28)
 #define   CLK_V3_IRQ_SDIO_SLEEP BIT(29)
 
+#define   CLK_HS400_TX_DELAY 16
+
 #define   CLK_TX_DELAY_MASK(h)		(h->data->tx_delay_mask)
 #define   CLK_RX_DELAY_MASK(h)		(h->data->rx_delay_mask)
 #define   CLK_ALWAYS_ON(h)		(h->data->always_on)
@@ -64,6 +66,9 @@
 #define SD_EMMC_V3_ADJUST 0xc
 
 #define SD_EMMC_CALOUT 0x10
+#define SD_EMMC_INTF3 0x38
+#define   INTF3_DS_SHT_M_MASK GENMASK(17, 12)
+#define   INTF3_SD_INTF3 BIT(22)
 #define SD_EMMC_START 0x40
 #define   START_DESC_INIT BIT(0)
 #define   START_DESC_BUSY BIT(1)
@@ -103,6 +108,7 @@
 #define   IRQ_END_OF_CHAIN BIT(13)
 #define   IRQ_RESP_STATUS BIT(14)
 #define   IRQ_SDIO BIT(15)
+#define   IRQ_EN_CMD_SETUP BIT(17)
 #define   IRQ_EN_MASK \
 	(IRQ_CRC_ERR | IRQ_TIMEOUTS | IRQ_END_OF_CHAIN)
 
@@ -141,6 +147,7 @@ struct meson_mmc_data {
 	unsigned int adjust;
 	unsigned int irq_sdio_sleep;
 	bool has_pipeline_clk;
+	bool has_hs400;
 };
 
 struct sd_emmc_desc {
@@ -161,6 +168,7 @@ struct meson_host {
 	struct clk *mmc_clk;
 	unsigned long req_rate;
 	bool ddr;
+	bool hs400;
 
 	bool dram_access_quirk;
 
@@ -575,6 +583,89 @@ static int meson_mmc_resampling_tuning(struct mmc_host *mmc, u32 opcode)
 	return -EIO;
 }
 
+static void meson_mmc_set_hs400(struct meson_host *host, bool enable)
+{
+	u32 val;
+
+	val = readl(host->regs + host->data->adjust);
+	if (enable)
+		val |= ADJUST_DS_EN;
+	else
+		val &= ~ADJUST_DS_EN;
+	writel(val, host->regs + host->data->adjust);
+
+	val = readl(host->regs + SD_EMMC_IRQ_EN);
+	if (enable)
+		val |= IRQ_EN_CMD_SETUP;
+	else
+		val &= ~IRQ_EN_CMD_SETUP;
+	writel(val, host->regs + SD_EMMC_IRQ_EN);
+
+	val = readl(host->regs + SD_EMMC_INTF3);
+	if (enable)
+		val |= INTF3_SD_INTF3;
+	else
+		val &= ~INTF3_SD_INTF3;
+	writel(val, host->regs + SD_EMMC_INTF3);
+
+	val = readl(host->regs + SD_EMMC_CLOCK);
+	val &= ~(CLK_CORE_PHASE_MASK | CLK_TX_DELAY_MASK(host));
+	if (enable) {
+		val |= FIELD_PREP(CLK_CORE_PHASE_MASK, CLK_PHASE_0);
+		val |= CLK_HS400_TX_DELAY << __ffs(CLK_TX_DELAY_MASK(host));
+	} else {
+		val |= FIELD_PREP(CLK_CORE_PHASE_MASK, CLK_PHASE_180);
+	}
+	writel(val, host->regs + SD_EMMC_CLOCK);
+
+	host->hs400 = enable;
+}
+
+static int meson_mmc_execute_hs400_tuning(struct mmc_host *mmc,
+					  struct mmc_card *card)
+{
+	struct meson_host *host = mmc_priv(mmc);
+	unsigned int best_start = 0, best_len = 0, start = 0, len = 0, i;
+	u8 *ext_csd;
+	u32 val;
+
+	for (i = 0; i <= FIELD_MAX(INTF3_DS_SHT_M_MASK); i++) {
+		val = readl(host->regs + SD_EMMC_INTF3);
+		val &= ~INTF3_DS_SHT_M_MASK;
+		val |= FIELD_PREP(INTF3_DS_SHT_M_MASK, i);
+		writel(val, host->regs + SD_EMMC_INTF3);
+
+		if (mmc_get_ext_csd(card, &ext_csd)) {
+			len = 0;
+			continue;
+		}
+		kfree(ext_csd);
+
+		if (!len)
+			start = i;
+		len++;
+		if (len > best_len) {
+			best_len = len;
+			best_start = start;
+		}
+	}
+
+	if (!best_len) {
+		dev_err(host->dev, "HS400: no data strobe shift gives good reads\n");
+		return -EIO;
+	}
+
+	val = readl(host->regs + SD_EMMC_INTF3);
+	val &= ~INTF3_DS_SHT_M_MASK;
+	val |= FIELD_PREP(INTF3_DS_SHT_M_MASK, best_start + best_len / 2);
+	writel(val, host->regs + SD_EMMC_INTF3);
+
+	dev_dbg(host->dev, "HS400 data strobe shift %u, window %u to %u\n",
+		best_start + best_len / 2, best_start, best_start + best_len - 1);
+
+	return 0;
+}
+
 static int meson_mmc_prepare_ios_clock(struct meson_host *host,
 				       struct mmc_ios *ios)
 {
@@ -583,6 +674,7 @@ static int meson_mmc_prepare_ios_clock(struct meson_host *host,
 	switch (ios->timing) {
 	case MMC_TIMING_MMC_DDR52:
 	case MMC_TIMING_UHS_DDR50:
+	case MMC_TIMING_MMC_HS400:
 		ddr = true;
 		break;
 
@@ -597,6 +689,14 @@ static int meson_mmc_prepare_ios_clock(struct meson_host *host,
 static void meson_mmc_check_resampling(struct meson_host *host,
 				       struct mmc_ios *ios)
 {
+	bool hs400 = ios->timing == MMC_TIMING_MMC_HS400;
+
+	if (hs400 != host->hs400) {
+		if (hs400)
+			meson_mmc_reset_resampling(host);
+		meson_mmc_set_hs400(host, hs400);
+	}
+
 	switch (ios->timing) {
 	case MMC_TIMING_LEGACY:
 	case MMC_TIMING_MMC_HS:
@@ -1145,6 +1245,7 @@ static const struct mmc_host_ops meson_mmc_ops = {
 	.pre_req	= meson_mmc_pre_req,
 	.post_req	= meson_mmc_post_req,
 	.execute_tuning = meson_mmc_resampling_tuning,
+	.execute_hs400_tuning = meson_mmc_execute_hs400_tuning,
 	.card_busy	= meson_mmc_card_busy,
 	.start_signal_voltage_switch = meson_mmc_voltage_switch,
 	.enable_sdio_irq = meson_mmc_enable_sdio_irq,
@@ -1274,12 +1375,8 @@ static int meson_mmc_probe(struct platform_device *pdev)
 	mmc->max_req_size = mmc->max_blk_count * mmc->max_blk_size;
 	mmc->max_seg_size = mmc->max_req_size;
 
-	/*
-	 * At the moment, we don't know how to reliably enable HS400.
-	 * From the different datasheets, it is not even clear if this mode
-	 * is officially supported by any of the SoCs
-	 */
-	mmc->caps2 &= ~MMC_CAP2_HS400;
+	if (!host->data->has_hs400)
+		mmc->caps2 &= ~MMC_CAP2_HS400;
 
 	if (host->dram_access_quirk) {
 		/*
@@ -1362,6 +1459,7 @@ static const struct meson_mmc_data meson_t7_data = {
 	.adjust		= SD_EMMC_V3_ADJUST,
 	.irq_sdio_sleep	= CLK_V3_IRQ_SDIO_SLEEP,
 	.has_pipeline_clk = true,
+	.has_hs400	= true,
 };
 
 static const struct of_device_id meson_mmc_of_match[] = {
