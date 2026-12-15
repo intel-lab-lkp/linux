@@ -644,7 +644,7 @@ static inline void siginfo_build_tests(void)
 static int mangle_kernel_stack(struct pt_regs *regs, int formatvec,
 			       void __user *fp)
 {
-	int extra = frame_extra_sizes(formatvec >> 12);
+	int extra = frame_extra_sizes((formatvec >> 12) & 0xf);
 	char buf[sizeof_field(struct frame, un)];
 
 	if (extra < 0) {
