@@ -89,6 +89,7 @@
 #include <linux/err.h>
 #include <linux/uaccess.h>
 #include <linux/string.h>
+#include <linux/string_choices.h>
 #include <linux/nodemask.h>
 #include <linux/mm.h>
 #include <linux/workqueue.h>
@@ -1900,8 +1901,8 @@ static void dedup_flush(struct xarray *dedup)
 
 		print_leak_locked(object, !coalesced);
 		if (coalesced)
-			pr_warn("  ... and %u more object(s) with the same backtrace\n",
-				dup - 1);
+			pr_warn("  ... and %u more object%s with the same backtrace\n",
+				dup - 1, str_plural(dup - 1));
 		put_object(object);
 		xa_erase(dedup, idx);
 	}
@@ -2199,8 +2200,8 @@ static void kmemleak_scan(void)
 	if (new_leaks) {
 		kmemleak_found_leaks = true;
 
-		pr_info("%d new suspected memory leaks (see /sys/kernel/debug/kmemleak)\n",
-			new_leaks);
+		pr_info("%d new suspected memory leak%s (see /sys/kernel/debug/kmemleak)\n",
+			new_leaks, str_plural(new_leaks));
 	}
 
 }
