@@ -27048,6 +27048,16 @@ F:	Documentation/arch/arm/stm32/stm32-dma-mdma-chaining.rst
 F:	Documentation/devicetree/bindings/dma/stm32/
 F:	drivers/dma/stm32/
 
+STM32 MULTIFUNCTION DIGITAL FILTER DRIVER
+M:	Olivier Moysan <olivier.moysan@foss.st.com>
+L:	linux-iio@vger.kernel.org
+L:	linux-stm32@st-md-mailman.stormreply.com (moderated for non-subscribers)
+S:	Maintained
+F:	Documentation/devicetree/bindings/iio/adc/st,stm32mp25-mdf.yaml
+F:	drivers/iio/adc/stm32-mdf*
+F:	include/linux/iio/adc/stm32-mdf-adc.h
+F:	sound/soc/stm/stm32_amdf.c
+
 STM32 TIMER/LPTIMER DRIVERS
 M:	Fabrice Gasnier <fabrice.gasnier@foss.st.com>
 S:	Maintained
