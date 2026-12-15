@@ -13,6 +13,7 @@
 #include <linux/slab.h>
 #include <linux/sched/signal.h>
 #include <linux/sched/task.h>
+#include <linux/cleanup.h>
 #include <linux/static_key.h>
 
 enum tp_func_state {
@@ -280,6 +281,210 @@ static void tracepoint_update_call(struct tracepoint *tp, struct tracepoint_func
 	__static_call_update(tp->static_call_key, tp->static_call_tramp, func);
 }
 
+#define TP_BATCH_SIZE 256
+
+enum tp_batch_dir {
+	TP_BATCH_NONE,
+	TP_BATCH_ADD,
+	TP_BATCH_REMOVE,
+};
+
+struct tp_batch_entry {
+	struct tracepoint *tp;
+	struct tracepoint_func *old;
+	struct tracepoint_func *new_funcs;
+	enum tp_func_state state;
+};
+
+static struct task_struct *tp_batch_owner;
+static enum tp_batch_dir tp_batch_dir;
+static struct tp_batch_entry tp_batch_queue[TP_BATCH_SIZE];
+static unsigned int tp_batch_nr;
+
+static void __tracepoint_batch_finish(void)
+{
+	bool has_func_0 = false, has_func_1 = false;
+	unsigned int i;
+
+	lockdep_assert_held(&tracepoints_mutex);
+
+	if (!tp_batch_nr) {
+		tp_batch_dir = TP_BATCH_NONE;
+		return;
+	}
+
+	if (tp_batch_dir == TP_BATCH_ADD) {
+		for (i = 0; i < tp_batch_nr; i++) {
+			if (tp_batch_queue[i].state == TP_FUNC_1) {
+				has_func_1 = true;
+				break;
+			}
+		}
+		if (has_func_1)
+			tp_rcu_cond_sync(TP_TRANSITION_SYNC_1_0_1);
+
+		scoped_guard(static_call_batch) {
+			for (i = 0; i < tp_batch_nr; i++)
+				tracepoint_update_call(tp_batch_queue[i].tp,
+						       tp_batch_queue[i].new_funcs);
+		}
+
+		for (i = 0; i < tp_batch_nr; i++) {
+			struct tp_batch_entry *e = &tp_batch_queue[i];
+
+			rcu_assign_pointer(e->tp->funcs, e->new_funcs);
+			if (e->state == TP_FUNC_2 && e->new_funcs[0].data != e->old[0].data)
+				tp_rcu_get_state(TP_TRANSITION_SYNC_N_2_1);
+		}
+
+		if (has_func_1) {
+			scoped_guard(static_key_batch) {
+				for (i = 0; i < tp_batch_nr; i++) {
+					if (tp_batch_queue[i].state == TP_FUNC_1)
+						static_branch_enable(&tp_batch_queue[i].tp->key);
+				}
+			}
+		}
+
+		for (i = 0; i < tp_batch_nr; i++)
+			release_probes(tp_batch_queue[i].tp, tp_batch_queue[i].old);
+	} else if (tp_batch_dir == TP_BATCH_REMOVE) {
+		for (i = 0; i < tp_batch_nr; i++) {
+			if (tp_batch_queue[i].state == TP_FUNC_0)
+				has_func_0 = true;
+			else if (tp_batch_queue[i].state == TP_FUNC_1)
+				has_func_1 = true;
+		}
+
+		if (has_func_0) {
+			scoped_guard(static_key_batch) {
+				for (i = 0; i < tp_batch_nr; i++) {
+					if (tp_batch_queue[i].state == TP_FUNC_0)
+						static_branch_disable(&tp_batch_queue[i].tp->key);
+				}
+			}
+		}
+
+		if (has_func_1)
+			tp_rcu_cond_sync(TP_TRANSITION_SYNC_N_2_1);
+
+		scoped_guard(static_call_batch) {
+			for (i = 0; i < tp_batch_nr; i++)
+				tracepoint_update_call(tp_batch_queue[i].tp,
+						       tp_batch_queue[i].new_funcs);
+		}
+
+		for (i = 0; i < tp_batch_nr; i++) {
+			if (tp_batch_queue[i].state == TP_FUNC_0)
+				rcu_assign_pointer(tp_batch_queue[i].tp->funcs, NULL);
+		}
+
+		if (has_func_0)
+			tp_rcu_get_state(TP_TRANSITION_SYNC_1_0_1);
+
+		for (i = 0; i < tp_batch_nr; i++)
+			release_probes(tp_batch_queue[i].tp, tp_batch_queue[i].old);
+	}
+
+	tp_batch_nr = 0;
+	tp_batch_dir = TP_BATCH_NONE;
+}
+
+static void tracepoint_batch_prepare(struct tracepoint *tp, enum tp_batch_dir dir)
+{
+	if (!tp_batch_nr)
+		return;
+
+	if (tp_batch_dir != dir || tp_batch_nr >= TP_BATCH_SIZE) {
+		__tracepoint_batch_finish();
+		return;
+	}
+
+	for (unsigned int i = 0; i < tp_batch_nr; i++) {
+		if (tp_batch_queue[i].tp == tp) {
+			__tracepoint_batch_finish();
+			return;
+		}
+	}
+}
+
+static void tracepoint_batch_queue_entry(struct tracepoint *tp,
+					 struct tracepoint_func *old,
+					 struct tracepoint_func *new_funcs,
+					 enum tp_func_state state,
+					 enum tp_batch_dir dir)
+{
+	tp_batch_dir = dir;
+	tp_batch_queue[tp_batch_nr++] = (struct tp_batch_entry){
+		.tp = tp,
+		.old = old,
+		.new_funcs = new_funcs,
+		.state = state,
+	};
+}
+
+/**
+ * tracepoint_batch_begin - Begin a tracepoint registration/unregistration batch
+ *
+ * Acquires @tracepoints_mutex and stages tracepoint_probe_register()/
+ * unregister() transitions until tracepoint_batch_end(). Batches do not nest.
+ *
+ * Locking: holds @tracepoints_mutex until tracepoint_batch_end(). Callers
+ * must not acquire locks ordered outside @tracepoints_mutex (such as
+ * syscall_trace_lock or mmap_lock) or nest inside static_key_batch.
+ *
+ * Visibility & lifetime: staged registrations/removals return 0 before
+ * updating tp->key or tp->funcs, and final probe removal keeps the probe live
+ * until flush or tracepoint_batch_end(); do not rely on static_key_enabled()
+ * or call tracepoint_synchronize_unregister() / free probe data mid-batch.
+ */
+void tracepoint_batch_begin(void)
+{
+	mutex_lock(&tracepoints_mutex);
+	WRITE_ONCE(tp_batch_owner, current);
+}
+
+/**
+ * tracepoint_batch_end - End a tracepoint batch and flush pending updates
+ *
+ * Flushes staged static_key and static_call updates before releasing
+ * @tracepoints_mutex.
+ */
+void tracepoint_batch_end(void)
+{
+	lockdep_assert_held(&tracepoints_mutex);
+	if (WARN_ON_ONCE(READ_ONCE(tp_batch_owner) != current))
+		return;
+
+	__tracepoint_batch_finish();
+	WRITE_ONCE(tp_batch_owner, NULL);
+	mutex_unlock(&tracepoints_mutex);
+}
+
+static void tracepoints_batch_lock(void)
+{
+	if (READ_ONCE(tp_batch_owner) == current) {
+		lockdep_assert_held(&tracepoints_mutex);
+		return;
+	}
+
+	mutex_lock(&tracepoints_mutex);
+}
+
+static void tracepoints_batch_unlock(void)
+{
+	if (READ_ONCE(tp_batch_owner) == current) {
+		lockdep_assert_held(&tracepoints_mutex);
+		return;
+	}
+
+	__tracepoint_batch_finish();
+	mutex_unlock(&tracepoints_mutex);
+}
+
+DEFINE_LOCK_GUARD_0(tracepoints_batch_lock, tracepoints_batch_lock(),
+		    tracepoints_batch_unlock())
+
 /*
  * Add the probe function to a tracepoint.
  */
@@ -288,7 +493,11 @@ static int tracepoint_add_func(struct tracepoint *tp,
 			       bool warn)
 {
 	struct tracepoint_func *old, *tp_funcs;
+	enum tp_func_state state;
 	int ret;
+
+	if (READ_ONCE(tp_batch_owner) == current)
+		tracepoint_batch_prepare(tp, TP_BATCH_ADD);
 
 	if (tp->ext && tp->ext->regfunc && !static_key_enabled(&tp->key)) {
 		ret = tp->ext->regfunc();
@@ -306,13 +515,21 @@ static int tracepoint_add_func(struct tracepoint *tp,
 		return PTR_ERR(old);
 	}
 
+	state = nr_func_state(tp_funcs);
+	if (READ_ONCE(tp_batch_owner) == current &&
+	    (state == TP_FUNC_1 || state == TP_FUNC_2)) {
+		tracepoint_batch_queue_entry(tp, old, tp_funcs, state,
+					     TP_BATCH_ADD);
+		return 0;
+	}
+
 	/*
 	 * rcu_assign_pointer has as smp_store_release() which makes sure
 	 * that the new probe callbacks array is consistent before setting
 	 * a pointer to it.  This array is referenced by __DO_TRACE from
 	 * include/linux/tracepoint.h using rcu_dereference_sched().
 	 */
-	switch (nr_func_state(tp_funcs)) {
+	switch (state) {
 	case TP_FUNC_1:		/* 0->1 */
 		/*
 		 * Make sure new static func never uses old data after a
@@ -362,6 +579,10 @@ static int tracepoint_remove_func(struct tracepoint *tp,
 		struct tracepoint_func *func)
 {
 	struct tracepoint_func *old, *tp_funcs;
+	enum tp_func_state state;
+
+	if (READ_ONCE(tp_batch_owner) == current)
+		tracepoint_batch_prepare(tp, TP_BATCH_REMOVE);
 
 	tp_funcs = rcu_dereference_protected(tp->funcs,
 			lockdep_is_held(&tracepoints_mutex));
@@ -373,7 +594,28 @@ static int tracepoint_remove_func(struct tracepoint *tp,
 		/* Failed allocating new tp_funcs, replaced func with stub */
 		return 0;
 
-	switch (nr_func_state(tp_funcs)) {
+	state = nr_func_state(tp_funcs);
+	if (READ_ONCE(tp_batch_owner) == current) {
+		switch (state) {
+		case TP_FUNC_0:
+			if (tp->ext && tp->ext->unregfunc && static_key_enabled(&tp->key))
+				tp->ext->unregfunc();
+			tracepoint_batch_queue_entry(tp, old, tp_funcs,
+						     TP_FUNC_0, TP_BATCH_REMOVE);
+			return 0;
+		case TP_FUNC_1:
+			rcu_assign_pointer(tp->funcs, tp_funcs);
+			if (tp_funcs[0].data != old[0].data)
+				tp_rcu_get_state(TP_TRANSITION_SYNC_N_2_1);
+			tracepoint_batch_queue_entry(tp, old, tp_funcs,
+						     TP_FUNC_1, TP_BATCH_REMOVE);
+			return 0;
+		default:
+			break;
+		}
+	}
+
+	switch (state) {
 	case TP_FUNC_0:		/* 1->0 */
 		/* Removed last function */
 		if (tp->ext && tp->ext->unregfunc && static_key_enabled(&tp->key))
@@ -437,15 +679,12 @@ int tracepoint_probe_register_prio_may_exist(struct tracepoint *tp, void *probe,
 					     void *data, int prio)
 {
 	struct tracepoint_func tp_func;
-	int ret;
 
-	mutex_lock(&tracepoints_mutex);
+	guard(tracepoints_batch_lock)();
 	tp_func.func = probe;
 	tp_func.data = data;
 	tp_func.prio = prio;
-	ret = tracepoint_add_func(tp, &tp_func, prio, false);
-	mutex_unlock(&tracepoints_mutex);
-	return ret;
+	return tracepoint_add_func(tp, &tp_func, prio, false);
 }
 EXPORT_SYMBOL_GPL(tracepoint_probe_register_prio_may_exist);
 
@@ -466,15 +705,12 @@ int tracepoint_probe_register_prio(struct tracepoint *tp, void *probe,
 				   void *data, int prio)
 {
 	struct tracepoint_func tp_func;
-	int ret;
 
-	mutex_lock(&tracepoints_mutex);
+	guard(tracepoints_batch_lock)();
 	tp_func.func = probe;
 	tp_func.data = data;
 	tp_func.prio = prio;
-	ret = tracepoint_add_func(tp, &tp_func, prio, true);
-	mutex_unlock(&tracepoints_mutex);
-	return ret;
+	return tracepoint_add_func(tp, &tp_func, prio, true);
 }
 EXPORT_SYMBOL_GPL(tracepoint_probe_register_prio);
 
@@ -507,14 +743,11 @@ EXPORT_SYMBOL_GPL(tracepoint_probe_register);
 int tracepoint_probe_unregister(struct tracepoint *tp, void *probe, void *data)
 {
 	struct tracepoint_func tp_func;
-	int ret;
 
-	mutex_lock(&tracepoints_mutex);
+	guard(tracepoints_batch_lock)();
 	tp_func.func = probe;
 	tp_func.data = data;
-	ret = tracepoint_remove_func(tp, &tp_func);
-	mutex_unlock(&tracepoints_mutex);
-	return ret;
+	return tracepoint_remove_func(tp, &tp_func);
 }
 EXPORT_SYMBOL_GPL(tracepoint_probe_unregister);
 
