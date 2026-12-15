@@ -627,7 +627,8 @@ static int drm_atomic_check_valid_clones(struct drm_atomic_commit *state,
  *    instead.
  * 7. &drm_crtc_helper_funcs.mode_fixup is called last, to fix up the mode with CRTC constraints.
  *
- * &drm_crtc_state.mode_changed is set when the input mode is changed.
+ * &drm_crtc_state.mode_changed is set when the input mode or the "max bpc"
+ * property of a connector is changed.
  * &drm_crtc_state.connectors_changed is set when a connector is added or
  * removed from the CRTC.  &drm_crtc_state.active_changed is set when
  * &drm_crtc_state.active changes, which is used for DPMS.
@@ -735,9 +736,13 @@ drm_atomic_helper_check_modeset(struct drm_device *dev,
 			    new_connector_state->link_status)
 				new_crtc_state->connectors_changed = true;
 
+			/*
+			 * Not connectors_changed, so that drivers can avoid the
+			 * modeset if the output bpc stays the same.
+			 */
 			if (old_connector_state->max_requested_bpc !=
 			    new_connector_state->max_requested_bpc)
-				new_crtc_state->connectors_changed = true;
+				new_crtc_state->mode_changed = true;
 
 			if (old_connector_state->color_format !=
 			    new_connector_state->color_format)
