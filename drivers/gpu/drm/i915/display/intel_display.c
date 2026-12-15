@@ -6914,8 +6914,10 @@ static void commit_pipe_pre_planes(struct intel_atomic_state *state,
 		if (DISPLAY_VER(display) >= 9 || display->platform.broadwell)
 			bdw_set_pipe_misc(NULL, new_crtc_state);
 
-		if (intel_crtc_needs_fastset(new_crtc_state))
+		if (intel_crtc_needs_fastset(new_crtc_state)) {
 			intel_pipe_fastset(old_crtc_state, new_crtc_state);
+			intel_hdmi_fastset_infoframes(state, crtc);
+		}
 	}
 
 	intel_psr2_program_trans_man_trk_ctl(NULL, new_crtc_state);

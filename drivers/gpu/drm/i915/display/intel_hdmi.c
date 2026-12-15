@@ -1237,7 +1237,7 @@ static void vlv_set_infoframes(struct intel_encoder *encoder,
 			      &crtc_state->infoframes.hdmi);
 }
 
-void intel_hdmi_fastset_infoframes(struct intel_encoder *encoder,
+static void hsw_fastset_infoframes(struct intel_encoder *encoder,
 				   const struct intel_crtc_state *crtc_state,
 				   const struct drm_connector_state *conn_state)
 {
@@ -1259,6 +1259,38 @@ void intel_hdmi_fastset_infoframes(struct intel_encoder *encoder,
 	intel_write_infoframe(encoder, crtc_state,
 			      HDMI_INFOFRAME_TYPE_DRM,
 			      &crtc_state->infoframes.drm);
+}
+
+/**
+ * intel_hdmi_fastset_infoframes - update the infoframes of a live transcoder
+ * @state: the atomic state of the fastset
+ * @crtc: the CRTC
+ *
+ * Rewrites the HDR (DRM) infoframe of the HDMI output of @crtc. Called in the
+ * vblank evasion critical section, so that no vblank falls between the
+ * infoframe writes and the pipe register writes of the fastset.
+ */
+void intel_hdmi_fastset_infoframes(struct intel_atomic_state *state,
+				   struct intel_crtc *crtc)
+{
+	struct intel_display *display = to_intel_display(state);
+	const struct intel_crtc_state *crtc_state =
+		intel_atomic_get_new_crtc_state(state, crtc);
+	const struct drm_connector_state *conn_state;
+	struct drm_connector *connector;
+	int i;
+
+	if (!HAS_DDI(display) ||
+	    !intel_crtc_has_type(crtc_state, INTEL_OUTPUT_HDMI))
+		return;
+
+	for_each_new_connector_in_state(&state->base, connector, conn_state, i) {
+		if (conn_state->crtc != &crtc->base)
+			continue;
+
+		hsw_fastset_infoframes(to_intel_encoder(conn_state->best_encoder),
+				       crtc_state, conn_state);
+	}
 }
 
 static void hsw_set_infoframes(struct intel_encoder *encoder,
