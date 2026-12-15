@@ -547,7 +547,7 @@ static bool blk_add_partition(struct gendisk *disk,
 		return true;
 	}
 
-	if (from + size > get_capacity(disk)) {
+	if (size > get_capacity(disk) - from) {
 		printk(KERN_WARNING
 		       "%s: p%d size %llu extends beyond EOD, ",
 		       disk->disk_name, p, (unsigned long long) size);
