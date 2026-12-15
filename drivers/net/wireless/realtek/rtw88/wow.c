@@ -108,6 +108,78 @@ static void rtw_wow_pattern_write_cam_ent(struct rtw_dev *rtwdev, u8 id,
 	rtw_wow_pattern_write_cam(rtwdev, addr, wdata);
 }
 
+#define MAX_WKFM_CAM_NUM	16
+#define WKFMCAM_ADDR_NUM	6
+#define WKFMCAM_SIZE		24
+#define RESV_FMWF		(WKFMCAM_SIZE * MAX_WKFM_CAM_NUM)
+
+static void
+rtw_wow_pattern_write_cam_ent_legacy(struct rtw_dev *rtwdev, u8 id,
+				     struct rtw_wow_pattern *rtw_pattern)
+{
+	u32 data, rx_dma_buff_sz, page_sz;
+	u16 rx_buf_ptr, cam_start_offset;
+	u8 tmp;
+	int i;
+
+	if (id >= MAX_WKFM_CAM_NUM) {
+		rtw_err(rtwdev, "pattern index %d should be less than %d\n",
+			id, MAX_WKFM_CAM_NUM);
+		return;
+	}
+
+	rx_dma_buff_sz = rtwdev->chip->rxff_size - REPORT_BUF - RESV_FMWF;
+	page_sz = 8;
+
+	cam_start_offset = round_up(rx_dma_buff_sz, page_sz);
+
+	rtw_write8(rtwdev, REG_PKT_BUFF_ACCESS_CTRL, RXPKT_BUF_SELECT);
+
+	for (i = 0; i < WKFMCAM_ADDR_NUM; i++) {
+		/*
+		 * Set Rx packet buffer offset.
+		 * RxBufer pointer increases 1, we can access 8 bytes in Rx packet buffer.
+		 * CAM start offset (unit: 1 byte) =  Index*WKFMCAM_SIZE
+		 * RxBufer pointer addr = (CAM start offset + per entry offset of a WKFMCAM)/8
+		 * * Index: The index of the wake up frame mask
+		 * * WKFMCAM_SIZE: the total size of one WKFM CAM
+		 * * per entry offset of a WKFM CAM: Addr i * 4 bytes
+		 */
+		rx_buf_ptr = (cam_start_offset + id * WKFMCAM_SIZE + i * 4) >> 3;
+		rtw_write16(rtwdev, REG_PKTBUF_DBG_CTRL, rx_buf_ptr);
+
+		if (i == 0) {
+			data = rtw_pattern->crc;
+
+			if (rtw_pattern->type == RTW_PATTERN_VALID)
+				data |= BIT_WKFMCAM_VALID;
+			else if (rtw_pattern->type == RTW_PATTERN_BROADCAST)
+				data |= BIT_WKFMCAM_VALID | BIT_WKFMCAM_BC;
+			else if (rtw_pattern->type == RTW_PATTERN_MULTICAST)
+				data |= BIT_WKFMCAM_VALID | BIT_WKFMCAM_MC;
+			else if (rtw_pattern->type == RTW_PATTERN_UNICAST)
+				data |= BIT_WKFMCAM_VALID | BIT_WKFMCAM_UC;
+		} else if (i == 1) {
+			data = 0;
+		} else {
+			data = get_unaligned_le32(&rtw_pattern->mask[(i - 2) * 4]);
+		}
+
+		if (i % 2) {
+			rtw_write32(rtwdev, REG_PKTBUF_DBG_DATA_H, data);
+			rtw_write16(rtwdev, REG_RXPKTBUF_CTRL, 0xf001);
+		} else {
+			rtw_write32(rtwdev, REG_PKTBUF_DBG_DATA_L, data);
+			rtw_write16(rtwdev, REG_RXPKTBUF_CTRL, 0x0f01);
+		}
+
+		read_poll_timeout(rtw_read8, tmp, !tmp, 2, 200,
+				  false, rtwdev, REG_RXPKTBUF_CTRL);
+	}
+
+	rtw_write8(rtwdev, REG_PKT_BUFF_ACCESS_CTRL, DISABLE_TRXPKT_BUF_ACCESS);
+}
+
 /* RTK internal CRC16 for Pattern Cam */
 static u16 __rtw_cal_crc16(u8 data, u16 crc)
 {
@@ -238,7 +310,7 @@ static void rtw_wow_pattern_generate(struct rtw_dev *rtwdev,
 	rtw_pattern->crc = rtw_calc_crc(content, count);
 }
 
-static void rtw_wow_pattern_clear_cam(struct rtw_dev *rtwdev)
+static void __rtw_wow_pattern_clear_cam(struct rtw_dev *rtwdev)
 {
 	bool ret;
 
@@ -250,7 +322,54 @@ static void rtw_wow_pattern_clear_cam(struct rtw_dev *rtwdev)
 		rtw_err(rtwdev, "failed to clean pattern cam\n");
 }
 
-static void rtw_wow_pattern_write(struct rtw_dev *rtwdev)
+static void rtw_wow_set_rxff_boundary(struct rtw_dev *rtwdev, bool wow_enable)
+{
+	u16 rx_dma_buff_sz;
+	u8 val8;
+
+	val8 = rtw_read8(rtwdev, REG_FIFOPAGE_CTRL_2 + 3);
+	if (val8)
+		rtw_warn(rtwdev, "some pkts in TXPKTBUF: %#x=%d\n",
+			 REG_FIFOPAGE_CTRL_2 + 3, val8);
+
+	rtw_write8_clr(rtwdev, REG_CR,
+		       BIT_HCI_RXDMA_EN | BIT_RXDMA_EN | BIT_MACRXEN);
+	rtw_write8_set(rtwdev, REG_CR,
+		       BIT_HCI_RXDMA_EN | BIT_RXDMA_EN | BIT_MACRXEN);
+
+	if (wow_enable)
+		rx_dma_buff_sz = rtwdev->chip->rxff_size - REPORT_BUF - RESV_FMWF;
+	else
+		rx_dma_buff_sz = rtwdev->chip->rxff_size - REPORT_BUF;
+
+	rtw_write16(rtwdev, REG_TRXFF_BNDY + 2, rx_dma_buff_sz - 1);
+}
+
+static void __rtw_wow_pattern_clear_cam_legacy(struct rtw_dev *rtwdev)
+{
+	struct rtw_wow_param *rtw_wow = &rtwdev->wow;
+	struct rtw_wow_pattern zero_pattern = {};
+	int i = 0;
+
+	zero_pattern.type = RTW_PATTERN_INVALID;
+
+	for (i = 0; i < rtw_wow->pattern_cnt; i++)
+		rtw_wow_pattern_write_cam_ent_legacy(rtwdev, i, &zero_pattern);
+
+	rtw_write8(rtwdev, REG_WKFMCAM_CMD, 0);
+
+	rtw_wow_set_rxff_boundary(rtwdev, false);
+}
+
+static void rtw_wow_pattern_clear_cam(struct rtw_dev *rtwdev)
+{
+	if (rtw_chip_wcpu_3081(rtwdev))
+		__rtw_wow_pattern_clear_cam(rtwdev);
+	else
+		__rtw_wow_pattern_clear_cam_legacy(rtwdev);
+}
+
+static void __rtw_wow_pattern_write(struct rtw_dev *rtwdev)
 {
 	struct rtw_wow_param *rtw_wow = &rtwdev->wow;
 	struct rtw_wow_pattern *rtw_pattern = rtw_wow->patterns;
@@ -258,6 +377,28 @@ static void rtw_wow_pattern_write(struct rtw_dev *rtwdev)
 
 	for (i = 0; i < rtw_wow->pattern_cnt; i++)
 		rtw_wow_pattern_write_cam_ent(rtwdev, i, rtw_pattern + i);
+}
+
+static void __rtw_wow_pattern_write_legacy(struct rtw_dev *rtwdev)
+{
+	struct rtw_wow_param *rtw_wow = &rtwdev->wow;
+	struct rtw_wow_pattern *rtw_pattern = rtw_wow->patterns;
+	int i = 0;
+
+	rtw_wow_set_rxff_boundary(rtwdev, true);
+
+	for (i = 0; i < rtw_wow->pattern_cnt; i++)
+		rtw_wow_pattern_write_cam_ent_legacy(rtwdev, i, rtw_pattern + i);
+
+	rtw_write8(rtwdev, REG_WKFMCAM_CMD, rtw_wow->pattern_cnt);
+}
+
+static void rtw_wow_pattern_write(struct rtw_dev *rtwdev)
+{
+	if (rtw_chip_wcpu_3081(rtwdev))
+		__rtw_wow_pattern_write(rtwdev);
+	else
+		__rtw_wow_pattern_write_legacy(rtwdev);
 }
 
 static void rtw_wow_pattern_clear(struct rtw_dev *rtwdev)
