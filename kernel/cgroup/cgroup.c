@@ -864,16 +864,14 @@ static void css_set_update_populated(struct css_set *cset, bool populated)
 
 /*
  * @task is leaving, advance task iterators which are pointing to it so
- * that they can resume at the next position.  Advancing an iterator might
- * remove it from the list, use safe walk.  See css_task_iter_skip() for
- * details.
+ * that they can resume at the next position.
  */
 static void css_set_skip_task_iters(struct css_set *cset,
 				    struct task_struct *task)
 {
-	struct css_task_iter *it, *pos;
+	struct css_task_iter *it;
 
-	list_for_each_entry_safe(it, pos, &cset->task_iters, iters_node)
+	list_for_each_entry(it, &cset->task_iters, iters_node)
 		css_task_iter_skip(it, task);
 }
 
@@ -883,11 +881,9 @@ static void css_set_skip_task_iters(struct css_set *cset,
  *
  * The tasks go to the tail of @cset->tasks.  An iterator that is done with
  * @cset->tasks and is about to move on to @cset->mg_tasks would miss them.
- * This happens when cgroup_migrate_add_task() skipped the iterator past the
- * last task on @cset->tasks and the migration then failed.  Point such an
- * iterator at the first task that is moved.  It may return tasks that it
- * returned before, as it may when a task migrates to a css_set it hasn't
- * walked yet.
+ * Point such an iterator at the first task that is moved. It may return tasks
+ * that it returned before, as it may when a task migrates to a css_set it
+ * hasn't walked yet.
  */
 static void css_set_splice_mg_tasks(struct css_set *cset)
 {
@@ -898,7 +894,7 @@ static void css_set_splice_mg_tasks(struct css_set *cset)
 	if (list_empty(&cset->mg_tasks))
 		return;
 
-	/* only a skipped iterator stops at the head, see css_task_iter_skip() */
+	/* an iterator which is done with ->tasks is at its head */
 	list_for_each_entry(it, &cset->task_iters, iters_node)
 		if (it->task_pos == &cset->tasks)
 			it->task_pos = cset->mg_tasks.next;
@@ -5394,19 +5390,7 @@ static void css_task_iter_advance_css_set(struct css_task_iter *it)
 
 	lockdep_assert_held(&css_set_lock);
 
-	/* Advance to the next non-empty css_set and find first non-empty tasks list*/
-	while ((cset = css_task_iter_next_css_set(it))) {
-		if (!list_empty(&cset->tasks)) {
-			it->cur_tasks_head = &cset->tasks;
-			break;
-		} else if (!list_empty(&cset->mg_tasks)) {
-			it->cur_tasks_head = &cset->mg_tasks;
-			break;
-		} else if (!list_empty(&cset->dying_tasks)) {
-			it->cur_tasks_head = &cset->dying_tasks;
-			break;
-		}
-	}
+	cset = css_task_iter_next_css_set(it);
 	if (!cset) {
 		it->task_pos = NULL;
 		/*
@@ -5426,7 +5410,6 @@ static void css_task_iter_advance_css_set(struct css_task_iter *it)
 		}
 		return;
 	}
-	it->task_pos = it->cur_tasks_head->next;
 
 	/*
 	 * We don't keep css_sets locked across iteration steps and thus
@@ -5450,6 +5433,13 @@ static void css_task_iter_advance_css_set(struct css_task_iter *it)
 	get_css_set(cset);
 	it->cur_cset = cset;
 	list_add(&it->iters_node, &cset->task_iters);
+
+	/*
+	 * Start on ->tasks whether it has tasks or not. css_task_iter_advance()
+	 * moves on from an empty list like it does from one it is done with.
+	 */
+	it->cur_tasks_head = &cset->tasks;
+	it->task_pos = it->cur_tasks_head->next;
 }
 
 static void css_task_iter_skip(struct css_task_iter *it,
@@ -5457,48 +5447,51 @@ static void css_task_iter_skip(struct css_task_iter *it,
 {
 	lockdep_assert_held(&css_set_lock);
 
-	if (it->task_pos == &task->cg_list) {
+	if (it->task_pos == &task->cg_list)
 		it->task_pos = it->task_pos->next;
-		it->flags |= CSS_TASK_ITER_SKIPPED;
-	}
 }
 
-static void css_task_iter_advance(struct css_task_iter *it)
+/**
+ * css_task_iter_advance - Advance a task iterator by one task
+ * @it: the iterator to advance
+ *
+ * Return the next task which @it should visit and move @it past it, or %NULL if
+ * the walk is over.
+ *
+ * ->task_pos is the next entry to look at. It isn't looked at until this
+ * function gets to it, so it may be a task which is going to be filtered out or
+ * the head of a list which @it is done with. This is what allows
+ * css_task_iter_skip() to just move it to the next entry.
+ */
+static struct task_struct *css_task_iter_advance(struct css_task_iter *it)
 {
 	struct task_struct *task;
 
 	lockdep_assert_held(&css_set_lock);
 repeat:
-	if (it->task_pos) {
-		/*
-		 * Advance iterator to find next entry. We go through cset
-		 * tasks, mg_tasks and dying_tasks, when consumed we move onto
-		 * the next cset.
-		 */
-		if (it->flags & CSS_TASK_ITER_SKIPPED)
-			it->flags &= ~CSS_TASK_ITER_SKIPPED;
-		else
-			it->task_pos = it->task_pos->next;
+	if (!it->task_pos)
+		return NULL;
 
-		if (it->task_pos == &it->cur_cset->tasks) {
-			it->cur_tasks_head = &it->cur_cset->mg_tasks;
-			it->task_pos = it->cur_tasks_head->next;
-		}
-		if (it->task_pos == &it->cur_cset->mg_tasks) {
-			it->cur_tasks_head = &it->cur_cset->dying_tasks;
-			it->task_pos = it->cur_tasks_head->next;
-		}
-		if (it->task_pos == &it->cur_cset->dying_tasks)
-			css_task_iter_advance_css_set(it);
-	} else {
-		/* called from start, proceed to the first cset */
+	/*
+	 * We go through cset tasks, mg_tasks and dying_tasks, when consumed we
+	 * move onto the next cset.
+	 */
+	if (it->task_pos == &it->cur_cset->tasks) {
+		it->cur_tasks_head = &it->cur_cset->mg_tasks;
+		it->task_pos = it->cur_tasks_head->next;
+	}
+	if (it->task_pos == &it->cur_cset->mg_tasks) {
+		it->cur_tasks_head = &it->cur_cset->dying_tasks;
+		it->task_pos = it->cur_tasks_head->next;
+	}
+	if (it->task_pos == &it->cur_cset->dying_tasks) {
 		css_task_iter_advance_css_set(it);
+		goto repeat;
 	}
 
-	if (!it->task_pos)
-		return;
-
 	task = list_entry(it->task_pos, struct task_struct, cg_list);
+	it->task_pos = it->task_pos->next;
+
 	/*
 	 * Hide tasks that are exiting but not yet removed by default. Keep
 	 * zombie leaders with live threads visible. Usages that need to walk
@@ -5522,6 +5515,8 @@ repeat:
 		if (it->cur_tasks_head == &it->cur_cset->dying_tasks)
 			goto repeat;
 	}
+
+	return task;
 }
 
 /**
@@ -5554,7 +5549,7 @@ void css_task_iter_start(struct cgroup_subsys_state *css, unsigned int flags,
 
 	it->cset_head = it->cset_pos;
 
-	css_task_iter_advance(it);
+	css_task_iter_advance_css_set(it);
 
 	spin_unlock_irqrestore(&css_set_lock, irqflags);
 }
@@ -5569,6 +5564,7 @@ void css_task_iter_start(struct cgroup_subsys_state *css, unsigned int flags,
  */
 struct task_struct *css_task_iter_next(struct css_task_iter *it)
 {
+	struct task_struct *task;
 	unsigned long irqflags;
 
 	if (it->cur_task) {
@@ -5578,18 +5574,13 @@ struct task_struct *css_task_iter_next(struct css_task_iter *it)
 
 	spin_lock_irqsave(&css_set_lock, irqflags);
 
-	/* @it may be half-advanced by skips, finish advancing */
-	if (it->flags & CSS_TASK_ITER_SKIPPED)
-		css_task_iter_advance(it);
-
-	while (it->task_pos && !it->cur_task) {
-		it->cur_task = list_entry(it->task_pos, struct task_struct,
-					  cg_list);
+	while ((task = css_task_iter_advance(it))) {
 		/* a task on dying_tasks with zero refcount is only valid for
 		 * RCU readers, not even interesting for
 		 * CSS_TASK_ITER_WITH_DEAD, find another one */
-		it->cur_task = tryget_task_struct(it->cur_task);
-		css_task_iter_advance(it);
+		it->cur_task = tryget_task_struct(task);
+		if (it->cur_task)
+			break;
 	}
 
 	spin_unlock_irqrestore(&css_set_lock, irqflags);
