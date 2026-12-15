@@ -138,6 +138,11 @@ static void imx_scu_rx_callback(struct mbox_client *c, void *msg)
 	if (sc_ipc->fast_ipc) {
 		hdr = msg;
 		sc_ipc->rx_size = hdr->size;
+		if (!sc_ipc->rx_size || sc_ipc->rx_size > IMX_SC_RPC_MAX_MSG) {
+			dev_warn(sc_ipc->dev, "Invalid rx size %u\n",
+				 sc_ipc->rx_size);
+			return;
+		}
 		sc_ipc->msg[0] = *data++;
 
 		for (i = 1; i < sc_ipc->rx_size; i++)
@@ -152,9 +157,12 @@ static void imx_scu_rx_callback(struct mbox_client *c, void *msg)
 		hdr = msg;
 		sc_ipc->rx_size = hdr->size;
 		dev_dbg(sc_ipc->dev, "msg rx size %u\n", sc_ipc->rx_size);
-		if (sc_ipc->rx_size > 4)
+		if (sc_ipc->rx_size > 4) {
 			dev_warn(sc_ipc->dev, "RPC does not support receiving over 4 words: %u\n",
 				 sc_ipc->rx_size);
+			sc_ipc->rx_size = 0;
+			return;
+		}
 	}
 
 	sc_ipc->msg[sc_chan->idx] = *data;
