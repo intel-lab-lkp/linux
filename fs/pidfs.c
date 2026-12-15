@@ -753,6 +753,7 @@ static int pidfs_file_release(struct inode *inode, struct file *file)
 }
 
 static const struct file_operations pidfs_file_operations = {
+	.fop_flags	= FOP_PRESERVE_EXCL,
 	.release	= pidfs_file_release,
 	.poll		= pidfd_poll,
 #ifdef CONFIG_PROC_FS
@@ -1009,9 +1010,12 @@ static struct file *pidfs_dentry_open(const struct path *path,
 {
 	struct file *file;
 
-	/* pidfds are always O_RDWR. */
+	/*
+	 * pidfds are always O_RDWR. do_dentry_open() retains O_EXCL for
+	 * pidfs via FOP_PRESERVE_EXCL but strips O_TRUNC, so restore both
+	 * requested pidfd flags explicitly here.
+	 */
 	file = dentry_open(path, flags | O_RDWR, cred);
-	/* do_dentry_open() strips O_EXCL and O_TRUNC. */
 	if (!IS_ERR(file))
 		file->f_flags |= flags & (PIDFD_THREAD | PIDFD_AUTOKILL);
 	return file;

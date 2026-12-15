@@ -1013,7 +1013,9 @@ static int do_dentry_open(struct file *f,
 	if (f->f_mapping->a_ops && f->f_mapping->a_ops->direct_IO)
 		f->f_mode |= FMODE_CAN_ODIRECT;
 
-	f->f_flags &= ~(O_CREAT | O_EXCL | O_NOCTTY | O_TRUNC | __O_REGULAR);
+	f->f_flags &= ~(O_CREAT | O_NOCTTY | O_TRUNC | __O_REGULAR);
+	if (!(f->f_op->fop_flags & FOP_PRESERVE_EXCL))
+		f->f_flags &= ~O_EXCL;
 	f->f_iocb_flags = iocb_flags(f);
 
 	file_ra_state_init(&f->f_ra, f->f_mapping->host->i_mapping);
