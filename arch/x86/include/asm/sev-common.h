@@ -212,6 +212,7 @@ struct snp_psc_desc {
 #define GHCB_TERM_VC_NO_GHCB		13	/* #VC that can't be handled without a GHCB */
 #define GHCB_TERM_VC_FAIL		14	/* #VC exception handling failure */
 #define GHCB_TERM_GHCB_SETUP		15	/* GHCB setup/mapping failure */
+#define GHCB_TERM_CC_BLOB		16	/* CC blob header magic is invalid */
 
 #define GHCB_RESP_CODE(v)		((v) & GHCB_MSR_INFO_MASK)
 
