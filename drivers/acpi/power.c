@@ -158,7 +158,8 @@ int acpi_extract_power_resources(union acpi_object *package, unsigned int start,
 		struct acpi_device *rdev;
 		acpi_handle rhandle;
 
-		if (element->type != ACPI_TYPE_LOCAL_REFERENCE) {
+		if (element->type != ACPI_TYPE_LOCAL_REFERENCE ||
+		    element->reference.actual_type != ACPI_TYPE_POWER) {
 			err = -ENODATA;
 			break;
 		}
