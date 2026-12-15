@@ -449,10 +449,24 @@ int drm_release(struct inode *inode, struct file *filp)
 }
 EXPORT_SYMBOL(drm_release);
 
+struct drm_file_old_pid {
+	struct rcu_head rcu;
+	struct pid *pid;
+};
+
+static void drm_file_put_old_pid(struct rcu_head *rcu)
+{
+	struct drm_file_old_pid *old = container_of(rcu, struct drm_file_old_pid, rcu);
+
+	put_pid(old->pid);
+	kfree(old);
+}
+
 void drm_file_update_pid(struct drm_file *filp)
 {
+	struct drm_file_old_pid *old;
 	struct drm_device *dev;
-	struct pid *pid, *old;
+	struct pid *pid;
 
 	/*
 	 * Master nodes need to keep the original ownership in order for
@@ -471,14 +485,18 @@ void drm_file_update_pid(struct drm_file *filp)
 	if (pid == rcu_access_pointer(filp->pid))
 		return;
 
+	/* The owner only feeds accounting, so keep the old one on failure */
+	old = kmalloc_obj(*old);
+	if (!old)
+		return;
+
 	dev = filp->minor->dev;
 	mutex_lock(&dev->filelist_mutex);
 	get_pid(pid);
-	old = rcu_replace_pointer(filp->pid, pid, 1);
+	old->pid = rcu_replace_pointer(filp->pid, pid, 1);
 	mutex_unlock(&dev->filelist_mutex);
 
-	synchronize_rcu();
-	put_pid(old);
+	call_rcu(&old->rcu, drm_file_put_old_pid);
 }
 
 /**

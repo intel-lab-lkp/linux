@@ -1261,6 +1261,8 @@ static void drm_core_exit(void)
 	drm_sysfs_destroy();
 	WARN_ON(!xa_empty(&drm_minors_xa));
 	drm_connector_ida_destroy();
+	/* Wait for the old file owners queued by drm_file_update_pid() */
+	rcu_barrier();
 }
 
 static int __init drm_core_init(void)
