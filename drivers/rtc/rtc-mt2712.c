@@ -148,8 +148,8 @@ static void __mt2712_rtc_read_time(struct mt2712_rtc *mt2712_rtc,
 			& MT2712_DOM_MASK;
 	tm->tm_mon  = (mt2712_readl(mt2712_rtc, MT2712_TC_MTH) - 1)
 			& MT2712_MTH_MASK;
-	tm->tm_year = (mt2712_readl(mt2712_rtc, MT2712_TC_YEA) + 100)
-			& MT2712_YEA_MASK;
+	tm->tm_year = (mt2712_readl(mt2712_rtc, MT2712_TC_YEA)
+			& MT2712_YEA_MASK) + 100;
 
 	*sec = mt2712_readl(mt2712_rtc, MT2712_TC_SEC) & MT2712_SEC_MASK;
 }
@@ -205,8 +205,8 @@ static int mt2712_rtc_read_alarm(struct device *dev, struct rtc_wkalrm *alm)
 	tm->tm_mday = mt2712_readl(mt2712_rtc, MT2712_AL_DOM) & MT2712_DOM_MASK;
 	tm->tm_mon  = (mt2712_readl(mt2712_rtc, MT2712_AL_MTH) - 1)
 		      & MT2712_MTH_MASK;
-	tm->tm_year = (mt2712_readl(mt2712_rtc, MT2712_AL_YEA) + 100)
-		      & MT2712_YEA_MASK;
+	tm->tm_year = (mt2712_readl(mt2712_rtc, MT2712_AL_YEA)
+		      & MT2712_YEA_MASK) + 100;
 
 	return 0;
 }
