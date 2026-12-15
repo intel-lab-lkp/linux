@@ -36,7 +36,7 @@ def print_timer(rb_node, idx):
     now = ktime_get()
 
     text = " #{}: <{}>, {}, ".format(idx, timer, function)
-    text += "S:{:02x}\n".format(int(timer['state']))
+    text += "S:{:02x}\n".format(int(timer['is_queued']))
     text += " # expires at {}-{} nsecs [in {} to {} nsecs]\n".format(
             softexpires, expires, softexpires - now, expires - now)
     return text
