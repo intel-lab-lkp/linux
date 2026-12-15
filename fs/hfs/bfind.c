@@ -147,8 +147,15 @@ int hfs_brec_find(struct hfs_find_data *fd)
 		res = __hfs_brec_find(bnode, fd);
 		if (!height)
 			break;
-		if (fd->record < 0)
+		if (res && res != -ENOENT)
 			goto release;
+		/*
+		 * A key that sorts before every key of the index node
+		 * (fd->record == -1) belongs under the first record, whose
+		 * offsets __hfs_brec_find() leaves in fd. Descend there, so
+		 * that the leaf gets its parent and an insert at the start of
+		 * the leaf updates the index keys above it.
+		 */
 
 		parent = nidx;
 		hfs_bnode_read(bnode, &data, fd->entryoffset, 4);
