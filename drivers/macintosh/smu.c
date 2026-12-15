@@ -18,6 +18,7 @@
  *    the userland interface
  */
 
+#include <linux/bcd.h>
 #include <linux/types.h>
 #include <linux/kernel.h>
 #include <linux/device.h>
@@ -349,32 +350,19 @@ void smu_spinwait_cmd(struct smu_cmd *cmd)
 EXPORT_SYMBOL(smu_spinwait_cmd);
 
 
-/* RTC low level commands */
-static inline int bcd2hex (int n)
-{
-	return (((n & 0xf0) >> 4) * 10) + (n & 0xf);
-}
-
-
-static inline int hex2bcd (int n)
-{
-	return ((n / 10) << 4) + (n % 10);
-}
-
-
 static inline void smu_fill_set_rtc_cmd(struct smu_cmd_buf *cmd_buf,
 					struct rtc_time *time)
 {
 	cmd_buf->cmd = 0x8e;
 	cmd_buf->length = 8;
 	cmd_buf->data[0] = 0x80;
-	cmd_buf->data[1] = hex2bcd(time->tm_sec);
-	cmd_buf->data[2] = hex2bcd(time->tm_min);
-	cmd_buf->data[3] = hex2bcd(time->tm_hour);
+	cmd_buf->data[1] = bin2bcd(time->tm_sec);
+	cmd_buf->data[2] = bin2bcd(time->tm_min);
+	cmd_buf->data[3] = bin2bcd(time->tm_hour);
 	cmd_buf->data[4] = time->tm_wday;
-	cmd_buf->data[5] = hex2bcd(time->tm_mday);
-	cmd_buf->data[6] = hex2bcd(time->tm_mon + 1);
-	cmd_buf->data[7] = hex2bcd(time->tm_year - 100);
+	cmd_buf->data[5] = bin2bcd(time->tm_mday);
+	cmd_buf->data[6] = bin2bcd(time->tm_mon + 1);
+	cmd_buf->data[7] = bin2bcd(time->tm_year - 100);
 }
 
 
@@ -393,13 +381,13 @@ int smu_get_rtc_time(struct rtc_time *time, int spinwait)
 		return rc;
 	smu_spinwait_simple(&cmd);
 
-	time->tm_sec = bcd2hex(cmd.buffer[0]);
-	time->tm_min = bcd2hex(cmd.buffer[1]);
-	time->tm_hour = bcd2hex(cmd.buffer[2]);
-	time->tm_wday = bcd2hex(cmd.buffer[3]);
-	time->tm_mday = bcd2hex(cmd.buffer[4]);
-	time->tm_mon = bcd2hex(cmd.buffer[5]) - 1;
-	time->tm_year = bcd2hex(cmd.buffer[6]) + 100;
+	time->tm_sec = bcd2bin(cmd.buffer[0]);
+	time->tm_min = bcd2bin(cmd.buffer[1]);
+	time->tm_hour = bcd2bin(cmd.buffer[2]);
+	time->tm_wday = bcd2bin(cmd.buffer[3]);
+	time->tm_mday = bcd2bin(cmd.buffer[4]);
+	time->tm_mon = bcd2bin(cmd.buffer[5]) - 1;
+	time->tm_year = bcd2bin(cmd.buffer[6]) + 100;
 
 	return 0;
 }
@@ -415,13 +403,13 @@ int smu_set_rtc_time(struct rtc_time *time, int spinwait)
 
 	rc = smu_queue_simple(&cmd, SMU_CMD_RTC_COMMAND, 8, NULL, NULL,
 			      SMU_CMD_RTC_SET_DATETIME,
-			      hex2bcd(time->tm_sec),
-			      hex2bcd(time->tm_min),
-			      hex2bcd(time->tm_hour),
+			      bin2bcd(time->tm_sec),
+			      bin2bcd(time->tm_min),
+			      bin2bcd(time->tm_hour),
 			      time->tm_wday,
-			      hex2bcd(time->tm_mday),
-			      hex2bcd(time->tm_mon + 1),
-			      hex2bcd(time->tm_year - 100));
+			      bin2bcd(time->tm_mday),
+			      bin2bcd(time->tm_mon + 1),
+			      bin2bcd(time->tm_year - 100));
 	if (rc)
 		return rc;
 	smu_spinwait_simple(&cmd);
