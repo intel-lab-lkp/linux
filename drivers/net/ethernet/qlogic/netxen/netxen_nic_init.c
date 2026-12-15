@@ -29,8 +29,11 @@ static unsigned int crb_addr_xform[NETXEN_MAX_CRB_XFORM];
 #define NETXEN_NIC_XDMA_RESET 0x8000ff
 
 static void
+netxen_post_rx_buffers_locked(struct netxen_adapter *adapter,
+			      struct nx_host_rds_ring *rds_ring);
+static void
 netxen_post_rx_buffers_nodb(struct netxen_adapter *adapter,
-		struct nx_host_rds_ring *rds_ring);
+			    struct nx_host_rds_ring *rds_ring);
 static int netxen_p3_has_mn(struct netxen_adapter *adapter);
 
 static void crb_addr_transform_setup(void)
@@ -1718,10 +1721,11 @@ skip:
 			spin_lock(&rds_ring->lock);
 			netxen_merge_rx_buffers(&sds_ring->free_list[ring],
 						&rds_ring->free_list);
+			netxen_post_rx_buffers_locked(adapter, rds_ring);
 			spin_unlock(&rds_ring->lock);
+		} else if (!list_empty_careful(&rds_ring->free_list)) {
+			netxen_post_rx_buffers_nodb(adapter, rds_ring);
 		}
-
-		netxen_post_rx_buffers_nodb(adapter, rds_ring);
 	}
 
 	if (count) {
@@ -1743,6 +1747,9 @@ int netxen_process_cmd_ring(struct netxen_adapter *adapter)
 	struct netxen_skb_frag *frag;
 	int done = 0;
 	struct nx_host_tx_ring *tx_ring = adapter->tx_ring;
+
+	if (tx_ring->sw_consumer == le32_to_cpu(*tx_ring->hw_consumer))
+		return 1;
 
 	if (!spin_trylock_bh(&adapter->tx_clean_lock))
 		return 1;
@@ -1863,16 +1870,13 @@ netxen_post_rx_buffers(struct netxen_adapter *adapter, u32 ringid,
 }
 
 static void
-netxen_post_rx_buffers_nodb(struct netxen_adapter *adapter,
-		struct nx_host_rds_ring *rds_ring)
+netxen_post_rx_buffers_locked(struct netxen_adapter *adapter,
+			      struct nx_host_rds_ring *rds_ring)
 {
 	struct rcv_desc *pdesc;
 	struct netxen_rx_buffer *buffer;
 	int producer, count = 0;
 	struct list_head *head;
-
-	if (!spin_trylock(&rds_ring->lock))
-		return;
 
 	producer = rds_ring->producer;
 
@@ -1903,6 +1907,19 @@ netxen_post_rx_buffers_nodb(struct netxen_adapter *adapter,
 		NXWRIO(adapter, rds_ring->crb_rcv_producer,
 				(producer - 1) & (rds_ring->num_desc - 1));
 	}
+}
+
+static void
+netxen_post_rx_buffers_nodb(struct netxen_adapter *adapter,
+			    struct nx_host_rds_ring *rds_ring)
+{
+	if (list_empty_careful(&rds_ring->free_list))
+		return;
+
+	if (!spin_trylock(&rds_ring->lock))
+		return;
+
+	netxen_post_rx_buffers_locked(adapter, rds_ring);
 	spin_unlock(&rds_ring->lock);
 }
 
