@@ -58,6 +58,7 @@ MODULE_PARM_DESC(asym_threshold,
  *		    acquire the lock one more time). Used to drain wq
  *		    after cfg has been paused.
  * @rescan_on_complete: Topology rescan is needed in tb_complete()
+ * @tunnel_dp_on_complete: DP tunnel creation is retried in tb_complete()
  * @remove_work: Work used to remove any unplugged routers after
  *		 runtime resume
  * @tunnel_dp_work: Work used to delay DP tunnel creation
@@ -68,6 +69,7 @@ struct tb_cm {
 	struct list_head dp_resources;
 	bool hotplug_active;
 	bool rescan_on_complete;
+	bool tunnel_dp_on_complete;
 	struct delayed_work remove_work;
 	struct delayed_work tunnel_dp_work;
 	struct tb_bandwidth_group groups[MAX_GROUPS];
@@ -2137,6 +2139,8 @@ static void tb_tunnel_dp_work(struct work_struct *work)
 	scoped_guard(mutex, &tb->lock) {
 		if (tcm->hotplug_active)
 			tb_tunnel_dp(tb);
+		else
+			tcm->tunnel_dp_on_complete = true;
 	}
 
 	pm_runtime_mark_last_busy(&tb->dev);
@@ -3326,6 +3330,11 @@ static void tb_complete(struct tb *tb)
 	if (rescan || tcm->rescan_on_complete) {
 		tcm->rescan_on_complete = false;
 		tb_scan_switch(tb->root_switch);
+	}
+	/* tb_tunnel_dp_work() ran while hotplug was not active */
+	if (tcm->tunnel_dp_on_complete) {
+		tcm->tunnel_dp_on_complete = false;
+		queue_delayed_work(tb->wq, &tcm->tunnel_dp_work, 0);
 	}
 }
 
