@@ -1821,7 +1821,7 @@ static bool __write_node_cache(struct f2fs_cached_block *entry,
 		goto redirty_out;
 	}
 
-	if (f2fs_get_node_info(sbi, nid, &ni, !do_balance))
+	if (f2fs_get_node_info(sbi, nid, &ni, io_type == FS_CP_NODE_IO))
 		goto redirty_out;
 
 	f2fs_down_read_trace(&sbi->node_write, &lc);
