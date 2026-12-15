@@ -13,6 +13,7 @@
 #include <linux/init.h>
 #include <linux/module.h>
 #include <linux/netdevice.h>
+#include <linux/rcupdate.h>
 #include <linux/rtnetlink.h>
 #include <linux/signal.h>
 #include <linux/slab.h>
@@ -263,14 +264,21 @@ static void peak_usb_read_bulk_callback(struct urb *urb)
 
 	/* protect from any incoming empty msgs */
 	if ((urb->actual_length > 0) && (dev->adapter->dev_decode_buf)) {
-		/* handle these kinds of msgs only if _start callback called */
-		if (test_bit(PCAN_USB_STATE_STARTED, &dev->state)) {
+		/* handle these kinds of msgs only if _start callback called.
+		 * The decoders of the multi-channel adapters also check that
+		 * the channel each record is for is started, and
+		 * peak_usb_ndo_stop() waits for the end of this RCU read-side
+		 * section once its channel is no longer started.
+		 */
+		rcu_read_lock();
+		if (test_bit_acquire(PCAN_USB_STATE_STARTED, &dev->state)) {
 			err = dev->adapter->dev_decode_buf(dev, urb);
 			if (err)
 				pcan_dump_mem("received usb message",
 					      urb->transfer_buffer,
 					      urb->transfer_buffer_length);
 		}
+		rcu_read_unlock();
 	}
 
 resubmit_urb:
@@ -538,8 +546,6 @@ static int peak_usb_start(struct peak_usb_device *dev)
 			goto err_adapter;
 	}
 
-	set_bit(PCAN_USB_STATE_STARTED, &dev->state);
-
 	/* can set bus on now */
 	if (dev->adapter->dev_set_bus) {
 		err = dev->adapter->dev_set_bus(dev, 1);
@@ -548,6 +554,16 @@ static int peak_usb_start(struct peak_usb_device *dev)
 	}
 
 	dev->can.state = CAN_STATE_ERROR_ACTIVE;
+
+	/* mark the channel started only once its open can no longer fail,
+	 * so that the decoders never handle the records of a channel whose
+	 * open has failed (the records received until then are dropped, as
+	 * before the open). Make what dev_start() did and the state above
+	 * visible to the RX decoders before they see this channel started
+	 * (paired with test_bit_acquire()).
+	 */
+	smp_mb__before_atomic();
+	set_bit(PCAN_USB_STATE_STARTED, &dev->state);
 
 	return 0;
 
@@ -636,6 +652,20 @@ static int peak_usb_ndo_stop(struct net_device *netdev)
 	struct peak_usb_device *dev = netdev_priv(netdev);
 
 	clear_bit(PCAN_USB_STATE_STARTED, &dev->state);
+
+	/* the RX callback drops the URBs of a channel that is not started,
+	 * though on a multi-channel adapter they also carry the records of
+	 * the other channels: kill them right away
+	 */
+	usb_kill_anchored_urbs(&dev->rx_submitted);
+
+	/* the RX URBs of a sibling channel may be decoding a record for
+	 * this one: wait for them to see that it is no longer started, so
+	 * that no bus-off record re-arms the restart work after
+	 * close_candev() has cancelled it
+	 */
+	synchronize_net();
+
 	netif_stop_queue(netdev);
 
 	close_candev(netdev);
@@ -1006,15 +1036,6 @@ static int peak_usb_create_dev(const struct peak_usb_adapter *peak_usb_adapter,
 	SET_NETDEV_DEV(netdev, &intf->dev);
 	netdev->dev_id = ctrl_idx;
 
-	err = register_candev(netdev);
-	if (err) {
-		dev_err(&intf->dev, "couldn't register CAN device: %d\n", err);
-		goto lbl_restore_intf_data;
-	}
-
-	if (dev->prev_siblings)
-		(dev->prev_siblings)->next_siblings = dev;
-
 	/* keep hw revision into the netdevice */
 	tmp16 = le16_to_cpu(usb_dev->descriptor.bcdDevice);
 	dev->device_rev = tmp16 >> 8;
@@ -1022,7 +1043,7 @@ static int peak_usb_create_dev(const struct peak_usb_adapter *peak_usb_adapter,
 	if (dev->adapter->dev_init) {
 		err = dev->adapter->dev_init(dev);
 		if (err)
-			goto lbl_unregister_candev;
+			goto lbl_restore_intf_data;
 	}
 
 	/* set bus off */
@@ -1035,24 +1056,14 @@ static int peak_usb_create_dev(const struct peak_usb_adapter *peak_usb_adapter,
 	/* get CAN channel id early */
 	dev->adapter->dev_get_can_channel_id(dev, &dev->can_channel_id);
 
-	netdev_info(netdev, "attached to %s channel %u (device 0x%08X)\n",
-		    peak_usb_adapter->name, ctrl_idx, dev->can_channel_id);
+	if (dev->prev_siblings)
+		(dev->prev_siblings)->next_siblings = dev;
 
 	return 0;
 
 adap_dev_free:
-	/* the whole interface is released when probing a channel fails:
-	 * stop RX on this channel, which may already be open, and on the
-	 * channels already created, since their RX URBs may carry records
-	 * for this one.
-	 */
-	peak_usb_stop_rx(dev);
-
 	if (dev->adapter->dev_free)
 		dev->adapter->dev_free(dev);
-
-lbl_unregister_candev:
-	unregister_candev(netdev);
 
 lbl_restore_intf_data:
 	usb_set_intfdata(intf, dev->prev_siblings);
@@ -1078,11 +1089,15 @@ static void peak_usb_disconnect(struct usb_interface *intf)
 	for (dev = usb_get_intfdata(intf); dev; dev = dev_prev_siblings) {
 		struct net_device *netdev = dev->netdev;
 		char name[IFNAMSIZ];
+		bool registered;
 
 		dev_prev_siblings = dev->prev_siblings;
 		strscpy(name, netdev->name, IFNAMSIZ);
 
-		unregister_candev(netdev);
+		/* on probe error, some netdevs may not be registered yet */
+		registered = test_bit(PCAN_USB_STATE_REGISTERED, &dev->state);
+		if (registered)
+			unregister_candev(netdev);
 
 		kfree(dev->cmd_buf);
 		dev->next_siblings = NULL;
@@ -1090,7 +1105,8 @@ static void peak_usb_disconnect(struct usb_interface *intf)
 			dev->adapter->dev_free(dev);
 
 		free_candev(netdev);
-		dev_info(&intf->dev, "%s removed\n", name);
+		if (registered)
+			dev_info(&intf->dev, "%s removed\n", name);
 	}
 
 	usb_set_intfdata(intf, NULL);
@@ -1103,6 +1119,7 @@ static int peak_usb_probe(struct usb_interface *intf,
 			  const struct usb_device_id *id)
 {
 	const struct peak_usb_adapter *peak_usb_adapter;
+	struct peak_usb_device *dev;
 	int i, err = -ENOMEM;
 
 	/* get corresponding PCAN-USB adapter */
@@ -1117,12 +1134,39 @@ static int peak_usb_probe(struct usb_interface *intf,
 
 	for (i = 0; i < peak_usb_adapter->ctrl_count; i++) {
 		err = peak_usb_create_dev(peak_usb_adapter, intf, i);
-		if (err) {
-			/* deregister already created devices */
-			peak_usb_disconnect(intf);
-			break;
-		}
+		if (err)
+			goto lbl_disconnect;
 	}
+
+	/* register the netdevs only once all the channels are set up: the
+	 * channels of an interface share resources (command buffer, firmware
+	 * info, ctrlmode copied from the 1st channel...) that must not be
+	 * used through a netdev while a sibling is being initialized.
+	 */
+	for (dev = usb_get_intfdata(intf); dev->prev_siblings;
+	     dev = dev->prev_siblings)
+		;
+
+	for (; dev; dev = dev->next_siblings) {
+		err = register_candev(dev->netdev);
+		if (err) {
+			dev_err(&intf->dev, "couldn't register CAN device: %d\n",
+				err);
+			goto lbl_disconnect;
+		}
+		set_bit(PCAN_USB_STATE_REGISTERED, &dev->state);
+
+		netdev_info(dev->netdev,
+			    "attached to %s channel %u (device 0x%08X)\n",
+			    peak_usb_adapter->name, dev->ctrl_idx,
+			    dev->can_channel_id);
+	}
+
+	return 0;
+
+lbl_disconnect:
+	/* unregister (if needed) and free already created devices */
+	peak_usb_disconnect(intf);
 
 	return err;
 }

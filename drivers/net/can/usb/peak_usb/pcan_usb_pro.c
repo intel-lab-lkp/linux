@@ -549,6 +549,12 @@ static int pcan_usb_pro_handle_canmsg(struct pcan_usb_pro_interface *usb_if,
 	if (!dev)
 		return -EINVAL;
 
+	/* ignore the records of a channel that is not started: not opened
+	 * yet (maybe not even registered) or already closed
+	 */
+	if (!test_bit_acquire(PCAN_USB_STATE_STARTED, &dev->state))
+		return 0;
+
 	netdev = dev->netdev;
 
 	skb = alloc_can_skb(netdev, &can_frame);
@@ -600,6 +606,12 @@ static int pcan_usb_pro_handle_error(struct pcan_usb_pro_interface *usb_if,
 	/* reject records for a channel that is not (or no longer) set up */
 	if (!dev)
 		return -EINVAL;
+
+	/* ignore the records of a channel that is not started: not opened
+	 * yet (maybe not even registered) or already closed
+	 */
+	if (!test_bit_acquire(PCAN_USB_STATE_STARTED, &dev->state))
+		return 0;
 
 	netdev = dev->netdev;
 
