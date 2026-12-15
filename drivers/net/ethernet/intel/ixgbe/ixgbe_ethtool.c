@@ -139,6 +139,8 @@ static const char ixgbe_priv_flags_strings[][ETH_GSTRING_LEN] = {
 	"vf-ipsec",
 #define IXGBE_PRIV_FLAGS_AUTO_DISABLE_VF	BIT(2)
 	"mdd-disable-vf",
+#define IXGBE_PRIV_LINK_DOWN_ON_CLOSE	BIT(3)
+	"link-down-on-close",
 };
 
 #define IXGBE_PRIV_FLAGS_STR_LEN ARRAY_SIZE(ixgbe_priv_flags_strings)
@@ -2460,6 +2462,18 @@ static int ixgbe_set_wol_acpi(struct net_device *netdev,
 static int ixgbe_set_wol_e610(struct net_device *netdev,
 			      struct ethtool_wolinfo *wol)
 {
+	struct ixgbe_adapter *adapter = ixgbe_from_netdev(netdev);
+
+	if (wol->wolopts) {
+		int err = ixgbe_prepare_phy_link_for_wol(&adapter->hw);
+
+		if (err) {
+			if (err == -ENOLINK)
+				e_info(drv, "Cannot enable Wake-on-LAN while link-down-on-close is enabled\n");
+			return err;
+		}
+	}
+
 	if (wol->wolopts & (WAKE_UCAST | WAKE_MCAST | WAKE_BCAST))
 		return ixgbe_set_wol_acpi(netdev, wol);
 	else
@@ -3823,6 +3837,9 @@ static u32 ixgbe_get_priv_flags(struct net_device *netdev)
 	if (adapter->flags2 & IXGBE_FLAG2_AUTO_DISABLE_VF)
 		priv_flags |= IXGBE_PRIV_FLAGS_AUTO_DISABLE_VF;
 
+	if (adapter->flags2 & IXGBE_FLAG2_LINK_DOWN_ON_CLOSE)
+		priv_flags |= IXGBE_PRIV_LINK_DOWN_ON_CLOSE;
+
 	return priv_flags;
 }
 
@@ -3839,6 +3856,19 @@ static int ixgbe_set_priv_flags(struct net_device *netdev, u32 priv_flags)
 	flags2 &= ~IXGBE_FLAG2_VF_IPSEC_ENABLED;
 	if (priv_flags & IXGBE_PRIV_FLAGS_VF_IPSEC_EN)
 		flags2 |= IXGBE_FLAG2_VF_IPSEC_ENABLED;
+
+	flags2 &= ~IXGBE_FLAG2_LINK_DOWN_ON_CLOSE;
+	if (priv_flags & IXGBE_PRIV_LINK_DOWN_ON_CLOSE) {
+		if (adapter->hw.mac.type != ixgbe_mac_e610) {
+			e_info(probe, "Cannot set private flags: Feature supported only for E610 devices\n");
+			return -EOPNOTSUPP;
+		}
+		if (adapter->wol) {
+			e_info(probe, "Cannot enable link-down-on-close while Wake-on-LAN is enabled\n");
+			return -EBUSY;
+		}
+		flags2 |= IXGBE_FLAG2_LINK_DOWN_ON_CLOSE;
+	}
 
 	flags2 &= ~IXGBE_FLAG2_AUTO_DISABLE_VF;
 	if (priv_flags & IXGBE_PRIV_FLAGS_AUTO_DISABLE_VF) {
