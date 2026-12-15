@@ -309,7 +309,7 @@ static void rtw_wow_rx_dma_start(struct rtw_dev *rtwdev)
 	rtw_write32_clr(rtwdev, REG_RXPKT_NUM, BIT_RW_RELEASE);
 }
 
-static int rtw_wow_check_fw_status(struct rtw_dev *rtwdev, bool wow_enable)
+static int __rtw_wow_check_fw_status(struct rtw_dev *rtwdev, bool wow_enable)
 {
 	int ret;
 	u8 check;
@@ -340,6 +340,31 @@ wow_fail:
 	rtw_err(rtwdev, "failed to check wow status %s\n",
 		wow_enable ? "enabled" : "disabled");
 	return -EBUSY;
+}
+
+static int __rtw_wow_check_fw_status_legacy(struct rtw_dev *rtwdev, bool wow_enable)
+{
+	u8 status;
+	int ret;
+
+	ret = read_poll_timeout(rtw_read8_mask, status, status == wow_enable,
+				20000, 500000, false,
+				rtwdev, REG_WOW_CTRL, BIT_WOW_ENABLED);
+	if (ret) {
+		rtw_err(rtwdev, "failed to check wow status %s\n",
+			wow_enable ? "enabled" : "disabled");
+		return -EBUSY;
+	}
+
+	return 0;
+}
+
+static int rtw_wow_check_fw_status(struct rtw_dev *rtwdev, bool wow_enable)
+{
+	if (rtw_chip_wcpu_3081(rtwdev))
+		return __rtw_wow_check_fw_status(rtwdev, wow_enable);
+
+	return __rtw_wow_check_fw_status_legacy(rtwdev, wow_enable);
 }
 
 static void rtw_wow_fw_security_type_iter(struct ieee80211_hw *hw,
