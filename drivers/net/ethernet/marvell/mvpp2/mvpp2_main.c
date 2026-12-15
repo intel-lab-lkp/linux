@@ -7203,6 +7203,8 @@ static void mvpp2_port_remove(struct mvpp2_port *port)
 	int i;
 
 	unregister_netdev(port->dev);
+	cancel_delayed_work_sync(&port->stats_work);
+	mutex_destroy(&port->gather_stats_lock);
 	if (port->phylink)
 		phylink_destroy(port->phylink);
 	free_percpu(port->pcpu);
@@ -7830,10 +7832,8 @@ static void mvpp2_remove(struct platform_device *pdev)
 
 	mvpp2_dbgfs_cleanup(priv);
 
-	for (i = 0; i < priv->port_count; i++) {
-		mutex_destroy(&priv->port_list[i]->gather_stats_lock);
+	for (i = 0; i < priv->port_count; i++)
 		mvpp2_port_remove(priv->port_list[i]);
-	}
 
 	destroy_workqueue(priv->stats_queue);
 
