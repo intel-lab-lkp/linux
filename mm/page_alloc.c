@@ -2595,7 +2595,7 @@ bool decay_pcp_high(struct zone *zone, struct per_cpu_pages *pcp)
 	 */
 	if (pcp->high > high_min) {
 		pcp->high = max3(pcp->count - (batch << CONFIG_PCP_BATCH_SCALE_MAX),
-				 pcp->high - (pcp->high >> 3), high_min);
+				 pcp->high - max(pcp->high >> 3, 1), high_min);
 		if (pcp->high > high_min)
 			todo = true;
 	}
