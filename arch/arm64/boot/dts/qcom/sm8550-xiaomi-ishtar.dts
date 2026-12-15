@@ -107,11 +107,6 @@
 			no-map;
 		};
 
-		aop_image_mem: aop-image-region@81c00000 {
-			reg = <0x0 0x81c00000 0x0 0x60000>;
-			no-map;
-		};
-
 		dump_display_mem: dump-display-region@a4a80000 {
 			reg = <0x0 0xa4a80000 0x0 0x800>;
 			no-map;
