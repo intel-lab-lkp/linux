@@ -9,6 +9,7 @@
 
 #include <linux/export.h>
 #include <linux/slab.h>
+#include <linux/wait_bit.h>
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-dev.h>
 #include <media/v4l2-ioctl.h>
@@ -27,27 +28,59 @@ void v4l2_ctrl_handler_init_request(struct v4l2_ctrl_handler *hdl)
 /* Free the request-related fields in a control handler */
 void v4l2_ctrl_handler_free_request(struct v4l2_ctrl_handler *hdl)
 {
-	struct v4l2_ctrl_handler *req, *next_req;
-
 	/*
-	 * Do nothing if this isn't the main handler or the main
-	 * handler is not used in any request.
+	 * Do nothing if this isn't the main handler.
 	 *
 	 * The main handler can be identified by having a NULL ops pointer in
 	 * the request object.
 	 */
-	if (hdl->req_obj.ops || list_empty(&hdl->requests))
+	if (hdl->req_obj.ops)
 		return;
 
 	/*
 	 * If the main handler is freed and it is used by handler objects in
 	 * outstanding requests, then unbind and put those objects before
 	 * freeing the main handler.
+	 *
+	 * Serialize with concurrent media_request_clean() (from request
+	 * release or MEDIA_REQUEST_IOC_REINIT): while hdl->lock is held and a
+	 * request handler is still on hdl->requests, its
+	 * v4l2_ctrl_request_unbind() cannot have completed yet, so neither
+	 * req_hdl nor its bound media_request can have been freed.
 	 */
-	list_for_each_entry_safe(req, next_req, &hdl->requests, requests) {
-		media_request_object_unbind(&req->req_obj);
-		media_request_object_put(&req->req_obj);
+	mutex_lock(hdl->lock);
+	while (!list_empty(&hdl->requests)) {
+		struct v4l2_ctrl_handler *req_hdl =
+			list_first_entry(&hdl->requests,
+					 struct v4l2_ctrl_handler, requests);
+		struct media_request_object *obj = &req_hdl->req_obj;
+		struct media_request *req = READ_ONCE(obj->req);
+
+		media_request_object_get(obj);
+		if (!req || !media_request_get_unless_zero(req)) {
+			/*
+			 * The object is already being unbound by
+			 * media_request_clean(). Wait for its
+			 * v4l2_ctrl_request_unbind() to remove req_hdl from
+			 * hdl->requests before freeing hdl.
+			 */
+			mutex_unlock(hdl->lock);
+			wait_var_event(&hdl->requests,
+				       list_empty_careful(&req_hdl->requests));
+			media_request_object_put(obj);
+			mutex_lock(hdl->lock);
+			continue;
+		}
+		mutex_unlock(hdl->lock);
+
+		if (media_request_object_try_unbind(req, obj))
+			media_request_object_put(obj);
+		media_request_object_put(obj);
+		media_request_put(req);
+
+		mutex_lock(hdl->lock);
 	}
+	mutex_unlock(hdl->lock);
 }
 
 static int v4l2_ctrl_request_clone(struct v4l2_ctrl_handler *hdl,
@@ -99,11 +132,14 @@ static void v4l2_ctrl_request_unbind(struct media_request_object *obj)
 	struct v4l2_ctrl_handler *main_hdl = obj->priv;
 
 	mutex_lock(main_hdl->lock);
-	list_del_init(&hdl->requests);
 	if (hdl->request_is_queued) {
 		list_del_init(&hdl->requests_queued);
 		hdl->request_is_queued = false;
 	}
+	list_del_init_careful(&hdl->requests);
+	/* Pairs with wait_var_event() in v4l2_ctrl_handler_free_request() */
+	smp_mb();
+	wake_up_var(&main_hdl->requests);
 	mutex_unlock(main_hdl->lock);
 }
 

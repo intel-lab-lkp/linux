@@ -39,22 +39,36 @@ media_request_state_str(enum media_request_state state)
 static void media_request_clean(struct media_request *req)
 {
 	struct media_request_object *obj, *obj_safe;
+	LIST_HEAD(objects);
+	unsigned long flags;
 
+	spin_lock_irqsave(&req->lock, flags);
 	/* Just a sanity check. No other code path is allowed to change this. */
 	WARN_ON(req->state != MEDIA_REQUEST_STATE_CLEANING);
 	WARN_ON(req->updating_count);
 	WARN_ON(req->access_count);
 
-	list_for_each_entry_safe(obj, obj_safe, &req->objects, list) {
-		media_request_object_unbind(obj);
-		media_request_object_put(obj);
+	list_for_each_entry(obj, &req->objects, list) {
+		WRITE_ONCE(obj->req, NULL);
+		if (!obj->completed)
+			req->num_incomplete_objects--;
 	}
+	list_splice_init(&req->objects, &objects);
 
 	req->updating_count = 0;
 	req->access_count = 0;
 	WARN_ON(req->num_incomplete_objects);
 	req->num_incomplete_objects = 0;
 	req->manual_completion = false;
+	spin_unlock_irqrestore(&req->lock, flags);
+
+	list_for_each_entry_safe(obj, obj_safe, &objects, list) {
+		list_del_init(&obj->list);
+		if (obj->ops->unbind)
+			obj->ops->unbind(obj);
+		media_request_object_put(obj);
+	}
+
 	wake_up_interruptible_all(&req->poll_wait);
 }
 
@@ -413,7 +427,7 @@ int media_request_object_bind(struct media_request *req,
 		    req->state != MEDIA_REQUEST_STATE_QUEUED))
 		goto unlock;
 
-	obj->req = req;
+	WRITE_ONCE(obj->req, req);
 	obj->ops = ops;
 	obj->priv = priv;
 	obj->mdev = req->mdev;
@@ -432,18 +446,20 @@ unlock:
 }
 EXPORT_SYMBOL_GPL(media_request_object_bind);
 
-void media_request_object_unbind(struct media_request_object *obj)
+bool media_request_object_try_unbind(struct media_request *req,
+				     struct media_request_object *obj)
 {
-	struct media_request *req = obj->req;
 	unsigned long flags;
 	bool completed = false;
 
-	if (WARN_ON(!req))
-		return;
-
 	spin_lock_irqsave(&req->lock, flags);
-	list_del(&obj->list);
-	obj->req = NULL;
+	if (obj->req != req) {
+		spin_unlock_irqrestore(&req->lock, flags);
+		return false;
+	}
+
+	list_del_init(&obj->list);
+	WRITE_ONCE(obj->req, NULL);
 
 	if (req->state == MEDIA_REQUEST_STATE_COMPLETE)
 		goto unlock;
@@ -474,6 +490,18 @@ unlock:
 		obj->ops->unbind(obj);
 	if (completed)
 		media_request_put(req);
+	return true;
+}
+EXPORT_SYMBOL_GPL(media_request_object_try_unbind);
+
+void media_request_object_unbind(struct media_request_object *obj)
+{
+	struct media_request *req = READ_ONCE(obj->req);
+
+	if (WARN_ON(!req))
+		return;
+
+	WARN_ON(!media_request_object_try_unbind(req, obj));
 }
 EXPORT_SYMBOL_GPL(media_request_object_unbind);
 

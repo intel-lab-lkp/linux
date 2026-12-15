@@ -184,6 +184,22 @@ static inline void media_request_get(struct media_request *req)
 }
 
 /**
+ * media_request_get_unless_zero - Get a media request unless its refcount is 0
+ *
+ * @req: The media request
+ *
+ * Get a reference to @req if its refcount is non-zero.
+ *
+ * Return: true if a reference was acquired, false if @req is already being
+ * released.
+ */
+static inline bool __must_check
+media_request_get_unless_zero(struct media_request *req)
+{
+	return kref_get_unless_zero(&req->kref);
+}
+
+/**
  * media_request_put - Put the media request
  *
  * @req: The media request
@@ -258,6 +274,12 @@ void media_request_manual_complete(struct media_request *req);
 
 static inline void media_request_get(struct media_request *req)
 {
+}
+
+static inline bool __must_check
+media_request_get_unless_zero(struct media_request *req)
+{
+	return false;
 }
 
 static inline void media_request_put(struct media_request *req)
@@ -406,6 +428,23 @@ int media_request_object_bind(struct media_request *req,
 void media_request_object_unbind(struct media_request_object *obj);
 
 /**
+ * media_request_object_try_unbind - Try to unbind a media request object
+ *
+ * @req: The media request the object is expected to be bound to
+ * @obj: The object
+ *
+ * Unbind @obj from @req if it is still bound to @req. The caller must hold a
+ * reference to both @req and @obj.
+ *
+ * Return: true if this call unbound @obj from @req (and the caller is
+ * therefore responsible for dropping the binding reference on @obj), false if
+ * @obj was already unbound concurrently.
+ */
+bool __must_check
+media_request_object_try_unbind(struct media_request *req,
+				struct media_request_object *obj);
+
+/**
  * media_request_object_complete - Mark the media request object as complete
  *
  * @obj: The object
@@ -469,6 +508,13 @@ static inline int media_request_object_bind(struct media_request *req,
 
 static inline void media_request_object_unbind(struct media_request_object *obj)
 {
+}
+
+static inline bool __must_check
+media_request_object_try_unbind(struct media_request *req,
+				struct media_request_object *obj)
+{
+	return false;
 }
 
 static inline void media_request_object_complete(struct media_request_object *obj)
