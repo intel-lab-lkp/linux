@@ -55,6 +55,7 @@ static void netxen_schedule_work(struct netxen_adapter *adapter,
 		work_func_t func, int delay);
 static void netxen_cancel_fw_work(struct netxen_adapter *adapter);
 static int netxen_nic_poll(struct napi_struct *napi, int budget);
+static int netxen_nic_rx_poll(struct napi_struct *napi, int budget);
 
 static void netxen_create_sysfs_entries(struct netxen_adapter *adapter);
 static void netxen_remove_sysfs_entries(struct netxen_adapter *adapter);
@@ -172,7 +173,9 @@ netxen_napi_add(struct netxen_adapter *adapter, struct net_device *netdev)
 
 	for (ring = 0; ring < adapter->max_sds_rings; ring++) {
 		sds_ring = &recv_ctx->sds_rings[ring];
-		netif_napi_add(netdev, &sds_ring->napi, netxen_nic_poll);
+		/* TX completions are bound to msi_index 0 (sds_rings[0]). */
+		netif_napi_add(netdev, &sds_ring->napi,
+			       ring == 0 ? netxen_nic_poll : netxen_nic_rx_poll);
 	}
 
 	return 0;
@@ -2350,6 +2353,24 @@ static int netxen_nic_poll(struct napi_struct *napi, int budget)
 
 	if (!tx_complete)
 		work_done = budget;
+
+	if (work_done < budget) {
+		napi_complete_done(&sds_ring->napi, work_done);
+		if (test_bit(__NX_DEV_UP, &adapter->state))
+			netxen_nic_enable_int(sds_ring);
+	}
+
+	return work_done;
+}
+
+static int netxen_nic_rx_poll(struct napi_struct *napi, int budget)
+{
+	struct nx_host_sds_ring *sds_ring =
+		container_of(napi, struct nx_host_sds_ring, napi);
+	struct netxen_adapter *adapter = sds_ring->adapter;
+	int work_done;
+
+	work_done = netxen_process_rcv_ring(sds_ring, budget);
 
 	if (work_done < budget) {
 		napi_complete_done(&sds_ring->napi, work_done);
