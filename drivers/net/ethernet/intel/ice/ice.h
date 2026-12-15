@@ -599,6 +599,11 @@ struct ice_pf {
 	struct mutex sw_mutex;		/* lock for protecting VSI alloc flow */
 	struct mutex adev_mutex;	/* lock to protect aux device access */
 	struct mutex lag_mutex;		/* protect ice_lag struct in PF */
+	/* serializes ice_sync_arfs_fltrs() (service task) against
+	 * ice_arfs_flush_fltrs_by_flow_type() (ethtool); lock order is
+	 * hw->fdir_fltr_lock -> arfs_sync_lock -> vsi->arfs_lock
+	 */
+	struct mutex arfs_sync_lock;
 	u32 msg_enable;
 	struct ice_ptp ptp;
 	struct gnss_serial *gnss_serial;
