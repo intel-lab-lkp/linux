@@ -9,18 +9,25 @@
 #include <linux/bitfield.h>
 #include <linux/cleanup.h>
 #include <linux/clk.h>
+#include <linux/clk-provider.h>
 #include <linux/container_of.h>
 #include <linux/delay.h>
 #include <linux/device.h>
+#include <linux/device-id/of.h>
 #include <linux/err.h>
 #include <linux/errno.h>
 #include <linux/export.h>
+#include <linux/gfp_types.h>
 #include <linux/io.h>
 #include <linux/list.h>
-#include <linux/mod_devicetable.h>
+#include <linux/math.h>
+#include <linux/math64.h>
+#include <linux/minmax.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/of.h>
 #include <linux/of_platform.h>
+#include <linux/overflow.h>
 #include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
 #include <linux/pm.h>
@@ -28,8 +35,8 @@
 #include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/reset.h>
-#include <linux/slab.h>
 #include <linux/spinlock.h>
+#include <linux/string.h>
 #include <linux/types.h>
 
 #include "stm32-mdf.h"
@@ -88,6 +95,7 @@ static const struct regmap_config stm32_mdf_regmap_cfg = {
  * @n_active_ch: number of active channels
  * @state_lock: serialize channel startup and shutdown
  * @lock: lock to manage common resources
+ * @cck_freq_actual: actual output cck clocks frequency
  */
 struct stm32_mdf_priv {
 	struct stm32_mdf mdf;
@@ -98,12 +106,25 @@ struct stm32_mdf_priv {
 	int n_active_ch;
 	struct mutex state_lock; /* Protect channel startup and shutdown */
 	spinlock_t lock; /* Manage common resources race conditions */
+	unsigned long cck_freq_actual;
 };
 
 #define STM32_MDF_MAX_CCK 2
 #define STM32_MDF_MP23_FILTER_NB 4
+#define STM32_MDF_MAX_CCK_RATE 25000000
 
-static struct stm32_mdf_priv *to_stm32_mdf_priv(struct stm32_mdf *mdf)
+struct clk_mdf_cck {
+	struct clk_hw	hw;
+	struct stm32_mdf_priv *priv;
+};
+
+static const struct clk_parent_data clk_cck_parent_data[] = {
+	{ .index = 0 },
+};
+
+#define to_clk_mdf_cck(_hw) container_of(_hw, struct clk_mdf_cck, hw)
+
+static inline struct stm32_mdf_priv *to_stm32_mdf_priv(struct stm32_mdf *mdf)
 {
 	return container_of(mdf, struct stm32_mdf_priv, mdf);
 }
@@ -196,6 +217,20 @@ int stm32_mdf_core_trigger(struct stm32_mdf *mdf)
 EXPORT_SYMBOL_FOR_MODULES(stm32_mdf_core_trigger, "stm32-mdf-adc");
 
 /**
+ * stm32_mdf_core_get_cck() - Get the configured CCK frequency
+ * @mdf: MDF instance
+ *
+ * Return: The actual CCK frequency, in Hz.
+ */
+unsigned long stm32_mdf_core_get_cck(struct stm32_mdf *mdf)
+{
+	struct stm32_mdf_priv *priv = to_stm32_mdf_priv(mdf);
+
+	return priv->cck_freq_actual;
+}
+EXPORT_SYMBOL_FOR_MODULES(stm32_mdf_core_get_cck, "stm32-mdf-adc");
+
+/**
  * stm32_mdf_core_lock_kclk_rate() - Prevent changes to the MDF kernel clock rate
  * @mdf: MDF instance
  *
@@ -235,6 +270,33 @@ void stm32_mdf_core_unlock_kclk_rate(struct stm32_mdf *mdf)
 EXPORT_SYMBOL_FOR_MODULES(stm32_mdf_core_unlock_kclk_rate, "stm32-mdf-adc");
 
 /**
+ * stm32_mdf_core_restore_cck() - Restore the MDF kernel clock rate
+ * @mdf: MDF instance
+ *
+ * Set the kernel clock to the rate recorded when the MDF core was probed.
+ *
+ * Return: 0 on success, or a negative error code on failure.
+ */
+int stm32_mdf_core_restore_cck(struct stm32_mdf *mdf)
+{
+	struct stm32_mdf_priv *priv = to_stm32_mdf_priv(mdf);
+	struct device *dev = priv->dev;
+	int ret;
+
+	ret = clk_set_rate(priv->kclk, priv->kclk_rate_hz);
+	if (ret) {
+		dev_err(dev, "Failed to change kernel clock rate from [%lu]Hz to [%lu]Hz: [%d]\n",
+			clk_get_rate(priv->kclk), priv->kclk_rate_hz, ret);
+		return ret;
+	}
+
+	dev_dbg(dev, "MDF kernel clock rate changed to [%lu]Hz.\n", priv->kclk_rate_hz);
+
+	return 0;
+}
+EXPORT_SYMBOL_FOR_MODULES(stm32_mdf_core_restore_cck, "stm32-mdf-adc");
+
+/**
  * stm32_mdf_core_stop_mdf() - Stop an MDF channel
  * @mdf: MDF instance
  *
@@ -260,6 +322,265 @@ int stm32_mdf_core_stop_mdf(struct stm32_mdf *mdf)
 	return ret;
 }
 EXPORT_SYMBOL_FOR_MODULES(stm32_mdf_core_stop_mdf, "stm32-mdf-adc");
+
+static int stm32_mdf_core_cck_dividers(struct device *dev, unsigned long rate,
+				       unsigned long parent_rate, unsigned long *procdiv,
+				       unsigned int *cckdiv)
+{
+	unsigned long ratio, delta, delta_ppm;
+
+	if (!rate || rate > STM32_MDF_MAX_CCK_RATE || !parent_rate)
+		return -EINVAL;
+
+	ratio = DIV_ROUND_CLOSEST(parent_rate, rate);
+	if (!ratio) {
+		dev_err(dev, "CCK frequency above kernel frequency\n");
+		return -EINVAL;
+	}
+
+	delta = abs(parent_rate - (ratio * rate));
+
+	delta_ppm = div64_ul(1000000ULL * delta, parent_rate);
+	if (delta_ppm > 1000) {
+		/* If frequency deviation is higher than 1000 ppm return error */
+		dev_dbg(dev, "CCK clock deviation [%lu] ppm too large: [%lu] vs [%lu] Hz\n",
+			delta_ppm, DIV_ROUND_CLOSEST(parent_rate, ratio), rate);
+		return -EINVAL;
+	} else if (delta_ppm) {
+		dev_dbg(dev, "CCK clock frequency not accurate: [%lu] ppm deviation\n", delta_ppm);
+	}
+
+	/*
+	 * The total divider ratio must be split between proc divider and cck divider. Try to
+	 * maximize cck divider first, to help fulfilling frequency ratio requirements between fproc
+	 * and fcck.
+	 */
+	*cckdiv = min_t(unsigned long, ratio, MDF_CKG_CCKDIV_MAX);
+	while (ratio % *cckdiv)
+		(*cckdiv)--;
+	*procdiv = ratio / *cckdiv;
+
+	if (*procdiv > MDF_PROCDIV_MAX) {
+		dev_err(dev, "Proc divider out of range: %lu > %lu\n", *procdiv, MDF_PROCDIV_MAX);
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
+static int stm32_mdf_core_cck_divider_set_rate(struct stm32_mdf_priv *priv, unsigned long rate,
+					       unsigned long parent_rate)
+{
+	struct device *dev = priv->dev;
+	unsigned long procdiv;
+	unsigned int cckdiv;
+	int ret;
+
+	ret = stm32_mdf_core_cck_dividers(dev, rate, parent_rate, &procdiv, &cckdiv);
+	if (ret)
+		return ret;
+
+	/* Configure CKGCR register */
+	dev_dbg(dev, "Set MDF dividers: CCKDIV [%u], PROCDIV [%lu]\n", cckdiv, procdiv);
+	ret = regmap_update_bits(priv->regmap, MDF_CKGCR_REG,
+				 MDF_CKG_CCKDIV_MASK | MDF_CKG_PROCDIV_MASK,
+				 FIELD_PREP(MDF_CKG_CCKDIV_MASK, cckdiv - 1) |
+				 FIELD_PREP(MDF_CKG_PROCDIV_MASK, procdiv - 1));
+	if (!ret)
+		priv->cck_freq_actual = DIV_ROUND_CLOSEST(parent_rate, procdiv * cckdiv);
+
+	return ret;
+}
+
+static int stm32_mdf_core_cck_set_rate(struct clk_hw *hw, unsigned long rate,
+				       unsigned long parent_rate)
+{
+	struct clk_mdf_cck *clk = to_clk_mdf_cck(hw);
+	struct stm32_mdf_priv *priv = clk->priv;
+
+	return stm32_mdf_core_cck_divider_set_rate(priv, rate, parent_rate);
+}
+
+static int stm32_mdf_core_cck_determine_rate(struct clk_hw *hw, struct clk_rate_request *req)
+{
+	struct clk_mdf_cck *clk = to_clk_mdf_cck(hw);
+	struct stm32_mdf_priv *priv = clk->priv;
+	unsigned long procdiv;
+	unsigned int cckdiv;
+	int ret;
+
+	/* CCF ignores set_rate() errors: validate the requested rate here. */
+	ret = stm32_mdf_core_cck_dividers(priv->dev, req->rate, req->best_parent_rate, &procdiv,
+					  &cckdiv);
+	if (ret)
+		return ret;
+
+	req->rate = DIV_ROUND_CLOSEST(req->best_parent_rate, procdiv * cckdiv);
+	if (req->rate > STM32_MDF_MAX_CCK_RATE)
+		return -EINVAL;
+
+	return 0;
+}
+
+static unsigned long stm32_mdf_core_cck_divider_recalc_rate(struct clk_hw *hw,
+							    unsigned long parent_rate)
+{
+	struct clk_mdf_cck *clk = to_clk_mdf_cck(hw);
+	struct stm32_mdf_priv *priv = clk->priv;
+	unsigned int val;
+	unsigned int ratio;
+	int ret;
+
+	ret = regmap_read(priv->regmap, MDF_CKGCR_REG, &val);
+	if (ret)
+		/* Gives a hint that something is wrong */
+		return 0;
+
+	ratio = (FIELD_GET(MDF_CKG_PROCDIV_MASK, val) + 1) *
+		(FIELD_GET(MDF_CKG_CCKDIV_MASK, val) + 1);
+
+	return DIV_ROUND_CLOSEST_ULL((u64)parent_rate, ratio);
+};
+
+static const struct clk_ops clk_cck_ops = {
+	.recalc_rate = stm32_mdf_core_cck_divider_recalc_rate,
+	.set_rate = stm32_mdf_core_cck_set_rate,
+	.determine_rate = stm32_mdf_core_cck_determine_rate,
+};
+
+static struct clk_mdf_cck clk_cck;
+
+struct clk_cckx_gate {
+	struct clk_hw hw;
+	struct regmap	*map;
+	u32		map_offset;
+	u8		bit_idx;
+	u8		flags;
+};
+
+#define to_clk_cckx_gate(_hw) container_of(_hw, struct clk_cckx_gate, hw)
+
+/*
+ * Regmap accesses enable kclk under the regmap lock. Gate from prepare, as the enable callbacks run
+ * under the CCF enable lock and could deadlock.
+ */
+static int clk_cckx_gate_endisable(struct clk_hw *hw, int enable)
+{
+	struct clk_cckx_gate *gate = to_clk_cckx_gate(hw);
+
+	return regmap_assign_bits(gate->map, gate->map_offset, BIT(gate->bit_idx), enable);
+}
+
+static int clk_cckx_gate_prepare(struct clk_hw *hw)
+{
+	return clk_cckx_gate_endisable(hw, 1);
+}
+
+static void clk_cckx_gate_unprepare(struct clk_hw *hw)
+{
+	clk_cckx_gate_endisable(hw, 0);
+}
+
+static int clk_cckx_gate_is_prepared(struct clk_hw *hw)
+{
+	struct clk_cckx_gate *gate = to_clk_cckx_gate(hw);
+
+	return regmap_test_bits(gate->map, gate->map_offset, BIT(gate->bit_idx)) > 0;
+}
+
+static const struct clk_ops clk_cckx_gate_ops = {
+	.prepare = clk_cckx_gate_prepare,
+	.unprepare = clk_cckx_gate_unprepare,
+	.is_prepared = clk_cckx_gate_is_prepared,
+};
+
+static struct clk_cckx_gate clk_cck0 = {
+	.map_offset = MDF_CKGCR_REG,
+	.bit_idx = 1,
+};
+
+static struct clk_cckx_gate clk_cck1 = {
+	.map_offset = MDF_CKGCR_REG,
+	.bit_idx = 2,
+};
+
+static int stm32_mdf_core_register_clock_provider(struct platform_device *pdev,
+						  struct stm32_mdf_priv *priv)
+{
+	struct device *dev = &pdev->dev;
+	struct device_node *node = dev_of_node(dev);
+	struct clk_hw_onecell_data *clk_data;
+	struct property *prop;
+	const char *clk_name;
+	u32 ckgcr = 0;
+	int index = 0, ret, clk_id;
+	struct clk_hw *mdf_hw[] = { &clk_cck0.hw, &clk_cck1.hw };
+	struct clk_cckx_gate *gate;
+
+	clk_cck.hw.init = CLK_HW_INIT_PARENTS_DATA("clk_cck", clk_cck_parent_data, &clk_cck_ops, 0);
+	clk_cck0.hw.init = CLK_HW_INIT_HW(STM32_MDF_CCK0, &clk_cck.hw, &clk_cckx_gate_ops,
+					  CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED);
+	clk_cck1.hw.init = CLK_HW_INIT_HW(STM32_MDF_CCK1, &clk_cck.hw, &clk_cckx_gate_ops,
+					  CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED);
+
+	clk_cck.priv = priv;
+
+	ret = devm_clk_hw_register(dev, &clk_cck.hw);
+	if (ret)
+		return dev_err_probe(dev, ret, "Failed to register clk_cck");
+
+	clk_data = devm_kzalloc(dev, struct_size(clk_data, hws, STM32_MDF_MAX_CCK), GFP_KERNEL);
+	if (!clk_data)
+		return -ENOMEM;
+
+	/*
+	 * Set num to max number of clock. This allows any clocks indice below maximum in
+	 * of_clk_hw_onecell_get, whatever the actual number of providers.
+	 */
+	clk_data->num = STM32_MDF_MAX_CCK;
+
+	of_property_for_each_string(node, "clock-output-names", prop, clk_name) {
+		if (index >= STM32_MDF_MAX_CCK) {
+			dev_err(dev, "Too many cck providers defined\n");
+			return -EINVAL;
+		}
+
+		if (!strncmp(clk_name, "cck0", 4)) {
+			clk_id = 0;
+		} else if (!strncmp(clk_name, "cck1", 4)) {
+			clk_id = 1;
+		} else {
+			dev_err(dev, "Unexpected cck clock provider name [%s]\n", clk_name);
+			return -EINVAL;
+		}
+
+		gate = to_clk_cckx_gate(mdf_hw[clk_id]);
+		gate->map = priv->regmap;
+
+		ret = devm_clk_hw_register(dev, mdf_hw[clk_id]);
+		if (ret)
+			return dev_err_probe(dev, ret, "Failed to register %s clock provider",
+					     clk_name);
+
+		clk_data->hws[clk_id] = mdf_hw[clk_id];
+
+		/* Configure the CCKx clock as output */
+		ckgcr |= clk_id ? MDF_CKG_CCK1DIR : MDF_CKG_CCK0DIR;
+
+		index++;
+	}
+
+	ret = devm_of_clk_add_hw_provider(dev, of_clk_hw_onecell_get, clk_data);
+	if (ret) {
+		dev_err(dev, "Failed to add %s clock provider: %d\n",
+			clk_name ? clk_name : "", ret);
+		return ret;
+	}
+
+	/* Configure CKGCR register */
+	return regmap_update_bits(priv->regmap, MDF_CKGCR_REG,
+				  MDF_CKG_CCK1DIR | MDF_CKG_CCK0DIR, ckgcr);
+}
 
 static int stm32_mdf_core_reset(struct device *dev)
 {
@@ -412,6 +733,13 @@ static int stm32_mdf_core_probe(struct platform_device *pdev)
 		return ret;
 
 	priv->kclk_rate_hz = clk_get_rate(priv->kclk);
+	ret = stm32_mdf_core_register_clock_provider(pdev, priv);
+	if (ret)
+		return ret;
+
+	ret = stm32_mdf_core_configure_interleave(priv);
+	if (ret)
+		return ret;
 
 	INIT_LIST_HEAD(&priv->mdf.filter_list);
 
