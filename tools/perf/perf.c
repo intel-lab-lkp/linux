@@ -90,8 +90,8 @@ DECLARE_LIBELF_SUPPORT_STUB(probe)
 #endif
 
 struct cmd_struct {
-	const char *cmd;
-	int (*fn)(int, const char **);
+	const char *cmd __must_init;
+	int (*fn)(int, const char **) __must_init;
 	int option;
 };
 
