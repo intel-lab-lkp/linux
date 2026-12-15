@@ -88,6 +88,7 @@ unsigned long arch_jump_destination(struct instruction *insn);
 
 s64 arch_insn_adjusted_addend(struct instruction *insn, struct reloc *reloc);
 u64 arch_adjusted_addend(struct reloc *reloc);
+bool arch_reloc_takes_addr(struct reloc *reloc);
 
 const char *arch_nop_insn(int len);
 const char *arch_ret_insn(int len);

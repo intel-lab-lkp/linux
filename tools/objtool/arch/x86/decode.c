@@ -98,23 +98,21 @@ s64 arch_insn_adjusted_addend(struct instruction *insn, struct reloc *reloc)
 }
 
 static void scan_for_insn(struct section *sec, unsigned long offset,
-			  unsigned long *insn_off, unsigned int *insn_len)
+			  unsigned long *insn_off, struct insn *insn)
 {
 	unsigned long o = 0;
-	struct insn insn;
 
 	while (1) {
 
-		insn_decode(&insn, sec->data->d_buf + o, sec_size(sec) - o,
+		insn_decode(insn, sec->data->d_buf + o, sec_size(sec) - o,
 			    INSN_MODE_64);
 
-		if (o + insn.length > offset) {
+		if (o + insn->length > offset) {
 			*insn_off = o;
-			*insn_len = insn.length;
 			return;
 		}
 
-		o += insn.length;
+		o += insn->length;
 	}
 }
 
@@ -123,7 +121,7 @@ u64 arch_adjusted_addend(struct reloc *reloc)
 	unsigned int type = reloc_type(reloc);
 	s64 addend = reloc_addend(reloc);
 	unsigned long insn_off;
-	unsigned int insn_len;
+	struct insn insn;
 
 	if (type == R_X86_64_PLT32)
 		return addend + 4;
@@ -131,10 +129,45 @@ u64 arch_adjusted_addend(struct reloc *reloc)
 	if (type != R_X86_64_PC32 || !is_text_sec(reloc->sec->base))
 		return addend;
 
-	scan_for_insn(reloc->sec->base, reloc_offset(reloc),
-		      &insn_off, &insn_len);
+	scan_for_insn(reloc->sec->base, reloc_offset(reloc), &insn_off, &insn);
 
-	return addend + insn_off + insn_len - reloc_offset(reloc);
+	return addend + insn_off + insn.length - reloc_offset(reloc);
+}
+
+/*
+ * Does the reloc take the address of the start of its symbol?  A reloc in a
+ * direct call or jump does not.  Other relocs in code, like "mov $func, %reg"
+ * or "lea func(%rip), %reg", and relocs in data do.  Only the reloc types
+ * which the kernel uses are handled.
+ */
+bool arch_reloc_takes_addr(struct reloc *reloc)
+{
+	unsigned int type = reloc_type(reloc);
+	s64 addend = reloc_addend(reloc);
+	unsigned long insn_off;
+	struct insn insn;
+
+	/* Only calls and jumps use PLT32 */
+	if (type == R_X86_64_PLT32)
+		return false;
+
+	if (type != R_X86_64_PC32 || !is_text_sec(reloc->sec->base))
+		return !addend;
+
+	scan_for_insn(reloc->sec->base, reloc_offset(reloc), &insn_off, &insn);
+
+	switch (insn.opcode.bytes[0]) {
+	case 0xe8:	/* call */
+	case 0xe9:	/* jmp */
+		return false;
+	case 0x0f:
+		/* jcc */
+		if ((insn.opcode.bytes[1] & 0xf0) == 0x80)
+			return false;
+		break;
+	}
+
+	return !(addend + insn_off + insn.length - reloc_offset(reloc));
 }
 
 unsigned long arch_jump_destination(struct instruction *insn)
