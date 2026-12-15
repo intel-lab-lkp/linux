@@ -16,13 +16,13 @@
 #include <net/netfilter/nf_tables_core.h>
 #include <net/netfilter/nf_tables.h>
 #include <net/netfilter/nf_tables_offload.h>
+#include <net/ip.h>
 /* For layer 4 checksum field offset. */
 #include <linux/tcp.h>
 #include <linux/udp.h>
 #include <net/gre.h>
 #include <linux/icmp.h>
 #include <linux/icmpv6.h>
-#include <linux/ip.h>
 #include <linux/ipv6.h>
 #include <net/sctp/checksum.h>
 
@@ -840,6 +840,7 @@ static bool nft_nh_write_ok_ip4(const struct nft_pktinfo *pkt,
 {
 	unsigned int offset = priv->offset + skb_network_offset(pkt->skb);
 	const u8 *new_octets = (const u8 *)src;
+	__be16 old_frag_off, new_frag_off;
 	u8 old_octet;
 
 	switch (priv->offset) {
@@ -855,6 +856,15 @@ static bool nft_nh_write_ok_ip4(const struct nft_pktinfo *pkt,
 		return priv->len == 1;
 	case offsetof(struct iphdr, id):
 		return priv->len == 2;
+	case offsetof(struct iphdr, frag_off):
+		if (priv->len != 2)
+			return false;
+
+		if (skb_copy_bits(pkt->skb, offset, &old_frag_off, sizeof(old_frag_off)))
+			return false;
+
+		new_frag_off = nft_reg_load_be16(src);
+		return (old_frag_off & htons(~IP_DF)) == new_frag_off;
 	case offsetof(struct iphdr, ttl):
 		if (priv->len == 1)
 			return true;
