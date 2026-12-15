@@ -395,6 +395,11 @@ all the processes are considered to be in the threaded domain cgroup.
 processes in the subtree and is not readable in the subtree proper.
 However, "cgroup.procs" can be written to from anywhere in the subtree
 to migrate all threads of the matching process to the cgroup.
+As the process is in the threaded domain cgroup, that is the source
+cgroup of the migration no matter where its threads are in the subtree,
+and the writer needs write access to "cgroup.procs" of the threaded
+domain cgroup. Threads can be moved inside a delegated part of a
+threaded subtree through "cgroup.threads".
 
 Only threaded controllers can be enabled in a threaded subtree.  When
 a threaded controller is enabled inside a threaded subtree, it only

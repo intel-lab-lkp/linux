@@ -5953,9 +5953,12 @@ static ssize_t __cgroup_procs_write(struct kernfs_open_file *of, char *buf,
 	if (ret)
 		goto out_unlock;
 
-	/* find the source cgroup */
+	/* find the source cgroup, which is the process's for cgroup.procs */
 	spin_lock_irq(&css_set_lock);
-	src_cgrp = task_cgroup_from_root(task, &cgrp_dfl_root);
+	if (threadgroup)
+		src_cgrp = signal_css_set(task->signal)->dfl_cgrp;
+	else
+		src_cgrp = task_cgroup_from_root(task, &cgrp_dfl_root);
 	spin_unlock_irq(&css_set_lock);
 
 	/*
