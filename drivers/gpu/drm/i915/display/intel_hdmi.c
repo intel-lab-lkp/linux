@@ -1237,28 +1237,82 @@ static void vlv_set_infoframes(struct intel_encoder *encoder,
 			      &crtc_state->infoframes.hdmi);
 }
 
+/**
+ * intel_hdmi_fastset_infoframes_mask - infoframes that a fastset can change
+ * @crtc_state: the new CRTC state
+ *
+ * Returns: the infoframes.enable bits of the infoframes that
+ * intel_hdmi_fastset_infoframes() can turn on or off and rewrite on the live
+ * transcoder, so that a change in them doesn't need a full modeset. The data
+ * of the HDR (DRM) infoframe can change on any fastset, but not its enable bit.
+ */
+u32 intel_hdmi_fastset_infoframes_mask(const struct intel_crtc_state *crtc_state)
+{
+	struct intel_display *display = to_intel_display(crtc_state);
+
+	if (!HAS_DDI(display) ||
+	    !intel_crtc_has_type(crtc_state, INTEL_OUTPUT_HDMI))
+		return 0;
+
+	return intel_hdmi_infoframe_enable(HDMI_INFOFRAME_TYPE_AVI) |
+		intel_hdmi_infoframe_enable(HDMI_INFOFRAME_TYPE_SPD) |
+		intel_hdmi_infoframe_enable(HDMI_INFOFRAME_TYPE_VENDOR);
+}
+
+static bool infoframe_is_enabled(const struct intel_crtc_state *crtc_state,
+				 unsigned int type)
+{
+	return crtc_state->infoframes.enable & intel_hdmi_infoframe_enable(type);
+}
+
+static void hsw_update_infoframe(struct intel_encoder *encoder,
+				 const struct intel_crtc_state *old_crtc_state,
+				 const struct intel_crtc_state *new_crtc_state,
+				 enum hdmi_infoframe_type type,
+				 const union hdmi_infoframe *old_frame,
+				 const union hdmi_infoframe *new_frame)
+{
+	struct intel_display *display = to_intel_display(encoder);
+	bool was_enabled = infoframe_is_enabled(old_crtc_state, type);
+	bool is_enabled = infoframe_is_enabled(new_crtc_state, type);
+	intel_reg_t reg;
+
+	if (was_enabled == is_enabled &&
+	    (!is_enabled || memcmp(old_frame, new_frame, sizeof(*new_frame)) == 0))
+		return;
+
+	if (!is_enabled) {
+		reg = HSW_TVIDEO_DIP_CTL(display, new_crtc_state->cpu_transcoder);
+		intel_de_rmw(display, reg, hsw_infoframe_enable(type), 0);
+		intel_de_posting_read(display, reg);
+		return;
+	}
+
+	/* turns the infoframe off while it writes the data, then back on */
+	intel_write_infoframe(encoder, new_crtc_state, type, new_frame);
+}
+
 static void hsw_fastset_infoframes(struct intel_encoder *encoder,
+				   const struct intel_crtc_state *old_crtc_state,
 				   const struct intel_crtc_state *crtc_state,
 				   const struct drm_connector_state *conn_state)
 {
-	struct intel_display *display = to_intel_display(encoder);
-	intel_reg_t reg = HSW_TVIDEO_DIP_CTL(display,
-					    crtc_state->cpu_transcoder);
-	u32 val = intel_de_read(display, reg);
-
-	if ((crtc_state->infoframes.enable &
-		intel_hdmi_infoframe_enable(HDMI_INFOFRAME_TYPE_DRM)) == 0 &&
-			(val & VIDEO_DIP_ENABLE_DRM_GLK) == 0)
-		return;
-
-	val &= ~(VIDEO_DIP_ENABLE_DRM_GLK);
-
-	intel_de_write(display, reg, val);
-	intel_de_posting_read(display, reg);
-
-	intel_write_infoframe(encoder, crtc_state,
-			      HDMI_INFOFRAME_TYPE_DRM,
-			      &crtc_state->infoframes.drm);
+	hsw_update_infoframe(encoder, old_crtc_state, crtc_state,
+			     HDMI_INFOFRAME_TYPE_AVI,
+			     &old_crtc_state->infoframes.avi,
+			     &crtc_state->infoframes.avi);
+	hsw_update_infoframe(encoder, old_crtc_state, crtc_state,
+			     HDMI_INFOFRAME_TYPE_SPD,
+			     &old_crtc_state->infoframes.spd,
+			     &crtc_state->infoframes.spd);
+	hsw_update_infoframe(encoder, old_crtc_state, crtc_state,
+			     HDMI_INFOFRAME_TYPE_VENDOR,
+			     &old_crtc_state->infoframes.hdmi,
+			     &crtc_state->infoframes.hdmi);
+	hsw_update_infoframe(encoder, old_crtc_state, crtc_state,
+			     HDMI_INFOFRAME_TYPE_DRM,
+			     &old_crtc_state->infoframes.drm,
+			     &crtc_state->infoframes.drm);
 }
 
 /**
@@ -1266,14 +1320,20 @@ static void hsw_fastset_infoframes(struct intel_encoder *encoder,
  * @state: the atomic state of the fastset
  * @crtc: the CRTC
  *
- * Rewrites the HDR (DRM) infoframe of the HDMI output of @crtc. Called in the
- * vblank evasion critical section, so that no vblank falls between the
- * infoframe writes and the pipe register writes of the fastset.
+ * Turns on or off and rewrites the AVI, SPD and vendor infoframes that the
+ * fastset changes, and rewrites the HDR (DRM) infoframe if its data changed, of
+ * the HDMI output of @crtc. intel_pipe_config_compare() only lets a fastset
+ * turn on or off those in intel_hdmi_fastset_infoframes_mask(), and change
+ * their data and that of the HDR infoframe. Called in the vblank evasion
+ * critical section, so that no vblank falls between the infoframe writes and
+ * the pipe register writes of the fastset.
  */
 void intel_hdmi_fastset_infoframes(struct intel_atomic_state *state,
 				   struct intel_crtc *crtc)
 {
 	struct intel_display *display = to_intel_display(state);
+	const struct intel_crtc_state *old_crtc_state =
+		intel_atomic_get_old_crtc_state(state, crtc);
 	const struct intel_crtc_state *crtc_state =
 		intel_atomic_get_new_crtc_state(state, crtc);
 	const struct drm_connector_state *conn_state;
@@ -1289,7 +1349,7 @@ void intel_hdmi_fastset_infoframes(struct intel_atomic_state *state,
 			continue;
 
 		hsw_fastset_infoframes(to_intel_encoder(conn_state->best_encoder),
-				       crtc_state, conn_state);
+				       old_crtc_state, crtc_state, conn_state);
 	}
 }
 
