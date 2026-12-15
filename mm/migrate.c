@@ -1830,6 +1830,26 @@ static void migrate_folios_undo_unused(struct list_head *pending_folios,
 }
 
 /*
+ * Returns true if we hold the last reference to an isolated folio, and may
+ * drop it without putting the folio back on the LRU.
+ *
+ * A large folio has to leave the deferred split queue for that. Otherwise
+ * deferred_split_scan() could still take a reference, and split the folio as
+ * if it were on the LRU.
+ */
+static bool folio_unqueue_if_last_ref(struct folio *folio)
+{
+	if (!folio_test_large(folio))
+		return folio_ref_count(folio) == 1;
+
+	if (!folio_ref_freeze(folio, 1))
+		return false;
+	folio_unqueue_deferred_split(folio);
+	folio_ref_unfreeze(folio, 1);
+	return true;
+}
+
+/*
  * migrate_pages_batch() first unmaps folios in the from list as many as
  * possible, then move the unmapped folios.
  *
@@ -1943,7 +1963,7 @@ static int migrate_pages_batch(struct list_head *from,
 			 * was freed from under us, so just drop our reference.
 			 */
 			if (likely(!page_has_movable_ops(&folio->page)) &&
-			    folio_ref_count(folio) == 1) {
+			    folio_unqueue_if_last_ref(folio)) {
 				folio_clear_active(folio);
 				folio_clear_unevictable(folio);
 				list_del(&folio->lru);
