@@ -1,0 +1,78 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0
+# description: event tracing - concurrent static_call and jump_label batching
+# requires: set_event current_tracer available_tracers
+
+do_reset() {
+	echo nop > current_tracer
+	echo > set_event
+	clear_trace
+}
+
+fail() { #msg
+	echo "$1"
+	exit_fail
+}
+
+if ! grep -qw function_graph available_tracers; then
+	echo "function_graph tracer not available"
+	exit_unsupported
+fi
+
+DD_CTL="/proc/dynamic_debug/control"
+if [ ! -w "$DD_CTL" ]; then
+	echo "$DD_CTL not writable"
+	exit_unsupported
+fi
+
+# Stress concurrent static_call_update() (via function_graph) against
+# jump_label static_key_batch() (via dynamic_debug) on text_poke_array.
+cleanup() {
+	if [ -n "${pid_fg:-}" ]; then
+		kill "$pid_fg" 2>/dev/null || :
+		wait "$pid_fg" 2>/dev/null || :
+	fi
+	if [ -n "${pid_dd:-}" ]; then
+		kill "$pid_dd" 2>/dev/null || :
+		wait "$pid_dd" 2>/dev/null || :
+	fi
+	echo 'file drivers/acpi/* -p' > "$DD_CTL" 2>/dev/null || :
+	do_reset
+}
+trap cleanup EXIT
+
+(
+	i=0
+	while [ "$i" -lt 15 ]; do
+		echo function_graph > current_tracer
+		echo nop > current_tracer
+		i=$((i + 1))
+	done
+) &
+pid_fg=$!
+
+(
+	i=0
+	while [ "$i" -lt 6 ]; do
+		echo 'file drivers/acpi/* +p' > "$DD_CTL"
+		echo 'file drivers/acpi/* -p' > "$DD_CTL"
+		i=$((i + 1))
+	done
+) &
+pid_dd=$!
+
+wait "$pid_fg"
+pid_fg=
+wait "$pid_dd"
+pid_dd=
+
+# Also exercise sparse event enable/disable and clear_events batching.
+echo '*:*' > set_event
+echo > set_event
+
+count=$(cat set_event | wc -l)
+if [ "$count" -ne 0 ]; then
+	fail "set_event not empty after clear"
+fi
+
+exit 0
