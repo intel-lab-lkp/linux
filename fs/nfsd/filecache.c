@@ -875,6 +875,39 @@ static const struct fsnotify_ops nfsd_dir_fsnotify_ops = {
 	.free_mark = nfsd_file_mark_free,
 };
 
+/**
+ * nfsd_file_cache_slabs_create - create the slab caches of the file cache
+ *
+ * The caches live as long as the module, so that stopping nfsd does not
+ * wait for the RCU barriers of kmem_cache_destroy().
+ *
+ * Return: 0 on success, or -ENOMEM.
+ */
+int
+nfsd_file_cache_slabs_create(void)
+{
+	nfsd_file_slab = KMEM_CACHE(nfsd_file, 0);
+	if (!nfsd_file_slab)
+		return -ENOMEM;
+
+	nfsd_file_mark_slab = KMEM_CACHE(nfsd_file_mark, 0);
+	if (!nfsd_file_mark_slab) {
+		kmem_cache_destroy(nfsd_file_slab);
+		return -ENOMEM;
+	}
+	return 0;
+}
+
+/**
+ * nfsd_file_cache_slabs_destroy - destroy the slab caches of the file cache
+ */
+void
+nfsd_file_cache_slabs_destroy(void)
+{
+	kmem_cache_destroy(nfsd_file_mark_slab);
+	kmem_cache_destroy(nfsd_file_slab);
+}
+
 int
 nfsd_file_cache_init(void)
 {
@@ -887,19 +920,6 @@ nfsd_file_cache_init(void)
 	ret = rhltable_init(&nfsd_file_rhltable, &nfsd_file_rhash_params);
 	if (ret)
 		goto out;
-
-	ret = -ENOMEM;
-	nfsd_file_slab = KMEM_CACHE(nfsd_file, 0);
-	if (!nfsd_file_slab) {
-		pr_err("nfsd: unable to create nfsd_file_slab\n");
-		goto out_err;
-	}
-
-	nfsd_file_mark_slab = KMEM_CACHE(nfsd_file_mark, 0);
-	if (!nfsd_file_mark_slab) {
-		pr_err("nfsd: unable to create nfsd_file_mark_slab\n");
-		goto out_err;
-	}
 
 	ret = list_lru_init(&nfsd_file_lru);
 	if (ret) {
@@ -959,10 +979,6 @@ out_shrinker:
 out_lru:
 	list_lru_destroy(&nfsd_file_lru);
 out_err:
-	kmem_cache_destroy(nfsd_file_slab);
-	nfsd_file_slab = NULL;
-	kmem_cache_destroy(nfsd_file_mark_slab);
-	nfsd_file_mark_slab = NULL;
 	rhltable_destroy(&nfsd_file_rhltable);
 	goto out;
 }
@@ -1074,11 +1090,7 @@ nfsd_file_cache_shutdown(void)
 	nfsd_file_fsnotify_group = NULL;
 	fsnotify_put_group(nfsd_dir_fsnotify_group);
 	nfsd_dir_fsnotify_group = NULL;
-	kmem_cache_destroy(nfsd_file_slab);
-	nfsd_file_slab = NULL;
 	fsnotify_wait_marks_destroyed();
-	kmem_cache_destroy(nfsd_file_mark_slab);
-	nfsd_file_mark_slab = NULL;
 	rhltable_destroy(&nfsd_file_rhltable);
 
 	for_each_possible_cpu(i) {

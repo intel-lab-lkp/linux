@@ -62,6 +62,8 @@ struct nfsd_file {
 	u32			nf_dio_read_offset_align;
 };
 
+int nfsd_file_cache_slabs_create(void);
+void nfsd_file_cache_slabs_destroy(void);
 int nfsd_file_cache_init(void);
 void nfsd_file_cache_purge(struct net *);
 void nfsd_file_cache_shutdown(void);

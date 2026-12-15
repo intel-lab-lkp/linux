@@ -3153,6 +3153,9 @@ static int __init init_nfsd(void)
 	retval = nfsd_drc_slab_create();
 	if (retval)
 		goto out_free_pnfs;
+	retval = nfsd_file_cache_slabs_create();
+	if (retval)
+		goto out_free_drc;
 	nfsd_lockd_init();	/* lockd->nfsd callbacks */
 	retval = register_pernet_subsys(&nfsd_net_ops);
 	if (retval < 0)
@@ -3187,6 +3190,8 @@ out_free_subsys:
 	unregister_pernet_subsys(&nfsd_net_ops);
 out_free_lockd:
 	nfsd_lockd_shutdown();
+	nfsd_file_cache_slabs_destroy();
+out_free_drc:
 	nfsd_drc_slab_free();
 out_free_pnfs:
 	nfsd4_exit_pnfs();
@@ -3205,6 +3210,7 @@ static void __exit exit_nfsd(void)
 	nfsd4_destroy_laundry_wq();
 	unregister_cld_notifier();
 	unregister_pernet_subsys(&nfsd_net_ops);
+	nfsd_file_cache_slabs_destroy();
 	nfsd_drc_slab_free();
 	nfsd_lockd_shutdown();
 	nfsd4_exit_pnfs();
