@@ -273,10 +273,10 @@ static void peak_usb_read_bulk_callback(struct urb *urb)
 		rcu_read_lock();
 		if (test_bit_acquire(PCAN_USB_STATE_STARTED, &dev->state)) {
 			err = dev->adapter->dev_decode_buf(dev, urb);
-			if (err)
+			if (err && net_ratelimit())
 				pcan_dump_mem("received usb message",
 					      urb->transfer_buffer,
-					      urb->transfer_buffer_length);
+					      urb->actual_length);
 		}
 		rcu_read_unlock();
 	}
