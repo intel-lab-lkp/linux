@@ -146,7 +146,7 @@ static struct file_entry **files;
 static unsigned int num_files;
 static unsigned int files_capacity;
 
-static HASHTABLE_DEFINE(file_hashtable, 1U << 13);
+static HASHTABLE_DEFINE(file_hashtable, 13);
 
 /* Monotonic row counter; see the seq tie-break in compare_entries(). */
 static unsigned int next_seq;

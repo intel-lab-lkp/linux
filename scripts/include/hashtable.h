@@ -7,11 +7,11 @@
 
 #define HASH_SIZE(name) (ARRAY_SIZE(name))
 
-#define HASHTABLE_DECLARE(name, size)		struct hlist_head name[size]
+#define HASHTABLE_DECLARE(name, bits)		struct hlist_head name[1 << (bits)]
 
-#define HASHTABLE_DEFINE(name, size)						\
-	HASHTABLE_DECLARE(name, size) =						\
-			{ [0 ... ((size) - 1)] = HLIST_HEAD_INIT }
+#define HASHTABLE_DEFINE(name, bits)						\
+	HASHTABLE_DECLARE(name, bits) =						\
+			{ [0 ... ((1 << (bits)) - 1)] = HLIST_HEAD_INIT }
 
 #define hash_head(table, key)		(&(table)[(key) % HASH_SIZE(table)])
 
