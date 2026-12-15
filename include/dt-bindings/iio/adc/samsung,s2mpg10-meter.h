@@ -1,0 +1,74 @@
+/* SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause */
+/*
+ * Copyright 2026 Linaro Ltd.
+ * Author: André Draszik <andre.draszik@linaro.org>
+ *
+ * Device Tree binding constants for the Samsung S2MPG10 and S2MPG11 PMIC
+ * power meters
+ */
+
+#ifndef _DT_BINDINGS_IIO_ADC_SAMSUNG_S2MPG10_METER_H
+#define _DT_BINDINGS_IIO_ADC_SAMSUNG_S2MPG10_METER_H
+
+/* Measurement: first cell of the io-channels specifier */
+#define S2MPG10_METER_POWER		0
+#define S2MPG10_METER_CURRENT		1
+#define S2MPG10_METER_ENERGY		2
+#define S2MPG10_METER_VOLTAGE		3
+
+/* Meter input: channel reg and second cell of the io-channels specifier */
+#define S2MPG10_METER_VBAT		0
+
+#define S2MPG10_METER_EXT1		1
+#define S2MPG10_METER_EXT2		2
+#define S2MPG10_METER_EXT3		3
+
+#define S2MPG10_METER_BUCK1		4
+#define S2MPG10_METER_BUCK2		5
+#define S2MPG10_METER_BUCK3		6
+#define S2MPG10_METER_BUCK4		7
+#define S2MPG10_METER_BUCK5		8
+#define S2MPG10_METER_BUCK6		9
+#define S2MPG10_METER_BUCK7		10
+#define S2MPG10_METER_BUCK8		11
+#define S2MPG10_METER_BUCK9		12
+#define S2MPG10_METER_BUCK10		13
+/* S2MPG11 only */
+#define S2MPG10_METER_BUCKD		14
+#define S2MPG10_METER_BUCKA		15
+#define S2MPG10_METER_BUCKBOOST		16
+
+#define S2MPG10_METER_LDO1		17
+#define S2MPG10_METER_LDO2		18
+#define S2MPG10_METER_LDO3		19
+#define S2MPG10_METER_LDO4		20
+#define S2MPG10_METER_LDO5		21
+#define S2MPG10_METER_LDO6		22
+#define S2MPG10_METER_LDO7		23
+#define S2MPG10_METER_LDO8		24
+#define S2MPG10_METER_LDO9		25
+#define S2MPG10_METER_LDO10		26
+#define S2MPG10_METER_LDO11		27
+#define S2MPG10_METER_LDO12		28
+#define S2MPG10_METER_LDO13		29
+#define S2MPG10_METER_LDO14		30
+#define S2MPG10_METER_LDO15		31
+/* S2MPG10 only */
+#define S2MPG10_METER_LDO16		32
+#define S2MPG10_METER_LDO17		33
+#define S2MPG10_METER_LDO18		34
+#define S2MPG10_METER_LDO19		35
+#define S2MPG10_METER_LDO20		36
+#define S2MPG10_METER_LDO21		37
+#define S2MPG10_METER_LDO22		38
+#define S2MPG10_METER_LDO23		39
+#define S2MPG10_METER_LDO24		40
+#define S2MPG10_METER_LDO25		41
+#define S2MPG10_METER_LDO26		42
+#define S2MPG10_METER_LDO27		43
+#define S2MPG10_METER_LDO28		44
+#define S2MPG10_METER_LDO29		45
+#define S2MPG10_METER_LDO30		46
+#define S2MPG10_METER_LDO31		47
+
+#endif
