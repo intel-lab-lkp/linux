@@ -28,6 +28,7 @@
 #define   MCURSOR_PIPE_SEL(pipe)	REG_FIELD_PREP(MCURSOR_PIPE_SEL_MASK, (pipe))
 #define   MCURSOR_PIPE_GAMMA_ENABLE	REG_BIT(26)
 #define   MCURSOR_PIPE_CSC_ENABLE	REG_BIT(24) /* ilk+ */
+#define   MCURSOR_CSC_ENABLE		REG_BIT(16)
 #define   MCURSOR_ROTATE_180		REG_BIT(15)
 #define   MCURSOR_TRICKLE_FEED_DISABLE	REG_BIT(14)
 #define   MCURSOR_MODE_MASK		0x27
@@ -73,6 +74,15 @@
 
 #define _CURASURFLIVE		0x700ac /* g4x+ */
 #define CURSURFLIVE(dev_priv, pipe)	_MMIO_CURSOR2((dev_priv), (pipe), _CURASURFLIVE)
+
+#define _CUR_COLOR_CTL_A	0x700c0
+#define CUR_COLOR_CTL(display, pipe)	_MMIO_CURSOR2((display), (pipe), _CUR_COLOR_CTL_A)
+#define   CUR_TONE_MAP_ENABLE		REG_BIT(15)
+#define   CUR_TONE_MAP_FACTOR_MASK	REG_GENMASK(9, 0)
+#define   CUR_TONE_MAP_FACTOR(x)	REG_FIELD_PREP(CUR_TONE_MAP_FACTOR_MASK, (x))
+
+#define _CUR_CSC_COEFF_A	0x700d0
+#define CUR_CSC_COEFF(display, pipe, i)	_MMIO_CURSOR2((display), (pipe), _CUR_CSC_COEFF_A + (i) * 4)
 
 /* skl+ */
 #define _CUR_WM_A_0		0x70140
