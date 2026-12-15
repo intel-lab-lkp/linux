@@ -276,30 +276,44 @@ static void rcu_iw_handler(struct irq_work *iwp)
 #ifdef CONFIG_PREEMPT_RCU
 
 /*
- * Dump detailed information for all tasks blocking the current RCU
+ * Dump detailed information for the first few tasks blocking the current RCU
  * grace period on the specified rcu_node structure.
  */
 static void rcu_print_detail_task_stall_rnp(struct rcu_node *rnp)
 {
 	unsigned long flags;
+	int i;
+	bool more = false;
+	int nr = 0;
 	struct task_struct *t;
+	struct task_struct *ts[8];
 
 	raw_spin_lock_irqsave_rcu_node(rnp, flags);
 	if (!rcu_preempt_blocked_readers_cgp(rnp)) {
 		raw_spin_unlock_irqrestore_rcu_node(rnp, flags);
 		return;
 	}
+
+	/* Keep slow console output out of the rcu_node critical section. */
 	t = list_entry(rnp->gp_tasks->prev,
 		       struct task_struct, rcu_node_entry);
 	list_for_each_entry_continue(t, &rnp->blkd_tasks, rcu_node_entry) {
-		/*
-		 * We could be printing a lot while holding a spinlock.
-		 * Avoid triggering hard lockup.
-		 */
-		touch_nmi_watchdog();
-		sched_show_task(t);
+		if (nr == ARRAY_SIZE(ts)) {
+			more = true;
+			break;
+		}
+		ts[nr++] = get_task_struct(t);
 	}
 	raw_spin_unlock_irqrestore_rcu_node(rnp, flags);
+
+	for (i = 0; i < nr; i++) {
+		touch_nmi_watchdog();
+		sched_show_task(ts[i]);
+		put_task_struct(ts[i]);
+	}
+	if (more)
+		pr_err("\tAdditional blocked readers omitted for rcu_node (CPUs %d-%d)\n",
+		       rnp->grplo, rnp->grphi);
 }
 
 // Communicate task state back to the RCU CPU stall warning request.
