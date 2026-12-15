@@ -1748,6 +1748,11 @@ static int msb_init_card(struct memstick_dev *card)
 		return -EINVAL;
 	}
 
+	if (msb->pages_in_block > BITS_PER_LONG) {
+		pr_err("Too many pages per block: %d\n", msb->pages_in_block);
+		return -EINVAL;
+	}
+
 	msb->block_buffer = kzalloc(msb->block_size, GFP_KERNEL);
 	if (!msb->block_buffer)
 		return -ENOMEM;
