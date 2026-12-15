@@ -154,6 +154,8 @@ struct hp_wmi_fan_profile_params {
 struct hp_wmi_board_params {
 	const struct thermal_profile_params *thermal_profile;
 	const struct hp_wmi_fan_profile_params *fan_profile;
+	/* The EC resets the thermal profile to balanced after a timeout. */
+	bool profile_keepalive;
 };
 
 static int hp_wmi_get_fan_speed_victus_s(int fan);
@@ -178,6 +180,12 @@ static const struct hp_wmi_board_params omen_v1_legacy_board_params = {
 	.fan_profile		= &victus_s_fan_profile_params,
 };
 
+static const struct hp_wmi_board_params omen_v1_legacy_keepalive_board_params = {
+	.thermal_profile	= &omen_v1_legacy_thermal_params,
+	.fan_profile		= &victus_s_fan_profile_params,
+	.profile_keepalive	= true,
+};
+
 static const struct hp_wmi_board_params omen_v1_no_ec_board_params = {
 	.thermal_profile	= &omen_v1_no_ec_thermal_params,
 	.fan_profile		= &victus_s_fan_profile_params,
@@ -191,6 +199,11 @@ static const struct thermal_profile_params *hp_wmi_thermal_profile(void)
 		return NULL;
 
 	return active_board_params->thermal_profile;
+}
+
+static bool hp_wmi_profile_keepalive_supported(void)
+{
+	return active_board_params && active_board_params->profile_keepalive;
 }
 
 /* DMI board names of devices that should use the omen specific path for
@@ -375,7 +388,7 @@ static const struct dmi_system_id hp_wmi_feature_boards[] __initconst = {
 	},
 	{
 		.matches = { DMI_MATCH(DMI_BOARD_NAME, "8F1C") },
-		.driver_data = (void *)&omen_v1_legacy_board_params,
+		.driver_data = (void *)&omen_v1_legacy_keepalive_board_params,
 	},
 	{},
 };
@@ -581,8 +594,8 @@ static const struct key_entry hp_wmi_keymap[] = {
 };
 
 /*
- * Mutex for the active_platform_profile variable,
- * see omen_powersource_event.
+ * Mutex protecting the active_platform_profile variable and serializing
+ * platform profile updates, see omen_powersource_event.
  */
 static DEFINE_MUTEX(active_platform_profile_lock);
 
@@ -593,6 +606,53 @@ static struct device *platform_profile_device;
 static struct notifier_block platform_power_source_nb;
 static enum platform_profile_option active_platform_profile;
 static bool zero_insize_support;
+
+/*
+ * Some boards reset the user-selected thermal profile back to balanced when
+ * the EC profile timer expires.  Re-apply the active profile periodically to
+ * keep it alive.  The timer on the known affected boards expires after 90 to
+ * 120 seconds.
+ */
+#define PROFILE_KEEP_ALIVE_DELAY_SECS	60
+
+static struct delayed_work profile_keep_alive_dwork;
+static int (*hp_wmi_profile_set_ec)(enum platform_profile_option profile);
+
+static void hp_wmi_profile_keepalive_update(void)
+{
+	if (!hp_wmi_profile_keepalive_supported())
+		return;
+
+	/*
+	 * The EC only reverts to balanced, so there is nothing to keep
+	 * alive once balanced is the active profile.
+	 */
+	if (active_platform_profile == PLATFORM_PROFILE_BALANCED) {
+		cancel_delayed_work(&profile_keep_alive_dwork);
+		return;
+	}
+
+	mod_delayed_work(system_dfl_wq, &profile_keep_alive_dwork,
+			 secs_to_jiffies(PROFILE_KEEP_ALIVE_DELAY_SECS));
+}
+
+static void hp_wmi_profile_keep_alive_handler(struct work_struct *work)
+{
+	int err;
+
+	guard(mutex)(&active_platform_profile_lock);
+
+	if (!hp_wmi_profile_set_ec ||
+	    active_platform_profile == PLATFORM_PROFILE_BALANCED)
+		return;
+
+	err = hp_wmi_profile_set_ec(active_platform_profile);
+	if (err < 0)
+		pr_warn_ratelimited("Failed to refresh platform profile: %d\n",
+				    err);
+
+	hp_wmi_profile_keepalive_update();
+}
 
 static struct rfkill *wifi_rfkill;
 static struct rfkill *bluetooth_rfkill;
@@ -2111,6 +2171,7 @@ static int platform_profile_omen_set(struct device *dev,
 		return err;
 
 	active_platform_profile = profile;
+	hp_wmi_profile_keepalive_update();
 
 	return 0;
 }
@@ -2492,6 +2553,7 @@ static int platform_profile_victus_s_set(struct device *dev,
 		return err;
 
 	active_platform_profile = profile;
+	hp_wmi_profile_keepalive_update();
 
 	return 0;
 }
@@ -2508,6 +2570,7 @@ static int platform_profile_victus_set(struct device *dev,
 		return err;
 
 	active_platform_profile = profile;
+	hp_wmi_profile_keepalive_update();
 
 	return 0;
 }
@@ -2703,6 +2766,12 @@ static int thermal_profile_setup(struct platform_device *device)
 	const struct thermal_profile_params *params;
 	int err, tp;
 
+	err = devm_delayed_work_autocancel(&device->dev,
+					   &profile_keep_alive_dwork,
+					   hp_wmi_profile_keep_alive_handler);
+	if (err)
+		return err;
+
 	if (is_omen_thermal_profile()) {
 		err = platform_profile_omen_get_ec(&active_platform_profile);
 		if (err < 0)
@@ -2716,6 +2785,7 @@ static int thermal_profile_setup(struct platform_device *device)
 		if (err < 0)
 			return err;
 
+		hp_wmi_profile_set_ec = platform_profile_omen_set_ec;
 		ops = &platform_profile_omen_ops;
 	} else if (is_victus_thermal_profile()) {
 		err = platform_profile_victus_get_ec(&active_platform_profile);
@@ -2730,6 +2800,7 @@ static int thermal_profile_setup(struct platform_device *device)
 		if (err < 0)
 			return err;
 
+		hp_wmi_profile_set_ec = platform_profile_victus_set_ec;
 		ops = &platform_profile_victus_ops;
 	} else if (is_victus_s_thermal_profile()) {
 		params = hp_wmi_thermal_profile();
@@ -2758,6 +2829,7 @@ static int thermal_profile_setup(struct platform_device *device)
 		if (err < 0)
 			return err;
 
+		hp_wmi_profile_set_ec = platform_profile_victus_s_set_ec;
 		ops = &platform_profile_victus_s_ops;
 	} else {
 		tp = thermal_profile_get();
@@ -2775,6 +2847,8 @@ static int thermal_profile_setup(struct platform_device *device)
 
 		ops = &hp_wmi_platform_profile_ops;
 	}
+
+	hp_wmi_profile_keepalive_update();
 
 	platform_profile_device = devm_platform_profile_register(&device->dev, "hp-wmi",
 								 NULL, ops);
