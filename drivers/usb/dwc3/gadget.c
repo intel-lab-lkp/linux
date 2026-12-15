@@ -2677,7 +2677,7 @@ static void __dwc3_gadget_set_speed(struct dwc3 *dwc)
 
 static int dwc3_gadget_run_stop(struct dwc3 *dwc, int is_on)
 {
-	u32			reg;
+	u32			reg, dctl;
 	u32			timeout = 2000;
 	u32			saved_config = 0;
 
@@ -2712,6 +2712,7 @@ static int dwc3_gadget_run_stop(struct dwc3 *dwc, int is_on)
 		dwc3_writel(dwc, DWC3_GUSB2PHYCFG(0), reg);
 
 	reg = dwc3_readl(dwc, DWC3_DCTL);
+	dctl = reg;
 	if (is_on) {
 		if (DWC3_VER_IS_WITHIN(DWC3, ANY, 187A)) {
 			reg &= ~DWC3_DCTL_TRGTULST_MASK;
@@ -2745,8 +2746,15 @@ static int dwc3_gadget_run_stop(struct dwc3 *dwc, int is_on)
 		dwc3_writel(dwc, DWC3_GUSB2PHYCFG(0), reg);
 	}
 
-	if (!timeout)
+	if (!timeout) {
+		if (is_on) {
+			dctl &= ~DWC3_DCTL_RUN_STOP;
+			dwc3_gadget_dctl_write_safe(dwc, dctl);
+			dwc3_pre_run_stop(dwc, false);
+			dwc->pullups_connected = false;
+		}
 		return -ETIMEDOUT;
+	}
 
 	return 0;
 }
