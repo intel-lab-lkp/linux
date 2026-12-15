@@ -20,6 +20,7 @@
 #include <linux/err.h>
 #include <linux/init.h>
 #include <linux/list.h>
+#include <linux/lockdep.h>
 #include <linux/module.h>
 #include <linux/radix-tree.h>
 #include <linux/seq_file.h>
@@ -75,57 +76,69 @@ int pinmux_validate_map(const struct pinctrl_map *map, int i)
 	return 0;
 }
 
+static bool pinmux_setting_allows_gpio(struct pinctrl_dev *pctldev,
+				       const struct pinctrl_setting_mux *setting)
+{
+	const struct pinmux_ops *ops = pctldev->desc->pmxops;
+
+	if (!ops->strict)
+		return true;
+
+	/* A mux claim can precede installation of its setting. */
+	return setting && ops->function_is_gpio &&
+	       ops->function_is_gpio(pctldev, setting->func);
+}
+
+/* Return the owner blocking a GPIO request, or NULL if the pin is available. */
+static const char *pinmux_gpio_conflict(struct pin_desc *desc)
+{
+	lockdep_assert_held(&desc->mux_lock);
+
+	if (desc->mux_usecount &&
+	    !pinmux_setting_allows_gpio(desc->pctldev, desc->mux_setting))
+		return desc->mux_owner;
+
+	return desc->gpio_owner;
+}
+
 /**
- * pinmux_can_be_used_for_gpio() - check if a specific pin
- *	is either muxed to a different function or used as gpio.
- *
+ * pinmux_can_be_used_for_gpio() - check pin availability for GPIO
  * @pctldev: the associated pin controller device
  * @pin: the pin number in the global pin space
  *
- * Controllers not defined as strict will always return true,
- * menaning that the gpio can be used.
+ * Non-strict controllers always report the pin as usable.
  */
 bool pinmux_can_be_used_for_gpio(struct pinctrl_dev *pctldev, unsigned int pin)
 {
 	struct pin_desc *desc = pin_desc_get(pctldev, pin);
 	const struct pinmux_ops *ops = pctldev->desc->pmxops;
-	const struct pinctrl_setting_mux *mux_setting;
-	bool func_is_gpio = false;
 
-	/* Can't inspect pin, assume it can be used */
 	if (!desc || !ops)
 		return true;
 
-	mux_setting = desc->mux_setting;
-
 	guard(mutex)(&desc->mux_lock);
-	if (mux_setting && ops->function_is_gpio)
-		func_is_gpio = ops->function_is_gpio(pctldev, mux_setting->func);
 
-	if (ops->strict && desc->mux_usecount && !func_is_gpio)
-		return false;
-
-	return !(ops->strict && !!desc->gpio_owner);
+	return !ops->strict || !pinmux_gpio_conflict(desc);
 }
 
 /**
- * pin_request() - request a single pin to be muxed in, typically for GPIO
+ * pin_request() - request a single pin for muxing or GPIO
  * @pctldev: the associated pin controller device
  * @pin: the pin number in the global pin space
  * @owner: a representation of the owner of this pin; typically the device
  *	name that controls its mux function, or the requested GPIO name
  * @gpio_range: the range matching the GPIO pin if this is a request for a
  *	single GPIO pin
+ * @requested_mux: the requested mux setting, or NULL for a GPIO request
  */
 static int pin_request(struct pinctrl_dev *pctldev,
 		       int pin, const char *owner,
-		       struct pinctrl_gpio_range *gpio_range)
+		       struct pinctrl_gpio_range *gpio_range,
+		       const struct pinctrl_setting_mux *requested_mux)
 {
 	struct pin_desc *desc;
 	const struct pinmux_ops *ops = pctldev->desc->pmxops;
-	const struct pinctrl_setting_mux *mux_setting;
 	int status = -EINVAL;
-	bool gpio_ok = false;
 
 	desc = pin_desc_get(pctldev, pin);
 	if (desc == NULL) {
@@ -135,32 +148,24 @@ static int pin_request(struct pinctrl_dev *pctldev,
 		goto out;
 	}
 
-	mux_setting = desc->mux_setting;
-
 	dev_dbg(pctldev->dev, "request pin %d (%s) for %s\n",
 		pin, desc->name, owner);
 
 	scoped_guard(mutex, &desc->mux_lock) {
-		if (mux_setting) {
-			if (ops->function_is_gpio)
-				gpio_ok = ops->function_is_gpio(pctldev,
-								mux_setting->func);
-		} else {
-			gpio_ok = true;
-		}
+		const char *conflict = NULL;
 
-		if ((!gpio_range || ops->strict) && !gpio_ok &&
-		    desc->mux_usecount && strcmp(desc->mux_owner, owner)) {
+		if (gpio_range)
+			conflict = pinmux_gpio_conflict(desc);
+		else if (desc->mux_usecount && strcmp(desc->mux_owner, owner))
+			conflict = desc->mux_owner;
+		else if (desc->gpio_owner &&
+			 !pinmux_setting_allows_gpio(pctldev, requested_mux))
+			conflict = desc->gpio_owner;
+
+		if (conflict) {
 			dev_err(pctldev->dev,
 				"pin %s already requested by %s; cannot claim for %s\n",
-				desc->name, desc->mux_owner, owner);
-			goto out;
-		}
-
-		if ((gpio_range || ops->strict) && !gpio_ok && desc->gpio_owner) {
-			dev_err(pctldev->dev,
-				"pin %s already requested by %s; cannot claim for %s\n",
-				desc->name, desc->gpio_owner, owner);
+				desc->name, conflict, owner);
 			goto out;
 		}
 
@@ -299,7 +304,7 @@ int pinmux_request_gpio(struct pinctrl_dev *pctldev,
 	if (!owner)
 		return -ENOMEM;
 
-	ret = pin_request(pctldev, pin, owner, range);
+	ret = pin_request(pctldev, pin, owner, range, NULL);
 	if (ret < 0)
 		kfree(owner);
 
@@ -459,7 +464,8 @@ int pinmux_enable_setting(const struct pinctrl_setting *setting)
 
 	/* Try to allocate all pins in this group, one by one */
 	for (i = 0; i < num_pins; i++) {
-		ret = pin_request(pctldev, pins[i], setting->dev_name, NULL);
+		ret = pin_request(pctldev, pins[i], setting->dev_name, NULL,
+				  &setting->data.mux);
 		if (ret) {
 			const char *gname;
 			const char *pname;
