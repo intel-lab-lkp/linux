@@ -634,7 +634,7 @@ static unsigned int nf_nat_sdp_media(struct sk_buff *skb, unsigned int protoff,
 						NF_CT_EXP_F_SKIP_MASTER);
 		if (ret == 0)
 			break;
-		else if (ret == -EBUSY)
+		else if (ret == -EBUSY || ret == -EALREADY)
 			continue;
 		else if (ret < 0) {
 			port = 0;
