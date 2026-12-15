@@ -19,6 +19,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
+#include <linux/platform_profile.h>
 #include <linux/power_supply.h>
 #include <linux/serio.h>
 #include <linux/sysfs.h>
@@ -48,6 +49,8 @@ enum {
 	KBD_BACKLIGHT_SET		= 0x00000702, /* \SLIV */
 	FAN_SPEED_GET			= 0x00000802, /* \GFNS */
 	MICMUTE_LED_SET			= 0x00000b04, /* \SMLS */
+	TURBO_GET			= 0x00000e04, /* \GTUB */
+	TURBO_SET			= 0x00000f04, /* \STUB */
 };
 
 union hwmi_arg {
@@ -62,6 +65,7 @@ struct quirk_entry {
 	bool battery_off_stale;
 	bool kbd_backlight;
 	bool fans;
+	bool platform_profile;
 };
 
 static struct quirk_entry *quirks;
@@ -79,6 +83,7 @@ struct huawei_wmi {
 	struct led_classdev cdev;
 	struct led_classdev kbd_cdev;
 	struct work_struct kbd_hotkey_work;
+	struct device *ppdev;
 	struct device *dev;
 
 	struct mutex wmi_lock;
@@ -144,6 +149,7 @@ static struct quirk_entry quirk_matebook_16s = {
 	.battery_off_stale = true,
 	.kbd_backlight = true,
 	.fans = true,
+	.platform_profile = true,
 };
 
 static const struct dmi_system_id huawei_quirks[] = {
@@ -520,6 +526,107 @@ static int huawei_wmi_hwmon_setup(struct device *dev)
 						     &huawei_wmi_hwmon_chip_info, NULL);
 
 	return PTR_ERR_OR_ZERO(hwmon);
+}
+
+/* Platform profile */
+
+enum {
+	TURBO_OFF	= 0,
+	TURBO_ON	= 1,
+};
+
+/* Sent when the turbo mode has changed, no matter if by Fn+P or by software */
+#define TURBO_EVENT_OFF		0x2a0
+#define TURBO_EVENT_ON		0x2a1
+
+/* Sent when the EC has refused to change the turbo mode */
+#define TURBO_EVENT_REFUSED	0x2a6
+
+static int huawei_wmi_platform_profile_probe(void *drvdata, unsigned long *choices)
+{
+	__set_bit(PLATFORM_PROFILE_BALANCED, choices);
+	__set_bit(PLATFORM_PROFILE_PERFORMANCE, choices);
+
+	return 0;
+}
+
+static int huawei_wmi_platform_profile_get(struct device *dev,
+					   enum platform_profile_option *profile)
+{
+	u8 ret[0x100] = { 0 };
+	int err;
+
+	err = huawei_wmi_cmd(TURBO_GET, ret, sizeof(ret));
+	if (err)
+		return err;
+
+	switch (ret[1]) {
+	case TURBO_OFF:
+		*profile = PLATFORM_PROFILE_BALANCED;
+		return 0;
+	case TURBO_ON:
+		*profile = PLATFORM_PROFILE_PERFORMANCE;
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+static int huawei_wmi_platform_profile_set(struct device *dev,
+					   enum platform_profile_option profile)
+{
+	enum platform_profile_option cur;
+	union hwmi_arg arg;
+	int err;
+
+	/* The EC refuses any change on battery, even to the current mode */
+	err = huawei_wmi_platform_profile_get(dev, &cur);
+	if (!err && profile == cur)
+		return 0;
+
+	arg.cmd = TURBO_SET;
+
+	switch (profile) {
+	case PLATFORM_PROFILE_BALANCED:
+		arg.args[2] = TURBO_OFF;
+		break;
+	case PLATFORM_PROFILE_PERFORMANCE:
+		arg.args[2] = TURBO_ON;
+		break;
+	default:
+		return -EOPNOTSUPP;
+	}
+
+	err = huawei_wmi_cmd(arg.cmd, NULL, 0);
+	if (err && power_supply_is_system_supplied() == 0)
+		return -EBUSY;
+
+	return err;
+}
+
+static const struct platform_profile_ops huawei_wmi_platform_profile_ops = {
+	.probe = huawei_wmi_platform_profile_probe,
+	.profile_get = huawei_wmi_platform_profile_get,
+	.profile_set = huawei_wmi_platform_profile_set,
+};
+
+static int huawei_wmi_platform_profile_setup(struct device *dev)
+{
+	struct huawei_wmi *huawei = dev_get_drvdata(dev);
+	struct device *ppdev;
+
+	if (!quirks || !quirks->platform_profile)
+		return 0;
+
+	ppdev = devm_platform_profile_register(dev, "huawei-wmi", NULL,
+					       &huawei_wmi_platform_profile_ops);
+	if (IS_ERR(ppdev))
+		return PTR_ERR(ppdev);
+
+	/* The event handler is already installed */
+	WRITE_ONCE(huawei->ppdev, ppdev);
+
+	return 0;
 }
 
 /* Battery protection */
@@ -1046,6 +1153,18 @@ static void huawei_wmi_process_key(struct input_dev *idev, int code)
 		kfree(response.pointer);
 	}
 
+	if (code == TURBO_EVENT_OFF || code == TURBO_EVENT_ON) {
+		struct device *ppdev = READ_ONCE(huawei_wmi->ppdev);
+
+		if (ppdev) {
+			platform_profile_notify(ppdev);
+			return;
+		}
+	}
+
+	if (code == TURBO_EVENT_REFUSED && quirks && quirks->platform_profile)
+		return;
+
 	key = sparse_keymap_entry_from_scancode(idev, code);
 	if (!key) {
 		dev_info(&idev->dev, "Unknown key pressed, code: 0x%04x\n", code);
@@ -1146,6 +1265,10 @@ static int huawei_wmi_probe(struct platform_device *pdev)
 		if (err)
 			dev_warn(&pdev->dev, "Failed to set up hwmon: %d\n", err);
 
+		err = huawei_wmi_platform_profile_setup(&pdev->dev);
+		if (err)
+			dev_warn(&pdev->dev, "Failed to set up platform profile: %d\n", err);
+
 		huawei_wmi_fn_lock_setup(&pdev->dev);
 		huawei_wmi_battery_setup(&pdev->dev);
 		huawei_wmi_debugfs_setup(&pdev->dev);
@@ -1170,6 +1293,9 @@ static void huawei_wmi_remove(struct platform_device *pdev)
 		huawei_wmi_battery_exit(&pdev->dev);
 		huawei_wmi_fn_lock_exit(&pdev->dev);
 	}
+
+	/* Freed after this, but huawei_wmi outlives the device */
+	WRITE_ONCE(huawei_wmi->ppdev, NULL);
 }
 
 static struct platform_driver huawei_wmi_driver = {
