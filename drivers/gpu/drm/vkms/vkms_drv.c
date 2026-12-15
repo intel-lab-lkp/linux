@@ -207,6 +207,11 @@ static int vkms_modeset_init(struct vkms_device *vkmsdev)
 	return vkms_modeset_init_output(vkmsdev);
 }
 
+static int vkms_reset(struct vkms_device *vkmsdev)
+{
+	return drm_mode_config_create_initial_state(&vkmsdev->drm);
+}
+
 int vkms_create(struct vkms_config *config)
 {
 	int ret;
@@ -243,6 +248,10 @@ int vkms_create(struct vkms_config *config)
 	}
 
 	ret = vkms_modeset_init(vkms_device);
+	if (ret)
+		goto out_devres;
+
+	ret = vkms_reset(vkms_device);
 	if (ret)
 		goto out_devres;
 

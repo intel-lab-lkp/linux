@@ -89,5 +89,5 @@ int vkms_modeset_init_output(struct vkms_device *vkmsdev)
 		}
 	}
 
-	return drm_mode_config_create_initial_state(dev);
+	return 0;
 }
