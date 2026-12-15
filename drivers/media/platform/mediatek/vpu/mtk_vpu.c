@@ -745,18 +745,23 @@ static void vpu_ipi_handler(struct mtk_vpu *vpu)
 	struct share_obj __iomem *rcv_obj = vpu->recv_buf;
 	struct vpu_ipi_desc *ipi_desc = vpu->ipi_desc;
 	unsigned char data[SHARE_BUF_SIZE];
-	s32 id = readl(&rcv_obj->id);
+	u32 id = readl(&rcv_obj->id);
+	u32 len = readl(&rcv_obj->len);
+
+	if (len > sizeof(data)) {
+		dev_err(vpu->dev, "ipi message too long: %u\n", len);
+		return;
+	}
 
 	memcpy_fromio(data, rcv_obj->share_buf, sizeof(data));
 	if (id < IPI_VPU_MAX && ipi_desc[id].handler) {
-		ipi_desc[id].handler(data, readl(&rcv_obj->len),
-				     ipi_desc[id].priv);
+		ipi_desc[id].handler(data, len, ipi_desc[id].priv);
 		if (id > IPI_VPU_INIT) {
 			vpu->ipi_id_ack[id] = true;
 			wake_up(&vpu->ack_wq);
 		}
 	} else {
-		dev_err(vpu->dev, "No such ipi id = %d\n", id);
+		dev_err(vpu->dev, "No such ipi id = %u\n", id);
 	}
 }
 
