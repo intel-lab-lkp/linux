@@ -869,6 +869,28 @@ static void pt_buffer_advance(struct pt_buffer *buf)
 }
 
 /**
+ * pt_buffer_region_start() - obtain current output region's offset in buffer
+ * @buf:	PT buffer.
+ *
+ * Output regions are the chunks the AUX buffer was allocated in, and those
+ * can be of different sizes, so a region does not necessarily start at a
+ * multiple of its own size.
+ */
+static u64 pt_buffer_region_start(struct pt_buffer *buf)
+{
+	u64 topa_idx, start;
+
+	/* offset of the first region in this table from the beginning of buf */
+	start = buf->cur->offset;
+
+	/* offset of the current output region within this table */
+	for (topa_idx = 0; topa_idx < buf->cur_idx; topa_idx++)
+		start += TOPA_ENTRY_SIZE(buf->cur, topa_idx);
+
+	return start;
+}
+
+/**
  * pt_update_head() - calculate current offsets and sizes
  * @pt:		Per-cpu pt context.
  *
@@ -878,7 +900,7 @@ static void pt_update_head(struct pt *pt)
 {
 	struct pt_buffer *buf = perf_get_aux(&pt->handle);
 	bool wrapped = buf->wrapped;
-	u64 topa_idx, base, old;
+	u64 base, old;
 
 	buf->wrapped = false;
 
@@ -887,12 +909,7 @@ static void pt_update_head(struct pt *pt)
 		return;
 	}
 
-	/* offset of the first region in this table from the beginning of buf */
-	base = buf->cur->offset + buf->output_off;
-
-	/* offset of the current output region within this table */
-	for (topa_idx = 0; topa_idx < buf->cur_idx; topa_idx++)
-		base += TOPA_ENTRY_SIZE(buf->cur, topa_idx);
+	base = pt_buffer_region_start(buf) + buf->output_off;
 
 	if (buf->snapshot) {
 		local_set(&buf->data_size, base);
@@ -1210,7 +1227,12 @@ static void pt_buffer_reset_offsets(struct pt_buffer *buf, unsigned long head)
 		cur_tp = topa_entry_to_page(te);
 		buf->cur = &cur_tp->topa;
 		buf->cur_idx = te - TOPA_ENTRY(buf->cur, 0);
-		buf->output_off = head & (pt_buffer_region_size(buf) - 1);
+		/*
+		 * Not head & (region size - 1): the region need not start at a
+		 * multiple of its size, see pt_buffer_region_start().
+		 */
+		buf->output_off = (head & ((buf->nr_pages << PAGE_SHIFT) - 1)) -
+				  pt_buffer_region_start(buf);
 	} else {
 		buf->output_off = head;
 	}
