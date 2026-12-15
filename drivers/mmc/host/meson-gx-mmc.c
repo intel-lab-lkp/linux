@@ -63,6 +63,7 @@
 
 #define SD_EMMC_DELAY1 0x4
 #define SD_EMMC_DELAY2 0x8
+#define   DELAY2_CMD_MASK GENMASK(29, 24)
 #define SD_EMMC_V3_ADJUST 0xc
 
 #define SD_EMMC_CALOUT 0x10
@@ -608,6 +609,9 @@ static void meson_mmc_set_hs400(struct meson_host *host, bool enable)
 		val &= ~INTF3_SD_INTF3;
 	writel(val, host->regs + SD_EMMC_INTF3);
 
+	val = readl(host->regs + SD_EMMC_DELAY2);
+	writel(val & ~DELAY2_CMD_MASK, host->regs + SD_EMMC_DELAY2);
+
 	val = readl(host->regs + SD_EMMC_CLOCK);
 	val &= ~(CLK_CORE_PHASE_MASK | CLK_TX_DELAY_MASK(host));
 	if (enable) {
@@ -621,25 +625,53 @@ static void meson_mmc_set_hs400(struct meson_host *host, bool enable)
 	host->hs400 = enable;
 }
 
-static int meson_mmc_execute_hs400_tuning(struct mmc_host *mmc,
-					  struct mmc_card *card)
+static int meson_mmc_hs400_cmd_test(struct mmc_card *card)
 {
-	struct meson_host *host = mmc_priv(mmc);
-	unsigned int best_start = 0, best_len = 0, start = 0, len = 0, i;
+	struct mmc_command cmd = {
+		.opcode = MMC_SEND_STATUS,
+		.arg = card->rca << 16,
+		.flags = MMC_RSP_R1 | MMC_CMD_AC,
+	};
+	int i, err;
+
+	for (i = 0; i < 16; i++) {
+		err = mmc_wait_for_cmd(card->host, &cmd, 0);
+		if (err)
+			return err;
+	}
+
+	return 0;
+}
+
+static int meson_mmc_hs400_data_test(struct mmc_card *card)
+{
 	u8 *ext_csd;
+	int err;
+
+	err = mmc_get_ext_csd(card, &ext_csd);
+	if (!err)
+		kfree(ext_csd);
+
+	return err;
+}
+
+static int meson_mmc_hs400_walk(struct meson_host *host, struct mmc_card *card,
+				unsigned int reg, u32 mask, const char *name,
+				int (*test)(struct mmc_card *card))
+{
+	unsigned int best_start = 0, best_len = 0, start = 0, len = 0, i;
+	int err = 0;
 	u32 val;
 
-	for (i = 0; i <= FIELD_MAX(INTF3_DS_SHT_M_MASK); i++) {
-		val = readl(host->regs + SD_EMMC_INTF3);
-		val &= ~INTF3_DS_SHT_M_MASK;
-		val |= FIELD_PREP(INTF3_DS_SHT_M_MASK, i);
-		writel(val, host->regs + SD_EMMC_INTF3);
+	for (i = 0; i <= mask >> __ffs(mask); i++) {
+		val = readl(host->regs + reg) & ~mask;
+		writel(val | field_prep(mask, i), host->regs + reg);
 
-		if (mmc_get_ext_csd(card, &ext_csd)) {
+		err = test(card);
+		if (err) {
 			len = 0;
 			continue;
 		}
-		kfree(ext_csd);
 
 		if (!len)
 			start = i;
@@ -651,19 +683,34 @@ static int meson_mmc_execute_hs400_tuning(struct mmc_host *mmc,
 	}
 
 	if (!best_len) {
-		dev_err(host->dev, "HS400: no data strobe shift gives good reads\n");
+		dev_err(host->dev, "HS400: no %s delay works, last error %d\n",
+			name, err);
 		return -EIO;
 	}
 
-	val = readl(host->regs + SD_EMMC_INTF3);
-	val &= ~INTF3_DS_SHT_M_MASK;
-	val |= FIELD_PREP(INTF3_DS_SHT_M_MASK, best_start + best_len / 2);
-	writel(val, host->regs + SD_EMMC_INTF3);
+	val = readl(host->regs + reg) & ~mask;
+	writel(val | field_prep(mask, best_start + best_len / 2), host->regs + reg);
 
-	dev_dbg(host->dev, "HS400 data strobe shift %u, window %u to %u\n",
+	dev_dbg(host->dev, "HS400 %s delay %u, window %u to %u\n", name,
 		best_start + best_len / 2, best_start, best_start + best_len - 1);
 
 	return 0;
+}
+
+static int meson_mmc_execute_hs400_tuning(struct mmc_host *mmc,
+					  struct mmc_card *card)
+{
+	struct meson_host *host = mmc_priv(mmc);
+	int ret;
+
+	ret = meson_mmc_hs400_walk(host, card, SD_EMMC_DELAY2, DELAY2_CMD_MASK,
+				   "CMD", meson_mmc_hs400_cmd_test);
+	if (ret)
+		return ret;
+
+	return meson_mmc_hs400_walk(host, card, SD_EMMC_INTF3,
+				    INTF3_DS_SHT_M_MASK, "strobe",
+				    meson_mmc_hs400_data_test);
 }
 
 static int meson_mmc_prepare_ios_clock(struct meson_host *host,
