@@ -823,7 +823,8 @@ static void pfn_reader_user_destroy(struct pfn_reader_user *user,
 	user->ufolios = NULL;
 }
 
-static long pin_memfd_pages(struct pfn_reader_user *user, unsigned long start,
+static long pin_memfd_pages(struct pfn_reader_user *user,
+			    struct iopt_pages *pages, unsigned long start,
 			    unsigned long npages)
 {
 	unsigned long i;
@@ -838,8 +839,8 @@ static long pin_memfd_pages(struct pfn_reader_user *user, unsigned long start,
 	 * we can compute npages pinned, and avoid looping over folios here
 	 * if upages == NULL.
 	 */
-	nfolios = memfd_pin_folios(user->file, start, end, user->ufolios,
-				   nfolios, &offset);
+	nfolios = memfd_pin_folios(user->file, pages->source_mm, start, end,
+				   user->ufolios, nfolios, &offset);
 	if (nfolios <= 0)
 		return nfolios;
 
@@ -933,7 +934,7 @@ static int pfn_reader_user_pin(struct pfn_reader_user *user,
 
 	if (user->file) {
 		start = pages->start + (start_index * PAGE_SIZE);
-		rc = pin_memfd_pages(user, start, npages);
+		rc = pin_memfd_pages(user, pages, start, npages);
 	} else if (!remote_mm) {
 		uptr = (uintptr_t)(pages->uptr + start_index * PAGE_SIZE);
 		rc = pin_user_pages_fast(uptr, npages, user->gup_flags,

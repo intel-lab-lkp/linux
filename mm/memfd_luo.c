@@ -129,8 +129,8 @@ static int memfd_luo_preserve_folios(struct file *file,
 	 * memfd_pin_folios() variant that does not allocate a page on empty
 	 * slots.
 	 */
-	nr_pinned = memfd_pin_folios(file, 0, size - 1, folios, max_folios,
-				     &offset);
+	nr_pinned = memfd_pin_folios(file, current->mm, 0, size - 1, folios,
+				     max_folios, &offset);
 	if (nr_pinned < 0) {
 		err = nr_pinned;
 		pr_err("failed to pin folios: %d\n", err);

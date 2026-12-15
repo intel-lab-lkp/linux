@@ -2353,7 +2353,7 @@ struct folio *alloc_buddy_hugetlb_folio(struct hstate *h,
 }
 
 struct folio *alloc_hugetlb_folio_reserve(struct hstate *h, int preferred_nid,
-		nodemask_t *nmask, gfp_t gfp_mask)
+		nodemask_t *nmask, gfp_t gfp_mask, struct mm_struct *mm)
 {
 	struct hugetlb_cgroup *h_cg = NULL;
 	size_t nr_pages = pages_per_huge_page(h);
@@ -2361,7 +2361,7 @@ struct folio *alloc_hugetlb_folio_reserve(struct hstate *h, int preferred_nid,
 	int idx = hstate_index(h);
 	int ret;
 
-	if (hugetlb_cgroup_charge_cgroup(idx, nr_pages, NULL, &h_cg))
+	if (hugetlb_cgroup_charge_cgroup(idx, nr_pages, mm, &h_cg))
 		return NULL;
 
 	spin_lock_irq(&hugetlb_lock);
@@ -2379,7 +2379,7 @@ struct folio *alloc_hugetlb_folio_reserve(struct hstate *h, int preferred_nid,
 
 		spin_unlock_irq(&hugetlb_lock);
 
-		ret = mem_cgroup_charge_hugetlb(folio, current->mm,
+		ret = mem_cgroup_charge_hugetlb(folio, mm,
 						gfp_mask | __GFP_RETRY_MAYFAIL);
 		if (ret == -ENOMEM) {
 			folio_put(folio);
@@ -6999,6 +6999,7 @@ next:
 long hugetlb_reserve_pages(struct inode *inode,
 		long from, long to,
 		struct vm_area_struct *vma,
+		struct mm_struct *mm,
 		vma_flags_t vma_flags)
 {
 	long chg = -1, add = -1, spool_resv, gbl_resv;
@@ -7067,7 +7068,7 @@ retry:
 
 	err = hugetlb_cgroup_charge_cgroup_rsvd(hstate_index(h),
 						chg * pages_per_huge_page(h),
-						vma ? vma->vm_mm : NULL, &h_cg);
+						mm, &h_cg);
 	if (err < 0)
 		goto out_err;
 

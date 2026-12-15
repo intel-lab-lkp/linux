@@ -72,7 +72,8 @@ static void memfd_tag_pins(struct xa_state *xas)
  * (memfd_pin_folios()) cannot find a folio in the page cache at a given
  * index in the mapping.
  */
-struct folio *memfd_alloc_folio(struct file *memfd, pgoff_t idx)
+struct folio *memfd_alloc_folio(struct file *memfd, pgoff_t idx,
+				struct mm_struct *mm)
 {
 #ifdef CONFIG_HUGETLB_PAGE
 	struct folio *folio;
@@ -118,7 +119,8 @@ struct folio *memfd_alloc_folio(struct file *memfd, pgoff_t idx)
 			goto out_unlock;
 		}
 
-		nr_resv = hugetlb_reserve_pages(inode, idx, idx + 1, NULL, EMPTY_VMA_FLAGS);
+		nr_resv = hugetlb_reserve_pages(inode, idx, idx + 1, NULL, mm,
+						EMPTY_VMA_FLAGS);
 		if (nr_resv < 0) {
 			err = nr_resv;
 			goto out_unlock;
@@ -127,7 +129,8 @@ struct folio *memfd_alloc_folio(struct file *memfd, pgoff_t idx)
 		folio = alloc_hugetlb_folio_reserve(h,
 						    numa_node_id(),
 						    NULL,
-						    gfp_mask);
+						    gfp_mask,
+						    mm);
 		if (folio) {
 			/*
 			 * Zero the folio to prevent information leaks to userspace.

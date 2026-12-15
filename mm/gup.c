@@ -3452,6 +3452,7 @@ EXPORT_SYMBOL(pin_user_pages_unlocked);
 /**
  * memfd_pin_folios() - pin folios associated with a memfd
  * @memfd:      the memfd whose folios are to be pinned
+ * @mm:         the mm to allocate and account the folios for, may be NULL
  * @start:      the first memfd offset
  * @end:        the last memfd offset (inclusive)
  * @folios:     array that receives pointers to the folios pinned
@@ -3475,8 +3476,8 @@ EXPORT_SYMBOL(pin_user_pages_unlocked);
  * as it depends on the folio sizes that cover the range [start, end].
  * If no folios were pinned, it returns -errno.
  */
-long memfd_pin_folios(struct file *memfd, loff_t start, loff_t end,
-		      struct folio **folios, unsigned int max_folios,
+long memfd_pin_folios(struct file *memfd, struct mm_struct *mm, loff_t start,
+		      loff_t end, struct folio **folios, unsigned int max_folios,
 		      pgoff_t *offset)
 {
 	unsigned int flags, nr_folios, nr_found;
@@ -3578,7 +3579,7 @@ long memfd_pin_folios(struct file *memfd, loff_t start, loff_t end,
 			folio = NULL;
 			folio_batch_release(&fbatch);
 			if (!nr_found) {
-				folio = memfd_alloc_folio(memfd, start_idx);
+				folio = memfd_alloc_folio(memfd, start_idx, mm);
 				if (IS_ERR(folio)) {
 					ret = PTR_ERR(folio);
 					if (ret != -EEXIST)

@@ -152,7 +152,7 @@ static int hugetlbfs_file_mmap(struct file *file, struct vm_area_struct *vma)
 
 	if (hugetlb_reserve_pages(inode,
 				vma->vm_pgoff >> huge_page_order(h),
-				len >> huge_page_shift(h), vma,
+				len >> huge_page_shift(h), vma, vma->vm_mm,
 				vma_flags) < 0)
 		goto out;
 
@@ -1572,7 +1572,7 @@ struct file *hugetlb_file_setup(const char *name, size_t size,
 
 	if (hugetlb_reserve_pages(inode, 0,
 			size >> huge_page_shift(hstate_inode(inode)), NULL,
-			acctflag) < 0)
+			current->mm, acctflag) < 0)
 		file = ERR_PTR(-ENOMEM);
 	else
 		file = alloc_file_pseudo(inode, mnt, name, O_RDWR,

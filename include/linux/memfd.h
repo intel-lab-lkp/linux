@@ -7,6 +7,8 @@
 
 #define MEMFD_ANON_NAME "[memfd]"
 
+struct mm_struct;
+
 static inline int memfd_check_seals_mode(unsigned int seals, umode_t old_mode,
 		umode_t new_mode)
 {
@@ -17,7 +19,8 @@ static inline int memfd_check_seals_mode(unsigned int seals, umode_t old_mode,
 
 #ifdef CONFIG_MEMFD_CREATE
 extern long memfd_fcntl(struct file *file, unsigned int cmd, unsigned int arg);
-struct folio *memfd_alloc_folio(struct file *memfd, pgoff_t idx);
+struct folio *memfd_alloc_folio(struct file *memfd, pgoff_t idx,
+				struct mm_struct *mm);
 /*
  * Check for any existing seals on mmap, return an error if access is denied due
  * to sealing, or 0 otherwise.
@@ -34,7 +37,9 @@ static inline long memfd_fcntl(struct file *f, unsigned int c, unsigned int a)
 {
 	return -EINVAL;
 }
-static inline struct folio *memfd_alloc_folio(struct file *memfd, pgoff_t idx)
+
+static inline struct folio *memfd_alloc_folio(struct file *memfd, pgoff_t idx,
+					      struct mm_struct *mm)
 {
 	return ERR_PTR(-EINVAL);
 }
