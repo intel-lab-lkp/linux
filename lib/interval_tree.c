@@ -29,21 +29,25 @@ EXPORT_SYMBOL_GPL(interval_tree_iter_next);
  * If there is a tailing hole, nodes[1] is now NULL. A hole span is between
  * nodes[0]->last and last_index.
  *
- * If the contiguous used range span to last_index, nodes[1] is set to NULL.
+ * Once the used span reaches last_index, there is no next node to report.
  */
 static void
 interval_tree_span_iter_next_gap(struct interval_tree_span_iter *state)
 {
 	struct interval_tree_node *cur = state->nodes[1];
+	unsigned long start;
 
-	state->nodes[0] = cur;
 	do {
-		if (cur->last > state->nodes[0]->last)
-			state->nodes[0] = cur;
-		cur = interval_tree_iter_next(cur, state->first_index,
-					      state->last_index);
-	} while (cur && (state->nodes[0]->last >= cur->start ||
-			 state->nodes[0]->last + 1 == cur->start));
+		state->nodes[0] = cur;
+		if (cur->last >= state->last_index) {
+			state->nodes[1] = NULL;
+			return;
+		}
+
+		/* Skip intervals that cannot extend the current span. */
+		start = cur->last + 1;
+		cur = interval_tree_iter_next(cur, start, state->last_index);
+	} while (cur && cur->start <= start);
 	state->nodes[1] = cur;
 }
 
