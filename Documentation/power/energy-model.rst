@@ -97,6 +97,52 @@ is an exponential curve) can be changed according e.g. to the workload
 or system property.
 
 
+1.1 How EAS estimates energy
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Energy Aware Scheduling (EAS) estimates the extra energy needed to run a
+task on a CPU by comparing the energy of its performance domain (PD) with
+and without the task. A placement can raise the frequency of every CPU in
+the PD, changing the cost of work already running on the other CPUs.
+
+For each estimate, EAS uses the highest CPU utilization in the PD to select
+a performance state, subject to the applicable performance limits. The EM
+scales CPU capacity linearly with frequency. Let :math:`C_{\max}` be the
+capacity returned by arch_scale_cpu_capacity() and :math:`f_{\max}` the
+highest frequency in the EM table. At frequency :math:`f`, the capacity is
+
+.. math::
+
+   C(f) = C_{\max} \frac{f}{f_{\max}}.
+
+For a CPU with utilization :math:`u_i`, the estimated fraction of time
+spent running is :math:`u_i / C(f)`. If :math:`P(f)` is the active power of
+one CPU at that frequency, its average power, ignoring idle power, is
+
+.. math::
+
+   \overline{P}_i = P(f) \frac{u_i}{C(f)}
+                  = \frac{P(f) f_{\max}}{f C_{\max}} u_i.
+
+All CPUs in the PD share the same performance state, so the cost per unit
+of utilization is common to all of them. Summing their contributions gives
+
+.. math::
+
+   \overline{P}_{\mathrm{PD}} = \frac{P(f)}{C(f)}
+                                \sum_{i \in \mathrm{PD}} u_i.
+
+The EM stores :math:`C(f)` in ``ps->performance``. By default, it computes
+``ps->cost`` as ``(10 * ps->power) / ps->performance``. Multiplying by 10
+before integer division reduces the loss of precision. An artificial EM
+can supply the cost directly through ``get_cost()``.
+
+For a domain with aggregate utilization ``sum_util``, EAS computes
+``ps->cost * sum_util``. For costs derived from power, the result is a
+scaled estimate of average power. Over a common time interval, comparing
+average power gives the same ordering as comparing energy.
+
+
 2. Core APIs
 ------------
 
@@ -190,9 +236,10 @@ pointer as an argument. It depends on the subsystem which interface it is
 going to use, but in case of CPU devices both functions return the same
 performance domain.
 
-Subsystems interested in the energy model of a CPU can retrieve it using the
-em_cpu_get() API. The energy model tables are allocated once upon creation of
-the performance domains, and kept in memory untouched.
+The EM can replace a domain's table of performance states at runtime (see
+Section 2.4). During a placement decision, EAS uses the same table for
+all estimates in a given domain (see Section 1.1). The selected state can
+differ between estimates.
 
 The energy consumed by a performance domain can be estimated using the
 em_cpu_energy() API. The estimation is performed assuming that the schedutil
