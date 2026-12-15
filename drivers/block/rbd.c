@@ -387,6 +387,7 @@ struct rbd_device {
 
 	u32			image_format;	/* Either 1 or 2 */
 	struct rbd_client	*rbd_client;
+	struct ceph_abort_ctx	*abort_ctx;
 
 	char			name[DEV_NAME_LEN]; /* blkdev name, e.g. rbd3 */
 
@@ -449,6 +450,7 @@ struct rbd_device {
 	/* sysfs related */
 	struct device		dev;
 	unsigned long		open_count;	/* protected by lock */
+	struct completion	remove_done;
 };
 
 /*
@@ -460,6 +462,7 @@ enum rbd_dev_flags {
 	RBD_DEV_FLAG_EXISTS,	/* rbd_dev_device_setup() ran */
 	RBD_DEV_FLAG_REMOVING,	/* this mapping is being removed */
 	RBD_DEV_FLAG_READONLY,  /* -o ro or snapshot */
+	RBD_DEV_FLAG_ABORTING,	/* full-force: abort all IO and state */
 };
 
 static DEFINE_MUTEX(client_mutex);	/* Serialize client creation */
@@ -1432,6 +1435,7 @@ __rbd_obj_add_osd_request(struct rbd_obj_request *obj_req,
 	list_add_tail(&req->r_private_item, &obj_req->osd_reqs);
 	req->r_callback = rbd_osd_req_callback;
 	req->r_priv = obj_req;
+	req->r_abort_ctx = ceph_abort_ctx_get(rbd_dev->abort_ctx);
 
 	/*
 	 * Data objects may be stored in a separate pool, but always in
@@ -1731,7 +1735,8 @@ static int rbd_object_map_lock(struct rbd_device *rbd_dev)
 
 again:
 	ret = ceph_cls_lock(osdc, &oid, &rbd_dev->header_oloc, RBD_LOCK_NAME,
-			    CEPH_CLS_LOCK_EXCLUSIVE, "", "", "", 0);
+			    CEPH_CLS_LOCK_EXCLUSIVE, "", "", "", 0,
+			    rbd_dev->abort_ctx);
 	if (ret != -EBUSY || broke_lock) {
 		if (ret == -EEXIST)
 			ret = 0; /* already locked by myself */
@@ -1742,7 +1747,7 @@ again:
 
 	ret = ceph_cls_lock_info(osdc, &oid, &rbd_dev->header_oloc,
 				 RBD_LOCK_NAME, &lock_type, &lock_tag,
-				 &lockers, &num_lockers);
+				 &lockers, &num_lockers, rbd_dev->abort_ctx);
 	if (ret) {
 		if (ret == -ENOENT)
 			goto again;
@@ -1760,7 +1765,7 @@ again:
 
 	ret = ceph_cls_break_lock(osdc, &oid, &rbd_dev->header_oloc,
 				  RBD_LOCK_NAME, lockers[0].id.cookie,
-				  &lockers[0].id.name);
+				  &lockers[0].id.name, rbd_dev->abort_ctx);
 	ceph_free_lockers(lockers, num_lockers);
 	if (ret) {
 		if (ret == -ENOENT)
@@ -1780,10 +1785,13 @@ static void rbd_object_map_unlock(struct rbd_device *rbd_dev)
 	CEPH_DEFINE_OID_ONSTACK(oid);
 	int ret;
 
+	if (test_bit(RBD_DEV_FLAG_ABORTING, &rbd_dev->flags))
+		return;
+
 	rbd_object_map_name(rbd_dev, CEPH_NOSNAP, &oid);
 
 	ret = ceph_cls_unlock(osdc, &oid, &rbd_dev->header_oloc, RBD_LOCK_NAME,
-			      "");
+			      "", rbd_dev->abort_ctx);
 	if (ret && ret != -ENOENT)
 		rbd_warn(rbd_dev, "failed to unlock object map: %d", ret);
 }
@@ -1841,7 +1849,7 @@ static int __rbd_object_map_load(struct rbd_device *rbd_dev)
 	rbd_object_map_name(rbd_dev, rbd_dev->spec->snap_id, &oid);
 	ret = ceph_osdc_call(osdc, &oid, &rbd_dev->header_oloc,
 			     "rbd", "object_map_load", CEPH_OSD_FLAG_READ,
-			     NULL, 0, pages, &reply_len);
+			     NULL, 0, pages, &reply_len, rbd_dev->abort_ctx);
 	if (ret)
 		goto out;
 
@@ -2074,6 +2082,7 @@ static int rbd_object_map_update(struct rbd_obj_request *obj_req, u64 snap_id,
 	list_add_tail(&req->r_private_item, &obj_req->osd_reqs);
 	req->r_callback = rbd_object_map_callback;
 	req->r_priv = obj_req;
+	req->r_abort_ctx = ceph_abort_ctx_get(rbd_dev->abort_ctx);
 
 	rbd_object_map_name(rbd_dev, snap_id, &req->r_base_oid);
 	ceph_oloc_copy(&req->r_base_oloc, &rbd_dev->header_oloc);
@@ -3468,6 +3477,9 @@ static int rbd_img_exclusive_lock(struct rbd_img_request *img_req)
 	if (!need_exclusive_lock(img_req))
 		return 1;
 
+	if (unlikely(test_bit(RBD_DEV_FLAG_ABORTING, &rbd_dev->flags)))
+		return -EIO;
+
 	if (rbd_lock_add_request(img_req))
 		return 1;
 
@@ -3686,7 +3698,7 @@ static int rbd_lock(struct rbd_device *rbd_dev)
 	format_lock_cookie(rbd_dev, cookie);
 	ret = ceph_cls_lock(osdc, &rbd_dev->header_oid, &rbd_dev->header_oloc,
 			    RBD_LOCK_NAME, CEPH_CLS_LOCK_EXCLUSIVE, cookie,
-			    RBD_LOCK_TAG, "", 0);
+			    RBD_LOCK_TAG, "", 0, rbd_dev->abort_ctx);
 	if (ret && ret != -EEXIST)
 		return ret;
 
@@ -3700,21 +3712,27 @@ static int rbd_lock(struct rbd_device *rbd_dev)
 static void rbd_unlock(struct rbd_device *rbd_dev)
 {
 	struct ceph_osd_client *osdc = &rbd_dev->rbd_client->client->osdc;
+	bool aborting = test_bit(RBD_DEV_FLAG_ABORTING, &rbd_dev->flags);
 	int ret;
 
 	WARN_ON(!__rbd_is_lock_owner(rbd_dev) ||
 		rbd_dev->lock_cookie[0] == '\0');
 
-	ret = ceph_cls_unlock(osdc, &rbd_dev->header_oid, &rbd_dev->header_oloc,
-			      RBD_LOCK_NAME, rbd_dev->lock_cookie);
-	if (ret && ret != -ENOENT)
-		rbd_warn(rbd_dev, "failed to unlock header: %d", ret);
+	if (!aborting) {
+		ret = ceph_cls_unlock(osdc, &rbd_dev->header_oid,
+				      &rbd_dev->header_oloc, RBD_LOCK_NAME,
+				      rbd_dev->lock_cookie,
+				      rbd_dev->abort_ctx);
+		if (ret && ret != -ENOENT)
+			rbd_warn(rbd_dev, "failed to unlock header: %d", ret);
+	}
 
 	/* treat errors as the image is unlocked */
 	rbd_dev->lock_state = RBD_LOCK_STATE_UNLOCKED;
 	rbd_dev->lock_cookie[0] = '\0';
 	rbd_set_owner_cid(rbd_dev, &rbd_empty_cid);
-	queue_work(rbd_dev->task_wq, &rbd_dev->released_lock_work);
+	if (!aborting)
+		queue_work(rbd_dev->task_wq, &rbd_dev->released_lock_work);
 }
 
 static int __rbd_notify_op_lock(struct rbd_device *rbd_dev,
@@ -3738,7 +3756,8 @@ static int __rbd_notify_op_lock(struct rbd_device *rbd_dev,
 
 	return ceph_osdc_notify(osdc, &rbd_dev->header_oid,
 				&rbd_dev->header_oloc, buf, buf_size,
-				RBD_NOTIFY_TIMEOUT, preply_pages, preply_len);
+				RBD_NOTIFY_TIMEOUT, preply_pages, preply_len,
+				rbd_dev->abort_ctx);
 }
 
 static void rbd_notify_op_lock(struct rbd_device *rbd_dev,
@@ -3752,6 +3771,9 @@ static void rbd_notify_acquired_lock(struct work_struct *work)
 	struct rbd_device *rbd_dev = container_of(work, struct rbd_device,
 						  acquired_lock_work);
 
+	if (test_bit(RBD_DEV_FLAG_ABORTING, &rbd_dev->flags))
+		return;
+
 	rbd_notify_op_lock(rbd_dev, RBD_NOTIFY_OP_ACQUIRED_LOCK);
 }
 
@@ -3759,6 +3781,9 @@ static void rbd_notify_released_lock(struct work_struct *work)
 {
 	struct rbd_device *rbd_dev = container_of(work, struct rbd_device,
 						  released_lock_work);
+
+	if (test_bit(RBD_DEV_FLAG_ABORTING, &rbd_dev->flags))
+		return;
 
 	rbd_notify_op_lock(rbd_dev, RBD_NOTIFY_OP_RELEASED_LOCK);
 }
@@ -3893,7 +3918,8 @@ static struct ceph_locker *get_lock_owner_info(struct rbd_device *rbd_dev)
 
 	ret = ceph_cls_lock_info(osdc, &rbd_dev->header_oid,
 				 &rbd_dev->header_oloc, RBD_LOCK_NAME,
-				 &lock_type, &lock_tag, &lockers, &num_lockers);
+				 &lock_type, &lock_tag, &lockers, &num_lockers,
+				 rbd_dev->abort_ctx);
 	if (ret) {
 		rbd_warn(rbd_dev, "failed to get header lockers: %d", ret);
 		return ERR_PTR(ret);
@@ -3956,7 +3982,7 @@ static int find_watcher(struct rbd_device *rbd_dev,
 
 	ret = ceph_osdc_list_watchers(osdc, &rbd_dev->header_oid,
 				      &rbd_dev->header_oloc, &watchers,
-				      &num_watchers);
+				      &num_watchers, rbd_dev->abort_ctx);
 	if (ret) {
 		rbd_warn(rbd_dev, "failed to get watchers: %d", ret);
 		return ret;
@@ -4038,8 +4064,9 @@ static int rbd_try_lock(struct rbd_device *rbd_dev)
 		rbd_warn(rbd_dev, "breaking header lock owned by %s%llu",
 			 ENTITY_NAME(locker->id.name));
 
-		ret = ceph_monc_blocklist_add(&client->monc,
-					      &locker->info.addr);
+		ret = ceph_monc_blocklist_add_abortable(&client->monc,
+							&locker->info.addr,
+							rbd_dev->abort_ctx);
 		if (ret) {
 			rbd_warn(rbd_dev, "failed to blocklist %s%llu: %d",
 				 ENTITY_NAME(locker->id.name), ret);
@@ -4048,7 +4075,8 @@ static int rbd_try_lock(struct rbd_device *rbd_dev)
 
 		ret = ceph_cls_break_lock(&client->osdc, &rbd_dev->header_oid,
 					  &rbd_dev->header_oloc, RBD_LOCK_NAME,
-					  locker->id.cookie, &locker->id.name);
+					  locker->id.cookie, &locker->id.name,
+					  rbd_dev->abort_ctx);
 		if (ret && ret != -ENOENT) {
 			rbd_warn(rbd_dev, "failed to break header lock: %d",
 				 ret);
@@ -4110,6 +4138,11 @@ static int rbd_try_acquire_lock(struct rbd_device *rbd_dev)
 		return 0;
 	}
 
+	if (unlikely(test_bit(RBD_DEV_FLAG_ABORTING, &rbd_dev->flags))) {
+		ret = -EIO;
+		goto out;
+	}
+
 	ret = rbd_try_lock(rbd_dev);
 	if (ret < 0) {
 		rbd_warn(rbd_dev, "failed to acquire lock: %d", ret);
@@ -4155,7 +4188,11 @@ again:
 	}
 
 	ret = rbd_request_lock(rbd_dev);
-	if (ret == -ETIMEDOUT) {
+	if (unlikely(test_bit(RBD_DEV_FLAG_ABORTING, &rbd_dev->flags))) {
+		down_write(&rbd_dev->lock_rwsem);
+		wake_lock_waiters(rbd_dev, -EIO);
+		up_write(&rbd_dev->lock_rwsem);
+	} else if (ret == -ETIMEDOUT) {
 		goto again; /* treat this as a dead client */
 	} else if (ret == -EROFS) {
 		rbd_warn(rbd_dev, "peer will not release lock");
@@ -4397,7 +4434,7 @@ static void __rbd_acknowledge_notify(struct rbd_device *rbd_dev,
 
 	ret = ceph_osdc_notify_ack(osdc, &rbd_dev->header_oid,
 				   &rbd_dev->header_oloc, notify_id, cookie,
-				   buf, buf_size);
+				   buf, buf_size, rbd_dev->abort_ctx);
 	if (ret)
 		rbd_warn(rbd_dev, "acknowledge_notify failed: %d", ret);
 }
@@ -4486,6 +4523,9 @@ static void rbd_watch_errcb(void *arg, u64 cookie, int err)
 {
 	struct rbd_device *rbd_dev = arg;
 
+	if (test_bit(RBD_DEV_FLAG_ABORTING, &rbd_dev->flags))
+		return;
+
 	rbd_warn(rbd_dev, "encountered watch error: %d", err);
 
 	down_write(&rbd_dev->lock_rwsem);
@@ -4497,7 +4537,9 @@ static void rbd_watch_errcb(void *arg, u64 cookie, int err)
 		__rbd_unregister_watch(rbd_dev);
 		rbd_dev->watch_state = RBD_WATCH_STATE_ERROR;
 
-		queue_delayed_work(rbd_dev->task_wq, &rbd_dev->watch_dwork, 0);
+		if (!test_bit(RBD_DEV_FLAG_ABORTING, &rbd_dev->flags))
+			queue_delayed_work(rbd_dev->task_wq,
+					   &rbd_dev->watch_dwork, 0);
 	}
 	mutex_unlock(&rbd_dev->watch_mutex);
 }
@@ -4515,7 +4557,7 @@ static int __rbd_register_watch(struct rbd_device *rbd_dev)
 
 	handle = ceph_osdc_watch(osdc, &rbd_dev->header_oid,
 				 &rbd_dev->header_oloc, rbd_watch_cb,
-				 rbd_watch_errcb, rbd_dev);
+				 rbd_watch_errcb, rbd_dev, rbd_dev->abort_ctx);
 	if (IS_ERR(handle))
 		return PTR_ERR(handle);
 
@@ -4534,9 +4576,13 @@ static void __rbd_unregister_watch(struct rbd_device *rbd_dev)
 	rbd_assert(rbd_dev->watch_handle);
 	dout("%s rbd_dev %p\n", __func__, rbd_dev);
 
-	ret = ceph_osdc_unwatch(osdc, rbd_dev->watch_handle);
-	if (ret)
-		rbd_warn(rbd_dev, "failed to unwatch: %d", ret);
+	if (test_bit(RBD_DEV_FLAG_ABORTING, &rbd_dev->flags)) {
+		ceph_osdc_cancel_watch(osdc, rbd_dev->watch_handle);
+	} else {
+		ret = ceph_osdc_unwatch(osdc, rbd_dev->watch_handle);
+		if (ret)
+			rbd_warn(rbd_dev, "failed to unwatch: %d", ret);
+	}
 
 	rbd_dev->watch_handle = NULL;
 }
@@ -4572,7 +4618,7 @@ static void rbd_unregister_watch(struct rbd_device *rbd_dev)
 	mutex_unlock(&rbd_dev->watch_mutex);
 
 	cancel_delayed_work_sync(&rbd_dev->watch_dwork);
-	ceph_osdc_flush_notifies(&rbd_dev->rbd_client->client->osdc);
+	ceph_osdc_wait_notifies_ctx(rbd_dev->abort_ctx);
 }
 
 /*
@@ -4591,7 +4637,7 @@ static void rbd_reacquire_lock(struct rbd_device *rbd_dev)
 	ret = ceph_cls_set_cookie(osdc, &rbd_dev->header_oid,
 				  &rbd_dev->header_oloc, RBD_LOCK_NAME,
 				  CEPH_CLS_LOCK_EXCLUSIVE, rbd_dev->lock_cookie,
-				  RBD_LOCK_TAG, cookie);
+				  RBD_LOCK_TAG, cookie, rbd_dev->abort_ctx);
 	if (ret) {
 		if (ret != -EOPNOTSUPP)
 			rbd_warn(rbd_dev, "failed to update lock cookie: %d",
@@ -4606,7 +4652,9 @@ static void rbd_reacquire_lock(struct rbd_device *rbd_dev)
 		 * a manual release and queue an acquire.
 		 */
 		__rbd_release_lock(rbd_dev);
-		queue_delayed_work(rbd_dev->task_wq, &rbd_dev->lock_dwork, 0);
+		if (!test_bit(RBD_DEV_FLAG_ABORTING, &rbd_dev->flags))
+			queue_delayed_work(rbd_dev->task_wq,
+					   &rbd_dev->lock_dwork, 0);
 	} else {
 		__rbd_lock(rbd_dev, cookie);
 		wake_lock_waiters(rbd_dev, 0);
@@ -4630,7 +4678,8 @@ static void rbd_reregister_watch(struct work_struct *work)
 	ret = __rbd_register_watch(rbd_dev);
 	if (ret) {
 		rbd_warn(rbd_dev, "failed to reregister watch: %d", ret);
-		if (ret != -EBLOCKLISTED && ret != -ENOENT) {
+		if (ret != -EBLOCKLISTED && ret != -ENOENT &&
+		    !test_bit(RBD_DEV_FLAG_ABORTING, &rbd_dev->flags)) {
 			queue_delayed_work(rbd_dev->task_wq,
 					   &rbd_dev->watch_dwork,
 					   RBD_RETRY_DELAY);
@@ -4704,7 +4753,7 @@ static int rbd_obj_method_sync(struct rbd_device *rbd_dev,
 
 	ret = ceph_osdc_call(osdc, oid, oloc, RBD_DRV_NAME, method_name,
 			     CEPH_OSD_FLAG_READ, req_page, outbound_size,
-			     &reply_page, &inbound_size);
+			     &reply_page, &inbound_size, rbd_dev->abort_ctx);
 	if (!ret) {
 		memcpy(inbound, page_address(reply_page), inbound_size);
 		ret = inbound_size;
@@ -4735,6 +4784,11 @@ static void rbd_queue_workfn(struct work_struct *work)
 	}
 
 	blk_mq_start_request(rq);
+
+	if (unlikely(test_bit(RBD_DEV_FLAG_ABORTING, &rbd_dev->flags))) {
+		result = -EIO;
+		goto err_img_request;
+	}
 
 	down_read(&rbd_dev->header_rwsem);
 	rbd_img_capture_header(img_request);
@@ -4768,6 +4822,9 @@ static blk_status_t rbd_queue_rq(struct blk_mq_hw_ctx *hctx,
 	struct rbd_device *rbd_dev = hctx->queue->queuedata;
 	struct rbd_img_request *img_req = blk_mq_rq_to_pdu(bd->rq);
 	enum obj_operation_type op_type;
+
+	if (unlikely(test_bit(RBD_DEV_FLAG_ABORTING, &rbd_dev->flags)))
+		return BLK_STS_IOERR;
 
 	switch (req_op(bd->rq)) {
 	case REQ_OP_DISCARD:
@@ -4826,6 +4883,7 @@ static int rbd_obj_read_sync(struct rbd_device *rbd_dev,
 	if (!req)
 		return -ENOMEM;
 
+	req->r_abort_ctx = ceph_abort_ctx_get(rbd_dev->abort_ctx);
 	ceph_oid_copy(&req->r_base_oid, oid);
 	ceph_oloc_copy(&req->r_base_oloc, oloc);
 	req->r_flags = CEPH_OSD_FLAG_READ;
@@ -5303,6 +5361,7 @@ static void rbd_dev_free(struct rbd_device *rbd_dev)
 	ceph_oloc_destroy(&rbd_dev->header_oloc);
 	kfree(rbd_dev->config_info);
 
+	ceph_abort_ctx_put(rbd_dev->abort_ctx);
 	rbd_put_client(rbd_dev->rbd_client);
 	rbd_spec_put(rbd_dev->spec);
 	kfree(rbd_dev->opts);
@@ -5367,6 +5426,7 @@ static struct rbd_device *__rbd_dev_create(struct rbd_spec *spec)
 	INIT_LIST_HEAD(&rbd_dev->running_list);
 	init_completion(&rbd_dev->acquire_wait);
 	init_completion(&rbd_dev->quiescing_wait);
+	init_completion(&rbd_dev->remove_done);
 
 	spin_lock_init(&rbd_dev->object_map_lock);
 
@@ -5390,6 +5450,10 @@ static struct rbd_device *rbd_dev_create(struct rbd_client *rbdc,
 	rbd_dev = __rbd_dev_create(spec);
 	if (!rbd_dev)
 		return NULL;
+
+	rbd_dev->abort_ctx = ceph_abort_ctx_alloc(GFP_KERNEL);
+	if (!rbd_dev->abort_ctx)
+		goto fail_rbd_dev;
 
 	/* get an id and fill in device name */
 	rbd_dev->dev_id = ida_alloc_max(&rbd_dev_id_ida,
@@ -5639,7 +5703,8 @@ static int __get_parent_info(struct rbd_device *rbd_dev,
 
 	ret = ceph_osdc_call(osdc, &rbd_dev->header_oid, &rbd_dev->header_oloc,
 			     "rbd", "parent_get", CEPH_OSD_FLAG_READ,
-			     req_page, sizeof(u64), &reply_page, &reply_len);
+			     req_page, sizeof(u64), &reply_page, &reply_len,
+			     rbd_dev->abort_ctx);
 	if (ret)
 		return ret == -EOPNOTSUPP ? 1 : ret;
 
@@ -5651,7 +5716,8 @@ static int __get_parent_info(struct rbd_device *rbd_dev,
 
 	ret = ceph_osdc_call(osdc, &rbd_dev->header_oid, &rbd_dev->header_oloc,
 			     "rbd", "parent_overlap_get", CEPH_OSD_FLAG_READ,
-			     req_page, sizeof(u64), &reply_page, &reply_len);
+			     req_page, sizeof(u64), &reply_page, &reply_len,
+			     rbd_dev->abort_ctx);
 	if (ret)
 		return ret;
 
@@ -5685,7 +5751,8 @@ static int __get_parent_info_legacy(struct rbd_device *rbd_dev,
 
 	ret = ceph_osdc_call(osdc, &rbd_dev->header_oid, &rbd_dev->header_oloc,
 			     "rbd", "get_parent", CEPH_OSD_FLAG_READ,
-			     req_page, sizeof(u64), &reply_page, &reply_len);
+			     req_page, sizeof(u64), &reply_page, &reply_len,
+			     rbd_dev->abort_ctx);
 	if (ret)
 		return ret;
 
@@ -6537,8 +6604,13 @@ static void rbd_dev_image_unlock(struct rbd_device *rbd_dev)
 		__rbd_release_lock(rbd_dev);
 	up_write(&rbd_dev->lock_rwsem);
 
-	flush_work(&rbd_dev->acquired_lock_work);
-	flush_work(&rbd_dev->released_lock_work);
+	if (test_bit(RBD_DEV_FLAG_ABORTING, &rbd_dev->flags)) {
+		cancel_work_sync(&rbd_dev->acquired_lock_work);
+		cancel_work_sync(&rbd_dev->released_lock_work);
+	} else {
+		flush_work(&rbd_dev->acquired_lock_work);
+		flush_work(&rbd_dev->released_lock_work);
+	}
 }
 
 /*
@@ -6742,9 +6814,11 @@ static int rbd_dev_probe_parent(struct rbd_device *rbd_dev, int depth)
 
 	/*
 	 * Images related by parent/child relationships always share
-	 * rbd_client and spec/parent_spec, so bump their refcounts.
+	 * rbd_client, abort_ctx, and spec/parent_spec, so bump their
+	 * refcounts.
 	 */
 	parent->rbd_client = __rbd_get_client(rbd_dev->rbd_client);
+	parent->abort_ctx = ceph_abort_ctx_get(rbd_dev->abort_ctx);
 	parent->spec = rbd_spec_get(rbd_dev->parent_spec);
 
 	__set_bit(RBD_DEV_FLAG_READONLY, &parent->flags);
@@ -7224,12 +7298,44 @@ static void rbd_dev_remove_parent(struct rbd_device *rbd_dev)
 	}
 }
 
+static void rbd_dev_abort(struct rbd_device *rbd_dev)
+{
+	struct ceph_client *client = rbd_dev->rbd_client->client;
+
+	dout("%s rbd_dev %p\n", __func__, rbd_dev);
+
+	set_bit(RBD_DEV_FLAG_ABORTING, &rbd_dev->flags);
+	/* Order RBD_DEV_FLAG_ABORTING before aborting requests and waiters */
+	smp_mb__after_atomic();
+
+	/*
+	 * Abort all in-flight and future OSD, linger, and MON requests
+	 * bound to this device (and its parent chain, which shares the
+	 * same abort_ctx).  This must happen before acquiring lock_rwsem
+	 * so any worker holding lock_rwsem or watch_mutex unblocks first.
+	 */
+	ceph_osdc_abort_ctx(&client->osdc, rbd_dev->abort_ctx, -EIO);
+	ceph_monc_abort_ctx(&client->monc, rbd_dev->abort_ctx, -EIO);
+
+	/*
+	 * Fail any requests currently waiting to acquire the exclusive lock.
+	 */
+	if ((rbd_dev->header.features & RBD_FEATURE_EXCLUSIVE_LOCK) &&
+	    !rbd_is_ro(rbd_dev)) {
+		down_write(&rbd_dev->lock_rwsem);
+		wake_lock_waiters(rbd_dev, -EIO);
+		up_write(&rbd_dev->lock_rwsem);
+	}
+}
+
 static ssize_t do_rbd_remove(const char *buf, size_t count)
 {
 	struct rbd_device *rbd_dev = NULL;
 	int dev_id;
-	char opt_buf[6];
+	char opt_buf[16];
 	bool force = false;
+	bool full_force = false;
+	bool already_removing = false;
 	int ret;
 
 	if (!capable(CAP_SYS_ADMIN))
@@ -7237,14 +7343,16 @@ static ssize_t do_rbd_remove(const char *buf, size_t count)
 
 	dev_id = -1;
 	opt_buf[0] = '\0';
-	sscanf(buf, "%d %5s", &dev_id, opt_buf);
-	if (dev_id < 0) {
+	if (sscanf(buf, "%d %15s", &dev_id, opt_buf) < 1 || dev_id < 0) {
 		pr_err("dev_id out of range\n");
 		return -EINVAL;
 	}
 	if (opt_buf[0] != '\0') {
 		if (!strcmp(opt_buf, "force")) {
 			force = true;
+		} else if (!strcmp(opt_buf, "full-force")) {
+			force = true;
+			full_force = true;
 		} else {
 			pr_err("bad remove option at '%s'\n", opt_buf);
 			return -EINVAL;
@@ -7261,37 +7369,48 @@ static ssize_t do_rbd_remove(const char *buf, size_t count)
 	}
 	if (!ret) {
 		spin_lock_irq(&rbd_dev->lock);
-		if (rbd_dev->open_count && !force)
+		if (rbd_dev->open_count && !force) {
 			ret = -EBUSY;
-		else if (test_and_set_bit(RBD_DEV_FLAG_REMOVING,
-					  &rbd_dev->flags))
-			ret = -EINPROGRESS;
+		} else if (test_and_set_bit(RBD_DEV_FLAG_REMOVING,
+					    &rbd_dev->flags)) {
+			if (full_force) {
+				get_device(&rbd_dev->dev);
+				already_removing = true;
+			} else {
+				ret = -EINPROGRESS;
+			}
+		}
 		spin_unlock_irq(&rbd_dev->lock);
 	}
 	spin_unlock(&rbd_dev_list_lock);
 	if (ret)
 		return ret;
 
-	if (force) {
-		/*
-		 * Prevent new IO from being queued and wait for existing
-		 * IO to complete/fail.
-		 */
-		unsigned int memflags = blk_mq_freeze_queue(rbd_dev->disk->queue);
-
-		blk_mark_disk_dead(rbd_dev->disk);
-		blk_mq_unfreeze_queue(rbd_dev->disk->queue, memflags);
+	if (already_removing) {
+		rbd_dev_abort(rbd_dev);
+		wait_for_completion(&rbd_dev->remove_done);
+		put_device(&rbd_dev->dev);
+		return count;
 	}
 
+	if (full_force)
+		rbd_dev_abort(rbd_dev);
+
+	if (force)
+		blk_mark_disk_dead(rbd_dev->disk);
+
 	del_gendisk(rbd_dev->disk);
-	spin_lock(&rbd_dev_list_lock);
-	list_del_init(&rbd_dev->node);
-	spin_unlock(&rbd_dev_list_lock);
 	device_del(&rbd_dev->dev);
 
 	rbd_dev_image_unlock(rbd_dev);
 	rbd_dev_device_release(rbd_dev);
 	rbd_dev_image_release(rbd_dev);
+
+	spin_lock(&rbd_dev_list_lock);
+	list_del_init(&rbd_dev->node);
+	spin_unlock(&rbd_dev_list_lock);
+	complete_all(&rbd_dev->remove_done);
+
 	rbd_dev_destroy(rbd_dev);
 	return count;
 }

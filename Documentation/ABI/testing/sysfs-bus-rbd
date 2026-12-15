@@ -23,16 +23,23 @@ Contact:	Sage Weil <sage@newdream.net>
 Description:
 		(WO) Remove rbd block device.
 
-		Usage: <dev-id> [force]
+		Usage: <dev-id> [force|full-force]
 
 		Example::
 
 		 $ echo 2 > /sys/bus/rbd/remove
+		 $ echo "2 full-force" > /sys/bus/rbd/remove
 
 		Optional "force" argument which when passed will wait for
 		running requests and then unmap the image. Requests sent to the
 		driver after initiating the removal will be failed. (August
 		2016, since 4.9.)
+
+		Optional "full-force" argument which implies "force" and
+		additionally aborts all in-flight I/O, exclusive lock, watch,
+		and monitor requests for the device, allowing unconditional
+		unmapping even when the cluster is permanently inaccessible
+		(discarding any dirty pages).
 
 
 What:		/sys/bus/rbd/add_single_major
