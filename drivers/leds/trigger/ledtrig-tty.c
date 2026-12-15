@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0
 
-#include <linux/completion.h>
 #include <linux/delay.h>
 #include <linux/leds.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/slab.h>
 #include <linux/tty.h>
 #include <uapi/linux/serial.h>
@@ -13,7 +13,7 @@
 struct ledtrig_tty_data {
 	struct led_classdev *led_cdev;
 	struct delayed_work dwork;
-	struct completion sysfs;
+	struct mutex mutex; /* protects ttyname and tty */
 	const char *ttyname;
 	struct tty_struct *tty;
 	int rx, tx;
@@ -41,30 +41,13 @@ enum led_trigger_tty_modes {
 	TRIGGER_TTY_RNG,
 };
 
-static int ledtrig_tty_wait_for_completion(struct device *dev)
-{
-	struct ledtrig_tty_data *trigger_data = led_trigger_get_drvdata(dev);
-	int ret;
-
-	ret = wait_for_completion_timeout(&trigger_data->sysfs,
-					  msecs_to_jiffies(LEDTRIG_TTY_INTERVAL * 20));
-	if (ret == 0)
-		return -ETIMEDOUT;
-
-	return ret;
-}
-
 static ssize_t ttyname_show(struct device *dev,
 			    struct device_attribute *attr, char *buf)
 {
 	struct ledtrig_tty_data *trigger_data = led_trigger_get_drvdata(dev);
 	ssize_t len = 0;
-	int completion;
 
-	reinit_completion(&trigger_data->sysfs);
-	completion = ledtrig_tty_wait_for_completion(dev);
-	if (completion < 0)
-		return completion;
+	guard(mutex)(&trigger_data->mutex);
 
 	if (trigger_data->ttyname)
 		len = sysfs_emit(buf, "%s\n", trigger_data->ttyname);
@@ -79,7 +62,6 @@ static ssize_t ttyname_store(struct device *dev,
 	struct ledtrig_tty_data *trigger_data = led_trigger_get_drvdata(dev);
 	char *ttyname;
 	ssize_t ret = size;
-	int completion;
 
 	if (size > 0 && buf[size - 1] == '\n')
 		size -= 1;
@@ -92,12 +74,7 @@ static ssize_t ttyname_store(struct device *dev,
 		ttyname = NULL;
 	}
 
-	reinit_completion(&trigger_data->sysfs);
-	completion = ledtrig_tty_wait_for_completion(dev);
-	if (completion < 0) {
-		kfree(ttyname);
-		return completion;
-	}
+	guard(mutex)(&trigger_data->mutex);
 
 	kfree(trigger_data->ttyname);
 	tty_kref_put(trigger_data->tty);
@@ -204,6 +181,8 @@ static void ledtrig_tty_work(struct work_struct *work)
 	int status;
 	int ret;
 
+	mutex_lock(&trigger_data->mutex);
+
 	if (!trigger_data->ttyname)
 		goto out;
 
@@ -277,6 +256,8 @@ static void ledtrig_tty_work(struct work_struct *work)
 	}
 
 out:
+	mutex_unlock(&trigger_data->mutex);
+
 	switch (state) {
 	case TTY_LED_BLINK:
 		led_blink_set_oneshot(trigger_data->led_cdev, &interval,
@@ -293,7 +274,6 @@ out:
 		break;
 	}
 
-	complete_all(&trigger_data->sysfs);
 	schedule_delayed_work(&trigger_data->dwork,
 			      msecs_to_jiffies(LEDTRIG_TTY_INTERVAL * 2));
 }
@@ -326,7 +306,7 @@ static int ledtrig_tty_activate(struct led_classdev *led_cdev)
 
 	INIT_DELAYED_WORK(&trigger_data->dwork, ledtrig_tty_work);
 	trigger_data->led_cdev = led_cdev;
-	init_completion(&trigger_data->sysfs);
+	mutex_init(&trigger_data->mutex);
 
 	schedule_delayed_work(&trigger_data->dwork, 0);
 
