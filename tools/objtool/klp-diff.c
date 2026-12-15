@@ -1990,6 +1990,62 @@ static int clone_special_sections(struct elfs *e)
  * sections provided as input to the patch module's init code for building the
  * klp_patch, klp_object and klp_func structs for the livepatch API.
  */
+/*
+ * Add a klp_func_ext.  @old_sym, the function in the original object, and
+ * @new_sym, the function in the output object, may be NULL for a stack_only
+ * one.
+ */
+static int create_klp_func(struct elfs *e, struct section *funcs_sec,
+			   struct section *str_sec, struct symbol *str_sym,
+			   unsigned int nr_funcs, struct symbol *old_sym,
+			   struct symbol *new_sym, bool stack_only)
+{
+	unsigned long offset = nr_funcs * sizeof(struct klp_func_ext);
+	unsigned long sympos = 0;
+	void *func_data;
+	s64 addend;
+
+	/* allocate klp_func_ext */
+	func_data = elf_add_data(e->out, funcs_sec, NULL, sizeof(struct klp_func_ext));
+	if (!func_data)
+		return -1;
+
+	if (old_sym) {
+		/* klp_func_ext.old_name */
+		addend = elf_add_string(e->out, str_sec, old_sym->name);
+		if (addend == -1)
+			return -1;
+
+		if (!elf_create_reloc(e->out, funcs_sec,
+				      offset + offsetof(struct klp_func_ext, old_name),
+				      str_sym, addend, R_ABS64))
+			return -1;
+
+		sympos = klp_find_sympos(e->orig, old_sym);
+		if (sympos == ULONG_MAX)
+			return -1;
+	}
+
+	/* klp_func_ext.new_func */
+	if (new_sym &&
+	    !elf_create_reloc(e->out, funcs_sec,
+			      offset + offsetof(struct klp_func_ext, new_func),
+			      new_sym, 0, R_ABS64))
+		return -1;
+
+	/* klp_func_ext.sympos */
+	BUILD_BUG_ON(sizeof(sympos) != sizeof_field(struct klp_func_ext, sympos));
+	memcpy(func_data + offsetof(struct klp_func_ext, sympos), &sympos,
+	       sizeof_field(struct klp_func_ext, sympos));
+
+	/* klp_func_ext.stack_only */
+	BUILD_BUG_ON(sizeof(stack_only) != sizeof_field(struct klp_func_ext, stack_only));
+	memcpy(func_data + offsetof(struct klp_func_ext, stack_only), &stack_only,
+	       sizeof_field(struct klp_func_ext, stack_only));
+
+	return 0;
+}
+
 static int create_klp_sections(struct elfs *e)
 {
 	size_t obj_size  = sizeof(struct klp_object_ext);
@@ -2054,42 +2110,51 @@ static int create_klp_sections(struct elfs *e)
 		return -1;
 
 	for_each_sym(e->out, sym) {
-		unsigned long offset = nr_funcs * func_size;
-		unsigned long sympos;
-		void *func_data;
+		if (!is_func_sym(sym) || is_cold_func(sym) ||
+		    !sym->clone || !sym->clone->changed)
+			continue;
+
+		if (create_klp_func(e, funcs_sec, str_sec, str_sym, nr_funcs,
+				    sym->clone->twin, sym, false))
+			return -1;
+
+		nr_funcs++;
+	}
+
+	/*
+	 * A function enters its .cold part with a jump, so while a task sleeps
+	 * in a call made from it, no return address points into the function
+	 * itself.  Add a stack_only function, so that the transition waits for
+	 * tasks in the .cold part of the original function when patching, and
+	 * in the .cold part of the new function when unpatching.
+	 */
+	for_each_sym(e->out, sym) {
+		struct symbol *patched_sym, *orig_sym, *old_cold, *new_cold;
 
 		if (!is_func_sym(sym) || is_cold_func(sym) ||
 		    !sym->clone || !sym->clone->changed)
 			continue;
 
-		/* allocate klp_func_ext */
-		func_data = elf_add_data(e->out, funcs_sec, NULL, func_size);
-		if (!func_data)
-			return -1;
+		patched_sym = sym->clone;
+		orig_sym = patched_sym->twin;
 
-		/* klp_func_ext.old_name */
-		addend = elf_add_string(e->out, str_sec, sym->clone->twin->name);
-		if (addend == -1)
-			return -1;
+		old_cold = orig_sym->cfunc != orig_sym ? orig_sym->cfunc : NULL;
 
-		if (!elf_create_reloc(e->out, funcs_sec,
-				      offset + offsetof(struct klp_func_ext, old_name),
-				      str_sym, addend, R_ABS64))
-			return -1;
+		new_cold = NULL;
+		if (patched_sym->cfunc != patched_sym) {
+			new_cold = patched_sym->cfunc->clone;
+			if (!new_cold) {
+				ERROR("%s: .cold part wasn't included", sym->name);
+				return -1;
+			}
+		}
 
-		/* klp_func_ext.new_func */
-		if (!elf_create_reloc(e->out, funcs_sec,
-				      offset + offsetof(struct klp_func_ext, new_func),
-				      sym, 0, R_ABS64))
-			return -1;
+		if (!old_cold && !new_cold)
+			continue;
 
-		/* klp_func_ext.sympos */
-		BUILD_BUG_ON(sizeof(sympos) != sizeof_field(struct klp_func_ext, sympos));
-		sympos = klp_find_sympos(e->orig, sym->clone->twin);
-		if (sympos == ULONG_MAX)
+		if (create_klp_func(e, funcs_sec, str_sec, str_sym, nr_funcs,
+				    old_cold, new_cold, true))
 			return -1;
-		memcpy(func_data + offsetof(struct klp_func_ext, sympos), &sympos,
-		       sizeof_field(struct klp_func_ext, sympos));
 
 		nr_funcs++;
 	}

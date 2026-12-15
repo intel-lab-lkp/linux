@@ -64,6 +64,7 @@ struct klp_func_ext {
 	const char *old_name;
 	void *new_func;
 	unsigned long sympos;
+	bool stack_only;
 };
 
 struct klp_object_ext {
