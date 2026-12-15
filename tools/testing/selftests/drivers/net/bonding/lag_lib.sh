@@ -140,8 +140,50 @@ create_bond()
 	ip netns exec ${CLIENT} ip addr add ${CLIENTIP}/24 dev bond0
 }
 
+test_going_back()
+{
+	local ns="$1"
+	local dev="$2"
+	[[ "$(ip -n $ns -d -j link show $dev | \
+		jq -r '.[].linkinfo.info_slave_data.mii_status')" == "GOING_BACK" ]]
+}
+
+test_honored_updelay()
+{
+	local rc
+
+	# Test A: 2 ports enslaved at the same time. After a while,
+	# one port down (eth1 already down in previous testing), then up,
+	# the updelay should be honored
+	ip netns exec ${SWITCH} ip link set eth1 up
+	sleep 1
+	# The link state from DOWN to GOING_BACK
+	test_going_back ${CLIENT} eth1
+	rc=$?
+	check_err $rc "honored updelay A: link eth1 should be GOING_BACK"
+
+	# Test B: one port enslaved, after 2s, second port enslaved (we set
+	# eth1 nomaster and then enslave), updelay should be honored.
+	ip netns exec ${CLIENT} ip link set eth1 nomaster
+	sleep 2
+	ip netns exec ${CLIENT} ip link set eth1 master bond0
+	sleep 0.5
+	test_going_back ${CLIENT} eth1
+	rc=$?
+	check_err $rc "honored updelay B.1: link eth1 should be GOING_BACK"
+
+	ip netns exec ${SWITCH} ip link set eth1 down
+	sleep 0.5
+	ip netns exec ${SWITCH} ip link set eth1 up
+	sleep 1
+	test_going_back ${CLIENT} eth1
+	rc=$?
+	check_err $rc "honored updelay B.2: link eth1 should be GOING_BACK"
+}
+
 test_bond_recovery()
 {
+	local delay="$6"
 	RET=0
 
 	create_bond $@
@@ -161,6 +203,11 @@ test_bond_recovery()
 
 	local rc=$?
 	check_err $rc "Bond failed to recover"
-	log_test "$1 ($2) bond recovery"
+
+	if [ "$delay" -gt 2000 ]; then
+		test_honored_updelay
+	fi
+
+	log_test "$1 ($2) bond recovery updelay $delay"
 	lag_reset_network
 }

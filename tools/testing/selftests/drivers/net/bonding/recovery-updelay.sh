@@ -18,13 +18,11 @@
 #  +-------------+       +-----------+
 #     172.20.2.1           172.20.2.2
 
-
-REQUIRE_MZ=no
-REQUIRE_JQ=no
-NUM_NETIFS=0
 lib_dir=$(dirname "$0")
-source "$lib_dir"/../../../net/forwarding/lib.sh
+source "$lib_dir"/../../../net/lib.sh
 source "$lib_dir"/lag_lib.sh
+
+require_command jq
 
 cleanup()
 {
