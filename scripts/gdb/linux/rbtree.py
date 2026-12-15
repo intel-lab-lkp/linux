@@ -63,11 +63,17 @@ def rb_empty_node(node):
     return node['__rb_parent_color'] == node.address
 
 
-def rb_next(node):
+def __rb_node(node):
     if node.type == rb_node_type.get_type():
         node = node.address.cast(rb_node_type.get_type().pointer())
     elif node.type != rb_node_type.get_type().pointer():
         raise gdb.GdbError("Must be struct rb_node not {}".format(node.type))
+
+    return node
+
+
+def rb_next(node):
+    node = __rb_node(node)
 
     if rb_empty_node(node):
         return None
@@ -87,10 +93,7 @@ def rb_next(node):
 
 
 def rb_prev(node):
-    if node.type == rb_node_type.get_type():
-        node = node.address.cast(rb_node_type.get_type().pointer())
-    elif node.type != rb_node_type.get_type().pointer():
-        raise gdb.GdbError("Must be struct rb_node not {}".format(node.type))
+    node = __rb_node(node)
 
     if rb_empty_node(node):
         return None
