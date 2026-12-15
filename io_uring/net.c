@@ -858,8 +858,7 @@ int io_recvmsg_prep(struct io_kiocb *req, const struct io_uring_sqe *sqe)
 }
 
 /* bits to clear in old and inherit in new cflags on bundle retry */
-#define CQE_F_MASK	(IORING_CQE_F_SOCK_NONEMPTY|IORING_CQE_F_MORE|\
-			 IORING_CQE_F_BUF_MORE)
+#define CQE_F_MASK	(IORING_CQE_F_SOCK_NONEMPTY | IORING_CQE_F_MORE)
 
 /*
  * Finishes io_recv and io_recvmsg.
@@ -898,8 +897,13 @@ static inline bool io_recv_finish(struct io_kiocb *req,
 		size_t this_ret = sel->val - sr->done_io;
 
 		cflags |= io_put_kbufs(req, consumed, sel->buf_list, io_bundle_nbufs(kmsg, consumed));
-		if (sr->flags & IORING_RECV_RETRY)
-			cflags = req->cqe.flags | (cflags & CQE_F_MASK);
+		if (sr->flags & IORING_RECV_RETRY) {
+			if (consumed > 0)
+				cflags = (req->cqe.flags & ~IORING_CQE_F_BUF_MORE) |
+					 (cflags & (CQE_F_MASK | IORING_CQE_F_BUF_MORE));
+			else
+				cflags = req->cqe.flags | (cflags & CQE_F_MASK);
+		}
 		if (sr->mshot_len && sel->val >= sr->mshot_len)
 			sr->flags |= IORING_RECV_MSHOT_CAP;
 		/* bundle with no more immediate buffers, we're done */
@@ -907,9 +911,12 @@ static inline bool io_recv_finish(struct io_kiocb *req,
 			goto finish;
 		/*
 		 * If more is available AND it was a full transfer, retry and
-		 * append to this one
+		 * append to this one. Only do so while the ring buffer list is
+		 * still held under the current uring_lock; after a partial
+		 * retry or unlocked selection, a new selection may not be
+		 * contiguous.
 		 */
-		if (!(sr->flags & IORING_RECV_NO_RETRY) &&
+		if (sel->buf_list && !(sr->flags & IORING_RECV_NO_RETRY) &&
 		    kmsg->msg.msg_inq > 1 && this_ret > 0 &&
 		    !iov_iter_count(&kmsg->msg.msg_iter)) {
 			req->cqe.flags = cflags & ~CQE_F_MASK;
@@ -1284,8 +1291,14 @@ retry_multishot:
 	ret = sock_recvmsg(sock, &kmsg->msg, flags);
 	if (ret < min_ret) {
 		if (ret == -EAGAIN && force_nonblock) {
-			io_kbuf_recycle(req, sel.buf_list, issue_flags);
-			return IOU_RETRY;
+			if (!io_kbuf_recycle(req, sel.buf_list, issue_flags) ||
+			    !(sr->flags & IORING_RECV_RETRY))
+				return IOU_RETRY;
+			kmsg->msg.msg_inq = 0;
+			mshot_finished = false;
+			consumed = 0;
+			sel.val = sr->done_io;
+			goto finish;
 		}
 		if (ret > 0 && io_net_retry(sock, flags) &&
 		    io_net_kbuf_can_retry(req, sel.buf_list, kmsg)) {
@@ -1322,6 +1335,7 @@ out_free:
 		io_kbuf_recycle(req, sel.buf_list, issue_flags);
 
 	sel.val = ret;
+finish:
 	if (!io_recv_finish(req, kmsg, &sel, mshot_finished, issue_flags, consumed))
 		goto retry_multishot;
 
