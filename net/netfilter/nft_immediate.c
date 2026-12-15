@@ -177,7 +177,8 @@ static void nft_immediate_deactivate(const struct nft_ctx *ctx,
 		}
 	}
 
-	if (phase == NFT_TRANS_COMMIT)
+	if (phase == NFT_TRANS_COMMIT ||
+	    phase == NFT_TRANS_PREPARE_ERROR)
 		return;
 
 	return nft_data_release(&priv->data, nft_dreg_to_type(priv->dreg));
