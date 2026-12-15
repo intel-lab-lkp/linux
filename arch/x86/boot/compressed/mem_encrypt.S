@@ -164,16 +164,24 @@ SYM_CODE_START_LOCAL(startup32_vc_handler)
 
 	iret
 .Lfail:
+	/*
+	 * GHCB_MSR_TERM_REQ | SEV_TERM_SET_LINUX << GHCB_MSR_TERM_REASON_SET_POS
+	 * | GHCB_TERM_VC_FAIL << GHCB_MSR_TERM_REASON_POS. Spelled out because
+	 * asm/sev-common.h is not assembly-safe.
+	 */
+	movl    $0xe1100, %eax
+
+.Lterminate:
 	/* Send terminate request to Hypervisor */
-	movl    $0x100, %eax
 	xorl    %edx, %edx
 	movl    $MSR_AMD64_SEV_ES_GHCB, %ecx
 	wrmsr
 	rep; vmmcall
 
 	/* If request fails, go to hlt loop */
+.Lhlt:
 	hlt
-	jmp .Lfail
+	jmp .Lhlt
 SYM_CODE_END(startup32_vc_handler)
 
 /*
