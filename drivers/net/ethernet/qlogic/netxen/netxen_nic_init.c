@@ -28,7 +28,7 @@ static unsigned int crb_addr_xform[NETXEN_MAX_CRB_XFORM];
 
 #define NETXEN_NIC_XDMA_RESET 0x8000ff
 
-static void
+static int
 netxen_post_rx_buffers_locked(struct netxen_adapter *adapter,
 			      struct nx_host_rds_ring *rds_ring);
 static void
@@ -1646,8 +1646,6 @@ netxen_process_rcv_ring(struct nx_host_sds_ring *sds_ring, int max)
 {
 	struct netxen_adapter *adapter = sds_ring->adapter;
 
-	struct list_head *cur;
-
 	struct status_desc *desc;
 	struct netxen_rx_buffer *rxbuf;
 
@@ -1709,11 +1707,9 @@ skip:
 			&adapter->recv_ctx.rds_rings[ring];
 
 		if (!list_empty(&sds_ring->free_list[ring])) {
-			list_for_each(cur, &sds_ring->free_list[ring]) {
-				rxbuf = list_entry(cur,
-						struct netxen_rx_buffer, list);
+			list_for_each_entry(rxbuf, &sds_ring->free_list[ring],
+					    list)
 				netxen_alloc_rx_skb(adapter, rds_ring, rxbuf);
-			}
 			spin_lock(&rds_ring->lock);
 			netxen_merge_rx_buffers(&sds_ring->free_list[ring],
 						&rds_ring->free_list);
@@ -1805,65 +1801,7 @@ int netxen_process_cmd_ring(struct netxen_adapter *adapter)
 	return done;
 }
 
-void
-netxen_post_rx_buffers(struct netxen_adapter *adapter, u32 ringid,
-	struct nx_host_rds_ring *rds_ring)
-{
-	struct rcv_desc *pdesc;
-	struct netxen_rx_buffer *buffer;
-	int producer, count = 0;
-	netxen_ctx_msg msg = 0;
-	struct list_head *head;
-
-	producer = rds_ring->producer;
-
-	head = &rds_ring->free_list;
-	while (!list_empty(head)) {
-
-		buffer = list_entry(head->next, struct netxen_rx_buffer, list);
-
-		if (!buffer->skb) {
-			if (netxen_alloc_rx_skb(adapter, rds_ring, buffer))
-				break;
-		}
-
-		count++;
-		list_del(&buffer->list);
-
-		/* make a rcv descriptor  */
-		pdesc = &rds_ring->desc_head[producer];
-		pdesc->addr_buffer = cpu_to_le64(buffer->dma);
-		pdesc->reference_handle = cpu_to_le16(buffer->ref_handle);
-		pdesc->buffer_length = cpu_to_le32(rds_ring->dma_size);
-
-		producer = get_next_index(producer, rds_ring->num_desc);
-	}
-
-	if (count) {
-		rds_ring->producer = producer;
-		NXWRIO(adapter, rds_ring->crb_rcv_producer,
-				(producer-1) & (rds_ring->num_desc-1));
-
-		if (NX_IS_REVISION_P2(adapter->ahw.revision_id)) {
-			/*
-			 * Write a doorbell msg to tell phanmon of change in
-			 * receive ring producer
-			 * Only for firmware version < 4.0.0
-			 */
-			netxen_set_msg_peg_id(msg, NETXEN_RCV_PEG_DB_ID);
-			netxen_set_msg_privid(msg);
-			netxen_set_msg_count(msg,
-					     ((producer - 1) &
-					      (rds_ring->num_desc - 1)));
-			netxen_set_msg_ctxid(msg, adapter->portnum);
-			netxen_set_msg_opcode(msg, NETXEN_RCV_PRODUCER(ringid));
-			NXWRIO(adapter, DB_NORMALIZE(adapter,
-					NETXEN_RCV_PRODUCER_OFFSET), msg);
-		}
-	}
-}
-
-static void
+static int
 netxen_post_rx_buffers_locked(struct netxen_adapter *adapter,
 			      struct nx_host_rds_ring *rds_ring)
 {
@@ -1871,35 +1809,69 @@ netxen_post_rx_buffers_locked(struct netxen_adapter *adapter,
 	struct netxen_rx_buffer *buffer;
 	int producer, count = 0;
 	struct list_head *head;
+	__le32 dma_size;
+	u32 mask;
 
 	producer = rds_ring->producer;
-
 	head = &rds_ring->free_list;
-	while (!list_empty(head)) {
+	dma_size = cpu_to_le32(rds_ring->dma_size);
+	mask = rds_ring->num_desc - 1;
 
-		buffer = list_entry(head->next, struct netxen_rx_buffer, list);
-
+	list_for_each_entry(buffer, head, list) {
 		if (!buffer->skb) {
 			if (netxen_alloc_rx_skb(adapter, rds_ring, buffer))
 				break;
 		}
 
 		count++;
-		list_del(&buffer->list);
 
 		/* make a rcv descriptor  */
 		pdesc = &rds_ring->desc_head[producer];
 		pdesc->reference_handle = cpu_to_le16(buffer->ref_handle);
-		pdesc->buffer_length = cpu_to_le32(rds_ring->dma_size);
+		pdesc->buffer_length = dma_size;
 		pdesc->addr_buffer = cpu_to_le64(buffer->dma);
 
-		producer = get_next_index(producer, rds_ring->num_desc);
+		producer = (producer + 1) & mask;
 	}
 
 	if (count) {
+		if (list_entry_is_head(buffer, head, list)) {
+			INIT_LIST_HEAD(head);
+		} else {
+			LIST_HEAD(done);
+
+			list_cut_before(&done, head, &buffer->list);
+		}
 		rds_ring->producer = producer;
 		NXWRIO(adapter, rds_ring->crb_rcv_producer,
-				(producer - 1) & (rds_ring->num_desc - 1));
+		       (producer - 1) & mask);
+	}
+
+	return count;
+}
+
+void
+netxen_post_rx_buffers(struct netxen_adapter *adapter, u32 ringid,
+		       struct nx_host_rds_ring *rds_ring)
+{
+	netxen_ctx_msg msg = 0;
+
+	if (netxen_post_rx_buffers_locked(adapter, rds_ring) &&
+	    NX_IS_REVISION_P2(adapter->ahw.revision_id)) {
+		u32 last_prod = (rds_ring->producer - 1) &
+				(rds_ring->num_desc - 1);
+		/*
+		 * Write a doorbell msg to tell phanmon of change in
+		 * receive ring producer
+		 * Only for firmware version < 4.0.0
+		 */
+		netxen_set_msg_peg_id(msg, NETXEN_RCV_PEG_DB_ID);
+		netxen_set_msg_privid(msg);
+		netxen_set_msg_count(msg, last_prod);
+		netxen_set_msg_ctxid(msg, adapter->portnum);
+		netxen_set_msg_opcode(msg, NETXEN_RCV_PRODUCER(ringid));
+		NXWRIO(adapter,
+		       DB_NORMALIZE(adapter, NETXEN_RCV_PRODUCER_OFFSET), msg);
 	}
 }
 
