@@ -734,8 +734,8 @@ static struct symbol *find_twin_suffixed(struct elf *elf, struct symbol *sym1)
 	if (!patched_suffix)
 		return NULL;
 
-	if (snprintf_check(name, SYM_NAME_LEN, "%s%s",
-			   sym1->demangled_name, patched_suffix))
+	if (snprintf_check(name, SYM_NAME_LEN, "%.*s%s",
+			   (int)(suffix - sym1->name), sym1->name, patched_suffix))
 		return NULL;
 
 	for_each_sym_by_name(elf, name, sym2) {

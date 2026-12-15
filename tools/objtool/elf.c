@@ -26,11 +26,20 @@
 #include <objtool/klp.h>
 #include <objtool/warn.h>
 
-static ssize_t demangled_name_len(const char *name);
+static ssize_t demangled_name_len(const char *name, const char **tail);
 
 u32 str_hash_demangled(const char *str)
 {
-	return jhash(str, demangled_name_len(str), 0);
+	char buf[SYM_NAME_LEN];
+	const char *tail;
+	ssize_t len;
+
+	len = demangled_name_len(str, &tail);
+	if (!strlen(tail))
+		return jhash(str, len, 0);
+
+	snprintf(buf, sizeof(buf), "%.*s%s", (int)len, str, tail);
+	return jhash(buf, strlen(buf), 0);
 }
 
 #define elf_hash_add(name, node, key)					\
@@ -443,17 +452,23 @@ static int read_sections(struct elf *elf)
 }
 
 /*
- * Returns desired length of the demangled name.
+ * Returns desired length of the demangled name, and in @tail what follows
+ * a .llvm.<hash> suffix, which the demangled name keeps.
  * If name doesn't need demangling, return strlen(name).
  */
-static ssize_t demangled_name_len(const char *name)
+static ssize_t demangled_name_len(const char *name, const char **tail)
 {
 	ssize_t idx;
 	const char *p;
 
+	*tail = "";
+
 	p = strstr(name, ".llvm.");
-	if (p)
+	if (p) {
+		*tail = p + strlen(".llvm.");
+		*tail += strspn(*tail, "0123456789");
 		return p - name;
+	}
 
 	if (!strstarts(name, "__UNIQUE_ID_") && !strchr(name, '.'))
 		return strlen(name);
@@ -483,23 +498,24 @@ static ssize_t demangled_name_len(const char *name)
  * to remove both trailing numbers, also remove trailing '_'.
  *
  * For symbols with llvm suffix, i.e., foo.llvm.<hash>, remove the
- * .llvm.<hash> part.
+ * .llvm.<hash> part.  Keep what follows it: the cold subfunction
+ * foo.llvm.<hash>.cold demangles to foo.cold, not to its parent's name.
  */
 static const char *demangle_name(struct symbol *sym)
 {
+	const char *tail;
 	char *str;
 	ssize_t len;
 
 	if (!is_func_sym(sym) && !is_object_sym(sym))
 		return sym->name;
 
-	len = demangled_name_len(sym->name);
+	len = demangled_name_len(sym->name, &tail);
 	if (len == strlen(sym->name))
 		return sym->name;
 
-	str = strndup(sym->name, len);
-	if (!str) {
-		ERROR_GLIBC("strdup");
+	if (asprintf(&str, "%.*s%s", (int)len, sym->name, tail) < 0) {
+		ERROR_GLIBC("asprintf");
 		return NULL;
 	}
 
