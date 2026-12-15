@@ -56,3 +56,100 @@ Description:	Bitmask of the wrapping features indicating the wrapping
 		algorithms that are supported for the H_PKS_WRAP_OBJECT requests
 		, represented as a 8 byte hexadecimal ASCII string. Consult the
 		hypervisor documentation for what these flags mean.
+
+What:		/sys/firmware/plpks/wrapkey
+Date:		November 2026
+Contact:	Srish Srinivasan <ssrish@linux.ibm.com>
+Description:	This directory provides an interface for creating and managing
+		user-created PKWM wrapping keys.
+
+		The directory is present only when CONFIG_PLPKS_WRAPKEY_SYSFS is
+		enabled and the system supports the H_PKS_{UN}REVOKE_OBJECT
+		interfaces.
+
+		Wrapping key labels may contain only alphanumeric characters.
+		The wrapping keys themselves are stored as confidential PLPKS
+		objects and are not exposed to userspace. Only the labels and
+		states of user-created wrapping keys are exposed for
+		identification and management.
+
+		Each user-created wrapping key is represented by a directory
+		under keys/, named after the key label. User-created wrapping
+		keys can be enumerated by listing the keys/ directory.
+
+		The label "default-wrapping-key" is reserved for the default
+		wrapping key and cannot be used for a user-created wrapping key.
+		The default wrapping key cannot be deleted, revoked, or
+		unrevoked through this interface and is not listed under keys/.
+
+What:		/sys/firmware/plpks/wrapkey/create
+Date:		November 2026
+Contact:	Srish Srinivasan <ssrish@linux.ibm.com>
+Description:	(WO) Create a wrapping key with the specified label, except
+		"default-wrapping-key", which is reserved for the default
+		wrapping key.
+
+		On success, the keys/<label> directory is created and the
+		initial state of the wrapping key is "active".
+
+		For example, to create a wrapping key labelled "wk1":
+
+			echo -n wk1 > /sys/firmware/plpks/wrapkey/create
+
+		or:
+
+			printf '%s' 'wk1' > /sys/firmware/plpks/wrapkey/create
+
+What:		/sys/firmware/plpks/wrapkey/delete
+Date:		November 2026
+Contact:	Srish Srinivasan <ssrish@linux.ibm.com>
+Description:	(WO) Delete a revoked wrapping key identified by the specified
+		label. A wrapping key must be revoked before it can be deleted.
+		The default wrapping key, named "default-wrapping-key", cannot
+		be deleted.
+
+		On success, the directory keys/<label> is removed.
+
+		For example, to delete a revoked wrapping key labelled "wk1":
+
+			echo -n wk1 > /sys/firmware/plpks/wrapkey/delete
+
+		or:
+
+			printf '%s' 'wk1' > /sys/firmware/plpks/wrapkey/delete
+
+What:		/sys/firmware/plpks/wrapkey/keys
+Date:		November 2026
+Contact:	Srish Srinivasan <ssrish@linux.ibm.com>
+Description:	This directory contains one subdirectory for each user-created
+		wrapping key, named after the label of the wrapping key. The
+		wrapping keys can be enumerated by listing this directory. The
+		default wrapping key, named "default-wrapping-key", is not
+		listed.
+
+		For example:
+
+			ls /sys/firmware/plpks/wrapkey/keys
+
+What:		/sys/firmware/plpks/wrapkey/keys/<label>/state
+Date:		November 2026
+Contact:	Srish Srinivasan <ssrish@linux.ibm.com>
+Description:	(RW) Read or change the state of the wrapping key identified by
+		<label>.
+
+		Reading the attribute returns one of the following values:
+
+			active
+			revoked
+
+		A revoked wrapping key cannot be used for seal or unseal
+		operations until it is unrevoked.
+
+		Write "revoked" to revoke the wrapping key. Write "active" to
+		unrevoke a revoked wrapping key.
+
+		For example, to revoke and then unrevoke a wrapping key
+		labelled "wk1":
+
+			echo revoked > /sys/firmware/plpks/wrapkey/keys/wk1/state
+			echo active > /sys/firmware/plpks/wrapkey/keys/wk1/state
