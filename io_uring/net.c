@@ -1803,6 +1803,21 @@ void io_connect_bpf_populate(struct io_uring_bpf_ctx *bctx, struct io_kiocb *req
 	io_populate_sockaddr_bpf_ctx(&bctx->connect, ss, conn->addr_len);
 }
 
+void io_sendmsg_bpf_populate(struct io_uring_bpf_ctx *bctx, struct io_kiocb *req)
+{
+	struct io_async_msghdr *iomsg = req->async_data;
+
+	/*
+	 * No msg_name means the destination is whatever the socket is
+	 * already connected to, which is not part of this request.
+	 */
+	if (!iomsg->msg.msg_name)
+		return;
+
+	io_populate_sockaddr_bpf_ctx(&bctx->sendmsg, &iomsg->addr,
+				     iomsg->msg.msg_namelen);
+}
+
 int io_socket_prep(struct io_kiocb *req, const struct io_uring_sqe *sqe)
 {
 	struct io_socket *sock = io_kiocb_to_cmd(req, struct io_socket);

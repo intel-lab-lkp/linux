@@ -48,6 +48,12 @@ struct io_uring_bpf_ctx {
 		} open;
 		/* CONNECT destination address */
 		struct io_uring_bpf_sockaddr connect;
+		/*
+		 * SENDMSG/SENDMSG_ZC destination address. If no msg_name was
+		 * supplied, the context is zeroed and the destination is the
+		 * socket's already connected peer.
+		 */
+		struct io_uring_bpf_sockaddr sendmsg;
 	};
 };
 
