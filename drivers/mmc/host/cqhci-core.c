@@ -399,6 +399,49 @@ static void cqhci_off(struct mmc_host *mmc)
 	mmc->cqe_on = false;
 }
 
+#define CQHCI_PANIC_OFF_TRIES 1000
+
+/*
+ * Switch the CQE off in panic context, see cqhci_off(). It takes no lock and
+ * reads no time, as a stopped CPU may hold the lock or be updating the
+ * timekeeper. A host driver that has more to do than its host controller
+ * library does it in the optional ->panic_disable().
+ */
+static int cqhci_panic_off(struct mmc_host *mmc)
+{
+	struct cqhci_host *cq_host = mmc->cqe_private;
+	int i;
+
+	if (!cq_host->enabled || !mmc->cqe_on)
+		return 0;
+
+	/* Tasks that are still queued have to be discarded in the card */
+	mmc->panic_cqe_tasks = cq_host->qcnt > 0;
+
+	if (cq_host->ops->panic_disable)
+		cq_host->ops->panic_disable(mmc);
+
+	/* A CQE that is in recovery has been halted already */
+	if (!cq_host->recovery_halt) {
+		cqhci_writel(cq_host, CQHCI_HALT, CQHCI_CTL);
+
+		for (i = 0; i < CQHCI_PANIC_OFF_TRIES; i++) {
+			if (cqhci_read_ctl(cq_host) & CQHCI_HALT)
+				break;
+			udelay(1);
+		}
+		if (i == CQHCI_PANIC_OFF_TRIES)
+			return -EBUSY;
+	}
+
+	if (cq_host->ops->post_disable)
+		cq_host->ops->post_disable(mmc);
+
+	mmc->cqe_on = false;
+
+	return 0;
+}
+
 static void cqhci_disable(struct mmc_host *mmc)
 {
 	struct cqhci_host *cq_host = mmc->cqe_private;
@@ -1128,6 +1171,7 @@ static const struct mmc_cqe_ops cqhci_cqe_ops = {
 	.cqe_request = cqhci_request,
 	.cqe_post_req = cqhci_post_req,
 	.cqe_off = cqhci_off,
+	.cqe_panic_off = cqhci_panic_off,
 	.cqe_wait_for_idle = cqhci_wait_for_idle,
 	.cqe_timeout = cqhci_timeout,
 	.cqe_recovery_start = cqhci_recovery_start,

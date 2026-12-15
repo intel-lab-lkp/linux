@@ -290,6 +290,12 @@ struct cqhci_host_ops {
 				 u64 *data);
 	void (*pre_enable)(struct mmc_host *mmc);
 	void (*post_disable)(struct mmc_host *mmc);
+	/*
+	 * Optional, like ->disable() for work that is specific to the host
+	 * driver, in panic context: must take no lock, as a stopped CPU may
+	 * hold it.
+	 */
+	void (*panic_disable)(struct mmc_host *mmc);
 	void (*set_tran_desc)(struct cqhci_host *cq_host, u8 **desc,
 			      dma_addr_t addr, int len, bool end, bool dma64);
 #ifdef CONFIG_MMC_CRYPTO
