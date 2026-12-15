@@ -78,7 +78,7 @@ struct dw8250_data {
 
 	unsigned int		skip_autocfg:1;
 	unsigned int		uart_16550_compatible:1;
-	unsigned int		in_idle:1;
+	unsigned int		skip_lcr_retry:1;
 
 	u8			no_int_count;
 };
@@ -112,13 +112,12 @@ static void dw8250_idle_exit(struct uart_port *p)
 	if (up->capabilities & UART_CAP_FIFO)
 		serial_port_out(p, UART_FCR, up->fcr);
 	serial_port_out(p, UART_MCR, up->mcr);
-	serial_port_out(p, UART_IER, up->ier);
 
 	/* DMA Rx is restarted by IRQ handler as needed. */
 	if (up->dma)
 		serial8250_tx_dma_resume(up);
 
-	d->in_idle = 0;
+	d->skip_lcr_retry = 0;
 }
 
 /*
@@ -126,25 +125,34 @@ static void dw8250_idle_exit(struct uart_port *p)
  * !uart_16550_compatible, the writes to LCR, DLL, and DLH fail while
  * BUSY is asserted.
  *
- * Context: port's lock must be held
+ * Context: port lock held or console owned for atomic console restore
  */
 static int dw8250_idle_enter(struct uart_port *p)
 {
 	struct dw8250_data *d = to_dw8250_data(p->private_data);
 	unsigned int usr_reg = d->pdata ? d->pdata->usr_reg : DW_UART_USR;
 	struct uart_8250_port *up = up_to_u8250p(p);
+	unsigned int ier = 0;
 	int retries;
 	u32 lsr;
-
-	lockdep_assert_held_once(&p->lock);
 
 	if (d->uart_16550_compatible)
 		return 0;
 
-	d->in_idle = 1;
+	/* Atomic console restore relies on console ownership instead. */
+	if (!uart_console(p))
+		lockdep_assert_held_once(&p->lock);
 
-	/* Prevent triggering interrupt from RBR filling */
-	serial_port_out(p, UART_IER, 0);
+	d->skip_lcr_retry = 1;
+
+	/*
+	 * Mask interrupts while draining the UART. The console may have
+	 * masked them already, and with DLAB set this offset selects DLH.
+	 */
+	if (!(serial_port_in(p, UART_LCR) & UART_LCR_DLAB)) {
+		ier = serial_port_in(p, UART_IER);
+		serial_port_out(p, UART_IER, 0);
+	}
 
 	if (up->dma) {
 		serial8250_rx_dma_flush(up);
@@ -178,6 +186,10 @@ static int dw8250_idle_enter(struct uart_port *p)
 		up->lsr_saved_flags = 0;
 	}
 
+	/* Restore the live mask in loopback, before changing register banks. */
+	if (ier)
+		serial_port_out(p, UART_IER, ier);
+
 	/* Now guaranteed to have BUSY deasserted? Just sanity check */
 	if (serial_port_in(p, usr_reg) & DW_UART_USR_BUSY) {
 		dw8250_idle_exit(p);
@@ -187,40 +199,61 @@ static int dw8250_idle_enter(struct uart_port *p)
 	return 0;
 }
 
+static bool dw8250_set_dlab(struct uart_port *p)
+{
+	struct uart_8250_port *up = up_to_u8250p(p);
+
+	serial_port_out(p, UART_LCR, up->lcr | UART_LCR_DLAB);
+	return serial_port_in(p, UART_LCR) & UART_LCR_DLAB;
+}
+
+static void dw8250_write_divisor(struct uart_port *p, unsigned int quot, unsigned int quot_frac)
+{
+	struct uart_8250_port *up = up_to_u8250p(p);
+
+	dw8250_set_divisor_dlf(p, quot_frac);
+	serial_dl_write(up, quot);
+}
+
 static void dw8250_set_divisor(struct uart_port *p, unsigned int baud,
 			       unsigned int quot, unsigned int quot_frac)
 {
-	struct uart_8250_port *up = up_to_u8250p(p);
-	int ret;
-
-	ret = dw8250_idle_enter(p);
-	if (ret < 0)
+	if (dw8250_idle_enter(p) < 0)
 		return;
 
-	serial_port_out(p, UART_LCR, up->lcr | UART_LCR_DLAB);
-	if (!(serial_port_in(p, UART_LCR) & UART_LCR_DLAB))
-		goto idle_failed;
-
-	serial_dl_write(up, quot);
-	serial_port_out(p, UART_LCR, up->lcr);
-
-idle_failed:
+	if (dw8250_set_dlab(p)) {
+		dw8250_write_divisor(p, quot, quot_frac);
+		serial_port_out(p, UART_LCR, up_to_u8250p(p)->lcr);
+	}
 	dw8250_idle_exit(p);
 }
 
-/*
- * This function is being called as part of the uart_port::serial_out()
- * routine. Hence, special care must be taken when serial_port_out() or
- * serial_out() against the modified registers here, i.e. LCR (d->in_idle is
- * used to break recursion loop).
- */
+static void dw8250_try_set_divisor(struct uart_port *p, unsigned int baud,
+				   unsigned int quot, unsigned int quot_frac)
+{
+	struct dw8250_data *d = to_dw8250_data(p->private_data);
+	bool latched;
+
+	/* Retry the whole update in loopback if the UART rejects DLAB. */
+	d->skip_lcr_retry = 1;
+	latched = dw8250_set_dlab(p);
+	d->skip_lcr_retry = 0;
+
+	/* On success the caller restores LCR, as for the dwlib setter. */
+	if (latched)
+		dw8250_write_divisor(p, quot, quot_frac);
+	else
+		dw8250_set_divisor(p, baud, quot, quot_frac);
+}
+
+/* Called from serial_out(). Do not recurse when retrying an LCR write. */
 static void dw8250_check_lcr(struct uart_port *p, unsigned int offset, u32 value)
 {
 	struct dw8250_data *d = to_dw8250_data(p->private_data);
 	u32 lcr;
 	int ret;
 
-	if (offset != UART_LCR || d->uart_16550_compatible)
+	if (offset != UART_LCR || d->uart_16550_compatible || d->skip_lcr_retry)
 		return;
 
 	lcr = serial_port_in(p, UART_LCR);
@@ -228,9 +261,6 @@ static void dw8250_check_lcr(struct uart_port *p, unsigned int offset, u32 value
 	/* Make sure LCR write wasn't ignored */
 	if ((value & ~UART_LCR_SPAR) == (lcr & ~UART_LCR_SPAR))
 		return;
-
-	if (d->in_idle)
-		goto write_err;
 
 	ret = dw8250_idle_enter(p);
 	if (ret < 0)
@@ -651,7 +681,6 @@ static int dw8250_probe(struct platform_device *pdev)
 
 	p->set_ldisc	= dw8250_set_ldisc;
 	p->set_termios	= dw8250_set_termios;
-	p->set_divisor	= dw8250_set_divisor;
 
 	data = devm_kzalloc_obj(dev, *data);
 	if (!data)
@@ -767,6 +796,13 @@ static int dw8250_probe(struct platform_device *pdev)
 
 	if (!data->skip_autocfg)
 		dw8250_setup_port(p);
+
+	/*
+	 * Try DLAB first on ports where dwlib installed a fractional
+	 * setter. Forcing idle on every write would discard pending RX.
+	 * Integer-only ports retain their unconditional idle sequence.
+	 */
+	p->set_divisor = p->set_divisor ? dw8250_try_set_divisor : dw8250_set_divisor;
 
 	/* If we have a valid fifosize, try hooking up DMA */
 	if (p->fifosize) {
