@@ -318,7 +318,6 @@ struct css_set {
 	 */
 	struct list_head tasks;
 	struct list_head mg_tasks;
-	struct list_head dying_tasks;
 
 	/*
 	 * The signal_structs of the processes which belong to this css_set,

@@ -718,7 +718,6 @@ struct css_set init_css_set = {
 	.dom_cset		= &init_css_set,
 	.tasks			= LIST_HEAD_INIT(init_css_set.tasks),
 	.mg_tasks		= LIST_HEAD_INIT(init_css_set.mg_tasks),
-	.dying_tasks		= LIST_HEAD_INIT(init_css_set.dying_tasks),
 	.procs			= LIST_HEAD_INIT(init_css_set.procs),
 	.cset_iters		= LIST_HEAD_INIT(init_css_set.cset_iters),
 	.threaded_csets		= LIST_HEAD_INIT(init_css_set.threaded_csets),
@@ -1460,7 +1459,6 @@ static struct css_set *find_css_set(struct css_set *old_cset,
 	cset->dom_cset = cset;
 	INIT_LIST_HEAD(&cset->tasks);
 	INIT_LIST_HEAD(&cset->mg_tasks);
-	INIT_LIST_HEAD(&cset->dying_tasks);
 	INIT_LIST_HEAD(&cset->procs);
 	INIT_LIST_HEAD(&cset->cset_iters);
 	INIT_LIST_HEAD(&cset->threaded_csets);
@@ -5471,28 +5469,6 @@ static void css_set_iter_end(struct css_set_iter *csi)
 }
 
 /**
- * css_task_iter_advance_css_set - advance a task iterator to the next css_set
- * @it: the iterator to advance
- *
- * Advance @it to the next css_set to walk.
- */
-static void css_task_iter_advance_css_set(struct css_task_iter *it)
-{
-	struct css_set *cset;
-
-	lockdep_assert_held(&css_set_lock);
-
-	/*
-	 * This starts @it on ->tasks whether it has tasks or not.
-	 * css_task_iter_advance() moves on from an empty list like it does from
-	 * one it is done with.
-	 */
-	cset = css_set_iter_next(&it->csi);
-	if (cset)
-		it->cur_tasks_head = &cset->tasks;
-}
-
-/**
  * css_task_iter_advance - Advance a task iterator by one task
  * @it: the iterator to advance
  *
@@ -5514,19 +5490,13 @@ repeat:
 		return NULL;
 
 	/*
-	 * We go through cset tasks, mg_tasks and dying_tasks, when consumed we
-	 * move onto the next cset.
+	 * Walk ->tasks and then ->mg_tasks of the css_set, then move on to the
+	 * next css_set.
 	 */
-	if (it->csi.pos == &it->csi.cur_cset->tasks) {
-		it->cur_tasks_head = &it->csi.cur_cset->mg_tasks;
-		it->csi.pos = it->cur_tasks_head->next;
-	}
+	if (it->csi.pos == &it->csi.cur_cset->tasks)
+		it->csi.pos = it->csi.cur_cset->mg_tasks.next;
 	if (it->csi.pos == &it->csi.cur_cset->mg_tasks) {
-		it->cur_tasks_head = &it->csi.cur_cset->dying_tasks;
-		it->csi.pos = it->cur_tasks_head->next;
-	}
-	if (it->csi.pos == &it->csi.cur_cset->dying_tasks) {
-		css_task_iter_advance_css_set(it);
+		css_set_iter_next(&it->csi);
 		goto repeat;
 	}
 
@@ -5534,28 +5504,13 @@ repeat:
 	it->csi.pos = it->csi.pos->next;
 
 	/*
-	 * Hide tasks that are exiting but not yet removed by default. Keep
-	 * zombie leaders with live threads visible. Usages that need to walk
-	 * every existing task can opt out via CSS_TASK_ITER_WITH_DEAD.
+	 * Hide tasks that are exiting but not yet removed by default. Usages
+	 * that need to walk every existing task can opt out via
+	 * CSS_TASK_ITER_WITH_DEAD.
 	 */
 	if (!(it->flags & CSS_TASK_ITER_WITH_DEAD) &&
 	    (task->flags & PF_EXITING) && !atomic_read(&task->signal->live))
 		goto repeat;
-
-	if (it->flags & CSS_TASK_ITER_PROCS) {
-		/* if PROCS, skip over tasks which aren't group leaders */
-		if (!thread_group_leader(task))
-			goto repeat;
-
-		/* and dying leaders w/o live member threads */
-		if (it->cur_tasks_head == &it->csi.cur_cset->dying_tasks &&
-		    !atomic_read(&task->signal->live))
-			goto repeat;
-	} else {
-		/* skip all dying ones */
-		if (it->cur_tasks_head == &it->csi.cur_cset->dying_tasks)
-			goto repeat;
-	}
 
 	return task;
 }
@@ -5583,7 +5538,7 @@ void css_task_iter_start(struct cgroup_subsys_state *css, unsigned int flags,
 	it->flags = flags;
 	css_set_iter_start(&it->csi, css, flags & CSS_TASK_ITER_THREADED,
 			   offsetof(struct css_set, tasks));
-	css_task_iter_advance_css_set(it);
+	css_set_iter_next(&it->csi);
 
 	spin_unlock_irqrestore(&css_set_lock, irqflags);
 }
@@ -5608,14 +5563,9 @@ struct task_struct *css_task_iter_next(struct css_task_iter *it)
 
 	spin_lock_irqsave(&css_set_lock, irqflags);
 
-	while ((task = css_task_iter_advance(it))) {
-		/* a task on dying_tasks with zero refcount is only valid for
-		 * RCU readers, not even interesting for
-		 * CSS_TASK_ITER_WITH_DEAD, find another one */
-		it->cur_task = tryget_task_struct(task);
-		if (it->cur_task)
-			break;
-	}
+	task = css_task_iter_advance(it);
+	if (task)
+		it->cur_task = get_task_struct(task);
 
 	spin_unlock_irqrestore(&css_set_lock, irqflags);
 
@@ -7713,9 +7663,6 @@ static void do_cgroup_task_dead(struct task_struct *tsk)
 	css_set_move_task(tsk, cset, NULL, false);
 	css_set_add_nr_tasks(cset, -1);
 	tsk->signal->cset_nr_tasks--;
-	/* matches the signal->live check in css_task_iter_advance() */
-	if (thread_group_leader(tsk) && atomic_read(&tsk->signal->live))
-		list_add_tail(&tsk->cg_list, &cset->dying_tasks);
 
 	if (dl_task(tsk))
 		dec_dl_tasks_cs(tsk);
@@ -7798,16 +7745,7 @@ void cgroup_task_release(struct task_struct *task)
 
 void cgroup_task_free(struct task_struct *task)
 {
-	struct css_set *cset = task_css_set(task);
-
-	if (!list_empty(&task->cg_list)) {
-		spin_lock_irq(&css_set_lock);
-		css_set_skip_iters(task_css_set(task), &task->cg_list);
-		list_del_init(&task->cg_list);
-		spin_unlock_irq(&css_set_lock);
-	}
-
-	put_css_set(cset);
+	put_css_set(task_css_set(task));
 }
 
 static int __init cgroup_disable(char *str)
