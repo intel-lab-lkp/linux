@@ -22,6 +22,8 @@
 #include <net/genetlink.h>
 #include <linux/atomic.h>
 #include <linux/sched/cputime.h>
+#include <linux/sched/mm.h>
+#include <linux/mm.h>
 
 /*
  * Maximum length of a cpumask that can be specified in
@@ -212,7 +214,7 @@ static int fill_stats_for_pid(pid_t pid, struct taskstats *stats)
 static void tgid_stats_add_task(struct taskstats *stats,
 				struct task_struct *tsk, u64 now_ns)
 {
-	u64 delta, utime, stime;
+	u64 delta, utime, stime, utimescaled, stimescaled;
 
 	/*
 	 * Each accounting subsystem calls its functions here to
@@ -228,17 +230,88 @@ static void tgid_stats_add_task(struct taskstats *stats,
 	do_div(delta, NSEC_PER_USEC);
 	stats->ac_etime += delta;
 
+	/* group walltime, same for every thread, set not summed */
+	delta = now_ns - tsk->group_leader->start_time;
+	do_div(delta, NSEC_PER_USEC);
+	stats->ac_tgetime = delta;
+
 	task_cputime(tsk, &utime, &stime);
 	stats->ac_utime += div_u64(utime, NSEC_PER_USEC);
 	stats->ac_stime += div_u64(stime, NSEC_PER_USEC);
 
+	task_cputime_scaled(tsk, &utimescaled, &stimescaled);
+	stats->ac_utimescaled += div_u64(utimescaled, NSEC_PER_USEC);
+	stats->ac_stimescaled += div_u64(stimescaled, NSEC_PER_USEC);
+
 	stats->nvcsw += tsk->nvcsw;
 	stats->nivcsw += tsk->nivcsw;
+
+	stats->ac_minflt += tsk->min_flt;
+	stats->ac_majflt += tsk->maj_flt;
+
+	/* total tasks over the group lifetime, one per thread */
+	stats->ac_tgid_tasks++;
+
+	/* extended accounting, summed, hiwater sampled once outside */
+	xacct_add_tgid_tsk(stats, tsk);
+}
+
+struct tgid_mm_sample {
+	u64 hiwater_rss;
+	u64 hiwater_vm;
+	u64 exe_dev;
+	u64 exe_inode;
+	bool have_mm;
+	bool have_exe;
+};
+
+/* Every thread shares one mm, sample it once, no siglock held. */
+static void sample_tgid_mm(struct task_struct *tsk,
+			   struct tgid_mm_sample *sample)
+{
+	struct file *exe_file;
+	struct mm_struct *mm;
+
+	memset(sample, 0, sizeof(*sample));
+	mm = get_task_mm(tsk);
+	if (mm) {
+		sample->hiwater_rss =
+			get_mm_hiwater_rss(mm) * PAGE_SIZE / 1024;
+		sample->hiwater_vm =
+			get_mm_hiwater_vm(mm) * PAGE_SIZE / 1024;
+		sample->have_mm = true;
+		mmput(mm);
+	}
+	exe_file = get_task_exe_file(tsk);
+	if (exe_file) {
+		sample->exe_dev =
+			huge_encode_dev(exe_file->f_inode->i_sb->s_dev);
+		sample->exe_inode = exe_file->f_inode->i_ino;
+		sample->have_exe = true;
+		fput(exe_file);
+	}
+}
+
+/* A failed sample leaves the stored values alone, no clobber. */
+static void apply_tgid_mm_sample(struct taskstats *stats,
+				 const struct tgid_mm_sample *sample)
+{
+	if (sample->have_mm) {
+		if (sample->hiwater_rss > stats->hiwater_rss)
+			stats->hiwater_rss = sample->hiwater_rss;
+		if (sample->hiwater_vm > stats->hiwater_vm)
+			stats->hiwater_vm = sample->hiwater_vm;
+	}
+	if (sample->have_exe) {
+		stats->ac_exe_dev = sample->exe_dev;
+		stats->ac_exe_inode = sample->exe_inode;
+	}
 }
 
 static int fill_stats_for_tgid(pid_t tgid, struct taskstats *stats)
 {
-	struct task_struct *tsk, *first;
+	struct task_struct *tsk, *first, *live = NULL;
+	struct tgid_mm_sample sample;
 	unsigned long flags;
 	int rc = -ESRCH;
 	u64 now_ns;
@@ -263,10 +336,19 @@ static int fill_stats_for_tgid(pid_t tgid, struct taskstats *stats)
 		if (tsk->exit_state)
 			continue;
 
+		if (!live) {
+			get_task_struct(tsk);
+			live = tsk;
+		}
 		tgid_stats_add_task(stats, tsk, now_ns);
 	}
 
 	unlock_task_sighand(first, &flags);
+	if (live) {
+		sample_tgid_mm(live, &sample);
+		apply_tgid_mm_sample(stats, &sample);
+		put_task_struct(live);
+	}
 	rc = 0;
 out:
 	rcu_read_unlock();
@@ -281,15 +363,21 @@ out:
 
 static void fill_tgid_exit(struct task_struct *tsk)
 {
+	struct tgid_mm_sample sample;
 	unsigned long flags;
 	u64 now_ns;
 
+	if (!READ_ONCE(tsk->signal->stats))
+		return;
+
+	sample_tgid_mm(tsk, &sample);
 	spin_lock_irqsave(&tsk->sighand->siglock, flags);
 	if (!tsk->signal->stats)
 		goto ret;
 
 	now_ns = ktime_get_ns();
 	tgid_stats_add_task(tsk->signal->stats, tsk, now_ns);
+	apply_tgid_mm_sample(tsk->signal->stats, &sample);
 ret:
 	spin_unlock_irqrestore(&tsk->sighand->siglock, flags);
 	return;
