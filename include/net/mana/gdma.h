@@ -569,6 +569,10 @@ struct gdma_context {
 
 	/* Bitmap tracks where MSI is allocated when it is not shared for EQs */
 	unsigned long *msi_bitmap;
+
+	/* Protect gc->hwc.driver_data and active HWC senders */
+	spinlock_t hwc_lock;
+	wait_queue_head_t hwc_drain_waitq;
 };
 
 static inline bool mana_gd_is_mana(struct gdma_dev *gd)
@@ -584,7 +588,11 @@ static inline bool mana_gd_is_hwc(struct gdma_dev *gd)
 u8 *mana_gd_get_wqe_ptr(const struct gdma_queue *wq, u32 wqe_offset);
 u32 mana_gd_wq_avail_space(struct gdma_queue *wq);
 
+struct hw_channel_context;
+
 int mana_gd_test_eq(struct gdma_context *gc, struct gdma_queue *eq);
+int mana_gd_test_eq_hwc(struct gdma_context *gc, struct gdma_queue *eq,
+			struct hw_channel_context *hwc);
 
 int mana_gd_create_hwc_queue(struct gdma_dev *gd,
 			     const struct gdma_queue_spec *spec,

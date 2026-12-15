@@ -4,7 +4,9 @@
 #ifndef _HW_CHANNEL_H
 #define _HW_CHANNEL_H
 
+#include <linux/list.h>
 #include <linux/refcount.h>
+#include <linux/spinlock.h>
 
 #define DEFAULT_LOG2_THROTTLING_FOR_ERROR_EQ  4
 
@@ -165,6 +167,9 @@ struct hwc_wq {
 	struct hwc_dma_buf *msg_buf;
 	u16 queue_depth;
 
+	/* Serialize concurrent WQE posting */
+	spinlock_t lock;
+
 	struct hwc_cq *hwc_cq;
 };
 
@@ -173,7 +178,7 @@ struct hwc_caller_ctx {
 	void *output_buf;
 	u32 output_buflen;
 
-	u32 error; /* Linux error code */
+	int error; /* Linux error code */
 	u32 status_code;
 
 	refcount_t refcnt;
@@ -201,8 +206,11 @@ struct hw_channel_context {
 	struct hwc_wq *txq;
 	struct hwc_cq *cq;
 
-	struct semaphore sema;
 	struct gdma_resource inflight_msg_res;
+	struct list_head slot_waiters;
+	unsigned int active_senders;
+	u16 abandoned_msgs;
+	bool channel_up;
 
 	u32 dest_vrq_id;
 	u32 dest_vrcq_id;
@@ -218,5 +226,9 @@ void mana_hwc_destroy_channel(struct gdma_context *gc);
 
 int mana_hwc_send_request(struct hw_channel_context *hwc, u32 req_len,
 			  const void *req, u32 resp_len, void *resp);
+bool mana_hwc_cancel_timeout(struct gdma_context *gc);
+u32 mana_hwc_get_timeout(struct gdma_context *gc);
+void mana_hwc_set_timeout(struct gdma_context *gc, u32 timeout);
+u32 mana_hwc_get_max_req_size(struct gdma_context *gc);
 
 #endif /* _HW_CHANNEL_H */
