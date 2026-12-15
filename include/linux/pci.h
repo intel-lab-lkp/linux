@@ -345,6 +345,9 @@ struct pci_vpd {
  *	       nothing may be reserved
  * @incomplete: set if the device described a register beyond the end of its
  *		configuration space, so a reservation was refused
+ * @l1ss_saved_by_child: set for a Downstream Port whose L1SS Control
+ *			 registers are reserved. The device below the port saves
+ *			 them, so pci_saved_config_save_all() skips them.
  * @dword_map: one bit per DWORD of configuration space, up to
  *	       pci_dev.cfg_size, set if that DWORD is saved. The bits for the
  *	       header are always set.
@@ -361,6 +364,7 @@ struct pci_saved_config {
 	bool		initialized;
 	bool		finalized;
 	bool		incomplete;
+	bool		l1ss_saved_by_child;
 	unsigned long	*dword_map;
 	u32		*dword_val;
 };

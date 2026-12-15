@@ -147,10 +147,11 @@ static u32 *pci_saved_config_lookup(struct pci_dev *dev, unsigned int off,
  * @off: offset of the register in configuration space
  * @len: size of the register in bytes
  *
- * Reserve room to save the register at @off, which may then be saved with
- * pci_saved_config_save_word() and friends. Must be called during device
- * setup, after pci_saved_config_init() and before the store is finalized.
- * The configuration space header is always saved, and cannot be reserved.
+ * Reserve room to save the register at @off, so that
+ * pci_saved_config_save_all() saves it in pci_save_state(). Must be called
+ * during device setup, after pci_saved_config_init() and before the store
+ * is finalized. The configuration space header is always saved, and cannot
+ * be reserved.
  *
  * Return: 0 on success, -ENOMEM if the store could not be allocated, or
  * another negative errno if the register cannot be saved.
@@ -194,6 +195,55 @@ int pci_saved_config_reserve(struct pci_dev *dev, unsigned int off,
 	bitmap_set(cfg->dword_map, first, last - first + 1);
 
 	return 0;
+}
+
+/*
+ * A Downstream Port's L1SS Control registers are saved by the device below the
+ * port, along with its own, and pcie_config_aspm_link() saves them again
+ * through that device when it changes them. The port's own pci_save_state()
+ * must skip them to avoid racing with those updates.
+ */
+static bool pci_saved_config_l1ss_saved_by_child(struct pci_dev *dev,
+						 unsigned int dword)
+{
+	unsigned int off = dword * sizeof(u32);
+
+	if (!dev->saved_config.l1ss_saved_by_child)
+		return false;
+
+	return off == dev->l1ss + PCI_L1SS_CTL1 ||
+	       off == dev->l1ss + PCI_L1SS_CTL2;
+}
+
+/**
+ * pci_saved_config_save_all - save every reserved register
+ * @dev: the PCI device
+ *
+ * Read all of the configuration space DWORDs beyond the header that were
+ * reserved during device setup into the store. pci_save_state() saves the
+ * header itself. Values are stored in ascending offset order, matching the
+ * bitmap walk. A Downstream Port's L1SS Control registers are skipped.
+ */
+void pci_saved_config_save_all(struct pci_dev *dev)
+{
+	unsigned int nbits = pci_saved_config_nbits(dev);
+	struct pci_saved_config *cfg = &dev->saved_config;
+	unsigned int dword = PCI_STD_HEADER_DWORDS, i = 0;
+
+	if (!pci_saved_config_available(dev))
+		return;
+
+	for_each_set_bit_from(dword, cfg->dword_map, nbits) {
+		/* Every reserved DWORD has a slot, even if it is skipped */
+		u32 *ptr = &cfg->dword_val[i++];
+		u32 val;
+
+		if (pci_saved_config_l1ss_saved_by_child(dev, dword))
+			continue;
+
+		pci_read_config_dword(dev, dword * sizeof(u32), &val);
+		WRITE_ONCE(*ptr, val);
+	}
 }
 
 /**

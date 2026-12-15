@@ -27,21 +27,6 @@
 
 #include "../pci.h"
 
-void pci_save_ltr_state(struct pci_dev *dev)
-{
-	int ltr;
-
-	if (!pci_is_pcie(dev))
-		return;
-
-	ltr = pci_find_ext_capability(dev, PCI_EXT_CAP_ID_LTR);
-	if (!ltr)
-		return;
-
-	/* Some broken devices only support dword access to LTR */
-	pci_saved_config_save_dword(dev, ltr + PCI_LTR_MAX_SNOOP_LAT);
-}
-
 void pci_reserve_ltr_state(struct pci_dev *dev)
 {
 	int ltr;
@@ -80,8 +65,13 @@ void pci_reserve_aspm_l1ss_state(struct pci_dev *pdev)
 		return;
 
 	/* PCI_L1SS_CTL1 and PCI_L1SS_CTL2 are adjacent DWORDs */
-	pci_saved_config_reserve(pdev, pdev->l1ss + PCI_L1SS_CTL1,
-				 2 * sizeof(u32));
+	if (pci_saved_config_reserve(pdev, pdev->l1ss + PCI_L1SS_CTL1,
+				     2 * sizeof(u32)))
+		return;
+
+	/* See pci_saved_config_l1ss_saved_by_child() */
+	if (pcie_downstream_port(pdev))
+		pdev->saved_config.l1ss_saved_by_child = true;
 }
 
 void pci_save_aspm_l1ss_state(struct pci_dev *pdev)
@@ -101,7 +91,7 @@ void pci_save_aspm_l1ss_state(struct pci_dev *pdev)
 
 	/*
 	 * Save L1 substate configuration. The ASPM L0s/L1 configuration
-	 * in PCI_EXP_LNKCTL_ASPMC is saved by pci_save_pcie_state().
+	 * in PCI_EXP_LNKCTL_ASPMC is saved by pci_saved_config_save_all().
 	 */
 	pci_saved_config_save_dword(pdev, pdev->l1ss + PCI_L1SS_CTL2);
 	pci_saved_config_save_dword(pdev, pdev->l1ss + PCI_L1SS_CTL1);
