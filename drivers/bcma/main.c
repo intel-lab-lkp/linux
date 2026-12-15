@@ -161,7 +161,9 @@ static int bcma_of_irq_parse(struct device *parent,
 			     struct bcma_device *core,
 			     struct of_phandle_args *out_irq, int num)
 {
+	struct bcma_bus *bus = core->bus;
 	__be32 laddr[1];
+	u32 addr = core->addr;
 	int rc;
 
 	if (core->dev.of_node) {
@@ -174,7 +176,10 @@ static int bcma_of_irq_parse(struct device *parent,
 	out_irq->args_count = 1;
 	out_irq->args[0] = num;
 
-	laddr[0] = cpu_to_be32(core->addr);
+	/* interrupt-map uses the bus address, like ranges */
+	if (bus->range_size)
+		addr = addr - bus->range_cpu + bus->range_bus;
+	laddr[0] = cpu_to_be32(addr);
 	return of_irq_parse_raw(laddr, out_irq);
 }
 
