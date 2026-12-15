@@ -309,6 +309,19 @@ nv50_wndw_atomic_check_acquire(struct nv50_wndw *wndw, bool modeset,
 			asyw->image.blocks[0] = fb->pitches[0] / 64;
 			asyw->image.pitch[0] = 0;
 		} else {
+			/* Base and overlay channels before GV100 take the pitch
+			 * of a linear surface in units of 256 bytes, any other
+			 * pitch is cut short and the channel stops with an
+			 * INVALID_STATE error. The cursor has its own pitch
+			 * rule, see curs507a_acquire().
+			 */
+			if (wndw->plane.type != DRM_PLANE_TYPE_CURSOR &&
+			    nv50_disp(wndw->plane.dev)->disp->object.oclass < GV100_DISP &&
+			    fb->pitches[0] % 256) {
+				NV_ATOMIC(drm, "%s: linear pitch %u is not a multiple of 256\n",
+					  wndw->plane.name, fb->pitches[0]);
+				return -EINVAL;
+			}
 			asyw->image.layout = NV507C_SURFACE_SET_STORAGE_MEMORY_LAYOUT_PITCH;
 			asyw->image.blockh = NV507C_SURFACE_SET_STORAGE_BLOCK_HEIGHT_ONE_GOB;
 			asyw->image.blocks[0] = 0;
