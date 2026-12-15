@@ -163,6 +163,8 @@ struct instruction *find_insn(struct objtool_file *file,
 struct instruction *next_insn_same_sec(struct objtool_file *file, struct instruction *insn);
 struct instruction *next_insn_same_func(struct objtool_file *file, struct instruction *insn);
 
+bool ibt_ignore_sec(struct section *sec);
+
 #define func_for_each_insn(file, func, insn)				\
 	for (insn = find_insn(file, func->sec, func->offset);		\
 	     insn;							\

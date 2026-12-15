@@ -4614,6 +4614,36 @@ static int validate_ibt_data_reloc(struct objtool_file *file,
 }
 
 /*
+ * These sections can reference text addresses, but not with the intent to
+ * indirect branch to them.
+ */
+bool ibt_ignore_sec(struct section *sec)
+{
+	return (!strncmp(sec->name, ".discard", 8) &&
+		strcmp(sec->name, ".discard.ibt_endbr_noseal"))	||
+	       !strncmp(sec->name, ".debug", 6)			||
+	       !strcmp(sec->name, ".altinstructions")		||
+	       !strcmp(sec->name, ".ibt_endbr_seal")		||
+	       !strcmp(sec->name, ".kcfi_traps")		||
+	       !strcmp(sec->name, ".orc_unwind_ip")		||
+	       !strcmp(sec->name, ".retpoline_sites")		||
+	       !strcmp(sec->name, ".static_call_sites")		||
+	       !strcmp(sec->name, "_error_injection_whitelist")	||
+	       !strcmp(sec->name, "_kprobe_blacklist")		||
+	       !strcmp(sec->name, "__bug_table")		||
+	       !strcmp(sec->name, "__ex_table")			||
+	       !strcmp(sec->name, "__jump_table")		||
+	       !strcmp(sec->name, ".init.klp_funcs")		||
+	       !strcmp(sec->name, "__mcount_loc")		||
+	       !strcmp(sec->name, ".llvm.call-graph-profile")	||
+	       !strcmp(sec->name, ".llvm_bb_addr_map")		||
+	       !strcmp(sec->name, "__tracepoints")		||
+	       !strcmp(sec->name, ".return_sites")		||
+	       !strcmp(sec->name, ".call_sites")		||
+	       !strcmp(sec->name, "__patchable_function_entries");
+}
+
+/*
  * Validate IBT rules and remove used ENDBR instructions from the seal list.
  * Unused ENDBR instructions will be annotated for sealing (i.e., replaced with
  * NOPs) later, in create_ibt_endbr_seal_sections().
@@ -4637,32 +4667,7 @@ static int validate_ibt(struct objtool_file *file)
 		if (!sec->rsec)
 			continue;
 
-		/*
-		 * These sections can reference text addresses, but not with
-		 * the intent to indirect branch to them.
-		 */
-		if ((!strncmp(sec->name, ".discard", 8) &&
-		     strcmp(sec->name, ".discard.ibt_endbr_noseal"))	||
-		    !strncmp(sec->name, ".debug", 6)			||
-		    !strcmp(sec->name, ".altinstructions")		||
-		    !strcmp(sec->name, ".ibt_endbr_seal")		||
-		    !strcmp(sec->name, ".kcfi_traps")			||
-		    !strcmp(sec->name, ".orc_unwind_ip")		||
-		    !strcmp(sec->name, ".retpoline_sites")		||
-		    !strcmp(sec->name, ".static_call_sites")		||
-		    !strcmp(sec->name, "_error_injection_whitelist")	||
-		    !strcmp(sec->name, "_kprobe_blacklist")		||
-		    !strcmp(sec->name, "__bug_table")			||
-		    !strcmp(sec->name, "__ex_table")			||
-		    !strcmp(sec->name, "__jump_table")			||
-		    !strcmp(sec->name, ".init.klp_funcs")		||
-		    !strcmp(sec->name, "__mcount_loc")			||
-		    !strcmp(sec->name, ".llvm.call-graph-profile")	||
-		    !strcmp(sec->name, ".llvm_bb_addr_map")		||
-		    !strcmp(sec->name, "__tracepoints")			||
-		    !strcmp(sec->name, ".return_sites")			||
-		    !strcmp(sec->name, ".call_sites")			||
-		    !strcmp(sec->name, "__patchable_function_entries"))
+		if (ibt_ignore_sec(sec))
 			continue;
 
 		for_each_reloc(sec->rsec, reloc)
