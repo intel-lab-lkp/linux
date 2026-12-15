@@ -479,13 +479,13 @@ static int lmtt_alloc_range(struct xe_lmtt *lmtt, unsigned int vfid, u64 start, 
 	if (pt->level != 0) {
 		err = __lmtt_alloc_range(lmtt, pt, start, end);
 		if (err)
-			goto out_free_pt;
+			goto out_drop_pages;
 	}
 
 	return 0;
 
-out_free_pt:
-	lmtt_pt_free(pt);
+out_drop_pages:
+	lmtt_drop_pages(lmtt, vfid);
 	return err;
 }
 
