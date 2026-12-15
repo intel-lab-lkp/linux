@@ -1122,13 +1122,15 @@ static void tcpm_ams_finish(struct tcpm_port *port)
 {
 	tcpm_log(port, "AMS %s finished", tcpm_ams_str[port->ams]);
 
-	if (port->pd_capable && port->pwr_role == TYPEC_SOURCE) {
-		if (port->negotiated_rev >= PD_REV30)
-			tcpm_set_cc(port, SINK_TX_OK);
-		else
-			tcpm_set_cc(port, SINK_TX_NG);
-	} else if (port->pwr_role == TYPEC_SOURCE) {
-		tcpm_set_cc(port, tcpm_rp_cc(port));
+	if (port->attached && port->pwr_role == TYPEC_SOURCE) {
+		if (port->pd_capable) {
+			if (port->negotiated_rev >= PD_REV30)
+				tcpm_set_cc(port, SINK_TX_OK);
+			else
+				tcpm_set_cc(port, SINK_TX_NG);
+		} else {
+			tcpm_set_cc(port, tcpm_rp_cc(port));
+		}
 	}
 
 	port->in_ams = false;
@@ -1761,6 +1763,17 @@ static void mod_vdm_delayed_work(struct tcpm_port *port, unsigned int delay_ms)
 		hrtimer_cancel(&port->vdm_state_machine_timer);
 		kthread_queue_work(port->wq, &port->vdm_state_machine);
 	}
+}
+
+static void tcpm_reset_vdm_state_machine(struct tcpm_port *port)
+{
+	hrtimer_cancel(&port->vdm_state_machine_timer);
+	port->vdm_state = VDM_STATE_DONE;
+	port->vdm_retries = 0;
+	port->vdo_data[0] = 0;
+	port->vdo_count = 0;
+	port->vdo_retry = 0;
+	port->vdm_sm_running = false;
 }
 
 static void mod_enable_frs_delayed_work(struct tcpm_port *port, unsigned int delay_ms)
@@ -2981,23 +2994,15 @@ static void vdm_run_state_machine(struct tcpm_port *port)
 	u32 vdo_hdr = port->vdo_data[0];
 	u32 response[8] = { };
 
+	/* Only run VDM state machine if attached and in a VDM-eligible state */
+	if (!port->attached || !tcpm_can_send_vdm(port->state)) {
+		if (port->vdm_state > VDM_STATE_DONE)
+			port->vdm_state = VDM_STATE_ERR_BUSY;
+		return;
+	}
+
 	switch (port->vdm_state) {
 	case VDM_STATE_READY:
-		/* Only transmit VDM if attached */
-		if (!port->attached) {
-			port->vdm_state = VDM_STATE_ERR_BUSY;
-			break;
-		}
-
-		/*
-		 * if there's traffic or we're not in PDO ready state don't send
-		 * a VDM.
-		 */
-		if (!tcpm_can_send_vdm(port->state)) {
-			port->vdm_sm_running = false;
-			break;
-		}
-
 		/* TODO: AMS operation for Unstructured VDM */
 		if (PD_VDO_SVDM(vdo_hdr) && PD_VDO_CMDT(vdo_hdr) == CMDT_INIT) {
 			switch (PD_VDO_CMD(vdo_hdr)) {
@@ -3137,6 +3142,12 @@ static void vdm_run_state_machine(struct tcpm_port *port)
 		for (i = 0; i < port->vdo_count; i++)
 			msg.payload[i] = cpu_to_le32(port->vdo_data[i]);
 		res = tcpm_pd_transmit(port, port->tx_sop_type, &msg);
+		if (!port->attached || !tcpm_can_send_vdm(port->state) ||
+		    port->vdm_state != VDM_STATE_SEND_MESSAGE) {
+			if (port->vdm_state == VDM_STATE_SEND_MESSAGE)
+				port->vdm_state = VDM_STATE_ERR_BUSY;
+			break;
+		}
 		if (res < 0) {
 			port->vdm_state = VDM_STATE_ERR_SEND;
 		} else {
@@ -5190,7 +5201,7 @@ static void tcpm_reset_port(struct tcpm_port *port)
 	tcpm_enable_auto_vbus_discharge(port, false);
 	port->in_ams = false;
 	port->ams = NONE_AMS;
-	port->vdm_sm_running = false;
+	tcpm_reset_vdm_state_machine(port);
 	tcpm_update_vdm_discovery_state(port, VDM_DISCOVERY_UNKNOWN);
 	mod_vdm_discovery_cancel_delayed_work(port);
 	tcpm_unregister_altmodes(port);
@@ -6118,6 +6129,7 @@ static void run_state_machine(struct tcpm_port *port)
 			port->tcpc->enable_frs(port->tcpc, false);
 		port->hard_reset_count++;
 		port->tcpc->set_pd_rx(port->tcpc, false);
+		tcpm_reset_vdm_state_machine(port);
 		tcpm_unregister_altmodes(port);
 		port->nr_sink_caps = 0;
 		tcpm_update_vdm_discovery_state(port, VDM_DISCOVERY_UNKNOWN);
@@ -7115,6 +7127,7 @@ static void _tcpm_pd_hard_reset(struct tcpm_port *port)
 		break;
 	}
 
+	tcpm_reset_vdm_state_machine(port);
 	if (port->ams != NONE_AMS)
 		port->ams = NONE_AMS;
 	if (port->hard_reset_count < PD_N_HARD_RESET_COUNT)
