@@ -267,7 +267,6 @@ static const struct rtl8xxxu_rfregval rtl8188eu_radioa_init_table[] = {
 #define PERENTRY		23
 #define RETRYSIZE		5
 #define RATESIZE		28
-#define TX_RPT2_ITEM_SIZE	8
 
 static const u8 retry_penalty[PERENTRY][RETRYSIZE + 1] = {
 	{5, 4, 3, 2, 0, 3}, /* 92 , idx=0 */
@@ -1468,9 +1467,9 @@ static void rtl8188e_reset_ra_counter(struct rtl8xxxu_ra_info *ra)
 	ra->nsc_down = (n_threshold_high[rate_id] + n_threshold_low[rate_id]) >> 1;
 }
 
-static void rtl8188e_rate_decision(struct rtl8xxxu_ra_info *ra)
+static void rtl8188e_rate_decision(struct rtl8xxxu_priv *priv,
+				   struct rtl8xxxu_ra_info *ra)
 {
-	struct rtl8xxxu_priv *priv = container_of(ra, struct rtl8xxxu_priv, ra_info);
 	const u8 *retry_penalty_idx_0;
 	const u8 *retry_penalty_idx_1;
 	const u8 *retry_penalty_up_idx;
@@ -1664,75 +1663,111 @@ static void rtl8188e_power_training_decision(struct rtl8xxxu_ra_info *ra)
 	ra->pt_stage = temp_stage;
 }
 
+struct rtl8188e_tx_rpt_item {
+	__le16 retry0;
+	u8 retry1;
+	u8 retry2;
+	u8 retry3;
+	u8 retry4;
+	u8 drop;
+	u8 rsvd;
+} __packed;
+
+struct rtl8188e_tx_rpt {
+	struct rtl8xxxu_priv *priv;
+	struct rtl8188e_tx_rpt_item *item;
+	u32 items;
+	u64 macid_valid;
+	u16 min_rpt_time;
+};
+
+static void rtl8188e_handle_ra_tx_report_sta(void *data,
+					     struct ieee80211_sta *sta)
+{
+	struct rtl8xxxu_sta_info *sta_info =
+		(struct rtl8xxxu_sta_info *)sta->drv_priv;
+	struct rtl8xxxu_ra_info *ra = &sta_info->ra_info;
+	struct rtl8188e_tx_rpt *tx_rpt = data;
+	struct rtl8xxxu_priv *priv = tx_rpt->priv;
+	struct device *dev = &priv->udev->dev;
+	struct rtl8188e_tx_rpt_item *item;
+	u8 macid = sta_info->macid;
+	bool valid;
+
+	if (macid >= tx_rpt->items || macid >= 64)
+		return;
+
+	valid = tx_rpt->macid_valid & BIT_ULL(macid);
+	if (!valid)
+		goto out;
+
+	item = &tx_rpt->item[macid];
+	ra->retry[0] = le16_to_cpu(item->retry0);
+	ra->retry[1] = item->retry1;
+	ra->retry[2] = item->retry2;
+	ra->retry[3] = item->retry3;
+	ra->retry[4] = item->retry4;
+	ra->drop = item->drop;
+	ra->total = ra->retry[0] + ra->retry[1] + ra->retry[2] +
+		    ra->retry[3] + ra->retry[4] + ra->drop;
+
+	if (ra->total > 0) {
+		if (ra->ra_stage < 5)
+			rtl8188e_rate_decision(priv, ra);
+		else if (ra->ra_stage == 5)
+			rtl8188e_power_training_try_state(ra);
+		else /* ra->ra_stage == 6 */
+			rtl8188e_power_training_decision(ra);
+
+		if (ra->ra_stage <= 5)
+			ra->ra_stage++;
+		else
+			ra->ra_stage = 0;
+	}
+
+out:
+	dev_dbg(dev, "%s:  macid: %d valid: %d retry: %d %d %d %d %d drop: %d\n",
+		__func__, macid, valid,
+		ra->retry[0], ra->retry[1], ra->retry[2],
+		ra->retry[3], ra->retry[4], ra->drop);
+
+	if (tx_rpt->min_rpt_time > ra->rpt_time)
+		tx_rpt->min_rpt_time = ra->rpt_time;
+}
+
 void rtl8188e_handle_ra_tx_report2(struct rtl8xxxu_priv *priv, struct sk_buff *skb)
 {
 	u32 *_rx_desc = (u32 *)(skb->data - sizeof(struct rtl8xxxu_rxdesc16));
 	struct rtl8xxxu_rxdesc16 *rx_desc = (struct rtl8xxxu_rxdesc16 *)_rx_desc;
 	struct device *dev = &priv->udev->dev;
-	struct rtl8xxxu_ra_info *ra = &priv->ra_info;
 	u32 tx_rpt_len = rx_desc->pktlen & 0x3ff;
-	u32 items = tx_rpt_len / TX_RPT2_ITEM_SIZE;
-	u64 macid_valid = ((u64)_rx_desc[5] << 32) | _rx_desc[4];
-	u32 macid;
-	u8 *rpt = skb->data;
-	bool valid;
-	u16 min_rpt_time = 0x927c;
+	struct rtl8188e_tx_rpt tx_rpt = {
+		.priv = priv,
+		.item = (struct rtl8188e_tx_rpt_item *)skb->data,
+		.items = tx_rpt_len / sizeof(struct rtl8188e_tx_rpt_item),
+		.macid_valid = ((u64)_rx_desc[5] << 32) | _rx_desc[4],
+		.min_rpt_time = 0x927c,
+	};
 
-	dev_dbg(dev, "%s: len: %d items: %d\n", __func__, tx_rpt_len, items);
+	dev_dbg(dev, "%s: len: %d items: %d\n", __func__, tx_rpt_len,
+		tx_rpt.items);
 
-	/* We only use macid 0, so only the first item is relevant.
-	 * AP mode will use more of them if it's ever implemented.
-	 */
-	if (!priv->vifs[0] || priv->vifs[0]->type == NL80211_IFTYPE_STATION)
-		items = 1;
-
-	for (macid = 0; macid < items; macid++) {
-		valid = false;
-
-		if (macid < 64)
-			valid = macid_valid & BIT(macid);
-
-		if (valid) {
-			ra->retry[0] = le16_to_cpu(*(__le16 *)rpt);
-			ra->retry[1] = rpt[2];
-			ra->retry[2] = rpt[3];
-			ra->retry[3] = rpt[4];
-			ra->retry[4] = rpt[5];
-			ra->drop = rpt[6];
-			ra->total = ra->retry[0] + ra->retry[1] + ra->retry[2] +
-				    ra->retry[3] + ra->retry[4] + ra->drop;
-
-			if (ra->total > 0) {
-				if (ra->ra_stage < 5)
-					rtl8188e_rate_decision(ra);
-				else if (ra->ra_stage == 5)
-					rtl8188e_power_training_try_state(ra);
-				else /* ra->ra_stage == 6 */
-					rtl8188e_power_training_decision(ra);
-
-				if (ra->ra_stage <= 5)
-					ra->ra_stage++;
-				else
-					ra->ra_stage = 0;
-			}
-		} else if (macid == 0) {
-			dev_warn(dev, "%s: TX report item 0 not valid\n", __func__);
-		}
-
-		dev_dbg(dev, "%s:  valid: %d retry: %d %d %d %d %d drop: %d\n",
-			__func__, valid,
-			ra->retry[0], ra->retry[1], ra->retry[2],
-			ra->retry[3], ra->retry[4], ra->drop);
-
-		if (min_rpt_time > ra->rpt_time)
-			min_rpt_time = ra->rpt_time;
-
-		rpt += TX_RPT2_ITEM_SIZE;
+	if (tx_rpt_len > skb->len) {
+		dev_dbg(dev, "%s: report length %u > %u\n", __func__,
+			tx_rpt_len, skb->len);
+		return;
 	}
 
-	if (min_rpt_time != ra->pre_min_rpt_time) {
-		rtl8xxxu_write16(priv, REG_TX_REPORT_TIME, min_rpt_time);
-		ra->pre_min_rpt_time = min_rpt_time;
+	if (tx_rpt.items && !(tx_rpt.macid_valid & BIT(0)))
+		dev_warn(dev, "%s: TX report item 0 not valid\n", __func__);
+
+	ieee80211_iterate_stations_atomic(priv->hw,
+					  rtl8188e_handle_ra_tx_report_sta,
+					  &tx_rpt);
+
+	if (tx_rpt.min_rpt_time != priv->pre_min_rpt_time) {
+		rtl8xxxu_write16(priv, REG_TX_REPORT_TIME, tx_rpt.min_rpt_time);
+		priv->pre_min_rpt_time = tx_rpt.min_rpt_time;
 	}
 }
 
@@ -1781,7 +1816,9 @@ rtl8188e_update_rate_mask(struct rtl8xxxu_priv *priv,
 			  struct ieee80211_sta *sta, u32 ramask, u8 rateid,
 			  int sgi, int txbw_40mhz)
 {
-	struct rtl8xxxu_ra_info *ra = &priv->ra_info;
+	struct rtl8xxxu_sta_info *sta_info =
+		(struct rtl8xxxu_sta_info *)sta->drv_priv;
+	struct rtl8xxxu_ra_info *ra = &sta_info->ra_info;
 
 	ra->rate_id = rateid;
 	ra->rate_mask = ramask;
@@ -1793,7 +1830,10 @@ rtl8188e_update_rate_mask(struct rtl8xxxu_priv *priv,
 static void rtl8188e_ra_set_rssi(struct rtl8xxxu_priv *priv,
 				 struct ieee80211_sta *sta, u8 rssi)
 {
-	priv->ra_info.rssi_sta_ra = rssi;
+	struct rtl8xxxu_sta_info *sta_info =
+		(struct rtl8xxxu_sta_info *)sta->drv_priv;
+
+	sta_info->ra_info.rssi_sta_ra = rssi;
 }
 
 void rtl8188e_ra_info_init_all(struct rtl8xxxu_ra_info *ra)
