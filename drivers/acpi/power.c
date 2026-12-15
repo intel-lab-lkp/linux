@@ -189,31 +189,25 @@ int acpi_extract_power_resources(union acpi_object *package, unsigned int start,
 	return err;
 }
 
-static int __get_state(acpi_handle handle, u8 *state)
+static int acpi_power_update_state(struct acpi_power_resource *resource)
 {
-	acpi_status status = AE_OK;
+	acpi_handle handle = resource->device.handle;
 	unsigned long long sta = 0;
-	u8 cur_state;
+	acpi_status status;
+
+	if (resource->state != ACPI_POWER_RESOURCE_STATE_UNKNOWN)
+		return 0;
 
 	status = acpi_evaluate_integer(handle, "_STA", NULL, &sta);
 	if (ACPI_FAILURE(status))
 		return -ENODEV;
 
-	cur_state = sta & ACPI_POWER_RESOURCE_STATE_ON;
+	resource->state = sta & ACPI_POWER_RESOURCE_STATE_ON;
 
 	acpi_handle_debug(handle, "Power resource is %s\n",
-			  str_on_off(cur_state));
+			  str_on_off(resource->state));
 
-	*state = cur_state;
 	return 0;
-}
-
-static int acpi_power_update_state(struct acpi_power_resource *resource)
-{
-	if (resource->state != ACPI_POWER_RESOURCE_STATE_UNKNOWN)
-		return 0;
-
-	return __get_state(resource->device.handle, &resource->state);
 }
 
 static int acpi_power_get_list_state(struct list_head *list, u8 *state)
