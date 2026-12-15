@@ -1238,22 +1238,42 @@ static int mark_changed_functions(struct elfs *e)
 	return !changed ? 1 : 0;
 }
 
-static void mark_traceable_functions(struct elf *elf)
+static void mark_traceable_functions(struct elf *elf, int pfe_offset)
 {
 	struct section *sec;
 	struct reloc *reloc;
 
 	sec = find_section_by_name(elf, "__mcount_loc");
-	if (!sec || !sec->rsec)
-		return;
+	if (sec && sec->rsec) {
+		for_each_reloc(sec->rsec, reloc) {
+			struct symbol *func;
 
-	for_each_reloc(sec->rsec, reloc) {
-		struct symbol *func;
+			func = find_func_containing(reloc->sym->sec,
+						    reloc->sym->offset + reloc_addend(reloc));
+			if (func)
+				func->traceable = 1;
+		}
+	}
 
-		func = find_func_containing(reloc->sym->sec,
-					    reloc->sym->offset + reloc_addend(reloc));
-		if (func)
-			func->traceable = 1;
+	/*
+	 * With FTRACE_MCOUNT_USE_PATCHABLE_FUNCTION_ENTRY the call sites are
+	 * recorded in __patchable_function_entries, one section per function
+	 * with -ffunction-sections.  The entry is pfe_offset bytes from the
+	 * function's start, and may be before it (arm64 CALL_OPS).
+	 */
+	for_each_sec(elf, sec) {
+		if (strcmp(sec->name, "__patchable_function_entries") || !sec->rsec)
+			continue;
+
+		for_each_reloc(sec->rsec, reloc) {
+			unsigned long target = reloc->sym->offset + reloc_addend(reloc);
+			struct symbol *func;
+
+			func = find_func_containing(reloc->sym->sec,
+						    target - pfe_offset);
+			if (func)
+				func->traceable = 1;
+		}
 	}
 }
 
@@ -1266,7 +1286,7 @@ static int validate_traceable_functions(struct elfs *e)
 	struct symbol *patched_sym;
 	bool error = false;
 
-	mark_traceable_functions(e->orig);
+	mark_traceable_functions(e->orig, e->patched->pfe_offset);
 
 	for_each_sym(e->patched, patched_sym) {
 		if (!patched_sym->changed || patched_sym->twin->traceable)
