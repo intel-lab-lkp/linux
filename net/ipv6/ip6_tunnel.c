@@ -1840,7 +1840,10 @@ static int ip6_tnl_fill_forward_path(struct net_device_path_ctx *ctx,
 				     struct net_device_path *path)
 {
 	struct ip6_tnl *t = netdev_priv(ctx->dev);
+	const struct rt6_info *rt;
+	struct net_device *dev;
 	struct dst_entry *dst;
+	struct neighbour *n;
 	struct flowi6 fl6;
 	int err;
 
@@ -1863,20 +1866,47 @@ static int ip6_tnl_fill_forward_path(struct net_device_path_ctx *ctx,
 	fl6.flowi6_proto = 0;
 
 	dst = ip6_route_output(dev_net(ctx->dev), NULL, &fl6);
-	if (!dst->error) {
-		path->type = DEV_PATH_TUN;
-		path->tun.src_v6 = fl6.saddr;
-		path->tun.dst_v6 = fl6.daddr;
-		path->tun.inner_proto = IPPROTO_IPV6;
-		path->tun.encap_proto = AF_INET6;
-		path->tun.dst = dst;
-		path->dev = ctx->dev;
-		ctx->dev = dst->dev;
+	err = dst->error;
+	if (err) {
+		dst_release(dst);
+		return err;
 	}
 
-	err = dst->error;
-	if (err)
+	rt = container_of(dst, struct rt6_info, dst);
+	dev = dst_dev_rcu(&rt->dst);
+	if (READ_ONCE(dev->flags) & IFF_NOARP)
+		goto skip;
+
+	n = __ipv6_neigh_lookup_noref(dev, rt6_nexthop(rt, &fl6.daddr));
+	if (!n) {
 		dst_release(dst);
+		return -ENOENT;
+	}
+
+	read_lock_bh(&n->lock);
+	if (!(READ_ONCE(n->nud_state) & NUD_VALID)) {
+		read_unlock_bh(&n->lock);
+		dst_release(dst);
+		return -ENOENT;
+	}
+
+	if (n->dev->addr_len != ETH_ALEN) {
+		read_unlock_bh(&n->lock);
+		dst_release(dst);
+		return -ENOENT;
+	}
+	memcpy(ctx->daddr, n->ha, n->dev->addr_len);
+	read_unlock_bh(&n->lock);
+skip:
+	path->type = DEV_PATH_TUN;
+	path->tun.src_v6 = fl6.saddr;
+	path->tun.dst_v6 = fl6.daddr;
+	path->tun.inner_proto = IPPROTO_IPV6;
+	path->tun.encap_proto = AF_INET6;
+	path->tun.dst = dst;
+	path->dev = ctx->dev;
+
+	ctx->dev = dst->dev;
 
 	return err;
 }
