@@ -6743,6 +6743,8 @@ static struct intel_uncore_type dmr_uncore_cncu = {
 
 static struct intel_uncore_type dmr_uncore_sncu = {
 	.name			= "sncu",
+	.event_mask_ext		= DMR_HAMVF_EVENT_MASK_EXT,
+	.format_group		= &dmr_sca_uncore_format_group,
 	.attr_update		= uncore_alias_groups,
 };
 
