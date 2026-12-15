@@ -6,6 +6,8 @@ obj-m += test_klp_atomic_replace.o \
 	test_klp_callbacks_demo.o \
 	test_klp_callbacks_demo2.o \
 	test_klp_callbacks_mod.o \
+	test_klp_cold_mod.o \
+	test_klp_cold_patch.o \
 	test_klp_func_stack_only_demo.o \
 	test_klp_func_stack_only_demo2.o \
 	test_klp_func_stack_only_mod.o \
