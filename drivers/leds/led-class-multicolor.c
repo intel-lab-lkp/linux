@@ -3,12 +3,14 @@
 // Copyright (C) 2019-20 Texas Instruments Incorporated - http://www.ti.com/
 // Author: Dan Murphy <dmurphy@ti.com>
 
+#include <linux/cleanup.h>
 #include <linux/device.h>
 #include <linux/init.h>
 #include <linux/led-class-multicolor.h>
 #include <linux/math.h>
 #include <linux/minmax.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/slab.h>
 #include <linux/sysfs.h>
 #include <linux/uaccess.h>
@@ -81,23 +83,19 @@ static ssize_t multi_intensity_store(struct device *dev,
 	int i;
 	ssize_t ret;
 
-	mutex_lock(&led_cdev->led_access);
+	guard(mutex)(&led_cdev->led_access);
 
 	for (i = 0; i < mcled_cdev->num_colors; i++) {
 		ret = sscanf(buf + offset, "%u%n",
 			     &intensity_value[i], &nrchars);
-		if (ret != 1) {
-			ret = -EINVAL;
-			goto err_out;
-		}
+		if (ret != 1)
+			return -EINVAL;
 		offset += nrchars;
 	}
 
 	offset++;
-	if (offset < size) {
-		ret = -EINVAL;
-		goto err_out;
-	}
+	if (offset < size)
+		return -EINVAL;
 
 	for (int i = 0; i < mcled_cdev->num_colors; i++) {
 		max_intensity = led_mc_get_max_intensity(mcled_cdev, i);
@@ -106,10 +104,8 @@ static ssize_t multi_intensity_store(struct device *dev,
 
 	if (!test_bit(LED_BLINK_SW, &led_cdev->work_flags))
 		led_set_brightness(led_cdev, led_cdev->brightness);
-	ret = size;
-err_out:
-	mutex_unlock(&led_cdev->led_access);
-	return ret;
+
+	return size;
 }
 
 static ssize_t multi_intensity_show(struct device *dev,
