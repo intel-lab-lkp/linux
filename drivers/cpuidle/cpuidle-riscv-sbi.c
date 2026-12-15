@@ -304,8 +304,15 @@ static int sbi_cpuidle_init_cpu(struct device *dev, int cpu)
 	drv->states[0].exit_latency = 1;
 	drv->states[0].target_residency = 1;
 	drv->states[0].power_usage = UINT_MAX;
-	strscpy(drv->states[0].name, "WFI");
-	strscpy(drv->states[0].desc, "RISC-V WFI");
+
+	if (IS_ENABLED(CONFIG_RISCV_ISA_ZAWRS) &&
+	    riscv_has_extension_likely(RISCV_ISA_EXT_ZAWRS)) {
+		strscpy(drv->states[0].name, "WRS.NTO");
+		strscpy(drv->states[0].desc, "RISC-V ZAWRS idle");
+	} else {
+		strscpy(drv->states[0].name, "WFI");
+		strscpy(drv->states[0].desc, "RISC-V WFI");
+	}
 
 	/*
 	 * If no DT idle states are detected (ret == 0) let the driver

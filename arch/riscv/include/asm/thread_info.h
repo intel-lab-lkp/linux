@@ -116,6 +116,9 @@ int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src);
  */
 #define HAVE_TIF_NEED_RESCHED_LAZY
 #define HAVE_TIF_RESTORE_SIGMASK
+#ifdef CONFIG_RISCV_ISA_ZAWRS
+#define HAVE_TIF_POLLING_NRFLAG
+#endif
 
 #include <asm-generic/thread_info_tif.h>
 
