@@ -5,6 +5,7 @@
  * Copyright (C) 2022 Renesas Electronics Corporation
  */
 
+#include <linux/bitfield.h>
 #include <linux/clk.h>
 #include <linux/counter.h>
 #include <linux/mfd/rz-mtu3.h>
@@ -20,6 +21,7 @@
  *   TMDR3: Timer Mode Register 3
  *   TIOR: Timer I/O Control Register
  *   TCR: Timer Control Register
+ *   TCR2: Timer Control Register 2
  *   TCNT: Timer Counter
  *   TGRA: Timer general register A
  *   TCNTLW: Timer Longword Counter
@@ -46,6 +48,15 @@
  * 0: MTCLKA and MTCLKB, 1: MTCLKC and MTCLKD
  */
 #define RZ_MTU3_TMDR3_PHCKSEL	(1)
+
+/*
+ * PCB: Phase Counting Mode Function Expansion Control
+ * Selects the counted edges in phase counting modes 2, 3 and 5.
+ * 0: falling edges, 1: rising edges of MTCLKA and MTCLKC in mode 2
+ */
+#define RZ_MTU3_TCR2_PCB		GENMASK(4, 3)
+#define RZ_MTU3_TCR2_PCB_FALLING	0
+#define RZ_MTU3_TCR2_PCB_RISING		1
 
 #define RZ_MTU3_16_BIT_MTU1_CH	(0)
 #define RZ_MTU3_16_BIT_MTU2_CH	(1)
@@ -226,6 +237,15 @@ static void rz_mtu3_count_start(struct counter_device *counter, int id)
 	}
 }
 
+static void rz_mtu3_set_pcb(struct rz_mtu3_channel *const ch, u8 pcb)
+{
+	u8 tcr2 = rz_mtu3_8bit_ch_read(ch, RZ_MTU3_TCR2);
+
+	tcr2 &= ~RZ_MTU3_TCR2_PCB;
+	tcr2 |= FIELD_PREP(RZ_MTU3_TCR2_PCB, pcb);
+	rz_mtu3_8bit_ch_write(ch, RZ_MTU3_TCR2, tcr2);
+}
+
 static int rz_mtu3_count_function_read_helper(struct rz_mtu3_channel *const ch,
 					      struct counter_device *const counter,
 					      enum counter_function *function)
@@ -280,6 +300,7 @@ static int rz_mtu3_count_function_write(struct counter_device *counter,
 {
 	struct rz_mtu3_channel *const ch = rz_mtu3_get_ch(counter, count->id);
 	struct rz_mtu3_cnt *const priv = counter_priv(counter);
+	u8 pcb = RZ_MTU3_TCR2_PCB_FALLING;
 	u8 timer_mode;
 	int ret;
 
@@ -293,6 +314,7 @@ static int rz_mtu3_count_function_write(struct counter_device *counter,
 		break;
 	case COUNTER_FUNCTION_PULSE_DIRECTION:
 		timer_mode = RZ_MTU3_TMDR1_PH_CNT_MODE_2;
+		pcb = RZ_MTU3_TCR2_PCB_RISING;
 		break;
 	case COUNTER_FUNCTION_QUADRATURE_X2_B:
 		timer_mode = RZ_MTU3_TMDR1_PH_CNT_MODE_4;
@@ -312,6 +334,7 @@ static int rz_mtu3_count_function_write(struct counter_device *counter,
 	if (priv->count_is_enabled[count->id])
 		rz_mtu3_count_stop(counter, count->id);
 
+	rz_mtu3_set_pcb(ch, pcb);
 	rz_mtu3_8bit_ch_write(ch, RZ_MTU3_TMDR1, timer_mode);
 
 	if (priv->count_is_enabled[count->id])
@@ -429,6 +452,7 @@ static void rz_mtu3_32bit_cnt_setting(struct counter_device *counter)
 	struct rz_mtu3_channel *const ch1 = rz_mtu3_get_ch(counter, 0);
 
 	/* Phase counting mode 1 is used as default in initialization. */
+	rz_mtu3_set_pcb(ch1, RZ_MTU3_TCR2_PCB_FALLING);
 	rz_mtu3_8bit_ch_write(ch1, RZ_MTU3_TMDR1, RZ_MTU3_TMDR1_PH_CNT_MODE_1);
 
 	rz_mtu3_8bit_ch_write(ch1, RZ_MTU3_TCR, RZ_MTU3_TCR_CCLR_TGRA);
@@ -442,6 +466,7 @@ static void rz_mtu3_16bit_cnt_setting(struct counter_device *counter, int id)
 	struct rz_mtu3_channel *const ch = rz_mtu3_get_ch(counter, id);
 
 	/* Phase counting mode 1 is used as default in initialization. */
+	rz_mtu3_set_pcb(ch, RZ_MTU3_TCR2_PCB_FALLING);
 	rz_mtu3_8bit_ch_write(ch, RZ_MTU3_TMDR1, RZ_MTU3_TMDR1_PH_CNT_MODE_1);
 
 	rz_mtu3_8bit_ch_write(ch, RZ_MTU3_TCR, RZ_MTU3_TCR_CCLR_TGRA);
