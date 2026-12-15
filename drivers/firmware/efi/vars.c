@@ -105,7 +105,7 @@ int efivars_unregister(struct efivars *efivars)
 {
 	int rv;
 
-	if (down_interruptible(&efivars_lock))
+	if (down(&efivars_lock))
 		return -EINTR;
 
 	if (!__efivars) {
