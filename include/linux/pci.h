@@ -336,14 +336,33 @@ struct pci_vpd {
 
 /**
  * struct pci_saved_config - a device's saved configuration space
- * @header: the configuration space header
+ * @header: the configuration space header, which is always saved
+ * @nr_dwords: number of DWORDs reserved beyond the header, i.e. entries in
+ *	       @dword_val
+ * @initialized: set once pci_saved_config_init() has run, whether or not
+ *		 @dword_map could be allocated
+ * @finalized: set once pci_saved_config_finalize() has run, after which
+ *	       nothing may be reserved
+ * @incomplete: set if the device described a register beyond the end of its
+ *		configuration space, so a reservation was refused
+ * @dword_map: one bit per DWORD of configuration space, up to
+ *	       pci_dev.cfg_size, set if that DWORD is saved. The bits for the
+ *	       header are always set.
+ * @dword_val: saved values of the reserved DWORDs beyond the header, in
+ *	       ascending configuration space offset order
  *
  * Private to the PCI core, defined here only so that it can be embedded in
  * struct pci_dev. The header is embedded so that saving it cannot fail. Use
- * pci_saved_config_get_dword() to read a saved value.
+ * the pci_saved_config_*() accessors.
  */
 struct pci_saved_config {
 	u32		header[PCI_STD_HEADER_SIZEOF / sizeof(u32)];
+	u16		nr_dwords;
+	bool		initialized;
+	bool		finalized;
+	bool		incomplete;
+	unsigned long	*dword_map;
+	u32		*dword_val;
 };
 
 struct irq_affinity;
