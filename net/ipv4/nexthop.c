@@ -1599,6 +1599,10 @@ EXPORT_SYMBOL_GPL(fib6_check_nexthop);
 
 /* if existing nexthop has ipv6 routes linked to it, need
  * to verify this new spec works with ipv6
+ *
+ * Not stateless: if no ipv6 route is linked and the new spec does not
+ * work with ipv6, old->no_v6 is set to keep new routes away. The caller
+ * must clear it with nexthop_clear_no_v6() once the replace is done.
  */
 static int fib6_check_nh_list(struct nexthop *old, struct nexthop *new,
 			      struct netlink_ext_ack *extack)
@@ -1606,10 +1610,13 @@ static int fib6_check_nh_list(struct nexthop *old, struct nexthop *new,
 	struct fib6_info *f6i;
 	int err = 0;
 
-	if (list_empty(&old->f6i_list))
-		return 0;
-
 	spin_lock_bh(&old->lock);
+	if (list_empty(&old->f6i_list)) {
+		old->no_v6 = !!fib6_check_nexthop(new, NULL, NULL);
+		spin_unlock_bh(&old->lock);
+		return 0;
+	}
+
 	list_for_each_entry(f6i, &old->f6i_list, nh_list) {
 		err = check_src_addr(&f6i->fib6_src.addr, extack);
 		if (err)
@@ -1621,6 +1628,13 @@ static int fib6_check_nh_list(struct nexthop *old, struct nexthop *new,
 		return err;
 
 	return fib6_check_nexthop(new, NULL, extack);
+}
+
+static void nexthop_clear_no_v6(struct nexthop *nh)
+{
+	spin_lock_bh(&nh->lock);
+	nh->no_v6 = false;
+	spin_unlock_bh(&nh->lock);
 }
 
 static int nexthop_check_scope(struct nh_info *nhi, u8 scope,
@@ -2617,6 +2631,14 @@ static int replace_nexthop(struct net *net, struct nexthop *old,
 			return err;
 	}
 
+	/* An IPv6 route unlinked from f6i_list may still be in use, e.g. for
+	 * the delete notification. Wait for it before 'old' can no longer be
+	 * used by IPv6.
+	 */
+	if (!fib6_check_nexthop(old, NULL, NULL) &&
+	    fib6_check_nexthop(new, NULL, NULL))
+		synchronize_net();
+
 	if (old->is_group)
 		err = replace_nexthop_grp(net, old, new, cfg, extack);
 	else
@@ -2660,7 +2682,15 @@ static int insert_nexthop(struct net *net, struct nexthop *new_nh,
 		} else if (new_id > nh->id) {
 			pp = &next->rb_right;
 		} else if (replace) {
+			struct nh_grp_entry *nhge;
+
 			rc = replace_nexthop(net, nh, new_nh, cfg, extack);
+
+			/* see fib6_check_nh_list() */
+			nexthop_clear_no_v6(nh);
+			list_for_each_entry(nhge, &nh->grp_list, nh_list)
+				nexthop_clear_no_v6(nhge->nh_parent);
+
 			if (!rc) {
 				new_nh = nh; /* send notification with old nh */
 				replace_notify = 1;

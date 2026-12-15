@@ -1403,8 +1403,16 @@ static int fib6_add_rt2node_nh(struct fib6_node *fn, struct fib6_info *rt,
 	if (rt->nh->dead) {
 		NL_SET_ERR_MSG(extack, "Nexthop has been deleted");
 		err = -EINVAL;
+	} else if (rt->nh->no_v6) {
+		NL_SET_ERR_MSG(extack, "Nexthop is being replaced");
+		err = -EINVAL;
 	} else {
-		err = fib6_add_rt2node(fn, rt, info, extack, purge_list);
+		/* The nexthop may have been replaced since it was checked. */
+		rcu_read_lock();
+		err = fib6_check_nexthop(rt->nh, NULL, extack);
+		rcu_read_unlock();
+		if (!err)
+			err = fib6_add_rt2node(fn, rt, info, extack, purge_list);
 		if (!err)
 			list_add(&rt->nh_list, &rt->nh->f6i_list);
 	}
