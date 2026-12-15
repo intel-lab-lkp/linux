@@ -188,20 +188,25 @@ void dwc3_set_prtcap(struct dwc3 *dwc, u32 mode, bool ignore_susphy)
 }
 EXPORT_SYMBOL_GPL(dwc3_set_prtcap);
 
-static void dwc3_phy_set_mode(struct dwc3 *dwc, enum phy_mode mode)
+static void dwc3_phy_set_mode(struct dwc3 *dwc, enum phy_mode mode,
+			      enum usb_role role)
 {
 	int i;
 
+	/* Only role-aware PHYs get the USB role, others keep a 0 submode */
+	if (!dwc->role_aware_phy)
+		role = USB_ROLE_NONE;
+
 	if (mode == PHY_MODE_USB_DEVICE) {
-		phy_set_mode(dwc->usb2_generic_phy[0], mode);
-		phy_set_mode(dwc->usb3_generic_phy[0], mode);
+		phy_set_mode_ext(dwc->usb2_generic_phy[0], mode, role);
+		phy_set_mode_ext(dwc->usb3_generic_phy[0], mode, role);
 		return;
 	}
 
 	for (i = 0; i < dwc->num_usb2_ports; i++)
-		phy_set_mode(dwc->usb2_generic_phy[i], mode);
+		phy_set_mode_ext(dwc->usb2_generic_phy[i], mode, role);
 	for (i = 0; i < dwc->num_usb3_ports; i++)
-		phy_set_mode(dwc->usb3_generic_phy[i], mode);
+		phy_set_mode_ext(dwc->usb3_generic_phy[i], mode, role);
 }
 
 static void __dwc3_set_mode(struct work_struct *work)
@@ -233,8 +238,20 @@ static void __dwc3_set_mode(struct work_struct *work)
 	if (!desired_dr_role)
 		goto out;
 
-	if (desired_dr_role == dwc->current_dr_role)
+	if (desired_dr_role == dwc->current_dr_role) {
+		if (!dwc->role_aware_phy)
+			goto out;
+
+		/*
+		 * Update role-aware PHYs state on each role-switch event, including USB_ROLE_NONE
+		 * when the controller mode itself does not change.
+		 */
+		if (dwc->current_dr_role == DWC3_GCTL_PRTCAP_HOST)
+			dwc3_phy_set_mode(dwc, PHY_MODE_USB_HOST, requested_role);
+		else if (dwc->current_dr_role == DWC3_GCTL_PRTCAP_DEVICE)
+			dwc3_phy_set_mode(dwc, PHY_MODE_USB_DEVICE, requested_role);
 		goto out;
+	}
 
 	if (desired_dr_role == DWC3_GCTL_PRTCAP_OTG && dwc->edev)
 		goto out;
@@ -290,6 +307,10 @@ static void __dwc3_set_mode(struct work_struct *work)
 
 	switch (desired_dr_role) {
 	case DWC3_GCTL_PRTCAP_HOST:
+		/* For role-aware PHYs, turn the PHY into HOST before calling dwc3_host_init */
+		if (dwc->role_aware_phy)
+			dwc3_phy_set_mode(dwc, PHY_MODE_USB_HOST, requested_role);
+
 		ret = dwc3_host_init(dwc);
 		if (ret) {
 			dev_err(dwc->dev, "failed to initialize host\n");
@@ -297,7 +318,7 @@ static void __dwc3_set_mode(struct work_struct *work)
 			if (dwc->usb2_phy)
 				otg_set_vbus(dwc->usb2_phy->otg, true);
 
-			dwc3_phy_set_mode(dwc, PHY_MODE_USB_HOST);
+			dwc3_phy_set_mode(dwc, PHY_MODE_USB_HOST, requested_role);
 
 			if (dwc->dis_split_quirk) {
 				reg = dwc3_readl(dwc, DWC3_GUCTL3);
@@ -313,7 +334,7 @@ static void __dwc3_set_mode(struct work_struct *work)
 
 		if (dwc->usb2_phy)
 			otg_set_vbus(dwc->usb2_phy->otg, false);
-		dwc3_phy_set_mode(dwc, PHY_MODE_USB_DEVICE);
+		dwc3_phy_set_mode(dwc, PHY_MODE_USB_DEVICE, requested_role);
 
 		ret = dwc3_gadget_init(dwc);
 		if (ret)
@@ -342,9 +363,14 @@ static void __dwc3_queue_mode(struct dwc3 *dwc, u32 mode, enum usb_role role,
 
 	spin_lock_irqsave(&dwc->lock, flags);
 	dwc->desired_dr_role = mode;
-	if (notify_glue) {
+	/*
+	 * Role-aware PHYs get requested_role as submode: keep it in sync with
+	 * the mode, so a superseded role is neither passed to the PHYs, nor
+	 * to the glue.
+	 */
+	if (notify_glue || dwc->role_aware_phy) {
 		dwc->requested_role = role;
-		dwc->requested_role_pending = true;
+		dwc->requested_role_pending = notify_glue;
 	}
 	spin_unlock_irqrestore(&dwc->lock, flags);
 
@@ -1688,7 +1714,7 @@ static int dwc3_core_init_mode(struct dwc3 *dwc)
 
 		if (dwc->usb2_phy)
 			otg_set_vbus(dwc->usb2_phy->otg, false);
-		dwc3_phy_set_mode(dwc, PHY_MODE_USB_DEVICE);
+		dwc3_phy_set_mode(dwc, PHY_MODE_USB_DEVICE, USB_ROLE_DEVICE);
 
 		ret = dwc3_gadget_init(dwc);
 		if (ret)
@@ -1700,7 +1726,7 @@ static int dwc3_core_init_mode(struct dwc3 *dwc)
 
 		if (dwc->usb2_phy)
 			otg_set_vbus(dwc->usb2_phy->otg, true);
-		dwc3_phy_set_mode(dwc, PHY_MODE_USB_HOST);
+		dwc3_phy_set_mode(dwc, PHY_MODE_USB_HOST, USB_ROLE_HOST);
 
 		ret = dwc3_host_init(dwc);
 		if (ret)

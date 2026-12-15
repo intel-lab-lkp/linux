@@ -432,6 +432,7 @@ static ssize_t dwc3_mode_write(struct file *file,
 	struct seq_file		*s = file->private_data;
 	struct dwc3		*dwc = s->private;
 	u32			mode = 0;
+	enum usb_role		role = USB_ROLE_NONE;
 	char			buf[32];
 
 	if (copy_from_user(&buf, ubuf, min_t(size_t, sizeof(buf) - 1, count)))
@@ -440,16 +441,20 @@ static ssize_t dwc3_mode_write(struct file *file,
 	if (dwc->dr_mode != USB_DR_MODE_OTG)
 		return count;
 
-	if (!strncmp(buf, "host", 4))
+	if (!strncmp(buf, "host", 4)) {
 		mode = DWC3_GCTL_PRTCAP_HOST;
-
-	if (!strncmp(buf, "device", 6))
+		role = USB_ROLE_HOST;
+	} else if (!strncmp(buf, "device", 6)) {
 		mode = DWC3_GCTL_PRTCAP_DEVICE;
-
-	if (!strncmp(buf, "otg", 3))
+		role = USB_ROLE_DEVICE;
+	} else if (!strncmp(buf, "otg", 3)) {
 		mode = DWC3_GCTL_PRTCAP_OTG;
+	}
 
-	dwc3_set_mode(dwc, mode);
+	if (role == USB_ROLE_NONE || !dwc->role_aware_phy)
+		dwc3_set_mode(dwc, mode);
+	else
+		dwc3_set_role(dwc, mode, role);
 
 	return count;
 }

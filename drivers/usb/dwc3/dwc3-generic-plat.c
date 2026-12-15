@@ -275,8 +275,15 @@ static const struct dwc3_generic_config eic7700_dwc3 =  {
 	.init = dwc3_eic7700_init,
 };
 
+static void dwc3_stm32mp25_fixup_properties(struct dwc3 *dwc,
+					    struct dwc3_properties *props)
+{
+	props->role_aware_phy = true; /* Implies skip_phy_init */
+}
+
 static const struct dwc3_generic_config stm32mp25_dwc3 =  {
 	.init = dwc3_stm32mp25_init,
+	.fixup_properties = dwc3_stm32mp25_fixup_properties,
 };
 
 static const struct of_device_id dwc3_generic_of_match[] = {

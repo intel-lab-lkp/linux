@@ -382,6 +382,12 @@ void dwc3_otg_update(struct dwc3 *dwc, bool ignore_idstatus)
 		dwc3_otg_host_init(dwc);
 		spin_unlock_irqrestore(&dwc->lock, flags);
 		dwc3_pre_set_role(dwc, USB_ROLE_HOST);
+		/* For role-aware PHYs, turn the PHY into HOST before calling dwc3_host_init */
+		if (dwc->role_aware_phy) {
+			for (i = 0; i < dwc->num_usb2_ports; i++)
+				phy_set_mode_ext(dwc->usb2_generic_phy[i],
+						 PHY_MODE_USB_HOST, USB_ROLE_HOST);
+		}
 		ret = dwc3_host_init(dwc);
 		if (ret) {
 			dev_err(dwc->dev, "failed to initialize host\n");
@@ -390,8 +396,10 @@ void dwc3_otg_update(struct dwc3 *dwc, bool ignore_idstatus)
 				otg_set_vbus(dwc->usb2_phy->otg, true);
 			for (i = 0; i < dwc->num_usb2_ports; i++) {
 				if (dwc->usb2_generic_phy[i]) {
-					phy_set_mode(dwc->usb2_generic_phy[i],
-						     PHY_MODE_USB_HOST);
+					phy_set_mode_ext(dwc->usb2_generic_phy[i],
+							 PHY_MODE_USB_HOST,
+							 dwc->role_aware_phy ?
+							 USB_ROLE_HOST : USB_ROLE_NONE);
 				}
 			}
 		}
@@ -406,7 +414,9 @@ void dwc3_otg_update(struct dwc3 *dwc, bool ignore_idstatus)
 		if (dwc->usb2_phy)
 			otg_set_vbus(dwc->usb2_phy->otg, false);
 		if (dwc->usb2_generic_phy[0])
-			phy_set_mode(dwc->usb2_generic_phy[0], PHY_MODE_USB_DEVICE);
+			phy_set_mode_ext(dwc->usb2_generic_phy[0], PHY_MODE_USB_DEVICE,
+					 dwc->role_aware_phy ?
+					 USB_ROLE_DEVICE : USB_ROLE_NONE);
 		dwc3_pre_set_role(dwc, USB_ROLE_DEVICE);
 		ret = dwc3_gadget_init(dwc);
 		if (ret)
@@ -420,14 +430,17 @@ void dwc3_otg_update(struct dwc3 *dwc, bool ignore_idstatus)
 static void dwc3_drd_update(struct dwc3 *dwc)
 {
 	int id;
+	u32 mode;
 
 	if (dwc->edev) {
 		id = extcon_get_state(dwc->edev, EXTCON_USB_HOST);
 		if (id < 0)
 			id = 0;
-		dwc3_set_mode(dwc, id ?
-			      DWC3_GCTL_PRTCAP_HOST :
-			      DWC3_GCTL_PRTCAP_DEVICE);
+		mode = id ? DWC3_GCTL_PRTCAP_HOST : DWC3_GCTL_PRTCAP_DEVICE;
+		if (dwc->role_aware_phy)
+			dwc3_set_role(dwc, mode, id ? USB_ROLE_HOST : USB_ROLE_DEVICE);
+		else
+			dwc3_set_mode(dwc, mode);
 	}
 }
 
@@ -503,15 +516,23 @@ static int dwc3_setup_role_switch(struct dwc3 *dwc)
 {
 	struct usb_role_switch_desc dwc3_role_switch = {NULL};
 	u32 mode;
+	enum usb_role role = USB_ROLE_NONE;
 
 	dwc->role_switch_default_mode = usb_get_role_switch_default_mode(dwc->dev);
 	if (dwc->role_switch_default_mode == USB_DR_MODE_HOST) {
 		mode = DWC3_GCTL_PRTCAP_HOST;
+		role = USB_ROLE_HOST;
 	} else {
+		if (dwc->role_switch_default_mode == USB_DR_MODE_PERIPHERAL)
+			role = USB_ROLE_DEVICE;
 		dwc->role_switch_default_mode = USB_DR_MODE_PERIPHERAL;
 		mode = DWC3_GCTL_PRTCAP_DEVICE;
 	}
-	dwc3_set_mode(dwc, mode);
+
+	if (role == USB_ROLE_NONE || !dwc->role_aware_phy)
+		dwc3_set_mode(dwc, mode);
+	else
+		dwc3_set_role(dwc, mode, role);
 
 	dwc3_role_switch.fwnode = dev_fwnode(dwc->dev);
 	dwc3_role_switch.set = dwc3_usb_role_switch_set;
