@@ -65,6 +65,17 @@ static inline int update_lr(struct pt_regs *regs, long addr)
 	return err;
 }
 
+/*
+ * Set the PC once the simulated instruction has completed, and reset
+ * PSTATE.BTYPE as executing it would have (BR and BLR would set it, which
+ * is not emulated).
+ */
+static inline void update_pc(struct pt_regs *regs, unsigned long pc)
+{
+	instruction_pointer_set(regs, pc);
+	regs->pstate &= ~PSR_BTYPE_MASK;
+}
+
 static bool __kprobes check_cbz(u32 opcode, struct pt_regs *regs)
 {
 	int xn = opcode & 0x1f;
@@ -115,7 +126,7 @@ simulate_adr_adrp(u32 opcode, long addr, struct pt_regs *regs)
 
 	set_x_reg(regs, xn, val);
 
-	instruction_pointer_set(regs, instruction_pointer(regs) + 4);
+	update_pc(regs, instruction_pointer(regs) + 4);
 }
 
 void __kprobes
@@ -127,7 +138,7 @@ simulate_b_bl(u32 opcode, long addr, struct pt_regs *regs)
 		if (update_lr(regs, addr + 4))
 			return;
 
-	instruction_pointer_set(regs, addr + disp);
+	update_pc(regs, addr + disp);
 }
 
 void __kprobes
@@ -138,7 +149,7 @@ simulate_b_cond(u32 opcode, long addr, struct pt_regs *regs)
 	if (aarch32_opcode_cond_checks[opcode & 0xf](regs->pstate & 0xffffffff))
 		disp = bcond_displacement(opcode);
 
-	instruction_pointer_set(regs, addr + disp);
+	update_pc(regs, addr + disp);
 }
 
 void __kprobes
@@ -151,7 +162,7 @@ simulate_br_blr(u32 opcode, long addr, struct pt_regs *regs)
 		if (update_lr(regs, addr + 4))
 			return;
 
-	instruction_pointer_set(regs, b_target);
+	update_pc(regs, b_target);
 }
 
 void __kprobes
@@ -169,7 +180,7 @@ simulate_ret(u32 opcode, long addr, struct pt_regs *regs)
 			return;
 		}
 	}
-	instruction_pointer_set(regs, r_target);
+	update_pc(regs, r_target);
 }
 
 void __kprobes
@@ -184,7 +195,7 @@ simulate_cbz_cbnz(u32 opcode, long addr, struct pt_regs *regs)
 		if (check_cbz(opcode, regs))
 			disp = cbz_displacement(opcode);
 	}
-	instruction_pointer_set(regs, addr + disp);
+	update_pc(regs, addr + disp);
 }
 
 void __kprobes
@@ -199,7 +210,7 @@ simulate_tbz_tbnz(u32 opcode, long addr, struct pt_regs *regs)
 		if (check_tbz(opcode, regs))
 			disp = tbz_displacement(opcode);
 	}
-	instruction_pointer_set(regs, addr + disp);
+	update_pc(regs, addr + disp);
 }
 
 void __kprobes
@@ -215,7 +226,7 @@ simulate_ldr_literal(u32 opcode, long addr, struct pt_regs *regs)
 	else			/* w0-w30 */
 		set_w_reg(regs, xn, READ_ONCE(*(u32 *)load_addr));
 
-	instruction_pointer_set(regs, instruction_pointer(regs) + 4);
+	update_pc(regs, instruction_pointer(regs) + 4);
 }
 
 void __kprobes
@@ -228,7 +239,7 @@ simulate_ldrsw_literal(u32 opcode, long addr, struct pt_regs *regs)
 
 	set_x_reg(regs, xn, READ_ONCE(*(s32 *)load_addr));
 
-	instruction_pointer_set(regs, instruction_pointer(regs) + 4);
+	update_pc(regs, instruction_pointer(regs) + 4);
 }
 
 void __kprobes
