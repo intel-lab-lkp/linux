@@ -50,7 +50,7 @@ static void __issei_cl_clean_wbuf(struct issei_write_buf *wbuf)
 
 static void __issei_cl_release_rbuf(struct issei_host_client *cl)
 {
-	cl->read_data = NULL;
+	WRITE_ONCE(cl->read_data, NULL);
 	cl->read_data_size = 0;
 }
 
@@ -72,9 +72,8 @@ static void __issei_cl_clean_all_wbuf(struct issei_device *idev, struct issei_ho
 			break;
 		}
 	}
-	cl->write_in_progress = false;
-	/* synchronized under host client mutex */
-	if (waitqueue_active(&cl->write_wait))
+	WRITE_ONCE(cl->write_in_progress, false);
+	if (wq_has_sleeper(&cl->write_wait))
 		wake_up_interruptible(&cl->write_wait);
 }
 
@@ -100,12 +99,11 @@ static void __issei_cl_disconnect(struct issei_device *idev, struct issei_host_c
 		issei_fw_cl_disconnect(cl->fw_cl);
 		cl->fw_cl = NULL;
 	}
-	cl->state = ISSEI_HOST_CL_STATE_DISCONNECTED;
+	WRITE_ONCE(cl->state, ISSEI_HOST_CL_STATE_DISCONNECTED);
 
 	if (cl->read_data)
 		__issei_cl_clean_rbuf(cl);
-	/* synchronized under host client mutex */
-	if (waitqueue_active(&cl->read_wait))
+	if (wq_has_sleeper(&cl->read_wait))
 		wake_up_interruptible(&cl->read_wait);
 	cl_dbg(idev, cl, "Disconnected\n");
 }
@@ -228,7 +226,7 @@ int issei_cl_connect(struct issei_host_client *cl, const uuid_t *uuid, u32 *mtu,
 	}
 
 	cl->fw_cl = fw_cl;
-	cl->state = ISSEI_HOST_CL_STATE_CONNECTED;
+	WRITE_ONCE(cl->state, ISSEI_HOST_CL_STATE_CONNECTED);
 
 	*mtu = fw_cl->mtu;
 	*ver = fw_cl->ver;
@@ -307,7 +305,7 @@ ssize_t issei_cl_write(struct issei_host_client *cl, const u8 *buf, size_t buf_s
 	wbuf->data = buf;
 	wbuf->data_size = buf_size;
 	list_add_tail(&wbuf->list, &idev->write_queue);
-	cl->write_in_progress = true;
+	WRITE_ONCE(cl->write_in_progress, true);
 	cl_dbg(idev, cl, "Write queued %zu bytes\n", buf_size);
 
 	issei_poke_process_thread(idev);
@@ -352,9 +350,8 @@ int issei_cl_write_from_queue(struct issei_device *idev)
 		return ret;
 	if (ret >= 0)
 		idev->ops->irq_write_generate(idev);
-	cl->write_in_progress = false;
-	/* synchronized under host client mutex */
-	if (waitqueue_active(&cl->write_wait))
+	WRITE_ONCE(cl->write_in_progress, false);
+	if (wq_has_sleeper(&cl->write_wait))
 		wake_up_interruptible(&cl->write_wait);
 	cl_dbg(idev, cl, "Write %zu bytes\n", wbuf->data_size);
 	__issei_cl_clean_wbuf(wbuf);
@@ -421,11 +418,10 @@ int issei_cl_read_buf(struct issei_device *idev, u16 fw_id, u16 host_id, u8 *buf
 		return PTR_ERR(cl);
 	}
 
-	cl->read_data = buf;
+	WRITE_ONCE(cl->read_data, buf);
 	cl->read_data_size = buf_size;
 
-	/* synchronized under host client mutex */
-	if (waitqueue_active(&cl->read_wait))
+	if (wq_has_sleeper(&cl->read_wait))
 		wake_up_interruptible(&cl->read_wait);
 	cl_dbg(idev, cl, "Read %zu bytes\n", buf_size);
 
@@ -478,15 +474,10 @@ ssize_t issei_cl_read(struct issei_host_client *cl, u8 **buf, size_t buf_size)
  */
 int issei_cl_check_read(struct issei_host_client *cl)
 {
-	struct issei_device *idev = cl->idev;
-
-	guard(mutex)(&idev->client_lock);
-
-	if (cl->state != ISSEI_HOST_CL_STATE_CONNECTED)
+	if (READ_ONCE(cl->state) != ISSEI_HOST_CL_STATE_CONNECTED)
 		return -ENOTCONN;
-	if (!cl->read_data)
-		return 0;
-	return 1;
+
+	return !!READ_ONCE(cl->read_data);
 }
 
 /**
@@ -498,15 +489,10 @@ int issei_cl_check_read(struct issei_host_client *cl)
  */
 int issei_cl_check_write(struct issei_host_client *cl)
 {
-	struct issei_device *idev = cl->idev;
-
-	guard(mutex)(&idev->client_lock);
-
-	if (cl->state != ISSEI_HOST_CL_STATE_CONNECTED)
+	if (READ_ONCE(cl->state) != ISSEI_HOST_CL_STATE_CONNECTED)
 		return -ENOTCONN;
-	if (cl->write_in_progress)
-		return 1;
-	return 0;
+
+	return READ_ONCE(cl->write_in_progress);
 }
 
 void issei_cl_clean_all_wbuf(struct issei_host_client *cl)
