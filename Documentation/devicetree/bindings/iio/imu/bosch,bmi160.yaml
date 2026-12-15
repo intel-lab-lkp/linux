@@ -26,15 +26,17 @@ properties:
     maxItems: 1
 
   interrupts:
-    maxItems: 1
+    minItems: 1
+    maxItems: 2
 
   interrupt-names:
-    enum:
-      - INT1
-      - INT2
-    description: |
-      set to "INT1" if INT1 pin should be used as interrupt input, set
-      to "INT2" if INT2 pin should be used instead
+    description: Specify which interrupt pins are in use.
+    items:
+      enum:
+        - INT1
+        - INT2
+    minItems: 1
+    maxItems: 2
 
   drive-open-drain:
     type: boolean
