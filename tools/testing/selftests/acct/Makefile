@@ -17,3 +17,5 @@ $(NETLINK_HELPER_PROGS): %: %.c netlink_helper.c netlink_helper.h
 $(addprefix $(OUTPUT)/,$(NETLINK_HELPER_PROGS)): $(OUTPUT)/%: %.c netlink_helper.c netlink_helper.h
 	$(call msg,CC,,$@)
 	$(Q)$(LINK.c) $< netlink_helper.c $(LDLIBS) -o $@
+
+CFLAGS += $(KHDR_INCLUDES) $(TOOLS_INCLUDES)

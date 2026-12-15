@@ -120,8 +120,11 @@ static int get_taskstats(int fd, int family_id, uint16_t attr_type, uint32_t id,
 				nrem = na->nla_len - NLA_HDRLEN;
 				while (nla_ok(nested, nrem)) {
 					if (nested->nla_type == TASKSTATS_TYPE_STATS) {
-						memcpy(stats, nla_data(nested),
-						       sizeof(*stats));
+						size_t copy_len = nested->nla_len - NLA_HDRLEN;
+
+						if (copy_len > sizeof(*stats))
+							copy_len = sizeof(*stats);
+						memcpy(stats, nla_data(nested), copy_len);
 						return 0;
 					}
 					nested = nla_next(nested, &nrem);
@@ -141,10 +144,13 @@ static uint64_t cpu_total(const struct taskstats *stats)
 
 static void print_stats(const char *label, const struct taskstats *stats)
 {
-	ksft_print_msg("%s: cpu_total=%llu nvcsw=%llu nivcsw=%llu\n",
-		       label, (unsigned long long)cpu_total(stats),
+	ksft_print_msg("%s: version=%u cpu_total=%llu nvcsw=%llu nivcsw=%llu tasks=%llu tgetime=%llu\n",
+		       label, stats->version,
+		       (unsigned long long)cpu_total(stats),
 		       (unsigned long long)stats->nvcsw,
-		       (unsigned long long)stats->nivcsw);
+		       (unsigned long long)stats->nivcsw,
+		       (unsigned long long)stats->ac_tgid_tasks,
+		       (unsigned long long)stats->ac_tgetime);
 }
 
 static void *worker_thread(void *arg)
@@ -177,7 +183,6 @@ int main(void)
 	int ret;
 
 	ksft_print_header();
-	ksft_set_plan(1);
 
 	if (geteuid())
 		ksft_exit_skip("taskstats_fill_stats_tgid needs root\n");
@@ -191,6 +196,8 @@ int main(void)
 	if (family_id < 0)
 		ksft_exit_skip("taskstats generic netlink family unavailable: %s\n",
 			       strerror(-family_id));
+
+	ksft_set_plan(4);
 
 	/* Create worker thread that burns 200ms of CPU */
 	if (pthread_create(&thread, NULL, worker_thread, &ctx) != 0)
@@ -234,10 +241,17 @@ int main(void)
 	 *   memcpy(signal->stats)   <- includes fill_tgid_exit accumulation
 	 *   + scan live threads      <- only main thread now
 	 */
-	ret = get_taskstats(fd, family_id, TASKSTATS_CMD_ATTR_TGID, tgid, &after);
-	if (ret)
-		ksft_exit_fail_msg("TGID query after exit failed: %s\n",
-				   strerror(-ret));
+	/* Join can win the race with exit accounting, poll a bit. */
+	for (int i = 0; i < 100; i++) {
+		ret = get_taskstats(fd, family_id, TASKSTATS_CMD_ATTR_TGID,
+				    tgid, &after);
+		if (ret)
+			ksft_exit_fail_msg("TGID query after exit failed: %s\n",
+					   strerror(-ret));
+		if (after.ac_tgid_tasks == 2)
+			break;
+		usleep(10000);
+	}
 
 	print_stats("TGID before worker exit", &before);
 	print_stats("TGID after  worker exit", &after);
@@ -250,6 +264,14 @@ int main(void)
 	 */
 	ksft_test_result(cpu_total(&after) >= cpu_total(&before),
 			 "TGID CPU stats should not regress after thread exit\n");
+
+	/* Two threads ever, so the counter must read 2, dead plus live. */
+	ksft_test_result(after.version >= 18,
+			 "TGID stats should carry version 18\n");
+	ksft_test_result(after.ac_tgid_tasks == 2,
+			 "TGID lifetime task counter should read 2\n");
+	ksft_test_result(after.ac_tgetime > 0,
+			 "TGID group walltime should be set\n");
 
 	close(fd);
 	ksft_finished();
