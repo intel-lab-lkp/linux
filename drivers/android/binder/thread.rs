@@ -47,10 +47,10 @@ struct ScatterGatherState {
     /// A struct that tracks the amount of unused buffer space.
     unused_buffer_space: UnusedBufferSpace,
     /// Scatter-gather entries to copy.
-    sg_entries: KVec<ScatterGatherEntry>,
+    sg_entries: KVVec<ScatterGatherEntry>,
     /// Indexes into `sg_entries` corresponding to the last binder_buffer_object that
     /// was processed and all of its ancestors. The array is in sorted order.
-    ancestors: KVec<usize>,
+    ancestors: KVVec<usize>,
 }
 
 /// This entry specifies an additional buffer that should be copied using the scatter-gather
@@ -67,7 +67,7 @@ struct ScatterGatherEntry {
     /// The minimum offset of the next fixup in this buffer.
     fixup_min_offset: usize,
     /// The offsets within this buffer that contain pointers which should be translated.
-    pointer_fixups: KVec<PointerFixupEntry>,
+    pointer_fixups: KVVec<PointerFixupEntry>,
 }
 
 /// This entry specifies that a fixup should happen at `target_offset` of the
@@ -814,7 +814,7 @@ impl Thread {
                         offset: alloc_offset,
                         sender_uaddr: obj.buffer as usize,
                         length: obj_length,
-                        pointer_fixups: KVec::new(),
+                        pointer_fixups: KVVec::new(),
                         fixup_min_offset: 0,
                     },
                     GFP_KERNEL,
@@ -920,7 +920,7 @@ impl Thread {
                     .checked_add(parent_offset)
                     .ok_or(EINVAL)?;
 
-                let mut fda_bytes = KVec::new();
+                let mut fda_bytes = KVVec::new();
                 UserSlice::new(UserPtr::from_addr(fda_uaddr as usize), fds_len)
                     .read_all(&mut fda_bytes, GFP_KERNEL)?;
 
@@ -1102,8 +1102,8 @@ impl Thread {
                     offset: offsets_end,
                     limit: offsets_end + buffers_size,
                 },
-                sg_entries: KVec::new(),
-                ancestors: KVec::new(),
+                sg_entries: KVVec::new(),
+                ancestors: KVVec::new(),
             });
 
             // Traverse the objects specified.

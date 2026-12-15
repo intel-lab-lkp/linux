@@ -218,7 +218,7 @@ impl Allocation {
         let files = core::mem::take(&mut file_list.files_to_translate);
 
         let num_close_on_free = files.iter().filter(|entry| entry.close_on_free).count();
-        let mut close_on_free = KVec::with_capacity(num_close_on_free, GFP_KERNEL)?;
+        let mut close_on_free = KVVec::with_capacity(num_close_on_free, GFP_KERNEL)?;
 
         let mut reservations = KVVec::with_capacity(files.len(), GFP_KERNEL)?;
         for file_info in files {
@@ -586,7 +586,7 @@ impl BinderObject {
 #[derive(Default)]
 struct FileList {
     files_to_translate: KVVec<FileEntry>,
-    close_on_free: KVec<u32>,
+    close_on_free: KVVec<u32>,
 }
 
 struct FileEntry {
@@ -614,7 +614,7 @@ impl TranslatedFds {
     pub(crate) fn new() -> Self {
         Self {
             reservations: KVVec::new(),
-            close_on_free: FdsCloseOnFree(KVec::new()),
+            close_on_free: FdsCloseOnFree(KVVec::new()),
         }
     }
 
@@ -627,4 +627,4 @@ impl TranslatedFds {
     }
 }
 
-pub(crate) struct FdsCloseOnFree(KVec<u32>);
+pub(crate) struct FdsCloseOnFree(KVVec<u32>);
