@@ -8,7 +8,11 @@ use crate::{
     bindings,
     fmt,
     prelude::*,
-    sync::aref::ARef,
+    sync::aref::{
+        ARef,
+        AlwaysRefCounted,
+        RefCounted, //
+    },
     types::{
         ForeignOwnable,
         Opaque, //
@@ -82,9 +86,10 @@ pub mod property;
 /// );
 /// ```
 ///
-/// Since devices are reference counted, [`AlwaysRefCounted`] should be implemented for `Device`
-/// (i.e. `Device<Normal>`). Note that [`AlwaysRefCounted`] must not be implemented for any other
-/// [`DeviceContext`], since all other device context types are only valid within a certain scope.
+/// Since devices are reference counted, [`RefCounted`] and [`AlwaysRefCounted`] should be
+/// implemented for `Device` (i.e. `Device<Normal>`). Note that neither [`RefCounted`] nor
+/// [`AlwaysRefCounted`] may be implemented for any other [`DeviceContext`], since all other device
+/// context types are only valid within a certain scope.
 ///
 /// In order to be able to implement the [`DeviceContext`] dereference hierarchy, bus device
 /// implementations should call the [`impl_device_context_deref`] macro as shown below.
@@ -133,7 +138,7 @@ pub mod property;
 /// class specific `Driver` trait implementation.
 ///
 /// Just like any device, class devices are reference counted and should hence implement
-/// [`AlwaysRefCounted`] for `Device`.
+/// [`RefCounted`] and [`AlwaysRefCounted`] for `Device`.
 ///
 /// Class devices should also implement the following [`AsRef`] implementation, such that users can
 /// easily derive a generic [`Device`] reference.
@@ -161,6 +166,7 @@ pub mod property;
 /// dropped from any thread.
 ///
 /// [`AlwaysRefCounted`]: kernel::sync::aref::AlwaysRefCounted
+/// [`RefCounted`]: kernel::sync::aref::RefCounted
 /// [`impl_device_context_deref`]: kernel::impl_device_context_deref
 /// [`platform::Device`]: kernel::platform::Device
 #[repr(transparent)]
@@ -435,8 +441,8 @@ kernel::impl_device_context_deref!(unsafe { Device });
 kernel::impl_device_context_into_aref!(Device);
 
 // SAFETY: Instances of `Device` are always reference-counted.
-unsafe impl crate::sync::aref::AlwaysRefCounted for Device {
-    fn inc_ref(&self) {
+unsafe impl RefCounted for Device {
+    unsafe fn inc_ref(&self) {
         // SAFETY: The existence of a shared reference guarantees that the refcount is non-zero.
         unsafe { bindings::get_device(self.as_raw()) };
     }
@@ -446,6 +452,10 @@ unsafe impl crate::sync::aref::AlwaysRefCounted for Device {
         unsafe { bindings::put_device(obj.cast().as_ptr()) }
     }
 }
+
+// SAFETY: All instances of `Device` are reference counted, so a `&Device` proves that the refcount
+// is non-zero and it is okay to obtain an `ARef<Device>` from it.
+unsafe impl AlwaysRefCounted for Device {}
 
 // SAFETY: As by the type invariant `Device` can be sent to any thread.
 unsafe impl Send for Device {}
@@ -492,9 +502,10 @@ pub trait DeviceContext: private::Sealed {}
 ///
 /// The normal context does not indicate any specific context. Any `Device<Ctx>` is also a valid
 /// [`Device<Normal>`]. It is the only [`DeviceContext`] for which it is valid to implement
-/// [`AlwaysRefCounted`] for.
+/// [`RefCounted`] and [`AlwaysRefCounted`].
 ///
 /// [`AlwaysRefCounted`]: kernel::sync::aref::AlwaysRefCounted
+/// [`RefCounted`]: kernel::sync::aref::RefCounted
 pub struct Normal;
 
 /// The [`Core`] context is the context of a bus specific device when it appears as argument of
