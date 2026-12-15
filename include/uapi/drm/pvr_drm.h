@@ -24,8 +24,8 @@ extern "C" {
  *  - Explicit padding is almost always required. This takes the form of
  *    ``_padding_[x]`` members of sufficient size to pad to the next power-of-two
  *    alignment, where [x] is the offset into the struct in hexadecimal. Arrays
- *    are never used for alignment. Padding fields must be zeroed; this is
- *    always checked.
+ *    are never used for alignment. All padding fields must be zeroed when the
+ *    structure is used to pass input parameters; this is always checked.
  *  - Unions may only appear as the last member of a struct.
  *  - Individual union members may grow in the future. The space between the
  *    end of a union member and the end of its containing union is considered
