@@ -561,6 +561,7 @@ int led_classdev_init(struct device *parent, struct led_classdev *led_cdev,
 	init_rwsem(&led_cdev->trigger_lock);
 #endif
 	mutex_init(&led_cdev->led_access);
+	led_cdev->flags &= ~LED_UNREGISTERING;
 	led_cdev->work_flags = 0;
 #ifdef CONFIG_LEDS_BRIGHTNESS_HW_CHANGED
 	led_cdev->brightness_hw_changed = -1;
@@ -693,6 +694,17 @@ void led_classdev_unregister(struct led_classdev *led_cdev)
 	if (IS_ERR_OR_NULL(led_cdev->dev))
 		return;
 
+	/*
+	 * The attributes stay until device_unregister(): fence writes now.
+	 * flags is also written under trigger_lock alone.
+	 */
+	scoped_guard(mutex, &led_cdev->led_access) {
+#ifdef CONFIG_LEDS_TRIGGERS
+		guard(rwsem_write)(&led_cdev->trigger_lock);
+#endif
+		led_cdev->flags |= LED_UNREGISTERING;
+	}
+
 #ifdef CONFIG_LEDS_TRIGGERS_HW_CHANGED
 	if (led_cdev->flags & LED_TRIG_HW_CHANGED)
 		disable_work_sync(&led_cdev->trigger_hw_changed_work);
@@ -704,8 +716,6 @@ void led_classdev_unregister(struct led_classdev *led_cdev)
 		led_trigger_set(led_cdev, NULL);
 	up_write(&led_cdev->trigger_lock);
 #endif
-
-	led_cdev->flags |= LED_UNREGISTERING;
 
 	/* Stop blinking */
 	led_stop_software_blink(led_cdev);
