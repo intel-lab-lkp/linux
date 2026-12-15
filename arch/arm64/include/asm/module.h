@@ -19,6 +19,7 @@ struct mod_arch_specific {
 
 	/* for CONFIG_DYNAMIC_FTRACE */
 	struct plt_entry	*ftrace_trampolines;
+	struct plt_entry	*init_ftrace_trampolines;
 };
 
 u64 module_emit_plt_entry(struct module *mod, Elf64_Shdr *sechdrs,
@@ -27,6 +28,9 @@ u64 module_emit_plt_entry(struct module *mod, Elf64_Shdr *sechdrs,
 
 u64 module_emit_veneer_for_adrp(struct module *mod, Elf64_Shdr *sechdrs,
 				void *loc, u64 val);
+
+void module_write_place(void *place, void *val, size_t len,
+			struct module *mod);
 
 struct plt_entry {
 	/*
