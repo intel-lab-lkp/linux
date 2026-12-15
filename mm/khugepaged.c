@@ -2420,8 +2420,7 @@ retry:
 		}
 
 		if (folio_mapped(folio))
-			try_to_unmap(folio,
-					TTU_IGNORE_MLOCK | TTU_BATCH_FLUSH);
+			try_to_unmap(folio, TTU_BATCH_FLUSH);
 
 		xas_lock_irq(&xas);
 
