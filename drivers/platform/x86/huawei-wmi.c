@@ -66,6 +66,7 @@ struct quirk_entry {
 	bool kbd_backlight;
 	bool fans;
 	bool platform_profile;
+	bool ignore_ec_events;
 };
 
 static struct quirk_entry *quirks;
@@ -150,6 +151,7 @@ static struct quirk_entry quirk_matebook_16s = {
 	.kbd_backlight = true,
 	.fans = true,
 	.platform_profile = true,
+	.ignore_ec_events = true,
 };
 
 static const struct dmi_system_id huawei_quirks[] = {
@@ -1161,6 +1163,9 @@ static void huawei_wmi_process_key(struct input_dev *idev, int code)
 			return;
 		}
 	}
+
+	if (code >= 0x380 && code <= 0x385 && quirks && quirks->ignore_ec_events)
+		return;
 
 	if (code == TURBO_EVENT_REFUSED && quirks && quirks->platform_profile)
 		return;
