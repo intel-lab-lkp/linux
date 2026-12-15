@@ -6,6 +6,9 @@
 
 #include "ice_common.h"
 
+/* Marks a PF scenario slot as unused in the ACL profile extraction table */
+#define ICE_ACL_INVALID_SCEN		0x3f
+
 #define ICE_ACL_TBL_PARAMS_DEP_TBLS_MAX	15
 struct ice_acl_tbl_params {
 	u16 width;	/* Select/match bytes */
@@ -125,6 +128,12 @@ int ice_aq_program_acl_entry(struct ice_hw *hw, u8 tcam_idx, u16 entry_idx,
 			     struct ice_sq_cd *cd);
 int ice_aq_program_actpair(struct ice_hw *hw, u8 act_mem_idx, u16 act_entry_idx,
 			   struct ice_aqc_actpair *buf, struct ice_sq_cd *cd);
+int ice_aq_program_acl_prof_xtrct(struct ice_hw *hw, u8 prof_id,
+				  struct ice_aqc_acl_prof_generic_frmt *buf,
+				  struct ice_sq_cd *cd);
+int ice_aq_query_acl_prof(struct ice_hw *hw, u8 prof_id,
+			  struct ice_aqc_acl_prof_generic_frmt *buf,
+			  struct ice_sq_cd *cd);
 int ice_aq_alloc_acl_scen(struct ice_hw *hw, u16 *scen_id,
 			  struct ice_aqc_acl_scen *buf, struct ice_sq_cd *cd);
 int ice_aq_dealloc_acl_scen(struct ice_hw *hw, u16 scen_id,

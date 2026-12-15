@@ -312,10 +312,14 @@ enum ice_flex_mdid_pkt_flags {
 enum ice_flex_rx_mdid {
 	ICE_RX_MDID_FLOW_ID_LOWER	= 5,
 	ICE_RX_MDID_FLOW_ID_HIGH,
+	ICE_RX_MDID_PKT_DROP		= 8,
+	ICE_RX_MDID_DST_Q		= 12,
 	ICE_RX_MDID_SRC_VSI		= 19,
 	ICE_RX_MDID_HASH_LOW		= 56,
 	ICE_RX_MDID_HASH_HIGH,
 };
+
+#define ICE_RX_PKT_DROP_DROP		0x1
 
 /* Rx/Tx Flag64 packet flag bits */
 enum ice_flg64_bits {
