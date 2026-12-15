@@ -23,6 +23,9 @@ properties:
 
   vddio-supply: true
 
+  mount-matrix:
+    description: An optional 3x3 mounting rotation matrix.
+
 additionalProperties: false
 
 required:
