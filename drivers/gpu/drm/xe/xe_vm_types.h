@@ -218,6 +218,12 @@ struct xe_vm {
 	/** @gpuvm: base GPUVM used to track VMAs */
 	struct drm_gpuvm gpuvm;
 
+	/**
+	 * @refcount: VM reference count. The VM holds its initial @gpuvm
+	 * reference until @destroy_work drops it.
+	 */
+	struct kref refcount;
+
 	/** @svm: Shared virtual memory state */
 	struct {
 		/** @svm.gpusvm: base GPUSVM used to track fault allocations */
@@ -315,9 +321,10 @@ struct xe_vm {
 	struct list_head rebind_list;
 
 	/**
-	 * @destroy_work: worker to destroy VM, needed as a dma_fence signaling
-	 * from an irq context can be last put and the destroy needs to be able
-	 * to sleep.
+	 * @destroy_work: worker for the final @gpuvm put, as the last VM put
+	 * may come from atomic context or from a worker that device teardown
+	 * waits for, and the final @gpuvm put may drop the last device
+	 * reference.
 	 */
 	struct work_struct destroy_work;
 
