@@ -59,19 +59,9 @@ flash_mmap(struct file *file, struct vm_area_struct *vma)
 	}
 	spin_unlock(&flash_lock);
 
-	if ((vma->vm_pgoff << PAGE_SHIFT) > size)
-		return -ENXIO;
-	addr = vma->vm_pgoff + (addr >> PAGE_SHIFT);
-
-	if (vma->vm_end - (vma->vm_start + (vma->vm_pgoff << PAGE_SHIFT)) > size)
-		size = vma->vm_end - (vma->vm_start + (vma->vm_pgoff << PAGE_SHIFT));
-
 	vma->vm_page_prot = pgprot_noncached(vma->vm_page_prot);
 
-	if (io_remap_pfn_range(vma, vma->vm_start, addr, size, vma->vm_page_prot))
-		return -EAGAIN;
-		
-	return 0;
+	return vm_iomap_memory(vma, addr, size);
 }
 
 static long long
