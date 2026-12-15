@@ -185,6 +185,12 @@ struct ublk_batch_io_data {
  */
 #define UBLK_IO_FLAG_AUTO_BUF_REG 	0x10
 
+/*
+ * COMMIT published a command, but its old request may still hold references.
+ * Cleared before task work is queued to this command for a new request.
+ */
+#define UBLK_IO_FLAG_COMMIT_READY	0x20
+
 /* atomic RW with ubq->cancel_lock */
 #define UBLK_IO_FLAG_CANCELED	0x80000000
 
@@ -2104,9 +2110,11 @@ static void ublk_batch_queue_cmd(struct ublk_queue *ubq, struct request *rq, boo
 
 static void ublk_queue_cmd(struct ublk_queue *ubq, struct request *rq)
 {
-	struct io_uring_cmd *cmd = ubq->ios[rq->tag].cmd;
+	struct ublk_io *io = &ubq->ios[rq->tag];
+	struct io_uring_cmd *cmd = io->cmd;
 	struct ublk_uring_cmd_pdu *pdu = ublk_get_uring_cmd_pdu(cmd);
 
+	WRITE_ONCE(io->flags, io->flags & ~UBLK_IO_FLAG_COMMIT_READY);
 	pdu->req = rq;
 	io_uring_cmd_complete_in_task(cmd, ublk_cmd_tw_cb);
 }
@@ -2291,6 +2299,8 @@ static void ublk_queue_rqs(struct rq_list *rqlist)
 			continue;
 		}
 
+		WRITE_ONCE(this_io->flags,
+			   this_io->flags & ~UBLK_IO_FLAG_COMMIT_READY);
 		if (io && !ublk_belong_to_same_batch(io, this_io) &&
 				!rq_list_empty(&submit_list))
 			ublk_queue_cmd_list(io, &submit_list);
@@ -2511,7 +2521,7 @@ static void ublk_set_canceling(struct ublk_device *ub, bool canceling)
 
 	ub->canceling = canceling;
 	for (i = 0; i < ub->dev_info.nr_hw_queues; i++)
-		ublk_get_queue(ub, i)->canceling = canceling;
+		WRITE_ONCE(ublk_get_queue(ub, i)->canceling, canceling);
 }
 
 static bool ublk_check_and_reset_active_ref(struct ublk_device *ub)
@@ -2830,14 +2840,21 @@ static void ublk_cancel_cmd(struct ublk_queue *ubq, u16 tag,
 	struct ublk_io *io = &ubq->ios[tag];
 	struct ublk_device *ub = ubq->dev;
 	struct request *req;
+	unsigned int flags;
 
-	if (!(io->flags & UBLK_IO_FLAG_ACTIVE))
+	/* Pair with the publication barrier in ublk_ch_uring_cmd_local(). */
+	smp_mb();
+	flags = READ_ONCE(io->flags);
+	if (!(flags & UBLK_IO_FLAG_ACTIVE))
 		return;
-
 	/*
-	 * Don't try to cancel this command if the request is started for
-	 * avoiding race between io_uring_cmd_done() and
-	 * io_uring_cmd_complete_in_task().
+	 * A committed request can retain buffer references while its next
+	 * command is waiting. That request has no task work using this cmd.
+	 * Dispatch clears COMMIT_READY before queuing new task work; setting
+	 * canceling with dispatch quiesced makes that clear visible here.
+	 *
+	 * Otherwise, keep the started-request guard to avoid racing
+	 * io_uring_cmd_done() against io_uring_cmd_complete_in_task().
 	 *
 	 * Either the started request will be aborted via __ublk_abort_rq(),
 	 * then this uring_cmd is canceled next time, or it will be done in
@@ -2845,7 +2862,8 @@ static void ublk_cancel_cmd(struct ublk_queue *ubq, u16 tag,
 	 * that ublk_dispatch_req() is always called
 	 */
 	req = blk_mq_tag_to_rq(ub->tag_set.tags[ubq->q_id], tag);
-	if (req && blk_mq_request_started(req) && req->tag == tag)
+	if (!(flags & UBLK_IO_FLAG_COMMIT_READY) && req &&
+	    blk_mq_request_started(req) && req->tag == tag)
 		return;
 
 	ublk_complete_cancelled_cmd(ubq, io, issue_flags);
@@ -3573,6 +3591,8 @@ static int ublk_ch_uring_cmd_local(struct io_uring_cmd *cmd,
 		ublk_apply_io_buf(ub, io, cmd, addr, &auto_buf, &buf_idx);
 		if (buf_idx != UBLK_INVALID_BUF_IDX)
 			io_buffer_unregister(cmd, buf_idx, issue_flags);
+		/* No further access to cmd: cancellation may now complete it. */
+		WRITE_ONCE(io->flags, io->flags | UBLK_IO_FLAG_COMMIT_READY);
 		compl = ublk_need_complete_req(ub, io);
 
 		if (req_op(req) == REQ_OP_ZONE_APPEND)
@@ -3580,9 +3600,6 @@ static int ublk_ch_uring_cmd_local(struct io_uring_cmd *cmd,
 		if (compl)
 			__ublk_complete_rq(req, io, ublk_dev_need_map_io(ub), NULL);
 
-		/* Quiesce may have scanned this slot before this command arrived. */
-		if (unlikely(READ_ONCE(ubq->canceling)))
-			ublk_complete_cancelled_cmd(ubq, io, issue_flags);
 		break;
 	}
 	case UBLK_IO_NEED_GET_DATA:
@@ -3603,6 +3620,16 @@ static int ublk_ch_uring_cmd_local(struct io_uring_cmd *cmd,
 	default:
 		goto out;
 	}
+	/*
+	 * Publish ACTIVE before testing canceling, paired with ublk_cancel_cmd().
+	 * This also covers NEED_GET_DATA falling back to requeue. queue_rq sees
+	 * canceling after the queue is unquiesced and aborts requeued I/O.
+	 * Keep the started-request check here: a request may have been queued
+	 * to this command before cancellation began.
+	 */
+	smp_mb();
+	if (unlikely(READ_ONCE(ubq->canceling)))
+		ublk_cancel_cmd(ubq, tag, issue_flags);
 	return -EIOCBQUEUED;
 
  out_done:
