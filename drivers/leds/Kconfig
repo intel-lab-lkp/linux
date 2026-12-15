@@ -1015,6 +1015,18 @@ config LEDS_ST1202
 	  Say Y to enable support for LEDs connected to LED1202
 	  LED driver chips accessed via the I2C bus.
 
+config LEDS_STARFIVE_JHB100
+	tristate "Heartbeat LED support for StarFive JHB100"
+	depends on LEDS_CLASS
+	depends on HAS_IOMEM
+	depends on ARCH_STARFIVE || COMPILE_TEST
+	help
+	  This option enables support for the hardware heartbeat LED
+	  controller found on the StarFive JHB100 SoC.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called leds-starfive-jhb100.
+
 config LEDS_LTC3220
 	tristate "LED Driver for Analog Devices Inc. LTC3220"
 	depends on I2C && LEDS_CLASS
