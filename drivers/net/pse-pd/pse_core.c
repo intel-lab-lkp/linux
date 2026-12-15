@@ -785,6 +785,11 @@ static int pse_pi_get_current_limit(struct regulator_dev *rdev)
 	}
 	if (ret < 0)
 		goto out;
+	if (ret < MIN_PI_UV) {
+		dev_err(pcdev->dev, "Voltage too low\n");
+		ret = -ERANGE;
+		goto out;
+	}
 	uV = ret;
 
 	tmp_64 = mW;
@@ -822,6 +827,11 @@ static int pse_pi_set_current_limit(struct regulator_dev *rdev, int min_uA,
 	}
 	if (ret < 0)
 		goto out;
+	if (ret < MIN_PI_UV) {
+		dev_err(pcdev->dev, "Voltage too low\n");
+		ret = -ERANGE;
+		goto out;
+	}
 
 	tmp_64 = ret;
 	tmp_64 *= max_uA;
@@ -1975,6 +1985,10 @@ int pse_ethtool_set_pw_limit(struct pse_control *psec,
 		NL_SET_ERR_MSG(extack,
 			       "Error reading PSE voltage");
 		return ret;
+	}
+	if (ret < MIN_PI_UV) {
+		NL_SET_ERR_MSG(extack, "Voltage too low");
+		return -ERANGE;
 	}
 	uV = ret;
 

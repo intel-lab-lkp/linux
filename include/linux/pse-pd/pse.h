@@ -16,6 +16,8 @@
 #define MAX_PI_CURRENT 1920000
 /* Maximum power in mW according to IEEE 802.3-2022 Table 145-16 */
 #define MAX_PI_PW 99900
+/* Minimum voltage in uV according to IEEE 802.3-2022 Table 33-11 */
+#define MIN_PI_UV 44000000
 
 struct net_device;
 struct phy_device;
