@@ -1943,7 +1943,8 @@ static int rtl8366rb_vlan_add(struct dsa_switch *ds, int port,
 	u32 untag = 0;
 	int ret;
 
-	if (!rtl8366rb_is_vlan_valid(priv, vlan->vid)) {
+	/* The 4K table is enabled below, so accept its full VID range. */
+	if (vlan->vid >= RTL8366RB_NUM_VIDS) {
 		NL_SET_ERR_MSG_MOD(extack, "VLAN ID not valid");
 		return -EINVAL;
 	}
