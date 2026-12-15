@@ -256,10 +256,12 @@ static int ntfs_writepages(struct address_space *mapping,
 {
 	struct inode *inode = mapping->host;
 	struct ntfs_inode *ni = NTFS_I(inode);
-	struct iomap_writepage_ctx wpc = {
-		.inode		= mapping->host,
-		.wbc		= wbc,
-		.ops		= &ntfs_writeback_ops,
+	struct ntfs_writeback_ctx ctx = {
+		.wpc = {
+			.inode		= mapping->host,
+			.wbc		= wbc,
+			.ops		= &ntfs_writeback_ops,
+		},
 	};
 	bool need_iput = false;
 	int ret;
@@ -287,7 +289,7 @@ static int ntfs_writepages(struct address_space *mapping,
 	    igrab(inode))
 		need_iput = true;
 
-	ret = iomap_writepages(&wpc);
+	ret = iomap_writepages(&ctx.wpc);
 
 	if (need_iput)
 		iput(inode);
