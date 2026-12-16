@@ -6494,6 +6494,8 @@ static void intel_pmu_cpu_starting(int cpu)
 	int core_id = topology_core_id(cpu);
 	int i;
 
+	intel_pt_reset_cpu_state();
+
 	if (is_hybrid() && !init_hybrid_pmu(cpu))
 		return;
 
@@ -6586,6 +6588,7 @@ static void intel_pmu_cpu_starting(int cpu)
 void perf_restore_processor_state(void)
 {
 	perf_restore_debug_store();
+	intel_pt_reset_cpu_state();
 }
 
 static void free_excl_cntrs(struct cpu_hw_events *cpuc)
