@@ -546,7 +546,7 @@ static int simple_amp_parse_ranges(struct device *dev,
 	max_gpio_val = (1 << multi->gpios->ndescs) - 1;
 
 	return snd_soc_gain_ranges_parse(dev, &multi->ranges, ranges_property,
-					 max_gpio_val, &multi->kctrl_max,
+					 0, max_gpio_val, &multi->kctrl_max,
 					 &multi->kctrl_val);
 }
 

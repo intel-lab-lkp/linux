@@ -19,7 +19,7 @@
 #include <sound/tlv.h>
 
 struct snd_soc_gain_point {
-	u32 io_val;
+	int io_val;
 	int gain_db;
 };
 
@@ -74,7 +74,7 @@ static inline int snd_soc_gain_check_new_range(const struct snd_soc_gain_range *
 static inline int snd_soc_gain_ranges_parse(struct device *dev,
 					    struct snd_soc_gain_ranges *ranges,
 					    const char *ranges_property,
-					    unsigned int max_io_val,
+					    int min_io_val, int max_io_val,
 					    unsigned int *kctrl_max,
 					    unsigned int *kctrl_val)
 {
@@ -83,7 +83,6 @@ static inline int snd_soc_gain_ranges_parse(struct device *dev,
 	struct snd_soc_gain_range *range;
 	unsigned int i;
 	int ret;
-	u32 u;
 	s32 s;
 
 	ret = of_property_count_u32_elems(np, ranges_property);
@@ -99,7 +98,7 @@ static inline int snd_soc_gain_ranges_parse(struct device *dev,
 
 	ranges->nb_ranges = ret / 4;
 	/* The worst case is one range per possible I/O value */
-	if (ranges->nb_ranges > max_io_val + 1)
+	if (ranges->nb_ranges > (s64)max_io_val - min_io_val + 1)
 		return -EINVAL;
 
 	ranges->tab_ranges = devm_kzalloc_objs(dev, *ranges->tab_ranges,
@@ -111,24 +110,24 @@ static inline int snd_soc_gain_ranges_parse(struct device *dev,
 	for (i = 0; i < ranges->nb_ranges; i++) {
 		range = &ranges->tab_ranges[i];
 
-		ret = of_property_read_u32_index(np, ranges_property, i * 4, &u);
+		ret = of_property_read_s32_index(np, ranges_property, i * 4, &s);
 		if (ret)
 			return ret;
-		if (u > max_io_val)
+		if (s < min_io_val || s > max_io_val)
 			return -EINVAL;
-		range->min.io_val = u;
+		range->min.io_val = s;
 
 		ret = of_property_read_s32_index(np, ranges_property, i * 4 + 1, &s);
 		if (ret)
 			return ret;
 		range->min.gain_db = s;
 
-		ret = of_property_read_u32_index(np, ranges_property, i * 4 + 2, &u);
+		ret = of_property_read_s32_index(np, ranges_property, i * 4 + 2, &s);
 		if (ret)
 			return ret;
-		if (u > max_io_val)
+		if (s < min_io_val || s > max_io_val)
 			return -EINVAL;
-		range->max.io_val = u;
+		range->max.io_val = s;
 
 		ret = of_property_read_s32_index(np, ranges_property, i * 4 + 3, &s);
 		if (ret)
@@ -173,7 +172,7 @@ static inline int snd_soc_gain_ranges_parse(struct device *dev,
 	return 0;
 }
 
-static inline u32 snd_soc_gain_ranges_to_value(const struct snd_soc_gain_ranges *ranges,
+static inline int snd_soc_gain_ranges_to_value(const struct snd_soc_gain_ranges *ranges,
 					       unsigned int kctrl_val)
 {
 	unsigned int index = kctrl_val;
@@ -184,8 +183,8 @@ static inline u32 snd_soc_gain_ranges_to_value(const struct snd_soc_gain_ranges 
 
 		if (index < range->nb_points)
 			return range->min.io_val <= range->max.io_val ?
-			       range->min.io_val + index :
-			       range->min.io_val - index;
+			       (s64)range->min.io_val + index :
+			       (s64)range->min.io_val - index;
 		index -= range->nb_points;
 	}
 
