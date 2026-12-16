@@ -3397,7 +3397,7 @@ static int bttv_probe(struct pci_dev *dev, const struct pci_device_id *pci_id)
 		v4l2_ctrl_handler_setup(hdl);
 	if (hdl->error) {
 		result = hdl->error;
-		goto fail2;
+		goto fail3;
 	}
 	/* mute device */
 	audio_mute(btv, 1);
@@ -3408,7 +3408,7 @@ static int bttv_probe(struct pci_dev *dev, const struct pci_device_id *pci_id)
 				v4l2_ctrl_radio_filter, false);
 		if (btv->radio_ctrl_handler.error) {
 			result = btv->radio_ctrl_handler.error;
-			goto fail2;
+			goto fail3;
 		}
 		set_input(btv, btv->input, btv->tvnorm);
 		bttv_crop_reset(&btv->crop[0], btv->tvnorm);
@@ -3433,8 +3433,14 @@ static int bttv_probe(struct pci_dev *dev, const struct pci_device_id *pci_id)
 	bttv_num++;
 	return 0;
 
+fail3:
+	fini_bttv_i2c(btv);
+
 fail2:
+	btwrite(0, BT848_INT_MASK);
+	btwrite(~0x0, BT848_INT_STAT);
 	free_irq(btv->c.pci->irq,btv);
+	btcx_riscmem_free(btv->c.pci, &btv->main);
 
 fail1:
 	v4l2_ctrl_handler_free(&btv->ctrl_handler);
