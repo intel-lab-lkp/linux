@@ -96,7 +96,10 @@ static int migrate_vma_split_folio(struct folio *folio,
 	if (folio == fault_folio)
 		return split_huge_page(fault_page);
 
-	folio_lock(folio);
+	if (!folio_trylock(folio)) {
+		folio_put(folio);
+		return -EAGAIN;
+	}
 	ret = split_folio(folio);
 	folio_unlock(folio);
 	folio_put(folio);
