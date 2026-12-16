@@ -5819,6 +5819,7 @@ static bool exclusive_event_installable(struct perf_event *event,
 }
 
 static void perf_free_addr_filters(struct perf_event *event);
+static void __perf_event_free_bpf_prog(struct perf_event *event);
 
 /* vs perf_event_alloc() error */
 static void __free_event(struct perf_event *event)
@@ -5903,7 +5904,7 @@ static void _free_event(struct perf_event *event)
 		mutex_unlock(&event->mmap_mutex);
 	}
 
-	perf_event_free_bpf_prog(event);
+	__perf_event_free_bpf_prog(event);
 	perf_free_addr_filters(event);
 
 	__free_event(event);
@@ -10893,6 +10894,8 @@ static inline int perf_event_set_bpf_handler(struct perf_event *event,
 		/* hw breakpoint or kernel counter */
 		return -EINVAL;
 
+	guard(mutex)(&event->child_mutex);
+
 	if (event->prog)
 		return -EEXIST;
 
@@ -10916,19 +10919,34 @@ static inline int perf_event_set_bpf_handler(struct perf_event *event,
 		return -EPROTO;
 	}
 
-	event->prog = prog;
-	event->bpf_cookie = bpf_cookie;
+	WRITE_ONCE(event->bpf_cookie, bpf_cookie);
+	/* Ensure bpf_cookie is visible before event->prog is published */
+	smp_store_release(&event->prog, prog);
 	return 0;
 }
 
-static inline void perf_event_free_bpf_handler(struct perf_event *event)
+static inline void __perf_event_free_bpf_handler(struct perf_event *event)
 {
 	struct bpf_prog *prog = event->prog;
 
 	if (!prog)
 		return;
 
-	event->prog = NULL;
+	WRITE_ONCE(event->prog, NULL);
+	bpf_prog_put(prog);
+}
+
+static inline void perf_event_free_bpf_handler(struct perf_event *event)
+{
+	struct bpf_prog *prog;
+
+	scoped_guard(mutex, &event->child_mutex) {
+		prog = event->prog;
+		if (!prog)
+			return;
+		WRITE_ONCE(event->prog, NULL);
+	}
+
 	bpf_prog_put(prog);
 }
 #else
@@ -10944,6 +10962,10 @@ static inline int perf_event_set_bpf_handler(struct perf_event *event,
 					     u64 bpf_cookie)
 {
 	return -EOPNOTSUPP;
+}
+
+static inline void __perf_event_free_bpf_handler(struct perf_event *event)
+{
 }
 
 static inline void perf_event_free_bpf_handler(struct perf_event *event)
@@ -11971,9 +11993,26 @@ int perf_event_set_bpf_prog(struct perf_event *event,
 	return ret;
 }
 
-void perf_event_free_bpf_prog(struct perf_event *event)
+/*
+ * Used during final event teardown (_free_event()) where refcount == 0 and no
+ * concurrent attach/detach/inheritance is possible. Avoids taking child_mutex
+ * because _free_event() can run under mmap_lock via perf_mmap_close().
+ */
+static void __perf_event_free_bpf_prog(struct perf_event *event)
 {
 	if (!event->prog)
+		return;
+
+	if (!perf_event_is_tracing(event)) {
+		__perf_event_free_bpf_handler(event);
+		return;
+	}
+	perf_event_detach_bpf_prog(event);
+}
+
+void perf_event_free_bpf_prog(struct perf_event *event)
+{
+	if (!READ_ONCE(event->prog))
 		return;
 
 	if (!perf_event_is_tracing(event)) {
@@ -12005,6 +12044,10 @@ int perf_event_set_bpf_prog(struct perf_event *event,
 			    u64 bpf_cookie)
 {
 	return -ENOENT;
+}
+
+static void __perf_event_free_bpf_prog(struct perf_event *event)
+{
 }
 
 void perf_event_free_bpf_prog(struct perf_event *event)
@@ -13652,14 +13695,6 @@ perf_event_alloc(struct perf_event_attr *attr, int cpu,
 	if (!overflow_handler && parent_event) {
 		overflow_handler = parent_event->overflow_handler;
 		context = parent_event->overflow_handler_context;
-#if defined(CONFIG_BPF_SYSCALL) && defined(CONFIG_EVENT_TRACING)
-		if (parent_event->prog) {
-			struct bpf_prog *prog = parent_event->prog;
-
-			bpf_prog_inc(prog);
-			event->prog = prog;
-		}
-#endif
 	}
 
 	if (overflow_handler) {
@@ -15039,6 +15074,38 @@ int perf_allow_tracepoint(void)
 }
 EXPORT_SYMBOL_GPL(perf_allow_tracepoint);
 
+#if defined(CONFIG_BPF_SYSCALL) && defined(CONFIG_EVENT_TRACING)
+static void perf_event_inherit_bpf_prog(struct perf_event *event,
+					struct perf_event *parent_event)
+{
+	struct bpf_prog *prog;
+
+	lockdep_assert_held(&parent_event->child_mutex);
+
+	/*
+	 * Only non-tracing events invoke event->prog directly. Tracing events
+	 * attach to the shared tp_event->prog_array, so copying
+	 * parent_event->prog without attaching would cause child teardown to
+	 * detach the parent's program.
+	 */
+	if (perf_event_is_tracing(parent_event))
+		return;
+
+	prog = parent_event->prog;
+	if (!prog)
+		return;
+
+	bpf_prog_inc(prog);
+	event->bpf_cookie = parent_event->bpf_cookie;
+	event->prog = prog;
+}
+#else
+static inline void perf_event_inherit_bpf_prog(struct perf_event *event,
+					       struct perf_event *parent_event)
+{
+}
+#endif
+
 /*
  * Inherit an event from parent task to child task.
  *
@@ -15132,6 +15199,7 @@ inherit_event(struct perf_event *parent_event,
 	child_event->overflow_handler = parent_event->overflow_handler;
 	child_event->overflow_handler_context
 		= parent_event->overflow_handler_context;
+	perf_event_inherit_bpf_prog(child_event, parent_event);
 
 	/*
 	 * Precalculate sample_data sizes
