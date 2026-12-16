@@ -14,6 +14,7 @@
 #include <linux/bitfield.h>
 #include <linux/bitmap.h>
 #include <linux/bitops.h>
+#include <linux/bits.h>
 #include <linux/bug.h>
 #include <linux/byteorder/generic.h>
 #include <linux/cleanup.h>
@@ -42,6 +43,7 @@
 #include <linux/power_supply.h>
 #include <linux/printk.h>
 #include <linux/rfkill.h>
+#include <linux/rtc.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
@@ -212,6 +214,12 @@ struct ideapad_gsbi_data {
 
 /* Word indexes in the GSBI buffer */
 #define IDEAPAD_GSBI_TEMP_INDEX 7
+#define IDEAPAD_GSBI_DATE_INDEX 8
+
+/* Manufacture date word in the GSBI buffer: day, month, year since 1980 */
+#define IDEAPAD_GSBI_DATE_YEAR GENMASK(15, 9)
+#define IDEAPAD_GSBI_DATE_MONTH GENMASK(8, 5)
+#define IDEAPAD_GSBI_DATE_DAY GENMASK(4, 0)
 
 struct ideapad_dytc_priv {
 	enum platform_profile_option current_profile;
@@ -490,6 +498,46 @@ static int eval_gsbi_word(acpi_handle handle, u8 index, unsigned int word_index,
 		return -ENODATA; /* Stubbed. */
 
 	*word = raw;
+	return 0;
+}
+
+static int ideapad_gsbi_get_date(struct ideapad_private *priv, u8 index,
+				 int *year, int *month, int *day)
+{
+	struct rtc_time tm = {};
+	int err, y, m, d;
+	u16 word;
+
+	err = eval_gsbi_word(priv->adev->handle, index, IDEAPAD_GSBI_DATE_INDEX, &word);
+	if (err)
+		return err;
+
+	y = FIELD_GET(IDEAPAD_GSBI_DATE_YEAR, word) + 1980;
+	m = FIELD_GET(IDEAPAD_GSBI_DATE_MONTH, word);
+	d = FIELD_GET(IDEAPAD_GSBI_DATE_DAY, word);
+
+	/*
+	 * No rechargeable battery still working could be that old, and at that
+	 * time the GSBI method hasn't emerged.
+	 */
+	if (y < 2016)
+		return -EINVAL;
+
+	tm.tm_year = y - 1900;
+	tm.tm_mon = m - 1;
+	tm.tm_mday = d;
+
+	err = rtc_valid_tm(&tm);
+	if (err)
+		return err;
+
+	if (year)
+		*year = y;
+	if (month)
+		*month = m;
+	if (day)
+		*day = d;
+
 	return 0;
 }
 
@@ -2628,6 +2676,12 @@ static int ideapad_psy_ext_get_prop(struct power_supply *psy, const struct power
 		/* Deci-kelvin with a 273 offset to deci-degrees Celsius */
 		val->intval = word - 2730;
 		return 0;
+	case POWER_SUPPLY_PROP_MANUFACTURE_YEAR:
+		return ideapad_gsbi_get_date(priv, data->index, &val->intval, NULL, NULL);
+	case POWER_SUPPLY_PROP_MANUFACTURE_MONTH:
+		return ideapad_gsbi_get_date(priv, data->index, NULL, &val->intval, NULL);
+	case POWER_SUPPLY_PROP_MANUFACTURE_DAY:
+		return ideapad_gsbi_get_date(priv, data->index, NULL, NULL, &val->intval);
 	default:
 		return -EINVAL;
 	}
@@ -2650,6 +2704,7 @@ enum ideapad_battery_ext_feat {
 	IDEAPAD_BAT_EXT_FEAT_CHARGE,
 	IDEAPAD_BAT_EXT_FEAT_RAPID,
 	IDEAPAD_BAT_EXT_FEAT_TEMP,
+	IDEAPAD_BAT_EXT_FEAT_DATE,
 
 	NR_IDEAPAD_BAT_EXT_FEATURES,
 };
@@ -2678,6 +2733,11 @@ static const struct ideapad_battery_ext_desc ideapad_battery_ext_descs[] = {
 	},
 	[IDEAPAD_BAT_EXT_FEAT_TEMP] = {
 		IDEAPAD_BAT_EXT_PROPS(POWER_SUPPLY_PROP_TEMP),
+	},
+	[IDEAPAD_BAT_EXT_FEAT_DATE] = {
+		IDEAPAD_BAT_EXT_PROPS(POWER_SUPPLY_PROP_MANUFACTURE_YEAR,
+				      POWER_SUPPLY_PROP_MANUFACTURE_MONTH,
+				      POWER_SUPPLY_PROP_MANUFACTURE_DAY),
 	},
 };
 
@@ -2768,6 +2828,10 @@ static int ideapad_battery_add(struct power_supply *battery, struct acpi_battery
 		if (index != U8_MAX &&
 		    !eval_gsbi_word(priv->adev->handle, index, IDEAPAD_GSBI_TEMP_INDEX, &word))
 			__set_bit(IDEAPAD_BAT_EXT_FEAT_TEMP, battery_features);
+
+		if (index != U8_MAX &&
+		    !ideapad_gsbi_get_date(priv, index, NULL, NULL, NULL))
+			__set_bit(IDEAPAD_BAT_EXT_FEAT_DATE, battery_features);
 	}
 
 	/* None of our business. */
