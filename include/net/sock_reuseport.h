@@ -29,6 +29,12 @@ struct sock_reuseport {
 	struct sock		*socks[] __counted_by(max_socks);
 };
 
+enum reuseport_score {
+	REUSEPORT_SCORE_CPU		= BIT(1), /* sk_incoming_cpu is best-effort. */
+	REUSEPORT_SCORE_IPV4		= BIT(2),
+	REUSEPORT_SCORE_IFINDEX		= BIT(3),
+};
+
 extern int reuseport_alloc(struct sock *sk, bool bind_inany);
 extern int reuseport_add_sock(struct sock *sk, struct sock *sk2,
 			      bool bind_inany);
