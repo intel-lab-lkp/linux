@@ -163,9 +163,19 @@ void copy_user_highpage(struct page *to, struct page *from,
 	struct folio *src = page_folio(from);
 	void *vfrom, *vto;
 
+	/*
+	 * Untracked pages may have been written via their kernel alias and
+	 * never mapped into userspace; flush the kernel alias before reading
+	 * through kmap_coherent().
+	 */
+	if (cpu_has_dc_aliases && !folio_test_rmappable(src) &&
+	    !folio_test_hugetlb(src) && !folio_test_dcache_dirty(src) &&
+	    !is_zero_pfn(page_to_pfn(from)))
+		flush_dcache_page(from);
+
 	vto = kmap_atomic(to);
 	if (cpu_has_dc_aliases &&
-	    folio_mapped(src) && !folio_test_dcache_dirty(src)) {
+	    folio_maybe_mapped(src) && !folio_test_dcache_dirty(src)) {
 		vfrom = kmap_coherent(from, vaddr);
 		copy_page(vto, vfrom);
 		kunmap_coherent();
@@ -189,7 +199,7 @@ void copy_to_user_page(struct vm_area_struct *vma,
 	struct folio *folio = page_folio(page);
 
 	if (cpu_has_dc_aliases &&
-	    folio_mapped(folio) && !folio_test_dcache_dirty(folio)) {
+	    folio_maybe_mapped(folio) && !folio_test_dcache_dirty(folio)) {
 		void *vto = kmap_coherent(page, vaddr) + (vaddr & ~PAGE_MASK);
 		memcpy(vto, src, len);
 		kunmap_coherent();
@@ -209,7 +219,7 @@ void copy_from_user_page(struct vm_area_struct *vma,
 	struct folio *folio = page_folio(page);
 
 	if (cpu_has_dc_aliases &&
-	    folio_mapped(folio) && !folio_test_dcache_dirty(folio)) {
+	    folio_maybe_mapped(folio) && !folio_test_dcache_dirty(folio)) {
 		void *vfrom = kmap_coherent(page, vaddr) + (vaddr & ~PAGE_MASK);
 		memcpy(dst, vfrom, len);
 		kunmap_coherent();

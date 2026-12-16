@@ -130,7 +130,8 @@ void __flush_anon_page(struct page *page, unsigned long vmaddr)
 	struct folio *folio = page_folio(page);
 
 	if (pages_do_alias(addr, vmaddr)) {
-		if (folio_mapped(folio) && !folio_test_dcache_dirty(folio)) {
+		if (folio_maybe_mapped(folio) &&
+		    !folio_test_dcache_dirty(folio)) {
 			void *kaddr;
 
 			kaddr = kmap_coherent(page, vmaddr);
