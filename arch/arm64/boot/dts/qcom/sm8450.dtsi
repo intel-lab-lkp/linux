@@ -3074,6 +3074,9 @@
 					<&rpmhpd RPMHPD_MXC>;
 			power-domain-names = "cx", "mxc";
 
+			interconnects = <&nsp_noc MASTER_CDSP_PROC QCOM_ICC_TAG_ALWAYS
+					 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>;
+
 			memory-region = <&cdsp_mem>;
 
 			qcom,qmp = <&aoss_qmp>;
