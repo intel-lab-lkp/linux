@@ -12,6 +12,7 @@
 #include <linux/array_size.h>
 #include <linux/backlight.h>
 #include <linux/bitfield.h>
+#include <linux/bitmap.h>
 #include <linux/bitops.h>
 #include <linux/bug.h>
 #include <linux/cleanup.h>
@@ -22,6 +23,7 @@
 #include <linux/device.h>
 #include <linux/dev_printk.h>
 #include <linux/dmi.h>
+#include <linux/err.h>
 #include <linux/i8042.h>
 #include <linux/init.h>
 #include <linux/input.h>
@@ -29,6 +31,8 @@
 #include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/leds.h>
+#include <linux/limits.h>
+#include <linux/list.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
@@ -39,6 +43,7 @@
 #include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
+#include <linux/string.h>
 #include <linux/string_choices.h>
 #include <linux/sysfs.h>
 #include <linux/types.h>
@@ -223,7 +228,7 @@ struct ideapad_private {
 	struct ideapad_dytc_priv *dytc;
 	struct dentry *debug;
 	struct acpi_battery_hook battery_hook;
-	const struct power_supply_ext *battery_ext;
+	struct list_head battery_exts;
 	unsigned long cfg;
 	unsigned long r_touchpad_val;
 	struct {
@@ -262,6 +267,13 @@ struct ideapad_private {
 		struct input_dev *tp_dev;
 		spinlock_t lock;
 	} tp_switch;
+};
+
+struct ideapad_battery_ext_data {
+	struct list_head node;
+	struct power_supply *battery;
+	struct power_supply_ext ext;
+	enum power_supply_property properties[];
 };
 
 static bool no_bt_rfkill;
@@ -2573,31 +2585,36 @@ static int ideapad_psy_prop_is_writeable(struct power_supply *psy,
 	}
 }
 
-static const enum power_supply_property ideapad_power_supply_props[] = {
-	POWER_SUPPLY_PROP_CHARGE_TYPES,
+enum ideapad_battery_ext_feat {
+	IDEAPAD_BAT_EXT_FEAT_CHARGE,
+	IDEAPAD_BAT_EXT_FEAT_RAPID,
+
+	NR_IDEAPAD_BAT_EXT_FEATURES,
 };
 
-#define DEFINE_IDEAPAD_POWER_SUPPLY_EXTENSION(_name, _charge_types)			\
-	static const struct power_supply_ext _name = {					\
-		.name			= "ideapad_laptop",				\
-		.properties		= ideapad_power_supply_props,			\
-		.num_properties		= ARRAY_SIZE(ideapad_power_supply_props),	\
-		.charge_types		= _charge_types,				\
-		.get_property		= ideapad_psy_ext_get_prop,			\
-		.set_property		= ideapad_psy_ext_set_prop,			\
-		.property_is_writeable	= ideapad_psy_prop_is_writeable,		\
-	}
+struct ideapad_battery_ext_desc {
+	const enum power_supply_property *properties;
+	size_t num_properties;
+	u32 charge_types;
+};
 
-DEFINE_IDEAPAD_POWER_SUPPLY_EXTENSION(ideapad_battery_ext_v1,
-				      (BIT(POWER_SUPPLY_CHARGE_TYPE_STANDARD) |
-				       BIT(POWER_SUPPLY_CHARGE_TYPE_LONGLIFE))
-);
+#define __IDEAPAD_BAT_EXT_PROPS(...) \
+	((const enum power_supply_property []){ __VA_ARGS__ })
 
-DEFINE_IDEAPAD_POWER_SUPPLY_EXTENSION(ideapad_battery_ext_v2,
-				      (BIT(POWER_SUPPLY_CHARGE_TYPE_STANDARD) |
-				       BIT(POWER_SUPPLY_CHARGE_TYPE_FAST) |
-				       BIT(POWER_SUPPLY_CHARGE_TYPE_LONGLIFE))
-);
+#define IDEAPAD_BAT_EXT_PROPS(...)						\
+	.properties = __IDEAPAD_BAT_EXT_PROPS(__VA_ARGS__),			\
+	.num_properties = ARRAY_SIZE(__IDEAPAD_BAT_EXT_PROPS(__VA_ARGS__))	\
+
+static const struct ideapad_battery_ext_desc ideapad_battery_ext_descs[] = {
+	[IDEAPAD_BAT_EXT_FEAT_CHARGE] = {
+		IDEAPAD_BAT_EXT_PROPS(POWER_SUPPLY_PROP_CHARGE_TYPES),
+		.charge_types = BIT(POWER_SUPPLY_CHARGE_TYPE_STANDARD) |
+				BIT(POWER_SUPPLY_CHARGE_TYPE_LONGLIFE),
+	},
+	[IDEAPAD_BAT_EXT_FEAT_RAPID] = {
+		.charge_types = BIT(POWER_SUPPLY_CHARGE_TYPE_FAST),
+	},
+};
 
 static int ideapad_battery_check(struct ideapad_private *priv)
 {
@@ -2646,19 +2663,97 @@ static int ideapad_battery_check(struct ideapad_private *priv)
 static int ideapad_battery_add(struct power_supply *battery, struct acpi_battery_hook *hook)
 {
 	struct ideapad_private *priv = container_of(hook, struct ideapad_private, battery_hook);
+	DECLARE_BITMAP(battery_features, NR_IDEAPAD_BAT_EXT_FEATURES) = {};
+	const enum power_supply_property *static_properties = NULL;
+	const struct ideapad_battery_ext_desc *desc;
+	size_t num_properties = 0;
+	u32 charge_types = 0;
+	int err, i, j, k = 0;
 
-	return power_supply_register_extension(battery, priv->battery_ext,
-					       &priv->platform_device->dev, priv);
+	if (priv->features.conservation_mode) {
+		__set_bit(IDEAPAD_BAT_EXT_FEAT_CHARGE, battery_features);
+		if (priv->features.rapid_charge)
+			__set_bit(IDEAPAD_BAT_EXT_FEAT_RAPID, battery_features);
+	} else {
+		WARN_ON(priv->features.rapid_charge);
+	}
+
+	/* None of our business. */
+	if (bitmap_empty(battery_features, NR_IDEAPAD_BAT_EXT_FEATURES))
+		return 0;
+
+	for_each_set_bit(i, battery_features, NR_IDEAPAD_BAT_EXT_FEATURES) {
+		desc = &ideapad_battery_ext_descs[i];
+		if (WARN_ON(!!desc->properties != !!desc->num_properties))
+			return -EINVAL;
+
+		charge_types |= desc->charge_types;
+
+		if (!desc->properties)
+			continue;
+
+		num_properties += desc->num_properties;
+
+		/* Steal the unique one if there is no need to merge. */
+		static_properties = static_properties ? ERR_PTR(-EAGAIN) : desc->properties;
+	}
+
+	if (WARN_ON(!static_properties || !num_properties))
+		return -EINVAL;
+
+	struct ideapad_battery_ext_data *data __free(kfree) =
+		kzalloc_flex(*data, properties, IS_ERR(static_properties) ? num_properties : 0);
+
+	if (!data)
+		return -ENOMEM;
+
+	if (IS_ERR(static_properties)) {
+		for_each_set_bit(i, battery_features, NR_IDEAPAD_BAT_EXT_FEATURES) {
+			desc = &ideapad_battery_ext_descs[i];
+			for (j = 0; j < desc->num_properties; j++)
+				data->properties[k++] = desc->properties[j];
+		}
+
+		data->ext.properties = data->properties;
+	} else {
+		data->ext.properties = static_properties;
+	}
+
+	data->ext.name = "ideapad_laptop";
+	data->ext.charge_types = charge_types;
+	data->ext.num_properties = num_properties;
+	data->ext.get_property = ideapad_psy_ext_get_prop;
+	data->ext.set_property = ideapad_psy_ext_set_prop;
+	data->ext.property_is_writeable = ideapad_psy_prop_is_writeable;
+
+	data->battery = battery;
+
+	err = power_supply_register_extension(battery, &data->ext,
+					      &priv->platform_device->dev, priv);
+	if (err)
+		return err;
+
+	list_add_tail(&data->node, &priv->battery_exts);
+	retain_and_null_ptr(data);
+	return 0;
 }
 
 static int ideapad_battery_remove(struct power_supply *battery,
 				  struct acpi_battery_hook *hook)
 {
 	struct ideapad_private *priv = container_of(hook, struct ideapad_private, battery_hook);
+	struct ideapad_battery_ext_data *data, *tmp;
 
-	power_supply_unregister_extension(battery, priv->battery_ext);
+	list_for_each_entry_safe(data, tmp, &priv->battery_exts, node) {
+		if (data->battery == battery) {
+			list_del(&data->node);
+			power_supply_unregister_extension(battery, &data->ext);
+			kfree(data);
+			return 0;
+		}
+	}
 
-	return 0;
+	return -ENODEV;
 }
 
 static int ideapad_check_features(struct ideapad_private *priv)
@@ -2686,10 +2781,6 @@ static int ideapad_check_features(struct ideapad_private *priv)
 			/* Continue with no battery hook or conservation_mode attribute. */
 			priv->features.conservation_mode = false;
 			priv->features.rapid_charge = false;
-		} else {
-			priv->battery_ext = priv->features.rapid_charge
-					    ? &ideapad_battery_ext_v2
-					    : &ideapad_battery_ext_v1;
 		}
 	}
 
@@ -2897,6 +2988,8 @@ static int ideapad_acpi_add(struct platform_device *pdev)
 	err = devm_mutex_init(&pdev->dev, &priv->gbmd_sbmc_mutex);
 	if (err)
 		return err;
+
+	INIT_LIST_HEAD(&priv->battery_exts);
 
 	err = ideapad_check_features(priv);
 	if (err)
