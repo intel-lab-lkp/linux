@@ -17,11 +17,20 @@ properties:
               - andestech,qilai-spi
           - const: andestech,ae350-spi
       - const: andestech,ae350-spi
+      - const: metanoia,mt2824-spi
 
   reg:
     maxItems: 1
 
   clocks:
+    minItems: 1
+    maxItems: 2
+
+  clock-names:
+    minItems: 1
+    maxItems: 2
+
+  interrupts:
     maxItems: 1
 
   dmas:
@@ -33,6 +42,9 @@ properties:
     items:
       - const: tx
       - const: rx
+
+dependencies:
+  dmas: [ dma-names ]
 
 patternProperties:
   "@[0-9a-f]+$":
@@ -50,13 +62,37 @@ patternProperties:
 
 allOf:
   - $ref: spi-controller.yaml#
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: metanoia,mt2824-spi
+
+    then:
+      properties:
+        clocks:
+          minItems: 2
+        clock-names:
+          items:
+            - const: spi_ref
+            - const: pclk
+      required:
+        - clock-names
+
+    else:
+      properties:
+        clocks:
+          maxItems: 1
+        clock-names: false
+        interrupts: false
+      required:
+        - dmas
+        - dma-names
 
 required:
   - compatible
   - reg
   - clocks
-  - dmas
-  - dma-names
 
 unevaluatedProperties: false
 
