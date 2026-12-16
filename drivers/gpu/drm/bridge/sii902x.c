@@ -71,6 +71,7 @@
 #define SII902X_PWR_STATE_CTRL			0x1e
 #define SII902X_AVI_POWER_STATE_MSK		GENMASK(1, 0)
 #define SII902X_AVI_POWER_STATE_D(l)		((l) & SII902X_AVI_POWER_STATE_MSK)
+#define SII902X_AVI_POWER_STATE_COLD		BIT(2)
 
 /* Audio  */
 #define SII902X_TPI_I2S_ENABLE_MAPPING_REG	0x1f
@@ -182,6 +183,8 @@ struct sii902x {
 	struct device_link *link;
 	enum drm_connector_status hpd_status;
 	bool hpd_enabled;
+	bool enabled;
+	bool d3;
 	struct work_struct hpd_work;
 	u32 bus_width;
 
@@ -194,6 +197,7 @@ struct sii902x {
 		struct platform_device *pdev;
 		struct clk *mclk;
 		u32 i2s_fifo_sequence[4];
+		bool open;
 		/* Stream configuration, rewritten on system resume */
 		bool active;
 		u8 config_byte2;
@@ -273,6 +277,12 @@ static enum drm_connector_status sii902x_detect(struct sii902x *sii902x)
 	unsigned int status;
 
 	mutex_lock(&sii902x->mutex);
+
+	/* The chip does not answer in D3 */
+	if (sii902x->d3) {
+		mutex_unlock(&sii902x->mutex);
+		return connector_status_disconnected;
+	}
 
 	regmap_read(sii902x->regmap, SII902X_INT_STATUS, &status);
 
@@ -373,6 +383,80 @@ static int sii902x_enable_tpi(struct sii902x *sii902x)
 	return sii902x_hpd_int_enable(sii902x);
 }
 
+/* Only a reset brings the chip out of D3 */
+static int sii902x_enter_d3(struct sii902x *sii902x, bool wakeup)
+{
+	unsigned int status;
+	int ret;
+
+	sii902x_reset(sii902x);
+
+	ret = sii902x_enable_tpi(sii902x);
+	if (ret) {
+		/* Leave the chip to sii902x_exit_d3(), which resets it again */
+		sii902x->d3 = true;
+		return ret;
+	}
+
+	/* The D3 Cold sequence clears pending interrupts after setting the source */
+	sii902x_clear_interrupts(sii902x);
+
+	/* A sink plugged in before the interrupt was cleared would not wake the chip */
+	if (wakeup) {
+		ret = regmap_read(sii902x->regmap, SII902X_INT_STATUS, &status);
+		if (ret)
+			return ret;
+
+		if (status & SII902X_PLUGGED_STATUS) {
+			schedule_work(&sii902x->hpd_work);
+			return 0;
+		}
+	}
+
+	ret = regmap_write(sii902x->regmap, SII902X_PWR_STATE_CTRL,
+			   SII902X_AVI_POWER_STATE_COLD);
+	if (ret)
+		return ret;
+
+	/* The chip stops answering on I2C as it enters D3, so the write is NACKed */
+	regmap_write(sii902x->regmap, SII902X_PWR_STATE_CTRL,
+		     SII902X_AVI_POWER_STATE_COLD | SII902X_AVI_POWER_STATE_D(3));
+	sii902x->d3 = true;
+
+	return 0;
+}
+
+static int sii902x_exit_d3(struct sii902x *sii902x)
+{
+	int ret;
+
+	if (!sii902x->d3)
+		return 0;
+
+	sii902x_reset(sii902x);
+	ret = sii902x_enable_tpi(sii902x);
+	if (!ret)
+		sii902x->d3 = false;
+
+	return ret;
+}
+
+/* Enter D3 while unplugged and idle, a hotplug interrupt wakes the chip */
+static void sii902x_idle(struct sii902x *sii902x)
+{
+	int ret;
+
+	if (sii902x->d3 || !sii902x->reset_gpio ||
+	    sii902x->i2c->irq <= 0 || !sii902x->hpd_enabled ||
+	    sii902x->enabled || sii902x->audio.open ||
+	    sii902x->hpd_status != connector_status_disconnected)
+		return;
+
+	ret = sii902x_enter_d3(sii902x, true);
+	if (ret)
+		dev_err(&sii902x->i2c->dev, "failed to enter D3: %d\n", ret);
+}
+
 static int sii902x_audio_decode_l0(struct sii902x *sii902x)
 {
 	int ret;
@@ -398,6 +482,8 @@ static void sii902x_bridge_atomic_disable(struct drm_bridge *bridge,
 	regmap_update_bits(sii902x->regmap, SII902X_SYS_CTRL_DATA,
 			   SII902X_SYS_CTRL_PWR_DWN,
 			   SII902X_SYS_CTRL_PWR_DWN);
+	sii902x->enabled = false;
+	sii902x_idle(sii902x);
 
 	mutex_unlock(&sii902x->mutex);
 }
@@ -480,6 +566,12 @@ static void sii902x_bridge_atomic_enable(struct drm_bridge *bridge,
 	if (connector->display_info.is_hdmi)
 		output_mode = SII902X_SYS_CTRL_OUTPUT_HDMI;
 
+	mutex_lock(&sii902x->mutex);
+	if (sii902x_exit_d3(sii902x))
+		dev_err(&sii902x->i2c->dev, "failed to exit D3\n");
+	sii902x->enabled = true;
+	mutex_unlock(&sii902x->mutex);
+
 	sii902x_set_video_mode(sii902x, &crtc_state->adjusted_mode);
 
 	if (connector->hdmi.funcs)
@@ -557,6 +649,8 @@ static int sii902x_bridge_attach(struct drm_bridge *bridge,
 		mutex_lock(&sii902x->mutex);
 		sii902x->hpd_enabled = true;
 		ret = sii902x_hpd_int_enable(sii902x);
+		if (!ret)
+			sii902x_idle(sii902x);
 		mutex_unlock(&sii902x->mutex);
 		if (ret)
 			return ret;
@@ -580,6 +674,13 @@ static void sii902x_bridge_detach(struct drm_bridge *bridge)
 {
 	struct sii902x *sii902x = bridge_to_sii902x(bridge);
 
+	mutex_lock(&sii902x->mutex);
+	sii902x->hpd_enabled = false;
+	/* sii902x_bridge_attach() writes the interrupt enable register */
+	if (sii902x_exit_d3(sii902x))
+		dev_err(&sii902x->i2c->dev, "failed to exit D3\n");
+	mutex_unlock(&sii902x->mutex);
+
 	if (sii902x->link) {
 		device_link_del(sii902x->link);
 		sii902x->link = NULL;
@@ -591,18 +692,27 @@ sii902x_bridge_detect(struct drm_bridge *bridge, struct drm_connector *connector
 {
 	struct sii902x *sii902x = bridge_to_sii902x(bridge);
 
+	/* Without the hotplug interrupt a plug in D3 is seen only by waking the chip */
+	mutex_lock(&sii902x->mutex);
+	if (!sii902x->hpd_enabled && sii902x_exit_d3(sii902x))
+		dev_err(&sii902x->i2c->dev, "failed to exit D3\n");
+	mutex_unlock(&sii902x->mutex);
+
 	return sii902x_detect(sii902x);
 }
 
 static void sii902x_bridge_hpd_enable(struct drm_bridge *bridge)
 {
 	struct sii902x *sii902x = bridge_to_sii902x(bridge);
-	int ret;
+	int ret = 0;
 
 	mutex_lock(&sii902x->mutex);
-	sii902x_clear_interrupts(sii902x);
 	sii902x->hpd_enabled = true;
-	ret = sii902x_hpd_int_enable(sii902x);
+	/* D3 is entered with the hotplug interrupt enabled */
+	if (!sii902x->d3) {
+		sii902x_clear_interrupts(sii902x);
+		ret = sii902x_hpd_int_enable(sii902x);
+	}
 	mutex_unlock(&sii902x->mutex);
 
 	if (ret)
@@ -614,11 +724,13 @@ static void sii902x_bridge_hpd_enable(struct drm_bridge *bridge)
 static void sii902x_bridge_hpd_disable(struct drm_bridge *bridge)
 {
 	struct sii902x *sii902x = bridge_to_sii902x(bridge);
-	int ret;
+	int ret = 0;
 
 	mutex_lock(&sii902x->mutex);
 	sii902x->hpd_enabled = false;
-	ret = sii902x_hpd_int_enable(sii902x);
+	/* In D3 the chip does not answer, sii902x_bridge_detect() wakes it */
+	if (!sii902x->d3)
+		ret = sii902x_hpd_int_enable(sii902x);
 	mutex_unlock(&sii902x->mutex);
 
 	if (ret)
@@ -919,6 +1031,11 @@ static int sii902x_audio_hw_params(struct device *dev, void *data,
 
 	mutex_lock(&sii902x->mutex);
 
+	ret = sii902x_exit_d3(sii902x);
+	if (ret)
+		goto out;
+	sii902x->audio.open = true;
+
 	ret = hdmi_audio_infoframe_pack(&params->cea, sii902x->audio.infoframe,
 					sizeof(sii902x->audio.infoframe));
 	if (ret < 0) {
@@ -961,6 +1078,8 @@ static void sii902x_audio_shutdown(struct device *dev, void *data)
 	sii902x->audio.active = false;
 	regmap_write(sii902x->regmap, SII902X_TPI_AUDIO_CONFIG_BYTE2_REG,
 		     SII902X_TPI_AUDIO_INTERFACE_DISABLE);
+	sii902x->audio.open = false;
+	sii902x_idle(sii902x);
 
 	mutex_unlock(&sii902x->mutex);
 
@@ -1203,6 +1322,14 @@ static int sii902x_hdmi_audio_startup(struct drm_bridge *bridge,
 
 	mutex_lock(&sii902x->mutex);
 
+	ret = sii902x_exit_d3(sii902x);
+	if (ret) {
+		mutex_unlock(&sii902x->mutex);
+		clk_disable_unprepare(sii902x->audio.mclk);
+		return ret;
+	}
+	sii902x->audio.open = true;
+
 	for (i = 0; i < ARRAY_SIZE(sii902x->audio.i2s_fifo_sequence) &&
 	     sii902x->audio.i2s_fifo_sequence[i]; i++)
 		regmap_write(sii902x->regmap,
@@ -1269,6 +1396,8 @@ static void sii902x_hdmi_audio_shutdown(struct drm_bridge *bridge,
 	sii902x->audio.active = false;
 	regmap_write(sii902x->regmap, SII902X_TPI_AUDIO_CONFIG_BYTE2_REG,
 		     SII902X_TPI_AUDIO_INTERFACE_DISABLE);
+	sii902x->audio.open = false;
+	sii902x_idle(sii902x);
 	mutex_unlock(&sii902x->mutex);
 
 	clk_disable_unprepare(sii902x->audio.mclk);
@@ -1356,15 +1485,29 @@ static irqreturn_t sii902x_interrupt(int irq, void *data)
 	struct sii902x *sii902x = data;
 	enum drm_connector_status hpd;
 	unsigned int status;
-	bool changed;
+	bool changed, woken;
 
 	mutex_lock(&sii902x->mutex);
 
+	woken = sii902x->d3;
+	if (woken && sii902x_exit_d3(sii902x)) {
+		mutex_unlock(&sii902x->mutex);
+		dev_err(&sii902x->i2c->dev, "failed to exit D3\n");
+		return IRQ_HANDLED;
+	}
+
 	status = sii902x_clear_interrupts(sii902x);
 	hpd = sii902x_hpd_status(status);
-	changed = (status & SII902X_HOTPLUG_EVENT) && hpd != sii902x->hpd_status;
+	/* While hotplug detection is disabled, hpd_enable() checks the status */
+	changed = sii902x->hpd_enabled &&
+		  (woken || (status & SII902X_HOTPLUG_EVENT)) &&
+		  hpd != sii902x->hpd_status;
 	if (changed)
 		sii902x->hpd_status = hpd;
+
+	/* Stay out of D3 after a wakeup, so a stuck INT# cannot loop */
+	if (!woken)
+		sii902x_idle(sii902x);
 
 	mutex_unlock(&sii902x->mutex);
 
@@ -1383,11 +1526,18 @@ static void sii902x_hpd_work(struct work_struct *work)
 	bool changed;
 
 	mutex_lock(&sii902x->mutex);
+	/* The hotplug interrupt reports changes while in D3 */
+	if (sii902x->d3) {
+		mutex_unlock(&sii902x->mutex);
+		return;
+	}
+
 	changed = !regmap_read(sii902x->regmap, SII902X_INT_STATUS, &status);
 	hpd = sii902x_hpd_status(status);
 	changed = changed && hpd != sii902x->hpd_status;
 	if (changed)
 		sii902x->hpd_status = hpd;
+	sii902x_idle(sii902x);
 	mutex_unlock(&sii902x->mutex);
 
 	if (changed)
@@ -1669,6 +1819,8 @@ static void sii902x_remove(struct i2c_client *client)
 {
 	struct sii902x *sii902x = i2c_get_clientdata(client);
 
+	if (sii902x->i2c->irq > 0)
+		disable_irq(sii902x->i2c->irq);
 	cancel_work_sync(&sii902x->hpd_work);
 	drm_bridge_remove(&sii902x->bridge);
 	i2c_mux_del_adapters(sii902x->i2cmux);
@@ -1677,9 +1829,24 @@ static void sii902x_remove(struct i2c_client *client)
 		platform_device_unregister(sii902x->audio.pdev);
 }
 
+/* Leave D3, so that whatever runs next finds the chip on I2C */
+static void sii902x_shutdown(struct i2c_client *client)
+{
+	struct sii902x *sii902x = i2c_get_clientdata(client);
+
+	if (sii902x->i2c->irq > 0)
+		disable_irq(sii902x->i2c->irq);
+	cancel_work_sync(&sii902x->hpd_work);
+
+	mutex_lock(&sii902x->mutex);
+	sii902x_exit_d3(sii902x);
+	mutex_unlock(&sii902x->mutex);
+}
+
 static int sii902x_suspend(struct device *dev)
 {
 	struct sii902x *sii902x = dev_get_drvdata(dev);
+	int ret;
 
 	if (sii902x->i2c->irq > 0)
 		disable_irq(sii902x->i2c->irq);
@@ -1689,6 +1856,13 @@ static int sii902x_suspend(struct device *dev)
 	mutex_lock(&sii902x->mutex);
 	if (sii902x->audio.active)
 		clk_disable_unprepare(sii902x->audio.mclk);
+
+	/* Resume resets the chip, so no hotplug wakeup is needed */
+	if (sii902x->reset_gpio && !sii902x->enabled && !sii902x->d3) {
+		ret = sii902x_enter_d3(sii902x, false);
+		if (ret)
+			dev_err(dev, "failed to enter D3: %d\n", ret);
+	}
 	mutex_unlock(&sii902x->mutex);
 
 	return 0;
@@ -1701,9 +1875,12 @@ static int sii902x_resume(struct device *dev)
 
 	/* The chip may have lost power during system sleep */
 	mutex_lock(&sii902x->mutex);
+	sii902x->d3 = false;
 	sii902x_reset(sii902x);
 	ret = sii902x_enable_tpi(sii902x);
 	if (ret) {
+		/* With a reset GPIO, the next sii902x_exit_d3() resets it again */
+		sii902x->d3 = !!sii902x->reset_gpio;
 		dev_err(dev, "failed to restore TPI mode: %d\n", ret);
 		goto out;
 	}
@@ -1751,6 +1928,7 @@ MODULE_DEVICE_TABLE(i2c, sii902x_i2c_ids);
 static struct i2c_driver sii902x_driver = {
 	.probe = sii902x_probe,
 	.remove = sii902x_remove,
+	.shutdown = sii902x_shutdown,
 	.driver = {
 		.name = "sii902x",
 		.of_match_table = sii902x_dt_ids,
