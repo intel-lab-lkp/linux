@@ -1664,6 +1664,21 @@ static void mock_cxl_endpoint_parse_cdat(struct cxl_port *port)
 		};
 
 		dpa_perf_setup(port, &range, perf);
+
+		/*
+		 * The mock probe stamps MOCK_DC_SHAREABLE_SERIAL onto exactly
+		 * one cxl_mem instance; mark its DC partition shareable so
+		 * cxl_validate_extent() routes shared-seq injects through
+		 * the shareable regime.  Every other memdev keeps its DC
+		 * partition non-shareable so the existing untagged / seq=0
+		 * tests still run on this kernel.
+		 */
+		if (cxlds->part[i].mode != CXL_PARTMODE_DYNAMIC_RAM)
+			continue;
+		if (cxlds->serial == MOCK_DC_SHAREABLE_SERIAL)
+			cxlds->part[i].shareable = true;
+		/* Stands in for cxl_memdev_apply_dsmas(): the flags are known */
+		cxlds->part[i].dsmas_applied = true;
 	}
 
 	cxl_memdev_update_perf(cxlmd);
