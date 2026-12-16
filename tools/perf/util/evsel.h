@@ -208,6 +208,10 @@ struct evsel {
 			struct xyarray *start_times;
 			struct xyarray *accumulated_times;
 		} process_time;
+		/* Snapshot captured on disable for memory tool events. */
+		struct {
+			struct xyarray *snapshots;
+		} memory_stat;
 	};
 	/* Is the tool's fd for /proc/pid/stat or /proc/stat. */
 	bool pid_stat;
@@ -381,6 +385,10 @@ int evsel__open(struct evsel *evsel, struct perf_cpu_map *cpus,
 void evsel__close(struct evsel *evsel);
 int evsel__prepare_open(struct evsel *evsel, struct perf_cpu_map *cpus,
 		struct perf_thread_map *threads);
+bool evsel__ignore_missing_thread(struct evsel *evsel,
+				  int nr_cpus, int cpu_map_idx,
+				  struct perf_thread_map *threads,
+				  int thread, int err);
 
 bool evsel__precise_ip_fallback(struct evsel *evsel);
 

@@ -2099,11 +2099,8 @@ static void evsel__exit(struct evsel *evsel)
 	if (evsel__priv_destructor)
 		evsel__priv_destructor(evsel->priv);
 	perf_evsel__object.fini(evsel);
-	if (evsel__tool_event(evsel) == TOOL_PMU__EVENT_SYSTEM_TIME ||
-	    evsel__tool_event(evsel) == TOOL_PMU__EVENT_USER_TIME) {
-		xyarray__delete(evsel->process_time.start_times);
-		xyarray__delete(evsel->process_time.accumulated_times);
-	}
+	if (evsel__is_tool(evsel))
+		evsel__tool_pmu_exit(evsel);
 }
 
 void evsel__put(struct evsel *evsel)
@@ -2132,6 +2129,12 @@ void evsel__compute_deltas(struct evsel *evsel, int cpu_map_idx, int thread,
 	count->val = count->val - tmp.val;
 	count->ena = count->ena - tmp.ena;
 	count->run = count->run - tmp.run;
+
+	if (evsel__is_tool(evsel) &&
+	    tool_pmu__is_memory_event(evsel__tool_event(evsel)) &&
+	    count->run == 1 && !evsel->err &&
+	    (!evsel->counts || evsel->counts->scaled != -1))
+		evsel__tool_pmu_memory_record_sample(evsel, cpu_map_idx, thread, count->val);
 }
 
 static int evsel__read_one(struct evsel *evsel, int cpu_map_idx, int thread)
@@ -2399,6 +2402,7 @@ static void evsel__remove_fd(struct evsel *pos, int nr_cpus, int nr_threads, int
 
 static int update_fds(struct evsel *evsel,
 		      int nr_cpus, int cpu_map_idx,
+		      struct perf_thread_map *threads,
 		      int nr_threads, int thread_idx)
 {
 	struct evsel *pos;
@@ -2406,10 +2410,26 @@ static int update_fds(struct evsel *evsel,
 	if (cpu_map_idx >= nr_cpus || thread_idx >= nr_threads)
 		return -EINVAL;
 
-	evlist__for_each_entry(evsel->evlist, pos) {
-		nr_cpus = pos != evsel ? nr_cpus : cpu_map_idx;
+	if (!evsel->evlist) {
+		if (evsel__is_tool(evsel) &&
+		    tool_pmu__is_memory_event(evsel__tool_event(evsel)))
+			evsel__tool_pmu_remove_thread_fd(evsel, cpu_map_idx, threads,
+							 nr_threads, thread_idx);
+		else
+			evsel__remove_fd(evsel, cpu_map_idx, nr_threads, thread_idx);
+		return 0;
+	}
 
-		evsel__remove_fd(pos, nr_cpus, nr_threads, thread_idx);
+	evlist__for_each_entry(evsel->evlist, pos) {
+		int pos_cpus = pos != evsel ? (pos->core.fd ? xyarray__max_x(pos->core.fd) : 0)
+					    : cpu_map_idx;
+
+		if (evsel__is_tool(pos) &&
+		    tool_pmu__is_memory_event(evsel__tool_event(pos)))
+			evsel__tool_pmu_remove_thread_fd(pos, pos_cpus, threads,
+							 nr_threads, thread_idx);
+		else
+			evsel__remove_fd(pos, pos_cpus, nr_threads, thread_idx);
 
 		/*
 		 * Since fds for next evsel has not been created,
@@ -2421,10 +2441,10 @@ static int update_fds(struct evsel *evsel,
 	return 0;
 }
 
-static bool evsel__ignore_missing_thread(struct evsel *evsel,
-					 int nr_cpus, int cpu_map_idx,
-					 struct perf_thread_map *threads,
-					 int thread, int err)
+bool evsel__ignore_missing_thread(struct evsel *evsel,
+				  int nr_cpus, int cpu_map_idx,
+				  struct perf_thread_map *threads,
+				  int thread, int err)
 {
 	pid_t ignore_pid = perf_thread_map__pid(threads, thread);
 
@@ -2447,7 +2467,7 @@ static bool evsel__ignore_missing_thread(struct evsel *evsel,
 	 * We should remove fd for missing_thread first
 	 * because thread_map__remove() will decrease threads->nr.
 	 */
-	if (update_fds(evsel, nr_cpus, cpu_map_idx, threads->nr, thread))
+	if (update_fds(evsel, nr_cpus, cpu_map_idx, threads, threads->nr, thread))
 		return false;
 
 	if (thread_map__remove(threads, thread))
@@ -2577,7 +2597,8 @@ static void evsel__disable_missing_features(struct evsel *evsel)
 	if (perf_missing_features.lbr_flags)
 		evsel->core.attr.branch_sample_type &= ~(PERF_SAMPLE_BRANCH_NO_FLAGS |
 				     PERF_SAMPLE_BRANCH_NO_CYCLES);
-	if (perf_missing_features.group_read && evsel->core.attr.inherit)
+	if (perf_missing_features.group_read && evsel->core.attr.inherit &&
+	    !evsel__is_tool(evsel))
 		evsel->core.attr.read_format &= ~(PERF_FORMAT_GROUP|PERF_FORMAT_ID);
 	if (perf_missing_features.ksymbol)
 		evsel->core.attr.ksymbol = 0;

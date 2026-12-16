@@ -20,6 +20,7 @@
 #include "session.h"
 #include "target.h"
 #include "thread_map.h"
+#include "tool_pmu.h"
 
 void update_stats(struct stats *stats, u64 val)
 {
@@ -178,6 +179,9 @@ static void evsel__reset_prev_raw_counts(struct evsel *evsel)
 {
 	if (evsel->prev_raw_counts)
 		perf_counts__reset(evsel->prev_raw_counts);
+	if (evsel__is_tool(evsel) &&
+	    tool_pmu__is_memory_event(evsel__tool_event(evsel)))
+		evsel__tool_pmu_reset_memory_summary(evsel);
 }
 
 static int evsel__alloc_stats(struct evsel *evsel, int nr_aggr, bool alloc_raw)
@@ -250,14 +254,28 @@ void evlist__reset_prev_raw_counts(struct evlist *evlist)
 
 static void evsel__copy_prev_raw_counts(struct evsel *evsel)
 {
+	bool is_memory = evsel__is_tool(evsel) &&
+		tool_pmu__is_memory_event(evsel__tool_event(evsel));
 	int nthreads = perf_thread_map__nr(evsel->core.threads);
 
 	for (int thread = 0; thread < nthreads; thread++) {
 		unsigned int idx;
 
 		perf_cpu_map__for_each_idx(idx, evsel__cpus(evsel)) {
-			*perf_counts(evsel->counts, idx, thread) =
-				*perf_counts(evsel->prev_raw_counts, idx, thread);
+			struct perf_counts_values *dst =
+				perf_counts(evsel->counts, idx, thread);
+			struct perf_counts_values *src =
+				perf_counts(evsel->prev_raw_counts, idx, thread);
+
+			*dst = *src;
+			if (is_memory && src->run > 0) {
+				u64 mean;
+
+				if (evsel__tool_pmu_memory_mean(evsel, idx, thread, &mean))
+					dst->val = mean;
+				else
+					dst->val /= src->run;
+			}
 		}
 	}
 }
