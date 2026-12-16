@@ -423,12 +423,13 @@ __smb2_find_mid(struct TCP_Server_Info *server, char *buf, bool dequeue)
 		    (mid->mid_state == MID_REQUEST_SUBMITTED) &&
 		    (mid->command == shdr->Command)) {
 			smb_get_mid(mid);
-			if (dequeue) {
-				list_del_init(&mid->qhead);
-				mid->deleted_from_q = true;
-				/* e.g. smb2_decrypt_offload() while exiting */
-				cifs_wake_up_mid_queue_empty_locked(server);
-			}
+			/*
+			 * __delete_mid_locked() also wakes up an exiting
+			 * clean_demultiplex_info(), e.g. for
+			 * smb2_decrypt_offload().
+			 */
+			if (dequeue)
+				__delete_mid_locked(server, mid);
 			spin_unlock(&server->mid_queue_lock);
 			return mid;
 		}
@@ -5212,8 +5213,7 @@ handle_read_data(struct TCP_Server_Info *server, struct mid_q_entry *mid,
 		return -1;
 	}
 
-	if (server->ops->is_status_pending &&
-			server->ops->is_status_pending(buf, server))
+	if (cifs_mid_handle_status_pending(server, mid, buf))
 		return -1;
 
 	/* set up first two iov to get credits */

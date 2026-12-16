@@ -1013,8 +1013,7 @@ dequeue_mid(struct TCP_Server_Info *server, struct mid_q_entry *mid, bool malfor
 		spin_unlock(&server->mid_queue_lock);
 		pr_warn_once("trying to dequeue a deleted mid\n");
 	} else {
-		list_del_init(&mid->qhead);
-		mid->deleted_from_q = true;
+		__delete_mid_locked(server, mid);
 		spin_unlock(&server->mid_queue_lock);
 	}
 }
@@ -1285,8 +1284,7 @@ cifs_handle_standard(struct TCP_Server_Info *server, struct mid_q_entry *mid)
 		return -1;
 	}
 
-	if (server->ops->is_status_pending &&
-	    server->ops->is_status_pending(buf, server))
+	if (cifs_mid_handle_status_pending(server, mid, buf))
 		return -1;
 
 	if (!mid)
