@@ -140,29 +140,6 @@ size_t nvme_auth_hmac_hash_len(u8 hmac_id)
 }
 EXPORT_SYMBOL_GPL(nvme_auth_hmac_hash_len);
 
-/**
- * nvme_auth_extract_key - extract the DH-HMAC-CHAP key
- *
- * @secret: key data
- * @secret_len: length of @secret
- *
- * Extracts a dhchap key from @secret.
- *
- * Returns the dhchap key or an error pointer on failure.
- */
-struct key *nvme_auth_extract_key(const char *secret, size_t secret_len)
-{
-	struct key *key;
-
-	key = nvme_dhchap_psk_create(secret, secret_len);
-	if (!IS_ERR(key)) {
-		pr_debug("generated dhchap key %s\n",
-			 key->description);
-	}
-	return key;
-}
-EXPORT_SYMBOL_GPL(nvme_auth_extract_key);
-
 /*
  * Start computing an HMAC value, given the algorithm ID and raw key.
  *
