@@ -549,8 +549,8 @@ int swiotlb_init_late(size_t size, gfp_t gfp_mask,
 	struct io_tlb_pool *mem = &io_tlb_default_mem.defpool;
 	unsigned long nslabs = ALIGN(size >> IO_TLB_SHIFT, IO_TLB_SEGSIZE);
 	unsigned int order, area_order, slot_order;
-	bool leak_pages = false;
 	unsigned int nareas;
+	size_t alloc_size;
 	unsigned char *vstart = NULL;
 	bool retried = false;
 	int rc = 0;
@@ -582,10 +582,16 @@ retry:
 	nslabs = SLABS_PER_PAGE << order;
 
 	while ((SLABS_PER_PAGE << order) > IO_TLB_MIN_SLABS) {
-		vstart = (void *)__get_free_pages(gfp_mask | __GFP_NOWARN,
-						  order);
+		alloc_size = PAGE_SIZE << order;
+		if (io_tlb_default_mem.cc_shared)
+			vstart = alloc_cc_shared(gfp_mask | __GFP_NOWARN,
+						 alloc_size);
+		else
+			vstart = (void *)__get_free_pages(gfp_mask | __GFP_NOWARN,
+							  order);
 		if (vstart)
 			break;
+
 		order--;
 		nslabs = SLABS_PER_PAGE << order;
 		retried = true;
@@ -594,21 +600,37 @@ retry:
 	if (!vstart)
 		return -ENOMEM;
 
-	if (remap)
-		rc = remap(vstart, nslabs);
-	if (rc) {
-		free_pages((unsigned long)vstart, order);
+	if (io_tlb_default_mem.cc_shared)
+		alloc_size = cc_shared_alloc_size(vstart);
 
-		nslabs = ALIGN(nslabs >> 1, IO_TLB_SEGSIZE);
-		if (nslabs < IO_TLB_MIN_SLABS)
-			return rc;
-		retried = true;
-		goto retry;
+	nslabs = alloc_size >> IO_TLB_SHIFT;
+
+	if (remap) {
+		rc = remap(vstart, nslabs);
+		if (rc) {
+			if (io_tlb_default_mem.cc_shared)
+				free_cc_shared(vstart);
+			else
+				free_pages((unsigned long)vstart, order);
+			/*
+			 * order records the requested size; nslabs
+			 * includes allocation rounding. Halve the request
+			 * so retries reach IO_TLB_MIN_SLABS. Halving
+			 * nslabs could repeat the same request
+			 * indefinitely.
+			 */
+			nslabs = ALIGN((SLABS_PER_PAGE << order) >> 1, IO_TLB_SEGSIZE);
+			if (nslabs <= IO_TLB_MIN_SLABS)
+				return rc;
+
+			retried = true;
+			goto retry;
+		}
 	}
 
 	if (retried) {
 		pr_warn("only able to allocate %ld MB\n",
-			(PAGE_SIZE << order) >> 20);
+			(nslabs << IO_TLB_SHIFT) >> 20);
 	}
 
 	rc = -ENOMEM;
@@ -625,15 +647,6 @@ retry:
 	if (!mem->slots)
 		goto error_slots;
 
-	if (io_tlb_default_mem.cc_shared) {
-		rc = set_memory_decrypted((unsigned long)vstart,
-					  (nslabs << IO_TLB_SHIFT) >> PAGE_SHIFT);
-		if (rc) {
-			leak_pages = true;
-			goto error_decrypt;
-		}
-	}
-
 	swiotlb_init_io_tlb_pool(mem, virt_to_phys(vstart), vstart, nslabs, true,
 				 nareas);
 	add_mem_pool(&io_tlb_default_mem, mem);
@@ -641,12 +654,12 @@ retry:
 	swiotlb_print_info();
 	return 0;
 
-error_decrypt:
-	free_pages((unsigned long)mem->slots, slot_order);
 error_slots:
 	free_pages((unsigned long)mem->areas, area_order);
 error_area:
-	if (!leak_pages)
+	if (io_tlb_default_mem.cc_shared)
+		free_cc_shared(vstart);
+	else
 		free_pages((unsigned long)vstart, order);
 	return rc;
 }
@@ -654,7 +667,6 @@ error_area:
 void __init swiotlb_exit(void)
 {
 	struct io_tlb_pool *mem = &io_tlb_default_mem.defpool;
-	bool leak_pages = false;
 	unsigned long tbl_vaddr;
 	size_t tbl_size, slots_size;
 	unsigned int area_order;
@@ -681,19 +693,22 @@ void __init swiotlb_exit(void)
 	tbl_size = PAGE_ALIGN(mem->end - mem->start);
 	slots_size = PAGE_ALIGN(array_size(sizeof(*mem->slots), mem->nslabs));
 
-	if (io_tlb_default_mem.cc_shared) {
-		if (set_memory_encrypted(tbl_vaddr, tbl_size >> PAGE_SHIFT))
-			leak_pages = true;
-	}
-
 	if (mem->late_alloc) {
 		area_order = get_order(array_size(sizeof(*mem->areas),
 			mem->nareas));
 		free_pages((unsigned long)mem->areas, area_order);
-		if (!leak_pages)
+		if (io_tlb_default_mem.cc_shared)
+			free_cc_shared((void *)tbl_vaddr);
+		else
 			free_pages(tbl_vaddr, get_order(tbl_size));
 		free_pages((unsigned long)mem->slots, get_order(slots_size));
 	} else {
+		bool leak_pages = false;
+
+		if (io_tlb_default_mem.cc_shared &&
+		    set_memory_encrypted(tbl_vaddr, tbl_size >> PAGE_SHIFT))
+			leak_pages = true;
+
 		memblock_free(mem->areas,
 			array_size(sizeof(*mem->areas), mem->nareas));
 		if (!leak_pages)
