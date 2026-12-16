@@ -36,6 +36,18 @@ config ARM_MHU_V3
 	  that provides different means of transports: supported extensions
 	  will be discovered and possibly managed at probe-time.
 
+config ASPEED_SWVIC_MBOX
+	tristate "ASPEED AST2600 software interrupt mailbox"
+	depends on ARCH_ASPEED || COMPILE_TEST
+	depends on OF && HAS_IOMEM
+	help
+	  Enable software interrupts between the AST2600 Cortex-A7 and
+	  Cortex-M3 processors through the mailbox framework.
+
+	  This driver can also be built as a module, called aspeed-swvic.
+
+	  If unsure, say N.
+
 config AST2700_MBOX
 	tristate "ASPEED AST2700 IPC driver"
 	depends on ARCH_ASPEED || COMPILE_TEST
