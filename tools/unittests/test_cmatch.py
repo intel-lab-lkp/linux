@@ -683,29 +683,6 @@ class TestSubWithLocalXforms(TestCaseDiff):
 
     def test_struct_kcov(self):
         """
-        """
-        line = """
-            struct kcov {
-                refcount_t              refcount;
-                spinlock_t              lock;
-                enum kcov_mode          mode __guarded_by(&lock);
-                unsigned int            size __guarded_by(&lock);
-                void                    *area __guarded_by(&lock);
-                struct task_struct      *t __guarded_by(&lock);
-                bool                    remote;
-                unsigned int            remote_size;
-                int                     sequence;
-            };
-        """
-        expected = """
-        """
-
-        result = self.apply_transforms("struct", line)
-        self.assertLogicallyEqual(result, expected)
-
-
-    def test_struct_kcov(self):
-        """
         Test a struct from kernel/kcov.c.
         """
         line = """
