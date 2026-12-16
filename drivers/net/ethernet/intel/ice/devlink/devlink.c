@@ -1639,10 +1639,57 @@ static int ice_devlink_enable_rdma_validate(struct devlink *devlink, u32 id,
 	return 0;
 }
 
+static int ice_devlink_misc_irq_rate_get(struct devlink *devlink, u32 id,
+					 struct devlink_param_gset_ctx *ctx,
+					 struct netlink_ext_ack *extack)
+{
+	struct ice_pf *pf = devlink_priv(devlink);
+	struct ice_hw *hw = &pf->hw;
+
+	ctx->val.vu8 = rd32(hw, GLINT_ITR(ICE_RX_ITR, pf->oicr_irq.index));
+	ctx->val.vu8 <<= ICE_ITR_GRAN_S;
+
+	return 0;
+}
+
+static int ice_devlink_misc_irq_rate_set(struct devlink *devlink, u32 id,
+					 struct devlink_param_gset_ctx *ctx,
+					 struct netlink_ext_ack *extack)
+{
+	struct ice_pf *pf = devlink_priv(devlink);
+	struct ice_hw *hw = &pf->hw;
+
+	wr32(hw, GLINT_ITR(ICE_RX_ITR, pf->oicr_irq.index),
+	     ITR_REG_ALIGN(ctx->val.vu8) >> ICE_ITR_GRAN_S);
+
+	return 0;
+}
+
+static int
+ice_devlink_misc_irq_rate_validate(struct devlink *devlink, u32 id,
+				   union devlink_param_value *val,
+				   struct netlink_ext_ack *extack)
+{
+	if (val->vu8 & ICE_ITR_GRAN_S) {
+		NL_SET_ERR_MSG_FMT_MOD(extack,
+				       "ITR granularity is always %ld us",
+				       ICE_ITR_GRAN_US);
+		return -EINVAL;
+	}
+	if (val->vu8 < ICE_ITR_40K || val->vu8 > ICE_ITR_8K) {
+		NL_SET_ERR_MSG_FMT_MOD(extack,
+				       "ITR is between %d and %d us",
+				       ICE_ITR_40K, ICE_ITR_8K);
+		return -EINVAL;
+	}
+	return 0;
+}
+
 enum ice_param_id {
 	ICE_DEVLINK_PARAM_ID_BASE = DEVLINK_PARAM_GENERIC_ID_MAX,
 	ICE_DEVLINK_PARAM_ID_TX_SCHED_LAYERS,
 	ICE_DEVLINK_PARAM_ID_LOCAL_FWD,
+	ICE_DEVLINK_PARAM_ID_MISC_IRQ_RATE,
 };
 
 static const struct devlink_param ice_dvl_rdma_params[] = {
@@ -1681,6 +1728,16 @@ static const struct devlink_param ice_dvl_sched_params[] = {
 			     ice_devlink_local_fwd_get,
 			     ice_devlink_local_fwd_set,
 			     ice_devlink_local_fwd_validate),
+};
+
+static const struct devlink_param ice_dvl_misc_irq_rate_params[] = {
+	DEVLINK_PARAM_DRIVER(ICE_DEVLINK_PARAM_ID_MISC_IRQ_RATE,
+			     "misc_interrupt_rate",
+			     DEVLINK_PARAM_TYPE_U8,
+			     BIT(DEVLINK_PARAM_CMODE_RUNTIME),
+			     ice_devlink_misc_irq_rate_get,
+			     ice_devlink_misc_irq_rate_set,
+			     ice_devlink_misc_irq_rate_validate),
 };
 
 static void ice_devlink_free(void *devlink_ptr)
@@ -1797,6 +1854,11 @@ int ice_devlink_register_params(struct ice_pf *pf)
 	if (status)
 		goto unregister_msix_params;
 
+	status = devl_params_register(devlink, ice_dvl_misc_irq_rate_params,
+				      ARRAY_SIZE(ice_dvl_misc_irq_rate_params));
+	if (status)
+		goto unregister_sched_params;
+
 	value.vu32 = pf->msix.max;
 	devl_param_driverinit_value_set(devlink,
 					DEVLINK_PARAM_GENERIC_ID_MSIX_VEC_PER_PF_MAX,
@@ -1813,6 +1875,9 @@ int ice_devlink_register_params(struct ice_pf *pf)
 
 	return 0;
 
+unregister_sched_params:
+	devl_params_unregister(devlink, ice_dvl_sched_params,
+			       ARRAY_SIZE(ice_dvl_sched_params));
 unregister_msix_params:
 	devl_params_unregister(devlink, ice_dvl_msix_params,
 			       ARRAY_SIZE(ice_dvl_msix_params));

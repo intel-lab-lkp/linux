@@ -79,6 +79,9 @@ Parameters
      - Set the min MSI-X that will be used by the PF. This value inform how many
        MSI-X will be allocated statically. The range is from 2 to value set
        in msix_vec_per_pf_max.
+   * - ``misc_interrupt_rate``
+     - runtime
+     - Set the misc interrupt rate.  The range is from 24 to 124 us
 
 .. list-table:: Driver specific parameters implemented
     :widths: 5 5 90
