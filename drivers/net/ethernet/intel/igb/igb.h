@@ -678,6 +678,7 @@ struct igb_adapter {
 	spinlock_t vfs_lock;
 
 	struct work_struct rpm_retry_task;
+	struct work_struct rtnl_resume_task;
 
 	/* Held by a runtime resume, which can't take RTNL, while it rebuilds
 	 * the rings, and by the RTNL holders that use them while the device
