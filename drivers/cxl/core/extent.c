@@ -11,14 +11,40 @@
  * Host-wide list of online tag groups.  An add checks it for capacity the
  * host already holds and a region's teardown drains its groups from it; a
  * group is on it from online until cxl_rm_tag_group(), whatever the state of
- * the region's own pointers.
+ * the region's own pointers.  A non-null tag appears on it once.  That is
+ * host policy, not a spec rule: a tag names one allocation here, the unit
+ * that is accepted, released and claimed as a whole.
  */
 static DEFINE_MUTEX(cxl_dc_group_lock);
 static LIST_HEAD(cxl_dc_groups);
 
+/* Untagged extents are each their own allocation and are not compared */
+static bool tag_online(const uuid_t *uuid)
+{
+	struct cxl_dc_tag_group *group;
+
+	lockdep_assert_held(&cxl_dc_group_lock);
+
+	if (uuid_is_null(uuid))
+		return false;
+	list_for_each_entry(group, &cxl_dc_groups, node)
+		if (uuid_equal(&group->uuid, uuid))
+			return true;
+	return false;
+}
+
+/* Checked before a group is accepted; register_tag_group() checks again */
+bool cxl_tag_online(const uuid_t *tag)
+{
+	guard(mutex)(&cxl_dc_group_lock);
+	return tag_online(tag);
+}
+
 static int register_tag_group(struct cxl_dc_tag_group *group)
 {
 	guard(mutex)(&cxl_dc_group_lock);
+	if (tag_online(&group->uuid))
+		return -EBUSY;
 	list_add_tail(&group->node, &cxl_dc_groups);
 	return 0;
 }

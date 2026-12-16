@@ -1421,6 +1421,15 @@ static int cxl_build_tag_group(struct cxl_memdev_state *mds, const uuid_t *tag,
 		goto err_discard;
 	}
 
+	/* A tag names one allocation: a repeated one is refused in the response */
+	if (cxl_tag_online(tag)) {
+		dev_warn_ratelimited(dev,
+				     "Tag %pUb already online on this host; refusing the group\n",
+				     tag);
+		rc = -EBUSY;
+		goto err_discard;
+	}
+
 	/* Each extent gets a dense dax-side seq_num, 0..n-1 */
 	list_for_each_entry(pos, group, list) {
 		rc = cxl_add_extent(mds, &pos->extent, group_cnt);

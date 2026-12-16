@@ -76,6 +76,7 @@ int devm_cxl_add_dax_region(struct cxl_region *cxlr);
 int devm_cxl_add_pmem_region(struct cxl_region *cxlr);
 void kill_regions(struct cxl_root_decoder *cxlrd);
 
+bool cxl_tag_online(const uuid_t *tag);
 int cxl_add_extent(struct cxl_memdev_state *mds, struct cxl_extent *extent,
 		   u16 seq_num);
 int cxl_online_tag_group(struct cxl_dc_tag_group *group);
@@ -86,6 +87,11 @@ static inline u64 cxl_dpa_to_hpa(struct cxl_region *cxlr,
 				 const struct cxl_memdev *cxlmd, u64 dpa)
 {
 	return ULLONG_MAX;
+}
+
+static inline bool cxl_tag_online(const uuid_t *tag)
+{
+	return false;
 }
 
 static inline int cxl_add_extent(struct cxl_memdev_state *mds,
