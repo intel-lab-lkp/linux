@@ -4,7 +4,7 @@
  *           of the aspire one netbook, turns on/off the fan
  *           as soon as the upper/lower threshold is reached.
  *
- * (C) 2009, 2024 - Peter Kaestle     peter (a) piie.net
+ * (C) 2009-2026 - Peter Kaestle     peter (a) piie.net
  *                              https://piie.net
  *     2009 Borislav Petkov	bp (a) alien8.de
  *
@@ -37,7 +37,7 @@
  */
 #undef START_IN_KERNEL_MODE
 
-#define DRV_VER "1.0.0"
+#define DRV_VER "1.0.1"
 
 /*
  * According to the Atom N270 datasheet,
@@ -76,7 +76,6 @@ static unsigned int fanon = ACERHDF_DEFAULT_TEMP_FANON;
 static unsigned int fanoff = ACERHDF_DEFAULT_TEMP_FANOFF;
 static unsigned int verbose;
 static unsigned int list_supported;
-static unsigned int fanstate = ACERHDF_FAN_AUTO;
 static char force_bios[16];
 static char force_product[16];
 static struct thermal_zone_device *thz_dev;
@@ -304,9 +303,10 @@ static int acerhdf_get_fanstate(int *state)
 	return 0;
 }
 
-static void acerhdf_change_fanstate(int state)
+static int acerhdf_change_fanstate(int state)
 {
 	unsigned char cmd;
+	int ret;
 
 	if (verbose)
 		pr_notice("fan %s\n", state == ACERHDF_FAN_OFF ? "OFF" : "ON");
@@ -319,15 +319,24 @@ static void acerhdf_change_fanstate(int state)
 
 	cmd = (state == ACERHDF_FAN_OFF) ? ctrl_cfg.cmd.cmd_off
 					 : ctrl_cfg.cmd.cmd_auto;
-	fanstate = state;
-
-	ec_write(ctrl_cfg.fanreg, cmd);
+	ret = ec_write(ctrl_cfg.fanreg, cmd);
+	if (ret)
+		goto err_write;
 
 	if (ctrl_cfg.mcmd_enable && state == ACERHDF_FAN_OFF) {
 		if (verbose)
 			pr_notice("turning off fan manually\n");
-		ec_write(mcmd.mreg, mcmd.moff);
+		ret = ec_write(mcmd.mreg, mcmd.moff);
+		if (ret)
+			goto err_write;
 	}
+
+	return 0;
+
+err_write:
+	pr_err_ratelimited("failed to set fan to %s: %d\n",
+			   state == ACERHDF_FAN_OFF ? "off" : "auto", ret);
+	return ret;
 }
 
 static void acerhdf_check_param(void)
@@ -372,13 +381,20 @@ static bool acerhdf_should_bind(struct thermal_zone_device *thermal,
 	return cdev == cl_dev && trip->type == THERMAL_TRIP_ACTIVE;
 }
 
-static inline void acerhdf_revert_to_bios_mode(void)
+static int acerhdf_revert_to_bios_mode(void)
 {
-	acerhdf_change_fanstate(ACERHDF_FAN_AUTO);
+	int ret;
+
+	ret = acerhdf_change_fanstate(ACERHDF_FAN_AUTO);
+	if (ret)
+		return ret;
+
 	kernelmode = 0;
 
 	pr_notice("kernel mode fan control OFF\n");
+	return 0;
 }
+
 static inline void acerhdf_enable_kernelmode(void)
 {
 	kernelmode = 1;
@@ -396,8 +412,8 @@ static int acerhdf_change_mode(struct thermal_zone_device *thermal,
 			       enum thermal_device_mode mode)
 {
 	if (mode == THERMAL_DEVICE_DISABLED && kernelmode)
-		acerhdf_revert_to_bios_mode();
-	else if (mode == THERMAL_DEVICE_ENABLED && !kernelmode)
+		return acerhdf_revert_to_bios_mode();
+	if (mode == THERMAL_DEVICE_ENABLED && !kernelmode)
 		acerhdf_enable_kernelmode();
 
 	return 0;
@@ -466,16 +482,17 @@ static int acerhdf_set_cur_state(struct thermal_cooling_device *cdev,
 
 	if (state == 0) {
 		if (cur_state == ACERHDF_FAN_AUTO)
-			acerhdf_change_fanstate(ACERHDF_FAN_OFF);
+			err = acerhdf_change_fanstate(ACERHDF_FAN_OFF);
 	} else {
 		if (cur_state == ACERHDF_FAN_OFF)
-			acerhdf_change_fanstate(ACERHDF_FAN_AUTO);
+			err = acerhdf_change_fanstate(ACERHDF_FAN_AUTO);
 	}
-	return 0;
+	if (!err)
+		return 0;
 
 err_out:
-	acerhdf_revert_to_bios_mode();
-	return -EINVAL;
+	acerhdf_change_fanstate(ACERHDF_FAN_AUTO);
+	return err;
 }
 
 /* bind fan callbacks to fan device */
@@ -488,8 +505,13 @@ static const struct thermal_cooling_device_ops acerhdf_cooling_ops = {
 /* suspend / resume functionality */
 static int acerhdf_suspend(struct device *dev)
 {
-	if (kernelmode)
-		acerhdf_change_fanstate(ACERHDF_FAN_AUTO);
+	int ret;
+
+	if (kernelmode) {
+		ret = acerhdf_change_fanstate(ACERHDF_FAN_AUTO);
+		if (ret)
+			return ret;
+	}
 
 	if (verbose)
 		pr_notice("going suspend\n");
