@@ -135,7 +135,9 @@ struct clk;
  * @has_audiosys_reset: the AFE has an "audiosys" reset
  * @has_infra_dcm: the bus DCM of the AFE is controlled in infracfg
  * @has_etdm: the AFE has the enhanced TDM interfaces (MT6983)
+ * @mtkaif_v4: the ADDA uplink takes the MTKAIF v4 receiver (MT6983)
  * @own_regmap: the AFE has its own MMIO regmap, not the one of its parent
+ * @vul12_sram: VUL12 captures into the audio SRAM given by "sram" (MT6983)
  */
 struct mt8192_afe_data {
 	unsigned int memif_enable_reg;
@@ -143,7 +145,9 @@ struct mt8192_afe_data {
 	bool has_audiosys_reset;
 	bool has_infra_dcm;
 	bool has_etdm;
+	bool mtkaif_v4;
 	bool own_regmap;
+	bool vul12_sram;
 };
 
 struct mt8192_afe_private {
@@ -166,6 +170,8 @@ struct mt8192_afe_private {
 	int mtkaif_phase_cycle[4];
 	int mtkaif_calibration_num_phase;
 	int mtkaif_dmic;
+	/* users of the MTKAIF v4 receiver, under the DAPM mutex */
+	int mtkaif_v4_users;
 	int mtkaif_dmic_ch34;
 	int mtkaif_adda6_only;
 

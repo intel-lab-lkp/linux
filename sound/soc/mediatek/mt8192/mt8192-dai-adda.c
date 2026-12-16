@@ -38,6 +38,14 @@ enum {
 
 #define SDM_AUTO_RESET_THRESHOLD 0x190000
 
+#define MT6983_AFE_ADDA_MTKAIFV4_RX_CFG0		0x07c4
+#define MT6983_MTKAIF_RX_ADDA_EN			BIT(9)
+#define MT6983_MTKAIF_RX_PROTOCOL3		BIT(11)
+#define MT6983_MTKAIF_RX_48KHZ			(5 << 4)
+#define MT6983_MTKAIF_RX_FOUR_CHANNELS		BIT(1)
+#define MT6983_MTKAIF_RX_EN			BIT(0)
+#define MT6983_MTKAIF_MISO1_SYNC_DISABLE		BIT(15)
+
 /* dai component */
 static const struct snd_kcontrol_new mtk_adda_dl_ch1_mix[] = {
 	SOC_DAPM_SINGLE_AUTODISABLE("DL1_CH1", AFE_CONN3, I_DL1_CH1, 1, 0),
@@ -226,8 +234,8 @@ static int mtk_adda_ul_event(struct snd_soc_dapm_widget *w,
 		if (ret)
 			return ret;
 
-		/* update setting to dmic */
-		if (mtkaif_dmic) {
+		/* update setting to dmic, the MTKAIF v4 receiver has no such mode */
+		if (mtkaif_dmic && !afe_priv->data->mtkaif_v4) {
 			/* mtkaif_rxif_data_mode = 1, dmic */
 			regmap_update_bits(afe->regmap, AFE_ADDA_MTKAIF_RX_CFG0,
 					   0x1, 0x1);
@@ -271,8 +279,8 @@ static int mtk_adda_ch34_ul_event(struct snd_soc_dapm_widget *w,
 		if (ret)
 			return ret;
 
-		/* update setting to dmic */
-		if (mtkaif_dmic) {
+		/* update setting to dmic, the MTKAIF v4 receiver has no such mode */
+		if (mtkaif_dmic && !afe_priv->data->mtkaif_v4) {
 			/* mtkaif_rxif_data_mode = 1, dmic */
 			regmap_update_bits(afe->regmap,
 					   AFE_ADDA6_MTKAIF_RX_CFG0,
@@ -330,6 +338,8 @@ static int mtk_adda_pad_top_event(struct snd_soc_dapm_widget *w,
 
 	switch (event) {
 	case SND_SOC_DAPM_PRE_PMU:
+		if (afe_priv->data->mtkaif_v4)
+			return regmap_write(afe->regmap, AFE_AUD_PAD_TOP, 0xb8);
 		if (afe_priv->mtkaif_protocol == MTKAIF_PROTOCOL_2_CLK_P2)
 			regmap_write(afe->regmap, AFE_AUD_PAD_TOP, 0x38);
 		else
@@ -351,6 +361,36 @@ static int mtk_adda_mtkaif_cfg_event(struct snd_soc_dapm_widget *w,
 	struct mt8192_afe_private *afe_priv = afe->platform_priv;
 	int delay_data;
 	int delay_cycle;
+
+	/*
+	 * Both MTKAIF config widgets share the single MTKAIF v4 receiver, which
+	 * runs while either of them is in use.
+	 */
+	if (afe_priv->data->mtkaif_v4) {
+		unsigned int rx = MT6983_MTKAIF_RX_ADDA_EN | MT6983_MTKAIF_RX_PROTOCOL3 |
+				  MT6983_MTKAIF_RX_48KHZ | MT6983_MTKAIF_RX_FOUR_CHANNELS |
+				  MT6983_MTKAIF_RX_EN;
+		int ret;
+
+		switch (event) {
+		case SND_SOC_DAPM_PRE_PMU:
+			if (afe_priv->mtkaif_v4_users++)
+				return 0;
+			/* Only the first data line is used: don't sync on the second */
+			ret = regmap_set_bits(afe->regmap, AFE_ADDA_MTKAIF_SYNCWORD_CFG,
+					      MT6983_MTKAIF_MISO1_SYNC_DISABLE);
+			if (ret)
+				return ret;
+			return regmap_write(afe->regmap, MT6983_AFE_ADDA_MTKAIFV4_RX_CFG0, rx);
+		case SND_SOC_DAPM_POST_PMD:
+			if (--afe_priv->mtkaif_v4_users)
+				return 0;
+			return regmap_clear_bits(afe->regmap, MT6983_AFE_ADDA_MTKAIFV4_RX_CFG0,
+						 MT6983_MTKAIF_RX_EN);
+		default:
+			return 0;
+		}
+	}
 
 	switch (event) {
 	case SND_SOC_DAPM_PRE_PMU:
@@ -896,11 +936,11 @@ static const struct snd_soc_dapm_widget mtk_dai_adda_widgets[] = {
 	SND_SOC_DAPM_SUPPLY_S("ADDA_MTKAIF_CFG", SUPPLY_SEQ_ADDA_MTKAIF_CFG,
 			      SND_SOC_NOPM, 0, 0,
 			      mtk_adda_mtkaif_cfg_event,
-			      SND_SOC_DAPM_PRE_PMU),
+			      SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
 	SND_SOC_DAPM_SUPPLY_S("ADDA6_MTKAIF_CFG", SUPPLY_SEQ_ADDA6_MTKAIF_CFG,
 			      SND_SOC_NOPM, 0, 0,
 			      mtk_adda_mtkaif_cfg_event,
-			      SND_SOC_DAPM_PRE_PMU),
+			      SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
 
 	SND_SOC_DAPM_SUPPLY_S("AP_DMIC_EN", SUPPLY_SEQ_ADDA_AP_DMIC,
 			      AFE_ADDA_UL_SRC_CON0,
@@ -1084,8 +1124,17 @@ static int mtk_dai_adda_hw_params(struct snd_pcm_substream *substream,
 				  struct snd_soc_dai *dai)
 {
 	struct mtk_base_afe *afe = snd_soc_dai_get_drvdata(dai);
+	struct mt8192_afe_private *afe_priv = afe->platform_priv;
 	unsigned int rate = params_rate(params);
 	int id = dai->id;
+
+	/* The MTKAIF v4 receiver is set up for 48 kHz */
+	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE &&
+	    (id == MT8192_DAI_ADDA || id == MT8192_DAI_ADDA_CH34) &&
+	    afe_priv->data->mtkaif_v4 && rate != 48000) {
+		dev_err(afe->dev, "Unsupported MTKAIF v4 capture rate %u\n", rate);
+		return -EINVAL;
+	}
 
 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
 		unsigned int dl_src2_con0 = 0;
@@ -1217,10 +1266,11 @@ static int mtk_dai_adda_hw_params(struct snd_pcm_substream *substream,
 					   0x0 << 0);
 
 			/* mtkaif_rxif_data_mode = 0, amic */
-			regmap_update_bits(afe->regmap,
-					   AFE_ADDA_MTKAIF_RX_CFG0,
-					   0x1 << 0,
-					   0x0 << 0);
+			if (!afe_priv->data->mtkaif_v4)
+				regmap_update_bits(afe->regmap,
+						   AFE_ADDA_MTKAIF_RX_CFG0,
+						   0x1 << 0,
+						   0x0 << 0);
 			break;
 		case MT8192_DAI_ADDA_CH34:
 		case MT8192_DAI_AP_DMIC_CH34:
@@ -1246,10 +1296,11 @@ static int mtk_dai_adda_hw_params(struct snd_pcm_substream *substream,
 					   0x0 << 0);
 
 			/* mtkaif_rxif_data_mode = 0, amic */
-			regmap_update_bits(afe->regmap,
-					   AFE_ADDA6_MTKAIF_RX_CFG0,
-					   0x1 << 0,
-					   0x0 << 0);
+			if (!afe_priv->data->mtkaif_v4)
+				regmap_update_bits(afe->regmap,
+						   AFE_ADDA6_MTKAIF_RX_CFG0,
+						   0x1 << 0,
+						   0x0 << 0);
 			break;
 		default:
 			break;
