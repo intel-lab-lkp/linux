@@ -192,6 +192,7 @@ static void nft_exthdr_tcp_eval(const struct nft_expr *expr,
 	u8 buff[sizeof(struct tcphdr) + MAX_TCP_OPTION_SPACE];
 	struct nft_exthdr *priv = nft_expr_priv(expr);
 	unsigned int i, optl, tcphdr_len, offset;
+	unsigned int match = 0;
 	u32 *dest = &regs->data[priv->dreg];
 	struct tcphdr *tcph;
 	u8 *opt;
@@ -204,24 +205,38 @@ static void nft_exthdr_tcp_eval(const struct nft_expr *expr,
 	for (i = sizeof(*tcph); i < tcphdr_len - 1; i += optl) {
 		optl = optlen(opt, i);
 
-		if (priv->type != opt[i])
+		/* Keep the first match, but check the padding before using it. */
+		if (!match && priv->type == opt[i])
+			match = i;
+
+		if (opt[i] != TCPOPT_EOL)
 			continue;
 
-		if (i + optl > tcphdr_len || priv->len + priv->offset > optl)
-			goto err;
-
-		offset = i + priv->offset;
-		if (priv->flags & NFT_EXTHDR_F_PRESENT) {
-			nft_reg_store8(dest, 1);
-		} else {
-			if (priv->len % NFT_REG32_SIZE)
-				dest[priv->len / NFT_REG32_SIZE] = 0;
-			memcpy(dest, opt + offset, priv->len);
+		while (++i < tcphdr_len) {
+			if (opt[i] != TCPOPT_EOL && opt[i] != TCPOPT_NOP) {
+				regs->verdict.code = NF_DROP;
+				return;
+			}
 		}
-
-		return;
+		break;
 	}
 
+	if (!match)
+		goto err;
+
+	optl = optlen(opt, match);
+	if (match + optl > tcphdr_len || priv->len + priv->offset > optl)
+		goto err;
+
+	offset = match + priv->offset;
+	if (priv->flags & NFT_EXTHDR_F_PRESENT) {
+		nft_reg_store8(dest, 1);
+	} else {
+		if (priv->len % NFT_REG32_SIZE)
+			dest[priv->len / NFT_REG32_SIZE] = 0;
+		memcpy(dest, opt + offset, priv->len);
+	}
+	return;
 err:
 	if (priv->flags & NFT_EXTHDR_F_PRESENT)
 		*dest = 0;
