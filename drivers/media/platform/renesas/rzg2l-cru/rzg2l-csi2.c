@@ -129,11 +129,11 @@ struct rzg2l_csi2 {
 struct rzg2l_csi2_info {
 	int (*dphy_enable)(struct rzg2l_csi2 *csi2);
 	int (*dphy_disable)(struct rzg2l_csi2 *csi2);
-	bool has_system_clk;
 	unsigned int min_width;
 	unsigned int min_height;
 	unsigned int max_width;
 	unsigned int max_height;
+	bool has_system_clk;
 };
 
 struct rzg2l_csi2_timings {
@@ -414,11 +414,11 @@ static int rzg2l_csi2_dphy_enable(struct rzg2l_csi2 *csi2)
 static const struct rzg2l_csi2_info rzg2l_csi2_info = {
 	.dphy_enable = rzg2l_csi2_dphy_enable,
 	.dphy_disable = rzg2l_csi2_dphy_disable,
-	.has_system_clk = true,
 	.min_width = 320,
 	.min_height = 240,
 	.max_width = 2800,
 	.max_height = 4095,
+	.has_system_clk = true,
 };
 
 static int rzg2l_csi2_dphy_setting(struct v4l2_subdev *sd, bool on)
@@ -542,11 +542,11 @@ static int rzv2h_csi2_dphy_enable(struct rzg2l_csi2 *csi2)
 static const struct rzg2l_csi2_info rzv2h_csi2_info = {
 	.dphy_enable = rzv2h_csi2_dphy_enable,
 	.dphy_disable = rzv2h_csi2_dphy_disable,
-	.has_system_clk = false,
 	.min_width = 320,
 	.min_height = 240,
 	.max_width = 4096,
 	.max_height = 4096,
+	.has_system_clk = false,
 };
 
 static int rzg2l_csi2_mipi_link_setting(struct v4l2_subdev *sd, bool on)
