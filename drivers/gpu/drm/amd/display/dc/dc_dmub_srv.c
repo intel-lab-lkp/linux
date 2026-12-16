@@ -1508,13 +1508,18 @@ static void dc_dmub_srv_notify_idle(const struct dc *dc, bool allow_idle)
 		dc_dmub_srv->needs_idle_wake = true;
 }
 
-static void dc_dmub_srv_exit_low_power_state(const struct dc *dc)
+/*
+ * Returns false if DMCUB did not report the hardware as powered up, in which
+ * case the caller must not consider idle exited.
+ */
+static bool dc_dmub_srv_exit_low_power_state(const struct dc *dc)
 {
 	struct dc_dmub_srv *dc_dmub_srv;
 	uint32_t rcg_exit_count = 0, ips1_exit_count = 0, ips2_exit_count = 0, ips1z8_exit_count = 0;
+	bool powered_up = true;
 
 	if (!dc->ctx->dmub_srv || !dc->ctx->dmub_srv->dmub)
-		return;
+		return true;
 
 	dc_dmub_srv = dc->ctx->dmub_srv;
 
@@ -1600,8 +1605,10 @@ static void dc_dmub_srv_exit_low_power_state(const struct dc *dc)
 					ips_fw->signals.bits.ips1_commit,
 					ips_fw->signals.bits.ips2_commit);
 
-				if (!dc_dmub_srv_is_hw_pwr_up(dc->ctx->dmub_srv, true))
+				if (!dc_dmub_srv_is_hw_pwr_up(dc->ctx->dmub_srv, true)) {
 					ASSERT(0);
+					powered_up = false;
+				}
 
 				DC_LOG_IPS(
 					"resync inbox1 (ips1_commit=%u ips2_commit=%u)",
@@ -1631,8 +1638,10 @@ static void dc_dmub_srv_exit_low_power_state(const struct dc *dc)
 		}
 	}
 
-	if (!dc_dmub_srv_is_hw_pwr_up(dc->ctx->dmub_srv, true))
+	if (!dc_dmub_srv_is_hw_pwr_up(dc->ctx->dmub_srv, true)) {
 		ASSERT(0);
+		powered_up = false;
+	}
 
 	DC_LOG_IPS("%s exit (count rcg=%u ips1=%u ips2=%u ips1z8=%u)",
 		__func__,
@@ -1640,6 +1649,8 @@ static void dc_dmub_srv_exit_low_power_state(const struct dc *dc)
 		ips1_exit_count,
 		ips2_exit_count,
 		ips1z8_exit_count);
+
+	return powered_up;
 }
 
 void dc_dmub_srv_set_power_state(struct dc_dmub_srv *dc_dmub_srv, enum dc_acpi_cm_power_state power_state)
@@ -1737,17 +1748,21 @@ void dc_dmub_srv_apply_idle_power_optimizations(const struct dc *dc, bool allow_
 	if (!allow_idle) {
 		dc_dmub_srv->idle_exit_counter += 1;
 
-		dc_dmub_srv_exit_low_power_state(dc);
 		/*
 		 * Idle is considered fully exited only after the sequence above
 		 * fully completes. If we have a race of two threads exiting
 		 * at the same time then it's safe to perform the sequence
 		 * twice as long as we're not re-entering.
 		 *
+		 * If DMCUB did not report the hardware as powered up, idle is
+		 * left allowed so that the next hardware access runs the exit
+		 * sequence again instead of assuming it succeeded.
+		 *
 		 * Infinite command submission is avoided by using the
 		 * dm_execute_dmub_cmd submission instead of the "wake" helpers.
 		 */
-		dc_dmub_srv->idle_allowed = false;
+		if (dc_dmub_srv_exit_low_power_state(dc))
+			dc_dmub_srv->idle_allowed = false;
 
 		dc_dmub_srv->idle_exit_counter -= 1;
 		if (dc_dmub_srv->idle_exit_counter < 0) {
