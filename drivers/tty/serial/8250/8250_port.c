@@ -1080,6 +1080,7 @@ static void autoconfig(struct uart_8250_port *up)
 	struct uart_port *port = &up->port;
 	unsigned long flags;
 	unsigned int old_capabilities;
+	unsigned int driver_caps;
 
 	if (!port->iobase && !port->mapbase && !port->membase)
 		return;
@@ -1092,6 +1093,7 @@ static void autoconfig(struct uart_8250_port *up)
 	 */
 	uart_port_lock_irqsave(port, &flags);
 
+	driver_caps = up->capabilities & UART_CAP_DRIVER_MASK;
 	up->capabilities = 0;
 	up->bugs = 0;
 
@@ -1215,6 +1217,9 @@ static void autoconfig(struct uart_8250_port *up)
 		dev_warn(port->dev, "detected caps %08x should be %08x\n",
 			 old_capabilities, up->capabilities);
 	}
+
+	if (port->type != PORT_UNKNOWN)
+		up->capabilities |= driver_caps;
 }
 
 static void autoconfig_irq(struct uart_8250_port *up)
