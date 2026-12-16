@@ -184,11 +184,30 @@ static struct snd_soc_card mt8173_rt5650_rt5514_card = {
 	.num_dapm_routes = ARRAY_SIZE(mt8173_rt5650_rt5514_routes),
 };
 
+static void mt8173_rt5514_put_node(void *data)
+{
+	struct snd_soc_dai_link *dai_link;
+	int i, j;
+
+	for_each_card_prelinks(&mt8173_rt5650_rt5514_card, i, dai_link) {
+		if (dai_link->platforms->of_node == data)
+			dai_link->platforms->of_node = NULL;
+		for (j = 0; j < dai_link->num_codecs; j++)
+			if (dai_link->codecs[j].of_node == data)
+				dai_link->codecs[j].of_node = NULL;
+	}
+	if (mt8173_rt5650_rt5514_codec_conf[0].dlc.of_node == data)
+		mt8173_rt5650_rt5514_codec_conf[0].dlc.of_node = NULL;
+	of_node_put(data);
+}
+
 static int mt8173_rt5650_rt5514_dev_probe(struct platform_device *pdev)
 {
 	struct snd_soc_card *card = &mt8173_rt5650_rt5514_card;
 	struct device_node *platform_node;
 	struct snd_soc_dai_link *dai_link;
+	struct snd_soc_dai_link_component *codecs =
+		mt8173_rt5650_rt5514_dais[DAI_LINK_CODEC_I2S].codecs;
 	int i, ret;
 
 	platform_node = of_parse_phandle(pdev->dev.of_node,
@@ -197,6 +216,10 @@ static int mt8173_rt5650_rt5514_dev_probe(struct platform_device *pdev)
 		dev_err(&pdev->dev, "Property 'platform' missing or invalid\n");
 		return -EINVAL;
 	}
+	ret = devm_add_action_or_reset(&pdev->dev, mt8173_rt5514_put_node,
+				       platform_node);
+	if (ret)
+		return ret;
 
 	for_each_card_prelinks(card, i, dai_link) {
 		if (dai_link->platforms->name)
@@ -204,32 +227,34 @@ static int mt8173_rt5650_rt5514_dev_probe(struct platform_device *pdev)
 		dai_link->platforms->of_node = platform_node;
 	}
 
-	mt8173_rt5650_rt5514_dais[DAI_LINK_CODEC_I2S].codecs[0].of_node =
+	codecs[0].of_node =
 		of_parse_phandle(pdev->dev.of_node, "mediatek,audio-codec", 0);
-	if (!mt8173_rt5650_rt5514_dais[DAI_LINK_CODEC_I2S].codecs[0].of_node) {
+	if (!codecs[0].of_node) {
 		dev_err(&pdev->dev,
 			"Property 'audio-codec' missing or invalid\n");
-		ret = -EINVAL;
-		goto out;
+		return -EINVAL;
 	}
-	mt8173_rt5650_rt5514_dais[DAI_LINK_CODEC_I2S].codecs[1].of_node =
+	ret = devm_add_action_or_reset(&pdev->dev, mt8173_rt5514_put_node,
+				       codecs[0].of_node);
+	if (ret)
+		return ret;
+	codecs[1].of_node =
 		of_parse_phandle(pdev->dev.of_node, "mediatek,audio-codec", 1);
-	if (!mt8173_rt5650_rt5514_dais[DAI_LINK_CODEC_I2S].codecs[1].of_node) {
+	if (!codecs[1].of_node) {
 		dev_err(&pdev->dev,
 			"Property 'audio-codec' missing or invalid\n");
-		ret = -EINVAL;
-		goto out;
+		return -EINVAL;
 	}
+	ret = devm_add_action_or_reset(&pdev->dev, mt8173_rt5514_put_node,
+				       codecs[1].of_node);
+	if (ret)
+		return ret;
 	mt8173_rt5650_rt5514_codec_conf[0].dlc.of_node =
-		mt8173_rt5650_rt5514_dais[DAI_LINK_CODEC_I2S].codecs[1].of_node;
+		codecs[1].of_node;
 
 	card->dev = &pdev->dev;
 
-	ret = devm_snd_soc_register_card(&pdev->dev, card);
-
-out:
-	of_node_put(platform_node);
-	return ret;
+	return devm_snd_soc_register_card(&pdev->dev, card);
 }
 
 static const struct of_device_id mt8173_rt5650_rt5514_dt_match[] = {
