@@ -73,6 +73,18 @@ config DW_APB_TIMER_OF
 	select DW_APB_TIMER
 	select TIMER_OF
 
+config SG2042_TIMER
+	bool "Sophgo SG2042 shared timer" if COMPILE_TEST
+	depends on (ARCH_SOPHGO && RISCV) || COMPILE_TEST
+	depends on OF && COMMON_CLK && HAS_IOMEM
+	select DW_APB_TIMER
+	default ARCH_SOPHGO && RISCV
+	help
+	  Use the DesignWare APB timer of the Sophgo SG2042 as clocksource
+	  and sched_clock. On a dual-socket SG2042 system, the harts of both
+	  sockets then use one counter for timekeeping, instead of the
+	  MTIMER of each socket.
+
 config ECONET_EN751221_TIMER
 	bool "EcoNet EN751221 High Precision Timer" if COMPILE_TEST
 	depends on HAS_IOMEM
