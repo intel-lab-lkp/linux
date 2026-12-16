@@ -1763,6 +1763,7 @@ struct scx_sched {
 	u64			slice_dfl;
 	u64			bypass_timestamp;
 	s32			bypass_depth;
+	bool			pm_bypassed;	/* protected by scx_pm_mutex */
 
 	/* bypass dispatch path enable state, see scx_bypass_dsp_enabled() */
 	unsigned long		bypass_dsp_claim;

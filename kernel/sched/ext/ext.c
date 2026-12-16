@@ -133,6 +133,17 @@ DEFINE_STATIC_KEY_FALSE(__scx_enabled);
 DEFINE_PERCPU_RWSEM(scx_fork_rwsem);
 static atomic_t scx_enable_state_var = ATOMIC_INIT(SCX_DISABLED);
 static DEFINE_RAW_SPINLOCK(scx_bypass_lock);
+
+/*
+ * PM bypass state. scx_pm_depth counts the PM cycles between their PREPARE and
+ * POST notifications, which can nest: a suspend can run while /dev/snapshot
+ * holds a hibernation cycle open. The root that holds the PM bypass has
+ * ->pm_bypassed set, so that the last POST only drops a bypass that was taken,
+ * even if the root got replaced in the middle of the cycle.
+ */
+static DEFINE_MUTEX(scx_pm_mutex);
+static int scx_pm_depth;
+
 static bool scx_init_task_enabled;
 static bool scx_task_switch_enabled;
 static bool scx_switching_all;
@@ -7774,6 +7785,18 @@ static void scx_root_disable(struct scx_sched *sch)
 
 	WARN_ON_ONCE(scx_set_enable_state(SCX_DISABLED) != SCX_DISABLING);
 done:
+	/*
+	 * @sch is no longer visible to scx_pm_handler(), so a POST can't release
+	 * the PM bypass @sch holds. Release it here, or @sch would stay bypassed
+	 * with its bypass LB timer running until it's freed.
+	 */
+	scoped_guard (mutex, &scx_pm_mutex) {
+		if (sch->pm_bypassed) {
+			sch->pm_bypassed = false;
+			scx_bypass(sch, false);
+		}
+	}
+
 	scx_bypass(sch, false);
 }
 
@@ -8933,6 +8956,18 @@ static void scx_root_enable_workfn(struct kthread_work *work)
 	 */
 	scx_bypass(sch, true);
 
+	/*
+	 * If a PM cycle is in progress, the PREPARE bypass was taken on the
+	 * previous root, if any. Take it on @sch unless scx_pm_handler() did
+	 * already after @sch was published, so that POST stays balanced.
+	 */
+	scoped_guard (mutex, &scx_pm_mutex) {
+		if (scx_pm_depth && !sch->pm_bypassed) {
+			scx_bypass(sch, true);
+			sch->pm_bypassed = true;
+		}
+	}
+
 	for (i = SCX_OPI_NORMAL_BEGIN; i < SCX_OPI_NORMAL_END; i++)
 		if (((void (**)(void))ops)[i])
 			set_bit(i, sch->has_op);
@@ -9923,6 +9958,7 @@ void print_scx_info(const char *log_lvl, struct task_struct *p)
 static int scx_pm_handler(struct notifier_block *nb, unsigned long event, void *ptr)
 {
 	struct scx_sched *sch;
+	bool bypass;
 
 	/* track the PM cycle whether or not a root is loaded */
 	switch (event) {
@@ -9938,30 +9974,43 @@ static int scx_pm_handler(struct notifier_block *nb, unsigned long event, void *
 		break;
 	}
 
-	guard(rcu)();
-
-	sch = rcu_dereference(scx_root);
-	if (!sch)
-		return NOTIFY_OK;
-
 	/*
 	 * SCX schedulers often have userspace components which are sometimes
 	 * involved in critial scheduling paths. PM operations involve freezing
 	 * userspace which can lead to scheduling misbehaviors including stalls.
 	 * Let's bypass while PM operations are in progress.
+	 *
+	 * The root can be replaced during the PM cycle. A root enabled while
+	 * scx_pm_depth is non-zero takes the PM bypass in
+	 * scx_root_enable_workfn(), and the last POST only releases it from a
+	 * root that holds it.
 	 */
+	guard(mutex)(&scx_pm_mutex);
+
 	switch (event) {
 	case PM_HIBERNATION_PREPARE:
 	case PM_SUSPEND_PREPARE:
 	case PM_RESTORE_PREPARE:
-		scx_bypass(sch, true);
+		scx_pm_depth++;
 		break;
 	case PM_POST_HIBERNATION:
 	case PM_POST_SUSPEND:
 	case PM_POST_RESTORE:
-		scx_bypass(sch, false);
+		scx_pm_depth--;
 		break;
+	default:
+		return NOTIFY_OK;
 	}
+
+	guard(rcu)();
+
+	bypass = scx_pm_depth > 0;
+	sch = rcu_dereference(scx_root);
+	if (!sch || sch->pm_bypassed == bypass)
+		return NOTIFY_OK;
+
+	sch->pm_bypassed = bypass;
+	scx_bypass(sch, bypass);
 
 	return NOTIFY_OK;
 }
