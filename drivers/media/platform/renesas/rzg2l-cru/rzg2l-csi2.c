@@ -129,11 +129,14 @@ struct rzg2l_csi2 {
 struct rzg2l_csi2_info {
 	int (*dphy_enable)(struct rzg2l_csi2 *csi2);
 	int (*dphy_disable)(struct rzg2l_csi2 *csi2);
+	const struct rzg2l_csi2_timings *timings;
+	unsigned int num_timings;
 	unsigned int min_width;
 	unsigned int min_height;
 	unsigned int max_width;
 	unsigned int max_height;
 	bool has_system_clk;
+	bool has_skew_reg;
 };
 
 struct rzg2l_csi2_timings {
@@ -366,14 +369,14 @@ static int rzg2l_csi2_dphy_enable(struct rzg2l_csi2 *csi2)
 	csi2->hsfreq = mbps;
 
 	/* Set DPHY timing parameters */
-	for (i = 0; i < ARRAY_SIZE(rzg2l_csi2_global_timings); ++i) {
-		dphy_timing = &rzg2l_csi2_global_timings[i];
+	for (i = 0; i < csi2->info->num_timings; ++i) {
+		dphy_timing = &csi2->info->timings[i];
 
 		if (csi2->hsfreq <= dphy_timing->max_hsfreq)
 			break;
 	}
 
-	if (i >= ARRAY_SIZE(rzg2l_csi2_global_timings))
+	if (i >= csi2->info->num_timings)
 		return -EINVAL;
 
 	/* Set D-PHY timing parameters */
@@ -386,8 +389,9 @@ static int rzg2l_csi2_dphy_enable(struct rzg2l_csi2 *csi2)
 	rzg2l_csi2_write(csi2, CSIDPHYTIM0, dphytim0);
 	rzg2l_csi2_write(csi2, CSIDPHYTIM1, dphytim1);
 
-	/* Enable D-PHY power control 0 */
-	rzg2l_csi2_write(csi2, CSIDPHYSKW0, CSIDPHYSKW0_DEFAULT_SKW);
+	/* Set the default D-PHY skew adjustment. */
+	if (csi2->info->has_skew_reg)
+		rzg2l_csi2_write(csi2, CSIDPHYSKW0, CSIDPHYSKW0_DEFAULT_SKW);
 
 	/* Set the EN_BGR bit */
 	rzg2l_csi2_set(csi2, CSIDPHYCTRL0, CSIDPHYCTRL0_EN_BGR);
@@ -414,11 +418,14 @@ static int rzg2l_csi2_dphy_enable(struct rzg2l_csi2 *csi2)
 static const struct rzg2l_csi2_info rzg2l_csi2_info = {
 	.dphy_enable = rzg2l_csi2_dphy_enable,
 	.dphy_disable = rzg2l_csi2_dphy_disable,
+	.timings = rzg2l_csi2_global_timings,
+	.num_timings = ARRAY_SIZE(rzg2l_csi2_global_timings),
 	.min_width = 320,
 	.min_height = 240,
 	.max_width = 2800,
 	.max_height = 4095,
 	.has_system_clk = true,
+	.has_skew_reg = true,
 };
 
 static int rzg2l_csi2_dphy_setting(struct v4l2_subdev *sd, bool on)
@@ -547,6 +554,7 @@ static const struct rzg2l_csi2_info rzv2h_csi2_info = {
 	.max_width = 4096,
 	.max_height = 4096,
 	.has_system_clk = false,
+	.has_skew_reg = false,
 };
 
 static int rzg2l_csi2_mipi_link_setting(struct v4l2_subdev *sd, bool on)
