@@ -1202,7 +1202,7 @@ struct drm_crtc {
 	 * Seqno variable used as monotonic counter for the fences
 	 * created on the CRTC's timeline.
 	 */
-	unsigned long fence_seqno;
+	u64 fence_seqno;
 
 	/**
 	 * @timeline_name:
