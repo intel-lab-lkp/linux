@@ -492,6 +492,17 @@ static int fuse_flush(struct file *file, fl_owner_t id)
 		return err;
 
 	err = filemap_check_errors(file->f_mapping);
+	/*
+	 * A write-out made for another call (before a SETATTR, in
+	 * fuse_writeback_range(), or for an fsync() through another file) may
+	 * have taken a write-back error from the mapping's flags.  The file's
+	 * errseq cursor still sees it.  Check it without advancing it, so that
+	 * the close of a duplicate or of a forked child does not take the
+	 * error from the writer's fsync().
+	 */
+	if (file->f_mode & FMODE_WRITE)
+		err = filemap_check_wb_err(file->f_mapping,
+					   READ_ONCE(file->f_wb_err)) ?: err;
 	if (err)
 		return err;
 
