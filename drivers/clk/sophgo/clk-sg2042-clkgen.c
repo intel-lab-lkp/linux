@@ -136,8 +136,6 @@ struct sg2042_gate_clock {
  *			**NOTE**: MUX registers are ALL in CLOCK!
  * @shift:		shift of "Clock Select" in mux selection register
  * @width:		width of "Clock Select" in mux selection register
- * @clk_nb:		used for notification
- * @original_index:	set by notifier callback
  */
 struct sg2042_mux_clock {
 	struct clk_hw hw;
@@ -147,12 +145,13 @@ struct sg2042_mux_clock {
 	u32 offset_select;
 	u8 shift;
 	u8 width;
-
-	struct notifier_block clk_nb;
-	u8 original_index;
 };
 
-#define to_sg2042_mux_nb(_nb) container_of(_nb, struct sg2042_mux_clock, clk_nb)
+struct sg2042_mux_notifier {
+	struct notifier_block nb;
+	struct clk_hw *hw;
+	bool switched;
+};
 
 static unsigned long sg2042_clk_divider_recalc_rate(struct clk_hw *hw,
 						    unsigned long parent_rate)
@@ -550,7 +549,7 @@ static const struct clk_hw *clk_mux_ddr23[] = { NULL };
 static const struct clk_hw *clk_mux_rp_cpu_normal[] = { NULL };
 static const struct clk_hw *clk_mux_axi_ddr[] = { NULL };
 
-static struct sg2042_mux_clock sg2042_mux_clks[] = {
+static const struct sg2042_mux_clock sg2042_mux_clks[] = {
 	SG2042_MUX(MUX_CLK_DDR01, "clk_mux_ddr01", clk_mux_ddr01_p,
 		   CLK_SET_RATE_PARENT | CLK_SET_RATE_NO_REPARENT | CLK_MUX_READ_ONLY,
 		   R_CLKSELREG0, 2, 1),
@@ -949,18 +948,13 @@ static int sg2042_mux_notifier_cb(struct notifier_block *nb,
 				  unsigned long event,
 				  void *data)
 {
-	struct sg2042_mux_clock *mux = to_sg2042_mux_nb(nb);
+	struct sg2042_mux_notifier *mux = container_of(nb, struct sg2042_mux_notifier, nb);
 	const struct clk_ops *ops = &clk_mux_ops;
-	struct clk_notifier_data *ndata = data;
-	struct clk_hw *hw;
+	struct clk_hw *hw = mux->hw;
 	int ret = 0;
-
-	hw = __clk_get_hw(ndata->clk);
 
 	/* To switch to fpll before changing rate and restore after that */
 	if (event == PRE_RATE_CHANGE) {
-		mux->original_index = ops->get_parent(hw);
-
 		/*
 		 * "1" is the array index of the second parent input source of
 		 * mux. For SG2042, it's fpll for all mux clocks.
@@ -968,10 +962,13 @@ static int sg2042_mux_notifier_cb(struct notifier_block *nb,
 		 * mux, For SG2042, it's mpll.
 		 * FIXME, any good idea to avoid magic number?
 		 */
-		if (mux->original_index == 0)
+		if (!ops->get_parent(hw)) {
 			ret = ops->set_parent(hw, 1);
-	} else if (event == POST_RATE_CHANGE) {
-		ret = ops->set_parent(hw, mux->original_index);
+			mux->switched = !ret;
+		}
+	} else if (mux->switched && (event == POST_RATE_CHANGE || event == ABORT_RATE_CHANGE)) {
+		ret = ops->set_parent(hw, 0);
+		mux->switched = false;
 	}
 
 	return notifier_from_errno(ret);
@@ -979,15 +976,18 @@ static int sg2042_mux_notifier_cb(struct notifier_block *nb,
 
 static int sg2042_clk_register_muxs(struct device *dev,
 				    struct sg2042_clk_data *clk_data,
-				    struct sg2042_mux_clock mux_clks[],
+				    const struct sg2042_mux_clock mux_clks[],
 				    int num_mux_clks)
 {
-	struct sg2042_mux_clock *mux;
+	const struct sg2042_mux_clock *mux;
 	struct clk_hw *hw;
 	int i, ret = 0;
 
 	for (i = 0; i < num_mux_clks; i++) {
+		unsigned long flags;
+
 		mux = &mux_clks[i];
+		flags = mux->hw.init->flags;
 
 		hw = __devm_clk_hw_register_mux
 			(dev,
@@ -997,11 +997,11 @@ static int sg2042_clk_register_muxs(struct device *dev,
 			 NULL,
 			 mux->hw.init->parent_hws,
 			 NULL,
-			 mux->hw.init->flags,
+			 flags & ~CLK_MUX_READ_ONLY,
 			 clk_data->iobase + mux->offset_select,
 			 mux->shift,
 			 BIT(mux->width) - 1,
-			 0,
+			 flags & CLK_MUX_READ_ONLY,
 			 sg2042_mux_table,
 			 &sg2042_clk_lock);
 		if (IS_ERR(hw)) {
@@ -1028,15 +1028,18 @@ static int sg2042_clk_register_muxs(struct device *dev,
 			break;
 		}
 
-		/*
-		 * FIXME: Theoretically, we should set parent for the
-		 * mux, but seems hardware has done this for us with
-		 * default value, so we don't set parent again here.
-		 */
+		if (!(flags & CLK_MUX_READ_ONLY)) {
+			struct sg2042_mux_notifier *notifier;
 
-		if (!(mux->hw.init->flags & CLK_MUX_READ_ONLY)) {
-			mux->clk_nb.notifier_call = sg2042_mux_notifier_cb;
-			ret = devm_clk_notifier_register(dev, hw->clk, &mux->clk_nb);
+			notifier = devm_kzalloc(dev, sizeof(*notifier), GFP_KERNEL);
+			if (!notifier)
+				return -ENOMEM;
+
+			/* Watch the divider so changing the mux parent stays independent. */
+			notifier->hw = hw;
+			notifier->nb.notifier_call = sg2042_mux_notifier_cb;
+			ret = devm_clk_notifier_register(dev, mux->hw.init->parent_hws[0]->clk,
+							 &notifier->nb);
 			if (ret) {
 				pr_err("failed to register clock notifier for %s\n",
 				       mux->hw.init->name);
