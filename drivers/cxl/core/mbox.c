@@ -1894,6 +1894,8 @@ static void cxl_handle_dcd_event_records(struct cxl_memdev_state *mds,
 		dev_err_ratelimited(dev, "dcd event failed: %d\n", rc);
 }
 
+static void cxl_dc_resync(struct cxl_memdev_state *mds);
+
 static void cxl_mem_get_records_log(struct cxl_memdev_state *mds,
 				    enum cxl_event_log_type type)
 {
@@ -1901,6 +1903,7 @@ static void cxl_mem_get_records_log(struct cxl_memdev_state *mds,
 	struct cxl_memdev *cxlmd = mds->cxlds.cxlmd;
 	struct device *dev = mds->cxlds.dev;
 	struct cxl_get_event_payload *payload;
+	bool resync = false;
 	u8 log_type = type;
 	u16 nr_rec;
 
@@ -1937,8 +1940,10 @@ static void cxl_mem_get_records_log(struct cxl_memdev_state *mds,
 				cxl_handle_dcd_event_records(mds, &payload->records[i]);
 		}
 
-		if (payload->flags & CXL_GET_EVENT_FLAG_OVERFLOW)
+		if (payload->flags & CXL_GET_EVENT_FLAG_OVERFLOW) {
 			trace_cxl_overflow(cxlmd, type, payload);
+			resync |= type == CXL_EVENT_TYPE_DCD;
+		}
 
 		rc = cxl_clear_event_record(mds, type, payload);
 		if (rc) {
@@ -1950,6 +1955,8 @@ static void cxl_mem_get_records_log(struct cxl_memdev_state *mds,
 	} while (nr_rec);
 
 	mutex_unlock(&mds->event.log_lock);
+	if (resync)
+		cxl_dc_resync(mds);
 }
 
 /**
@@ -2602,6 +2609,43 @@ int cxl_process_extent_list(struct cxl_dax_region *cxlr_dax)
 	} while (rc == -EAGAIN && --retry);
 
 	return rc;
+}
+
+/*
+ * Records were lost to a DC event log overflow (CXL r4.0 9.13.3).  A lost
+ * add is still pending on the device and a lost release is still listed, so
+ * only a forced removal changes what the host may use: capacity the host
+ * holds that the device no longer lists.
+ */
+static void cxl_dc_resync(struct cxl_memdev_state *mds)
+{
+	struct range all = { .end = U64_MAX };
+	int retry = CXL_READ_EXTENT_LIST_RETRY;
+	struct device *dev = mds->cxlds.dev;
+	LIST_HEAD(listed);
+	LIST_HEAD(unused);
+	int rc;
+
+	guard(device)(&mds->cxlds.cxlmd->dev);
+	guard(mutex)(&mds->dc_chain.lock);
+
+	/* The lost records may be the rest of an open chain: drop it too */
+	if (!list_empty(&mds->dc_chain.pending_extents) ||
+	    mds->dc_chain.discard)
+		cxl_dc_chain_abort(mds);
+
+	guard(rwsem_read)(&cxl_rwsem.region);
+
+	do {
+		drop_extent_group(&listed);
+		rc = cxl_read_extent_list(mds, &all, &listed, &unused);
+	} while (rc == -EAGAIN && --retry);
+
+	if (rc)
+		dev_err(dev, "DC extent list not read after log overflow: %d\n", rc);
+	else if (cxl_unlisted_group(mds, &listed))
+		panic("%s: DC capacity forcibly released\n", dev_name(dev));
+	drop_extent_group(&listed);
 }
 
 int cxl_get_dirty_count(struct cxl_memdev_state *mds, u32 *count)
