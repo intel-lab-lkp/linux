@@ -791,7 +791,6 @@ static int ksmbd_server_shutdown(void)
 	WRITE_ONCE(server_conf.state, SERVER_STATE_SHUTTING_DOWN);
 
 	class_unregister(&ksmbd_control_class);
-	ksmbd_workqueue_destroy();
 	ksmbd_ipc_release();
 	ksmbd_conn_transport_destroy();
 	/*
@@ -800,6 +799,7 @@ static int ksmbd_server_shutdown(void)
 	 * Keep the procfs tree alive until these entries have been removed.
 	 */
 	ksmbd_proc_cleanup();
+	ksmbd_workqueue_destroy();
 	ksmbd_crypto_destroy();
 	ksmbd_free_global_file_table();
 	destroy_lease_table();
