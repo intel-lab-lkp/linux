@@ -134,6 +134,7 @@ TEST_PROGS := \
 	udpgso.sh \
 	udpgso_bench.sh \
 	unicast_extensions.sh \
+	upper_netns_scrub.sh \
 	veth.sh \
 	vlan_bridge_binding.sh \
 	vlan_hw_filter.sh \
