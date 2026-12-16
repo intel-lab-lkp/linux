@@ -181,6 +181,8 @@ struct sii902x {
 	struct i2c_mux_core *i2cmux;
 	struct device_link *link;
 	enum drm_connector_status hpd_status;
+	bool hpd_enabled;
+	struct work_struct hpd_work;
 	u32 bus_width;
 
 	/*
@@ -349,6 +351,12 @@ static unsigned int sii902x_clear_interrupts(struct sii902x *sii902x)
 	return status;
 }
 
+static int sii902x_hpd_int_enable(struct sii902x *sii902x)
+{
+	return regmap_write(sii902x->regmap, SII902X_INT_ENABLE,
+			    sii902x->hpd_enabled ? SII902X_HOTPLUG_EVENT : 0);
+}
+
 static int sii902x_enable_tpi(struct sii902x *sii902x)
 {
 	int ret;
@@ -362,11 +370,7 @@ static int sii902x_enable_tpi(struct sii902x *sii902x)
 
 	sii902x_clear_interrupts(sii902x);
 
-	if (sii902x->i2c->irq > 0)
-		return regmap_write(sii902x->regmap, SII902X_INT_ENABLE,
-				    SII902X_HOTPLUG_EVENT);
-
-	return 0;
+	return sii902x_hpd_int_enable(sii902x);
 }
 
 static int sii902x_audio_decode_l0(struct sii902x *sii902x)
@@ -547,10 +551,18 @@ static int sii902x_bridge_attach(struct drm_bridge *bridge,
 	if (ret)
 		return ret;
 
-	if (sii902x->i2c->irq > 0)
+	if (sii902x->i2c->irq > 0) {
 		sii902x->connector.polled = DRM_CONNECTOR_POLL_HPD;
-	else
+
+		mutex_lock(&sii902x->mutex);
+		sii902x->hpd_enabled = true;
+		ret = sii902x_hpd_int_enable(sii902x);
+		mutex_unlock(&sii902x->mutex);
+		if (ret)
+			return ret;
+	} else {
 		sii902x->connector.polled = DRM_CONNECTOR_POLL_CONNECT;
+	}
 
 	ret = drm_display_info_set_bus_formats(&sii902x->connector.display_info,
 					       &bus_format, 1);
@@ -580,6 +592,39 @@ sii902x_bridge_detect(struct drm_bridge *bridge, struct drm_connector *connector
 	struct sii902x *sii902x = bridge_to_sii902x(bridge);
 
 	return sii902x_detect(sii902x);
+}
+
+static void sii902x_bridge_hpd_enable(struct drm_bridge *bridge)
+{
+	struct sii902x *sii902x = bridge_to_sii902x(bridge);
+	int ret;
+
+	mutex_lock(&sii902x->mutex);
+	sii902x_clear_interrupts(sii902x);
+	sii902x->hpd_enabled = true;
+	ret = sii902x_hpd_int_enable(sii902x);
+	mutex_unlock(&sii902x->mutex);
+
+	if (ret)
+		dev_err(&sii902x->i2c->dev, "failed to enable HPD interrupt\n");
+
+	schedule_work(&sii902x->hpd_work);
+}
+
+static void sii902x_bridge_hpd_disable(struct drm_bridge *bridge)
+{
+	struct sii902x *sii902x = bridge_to_sii902x(bridge);
+	int ret;
+
+	mutex_lock(&sii902x->mutex);
+	sii902x->hpd_enabled = false;
+	ret = sii902x_hpd_int_enable(sii902x);
+	mutex_unlock(&sii902x->mutex);
+
+	if (ret)
+		dev_err(&sii902x->i2c->dev, "failed to disable HPD interrupt\n");
+
+	cancel_work_sync(&sii902x->hpd_work);
 }
 
 static const struct drm_edid *sii902x_bridge_edid_read(struct drm_bridge *bridge,
@@ -1249,6 +1294,8 @@ static const struct drm_bridge_funcs sii902x_bridge_funcs = {
 	.atomic_enable = sii902x_bridge_atomic_enable,
 	.detect = sii902x_bridge_detect,
 	.edid_read = sii902x_bridge_edid_read,
+	.hpd_enable = sii902x_bridge_hpd_enable,
+	.hpd_disable = sii902x_bridge_hpd_disable,
 	.atomic_create_state = drm_atomic_helper_bridge_create_state,
 	.atomic_duplicate_state = drm_atomic_helper_bridge_duplicate_state,
 	.atomic_destroy_state = drm_atomic_helper_bridge_destroy_state,
@@ -1325,6 +1372,26 @@ static irqreturn_t sii902x_interrupt(int irq, void *data)
 		sii902x_hpd_report(sii902x, hpd);
 
 	return IRQ_HANDLED;
+}
+
+/* Report a connection change that raised no interrupt, e.g. during system sleep */
+static void sii902x_hpd_work(struct work_struct *work)
+{
+	struct sii902x *sii902x = container_of(work, struct sii902x, hpd_work);
+	enum drm_connector_status hpd;
+	unsigned int status;
+	bool changed;
+
+	mutex_lock(&sii902x->mutex);
+	changed = !regmap_read(sii902x->regmap, SII902X_INT_STATUS, &status);
+	hpd = sii902x_hpd_status(status);
+	changed = changed && hpd != sii902x->hpd_status;
+	if (changed)
+		sii902x->hpd_status = hpd;
+	mutex_unlock(&sii902x->mutex);
+
+	if (changed)
+		sii902x_hpd_report(sii902x, hpd);
 }
 
 /*
@@ -1589,6 +1656,7 @@ static int sii902x_probe(struct i2c_client *client)
 	}
 
 	mutex_init(&sii902x->mutex);
+	INIT_WORK(&sii902x->hpd_work, sii902x_hpd_work);
 
 	ret = devm_regulator_bulk_get_enable(dev, ARRAY_SIZE(supplies), supplies);
 	if (ret < 0)
@@ -1601,6 +1669,7 @@ static void sii902x_remove(struct i2c_client *client)
 {
 	struct sii902x *sii902x = i2c_get_clientdata(client);
 
+	cancel_work_sync(&sii902x->hpd_work);
 	drm_bridge_remove(&sii902x->bridge);
 	i2c_mux_del_adapters(sii902x->i2cmux);
 
@@ -1614,6 +1683,8 @@ static int sii902x_suspend(struct device *dev)
 
 	if (sii902x->i2c->irq > 0)
 		disable_irq(sii902x->i2c->irq);
+
+	cancel_work_sync(&sii902x->hpd_work);
 
 	mutex_lock(&sii902x->mutex);
 	if (sii902x->audio.active)
@@ -1655,6 +1726,10 @@ out:
 
 	if (sii902x->i2c->irq > 0)
 		enable_irq(sii902x->i2c->irq);
+
+	/* The bridge connector checks the status from hpd_enable instead */
+	if (sii902x->connector.dev)
+		schedule_work(&sii902x->hpd_work);
 
 	return ret;
 }
