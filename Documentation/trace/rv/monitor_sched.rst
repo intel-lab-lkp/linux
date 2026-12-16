@@ -213,47 +213,66 @@ flag. This condition relaxes the monitor constraints and may catch false
 negatives (i.e. no real ``nested_preemptions``) but makes the monitor more
 robust and able to validate other scenarios.
 For simplicity, the monitor starts in ``preempt_irq``, although no interrupt
-occurred, as the situation above is hard to pinpoint::
+occurred, as the situation above is hard to pinpoint, later
+``nested_preemptions`` require an interrupt with the preemption bit set
+(``irq_entry_preempt``).
 
-    schedule_entry
-    irq_entry                 #===========================================#
-  +-------------------------- H                                           H
-  |                           H                                           H
-  +-------------------------> H             any_thread_running            H
-                              H                                           H
-  +-------------------------> H                                           H
-  |                           #===========================================#
-  | schedule_entry              |                       ^
-  | schedule_entry_preempt      | sched_need_resched    | schedule_entry
-  |                             |                      schedule_entry_preempt
-  |                             v                       |
-  |                           +----------------------+  |
-  |                      +--- |                      |  |
-  |   sched_need_resched |    |     rescheduling     | -+
-  |                      +--> |                      |
-  |                           +----------------------+
-  |                             | irq_entry
-  |                             v
-  |                           +----------------------+
-  |                           |                      | ---+
-  |                      ---> |                      |    | sched_need_resched
-  |                           |      preempt_irq     |    | irq_entry
-  |                           |                      | <--+
-  |                           |                      | <--+
-  |                           +----------------------+    |
-  |                             | schedule_entry          | sched_need_resched
-  |                             | schedule_entry_preempt  |
-  |                             v                         |
-  |                           +-----------------------+   |
-  +-------------------------- |    nested_preempt     | --+
-                              +-----------------------+
-                                ^ irq_entry         |
-                                +-------------------+
+The ``schedule_entry`` events are emitted before taking the rq lock, so they
+can race with the ``need_resched`` event. In practice, although the
+``need_resched`` event is what caused the reschedule to happen, the monitor
+might see it *after* the ``schedule_entry_preempt`` event.
+For this purpose, the model allows a ``racing_preempt`` provided it is followed
+by a ``need_resched`` before being done scheduling.
 
-Due to how the ``need_resched`` flag on the preemption count works on arm64,
-this monitor is unstable on that architecture, as it often records preemption
-when the flag is not set, even in presence of the workaround above.
-For the time being, the monitor is disabled by default on arm64.
+The ``schedule_entry_preempt`` leading to the ``racing_preempt`` branch
+also contains a guard for ``need_resched == 1``, this is necessary to avoid
+false negatives where scheduling is visible before ``need_resched``. It is
+omitted in other cases as it may not be true due to a race::
+
+    sched_switch_preempt                                         |
+    schedule_exit_vain                                           v
+ +- sched_need_resched -- +-----------------------------------------+
+ |  irq_entry_preempt     |               preempt_irq               | <---+
+ +----------------------> +-----------------------------------------+     |
+                            |                      ^             ^        |
+                  schedule_entry_preempt           |             |        |
+                  schedule_entry            sched_need_resched   |        |
+                            |               irq_entry_preempt    |        |
+    sched_switch_preempt    v                      |             |        |
+ +- schedule_exit_vain -- +---------------------+  |             |        |
+ |                        |    nested_preempt   | -+             |        |
+ +----------------------> +---------------------+                |        |
+                                  |                              |        |
+                          schedule_entry_preempt      irq_entry_preempt   |
+                          schedule_entry                         |        |
+    schedule_entry                v                              |        |
+ +- schedule_exit_vain -- #==========================================#    |
+ |  sched_switch_preempt  H                                          H    |
+ +----------------------> H             any_thread_running           H    |
+                          H                                          H    |
+ +- schedule_exit_vain -> #==========================================#    |
+ |  sched_switch_preempt    |               |            ^                |
+ |                          |               |            |                |
+ |              schedule_entry_preempt;     |    schedule_entry           |
+ | irq_entry_p*        need_resched == 1    |    schedule_entry_preempt   |
+ |    /   \                 v               |            |                |
+ |    \   +-----------------------+         |            |                |
+ |     +> |     racing_preempt    |         |            |                |
+ |        +-----------------------+         |            |                |
+ |                |                         |            |                |
+ |         sched_need_resched       sched_need_resched   |                |
+ |                v                         |            |                |
+ |        +-----------------------+         |            |                |
+ +------- |     racing_resched    |         |            |                |
+       +> +-----------------------+         |            |                |
+      /    \                |               |            |                |
+  irq_entry_p*      sched_need_resched      |            |                |
+                            v               v            |                |
+    sched_switch_preempt  +--------------------------------+              |
+ +- schedule_exit_vain -- |                                |              |
+ |  sched_need_resched    |          rescheduling          |  irq_entry_preempt
+ +----------------------> |                                | -------------+
+                          +--------------------------------+
 
 Monitor sssw
 ------------
