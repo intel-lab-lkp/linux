@@ -475,6 +475,7 @@ static int sg2042_clk_register_plls(struct device *dev,
 	for (i = 0; i < num_pll_clks; i++) {
 		struct clk_init_data init = *pll_clks[i].hw.init;
 
+		init.name = sg2042_clk_name(dev, clk_data, init.name);
 		pll = &plls[i];
 		pll->hw.init = &init;
 		/* assign these for ops usage during registration */
@@ -499,15 +500,18 @@ static int sg2042_init_clkdata(struct platform_device *pdev,
 			       struct sg2042_clk_data **pp_clk_data)
 {
 	struct sg2042_clk_data *clk_data;
+	struct resource *res;
 
 	clk_data = devm_kzalloc_flex(&pdev->dev, *clk_data, onecell_data.hws,
 				     num_clks);
 	if (!clk_data)
 		return -ENOMEM;
 
-	clk_data->iobase = devm_platform_ioremap_resource(pdev, 0);
+	clk_data->iobase = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
 	if (WARN_ON(IS_ERR(clk_data->iobase)))
 		return PTR_ERR(clk_data->iobase);
+
+	clk_data->socket1 = res->start & SG2042_SOCKET1_BASE;
 
 	spin_lock_init(&clk_data->lock);
 	clk_data->onecell_data.num = num_clks;

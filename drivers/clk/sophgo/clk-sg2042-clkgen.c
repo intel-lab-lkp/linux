@@ -829,6 +829,7 @@ static int sg2042_clk_register_divs(struct device *dev,
 		const struct clk_hw *parent;
 
 		div = &divs[i];
+		init.name = sg2042_clk_name(dev, clk_data, init.name);
 		if (!init.parent_data) {
 			if (init.parent_hws)
 				parent = sg2042_div_hw(clk_data, init.parent_hws[0]);
@@ -888,7 +889,7 @@ static int sg2042_clk_register_gates(struct device *dev,
 		hw = __devm_clk_hw_register_gate
 			(dev,
 			 NULL,
-			 gate->hw.init->name,
+			 sg2042_clk_name(dev, clk_data, gate->hw.init->name),
 			 NULL,
 			 parent,
 			 NULL,
@@ -922,7 +923,7 @@ static int sg2042_clk_register_gates_fw(struct device *dev,
 		gate = &gate_clks[i];
 		hw = devm_clk_hw_register_gate_parent_data
 			(dev,
-			 gate->hw.init->name,
+			 sg2042_clk_name(dev, clk_data, gate->hw.init->name),
 			 gate->hw.init->parent_data,
 			 gate->hw.init->flags,
 			 clk_data->iobase + gate->offset_enable,
@@ -998,7 +999,7 @@ static int sg2042_clk_register_muxs(struct device *dev,
 		hw = __devm_clk_hw_register_mux
 			(dev,
 			 NULL,
-			 mux->hw.init->name,
+			 sg2042_clk_name(dev, clk_data, mux->hw.init->name),
 			 ARRAY_SIZE(parents),
 			 NULL,
 			 parents,
@@ -1045,15 +1046,18 @@ static int sg2042_init_clkdata(struct platform_device *pdev,
 			       struct sg2042_clk_data **pp_clk_data)
 {
 	struct sg2042_clk_data *clk_data = NULL;
+	struct resource *res;
 
 	clk_data = devm_kzalloc_flex(&pdev->dev, *clk_data, onecell_data.hws,
 				     num_clks);
 	if (!clk_data)
 		return -ENOMEM;
 
-	clk_data->iobase = devm_platform_ioremap_resource(pdev, 0);
+	clk_data->iobase = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
 	if (WARN_ON(IS_ERR(clk_data->iobase)))
 		return PTR_ERR(clk_data->iobase);
+
+	clk_data->socket1 = res->start & SG2042_SOCKET1_BASE;
 
 	spin_lock_init(&clk_data->lock);
 	clk_data->onecell_data.num = num_clks;
