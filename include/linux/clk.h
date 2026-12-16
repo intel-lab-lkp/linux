@@ -9,6 +9,7 @@
 #ifndef __LINUX_CLK_H
 #define __LINUX_CLK_H
 
+#include <linux/cleanup.h>
 #include <linux/err.h>
 #include <linux/kernel.h>
 #include <linux/notifier.h>
@@ -1283,5 +1284,46 @@ static inline struct clk *of_clk_get_from_provider(struct of_phandle_args *clksp
 {
 	return of_dev_clk_get_from_provider(NULL, clkspec);
 }
+
+/*
+ * Checked, scope-based clock acquisition helpers.
+ *
+ * The clk_enable class pairs clk_enable() with clk_disable(). The clock must
+ * already be prepared, and remain prepared until the scope exits. This class
+ * may be used from atomic context.
+ *
+ * The clk_prepare_enable class pairs clk_prepare_enable() with
+ * clk_disable_unprepare(). Its constructor and destructor may sleep; use only
+ * from sleepable context.
+ *
+ * A valid clock or NULL may be supplied. NULL is a successful no-op. Cleanup
+ * runs only for a non-NULL clock after successful acquisition.
+ *
+ * Both classes are conditional. Do not use guard(), which does not check
+ * acquisition failures, or rely on scoped_guard() to propagate an errno.
+ * Use ACQUIRE()/ACQUIRE_ERR() or scoped_cond_guard() with a failure handler:
+ *
+ *	int ret;
+ *
+ *	ACQUIRE(clk_enable, c)(clk);
+ *	ret = ACQUIRE_ERR(clk_enable, &c);
+ *	if (ret)
+ *		return ret;
+ */
+#define DEFINE_CLK_GUARD(_name, _enable, _disable)				\
+	DEFINE_CLASS(_name, struct clk *,				\
+		if (!IS_ERR_OR_NULL(_T))					\
+			_disable(_T),					\
+		({							\
+			int ret = _enable(clk);				\
+									\
+			ret ? ERR_PTR(ret) : clk;				\
+		}), struct clk *clk)					\
+	DEFINE_CLASS_IS_NULLABLE_COND_GUARD(_name)
+
+DEFINE_CLK_GUARD(clk_enable, clk_enable, clk_disable)
+DEFINE_CLK_GUARD(clk_prepare_enable, clk_prepare_enable, clk_disable_unprepare)
+
+#undef DEFINE_CLK_GUARD
 
 #endif
