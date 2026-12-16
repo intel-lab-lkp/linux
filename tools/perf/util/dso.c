@@ -736,25 +736,29 @@ void dso__put_filename(struct dso *dso __maybe_unused, char *filename, bool deco
 }
 
 static void check_data_close(void);
-static void close_entry_fd(struct dso_data_entry *entry) __must_hold(&dso__data_open_lock)
+static void close_entry_fd(struct dso_data_entry *entry, bool reset_size)
+	__must_hold(&dso__data_open_lock)
 {
 	if (entry->fd >= 0) {
 		close(entry->fd);
 		entry->fd = -1;
-		entry->file_size = 0;
 		WARN_ONCE(dso__data_open_cnt <= 0,
 			  "DSO data fd counter out of bounds.");
 		dso__data_open_cnt--;
 	}
+	if (reset_size && entry->type != DSO_BINARY_TYPE__OOL &&
+	    entry->type != DSO_BINARY_TYPE__BPF_PROG_INFO)
+		entry->file_size = 0;
 }
 
-static void close_data_fd(struct dso_data *dso_data) __must_hold(&dso__data_open_lock)
+static void close_data_fd(struct dso_data *dso_data, bool reset_size)
+	__must_hold(&dso__data_open_lock)
 {
 	struct dso_data_entry *entry;
 
 	down_write(&dso_data->lock);
 	list_for_each_entry(entry, &dso_data->entries, node)
-		close_entry_fd(entry);
+		close_entry_fd(entry, reset_size);
 	up_write(&dso_data->lock);
 
 	list_del_init(&dso_data->open_entry);
@@ -769,7 +773,7 @@ static void close_data_fd(struct dso_data *dso_data) __must_hold(&dso__data_open
  */
 static void close_dso(struct dso *dso) __must_hold(&dso__data_open_lock)
 {
-	close_data_fd(dso__data(dso));
+	close_data_fd(dso__data(dso), /*reset_size=*/true);
 }
 
 static void close_first_dso(void) __must_hold(&dso__data_open_lock)
@@ -780,7 +784,8 @@ static void close_first_dso(void) __must_hold(&dso__data_open_lock)
 		return;
 
 	dso_data = list_first_entry(&dso__data_open, struct dso_data, open_entry);
-	close_data_fd(dso_data);
+	/* Keep entry->file_size so cached pages stay reachable without reopen. */
+	close_data_fd(dso_data, /*reset_size=*/false);
 }
 
 static rlim_t get_fd_limit(void)
