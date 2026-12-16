@@ -627,6 +627,8 @@ smb2_mid_entry_alloc(const struct smb2_hdr *shdr,
 	memset(temp, 0, sizeof(struct mid_q_entry));
 	refcount_set(&temp->refcount, 1);
 	spin_lock_init(&temp->mid_lock);
+	/* dropped as the very last step of __release_mid() */
+	cifs_tcp_server_get(server);
 	temp->mid = le64_to_cpu(shdr->MessageId);
 	temp->credits = credits > 0 ? credits : 1;
 	temp->pid = current->pid;
