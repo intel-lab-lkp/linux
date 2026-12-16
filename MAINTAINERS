@@ -15034,6 +15034,7 @@ F:	Documentation/security/keys/trusted-encrypted.rst
 F:	include/keys/trusted-type.h
 F:	include/keys/trusted_tpm.h
 F:	security/keys/trusted-keys/
+F:	tools/testing/selftests/trusted-keys/
 K:	\bTPMKey\b
 
 KEYS-TRUSTED-CAAM
