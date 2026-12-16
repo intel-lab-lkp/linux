@@ -1975,18 +1975,13 @@ again:
 			new = &parent->rb_right;
 		else {
 			if (page_node) {
-				VM_BUG_ON(page_node->head != &migrate_nodes);
+				VM_WARN_ON_ONCE(page_node->head != &migrate_nodes);
 				/*
-				 * If the mapcount of our migrated KSM folio is
-				 * at most 1, we can merge it with another
-				 * KSM folio where we know that we have space
-				 * for one more mapping without exceeding the
-				 * ksm_max_page_sharing limit: see
-				 * chain_prune(). This way, we can avoid adding
-				 * this stable node to the chain.
+				 * We cannot merge a migrated KSM folio into
+				 * another KSM folio, so add its stable node to
+				 * the chain.
 				 */
-				if (folio_mapcount(folio) > 1)
-					goto chain_append;
+				goto chain_append;
 			}
 
 			if (!is_page_sharing_candidate(stable_node_dup)) {
