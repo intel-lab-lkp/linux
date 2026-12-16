@@ -1316,8 +1316,7 @@ The rules are defined in the top-level ``Kbuild`` and
 subdirectories.
 
 The same mechanism generates ``include/generated/bounds.h`` from
-``kernel/bounds.c`` and ``include/generated/rq-offsets.h`` from
-``kernel/sched/rq-offsets.c``.
+``kernel/bounds.c``.
 
 List directories to visit when descending
 -----------------------------------------
