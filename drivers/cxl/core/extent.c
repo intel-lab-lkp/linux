@@ -148,7 +148,7 @@ alloc_tag_group(struct cxl_dax_region *cxlr_dax, uuid_t *uuid)
  * resolved handles consumed by the rest of the pipeline.
  */
 static int cxl_validate_extent(struct cxl_memdev_state *mds,
-			       struct cxl_extent *extent,
+			       struct cxl_extent *extent, u16 seq_num,
 			       struct cxl_endpoint_decoder **out_cxled,
 			       struct cxl_dax_region **out_cxlr_dax,
 			       struct range *out_ext_range)
@@ -209,6 +209,14 @@ static int cxl_validate_extent(struct cxl_memdev_state *mds,
 					    "DC extent DPA %pra: shareable-partition extent has null tag (firmware bug)\n",
 					    &ext_range);
 			return -ENXIO;
+		}
+		/* A shareable group, sorted, is exactly 0..n-1 (Table 8-230) */
+		if (le16_to_cpu(extent->shared_extn_seq) != seq_num) {
+			dev_warn_ratelimited(dev,
+					     "Tag %pUb: shareable shared_extn_seq must be dense 0..n-1: expected %u got %u (firmware bug)\n",
+					     &uuid, seq_num,
+					     le16_to_cpu(extent->shared_extn_seq));
+			return -EINVAL;
 		}
 	} else if (le16_to_cpu(extent->shared_extn_seq)) {
 		dev_err_ratelimited(dev,
@@ -397,7 +405,8 @@ int cxl_add_extent(struct cxl_memdev_state *mds, struct cxl_extent *extent,
 	lockdep_assert_held(&cxl_rwsem.region);
 	lockdep_assert_held(&cxl_rwsem.dpa);
 
-	rc = cxl_validate_extent(mds, extent, &cxled, &cxlr_dax, &ext_range);
+	rc = cxl_validate_extent(mds, extent, seq_num, &cxled, &cxlr_dax,
+				 &ext_range);
 	if (rc)
 		return rc;
 
