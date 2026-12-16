@@ -18,6 +18,7 @@
 #include <linux/slab.h>
 #include <linux/device.h>
 #include <linux/kvm_types.h>
+#include <linux/syscore_ops.h>
 
 #include <asm/cpuid/api.h>
 #include <asm/perf_event.h>
@@ -1978,6 +1979,54 @@ void intel_pt_reset_cpu_state(void)
 	}
 }
 
+static struct perf_event *pt_suspended_event;
+
+/*
+ * For S3, hibernation and kexec jump, the CPU that stays online may lose its
+ * Intel PT MSRs. Stop its event while they are still valid, and start it again
+ * on resume, after perf_restore_processor_state() has invalidated the cached
+ * MSR values, so that the MSRs are reprogrammed.
+ */
+static int pt_syscore_suspend(void *data)
+{
+	struct pt *pt = this_cpu_ptr(&pt_ctx);
+	struct perf_event *event = READ_ONCE(pt->handle.event);
+
+	if (!event)
+		return 0;
+
+	/*
+	 * Restart only a running event. A throttled snapshot-mode event is
+	 * stopped but still has its AUX transaction open, so end that too, and
+	 * leave the restart to the unthrottle, which then does a full start.
+	 */
+	if (!(READ_ONCE(event->hw.state) & PERF_HES_STOPPED))
+		pt_suspended_event = event;
+
+	pt_event_stop(event, PERF_EF_UPDATE);
+
+	return 0;
+}
+
+static void pt_syscore_resume(void *data)
+{
+	struct perf_event *event = pt_suspended_event;
+
+	pt_suspended_event = NULL;
+
+	if (event)
+		pt_event_start(event, 0);
+}
+
+static const struct syscore_ops pt_syscore_ops = {
+	.suspend	= pm_sleep_ptr(pt_syscore_suspend),
+	.resume		= pm_sleep_ptr(pt_syscore_resume),
+};
+
+static struct syscore pt_syscore = {
+	.ops = &pt_syscore_ops,
+};
+
 int is_intel_pt_event(struct perf_event *event)
 {
 	return event->pmu == &pt_pmu.pmu;
@@ -2041,7 +2090,11 @@ static __init int pt_init(void)
 		intel_pt_validate_hw_cap(PT_CAP_num_address_ranges);
 
 	ret = perf_pmu_register(&pt_pmu.pmu, "intel_pt", -1);
+	if (ret)
+		return ret;
 
-	return ret;
+	register_syscore(&pt_syscore);
+
+	return 0;
 }
 arch_initcall(pt_init);
