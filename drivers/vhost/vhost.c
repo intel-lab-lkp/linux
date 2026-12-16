@@ -2590,9 +2590,10 @@ static int log_write_hva(struct vhost_virtqueue *vq, u64 hva, u64 len)
 	struct vhost_iotlb_map *u;
 	u64 start, end, l, min;
 	int r;
-	bool hit = false;
 
 	while (len) {
+		bool hit = false;
+
 		min = len;
 		/* More than one GPAs can be mapped into a single HVA. So
 		 * iterate all possible umems here to be safe.
