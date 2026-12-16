@@ -4,12 +4,12 @@
  * Copyright (C) 2020 Google LLC
  */
 #include <linux/cma.h>
+#include <linux/cc_shared.h>
 #include <linux/debugfs.h>
 #include <linux/dma-map-ops.h>
 #include <linux/dma-direct.h>
 #include <linux/init.h>
 #include <linux/genalloc.h>
-#include <linux/set_memory.h>
 #include <linux/slab.h>
 #include <linux/workqueue.h>
 #include <linux/cc_platform.h>
@@ -82,45 +82,67 @@ static bool cma_in_zone(gfp_t gfp)
 	return true;
 }
 
+static struct page *atomic_pool_alloc_single(struct dma_gen_pool *dma_pool,
+		unsigned int order, gfp_t gfp, bool *from_cma, size_t *alloc_size)
+{
+	size_t size = PAGE_SIZE << order;
+	unsigned long attrs = 0;
+	struct page *page;
+	void *addr;
+
+	*from_cma = false;
+
+	if (dma_pool->cc_shared)
+		attrs = __DMA_ATTR_ALLOC_CC_SHARED;
+
+	if (cma_in_zone(gfp)) {
+		page = dma_alloc_contiguous(NULL, size, gfp, attrs, &size);
+		if (page) {
+			*from_cma = true;
+			*alloc_size = size;
+			return page;
+		}
+	}
+
+	if (dma_pool->cc_shared) {
+		addr = alloc_cc_shared(gfp | __GFP_NOWARN, size);
+		if (!addr)
+			return NULL;
+
+		*alloc_size = cc_shared_alloc_size(addr);
+		return virt_to_page(addr);
+	}
+
+	page = alloc_pages(gfp | __GFP_NOWARN, order);
+	if (page)
+		*alloc_size = size;
+
+	return page;
+}
+
 static int atomic_pool_expand(struct dma_gen_pool *dma_pool, size_t pool_size,
 			      gfp_t gfp)
 {
+	unsigned long attrs = 0;
 	unsigned int order;
 	struct page *page = NULL;
-	bool leak_pages = false;
+	bool from_cma;
 	void *addr;
 	int ret = -ENOMEM;
 	pgprot_t prot __maybe_unused;
+
+	if (dma_pool->cc_shared)
+		attrs = __DMA_ATTR_ALLOC_CC_SHARED;
 
 	/* Cannot allocate larger than MAX_PAGE_ORDER */
 	order = min(get_order(pool_size), MAX_PAGE_ORDER);
 
 	do {
-		pool_size = 1 << (PAGE_SHIFT + order);
-		if (cma_in_zone(gfp))
-			page = dma_alloc_from_contiguous(NULL, 1 << order,
-							 order, 0, false);
-		if (!page)
-			page = alloc_pages(gfp | __GFP_NOWARN, order);
+		page = atomic_pool_alloc_single(dma_pool, order, gfp, &from_cma,
+						&pool_size);
 	} while (!page && order-- > 0);
 	if (!page)
 		goto out;
-
-	/*
-	 * Memory in the atomic DMA pools must be unencrypted, the pools do not
-	 * shrink so no re-encryption occurs in dma_direct_free().
-	 */
-	if (dma_pool->cc_shared) {
-		ret = set_memory_decrypted((unsigned long)page_to_virt(page),
-					   1 << order);
-		/*
-		 * On failure the encryption state of the pages is unknown,
-		 * so they must not be returned to the page allocator or CMA.
-		 * Leak them intentionally.
-		 */
-		if (ret)
-			goto out;
-	}
 
 	arch_dma_prep_coherent(page, pool_size);
 
@@ -134,7 +156,7 @@ static int atomic_pool_expand(struct dma_gen_pool *dma_pool, size_t pool_size,
 			__builtin_return_address(0));
 	if (!addr) {
 		ret = -ENOMEM;
-		goto encrypt_pages;
+		goto free_pages;
 	}
 #else
 	addr = page_to_virt(page);
@@ -150,14 +172,13 @@ static int atomic_pool_expand(struct dma_gen_pool *dma_pool, size_t pool_size,
 remove_mapping:
 #ifdef CONFIG_DMA_DIRECT_REMAP
 	dma_common_free_remap(addr, pool_size);
-encrypt_pages:
+free_pages:
 #endif
-	if (dma_pool->cc_shared &&
-	    set_memory_encrypted((unsigned long)page_to_virt(page), 1 << order))
-		leak_pages = true;
-
-	if (!leak_pages &&
-	    !dma_release_from_contiguous(NULL, page, 1 << order))
+	if (from_cma)
+		dma_free_contiguous(NULL, page, pool_size, attrs);
+	else if (dma_pool->cc_shared)
+		free_cc_shared(page_to_virt(page));
+	else
 		__free_pages(page, order);
 out:
 	return ret;
