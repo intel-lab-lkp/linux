@@ -367,10 +367,12 @@ void truncate_inode_pages_range(struct address_space *mapping,
 				loff_t lstart, uoff_t lend)
 {
 	pgoff_t		start;		/* inclusive */
-	pgoff_t		end;		/* exclusive */
+	pgoff_t		end;		/* exclusive, unless end_is_last */
+	pgoff_t		last;		/* inclusive */
 	struct folio_batch fbatch;
 	pgoff_t		indices[FOLIO_BATCH_SIZE];
 	pgoff_t		index;
+	bool		end_is_last = lend == (uoff_t)-1;
 	int		i;
 	struct folio	*folio;
 	bool		same_folio;
@@ -382,23 +384,25 @@ void truncate_inode_pages_range(struct address_space *mapping,
 	 * 'start' and 'end' always covers the range of pages to be fully
 	 * truncated. Partial pages are covered with 'partial_start' at the
 	 * start of the range and 'partial_end' at the end of the range.
-	 * Note that 'end' is exclusive while 'lend' is inclusive.
+	 * Note that 'end' is exclusive, except for EOF where it is the last
+	 * possible pgoff_t.
 	 */
 	start = (lstart + PAGE_SIZE - 1) >> PAGE_SHIFT;
-	if (lend == -1)
+	if (end_is_last)
 		/*
 		 * lend == -1 indicates end-of-file so we have to set 'end'
 		 * to the highest possible pgoff_t and since the type is
 		 * unsigned we're using -1.
 		 */
-		end = -1;
+		end = (pgoff_t)-1;
 	else
 		end = (lend + 1) >> PAGE_SHIFT;
 
+	last = end_is_last ? end : end - 1;
 	folio_batch_init(&fbatch);
 	index = start;
-	while (index < end && find_lock_entries(mapping, &index, end - 1,
-			&fbatch, indices)) {
+	while ((index < end || end_is_last) &&
+	       find_lock_entries(mapping, &index, last, &fbatch, indices)) {
 		truncate_folio_batch_exceptionals(mapping, &fbatch, indices);
 		for (i = 0; i < folio_batch_count(&fbatch); i++)
 			truncate_cleanup_folio(fbatch.folios[i]);
@@ -407,6 +411,8 @@ void truncate_inode_pages_range(struct address_space *mapping,
 			folio_unlock(fbatch.folios[i]);
 		folio_batch_release(&fbatch);
 		cond_resched();
+		if (end_is_last && index == 0)
+			break;
 	}
 
 	same_folio = (lstart >> PAGE_SHIFT) == (lend >> PAGE_SHIFT);
@@ -434,11 +440,13 @@ void truncate_inode_pages_range(struct address_space *mapping,
 		}
 	}
 
+	/* Partial-folio handling may have changed end back to exclusive. */
+	end_is_last = end_is_last && end == (pgoff_t)-1;
+	last = end_is_last ? end : end - 1;
 	index = start;
-	while (index < end) {
+	while (index < end || end_is_last) {
 		cond_resched();
-		if (!find_get_entries(mapping, &index, end - 1, &fbatch,
-				indices)) {
+		if (!find_get_entries(mapping, &index, last, &fbatch, indices)) {
 			/* If all gone from start onwards, we're done */
 			if (index == start)
 				break;
@@ -463,6 +471,10 @@ void truncate_inode_pages_range(struct address_space *mapping,
 		}
 		truncate_folio_batch_exceptionals(mapping, &fbatch, indices);
 		folio_batch_release(&fbatch);
+		if (end_is_last && index == 0) {
+			/* Restart after wrapping past the maximum page index. */
+			index = start;
+		}
 	}
 }
 EXPORT_SYMBOL(truncate_inode_pages_range);
