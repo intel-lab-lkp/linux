@@ -1008,7 +1008,8 @@ void mlock_folio(struct folio *folio);
 static inline void mlock_vma_folio(struct folio *folio,
 				struct vm_area_struct *vma)
 {
-	if (vma_test(vma, VMA_LOCKED_BIT))
+	/* As with mlock_pte_range(), ZONE_DEVICE folios are never mlocked. */
+	if (vma_test(vma, VMA_LOCKED_BIT) && !folio_is_zone_device(folio))
 		mlock_folio(folio);
 }
 
@@ -1030,7 +1031,8 @@ static inline void munlock_vma_folio(struct folio *folio,
 	 * mlock_vma_pages_range(). An unmap racing with the walk must still
 	 * munlock folios the walk has already counted.
 	 */
-	if (unlikely(vma_test_any_mask(vma, VMA_LOCKED_MASK)))
+	if (unlikely(vma_test_any_mask(vma, VMA_LOCKED_MASK)) &&
+	    !folio_is_zone_device(folio))
 		munlock_folio(folio);
 }
 
