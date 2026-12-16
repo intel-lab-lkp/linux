@@ -201,7 +201,9 @@ static int etf_enqueue_timesortedlist(struct sk_buff *nskb, struct Qdisc *sch,
 static void timesortedlist_drop(struct Qdisc *sch, struct sk_buff *skb,
 				ktime_t now)
 {
+	unsigned int prev_backlog = sch->qstats.backlog;
 	struct etf_sched_data *q = qdisc_priv(sch);
+	unsigned int prev_qlen = sch->q.qlen;
 	struct sk_buff *to_free = NULL;
 	struct sk_buff *tmp = NULL;
 
@@ -227,6 +229,8 @@ static void timesortedlist_drop(struct Qdisc *sch, struct sk_buff *skb,
 	}
 
 	kfree_skb_list(to_free);
+	qdisc_tree_reduce_backlog(sch, prev_qlen - sch->q.qlen,
+				  prev_backlog - sch->qstats.backlog);
 }
 
 static void timesortedlist_remove(struct Qdisc *sch, struct sk_buff *skb)
