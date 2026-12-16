@@ -406,6 +406,23 @@ static int ea_read(struct inode *ip, struct jfs_ea_list *ealist)
 	return 0;
 }
 
+static bool ea_list_valid(struct jfs_ea_list *ealist, int size)
+{
+	struct jfs_ea *ea;
+	char *end = (char *)ealist + size;
+
+	if (size < sizeof(*ealist))
+		return false;
+
+	for (ea = FIRST_EA(ealist); (char *)ea < end; ea = NEXT_EA(ea)) {
+		if (end - (char *)ea < sizeof(*ea) ||
+		    EA_SIZE(ea) > end - (char *)ea)
+			return false;
+	}
+
+	return (char *)ea == end;
+}
+
 /*
  * NAME: ea_get
  *
@@ -569,6 +586,12 @@ static int ea_get(struct inode *inode, struct ea_buffer *ea_buf, int min_size)
 			print_hex_dump(KERN_ERR, "", DUMP_PREFIX_ADDRESS, 16, 1,
 				       ea_buf->xattr, size, 1);
 		}
+		ea_release(inode, ea_buf);
+		rc = -EIO;
+		goto clean_up;
+	}
+	if (!ea_list_valid(ea_buf->xattr, ea_size)) {
+		jfs_error(sb, "invalid extended attribute entry\n");
 		ea_release(inode, ea_buf);
 		rc = -EIO;
 		goto clean_up;
