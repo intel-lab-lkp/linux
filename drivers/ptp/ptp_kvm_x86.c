@@ -5,8 +5,11 @@
  * Copyright (C) 2017 Red Hat Inc.
  */
 
+#include <linux/cc_platform.h>
+#include <linux/cc_shared.h>
 #include <linux/device.h>
 #include <linux/kernel.h>
+#include <linux/pgtable.h>
 #include <asm/pvclock.h>
 #include <asm/kvmclock.h>
 #include <linux/module.h>
@@ -14,7 +17,6 @@
 #include <uapi/linux/kvm_para.h>
 #include <linux/ptp_clock_kernel.h>
 #include <linux/ptp_kvm.h>
-#include <linux/set_memory.h>
 
 static phys_addr_t clock_pair_gpa;
 static struct kvm_clock_pairing clock_pair_glbl;
@@ -22,24 +24,15 @@ static struct kvm_clock_pairing *clock_pair;
 
 int kvm_arch_ptp_init(void)
 {
-	struct page *p;
 	long ret;
 
 	if (!kvm_para_available())
 		return -EOPNOTSUPP;
 
 	if (cc_platform_has(CC_ATTR_GUEST_MEM_ENCRYPT)) {
-		p = alloc_page(GFP_KERNEL | __GFP_ZERO);
-		if (!p)
+		clock_pair = alloc_cc_shared(GFP_KERNEL, sizeof(*clock_pair));
+		if (!clock_pair)
 			return -ENOMEM;
-
-		clock_pair = page_address(p);
-		ret = set_memory_decrypted((unsigned long)clock_pair, 1);
-		if (ret) {
-			/* The page may be left shared, so leak it. */
-			clock_pair = NULL;
-			goto nofree;
-		}
 	} else {
 		clock_pair = &clock_pair_glbl;
 	}
@@ -61,16 +54,14 @@ int kvm_arch_ptp_init(void)
 
 err:
 	kvm_arch_ptp_exit();
-nofree:
 	return ret;
 }
 
 void kvm_arch_ptp_exit(void)
 {
 	if (cc_platform_has(CC_ATTR_GUEST_MEM_ENCRYPT)) {
-		/* Leak the page if it cannot be made private again. */
-		if (!WARN_ON(set_memory_encrypted((unsigned long)clock_pair, 1)))
-			free_page((unsigned long)clock_pair);
+		free_cc_shared(clock_pair);
+
 		clock_pair = NULL;
 	}
 }
