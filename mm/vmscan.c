@@ -8144,10 +8144,11 @@ void kswapd_clear_hopeless(pg_data_t *pgdat, enum kswapd_clear_hopeless_reason r
 }
 
 /*
- * Reset kswapd_failures only when the node is balanced. Without this
- * check, successful direct reclaim (e.g., from cgroup memory.high
- * throttling) can keep resetting kswapd_failures even when the node
- * cannot be balanced, causing kswapd to run endlessly.
+ * Reset kswapd_failures only if the node is balanced, if kswapd itself made
+ * progress, or if global direct reclaim made progress without breaching
+ * memory.low. Don't reset it for memory.high driven reclaim and proactive
+ * reclaim, since those can target different memory than global reclaim and
+ * thus make progress even when kswapd is hopeless.
  */
 static void kswapd_try_clear_hopeless(struct pglist_data *pgdat,
 				      struct scan_control *sc)
@@ -8155,7 +8156,8 @@ static void kswapd_try_clear_hopeless(struct pglist_data *pgdat,
 	if (likely(!atomic_read(&pgdat->kswapd_failures)))
 		return;
 
-	if (pgdat_balanced(pgdat, sc->order, sc->reclaim_idx))
+	if ((root_reclaim(sc) && !sc->memcg_low_reclaim && !sc->proactive) ||
+	    pgdat_balanced(pgdat, sc->order, sc->reclaim_idx))
 		kswapd_clear_hopeless(pgdat, current_is_kswapd() ?
 			KSWAPD_CLEAR_HOPELESS_KSWAPD : KSWAPD_CLEAR_HOPELESS_DIRECT);
 }
