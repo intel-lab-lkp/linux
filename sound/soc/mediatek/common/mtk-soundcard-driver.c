@@ -134,6 +134,11 @@ static void mtk_soundcard_put_card_reference(void *data)
 	clean_card_reference(data);
 }
 
+static void mtk_soundcard_put_node(void *data)
+{
+	of_node_put(data);
+}
+
 int mtk_soundcard_startup(struct snd_pcm_substream *substream,
 			  enum mtk_pcm_constraint_type ctype)
 {
@@ -351,6 +356,22 @@ int mtk_soundcard_common_probe(struct platform_device *pdev)
 	}
 
 	if (!needs_legacy_probe) {
+		/* The links keep these nodes until the card is unregistered. */
+		ret = devm_add_action_or_reset(&pdev->dev,
+					       mtk_soundcard_put_node,
+					       platform_node);
+		if (ret) {
+			of_node_put(adsp_node);
+			goto err_restore_dais;
+		}
+		if (adsp_node) {
+			ret = devm_add_action_or_reset(&pdev->dev,
+						       mtk_soundcard_put_node,
+						       adsp_node);
+			if (ret)
+				goto err_restore_dais;
+		}
+
 		ret = parse_dai_link_info(card);
 		if (ret)
 			goto err_restore_dais;
