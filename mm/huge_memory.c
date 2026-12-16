@@ -4340,33 +4340,41 @@ static int __folio_freeze_split_file(struct folio *folio,
 	/* Currently device private folios can only back anonymous memory. */
 	VM_WARN_ON_ONCE_FOLIO(folio_is_device_private(folio), folio);
 
+	ret = unmap_folio(folio);
+	if (ret)
+		goto fail_mmap_unlock;
+
 	/*
-	 * The loop below may need to trim off pages beyond
-	 * EOF: but on 32-bit, i_size_read() takes an irq-unsafe
-	 * seqlock, which cannot be nested inside the page tree lock.
-	 * So note end now: i_size itself may be changed at any moment,
-	 * but folio lock is good enough to serialize the trimming.
+	 * Page cache lookups spin on a frozen folio, so we must not get
+	 * preempted while the folio is frozen. Disable IRQs, which the
+	 * i_pages lock below keeps disabled until we unfreeze the folio.
+	 */
+	local_irq_disable();
+
+	if (!folio_ref_freeze(folio, old_nr_pages + 1)) {
+		local_irq_enable();
+		ret = -EAGAIN;
+		goto fail_mmap_unlock;
+	}
+
+	/*
+	 * Read i_size only once nobody can write to the folio anymore, as
+	 * i_size can grow without the folio lock (e.g., shmem). On 32-bit,
+	 * i_size_read() cannot nest inside the i_pages lock, so read it
+	 * before taking the i_pages lock.
 	 */
 	end = DIV_ROUND_UP(i_size_read(mapping->host), PAGE_SIZE);
 	if (shmem_mapping(mapping))
 		end = shmem_fallocend(mapping->host, end);
 
-	ret = unmap_folio(folio);
-	if (ret)
-		goto fail_mmap_unlock;
-
-	xas_lock_irq(&xas);
+	xas_lock(&xas);
 
 	/*
 	 * Check if the folio is present in page cache.
 	 * We assume all tail are present too, if folio is there.
 	 */
 	if (xas_load(&xas) != folio) {
-		ret = -EAGAIN;
-		goto fail;
-	}
-
-	if (!folio_ref_freeze(folio, old_nr_pages + 1)) {
+		folio_ref_unfreeze(folio, old_nr_pages + 1);
 		ret = -EAGAIN;
 		goto fail;
 	}
