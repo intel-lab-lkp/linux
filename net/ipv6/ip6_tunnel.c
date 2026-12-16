@@ -2118,7 +2118,7 @@ static int ip6_tnl_changelink(const struct sk_buff *skb,
 	struct ip6_tnl_net *ip6n = net_generic(net, ip6_tnl_net_id);
 	struct ip_tunnel_encap ipencap;
 
-	if (!rtnl_dev_link_net_capable(dev, net))
+	if (!rtnl_dev_link_net_capable(skb, dev, net))
 		return -EPERM;
 
 	if (dev == ip6n->fb_tnl_dev) {

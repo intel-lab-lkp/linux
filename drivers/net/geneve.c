@@ -2472,7 +2472,7 @@ static int geneve_changelink(const struct sk_buff *skb,
 	struct geneve_config *cfg;
 	int err;
 
-	if (!rtnl_dev_link_net_capable(dev, geneve->net))
+	if (!rtnl_dev_link_net_capable(skb, dev, geneve->net))
 		return -EPERM;
 
 	/* If the geneve device is configured for metadata (or externally

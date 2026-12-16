@@ -1463,7 +1463,7 @@ static int ipgre_changelink(const struct sk_buff *skb, struct net_device *dev,
 	__u32 fwmark = t->fwmark;
 	int err;
 
-	if (!rtnl_dev_link_net_capable(dev, t->net))
+	if (!rtnl_dev_link_net_capable(skb, dev, t->net))
 		return -EPERM;
 
 	if (data && data[IFLA_GRE_COLLECT_METADATA] && !t->collect_md) {
@@ -1502,7 +1502,7 @@ static int erspan_changelink(const struct sk_buff *skb,
 	__u32 fwmark = t->fwmark;
 	int err;
 
-	if (!rtnl_dev_link_net_capable(dev, t->net))
+	if (!rtnl_dev_link_net_capable(skb, dev, t->net))
 		return -EPERM;
 
 	if (data && data[IFLA_GRE_COLLECT_METADATA] && !t->collect_md) {

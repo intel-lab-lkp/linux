@@ -1046,7 +1046,7 @@ static int vti6_changelink(const struct sk_buff *skb, struct net_device *dev,
 	struct __ip6_tnl_parm p;
 	struct vti6_net *ip6n;
 
-	if (!rtnl_dev_link_net_capable(dev, net))
+	if (!rtnl_dev_link_net_capable(skb, dev, net))
 		return -EPERM;
 
 	ip6n = net_generic(net, vti6_net_id);

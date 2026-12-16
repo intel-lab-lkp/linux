@@ -4001,7 +4001,7 @@ static int macsec_changelink_check_netns(const struct sk_buff *skb,
 		reaches_real_dev = true;
 
 	if (!reaches_real_dev ||
-	    rtnl_dev_link_net_capable(dev, dev_net(macsec->real_dev)))
+	    rtnl_dev_link_net_capable(skb, dev, dev_net(macsec->real_dev)))
 		return 0;
 
 	NL_SET_ERR_MSG(extack,

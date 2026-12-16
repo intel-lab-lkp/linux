@@ -505,7 +505,7 @@ static int ipip_changelink(const struct sk_buff *skb, struct net_device *dev,
 	bool collect_md;
 	__u32 fwmark = t->fwmark;
 
-	if (!rtnl_dev_link_net_capable(dev, t->net))
+	if (!rtnl_dev_link_net_capable(skb, dev, t->net))
 		return -EPERM;
 
 	if (ip_tunnel_netlink_encap_parms(data, &ipencap)) {

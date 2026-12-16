@@ -2509,11 +2509,17 @@ struct net *rtnl_get_net_ns_capable(struct sock *sk, int netnsid)
 }
 EXPORT_SYMBOL_GPL(rtnl_get_net_ns_capable);
 
-bool rtnl_dev_link_net_capable(const struct net_device *dev,
+/* Callers without a request skb pass NULL to check only the current task. */
+bool rtnl_dev_link_net_capable(const struct sk_buff *skb,
+			       const struct net_device *dev,
 			       const struct net *link_net)
 {
-	return net_eq(link_net, dev_net(dev)) ||
-	       ns_capable(link_net->user_ns, CAP_NET_ADMIN);
+	if (net_eq(link_net, dev_net(dev)))
+		return true;
+	if (skb)
+		return netlink_ns_capable(skb, link_net->user_ns,
+					  CAP_NET_ADMIN);
+	return ns_capable(link_net->user_ns, CAP_NET_ADMIN);
 }
 EXPORT_SYMBOL_GPL(rtnl_dev_link_net_capable);
 

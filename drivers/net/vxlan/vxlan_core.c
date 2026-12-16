@@ -4568,7 +4568,7 @@ static int vxlan_changelink(const struct sk_buff *skb,
 
 	cfg = rtnl_dereference(vxlan->cfg);
 
-	if (!rtnl_dev_link_net_capable(dev, vxlan->net))
+	if (!rtnl_dev_link_net_capable(skb, dev, vxlan->net))
 		return -EPERM;
 
 	err = vxlan_nl2conf(tb, data, dev, &conf, true, extack);

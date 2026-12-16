@@ -2084,7 +2084,7 @@ static int ip6gre_changelink(const struct sk_buff *skb,
 
 	ign = net_generic(t->net, ip6gre_net_id);
 
-	if (!rtnl_dev_link_net_capable(dev, t->net))
+	if (!rtnl_dev_link_net_capable(skb, dev, t->net))
 		return -EPERM;
 
 	mutex_lock(&ign->tunnels_lock);
@@ -2347,7 +2347,7 @@ static int ip6erspan_changelink(const struct sk_buff *skb,
 	struct ip6gre_net *ign;
 	int err = 0;
 
-	if (!rtnl_dev_link_net_capable(dev, t->net))
+	if (!rtnl_dev_link_net_capable(skb, dev, t->net))
 		return -EPERM;
 
 	ign = net_generic(t->net, ip6gre_net_id);

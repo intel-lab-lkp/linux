@@ -596,7 +596,7 @@ static int vti_changelink(const struct sk_buff *skb, struct net_device *dev,
 	struct ip_tunnel_parm_kern p;
 	__u32 fwmark = t->fwmark;
 
-	if (!rtnl_dev_link_net_capable(dev, t->net))
+	if (!rtnl_dev_link_net_capable(skb, dev, t->net))
 		return -EPERM;
 
 	vti_netlink_parms(data, &p, &fwmark);

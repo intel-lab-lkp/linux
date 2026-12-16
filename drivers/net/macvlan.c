@@ -1508,7 +1508,7 @@ int macvlan_common_newlink(struct net_device *dev,
 	 */
 	if (netif_is_macvlan(lowerdev)) {
 		lowerdev = macvlan_dev_real_dev(lowerdev);
-		if (!rtnl_dev_link_net_capable(dev, dev_net(lowerdev))) {
+		if (!rtnl_dev_link_net_capable(params->skb, dev, dev_net(lowerdev))) {
 			NL_SET_ERR_MSG(extack,
 				       "Creating a macvlan on a lower device in another network namespace requires CAP_NET_ADMIN in that namespace");
 			return -EPERM;
@@ -1655,7 +1655,7 @@ static int macvlan_changelink(const struct sk_buff *skb,
 
 	if (data &&
 	    (data[IFLA_MACVLAN_BC_QUEUE_LEN] || data[IFLA_MACVLAN_BC_CUTOFF]) &&
-	    !rtnl_dev_link_net_capable(dev, dev_net(vlan->lowerdev))) {
+	    !rtnl_dev_link_net_capable(skb, dev, dev_net(vlan->lowerdev))) {
 		NL_SET_ERR_MSG(extack,
 			       "Changing shared macvlan port settings requires CAP_NET_ADMIN in the lower device network namespace");
 		return -EPERM;

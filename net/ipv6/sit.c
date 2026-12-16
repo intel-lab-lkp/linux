@@ -1764,7 +1764,7 @@ static int ipip6_changelink(const struct sk_buff *skb,
 	__u32 fwmark = t->fwmark;
 	int err;
 
-	if (!rtnl_dev_link_net_capable(dev, net))
+	if (!rtnl_dev_link_net_capable(skb, dev, net))
 		return -EPERM;
 
 	if (dev == sitn->fb_tunnel_dev)

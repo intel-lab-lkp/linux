@@ -313,7 +313,7 @@ static int rmnet_changelink(const struct sk_buff *skb,
 	if (!rmnet_is_real_dev_registered(real_dev))
 		return -ENODEV;
 
-	if (!rtnl_dev_link_net_capable(dev, dev_net(real_dev))) {
+	if (!rtnl_dev_link_net_capable(skb, dev, dev_net(real_dev))) {
 		NL_SET_ERR_MSG_MOD(extack,
 				   "request modifies device in another netns");
 		return -EPERM;
@@ -446,7 +446,7 @@ int rmnet_add_bridge(struct net_device *rmnet_dev,
 	struct rmnet_port *port, *slave_port;
 	int err;
 
-	if (!rtnl_dev_link_net_capable(slave_dev, dev_net(real_dev))) {
+	if (!rtnl_dev_link_net_capable(NULL, slave_dev, dev_net(real_dev))) {
 		NL_SET_ERR_MSG_MOD(extack,
 				   "request modifies device in another netns");
 		return -EPERM;
@@ -504,7 +504,7 @@ int rmnet_del_bridge(struct net_device *rmnet_dev,
 	struct net_device *real_dev = priv->real_dev;
 	struct rmnet_port *port;
 
-	if (!rtnl_dev_link_net_capable(slave_dev, dev_net(real_dev)))
+	if (!rtnl_dev_link_net_capable(NULL, slave_dev, dev_net(real_dev)))
 		return -EPERM;
 
 	port = rmnet_get_port_rtnl(slave_dev);
