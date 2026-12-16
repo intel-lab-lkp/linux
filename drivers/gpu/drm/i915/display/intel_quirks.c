@@ -16,9 +16,9 @@ static void intel_set_quirk(struct intel_display *display, enum intel_quirk_id q
 	display->quirks.mask |= BIT(quirk);
 }
 
-static void intel_set_dpcd_quirk(struct intel_dp *intel_dp, enum intel_quirk_id quirk)
+static void intel_set_dpcd_quirk(unsigned long *mask, enum intel_quirk_id quirk)
 {
-	intel_dp->quirks.mask |= BIT(quirk);
+	*mask |= BIT(quirk);
 }
 
 /*
@@ -72,11 +72,11 @@ static void quirk_no_pps_backlight_power_hook(struct intel_display *display)
 	drm_info(display->drm, "Applying no pps backlight power quirk\n");
 }
 
-static void quirk_fw_sync_len(struct intel_dp *intel_dp)
+static void quirk_fw_sync_len(struct intel_dp *intel_dp, unsigned long *mask)
 {
 	struct intel_display *display = to_intel_display(intel_dp);
 
-	intel_set_dpcd_quirk(intel_dp, QUIRK_FW_SYNC_LEN);
+	intel_set_dpcd_quirk(mask, QUIRK_FW_SYNC_LEN);
 	drm_info(display->drm, "Applying Fast Wake sync pulse count quirk\n");
 }
 
@@ -86,11 +86,11 @@ static void quirk_edp_limit_rate_hbr2(struct intel_display *display)
 	drm_info(display->drm, "Applying eDP Limit rate to HBR2 quirk\n");
 }
 
-static void quirk_disable_edp_panel_replay(struct intel_dp *intel_dp)
+static void quirk_disable_edp_panel_replay(struct intel_dp *intel_dp, unsigned long *mask)
 {
 	struct intel_display *display = to_intel_display(intel_dp);
 
-	intel_set_dpcd_quirk(intel_dp, QUIRK_DISABLE_EDP_PANEL_REPLAY);
+	intel_set_dpcd_quirk(mask, QUIRK_DISABLE_EDP_PANEL_REPLAY);
 	drm_info(display->drm, "Applying disable Panel Replay quirk\n");
 }
 
@@ -100,11 +100,11 @@ static void quirk_disable_psr2(struct intel_display *display)
 	drm_info(display->drm, "PSR2 support not currently available for this setup, applying disable PSR2 quirk\n");
 }
 
-static void quirk_enable_dpcd_backlight(struct intel_dp *intel_dp)
+static void quirk_enable_dpcd_backlight(struct intel_dp *intel_dp, unsigned long *mask)
 {
 	struct intel_display *display = to_intel_display(intel_dp);
 
-	intel_set_dpcd_quirk(intel_dp, QUIRK_ENABLE_DPCD_BACKLIGHT);
+	intel_set_dpcd_quirk(mask, QUIRK_ENABLE_DPCD_BACKLIGHT);
 	drm_info(display->drm, "Applying Enable DPCD Backlight quirk\n");
 }
 
@@ -131,7 +131,7 @@ struct intel_dpcd_quirk {
 	int subsystem_device;
 	u8 sink_oui[3];
 	u8 sink_device_id[6];
-	void (*hook)(struct intel_dp *intel_dp);
+	void (*hook)(struct intel_dp *intel_dp, unsigned long *mask);
 };
 
 #define SINK_OUI(first, second, third) { (first), (second), (third) }
@@ -356,6 +356,7 @@ void intel_init_dpcd_quirks(struct intel_dp *intel_dp,
 {
 	struct intel_display *display = to_intel_display(intel_dp);
 	struct pci_dev *d = to_pci_dev(display->drm->dev);
+	unsigned long mask = 0;
 	int i;
 
 	for (i = 0; i < ARRAY_SIZE(intel_dpcd_quirks); i++) {
@@ -371,8 +372,14 @@ void intel_init_dpcd_quirks(struct intel_dp *intel_dp,
 		    (!memcmp(q->sink_device_id, ident->device_id,
 			    sizeof(ident->device_id)) ||
 		     mem_is_zero(q->sink_device_id, sizeof(q->sink_device_id))))
-			q->hook(intel_dp);
+			q->hook(intel_dp, &mask);
 	}
+
+	/*
+	 * The mask is also read on the AUX transfer path, which is not
+	 * serialized against connector detection.
+	 */
+	WRITE_ONCE(intel_dp->quirks.mask, mask);
 }
 
 bool intel_has_quirk(struct intel_display *display, enum intel_quirk_id quirk)
@@ -382,5 +389,5 @@ bool intel_has_quirk(struct intel_display *display, enum intel_quirk_id quirk)
 
 bool intel_has_dpcd_quirk(struct intel_dp *intel_dp, enum intel_quirk_id quirk)
 {
-	return intel_dp->quirks.mask & BIT(quirk);
+	return READ_ONCE(intel_dp->quirks.mask) & BIT(quirk);
 }
