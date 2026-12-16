@@ -12,6 +12,7 @@
 #include <linux/uaccess.h>
 #include <linux/compat.h>
 #include <linux/nsfs.h>
+#include <linux/ofd_seals.h>
 #include "internal.h"
 #include "mount.h"
 
@@ -173,6 +174,9 @@ static int get_path_anchor(int fd, struct path *root)
 		CLASS(fd, f)(fd);
 		if (fd_empty(f))
 			return -EBADF;
+		/* The handle may be of a file that is not beneath @fd. */
+		if (file_sealed(fd_file(f), F_OFD_SEAL_BENEATH))
+			return -EPERM;
 		*root = fd_file(f)->f_path;
 		path_get(root);
 		return 0;

@@ -590,6 +590,10 @@ SYSCALL_DEFINE1(fchdir, unsigned int, fd)
 	if (!d_can_lookup(fd_file(f)->f_path.dentry))
 		return -ENOTDIR;
 
+	/* Nothing would keep lookups in the working directory beneath it. */
+	if (file_sealed(fd_file(f), F_OFD_SEAL_BENEATH))
+		return -EPERM;
+
 	error = file_permission(fd_file(f), MAY_EXEC | MAY_CHDIR);
 	if (!error)
 		set_fs_pwd(current->fs, &fd_file(f)->f_path);
@@ -653,6 +657,9 @@ SYSCALL_DEFINE2(fchroot, int, fd, unsigned int, flags)
 
 		if (!d_can_lookup(fd_file(f)->f_path.dentry))
 			return -ENOTDIR;
+
+		if (file_sealed(fd_file(f), F_OFD_SEAL_BENEATH))
+			return -EPERM;
 
 		error = file_permission(fd_file(f), MAY_EXEC | MAY_CHDIR);
 		if (error)

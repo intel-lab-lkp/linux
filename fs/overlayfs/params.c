@@ -3,6 +3,7 @@
 #include <linux/fs.h>
 #include <linux/module.h>
 #include <linux/namei.h>
+#include <linux/ofd_seals.h>
 #include <linux/fs_context.h>
 #include <linux/fs_parser.h>
 #include <linux/posix_acl_xattr.h>
@@ -481,6 +482,11 @@ static int ovl_parse_layer(struct fs_context *fc, struct fs_parameter *param,
 {
 	struct path layer_path __free(path_put) = {};
 	int err = 0;
+
+	/* The overlay would show the directory without the seals. */
+	if (param->type == fs_value_is_file &&
+	    file_sealed(param->file, F_OFD_SEAL_BENEATH))
+		return -EPERM;
 
 	switch (param->type) {
 	case fs_value_is_string:

@@ -26,7 +26,8 @@ enum { MAX_NESTED_LINKS = 8 };
 #define LOOKUP_CACHED		BIT(9) /* Only do cached lookup */
 #define LOOKUP_PARENT		BIT(10)	/* Looking up final parent in path */
 #define LOOKUP_INSPECT		BIT(11)	/* Caller won't use the file, only look at it */
-/* 4 spare bits for pathwalk */
+#define LOOKUP_UNSEALED		BIT(12)	/* Don't start at F_OFD_SEAL_BENEATH */
+/* 3 spare bits for pathwalk */
 
 /* These tell filesystem methods that we are dealing with the final component... */
 #define LOOKUP_OPEN		BIT(16)	/* ... in open */
