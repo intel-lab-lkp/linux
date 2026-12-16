@@ -20,6 +20,7 @@
 #include "pinconf.h"
 
 #define K230_NPINS 64
+#define K230_MUX_GPIO 0
 
 #define K230_SHIFT_ST		(0)
 #define K230_SHIFT_DS		(1)
@@ -356,6 +357,8 @@ static int k230_pinconf_set_param(struct pinctrl_dev *pctldev, unsigned int pin,
 		else
 			val &= ~K230_PC_SL;
 		break;
+	case PIN_CONFIG_PERSIST_STATE:
+		return -ENOTSUPP;
 	default:
 		return -EINVAL;
 	}
@@ -458,11 +461,52 @@ static int k230_set_mux(struct pinctrl_dev *pctldev, unsigned int selector,
 	return 0;
 }
 
+static bool k230_function_is_gpio(struct pinctrl_dev *pctldev,
+				  unsigned int selector)
+{
+	struct k230_pinctrl *info = pinctrl_dev_get_drvdata(pctldev);
+	const struct k230_pmx_func *func = &info->functions[selector];
+	bool has_pins = false;
+	unsigned int i, j;
+
+	for (i = 0; i < func->ngroups; i++) {
+		const struct k230_pin_group *grp = &info->groups[func->group_idx[i]];
+
+		for (j = 0; j < grp->num_pins; j++) {
+			if (grp->data[j].func != K230_MUX_GPIO)
+				return false;
+			has_pins = true;
+		}
+	}
+
+	return has_pins;
+}
+
+static int k230_gpio_request_enable(struct pinctrl_dev *pctldev,
+				    struct pinctrl_gpio_range *range,
+				    unsigned int pin)
+{
+	struct k230_pinctrl *info = pinctrl_dev_get_drvdata(pctldev);
+	int ret;
+
+	/* Select GPIO and let the GPIO controller drive direction. */
+	ret = regmap_update_bits(info->regmap_base, pin * 4,
+				 K230_PC_SEL | K230_PC_IE | K230_PC_OE,
+				 (K230_MUX_GPIO << K230_SHIFT_SEL) |
+				 K230_PC_IE | K230_PC_OE);
+	if (!ret)
+		k230_pins[pin].drv_data = NULL;
+
+	return ret;
+}
+
 static const struct pinmux_ops k230_pmxops = {
 	.get_functions_count	= k230_get_functions_count,
 	.get_function_name	= k230_get_fname,
 	.get_function_groups	= k230_get_groups,
+	.function_is_gpio	= k230_function_is_gpio,
 	.set_mux		= k230_set_mux,
+	.gpio_request_enable	= k230_gpio_request_enable,
 	.strict			= true,
 };
 
