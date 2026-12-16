@@ -4546,6 +4546,32 @@ static __always_inline int ____dev_forward_skb(struct net_device *dev,
 	return 0;
 }
 
+/**
+ * dev_scrub_upper_xnet - scrub an skb before delivery to an upper device
+ * @upper: destination device
+ * @skb: packet received on the lower device
+ *
+ * Call before changing skb->dev to @upper. If the devices are in
+ * different network namespaces, scrub the skb and clear its priority.
+ * Preserve the packet type and software receive timestamp.
+ */
+static inline void dev_scrub_upper_xnet(const struct net_device *upper,
+					struct sk_buff *skb)
+{
+	ktime_t tstamp;
+	u8 pkt_type;
+
+	if (net_eq(dev_net(upper), dev_net(skb->dev)))
+		return;
+
+	pkt_type = skb->pkt_type;
+	tstamp = skb->tstamp;
+	skb_scrub_packet(skb, true);
+	skb->pkt_type = pkt_type;
+	skb->tstamp = tstamp;
+	skb->priority = 0;
+}
+
 bool dev_nit_active_rcu(const struct net_device *dev);
 static inline bool dev_nit_active(const struct net_device *dev)
 {
