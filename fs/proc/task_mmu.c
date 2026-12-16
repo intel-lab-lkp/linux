@@ -1881,6 +1881,9 @@ static int add_to_pagemap(pagemap_entry_t *pme, struct pagemapread *pm)
 
 static bool __folio_page_mapped_exclusively(struct folio *folio, struct page *page)
 {
+	if (!folio_test_rmappable(folio))
+		return false;
+
 	if (IS_ENABLED(CONFIG_PAGE_MAPCOUNT))
 		return folio_precise_page_mapcount(folio, page) == 1;
 	return !folio_maybe_mapped_shared(folio);

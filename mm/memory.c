@@ -1228,7 +1228,8 @@ copy_present_ptes(struct vm_area_struct *dst_vma, struct vm_area_struct *src_vma
 			rss[MM_ANONPAGES] += nr;
 			VM_WARN_ON_FOLIO(PageAnonExclusive(page), folio);
 		} else {
-			folio_dup_file_rmap_ptes(folio, page, nr, dst_vma);
+			if (folio_test_rmappable(folio))
+				folio_dup_file_rmap_ptes(folio, page, nr, dst_vma);
 			rss[mm_counter_file(folio)] += nr;
 		}
 		__copy_present_ptes(dst_vma, src_vma, dst_pte, src_pte, pte,
@@ -1254,7 +1255,8 @@ copy_present_ptes(struct vm_area_struct *dst_vma, struct vm_area_struct *src_vma
 		rss[MM_ANONPAGES]++;
 		VM_WARN_ON_FOLIO(PageAnonExclusive(page), folio);
 	} else {
-		folio_dup_file_rmap_pte(folio, page, dst_vma);
+		if (folio_test_rmappable(folio))
+			folio_dup_file_rmap_pte(folio, page, dst_vma);
 		rss[mm_counter_file(folio)]++;
 	}
 
@@ -1761,7 +1763,7 @@ static __always_inline void zap_present_folio_ptes(struct mmu_gather *tlb,
 		if (pte_dirty(ptent)) {
 			folio_mark_dirty(folio);
 			if (tlb_can_delay_rmap()) {
-				delay_rmap = true;
+				delay_rmap = folio_test_rmappable(folio);
 				*force_flush = true;
 			}
 		}
@@ -1780,7 +1782,7 @@ static __always_inline void zap_present_folio_ptes(struct mmu_gather *tlb,
 		*any_skipped = zap_install_uffd_wp_if_needed(vma, addr, pte,
 							     nr, details, ptent);
 
-	if (!delay_rmap) {
+	if (!delay_rmap && folio_test_rmappable(folio)) {
 		folio_remove_rmap_ptes(folio, page, nr, vma);
 
 		if (unlikely(folio_mapcount(folio) < 0))
@@ -2548,7 +2550,8 @@ static int insert_page_into_pte_locked(struct vm_area_struct *vma, pte_t *pte,
 			pteval = maybe_mkwrite(pte_mkdirty(pteval), vma);
 		}
 		inc_mm_counter(vma->vm_mm, mm_counter_file(folio));
-		folio_add_file_rmap_pte(folio, page, vma);
+		if (folio_test_rmappable(folio))
+			folio_add_file_rmap_pte(folio, page, vma);
 	}
 	set_pte_at(vma->vm_mm, addr, pte, pteval);
 	return 0;
@@ -4182,7 +4185,7 @@ static vm_fault_t wp_page_copy(struct vm_fault *vmf)
 		BUG_ON(unshare && pte_write(entry));
 		set_pte_at(mm, vmf->address, vmf->pte, entry);
 		update_mmu_cache_range(vmf, vma, vmf->address, vmf->pte, 1);
-		if (old_folio) {
+		if (old_folio && folio_test_rmappable(old_folio)) {
 			/*
 			 * Only after switching the pte to the new page may
 			 * we remove the mapcount here. Otherwise another
@@ -5812,6 +5815,13 @@ vm_fault_t do_set_pmd(struct vm_fault *vmf, struct folio *folio, struct page *pa
 		return VM_FAULT_SIGBUS;
 
 	/*
+	 * Driver faults can return compound pages without rmap support.
+	 * Keep such pages PTE-mapped.
+	 */
+	if (!folio_test_rmappable(folio))
+		return ret;
+
+	/*
 	 * Just backoff if any subpage of a THP is corrupted otherwise
 	 * the corrupted page may mapped by PMD silently to escape the
 	 * check.  This kind of THP just can be PTE mapped.  Access to
@@ -5932,7 +5942,7 @@ void set_pte_range(struct vm_fault *vmf, struct folio *folio,
 			flush_tlb_page(vma, addr);
 		folio_add_new_anon_rmap(folio, vma, addr, RMAP_EXCLUSIVE);
 		folio_add_lru_vma(folio, vma);
-	} else {
+	} else if (folio_test_rmappable(folio)) {
 		folio_add_file_rmap_ptes(folio, page, nr, vma);
 	}
 	set_ptes(vma->vm_mm, addr, vmf->pte, entry, nr);

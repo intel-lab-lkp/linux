@@ -398,7 +398,8 @@ static int mlock_pte_range(pmd_t *pmd, unsigned long addr,
 		if (!pte_present(ptent))
 			continue;
 		folio = vm_normal_folio(vma, addr, ptent);
-		if (!folio || folio_is_zone_device(folio))
+		if (!folio || folio_is_zone_device(folio) ||
+		    !folio_test_rmappable(folio))
 			continue;
 
 		step = folio_mlock_step(folio, pte, addr, end);

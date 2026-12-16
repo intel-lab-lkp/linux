@@ -2129,6 +2129,9 @@ static inline int folio_large_mapcount(const struct folio *folio)
  * For ordindary folios, each user page table entry (PTE/PMD/PUD/...) counts
  * exactly once.
  *
+ * For non-rmappable folios other than hugetlb folios, user mappings are not
+ * tracked.
+ *
  * For hugetlb folios, each abstracted "hugetlb" user page table entry that
  * references the entire folio counts exactly once, even when such special
  * page table entries are comprised of multiple ordinary page table entries.
@@ -2136,7 +2139,7 @@ static inline int folio_large_mapcount(const struct folio *folio)
  * Will report 0 for pages which cannot be mapped into userspace, such as
  * slab, page tables and similar.
  *
- * Return: The number of times this folio is mapped.
+ * Return: The number of tracked user mappings of this folio.
  */
 static inline int folio_mapcount(const struct folio *folio)
 {
@@ -2155,7 +2158,11 @@ static inline int folio_mapcount(const struct folio *folio)
  * folio_mapped - Is this folio mapped into userspace?
  * @folio: The folio.
  *
- * Return: True if any page in this folio is referenced by user page tables.
+ * User mappings of non-rmappable folios other than hugetlb folios are not
+ * tracked and this function returns false for them.
+ *
+ * Return: True if any page in this folio has a tracked mapping in user page
+ * tables.
  */
 static inline bool folio_mapped(const struct folio *folio)
 {
@@ -3314,9 +3321,13 @@ static inline int folio_expected_unmapped_ref_count(const struct folio *folio)
  * @folio: the folio
  *
  * Calculate the expected folio refcount, taking references from the pagecache,
- * swapcache, private data (folio->private != NULL) and page table mappings into
- * account. Useful in combination with folio_ref_count() to detect unexpected
- * references (e.g., GUP or other temporary references).
+ * swapcache, private data (folio->private != NULL) and rmap-tracked page table
+ * mappings into account. Useful in combination with folio_ref_count() to detect
+ * unexpected references (e.g., GUP or other temporary references).
+ *
+ * Page table mappings of non-rmappable folios (other than hugetlb) still hold
+ * folio references without incrementing mapcount, so they are not accounted
+ * for in the returned count.
  *
  * Does currently not consider references from the LRU cache. If the folio
  * was isolated from the LRU (which is the case during migration or split),
@@ -3345,7 +3356,7 @@ static inline int folio_expected_unmapped_ref_count(const struct folio *folio)
  */
 static inline int folio_expected_ref_count(const struct folio *folio)
 {
-	/* One reference per page table mapping. */
+	/* One reference per rmap-tracked page table mapping. */
 	return folio_expected_unmapped_ref_count(folio) + folio_mapcount(folio);
 }
 
