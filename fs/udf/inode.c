@@ -61,7 +61,7 @@ static void udf_prealloc_extents(struct inode *, int, int,
 				 struct kernel_long_ad *, int *);
 static void udf_merge_extents(struct inode *, struct kernel_long_ad *, int *);
 static int udf_update_extents(struct inode *, struct kernel_long_ad *, int,
-			      int, struct extent_position *);
+			      int, struct extent_position *, bool *);
 static int udf_get_block_wb(struct inode *inode, sector_t block,
 			    struct buffer_head *bh_result, int create);
 
@@ -750,6 +750,8 @@ static int inode_getblk(struct inode *inode, struct udf_map_rq *map)
 	udf_pblk_t goal = 0, pgoal = 0;
 	int lastblock = 0;
 	bool isBeyondEOF = false;
+	bool newblock_allocated = false;
+	bool changed = false;
 	int ret = 0;
 
 	prev_epos.offset = udf_file_entry_alloc_offset(inode);
@@ -916,6 +918,7 @@ static int inode_getblk(struct inode *inode, struct udf_map_rq *map)
 				goal, &ret);
 		if (!newblocknum)
 			goto out_free;
+		newblock_allocated = true;
 		if (isBeyondEOF)
 			iinfo->i_lenExtents += inode->i_sb->s_blocksize;
 	}
@@ -935,9 +938,22 @@ static int inode_getblk(struct inode *inode, struct udf_map_rq *map)
 	/* write back the new extents, inserting new extents if the new number
 	 * of extents is greater than the old number, and deleting extents if
 	 * the new number of extents is less than the old number */
-	ret = udf_update_extents(inode, laarr, startnum, endnum, &prev_epos);
-	if (ret < 0)
+	ret = udf_update_extents(inode, laarr, startnum, endnum, &prev_epos,
+				 &changed);
+	if (ret < 0) {
+		if (newblock_allocated && !changed) {
+			struct kernel_lb_addr newblock = {
+				.logicalBlockNum = newblocknum,
+				.partitionReferenceNum =
+					iinfo->i_location.partitionReferenceNum,
+			};
+
+			udf_free_blocks(inode->i_sb, inode, &newblock, 0, 1);
+			if (isBeyondEOF)
+				iinfo->i_lenExtents -= inode->i_sb->s_blocksize;
+		}
 		goto out_free;
+	}
 
 	map->pblk = udf_get_pblock(inode->i_sb, newblocknum,
 				iinfo->i_location.partitionReferenceNum, 0);
@@ -1205,7 +1221,7 @@ static void udf_merge_extents(struct inode *inode, struct kernel_long_ad *laarr,
 
 static int udf_update_extents(struct inode *inode, struct kernel_long_ad *laarr,
 			      int startnum, int endnum,
-			      struct extent_position *epos)
+			      struct extent_position *epos, bool *changed)
 {
 	int start = 0, i;
 	struct kernel_lb_addr tmploc;
@@ -1216,6 +1232,7 @@ static int udf_update_extents(struct inode *inode, struct kernel_long_ad *laarr,
 	if (startnum > endnum) {
 		for (i = 0; i < (startnum - endnum); i++)
 			udf_delete_aext(inode, *epos, NULL);
+		*changed = true;
 	} else if (startnum < endnum) {
 		for (i = 0; i < (endnum - startnum); i++) {
 			err = udf_insert_aext(inode, *epos,
@@ -1228,6 +1245,7 @@ static int udf_update_extents(struct inode *inode, struct kernel_long_ad *laarr,
 			 */
 			if (err < 0)
 				return err;
+			*changed = true;
 			err = udf_next_aext(inode, epos, &laarr[i].extLocation,
 				      &laarr[i].extLength, &tmpetype, 1);
 			if (err < 0)
@@ -1243,6 +1261,7 @@ static int udf_update_extents(struct inode *inode, struct kernel_long_ad *laarr,
 
 		udf_write_aext(inode, epos, &laarr[i].extLocation,
 			       laarr[i].extLength, 1);
+		*changed = true;
 	}
 	return 0;
 }
