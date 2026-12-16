@@ -1627,7 +1627,7 @@ static void __iommu_dma_free(struct device *dev, size_t size, void *cpu_addr)
 	if (pages)
 		__iommu_dma_free_pages(pages, count);
 	if (page)
-		dma_free_contiguous(dev, page, alloc_size);
+		dma_free_contiguous(dev, page, alloc_size, 0);
 }
 
 void iommu_dma_free(struct device *dev, size_t size, void *cpu_addr,
@@ -1646,7 +1646,7 @@ static void *iommu_dma_alloc_pages(struct device *dev, size_t size,
 	struct page *page = NULL;
 	void *cpu_addr;
 
-	page = dma_alloc_contiguous(dev, alloc_size, gfp);
+	page = dma_alloc_contiguous(dev, alloc_size, gfp, 0, NULL);
 	if (!page) {
 		cpu_addr = alloc_pages_exact_nid(node, alloc_size, gfp);
 		if (!cpu_addr)
@@ -1672,7 +1672,7 @@ static void *iommu_dma_alloc_pages(struct device *dev, size_t size,
 	memset(cpu_addr, 0, alloc_size);
 	return cpu_addr;
 out_free_pages:
-	dma_free_contiguous(dev, page, alloc_size);
+	dma_free_contiguous(dev, page, alloc_size, 0);
 	return NULL;
 }
 

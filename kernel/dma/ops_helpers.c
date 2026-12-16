@@ -66,7 +66,7 @@ struct page *dma_common_alloc_pages(struct device *dev, size_t size,
 	struct page *page;
 	phys_addr_t phys;
 
-	page = dma_alloc_contiguous(dev, size, gfp);
+	page = dma_alloc_contiguous(dev, size, gfp, 0, NULL);
 	if (!page) {
 		void *va = alloc_pages_exact_nid(dev_to_node(dev), size, gfp);
 
@@ -83,7 +83,7 @@ struct page *dma_common_alloc_pages(struct device *dev, size_t size,
 		*dma_handle = ops->map_phys(dev, phys, size, dir,
 					    DMA_ATTR_SKIP_CPU_SYNC);
 	if (*dma_handle == DMA_MAPPING_ERROR) {
-		dma_free_contiguous(dev, page, size);
+		dma_free_contiguous(dev, page, size, 0);
 		return NULL;
 	}
 
@@ -102,5 +102,5 @@ void dma_common_free_pages(struct device *dev, size_t size, struct page *page,
 	else if (ops->unmap_phys)
 		ops->unmap_phys(dev, dma_handle, size, dir,
 				DMA_ATTR_SKIP_CPU_SYNC);
-	dma_free_contiguous(dev, page, size);
+	dma_free_contiguous(dev, page, size, 0);
 }
