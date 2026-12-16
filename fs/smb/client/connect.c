@@ -1194,7 +1194,7 @@ is_smb_response(struct TCP_Server_Info *server, unsigned char type)
 			spin_lock(&server->mid_queue_lock);
 			list_for_each_entry_safe(mid, nmid, &server->pending_mid_q, qhead) {
 				smb_get_mid(mid);
-				list_move(&mid->qhead, &dispose_list);
+				list_move_tail(&mid->qhead, &dispose_list);
 				mid->deleted_from_q = true;
 			}
 			spin_unlock(&server->mid_queue_lock);
@@ -1222,10 +1222,28 @@ is_smb_response(struct TCP_Server_Info *server, unsigned char type)
 			 * callback. Use MID_RC state which indicates that the
 			 * return code should be read from mid_rc member.
 			 */
+			/*
+			 * Set the state of all mids before the callbacks,
+			 * like cifs_abort_connection(), so the callback of
+			 * the last mid of a compound doesn't wake up the
+			 * request while an earlier one isn't completed yet.
+			 * Under mid_lock, compound_send_recv() may still be
+			 * setting up the mids, if the server is exiting, see
+			 * __compound_send_recv().
+			 */
+			list_for_each_entry(mid, &dispose_list, qhead) {
+				spin_lock(&mid->mid_lock);
+				mid->mid_rc = mid_rc;
+				/*
+				 * A waiter woken by an unrelated wakeup must
+				 * see mid_rc with MID_RC, pairs with the
+				 * smp_load_acquire() in cifs_sync_mid_result().
+				 */
+				smp_store_release(&mid->mid_state, MID_RC);
+				spin_unlock(&mid->mid_lock);
+			}
 			list_for_each_entry_safe(mid, nmid, &dispose_list, qhead) {
 				list_del_init(&mid->qhead);
-				mid->mid_rc = mid_rc;
-				mid->mid_state = MID_RC;
 				mid_execute_callback(server, mid);
 				release_mid(server, mid);
 			}

@@ -2106,7 +2106,17 @@ require use of the stronger protocol */
  *				->oplock_break_cancelled
  * smbdirect_mr->mutex		RDMA memory region management	(SMBDirect only)
  * mid_q_entry->mid_lock	mid_q_entry->callback           alloc_mid
- *								smb2_mid_entry_alloc
+ *				(taken and cleared by		smb2_mid_entry_alloc
+ *				mid_execute_callback())
+ *				->mid_state MID_REQUEST_ALLOCATED to
+ *				MID_REQUEST_SUBMITTED in __compound_send_recv(),
+ *				->mid_rc and MID_RC in is_smb_response()
+ *				->wait_cancelled (read without a lock by
+ *				__release_mid())
+ *				(the other ->mid_state changes are done by
+ *				the current owner of the mid, the dequeuer
+ *				under mid_queue_lock or the callback, the
+ *				waiters read it without a lock)
  *				(Any fields of mid_q_entry that will need protection)
  ****************************************************************************/
 

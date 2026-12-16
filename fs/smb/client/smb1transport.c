@@ -94,6 +94,15 @@ static int allocate_mid(struct cifs_ses *ses, struct smb_hdr *in_buf,
 	}
 	spin_unlock(&ses->ses_lock);
 
+	/*
+	 * Like smb2_get_mid_entry(), clean_demultiplex_info() sets
+	 * CifsExiting before it takes cifs_server_lock(), which we hold,
+	 * and then dequeues the pending mids without it, a mid queued
+	 * afterwards would never be completed.
+	 */
+	if (READ_ONCE(ses->server->tcpStatus) == CifsExiting)
+		return -ENOENT;
+
 	*ppmidQ = alloc_mid(in_buf, ses->server);
 	if (*ppmidQ == NULL)
 		return -ENOMEM;
