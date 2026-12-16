@@ -486,6 +486,14 @@ int iio_dma_buffer_enable(struct iio_buffer *buffer, struct iio_dev *indio_dev)
 
 	guard(mutex)(&queue->lock);
 	queue->active = true;
+
+	/*
+	 * The DMA controller always (re-)starts writing into the first
+	 * block, so make sure fileio starts reading from there as well,
+	 * even if it was left pointing elsewhere by a previous session.
+	 */
+	queue->fileio.next_dequeue = 0;
+
 	list_for_each_entry_safe(block, _block, &queue->incoming, head) {
 		list_del(&block->head);
 		iio_dma_buffer_submit_block(queue, block);
