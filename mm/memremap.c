@@ -509,6 +509,7 @@ void zone_device_folio_init(struct folio *folio, struct dev_pagemap *pgmap,
 		 * including page head.
 		 */
 		new_page->flags.f &= ~0xffUL;	/* Clear possible order, page head */
+		__SetPageFolio(new_page);
 
 #ifdef NR_PAGES_IN_LARGE_FOLIO
 		/*
