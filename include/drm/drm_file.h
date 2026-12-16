@@ -215,17 +215,6 @@ struct drm_file {
 	bool plane_color_pipeline;
 
 	/**
-	 * @was_master:
-	 *
-	 * This client has or had, master capability. Protected by struct
-	 * &drm_device.master_mutex.
-	 *
-	 * This is used to ensure that CAP_SYS_ADMIN is not enforced, if the
-	 * client is or was master in the past.
-	 */
-	bool was_master;
-
-	/**
 	 * @is_master:
 	 *
 	 * This client is the creator of @master. Protected by struct
@@ -275,6 +264,17 @@ struct drm_file {
 
 	/** @master_lookup_lock: Serializes @master. */
 	spinlock_t master_lookup_lock;
+
+	/**
+	 * @master_pid:
+	 *
+	 * Process that first acquired master capability on this file, or
+	 * NULL. Protected by struct &drm_device.master_mutex.
+	 *
+	 * This is to allow the same process to drop or re-acquire master
+	 * capability even without CAP_SYS_ADMIN.
+	 */
+	struct pid *master_pid;
 
 	/**
 	 * @pid: Process that is using this file.

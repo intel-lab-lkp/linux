@@ -271,6 +271,7 @@ void drm_file_free(struct drm_file *file)
 	WARN_ON(!list_empty(&file->event_list));
 
 	put_pid(rcu_access_pointer(file->pid));
+	put_pid(file->master_pid);
 
 	mutex_destroy(&file->client_name_lock);
 	kfree(file->client_name);
@@ -453,14 +454,6 @@ void drm_file_update_pid(struct drm_file *filp)
 {
 	struct drm_device *dev;
 	struct pid *pid, *old;
-
-	/*
-	 * Master nodes need to keep the original ownership in order for
-	 * drm_master_check_perm to keep working correctly. (See comment in
-	 * drm_auth.c.)
-	 */
-	if (filp->was_master)
-		return;
 
 	pid = task_tgid(current);
 

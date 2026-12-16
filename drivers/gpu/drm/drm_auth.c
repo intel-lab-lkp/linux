@@ -156,7 +156,8 @@ static void drm_set_master(struct drm_device *dev, struct drm_file *fpriv,
 	if (dev->driver->master_set)
 		dev->driver->master_set(dev, fpriv, new_master);
 
-	fpriv->was_master = true;
+	if (!fpriv->master_pid)
+		fpriv->master_pid = get_pid(task_tgid(current));
 }
 
 static int drm_new_set_master(struct drm_device *dev, struct drm_file *fpriv)
@@ -232,8 +233,7 @@ static int drm_new_set_master(struct drm_device *dev, struct drm_file *fpriv)
 static int
 drm_master_check_perm(struct drm_device *dev, struct drm_file *file_priv)
 {
-	if (file_priv->was_master &&
-	    rcu_access_pointer(file_priv->pid) == task_tgid(current))
+	if (file_priv->master_pid == task_tgid(current))
 		return 0;
 
 	if (!capable(CAP_SYS_ADMIN))
