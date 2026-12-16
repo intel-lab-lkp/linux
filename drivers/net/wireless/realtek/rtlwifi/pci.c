@@ -1164,21 +1164,23 @@ static int _rtl_pci_init_tx_ring(struct ieee80211_hw *hw,
 	u32 nextdescaddress;
 	int i;
 
+	rtlpci->tx_ring[prio].entries = entries;
+
 	/* alloc tx buffer desc for new trx flow*/
 	if (rtlpriv->use_new_trx_flow) {
 		buffer_desc =
 		   dma_alloc_coherent(&rtlpci->pdev->dev,
 				      sizeof(*buffer_desc) * entries,
 				      &buffer_desc_dma, GFP_KERNEL);
+		rtlpci->tx_ring[prio].buffer_desc = buffer_desc;
+		if (buffer_desc)
+			rtlpci->tx_ring[prio].buffer_desc_dma = buffer_desc_dma;
 
 		if (!buffer_desc || (unsigned long)buffer_desc & 0xFF) {
 			pr_err("Cannot allocate TX ring (prio = %d)\n",
 			       prio);
 			return -ENOMEM;
 		}
-
-		rtlpci->tx_ring[prio].buffer_desc = buffer_desc;
-		rtlpci->tx_ring[prio].buffer_desc_dma = buffer_desc_dma;
 
 		rtlpci->tx_ring[prio].cur_tx_rp = 0;
 		rtlpci->tx_ring[prio].cur_tx_wp = 0;
@@ -1187,17 +1189,16 @@ static int _rtl_pci_init_tx_ring(struct ieee80211_hw *hw,
 	/* alloc dma for this ring */
 	desc = dma_alloc_coherent(&rtlpci->pdev->dev, sizeof(*desc) * entries,
 				  &desc_dma, GFP_KERNEL);
+	rtlpci->tx_ring[prio].desc = desc;
+	if (desc)
+		rtlpci->tx_ring[prio].dma = desc_dma;
 
 	if (!desc || (unsigned long)desc & 0xFF) {
 		pr_err("Cannot allocate TX ring (prio = %d)\n", prio);
 		return -ENOMEM;
 	}
 
-	rtlpci->tx_ring[prio].desc = desc;
-	rtlpci->tx_ring[prio].dma = desc_dma;
-
 	rtlpci->tx_ring[prio].idx = 0;
-	rtlpci->tx_ring[prio].entries = entries;
 	skb_queue_head_init(&rtlpci->tx_ring[prio].queue);
 
 	rtl_dbg(rtlpriv, COMP_INIT, DBG_LOUD, "queue:%d, ring_addr:%p\n",
@@ -1304,11 +1305,13 @@ static void _rtl_pci_free_tx_ring(struct ieee80211_hw *hw,
 	}
 
 	/* free dma of this ring */
-	dma_free_coherent(&rtlpci->pdev->dev,
-			  sizeof(*ring->desc) * ring->entries, ring->desc,
-			  ring->dma);
-	ring->desc = NULL;
-	if (rtlpriv->use_new_trx_flow) {
+	if (ring->desc) {
+		dma_free_coherent(&rtlpci->pdev->dev,
+				  sizeof(*ring->desc) * ring->entries,
+				  ring->desc, ring->dma);
+		ring->desc = NULL;
+	}
+	if (rtlpriv->use_new_trx_flow && ring->buffer_desc) {
 		dma_free_coherent(&rtlpci->pdev->dev,
 				  sizeof(*ring->buffer_desc) * ring->entries,
 				  ring->buffer_desc, ring->buffer_desc_dma);
@@ -1331,17 +1334,20 @@ static void _rtl_pci_free_rx_ring(struct ieee80211_hw *hw, int rxring_idx)
 		dma_unmap_single(&rtlpci->pdev->dev, *((dma_addr_t *)skb->cb),
 				 rtlpci->rxbuffersize, DMA_FROM_DEVICE);
 		kfree_skb(skb);
+		rtlpci->rx_ring[rxring_idx].rx_buf[i] = NULL;
 	}
 
 	/* free dma of this ring */
-	if (rtlpriv->use_new_trx_flow) {
+	if (rtlpriv->use_new_trx_flow &&
+	    rtlpci->rx_ring[rxring_idx].buffer_desc) {
 		dma_free_coherent(&rtlpci->pdev->dev,
 				  sizeof(*rtlpci->rx_ring[rxring_idx].buffer_desc) *
 				  rtlpci->rxringcount,
 				  rtlpci->rx_ring[rxring_idx].buffer_desc,
 				  rtlpci->rx_ring[rxring_idx].dma);
 		rtlpci->rx_ring[rxring_idx].buffer_desc = NULL;
-	} else {
+	} else if (!rtlpriv->use_new_trx_flow &&
+		   rtlpci->rx_ring[rxring_idx].desc) {
 		dma_free_coherent(&rtlpci->pdev->dev,
 				  sizeof(*rtlpci->rx_ring[rxring_idx].desc) *
 				  rtlpci->rxringcount,
@@ -1349,41 +1355,6 @@ static void _rtl_pci_free_rx_ring(struct ieee80211_hw *hw, int rxring_idx)
 				  rtlpci->rx_ring[rxring_idx].dma);
 		rtlpci->rx_ring[rxring_idx].desc = NULL;
 	}
-}
-
-static int _rtl_pci_init_trx_ring(struct ieee80211_hw *hw)
-{
-	struct rtl_pci *rtlpci = rtl_pcidev(rtl_pcipriv(hw));
-	int ret;
-	int i, rxring_idx;
-
-	/* rxring_idx 0:RX_MPDU_QUEUE
-	 * rxring_idx 1:RX_CMD_QUEUE
-	 */
-	for (rxring_idx = 0; rxring_idx < RTL_PCI_MAX_RX_QUEUE; rxring_idx++) {
-		ret = _rtl_pci_init_rx_ring(hw, rxring_idx);
-		if (ret)
-			return ret;
-	}
-
-	for (i = 0; i < RTL_PCI_MAX_TX_QUEUE_COUNT; i++) {
-		ret = _rtl_pci_init_tx_ring(hw, i, rtlpci->txringcount[i]);
-		if (ret)
-			goto err_free_rings;
-	}
-
-	return 0;
-
-err_free_rings:
-	for (rxring_idx = 0; rxring_idx < RTL_PCI_MAX_RX_QUEUE; rxring_idx++)
-		_rtl_pci_free_rx_ring(hw, rxring_idx);
-
-	for (i = 0; i < RTL_PCI_MAX_TX_QUEUE_COUNT; i++)
-		if (rtlpci->tx_ring[i].desc ||
-		    rtlpci->tx_ring[i].buffer_desc)
-			_rtl_pci_free_tx_ring(hw, i);
-
-	return 1;
 }
 
 static int _rtl_pci_deinit_trx_ring(struct ieee80211_hw *hw)
@@ -1399,6 +1370,35 @@ static int _rtl_pci_deinit_trx_ring(struct ieee80211_hw *hw)
 		_rtl_pci_free_tx_ring(hw, i);
 
 	return 0;
+}
+
+static int _rtl_pci_init_trx_ring(struct ieee80211_hw *hw)
+{
+	struct rtl_pci *rtlpci = rtl_pcidev(rtl_pcipriv(hw));
+	int ret;
+	int i, rxring_idx;
+
+	/* rxring_idx 0:RX_MPDU_QUEUE
+	 * rxring_idx 1:RX_CMD_QUEUE
+	 */
+	for (rxring_idx = 0; rxring_idx < RTL_PCI_MAX_RX_QUEUE; rxring_idx++) {
+		ret = _rtl_pci_init_rx_ring(hw, rxring_idx);
+		if (ret)
+			goto err_free_rings;
+	}
+
+	for (i = 0; i < RTL_PCI_MAX_TX_QUEUE_COUNT; i++) {
+		ret = _rtl_pci_init_tx_ring(hw, i, rtlpci->txringcount[i]);
+		if (ret)
+			goto err_free_rings;
+	}
+
+	return 0;
+
+err_free_rings:
+	_rtl_pci_deinit_trx_ring(hw);
+
+	return ret;
 }
 
 int rtl_pci_reset_trx_ring(struct ieee80211_hw *hw)
