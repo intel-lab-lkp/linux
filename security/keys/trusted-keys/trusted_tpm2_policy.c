@@ -21,12 +21,25 @@ int tpm2_key_policy_code(void *context, size_t hdrlen, unsigned char tag,
 {
 	struct tpm2_key_context *ctx = context;
 	struct tpm2_policy *policy;
+	u32 code;
+	int ret;
+
+	ret = tpm2_key_der_u32(value, vlen, &code);
+	if (ret)
+		return ret;
 
 	policy = ctx->policy;
-	if (policy->count >= ARRAY_SIZE(policy->cmds))
+	if (!policy) {
+		policy = kzalloc_obj(*policy);
+		if (!policy)
+			return -ENOMEM;
+		ctx->policy = policy;
+	} else if (policy->count >= ARRAY_SIZE(policy->cmds)) {
 		return -E2BIG;
+	}
 
-	return tpm2_key_der_u32(value, vlen, &policy->cmds[policy->count].code);
+	policy->cmds[policy->count].code = code;
+	return 0;
 }
 
 int tpm2_key_policy_params(void *context, size_t hdrlen, unsigned char tag,
@@ -38,7 +51,7 @@ int tpm2_key_policy_params(void *context, size_t hdrlen, unsigned char tag,
 
 	policy = ctx->policy;
 	/* The preceding commandCode action caps the number of entries. */
-	if (vlen > MAX_BLOB_SIZE)
+	if (vlen > TPM_MAX_BLOB_SIZE)
 		return -E2BIG;
 	cmd = &policy->cmds[policy->count];
 	cmd->params = value;

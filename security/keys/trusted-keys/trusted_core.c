@@ -2,6 +2,7 @@
 /*
  * Copyright (C) 2010 IBM Corporation
  * Copyright (c) 2019-2021, Linaro Limited
+ * Copyright (C) 2026 Opinsys Oy
  *
  * See Documentation/security/keys/trusted-encrypted.rst
  */
@@ -66,31 +67,37 @@ DEFINE_STATIC_CALL_NULL(trusted_key_get_random,
 			*trusted_key_sources[0].ops->get_random);
 static void (*trusted_key_exit)(void);
 static unsigned char migratable __ro_after_init;
+static unsigned int max_blob_size __ro_after_init;
 
 enum {
-	Opt_err,
-	Opt_new, Opt_load, Opt_update,
+	OPT_ERR,
+	OPT_NEW,
+	OPT_LOAD,
+	OPT_UPDATE,
 };
 
 static const match_table_t key_tokens = {
-	{Opt_new, "new"},
-	{Opt_load, "load"},
-	{Opt_update, "update"},
-	{Opt_err, NULL}
+	{ OPT_NEW, "new" },
+	{ OPT_LOAD, "load" },
+	{ OPT_UPDATE, "update" },
+	{ OPT_ERR, NULL },
 };
 
 /*
- * datablob_parse - parse the keyctl data and fill in the
- *                  payload structure
+ * datablob_parse - parse the keyctl data and allocate the payload
  *
- * On success returns 0, otherwise -EINVAL.
+ * Size the payload for a loaded blob. Return the command on success,
+ * otherwise a negative errno.
  */
-static int datablob_parse(char **datablob, struct trusted_key_payload *p)
+static int datablob_parse(char **datablob, struct key *key,
+			  const struct trusted_key_payload *old,
+			  struct trusted_key_payload **payload)
 {
 	substring_t args[MAX_OPT_ARGS];
-	long keylen;
-	int ret = -EINVAL;
-	int key_cmd;
+	struct trusted_key_payload *p __free(kfree_sensitive) = NULL;
+	unsigned int key_len = 0, blob_len = 0;
+	unsigned int blob_size;
+	int key_cmd, ret;
 	char *c;
 
 	/* main command */
@@ -98,133 +105,107 @@ static int datablob_parse(char **datablob, struct trusted_key_payload *p)
 	if (!c)
 		return -EINVAL;
 	key_cmd = match_token(c, key_tokens, args);
+	if (old && key_cmd != OPT_UPDATE)
+		return -EINVAL;
+
 	switch (key_cmd) {
-	case Opt_new:
+	case OPT_NEW:
 		/* first argument is key size */
 		c = strsep(datablob, " \t");
-		if (!c)
+		if (!c || kstrtouint(c, 10, &key_len) ||
+		    key_len < MIN_KEY_SIZE || key_len > MAX_KEY_SIZE)
 			return -EINVAL;
-		ret = kstrtol(c, 10, &keylen);
-		if (ret < 0 || keylen < MIN_KEY_SIZE || keylen > MAX_KEY_SIZE)
-			return -EINVAL;
-		p->key_len = keylen;
-		ret = Opt_new;
 		break;
-	case Opt_load:
+	case OPT_LOAD:
 		/* first argument is sealed blob */
 		c = strsep(datablob, " \t");
 		if (!c)
 			return -EINVAL;
-		p->blob_len = strlen(c) / 2;
-		if (p->blob_len > MAX_BLOB_SIZE)
+		blob_len = strlen(c) / 2;
+		if (blob_len > max_blob_size)
 			return -EINVAL;
-		ret = hex2bin(p->blob, c, p->blob_len);
-		if (ret < 0)
+		break;
+	case OPT_UPDATE:
+		if (!old)
 			return -EINVAL;
-		ret = Opt_load;
 		break;
-	case Opt_update:
-		ret = Opt_update;
-		break;
-	case Opt_err:
+	default:
 		return -EINVAL;
 	}
-	return ret;
-}
 
-static struct trusted_key_payload *trusted_payload_alloc(struct key *key)
-{
-	struct trusted_key_payload *p = NULL;
-	int ret;
-
-	ret = key_payload_reserve(key, sizeof(*p));
-	if (ret < 0)
-		goto err;
-	p = kzalloc_obj(*p);
+	blob_size = old ? old->blob_size : max(blob_len, MAX_BLOB_SIZE);
+	if (!old) {
+		ret = key_payload_reserve(key, struct_size(p, blob, blob_size));
+		if (ret)
+			return ret;
+	}
+	p = kzalloc_flex(*p, blob, blob_size);
 	if (!p)
-		goto err;
+		return -ENOMEM;
 
-	p->migratable = migratable;
-err:
-	return p;
+	p->blob_size = blob_size;
+	p->migratable = old ? old->migratable : migratable;
+	p->key_len = old ? old->key_len : key_len;
+	p->blob_len = blob_len;
+	if (old)
+		memcpy(p->key, old->key, old->key_len);
+	else if (key_cmd == OPT_LOAD && hex2bin(p->blob, c, blob_len))
+		return -EINVAL;
+
+	*payload = no_free_ptr(p);
+	return key_cmd;
 }
 
-/*
- * trusted_instantiate - create a new trusted key
- *
- * Unseal an existing trusted blob or, for a new key, get a
- * random key, then seal and create a trusted key-type key,
- * adding it to the specified keyring.
- *
- * On success, return 0. Otherwise return errno.
- */
-static int trusted_instantiate(struct key *key,
-			       struct key_preparsed_payload *prep)
+static int trusted_set_payload(struct key *key, struct key_preparsed_payload *prep,
+			       const struct trusted_key_payload *old)
 {
-	struct trusted_key_payload *payload = NULL;
+	struct trusted_key_payload *payload __free(kfree_sensitive) = NULL;
 	size_t datalen = prep->datalen;
-	char *datablob, *orig_datablob;
-	int ret = 0;
-	int key_cmd;
-	size_t key_len;
+	int key_cmd, ret;
 
 	if (datalen == 0 || datalen > 32767 || !prep->data)
 		return -EINVAL;
 
-	orig_datablob = datablob = kmalloc(datalen + 1, GFP_KERNEL);
-	if (!datablob)
+	char *data __free(kfree_sensitive) = kmemdup_nul(prep->data, datalen, GFP_KERNEL);
+	char *datablob = data;
+
+	if (!data)
 		return -ENOMEM;
-	memcpy(datablob, prep->data, datalen);
-	datablob[datalen] = '\0';
-
-	payload = trusted_payload_alloc(key);
-	if (!payload) {
-		ret = -ENOMEM;
-		goto out;
-	}
-
-	key_cmd = datablob_parse(&datablob, payload);
-	if (key_cmd < 0) {
-		ret = key_cmd;
-		goto out;
-	}
+	key_cmd = datablob_parse(&datablob, key, old, &payload);
+	if (key_cmd < 0)
+		return key_cmd;
 
 	dump_payload(payload);
 
-	switch (key_cmd) {
-	case Opt_load:
+	if (key_cmd == OPT_NEW) {
+		ret = static_call(trusted_key_get_random)(payload->key, payload->key_len);
+		if (ret < 0)
+			return ret;
+		if (ret != payload->key_len) {
+			pr_info("key_create failed (%d)\n", ret);
+			return -EIO;
+		}
+	}
+
+	if (key_cmd == OPT_LOAD) {
 		ret = static_call(trusted_key_unseal)(payload, datablob);
 		dump_payload(payload);
 		if (ret < 0)
 			pr_info("key_unseal failed (%d)\n", ret);
-		break;
-	case Opt_new:
-		key_len = payload->key_len;
-		ret = static_call(trusted_key_get_random)(payload->key,
-							  key_len);
-		if (ret < 0)
-			goto out;
-
-		if (ret != key_len) {
-			pr_info("key_create failed (%d)\n", ret);
-			ret = -EIO;
-			goto out;
-		}
-
+	} else {
 		ret = static_call(trusted_key_seal)(payload, datablob);
 		if (ret < 0)
 			pr_info("key_seal failed (%d)\n", ret);
-		break;
-	default:
-		ret = -EINVAL;
 	}
-out:
-	kfree_sensitive(orig_datablob);
-	if (!ret)
-		rcu_assign_keypointer(key, payload);
-	else
-		kfree_sensitive(payload);
-	return ret;
+	if (ret)
+		return ret;
+	rcu_assign_keypointer(key, no_free_ptr(payload));
+	return 0;
+}
+
+static int trusted_instantiate(struct key *key, struct key_preparsed_payload *prep)
+{
+	return trusted_set_payload(key, prep, NULL);
 }
 
 static void trusted_rcu_free(struct rcu_head *rcu)
@@ -241,10 +222,7 @@ static void trusted_rcu_free(struct rcu_head *rcu)
 static int trusted_update(struct key *key, struct key_preparsed_payload *prep)
 {
 	struct trusted_key_payload *p;
-	struct trusted_key_payload *new_p;
-	size_t datalen = prep->datalen;
-	char *datablob, *orig_datablob;
-	int ret = 0;
+	int ret;
 
 	if (key_is_negative(key))
 		return -ENOKEY;
@@ -253,46 +231,11 @@ static int trusted_update(struct key *key, struct key_preparsed_payload *prep)
 		return -EOPNOTSUPP;
 	if (!p->migratable)
 		return -EPERM;
-	if (datalen == 0 || datalen > 32767 || !prep->data)
-		return -EINVAL;
 
-	orig_datablob = datablob = kmalloc(datalen + 1, GFP_KERNEL);
-	if (!datablob)
-		return -ENOMEM;
-
-	new_p = trusted_payload_alloc(key);
-	if (!new_p) {
-		ret = -ENOMEM;
-		goto out;
-	}
-
-	memcpy(datablob, prep->data, datalen);
-	datablob[datalen] = '\0';
-	ret = datablob_parse(&datablob, new_p);
-	if (ret != Opt_update) {
-		ret = -EINVAL;
-		kfree_sensitive(new_p);
-		goto out;
-	}
-
-	/* copy old key values, and reseal with new pcrs */
-	new_p->migratable = p->migratable;
-	new_p->key_len = p->key_len;
-	memcpy(new_p->key, p->key, p->key_len);
 	dump_payload(p);
-	dump_payload(new_p);
-
-	ret = static_call(trusted_key_seal)(new_p, datablob);
-	if (ret < 0) {
-		pr_info("key_seal failed (%d)\n", ret);
-		kfree_sensitive(new_p);
-		goto out;
-	}
-
-	rcu_assign_keypointer(key, new_p);
-	call_rcu(&p->rcu, trusted_rcu_free);
-out:
-	kfree_sensitive(orig_datablob);
+	ret = trusted_set_payload(key, prep, p);
+	if (!ret)
+		call_rcu(&p->rcu, trusted_rcu_free);
 	return ret;
 }
 
@@ -379,6 +322,8 @@ static int __init init_trusted(void)
 		static_call_update(trusted_key_unseal, trusted_key_sources[i].ops->unseal);
 		static_call_update(trusted_key_get_random, get_random);
 		migratable = trusted_key_sources[i].ops->migratable;
+		max_blob_size = trusted_key_sources[i].ops->max_blob_size ?:
+				MAX_BLOB_SIZE;
 
 		ret = trusted_key_sources[i].ops->init();
 		if (!ret) {

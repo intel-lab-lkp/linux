@@ -31,11 +31,12 @@ struct trusted_key_payload {
 	struct rcu_head rcu;
 	unsigned int key_len;
 	unsigned int blob_len;
+	unsigned int blob_size;
 	unsigned char migratable;
 	unsigned char old_format;
-	unsigned char key[MAX_KEY_SIZE + 1];
-	unsigned char blob[MAX_BLOB_SIZE];
 	bool has_policy;
+	unsigned char key[MAX_KEY_SIZE + 1];
+	unsigned char blob[] __counted_by(blob_size);
 };
 
 struct trusted_key_options {
@@ -49,6 +50,9 @@ struct trusted_key_ops {
 	 * or not.
 	 */
 	unsigned char migratable;
+
+	/* Optional: Maximum size of a loaded blob, MAX_BLOB_SIZE if zero. */
+	unsigned int max_blob_size;
 
 	/* Initialize key interface. */
 	int (*init)(void);

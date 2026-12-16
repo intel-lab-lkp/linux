@@ -7,7 +7,7 @@
 #include <linux/errno.h>
 #include <linux/tpm.h>
 
-#define TPM2_MAX_POLICY_COMMANDS	8
+#define TPM2_MAX_POLICY_COMMANDS	24
 
 struct tpm2_policy_cmd {
 	u32 code;

@@ -47,25 +47,21 @@ static int tpm2_key_encode(struct trusted_key_payload *payload,
 			   const u8 *src, u32 len)
 {
 	struct trusted_key_tpm *private = options->private;
-	const int SCRATCH_SIZE = PAGE_SIZE;
 	u8 *scratch __free(kfree) = NULL;
 	struct tpm2_key_context ctx;
-	u8 *work, *work1;
-	u8 *end_work;
+	u8 *work, *end_work;
 	int ret;
 
 	ret = tpm2_key_parse_blob(&ctx, src, len);
 	if (ret)
 		return ret == -E2BIG ? -EIO : ret;
 
-	scratch = kmalloc(SCRATCH_SIZE, GFP_KERNEL);
+	scratch = kmalloc(payload->blob_size, GFP_KERNEL);
 	if (!scratch)
 		return -ENOMEM;
 
-	work = scratch;
-	end_work = scratch + SCRATCH_SIZE;
-
-	work = asn1_encode_oid(work, end_work, tpm2key_oid,
+	end_work = scratch + payload->blob_size;
+	work = asn1_encode_oid(scratch, end_work, tpm2key_oid,
 			       asn1_oid_len(tpm2key_oid));
 
 	if (private->blobauth_len == 0) {
@@ -78,31 +74,18 @@ static int tpm2_key_encode(struct trusted_key_payload *payload,
 		work = asn1_encode_tag(work, end_work, 0, bool, w - bool);
 	}
 
-	/*
-	 * Assume both octet strings will encode to a 2 byte definite length
-	 *
-	 * Note: For a well behaved TPM, this warning should never
-	 * trigger, so if it does there's something nefarious going on
-	 */
-	if (WARN(work - scratch + ctx.pub_len + ctx.priv_len + 14 > SCRATCH_SIZE,
-		 "BUG: scratch buffer is too small")) {
-		return -EINVAL;
-	}
-
 	work = asn1_encode_integer(work, end_work, private->keyhandle);
 	work = asn1_encode_octet_string(work, end_work, ctx.pub, ctx.pub_len);
 	work = asn1_encode_octet_string(work, end_work, ctx.priv, ctx.priv_len);
+	if (IS_ERR(work))
+		return PTR_ERR(work);
 
-	work1 = payload->blob;
-	work1 = asn1_encode_sequence(work1, work1 + sizeof(payload->blob),
-				     scratch, work - scratch);
-	if (IS_ERR(work1)) {
-		ret = PTR_ERR(work1);
-		pr_err("BUG: ASN.1 encoder failed with %d\n", ret);
-		return ret;
-	}
+	work = asn1_encode_sequence(payload->blob, payload->blob + payload->blob_size,
+				    scratch, work - scratch);
+	if (IS_ERR(work))
+		return PTR_ERR(work);
 
-	return work1 - payload->blob;
+	return work - payload->blob;
 }
 
 static int tpm2_key_decode(struct trusted_key_payload *payload,
@@ -142,7 +125,7 @@ static int tpm2_key_decode(struct trusted_key_payload *payload,
 	attrs = get_unaligned_be32(ctx->pub + 3 * sizeof(u16));
 	payload->migratable = (attrs & fixed) != fixed;
 
-	if (ctx->policy->count) {
+	if (ctx->policy) {
 		if (private->policyhandle)
 			return -EINVAL;
 		return tpm2_policy_verify(ctx);
@@ -419,7 +402,8 @@ static int tpm2_load_cmd(struct tpm_chip *chip,
 		goto out;
 	}
 
-	if (!IS_ENABLED(CONFIG_TCG_TPM2_HMAC) && !ctx->policy->auth_value)
+	if (!IS_ENABLED(CONFIG_TCG_TPM2_HMAC) &&
+	    (!ctx->policy || !ctx->policy->auth_value))
 		goto out;
 
 	name_alg = get_unaligned_be16(ctx->pub + 2 * sizeof(u16));
@@ -461,6 +445,7 @@ static int tpm2_unseal_cmd(struct tpm_chip *chip,
 {
 	unsigned int min_len = payload->old_format ? MIN_KEY_SIZE : 1;
 	const struct tpm2_policy *policy = ctx->policy;
+	bool auth_value = policy && policy->auth_value;
 	u32 policy_handle = private->policyhandle;
 	struct tpm_buf *buf = tpm_chip_buf(chip);
 	off_t offset = TPM_HEADER_SIZE;
@@ -469,9 +454,8 @@ static int tpm2_unseal_cmd(struct tpm_chip *chip,
 	u8 *data;
 	int rc;
 
-	if (policy->count) {
-		rc = tpm2_start_policy_session(chip, policy->auth_value,
-					       policy->hash_alg, &policy_handle);
+	if (policy) {
+		rc = tpm2_start_policy_session(chip, auth_value, policy->hash_alg, &policy_handle);
 		if (rc)
 			return rc;
 		rc = tpm2_policy_run(chip, policy, policy_handle);
@@ -479,7 +463,7 @@ static int tpm2_unseal_cmd(struct tpm_chip *chip,
 			goto out_session;
 	}
 
-	if (!policy->auth_value) {
+	if (!auth_value) {
 		rc = tpm2_start_auth_session(chip);
 		if (rc)
 			goto out_session;
@@ -490,19 +474,19 @@ static int tpm2_unseal_cmd(struct tpm_chip *chip,
 	if (rc)
 		goto out_session;
 
-	if (policy->auth_value || !policy_handle) {
+	if (auth_value || !policy_handle) {
 		u8 attrs = IS_ENABLED(CONFIG_TCG_TPM2_HMAC) ? TPM2_SA_ENCRYPT : 0;
 
 		tpm_buf_append_hmac_session(chip, attrs, private->blobauth,
 					    private->blobauth_len);
 	} else {
 		/* Only external policy sessions can use PolicyPassword. */
-		unsigned int len = policy->count ? 0 : private->blobauth_len;
+		unsigned int len = policy ? 0 : private->blobauth_len;
 
 		tpm_buf_append_u32(buf, 9 + len);
 		tpm_buf_append_u32(buf, policy_handle);
 		tpm_buf_append_u16(buf, 0);
-		tpm_buf_append_u8(buf, policy->count ? TPM2_SA_CONTINUE_SESSION : 0);
+		tpm_buf_append_u8(buf, policy ? TPM2_SA_CONTINUE_SESSION : 0);
 		tpm_buf_append_u16(buf, len);
 		tpm_buf_append(buf, private->blobauth, len);
 
@@ -534,15 +518,17 @@ static int tpm2_unseal_cmd(struct tpm_chip *chip,
 	}
 	memcpy(payload->key, data, data_len);
 	payload->key_len = data_len;
-	payload->has_policy = policy->count != 0;
+	payload->has_policy = !!policy;
 
 out_session:
-	if (policy->auth_value)
+	if (auth_value)
 		tpm2_end_auth_session(chip);
-	else if (policy->count)
+	else if (policy)
 		tpm2_flush_context(chip, policy_handle);
 	return tpm_ret_to_err(rc);
 }
+
+DEFINE_FREE(tpm2_key_context, struct tpm2_key_context, kfree(_T.policy))
 
 /**
  * tpm2_unseal_trusted() - unseal the payload of a trusted key
@@ -557,12 +543,10 @@ int tpm2_unseal_trusted(struct tpm_chip *chip,
 			struct trusted_key_payload *payload,
 			struct trusted_key_options *options)
 {
+	struct tpm2_key_context ctx __free(tpm2_key_context) = {};
 	struct trusted_key_tpm *private = options->private;
-	struct tpm2_key_context ctx = {};
-	struct tpm2_policy policy = {};
 	int rc;
 
-	ctx.policy = &policy;
 	rc = tpm2_key_decode(payload, private, &ctx);
 	if (rc)
 		return rc;
