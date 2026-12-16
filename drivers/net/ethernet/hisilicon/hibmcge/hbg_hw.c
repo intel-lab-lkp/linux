@@ -175,6 +175,12 @@ static void hbg_hw_set_mac_max_frame_len(struct hbg_priv *priv,
 			    HBG_REG_MAX_FRAME_LEN_M, max_frame_size);
 }
 
+void hbg_hw_set_crc_strip(struct hbg_priv *priv, bool enable)
+{
+	hbg_reg_write_field(priv, HBG_REG_CF_CRC_STRIP_ADDR,
+			    HBG_REG_CF_CRC_STRIP_B, !!enable);
+}
+
 void hbg_hw_set_mtu(struct hbg_priv *priv, u16 mtu)
 {
 	/* burst_len BIT(29) set to 1 can improve the TX performance.
@@ -368,8 +374,7 @@ static void hbg_hw_init_rx_control(struct hbg_priv *priv)
 			    HBG_STATUS_ENABLE);
 	hbg_reg_write_field(priv, HBG_REG_RX_BUF_SIZE_ADDR,
 			    HBG_REG_RX_BUF_SIZE_M, priv->dev_specs.rx_buf_size);
-	hbg_reg_write_field(priv, HBG_REG_CF_CRC_STRIP_ADDR,
-			    HBG_REG_CF_CRC_STRIP_B, HBG_STATUS_DISABLE);
+	hbg_hw_set_crc_strip(priv, HBG_STATUS_ENABLE);
 }
 
 int hbg_hw_init(struct hbg_priv *priv)

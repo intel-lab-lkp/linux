@@ -19,6 +19,8 @@
 #define HBG_SUPPORT_FEATURES (NETIF_F_IP_CSUM | NETIF_F_IPV6_CSUM | \
 			     NETIF_F_RXCSUM)
 
+#define HBG_HW_FEATURES (HBG_SUPPORT_FEATURES | NETIF_F_RXFCS)
+
 static void hbg_all_irq_enable(struct hbg_priv *priv, bool enabled)
 {
 	const struct hbg_irq_info *info;
@@ -235,6 +237,18 @@ static void hbg_net_tx_timeout(struct net_device *netdev, unsigned int txqueue)
 	netdev_info(netdev, "%s", buf);
 }
 
+static int hbg_net_set_features(struct net_device *netdev,
+				netdev_features_t features)
+{
+	netdev_features_t changed = features ^ netdev->features;
+	struct hbg_priv *priv = netdev_priv(netdev);
+
+	if (changed & NETIF_F_RXFCS)
+		hbg_hw_set_crc_strip(priv, !(features & NETIF_F_RXFCS));
+
+	return 0;
+}
+
 static void hbg_net_get_stats(struct net_device *netdev,
 			      struct rtnl_link_stats64 *stats)
 {
@@ -278,6 +292,7 @@ static const struct net_device_ops hbg_netdev_ops = {
 	.ndo_tx_timeout		= hbg_net_tx_timeout,
 	.ndo_set_rx_mode	= hbg_net_set_rx_mode,
 	.ndo_get_stats64	= hbg_net_get_stats,
+	.ndo_set_features	= hbg_net_set_features,
 	.ndo_eth_ioctl		= phy_do_ioctl_running,
 };
 
@@ -455,7 +470,7 @@ static int hbg_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 
 	/* set default features */
 	netdev->features |= HBG_SUPPORT_FEATURES;
-	netdev->hw_features |= HBG_SUPPORT_FEATURES;
+	netdev->hw_features |= HBG_HW_FEATURES;
 	netdev->priv_flags |= IFF_UNICAST_FLT;
 
 	netdev->pcpu_stat_type = NETDEV_PCPU_STAT_TSTATS;

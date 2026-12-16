@@ -35,6 +35,7 @@ static void hbg_restore_user_def_settings(struct hbg_priv *priv)
 	hbg_hw_set_pause_enable(priv, pause_param->tx_pause,
 				pause_param->rx_pause);
 	hbg_hw_set_rx_pause_mac_addr(priv, rx_pause_addr);
+	hbg_hw_set_crc_strip(priv, !(priv->netdev->features & NETIF_F_RXFCS));
 }
 
 int hbg_rebuild(struct hbg_priv *priv)
