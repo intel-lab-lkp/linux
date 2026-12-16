@@ -577,7 +577,6 @@ cifs_ses_add_channel(struct cifs_ses *ses,
 	ctx->dfs_conn = ses->server->dfs_conn;
 	ctx->ignore_signature = ses->server->ignore_signature;
 	ctx->leaf_fullpath = ses->server->leaf_fullpath;
-	ctx->rootfs = ses->server->noblockcnt;
 	ctx->retrans = ses->server->retrans;
 
 	/*

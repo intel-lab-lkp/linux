@@ -816,7 +816,6 @@ struct TCP_Server_Info {
 	 * reconnect.
 	 */
 	int nr_targets;
-	bool noblockcnt; /* use non-blocking connect() */
 
 	/*
 	 * If this is a session channel,

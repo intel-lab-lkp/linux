@@ -1757,7 +1757,10 @@ static int smb3_fs_context_parse_param(struct fs_context *fc,
 		cifs_dbg(VFS, "rootfs support requires CONFIG_CIFS_ROOT config option\n");
 		goto cifs_parse_mount_err;
 #endif
-		ctx->rootfs = true;
+		/*
+		 * Only accepted for root file systems, which
+		 * need nothing special anymore.
+		 */
 		break;
 	case Opt_posixpaths:
 		if (result.negated)

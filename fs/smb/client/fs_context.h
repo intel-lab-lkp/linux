@@ -325,7 +325,6 @@ struct smb3_fs_context {
 	unsigned int max_channels;
 	unsigned int max_cached_dirs;
 	bool compress; /* enable SMB2 messages (READ/WRITE) de/compression */
-	bool rootfs:1; /* if it's a SMB root file system */
 	bool witness:1; /* use witness protocol */
 	int unicode;
 	char *leaf_fullpath;
