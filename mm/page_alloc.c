@@ -5820,6 +5820,52 @@ void *alloc_pages_exact_nid_noprof(int nid, size_t size, gfp_t gfp_mask)
 	return make_alloc_exact((unsigned long)page_address(p), order, size);
 }
 
+#ifndef CONFIG_MMU
+/**
+ * alloc_folio_pages_exact - allocate an exact number of physically-contiguous
+ *			     order-0 folios.
+ * @nr_pages: number of order-0 folios to allocate
+ * @gfp: GFP flags for the allocation, must not contain __GFP_COMP
+ *
+ * Allocates a power-of-two frozen block, splits it into order-0 pages, frees
+ * any trailing pages beyond @nr_pages while still frozen, and turns each
+ * remaining page into a rmappable order-0 folio before unfreezing it.
+ *
+ * Return: pointer to the first struct page of the contiguous array, or %NULL
+ * on failure.
+ */
+struct page *alloc_folio_pages_exact_noprof(unsigned long nr_pages, gfp_t gfp)
+{
+	unsigned int order;
+	struct page *page, *last;
+
+	if (!nr_pages)
+		return NULL;
+
+	order = order_base_2(nr_pages);
+	if (order > MAX_PAGE_ORDER)
+		return NULL;
+
+	if (WARN_ON_ONCE(gfp & __GFP_COMP))
+		gfp &= ~__GFP_COMP;
+
+	page = alloc_frozen_pages_noprof(gfp, order);
+	if (!page)
+		return NULL;
+
+	if (order)
+		__split_page(page, order);
+
+	for (last = page + nr_pages; last < page + (1UL << order); last++)
+		free_frozen_pages(last, 0);
+
+	for (unsigned long i = 0; i < nr_pages; i++)
+		page_rmappable_folio_unfreeze(page + i);
+
+	return page;
+}
+#endif
+
 /**
  * free_pages_exact - release memory allocated via alloc_pages_exact()
  * @virt: the value returned by alloc_pages_exact.

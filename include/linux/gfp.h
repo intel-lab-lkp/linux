@@ -323,6 +323,12 @@ extern unsigned long get_zeroed_page_noprof(gfp_t gfp_mask);
 void *alloc_pages_exact_noprof(size_t size, gfp_t gfp_mask) __alloc_size(1);
 #define alloc_pages_exact(...)			alloc_hooks(alloc_pages_exact_noprof(__VA_ARGS__))
 
+#ifndef CONFIG_MMU
+struct page *alloc_folio_pages_exact_noprof(unsigned long nr_pages, gfp_t gfp);
+#define alloc_folio_pages_exact(...)					\
+	alloc_hooks(alloc_folio_pages_exact_noprof(__VA_ARGS__))
+#endif
+
 void free_pages_exact(void *virt, size_t size);
 
 void *alloc_pages_exact_nid_noprof(int nid, size_t size, gfp_t gfp_mask) __alloc_size(2);
