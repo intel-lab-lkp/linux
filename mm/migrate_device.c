@@ -964,16 +964,33 @@ abort:
 	return 0;
 }
 
-static int migrate_vma_split_unmapped_folio(struct migrate_vma *migrate,
-					    unsigned long idx, unsigned long addr,
-					    struct folio *folio)
+static bool migrate_vma_split_pmd_one(struct folio *folio,
+		struct vm_area_struct *vma, unsigned long addr, void *arg)
 {
+	DEFINE_FOLIO_VMA_WALK(pvmw, folio, vma, addr,
+			      PVMW_SYNC | PVMW_MIGRATION);
+
+	if (page_vma_mapped_walk(&pvmw)) {
+		if (!pvmw.pte)
+			split_huge_pmd_locked(vma, pvmw.address, pvmw.pmd, false);
+		page_vma_mapped_walk_done(&pvmw);
+	}
+	return true;
+}
+
+static int migrate_vma_split_unmapped_folio(struct migrate_vma *migrate,
+		unsigned long idx, struct folio *folio)
+{
+	struct rmap_walk_control rwc = {
+		.rmap_one = migrate_vma_split_pmd_one,
+	};
 	unsigned long i;
 	unsigned long pfn;
 	unsigned long flags;
 	int ret = 0;
 
-	split_huge_pmd_address(migrate->vma, addr, false);
+	/* Process all PMD migration entries installed by try_to_migrate(). */
+	rmap_walk(folio, &rwc);
 	ret = folio_split_unmapped(folio, 0);
 	if (ret)
 		return ret;
@@ -995,8 +1012,7 @@ static int migrate_vma_insert_huge_pmd_page(struct migrate_vma *migrate,
 }
 
 static int migrate_vma_split_unmapped_folio(struct migrate_vma *migrate,
-					    unsigned long idx, unsigned long addr,
-					    struct folio *folio)
+		unsigned long idx, struct folio *folio)
 {
 	return 0;
 }
@@ -1166,7 +1182,6 @@ static void __migrate_device_pages(unsigned long *src_pfns,
 	struct mmu_notifier_range range;
 	unsigned long i, j;
 	bool notified = false;
-	unsigned long addr;
 
 	for (i = 0; i < npages; ) {
 		struct page *newpage = migrate_pfn_to_page(dst_pfns[i]);
@@ -1240,8 +1255,7 @@ static void __migrate_device_pages(unsigned long *src_pfns,
 					goto next;
 				}
 				nr = 1 << folio_order(folio);
-				addr = migrate->start + i * PAGE_SIZE;
-				if (migrate_vma_split_unmapped_folio(migrate, i, addr, folio)) {
+				if (migrate_vma_split_unmapped_folio(migrate, i, folio)) {
 					src_pfns[i] &= ~(MIGRATE_PFN_MIGRATE |
 							 MIGRATE_PFN_COMPOUND);
 					goto next;
