@@ -46,7 +46,8 @@ struct panel_desc {
 	const struct drm_display_mode *modes;
 	unsigned int num_modes;
 
-	int (*init_sequence)(struct mipi_dsi_multi_context *dsi_ctx);
+	int (*init_sequence)(struct mipi_dsi_multi_context *dsi_ctx,
+			     const struct drm_dsc_config *dsc);
 
 	bool is_dual_dsi;
 	bool has_dcs_backlight;
@@ -69,6 +70,15 @@ static inline struct mipi_dsi_device *to_primary_dsi(struct novatek *ctx)
 	return ctx->desc->is_dual_dsi ? ctx->dsi[1] : ctx->dsi[0];
 }
 
+static void novatek_send_pps(struct mipi_dsi_multi_context *dsi_ctx,
+			     const struct drm_dsc_config *dsc)
+{
+	struct drm_dsc_picture_parameter_set pps;
+
+	drm_dsc_pps_payload_pack(&pps, dsc);
+	mipi_dsi_picture_parameter_set_multi(dsi_ctx, &pps);
+}
+
 static void novatek_reset(struct novatek *ctx)
 {
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
@@ -86,7 +96,6 @@ static int novatek_prepare(struct drm_panel *panel)
 	struct novatek *ctx = to_novatek(panel);
 	struct mipi_dsi_device *dsi = to_primary_dsi(ctx);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = dsi };
-	struct drm_dsc_picture_parameter_set pps;
 	struct device *dev = &dsi->dev;
 	int ret;
 
@@ -97,7 +106,7 @@ static int novatek_prepare(struct drm_panel *panel)
 
 	novatek_reset(ctx);
 
-	ret = ctx->desc->init_sequence(&dsi_ctx);
+	ret = ctx->desc->init_sequence(&dsi_ctx, &ctx->dsc);
 	if (ret < 0) {
 		dev_err(dev, "Failed to initialize panel: %d\n", ret);
 		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
@@ -106,8 +115,6 @@ static int novatek_prepare(struct drm_panel *panel)
 		return ret;
 	}
 
-	drm_dsc_pps_payload_pack(&pps, &ctx->dsc);
-	mipi_dsi_picture_parameter_set_multi(&dsi_ctx, &pps);
 	mipi_dsi_compression_mode_multi(&dsi_ctx, true);
 	mipi_dsi_msleep(&dsi_ctx, 28);
 
@@ -209,7 +216,8 @@ static struct backlight_device *novatek_create_backlight(struct novatek *ctx)
 					      &novatek_bl_ops, &props);
 }
 
-static int csot_pp8807hb1_1_init_seq(struct mipi_dsi_multi_context *dsi_ctx)
+static int csot_pp8807hb1_1_init_seq(struct mipi_dsi_multi_context *dsi_ctx,
+				     const struct drm_dsc_config *dsc)
 {
 	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xff, 0x20);
 	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xfb, 0x01);
@@ -270,6 +278,7 @@ static int csot_pp8807hb1_1_init_seq(struct mipi_dsi_multi_context *dsi_ctx)
 	mipi_dsi_msleep(dsi_ctx, 105);
 	mipi_dsi_dcs_set_display_on_multi(dsi_ctx);
 	mipi_dsi_msleep(dsi_ctx, 40);
+	novatek_send_pps(dsi_ctx, dsc);
 
 	return dsi_ctx->accum_err;
 }
