@@ -1167,6 +1167,24 @@ static int resctrl_kernel_mode_show(struct kernfs_open_file *of,
 	return 0;
 }
 
+/* Show or hide kmode_cpus and kmode_cpus_list on @rdtgrp. */
+static void rdtgroup_kmode_global_files_show(struct rdtgroup *rdtgrp, bool show)
+{
+	struct kernfs_node *kn_file;
+
+	kn_file = kernfs_find_and_get(rdtgrp->kn, "kmode_cpus");
+	if (kn_file) {
+		kernfs_show(kn_file, show);
+		kernfs_put(kn_file);
+	}
+
+	kn_file = kernfs_find_and_get(rdtgrp->kn, "kmode_cpus_list");
+	if (kn_file) {
+		kernfs_show(kn_file, show);
+		kernfs_put(kn_file);
+	}
+}
+
 /*
  * resctrl_kmode_global_online_cpu() - Enable kernel mode on @cpu
  * @cpu: CPU that has just been brought online
@@ -1225,6 +1243,7 @@ static void rdtgroup_kmode_global_deactivate(struct rdtgroup *rdtgrp)
 
 	resctrl_reset_kmode_global(cpu_online_mask);
 	cpumask_clear(&resctrl_kmode.cpu_mask);
+	rdtgroup_kmode_global_files_show(rdtgrp, false);
 
 	resctrl_kmode.active = RESCTRL_INHERIT_USER;
 	resctrl_kmode.rdtgrp = &rdtgroup_default;
@@ -1253,6 +1272,7 @@ static void rdtgroup_kmode_global_activate(struct rdtgroup *rdtgrp,
 
 	cpumask_copy(&resctrl_kmode.cpu_mask, cpu_online_mask);
 	resctrl_configure_kmode_global(&resctrl_kmode.cpu_mask, rdtgrp, true);
+	rdtgroup_kmode_global_files_show(rdtgrp, true);
 }
 
 static int resctrl_kmode_parse_state(char *val, enum kmode_state *state)
