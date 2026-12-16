@@ -37,7 +37,7 @@
  */
 #undef START_IN_KERNEL_MODE
 
-#define DRV_VER "1.0.3"
+#define DRV_VER "1.1.0"
 
 /*
  * According to the Atom N270 datasheet,
@@ -542,21 +542,11 @@ static int __init acerhdf_check_hardware(void)
 {
 	char const *vendor, *version, *product;
 	const struct bios_settings *bt = NULL;
-	int found = 0;
-
-	/* get BIOS data */
-	vendor  = dmi_get_system_info(DMI_SYS_VENDOR);
-	version = dmi_get_system_info(DMI_BIOS_VERSION);
-	product = dmi_get_system_info(DMI_PRODUCT_NAME);
-
-	if (!vendor || !version || !product) {
-		pr_err("error getting hardware information\n");
-		return -EINVAL;
-	}
-
-	pr_info("Acer Aspire One Fan driver, v.%s\n", DRV_VER);
+	bool product_found = false;
+	bool found = false;
 
 	if (list_supported) {
+		pr_info("Acer Aspire One Fan driver, v.%s\n", DRV_VER);
 		pr_info("List of supported Manufacturer/Model/BIOS:\n");
 		pr_info("---------------------------------------------------\n");
 		for (bt = bios_tbl; bt->vendor[0]; bt++) {
@@ -567,21 +557,26 @@ static int __init acerhdf_check_hardware(void)
 		return -ECANCELED;
 	}
 
+	/* get BIOS data */
+	vendor  = dmi_get_system_info(DMI_SYS_VENDOR);
+	version = dmi_get_system_info(DMI_BIOS_VERSION);
+	product = dmi_get_system_info(DMI_PRODUCT_NAME);
+
+	if (!vendor || !version || !product) {
+		if (verbose)
+			pr_err("error getting hardware information\n");
+		return -ENODEV;
+	}
+
 	if (force_bios[0]) {
 		version = force_bios;
-		pr_info("forcing BIOS version: %s\n", version);
 		kernelmode = 0;
 	}
 
 	if (force_product[0]) {
 		product = force_product;
-		pr_info("forcing BIOS product: %s\n", product);
 		kernelmode = 0;
 	}
-
-	if (verbose)
-		pr_info("BIOS info: %s %s, product: %s\n",
-			vendor, version, product);
 
 	/* search BIOS version and vendor in BIOS settings table */
 	for (bt = bios_tbl; bt->vendor[0]; bt++) {
@@ -590,17 +585,34 @@ static int __init acerhdf_check_hardware(void)
 		 * IDs start with the strings of BIOS table entry
 		 */
 		if (strstarts(vendor, bt->vendor) &&
-		    strstarts(product, bt->product) &&
-		    strstarts(version, bt->version)) {
-			found = 1;
-			break;
+		    strstarts(product, bt->product)) {
+			product_found = true;
+			if (strstarts(version, bt->version)) {
+				found = true;
+				break;
+			}
 		}
 	}
+
+	if (!product_found && !force_bios[0] && !force_product[0] && !verbose)
+		return -ENODEV;
+
+	pr_info("Acer Aspire One Fan driver, v.%s\n", DRV_VER);
+
+	if (force_bios[0])
+		pr_info("forcing BIOS version: %s\n", version);
+
+	if (force_product[0])
+		pr_info("forcing BIOS product: %s\n", product);
+
+	if (verbose)
+		pr_info("BIOS info: %s %s, product: %s\n",
+			vendor, version, product);
 
 	if (!found) {
 		pr_err("unknown (unsupported) BIOS version %s/%s/%s, please report, aborting!\n",
 		       vendor, product, version);
-		return -EINVAL;
+		return -ENODEV;
 	}
 
 	/* Copy control settings from BIOS table before we free it. */

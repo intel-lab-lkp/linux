@@ -122,7 +122,7 @@ config BITLAND_MIFS_WMI
 
 config ACERHDF
 	tristate "Acer Aspire One temperature and fan driver"
-	depends on ACPI_EC && THERMAL
+	depends on ACPI_EC && DMI && THERMAL
 	select THERMAL_GOV_BANG_BANG
 	help
 	  This is a driver for Acer Aspire One netbooks. It allows to access
