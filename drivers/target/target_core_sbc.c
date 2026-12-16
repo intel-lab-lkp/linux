@@ -279,6 +279,14 @@ sbc_setup_write_same(struct se_cmd *cmd, unsigned char flags,
 	unsigned int sectors = sbc_get_write_same_sectors(cmd);
 	sense_reason_t ret;
 
+	/*
+	 * WRITE SAME always transfers one logical block (NDOB is not
+	 * supported). Without a data-out buffer the write protection check
+	 * in transport_lookup_cmd_lun() would not apply to it.
+	 */
+	if (cmd->data_direction != DMA_TO_DEVICE)
+		return TCM_INVALID_FIELD_IN_COMMAND_IU;
+
 	if ((flags & 0x04) || (flags & 0x02)) {
 		pr_err("WRITE_SAME PBDATA and LBDATA"
 			" bits not supported for Block Discard"
