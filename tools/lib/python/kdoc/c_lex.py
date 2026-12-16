@@ -411,7 +411,7 @@ class CTokenArgs:
                 elif tok.value == "(":
                     delim = ","
                 else:
-                    self.log.error(fr"Can't handle \1..\n on {sub_str}")
+                    log.error(fr"Can't handle \1..\n on {self.sub_str}")
 
                 level = tok.level
                 break
