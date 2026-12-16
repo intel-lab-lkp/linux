@@ -77,6 +77,7 @@ struct i3c_hci {
 	u8 version_minor;
 	u8 revision;
 	u8 dyn_addr;
+	u8 resp_buf_thld;
 	u32 vendor_mipi_id;
 	u32 vendor_version_id;
 	u32 vendor_product_id;
@@ -166,6 +167,12 @@ extern const struct hci_io_ops mipi_i3c_hci_dma;
 struct i3c_hci_dev_data {
 	int dat_idx;
 	void *ibi_data;
+};
+
+/* Per compatible match data */
+struct i3c_hci_drvdata {
+	u32 quirks;		/* initial value of i3c_hci.quirks */
+	u8 resp_buf_thld;	/* QUEUE_THLD_CTRL.RESP_BUF_THLD set by the PIO init */
 };
 
 /* list of quirks */

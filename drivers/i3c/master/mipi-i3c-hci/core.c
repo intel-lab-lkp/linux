@@ -1183,9 +1183,39 @@ static int i3c_hci_init(struct i3c_hci *hci)
 	return i3c_hci_reset_and_init(hci);
 }
 
+static const struct i3c_hci_drvdata i3c_hci_default_drvdata = {
+	.resp_buf_thld = 1,
+};
+
+static const struct i3c_hci_drvdata mchp_sama7d65_drvdata = {
+	.quirks = HCI_QUIRK_PIO_MODE | HCI_QUIRK_OD_PP_TIMING |
+		  HCI_QUIRK_RESP_BUF_THLD,
+	.resp_buf_thld = 1,
+};
+
+static const struct i3c_hci_drvdata amd_i3c_drvdata = {
+	.quirks = HCI_QUIRK_PIO_MODE | HCI_QUIRK_OD_PP_TIMING |
+		  HCI_QUIRK_RESP_BUF_THLD,
+	.resp_buf_thld = 1,
+};
+
+static const struct i3c_hci_drvdata intel_lpss_drvdata = {
+	.quirks = HCI_QUIRK_RPM_ALLOWED | HCI_QUIRK_RPM_IBI_ALLOWED |
+		  HCI_QUIRK_RPM_PARENT_MANAGED |
+		  HCI_QUIRK_DMA_ABORT_REQUIRES_PIO_RESET |
+		  HCI_QUIRK_DMA_REQUIRES_HC_ABORT,
+	.resp_buf_thld = 1,
+};
+
+static const struct i3c_hci_drvdata amd_pt_drvdata = {
+	.quirks = HCI_QUIRK_RPM_ALLOWED,
+	.resp_buf_thld = 1,
+};
+
 static int i3c_hci_probe(struct platform_device *pdev)
 {
 	const struct mipi_i3c_hci_platform_data *pdata = pdev->dev.platform_data;
+	const struct i3c_hci_drvdata *drvdata;
 	struct clk_bulk_data *clks;
 	struct i3c_hci *hci;
 	int irq, ret;
@@ -1218,9 +1248,14 @@ static int i3c_hci_probe(struct platform_device *pdev)
 	/* temporary for dev_printk's, to be replaced in i3c_master_register */
 	hci->master.dev.init_name = dev_name(&pdev->dev);
 
-	hci->quirks = (unsigned long)device_get_match_data(&pdev->dev);
-	if (!hci->quirks && platform_get_device_id(pdev))
-		hci->quirks = platform_get_device_id(pdev)->driver_data;
+	drvdata = device_get_match_data(&pdev->dev);
+	if (!drvdata && platform_get_device_id(pdev))
+		drvdata = (const void *)platform_get_device_id(pdev)->driver_data;
+	if (!drvdata)
+		drvdata = &i3c_hci_default_drvdata;
+
+	hci->quirks = drvdata->quirks;
+	hci->resp_buf_thld = drvdata->resp_buf_thld;
 
 	ret = devm_clk_bulk_get_all_enabled(&pdev->dev, &clks);
 	if (ret < 0)
@@ -1267,17 +1302,13 @@ static void i3c_hci_remove(struct platform_device *pdev)
 
 static const __maybe_unused struct of_device_id i3c_hci_of_match[] = {
 	{ .compatible = "mipi-i3c-hci", },
-	{ .compatible = "microchip,sama7d65-i3c-hci",
-	  .data = (void *)(ulong)(HCI_QUIRK_PIO_MODE | HCI_QUIRK_OD_PP_TIMING |
-				  HCI_QUIRK_RESP_BUF_THLD) },
+	{ .compatible = "microchip,sama7d65-i3c-hci", .data = &mchp_sama7d65_drvdata },
 	{},
 };
 MODULE_DEVICE_TABLE(of, i3c_hci_of_match);
 
 static const struct acpi_device_id i3c_hci_acpi_match[] = {
-	{ .id = "AMDI5017",
-	  .driver_data = HCI_QUIRK_PIO_MODE | HCI_QUIRK_OD_PP_TIMING |
-					 HCI_QUIRK_RESP_BUF_THLD },
+	{ .id = "AMDI5017", .driver_data = (kernel_ulong_t)&amd_i3c_drvdata },
 	{ }
 };
 MODULE_DEVICE_TABLE(acpi, i3c_hci_acpi_match);
@@ -1285,15 +1316,11 @@ MODULE_DEVICE_TABLE(acpi, i3c_hci_acpi_match);
 static const struct platform_device_id i3c_hci_driver_ids[] = {
 	{
 		.name = "intel-lpss-i3c",
-		.driver_data = HCI_QUIRK_RPM_ALLOWED |
-			HCI_QUIRK_RPM_IBI_ALLOWED |
-			HCI_QUIRK_RPM_PARENT_MANAGED |
-			HCI_QUIRK_DMA_ABORT_REQUIRES_PIO_RESET |
-			HCI_QUIRK_DMA_REQUIRES_HC_ABORT,
+		.driver_data = (kernel_ulong_t)&intel_lpss_drvdata,
 	},
 	{
 		.name = "amd-pt-i3c-hci",
-		.driver_data = HCI_QUIRK_RPM_ALLOWED,
+		.driver_data = (kernel_ulong_t)&amd_pt_drvdata,
 	},
 	{ /* sentinel */ }
 };
