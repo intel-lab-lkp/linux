@@ -1477,6 +1477,20 @@ DECLARE_PCI_FIXUP_CLASS_EARLY(PCI_VENDOR_ID_VIA, PCI_ANY_ID,
 				PCI_CLASS_STORAGE_IDE, 8, quirk_no_ata_d3);
 
 /*
+ * Amazon 1d0f PCIe switch ports (e.g. 1d0f:cec2) on AWS instances
+ * advertise PME# from D3hot and D3cold but never assert it, so hotplug
+ * events on a port in D3 are lost. pci_pm_init() reads PME_Support
+ * after the EARLY fixups, so mark the ports here and let pci_pm_init()
+ * drop the D3 bits.
+ */
+static void quirk_no_pme_d3(struct pci_dev *pdev)
+{
+	pdev->no_pme_d3 = 1;
+}
+DECLARE_PCI_FIXUP_CLASS_EARLY(PCI_VENDOR_ID_AMAZON, PCI_ANY_ID,
+			      PCI_CLASS_BRIDGE_PCI, 8, quirk_no_pme_d3);
+
+/*
  * This was originally an Alpha-specific thing, but it really fits here.
  * The i82375 PCI/EISA bridge appears as non-classified. Fix that.
  */
