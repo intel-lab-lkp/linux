@@ -34,6 +34,15 @@
 
 #include <drm/drm_atomic_helper.h>
 
+int drm_atomic_helper_dirtyfb(struct drm_framebuffer *fb,
+			      struct drm_file *file_priv, unsigned int flags,
+			      unsigned int color, struct drm_clip_rect *clips,
+			      unsigned int num_clips);
+
+/*
+ * Plane damage
+ */
+
 /**
  * drm_atomic_for_each_plane_damage - Iterator macro for plane damage.
  * @iter: The iterator to advance.
@@ -66,10 +75,6 @@ struct drm_atomic_helper_damage_iter {
 
 void drm_atomic_helper_check_plane_damage(struct drm_atomic_commit *state,
 					  struct drm_plane_state *plane_state);
-int drm_atomic_helper_dirtyfb(struct drm_framebuffer *fb,
-			      struct drm_file *file_priv, unsigned int flags,
-			      unsigned int color, struct drm_clip_rect *clips,
-			      unsigned int num_clips);
 void
 drm_atomic_helper_damage_iter_init(struct drm_atomic_helper_damage_iter *iter,
 				   const struct drm_plane_state *old_state,
