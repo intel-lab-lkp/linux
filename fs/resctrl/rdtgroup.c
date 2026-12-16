@@ -392,6 +392,59 @@ static int rdtgroup_cpus_show(struct kernfs_open_file *of,
 }
 
 /*
+ * Check if @rdtgrp is backing the RESCTRL_GLOBAL_ENABLE_PER_CPU kernel mode.
+ * Caller must hold rdtgroup_mutex.
+ */
+static bool rdtgroup_backs_kmode_global(struct rdtgroup *rdtgrp)
+{
+	lockdep_assert_held(&rdtgroup_mutex);
+
+	return resctrl_kmode.active == RESCTRL_GLOBAL_ENABLE_PER_CPU &&
+	       resctrl_kmode.rdtgrp == rdtgrp;
+}
+
+/*
+ * Display the CPUs on which the RESCTRL_GLOBAL_ENABLE_PER_CPU kernel mode
+ * is enabled.
+ * Supports both "kmode_cpus" (bitmap format) and "kmode_cpus_list"
+ * (range list format); the output format is selected accordingly.
+ *
+ * Return: 0 on success, or -ENOENT if the group was removed or does not
+ * back the active RESCTRL_GLOBAL_ENABLE_PER_CPU kernel mode.
+ */
+static int rdtgroup_kmode_cpus_show(struct kernfs_open_file *of,
+				    struct seq_file *s, void *v)
+{
+	struct rdtgroup *rdtgrp;
+	int ret = 0;
+
+	rdtgrp = rdtgroup_kn_lock_live(of->kn);
+	if (!rdtgrp) {
+		ret = -ENOENT;
+		goto out_unlock;
+	}
+
+	/*
+	 * Hiding the file does not wait for a reader blocked on
+	 * rdtgroup_mutex. By the time the mutex is acquired, the kernel
+	 * mode may have been deactivated or moved to a different group.
+	 */
+	if (!rdtgroup_backs_kmode_global(rdtgrp)) {
+		rdt_last_cmd_puts("Group is not backing the global_enable_per_cpu kernel mode\n");
+		ret = -ENOENT;
+		goto out_unlock;
+	}
+
+	seq_printf(s, is_cpu_list(of) ? "%*pbl\n" : "%*pb\n",
+		   cpumask_pr_args(&resctrl_kmode.cpu_mask));
+
+out_unlock:
+	rdtgroup_kn_unlock(of->kn);
+
+	return ret;
+}
+
+/*
  * Update the PGR_ASSOC MSR on all cpus in @cpu_mask,
  *
  * Per task closids/rmids must have been set up before calling this function.
@@ -2246,6 +2299,23 @@ static struct rftype res_common_files[] = {
 		.kf_ops		= &rdtgroup_kf_single_ops,
 		.write		= rdtgroup_cpus_write,
 		.seq_show	= rdtgroup_cpus_show,
+		.flags		= RFTYPE_FLAGS_CPUS_LIST,
+		.fflags		= RFTYPE_BASE,
+	},
+	{
+		.name		= "kmode_cpus",
+		.mode		= 0444,
+		.hidden		= true,
+		.kf_ops		= &rdtgroup_kf_single_ops,
+		.seq_show	= rdtgroup_kmode_cpus_show,
+		.fflags		= RFTYPE_BASE,
+	},
+	{
+		.name		= "kmode_cpus_list",
+		.mode		= 0444,
+		.hidden		= true,
+		.kf_ops		= &rdtgroup_kf_single_ops,
+		.seq_show	= rdtgroup_kmode_cpus_show,
 		.flags		= RFTYPE_FLAGS_CPUS_LIST,
 		.fflags		= RFTYPE_BASE,
 	},
