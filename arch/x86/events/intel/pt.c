@@ -1788,6 +1788,22 @@ static void pt_event_stop(struct perf_event *event, int mode)
 	}
 }
 
+/* Write @size zero bytes, which decode as PAD packets */
+static long pt_output_zeroes(struct perf_output_handle *handle, unsigned long size)
+{
+	const void *zero = page_address(ZERO_PAGE(0));
+	unsigned long len;
+	long ret = size;
+
+	for (; size; size -= len) {
+		len = min(size, PAGE_SIZE);
+		if (perf_output_copy(handle, zero, len))
+			return -EFAULT;
+	}
+
+	return ret;
+}
+
 static long pt_event_snapshot_aux(struct perf_event *event,
 				  struct perf_output_handle *handle,
 				  unsigned long size)
@@ -1797,8 +1813,13 @@ static long pt_event_snapshot_aux(struct perf_event *event,
 	unsigned long from = 0, to;
 	long ret;
 
-	if (WARN_ON_ONCE(!buf))
-		return 0;
+	/*
+	 * With no AUX transaction open, the AUX buffer must not be read. perf
+	 * core has already reserved space for the sample, so fill it with
+	 * zeroes.
+	 */
+	if (!buf)
+		return pt_output_zeroes(handle, size);
 
 	/*
 	 * Sampling is only allowed on snapshot events;
