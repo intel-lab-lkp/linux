@@ -103,6 +103,6 @@ void memblock_free_all(void);
 
 void memmap_init_page(struct page *page, enum zone_type zone, int nid);
 void __meminit memmap_init_compound_page(struct page *head, unsigned long pfn,
-		const struct zone *zone, unsigned int order);
+		const struct zone *zone, unsigned int order, bool set_pg_folio);
 
 #endif /* __MM_MM_INIT_H */

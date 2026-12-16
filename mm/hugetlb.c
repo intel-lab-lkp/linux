@@ -3472,7 +3472,7 @@ static void __init gather_bootmem_prealloc_node(unsigned long nid)
 		prev_h = h;
 
 		VM_BUG_ON(!hstate_is_gigantic(h));
-		memmap_init_compound_page(page, pfn, zone, huge_page_order(h));
+		memmap_init_compound_page(page, pfn, zone, huge_page_order(h), false);
 		init_new_hugetlb_folio(folio);
 
 		section_set_compound_order_range(pfn, nr_pages, 0);

@@ -737,18 +737,22 @@ static void __meminit memmap_init_page_from_template(struct page *page,
 }
 
 void __meminit memmap_init_compound_page(struct page *head, unsigned long pfn,
-		const struct zone *zone, unsigned int order)
+		const struct zone *zone, unsigned int order, bool set_pg_folio)
 {
 	unsigned long nr_pages = 1UL << order;
 	struct page template;
 
 	memmap_init_page(&template, zone_idx(zone), zone_to_nid(zone));
 	prep_compound_tail(&template, head, order);
+	if (set_pg_folio)
+		__SetPageFolio(&template);
 
 	/* Initialize the head page. */
 	__init_single_page(head, pfn, zone_idx(zone), zone_to_nid(zone));
 	set_page_count(head, 0);
 	__SetPageHead(head);
+	if (set_pg_folio)
+		__SetPageFolio(head);
 
 	if (vmemmap_optimizable_order(pfn_to_section_compound_order(pfn)))
 		nr_pages = VMEMMAP_OPTIMIZATION_NR_STRUCT_PAGES;
@@ -1105,6 +1109,8 @@ static void memmap_init_zone_device_pages(unsigned long start, unsigned long end
 	struct page template;
 
 	memmap_init_page(&template, zone_idx(zone), zone_to_nid(zone));
+	if (pgmap->flags & PGMAP_FOLIO)
+		__SetPageFolio(&template);
 	memmap_init_zone_device_folio(page_folio(&template), pgmap);
 
 	for (unsigned long pfn = start; pfn < end; pfn++) {
@@ -1150,7 +1156,8 @@ void __ref memmap_init_zone_device(struct zone *zone,
 	for (pfn = start_pfn; pfn < end_pfn; pfn += pfns_per_compound) {
 		struct page *head = pfn_to_page(pfn);
 
-		memmap_init_compound_page(head, pfn, zone, pgmap->vmemmap_shift);
+		memmap_init_compound_page(head, pfn, zone, pgmap->vmemmap_shift,
+					  !!(pgmap->flags & PGMAP_FOLIO));
 		memmap_init_zone_device_folio(page_folio(head), pgmap);
 	}
 out:

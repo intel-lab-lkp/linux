@@ -109,6 +109,8 @@ struct dev_pagemap_ops {
 };
 
 #define PGMAP_ALTMAP_VALID	(1 << 0)
+/* MEMORY_DEVICE_GENERIC only: devdax pages belong to rmappable folios */
+#define PGMAP_FOLIO		(1 << 1)
 
 /**
  * struct dev_pagemap - metadata for ZONE_DEVICE mappings
@@ -302,6 +304,18 @@ static inline void put_dev_pagemap(struct dev_pagemap *pgmap)
 {
 	if (pgmap)
 		percpu_ref_put(&pgmap->ref);
+}
+
+static inline bool pfn_is_pgmap_folio(unsigned long pfn)
+{
+	struct dev_pagemap *pgmap = get_dev_pagemap(pfn);
+	bool is_folio = false;
+
+	if (pgmap) {
+		is_folio = !!(pgmap->flags & PGMAP_FOLIO);
+		put_dev_pagemap(pgmap);
+	}
+	return is_folio;
 }
 
 #endif /* _LINUX_MEMREMAP_H_ */

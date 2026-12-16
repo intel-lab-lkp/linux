@@ -377,6 +377,13 @@ static void dev_dax_kill(void *dev_dax)
 	kill_dev_dax(dev_dax);
 }
 
+static void dev_dax_clear_pgmap_folio(void *data)
+{
+	struct dev_pagemap *pgmap = data;
+
+	pgmap->flags &= ~PGMAP_FOLIO;
+}
+
 static int dev_dax_probe(struct dev_dax *dev_dax)
 {
 	struct dax_device *dax_dev = dev_dax->dax_dev;
@@ -428,6 +435,15 @@ static int dev_dax_probe(struct dev_dax *dev_dax)
 	}
 
 	pgmap->type = MEMORY_DEVICE_GENERIC;
+	pgmap->flags |= PGMAP_FOLIO;
+
+	if (static_dev_dax(dev_dax)) {
+		rc = devm_add_action_or_reset(dev, dev_dax_clear_pgmap_folio,
+					      pgmap);
+		if (rc)
+			return rc;
+	}
+
 	if (dev_dax->align > PAGE_SIZE)
 		pgmap->vmemmap_shift =
 			order_base_2(dev_dax->align >> PAGE_SHIFT);

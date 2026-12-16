@@ -151,7 +151,7 @@ int __meminit section_nr_vmemmap_pages(unsigned long pfn, unsigned long nr_pages
 }
 
 static __meminit int vmemmap_pte_populate(pte_t *pte, unsigned long addr,
-		int node, struct vmem_altmap *altmap)
+		int node, struct vmem_altmap *altmap, bool is_folio)
 {
 	const unsigned long pfn = page_to_pfn((struct page *)addr);
 	const unsigned int order = pfn_to_section_compound_order(pfn);
@@ -159,7 +159,7 @@ static __meminit int vmemmap_pte_populate(pte_t *pte, unsigned long addr,
 	void *vaddr;
 
 	if (vmemmap_optimizable_pfn(pfn, order))
-		return vmemmap_optimizable_pte_populate(pte, addr, node, false);
+		return vmemmap_optimizable_pte_populate(pte, addr, node, is_folio);
 
 	if (!pte_none(ptep_get(pte)))
 		return 0;
@@ -265,11 +265,20 @@ static __meminit p4d_t *vmemmap_pgd_populate(pgd_t *pgd, unsigned long addr, int
 int __meminit vmemmap_populate_basepages(unsigned long start, unsigned long end,
 					 int node, struct vmem_altmap *altmap)
 {
+	bool is_folio = false;
 	pgd_t *pgd;
 	p4d_t *p4d;
 	pud_t *pud;
 	pmd_t *pmd;
 	pte_t *pte;
+
+	/* check if pages from this section need PG_folio set */
+	if (start < end && slab_is_available()) {
+		unsigned long pfn = page_to_pfn((struct page *)start);
+
+		if (pfn_to_section_compound_order(pfn))
+			is_folio = pfn_is_pgmap_folio(pfn);
+	}
 
 	for (unsigned long addr = start; addr < end; addr += PAGE_SIZE) {
 		pgd = pgd_offset_k(addr);
@@ -285,7 +294,7 @@ int __meminit vmemmap_populate_basepages(unsigned long start, unsigned long end,
 		pte = vmemmap_pmd_populate(pmd, addr, node);
 		if (!pte)
 			return -ENOMEM;
-		if (vmemmap_pte_populate(pte, addr, node, altmap))
+		if (vmemmap_pte_populate(pte, addr, node, altmap, is_folio))
 			return -ENOMEM;
 		vmemmap_verify(pte, node, addr, addr + PAGE_SIZE);
 	}

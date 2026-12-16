@@ -278,6 +278,10 @@ void *memremap_pages(struct dev_pagemap *pgmap, int nid)
 	if (WARN_ONCE(pgmap->vmemmap_shift > MAX_FOLIO_ORDER,
 		      "requested folio size unsupported\n"))
 		return ERR_PTR(-EINVAL);
+	if (WARN_ONCE((pgmap->flags & PGMAP_FOLIO) &&
+		      pgmap->type != MEMORY_DEVICE_GENERIC,
+		      "PGMAP_FOLIO is valid for MEMORY_DEVICE_GENERIC only\n"))
+		return ERR_PTR(-EINVAL);
 
 	switch (pgmap->type) {
 	case MEMORY_DEVICE_PRIVATE:
