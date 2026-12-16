@@ -270,6 +270,7 @@ static const char *cxl_mem_opcode_to_name(u16 opcode)
  *  * %-EFAULT	- Hardware error occurred.
  *  * %-ENXIO	- Command completed, but device reported an error.
  *  * %-EIO	- Unexpected output size.
+ *  * %-ETIMEDOUT - Timed out waiting for the command to complete.
  *
  * Mailbox commands may execute successfully yet the device itself reported an
  * error. While this distinction can be useful for commands from userspace, the

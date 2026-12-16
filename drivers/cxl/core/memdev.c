@@ -1121,7 +1121,8 @@ static enum fw_upload_err cxl_fw_write(struct fw_upload *fwl, const u8 *data,
 
 	rc = cxl_internal_send_cmd(cxl_mbox, &mbox_cmd);
 	if (rc < 0) {
-		rc = FW_UPLOAD_ERR_RW_ERROR;
+		rc = rc == -ETIMEDOUT ? FW_UPLOAD_ERR_TIMEOUT :
+					FW_UPLOAD_ERR_RW_ERROR;
 		goto out_free;
 	}
 
