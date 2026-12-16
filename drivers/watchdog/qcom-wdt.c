@@ -131,7 +131,12 @@ static int qcom_wdt_restart(struct watchdog_device *wdd, unsigned long action,
 
 	writel(0, wdt_addr(wdt, WDT_EN));
 	writel(1, wdt_addr(wdt, WDT_RST));
-	writel(timeout, wdt_addr(wdt, WDT_BARK_TIME));
+	/*
+	 * We only want the watchdog bite to reset the system, not a bark
+	 * pretimeout interrupt. Set bark to the maximum supported timeout so
+	 * the 128ms bite always fires first (even if bark is an NMI).
+	 */
+	writel(wdd->max_timeout * wdt->rate, wdt_addr(wdt, WDT_BARK_TIME));
 	writel(timeout, wdt_addr(wdt, WDT_BITE_TIME));
 	writel(QCOM_WDT_ENABLE, wdt_addr(wdt, WDT_EN));
 
