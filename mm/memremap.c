@@ -491,6 +491,9 @@ void free_zone_device_folio(struct folio *folio)
 	}
 }
 
+#define ZONE_DEVICE_FLAGS_CLEAR_AT_INIT \
+	(PAGE_FLAGS_CHECK_AT_PREP & ~BIT(PG_reserved))
+
 void zone_device_page_init(struct page *page, struct dev_pagemap *pgmap,
 			   unsigned int order)
 {
@@ -503,12 +506,12 @@ void zone_device_page_init(struct page *page, struct dev_pagemap *pgmap,
 		struct folio *new_folio = (struct folio *)new_page;
 
 		/*
-		 * new_page could have been part of previous higher order folio
-		 * which encodes the order, in page + 1, in the flags bits. We
-		 * blindly clear bits which could have set my order field here,
-		 * including page head.
+		 * free_zone_device_folio() leaves most flags of the last use
+		 * set, so clear what the page allocator clears. new_page could
+		 * also have been part of previous higher order folio which
+		 * encodes the order, in page + 1, in the flags bits.
 		 */
-		new_page->flags.f &= ~0xffUL;	/* Clear possible order, page head */
+		new_page->flags.f &= ~ZONE_DEVICE_FLAGS_CLEAR_AT_INIT;
 
 #ifdef NR_PAGES_IN_LARGE_FOLIO
 		/*
