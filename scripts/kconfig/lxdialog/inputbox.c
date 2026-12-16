@@ -25,15 +25,54 @@ static void print_buttons(WINDOW * dialog, int height, int width, int selected)
 	wrefresh(dialog);
 }
 
+static void inputbox_set_text(WINDOW *dialog, int box_y, int box_x,
+			      int box_width, char *instr, const char *text,
+			      int *len, int *pos, int *show_x, int *input_x)
+{
+	int i;
+
+	snprintf(instr, MAX_LEN + 1, "%s", text ? text : "");
+	*len = strlen(instr);
+	*pos = *len;
+
+	if (*len >= box_width) {
+		*show_x = *len - box_width + 1;
+		*input_x = box_width - 1;
+	} else {
+		*show_x = 0;
+		*input_x = *len;
+	}
+
+	wattrset(dialog, dlg.inputbox.atr);
+	wmove(dialog, box_y, box_x);
+	for (i = 0; i < box_width; i++) {
+		if (i < *len - *show_x)
+			waddch(dialog, instr[*show_x + i]);
+		else
+			waddch(dialog, ' ');
+	}
+	wmove(dialog, box_y, box_x + *input_x);
+	wrefresh(dialog);
+}
+
+int dialog_inputbox(const char *title, const char *prompt, int height, int width,
+		    const char *init)
+{
+	return dialog_inputbox_hist(title, prompt, height, width, init, NULL);
+}
+
 /*
  * Display a dialog box for inputing a string
  */
-int dialog_inputbox(const char *title, const char *prompt, int height, int width,
-		    const char *init)
+int dialog_inputbox_hist(const char *title, const char *prompt, int height,
+			 int width, const char *init,
+			 const struct input_history *history)
 {
 	int i, x, y, box_y, box_x, box_width;
 	int input_x = 0, key = 0, button = -1;
 	int show_x, len, pos;
+	int hist_idx = history ? history->len : 0;
+	char saved_input[MAX_LEN + 1] = "";
 	char *instr = dialog_input_result;
 	WINDOW *dialog;
 
@@ -110,9 +149,42 @@ do_resize:
 
 		if (button == -1) {	/* Input box selected */
 			switch (key) {
-			case TAB:
 			case KEY_UP:
+				if (!history || !history->len)
+					break;
+				if (hist_idx == history->len)
+					snprintf(saved_input,
+						 sizeof(saved_input), "%s",
+						 instr);
+				if (hist_idx > 0) {
+					hist_idx--;
+					inputbox_set_text(dialog, box_y, box_x,
+							  box_width, instr,
+							  history->entries[hist_idx],
+							  &len, &pos, &show_x,
+							  &input_x);
+				}
+				continue;
 			case KEY_DOWN:
+				if (!history || !history->len)
+					break;
+				if (hist_idx < history->len - 1) {
+					hist_idx++;
+					inputbox_set_text(dialog, box_y, box_x,
+							  box_width, instr,
+							  history->entries[hist_idx],
+							  &len, &pos, &show_x,
+							  &input_x);
+				} else if (hist_idx == history->len - 1) {
+					hist_idx = history->len;
+					inputbox_set_text(dialog, box_y, box_x,
+							  box_width, instr,
+							  saved_input,
+							  &len, &pos, &show_x,
+							  &input_x);
+				}
+				continue;
+			case TAB:
 				break;
 			case KEY_BACKSPACE:
 			case 8:   /* ^H */

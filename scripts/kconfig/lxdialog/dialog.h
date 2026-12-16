@@ -24,6 +24,7 @@
 #define TAB 9
 #define MAX_LEN 2048
 #define BUF_SIZE (10*1024)
+#define INPUT_HISTORY_MAX 32
 #define MIN(x,y) (x < y ? x : y)
 #define MAX(x,y) (x > y ? x : y)
 
@@ -143,6 +144,11 @@ struct dialog_list {
 	struct dialog_list *next;
 };
 
+struct input_history {
+	char *entries[INPUT_HISTORY_MAX];
+	int len; /* the number of used entries */
+};
+
 extern struct dialog_list *item_cur;
 extern struct dialog_list item_nil;
 extern struct dialog_list *item_head;
@@ -201,3 +207,6 @@ int dialog_checklist(const char *title, const char *prompt, int height,
 		     int width, int list_height);
 int dialog_inputbox(const char *title, const char *prompt, int height,
 		    int width, const char *init);
+int dialog_inputbox_hist(const char *title, const char *prompt, int height,
+			 int width, const char *init,
+			 const struct input_history *history);
