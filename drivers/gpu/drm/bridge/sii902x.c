@@ -497,6 +497,7 @@ static u32 *sii902x_bridge_atomic_get_input_bus_fmts(struct drm_bridge *bridge,
 		input_fmts[0] = MEDIA_BUS_FMT_RGB888_1X24;
 		break;
 	default:
+		kfree(input_fmts);
 		return NULL;
 	}
 
