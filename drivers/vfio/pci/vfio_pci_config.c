@@ -1538,6 +1538,7 @@ static int vfio_cap_init(struct vfio_pci_core_device *vdev)
 {
 	struct pci_dev *pdev = vdev->pdev;
 	u8 *map = vdev->pci_config_map;
+	int end = min_t(int, pdev->cfg_size, PCI_CFG_SPACE_SIZE);
 	u16 status;
 	u8 pos, *prev, cap;
 	int loops, ret, caps = 0;
@@ -1585,6 +1586,9 @@ static int vfio_cap_init(struct vfio_pci_core_device *vdev)
 					return len;
 			}
 		}
+
+		if (pos + len > end)
+			len = max(end - pos, 0);
 
 		if (!len) {
 			pci_dbg(pdev, "%s: hiding cap %#x@%#x\n", __func__,
@@ -1662,6 +1666,9 @@ static int vfio_ecap_init(struct vfio_pci_core_device *vdev)
 					return len;
 			}
 		}
+
+		if (epos + len > pdev->cfg_size)
+			len = max(pdev->cfg_size - epos, 0);
 
 		if (!len) {
 			pci_dbg(pdev, "%s: hiding ecap %#x@%#x\n",
