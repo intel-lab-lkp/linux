@@ -267,6 +267,45 @@ static struct key_type nvme_dhchap_psk_key_type = {
 	.read           = nvme_dhchap_psk_read,
 };
 
+int nvme_dhchap_validate_key(struct key *key)
+{
+	int ret;
+
+	if (!key)
+		return -ENOKEY;
+	down_read(&key->sem);
+	if (key_is_negative(key))
+		ret = -EKEYREVOKED;
+	else
+		ret = key_validate(key);
+	if (!ret && key->type != &nvme_dhchap_psk_key_type)
+		ret = -EKEYREJECTED;
+	up_read(&key->sem);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(nvme_dhchap_validate_key);
+
+/**
+ * nvme_dhchap_psk_hash - return the hmac number
+ * @key: key to use
+ *
+ * Returns the encoded HMAC value from @key.
+ * @key must be validated and locked when calling
+ * this function.
+ */
+u8 nvme_dhchap_psk_hash(struct key *key)
+{
+	const struct user_key_payload *upayload;
+	u8 hmac;
+
+	if (!key)
+		return 0;
+	upayload = user_key_payload_locked(key);
+	hmac = upayload->data[upayload->datalen + 5];
+	return hmac;
+}
+EXPORT_SYMBOL_GPL(nvme_dhchap_psk_hash);
+
 static int __init nvme_keytype_dhchap_init(void)
 {
 	return register_key_type(&nvme_dhchap_psk_key_type);
