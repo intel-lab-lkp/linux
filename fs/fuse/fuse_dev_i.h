@@ -12,6 +12,7 @@
 #include <linux/wait.h>
 #include <linux/workqueue.h>
 #include <linux/fs.h>
+#include <linux/dma-mapping.h>
 
 /* Ordinary requests have even IDs, while interrupts IDs are odd */
 #define FUSE_INT_REQ_BIT (1ULL << 0)
@@ -90,11 +91,17 @@ struct fuse_req {
 		struct fuse_in_header h;
 	} in;
 
+	/*
+	 * virtiofs maps @out.h in place for DMA_FROM_DEVICE. Keep that
+	 * header on its own DMA granule and start @waitq on the next one.
+	 */
+	__dma_from_device_group_begin(out);
 	/** @out: The request output header */
 	struct {
 		/** @out.h: The request output header */
 		struct fuse_out_header h;
 	} out;
+	__dma_from_device_group_end(out);
 
 	/** @waitq: Used to wake up the task waiting for completion of request */
 	wait_queue_head_t waitq;
