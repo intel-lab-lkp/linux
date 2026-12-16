@@ -267,20 +267,27 @@ static struct key_type nvme_dhchap_psk_key_type = {
 	.read           = nvme_dhchap_psk_read,
 };
 
+/**
+ * nvme_dhchap_validate_key - validate a DH-HMAC-CHAP key
+ * @key: key to validate
+ *
+ * Checks if @key is safe to use and a valid DH-HMAC-CHAP key.
+ * @key must be locked when calling this function.
+ *
+ * Returns: %true if @key is valid %false otherwise.
+ */
 int nvme_dhchap_validate_key(struct key *key)
 {
 	int ret;
 
 	if (!key)
 		return -ENOKEY;
-	down_read(&key->sem);
 	if (key_is_negative(key))
 		ret = -EKEYREVOKED;
 	else
 		ret = key_validate(key);
 	if (!ret && key->type != &nvme_dhchap_psk_key_type)
 		ret = -EKEYREJECTED;
-	up_read(&key->sem);
 	return ret;
 }
 EXPORT_SYMBOL_GPL(nvme_dhchap_validate_key);
