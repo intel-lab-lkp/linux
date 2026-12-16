@@ -116,6 +116,7 @@ struct pt_filters {
  * @vmx_on:		1 if VMX is ON on this cpu
  * @pause_allowed:	PERF_EF_PAUSE is allowed to stop tracing
  * @resume_allowed:	PERF_EF_RESUME is allowed to start tracing
+ * @snapshot_allowed:	pt_event_snapshot_aux() is allowed to read the trace
  * @output_base:	cached RTIT_OUTPUT_BASE MSR value
  * @output_mask:	cached RTIT_OUTPUT_MASK MSR value
  */
@@ -126,6 +127,7 @@ struct pt {
 	int			vmx_on;
 	int			pause_allowed;
 	int			resume_allowed;
+	int			snapshot_allowed;
 	u64			output_base;
 	u64			output_mask;
 };

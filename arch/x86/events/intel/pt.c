@@ -1685,6 +1685,14 @@ static void pt_event_start(struct perf_event *event, int mode)
 		return;
 	}
 
+	/*
+	 * Until pt_config_buffer(), the output MSRs may still point to a
+	 * previous, possibly freed, buffer, so pt_event_snapshot_aux() must not
+	 * read them.
+	 */
+	WRITE_ONCE(pt->snapshot_allowed, 0);
+	barrier();
+
 	buf = perf_aux_output_begin(&pt->handle, event);
 	if (!buf)
 		goto fail_stop;
@@ -1698,6 +1706,9 @@ static void pt_event_start(struct perf_event *event, int mode)
 	hwc->state &= ~(PERF_HES_STOPPED | PERF_HES_UPTODATE);
 
 	pt_config_buffer(buf);
+	/* The output MSRs now point to this buffer */
+	barrier();
+	WRITE_ONCE(pt->snapshot_allowed, 1);
 	pt_config(event);
 
 	return;
@@ -1766,6 +1777,13 @@ static void pt_event_stop(struct perf_event *event, int mode)
 		if (WARN_ON_ONCE(pt->handle.event != event))
 			return;
 
+		/*
+		 * Stop pt_event_snapshot_aux() from updating data_size while
+		 * data_size is used to end the transaction.
+		 */
+		WRITE_ONCE(pt->snapshot_allowed, 0);
+		barrier();
+
 		pt_read_offset(buf);
 
 		pt_handle_status(pt);
@@ -1820,6 +1838,14 @@ static long pt_event_snapshot_aux(struct perf_event *event,
 	 * with zeroes.
 	 */
 	if (!buf->snapshot)
+		return pt_output_zeroes(handle, size);
+
+	/*
+	 * This may be an NMI that has interrupted pt_event_start() or
+	 * pt_event_stop() at a point where the output MSRs must not be read,
+	 * or data_size updated.
+	 */
+	if (!READ_ONCE(pt->snapshot_allowed))
 		return pt_output_zeroes(handle, size);
 
 	/* Prevent pause/resume from attempting to start/stop tracing */
