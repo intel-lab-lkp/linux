@@ -114,21 +114,11 @@ static int panthor_devfreq_get_dev_status(struct device *dev,
 	return 0;
 }
 
-static int panthor_devfreq_get_cur_freq(struct device *dev, unsigned long *freq)
-{
-	struct panthor_device *ptdev = dev_get_drvdata(dev);
-
-	*freq = clk_get_rate(ptdev->clks.core);
-
-	return 0;
-}
-
 static struct devfreq_dev_profile panthor_devfreq_profile = {
 	.timer = DEVFREQ_TIMER_DELAYED,
 	.polling_ms = 50, /* ~3 frames */
 	.target = panthor_devfreq_target,
 	.get_dev_status = panthor_devfreq_get_dev_status,
-	.get_cur_freq = panthor_devfreq_get_cur_freq,
 };
 
 int panthor_devfreq_init(struct panthor_device *ptdev)
@@ -323,17 +313,5 @@ void panthor_devfreq_record_idle(struct panthor_device *ptdev)
 
 unsigned long panthor_devfreq_get_freq(struct panthor_device *ptdev)
 {
-	struct panthor_devfreq *pdevfreq = ptdev->devfreq;
-	unsigned long freq = 0;
-	int ret;
-
-	if (!pdevfreq->devfreq)
-		ret = panthor_devfreq_get_cur_freq(ptdev->base.dev, &freq);
-	else
-		ret = pdevfreq->devfreq->profile->get_cur_freq(ptdev->base.dev, &freq);
-
-	if (ret)
-		return 0;
-
-	return freq;
+	return clk_get_rate(ptdev->clks.core);
 }
