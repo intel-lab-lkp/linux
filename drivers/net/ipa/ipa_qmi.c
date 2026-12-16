@@ -153,7 +153,7 @@ static void ipa_qmi_ready(struct ipa_qmi *ipa_qmi)
 		dev_err(ipa->dev, "error %d starting modem\n", ret);
 }
 
-/* All QMI clients from the modem node are gone (modem shut down or crashed). */
+/* A QRTR node has gone away; the modem's, if it shut down or crashed. */
 static void ipa_server_bye(struct qmi_handle *qmi, unsigned int node)
 {
 	struct ipa_qmi *ipa_qmi;
@@ -161,6 +161,12 @@ static void ipa_server_bye(struct qmi_handle *qmi, unsigned int node)
 	ipa_qmi = container_of(qmi, struct ipa_qmi, server_handle);
 
 	mutex_lock(&ipa_qmi->mutex);
+
+	/* We get a BYE when any QRTR node goes away, not just the modem.
+	 * Once we know the modem's address, ignore the others.
+	 */
+	if (ipa_qmi->modem_sq.sq_family && node != ipa_qmi->modem_sq.sq_node)
+		goto out_unlock;
 
 	/* The modem client and server go away at the same time */
 	memset(&ipa_qmi->modem_sq, 0, sizeof(ipa_qmi->modem_sq));
@@ -171,6 +177,7 @@ static void ipa_server_bye(struct qmi_handle *qmi, unsigned int node)
 	ipa_qmi->indication_requested = false;
 	ipa_qmi->indication_sent = false;
 
+out_unlock:
 	mutex_unlock(&ipa_qmi->mutex);
 }
 
