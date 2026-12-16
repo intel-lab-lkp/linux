@@ -9025,7 +9025,9 @@ void perf_prepare_sample(struct perf_sample_data *data,
 	}
 
 	if (filtered_sample_type & PERF_SAMPLE_CODE_PAGE_SIZE) {
-		data->code_page_size = perf_get_page_size(data->ip);
+		/* A guest IP is not an address in the host page tables. */
+		data->code_page_size = should_sample_guest(event) ? 0 :
+				       perf_get_page_size(data->ip);
 		data->sample_flags |= PERF_SAMPLE_CODE_PAGE_SIZE;
 	}
 
