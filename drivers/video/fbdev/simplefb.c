@@ -599,17 +599,11 @@ static int simplefb_probe(struct platform_device *pdev)
 	par->size = info->fix.smem_len;
 
 	info->fbops = &simplefb_ops;
-	info->screen_base = ioremap_wc(info->fix.smem_start,
-				       info->fix.smem_len);
-	if (!info->screen_base) {
-		ret = -ENOMEM;
-		goto error_fb_release;
-	}
 	info->pseudo_palette = par->palette;
 
 	ret = simplefb_clocks_get(par, pdev);
 	if (ret < 0)
-		goto error_unmap;
+		goto error_fb_release;
 
 	ret = simplefb_regulators_get(par, pdev);
 	if (ret < 0)
@@ -637,24 +631,32 @@ static int simplefb_probe(struct platform_device *pdev)
 		dev_err(&pdev->dev, "Unable to acquire aperture: %d\n", ret);
 		goto error_genpds;
 	}
+
+	info->screen_base = ioremap_wc(info->fix.smem_start,
+				       info->fix.smem_len);
+	if (!info->screen_base) {
+		ret = -ENOMEM;
+		goto error_genpds;
+	}
+
 	ret = register_framebuffer(info);
 	if (ret < 0) {
 		dev_err(&pdev->dev, "Unable to register simplefb: %d\n", ret);
-		goto error_genpds;
+		goto error_unmap;
 	}
 
 	dev_info(&pdev->dev, "fb%d: simplefb registered!\n", info->node);
 
 	return 0;
 
+error_unmap:
+	iounmap(info->screen_base);
 error_genpds:
 	simplefb_detach_genpds(par);
 error_regulators:
 	simplefb_regulators_destroy(par);
 error_clocks:
 	simplefb_clocks_destroy(par);
-error_unmap:
-	iounmap(info->screen_base);
 error_fb_release:
 	framebuffer_release(info);
 error_release_mem_region:
