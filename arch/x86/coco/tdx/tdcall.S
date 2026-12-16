@@ -11,19 +11,20 @@
 
 /*
  * __tdcall()  - Used by TDX guests to request services from the TDX
- * module (does not include VMM services) using TDCALL instruction.
+ * module (does not include VMM services) using TDCALL instruction, with
+ * saving output registers to the 'struct tdx_module_args' used as input.
  *
  * __tdcall() function ABI:
  *
  * @fn   (RDI)	- TDCALL Leaf ID, moved to RAX
- * @args (RSI)	- struct tdx_module_args for input
+ * @args (RSI)	- struct tdx_module_args for input and output
  *
- * Only RCX/RDX/R8-R11 are used as input registers.
+ * All registers in @args are used as input/output registers.
  *
  * Return status of TDCALL via RAX.
  */
 SYM_FUNC_START(__tdcall)
-	TDX_MODULE_CALL host=0
+	TDX_MODULE_CALL host=0 ret=1 saved=1
 SYM_FUNC_END(__tdcall)
 
 /*
