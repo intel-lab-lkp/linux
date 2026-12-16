@@ -198,3 +198,31 @@ int tpm2_policy_verify(const struct tpm2_key_context *ctx)
 
 	return 0;
 }
+
+int tpm2_policy_run(struct tpm_chip *chip, const struct tpm2_policy *policy, u32 handle)
+{
+	struct tpm_buf *buf = tpm_chip_buf(chip);
+	unsigned int i;
+	int rc;
+
+	for (i = 0; i < policy->count; i++) {
+		const struct tpm2_policy_cmd *cmd = &policy->cmds[i];
+
+		tpm_buf_reset(buf, TPM2_ST_NO_SESSIONS, cmd->code);
+		tpm_buf_append_u32(buf, handle);
+		if (cmd->code == TPM2_CC_POLICY_PCR) {
+			u16 size = policy->digest_size;
+
+			tpm_buf_append_u16(buf, size);
+			tpm_buf_append(buf, tpm2_policy_pcr_digest(cmd, size), size);
+		} else if (cmd->code == TPM2_CC_POLICY_COUNTER_TIMER) {
+			tpm_buf_append_u16(buf, cmd->len - 2 * sizeof(u16));
+		}
+		tpm_buf_append(buf, cmd->params, cmd->len);
+		rc = tpm_transmit_cmd(chip, 0, "replaying TPMKey policy");
+		if (rc)
+			return rc;
+	}
+
+	return 0;
+}
