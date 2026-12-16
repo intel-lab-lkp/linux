@@ -72,6 +72,34 @@ static inline void tpm_buf_append_empty_auth(struct tpm_buf *buf, u32 handle)
 	tpm_buf_append_u16(buf, 0);		/* hmac len */
 }
 
+/**
+ * tpm_buf_read() - Read from a TPM buffer
+ * @buf:	&tpm_buf instance
+ * @offset:	offset within the buffer
+ * @count:	the number of bytes to read
+ * @output:	the output buffer
+ *
+ * Return: true on success, and @offset is advanced by @count bytes, or false
+ * if the read would cross the end of the buffer.
+ */
+static inline bool tpm_buf_read(struct tpm_buf *buf, off_t *offset, size_t count, void *output)
+{
+	off_t next_offset;
+
+	next_offset = *offset + count;
+	if (next_offset > buf->length)
+		return false;
+
+	memcpy(output, &buf->data[*offset], count);
+	*offset = next_offset;
+	return true;
+}
+
+static inline bool tpm_buf_read_u8(struct tpm_buf *buf, off_t *offset, u8 *value)
+{
+	return tpm_buf_read(buf, offset, sizeof(*value), value);
+}
+
 int tpm1_pm_suspend(struct tpm_chip *chip, u32 tpm_suspend_pcr);
 int tpm1_auto_startup(struct tpm_chip *chip);
 int tpm1_do_selftest(struct tpm_chip *chip);
