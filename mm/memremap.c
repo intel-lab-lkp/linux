@@ -491,13 +491,13 @@ void free_zone_device_folio(struct folio *folio)
 	}
 }
 
-void zone_device_page_init(struct page *page, struct dev_pagemap *pgmap,
+void zone_device_folio_init(struct folio *folio, struct dev_pagemap *pgmap,
 			   unsigned int order)
 {
-	struct page *new_page = page;
+	struct page *new_page = folio_page(folio, 0);
 	unsigned int i;
 
-	VM_WARN_ON_ONCE(order > MAX_ORDER_NR_PAGES);
+	VM_WARN_ON_ONCE(order > MAX_PAGE_ORDER);
 
 	for (i = 0; i < (1UL << order); ++i, ++new_page) {
 		struct folio *new_folio = (struct folio *)new_page;
@@ -532,11 +532,13 @@ void zone_device_page_init(struct page *page, struct dev_pagemap *pgmap,
 	 * Drivers shouldn't be allocating pages after calling
 	 * memunmap_pages().
 	 */
-	WARN_ON_ONCE(!percpu_ref_tryget_many(&page_pgmap(page)->ref, 1 << order));
+	WARN_ON_ONCE(!percpu_ref_tryget_many(&folio->pgmap->ref, 1 << order));
 
-	if (order)
-		prep_compound_page(page, order);
-	set_page_refcounted(page);
-	lock_page(page);
+	if (order) {
+		prep_compound_page(folio_page(folio, 0), order);
+		folio_set_large_rmappable(folio);
+	}
+	set_page_refcounted(&folio->page);
+	folio_lock(folio);
 }
-EXPORT_SYMBOL_GPL(zone_device_page_init);
+EXPORT_SYMBOL_GPL(zone_device_folio_init);

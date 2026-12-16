@@ -224,7 +224,7 @@ static inline bool is_fsdax_page(const struct page *page)
 }
 
 #ifdef CONFIG_ZONE_DEVICE
-void zone_device_page_init(struct page *page, struct dev_pagemap *pgmap,
+void zone_device_folio_init(struct folio *folio, struct dev_pagemap *pgmap,
 			   unsigned int order);
 void *memremap_pages(struct dev_pagemap *pgmap, int nid);
 void memunmap_pages(struct dev_pagemap *pgmap);
@@ -235,15 +235,6 @@ bool pfn_has_dev_pagemap(unsigned long pfn);
 bool pgmap_pfn_valid(struct dev_pagemap *pgmap, unsigned long pfn);
 
 unsigned long memremap_compat_align(void);
-
-static inline void zone_device_folio_init(struct folio *folio,
-					  struct dev_pagemap *pgmap,
-					  unsigned int order)
-{
-	zone_device_page_init(&folio->page, pgmap, order);
-	if (order)
-		folio_set_large_rmappable(folio);
-}
 
 static inline void zone_device_private_split_cb(struct folio *original_folio,
 						struct folio *new_folio)
