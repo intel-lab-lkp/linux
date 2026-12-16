@@ -2008,7 +2008,8 @@ int usb_set_wireless_status(struct usb_interface *iface,
 
 	usb_get_intf(iface);
 	iface->wireless_status = status;
-	schedule_work(&iface->wireless_status_work);
+	if (!schedule_work(&iface->wireless_status_work))
+		usb_put_intf(iface);
 
 	return 0;
 }
