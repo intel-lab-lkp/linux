@@ -321,6 +321,39 @@ static const struct drm_connector_helper_funcs sii902x_connector_helper_funcs = 
 	.get_modes = sii902x_get_modes,
 };
 
+static int sii902x_set_power_state(struct sii902x *sii902x, unsigned int d_state)
+{
+	return regmap_update_bits(sii902x->regmap, SII902X_PWR_STATE_CTRL,
+				  SII902X_AVI_POWER_STATE_MSK,
+				  SII902X_AVI_POWER_STATE_D(d_state));
+}
+
+static unsigned int sii902x_clear_interrupts(struct sii902x *sii902x)
+{
+	unsigned int status;
+
+	if (regmap_read(sii902x->regmap, SII902X_INT_STATUS, &status))
+		return 0;
+
+	regmap_write(sii902x->regmap, SII902X_INT_STATUS, status);
+	return status;
+}
+
+static int sii902x_audio_decode_l0(struct sii902x *sii902x)
+{
+	int ret;
+
+	ret = regmap_write(sii902x->regmap, SII902X_IND_SET_PAGE, 0x02);
+	if (ret)
+		return ret;
+
+	ret = regmap_write(sii902x->regmap, SII902X_IND_OFFSET, 0x24);
+	if (ret)
+		return ret;
+
+	return regmap_write(sii902x->regmap, SII902X_IND_VALUE, 0x02);
+}
+
 static void sii902x_bridge_atomic_disable(struct drm_bridge *bridge,
 					  struct drm_atomic_commit *state)
 {
@@ -350,9 +383,7 @@ static void sii902x_bridge_atomic_enable(struct drm_bridge *bridge,
 
 	regmap_update_bits(sii902x->regmap, SII902X_SYS_CTRL_DATA,
 			   SII902X_SYS_CTRL_OUTPUT_MODE, output_mode);
-	regmap_update_bits(sii902x->regmap, SII902X_PWR_STATE_CTRL,
-			   SII902X_AVI_POWER_STATE_MSK,
-			   SII902X_AVI_POWER_STATE_D(0));
+	sii902x_set_power_state(sii902x, 0);
 	regmap_update_bits(sii902x->regmap, SII902X_SYS_CTRL_DATA,
 			   SII902X_SYS_CTRL_PWR_DWN, 0);
 
@@ -607,19 +638,18 @@ static const struct sii902x_sample_freq {
 	{ .freq = 192000,	.val = SII902X_TPI_AUDIO_FREQ_192KHZ },
 };
 
-static int sii902x_audio_hw_params(struct device *dev, void *data,
-				   struct hdmi_codec_daifmt *daifmt,
-				   struct hdmi_codec_params *params)
+static int sii902x_audio_get_config(struct device *dev,
+				    const struct hdmi_codec_daifmt *daifmt,
+				    const struct hdmi_codec_params *params,
+				    u8 *i2s_config, u8 *config_byte2,
+				    u8 *config_byte3)
 {
-	struct sii902x *sii902x = dev_get_drvdata(dev);
 	u8 i2s_config_reg = SII902X_TPI_I2S_SD_DIRECTION_MSB_FIRST;
 	u8 config_byte2_reg = (SII902X_TPI_AUDIO_INTERFACE_I2S |
 			       SII902X_TPI_AUDIO_MUTE_ENABLE |
 			       SII902X_TPI_AUDIO_CODING_PCM);
 	u8 config_byte3_reg = 0;
-	u8 infoframe_buf[HDMI_INFOFRAME_SIZE(AUDIO)];
-	unsigned long mclk_rate;
-	int i, ret;
+	int i;
 
 	if (daifmt->bit_clk_provider || daifmt->frame_clk_provider) {
 		dev_dbg(dev, "%s: I2S clock provider mode not supported\n",
@@ -683,6 +713,28 @@ static int sii902x_audio_hw_params(struct device *dev, void *data,
 		}
 	}
 
+	*i2s_config = i2s_config_reg;
+	*config_byte2 = config_byte2_reg;
+	*config_byte3 = config_byte3_reg;
+
+	return 0;
+}
+
+static int sii902x_audio_hw_params(struct device *dev, void *data,
+				   struct hdmi_codec_daifmt *daifmt,
+				   struct hdmi_codec_params *params)
+{
+	struct sii902x *sii902x = dev_get_drvdata(dev);
+	u8 i2s_config_reg, config_byte2_reg, config_byte3_reg;
+	u8 infoframe_buf[HDMI_INFOFRAME_SIZE(AUDIO)];
+	unsigned long mclk_rate;
+	int i, ret;
+
+	ret = sii902x_audio_get_config(dev, daifmt, params, &i2s_config_reg,
+				       &config_byte2_reg, &config_byte3_reg);
+	if (ret)
+		return ret;
+
 	ret = clk_prepare_enable(sii902x->audio.mclk);
 	if (ret) {
 		dev_err(dev, "Enabling mclk failed: %d\n", ret);
@@ -744,16 +796,7 @@ static int sii902x_audio_hw_params(struct device *dev, void *data,
 	if (ret)
 		goto out;
 
-	/* Decode Level 0 Packets */
-	ret = regmap_write(sii902x->regmap, SII902X_IND_SET_PAGE, 0x02);
-	if (ret)
-		goto out;
-
-	ret = regmap_write(sii902x->regmap, SII902X_IND_OFFSET, 0x24);
-	if (ret)
-		goto out;
-
-	ret = regmap_write(sii902x->regmap, SII902X_IND_VALUE, 0x02);
+	ret = sii902x_audio_decode_l0(sii902x);
 	if (ret)
 		goto out;
 
@@ -958,13 +1001,12 @@ static irqreturn_t sii902x_interrupt(int irq, void *data)
 {
 	struct sii902x *sii902x = data;
 	enum drm_connector_status hpd;
-	unsigned int status = 0;
+	unsigned int status;
 	bool changed;
 
 	mutex_lock(&sii902x->mutex);
 
-	regmap_read(sii902x->regmap, SII902X_INT_STATUS, &status);
-	regmap_write(sii902x->regmap, SII902X_INT_STATUS, status);
+	status = sii902x_clear_interrupts(sii902x);
 	hpd = sii902x_hpd_status(status);
 	changed = (status & SII902X_HOTPLUG_EVENT) && hpd != sii902x->hpd_status;
 	if (changed)
@@ -1102,7 +1144,6 @@ static const struct drm_bridge_timings default_sii902x_timings = {
 static int sii902x_init(struct sii902x *sii902x)
 {
 	struct device *dev = &sii902x->i2c->dev;
-	unsigned int status = 0;
 	u8 chipid[4];
 	int ret;
 
@@ -1131,8 +1172,7 @@ static int sii902x_init(struct sii902x *sii902x)
 	}
 
 	/* Clear all pending interrupts */
-	regmap_read(sii902x->regmap, SII902X_INT_STATUS, &status);
-	regmap_write(sii902x->regmap, SII902X_INT_STATUS, status);
+	sii902x_clear_interrupts(sii902x);
 
 	if (sii902x->i2c->irq > 0) {
 		regmap_write(sii902x->regmap, SII902X_INT_ENABLE,
