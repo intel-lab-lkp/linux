@@ -6571,6 +6571,10 @@ int rtl8xxxu_parse_rxdesc16(struct rtl8xxxu_priv *priv, struct sk_buff *skb)
 		if (rx_desc->rpt_sel) {
 			skb_queue_tail(&priv->c2hcmd_queue, skb);
 			schedule_work(&priv->c2hcmd_work);
+		} else if (unlikely(skb->len < drvinfo_sz + desc_shift + pkt_len ||
+				    (rx_desc->phy_stats &&
+				     drvinfo_sz < sizeof(*phy_stats)))) {
+			kfree_skb(skb);
 		} else {
 			struct ieee80211_hdr *hdr;
 
