@@ -33,6 +33,21 @@ config EC_ACER_ASPIRE1
 	  laptop where this information is not properly exposed via the
 	  standard ACPI devices.
 
+config EC_ASUS_HAMOA
+	tristate "ASUS Zenbook A14 (Snapdragon X1) Embedded Controller driver"
+	depends on ARCH_QCOM || COMPILE_TEST
+	depends on I2C
+	depends on INPUT
+	select NEW_LEDS
+	select LEDS_CLASS
+	help
+	  Say M or Y here to enable the EC driver for the ASUS Zenbook A14
+	  with a Snapdragon X1 (UX3407QA). It provides the keyboard backlight,
+	  with Fn+F4 stepping through its levels.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called asus-hamoa-ec.
+
 config EC_ASUS_GLYMUR
 	tristate "ASUS Zenbook A16 (Qualcomm) Embedded Controller driver"
 	depends on ARCH_QCOM || COMPILE_TEST

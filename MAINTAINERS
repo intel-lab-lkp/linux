@@ -4255,6 +4255,13 @@ L:	linux-hwmon@vger.kernel.org
 S:	Maintained
 F:	drivers/hwmon/asus_wmi_sensors.c
 
+ASUS ZENBOOK A14 (SNAPDRAGON X1) EMBEDDED CONTROLLER DRIVER
+M:	Alexandru Marc Serdeliuc <serdeliuk@yahoo.com>
+L:	platform-driver-x86@vger.kernel.org
+S:	Maintained
+F:	Documentation/devicetree/bindings/embedded-controller/asus,zenbook-a14-ux3407qa-ec.yaml
+F:	drivers/platform/arm64/asus-hamoa-ec.c
+
 ASYMMETRIC KEYS
 M:	David Howells <dhowells@redhat.com>
 M:	Lukas Wunner <lukas@wunner.de>
