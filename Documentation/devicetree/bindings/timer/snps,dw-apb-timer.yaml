@@ -12,7 +12,9 @@ maintainers:
 properties:
   compatible:
     oneOf:
-      - const: snps,dw-apb-timer
+      - enum:
+          - snps,dw-apb-timer
+          - sophgo,sg2042-timer
       - enum:
           - snps,dw-apb-timer-sp
           - snps,dw-apb-timer-osc
@@ -47,6 +49,22 @@ required:
   - compatible
   - reg
   - interrupts
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: sophgo,sg2042-timer
+    then:
+      properties:
+        clocks:
+          minItems: 2
+        clock-names:
+          minItems: 2
+      required:
+        - clocks
+        - clock-names
 
 oneOf:
   - required:
