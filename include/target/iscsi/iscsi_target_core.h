@@ -871,7 +871,8 @@ struct iscsi_tiqn {
 	struct list_head	tiqn_list;
 	struct list_head	tiqn_tpg_list;
 	spinlock_t		tiqn_state_lock;
-	spinlock_t		tiqn_tpg_lock;
+	/* protects tiqn_tpg_list, tiqn_ntpgs and tiqn_active_tpgs */
+	struct mutex		tiqn_tpg_lock;
 	struct se_wwn		tiqn_wwn;
 	struct iscsi_wwn_stat_grps tiqn_stat_grps;
 	int			tiqn_index;

@@ -29,7 +29,6 @@
 #include "iscsi_target.h"
 
 extern struct list_head g_tiqn_list;
-extern spinlock_t tiqn_lock;
 
 int iscsit_add_r2t_to_list(
 	struct iscsit_cmd *cmd,

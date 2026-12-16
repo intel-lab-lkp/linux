@@ -128,7 +128,7 @@ struct iscsi_portal_group *iscsit_get_tpg_from_np(
 	struct iscsi_portal_group *tpg = NULL;
 	struct iscsi_tpg_np *tpg_np;
 
-	spin_lock(&tiqn->tiqn_tpg_lock);
+	mutex_lock(&tiqn->tiqn_tpg_lock);
 	list_for_each_entry(tpg, &tiqn->tiqn_tpg_list, tpg_list) {
 
 		spin_lock(&tpg->tpg_state_lock);
@@ -144,13 +144,13 @@ struct iscsi_portal_group *iscsit_get_tpg_from_np(
 				*tpg_np_out = tpg_np;
 				kref_get(&tpg_np->tpg_np_kref);
 				spin_unlock(&tpg->tpg_np_lock);
-				spin_unlock(&tiqn->tiqn_tpg_lock);
+				mutex_unlock(&tiqn->tiqn_tpg_lock);
 				return tpg;
 			}
 		}
 		spin_unlock(&tpg->tpg_np_lock);
 	}
-	spin_unlock(&tiqn->tiqn_tpg_lock);
+	mutex_unlock(&tiqn->tiqn_tpg_lock);
 
 	return NULL;
 }
@@ -237,12 +237,12 @@ int iscsit_tpg_add_portal_group(struct iscsi_tiqn *tiqn, struct iscsi_portal_gro
 	tpg->tpg_state	= TPG_STATE_INACTIVE;
 	spin_unlock(&tpg->tpg_state_lock);
 
-	spin_lock(&tiqn->tiqn_tpg_lock);
+	mutex_lock(&tiqn->tiqn_tpg_lock);
 	list_add_tail(&tpg->tpg_list, &tiqn->tiqn_tpg_list);
 	tiqn->tiqn_ntpgs++;
 	pr_debug("CORE[%s]_TPG[%hu] - Added iSCSI Target Portal Group\n",
 			tiqn->tiqn, tpg->tpgt);
-	spin_unlock(&tiqn->tiqn_tpg_lock);
+	mutex_unlock(&tiqn->tiqn_tpg_lock);
 
 	return 0;
 err_out:
@@ -283,10 +283,10 @@ int iscsit_tpg_del_portal_group(
 	tpg->tpg_state = TPG_STATE_FREE;
 	spin_unlock(&tpg->tpg_state_lock);
 
-	spin_lock(&tiqn->tiqn_tpg_lock);
+	mutex_lock(&tiqn->tiqn_tpg_lock);
 	tiqn->tiqn_ntpgs--;
 	list_del(&tpg->tpg_list);
-	spin_unlock(&tiqn->tiqn_tpg_lock);
+	mutex_unlock(&tiqn->tiqn_tpg_lock);
 
 	pr_debug("CORE[%s]_TPG[%hu] - Deleted iSCSI Target Portal Group\n",
 			tiqn->tiqn, tpg->tpgt);
@@ -331,11 +331,11 @@ int iscsit_tpg_enable_portal_group(struct iscsi_portal_group *tpg)
 	tpg->tpg_state = TPG_STATE_ACTIVE;
 	spin_unlock(&tpg->tpg_state_lock);
 
-	spin_lock(&tiqn->tiqn_tpg_lock);
+	mutex_lock(&tiqn->tiqn_tpg_lock);
 	tiqn->tiqn_active_tpgs++;
 	pr_debug("iSCSI_TPG[%hu] - Enabled iSCSI Target Portal Group\n",
 			tpg->tpgt);
-	spin_unlock(&tiqn->tiqn_tpg_lock);
+	mutex_unlock(&tiqn->tiqn_tpg_lock);
 
 	return 0;
 
@@ -374,11 +374,11 @@ int iscsit_tpg_disable_portal_group(struct iscsi_portal_group *tpg, int force)
 	if (!tiqn || (tpg == iscsit_global->discovery_tpg))
 		return 0;
 
-	spin_lock(&tiqn->tiqn_tpg_lock);
+	mutex_lock(&tiqn->tiqn_tpg_lock);
 	tiqn->tiqn_active_tpgs--;
 	pr_debug("iSCSI_TPG[%hu] - Disabled iSCSI Target Portal Group\n",
 			tpg->tpgt);
-	spin_unlock(&tiqn->tiqn_tpg_lock);
+	mutex_unlock(&tiqn->tiqn_tpg_lock);
 
 	return 0;
 }
@@ -423,7 +423,7 @@ static bool iscsit_tpg_check_network_portal(
 	struct iscsi_np *np;
 	bool match = false;
 
-	spin_lock(&tiqn->tiqn_tpg_lock);
+	mutex_lock(&tiqn->tiqn_tpg_lock);
 	list_for_each_entry(tpg, &tiqn->tiqn_tpg_list, tpg_list) {
 
 		spin_lock(&tpg->tpg_np_lock);
@@ -440,7 +440,7 @@ static bool iscsit_tpg_check_network_portal(
 		if (match)
 			break;
 	}
-	spin_unlock(&tiqn->tiqn_tpg_lock);
+	mutex_unlock(&tiqn->tiqn_tpg_lock);
 
 	return match;
 }

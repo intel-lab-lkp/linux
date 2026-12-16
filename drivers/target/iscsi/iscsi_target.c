@@ -46,7 +46,7 @@
 
 static LIST_HEAD(g_tiqn_list);
 static LIST_HEAD(g_np_list);
-static DEFINE_SPINLOCK(tiqn_lock);
+static DEFINE_MUTEX(tiqn_lock);
 static DEFINE_MUTEX(np_lock);
 
 static struct idr tiqn_idr;
@@ -67,7 +67,7 @@ struct iscsi_tiqn *iscsit_get_tiqn_for_login(unsigned char *buf)
 {
 	struct iscsi_tiqn *tiqn = NULL;
 
-	spin_lock(&tiqn_lock);
+	mutex_lock(&tiqn_lock);
 	list_for_each_entry(tiqn, &g_tiqn_list, tiqn_list) {
 		if (!strcmp(tiqn->tiqn, buf)) {
 
@@ -75,13 +75,13 @@ struct iscsi_tiqn *iscsit_get_tiqn_for_login(unsigned char *buf)
 			if (tiqn->tiqn_state == TIQN_STATE_ACTIVE) {
 				tiqn->tiqn_access_count++;
 				spin_unlock(&tiqn->tiqn_state_lock);
-				spin_unlock(&tiqn_lock);
+				mutex_unlock(&tiqn_lock);
 				return tiqn;
 			}
 			spin_unlock(&tiqn->tiqn_state_lock);
 		}
 	}
-	spin_unlock(&tiqn_lock);
+	mutex_unlock(&tiqn_lock);
 
 	return NULL;
 }
@@ -129,29 +129,26 @@ struct iscsi_tiqn *iscsit_add_tiqn(unsigned char *buf)
 	INIT_LIST_HEAD(&tiqn->tiqn_list);
 	INIT_LIST_HEAD(&tiqn->tiqn_tpg_list);
 	spin_lock_init(&tiqn->tiqn_state_lock);
-	spin_lock_init(&tiqn->tiqn_tpg_lock);
+	mutex_init(&tiqn->tiqn_tpg_lock);
 	spin_lock_init(&tiqn->sess_err_stats.lock);
 	spin_lock_init(&tiqn->login_stats.lock);
 	spin_lock_init(&tiqn->logout_stats.lock);
 
 	tiqn->tiqn_state = TIQN_STATE_ACTIVE;
 
-	idr_preload(GFP_KERNEL);
-	spin_lock(&tiqn_lock);
+	mutex_lock(&tiqn_lock);
 
-	ret = idr_alloc(&tiqn_idr, NULL, 0, 0, GFP_NOWAIT);
+	ret = idr_alloc(&tiqn_idr, NULL, 0, 0, GFP_KERNEL);
 	if (ret < 0) {
 		pr_err("idr_alloc() failed for tiqn->tiqn_index\n");
-		spin_unlock(&tiqn_lock);
-		idr_preload_end();
+		mutex_unlock(&tiqn_lock);
 		kfree(tiqn);
 		return ERR_PTR(ret);
 	}
 	tiqn->tiqn_index = ret;
 	list_add_tail(&tiqn->tiqn_list, &g_tiqn_list);
 
-	spin_unlock(&tiqn_lock);
-	idr_preload_end();
+	mutex_unlock(&tiqn_lock);
 
 	pr_debug("CORE[0] - Added iSCSI Target IQN: %s\n", tiqn->tiqn);
 
@@ -188,10 +185,10 @@ void iscsit_del_tiqn(struct iscsi_tiqn *tiqn)
 
 	iscsit_wait_for_tiqn(tiqn);
 
-	spin_lock(&tiqn_lock);
+	mutex_lock(&tiqn_lock);
 	list_del(&tiqn->tiqn_list);
 	idr_remove(&tiqn_idr, tiqn->tiqn_index);
-	spin_unlock(&tiqn_lock);
+	mutex_unlock(&tiqn_lock);
 
 	pr_debug("CORE[0] - Deleted iSCSI Target IQN: %s\n",
 			tiqn->tiqn);
@@ -3358,7 +3355,7 @@ iscsit_build_sendtargets_response(struct iscsit_cmd *cmd,
 		text_ptr += 1;
 	}
 
-	spin_lock(&tiqn_lock);
+	mutex_lock(&tiqn_lock);
 	list_for_each_entry(tiqn, &g_tiqn_list, tiqn_list) {
 		if ((cmd->cmd_flags & ICF_SENDTARGETS_SINGLE) &&
 		     strcmp(tiqn->tiqn, text_ptr)) {
@@ -3367,7 +3364,7 @@ iscsit_build_sendtargets_response(struct iscsit_cmd *cmd,
 
 		target_name_printed = 0;
 
-		spin_lock(&tiqn->tiqn_tpg_lock);
+		mutex_lock(&tiqn->tiqn_tpg_lock);
 		list_for_each_entry(tpg, &tiqn->tiqn_tpg_list, tpg_list) {
 
 			/* If demo_mode_discovery=0 and generate_node_acls=0
@@ -3405,7 +3402,7 @@ iscsit_build_sendtargets_response(struct iscsit_cmd *cmd,
 
 					if ((len + payload_len) > buffer_len) {
 						spin_unlock(&tpg->tpg_np_lock);
-						spin_unlock(&tiqn->tiqn_tpg_lock);
+						mutex_unlock(&tiqn->tiqn_tpg_lock);
 						end_of_buf = 1;
 						goto eob;
 					}
@@ -3434,7 +3431,7 @@ iscsit_build_sendtargets_response(struct iscsit_cmd *cmd,
 
 				if ((len + payload_len) > buffer_len) {
 					spin_unlock(&tpg->tpg_np_lock);
-					spin_unlock(&tiqn->tiqn_tpg_lock);
+					mutex_unlock(&tiqn->tiqn_tpg_lock);
 					end_of_buf = 1;
 					goto eob;
 				}
@@ -3450,7 +3447,7 @@ iscsit_build_sendtargets_response(struct iscsit_cmd *cmd,
 			}
 			spin_unlock(&tpg->tpg_np_lock);
 		}
-		spin_unlock(&tiqn->tiqn_tpg_lock);
+		mutex_unlock(&tiqn->tiqn_tpg_lock);
 eob:
 		if (end_of_buf) {
 			*completed = false;
@@ -3460,7 +3457,7 @@ eob:
 		if (cmd->cmd_flags & ICF_SENDTARGETS_SINGLE)
 			break;
 	}
-	spin_unlock(&tiqn_lock);
+	mutex_unlock(&tiqn_lock);
 
 	cmd->buf_ptr = payload;
 
