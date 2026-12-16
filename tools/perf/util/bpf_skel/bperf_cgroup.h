@@ -11,6 +11,8 @@
 #define BPERF_CGROUP__MAX_LEVELS  10
 // max events per cgroup: arbitrary
 #define BPERF_CGROUP__MAX_EVENTS  128
+/* 64-bit words needed for per-event bitmaps */
+#define BPERF_CGROUP__MASK_WORDS  ((BPERF_CGROUP__MAX_EVENTS + 63) / 64)
 
 /**
  * struct bperf_cgrp_ancestors - Cached monitored ancestor cgroups for a leaf.
@@ -42,6 +44,33 @@ struct bperf_cgrp_cache_set {
 	struct bperf_cgrp_cache_entry way[2];
 	__u32 victim;
 	__u32 pad;
+};
+
+/**
+ * struct bperf_cgroup_val - Per-cgroup per-event counter reading.
+ * @counter: Accumulated event counter value for this (cgroup, event, cpu).
+ * @running: Accumulated event running time in nanoseconds.
+ * @ena_adj: Signed delta between this event's enabled time and the shared
+ *           cgrp_runtime.enabled on active switches (and inactive switches when
+ *           exclude_guest differs from the CPU's reference event), keeping
+ *           per-event enabled time exact without touching matching inactive
+ *           events in cgrp_readings.
+ */
+struct bperf_cgroup_val {
+	__u64 counter;
+	__u64 running;
+	__s64 ena_adj;
+};
+
+/**
+ * struct bperf_cgrp_runtime - Per-cgroup enabled runtime and reader seqlock.
+ * @enabled: Accumulated cgroup enabled time in nanoseconds on this CPU.
+ * @seq:     Seqlock counter (odd while a switch is updating this cgroup's
+ *           events during a live interval read; even when quiescent).
+ */
+struct bperf_cgrp_runtime {
+	__u64 enabled;
+	__u64 seq;
 };
 
 #endif /* __BPERF_CGROUP_H */
