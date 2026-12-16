@@ -708,16 +708,16 @@ int btrfs_alloc_page_array(unsigned int nr_pages, struct page **page_array, gfp_
  */
 static int alloc_eb_folio_array(struct extent_buffer *eb, gfp_t gfp)
 {
-	struct page *page_array[INLINE_EXTENT_BUFFER_PAGES] = { 0 };
+	struct folio *folio_array[INLINE_EXTENT_BUFFER_PAGES] = { 0 };
 	int num_pages = num_extent_pages(eb);
 	int ret;
 
-	ret = btrfs_alloc_page_array(num_pages, page_array, gfp);
+	ret = btrfs_alloc_folio_array(num_pages, 0, folio_array, gfp);
 	if (ret < 0)
 		return ret;
 
 	for (int i = 0; i < num_pages; i++)
-		eb->folios[i] = page_folio(page_array[i]);
+		eb->folios[i] = folio_array[i];
 	eb->folio_size = PAGE_SIZE;
 	eb->folio_shift = PAGE_SHIFT;
 	return 0;
