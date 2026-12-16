@@ -3692,6 +3692,14 @@ long memfd_pin_folios(struct file *memfd, loff_t start, loff_t end,
 					break;
 				}
 
+				/* Never return overlapping folios. */
+				if (unlikely(nr_folios && folio->index != retry_idx)) {
+					folio_unlock(folio);
+					folio_batch_release(&fbatch);
+					ret = -EBUSY;
+					goto err;
+				}
+
 				ret = try_grab_folio(folio, 1, FOLL_PIN);
 				if (ret) {
 					folio_unlock(folio);
