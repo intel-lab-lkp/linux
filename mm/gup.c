@@ -2069,7 +2069,7 @@ int __mm_populate(unsigned long start, unsigned long len, int ignore_errors)
 		 */
 		ret = populate_vma_page_range(vma, nstart, nend, &locked);
 		if (ret < 0) {
-			if (ignore_errors) {
+			if (ignore_errors && ret != -EINTR) {
 				ret = 0;
 				continue;	/* continue at next VMA */
 			}
