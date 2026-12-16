@@ -63,7 +63,7 @@ void copy_to_user_page(struct vm_area_struct *vma, struct page *page,
 {
 	struct folio *folio = page_folio(page);
 
-	if (boot_cpu_data.dcache.n_aliases && folio_mapped(folio) &&
+	if (boot_cpu_data.dcache.n_aliases && folio_maybe_mapped(folio) &&
 	    test_bit(PG_dcache_clean, &folio->flags.f)) {
 		void *vto = kmap_coherent(page, vaddr) + (vaddr & ~PAGE_MASK);
 		memcpy(vto, src, len);
@@ -84,7 +84,7 @@ void copy_from_user_page(struct vm_area_struct *vma, struct page *page,
 {
 	struct folio *folio = page_folio(page);
 
-	if (boot_cpu_data.dcache.n_aliases && folio_mapped(folio) &&
+	if (boot_cpu_data.dcache.n_aliases && folio_maybe_mapped(folio) &&
 	    test_bit(PG_dcache_clean, &folio->flags.f)) {
 		void *vfrom = kmap_coherent(page, vaddr) + (vaddr & ~PAGE_MASK);
 		memcpy(dst, vfrom, len);
@@ -104,7 +104,7 @@ void copy_user_highpage(struct page *to, struct page *from,
 
 	vto = kmap_atomic(to);
 
-	if (boot_cpu_data.dcache.n_aliases && folio_mapped(src) &&
+	if (boot_cpu_data.dcache.n_aliases && folio_maybe_mapped(src) &&
 	    test_bit(PG_dcache_clean, &src->flags.f)) {
 		vfrom = kmap_coherent(from, vaddr);
 		copy_page(vto, vfrom);
@@ -161,7 +161,8 @@ void __flush_anon_page(struct page *page, unsigned long vmaddr)
 	unsigned long addr = (unsigned long) page_address(page);
 
 	if (pages_do_alias(addr, vmaddr)) {
-		if (boot_cpu_data.dcache.n_aliases && folio_mapped(folio) &&
+		if (boot_cpu_data.dcache.n_aliases &&
+		    folio_maybe_mapped(folio) &&
 		    test_bit(PG_dcache_clean, &folio->flags.f)) {
 			void *kaddr;
 
