@@ -2319,7 +2319,14 @@ int cec_monitor_all_cnt_inc(struct cec_adapter *adap)
 	if (adap->monitor_all_cnt++)
 		return 0;
 
-	ret = cec_adap_enable(adap);
+	/*
+	 * An enabled adapter is not enabled again, so cec_adap_enable()
+	 * would not turn on monitor-all mode: do it here.
+	 */
+	if (adap->is_enabled)
+		ret = call_op(adap, adap_monitor_all_enable, true);
+	else
+		ret = cec_adap_enable(adap);
 	if (ret)
 		adap->monitor_all_cnt--;
 	return ret;
@@ -2331,7 +2338,8 @@ void cec_monitor_all_cnt_dec(struct cec_adapter *adap)
 		return;
 	if (--adap->monitor_all_cnt)
 		return;
-	WARN_ON(call_op(adap, adap_monitor_all_enable, false));
+	if (adap->is_enabled)
+		WARN_ON(call_op(adap, adap_monitor_all_enable, false));
 	cec_adap_enable(adap);
 }
 
@@ -2347,7 +2355,10 @@ int cec_monitor_pin_cnt_inc(struct cec_adapter *adap)
 	if (adap->monitor_pin_cnt++)
 		return 0;
 
-	ret = cec_adap_enable(adap);
+	if (adap->is_enabled)
+		ret = call_op(adap, adap_monitor_pin_enable, true);
+	else
+		ret = cec_adap_enable(adap);
 	if (ret)
 		adap->monitor_pin_cnt--;
 	return ret;
@@ -2359,7 +2370,8 @@ void cec_monitor_pin_cnt_dec(struct cec_adapter *adap)
 		return;
 	if (--adap->monitor_pin_cnt)
 		return;
-	WARN_ON(call_op(adap, adap_monitor_pin_enable, false));
+	if (adap->is_enabled)
+		WARN_ON(call_op(adap, adap_monitor_pin_enable, false));
 	cec_adap_enable(adap);
 }
 
