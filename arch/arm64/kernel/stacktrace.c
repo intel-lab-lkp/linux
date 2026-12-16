@@ -14,6 +14,8 @@
 #include <linux/sched/debug.h>
 #include <linux/sched/task_stack.h>
 #include <linux/stacktrace.h>
+#include <linux/uaccess.h>
+#include <linux/unwind_user.h>
 
 #include <asm/efi.h>
 #include <asm/irq.h>
@@ -619,3 +621,194 @@ void arch_stack_walk_user(stack_trace_consume_fn consume_entry, void *cookie,
 #endif
 	}
 }
+
+#if defined(CONFIG_UNWIND_USER) && defined(CONFIG_HAVE_UNWIND_USER_CFI)
+#define A64_INSN_BTI_C		0xd503245fU
+#define A64_INSN_AUTIA1716	0xd503219fU
+#define A64_INSN_STP_X16_X30	0xa9bf7bf0U
+#define A64_INSN_BR_X17		0xd61f0220U
+
+static int arm64_plt_frame_64(struct unwind_user_state *state,
+			      unsigned long vma_start, unsigned long vma_end,
+			      struct unwind_user_frame *out_frame)
+{
+	unsigned long before = min_t(unsigned long, (state->ip - vma_start) / 4, 5);
+	unsigned long after = min_t(unsigned long, (vma_end - state->ip) / 4, 7);
+	unsigned int n = before + after, ip_idx = before, i, k;
+	__le32 raw[12];
+	u32 insns[12];
+
+	if (!after || n < 4)
+		return -ENOENT;
+
+	if (copy_from_user(raw, (const void __user *)(state->ip - before * 4),
+			   n * sizeof(raw[0])))
+		return -ENOENT;
+
+	for (i = 0; i < n; i++)
+		insns[i] = le32_to_cpu(raw[i]);
+
+	for (k = 0; k + 3 < n; k++) {
+		unsigned int start, end;
+		bool is_plt0;
+
+		/* adrp x16, #page; ldr x17, [x16, #off]; add x16, x16, #off */
+		if ((insns[k] & 0x9f00001fU) != 0x90000010U ||
+		    (insns[k + 1] & 0xffc003ffU) != 0xf9400211U ||
+		    (insns[k + 2] & 0xffc003ffU) != 0x91000210U)
+			continue;
+		if ((((insns[k + 1] >> 10) & 0xfffU) << 3) !=
+		    ((insns[k + 2] >> 10) & 0xfffU))
+			continue;
+
+		if (insns[k + 3] == A64_INSN_BR_X17)
+			end = k + 3;
+		else if (k + 4 < n && insns[k + 3] == A64_INSN_AUTIA1716 &&
+			 insns[k + 4] == A64_INSN_BR_X17)
+			end = k + 4;
+		else
+			continue;
+
+		is_plt0 = k > 0 && insns[k - 1] == A64_INSN_STP_X16_X30;
+		if (is_plt0)
+			start = (k >= 2 && insns[k - 2] == A64_INSN_BTI_C) ?
+				k - 2 : k - 1;
+		else
+			start = (k > 0 && insns[k - 1] == A64_INSN_BTI_C) ?
+				k - 1 : k;
+
+		if (ip_idx < start || ip_idx > end)
+			continue;
+
+		if (is_plt0 && ip_idx >= k) {
+			*out_frame = (struct unwind_user_frame){
+				.cfa_rule	= UNWIND_USER_CFA_SP,
+				.cfa_off	= 16,
+				.sp_rule	= UNWIND_USER_REG_SAME,
+				.ra_rule	= UNWIND_USER_REG_OFFSET,
+				.ra_off		= -8,
+				.fp_rule	= UNWIND_USER_REG_SAME,
+			};
+		} else {
+			*out_frame = (struct unwind_user_frame){
+				.cfa_rule	= UNWIND_USER_CFA_SP,
+				.cfa_off	= 0,
+				.sp_rule	= UNWIND_USER_REG_SAME,
+				.ra_rule	= UNWIND_USER_REG_SAME,
+				.fp_rule	= UNWIND_USER_REG_SAME,
+			};
+		}
+		return 0;
+	}
+
+	return -ENOENT;
+}
+
+#ifdef CONFIG_COMPAT
+static int arm64_plt_frame_32(struct unwind_user_state *state,
+			      unsigned long vma_start, unsigned long vma_end,
+			      struct unwind_user_frame *out_frame)
+{
+	unsigned long before, after;
+	unsigned int n, ip_idx, i, k;
+	__le32 raw[7];
+	u32 insns[7];
+
+	if (state->topmost && compat_thumb_mode(task_pt_regs(current)))
+		return -ENOENT;
+
+	before = min_t(unsigned long, (state->ip - vma_start) / 4, 3);
+	after = min_t(unsigned long, (vma_end - state->ip) / 4, 4);
+	n = before + after;
+	ip_idx = before;
+	if (!after || n < 3)
+		return -ENOENT;
+
+	if (copy_from_user(raw, (const void __user *)(state->ip - before * 4),
+			   n * sizeof(raw[0])))
+		return -ENOENT;
+
+	for (i = 0; i < n; i++)
+		insns[i] = le32_to_cpu(raw[i]);
+
+	/* .plt0: str lr, [sp, #-4]!; add lr, pc, #; add lr, lr, #; ldr pc, [lr, #]! */
+	for (k = 0; k + 3 < n; k++) {
+		if (ip_idx < k || ip_idx > k + 3)
+			continue;
+		if (insns[k] != 0xe52de004U ||
+		    (insns[k + 1] & 0xfffff000U) != 0xe28fe000U ||
+		    (insns[k + 2] & 0xfffff000U) != 0xe28ee000U ||
+		    (insns[k + 3] & 0xfffff000U) != 0xe5bef000U)
+			continue;
+
+		*out_frame = (struct unwind_user_frame){
+			.cfa_rule	= UNWIND_USER_CFA_SP,
+			.cfa_off	= ip_idx > k ? 4 : 0,
+			.sp_rule	= UNWIND_USER_REG_SAME,
+			.ra_rule	= ip_idx > k ? UNWIND_USER_REG_OFFSET :
+						       UNWIND_USER_REG_SAME,
+			.ra_off		= ip_idx > k ? -4 : 0,
+			.fp_rule	= UNWIND_USER_REG_SAME,
+		};
+		return 0;
+	}
+
+	/* .plt: add r12, pc, #; add r12, r12, #; ldr pc, [r12, #]! */
+	for (k = 0; k + 2 < n; k++) {
+		if (ip_idx < k || ip_idx > k + 2)
+			continue;
+		if ((insns[k] & 0xfffff000U) != 0xe28fc000U ||
+		    (insns[k + 1] & 0xfffff000U) != 0xe28cc000U ||
+		    (insns[k + 2] & 0xfffff000U) != 0xe5bcf000U)
+			continue;
+
+		*out_frame = (struct unwind_user_frame){
+			.cfa_rule	= UNWIND_USER_CFA_SP,
+			.cfa_off	= 0,
+			.sp_rule	= UNWIND_USER_REG_SAME,
+			.ra_rule	= UNWIND_USER_REG_SAME,
+			.fp_rule	= UNWIND_USER_REG_SAME,
+		};
+		return 0;
+	}
+
+	return -ENOENT;
+}
+#else
+static int arm64_plt_frame_32(struct unwind_user_state *state,
+			      unsigned long vma_start, unsigned long vma_end,
+			      struct unwind_user_frame *out_frame)
+{
+	return -ENOENT;
+}
+#endif
+
+/**
+ * unwind_user_cfi_plt_frame() - Match AArch64/AArch32 PLT stubs lacking CFI
+ * @state: Current user unwind state (topmost or signal-interrupted).
+ * @vma_start: Start address of the executable ELF VMA containing @state->ip.
+ * @vma_end: End address (exclusive) of the executable ELF VMA.
+ * @out_frame: Output frame recovery rule for unwind_user_next_common().
+ *
+ * Recognizes canonical AArch64 .plt0 / .plt stubs (including BTI and PAC-PLT
+ * variants) and AArch32 compat ARM .plt0 / .plt stubs emitted without
+ * .eh_frame FDEs by linkers such as ld.lld.
+ *
+ * Return: 0 on match, or -ENOENT if @state->ip is not a recognized PLT stub.
+ */
+int unwind_user_cfi_plt_frame(struct unwind_user_state *state,
+			      unsigned long vma_start, unsigned long vma_end,
+			      struct unwind_user_frame *out_frame)
+{
+	if (!state->sp_valid || state->ip < vma_start ||
+	    state->ip >= vma_end || (state->ip & 3))
+		return -ENOENT;
+
+	if (state->ws == 8)
+		return arm64_plt_frame_64(state, vma_start, vma_end, out_frame);
+	if (state->ws == 4)
+		return arm64_plt_frame_32(state, vma_start, vma_end, out_frame);
+
+	return -ENOENT;
+}
+#endif /* CONFIG_UNWIND_USER && CONFIG_HAVE_UNWIND_USER_CFI */
