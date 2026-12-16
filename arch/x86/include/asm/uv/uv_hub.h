@@ -205,7 +205,6 @@ static inline __init void uv_hub_type_set(int uvmask)
 #define UV5_HUB_REVISION_BASE		9
 
 static inline int is_uv(int uvmask) { return uv_hub_type() & uvmask; }
-static inline int is_uv1_hub(void) { return 0; }
 static inline int is_uv2_hub(void) { return is_uv(UV2); }
 static inline int is_uv3_hub(void) { return is_uv(UV3); }
 static inline int is_uv4a_hub(void) { return is_uv(UV4A); }
@@ -218,15 +217,6 @@ static inline int is_uv5_hub(void) { return is_uv(UV5); }
  * returns true.  So to get true results, first test if is UV4A,
  * then test if is UV4.
  */
-
-/* UVX class: UV2,3,4 */
-static inline int is_uvx_hub(void) { return is_uv(UVX); }
-
-/* UVY class: UV5,..? */
-static inline int is_uvy_hub(void) { return is_uv(UVY); }
-
-/* Any UV Hubbed System */
-static inline int is_uv_hub(void) { return is_uv(UV_ANY); }
 
 union uvh_apicid {
     unsigned long       v;
