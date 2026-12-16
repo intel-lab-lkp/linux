@@ -12,6 +12,7 @@
 #include <linux/pagemap.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/uaccess.h>
 #include <drm/panfrost_drm.h>
 #include <drm/drm_debugfs.h>
 #include <drm/drm_drv.h>
@@ -178,9 +179,9 @@ out:
 /**
  * panfrost_lookup_bos() - Sets up job->bo[] with the GEM objects
  * referenced by the job.
- * @dev: DRM device
  * @file_priv: DRM file for this fd
- * @args: IOCTL args
+ * @bo_handles: Userspace pointer to array of GEM BO handles
+ * @bo_handle_count: Number of BO handles in @bo_handles
  * @job: job being set up
  *
  * Resolve handles from userspace to BOs and attach them to job.
@@ -189,23 +190,22 @@ out:
  * failure, because that will happen at panfrost_job_cleanup() time.
  */
 static int
-panfrost_lookup_bos(struct drm_device *dev,
-		  struct drm_file *file_priv,
-		  struct drm_panfrost_submit *args,
-		  struct panfrost_job *job)
+panfrost_lookup_bos(struct drm_file *file_priv,
+		    u64 bo_handles, u32 bo_handle_count,
+		    struct panfrost_job *job)
 {
 	struct panfrost_file_priv *priv = file_priv->driver_priv;
 	struct panfrost_gem_object *bo;
 	unsigned int i;
 	int ret;
 
-	job->bo_count = args->bo_handle_count;
+	job->bo_count = bo_handle_count;
 
 	if (!job->bo_count)
 		return 0;
 
 	ret = drm_gem_objects_lookup(file_priv,
-				     (void __user *)(uintptr_t)args->bo_handles,
+				     u64_to_user_ptr(bo_handles),
 				     job->bo_count, &job->bos);
 	if (ret)
 		return ret;
@@ -287,16 +287,67 @@ fail:
 	return ret;
 }
 
-static int panfrost_ioctl_submit(struct drm_device *dev, void *data,
-		struct drm_file *file)
+/**
+ * panfrost_job_create() - Allocate and initialize a panfrost job.
+ * @dev: DRM device
+ * @file: DRM file for this fd
+ * @jc: GPU virtual address of the job chain head
+ * @requirements: Validated PANFROST_JD_REQ_* flags
+ * @jm_ctx_handle: JM context handle (0 for the default context)
+ *
+ * Return: Initialized job on success, or an ERR_PTR() on failure.
+ */
+static struct panfrost_job *
+panfrost_job_create(struct drm_device *dev, struct drm_file *file,
+		    u64 jc, u32 requirements, u32 jm_ctx_handle)
 {
 	struct panfrost_device *pfdev = to_panfrost_device(dev);
 	struct panfrost_file_priv *file_priv = file->driver_priv;
-	struct drm_panfrost_submit *args = data;
-	struct drm_syncobj *sync_out = NULL;
 	struct panfrost_jm_ctx *jm_ctx;
 	struct panfrost_job *job;
-	int ret = 0, slot;
+	int ret, slot;
+
+	jm_ctx = panfrost_jm_ctx_from_handle(file, jm_ctx_handle);
+	if (!jm_ctx)
+		return ERR_PTR(-EINVAL);
+
+	job = kzalloc_obj(*job);
+	if (!job) {
+		panfrost_jm_ctx_put(jm_ctx);
+		return ERR_PTR(-ENOMEM);
+	}
+
+	kref_init(&job->refcount);
+
+	job->pfdev = pfdev;
+	job->jc = jc;
+	job->requirements = requirements;
+	job->flush_id = panfrost_gpu_get_latest_flush_id(pfdev);
+	job->mmu = file_priv->mmu;
+	/* Ownership of the JM context reference transfers to job->ctx. */
+	job->ctx = jm_ctx;
+	job->engine_usage = &file_priv->engine_usage;
+
+	slot = panfrost_job_get_slot(job);
+
+	ret = drm_sched_job_init(&job->base,
+				 &jm_ctx->slot_entity[slot],
+				 1, NULL, file->client_id);
+	if (ret) {
+		panfrost_job_put(job);
+		return ERR_PTR(ret);
+	}
+
+	return job;
+}
+
+static int panfrost_ioctl_submit(struct drm_device *dev, void *data,
+				 struct drm_file *file)
+{
+	struct drm_panfrost_submit *args = data;
+	struct drm_syncobj *sync_out = NULL;
+	struct panfrost_job *job;
+	int ret = 0;
 
 	if (args->pad)
 		return -EINVAL;
@@ -313,41 +364,19 @@ static int panfrost_ioctl_submit(struct drm_device *dev, void *data,
 			return -ENODEV;
 	}
 
-	jm_ctx = panfrost_jm_ctx_from_handle(file, args->jm_ctx_handle);
-	if (!jm_ctx) {
-		ret = -EINVAL;
+	job = panfrost_job_create(dev, file, args->jc, args->requirements,
+				  args->jm_ctx_handle);
+	if (IS_ERR(job)) {
+		ret = PTR_ERR(job);
 		goto out_put_syncout;
 	}
-
-	job = kzalloc_obj(*job);
-	if (!job) {
-		ret = -ENOMEM;
-		goto out_put_jm_ctx;
-	}
-
-	kref_init(&job->refcount);
-
-	job->pfdev = pfdev;
-	job->jc = args->jc;
-	job->requirements = args->requirements;
-	job->flush_id = panfrost_gpu_get_latest_flush_id(pfdev);
-	job->mmu = file_priv->mmu;
-	job->ctx = panfrost_jm_ctx_get(jm_ctx);
-	job->engine_usage = &file_priv->engine_usage;
-
-	slot = panfrost_job_get_slot(job);
-
-	ret = drm_sched_job_init(&job->base,
-				 &jm_ctx->slot_entity[slot],
-				 1, NULL, file->client_id);
-	if (ret)
-		goto out_put_job;
 
 	ret = panfrost_copy_in_sync(dev, file, args, job);
 	if (ret)
 		goto out_cleanup_job;
 
-	ret = panfrost_lookup_bos(dev, file, args, job);
+	ret = panfrost_lookup_bos(file, args->bo_handles,
+				  args->bo_handle_count, job);
 	if (ret)
 		goto out_cleanup_job;
 
@@ -362,10 +391,7 @@ static int panfrost_ioctl_submit(struct drm_device *dev, void *data,
 out_cleanup_job:
 	if (ret)
 		drm_sched_job_cleanup(&job->base);
-out_put_job:
 	panfrost_job_put(job);
-out_put_jm_ctx:
-	panfrost_jm_ctx_put(jm_ctx);
 out_put_syncout:
 	if (sync_out)
 		drm_syncobj_put(sync_out);
