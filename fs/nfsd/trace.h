@@ -2690,8 +2690,8 @@ TRACE_EVENT(nfsd_vfs_setattr,
 		__entry->gtime_tv_nsec = guardtime ? guardtime->tv_nsec : 0;
 		__entry->ia_valid = iap->ia_valid;
 		__entry->ia_size = iap->ia_size;
-		__entry->ia_uid = __kuid_val(iap->ia_uid);
-		__entry->ia_gid = __kgid_val(iap->ia_gid);
+		__entry->ia_uid = from_kuid(&init_user_ns, iap->ia_uid);
+		__entry->ia_gid = from_kgid(&init_user_ns, iap->ia_gid);
 		__entry->ia_mode = iap->ia_mode;
 	),
 	TP_printk(
