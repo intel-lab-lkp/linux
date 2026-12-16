@@ -1,6 +1,9 @@
 #include <stdlib.h>
+#include <errno.h>
 #include <stdio.h>
 #include <inttypes.h>
+#include <linux/bitmap.h>
+#include <linux/bitops.h>
 #include <linux/string.h>
 #include <linux/time64.h>
 #include <math.h>
@@ -20,6 +23,7 @@
 #include <api/fs/fs.h>
 #include "util.h"
 #include "iostat.h"
+#include "metricgroup.h"
 #include "pmu.h"
 #include "pmus.h"
 #include "tool_pmu.h"
@@ -961,9 +965,171 @@ static void printout(struct perf_stat_config *config, struct outstate *os,
 }
 
 /**
+ * aggr_map_find_id() - Find the index of @id in @aggr_map.
+ * @aggr_map: Aggregation map to search.
+ * @id: Target aggregation ID.
+ *
+ * Return: Index in [0, @aggr_map->nr) if found, or %-1 if absent.
+ */
+static int aggr_map_find_id(const struct cpu_aggr_map *aggr_map,
+			    const struct aggr_cpu_id *id)
+{
+	int i;
+
+	cpu_aggr_map__for_each_idx(i, aggr_map) {
+		if (aggr_cpu_id__equal(id, &aggr_map->map[i]))
+			return i;
+	}
+	return -1;
+}
+
+/**
+ * evlist__clear_aggr_masks() - Free all cached per-evsel aggr_map bitmaps.
+ * @evlist: Event list whose cached bitmaps are released.
+ */
+static void evlist__clear_aggr_masks(struct evlist *evlist)
+{
+	struct evsel *evsel;
+
+	evlist__for_each_entry(evlist, evsel) {
+		if (!evsel->stats)
+			continue;
+		bitmap_free(evsel->stats->aggr_mask);
+		evsel->stats->aggr_mask = NULL;
+		evsel->stats->aggr_mask_map = NULL;
+	}
+}
+
+/**
+ * evsel_has_valid_aggr_mask() - Check if @evsel has an up-to-date aggr bitmap.
+ * @config: Perf stat configuration providing current aggregation parameters.
+ * @evsel: Event to inspect.
+ *
+ * Return: %true if @evsel->stats->aggr_mask matches @config's current
+ *         aggregation map, mode, and hybrid-merge setting, %false otherwise.
+ */
+static bool evsel_has_valid_aggr_mask(const struct perf_stat_config *config,
+				      const struct evsel *evsel)
+{
+	return evsel->stats && evsel->stats->aggr_mask &&
+	       evsel->stats->aggr_mask_map == config->aggr_map &&
+	       evsel->stats->aggr_mask_mode == config->aggr_mode &&
+	       evsel->stats->aggr_mask_hybrid_merge == config->hybrid_merge;
+}
+
+/**
+ * evlist__ensure_aggr_masks() - Populate cached per-evsel aggr_map bitmaps.
+ * @config: Perf stat configuration providing @aggr_map and @aggr_get_id.
+ * @evlist: Event list whose per-evsel aggregation bitmaps are populated.
+ *
+ * Builds a bitmap of monitored @config->aggr_map indices for every &struct evsel
+ * in @evlist (folding merged uncore and --hybrid-merge wildcard aliases in a
+ * single linear pass) once per aggregation configuration, caching CPU-to-bucket
+ * lookups so @config->aggr_get_id() is called at most once per unique CPU.
+ *
+ * Return: %0 on success, %-EINVAL if @evlist or @config lacks an aggregation
+ *         map/callback, or %-ENOMEM if bitmap allocation fails.
+ */
+static int evlist__ensure_aggr_masks(struct perf_stat_config *config,
+				     struct evlist *evlist)
+{
+	const struct cpu_aggr_map *aggr_map = config->aggr_map;
+	struct evsel *evsel;
+	int *cpu_to_aggr = NULL;
+	int max_cpu = -1;
+	int nr;
+
+	if (!evlist || !aggr_map || aggr_map->nr <= 0 || !config->aggr_get_id)
+		return -EINVAL;
+
+	nr = aggr_map->nr;
+
+	evlist__for_each_entry(evlist, evsel) {
+		if (!evsel->stats)
+			continue;
+		if (!perf_cpu_map__is_empty(evsel->core.cpus)) {
+			int ev_max = perf_cpu_map__max(evsel->core.cpus).cpu;
+
+			if (ev_max > max_cpu)
+				max_cpu = ev_max;
+		}
+		bitmap_free(evsel->stats->aggr_mask);
+		evsel->stats->aggr_mask = bitmap_zalloc(nr);
+		evsel->stats->aggr_mask_map = NULL;
+		if (!evsel->stats->aggr_mask) {
+			evlist__clear_aggr_masks(evlist);
+			return -ENOMEM;
+		}
+	}
+
+	if (max_cpu >= 0 && max_cpu < 65536) {
+		cpu_to_aggr = malloc((size_t)(max_cpu + 1) * sizeof(*cpu_to_aggr));
+		if (cpu_to_aggr) {
+			for (int c = 0; c <= max_cpu; c++)
+				cpu_to_aggr[c] = -2;
+		}
+	}
+
+	evlist__for_each_entry(evlist, evsel) {
+		struct perf_cpu cpu;
+		unsigned int idx;
+
+		if (!evsel->stats || !evsel->stats->aggr_mask ||
+		    perf_cpu_map__is_empty(evsel->core.cpus))
+			continue;
+
+		perf_cpu_map__for_each_cpu(cpu, idx, evsel->core.cpus) {
+			int aggr_idx;
+
+			if (cpu_to_aggr && cpu.cpu >= 0 && cpu.cpu <= max_cpu) {
+				aggr_idx = cpu_to_aggr[cpu.cpu];
+				if (aggr_idx == -2) {
+					struct aggr_cpu_id own_id =
+						config->aggr_get_id(config, cpu);
+
+					aggr_idx = aggr_map_find_id(aggr_map, &own_id);
+					cpu_to_aggr[cpu.cpu] = aggr_idx;
+				}
+			} else {
+				struct aggr_cpu_id own_id =
+					config->aggr_get_id(config, cpu);
+
+				aggr_idx = aggr_map_find_id(aggr_map, &own_id);
+			}
+			if (aggr_idx >= 0)
+				__set_bit(aggr_idx, evsel->stats->aggr_mask);
+		}
+	}
+	free(cpu_to_aggr);
+
+	evlist__for_each_entry(evlist, evsel) {
+		struct evsel *leader = evsel->first_wildcard_match;
+
+		if (!leader || leader == evsel || !evsel_merges_aliases(config, leader))
+			continue;
+		if (!evsel->stats || !evsel->stats->aggr_mask ||
+		    !leader->stats || !leader->stats->aggr_mask)
+			continue;
+		bitmap_or(leader->stats->aggr_mask, leader->stats->aggr_mask,
+			  evsel->stats->aggr_mask, nr);
+	}
+
+	evlist__for_each_entry(evlist, evsel) {
+		if (evsel->stats && evsel->stats->aggr_mask) {
+			evsel->stats->aggr_mask_map = aggr_map;
+			evsel->stats->aggr_mask_mode = config->aggr_mode;
+			evsel->stats->aggr_mask_hybrid_merge = config->hybrid_merge;
+		}
+	}
+
+	return 0;
+}
+
+/**
  * should_skip_zero_counter() - Check if the event should print 0 values.
  * @config: The perf stat configuration (including aggregation mode).
  * @counter: The evsel with its associated cpumap.
+ * @aggr_idx: Index of @id within @config->aggr_map.
  * @id: The aggregation id that is being queried.
  *
  * Due to mismatch between the event cpumap or thread-map and the
@@ -971,13 +1137,17 @@ static void printout(struct perf_stat_config *config, struct outstate *os,
  * which does not contain any values.
  *
  * For example, uncore events have dedicated CPUs to manage them,
- * result for other CPUs should be zero and skipped.
+ * result for other CPUs should be zero and skipped. When a metric attached to
+ * @counter combines events scoped to different CPUs/sockets (for example via
+ * socket= or cpu= modifiers), also keep @counter if a compatible constituent
+ * metric event monitors @id.
  *
  * Return: %true if the value should NOT be printed, %false if the value
  * needs to be printed like "<not counted>" or "<not supported>".
  */
 static bool should_skip_zero_counter(struct perf_stat_config *config,
 				     struct evsel *counter,
+				     int aggr_idx,
 				     const struct aggr_cpu_id *id)
 {
 	/*
@@ -1019,11 +1189,61 @@ static bool should_skip_zero_counter(struct perf_stat_config *config,
 		return !aggr_cpu_id__equal(id, &own_id);
 	}
 
+	if (aggr_idx < 0 || aggr_idx >= config->aggr_map->nr)
+		return !evsel_or_alias_matches_aggr_id(config, counter, id);
+
+	if (counter->evlist && counter->stats && !evsel_has_valid_aggr_mask(config, counter))
+		evlist__ensure_aggr_masks(config, counter->evlist);
+
+	if (!evsel_has_valid_aggr_mask(config, counter))
+		return !evsel_or_alias_matches_aggr_id(config, counter, id);
+
+	if (test_bit(aggr_idx, counter->stats->aggr_mask))
+		return false;
+
 	/*
-	 * Skip value 0 when the counter's cpumask (or any merged alias)
-	 * doesn't match the given aggr id.
+	 * A metric attached to counter may reference events scoped to a
+	 * different CPU/socket (for example via socket= or cpu= modifiers).
+	 * Only check when counter is the primary display evsel (not a
+	 * redirected secondary PMU instance) and skip wider-scope events.
 	 */
-	return !evsel_or_alias_matches_aggr_id(config, counter, id);
+	if (counter->evlist &&
+	    (!counter->metric_leader || counter->metric_leader == counter)) {
+		struct metric_event *me =
+			metricgroup__lookup(evlist__metric_events(counter->evlist),
+					    counter, /*create=*/false);
+
+		if (me) {
+			bool counter_is_sw = counter->pmu &&
+				perf_pmu__is_software(counter->pmu);
+			int nr = config->aggr_map->nr;
+			struct metric_expr *mexp;
+
+			list_for_each_entry(mexp, &me->head, nd) {
+				if (!mexp->metric_events)
+					continue;
+				for (int i = 0; mexp->metric_events[i]; i++) {
+					struct evsel *mev = mexp->metric_events[i];
+
+					if (mev == counter || evsel__is_tool(mev) ||
+					    (mev->pmu && perf_pmu__is_software(mev->pmu)))
+						continue;
+					if (!counter_is_sw && counter->pmu && mev->pmu &&
+					    counter->pmu->is_core != mev->pmu->is_core)
+						continue;
+					if (!evsel_has_valid_aggr_mask(config, mev))
+						continue;
+					if (!test_bit(aggr_idx, mev->stats->aggr_mask))
+						continue;
+					if (!bitmap_subset(counter->stats->aggr_mask,
+							   mev->stats->aggr_mask, nr))
+						return false;
+				}
+			}
+		}
+	}
+
+	return true;
 }
 
 static void print_counter_aggrdata(struct perf_stat_config *config,
@@ -1061,7 +1281,7 @@ static void print_counter_aggrdata(struct perf_stat_config *config,
 	if (perf_stat__skip_metric_event(counter))
 		return;
 
-	if (val == 0 && should_skip_zero_counter(config, counter, &id))
+	if (val == 0 && should_skip_zero_counter(config, counter, aggr_idx, &id))
 		return;
 
 	if (!metric_only) {

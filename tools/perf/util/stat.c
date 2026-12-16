@@ -6,6 +6,7 @@
 #include <math.h>
 #include <string.h>
 
+#include <linux/bitmap.h>
 #include <linux/err.h>
 #include <linux/zalloc.h>
 
@@ -105,6 +106,10 @@ static int evsel__alloc_aggr_stats(struct evsel *evsel, int nr_aggr)
 	if (ps == NULL)
 		return 0;
 
+	bitmap_free(ps->aggr_mask);
+	ps->aggr_mask = NULL;
+	ps->aggr_mask_map = NULL;
+
 	ps->nr_aggr = nr_aggr;
 	ps->aggr = calloc(nr_aggr, sizeof(*ps->aggr));
 	if (ps->aggr == NULL)
@@ -151,6 +156,9 @@ static void evsel__free_stat_priv(struct evsel *evsel)
 	if (ps) {
 		zfree(&ps->aggr);
 		zfree(&ps->group_data);
+		bitmap_free(ps->aggr_mask);
+		ps->aggr_mask = NULL;
+		ps->aggr_mask_map = NULL;
 	}
 	zfree(&evsel->stats);
 }

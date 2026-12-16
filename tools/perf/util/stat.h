@@ -30,18 +30,6 @@ struct perf_stat_aggr {
 	bool				used;
 };
 
-/* per-evsel event stats */
-struct perf_stat_evsel {
-	/* used for repeated runs */
-	struct stats		 res_stats;
-	/* number of allocated 'aggr' */
-	int			 nr_aggr;
-	/* aggregated event values */
-	struct perf_stat_aggr	*aggr;
-	/* used for group read */
-	u64			*group_data;
-};
-
 enum aggr_mode {
 	AGGR_NONE,
 	AGGR_GLOBAL,
@@ -54,6 +42,26 @@ enum aggr_mode {
 	AGGR_UNSET,
 	AGGR_NODE,
 	AGGR_MAX
+};
+
+/* per-evsel event stats */
+struct perf_stat_evsel {
+	/* used for repeated runs */
+	struct stats		 res_stats;
+	/* number of allocated 'aggr' */
+	int			 nr_aggr;
+	/* aggregated event values */
+	struct perf_stat_aggr	*aggr;
+	/* used for group read */
+	u64			*group_data;
+	/*
+	 * Cached bitmap of config->aggr_map indices monitored by this event
+	 * (and its merged wildcard aliases, if any).
+	 */
+	unsigned long			*aggr_mask;
+	const struct cpu_aggr_map	*aggr_mask_map;
+	enum aggr_mode			 aggr_mask_mode;
+	bool				 aggr_mask_hybrid_merge;
 };
 
 typedef struct aggr_cpu_id (*aggr_get_id_t)(struct perf_stat_config *config, struct perf_cpu cpu);
