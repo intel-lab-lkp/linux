@@ -1272,15 +1272,35 @@ static int mt8195_dai_link_fixup(struct snd_soc_pcm_runtime *rtd,
 	return ret;
 }
 
+struct mt8195_legacy_node_refs {
+	struct device_node *codec;
+	struct device_node *dp;
+	struct device_node *hdmi;
+};
+
+static void mt8195_legacy_put_nodes(void *data)
+{
+	struct mt8195_legacy_node_refs *refs = data;
+
+	of_node_put(refs->codec);
+	of_node_put(refs->dp);
+	of_node_put(refs->hdmi);
+}
+
 static int mt8195_mt6359_legacy_probe(struct mtk_soc_card_data *soc_card_data)
 {
 	struct mtk_platform_card_data *card_data = soc_card_data->card_data;
 	struct snd_soc_card *card = card_data->card;
+	struct mt8195_legacy_node_refs *refs;
 	struct device_node *codec_node, *dp_node, *hdmi_node;
 	struct snd_soc_dai_link *dai_link;
 	struct device *dev = card->dev;
 	bool is5682s, init6359 = false;
 	int i;
+
+	refs = devm_kzalloc(dev, sizeof(*refs), GFP_KERNEL);
+	if (!refs)
+		return -ENOMEM;
 
 	if (strstr(card->name, "_5682s")) {
 		codec_node = of_find_compatible_node(NULL, NULL, "realtek,rt5682s");
@@ -1369,7 +1389,11 @@ static int mt8195_mt6359_legacy_probe(struct mtk_soc_card_data *soc_card_data)
 		}
 	}
 
-	return 0;
+	refs->codec = codec_node;
+	refs->dp = dp_node;
+	refs->hdmi = hdmi_node;
+
+	return devm_add_action_or_reset(dev, mt8195_legacy_put_nodes, refs);
 }
 
 static int mt8195_mt6359_soc_card_probe(struct mtk_soc_card_data *soc_card_data, bool legacy)
