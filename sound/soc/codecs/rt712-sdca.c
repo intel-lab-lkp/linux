@@ -114,60 +114,6 @@ static void rt712_sdca_clk_patch2(struct rt712_sdca_priv *rt712)
 	rt712_sdca_index_write(rt712, RT712_VENDOR_REG, 0x65, 0x0000);
 }
 
-static int rt712_sdca_gpio_request(struct gpio_chip *chip, unsigned int offset)
-{
-	struct rt712_sdca_priv *rt712 = gpiochip_get_data(chip);
-	struct device *dev = &rt712->slave->dev;
-	unsigned int gpio_pin = offset + 3;
-	int ret, pm;
-
-	dev_dbg(&rt712->slave->dev, "%s: gpio_pin=%d\n", __func__, gpio_pin);
-
-	/*
-	 * Resume before taking gc_lock so that the lock is never held across
-	 * a runtime PM transition, which can wait for the codec initialization.
-	 */
-	pm = pm_runtime_resume_and_get(dev);
-	if (pm < 0 && pm != -EACCES)
-		return pm;
-
-	mutex_lock(&rt712->gc_lock);
-
-	/*
-	 * Only support GPIO3 and GPIO4 for now
-	 */
-	switch (gpio_pin) {
-	case 3:
-		break;
-	case 4:
-		ret = rt712_sdca_index_update_bits(rt712, RT712_VENDOR_HDA_CTL,
-			RT712_HDA_LEGACY_CONFIG_CTL0, 0x000c, 0x0004);
-		if (ret < 0)
-			goto unlock;
-		break;
-	default:
-		ret = -EINVAL;
-		goto unlock;
-	}
-
-	ret = rt712_sdca_index_update_bits(rt712, RT712_VENDOR_HDA_CTL,
-		RT712_HDA_GPIO_EN_CTL, (1 << gpio_pin), (1 << gpio_pin));
-	if (ret < 0)
-		goto unlock;
-	ret = rt712_sdca_index_update_bits(rt712, RT712_VENDOR_HDA_CTL,
-		RT712_HDA_GPIO_DIRECTION_CTL, (1 << gpio_pin), (1 << gpio_pin));
-
-unlock:
-	mutex_unlock(&rt712->gc_lock);
-
-	if (!pm) {
-		pm_runtime_mark_last_busy(dev);
-		pm_runtime_put_autosuspend(dev);
-	}
-
-	return ret;
-}
-
 static int rt712_sdca_gpio_set(struct gpio_chip *chip, unsigned int offset,
 			   int value)
 {
@@ -197,6 +143,38 @@ static int rt712_sdca_gpio_set(struct gpio_chip *chip, unsigned int offset,
 	return ret;
 }
 
+static int rt712_sdca_gpio_get_direction(struct gpio_chip *chip, unsigned int offset)
+{
+	struct rt712_sdca_priv *rt712 = gpiochip_get_data(chip);
+	struct device *dev = &rt712->slave->dev;
+	unsigned int gpio_pin = offset + 3;
+	unsigned int val;
+	int ret, pm;
+
+	/* The pins are inputs after a reset, and the codec is not accessible before it */
+	if (!READ_ONCE(rt712->hw_init))
+		return GPIO_LINE_DIRECTION_IN;
+
+	pm = pm_runtime_resume_and_get(dev);
+	if (pm < 0 && pm != -EACCES)
+		return pm;
+
+	mutex_lock(&rt712->gc_lock);
+	ret = rt712_sdca_index_read(rt712, RT712_VENDOR_HDA_CTL,
+				    RT712_HDA_GPIO_DIRECTION_CTL, &val);
+	mutex_unlock(&rt712->gc_lock);
+
+	if (!pm) {
+		pm_runtime_mark_last_busy(dev);
+		pm_runtime_put_autosuspend(dev);
+	}
+
+	if (ret < 0)
+		return ret;
+
+	return (val & BIT(gpio_pin)) ? GPIO_LINE_DIRECTION_OUT : GPIO_LINE_DIRECTION_IN;
+}
+
 static int rt712_sdca_gpio_direction_out(struct gpio_chip *chip,
 				     unsigned offset, int value)
 {
@@ -213,20 +191,35 @@ static int rt712_sdca_gpio_direction_out(struct gpio_chip *chip,
 
 	mutex_lock(&rt712->gc_lock);
 
+	/*
+	 * Only support GPIO3 and GPIO4 for now. Program the output level
+	 * first and make the pin an output last, so that the level is
+	 * already valid when the pin starts driving the load.
+	 */
 	switch (gpio_pin) {
 	case 3:
+		break;
 	case 4:
 		ret = rt712_sdca_index_update_bits(rt712, RT712_VENDOR_HDA_CTL,
-			RT712_HDA_GPIO_DIRECTION_CTL, (1 << gpio_pin), (1 << gpio_pin));
+			RT712_HDA_LEGACY_CONFIG_CTL0, 0x000c, 0x0004);
 		if (ret < 0)
 			goto unlock;
-		ret = rt712_sdca_index_update_bits(rt712, RT712_VENDOR_HDA_CTL,
-			RT712_HDA_GPIO_SET_CTL, (1 << gpio_pin), (!!value << gpio_pin));
 		break;
 	default:
 		ret = -EINVAL;
 		goto unlock;
 	}
+
+	ret = rt712_sdca_index_update_bits(rt712, RT712_VENDOR_HDA_CTL,
+		RT712_HDA_GPIO_SET_CTL, (1 << gpio_pin), (!!value << gpio_pin));
+	if (ret < 0)
+		goto unlock;
+	ret = rt712_sdca_index_update_bits(rt712, RT712_VENDOR_HDA_CTL,
+		RT712_HDA_GPIO_EN_CTL, (1 << gpio_pin), (1 << gpio_pin));
+	if (ret < 0)
+		goto unlock;
+	ret = rt712_sdca_index_update_bits(rt712, RT712_VENDOR_HDA_CTL,
+		RT712_HDA_GPIO_DIRECTION_CTL, (1 << gpio_pin), (1 << gpio_pin));
 
 unlock:
 	mutex_unlock(&rt712->gc_lock);
@@ -242,7 +235,7 @@ unlock:
 static const struct gpio_chip rt712_sdca_template_chip = {
 	.label = "rt712-sdca",
 	.owner = THIS_MODULE,
-	.request = rt712_sdca_gpio_request,
+	.get_direction = rt712_sdca_gpio_get_direction,
 	.direction_output = rt712_sdca_gpio_direction_out,
 	.set = rt712_sdca_gpio_set,
 	.ngpio = 2,
