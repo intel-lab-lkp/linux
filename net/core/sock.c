@@ -1299,6 +1299,9 @@ int sk_setsockopt(struct sock *sk, int level, int optname,
 	case SO_REUSEPORT:
 		if (valbool && !sk_is_inet(sk))
 			ret = -EOPNOTSUPP;
+		else if (sk_is_tcp(sk) && valbool ^ sk->sk_reuseport &&
+			 (sk->sk_num || rcu_access_pointer(sk->sk_reuseport_cb)))
+			ret = -EBUSY;
 		else
 			sk->sk_reuseport = valbool;
 		break;
