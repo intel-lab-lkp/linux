@@ -34,6 +34,10 @@ properties:
 
   msi-parent: true
 
+  numa-node-id:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: NUMA node local to the PCIe host controller.
+
 allOf:
   - $ref: cdns-pcie-host.yaml#
 
