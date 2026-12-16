@@ -654,6 +654,191 @@ from HPA to DPA.  This is why they must be aware of the entire interleave set.
 Linux does not support unbalanced interleave configurations.  As a result, all
 endpoints in an interleave set must have the same ways and granularity.
 
+Dynamic Capacity Extents
+========================
+
+A `Dynamic Capacity Device (DCD)` advertises capacity in `DC Regions`
+and surfaces individual chunks of that capacity to the host as
+`extents` (CXL r4.0 Section 9.13.3 "Dynamic Capacity Device (DCD)").
+Linux calls a DC Region a `DC partition` (see "DPA Partitions" above)
+so that "region" keeps its software meaning: a :code:`cxl_region` is
+the host-side object that maps DPA into a host physical address range,
+whereas a DC Region is a device-defined slice of DPA space.
+
+Accepting Extents
+-----------------
+Extents are made available to the host through DC Add events: the
+device sends one or more Dynamic Capacity Event Records (CXL r4.0
+Section 8.2.10.2.1.6, Table 8-229) to the host.  Each record carries
+one extent, which the host may accept or reject.  A device offering
+several extents sends one record per extent, chained with `More`: each
+record has the `More` flag set to announce another incoming record,
+until the last record, which carries `More=0` to mark the end of the
+chain.
+
+The host holds the offered extents until the chain closes, then goes
+through them one tag group at a time.  Extents that share a non-null
+tag form a tag group, which is one logical allocation; an untagged
+extent is an allocation of its own.  A tag group is accepted whole or
+not at all: for shareable capacity the spec requires it (Section
+8.2.10.9.9.3, otherwise the device returns Invalid Extent List), and an
+allocation missing an extent would be unusable either way.  So a group
+is dropped if any of its extents breaks one of these rules:
+
+* `Region`: the extent's DPA range must lie fully inside the endpoint
+  decoder of a dynamic capacity region, and every extent of a group in
+  the same region.  The driver never clips an extent to fit.  The spec
+  confines a tag group only to one DC partition (Section 9.13.3), which
+  the host may map with several decoders; keeping a group in one region
+  is a Linux choice, because a group backs one DAX device of that
+  region's :code:`dax_region`.  A group across two regions is refused
+  whole.
+* `No overlap`: the extent must not overlap or repeat an extent the
+  region already holds.  The device rejects a DPA range reported twice
+  in an Add response (Section 8.2.10.9.9.3, Invalid Physical Address).
+* `Tag`: an extent on a shareable partition must carry a tag.
+* `Sequence`: extents may be shared across hosts if the device supports
+  memory sharing, and every host has to see the extents of a shared
+  group in the same order.  That order is the Shared Extent Sequence
+  Number of each extent (Table 8-230).  The sequence numbers of a
+  shareable group must be exactly 0, 1, ..., n-1.  An extent on a
+  non-shareable partition must carry 0, and its group keeps the order
+  in which the extents arrived.
+* `Alignment`: the host physical address the extent maps to, and its
+  length, must be aligned to :code:`PMD_SIZE`, the alignment the DAX
+  region is created with.
+* `Ready`: the region's :code:`dax_region` must have a driver bound
+  that has finished reading the extents the device already holds for
+  the region.
+
+The host tells the device which extents it accepted with an Add
+Dynamic Capacity Response (Section 8.2.10.9.9.3, opcode 4802h) for the
+whole chain, split across several commands chained with the More flag
+when the extent list outgrows the mailbox payload; an extent left out
+of the response is rejected.  Only then are the accepted groups put
+online: a tagged group becomes a :code:`tag_groupX.Y` child of the
+:code:`dax_region` device and each of its extents an :code:`extentX.Y`
+child of the group, while an untagged extent is an :code:`extentX.Y`
+child of the :code:`dax_region` itself.  A group that fails to come
+online is by then the host's, and is returned with a Release Dynamic
+Capacity command rather than left pending on the device.
+
+One rule is checked before a group is accepted: a non-null tag may be
+online only once on the host, across all regions and memdevs, because
+the tag is the name by which an allocation is released and claimed.  A
+group that repeats an online tag is refused in the Add Dynamic
+Capacity Response, so the capacity stays with the device.  The rule is
+checked again as the group comes online, which catches two memdevs
+accepting the same tag at once; a group refused there is returned to
+the device like any other group that fails to come online.
+
+A chain that cannot be completed is refused as a whole with an empty
+Add Dynamic Capacity Response, so that the device can reclaim the
+offer.  That happens when a record cannot be held, when an add or
+release record of a different type arrives inside the chain (a Region
+Configuration Updated record is ignored and leaves the chain as it
+is), when the memdev driver detaches while the chain is open, and when
+the Dynamic Capacity Event Log overflows while a chain is open (see
+the end of this section).
+
+A host that cannot invalidate CPU caches for the region could never
+give capacity back (see below), so the :code:`dax_region` driver does
+not bind to a dynamic capacity region there.
+
+Recovering Extents
+------------------
+
+Extents the device already holds for a region, for instance after a
+host crash, are recovered each time the region's :code:`dax_region`
+driver binds.  The host reads the device's extent list (Get Dynamic
+Capacity Extent List, Section 8.2.10.9.9.2, opcode 4801h), which covers
+every DC partition of the device, and takes the tag groups that have an
+extent inside the region's decoder through the same rules.  No Add
+Dynamic Capacity Response is sent for them.  A recovered group that
+breaks a rule, including one with an extent outside the decoder (a
+group across two regions, which the add path refuses), is released
+back to the device whole, unless it repeats a tag or a range
+the host already holds: such a group is dropped with an error, since
+releasing it would name capacity in use.  Add events for the region are
+refused until that read completes, and again once the driver unbinds:
+unbinding returns every held extent to the device, so the next bind
+reads the list afresh.
+
+The host does not retry a Release Dynamic Capacity command that fails.
+The failure is logged at error level, and the device goes on counting
+that capacity as the host's although the host no longer tracks it.
+Either side can recover it.  The fabric manager's next release of the
+range is acknowledged because the host holds nothing there, the same
+path that cleans up after a host crash.  Or the host reclaims it when
+the region's :code:`dax_region` driver next binds and reads the
+device's extent list, as described above.
+
+Releasing Extents
+-----------------
+
+A release may be initiated by the device (a Release Capacity event) or
+by the host.  A host may issue a Release Dynamic Capacity command
+(Section 8.2.10.9.9.4, opcode 4803h) that is not associated with any
+event, an "unsolicited release", at any time (Section 9.13.3).
+
+The host returns every tag group of a region when the region's
+:code:`dax_region` driver unbinds, after the DAX devices built over the
+extents are gone, and when the :code:`dax_region` itself is removed.
+It invalidates the region's cached lines, then returns each group with
+a Release Dynamic Capacity command of its own.  This teardown cannot be
+refused: a missing platform invalidation is reported and the groups are
+returned all the same.  A Release Dynamic Capacity command that fails
+here is reported and recovered as described under Recovering Extents.
+A region whose memdev has already been deleted drops its groups without
+a Release Dynamic Capacity command; the device counts that capacity as
+the host's until the fabric manager releases it.
+
+A device-initiated release may span several event records chained with
+the More flag, exactly like an add event, and is held the same way
+until the chain closes.  Chained records are contiguous and share one
+event type (Table 8-229).  A release chain that cannot be completed,
+for the reasons an add chain cannot, is dropped without a response, so
+the capacity stays with the host and the device may retry.
+
+A tag group is one logical allocation, so a request to release any
+extent of a group releases the whole group.  Members the chain did not
+name (an FM mistake or firmware bug) are returned with it.  Each extent
+of a closed chain is handled as follows:
+
+* An extent whose range lies within an extent the host holds releases
+  that extent's group (the host cannot split an extent, so a record for
+  part of one names the whole of it): the region's cached lines are
+  invalidated, once for all of the chain's groups in that region, and
+  the group's devices are removed.  If the invalidation fails the group
+  is left out of the response, so the host keeps the capacity and the
+  device may retry.
+* An extent that overlaps nothing the host holds is acknowledged, so
+  the device knows the host is not using it (for example, an extent
+  left over from a host crash that has not yet been reclaimed).
+* An extent that overlaps capacity the host holds without matching one
+  of its extents (it straddles two extents, or the tag disagrees) is
+  left out of the response, so the host keeps the capacity and the
+  device may retry.
+
+Everything the chain gives back is sent to the device in one Release
+Dynamic Capacity command, mirroring the Add response.  A list that does
+not fit in one mailbox payload is sent as several commands chained with
+the More flag.  The command's payload is allocated before any group is
+torn down, so once the host has let capacity go the only thing that can
+still fail is the device refusing the command; a refused command is
+reported and recovered as described under Recovering Extents.  A
+region teardown and a release chain never release the same group
+twice: each waits for the other.
+
+A Forced Capacity Release event means the device has already taken the
+capacity back.  The host can neither agree to it nor refuse it, and
+panics.
+
+A forced release can also go unreported, when the Dynamic Capacity Event
+Log overflows.  After an overflow the host reads the device's extent
+list again (Section 9.13.3) and treats an extent it holds that is no
+longer listed as forcibly released.
+
 Example Configurations
 ======================
 .. toctree::
