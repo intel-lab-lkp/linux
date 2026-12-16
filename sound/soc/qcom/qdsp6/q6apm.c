@@ -453,6 +453,9 @@ int q6apm_graph_media_format_pcm(struct q6apm_graph *graph, struct audioreach_mo
 	struct audioreach_module *module;
 	int ret;
 
+	/* Sample once so SP and SP_VI both program the same mode on this prepare */
+	cfg->sp_op_mode = audioreach_get_sp_operation_mode();
+
 	list_for_each_entry(sgs, &info->sg_list, node) {
 		list_for_each_entry(container, &sgs->container_list, node) {
 			list_for_each_entry(module, &container->modules_list, node) {
@@ -953,6 +956,11 @@ static void apm_remove(gpr_device_t *gdev)
 	g_apm = NULL;
 	of_platform_depopulate(&gdev->dev);
 	snd_soc_unregister_component(&gdev->dev);
+	/*
+	 * Unregister first so no kcontrol put can race in and re-schedule
+	 * the file-static sp_cal_watchdog after we cancel it here.
+	 */
+	audioreach_sp_shutdown();
 }
 
 struct audioreach_module *q6apm_find_module_by_mid(struct q6apm_graph *graph, uint32_t mid)
