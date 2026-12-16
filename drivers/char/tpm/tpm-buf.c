@@ -46,21 +46,6 @@ static void __tpm_buf_reset(struct tpm_buf *buf, u16 buf_size, u16 tag,
 	head->ordinal = cpu_to_be32(ordinal);
 }
 
-static void __tpm_buf_reset_sized(struct tpm_buf *buf, u16 buf_size)
-{
-	__tpm_buf_size_invariant(buf, buf_size);
-
-	if (buf->flags & TPM_BUF_INVALID)
-		return;
-
-	buf->flags = TPM_BUF_TPM2B;
-	buf->length = 2;
-	buf->capacity = buf_size - sizeof(*buf);
-	buf->handles = 0;
-	buf->data[0] = 0;
-	buf->data[1] = 0;
-}
-
 /**
  * tpm_buf_init() - Initialize a TPM command
  * @buf:	A &tpm_buf
@@ -74,17 +59,6 @@ void tpm_buf_init(struct tpm_buf *buf, u16 buf_size, u16 tag, u32 ordinal)
 	__tpm_buf_reset(buf, buf_size, tag, ordinal);
 }
 EXPORT_SYMBOL_GPL(tpm_buf_init);
-
-/**
- * tpm_buf_init_sized() - Initialize a sized buffer
- * @buf:	A &tpm_buf
- * @buf_size:	Size of the buffer.
- */
-void tpm_buf_init_sized(struct tpm_buf *buf, u16 buf_size)
-{
-	memset(buf, 0, buf_size);
-	__tpm_buf_reset_sized(buf, buf_size);
-}
 
 /**
  * tpm_buf_reset() - Re-initialize a TPM command
@@ -133,11 +107,7 @@ void tpm_buf_append(struct tpm_buf *buf, const u8 *new_data, u16 new_length)
 
 	memcpy(&buf->data[buf->length], new_data, new_length);
 	buf->length += new_length;
-
-	if (buf->flags & TPM_BUF_TPM2B)
-		((__be16 *)buf->data)[0] = cpu_to_be16(buf->length - 2);
-	else
-		((struct tpm_header *)buf->data)->length = cpu_to_be32(buf->length);
+	((struct tpm_header *)buf->data)->length = cpu_to_be32(buf->length);
 }
 EXPORT_SYMBOL_GPL(tpm_buf_append);
 
@@ -162,29 +132,6 @@ void tpm_buf_append_u32(struct tpm_buf *buf, const u32 value)
 	tpm_buf_append(buf, (u8 *)&value2, 4);
 }
 EXPORT_SYMBOL_GPL(tpm_buf_append_u32);
-
-/**
- * tpm_buf_append_handle() - Add a handle
- * @buf:	&tpm_buf instance
- * @handle:	a TPM object handle
- *
- * Add a handle to the buffer, and increase the count tracking the number of
- * handles in the command buffer. Works only for command buffers.
- */
-void tpm_buf_append_handle(struct tpm_buf *buf, u32 handle)
-{
-	if (buf->flags & TPM_BUF_INVALID)
-		return;
-
-	if (buf->flags & TPM_BUF_TPM2B) {
-		WARN(1, "tpm-buf: invalid type: TPM2B\n");
-		buf->flags |= TPM_BUF_INVALID;
-		return;
-	}
-
-	tpm_buf_append_u32(buf, handle);
-	buf->handles++;
-}
 
 /**
  * tpm_buf_read_u16() - Read 16-bit word from a TPM buffer
