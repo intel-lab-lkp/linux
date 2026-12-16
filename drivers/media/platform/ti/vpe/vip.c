@@ -3384,6 +3384,7 @@ static int vip_register_subdev_notify(struct vip_port *port,
 		v4l2_async_nf_cleanup(notifier);
 		return -EINVAL;
 	}
+	fwnode_handle_put(subdev);
 
 	notifier->ops = &vip_async_ops;
 	ret = v4l2_async_nf_register(notifier);
