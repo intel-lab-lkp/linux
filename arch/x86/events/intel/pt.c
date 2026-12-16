@@ -577,7 +577,12 @@ static void pt_config_stop(struct perf_event *event)
 		return;
 
 	ctl &= ~RTIT_CTL_TRACEEN;
-	if (!READ_ONCE(pt->vmx_on))
+	/*
+	 * vmx_on is set before VMXON clears MSR_IA32_RTIT_CTL, so tracing may
+	 * not have stopped yet. RTIT_CTL can be written until VMXON, and after
+	 * VMXON TraceEn is clear, so still write RTIT_CTL if TraceEn is set.
+	 */
+	if (!READ_ONCE(pt->vmx_on) || (rdmsrq(MSR_IA32_RTIT_CTL) & RTIT_CTL_TRACEEN))
 		wrmsrq(MSR_IA32_RTIT_CTL, ctl);
 
 	WRITE_ONCE(event->hw.aux_config, ctl);
