@@ -104,6 +104,50 @@ static bool intel_vsec_supported(u16 id, unsigned long caps)
 	}
 }
 
+/* Return the resource of a populated memory BAR, or NULL if there is none */
+static const struct resource *intel_vsec_mem_bar(struct pci_dev *pdev,
+						 unsigned int bar)
+{
+	if (bar >= PCI_STD_NUM_BARS)
+		return NULL;
+
+	if (!pci_resource_is_mem(pdev, bar))
+		return NULL;
+
+	return pci_resource_n(pdev, bar);
+}
+
+/*
+ * For DVSEC/VSEC discovery the table location is read from device config
+ * space. If the tables are BAR relative, check that they name a valid memory
+ * BAR and return it in @bar_res. Tables that are not BAR relative (ACPI
+ * discovery, a supplied base address, or a non-PCI device) have no BAR to be
+ * checked against; for them @bar_res is set to NULL and 0 is returned.
+ *
+ * Return: 0 on success, with @bar_res set as above. -EINVAL if the tables are
+ * BAR relative but the BAR is not a valid memory BAR.
+ */
+static int intel_vsec_get_table_bar(struct device *dev,
+				    const struct intel_vsec_header *header,
+				    const struct intel_vsec_platform_info *info,
+				    const struct resource **bar_res)
+{
+	*bar_res = NULL;
+
+	/* Not BAR relative: ACPI tables come from _DSD, or a base was supplied */
+	if (info->src == INTEL_VSEC_DISC_ACPI || info->base_addr || !dev_is_pci(dev))
+		return 0;
+
+	*bar_res = intel_vsec_mem_bar(to_pci_dev(dev), header->tbir);
+	if (!*bar_res) {
+		dev_warn(dev, "BAR %u is not a valid memory BAR for header id %d\n",
+			 header->tbir, header->id);
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
 static void intel_vsec_remove_aux(void *data)
 {
 	auxiliary_device_delete(data);
@@ -297,7 +341,8 @@ static int intel_vsec_add_dev(struct device *dev, struct intel_vsec_header *head
 	struct resource *tmp;
 	struct device *parent;
 	unsigned long quirks = info->quirks;
-	int i;
+	const struct resource *bar_res;
+	int i, ret;
 
 	if (info->parent)
 		parent = info->parent;
@@ -317,15 +362,19 @@ static int intel_vsec_add_dev(struct device *dev, struct intel_vsec_header *head
 		return -EINVAL;
 	}
 
+	if (quirks & VSEC_QUIRK_TABLE_SHIFT)
+		header->offset >>= TABLE_OFFSET_SHIFT;
+
+	ret = intel_vsec_get_table_bar(dev, header, info, &bar_res);
+	if (ret)
+		return ret;
+
 	intel_vsec_dev = kzalloc_flex(*intel_vsec_dev, resource, header->num_entries);
 	if (!intel_vsec_dev)
 		return -ENOMEM;
 
 	intel_vsec_dev->num_resources = header->num_entries;
 	res = intel_vsec_dev->resource;
-
-	if (quirks & VSEC_QUIRK_TABLE_SHIFT)
-		header->offset >>= TABLE_OFFSET_SHIFT;
 
 	/*
 	 * The DVSEC/VSEC contains the starting offset and count for a block of
@@ -343,6 +392,13 @@ static int intel_vsec_add_dev(struct device *dev, struct intel_vsec_header *head
 		tmp->start = base_addr + header->offset + i * (header->entry_size * sizeof(u32));
 		tmp->end = tmp->start + (header->entry_size * sizeof(u32)) - 1;
 		tmp->flags = IORESOURCE_MEM;
+
+		/* bar_res is NULL when the tables are not BAR relative */
+		if (bar_res && !resource_contains(bar_res, tmp)) {
+			dev_warn(dev, "Discovery table %d for header id %d exceeds BAR %u\n",
+				 i, header->id, header->tbir);
+			return -EINVAL;
+		}
 
 		/* Check resource is not in use */
 		if (!request_mem_region(tmp->start, resource_size(tmp), ""))
