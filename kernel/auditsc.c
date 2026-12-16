@@ -1398,8 +1398,8 @@ static void show_special(struct audit_context *context, int *call_panic)
 			audit_log_format(ab,
 				"qbytes=%lx ouid=%u ogid=%u mode=%#ho",
 				context->ipc.qbytes,
-				context->ipc.perm_uid,
-				context->ipc.perm_gid,
+				from_kuid(&init_user_ns, context->ipc.perm_uid),
+				from_kgid(&init_user_ns, context->ipc.perm_gid),
 				context->ipc.perm_mode);
 		}
 		break;
@@ -2592,8 +2592,8 @@ void __audit_ipc_set_perm(unsigned long qbytes, uid_t uid, gid_t gid, umode_t mo
 	struct audit_context *context = audit_context();
 
 	context->ipc.qbytes = qbytes;
-	context->ipc.perm_uid = uid;
-	context->ipc.perm_gid = gid;
+	context->ipc.perm_uid = make_kuid(current_user_ns(), uid);
+	context->ipc.perm_gid = make_kgid(current_user_ns(), gid);
 	context->ipc.perm_mode = mode;
 	context->ipc.has_perm = 1;
 }

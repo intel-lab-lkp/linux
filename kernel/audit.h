@@ -171,8 +171,8 @@ struct audit_context {
 			umode_t			mode;
 			struct lsm_prop		oprop;
 			int			has_perm;
-			uid_t			perm_uid;
-			gid_t			perm_gid;
+			kuid_t			perm_uid;
+			kgid_t			perm_gid;
 			umode_t			perm_mode;
 			unsigned long		qbytes;
 		} ipc;
