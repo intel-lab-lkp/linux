@@ -7,13 +7,13 @@
 
 #define pr_fmt(fmt)			KBUILD_MODNAME ": " fmt
 
+#include <linux/cc_shared.h>
 #include <linux/kernel.h>
 #include <linux/miscdevice.h>
 #include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/string.h>
 #include <linux/uaccess.h>
-#include <linux/set_memory.h>
 #include <linux/io.h>
 #include <linux/delay.h>
 #include <linux/sockptr.h>
@@ -227,35 +227,12 @@ static size_t get_quote_buf_size(void)
 
 static void free_quote_buf(struct tdx_quote_buf *buf)
 {
-	size_t alloc_size = PAGE_ALIGN(get_quote_buf_size());
-	unsigned int count;
-
-	count = alloc_size >> PAGE_SHIFT;
-
-	if (set_memory_encrypted((unsigned long)buf, count)) {
-		pr_err("Failed to restore encryption mask for Quote buffer, leak it\n");
-		return;
-	}
-
-	free_pages_exact(buf, alloc_size);
+	free_cc_shared(buf);
 }
 
 static struct tdx_quote_buf *alloc_quote_buf(void)
 {
-	size_t alloc_size = PAGE_ALIGN(get_quote_buf_size());
-	struct tdx_quote_buf *buf;
-	unsigned int count;
-
-	count = alloc_size >> PAGE_SHIFT;
-
-	buf = alloc_pages_exact(alloc_size, GFP_KERNEL | __GFP_ZERO);
-	if (!buf)
-		return NULL;
-
-	if (set_memory_decrypted((unsigned long)buf, count))
-		return NULL;
-
-	return buf;
+	return alloc_cc_shared(GFP_KERNEL, get_quote_buf_size());
 }
 
 /*
