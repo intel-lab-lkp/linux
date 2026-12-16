@@ -152,6 +152,27 @@ static inline void hlist_nulls_add_tail_rcu(struct hlist_nulls_node *n,
 	}
 }
 
+/**
+ * hlist_nulls_add_before_rcu
+ * @n: the element to add to the hash list, which must be private.
+ * @next: hlist node to add it before, which must be non-NULL.
+ *
+ * Description:
+ * Adds the specified element @n before the specified hlist_nulls_node @next,
+ * while permitting racing traversals.
+ *
+ * Same rules with hlist_nulls_add_head_rcu() and hlist_nulls_add_tail_rcu()
+ * are applied.
+ */
+static inline void hlist_nulls_add_before_rcu(struct hlist_nulls_node *n,
+					      struct hlist_nulls_node *next)
+{
+	WRITE_ONCE(n->pprev, next->pprev);
+	WRITE_ONCE(n->next, next);
+	rcu_assign_pointer(hlist_nulls_pprev_rcu(n), n);
+	WRITE_ONCE(next->pprev, &n->next);
+}
+
 /* after that hlist_nulls_del will work */
 static inline void hlist_nulls_add_fake(struct hlist_nulls_node *n)
 {
