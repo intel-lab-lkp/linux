@@ -186,6 +186,16 @@ static int cxl_mem_probe(struct device *dev)
 		dev_dbg(dev, "CXL memdev EDAC registration failed rc=%d\n", rc);
 
 	/*
+	 * An open DC event chain goes with the driver.  Registered this late
+	 * so that a probe that fails and is retried does not drop a chain.
+	 */
+	if (mds) {
+		rc = devm_add_action_or_reset(dev, cxl_drop_dc_chain, mds);
+		if (rc)
+			return rc;
+	}
+
+	/*
 	 * The kernel may be operating out of CXL memory on this device,
 	 * there is no spec defined way to determine whether this device
 	 * preserves contents over suspend, and there is no simple way
