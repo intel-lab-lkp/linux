@@ -355,8 +355,9 @@ static void scsi_host_dev_release(struct device *dev)
 	enum scsi_host_state state = scsi_get_host_state(shost);
 	struct device *parent = dev->parent;
 
-	/* Wait for functions invoked through call_rcu(&scmd->rcu, ...) */
-	rcu_barrier();
+	/* Wait for functions invoked through call_rcu_hurry(&scmd->rcu, ...) */
+	if (context_unsafe(shost->eh_rcu_queued))
+		rcu_barrier();
 
 	cancel_work_sync(&shost->eh_work);
 	if (shost->tmf_work_q)
