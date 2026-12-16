@@ -809,15 +809,22 @@ static inline int virtblk_read_zoned_limits(struct virtio_blk *vblk,
 }
 #endif /* CONFIG_BLK_DEV_ZONED */
 
-/* return id (s/n) string for *disk to *id_str
+/* return id string for *disk to *id_str with '\0' at id_str[len]
  */
-static int virtblk_get_id(struct gendisk *disk, char *id_str, int len)
+static ssize_t virtblk_get_id(struct gendisk *disk, int id_type, char *id_str,
+			      int len)
 {
 	struct virtio_blk *vblk = disk->private_data;
 	struct request_queue *q = vblk->disk->queue;
 	struct request *req;
 	struct virtblk_req *vbr;
 	int err;
+
+	/* Unsupported? Make it empty. */
+	if (!len)
+		return 0;
+
+	id_str[len] = '\0';
 
 	req = blk_mq_alloc_request(q, REQ_OP_DRV_IN, 0);
 	if (IS_ERR(req))
@@ -826,7 +833,7 @@ static int virtblk_get_id(struct gendisk *disk, char *id_str, int len)
 	vbr = blk_mq_rq_to_pdu(req);
 	vbr->in_hdr_len = sizeof(vbr->in_hdr.status);
 	vbr->out_hdr.type = cpu_to_virtio32(vblk->vdev, VIRTIO_BLK_T_GET_ID);
-	vbr->out_hdr.sector = 0;
+	vbr->out_hdr.sector = cpu_to_virtio64(vblk->vdev, id_type);
 
 	err = blk_rq_map_kern(req, id_str, len, GFP_KERNEL);
 	if (err)
@@ -836,6 +843,8 @@ static int virtblk_get_id(struct gendisk *disk, char *id_str, int len)
 	err = blk_status_to_errno(virtblk_result(vbr->in_hdr.status));
 out:
 	blk_mq_free_request(req);
+	if (!err)
+		return strlen(id_str);
 	return err;
 }
 
@@ -914,14 +923,7 @@ static ssize_t serial_show(struct device *dev,
 		len = VIRTIO_BLK_ID_BYTES;
 	BUILD_BUG_ON(type_max(len) >= PAGE_SIZE);
 
-	/* Unsupported? Make it empty. */
-	if (!len)
-		return 0;
-
-	buf[len] = '\0';
-	err = virtblk_get_id(disk, buf, len);
-	if (!err)
-		return strlen(buf);
+	err = virtblk_get_id(disk, VIRTIO_BLK_ID_SERIAL, buf, len);
 
 	if (err == -EIO) /* Unsupported? Make it empty. */
 		return 0;
@@ -930,6 +932,38 @@ static ssize_t serial_show(struct device *dev,
 }
 
 static DEVICE_ATTR_RO(serial);
+
+static ssize_t device_id_show(struct device *dev,
+			      struct device_attribute *attr, char *buf)
+{
+	struct gendisk *disk = dev_to_disk(dev);
+	struct virtio_blk *vblk = disk->private_data;
+	struct virtio_device *vdev = vblk->vdev;
+	u8 len;
+
+	virtio_cread(vdev, struct virtio_blk_config, device_id_len, &len);
+	BUILD_BUG_ON(type_max(len) >= PAGE_SIZE);
+
+	return virtblk_get_id(disk, VIRTIO_BLK_ID_DEVICE_ID, buf, len);
+}
+
+static DEVICE_ATTR_RO(device_id);
+
+static ssize_t scsi_name_show(struct device *dev,
+			      struct device_attribute *attr, char *buf)
+{
+	struct gendisk *disk = dev_to_disk(dev);
+	struct virtio_blk *vblk = disk->private_data;
+	struct virtio_device *vdev = vblk->vdev;
+	u8 len;
+
+	virtio_cread(vdev, struct virtio_blk_config, scsi_name_len, &len);
+	BUILD_BUG_ON(type_max(len) >= PAGE_SIZE);
+
+	return virtblk_get_id(disk, VIRTIO_BLK_ID_SCSI_NAME, buf, len);
+}
+
+static DEVICE_ATTR_RO(scsi_name);
 
 /* The queue's logical block size must be set before calling this */
 static void virtblk_update_capacity(struct virtio_blk *vblk, bool resize)
@@ -1189,6 +1223,8 @@ static DEVICE_ATTR_RW(cache_type);
 static struct attribute *virtblk_attrs[] = {
 	&dev_attr_serial.attr,
 	&dev_attr_cache_type.attr,
+	&dev_attr_device_id.attr,
+	&dev_attr_scsi_name.attr,
 	NULL,
 };
 
@@ -1199,10 +1235,24 @@ static umode_t virtblk_attrs_are_visible(struct kobject *kobj,
 	struct gendisk *disk = dev_to_disk(dev);
 	struct virtio_blk *vblk = disk->private_data;
 	struct virtio_device *vdev = vblk->vdev;
+	u8 len;
 
 	if (a == &dev_attr_cache_type.attr &&
 	    !virtio_has_feature(vdev, VIRTIO_BLK_F_CONFIG_WCE))
 		return S_IRUGO;
+
+	if (a == &dev_attr_device_id.attr) {
+		virtio_cread(vdev, struct virtio_blk_config, device_id_len,
+			     &len);
+		if (!virtio_has_feature(vdev, VIRTIO_BLK_F_EXT_GET_ID) || !len)
+			return 0;
+	}
+	if (a == &dev_attr_scsi_name.attr) {
+		virtio_cread(vdev, struct virtio_blk_config, scsi_name_len,
+			     &len);
+		if (!virtio_has_feature(vdev, VIRTIO_BLK_F_EXT_GET_ID) || !len)
+			return 0;
+	}
 
 	return a->mode;
 }
