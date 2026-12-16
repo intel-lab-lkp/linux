@@ -88,7 +88,7 @@ static unsigned int gfs2_qd_hash(const struct gfs2_sbd *sdp,
 	unsigned int h;
 
 	h = jhash(&sdp, sizeof(struct gfs2_sbd *), 0);
-	h = jhash(&qid, sizeof(struct kqid), h);
+	h = jhash_2words(from_kqid(&init_user_ns, qid), qid.type, h);
 
 	return h & GFS2_QD_HASH_MASK;
 }
