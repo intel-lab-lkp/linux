@@ -489,7 +489,7 @@ static inline unsigned long uv_gpa_to_gnode(unsigned long gpa)
 	if (n_lshift)
 		return gpa >> n_lshift;
 
-	return uv_gam_range(gpa)->nasid >> 1;
+	return uv_gam_range(gpa)->nasid >> uv_hub_info->nasid_shift;
 }
 
 /* gpa -> pnode */
