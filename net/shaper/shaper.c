@@ -1229,6 +1229,8 @@ int net_shaper_nl_delete_doit(struct sk_buff *skb, struct genl_info *info)
 		ret = net_shaper_pre_del_node(binding, shaper, info->extack);
 		if (ret)
 			return ret;
+
+		shaper->leaves = 0;
 	}
 
 	return __net_shaper_delete(binding, shaper, info->extack);
