@@ -134,7 +134,6 @@ struct uv_hub_info_s {
 	unsigned short		min_socket;
 	unsigned short		min_pnode;
 	unsigned char		m_val;
-	unsigned char		n_val;
 	unsigned char		gr_table_len;
 	unsigned char		apic_pnode_shift;
 	unsigned char		gpa_shift;

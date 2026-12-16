@@ -1131,7 +1131,6 @@ static void __init uv_init_hub_info(struct uv_hub_info_s *hi)
 		(1UL << uv_cpuid.gpa_shift) - 1;
 
 	hi->m_val		= mn.m_val;
-	hi->n_val		= mn.n_val;
 	hi->m_shift		= mn.m_shift;
 	hi->n_lshift		= mn.n_lshift ? mn.n_lshift : 0;
 	hi->hub_revision	= uv_hub_info->hub_revision;
@@ -1169,7 +1168,8 @@ static void __init uv_init_hub_info(struct uv_hub_info_s *hi)
 	hi->apic_pnode_shift = uv_cpuid.socketid_shift;
 
 	/* Show system specific info: */
-	pr_info("UV: N:%d M:%d m_shift:%d n_lshift:%d\n", hi->n_val, hi->m_val, hi->m_shift, hi->n_lshift);
+	pr_info("UV: N:%d M:%d m_shift:%d n_lshift:%d\n",
+		mn.n_val, mn.m_val, mn.m_shift, mn.n_lshift);
 	pr_info("UV: gpa_mask/shift:0x%lx/%d pnode_mask:0x%x apic_pns:%d\n", hi->gpa_mask, hi->gpa_shift, hi->pnode_mask, hi->apic_pnode_shift);
 	pr_info("UV: mmr_base/shift:0x%lx/%ld\n", hi->global_mmr_base, hi->global_mmr_shift);
 	pr_info("UV: gnode_upper:0x%lx gnode_extra:0x%x\n", hi->gnode_upper, hi->gnode_extra);
