@@ -221,6 +221,81 @@ static const struct rzg2l_csi2_timings rzg2l_csi2_global_timings[] = {
 	},
 };
 
+static const struct rzg2l_csi2_timings rzg3l_csi2_global_timings[] = {
+	{
+		.max_hsfreq = 100,
+		.t_init = 79801,
+		.tclk_miss = 4,
+		.tclk_settle = 18,
+		.ths_settle = 20,
+		.tclk_prepare = 14,
+		.ths_prepare = 19,
+	},
+	{
+		.max_hsfreq = 130,
+		.t_init = 79801,
+		.tclk_miss = 4,
+		.tclk_settle = 18,
+		.ths_settle = 17,
+		.tclk_prepare = 14,
+		.ths_prepare = 17,
+	},
+	{
+		.max_hsfreq = 200,
+		.t_init = 79801,
+		.tclk_miss = 4,
+		.tclk_settle = 18,
+		.ths_settle = 16,
+		.tclk_prepare = 14,
+		.ths_prepare = 15,
+	},
+	{
+		.max_hsfreq = 300,
+		.t_init = 79801,
+		.tclk_miss = 4,
+		.tclk_settle = 18,
+		.ths_settle = 15,
+		.tclk_prepare = 14,
+		.ths_prepare = 13,
+	},
+	{
+		.max_hsfreq = 400,
+		.t_init = 79801,
+		.tclk_miss = 4,
+		.tclk_settle = 18,
+		.ths_settle = 14,
+		.tclk_prepare = 14,
+		.ths_prepare = 12,
+	},
+	{
+		.max_hsfreq = 700,
+		.t_init = 79801,
+		.tclk_miss = 4,
+		.tclk_settle = 18,
+		.ths_settle = 12,
+		.tclk_prepare = 14,
+		.ths_prepare = 11,
+	},
+	{
+		.max_hsfreq = 1000,
+		.t_init = 79801,
+		.tclk_miss = 4,
+		.tclk_settle = 18,
+		.ths_settle = 11,
+		.tclk_prepare = 14,
+		.ths_prepare = 10,
+	},
+	{
+		.max_hsfreq = 1500,
+		.t_init = 79801,
+		.tclk_miss = 4,
+		.tclk_settle = 18,
+		.ths_settle = 9,
+		.tclk_prepare = 14,
+		.ths_prepare = 9,
+	},
+};
+
 struct rzg2l_csi2_format {
 	u32 code;
 	unsigned int bpp;
@@ -426,6 +501,19 @@ static const struct rzg2l_csi2_info rzg2l_csi2_info = {
 	.max_height = 4095,
 	.has_system_clk = true,
 	.has_skew_reg = true,
+};
+
+static const struct rzg2l_csi2_info rzg3l_csi2_info = {
+	.dphy_enable = rzg2l_csi2_dphy_enable,
+	.dphy_disable = rzg2l_csi2_dphy_disable,
+	.timings = rzg3l_csi2_global_timings,
+	.num_timings = ARRAY_SIZE(rzg3l_csi2_global_timings),
+	.min_width = 320,
+	.min_height = 240,
+	.max_width = 4096,
+	.max_height = 4096,
+	.has_system_clk = true,
+	.has_skew_reg = false,
 };
 
 static int rzg2l_csi2_dphy_setting(struct v4l2_subdev *sd, bool on)
@@ -1040,6 +1128,10 @@ static const struct dev_pm_ops rzg2l_csi2_pm_ops = {
 };
 
 static const struct of_device_id rzg2l_csi2_of_table[] = {
+	{
+		.compatible = "renesas,r9a08g046-csi2",
+		.data = &rzg3l_csi2_info,
+	},
 	{
 		.compatible = "renesas,r9a09g057-csi2",
 		.data = &rzv2h_csi2_info,
