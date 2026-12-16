@@ -356,6 +356,12 @@ static void tls_sk_proto_cleanup(struct sock *sk,
 		tls_device_offload_cleanup_rx(sk);
 		TLS_DEC_STATS(sock_net(sk), LINUX_MIB_TLSCURRRXDEVICE);
 	}
+
+	if (ctx->hs_ops) {
+		ctx->hs_ops->release(ctx->hs_priv);
+		ctx->hs_ops = NULL;
+		ctx->hs_priv = NULL;
+	}
 }
 
 static void tls_sk_proto_close(struct sock *sk, long timeout)
@@ -715,9 +721,10 @@ static int do_tls_setsockopt_conf(struct sock *sk, sockptr_t optval,
 
 	if (TLS_CRYPTO_INFO_READY(crypto_info)) {
 		/* Currently we only support setting crypto info more
-		 * than one time for TLS 1.3
+		 * than one time for TLS 1.3. An in-kernel handshake
+		 * handler owns the keys of its socket.
 		 */
-		if (crypto_info->version != TLS_1_3_VERSION) {
+		if (crypto_info->version != TLS_1_3_VERSION || ctx->hs_ops) {
 			TLS_INC_STATS(sock_net(sk), tx ? LINUX_MIB_TLSTXREKEYERROR
 						       : LINUX_MIB_TLSRXREKEYERROR);
 			return -EBUSY;

@@ -101,6 +101,8 @@ struct tls_sw_context_tx {
 	struct list_head tx_list;
 	atomic_t encrypt_pending;
 	u8 async_capable:1;
+	bool hs_pending;  /* send a handshake record before the next data */
+	u64 hs_rec_limit; /* records per key, 0: no limit */
 
 #define BIT_TX_SCHEDULED	0
 #define BIT_TX_CLOSING		1
@@ -225,6 +227,38 @@ struct tls_prot_info {
 	u16 tail_size;
 };
 
+/* Return flags of tls_handshake_ops.rx_record() */
+#define TLS_HS_CONSUMED		BIT(0)	/* do not pass the record up */
+#define TLS_HS_RX_REKEY		BIT(1)	/* install the next RX key now */
+#define TLS_HS_TX_PENDING	BIT(2)	/* send a record before the next data */
+
+/* Longest handshake record a handler sees or sends */
+#define TLS_HS_RECORD_MAX	16
+
+/**
+ * struct tls_handshake_ops - in-kernel handler of post-handshake messages
+ * @rx_record: a received handshake record. @data holds the first @len
+ *	bytes of the @full_len byte record. Return TLS_HS_* flags, or a
+ *	negative errno to end the connection.
+ * @tx_record: write the KeyUpdate message to send into @buf. @limit is
+ *	true when the TX key reached its record limit. Return its length,
+ *	0 if there is nothing to send, or a negative errno. kTLS sends it
+ *	with the current key, then installs the next TX key.
+ * @next_key: derive the next key and IV of one direction. kTLS installs
+ *	them with sequence number 0.
+ * @release: free @priv, when the socket is closed.
+ *
+ * All calls are made with the socket locked and must not sleep.
+ */
+struct tls_handshake_ops {
+	int (*rx_record)(void *priv, const u8 *data, unsigned int len,
+			 unsigned int full_len);
+	int (*tx_record)(void *priv, u8 *buf, unsigned int size, bool limit);
+	int (*next_key)(void *priv, bool tx, u8 *key, unsigned int key_len,
+			u8 *iv, unsigned int iv_len);
+	void (*release)(void *priv);
+};
+
 struct tls_context {
 	/* read-only cache line */
 	struct tls_prot_info prot_info;
@@ -266,6 +300,10 @@ struct tls_context {
 
 	union tls_crypto_context crypto_send;
 	union tls_crypto_context crypto_recv;
+
+	/* In-kernel handshake handler, protected by the socket lock */
+	const struct tls_handshake_ops *hs_ops;
+	void *hs_priv;
 
 	struct list_head list;
 	refcount_t refcount;
@@ -423,6 +461,62 @@ static inline bool tls_sw_has_ctx_rx(const struct sock *sk)
 	if (!ctx)
 		return false;
 	return !!tls_sw_ctx_rx(ctx);
+}
+
+/* The TLS context of a kTLS socket that uses TLS 1.3 in software in
+ * both directions, or NULL. Called with the socket locked.
+ */
+static inline struct tls_context *tls_sw_ctx_tls13(struct sock *sk)
+{
+	const struct inet_connection_sock *icsk;
+	struct tls_context *ctx;
+
+	if (!sk_is_inet(sk) || !inet_test_bit(IS_ICSK, sk))
+		return NULL;
+	icsk = inet_csk(sk);
+	if (!icsk->icsk_ulp_ops || strcmp(icsk->icsk_ulp_ops->name, "tls"))
+		return NULL;
+	ctx = tls_get_ctx(sk);
+	if (!ctx || ctx->tx_conf != TLS_SW || ctx->rx_conf != TLS_SW ||
+	    ctx->prot_info.version != TLS_1_3_VERSION)
+		return NULL;
+
+	return ctx;
+}
+
+/**
+ * tls_set_handshake_ops - attach an in-kernel handshake handler
+ * @sk: kTLS socket, locked, with both keys installed
+ * @ops: the handler
+ * @priv: passed to @ops; released with @ops->release
+ * @tx_rec_limit: records per TX key before tx_record() is called with
+ *	@limit set, or 0 for no limit
+ *
+ * The handler stays attached until the socket is closed. Meanwhile
+ * TLS_TX and TLS_RX fail with -EBUSY.
+ *
+ * Return: 0 on success, -EOPNOTSUPP for a socket that is not TLS 1.3
+ * in software, -EBUSY if a handler is already attached.
+ */
+static inline int tls_set_handshake_ops(struct sock *sk,
+					const struct tls_handshake_ops *ops,
+					void *priv, u64 tx_rec_limit)
+{
+	struct tls_context *ctx = tls_sw_ctx_tls13(sk);
+	struct tls_sw_context_tx *tx_ctx;
+
+	if (!ctx)
+		return -EOPNOTSUPP;
+	if (ctx->hs_ops)
+		return -EBUSY;
+
+	tx_ctx = tls_sw_ctx_tx(ctx);
+	tx_ctx->hs_rec_limit = tx_rec_limit;
+	tx_ctx->hs_pending = false;
+	ctx->hs_priv = priv;
+	ctx->hs_ops = ops;
+
+	return 0;
 }
 
 static inline struct tls_offload_context_rx *
