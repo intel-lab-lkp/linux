@@ -36,12 +36,32 @@ properties:
       - const: ref
       - const: xo
 
+  vdda1p8-supply:
+    description: 1.8 V analog supply
+
+  vdda3p3-supply:
+    description: 3.3 V analog supply
+
 required:
   - compatible
   - "#phy-cells"
   - reg
   - clocks
   - clock-names
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          const: qcom,msm8974-usb-phy-hs
+    then:
+      required:
+        - vdda1p8-supply
+        - vdda3p3-supply
+    else:
+      properties:
+        vdda1p8-supply: false
+        vdda3p3-supply: false
 
 additionalProperties: false
 
