@@ -44,6 +44,7 @@ struct uinput_request {
 	unsigned int		code;	/* UI_FF_UPLOAD, UI_FF_ERASE */
 
 	int			retval;
+	bool			completed;
 	struct completion	done;
 
 	union {
@@ -122,6 +123,8 @@ static bool uinput_request_alloc_id(struct uinput_device *udev,
 static struct uinput_request *uinput_request_find(struct uinput_device *udev,
 						  unsigned int id)
 {
+	lockdep_assert_held(&udev->requests_lock);
+
 	/* Find an input request, by ID. Returns NULL if the ID isn't valid. */
 	if (id >= UINPUT_NUM_REQUESTS)
 		return NULL;
@@ -185,6 +188,7 @@ static int uinput_request_submit(struct uinput_device *udev,
 	 * complete it at any time, so it must be initialized first.
 	 */
 	init_completion(&request->done);
+	request->completed = false;
 
 	retval = uinput_request_reserve_slot(udev, request);
 	if (retval)
@@ -219,8 +223,9 @@ static void uinput_flush_requests(struct uinput_device *udev)
 
 	for (i = 0; i < UINPUT_NUM_REQUESTS; i++) {
 		request = udev->requests[i];
-		if (request) {
+		if (request && !request->completed) {
 			request->retval = -ENODEV;
+			request->completed = true;
 			complete(&request->done);
 		}
 	}
@@ -1011,9 +1016,11 @@ static long uinput_ioctl_handler(struct file *file, unsigned int cmd,
 		if (retval)
 			goto out;
 
+		spin_lock(&udev->requests_lock);
 		req = uinput_request_find(udev, ff_up.request_id);
 		if (!req || req->code != UI_FF_UPLOAD ||
-		    !req->u.upload.effect) {
+		    !req->u.upload.effect || req->completed) {
+			spin_unlock(&udev->requests_lock);
 			retval = -EINVAL;
 			goto out;
 		}
@@ -1024,6 +1031,7 @@ static long uinput_ioctl_handler(struct file *file, unsigned int cmd,
 			ff_up.old = *req->u.upload.old;
 		else
 			memset(&ff_up.old, 0, sizeof(struct ff_effect));
+		spin_unlock(&udev->requests_lock);
 
 		retval = uinput_ff_upload_to_user(p, &ff_up);
 		goto out;
@@ -1034,14 +1042,18 @@ static long uinput_ioctl_handler(struct file *file, unsigned int cmd,
 			goto out;
 		}
 
+		spin_lock(&udev->requests_lock);
 		req = uinput_request_find(udev, ff_erase.request_id);
-		if (!req || req->code != UI_FF_ERASE) {
+		if (!req || req->code != UI_FF_ERASE || req->completed) {
+			spin_unlock(&udev->requests_lock);
 			retval = -EINVAL;
 			goto out;
 		}
 
 		ff_erase.retval = 0;
 		ff_erase.effect_id = req->u.effect_id;
+		spin_unlock(&udev->requests_lock);
+
 		if (copy_to_user(p, &ff_erase, sizeof(ff_erase))) {
 			retval = -EFAULT;
 			goto out;
@@ -1054,15 +1066,19 @@ static long uinput_ioctl_handler(struct file *file, unsigned int cmd,
 		if (retval)
 			goto out;
 
+		spin_lock(&udev->requests_lock);
 		req = uinput_request_find(udev, ff_up.request_id);
 		if (!req || req->code != UI_FF_UPLOAD ||
-		    !req->u.upload.effect) {
+		    !req->u.upload.effect || req->completed) {
+			spin_unlock(&udev->requests_lock);
 			retval = -EINVAL;
 			goto out;
 		}
 
 		req->retval = ff_up.retval;
+		req->completed = true;
 		complete(&req->done);
+		spin_unlock(&udev->requests_lock);
 		goto out;
 
 	case UI_END_FF_ERASE:
@@ -1071,14 +1087,18 @@ static long uinput_ioctl_handler(struct file *file, unsigned int cmd,
 			goto out;
 		}
 
+		spin_lock(&udev->requests_lock);
 		req = uinput_request_find(udev, ff_erase.request_id);
-		if (!req || req->code != UI_FF_ERASE) {
+		if (!req || req->code != UI_FF_ERASE || req->completed) {
+			spin_unlock(&udev->requests_lock);
 			retval = -EINVAL;
 			goto out;
 		}
 
 		req->retval = ff_erase.retval;
+		req->completed = true;
 		complete(&req->done);
+		spin_unlock(&udev->requests_lock);
 		goto out;
 	}
 
