@@ -11,10 +11,10 @@
 #include <linux/scatterlist.h>
 #include <linux/pfn.h>
 #include <linux/vmalloc.h>
-#include <linux/set_memory.h>
 #include <linux/slab.h>
 #include <linux/pci-p2pdma.h>
 #include <linux/cc_platform.h>
+#include <linux/cc_shared.h>
 
 #include "direct.h"
 
@@ -81,26 +81,6 @@ bool dma_coherent_ok(struct device *dev, phys_addr_t phys, size_t size)
 		min_not_zero(dev->coherent_dma_mask, dev->bus_dma_limit);
 }
 
-static int dma_set_decrypted(struct device *dev, void *vaddr, size_t size)
-{
-	int ret;
-
-	ret = set_memory_decrypted((unsigned long)vaddr, PFN_UP(size));
-	if (ret)
-		pr_warn_ratelimited("leaking DMA memory that can't be decrypted\n");
-	return ret;
-}
-
-static int dma_set_encrypted(struct device *dev, void *vaddr, size_t size)
-{
-	int ret;
-
-	ret = set_memory_encrypted((unsigned long)vaddr, PFN_UP(size));
-	if (ret)
-		pr_warn_ratelimited("leaking DMA memory that can't be re-encrypted\n");
-	return ret;
-}
-
 static struct page *dma_direct_alloc_swiotlb(struct device *dev, size_t size,
 		unsigned long attrs)
 {
@@ -114,17 +94,22 @@ static struct page *dma_direct_alloc_swiotlb(struct device *dev, size_t size,
 	return page;
 }
 
-/* Backing can come from CMA or the exact-size buddy fallback. */
 static void __dma_direct_free_pages(struct device *dev, struct page *page,
 		size_t size, unsigned long attrs)
 {
-	dma_free_contiguous(dev, page, size, attrs);
+	if (dma_is_cma_page(dev, page))
+		dma_free_contiguous(dev, page, size, attrs);
+	else if (attrs & __DMA_ATTR_ALLOC_CC_SHARED)
+		free_cc_shared(page_address(page));
+	else
+		free_pages_exact(page_address(page), size);
 }
 
 static struct page *__dma_direct_alloc_pages(struct device *dev, size_t size,
-		gfp_t gfp, bool allow_highmem)
+		gfp_t gfp, bool allow_highmem, unsigned long attrs)
 {
 	int node = dev_to_node(dev);
+	bool shared = attrs & __DMA_ATTR_ALLOC_CC_SHARED;
 	struct page *page;
 	u64 phys_limit;
 	void *va;
@@ -132,18 +117,28 @@ static struct page *__dma_direct_alloc_pages(struct device *dev, size_t size,
 	WARN_ON_ONCE(!PAGE_ALIGNED(size));
 
 	gfp |= dma_direct_optimal_gfp_mask(dev, &phys_limit);
-	page = dma_alloc_contiguous(dev, size, gfp, 0, NULL);
+	page = dma_alloc_contiguous(dev, size, gfp, attrs, NULL);
 	if (page) {
 		if (dma_coherent_ok(dev, page_to_phys(page), size) &&
 		    (allow_highmem || !PageHighMem(page)))
 			return page;
 
-		__dma_direct_free_pages(dev, page, size, 0);
+		__dma_direct_free_pages(dev, page, size, attrs);
 	}
 
-	while ((va = alloc_pages_exact_nid(node, size, gfp)) &&
-	       !dma_coherent_ok(dev, virt_to_phys(va), size)) {
-		free_pages_exact(va, size);
+	for (;;) {
+		if (shared)
+			va = alloc_cc_shared_node(node, gfp, size);
+		else
+			va = alloc_pages_exact_nid(node, size, gfp);
+
+		if (!va || dma_coherent_ok(dev, virt_to_phys(va), size))
+			break;
+
+		if (shared)
+			free_cc_shared(va);
+		else
+			free_pages_exact(va, size);
 
 		if (IS_ENABLED(CONFIG_ZONE_DMA32) &&
 		    phys_limit < DMA_BIT_MASK(64) &&
@@ -209,7 +204,7 @@ static void *dma_direct_alloc_no_mapping(struct device *dev, size_t size,
 {
 	struct page *page;
 
-	page = __dma_direct_alloc_pages(dev, size, gfp & ~__GFP_ZERO, true);
+	page = __dma_direct_alloc_pages(dev, size, gfp & ~__GFP_ZERO, true, 0);
 	if (!page)
 		return NULL;
 
@@ -309,8 +304,12 @@ void *dma_direct_alloc(struct device *dev, size_t size,
 		return NULL;
 	}
 
-	/* we always manually zero the memory once we are done */
-	page = __dma_direct_alloc_pages(dev, size, gfp & ~__GFP_ZERO, allow_highmem);
+	/*
+	 * Private allocations are zeroed below; shared allocators return zeroed
+	 * memory.
+	 */
+	page = __dma_direct_alloc_pages(dev, size, gfp & ~__GFP_ZERO,
+					allow_highmem, attrs);
 	if (!page)
 		return NULL;
 
@@ -325,14 +324,6 @@ setup_page:
 		set_uncached = false;
 	}
 
-	if (mark_mem_decrypt) {
-		void *lm_addr;
-
-		lm_addr = page_address(page);
-		if (set_memory_decrypted((unsigned long)lm_addr, PFN_UP(size)))
-			goto out_leak_pages;
-	}
-
 	if (remap) {
 		pgprot_t prot = dma_pgprot(dev, PAGE_KERNEL, attrs);
 
@@ -343,7 +334,7 @@ setup_page:
 		cpu_addr = dma_common_contiguous_remap(page, size, prot,
 					__builtin_return_address(0));
 		if (!cpu_addr)
-			goto out_encrypt_pages;
+			goto out_free_pages;
 	} else {
 		cpu_addr = page_address(page);
 	}
@@ -370,15 +361,10 @@ out_free_remap_pages:
 	if (remap)
 		dma_common_free_remap(cpu_addr, size);
 
-out_encrypt_pages:
-	if (mark_mem_decrypt &&
-	    dma_set_encrypted(dev, page_address(page), size))
-		goto out_leak_pages;
-
+out_free_pages:
 	if (!swiotlb_free(dev, page, size))
-		__dma_direct_free_pages(dev, page, size, 0);
-	return NULL;
-out_leak_pages:
+		__dma_direct_free_pages(dev, page, size, attrs);
+
 	return NULL;
 }
 
@@ -386,7 +372,6 @@ void dma_direct_free(struct device *dev, size_t size,
 		void *cpu_addr, dma_addr_t dma_addr, unsigned long attrs)
 {
 	phys_addr_t phys;
-	bool mark_mem_encrypted = false;
 	struct io_tlb_pool *swiotlb_pool;
 	unsigned int page_order = get_order(size);
 
@@ -396,9 +381,6 @@ void dma_direct_free(struct device *dev, size_t size,
 	 */
 	if (force_dma_unencrypted(dev))
 		attrs |= __DMA_ATTR_ALLOC_CC_SHARED;
-
-	if (attrs & __DMA_ATTR_ALLOC_CC_SHARED)
-		mark_mem_encrypted = true;
 
 	if (dma_direct_use_no_mapping(dev, attrs)) {
 		/* cpu_addr is a struct page cookie, not a kernel address */
@@ -427,10 +409,6 @@ void dma_direct_free(struct device *dev, size_t size,
 
 	phys = dma_to_phys(dev, dma_addr);
 	swiotlb_pool = swiotlb_find_pool(dev, phys);
-	if (swiotlb_pool)
-		/* Swiotlb doesn't need a page attribute update on free */
-		mark_mem_encrypted = false;
-
 	if (is_vmalloc_addr(cpu_addr)) {
 		vunmap(cpu_addr);
 	} else {
@@ -438,21 +416,11 @@ void dma_direct_free(struct device *dev, size_t size,
 			arch_dma_clear_uncached(cpu_addr, size);
 	}
 
-	if (mark_mem_encrypted) {
-		void *lm_addr;
-
-		lm_addr = phys_to_virt(phys);
-		if (set_memory_encrypted((unsigned long)lm_addr, PFN_UP(size))) {
-			pr_warn_ratelimited("leaking DMA memory that can't be re-encrypted\n");
-			return;
-		}
-	}
-
 	if (swiotlb_pool)
 		swiotlb_free_from_pool(dev, phys, swiotlb_pool);
 	else
 		__dma_direct_free_pages(dev, dma_direct_to_page(dev, dma_addr),
-					size, 0);
+					size, attrs);
 }
 
 struct page *dma_direct_alloc_pages(struct device *dev, size_t size,
@@ -482,38 +450,34 @@ struct page *dma_direct_alloc_pages(struct device *dev, size_t size,
 		goto setup_page;
 	}
 
-	page = __dma_direct_alloc_pages(dev, size, gfp, false);
+	page = __dma_direct_alloc_pages(dev, size, gfp, false, attrs);
 	if (!page)
 		return NULL;
 
 	cpu_addr = page_address(page);
 setup_page:
-	if (mark_mem_decrypt) {
-		if (dma_set_decrypted(dev, cpu_addr, size))
-			goto out_leak_pages;
-	} else {
+	if (!mark_mem_decrypt)
 		memset(cpu_addr, 0, size);
-	}
 
 	*dma_handle = phys_to_dma_direct(dev, page_to_phys(page),
 					 attrs & __DMA_ATTR_ALLOC_CC_SHARED);
 	return page;
-out_leak_pages:
-	return NULL;
 }
 
 void dma_direct_free_pages(struct device *dev, size_t size,
 		struct page *page, dma_addr_t dma_addr,
 		enum dma_data_direction dir)
 {
+	unsigned long attrs = 0;
 	phys_addr_t phys;
-	void *vaddr = page_address(page);
 	struct io_tlb_pool *swiotlb_pool;
+
 	/*
 	 * if the device had requested for an unencrypted buffer,
 	 * convert it to encrypted on free
 	 */
-	bool mark_mem_encrypted = force_dma_unencrypted(dev);
+	if (force_dma_unencrypted(dev))
+		attrs |= __DMA_ATTR_ALLOC_CC_SHARED;
 
 	/* If page is not from an atomic pool, dma_free_from_pool_page() fails */
 	if (IS_ENABLED(CONFIG_DMA_COHERENT_POOL) &&
@@ -523,15 +487,9 @@ void dma_direct_free_pages(struct device *dev, size_t size,
 	phys = page_to_phys(page);
 	swiotlb_pool = swiotlb_find_pool(dev, phys);
 	if (swiotlb_pool)
-		mark_mem_encrypted = false;
-
-	if (mark_mem_encrypted && dma_set_encrypted(dev, vaddr, size))
-		return;
-
-	if (swiotlb_pool)
 		swiotlb_free_from_pool(dev, phys, swiotlb_pool);
 	else
-		__dma_direct_free_pages(dev, page, size, 0);
+		__dma_direct_free_pages(dev, page, size, attrs);
 }
 
 #if defined(CONFIG_ARCH_HAS_SYNC_DMA_FOR_DEVICE) || \
