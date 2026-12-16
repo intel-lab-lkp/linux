@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/clock/mediatek,mt6983-clock.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6983 multimedia subsystem clock controllers
+
+maintainers:
+  - Venkat Yadlapati <venkat.yadlapati@yahoo.com>
+
+description:
+  The camera, video decoder and video encoder subsystems of the MT6983 each
+  have a clock controller gating their engines, local SMI arbiters and
+  asynchronous bridges. The controllers are only accessible while the power
+  domain of their subsystem is on.
+
+properties:
+  compatible:
+    enum:
+      - mediatek,mt6983-camsys
+      - mediatek,mt6983-vdecsys
+      - mediatek,mt6983-vdecsys-soc
+      - mediatek,mt6983-vencsys
+      - mediatek,mt6983-vencsys-c1
+
+  reg:
+    maxItems: 1
+
+  power-domains:
+    maxItems: 1
+
+  '#clock-cells':
+    const: 1
+
+required:
+  - compatible
+  - reg
+  - power-domains
+  - '#clock-cells'
+
+additionalProperties: false
+
+examples:
+  - |
+    clock-controller@17000000 {
+        compatible = "mediatek,mt6983-vencsys";
+        reg = <0x17000000 0x1000>;
+        power-domains = <&spm 16>;
+        #clock-cells = <1>;
+    };
