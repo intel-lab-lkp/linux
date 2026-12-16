@@ -186,10 +186,6 @@ static int i3c_hci_bus_init(struct i3c_master_controller *m)
 	if (ret)
 		return ret;
 
-	/* Set RESP_BUF_THLD to 0(n) to get 1(n+1) response */
-	if (hci->quirks & HCI_QUIRK_RESP_BUF_THLD)
-		amd_set_resp_buf_thld(hci);
-
 	scoped_guard(spinlock_irqsave, &hci->lock)
 		hci->irq_inactive = false;
 
@@ -1199,15 +1195,13 @@ static const struct i3c_hci_drvdata i3c_hci_default_drvdata = {
 };
 
 static const struct i3c_hci_drvdata mchp_sama7d65_drvdata = {
-	.quirks = HCI_QUIRK_PIO_MODE | HCI_QUIRK_MCHP_OD_PP_TIMING |
-		  HCI_QUIRK_RESP_BUF_THLD,
-	.resp_buf_thld = 1,
+	.quirks = HCI_QUIRK_PIO_MODE | HCI_QUIRK_MCHP_OD_PP_TIMING,
+	.resp_buf_thld = 0,
 };
 
 static const struct i3c_hci_drvdata amd_i3c_drvdata = {
-	.quirks = HCI_QUIRK_PIO_MODE | HCI_QUIRK_OD_PP_TIMING |
-		  HCI_QUIRK_RESP_BUF_THLD,
-	.resp_buf_thld = 1,
+	.quirks = HCI_QUIRK_PIO_MODE | HCI_QUIRK_OD_PP_TIMING,
+	.resp_buf_thld = 0,
 };
 
 static const struct i3c_hci_drvdata intel_lpss_drvdata = {
