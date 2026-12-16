@@ -35,6 +35,7 @@
 #include <linux/slab.h>
 #include <linux/export.h>
 #include <net/ipv6.h>
+#include <net/route.h>
 #include <net/inet6_hashtables.h>
 #include <net/addrconf.h>
 
@@ -162,6 +163,43 @@ static void __rds_conn_path_init(struct rds_connection *conn,
 }
 
 /*
+ * Check whether addr is a local address without going through the
+ * transports: this runs from the rdma_cm handler path, where asking a
+ * transport's ->laddr_check() would take the probe id's own
+ * handler_mutex, a different instance of the lock class that is
+ * already held, or take rds_trans_sem under it.
+ */
+static bool rds_conn_addr_is_local(struct net *net,
+				   const struct in6_addr *addr, int dev_if)
+{
+	bool ret = false;
+
+	if (ipv6_addr_v4mapped(addr)) {
+		if (ipv4_is_loopback(addr->s6_addr32[3]))
+			return true;
+		return inet_addr_type(net, addr->s6_addr32[3]) == RTN_LOCAL;
+	}
+
+	if (ipv6_addr_loopback(addr))
+		return true;
+
+#if IS_ENABLED(CONFIG_IPV6)
+	if (ipv6_mod_enabled()) {
+		struct net_device *dev = NULL;
+
+		rcu_read_lock();
+		if (dev_if)
+			dev = dev_get_by_index_rcu(net, dev_if);
+		if (!dev_if || dev)
+			ret = ipv6_chk_addr(net, addr, dev, 0);
+		rcu_read_unlock();
+	}
+#endif
+
+	return ret;
+}
+
+/*
  * There is only every one 'conn' for a given pair of addresses in the
  * system at a time.  They contain messages to be retransmitted and so
  * span the lifetime of the actual underlying transport connections.
@@ -179,7 +217,6 @@ static struct rds_connection *__rds_conn_create(struct net *net,
 {
 	struct rds_connection *conn, *parent = NULL;
 	struct hlist_head *head = rds_conn_bucket(laddr, faddr);
-	struct rds_transport *loop_trans;
 	struct rds_conn_path *free_cp = NULL;
 	unsigned long flags;
 	int ret, i;
@@ -245,13 +282,11 @@ static struct rds_connection *__rds_conn_create(struct net *net,
 	}
 
 	/*
-	 * This is where a connection becomes loopback.  If *any* RDS sockets
-	 * can bind to the destination address then we'd rather the messages
-	 * flow through loopback rather than either transport.
+	 * This is where a connection becomes loopback.  If the destination
+	 * address is local then we'd rather the messages flow through
+	 * loopback rather than either transport.
 	 */
-	loop_trans = rds_trans_get_preferred(net, faddr, conn->c_dev_if);
-	if (loop_trans) {
-		rds_trans_put(loop_trans);
+	if (rds_conn_addr_is_local(net, faddr, conn->c_dev_if)) {
 		conn->c_loopback = 1;
 		if (trans->t_prefer_loopback) {
 			if (likely(is_outgoing)) {
