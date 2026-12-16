@@ -786,9 +786,9 @@ void btrfs_discard_resume(struct btrfs_fs_info *fs_info)
 		return;
 	}
 
-	btrfs_discard_punt_unused_bgs_list(fs_info);
-
 	set_bit(BTRFS_FS_DISCARD_RUNNING, &fs_info->flags);
+
+	btrfs_discard_punt_unused_bgs_list(fs_info);
 }
 
 void btrfs_discard_stop(struct btrfs_fs_info *fs_info)
