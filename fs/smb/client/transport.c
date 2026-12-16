@@ -1084,8 +1084,14 @@ compound_send_recv(const unsigned int xid, struct cifs_ses *ses,
 			send_cancel(ses, server, &rqst[i], mid[i], xid);
 			spin_lock(&mid[i]->mid_lock);
 			mid[i]->wait_cancelled = true;
-			if (mid[i]->mid_state == MID_REQUEST_SUBMITTED ||
-			    mid[i]->mid_state == MID_RESPONSE_RECEIVED) {
+			/*
+			 * Only if the callback didn't run yet: whoever runs
+			 * it, the demultiplex thread, the reconnect, the exit
+			 * or the decrypt offload, clears ->callback under
+			 * mid_lock first, while only the callback itself
+			 * moves the state to MID_RESPONSE_READY.
+			 */
+			if (mid[i]->callback) {
 				mid[i]->callback = cifs_cancelled_callback;
 				cancelled_mid[i] = true;
 				credits[i].value = 0;
