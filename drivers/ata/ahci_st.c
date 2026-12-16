@@ -191,15 +191,25 @@ static int st_ahci_suspend(struct device *dev)
 {
 	struct ata_host *host = dev_get_drvdata(dev);
 	struct ahci_host_priv *hpriv = host->private_data;
-	int err;
+	struct st_ahci_drv_data *drv_data = hpriv->plat_data;
+	int err, ret;
 
 	err = ahci_platform_suspend_host(dev);
 	if (err)
 		return err;
 
 	err = st_ahci_assert_pwrdwn(hpriv, dev);
-	if (err)
+	if (err) {
+		ret = reset_control_deassert(drv_data->pwr);
+		if (ret) {
+			dev_err(dev, "unable to bring out of pwrdwn\n");
+			return err;
+		}
+
+		st_ahci_configure_oob(hpriv->mmio);
+		ahci_platform_resume_host(dev);
 		return err;
+	}
 
 	ahci_platform_disable_resources(hpriv);
 
