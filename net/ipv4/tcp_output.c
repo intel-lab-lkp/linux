@@ -1824,6 +1824,8 @@ static int tcp_set_skb_tso_segs(struct sk_buff *skb, unsigned int mss_now)
 	}
 	TCP_SKB_CB(skb)->tcp_gso_size = mss_now;
 	tso_segs = DIV_ROUND_UP(skb->len, mss_now);
+	/* TCP_SKB_CB(skb)->tcp_gso_segs is 16 bits. */
+	DEBUG_NET_WARN_ON_ONCE(tso_segs > U16_MAX);
 	tcp_skb_pcount_set(skb, tso_segs);
 	return tso_segs;
 }
@@ -3084,7 +3086,15 @@ static bool tcp_write_xmit(struct sock *sk, unsigned int mss_now, int nonagle,
 				break;
 		}
 		cwnd_quota = min(cwnd_quota, max_segs);
-		missing_bytes = cwnd_quota * mss_now - skb->len;
+		limit = cwnd_quota * mss_now;
+		/* tcp_min_tso_segs or ca_ops->tso_segs() can ask for more
+		 * than sk_gso_max_size bytes. Do not build such skbs:
+		 * GSO_MAX_SIZE is 65535 * TCP_MIN_GSO_SIZE, so that
+		 * tcp_gso_segs (16 bits) can not overflow if MSS shrinks.
+		 */
+		if (cwnd_quota > 1)
+			limit = min(limit, sk->sk_gso_max_size);
+		missing_bytes = limit - skb->len;
 		if (missing_bytes > 0)
 			tcp_grow_skb(sk, skb, missing_bytes);
 
