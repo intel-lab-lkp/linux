@@ -1687,6 +1687,7 @@ static void nfsd4_cb_done(struct rpc_task *task, void *calldata)
 	struct nfs4_client *clp = cb->cb_clp;
 
 	trace_nfsd_cb_rpc_done(clp);
+	clear_bit(NFSD4_CALLBACK_NO_TASK, &cb->cb_flags);
 
 	if (!clp->cl_minorversion) {
 		/*
@@ -1735,6 +1736,9 @@ static void nfsd4_cb_release(void *calldata)
 
 	trace_nfsd_cb_rpc_release(cb->cb_clp);
 
+	/* No task was created, so ->prepare has run but nothing was sent */
+	if (test_and_clear_bit(NFSD4_CALLBACK_NO_TASK, &cb->cb_flags))
+		set_bit(NFSD4_CALLBACK_REQUEUE, &cb->cb_flags);
 	if (test_bit(NFSD4_CALLBACK_REQUEUE, &cb->cb_flags))
 		nfsd4_queue_cb(cb);
 	else
@@ -1859,7 +1863,7 @@ nfsd4_run_cb_work(struct work_struct *work)
 		container_of(work, struct nfsd4_callback, cb_work);
 	struct nfs4_client *clp = cb->cb_clp;
 	struct rpc_clnt *clnt;
-	int flags, ret;
+	int flags;
 
 	trace_nfsd_cb_start(clp);
 
@@ -1895,12 +1899,31 @@ nfsd4_run_cb_work(struct work_struct *work)
 
 	cb->cb_msg.rpc_cred = clp->cl_cb_cred;
 	flags = clp->cl_minorversion ? RPC_TASK_NOCONNECT : RPC_TASK_SOFTCONN;
-	ret = rpc_call_async(clnt, &cb->cb_msg, RPC_TASK_SOFT | flags,
-			     cb->cb_ops ? &nfsd4_cb_ops : &nfsd4_cb_probe_ops, cb);
-	if (ret != 0) {
-		set_bit(NFSD4_CALLBACK_REQUEUE, &cb->cb_flags);
-		nfsd4_queue_cb(cb);
+	/*
+	 * rpc_call_async() fails only when it can't allocate an rpc_task,
+	 * and it calls ->rpc_release before it returns.
+	 *
+	 * The probe's ->rpc_release only ends its inflight count, so send
+	 * the probe again under a new one. More than one probe can be in
+	 * flight on cl_cb_null, so it can't use NO_TASK: an older probe's
+	 * release could take a newer probe's flag.
+	 */
+	if (!cb->cb_ops) {
+		if (rpc_call_async(clnt, &cb->cb_msg, RPC_TASK_SOFT | flags,
+				   &nfsd4_cb_probe_ops, cb))
+			nfsd4_run_cb(cb);
+		return;
 	}
+	/*
+	 * Every task that is created runs ->rpc_call_done before
+	 * ->rpc_release, and that clears NO_TASK. A release that still
+	 * sees NO_TASK requeues the callback, so there's nothing left to
+	 * do here when the call fails. RUNNING keeps a callback with ops
+	 * to one instance at a time, so its flag is its own.
+	 */
+	set_bit(NFSD4_CALLBACK_NO_TASK, &cb->cb_flags);
+	rpc_call_async(clnt, &cb->cb_msg, RPC_TASK_SOFT | flags,
+		       &nfsd4_cb_ops, cb);
 }
 
 void nfsd4_init_cb(struct nfsd4_callback *cb, struct nfs4_client *clp,
