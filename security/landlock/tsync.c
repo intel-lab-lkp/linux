@@ -10,6 +10,7 @@
 #include <linux/completion.h>
 #include <linux/cred.h>
 #include <linux/errno.h>
+#include <linux/hash.h>
 #include <linux/overflow.h>
 #include <linux/rcupdate.h>
 #include <linux/sched.h>
@@ -190,7 +191,66 @@ struct tsync_works {
 	struct tsync_work **works;
 	size_t size;
 	size_t capacity;
+
+	/*
+	 * Optional index of the tasks in works[], used once the linear search
+	 * of tsync_works_contains_task() gets expensive.  This is an
+	 * open-addressed hash table with linear probing, where NULL marks a
+	 * free slot.  The number of slots is a power of two, and at least
+	 * twice the number of entries, so that there is always a free slot.
+	 */
+	const struct task_struct **index;
+	size_t index_slots;
 };
+
+/*
+ * The tasks of this many threads or less are looked up with the linear
+ * search, which is cheap and needs no allocation.
+ */
+#define TSYNC_INDEX_MIN	64
+
+/*
+ * tsync_works_index_add - adds @task to an index with @slots slots
+ *
+ * There must be a free slot.
+ */
+static void tsync_works_index_add(const struct task_struct **index,
+				  size_t slots,
+				  const struct task_struct *task)
+{
+	size_t i = hash_long((unsigned long)task, ilog2(slots)) & (slots - 1);
+
+	while (index[i])
+		i = (i + 1) & (slots - 1);
+	index[i] = task;
+}
+
+/*
+ * tsync_works_index_grow - builds the index of s with room for @n entries
+ *
+ * Does nothing if the existing index is already large enough.
+ *
+ * Return: 0 on success, -ENOMEM on allocation errors.
+ */
+static int tsync_works_index_grow(struct tsync_works *s, size_t n, gfp_t flags)
+{
+	const struct task_struct **index;
+	size_t i, slots = TSYNC_INDEX_MIN;
+
+	if (n < TSYNC_INDEX_MIN || s->index_slots >= 2 * n)
+		return 0;
+	while (slots < 2 * n)
+		slots *= 2;
+	index = kvcalloc(slots, sizeof(*index), flags);
+	if (!index)
+		return -ENOMEM;
+	for (i = 0; i < s->size; i++)
+		tsync_works_index_add(index, slots, s->works[i]->task);
+	kvfree(s->index);
+	s->index = index;
+	s->index_slots = slots;
+	return 0;
+}
 
 /*
  * tsync_works_provide - provides a preallocated tsync_work for the given task
@@ -298,7 +358,7 @@ static int tsync_works_grow_by(struct tsync_works *s, size_t n, gfp_t flags)
 		s->works[i] = work;
 	}
 	s->capacity = new_capacity;
-	return 0;
+	return tsync_works_index_grow(s, new_capacity, flags);
 }
 
 /*
@@ -307,7 +367,18 @@ static int tsync_works_grow_by(struct tsync_works *s, size_t n, gfp_t flags)
 static bool tsync_works_contains_task(const struct tsync_works *s,
 				      const struct task_struct *task)
 {
+	const struct task_struct **index = s->index;
 	size_t i;
+
+	if (index) {
+		size_t slots = s->index_slots;
+
+		for (i = hash_long((unsigned long)task, ilog2(slots)) & (slots - 1);
+		     index[i]; i = (i + 1) & (slots - 1))
+			if (index[i] == task)
+				return true;
+		return false;
+	}
 
 	for (i = 0; i < s->size; i++)
 		if (s->works[i]->task == task)
@@ -336,9 +407,12 @@ static void tsync_works_release(struct tsync_works *s)
 		kfree(s->works[i]);
 
 	kfree(s->works);
+	kvfree(s->index);
 	s->works = NULL;
+	s->index = NULL;
 	s->size = 0;
 	s->capacity = 0;
+	s->index_slots = 0;
 }
 
 /*
@@ -442,6 +516,10 @@ static bool schedule_task_work(struct tsync_works *works,
 
 			atomic_dec(&shared_ctx->num_preparing);
 			atomic_dec(&shared_ctx->num_unfinished);
+		} else if (works->index) {
+			/* Only queued entries are indexed, so trim() has nothing to undo. */
+			tsync_works_index_add(works->index, works->index_slots,
+					      ctx->task);
 		}
 	}
 
