@@ -11084,6 +11084,12 @@ static void i40e_rebuild(struct i40e_pf *pf, bool reinit, bool lock_acquired)
 	i40e_add_filter_to_drop_tx_flow_control_frames(&pf->hw,
 						       pf->main_vsi_seid);
 
+	/* i40e_add_vsi() only marked the MAC filters of the rebuilt VSIs as
+	 * new. Program them before restarting the VSIs instead of leaving it
+	 * to the service task, as the HW drops frames for a VSI without them.
+	 */
+	i40e_sync_filters_subtask(pf);
+
 	/* restart the VSIs that were rebuilt and running before the reset */
 	i40e_pf_unquiesce_all_vsi(pf);
 
