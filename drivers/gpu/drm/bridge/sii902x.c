@@ -368,33 +368,9 @@ static void sii902x_bridge_atomic_disable(struct drm_bridge *bridge,
 	mutex_unlock(&sii902x->mutex);
 }
 
-static void sii902x_bridge_atomic_enable(struct drm_bridge *bridge,
-					 struct drm_atomic_commit *state)
+static void sii902x_set_video_mode(struct sii902x *sii902x,
+				   const struct drm_display_mode *adj)
 {
-	struct sii902x *sii902x = bridge_to_sii902x(bridge);
-	struct drm_connector *connector;
-	u8 output_mode = SII902X_SYS_CTRL_OUTPUT_DVI;
-
-	connector = drm_atomic_get_new_connector_for_encoder(state, bridge->encoder);
-	if (connector && connector->display_info.is_hdmi)
-		output_mode = SII902X_SYS_CTRL_OUTPUT_HDMI;
-
-	mutex_lock(&sii902x->mutex);
-
-	regmap_update_bits(sii902x->regmap, SII902X_SYS_CTRL_DATA,
-			   SII902X_SYS_CTRL_OUTPUT_MODE, output_mode);
-	sii902x_set_power_state(sii902x, 0);
-	regmap_update_bits(sii902x->regmap, SII902X_SYS_CTRL_DATA,
-			   SII902X_SYS_CTRL_PWR_DWN, 0);
-
-	mutex_unlock(&sii902x->mutex);
-}
-
-static void sii902x_bridge_mode_set(struct drm_bridge *bridge,
-				    const struct drm_display_mode *mode,
-				    const struct drm_display_mode *adj)
-{
-	struct sii902x *sii902x = bridge_to_sii902x(bridge);
 	struct regmap *regmap = sii902x->regmap;
 	u8 buf[HDMI_INFOFRAME_SIZE(AVI)];
 	struct hdmi_avi_infoframe frame;
@@ -439,6 +415,43 @@ static void sii902x_bridge_mode_set(struct drm_bridge *bridge,
 			  HDMI_AVI_INFOFRAME_SIZE + 1);
 
 out:
+	mutex_unlock(&sii902x->mutex);
+}
+
+static void sii902x_bridge_atomic_enable(struct drm_bridge *bridge,
+					 struct drm_atomic_commit *state)
+{
+	struct sii902x *sii902x = bridge_to_sii902x(bridge);
+	const struct drm_connector_state *conn_state;
+	const struct drm_crtc_state *crtc_state;
+	struct drm_connector *connector;
+	u8 output_mode = SII902X_SYS_CTRL_OUTPUT_DVI;
+
+	connector = drm_atomic_get_new_connector_for_encoder(state, bridge->encoder);
+	if (WARN_ON(!connector))
+		return;
+
+	conn_state = drm_atomic_get_new_connector_state(state, connector);
+	if (WARN_ON(!conn_state || !conn_state->crtc))
+		return;
+
+	crtc_state = drm_atomic_get_new_crtc_state(state, conn_state->crtc);
+	if (WARN_ON(!crtc_state))
+		return;
+
+	if (connector->display_info.is_hdmi)
+		output_mode = SII902X_SYS_CTRL_OUTPUT_HDMI;
+
+	sii902x_set_video_mode(sii902x, &crtc_state->adjusted_mode);
+
+	mutex_lock(&sii902x->mutex);
+
+	regmap_update_bits(sii902x->regmap, SII902X_SYS_CTRL_DATA,
+			   SII902X_SYS_CTRL_OUTPUT_MODE, output_mode);
+	sii902x_set_power_state(sii902x, 0);
+	regmap_update_bits(sii902x->regmap, SII902X_SYS_CTRL_DATA,
+			   SII902X_SYS_CTRL_PWR_DWN, 0);
+
 	mutex_unlock(&sii902x->mutex);
 }
 
@@ -572,7 +585,6 @@ sii902x_bridge_mode_valid(struct drm_bridge *bridge,
 
 static const struct drm_bridge_funcs sii902x_bridge_funcs = {
 	.attach = sii902x_bridge_attach,
-	.mode_set = sii902x_bridge_mode_set,
 	.atomic_disable = sii902x_bridge_atomic_disable,
 	.atomic_enable = sii902x_bridge_atomic_enable,
 	.detect = sii902x_bridge_detect,
