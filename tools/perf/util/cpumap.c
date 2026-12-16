@@ -639,8 +639,10 @@ struct perf_cpu cpu__max_present_cpu(void)
 int cpu__get_node(struct perf_cpu cpu)
 {
 	if (unlikely(cpunode_map == NULL)) {
-		pr_debug("cpu_map not initialized\n");
-		return -1;
+		if (cpu__setup_cpunode_map()) {
+			pr_debug("cpu_map not initialized\n");
+			return -1;
+		}
 	}
 
 	/* cpunode_map allocated for max_cpu_num entries; input may be untrusted */
@@ -669,6 +671,16 @@ static int init_cpunode_map(void)
 	return 0;
 }
 
+/**
+ * cpu__setup_cpunode_map() - Populate the global CPU-to-NUMA-node lookup table.
+ *
+ * Reads /sys/devices/system/node/node* entries to map each CPU ID to its NUMA
+ * node. Safe to call multiple times; subsequent calls return immediately once
+ * the table has been initialized.
+ *
+ * Return: %0 on success (including when sysfs or NUMA node info is absent),
+ *         or %-1 on allocation or path-formatting failure.
+ */
 int cpu__setup_cpunode_map(void)
 {
 	struct dirent *dent1, *dent2;
@@ -679,19 +691,24 @@ int cpu__setup_cpunode_map(void)
 	const char *mnt;
 	int n;
 
+	if (cpunode_map)
+		return 0;
+
+	mnt = sysfs__mountpoint();
+	if (mnt) {
+		n = snprintf(path, PATH_MAX, "%s/devices/system/node", mnt);
+		if (n >= PATH_MAX) {
+			pr_err("sysfs path crossed PATH_MAX(%d) size\n", PATH_MAX);
+			return -1;
+		}
+	}
+
 	/* initialize globals */
 	if (init_cpunode_map())
 		return -1;
 
-	mnt = sysfs__mountpoint();
 	if (!mnt)
 		return 0;
-
-	n = snprintf(path, PATH_MAX, "%s/devices/system/node", mnt);
-	if (n >= PATH_MAX) {
-		pr_err("sysfs path crossed PATH_MAX(%d) size\n", PATH_MAX);
-		return -1;
-	}
 
 	dir1 = opendir(path);
 	if (!dir1)
