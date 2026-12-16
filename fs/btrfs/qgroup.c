@@ -3902,6 +3902,8 @@ static void btrfs_qgroup_rescan_worker(struct btrfs_work *work)
 	int ret = 0;
 	bool cancelled = false;
 	bool stopped = false;
+	bool frozen = false;
+	bool sb_write_locked = false;
 	bool did_leaf_rescans = false;
 
 	if (btrfs_qgroup_mode(fs_info) == BTRFS_QGROUP_MODE_SIMPLE)
@@ -3920,8 +3922,24 @@ static void btrfs_qgroup_rescan_worker(struct btrfs_work *work)
 	path->skip_locking = true;
 
 	while (!ret && !(stopped = rescan_should_stop(fs_info))) {
+		/*
+		 * Acquire SB_FREEZE_WRITE in a non-blocking way before starting
+		 * a transaction (and any ENOSPC space flushing inside it).
+		 * If the filesystem is freezing or frozen, pause the rescan
+		 * instead of blocking in sb_start_intwrite() (done by
+		 * btrfs_start/join_transaction()) on a WQ_FREEZABLE workqueue.
+		 * Holding SB_FREEZE_WRITE prevents freeze_super() from
+		 * advancing to SB_FREEZE_FS for the duration of this leaf.
+		 */
+		if (!sb_start_write_trylock(fs_info->sb)) {
+			stopped = true;
+			frozen = true;
+			break;
+		}
+
 		trans = btrfs_start_transaction(fs_info->fs_root, 0);
 		if (IS_ERR(trans)) {
+			sb_end_write(fs_info->sb);
 			ret = PTR_ERR(trans);
 			break;
 		}
@@ -3938,6 +3956,7 @@ static void btrfs_qgroup_rescan_worker(struct btrfs_work *work)
 		} else {
 			btrfs_end_transaction(trans);
 		}
+		sb_end_write(fs_info->sb);
 	}
 
 out:
@@ -3956,15 +3975,26 @@ out:
 	 * race with a concurrent quota disable, which has already set
 	 * fs_info->quota_root to NULL and cleared BTRFS_FS_QUOTA_ENABLED at
 	 * btrfs_quota_disable().
+	 *
+	 * If the filesystem is freezing or frozen, skip starting a new
+	 * transaction and leave BTRFS_QGROUP_STATUS_BIT_RESCAN set so the
+	 * rescan resumes (and persists its final status) after thaw.
 	 */
-	if (did_leaf_rescans) {
-		trans = btrfs_start_transaction(fs_info->quota_root, 1);
-		if (IS_ERR(trans)) {
-			ret = PTR_ERR(trans);
+	if (did_leaf_rescans && !frozen) {
+		if (sb_start_write_trylock(fs_info->sb)) {
+			sb_write_locked = true;
+			trans = btrfs_start_transaction(fs_info->quota_root, 1);
+			if (IS_ERR(trans)) {
+				ret = PTR_ERR(trans);
+				trans = NULL;
+				btrfs_err(fs_info,
+			  "failed to start transaction for status update: %pe",
+					  ERR_PTR(ret));
+			}
+		} else {
+			stopped = true;
+			frozen = true;
 			trans = NULL;
-			btrfs_err(fs_info,
-				  "fail to start transaction for status update: %pe",
-				  ERR_PTR(ret));
 		}
 	} else {
 		trans = NULL;
@@ -3990,6 +4020,8 @@ out:
 
 	if (trans)
 		btrfs_end_transaction(trans);
+	if (sb_write_locked)
+		sb_end_write(fs_info->sb);
 
 	if (ret < 0) {
 		btrfs_err(fs_info, "qgroup scan failed with %pe", ERR_PTR(ret));
@@ -4163,20 +4195,18 @@ int btrfs_qgroup_wait_for_completion(struct btrfs_fs_info *fs_info,
 	return ret;
 }
 
-/*
- * this is only called from open_ctree where we're still single threaded, thus
- * locking is omitted here.
- */
-void
-btrfs_qgroup_rescan_resume(struct btrfs_fs_info *fs_info)
+void btrfs_qgroup_rescan_resume(struct btrfs_fs_info *fs_info)
 {
-	if (test_bit(BTRFS_QGROUP_STATUS_BIT_RESCAN, &fs_info->qgroup_flags)) {
-		mutex_lock(&fs_info->qgroup_rescan_lock);
+	mutex_lock(&fs_info->qgroup_rescan_lock);
+	if (btrfs_qgroup_full_accounting(fs_info) &&
+	    test_bit(BTRFS_QGROUP_STATUS_BIT_RESCAN, &fs_info->qgroup_flags) &&
+	    !fs_info->qgroup_rescan_running) {
+		reinit_completion(&fs_info->qgroup_rescan_completion);
 		fs_info->qgroup_rescan_running = true;
 		btrfs_queue_work(fs_info->qgroup_rescan_workers,
 				 &fs_info->qgroup_rescan_work);
-		mutex_unlock(&fs_info->qgroup_rescan_lock);
 	}
+	mutex_unlock(&fs_info->qgroup_rescan_lock);
 }
 
 #define rbtree_iterate_from_safe(node, next, start)				\

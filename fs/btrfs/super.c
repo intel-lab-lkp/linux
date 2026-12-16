@@ -2323,6 +2323,12 @@ static int btrfs_freeze(struct super_block *sb)
 
 	set_bit(BTRFS_FS_FROZEN, &fs_info->flags);
 	/*
+	 * Wait for any running qgroup rescan worker to pause. Since VFS has
+	 * already locked and drained SB_FREEZE_WRITE, the worker cannot start
+	 * another leaf scan or transaction and will exit.
+	 */
+	btrfs_qgroup_wait_for_completion(fs_info, false);
+	/*
 	 * We don't need a barrier here, we'll wait for any transaction that
 	 * could be in progress on other threads (and do delayed iputs that
 	 * we want to avoid on a frozen filesystem), or do the commit
@@ -2414,6 +2420,24 @@ static int btrfs_unfreeze(struct super_block *sb)
 	 * safe to continue, without causing further damage.
 	 */
 	return 0;
+}
+
+static int btrfs_thaw_super(struct super_block *sb, enum freeze_holder who,
+			    const void *owner)
+{
+	struct btrfs_fs_info *fs_info = btrfs_sb(sb);
+	int ret;
+
+	/*
+	 * thaw_super() calls btrfs_unfreeze(), which clears BTRFS_FS_FROZEN,
+	 * and unlocks freeze levels from SB_FREEZE_FS down to SB_FREEZE_WRITE.
+	 */
+	ret = thaw_super(sb, who, owner);
+	if (!ret && !test_bit(BTRFS_FS_FROZEN, &fs_info->flags) &&
+	    !sb_rdonly(sb) && !BTRFS_FS_ERROR(fs_info))
+		btrfs_qgroup_rescan_resume(fs_info);
+
+	return ret;
 }
 
 static int btrfs_show_devname(struct seq_file *m, struct dentry *root)
@@ -2544,6 +2568,7 @@ static const struct super_operations btrfs_super_ops = {
 	.free_inode	= btrfs_free_inode,
 	.statfs		= btrfs_statfs,
 	.freeze_fs	= btrfs_freeze,
+	.thaw_super	= btrfs_thaw_super,
 	.unfreeze_fs	= btrfs_unfreeze,
 	.nr_cached_objects = btrfs_nr_cached_objects,
 	.free_cached_objects = btrfs_free_cached_objects,
