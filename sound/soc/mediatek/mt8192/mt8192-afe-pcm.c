@@ -8,6 +8,7 @@
 
 #include <linux/delay.h>
 #include <linux/dma-mapping.h>
+#include <linux/genalloc.h>
 #include <linux/module.h>
 #include <linux/mfd/syscon.h>
 #include <linux/of.h>
@@ -16,6 +17,7 @@
 #include <linux/pm_runtime.h>
 #include <linux/property.h>
 #include <linux/reset.h>
+#include <linux/sizes.h>
 #include <sound/soc.h>
 
 #include "../common/mtk-afe-fe-dai.h"
@@ -1984,6 +1986,9 @@ static bool mt8192_is_volatile_reg(struct device *dev, unsigned int reg)
 	case AFE_APLL1_TUNER_CFG:	/* [20:31] is monitor */
 	case AFE_APLL2_TUNER_CFG:	/* [20:31] is monitor */
 	case AFE_DAC_CON0:
+	case AFE_AGENT_ON:
+	case AFE_AGENT_ON_SET:
+	case AFE_AGENT_ON_CLR:
 	case AFE_IRQ_MCU_CON0:
 	case AFE_IRQ_MCU_EN:
 		return true;
@@ -2161,6 +2166,14 @@ static const dai_register_cb dai_register_cbs[] = {
 	mt8192_dai_memif_register,
 };
 
+static const struct mt8192_afe_data mt6983_afe_data = {
+	.memif_enable_reg = AFE_AGENT_ON,
+	.max_register = AFE_AGENT_ON_CLR,
+	.has_etdm = true,
+	.mtkaif_v4 = true,
+	.own_regmap = true,
+};
+
 static const struct mt8192_afe_data mt8192_afe_data = {
 	.memif_enable_reg = AFE_DAC_CON0,
 	.max_register = AFE_MAX_REGISTER,
@@ -2168,11 +2181,58 @@ static const struct mt8192_afe_data mt8192_afe_data = {
 	.has_infra_dcm = true,
 };
 
+#define MT6983_VUL12_SRAM_BYTES	SZ_32K
+
+static int mt6983_afe_pcm_new(struct snd_soc_component *component,
+			      struct snd_soc_pcm_runtime *rtd)
+{
+	struct mtk_base_afe *afe = snd_soc_component_get_drvdata(component);
+	struct snd_pcm_substream *capture = rtd->pcm->streams[SNDRV_PCM_STREAM_CAPTURE].substream;
+	int ret;
+
+	if (!capture || snd_soc_rtd_to_cpu(rtd, 0)->id != MT8192_MEMIF_VUL12)
+		return mtk_afe_pcm_new(component, rtd);
+
+	/*
+	 * VUL12 needs audio SRAM until DDR capture is available. Use a fixed
+	 * buffer so that it can't be reallocated, and refuse the DDR fallback
+	 * of the SRAM allocator, which the memory interface can't use.
+	 */
+	ret = snd_pcm_set_fixed_buffer(capture, SNDRV_DMA_TYPE_DEV_IRAM, afe->dev,
+				       MT6983_VUL12_SRAM_BYTES);
+	if (ret)
+		return ret;
+
+	if (capture->dma_buffer.dev.type != SNDRV_DMA_TYPE_DEV_IRAM) {
+		dev_err(afe->dev, "No audio SRAM for the VUL12 buffer\n");
+		return -ENOMEM;
+	}
+
+	return 0;
+}
+
+/*
+ * The common hw_params only clears the bytes in use, but mmap() exposes the
+ * whole pages of the SRAM buffer, which other SRAM users may have written.
+ */
+static int mt6983_afe_hw_params(struct snd_soc_component *component,
+				struct snd_pcm_substream *substream,
+				struct snd_pcm_hw_params *params)
+{
+	struct snd_dma_buffer *dmab = snd_pcm_get_dma_buf(substream);
+
+	if (dmab && dmab->dev.type == SNDRV_DMA_TYPE_DEV_IRAM)
+		memset_io((void __force __iomem *)dmab->area, 0, dmab->bytes);
+
+	return 0;
+}
+
 static int mt8192_afe_pcm_dev_probe(struct platform_device *pdev)
 {
 	struct mtk_base_afe *afe;
 	struct mt8192_afe_private *afe_priv;
 	struct mtk_base_memif_data *memifs;
+	const struct snd_soc_component_driver *platform = &mtk_afe_pcm_platform;
 	struct regmap_config regmap_config;
 	struct device *dev = &pdev->dev;
 	struct reset_control *rstc;
@@ -2196,6 +2256,11 @@ static int mt8192_afe_pcm_dev_probe(struct platform_device *pdev)
 		return -EINVAL;
 
 	afe->dev = dev;
+
+	/* Check the SRAM pool before any hardware set up, as it may defer */
+	if (afe_priv->data->has_etdm && of_property_present(dev->of_node, "iram") &&
+	    !of_gen_pool_get(dev->of_node, "iram", 0))
+		return -EPROBE_DEFER;
 
 	ret = devm_of_reserved_mem_device_init(dev);
 	if (ret) {
@@ -2362,9 +2427,20 @@ static int mt8192_afe_pcm_dev_probe(struct platform_device *pdev)
 	afe->runtime_resume = mt8192_afe_runtime_resume;
 	afe->runtime_suspend = mt8192_afe_runtime_suspend;
 
+	if (afe_priv->data->has_etdm && of_property_present(dev->of_node, "iram")) {
+		struct snd_soc_component_driver *iram_platform;
+
+		iram_platform = devm_kmemdup(dev, platform, sizeof(*platform), GFP_KERNEL);
+		if (!iram_platform)
+			return -ENOMEM;
+		iram_platform->pcm_new = mt6983_afe_pcm_new;
+		iram_platform->hw_params = mt6983_afe_hw_params;
+		platform = iram_platform;
+	}
+
 	/* register platform */
 	ret = devm_snd_soc_register_component(dev,
-					      &mtk_afe_pcm_platform,
+					      platform,
 					      afe->dai_drivers,
 					      afe->num_dai_drivers);
 	if (ret)
@@ -2386,6 +2462,7 @@ static void mt8192_afe_pcm_dev_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id mt8192_afe_pcm_dt_match[] = {
+	{ .compatible = "mediatek,mt6983-audio", .data = &mt6983_afe_data },
 	{ .compatible = "mediatek,mt8192-audio", .data = &mt8192_afe_data },
 	{},
 };
