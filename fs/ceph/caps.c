@@ -2376,6 +2376,25 @@ bool __ceph_should_report_size(struct ceph_inode_info *ci)
 }
 
 /*
+ * Does the mds still think we want to read or write a file that is no
+ * longer open here?  It counts every client wanting Fr or a write cap as
+ * a user of the file, so it keeps the filelock in MIX and no other
+ * client gets Fb or Fc back.  This only looks at bits the mds was told
+ * about, so reopening an inode whose caps are still issued sends no
+ * update.
+ *
+ * Not while we hold Fc, though: before another client can get Fw, the
+ * mds has to revoke Fc from us, and our response tells it what we want.
+ * So reading many files does not cost a cap message per file.
+ */
+static bool mds_wants_unused_file_caps(int issued, int mds_wanted, int want)
+{
+	if (issued & CEPH_CAP_FILE_CACHE)
+		return false;
+	return mds_wanted & ~want & (CEPH_CAP_ANY_WR | CEPH_CAP_FILE_RD);
+}
+
+/*
  * Swiss army knife function to examine currently used and wanted
  * versus held caps.  Release, flush, ack revoked caps to mds as
  * appropriate.
@@ -2630,6 +2649,15 @@ retry:
 			if (!__cap_is_valid(ci, cap))
 				goto ack;
 		}
+
+		/*
+		 * The caps we hold may all be ones we retain, but the mds
+		 * may still think we read or write the file.  Tell it.
+		 */
+		if (!S_ISDIR(inode->i_mode) &&
+		    mds_wants_unused_file_caps(cap->issued, cap->mds_wanted,
+					       want))
+			goto ack;
 
 		/* things we might delay */
 		if ((cap->issued & ~retain) == 0)
