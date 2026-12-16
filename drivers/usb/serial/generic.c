@@ -19,6 +19,7 @@
 #include <linux/usb/serial.h>
 #include <linux/kfifo.h>
 #include <linux/serial.h>
+#include <linux/wait_bit.h>
 
 #ifdef CONFIG_USB_SERIAL_GENERIC
 
@@ -164,9 +165,8 @@ retry:
 	spin_lock_irqsave(&port->lock, flags);
 	if (!port->write_urbs_free || !kfifo_len(&port->write_fifo) ||
 	    (type->write_ready && !type->write_ready(port))) {
-		clear_bit_unlock(USB_SERIAL_WRITE_BUSY, &port->flags);
-		spin_unlock_irqrestore(&port->lock, flags);
-		return 0;
+		result = 0;
+		goto out_unlock;
 	}
 	i = (int)find_first_bit(&port->write_urbs_free,
 						ARRAY_SIZE(port->write_urbs));
@@ -193,13 +193,19 @@ retry:
 		if (type->write_rollback)
 			type->write_rollback(port, count);
 
-		spin_unlock_irqrestore(&port->lock, flags);
-
-		clear_bit_unlock(USB_SERIAL_WRITE_BUSY, &port->flags);
-		return result;
+		goto out_unlock;
 	}
 
 	goto retry;	/* try sending off another urb */
+
+out_unlock:
+	if (type->flush_buffer)
+		clear_and_wake_up_bit(USB_SERIAL_WRITE_BUSY, &port->flags);
+	else
+		clear_bit_unlock(USB_SERIAL_WRITE_BUSY, &port->flags);
+	spin_unlock_irqrestore(&port->lock, flags);
+
+	return result;
 }
 EXPORT_SYMBOL_GPL(usb_serial_generic_write_start);
 

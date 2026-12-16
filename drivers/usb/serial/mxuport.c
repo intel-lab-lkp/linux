@@ -34,6 +34,7 @@
 #include <linux/usb.h>
 #include <linux/usb/serial.h>
 #include <linux/unaligned.h>
+#include <linux/wait_bit.h>
 
 /* Definitions for the vendor ID and device ID */
 #define MX_USBSERIAL_VID	0x110A
@@ -148,6 +149,9 @@ static const u16 mxuport_mux50u_fw_ver_offsets[] = {
 
 #define RQ_VENDOR_GET_MSR		0x86 /* Get modem status register */
 
+/* Definitions for purge request */
+#define MX_PURGE_TX			0x04
+
 /* Definitions for UPort event type */
 #define UPORT_EVENT_NONE		0 /* None */
 #define UPORT_EVENT_TXBUF_THRESHOLD	1 /* Tx buffer threshold */
@@ -201,11 +205,12 @@ static const u16 mxuport_mux50u_fw_ver_offsets[] = {
 #define MX_WAIT_FOR_UNTHROTTLE		0x0020
 #define MX_WAIT_FOR_LOW_WATER		0x0040
 #define MX_WAIT_FOR_SEND_NEXT		0x0080
+#define MX_WAIT_FOR_PURGE		0x0100
 
 /* This structure holds all of the local port information */
 struct mxuport_port {
 	u32 sent_payload;
-	u8 hold_reason;
+	u16 hold_reason;
 	u8 mcr_state;		/* Last MCR state */
 	u8 msr_state;		/* Last MSR state */
 	struct serial_rs485 rs485;
@@ -266,7 +271,8 @@ static bool mxuport_write_ready(struct usb_serial_port *port)
 	struct mxuport_port *mxport = usb_get_serial_port_data(port);
 
 	return !(mxport->hold_reason & (MX_WAIT_FOR_START_TX |
-					MX_WAIT_FOR_SEND_NEXT));
+					MX_WAIT_FOR_SEND_NEXT |
+					MX_WAIT_FOR_PURGE));
 }
 
 static void mxuport_stop(struct tty_struct *tty)
@@ -333,6 +339,26 @@ static void mxuport_write_rollback(struct usb_serial_port *port, int count)
 
 	mxport->sent_payload -= count - HEADER_SIZE;
 	mxport->hold_reason &= ~MX_WAIT_FOR_SEND_NEXT;
+}
+
+static void mxuport_write_bulk_callback(struct urb *urb)
+{
+	struct usb_serial_port *port = urb->context;
+	struct mxuport_port *mxport = usb_get_serial_port_data(port);
+	const u8 *buf = urb->transfer_buffer;
+
+	if (urb->status == -ENOENT && !urb->actual_length) {
+		scoped_guard(spinlock_irqsave, &port->lock) {
+			if (mxport->hold_reason & MX_WAIT_FOR_PURGE) {
+				mxport->sent_payload -= min(mxport->sent_payload,
+							   urb->transfer_buffer_length -
+							   HEADER_SIZE);
+				if (buf[0] & UPORT_REQUEST_SEND_NEXT)
+					mxport->hold_reason &= ~MX_WAIT_FOR_SEND_NEXT;
+			}
+		}
+	}
+	usb_serial_generic_write_bulk_callback(urb);
 }
 
 /* Read the given buffer in from the control pipe. */
@@ -950,6 +976,38 @@ static int mxuport_set_rs485_config(struct usb_serial_port *port,
 		return -EFAULT;
 
 	return 0;
+}
+
+static void mxuport_flush_buffer(struct tty_struct *tty)
+{
+	struct usb_serial_port *port = tty->driver_data;
+	struct mxuport_port *mxport = usb_get_serial_port_data(port);
+	int i, ret;
+
+	/* Block new TX submissions before waiting for the current writer. */
+	scoped_guard(spinlock_irqsave, &port->lock)
+		mxport->hold_reason |= MX_WAIT_FOR_PURGE;
+
+	wait_on_bit(&port->flags, USB_SERIAL_WRITE_BUSY, TASK_UNINTERRUPTIBLE);
+
+	scoped_guard(spinlock_irqsave, &port->lock)
+		kfifo_reset_out(&port->write_fifo);
+
+	for (i = 0; i < ARRAY_SIZE(port->write_urbs); i++)
+		usb_kill_urb(port->write_urbs[i]);
+
+	ret = mxuport_send_ctrl_urb(port->serial, RQ_VENDOR_PURGE,
+				    MX_PURGE_TX, port->port_number);
+
+	scoped_guard(spinlock_irqsave, &port->lock) {
+		if (!ret) {
+			mxport->sent_payload = 0;
+			mxport->hold_reason &= ~MX_WAIT_FOR_SEND_NEXT;
+		}
+		mxport->hold_reason &= ~MX_WAIT_FOR_PURGE;
+	}
+	usb_serial_generic_write_start(port, GFP_KERNEL);
+	usb_serial_port_softint(port);
 }
 
 static int mxuport_ioctl(struct tty_struct *tty, unsigned int cmd,
@@ -1594,6 +1652,7 @@ static struct usb_serial_driver mxuport_device = {
 	.break_ctl		= mxuport_break_ctl,
 	.tx_empty		= mxuport_tx_empty,
 	.ioctl			= mxuport_ioctl,
+	.flush_buffer		= mxuport_flush_buffer,
 	.tiocmiwait		= usb_serial_generic_tiocmiwait,
 	.get_icount		= usb_serial_generic_get_icount,
 	.throttle		= mxuport_throttle,
@@ -1604,6 +1663,7 @@ static struct usb_serial_driver mxuport_device = {
 	.tiocmset		= mxuport_tiocmset,
 	.dtr_rts		= mxuport_dtr_rts,
 	.process_read_urb	= mxuport_process_read_urb,
+	.write_bulk_callback	= mxuport_write_bulk_callback,
 	.write_ready		= mxuport_write_ready,
 	.prepare_write_buffer	= mxuport_prepare_write_buffer,
 	.write_rollback		= mxuport_write_rollback,
