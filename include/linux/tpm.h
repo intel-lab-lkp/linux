@@ -295,15 +295,8 @@ int tpm_buf_append_name(struct tpm_chip *chip, u32 handle,
 void tpm_buf_append_hmac_session(struct tpm_chip *chip, u8 attributes,
 				 const u8 *passphrase, int passphrase_len);
 
-#ifdef CONFIG_TCG_TPM2_HMAC
 int tpm2_start_auth_session(struct tpm_chip *chip);
-#else
-static inline int tpm2_start_auth_session(struct tpm_chip *chip)
-{
-	return 0;
-}
-#endif
-
+int tpm2_start_policy_session(struct tpm_chip *chip, bool auth_value, u16 hash_alg, u32 *handle);
 void tpm2_end_auth_session(struct tpm_chip *chip);
 int tpm2_read_public(struct tpm_chip *chip, u32 handle, void *name);
 
