@@ -19,6 +19,7 @@
 #include <linux/kdev_t.h>
 #include <linux/kobject.h>
 #include <linux/list.h>
+#include <linux/minmax.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/overflow.h>
@@ -338,13 +339,25 @@ pmt_feature_get_disc_table(struct pmt_features_priv *priv,
 			   struct resource *disc_res,
 			   struct feature_discovery_table *disc_tbl)
 {
+	resource_size_t size = resource_size(disc_res);
 	void __iomem *disc_base;
+
+	/*
+	 * The entry size comes from the DVSEC and can be smaller than the
+	 * table. The fields up to the offset are required; the last dword
+	 * is reserved and stays zero when the entry does not include it.
+	 */
+	if (size < offsetofend(struct feature_discovery_table, offset)) {
+		return dev_err_probe(priv->dev, -EINVAL,
+				     "Discovery entry %pR too small\n", disc_res);
+	}
 
 	disc_base = devm_ioremap_resource(priv->dev, disc_res);
 	if (IS_ERR(disc_base))
 		return PTR_ERR(disc_base);
 
-	memcpy_fromio(disc_tbl, disc_base, sizeof(*disc_tbl));
+	memset(disc_tbl, 0, sizeof(*disc_tbl));
+	memcpy_fromio(disc_tbl, disc_base, min(size, sizeof(*disc_tbl)));
 
 	devm_iounmap(priv->dev, disc_base);
 
