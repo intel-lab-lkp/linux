@@ -157,18 +157,14 @@ int hid_sensor_power_state(struct hid_sensor_common *st, bool state)
 	if (atomic_add_unless(&st->runtime_pm_enable, 1, 1))
 		pm_runtime_enable(&st->pdev->dev);
 
-	if (state) {
-		atomic_inc(&st->user_requested_state);
+	if (state)
 		return pm_runtime_resume_and_get(&st->pdev->dev);
-	}
 
-	atomic_dec(&st->user_requested_state);
 	pm_runtime_use_autosuspend(&st->pdev->dev);
 	pm_runtime_put_autosuspend(&st->pdev->dev);
 
 	return 0;
 #else
-	atomic_set(&st->user_requested_state, state);
 	return _hid_sensor_power_state(st, state);
 #endif
 }
@@ -195,8 +191,14 @@ static void hid_sensor_set_power_work(struct work_struct *work)
 	if (attrb->latency_ms > 0)
 		hid_sensor_set_report_latency(attrb, attrb->latency_ms);
 
-	if (atomic_read(&attrb->user_requested_state))
+	/*
+	 * System suspend powers the sensor off without changing its runtime PM
+	 * status, so a sensor without users can still be active here.
+	 */
+	if (pm_runtime_get_if_active(&attrb->pdev->dev) > 0) {
 		_hid_sensor_power_state(attrb, true);
+		pm_runtime_put_autosuspend(&attrb->pdev->dev);
+	}
 }
 
 static int buffer_postenable(struct iio_dev *indio_dev)

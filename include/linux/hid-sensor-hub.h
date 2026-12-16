@@ -272,7 +272,6 @@ struct hid_sensor_common {
 	struct platform_device *pdev;
 	unsigned usage_id;
 	atomic_t data_ready;
-	atomic_t user_requested_state;
 	atomic_t runtime_pm_enable;
 	int poll_interval;
 	int raw_hystersis;
