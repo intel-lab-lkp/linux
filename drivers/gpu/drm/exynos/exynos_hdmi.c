@@ -930,10 +930,10 @@ static int hdmi_find_phy_conf(struct hdmi_context *hdata, u32 pixel_clock)
 	return -EINVAL;
 }
 
-static enum drm_mode_status hdmi_mode_valid(struct drm_connector *connector,
+static enum drm_mode_status hdmi_mode_valid(struct drm_encoder *encoder,
 					    const struct drm_display_mode *mode)
 {
-	struct hdmi_context *hdata = connector_to_hdmi(connector);
+	struct hdmi_context *hdata = encoder_to_hdmi(encoder);
 	int ret;
 
 	DRM_DEV_DEBUG_KMS(hdata->dev,
@@ -952,7 +952,6 @@ static enum drm_mode_status hdmi_mode_valid(struct drm_connector *connector,
 
 static const struct drm_connector_helper_funcs hdmi_connector_helper_funcs = {
 	.get_modes = hdmi_get_modes,
-	.mode_valid = hdmi_mode_valid,
 };
 
 static int hdmi_create_connector(struct drm_encoder *encoder)
@@ -993,59 +992,16 @@ static int hdmi_create_connector(struct drm_encoder *encoder)
 	return ret;
 }
 
-static bool hdmi_mode_fixup(struct drm_encoder *encoder,
-			    const struct drm_display_mode *mode,
-			    struct drm_display_mode *adjusted_mode)
+static int hdmi_atomic_check(struct drm_encoder *encoder,
+			     struct drm_crtc_state *crtc_state,
+			     struct drm_connector_state *conn_state)
 {
-	struct drm_device *dev = encoder->dev;
-	struct drm_connector *connector;
-	struct drm_display_mode *m;
-	struct drm_connector_list_iter conn_iter;
-	int mode_ok;
+	if (!crtc_state->mode_changed && !crtc_state->connectors_changed)
+		return 0;
 
-	drm_mode_set_crtcinfo(adjusted_mode, 0);
+	drm_mode_set_crtcinfo(&crtc_state->adjusted_mode, 0);
 
-	drm_connector_list_iter_begin(dev, &conn_iter);
-	drm_for_each_connector_iter(connector, &conn_iter) {
-		if (connector->encoder == encoder)
-			break;
-	}
-	if (connector)
-		drm_connector_get(connector);
-	drm_connector_list_iter_end(&conn_iter);
-
-	if (!connector)
-		return true;
-
-	mode_ok = hdmi_mode_valid(connector, adjusted_mode);
-
-	if (mode_ok == MODE_OK)
-		goto cleanup;
-
-	/*
-	 * Find the most suitable mode and copy it to adjusted_mode.
-	 */
-	list_for_each_entry(m, &connector->modes, head) {
-		mode_ok = hdmi_mode_valid(connector, m);
-
-		if (mode_ok == MODE_OK) {
-			DRM_INFO("desired mode doesn't exist so\n");
-			DRM_INFO("use the most suitable mode among modes.\n");
-
-			DRM_DEV_DEBUG_KMS(dev->dev,
-					  "Adjusted Mode: [%d]x[%d] [%d]Hz\n",
-					  m->hdisplay, m->vdisplay,
-					  drm_mode_vrefresh(m));
-
-			drm_mode_copy(adjusted_mode, m);
-			break;
-		}
-	}
-
-cleanup:
-	drm_connector_put(connector);
-
-	return true;
+	return 0;
 }
 
 static void hdmi_reg_acr(struct hdmi_context *hdata, u32 freq)
@@ -1580,7 +1536,8 @@ static const struct drm_encoder_funcs exynos_hdmi_encoder_funcs = {
 };
 
 static const struct drm_encoder_helper_funcs exynos_hdmi_encoder_helper_funcs = {
-	.mode_fixup	= hdmi_mode_fixup,
+	.mode_valid	= hdmi_mode_valid,
+	.atomic_check	= hdmi_atomic_check,
 	.enable		= hdmi_enable,
 	.disable	= hdmi_disable,
 };
