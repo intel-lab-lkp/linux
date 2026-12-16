@@ -1361,13 +1361,6 @@ pt_buffer_setup_aux(struct perf_event *event, void **pages,
 	if (!nr_pages)
 		return NULL;
 
-	/*
-	 * Only support AUX sampling in snapshot mode, where we don't
-	 * generate NMIs.
-	 */
-	if (event->attr.aux_sample_size && !snapshot)
-		return NULL;
-
 	if (cpu == -1)
 		cpu = raw_smp_processor_id();
 	node = cpu_to_node(cpu);
@@ -1822,11 +1815,12 @@ static long pt_event_snapshot_aux(struct perf_event *event,
 		return pt_output_zeroes(handle, size);
 
 	/*
-	 * Sampling is only allowed on snapshot events;
-	 * see pt_buffer_setup_aux().
+	 * AUX sampling is only supported in snapshot mode, but nothing
+	 * prevents a full-trace buffer from being sampled. Fill such a sample
+	 * with zeroes.
 	 */
-	if (WARN_ON_ONCE(!buf->snapshot))
-		return 0;
+	if (!buf->snapshot)
+		return pt_output_zeroes(handle, size);
 
 	/* Prevent pause/resume from attempting to start/stop tracing */
 	WRITE_ONCE(pt->pause_allowed, 0);
