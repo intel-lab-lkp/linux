@@ -8,6 +8,7 @@
 #include <linux/platform_device.h>
 #include <linux/module.h>
 #include <linux/slab.h>
+#include <linux/unaligned.h>
 #include <linux/hid-sensor-hub.h>
 #include <linux/iio/iio.h>
 #include <linux/iio/buffer.h>
@@ -181,12 +182,27 @@ static int press_capture_sample(struct hid_sensor_hub_device *hsdev,
 
 	switch (usage_id) {
 	case HID_USAGE_SENSOR_ATMOSPHERIC_PRESSURE:
-		press_state->scan.press_data = *(u32 *)raw_data;
+		switch (raw_len) {
+		case 1:
+			press_state->scan.press_data = *(u8 *)raw_data;
+			break;
+		case 2:
+			press_state->scan.press_data = get_unaligned_le16(raw_data);
+			break;
+		case 4:
+			press_state->scan.press_data = get_unaligned_le32(raw_data);
+			break;
+		default:
+			return -EINVAL;
+		}
 		ret = 0;
 		break;
 	case HID_USAGE_SENSOR_TIME_TIMESTAMP:
+		if (raw_len != sizeof(s64))
+			return -EINVAL;
 		press_state->timestamp = hid_sensor_convert_timestamp(
-			&press_state->common_attributes, *(s64 *)raw_data);
+			&press_state->common_attributes,
+			get_unaligned_le64(raw_data));
 		break;
 	default:
 		break;
