@@ -1438,7 +1438,7 @@ again:
 		memcpy(&ps->folio_snapshot, foliop, 2 * sizeof(struct page));
 		/* On races, or when freeing pages, we can read 0. */
 		nr_pages = folio_nr_pages(&ps->folio_snapshot) ?: 1;
-		if (nr_pages > 2)
+		if (nr_pages > 2 && IS_ALIGNED(ps->pfn - ps->idx, 4))
 			memcpy(&ps->folio_snapshot.__page_2, &foliop->__page_2,
 			       sizeof(struct page));
 		set_ps_flags(ps, foliop, page);
