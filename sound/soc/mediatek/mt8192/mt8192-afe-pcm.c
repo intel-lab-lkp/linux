@@ -2124,6 +2124,9 @@ static int mt8192_afe_runtime_resume(struct device *dev)
 	/* set all output port to 24bit */
 	regmap_write(afe->regmap, AFE_CONN_24BIT, 0xffffffff);
 	regmap_write(afe->regmap, AFE_CONN_24BIT_1, 0xffffffff);
+	if (afe_priv->data->has_etdm)
+		regmap_set_bits(afe->regmap, AFE_CONN_24BIT_2,
+				AFE_CONN_24BIT_O64 | AFE_CONN_24BIT_O65);
 
 	/* enable AFE */
 	regmap_update_bits(afe->regmap, AFE_DAC_CON0, AFE_ON_MASK_SFT, 0x1);
@@ -2366,6 +2369,17 @@ static int mt8192_afe_pcm_dev_probe(struct platform_device *pdev)
 
 	/* init sub_dais */
 	INIT_LIST_HEAD(&afe->sub_dais);
+
+	/*
+	 * Sub DAIs are prepended to the list and the memory interface DAIs
+	 * must come first: DL1 has ID 0, which ASoC replaces by the index of
+	 * the DAI.
+	 */
+	if (afe_priv->data->has_etdm) {
+		ret = mt8192_dai_etdm_register(afe);
+		if (ret)
+			return dev_err_probe(afe->dev, ret, "etdm register fail");
+	}
 
 	for (i = 0; i < ARRAY_SIZE(dai_register_cbs); i++) {
 		ret = dai_register_cbs[i](afe);
