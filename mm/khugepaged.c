@@ -26,6 +26,7 @@
 #include <linux/pgalloc.h>
 #include <linux/backing-dev.h>
 #include <linux/cleanup.h>
+#include <linux/oom.h>
 
 #include <asm/tlb.h>
 #include "collapse.h"
@@ -1053,6 +1054,8 @@ static enum scan_result hugepage_vma_revalidate(struct mm_struct *mm, unsigned l
 	*vmap = vma = find_vma(mm, address);
 	if (!vma)
 		return SCAN_VMA_NULL;
+	if (!vma_may_populate_pgtable(vma))
+		return SCAN_ANY_PROCESS;
 
 	/*
 	 * We cannot collapse VMA regions that do not span the full PMD. This is
