@@ -300,6 +300,14 @@ chk_gro() {
 	fi
 }
 
+# veth takes pages from its page_pool only to copy an skb. Prints nothing
+# without page_pool stats.
+get_pp_allocs() {
+	ip netns exec $BASE$1 ethtool -S veth$1 | \
+		awk '/rx_pp_alloc_(fast|slow):/ {n++; s += $2}
+		     END {if (n) print s}'
+}
+
 __change_channels()
 {
 	local cur_cpu
@@ -485,6 +493,32 @@ cleanup
 create_ns
 ip netns exec $NS_SRC sysctl -qw net.ipv6.conf.veth$SRC.disable_ipv6=1
 ip netns exec $NS_DST sysctl -qw net.ipv6.conf.veth$DST.disable_ipv6=1
+ip -n $NS_DST link set dev veth$DST xdp object ${BPF_FILE} section xdp
+# ARP packets get no XDP headroom and are copied, so use static neighbours
+mac=`ip netns exec $NS_DST cat /sys/class/net/veth$DST/address`
+ip -n $NS_SRC neigh replace $BM_NET_V4$DST lladdr $mac dev veth$SRC
+mac=`ip netns exec $NS_SRC cat /sys/class/net/veth$SRC/address`
+ip -n $NS_DST neigh replace $BM_NET_V4$SRC lladdr $mac dev veth$DST
+ip netns exec $NS_SRC ping -qc 5 -i 0.01 -W 1 $BM_NET_V4$DST >/dev/null
+rc=$?
+allocs=`get_pp_allocs $DST`
+printf "%-60s" "xdp_pass of locally generated packets"
+if [ $rc -ne 0 ]; then
+	echo " fail - ping did not get 5 replies"
+	ret=1
+elif [ -z "$allocs" ]; then
+	echo " skip - no page_pool stats"
+elif [ $allocs -ne 0 ]; then
+	echo " fail - $allocs copies, expected 0"
+	ret=1
+else
+	echo " ok "
+fi
+cleanup
+
+create_ns
+ip netns exec $NS_SRC sysctl -qw net.ipv6.conf.veth$SRC.disable_ipv6=1
+ip netns exec $NS_DST sysctl -qw net.ipv6.conf.veth$DST.disable_ipv6=1
 ip netns exec $NS_SRC ethtool -K veth$SRC gro on
 ip -n $NS_DST link set dev veth$DST xdp object ${BPF_FILE} section xdp_tx
 # veth$DST sends every frame back, so neither ARP nor ping gets an answer
@@ -495,12 +529,18 @@ tx=`ip netns exec $NS_DST ethtool -S veth$DST | \
     awk '/rx_queue_[0-9]+_xdp_tx:/ {s += $2} END {print s + 0}'`
 rx=`ip netns exec $NS_SRC ethtool -S veth$SRC | \
     awk '/rx_queue_[0-9]+_xdp_packets:/ {s += $2} END {print s + 0}'`
+allocs=`get_pp_allocs $DST`
 printf "%-60s" "xdp_tx to peer with gro on"
 if [ $tx -ne 5 ]; then
 	echo " fail - $tx frames sent back, expected 5"
 	ret=1
 elif [ $rx -ne 5 ]; then
 	echo " fail - $rx frames received by the peer NAPI, expected 5"
+	ret=1
+elif [ -z "$allocs" ]; then
+	echo " ok - copies not counted, no page_pool stats"
+elif [ $allocs -eq 0 ]; then
+	echo " fail - frames sent back without a copy"
 	ret=1
 else
 	echo " ok "
