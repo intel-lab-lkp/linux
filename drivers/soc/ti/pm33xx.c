@@ -276,11 +276,12 @@ static int am33xx_pm_begin(suspend_state_t state)
 	struct nvmem_device *nvmem;
 
 	if (state == PM_SUSPEND_MEM && pm_ops->check_off_mode_enable()) {
-		nvmem = devm_nvmem_device_get(&omap_rtc->dev,
-					      "omap_rtc_scratch0");
-		if (!IS_ERR(nvmem))
+		nvmem = nvmem_device_get(&omap_rtc->dev, "omap_rtc_scratch0");
+		if (!IS_ERR(nvmem)) {
 			nvmem_device_write(nvmem, RTC_SCRATCH_MAGIC_REG * 4, 4,
 					   (void *)&rtc_magic_val);
+			nvmem_device_put(nvmem);
+		}
 		rtc_only_idle = 1;
 	} else {
 		rtc_only_idle = 0;
@@ -305,7 +306,7 @@ static void am33xx_pm_end(void)
 	u32 val = 0;
 	struct nvmem_device *nvmem;
 
-	nvmem = devm_nvmem_device_get(&omap_rtc->dev, "omap_rtc_scratch0");
+	nvmem = nvmem_device_get(&omap_rtc->dev, "omap_rtc_scratch0");
 	if (IS_ERR(nvmem))
 		return;
 
@@ -328,6 +329,7 @@ static void am33xx_pm_end(void)
 				   (void *)&val);
 	}
 
+	nvmem_device_put(nvmem);
 	rtc_only_idle = 0;
 
 	pm_ops->finish_suspend();
@@ -452,8 +454,7 @@ static int am33xx_pm_rtc_setup(void)
 			goto err_iounmap;
 		}
 
-		nvmem = devm_nvmem_device_get(&omap_rtc->dev,
-					      "omap_rtc_scratch0");
+		nvmem = nvmem_device_get(&omap_rtc->dev, "omap_rtc_scratch0");
 		if (!IS_ERR(nvmem)) {
 			nvmem_device_read(nvmem, RTC_SCRATCH_MAGIC_REG * 4,
 					  4, (void *)&rtc_magic_val);
@@ -465,6 +466,7 @@ static int am33xx_pm_rtc_setup(void)
 			val = pm_sram->resume_address;
 			nvmem_device_write(nvmem, RTC_SCRATCH_RESUME_REG * 4,
 					   4, (void *)&val);
+			nvmem_device_put(nvmem);
 		}
 	} else {
 		pr_warn("PM: no-rtc available, rtc-only mode disabled.\n");
