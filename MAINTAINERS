@@ -26339,6 +26339,7 @@ M:	Herve Codina <herve.codina@bootlin.com>
 L:	linux-sound@vger.kernel.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/sound/gpio-audio-amp.yaml
+F:	sound/soc/codecs/gain-ranges.h
 F:	sound/soc/codecs/simple-amplifier.c
 
 SOUND - SOC LAYER / DYNAMIC AUDIO POWER MANAGEMENT (ASoC)
