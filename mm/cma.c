@@ -997,6 +997,23 @@ static struct cma_memrange *find_cma_memrange(struct cma *cma,
 	return cmr;
 }
 
+/**
+ * cma_contains() - check whether a page range lies within a CMA area
+ * @cma: CMA area, or NULL.
+ * @pages: First page of the range.
+ * @count: Number of pages in the range.
+ *
+ * This does not distinguish CMA allocations from movable pages temporarily
+ * allocated from CMA pageblocks by the buddy allocator.
+ *
+ * Return: true if the range lies within a single CMA memory range.
+ */
+bool cma_contains(struct cma *cma, const struct page *pages,
+		unsigned long count)
+{
+	return find_cma_memrange(cma, pages, count) != NULL;
+}
+
 static void __cma_release_frozen(struct cma *cma, struct cma_memrange *cmr,
 		const struct page *pages, unsigned long count)
 {
