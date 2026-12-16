@@ -25,6 +25,7 @@
 #include <linux/memcontrol.h>
 #include <linux/mm_inline.h>
 #include <linux/secretmem.h>
+#include <linux/leafops.h>
 
 #include "internal.h"
 
@@ -341,6 +342,7 @@ static int mlock_pte_range(pmd_t *pmd, unsigned long addr,
 {
 	struct vm_area_struct *vma = walk->vma;
 	const bool lock = walk->private;
+	const bool wait_migration = lock && !compaction_allow_unevictable();
 	spinlock_t *ptl;
 	pte_t *start_pte, *pte;
 	pte_t ptent;
@@ -348,13 +350,22 @@ static int mlock_pte_range(pmd_t *pmd, unsigned long addr,
 	unsigned int step = 1;
 	unsigned long start = addr;
 
+retry:
 	ptl = pmd_trans_huge_lock(pmd, vma);
 	if (ptl) {
-		if (!pmd_present(*pmd))
+		const pmd_t pmdval = pmdp_get(pmd);
+
+		if (!pmd_present(pmdval)) {
+			if (wait_migration && pmd_is_migration_entry(pmdval)) {
+				spin_unlock(ptl);
+				pmd_migration_entry_wait(vma->vm_mm, pmd);
+				goto retry;
+			}
 			goto out;
-		if (is_huge_zero_pmd(*pmd))
+		}
+		if (is_huge_zero_pmd(pmdval))
 			goto out;
-		folio = pmd_folio(*pmd);
+		folio = pmd_folio(pmdval);
 		if (folio_is_zone_device(folio))
 			goto out;
 		if (lock)
@@ -366,14 +377,21 @@ static int mlock_pte_range(pmd_t *pmd, unsigned long addr,
 
 	start_pte = pte_offset_map_lock(vma->vm_mm, pmd, addr, &ptl);
 	if (!start_pte) {
-		walk->action = ACTION_AGAIN;
-		return 0;
+		if (pmd_none(pmdp_get_lockless(pmd)))
+			return 0;
+		goto retry;
 	}
 
 	for (pte = start_pte; addr != end; pte++, addr += PAGE_SIZE) {
 		ptent = ptep_get(pte);
-		if (!pte_present(ptent))
-			continue;
+		if (!pte_present(ptent)) {
+			if (!wait_migration ||
+			    !pte_is_migration_entry(ptent))
+				continue;
+			pte_unmap_unlock(start_pte, ptl);
+			migration_entry_wait(vma->vm_mm, pmd, addr);
+			goto retry;
+		}
 		folio = vm_normal_folio(vma, addr, ptent);
 		if (!folio || folio_is_zone_device(folio))
 			continue;

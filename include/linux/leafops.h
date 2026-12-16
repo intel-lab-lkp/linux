@@ -627,6 +627,17 @@ static inline bool pmd_is_migration_entry(pmd_t pmd)
 }
 
 /**
+ * pte_is_migration_entry() - Does this PTE entry encode a migration entry?
+ * @pte: PTE entry.
+ *
+ * Returns: true if the PTE encodes a migration entry, otherwise false.
+ */
+static inline bool pte_is_migration_entry(pte_t pte)
+{
+	return softleaf_is_migration(softleaf_from_pte(pte));
+}
+
+/**
  * softleaf_is_valid_pmd_entry() - Is the specified softleaf entry obtained from
  * a PMD one that we support at PMD level?
  * @entry: Entry to check.
