@@ -1266,6 +1266,20 @@ static void cifsFileInfo_put_work(struct work_struct *work)
 	cifsFileInfo_put_final(cifs_file);
 }
 
+/*
+ * Wait 250 ms before trying a failed server close again, a dying tcon
+ * ends the wait early, set_tcons_dying() wakes up response_q via the
+ * session waiters. It doesn't stop the attempts, the tcon may be shared
+ * with a superblock that stays mounted, which still needs the handle
+ * closed, and they're bounded anyway.
+ */
+static void cifs_serverclose_wait(struct TCP_Server_Info *server,
+				  struct cifs_tcon *tcon)
+{
+	wait_event_timeout(server->response_q, cifs_tcon_dying(tcon),
+			   msecs_to_jiffies(250));
+}
+
 void serverclose_work(struct work_struct *work)
 {
 	struct cifsFileInfo *cifs_file = container_of(work,
@@ -1278,21 +1292,36 @@ void serverclose_work(struct work_struct *work)
 	int retries = 0;
 	int MAX_RETRIES = 4;
 
-	do {
+	for (;;) {
+		/*
+		 * If the tcon or the whole session needs a reconnect, the
+		 * handle being closed can't be used anymore, the server
+		 * closes it with the old tcon or session or, for a durable
+		 * or persistent handle, after its timeout. So don't try
+		 * it again, also not after a reconnect that started during
+		 * the wait, which the next attempt would run first.
+		 */
+		if (cifs_tcon_opens_dropped(tcon))
+			break;
+
 		if (server->ops->close_getattr)
 			rc = server->ops->close_getattr(0, tcon, cifs_file);
 		else if (server->ops->close)
 			rc = server->ops->close(0, tcon, &cifs_file->fid);
 
-		if (rc == -EBUSY || rc == -EAGAIN) {
-			retries++;
-			msleep(250);
+		if (rc != -EBUSY && rc != -EAGAIN)
+			break;
+		/* no wait and no warning then */
+		if (cifs_tcon_opens_dropped(tcon))
+			break;
+		retries++;
+		if (retries >= MAX_RETRIES) {
+			pr_warn("Serverclose failed %d times, giving up\n",
+				MAX_RETRIES);
+			break;
 		}
-	} while ((rc == -EBUSY || rc == -EAGAIN) && (retries < MAX_RETRIES)
-	);
-
-	if (retries == MAX_RETRIES)
-		pr_warn("Serverclose failed %d times, giving up\n", MAX_RETRIES);
+		cifs_serverclose_wait(server, tcon);
+	}
 
 	if (cifs_file->offload)
 		queue_work(fileinfo_put_wq, &cifs_file->put);
@@ -1393,7 +1422,11 @@ void _cifsFileInfo_put(struct cifsFileInfo *cifs_file,
 	oplock_break_cancelled = wait_oplock_handler ?
 		cancel_work_sync(&cifs_file->oplock_break) : false;
 
-	if (!tcon->need_reconnect && !cifs_file->invalidHandle) {
+	/*
+	 * If the tcon or the whole session needs a reconnect, the handle
+	 * being closed can't be used anymore, see serverclose_work().
+	 */
+	if (!cifs_tcon_opens_dropped(tcon) && !cifs_file->invalidHandle) {
 		struct TCP_Server_Info *server = tcon->ses->server;
 		unsigned int xid;
 		int rc = 0;
@@ -1405,7 +1438,12 @@ void _cifsFileInfo_put(struct cifsFileInfo *cifs_file,
 			rc = server->ops->close(xid, tcon, &cifs_file->fid);
 		_free_xid(xid);
 
-		if (rc == -EBUSY || rc == -EAGAIN) {
+		/*
+		 * Also if that happened during the close, see
+		 * serverclose_work().
+		 */
+		if ((rc == -EBUSY || rc == -EAGAIN) &&
+		    !cifs_tcon_opens_dropped(tcon)) {
 			// Server close failed, hence offloading it as an async op
 			queue_work(serverclose_wq, &cifs_file->serverclose);
 			serverclose_offloaded = true;

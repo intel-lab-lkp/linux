@@ -2431,6 +2431,32 @@ static inline bool cifs_tcon_dying(struct cifs_tcon *tcon)
 	       (!tcon->ipc && !tcon->dummy && !READ_ONCE(tcon->mnt_refs));
 }
 
+/*
+ * Whether the tcon or the whole session needs a reconnect, so a handle
+ * of the tcon that is being closed can't be used anymore: the tcon
+ * needs a reconnect, e.g. the network name was deleted, or the client
+ * lost all transports of the session, i.e. all channels need a
+ * reconnect. The client doesn't reclaim a handle it's closing, the
+ * server closes it with the old tcon or session, durable or persistent
+ * ones after their timeout. Durable or persistent handles of files that
+ * stay open are reclaimed after the reconnect, this is only about
+ * closing. With multichannel a single broken channel doesn't count, the
+ * session is still valid on the others.
+ *
+ * The result is only advisory, it may change right after the check, so
+ * it's read without ses->chan_lock, data_race() as the writers update
+ * the bitmap and the channel count under the lock.
+ */
+static inline bool cifs_tcon_opens_dropped(struct cifs_tcon *tcon)
+{
+	struct cifs_ses *ses = tcon->ses;
+
+	return tcon->need_reconnect ||
+	       /* advisory, written under chan_lock, see above */
+	       data_race((ses->chans_need_reconnect & CIFS_ALL_CHANNELS_SET(ses)) ==
+			 CIFS_ALL_CHANNELS_SET(ses));
+}
+
 static inline bool cifs_tcon_retry(struct cifs_tcon *tcon, int aborts)
 {
 	return tcon->retry && atomic_read(&tcon->umount_aborts) == aborts &&

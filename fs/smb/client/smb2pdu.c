@@ -296,6 +296,13 @@ smb2_reconnect(__le16 smb2_command, struct cifs_tcon *tcon,
 	if (!ses->server || !server)
 		return smb_EIO(smb_eio_trace_null_pointers);
 
+	/*
+	 * A CLOSE for the tcon or the whole session that needs a reconnect
+	 * fails at once, see below.
+	 */
+	if (smb2_command == SMB2_CLOSE && cifs_tcon_opens_dropped(tcon))
+		return -EAGAIN;
+
 	spin_lock(&server->srv_lock);
 	if (server->tcpStatus == CifsNeedReconnect) {
 		/*
@@ -331,6 +338,18 @@ again:
 	if (rc)
 		return rc;
 
+	/*
+	 * Also return for a CLOSE when the tcon or the whole session needs
+	 * a reconnect, before and after waiting for the TCP reconnect and
+	 * after getting the session_mutex: the handle being closed can't be
+	 * used anymore, the server closes it with the old tcon or session
+	 * or, for a durable or persistent handle, after its timeout.
+	 * Reconnecting the session and the tcon for it would only fail with
+	 * the stale handle.
+	 */
+	if (smb2_command == SMB2_CLOSE && cifs_tcon_opens_dropped(tcon))
+		return -EAGAIN;
+
 	spin_lock(&ses->chan_lock);
 	if (!cifs_chan_needs_reconnect(ses, server) && !tcon->need_reconnect) {
 		spin_unlock(&ses->chan_lock);
@@ -342,6 +361,11 @@ again:
 		      tcon->need_reconnect);
 
 	mutex_lock(&ses->session_mutex);
+	/* see above */
+	if (smb2_command == SMB2_CLOSE && cifs_tcon_opens_dropped(tcon)) {
+		mutex_unlock(&ses->session_mutex);
+		return -EAGAIN;
+	}
 	/*
 	 * Handle the case where a concurrent thread failed to negotiate or
 	 * killed a channel.
@@ -3891,6 +3915,21 @@ replay_again:
 		smb2_set_replay(server, &rqst);
 	}
 
+	/*
+	 * smb2_reconnect() fails a close when the tcon or the whole
+	 * session needs a reconnect, but for a replay with retrans that may
+	 * have happened since then, during the back-off. Then the handle
+	 * being closed can't be used anymore and the request would use the
+	 * old session or tree, don't send it.
+	 */
+	if (retries && cifs_tcon_opens_dropped(tcon)) {
+		rc = -EAGAIN;
+		cifs_stats_fail_inc(tcon, SMB2_CLOSE_HE);
+		trace_smb3_close_err(xid, persistent_fid, tcon->tid, ses->Suid,
+				     rc);
+		goto close_exit;
+	}
+
 	rc = cifs_send_recv(xid, ses, server,
 			    &rqst, &resp_buftype, flags, &rsp_iov);
 	rsp = (struct smb2_close_rsp *)rsp_iov.iov_base;
@@ -3914,8 +3953,11 @@ close_exit:
 	SMB2_close_free(&rqst);
 	free_rsp_buf(resp_buftype, rsp);
 
-	/* retry close in a worker thread if this one is interrupted */
-	if (is_interrupt_error(rc)) {
+	/*
+	 * Retry close in a worker thread if this one is interrupted,
+	 * unless the handle can't be used anymore, see above.
+	 */
+	if (is_interrupt_error(rc) && !cifs_tcon_opens_dropped(tcon)) {
 		int tmp_rc;
 
 		tmp_rc = smb2_handle_cancelled_close(tcon, persistent_fid,
@@ -3925,7 +3967,13 @@ close_exit:
 				 persistent_fid, tmp_rc);
 	}
 
+	/*
+	 * Don't replay a close when the tcon or the whole session needs a
+	 * reconnect, the handle being closed can't be used anymore, see
+	 * smb2_reconnect().
+	 */
 	if (is_replayable_error(rc) &&
+	    !cifs_tcon_opens_dropped(tcon) &&
 	    smb2_should_replay(tcon, &retries, &cur_sleep))
 		goto replay_again;
 
