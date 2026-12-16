@@ -236,7 +236,7 @@ impl pwm::PwmOps for Th1520PwmDriverData {
 
         dev_dbg!(
             chip.device(),
-            "PWM-{}: read_waveform: Read hw state - period: {}, duty: {}, ctrl: 0x{:x}, enabled: {}",
+            "PWM-{}: read_waveform: Read hw state - period: {}, duty: {}, ctrl: 0x{:x}, enabled: {}\n",
             hwpwm,
             wfhw.period_cycles,
             wfhw.duty_cycles,
@@ -288,7 +288,7 @@ impl pwm::PwmOps for Th1520PwmDriverData {
 
         dev_dbg!(
             chip.device(),
-            "PWM-{}: Wrote {}/{} cycles",
+            "PWM-{}: Wrote {}/{} cycles\n",
             hwpwm,
             wfhw.duty_cycles,
             wfhw.period_cycles,
