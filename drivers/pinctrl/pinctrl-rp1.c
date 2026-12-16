@@ -452,7 +452,7 @@ static const struct pingroup rp1_gpio_groups[] = {
 		"gpio5", "gpio6", "gpio7", "gpio8", "gpio9", \
 		"gpio10", "gpio11", "gpio12", "gpio13", "gpio14", \
 		"gpio15", "gpio16", "gpio17", "gpio18", "gpio19", \
-		"gpio20", "gpio21", "gpio22", "gpio32", "gpio24", \
+		"gpio20", "gpio21", "gpio22", "gpio23", "gpio24", \
 		"gpio25", "gpio26", "gpio27"
 #define RP1_ALL_PINS RP1_ALL_LEGACY_PINS, \
 		"gpio28", "gpio29", "gpio30", "gpio31", "gpio32", \
