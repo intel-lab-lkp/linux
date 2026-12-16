@@ -975,7 +975,7 @@ int skb_pp_cow_data(struct page_pool *pool, struct sk_buff **pskb,
 		return -ENOMEM;
 
 	size = min_t(u32, skb->len, max_head_size);
-	truesize = SKB_HEAD_ALIGN(size) + headroom;
+	truesize = SKB_HEAD_ALIGN(size + headroom);
 	data = page_pool_dev_alloc_va(pool, &truesize);
 	if (!data)
 		return -ENOMEM;
