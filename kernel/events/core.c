@@ -8725,6 +8725,13 @@ static u64 perf_get_pgtable_size(struct mm_struct *mm, unsigned long addr)
 	if (pgd_leaf(pgd))
 		return pgd_leaf_size(pgd);
 
+	/*
+	 * A bad entry is not a page table to walk.  Check for it after
+	 * the leaf check: on some architectures a leaf entry is bad too.
+	 */
+	if (pgd_bad(pgd))
+		return 0;
+
 	p4dp = p4d_offset_lockless(pgdp, pgd, addr);
 	p4d = p4dp_get(p4dp);
 	if (!p4d_present(p4d))
@@ -8732,6 +8739,9 @@ static u64 perf_get_pgtable_size(struct mm_struct *mm, unsigned long addr)
 
 	if (p4d_leaf(p4d))
 		return p4d_leaf_size(p4d);
+
+	if (p4d_bad(p4d))
+		return 0;
 
 	pudp = pud_offset_lockless(p4dp, p4d, addr);
 	pud = pudp_get(pudp);
@@ -8741,8 +8751,10 @@ static u64 perf_get_pgtable_size(struct mm_struct *mm, unsigned long addr)
 	if (pud_leaf(pud))
 		return pud_leaf_size(pud);
 
+	if (pud_bad(pud))
+		return 0;
+
 	pmdp = pmd_offset_lockless(pudp, pud, addr);
-again:
 	pmd = pmdp_get_lockless(pmdp);
 	if (!pmd_present(pmd))
 		return 0;
@@ -8750,9 +8762,12 @@ again:
 	if (pmd_leaf(pmd))
 		return pmd_leaf_size(pmd);
 
+	if (pmd_bad(pmd))
+		return 0;
+
 	ptep = pte_offset_map(&pmd, addr);
 	if (!ptep)
-		goto again;
+		return 0;
 
 	pte = ptep_get_lockless(ptep);
 	if (pte_present(pte))
