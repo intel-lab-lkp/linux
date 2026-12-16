@@ -6452,6 +6452,19 @@ static int amdgpu_device_sched_resume(struct list_head *device_list,
 	return r;
 }
 
+/*
+ * amdgpu_device_sched_resume() clears asic_reset_res, but it is not called
+ * when the ASIC reset fails. Clear the field here so that the next reset
+ * does not report this failure.
+ */
+static void amdgpu_device_clear_asic_reset_res(struct list_head *device_list)
+{
+	struct amdgpu_device *tmp_adev = NULL;
+
+	list_for_each_entry(tmp_adev, device_list, reset_list)
+		tmp_adev->asic_reset_res = 0;
+}
+
 static void amdgpu_device_gpu_resume(struct amdgpu_device *adev,
 			      struct list_head *device_list,
 			      bool   need_emergency_restart)
@@ -6587,6 +6600,8 @@ skip_hw_reset:
 skip_sched_resume:
 	amdgpu_device_gpu_resume(adev, &device_list, need_emergency_restart);
 reset_unlock:
+	if (r)
+		amdgpu_device_clear_asic_reset_res(&device_list);
 	amdgpu_device_recovery_put_reset_lock(adev, &device_list);
 	amdgpu_ras_post_reset(adev, &device_list);
 end_reset:
