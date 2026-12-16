@@ -1513,7 +1513,13 @@ static void ucsi_handle_connector_change(struct work_struct *work)
 			complete(&con->complete);
 	}
 
-	if (change & UCSI_CONSTAT_CONNECT_CHANGE) {
+	/*
+	 * The PPM may report a connected port without setting
+	 * CONNECT_CHANGE. Reconcile the partner state with the
+	 * current connection status in that case.
+	 */
+	if ((change & UCSI_CONSTAT_CONNECT_CHANGE) ||
+	    !!con->partner != UCSI_CONSTAT(con, CONNECTED)) {
 		typec_set_pwr_role(con->port, role);
 		ucsi_port_psy_changed(con);
 		ucsi_partner_change(con);
