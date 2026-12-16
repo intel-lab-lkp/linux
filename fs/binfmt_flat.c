@@ -633,7 +633,7 @@ static int load_flat_file(struct linux_binprm *bprm,
 			 */
 			long unz_text_len = text_len - sizeof(struct flat_hdr);
 			long unz_len = unz_text_len + full_data;
-			char *unz_data = vmalloc(unz_len);
+			char *unz_data = vzalloc(unz_len);
 			if (!unz_data) {
 				result = -ENOMEM;
 			} else {
@@ -655,7 +655,7 @@ static int load_flat_file(struct linux_binprm *bprm,
 				result = decompress_exec(bprm, text_len, (char *) datapos,
 						 full_data, 0);
 #else
-				char *unz_data = vmalloc(full_data);
+				char *unz_data = vzalloc(full_data);
 				if (!unz_data) {
 					result = -ENOMEM;
 				} else {
