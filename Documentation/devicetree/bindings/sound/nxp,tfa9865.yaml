@@ -4,22 +4,35 @@
 $id: http://devicetree.org/schemas/sound/nxp,tfa9865.yaml#
 $schema: http://devicetree.org/meta-schemas/core.yaml#
 
-title: NXP/Goodix TFA9865 Audio Amplifier
+title: NXP/Goodix TFA9865, TFA9873 and TFA9874 Audio Amplifiers
 
 maintainers:
   - Venkat Yadlapati <venkat.yadlapati@yahoo.com>
 
 description:
-  The TFA9865 is a mono class-D speaker amplifier with an integrated boost
-  converter and voltage/current sensing. It is controlled over I2C and
-  receives audio over I2S/TDM.
+  The TFA9865, TFA9873 and TFA9874 are mono class-D speaker amplifiers with
+  an integrated boost converter and voltage/current sensing, and no on-chip
+  DSP. They are controlled over I2C and receive audio over I2S/TDM. The
+  board specific settings of the TFA9873 and TFA9874 come from an NXP
+  container file.
 
 allOf:
   - $ref: dai-common.yaml#
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: nxp,tfa9865
+    then:
+      properties:
+        firmware-name: false
 
 properties:
   compatible:
-    const: nxp,tfa9865
+    enum:
+      - nxp,tfa9865
+      - nxp,tfa9873
+      - nxp,tfa9874
 
   reg:
     maxItems: 1
@@ -32,6 +45,12 @@ properties:
 
   vddd-supply:
     description: Digital supply (1.8 V)
+
+  firmware-name:
+    maxItems: 1
+    description:
+      Name of the NXP container file holding the board settings, if not
+      tfa98xx.cnt.
 
   '#sound-dai-cells':
     const: 0
