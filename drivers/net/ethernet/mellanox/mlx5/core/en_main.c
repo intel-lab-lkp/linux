@@ -2981,12 +2981,19 @@ int mlx5e_open_channels(struct mlx5e_priv *priv,
 		goto err_out;
 
 	for (i = 0; i < chs->num; i++) {
+		struct netdev_queue_config qcfg, *q = NULL;
 		struct xsk_buff_pool *xsk_pool = NULL;
 
 		if (chs->params.xdp_prog)
 			xsk_pool = mlx5e_xsk_get_pool(&chs->params, chs->params.xsk, i);
 
-		err = mlx5e_open_channel(priv, i, &chs->params, NULL,
+		/* A memory provider may ask for larger pages */
+		if (netif_rxq_has_unreadable_mp(priv->netdev, i)) {
+			netdev_queue_config(priv->netdev, i, &qcfg);
+			q = &qcfg;
+		}
+
+		err = mlx5e_open_channel(priv, i, &chs->params, q,
 					 xsk_pool, &chs->c[i]);
 		if (err)
 			goto err_close_channels;
