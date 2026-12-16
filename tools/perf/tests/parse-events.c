@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 #include "parse-events.h"
+#include "cpumap.h"
 #include "evsel.h"
 #include "evsel_fprintf.h"
 #include "evlist.h"
@@ -11,6 +12,7 @@
 #include "strbuf.h"
 #include <dirent.h>
 #include <errno.h>
+#include <stdio.h>
 #include "fncache.h"
 #include <sys/types.h>
 #include <sys/stat.h>
@@ -2946,6 +2948,209 @@ static int test__pmu_events_alias2(struct test_suite *test __maybe_unused,
 	return ret;
 }
 
+/**
+ * parse_to_evlist() - Parse an event string into a freshly allocated evlist.
+ * @str: Event specification string to parse.
+ * @fake_pmu: Whether to enable fake PMU mode during parsing.
+ * @out: Output pointer receiving the parsed &struct evlist on success.
+ *
+ * Return: %0 on success, or a non-zero error code on parse or allocation failure.
+ */
+static int parse_to_evlist(const char *str, bool fake_pmu, struct evlist **out)
+{
+	struct parse_events_error err;
+	struct evlist *evlist;
+	int ret;
+
+	*out = NULL;
+	evlist = evlist__new();
+	if (!evlist)
+		return -ENOMEM;
+
+	parse_events_error__init(&err);
+	ret = __parse_events(evlist, str, /*pmu_filter=*/NULL,
+			     /*cputype_filter=*/false, &err, fake_pmu,
+			     /*warn_if_reordered=*/false, /*fake_tp=*/true);
+	parse_events_error__exit(&err);
+	if (ret) {
+		evlist__put(evlist);
+		return ret;
+	}
+	*out = evlist;
+	return 0;
+}
+
+/**
+ * test__group_cpu_splitting() - Verify event group splitting for differing CPUs.
+ * @test: Test suite descriptor (unused).
+ * @subtest: Subtest index (unused).
+ *
+ * Return: %TEST_OK on success, %TEST_SKIP if fewer than two online CPUs exist
+ *         on a core PMU, or %TEST_FAIL on mismatch.
+ */
+static int test__group_cpu_splitting(struct test_suite *test __maybe_unused,
+				     int subtest __maybe_unused)
+{
+	struct perf_pmu *core_pmu = perf_pmus__find_core_pmu();
+	struct perf_cpu_map *online = NULL, *pmu_cpus = NULL;
+	struct perf_cpu cpu0, cpu1;
+	struct evlist *evlist = NULL;
+	struct evsel *e0, *e1, *e2, *e3;
+	char buf[512];
+	int max_cpu;
+	int ret = TEST_FAIL;
+
+	if (!core_pmu)
+		return TEST_SKIP;
+
+	online = cpu_map__online();
+	pmu_cpus = perf_cpu_map__is_empty(core_pmu->cpus)
+		   ? perf_cpu_map__get(online)
+		   : perf_cpu_map__intersect(core_pmu->cpus, online);
+	if (perf_cpu_map__nr(pmu_cpus) < 2) {
+		ret = TEST_SKIP;
+		goto out;
+	}
+
+	cpu0 = perf_cpu_map__cpu(pmu_cpus, 0);
+	cpu1 = perf_cpu_map__cpu(pmu_cpus, 1);
+	max_cpu = perf_cpu_map__max(online).cpu;
+	if (!perf_cpu_map__is_empty(core_pmu->cpus))
+		max_cpu = max_t(int, max_cpu,
+				perf_cpu_map__max(core_pmu->cpus).cpu);
+
+	/* Mixed-CPU group splits by effective CPU while keeping matching CPUs together. */
+	snprintf(buf, sizeof(buf),
+		 "{%s/cycles,cpu=%d/,%s/instructions,cpu=%d/,%s/cache-references,cpu=%d/,%s/cache-misses,cpu=%d/}",
+		 core_pmu->name, cpu0.cpu, core_pmu->name, cpu1.cpu,
+		 core_pmu->name, cpu0.cpu, core_pmu->name, cpu1.cpu);
+	if (parse_to_evlist(buf, /*fake_pmu=*/false, &evlist)) {
+		pr_debug("Failed to parse mixed-CPU group '%s'\n", buf);
+		goto out;
+	}
+	if (evlist__nr_entries(evlist) != 4 || evlist__nr_groups(evlist) != 2) {
+		pr_debug("Expected 4 events in 2 groups for '%s'\n", buf);
+		goto out;
+	}
+	e0 = evlist__first(evlist);
+	e1 = evsel__next(e0);
+	e2 = evsel__next(e1);
+	e3 = evsel__next(e2);
+	if (e0->core.nr_members != 2 || !evsel__has_leader(e1, e0) ||
+	    !perf_cpu_map__equal(e0->core.cpus, e1->core.cpus) ||
+	    e2->core.nr_members != 2 || !evsel__has_leader(e3, e2) ||
+	    !perf_cpu_map__equal(e2->core.cpus, e3->core.cpus) ||
+	    perf_cpu_map__equal(e0->core.cpus, e2->core.cpus)) {
+		pr_debug("Mixed-CPU group split mismatch for '%s'\n", buf);
+		goto out;
+	}
+	evlist__put(evlist);
+	evlist = NULL;
+
+	/* Same CPU stays in a single group. */
+	snprintf(buf, sizeof(buf), "{%s/cycles,cpu=%d/,%s/instructions,cpu=%d/}",
+		 core_pmu->name, cpu0.cpu, core_pmu->name, cpu0.cpu);
+	if (parse_to_evlist(buf, /*fake_pmu=*/false, &evlist)) {
+		pr_debug("Failed to parse same-CPU group '%s'\n", buf);
+		goto out;
+	}
+	if (evlist__nr_groups(evlist) != 1 ||
+	    evlist__first(evlist)->core.nr_members != 2) {
+		pr_debug("Expected 1 group of 2 members for '%s'\n", buf);
+		goto out;
+	}
+	evlist__put(evlist);
+	evlist = NULL;
+
+	/* Superset CPU mask on a core PMU stays grouped with unrestricted sibling. */
+	if (max_cpu >= 0) {
+		snprintf(buf, sizeof(buf), "{%s/cycles,cpu=0-%d/,%s/instructions/}",
+			 core_pmu->name, max_cpu, core_pmu->name);
+		if (parse_to_evlist(buf, /*fake_pmu=*/false, &evlist)) {
+			pr_debug("Failed to parse superset-CPU group '%s'\n", buf);
+			goto out;
+		}
+		if (evlist__nr_groups(evlist) != 1 ||
+		    evlist__first(evlist)->core.nr_members != 2) {
+			pr_debug("Expected superset group to stay intact for '%s'\n", buf);
+			goto out;
+		}
+		evlist__put(evlist);
+		evlist = NULL;
+	}
+
+	/* Unrestricted software + unrestricted hardware stays grouped. */
+	snprintf(buf, sizeof(buf), "{software/cpu-clock/,%s/cycles/}", core_pmu->name);
+	if (parse_to_evlist(buf, /*fake_pmu=*/false, &evlist)) {
+		pr_debug("Failed to parse unrestricted sw+hw group '%s'\n", buf);
+		goto out;
+	}
+	if (evlist__nr_groups(evlist) != 1) {
+		pr_debug("Expected unrestricted sw+hw in 1 group for '%s'\n", buf);
+		goto out;
+	}
+	evlist__put(evlist);
+	evlist = NULL;
+
+	/* Software and hardware with matching explicit CPU stay grouped. */
+	snprintf(buf, sizeof(buf), "{software/cpu-clock,cpu=%d/,%s/cycles,cpu=%d/}",
+		 cpu0.cpu, core_pmu->name, cpu0.cpu);
+	if (parse_to_evlist(buf, /*fake_pmu=*/false, &evlist)) {
+		pr_debug("Failed to parse matched-CPU sw+hw group '%s'\n", buf);
+		goto out;
+	}
+	if (evlist__nr_groups(evlist) != 1) {
+		pr_debug("Expected matched-CPU sw+hw in 1 group for '%s'\n", buf);
+		goto out;
+	}
+	evlist__put(evlist);
+	evlist = NULL;
+
+	/* Unrestricted software (all CPUs) splits from single-CPU hardware event. */
+	snprintf(buf, sizeof(buf), "{software/cpu-clock/,%s/cycles,cpu=%d/}",
+		 core_pmu->name, cpu0.cpu);
+	if (parse_to_evlist(buf, /*fake_pmu=*/false, &evlist)) {
+		pr_debug("Failed to parse mismatched sw+hw group '%s'\n", buf);
+		goto out;
+	}
+	if (evlist__nr_groups(evlist) != 0) {
+		pr_debug("Expected mismatched sw+hw group to split for '%s'\n", buf);
+		goto out;
+	}
+	evlist__put(evlist);
+	evlist = NULL;
+
+	/* Software follower with explicit CPU stays grouped with matching non-leader member. */
+	snprintf(buf, sizeof(buf),
+		 "{%s/cycles,cpu=%d/,%s/instructions,cpu=%d/,software/task-clock,cpu=%d/}",
+		 core_pmu->name, cpu0.cpu, core_pmu->name, cpu1.cpu, cpu1.cpu);
+	if (parse_to_evlist(buf, /*fake_pmu=*/false, &evlist)) {
+		pr_debug("Failed to parse sw follower matched-member group '%s'\n", buf);
+		goto out;
+	}
+	if (evlist__nr_entries(evlist) != 3 || evlist__nr_groups(evlist) != 1) {
+		pr_debug("Expected sw follower to stay grouped with cpu1 member for '%s'\n", buf);
+		goto out;
+	}
+	e0 = evlist__first(evlist);
+	e1 = evsel__next(e0);
+	e2 = evsel__next(e1);
+	if (e0->core.nr_members != 1 || e1->core.nr_members != 2 ||
+	    !evsel__has_leader(e2, e1)) {
+		pr_debug("Unexpected group layout for '%s'\n", buf);
+		goto out;
+	}
+	evlist__put(evlist);
+	evlist = NULL;
+
+	ret = TEST_OK;
+out:
+	evlist__put(evlist);
+	perf_cpu_map__put(pmu_cpus);
+	perf_cpu_map__put(online);
+	return ret;
+}
+
 static struct test_case tests__parse_events[] = {
 	TEST_CASE_REASON("Test event parsing",
 			 events2,
@@ -2960,6 +3165,7 @@ static struct test_case tests__parse_events[] = {
 			 "no aliases in sysfs"),
 	TEST_CASE("Parsing of aliased events", pmu_events_alias2),
 	TEST_CASE("Parsing of terms (event modifiers)", terms2),
+	TEST_CASE("Group splitting for differing event CPUs", group_cpu_splitting),
 	{	.name = NULL, }
 };
 
