@@ -33,6 +33,8 @@ struct berlin_pinctrl_desc {
 	const u32			*drive_strengths_ua;
 };
 
+struct fwnode_handle;
+
 #define BERLIN_PINCTRLCONF_GROUP(_name, _offset, _width, _lsb,		\
 		_conf_offset, _conf_bits, ...)				\
 	{								\
@@ -69,6 +71,7 @@ int berlin_pinctrl_probe(struct platform_device *pdev,
 
 int berlin_pinctrl_probe_regmap(struct platform_device *pdev,
 				const struct berlin_pinctrl_desc *desc,
-				struct regmap *regmap);
+				struct regmap *regmap,
+				struct fwnode_handle *fwnode);
 
 #endif /* __PINCTRL_BERLIN_H */

@@ -57,6 +57,7 @@ struct berlin_pinctrl {
 	struct pinfunction *functions;
 	unsigned nfunctions;
 	struct pinctrl_dev *pctrl_dev;
+	struct pinctrl_desc pinctrl_desc;
 };
 
 static int berlin_pinctrl_get_group_count(struct pinctrl_dev *pctrl_dev)
@@ -466,7 +467,8 @@ static const struct pinctrl_desc berlin_pctrl_desc = {
 
 int berlin_pinctrl_probe_regmap(struct platform_device *pdev,
 				const struct berlin_pinctrl_desc *desc,
-				struct regmap *regmap)
+				struct regmap *regmap,
+				struct fwnode_handle *fwnode)
 {
 	struct device *dev = &pdev->dev;
 	struct berlin_pinctrl *pctrl;
@@ -488,8 +490,9 @@ int berlin_pinctrl_probe_regmap(struct platform_device *pdev,
 		return ret;
 	}
 
-	pctrl->pctrl_dev = devm_pinctrl_register(dev, &berlin_pctrl_desc,
-						 pctrl);
+	pctrl->pinctrl_desc = berlin_pctrl_desc;
+	pctrl->pinctrl_desc.fwnode = fwnode;
+	pctrl->pctrl_dev = devm_pinctrl_register(dev, &pctrl->pinctrl_desc, pctrl);
 	if (IS_ERR(pctrl->pctrl_dev)) {
 		dev_err(dev, "failed to register pinctrl driver\n");
 		return PTR_ERR(pctrl->pctrl_dev);
@@ -510,7 +513,7 @@ int berlin_pinctrl_probe(struct platform_device *pdev,
 	if (IS_ERR(regmap))
 		return PTR_ERR(regmap);
 
-	return berlin_pinctrl_probe_regmap(pdev, desc, regmap);
+	return berlin_pinctrl_probe_regmap(pdev, desc, regmap, NULL);
 }
 EXPORT_SYMBOL_GPL(berlin_pinctrl_probe);
 
