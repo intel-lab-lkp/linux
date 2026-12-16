@@ -22,6 +22,7 @@
 
 #include <linux/cache.h>
 #include <linux/cc_platform.h>
+#include <linux/cc_shared.h>
 #include <linux/ctype.h>
 #include <linux/debugfs.h>
 #include <linux/dma-direct.h>
@@ -711,42 +712,49 @@ void __init swiotlb_exit(void)
  * @bytes:	Size of the buffer.
  * @phys_limit:	Maximum allowed physical address of the buffer.
  * @attrs:	DMA attributes for the allocation.
+ * @alloc_size: Receives the actual allocation size on success.
  *
- * Allocate pages from the buddy allocator. If successful, make the allocated
- * pages decrypted that they can be used for DMA.
+ * Allocate private or shared pages from the buddy allocator.
  *
- * Return: Decrypted pages, %NULL on allocation failure, or ERR_PTR(-EAGAIN)
+ * Return: Allocated pages, %NULL on allocation failure, or ERR_PTR(-EAGAIN)
  * if the allocated physical address was above @phys_limit.
  */
 static struct page *alloc_dma_pages(gfp_t gfp, size_t bytes,
-		u64 phys_limit, unsigned long attrs)
+		u64 phys_limit, unsigned long attrs, size_t *alloc_size)
 {
-	unsigned int order = get_order(bytes);
 	bool cc_shared = attrs & __DMA_ATTR_ALLOC_CC_SHARED;
+	unsigned int order = get_order(bytes);
 	struct page *page;
 	phys_addr_t paddr;
 	void *vaddr;
 
-	page = alloc_pages(gfp, order);
-	if (!page)
-		return NULL;
+	if (cc_shared) {
+		vaddr = alloc_cc_shared(gfp, bytes);
+		if (!vaddr)
+			return NULL;
+
+		page = virt_to_page(vaddr);
+		bytes = cc_shared_alloc_size(vaddr);
+	} else {
+		page = alloc_pages(gfp, order);
+		if (!page)
+			return NULL;
+
+		bytes = PAGE_SIZE << order;
+	}
 
 	paddr = page_to_phys(page);
-	if (paddr + bytes - 1 > phys_limit) {
-		__free_pages(page, order);
+	if (paddr > phys_limit || bytes - 1 > phys_limit - paddr) {
+		if (cc_shared)
+			free_cc_shared(vaddr);
+		else
+			__free_pages(page, order);
+
 		return ERR_PTR(-EAGAIN);
 	}
 
-	vaddr = phys_to_virt(paddr);
-	if (cc_shared && set_memory_decrypted((unsigned long)vaddr, PFN_UP(bytes)))
-		goto error;
+	*alloc_size = bytes;
 	return page;
-
-error:
-	/* Intentional leak if pages cannot be encrypted again. */
-	if (cc_shared && !set_memory_encrypted((unsigned long)vaddr, PFN_UP(bytes)))
-		__free_pages(page, order);
-	return NULL;
 }
 
 /**
@@ -757,15 +765,19 @@ error:
  * @phys_limit:	Maximum allowed physical address of the buffer.
  * @gfp:	GFP flags for the allocation.
  * @vaddr:	Receives the virtual address for the allocated buffer.
+ * @alloc_size: Returns the usable buffer size on success.
  *
  * Return: Allocated pages, or %NULL on allocation failure.
  */
 static struct page *swiotlb_alloc_tlb(struct device *dev,
 		struct io_tlb_mem *mem, size_t bytes,
-		u64 phys_limit, gfp_t gfp, void **vaddr)
+		u64 phys_limit, gfp_t gfp, void **vaddr, size_t *alloc_size)
 {
 	struct page *page;
-	unsigned long attrs = mem->cc_shared ? __DMA_ATTR_ALLOC_CC_SHARED : 0;
+	unsigned long attrs = 0;
+
+	if (mem->cc_shared)
+		attrs = __DMA_ATTR_ALLOC_CC_SHARED;
 
 	*vaddr = NULL;
 	/*
@@ -777,8 +789,12 @@ static struct page *swiotlb_alloc_tlb(struct device *dev,
 		if (!IS_ENABLED(CONFIG_DMA_COHERENT_POOL))
 			return NULL;
 
-		return dma_alloc_from_pool(dev, bytes, vaddr, gfp,
-					   attrs, dma_coherent_ok);
+		page = dma_alloc_from_pool(dev, bytes, vaddr, gfp, attrs,
+					   dma_coherent_ok);
+		if (page)
+			*alloc_size = bytes;
+
+		return page;
 	}
 
 	gfp &= ~GFP_ZONEMASK;
@@ -787,7 +803,8 @@ static struct page *swiotlb_alloc_tlb(struct device *dev,
 	else if (phys_limit <= DMA_BIT_MASK(32))
 		gfp |= __GFP_DMA32;
 
-	while (IS_ERR(page = alloc_dma_pages(gfp, bytes, phys_limit, attrs))) {
+	while (IS_ERR(page = alloc_dma_pages(gfp, bytes, phys_limit, attrs,
+					     alloc_size))) {
 		if (IS_ENABLED(CONFIG_ZONE_DMA32) &&
 		    phys_limit < DMA_BIT_MASK(64) &&
 		    !(gfp & (__GFP_DMA32 | __GFP_DMA)))
@@ -817,9 +834,9 @@ static void swiotlb_free_tlb(void *vaddr, size_t bytes, bool cc_shared)
 	    dma_free_from_pool(NULL, vaddr, bytes))
 		return;
 
-	/* Intentional leak if pages cannot be encrypted again. */
-	if (!cc_shared ||
-	    !set_memory_encrypted((unsigned long)vaddr, PFN_UP(bytes)))
+	if (cc_shared)
+		free_cc_shared(vaddr);
+	else
 		__free_pages(virt_to_page(vaddr), get_order(bytes));
 }
 
@@ -834,8 +851,9 @@ static void swiotlb_free_tlb(void *vaddr, size_t bytes, bool cc_shared)
  * @gfp:	GFP flags for the allocations.
  *
  * Allocate and initialize a new IO TLB memory pool. The actual number of
- * slabs may be reduced if allocation of @nslabs fails. If even
- * @minslabs cannot be allocated, this function fails.
+ * slabs may be reduced if allocation of @nslabs fails, or increased to use
+ * allocation padding. If even @minslabs cannot be allocated, this function
+ * fails.
  *
  * Return: New memory pool, or %NULL on allocation failure.
  */
@@ -865,13 +883,15 @@ static struct io_tlb_pool *swiotlb_alloc_pool(struct device *dev,
 
 	tlb_size = nslabs << IO_TLB_SHIFT;
 	while (!(tlb = swiotlb_alloc_tlb(dev, mem, tlb_size,
-					 phys_limit, gfp, &tlb_vaddr))) {
+					 phys_limit, gfp, &tlb_vaddr, &tlb_size))) {
 		if (nslabs <= minslabs)
 			goto error_tlb;
 		nslabs = ALIGN(nslabs >> 1, IO_TLB_SEGSIZE);
 		nareas = limit_nareas(nareas, nslabs);
 		tlb_size = nslabs << IO_TLB_SHIFT;
 	}
+
+	nslabs = tlb_size >> IO_TLB_SHIFT;
 
 	slot_order = get_order(array_size(sizeof(*pool->slots), nslabs));
 	pool->slots = (struct io_tlb_slot *)
