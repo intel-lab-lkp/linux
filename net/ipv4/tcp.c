@@ -2738,13 +2738,16 @@ static int tcp_recvmsg_locked(struct sock *sk, struct msghdr *msg, size_t len,
 		skb_queue_walk(&sk->sk_receive_queue, skb) {
 			last = skb;
 			/* Now that we have two receive queues this
-			 * shouldn't happen.
+			 * shouldn't happen, unless MSG_PEEK is used
+			 * with a huge sk_peek_off.
 			 */
-			if (WARN(before(*seq, TCP_SKB_CB(skb)->seq),
-				 "TCP recvmsg seq # bug: copied %X, seq %X, rcvnxt %X, fl %X\n",
-				 *seq, TCP_SKB_CB(skb)->seq, tp->rcv_nxt,
-				 flags))
+			if (before(*seq, TCP_SKB_CB(skb)->seq)) {
+				WARN(!(flags & MSG_PEEK),
+				     "TCP recvmsg seq # bug: copied %X, seq %X, rcvnxt %X, fl %X\n",
+				     *seq, TCP_SKB_CB(skb)->seq, tp->rcv_nxt,
+				     flags);
 				break;
+			}
 
 			offset = *seq - TCP_SKB_CB(skb)->seq;
 			if (unlikely(TCP_SKB_CB(skb)->tcp_flags & TCPHDR_SYN)) {
