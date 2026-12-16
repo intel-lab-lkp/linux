@@ -755,7 +755,9 @@ static void close_data_fd(struct dso_data *dso_data) __must_hold(&dso__data_open
 	if (dso_data->fd >= 0) {
 		close(dso_data->fd);
 		dso_data->fd = -1;
+		down_write(&dso_data->cache_lock);
 		dso_data->file_size = 0;
+		up_write(&dso_data->cache_lock);
 		dso__list_del(dso_data);
 	}
 }
@@ -1091,10 +1093,11 @@ static ssize_t bpf_read(struct dso *dso, u64 offset, char *data)
 	return size;
 }
 
-static int bpf_size(struct dso *dso)
+static int bpf_size(struct dso *dso, u64 *size_out)
 {
 	struct bpf_prog_info_node *node;
 	struct dso_bpf_prog *dso_bpf_prog = dso__bpf_prog(dso);
+	u64 len;
 
 	node = perf_env__find_bpf_prog_info(dso_bpf_prog->env, dso_bpf_prog->id);
 	if (!node || !node->info_linear) {
@@ -1102,7 +1105,9 @@ static int bpf_size(struct dso *dso)
 		return -1;
 	}
 
-	dso__data(dso)->file_size = node->info_linear->info.jited_prog_len;
+	len = node->info_linear->info.jited_prog_len;
+	dso__data_set_file_size(dso, len);
+	*size_out = len;
 	return 0;
 }
 #endif // HAVE_LIBBPF_SUPPORT
@@ -1347,13 +1352,44 @@ static ssize_t cached_io(struct dso *dso, struct machine *machine,
 	return r;
 }
 
-static int file_size(struct dso *dso, struct machine *machine)
+static int __dso__data_file_size(struct dso *dso, struct machine *machine,
+				 u64 *size_out)
 {
 	int ret = 0;
 	struct stat st;
 
-	mutex_lock(&dso__data_open_lock);
+	/*
+	 * Fast path: read cached file_size under the per-DSO cache_lock so
+	 * cached reads stay concurrent and never stall on the global
+	 * dso__data_open_lock.
+	 */
+	down_read(dso__cache_lock(dso));
+	if (RC_CHK_ACCESS(dso)->data.file_size) {
+		*size_out = RC_CHK_ACCESS(dso)->data.file_size;
+		up_read(dso__cache_lock(dso));
+		return 0;
+	}
+	up_read(dso__cache_lock(dso));
 
+	mutex_lock(&dso__data_open_lock);
+	down_read(dso__cache_lock(dso));
+	if (RC_CHK_ACCESS(dso)->data.file_size) {
+		*size_out = RC_CHK_ACCESS(dso)->data.file_size;
+		up_read(dso__cache_lock(dso));
+		goto out;
+	}
+	up_read(dso__cache_lock(dso));
+
+	if (dso__data(dso)->status == DSO_DATA_STATUS_ERROR) {
+		ret = -1;
+		goto out;
+	}
+#ifdef HAVE_LIBBPF_SUPPORT
+	if (dso__binary_type(dso) == DSO_BINARY_TYPE__BPF_PROG_INFO) {
+		mutex_unlock(&dso__data_open_lock);
+		return bpf_size(dso, size_out);
+	}
+#endif
 	/*
 	 * dso__data(dso)->fd might be closed if other thread opened another
 	 * file (dso) due to open file limit (RLIMIT_NOFILE).
@@ -1372,25 +1408,21 @@ static int file_size(struct dso *dso, struct machine *machine)
 		dso__data(dso)->status = DSO_DATA_STATUS_ERROR;
 		goto out;
 	}
-	dso__data(dso)->file_size = st.st_size;
+	down_write(dso__cache_lock(dso));
+	RC_CHK_ACCESS(dso)->data.file_size = (u64)st.st_size;
+	up_write(dso__cache_lock(dso));
+	*size_out = (u64)st.st_size;
 
 out:
 	mutex_unlock(&dso__data_open_lock);
 	return ret;
 }
 
-int dso__data_file_size(struct dso *dso, struct machine *machine)
+void dso__data_set_file_size(struct dso *dso, u64 file_size)
 {
-	if (dso__data(dso)->file_size)
-		return 0;
-
-	if (dso__data(dso)->status == DSO_DATA_STATUS_ERROR)
-		return -1;
-#ifdef HAVE_LIBBPF_SUPPORT
-	if (dso__binary_type(dso) == DSO_BINARY_TYPE__BPF_PROG_INFO)
-		return bpf_size(dso);
-#endif
-	return file_size(dso, machine);
+	down_write(dso__cache_lock(dso));
+	RC_CHK_ACCESS(dso)->data.file_size = file_size;
+	up_write(dso__cache_lock(dso));
 }
 
 /**
@@ -1402,22 +1434,60 @@ int dso__data_file_size(struct dso *dso, struct machine *machine)
  */
 off_t dso__data_size(struct dso *dso, struct machine *machine)
 {
-	if (dso__data_file_size(dso, machine))
+	u64 sz = 0;
+
+	if (__dso__data_file_size(dso, machine, &sz))
 		return -1;
 
 	/* For now just estimate dso data size is close to file size */
-	return dso__data(dso)->file_size;
+	return sz;
 }
 
 static ssize_t data_read_write_offset(struct dso *dso, struct machine *machine,
 				      u64 offset, u8 *data, ssize_t size,
 				      bool out)
 {
-	if (dso__data_file_size(dso, machine))
+	u64 sz = 0;
+
+	/*
+	 * Fast path: validate offset against cached file_size and serve the
+	 * first cached chunk under one dso__cache_lock(dso) acquisition,
+	 * falling back to cached_io() only for any remaining bytes.
+	 */
+	if (out && size > 0 && offset + (u64)size >= offset) {
+		down_read(dso__cache_lock(dso));
+		sz = RC_CHK_ACCESS(dso)->data.file_size;
+		if (sz) {
+			struct dso_cache *cache;
+
+			if (offset > sz) {
+				up_read(dso__cache_lock(dso));
+				return -1;
+			}
+			cache = __dso_cache__find(dso, offset);
+			if (cache) {
+				ssize_t r = dso_cache__memcpy(cache, offset, data,
+							      size, true);
+				ssize_t rest;
+
+				up_read(dso__cache_lock(dso));
+				if (r <= 0 || r == size)
+					return r;
+				rest = cached_io(dso, machine, offset + r,
+						 data + r, size - r, out);
+				return rest < 0 ? rest : r + rest;
+			}
+			up_read(dso__cache_lock(dso));
+			return cached_io(dso, machine, offset, data, size, out);
+		}
+		up_read(dso__cache_lock(dso));
+	}
+
+	if (__dso__data_file_size(dso, machine, &sz))
 		return -1;
 
 	/* Check the offset sanity. */
-	if (offset > dso__data(dso)->file_size)
+	if (offset > sz)
 		return -1;
 
 	if (offset + size < offset)
