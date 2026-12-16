@@ -283,6 +283,41 @@ static void gpu_test_buddy_fragmentation_performance(struct kunit *test)
 	gpu_buddy_fini(&mm);
 }
 
+static void gpu_test_buddy_range_bias_performance(struct kunit *test)
+{
+	LIST_HEAD(allocated);
+	LIST_HEAD(cleared);
+	LIST_HEAD(dirty);
+	struct gpu_buddy mm;
+	ktime_t t0;
+	u64 i;
+
+	/*
+	 * Cut an NPS4-like quarter of the manager into 64 KiB blocks and free
+	 * every other one as cleared, then allocate dirty 64 KiB blocks in it.
+	 */
+	KUNIT_ASSERT_FALSE(test, gpu_buddy_init(&mm, SZ_4G, SZ_4K));
+	for (i = 0; i < SZ_1G / SZ_64K; i++)
+		KUNIT_ASSERT_FALSE(test, gpu_buddy_alloc_blocks(&mm, SZ_1G + i * SZ_64K,
+								SZ_1G + (i + 1) * SZ_64K,
+								SZ_64K, SZ_64K,
+								(i & 1) ? &cleared : &allocated,
+								GPU_BUDDY_RANGE_ALLOCATION));
+	gpu_buddy_free_list(&mm, &cleared, GPU_BUDDY_CLEARED);
+
+	t0 = ktime_get();
+	for (i = 0; i < 4096; i++)
+		KUNIT_ASSERT_FALSE(test, gpu_buddy_alloc_blocks(&mm, SZ_1G, SZ_2G, SZ_64K,
+								SZ_64K, &dirty,
+								GPU_BUDDY_RANGE_ALLOCATION));
+	kunit_info(test, "Range-biased allocation took %lld us\n",
+		   ktime_us_delta(ktime_get(), t0));
+
+	gpu_buddy_free_list(&mm, &dirty, 0);
+	gpu_buddy_free_list(&mm, &allocated, 0);
+	gpu_buddy_fini(&mm);
+}
+
 static void gpu_test_buddy_dirty_tracker_performance(struct kunit *test)
 {
 	struct gpu_buddy_block *block, *tmp;
@@ -1701,6 +1736,7 @@ static struct kunit_case gpu_buddy_tests[] = {
 	KUNIT_CASE(gpu_test_buddy_alloc_range_clear_guard),
 	KUNIT_CASE_SLOW(gpu_test_buddy_fragmentation_performance),
 	KUNIT_CASE_SLOW(gpu_test_buddy_dirty_tracker_performance),
+	KUNIT_CASE_SLOW(gpu_test_buddy_range_bias_performance),
 	KUNIT_CASE(gpu_test_buddy_alloc_exceeds_max_order),
 	KUNIT_CASE(gpu_test_buddy_offset_aligned_allocation),
 	KUNIT_CASE(gpu_test_buddy_subtree_offset_alignment_stress),
