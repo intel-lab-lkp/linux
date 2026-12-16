@@ -408,7 +408,10 @@ static int f2fs_do_sync_file(struct file *file, loff_t start, loff_t end,
 	int ret = 0;
 	enum cp_reason_type cp_reason = 0;
 	unsigned int seq_id = 0;
+	unsigned int prev_seq_id;
 	bool has_append;
+	bool atomic_node = atomic;
+	bool fua_submitted = false;
 
 	if (unlikely(f2fs_readonly(inode->i_sb)))
 		return 0;
@@ -442,7 +445,7 @@ static int f2fs_do_sync_file(struct file *file, loff_t start, loff_t end,
 	 */
 	if (!atomic && has_append &&
 	    F2FS_OPTION(sbi).fsync_mode == FSYNC_MODE_STRICT)
-		atomic = true;
+		atomic_node = true;
 
 	/* if the inode is dirty, let's recover all the time */
 	if (!f2fs_skip_inode_update(inode, datasync)) {
@@ -489,11 +492,13 @@ go_write:
 		goto out;
 	}
 sync_nodes:
+	prev_seq_id = seq_id;
 	atomic_inc(&sbi->wb_sync_req[NODE]);
-	ret = f2fs_fsync_node_caches(sbi, inode, atomic, &seq_id);
+	ret = f2fs_fsync_node_caches(sbi, inode, atomic_node, &seq_id);
 	atomic_dec(&sbi->wb_sync_req[NODE]);
 	if (ret)
 		goto out;
+	fua_submitted = atomic_node && seq_id != prev_seq_id;
 
 	/* if cp_error was enabled, we should avoid infinite loop */
 	if (unlikely(f2fs_cp_error(sbi))) {
@@ -533,7 +538,8 @@ sync_nodes:
 	f2fs_remove_ino_entry(sbi, ino, APPEND_INO);
 	clear_inode_flag(inode, FI_APPEND_WRITE);
 flush_out:
-	if (!atomic && F2FS_OPTION(sbi).fsync_mode != FSYNC_MODE_NOBARRIER)
+	if (!atomic && !fua_submitted &&
+	    F2FS_OPTION(sbi).fsync_mode != FSYNC_MODE_NOBARRIER)
 		ret = f2fs_issue_flush(sbi, inode->i_ino);
 	if (!ret) {
 		f2fs_remove_ino_entry(sbi, ino, UPDATE_INO);
