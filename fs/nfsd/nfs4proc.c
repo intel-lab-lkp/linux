@@ -2952,6 +2952,8 @@ nfsd4_get_dir_delegation(struct svc_rqst *rqstp,
 	__be32 status;
 
 	status = nfsd_file_acquire_dir(rqstp, &cstate->current_fh, &nf);
+	if (status == nfserr_acces || status == nfserr_perm)
+		goto out_unavail;
 	if (status != nfs_ok)
 		return status;
 
@@ -2970,6 +2972,21 @@ nfsd4_get_dir_delegation(struct svc_rqst *rqstp,
 
 	gdd->gddr_notification[0] = requested & SUPPORTED_NOTIFY_MASK;
 
+	dd = nfsd_get_dir_deleg(cstate, gdd, nf);
+	nfsd_file_put(nf);
+	if (IS_ERR(dd))
+		goto out_unavail;
+
+	gdd->gddrnf_status = GDD4_OK;
+	memcpy(&gdd->gddr_stateid, &dd->dl_stid.sc_stateid, sizeof(gdd->gddr_stateid));
+	gdd->gddr_child_attributes[0] = dd->dl_child_attrs[0];
+	gdd->gddr_child_attributes[1] = dd->dl_child_attrs[1];
+	gdd->gddr_dir_attributes[0] = dd->dl_dir_attrs[0];
+	gdd->gddr_dir_attributes[1] = dd->dl_dir_attrs[1];
+	nfs4_put_stid(&dd->dl_stid);
+	return nfs_ok;
+
+out_unavail:
 	/*
 	 * RFC 8881, section 18.39.3 says:
 	 *
@@ -2982,20 +2999,7 @@ nfsd4_get_dir_delegation(struct svc_rqst *rqstp,
 	 * return NFS4_OK with a non-fatal status of GDD4_UNAVAIL in this
 	 * situation.
 	 */
-	dd = nfsd_get_dir_deleg(cstate, gdd, nf);
-	nfsd_file_put(nf);
-	if (IS_ERR(dd)) {
-		gdd->gddrnf_status = GDD4_UNAVAIL;
-		return nfs_ok;
-	}
-
-	gdd->gddrnf_status = GDD4_OK;
-	memcpy(&gdd->gddr_stateid, &dd->dl_stid.sc_stateid, sizeof(gdd->gddr_stateid));
-	gdd->gddr_child_attributes[0] = dd->dl_child_attrs[0];
-	gdd->gddr_child_attributes[1] = dd->dl_child_attrs[1];
-	gdd->gddr_dir_attributes[0] = dd->dl_dir_attrs[0];
-	gdd->gddr_dir_attributes[1] = dd->dl_dir_attrs[1];
-	nfs4_put_stid(&dd->dl_stid);
+	gdd->gddrnf_status = GDD4_UNAVAIL;
 	return nfs_ok;
 }
 
