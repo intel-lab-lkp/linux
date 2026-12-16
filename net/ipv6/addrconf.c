@@ -2546,6 +2546,9 @@ static struct fib6_info *addrconf_get_prefix_route(const struct in6_addr *pfx,
 		goto out;
 
 	for_each_fib6_node_rt_rcu(fn) {
+		if (rt->fib6_type != RTN_UNICAST)
+			continue;
+
 		/* prefix routes only use builtin fib6_nh */
 		if (rt->nh)
 			continue;
