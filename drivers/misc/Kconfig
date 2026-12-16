@@ -442,7 +442,7 @@ config MISC_RTSX
 
 config OPEN_DICE
 	tristate "Open Profile for DICE driver"
-	depends on OF_RESERVED_MEM
+	depends on OF_RESERVED_MEM || ACPI
 	depends on HAS_IOMEM
 	help
 	  This driver exposes a DICE reserved memory region to userspace via
