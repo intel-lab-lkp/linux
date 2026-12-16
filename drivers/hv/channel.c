@@ -8,6 +8,7 @@
  */
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
+#include <linux/cc_shared.h>
 #include <linux/kernel.h>
 #include <linux/sched.h>
 #include <linux/wait.h>
@@ -634,15 +635,8 @@ void vmbus_free_buffer(void *addr, struct page **chunks, u32 chunk_cnt)
 
 	vunmap(addr);
 
-	for (i = 0; i < chunk_cnt; i++) {
-		unsigned long vaddr =
-			(unsigned long)page_address(chunks[i]);
-		unsigned int order = folio_order(page_folio(chunks[i]));
-
-		if (set_memory_encrypted(vaddr, 1U << order))
-			continue;
-		__free_pages(chunks[i], order);
-	}
+	for (i = 0; i < chunk_cnt; i++)
+		free_cc_shared(page_address(chunks[i]));
 
 	kvfree(chunks);
 }
@@ -661,9 +655,9 @@ EXPORT_SYMBOL_GPL(vmbus_free_buffer);
  *
  * Buffers requiring decryption are allocated as a series of
  * physically-contiguous chunks, starting at MAX_PAGE_ORDER and falling back to
- * smaller orders on allocation failure. Each chunk is transitioned to
- * host-visible via set_memory_decrypted() on its direct-map address, then all
- * chunks are combined into a virtually-contiguous range via vmap().
+ * smaller orders on allocation failure. alloc_cc_shared_node() makes each
+ * chunk host-visible and zeroes it, then the requested pages are combined
+ * into a virtually-contiguous range via vmap().
  *
  * Return: the buffer's virtual address, or NULL on failure.
  */
@@ -681,7 +675,6 @@ void *vmbus_alloc_buffer(struct vmbus_channel *channel,
 	u32 chunk_cnt = 0;
 	void *addr;
 	u32 i;
-	int ret;
 
 	*chunks_out = NULL;
 	*chunk_cnt_out = 0;
@@ -704,6 +697,7 @@ void *vmbus_alloc_buffer(struct vmbus_channel *channel,
 
 	while (remaining) {
 		struct page *page;
+		void *chunk;
 		gfp_t gfp;
 
 		order = min(order, ilog2(remaining));
@@ -712,30 +706,20 @@ void *vmbus_alloc_buffer(struct vmbus_channel *channel,
 		 * Use __GFP_NORETRY | __GFP_NOWARN to avoid OOM-killing,
 		 * but try harder at order 0 since that is the final
 		 * fallback.
-		 * __GFP_COMP stores order information in the page folio.
 		 */
-		gfp = GFP_KERNEL | __GFP_ZERO;
+		gfp = GFP_KERNEL;
 		if (order)
-			gfp |= __GFP_COMP | __GFP_NORETRY | __GFP_NOWARN;
+			gfp |= __GFP_NORETRY | __GFP_NOWARN;
 
-		page = alloc_pages_node(cpu_to_node(channel->target_cpu),
-					gfp, order);
-		if (!page) {
+		chunk = alloc_cc_shared_node(cpu_to_node(channel->target_cpu),
+					     gfp, PAGE_SIZE << order);
+		if (!chunk) {
 			if (!order--)
 				goto err;
 			continue;
 		}
 
-		ret = set_memory_decrypted((unsigned long)page_address(page),
-					   1U << order);
-		if (ret) {
-			/*
-			 * set_memory_decrypted() failed; the page state is
-			 * unknown so it must be leaked rather than freed.
-			 */
-			goto err;
-		}
-
+		page = virt_to_page(chunk);
 		chunks[chunk_cnt++] = page;
 
 		for (i = 0; i < (1U << order); i++)
@@ -747,8 +731,6 @@ void *vmbus_alloc_buffer(struct vmbus_channel *channel,
 	addr = vmap(pages, nr_pages, VM_MAP, pgprot_decrypted(PAGE_KERNEL));
 	if (!addr)
 		goto err;
-
-	memset(addr, 0, nr_pages << PAGE_SHIFT);
 
 	kvfree(pages);
 	*chunks_out = chunks;
