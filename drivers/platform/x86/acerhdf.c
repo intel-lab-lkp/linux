@@ -4,7 +4,7 @@
  *           of the aspire one netbook, turns on/off the fan
  *           as soon as the upper/lower threshold is reached.
  *
- * (C) 2009 - Peter Kaestle     peter (a) piie.net
+ * (C) 2009, 2024 - Peter Kaestle     peter (a) piie.net
  *                              https://piie.net
  *     2009 Borislav Petkov	bp (a) alien8.de
  *
@@ -37,7 +37,7 @@
  */
 #undef START_IN_KERNEL_MODE
 
-#define DRV_VER "0.7.0"
+#define DRV_VER "1.0.0"
 
 /*
  * According to the Atom N270 datasheet,
@@ -71,7 +71,7 @@ static int kernelmode = 1;
 static int kernelmode;
 #endif
 
-static unsigned int interval = 10;
+static unsigned int interval = 1;
 static unsigned int fanon = ACERHDF_DEFAULT_TEMP_FANON;
 static unsigned int fanoff = ACERHDF_DEFAULT_TEMP_FANOFF;
 static unsigned int verbose;
@@ -85,9 +85,11 @@ static struct platform_device *acerhdf_dev;
 
 module_param(kernelmode, uint, 0);
 MODULE_PARM_DESC(kernelmode, "Kernel mode fan control on / off");
-module_param(fanon, uint, 0600);
+module_param(interval, uint, 0);
+MODULE_PARM_DESC(interval, "Polling interval in seconds (1-15, default 1)");
+module_param(fanon, uint, 0400);
 MODULE_PARM_DESC(fanon, "Turn the fan on above this temperature");
-module_param(fanoff, uint, 0600);
+module_param(fanoff, uint, 0400);
 MODULE_PARM_DESC(fanoff, "Turn the fan off below this temperature");
 module_param(verbose, uint, 0600);
 MODULE_PARM_DESC(verbose, "Enable verbose dmesg output");
@@ -328,7 +330,7 @@ static void acerhdf_change_fanstate(int state)
 	}
 }
 
-static void acerhdf_check_param(struct thermal_zone_device *thermal)
+static void acerhdf_check_param(void)
 {
 	if (fanon > ACERHDF_MAX_FANON) {
 		pr_err("fanon temperature too high, set to %d\n",
@@ -344,25 +346,8 @@ static void acerhdf_check_param(struct thermal_zone_device *thermal)
 
 	trips[0].temperature = fanon;
 	trips[0].hysteresis  = fanon - fanoff;
-
-	if (kernelmode) {
-		if (interval > ACERHDF_MAX_INTERVAL) {
-			pr_err("interval too high, set to %d\n",
-			       ACERHDF_MAX_INTERVAL);
-			interval = ACERHDF_MAX_INTERVAL;
-		}
-
-		if (verbose)
-			pr_notice("interval changed to: %d\n", interval);
-	}
 }
 
-/*
- * This is the thermal zone callback which does the delayed polling of the fan
- * state. We do check /sysfs-originating settings here in acerhdf_check_param()
- * as late as the polling interval is since we can't do that in the respective
- * accessors of the module parameters.
- */
 static int acerhdf_get_ec_temp(struct thermal_zone_device *thermal, int *t)
 {
 	int temp, err = 0;
@@ -648,39 +633,36 @@ static void acerhdf_unregister_platform(void)
 
 static int __init acerhdf_register_thermal(void)
 {
-	int ret;
+	acerhdf_check_param();
+	interval = clamp_val(interval, 1, ACERHDF_MAX_INTERVAL);
 
 	cl_dev = thermal_cooling_device_register("acerhdf-fan", NULL,
 						 &acerhdf_cooling_ops);
-
 	if (IS_ERR(cl_dev))
-		return -EINVAL;
+		return PTR_ERR(cl_dev);
 
-	thz_dev = thermal_zone_device_register_with_trips("acerhdf", trips, ARRAY_SIZE(trips),
-							  NULL, &acerhdf_dev_ops,
-							  &acerhdf_zone_params, 0,
-							  (kernelmode) ? interval*1000 : 0);
+	thz_dev = thermal_zone_device_register_with_trips("acerhdf", trips,
+							 ARRAY_SIZE(trips), NULL,
+							 &acerhdf_dev_ops,
+							 &acerhdf_zone_params, 0,
+							 interval * 1000);
 	if (IS_ERR(thz_dev))
-		return -EINVAL;
+		return PTR_ERR(thz_dev);
 
 	if (kernelmode)
-		ret = thermal_zone_device_enable(thz_dev);
-	else
-		ret = thermal_zone_device_disable(thz_dev);
-	if (ret)
-		return ret;
+		return thermal_zone_device_enable(thz_dev);
 
-	return 0;
+	return thermal_zone_device_disable(thz_dev);
 }
 
 static void acerhdf_unregister_thermal(void)
 {
-	if (cl_dev) {
+	if (!IS_ERR_OR_NULL(cl_dev)) {
 		thermal_cooling_device_unregister(cl_dev);
 		cl_dev = NULL;
 	}
 
-	if (thz_dev) {
+	if (!IS_ERR_OR_NULL(thz_dev)) {
 		thermal_zone_device_unregister(thz_dev);
 		thz_dev = NULL;
 	}
@@ -748,24 +730,3 @@ MODULE_ALIAS("dmi:*:*Acer*:pnExtensa*5420*:");
 
 module_init(acerhdf_init);
 module_exit(acerhdf_exit);
-
-static int interval_set_uint(const char *val, const struct kernel_param *kp)
-{
-	int ret;
-
-	ret = param_set_uint(val, kp);
-	if (ret)
-		return ret;
-
-	acerhdf_check_param(thz_dev);
-
-	return 0;
-}
-
-static const struct kernel_param_ops interval_ops = {
-	.set = interval_set_uint,
-	.get = param_get_uint,
-};
-
-module_param_cb(interval, &interval_ops, &interval, 0000);
-MODULE_PARM_DESC(interval, "Polling interval of temperature check");
