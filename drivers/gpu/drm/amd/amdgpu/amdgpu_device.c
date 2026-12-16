@@ -5869,6 +5869,7 @@ int amdgpu_device_gpu_recover(struct amdgpu_device *adev,
 	struct list_head device_list;
 	bool job_signaled = false;
 	struct amdgpu_hive_info *hive = NULL;
+	struct amdgpu_device *tmp_adev;
 	int r = 0;
 	bool need_emergency_restart = false;
 	/* save the pasid here as the job may be freed before the end of the reset */
@@ -5921,8 +5922,10 @@ int amdgpu_device_gpu_recover(struct amdgpu_device *adev,
 
 	if (!amdgpu_sriov_vf(adev)) {
 		r = amdgpu_device_health_check(&device_list);
-		if (r)
+		if (r) {
+			atomic_set(&adev->reset_domain->reset_res, r);
 			goto end_reset;
+		}
 	}
 
 	/* Cannot be called after locking reset domain */
@@ -5964,9 +5967,18 @@ post_resume:
 	if (r)
 		goto reset_unlock;
 reset_unlock:
+	/*
+	 * The coredump worker doesn't read the GPU if the reset failed. Record
+	 * the result before dropping the lock, which the worker takes to read.
+	 */
+	atomic_set(&adev->reset_domain->reset_res, r);
 	amdgpu_device_recovery_put_reset_lock(adev, &device_list);
 	amdgpu_ras_post_reset(adev, &device_list);
 end_reset:
+	/* Format the coredumps taken during the reset now that it is done. */
+	list_for_each_entry(tmp_adev, &device_list, reset_list)
+		amdgpu_coredump_queue(tmp_adev);
+
 	if (hive) {
 		mutex_unlock(&hive->hive_lock);
 		amdgpu_put_xgmi_hive(hive);
@@ -5974,8 +5986,6 @@ end_reset:
 
 	if (r)
 		dev_info(adev->dev, "GPU reset end with ret = %d\n", r);
-
-	atomic_set(&adev->reset_domain->reset_res, r);
 
 	if (!r) {
 		struct amdgpu_task_info *ti = NULL;
@@ -6522,6 +6532,8 @@ out:
 			list_for_each_entry(tmp_adev, &device_list, reset_list)
 				amdgpu_device_unset_mp1_state(tmp_adev);
 		}
+		/* Keep the coredump worker from reading the GPU. */
+		atomic_set(&adev->reset_domain->reset_res, r);
 		amdgpu_device_recovery_put_reset_lock(adev, &device_list);
 		adev->pcie_reset_ctx.reset_prepared = false;
 	}
@@ -6574,6 +6586,8 @@ void amdgpu_pci_resume(struct pci_dev *pdev)
 	}
 	amdgpu_device_sched_resume(&device_list, NULL, NULL);
 	amdgpu_device_gpu_resume(adev, &device_list, false);
+	/* Clear a failure an earlier reset recorded. */
+	atomic_set(&adev->reset_domain->reset_res, 0);
 	amdgpu_device_recovery_put_reset_lock(adev, &device_list);
 	adev->pcie_reset_ctx.reset_prepared = false;
 
