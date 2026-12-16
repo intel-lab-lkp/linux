@@ -125,6 +125,29 @@ static struct cxl_dc_tag_group *to_dc_tag_group(struct device *dev)
 	return container_of(dev, struct cxl_dc_tag_group, dev);
 }
 
+static ssize_t tag_group_uuid_show(struct device *dev,
+				   struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%pUb\n", &to_dc_tag_group(dev)->uuid);
+}
+
+static struct device_attribute dev_attr_tag_group_uuid =
+	__ATTR(uuid, 0444, tag_group_uuid_show, NULL);
+
+static ssize_t size_show(struct device *dev, struct device_attribute *attr,
+			 char *buf)
+{
+	return sysfs_emit(buf, "%#llx\n", to_dc_tag_group(dev)->size);
+}
+static DEVICE_ATTR_RO(size);
+
+static struct attribute *dc_tag_group_attrs[] = {
+	&dev_attr_tag_group_uuid.attr,
+	&dev_attr_size.attr,
+	NULL
+};
+ATTRIBUTE_GROUPS(dc_tag_group);
+
 static void dc_tag_group_release(struct device *dev)
 {
 	struct cxl_dc_tag_group *group = to_dc_tag_group(dev);
@@ -138,6 +161,7 @@ static void dc_tag_group_release(struct device *dev)
 static const struct device_type dc_tag_group_type = {
 	.name = "tag_group",
 	.release = dc_tag_group_release,
+	.groups = dc_tag_group_groups,
 };
 
 /* A tagged group is a tag_groupX.Y device, parent of its extents */
@@ -477,6 +501,7 @@ static int tag_group_insert_extent(struct cxl_memdev_state *mds,
 		return rc;
 	}
 	(*group)->nr_extents++;
+	(*group)->size += range_len(&dc_extent->hpa_range);
 
 	return 0;
 }
