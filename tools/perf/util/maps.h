@@ -53,8 +53,8 @@ uint16_t maps__e_machine(const struct maps *maps);
 void maps__set_e_machine(struct maps *maps, uint16_t e_machine);
 #endif
 #ifdef HAVE_LIBDW_SUPPORT
-void *maps__libdw_addr_space_dwfl(const struct maps *maps);
-void maps__set_libdw_addr_space_dwfl(struct maps *maps, void *dwfl);
+void *maps__take_libdw_addr_space_dwfl(struct maps *maps, unsigned int *gen);
+void *maps__put_libdw_addr_space_dwfl(struct maps *maps, void *dwfl, unsigned int gen);
 #endif
 
 size_t maps__fprintf(struct maps *maps, FILE *fp);

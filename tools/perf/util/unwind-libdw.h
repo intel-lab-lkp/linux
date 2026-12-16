@@ -26,7 +26,7 @@ struct unwind_info {
 	struct unwind_entry	entries[];
 };
 
-void libdw__invalidate_dwfl(struct maps *maps, void *dwfl);
+void libdw__free_dwfl(void *dwfl);
 #endif
 
 #endif /* __PERF_UNWIND_LIBDW_H */

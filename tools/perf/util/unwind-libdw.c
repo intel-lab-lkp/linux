@@ -52,7 +52,17 @@ static int __find_debuginfo(Dwfl_Module *mod __maybe_unused, void **userdata,
 	return -1;
 }
 
-void libdw__invalidate_dwfl(struct maps *maps, void *arg)
+static int put_module_dso(Dwfl_Module *mod __maybe_unused, void **userdata,
+			  const char *name __maybe_unused,
+			  Dwarf_Addr start __maybe_unused,
+			  void *arg __maybe_unused)
+{
+	dso__put(*userdata);
+	*userdata = NULL;
+	return DWARF_CB_OK;
+}
+
+void libdw__free_dwfl(void *arg)
 {
 	struct dwfl_ui_thread_info *dwfl_ui_ti = arg;
 
@@ -60,7 +70,7 @@ void libdw__invalidate_dwfl(struct maps *maps, void *arg)
 		return;
 
 	assert(dwfl_ui_ti->ui == NULL);
-	maps__set_libdw_addr_space_dwfl(maps, NULL);
+	dwfl_getmodules(dwfl_ui_ti->dwfl, put_module_dso, NULL, 0);
 	dwfl_end(dwfl_ui_ti->dwfl);
 	free(dwfl_ui_ti);
 }
@@ -131,9 +141,14 @@ static int __report_module(struct addr_location *al, u64 ip,
 
 	if (mod) {
 		void **userdatap;
+		struct dso *old_dso;
 
 		dwfl_module_info(mod, &userdatap, NULL, NULL, NULL, NULL, NULL, NULL);
-		*userdatap = dso;
+		old_dso = *userdatap;
+		if (!RC_CHK_EQUAL(old_dso, dso)) {
+			dso__put(old_dso);
+			*userdatap = dso__get(dso);
+		}
 	}
 
 	return mod && dwfl_addrmodule(ui->dwfl, ip) == mod ? 0 : -1;
@@ -404,7 +419,8 @@ int libdw__get_entries(unwind_entry_cb_t cb, void *arg,
 	uint32_t e_flags = 0;
 	uint16_t e_machine = thread__e_machine(thread, machine, &e_flags);
 	struct dwfl_ui_thread_info *dwfl_ui_ti;
-	static struct unwind_info *ui;
+	struct unwind_info *ui;
+	unsigned int dwfl_gen = 0;
 	Dwfl *dwfl;
 	Dwarf_Word ip;
 	int err = -EINVAL, i, entries;
@@ -428,7 +444,7 @@ int libdw__get_entries(unwind_entry_cb_t cb, void *arg,
 		.best_effort    = best_effort
 	};
 
-	dwfl_ui_ti = maps__libdw_addr_space_dwfl(maps);
+	dwfl_ui_ti = maps__take_libdw_addr_space_dwfl(maps, &dwfl_gen);
 	if (dwfl_ui_ti) {
 		dwfl = dwfl_ui_ti->dwfl;
 	} else {
@@ -439,15 +455,16 @@ int libdw__get_entries(unwind_entry_cb_t cb, void *arg,
 		}
 
 		dwfl = dwfl_begin(&offline_callbacks);
-		if (!dwfl)
+		if (!dwfl) {
+			free(dwfl_ui_ti);
+			dwfl_ui_ti = NULL;
 			goto out;
+		}
 
 		dwfl_ui_ti->dwfl = dwfl;
-		maps__set_libdw_addr_space_dwfl(maps, dwfl_ui_ti);
 	}
 	assert(dwfl_ui_ti->ui == NULL);
 	assert(dwfl_ui_ti->dwfl == dwfl);
-	assert(dwfl_ui_ti == maps__libdw_addr_space_dwfl(maps));
 	dwfl_ui_ti->ui = ui;
 	ui->dwfl = dwfl;
 
@@ -488,7 +505,11 @@ int libdw__get_entries(unwind_entry_cb_t cb, void *arg,
 	for (i = 0; i < ui->idx; i++)
 		map_symbol__exit(&ui->entries[i].ms);
 
-	dwfl_ui_ti->ui = NULL;
+	if (dwfl_ui_ti) {
+		dwfl_ui_ti->ui = NULL;
+		dwfl_ui_ti = maps__put_libdw_addr_space_dwfl(maps, dwfl_ui_ti, dwfl_gen);
+		libdw__free_dwfl(dwfl_ui_ti);
+	}
 	entries = (int)ui->idx;
 	free(ui);
 	/*
