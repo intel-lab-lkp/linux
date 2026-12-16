@@ -23,6 +23,9 @@ properties:
   reg:
     maxItems: 1
 
+  clocks:
+    maxItems: 1
+
   interrupts:
     items:
       - description: mbox host irq line
@@ -63,6 +66,8 @@ properties:
     items:
       - description: Firmware name of RiscV core
       - description: Firmware name of Data section
+
+  operating-points-v2: true
 
 required:
   - compatible
