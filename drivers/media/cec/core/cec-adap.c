@@ -1297,8 +1297,18 @@ void cec_received_msg_ts(struct cec_adapter *adap,
 			/* Remove it from the wait_queue */
 			list_del_init(&data->list);
 
-			/* Cancel the pending timeout work */
-			if (!cancel_delayed_work(&data->work)) {
+			/*
+			 * Cancel the pending timeout work.
+			 *
+			 * For blocking transmits, cec_transmit_msg_fh() always
+			 * calls disable_delayed_work_sync(&data->work) before
+			 * freeing data, so do not drop adap->lock here;
+			 * otherwise an interrupted cec_transmit_msg_fh() could
+			 * acquire adap->lock and free data before we reacquire
+			 * it.
+			 */
+			if (!cancel_delayed_work(&data->work) &&
+			    !data->blocking) {
 				mutex_unlock(&adap->lock);
 				cancel_delayed_work_sync(&data->work);
 				mutex_lock(&adap->lock);
