@@ -732,6 +732,13 @@ static struct snd_soc_card mt8183_da7219_rt1015p_card = {
 	.num_configs = ARRAY_SIZE(mt6358_codec_conf),
 };
 
+static void mt8183_da7219_put_headset_node(void *data)
+{
+	if (mt8183_da7219_max98357_headset_dev.dlc.of_node == data)
+		mt8183_da7219_max98357_headset_dev.dlc.of_node = NULL;
+	of_node_put(data);
+}
+
 static int mt8183_da7219_max98357_dev_probe(struct platform_device *pdev)
 {
 	struct snd_soc_card *card;
@@ -821,6 +828,12 @@ static int mt8183_da7219_max98357_dev_probe(struct platform_device *pdev)
 		ret = -EINVAL;
 		goto put_hdmi_codec;
 	}
+
+	ret = devm_add_action_or_reset(&pdev->dev,
+					mt8183_da7219_put_headset_node,
+					mt8183_da7219_max98357_headset_dev.dlc.of_node);
+	if (ret)
+		goto put_hdmi_codec;
 
 	priv = devm_kzalloc_obj(&pdev->dev, *priv);
 	if (!priv) {
