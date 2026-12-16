@@ -43,6 +43,8 @@ static clockid_t io_flags_to_clock(unsigned flags)
 		return CLOCK_BOOTTIME;
 	case IORING_TIMEOUT_REALTIME:
 		return CLOCK_REALTIME;
+	case IORING_TIMEOUT_TAI:
+		return CLOCK_TAI;
 	default:
 		/* can't happen, vetted at prep time */
 		WARN_ON_ONCE(1);
@@ -454,7 +456,11 @@ static enum hrtimer_restart io_link_timeout_fn(struct hrtimer *timer)
 
 static clockid_t io_timeout_get_clock(struct io_timeout_data *data)
 {
-	return io_flags_to_clock(data->flags);
+	clockid_t clock = io_flags_to_clock(data->flags);
+
+	if (clock == CLOCK_TAI && !(data->flags & IORING_TIMEOUT_ABS))
+		return CLOCK_MONOTONIC;
+	return clock;
 }
 
 static int io_linked_timeout_update(struct io_ring_ctx *ctx, __u64 user_data,

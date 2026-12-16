@@ -111,6 +111,18 @@ static enum hrtimer_restart io_cqring_min_timer_wakeup(struct hrtimer *timer)
 			goto out_wake;
 	}
 
+	/*
+	 * If min_timeout used CLOCK_MONOTONIC on a CLOCK_TAI wait, we cannot
+	 * switch this timer's base via hrtimer_set_expires(). Wake up so
+	 * io_cqring_wait() re-arms iowq->timeout on CLOCK_TAI.
+	 */
+	if (iowq->clockid == CLOCK_TAI) {
+		iowq->min_timeout = 0;
+		iowq->cq_tail = iowq->cq_min_tail + 1;
+		wake_up_process(iowq->wq.private);
+		return HRTIMER_NORESTART;
+	}
+
 	/* any generated CQE posted past this time should wake us up */
 	iowq->cq_tail = iowq->cq_min_tail + 1;
 
@@ -136,7 +148,12 @@ static int io_cqring_schedule_timeout(struct io_wait_queue *iowq,
 	ktime_t timeout;
 
 	if (iowq->min_timeout) {
-		timeout = ktime_add_ns(iowq->min_timeout, start_time);
+		if (clock_id == CLOCK_TAI) {
+			timeout = ktime_add_ns(iowq->min_timeout, ktime_get());
+			clock_id = CLOCK_MONOTONIC;
+		} else {
+			timeout = ktime_add_ns(iowq->min_timeout, start_time);
+		}
 		hrtimer_setup_on_stack(&iowq->t, io_cqring_min_timer_wakeup, clock_id,
 				       mode);
 	} else {
@@ -234,6 +251,8 @@ static noinline int __io_cqring_wait(struct io_ring_ctx *ctx, int min_events,
 	iowq.nr_timeouts = atomic_read(&ctx->cq_timeouts);
 	iowq.hit_timeout = 0;
 	iowq.clockid = READ_ONCE(ctx->clockid);
+	if (iowq.clockid == CLOCK_TAI && !(flags & IORING_ENTER_ABS_TIMER))
+		iowq.clockid = CLOCK_MONOTONIC;
 	iowq.min_timeout = ext_arg.min_time;
 	iowq.timeout = KTIME_MAX;
 	start_time = io_get_time(iowq.clockid);
