@@ -818,11 +818,15 @@ static int snd_ctl_audient_get(struct snd_kcontrol *kctl,
 
 	int i;
 
+	/*
+	 * Serializes the transfers and the cache between gets and puts.
+	 * Taken before the PM reference, as in the generic feature unit
+	 * controls, so that it also covers a resume that this call triggers.
+	 */
+	guard(mutex)(&mixer->lock);
 	CLASS(snd_usb_lock, pm)(mixer->chip);
 	if (pm.err < 0)
 		return pm.err;
-	/* serializes the transfers and the cache, also between gets */
-	guard(mutex)(&mixer->lock);
 
 	for (i = 0; i < nchan; i++) {
 		u32 buf = 0;
@@ -914,11 +918,15 @@ static int snd_ctl_audient_set(struct snd_kcontrol *kctl,
 		}
 	}
 
+	/*
+	 * Serializes the transfers and the cache between gets and puts.
+	 * Taken before the PM reference, as in the generic feature unit
+	 * controls, so that it also covers a resume that this call triggers.
+	 */
+	guard(mutex)(&mixer->lock);
 	CLASS(snd_usb_lock, pm)(mixer->chip);
 	if (pm.err < 0)
 		return pm.err;
-	/* serializes the transfers and the cache, also between gets */
-	guard(mutex)(&mixer->lock);
 
 	for (i = 0; i < hwchan; i++) {
 		u32 val;
@@ -994,6 +1002,58 @@ static int snd_ctl_audient_info(struct snd_kcontrol *kctl,
 }
 
 
+/*
+ * After a reset-resume the device may have lost its state. Send each
+ * cached value of the control again, as restore_mixer_value() does for the
+ * generic controls. Runs on every resume, runtime resume included.
+ *
+ * A failed write ends the restore of this control only and does not fail
+ * the resume. Drop the cached value of each readable channel not written, so
+ * that the next get reads the device. Keep the cached value of a write-only
+ * channel: a put is always sent, and the next resume can try it again.
+ *
+ * This cannot take mixer->lock: a get or put holds it while it resumes the
+ * device. As in the generic driver, a put can therefore run at the same time
+ * if a caller without the lock, such as a PCM open, triggers the resume. The
+ * old value can then replace the new one on the device and in the cache.
+ */
+static int snd_audient_resume(struct usb_mixer_elem_list *list)
+{
+	struct usb_mixer_elem_info *const elem = mixer_elem_list_to_info(list);
+	struct snd_kcontrol *const kctl = list->kctl;
+	const struct snd_audient_ctrl_type *const ctype
+						= snd_audient_kctl_type(kctl);
+	const unsigned int hwchan = snd_audient_kctl_hwchannels(kctl);
+	const u8 base = snd_audient_kctl_cidxoffs(kctl);
+	bool failed = false;
+	unsigned int i;
+
+	if (!(ctype->flags & SND_AUDIENT_CTYPE_FLAGS_CACHE))
+		return 0;
+
+	/* no transfers after a partial disconnect */
+	if (list->mixer->disconnected)
+		return 0;
+
+	for (i = 0; i < hwchan; i++) {
+		const unsigned int cidx = base + i;
+
+		if (cidx >= MAX_CHANNELS || !test_bit(cidx, elem->cached))
+			continue;
+
+		if (!failed &&
+		    snd_audient_raw_set_one(elem, ctype, cidx,
+					    elem->cache_val[cidx], true) < 0)
+			failed = true;
+
+		if (failed &&
+		    !(ctype->flags & SND_AUDIENT_CTYPE_FLAGS_GET_BROKEN))
+			clear_bit(cidx, elem->cached);
+	}
+
+	return 0;
+}
+
 static int snd_audient_add_ctrl(struct usb_mixer_interface *mixer,
 			    const struct snd_audient_ctrl *ctrl)
 {
@@ -1027,6 +1087,7 @@ static int snd_audient_add_ctrl(struct usb_mixer_interface *mixer,
 	elem->head.mixer = mixer;
 	elem->channels = ctrl->channels;
 	elem->head.id = ctype->unit;
+	elem->head.resume = snd_audient_resume;
 	elem->control = ctype->sel;
 	elem->get_cur_broken = (ctype->flags & SND_AUDIENT_CTYPE_FLAGS_CACHE)
 			&& (ctype->flags & SND_AUDIENT_CTYPE_FLAGS_GET_BROKEN);
