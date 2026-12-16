@@ -458,7 +458,8 @@ static inline unsigned long dax_folio_put(struct folio *folio)
 static void dax_folio_init(void *entry)
 {
 	struct folio *folio = dax_to_folio(entry);
-	int order = dax_entry_order(entry);
+	const int order = dax_entry_order(entry);
+	int i;
 
 	/*
 	 * Folio should have been split back to order-0 pages in
@@ -470,6 +471,19 @@ static void dax_folio_init(void *entry)
 	if (order > 0) {
 		prep_compound_page(&folio->page, order);
 		WARN_ON_ONCE(folio_ref_count(folio));
+	}
+
+	for (i = 0; i < (1 << order); i++) {
+		struct page *page = folio_page(folio, i);
+
+		/*
+		 * PG_folio is set at the first association.
+		 * A page with PG_folio can be mapped through a disassociated
+		 * entry, so skip the non-atomic set to avoid losing concurrent
+		 * changes to the page flags.
+		 */
+		if (!PageFolio(page))
+			__SetPageFolio(page);
 	}
 }
 
