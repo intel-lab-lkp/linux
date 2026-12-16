@@ -21,6 +21,7 @@
 struct machine;
 struct map;
 struct perf_env;
+struct perf_session;
 
 #define DSO__NAME_KALLSYMS	"[kernel.kallsyms]"
 #define DSO__NAME_KCORE		"[kernel.kcore]"
@@ -330,7 +331,7 @@ struct auxtrace_cache;
 
 DECLARE_RC_STRUCT(dso) {
 	struct mutex	 lock;
-	struct dsos	 *dsos;
+	_Atomic(struct dsos *) dsos;
 	struct symbols	 symbols;
 	struct rb_root_cached inlined_nodes;
 	struct rb_root_cached srclines;
@@ -559,14 +560,14 @@ static inline void dso__set_db_id(struct dso *dso, u64 db_id)
 	RC_CHK_ACCESS(dso)->db_id = db_id;
 }
 
-static inline struct dsos *dso__dsos(struct dso *dso)
+static inline struct dsos *dso__dsos(const struct dso *dso)
 {
-	return RC_CHK_ACCESS(dso)->dsos;
+	return atomic_load_explicit(&RC_CHK_ACCESS(dso)->dsos, memory_order_acquire);
 }
 
 static inline void dso__set_dsos(struct dso *dso, struct dsos *dsos)
 {
-	RC_CHK_ACCESS(dso)->dsos = dsos;
+	atomic_store_explicit(&RC_CHK_ACCESS(dso)->dsos, dsos, memory_order_release);
 }
 
 static inline bool dso__header_build_id(struct dso *dso)
@@ -926,6 +927,7 @@ bool dso__try_evict_defer(struct dso *dso, struct dso_shrink_batch *batch);
  * dso__lock(@dso).
  */
 size_t dso__shrink(struct dso *dso);
+struct perf_session *dso__session(const struct dso *dso);
 
 char *dso__filename_with_chroot(const struct dso *dso, const char *filename);
 

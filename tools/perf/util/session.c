@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <string.h>
 #include <assert.h>
 #include <errno.h>
 #include <signal.h>
 #include <inttypes.h>
+#include <stdint.h>
+#include <time.h>
 #include <linux/err.h>
 #include <linux/kernel.h>
+#include <linux/time64.h>
 #include <linux/zalloc.h>
 #include <api/fs/fs.h>
 
@@ -4275,10 +4279,182 @@ uint16_t perf_session__e_machine(struct perf_session *session, uint32_t *e_flags
 	return perf_env__e_machine_nocache(env, e_flags);
 }
 
+#define SHRINK_EMPTY_COOLDOWN_NS (100ULL * NSEC_PER_MSEC)
+
+static __thread bool perf_session__in_shrink;
+
+static u64 monotonic_ns(void)
+{
+	struct timespec ts;
+
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+		return 0;
+
+	return (u64)ts.tv_sec * NSEC_PER_SEC + (u64)ts.tv_nsec;
+}
+
+static size_t __perf_session__shrink_locked(struct machines *machines,
+					    bool *reclaimed)
+	__must_hold(&machines->shrink_lock)
+{
+	bool trimmed = false;
+	size_t freed;
+
+	freed = __machines__shrink(machines, &trimmed);
+	if (freed > 0) {
+		machines->shrink_empty_until_ns = 0;
+	} else {
+		u64 now = monotonic_ns();
+
+		machines->shrink_empty_until_ns =
+			now ? now + SHRINK_EMPTY_COOLDOWN_NS : 0;
+	}
+	if (freed > 0 || trimmed) {
+		unsigned long next_gen =
+			atomic_load_explicit(&machines->shrink_freed_gen,
+					     memory_order_relaxed) + 1;
+
+		atomic_store_explicit(&machines->shrink_freed_gen, next_gen,
+				      memory_order_release);
+	}
+	if (reclaimed)
+		*reclaimed = freed > 0 || trimmed;
+	return freed;
+}
+
 size_t perf_session__shrink(struct perf_session *session)
+{
+	struct machines *machines;
+	size_t freed;
+
+	if (!session || perf_session__in_shrink)
+		return 0;
+
+	machines = &session->machines;
+
+	perf_session__in_shrink = true;
+	mutex_lock(&machines->shrink_lock);
+	freed = __perf_session__shrink_locked(machines, /*reclaimed=*/NULL);
+	mutex_unlock(&machines->shrink_lock);
+	perf_session__in_shrink = false;
+
+	return freed;
+}
+
+unsigned long perf_session__shrink_gen(struct perf_session *session)
 {
 	if (!session)
 		return 0;
 
-	return machines__shrink(&session->machines);
+	return atomic_load_explicit(&session->machines.shrink_freed_gen,
+				    memory_order_acquire);
+}
+
+bool perf_session__try_shrink_since(struct perf_session *session, unsigned long gen)
+{
+	int saved_errno = errno;
+	struct machines *machines;
+	unsigned long cur_freed_gen;
+	bool ret;
+
+	if (!session || perf_session__in_shrink)
+		return false;
+
+	machines = &session->machines;
+
+	perf_session__in_shrink = true;
+	mutex_lock(&machines->shrink_lock);
+	cur_freed_gen = atomic_load_explicit(&machines->shrink_freed_gen,
+					     memory_order_relaxed);
+	if (cur_freed_gen != gen) {
+		/*
+		 * Another thread completed a shrink pass since @gen that
+		 * reclaimed heap memory; let this caller retry once.
+		 */
+		ret = true;
+	} else {
+		u64 now = machines->shrink_empty_until_ns ? monotonic_ns() : 0;
+
+		if (now && now < machines->shrink_empty_until_ns) {
+			/*
+			 * A recent shrink pass reclaimed no DSO items; avoid
+			 * repeated O(N_dsos) scans and malloc_trim() stalls
+			 * under sustained OOM.
+			 */
+			ret = false;
+		} else {
+			__perf_session__shrink_locked(machines, &ret);
+		}
+	}
+	mutex_unlock(&machines->shrink_lock);
+	perf_session__in_shrink = false;
+
+	errno = saved_errno;
+	return ret;
+}
+
+bool perf_session__try_shrink(struct perf_session *session)
+{
+	return perf_session__try_shrink_since(session, perf_session__shrink_gen(session));
+}
+
+void *perf_session__malloc(struct perf_session *session, size_t size)
+{
+	unsigned long gen = perf_session__shrink_gen(session);
+	void *ptr = malloc(size);
+
+	if (unlikely(!ptr && size != 0) && perf_session__try_shrink_since(session, gen))
+		ptr = malloc(size);
+
+	return ptr;
+}
+
+void *perf_session__zalloc(struct perf_session *session, size_t size)
+{
+	unsigned long gen = perf_session__shrink_gen(session);
+	void *ptr = zalloc(size);
+
+	if (unlikely(!ptr && size != 0) && perf_session__try_shrink_since(session, gen))
+		ptr = zalloc(size);
+
+	return ptr;
+}
+
+void *perf_session__calloc(struct perf_session *session, size_t nmemb, size_t size)
+{
+	unsigned long gen = perf_session__shrink_gen(session);
+	void *ptr = calloc(nmemb, size);
+
+	if (unlikely(!ptr && nmemb != 0 && size != 0 && nmemb <= SIZE_MAX / size) &&
+	    perf_session__try_shrink_since(session, gen))
+		ptr = calloc(nmemb, size);
+
+	return ptr;
+}
+
+void *perf_session__realloc(struct perf_session *session, void *ptr, size_t size)
+{
+	unsigned long gen = perf_session__shrink_gen(session);
+	void *new_ptr = realloc(ptr, size);
+
+	if (unlikely(!new_ptr && size != 0) && perf_session__try_shrink_since(session, gen))
+		new_ptr = realloc(ptr, size);
+
+	return new_ptr;
+}
+
+char *perf_session__strdup(struct perf_session *session, const char *s)
+{
+	unsigned long gen;
+	char *dup;
+
+	if (!s)
+		return NULL;
+
+	gen = perf_session__shrink_gen(session);
+	dup = strdup(s);
+	if (unlikely(!dup) && perf_session__try_shrink_since(session, gen))
+		dup = strdup(s);
+
+	return dup;
 }

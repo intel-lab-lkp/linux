@@ -1967,6 +1967,7 @@ struct dso *dso__new_id(const char *name, const struct dso_id *id)
 		strcpy(dso->name, name);
 		if (id)
 			dso->id = *id;
+		atomic_init(&dso->dsos, NULL);
 		dso__set_long_name_id(res, dso->name, false);
 		dso__set_short_name(res, dso->name, false);
 		symbols__init(&dso->symbols);
@@ -2046,6 +2047,13 @@ static void __dso__delete(struct dso *dso, bool close_data, bool unannotated)
 void dso__delete(struct dso *dso)
 {
 	__dso__delete(dso, /*close_data=*/true, /*unannotated=*/false);
+}
+
+struct perf_session *dso__session(const struct dso *dso)
+{
+	struct dsos *dsos = dso ? dso__dsos(dso) : NULL;
+
+	return dsos ? machine__session(dsos->machine) : NULL;
 }
 
 bool dso__can_shrink_symbols(const struct dso *dso)
