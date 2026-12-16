@@ -852,7 +852,7 @@ static int filter_match_callback(void *data, const char *name, unsigned long add
 	if (match->addrs) {
 		struct module *mod = __module_text_address(addr);
 
-		if (mod && !try_module_get(mod))
+		if (mod && (module_is_coming(mod) || !try_module_get(mod)))
 			return 0;
 
 		match->mods[match->index] = mod;
