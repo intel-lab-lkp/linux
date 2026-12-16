@@ -1353,7 +1353,8 @@ static int vfio_cap_len(struct vfio_pci_core_device *vdev, u8 cap, u8 pos)
 		if (ret)
 			return pcibios_err_to_errno(ret);
 
-		return byte;
+		/* enforce minimum cap length for sizes read from device */
+		return max_t(int, byte, PCI_CAP_FLAGS);
 	case PCI_CAP_ID_EXP:
 		if (pdev->cfg_size > PCI_CFG_SPACE_SIZE) {
 			/* Test for extended capabilities */
@@ -1410,7 +1411,8 @@ static int vfio_ext_cap_len(struct vfio_pci_core_device *vdev, u16 ecap, u16 epo
 		if (ret)
 			return pcibios_err_to_errno(ret);
 
-		return PCI_VNDR_HEADER_LEN(dword);
+		/* enforce minimum cap length for sizes read from device */
+		return max_t(int, PCI_VNDR_HEADER_LEN(dword), PCI_CAP_SIZEOF);
 	case PCI_EXT_CAP_ID_VC:
 	case PCI_EXT_CAP_ID_VC9:
 	case PCI_EXT_CAP_ID_MFVC:
@@ -1467,7 +1469,9 @@ static int vfio_ext_cap_len(struct vfio_pci_core_device *vdev, u16 ecap, u16 epo
 		ret = pci_read_config_dword(pdev, epos + PCI_DVSEC_HEADER1, &dword);
 		if (ret)
 			return pcibios_err_to_errno(ret);
-		return PCI_DVSEC_HEADER1_LEN(dword);
+		/* enforce minimum cap length for sizes read from device */
+		return max_t(int, PCI_DVSEC_HEADER1_LEN(dword),
+			     PCI_DVSEC_HEADER2 + 2);
 	default:
 		pci_warn(pdev, "%s: unknown length for PCI ecap %#x@%#x\n",
 			 __func__, ecap, epos);
