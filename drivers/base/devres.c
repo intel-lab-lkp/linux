@@ -7,6 +7,7 @@
  */
 
 #include <linux/device.h>
+#include <linux/kasan.h>
 #include <linux/module.h>
 #include <linux/slab.h>
 #include <linux/percpu.h>
@@ -980,8 +981,8 @@ EXPORT_SYMBOL_GPL(devm_kmalloc);
  */
 void *devm_krealloc(struct device *dev, void *ptr, size_t new_size, gfp_t gfp)
 {
-	size_t total_new_size, total_old_size;
 	struct devres *old_dr, *new_dr;
+	size_t total_new_size;
 	unsigned long flags;
 
 	if (unlikely(!new_size)) {
@@ -999,64 +1000,56 @@ void *devm_krealloc(struct device *dev, void *ptr, size_t new_size, gfp_t gfp)
 		 */
 		return NULL;
 
-	if (!check_dr_size(new_size, &total_new_size))
+	/*
+	 * Don't round up to the kmalloc bucket size, let the slab allocator
+	 * know the exact size so that it can zero the spare memory and set up
+	 * the KASAN and slub_debug correctly.
+	 */
+	if (unlikely(check_add_overflow(sizeof(struct devres), new_size,
+					&total_new_size)))
 		return NULL;
 
-	total_old_size = ksize(container_of(ptr, struct devres, data));
-	if (total_old_size == 0) {
-		WARN(1, "Pointer doesn't point to dynamically allocated memory.");
+	/*
+	 * Make sure the chunk is ours before letting the slab allocator touch
+	 * it, it may be modified in place.
+	 */
+	spin_lock_irqsave(&dev->devres_lock, flags);
+	old_dr = find_dr(dev, devm_kmalloc_release, devm_kmalloc_match, ptr);
+	spin_unlock_irqrestore(&dev->devres_lock, flags);
+	if (!old_dr) {
+		WARN(1, "Memory chunk not managed or managed by a different device.");
 		return NULL;
 	}
 
 	/*
-	 * If new size is smaller or equal to the actual number of bytes
-	 * allocated previously - just return the same pointer.
+	 * This never frees the old chunk: if it needs to be moved, it's still
+	 * linked into the devres list and we must replace it first.
 	 */
-	if (total_new_size <= total_old_size)
-		return ptr;
-
-	/*
-	 * Otherwise: allocate new, larger chunk. We need to allocate before
-	 * taking the lock as most probably the caller uses GFP_KERNEL.
-	 * alloc_dr() will call check_dr_size() to reserve extra memory
-	 * for struct devres automatically, so size @new_size user request
-	 * is delivered to it directly as devm_kmalloc() does.
-	 */
-	new_dr = alloc_dr(devm_kmalloc_release,
-			  new_size, gfp, dev_to_node(dev));
+	new_dr = __krealloc_node_track_caller(old_dr, total_new_size, gfp,
+					      dev_to_node(dev));
 	if (!new_dr)
 		return NULL;
 
 	devres_set_node_dbginfo(&new_dr->node, "devm_krealloc_release", new_size);
 
+	/* Resized in place, the list links are still valid. */
+	if (kasan_reset_tag(new_dr) == kasan_reset_tag(old_dr))
+		return new_dr->data;
+
 	/*
-	 * The spinlock protects the linked list against concurrent
-	 * modifications but not the resource itself.
+	 * The chunk was moved and its contents copied, including the list
+	 * links, which are stale. Reinitialize them and replace the old node.
 	 */
+	INIT_LIST_HEAD(&new_dr->node.entry);
+
 	spin_lock_irqsave(&dev->devres_lock, flags);
-
-	old_dr = find_dr(dev, devm_kmalloc_release, devm_kmalloc_match, ptr);
-	if (!old_dr) {
-		spin_unlock_irqrestore(&dev->devres_lock, flags);
-		free_dr(new_dr);
-		WARN(1, "Memory chunk not managed or managed by a different device.");
-		return NULL;
-	}
-
 	replace_dr(dev, &old_dr->node, &new_dr->node);
-
 	spin_unlock_irqrestore(&dev->devres_lock, flags);
 
 	/*
-	 * We can copy the memory contents after releasing the lock as we're
-	 * no longer modifying the list links.
-	 */
-	memcpy(new_dr->data, old_dr->data,
-	       total_old_size - offsetof(struct devres, data));
-	/*
-	 * Same for releasing the old devres - it's now been removed from the
-	 * list. This is also the reason why we must not use devm_kfree() - the
-	 * links are no longer valid.
+	 * The old devres has now been removed from the list. This is also the
+	 * reason why we must not use devm_kfree() - the links are no longer
+	 * valid.
 	 */
 	free_dr(old_dr);
 
