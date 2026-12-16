@@ -355,7 +355,7 @@ nfs3_proc_create(struct inode *dir, struct dentry *dentry, struct iattr *sattr,
 	data->arg.create.len = dentry->d_name.len;
 	data->arg.create.sattr = sattr;
 
-	data->arg.create.createmode = NFS3_CREATE_UNCHECKED;
+	data->arg.create.createmode = NFS3_CREATE_GUARDED;
 	if (flags & O_EXCL) {
 		data->arg.create.createmode  = NFS3_CREATE_EXCLUSIVE;
 		data->arg.create.verifier[0] = cpu_to_be32(jiffies);
@@ -372,20 +372,11 @@ nfs3_proc_create(struct inode *dir, struct dentry *dentry, struct iattr *sattr,
 
 		if (status != -ENOTSUPP)
 			break;
-		/* If the server doesn't support the exclusive creation
-		 * semantics, try again with simple 'guarded' mode. */
-		switch (data->arg.create.createmode) {
-			case NFS3_CREATE_EXCLUSIVE:
-				data->arg.create.createmode = NFS3_CREATE_GUARDED;
-				break;
-
-			case NFS3_CREATE_GUARDED:
-				data->arg.create.createmode = NFS3_CREATE_UNCHECKED;
-				break;
-
-			case NFS3_CREATE_UNCHECKED:
-				goto out_release_acls;
+		if (data->arg.create.createmode != NFS3_CREATE_EXCLUSIVE) {
+			status = -EOPNOTSUPP;
+			goto out_release_acls;
 		}
+		data->arg.create.createmode = NFS3_CREATE_GUARDED;
 		nfs_fattr_init(data->res.dir_attr);
 		nfs_fattr_init(data->res.fattr);
 	}

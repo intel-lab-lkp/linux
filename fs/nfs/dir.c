@@ -2326,8 +2326,7 @@ int nfs_atomic_open_v23(struct inode *dir, struct dentry *dentry,
 	if (open_flags & O_CREAT) {
 		error = nfs_do_create(dir, dentry, mode, open_flags);
 		if (!error) {
-			/* With UNCHECKED mode, a server may return NFS3_OK for
-			 * a pre-existing non-regular file (e.g. a symlink).
+			/* A server may return a non-regular file (e.g. a symlink).
 			 * Let the VFS handle it; calling finish_open() would
 			 * hit no_open() and return -ENXIO.
 			 */
@@ -2335,15 +2334,20 @@ int nfs_atomic_open_v23(struct inode *dir, struct dentry *dentry,
 				return finish_no_open(file, NULL);
 			file->f_mode |= FMODE_CREATED;
 			return finish_open(file, dentry, NULL);
-		} else if (error != -EEXIST || open_flags & O_EXCL)
+		} else if (error != -EEXIST || open_flags & O_EXCL ||
+			   !d_is_negative(dentry))
 			return error;
 	}
-	if (d_in_lookup(dentry)) {
+	if (error == -EEXIST || d_in_lookup(dentry)) {
 		/* The only flags nfs_lookup considers are
 		 * LOOKUP_EXCL and LOOKUP_RENAME_TARGET, and
 		 * we want those to be zero so the lookup isn't skipped.
 		 */
 		res = nfs_lookup(dir, dentry, 0);
+		if (error == -EEXIST && !res && d_is_negative(dentry)) {
+			d_drop(dentry);
+			return -EOPENSTALE;
+		}
 	}
 	return finish_no_open(file, res);
 
