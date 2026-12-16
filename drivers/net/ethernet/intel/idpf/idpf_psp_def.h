@@ -42,6 +42,9 @@ struct idpf_psp_rx_key {
  *	    idpf_psp_gen_sync()
  * @cp_gen_valid: @cp_gen is set. The three are protected by the PSP device
  *		  lock.
+ * @stats: last PSP device statistics read with
+ *	   VIRTCHNL2_OP_GET_PSP_STATS, protected by the PSP device
+ *	   lock, see idpf_psp_get_stats()
  * @keys_allocated: RX keys allocated
  * @psp_dev: the PSP device, see idpf_psp_register()
  * @caps: capabilities of @psp_dev
@@ -55,6 +58,17 @@ struct idpf_adapter_psp {
 	u8 generation;
 	u32 cp_gen;
 	bool cp_gen_valid;
+	struct idpf_psp_dev_stats {
+		u64 rx_packets;
+		u64 rx_bytes;
+		u64 rx_auth_fail;
+		u64 rx_error;
+		u64 rx_bad;
+		u64 tx_packets;
+		u64 tx_bytes;
+		u64 tx_error;
+		u64 tx_inv_sa;
+	} stats;
 	atomic_t keys_allocated;
 	struct psp_dev *psp_dev;
 	struct psp_dev_caps caps;
