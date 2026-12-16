@@ -330,17 +330,18 @@ static int ipvlan_rcv_frame(struct ipvl_addr *addr, struct sk_buff **pskb,
 	rx_handler_result_t ret = RX_HANDLER_CONSUMED;
 	bool success = false;
 	struct sk_buff *skb = *pskb;
+	bool xnet;
 
 	len = skb->len + (local ? 0 : ETH_HLEN);
-	/* Only packets exchanged between two local slaves need to have
-	 * device-up check as well as skb-share check.
-	 */
-	if (local) {
-		if (unlikely(!(dev->flags & IFF_UP))) {
-			kfree_skb_reason(skb, SKB_DROP_REASON_DEV_READY);
-			goto out;
-		}
+	/* Only local delivery requires checking that the device is up. */
+	if (local && unlikely(!(dev->flags & IFF_UP))) {
+		kfree_skb_reason(skb, SKB_DROP_REASON_DEV_READY);
+		goto out;
+	}
 
+	/* Ensure exclusive access to the skb before forwarding or scrubbing it. */
+	xnet = !net_eq(dev_net(skb->dev), dev_net(dev));
+	if (local || xnet) {
 		skb = skb_share_check(skb, GFP_ATOMIC);
 		if (!skb)
 			goto out;
@@ -353,6 +354,7 @@ static int ipvlan_rcv_frame(struct ipvl_addr *addr, struct sk_buff **pskb,
 		if (dev_forward_skb(ipvlan->dev, skb) == NET_RX_SUCCESS)
 			success = true;
 	} else {
+		dev_scrub_upper_xnet(dev, skb);
 		skb->dev = dev;
 		ret = RX_HANDLER_ANOTHER;
 		success = true;
