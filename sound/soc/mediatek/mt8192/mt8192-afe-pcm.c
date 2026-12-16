@@ -2159,10 +2159,48 @@ static const dai_register_cb dai_register_cbs[] = {
 	mt8192_dai_memif_register,
 };
 
+/*
+ * The card suspends the streams first, so the registers only need to go
+ * through the cache, as on a runtime suspend: the AFE stays runtime active
+ * while a stream is open, but its power domain is turned off.
+ */
+static int mt8192_afe_component_resume(struct snd_soc_component *component)
+{
+	struct mtk_base_afe *afe = snd_soc_component_get_drvdata(component);
+	bool suspended = afe->suspended;
+	int i, ret;
+
+	ret = mtk_afe_resume(component);
+	if (ret || !suspended)
+		return ret;
+
+	/*
+	 * The end address registers of the memory interfaces are volatile, and
+	 * a suspended stream is only prepared again: write the buffer addresses
+	 * of the suspended streams back.
+	 */
+	for (i = 0; i < afe->memif_size; i++) {
+		struct mtk_base_afe_memif *memif = &afe->memif[i];
+		struct snd_pcm_substream *substream = memif->substream;
+
+		if (!substream || !substream->runtime ||
+		    substream->runtime->state != SNDRV_PCM_STATE_SUSPENDED)
+			continue;
+
+		ret = mtk_memif_set_addr(afe, i, memif->dma_area,
+					 memif->dma_addr, memif->dma_bytes);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
+}
+
 static int mt8192_afe_pcm_dev_probe(struct platform_device *pdev)
 {
 	struct mtk_base_afe *afe;
 	struct mt8192_afe_private *afe_priv;
+	struct snd_soc_component_driver *platform;
 	struct device *dev = &pdev->dev;
 	struct reset_control *rstc;
 	int i, ret, irq_id;
@@ -2293,9 +2331,15 @@ static int mt8192_afe_pcm_dev_probe(struct platform_device *pdev)
 	afe->runtime_resume = mt8192_afe_runtime_resume;
 	afe->runtime_suspend = mt8192_afe_runtime_suspend;
 
+	platform = devm_kmemdup(dev, &mtk_afe_pcm_platform, sizeof(*platform), GFP_KERNEL);
+	if (!platform)
+		return -ENOMEM;
+	platform->suspend = mtk_afe_suspend;
+	platform->resume = mt8192_afe_component_resume;
+
 	/* register platform */
 	ret = devm_snd_soc_register_component(dev,
-					      &mtk_afe_pcm_platform,
+					      platform,
 					      afe->dai_drivers,
 					      afe->num_dai_drivers);
 	if (ret)
