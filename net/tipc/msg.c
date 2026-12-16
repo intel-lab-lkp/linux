@@ -296,6 +296,30 @@ bool tipc_msg_validate(struct sk_buff **_skb)
 	if (unlikely(msg_version(hdr) != TIPC_VERSION))
 		return false;
 
+	if (msg_isdata(hdr)) {
+		u32 min_hsz;
+
+		switch (msg_type(hdr)) {
+		case TIPC_CONN_MSG:
+			min_hsz = SHORT_H_SIZE;
+			break;
+		case TIPC_MCAST_MSG:
+			min_hsz = MCAST_H_SIZE;
+			break;
+		case TIPC_NAMED_MSG:
+			min_hsz = NAMED_H_SIZE;
+			break;
+		case TIPC_DIRECT_MSG:
+			min_hsz = BASIC_H_SIZE;
+			break;
+		default:
+			min_hsz = MAX_H_SIZE;
+			break;
+		}
+		if (unlikely(hsz < min_hsz))
+			return false;
+	}
+
 	msz = msg_size(hdr);
 	if (unlikely(msz < hsz))
 		return false;
