@@ -15,6 +15,7 @@
 #include <linux/pci-p2pdma.h>
 #ifdef CONFIG_NVME_TARGET_AUTH
 #include <linux/nvme-auth.h>
+#include <linux/key-type.h>
 #endif
 #include <linux/nvme-keyring.h>
 #include <crypto/kpp.h>
@@ -2234,15 +2235,28 @@ static struct config_group nvmet_ports_group;
 static ssize_t nvmet_host_dhchap_key_show(struct config_item *item,
 		char *page)
 {
-	char *dhchap_secret;
+	struct nvmet_host *host = to_host(item);
+	struct key *key;
 	ssize_t ret;
 
 	down_read(&nvmet_config_sem);
-	dhchap_secret = to_host(item)->dhchap_secret;
-	if (!dhchap_secret)
-		ret = sprintf(page, "\n");
-	else
-		ret = sprintf(page, "%s\n", dhchap_secret);
+	if (!host->dhchap_key) {
+		ret = snprintf(page, PAGE_SIZE, "\n");
+		goto out;
+	}
+	key = key_get(host->dhchap_key);
+	down_read(&key->sem);
+	ret = nvme_dhchap_validate_key(key);
+	if (!ret) {
+		ret = key->type->read(key, page, PAGE_SIZE);
+		if (ret > 0) {
+			page[ret] = '\n';
+			ret++;
+		}
+	}
+	up_read(&key->sem);
+	key_put(key);
+out:
 	up_read(&nvmet_config_sem);
 	return ret;
 }
@@ -2267,15 +2281,28 @@ CONFIGFS_ATTR(nvmet_host_, dhchap_key);
 static ssize_t nvmet_host_dhchap_ctrl_key_show(struct config_item *item,
 		char *page)
 {
-	char *dhchap_secret = to_host(item)->dhchap_ctrl_secret;
+	struct nvmet_host *host = to_host(item);
+	struct key *key;
 	ssize_t ret;
 
 	down_read(&nvmet_config_sem);
-	dhchap_secret = to_host(item)->dhchap_ctrl_secret;
-	if (!dhchap_secret)
-		ret = sprintf(page, "\n");
-	else
-		ret = sprintf(page, "%s\n", dhchap_secret);
+	if (!host->dhchap_ctrl_key) {
+		ret = snprintf(page, PAGE_SIZE, "\n");
+		goto out;
+	}
+	key = key_get(host->dhchap_ctrl_key);
+	down_read(&key->sem);
+	ret = nvme_dhchap_validate_key(key);
+	if (!ret) {
+		ret = key->type->read(key, page, PAGE_SIZE);
+		if (ret > 0) {
+			page[ret] = '\n';
+			ret++;
+		}
+	}
+	up_read(&key->sem);
+	key_put(key);
+out:
 	up_read(&nvmet_config_sem);
 	return ret;
 }
@@ -2365,8 +2392,7 @@ static void nvmet_host_release(struct config_item *item)
 	struct nvmet_host *host = to_host(item);
 
 #ifdef CONFIG_NVME_TARGET_AUTH
-	kfree(host->dhchap_secret);
-	kfree(host->dhchap_ctrl_secret);
+	nvmet_auth_clear_key(host);
 #endif
 	kfree(host);
 }
