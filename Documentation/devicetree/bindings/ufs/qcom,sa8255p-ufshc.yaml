@@ -15,6 +15,7 @@ properties:
       - const: qcom,sa8255p-ufshc
       - items:
           - enum:
+              - qcom,sa7255p-ufshc
               - qcom,sa8787p-ufshc
               - qcom,sa8797p-ufshc
           - const: qcom,sa8255p-ufshc
