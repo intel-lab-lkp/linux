@@ -431,6 +431,8 @@ static inline struct cxl_dev_state *mbox_to_cxlds(struct cxl_mailbox *cxl_mbox)
  * struct cxl_dc_event_chain - staged Dynamic Capacity event chain
  * @pending_extents: extents received so far; flushed when the chain
  *		     closes (More=0)
+ * @group: tag group being assembled from an Add Capacity chain
+ * @tag_groups: tag groups built from pending_extents
  * @event_type: DCD event type of the open chain (add or release)
  * @discard: a record failed to stage; refuse the chain when it closes
  *
@@ -444,6 +446,8 @@ static inline struct cxl_dev_state *mbox_to_cxlds(struct cxl_mailbox *cxl_mbox)
  */
 struct cxl_dc_event_chain {
 	struct list_head pending_extents;
+	struct cxl_dc_tag_group *group;
+	struct list_head tag_groups;
 	u8 event_type;
 	bool discard;
 };

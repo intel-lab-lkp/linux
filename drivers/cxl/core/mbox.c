@@ -1155,7 +1155,8 @@ static int cxl_send_dc_response(struct cxl_memdev_state *mds, int opcode,
 		if (opcode == CXL_MBOX_OP_RELEASE_DC)
 			return -ENOMEM;
 		/* Refuse all extents rather than stall the device. */
-		return send_one_response(cxl_mbox, &empty, opcode, 0, 0);
+		rc = send_one_response(cxl_mbox, &empty, opcode, 0, 0);
+		return rc ?: -ENOMEM;
 	}
 
 	/* Set __counted_by to capacity before populating; reset per response. */
@@ -1195,6 +1196,81 @@ static void delete_extent_node(struct cxl_extent_list_node *node)
 	kfree(node);
 }
 
+/* Drop every node in @group, releasing its extent. */
+static void drop_extent_group(struct list_head *group)
+{
+	struct cxl_extent_list_node *pos, *tmp;
+
+	list_for_each_entry_safe(pos, tmp, group, list)
+		delete_extent_node(pos);
+}
+
+/* Queue @r for a Release DC command */
+static int stage_release_ack(struct list_head *acks, const struct range *r)
+{
+	struct cxl_extent_list_node *node = kzalloc_obj(*node);
+
+	if (!node)
+		return -ENOMEM;
+	node->extent.start_dpa = cpu_to_le64(r->start);
+	node->extent.length = cpu_to_le64(range_len(r));
+	list_add_tail(&node->list, acks);
+	return 0;
+}
+
+/*
+ * Queue every member of @group on @acks.  Returns the number queued, or
+ * -ENOMEM with nothing queued.
+ */
+static int stage_group_release(struct cxl_dc_tag_group *group,
+			       struct list_head *acks)
+{
+	struct cxl_dc_extent *dc_extent;
+	LIST_HEAD(members);
+	unsigned long idx;
+	int cnt = 0, rc;
+
+	xa_for_each(&group->dc_extents, idx, dc_extent) {
+		rc = stage_release_ack(&members, &dc_extent->dpa_range);
+		if (rc) {
+			drop_extent_group(&members);
+			return rc;
+		}
+		cnt++;
+	}
+
+	list_splice_tail(&members, acks);
+	return cnt;
+}
+
+/* Give @group's capacity back to the device with a Release DC */
+void cxl_send_group_release(struct cxl_memdev_state *mds,
+			    struct cxl_dc_tag_group *group)
+{
+	LIST_HEAD(acks);
+	int cnt, rc;
+
+	cnt = stage_group_release(group, &acks);
+	rc = cnt < 0 ? cnt :
+	     cxl_send_dc_response(mds, CXL_MBOX_OP_RELEASE_DC, &acks);
+	if (rc)
+		dev_err(mds->cxlds.dev,
+			"Tag %pUb: failed to release (%d); capacity stays assigned to the host\n",
+			&group->uuid, rc);
+	drop_extent_group(&acks);
+}
+
+/* Drop every built group still waiting on @chain->tag_groups */
+static void discard_chain_groups(struct cxl_dc_event_chain *chain)
+{
+	struct cxl_dc_tag_group *group, *tmp;
+
+	list_for_each_entry_safe(group, tmp, &chain->tag_groups, pending_online) {
+		list_del_init(&group->pending_online);
+		cxl_rm_tag_group(group);
+	}
+}
+
 static void clear_pending_extents(void *_mds)
 {
 	struct cxl_memdev_state *mds = _mds;
@@ -1203,6 +1279,8 @@ static void clear_pending_extents(void *_mds)
 	list_for_each_entry_safe(pos, tmp, &mds->dc_chain.pending_extents, list)
 		delete_extent_node(pos);
 	mds->dc_chain.discard = false;
+	discard_chain_groups(&mds->dc_chain);
+	mds->dc_chain.group = NULL;
 }
 
 static const char *cxl_dcd_evt_type_str(u8 type)
@@ -1234,6 +1312,11 @@ static void cxl_dc_chain_abort(struct cxl_memdev_state *mds)
 	struct device *dev = mds->cxlds.dev;
 	LIST_HEAD(none);
 
+	/*
+	 * A region teardown sends its Release DC chain under the write lock
+	 * and not the chain lock: keep this response out of it.
+	 */
+	guard(rwsem_read)(&cxl_rwsem.region);
 	if (chain->event_type == DCD_ADD_CAPACITY &&
 	    cxl_send_dc_response(mds, CXL_MBOX_OP_ADD_DC_RESPONSE, &none))
 		dev_dbg(dev, "Failed to refuse add chain\n");
@@ -1267,12 +1350,179 @@ static int stage_pending_extent(struct list_head *pending,
 	return 0;
 }
 
+/*
+ * Move every pending extent whose tag matches @tag onto @group, preserving
+ * the order they appear in @pending.
+ */
+static void extract_tag_group(struct list_head *pending,
+			      const uuid_t *tag,
+			      struct list_head *group)
+{
+	struct cxl_extent_list_node *pos, *tmp;
+
+	list_for_each_entry_safe(pos, tmp, pending, list) {
+		uuid_t t;
+
+		import_uuid(&t, pos->extent.uuid);
+		if (uuid_equal(&t, tag))
+			list_move_tail(&pos->list, group);
+	}
+}
+
+/*
+ * Build a tag @group: assign each extent its dax-side @seq_num and add it
+ * via cxl_add_extent(), then queue the resulting tag group on
+ * mds->dc_chain.tag_groups to be onlined once the device has the Add
+ * response.  Returns the number of accepted extents (>= 0) with @group left
+ * holding them for the caller to splice, or a negative errno on failure
+ * with @group untouched for the caller to drop.
+ */
+static int cxl_build_tag_group(struct cxl_memdev_state *mds, const uuid_t *tag,
+			       struct list_head *group)
+{
+	struct device *dev = mds->cxlds.dev;
+	struct cxl_extent_list_node *pos;
+	struct cxl_dc_tag_group *tag_group;
+	int group_cnt = 0;
+	int rc;
+
+	lockdep_assert_held(&cxl_rwsem.region);
+	lockdep_assert_held(&cxl_rwsem.dpa);
+
+	/* seq_num is a u16: a longer group cannot be numbered */
+	if (list_count_nodes(group) > U16_MAX + 1) {
+		dev_err(dev, "Tag %pUb: more than %d extents; dropping group\n",
+			tag, U16_MAX + 1);
+		rc = -E2BIG;
+		goto err_discard;
+	}
+
+	/* Each extent gets a dense dax-side seq_num, 0..n-1 */
+	list_for_each_entry(pos, group, list) {
+		rc = cxl_add_extent(mds, &pos->extent, group_cnt);
+		if (rc < 0) {
+			dev_dbg(dev,
+				"Tag %pUb: dropping group, failed to add extent DPA:%#llx LEN:%#llx\n",
+				tag,
+				le64_to_cpu(pos->extent.start_dpa),
+				le64_to_cpu(pos->extent.length));
+			goto err_discard;
+		}
+		group_cnt++;
+	}
+
+	tag_group = mds->dc_chain.group;
+	mds->dc_chain.group = NULL;
+	list_add_tail(&tag_group->pending_online, &mds->dc_chain.tag_groups);
+
+	return group_cnt;
+
+err_discard:
+	/*
+	 * A tag group is one allocation and shareable capacity must be
+	 * accepted all or none (CXL r4.0 8.2.10.9.9.3): unstage what was
+	 * built before the failing extent.
+	 */
+	tag_group = mds->dc_chain.group;
+	mds->dc_chain.group = NULL;
+	if (tag_group)
+		cxl_rm_tag_group(tag_group);
+	return rc;
+}
+
+/*
+ * Online an accepted @group.  The device already counts its extents as the
+ * host's, so a group that fails to online goes back with a Release DC.
+ */
+static void cxl_online_group(struct cxl_memdev_state *mds,
+			     struct cxl_dc_tag_group *group)
+{
+	struct device *dev = mds->cxlds.dev;
+	LIST_HEAD(acks);
+	uuid_t tag;
+	int cnt, rc;
+
+	/* Stage the release first: a failed online frees @group */
+	uuid_copy(&tag, &group->uuid);
+	cnt = stage_group_release(group, &acks);
+
+	rc = cxl_online_tag_group(group);
+	if (rc) {
+		dev_warn(dev, "Tag %pUb: failed to online tag group (%d)\n",
+			 &tag, rc);
+		rc = cnt < 0 ? cnt :
+		     cxl_send_dc_response(mds, CXL_MBOX_OP_RELEASE_DC, &acks);
+		if (rc)
+			dev_err(dev,
+				"Tag %pUb: failed to release (%d); capacity stays assigned to the host\n",
+				&tag, rc);
+	}
+	drop_extent_group(&acks);
+}
+
+/*
+ * Drive the pending Add-Capacity records through cxl_build_tag_group() one
+ * tag group at a time, moving each group that builds onto the accepted
+ * list.  The Add response goes out before any group is onlined, so a group
+ * that fails to online is released rather than left pending on the device.
+ */
+static int cxl_add_pending(struct cxl_memdev_state *mds,
+			   struct list_head *pending)
+{
+	struct cxl_dc_event_chain *chain = &mds->dc_chain;
+	struct cxl_dc_tag_group *group, *tmp;
+	LIST_HEAD(accepted);
+	int rc;
+
+	while (!list_empty(pending)) {
+		struct cxl_extent_list_node *first;
+		LIST_HEAD(group);
+		uuid_t tag;
+		int cnt;
+
+		first = list_first_entry(pending, struct cxl_extent_list_node,
+					 list);
+		import_uuid(&tag, first->extent.uuid);
+		/*
+		 * A null tag carries no allocation identity: surface each
+		 * untagged extent as its own single-extent group rather than
+		 * coalescing all untagged extents together.
+		 */
+		if (uuid_is_null(&tag))
+			list_move_tail(&first->list, &group);
+		else
+			extract_tag_group(pending, &tag, &group);
+
+		cnt = cxl_build_tag_group(mds, &tag, &group);
+		if (cnt < 0) {
+			drop_extent_group(&group);
+			continue;
+		}
+
+		list_splice_tail_init(&group, &accepted);
+	}
+
+	list_splice(&accepted, pending);
+
+	rc = cxl_send_dc_response(mds, CXL_MBOX_OP_ADD_DC_RESPONSE, pending);
+	if (rc) {
+		discard_chain_groups(chain);
+		return rc;
+	}
+
+	list_for_each_entry_safe(group, tmp, &chain->tag_groups, pending_online) {
+		list_del_init(&group->pending_online);
+		cxl_online_group(mds, group);
+	}
+
+	return 0;
+}
+
 static int handle_dcd_chain_event(struct cxl_memdev_state *mds,
 				  struct cxl_event_dcd *event)
 {
 	struct cxl_dc_event_chain *chain = &mds->dc_chain;
 	struct device *dev = mds->cxlds.dev;
-	LIST_HEAD(none);
 	int rc;
 
 	/*
@@ -1313,12 +1563,20 @@ static int handle_dcd_chain_event(struct cxl_memdev_state *mds,
 		return -ENOMEM;
 	}
 
-	/* Nothing is tracked yet: refuse every add, acknowledge every release */
-	if (event->event_type == DCD_ADD_CAPACITY)
-		rc = cxl_send_dc_response(mds, CXL_MBOX_OP_ADD_DC_RESPONSE, &none);
-	else
+	if (event->event_type == DCD_ADD_CAPACITY) {
+		/*
+		 * Held across validation, add and online, so that
+		 * cxlr_dax_unpublish() waits for the whole chain;
+		 * cxl_dpa_to_region() also walks every dpa_res.
+		 */
+		guard(rwsem_read)(&cxl_rwsem.region);
+		guard(rwsem_read)(&cxl_rwsem.dpa);
+		rc = cxl_add_pending(mds, &chain->pending_extents);
+	} else {
+		/* Nothing is tracked yet: acknowledge every release */
 		rc = cxl_send_dc_response(mds, CXL_MBOX_OP_RELEASE_DC,
 					  &chain->pending_extents);
+	}
 	clear_pending_extents(mds);
 	return rc;
 }
@@ -2048,6 +2306,7 @@ struct cxl_memdev_state *cxl_memdev_state_create(struct device *dev, u64 serial,
 
 	mutex_init(&mds->event.log_lock);
 	INIT_LIST_HEAD(&mds->dc_chain.pending_extents);
+	INIT_LIST_HEAD(&mds->dc_chain.tag_groups);
 
 	rc = devm_add_action_or_reset(dev, clear_pending_extents, mds);
 	if (rc)
