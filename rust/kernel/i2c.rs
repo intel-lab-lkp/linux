@@ -379,7 +379,7 @@ pub struct I2cAdapter<Ctx: device::DeviceContext = device::Normal>(
 );
 
 impl<Ctx: device::DeviceContext> I2cAdapter<Ctx> {
-    fn as_raw(&self) -> *mut bindings::i2c_adapter {
+    pub(crate) fn as_raw(&self) -> *mut bindings::i2c_adapter {
         self.0.get()
     }
 }

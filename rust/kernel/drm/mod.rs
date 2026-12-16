@@ -5,6 +5,7 @@
 pub mod connector;
 pub mod device;
 pub mod driver;
+pub mod edid;
 pub mod encoder;
 pub mod file;
 pub mod gem;
