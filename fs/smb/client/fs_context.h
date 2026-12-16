@@ -100,7 +100,6 @@ enum cifs_param {
 	Opt_user_xattr,
 	Opt_forceuid,
 	Opt_forcegid,
-	Opt_noblocksend,
 	Opt_noautotune,
 	Opt_lease,
 	Opt_nosparse,
@@ -278,7 +277,6 @@ struct smb3_fs_context {
 	bool seal:1;       /* request transport encryption on share */
 	bool nodfs:1;      /* Do not request DFS, even if available */
 	bool local_lease:1; /* check leases only on local system, not remote */
-	bool noblocksnd:1;
 	bool noautotune:1;
 	bool nostrictsync:1; /* do not force expensive SMBflush on every sync */
 	bool no_lease:1;     /* disable requesting leases */
