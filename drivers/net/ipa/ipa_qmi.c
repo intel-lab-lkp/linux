@@ -153,6 +153,26 @@ static void ipa_qmi_ready(struct ipa_qmi *ipa_qmi)
 		dev_err(ipa->dev, "error %d starting modem\n", ret);
 }
 
+/* Record the modem's QRTR node.  Called with ipa_qmi->mutex held. */
+static void ipa_qmi_modem_node_set(struct ipa_qmi *ipa_qmi, u32 node)
+{
+	ipa_qmi->modem_node = node;
+	ipa_qmi->modem_node_known = true;
+}
+
+/* A request from @sq may tell us the modem's node before its QMI service
+ * has been seen.  Any local socket can send us a request too, so take the
+ * node only from a remote sender, and only while no node is known; the
+ * modem's QMI service always sets it.  Called with ipa_qmi->mutex held.
+ */
+static void ipa_qmi_modem_node_from_request(struct ipa_qmi *ipa_qmi,
+					    struct qmi_handle *qmi,
+					    struct sockaddr_qrtr *sq)
+{
+	if (!ipa_qmi->modem_node_known && sq->sq_node != qmi->sq.sq_node)
+		ipa_qmi_modem_node_set(ipa_qmi, sq->sq_node);
+}
+
 /* A QRTR node has gone away; the modem's, if it shut down or crashed. */
 static void ipa_server_bye(struct qmi_handle *qmi, unsigned int node)
 {
@@ -162,10 +182,16 @@ static void ipa_server_bye(struct qmi_handle *qmi, unsigned int node)
 
 	mutex_lock(&ipa_qmi->mutex);
 
-	/* We get a BYE when any QRTR node goes away, not just the modem.
-	 * Once we know the modem's address, ignore the others.
+	/* The server handle is set up before the client handle, so a BYE
+	 * can arrive before the modem has sent us a request or its QMI
+	 * service has been seen.  None of the state below has been set for
+	 * the modem then, so there is nothing to reset.
 	 */
-	if (ipa_qmi->modem_sq.sq_family && node != ipa_qmi->modem_sq.sq_node)
+	if (!ipa_qmi->modem_node_known)
+		goto out_unlock;
+
+	/* We get a BYE when any QRTR node goes away, not just the modem */
+	if (node != ipa_qmi->modem_node)
 		goto out_unlock;
 
 	/* The modem client and server go away at the same time */
@@ -177,6 +203,7 @@ static void ipa_server_bye(struct qmi_handle *qmi, unsigned int node)
 	ipa_qmi->indication_requested = false;
 	ipa_qmi->indication_sent = false;
 	ipa_qmi->modem_gen++;
+	ipa_qmi->modem_node_known = false;
 
 out_unlock:
 	mutex_unlock(&ipa_qmi->mutex);
@@ -211,6 +238,7 @@ static void ipa_server_indication_register(struct qmi_handle *qmi,
 				ipa_indication_register_rsp_ei, &rsp);
 	if (!ret) {
 		mutex_lock(&ipa_qmi->mutex);
+		ipa_qmi_modem_node_from_request(ipa_qmi, qmi, sq);
 		ipa_qmi->indication_requested = true;
 		ipa_qmi_ready(ipa_qmi);		/* We might be ready now */
 		mutex_unlock(&ipa_qmi->mutex);
@@ -242,6 +270,7 @@ static void ipa_server_driver_init_complete(struct qmi_handle *qmi,
 				ipa_driver_init_complete_rsp_ei, &rsp);
 	if (!ret) {
 		mutex_lock(&ipa_qmi->mutex);
+		ipa_qmi_modem_node_from_request(ipa_qmi, qmi, sq);
 		ipa_qmi->uc_ready = true;
 		ipa_qmi_ready(ipa_qmi);		/* We might be ready now */
 		mutex_unlock(&ipa_qmi->mutex);
@@ -491,6 +520,7 @@ ipa_client_new_server(struct qmi_handle *qmi, struct qmi_service *svc)
 	ipa_qmi = container_of(qmi, struct ipa_qmi, client_handle);
 
 	mutex_lock(&ipa_qmi->mutex);
+	ipa_qmi_modem_node_set(ipa_qmi, svc->node);
 	ipa_qmi->modem_sq.sq_family = AF_QIPCRTR;
 	ipa_qmi->modem_sq.sq_node = svc->node;
 	ipa_qmi->modem_sq.sq_port = svc->port;

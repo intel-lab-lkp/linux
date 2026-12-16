@@ -18,9 +18,11 @@ struct ipa;
  * struct ipa_qmi - QMI state associated with an IPA
  * @client_handle:	Used to send an QMI requests to the modem
  * @server_handle:	Used to handle QMI requests from the modem
- * @mutex:		Protects @modem_sq and the readiness flags
+ * @mutex:		Protects the modem's node and address and the readiness flags
  * @modem_sq:		QMAP socket address for the modem QMI server
  * @modem_gen:		Counts the modem's BYEs, so a stale INIT_DRIVER response is ignored
+ * @modem_node:		QRTR node of the modem, once known
+ * @modem_node_known:	True once the modem's node has been recorded
  * @init_driver_work:	Work structure used for INIT_DRIVER message handling
  * @initial_boot:	True if first boot has not yet completed
  * @uc_ready:		True once DRIVER_INIT_COMPLETE request received
@@ -39,6 +41,10 @@ struct ipa_qmi {
 	struct sockaddr_qrtr modem_sq;
 	u32 modem_gen;
 	struct work_struct init_driver_work;
+
+	/* The modem's node, from its QMI service or its requests */
+	u32 modem_node;
+	bool modem_node_known;
 
 	/* Flags used in negotiating readiness */
 	bool initial_boot;
