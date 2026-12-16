@@ -164,7 +164,7 @@ static int get_adapter_status(struct hotplug_slot *hotplug_slot, u8 *value)
  * interrupt generation is disabled [when] interrupt generation is subsequently
  * enabled" is optional per PCIe r4.0, sec 6.7.3.4.
  */
-static void pciehp_check_presence(struct controller *ctrl)
+void pciehp_check_presence(struct controller *ctrl)
 {
 	int occupied;
 

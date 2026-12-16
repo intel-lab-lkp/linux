@@ -626,6 +626,7 @@ static irqreturn_t pciehp_isr(int irq, void *dev_id)
 	struct pci_dev *pdev = ctrl_dev(ctrl);
 	struct device *parent = pdev->dev.parent;
 	u16 status, events = 0;
+	int ret;
 
 	/*
 	 * Interrupts only occur in D3hot or shallower and only if enabled
@@ -651,11 +652,23 @@ static irqreturn_t pciehp_isr(int irq, void *dev_id)
 	}
 
 read_status:
-	pcie_capability_read_word(pdev, PCI_EXP_SLTSTA, &status);
-	if (PCI_POSSIBLE_ERROR(status)) {
+	ret = pcie_capability_read_word(pdev, PCI_EXP_SLTSTA, &status);
+	if (ret || PCI_POSSIBLE_ERROR(status)) {
 		ctrl_info(ctrl, "%s: no response from device\n", __func__);
 		if (parent)
 			pm_runtime_put(parent);
+
+		if (in_hardirq()) {
+			/*
+			 * The port might be inaccessible; this can happen on
+			 * link down. Wake up the thread to wait until the
+			 * controller is back up.
+			 */
+			disable_irq_nosync(irq);
+			atomic_or(RERUN_ISR, &ctrl->pending_events);
+			return IRQ_WAKE_THREAD;
+		}
+
 		return IRQ_NONE;
 	}
 
@@ -725,6 +738,23 @@ read_status:
 	return IRQ_WAKE_THREAD;
 }
 
+static bool pciehp_wait_for_port_access(struct pci_dev *pdev)
+{
+	int timeout_ms = PCIE_LINK_RETRAIN_TIMEOUT_MS;
+	u16 status;
+	int ret;
+
+	do {
+		ret = pcie_capability_read_word(pdev, PCI_EXP_SLTSTA, &status);
+		if (!ret && !PCI_POSSIBLE_ERROR(status))
+			return true;
+		msleep(20);
+		timeout_ms -= 20;
+	} while (timeout_ms > 0);
+
+	return false;
+}
+
 static irqreturn_t pciehp_ist(int irq, void *dev_id)
 {
 	struct controller *ctrl = (struct controller *)dev_id;
@@ -737,10 +767,25 @@ static irqreturn_t pciehp_ist(int irq, void *dev_id)
 
 	/* rerun pciehp_isr() if the port was inaccessible on interrupt */
 	if (atomic_fetch_and(~RERUN_ISR, &ctrl->pending_events) & RERUN_ISR) {
+		/* The port may be temporarily inaccessible during link down. */
+		if (!pciehp_wait_for_port_access(pdev)) {
+			ctrl_info(ctrl, "%s: port inaccessible\n", __func__);
+			enable_irq(irq);
+			ret = IRQ_HANDLED;
+			goto out;
+		}
+
 		ret = pciehp_isr(irq, dev_id);
 		enable_irq(irq);
-		if (ret != IRQ_WAKE_THREAD)
+		if (ret != IRQ_WAKE_THREAD) {
+			/*
+			 * The controller reset may have cleared the event bits
+			 * while the port was inaccessible. Check presence to
+			 * catch any link change that occurred in the meantime.
+			 */
+			pciehp_check_presence(ctrl);
 			goto out;
+		}
 	}
 
 	synchronize_hardirq(irq);
