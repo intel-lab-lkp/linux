@@ -36,6 +36,12 @@ properties:
       - const: ref
       - const: xo
 
+  resets:
+    maxItems: 1
+
+  vdda1p8-supply:
+    description: 1.8 V analog supply
+
   qcom,rx-eq:
     $ref: /schemas/types.yaml#/definitions/uint32
     description: Override value for rx_eq.
@@ -60,6 +66,20 @@ required:
   - reg
   - clocks
   - clock-names
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          const: qcom,msm8974-usb-phy-ss
+    then:
+      required:
+        - resets
+        - vdda1p8-supply
+    else:
+      properties:
+        resets: false
+        vdda1p8-supply: false
 
 additionalProperties: false
 
