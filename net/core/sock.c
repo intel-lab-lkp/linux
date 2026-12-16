@@ -645,6 +645,13 @@ static int sock_bindtoindex_locked(struct sock *sk, int ifindex)
 	if (ifindex < 0)
 		return -EINVAL;
 
+	if (ifindex == sk->sk_bound_dev_if)
+		return 0;
+
+	if (sk_is_tcp(sk) && sk->sk_state == TCP_LISTEN &&
+	    rcu_access_pointer(sk->sk_reuseport_cb))
+		return -EBUSY;
+
 	/* Paired with all READ_ONCE() done locklessly. */
 	WRITE_ONCE(sk->sk_bound_dev_if, ifindex);
 
