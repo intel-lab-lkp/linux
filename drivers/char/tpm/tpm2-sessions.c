@@ -679,7 +679,8 @@ static int tpm_buf_check_hmac_response(struct tpm_chip *chip, struct tpm_buf *bu
 		goto out;
 	memcpy(auth->tpm_nonce, &buf->data[offset_s], len);
 	offset_s += len;
-	if (!tpm_buf_read_u8(buf, &offset_s, &session_attrs))
+	if (!tpm_buf_read_u8(buf, &offset_s, &session_attrs) ||
+	    session_attrs != auth->attrs)
 		goto out;
 
 	if (!tpm_buf_read_u16(buf, &offset_s, &len))
