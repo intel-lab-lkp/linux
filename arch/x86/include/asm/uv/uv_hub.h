@@ -345,30 +345,6 @@ union uvh_apicid {
 #define UVH_APICID		0x002D0E00L
 #define UV_APIC_PNODE_SHIFT	6
 
-/* Local Bus from cpu's perspective */
-#define LOCAL_BUS_BASE		0x1c00000
-#define LOCAL_BUS_SIZE		(4 * 1024 * 1024)
-
-/*
- * System Controller Interface Reg
- *
- * Note there are NO leds on a UV system.  This register is only
- * used by the system controller to monitor system-wide operation.
- * There are 64 regs per node.  With Nehalem cpus (2 cores per node,
- * 8 cpus per core, 2 threads per cpu) there are 32 cpu threads on
- * a node.
- *
- * The window is located at top of ACPI MMR space
- */
-#define SCIR_WINDOW_COUNT	64
-#define SCIR_LOCAL_MMR_BASE	(LOCAL_BUS_BASE + \
-				 LOCAL_BUS_SIZE - \
-				 SCIR_WINDOW_COUNT)
-
-#define SCIR_CPU_HEARTBEAT	0x01	/* timer interrupt */
-#define SCIR_CPU_ACTIVITY	0x02	/* not idle */
-#define SCIR_CPU_HB_INTERVAL	(HZ)	/* once per second */
-
 /* Loop through all installed blades */
 #define for_each_possible_blade(bid)		\
 	for ((bid) = 0; (bid) < uv_num_possible_blades(); (bid)++)
@@ -569,16 +545,6 @@ static inline unsigned long uv_read_local_mmr(unsigned long offset)
 static inline void uv_write_local_mmr(unsigned long offset, unsigned long val)
 {
 	writeq(val, uv_local_mmr_address(offset));
-}
-
-static inline unsigned char uv_read_local_mmr8(unsigned long offset)
-{
-	return readb(uv_local_mmr_address(offset));
-}
-
-static inline void uv_write_local_mmr8(unsigned long offset, unsigned char val)
-{
-	writeb(val, uv_local_mmr_address(offset));
 }
 
 /* Blade-local cpu number of current cpu. Numbered 0 .. <# cpus on the blade> */
