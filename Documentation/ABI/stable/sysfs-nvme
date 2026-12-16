@@ -191,12 +191,16 @@ Contact:	Hannes Reinecke <hare@suse.de>
 Description:
 		kxchap_host_key: Shows the key serial of the key containing
 		the DH-HMAC-CHAP secret for this controller.
-		Reading returns "none" if not set or an error code
-		if the key is invalidated.
+		Reading returns an empty string if not set or an error
+		if the key is invalid. Writing the key serial of
+		a pre-provisioned key triggers re-authentication with
+		the current key contents; this allows to rotate a
+		pre-provisioned key by updating the key contents.
+		Writing is not permitted for generated keys.
 
 		kxchap_ctrl_key: Shows the key serial of the key containing
 		the DH-HMAC-CHAP controller secret for bidirectional authentication.
-		Same format as dhchap_key.
+		Same format as kxchap_host_key.
 
 		Only available when CONFIG_NVME_HOST_AUTH is enabled and
 		for fabrics controllers.
