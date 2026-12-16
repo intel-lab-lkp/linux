@@ -10,6 +10,7 @@
  */
 #include <linux/io.h>
 #include <linux/mm.h>
+#include <linux/module.h>
 #include <linux/slab.h>
 
 #include "acrn_drv.h"
@@ -34,6 +35,16 @@ struct acrn_vm *acrn_vm_create(struct acrn_vm *vm,
 		return NULL;
 	}
 
+	/*
+	 * A VM that cannot be destroyed is leaked along with its ioreq client
+	 * threads and irqfds, which run code in this module. Keep the module
+	 * loaded until the VM is destroyed. The open file the ioctl came
+	 * through already holds a reference, so this cannot fail. Take it
+	 * before the VM id is set: a destroy ioctl may run from then on and
+	 * drops it.
+	 */
+	__module_get(THIS_MODULE);
+
 	mutex_init(&vm->regions_mapping_lock);
 	INIT_LIST_HEAD(&vm->ioreq_clients);
 	spin_lock_init(&vm->ioreq_clients_lock);
@@ -43,6 +54,7 @@ struct acrn_vm *acrn_vm_create(struct acrn_vm *vm,
 	if (acrn_ioreq_init(vm, vm_param->ioreq_buf) < 0) {
 		hcall_destroy_vm(vm_param->vmid);
 		vm->vmid = ACRN_INVALID_VMID;
+		module_put(THIS_MODULE);
 		return NULL;
 	}
 
@@ -90,6 +102,7 @@ int acrn_vm_destroy(struct acrn_vm *vm)
 
 	dev_dbg(acrn_dev.this_device, "VM %u destroyed.\n", vm->vmid);
 	vm->vmid = ACRN_INVALID_VMID;
+	module_put(THIS_MODULE);
 	return 0;
 }
 
