@@ -96,6 +96,13 @@ static int fsl_dcu_attach_panel(struct fsl_dcu_drm_device *fsl_dev,
 		return ret;
 
 	drm_connector_helper_add(connector, &connector_helper_funcs);
+
+	ret = drm_connector_set_orientation_from_panel(connector, panel);
+	if (ret < 0) {
+		dev_err(fsl_dev->dev, "failed to set panel orientation: %d\n", ret);
+		goto err_cleanup;
+	}
+
 	ret = drm_connector_register(connector);
 	if (ret < 0)
 		goto err_cleanup;
