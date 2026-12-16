@@ -42,6 +42,12 @@ properties:
           - const: qcom,ufshc
       - items:
           - enum:
+              - qcom,camano-ufshc
+          - const: qcom,milos-ufshc
+          - const: qcom,ufshc
+          - const: jedec,ufs-2.0
+      - items:
+          - enum:
               - qcom,halliday-ufshc
               - qcom,milos-ufshc
               - qcom,msm8998-ufshc
