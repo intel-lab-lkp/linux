@@ -13,10 +13,14 @@
 #include <linux/init.h>
 #include <sound/initval.h>
 #include <sound/jack.h>
+#include <linux/gpio/consumer.h>
+#include <linux/gpio/machine.h>
 #include <linux/kernel.h>
+#include <linux/leds.h>
 #include <linux/module.h>
 #include <linux/moduleparam.h>
 #include <linux/pm_runtime.h>
+#include <linux/property.h>
 #include <sound/pcm.h>
 #include <sound/pcm_params.h>
 #include <sound/sdca.h>
@@ -261,6 +265,296 @@ static int rt712_sdca_gpio_init(struct rt712_sdca_priv *rt712)
 
 	return ret;
 }
+
+#if IS_ENABLED(CONFIG_GPIOLIB) && IS_REACHABLE(CONFIG_LEDS_CLASS)
+/*
+ * Program the LED GPIO. Must be called with led_lock held and with a runtime
+ * PM reference, after checking that the codec is initialized.
+ */
+static int rt712_sdca_led_sync(struct rt712_sdca_led *led)
+{
+	int value = !!led->brightness;
+	int ret;
+
+	/* The pin is only an output once the codec was (re-)initialized and configured */
+	if (led->configured)
+		ret = gpiod_set_value_cansleep(led->desc, value);
+	else
+		ret = gpiod_direction_output(led->desc, value);
+
+	led->configured = !ret;
+
+	return ret;
+}
+
+static int rt712_sdca_led_set(struct led_classdev *cdev, enum led_brightness brightness)
+{
+	struct rt712_sdca_led *led = container_of(cdev, struct rt712_sdca_led, cdev);
+	struct rt712_sdca_priv *rt712 = led->rt712;
+	struct device *dev = &rt712->slave->dev;
+	int ret = 0, pm = -ENODEV;
+
+	/*
+	 * Resume before taking led_lock, which rt712_sdca_io_init() holds
+	 * while the resume may be waiting for it.
+	 */
+	if (READ_ONCE(rt712->hw_init))
+		pm = pm_runtime_resume_and_get(dev);
+
+	mutex_lock(&rt712->led_lock);
+
+	/* Remembered and applied once the codec is initialized */
+	led->brightness = brightness;
+
+	if (pm < 0 || !READ_ONCE(rt712->hw_init))
+		led->configured = false;
+	else
+		ret = rt712_sdca_led_sync(led);
+
+	mutex_unlock(&rt712->led_lock);
+
+	if (!pm) {
+		pm_runtime_mark_last_busy(dev);
+		pm_runtime_put_autosuspend(dev);
+	}
+
+	return ret;
+}
+
+/* Restore the LEDs the codec lost, e.g. after a reset or a system resume */
+static void rt712_sdca_led_work(struct work_struct *work)
+{
+	struct rt712_sdca_priv *rt712 = container_of(work, struct rt712_sdca_priv, led_work);
+	struct device *dev = &rt712->slave->dev;
+	struct rt712_sdca_led *leds[] = { &rt712->mute_led, &rt712->micmute_led };
+	int i, ret, pm;
+
+	if (!READ_ONCE(rt712->hw_init))
+		return;
+
+	pm = pm_runtime_resume_and_get(dev);
+
+	mutex_lock(&rt712->led_lock);
+
+	for (i = 0; i < ARRAY_SIZE(leds); i++) {
+		if (!leds[i]->rt712 || leds[i]->configured)
+			continue;
+
+		/* The next initialization or resume restores it if the codec is gone */
+		if (pm < 0 || !READ_ONCE(rt712->hw_init))
+			break;
+
+		ret = rt712_sdca_led_sync(leds[i]);
+		if (ret)
+			dev_err(dev, "Failed to restore %s: %d\n",
+				dev_name(leds[i]->cdev.dev), ret);
+	}
+
+	mutex_unlock(&rt712->led_lock);
+
+	if (!pm) {
+		pm_runtime_mark_last_busy(dev);
+		pm_runtime_put_autosuspend(dev);
+	}
+}
+
+static bool rt712_sdca_led_active_low(struct fwnode_handle *fwnode)
+{
+	const char *prop = "realtek,mute-led-active-low";
+	u32 val;
+
+	if (!fwnode_property_present(fwnode, prop))
+		return false;
+
+	/* ACPI _DSD may encode false as integer 0; a valueless DT property means true */
+	if (fwnode_property_read_u32(fwnode, prop, &val))
+		return true;
+
+	return !!val;
+}
+
+static int rt712_sdca_led_register(struct rt712_sdca_priv *rt712, struct rt712_sdca_led *led,
+				   struct fwnode_handle *fwnode, const char *prop,
+				   const char *label, const char *trigger, bool active_low)
+{
+	struct rt712_sdca_led *other;
+	struct device *dev = &rt712->slave->dev;
+	struct led_init_data init_data = {
+		.devicename = "platform",
+		.default_label = label,
+	};
+	struct gpio_desc *desc;
+	unsigned int offset;
+	u32 pin;
+	int ret;
+
+	if (!fwnode_property_present(fwnode, prop))
+		return -ENOENT;
+
+	ret = fwnode_property_read_u32(fwnode, prop, &pin);
+	if (ret)
+		return ret;
+
+	if (pin < RT712_GPIO_FIRST_PIN || pin - RT712_GPIO_FIRST_PIN >= rt712->gpio_chip.ngpio)
+		return dev_err_probe(dev, -EINVAL, "%s: unsupported GPIO %u\n", prop, pin);
+
+	offset = pin - RT712_GPIO_FIRST_PIN;
+
+	other = led == &rt712->mute_led ? &rt712->micmute_led : &rt712->mute_led;
+	if (other->rt712 && other->offset == offset)
+		return dev_err_probe(dev, -EBUSY, "%s: GPIO %u already used by the other LED\n",
+				     prop, pin);
+
+	/* Claim the line now so that no other consumer can take it */
+	desc = gpiochip_request_own_desc(&rt712->gpio_chip, offset, trigger,
+					 active_low ? GPIO_ACTIVE_LOW : GPIO_ACTIVE_HIGH,
+					 GPIOD_ASIS);
+	if (IS_ERR(desc))
+		return dev_err_probe(dev, PTR_ERR(desc), "%s: failed to request GPIO %u\n",
+				     prop, pin);
+
+	led->desc = desc;
+	led->offset = offset;
+	led->active_low = active_low;
+	led->cdev.max_brightness = 1;
+	led->cdev.brightness_set_blocking = rt712_sdca_led_set;
+	led->cdev.default_trigger = trigger;
+
+	/* The work and the brightness callback only use the LED once led->rt712 is set */
+	scoped_guard(mutex, &rt712->led_lock)
+		led->rt712 = rt712;
+
+	ret = led_classdev_register_ext(dev, &led->cdev, &init_data);
+	if (ret) {
+		scoped_guard(mutex, &rt712->led_lock)
+			led->rt712 = NULL;
+		gpiochip_free_own_desc(desc);
+		led->desc = NULL;
+	}
+
+	return ret;
+}
+
+/* Look for the LED GPIOs in the SDCA function expansion node */
+static void rt712_sdca_leds_register(struct rt712_sdca_priv *rt712)
+{
+	struct device *dev = &rt712->slave->dev;
+	bool mute_done = false, micmute_done = false;
+	bool active_low;
+	int ret;
+
+	device_for_each_child_node_scoped(dev, function) {
+		struct fwnode_handle *ext __free(fwnode_handle) =
+			fwnode_get_named_child_node(function,
+						    "mipi-sdca-function-expansion-subproperties");
+		if (!ext)
+			continue;
+
+		active_low = rt712_sdca_led_active_low(ext);
+
+		if (!mute_done) {
+			ret = rt712_sdca_led_register(rt712, &rt712->mute_led, ext,
+						      "realtek,speaker-mute-led-pin",
+						      ":" LED_FUNCTION_MUTE, "audio-mute",
+						      active_low);
+			if (ret != -ENOENT) {
+				if (ret)
+					dev_err(dev, "Failed to register speaker mute LED: %d\n",
+						ret);
+				mute_done = true;
+			}
+		}
+
+		if (!micmute_done) {
+			ret = rt712_sdca_led_register(rt712, &rt712->micmute_led, ext,
+						      "realtek,mic-mute-led-pin",
+						      ":" LED_FUNCTION_MICMUTE, "audio-micmute",
+						      active_low);
+			if (ret != -ENOENT) {
+				if (ret)
+					dev_err(dev, "Failed to register mic mute LED: %d\n",
+						ret);
+				micmute_done = true;
+			}
+		}
+
+		if (mute_done && micmute_done)
+			break;
+	}
+}
+
+static void rt712_sdca_led_remove(struct rt712_sdca_priv *rt712, struct rt712_sdca_led *led)
+{
+	struct gpio_desc *desc;
+
+	if (!led->rt712)
+		return;
+
+	/* This turns the LED off while the codec and runtime PM are still usable */
+	led_classdev_unregister(&led->cdev);
+
+	scoped_guard(mutex, &rt712->led_lock) {
+		desc = led->desc;
+		led->desc = NULL;
+		led->rt712 = NULL;
+	}
+
+	gpiochip_free_own_desc(desc);
+}
+
+static void rt712_sdca_leds_init(struct rt712_sdca_priv *rt712)
+{
+	INIT_WORK(&rt712->led_work, rt712_sdca_led_work);
+}
+
+/* The codec was reset: the pins need to be configured again. Called with led_lock held. */
+static void rt712_sdca_leds_apply(struct rt712_sdca_priv *rt712)
+{
+	bool found = false;
+
+	if (rt712->mute_led.rt712) {
+		rt712->mute_led.configured = false;
+		found = true;
+	}
+	if (rt712->micmute_led.rt712) {
+		rt712->micmute_led.configured = false;
+		found = true;
+	}
+
+	if (found)
+		schedule_work(&rt712->led_work);
+}
+
+void rt712_sdca_leds_suspend(struct rt712_sdca_priv *rt712)
+{
+	/* The work runs runtime PM and must not run while the system suspends */
+	cancel_work_sync(&rt712->led_work);
+}
+
+void rt712_sdca_leds_resume(struct rt712_sdca_priv *rt712)
+{
+	/* Restore the LED changes that could not be applied during the system sleep */
+	guard(mutex)(&rt712->led_lock);
+
+	if ((rt712->mute_led.rt712 && !rt712->mute_led.configured) ||
+	    (rt712->micmute_led.rt712 && !rt712->micmute_led.configured))
+		schedule_work(&rt712->led_work);
+}
+
+void rt712_sdca_leds_remove(struct rt712_sdca_priv *rt712)
+{
+	rt712_sdca_led_remove(rt712, &rt712->mute_led);
+	rt712_sdca_led_remove(rt712, &rt712->micmute_led);
+	cancel_work_sync(&rt712->led_work);
+}
+#else
+static void rt712_sdca_leds_init(struct rt712_sdca_priv *rt712) {}
+static void rt712_sdca_leds_register(struct rt712_sdca_priv *rt712) {}
+static void rt712_sdca_leds_apply(struct rt712_sdca_priv *rt712) {}
+void rt712_sdca_leds_suspend(struct rt712_sdca_priv *rt712) {}
+void rt712_sdca_leds_resume(struct rt712_sdca_priv *rt712) {}
+void rt712_sdca_leds_remove(struct rt712_sdca_priv *rt712) {}
+#endif
 
 static int rt712_sdca_calibration(struct rt712_sdca_priv *rt712)
 {
@@ -1867,6 +2161,7 @@ int rt712_sdca_init(struct device *dev, struct regmap *regmap,
 			struct regmap *mbq_regmap, struct sdw_slave *slave)
 {
 	struct rt712_sdca_priv *rt712;
+	bool gpio_ok = false;
 	int ret;
 
 	rt712 = devm_kzalloc_obj(dev, *rt712);
@@ -1887,15 +2182,20 @@ int rt712_sdca_init(struct device *dev, struct regmap *regmap,
 	INIT_DELAYED_WORK(&rt712->jack_detect_work, rt712_sdca_jack_detect_handler);
 	INIT_DELAYED_WORK(&rt712->jack_btn_check_work, rt712_sdca_btn_check_handler);
 
-	/* initialize GPIOs */
+	/* initialize GPIOs and the LEDs wired to them */
+	ret = devm_mutex_init(dev, &rt712->led_lock);
+	if (ret)
+		return ret;
+	rt712_sdca_leds_init(rt712);
+
 	if (IS_ENABLED(CONFIG_GPIOLIB))
-		rt712_sdca_gpio_init(rt712);
+		gpio_ok = !rt712_sdca_gpio_init(rt712);
 
 	/*
 	 * Mark hw_init to false
 	 * HW init will be performed when device reports present
 	 */
-	rt712->hw_init = false;
+	WRITE_ONCE(rt712->hw_init, false);
 	rt712->first_hw_init = false;
 	rt712->fu0f_dapm_mute = true;
 	rt712->fu0f_mixer_l_mute = rt712->fu0f_mixer_r_mute = true;
@@ -1942,6 +2242,10 @@ int rt712_sdca_init(struct device *dev, struct regmap *regmap,
 	 * to make sure the ASoC framework use of pm_runtime_get_sync() does not silently
 	 * fail with -EACCESS because of race conditions between card creation and enumeration
 	 */
+
+	/* Last step: nothing after this can fail and leave the LEDs registered */
+	if (gpio_ok)
+		rt712_sdca_leds_register(rt712);
 
 	dev_dbg(dev, "%s\n", __func__);
 
@@ -2103,6 +2407,9 @@ int rt712_sdca_io_init(struct device *dev, struct sdw_slave *slave)
 	if (rt712->hw_init)
 		return 0;
 
+	/* Keep the LED callbacks away from the codec while it is initialized */
+	guard(mutex)(&rt712->led_lock);
+
 	regcache_cache_only(rt712->regmap, false);
 	regcache_cache_only(rt712->mbq_regmap, false);
 	if (rt712->first_hw_init) {
@@ -2163,7 +2470,9 @@ int rt712_sdca_io_init(struct device *dev, struct sdw_slave *slave)
 		rt712->first_hw_init = true;
 
 	/* Mark Slave initialization complete */
-	rt712->hw_init = true;
+	WRITE_ONCE(rt712->hw_init, true);
+
+	rt712_sdca_leds_apply(rt712);
 
 	dev_dbg(&slave->dev, "%s hw_init complete\n", __func__);
 

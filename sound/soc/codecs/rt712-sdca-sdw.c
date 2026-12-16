@@ -166,8 +166,11 @@ static int rt712_sdca_update_status(struct sdw_slave *slave,
 {
 	struct rt712_sdca_priv *rt712 = dev_get_drvdata(&slave->dev);
 
-	if (status == SDW_SLAVE_UNATTACHED)
-		rt712->hw_init = false;
+	if (status == SDW_SLAVE_UNATTACHED) {
+		/* Wait for the LED callbacks that are using the codec */
+		scoped_guard(mutex, &rt712->led_lock)
+			WRITE_ONCE(rt712->hw_init, false);
+	}
 
 	if (status == SDW_SLAVE_ATTACHED) {
 		if (rt712->hs_jack) {
@@ -389,6 +392,9 @@ static void rt712_sdca_sdw_remove(struct sdw_slave *slave)
 	cancel_delayed_work_sync(&rt712->jack_detect_work);
 	cancel_delayed_work_sync(&rt712->jack_btn_check_work);
 
+	/* Turn the LEDs off while runtime PM and the codec are still usable */
+	rt712_sdca_leds_remove(rt712);
+
 	pm_runtime_disable(&slave->dev);
 
 	mutex_destroy(&rt712->calibrate_mutex);
@@ -425,6 +431,8 @@ static int rt712_sdca_dev_system_suspend(struct device *dev)
 	struct rt712_sdca_priv *rt712_sdca = dev_get_drvdata(dev);
 	struct sdw_slave *slave = dev_to_sdw_dev(dev);
 	int ret1, ret2;
+
+	rt712_sdca_leds_suspend(rt712_sdca);
 
 	if (!rt712_sdca->hw_init)
 		return 0;
@@ -493,6 +501,8 @@ static int rt712_sdca_dev_resume(struct device *dev)
 		regcache_cache_only(rt712->regmap, true);
 		return ret;
 	}
+
+	rt712_sdca_leds_resume(rt712);
 
 	return 0;
 }
