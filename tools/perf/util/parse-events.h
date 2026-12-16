@@ -84,6 +84,11 @@ enum parse_events__term_type {
 	PARSE_EVENTS__TERM_TYPE_METRIC_ID,
 	PARSE_EVENTS__TERM_TYPE_RAW,
 	PARSE_EVENTS__TERM_TYPE_CPU,
+	PARSE_EVENTS__TERM_TYPE_CORE,
+	PARSE_EVENTS__TERM_TYPE_CLUSTER,
+	PARSE_EVENTS__TERM_TYPE_DIE,
+	PARSE_EVENTS__TERM_TYPE_SOCKET,
+	PARSE_EVENTS__TERM_TYPE_NODE,
 	PARSE_EVENTS__TERM_TYPE_RATIO_TO_PREV,
 	PARSE_EVENTS__TERM_TYPE_LEGACY_HARDWARE_CONFIG,
 	PARSE_EVENTS__TERM_TYPE_LEGACY_CACHE_CONFIG,
@@ -178,6 +183,7 @@ bool parse_events__filter_pmu(const struct parse_events_state *parse_state,
 			      const struct perf_pmu *pmu);
 void parse_events__shrink_config_terms(void);
 int parse_events__is_hardcoded_term(struct parse_events_term *term);
+bool parse_events__is_topology_term(enum parse_events__term_type type_term);
 int parse_events_term__num(struct parse_events_term **term,
 			   enum parse_events__term_type type_term,
 			   const char *config, u64 num,

@@ -1533,8 +1533,11 @@ static int pmu_config_term(const struct perf_pmu *pmu,
 	 * Hardcoded terms are generally handled in event parsing, which
 	 * traditionally have had to handle not having a PMU. An alias may
 	 * have hard coded config values, optionally apply them below.
+	 * Topology terms do not shadow a PMU's own sysfs format terms.
 	 */
-	if (parse_events__is_hardcoded_term(term)) {
+	if (parse_events__is_hardcoded_term(term) &&
+	    !(parse_events__is_topology_term(term->type_term) &&
+	      pmu_find_format(&pmu->format, config))) {
 		/* Config terms set all bits in the config. */
 		DECLARE_BITMAP(bits, PERF_PMU_FORMAT_BITS);
 
@@ -2022,6 +2025,11 @@ int perf_pmu__for_each_format(struct perf_pmu *pmu, void *state, pmu_format_call
 		"aux-action=(pause|resume|start-paused)",
 		"aux-sample-size=number",
 		"cpu=number",
+		"core=number",
+		"cluster=number",
+		"die=number",
+		"socket=number",
+		"node=number",
 		"ratio-to-prev=string",
 	};
 	struct perf_pmu_format *format;

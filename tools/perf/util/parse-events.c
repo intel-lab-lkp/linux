@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
+#include <ctype.h>
 #include <errno.h>
+#include <limits.h>
+#include <stdlib.h>
 #include <linux/hw_breakpoint.h>
 #include <linux/err.h>
 #include <linux/list_sort.h>
@@ -84,33 +87,240 @@ static char *get_config_name(const struct parse_events_terms *head_terms)
 	return get_config_str(head_terms, PARSE_EVENTS__TERM_TYPE_NAME);
 }
 
-static struct perf_cpu_map *get_config_cpu(const struct parse_events_terms *head_terms,
-					   bool fake_pmu)
+/**
+ * parse_events__is_topology_term() - Check if a term type is a CPU topology term.
+ * @type_term: Event term type to check.
+ *
+ * Return: %true for cpu, core, cluster, die, socket, or node terms,
+ *         %false otherwise.
+ */
+bool parse_events__is_topology_term(enum parse_events__term_type type_term)
 {
-	struct parse_events_term *term;
-	struct perf_cpu_map *cpus = NULL;
+	return type_term == PARSE_EVENTS__TERM_TYPE_CPU ||
+	       type_term == PARSE_EVENTS__TERM_TYPE_CORE ||
+	       type_term == PARSE_EVENTS__TERM_TYPE_CLUSTER ||
+	       type_term == PARSE_EVENTS__TERM_TYPE_DIE ||
+	       type_term == PARSE_EVENTS__TERM_TYPE_SOCKET ||
+	       type_term == PARSE_EVENTS__TERM_TYPE_NODE;
+}
 
+/**
+ * parse_id_list_match() - Validate a numeric ID/range list and test membership.
+ * @str: Comma-separated list of non-negative decimal IDs or inclusive N-M ranges.
+ * @id: Topology ID to test against @str, or negative to perform syntax-only validation.
+ * @valid: Output flag set to %true iff @str is syntactically valid.
+ *
+ * Return: %true if @str is valid and @id matches at least one entry or range,
+ *         %false otherwise.
+ */
+static bool parse_id_list_match(const char *str, int id, bool *valid)
+{
+	const char *p = str;
+	bool matched = false;
+
+	*valid = false;
+	if (!p || !*p)
+		return false;
+
+	while (*p) {
+		unsigned long start, end;
+		char *endp;
+
+		if (!isdigit((unsigned char)*p))
+			return false;
+
+		errno = 0;
+		start = strtoul(p, &endp, 10);
+		if (errno || endp == p || start > INT_MAX)
+			return false;
+		p = endp;
+
+		if (*p == '-') {
+			p++;
+			if (!isdigit((unsigned char)*p))
+				return false;
+			errno = 0;
+			end = strtoul(p, &endp, 10);
+			if (errno || endp == p || end < start || end > INT_MAX)
+				return false;
+			p = endp;
+		} else {
+			end = start;
+		}
+
+		if (id >= 0 && (unsigned long)id >= start && (unsigned long)id <= end)
+			matched = true;
+
+		if (*p == ',') {
+			p++;
+			if (!*p)
+				return false;
+		} else if (*p != '\0') {
+			return false;
+		}
+	}
+
+	*valid = true;
+	return matched;
+}
+
+/**
+ * topology_term_matches() - Check if a topology term value matches @id.
+ * @term: Parsed topology term holding either a numeric value or ID/range string.
+ * @id: Topology ID for a candidate CPU.
+ *
+ * Return: %true if @id is non-negative and matches @term, %false otherwise.
+ */
+static bool topology_term_matches(const struct parse_events_term *term, int id)
+{
+	if (term->type_val == PARSE_EVENTS__TERM_TYPE_NUM)
+		return id >= 0 && (u64)id == term->val.num;
+
+	if (term->type_val == PARSE_EVENTS__TERM_TYPE_STR) {
+		bool valid;
+
+		return parse_id_list_match(term->val.str, id, &valid) && valid;
+	}
+
+	return false;
+}
+
+/**
+ * cpu__get_topology_id() - Look up a CPU's topology ID for a topology term.
+ * @type_term: Topology term type (core, cluster, die, socket, or node).
+ * @cpu: CPU whose topology ID is queried.
+ *
+ * Matches aggr_cpu_id__die() and aggr_cpu_id__cluster() by falling back to 0
+ * when die_id or cluster_id is unavailable on an online CPU (verified via
+ * cpu__get_socket_id()), while still returning a negative error for offline
+ * CPUs.
+ *
+ * Return: Non-negative topology ID, or a negative value if unavailable.
+ */
+static int cpu__get_topology_id(enum parse_events__term_type type_term,
+				struct perf_cpu cpu)
+{
+	int id;
+
+	if (type_term == PARSE_EVENTS__TERM_TYPE_CORE)
+		return cpu__get_core_id(cpu);
+	if (type_term == PARSE_EVENTS__TERM_TYPE_CLUSTER) {
+		if (cpu__get_socket_id(cpu) < 0)
+			return -1;
+		id = cpu__get_cluster_id(cpu);
+		return id < 0 ? 0 : id;
+	}
+	if (type_term == PARSE_EVENTS__TERM_TYPE_DIE) {
+		if (cpu__get_socket_id(cpu) < 0)
+			return -1;
+		id = cpu__get_die_id(cpu);
+		return id < 0 ? 0 : id;
+	}
+	if (type_term == PARSE_EVENTS__TERM_TYPE_SOCKET)
+		return cpu__get_socket_id(cpu);
+	if (type_term == PARSE_EVENTS__TERM_TYPE_NODE)
+		return cpu__get_node(cpu);
+	return -1;
+}
+
+/**
+ * struct topology_filter_args - Context for cpu_map__filter() topology checks.
+ * @head_terms: Term list containing the event's parsed terms.
+ * @type_term: Topology dimension currently being filtered.
+ */
+struct topology_filter_args {
+	const struct parse_events_terms *head_terms;
+	enum parse_events__term_type type_term;
+};
+
+/**
+ * topology_filter_cb() - cpu_map__filter() callback for one topology dimension.
+ * @cpu: Candidate CPU to test.
+ * @data: Pointer to &struct topology_filter_args.
+ *
+ * Unions all unused terms of @args->type_term in @args->head_terms.
+ *
+ * Return: %true if @cpu matches at least one term of @args->type_term,
+ *         %false otherwise.
+ */
+static bool topology_filter_cb(struct perf_cpu cpu, void *data)
+{
+	const struct topology_filter_args *args = data;
+	const struct parse_events_term *term;
+	int id = cpu__get_topology_id(args->type_term, cpu);
+
+	list_for_each_entry(term, &args->head_terms->terms, list) {
+		if (term->used || term->type_term != args->type_term)
+			continue;
+		if (topology_term_matches(term, id))
+			return true;
+	}
+	return false;
+}
+
+/**
+ * get_config_cpu() - Resolve cpu= and topology qualifiers into a CPU map.
+ * @head_terms: Parsed event configuration terms.
+ * @pmu: Target PMU for the event, or %NULL if none (e.g. breakpoint events).
+ * @parse_state: Parser state providing fake_pmu mode and error reporting.
+ * @out_cpus: Output pointer receiving the resolved CPU map, or %NULL when no
+ *            cpu= or topology qualifier was specified.
+ *
+ * Repeated qualifiers of the same dimension are unioned, while distinct
+ * topology dimensions are intersected with each other and with @pmu->cpus (or
+ * any explicit cpu= map). Under fake_pmu, empty host matches fall back to
+ * @pmu->cpus or online CPUs; on a real PMU, an empty match records an error
+ * and returns %-EINVAL.
+ *
+ * Return: %0 on success, %-EINVAL if no CPUs match on a real PMU, or %-ENOMEM
+ *         on allocation failure.
+ */
+static int get_config_cpu(const struct parse_events_terms *head_terms,
+			  const struct perf_pmu *pmu,
+			  struct parse_events_state *parse_state,
+			  struct perf_cpu_map **out_cpus)
+{
+	static const enum parse_events__term_type topo_terms[] = {
+		PARSE_EVENTS__TERM_TYPE_NODE,
+		PARSE_EVENTS__TERM_TYPE_SOCKET,
+		PARSE_EVENTS__TERM_TYPE_DIE,
+		PARSE_EVENTS__TERM_TYPE_CLUSTER,
+		PARSE_EVENTS__TERM_TYPE_CORE,
+	};
+	struct parse_events_term *term, *failed_term = NULL;
+	struct perf_cpu_map *cpus = NULL;
+	bool has_topo_term = false;
+
+	*out_cpus = NULL;
 	if (!head_terms)
-		return NULL;
+		return 0;
 
 	list_for_each_entry(term, &head_terms->terms, list) {
 		struct perf_cpu_map *term_cpus;
+		int ret;
 
-		if (term->type_term != PARSE_EVENTS__TERM_TYPE_CPU)
+		if (term->used)
 			continue;
+
+		if (term->type_term != PARSE_EVENTS__TERM_TYPE_CPU) {
+			if (parse_events__is_topology_term(term->type_term))
+				has_topo_term = true;
+			continue;
+		}
 
 		if (term->type_val == PARSE_EVENTS__TERM_TYPE_NUM) {
 			term_cpus = perf_cpu_map__new_int(term->val.num);
 		} else {
-			struct perf_pmu *pmu = perf_pmus__find(term->val.str);
+			struct perf_pmu *cpu_pmu = perf_pmus__find(term->val.str);
 
-			if (pmu) {
-				term_cpus = pmu->is_core && perf_cpu_map__is_empty(pmu->cpus)
+			if (cpu_pmu) {
+				term_cpus = cpu_pmu->is_core &&
+					    perf_cpu_map__is_empty(cpu_pmu->cpus)
 					    ? cpu_map__online()
-					    : perf_cpu_map__get(pmu->cpus);
+					    : perf_cpu_map__get(cpu_pmu->cpus);
 			} else {
 				term_cpus = perf_cpu_map__new(term->val.str);
-				if (!term_cpus && fake_pmu) {
+				if (!term_cpus && parse_state->fake_pmu) {
 					/*
 					 * Assume the PMU string makes sense on a different
 					 * machine and fake a value with all online CPUs.
@@ -119,11 +329,120 @@ static struct perf_cpu_map *get_config_cpu(const struct parse_events_terms *head
 				}
 			}
 		}
-		perf_cpu_map__merge(&cpus, term_cpus);
+		ret = perf_cpu_map__merge(&cpus, term_cpus);
 		perf_cpu_map__put(term_cpus);
+		if (ret) {
+			perf_cpu_map__put(cpus);
+			return ret;
+		}
 	}
 
-	return cpus;
+	if (!has_topo_term) {
+		*out_cpus = cpus;
+		return 0;
+	}
+
+	if (perf_cpu_map__is_empty(cpus)) {
+		perf_cpu_map__put(cpus);
+		cpus = pmu && !perf_cpu_map__is_empty(pmu->cpus)
+		       ? perf_cpu_map__get(pmu->cpus)
+		       : cpu_map__online();
+	}
+
+	for (size_t i = 0; i < ARRAY_SIZE(topo_terms); i++) {
+		enum parse_events__term_type type_term = topo_terms[i];
+		struct parse_events_term *first_term = NULL;
+		struct topology_filter_args args = {
+			.head_terms = head_terms,
+			.type_term = type_term,
+		};
+		struct perf_cpu_map *filtered = NULL;
+		int ret;
+
+		list_for_each_entry(term, &head_terms->terms, list) {
+			if (!term->used && term->type_term == type_term) {
+				first_term = term;
+				break;
+			}
+		}
+		if (!first_term)
+			continue;
+
+		ret = cpu_map__filter(cpus, topology_filter_cb, &args, &filtered);
+		perf_cpu_map__put(cpus);
+		if (ret)
+			return ret;
+
+		cpus = filtered;
+		if (perf_cpu_map__is_empty(cpus)) {
+			failed_term = first_term;
+			break;
+		}
+	}
+
+	if (perf_cpu_map__is_empty(cpus)) {
+		if (parse_state->fake_pmu) {
+			cpus = pmu && !perf_cpu_map__is_empty(pmu->cpus)
+			       ? perf_cpu_map__get(pmu->cpus)
+			       : cpu_map__online();
+		} else {
+			char *err_str = NULL;
+
+			if (failed_term &&
+			    asprintf(&err_str, "no matching CPUs for %s",
+				     parse_events__term_type_str(failed_term->type_term)) < 0)
+				err_str = NULL;
+			parse_events_error__handle(parse_state->error,
+						   failed_term ? failed_term->err_val : 0,
+						   err_str ?: strdup("no matching CPUs"),
+						   /*help=*/NULL);
+			return -EINVAL;
+		}
+	}
+
+	*out_cpus = cpus;
+	return 0;
+}
+
+/**
+ * fix_pmu_terms() - Give PMU format attributes and events precedence over topology terms.
+ * @config_terms: Term list to rewrite in place.
+ * @pmu: Target PMU being configured.
+ *
+ * Converts any topology term back to %PARSE_EVENTS__TERM_TYPE_USER when @pmu
+ * defines a sysfs format term of the same name, when given without a value and
+ * matching an event on @pmu (or under fake_pmu), or when carrying a "?"
+ * parameter placeholder under fake_pmu.
+ *
+ * Return: %0 on success, or %-ENOMEM if duplicating the term name fails.
+ */
+static int fix_pmu_terms(struct parse_events_terms *config_terms, struct perf_pmu *pmu)
+{
+	struct parse_events_term *term;
+
+	list_for_each_entry(term, &config_terms->terms, list) {
+		const char *name;
+
+		if (!parse_events__is_topology_term(term->type_term))
+			continue;
+
+		name = parse_events__term_type_str(term->type_term);
+		if (!perf_pmu__has_format(pmu, name) &&
+		    !(term->no_value &&
+		      (perf_pmu__is_fake(pmu) || perf_pmu__have_event(pmu, name))) &&
+		    !(perf_pmu__is_fake(pmu) &&
+		      term->type_val == PARSE_EVENTS__TERM_TYPE_STR &&
+		      !strcmp(term->val.str, "?")))
+			continue;
+
+		if (!term->config) {
+			term->config = strdup(name);
+			if (!term->config)
+				return -ENOMEM;
+		}
+		term->type_term = PARSE_EVENTS__TERM_TYPE_USER;
+	}
+	return 0;
 }
 
 /**
@@ -719,7 +1038,11 @@ int parse_events_add_breakpoint(struct parse_events_state *parse_state,
 	}
 
 	name = get_config_name(head_config);
-	cpus = get_config_cpu(head_config, parse_state->fake_pmu);
+	ret = get_config_cpu(head_config, /*pmu=*/NULL, parse_state, &cpus);
+	if (ret) {
+		free_config_terms(&config_terms);
+		return ret;
+	}
 
 	ret = add_event(list, &parse_state->idx, &attr, name, /*metric_id=*/NULL,
 			&config_terms, cpus, /*alternate_hw_config=*/PERF_COUNT_HW_MAX);
@@ -782,6 +1105,11 @@ const char *parse_events__term_type_str(enum parse_events__term_type term_type)
 		[PARSE_EVENTS__TERM_TYPE_LEGACY_HARDWARE_CONFIG]	= "legacy-hardware-config",
 		[PARSE_EVENTS__TERM_TYPE_LEGACY_CACHE_CONFIG]	= "legacy-cache-config",
 		[PARSE_EVENTS__TERM_TYPE_CPU]			= "cpu",
+		[PARSE_EVENTS__TERM_TYPE_CORE]			= "core",
+		[PARSE_EVENTS__TERM_TYPE_CLUSTER]		= "cluster",
+		[PARSE_EVENTS__TERM_TYPE_DIE]			= "die",
+		[PARSE_EVENTS__TERM_TYPE_SOCKET]		= "socket",
+		[PARSE_EVENTS__TERM_TYPE_NODE]			= "node",
 		[PARSE_EVENTS__TERM_TYPE_RATIO_TO_PREV]         = "ratio-to-prev",
 	};
 	if ((unsigned int)term_type >= __PARSE_EVENTS__TERM_TYPE_NR)
@@ -814,6 +1142,11 @@ config_term_avail(enum parse_events__term_type term_type, struct parse_events_er
 	case PARSE_EVENTS__TERM_TYPE_SAMPLE_PERIOD:
 	case PARSE_EVENTS__TERM_TYPE_PERCORE:
 	case PARSE_EVENTS__TERM_TYPE_CPU:
+	case PARSE_EVENTS__TERM_TYPE_CORE:
+	case PARSE_EVENTS__TERM_TYPE_CLUSTER:
+	case PARSE_EVENTS__TERM_TYPE_DIE:
+	case PARSE_EVENTS__TERM_TYPE_SOCKET:
+	case PARSE_EVENTS__TERM_TYPE_NODE:
 		return true;
 	case PARSE_EVENTS__TERM_TYPE_USER:
 	case PARSE_EVENTS__TERM_TYPE_SAMPLE_FREQ:
@@ -998,6 +1331,38 @@ do {											\
 		perf_cpu_map__put(map);
 		break;
 	}
+	case PARSE_EVENTS__TERM_TYPE_CORE:
+	case PARSE_EVENTS__TERM_TYPE_CLUSTER:
+	case PARSE_EVENTS__TERM_TYPE_DIE:
+	case PARSE_EVENTS__TERM_TYPE_SOCKET:
+	case PARSE_EVENTS__TERM_TYPE_NODE: {
+		bool valid;
+
+		if (term->no_value) {
+			parse_events_error__handle(parse_state->error, term->err_term,
+						   strdup("no value assigned for term"),
+						   /*help=*/NULL);
+			return -EINVAL;
+		}
+		if (term->type_val == PARSE_EVENTS__TERM_TYPE_NUM) {
+			if (term->val.num > INT_MAX) {
+				parse_events_error__handle(parse_state->error, term->err_val,
+							   strdup("too big"),
+							   /*help=*/NULL);
+				return -EINVAL;
+			}
+			break;
+		}
+		assert(term->type_val == PARSE_EVENTS__TERM_TYPE_STR);
+		parse_id_list_match(term->val.str, -1, &valid);
+		if (!valid) {
+			parse_events_error__handle(parse_state->error, term->err_val,
+						   strdup("expected numeric value or range"),
+						   /*help=*/NULL);
+			return -EINVAL;
+		}
+		break;
+	}
 	case PARSE_EVENTS__TERM_TYPE_RATIO_TO_PREV:
 		CHECK_TYPE_VAL(STR);
 		if (strtod(term->val.str, NULL) <= 0) {
@@ -1147,6 +1512,11 @@ static int config_term_tracepoint(struct perf_event_attr *attr,
 	case PARSE_EVENTS__TERM_TYPE_METRIC_ID:
 	case PARSE_EVENTS__TERM_TYPE_RAW:
 	case PARSE_EVENTS__TERM_TYPE_CPU:
+	case PARSE_EVENTS__TERM_TYPE_CORE:
+	case PARSE_EVENTS__TERM_TYPE_CLUSTER:
+	case PARSE_EVENTS__TERM_TYPE_DIE:
+	case PARSE_EVENTS__TERM_TYPE_SOCKET:
+	case PARSE_EVENTS__TERM_TYPE_NODE:
 	case PARSE_EVENTS__TERM_TYPE_RATIO_TO_PREV:
 	default:
 		parse_events_error__handle(parse_state->error, term->err_term,
@@ -1341,6 +1711,11 @@ static int get_config_terms(const struct parse_events_terms *head_config,
 		case PARSE_EVENTS__TERM_TYPE_METRIC_ID:
 		case PARSE_EVENTS__TERM_TYPE_RAW:
 		case PARSE_EVENTS__TERM_TYPE_CPU:
+		case PARSE_EVENTS__TERM_TYPE_CORE:
+		case PARSE_EVENTS__TERM_TYPE_CLUSTER:
+		case PARSE_EVENTS__TERM_TYPE_DIE:
+		case PARSE_EVENTS__TERM_TYPE_SOCKET:
+		case PARSE_EVENTS__TERM_TYPE_NODE:
 		default:
 			/* Don't add a new term for these ones */
 			continue;
@@ -1485,7 +1860,11 @@ static int __parse_events_add_numeric(struct parse_events_state *parse_state,
 
 	name = get_config_name(head_config);
 	metric_id = get_config_metric_id(head_config);
-	cpus = get_config_cpu(head_config, parse_state->fake_pmu);
+	ret = get_config_cpu(head_config, pmu, parse_state, &cpus);
+	if (ret) {
+		free_config_terms(&config_terms);
+		return ret;
+	}
 	ret = __add_event(list, &parse_state->idx, &attr, /*init_attr*/true, name,
 			metric_id, pmu, &config_terms, first_wildcard_match,
 			cpus, /*alternate_hw_config=*/PERF_COUNT_HW_MAX) ? 0 : -ENOMEM;
@@ -1634,6 +2013,10 @@ static int parse_events_add_pmu(struct parse_events_state *parse_state,
 		}
 	}
 	fix_raw(&parsed_terms, pmu);
+	if (fix_pmu_terms(&parsed_terms, pmu)) {
+		parse_events_terms__exit(&parsed_terms);
+		return -ENOMEM;
+	}
 
 	/* Configure attr/terms with a known PMU, this will set hardcoded terms. */
 	if (config_attr(&attr, &parsed_terms, parse_state, config_term_pmu)) {
@@ -1659,10 +2042,15 @@ static int parse_events_add_pmu(struct parse_events_state *parse_state,
 	}
 
 	/* Configure attr/terms again if an alias was expanded. */
-	if (alias_rewrote_terms &&
-	    config_attr(&attr, &parsed_terms, parse_state, config_term_pmu)) {
-		parse_events_terms__exit(&parsed_terms);
-		return -EINVAL;
+	if (alias_rewrote_terms) {
+		if (fix_pmu_terms(&parsed_terms, pmu)) {
+			parse_events_terms__exit(&parsed_terms);
+			return -ENOMEM;
+		}
+		if (config_attr(&attr, &parsed_terms, parse_state, config_term_pmu)) {
+			parse_events_terms__exit(&parsed_terms);
+			return -EINVAL;
+		}
 	}
 
 	if (get_config_terms(&parsed_terms, &config_terms)) {
@@ -1685,7 +2073,15 @@ static int parse_events_add_pmu(struct parse_events_state *parse_state,
 		return -EINVAL;
 	}
 
-	term_cpu = get_config_cpu(&parsed_terms, parse_state->fake_pmu);
+	{
+		int ret = get_config_cpu(&parsed_terms, pmu, parse_state, &term_cpu);
+
+		if (ret) {
+			free_config_terms(&config_terms);
+			parse_events_terms__exit(&parsed_terms);
+			return ret;
+		}
+	}
 	evsel = __add_event(list, &parse_state->idx, &attr, /*init_attr=*/true,
 			    get_config_name(&parsed_terms),
 			    get_config_metric_id(&parsed_terms), pmu,

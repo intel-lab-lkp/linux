@@ -307,6 +307,11 @@ aux-action		{ return term(yyscanner, PARSE_EVENTS__TERM_TYPE_AUX_ACTION); }
 aux-sample-size		{ return term(yyscanner, PARSE_EVENTS__TERM_TYPE_AUX_SAMPLE_SIZE); }
 metric-id		{ return term(yyscanner, PARSE_EVENTS__TERM_TYPE_METRIC_ID); }
 cpu			{ return term(yyscanner, PARSE_EVENTS__TERM_TYPE_CPU); }
+core			{ return term(yyscanner, PARSE_EVENTS__TERM_TYPE_CORE); }
+cluster			{ return term(yyscanner, PARSE_EVENTS__TERM_TYPE_CLUSTER); }
+die			{ return term(yyscanner, PARSE_EVENTS__TERM_TYPE_DIE); }
+socket			{ return term(yyscanner, PARSE_EVENTS__TERM_TYPE_SOCKET); }
+node			{ return term(yyscanner, PARSE_EVENTS__TERM_TYPE_NODE); }
 ratio-to-prev		{ return term(yyscanner, PARSE_EVENTS__TERM_TYPE_RATIO_TO_PREV); }
 legacy-hardware-config 	{ return term(yyscanner, PARSE_EVENTS__TERM_TYPE_LEGACY_HARDWARE_CONFIG); }
 legacy-cache-config	{ return term(yyscanner, PARSE_EVENTS__TERM_TYPE_LEGACY_CACHE_CONFIG); }

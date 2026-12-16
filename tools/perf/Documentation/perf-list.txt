@@ -317,6 +317,26 @@ cpu:
   matching those from the cpu_core PMU:
     perf stat -e msr/tsc,cpu=cpu_core/ -a sleep 1
 
+core, cluster, die, socket, node:
+
+  Restricts the CPUs an event is opened upon by matching CPU topology
+  IDs: core_id, cluster_id, die_id, physical_package_id (socket), or
+  NUMA node. Each qualifier accepts a numeric ID or range (such as
+  socket=0-1). Repeated qualifiers of the same type are unioned, while
+  different qualifiers are intersected with each other and with the
+  PMU's CPU mask (or any cpu= qualifier). If a PMU defines its own
+  sysfs format term or event of the same name, the PMU's definition
+  takes precedence.
+
+  Example 1: to open an uncore event only on socket 0:
+    perf stat -e amd_df/config=0x7,socket=0/ -a sleep 1
+
+  Example 2: to open instructions on core 0 of socket 0:
+    perf stat -e instructions/socket=0,core=0/ -a sleep 1
+
+  Example 3: to open cycles on NUMA nodes 0 and 1:
+    perf stat -e cycles/node=0-1/ -a sleep 1
+
 EVENT GROUPS
 ------------
 
