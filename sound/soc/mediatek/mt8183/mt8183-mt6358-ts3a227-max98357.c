@@ -695,6 +695,16 @@ static struct snd_soc_aux_dev mt8183_mt6358_ts3a227_max98357_headset_dev = {
 	.init = mt8183_mt6358_ts3a227_max98357_headset_init,
 };
 
+static void mt8183_ts3a227_put_headset_node(void *data)
+{
+	struct snd_soc_card *card = data;
+
+	of_node_put(mt8183_mt6358_ts3a227_max98357_headset_dev.dlc.of_node);
+	mt8183_mt6358_ts3a227_max98357_headset_dev.dlc.of_node = NULL;
+	card->aux_dev = NULL;
+	card->num_aux_devs = 0;
+}
+
 static int
 mt8183_mt6358_ts3a227_max98357_dev_probe(struct platform_device *pdev)
 {
@@ -801,6 +811,10 @@ mt8183_mt6358_ts3a227_max98357_dev_probe(struct platform_device *pdev)
 	if (mt8183_mt6358_ts3a227_max98357_headset_dev.dlc.of_node) {
 		card->aux_dev = &mt8183_mt6358_ts3a227_max98357_headset_dev;
 		card->num_aux_devs = 1;
+		ret = devm_add_action_or_reset(&pdev->dev,
+					mt8183_ts3a227_put_headset_node, card);
+		if (ret)
+			goto out;
 	}
 
 	priv = devm_kzalloc_obj(&pdev->dev, *priv);
