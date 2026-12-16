@@ -120,6 +120,42 @@ void __release_mid(struct TCP_Server_Info *server, struct mid_q_entry *midEntry)
 	cifs_tcp_server_put(server);
 }
 
+/*
+ * Whether all pending mids are removed, checked under mid_queue_lock,
+ * as requests may still queue or remove mids concurrently.
+ */
+bool
+cifs_pending_mids_empty(struct TCP_Server_Info *server)
+{
+	bool empty;
+
+	spin_lock(&server->mid_queue_lock);
+	empty = list_empty(&server->pending_mid_q);
+	spin_unlock(&server->mid_queue_lock);
+
+	return empty;
+}
+
+/*
+ * clean_demultiplex_info() waits for the pending mids to
+ * be removed once the server is exiting.
+ */
+void
+cifs_wake_up_mid_queue_empty_locked(struct TCP_Server_Info *server)
+{
+	lockdep_assert_held(&server->mid_queue_lock);
+
+	/*
+	 * clean_demultiplex_info() sets CifsExiting before it checks
+	 * pending_mid_q under mid_queue_lock, see
+	 * cifs_pending_mids_empty(), so either it sees the removal of
+	 * the mid, or we see CifsExiting here.
+	 */
+	if (READ_ONCE(server->tcpStatus) == CifsExiting &&
+	    list_empty(&server->pending_mid_q))
+		wake_up_all(&server->response_q);
+}
+
 void
 delete_mid(struct TCP_Server_Info *server, struct mid_q_entry *mid)
 {
@@ -128,6 +164,7 @@ delete_mid(struct TCP_Server_Info *server, struct mid_q_entry *mid)
 	if (!mid->deleted_from_q) {
 		list_del_init(&mid->qhead);
 		mid->deleted_from_q = true;
+		cifs_wake_up_mid_queue_empty_locked(server);
 	}
 	spin_unlock(&server->mid_queue_lock);
 
@@ -826,6 +863,7 @@ int cifs_sync_mid_result(struct mid_q_entry *mid, struct TCP_Server_Info *server
 		if (mid->deleted_from_q == false) {
 			list_del_init(&mid->qhead);
 			mid->deleted_from_q = true;
+			cifs_wake_up_mid_queue_empty_locked(server);
 		}
 		spin_unlock(&server->mid_queue_lock);
 		cifs_server_dbg(VFS, "%s: invalid mid state mid=%llu state=%d\n",
