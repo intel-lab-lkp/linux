@@ -118,6 +118,9 @@ struct nfc_hci_dev {
 
 	struct sk_buff_head msg_rx_queue;
 
+	struct work_struct failure_work;
+	int failure_err;
+
 	const struct nfc_hci_ops *ops;
 
 	struct nfc_llc *llc;
