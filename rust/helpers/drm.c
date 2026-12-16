@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 
+#include <drm/drm_bridge.h>
 #include <drm/drm_gem.h>
 #include <drm/drm_gem_shmem_helper.h>
 #include <drm/drm_vma_manager.h>
@@ -75,4 +76,11 @@ rust_helper_drm_gem_shmem_object_mmap(struct drm_gem_object *obj, struct vm_area
 }
 
 #endif /* CONFIG_DRM_GEM_SHMEM_HELPER */
+
+__rust_helper struct drm_bridge *
+rust_helper_of_drm_find_and_get_bridge(struct device_node *np)
+{
+	return of_drm_find_and_get_bridge(np);
+}
+
 #endif /* CONFIG_DRM */
