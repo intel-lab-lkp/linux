@@ -2085,9 +2085,18 @@ static int btrfs_init_workqueues(struct btrfs_fs_info *fs_info)
 	fs_info->delayed_workers =
 		btrfs_alloc_workqueue(fs_info, "delayed-meta", flags,
 				      max_active, 0);
+	/*
+	 * Do not mark qgroup_rescan_workers as WQ_FREEZABLE: the rescan worker
+	 * runs a single long-lived loop over the extent tree calling
+	 * btrfs_start_transaction() per leaf (which blocks in
+	 * sb_start_intwrite() when the fs is frozen before workqueue freezing)
+	 * and reading metadata blocks (which depend on the freezable
+	 * endio_meta_workers workqueue). Making it freezable causes
+	 * freeze_workqueues_busy() to stall until the PM freezer times out.
+	 */
 	fs_info->qgroup_rescan_workers =
 		btrfs_alloc_ordered_workqueue(fs_info, "qgroup-rescan",
-					      ordered_flags);
+					      ordered_flags & ~WQ_FREEZABLE);
 	fs_info->discard_ctl.discard_workers =
 		alloc_ordered_workqueue("btrfs-discard", WQ_FREEZABLE);
 
