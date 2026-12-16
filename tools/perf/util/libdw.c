@@ -16,13 +16,19 @@ static const Dwfl_Callbacks offline_callbacks = {
 	.find_elf = dwfl_build_id_find_elf,
 };
 
+void dso__free_libdw_handle(void *dwfl)
+{
+	if (dwfl)
+		dwfl_end(dwfl);
+}
+
 void dso__free_libdw(struct dso *dso)
 {
-	Dwfl *dwfl = dso__libdw(dso);
+	void *dwfl = dso__libdw(dso);
 
 	if (dwfl) {
-		dwfl_end(dwfl);
 		dso__set_libdw(dso, NULL);
+		dso__free_libdw_handle(dwfl);
 	}
 }
 

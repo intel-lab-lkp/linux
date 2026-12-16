@@ -56,6 +56,7 @@ void inlines__tree_insert(struct rb_root_cached *tree,
 struct inline_node *inlines__tree_find(struct rb_root_cached *tree, u64 addr);
 /* delete all nodes within the tree of inline_node s */
 void inlines__tree_delete(struct rb_root_cached *tree);
+void inlines__tree_delete_unannotated(struct rb_root_cached *tree);
 
 int inline_list__append(struct symbol *symbol, char *srcline, struct inline_node *node);
 int inline_list__append_tail(struct symbol *symbol, char *srcline, struct inline_node *node);

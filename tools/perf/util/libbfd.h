@@ -21,6 +21,7 @@ int libbfd__addr2line(const char *dso_name, u64 addr,
 
 
 void dso__free_a2l_libbfd(struct dso *dso);
+void dso__free_a2l_libbfd_handle(void *a2l);
 
 int symbol__disassemble_libbfd(const char *filename, struct symbol *sym,
 			     struct annotate_args *args);
@@ -50,6 +51,10 @@ static inline int libbfd__addr2line(const char *dso_name __always_unused,
 
 
 static inline void dso__free_a2l_libbfd(struct dso *dso __always_unused)
+{
+}
+
+static inline void dso__free_a2l_libbfd_handle(void *a2l __always_unused)
 {
 }
 

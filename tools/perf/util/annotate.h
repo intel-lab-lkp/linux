@@ -456,11 +456,13 @@ annotated_source__hist_entry(struct annotated_source *src, const struct evsel *e
 
 bool symbol__annotated(const struct symbol *sym);
 /*
- * Non-blocking check for whether any symbol in @syms[0..cnt-1] has an entry in
- * the annotations hashmap. Uses down_read_trylock(annotations_lock()) and
- * conservatively returns true if the lock is contended. Callers must
- * externally serialize against concurrent symbol__annotation() calls on @syms.
+ * Non-blocking checks for whether any inline frame in @tree or any symbol in
+ * @syms[0..cnt-1] has an entry in the annotations hashmap. Both use
+ * down_read_trylock(annotations_lock()) and conservatively return true if the
+ * lock is contended. Callers must externally serialize against concurrent
+ * symbol__annotation() calls on the inspected symbols.
  */
+bool inline_nodes__any_annotated(struct rb_root_cached *tree);
 bool symbols__any_annotated(struct symbol *const *syms, size_t cnt);
 struct annotation *symbol__annotation(struct symbol *sym);
 void symbol__annotation_delete(struct symbol *sym);

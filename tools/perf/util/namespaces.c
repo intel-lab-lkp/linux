@@ -262,6 +262,9 @@ static int nsinfo__init_locked(struct nsinfo *nsi)
 	if (old_stat.st_ino != new_stat.st_ino) {
 		RC_CHK_ACCESS(nsi)->need_setns = true;
 		RC_CHK_ACCESS(nsi)->mntns_ino = new_stat.st_ino;
+		RC_CHK_ACCESS(nsi)->host_mntns = false;
+	} else {
+		RC_CHK_ACCESS(nsi)->host_mntns = true;
 	}
 
 	return 0;
@@ -331,7 +334,7 @@ struct nsinfo *nsinfo__copy(const struct nsinfo *nsi)
 	struct nsinfo *nnsi;
 	pid_t pid, tid, tgid, nstgid;
 	ino_t mntns_ino;
-	bool inited, exited, need_setns, in_pidns;
+	bool inited, exited, need_setns, in_pidns, host_mntns;
 
 	if (nsi == NULL)
 		return NULL;
@@ -350,6 +353,7 @@ struct nsinfo *nsinfo__copy(const struct nsinfo *nsi)
 	exited = RC_CHK_ACCESS(nsi)->exited;
 	need_setns = RC_CHK_ACCESS(nsi)->need_setns;
 	in_pidns = RC_CHK_ACCESS(nsi)->in_pidns;
+	host_mntns = RC_CHK_ACCESS(nsi)->host_mntns;
 	mutex_unlock(nsinfo__lock(nsi));
 
 	RC_CHK_ACCESS(nnsi)->pid = pid;
@@ -362,6 +366,7 @@ struct nsinfo *nsinfo__copy(const struct nsinfo *nsi)
 	RC_CHK_ACCESS(nnsi)->exited = exited;
 	RC_CHK_ACCESS(nnsi)->need_setns = need_setns;
 	RC_CHK_ACCESS(nnsi)->in_pidns = in_pidns;
+	RC_CHK_ACCESS(nnsi)->host_mntns = host_mntns;
 	mutex_unlock(nsinfo__lock(nnsi));
 
 	return nnsi;
@@ -451,6 +456,35 @@ bool nsinfo__need_setns(const struct nsinfo *nsi)
 	ret = !RC_CHK_ACCESS(nsi)->exited && RC_CHK_ACCESS(nsi)->need_setns;
 	mutex_unlock(nsinfo__lock(nsi));
 	return ret;
+}
+
+/*
+ * Non-blocking check for whether future lookups using @nsi may enter (or once
+ * entered) another mount namespace. Does not trigger lazy /proc initialization
+ * so it is safe to call under memory pressure and locks; conservatively returns
+ * true if @nsi->lock is contended, @nsi has a recorded foreign mount namespace,
+ * or @nsi is still live without having confirmed the host mount namespace
+ * (including uninitialized nsinfo or failed /proc/ns/mnt stat). An exited
+ * @nsi with no recorded foreign mntns_ino will never call setns() or chroot on
+ * future lookups (e.g., offline perf report) and returns false; callers that
+ * also need to remember whether an already-loaded symbol table came from a
+ * foreign namespace track nscookie__entered() / chroot at load time.
+ */
+bool nsinfo__try_may_enter_mntns(const struct nsinfo *nsi)
+{
+	bool foreign;
+
+	if (!nsi)
+		return false;
+
+	if (!mutex_trylock(nsinfo__lock(nsi)))
+		return true;
+
+	foreign = RC_CHK_ACCESS(nsi)->need_setns ||
+		  RC_CHK_ACCESS(nsi)->mntns_ino != 0 ||
+		  (!RC_CHK_ACCESS(nsi)->exited && !RC_CHK_ACCESS(nsi)->host_mntns);
+	mutex_unlock(nsinfo__lock(nsi));
+	return foreign;
 }
 
 void nsinfo__clear_need_setns(struct nsinfo *nsi)

@@ -332,16 +332,21 @@ out:
 	return ret;
 }
 
+void dso__free_a2l_libbfd_handle(void *a2l)
+{
+	if (a2l)
+		addr2line_cleanup(a2l);
+}
+
 void dso__free_a2l_libbfd(struct dso *dso)
 {
-	struct a2l_data *a2l = dso__a2l_libbfd(dso);
+	void *a2l = dso__a2l_libbfd(dso);
 
 	if (!a2l)
 		return;
 
-	addr2line_cleanup(a2l);
-
 	dso__set_a2l_libbfd(dso, NULL);
+	dso__free_a2l_libbfd_handle(a2l);
 }
 
 static int bfd_symbols__cmpvalue(const void *a, const void *b)

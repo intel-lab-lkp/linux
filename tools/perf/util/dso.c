@@ -1982,7 +1982,7 @@ struct dso *dso__new_id(const char *name, const struct dso_id *id)
 		dso->rel = 0;
 		dso->has_srcline = 1;
 		dso->a2l_fails = 1;
-		dso->kernel = DSO_SPACE__USER;
+		atomic_init(&dso->kernel, DSO_SPACE__USER);
 		dso->is_kmod = 0;
 		dso->needs_swap = DSO_SWAP__UNSET;
 		dso->comp = COMP_ID__NONE;

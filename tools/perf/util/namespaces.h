@@ -42,6 +42,7 @@ DECLARE_RC_STRUCT(nsinfo) {
 	bool			exited __guarded_by(&lock);
 	bool			need_setns __guarded_by(&lock);
 	bool			in_pidns __guarded_by(&lock);
+	bool			host_mntns __guarded_by(&lock);
 	refcount_t		refcnt;
 };
 
@@ -63,6 +64,7 @@ bool nsinfo__inited(const struct nsinfo *nsi);
 bool nsinfo__exited(const struct nsinfo *nsi);
 ino_t nsinfo__mntns_ino(const struct nsinfo *nsi);
 bool nsinfo__need_setns(const struct nsinfo *nsi);
+bool nsinfo__try_may_enter_mntns(const struct nsinfo *nsi);
 void nsinfo__clear_need_setns(struct nsinfo *nsi);
 void nsinfo__set_exited(struct nsinfo *nsi);
 bool nsinfo__check_proc(struct nsinfo *nsi);
@@ -76,6 +78,11 @@ void nsinfo__set_in_pidns(struct nsinfo *nsi);
 
 void nsinfo__mountns_enter(struct nsinfo *nsi, struct nscookie *nc);
 void nsinfo__mountns_exit(struct nscookie *nc);
+
+static inline bool nscookie__entered(const struct nscookie *nc)
+{
+	return nc && nc->newns >= 0;
+}
 
 char *nsinfo__realpath(const char *path, struct nsinfo *nsi);
 int nsinfo__stat(const char *filename, struct stat *st, struct nsinfo *nsi);

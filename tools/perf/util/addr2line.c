@@ -465,14 +465,19 @@ out_unlock:
 	return ret;
 }
 
+void dso__free_a2l_handle(void *a2l)
+{
+	if (a2l)
+		addr2line_subprocess_cleanup(a2l);
+}
+
 void dso__free_a2l(struct dso *dso)
 {
-	struct child_process *a2l = dso__a2l(dso);
+	void *a2l = dso__a2l(dso);
 
 	if (!a2l)
 		return;
 
-	addr2line_subprocess_cleanup(a2l);
-
 	dso__set_a2l(dso, NULL);
+	dso__free_a2l_handle(a2l);
 }

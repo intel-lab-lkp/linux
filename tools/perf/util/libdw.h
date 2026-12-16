@@ -38,6 +38,7 @@ int libdw__addr2line(u64 addr, char **file,
  * This function cleans up the Dwfl context used for addr2line lookups.
  */
 void dso__free_libdw(struct dso *dso);
+void dso__free_libdw_handle(void *dwfl);
 
 #else /* HAVE_LIBDW_SUPPORT */
 
@@ -52,6 +53,10 @@ static inline int libdw__addr2line(u64 addr __maybe_unused, char **file __maybe_
 }
 
 static inline void dso__free_libdw(struct dso *dso __maybe_unused)
+{
+}
+
+static inline void dso__free_libdw_handle(void *dwfl __maybe_unused)
 {
 }
 #endif /* HAVE_LIBDW_SUPPORT */
