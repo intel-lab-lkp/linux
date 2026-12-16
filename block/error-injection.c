@@ -41,6 +41,7 @@ struct blk_error_inject {
 struct blk_error_inject_delay {
 	struct delayed_work		dwork;
 	struct bio			*bio;
+	enum req_op			op;
 	blk_status_t			status;
 };
 
@@ -48,11 +49,12 @@ static struct workqueue_struct *blk_error_inject_wq;
 
 DEFINE_STATIC_KEY_FALSE(blk_error_injection_enabled);
 
-static void blk_error_inject_fail(struct bio *bio, blk_status_t status)
+static void blk_error_inject_fail(struct bio *bio, enum req_op op,
+		blk_status_t status)
 {
 	pr_info_ratelimited("%pg: injecting %s error for %s at sector %llu:%u\n",
 			bio->bi_bdev->bd_disk->part0, blk_status_to_str(status),
-			blk_op_str(bio_op(bio)), bio->bi_iter.bi_sector,
+			blk_op_str(op), bio->bi_iter.bi_sector,
 			bio_sectors(bio));
 	bio_endio_status(bio, status);
 }
@@ -63,6 +65,7 @@ static void blk_error_inject_delay_work(struct work_struct *work)
 			struct blk_error_inject_delay, dwork);
 	struct bio *bio = d->bio;
 	blk_status_t status = d->status;
+	enum req_op op = d->op;
 
 	kfree(d);
 
@@ -73,7 +76,7 @@ static void blk_error_inject_delay_work(struct work_struct *work)
 	}
 
 	if (status != BLK_STS_OK) {
-		blk_error_inject_fail(bio, status);
+		blk_error_inject_fail(bio, op, status);
 		return;
 	}
 
@@ -86,7 +89,7 @@ static void blk_error_inject_delay_work(struct work_struct *work)
 }
 
 static bool blk_error_inject_delay(struct gendisk *disk, struct bio *bio,
-		blk_status_t status, unsigned int delay_us)
+		enum req_op op, blk_status_t status, unsigned int delay_us)
 {
 	struct blk_error_inject_delay *d;
 
@@ -99,16 +102,17 @@ static bool blk_error_inject_delay(struct gendisk *disk, struct bio *bio,
 	d = kmalloc_obj(*d, GFP_NOIO);
 	if (!d) {
 		pr_warn_ratelimited("%pg: failed to delay %s at sector %llu:%u\n",
-				disk->part0, blk_op_str(bio_op(bio)),
+				disk->part0, blk_op_str(op),
 				bio->bi_iter.bi_sector, bio_sectors(bio));
 		return false;
 	}
 
 	pr_info_ratelimited("%pg: delaying %s at sector %llu:%u by %uus\n",
-			disk->part0, blk_op_str(bio_op(bio)),
-			bio->bi_iter.bi_sector, bio_sectors(bio), delay_us);
+			disk->part0, blk_op_str(op), bio->bi_iter.bi_sector,
+			bio_sectors(bio), delay_us);
 
 	d->bio = bio;
+	d->op = op;
 	d->status = status;
 	INIT_DELAYED_WORK(&d->dwork, blk_error_inject_delay_work);
 
@@ -123,21 +127,29 @@ bool __blk_error_inject(struct bio *bio)
 	struct blk_error_inject *inj;
 	blk_status_t status = BLK_STS_OK;
 	unsigned int delay_us = 0;
+	enum req_op op = bio_op(bio);
 	sector_t start = bio->bi_iter.bi_sector;
 	sector_t end = bio_end_sector(bio);
 	bool check_range = true;
 
 	/*
+	 * Cache flushes masquerade as zero-sized writes with REQ_PREFLUSH and
+	 * only get translated to REQ_OP_FLUSH by blk-mq.  Fake a similar
+	 * translation here to allow flush error injection.  Note that this
+	 * will not match REQ_PREFLUSH on non-empty writes, which get sequenced
+	 * into a flush and a write by blk-mq.
+	 *
 	 * Zone management operations are always 0-sized, but act on the zone
 	 * starting at bi_sector, so match them on that single sector.
 	 * ZONE_RESET_ALL acts on the entire device and thus matches any range.
-	 *
-	 * This can't be generalized to all 0-sized bios: an empty WRITE is a
-	 * pure REQ_PREFLUSH, and a WRITE rule must not trigger for flushes.
-	 * To make that work we'd first have to use REQ_OP_FLUSH for pure
-	 * flushes at the bio level like we already do in blk-mq.
 	 */
-	switch (bio_op(bio)) {
+	switch (op) {
+	case REQ_OP_WRITE:
+		if (!bio->bi_iter.bi_size && (bio->bi_opf & REQ_PREFLUSH)) {
+			op = REQ_OP_FLUSH;
+			check_range = false;
+		}
+		break;
 	case REQ_OP_ZONE_RESET_ALL:
 		check_range = false;
 		break;
@@ -153,7 +165,7 @@ bool __blk_error_inject(struct bio *bio)
 
 	rcu_read_lock();
 	list_for_each_entry_rcu(inj, &disk->error_injection_list, entry) {
-		if (bio_op(bio) != inj->op)
+		if (op != inj->op)
 			continue;
 		if (check_range && (start > inj->end || end <= inj->start))
 			continue;
@@ -167,12 +179,12 @@ bool __blk_error_inject(struct bio *bio)
 	}
 	rcu_read_unlock();
 
-	if (delay_us && blk_error_inject_delay(disk, bio, status, delay_us))
+	if (delay_us && blk_error_inject_delay(disk, bio, op, status, delay_us))
 		return true;
 	if (status == BLK_STS_OK)
 		return false;
 
-	blk_error_inject_fail(bio, status);
+	blk_error_inject_fail(bio, op, status);
 	return true;
 }
 
