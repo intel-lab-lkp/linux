@@ -179,6 +179,7 @@ struct sii902x {
 	struct drm_connector connector;
 	struct gpio_desc *reset_gpio;
 	struct i2c_mux_core *i2cmux;
+	struct device_link *link;
 	enum drm_connector_status hpd_status;
 	u32 bus_width;
 
@@ -340,6 +341,26 @@ static unsigned int sii902x_clear_interrupts(struct sii902x *sii902x)
 	return status;
 }
 
+static int sii902x_enable_tpi(struct sii902x *sii902x)
+{
+	int ret;
+
+	ret = regmap_write(sii902x->regmap, SII902X_REG_TPI_RQB, 0x0);
+	/* The first transfer after reset is NACKed */
+	if (ret)
+		ret = regmap_write(sii902x->regmap, SII902X_REG_TPI_RQB, 0x0);
+	if (ret)
+		return ret;
+
+	sii902x_clear_interrupts(sii902x);
+
+	if (sii902x->i2c->irq > 0)
+		return regmap_write(sii902x->regmap, SII902X_INT_ENABLE,
+				    SII902X_HOTPLUG_EVENT);
+
+	return 0;
+}
+
 static int sii902x_audio_decode_l0(struct sii902x *sii902x)
 {
 	int ret;
@@ -463,6 +484,20 @@ static void sii902x_bridge_atomic_enable(struct drm_bridge *bridge,
 	mutex_unlock(&sii902x->mutex);
 }
 
+/*
+ * Make the display controller suspend before and resume after the bridge, so
+ * that the chip is set up again before the bridge is re-enabled on resume.
+ */
+static void sii902x_add_drm_link(struct sii902x *sii902x, struct drm_device *drm)
+{
+	struct device *dev = &sii902x->i2c->dev;
+
+	sii902x->link = device_link_add(drm->dev, dev, DL_FLAG_STATELESS);
+	if (!sii902x->link)
+		dev_warn(dev, "failed to create device link to %s\n",
+			 dev_name(drm->dev));
+}
+
 static int sii902x_bridge_attach(struct drm_bridge *bridge,
 				 struct drm_encoder *encoder,
 				 enum drm_bridge_attach_flags flags)
@@ -479,8 +514,14 @@ static int sii902x_bridge_attach(struct drm_bridge *bridge,
 			sii902x->audio.pdev = NULL;
 		}
 
-		return drm_bridge_attach(encoder, sii902x->bridge.next_bridge,
-					 bridge, flags);
+		ret = drm_bridge_attach(encoder, sii902x->bridge.next_bridge,
+					bridge, flags);
+		if (ret)
+			return ret;
+
+		sii902x_add_drm_link(sii902x, drm);
+
+		return 0;
 	}
 
 	drm_connector_helper_add(&sii902x->connector,
@@ -510,7 +551,19 @@ static int sii902x_bridge_attach(struct drm_bridge *bridge,
 
 	drm_connector_attach_encoder(&sii902x->connector, encoder);
 
+	sii902x_add_drm_link(sii902x, drm);
+
 	return 0;
+}
+
+static void sii902x_bridge_detach(struct drm_bridge *bridge)
+{
+	struct sii902x *sii902x = bridge_to_sii902x(bridge);
+
+	if (sii902x->link) {
+		device_link_del(sii902x->link);
+		sii902x->link = NULL;
+	}
 }
 
 static enum drm_connector_status
@@ -1158,6 +1211,7 @@ static int sii902x_hdmi_audio_mute_stream(struct drm_bridge *bridge,
 
 static const struct drm_bridge_funcs sii902x_bridge_funcs = {
 	.attach = sii902x_bridge_attach,
+	.detach = sii902x_bridge_detach,
 	.atomic_disable = sii902x_bridge_atomic_disable,
 	.atomic_enable = sii902x_bridge_atomic_enable,
 	.detect = sii902x_bridge_detect,
@@ -1369,10 +1423,7 @@ static int sii902x_init(struct sii902x *sii902x)
 
 	sii902x_reset(sii902x);
 
-	ret = regmap_write(sii902x->regmap, SII902X_REG_TPI_RQB, 0x0);
-	/* The first transfer after reset is NACKed */
-	if (ret)
-		ret = regmap_write(sii902x->regmap, SII902X_REG_TPI_RQB, 0x0);
+	ret = sii902x_enable_tpi(sii902x);
 	if (ret)
 		return ret;
 
@@ -1391,13 +1442,7 @@ static int sii902x_init(struct sii902x *sii902x)
 		return -EINVAL;
 	}
 
-	/* Clear all pending interrupts */
-	sii902x_clear_interrupts(sii902x);
-
 	if (sii902x->i2c->irq > 0) {
-		regmap_write(sii902x->regmap, SII902X_INT_ENABLE,
-			     SII902X_HOTPLUG_EVENT);
-
 		ret = devm_request_threaded_irq(dev, sii902x->i2c->irq, NULL,
 						sii902x_interrupt,
 						IRQF_ONESHOT, dev_name(dev),
@@ -1530,6 +1575,37 @@ static void sii902x_remove(struct i2c_client *client)
 		platform_device_unregister(sii902x->audio.pdev);
 }
 
+static int sii902x_suspend(struct device *dev)
+{
+	struct sii902x *sii902x = dev_get_drvdata(dev);
+
+	if (sii902x->i2c->irq > 0)
+		disable_irq(sii902x->i2c->irq);
+
+	return 0;
+}
+
+static int sii902x_resume(struct device *dev)
+{
+	struct sii902x *sii902x = dev_get_drvdata(dev);
+	int ret;
+
+	/* The chip may have lost power during system sleep */
+	mutex_lock(&sii902x->mutex);
+	sii902x_reset(sii902x);
+	ret = sii902x_enable_tpi(sii902x);
+	if (ret)
+		dev_err(dev, "failed to restore TPI mode: %d\n", ret);
+	mutex_unlock(&sii902x->mutex);
+
+	if (sii902x->i2c->irq > 0)
+		enable_irq(sii902x->i2c->irq);
+
+	return ret;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(sii902x_pm_ops, sii902x_suspend, sii902x_resume);
+
 static const struct of_device_id sii902x_dt_ids[] = {
 	{ .compatible = "sil,sii9022", },
 	{ }
@@ -1548,6 +1624,7 @@ static struct i2c_driver sii902x_driver = {
 	.driver = {
 		.name = "sii902x",
 		.of_match_table = sii902x_dt_ids,
+		.pm = pm_sleep_ptr(&sii902x_pm_ops),
 	},
 	.id_table = sii902x_i2c_ids,
 };
