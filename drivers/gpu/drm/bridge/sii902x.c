@@ -178,6 +178,7 @@ struct sii902x {
 	struct drm_connector connector;
 	struct gpio_desc *reset_gpio;
 	struct i2c_mux_core *i2cmux;
+	enum drm_connector_status hpd_status;
 	u32 bus_width;
 
 	/*
@@ -935,24 +936,44 @@ static const struct regmap_config sii902x_regmap_config = {
 	.cache_type = REGCACHE_NONE,
 };
 
+static enum drm_connector_status sii902x_hpd_status(unsigned int status)
+{
+	return (status & SII902X_PLUGGED_STATUS) ? connector_status_connected :
+						   connector_status_disconnected;
+}
+
+static void sii902x_hpd_report(struct sii902x *sii902x,
+			       enum drm_connector_status hpd)
+{
+	if (!sii902x->bridge.dev)
+		return;
+
+	if (sii902x->connector.dev)
+		drm_helper_hpd_irq_event(sii902x->bridge.dev);
+	else
+		drm_bridge_hpd_notify(&sii902x->bridge, hpd);
+}
+
 static irqreturn_t sii902x_interrupt(int irq, void *data)
 {
 	struct sii902x *sii902x = data;
+	enum drm_connector_status hpd;
 	unsigned int status = 0;
+	bool changed;
 
 	mutex_lock(&sii902x->mutex);
 
 	regmap_read(sii902x->regmap, SII902X_INT_STATUS, &status);
 	regmap_write(sii902x->regmap, SII902X_INT_STATUS, status);
+	hpd = sii902x_hpd_status(status);
+	changed = (status & SII902X_HOTPLUG_EVENT) && hpd != sii902x->hpd_status;
+	if (changed)
+		sii902x->hpd_status = hpd;
 
 	mutex_unlock(&sii902x->mutex);
 
-	if ((status & SII902X_HOTPLUG_EVENT) && sii902x->bridge.dev) {
-		drm_helper_hpd_irq_event(sii902x->bridge.dev);
-		drm_bridge_hpd_notify(&sii902x->bridge, (status & SII902X_PLUGGED_STATUS)
-								? connector_status_connected
-								: connector_status_disconnected);
-	}
+	if (changed)
+		sii902x_hpd_report(sii902x, hpd);
 
 	return IRQ_HANDLED;
 }
@@ -1093,6 +1114,8 @@ static int sii902x_init(struct sii902x *sii902x)
 		ret = regmap_write(sii902x->regmap, SII902X_REG_TPI_RQB, 0x0);
 	if (ret)
 		return ret;
+
+	sii902x->hpd_status = sii902x_detect(sii902x);
 
 	ret = regmap_bulk_read(sii902x->regmap, SII902X_REG_CHIPID(0),
 			       &chipid, 4);
