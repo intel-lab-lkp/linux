@@ -4960,10 +4960,8 @@ static void rtw89_core_txq_reinvoke_work(struct work_struct *w)
 	queue_work(rtwdev->txq_wq, &rtwdev->txq_work);
 }
 
-static void rtw89_forbid_ba_work(struct work_struct *w)
+static void rtw89_cleanup_forbid_ba(struct rtw89_dev *rtwdev)
 {
-	struct rtw89_dev *rtwdev = container_of(w, struct rtw89_dev,
-						forbid_ba_work.work);
 	struct rtw89_txq *rtwtxq, *tmp;
 
 	spin_lock_bh(&rtwdev->ba_lock);
@@ -4972,6 +4970,14 @@ static void rtw89_forbid_ba_work(struct work_struct *w)
 		list_del_init(&rtwtxq->list);
 	}
 	spin_unlock_bh(&rtwdev->ba_lock);
+}
+
+static void rtw89_forbid_ba_work(struct work_struct *w)
+{
+	struct rtw89_dev *rtwdev = container_of(w, struct rtw89_dev,
+						forbid_ba_work.work);
+
+	rtw89_cleanup_forbid_ba(rtwdev);
 }
 
 static void rtw89_core_sta_pending_tx_iter(void *data,
@@ -6813,6 +6819,8 @@ int rtw89_core_start(struct rtw89_dev *rtwdev)
 				 RTW89_TRACK_WORK_PERIOD);
 	wiphy_delayed_work_queue(rtwdev->hw->wiphy, &rtwdev->track_ps_work,
 				 RTW89_TRACK_PS_WORK_PERIOD);
+
+	rtw89_cleanup_forbid_ba(rtwdev);
 
 	set_bit(RTW89_FLAG_RUNNING, rtwdev->flags);
 
