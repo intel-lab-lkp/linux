@@ -46,7 +46,7 @@ check_result() {
 cleanup_files()
 {
 	echo "Cleaning up files..."
-	rm -f ${PERF_DATA}
+	rm -f ${PERF_DATA} ${ERR_FILE}
 }
 
 trap cleanup_files exit term int
@@ -80,12 +80,40 @@ if (($is_amd >= 1)); then
 		fi
 	fi
 
+	# Probe with a trivial workload, with the same flags as the real
+	# record below: '-C 0' needs CPU event access, denied to
+	# unprivileged users with kernel.perf_event_paranoid >= 1. Only a
+	# permission refusal is a skip, not a failure of the symbol
+	# resolution; other probe failures fall through so the real
+	# record below reports them (a broken record must not skip).
+	# LC_ALL=C keeps the text match locale-independent.
+	if ! probe_out=$(LC_ALL=C perf mem record -o /dev/null -C 0 -- true 2>&1 >/dev/null); then
+		case "$probe_out" in
+		*ermission*|*perf_event_paranoid*|*"Access to performance monitoring"*)
+			echo "Skip: cannot record memory events on this system"
+			exit 2
+			;;
+		esac
+	fi
+
 	# perf mem/c2c internally uses IBS PMU on AMD CPU which doesn't
 	# support user/kernel filtering and per-process monitoring on older
 	# kernels, spin program on specific CPU and test in per-CPU mode.
-	perf mem record -vvv -o ${PERF_DATA} -C 0 -- taskset -c 0 $TEST_PROGRAM 2>"${ERR_FILE}"
+	perf mem record -vvv -o ${PERF_DATA} -C 0 -- taskset -c 0 $TEST_PROGRAM \
+		2>"${ERR_FILE}" || { cat "${ERR_FILE}" >&2; exit 1; }
 else
-	perf mem record -vvv --all-user -o ${PERF_DATA} -- $TEST_PROGRAM 2>"${ERR_FILE}"
+	if ! probe_out=$(LC_ALL=C perf mem record --all-user -o /dev/null -- true \
+		2>&1 >/dev/null); then
+		case "$probe_out" in
+		*ermission*|*perf_event_paranoid*|*"Access to performance monitoring"*)
+			echo "Skip: cannot record memory events on this system"
+			exit 2
+			;;
+		esac
+	fi
+
+	perf mem record -vvv --all-user -o ${PERF_DATA} -- $TEST_PROGRAM \
+		2>"${ERR_FILE}" || { cat "${ERR_FILE}" >&2; exit 1; }
 fi
 
 check_result
