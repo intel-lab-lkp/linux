@@ -375,8 +375,7 @@ void __init swiotlb_update_mem_attributes(void)
 	if (io_tlb_default_mem.cc_shared) {
 		int ret;
 
-		ret = set_memory_decrypted((unsigned long)mem->vaddr,
-					   bytes >> PAGE_SHIFT);
+		ret = cc_make_shared(mem->vaddr, bytes);
 		if (ret) {
 			pr_warn("Failed to decrypt default memory pool, disabling it\n");
 			swiotlb_mark_pool_used(mem);
@@ -707,7 +706,7 @@ void __init swiotlb_exit(void)
 		bool leak_pages = false;
 
 		if (io_tlb_default_mem.cc_shared &&
-		    set_memory_encrypted(tbl_vaddr, tbl_size >> PAGE_SHIFT))
+		    cc_make_private((void *)tbl_vaddr, tbl_size))
 			leak_pages = true;
 
 		memblock_free(mem->areas,
