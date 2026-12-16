@@ -2062,11 +2062,13 @@ unreg_dev:
 	vb2_video_unregister_device(&dev->vbi_cap_dev);
 	vb2_video_unregister_device(&dev->vid_out_dev);
 	vb2_video_unregister_device(&dev->vid_cap_dev);
+	if (dev->kthread_cec) {
+		kthread_stop(dev->kthread_cec);
+		dev->kthread_cec = NULL;
+	}
 	cec_unregister_adapter(dev->cec_rx_adap);
 	for (i = 0; i < MAX_HDMI_OUTPUTS; i++)
 		cec_unregister_adapter(dev->cec_tx_adap[i]);
-	if (dev->kthread_cec)
-		kthread_stop(dev->kthread_cec);
 free_dev:
 	v4l2_device_put(&dev->v4l2_dev);
 	return ret;
@@ -2158,6 +2160,16 @@ static void vivid_remove(struct platform_device *pdev)
 		dev = vivid_devs[i];
 		if (!dev)
 			continue;
+		if (dev->kthread_cec) {
+			kthread_stop(dev->kthread_cec);
+			dev->kthread_cec = NULL;
+		}
+	}
+
+	for (i = 0; i < n_devs; i++) {
+		dev = vivid_devs[i];
+		if (!dev)
+			continue;
 
 		if (dev->disconnect_error)
 			vivid_reconnect(dev);
@@ -2220,8 +2232,6 @@ static void vivid_remove(struct platform_device *pdev)
 		cec_unregister_adapter(dev->cec_rx_adap);
 		for (j = 0; j < MAX_HDMI_OUTPUTS; j++)
 			cec_unregister_adapter(dev->cec_tx_adap[j]);
-		if (dev->kthread_cec)
-			kthread_stop(dev->kthread_cec);
 		v4l2_device_put(&dev->v4l2_dev);
 		vivid_devs[i] = NULL;
 	}
