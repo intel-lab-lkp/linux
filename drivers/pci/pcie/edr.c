@@ -54,9 +54,7 @@ static int acpi_enable_dpc(struct pci_dev *pdev)
 	if (obj->type != ACPI_TYPE_INTEGER) {
 		pci_err(pdev, FW_BUG "Enable DPC _DSM returned non integer\n");
 		status = -EIO;
-	}
-
-	if (obj->integer.value != 1) {
+	} else if (obj->integer.value != 1) {
 		pci_err(pdev, "Enable DPC _DSM failed to enable DPC\n");
 		status = -EIO;
 	}
