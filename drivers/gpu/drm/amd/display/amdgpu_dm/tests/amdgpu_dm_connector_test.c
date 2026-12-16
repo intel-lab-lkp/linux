@@ -6489,6 +6489,8 @@ static void dm_test_i2c_xfer_no_ddc_pin(struct kunit *test)
 	KUNIT_ASSERT_NOT_NULL(test, i2c);
 	ddc = kunit_kzalloc(test, sizeof(*ddc), GFP_KERNEL);
 	KUNIT_ASSERT_NOT_NULL(test, ddc);
+	ddc->link = kunit_kzalloc(test, sizeof(*ddc->link), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, ddc->link);
 
 	i2c->ddc_service = ddc;
 	i2c_set_adapdata(&i2c->base, i2c);
@@ -6630,6 +6632,170 @@ static void dm_test_i2c_xfer_rejects_addr_above_7bit(struct kunit *test)
 
 	KUNIT_EXPECT_EQ(test, amdgpu_dm_i2c_xfer(&ctx->i2c->base, msgs, 1), -EIO);
 	KUNIT_EXPECT_EQ(test, amdgpu_dm_i2c_xfer(&ctx->i2c->base, msgs, 2), -EINVAL);
+}
+
+/* Fake DP AUX i2c bus that records the transfers routed to it. */
+static int dm_test_i2c_aux_xfers;
+static struct i2c_msg *dm_test_i2c_aux_msgs;
+static int dm_test_i2c_aux_num;
+
+static int dm_test_i2c_aux_xfer(struct i2c_adapter *adap,
+				struct i2c_msg *msgs, int num)
+{
+	dm_test_i2c_aux_xfers++;
+	dm_test_i2c_aux_msgs = msgs;
+	dm_test_i2c_aux_num = num;
+	return num;
+}
+
+static const struct i2c_algorithm dm_test_i2c_aux_algo = {
+	.master_xfer = dm_test_i2c_aux_xfer,
+};
+
+static void dm_test_i2c_aux_lock_bus(struct i2c_adapter *adap, unsigned int flags) {}
+
+static void dm_test_i2c_aux_unlock_bus(struct i2c_adapter *adap, unsigned int flags) {}
+
+static const struct i2c_lock_operations dm_test_i2c_aux_lock_ops = {
+	.lock_bus = dm_test_i2c_aux_lock_bus,
+	.unlock_bus = dm_test_i2c_aux_unlock_bus,
+};
+
+/*
+ * Build the adapter of a link whose connector has the fake DP AUX i2c bus
+ * above and a sink with @signal attached. Without @has_pin the ddc_service has
+ * no ddc_pin, as on USB4 DPIA and force_to_use_aux links.
+ */
+static struct amdgpu_i2c_adapter *
+dm_test_i2c_aux_setup(struct kunit *test, enum signal_type signal, bool has_pin)
+{
+	struct amdgpu_dm_connector *aconnector;
+	struct amdgpu_i2c_adapter *i2c;
+	struct ddc_service *ddc;
+	struct dc_link *link;
+	struct dc_sink *sink;
+
+	i2c = kunit_kzalloc(test, sizeof(*i2c), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, i2c);
+	ddc = kunit_kzalloc(test, sizeof(*ddc), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, ddc);
+	link = kunit_kzalloc(test, sizeof(*link), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, link);
+	sink = kunit_kzalloc(test, sizeof(*sink), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, sink);
+	aconnector = kunit_kzalloc(test, sizeof(*aconnector), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, aconnector);
+	if (has_pin) {
+		ddc->ddc_pin = kunit_kzalloc(test, sizeof(*ddc->ddc_pin), GFP_KERNEL);
+		KUNIT_ASSERT_NOT_NULL(test, ddc->ddc_pin);
+	}
+
+	aconnector->dm_dp_aux.aux.ddc.algo = &dm_test_i2c_aux_algo;
+	aconnector->dm_dp_aux.aux.ddc.lock_ops = &dm_test_i2c_aux_lock_ops;
+	sink->sink_signal = signal;
+	link->local_sink = sink;
+	link->priv = aconnector;
+	ddc->link = link;
+	i2c->ddc_service = ddc;
+	i2c_set_adapdata(&i2c->base, i2c);
+
+	dm_test_i2c_aux_xfers = 0;
+	dm_test_i2c_aux_msgs = NULL;
+	dm_test_i2c_aux_num = 0;
+
+	return i2c;
+}
+
+/**
+ * dm_test_i2c_xfer_no_ddc_pin_dp_sink_uses_aux - Test AUX routing without a DDC pin
+ * @test: The KUnit test context
+ *
+ * USB4 DPIA and force_to_use_aux links have no DDC pin. DDC to a native DP
+ * sink on such a link must still go over the connector's DP AUX i2c bus
+ * instead of failing with -EIO.
+ */
+static void dm_test_i2c_xfer_no_ddc_pin_dp_sink_uses_aux(struct kunit *test)
+{
+	struct amdgpu_i2c_adapter *i2c =
+		dm_test_i2c_aux_setup(test, SIGNAL_TYPE_DISPLAY_PORT, false);
+	u8 buf = 0;
+	struct i2c_msg msg = {
+		.addr = 0x37, .flags = I2C_M_RD, .len = 1, .buf = &buf,
+	};
+
+	KUNIT_EXPECT_EQ(test, amdgpu_dm_i2c_xfer(&i2c->base, &msg, 1), 1);
+	KUNIT_EXPECT_EQ(test, dm_test_i2c_aux_xfers, 1);
+	KUNIT_EXPECT_PTR_EQ(test, dm_test_i2c_aux_msgs, &msg);
+	KUNIT_EXPECT_EQ(test, dm_test_i2c_aux_num, 1);
+}
+
+/**
+ * dm_test_i2c_xfer_ddc_pin_dp_sink_uses_aux - Test AUX routing with a DDC pin
+ * @test: The KUnit test context
+ *
+ * A link with a DDC pin still sends DDC to a native DP sink over AUX.
+ */
+static void dm_test_i2c_xfer_ddc_pin_dp_sink_uses_aux(struct kunit *test)
+{
+	struct amdgpu_i2c_adapter *i2c =
+		dm_test_i2c_aux_setup(test, SIGNAL_TYPE_DISPLAY_PORT, true);
+	u8 buf = 0;
+	struct i2c_msg msg = {
+		.addr = 0x37, .flags = I2C_M_RD, .len = 1, .buf = &buf,
+	};
+
+	KUNIT_EXPECT_EQ(test, amdgpu_dm_i2c_xfer(&i2c->base, &msg, 1), 1);
+	KUNIT_EXPECT_EQ(test, dm_test_i2c_aux_xfers, 1);
+	KUNIT_EXPECT_PTR_EQ(test, dm_test_i2c_aux_msgs, &msg);
+	KUNIT_EXPECT_EQ(test, dm_test_i2c_aux_num, 1);
+}
+
+/**
+ * dm_test_i2c_xfer_no_ddc_pin_hdmi_sink_fails - Test a non-DP sink without a DDC pin
+ * @test: The KUnit test context
+ *
+ * A non-DP sink needs the physical DDC pins. Without a DDC pin the transfer
+ * must fail with -EIO and must not be sent over AUX.
+ */
+static void dm_test_i2c_xfer_no_ddc_pin_hdmi_sink_fails(struct kunit *test)
+{
+	struct amdgpu_i2c_adapter *i2c =
+		dm_test_i2c_aux_setup(test, SIGNAL_TYPE_HDMI_TYPE_A, false);
+	u8 buf = 0;
+	struct i2c_msg msg = {
+		.addr = 0x37, .flags = I2C_M_RD, .len = 1, .buf = &buf,
+	};
+
+	KUNIT_EXPECT_EQ(test, amdgpu_dm_i2c_xfer(&i2c->base, &msg, 1), -EIO);
+	KUNIT_EXPECT_EQ(test, dm_test_i2c_aux_xfers, 0);
+}
+
+/**
+ * dm_test_i2c_xfer_no_ddc_pin_no_aux_fails - Test no AUX route without a DDC pin
+ * @test: The KUnit test context
+ *
+ * Without a DDC pin, a DP link whose AUX i2c bus is not set up yet or that
+ * has no sink (e.g. an MST root) cannot send DDC: the transfer fails with
+ * -EIO.
+ */
+static void dm_test_i2c_xfer_no_ddc_pin_no_aux_fails(struct kunit *test)
+{
+	struct amdgpu_i2c_adapter *i2c =
+		dm_test_i2c_aux_setup(test, SIGNAL_TYPE_DISPLAY_PORT, false);
+	struct dc_link *link = i2c->ddc_service->link;
+	struct amdgpu_dm_connector *aconnector = link->priv;
+	u8 buf = 0;
+	struct i2c_msg msg = {
+		.addr = 0x37, .flags = I2C_M_RD, .len = 1, .buf = &buf,
+	};
+
+	aconnector->dm_dp_aux.aux.ddc.algo = NULL;
+	KUNIT_EXPECT_EQ(test, amdgpu_dm_i2c_xfer(&i2c->base, &msg, 1), -EIO);
+
+	aconnector->dm_dp_aux.aux.ddc.algo = &dm_test_i2c_aux_algo;
+	link->local_sink = NULL;
+	KUNIT_EXPECT_EQ(test, amdgpu_dm_i2c_xfer(&i2c->base, &msg, 1), -EIO);
+	KUNIT_EXPECT_EQ(test, dm_test_i2c_aux_xfers, 0);
 }
 
 /* Fake ddc_service chain for amdgpu_dm_create_i2c() tests. */
@@ -11228,6 +11394,10 @@ static struct kunit_case amdgpu_dm_connector_tests[] = {
 	KUNIT_CASE(dm_test_i2c_xfer_oem_no_device),
 	KUNIT_CASE(dm_test_i2c_xfer_rejects_ten_bit_addr),
 	KUNIT_CASE(dm_test_i2c_xfer_rejects_addr_above_7bit),
+	KUNIT_CASE(dm_test_i2c_xfer_no_ddc_pin_dp_sink_uses_aux),
+	KUNIT_CASE(dm_test_i2c_xfer_ddc_pin_dp_sink_uses_aux),
+	KUNIT_CASE(dm_test_i2c_xfer_no_ddc_pin_hdmi_sink_fails),
+	KUNIT_CASE(dm_test_i2c_xfer_no_ddc_pin_no_aux_fails),
 	/* amdgpu_dm_create_i2c */
 	KUNIT_CASE(dm_test_create_i2c_oem),
 	KUNIT_CASE(dm_test_create_i2c_hw_bus),
