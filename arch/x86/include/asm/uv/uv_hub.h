@@ -107,29 +107,6 @@
  *	      processor APICID register.
  */
 
-/*
- * Maximum number of bricks in all partitions and in all coherency domains.
- * This is the total number of bricks accessible in the numalink fabric. It
- * includes all C & M bricks. Routers are NOT included.
- *
- * This value is also the value of the maximum number of non-router NASIDs
- * in the numalink fabric.
- *
- * NOTE: a brick may contain 1 or 2 OS nodes. Don't get these confused.
- */
-#define UV_MAX_NUMALINK_BLADES	16384
-
-/*
- * Maximum number of C/Mbricks within a software SSI (hardware may support
- * more).
- */
-#define UV_MAX_SSI_BLADES	256
-
-/*
- * The largest possible NASID of a C or M brick (+ 2)
- */
-#define UV_MAX_NASID_VALUE	(UV_MAX_NUMALINK_BLADES * 2)
-
 /* GAM (globally addressed memory) range table */
 struct uv_gam_range_s {
 	u32	limit;		/* PA bits 56:26 (GAM_RANGE_SHFT) */
@@ -173,7 +150,6 @@ struct uv_hub_info_s {
 	unsigned short		coherency_domain_number;
 	unsigned short		numa_blade_id;
 	unsigned short		nr_possible_cpus;
-	short			memory_nid;
 	unsigned short		*node_to_socket;
 };
 
@@ -335,7 +311,6 @@ union uvh_apicid {
 	(((unsigned long)(p)) << UV_GLOBAL_MMR64_PNODE_SHIFT)
 
 #define UVH_APICID		0x002D0E00L
-#define UV_APIC_PNODE_SHIFT	6
 
 /* Loop through all installed blades */
 #define for_each_possible_blade(bid)		\
@@ -527,12 +502,6 @@ static inline int uv_blade_to_node(int blade)
 	return uv_socket_to_node(blade);
 }
 
-/* Blade number of current cpu. Numbered 0 .. <#blades -1> */
-static inline int uv_numa_blade_id(void)
-{
-	return uv_hub_info->numa_blade_id;
-}
-
 /*
  * Convert linux node number to the UV blade number.
  * .. Currently for UV2 thru UV4 the node and the blade are identical.
@@ -559,12 +528,6 @@ static inline int uv_blade_to_pnode(int bid)
 	return s2p ? s2p[bid] : bid;
 }
 
-/* Nid of memory node on blade. -1 if no blade-local memory */
-static inline int uv_blade_to_memory_nid(int bid)
-{
-	return uv_hub_info_list(uv_blade_to_node(bid))->memory_nid;
-}
-
 /* Determine the number of possible cpus on a blade */
 static inline int uv_blade_nr_possible_cpus(int bid)
 {
@@ -575,12 +538,6 @@ static inline int uv_blade_nr_possible_cpus(int bid)
 static inline int uv_cpu_to_pnode(int cpu)
 {
 	return uv_cpu_hub_info(cpu)->pnode;
-}
-
-/* Convert a linux node number to the PNODE of the blade */
-static inline int uv_node_to_pnode(int nid)
-{
-	return uv_hub_info_list(nid)->pnode;
 }
 
 /* Maximum possible number of blades */
