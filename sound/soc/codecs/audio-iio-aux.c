@@ -8,6 +8,7 @@
 
 #include <linux/cleanup.h>
 #include <linux/iio/consumer.h>
+#include <linux/limits.h>
 #include <linux/minmax.h>
 #include <linux/platform_device.h>
 #include <linux/slab.h>
@@ -16,8 +17,17 @@
 #include <sound/soc.h>
 #include <sound/tlv.h>
 
+#include "gain-ranges.h"
+
+struct audio_iio_aux_ranges {
+	struct snd_soc_gain_ranges table;
+	unsigned int max;
+	int initial_raw;
+};
+
 struct audio_iio_aux_chan {
 	struct iio_channel *iio_chan;
+	const struct audio_iio_aux_ranges *gain_ranges;
 	const char *name;
 	int max;
 	int min;
@@ -26,6 +36,8 @@ struct audio_iio_aux_chan {
 
 struct audio_iio_aux {
 	struct device *dev;
+	struct audio_iio_aux_ranges gain_ranges;
+	unsigned int *tlv;
 	unsigned int num_chans;
 	struct audio_iio_aux_chan chans[]  __counted_by(num_chans);
 };
@@ -37,8 +49,11 @@ static int audio_iio_aux_info_volsw(struct snd_kcontrol *kcontrol,
 
 	uinfo->count = 1;
 	uinfo->value.integer.min = 0;
-	uinfo->value.integer.max = chan->max - chan->min;
-	uinfo->type = (uinfo->value.integer.max == 1) ?
+	if (chan->gain_ranges)
+		uinfo->value.integer.max = chan->gain_ranges->max;
+	else
+		uinfo->value.integer.max = chan->max - chan->min;
+	uinfo->type = (!chan->gain_ranges && uinfo->value.integer.max == 1) ?
 			SNDRV_CTL_ELEM_TYPE_BOOLEAN : SNDRV_CTL_ELEM_TYPE_INTEGER;
 	return 0;
 }
@@ -56,6 +71,27 @@ static int audio_iio_aux_get_volsw(struct snd_kcontrol *kcontrol,
 	ret = iio_read_channel_raw(chan->iio_chan, &val);
 	if (ret < 0)
 		return ret;
+
+	if (chan->gain_ranges) {
+		const struct snd_soc_gain_ranges *ranges = &chan->gain_ranges->table;
+		unsigned int index = 0;
+		unsigned int i;
+
+		for (i = 0; i < ranges->nb_ranges; i++) {
+			const struct snd_soc_gain_range *range = &ranges->tab_ranges[i];
+
+			if (val >= min(range->min.io_val, range->max.io_val) &&
+			    val <= max(range->min.io_val, range->max.io_val)) {
+				ucontrol->value.integer.value[0] = index +
+					(range->min.io_val <= range->max.io_val ?
+					 val - range->min.io_val :
+					 range->min.io_val - val);
+				return 0;
+			}
+			index += range->nb_points;
+		}
+		return -ERANGE;
+	}
 
 	ucontrol->value.integer.value[0] = val - min;
 	if (invert_range)
@@ -75,15 +111,25 @@ static int audio_iio_aux_put_volsw(struct snd_kcontrol *kcontrol,
 	int ret;
 	int tmp;
 
-	val = ucontrol->value.integer.value[0];
-	if (val < 0)
-		return -EINVAL;
-	if (val > max - min)
-		return -EINVAL;
+	if (chan->gain_ranges) {
+		const struct audio_iio_aux_ranges *ranges = chan->gain_ranges;
+		long index = ucontrol->value.integer.value[0];
 
-	val = val + min;
-	if (invert_range)
-		val = max - val;
+		if (index < 0 || index > ranges->max)
+			return -EINVAL;
+
+		val = snd_soc_gain_ranges_to_value(&ranges->table, index);
+	} else {
+		val = ucontrol->value.integer.value[0];
+		if (val < 0)
+			return -EINVAL;
+		if (val > max - min)
+			return -EINVAL;
+
+		val = val + min;
+		if (invert_range)
+			val = max - val;
+	}
 
 	ret = iio_read_channel_raw(chan->iio_chan, &tmp);
 	if (ret < 0)
@@ -100,7 +146,8 @@ static int audio_iio_aux_put_volsw(struct snd_kcontrol *kcontrol,
 }
 
 static int audio_iio_aux_add_controls(struct snd_soc_component *component,
-				      struct audio_iio_aux_chan *chan)
+				      struct audio_iio_aux_chan *chan,
+				      const unsigned int *tlv)
 {
 	struct snd_kcontrol_new control = {
 		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
@@ -110,6 +157,12 @@ static int audio_iio_aux_add_controls(struct snd_soc_component *component,
 		.put = audio_iio_aux_put_volsw,
 		.private_value = (unsigned long)chan,
 	};
+
+	if (chan->gain_ranges) {
+		control.access = SNDRV_CTL_ELEM_ACCESS_TLV_READ |
+				 SNDRV_CTL_ELEM_ACCESS_READWRITE;
+		control.tlv.p = tlv;
+	}
 
 	return snd_soc_add_component_controls(component, &control, 1);
 }
@@ -170,6 +223,14 @@ static int audio_iio_aux_component_probe(struct snd_soc_component *component)
 	int ret;
 	int i;
 
+	unsigned int *tlv __free(kfree) = NULL;
+
+	if (iio_aux->gain_ranges.table.nb_ranges) {
+		tlv = snd_soc_gain_ranges_alloc_tlv(&iio_aux->gain_ranges.table);
+		if (!tlv)
+			return -ENOMEM;
+	}
+
 	for (i = 0; i < iio_aux->num_chans; i++) {
 		chan = iio_aux->chans + i;
 
@@ -196,15 +257,33 @@ static int audio_iio_aux_component_probe(struct snd_soc_component *component)
 			swap(chan->min, chan->max);
 		}
 
+		if (chan->gain_ranges) {
+			unsigned int j;
+
+			for (j = 0; j < chan->gain_ranges->table.nb_ranges; j++) {
+				const struct snd_soc_gain_range *range =
+					&chan->gain_ranges->table.tab_ranges[j];
+
+				if (range->min.io_val < chan->min ||
+				    range->min.io_val > chan->max ||
+				    range->max.io_val < chan->min ||
+				    range->max.io_val > chan->max)
+					return dev_err_probe(component->dev, -EINVAL,
+							     "chan[%d] %s: gain range outside raw limits\n",
+							     i, chan->name);
+			}
+		}
+
 		/* Set initial value */
 		ret = iio_write_channel_raw(chan->iio_chan,
+					    chan->gain_ranges ? chan->gain_ranges->initial_raw :
 					    chan->is_invert_range ? chan->max : chan->min);
 		if (ret)
 			return dev_err_probe(component->dev, ret,
 					     "chan[%d] %s: Cannot set initial value\n",
 					     i, chan->name);
 
-		ret = audio_iio_aux_add_controls(component, chan);
+		ret = audio_iio_aux_add_controls(component, chan, tlv);
 		if (ret)
 			return ret;
 
@@ -217,12 +296,35 @@ static int audio_iio_aux_component_probe(struct snd_soc_component *component)
 			str_on_off(chan->is_invert_range));
 	}
 
+	iio_aux->tlv = no_free_ptr(tlv);
 	return 0;
+}
+
+static void audio_iio_aux_component_remove(struct snd_soc_component *component)
+{
+	struct audio_iio_aux *iio_aux = snd_soc_component_get_drvdata(component);
+
+	kfree(iio_aux->tlv);
 }
 
 static const struct snd_soc_component_driver audio_iio_aux_component_driver = {
 	.probe = audio_iio_aux_component_probe,
+	.remove = audio_iio_aux_component_remove,
 };
+
+static int audio_iio_aux_parse_gain_ranges(struct device *dev,
+					   struct audio_iio_aux_ranges *ranges)
+{
+	unsigned int initial;
+	int ret;
+
+	ret = snd_soc_gain_ranges_parse(dev, &ranges->table, "gain-ranges",
+					INT_MIN, INT_MAX, &ranges->max, &initial);
+	if (ret)
+		return ret;
+	ranges->initial_raw = snd_soc_gain_ranges_to_value(&ranges->table, initial);
+	return 0;
+}
 
 static int audio_iio_aux_probe(struct platform_device *pdev)
 {
@@ -274,10 +376,23 @@ static int audio_iio_aux_probe(struct platform_device *pdev)
 			return dev_err_probe(dev, ret, "failed to read snd-control-invert-range\n");
 	}
 
+	if (device_property_present(dev, "gain-ranges")) {
+		ret = audio_iio_aux_parse_gain_ranges(dev, &iio_aux->gain_ranges);
+		if (ret)
+			return dev_err_probe(dev, ret, "failed to parse gain-ranges\n");
+	}
+
 	for (i = 0; i < iio_aux->num_chans; i++) {
 		iio_aux_chan = iio_aux->chans + i;
 		iio_aux_chan->name = names[i];
 		iio_aux_chan->is_invert_range = invert_ranges[i];
+		if (iio_aux->gain_ranges.table.nb_ranges) {
+			if (iio_aux_chan->is_invert_range)
+				return dev_err_probe(dev, -EINVAL,
+						     "chan[%d] %s: gain-ranges conflicts with inversion\n",
+						     i, iio_aux_chan->name);
+			iio_aux_chan->gain_ranges = &iio_aux->gain_ranges;
+		}
 
 		iio_aux_chan->iio_chan = devm_iio_channel_get(dev, iio_aux_chan->name);
 		if (IS_ERR(iio_aux_chan->iio_chan))
