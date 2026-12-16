@@ -362,6 +362,7 @@ static void emac_mac_link_down(struct phylink_config *config, unsigned int mode,
 	emac->duplex = DUPLEX_FULL;
 
 	icssg_set_port_state(emac, ICSSG_EMAC_PORT_DISABLE);
+	icssg_qos_link_state_update(emac->ndev);
 
 	netif_tx_stop_all_queues(emac->ndev);
 	prueth_cleanup_tx_ts(emac);
@@ -391,6 +392,7 @@ static void emac_mac_link_up(struct phylink_config *config,
 	spin_unlock_irqrestore(&emac->lock, flags);
 	icssg_config_set_speed(emac);
 	icssg_set_port_state(emac, ICSSG_EMAC_PORT_FORWARD);
+	icssg_qos_link_state_update(emac->ndev);
 
 	netif_tx_wake_all_queues(emac->ndev);
 }
@@ -1668,6 +1670,7 @@ static const struct net_device_ops emac_netdev_ops = {
 	.ndo_hwtstamp_get = icssg_ndo_get_ts_config,
 	.ndo_hwtstamp_set = icssg_ndo_set_ts_config,
 	.ndo_xsk_wakeup = prueth_xsk_wakeup,
+	.ndo_setup_tc = icssg_qos_ndo_setup_tc,
 };
 
 static int prueth_netdev_init(struct prueth *prueth,
@@ -1701,6 +1704,8 @@ static int prueth_netdev_init(struct prueth *prueth,
 	INIT_WORK(&emac->rx_mode_work, emac_ndo_set_rx_mode_work);
 
 	INIT_DELAYED_WORK(&emac->stats_work, icssg_stats_work_handler);
+
+	icssg_qos_init(ndev);
 
 	ret = pruss_request_mem_region(prueth->pruss,
 				       port == PRUETH_PORT_MII0 ?
@@ -1809,6 +1814,7 @@ static int prueth_netdev_init(struct prueth *prueth,
 free:
 	pruss_release_mem_region(prueth->pruss, &emac->dram);
 free_ndev:
+	icssg_qos_exit(ndev);
 	emac->ndev = NULL;
 	prueth->emac[mac] = NULL;
 	free_netdev(ndev);
@@ -1882,6 +1888,33 @@ static int prueth_emac_restart(struct prueth *prueth)
 	/* Enable forwarding for both PRUeth ports */
 	ret = icssg_set_port_state(emac0, ICSSG_EMAC_PORT_FORWARD);
 	ret |= icssg_set_port_state(emac1, ICSSG_EMAC_PORT_FORWARD);
+
+	/* Clear fpe_active before restarting firmware. prueth_emac_common_start()
+	 * calls mac_link_up() while the link is physically up, so it takes the
+	 * link-up path and hits the fpe_active shortcut in
+	 * icssg_iet_change_preemptible_tcs() without sending any R30 command.
+	 * Clearing fpe_active here forces the post-boot re-apply below to go
+	 * through icssg_config_ietfpe() on the freshly loaded firmware.
+	 */
+	if (emac0) {
+		mutex_lock(&emac0->qos.iet.fpe_lock);
+		emac0->qos.iet.fpe_active = false;
+		mutex_unlock(&emac0->qos.iet.fpe_lock);
+	}
+	if (emac1) {
+		mutex_lock(&emac1->qos.iet.fpe_lock);
+		emac1->qos.iet.fpe_active = false;
+		mutex_unlock(&emac1->qos.iet.fpe_lock);
+	}
+
+	/* Re-apply FPE state on the rebooted firmware. The link state does not
+	 * change after boot, so phylink will not fire mac_link_up() again.
+	 * Explicitly call icssg_qos_link_state_update() for any port that is up.
+	 */
+	if (READ_ONCE(emac0->link))
+		icssg_qos_link_state_update(emac0->ndev);
+	if (READ_ONCE(emac1->link))
+		icssg_qos_link_state_update(emac1->ndev);
 
 	/* Attache net_device for both PRUeth ports */
 	netif_device_attach(emac0->ndev);
@@ -2487,6 +2520,8 @@ netdev_exit:
 		if (!eth_node)
 			continue;
 
+		if (prueth->emac[i])
+			icssg_qos_exit(prueth->emac[i]->ndev);
 		prueth_netdev_exit(prueth, eth_node);
 	}
 
@@ -2544,6 +2579,8 @@ static void prueth_remove(struct platform_device *pdev)
 		if (!eth_node)
 			continue;
 
+		if (prueth->emac[i])
+			icssg_qos_exit(prueth->emac[i]->ndev);
 		prueth_netdev_exit(prueth, eth_node);
 	}
 
