@@ -858,8 +858,17 @@ struct sg_table *drm_prime_pages_to_sg(struct drm_device *dev,
 	if (!sg)
 		return ERR_PTR(-ENOMEM);
 
-	if (dev)
-		max_segment = dma_max_mapping_size(drm_dev_dma_dev(dev));
+	if (dev) {
+		struct device *dma_dev = drm_dev_dma_dev(dev);
+
+		/*
+		 * Respect both the largest mapping the DMA backend can handle
+		 * (limited when swiotlb bounces) and the segment size limit
+		 * that the driver sets with dma_set_max_seg_size().
+		 */
+		max_segment = min_not_zero(dma_max_mapping_size(dma_dev),
+					   (size_t)dma_get_max_seg_size(dma_dev));
+	}
 	if (max_segment == 0)
 		max_segment = UINT_MAX;
 	err = sg_alloc_table_from_pages_segment(sg, pages, nr_pages, 0,
