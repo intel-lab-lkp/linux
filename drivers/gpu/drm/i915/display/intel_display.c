@@ -7260,6 +7260,8 @@ static void skl_commit_modeset_enables(struct intel_atomic_state *state)
 		}
 	}
 
+	intel_dbuf_mbus_pre_ddb_update(state);
+
 	/*
 	 * Whenever the number of active pipes changes, we need to make sure we
 	 * update the pipes in the right order so that their ddb allocations
@@ -7277,8 +7279,6 @@ static void skl_commit_modeset_enables(struct intel_atomic_state *state)
 
 		intel_pre_update_crtc(state, crtc);
 	}
-
-	intel_dbuf_mbus_pre_ddb_update(state);
 
 	while (update_pipes) {
 		/*
