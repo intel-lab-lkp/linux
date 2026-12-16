@@ -23,6 +23,8 @@ static inline pgd_t *pgd_alloc(struct mm_struct *mm)
 	pgd_t *pgd;
 
 	pgd = __pgd_alloc(mm, 0);
+	if (!pgd)
+		return NULL;
 
 	/*
 	 * There may be better ways to do this, but to ensure
