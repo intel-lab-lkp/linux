@@ -46,6 +46,16 @@ static bool pcie_lbms_seen(struct pci_dev *dev, u16 lnksta)
 	return lnksta & PCI_EXP_LNKSTA_LBMS;
 }
 
+static bool pcie_slot_present(struct pci_dev *dev)
+{
+	u16 slot_status;
+
+	if (pcie_capability_read_word(dev, PCI_EXP_SLTSTA, &slot_status))
+		return true;
+
+	return slot_status & PCI_EXP_SLTSTA_PDS;
+}
+
 /*
  * Retrain the link of a downstream PCIe port by hand if necessary.
  *
@@ -111,6 +121,8 @@ int pcie_failed_link_retrain(struct pci_dev *dev)
 	pcie_capability_read_word(dev, PCI_EXP_LNKCTL2, &oldlnkctl2);
 	if (lnksta & PCI_EXP_LNKSTA_DLLLA) {
 		;
+	} else if (dev->is_pciehp && !pcie_slot_present(dev)) {
+		return ret;
 	} else if (PCIE_LNKCTL2_TLS2SPEED(oldlnkctl2) == PCIE_SPEED_2_5GT) {
 		return ret;
 	} else if (pcie_lbms_seen(dev, lnksta)) {
