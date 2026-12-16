@@ -6465,6 +6465,23 @@ static void amdgpu_device_clear_asic_reset_res(struct list_head *device_list)
 		tmp_adev->asic_reset_res = 0;
 }
 
+/*
+ * A failed recovery can return before dm_resume() runs. The dc_lock taken by
+ * dm_suspend() then stays held, and the next recovery and every display commit
+ * on the device block on it. Release it here.
+ */
+static void amdgpu_device_display_reset_failed(struct list_head *device_list)
+{
+#if defined(CONFIG_DRM_AMD_DC)
+	struct amdgpu_device *tmp_adev = NULL;
+
+	list_for_each_entry(tmp_adev, device_list, reset_list) {
+		if (tmp_adev->dc_enabled)
+			amdgpu_dm_reset_failed(tmp_adev);
+	}
+#endif
+}
+
 static void amdgpu_device_gpu_resume(struct amdgpu_device *adev,
 			      struct list_head *device_list,
 			      bool   need_emergency_restart)
@@ -6600,8 +6617,10 @@ skip_hw_reset:
 skip_sched_resume:
 	amdgpu_device_gpu_resume(adev, &device_list, need_emergency_restart);
 reset_unlock:
-	if (r)
+	if (r) {
 		amdgpu_device_clear_asic_reset_res(&device_list);
+		amdgpu_device_display_reset_failed(&device_list);
+	}
 	amdgpu_device_recovery_put_reset_lock(adev, &device_list);
 	amdgpu_ras_post_reset(adev, &device_list);
 end_reset:

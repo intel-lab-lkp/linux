@@ -3201,6 +3201,7 @@ static int dm_suspend(struct amdgpu_ip_block *ip_block)
 		enum dc_status res;
 
 		mutex_lock(&dm->dc_lock);
+		dm->dc_lock_held_for_reset = true;
 
 		dc_allow_idle_optimizations(adev->dm.dc, false);
 
@@ -3245,6 +3246,49 @@ static int dm_suspend(struct amdgpu_ip_block *ip_block)
 	dc_dmub_srv_set_power_state(dm->dc->ctx->dmub_srv, DC_ACPI_CM_POWER_STATE_D3);
 
 	return 0;
+}
+
+/**
+ * amdgpu_dm_reset_failed - release dc_lock after a failed GPU reset
+ *
+ * @adev: amdgpu_device pointer
+ *
+ * dm_suspend() takes dc_lock and caches the DC state for a GPU reset.
+ * dm_resume() restores the state and releases dc_lock. If the reset fails
+ * before dm_resume() runs, or dm_resume() returns early, dc_lock stays held.
+ * The next GPU reset then blocks in dm_suspend(), and so does every display
+ * commit on the device.
+ *
+ * Drop the cached state and release dc_lock. The hardware is not accessed.
+ * The display stays off until a later successful reset resumes it.
+ *
+ * Called from amdgpu_device_gpu_recover() on the failure path, with the reset
+ * domain still locked.
+ */
+void amdgpu_dm_reset_failed(struct amdgpu_device *adev)
+{
+	struct amdgpu_display_manager *dm = &adev->dm;
+
+	/*
+	 * dc_lock is held exactly while dm_suspend() has set this flag and
+	 * dm_resume() has not yet cleared it. Keying on cached_dc_state would
+	 * skip the unlock when dc_state_create_copy() returned NULL.
+	 */
+	if (!dm->dc_lock_held_for_reset)
+		return;
+
+	lockdep_assert_held(&dm->dc_lock);
+
+	drm_warn(adev_to_drm(adev),
+		 "GPU reset failed before the display was resumed, releasing the display lock\n");
+
+	if (dm->cached_dc_state) {
+		dc_state_release(dm->cached_dc_state);
+		dm->cached_dc_state = NULL;
+	}
+
+	dm->dc_lock_held_for_reset = false;
+	mutex_unlock(&dm->dc_lock);
 }
 
 struct drm_connector *
@@ -3554,6 +3598,7 @@ static int dm_resume(struct amdgpu_ip_block *ip_block)
 
 		amdgpu_dm_irq_resume_late(adev);
 
+		dm->dc_lock_held_for_reset = false;
 		mutex_unlock(&dm->dc_lock);
 
 		/* set the backlight after a reset */

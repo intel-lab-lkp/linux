@@ -586,6 +586,12 @@ struct amdgpu_display_manager {
 
 	struct drm_atomic_state *cached_state;
 	struct dc_state *cached_dc_state;
+	/*
+	 * Set by dm_suspend() when it takes dc_lock for a GPU reset, cleared
+	 * by dm_resume() before it unlocks. cached_dc_state cannot serve as
+	 * this marker: it may be NULL while dc_lock is held.
+	 */
+	bool dc_lock_held_for_reset;
 
 	struct dm_compressor_info compressor;
 
@@ -1062,6 +1068,8 @@ void amdgpu_dm_update_freesync_caps(struct drm_connector *connector,
 				    const struct drm_edid *drm_edid);
 
 void amdgpu_dm_trigger_timing_sync(struct drm_device *dev);
+
+void amdgpu_dm_reset_failed(struct amdgpu_device *adev);
 
 /* 3D LUT max size is 17x17x17 (4913 entries) */
 #define MAX_COLOR_3DLUT_SIZE 17
