@@ -433,6 +433,8 @@ static inline struct cxl_dev_state *mbox_to_cxlds(struct cxl_mailbox *cxl_mbox)
  *		     closes (More=0)
  * @group: tag group being assembled from an Add Capacity chain
  * @tag_groups: tag groups built from pending_extents
+ * @lock: serialises the chain state between the event path and the
+ *	  existing-extent scan
  * @event_type: DCD event type of the open chain (add or release)
  * @discard: a record failed to stage; refuse the chain when it closes
  *
@@ -448,6 +450,7 @@ struct cxl_dc_event_chain {
 	struct list_head pending_extents;
 	struct cxl_dc_tag_group *group;
 	struct list_head tag_groups;
+	struct mutex lock;	/* chain state: event path vs existing-extent scan */
 	u8 event_type;
 	bool discard;
 };
@@ -581,6 +584,27 @@ struct cxl_mbox_dc_response {
 		__le64 length;
 		u8 reserved[8];
 	} __packed extent_list[] __counted_by_le(extent_list_size);
+} __packed;
+
+/*
+ * Get Dynamic Capacity Extent List; Input Payload
+ * CXL r4.0 section 8.2.10.9.9.2; Table 8-348
+ */
+struct cxl_mbox_get_extent_in {
+	__le32 extent_cnt;
+	__le32 start_extent_index;
+} __packed;
+
+/*
+ * Get Dynamic Capacity Extent List; Output Payload
+ * CXL r4.0 section 8.2.10.9.9.2; Table 8-349
+ */
+struct cxl_mbox_get_extent_out {
+	__le32 returned_extent_count;
+	__le32 total_extent_count;
+	__le32 generation_num;
+	u8 rsvd[4];
+	struct cxl_extent extent[];
 } __packed;
 
 struct cxl_mbox_get_supported_logs {

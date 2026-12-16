@@ -1361,6 +1361,7 @@ void cxl_drop_dc_chain(void *_mds)
 {
 	struct cxl_memdev_state *mds = _mds;
 
+	guard(mutex)(&mds->dc_chain.lock);
 	if (!list_empty(&mds->dc_chain.pending_extents) ||
 	    mds->dc_chain.discard)
 		cxl_dc_chain_abort(mds);
@@ -1422,6 +1423,21 @@ static void extract_tag_group(struct list_head *pending,
 }
 
 /*
+ * Recovered extents are already the host's: a group the host will not keep
+ * goes back to the device rather than leaking there.
+ */
+static void cxl_release_recovered(struct cxl_memdev_state *mds,
+				  const uuid_t *tag, struct list_head *group)
+{
+	int rc = cxl_send_dc_response(mds, CXL_MBOX_OP_RELEASE_DC, group);
+
+	if (rc)
+		dev_err(mds->cxlds.dev,
+			"Tag %pUb: failed to release recovered extents (%d); capacity stays assigned to the host\n",
+			tag, rc);
+}
+
+/*
  * Build a tag @group: assign each extent its dax-side @seq_num and add it
  * via cxl_add_extent(), then queue the resulting tag group on
  * mds->dc_chain.tag_groups to be onlined once the device has the Add
@@ -1430,7 +1446,7 @@ static void extract_tag_group(struct list_head *pending,
  * with @group untouched for the caller to drop.
  */
 static int cxl_build_tag_group(struct cxl_memdev_state *mds, const uuid_t *tag,
-			       struct list_head *group)
+			       struct list_head *group, bool existing)
 {
 	struct device *dev = mds->cxlds.dev;
 	struct cxl_extent_list_node *pos;
@@ -1460,7 +1476,7 @@ static int cxl_build_tag_group(struct cxl_memdev_state *mds, const uuid_t *tag,
 
 	/* Each extent gets a dense dax-side seq_num, 0..n-1 */
 	list_for_each_entry(pos, group, list) {
-		rc = cxl_add_extent(mds, &pos->extent, group_cnt);
+		rc = cxl_add_extent(mds, &pos->extent, group_cnt, existing);
 		if (rc < 0) {
 			dev_dbg(dev,
 				"Tag %pUb: dropping group, failed to add extent DPA:%#llx LEN:%#llx\n",
@@ -1488,6 +1504,16 @@ err_discard:
 	mds->dc_chain.group = NULL;
 	if (tag_group)
 		cxl_rm_tag_group(tag_group);
+	/* A fresh group is simply left out of the Add response */
+	if (!existing)
+		return rc;
+	/* A Release DC for what the host holds would free capacity in use */
+	if (rc == -EEXIST || rc == -EBUSY)
+		dev_err(dev,
+			"Tag %pUb: recovered group repeats a tag or range the host holds; dropping it\n",
+			tag);
+	else
+		cxl_release_recovered(mds, tag, group);
 	return rc;
 }
 
@@ -1528,12 +1554,15 @@ static void cxl_online_group(struct cxl_memdev_state *mds,
  * that fails to online is released rather than left pending on the device.
  */
 static int cxl_add_pending(struct cxl_memdev_state *mds,
-			   struct list_head *pending)
+			   struct list_head *pending, bool existing)
 {
 	struct cxl_dc_event_chain *chain = &mds->dc_chain;
 	struct cxl_dc_tag_group *group, *tmp;
 	LIST_HEAD(accepted);
 	int rc;
+
+	/* Building a group goes through mds->dc_chain.group */
+	lockdep_assert_held(&mds->dc_chain.lock);
 
 	while (!list_empty(pending)) {
 		struct cxl_extent_list_node *first;
@@ -1561,7 +1590,7 @@ static int cxl_add_pending(struct cxl_memdev_state *mds,
 		 */
 		list_sort(NULL, &group, extent_seq_compare);
 
-		cnt = cxl_build_tag_group(mds, &tag, &group);
+		cnt = cxl_build_tag_group(mds, &tag, &group, existing);
 		if (cnt < 0) {
 			drop_extent_group(&group);
 			continue;
@@ -1572,10 +1601,18 @@ static int cxl_add_pending(struct cxl_memdev_state *mds,
 
 	list_splice(&accepted, pending);
 
-	rc = cxl_send_dc_response(mds, CXL_MBOX_OP_ADD_DC_RESPONSE, pending);
-	if (rc) {
-		discard_chain_groups(chain);
-		return rc;
+	/*
+	 * Recovered (already-accepted) extents must not be re-reported in an
+	 * Add-DC-Response: the device rejects a DPA range already added by a
+	 * previous response (CXL r4.0 8.2.10.9.9.3, Invalid Physical Address).
+	 */
+	if (!existing) {
+		rc = cxl_send_dc_response(mds, CXL_MBOX_OP_ADD_DC_RESPONSE,
+					  pending);
+		if (rc) {
+			discard_chain_groups(chain);
+			return rc;
+		}
 	}
 
 	list_for_each_entry_safe(group, tmp, &chain->tag_groups, pending_online) {
@@ -1768,6 +1805,7 @@ static int handle_dcd_chain_event(struct cxl_memdev_state *mds,
 	 * (cxl_drop_dc_chain()).
 	 */
 	guard(device)(&mds->cxlds.cxlmd->dev);
+	guard(mutex)(&chain->lock);
 
 	/* Chained records share one event type (CXL r4.0 Table 8-229) */
 	if (list_empty(&chain->pending_extents) && !chain->discard) {
@@ -1807,7 +1845,8 @@ static int handle_dcd_chain_event(struct cxl_memdev_state *mds,
 		 */
 		guard(rwsem_read)(&cxl_rwsem.region);
 		guard(rwsem_read)(&cxl_rwsem.dpa);
-		rc = cxl_add_pending(mds, &chain->pending_extents);
+		/* Fresh add events: extents are not yet accepted (not existing). */
+		rc = cxl_add_pending(mds, &chain->pending_extents, false);
 	} else {
 		rc = cxl_rm_pending(mds);
 	}
@@ -2350,6 +2389,217 @@ int cxl_dev_dc_identify(struct cxl_mailbox *mbox,
 }
 EXPORT_SYMBOL_NS_GPL(cxl_dev_dc_identify, "CXL");
 
+/*
+ * Stage on @recovered the device's extents inside @dpa_range and the rest
+ * of any tag group that reaches into it; @outside takes the others.
+ * Returns -EAGAIN if the list changes while it is being read.
+ */
+static int cxl_read_extent_list(struct cxl_memdev_state *mds,
+				const struct range *dpa_range,
+				struct list_head *recovered,
+				struct list_head *outside)
+{
+	u32 current_index, total_read, total_expected, initial_gen_num;
+	struct cxl_mailbox *cxl_mbox = &mds->cxlds.cxl_mbox;
+	struct device *dev = mds->cxlds.dev;
+	struct cxl_extent_list_node *pos;
+	struct cxl_mbox_cmd mbox_cmd;
+	u32 max_extent_count;
+	bool first = true;
+	uuid_t tag;
+	int rc;
+
+	struct cxl_mbox_get_extent_out *extents __free(kvfree) =
+				kvmalloc(cxl_mbox->payload_size, GFP_KERNEL);
+	if (!extents)
+		return -ENOMEM;
+
+	total_read = 0;
+	current_index = 0;
+	total_expected = 0;
+	max_extent_count = (cxl_mbox->payload_size - sizeof(*extents)) /
+			    sizeof(struct cxl_extent);
+	do {
+		u32 nr_returned, current_total, current_gen_num;
+		struct cxl_mbox_get_extent_in get_extent;
+
+		get_extent = (struct cxl_mbox_get_extent_in) {
+			.extent_cnt = cpu_to_le32(max_extent_count),
+			.start_extent_index = cpu_to_le32(current_index),
+		};
+
+		mbox_cmd = (struct cxl_mbox_cmd) {
+			.opcode = CXL_MBOX_OP_GET_DC_EXTENT_LIST,
+			.payload_in = &get_extent,
+			.size_in = sizeof(get_extent),
+			.size_out = cxl_mbox->payload_size,
+			.payload_out = extents,
+			.min_out = sizeof(*extents),
+		};
+
+		rc = cxl_internal_send_cmd(cxl_mbox, &mbox_cmd);
+		if (rc < 0)
+			return rc;
+
+		/* Save initial data */
+		if (first) {
+			total_expected = le32_to_cpu(extents->total_extent_count);
+			initial_gen_num = le32_to_cpu(extents->generation_num);
+			first = false;
+		}
+
+		nr_returned = le32_to_cpu(extents->returned_extent_count);
+		if (nr_returned > max_extent_count ||
+		    struct_size(extents, extent, nr_returned) > mbox_cmd.size_out) {
+			dev_err(dev, "Extent list returned %u extents, asked for %u in %zu bytes\n",
+				nr_returned, max_extent_count, mbox_cmd.size_out);
+			return -EIO;
+		}
+		total_read += nr_returned;
+		current_total = le32_to_cpu(extents->total_extent_count);
+		current_gen_num = le32_to_cpu(extents->generation_num);
+
+		dev_dbg(dev, "Got extent list %u-%u of %u generation Num:%u\n",
+			current_index, total_read ? total_read - 1 : 0,
+			current_total, current_gen_num);
+
+		if (current_gen_num != initial_gen_num || total_expected != current_total) {
+			dev_warn(dev, "Extent list change detected; gen %u != %u : cnt %u != %u\n",
+				 current_gen_num, initial_gen_num,
+				 total_expected, current_total);
+			return -EAGAIN;
+		}
+
+		/* No progress with more expected: a buggy device would loop forever. */
+		if (!nr_returned && total_expected > total_read) {
+			dev_warn(dev, "Device returned 0 of %u remaining extents\n",
+				 total_expected - total_read);
+			return -EIO;
+		}
+
+		for (int i = 0; i < nr_returned; i++) {
+			struct cxl_extent *extent = &extents->extent[i];
+			struct range ext_range;
+
+			ext_range.start = le64_to_cpu(extent->start_dpa);
+			ext_range.end = ext_range.start +
+					le64_to_cpu(extent->length) - 1;
+			dev_dbg(dev, "Processing extent %u/%u %pra (%pUb) seq %u\n",
+				current_index + i, total_expected, &ext_range,
+				extent->uuid,
+				le16_to_cpu(extent->shared_extn_seq));
+			/*
+			 * Track extents outside the current decoder's range in
+			 * order to release its tag group as a whole.
+			 */
+			rc = stage_pending_extent(range_overlaps(dpa_range, &ext_range) ?
+						  recovered : outside, extent);
+			if (rc)
+				return rc;
+		}
+
+		current_index += nr_returned;
+	} while (total_expected > total_read);
+
+	/* A tag group is recovered whole or released whole: complete each one */
+	list_for_each_entry(pos, recovered, list) {
+		import_uuid(&tag, pos->extent.uuid);
+		if (!uuid_is_null(&tag))
+			extract_tag_group(outside, &tag, recovered);
+	}
+
+	return 0;
+}
+
+static int __cxl_process_extent_list(struct cxl_dax_region *cxlr_dax)
+{
+	struct cxl_endpoint_decoder *cxled = cxlr_dax->cxled;
+	struct cxl_memdev *cxlmd = cxlr_dax->cxlmd;
+	struct cxl_memdev_state *mds = NULL;
+	struct range dpa_range;
+	LIST_HEAD(recovered);
+	LIST_HEAD(outside);
+	int rc;
+
+	/*
+	 * An admin's detach clears the decoder's region without waiting for
+	 * this probe, and the memdev's removal waits only for an attached
+	 * decoder, so the memdev can go away mid-scan.  Its driver state goes
+	 * with it: hold cxl_memdev_rwsem across the read.
+	 */
+	guard(rwsem_read)(&cxl_memdev_rwsem);
+	if (cxlmd->cxlds)
+		mds = to_cxl_memdev_state(cxlmd->cxlds);
+	if (!mds)
+		return -ENXIO;
+
+	/*
+	 * Building a group goes through mds->dc_chain.group, shared with the
+	 * event path, so hold its lock.  Stage into a private list so an event
+	 * chain the device left open is not consumed as existing extents.
+	 */
+	guard(mutex)(&mds->dc_chain.lock);
+	/* Held from the list read on: the decoder cannot change region mid-scan */
+	guard(rwsem_read)(&cxl_rwsem.region);
+	guard(rwsem_read)(&cxl_rwsem.dpa);
+	if (cxled->cxld.region != cxlr_dax->cxlr || !cxled->dpa_res)
+		return -ENXIO;
+
+	/*
+	 * The list covers every DC partition and region of the device.  This
+	 * region's are the extents in its decoder's DPA range and the rest of
+	 * their tag groups.
+	 */
+	dpa_range = (struct range) {
+		.start = cxled->dpa_res->start,
+		.end = cxled->dpa_res->end,
+	};
+
+	rc = cxl_read_extent_list(mds, &dpa_range, &recovered, &outside);
+	drop_extent_group(&outside);
+
+	/*
+	 * Already accepted on the device: no Add response is sent for existing
+	 * extents, and one that fails validation or online is released back to
+	 * the device rather than dropped.
+	 */
+	if (!rc && !list_empty(&recovered))
+		rc = cxl_add_pending(mds, &recovered, true);
+	drop_extent_group(&recovered);
+	/* Pairs with the acquire in cxl_validate_extent(); adds may proceed */
+	smp_store_release(&cxlr_dax->extents_scanned, !rc);
+
+	return rc;
+}
+
+#define CXL_READ_EXTENT_LIST_RETRY 10
+
+/**
+ * cxl_process_extent_list() - Read existing extents
+ * @cxlr_dax: DAX region whose decoder's extents are read
+ *
+ * Issue the Get Dynamic Capacity Extent List command to the device
+ * and add existing extents if found.
+ *
+ * A retry of 10 is somewhat arbitrary, however, extent changes should be
+ * relatively rare while bringing up a region.  So 10 should be plenty.
+ *
+ * Return: 0 on success, -EAGAIN when the extent list generation changed on
+ * every one of CXL_READ_EXTENT_LIST_RETRY reads, otherwise the mailbox or
+ * extent-add error.
+ */
+int cxl_process_extent_list(struct cxl_dax_region *cxlr_dax)
+{
+	int retry = CXL_READ_EXTENT_LIST_RETRY;
+	int rc;
+
+	do {
+		rc = __cxl_process_extent_list(cxlr_dax);
+	} while (rc == -EAGAIN && --retry);
+
+	return rc;
+}
+
 int cxl_get_dirty_count(struct cxl_memdev_state *mds, u32 *count)
 {
 	struct cxl_mailbox *cxl_mbox = &mds->cxlds.cxl_mbox;
@@ -2541,6 +2791,7 @@ struct cxl_memdev_state *cxl_memdev_state_create(struct device *dev, u64 serial,
 	mutex_init(&mds->event.log_lock);
 	INIT_LIST_HEAD(&mds->dc_chain.pending_extents);
 	INIT_LIST_HEAD(&mds->dc_chain.tag_groups);
+	mutex_init(&mds->dc_chain.lock);
 
 	rc = devm_add_action_or_reset(dev, clear_pending_extents, mds);
 	if (rc)
