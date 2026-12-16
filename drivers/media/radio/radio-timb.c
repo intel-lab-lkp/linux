@@ -87,6 +87,7 @@ static const struct v4l2_file_operations timbradio_fops = {
 static int timbradio_probe(struct platform_device *pdev)
 {
 	struct timb_radio_platform_data *pdata = pdev->dev.platform_data;
+	struct i2c_adapter *adapter;
 	struct timbradio *tr;
 	int err;
 
@@ -121,10 +122,17 @@ static int timbradio_probe(struct platform_device *pdev)
 
 	tr->video_dev.v4l2_dev = &tr->v4l2_dev;
 
+	adapter = i2c_get_adapter(pdata->i2c_adapter);
+	if (!adapter) {
+		err = -ENODEV;
+		goto err_video_req;
+	}
+
 	tr->sd_tuner = v4l2_i2c_new_subdev_board(&tr->v4l2_dev,
-		i2c_get_adapter(pdata->i2c_adapter), pdata->tuner, NULL);
+		adapter, pdata->tuner, NULL);
 	tr->sd_dsp = v4l2_i2c_new_subdev_board(&tr->v4l2_dev,
-		i2c_get_adapter(pdata->i2c_adapter), pdata->dsp, NULL);
+		adapter, pdata->dsp, NULL);
+	i2c_put_adapter(adapter);
 	if (tr->sd_tuner == NULL || tr->sd_dsp == NULL) {
 		err = -ENODEV;
 		goto err_video_req;
