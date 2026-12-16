@@ -400,6 +400,15 @@ int amdgpu_dm_irq_init(struct amdgpu_device *adev)
 	spin_lock_init(&adev->dm.irq_handler_list_table_lock);
 	spin_lock_init(&adev->dm.irq_reg_lock);
 
+	/* amdgpu_dm_init() calls amdgpu_dm_irq_fini() even if this fails */
+	for (src = 0; src < DAL_IRQ_SOURCES_NUMBER; src++) {
+		/* low context handler list init */
+		lh = &adev->dm.irq_handler_list_low_tab[src];
+		INIT_LIST_HEAD(lh);
+		/* high context handler init */
+		INIT_LIST_HEAD(&adev->dm.irq_handler_list_high_tab[src]);
+	}
+
 	adev->dm.irq_wq = alloc_workqueue("amdgpu_dm_irq",
 		WQ_UNBOUND | WQ_HIGHPRI, 0);
 
@@ -413,14 +422,6 @@ int amdgpu_dm_irq_init(struct amdgpu_device *adev)
 		destroy_workqueue(adev->dm.irq_wq);
 		adev->dm.irq_wq = NULL;
 		return -ENOMEM;
-	}
-
-	for (src = 0; src < DAL_IRQ_SOURCES_NUMBER; src++) {
-		/* low context handler list init */
-		lh = &adev->dm.irq_handler_list_low_tab[src];
-		INIT_LIST_HEAD(lh);
-		/* high context handler init */
-		INIT_LIST_HEAD(&adev->dm.irq_handler_list_high_tab[src]);
 	}
 
 	return 0;
