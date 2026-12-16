@@ -3728,6 +3728,18 @@ shmem_write_end(const struct kiocb *iocb, struct address_space *mapping,
 	return copied;
 }
 
+static loff_t shmem_reread_isize(struct inode *inode, struct folio *folio,
+		loff_t isize)
+{
+	if (folio)
+		return i_size_read(inode);
+	/*
+	 * Without a folio, a write might have filled the hole and grown the
+	 * file since the lookup: don't return zeros beyond the old i_size.
+	 */
+	return min(isize, i_size_read(inode));
+}
+
 static ssize_t shmem_file_read_iter(struct kiocb *iocb, struct iov_iter *to)
 {
 	struct file *file = iocb->ki_filp;
@@ -3931,7 +3943,8 @@ static ssize_t shmem_file_splice_read(struct file *in, loff_t *ppos,
 		pgoff_t index;
 		size_t size;
 
-		if (*ppos >= i_size_read(inode))
+		isize = i_size_read(inode);
+		if (*ppos >= isize)
 			break;
 
 		index = *ppos >> PAGE_SHIFT;
@@ -3963,7 +3976,7 @@ static ssize_t shmem_file_splice_read(struct file *in, loff_t *ppos,
 		 * part of the page is not copied back to userspace (unless
 		 * another truncate extends the file - this is desired though).
 		 */
-		isize = i_size_read(inode);
+		isize = shmem_reread_isize(inode, folio, isize);
 		if (unlikely(*ppos >= isize))
 			break;
 		/*
