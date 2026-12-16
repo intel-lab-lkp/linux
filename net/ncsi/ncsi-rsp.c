@@ -1211,18 +1211,19 @@ int ncsi_rcv_rsp(struct sk_buff *skb, struct net_device *dev,
 	/* Associate with the request */
 	spin_lock_irqsave(&ndp->lock, flags);
 	nr = &ndp->requests[hdr->id];
-	if (!nr->used) {
+	if (!refcount_read(&nr->refs)) {
 		spin_unlock_irqrestore(&ndp->lock, flags);
 		ret = -ENODEV;
 		goto err_free_skb;
 	}
 
-	nr->rsp = skb;
-	if (!nr->enabled) {
+	/* Only the caller that stops the timer owns its reference. */
+	if (!timer_delete(&nr->timer)) {
 		spin_unlock_irqrestore(&ndp->lock, flags);
 		ret = -ENOENT;
-		goto out;
+		goto err_free_skb;
 	}
+	nr->rsp = skb;
 
 	/* Validate the packet */
 	spin_unlock_irqrestore(&ndp->lock, flags);
@@ -1266,7 +1267,7 @@ out_netlink:
 	}
 
 out:
-	ncsi_free_request(nr);
+	ncsi_put_request(nr);
 	return ret;
 
 err_free_skb:
