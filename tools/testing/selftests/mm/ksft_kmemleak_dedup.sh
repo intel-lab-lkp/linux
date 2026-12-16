@@ -174,7 +174,7 @@ violations=$(echo "$log" | awk '
 		delete seen
 	}
 	# Scan boundary: the per-scan summary line.
-	/kmemleak: [0-9]+ new suspected memory leaks/ {
+	/kmemleak: [0-9]+ new suspected memory leaks?/ {
 		flush_block()
 		check_and_reset()
 		next
@@ -213,7 +213,7 @@ fi
 
 # Count the dedup summary lines so the report distinguishes "dedup
 # actually fired" from "no same-backtrace leaks turned up to dedup".
-dedup_lines=$(echo "$log" | grep -c 'more object(s) with the same backtrace')
+dedup_lines=$(echo "$log" | grep -cE 'more objects? with the same backtrace')
 
 if [ "$dedup_lines" -gt 0 ]; then
 	pass "no dedup violations across $SCAN_COUNT scans; dedup fired ($dedup_lines summary line(s) observed)"
