@@ -5,8 +5,10 @@
 #include "event.h"
 #include <assert.h>
 #include <dirent.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <linux/bitmap.h>
 #include "asm/bug.h"
 
@@ -214,6 +216,54 @@ struct perf_cpu_map *perf_cpu_map__empty_new(int nr)
 	}
 
 	return cpus;
+}
+
+/**
+ * cpu_map__filter() - Filter a CPU map using a predicate callback.
+ * @cpus: Input CPU map to filter.
+ * @fn: Predicate callback invoked for each non-any CPU in @cpus; returns %true
+ *      to include the CPU in the resulting map.
+ * @data: Opaque context pointer passed through to @fn.
+ * @out: Output pointer receiving the newly allocated filtered CPU map, or %NULL
+ *       if no CPUs matched or @cpus is empty.
+ *
+ * Return: %0 on success, or %-ENOMEM on allocation failure.
+ */
+int cpu_map__filter(const struct perf_cpu_map *cpus,
+		    bool (*fn)(struct perf_cpu cpu, void *data),
+		    void *data, struct perf_cpu_map **out)
+{
+	struct perf_cpu *matched;
+	struct perf_cpu cpu;
+	unsigned int nr, idx, count = 0;
+
+	*out = NULL;
+	if (perf_cpu_map__is_empty(cpus))
+		return 0;
+
+	nr = perf_cpu_map__nr(cpus);
+	matched = malloc(nr * sizeof(*matched));
+	if (!matched)
+		return -ENOMEM;
+
+	perf_cpu_map__for_each_cpu_skip_any(cpu, idx, cpus) {
+		if (fn(cpu, data))
+			matched[count++] = cpu;
+	}
+
+	if (count > 0) {
+		struct perf_cpu_map *res = perf_cpu_map__empty_new(count);
+
+		if (!res) {
+			free(matched);
+			return -ENOMEM;
+		}
+		memcpy(RC_CHK_ACCESS(res)->map, matched, count * sizeof(*matched));
+		*out = res;
+	}
+
+	free(matched);
+	return 0;
 }
 
 struct cpu_aggr_map *cpu_aggr_map__empty_new(int nr)

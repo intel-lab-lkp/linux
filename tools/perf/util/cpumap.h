@@ -50,6 +50,9 @@ struct perf_record_cpu_map_data;
 bool perf_record_cpu_map_data__test_bit(int i, const struct perf_record_cpu_map_data *data);
 
 struct perf_cpu_map *perf_cpu_map__empty_new(int nr);
+int cpu_map__filter(const struct perf_cpu_map *cpus,
+		    bool (*fn)(struct perf_cpu cpu, void *data),
+		    void *data, struct perf_cpu_map **out);
 
 struct perf_cpu_map *cpu_map__new_data(const struct perf_record_cpu_map_data *data);
 size_t cpu_map__snprint(struct perf_cpu_map *map, char *buf, size_t size);
