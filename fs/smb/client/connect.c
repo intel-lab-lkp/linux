@@ -1285,8 +1285,7 @@ cifs_handle_standard(struct TCP_Server_Info *server, struct mid_q_entry *mid)
 		return -1;
 	}
 
-	if (server->ops->is_status_pending &&
-	    server->ops->is_status_pending(buf, server))
+	if (cifs_mid_handle_status_pending(server, mid, buf))
 		return -1;
 
 	if (!mid)
