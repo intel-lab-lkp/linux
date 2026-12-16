@@ -2922,13 +2922,16 @@ static bool gup_fast_folio_allowed(struct folio *folio, unsigned int flags)
 	 * determine whether the folio is file-backed, so a long-term writable
 	 * pin must fall back to the slow path.
 	 *
-	 * Otherwise, a NULL mapping proves this is not a secretmem folio
-	 * (secretmem folios always have a valid mapping to the secretmem
-	 * inode's address_space), so in that case, we can continue with the
-	 * fast path.
+	 * Otherwise, a folio that is still mapped cannot be a secretmem folio,
+	 * as truncation unmaps folios before clearing their mapping.
 	 */
-	if (!mapping)
-		return !reject_file_backed;
+	if (!mapping) {
+		if (reject_file_backed)
+			return false;
+		/* Pairs with the fully-ordered atomic in __folio_remove_rmap(). */
+		smp_rmb();
+		return folio_mapped(folio);
+	}
 
 	/* Anonymous folios pose no problem. */
 	mapping_flags = (unsigned long)mapping & FOLIO_MAPPING_FLAGS;
