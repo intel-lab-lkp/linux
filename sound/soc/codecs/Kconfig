@@ -2160,6 +2160,13 @@ config SND_SOC_SMA1307
 	  If you are using a system with an SMA1307 amplifier connected
 	  via I2C, enable this option.
 
+config SND_SOC_SENARY_SDCA_SDW_COMMON
+	tristate
+	depends on SND_SOC_SDCA
+	depends on SOUNDWIRE
+	default y if SND_SOC_SN624X_SDCA_SDW=y
+	default m if SND_SOC_SN624X_SDCA_SDW=m
+
 config SND_SOC_SN624X_SDCA_SDW
 	tristate "Senary SN624x SDCA Codec - SDW"
 	depends on SND_SOC_SDCA
@@ -2170,7 +2177,8 @@ config SND_SOC_SN624X_SDCA_SDW
 	  Enable support for Senary SN624x SDCA SoundWire codecs.
 	  These multi-function devices provide headset jack, speaker
 	  amplifier, and digital microphone endpoints on the SoundWire
-	  bus.
+	  bus. PDE/FU DAPM, SDCA IRQ flush, and ACPI init-table helpers
+	  are in the snd-soc-senary-sdca-sdw-common module.
 
 config SND_SOC_SPDIF
 	tristate "S/PDIF CODEC"
