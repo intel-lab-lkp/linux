@@ -151,29 +151,46 @@ static int xgpu_nv_poll_msg(struct amdgpu_device *adev, enum idh_event event)
 	return -ETIME;
 }
 
-static int xgpu_nv_mailbox_trans_msg(struct amdgpu_device *adev,
-	      enum idh_request req, u32 data1, u32 data2, u32 data3)
+static int xgpu_nv_mailbox_wait_ack_clear(struct amdgpu_device *adev)
 {
-	int r;
+	unsigned long end = jiffies + msecs_to_jiffies(NV_MAILBOX_POLL_ACK_TIMEDOUT);
 	uint8_t trn;
 
 	/* IMPORTANT:
 	 * clear TRN_MSG_VALID valid to clear host's RCV_MSG_ACK
 	 * and with host's RCV_MSG_ACK cleared hw automatically clear host's RCV_MSG_ACK
 	 * which lead to VF's TRN_MSG_ACK cleared, otherwise below xgpu_nv_poll_ack()
-	 * will return immediatly
+	 * will return immediately
 	 */
 	do {
+		if (pci_dev_is_disconnected(adev->pdev))
+			return -ENODEV;
+
 		if (xgpu_nv_rcvd_ras_intr(adev))
 			return -EBUSY;
 
 		xgpu_nv_mailbox_set_valid(adev, false);
 		trn = xgpu_nv_peek_ack(adev);
 		if (trn) {
+			if (time_after(jiffies, end)) {
+				dev_err(adev->dev,
+					"TRN_MSG_ACK did not clear in %d msec\n",
+					NV_MAILBOX_POLL_ACK_TIMEDOUT);
+				return -ETIME;
+			}
 			dev_err_ratelimited(adev->dev, "trn=%x ACK should not assert! wait again !\n", trn);
 			msleep(1);
 		}
 	} while (trn);
+
+	return 0;
+}
+
+static int xgpu_nv_mailbox_send_msg(struct amdgpu_device *adev,
+				    enum idh_request req, u32 data1,
+				    u32 data2, u32 data3)
+{
+	int r;
 
 	dev_dbg(adev->dev, "trans_msg req = 0x%x, data1 = 0x%x\n", req, data1);
 	WREG32_NO_KIQ(mmMAILBOX_MSGBUF_TRN_DW0, req);
@@ -192,6 +209,18 @@ static int xgpu_nv_mailbox_trans_msg(struct amdgpu_device *adev,
 	return r;
 }
 
+static int xgpu_nv_mailbox_trans_msg(struct amdgpu_device *adev,
+				     enum idh_request req, u32 data1,
+				     u32 data2, u32 data3)
+{
+	int r = xgpu_nv_mailbox_wait_ack_clear(adev);
+
+	if (r)
+		return r;
+
+	return xgpu_nv_mailbox_send_msg(adev, req, data1, data2, data3);
+}
+
 static int xgpu_nv_send_access_requests_with_param(struct amdgpu_device *adev,
 			enum idh_request req, u32 data1, u32 data2, u32 data3)
 {
@@ -207,7 +236,11 @@ send_request:
 		goto out;
 	}
 
-	r = xgpu_nv_mailbox_trans_msg(adev, req, data1, data2, data3);
+	r = xgpu_nv_mailbox_wait_ack_clear(adev);
+	if (r == -ENODEV || r == -ETIME)
+		goto out;
+	if (!r)
+		r = xgpu_nv_mailbox_send_msg(adev, req, data1, data2, data3);
 	if (r == -EBUSY) {
 		dev_warn(adev->dev, "Ras interrupt detected, dropping request 0x%x\n", req);
 		goto out;
