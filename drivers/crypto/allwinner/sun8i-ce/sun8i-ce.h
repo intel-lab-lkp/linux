@@ -57,6 +57,7 @@
 #define CE_ALG_SHA256           19
 #define CE_ALG_SHA384           20
 #define CE_ALG_SHA512           21
+#define CE_ALG_HMAC_SHA1        22
 #define CE_ALG_TRNG		48
 #define CE_ALG_TRNG_V2		0x1c
 
@@ -74,7 +75,8 @@
 #define CE_ID_HASH_SHA256	3
 #define CE_ID_HASH_SHA384	4
 #define CE_ID_HASH_SHA512	5
-#define CE_ID_HASH_MAX		6
+#define CE_ID_HASH_HMAC_SHA1	6
+#define CE_ID_HASH_MAX		7
 
 #define CE_ID_OP_ECB	0
 #define CE_ID_OP_CBC	1
@@ -287,10 +289,16 @@ struct sun8i_cipher_tfm_ctx {
 
 /*
  * struct sun8i_ce_hash_tfm_ctx - context for an ahash TFM
+ * @ipad:		inner padded key for HMAC
+ * @key:		block sized key for HMAC
+ * @keylen:		len of the key
  * @ce:			pointer to the private data of driver handling this TFM
  * @fallback_tfm:	pointer to the fallback TFM
  */
 struct sun8i_ce_hash_tfm_ctx {
+	u8 ipad[SHA256_BLOCK_SIZE];
+	u8 key[SHA256_BLOCK_SIZE];
+	unsigned int keylen;
 	struct sun8i_ce_dev *ce;
 	struct crypto_ahash *fallback_tfm;
 };
@@ -303,9 +311,13 @@ struct sun8i_ce_hash_tfm_ctx {
  * @result_len: result length in bytes
  * @pad_len: padding length in bytes
  * @total_length_len: total length buffer size in bytes (8 or 16)
+ * @ipad_len: inner padded key buffer size in bytes
+ * @key_len: block sized key buffer size in bytes
  * @addr_res: DMA address of the result buffer, returned by dma_map_single()
  * @addr_pad: DMA address of the padding buffer, returned by dma_map_single()
  * @addr_total_length: DMA address of the total length buffer, returned by dma_map_single()
+ * @addr_ipad: DMA address of the ipad buffer, returned by dma_map_single()
+ * @addr_key: DMA address of the key buffer, returned by dma_map_single()
  * @result: per-request result buffer
  * @pad: per-request padding buffer (up to 2 blocks)
  * @total_length: per-request message bit-length buffer for hardware padding
@@ -316,14 +328,20 @@ struct sun8i_ce_hash_reqctx {
 	size_t result_len;
 	size_t pad_len;
 	size_t total_length_len;
+	size_t ipad_len;
+	size_t key_len;
 	dma_addr_t addr_res;
 	dma_addr_t addr_pad;
 	dma_addr_t addr_total_length;
+	dma_addr_t addr_ipad;
+	dma_addr_t addr_key;
 	u8 result[CE_MAX_HASH_DIGEST_SIZE] __aligned(CRYPTO_DMA_ALIGN);
 	union {
 		u8 pad[2 * CE_MAX_HASH_BLOCK_SIZE];
 		__le64 total_length[2];
 	} __aligned(CRYPTO_DMA_ALIGN);
+	u8 ipad[SHA256_BLOCK_SIZE] __aligned(CRYPTO_DMA_ALIGN);
+	u8 key[SHA256_BLOCK_SIZE] __aligned(CRYPTO_DMA_ALIGN);
 	struct ahash_request fallback_req; // keep at the end
 };
 
@@ -362,6 +380,16 @@ struct sun8i_ce_alg_template {
 	char fbname[CRYPTO_MAX_ALG_NAME];
 };
 
+static inline bool sun8i_ce_hash_is_hmac(u32 ce_algo_id)
+{
+	switch (ce_algo_id) {
+	case CE_ID_HASH_HMAC_SHA1:
+		return true;
+	default:
+		return false;
+	}
+}
+
 int sun8i_ce_aes_setkey(struct crypto_skcipher *tfm, const u8 *key,
 			unsigned int keylen);
 int sun8i_ce_des3_setkey(struct crypto_skcipher *tfm, const u8 *key,
@@ -386,6 +414,8 @@ int sun8i_ce_hash_update(struct ahash_request *areq);
 int sun8i_ce_hash_finup(struct ahash_request *areq);
 int sun8i_ce_hash_digest(struct ahash_request *areq);
 int sun8i_ce_hash_run(struct crypto_engine *engine, void *breq);
+int sun8i_ce_hmac_setkey(struct crypto_ahash *tfm, const u8 *key,
+			unsigned int keylen);
 
 int sun8i_ce_hwrng_register(struct sun8i_ce_dev *ce);
 void sun8i_ce_hwrng_unregister(struct sun8i_ce_dev *ce);
