@@ -475,6 +475,23 @@ int iris_vdec_qbuf(struct iris_inst *inst, struct vb2_v4l2_buffer *vbuf)
 	return iris_queue_buffer(inst, buf);
 }
 
+int iris_vdec_setup_pending_capture(struct iris_inst *inst)
+{
+	int ret;
+
+	inst->capture_setup_pending = false;
+
+	ret = iris_vdec_streamon_output(inst);
+	if (ret)
+		return ret;
+
+	ret = iris_queue_internal_deferred_buffers(inst, BUF_DPB);
+	if (ret)
+		return ret;
+
+	return iris_queue_deferred_buffers(inst, BUF_OUTPUT);
+}
+
 int iris_vdec_start_cmd(struct iris_inst *inst)
 {
 	const struct iris_hfi_session_ops *hfi_ops = inst->hfi_session_ops;
@@ -485,19 +502,8 @@ int iris_vdec_start_cmd(struct iris_inst *inst)
 	dst_vq = v4l2_m2m_get_dst_vq(inst->m2m_ctx);
 
 	if (inst->capture_setup_pending &&
-	    inst->sub_state & IRIS_INST_SUB_FIRST_IPSC) {
-		inst->capture_setup_pending = false;
-
-		ret = iris_vdec_streamon_output(inst);
-		if (ret)
-			return ret;
-
-		ret = iris_queue_internal_deferred_buffers(inst, BUF_DPB);
-		if (ret)
-			return ret;
-
-		return iris_queue_deferred_buffers(inst, BUF_OUTPUT);
-	}
+	    inst->sub_state & IRIS_INST_SUB_FIRST_IPSC)
+		return iris_vdec_setup_pending_capture(inst);
 
 	if (inst->sub_state & IRIS_INST_SUB_DRC &&
 	    inst->sub_state & IRIS_INST_SUB_DRC_LAST) {
