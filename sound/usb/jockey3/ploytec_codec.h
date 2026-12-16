@@ -24,6 +24,9 @@
 #define PLOYTEC_CAPTURE_FRAME_SIZE	64
 #define PLOYTEC_CAPTURE_PCM_FRAME_SIZE	18	// 6 channels * 3 bytes
 
+/* The implementation this build selected, for the log and the KUnit tests */
+extern const char * const ploytec_codec_name;
+
 /* batching of the sample processing */
 void ploytec_encode_batch(u8 *dest, const u8 *src, const int n_frames);
 void ploytec_decode_batch(u8 *dest, const u8 *src, const int n_frames);

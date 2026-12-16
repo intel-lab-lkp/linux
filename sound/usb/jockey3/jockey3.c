@@ -5,6 +5,8 @@
  *   Copyright (c) 2026 by Frank van de Pol <fvdpol@gmail.com>
  */
 
+#define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
+
 #include <linux/types.h>
 #include <linux/atomic.h>
 #include <linux/module.h>
@@ -1390,6 +1392,8 @@ static int jockey3_initialize(struct jockey3_chip *chip, int model)
 			 jockey3_model_name(model),
 			 (fw_version >> 16) & 0xFF, (fw_version >> 8) & 0xFF,
 			 (fw_version >> 4) & 0x0F, fw_version & 0x0F);
+
+	dev_dbg(&chip->intf0->dev, "Using the %s codec\n", ploytec_codec_name);
 
 	rate = 44100;	// default sample rate at power-on
 	ret = jockey3_set_rate(chip, rate, true);
