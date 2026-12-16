@@ -79,11 +79,11 @@ noinstr u64 __tdx_hypercall(struct tdx_module_args *args)
 	args->rcx = TDVMCALL_EXPOSE_REGS_MASK;
 
 	/*
-	 * Failure of __tdcall_saved_ret() indicates a failure of the TDVMCALL
-	 * mechanism itself and that something has gone horribly wrong with
-	 * the TDX module.  __tdx_hypercall_failed() never returns.
+	 * Failure of __tdcall() indicates a failure of the TDVMCALL mechanism
+	 * itself and that something has gone horribly wrong with the TDX
+	 * module.  __tdx_hypercall_failed() never returns.
 	 */
-	if (__tdcall_saved_ret(TDG_VP_VMCALL, args))
+	if (__tdcall(TDG_VP_VMCALL, args))
 		__tdx_hypercall_failed();
 
 	/* TDVMCALL leaf return code is in R10 */

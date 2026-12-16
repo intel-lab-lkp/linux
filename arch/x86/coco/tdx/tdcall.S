@@ -11,7 +11,7 @@
 
 /*
  * __tdcall()  - Used by TDX guests to request services from the TDX
- * module (does not include VMM services) using TDCALL instruction, with
+ * module (including VMM services) using TDCALL instruction, with
  * saving output registers to the 'struct tdx_module_args' used as input.
  *
  * __tdcall() function ABI:

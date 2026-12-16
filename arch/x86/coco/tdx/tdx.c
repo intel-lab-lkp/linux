@@ -74,7 +74,7 @@ EXPORT_SYMBOL_GPL(tdx_kvm_hypercall);
  */
 static inline void tdcall(u64 fn, struct tdx_module_args *args)
 {
-	if (__tdcall_ret(fn, args))
+	if (__tdcall(fn, args))
 		panic("TDCALL %lld failed (Buggy TDX module!)\n", fn);
 }
 
@@ -86,7 +86,7 @@ static inline u64 tdg_vm_rd(u64 field, u64 *value)
 	};
 	u64 ret;
 
-	ret = __tdcall_ret(TDG_VM_RD, &args);
+	ret = __tdcall(TDG_VM_RD, &args);
 	*value = args.r8;
 
 	return ret;
