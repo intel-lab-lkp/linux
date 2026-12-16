@@ -41,6 +41,65 @@
 #define DC_LOGGER CTX->logger
 #define GPINT_RETRY_NUM 20
 
+/*
+ * With disable_timeout set, a DMUB wait that times out is retried instead of
+ * failed: DMCUB can take longer than one wait to respond, and carrying on
+ * while it is still busy can race with IPS. The retries are bounded so that a
+ * DMCUB that has stopped responding reaches the error handling below each
+ * wait instead of spinning forever.
+ *
+ * Command submission runs with dmub_lock held and interrupts disabled, so the
+ * budget covers a whole submission rather than each wait, and every attempt
+ * is clamped to what is left of it. Once a budget has run out, waits fall back
+ * to a single attempt each, as on ASICs without disable_timeout, until DMCUB
+ * responds again. This keeps CPUs queued on dmub_lock behind a dead DMCUB from
+ * each spending a full budget with interrupts disabled.
+ */
+#define DC_DMUB_RETRY_BUDGET_NS (2000ULL * 1000 * 1000)
+
+static unsigned long long dc_dmub_srv_retry_deadline(const struct dc_dmub_srv *dc_dmub_srv)
+{
+	return dm_get_timestamp(dc_dmub_srv->ctx) + DC_DMUB_RETRY_BUDGET_NS;
+}
+
+static unsigned int dc_dmub_srv_wait_us(const struct dc_dmub_srv *dc_dmub_srv,
+					unsigned int timeout_us,
+					unsigned long long deadline_ns)
+{
+	unsigned long long now_ns;
+	u64 left_us;
+
+	if (!dc_dmub_srv->disable_timeout || dc_dmub_srv->wait_budget_exhausted)
+		return timeout_us;
+
+	now_ns = dm_get_timestamp(dc_dmub_srv->ctx);
+	if (now_ns >= deadline_ns)
+		return 1;
+
+	left_us = div_u64(deadline_ns - now_ns, 1000) + 1;
+
+	return min_t(u64, timeout_us, left_us);
+}
+
+static bool dc_dmub_srv_should_retry(struct dc_dmub_srv *dc_dmub_srv,
+				     enum dmub_status status,
+				     unsigned long long deadline_ns)
+{
+	if (status == DMUB_STATUS_OK) {
+		dc_dmub_srv->wait_budget_exhausted = false;
+		return false;
+	}
+
+	if (!dc_dmub_srv->disable_timeout || dc_dmub_srv->wait_budget_exhausted)
+		return false;
+
+	if (dm_get_timestamp(dc_dmub_srv->ctx) < deadline_ns)
+		return true;
+
+	dc_dmub_srv->wait_budget_exhausted = true;
+	return false;
+}
+
 static void dc_dmub_srv_construct(struct dc_dmub_srv *dc_srv, struct dc *dc,
 				  struct dmub_srv *dmub)
 {
@@ -85,6 +144,8 @@ bool dc_dmub_srv_wait_for_pending(struct dc_dmub_srv *dc_dmub_srv)
 	struct dmub_srv *dmub;
 	struct dc_context *dc_ctx;
 	enum dmub_status status;
+	unsigned long long deadline_ns;
+	unsigned int wait_us;
 
 	if (!dc_dmub_srv || !dc_dmub_srv->dmub)
 		return false;
@@ -92,9 +153,12 @@ bool dc_dmub_srv_wait_for_pending(struct dc_dmub_srv *dc_dmub_srv)
 	dc_ctx = dc_dmub_srv->ctx;
 	dmub = dc_dmub_srv->dmub;
 
+	deadline_ns = dc_dmub_srv_retry_deadline(dc_dmub_srv);
 	do {
-		status = dmub_srv_wait_for_pending(dmub, DMUB_CMD_DEFAULT_MAX_WAIT_US);
-	} while (dc_dmub_srv->disable_timeout && status != DMUB_STATUS_OK);
+		wait_us = dc_dmub_srv_wait_us(dc_dmub_srv, DMUB_CMD_DEFAULT_MAX_WAIT_US,
+					      deadline_ns);
+		status = dmub_srv_wait_for_pending(dmub, wait_us);
+	} while (dc_dmub_srv_should_retry(dc_dmub_srv, status, deadline_ns));
 
 	if (status != DMUB_STATUS_OK) {
 		DC_ERROR("Error waiting for DMUB idle: status=%d\n", status);
@@ -147,11 +211,13 @@ void dc_dmub_srv_send_inbox0_cmd(struct dc_dmub_srv *dc_dmub_srv,
 static bool dc_dmub_srv_reg_cmd_list_queue_execute(struct dc_dmub_srv *dc_dmub_srv,
 		unsigned int count,
 		const union dmub_rb_cmd *cmd_list,
-		unsigned int timeout_us)
+		unsigned int timeout_us,
+		unsigned long long deadline_ns)
 {
 	struct dc_context *dc_ctx;
 	struct dmub_srv *dmub;
 	enum dmub_status status = DMUB_STATUS_OK;
+	unsigned int wait_us;
 	unsigned int i;
 
 	if (!dc_dmub_srv || !dc_dmub_srv->dmub)
@@ -163,8 +229,9 @@ static bool dc_dmub_srv_reg_cmd_list_queue_execute(struct dc_dmub_srv *dc_dmub_s
 	for (i = 0 ; i < count; i++) {
 		/* confirm no messages pending */
 		do {
-			status = dmub_srv_wait_for_idle(dmub, timeout_us);
-		} while (dc_dmub_srv->disable_timeout && status != DMUB_STATUS_OK);
+			wait_us = dc_dmub_srv_wait_us(dc_dmub_srv, timeout_us, deadline_ns);
+			status = dmub_srv_wait_for_idle(dmub, wait_us);
+		} while (dc_dmub_srv_should_retry(dc_dmub_srv, status, deadline_ns));
 
 		/* queue command */
 		if (status == DMUB_STATUS_OK)
@@ -190,11 +257,13 @@ static bool dc_dmub_srv_reg_cmd_list_queue_execute(struct dc_dmub_srv *dc_dmub_s
 static bool dc_dmub_srv_fb_cmd_list_queue_execute(struct dc_dmub_srv *dc_dmub_srv,
 		unsigned int count,
 		const union dmub_rb_cmd *cmd_list,
-		unsigned int timeout_us)
+		unsigned int timeout_us,
+		unsigned long long deadline_ns)
 {
 	struct dc_context *dc_ctx;
 	struct dmub_srv *dmub;
 	enum dmub_status status;
+	unsigned int wait_us;
 	unsigned int i;
 
 	if (!dc_dmub_srv || !dc_dmub_srv->dmub)
@@ -219,8 +288,9 @@ static bool dc_dmub_srv_fb_cmd_list_queue_execute(struct dc_dmub_srv *dc_dmub_sr
 				return false;
 
 			do {
-					status = dmub_srv_wait_for_inbox_free(dmub, timeout_us, count - i);
-			} while (dc_dmub_srv->disable_timeout && status != DMUB_STATUS_OK);
+				wait_us = dc_dmub_srv_wait_us(dc_dmub_srv, timeout_us, deadline_ns);
+				status = dmub_srv_wait_for_inbox_free(dmub, wait_us, count - i);
+			} while (dc_dmub_srv_should_retry(dc_dmub_srv, status, deadline_ns));
 
 			/* Requeue the command. */
 			status = dmub_srv_fb_cmd_queue(dmub, &cmd_list[i]);
@@ -247,18 +317,21 @@ static bool dc_dmub_srv_fb_cmd_list_queue_execute(struct dc_dmub_srv *dc_dmub_sr
 	return true;
 }
 
-bool dc_dmub_srv_cmd_list_queue_execute_timeout(struct dc_dmub_srv *dc_dmub_srv,
+static bool dc_dmub_srv_cmd_list_queue_execute_deadline(struct dc_dmub_srv *dc_dmub_srv,
 		unsigned int count,
 		const union dmub_rb_cmd *cmd_list,
-		unsigned int timeout_us)
+		unsigned int timeout_us,
+		unsigned long long deadline_ns)
 {
 	bool res = false;
 
 	if (dc_dmub_srv && dc_dmub_srv->dmub) {
 		if (dc_dmub_srv->dmub->inbox_type == DMUB_CMD_INTERFACE_REG) {
-			res = dc_dmub_srv_reg_cmd_list_queue_execute(dc_dmub_srv, count, cmd_list, timeout_us);
+			res = dc_dmub_srv_reg_cmd_list_queue_execute(dc_dmub_srv, count, cmd_list,
+								     timeout_us, deadline_ns);
 		} else {
-			res = dc_dmub_srv_fb_cmd_list_queue_execute(dc_dmub_srv, count, cmd_list, timeout_us);
+			res = dc_dmub_srv_fb_cmd_list_queue_execute(dc_dmub_srv, count, cmd_list,
+								    timeout_us, deadline_ns);
 		}
 
 		if (res)
@@ -266,6 +339,19 @@ bool dc_dmub_srv_cmd_list_queue_execute_timeout(struct dc_dmub_srv *dc_dmub_srv,
 	}
 
 	return res;
+}
+
+bool dc_dmub_srv_cmd_list_queue_execute_timeout(struct dc_dmub_srv *dc_dmub_srv,
+		unsigned int count,
+		const union dmub_rb_cmd *cmd_list,
+		unsigned int timeout_us)
+{
+	if (!dc_dmub_srv || !dc_dmub_srv->dmub)
+		return false;
+
+	return dc_dmub_srv_cmd_list_queue_execute_deadline(dc_dmub_srv, count, cmd_list,
+							   timeout_us,
+							   dc_dmub_srv_retry_deadline(dc_dmub_srv));
 }
 
 bool dc_dmub_srv_cmd_list_queue_execute(struct dc_dmub_srv *dc_dmub_srv,
@@ -318,13 +404,15 @@ static void dc_dmub_srv_log_timeouts(struct dc_dmub_srv *dc_dmub_srv,
 	dc_dmub_srv_log_timeout(dc_dmub_srv, &dmub->debug.latest_timeout_info, cmd);
 }
 
-bool dc_dmub_srv_wait_for_idle(struct dc_dmub_srv *dc_dmub_srv,
+static bool dc_dmub_srv_wait_for_idle_deadline(struct dc_dmub_srv *dc_dmub_srv,
 		enum dm_dmub_wait_type wait_type,
 		union dmub_rb_cmd *cmd_list,
-		unsigned int timeout_us)
+		unsigned int timeout_us,
+		unsigned long long deadline_ns)
 {
 	struct dmub_srv *dmub;
 	enum dmub_status status;
+	unsigned int wait_us;
 
 	if (!dc_dmub_srv || !dc_dmub_srv->dmub)
 		return false;
@@ -334,8 +422,9 @@ bool dc_dmub_srv_wait_for_idle(struct dc_dmub_srv *dc_dmub_srv,
 	// Wait for DMUB to process command
 	if (wait_type != DM_DMUB_WAIT_TYPE_NO_WAIT) {
 		do {
-			status = dmub_srv_wait_for_idle(dmub, timeout_us);
-		} while (dc_dmub_srv->disable_timeout && status != DMUB_STATUS_OK);
+			wait_us = dc_dmub_srv_wait_us(dc_dmub_srv, timeout_us, deadline_ns);
+			status = dmub_srv_wait_for_idle(dmub, wait_us);
+		} while (dc_dmub_srv_should_retry(dc_dmub_srv, status, deadline_ns));
 
 		if (status != DMUB_STATUS_OK) {
 			DC_LOG_DEBUG("No reply for DMUB command: status=%d\n", status);
@@ -354,6 +443,18 @@ bool dc_dmub_srv_wait_for_idle(struct dc_dmub_srv *dc_dmub_srv,
 	return true;
 }
 
+bool dc_dmub_srv_wait_for_idle(struct dc_dmub_srv *dc_dmub_srv,
+		enum dm_dmub_wait_type wait_type,
+		union dmub_rb_cmd *cmd_list,
+		unsigned int timeout_us)
+{
+	if (!dc_dmub_srv || !dc_dmub_srv->dmub)
+		return false;
+
+	return dc_dmub_srv_wait_for_idle_deadline(dc_dmub_srv, wait_type, cmd_list, timeout_us,
+						  dc_dmub_srv_retry_deadline(dc_dmub_srv));
+}
+
 bool dc_dmub_srv_cmd_run(struct dc_dmub_srv *dc_dmub_srv, union dmub_rb_cmd *cmd, enum dm_dmub_wait_type wait_type)
 {
 	return dc_dmub_srv_cmd_run_list(dc_dmub_srv, 1, cmd, wait_type);
@@ -361,10 +462,20 @@ bool dc_dmub_srv_cmd_run(struct dc_dmub_srv *dc_dmub_srv, union dmub_rb_cmd *cmd
 
 bool dc_dmub_srv_cmd_run_list(struct dc_dmub_srv *dc_dmub_srv, unsigned int count, union dmub_rb_cmd *cmd_list, enum dm_dmub_wait_type wait_type)
 {
-	if (!dc_dmub_srv_cmd_list_queue_execute(dc_dmub_srv, count, cmd_list))
+	unsigned long long deadline_ns;
+
+	if (!dc_dmub_srv || !dc_dmub_srv->dmub)
 		return false;
 
-	return dc_dmub_srv_wait_for_idle(dc_dmub_srv, wait_type, cmd_list, DMUB_CMD_DEFAULT_MAX_WAIT_US);
+	/* Queueing and completion share one budget: callers hold dmub_lock across both. */
+	deadline_ns = dc_dmub_srv_retry_deadline(dc_dmub_srv);
+
+	if (!dc_dmub_srv_cmd_list_queue_execute_deadline(dc_dmub_srv, count, cmd_list,
+							 DMUB_CMD_DEFAULT_MAX_WAIT_US, deadline_ns))
+		return false;
+
+	return dc_dmub_srv_wait_for_idle_deadline(dc_dmub_srv, wait_type, cmd_list,
+						  DMUB_CMD_DEFAULT_MAX_WAIT_US, deadline_ns);
 }
 
 bool dc_dmub_srv_optimized_init_done(struct dc_dmub_srv *dc_dmub_srv)
@@ -1351,6 +1462,8 @@ bool dc_dmub_srv_is_hw_pwr_up(struct dc_dmub_srv *dc_dmub_srv, bool wait)
 {
 	struct dc_context *dc_ctx;
 	enum dmub_status status;
+	unsigned long long deadline_ns;
+	unsigned int wait_us;
 
 	if (!dc_dmub_srv || !dc_dmub_srv->dmub)
 		return true;
@@ -1358,16 +1471,15 @@ bool dc_dmub_srv_is_hw_pwr_up(struct dc_dmub_srv *dc_dmub_srv, bool wait)
 	dc_ctx = dc_dmub_srv->ctx;
 
 	if (wait) {
-		if (dc_dmub_srv->disable_timeout) {
-			do {
-				status = dmub_srv_wait_for_hw_pwr_up(dc_dmub_srv->dmub, 500000);
-			} while (status != DMUB_STATUS_OK);
-		} else {
-			status = dmub_srv_wait_for_hw_pwr_up(dc_dmub_srv->dmub, 500000);
-			if (status != DMUB_STATUS_OK) {
-				DC_ERROR("Error querying DMUB hw power up status: error=%d\n", status);
-				return false;
-			}
+		deadline_ns = dc_dmub_srv_retry_deadline(dc_dmub_srv);
+		do {
+			wait_us = dc_dmub_srv_wait_us(dc_dmub_srv, 500000, deadline_ns);
+			status = dmub_srv_wait_for_hw_pwr_up(dc_dmub_srv->dmub, wait_us);
+		} while (dc_dmub_srv_should_retry(dc_dmub_srv, status, deadline_ns));
+
+		if (status != DMUB_STATUS_OK) {
+			DC_ERROR("Error querying DMUB hw power up status: error=%d\n", status);
+			return false;
 		}
 	} else
 		return dmub_srv_is_hw_pwr_up(dc_dmub_srv->dmub);

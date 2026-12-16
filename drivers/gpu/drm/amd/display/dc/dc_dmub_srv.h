@@ -54,6 +54,7 @@ struct dc_dmub_srv {
 	bool needs_idle_wake;
 	bool cursor_offload_enabled;
 	bool disable_timeout;
+	bool wait_budget_exhausted;
 	bool enable_dmu_recovery;
 };
 
