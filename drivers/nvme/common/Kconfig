@@ -9,6 +9,12 @@ config NVME_KEYTYPE_PSK
        tristate
        select KEYS
 
+config NVME_KEYTYPE_DHCHAP
+       tristate
+       select KEYS
+       select CRC32
+       select NVME_KEYRING
+
 config NVME_AUTH
 	tristate
 	select CRYPTO
