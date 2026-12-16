@@ -6403,7 +6403,21 @@ static int amdgpu_device_sched_resume(struct list_head *device_list,
 			      bool   job_signaled)
 {
 	struct amdgpu_device *tmp_adev = NULL;
+	bool reset_failed = false;
 	int i, r = 0;
+
+	list_for_each_entry(tmp_adev, device_list, reset_list)
+		if (tmp_adev->asic_reset_res)
+			reset_failed = true;
+
+	/*
+	 * Clear reset_res before the schedulers restart. amdgpu_job_run() fails
+	 * new jobs while reset_res is set, so a successful recovery must clear
+	 * the error of an earlier failed one first.
+	 */
+	if (!reset_failed)
+		list_for_each_entry(tmp_adev, device_list, reset_list)
+			atomic_set(&tmp_adev->reset_domain->reset_res, 0);
 
 	/* Post ASIC reset for all devs .*/
 	list_for_each_entry(tmp_adev, device_list, reset_list) {
@@ -6480,6 +6494,47 @@ static void amdgpu_device_display_reset_failed(struct list_head *device_list)
 			amdgpu_dm_reset_failed(tmp_adev);
 	}
 #endif
+}
+
+/*
+ * A failed recovery returns after drm_sched_stop() and before the matching
+ * drm_sched_start(). The jobs detached by drm_sched_stop() keep unsignaled
+ * finished fences, and processes waiting on them do not return. Restart each
+ * scheduler that is still stopped with -ENODEV. drm_sched_start() then signals
+ * those jobs with that error and frees them.
+ *
+ * drm_sched_is_stopped() reports schedulers with submission paused. On this
+ * path those are the schedulers stopped by amdgpu_device_halt_activities().
+ * amdgpu_ring_sched_ready() is not used: the ring test in the reset path sets
+ * sched.ready, so the flag does not match the stop state. A scheduler that
+ * drm_sched_start() has already restarted reads as not stopped and is not
+ * started again. Called only from the failure path of
+ * amdgpu_device_gpu_recover().
+ */
+static void amdgpu_device_sched_reset_failed(struct list_head *device_list)
+{
+	struct amdgpu_device *tmp_adev = NULL;
+	int i;
+
+	/*
+	 * Mark the reset domain as failed before any scheduler is restarted:
+	 * amdgpu_job_run() then fails the jobs submitted from now on with
+	 * -ENODEV instead of running them on the failed device. The final
+	 * atomic_set() in amdgpu_device_gpu_recover() stores the real error.
+	 */
+	list_for_each_entry(tmp_adev, device_list, reset_list)
+		atomic_set(&tmp_adev->reset_domain->reset_res, -ENODEV);
+
+	list_for_each_entry(tmp_adev, device_list, reset_list) {
+		for (i = 0; i < AMDGPU_MAX_RINGS; ++i) {
+			struct amdgpu_ring *ring = tmp_adev->rings[i];
+
+			if (!ring || !drm_sched_is_stopped(&ring->sched))
+				continue;
+
+			drm_sched_start(&ring->sched, -ENODEV);
+		}
+	}
 }
 
 static void amdgpu_device_gpu_resume(struct amdgpu_device *adev,
@@ -6620,6 +6675,7 @@ reset_unlock:
 	if (r) {
 		amdgpu_device_clear_asic_reset_res(&device_list);
 		amdgpu_device_display_reset_failed(&device_list);
+		amdgpu_device_sched_reset_failed(&device_list);
 	}
 	amdgpu_device_recovery_put_reset_lock(adev, &device_list);
 	amdgpu_ras_post_reset(adev, &device_list);

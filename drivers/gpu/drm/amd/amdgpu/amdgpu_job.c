@@ -442,6 +442,14 @@ static struct dma_fence *amdgpu_job_run(struct drm_sched_job *sched_job)
 	    (job->job_run_counter && job->gang_submit))
 		dma_fence_set_error(finished, -ECANCELED);
 
+	/*
+	 * The last GPU recovery of this reset domain failed: do not run the
+	 * job on the failed device. The error makes the skip below complete
+	 * the job at once.
+	 */
+	if (atomic_read(&adev->reset_domain->reset_res))
+		dma_fence_set_error(finished, -ENODEV);
+
 	if (finished->error < 0) {
 		dev_dbg(adev->dev, "Skip scheduling IBs in ring(%s)",
 			ring->name);
