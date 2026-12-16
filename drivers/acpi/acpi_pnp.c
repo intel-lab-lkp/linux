@@ -339,9 +339,32 @@ static bool acpi_pnp_match(const char *idstr, const struct acpi_device_id **matc
 	return false;
 }
 
+static bool acpi_pnp_tpm_is_crb(struct acpi_device *adev)
+{
+	struct acpi_table_tpm2 *tbl;
+	acpi_status status;
+	bool is_crb;
+
+	if (strcmp(acpi_device_hid(adev), "MSFT0101"))
+		return false;
+
+	status = acpi_get_table(ACPI_SIG_TPM2, 0,
+				(struct acpi_table_header **)&tbl);
+	if (ACPI_FAILURE(status) || tbl->header.length < sizeof(*tbl))
+		return false;
+
+	is_crb = tbl->start_method != ACPI_TPM2_MEMORY_MAPPED;
+	acpi_put_table((struct acpi_table_header *)tbl);
+
+	return is_crb;
+}
+
 static int acpi_pnp_attach(struct acpi_device *adev,
 			   const struct acpi_device_id *id)
 {
+	if (acpi_pnp_tpm_is_crb(adev))
+		return 0;
+
 	return true;
 }
 
