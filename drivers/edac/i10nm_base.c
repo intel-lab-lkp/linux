@@ -609,8 +609,40 @@ static int i10nm_get_common_munits(void)
 	return 0;
 }
 
+/* Read the DIMM type from PCU_BIOS_SPARE2_CFG once per socket. */
+static enum mem_type i10nm_get_ddr5_type(struct skx_dev *d)
+{
+	const struct pci_bdf *bdf = &res_cfg->pcu_spare2_bdf;
+	struct pci_dev *pcu;
+	u32 reg;
+	int rc;
+
+	if (!res_cfg->pcu_spare2_offset)
+		return MEM_DDR5;
+
+	pcu = pci_get_domain_bus_and_slot(d->seg, d->bus[bdf->bus],
+					  PCI_DEVFN(bdf->dev, bdf->fun));
+	if (!pcu)
+		return MEM_DDR5;
+
+	rc = pci_read_config_dword(pcu, res_cfg->pcu_spare2_offset, &reg);
+	pci_dev_put(pcu);
+	if (rc)
+		return MEM_DDR5;
+
+	switch (GET_BITFIELD(reg, 12, 13)) {
+	case 1:
+		return MEM_RDDR5;
+	case 2:
+		return MEM_LRDDR5;
+	default:
+		return MEM_DDR5;
+	}
+}
+
 static int i10nm_get_ddr_munits(void)
 {
+	enum mem_type ddr5_type;
 	struct pci_dev *mdev;
 	void __iomem *mbase;
 	unsigned long size;
@@ -629,6 +661,7 @@ static int i10nm_get_ddr_munits(void)
 		edac_dbg(2, "socket%d mmio base 0x%llx (reg 0x%x)\n",
 			 j++, base, reg);
 
+		ddr5_type = i10nm_get_ddr5_type(d);
 		for (lmc = 0, i = 0; i < res_cfg->ddr_imc_num; i++) {
 			mdev = get_ddr_munit(d, i, &off, &size);
 
@@ -659,6 +692,7 @@ static int i10nm_get_ddr_munits(void)
 				continue;
 			} else {
 				d->imc[lmc].mdev = mdev;
+				d->imc[lmc].ddr5_type = ddr5_type;
 				if (res_cfg->type == SPR)
 					skx_set_mc_mapping(d, i, lmc);
 				lmc++;
@@ -814,11 +848,13 @@ static struct res_config spr_cfg = {
 	.support_ddr5		= true,
 	.sad_all_bdf		= {1, 10, 0},
 	.pcu_cr3_bdf		= {1, 30, 3},
+	.pcu_spare2_bdf		= {1, 30, 5},
 	.util_all_bdf		= {1, 29, 1},
 	.uracu_bdf		= {0, 0, 1},
 	.ddr_mdev_bdf		= {0, 12, 0},
 	.hbm_mdev_bdf		= {0, 12, 1},
 	.sad_all_offset		= 0x300,
+	.pcu_spare2_offset	= 0xdc,
 	.reg_rrl_ddr[0]		= &spr_reg_rrl_ddr,
 	.reg_rrl_hbm[0]		= &spr_reg_rrl_hbm_pch0,
 	.reg_rrl_hbm[1]		= &spr_reg_rrl_hbm_pch1,
@@ -835,10 +871,12 @@ static struct res_config gnr_cfg = {
 	.support_ddr5		= true,
 	.sad_all_bdf		= {0, 13, 0},
 	.pcu_cr3_bdf		= {0, 5, 0},
+	.pcu_spare2_bdf		= {0, 5, 0},
 	.util_all_bdf		= {0, 13, 1},
 	.uracu_bdf		= {0, 0, 1},
 	.ddr_mdev_bdf		= {0, 5, 1},
 	.sad_all_offset		= 0x300,
+	.pcu_spare2_offset	= 0x3e4,
 	.reg_rrl_ddr[0]		= &gnr_reg_rrl_ddr,
 };
 

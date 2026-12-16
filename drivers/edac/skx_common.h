@@ -159,6 +159,7 @@ struct skx_dev {
 		int chan_mmio_sz;
 		int num_channels; /* channels per memory controller */
 		int num_dimms; /* dimms per channel */
+		enum mem_type ddr5_type;
 		bool hbm_mc;
 		u8 mc;	/* system wide mc# */
 		u8 lmc;	/* socket relative mc# */
@@ -297,11 +298,13 @@ struct res_config {
 			int busno_cfg_offset;
 			struct pci_bdf sad_all_bdf;
 			struct pci_bdf pcu_cr3_bdf;
+			struct pci_bdf pcu_spare2_bdf;
 			struct pci_bdf util_all_bdf;
 			struct pci_bdf uracu_bdf;
 			struct pci_bdf ddr_mdev_bdf;
 			struct pci_bdf hbm_mdev_bdf;
 			int sad_all_offset;
+			int pcu_spare2_offset;
 		};
 		/* imh_edac */
 		struct {
