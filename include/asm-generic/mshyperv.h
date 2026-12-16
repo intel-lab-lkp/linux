@@ -121,11 +121,23 @@ static inline bool hv_result_success(u64 status)
 	return hv_result(status) == HV_STATUS_SUCCESS;
 }
 
+static inline bool hv_result_timeout(u64 status)
+{
+	return hv_result(status) == HV_STATUS_TIMEOUT;
+}
+
 static inline unsigned int hv_repcomp(u64 status)
 {
 	/* Bits [43:32] of status have 'Reps completed' data. */
 	return (status & HV_HYPERCALL_REP_COMP_MASK) >>
 			 HV_HYPERCALL_REP_COMP_OFFSET;
+}
+
+static inline unsigned int hv_repcount(u64 control)
+{
+	/* Bits [43:32] of input control have 'Reps count' data. */
+	return (control & HV_HYPERCALL_REP_COUNT_MASK) >>
+					HV_HYPERCALL_REP_COUNT_OFFSET;
 }
 
 /*
