@@ -4671,6 +4671,7 @@ int amdgpu_device_suspend(struct drm_device *dev, bool notify_clients)
 	amdgpu_vm_flush_entities(adev);
 
 	adev->in_suspend = true;
+	amdgpu_coredump_suspend(adev);
 
 	if (amdgpu_sriov_vf(adev)) {
 		if (!adev->in_runpm)

@@ -23,6 +23,7 @@
  */
 
 #include <linux/devcoredump.h>
+#include <linux/pm_runtime.h>
 #include <linux/utsname.h>
 #include <drm/drm_drv.h>
 #include <drm/drm_exec.h>
@@ -39,6 +40,9 @@ void amdgpu_coredump_init(struct amdgpu_device *adev)
 {
 }
 void amdgpu_coredump_fini(struct amdgpu_device *adev)
+{
+}
+void amdgpu_coredump_suspend(struct amdgpu_device *adev)
 {
 }
 #else
@@ -338,12 +342,40 @@ amdgpu_devcoredump_print_ibs(struct drm_printer *p,
 			struct amdgpu_device *bo_adev =
 				amdgpu_ttm_adev(abo->tbo.bdev);
 			struct amdgpu_res_cursor cursor;
-			int idx;
+			bool aborted = false;
+			int idx, pm;
 
 			/* The aperture path doesn't check for unplug itself. */
 			if (!drm_dev_enter(adev_to_drm(bo_adev), &idx))
 				break;
 
+			/*
+			 * A failed resume sets no_hw_access without
+			 * unplugging the device.
+			 */
+			if (bo_adev->no_hw_access) {
+				drm_dev_exit(idx);
+				break;
+			}
+
+			/*
+			 * Without CONFIG_PM this always returns -EINVAL. With
+			 * it, -EINVAL means system suspend has disabled runtime
+			 * PM.
+			 */
+			pm = pm_runtime_get_if_active(bo_adev->dev);
+			if (!pm || (pm < 0 && IS_ENABLED(CONFIG_PM))) {
+				drm_dev_exit(idx);
+				break;
+			}
+
+			/*
+			 * The PM reference doesn't cover system suspend, which
+			 * disables runtime PM only after the IPs are suspended.
+			 * amdgpu_coredump_suspend() waits for the reads
+			 * instead.
+			 */
+			mutex_lock(&bo_adev->coredump_vram_lock);
 			off = 0;
 			amdgpu_res_first(abo->tbo.resource, offset, size,
 					 &cursor);
@@ -355,15 +387,23 @@ amdgpu_devcoredump_print_ibs(struct drm_printer *p,
 				 */
 				u64 len = min_t(u64, cursor.size, SZ_4K);
 
+				if (READ_ONCE(bo_adev->in_suspend)) {
+					aborted = true;
+					break;
+				}
+
 				amdgpu_devcoredump_read_vram(bo_adev, cursor.start,
 							     &ib_content[off], len);
 				off += len / 4;
 				amdgpu_res_next(&cursor, len);
 				cond_resched();
 			}
+			mutex_unlock(&bo_adev->coredump_vram_lock);
 
+			if (pm > 0)
+				pm_runtime_put_autosuspend(bo_adev->dev);
 			drm_dev_exit(idx);
-			emit_content = true;
+			emit_content = !aborted;
 			break;
 		}
 		case TTM_PL_SYSTEM:
@@ -729,11 +769,27 @@ void amdgpu_coredump(struct amdgpu_device *adev, bool skip_vram_check,
 void amdgpu_coredump_init(struct amdgpu_device *adev)
 {
 	INIT_WORK(&adev->coredump_work, amdgpu_devcoredump_deferred_work);
+	mutex_init(&adev->coredump_vram_lock);
 }
 
 void amdgpu_coredump_fini(struct amdgpu_device *adev)
 {
 	/* Finish deferred coredump formatting before HW/IP teardown. */
 	flush_work(&adev->coredump_work);
+}
+
+/**
+ * amdgpu_coredump_suspend - wait for the coredump worker to stop reading VRAM
+ * @adev: amdgpu device pointer
+ *
+ * Called by amdgpu_device_suspend() once adev->in_suspend is set. The worker
+ * checks that flag with adev->coredump_vram_lock held before each read of the
+ * VRAM of @adev, so once the lock has been taken here, it doesn't read the
+ * VRAM again until the device has resumed.
+ */
+void amdgpu_coredump_suspend(struct amdgpu_device *adev)
+{
+	mutex_lock(&adev->coredump_vram_lock);
+	mutex_unlock(&adev->coredump_vram_lock);
 }
 #endif

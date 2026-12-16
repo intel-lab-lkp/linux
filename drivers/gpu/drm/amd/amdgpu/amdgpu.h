@@ -939,6 +939,8 @@ struct amdgpu_device {
 #ifdef CONFIG_DEV_COREDUMP
 	struct amdgpu_coredump_info	*coredump;
 	struct work_struct		coredump_work;
+	/* Held by the coredump worker while it reads this device's VRAM. */
+	struct mutex			coredump_vram_lock;
 #endif
 
 	struct mutex			benchmark_mutex;
