@@ -6747,8 +6747,7 @@ static int gaudi_extract_ecc_info(struct hl_device *hdev,
 
 	/* Iterate through memory wrappers, a single bit must be set */
 	for (i = 0 ; i < num_mem_regs ; i++) {
-		err_addr += i * 4;
-		err_word = RREG32(err_addr);
+		err_word = RREG32(err_addr + i * 4);
 		if (err_word) {
 			err_bit = __ffs(err_word);
 			*memory_wrapper_idx = err_bit + (32 * i);
