@@ -15,6 +15,7 @@ properties:
       - const: qcom,sa8255p-geni-i2c
       - items:
           - enum:
+              - qcom,sa7255p-geni-i2c
               - qcom,sa8787p-geni-i2c
               - qcom,sa8797p-geni-i2c
           - const: qcom,sa8255p-geni-i2c
