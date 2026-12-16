@@ -68,14 +68,14 @@
 #define GPU_BUDDY_TRIM_DISABLE			BIT(5)
 
 /*
- * Clear/dirty state of a free block. Ordered so a numerically larger value
- * is "more clear" (DIRTY < MIXED < CLEAR) which lets subtree_block_state be
- * maintained as a simple max-augment over the per-order free tree.
+ * Clear/dirty state of a free block. Encoded as bit flags so
+ * subtree_block_state can be maintained as a bitwise-OR mask over
+ * the per-order free tree.
  */
 enum gpu_block_state {
-	GPU_BLOCK_DIRTY = 0,
-	GPU_BLOCK_MIXED = 1,
-	GPU_BLOCK_CLEAR = 2,
+	GPU_BLOCK_DIRTY = BIT(0),
+	GPU_BLOCK_MIXED = BIT(1),
+	GPU_BLOCK_CLEAR = BIT(2),
 };
 
 /**
@@ -137,18 +137,11 @@ struct gpu_buddy_block {
 		struct list_head link;
 	};
 /* private: */
-	enum gpu_block_state subtree_block_state;
+	unsigned int subtree_block_state;
 	unsigned int subtree_max_alignment;
 	struct list_head tmp_link;
 	bool has_clear;
-	/*
-	 * Largest order of any FREE block in this block's buddy subtree, or
-	 * GPU_BUDDY_NO_FREE_ORDER if none. Protected by the driver lock.
-	 */
-	s8 subtree_max_free_order;
 };
-
-#define GPU_BUDDY_NO_FREE_ORDER (-1)
 
 /* Order-zero must be at least SZ_4K */
 #define GPU_BUDDY_MAX_ORDER (63 - 12)
@@ -207,10 +200,10 @@ struct gpu_buddy {
 	struct gpu_dirty_tracker dirty;
 	/*
 	 * One RB-tree per order containing all free blocks (clear and
-	 * dirty alike).  The augment field subtree_block_state (a max over
-	 * the subtree of each block's state) lets clear allocations
-	 * find the right-most fully-clear or mixed block in O(log N).
-	 * Dirty free blocks coexist here but are also indexed by the
+	 * dirty alike).  The augment field subtree_block_state (a bitwise OR
+	 * of each block's state over the subtree) lets clear and dirty
+	 * allocations prune unsuitable subtrees in O(log N).
+	 * Dirty free blocks coexist here and are also indexed by the
 	 * @dirty tracker for fast dirty allocation lookups.
 	 */
 	struct rb_root *free_tree;
