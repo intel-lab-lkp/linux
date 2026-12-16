@@ -538,6 +538,51 @@ int vfio_pci_core_runtime_resume(struct vfio_pci_core_device *vdev)
 EXPORT_SYMBOL_GPL(vfio_pci_core_runtime_resume);
 #endif /* CONFIG_PM */
 
+/* Firmware or a resume path may change the device state during sleep. */
+int vfio_pci_core_pm_prepare(struct vfio_pci_core_device *vdev)
+{
+	WRITE_ONCE(vdev->reset_done, false);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(vfio_pci_core_pm_prepare);
+
+static int vfio_pci_count_dev(struct device *dev, void *data)
+{
+	(*(unsigned int *)data)++;
+	return 0;
+}
+
+/*
+ * A reset on release can stand in for the reset on the next open only if
+ * nothing touches the device in between.  It bypasses the driver's
+ * reset_prepare() and reset_done() callbacks, so it can't be used for
+ * drivers that have them.  It also can't be used with VFs enabled or
+ * while another device in the dev_set or the IOMMU group may be open.
+ */
+static bool vfio_pci_reset_reusable(struct vfio_pci_core_device *vdev)
+{
+	struct pci_dev *pdev = vdev->pdev;
+	const struct pci_error_handlers *err_handler = pdev->driver->err_handler;
+	struct iommu_group *group;
+	unsigned int count = 0;
+
+	if (err_handler &&
+	    (err_handler->reset_prepare || err_handler->reset_done))
+		return false;
+
+	if (pci_num_vf(pdev) ||
+	    vfio_device_set_open_count(vdev->vdev.dev_set) > 1)
+		return false;
+
+	group = iommu_group_get(&pdev->dev);
+	if (!group)
+		return false;
+	iommu_group_for_each_dev(group, &count, vfio_pci_count_dev);
+	iommu_group_put(group);
+
+	return count == 1;
+}
+
 /*
  * Eager-request BAR resources, and iomap them.  Soft failures are
  * allowed, and consumers must check the barmap before use in order to
@@ -577,6 +622,7 @@ static void vfio_pci_core_map_bars(struct vfio_pci_core_device *vdev)
 
 int vfio_pci_core_enable(struct vfio_pci_core_device *vdev)
 {
+	struct vfio_pci_core_device *cur;
 	struct pci_dev *pdev = vdev->pdev;
 	int ret;
 	u16 cmd;
@@ -595,12 +641,23 @@ int vfio_pci_core_enable(struct vfio_pci_core_device *vdev)
 	if (ret)
 		goto out_power;
 
-	/* If reset fails because of the device lock, fail this path entirely */
-	ret = pci_try_reset_function(pdev);
-	if (ret == -EAGAIN)
-		goto out_disable_device;
+	/*
+	 * Skip the reset if the device was reset when its previous user
+	 * released it. If reset fails because of the device lock, fail this
+	 * path entirely.
+	 */
+	if (!READ_ONCE(vdev->reset_done)) {
+		ret = pci_try_reset_function(pdev);
+		if (ret == -EAGAIN)
+			goto out_disable_device;
 
-	vdev->reset_works = !ret;
+		vdev->reset_works = !ret;
+	}
+
+	/* This device may now touch the others in its dev_set. */
+	list_for_each_entry(cur, &vdev->vdev.dev_set->device_list,
+			    vdev.dev_set_list)
+		WRITE_ONCE(cur->reset_done, false);
 	pci_save_state(pdev);
 	vdev->pci_saved_state = pci_store_saved_state(pdev);
 	if (!vdev->pci_saved_state)
@@ -781,8 +838,12 @@ void vfio_pci_core_disable(struct vfio_pci_core_device *vdev)
 		if (bridge && !pci_dev_trylock(bridge))
 			goto out_restore_state;
 		if (pci_dev_trylock(pdev)) {
-			if (!__pci_reset_function_locked(pdev))
+			/* The device lock serializes this against AER. */
+			if (!__pci_reset_function_locked(pdev)) {
 				vdev->needs_reset = false;
+				WRITE_ONCE(vdev->reset_done,
+					   vfio_pci_reset_reusable(vdev));
+			}
 			pci_dev_unlock(pdev);
 		}
 		if (bridge)
@@ -2319,6 +2380,8 @@ pci_ers_result_t vfio_pci_core_aer_err_detected(struct vfio_pci_core_device *vde
 {
 	struct vfio_pci_eventfd *eventfd;
 
+	WRITE_ONCE(vdev->reset_done, false);
+
 	rcu_read_lock();
 	eventfd = rcu_dereference(vdev->err_trigger);
 	if (eventfd)
@@ -2336,6 +2399,8 @@ int vfio_pci_core_sriov_configure(struct vfio_pci_core_device *vdev,
 	int ret = 0;
 
 	device_lock_assert(&pdev->dev);
+
+	WRITE_ONCE(vdev->reset_done, false);
 
 	if (nr_virtfn) {
 		mutex_lock(&vfio_pci_sriov_pfs_mutex);

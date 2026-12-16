@@ -237,7 +237,15 @@ static int __maybe_unused vfio_pci_pm_resume(struct device *dev)
 	return vfio_pci_core_runtime_resume(vdev);
 }
 
+static int __maybe_unused vfio_pci_pm_prepare(struct device *dev)
+{
+	struct vfio_pci_core_device *vdev = dev_get_drvdata(dev);
+
+	return vfio_pci_core_pm_prepare(vdev);
+}
+
 static const struct dev_pm_ops vfio_pci_pm_ops = {
+	.prepare = pm_sleep_ptr(vfio_pci_pm_prepare),
 	SET_RUNTIME_PM_OPS(vfio_pci_pm_suspend, vfio_pci_pm_resume, NULL)
 };
 

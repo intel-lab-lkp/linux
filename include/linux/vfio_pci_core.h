@@ -133,6 +133,7 @@ struct vfio_pci_core_device {
 	bool			disable_vga:1;
 	/* Flags modified at runtime - dedicated storage unit */
 	bool			needs_reset;
+	bool			reset_done;
 	bool			pm_intx_masked;
 	bool			pm_runtime_engaged;
 	bool			sriov_active;
@@ -261,6 +262,7 @@ int vfio_pci_dma_buf_iommufd_map(struct dma_buf_attachment *attachment,
 
 int vfio_pci_core_runtime_suspend(struct vfio_pci_core_device *vdev);
 int vfio_pci_core_runtime_resume(struct vfio_pci_core_device *vdev);
+int vfio_pci_core_pm_prepare(struct vfio_pci_core_device *vdev);
 pci_ers_result_t vfio_pci_core_aer_err_detected(struct vfio_pci_core_device *vdev);
 
 /*
@@ -284,7 +286,14 @@ static int __maybe_unused name##_pm_resume(struct device *dev)                \
 									      \
 	return vfio_pci_core_runtime_resume(&drvdata->member);                \
 }                                                                             \
+static int __maybe_unused name##_pm_prepare(struct device *dev)               \
+{                                                                             \
+	drv_type *drvdata = dev_get_drvdata(dev);                             \
+									      \
+	return vfio_pci_core_pm_prepare(&drvdata->member);                    \
+}                                                                             \
 static const struct dev_pm_ops name##_pm_ops = {                              \
+	.prepare = pm_sleep_ptr(name##_pm_prepare),                           \
 	SET_RUNTIME_PM_OPS(name##_pm_suspend, name##_pm_resume, NULL)         \
 };                                                                            \
 static pci_ers_result_t name##_aer_err_detected(struct pci_dev *pdev,         \
