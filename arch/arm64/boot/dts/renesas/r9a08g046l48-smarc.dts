@@ -23,6 +23,18 @@
 #define PMOD_GPIO6		0
 #define PMOD_GPIO7		0
 
+/*
+ * To enable MTU3a on the PMOD GPIO pins, set PMOD_MTU3 to 1:
+ *  - GPIO8 (PK0): MTU4_IOC_A, PWM output
+ *  - GPIO13 (P84): MTU_CLK_C, counter external clock input
+ *  - GPIO10 (P85): MTU_CLK_D, counter external clock input
+ */
+#define PMOD_MTU3		0
+
+#if (PMOD_MTU3 && (SW_SD2_EN || SW_DPI_EN || SW_GPIO8_CAN0_STB))
+#error "PMOD_MTU3 requires SW_SD2_EN=0, SW_DPI_EN=0, and SW_GPIO8_CAN0_STB=0"
+#endif
+
 #define KEY_1_GPIO		RZG3L_GPIO(J, 3)
 #define KEY_2_GPIO		RZG3L_GPIO(6, 4)
 #define KEY_3_GPIO		RZG3L_GPIO(6, 5)
@@ -183,6 +195,15 @@
 #endif
 };
 
+#if PMOD_MTU3
+&mtu3 {
+	pinctrl-0 = <&mtu3_pins>;
+	pinctrl-names = "default";
+
+	status = "okay";
+};
+#endif
+
 &pcie {
 	pinctrl-0 = <&pcie_pins>;
 	pinctrl-names = "default";
@@ -218,6 +239,17 @@
 	i2c3_pins: i2c3 {
 		pinmux = <RZG3L_PORT_PINMUX(2, 0, 4)>, /* RIIC3_SCL */
 			 <RZG3L_PORT_PINMUX(2, 1, 4)>; /* RIIC3_SDA */
+	};
+
+	mtu3_pins: mtu3 {
+		mtu3-ext-clk-input-pin {
+			pinmux = <RZG3L_PORT_PINMUX(8, 4, 14)>, /* MTU_CLK_C */
+				 <RZG3L_PORT_PINMUX(8, 5, 14)>; /* MTU_CLK_D */
+		};
+
+		mtu3-pwm {
+			pinmux = <RZG3L_PORT_PINMUX(K, 0, 14)>; /* MTU4_IOC_A */
+		};
 	};
 
 	pcie-clkreq-n-hog {
