@@ -12064,6 +12064,9 @@ void netdev_run_todo(void)
 		struct net *net;
 
 		dev = netdev_wait_allrefs_any(&list);
+		synchronize_net();
+		if (unlikely(netdev_refcnt_read(dev) != 1))
+			continue;
 		list_del(&dev->todo_list);
 		net = dev_net(dev);
 
