@@ -267,7 +267,9 @@ M:	Peter Kaestle <peter@piie.net>
 L:	platform-driver-x86@vger.kernel.org
 S:	Maintained
 W:	http://piie.net/?section=acerhdf
+F:	Documentation/admin-guide/thermal/acerhdf.rst
 F:	drivers/platform/x86/acerhdf.c
+F:	tools/thermal/acerhdf/
 
 ACER WMI LAPTOP EXTRAS
 M:	"Lee, Chun-Yi" <jlee@suse.com>
