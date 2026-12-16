@@ -245,6 +245,13 @@ int sun4i_rgb_init(struct drm_device *drm, struct sun4i_tcon *tcon)
 			goto err_cleanup_connector;
 		}
 
+		ret = drm_connector_set_orientation_from_panel(&rgb->connector,
+							       rgb->panel);
+		if (ret) {
+			dev_err(drm->dev, "Couldn't set the rgb panel orientation\n");
+			goto err_cleanup_connector;
+		}
+
 		drm_connector_attach_encoder(&rgb->connector,
 						  &rgb->encoder);
 	}
