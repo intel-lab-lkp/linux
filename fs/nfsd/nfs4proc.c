@@ -1379,7 +1379,7 @@ nfsd4_deleg_set_times(struct svc_rqst *rqstp, struct svc_fh *fhp,
 	struct iattr iattr = { };
 	struct timespec64 now;
 	struct inode *inode;
-	bool deleg_mtime = false;
+	bool deleg_mtime;
 	__be32 status;
 	int host_err;
 
@@ -1399,12 +1399,16 @@ nfsd4_deleg_set_times(struct svc_rqst *rqstp, struct svc_fh *fhp,
 		iattr.ia_mtime = setattr->sa_deleg_mtime;
 		if (nfsd4_vet_deleg_time(&iattr.ia_mtime, &dp->dl_mtime, &now)) {
 			iattr.ia_valid |= ATTR_MTIME | ATTR_MTIME_SET | ATTR_CTIME;
-			deleg_mtime = true;
 			iattr.ia_ctime = iattr.ia_mtime;
 			if (nfsd4_vet_deleg_time(&iattr.ia_ctime, &dp->dl_ctime, &now))
 				iattr.ia_valid |= ATTR_CTIME_SET;
 		}
 	}
+	/* A time not sent has no bit to drop, and with seq 0 ends no lag */
+	iattr.ia_valid = nfsd4_deleg_drop_lagging(dp, inode, iattr.ia_valid,
+						  &setattr->sa_deleg_atime,
+						  &setattr->sa_deleg_mtime, 0);
+	deleg_mtime = iattr.ia_valid & ATTR_MTIME;
 	if (!iattr.ia_valid)
 		return nfs_ok;
 
@@ -1533,6 +1537,8 @@ nfsd4_setattr(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 			status = nfserrno(attrs.na_paclerr);
 		if (status)
 			goto out;
+		nfsd4_deleg_times_set(cstate->clp, &cstate->current_fh,
+				      &setattr->sa_iattr);
 		/*
 		 * A failure inside nfsd_setattr() may follow a partial
 		 * update. nfsd_setattr() can't report which parts were

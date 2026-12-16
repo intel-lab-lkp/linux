@@ -10868,6 +10868,151 @@ bool nfsd4_vet_deleg_time(struct timespec64 *req, const struct timespec64 *orig,
 	return true;
 }
 
+static void nfsd4_deleg_lag_start(struct nfsd4_deleg_lag *lag,
+				  const struct timespec64 *set, u64 cb_seq)
+{
+	lag->set = *set;
+	WRITE_ONCE(lag->cb_seq, cb_seq);
+	lag->until = jiffies + NFSD4_DELEG_LAG;
+	WRITE_ONCE(lag->active, true);
+}
+
+/*
+ * Can @lag drop a holder time? Only while it lasts, or if a CB_GETATTR
+ * was issued before its set. Read without fi_lock, so that a delegation
+ * whose holder never set its times takes no lock to apply them.
+ */
+static bool nfsd4_deleg_lag_started(const struct nfsd4_deleg_lag *lag)
+{
+	return READ_ONCE(lag->active) || READ_ONCE(lag->cb_seq);
+}
+
+/**
+ * nfsd4_deleg_times_set - note a delegation holder's plain time set
+ * @clp: the client that sent the SETATTR
+ * @fhp: filehandle of the file whose times it set
+ * @iattr: the iattr that nfsd_setattr() applied
+ *
+ * A plain SETATTR of time_access or time_modify, by the holder of a
+ * timestamp delegation on the file, can move the time back (e.g. root
+ * running touch -d). The Linux client takes the new time into its own
+ * copy only once it processes the reply, so a CB_GETATTR answered before
+ * that carries the older, later time. It is later than the grant-time
+ * value, passes vetting, and would be applied over the set. So for a
+ * while after the set, ignore a holder time later than the set's (see
+ * nfsd4_deleg_drop_lagging()). A set to the server's time is noted too:
+ * a CB_GETATTR answered before it carries a time the set has replaced,
+ * and the set replaces any earlier set's lag.
+ *
+ * The time noted is the inode's, read under inode_lock: it is what the
+ * set applied, after truncation, and if sets race, what the last of them
+ * left.
+ */
+void nfsd4_deleg_times_set(struct nfs4_client *clp, struct svc_fh *fhp,
+			   const struct iattr *iattr)
+{
+	struct inode *inode = d_inode(fhp->fh_dentry);
+	struct timespec64 atime, mtime;
+	struct nfs4_delegation *dp;
+	struct nfs4_file *fp;
+
+	if (!(iattr->ia_valid & (ATTR_ATIME | ATTR_MTIME)))
+		return;
+	fp = nfsd4_file_hash_lookup(fhp);
+	if (!fp)
+		return;
+	/* No delegation for the set to lag behind */
+	if (list_empty(&fp->fi_delegations))
+		goto out;
+	inode_lock_shared(inode);
+	atime = inode_get_atime(inode);
+	mtime = inode_get_mtime(inode);
+	spin_lock(&fp->fi_lock);
+	list_for_each_entry(dp, &fp->fi_delegations, dl_perfile) {
+		if (dp->dl_stid.sc_client != clp ||
+		    !deleg_attrs_deleg(dp->dl_type))
+			continue;
+		if (iattr->ia_valid & ATTR_ATIME)
+			nfsd4_deleg_lag_start(&dp->dl_atime_lag, &atime,
+					      dp->dl_cb_fattr.ncf_issue_seq);
+		if (iattr->ia_valid & ATTR_MTIME)
+			nfsd4_deleg_lag_start(&dp->dl_mtime_lag, &mtime,
+					      dp->dl_cb_fattr.ncf_issue_seq);
+		break;
+	}
+	spin_unlock(&fp->fi_lock);
+	inode_unlock_shared(inode);
+out:
+	put_nfs4_file(fp);
+}
+
+/*
+ * Does holder time @t lag a plain set? A time later than the set's is
+ * ignored while the lag lasts. A time at or before it shows that the
+ * holder has the set, and ends the lag, but only if it answers a
+ * CB_GETATTR issued after the set. An answer to an earlier one may have
+ * been taken before the set, whatever its time, and a time later than
+ * the set's from one is ignored even after the lag has ended: a GETATTR
+ * can wait on such a callback across the set. @seq is the issue
+ * sequence of the CB_GETATTR that answered @t, or zero for a SETATTR of
+ * delegated times, which has no order with a plain SETATTR on another
+ * slot and so never ends the lag. Caller holds fi_lock.
+ */
+static bool nfsd4_deleg_time_lags(struct inode *inode,
+				  struct nfsd4_deleg_lag *lag,
+				  const struct timespec64 *t, u64 seq)
+{
+	struct timespec64 ts = timestamp_truncate(*t, inode);
+	bool later = timespec64_compare(&ts, &lag->set) > 0;
+
+	if (seq && seq <= lag->cb_seq)
+		return later;
+	if (lag->active && time_after(jiffies, lag->until))
+		WRITE_ONCE(lag->active, false);
+	if (!lag->active)
+		return false;
+	if (later)
+		return true;
+	if (seq)
+		WRITE_ONCE(lag->active, false);
+	return false;
+}
+
+/**
+ * nfsd4_deleg_drop_lagging - drop holder times that lag a plain set
+ * @dp: timestamp delegation whose holder sent the times
+ * @inode: the delegated inode
+ * @valid: ia_valid of the iattr that would apply the times
+ * @atime: the holder's atime
+ * @mtime: the holder's mtime
+ * @seq: issue sequence of the CB_GETATTR that answered them, or zero
+ *
+ * Both times are checked even if @valid doesn't set them, since one at or
+ * before a set's can end its lag. See nfsd4_deleg_times_set().
+ *
+ * Return: @valid without the times that lag a set. ctime moves only with
+ * a delegated mtime, so it goes with mtime.
+ */
+unsigned int nfsd4_deleg_drop_lagging(struct nfs4_delegation *dp,
+				      struct inode *inode, unsigned int valid,
+				      const struct timespec64 *atime,
+				      const struct timespec64 *mtime, u64 seq)
+{
+	struct nfs4_file *fp = dp->dl_stid.sc_file;
+
+	if (!nfsd4_deleg_lag_started(&dp->dl_atime_lag) &&
+	    !nfsd4_deleg_lag_started(&dp->dl_mtime_lag))
+		return valid;
+	spin_lock(&fp->fi_lock);
+	if (nfsd4_deleg_time_lags(inode, &dp->dl_atime_lag, atime, seq))
+		valid &= ~(ATTR_ATIME | ATTR_ATIME_SET);
+	if (nfsd4_deleg_time_lags(inode, &dp->dl_mtime_lag, mtime, seq))
+		valid &= ~(ATTR_MTIME | ATTR_MTIME_SET |
+			   ATTR_CTIME | ATTR_CTIME_SET);
+	spin_unlock(&fp->fi_lock);
+	return valid;
+}
+
 /*
  * Should a vetted CB_GETATTR time be dropped rather than applied?
  * dl_atime and dl_mtime stay at their grant values, so a reply that
@@ -10951,6 +11096,10 @@ static int cb_getattr_update_times(struct dentry *dentry, struct nfs4_delegation
 			if (nfsd4_vet_deleg_time(&attrs.ia_ctime, &dp->dl_ctime, &now))
 				attrs.ia_valid |= ATTR_CTIME_SET;
 		}
+		attrs.ia_valid = nfsd4_deleg_drop_lagging(dp, inode,
+							  attrs.ia_valid,
+							  &cb_atime, &cb_mtime,
+							  cb->seq);
 		/*
 		 * The times are the holder's. The GETATTR caller whose
 		 * credentials this runs under need not own the file.
@@ -11015,6 +11164,11 @@ static int cb_getattr_update_times(struct dentry *dentry, struct nfs4_delegation
 		attrs.ia_valid = cb_getattr_drop_unchanged(inode, dp, &attrs,
 							   &cb_atime, &cb_mtime,
 							   &now);
+		/* So can a plain set, noted under inode_lock */
+		attrs.ia_valid = nfsd4_deleg_drop_lagging(dp, inode,
+							  attrs.ia_valid,
+							  &cb_atime, &cb_mtime,
+							  cb->seq);
 		if (!(attrs.ia_valid & (ATTR_ATIME | ATTR_MTIME)))
 			goto out_unlock;
 	}

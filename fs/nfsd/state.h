@@ -241,6 +241,20 @@ struct nfs4_cb_fattr {
 };
 
 /*
+ * A holder's plain set of a delegated time, which the holder's own times
+ * can lag behind for a while (see nfsd4_deleg_times_set()). Under fi_lock.
+ */
+struct nfsd4_deleg_lag {
+	struct timespec64	set;	/* the time the set left in the inode */
+	u64			cb_seq;	/* last CB_GETATTR issued before it */
+	unsigned long		until;	/* jiffies when the lag ends */
+	bool			active;
+};
+
+/* How long a holder time may lag the holder's plain time set */
+#define NFSD4_DELEG_LAG		(5 * HZ)
+
+/*
  * FIXME: the current backchannel encoder can't handle a send buffer longer
  *        than a single page (see bc_malloc/bc_free).
  */
@@ -362,6 +376,9 @@ struct nfs4_delegation {
 	/* CB_GETATTR times last applied, before clamping (inode_lock) */
 	struct timespec64	dl_cb_atime;
 	struct timespec64	dl_cb_mtime;
+	/* The holder's last plain time sets */
+	struct nfsd4_deleg_lag	dl_atime_lag;
+	struct nfsd4_deleg_lag	dl_mtime_lag;
 
 	/* For dir delegations */
 	u32			dl_notify_mask;
@@ -387,6 +404,12 @@ static inline bool deleg_attrs_deleg(u32 dl_type)
 
 bool nfsd4_vet_deleg_time(struct timespec64 *cb, const struct timespec64 *orig,
 			  const struct timespec64 *now);
+void nfsd4_deleg_times_set(struct nfs4_client *clp, struct svc_fh *fhp,
+			   const struct iattr *iattr);
+unsigned int nfsd4_deleg_drop_lagging(struct nfs4_delegation *dp,
+				      struct inode *inode, unsigned int valid,
+				      const struct timespec64 *atime,
+				      const struct timespec64 *mtime, u64 seq);
 
 #define cb_to_delegation(cb) \
 	container_of(cb, struct nfs4_delegation, dl_recall)
