@@ -41,19 +41,21 @@ struct vmemmap_remap_walk {
 };
 
 #define VMEMMAP_OPTIMIZATION_NR_ORDERS	(MAX_FOLIO_ORDER - VMEMMAP_OPTIMIZATION_MIN_ORDER + 1)
+/* one for pages without PG_folio, the other for pages with PG_folio */
+#define VMEMMAP_OPTIMIZATION_NR_TAILS	(2 * VMEMMAP_OPTIMIZATION_NR_ORDERS)
 
 DECLARE_RWSEM(vmemmap_remap_rwsem);
 
 static __ref struct page **vmemmap_tails(struct zone *zone)
 {
-	const size_t size = array_size(VMEMMAP_OPTIMIZATION_NR_ORDERS,
+	const size_t size = array_size(VMEMMAP_OPTIMIZATION_NR_TAILS,
 				       sizeof(*zone->vmemmap_tails));
 	struct page **pages = READ_ONCE(zone->vmemmap_tails);
 
 	if (pages)
 		return pages;
 
-	pages = slab_is_available() ? kzalloc_objs(*pages, VMEMMAP_OPTIMIZATION_NR_ORDERS) :
+	pages = slab_is_available() ? kzalloc_objs(*pages, VMEMMAP_OPTIMIZATION_NR_TAILS) :
 		memblock_alloc(size, __alignof__(*pages));
 	if (!pages)
 		return NULL;
@@ -74,13 +76,16 @@ static inline void SetPageVmemmapOptimized(struct page *page)
 	set_bit(PG_vmemmap_optimized, &page->flags.f);
 }
 
-static __ref struct page *vmemmap_shared_tail_page(unsigned int order, struct zone *zone)
+static __ref struct page *vmemmap_shared_tail_page(unsigned int order,
+						   struct zone *zone,
+						   bool set_pg_folio)
 {
-	const unsigned int idx = order - VMEMMAP_OPTIMIZATION_MIN_ORDER;
+	const unsigned int order_idx = order - VMEMMAP_OPTIMIZATION_MIN_ORDER;
+	const unsigned int idx = order_idx + (set_pg_folio ? VMEMMAP_OPTIMIZATION_NR_ORDERS : 0);
 	struct page *page, **pages;
 	void *addr;
 
-	if (WARN_ON_ONCE(idx >= VMEMMAP_OPTIMIZATION_NR_ORDERS))
+	if (WARN_ON_ONCE(order_idx >= VMEMMAP_OPTIMIZATION_NR_ORDERS))
 		return NULL;
 
 	pages = vmemmap_tails(zone);
@@ -99,6 +104,8 @@ static __ref struct page *vmemmap_shared_tail_page(unsigned int order, struct zo
 		page = (struct page *)addr + i;
 		memmap_init_page(page, zone_idx(zone), zone_to_nid(zone));
 		prep_compound_tail(page, NULL, order);
+		if (set_pg_folio)
+			__SetPageFolio(page);
 	}
 	SetPageVmemmapOptimized((struct page *)addr);
 
@@ -144,7 +151,7 @@ void __meminit section_vmemmap_optimization_disable(unsigned long start,
 }
 
 int __meminit vmemmap_optimizable_pte_populate(pte_t *pte, unsigned long addr,
-		int node)
+		int node, bool set_pg_folio)
 {
 	const unsigned long pfn = page_to_pfn((struct page *)addr);
 	const unsigned int order = pfn_to_section_compound_order(pfn);
@@ -162,7 +169,7 @@ int __meminit vmemmap_optimizable_pte_populate(pte_t *pte, unsigned long addr,
 	 * used. Obtain ZONE_DEVICE directly from the node instead.
 	 */
 	zone = slab_is_available() ? device_zone(node) : pfn_to_zone(pfn, node);
-	page = vmemmap_shared_tail_page(order, zone);
+	page = vmemmap_shared_tail_page(order, zone, set_pg_folio);
 	if (!page)
 		return -ENOMEM;
 
@@ -393,7 +400,8 @@ static inline unsigned long folio_vmemmap_size(const struct folio *folio)
 
 static inline struct page *folio_vmemmap_shared_tail_page(const struct folio *folio)
 {
-	return vmemmap_shared_tail_page(folio_order(folio), folio_zone(folio));
+	return vmemmap_shared_tail_page(folio_order(folio), folio_zone(folio),
+					folio_test_rmappable(folio));
 }
 
 static int vmemmap_optimize_pte(pte_t *pte, unsigned long addr,

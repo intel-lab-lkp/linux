@@ -159,7 +159,7 @@ static __meminit int vmemmap_pte_populate(pte_t *pte, unsigned long addr,
 	void *vaddr;
 
 	if (vmemmap_optimizable_pfn(pfn, order))
-		return vmemmap_optimizable_pte_populate(pte, addr, node);
+		return vmemmap_optimizable_pte_populate(pte, addr, node, false);
 
 	if (!pte_none(ptep_get(pte)))
 		return 0;

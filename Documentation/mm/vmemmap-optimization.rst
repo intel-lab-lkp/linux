@@ -33,8 +33,9 @@ information about the huge page.
 For the remaining tail ``struct page`` structures, the information that must be
 preserved is limited to fields such as ``->compound_info`` and ``->flags``. The
 former identifies the head page, while the latter carries information such as
-the zone/node. For huge pages of the same order in the same zone, these tail
-``struct page`` structures can be initialized identically.
+the zone/node and ``PG_folio``. For huge pages of the same order in the same
+zone with the same ``PG_folio`` state, these tail ``struct page`` structures
+can be initialized identically.
 
 To save memory, HVO remaps redundant tail vmemmap entries for huge pages to a
 shared backing page. This optimization is referred to as Hugepage Vmemmap
@@ -59,8 +60,8 @@ The shared page is mapped writable by the runtime remapping path. A lockless
 get of a page reference can read a non-zero refcount before the remap and
 attempt its atomic update after it. The refcount of a tail page is zero, so the
 update fails without changing the page. Nothing else may write to the shared
-page: it is shared by all huge pages of the same size in the zone, and a stray
-write would corrupt all of them.
+page: it is shared by all huge pages of the same size and ``PG_folio`` state in
+the zone, and a stray write would corrupt all of them.
 
 Mappings created by the section-based interface are read-only, to catch
 illegal writes. For pages optimized at boot, nothing can do a lockless get on
