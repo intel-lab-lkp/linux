@@ -144,7 +144,6 @@ int amdgpu_mes_init(struct amdgpu_device *adev)
 
 	adev->mes.adev = adev;
 
-	ida_init(&adev->mes.doorbell_ida);
 	spin_lock_init(&adev->mes.queue_id_lock);
 	mutex_init(&adev->mes.mutex_hidden);
 	mutex_init(&adev->mes.dbgext_lock);
@@ -302,7 +301,6 @@ error:
 				      &adev->mes.hung_queue_db_array_gpu_addr,
 				      &adev->mes.hung_queue_db_array_cpu_addr);
 
-	ida_destroy(&adev->mes.doorbell_ida);
 	mutex_destroy(&adev->mes.mutex_hidden);
 	return r;
 }
@@ -338,7 +336,6 @@ void amdgpu_mes_fini(struct amdgpu_device *adev)
 	if (adev->mes.use_rs64mem)
 		amdgpu_mes_rs64mem_fini(&adev->mes);
 
-	ida_destroy(&adev->mes.doorbell_ida);
 	mutex_destroy(&adev->mes.mutex_hidden);
 	mutex_destroy(&adev->mes.dbgext_lock);
 	mutex_destroy(&adev->mes.dbgext_drain_lock);

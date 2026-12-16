@@ -79,8 +79,6 @@ struct amdgpu_mes {
 
 	struct mutex                    mutex_hidden;
 
-	struct ida                      doorbell_ida;
-
 	spinlock_t                      queue_id_lock;
 
 	uint32_t			sched_version;
@@ -89,7 +87,6 @@ struct amdgpu_mes {
 	bool                            enable_legacy_queue_map;
 
 	uint32_t                        total_max_queue;
-	uint32_t                        max_doorbell_slices;
 
 	/* GFX11 usermode queue oversubscription notify timer */
 	atomic_t                        userq_hw_queue_count;

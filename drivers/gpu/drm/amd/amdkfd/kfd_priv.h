@@ -371,9 +371,6 @@ struct kfd_dev {
 	/* Compute Profile ref. count */
 	atomic_t compute_profile;
 
-	struct ida doorbell_ida;
-	unsigned int max_doorbell_slices;
-
 	int noretry;
 
 	struct kfd_node *nodes[MAX_KFD_NODES];

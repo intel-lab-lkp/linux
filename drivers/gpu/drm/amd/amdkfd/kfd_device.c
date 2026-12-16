@@ -515,7 +515,6 @@ struct kfd_dev *kgd2kfd_probe(struct amdgpu_device *adev, bool vf)
 
 	mutex_init(&kfd->doorbell_mutex);
 
-	ida_init(&kfd->doorbell_ida);
 	atomic_set(&kfd->kfd_processes_count, 0);
 
 	return kfd;
@@ -1008,7 +1007,6 @@ void kgd2kfd_device_fini(struct kfd_dev *kfd)
 		kfd_cleanup_nodes(kfd, kfd->num_nodes);
 		/* Cleanup common/shared resources */
 		kfd_doorbell_fini(kfd);
-		ida_destroy(&kfd->doorbell_ida);
 		kfd_gtt_sa_fini(kfd);
 		amdgpu_amdkfd_free_kernel_mem(kfd->adev, &kfd->gtt_mem);
 		mutex_destroy(&kfd->profiler_lock);
