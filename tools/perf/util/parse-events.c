@@ -326,11 +326,11 @@ struct evsel *parse_events__add_event(int idx, struct perf_event_attr *attr,
 static int add_event(struct list_head *list, int *idx,
 		     struct perf_event_attr *attr, const char *name,
 		     const char *metric_id, struct list_head *config_terms,
-		     u64 alternate_hw_config)
+		     struct perf_cpu_map *user_cpus, u64 alternate_hw_config)
 {
 	return __add_event(list, idx, attr, /*init_attr*/true, name, metric_id,
 			   /*pmu=*/NULL, config_terms,
-			   /*first_wildcard_match=*/NULL, /*cpu_list=*/NULL,
+			   /*first_wildcard_match=*/NULL, user_cpus,
 			   alternate_hw_config) ? 0 : -ENOMEM;
 }
 
@@ -687,7 +687,9 @@ int parse_events_add_breakpoint(struct parse_events_state *parse_state,
 {
 	struct perf_event_attr attr;
 	LIST_HEAD(config_terms);
+	struct perf_cpu_map *cpus = NULL;
 	const char *name;
+	int ret;
 
 	memset(&attr, 0, sizeof(attr));
 	attr.bp_addr = addr;
@@ -717,9 +719,13 @@ int parse_events_add_breakpoint(struct parse_events_state *parse_state,
 	}
 
 	name = get_config_name(head_config);
+	cpus = get_config_cpu(head_config, parse_state->fake_pmu);
 
-	return add_event(list, &parse_state->idx, &attr, name, /*mertic_id=*/NULL,
-			&config_terms, /*alternate_hw_config=*/PERF_COUNT_HW_MAX);
+	ret = add_event(list, &parse_state->idx, &attr, name, /*metric_id=*/NULL,
+			&config_terms, cpus, /*alternate_hw_config=*/PERF_COUNT_HW_MAX);
+	perf_cpu_map__put(cpus);
+	free_config_terms(&config_terms);
+	return ret;
 }
 
 static int check_type_val(struct parse_events_term *term,
@@ -963,6 +969,12 @@ do {											\
 	case PARSE_EVENTS__TERM_TYPE_CPU: {
 		struct perf_cpu_map *map;
 
+		if (term->no_value) {
+			parse_events_error__handle(parse_state->error, term->err_term,
+						   strdup("no value assigned for term"),
+						   /*help=*/NULL);
+			return -EINVAL;
+		}
 		if (term->type_val == PARSE_EVENTS__TERM_TYPE_NUM) {
 			if (term->val.num >= (u64)cpu__max_present_cpu().cpu) {
 				parse_events_error__handle(parse_state->error, term->err_val,
@@ -1660,6 +1672,7 @@ static int parse_events_add_pmu(struct parse_events_state *parse_state,
 
 	/* Record which bits of attr->config were changed by the user. */
 	if (get_config_chgs(pmu, &parsed_terms, &config_terms)) {
+		free_config_terms(&config_terms);
 		parse_events_terms__exit(&parsed_terms);
 		return -ENOMEM;
 	}
@@ -1679,6 +1692,7 @@ static int parse_events_add_pmu(struct parse_events_state *parse_state,
 			    &config_terms, first_wildcard_match, term_cpu, alternate_hw_config);
 	perf_cpu_map__put(term_cpu);
 	if (!evsel) {
+		free_config_terms(&config_terms);
 		parse_events_terms__exit(&parsed_terms);
 		return -ENOMEM;
 	}
