@@ -1424,6 +1424,7 @@ static int tg_print_rwstat(struct seq_file *sf, void *v)
 
 static u64 tg_prfill_rwstat_recursive(struct seq_file *sf,
 				      struct blkg_policy_data *pd, int off)
+	__must_hold_shared(RCU)
 {
 	struct blkg_rwstat_sample sum;
 

@@ -29,10 +29,8 @@ parser.add_argument('--json', action='store_true',
                     help='Output in json')
 args = parser.parse_args()
 
-import drgn
 from drgn import container_of
-from drgn.helpers.linux.list import list_for_each_entry,list_empty
-from drgn.helpers.linux.radixtree import radix_tree_for_each,radix_tree_lookup
+from drgn.helpers.linux.list import hlist_for_each_entry,list_for_each_entry,list_empty
 
 def err(s):
     print(s, file=sys.stderr, flush=True)
@@ -76,9 +74,11 @@ class BlkgIterator:
 
         name = BlkgIterator.blkcg_name(blkcg)
         path = parent_path + '/' + name if parent_path else name
-        blkg = drgn.Object(prog, 'struct blkcg_gq',
-                           address=radix_tree_lookup(blkcg.blkg_tree.address_of_(), q_id))
-        if not blkg.address_:
+        for blkg in hlist_for_each_entry('struct blkcg_gq',
+                                         blkcg.blkg_list.address_of_(), 'blkcg_node'):
+            if blkg.q.id.value_() == q_id:
+                break
+        else:
             return
 
         self.blkgs.append((path if path else '/', blkg))
@@ -228,8 +228,8 @@ q_id = None
 root_iocg = None
 ioc = None
 
-for i, ptr in radix_tree_for_each(blkcg_root.blkg_tree.address_of_()):
-    blkg = drgn.Object(prog, 'struct blkcg_gq', address=ptr)
+for blkg in hlist_for_each_entry('struct blkcg_gq',
+                                blkcg_root.blkg_list.address_of_(), 'blkcg_node'):
     try:
         if devname == blkg.q.mq_kobj.parent.name.string_().decode('utf-8'):
             q_id = blkg.q.id.value_()
