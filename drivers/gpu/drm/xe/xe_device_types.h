@@ -311,6 +311,26 @@ struct xe_device {
 		struct xe_shrinker *shrinker;
 		/** @mem.stolen_mgr: stolen memory manager. */
 		struct xe_ttm_stolen_mgr *stolen_mgr;
+#if IS_ENABLED(CONFIG_DEBUG_FS)
+		/**
+		 * @mem.dma_mapped_pages: number of DMA-mapped pages per page
+		 * order currently live for this device, for TTM BOs. A per-CPU
+		 * array of NR_PAGE_ORDERS counters, of which only the sum over
+		 * all CPUs is meaningful as a mapping can be accounted on one
+		 * CPU and unaccounted on another. Only accounted when
+		 * CONFIG_DEBUG_FS is enabled, since it is solely exposed
+		 * through debugfs.
+		 */
+		long __percpu *dma_mapped_pages;
+		/**
+		 * @mem.dma_mapped_pages_svm: number of DMA-mapped pages per
+		 * page order currently live for this device, for SVM ranges
+		 * and userptr VMAs (both share a single drm_gpusvm instance).
+		 * Per-CPU like @mem.dma_mapped_pages. Only accounted when
+		 * CONFIG_DEBUG_FS is enabled.
+		 */
+		long __percpu *dma_mapped_pages_svm;
+#endif
 	} mem;
 
 	/** @sriov: device level virtualization data */
