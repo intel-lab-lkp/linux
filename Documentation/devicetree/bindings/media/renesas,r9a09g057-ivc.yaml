@@ -15,7 +15,12 @@ description:
 
 properties:
   compatible:
-    const: renesas,r9a09g057-ivc # RZ/V2H(P)
+    oneOf:
+      - items:
+          - enum:
+              - renesas,r9a09g056-ivc     # RZ/V2N
+          - const: renesas,r9a09g057-ivc
+      - const: renesas,r9a09g057-ivc      # RZ/V2H(P)
 
   reg:
     maxItems: 1
