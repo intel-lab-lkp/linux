@@ -18,6 +18,7 @@
 #include <asm/uv/uv_geo.h>
 
 #define INVALID_CNODE -1
+#define	SOCK_EMPTY	((unsigned short)~0)
 
 struct kobject *sgi_uv_kobj;
 static struct kset *uv_pcibus_kset;
@@ -53,10 +54,14 @@ static const char *uv_type_string(void)
 
 static int ordinal_to_nasid(int ordinal)
 {
-	if (ordinal < num_cnodes && ordinal >= 0)
-		return UV_PNODE_TO_NASID(uv_blade_to_pnode(ordinal));
-	else
-		return -1;
+	int pnode;
+
+	if (ordinal < num_cnodes && ordinal >= 0) {
+		pnode = uv_blade_to_pnode(ordinal);
+		if (pnode != SOCK_EMPTY)
+			return UV_PNODE_TO_NASID(pnode);
+	}
+	return -1;
 }
 
 static union geoid_u cnode_to_geoid(int cnode)
@@ -98,8 +103,12 @@ static int cache_obj_to_cnode(struct uv_bios_hub_info *obj)
 		rack = geo_rack(geoid);
 		slot = geo_slot(geoid);
 		blade = geo_blade(geoid);
-		if (obj_rack == rack && obj_slot == slot && obj_blade == blade)
+
+		if (obj_rack == rack && obj_slot == slot && obj_blade == blade) {
 			prev_obj_to_cnode[obj->id] = cnode;
+			if (ordinal_to_nasid(cnode) != -1)
+				break;  /* use first non-empty entry */
+		}
 	}
 
 	return 0;
