@@ -6261,6 +6261,16 @@ void ext4_enable_buffered_iomap(struct inode *inode)
 	ext4_set_inode_state(inode, EXT4_STATE_BUFFERED_IOMAP);
 
 	/*
+	 * Let partial invalidation of a dirty folio without an ifs reach
+	 * iomap_invalidate_folio(), which can create the ifs and clear the
+	 * dirty bits of the invalidated range, and avoid the race between
+	 * partial punch and writeback, which could otherwise write to freed
+	 * and reused blocks and corrupt data.  DAX doesn't use that path.
+	 */
+	if (!IS_DAX(inode))
+		mapping_set_release_always(inode->i_mapping);
+
+	/*
 	 * Install the iomap end_io handler on the shared conversion
 	 * work.  This is safe at inode initialization and during the
 	 * buffered I/O path changes where we flush all pending
@@ -6273,6 +6283,9 @@ void ext4_enable_buffered_iomap(struct inode *inode)
 static void ext4_disable_buffered_iomap(struct inode *inode)
 {
 	ext4_clear_inode_state(inode, EXT4_STATE_BUFFERED_IOMAP);
+
+	/* AS_RELEASE_ALWAYS is only needed while the iomap path is used. */
+	mapping_clear_release_always(inode->i_mapping);
 
 	/*
 	 * Reinstall the buffer_head end_io handler on the shared
