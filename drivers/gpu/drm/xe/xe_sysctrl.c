@@ -5,8 +5,11 @@
 
 #include <linux/device.h>
 #include <linux/mutex.h>
+#include <linux/pci.h>
 
 #include <drm/drm_managed.h>
+
+#include <generated/xe_device_wa_oob.h>
 
 #include "regs/xe_irq_regs.h"
 #include "regs/xe_sysctrl_regs.h"
@@ -19,6 +22,7 @@
 #include "xe_sysctrl_mailbox.h"
 #include "xe_sysctrl_mailbox_types.h"
 #include "xe_sysctrl_types.h"
+#include "xe_wa.h"
 
 /**
  * DOC: System Controller (sysctrl)
@@ -36,6 +40,9 @@
 #define XE_SYSCTRL_APP_RESP_VALID		BIT(0)
 #define XE_SYSCTRL_APP_RESP_BOOTED		BIT(1)
 #define XE_SYSCTRL_APP_RESP_INITIALIZED	BIT(2)
+
+/* Status flags reported in xe_sysctrl_media_defeature_resp.flags */
+#define XE_SYSCTRL_MEDIA_DEFEATURE_RESP_INVALID_PARAMETER	0x2
 
 /*
  * Known System Controller application identifiers, keyed by firmware
@@ -103,6 +110,7 @@ int xe_sysctrl_init(struct xe_device *xe)
 
 	xe->soc_remapper.set_sysctrl_region(xe, SYSCTRL_MAILBOX_INDEX);
 	INIT_WORK(&sc->work, xe_sysctrl_work);
+	sc->has_media_feature_disable = true;
 
 	return devm_add_action_or_reset(xe->drm.dev, sysctrl_fini, xe);
 }
@@ -248,4 +256,247 @@ int xe_sysctrl_sdk_api_version(struct xe_device *xe, u16 *version)
 	*version = resp.sdk_api_version;
 
 	return 0;
+}
+
+static int sysctrl_media_defeature(struct xe_device *xe, u8 feature)
+{
+	struct xe_sysctrl_media_defeature_req req = { .feature = feature };
+	struct xe_sysctrl_media_defeature_resp resp = {};
+	struct xe_sysctrl_mailbox_command cmd = {};
+	size_t out_len = 0;
+	int ret;
+
+	xe_sysctrl_create_command(&cmd, XE_SYSCTRL_GROUP_RUNTIME,
+				  XE_SYSCTRL_CMD_MEDIA_DEFEATURE,
+				  &req, sizeof(req), &resp, sizeof(resp));
+
+	ret = xe_sysctrl_send_command(&xe->sc, &cmd, &out_len);
+	if (ret)
+		return ret;
+
+	if (out_len != sizeof(resp)) {
+		xe_err(xe, "sysctrl: unexpected media defeature response length %zu (expected %zu)\n",
+		       out_len, sizeof(resp));
+		return -EPROTO;
+	}
+
+	if (resp.flags & XE_SYSCTRL_MEDIA_DEFEATURE_RESP_INVALID_PARAMETER) {
+		xe_err(xe, "sysctrl: media defeature 0x%02x rejected as invalid\n",
+		       feature);
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
+/*
+ * Check whether the device can use ATS.  The PF's ATS Enable bit is not used,
+ * since a VF can enable ATS later (it only inherits the PF's STU) and VFs
+ * cannot reach the System Controller to defeature it themselves.
+ */
+static bool sysctrl_ats_capable(struct xe_device *xe)
+{
+	return pci_find_ext_capability(to_pci_dev(xe->drm.dev), PCI_EXT_CAP_ID_ATS);
+}
+
+/* Send the media defeature command, logging any failure */
+static int sysctrl_media_defeature_send(struct xe_device *xe, u8 feature)
+{
+	int ret;
+
+	ret = sysctrl_media_defeature(xe, feature);
+	if (ret)
+		xe_err(xe, "sysctrl: failed to defeature media (0x%02x): %pe\n",
+		       feature, ERR_PTR(ret));
+	else
+		xe_dbg(xe, "sysctrl: media defeature 0x%02x done\n", feature);
+
+	return ret;
+}
+
+/* Whether this platform needs the media defeature workaround at all */
+static bool sysctrl_media_defeature_needed(struct xe_device *xe)
+{
+	return XE_DEVICE_WA(xe, 22023247043) &&
+	       xe->info.has_soc_remapper_sysctrl &&
+	       xe->info.has_sysctrl &&
+	       xe->sc.has_media_feature_disable;
+}
+
+/**
+ * xe_sysctrl_media_resume() - Restore the media defeature after power loss or reset
+ * @xe: xe device instance
+ *
+ * The media address translation defeature does not survive a power loss, so
+ * it must be requested again on resume from D3cold or system suspend whenever
+ * media is in use and the device is ATS capable.
+ *
+ * When media is not in use, the media defeature sent at probe is requested
+ * again on every resume and PCI reset.
+ *
+ * Return: 0 on success, error code on failure
+ */
+int xe_sysctrl_media_resume(struct xe_device *xe)
+{
+	if (!sysctrl_media_defeature_needed(xe))
+		return 0;
+
+	if (!xe_device_media_allowed(xe)) {
+		/*
+		 * Media disable is only lost on a secondary bus reset, so this
+		 * is not strictly needed on every resume.  It is cheap though,
+		 * and avoids depending on which reset or power transition the
+		 * device went through.  Failure only costs power, so don't
+		 * fail the resume over it.
+		 */
+		sysctrl_media_defeature_send(xe, XE_SYSCTRL_MEDIA_DEFEATURE_DISABLE);
+		return 0;
+	}
+
+	if (!xe->info.media_verx100 || !sysctrl_ats_capable(xe))
+		return 0;
+
+	return sysctrl_media_defeature_send(xe, XE_SYSCTRL_MEDIA_DEFEATURE_ATS_DISABLE);
+}
+
+/*
+ * Drop media from the device, leaving it as if media had not been allowed.
+ * Only safe during probe, before the media GT is fully brought up.  The
+ * dma_mask_size cap applied for media is left in place, which is harmless
+ * since it is only more restrictive than needed.
+ */
+static void sysctrl_media_drop(struct xe_device *xe)
+{
+	struct xe_tile *tile;
+	u8 id;
+
+	xe->info.media_allowed = false;
+	xe->info.media_verx100 = 0;
+	xe->info.media_name = "none";
+
+	for_each_tile(tile, xe, id) {
+		if (!tile->media_gt)
+			continue;
+
+		tile->media_gt = NULL;
+		xe->info.gt_count--;
+	}
+}
+
+/*
+ * Media disable survives a driver unbind, so bring media back up on teardown.
+ * Otherwise a later probe that allows media, for example after changing
+ * gt_types_allowed, would find it still disabled.
+ *
+ * There is no plain re-enable request, but requesting the address translation
+ * defeature brings media back up, with address translation disabled.  That is
+ * what a probe with media allowed requests anyway, so it is safe to leave in
+ * place.  This is best effort since the device may be wedged; a failure is
+ * logged and teardown continues.
+ */
+static void sysctrl_media_restore(struct xe_device *xe)
+{
+	if (!sysctrl_media_defeature_needed(xe))
+		return;
+
+	if (xe_device_media_allowed(xe))
+		return;
+
+	/*
+	 * The remapper window might get torn down during PCI error recovery,
+	 * so point it back at the mailbox first.
+	 */
+	xe->soc_remapper.set_sysctrl_region(xe, SYSCTRL_MAILBOX_INDEX);
+
+	sysctrl_media_defeature_send(xe, XE_SYSCTRL_MEDIA_DEFEATURE_ATS_DISABLE);
+}
+
+static void sysctrl_media_fini(void *arg)
+{
+	sysctrl_media_restore(arg);
+}
+
+/**
+ * xe_sysctrl_media_shutdown() - Undo the media defeature on device shutdown
+ * @xe: xe device instance
+ *
+ * Shutdown does not run devm actions, so undo the media defeature here too,
+ * for a kexec kernel that may want to use media.
+ */
+void xe_sysctrl_media_shutdown(struct xe_device *xe)
+{
+	sysctrl_media_restore(xe);
+}
+
+/**
+ * xe_sysctrl_media_probe() - Configure media with the System Controller at probe
+ * @xe: xe device instance
+ *
+ * The driver and the System Controller must agree on the media configuration
+ * before media is used.  When media is in use and the device is ATS capable,
+ * address translation for media is not supported and must be defeatured.  This
+ * is done even if the PF has not enabled ATS, since its VFs may enable it
+ * later.  When media has been disabled, either by default or via the
+ * gt_types_allowed configfs attribute, media itself is defeatured so it does
+ * not consume power, and is re-enabled on driver teardown.
+ *
+ * Media cannot be used while the System Controller does not know how it is
+ * configured, so if address translation cannot be defeatured, media is
+ * defeatured and dropped instead and probe continues without it.  If that
+ * fails too, the System Controller is assumed not to support these requests
+ * and none are sent again.
+ *
+ * This is restricted to platforms that need this workaround and must be called
+ * before the media GT is fully initialized, so that media can still be dropped.
+ */
+void xe_sysctrl_media_probe(struct xe_device *xe)
+{
+	bool media_allowed = xe_device_media_allowed(xe);
+	int ret;
+
+	if (!sysctrl_media_defeature_needed(xe))
+		return;
+
+	/*
+	 * The media GMD_ID is not read when media is not allowed, so
+	 * media_verx100 only tells whether media is fused off when it is.
+	 */
+	if (media_allowed && !xe->info.media_verx100)
+		return;
+
+	if (media_allowed) {
+		/*
+		 * If ATS is supported, even if it isn't enabled, always send the ATS disable
+		 * request to the system controller since the VF might try enabling while the
+		 * PF leaves ATS disabled.
+		 */
+		if (!sysctrl_ats_capable(xe))
+			return;
+
+		if (!sysctrl_media_defeature_send(xe, XE_SYSCTRL_MEDIA_DEFEATURE_ATS_DISABLE)) {
+			xe_dbg(xe, "sysctrl: media address translation defeatured\n");
+			return;
+		}
+	}
+
+	/*
+	 * Media disable survives a driver unbind, so only request it once the
+	 * restore is in place.  On any failure, continue without sending media
+	 * requests again.
+	 */
+	ret = devm_add_action(xe->drm.dev, sysctrl_media_fini, xe);
+	if (ret) {
+		xe_err(xe, "sysctrl: failed to register media restore: %pe\n",
+		       ERR_PTR(ret));
+		xe->sc.has_media_feature_disable = false;
+	} else if (sysctrl_media_defeature_send(xe, XE_SYSCTRL_MEDIA_DEFEATURE_DISABLE)) {
+		xe->sc.has_media_feature_disable = false;
+	} else {
+		xe_dbg(xe, "sysctrl: media defeatured\n");
+	}
+
+	if (media_allowed) {
+		sysctrl_media_drop(xe);
+		xe_err(xe, "sysctrl: media configuration failed, continuing without media\n");
+	}
 }

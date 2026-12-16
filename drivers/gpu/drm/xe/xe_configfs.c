@@ -222,10 +222,14 @@
  *
  * This attribute can only be set before binding to the device.
  *
+ * The media GT is excluded by default on Crescent Island due to
+ * Wa_22023247043, so it must be listed here explicitly to be used.  All GT
+ * types are allowed by default on other platforms.
+ *
  * Examples:
  *
  * Allow both primary and media GTs to be initialized and used.  This matches
- * the driver's default behavior::
+ * the driver's default behavior on most platforms::
  *
  *	# echo 'primary,media' > /sys/kernel/config/xe/0000:03:00.0/gt_types_allowed
  *
@@ -323,9 +327,26 @@ static const struct xe_config_device device_defaults = {
 	},
 };
 
-static void set_device_defaults(struct xe_config_device *config)
+/*
+ * Media cannot reach the full device address range on Crescent Island, so it
+ * is left out unless explicitly requested.
+ */
+static u64 gt_types_default(const struct xe_device_desc *desc)
+{
+	u64 gt_types_allowed = device_defaults.gt_types_allowed;
+
+	/* Wa_22023247043 */
+	if (desc->platform == XE_CRESCENTISLAND)
+		return gt_types_allowed & ~BIT_ULL(XE_GT_TYPE_MEDIA);
+
+	return gt_types_allowed;
+}
+
+static void set_device_defaults(struct xe_config_device *config,
+				const struct xe_device_desc *desc)
 {
 	*config = device_defaults;
+	config->gt_types_allowed = gt_types_default(desc);
 #ifdef CONFIG_PCI_IOV
 	config->sriov.max_vfs = xe_modparam.max_vfs;
 #endif
@@ -849,13 +870,13 @@ static ssize_t engines_allowed_store(struct config_item *item, const char *page,
 	return len;
 }
 
-static u64 get_gt_types_allowed(struct pci_dev *pdev)
+static u64 get_gt_types_allowed(struct pci_dev *pdev, u64 default_mask)
 {
 	struct xe_config_group_device *dev = find_xe_config_group_device(pdev);
 	u64 mask;
 
 	if (!dev)
-		return device_defaults.gt_types_allowed;
+		return default_mask;
 
 	scoped_guard(mutex, &dev->lock)
 		mask = dev->config.gt_types_allowed;
@@ -873,19 +894,26 @@ static u64 get_gt_types_allowed(struct pci_dev *pdev)
  */
 bool xe_configfs_primary_gt_allowed(struct pci_dev *pdev)
 {
-	return get_gt_types_allowed(pdev) & BIT_ULL(XE_GT_TYPE_MAIN);
+	return get_gt_types_allowed(pdev, device_defaults.gt_types_allowed) &
+		BIT_ULL(XE_GT_TYPE_MAIN);
 }
 
 /**
  * xe_configfs_media_gt_allowed - determine whether media GTs are supported
  * @pdev: pci device
+ * @desc: device descriptor the driver probed @pdev with
+ *
+ * Without a configfs group for @pdev the platform default from @desc is used,
+ * which excludes media on Crescent Island.
  *
  * Return: True if the media GTs are enabled, false if they have been disabled
- *     via configfs.
+ *     via configfs or by the platform default.
  */
-bool xe_configfs_media_gt_allowed(struct pci_dev *pdev)
+bool xe_configfs_media_gt_allowed(struct pci_dev *pdev,
+				  const struct xe_device_desc *desc)
 {
-	return get_gt_types_allowed(pdev) & BIT_ULL(XE_GT_TYPE_MEDIA);
+	return get_gt_types_allowed(pdev, gt_types_default(desc)) &
+		BIT_ULL(XE_GT_TYPE_MEDIA);
 }
 
 static ssize_t gt_types_allowed_show(struct config_item *item, char *page)
@@ -1525,7 +1553,7 @@ static struct config_group *xe_config_make_device_group(struct config_group *gro
 	dev->desc = match;
 	dev->mode = match->has_sriov ? mode : XE_SRIOV_MODE_NONE;
 
-	set_device_defaults(&dev->config);
+	set_device_defaults(&dev->config, dev->desc);
 
 	config_group_init_type_name(&dev->group, name, &xe_config_device_type);
 	if (dev->mode != XE_SRIOV_MODE_NONE) {
@@ -1575,10 +1603,11 @@ static struct xe_config_group_device *find_xe_config_group_device(struct pci_dev
 }
 
 static void dump_custom_dev_config(struct pci_dev *pdev,
-				   struct xe_config_group_device *dev)
+				   struct xe_config_group_device *dev,
+				   const struct xe_config_device *defaults)
 {
 #define PRI_CUSTOM_ATTR(fmt_, attr_) do { \
-		if (dev->config.attr_ != device_defaults.attr_) \
+		if (dev->config.attr_ != defaults->attr_) \
 			pci_info(pdev, "configfs: " __stringify(attr_) " = " fmt_ "\n", \
 				 dev->config.attr_); \
 	} while (0)
@@ -1607,14 +1636,18 @@ static void dump_custom_dev_config(struct pci_dev *pdev,
 void xe_configfs_check_device(struct pci_dev *pdev)
 {
 	struct xe_config_group_device *dev = find_xe_config_group_device(pdev);
+	struct xe_config_device defaults;
 
 	if (!dev)
 		return;
 
+	memcpy(&defaults, &device_defaults, sizeof(defaults));
+	defaults.gt_types_allowed = gt_types_default(dev->desc);
+
 	/* memcmp here is safe as both are zero-initialized */
-	if (memcmp(&dev->config, &device_defaults, sizeof(dev->config))) {
+	if (memcmp(&dev->config, &defaults, sizeof(dev->config))) {
 		pci_info(pdev, "Found custom settings in configfs\n");
-		dump_custom_dev_config(pdev, dev);
+		dump_custom_dev_config(pdev, dev, &defaults);
 	}
 
 	config_group_put(&dev->group);

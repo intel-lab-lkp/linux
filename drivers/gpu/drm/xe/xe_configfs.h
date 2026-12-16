@@ -15,6 +15,7 @@
 #include "xe_module.h"
 
 struct pci_dev;
+struct xe_device_desc;
 
 /**
  * DOC: survivability_mode configfs bits
@@ -38,7 +39,8 @@ ssize_t xe_configfs_get_ctx_restore_post_bb(struct pci_dev *pdev,
 					    u32 *cs, size_t max_len);
 u64 xe_configfs_get_engines_allowed(struct pci_dev *pdev);
 bool xe_configfs_primary_gt_allowed(struct pci_dev *pdev);
-bool xe_configfs_media_gt_allowed(struct pci_dev *pdev);
+bool xe_configfs_media_gt_allowed(struct pci_dev *pdev,
+				  const struct xe_device_desc *desc);
 u32 xe_configfs_get_migrate_ulls_period_ms(struct pci_dev *pdev);
 u8 xe_configfs_get_survivability_mode(struct pci_dev *pdev);
 bool xe_configfs_get_enable_multi_queue(struct pci_dev *pdev);

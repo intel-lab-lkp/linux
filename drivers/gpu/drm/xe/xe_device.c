@@ -379,6 +379,20 @@ bool xe_device_is_admin_only(const struct xe_device *xe)
 }
 #endif
 
+/**
+ * xe_device_media_allowed() - Check whether the media IP may be used.
+ * @xe: the &xe_device to check
+ *
+ * Returns the decision latched during early probe, see
+ * &xe_device.info.media_allowed.
+ *
+ * Return: true if the media GT may be used, false otherwise.
+ */
+bool xe_device_media_allowed(const struct xe_device *xe)
+{
+	return xe->info.media_allowed;
+}
+
 /* Number of allocated struct xe_device */
 static atomic_t xe_device_count;
 
@@ -1003,6 +1017,12 @@ int xe_device_probe(struct xe_device *xe)
 	if (err)
 		return err;
 
+	/*
+	 * Let the System Controller know how media is configured as early as
+	 * the mailbox allows, before the media GT is fully initialized.
+	 */
+	xe_sysctrl_media_probe(xe);
+
 	err = xe_ras_init(xe);
 	if (err)
 		return err;
@@ -1174,6 +1194,8 @@ void xe_device_shutdown(struct xe_device *xe)
 		xe_gt_shutdown(gt);
 
 	xe_display_shutdown_late(xe);
+
+	xe_sysctrl_media_shutdown(xe);
 
 	if (!xe_driver_flr_disabled(xe)) {
 		/* BOOM! */
@@ -1546,6 +1568,10 @@ int xe_device_resume(struct xe_device *xe, bool flr)
 	xe_i2c_pm_resume(xe, true);
 
 	xe_sysctrl_pm_resume(xe);
+
+	err = xe_sysctrl_media_resume(xe);
+	if (err)
+		return err;
 
 	xe_irq_resume(xe);
 

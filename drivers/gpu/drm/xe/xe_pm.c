@@ -663,8 +663,23 @@ int xe_pm_runtime_resume(struct xe_device *xe)
 
 	xe_i2c_pm_resume(xe, xe->d3cold.allowed);
 
-	if (xe->d3cold.allowed)
+	if (xe->d3cold.allowed) {
 		xe_sysctrl_pm_resume(xe);
+
+		/*
+		 * During probe, we allow this to fail and just
+		 * prevent media enumeration after to allow for
+		 * different firmware versions that might or might
+		 * not support the defeature interface. But for resume,
+		 * if we get to this point and fail, the expectation
+		 * is something critical has failed in hardware or
+		 * firmware and we should not continue with the device
+		 * re-enabling.
+		 */
+		err = xe_sysctrl_media_resume(xe);
+		if (err)
+			goto out;
+	}
 
 	xe_display_pm_runtime_resume_early(xe);
 

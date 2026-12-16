@@ -6,7 +6,10 @@
 #include "xe_pci.h"
 
 #include <kunit/static_stub.h>
+#include <linux/cc_platform.h>
 #include <linux/device/driver.h>
+#include <linux/dma-mapping.h>
+#include <linux/iommu-dma.h>
 #include <linux/module.h>
 #include <linux/pci.h>
 #include <linux/pm_runtime.h>
@@ -638,6 +641,13 @@ static int read_gmdid(struct xe_device *xe, enum xe_gmdid_type type, u32 *ver, u
 	struct xe_reg gmdid_reg = GMD_ID;
 	u32 val;
 
+	/* Don't try to read media ver if media GT is not allowed */
+	if (type == GMDID_MEDIA && !xe_device_media_allowed(xe)) {
+		drm_info(&xe->drm, "Media GT disabled\n");
+		*ver = *revid = 0;
+		return 0;
+	}
+
 	if (IS_SRIOV_VF(xe)) {
 		/*
 		 * To get the value of the GMDID register, VFs must obtain it
@@ -651,12 +661,6 @@ static int read_gmdid(struct xe_device *xe, enum xe_gmdid_type type, u32 *ver, u
 		 */
 		struct xe_gt *gt __free(kfree) = NULL;
 		int err;
-
-		/* Don't try to read media ver if media GT is not allowed */
-		if (type == GMDID_MEDIA && !xe_configfs_media_gt_allowed(to_pci_dev(xe->drm.dev))) {
-			*ver = *revid = 0;
-			return 0;
-		}
 
 		gt = kzalloc_obj(*gt);
 		if (!gt)
@@ -675,8 +679,24 @@ static int read_gmdid(struct xe_device *xe, enum xe_gmdid_type type, u32 *ver, u
 		xe_guc_comm_init_early(&gt->uc.guc);
 
 		err = xe_gt_sriov_vf_bootstrap(gt);
-		if (err)
+		if (err) {
+			/*
+			 * The PF may have disabled media independently of this
+			 * VF's own decision, leaving no media GuC to talk to.
+			 * That only shows up as no reply at all; any other
+			 * error means a GuC answered and is a real failure.
+			 */
+			if (type == GMDID_MEDIA &&
+			    (err == -ETIMEDOUT || err == -ENOLINK)) {
+				drm_info(&xe->drm,
+					 "media not available from PF (%pe), continuing without media\n",
+					 ERR_PTR(err));
+				xe->info.media_allowed = false;
+				*ver = *revid = 0;
+				return 0;
+			}
 			return err;
+		}
 
 		val = xe_gt_sriov_vf_gmdid(gt);
 	} else {
@@ -791,6 +811,53 @@ static int xe_probe_info_early(struct xe_device *xe,
 }
 
 /*
+ * Number of address bits media is able to reach on CRI, where it has no
+ * address translation of its own.
+ */
+#define XE_CRI_MEDIA_ADDR_BITS	46
+
+/*
+ * Decide whether media can be used on CRI.  Media there cannot translate
+ * addresses, so it is only usable if device DMA is guaranteed to stay within
+ * XE_CRI_MEDIA_ADDR_BITS.  dma-iommu guarantees that by allocating IOVAs
+ * below the device dma mask.  Without it, DMA addresses are host physical
+ * addresses, so media is only usable when the host cannot produce an address
+ * wider than media can reach.
+ */
+static bool cri_media_addressable(struct xe_device *xe)
+{
+	/*
+	 * iomem_resource.end is only narrowed to the CPU physical address
+	 * width on x86, so without the IOMMU, media is disabled elsewhere
+	 * (e.g. arm64).
+	 */
+	u64 host_max_addr = iomem_resource.end;
+
+	if (use_dma_iommu(xe->drm.dev))
+		return true;
+
+	/*
+	 * With SME, DMA addresses carry the encryption bit, which sits above
+	 * the CPU physical address width.
+	 */
+	if (cc_platform_has(CC_ATTR_HOST_MEM_ENCRYPT)) {
+		drm_info(&xe->drm,
+			 "IOMMU is not translating device DMA and host memory encryption is active, media is limited to %u bits\n",
+			 XE_CRI_MEDIA_ADDR_BITS);
+		return false;
+	}
+
+	if (host_max_addr <= DMA_BIT_MASK(XE_CRI_MEDIA_ADDR_BITS))
+		return true;
+
+	drm_info(&xe->drm,
+		 "IOMMU is not translating device DMA and the host can produce %u bit physical addresses, media is limited to %u bits\n",
+		 fls64(host_max_addr), XE_CRI_MEDIA_ADDR_BITS);
+
+	return false;
+}
+
+/*
  * Initialize device info content that only depends on static driver_data
  * passed to the driver at probe time from PCI ID table.
  */
@@ -815,6 +882,10 @@ static int xe_info_init_early(struct xe_device *xe,
 		return err;
 
 	xe_wa_process_device_oob(xe);
+
+	xe->info.media_allowed =
+		xe_configfs_media_gt_allowed(to_pci_dev(xe->drm.dev), desc) &&
+		(!XE_DEVICE_WA(xe, 22023247043) || cri_media_addressable(xe));
 
 	xe->info.dma_mask_size = desc->dma_mask_size;
 	xe->info.va_bits = desc->va_bits;
@@ -965,11 +1036,6 @@ static struct xe_gt *alloc_media_gt(struct xe_tile *tile,
 	struct xe_device *xe = tile_to_xe(tile);
 	struct xe_gt *gt;
 
-	if (!xe_configfs_media_gt_allowed(to_pci_dev(xe->drm.dev))) {
-		xe_tile_info(tile, "Media GT disabled via configfs\n");
-		return NULL;
-	}
-
 	if (MEDIA_VER(xe) < 13 || !media_desc)
 		return NULL;
 
@@ -1084,6 +1150,16 @@ static int xe_info_init(struct xe_device *xe,
 		xe->info.media_name = "none";
 		media_desc = NULL;
 	}
+
+	/*
+	 * CRI media cannot address beyond XE_CRI_MEDIA_ADDR_BITS, so clamp the
+	 * whole device when media is present and in use.  This must happen
+	 * before the mask is applied in xe_device_probe().
+	 */
+	if (XE_DEVICE_WA(xe, 22023247043) && media_ip &&
+	    xe_device_media_allowed(xe))
+		xe->info.dma_mask_size = min_t(u8, xe->info.dma_mask_size,
+					       XE_CRI_MEDIA_ADDR_BITS);
 
 	xe->info.has_access_counter = graphics_desc->has_access_counter;
 	xe->info.has_asid = graphics_desc->has_asid;

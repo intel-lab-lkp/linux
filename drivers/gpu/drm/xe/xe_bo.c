@@ -20,6 +20,7 @@
 #include <drm/ttm/ttm_tt.h>
 #include <uapi/drm/xe_drm.h>
 
+#include <generated/xe_device_wa_oob.h>
 #include <kunit/static_stub.h>
 
 #include <trace/events/gpu_mem.h>
@@ -43,6 +44,7 @@
 #include "xe_ttm_stolen_mgr.h"
 #include "xe_vm.h"
 #include "xe_vram_types.h"
+#include "xe_wa.h"
 #include "xe_wedge.h"
 
 const char *const xe_mem_type_to_name[TTM_NUM_MEM_TYPES]  = {
@@ -846,6 +848,29 @@ static int xe_bo_trigger_rebind(struct xe_device *xe, struct xe_bo *bo,
 	return ret;
 }
 
+static int xe_bo_dmabuf_check_sg(struct xe_device *xe, struct sg_table *sg)
+{
+	u64 limit = DMA_BIT_MASK(xe->info.dma_mask_size);
+	struct scatterlist *s;
+	unsigned int i;
+
+	if (!XE_DEVICE_WA(xe, 22023247043) || !xe_device_media_allowed(xe))
+		return 0;
+
+	for_each_sgtable_dma_sg(sg, s, i) {
+		dma_addr_t addr = sg_dma_address(s);
+
+		if (addr + sg_dma_len(s) - 1 > limit) {
+			drm_dbg(&xe->drm,
+				"dma-buf address %pad exceeds the %u-bit device DMA mask\n",
+				&addr, xe->info.dma_mask_size);
+			return -EREMOTEIO;
+		}
+	}
+
+	return 0;
+}
+
 /*
  * The dma-buf map_attachment() / unmap_attachment() is hooked up here.
  * Note that unmapping the attachment is deferred to the next
@@ -864,6 +889,7 @@ static int xe_bo_move_dmabuf(struct ttm_buffer_object *ttm_bo,
 	struct xe_device *xe = ttm_to_xe_device(ttm_bo->bdev);
 	bool device_unplugged = drm_dev_is_unplugged(&xe->drm);
 	struct sg_table *sg;
+	int ret;
 
 	xe_assert(xe, attach);
 	xe_assert(xe, ttm_bo->ttm);
@@ -887,6 +913,16 @@ static int xe_bo_move_dmabuf(struct ttm_buffer_object *ttm_bo,
 	sg = dma_buf_map_sgt(attach, DMA_BIDIRECTIONAL);
 	if (IS_ERR(sg))
 		return PTR_ERR(sg);
+
+	/*
+	 * Wa_22023247043: Make sure the incoming DMA addresses are within
+	 * the target device supported width.
+	 */
+	ret = xe_bo_dmabuf_check_sg(xe, sg);
+	if (ret) {
+		dma_buf_unmap_sgt(attach, sg, DMA_BIDIRECTIONAL);
+		return ret;
+	}
 
 	ttm_bo->sg = sg;
 	xe_tt->sg = sg;
