@@ -37,7 +37,7 @@
  */
 #undef START_IN_KERNEL_MODE
 
-#define DRV_VER "1.0.1"
+#define DRV_VER "1.0.2"
 
 /*
  * According to the Atom N270 datasheet,
@@ -718,9 +718,9 @@ out_err:
 
 static void __exit acerhdf_exit(void)
 {
-	acerhdf_change_fanstate(ACERHDF_FAN_AUTO);
 	acerhdf_unregister_thermal();
 	acerhdf_unregister_platform();
+	acerhdf_change_fanstate(ACERHDF_FAN_AUTO);
 }
 
 MODULE_LICENSE("GPL");
