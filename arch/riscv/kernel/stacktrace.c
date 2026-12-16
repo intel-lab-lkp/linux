@@ -11,6 +11,8 @@
 #include <linux/sched/task_stack.h>
 #include <linux/stacktrace.h>
 #include <linux/ftrace.h>
+#include <linux/uaccess.h>
+#include <linux/unwind_user.h>
 
 #include <asm/stacktrace.h>
 
@@ -224,3 +226,89 @@ void arch_stack_walk_user(stack_trace_consume_fn consume_entry, void *cookie,
 	while (fp && !(fp & 0x7))
 		fp = unwind_user_frame(consume_entry, cookie, fp, 0);
 }
+
+#if defined(CONFIG_UNWIND_USER) && defined(CONFIG_HAVE_UNWIND_USER_CFI)
+/**
+ * unwind_user_cfi_plt_frame() - Match RISC-V PLT stubs lacking CFI FDEs
+ * @state: Current user unwind state (topmost or signal-interrupted).
+ * @vma_start: Start address of the executable ELF VMA containing @state->ip.
+ * @vma_end: End address (exclusive) of the executable ELF VMA.
+ * @out_frame: Output frame recovery rule for unwind_user_next_common().
+ *
+ * Recognizes canonical RV64 and RV32 .plt and .plt0 stubs emitted without
+ * .eh_frame FDEs by linkers such as ld.lld. Neither modifies sp, s0, or ra.
+ *
+ * Return: 0 on match, or -ENOENT if @state->ip is not a recognized PLT stub.
+ */
+int unwind_user_cfi_plt_frame(struct unwind_user_state *state,
+			      unsigned long vma_start, unsigned long vma_end,
+			      struct unwind_user_frame *out_frame)
+{
+	unsigned long before, after;
+	unsigned int n, ip_idx, i, k;
+	u32 ld_t3_t3, ld_t3_t2, srli_t1, ld_t0_t0;
+	__le32 raw[15];
+	u32 insns[15];
+
+	if (!state->sp_valid || (state->ws != 8 && state->ws != 4) ||
+	    state->ip < vma_start || state->ip >= vma_end || (state->ip & 3))
+		return -ENOENT;
+
+	before = min_t(unsigned long, (state->ip - vma_start) / 4, 7);
+	after = min_t(unsigned long, (vma_end - state->ip) / 4, 8);
+	n = before + after;
+	ip_idx = before;
+	if (!after || n < 3)
+		return -ENOENT;
+
+	if (copy_from_user(raw, (const void __user *)(state->ip - before * 4),
+			   n * sizeof(raw[0])))
+		return -ENOENT;
+
+	for (i = 0; i < n; i++)
+		insns[i] = le32_to_cpu(raw[i]);
+
+	ld_t3_t3 = state->ws == 8 ? 0x000e3e03U : 0x000e2e03U;
+	ld_t3_t2 = state->ws == 8 ? 0x0003be03U : 0x0003ae03U;
+	srli_t1 = state->ws == 8 ? 0x00135313U : 0x00235313U;
+	ld_t0_t0 = state->ws == 8 ? 0x0082b283U : 0x0042a283U;
+
+	/* .plt entry: auipc t3, hi; ld/lw t3, lo(t3); jalr t1, t3 */
+	for (k = 0; k + 2 < n; k++) {
+		if (ip_idx < k || ip_idx > k + 2)
+			continue;
+		if ((insns[k] & 0x00000fffU) == 0x00000e17U &&
+		    (insns[k + 1] & 0x000fffffU) == ld_t3_t3 &&
+		    insns[k + 2] == 0x000e0367U)
+			goto matched;
+	}
+
+	/* .plt0 resolver trampoline */
+	for (k = 0; k + 7 < n; k++) {
+		if (ip_idx < k || ip_idx > k + 7)
+			continue;
+		if ((insns[k] & 0x00000fffU) == 0x00000397U &&
+		    insns[k + 1] == 0x41c30333U &&
+		    (insns[k + 2] & 0x000fffffU) == ld_t3_t2 &&
+		    insns[k + 3] == 0xfd430313U &&
+		    (insns[k + 4] & 0x000fffffU) == 0x00038293U &&
+		    (insns[k + 2] >> 20) == (insns[k + 4] >> 20) &&
+		    insns[k + 5] == srli_t1 &&
+		    insns[k + 6] == ld_t0_t0 &&
+		    insns[k + 7] == 0x000e0067U)
+			goto matched;
+	}
+
+	return -ENOENT;
+
+matched:
+	*out_frame = (struct unwind_user_frame){
+		.cfa_rule	= UNWIND_USER_CFA_SP,
+		.cfa_off	= 0,
+		.sp_rule	= UNWIND_USER_REG_SAME,
+		.ra_rule	= UNWIND_USER_REG_SAME,
+		.fp_rule	= UNWIND_USER_REG_SAME,
+	};
+	return 0;
+}
+#endif /* CONFIG_UNWIND_USER && CONFIG_HAVE_UNWIND_USER_CFI */
