@@ -71,9 +71,15 @@ static inline size_t ib_umem_num_dma_blocks(struct ib_umem *umem,
 	       pgsz;
 }
 
+/*
+ * Number of CPU pages the umem spans. This must stay a function of the user
+ * range, umem->iova is replaced by ib_umem_find_best_pgsz().
+ */
 static inline size_t ib_umem_num_pages(struct ib_umem *umem)
 {
-	return ib_umem_num_dma_blocks(umem, PAGE_SIZE);
+	return (ALIGN(umem->address + umem->length, PAGE_SIZE) -
+		ALIGN_DOWN(umem->address, PAGE_SIZE)) >>
+	       PAGE_SHIFT;
 }
 
 struct ib_udata;

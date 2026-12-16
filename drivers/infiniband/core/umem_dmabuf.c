@@ -126,7 +126,7 @@ ib_umem_dmabuf_get_with_dma_device(struct ib_device *device,
 	unsigned long end;
 	struct ib_umem_dmabuf *ret = ERR_PTR(-EINVAL);
 
-	if (check_add_overflow(offset, (unsigned long)size, &end))
+	if (!size || check_add_overflow(offset, (unsigned long)size, &end))
 		return ret;
 
 	dmabuf = dma_buf_get(fd);
@@ -148,9 +148,6 @@ ib_umem_dmabuf_get_with_dma_device(struct ib_device *device,
 	umem->address = offset;
 	umem->writable = ib_access_writable(access);
 	umem->is_dmabuf = 1;
-
-	if (!ib_umem_num_pages(umem))
-		goto out_free_umem;
 
 	umem_dmabuf->attach = dma_buf_dynamic_attach(
 					dmabuf,
