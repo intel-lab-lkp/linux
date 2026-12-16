@@ -998,14 +998,6 @@ static u32 sdebug_get_devsel(struct scsi_device *sdp)
 	return devsel;
 }
 
-static void sdebug_err_free(struct rcu_head *head)
-{
-	struct sdebug_err_inject *inject =
-		container_of(head, typeof(*inject), rcu);
-
-	kfree(inject);
-}
-
 static void sdebug_err_add(struct scsi_device *sdev, struct sdebug_err_inject *new)
 {
 	struct sdebug_dev_info *devip = (struct sdebug_dev_info *)sdev->hostdata;
@@ -1015,7 +1007,7 @@ static void sdebug_err_add(struct scsi_device *sdev, struct sdebug_err_inject *n
 	list_for_each_entry_rcu(err, &devip->inject_err_list, list) {
 		if (err->type == new->type && err->cmd == new->cmd) {
 			list_del_rcu(&err->list);
-			call_rcu(&err->rcu, sdebug_err_free);
+			kfree_rcu(err, rcu);
 		}
 	}
 
@@ -1039,7 +1031,7 @@ static int sdebug_err_remove(struct scsi_device *sdev, const char *buf, size_t c
 	list_for_each_entry_rcu(err, &devip->inject_err_list, list) {
 		if (err->type == type && err->cmd == cmd) {
 			list_del_rcu(&err->list);
-			call_rcu(&err->rcu, sdebug_err_free);
+			kfree_rcu(err, rcu);
 			spin_unlock(&devip->list_lock);
 			kfree(buf);
 			return count;
@@ -7016,7 +7008,7 @@ static void scsi_debug_sdev_destroy(struct scsi_device *sdp)
 	spin_lock(&devip->list_lock);
 	list_for_each_entry_rcu(err, &devip->inject_err_list, list) {
 		list_del_rcu(&err->list);
-		call_rcu(&err->rcu, sdebug_err_free);
+		kfree_rcu(err, rcu);
 	}
 	spin_unlock(&devip->list_lock);
 
