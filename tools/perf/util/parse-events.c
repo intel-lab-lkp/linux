@@ -179,7 +179,7 @@ __add_event(struct list_head *list, int *idx,
 	    struct perf_cpu_map *user_cpus, u64 alternate_hw_config)
 {
 	struct evsel *evsel;
-	bool is_pmu_core;
+	bool is_pmu_core, is_pmu_uncore;
 	struct perf_cpu_map *cpus, *pmu_cpus;
 	bool has_user_cpus = !perf_cpu_map__is_empty(user_cpus);
 
@@ -228,19 +228,38 @@ __add_event(struct list_head *list, int *idx,
 
 	if (pmu) {
 		is_pmu_core = pmu->is_core;
+		is_pmu_uncore = pmu->is_uncore;
 		pmu_cpus = perf_cpu_map__get(pmu->cpus);
 		if (perf_cpu_map__is_empty(pmu_cpus))
 			pmu_cpus = cpu_map__online();
 	} else {
 		is_pmu_core = (attr->type == PERF_TYPE_HARDWARE ||
 			       attr->type == PERF_TYPE_HW_CACHE);
+		is_pmu_uncore = false;
 		pmu_cpus = is_pmu_core ? cpu_map__online() : NULL;
 	}
 
-	if (has_user_cpus)
-		cpus = perf_cpu_map__get(user_cpus);
-	else
+	if (has_user_cpus) {
+		if (!is_pmu_uncore && !perf_cpu_map__is_empty(pmu_cpus) &&
+		    !perf_cpu_map__has_any_cpu(user_cpus) &&
+		    !perf_cpu_map__is_subset(pmu_cpus, user_cpus)) {
+			/*
+			 * Mirror __perf_evlist__propagate_maps() so evsel->core.cpus
+			 * is already accurate for non-uncore PMUs at parse time. Keep
+			 * a disjoint user_cpus non-empty so propagation still removes
+			 * the evsel instead of treating empty cpus as unset.
+			 */
+			cpus = perf_cpu_map__intersect(pmu_cpus, user_cpus);
+			if (perf_cpu_map__is_empty(cpus)) {
+				perf_cpu_map__put(cpus);
+				cpus = perf_cpu_map__get(user_cpus);
+			}
+		} else {
+			cpus = perf_cpu_map__get(user_cpus);
+		}
+	} else {
 		cpus = perf_cpu_map__get(pmu_cpus);
+	}
 
 	if (init_attr)
 		event_attr_init(attr);
@@ -267,9 +286,9 @@ __add_event(struct list_head *list, int *idx,
 	(*idx)++;
 	evsel->core.cpus = cpus;
 	evsel->core.pmu_cpus = pmu_cpus;
-	evsel->core.requires_cpu = pmu ? pmu->is_uncore : false;
+	evsel->core.requires_cpu = is_pmu_uncore;
 	evsel->core.is_pmu_core = is_pmu_core;
-	evsel->core.is_pmu_uncore = pmu ? pmu->is_uncore : false;
+	evsel->core.is_pmu_uncore = is_pmu_uncore;
 	evsel->core.reads_only_on_cpu_idx0 = perf_pmu__reads_only_on_cpu_idx0(attr);
 	evsel->pmu = pmu;
 	evsel->alternate_hw_config = alternate_hw_config;
