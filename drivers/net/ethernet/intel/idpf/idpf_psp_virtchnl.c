@@ -196,22 +196,126 @@ release_rx:
 }
 
 /**
+ * idpf_psp_rotation_request - Request a PSP master key rotation
+ * @adapter: Driver specific private structure
+ * @cp_gen: filled with the master key generation of the CP after the rotation
+ *
+ * Return: 0 on success, -EOPNOTSUPP if VIRTCHNL2_CAP_PSP_REQUEST_ROTATION was
+ * not granted, other negative error code on failure.
+ */
+int idpf_psp_rotation_request(struct idpf_adapter *adapter, u32 *cp_gen)
+{
+	struct libie_ctlq_xn_send_params xn_params = {
+		.chnl_opcode	= VIRTCHNL2_OP_PSP_ROTATE_KEYGEN_REQUEST,
+		.timeout_ms	= IDPF_VC_XN_DEFAULT_TIMEOUT_MSEC,
+	};
+	const struct virtchnl2_psp_rotate_keygen_response *resp;
+	struct virtchnl2_psp_rotate_keygen_request req = { };
+	int err;
+
+	if (!(adapter->psp.psp_caps & VIRTCHNL2_CAP_PSP_REQUEST_ROTATION))
+		return -EOPNOTSUPP;
+
+	req.vport_id = cpu_to_le32(READ_ONCE(adapter->psp.vport_id));
+	/* req.domain stays zeroed: VIRTCHNL2_PSP_DOMAIN_NONE */
+
+	err = idpf_send_mb_msg_stack(adapter, &xn_params, &req);
+	if (err) {
+		net_warn_ratelimited("%s: err %d\n", __func__, err);
+		return err;
+	}
+
+	resp = xn_params.recv_mem.iov_base;
+	if (xn_params.recv_mem.iov_len >= sizeof(*resp)) {
+		*cp_gen = le32_to_cpu(resp->master_key_generation_id);
+	} else {
+		net_warn_ratelimited("%s: invalid reply of %zu bytes\n",
+				     __func__, xn_params.recv_mem.iov_len);
+		err = -EIO;
+	}
+	libie_ctlq_release_rx_buf(&xn_params.recv_mem);
+
+	return err;
+}
+
+/**
+ * idpf_psp_rotation_event - Handle a VIRTCHNL2_EVENT_PSP_ROTATE_KEY event
+ * @adapter: Driver specific private structure
+ * @ctlq_msg: event message, its receive buffer is released by the caller
+ *
+ * The CP rotated the master keys, it reports the generation of the new active
+ * master key, which is logged. The CP also sends the event for the rotations
+ * that the driver requested.
+ *
+ * The PSP device generation follows a rotation that the PSP core didn't
+ * request when the next RX key is allocated, see idpf_psp_rx_spi_alloc(): the
+ * associations whose master key the rotation discarded stop matching the
+ * packets of their key phase once the first RX key of the new master key is
+ * handed out. The PSP device lock, which protects the generation, can't be
+ * taken here: it is held across synchronous mailbox requests that are
+ * completed by the mailbox task running this handler.
+ *
+ * The PSP core itself is not told: these associations aren't marked stale and
+ * no key rotation notification is sent. mlx5 has the same limitation, see "no
+ * support for protecting against external rotations" in
+ * mlx5e_psp_key_rotate(). A PSP core helper for drivers, doing what
+ * psp_nl_key_rotate_doit() does after the ->key_rotate() op succeeded, would
+ * lift it.
+ */
+void idpf_psp_rotation_event(struct idpf_adapter *adapter,
+			     const struct libie_ctlq_msg *ctlq_msg)
+{
+	const struct virtchnl2_psp_rotation_event *rt_event;
+	const struct kvec *buff = &ctlq_msg->recv_mem;
+	u32 gen;
+
+	if (!idpf_is_psp_ena(adapter)) {
+		net_warn_ratelimited("PSP not enabled, ignoring PSP rotation event.\n");
+		return;
+	}
+
+	if (!buff->iov_base || buff->iov_len < sizeof(*rt_event)) {
+		net_warn_ratelimited("Invalid payload size for PSP rotation event, payload size: %zu, expected min: %zu\n",
+				     buff->iov_len, sizeof(*rt_event));
+		return;
+	}
+
+	rt_event = buff->iov_base;
+	gen = le32_to_cpu(rt_event->psp_rotate_event.active_master_key_generation_id);
+
+	net_info_ratelimited("PSP Rotation Event processed, active master key generation %u.\n",
+			     gen);
+}
+
+/**
  * idpf_psp_recv_late_reply - Handle a late reply to a PSP request
  * @adapter: Driver specific private structure
  * @ctlq_msg: reply, its receive buffer is released by the caller
  *
  * libie passes the replies to requests that timed out to idpf_recv_event_msg().
  * The RX key of an allocation reply is wiped.
+ * A key rotation reply is logged: the request failed, see
+ * idpf_psp_key_rotate(), so a rotation applied late is handled as one that
+ * the CP did on its own.
  */
 void idpf_psp_recv_late_reply(struct idpf_adapter *adapter,
 			      const struct libie_ctlq_msg *ctlq_msg)
 {
 	const struct kvec *buff = &ctlq_msg->recv_mem;
+	const struct virtchnl2_psp_rotate_keygen_response *rot_resp;
 
 	switch (ctlq_msg->chnl_opcode) {
 	case VIRTCHNL2_OP_PSP_ALLOCATE_KEYS:
 		if (buff->iov_base)
 			memzero_explicit(buff->iov_base, buff->iov_len);
+		break;
+	case VIRTCHNL2_OP_PSP_ROTATE_KEYGEN_REQUEST:
+		rot_resp = buff->iov_base;
+		if (ctlq_msg->chnl_retval)
+			net_warn_ratelimited("PSP key rotation failed after timeout\n");
+		else if (rot_resp && buff->iov_len >= sizeof(*rot_resp))
+			net_warn_ratelimited("PSP key rotation applied after timeout, master key generation %u\n",
+					     le32_to_cpu(rot_resp->master_key_generation_id));
 		break;
 	default:
 		break;

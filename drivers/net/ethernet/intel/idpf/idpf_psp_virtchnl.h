@@ -13,5 +13,6 @@ int idpf_send_get_psp_caps(struct idpf_adapter *adapter,
 			   struct virtchnl2_psp_get_caps *caps);
 int idpf_send_allocate_psp_key(struct idpf_adapter *adapter,
 			       struct idpf_psp_rx_key *key);
+int idpf_psp_rotation_request(struct idpf_adapter *adapter, u32 *cp_gen);
 
 #endif /* !_IDPF_PSP_VIRTCHNL_H_ */

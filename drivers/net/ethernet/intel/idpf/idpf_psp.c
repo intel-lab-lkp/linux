@@ -100,6 +100,12 @@ void idpf_psp_init(struct idpf_adapter *adapter)
 		return;
 	}
 
+	/* The next PSP device starts at generation 0, the master keys of the
+	 * CP are learned again
+	 */
+	psp->generation = 0;
+	psp->cp_gen_valid = false;
+
 	/* The counters cover the time since the core init */
 	atomic_set(&psp->keys_allocated, 0);
 
@@ -126,6 +132,51 @@ static int idpf_psp_set_config(struct psp_dev *psd, struct psp_dev_config *conf,
 }
 
 /**
+ * idpf_psp_gen_sync - Make the PSP device generation follow the CP
+ * @adapter: private data struct
+ * @psd: PSP device, locked
+ * @cp_gen: master key generation reported by the CP
+ *
+ * The CP owns the two master keys which derive the RX keys. It rotates them
+ * when the PSP device asks, see idpf_psp_key_rotate(), and on its own: a
+ * function may not even be allowed to ask. It reports the generation of the
+ * master key with each RX key, and the new one in its reply to a rotation
+ * request.
+ *
+ * The PSP device generation advances when the master key generation of the CP
+ * does, so that the generation which the PSP core gives to an association
+ * identifies the master key of its RX key, whoever rotated the master keys.
+ * It advances by one whatever the number of rotations of the CP: the PSP core
+ * only compares generations, and a multiple of the 7 bit range of the PSP
+ * device generation must not look like no rotation.
+ *
+ * Return: true if the PSP device generation advanced.
+ */
+static bool idpf_psp_gen_sync(struct idpf_adapter *adapter,
+			      struct psp_dev *psd, u32 cp_gen)
+{
+	struct idpf_adapter_psp *psp = &adapter->psp;
+
+	lockdep_assert_held(&psd->lock);
+
+	if (!psp->cp_gen_valid) {
+		psp->cp_gen = cp_gen;
+		psp->cp_gen_valid = true;
+		return false;
+	}
+
+	/* Not newer, e.g. an RX key of the master key already known */
+	if ((s32)(cp_gen - psp->cp_gen) <= 0)
+		return false;
+
+	psp->cp_gen = cp_gen;
+	psp->generation = (psp->generation + 1) & PSP_GEN_VALID_MASK;
+	psd->generation = psp->generation;
+
+	return true;
+}
+
+/**
  * idpf_psp_rx_spi_alloc - Allocate a PSP RX SPI and key
  * @psd: PSP device
  * @version: PSP version
@@ -135,6 +186,13 @@ static int idpf_psp_set_config(struct psp_dev *psd, struct psp_dev_config *conf,
  * Allocate one RX key with a synchronous VIRTCHNL2_OP_PSP_ALLOCATE_KEYS
  * request.
  *
+ * The PSP core gave the generation of the PSP device to the association
+ * before calling this op. If the CP rotated the master keys on its own since
+ * the last RX key, that generation isn't the one of the master key of the new
+ * RX key, whose packets would be dropped: fail with -EAGAIN. The generation of
+ * the PSP device was updated, so the next allocation succeeds.
+ * An RX key of a master key older than the one already known is refused.
+ *
  * Return: 0 on success, negative error code on failure.
  */
 static int idpf_psp_rx_spi_alloc(struct psp_dev *psd, u32 version,
@@ -143,6 +201,7 @@ static int idpf_psp_rx_spi_alloc(struct psp_dev *psd, u32 version,
 {
 	struct idpf_adapter *adapter = idpf_netdev_to_adapter(psd->main_netdev);
 	struct idpf_psp_rx_key rx_key;
+	u8 gen = psd->generation;
 	int err;
 
 	/* Only version 0 keys are allocated, see idpf_psp_register() */
@@ -157,9 +216,78 @@ static int idpf_psp_rx_spi_alloc(struct psp_dev *psd, u32 version,
 		return err;
 	}
 
+	idpf_psp_gen_sync(adapter, psd, rx_key.generation);
+	if (rx_key.generation != adapter->psp.cp_gen) {
+		memzero_explicit(&rx_key, sizeof(rx_key));
+		NL_SET_ERR_MSG_MOD(extack, "PSP RX key of a stale master key");
+		return -EIO;
+	}
+
+	if (psd->generation != gen) {
+		memzero_explicit(&rx_key, sizeof(rx_key));
+		NL_SET_ERR_MSG_MOD(extack, "PSP master keys rotated by CP, try again");
+		return -EAGAIN;
+	}
+
 	key->spi = rx_key.spi;
 	memcpy(key->key, rx_key.key, sizeof(rx_key.key));
 	memzero_explicit(&rx_key, sizeof(rx_key));
+
+	return 0;
+}
+
+/**
+ * idpf_psp_key_rotate - Rotate the PSP master keys
+ * @psd: PSP device
+ * @extack: netlink extended ack for error reporting
+ *
+ * The PSP core suggests the next generation before calling this op. The
+ * generation follows the master key generation of the CP instead, see
+ * idpf_psp_gen_sync(). The rotation fails if the CP doesn't report a newer
+ * master key generation than the one already known.
+ *
+ * If the request fails, the generation doesn't change. If it timed out, the CP
+ * may still have rotated: the outcome is logged, see
+ * idpf_psp_recv_late_reply(), and a rotation is handled as one that the CP did
+ * on its own, see idpf_psp_rx_spi_alloc().
+ *
+ * Return: 0 on success, negative error code on failure.
+ */
+static int idpf_psp_key_rotate(struct psp_dev *psd,
+			       struct netlink_ext_ack *extack)
+{
+	struct idpf_adapter *adapter = idpf_netdev_to_adapter(psd->main_netdev);
+	struct idpf_adapter_psp *psp = &adapter->psp;
+	bool known = psp->cp_gen_valid;
+	u8 gen = psp->generation;
+	u32 cp_gen;
+	int err;
+
+	psd->generation = gen;
+
+	err = idpf_psp_rotation_request(adapter, &cp_gen);
+	if (err) {
+		if (err == -EOPNOTSUPP)
+			NL_SET_ERR_MSG_MOD(extack, "PSP key rotation request not granted by CP");
+		else
+			NL_SET_ERR_MSG_MOD(extack, "PSP key rotation request failed");
+
+		return err;
+	}
+
+	if (idpf_psp_gen_sync(adapter, psd, cp_gen))
+		return 0;
+
+	if (known) {
+		NL_SET_ERR_MSG_MOD(extack, "PSP master key generation not advanced by CP");
+		return -EIO;
+	}
+
+	/* The first master key generation that the CP reported, no RX key
+	 * was allocated before: the rotation still starts a new generation
+	 */
+	psp->generation = (gen + 1) & PSP_GEN_VALID_MASK;
+	psd->generation = psp->generation;
 
 	return 0;
 }
@@ -168,6 +296,7 @@ static int idpf_psp_rx_spi_alloc(struct psp_dev *psd, u32 version,
 static struct psp_dev_ops idpf_psp_ops = {
 	.set_config	= idpf_psp_set_config,
 	.rx_spi_alloc	= idpf_psp_rx_spi_alloc,
+	.key_rotate	= idpf_psp_key_rotate,
 };
 
 /**

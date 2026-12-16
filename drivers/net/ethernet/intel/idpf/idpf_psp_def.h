@@ -36,6 +36,12 @@ struct idpf_psp_rx_key {
  *	      requests are sent without vport_ctrl_lock, while a soft reset
  *	      rewrites the vport and a hard reset frees it. Set in
  *	      idpf_vport_alloc().
+ * @generation: PSP device generation. A copy, as the PSP core overwrites the
+ *		one of the PSP device before a key rotation.
+ * @cp_gen: master key generation of the CP that @generation stands for, see
+ *	    idpf_psp_gen_sync()
+ * @cp_gen_valid: @cp_gen is set. The three are protected by the PSP device
+ *		  lock.
  * @keys_allocated: RX keys allocated
  * @psp_dev: the PSP device, see idpf_psp_register()
  * @caps: capabilities of @psp_dev
@@ -46,6 +52,9 @@ struct idpf_adapter_psp {
 	u8 saidx_width;
 	u32 psp_caps;
 	u32 vport_id;
+	u8 generation;
+	u32 cp_gen;
+	bool cp_gen_valid;
 	atomic_t keys_allocated;
 	struct psp_dev *psp_dev;
 	struct psp_dev_caps caps;
