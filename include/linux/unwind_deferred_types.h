@@ -4,10 +4,14 @@
 
 #include <linux/types.h>
 #include <linux/atomic.h>
+#include <linux/unwind_user_types.h>
 
 struct unwind_cache {
 	unsigned long		unwind_completed;
 	unsigned int		nr_entries;
+#ifdef CONFIG_HAVE_UNWIND_USER_CFI
+	struct unwind_user_cfi_table cfi_cache;
+#endif
 	unsigned long		entries[];
 };
 
