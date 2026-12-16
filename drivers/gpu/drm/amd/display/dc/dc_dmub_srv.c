@@ -41,6 +41,30 @@
 #define DC_LOGGER CTX->logger
 #define GPINT_RETRY_NUM 20
 
+/*
+ * When disable_timeout is set, a DMUB wait that times out is retried instead
+ * of failing, because DMCUB can legitimately take longer than the per-call
+ * timeout and proceeding while it is still busy races with IPS. The retries
+ * are bounded so that a DMCUB that has stopped responding is reported through
+ * the existing error paths instead of spinning forever. The bound is far
+ * above any observed legitimate latency and well below the hard lockup
+ * threshold, since some of these waits run with interrupts disabled.
+ */
+#define DC_DMUB_RETRY_BUDGET_NS 2000000000ULL
+
+static bool dc_dmub_srv_should_retry(const struct dc_dmub_srv *dc_dmub_srv,
+				     enum dmub_status status,
+				     unsigned long long start_ns)
+{
+	struct dc_context *ctx = dc_dmub_srv->ctx;
+
+	if (!dc_dmub_srv->disable_timeout || status == DMUB_STATUS_OK)
+		return false;
+
+	return dm_get_elapse_time_in_ns(ctx, dm_get_timestamp(ctx), start_ns) <
+	       DC_DMUB_RETRY_BUDGET_NS;
+}
+
 static void dc_dmub_srv_construct(struct dc_dmub_srv *dc_srv, struct dc *dc,
 				  struct dmub_srv *dmub)
 {
@@ -85,6 +109,7 @@ bool dc_dmub_srv_wait_for_pending(struct dc_dmub_srv *dc_dmub_srv)
 	struct dmub_srv *dmub;
 	struct dc_context *dc_ctx;
 	enum dmub_status status;
+	unsigned long long start_ns;
 
 	if (!dc_dmub_srv || !dc_dmub_srv->dmub)
 		return false;
@@ -92,9 +117,10 @@ bool dc_dmub_srv_wait_for_pending(struct dc_dmub_srv *dc_dmub_srv)
 	dc_ctx = dc_dmub_srv->ctx;
 	dmub = dc_dmub_srv->dmub;
 
+	start_ns = dm_get_timestamp(dc_ctx);
 	do {
 		status = dmub_srv_wait_for_pending(dmub, DMUB_CMD_DEFAULT_MAX_WAIT_US);
-	} while (dc_dmub_srv->disable_timeout && status != DMUB_STATUS_OK);
+	} while (dc_dmub_srv_should_retry(dc_dmub_srv, status, start_ns));
 
 	if (status != DMUB_STATUS_OK) {
 		DC_ERROR("Error waiting for DMUB idle: status=%d\n", status);
@@ -152,6 +178,7 @@ static bool dc_dmub_srv_reg_cmd_list_queue_execute(struct dc_dmub_srv *dc_dmub_s
 	struct dc_context *dc_ctx;
 	struct dmub_srv *dmub;
 	enum dmub_status status = DMUB_STATUS_OK;
+	unsigned long long start_ns;
 	unsigned int i;
 
 	if (!dc_dmub_srv || !dc_dmub_srv->dmub)
@@ -162,9 +189,10 @@ static bool dc_dmub_srv_reg_cmd_list_queue_execute(struct dc_dmub_srv *dc_dmub_s
 
 	for (i = 0 ; i < count; i++) {
 		/* confirm no messages pending */
+		start_ns = dm_get_timestamp(dc_ctx);
 		do {
 			status = dmub_srv_wait_for_idle(dmub, timeout_us);
-		} while (dc_dmub_srv->disable_timeout && status != DMUB_STATUS_OK);
+		} while (dc_dmub_srv_should_retry(dc_dmub_srv, status, start_ns));
 
 		/* queue command */
 		if (status == DMUB_STATUS_OK)
@@ -195,6 +223,7 @@ static bool dc_dmub_srv_fb_cmd_list_queue_execute(struct dc_dmub_srv *dc_dmub_sr
 	struct dc_context *dc_ctx;
 	struct dmub_srv *dmub;
 	enum dmub_status status;
+	unsigned long long start_ns;
 	unsigned int i;
 
 	if (!dc_dmub_srv || !dc_dmub_srv->dmub)
@@ -218,9 +247,10 @@ static bool dc_dmub_srv_fb_cmd_list_queue_execute(struct dc_dmub_srv *dc_dmub_sr
 			if (status == DMUB_STATUS_POWER_STATE_D3)
 				return false;
 
+			start_ns = dm_get_timestamp(dc_ctx);
 			do {
-					status = dmub_srv_wait_for_inbox_free(dmub, timeout_us, count - i);
-			} while (dc_dmub_srv->disable_timeout && status != DMUB_STATUS_OK);
+				status = dmub_srv_wait_for_inbox_free(dmub, timeout_us, count - i);
+			} while (dc_dmub_srv_should_retry(dc_dmub_srv, status, start_ns));
 
 			/* Requeue the command. */
 			status = dmub_srv_fb_cmd_queue(dmub, &cmd_list[i]);
@@ -325,6 +355,7 @@ bool dc_dmub_srv_wait_for_idle(struct dc_dmub_srv *dc_dmub_srv,
 {
 	struct dmub_srv *dmub;
 	enum dmub_status status;
+	unsigned long long start_ns;
 
 	if (!dc_dmub_srv || !dc_dmub_srv->dmub)
 		return false;
@@ -333,9 +364,10 @@ bool dc_dmub_srv_wait_for_idle(struct dc_dmub_srv *dc_dmub_srv,
 
 	// Wait for DMUB to process command
 	if (wait_type != DM_DMUB_WAIT_TYPE_NO_WAIT) {
+		start_ns = dm_get_timestamp(dc_dmub_srv->ctx);
 		do {
 			status = dmub_srv_wait_for_idle(dmub, timeout_us);
-		} while (dc_dmub_srv->disable_timeout && status != DMUB_STATUS_OK);
+		} while (dc_dmub_srv_should_retry(dc_dmub_srv, status, start_ns));
 
 		if (status != DMUB_STATUS_OK) {
 			DC_LOG_DEBUG("No reply for DMUB command: status=%d\n", status);
@@ -1351,6 +1383,7 @@ bool dc_dmub_srv_is_hw_pwr_up(struct dc_dmub_srv *dc_dmub_srv, bool wait)
 {
 	struct dc_context *dc_ctx;
 	enum dmub_status status;
+	unsigned long long start_ns;
 
 	if (!dc_dmub_srv || !dc_dmub_srv->dmub)
 		return true;
@@ -1358,16 +1391,14 @@ bool dc_dmub_srv_is_hw_pwr_up(struct dc_dmub_srv *dc_dmub_srv, bool wait)
 	dc_ctx = dc_dmub_srv->ctx;
 
 	if (wait) {
-		if (dc_dmub_srv->disable_timeout) {
-			do {
-				status = dmub_srv_wait_for_hw_pwr_up(dc_dmub_srv->dmub, 500000);
-			} while (status != DMUB_STATUS_OK);
-		} else {
+		start_ns = dm_get_timestamp(dc_ctx);
+		do {
 			status = dmub_srv_wait_for_hw_pwr_up(dc_dmub_srv->dmub, 500000);
-			if (status != DMUB_STATUS_OK) {
-				DC_ERROR("Error querying DMUB hw power up status: error=%d\n", status);
-				return false;
-			}
+		} while (dc_dmub_srv_should_retry(dc_dmub_srv, status, start_ns));
+
+		if (status != DMUB_STATUS_OK) {
+			DC_ERROR("Error querying DMUB hw power up status: error=%d\n", status);
+			return false;
 		}
 	} else
 		return dmub_srv_is_hw_pwr_up(dc_dmub_srv->dmub);
