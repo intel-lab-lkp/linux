@@ -2,7 +2,6 @@
 /*
  * Copyright (c) 2020 MediaTek Inc.
  *
- * Author: Fish Wu <fish.wu@mediatek.com>
  *
  */
 
@@ -317,9 +316,27 @@ static int mtk_aie_vb2_queue_setup(struct vb2_queue *vq,
 		return 0;
 	}
 
+	/*
+	 * VIDIOC_CREATE_BUFS passes the plane count it intends to use, so the
+	 * sizes have to be checked against the negotiated format here too.
+	 */
+	if (vq->type == V4L2_BUF_TYPE_META_CAPTURE) {
+		if (*num_planes != 1 || sizes[0] < ctx->dst_fmt.buffersize)
+			return -EINVAL;
+		return 0;
+	}
+
+	if (*num_planes != ctx->src_fmt.num_planes)
+		return -EINVAL;
+	for (plane = 0; plane < *num_planes; plane++) {
+		if (sizes[plane] < ctx->src_fmt.plane_fmt[plane].sizeimage)
+			return -EINVAL;
+	}
+
 	return 0;
 }
 
+/* Return every buffer that was queued before streaming could be started. */
 static void mtk_aie_return_all_buffers(struct mtk_aie_ctx *ctx,
 				       enum vb2_buffer_state state)
 {
@@ -453,6 +470,8 @@ static void aie_dumpinfo(struct mtk_aie_dev *fd)
 
 	if (fd->tr_info.dstdata_size <= AIE_DEBUG_RAW_DATA_SIZE)
 		memcpy(dstrawdata, fd->tr_info.dstdata_buf, fd->tr_info.dstdata_size);
+
+	mutex_unlock(&fd->tr_info.lock);
 }
 #endif
 
@@ -515,7 +534,8 @@ static void mtk_aie_vb2_stop_streaming(struct vb2_queue *vq)
 	if (vq->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
 		fd->fd_stream_count--;
 		if (fd->fd_stream_count > 0)
-			dev_info(fd->dev, "stop: fd_stream_count = %d\n", fd->fd_stream_count);
+			dev_dbg(fd->dev, "stop: fd_stream_count = %d\n",
+				fd->fd_stream_count);
 		else
 			mtk_aie_hw_disconnect(fd);
 	}
@@ -905,18 +925,10 @@ static int mtk_vfd_release(struct file *filp)
 
 static __poll_t mtk_vfd_fop_poll(struct file *file, poll_table *wait)
 {
-	struct mtk_aie_ctx *ctx =
-		container_of(file->private_data, struct mtk_aie_ctx, fh);
-
-	struct mtk_aie_dev *fd = ctx->fd_dev;
-
-	if (fd->fd_state & STATE_INIT) {
-		if (!mtk_aie_job_wait_finish(ctx->fd_dev)) {
-			dev_info(ctx->dev, "wait job finish timeout from poll\n");
-			return EPOLLERR;
-		}
-	}
-
+	/*
+	 * poll() must not sleep; completion is reported through the queue's
+	 * own wait queue by v4l2_m2m_fop_poll().
+	 */
 	return v4l2_m2m_fop_poll(file, wait);
 }
 
@@ -1031,6 +1043,8 @@ static int mtk_aie_prepare_job(struct mtk_aie_ctx *ctx,
 	cfg->en_padding = param.en_padding;
 	cfg->src_padding = param.src_padding;
 	cfg->freq_level = param.freq_level;
+	cfg->fld_face_num = param.fld_face_num;
+	memcpy(cfg->fld_input, param.fld_input, sizeof(cfg->fld_input));
 
 	cfg->src_img_addr = vb2_dma_contig_plane_dma_addr(&src_buf->vb2_buf, 0);
 	if (sfmt->num_planes == 2)
@@ -1232,6 +1246,10 @@ static void mtk_aie_frame_done_worker(struct work_struct *work)
 	case ATTRIBUTEMODE:
 		aie_get_attr_result(fd, fd->result);
 		break;
+	case FLDMODE:
+		if (fd->fld_available)
+			aie_get_fld_result(fd, fd->aie_cfg, fd->result);
+		break;
 	default:
 		dev_dbg(fd->dev, "Wrong sel_mode\n");
 		break;
@@ -1290,12 +1308,6 @@ static const struct file_operations aie_debug_dump_fops = {
 	.read = aie_dbg_dump_read,
 };
 
-static int aie_dbg_trigger_open(struct inode *inode, struct file *file)
-{
-	file->private_data = inode->i_private;
-	return 0;
-}
-
 static ssize_t aie_dbg_trigger_write(struct file *file, const char __user *buf,
 				     size_t len, loff_t *ppos)
 {
@@ -1324,7 +1336,7 @@ static ssize_t aie_dbg_trigger_read(struct file *file, char __user *buf,
 
 static const struct file_operations aie_debug_trigger_fops = {
 	.owner = THIS_MODULE,
-	.open = aie_dbg_trigger_open,
+	.open = simple_open,
 	.write = aie_dbg_trigger_write,
 	.read = aie_dbg_trigger_read,
 };
@@ -1358,8 +1370,8 @@ static int mtk_aie_debugfs_init(struct mtk_aie_dev *fd)
 
 	debugfs_create_blob("dstdata.raw", 0444, aie_debugfs_root, &dstdata);
 
-	fd->tr_info.dump_size = AIE_DUMP_BUFFER_SIZE;
 	mutex_init(&fd->tr_info.lock);
+	fd->tr_info.dump_size = AIE_DUMP_BUFFER_SIZE;
 	fd->tr_info.dump_buffer = kvmalloc(fd->tr_info.dump_size, GFP_KERNEL);
 	if (!fd->tr_info.dump_buffer) {
 		debugfs_remove_recursive(aie_debugfs_root);
@@ -1481,23 +1493,6 @@ static int mtk_aie_probe(struct platform_device *pdev)
 
 	dev_set_drvdata(dev, fd);
 	fd->dev = dev;
-
-	irq = platform_get_irq(pdev, 0);
-	if (irq < 0)
-		return irq;
-
-	ret = devm_request_irq(dev,
-			       irq,
-			       mtk_aie_irq,
-			       IRQF_SHARED,
-			       dev_driver_string(dev),
-			       fd
-		);
-	if (ret) {
-		dev_err(dev, "Failed to request irq\n");
-		return ret;
-	}
-	fd->irq = irq;
 
 	fd->fd_base = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(fd->fd_base)) {
@@ -1660,6 +1655,7 @@ static const struct dev_pm_ops mtk_aie_pm_ops = {
 
 static const struct mtk_aie_variant aie_31_drvdata = {
 	.hw_version = 31,
+	.fld_enable = 1,
 	.y2r_cfg_size = 34,
 	.rs_cfg_size = 30,
 	.fd_cfg_size = 56,
@@ -1696,6 +1692,5 @@ static struct platform_driver mtk_aie_driver = {
 };
 
 module_platform_driver(mtk_aie_driver);
-MODULE_AUTHOR("Fish Wu <fish.wu@mediatek.com>");
 MODULE_LICENSE("GPL");
 MODULE_DESCRIPTION("Mediatek AIE driver");
