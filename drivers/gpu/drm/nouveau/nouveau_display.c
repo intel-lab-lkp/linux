@@ -801,6 +801,35 @@ nouveau_display_resume(struct drm_device *dev, bool runtime)
 	drm_client_dev_resume(dev);
 }
 
+/*
+ * Memory behind a new buffer object is not cleared, in VRAM it holds whatever
+ * was there before. A dumb buffer may be scanned out before anything is drawn
+ * into it, as with the fbdev emulation's buffer while fbcon defers its
+ * takeover, and it must not hand another client's old contents to userspace.
+ */
+static int
+nouveau_display_dumb_clear(struct nouveau_bo *nvbo)
+{
+	struct ttm_buffer_object *bo = &nvbo->bo;
+	struct iosys_map map;
+	int ret;
+
+	/* The buffer is not pinned: keep it reserved so that it cannot move. */
+	ret = ttm_bo_reserve(bo, false, false, NULL);
+	if (ret)
+		return ret;
+
+	ret = ttm_bo_vmap(bo, &map);
+	if (!ret) {
+		iosys_map_memset(&map, 0, 0, bo->base.size);
+		ttm_bo_vunmap(bo, &map);
+	}
+
+	ttm_bo_unreserve(bo);
+
+	return ret;
+}
+
 int
 nouveau_display_dumb_create(struct drm_file *file_priv, struct drm_device *dev,
 			    struct drm_mode_create_dumb *args)
@@ -823,6 +852,12 @@ nouveau_display_dumb_create(struct drm_file *file_priv, struct drm_device *dev,
 	ret = nouveau_gem_new(cli, args->size, 0, domain, 0, 0, &bo);
 	if (ret)
 		return ret;
+
+	ret = nouveau_display_dumb_clear(bo);
+	if (ret) {
+		drm_gem_object_put(&bo->bo.base);
+		return ret;
+	}
 
 	ret = drm_gem_handle_create(file_priv, &bo->bo.base, &args->handle);
 	drm_gem_object_put(&bo->bo.base);
