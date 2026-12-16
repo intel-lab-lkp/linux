@@ -886,6 +886,7 @@ static DEFINE_SIMPLE_DEV_PM_OPS(atcspi_pm_ops, atcspi_suspend, atcspi_resume);
 
 static const struct of_device_id atcspi_of_match[] = {
 	{ .compatible = "andestech,ae350-spi", },
+	{ .compatible = "metanoia,mt2824-spi", },
 	{ /* sentinel */ }
 };
 
