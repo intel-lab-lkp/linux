@@ -694,7 +694,8 @@ static void alcor_set_timing(struct mmc_host *mmc, struct mmc_ios *ios)
 {
 	struct alcor_sdmmc_host *host = mmc_priv(mmc);
 
-	if (ios->timing == MMC_TIMING_LEGACY) {
+	if (ios->timing == MMC_TIMING_LEGACY ||
+	    host->alcor_pci->cfg->legacy_clk_edge) {
 		alcor_rmw8(host, AU6601_CLK_DELAY,
 			    AU6601_CLK_POSITIVE_EDGE_ALL, 0);
 	} else {
@@ -786,6 +787,9 @@ static void alcor_pre_req(struct mmc_host *mmc,
 		return;
 
 	data->host_cookie = COOKIE_UNMAPPED;
+
+	if (host->alcor_pci->cfg->no_dma)
+		return;
 
 	/* FIXME: looks like the DMA engine works only with CMD18 */
 	if (cmd->opcode != MMC_READ_MULTIPLE_BLOCK
@@ -1056,6 +1060,10 @@ static void alcor_init_mmc(struct alcor_sdmmc_host *host)
 	mmc->caps = MMC_CAP_4_BIT_DATA | MMC_CAP_SD_HIGHSPEED
 		| MMC_CAP_UHS_SDR12 | MMC_CAP_UHS_SDR25 | MMC_CAP_UHS_SDR50
 		| MMC_CAP_UHS_SDR104 | MMC_CAP_UHS_DDR50;
+	if (host->alcor_pci->cfg->no_uhs)
+		mmc->caps &= ~(MMC_CAP_UHS_SDR12 | MMC_CAP_UHS_SDR25 |
+				MMC_CAP_UHS_SDR50 | MMC_CAP_UHS_SDR104 |
+				MMC_CAP_UHS_DDR50);
 	mmc->caps2 = MMC_CAP2_NO_SDIO;
 	mmc->ops = &alcor_sdc_ops;
 

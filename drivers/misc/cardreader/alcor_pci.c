@@ -38,6 +38,9 @@ static const struct alcor_dev_cfg au6621_cfg = {
 
 static const struct alcor_dev_cfg au6625_cfg = {
 	.dma = 0,
+	.no_dma = true,
+	.no_uhs = true,
+	.legacy_clk_edge = true,
 };
 
 static const struct pci_device_id pci_ids[] = {

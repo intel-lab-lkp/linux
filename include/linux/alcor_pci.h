@@ -257,6 +257,9 @@
 
 struct alcor_dev_cfg {
 	u8	dma;
+	bool	no_dma;		/* DMA transfers do not complete, use PIO */
+	bool	no_uhs;		/* 1.8V signal voltage switch fails */
+	bool	legacy_clk_edge;	/* HS sampling edge gives data CRC errors */
 };
 
 struct alcor_pci_priv {
