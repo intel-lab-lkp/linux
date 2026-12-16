@@ -1388,6 +1388,10 @@ int tegra_v4l2_nodes_setup_tpg(struct tegra_video_device *vid)
 			goto cleanup;
 		}
 
+		ret = tegra_channel_setup_ctrl_handler(vi_chan);
+		if (ret < 0)
+			goto cleanup;
+
 		ret = video_register_device(&vi_chan->video,
 					    VFL_TYPE_VIDEO, -1);
 		if (ret < 0) {
@@ -1410,10 +1414,6 @@ int tegra_v4l2_nodes_setup_tpg(struct tegra_video_device *vid)
 				sink->name, sink_pad->index, ret);
 			goto cleanup;
 		}
-
-		ret = tegra_channel_setup_ctrl_handler(vi_chan);
-		if (ret < 0)
-			goto cleanup;
 
 		v4l2_set_subdev_hostdata(&csi_chan->subdev, vi_chan);
 		vi_tpg_fmts_bitmap_init(vi_chan);
@@ -1585,17 +1585,13 @@ static int tegra_vi_graph_notify_complete(struct v4l2_async_notifier *notifier)
 
 	dev_dbg(vi->dev, "notify complete, all subdevs registered\n");
 
-	/*
-	 * Video device node should be created at the end of all the device
-	 * related initialization/setup.
-	 * Current video_register_device() does both initialize and register
-	 * video device in same API.
-	 *
-	 * TODO: Update v4l2-dev driver to split initialize and register into
-	 * separate APIs and then update Tegra video driver to do video device
-	 * initialize followed by all video device related setup and then
-	 * register the video device.
-	 */
+	ret = tegra_channel_setup_ctrl_handler(chan);
+	if (ret < 0) {
+		dev_err(vi->dev,
+			"failed to setup channel controls: %d\n", ret);
+		goto unregister_video;
+	}
+
 	ret = video_register_device(&chan->video, VFL_TYPE_VIDEO, -1);
 	if (ret < 0) {
 		dev_err(vi->dev,
@@ -1609,13 +1605,6 @@ static int tegra_vi_graph_notify_complete(struct v4l2_async_notifier *notifier)
 		ret = tegra_vi_graph_build(chan, entity);
 		if (ret < 0)
 			goto unregister_video;
-	}
-
-	ret = tegra_channel_setup_ctrl_handler(chan);
-	if (ret < 0) {
-		dev_err(vi->dev,
-			"failed to setup channel controls: %d\n", ret);
-		goto unregister_video;
 	}
 
 	ret = vi_fmts_bitmap_init(chan);
