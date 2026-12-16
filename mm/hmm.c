@@ -968,8 +968,12 @@ dma_addr_t hmm_dma_map_pfn(struct device *dev, struct hmm_dma_map *map,
 		pfns[idx] |= HMM_PFN_P2PDMA;
 		break;
 	case PCI_P2PDMA_MAP_BUS_ADDR:
+		dma_addr = pci_p2pdma_bus_addr_map(p2pdma_state->mem, dev,
+						   paddr, map->dma_entry_size);
+		if (dma_addr == DMA_MAPPING_ERROR)
+			return DMA_MAPPING_ERROR;
 		pfns[idx] |= HMM_PFN_P2PDMA_BUS | HMM_PFN_DMA_MAPPED;
-		return pci_p2pdma_bus_addr_map(p2pdma_state->mem, paddr);
+		return dma_addr;
 	default:
 		return DMA_MAPPING_ERROR;
 	}

@@ -152,8 +152,13 @@ struct sg_table *dma_buf_phys_vec_to_sgt(struct dma_buf_attachment *attach,
 
 	for (i = 0; i < nr_ranges; i++) {
 		if (!dma->state) {
-			addr = pci_p2pdma_bus_addr_map(provider,
-						       phys_vec[i].paddr);
+			addr = pci_p2pdma_bus_addr_map(provider, attach->dev,
+						       phys_vec[i].paddr,
+						       phys_vec[i].len);
+			if (addr == DMA_MAPPING_ERROR) {
+				ret = -EREMOTEIO;
+				goto err_unmap_dma;
+			}
 		} else if (dma_use_iova(dma->state)) {
 			ret = dma_iova_link(attach->dev, dma->state,
 					    phys_vec[i].paddr, mapped_len,

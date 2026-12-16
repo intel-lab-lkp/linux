@@ -623,7 +623,11 @@ int dma_direct_map_sg(struct device *dev, struct scatterlist *sgl, int nents,
 			break;
 		case PCI_P2PDMA_MAP_BUS_ADDR:
 			sg->dma_address = pci_p2pdma_bus_addr_map(
-				p2pdma_state.mem, sg_phys(sg));
+				p2pdma_state.mem, dev, sg_phys(sg), sg->length);
+			if (sg->dma_address == DMA_MAPPING_ERROR) {
+				ret = -EREMOTEIO;
+				goto out_unmap;
+			}
 			sg_dma_mark_bus_address(sg);
 			break;
 		default:

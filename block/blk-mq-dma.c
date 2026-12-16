@@ -77,9 +77,15 @@ static inline bool blk_can_dma_map_iova(struct request *req,
 	return !(req_phys_gap_mask(req) & dma_get_merge_boundary(dma_dev));
 }
 
-static bool blk_dma_map_bus(struct blk_dma_iter *iter, struct phys_vec *vec)
+static bool blk_dma_map_bus(struct device *dma_dev, struct blk_dma_iter *iter,
+			    struct phys_vec *vec)
 {
-	iter->addr = pci_p2pdma_bus_addr_map(iter->p2pdma.mem, vec->paddr);
+	iter->addr = pci_p2pdma_bus_addr_map(iter->p2pdma.mem, dma_dev,
+					     vec->paddr, vec->len);
+	if (iter->addr == DMA_MAPPING_ERROR) {
+		iter->status = BLK_STS_INVAL;
+		return false;
+	}
 	iter->len = vec->len;
 	return true;
 }
@@ -183,7 +189,7 @@ static bool blk_dma_map_iter_start(struct request *req, struct device *dma_dev,
 	case PCI_P2PDMA_MAP_BUS_ADDR:
 		/* don't leave the state of an earlier mapping to the caller */
 		memset(state, 0, sizeof(*state));
-		return blk_dma_map_bus(iter, &vec);
+		return blk_dma_map_bus(dma_dev, iter, &vec);
 	case PCI_P2PDMA_MAP_THRU_HOST_BRIDGE:
 		/*
 		 * P2P transfers through the host bridge are treated the
@@ -260,7 +266,7 @@ bool blk_rq_dma_map_iter_next(struct request *req, struct device *dma_dev,
 		return false;
 
 	if (iter->p2pdma.map == PCI_P2PDMA_MAP_BUS_ADDR)
-		return blk_dma_map_bus(iter, &vec);
+		return blk_dma_map_bus(dma_dev, iter, &vec);
 	return blk_dma_map_direct(req, dma_dev, iter, &vec);
 }
 EXPORT_SYMBOL_GPL(blk_rq_dma_map_iter_next);
@@ -385,7 +391,7 @@ bool blk_rq_integrity_dma_map_iter_next(struct request *req,
 		return false;
 
 	if (iter->p2pdma.map == PCI_P2PDMA_MAP_BUS_ADDR)
-		return blk_dma_map_bus(iter, &vec);
+		return blk_dma_map_bus(dma_dev, iter, &vec);
 	return blk_dma_map_direct(req, dma_dev, iter, &vec);
 }
 EXPORT_SYMBOL_GPL(blk_rq_integrity_dma_map_iter_next);

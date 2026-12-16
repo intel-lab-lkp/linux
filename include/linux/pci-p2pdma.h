@@ -206,14 +206,29 @@ pci_p2pdma_state(struct pci_p2pdma_map_state *state, struct device *dev,
  * pci_p2pdma_bus_addr_map - Translate a physical address to a bus address
  *			     for a PCI_P2PDMA_MAP_BUS_ADDR transfer.
  * @provider:	P2P provider structure
+ * @dev:	client device performing the DMA
  * @paddr:	physical address to map
+ * @size:	length of the range
  *
  * Map a physically contiguous PCI_P2PDMA_MAP_BUS_ADDR transfer.
+ *
+ * Such a transfer bypasses IOVA allocation and DMA address translation, so
+ * nothing else ensures that the provider's bus address fits within the
+ * client's DMA mask.
+ *
+ * Return: the bus address, or %DMA_MAPPING_ERROR if @dev cannot reach it.
  */
 static inline dma_addr_t
-pci_p2pdma_bus_addr_map(struct p2pdma_provider *provider, phys_addr_t paddr)
+pci_p2pdma_bus_addr_map(struct p2pdma_provider *provider, struct device *dev,
+			phys_addr_t paddr, size_t size)
 {
-	return paddr + provider->bus_offset;
+	dma_addr_t addr = paddr + provider->bus_offset;
+
+	if (addr + size - 1 > min_not_zero(dma_get_mask(dev),
+					   dev->bus_dma_limit))
+		return DMA_MAPPING_ERROR;
+
+	return addr;
 }
 
 #endif /* _LINUX_PCI_P2P_H */

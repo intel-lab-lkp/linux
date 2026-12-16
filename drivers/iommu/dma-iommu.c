@@ -1468,17 +1468,27 @@ int iommu_dma_map_sg(struct device *dev, struct scatterlist *sg, int nents,
 			break;
 		case PCI_P2PDMA_MAP_NONE:
 			break;
-		case PCI_P2PDMA_MAP_BUS_ADDR:
+		case PCI_P2PDMA_MAP_BUS_ADDR: {
+			dma_addr_t bus_addr;
+
+			bus_addr = pci_p2pdma_bus_addr_map(p2pdma_state.mem,
+							   dev, sg_phys(s),
+							   s->length);
+			if (bus_addr == DMA_MAPPING_ERROR) {
+				ret = -EREMOTEIO;
+				goto out_restore_sg;
+			}
+
 			/*
 			 * iommu_map_sg() will skip this segment as it is marked
 			 * as a bus address, __finalise_sg() will copy the dma
 			 * address into the output segment.
 			 */
-			s->dma_address = pci_p2pdma_bus_addr_map(
-				p2pdma_state.mem, sg_phys(s));
+			s->dma_address = bus_addr;
 			sg_dma_len(s) = s->length;
 			sg_dma_mark_bus_address(s);
 			continue;
+		}
 		default:
 			ret = -EREMOTEIO;
 			goto out_restore_sg;
