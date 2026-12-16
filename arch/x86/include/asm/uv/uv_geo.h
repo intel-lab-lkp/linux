@@ -70,8 +70,6 @@ union geoid_u {
 
 /* Defined constants */
 
-#define GEO_MAX_LEN	48
-
 #define GEO_TYPE_INVALID	0
 #define GEO_TYPE_MODULE		1
 #define GEO_TYPE_NODE		2
