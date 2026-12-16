@@ -477,7 +477,7 @@ static const struct pinfunction rp1_func_names[] = {
 		"gpio12", "gpio13", "gpio38", "gpio39", "gpio40", "gpio41",
 		"gpio49", "gpio50", "gpio51", "gpio52"),
 	RP1_FNC(dpi, "dpi_16bit", "dpi_16bit_cpadhi",
-		"dpi_16bit_pad666", "dpi_18bit, dpi_18bit_cpadhi",
+		"dpi_16bit_pad666", "dpi_18bit", "dpi_18bit_cpadhi",
 		"dpi_24bit", RP1_ALL_LEGACY_PINS),
 	RP1_FNC(dsi0_te_ext, "gpio16", "gpio38", "gpio46"),
 	RP1_FNC(dsi1_te_ext, "gpio17", "gpio39", "gpio47"),
