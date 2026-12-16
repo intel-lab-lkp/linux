@@ -26,6 +26,7 @@ struct uart_8250_dma {
 	void			*rx_param;
 	void			*tx_param;
 
+	bool			pause_for_dlab;
 	struct dma_slave_config	rxconf;
 	struct dma_slave_config	txconf;
 
@@ -394,26 +395,6 @@ static inline bool serial8250_tx_dma_running(struct uart_8250_port *p)
 
 	return dma && dma->tx_running;
 }
-
-static inline void serial8250_tx_dma_pause(struct uart_8250_port *p)
-{
-	struct uart_8250_dma *dma = p->dma;
-
-	if (!dma->tx_running)
-		return;
-
-	dmaengine_pause(dma->txchan);
-}
-
-static inline void serial8250_tx_dma_resume(struct uart_8250_port *p)
-{
-	struct uart_8250_dma *dma = p->dma;
-
-	if (!dma->tx_running)
-		return;
-
-	dmaengine_resume(dma->txchan);
-}
 #else
 static inline int serial8250_tx_dma(struct uart_8250_port *p)
 {
@@ -435,9 +416,6 @@ static inline bool serial8250_tx_dma_running(struct uart_8250_port *p)
 {
 	return false;
 }
-
-static inline void serial8250_tx_dma_pause(struct uart_8250_port *p) { }
-static inline void serial8250_tx_dma_resume(struct uart_8250_port *p) { }
 #endif
 
 static inline int ns16550a_goto_highspeed(struct uart_8250_port *up)

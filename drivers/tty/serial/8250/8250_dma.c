@@ -255,6 +255,7 @@ int serial8250_request_dma(struct uart_8250_port *p)
 	if (ret)
 		goto release_rx;
 	if (!caps.cmd_pause || !caps.cmd_terminate ||
+	    (dma->pause_for_dlab && !caps.cmd_resume) ||
 	    caps.residue_granularity == DMA_RESIDUE_GRANULARITY_DESCRIPTOR) {
 		ret = -EINVAL;
 		goto release_rx;
@@ -275,7 +276,8 @@ int serial8250_request_dma(struct uart_8250_port *p)
 	ret = dma_get_slave_caps(dma->txchan, &caps);
 	if (ret)
 		goto err;
-	if (!caps.cmd_terminate) {
+	if (!caps.cmd_terminate ||
+	    (dma->pause_for_dlab && (!caps.cmd_pause || !caps.cmd_resume))) {
 		ret = -EINVAL;
 		goto err;
 	}

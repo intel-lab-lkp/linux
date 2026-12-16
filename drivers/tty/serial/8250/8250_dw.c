@@ -87,6 +87,7 @@ struct dw8250_data {
 	unsigned int		uart_16550_compatible:1;
 	unsigned int		in_idle:1;
 
+	u8			saved_mcr;
 	u8			no_int_count;
 };
 
@@ -108,24 +109,46 @@ static inline u32 dw8250_modify_msr(struct uart_port *p, unsigned int offset, u3
 	return value;
 }
 
+/* The port lock serializes DMA callbacks, but not accesses to RBR/THR. */
+static int dw8250_pause_dma(struct uart_8250_dma *dma)
+{
+	int ret;
+
+	if (!dma)
+		return 0;
+
+	if (dma->rx_running) {
+		ret = dmaengine_pause(dma->rxchan);
+		if (ret)
+			return ret;
+	}
+
+	if (dma->tx_running) {
+		ret = dmaengine_pause(dma->txchan);
+		if (ret) {
+			if (dma->rx_running)
+				dmaengine_resume(dma->rxchan);
+			return ret;
+		}
+	}
+
+	return 0;
+}
+
 static void dw8250_idle_exit(struct uart_port *p)
 {
 	struct dw8250_data *d = to_dw8250_data(p->private_data);
-	struct uart_8250_port *up = up_to_u8250p(p);
+	struct uart_8250_dma *dma = up_to_u8250p(p)->dma;
 
-	if (d->uart_16550_compatible)
-		return;
+	if (!d->uart_16550_compatible) {
+		serial_port_out(p, UART_MCR, d->saved_mcr);
+		d->in_idle = 0;
+	}
 
-	if (up->capabilities & UART_CAP_FIFO)
-		serial_port_out(p, UART_FCR, up->fcr);
-	serial_port_out(p, UART_MCR, up->mcr);
-	serial_port_out(p, UART_IER, up->ier);
-
-	/* DMA Rx is restarted by IRQ handler as needed. */
-	if (up->dma)
-		serial8250_tx_dma_resume(up);
-
-	d->in_idle = 0;
+	if (dma && dma->tx_running)
+		dmaengine_resume(dma->txchan);
+	if (dma && dma->rx_running)
+		dmaengine_resume(dma->rxchan);
 }
 
 /*
@@ -133,57 +156,67 @@ static void dw8250_idle_exit(struct uart_port *p)
  * !uart_16550_compatible, the writes to LCR, DLL, and DLH fail while
  * BUSY is asserted.
  *
- * Context: port's lock must be held
+ * Context: port lock held or console owned for atomic console restore
  */
 static int dw8250_idle_enter(struct uart_port *p)
 {
 	struct dw8250_data *d = to_dw8250_data(p->private_data);
 	unsigned int usr_reg = d->pdata ? d->pdata->usr_reg : DW_UART_USR;
 	struct uart_8250_port *up = up_to_u8250p(p);
-	int retries;
-	u32 lsr;
+	unsigned int ier = 0;
+	int retries, ret;
 
-	lockdep_assert_held_once(&p->lock);
+	/* Atomic console restore relies on console ownership instead. */
+	if (!uart_console(p))
+		lockdep_assert_held_once(&p->lock);
 
-	if (d->uart_16550_compatible)
-		return 0;
+	/* DLAB aliases the data registers even on 16550-compatible ports. */
+	ret = dw8250_pause_dma(up->dma);
+	if (ret || d->uart_16550_compatible)
+		return ret;
 
 	d->in_idle = 1;
 
-	/* Prevent triggering interrupt from RBR filling */
-	serial_port_out(p, UART_IER, 0);
-
-	if (up->dma) {
-		serial8250_rx_dma_flush(up);
-		if (serial8250_tx_dma_running(up))
-			serial8250_tx_dma_pause(up);
-	}
-
 	/*
-	 * Wait until Tx becomes empty + one extra frame time to ensure all bits
-	 * have been sent on the wire.
-	 *
-	 * FIXME: frame_time delay is too long with very low baudrates.
+	 * Mask interrupts while draining the UART. The console may have
+	 * masked them already, and with DLAB set this offset selects DLH.
 	 */
-	serial8250_fifo_wait_for_lsr_thre(up, NULL, p->fifosize);
-	ndelay(p->frame_time);
-
-	serial_port_out(p, UART_MCR, up->mcr | UART_MCR_LOOP);
-
-	retries = 4;	/* Arbitrary limit, 2 was always enough in tests */
-	do {
-		serial8250_clear_fifos(up);
-		if (!(serial_port_in(p, usr_reg) & DW_UART_USR_BUSY))
-			break;
-		/* FIXME: frame_time delay is too long with very low baudrates. */
-		ndelay(p->frame_time);
-	} while (--retries);
-
-	lsr = serial_lsr_in(up);
-	if (lsr & UART_LSR_DR) {
-		serial_port_in(p, UART_RX);
-		up->lsr_saved_flags = 0;
+	if (!(serial_port_in(p, UART_LCR) & UART_LCR_DLAB)) {
+		ier = serial_port_in(p, UART_IER);
+		serial_port_out(p, UART_IER, 0);
 	}
+
+	/* Drain any outstanding TX before redirecting it to the receiver. */
+	if (!uart_lsr_tx_empty(serial_lsr_in(up))) {
+		serial8250_fifo_wait_for_lsr_thre(up, NULL, p->fifosize);
+		ndelay(p->frame_time);
+	}
+
+	d->saved_mcr = serial_port_in(p, UART_MCR);
+	serial_port_out(p, UART_MCR, d->saved_mcr | UART_MCR_LOOP);
+
+	/* Keep pending RX data intact if the UART is already idle. */
+	if (serial_port_in(p, usr_reg) & DW_UART_USR_BUSY) {
+		retries = 4;	/* Arbitrary limit, 2 was always enough in tests */
+		do {
+			serial8250_clear_fifos(up);
+			if (!(serial_port_in(p, usr_reg) & DW_UART_USR_BUSY))
+				break;
+			ndelay(p->frame_time);
+		} while (--retries);
+
+		if (!(serial_port_in(p, UART_LCR) & UART_LCR_DLAB) &&
+		    (serial_lsr_in(up) & UART_LSR_DR)) {
+			serial_port_in(p, UART_RX);
+			up->lsr_saved_flags = 0;
+		}
+		if (up->capabilities & UART_CAP_FIFO)
+			serial_port_out(p, UART_FCR, up->fcr);
+	}
+
+	/* Restore the live mask in loopback, before changing register banks. */
+	if (ier)
+		serial_port_out(p, UART_IER, ier);
 
 	/* Now guaranteed to have BUSY deasserted? Just sanity check */
 	if (serial_port_in(p, usr_reg) & DW_UART_USR_BUSY) {
@@ -208,6 +241,7 @@ static void dw8250_set_divisor(struct uart_port *p, unsigned int baud,
 	if (!(serial_port_in(p, UART_LCR) & UART_LCR_DLAB))
 		goto idle_failed;
 
+	dw8250_set_divisor_dlf(p, quot_frac);
 	serial_dl_write(up, quot);
 	serial_port_out(p, UART_LCR, up->lcr);
 
@@ -686,7 +720,6 @@ static int dw8250_probe(struct platform_device *pdev)
 
 	p->set_ldisc	= dw8250_set_ldisc;
 	p->set_termios	= dw8250_set_termios;
-	p->set_divisor	= dw8250_set_divisor;
 
 	data = devm_kzalloc_obj(dev, *data);
 	if (!data)
@@ -803,8 +836,12 @@ static int dw8250_probe(struct platform_device *pdev)
 	if (!data->skip_autocfg)
 		dw8250_setup_port(p);
 
+	/* Use the platform BUSY handling even when dwlib detected DLF. */
+	p->set_divisor = dw8250_set_divisor;
+
 	/* If we have a valid fifosize, try hooking up DMA */
 	if (p->fifosize) {
+		data->data.dma.pause_for_dlab = true;
 		data->data.dma.rxconf.src_maxburst = p->fifosize / 4;
 		data->data.dma.txconf.dst_maxburst = p->fifosize / 4;
 		up->dma = &data->data.dma;
