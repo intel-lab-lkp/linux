@@ -309,6 +309,23 @@ nv50_wndw_atomic_check_acquire(struct nv50_wndw *wndw, bool modeset,
 			asyw->image.blocks[0] = fb->pitches[0] / 64;
 			asyw->image.pitch[0] = 0;
 		} else {
+			u32 align = 256;
+
+			/* The pitch of a linear surface is programmed in units
+			 * of 256 bytes on the base and overlay channels before
+			 * GV100 and of 64 bytes on the window channels of GV100
+			 * and later, so any other pitch would be truncated. The
+			 * cursor has its own pitch rule, see curs507a_acquire().
+			 */
+			if (nv50_disp(wndw->plane.dev)->disp->object.oclass >= GV100_DISP)
+				align = 64;
+
+			if (wndw->plane.type != DRM_PLANE_TYPE_CURSOR &&
+			    fb->pitches[0] % align) {
+				NV_ATOMIC(drm, "%s: linear pitch %u is not a multiple of %u\n",
+					  wndw->plane.name, fb->pitches[0], align);
+				return -EINVAL;
+			}
 			asyw->image.layout = NV507C_SURFACE_SET_STORAGE_MEMORY_LAYOUT_PITCH;
 			asyw->image.blockh = NV507C_SURFACE_SET_STORAGE_BLOCK_HEIGHT_ONE_GOB;
 			asyw->image.blocks[0] = 0;
