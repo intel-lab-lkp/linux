@@ -448,7 +448,8 @@ int iris_vdec_qbuf(struct iris_inst *inst, struct vb2_v4l2_buffer *vbuf)
 		iris_set_ts_metadata(inst, vbuf);
 
 	q = v4l2_m2m_get_vq(inst->m2m_ctx, vb2->type);
-	if (!vb2_is_streaming(q)) {
+	if (!vb2_is_streaming(q) ||
+	    (buf->type == BUF_OUTPUT && inst->capture_setup_pending)) {
 		buf->attr |= BUF_ATTR_DEFERRED;
 		return 0;
 	}
@@ -482,6 +483,21 @@ int iris_vdec_start_cmd(struct iris_inst *inst)
 	int ret;
 
 	dst_vq = v4l2_m2m_get_dst_vq(inst->m2m_ctx);
+
+	if (inst->capture_setup_pending &&
+	    inst->sub_state & IRIS_INST_SUB_FIRST_IPSC) {
+		inst->capture_setup_pending = false;
+
+		ret = iris_vdec_streamon_output(inst);
+		if (ret)
+			return ret;
+
+		ret = iris_queue_internal_deferred_buffers(inst, BUF_DPB);
+		if (ret)
+			return ret;
+
+		return iris_queue_deferred_buffers(inst, BUF_OUTPUT);
+	}
 
 	if (inst->sub_state & IRIS_INST_SUB_DRC &&
 	    inst->sub_state & IRIS_INST_SUB_DRC_LAST) {
