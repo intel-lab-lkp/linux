@@ -157,6 +157,7 @@ class ParseDataStructs:
         self.namespace = None
         self.ignore = []
         self.replace = []
+        self.exceptions_name = None
 
         for symbol_type in self.DEF_SYMBOL_TYPES:
             self.symbols[symbol_type] = {}
@@ -170,6 +171,7 @@ class ParseDataStructs:
             return
 
         name = os.path.basename(fname)
+        self.exceptions_name = name
 
         with open(fname, "r", encoding="utf-8", errors="backslashreplace") as f:
             for ln, line in enumerate(f):
@@ -203,6 +205,8 @@ class ParseDataStructs:
         """
         Process exceptions file with rules to ignore or replace references.
         """
+
+        name = self.exceptions_name
 
         # Handle ignore rules
         for ln, c_type, symbol in self.ignore:
