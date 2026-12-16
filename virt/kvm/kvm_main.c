@@ -3528,7 +3528,15 @@ int kvm_gfn_to_hva_cache_init(struct kvm *kvm, struct gfn_to_hva_cache *ghc,
 			      gpa_t gpa, unsigned long len)
 {
 	struct kvm_memslots *slots = kvm_memslots(kvm);
-	return __kvm_gfn_to_hva_cache_init(slots, ghc, gpa, len);
+	struct gfn_to_hva_cache tmp;
+	int r;
+
+	/* A failed init must not corrupt a cache that may still be in use. */
+	r = __kvm_gfn_to_hva_cache_init(slots, &tmp, gpa, len);
+	if (!r)
+		*ghc = tmp;
+
+	return r;
 }
 EXPORT_SYMBOL_FOR_KVM_INTERNAL(kvm_gfn_to_hva_cache_init);
 
