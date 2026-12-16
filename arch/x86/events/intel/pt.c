@@ -416,6 +416,21 @@ static bool pt_event_valid(struct perf_event *event)
  * These all are cpu affine and operate on a local PT
  */
 
+/* Not a valid value for any of the cached Intel PT MSRs */
+#define PT_MSR_INVALID	BIT_ULL(63)
+
+/*
+ * If tracing ran briefly when it was meant to be off, the cached output
+ * position can be out of date. Writes that match the cache are skipped, so
+ * stale values could later send trace to the wrong place, even outside the
+ * buffer. Invalidate them so that they are written again.
+ */
+static void pt_invalidate_output_msrs(struct pt *pt)
+{
+	pt->output_base = PT_MSR_INVALID;
+	pt->output_mask = PT_MSR_INVALID;
+}
+
 static void pt_config_start(struct perf_event *event)
 {
 	struct pt *pt = this_cpu_ptr(&pt_ctx);
@@ -425,10 +440,17 @@ static void pt_config_start(struct perf_event *event)
 		return;
 
 	ctl |= RTIT_CTL_TRACEEN;
-	if (READ_ONCE(pt->vmx_on))
+	if (READ_ONCE(pt->vmx_on)) {
 		perf_aux_output_flag(&pt->handle, PERF_AUX_FLAG_PARTIAL);
-	else
+	} else {
 		wrmsrq(MSR_IA32_RTIT_CTL, ctl);
+		/* An NMI may have stopped tracing before the wrmsr */
+		if (READ_ONCE(event->hw.state) & PERF_HES_STOPPED) {
+			ctl &= ~RTIT_CTL_TRACEEN;
+			wrmsrq(MSR_IA32_RTIT_CTL, ctl);
+			pt_invalidate_output_msrs(pt);
+		}
+	}
 
 	WRITE_ONCE(event->hw.aux_config, ctl);
 }
@@ -1555,6 +1577,7 @@ void intel_pt_interrupt(void)
 		/* snapshot counters don't use PMI, so it's safe */
 		ret = pt_buffer_reset_markers(buf, &pt->handle);
 		if (ret) {
+			event->hw.state |= PERF_HES_STOPPED;
 			perf_aux_output_end(&pt->handle, 0);
 			WRITE_ONCE(pt->resume_allowed, 0);
 			return;
