@@ -565,6 +565,11 @@ struct yt921x_acl_rule_ext {
 	struct yt921x_acl_rule r;
 
 	struct yt921x_marker marker;
+
+	/* acquire a counter if possible */
+	bool stat_applicable:1;
+	/* HW stats were explicitly requested */
+	bool stat_required:1;
 };
 
 static int
@@ -1040,6 +1045,45 @@ yt921x_acl_rule_ext_parse_flow_action(struct yt921x_acl_rule_ext *ruleext,
 	unsigned int i;
 	int res;
 
+	ruleext->stat_applicable = false;
+	ruleext->stat_required = false;
+	if (!flow_action_has_entries(flow_action)) {
+	} else if (cls->common.skip_sw) {
+		u8 hw_stats;
+
+		if (!flow_action_mixed_hw_stats_check(flow_action, extack))
+			return -EOPNOTSUPP;
+
+		hw_stats = flow_action_first_entry_get(flow_action)->hw_stats;
+		if (hw_stats & FLOW_ACTION_HW_STATS_DISABLED) {
+		} else if (hw_stats & FLOW_ACTION_HW_STATS_IMMEDIATE) {
+			ruleext->stat_applicable = true;
+			ruleext->stat_required = hw_stats !=
+						 FLOW_ACTION_HW_STATS_ANY;
+		} else {
+			NL_SET_ERR_MSG_MOD(extack,
+					   "Unsupported action HW stats type");
+			return -EOPNOTSUPP;
+		}
+	} else {
+		/* Do not reject a non-skip_sw rule for hw_stats: we cannot stop
+		 * software from installing, even by returning an error code;
+		 * such traffic would never have a chance of reaching CPU if not
+		 * captured in hardware.
+		 *
+		 * Do not assign a counter for it either: software counts frames
+		 * for such rule; a hardware counter would double-count them.
+		 * Even all frames are redirected within hardware, they may
+		 * become trapped on rule refreshing.
+		 */
+		flow_action_for_each(i, act, flow_action)
+			if (!(act->hw_stats & FLOW_ACTION_HW_STATS_DISABLED) &&
+			    act->hw_stats != FLOW_ACTION_HW_STATS_ANY) {
+				ruleext->stat_required = true;
+				break;
+			}
+	}
+
 	memset(action, 0, 3 * sizeof(*action));
 	flow_action_for_each(i, act, flow_action) {
 		/* The flow action entry carries no mirred control, so there
@@ -1059,6 +1103,9 @@ yt921x_acl_rule_ext_parse_flow_action(struct yt921x_acl_rule_ext *ruleext,
 			terminal = true;
 			break;
 		case FLOW_ACTION_DROP:
+			/* FLOWSTAT counts only forwarded frames */
+			ruleext->stat_applicable = false;
+
 			action[2] |= YT921X_ACL_ACTc_FWD_EN |
 				     YT921X_ACL_ACTc_FWD_REDIR;
 			terminal = true;
@@ -1117,6 +1164,9 @@ yt921x_acl_rule_ext_parse_flow_action(struct yt921x_acl_rule_ext *ruleext,
 			if (res)
 				return res;
 
+			/* The meter may drop frames that exceed the limit */
+			ruleext->stat_applicable = false;
+
 			action[0] |= YT921X_ACL_ACTa_METER_EN;
 			break;
 		}
@@ -1141,6 +1191,13 @@ fallback:
 
 		if (terminal)
 			break;
+	}
+
+	if (!ruleext->stat_applicable && ruleext->stat_required &&
+	    cls->common.skip_sw) {
+		NL_SET_ERR_MSG_MOD(extack,
+				   "HW stats not available for rules that may drop frames");
+		return -EOPNOTSUPP;
 	}
 
 	ruleext->r.sw_assisted = !cls->common.skip_sw;
@@ -1208,6 +1265,8 @@ yt921x_acl_rule_ext_parse_flow(struct yt921x_acl_rule_ext *ruleext, int port,
 	yt921x_acl_rule_set_ports(&ruleext->r, ord, BIT(port));
 	ruleext->r.tag = cls->cookie;
 	ruleext->r.type = TC_SETUP_CLSFLOWER;
+	/* Use packet mode, like sja1105 does */
+	ruleext->r.stat_pkt_mode = true;
 	return 0;
 }
 
@@ -1289,6 +1348,45 @@ yt921x_acl_reserve(struct yt921x_priv *priv, unsigned int entscnt,
 	NL_SET_ERR_MSG_MOD(extack,
 			   "ACL entry allocation failed, simplify your rules or remove existing rules");
 	return UINT_MAX;
+}
+
+static int
+yt921x_acl_stat(struct yt921x_priv *priv, enum tc_setup_type type,
+		unsigned long tag, u16 ports_mask, struct flow_stats *stats)
+{
+	struct yt921x_acl_rule *aclrule;
+	unsigned int statid;
+	u64 diff;
+	u64 stat;
+	int res;
+
+	aclrule = yt921x_acl_find(priv, type, tag, ports_mask, NULL);
+	if (!aclrule)
+		return -ENOENT;
+
+	if (aclrule->clone)
+		/* Shared ingress block uses one counter; sample for the first
+		 * rule only.
+		 */
+		return 0;
+
+	if (!(aclrule->action[0] & YT921X_ACL_ACTa_FLOWSTAT_EN)) {
+		flow_stats_update(stats, 0, 0, 0, 0,
+				  FLOW_ACTION_HW_STATS_DISABLED);
+		return 0;
+	}
+
+	statid = FIELD_GET(YT921X_ACL_ACTa_FLOWSTAT_ID_M, aclrule->action[0]);
+	res = yt921x_counter_read(priv, YT921X_FLOWSTATn_STAT(statid), &stat);
+	if (res)
+		return res;
+
+	diff = stat - priv->flowstats_last[statid];
+	priv->flowstats_last[statid] = stat;
+	flow_stats_update(stats, aclrule->stat_pkt_mode ? 0 : diff,
+			  !aclrule->stat_pkt_mode ? 0 : diff, 0,
+			  diff ? jiffies : 0, FLOW_ACTION_HW_STATS_IMMEDIATE);
+	return 0;
 }
 
 static int
@@ -1422,9 +1520,14 @@ yt921x_acl_del(struct yt921x_priv *priv, enum tc_setup_type type,
 	}
 
 	if (aclrule->action[0] & YT921X_ACL_ACTa_METER_EN)
-		clear_bit(FIELD_GET(YT921X_ACL_ACTa_METER_ID_M,
-				    aclrule->action[0]),
-			  priv->meters_map);
+		__clear_bit(FIELD_GET(YT921X_ACL_ACTa_METER_ID_M,
+				      aclrule->action[0]),
+			    priv->meters_map);
+	if (aclrule->action[0] & YT921X_ACL_ACTa_FLOWSTAT_EN &&
+	    !yt921x_acl_find(priv, type, tag, 0, NULL))
+		__clear_bit(FIELD_GET(YT921X_ACL_ACTa_FLOWSTAT_ID_M,
+				      aclrule->action[0]),
+			    priv->flowstats_map);
 	priv->acl_masks[blkid] &= ~aclrule->mask;
 	kvfree(aclrule);
 	if (!priv->acl_masks[blkid]) {
@@ -1444,11 +1547,13 @@ yt921x_acl_add(struct yt921x_priv *priv,
 	struct yt921x_acl_blk *aclblk;
 	bool use_trap = false;
 	unsigned int meterid;
+	unsigned int statid;
 	unsigned int binid;
 	unsigned int blkid;
 	unsigned int entid;
 	unsigned long m;
 	unsigned int o;
+	bool clone;
 	u32 ctrl;
 	int res;
 
@@ -1472,6 +1577,49 @@ yt921x_acl_add(struct yt921x_priv *priv,
 		} else {
 			NL_SET_ERR_MSG_MOD(extack,
 					   "No more meters available");
+			return -EOPNOTSUPP;
+		}
+	}
+
+	aclrule = yt921x_acl_find(priv, ruleext->r.type, ruleext->r.tag, 0,
+				  NULL);
+	clone = !!aclrule;
+	if (aclrule) {
+		/* Reuse the counter for a shared ingress block that spans
+		 * several ports
+		 */
+		if (!(aclrule->action[0] & YT921X_ACL_ACTa_FLOWSTAT_EN))
+			statid = YT921X_FLOWSTAT_NUM;
+		else
+			statid = FIELD_GET(YT921X_ACL_ACTa_FLOWSTAT_ID_M,
+					   aclrule->action[0]);
+	} else if (!ruleext->stat_applicable) {
+		statid = YT921X_FLOWSTAT_NUM;
+	} else {
+		statid = find_first_zero_bit(priv->flowstats_map,
+					     YT921X_FLOWSTAT_NUM);
+		if (statid < YT921X_FLOWSTAT_NUM) {
+			u32 zeros[2] = {};
+
+			ctrl = YT921X_FLOWSTAT_CTRL_TYPE_FLOW |
+			       YT921X_FLOWSTAT_CTRL_EN;
+			if (ruleext->r.stat_pkt_mode)
+				ctrl |= YT921X_FLOWSTAT_CTRL_PKT_MODE;
+			res = yt921x_reg_write(priv,
+					       YT921X_FLOWSTATn_CTRL(statid),
+					       ctrl);
+			if (res)
+				return res;
+
+			res = yt921x_reg64_write(priv,
+						 YT921X_FLOWSTATn_STAT(statid),
+						 zeros);
+			if (res)
+				return res;
+			priv->flowstats_last[statid] = 0;
+		} else if (ruleext->stat_required && !ruleext->r.sw_assisted) {
+			NL_SET_ERR_MSG_MOD(extack,
+					   "No free flow counter for the requested HW stats");
 			return -EOPNOTSUPP;
 		}
 	}
@@ -1506,6 +1654,8 @@ yt921x_acl_add(struct yt921x_priv *priv,
 			break;
 	}
 
+	aclrule->clone = clone;
+
 	if (use_trap) {
 		aclrule->action[2] &= ~YT921X_ACL_ACTc_FWD_REDIR_DPORTS_M &
 				      ~YT921X_ACL_ACTc_FWD_M;
@@ -1516,6 +1666,9 @@ yt921x_acl_add(struct yt921x_priv *priv,
 		aclrule->action[0] |= YT921X_ACL_ACTa_METER_ID(meterid);
 	else
 		aclrule->action[0] &= ~YT921X_ACL_ACTa_METER_EN;
+	if (statid < YT921X_FLOWSTAT_NUM)
+		aclrule->action[0] |= YT921X_ACL_ACTa_FLOWSTAT_EN |
+				      YT921X_ACL_ACTa_FLOWSTAT_ID(statid);
 
 	/* Activate ACL if needed */
 	ctrl = 0;
@@ -1545,7 +1698,17 @@ yt921x_acl_add(struct yt921x_priv *priv,
 
 	if (meterid < YT921X_METER_NUM)
 		set_bit(meterid, priv->meters_map);
+	if (statid < YT921X_FLOWSTAT_NUM)
+		__set_bit(statid, priv->flowstats_map);
 	priv->acl_masks[blkid] |= aclrule->mask;
+
+	/* Warn only after the last fallible step, so a rule rejected earlier
+	 * does not come with an unrelated warning message.
+	 */
+	if (aclrule->sw_assisted && ruleext->stat_required)
+		NL_SET_ERR_MSG_MOD(extack,
+				   "HW stats not available for non-skip_sw rules");
+
 	return 0;
 
 err:
@@ -1554,6 +1717,21 @@ err:
 		kvfree(aclblk);
 		priv->acl_blks[blkid] = NULL;
 	}
+	return res;
+}
+
+int
+yt921x_dsa_cls_flower_stats(struct dsa_switch *ds, int port,
+			    struct flow_cls_offload *cls, bool ingress)
+{
+	struct yt921x_priv *priv = dsa_to_yt921x_priv(ds);
+	int res;
+
+	mutex_lock(&priv->reg_lock);
+	res = yt921x_acl_stat(priv, TC_SETUP_CLSFLOWER, cls->cookie,
+			      BIT(port), &cls->stats);
+	mutex_unlock(&priv->reg_lock);
+
 	return res;
 }
 
