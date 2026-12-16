@@ -14,6 +14,7 @@
 #include <linux/delay.h>
 #include <linux/dma-mapping.h>
 #include <linux/dmaengine.h>
+#include <linux/gpio/consumer.h>
 #include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
 #include <linux/err.h>
@@ -1606,7 +1607,7 @@ static int omap2_mcspi_probe(struct platform_device *pdev)
 	const struct omap2_mcspi_platform_config *pdata;
 	struct omap2_mcspi	*mcspi;
 	struct resource		*r;
-	int			status = 0, i;
+	int			status = 0, i, num_dma;
 	u32			regs_offset = 0;
 	struct device_node	*node = pdev->dev.of_node;
 
@@ -1667,9 +1668,15 @@ static int omap2_mcspi_probe(struct platform_device *pdev)
 
 	INIT_LIST_HEAD(&mcspi->ctx.cs);
 
+	/*
+	 * spi_register_controller() raises num_chipselect to the number of
+	 * cs-gpios entries, and the DMA state is indexed by chip select
+	 */
+	num_dma = max_t(int, ctlr->num_chipselect,
+			gpiod_count(&pdev->dev, "cs"));
 	mcspi->dma_channels = devm_kzalloc_objs(&pdev->dev,
 						struct omap2_mcspi_dma,
-						ctlr->num_chipselect);
+						num_dma);
 	if (mcspi->dma_channels == NULL)
 		return -ENOMEM;
 
