@@ -194,6 +194,7 @@ struct virtualAllocationTable20 {
 	/* __le32	vatEntry[]; */
 } __packed;
 
+#define ICBTAG_FILE_TYPE_VAT15		0x00U
 #define ICBTAG_FILE_TYPE_VAT20		0xF8U
 
 /* Sparing Table (UDF 2.60 2.2.12) */

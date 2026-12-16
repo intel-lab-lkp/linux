@@ -162,6 +162,7 @@ static struct inode *udf_alloc_inode(struct super_block *sb)
 	ei->i_strat4096 = 0;
 	ei->i_streamdir = 0;
 	ei->i_hidden = 0;
+	ei->i_part_mapping = 0;
 	init_rwsem(&ei->i_data_sem);
 	ei->cached_extent.lstart = -1;
 	spin_lock_init(&ei->i_extent_cache_lock);
@@ -969,6 +970,11 @@ struct inode *udf_find_metadata_inode_efe(struct super_block *sb,
 		iput(metadata_fe);
 		return ERR_PTR(-EIO);
 	}
+	if (!UDF_I(metadata_fe)->i_part_mapping) {
+		udf_warn(sb, "metadata inode efe has wrong file type\n");
+		iput(metadata_fe);
+		return ERR_PTR(-EIO);
+	}
 
 	return metadata_fe;
 }
@@ -1292,10 +1298,13 @@ static void udf_find_vat_block(struct super_block *sb, int p_index,
 	     vat_block >= start_block - 3; vat_block--) {
 		ino.logicalBlockNum = vat_block - map->s_partition_root;
 		inode = udf_iget_special(sb, &ino);
-		if (!IS_ERR(inode)) {
+		if (IS_ERR(inode))
+			continue;
+		if (UDF_I(inode)->i_part_mapping) {
 			sbi->s_vat_inode = inode;
 			break;
 		}
+		iput(inode);
 	}
 }
 

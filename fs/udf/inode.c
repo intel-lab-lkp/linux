@@ -1635,6 +1635,12 @@ reread:
 			goto out;
 	}
 
+	iinfo->i_part_mapping = hidden_inode &&
+		(fe->icbTag.fileType == ICBTAG_FILE_TYPE_VAT15 ||
+		 fe->icbTag.fileType == ICBTAG_FILE_TYPE_VAT20 ||
+		 fe->icbTag.fileType == ICBTAG_FILE_TYPE_MAIN ||
+		 fe->icbTag.fileType == ICBTAG_FILE_TYPE_MIRROR);
+
 	switch (fe->icbTag.fileType) {
 	case ICBTAG_FILE_TYPE_DIRECTORY:
 		inode->i_op = &udf_dir_inode_operations;
@@ -2372,6 +2378,17 @@ int udf_current_aext(struct inode *inode, struct extent_position *epos,
 			  eloc->partitionReferenceNum,
 			  UDF_SB(inode->i_sb)->s_partitions);
 		return -EFSCORRUPTED;
+	}
+	if (iinfo->i_part_mapping &&
+	    *etype != (EXT_NOT_RECORDED_NOT_ALLOCATED >> 30)) {
+		u16 partition = eloc->partitionReferenceNum;
+		u16 type = UDF_SB(inode->i_sb)->s_partmaps[partition].s_partition_type;
+
+		if (type != UDF_TYPE1_MAP15 && type != UDF_SPARABLE_MAP15) {
+			udf_debug("partition mapping inode extent references partition type %u\n",
+				  type);
+			return -EFSCORRUPTED;
+		}
 	}
 
 	return 1;
