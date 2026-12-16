@@ -104,6 +104,10 @@ static int bpf_test_sockopt_flip(void *ctx, struct sock *sk,
 	if (opt == SO_TXREHASH && !sk_is_tcp(sk))
 		return 0;
 
+	/* test only before bind(), so socket_post_create(). */
+	if (opt == SO_REUSEPORT && ctx != sk)
+		return 0;
+
 	if (bpf_getsockopt(ctx, level, opt, &old, sizeof(old)))
 		return 1;
 	/* kernel initialized txrehash to 255 */
