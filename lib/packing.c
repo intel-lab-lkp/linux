@@ -61,14 +61,12 @@
 static size_t calculate_box_addr(size_t box, size_t len, u8 quirks)
 {
 	size_t offset_of_group, offset_in_group, this_group = box / 4;
-	size_t group_size;
+	size_t group_size = min(4, len - this_group * 4);
 
 	if (quirks & QUIRK_LSW32_IS_FIRST)
 		offset_of_group = this_group * 4;
 	else
-		offset_of_group = len - ((this_group + 1) * 4);
-
-	group_size = min(4, len - offset_of_group);
+		offset_of_group = len - this_group * 4 - group_size;
 
 	if (quirks & QUIRK_LITTLE_ENDIAN)
 		offset_in_group = box - this_group * 4;
