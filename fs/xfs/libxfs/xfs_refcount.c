@@ -1574,6 +1574,170 @@ xfs_refcount_decrease_extent(
 }
 
 /*
+ * Given an AG extent, find the lowest-numbered run of shared blocks within
+ * that range, starting from the walk state's cursor position.  The state
+ * caches the record under the cursor and the end of the consumed shared range
+ * between calls, so a caller that walks a file's extents can step forward
+ * instead of re-descending from the root every time.
+ *
+ * A zeroed state (positioned == false) performs one full lookup, which is
+ * exactly the one-shot xfs_refcount_find_shared() behavior.
+ */
+/*
+ * Check a btree record returned by xfs_refcount_get_rec() and mark the btree
+ * sick if it is malformed.
+ */
+static int
+xfs_refcount_check_rec(
+	struct xfs_btree_cur		*cur,
+	int				stat)
+{
+	if (XFS_IS_CORRUPT(cur->bc_mp, stat != 1)) {
+		xfs_btree_mark_sick(cur);
+		return -EFSCORRUPTED;
+	}
+	return 0;
+}
+
+int
+xfs_refcount_find_shared_walk(
+	struct xfs_refcount_walk	*walk,
+	xfs_agblock_t			agbno,
+	xfs_extlen_t			aglen,
+	xfs_agblock_t			*fbno,
+	xfs_extlen_t			*flen,
+	bool				find_end_of_shared)
+{
+	struct xfs_btree_cur		*cur = walk->cur;
+	struct xfs_refcount_irec	*rc = &walk->rc_cur;
+	int				i;
+	int				have;
+	int				error;
+
+	trace_xfs_refcount_find_shared(cur, agbno, aglen);
+
+	/* By default, skip the whole range */
+	*fbno = NULLAGBLOCK;
+	*flen = 0;
+
+	if (walk->eof_shared && agbno >= walk->consumed_end)
+		goto done;
+
+	/*
+	 * Reposition with a full lookup on the first query and whenever the
+	 * caller cleared ->positioned (a backward or far-forward jump).  The
+	 * lookup lands on the greatest SHARED start <= agbno and records do
+	 * not overlap, so every record before the cursor ends at or below
+	 * agbno.
+	 */
+	if (!walk->positioned) {
+		error = xfs_refcount_lookup_le(cur, XFS_REFC_DOMAIN_SHARED,
+				agbno, &have);
+		if (error)
+			goto out_error;
+		if (!have) {
+			/* No left extent, look at the next one */
+			error = xfs_btree_increment(cur, 0, &have);
+			if (error)
+				goto out_error;
+			if (!have) {
+				walk->eof_shared = true;
+				goto done;
+			}
+		}
+		error = xfs_refcount_get_rec(cur, rc, &i);
+		if (error)
+			goto out_error;
+		error = xfs_refcount_check_rec(cur, i);
+		if (error)
+			goto out_error;
+		walk->positioned = true;
+		walk->eof_shared = false;
+		walk->consumed_end = agbno;
+	}
+
+	/* Advance to the first SHARED record that ends after agbno. */
+	while (rc->rc_domain == XFS_REFC_DOMAIN_SHARED &&
+	       rc->rc_startblock + rc->rc_blockcount <= agbno) {
+		error = xfs_btree_increment(cur, 0, &have);
+		if (error)
+			goto out_error;
+		if (!have) {
+			walk->eof_shared = true;
+			goto done;
+		}
+		error = xfs_refcount_get_rec(cur, rc, &i);
+		if (error)
+			goto out_error;
+		error = xfs_refcount_check_rec(cur, i);
+		if (error)
+			goto out_error;
+	}
+	if (rc->rc_domain != XFS_REFC_DOMAIN_SHARED) {
+		walk->eof_shared = true;
+		goto done;
+	}
+
+	/* If the extent starts after the range we want, bail out */
+	if (rc->rc_startblock >= agbno + aglen)
+		goto done;
+
+	/* We found the start of a shared extent! */
+	*fbno = max(rc->rc_startblock, agbno);
+	*flen = min(rc->rc_blockcount - (*fbno - rc->rc_startblock),
+			agbno + aglen - *fbno);
+	/*
+	 * When the shared region starts inside the queried range, stop at its
+	 * start instead of merging the run: the only caller that finds the end
+	 * (trim_around_shared) discards *flen whenever *fbno > agbno, and
+	 * consuming the run here would force the follow-up query to reposition.
+	 * *flen is then the first record's overlap, not the merged run.
+	 */
+	if (!find_end_of_shared || *fbno > agbno)
+		goto done;
+
+	/* Otherwise, find the end of this shared extent */
+	while (*fbno + *flen < agbno + aglen) {
+		error = xfs_btree_increment(cur, 0, &have);
+		if (error)
+			goto out_error;
+		if (!have) {
+			walk->eof_shared = true;
+			break;
+		}
+		error = xfs_refcount_get_rec(cur, rc, &i);
+		if (error)
+			goto out_error;
+		error = xfs_refcount_check_rec(cur, i);
+		if (error)
+			goto out_error;
+		if (rc->rc_domain != XFS_REFC_DOMAIN_SHARED ||
+		    rc->rc_startblock >= agbno + aglen ||
+		    rc->rc_startblock != *fbno + *flen) {
+			if (rc->rc_domain != XFS_REFC_DOMAIN_SHARED)
+				walk->eof_shared = true;
+			break;
+		}
+		*flen = min(*flen + rc->rc_blockcount, agbno + aglen - *fbno);
+	}
+
+done:
+	if (*flen && *fbno > agbno)
+		walk->consumed_end = *fbno;
+	else if (*flen)
+		walk->consumed_end = *fbno + *flen;
+	else if (walk->consumed_end < agbno)
+		walk->consumed_end = agbno;
+	trace_xfs_refcount_find_shared_result(cur, *fbno, *flen);
+	return 0;
+
+out_error:
+	if (error)
+		trace_xfs_refcount_find_shared_error(cur, error, _RET_IP_);
+	return error;
+}
+
+/*
  * Given an AG extent, find the lowest-numbered run of shared blocks
  * within that range and return the range in fbno/flen.  If
  * find_end_of_shared is set, return the longest contiguous extent of
@@ -1590,104 +1754,12 @@ xfs_refcount_find_shared(
 	xfs_extlen_t			*flen,
 	bool				find_end_of_shared)
 {
-	struct xfs_refcount_irec	tmp;
-	int				i;
-	int				have;
-	int				error;
+	struct xfs_refcount_walk	walk = {
+		.cur			= cur,
+	};
 
-	trace_xfs_refcount_find_shared(cur, agbno, aglen);
-
-	/* By default, skip the whole range */
-	*fbno = NULLAGBLOCK;
-	*flen = 0;
-
-	/* Try to find a refcount extent that crosses the start */
-	error = xfs_refcount_lookup_le(cur, XFS_REFC_DOMAIN_SHARED, agbno,
-			&have);
-	if (error)
-		goto out_error;
-	if (!have) {
-		/* No left extent, look at the next one */
-		error = xfs_btree_increment(cur, 0, &have);
-		if (error)
-			goto out_error;
-		if (!have)
-			goto done;
-	}
-	error = xfs_refcount_get_rec(cur, &tmp, &i);
-	if (error)
-		goto out_error;
-	if (XFS_IS_CORRUPT(cur->bc_mp, i != 1)) {
-		xfs_btree_mark_sick(cur);
-		error = -EFSCORRUPTED;
-		goto out_error;
-	}
-	if (tmp.rc_domain != XFS_REFC_DOMAIN_SHARED)
-		goto done;
-
-	/* If the extent ends before the start, look at the next one */
-	if (tmp.rc_startblock + tmp.rc_blockcount <= agbno) {
-		error = xfs_btree_increment(cur, 0, &have);
-		if (error)
-			goto out_error;
-		if (!have)
-			goto done;
-		error = xfs_refcount_get_rec(cur, &tmp, &i);
-		if (error)
-			goto out_error;
-		if (XFS_IS_CORRUPT(cur->bc_mp, i != 1)) {
-			xfs_btree_mark_sick(cur);
-			error = -EFSCORRUPTED;
-			goto out_error;
-		}
-		if (tmp.rc_domain != XFS_REFC_DOMAIN_SHARED)
-			goto done;
-	}
-
-	/* If the extent starts after the range we want, bail out */
-	if (tmp.rc_startblock >= agbno + aglen)
-		goto done;
-
-	/* We found the start of a shared extent! */
-	if (tmp.rc_startblock < agbno) {
-		tmp.rc_blockcount -= (agbno - tmp.rc_startblock);
-		tmp.rc_startblock = agbno;
-	}
-
-	*fbno = tmp.rc_startblock;
-	*flen = min(tmp.rc_blockcount, agbno + aglen - *fbno);
-	if (!find_end_of_shared)
-		goto done;
-
-	/* Otherwise, find the end of this shared extent */
-	while (*fbno + *flen < agbno + aglen) {
-		error = xfs_btree_increment(cur, 0, &have);
-		if (error)
-			goto out_error;
-		if (!have)
-			break;
-		error = xfs_refcount_get_rec(cur, &tmp, &i);
-		if (error)
-			goto out_error;
-		if (XFS_IS_CORRUPT(cur->bc_mp, i != 1)) {
-			xfs_btree_mark_sick(cur);
-			error = -EFSCORRUPTED;
-			goto out_error;
-		}
-		if (tmp.rc_domain != XFS_REFC_DOMAIN_SHARED ||
-		    tmp.rc_startblock >= agbno + aglen ||
-		    tmp.rc_startblock != *fbno + *flen)
-			break;
-		*flen = min(*flen + tmp.rc_blockcount, agbno + aglen - *fbno);
-	}
-
-done:
-	trace_xfs_refcount_find_shared_result(cur, *fbno, *flen);
-
-out_error:
-	if (error)
-		trace_xfs_refcount_find_shared_error(cur, error, _RET_IP_);
-	return error;
+	return xfs_refcount_find_shared_walk(&walk, agbno, aglen, fbno,
+			flen, find_end_of_shared);
 }
 
 /*

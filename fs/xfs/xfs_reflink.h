@@ -6,6 +6,7 @@
 #ifndef __XFS_REFLINK_H
 #define __XFS_REFLINK_H 1
 
+#include "xfs_refcount.h"
 
 /*
  * Check whether it is safe to free COW fork blocks from an inode. It is unsafe
@@ -31,7 +32,7 @@ xfs_can_free_cowblocks(struct xfs_inode *ip)
 
 /* Cached refcount btree cursor for repeated shared-extent queries. */
 struct xfs_reflink_shared_cache {
-	struct xfs_btree_cur	*cur;		/* cached cursor */
+	struct xfs_refcount_walk walk;	/* libxfs walk position */
 	/*
 	 * AGF buffer and AG.  agf_bp is the reference this cache owns (the
 	 * cursor only points at it); pag is borrowed from the cursor, which

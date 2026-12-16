@@ -134,17 +134,25 @@ xfs_reflink_shared_cache_done(
 	struct xfs_reflink_shared_cache *cache,
 	int			error)
 {
-	if (cache->cur) {
-		xfs_btree_del_cursor(cache->cur, error);
-		cache->cur = NULL;
+	if (cache->walk.cur) {
+		xfs_btree_del_cursor(cache->walk.cur, error);
+		cache->walk.cur = NULL;
 	}
 	if (cache->agf_bp) {
 		xfs_trans_brelse(cache->tp, cache->agf_bp);
 		cache->agf_bp = NULL;
 	}
 	cache->pag = NULL;
+	memset(&cache->walk, 0, sizeof(cache->walk));
 	cache->nr_queries = 0;
 }
+
+/*
+ * Maximum forward distance (in fsblocks) we advance the cached refcount cursor
+ * incrementally before re-descending from the root.  Bounds the per-query scan
+ * so a far forward jump on a scattered layout cannot degenerate to O(N).
+ */
+#define XFS_REFLINK_SHARED_ADVANCE	8
 
 /*
  * Given a file mapping for the data device, find the lowest-numbered run of
@@ -181,13 +189,27 @@ xfs_reflink_find_shared(
 			error = xfs_alloc_read_agf(pag, cache->tp, 0, &agbp);
 			if (error)
 				goto out;
-			cache->cur = xfs_refcountbt_init_cursor(mp, cache->tp,
-					agbp, pag);
+			cache->walk.cur = xfs_refcountbt_init_cursor(mp,
+					cache->tp, agbp, pag);
 			cache->agf_bp = agbp;
 			cache->pag = pag;
 		}
 
-		error = xfs_refcount_find_shared(cache->cur, orig_bno,
+		/*
+		 * Reposition on a backward or far-forward jump; otherwise the
+		 * walk advances from the cached record.  The advance bound
+		 * keeps a scattered layout from degenerating to O(N) steps.
+		 */
+		if (cache->walk.positioned &&
+		    (orig_bno < cache->walk.consumed_end ||
+		     (orig_bno > cache->walk.rc_cur.rc_startblock +
+					cache->walk.rc_cur.rc_blockcount &&
+		      orig_bno - (cache->walk.rc_cur.rc_startblock +
+					cache->walk.rc_cur.rc_blockcount) >
+					XFS_REFLINK_SHARED_ADVANCE)))
+			cache->walk.positioned = false;
+
+		error = xfs_refcount_find_shared_walk(&cache->walk, orig_bno,
 				irec->br_blockcount, &found_bno, shared_len,
 				find_end_of_shared);
 		if (error)
