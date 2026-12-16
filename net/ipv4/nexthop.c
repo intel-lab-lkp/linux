@@ -1603,24 +1603,38 @@ EXPORT_SYMBOL_GPL(fib6_check_nexthop);
 static int fib6_check_nh_list(struct nexthop *old, struct nexthop *new,
 			      struct netlink_ext_ack *extack)
 {
+	bool v6_ok = !fib6_check_nexthop(new, NULL, NULL);
 	struct fib6_info *f6i;
 	int err = 0;
 
-	if (list_empty(&old->f6i_list))
-		return 0;
-
 	spin_lock_bh(&old->lock);
+	if (list_empty(&old->f6i_list)) {
+		/* IPv6 routes are added without RTNL. If @new can not
+		 * be used by IPv6, prevent fib6_add() from linking a
+		 * route to @old until replace_nexthop() completes.
+		 */
+		old->v6_blocked = !v6_ok;
+		goto unlock;
+	}
+
 	list_for_each_entry(f6i, &old->f6i_list, nh_list) {
 		err = check_src_addr(&f6i->fib6_src.addr, extack);
 		if (err)
 			break;
 	}
+	if (!err && !v6_ok)
+		err = fib6_check_nexthop(new, NULL, extack);
+unlock:
 	spin_unlock_bh(&old->lock);
 
-	if (err)
-		return err;
+	return err;
+}
 
-	return fib6_check_nexthop(new, NULL, extack);
+static void fib6_unblock_nh(struct nexthop *nh)
+{
+	spin_lock_bh(&nh->lock);
+	nh->v6_blocked = false;
+	spin_unlock_bh(&nh->lock);
 }
 
 static int nexthop_check_scope(struct nh_info *nhi, u8 scope,
@@ -2590,7 +2604,7 @@ static int replace_nexthop(struct net *net, struct nexthop *old,
 
 	err = fib6_check_nh_list(old, new, extack);
 	if (err)
-		return err;
+		goto out;
 
 	if (!new->is_group) {
 		struct nh_info *nhi = rtnl_dereference(new->nh_info);
@@ -2605,16 +2619,17 @@ static int replace_nexthop(struct net *net, struct nexthop *old,
 		if (new_is_reject &&
 		    nexthop_num_path(nhge->nh_parent) > 1) {
 			NL_SET_ERR_MSG(extack, "Blackhole nexthop can not be a member of a group with more than one path");
-			return -EINVAL;
+			err = -EINVAL;
+			goto out;
 		}
 
 		err = fib_check_nh_list(nhge->nh_parent, new, extack);
 		if (err)
-			return err;
+			goto out;
 
 		err = fib6_check_nh_list(nhge->nh_parent, new, extack);
 		if (err)
-			return err;
+			goto out;
 	}
 
 	if (old->is_group)
@@ -2628,6 +2643,14 @@ static int replace_nexthop(struct net *net, struct nexthop *old,
 		WARN_ON_ONCE(__remove_nexthop(net, new, NULL));
 		nexthop_put(new);
 	}
+
+out:
+	/* Unblock after the swap, so that fib6_add() sees the new
+	 * nexthop definition once it can link routes again.
+	 */
+	fib6_unblock_nh(old);
+	list_for_each_entry(nhge, &old->grp_list, nh_list)
+		fib6_unblock_nh(nhge->nh_parent);
 
 	return err;
 }

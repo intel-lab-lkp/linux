@@ -155,7 +155,8 @@ struct nexthop {
 	u8			nh_flags;
 	bool			is_group;
 	bool			dead;
-	spinlock_t		lock;       /* protect dead and f6i_list */
+	bool			v6_blocked; /* being replaced, unfit for IPv6 */
+	spinlock_t		lock;       /* protect dead, v6_blocked, f6i_list */
 
 	refcount_t		refcnt;
 	struct rcu_head		rcu;

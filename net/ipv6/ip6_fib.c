@@ -1403,12 +1403,28 @@ static int fib6_add_rt2node_nh(struct fib6_node *fn, struct fib6_info *rt,
 	if (rt->nh->dead) {
 		NL_SET_ERR_MSG(extack, "Nexthop has been deleted");
 		err = -EINVAL;
-	} else {
-		err = fib6_add_rt2node(fn, rt, info, extack, purge_list);
-		if (!err)
-			list_add(&rt->nh_list, &rt->nh->f6i_list);
+		goto unlock;
 	}
 
+	if (rt->nh->v6_blocked) {
+		NL_SET_ERR_MSG(extack, "Nexthop is being replaced by one IPv6 routes can not use");
+		err = -EINVAL;
+		goto unlock;
+	}
+
+	/* The nexthop may have been replaced since
+	 * ip6_route_info_create_nh() checked it.
+	 */
+	rcu_read_lock();
+	err = fib6_check_nexthop(rt->nh, NULL, extack);
+	rcu_read_unlock();
+	if (err)
+		goto unlock;
+
+	err = fib6_add_rt2node(fn, rt, info, extack, purge_list);
+	if (!err)
+		list_add(&rt->nh_list, &rt->nh->f6i_list);
+unlock:
 	spin_unlock(&rt->nh->lock);
 
 	return err;
