@@ -185,7 +185,8 @@ static void edr_handle_event(acpi_handle handle, u32 event, void *data)
 
 	/* Check if there is a valid DPC trigger */
 	pci_read_config_word(edev, edev->dpc_cap + PCI_EXP_DPC_STATUS, &status);
-	if (!(status & PCI_EXP_DPC_STATUS_TRIGGER)) {
+	if (PCI_POSSIBLE_ERROR(status) ||
+	    !(status & PCI_EXP_DPC_STATUS_TRIGGER)) {
 		pci_err(edev, "Invalid DPC trigger %#010x\n", status);
 		goto send_ost;
 	}
