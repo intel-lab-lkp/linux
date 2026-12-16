@@ -827,6 +827,21 @@ static inline struct folio *page_rmappable_folio(struct page *page)
 	return folio;
 }
 
+/*
+ * Turn a freshly allocated, fully prepared page that is still frozen
+ * (refcount 0) into a rmappable folio with a refcount of 1. The folio is
+ * set up before it is unfrozen: speculative references (e.g., GUP-fast)
+ * can succeed as soon as the refcount is 1.
+ */
+static inline struct folio *page_rmappable_folio_unfreeze(struct page *page)
+{
+	struct folio *folio = page_rmappable_folio(page);
+
+	if (folio)
+		folio_ref_unfreeze(folio, 1);
+	return folio;
+}
+
 static inline void prep_compound_head(struct page *page, unsigned int order)
 {
 	struct folio *folio = (struct folio *)page;

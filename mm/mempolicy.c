@@ -2595,11 +2595,8 @@ struct folio *folio_alloc_mpol_noprof(gfp_t gfp, unsigned int order,
 {
 	struct page *page = alloc_pages_mpol(gfp | __GFP_COMP, order, pol,
 			ilx, nid);
-	if (!page)
-		return NULL;
 
-	set_page_refcounted(page);
-	return page_rmappable_folio(page);
+	return page_rmappable_folio_unfreeze(page);
 }
 
 /**
@@ -2675,7 +2672,9 @@ EXPORT_SYMBOL(alloc_pages_noprof);
 
 struct folio *folio_alloc_noprof(gfp_t gfp, unsigned int order)
 {
-	return page_rmappable_folio(alloc_pages_noprof(gfp | __GFP_COMP, order));
+	struct page *page = alloc_frozen_pages_noprof(gfp | __GFP_COMP, order);
+
+	return page_rmappable_folio_unfreeze(page);
 }
 EXPORT_SYMBOL(folio_alloc_noprof);
 

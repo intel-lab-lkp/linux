@@ -1890,10 +1890,9 @@ again:
 	post_alloc_hook(&dst->page, order, __GFP_MOVABLE, ALLOC_DEFAULT);
 	if (order)
 		prep_compound_page(&dst->page, order);
-	set_page_refcounted(&dst->page);
 	cc->nr_freepages -= 1 << order;
 	cc->nr_migratepages -= 1 << order;
-	return page_rmappable_folio(&dst->page);
+	return page_rmappable_folio_unfreeze(&dst->page);
 }
 
 static struct folio *compaction_alloc(struct folio *src, unsigned long data)

@@ -5635,9 +5635,10 @@ EXPORT_SYMBOL(alloc_pages_node_noprof);
 struct folio *__folio_alloc_noprof(gfp_t gfp, unsigned int order, int preferred_nid,
 		nodemask_t *nodemask)
 {
-	struct page *page = __alloc_pages_noprof(gfp | __GFP_COMP, order,
+	struct page *page = __alloc_frozen_pages_noprof(gfp | __GFP_COMP, order,
 					preferred_nid, nodemask, ALLOC_DEFAULT);
-	return page_rmappable_folio(page);
+
+	return page_rmappable_folio_unfreeze(page);
 }
 EXPORT_SYMBOL(__folio_alloc_noprof);
 
