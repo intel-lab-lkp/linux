@@ -30,3 +30,8 @@ __rust_helper const char *rust_helper_dev_name(const struct device *dev)
 {
 	return dev_name(dev);
 }
+
+__rust_helper struct device_node *rust_helper_device_of_node(const struct device *dev)
+{
+	return dev->of_node;
+}
