@@ -219,7 +219,7 @@ static int ivpu_register_db(struct ivpu_file_priv *file_priv, struct ivpu_cmdq *
 
 	if (atomic_inc_return(&limits->db_count) > limits->max_db_count) {
 		ivpu_dbg(vdev, IOCTL, "Maximum number of %u doorbells for uid %u reached\n",
-			 limits->max_db_count, limits->uid);
+			 limits->max_db_count, from_kuid(&init_user_ns, limits->uid));
 		ret = -EBUSY;
 		goto err_dec_db_count;
 	}

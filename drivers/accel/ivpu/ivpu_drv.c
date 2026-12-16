@@ -109,7 +109,7 @@ static int ivpu_ip_gen_init(struct ivpu_device *vdev)
 	return 0;
 }
 
-static struct ivpu_user_limits *ivpu_user_limits_alloc(struct ivpu_device *vdev, uid_t uid)
+static struct ivpu_user_limits *ivpu_user_limits_alloc(struct ivpu_device *vdev, kuid_t uid)
 {
 	struct ivpu_user_limits *limits;
 
@@ -123,7 +123,7 @@ static struct ivpu_user_limits *ivpu_user_limits_alloc(struct ivpu_device *vdev,
 	limits->uid = uid;
 
 	/* Allow root user to allocate all contexts */
-	if (uid == 0) {
+	if (uid_eq(uid, GLOBAL_ROOT_UID)) {
 		limits->max_ctx_count = ivpu_get_context_count(vdev);
 		limits->max_db_count = ivpu_get_doorbell_count(vdev);
 	} else {
@@ -131,7 +131,7 @@ static struct ivpu_user_limits *ivpu_user_limits_alloc(struct ivpu_device *vdev,
 		limits->max_db_count = ivpu_get_doorbell_count(vdev) / 2;
 	}
 
-	hash_add(vdev->user_limits, &limits->hash_node, uid);
+	hash_add(vdev->user_limits, &limits->hash_node, __kuid_val(uid));
 
 	return limits;
 }
@@ -139,15 +139,15 @@ static struct ivpu_user_limits *ivpu_user_limits_alloc(struct ivpu_device *vdev,
 static struct ivpu_user_limits *ivpu_user_limits_get(struct ivpu_device *vdev)
 {
 	struct ivpu_user_limits *limits;
-	uid_t uid = current_uid().val;
+	kuid_t uid = current_uid();
 
 	guard(mutex)(&vdev->user_limits_lock);
 
-	hash_for_each_possible(vdev->user_limits, limits, hash_node, uid) {
-		if (limits->uid == uid) {
+	hash_for_each_possible(vdev->user_limits, limits, hash_node, __kuid_val(uid)) {
+		if (uid_eq(limits->uid, uid)) {
 			if (kref_read(&limits->ref) >= limits->max_ctx_count) {
-				ivpu_dbg(vdev, IOCTL, "User %u exceeded max ctx count %u\n", uid,
-					 limits->max_ctx_count);
+				ivpu_dbg(vdev, IOCTL, "User %u exceeded max ctx count %u\n",
+					 from_kuid(&init_user_ns, uid), limits->max_ctx_count);
 				return ERR_PTR(-EMFILE);
 			}
 

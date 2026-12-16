@@ -131,7 +131,7 @@ struct ivpu_user_limits {
 	struct kref ref;
 	u32 max_ctx_count;
 	u32 max_db_count;
-	u32 uid;
+	kuid_t uid;
 	atomic_t db_count;
 };
 
