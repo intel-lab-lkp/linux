@@ -394,17 +394,29 @@ static int imx95_bc_probe(struct platform_device *pdev)
 	}
 
 	bc->pdata = of_device_get_match_data(dev);
-	if (!bc->pdata)
-		return devm_of_platform_populate(dev);
+	if (!bc->pdata) {
+		ret = devm_of_platform_populate(dev);
+		if (ret)
+			goto disable_apb;
+
+		return 0;
+	}
 
 	clk_hw_data = devm_kzalloc_flex(dev, *clk_hw_data, hws,
 					bc->pdata->num_clks);
-	if (!clk_hw_data)
-		return -ENOMEM;
+	if (!clk_hw_data) {
+		ret = -ENOMEM;
+		goto disable_apb;
+	}
 
 	if (bc->pdata->rpm_enabled) {
-		devm_pm_runtime_enable(&pdev->dev);
-		pm_runtime_resume_and_get(&pdev->dev);
+		/* The APB clock enabled above belongs to the active state */
+		ret = pm_runtime_set_active(dev);
+		if (ret)
+			goto disable_apb;
+
+		pm_runtime_get_noresume(dev);
+		pm_runtime_enable(dev);
 	}
 
 	clk_hw_data->num = bc->pdata->num_clks;
@@ -448,10 +460,8 @@ static int imx95_bc_probe(struct platform_device *pdev)
 		goto cleanup;
 	}
 
-	if (pm_runtime_enabled(bc->dev)) {
-		pm_runtime_put_sync(&pdev->dev);
-		clk_disable_unprepare(bc->clk_apb);
-	}
+	if (bc->pdata->rpm_enabled)
+		pm_runtime_put_sync(dev);
 
 	return 0;
 
@@ -461,6 +471,15 @@ cleanup:
 			continue;
 		clk_hw_unregister(hws[i]);
 	}
+
+	if (bc->pdata->rpm_enabled) {
+		pm_runtime_disable(dev);
+		pm_runtime_set_suspended(dev);
+		pm_runtime_put_noidle(dev);
+	}
+
+disable_apb:
+	clk_disable_unprepare(bc->clk_apb);
 
 	return ret;
 }
