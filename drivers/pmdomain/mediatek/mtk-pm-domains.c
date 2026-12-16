@@ -214,6 +214,23 @@ static struct regmap *scpsys_bus_protect_get_sta_regmap(struct scpsys_domain *pd
 	return scpsys->bus_prot[block_idx];
 }
 
+static void scpsys_bus_protect_write(struct regmap *regmap,
+				     const struct scpsys_bus_prot_data *bpd,
+				     bool set)
+{
+	u32 mask = bpd->bus_prot_set_clr_mask;
+
+	if (bpd->flags & BUS_PROT_REG_UPDATE) {
+		if (set)
+			regmap_set_bits(regmap, bpd->bus_prot_set, mask);
+		else
+			regmap_clear_bits(regmap, bpd->bus_prot_clr, mask);
+	} else {
+		regmap_write(regmap, set ? bpd->bus_prot_set : bpd->bus_prot_clr,
+			     mask);
+	}
+}
+
 static int scpsys_bus_protect_clear(struct scpsys_domain *pd,
 				    const struct scpsys_bus_prot_data *bpd)
 {
@@ -225,10 +242,7 @@ static int scpsys_bus_protect_clear(struct scpsys_domain *pd,
 
 	expected_ack = (bpd->bus_prot_sta_block == BUS_PROT_BLOCK_INFRA_NAO ? sta_mask : 0);
 
-	if (bpd->flags & BUS_PROT_REG_UPDATE)
-		regmap_clear_bits(regmap, bpd->bus_prot_clr, bpd->bus_prot_set_clr_mask);
-	else
-		regmap_write(regmap, bpd->bus_prot_clr, bpd->bus_prot_set_clr_mask);
+	scpsys_bus_protect_write(regmap, bpd, false);
 
 	if (bpd->flags & BUS_PROT_IGNORE_CLR_ACK)
 		return 0;
@@ -246,10 +260,7 @@ static int scpsys_bus_protect_set(struct scpsys_domain *pd,
 	u32 sta_mask = bpd->bus_prot_sta_mask;
 	u32 val;
 
-	if (bpd->flags & BUS_PROT_REG_UPDATE)
-		regmap_set_bits(regmap, bpd->bus_prot_set, bpd->bus_prot_set_clr_mask);
-	else
-		regmap_write(regmap, bpd->bus_prot_set, bpd->bus_prot_set_clr_mask);
+	scpsys_bus_protect_write(regmap, bpd, true);
 
 	return regmap_read_poll_timeout(sta_regmap, bpd->bus_prot_sta,
 					val, (val & sta_mask) == sta_mask,
@@ -258,9 +269,11 @@ static int scpsys_bus_protect_set(struct scpsys_domain *pd,
 
 static int scpsys_bus_protect_enable(struct scpsys_domain *pd, u8 flags)
 {
-	for (int i = 0; i < SPM_MAX_BUS_PROT_DATA; i++) {
-		const struct scpsys_bus_prot_data *bpd = &pd->data->bp_cfg[i];
-		int ret;
+	const struct scpsys_bus_prot_data *bpd;
+	int i, ret;
+
+	for (i = 0; i < SPM_MAX_BUS_PROT_DATA; i++) {
+		bpd = &pd->data->bp_cfg[i];
 
 		if (!bpd->bus_prot_set_clr_mask)
 			break;
@@ -274,10 +287,34 @@ static int scpsys_bus_protect_enable(struct scpsys_domain *pd, u8 flags)
 		else
 			ret = scpsys_bus_protect_set(pd, bpd);
 		if (ret)
-			return ret;
+			goto err_release;
 	}
 
 	return 0;
+
+err_release:
+	/*
+	 * A domain whose power-off fails stays on for genpd, so it must stay
+	 * usable: release the step that was not acknowledged and the ones
+	 * set before it, in reverse order. The release is not waited for:
+	 * if it is not acknowledged either, there is nothing more to undo.
+	 */
+	dev_err_ratelimited(pd->scpsys->dev,
+			    "%s: bus protection step %d not acknowledged (%d), released\n",
+			    pd->genpd.name, i, ret);
+
+	for (; i >= 0; i--) {
+		bpd = &pd->data->bp_cfg[i];
+
+		if ((bpd->flags & BUS_PROT_IGNORE_SUBCLK) !=
+		    (flags & BUS_PROT_IGNORE_SUBCLK))
+			continue;
+
+		scpsys_bus_protect_write(scpsys_bus_protect_get_regmap(pd, bpd), bpd,
+					 bpd->flags & BUS_PROT_INVERTED);
+	}
+
+	return ret;
 }
 
 static int scpsys_bus_protect_disable(struct scpsys_domain *pd, u8 flags)
