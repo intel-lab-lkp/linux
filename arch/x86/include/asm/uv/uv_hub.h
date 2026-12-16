@@ -15,7 +15,6 @@
 #ifdef CONFIG_X86_64
 #include <linux/numa.h>
 #include <linux/percpu.h>
-#include <linux/timer.h>
 #include <linux/io.h>
 #include <linux/topology.h>
 #include <asm/types.h>
@@ -23,8 +22,6 @@
 #include <asm/uv/uv.h>
 #include <asm/uv/uv_mmrs.h>
 #include <asm/uv/bios.h>
-#include <asm/irq_vectors.h>
-#include <asm/io_apic.h>
 
 
 /*
