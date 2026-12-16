@@ -186,11 +186,8 @@ extern int uv_bios_init(void);
 extern unsigned long get_uv_systab_phys(bool msg);
 
 extern unsigned long sn_rtc_cycles_per_second;
-extern int uv_type;
 extern long sn_partition_id;
 extern long sn_coherency_id;
-extern long sn_region_size;
-extern long system_serial_number;
 extern ssize_t uv_get_archtype(char *buf, int len);
 extern int uv_get_hubless_system(void);
 
