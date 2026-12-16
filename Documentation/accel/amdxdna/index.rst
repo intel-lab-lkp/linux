@@ -9,3 +9,4 @@ The accel/amdxdna driver supports the AMD NPU (Neural Processing Unit).
 .. toctree::
 
    amdnpu
+   tracepoints
