@@ -1054,7 +1054,21 @@ cifs_readv_from_socket(struct TCP_Server_Info *server, struct msghdr *smb_msg)
 
 		if (server_unresponsive(server))
 			return -ECONNABORTED;
-		if (cifs_rdma_enabled(server) && server->smbd_conn)
+
+		/*
+		 * A failed attempt of cifs_reconnect_once(), see
+		 * is_smb_response(), or a reconnect that stopped as the
+		 * server is exiting, after which receive_encrypted_read()
+		 * still discards the rest of the PDU, leaves no transport
+		 * behind, reconnect instead of reading from it.
+		 */
+		if (cifs_rdma_enabled(server) ? !server->smbd_conn :
+						!server->ssocket) {
+			cifs_reconnect(server, false);
+			return -ECONNABORTED;
+		}
+
+		if (cifs_rdma_enabled(server))
 			length = smbd_recv(server->smbd_conn, smb_msg);
 		else
 			length = sock_recvmsg(server->ssocket, smb_msg, 0);
@@ -3795,7 +3809,7 @@ generic_ip_connect(struct TCP_Server_Info *server)
 
 	rc = bind_socket(server);
 	if (rc < 0)
-		return rc;
+		goto release;
 
 	/*
 	 * Eventually check for other socket options to change from
@@ -3825,9 +3839,7 @@ generic_ip_connect(struct TCP_Server_Info *server)
 	if (rc < 0) {
 		cifs_dbg(FYI, "Error %d connecting to server\n", rc);
 		trace_smb3_connect_err(server->hostname, server->conn_id, &server->dstaddr, rc);
-		sock_release(socket);
-		server->ssocket = NULL;
-		return rc;
+		goto release;
 	}
 	trace_smb3_connect_done(server->hostname, server->conn_id, &server->dstaddr);
 
@@ -3841,7 +3853,18 @@ generic_ip_connect(struct TCP_Server_Info *server)
 	    server->rfc1001_sessinit == 1 ||
 	    (server->rfc1001_sessinit == -1 && sport == htons(RFC1001_PORT)))
 		rc = ip_rfc1001_connect(server);
+	if (rc < 0)
+		goto release;
 
+	return rc;
+
+release:
+	/*
+	 * Don't let the next attempt reuse a socket that is already bound
+	 * or connected, bind_socket() or kernel_connect() would fail then.
+	 */
+	sock_release(server->ssocket);
+	server->ssocket = NULL;
 	return rc;
 }
 
