@@ -576,6 +576,21 @@ context_unsafe(							      \
 )
 
 /**
+ * rcu_assign_pointer_release() - release-assign to RCU-protected pointer
+ * @p: pointer to assign to
+ * @v: value to assign (publish)
+ *
+ * This is like rcu_assign_pointer(), but without the optimization for
+ * NULL pointers, so that all pointers, including NULL pointers, are stored
+ * with release ordering.  For more details, please see rcu_assign_pointer().
+ */
+#define rcu_assign_pointer_release(p, v)				\
+context_unsafe(								\
+	rcu_check_sparse(p, __rcu);					\
+	smp_store_release(&p, RCU_INITIALIZER((typeof(p))v));		\
+)
+
+/**
  * rcu_replace_pointer() - replace an RCU pointer, returning its old value
  * @rcu_ptr: RCU pointer, whose old value is returned
  * @ptr: regular pointer
