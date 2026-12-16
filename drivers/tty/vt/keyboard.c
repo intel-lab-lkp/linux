@@ -1133,12 +1133,36 @@ static void kbd_propagate_led_state(unsigned int old_state,
 	}
 }
 
+/*
+ * Set the LEDs of the keyboard behind @handle, and only those: the LEDs of
+ * the other keyboards may be driven by someone else (a display server) and
+ * must not be reset to the VT state when this one is started.
+ */
 static int kbd_update_leds_helper(struct input_handle *handle, void *data)
 {
 	unsigned int led_state = *(unsigned int *)data;
+	struct kbd_led_trigger *trigger;
+	struct led_classdev *led_cdev;
+	int i;
 
-	if (test_bit(EV_LED, handle->dev->evbit))
-		kbd_propagate_led_state(~led_state, led_state);
+	if (!test_bit(EV_LED, handle->dev->evbit))
+		return 0;
+
+	rcu_read_lock();
+	for (i = 0; i < ARRAY_SIZE(kbd_led_triggers); i++) {
+		trigger = &kbd_led_triggers[i];
+
+		list_for_each_entry_rcu(led_cdev, &trigger->trigger.led_cdevs,
+					trig_list) {
+			if (led_cdev->dev->parent != &handle->dev->dev)
+				continue;
+
+			led_set_brightness(led_cdev,
+					   led_state & trigger->mask ?
+						LED_FULL : LED_OFF);
+		}
+	}
+	rcu_read_unlock();
 
 	return 0;
 }
