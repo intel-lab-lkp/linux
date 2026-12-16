@@ -1149,6 +1149,7 @@ int shmem_add_to_page_cache(struct folio *folio,
 	VM_BUG_ON_FOLIO(index != round_down(index, nr), folio);
 	VM_BUG_ON_FOLIO(!folio_test_locked(folio), folio);
 	VM_BUG_ON_FOLIO(!folio_test_swapbacked(folio), folio);
+	VM_WARN_ON_FOLIO(!folio_test_rmappable(folio), folio);
 
 	folio_ref_add(folio, nr);
 	folio->mapping = mapping;
