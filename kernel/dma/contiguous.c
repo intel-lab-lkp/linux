@@ -425,7 +425,10 @@ static struct page *__dma_alloc_contiguous(struct device *dev, size_t size,
 	unsigned int required_align = 0;
 	unsigned int align = get_order(size);
 #ifdef CONFIG_DMA_NUMA_CMA
-	int nid = dev_to_node(dev);
+	int nid = NUMA_NO_NODE;
+
+	if (dev)
+		nid = dev_to_node(dev);
 #endif
 
 	/* CMA can be used only in the context which permits sleeping */
@@ -439,7 +442,7 @@ static struct page *__dma_alloc_contiguous(struct device *dev, size_t size,
 		return NULL;
 
 	align = min(max(align, required_align), CONFIG_CMA_ALIGNMENT);
-	if (dev->cma_area)
+	if (dev && dev->cma_area)
 		return cma_alloc_aligned(dev->cma_area, size, gfp, align);
 
 	if (size <= PAGE_SIZE)
@@ -509,7 +512,7 @@ void dma_free_contiguous(struct device *dev, struct page *page, size_t size,
 	unsigned int count = PAGE_ALIGN(size) >> PAGE_SHIFT;
 
 	/* if dev has its own cma, free page from there */
-	if (dev->cma_area) {
+	if (dev && dev->cma_area) {
 		if (cma_release(dev->cma_area, page, count))
 			return;
 	} else {
