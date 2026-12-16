@@ -1037,8 +1037,9 @@ void ksmbd_rpc_id_free(int handle)
 
 void ksmbd_ipc_release(void)
 {
-	cancel_delayed_work_sync(&ipc_timer_work);
+	/* A startup request can arm the heartbeat until the family is gone. */
 	genl_unregister_family(&ksmbd_genl_family);
+	cancel_delayed_work_sync(&ipc_timer_work);
 }
 
 void ksmbd_ipc_soft_reset(void)
