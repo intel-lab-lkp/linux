@@ -171,6 +171,7 @@ config SND_SOC_ALL_CODECS
 	imply SND_SOC_MAX9877
 	imply SND_SOC_MC13783
 	imply SND_SOC_ML26124
+	imply SND_SOC_MT6338
 	imply SND_SOC_MT6351
 	imply SND_SOC_MT6357
 	imply SND_SOC_MT6358
@@ -2950,6 +2951,16 @@ config SND_SOC_MC13783
 config SND_SOC_ML26124
 	tristate
 	depends on I2C
+
+config SND_SOC_MT6338
+	tristate "MediaTek MT6338 analog microphone codec"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  Enable support for the MediaTek MT6338 audio codec, found on
+	  boards with the MediaTek Dimensity 9000 (MT6983). Only analog
+	  microphone capture is supported: the codec returns it to the AFE
+	  of the SoC over the MTKAIF interface.
 
 config SND_SOC_MT6351
 	tristate "MediaTek MT6351 Codec"
