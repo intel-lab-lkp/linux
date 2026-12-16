@@ -441,6 +441,7 @@ static int memfd_luo_retrieve_folios(struct file *file,
 			err = -EIO;
 			goto put_folios;
 		}
+		folio = page_rmappable_folio(&folio->page);
 		index = pfolio->index;
 		flags = pfolio->flags;
 
