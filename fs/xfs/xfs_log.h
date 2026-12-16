@@ -96,7 +96,7 @@ struct xfs_item_ops;
 struct xfs_trans;
 struct xlog;
 
-int	  xfs_log_force(struct xfs_mount *mp, uint flags);
+int	  _xfs_log_force(struct xfs_mount *mp, uint flags, bool *log_flushed);
 int	  xfs_log_force_seq(struct xfs_mount *mp, xfs_csn_t seq, uint flags,
 		int *log_forced);
 int	  xfs_log_mount(struct xfs_mount	*mp,
@@ -124,5 +124,13 @@ void	xfs_log_clean(struct xfs_mount *mp);
 bool	xfs_log_check_lsn(struct xfs_mount *, xfs_lsn_t);
 
 bool	  xlog_force_shutdown(struct xlog *log, uint32_t shutdown_flags);
+
+static inline int
+xfs_log_force(
+	struct xfs_mount	*mp,
+	uint			flags)
+{
+	return _xfs_log_force(mp, flags, NULL);
+}
 
 #endif	/* __XFS_LOG_H__ */

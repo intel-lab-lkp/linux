@@ -2879,11 +2879,16 @@ xlog_force_and_check_iclog(
  *	4. a) the current iclog is active and has no other writers
  *	   b) when we return from flushing out this iclog, it is still
  *		not in the active nor dirty state.
+ *
+ * If this call submits an iclog itself, that write flushes the caches of all
+ * devices and we set the optional @log_flushed to true.  Otherwise it is left
+ * alone.  Only XFS_LOG_SYNC guarantees that the flush has completed.
  */
 int
-xfs_log_force(
+_xfs_log_force(
 	struct xfs_mount	*mp,
-	uint			flags)
+	uint			flags,
+	bool			*log_flushed)
 {
 	struct xlog		*log = mp->m_log;
 	struct xlog_in_core	*iclog;
@@ -2920,6 +2925,8 @@ xfs_log_force(
 			if (xlog_force_and_check_iclog(log, iclog, &completed))
 				goto out_error;
 
+			if (log_flushed)
+				*log_flushed = true;
 			if (completed)
 				goto out_unlock;
 		} else {
