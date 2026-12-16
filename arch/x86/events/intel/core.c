@@ -6339,7 +6339,14 @@ static void update_pmu_cap_from_perfmonext(struct pmu *pmu)
 		cntrs_mask = counter_mask(eax, ebx);
 	}
 
-	if (eax_0.split.acr_subleaf) {
+	/*
+	 * ACR needs the *_CFG_B and *_CFG_C MSRs, which only exist from
+	 * PMU v6 on. ARL-H reports PMU v5 but enumerates ACR on its
+	 * Skymont E-cores, while its Crestmont low-power E-cores lack
+	 * these MSRs. Perf currently cannot enable the PMU v6 MSRs
+	 * selectively per core type, so ignore ACR on pre-v6 PMUs.
+	 */
+	if (x86_pmu.version >= 6 && eax_0.split.acr_subleaf) {
 		cpuid_count(ARCH_PERFMON_EXT_LEAF, ARCH_PERFMON_ACR_LEAF,
 			    &eax, &ebx, &ecx, &edx);
 		/* The mask of the counters which can be reloaded */
