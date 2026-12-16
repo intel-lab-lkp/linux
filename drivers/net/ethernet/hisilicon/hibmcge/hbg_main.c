@@ -376,6 +376,7 @@ static void hbg_init_user_def(struct hbg_priv *priv)
 	pause_param->autoneg = priv->mac.pause_autoneg;
 	hbg_hw_get_pause_enable(priv, &pause_param->tx_pause,
 				&pause_param->rx_pause);
+	priv->tx_copybreak = priv->dev_specs.max_frame_len;
 }
 
 static int hbg_init(struct hbg_priv *priv)

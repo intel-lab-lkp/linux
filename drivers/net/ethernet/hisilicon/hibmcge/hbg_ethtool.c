@@ -83,6 +83,7 @@ static const struct hbg_ethtool_stats hbg_ethtool_stats_info[] = {
 	HBG_STATS_REG_I(tx_excessive_length_drop_cnt,
 			HBG_REG_TX_EXCESSIVE_LENGTH_DROP_ADDR),
 	HBG_STATS_I(tx_dma_err_cnt),
+	HBG_STATS_I(tx_bounce_cnt),
 	HBG_STATS_I(tx_timeout_cnt),
 	HBG_STATS_I(reset_fail_cnt),
 };
@@ -475,6 +476,38 @@ hbg_ethtool_get_rmon_stats(struct net_device *netdev,
 	*ranges = hbg_rmon_ranges;
 }
 
+static int hbg_ethtool_get_tunable(struct net_device *dev,
+				   const struct ethtool_tunable *tunable,
+				   void *data)
+{
+	struct hbg_priv *priv = netdev_priv(dev);
+
+	if (tunable->id != ETHTOOL_TX_COPYBREAK)
+		return -EOPNOTSUPP;
+
+	*(u32 *)data = priv->tx_copybreak;
+	return 0;
+}
+
+static int hbg_ethtool_set_tunable(struct net_device *dev,
+				   const struct ethtool_tunable *tunable,
+				   const void *data)
+{
+	struct hbg_priv *priv = netdev_priv(dev);
+
+	if (tunable->id != ETHTOOL_TX_COPYBREAK)
+		return -EOPNOTSUPP;
+
+	if (*(u32 *)data > priv->dev_specs.max_frame_len) {
+		netdev_err(dev, "tx copybreak %u exceeds max %u\n",
+			   *(u32 *)data, priv->dev_specs.max_frame_len);
+		return -EINVAL;
+	}
+
+	priv->tx_copybreak = *(u32 *)data;
+	return 0;
+}
+
 static const struct ethtool_ops hbg_ethtool_ops = {
 	.get_link		= ethtool_op_get_link,
 	.get_link_ksettings	= phy_ethtool_get_link_ksettings,
@@ -492,6 +525,9 @@ static const struct ethtool_ops hbg_ethtool_ops = {
 	.get_eth_mac_stats	= hbg_ethtool_get_eth_mac_stats,
 	.get_eth_ctrl_stats	= hbg_ethtool_get_eth_ctrl_stats,
 	.get_rmon_stats		= hbg_ethtool_get_rmon_stats,
+	.get_tunable		= hbg_ethtool_get_tunable,
+	.set_tunable		= hbg_ethtool_set_tunable,
+
 };
 
 void hbg_ethtool_set_ops(struct net_device *netdev)

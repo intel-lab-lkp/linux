@@ -70,6 +70,12 @@ static void hbg_dma_unmap(struct hbg_buffer *buffer)
 	buffer->skb_dma = 0;
 }
 
+static bool hbg_tx_use_bounce(struct hbg_priv *priv,
+			      struct hbg_buffer *buffer, u32 len)
+{
+	return buffer->tx_bounce_buf && len <= priv->tx_copybreak;
+}
+
 static void hbg_buffer_free_page(struct hbg_buffer *buffer)
 {
 	struct hbg_ring *ring = buffer->ring;
@@ -154,10 +160,17 @@ netdev_tx_t hbg_net_start_xmit(struct sk_buff *skb, struct net_device *netdev)
 	buffer = &ring->queue[ntu];
 	buffer->skb = skb;
 	buffer->skb_len = skb->len;
-	if (unlikely(hbg_dma_map(buffer))) {
-		buffer->skb = NULL;
-		dev_kfree_skb_any(skb);
-		return NETDEV_TX_OK;
+	buffer->tx_bounced = hbg_tx_use_bounce(priv, buffer, skb->len);
+	if (buffer->tx_bounced) {
+		memcpy(buffer->tx_bounce_buf, skb->data, skb->len);
+		buffer->skb_dma = buffer->tx_bounce_buf_dma;
+		priv->stats.tx_bounce_cnt++;
+	} else {
+		if (unlikely(hbg_dma_map(buffer))) {
+			buffer->skb = NULL;
+			dev_kfree_skb_any(skb);
+			return NETDEV_TX_OK;
+		}
 	}
 
 	buffer->state = HBG_TX_STATE_START;
@@ -184,7 +197,8 @@ static void hbg_buffer_free_skb(struct hbg_buffer *buffer)
 static void hbg_buffer_free(struct hbg_buffer *buffer)
 {
 	if (buffer->skb) {
-		hbg_dma_unmap(buffer);
+		if (!buffer->tx_bounced)
+			hbg_dma_unmap(buffer);
 		return hbg_buffer_free_skb(buffer);
 	}
 
@@ -571,6 +585,49 @@ static int hbg_ring_page_pool_init(struct hbg_priv *priv, struct hbg_ring *ring)
 	return ret;
 }
 
+static int hbg_ring_tx_bounce_init(struct hbg_priv *priv, struct hbg_ring *ring)
+{
+	dma_addr_t tx_buffer_dma;
+	void *tx_buffer;
+	u32 size;
+	u32 i;
+
+	size = SKB_DATA_ALIGN(hbg_spec_max_frame_len(priv, HBG_DIR_TX));
+	tx_buffer = dma_alloc_coherent(&priv->pdev->dev,
+				       ring->len * size,
+				       &tx_buffer_dma, GFP_KERNEL);
+	if (!tx_buffer)
+		return -ENOMEM;
+
+	for (i = 0; i < ring->len; i++) {
+		ring->queue[i].tx_bounce_buf = tx_buffer + i * size;
+		ring->queue[i].tx_bounce_buf_dma = tx_buffer_dma + i * size;
+	}
+
+	return 0;
+}
+
+static void hbg_ring_tx_bounce_uninit(struct hbg_priv *priv,
+				      struct hbg_ring *ring)
+{
+	u32 size;
+	u32 i;
+
+	if (!ring->queue->tx_bounce_buf)
+		return;
+
+	size = SKB_DATA_ALIGN(hbg_spec_max_frame_len(priv, HBG_DIR_TX));
+	dma_free_coherent(&priv->pdev->dev,
+			  ring->len * size,
+			  ring->queue->tx_bounce_buf,
+			  ring->queue->tx_bounce_buf_dma);
+
+	for (i = 0; i < ring->len; i++) {
+		ring->queue[i].tx_bounce_buf = NULL;
+		ring->queue[i].tx_bounce_buf_dma = 0;
+	}
+}
+
 static void hbg_ring_uninit(struct hbg_ring *ring)
 {
 	struct hbg_buffer *buffer;
@@ -590,6 +647,9 @@ static void hbg_ring_uninit(struct hbg_ring *ring)
 	}
 
 	hbg_ring_page_pool_destroy(ring);
+	if (ring->dir == HBG_DIR_TX)
+		hbg_ring_tx_bounce_uninit(ring->priv, ring);
+
 	dma_free_coherent(&ring->priv->pdev->dev,
 			  ring->len * sizeof(*ring->queue),
 			  ring->queue, ring->queue_dma);
@@ -641,6 +701,9 @@ static int hbg_ring_init(struct hbg_priv *priv, struct hbg_ring *ring,
 
 	if (dir == HBG_DIR_TX) {
 		netif_napi_add_tx(priv->netdev, &ring->napi, napi_poll);
+		if (hbg_ring_tx_bounce_init(priv, ring))
+			dev_warn(&priv->pdev->dev,
+				 "failed to init tx bounce buffer, using dma_map\n");
 	} else {
 		netif_napi_add(priv->netdev, &ring->napi, napi_poll);
 

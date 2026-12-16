@@ -55,6 +55,9 @@ struct hbg_buffer {
 	struct sk_buff *skb;
 	dma_addr_t skb_dma;
 	u32 skb_len;
+	void *tx_bounce_buf;
+	dma_addr_t tx_bounce_buf_dma;
+	bool tx_bounced;
 
 	struct page *page;
 	void *page_addr;
@@ -265,6 +268,7 @@ struct hbg_stats {
 
 	u64 tx_timeout_cnt;
 	u64 tx_dma_err_cnt;
+	u64 tx_bounce_cnt;
 
 	u64 np_link_fail_cnt;
 	u64 reset_fail_cnt;
@@ -286,6 +290,7 @@ struct hbg_priv {
 	struct hbg_stats stats;
 	unsigned long last_update_stats_time;
 	struct delayed_work service_task;
+	u32 tx_copybreak;
 };
 
 void hbg_err_reset_task_schedule(struct hbg_priv *priv);
