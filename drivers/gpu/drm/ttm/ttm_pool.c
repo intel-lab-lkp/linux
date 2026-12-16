@@ -1165,6 +1165,207 @@ void ttm_pool_free(struct ttm_pool *pool, struct ttm_tt *tt)
 EXPORT_SYMBOL(ttm_pool_free);
 
 /**
+ * ttm_pool_prealloc_order() - Order of the chunks ttm_pool_prealloc_fill()
+ * allocates
+ * @pool: The pool.
+ *
+ * Return: The pool's beneficial order, 0 if it has none or if it exceeds
+ * MAX_PAGE_ORDER.
+ */
+unsigned int ttm_pool_prealloc_order(struct ttm_pool *pool)
+{
+	return ttm_pool_tracked_order(pool);
+}
+EXPORT_SYMBOL(ttm_pool_prealloc_order);
+
+/* Apply @caching to the @ncpages 4K pages in @cpages in one shot. */
+static int ttm_pool_prealloc_apply_caching(enum ttm_caching caching,
+					   struct page **cpages,
+					   unsigned int ncpages)
+{
+#ifdef CONFIG_X86
+	if (!ncpages)
+		return 0;
+
+	switch (caching) {
+	case ttm_cached:
+		break;
+	case ttm_write_combined:
+		return set_pages_array_wc(cpages, ncpages);
+	case ttm_uncached:
+		return set_pages_array_uc(cpages, ncpages);
+	}
+#endif
+	return 0;
+}
+
+/**
+ * ttm_pool_prealloc_fill() - Preallocate beneficial-order chunks
+ * @pool: The pool to allocate from.
+ * @caching: The cpu-caching to apply to the chunks.
+ * @pp: Prealloc bag to fill.
+ * @count: Number of beneficial-order chunks to attempt.
+ *
+ * Allocate up to @count zeroed chunks at the pool's beneficial order, with
+ * reclaim and compaction allowed, and apply @caching to them. The chunks
+ * replace live backing whose content the driver copies over asynchronously,
+ * and are zeroed so a copy that is late or never runs can't expose stale
+ * memory. Must be called without any dma-resv lock held, as it may stall in
+ * reclaim. A short (or empty) fill is not an error; the consumer copes with
+ * whatever was obtained. Pools without a beneficial order (or one above
+ * MAX_PAGE_ORDER) and DMA-alloc pools are not supported and leave the bag
+ * empty.
+ *
+ * Release the bag with ttm_pool_prealloc_fini().
+ *
+ * Return: 0 on success, negative error code on failure.
+ */
+int ttm_pool_prealloc_fill(struct ttm_pool *pool, enum ttm_caching caching,
+			   struct ttm_pool_prealloc *pp, unsigned int count)
+{
+	unsigned int order = ttm_pool_tracked_order(pool);
+	gfp_t gfp = GFP_USER | __GFP_ZERO;
+	struct page **cpages = NULL;
+	unsigned int i, ncpages = 0;
+	int r;
+
+	memset(pp, 0, sizeof(*pp));
+	pp->pool = pool;
+	pp->order = order;
+	pp->caching = caching;
+
+	if (!order || !count || ttm_pool_uses_dma_alloc(pool))
+		return 0;
+
+	/*
+	 * No highmem: caching is applied in bulk through the kernel mapping
+	 * below, so the pages must be permanently mapped.
+	 */
+	if (ttm_pool_uses_dma32(pool))
+		gfp |= GFP_DMA32;
+
+	pp->pages = kvzalloc_objs(*pp->pages, count);
+	if (!pp->pages)
+		return -ENOMEM;
+
+	if (IS_ENABLED(CONFIG_X86) && caching != ttm_cached) {
+		cpages = kvzalloc_objs(*cpages, (size_t)count << order);
+		if (!cpages) {
+			r = -ENOMEM;
+			goto err_free;
+		}
+	}
+
+	while (pp->count < count) {
+		struct page *p;
+
+		if (IS_ENABLED(CONFIG_FAULT_INJECTION) &&
+		    should_fail(&beneficial_order_fault_inject, 1))
+			break;
+
+		p = ttm_pool_alloc_page(pool, gfp, order, false);
+		if (!p)
+			break;
+
+		pp->pages[pp->count++] = p;
+		for (i = 0; cpages && i < (1U << order); i++)
+			cpages[ncpages++] = p + i;
+	}
+
+	r = ttm_pool_prealloc_apply_caching(caching, cpages, ncpages);
+	kvfree(cpages);
+	if (r)
+		goto err_free;
+
+	return 0;
+
+err_free:
+	/* Freeing restores write-back, whatever state the caching was left in. */
+	for (i = 0; i < pp->count; i++)
+		ttm_pool_free_page(pool, caching, order, pp->pages[i], false);
+	kvfree(pp->pages);
+	pp->pages = NULL;
+	pp->count = 0;
+	return r;
+}
+EXPORT_SYMBOL(ttm_pool_prealloc_fill);
+
+/**
+ * ttm_pool_prealloc_dma_map() - DMA map preallocated chunks
+ * @pool: The pool the chunks came from.
+ * @pp: Filled prealloc bag.
+ *
+ * For tts with a TTM managed dma_address array (e.g. created with
+ * ttm_sg_tt_init()), DMA map every unconsumed chunk of @pp up front, without
+ * holding any dma-resv lock, so that IOVA allocation and IOMMU page-table
+ * updates happen outside of it. Chunks never consumed are unmapped by
+ * ttm_pool_prealloc_fini(). Drivers that DMA map the tt themselves must not
+ * call this.
+ *
+ * Best effort: on failure the bag is left unmapped and the consumer maps the
+ * chunks itself.
+ *
+ * Return: 0 on success, negative error code on failure.
+ */
+int ttm_pool_prealloc_dma_map(struct ttm_pool *pool,
+			      struct ttm_pool_prealloc *pp)
+{
+	unsigned int i;
+	int r;
+
+	if (pp->dma_addrs || pp->used >= pp->count)
+		return 0;
+
+	if (WARN_ON_ONCE(!pool->dev || ttm_pool_uses_dma_alloc(pool)))
+		return -EINVAL;
+
+	pp->dma_addrs = kvmalloc_array(pp->count, sizeof(*pp->dma_addrs),
+				       GFP_KERNEL);
+	if (!pp->dma_addrs)
+		return -ENOMEM;
+
+	for (i = pp->used; i < pp->count; ++i) {
+		r = ttm_pool_map(pool, pp->order, pp->pages[i],
+				 &pp->dma_addrs[i]);
+		if (r)
+			goto err_unmap;
+	}
+
+	return 0;
+
+err_unmap:
+	while (i-- > pp->used)
+		ttm_pool_unmap(pool, pp->dma_addrs[i], 1U << pp->order);
+	kvfree(pp->dma_addrs);
+	pp->dma_addrs = NULL;
+	return r;
+}
+EXPORT_SYMBOL(ttm_pool_prealloc_dma_map);
+
+/**
+ * ttm_pool_prealloc_fini() - Release unconsumed preallocated chunks
+ * @pool: The pool the chunks came from.
+ * @pp: Prealloc bag. Consumed chunks are owned by their tt and left alone.
+ *
+ * Unconsumed chunks premapped by ttm_pool_prealloc_dma_map() are unmapped.
+ */
+void ttm_pool_prealloc_fini(struct ttm_pool *pool, struct ttm_pool_prealloc *pp)
+{
+	unsigned int i;
+
+	for (i = pp->used; i < pp->count; ++i) {
+		if (pp->dma_addrs)
+			ttm_pool_unmap(pool, pp->dma_addrs[i], 1U << pp->order);
+		ttm_pool_free_page(pool, pp->caching, pp->order, pp->pages[i],
+				   false);
+	}
+	kvfree(pp->dma_addrs);
+	kvfree(pp->pages);
+	memset(pp, 0, sizeof(*pp));
+}
+EXPORT_SYMBOL(ttm_pool_prealloc_fini);
+
+/**
  * ttm_pool_drop_backed_up() - Release content of a swapped-out struct ttm_tt
  * @tt: The struct ttm_tt.
  *
