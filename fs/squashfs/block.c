@@ -241,8 +241,12 @@ static int squashfs_bio_read(struct super_block *sb, u64 index, int length,
 		struct page *page;
 
 		page = squashfs_get_cache_page(cache_mapping, index);
-		if (!page)
-			page = alloc_page(GFP_NOIO);
+		if (!page) {
+			struct folio *folio = folio_alloc(GFP_NOIO, 0);
+
+			if (folio)
+				page = &folio->page;
+		}
 
 		if (!page) {
 			error = -ENOMEM;
