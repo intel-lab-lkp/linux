@@ -169,19 +169,8 @@ union partition_info_u {
 	};
 };
 
-enum uv_memprotect {
-	UV_MEMPROT_RESTRICT_ACCESS,
-	UV_MEMPROT_ALLOW_AMO,
-	UV_MEMPROT_ALLOW_RW
-};
-
 extern s64 uv_bios_get_sn_info(int, int *, long *, long *, long *, long *);
 extern s64 uv_bios_freq_base(u64, u64 *);
-extern int uv_bios_mq_watchlist_alloc(unsigned long, unsigned int,
-					unsigned long *);
-extern int uv_bios_mq_watchlist_free(int, int);
-extern s64 uv_bios_change_memprotect(u64, u64, enum uv_memprotect);
-extern s64 uv_bios_reserved_page_pa(u64, u64 *, u64 *, u64 *);
 extern int uv_bios_set_legacy_vga_target(bool decode, int domain, int bus);
 
 extern s64 uv_bios_get_master_nasid(u64 sz, u64 *nasid);
