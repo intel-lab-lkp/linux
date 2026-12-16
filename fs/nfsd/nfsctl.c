@@ -2508,6 +2508,18 @@ err_free_msg:
 	return err;
 }
 
+static void nfsd_flush_cache(struct cache_detail *cd)
+{
+	time64_t now = seconds_since_boot();
+
+	if (cd->flush_time >= now)
+		cd->flush_time++;
+	else
+		cd->flush_time = now;
+	cd->nextcheck = now;
+	cache_purge(cd);
+}
+
 /**
  * nfsd_nl_cache_flush_doit - flush nfsd caches via netlink
  * @skb: reply buffer
@@ -2532,11 +2544,13 @@ int nfsd_nl_cache_flush_doit(struct sk_buff *skb, struct genl_info *info)
 
 	if ((mask & NFSD_CACHE_TYPE_SVC_EXPORT) &&
 	    nn->svc_export_cache)
-		cache_purge(nn->svc_export_cache);
+		nfsd_flush_cache(nn->svc_export_cache);
 
 	if ((mask & NFSD_CACHE_TYPE_EXPKEY) &&
-	    nn->svc_expkey_cache)
-		cache_purge(nn->svc_expkey_cache);
+	    nn->svc_expkey_cache) {
+		nfsd_flush_cache(nn->svc_expkey_cache);
+		nfsd_file_cache_purge(net);
+	}
 
 	mutex_unlock(&nn->nfsd_mutex);
 
