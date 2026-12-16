@@ -723,6 +723,8 @@ static void migrate_vma_unmap(struct migrate_vma *migrate)
  * Returns: negative errno on failures, 0 when 0 or more pages were migrated
  * without an error.
  *
+ * The start and end of the range in @args must be page aligned.
+ *
  * Prepare to migrate a range of memory virtual address range by collecting all
  * the pages backing each virtual address in the range, saving them inside the
  * src array.  Then lock those pages and unmap them. Once the pages are locked
@@ -785,8 +787,9 @@ int migrate_vma_setup(struct migrate_vma *args)
 	const struct vm_area_struct *vma = args->vma;
 	long nr_pages = (args->end - args->start) >> PAGE_SHIFT;
 
-	args->start &= PAGE_MASK;
-	args->end &= PAGE_MASK;
+	if (WARN_ON_ONCE(!PAGE_ALIGNED(args->start) ||
+			 !PAGE_ALIGNED(args->end)))
+		return -EINVAL;
 	if (!vma)
 		return -EINVAL;
 	/* The migrate_vma page walk has no hugetlb support. */
