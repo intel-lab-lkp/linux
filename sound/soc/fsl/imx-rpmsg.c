@@ -23,6 +23,11 @@ struct imx_rpmsg {
 	struct simple_util_jack hp_jack;
 };
 
+static void imx_rpmsg_put_codec_node(void *data)
+{
+	of_node_put(data);
+}
+
 static struct dev_pm_ops lpa_pm;
 
 static const struct snd_soc_dapm_widget imx_rpmsg_dapm_widgets[] = {
@@ -209,6 +214,12 @@ static int imx_rpmsg_probe(struct platform_device *pdev)
 		*data->dai.codecs = snd_soc_dummy_dlc;
 	} else {
 		struct clk *clk;
+
+		/* Keep the node until the card using the codec is unregistered. */
+		ret = devm_add_action_or_reset(&pdev->dev,
+					       imx_rpmsg_put_codec_node, args.np);
+		if (ret)
+			goto fail;
 
 		ret = snd_soc_get_dlc(&args, data->dai.codecs);
 		if (ret) {
