@@ -10,6 +10,13 @@ config NVME_KEYTYPE_PSK
        select CRC32
        select NVME_KEYRING
 
+config NVME_KEYTYPE_DHCHAP
+       tristate
+       depends on NET
+       select KEYS
+       select CRC32
+       select NVME_KEYRING
+
 config NVME_AUTH
 	tristate
 	select CRYPTO
