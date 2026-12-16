@@ -38,6 +38,7 @@
 #include <linux/memory.h>
 #include <linux/math64.h>
 #include <linux/fault-inject.h>
+#include <kunit/visibility.h>
 #include <linux/kmemleak.h>
 #include <linux/stacktrace.h>
 #include <linux/prefetch.h>
@@ -7178,6 +7179,7 @@ void *__krealloc_node_track_caller_noprof(const void *p,
 	return __do_krealloc(p, new_size, 1, flags, nid,
 			     PASS_TOKEN_PARAM(token), caller);
 }
+EXPORT_SYMBOL_IF_KUNIT(__krealloc_node_track_caller_noprof);
 
 static gfp_t kmalloc_gfp_adjust(gfp_t flags, size_t size)
 {

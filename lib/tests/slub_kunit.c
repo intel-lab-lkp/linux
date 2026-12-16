@@ -324,6 +324,79 @@ static void test_krealloc_redzone_zeroing(struct kunit *test)
 	kmem_cache_destroy(s);
 }
 
+static void test_krealloc_track_caller_no_free(struct kunit *test)
+{
+	u8 *p, *q;
+	int i;
+	struct kmem_cache *s = test_kmem_cache_create("TestSlub_krealloc_nofree", 64,
+				SLAB_KMALLOC|SLAB_STORE_USER|SLAB_RED_ZONE|
+				SLAB_POISON|SLAB_CONSISTENCY_CHECKS);
+
+	p = alloc_hooks(__kmalloc_cache_noprof(s, GFP_KERNEL, 48));
+	memset(p, 0xff, 48);
+
+	kasan_disable_current();
+	OPTIMIZER_HIDE_VAR(p);
+
+	/* Shrink: must be done in place, same rules as krealloc(). */
+	q = __krealloc_node_track_caller(p, 40, GFP_KERNEL | __GFP_ZERO,
+					 NUMA_NO_NODE);
+	KUNIT_EXPECT_PTR_EQ(test, q, p);
+	for (i = 0; i < 40; i++)
+		KUNIT_EXPECT_EQ(test, p[i], 0xff);
+	for (i = 40; i < 64; i++)
+		KUNIT_EXPECT_EQ(test, p[i], SLUB_RED_ACTIVE);
+
+	/* Grow within the same 64B kmalloc object: also done in place. */
+	q = __krealloc_node_track_caller(p, 56, GFP_KERNEL | __GFP_ZERO,
+					 NUMA_NO_NODE);
+	KUNIT_EXPECT_PTR_EQ(test, q, p);
+	for (i = 40; i < 56; i++)
+		KUNIT_EXPECT_EQ(test, p[i], 0);
+	for (i = 56; i < 64; i++)
+		KUNIT_EXPECT_EQ(test, p[i], SLUB_RED_ACTIVE);
+
+	validate_slab_cache(s);
+	KUNIT_EXPECT_EQ(test, 0, slab_errors);
+
+	memset(p, 0xff, 56);
+
+	/* Grow into a bigger 128B object: the object must be moved... */
+	q = __krealloc_node_track_caller(p, 112, GFP_KERNEL | __GFP_ZERO,
+					 NUMA_NO_NODE);
+	KUNIT_ASSERT_NOT_NULL(test, q);
+	KUNIT_EXPECT_PTR_NE(test, q, p);
+	for (i = 0; i < 56; i++)
+		KUNIT_EXPECT_EQ(test, q[i], 0xff);
+	for (i = 56; i < 112; i++)
+		KUNIT_EXPECT_EQ(test, q[i], 0);
+
+	/*
+	 * ... but the old one must still be allocated and left untouched (it
+	 * would have been poisoned if it had been freed).
+	 */
+	for (i = 0; i < 56; i++)
+		KUNIT_EXPECT_EQ(test, p[i], 0xff);
+	for (i = 56; i < 64; i++)
+		KUNIT_EXPECT_EQ(test, p[i], SLUB_RED_ACTIVE);
+
+	validate_slab_cache(s);
+	KUNIT_EXPECT_EQ(test, 0, slab_errors);
+
+	/*
+	 * Freeing the old object is the caller's job. If it's already been
+	 * freed, the consistency checks would report a double free.
+	 */
+	kfree(p);
+	kfree(q);
+
+	validate_slab_cache(s);
+	KUNIT_EXPECT_EQ(test, 0, slab_errors);
+
+	kasan_enable_current();
+	kmem_cache_destroy(s);
+}
+
 #if defined(CONFIG_PERF_EVENTS) || (defined(CONFIG_KPROBES) && defined(CONFIG_SMP))
 #define NR_ITERATIONS 1000
 #define NR_OBJECTS 1000
@@ -517,6 +590,7 @@ static struct kunit_case test_cases[] = {
 	KUNIT_CASE(test_kfree_rcu_wq_destroy),
 	KUNIT_CASE(test_leak_destroy),
 	KUNIT_CASE(test_krealloc_redzone_zeroing),
+	KUNIT_CASE(test_krealloc_track_caller_no_free),
 #ifdef CONFIG_PERF_EVENTS
 	KUNIT_CASE_SLOW(test_kmalloc_nolock_and_friends_perf),
 #endif
@@ -535,3 +609,4 @@ kunit_test_suite(test_suite);
 
 MODULE_DESCRIPTION("Kunit tests for slub allocator");
 MODULE_LICENSE("GPL");
+MODULE_IMPORT_NS("EXPORTED_FOR_KUNIT_TESTING");
