@@ -206,6 +206,28 @@ bool symbol__annotated(const struct symbol *sym)
 	return found;
 }
 
+bool symbols__any_annotated(struct symbol *const *syms, size_t cnt)
+{
+	bool found = false;
+
+	if (!cnt || atomic_load_explicit(&nr_annotations, memory_order_acquire) == 0)
+		return false;
+
+	if (!down_read_trylock(annotations_lock()))
+		return true;
+
+	if (annotations) {
+		for (size_t i = 0; i < cnt; i++) {
+			if (syms[i] && hashmap__find(annotations, (long)syms[i], NULL)) {
+				found = true;
+				break;
+			}
+		}
+	}
+	up_read(annotations_lock());
+	return found;
+}
+
 struct annotation *symbol__annotation(struct symbol *sym)
 {
 	struct annotation *notes = NULL;
