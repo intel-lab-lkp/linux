@@ -948,6 +948,23 @@ static inline void compaction_context_exit(struct compaction_context *ctx)
 	else if (ctx->capture)
 		WRITE_ONCE(cur_ctx->capture, NULL);
 }
+
+bool compaction_allow_unevictable(void);
+
+static inline bool should_skip_mlocked(void)
+{
+	return current->compaction_context && !compaction_allow_unevictable();
+}
+#else
+static inline bool compaction_allow_unevictable(void)
+{
+	return true;
+}
+
+static inline bool should_skip_mlocked(void)
+{
+	return false;
+}
 #endif
 
 struct cma;

@@ -1307,8 +1307,14 @@ static int migrate_folio_unmap(struct folio *src, struct folio *dst,
 	if (!migrate_try_lock_folio(src, mode))
 		goto out;
 	locked = true;
-	if (folio_test_mlocked(src))
+	if (folio_test_mlocked(src)) {
+		if (should_skip_mlocked()) {
+			rc = -EBUSY;
+			goto out;
+		}
+
 		old_folio_state |= FOLIO_WAS_MLOCKED;
+	}
 
 	if (folio_test_writeback(src)) {
 		/*
@@ -1643,7 +1649,11 @@ static inline int try_split_folio(struct folio *folio, struct list_head *split_f
 
 	if (!migrate_try_lock_folio(folio, mode))
 		return -EAGAIN;
-	rc = split_folio_to_list(folio, split_folios);
+
+	if (folio_test_mlocked(folio) && should_skip_mlocked())
+		rc = -EBUSY;
+	else
+		rc = split_folio_to_list(folio, split_folios);
 	folio_unlock(folio);
 	if (!rc)
 		list_move_tail(&folio->lru, split_folios);
