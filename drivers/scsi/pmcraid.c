@@ -4813,7 +4813,6 @@ static int __maybe_unused pmcraid_resume(struct device *dev)
 {
 	struct pci_dev *pdev = to_pci_dev(dev);
 	struct pmcraid_instance *pinstance = pci_get_drvdata(pdev);
-	struct Scsi_Host *host = pinstance->host;
 	int rc = 0;
 
 	if (sizeof(dma_addr_t) == 4 ||
@@ -4836,7 +4835,7 @@ static int __maybe_unused pmcraid_resume(struct device *dev)
 		dev_err(&pdev->dev,
 			"resume: couldn't register interrupt handlers\n");
 		rc = -ENODEV;
-		goto release_host;
+		goto disable_device;
 	}
 
 	pmcraid_init_tasklets(pinstance);
@@ -4862,9 +4861,6 @@ release_tasklets:
 	pmcraid_disable_interrupts(pinstance, ~0);
 	pmcraid_kill_tasklets(pinstance);
 	pmcraid_unregister_interrupt_handler(pinstance);
-
-release_host:
-	scsi_host_put(host);
 
 disable_device:
 
