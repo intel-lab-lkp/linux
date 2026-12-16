@@ -177,7 +177,7 @@ static void topoext_fixup(struct topo_scan *tscan)
 
 static void parse_topology_amd(struct topo_scan *tscan)
 {
-	if (cpu_feature_enabled(X86_FEATURE_AMD_HTR_CORES)) {
+	if (tscan->c->extended_cpuid_level >= 0x80000026) {
 		tscan->c->topo.hw_cpu_type = cpuid_ebx(0x80000026);
 		tscan->c->topo.cpu_type    = get_topology_cpu_type(tscan->c);
 	}
