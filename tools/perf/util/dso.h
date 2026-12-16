@@ -308,8 +308,9 @@ struct dso_data {
 	struct rb_root	 cache;
 	struct list_head open_entry;
 	int		 fd;
-	int		 status;
 	u32		 status_seen;
+	u32		 status_ok;
+	u32		 status_error;
 	u64		 file_size;
 #ifdef HAVE_LIBUNWIND_SUPPORT
 	u64		 elf_base_addr;
