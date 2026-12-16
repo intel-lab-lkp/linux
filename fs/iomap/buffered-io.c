@@ -830,8 +830,9 @@ EXPORT_SYMBOL_GPL(iomap_release_folio);
 
 void iomap_invalidate_folio(struct folio *folio, size_t offset, size_t len)
 {
-	trace_iomap_invalidate_folio(folio->mapping->host,
-					folio_pos(folio) + offset, len);
+	struct inode *inode = folio->mapping->host;
+
+	trace_iomap_invalidate_folio(inode, folio_pos(folio) + offset, len);
 
 	/*
 	 * If we're invalidating the entire folio, clear the dirty state
@@ -842,6 +843,8 @@ void iomap_invalidate_folio(struct folio *folio, size_t offset, size_t len)
 		folio_cancel_dirty(folio);
 		ifs_free(folio);
 	} else {
+		if (folio_test_dirty(folio))
+			ifs_alloc(inode, folio, 0);
 		iomap_clear_range_dirty(folio, offset, len);
 	}
 }
