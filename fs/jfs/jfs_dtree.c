@@ -115,7 +115,7 @@ struct dtsplit {
 do {									\
 	BT_GETPAGE(IP, BN, MP, dtpage_t, SIZE, P, RC, i_dtroot);	\
 	if (!(RC)) {							\
-		if ((BN) && !check_dtpage(P)) {				\
+		if ((BN) && !check_dtpage(P, DO_INDEX(IP))) {		\
 			BT_PUTPAGE(MP);					\
 			jfs_error((IP)->i_sb,				\
 				  "DT_GETPAGE: dtree page corrupt\n");	\
@@ -134,6 +134,8 @@ do {									\
 /*
  * forward references
  */
+static bool check_dtpage(dtpage_t *p, bool indexed);
+
 static int dtSplitUp(tid_t tid, struct inode *ip,
 		     struct dtsplit * split, struct btstack * btstack);
 
@@ -4381,7 +4383,7 @@ bool check_dtroot(dtroot_t *p)
 	return true;
 }
 
-bool check_dtpage(dtpage_t *p)
+static bool check_dtpage(dtpage_t *p, bool indexed)
 {
 	DECLARE_BITMAP(bitmap, DTPAGEMAXSLOT) = {0};
 	const int stblsize = ((PSIZE >> L2DTSLOTSIZE) + 31) >> L2DTSLOTSIZE;
@@ -4436,6 +4438,10 @@ bool check_dtpage(dtpage_t *p)
 		}
 
 		/* The last node in the free list must terminate with next = -1 */
+		if (unlikely(__test_and_set_bit(fsi, bitmap))) {
+			jfs_err("duplicate index%d in slot in dtpage\n", fsi);
+			return false;
+		}
 		if (unlikely(p->slot[fsi].next != -1)) {
 			jfs_err("Bad next:%d of the last slot in dtpage\n",
 					p->slot[fsi].next);
@@ -4464,9 +4470,11 @@ bool check_dtpage(dtpage_t *p)
 	 */
 	for (i = 0; i < p->header.nextindex; i++) {
 		int idx = DT_GETSTBL(p)[i];
+		int next;
+		unsigned int headlen, namlen;
 
 		/* Check if index is out of valid data slot range */
-		if (unlikely(idx < 1 || idx >= DTPAGEMAXSLOT)) {
+		if (unlikely(idx < 1 || idx >= p->header.stblindex)) {
 			jfs_err("Bad stbl[%d] index:%d (stblindex %d) in dtpage\n",
 					i, idx, p->header.stblindex);
 			return false;
@@ -4475,6 +4483,42 @@ bool check_dtpage(dtpage_t *p)
 		/* Check for duplicate valid indices (skip -1) */
 		if (unlikely(__test_and_set_bit(idx, bitmap))) {
 			jfs_err("Duplicate index:%d in stbl of dtpage\n", idx);
+			return false;
+		}
+
+		if (p->header.flag & BT_LEAF) {
+			struct ldtentry *entry = (struct ldtentry *)&p->slot[idx];
+
+			next = entry->next;
+			namlen = entry->namlen;
+			headlen = indexed ? DTLHDRDATALEN :
+					DTLHDRDATALEN_LEGACY;
+		} else {
+			struct idtentry *entry = (struct idtentry *)&p->slot[idx];
+
+			next = entry->next;
+			namlen = entry->namlen;
+			headlen = DTIHDRDATALEN;
+		}
+
+		namlen -= min(namlen, headlen);
+		while (namlen) {
+			if (unlikely(next < 1 || next >= p->header.stblindex)) {
+				jfs_err("Bad next:%d in dtpage entry %d\n", next, idx);
+				return false;
+			}
+			if (unlikely(__test_and_set_bit(next, bitmap))) {
+				jfs_err("Duplicate index:%d in dtpage entry %d\n",
+					next, idx);
+				return false;
+			}
+
+			namlen -= min_t(unsigned int, namlen, DTSLOTDATALEN);
+			next = p->slot[next].next;
+		}
+
+		if (unlikely(next != -1)) {
+			jfs_err("Bad final next:%d in dtpage entry %d\n", next, idx);
 			return false;
 		}
 	}
