@@ -333,11 +333,8 @@ union uvh_apicid {
 
 #define UV_GLOBAL_GRU_MMR_BASE		0x4000000
 
-#define UV_GLOBAL_MMR32_PNODE_SHIFT	15
 #define _UV_GLOBAL_MMR64_PNODE_SHIFT	26
 #define UV_GLOBAL_MMR64_PNODE_SHIFT	(uv_hub_info->global_mmr_shift)
-
-#define UV_GLOBAL_MMR32_PNODE_BITS(p)	((p) << (UV_GLOBAL_MMR32_PNODE_SHIFT))
 
 #define UV_GLOBAL_MMR64_PNODE_BITS(p)					\
 	(((unsigned long)(p)) << UV_GLOBAL_MMR64_PNODE_SHIFT)
@@ -479,26 +476,6 @@ static inline int uv_apicid_to_pnode(int apicid)
 }
 
 /*
- * Access global MMRs using the low memory MMR32 space. This region supports
- * faster MMR access but not all MMRs are accessible in this space.
- */
-static inline unsigned long *uv_global_mmr32_address(int pnode, unsigned long offset)
-{
-	return __va(UV_GLOBAL_MMR32_BASE |
-		       UV_GLOBAL_MMR32_PNODE_BITS(pnode) | offset);
-}
-
-static inline void uv_write_global_mmr32(int pnode, unsigned long offset, unsigned long val)
-{
-	writeq(val, uv_global_mmr32_address(pnode, offset));
-}
-
-static inline unsigned long uv_read_global_mmr32(int pnode, unsigned long offset)
-{
-	return readq(uv_global_mmr32_address(pnode, offset));
-}
-
-/*
  * Access Global MMR space using the MMR space located at the top of physical
  * memory.
  */
@@ -516,16 +493,6 @@ static inline void uv_write_global_mmr64(int pnode, unsigned long offset, unsign
 static inline unsigned long uv_read_global_mmr64(int pnode, unsigned long offset)
 {
 	return readq(uv_global_mmr64_address(pnode, offset));
-}
-
-static inline void uv_write_global_mmr8(int pnode, unsigned long offset, unsigned char val)
-{
-	writeb(val, uv_global_mmr64_address(pnode, offset));
-}
-
-static inline unsigned char uv_read_global_mmr8(int pnode, unsigned long offset)
-{
-	return readb(uv_global_mmr64_address(pnode, offset));
 }
 
 /*
