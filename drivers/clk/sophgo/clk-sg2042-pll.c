@@ -114,7 +114,7 @@ static inline void sg2042_pll_enable(struct sg2042_pll_clock *pll, bool en)
 					      ((value >> pll->shift_status_lock) & 0x1),
 					      0,
 					      100000))
-			pr_warn("%s not locked\n", pll->hw.init->name);
+			pr_warn("%s not locked\n", clk_hw_get_name(&pll->hw));
 
 		/* wait pll updating */
 		if (readl_poll_timeout_atomic(pll->base + R_PLL_STAT,
@@ -122,7 +122,7 @@ static inline void sg2042_pll_enable(struct sg2042_pll_clock *pll, bool en)
 					      !((value >> pll->shift_status_updating) & 0x1),
 					      0,
 					      100000))
-			pr_warn("%s still updating\n", pll->hw.init->name);
+			pr_warn("%s still updating\n", clk_hw_get_name(&pll->hw));
 
 		/* enable pll */
 		value = readl(pll->base + R_PLL_CLKEN_CONTROL);
@@ -389,7 +389,7 @@ static int sg2042_clk_pll_set_rate(struct clk_hw *hw,
 
 	ret = sg2042_get_pll_ctl_setting(&pctrl_table, rate, parent_rate);
 	if (ret) {
-		pr_warn("%s: Can't find a proper pll setting\n", pll->hw.init->name);
+		pr_warn("%s: Can't find a proper pll setting\n", clk_hw_get_name(&pll->hw));
 		goto out;
 	}
 
@@ -452,7 +452,7 @@ static const struct clk_ops sg2042_clk_pll_ro_ops = {
 		.shift_enable = _shift,					\
 	}
 
-static struct sg2042_pll_clock sg2042_pll_clks[] = {
+static const struct sg2042_pll_clock sg2042_pll_clks[] = {
 	SG2042_PLL_FW(MPLL_CLK, "mpll_clock", "cgi_main", R_MPLL_CONTROL, 0),
 	SG2042_PLL_FW_RO(FPLL_CLK, "fpll_clock", "cgi_main", R_FPLL_CONTROL, 3),
 	SG2042_PLL_FW_RO(DPLL0_CLK, "dpll0_clock", "cgi_dpll0", R_DPLL0_CONTROL, 4),
@@ -463,15 +463,22 @@ static DEFINE_SPINLOCK(sg2042_clk_lock);
 
 static int sg2042_clk_register_plls(struct device *dev,
 				    struct sg2042_clk_data *clk_data,
-				    struct sg2042_pll_clock pll_clks[],
+				    const struct sg2042_pll_clock pll_clks[],
 				    int num_pll_clks)
 {
-	struct sg2042_pll_clock *pll;
+	struct sg2042_pll_clock *plls, *pll;
 	struct clk_hw *hw;
 	int i, ret = 0;
 
+	plls = devm_kmemdup_array(dev, pll_clks, num_pll_clks, sizeof(*pll_clks), GFP_KERNEL);
+	if (!plls)
+		return -ENOMEM;
+
 	for (i = 0; i < num_pll_clks; i++) {
-		pll = &pll_clks[i];
+		struct clk_init_data init = *pll_clks[i].hw.init;
+
+		pll = &plls[i];
+		pll->hw.init = &init;
 		/* assign these for ops usage during registration */
 		pll->base = clk_data->iobase;
 		pll->lock = &sg2042_clk_lock;
@@ -479,7 +486,7 @@ static int sg2042_clk_register_plls(struct device *dev,
 		hw = &pll->hw;
 		ret = devm_clk_hw_register(dev, hw);
 		if (ret) {
-			pr_err("failed to register clock %s\n", pll->hw.init->name);
+			pr_err("failed to register clock %s\n", init.name);
 			break;
 		}
 
