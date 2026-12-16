@@ -305,13 +305,11 @@ struct dso_cache {
 
 struct dso_data {
 	struct rw_semaphore lock;
-	struct rb_root	 cache;
 	struct list_head open_entry;
-	int		 fd;
+	struct list_head entries;
 	u32		 status_seen;
 	u32		 status_ok;
 	u32		 status_error;
-	u64		 file_size;
 #ifdef HAVE_LIBUNWIND_SUPPORT
 	u64		 elf_base_addr;
 	u64		 debug_frame_offset;
@@ -947,7 +945,7 @@ bool dso__data_get_fd(struct dso *dso, struct machine *machine, int *fd)
 void dso__data_put_fd(struct dso *dso) __releases(&dso__data_open_lock);
 void dso__data_close(struct dso *dso) __must_not_hold(&dso__data_open_lock);
 
-void dso__data_set_file_size(struct dso *dso, enum dso_binary_type type, u64 size);
+int dso__data_set_file_size(struct dso *dso, enum dso_binary_type type, u64 size);
 off_t dso__data_size(struct dso *dso, struct machine *machine);
 ssize_t dso__data_read_offset(struct dso *dso, struct machine *machine,
 			      u64 offset, u8 *data, ssize_t size);
