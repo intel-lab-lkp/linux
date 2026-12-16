@@ -1273,8 +1273,7 @@ static inline bool is_transparent_hugepage(const struct folio *folio)
 	if (!folio_test_large(folio))
 		return false;
 
-	return is_huge_zero_folio(folio) ||
-		folio_test_large_rmappable(folio);
+	return is_huge_zero_folio(folio) || folio_test_rmappable(folio);
 }
 
 static unsigned long __thp_get_unmapped_area(struct file *filp,
@@ -3932,14 +3931,12 @@ static void __split_folio_to_order(struct folio *folio, int old_order,
 		 * which needs correct compound_head().
 		 */
 		clear_compound_head(new_head);
-		if (new_order) {
+		if (new_order)
 			/*
 			 * PG_head is set above, so only set up the remaining
 			 * metadata on head page and tail pages.
 			 */
 			__prep_compound_page(new_head, new_order);
-			folio_set_large_rmappable(new_folio);
-		}
 
 		/*
 		 * PG_has_hwpoisoned is on the 2nd page, so set it after

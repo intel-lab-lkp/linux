@@ -181,8 +181,8 @@ u64 stable_page_flags(const struct page *page)
 		u |= BIT_ULL(KPF_COMPOUND_TAIL);
 	if (folio_test_hugetlb(folio))
 		u |= BIT_ULL(KPF_HUGE);
-	else if (folio_test_large(folio) &&
-	         folio_test_large_rmappable(folio)) {
+	else if (IS_ENABLED(CONFIG_TRANSPARENT_HUGEPAGE) &&
+		 folio_test_large(folio) && folio_test_rmappable(folio)) {
 		/* Note: we indicate any THPs here, not just PMD-sized ones */
 		u |= BIT_ULL(KPF_THP);
 	} else if (is_huge_zero_pfn(ps.pfn)) {

@@ -340,7 +340,7 @@ static __always_inline void __folio_rmap_sanity_checks(const struct folio *folio
 	/*
 	 * TODO: we get driver-allocated folios that have nothing to do with
 	 * the rmap using vm_insert_page(); therefore, we cannot assume that
-	 * folio_test_large_rmappable() holds for large folios. We should
+	 * folio_test_rmappable() holds for large folios. We should
 	 * handle any desired mapcount+stats accounting for these folios in
 	 * VM_MIXEDMAP VMAs separately, and then sanity-check here that
 	 * we really only get rmappable folios.

@@ -800,10 +800,12 @@ static inline void folio_set_order(struct folio *folio, unsigned int order)
 #endif
 }
 
+#ifdef CONFIG_TRANSPARENT_HUGEPAGE
 bool __folio_unqueue_deferred_split(struct folio *folio);
 static inline bool folio_unqueue_deferred_split(struct folio *folio)
 {
-	if (folio_order(folio) <= 1 || !folio_test_large_rmappable(folio))
+	if (folio_order(folio) <= 1 || !folio_test_rmappable(folio) ||
+	    !folio_test_anon(folio))
 		return false;
 
 	/*
@@ -816,6 +818,12 @@ static inline bool folio_unqueue_deferred_split(struct folio *folio)
 
 	return __folio_unqueue_deferred_split(folio);
 }
+#else
+static inline bool folio_unqueue_deferred_split(struct folio *folio)
+{
+	return false;
+}
+#endif
 void folio_batch_unqueue_deferred_split(struct folio_batch *fbatch);
 
 static inline struct folio *page_rmappable_folio(struct page *page)
@@ -827,9 +835,6 @@ static inline struct folio *page_rmappable_folio(struct page *page)
 
 		for (i = 0; i < folio_nr_pages(folio); i++)
 			__SetPageFolio(folio_page(folio, i));
-
-		if (folio_test_large(folio))
-			folio_set_large_rmappable(folio);
 	}
 	return folio;
 }

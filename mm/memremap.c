@@ -539,10 +539,9 @@ void zone_device_folio_init(struct folio *folio, struct dev_pagemap *pgmap,
 	 */
 	WARN_ON_ONCE(!percpu_ref_tryget_many(&folio->pgmap->ref, 1 << order));
 
-	if (order) {
+	if (order)
 		prep_compound_page(folio_page(folio, 0), order);
-		folio_set_large_rmappable(folio);
-	}
+
 	set_page_refcounted(&folio->page);
 	folio_lock(folio);
 }
