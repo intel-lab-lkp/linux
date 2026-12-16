@@ -84,6 +84,8 @@ enum virtchnl2_op {
 	VIRTCHNL2_OP_ADD_FLOW_RULE			= 551,
 	VIRTCHNL2_OP_GET_FLOW_RULE			= 552,
 	VIRTCHNL2_OP_DEL_FLOW_RULE			= 553,
+	/* Crypto/PSP opcodes */
+	VIRTCHNL2_OP_CRYPTO_GET_CAPS			= 564,
 };
 
 /**
@@ -1818,5 +1820,29 @@ struct virtchnl2_flow_rule_add_del {
 	struct virtchnl2_flow_rule_info rule_info[] __counted_by_le(count);
 };
 VIRTCHNL2_CHECK_STRUCT_LEN(8, virtchnl2_flow_rule_add_del);
+
+/* Generic crypto offload types */
+enum virtchnl2_cap_crypto {
+	VIRTCHNL2_CAP_CRYPTO_PSP			= BIT(0),
+};
+
+/**
+ * struct virtchnl2_crypto_get_caps - Crypto global capabilities
+ * @crypto_caps: See enum virtchnl2_cap_crypto
+ * @num_sadb_entries: Number of SADB entries of the function, not shared with
+ *		      the other functions of the device
+ * @saidx_width: SA index width in bits
+ * @padding: Padding to 256 bytes
+ *
+ * Request and response of VIRTCHNL2_OP_CRYPTO_GET_CAPS. On input @crypto_caps
+ * holds the requested capabilities, on output the granted ones.
+ */
+struct virtchnl2_crypto_get_caps {
+	__le32 crypto_caps;
+	__le32 num_sadb_entries;
+	u8 saidx_width;
+	u8 padding[247];
+};
+VIRTCHNL2_CHECK_STRUCT_LEN(256, virtchnl2_crypto_get_caps);
 
 #endif /* _VIRTCHNL_2_H_ */
