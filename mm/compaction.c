@@ -1892,6 +1892,12 @@ again:
 		prep_compound_page(&dst->page, order);
 	cc->nr_freepages -= 1 << order;
 	cc->nr_migratepages -= 1 << order;
+
+	if (page_has_movable_ops(&src->page)) {
+		set_page_refcounted(&dst->page);
+		return page_folio(&dst->page);
+	}
+
 	return page_rmappable_folio_unfreeze(&dst->page);
 }
 
