@@ -36,7 +36,7 @@ static void io_loop_wait(struct io_ring_ctx *ctx, struct iou_loop_params *lp,
 
 	if (lp->timeout_ns) {
 		expires = ns_to_ktime(min_t(u64, lp->timeout_ns, KTIME_MAX));
-		if (ktime_compare(io_get_time(ctx), expires) >= 0) {
+		if (ktime_compare(io_get_time(clockid), expires) >= 0) {
 			io_loop_wait_finish(ctx);
 			lp->wait_res = -ETIME;
 			return;
