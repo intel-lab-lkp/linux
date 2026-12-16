@@ -1590,6 +1590,13 @@ void intel_pt_interrupt(void)
 	}
 }
 
+static bool pt_event_should_trace(struct perf_event *event)
+{
+	return (READ_ONCE(event->hw.aux_config) & RTIT_CTL_TRACEEN) &&
+	       !(READ_ONCE(event->hw.state) & PERF_HES_STOPPED) &&
+	       !READ_ONCE(event->hw.aux_paused);
+}
+
 void intel_pt_handle_vmx(int on)
 {
 	struct pt *pt = this_cpu_ptr(&pt_ctx);
@@ -1613,14 +1620,22 @@ void intel_pt_handle_vmx(int on)
 	 * If an AUX transaction is in progress, it will contain
 	 * gap(s), so flag it PARTIAL to inform the user.
 	 */
-	event = pt->handle.event;
+	event = READ_ONCE(pt->handle.event);
 	if (event)
 		perf_aux_output_flag(&pt->handle,
 		                     PERF_AUX_FLAG_PARTIAL);
 
 	/* Turn PTs back on */
-	if (!on && event)
-		wrmsrq(MSR_IA32_RTIT_CTL, event->hw.aux_config);
+	if (!on && event && pt_event_should_trace(event)) {
+		u64 ctl = READ_ONCE(event->hw.aux_config);
+
+		wrmsrq(MSR_IA32_RTIT_CTL, ctl);
+		/* An NMI may have stopped or paused tracing before the wrmsr */
+		if (!pt_event_should_trace(event)) {
+			wrmsrq(MSR_IA32_RTIT_CTL, ctl & ~RTIT_CTL_TRACEEN);
+			pt_invalidate_output_msrs(pt);
+		}
+	}
 
 	local_irq_restore(flags);
 }
