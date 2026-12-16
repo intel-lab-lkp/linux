@@ -196,20 +196,15 @@ void tipc_disc_rcv(struct net *net, struct sk_buff *skb,
 		   struct tipc_bearer *b)
 {
 	struct tipc_net *tn = tipc_net(net);
-	struct tipc_msg *hdr = buf_msg(skb);
-	u32 pnet_hash = msg_peer_net_hash(hdr);
-	u16 caps = msg_node_capabilities(hdr);
 	bool legacy = tn->legacy_addr_format;
-	u32 sugg = msg_sugg_node_addr(hdr);
-	u32 signature = msg_node_sig(hdr);
 	u8 peer_id[NODE_ID_LEN] = {0,};
-	u32 dst = msg_dest_domain(hdr);
-	u32 net_id = msg_bc_netid(hdr);
+	u32 pnet_hash, sugg, signature;
 	struct tipc_media_addr maddr;
-	u32 src = msg_prevnode(hdr);
-	u32 mtyp = msg_type(hdr);
+	u32 dst, net_id, src, mtyp;
+	struct tipc_msg *hdr;
 	bool dupl_addr = false;
 	bool respond = false;
+	u16 caps;
 	u32 self;
 	int err;
 
@@ -218,6 +213,24 @@ void tipc_disc_rcv(struct net *net, struct sk_buff *skb,
 		return;
 	}
 	hdr = buf_msg(skb);
+	if (msg_hdr_sz(hdr) < MAX_H_SIZE) {
+		kfree_skb(skb);
+		return;
+	}
+
+	caps = msg_node_capabilities(hdr);
+	if ((caps & TIPC_NODE_ID128) && msg_data_sz(hdr) < NODE_ID_LEN) {
+		kfree_skb(skb);
+		return;
+	}
+
+	pnet_hash = msg_peer_net_hash(hdr);
+	sugg = msg_sugg_node_addr(hdr);
+	signature = msg_node_sig(hdr);
+	dst = msg_dest_domain(hdr);
+	net_id = msg_bc_netid(hdr);
+	src = msg_prevnode(hdr);
+	mtyp = msg_type(hdr);
 
 	if (caps & TIPC_NODE_ID128)
 		memcpy(peer_id, msg_node_id(hdr), NODE_ID_LEN);
