@@ -19,6 +19,7 @@
 #include "util/string2.h"
 #include "util/strlist.h"
 #include "util/strbuf.h"
+#include "util/nvme_pmu.h"
 #include "util/tool_pmu.h"
 #include <subcmd/pager.h>
 #include <subcmd/parse-options.h>
@@ -540,6 +541,25 @@ static bool default_skip_duplicate_pmus(void *ps)
 	return !print_state->long_desc;
 }
 
+static bool default_skip_pmu(void *ps, const struct perf_pmu *pmu)
+{
+	struct print_state *print_state = ps;
+
+	if (!perf_pmu__is_nvme(pmu))
+		return false;
+
+	if (print_state->pmu_glob &&
+	    (!pmu->name || !strglobmatch(pmu->name, print_state->pmu_glob)))
+		return true;
+
+	if (print_state->event_glob &&
+	    !strglobmatch_nocase("nvme", print_state->event_glob) &&
+	    !nvme_pmu__has_matching_event(pmu, print_state->event_glob))
+		return true;
+
+	return false;
+}
+
 /*
  * Launch the interactive textual based ilist python script via 'perf script'
  * that finds the script and sets up the python environment. Arguments are
@@ -584,12 +604,14 @@ int cmd_list(int argc, const char **argv)
 		.print_event = default_print_event,
 		.print_metric = default_print_metric,
 		.skip_duplicate_pmus = default_skip_duplicate_pmus,
+		.skip_pmu = default_skip_pmu,
 	};
 	const char *cputype = NULL;
 	const char *unit_name = NULL;
 	const char *output_path = NULL;
 	bool json = false;
 	bool use_tui = false;
+	bool print_started = false;
 	struct option list_options[] = {
 		OPT_BOOLEAN(0, "raw-dump", &default_ps.name_only, "Dump raw events"),
 		OPT_BOOLEAN('j', "json", &json, "JSON encode events and metrics"),
@@ -651,25 +673,35 @@ int cmd_list(int argc, const char **argv)
 			.print_event = json_print_event,
 			.print_metric = json_print_metric,
 			.skip_duplicate_pmus = json_skip_duplicate_pmus,
+			.skip_pmu = default_skip_pmu,
 		};
 	} else {
 		ps->last_topic = strdup("");
 		assert(ps->last_topic);
 		ps->visited_metrics = strlist__new(NULL, NULL);
 		assert(ps->visited_metrics);
-		if (unit_name)
-			ps->pmu_glob = strdup(unit_name);
-		else if (cputype) {
-			const struct perf_pmu *pmu = perf_pmus__pmu_for_pmu_filter(cputype);
+	}
+	if (unit_name) {
+		ps->pmu_glob = strdup(unit_name);
+		if (!ps->pmu_glob) {
+			ret = -1;
+			goto out;
+		}
+	} else if (cputype) {
+		const struct perf_pmu *pmu = perf_pmus__pmu_for_pmu_filter(cputype);
 
-			if (!pmu) {
-				pr_err("ERROR: cputype is not supported!\n");
-				ret = -1;
-				goto out;
-			}
-			ps->pmu_glob = strdup(pmu->name);
+		if (!pmu) {
+			pr_err("ERROR: cputype is not supported!\n");
+			ret = -1;
+			goto out;
+		}
+		ps->pmu_glob = strdup(pmu->name);
+		if (!ps->pmu_glob) {
+			ret = -1;
+			goto out;
 		}
 	}
+	print_started = true;
 	print_cb.print_start(ps);
 
 	if (argc == 0) {
@@ -685,16 +717,17 @@ int cmd_list(int argc, const char **argv)
 		char *s;
 
 		if (strcmp(argv[i], "tracepoint") == 0) {
-			char *old_pmu_glob = default_ps.pmu_glob;
+			char *old_pmu_glob = ps->pmu_glob;
 
-			default_ps.pmu_glob = strdup("tracepoint");
-			if (!default_ps.pmu_glob) {
+			ps->pmu_glob = strdup("tracepoint");
+			if (!ps->pmu_glob) {
+				ps->pmu_glob = old_pmu_glob;
 				ret = -1;
 				goto out;
 			}
 			perf_pmus__print_pmu_events(&print_cb, ps);
-			zfree(&default_ps.pmu_glob);
-			default_ps.pmu_glob = old_pmu_glob;
+			zfree(&ps->pmu_glob);
+			ps->pmu_glob = old_pmu_glob;
 		} else if (strcmp(argv[i], "hw") == 0 ||
 			   strcmp(argv[i], "hardware") == 0) {
 			char *old_event_glob = ps->event_glob;
@@ -795,7 +828,8 @@ int cmd_list(int argc, const char **argv)
 	}
 
 out:
-	print_cb.print_end(ps);
+	if (print_started)
+		print_cb.print_end(ps);
 	free(ps->pmu_glob);
 	free(ps->last_topic);
 	free(ps->last_metricgroups);

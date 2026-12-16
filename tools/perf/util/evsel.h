@@ -21,6 +21,7 @@ struct bpf_counter_ops;
 struct bpf_object;
 struct cgroup;
 struct hashmap;
+struct nvme_pmu_count_state;
 struct perf_counts;
 struct perf_pmu;
 struct perf_stat_config;
@@ -208,6 +209,10 @@ struct evsel {
 			struct xyarray *start_times;
 			struct xyarray *accumulated_times;
 		} process_time;
+		/* For NVMe events */
+		struct {
+			struct nvme_pmu_count_state *state;
+		} nvme;
 	};
 	/* Is the tool's fd for /proc/pid/stat or /proc/stat. */
 	bool pid_stat;
