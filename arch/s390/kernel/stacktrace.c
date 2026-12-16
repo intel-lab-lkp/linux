@@ -7,7 +7,9 @@
 
 #include <linux/perf_event.h>
 #include <linux/stacktrace.h>
+#include <linux/string.h>
 #include <linux/uaccess.h>
+#include <linux/unwind_user.h>
 #include <asm/asm-offsets.h>
 #include <asm/stacktrace.h>
 #include <asm/unwind.h>
@@ -146,3 +148,99 @@ void arch_stack_walk_user(stack_trace_consume_fn consume_entry, void *cookie,
 {
 	arch_stack_walk_user_common(consume_entry, cookie, NULL, regs, false);
 }
+
+#if defined(CONFIG_UNWIND_USER) && defined(CONFIG_HAVE_UNWIND_USER_CFI)
+/**
+ * unwind_user_cfi_plt_frame() - Match s390x PLT stubs lacking CFI FDEs
+ * @state: Current user unwind state (topmost or signal-interrupted).
+ * @vma_start: Start address of the executable ELF VMA containing @state->ip.
+ * @vma_end: End address (exclusive) of the executable ELF VMA.
+ * @out_frame: Output frame recovery rule for unwind_user_next_common().
+ *
+ * Recognizes canonical 64-bit s390x .plt and .plt0 stubs emitted without
+ * .eh_frame FDEs by linkers such as ld.lld. Neither modifies r15 (SP),
+ * r11 (FP), or r14 (RA).
+ *
+ * Return: 0 on match, or -ENOENT if @state->ip is not a recognized PLT stub.
+ */
+int unwind_user_cfi_plt_frame(struct unwind_user_state *state,
+			      unsigned long vma_start, unsigned long vma_end,
+			      struct unwind_user_frame *out_frame)
+{
+	static const u8 s390_plt_body[18] = {
+		0xe3, 0x10, 0x10, 0x00, 0x00, 0x04,	/* lg   %r1, 0(%r1) */
+		0x07, 0xf1,				/* br   %r1 */
+		0x0d, 0x10,				/* basr %r1, 0 */
+		0xe3, 0x10, 0x10, 0x0c, 0x00, 0x14,	/* lgf  %r1, 12(%r1) */
+		0xc0, 0xf4,				/* jg   .plt0 */
+	};
+	static const u8 s390_plt0_head[8] = {
+		0xe3, 0x10, 0xf0, 0x38, 0x00, 0x24,	/* stg  %r1, 56(%r15) */
+		0xc0, 0x10,				/* larl %r1, GOT */
+	};
+	static const u8 s390_plt0_tail[14] = {
+		0xd2, 0x07, 0xf0, 0x30, 0x10, 0x08,	/* mvc  48(8,%r15), 8(%r1) */
+		0xe3, 0x10, 0x10, 0x10, 0x00, 0x04,	/* lg   %r1, 16(%r1) */
+		0x07, 0xf1,				/* br   %r1 */
+	};
+	unsigned long before, after;
+	unsigned int n, ip_off, k;
+	u8 buf[52];
+
+	if (!state->sp_valid || state->ws != 8 ||
+	    state->ip < vma_start || state->ip >= vma_end || (state->ip & 1))
+		return -ENOENT;
+
+	before = min_t(unsigned long, state->ip - vma_start, 24);
+	after = min_t(unsigned long, vma_end - state->ip, 28);
+	n = before + after;
+	ip_off = before;
+	if (after < 2 || n < 26)
+		return -ENOENT;
+
+	if (copy_from_user(buf, (const void __user *)(state->ip - before), n))
+		return -ENOENT;
+
+	/* .plt entry: larl %r1; lg %r1,0(%r1); br %r1; basr %r1,0; lgf %r1,12(%r1); jg */
+	for (k = 0; k + 28 <= n; k += 2) {
+		unsigned int off;
+
+		if (ip_off < k || ip_off > k + 22)
+			continue;
+		off = ip_off - k;
+		if (off != 0 && off != 6 && off != 12 &&
+		    off != 14 && off != 16 && off != 22)
+			continue;
+		if (buf[k] == 0xc0 && buf[k + 1] == 0x10 &&
+		    !memcmp(&buf[k + 6], s390_plt_body, sizeof(s390_plt_body)))
+			goto matched;
+	}
+
+	/* .plt0 resolver stub */
+	for (k = 0; k + 26 <= n; k += 2) {
+		unsigned int off;
+
+		if (ip_off < k || ip_off > k + 24)
+			continue;
+		off = ip_off - k;
+		if (off != 0 && off != 6 && off != 12 &&
+		    off != 18 && off != 24)
+			continue;
+		if (!memcmp(&buf[k], s390_plt0_head, sizeof(s390_plt0_head)) &&
+		    !memcmp(&buf[k + 12], s390_plt0_tail, sizeof(s390_plt0_tail)))
+			goto matched;
+	}
+
+	return -ENOENT;
+
+matched:
+	*out_frame = (struct unwind_user_frame){
+		.cfa_rule	= UNWIND_USER_CFA_SP,
+		.cfa_off	= 0,
+		.sp_rule	= UNWIND_USER_REG_SAME,
+		.ra_rule	= UNWIND_USER_REG_SAME,
+		.fp_rule	= UNWIND_USER_REG_SAME,
+	};
+	return 0;
+}
+#endif /* CONFIG_UNWIND_USER && CONFIG_HAVE_UNWIND_USER_CFI */
