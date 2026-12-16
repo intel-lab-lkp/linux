@@ -140,6 +140,26 @@ int dwc3_gadget_set_link_state(struct dwc3 *dwc, enum dwc3_link_state state)
 	return -ETIMEDOUT;
 }
 
+void dwc3_gadget_recover_ss_link(struct dwc3 *dwc)
+{
+	u32 reg;
+
+	lockdep_assert_held(&dwc->lock);
+
+	if (!dwc->pullups_connected)
+		return;
+
+	reg = dwc3_readl(dwc, DWC3_GSTS);
+	if (DWC3_GSTS_CURMOD(reg) != DWC3_GSTS_CURMOD_DEVICE)
+		return;
+
+	if (dwc3_gadget_get_link_state(dwc) != DWC3_LINK_STATE_SS_DIS)
+		return;
+
+	dwc3_gadget_set_link_state(dwc, DWC3_LINK_STATE_RX_DET);
+}
+EXPORT_SYMBOL_GPL(dwc3_gadget_recover_ss_link);
+
 static void dwc3_ep0_reset_state(struct dwc3 *dwc)
 {
 	unsigned int	dir;

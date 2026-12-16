@@ -152,6 +152,20 @@ int dwc3_gadget_init(struct dwc3 *dwc);
 void dwc3_gadget_exit(struct dwc3 *dwc);
 
 /**
+ * dwc3_gadget_recover_ss_link - Restart SuperSpeed link detection
+ * @dwc: Pointer to DWC3 controller context
+ *
+ * Moves the link from SS.Disabled back to Rx.Detect, if the controller
+ * operates in device mode with the pull-ups connected. Otherwise this is
+ * a no-op. Glue drivers can use this to recover the link after the USB3
+ * PHY has been reset externally, which may leave the link in SS.Disabled
+ * without the controller ever leaving that state on its own.
+ *
+ * Must be called with dwc->lock held.
+ */
+void dwc3_gadget_recover_ss_link(struct dwc3 *dwc);
+
+/**
  * dwc3_enable_susphy - Control SUSPHY status for all USB ports
  * @dwc: Pointer to DWC3 controller context
  * @enable: True to enable SUSPHY, false to disable
