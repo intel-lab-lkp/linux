@@ -741,6 +741,8 @@ static const match_table_t opt_tokens = {
 #ifdef CONFIG_NVME_HOST_AUTH
 	{ NVMF_OPT_DHCHAP_SECRET,	"dhchap_secret=%s"	},
 	{ NVMF_OPT_DHCHAP_CTRL_SECRET,	"dhchap_ctrl_secret=%s"	},
+	{ NVMF_OPT_KXCHAP_HOST_KEY,	"kxchap_host_key=%d"	},
+	{ NVMF_OPT_KXCHAP_CTRL_KEY,	"kxchap_ctrl_key=%d"	},
 #endif
 #ifdef CONFIG_NVME_TCP_TLS
 	{ NVMF_OPT_TLS,			"tls"			},
@@ -755,6 +757,7 @@ static int nvmf_parse_options(struct nvmf_ctrl_options *opts,
 	substring_t args[MAX_OPT_ARGS];
 	char *options, *o, *p;
 	char *host_secret = NULL, *ctrl_secret = NULL;
+	key_serial_t kxchap_host_key_id = 0, kxchap_ctrl_key_id = 0;
 	int token, ret = 0;
 	size_t nqnlen  = 0;
 	int ctrl_loss_tmo = NVMF_DEF_CTRL_LOSS_TMO, key_id;
@@ -777,7 +780,9 @@ static int nvmf_parse_options(struct nvmf_ctrl_options *opts,
 	opts->keyring = NULL;
 	opts->concat = false;
 	opts->dhchap_key = NULL;
+	opts->dhchap_key_generated = false;
 	opts->dhchap_ctrl_key = NULL;
+	opts->dhchap_ctrl_key_generated = false;
 
 	options = o = kstrdup(buf, GFP_KERNEL);
 	if (!options)
@@ -1072,6 +1077,20 @@ static int nvmf_parse_options(struct nvmf_ctrl_options *opts,
 			kfree_sensitive(ctrl_secret);
 			ctrl_secret = p;
 			break;
+		case NVMF_OPT_KXCHAP_HOST_KEY:
+			if (match_int(args, &kxchap_host_key_id) ||
+			    kxchap_host_key_id <= 0) {
+				ret = -EINVAL;
+				goto out;
+			}
+			break;
+		case NVMF_OPT_KXCHAP_CTRL_KEY:
+			if (match_int(args, &kxchap_ctrl_key_id) ||
+			    kxchap_ctrl_key_id <= 0) {
+				ret = -EINVAL;
+				goto out;
+			}
+			break;
 		case NVMF_OPT_TLS:
 			if (!IS_ENABLED(CONFIG_NVME_TCP_TLS)) {
 				pr_err("TLS is not supported\n");
@@ -1122,19 +1141,58 @@ static int nvmf_parse_options(struct nvmf_ctrl_options *opts,
 		goto out;
 	}
 
-	if (host_secret) {
+	if (kxchap_host_key_id > 0) {
+		if (host_secret) {
+			pr_warn("cannot specify both 'dhchap_secret' and 'kxchap_host_key'\n");
+			ret = -EINVAL;
+			goto out;
+		}
 #ifdef CONFIG_NVME_HOST_AUTH
+		key = nvme_dhchap_lookup_key(kxchap_host_key_id);
+		if (IS_ERR(key)) {
+			pr_err("invalid dhchap host key %08x\n",
+			       kxchap_host_key_id);
+			ret = PTR_ERR(key);
+			goto out;
+		}
+		pr_debug("using pre-populated host key %08x\n",
+			 key_serial(key));
+		opts->dhchap_key = key;
+		opts->dhchap_key_generated = false;
+	} else if (host_secret) {
 		key = nvme_dhchap_psk_create(host_secret, strlen(host_secret));
 		if (IS_ERR(key)) {
 			ret = PTR_ERR(key);
 			goto out;
 		}
-		pr_debug("using dhchap host key %08x\n", key_serial(key));
+		pr_debug("using generated host key %08x\n", key_serial(key));
 		opts->dhchap_key = key;
+		opts->dhchap_key_generated = true;
 #endif
 	}
-	if (ctrl_secret) {
+	if (kxchap_ctrl_key_id > 0) {
+		if (!opts->dhchap_key) {
+			ret = -EINVAL;
+			goto out;
+		}
+		if (ctrl_secret) {
+			pr_warn("cannot specify both 'dhchap_ctrl_secret' and 'kxchap_ctrl_key'\n");
+			ret = -EINVAL;
+			goto out;
+		}
 #ifdef CONFIG_NVME_HOST_AUTH
+		key = nvme_dhchap_lookup_key(kxchap_ctrl_key_id);
+		if (IS_ERR(key)) {
+			pr_err("invalid dhchap ctrl key %08x\n",
+			       kxchap_ctrl_key_id);
+			ret = PTR_ERR(key);
+			goto out;
+		}
+		pr_debug("using pre-populated ctrl key %08x\n",
+			 key_serial(key));
+		opts->dhchap_ctrl_key = key;
+		opts->dhchap_ctrl_key_generated = false;
+	} else if (ctrl_secret) {
 		if (!opts->dhchap_key) {
 			ret = -EINVAL;
 			goto out;
@@ -1144,8 +1202,9 @@ static int nvmf_parse_options(struct nvmf_ctrl_options *opts,
 			ret = PTR_ERR(key);
 			goto out;
 		}
-		pr_debug("using dhchap ctrl key %08x\n", key_serial(key));
+		pr_debug("using generated ctrl key %08x\n", key_serial(key));
 		opts->dhchap_ctrl_key = key;
+		opts->dhchap_ctrl_key_generated = true;
 #endif
 	}
 
@@ -1353,9 +1412,27 @@ static int nvmf_check_allowed_opts(struct nvmf_ctrl_options *opts,
 
 void nvmf_free_options(struct nvmf_ctrl_options *opts)
 {
+	struct key *key;
+
 	nvmf_host_put(opts->host);
-	key_put(opts->dhchap_key);
-	key_put(opts->dhchap_ctrl_key);
+	if (opts->dhchap_key) {
+		key = opts->dhchap_key;
+		if (opts->dhchap_key_generated) {
+			pr_debug("invalidate dhchap host key %08x\n",
+				 key_serial(key));
+			key_invalidate(key);
+		}
+		key_put(key);
+	}
+	if (opts->dhchap_ctrl_key) {
+		key = opts->dhchap_ctrl_key;
+		if (opts->dhchap_ctrl_key_generated) {
+			pr_debug("invalidate dhchap ctrl key %08x\n",
+				 key_serial(key));
+			key_invalidate(key);
+		}
+		key_put(key);
+	}
 	key_put(opts->keyring);
 	key_put(opts->tls_key);
 	kfree(opts->transport);
@@ -1374,7 +1451,8 @@ EXPORT_SYMBOL_GPL(nvmf_free_options);
 				 NVMF_OPT_HOST_ID | NVMF_OPT_DUP_CONNECT |\
 				 NVMF_OPT_DISABLE_SQFLOW | NVMF_OPT_DISCOVERY |\
 				 NVMF_OPT_FAIL_FAST_TMO | NVMF_OPT_DHCHAP_SECRET |\
-				 NVMF_OPT_DHCHAP_CTRL_SECRET)
+				 NVMF_OPT_DHCHAP_CTRL_SECRET |\
+				 NVMF_OPT_KXCHAP_HOST_KEY | NVMF_OPT_KXCHAP_CTRL_KEY)
 
 static struct nvme_ctrl *
 nvmf_create_ctrl(struct device *dev, const char *buf)

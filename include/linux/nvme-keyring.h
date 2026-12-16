@@ -28,6 +28,7 @@ static inline int nvme_tls_psk_validate_key(struct key *key)
 #if IS_ENABLED(CONFIG_NVME_KEYTYPE_DHCHAP)
 u8 nvme_dhchap_psk_hash(struct key *key);
 int nvme_dhchap_validate_key(struct key *key);
+struct key *nvme_dhchap_lookup_key(key_serial_t key_id);
 #else
 static inline u8 nvme_dhchap_psk_hash(struct key *key)
 {
@@ -36,6 +37,10 @@ static inline u8 nvme_dhchap_psk_hash(struct key *key)
 static inline int nvme_dhchap_validate_key(struct key *key)
 {
 	return -EKEYREJECTED;
+}
+static inline struct key *nvme_dhchap_lookup_key(key_serial_t key_id)
+{
+	return ERR_PTR(-ENOKEY);
 }
 #endif
 #if IS_ENABLED(CONFIG_NVME_KEYRING)

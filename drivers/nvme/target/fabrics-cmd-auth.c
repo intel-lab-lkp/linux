@@ -41,6 +41,8 @@ void nvmet_auth_sq_init(struct nvmet_sq *sq)
 	sq->auth_expiry_active = false;
 	sq->authenticated = false;
 	sq->dhchap_step = NVME_AUTH_DHCHAP_MESSAGE_NEGOTIATE;
+	key_get(sq->ctrl->host_key);
+	key_get(sq->ctrl->ctrl_key);
 }
 
 static u8 nvmet_auth_negotiate(struct nvmet_req *req, void *d, u32 tl)
