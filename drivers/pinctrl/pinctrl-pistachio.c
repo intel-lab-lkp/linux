@@ -1367,12 +1367,12 @@ static const struct irq_chip pistachio_gpio_irq_chip = {
 static int pistachio_gpio_register(struct pistachio_pinctrl *pctl)
 {
 	struct pistachio_gpio_bank *bank;
+	struct fwnode_handle *child;
 	unsigned int i;
 	int irq, ret = 0;
 
 	for (i = 0; i < pctl->nbanks; i++) {
 		char child_name[sizeof("gpioXX")];
-		struct fwnode_handle *child;
 		struct gpio_irq_chip *girq;
 
 		snprintf(child_name, sizeof(child_name), "gpio%d", i);
@@ -1384,18 +1384,16 @@ static int pistachio_gpio_register(struct pistachio_pinctrl *pctl)
 		}
 
 		if (!fwnode_property_present(child, "gpio-controller")) {
-			fwnode_handle_put(child);
 			dev_err(pctl->dev,
 				"No gpio-controller property for bank %u\n", i);
 			ret = -ENODEV;
-			goto err;
+			goto err_put_child;
 		}
 
 		ret = fwnode_irq_get(child, 0);
 		if (ret < 0) {
-			fwnode_handle_put(child);
 			dev_err(pctl->dev, "Failed to retrieve IRQ for bank %u\n", i);
-			goto err;
+			goto err_put_child;
 		}
 		irq = ret;
 
@@ -1413,7 +1411,7 @@ static int pistachio_gpio_register(struct pistachio_pinctrl *pctl)
 		girq->parents = devm_kzalloc_objs(pctl->dev, *girq->parents, 1);
 		if (!girq->parents) {
 			ret = -ENOMEM;
-			goto err;
+			goto err_put_child;
 		}
 		girq->parents[0] = irq;
 		girq->default_type = IRQ_TYPE_NONE;
@@ -1423,7 +1421,7 @@ static int pistachio_gpio_register(struct pistachio_pinctrl *pctl)
 		if (ret < 0) {
 			dev_err(pctl->dev, "Failed to add GPIO chip %u: %d\n",
 				i, ret);
-			goto err;
+			goto err_put_child;
 		}
 
 		ret = gpiochip_add_pin_range(&bank->gpio_chip,
@@ -1433,15 +1431,18 @@ static int pistachio_gpio_register(struct pistachio_pinctrl *pctl)
 			dev_err(pctl->dev, "Failed to add GPIO range %u: %d\n",
 				i, ret);
 			gpiochip_remove(&bank->gpio_chip);
-			goto err;
+			goto err_put_child;
 		}
 	}
 
 	return 0;
+err_put_child:
+	fwnode_handle_put(child);
 err:
 	for (; i > 0; i--) {
 		bank = &pctl->gpio_banks[i - 1];
 		gpiochip_remove(&bank->gpio_chip);
+		fwnode_handle_put(bank->gpio_chip.fwnode);
 	}
 	return ret;
 }
