@@ -3,6 +3,7 @@
 #ifndef _IDPF_PSP_DEF_H_
 #define _IDPF_PSP_DEF_H_
 
+#include <linux/net/intel/virtchnl2.h>
 #include <net/psp.h>
 
 /* SA index widths supported by the driver, negotiated per adapter with
@@ -12,6 +13,18 @@
 #define IDPF_PSP_SAIDX_WIDTH_26		26
 
 /**
+ * struct idpf_psp_rx_key - PSP RX key allocated by the CP
+ * @spi: SPI of the key
+ * @generation: generation of the master key of the CP that derives the key
+ * @key: the key
+ */
+struct idpf_psp_rx_key {
+	__be32 spi;
+	u32 generation;
+	u8 key[VIRTCHNL2_PSP_KEY_SIZE_V0];
+};
+
+/**
  * struct idpf_adapter_psp - PSP offload state of an adapter
  * @enabled: PSP was negotiated with the CP in the last core init, see
  *	     idpf_is_psp_ena()
@@ -19,6 +32,11 @@
  * @saidx_width: SA index width granted by VIRTCHNL2_OP_CRYPTO_GET_CAPS
  * @psp_caps: PSP capabilities granted by VIRTCHNL2_OP_PSP_GET_CAPS, see
  *	      enum virtchnl2_psp_caps
+ * @vport_id: ID of adapter->vports[0] for the PSP requests. A copy, as the
+ *	      requests are sent without vport_ctrl_lock, while a soft reset
+ *	      rewrites the vport and a hard reset frees it. Set in
+ *	      idpf_vport_alloc().
+ * @keys_allocated: RX keys allocated
  * @psp_dev: the PSP device, see idpf_psp_register()
  * @caps: capabilities of @psp_dev
  */
@@ -27,6 +45,8 @@ struct idpf_adapter_psp {
 	u32 sadb_entries;
 	u8 saidx_width;
 	u32 psp_caps;
+	u32 vport_id;
+	atomic_t keys_allocated;
 	struct psp_dev *psp_dev;
 	struct psp_dev_caps caps;
 };
