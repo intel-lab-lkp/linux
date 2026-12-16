@@ -647,6 +647,8 @@ static void dcmi_buf_cleanup(struct vb2_buffer *vb)
 		dev_err(dcmi->dev, "%s: Failed to free the mdma descriptor (0x%x)\n",
 			__func__, ret);
 	sg_free_table(&buf->sgt);
+
+	buf->prepared = false;
 }
 
 static void dcmi_buf_queue(struct vb2_buffer *vb)
