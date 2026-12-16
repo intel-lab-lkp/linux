@@ -459,7 +459,10 @@ following values:
    kiocb is not synchronous.
 
  * ``IOMAP_DIO_OVERWRITE_ONLY``: Perform a pure overwrite for this range
-   or fail with ``-EAGAIN``.
+   or reject the write.
+   With ``IOCB_NOWAIT``, a rejected write fails with ``-EAGAIN``.
+   Otherwise it ends without an error, so the caller must check the
+   number of bytes transferred.
    This can be used by filesystems with complex unaligned I/O
    write paths to provide an optimised fast path for unaligned writes.
    If a pure overwrite can be performed, then serialisation against
@@ -519,6 +522,8 @@ Return Values
    cache before issuing the I/O to storage.
    The ``begin`` or ``end`` functions may also return
    this value.
+   In that case ``iomap_dio_rw`` returns the number of
+   bytes transferred instead.
 
  * ``-EIOCBQUEUED``: The asynchronous direct I/O request has been
    queued and will be completed separately.
@@ -560,6 +565,8 @@ IOMAP_WRITE`` with any combination of the following enhancements:
    The file I/O range must be aligned to the filesystem block size
    if the mapping is unwritten and the filesystem cannot handle zeroing
    the unaligned regions without exposing stale contents.
+   To reject the write, return ``-ENOTBLK``, or ``-EAGAIN`` if
+   ``IOMAP_NOWAIT`` is set.
 
  * ``IOMAP_ATOMIC``: This write is being issued with torn-write
    protection.

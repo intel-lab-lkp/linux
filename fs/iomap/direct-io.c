@@ -754,7 +754,7 @@ __iomap_dio_rw(struct kiocb *iocb, struct iov_iter *iter,
 		dio->flags |= IOMAP_DIO_WRITE;
 
 		if (dio_flags & IOMAP_DIO_OVERWRITE_ONLY) {
-			ret = -EAGAIN;
+			ret = (iocb->ki_flags & IOCB_NOWAIT) ? -EAGAIN : 0;
 			if (iomi.pos >= dio->i_size ||
 			    iomi.pos + iomi.len > dio->i_size)
 				goto out_free_dio;
@@ -847,7 +847,7 @@ __iomap_dio_rw(struct kiocb *iocb, struct iov_iter *iter,
 		ret = 0;
 	}
 
-	/* magic error code to fall back to buffered I/O */
+	/* magic error code to fall back to a slower path, e.g. buffered I/O */
 	if (ret == -ENOTBLK) {
 		wait_for_completion = true;
 		ret = 0;

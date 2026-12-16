@@ -981,26 +981,24 @@ relock:
 	/*
 	 * NOWAIT and OVERWRITE I/O needs to span the entire requested I/O with
 	 * a single map so that we avoid partial IO failures due to the rest of
-	 * the I/O range not covered by this map triggering an EAGAIN condition
+	 * the I/O range not covered by this map triggering a rejection
 	 * when it is subsequently mapped and aborting the I/O.
 	 */
 	if (flags & (IOMAP_NOWAIT | IOMAP_OVERWRITE_ONLY)) {
-		error = -EAGAIN;
 		if (!imap_spans_range(&imap, offset_fsb, end_fsb))
-			goto out_unlock;
+			goto out_reject;
 	}
 
 	/*
 	 * For overwrite only I/O, we cannot convert unwritten extents without
 	 * requiring sub-block zeroing.  This can only be done under an
-	 * exclusive IOLOCK, hence return -EAGAIN if this is not a written
+	 * exclusive IOLOCK, hence reject the I/O if this is not a written
 	 * extent to tell the caller to try again.
 	 */
 	if (flags & IOMAP_OVERWRITE_ONLY) {
-		error = -EAGAIN;
 		if (imap.br_state != XFS_EXT_NORM &&
 	            ((offset | length) & mp->m_blockmask))
-			goto out_unlock;
+			goto out_reject;
 	}
 
 	seq = xfs_iomap_inode_sequence(ip, iomap_flags);
@@ -1009,9 +1007,8 @@ relock:
 	return xfs_bmbt_to_iomap(ip, iomap, &imap, flags, iomap_flags, seq);
 
 allocate_blocks:
-	error = -EAGAIN;
 	if (flags & (IOMAP_NOWAIT | IOMAP_OVERWRITE_ONLY))
-		goto out_unlock;
+		goto out_reject;
 
 	/*
 	 * We cap the maximum length we map to a sane size  to keep the chunks
@@ -1053,6 +1050,9 @@ out_found_cow:
 	xfs_iunlock(ip, lockmode);
 	return xfs_bmbt_to_iomap(ip, iomap, &cmap, flags, IOMAP_F_SHARED, seq);
 
+out_reject:
+	/* On -ENOTBLK, iomap ends the write without an error. */
+	error = (flags & IOMAP_NOWAIT) ? -EAGAIN : -ENOTBLK;
 out_unlock:
 	if (lockmode)
 		xfs_iunlock(ip, lockmode);

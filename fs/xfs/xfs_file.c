@@ -859,7 +859,7 @@ out_unlock:
  * sub-block dios to the same block successfully.
  *
  * Optimistically submit the I/O using the shared lock first, but use the
- * IOMAP_DIO_OVERWRITE_ONLY flag to tell the lower layers to return -EAGAIN
+ * IOMAP_DIO_OVERWRITE_ONLY flag to tell the lower layers to reject the I/O
  * if block allocation or partial block zeroing would be required.  In that case
  * we try again with the exclusive lock.
  */
@@ -926,11 +926,10 @@ retry_exclusive:
 
 	/*
 	 * Retry unaligned I/O with exclusive blocking semantics if the DIO
-	 * layer rejected it for mapping or locking reasons. If we are doing
-	 * nonblocking user I/O, propagate the error.
+	 * layer rejected it without writing anything.  Nonblocking user I/O
+	 * fails with -EAGAIN instead.
 	 */
-	if (ret == -EAGAIN && !(iocb->ki_flags & IOCB_NOWAIT)) {
-		ASSERT(flags & IOMAP_DIO_OVERWRITE_ONLY);
+	if (!ret && (flags & IOMAP_DIO_OVERWRITE_ONLY)) {
 		xfs_iunlock(ip, iolock);
 		goto retry_exclusive;
 	}

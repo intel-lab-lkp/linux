@@ -682,8 +682,9 @@ struct iomap_dio_ops {
 
 /*
  * Do not allocate blocks or zero partial blocks, but instead fall back to
- * the caller by returning -EAGAIN.  Used to optimize direct I/O writes that
- * are not aligned to the file system block size.
+ * the caller by ending the write early without an error, or with -EAGAIN for
+ * IOCB_NOWAIT.  Used to optimize direct I/O writes that are not aligned to the
+ * file system block size.
   */
 #define IOMAP_DIO_OVERWRITE_ONLY	(1 << 1)
 
