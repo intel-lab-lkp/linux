@@ -486,7 +486,6 @@ disable_apb:
 	return ret;
 }
 
-#ifdef CONFIG_PM
 /*
  * Don't take prepare_lock here: the clk core waits for runtime PM transitions
  * of this device with prepare_lock held. The APB clock is prepared at probe and
@@ -518,9 +517,7 @@ static int imx95_bc_runtime_resume(struct device *dev)
 
 	return 0;
 }
-#endif
 
-#ifdef CONFIG_PM_SLEEP
 static bool imx95_bc_rpm_enabled(struct imx95_blk_ctl *bc)
 {
 	return bc->pdata && bc->pdata->rpm_enabled;
@@ -596,12 +593,11 @@ static int imx95_bc_resume_early(struct device *dev)
 
 	return ret ? ret : rpm_ret;
 }
-#endif
 
 static const struct dev_pm_ops imx95_bc_pm_ops = {
-	SET_RUNTIME_PM_OPS(imx95_bc_runtime_suspend, imx95_bc_runtime_resume, NULL)
-	SET_SYSTEM_SLEEP_PM_OPS(imx95_bc_suspend, imx95_bc_resume)
-	SET_LATE_SYSTEM_SLEEP_PM_OPS(imx95_bc_suspend_late, imx95_bc_resume_early)
+	RUNTIME_PM_OPS(imx95_bc_runtime_suspend, imx95_bc_runtime_resume, NULL)
+	SYSTEM_SLEEP_PM_OPS(imx95_bc_suspend, imx95_bc_resume)
+	LATE_SYSTEM_SLEEP_PM_OPS(imx95_bc_suspend_late, imx95_bc_resume_early)
 };
 
 static const struct of_device_id imx95_bc_of_match[] = {
@@ -623,7 +619,7 @@ static struct platform_driver imx95_bc_driver = {
 	.driver = {
 		.name = "imx95-blk-ctl",
 		.of_match_table = imx95_bc_of_match,
-		.pm = &imx95_bc_pm_ops,
+		.pm = pm_ptr(&imx95_bc_pm_ops),
 	},
 };
 module_platform_driver(imx95_bc_driver);
