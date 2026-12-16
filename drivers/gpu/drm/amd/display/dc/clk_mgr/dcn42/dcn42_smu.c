@@ -117,9 +117,6 @@ static uint32_t dcn42_smu_wait_for_response(struct clk_mgr_internal *clk_mgr,
 			msleep(delay_us/1000);
 		else if (delay_us > 0)
 			udelay(delay_us);
-
-		if (clk_mgr->base.ctx->dc->debug.disable_timeout)
-			max_retries++;
 	} while (max_retries--);
 
 	return res_val;
@@ -131,7 +128,7 @@ static int dcn42_smu_send_msg_with_param(struct clk_mgr_internal *clk_mgr,
 {
 	uint32_t result;
 
-	result = dcn42_smu_wait_for_response(clk_mgr, 10, 2000000);
+	result = dcn42_smu_wait_for_response(clk_mgr, 10, 200000);
 
 	if (result != DALSMC_Result_OK) {
 		DC_LOG_WARNING("SMU response after wait: %d, msg id = %d\n", result, msg_id);
@@ -149,7 +146,7 @@ static int dcn42_smu_send_msg_with_param(struct clk_mgr_internal *clk_mgr,
 	/* Trigger the message transaction by writing the message ID */
 	REG_WRITE(DAL_MSG_REG, msg_id);
 
-	result = dcn42_smu_wait_for_response(clk_mgr, 10, 2000000);
+	result = dcn42_smu_wait_for_response(clk_mgr, 10, 200000);
 
 	if (result == DALSMC_Result_Failed) {
 		if (msg_id == DALSMC_MSG_TransferTableDram2Smu &&
@@ -162,7 +159,7 @@ static int dcn42_smu_send_msg_with_param(struct clk_mgr_internal *clk_mgr,
 
 	if (IS_SMU_TIMEOUT(result)) {
 		ASSERT(0);
-		result = dcn42_smu_wait_for_response(clk_mgr, 10, 2000000);
+		result = dcn42_smu_wait_for_response(clk_mgr, 10, 200000);
 		//dm_helpers_smu_timeout(CTX, msg_id, param, 10 * 200000);
 		DC_LOG_WARNING("SMU response after wait: %d, msg id = %d\n", result, msg_id);
 	}
