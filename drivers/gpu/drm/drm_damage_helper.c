@@ -321,17 +321,11 @@ bool drm_atomic_helper_damage_merged(const struct drm_plane_state *old_state,
 	struct drm_rect clip;
 	bool valid = false;
 
-	rect->x1 = INT_MAX;
-	rect->y1 = INT_MAX;
-	rect->x2 = 0;
-	rect->y2 = 0;
+	drm_rect_init(rect, INT_MAX, INT_MAX, -INT_MAX, -INT_MAX);
 
 	drm_atomic_helper_damage_iter_init(&iter, old_state, state);
 	drm_atomic_for_each_plane_damage(&iter, &clip) {
-		rect->x1 = min(rect->x1, clip.x1);
-		rect->y1 = min(rect->y1, clip.y1);
-		rect->x2 = max(rect->x2, clip.x2);
-		rect->y2 = max(rect->y2, clip.y2);
+		drm_rect_enclose(rect, &clip);
 		valid = true;
 	}
 

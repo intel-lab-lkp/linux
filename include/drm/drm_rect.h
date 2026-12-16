@@ -253,6 +253,7 @@ static inline bool drm_rect_overlap(const struct drm_rect *a,
 		a->y2 > b->y1 && b->y2 > a->y1);
 }
 
+void drm_rect_enclose(struct drm_rect *r1, const struct drm_rect *r2);
 bool drm_rect_intersect(struct drm_rect *r, const struct drm_rect *clip);
 bool drm_rect_clip_scaled(struct drm_rect *src, struct drm_rect *dst,
 			  const struct drm_rect *clip);

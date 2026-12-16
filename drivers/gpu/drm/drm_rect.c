@@ -30,6 +30,23 @@
 #include <drm/drm_rect.h>
 
 /**
+ * drm_rect_enclose - increases rectangle
+ * @r1: first rectangle
+ * @r2: second rectangle
+ *
+ * Grows rectangle @r1 to contain @r2. @r1 will be overwritten with
+ * the bounding box of both rectangles.
+ */
+void drm_rect_enclose(struct drm_rect *r1, const struct drm_rect *r2)
+{
+	r1->x1 = min(r1->x1, r2->x1);
+	r1->y1 = min(r1->y1, r2->y1);
+	r1->x2 = max(r1->x2, r2->x2);
+	r1->y2 = max(r1->y2, r2->y2);
+}
+EXPORT_SYMBOL(drm_rect_enclose);
+
+/**
  * drm_rect_intersect - intersect two rectangles
  * @r1: first rectangle
  * @r2: second rectangle
