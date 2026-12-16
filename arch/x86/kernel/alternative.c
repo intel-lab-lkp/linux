@@ -2642,28 +2642,8 @@ void smp_text_poke_sync_each_cpu(void)
 	on_each_cpu(do_sync_core, NULL, 1);
 }
 
-/*
- * NOTE: crazy scheme to allow patching Jcc.d32 but not increase the size of
- * this thing. When len == 6 everything is prefixed with 0x0f and we map
- * opcode to Jcc.d8, using len to distinguish.
- */
-struct smp_text_poke_loc {
-	/* addr := _stext + rel_addr */
-	s32 rel_addr;
-	s32 disp;
-	u8 len;
-	u8 opcode;
-	const u8 text[TEXT_POKE_MAX_OPCODE_SIZE];
-	/* see smp_text_poke_batch_finish() */
-	u8 old;
-};
-
-#define TEXT_POKE_ARRAY_MAX (PAGE_SIZE / sizeof(struct smp_text_poke_loc))
-
-static struct smp_text_poke_array {
-	struct smp_text_poke_loc vec[TEXT_POKE_ARRAY_MAX];
-	int nr_entries;
-} text_poke_array;
+static struct smp_text_poke_array text_poke_array;
+static struct smp_text_poke_array *active_poke_array = &text_poke_array;
 
 static DEFINE_PER_CPU(atomic_t, text_poke_array_refs);
 
@@ -2706,6 +2686,7 @@ static __always_inline int patch_cmp(const void *tpl_a, const void *tpl_b)
 
 noinstr int smp_text_poke_int3_handler(struct pt_regs *regs)
 {
+	struct smp_text_poke_array *arr;
 	struct smp_text_poke_loc *tpl;
 	int ret = 0;
 	void *ip;
@@ -2734,14 +2715,15 @@ noinstr int smp_text_poke_int3_handler(struct pt_regs *regs)
 	/*
 	 * Skip the binary search if there is a single member in the vector.
 	 */
-	if (unlikely(text_poke_array.nr_entries > 1)) {
-		tpl = __inline_bsearch(ip, text_poke_array.vec, text_poke_array.nr_entries,
+	arr = READ_ONCE(active_poke_array);
+	if (unlikely(arr->nr_entries > 1)) {
+		tpl = __inline_bsearch(ip, arr->vec, arr->nr_entries,
 				      sizeof(struct smp_text_poke_loc),
 				      patch_cmp);
 		if (!tpl)
 			goto out_put;
 	} else {
-		tpl = text_poke_array.vec;
+		tpl = arr->vec;
 		if (text_poke_addr(tpl) != ip)
 			goto out_put;
 	}
@@ -2807,16 +2789,26 @@ out_put:
  *		  replacing opcode
  *	- SMP sync all CPUs
  */
-void smp_text_poke_batch_finish(void)
+/**
+ * smp_text_poke_array_finish() -- apply a caller-owned text-poke array
+ * @arr:	caller-owned poke array to patch and reset
+ *
+ * Executes the 3-phase INT3 live-patching sequence directly on @arr without
+ * touching the global @text_poke_array. The caller must hold @text_mutex and
+ * externally serialize access to @arr.
+ */
+void smp_text_poke_array_finish(struct smp_text_poke_array *arr)
 {
 	unsigned char int3 = INT3_INSN_OPCODE;
 	unsigned int i;
 	int do_sync;
 
-	if (!text_poke_array.nr_entries)
+	if (!arr->nr_entries)
 		return;
 
 	lockdep_assert_held(&text_mutex);
+
+	WRITE_ONCE(active_poke_array, arr);
 
 	/*
 	 * Corresponds to the implicit memory barrier in try_get_text_poke_array() to
@@ -2844,9 +2836,9 @@ void smp_text_poke_batch_finish(void)
 	/*
 	 * First step: add a INT3 trap to the address that will be patched.
 	 */
-	for (i = 0; i < text_poke_array.nr_entries; i++) {
-		text_poke_array.vec[i].old = *(u8 *)text_poke_addr(&text_poke_array.vec[i]);
-		text_poke(text_poke_addr(&text_poke_array.vec[i]), &int3, INT3_INSN_SIZE);
+	for (i = 0; i < arr->nr_entries; i++) {
+		arr->vec[i].old = *(u8 *)text_poke_addr(&arr->vec[i]);
+		text_poke(text_poke_addr(&arr->vec[i]), &int3, INT3_INSN_SIZE);
 	}
 
 	smp_text_poke_sync_each_cpu();
@@ -2854,15 +2846,15 @@ void smp_text_poke_batch_finish(void)
 	/*
 	 * Second step: update all but the first byte of the patched range.
 	 */
-	for (do_sync = 0, i = 0; i < text_poke_array.nr_entries; i++) {
-		u8 old[TEXT_POKE_MAX_OPCODE_SIZE+1] = { text_poke_array.vec[i].old, };
+	for (do_sync = 0, i = 0; i < arr->nr_entries; i++) {
+		u8 old[TEXT_POKE_MAX_OPCODE_SIZE+1] = { arr->vec[i].old, };
 		u8 _new[TEXT_POKE_MAX_OPCODE_SIZE+1];
-		const u8 *new = text_poke_array.vec[i].text;
-		int len = text_poke_array.vec[i].len;
+		const u8 *new = arr->vec[i].text;
+		int len = arr->vec[i].len;
 
 		if (len - INT3_INSN_SIZE > 0) {
 			memcpy(old + INT3_INSN_SIZE,
-			       text_poke_addr(&text_poke_array.vec[i]) + INT3_INSN_SIZE,
+			       text_poke_addr(&arr->vec[i]) + INT3_INSN_SIZE,
 			       len - INT3_INSN_SIZE);
 
 			if (len == 6) {
@@ -2871,7 +2863,7 @@ void smp_text_poke_batch_finish(void)
 				new = _new;
 			}
 
-			text_poke(text_poke_addr(&text_poke_array.vec[i]) + INT3_INSN_SIZE,
+			text_poke(text_poke_addr(&arr->vec[i]) + INT3_INSN_SIZE,
 				  new + INT3_INSN_SIZE,
 				  len - INT3_INSN_SIZE);
 
@@ -2902,7 +2894,7 @@ void smp_text_poke_batch_finish(void)
 		 * The old instruction is recorded so that the event can be
 		 * processed forwards or backwards.
 		 */
-		perf_event_text_poke(text_poke_addr(&text_poke_array.vec[i]), old, len, new, len);
+		perf_event_text_poke(text_poke_addr(&arr->vec[i]), old, len, new, len);
 	}
 
 	if (do_sync) {
@@ -2918,16 +2910,16 @@ void smp_text_poke_batch_finish(void)
 	 * Third step: replace the first byte (INT3) by the first byte of the
 	 * replacing opcode.
 	 */
-	for (do_sync = 0, i = 0; i < text_poke_array.nr_entries; i++) {
-		u8 byte = text_poke_array.vec[i].text[0];
+	for (do_sync = 0, i = 0; i < arr->nr_entries; i++) {
+		u8 byte = arr->vec[i].text[0];
 
-		if (text_poke_array.vec[i].len == 6)
+		if (arr->vec[i].len == 6)
 			byte = 0x0f;
 
 		if (byte == INT3_INSN_OPCODE)
 			continue;
 
-		text_poke(text_poke_addr(&text_poke_array.vec[i]), &byte, INT3_INSN_SIZE);
+		text_poke(text_poke_addr(&arr->vec[i]), &byte, INT3_INSN_SIZE);
 		do_sync++;
 	}
 
@@ -2952,20 +2944,28 @@ void smp_text_poke_batch_finish(void)
 	}
 
 	/* They are all completed: */
-	text_poke_array.nr_entries = 0;
+	arr->nr_entries = 0;
+	WRITE_ONCE(active_poke_array, &text_poke_array);
 }
 
-static void __smp_text_poke_batch_add(void *addr, const void *opcode, size_t len, const void *emulate, int pos)
+void smp_text_poke_batch_finish(void)
+{
+	smp_text_poke_array_finish(&text_poke_array);
+}
+
+static void __smp_text_poke_batch_add(struct smp_text_poke_array *arr,
+				      void *addr, const void *opcode,
+				      size_t len, const void *emulate, int pos)
 {
 	struct smp_text_poke_loc *tpl;
 	struct insn insn;
 	int ret, i = 0;
 
-	tpl = &text_poke_array.vec[pos];
-	if (pos < text_poke_array.nr_entries)
+	tpl = &arr->vec[pos];
+	if (pos < arr->nr_entries)
 		memmove(tpl + 1, tpl,
-			(text_poke_array.nr_entries - pos) * sizeof(*tpl));
-	text_poke_array.nr_entries++;
+			(arr->nr_entries - pos) * sizeof(*tpl));
+	arr->nr_entries++;
 
 	if (len == 6)
 		i = 1;
@@ -3037,41 +3037,88 @@ static void __smp_text_poke_batch_add(void *addr, const void *opcode, size_t len
 }
 
 /**
- * text_poke_find_slot() -- find sorted insertion index for @addr in vec[]
+ * text_poke_find_slot() -- find sorted insertion index for @addr in @arr->vec[]
+ * @arr:	poke array to search
  * @addr:	address to patch
- * @pos:	output insertion index in text_poke_array.vec[]
+ * @pos:	output insertion index in @arr->vec[]
  *
- * smp_text_poke_int3_handler() binary-searches text_poke_array.vec[], so
- * entries must stay strictly sorted with no duplicates. Append at nr_entries
- * when @addr exceeds the tail entry; otherwise binary-search vec[].
+ * smp_text_poke_int3_handler() binary-searches @arr->vec[], so entries must
+ * stay strictly sorted with no duplicates. Append at nr_entries when @addr
+ * exceeds the tail entry; otherwise binary-search @arr->vec[].
  *
  * Return: true with *@pos set if @addr is not yet queued, or false if @addr
- * is already in vec[] (caller must finish() the current batch first).
+ * is already in @arr->vec[] (caller must finish() the current batch first).
  */
-static bool text_poke_find_slot(void *addr, int *pos)
+static bool text_poke_find_slot(const struct smp_text_poke_array *arr,
+				void *addr, int *pos)
 {
-	int nr = text_poke_array.nr_entries;
+	int nr = arr->nr_entries;
 	int lo = 0, hi = nr;
 
 	WARN_ON_ONCE(!addr);
 
 	*pos = nr;
-	if (!nr || addr > text_poke_addr(&text_poke_array.vec[nr - 1]))
+	if (!nr || addr > text_poke_addr(&arr->vec[nr - 1]))
 		return true;
 
 	while (lo < hi) {
 		int mid = (lo + hi) >> 1;
 
-		if (addr > text_poke_addr(&text_poke_array.vec[mid]))
+		if (addr > text_poke_addr(&arr->vec[mid]))
 			lo = mid + 1;
 		else
 			hi = mid;
 	}
 
-	if (addr == text_poke_addr(&text_poke_array.vec[lo]))
+	if (addr == text_poke_addr(&arr->vec[lo]))
 		return false;
 
 	*pos = lo;
+	return true;
+}
+
+/**
+ * smp_text_poke_array_queued() -- check whether @addr is staged in @arr
+ * @arr:	caller-owned poke array
+ * @addr:	address to check
+ *
+ * The caller must externally serialize access to @arr.
+ *
+ * Return: true if @addr is already present in @arr->vec[], false otherwise.
+ */
+bool smp_text_poke_array_queued(const struct smp_text_poke_array *arr, void *addr)
+{
+	int pos;
+
+	return !text_poke_find_slot(arr, addr, &pos);
+}
+
+/**
+ * smp_text_poke_array_try_add() -- queue a batched text poke into @arr
+ * @arr:	caller-owned poke array
+ * @addr:	address to patch
+ * @opcode:	opcode of new instruction
+ * @len:	length to copy
+ * @emulate:	instruction to be emulated
+ *
+ * Queue a patching request in sorted position in @arr for execution on the
+ * next smp_text_poke_array_finish() call. The caller must externally
+ * serialize access to @arr.
+ *
+ * Return: true if queued, or false if @arr is full or @addr is already
+ * queued.
+ */
+bool __ref smp_text_poke_array_try_add(struct smp_text_poke_array *arr,
+				       void *addr, const void *opcode,
+				       size_t len, const void *emulate)
+{
+	int pos;
+
+	if (arr->nr_entries == TEXT_POKE_ARRAY_MAX ||
+	    !text_poke_find_slot(arr, addr, &pos))
+		return false;
+
+	__smp_text_poke_batch_add(arr, addr, opcode, len, emulate, pos);
 	return true;
 }
 
@@ -3092,16 +3139,10 @@ static bool text_poke_find_slot(void *addr, int *pos)
 bool __ref smp_text_poke_batch_try_add(void *addr, const void *opcode,
 				       size_t len, const void *emulate)
 {
-	int pos;
-
 	lockdep_assert_held(&text_mutex);
 
-	if (text_poke_array.nr_entries == TEXT_POKE_ARRAY_MAX ||
-	    !text_poke_find_slot(addr, &pos))
-		return false;
-
-	__smp_text_poke_batch_add(addr, opcode, len, emulate, pos);
-	return true;
+	return smp_text_poke_array_try_add(&text_poke_array, addr, opcode,
+					   len, emulate);
 }
 
 /**
@@ -3121,7 +3162,8 @@ void __ref smp_text_poke_batch_add(void *addr, const void *opcode, size_t len, c
 {
 	if (!smp_text_poke_batch_try_add(addr, opcode, len, emulate)) {
 		smp_text_poke_batch_finish();
-		__smp_text_poke_batch_add(addr, opcode, len, emulate, 0);
+		__smp_text_poke_batch_add(&text_poke_array, addr, opcode,
+					  len, emulate, 0);
 	}
 }
 

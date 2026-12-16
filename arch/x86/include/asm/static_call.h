@@ -4,6 +4,10 @@
 
 #include <asm/text-patching.h>
 
+#ifdef CONFIG_HAVE_STATIC_CALL_INLINE
+#define HAVE_STATIC_CALL_BATCH
+#endif
+
 /*
  * For CONFIG_HAVE_STATIC_CALL_INLINE, this is a temporary trampoline which
  * uses the current value of the key->func pointer to do an indirect jump to
