@@ -21,6 +21,7 @@
 #include <linux/regulator/consumer.h>
 #include <linux/clk.h>
 
+#include <drm/display/drm_hdmi_state_helper.h>
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_bridge.h>
 #include <drm/drm_drv.h>
@@ -396,6 +397,10 @@ static void sii902x_set_video_mode(struct sii902x *sii902x,
 	if (ret)
 		goto out;
 
+	/* The HDMI connector helpers write the infoframes for the bridge connector */
+	if (!sii902x->connector.dev)
+		goto out;
+
 	ret = drm_hdmi_avi_infoframe_from_display_mode(&frame,
 						       &sii902x->connector, adj);
 	if (ret < 0) {
@@ -444,6 +449,9 @@ static void sii902x_bridge_atomic_enable(struct drm_bridge *bridge,
 
 	sii902x_set_video_mode(sii902x, &crtc_state->adjusted_mode);
 
+	if (connector->hdmi.funcs)
+		drm_atomic_helper_connector_hdmi_update_infoframes(connector, state);
+
 	mutex_lock(&sii902x->mutex);
 
 	regmap_update_bits(sii902x->regmap, SII902X_SYS_CTRL_DATA,
@@ -464,9 +472,16 @@ static int sii902x_bridge_attach(struct drm_bridge *bridge,
 	struct drm_device *drm = bridge->dev;
 	int ret;
 
-	if (flags & DRM_BRIDGE_ATTACH_NO_CONNECTOR)
+	if (flags & DRM_BRIDGE_ATTACH_NO_CONNECTOR) {
+		/* The bridge connector registers its own HDMI codec */
+		if (!IS_ERR_OR_NULL(sii902x->audio.pdev)) {
+			platform_device_unregister(sii902x->audio.pdev);
+			sii902x->audio.pdev = NULL;
+		}
+
 		return drm_bridge_attach(encoder, sii902x->bridge.next_bridge,
 					 bridge, flags);
+	}
 
 	drm_connector_helper_add(&sii902x->connector,
 				 &sii902x_connector_helper_funcs);
@@ -582,20 +597,6 @@ sii902x_bridge_mode_valid(struct drm_bridge *bridge,
 
 	return MODE_OK;
 }
-
-static const struct drm_bridge_funcs sii902x_bridge_funcs = {
-	.attach = sii902x_bridge_attach,
-	.atomic_disable = sii902x_bridge_atomic_disable,
-	.atomic_enable = sii902x_bridge_atomic_enable,
-	.detect = sii902x_bridge_detect,
-	.edid_read = sii902x_bridge_edid_read,
-	.atomic_create_state = drm_atomic_helper_bridge_create_state,
-	.atomic_duplicate_state = drm_atomic_helper_bridge_duplicate_state,
-	.atomic_destroy_state = drm_atomic_helper_bridge_destroy_state,
-	.atomic_get_input_bus_fmts = sii902x_bridge_atomic_get_input_bus_fmts,
-	.atomic_check = sii902x_bridge_atomic_check,
-	.mode_valid = sii902x_bridge_mode_valid,
-};
 
 static int sii902x_mute(struct sii902x *sii902x, bool mute)
 {
@@ -966,12 +967,219 @@ static int sii902x_audio_codec_init(struct sii902x *sii902x,
 		return PTR_ERR(sii902x->audio.mclk);
 	}
 
+	sii902x->bridge.hdmi_audio_dev = dev;
+	sii902x->bridge.hdmi_audio_max_i2s_playback_channels = 2 * num_lanes;
+	sii902x->bridge.hdmi_audio_dai_port = SII902X_AUDIO_PORT_INDEX;
+
 	sii902x->audio.pdev = platform_device_register_data(
 		dev, HDMI_CODEC_DRV_NAME, PLATFORM_DEVID_AUTO,
 		&codec_data, sizeof(codec_data));
 
 	return PTR_ERR_OR_ZERO(sii902x->audio.pdev);
 }
+
+static enum drm_mode_status
+sii902x_bridge_hdmi_tmds_char_rate_valid(const struct drm_bridge *bridge,
+					 const struct drm_display_mode *mode,
+					 unsigned long long tmds_rate)
+{
+	if (tmds_rate < SII902X_MIN_PIXEL_CLOCK_KHZ * 1000ULL)
+		return MODE_CLOCK_LOW;
+
+	if (tmds_rate > SII902X_MAX_PIXEL_CLOCK_KHZ * 1000ULL)
+		return MODE_CLOCK_HIGH;
+
+	return MODE_OK;
+}
+
+static int sii902x_bridge_hdmi_write_avi_infoframe(struct drm_bridge *bridge,
+						   const u8 *buffer, size_t len)
+{
+	struct sii902x *sii902x = bridge_to_sii902x(bridge);
+
+	/* Do not send the infoframe header, but keep the CRC field. */
+	mutex_lock(&sii902x->mutex);
+	regmap_bulk_write(sii902x->regmap, SII902X_TPI_AVI_INFOFRAME,
+			  buffer + HDMI_INFOFRAME_HEADER_SIZE - 1,
+			  min_t(size_t, len - HDMI_INFOFRAME_HEADER_SIZE + 1,
+				HDMI_AVI_INFOFRAME_SIZE + 1));
+	mutex_unlock(&sii902x->mutex);
+
+	return 0;
+}
+
+static int sii902x_bridge_hdmi_clear_avi_infoframe(struct drm_bridge *bridge)
+{
+	struct sii902x *sii902x = bridge_to_sii902x(bridge);
+	u8 buf[HDMI_AVI_INFOFRAME_SIZE + 1] = { 0 };
+
+	mutex_lock(&sii902x->mutex);
+	regmap_bulk_write(sii902x->regmap, SII902X_TPI_AVI_INFOFRAME,
+			  buf, sizeof(buf));
+	mutex_unlock(&sii902x->mutex);
+
+	return 0;
+}
+
+static int sii902x_bridge_hdmi_write_audio_infoframe(struct drm_bridge *bridge,
+						     const u8 *buffer,
+						     size_t len)
+{
+	struct sii902x *sii902x = bridge_to_sii902x(bridge);
+
+	mutex_lock(&sii902x->mutex);
+	regmap_bulk_write(sii902x->regmap, SII902X_TPI_MISC_INFOFRAME_BASE,
+			  buffer, min_t(size_t, len,
+					SII902X_TPI_MISC_INFOFRAME_SIZE));
+	mutex_unlock(&sii902x->mutex);
+
+	return 0;
+}
+
+static int sii902x_bridge_hdmi_clear_audio_infoframe(struct drm_bridge *bridge)
+{
+	struct sii902x *sii902x = bridge_to_sii902x(bridge);
+	u8 buf[SII902X_TPI_MISC_INFOFRAME_SIZE] = { 0 };
+
+	mutex_lock(&sii902x->mutex);
+	regmap_bulk_write(sii902x->regmap, SII902X_TPI_MISC_INFOFRAME_BASE,
+			  buf, sizeof(buf));
+	mutex_unlock(&sii902x->mutex);
+
+	return 0;
+}
+
+/* The audio infoframe uses the only misc infoframe buffer, so no HDMI VSIF */
+static int sii902x_bridge_hdmi_write_hdmi_infoframe(struct drm_bridge *bridge,
+						    const u8 *buffer,
+						    size_t len)
+{
+	return 0;
+}
+
+static int sii902x_bridge_hdmi_clear_hdmi_infoframe(struct drm_bridge *bridge)
+{
+	return 0;
+}
+
+static int sii902x_hdmi_audio_startup(struct drm_bridge *bridge,
+				      struct drm_connector *connector)
+{
+	struct sii902x *sii902x = bridge_to_sii902x(bridge);
+	int i, ret;
+
+	ret = clk_prepare_enable(sii902x->audio.mclk);
+	if (ret) {
+		dev_err(&sii902x->i2c->dev, "Enabling mclk failed: %d\n", ret);
+		return ret;
+	}
+
+	mutex_lock(&sii902x->mutex);
+
+	for (i = 0; i < ARRAY_SIZE(sii902x->audio.i2s_fifo_sequence) &&
+	     sii902x->audio.i2s_fifo_sequence[i]; i++)
+		regmap_write(sii902x->regmap,
+			     SII902X_TPI_I2S_ENABLE_MAPPING_REG,
+			     sii902x->audio.i2s_fifo_sequence[i]);
+
+	sii902x_audio_decode_l0(sii902x);
+
+	mutex_unlock(&sii902x->mutex);
+
+	return 0;
+}
+
+static int sii902x_hdmi_audio_prepare(struct drm_bridge *bridge,
+				      struct drm_connector *connector,
+				      struct hdmi_codec_daifmt *fmt,
+				      struct hdmi_codec_params *hparms)
+{
+	struct sii902x *sii902x = bridge_to_sii902x(bridge);
+	u8 i2s_config_reg, config_byte2_reg, config_byte3_reg;
+	unsigned long mclk_rate;
+	int ret;
+
+	ret = sii902x_audio_get_config(&sii902x->i2c->dev, fmt, hparms,
+				       &i2s_config_reg, &config_byte2_reg,
+				       &config_byte3_reg);
+	if (ret)
+		return ret;
+
+	if (sii902x->audio.mclk) {
+		mclk_rate = clk_get_rate(sii902x->audio.mclk);
+		sii902x_select_mclk_div(&i2s_config_reg, hparms->sample_rate,
+					mclk_rate);
+	}
+
+	mutex_lock(&sii902x->mutex);
+
+	regmap_write(sii902x->regmap, SII902X_TPI_AUDIO_CONFIG_BYTE2_REG,
+		     config_byte2_reg);
+	regmap_write(sii902x->regmap, SII902X_TPI_I2S_INPUT_CONFIG_REG,
+		     i2s_config_reg);
+	regmap_write(sii902x->regmap, SII902X_TPI_AUDIO_CONFIG_BYTE3_REG,
+		     config_byte3_reg);
+	regmap_bulk_write(sii902x->regmap, SII902X_TPI_I2S_STRM_HDR_BASE,
+			  hparms->iec.status,
+			  min((size_t)SII902X_TPI_I2S_STRM_HDR_SIZE,
+			      sizeof(hparms->iec.status)));
+
+	mutex_unlock(&sii902x->mutex);
+
+	return drm_atomic_helper_connector_hdmi_update_audio_infoframe(connector,
+								       &hparms->cea);
+}
+
+static void sii902x_hdmi_audio_shutdown(struct drm_bridge *bridge,
+					struct drm_connector *connector)
+{
+	struct sii902x *sii902x = bridge_to_sii902x(bridge);
+
+	mutex_lock(&sii902x->mutex);
+	regmap_write(sii902x->regmap, SII902X_TPI_AUDIO_CONFIG_BYTE2_REG,
+		     SII902X_TPI_AUDIO_INTERFACE_DISABLE);
+	mutex_unlock(&sii902x->mutex);
+
+	clk_disable_unprepare(sii902x->audio.mclk);
+}
+
+static int sii902x_hdmi_audio_mute_stream(struct drm_bridge *bridge,
+					  struct drm_connector *connector,
+					  bool enable, int direction)
+{
+	struct sii902x *sii902x = bridge_to_sii902x(bridge);
+
+	mutex_lock(&sii902x->mutex);
+	sii902x_mute(sii902x, enable);
+	mutex_unlock(&sii902x->mutex);
+
+	return 0;
+}
+
+static const struct drm_bridge_funcs sii902x_bridge_funcs = {
+	.attach = sii902x_bridge_attach,
+	.atomic_disable = sii902x_bridge_atomic_disable,
+	.atomic_enable = sii902x_bridge_atomic_enable,
+	.detect = sii902x_bridge_detect,
+	.edid_read = sii902x_bridge_edid_read,
+	.atomic_create_state = drm_atomic_helper_bridge_create_state,
+	.atomic_duplicate_state = drm_atomic_helper_bridge_duplicate_state,
+	.atomic_destroy_state = drm_atomic_helper_bridge_destroy_state,
+	.atomic_get_input_bus_fmts = sii902x_bridge_atomic_get_input_bus_fmts,
+	.atomic_check = sii902x_bridge_atomic_check,
+	.mode_valid = sii902x_bridge_mode_valid,
+	.hdmi_tmds_char_rate_valid = sii902x_bridge_hdmi_tmds_char_rate_valid,
+	.hdmi_write_avi_infoframe = sii902x_bridge_hdmi_write_avi_infoframe,
+	.hdmi_clear_avi_infoframe = sii902x_bridge_hdmi_clear_avi_infoframe,
+	.hdmi_write_hdmi_infoframe = sii902x_bridge_hdmi_write_hdmi_infoframe,
+	.hdmi_clear_hdmi_infoframe = sii902x_bridge_hdmi_clear_hdmi_infoframe,
+	.hdmi_write_audio_infoframe = sii902x_bridge_hdmi_write_audio_infoframe,
+	.hdmi_clear_audio_infoframe = sii902x_bridge_hdmi_clear_audio_infoframe,
+	.hdmi_audio_startup = sii902x_hdmi_audio_startup,
+	.hdmi_audio_prepare = sii902x_hdmi_audio_prepare,
+	.hdmi_audio_shutdown = sii902x_hdmi_audio_shutdown,
+	.hdmi_audio_mute_stream = sii902x_hdmi_audio_mute_stream,
+};
 
 static const struct regmap_range sii902x_volatile_ranges[] = {
 	{ .range_min = 0, .range_max = 0xff },
@@ -1220,8 +1428,15 @@ static int sii902x_init(struct sii902x *sii902x)
 
 	sii902x->bridge.of_node = dev->of_node;
 	sii902x->bridge.timings = &default_sii902x_timings;
-	sii902x->bridge.ops = DRM_BRIDGE_OP_DETECT | DRM_BRIDGE_OP_EDID;
+	sii902x->bridge.ops = DRM_BRIDGE_OP_DETECT | DRM_BRIDGE_OP_EDID |
+			      DRM_BRIDGE_OP_HDMI;
+	if (sii902x->bridge.hdmi_audio_max_i2s_playback_channels)
+		sii902x->bridge.ops |= DRM_BRIDGE_OP_HDMI_AUDIO;
 	sii902x->bridge.type = DRM_MODE_CONNECTOR_HDMIA;
+	sii902x->bridge.vendor = "SiI";
+	sii902x->bridge.product = "SiI9022";
+	sii902x->bridge.max_bpc = 8;
+	sii902x->bridge.supported_formats = BIT(HDMI_COLORSPACE_RGB);
 
 	if (sii902x->i2c->irq > 0)
 		sii902x->bridge.ops |= DRM_BRIDGE_OP_HPD;
