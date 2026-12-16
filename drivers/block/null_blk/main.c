@@ -1049,6 +1049,8 @@ static int null_flush_cache_page(struct nullb *nullb, struct nullb_page *c_page)
 {
 	int i;
 	unsigned int offset;
+	unsigned int chunk = min_t(unsigned int, nullb->dev->blocksize,
+				   PAGE_SIZE);
 	u64 idx;
 	struct nullb_page *t_page, *ret;
 	void *dst, *src;
@@ -1075,11 +1077,10 @@ static int null_flush_cache_page(struct nullb *nullb, struct nullb_page *c_page)
 	dst = kmap_local_page(t_page->page);
 
 	for (i = 0; i < PAGE_SECTORS;
-			i += (nullb->dev->blocksize >> SECTOR_SHIFT)) {
+			i += (chunk >> SECTOR_SHIFT)) {
 		if (test_bit(i, c_page->bitmap)) {
 			offset = (i << SECTOR_SHIFT);
-			memcpy(dst + offset, src + offset,
-				nullb->dev->blocksize);
+			memcpy(dst + offset, src + offset, chunk);
 			__set_bit(i, t_page->bitmap);
 		}
 	}
@@ -1211,11 +1212,12 @@ blk_status_t null_handle_discard(struct nullb_device *dev,
 {
 	struct nullb *nullb = dev->nullb;
 	size_t n = nr_sectors << SECTOR_SHIFT;
+	size_t step = min_t(size_t, dev->blocksize, PAGE_SIZE);
 	size_t temp;
 
 	spin_lock_irq(&nullb->lock);
 	while (n > 0) {
-		temp = min_t(size_t, n, dev->blocksize);
+		temp = min(n, step);
 		null_free_sector(nullb, sector, false);
 		if (null_cache_active(nullb))
 			null_free_sector(nullb, sector, true);
