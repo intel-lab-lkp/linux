@@ -1197,18 +1197,23 @@ static void max310x_set_mctrl(struct uart_port *port, unsigned int mctrl)
 /*
  * A reconfigure can move the port off the hardware RTS path while the chip's
  * auto-RTS still owns a transmission in flight; tx_state does not track
- * those. Take such a transfer over before auto-RTS is disabled: enter
- * MAX310X_TX_SEND, so the caller keeps RTS driven across the handover and
- * the normal drain path arms the after-send hold. Returns true when a
+ * those. Take such a transfer over before auto-RTS is disabled, so the
+ * caller keeps RTS driven across the handover. Data in the chip is in
+ * flight: enter MAX310X_TX_SEND and the normal drain path arms the
+ * after-send hold. Data that is only queued has not started: hold it in
+ * MAX310X_TX_WAIT_BEFORE_SEND, where the transmit work does not push it,
+ * until max310x_restart_tx() starts the delay. Returns true when a
  * transmission owns RTS - adopted here or started concurrently - and false
  * when the line is really idle.
  */
 static bool max310x_adopt_hw_tx(struct max310x_one *one)
 {
 	struct uart_port *port = &one->port;
+	bool chip_busy = max310x_port_read(port, MAX310X_TXFIFOLVL_REG);
+	bool queued = !kfifo_is_empty(&port->state->port.xmit_fifo) &&
+		      !uart_tx_stopped(port);
 
-	if (!max310x_port_read(port, MAX310X_TXFIFOLVL_REG) &&
-	    kfifo_is_empty(&port->state->port.xmit_fifo))
+	if (!chip_busy && !queued)
 		return false;
 
 	scoped_guard(spinlock_irqsave, &port->lock) {
@@ -1216,7 +1221,8 @@ static bool max310x_adopt_hw_tx(struct max310x_one *one)
 			return false;
 		if (READ_ONCE(one->tx_state) != MAX310X_TX_OFF)
 			return true;
-		WRITE_ONCE(one->tx_state, MAX310X_TX_SEND);
+		WRITE_ONCE(one->tx_state, chip_busy ?
+			   MAX310X_TX_SEND : MAX310X_TX_WAIT_BEFORE_SEND);
 		one->cancel_tx_delay_tmr = false;
 	}
 
@@ -1351,8 +1357,19 @@ static void max310x_restart_tx(struct max310x_one *one, bool chip_tx_empty)
 	lockdep_assert_held(&port->lock);
 
 	if (!port->x_char && (kfifo_is_empty(&port->state->port.xmit_fifo) ||
-			      uart_tx_stopped(port)))
+			      uart_tx_stopped(port))) {
+		/*
+		 * An adopted envelope lost its data to a flush or a stop,
+		 * and nothing else ends it: let it run out.
+		 */
+		if (!READ_ONCE(one->sw_rts_during_tx))
+			return;
+		if (READ_ONCE(one->tx_state) == MAX310X_TX_WAIT_BEFORE_SEND)
+			schedule_work(&one->rts_work);
+		else if (READ_ONCE(one->tx_state) == MAX310X_TX_SEND)
+			schedule_work(&one->tx_work);
 		return;
+	}
 
 	if (chip_tx_empty && READ_ONCE(one->tx_state) == MAX310X_TX_SEND)
 		WRITE_ONCE(one->tx_state, MAX310X_TX_OFF);
