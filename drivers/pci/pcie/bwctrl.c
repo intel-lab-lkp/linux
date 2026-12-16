@@ -88,14 +88,26 @@ static u16 pcie_bwctrl_select_speed(struct pci_dev *port, enum pci_bus_speed spe
 
 static int pcie_bwctrl_change_speed(struct pci_dev *port, u16 target_speed, bool use_lt)
 {
+	u16 old;
 	int ret;
+
+	ret = pcie_capability_read_word(port, PCI_EXP_LNKCTL2, &old);
+	if (ret != PCIBIOS_SUCCESSFUL)
+		return pcibios_err_to_errno(ret);
 
 	ret = pcie_capability_clear_and_set_word(port, PCI_EXP_LNKCTL2,
 						 PCI_EXP_LNKCTL2_TLS, target_speed);
 	if (ret != PCIBIOS_SUCCESSFUL)
 		return pcibios_err_to_errno(ret);
 
-	return pcie_retrain_link(port, use_lt);
+	ret = pcie_retrain_link(port, use_lt);
+	if (ret) {
+		pcie_capability_clear_and_set_word(port, PCI_EXP_LNKCTL2,
+						   PCI_EXP_LNKCTL2_TLS,
+						   old & PCI_EXP_LNKCTL2_TLS);
+	}
+
+	return ret;
 }
 
 /**
