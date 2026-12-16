@@ -147,14 +147,21 @@ static int msc313_qspi_fsp_exec(struct msc313_qspi *qspi,
 	msc313_qspi_fsp_set_wbuf(qspi, buf, wlen);
 	writew(wlen, qspi->base + FSP_WSIZE);
 	writew(rlen, qspi->base + FSP_RSIZE);
+	writew(FSP_CLEAR_DONE, qspi->base + FSP_CLEAR);
 	writew(FSP_TRIGGER_GO, qspi->base + FSP_TRIGGER);
 
 	ret = readw_poll_timeout(qspi->base + FSP_DONE, val,
 				 val & FSP_DONE_FLAG, 0,
 				 MSC313_QSPI_TIMEOUT_US);
-	writew(FSP_CLEAR_DONE, qspi->base + FSP_CLEAR);
-	if (ret)
+	if (ret) {
+		/* Stop the command, so that it cannot end later */
+		writew(FSP_CTRL_EN, qspi->base + FSP_CTRL);
+		writew(FSP_CTRL_EN | FSP_CTRL_NRESET, qspi->base + FSP_CTRL);
+		writew(FSP_CLEAR_DONE, qspi->base + FSP_CLEAR);
 		return ret;
+	}
+
+	writew(FSP_CLEAR_DONE, qspi->base + FSP_CLEAR);
 
 	if (rlen)
 		msc313_qspi_fsp_get_rbuf(qspi, op->data.buf.in, rlen);
