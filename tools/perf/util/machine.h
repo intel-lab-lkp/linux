@@ -339,4 +339,20 @@ int machine__resolve(struct machine *machine, struct addr_location *al,
 
 int machine__hit_all_dsos(struct machine *machine);
 
+/*
+ * Reclaim unreferenced symbols, DSOs, and cached debuginfo from @machine (or
+ * across @machines' host and guest machines), returning the number of
+ * heap-backed items reclaimed. On glibc (excluding uClibc), calls
+ * malloc_trim(0) unconditionally since entering shrink indicates memory
+ * pressure.
+ *
+ * Locking: callers must not hold machines->lock for write, dsos->lock,
+ * dso__lock(), dso__cache_lock(), or symbols->lock. machines__shrink()
+ * acquires machines->lock with down_read_trylock() and drops it before
+ * draining deferred DSO/handle teardowns.
+ */
+size_t machine__shrink(struct machine *machine);
+size_t __machines__shrink(struct machines *machines, bool *trimmed);
+size_t machines__shrink(struct machines *machines);
+
 #endif /* __PERF_MACHINE_H */

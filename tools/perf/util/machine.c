@@ -2,6 +2,10 @@
 #include <dirent.h>
 #include <errno.h>
 #include <inttypes.h>
+#include <limits.h>
+#if defined(__GLIBC__) && !defined(__UCLIBC__)
+#include <malloc.h>
+#endif
 #include <regex.h>
 #include <stdlib.h>
 #include <string.h>
@@ -3447,4 +3451,124 @@ fail:
 int machine__hit_all_dsos(struct machine *machine)
 {
 	return dsos__hit_all(&machine->dsos);
+}
+
+size_t machine__shrink(struct machine *machine)
+{
+	size_t freed;
+
+	if (!machine)
+		return 0;
+
+	freed = dsos__shrink(&machine->dsos);
+#if defined(__GLIBC__) && !defined(__UCLIBC__)
+	/*
+	 * Call malloc_trim(0) unconditionally: entering shrink signals memory
+	 * pressure, and trimming already-free arena pages can relieve it even
+	 * when no DSO caches were reclaimed.
+	 */
+	malloc_trim(0);
+#endif
+	return freed;
+}
+
+static struct rb_node *machines__guest_lower_bound(struct machines *machines, pid_t pid)
+	__must_hold_shared(&machines->lock)
+{
+	struct rb_node *nd = machines->guests.rb_root.rb_node;
+	struct rb_node *best = NULL;
+
+	while (nd) {
+		struct machine *pos = rb_entry(nd, struct machine, rb_node);
+
+		if (pos->pid >= pid) {
+			best = nd;
+			nd = nd->rb_left;
+		} else {
+			nd = nd->rb_right;
+		}
+	}
+	return best;
+}
+
+size_t __machines__shrink(struct machines *machines, bool *trimmed)
+{
+	struct dso_shrink_batch batch = {};
+	bool have_resume_pid = false;
+	bool did_trim = false;
+	pid_t resume_pid = 0;
+	struct dsos_shrink_cursor guest_cursor = {};
+	unsigned int guest_passes = 0;
+	unsigned int guest_max_passes = 0;
+	size_t freed;
+
+	if (trimmed)
+		*trimmed = false;
+	if (!machines)
+		return 0;
+
+	freed = dsos__shrink(&machines->host.dsos);
+
+	while (down_read_trylock(&machines->lock)) {
+		struct rb_node *nd;
+		bool need_drain = false;
+
+		nd = have_resume_pid ?
+		     machines__guest_lower_bound(machines, resume_pid) :
+		     rb_first_cached(&machines->guests);
+		for (; nd; nd = rb_next(nd)) {
+			struct machine *pos = rb_entry(nd, struct machine, rb_node);
+			unsigned int cnt = 0;
+
+			if (!have_resume_pid || resume_pid != pos->pid)
+				guest_cursor = (struct dsos_shrink_cursor){};
+
+			freed += dsos__shrink_batch(&pos->dsos, &batch,
+						    &guest_cursor, &cnt);
+			if (batch.deferred_full) {
+				if (guest_passes > 0 && resume_pid == pos->pid) {
+					guest_passes++;
+				} else {
+					have_resume_pid = true;
+					resume_pid = pos->pid;
+					guest_passes = 1;
+					guest_max_passes = cnt / DSO_SHRINK_BATCH_HANDLES + 3;
+				}
+				/* Bound passes per guest against concurrent churn. */
+				if (guest_passes >= guest_max_passes) {
+					guest_cursor = (struct dsos_shrink_cursor){};
+					if (pos->pid == INT_MAX) {
+						need_drain = false;
+						break;
+					}
+					resume_pid = pos->pid + 1;
+					guest_passes = 0;
+				}
+				need_drain = true;
+				break;
+			}
+		}
+		up_read(&machines->lock);
+		dso_shrink_batch__drain(&batch);
+		if (!need_drain)
+			break;
+	}
+
+#if defined(__GLIBC__) && !defined(__UCLIBC__)
+	/*
+	 * Call malloc_trim(0) unconditionally: entering shrink signals memory
+	 * pressure, and trimming already-free arena pages can relieve it even
+	 * when no DSO caches were reclaimed.
+	 */
+	did_trim = malloc_trim(0) != 0;
+#endif
+
+	if (trimmed)
+		*trimmed = did_trim;
+	return freed;
+}
+
+size_t machines__shrink(struct machines *machines)
+{
+	return __machines__shrink(machines, /*trimmed=*/NULL);
 }

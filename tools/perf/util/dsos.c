@@ -5,6 +5,8 @@
 #include "util.h"
 #include "vdso.h"
 #include <errno.h>
+#include <limits.h>
+#include <linux/kernel.h>
 #include <linux/perf_event.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,6 +21,7 @@ void dsos__init(struct dsos *dsos)
 	dsos->cnt = 0;
 	dsos->allocated = 0;
 	dsos->dsos = NULL;
+	dsos->order_gen = 0;
 	dsos->sorted = true;
 }
 
@@ -36,6 +39,7 @@ static void dsos__purge(struct dsos *dsos)
 	zfree(&dsos->dsos);
 	dsos->cnt = 0;
 	dsos->allocated = 0;
+	dsos->order_gen++;
 	dsos->sorted = true;
 
 	up_write(&dsos->lock);
@@ -174,6 +178,7 @@ static struct dso *__dsos__find_by_longname_id(struct dsos *dsos,
 		qsort(dsos->dsos, dsos->cnt, sizeof(struct dso *),
 		      dsos__cmp_long_name_id_short_name);
 		/* write_locked is true, so dsos->lock is held exclusively. */
+		context_unsafe(dsos->order_gen++);
 		context_unsafe(dsos->sorted = true);
 	}
 
@@ -541,4 +546,136 @@ int dsos__for_each_dso(struct dsos *dsos, int (*cb)(struct dso *dso, void *data)
 	err = __dsos__for_each_dso(dsos, cb, data);
 	up_read(&dsos->lock);
 	return err;
+}
+
+size_t dsos__shrink_batch(struct dsos *dsos, struct dso_shrink_batch *batch,
+			  struct dsos_shrink_cursor *cursor,
+			  unsigned int *initial_cnt)
+{
+	unsigned int write_idx = 0;
+	unsigned int next_handle_idx = UINT_MAX;
+	size_t freed = 0;
+
+	if (cursor && cursor->handles_only) {
+		unsigned int idx;
+
+		down_read(&dsos->lock);
+		if (initial_cnt)
+			*initial_cnt = dsos->cnt;
+
+		idx = (dsos->order_gen == cursor->order_gen) ? cursor->idx : 0;
+		for (; idx < dsos->cnt; idx++) {
+			if (batch->deferred_full)
+				break;
+
+			freed += dso__shrink_defer(dsos->dsos[idx], batch,
+						   /*dsos_write_locked=*/false);
+			if (batch->deferred_full)
+				break;
+		}
+
+		if (batch->deferred_full) {
+			cursor->idx = idx;
+			cursor->order_gen = dsos->order_gen;
+		} else {
+			cursor->idx = 0;
+			cursor->order_gen = 0;
+			cursor->handles_only = false;
+		}
+		up_read(&dsos->lock);
+		return freed;
+	}
+
+	down_write(&dsos->lock);
+	if (initial_cnt)
+		*initial_cnt = dsos->cnt;
+
+	/*
+	 * Full pass: shrink and evict all eligible DSOs in one O(N) in-place
+	 * compaction while preserving dsos->sorted (evicted DSOs link
+	 * intrusively onto batch->evicted with no capacity cap). If handle
+	 * batching saturates, record the first surviving DSO that still needs
+	 * handle draining for subsequent read-locked handles-only passes.
+	 */
+	for (unsigned int read_idx = 0; read_idx < dsos->cnt; read_idx++) {
+		struct dso *dso = dsos->dsos[read_idx];
+
+		freed += dso__shrink_defer(dso, batch, /*dsos_write_locked=*/true);
+
+		if (dso__try_evict_defer(dso, batch)) {
+			freed++;
+			continue;
+		}
+		dsos->dsos[write_idx++] = dso;
+		if (batch->deferred_full && next_handle_idx == UINT_MAX)
+			next_handle_idx = write_idx - 1;
+	}
+
+	if (write_idx != dsos->cnt)
+		dsos->order_gen++;
+	dsos->cnt = write_idx;
+	if (write_idx == 0) {
+		if (dsos->allocated > 0) {
+			zfree(&dsos->dsos);
+			dsos->allocated = 0;
+			dsos->sorted = true;
+			freed++;
+		}
+	} else if (write_idx <= dsos->allocated / 4) {
+		unsigned int new_alloc = max(write_idx * 2, 8U);
+
+		if (new_alloc < dsos->allocated) {
+			struct dso **shrunk = realloc(dsos->dsos,
+						      new_alloc * sizeof(struct dso *));
+			if (shrunk) {
+				dsos->dsos = shrunk;
+				dsos->allocated = new_alloc;
+				freed++;
+			}
+		}
+	}
+
+	if (batch->deferred_full) {
+		if (next_handle_idx != UINT_MAX && cursor) {
+			cursor->idx = next_handle_idx;
+			cursor->order_gen = dsos->order_gen;
+			cursor->handles_only = true;
+		} else if (next_handle_idx == UINT_MAX) {
+			/*
+			 * All DSOs past handle-batch saturation were evicted;
+			 * their handles will be freed when batch->evicted is
+			 * drained.
+			 */
+			batch->deferred_full = false;
+		}
+	}
+
+	up_write(&dsos->lock);
+	return freed;
+}
+
+size_t dsos__shrink(struct dsos *dsos)
+{
+	struct dso_shrink_batch batch = {};
+	struct dsos_shrink_cursor cursor = {};
+	unsigned int max_passes = 0;
+	unsigned int passes = 0;
+	size_t freed = 0;
+
+	do {
+		unsigned int cnt = 0;
+		bool more;
+
+		freed += dsos__shrink_batch(dsos, &batch, &cursor,
+					    passes == 0 ? &cnt : NULL);
+		if (passes == 0)
+			max_passes = cnt / DSO_SHRINK_BATCH_HANDLES + 3;
+		more = batch.deferred_full;
+		dso_shrink_batch__drain(&batch);
+		passes++;
+		if (!more)
+			break;
+	} while (passes < max_passes);
+
+	return freed;
 }
