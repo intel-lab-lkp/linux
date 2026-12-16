@@ -184,6 +184,8 @@ static long fcs_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		return fcs_ctx_end(priv, file);
 	case FCS_IOC_SDOS:
 		return fcs_sdos(priv, file, uarg);
+	case FCS_IOC_RANDOM:
+		return fcs_random(priv, file, uarg);
 	default:
 		return -ENOTTY;
 	}

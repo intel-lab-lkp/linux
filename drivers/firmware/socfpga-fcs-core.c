@@ -238,6 +238,21 @@ static int fcs_svc_send_request(struct socfpga_fcs_priv *priv,
 		msg->command = COMMAND_FCS_SDOS_DATA_EXT;
 		break;
 
+	case FCS_DEV_RANDOM_NUMBER_GEN_EXT:
+		if (!params) {
+			ret = -EINVAL;
+			break;
+		}
+		dev_dbg(priv->client.dev, "Sending command: COMMAND_FCS_RANDOM_NUMBER_GEN_EXT with session_id: 0x%x, context_id: 0x%x, len: 0x%x\n",
+			priv->session_id, params->context_id, params->dst_len);
+		msg->arg[0] = priv->session_id;
+		msg->arg[1] = params->context_id;
+		/* stratix10-svc sends msg->payload as the SDM destination. */
+		msg->payload = params->dst;
+		msg->payload_length = params->dst_len;
+		msg->command = COMMAND_FCS_RANDOM_NUMBER_GEN_EXT;
+		break;
+
 	default:
 		dev_err(priv->client.dev, "Unknown command: 0x%x\n", command);
 		ret = -EINVAL;
@@ -328,12 +343,11 @@ static int fcs_engine_step_locked(struct socfpga_fcs_priv *priv,
 		return -EINVAL;
 
 	/*
-	 * Copy-out below treats the firmware response value as a byte
-	 * count, which is only defined for SDOS. Reject
-	 * an output buffer for any other command instead of silently
-	 * misinterpreting that value.
+	 * The value returned with the reply is a byte count for SDOS and
+	 * RNG only. Refuse an output buffer for any other command.
 	 */
-	if (params->dst && command != FCS_DEV_SDOS_DATA_EXT) {
+	if (params->dst && command != FCS_DEV_SDOS_DATA_EXT &&
+	    command != FCS_DEV_RANDOM_NUMBER_GEN_EXT) {
 		dev_err(priv->client.dev,
 			"copy-out not supported for command %d\n", command);
 		return -EINVAL;
