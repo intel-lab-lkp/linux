@@ -587,6 +587,14 @@ void *krealloc_node_align(const void *p, size_t new_size, unsigned long align, g
 #define krealloc_node_align(p, new_size, align, flags, nid) \
 	alloc_hooks(krealloc_node_align_noprof(p, PASS_TOKEN_PARAMS(new_size, __kmalloc_token(new_size)), align, flags, nid))
 #define krealloc_node(_o, _s, _f, _n)	krealloc_node_align(_o, _s, 1, _f, _n)
+
+void * __must_check __krealloc_node_track_caller_noprof(const void *p,
+				DECL_TOKEN_PARAMS(new_size, token), gfp_t flags,
+				int nid, unsigned long caller) __realloc_size(2);
+#define __krealloc_node_track_caller(_p, _size, _flags, _node)		\
+	alloc_hooks(__krealloc_node_track_caller_noprof(_p,		\
+		PASS_TOKEN_PARAMS(_size, __kmalloc_token(_size)),	\
+		_flags, _node, _RET_IP_))
 #define krealloc(...)			krealloc_node(__VA_ARGS__, NUMA_NO_NODE)
 
 void kfree(const void *objp);
