@@ -1118,3 +1118,147 @@ impl Drop for Registration {
         unsafe { bindings::drm_bridge_remove(self.0.as_raw()) };
     }
 }
+
+#[cfg(CONFIG_RUST_DRM_BRIDGE_KUNIT_TEST)]
+#[macros::kunit_tests(rust_kernel_drm_bridge)]
+mod tests {
+    use super::*;
+    use core::mem::{align_of, offset_of, size_of, ManuallyDrop, MaybeUninit};
+
+    struct TestData {
+        _ptr: *const u8,
+        _byte: u8,
+    }
+
+    #[test]
+    fn bridge_container_layout() {
+        assert_eq!(offset_of!(BridgeContainer<TestData>, data), 0);
+
+        assert_eq!(size_of::<ManuallyDrop<TestData>>(), size_of::<TestData>());
+
+        let bridge_offset = offset_of!(BridgeContainer<TestData>, bridge);
+        assert_eq!(
+            bridge_offset % align_of::<MaybeUninit<bindings::drm_bridge>>(),
+            0
+        );
+
+        assert!(
+            size_of::<BridgeContainer<TestData>>()
+                >= bridge_offset + size_of::<bindings::drm_bridge>()
+        );
+    }
+
+    #[test]
+    fn connector_type() {
+        // Test valid values.
+        assert!(matches!(
+            ConnectorType::try_from(0),
+            Ok(ConnectorType::Unknown)
+        ));
+        assert!(matches!(
+            ConnectorType::try_from(10),
+            Ok(ConnectorType::DisplayPort)
+        ));
+        assert!(matches!(
+            ConnectorType::try_from(14),
+            Ok(ConnectorType::eDP)
+        ));
+        assert!(matches!(
+            ConnectorType::try_from(16),
+            Ok(ConnectorType::DSI)
+        ));
+        assert!(matches!(
+            ConnectorType::try_from(20),
+            Ok(ConnectorType::USB)
+        ));
+
+        // Test invalid values.
+        assert!(ConnectorType::try_from(21).is_err());
+    }
+
+    #[test]
+    fn connector_status() {
+        // Test valid values.
+        assert!(matches!(
+            ConnectorStatus::try_from(1),
+            Ok(ConnectorStatus::Connected)
+        ));
+        assert!(matches!(
+            ConnectorStatus::try_from(2),
+            Ok(ConnectorStatus::Disconnected)
+        ));
+        assert!(matches!(
+            ConnectorStatus::try_from(3),
+            Ok(ConnectorStatus::Unknown)
+        ));
+
+        // Test invalid values.
+        assert!(ConnectorStatus::try_from(0).is_err());
+        assert!(ConnectorStatus::try_from(4).is_err());
+    }
+
+    #[test]
+    fn mode_status() {
+        // Test valid values.
+        assert!(matches!(ModeStatus::try_from(0), Ok(ModeStatus::Ok)));
+        assert!(matches!(ModeStatus::try_from(1), Ok(ModeStatus::Hsync)));
+        assert!(matches!(ModeStatus::try_from(36), Ok(ModeStatus::No420)));
+        assert!(matches!(ModeStatus::try_from(-3), Ok(ModeStatus::Stale)));
+        assert!(matches!(ModeStatus::try_from(-2), Ok(ModeStatus::Bad)));
+        assert!(matches!(ModeStatus::try_from(-1), Ok(ModeStatus::Error)));
+
+        // Test invalid values.
+        assert!(ModeStatus::try_from(37).is_err());
+        assert!(ModeStatus::try_from(-4).is_err());
+    }
+
+    struct NoOps;
+    #[vtable]
+    impl BridgeFuncs for NoOps {}
+
+    struct DetectOnly;
+    #[vtable]
+    impl BridgeFuncs for DetectOnly {
+        fn detect(&self, _bridge: &Bridge, _connector: &Connector) -> ConnectorStatus {
+            ConnectorStatus::Connected
+        }
+    }
+
+    struct AllOps;
+    #[vtable]
+    impl BridgeFuncs for AllOps {
+        fn detect(&self, _bridge: &Bridge, _connector: &Connector) -> ConnectorStatus {
+            ConnectorStatus::Connected
+        }
+
+        fn edid_read(&self, _bridge: &Bridge, _connector: &Connector) -> Option<Edid> {
+            None
+        }
+
+        fn get_modes(&self, _bridge: &Bridge, _connector: &Connector) -> Result<i32> {
+            Ok(0)
+        }
+
+        fn hpd_enable(&self, _bridge: &Bridge) {}
+
+        fn hpd_disable(&self, _bridge: &Bridge) {}
+    }
+
+    #[test]
+    fn ops_flags() {
+        assert_eq!(BridgeFuncsVTable::<NoOps>::ops(), 0);
+
+        assert_eq!(
+            BridgeFuncsVTable::<DetectOnly>::ops(),
+            bindings::drm_bridge_ops_DRM_BRIDGE_OP_DETECT
+        );
+
+        assert_eq!(
+            BridgeFuncsVTable::<AllOps>::ops(),
+            bindings::drm_bridge_ops_DRM_BRIDGE_OP_DETECT
+                | bindings::drm_bridge_ops_DRM_BRIDGE_OP_EDID
+                | bindings::drm_bridge_ops_DRM_BRIDGE_OP_MODES
+                | bindings::drm_bridge_ops_DRM_BRIDGE_OP_HPD
+        );
+    }
+}
