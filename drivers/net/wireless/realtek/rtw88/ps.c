@@ -241,7 +241,11 @@ static void rtw_enter_lps_core(struct rtw_dev *rtwdev)
 
 	conf->state = RTW_RF_OFF;
 	conf->awake_interval = 1;
-	conf->rlbm = 1;
+	/* Without the beacon filter of the firmware mac80211 monitors the
+	 * connection with the received beacons. Listen to every beacon then:
+	 * waking up only for DTIM beacons lets too few of them through.
+	 */
+	conf->rlbm = rtw_fw_feature_check(&rtwdev->fw, FW_FEATURE_BCN_FILTER) ? 1 : 0;
 	conf->smart_ps = 2;
 
 	rtw_coex_lps_notify(rtwdev, COEX_LPS_ENABLE);
