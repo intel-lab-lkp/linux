@@ -504,21 +504,23 @@ struct sg_table *xe_bo_sg(struct xe_bo *bo)
 static void xe_ttm_tt_account_add(struct xe_device *xe, struct ttm_tt *tt)
 {
 	struct xe_ttm_tt *xe_tt = container_of(tt, struct xe_ttm_tt, ttm);
+	long pages = ttm_tt_owned_pages(tt);
 
 	if (xe_tt->purgeable)
-		xe_shrinker_mod_pages(xe->mem.shrinker, 0, tt->num_pages, 1);
+		xe_shrinker_mod_pages(xe->mem.shrinker, 0, pages, 1);
 	else
-		xe_shrinker_mod_pages(xe->mem.shrinker, tt->num_pages, 0, 1);
+		xe_shrinker_mod_pages(xe->mem.shrinker, pages, 0, 1);
 }
 
 static void xe_ttm_tt_account_subtract(struct xe_device *xe, struct ttm_tt *tt)
 {
 	struct xe_ttm_tt *xe_tt = container_of(tt, struct xe_ttm_tt, ttm);
+	long pages = ttm_tt_owned_pages(tt);
 
 	if (xe_tt->purgeable)
-		xe_shrinker_mod_pages(xe->mem.shrinker, 0, -(long)tt->num_pages, -1);
+		xe_shrinker_mod_pages(xe->mem.shrinker, 0, -pages, -1);
 	else
-		xe_shrinker_mod_pages(xe->mem.shrinker, -(long)tt->num_pages, 0, -1);
+		xe_shrinker_mod_pages(xe->mem.shrinker, -pages, 0, -1);
 }
 
 static bool xe_ttm_bo_is_imported(struct ttm_buffer_object *tbo)
@@ -754,7 +756,7 @@ static void xe_ttm_tt_unpopulate(struct ttm_device *ttm_dev, struct ttm_tt *tt)
 
 	ttm_pool_free(&ttm_dev->pool, tt);
 	xe_ttm_tt_account_subtract(xe, tt);
-	update_global_total_pages(ttm_dev, -(long)tt->num_pages);
+	update_global_total_pages(ttm_dev, -(long)ttm_tt_owned_pages(tt));
 }
 
 static void xe_ttm_tt_destroy(struct ttm_device *ttm_dev, struct ttm_tt *tt)
@@ -1541,13 +1543,118 @@ out:
 		bo->lru_stamp = jiffies;
 
 	/*
-	 * On failure TTM restores the BO's previous backing (for a defrag move
-	 * only after we return, while bo->ttm is still the new tt), so leave
-	 * the defrag list membership untouched.
+	 * On failure TTM restores the BO's previous backing, so leave the
+	 * defrag list membership untouched.
 	 */
 	if (!ret)
 		xe_bo_defrag_update(bo);
 
+	return ret;
+}
+
+/*
+ * xe_bo_defrag() - &ttm_device_funcs.defrag callback
+ * @ttm_bo: The buffer object, now backed by the new tt.
+ * @old_tt: The previous, still populated tt.
+ * @ctx: The operation context.
+ *
+ * Relocate the contents of the chunks ttm_bo_defrag() replaced from @old_tt
+ * into @ttm_bo's new tt entirely on the GPU and switch the device mappings
+ * over: the new tt is DMA mapped, VMAs are invalidated so they rebind to it,
+ * and the copy fence is added to the BO's kernel fences, behind which TTM
+ * releases @old_tt.
+ *
+ * Return: 0 on success, negative error code on failure, in which case nothing
+ * references or writes the new tt.
+ */
+static int xe_bo_defrag(struct ttm_buffer_object *ttm_bo,
+			struct ttm_tt *old_tt,
+			struct ttm_operation_ctx *ctx)
+{
+	struct xe_device *xe = ttm_to_xe_device(ttm_bo->bdev);
+	struct xe_bo *bo = ttm_to_xe_bo(ttm_bo);
+	struct xe_ttm_tt *old_xe_tt = container_of(old_tt, struct xe_ttm_tt, ttm);
+	struct ttm_resource *res = ttm_bo->resource;
+	bool need_ccs = !IS_DGFX(xe) && xe_bo_needs_ccs_pages(bo);
+	struct xe_migrate *migrate;
+	struct dma_fence *fence;
+	int ret;
+
+	xe_bo_assert_held(bo);
+
+	/*
+	 * Only BOs with system placement are defragged (see
+	 * xe_bo_needs_defrag()), so the tt never carries DGFX FlatCCS backup
+	 * pages the copy would drop.
+	 */
+	xe_assert(xe, bo->flags & XE_BO_FLAG_SYSTEM);
+	xe_assert(xe, res->mem_type == XE_PL_TT);
+
+	if (!xe_bo_defrag_supported(xe))
+		return -EOPNOTSUPP;
+
+	/*
+	 * Wedged queues skip submission, don't commit uncopied backing. Best
+	 * effort only: if the device is wedged or reset once the copy is
+	 * queued, the copy is skipped and the replaced chunks read back as
+	 * zeroes, as TTM zeroes the preallocated chunks.
+	 */
+	if (xe_wedged(xe))
+		return -ENODEV;
+
+	ret = dma_resv_reserve_fences(ttm_bo->base.resv, 1);
+	if (ret)
+		return ret;
+
+	/*
+	 * TTM populated the new tt without xe_ttm_tt_populate(), and frees it
+	 * without xe_ttm_tt_unpopulate() if this fails, so mapping, unmapping
+	 * and accounting it is done here.
+	 */
+	ret = xe_tt_map_sg(xe, ttm_bo->ttm);
+	if (ret)
+		return ret;
+
+	ret = xe_bo_move_notify(bo, ctx);
+	if (ret)
+		goto err_unmap;
+
+	migrate = bo->tile ? bo->tile->migrate : xe->tiles[0].migrate;
+	xe_assert(xe, migrate);
+
+	trace_xe_bo_move(bo, XE_PL_TT, XE_PL_TT, false);
+	if (xe_rpm_reclaim_safe(xe))
+		xe_pm_runtime_get(xe);
+	else
+		xe_pm_runtime_get_noresume(xe);
+
+	fence = xe_migrate_copy_defrag(migrate, bo, res, res, old_xe_tt->sg,
+				       need_ccs);
+	xe_pm_runtime_put(xe);
+	if (IS_ERR(fence)) {
+		ret = PTR_ERR(fence);
+		goto err_unmap;
+	}
+
+	dma_resv_add_fence(ttm_bo->base.resv, fence, DMA_RESV_USAGE_KERNEL);
+	dma_fence_put(fence);
+
+	/*
+	 * Only the chunks that replace sub-optimal ones for now: the ones
+	 * shared with the old tt stay accounted to it until TTM hands them
+	 * over, and the old tt then drops what it is left with when it is
+	 * unpopulated.
+	 */
+	xe_ttm_tt_account_add(xe, ttm_bo->ttm);
+	update_global_total_pages(ttm_bo->bdev,
+				  ttm_tt_owned_pages(ttm_bo->ttm));
+
+	xe_bo_defrag_update(bo);
+
+	return 0;
+
+err_unmap:
+	xe_tt_unmap_sg(xe, ttm_bo->ttm);
 	return ret;
 }
 
@@ -2271,6 +2378,7 @@ const struct ttm_device_funcs xe_ttm_funcs = {
 	.ttm_tt_destroy = xe_ttm_tt_destroy,
 	.evict_flags = xe_evict_flags,
 	.move = xe_bo_move,
+	.defrag = xe_bo_defrag,
 	.io_mem_reserve = xe_ttm_io_mem_reserve,
 	.io_mem_pfn = xe_ttm_io_mem_pfn,
 	.access_memory = xe_ttm_access_memory,
