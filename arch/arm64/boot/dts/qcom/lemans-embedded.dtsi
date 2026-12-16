@@ -3310,6 +3310,15 @@
 	};
 };
 
+&tscss {
+	clocks = <&gcc GCC_TSCSS_AHB_CLK>,
+		 <&gcc GCC_TSCSS_GLOBAL_CNTR_CLK>,
+		 <&gcc GCC_TSCSS_ETU_CLK>;
+	clock-names = "ahb", "cntr", "etu";
+	assigned-clocks = <&gcc GCC_TSCSS_GLOBAL_CNTR_CLK>;
+	assigned-clock-rates = <15625000>;
+};
+
 &uart0 {
 	clocks = <&gcc GCC_QUPV3_WRAP0_S0_CLK>;
 	clock-names = "se";
