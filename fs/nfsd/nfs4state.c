@@ -2109,26 +2109,52 @@ static void revoke_ol_stid(struct nfs4_client *clp,
 		spin_unlock(&clp->cl_lock);
 }
 
-static void revoke_one_stid(struct nfsd_net *nn, struct nfs4_client *clp,
-			    struct nfs4_stid *stid)
+/*
+ * Revoking @stid can drop nfsd's last reference to an unlinked file, and
+ * the final iput then waits for a frozen filesystem to thaw. The caller
+ * holds nfsd_mutex, so rather than wait, revoke_one_stid() returns -EBUSY
+ * if it can't get freeze protection on @sb, @stid's filesystem, and
+ * leaves @stid alone. The caller passes @sb because @stid doesn't pin
+ * its inode: once the caller drops the locks it found @stid under, a
+ * racing DELEGRETURN can close the inode's last file.
+ *
+ * For open and lock stateids, freeze protection is taken under st_mutex.
+ * OPEN takes sb_writers under st_mutex to truncate, so taking them in
+ * the other order could deadlock against a pending freeze.
+ */
+static int revoke_one_stid(struct nfsd_net *nn, struct nfs4_client *clp,
+			   struct nfs4_stid *stid, struct super_block *sb)
 {
 	struct nfs4_ol_stateid *stp;
 	struct nfs4_delegation *dp;
+	int ret = 0;
 
 	switch (stid->sc_type) {
 	case SC_TYPE_OPEN:
 		stp = openlockstateid(stid);
 		mutex_lock_nested(&stp->st_mutex, OPEN_STATEID_MUTEX);
-		revoke_ol_stid(clp, stp);
+		if (sb_start_write_trylock(sb)) {
+			revoke_ol_stid(clp, stp);
+			sb_end_write(sb);
+		} else {
+			ret = -EBUSY;
+		}
 		mutex_unlock(&stp->st_mutex);
 		break;
 	case SC_TYPE_LOCK:
 		stp = openlockstateid(stid);
 		mutex_lock_nested(&stp->st_mutex, LOCK_STATEID_MUTEX);
-		revoke_ol_stid(clp, stp);
+		if (sb_start_write_trylock(sb)) {
+			revoke_ol_stid(clp, stp);
+			sb_end_write(sb);
+		} else {
+			ret = -EBUSY;
+		}
 		mutex_unlock(&stp->st_mutex);
 		break;
 	case SC_TYPE_DELEG:
+		if (!sb_start_write_trylock(sb))
+			return -EBUSY;
 		/*
 		 * Extra reference guards against concurrent FREE_STATEID.
 		 */
@@ -2143,8 +2169,11 @@ static void revoke_one_stid(struct nfsd_net *nn, struct nfs4_client *clp,
 			drop_stid_export(clp, stid);
 		} else
 			nfs4_put_stid(stid);
+		sb_end_write(sb);
 		break;
 	case SC_TYPE_LAYOUT:
+		if (!sb_start_write_trylock(sb))
+			return -EBUSY;
 		spin_lock(&clp->cl_lock);
 		if (stid->sc_status == 0) {
 			stid->sc_status |= SC_STATUS_ADMIN_REVOKED;
@@ -2154,8 +2183,10 @@ static void revoke_one_stid(struct nfsd_net *nn, struct nfs4_client *clp,
 		nfsd4_stop_layout_fence(layoutstateid(stid));
 		nfsd4_close_layout(layoutstateid(stid));
 		drop_stid_export(clp, stid);
+		sb_end_write(sb);
 		break;
 	}
+	return ret;
 }
 
 /**
@@ -2175,11 +2206,16 @@ static void revoke_one_stid(struct nfsd_net *nn, struct nfs4_client *clp,
  * Context: Caller must hold nn->nfsd_mutex with NFSD_NET_UP set.  Outside
  *          that window nn->conf_id_hashtbl is unallocated or freed,
  *          so the walk would dereference a NULL or dangling pointer.
+ *
+ * Return: 0, or -EBUSY if the filesystem is frozen. The walk stops at
+ *         the first state it can't revoke; states revoked before then
+ *         stay revoked.
  */
-void nfsd4_revoke_states(struct nfsd_net *nn, struct super_block *sb)
+int nfsd4_revoke_states(struct nfsd_net *nn, struct super_block *sb)
 {
 	unsigned int idhashval;
 	unsigned int sc_types;
+	int ret = 0;
 
 	lockdep_assert_held(&nn->nfsd_mutex);
 
@@ -2205,10 +2241,10 @@ void nfsd4_revoke_states(struct nfsd_net *nn, struct super_block *sb)
 			if (stid) {
 				atomic_inc(&clp->cl_rpc_users);
 				spin_unlock(&nn->client_lock);
-				revoke_one_stid(nn, clp, stid);
+				ret = revoke_one_stid(nn, clp, stid, sb);
 				nfs4_put_stid(stid);
 				spin_lock(&nn->client_lock);
-				if (clp->cl_minorversion == 0)
+				if (!ret && clp->cl_minorversion == 0)
 					/* Allow cleanup after a lease period.
 					 * store_release ensures cleanup will
 					 * see any newly revoked states if it
@@ -2217,11 +2253,15 @@ void nfsd4_revoke_states(struct nfsd_net *nn, struct super_block *sb)
 					nn->nfs40_last_revoke =
 						ktime_get_boottime_seconds();
 				put_client_no_renew_locked(clp);
+				if (ret)
+					goto out;
 				goto retry;
 			}
 		}
 	}
+out:
 	spin_unlock(&nn->client_lock);
+	return ret;
 }
 
 static struct nfs4_stid *find_one_export_stid(struct nfs4_client *clp,
@@ -2263,11 +2303,15 @@ static struct nfs4_stid *find_one_export_stid(struct nfs4_client *clp,
  * Context: Caller must hold nn->nfsd_mutex with NFSD_NET_UP set.  Outside
  *          that window nn->conf_id_hashtbl is unallocated or freed,
  *          so the walk would dereference a NULL or dangling pointer.
+ *
+ * Return: 0, or -EBUSY if the filesystem is frozen, as for
+ *         nfsd4_revoke_states().
  */
-void nfsd4_revoke_export_states(struct nfsd_net *nn, const struct path *path)
+int nfsd4_revoke_export_states(struct nfsd_net *nn, const struct path *path)
 {
 	unsigned int idhashval;
 	unsigned int sc_types;
+	int ret = 0;
 
 	lockdep_assert_held(&nn->nfsd_mutex);
 
@@ -2288,18 +2332,23 @@ void nfsd4_revoke_export_states(struct nfsd_net *nn, const struct path *path)
 			if (stid) {
 				atomic_inc(&clp->cl_rpc_users);
 				spin_unlock(&nn->client_lock);
-				revoke_one_stid(nn, clp, stid);
+				ret = revoke_one_stid(nn, clp, stid,
+						      path->dentry->d_sb);
 				nfs4_put_stid(stid);
 				spin_lock(&nn->client_lock);
-				if (clp->cl_minorversion == 0)
+				if (!ret && clp->cl_minorversion == 0)
 					nn->nfs40_last_revoke =
 						ktime_get_boottime_seconds();
 				put_client_no_renew_locked(clp);
+				if (ret)
+					goto out;
 				goto retry;
 			}
 		}
 	}
+out:
 	spin_unlock(&nn->client_lock);
+	return ret;
 }
 
 static inline int
