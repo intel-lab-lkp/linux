@@ -21,6 +21,7 @@ config B53_SPI_DRIVER
 config B53_MDIO_DRIVER
 	tristate "B53 MDIO connected switch driver"
 	depends on B53
+	depends on B53_SERDES || !B53_SERDES
 	help
 	  Select to enable support for registering switches configured through MDIO.
 
@@ -46,4 +47,5 @@ config B53_SERDES
 	depends on B53
 	default ARCH_BCM_NSP
 	help
-	  Select to enable support for SerDes on e.g: Northstar Plus SoCs.
+	  Select to enable support for SerDes on e.g: Northstar Plus SoCs
+	  and the BCM53134 IMP port.
