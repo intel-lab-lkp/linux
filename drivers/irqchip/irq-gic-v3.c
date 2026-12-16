@@ -660,13 +660,17 @@ static bool gic_arm64_erratum_2941627_needed(struct irq_data *d)
 	range = get_intid_range(d);
 
 	/*
-	 * The workaround is needed if the IRQ is an SPI and
-	 * the target cpu is different from the one we are
-	 * executing on.
+	 * The workaround is needed if the IRQ is an SPI and the target CPU is
+	 * different from the one we are executing on. Because handle_fasteoi_nmi()
+	 * invokes EOI without desc->lock, a migratable (non-per-CPU) SPI NMI can
+	 * race with gic_set_affinity(); always apply the workaround in that case
+	 * to avoid reading effective_affinity locklessly (IRQD_PER_CPU is
+	 * immutable while active).
 	 */
 	return (range == SPI_RANGE || range == ESPI_RANGE) &&
-		!cpumask_test_cpu(raw_smp_processor_id(),
-				  irq_data_get_effective_affinity_mask(d));
+		((in_nmi() && !data_race(irqd_is_per_cpu(d))) ||
+		 !cpumask_test_cpu(raw_smp_processor_id(),
+				   irq_data_get_effective_affinity_mask(d)));
 }
 
 static void gic_eoi_irq(struct irq_data *d)
@@ -688,10 +692,12 @@ static void gic_eoi_irq(struct irq_data *d)
 static void gic_eoimode1_eoi_irq(struct irq_data *d)
 {
 	/*
-	 * No need to deactivate an LPI, or an interrupt that
-	 * is getting forwarded to a vcpu.
+	 * No need to deactivate an LPI, or an interrupt that is getting
+	 * forwarded to a vcpu. Use data_race() because handle_fasteoi_nmi()
+	 * runs EOI without desc->lock while sibling state bits may update
+	 * concurrently (e.g. during affinity migration).
 	 */
-	if (irqd_to_hwirq(d) >= 8192 || irqd_is_forwarded_to_vcpu(d))
+	if (irqd_to_hwirq(d) >= 8192 || data_race(irqd_is_forwarded_to_vcpu(d)))
 		return;
 
 	if (!gic_arm64_erratum_2941627_needed(d))
