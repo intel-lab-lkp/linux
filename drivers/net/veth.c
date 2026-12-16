@@ -783,13 +783,22 @@ static void veth_xdp_get(struct xdp_buff *xdp)
 static void veth_xdp_init_buff(struct xdp_buff *xdp,
 			       struct xdp_rxq_info *rxq, struct sk_buff *skb)
 {
+	u32 headroom = skb_headroom(skb);
 	u32 frame_sz;
 
 	/* SKB "head" area always have tailroom for skb_shared_info */
 	frame_sz = skb_end_pointer(skb) - skb->head;
 	frame_sz += SKB_DATA_ALIGN(sizeof(struct skb_shared_info));
+	/* A kmalloced head gets the headroom and at most the size of a
+	 * page_pool copy, so that veth_xdp_copy_head() keeps it linear.
+	 */
+	if (!skb->head_frag) {
+		frame_sz = min_t(u32, frame_sz - headroom + XDP_PACKET_HEADROOM,
+				 PAGE_SIZE);
+		headroom = XDP_PACKET_HEADROOM;
+	}
 	xdp_init_buff(xdp, frame_sz, rxq);
-	xdp_prepare_buff(xdp, skb->head, skb_headroom(skb),
+	xdp_prepare_buff(xdp, skb->data - headroom, headroom,
 			 skb_headlen(skb), true);
 
 	if (skb_shinfo(skb)->nr_frags) {
@@ -806,9 +815,11 @@ static int veth_convert_skb_to_xdp_buff(struct veth_rq *rq,
 {
 	struct sk_buff *skb = *pskb;
 
-	if (skb_shared(skb) || skb_head_is_locked(skb) ||
+	if (skb_shared(skb) || skb_cloned(skb) ||
 	    skb_is_nonlinear(skb) ||
-	    skb_headroom(skb) < XDP_PACKET_HEADROOM) {
+	    skb_headroom(skb) < XDP_PACKET_HEADROOM ||
+	    (!skb->head_frag && skb_headlen(skb) >
+	     SKB_WITH_OVERHEAD(PAGE_SIZE - XDP_PACKET_HEADROOM))) {
 		if (skb_pp_cow_data(rq->page_pool, pskb, XDP_PACKET_HEADROOM))
 			goto drop;
 
@@ -824,6 +835,29 @@ drop:
 	*pskb = NULL;
 
 	return -ENOMEM;
+}
+
+/* An xdp_frame holds a page reference on the head, so copy a kmalloced
+ * head into the page_pool, with the changes made by the program.
+ */
+static int veth_xdp_copy_head(struct veth_rq *rq, struct xdp_buff *xdp,
+			      struct sk_buff **pskb)
+{
+	u32 headroom = xdp->data_meta - xdp->data_hard_start;
+	u32 metalen = xdp->data - xdp->data_meta;
+	struct sk_buff *skb = *pskb;
+
+	/* skb->data_len is 0, see veth_convert_skb_to_xdp_buff() */
+	skb->data = xdp->data_meta;
+	skb->len = xdp->data_end - xdp->data_meta;
+	skb_set_tail_pointer(skb, skb->len);
+	if (skb_pp_cow_data(rq->page_pool, pskb, headroom))
+		return -ENOMEM;
+
+	veth_xdp_init_buff(xdp, xdp->rxq, *pskb);
+	xdp->data += metalen;
+
+	return 0;
 }
 
 static struct sk_buff *veth_xdp_rcv_skb(struct veth_rq *rq,
@@ -856,6 +890,12 @@ static struct sk_buff *veth_xdp_rcv_skb(struct veth_rq *rq,
 	orig_data_end = xdp->data_end;
 
 	act = bpf_prog_run_xdp(xdp_prog, xdp);
+
+	if ((act == XDP_TX || act == XDP_REDIRECT) && skb_head_is_locked(skb) &&
+	    veth_xdp_copy_head(rq, xdp, &skb)) {
+		trace_xdp_exception(rq->dev, xdp_prog, act);
+		goto drop;
+	}
 
 	switch (act) {
 	case XDP_PASS:
