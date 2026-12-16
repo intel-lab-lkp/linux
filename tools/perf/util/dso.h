@@ -13,6 +13,7 @@
 #include "build-id.h"
 #include "debuginfo.h"
 #include "mutex.h"
+#include "rwsem.h"
 #include "symbol.h"
 #include <internal/rc_check.h>
 
@@ -303,6 +304,7 @@ struct dso_cache {
 };
 
 struct dso_data {
+	struct rw_semaphore cache_lock;
 	struct rb_root	 cache;
 	struct list_head open_entry;
 	int		 fd;
@@ -661,6 +663,12 @@ static inline struct mutex *dso__lock(struct dso *dso)
 	__returns_ctx_lock(&RC_CHK_ACCESS(dso)->lock)
 {
 	return &RC_CHK_ACCESS(dso)->lock;
+}
+
+static inline struct rw_semaphore *dso__cache_lock(struct dso *dso)
+	__returns_ctx_lock(&RC_CHK_ACCESS(dso)->data.cache_lock)
+{
+	return &RC_CHK_ACCESS(dso)->data.cache_lock;
 }
 
 static inline const char *dso__long_name(const struct dso *dso)

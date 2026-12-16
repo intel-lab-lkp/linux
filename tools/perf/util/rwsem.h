@@ -2,6 +2,7 @@
 #define _PERF_RWSEM_H
 
 #include <pthread.h>
+#include <stdbool.h>
 #include "mutex.h"
 
 /*
@@ -25,6 +26,7 @@ int down_read(struct rw_semaphore *sem) __acquires_shared(sem);
 int up_read(struct rw_semaphore *sem) __releases_shared(sem);
 
 int down_write(struct rw_semaphore *sem) __acquires(sem);
+bool down_write_trylock(struct rw_semaphore *sem) __cond_acquires(true, sem);
 int up_write(struct rw_semaphore *sem) __releases(sem);
 
 #endif /* _PERF_RWSEM_H */
