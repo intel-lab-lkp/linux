@@ -3861,6 +3861,7 @@ static void __split_folio_to_order(struct folio *folio, int old_order,
 		 */
 		new_flags.f |= data_race(folio->flags.f) &
 				((1L << PG_referenced) |
+				 (1L << PG_folio) |
 				 (1L << PG_swapbacked) |
 				 (1L << PG_swapcache) |
 				 (1L << PG_mlocked) |

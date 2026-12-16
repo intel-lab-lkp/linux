@@ -101,7 +101,7 @@ enum pageflags {
 	PG_owner_2,		/* Owner use. If pagecache, fs may use */
 	PG_arch_1,
 	PG_reserved,
-	PG_folio,		/* Do not use: reserved for folio identification */
+	PG_folio,		/* Page belongs to an rmappable folio */
 	PG_private_2,		/* If pagecache, has fs aux data */
 	PG_reclaim,		/* To be reclaimed asap */
 	PG_swapbacked,		/* Page is backed by RAM/swap */
@@ -570,6 +570,26 @@ PAGEFLAG(Reserved, reserved, PF_NO_COMPOUND)
 FOLIO_FLAG(swapbacked, FOLIO_HEAD_PAGE)
 	__FOLIO_CLEAR_FLAG(swapbacked, FOLIO_HEAD_PAGE)
 	__FOLIO_SET_FLAG(swapbacked, FOLIO_HEAD_PAGE)
+
+/*
+ * PG_folio is set on every page of a non-hugetlb rmappable folio at folio
+ * allocation/initialization and cleared when freed to buddy allocator.
+ * hugetlb folios and zero folios (order-0 or huge) do not have it.
+ */
+static __always_inline bool PageFolio(const struct page *page)
+{
+	return test_bit(PG_folio, &PF_ANY(page, 0)->flags.f);
+}
+
+static __always_inline void __SetPageFolio(struct page *page)
+{
+	__set_bit(PG_folio, &PF_ANY(page, 1)->flags.f);
+}
+
+static __always_inline bool folio_test_rmappable(const struct folio *folio)
+{
+	return test_bit(PG_folio, const_folio_flags(folio, FOLIO_HEAD_PAGE));
+}
 
 /*
  * Private page markings that may be used by the filesystem that owns the page
