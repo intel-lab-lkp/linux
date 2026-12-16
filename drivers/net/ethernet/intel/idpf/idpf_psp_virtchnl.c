@@ -431,7 +431,8 @@ static void idpf_psp_delete_done(struct idpf_adapter *adapter,
  *   idpf_psp_recv_late_reply(). A late reply received while the request is in
  *   flight may be its own, once it timed out: it is counted once the request
  *   settled, see idpf_psp_delete_settled();
- * - a request that couldn't be sent is retried the next time the PSP work runs.
+ * - a request that couldn't be sent is sent again after a delay, see
+ *   idpf_retry_psp_work().
  *
  * Return: true if SA indexes are still queued for deletion, false otherwise.
  */
@@ -549,8 +550,50 @@ requeue:
 	list_splice(&batch, &psp->del_list);
 	spin_unlock_bh(&psp->del_lock);
 	net_warn_ratelimited("%s: request not sent: %d\n", __func__, err);
+	idpf_retry_psp_work(adapter);
 
 	return false;
+}
+
+/**
+ * idpf_psp_insert_late - Delete the SA indexes of a late insertion reply
+ * @adapter: Driver specific private structure
+ * @buff: VIRTCHNL2_OP_PSP_INSERT_KEYS reply
+ *
+ * The keys of the request were failed when it timed out: delete the SA indexes
+ * they were inserted at.
+ */
+static void idpf_psp_insert_late(struct idpf_adapter *adapter,
+				 const struct kvec *buff)
+{
+	const struct virtchnl2_psp_insert_keys_response *resp = buff->iov_base;
+	struct idpf_psp_tx_key *key;
+	u32 i, num_sa_indexes;
+
+	if (!resp || buff->iov_len < sizeof(*resp))
+		return;
+
+	num_sa_indexes = min_t(size_t, le32_to_cpu(resp->num_sa_indexes),
+			       (buff->iov_len - sizeof(*resp)) /
+			       sizeof(resp->sa_indexes[0]));
+
+	for (i = 0; i < num_sa_indexes; i++) {
+		u32 saidx = le32_to_cpu(resp->sa_indexes[i]);
+
+		if (!idpf_psp_saidx_ok(adapter, saidx))
+			continue;
+
+		atomic_inc(&adapter->psp.insert_late);
+		key = idpf_psp_tx_key_alloc();
+		if (!key) {
+			atomic_inc(&adapter->psp.keys_lost);
+			continue;
+		}
+
+		key->hw_idx = saidx;
+		idpf_psp_queue_delete(adapter, key);
+		idpf_psp_tx_key_put(key);
+	}
 }
 
 /**
@@ -564,6 +607,8 @@ requeue:
  * are counted as removed. The ones beyond the SA indexes counted as lost may
  * be the ones of the deletion request in flight: they are counted once it
  * settled.
+ * The SA indexes of an insertion reply are deleted, see idpf_psp_insert_late(),
+ * unless a reset or remove is in progress, which flushes the SADB.
  * A key rotation reply is logged: the request failed, see
  * idpf_psp_key_rotate(), so a rotation applied late is handled as one that
  * the CP did on its own.
@@ -606,6 +651,16 @@ void idpf_psp_recv_late_reply(struct idpf_adapter *adapter,
 			psp->del_late = min_t(u64, (u64)psp->del_late + deleted,
 					      U32_MAX);
 		spin_unlock_bh(&psp->del_lock);
+		break;
+	case VIRTCHNL2_OP_PSP_INSERT_KEYS:
+		/* Not during a reset or remove: the SADB is flushed, and the
+		 * SA indexes can't be queued for deletion, see
+		 * idpf_psp_queue_delete()
+		 */
+		if (idpf_is_psp_ena(adapter) && !ctlq_msg->chnl_retval &&
+		    !idpf_is_reset_in_prog(adapter) &&
+		    !test_bit(IDPF_REMOVE_IN_PROG, adapter->flags))
+			idpf_psp_insert_late(adapter, buff);
 		break;
 	default:
 		break;

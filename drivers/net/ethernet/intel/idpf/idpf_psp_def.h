@@ -6,6 +6,8 @@
 #include <linux/kref.h>
 #include <linux/list.h>
 #include <linux/spinlock.h>
+#include <linux/timer.h>
+#include <linux/workqueue.h>
 #include <linux/net/intel/virtchnl2.h>
 #include <net/psp.h>
 
@@ -53,6 +55,21 @@ struct idpf_psp_tx_key {
 };
 
 /**
+ * struct idpf_psp_insert_req - VIRTCHNL2_OP_PSP_INSERT_KEYS request
+ * @adapter: adapter the request was sent for
+ * @num_keys: number of keys in the request
+ * @keys: keys of the request in request order, with a reference each
+ *
+ * The request is the context of the response callback: it binds the response
+ * to the keys it was sent for, see idpf_psp_insert_keys_cb().
+ */
+struct idpf_psp_insert_req {
+	struct idpf_adapter *adapter;
+	u32 num_keys;
+	struct idpf_psp_tx_key *keys[] __counted_by(num_keys);
+};
+
+/**
  * struct idpf_psp_rx_key - PSP RX key allocated by the CP
  * @spi: SPI of the key
  * @generation: generation of the master key of the CP that derives the key
@@ -87,14 +104,25 @@ struct idpf_psp_rx_key {
  *	   lock, see idpf_psp_get_stats()
  * @initialized: the locks and lists below were initialized, the first time
  *		 PSP was negotiated
- * @del_lock: protects @del_list, @del_in_flight and @del_late
+ * @del_lock: protects @del_list, @del_in_flight, @del_late and @del_stopped
  * @del_list: TX keys whose SA index is queued for deletion
  * @del_in_flight: a deletion request is in flight, see
  *		   idpf_send_delete_psp_keys()
  * @del_late: SA indexes reported deleted by late replies received while
  *	      @del_in_flight, beyond the ones counted as lost, see
  *	      idpf_psp_recv_late_reply()
+ * @del_stopped: no deletion is queued, from idpf_psp_quiesce() until the next
+ *		 core init
+ * @wq: workqueue of @work
+ * @work: sends the insertion and deletion requests
+ * @insert_lock: protects @insert_req
+ * @insert_req: the VIRTCHNL2_OP_PSP_INSERT_KEYS request in flight, if any
+ * @insert_timer: makes the mailbox task time out a lost insert request,
+ *		  see idpf_psp_insert_timeout()
  * @keys_allocated: RX keys allocated
+ * @keys_inserted: TX keys inserted into the SADB
+ * @insert_errors: TX keys whose insertion failed
+ * @insert_late: SA indexes of late insertion replies, queued for deletion
  * @keys_removed: SA indexes deleted
  * @keys_lost: SA indexes that couldn't be deleted
  * @del_retries: SA indexes retried after a failed deletion request
@@ -126,7 +154,16 @@ struct idpf_adapter_psp {
 	struct list_head del_list;
 	bool del_in_flight;
 	u32 del_late;
+	bool del_stopped;
+	struct workqueue_struct *wq;
+	struct delayed_work work;
+	spinlock_t insert_lock;		/* protects the insertions */
+	struct idpf_psp_insert_req *insert_req;
+	struct timer_list insert_timer;
 	atomic_t keys_allocated;
+	atomic_t keys_inserted;
+	atomic_t insert_errors;
+	atomic_t insert_late;
 	atomic_t keys_removed;
 	atomic_t keys_lost;
 	atomic_t del_retries;

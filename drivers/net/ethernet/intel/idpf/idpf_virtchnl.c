@@ -3284,6 +3284,9 @@ void idpf_vc_core_deinit(struct idpf_adapter *adapter)
 	if (remove_in_prog)
 		libie_ctlq_xn_shutdown(adapter->xnm);
 
+	/* The mailbox transactions were shut down in both cases */
+	idpf_psp_quiesce(adapter);
+
 	cancel_delayed_work_sync(&adapter->serv_task);
 	cancel_delayed_work_sync(&adapter->mbx_task);
 
