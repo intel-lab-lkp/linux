@@ -778,17 +778,18 @@ static int r9a06g032_attach_dev(struct generic_pm_domain *pd,
 
 	while (!of_parse_phandle_with_args(np, "clocks", "#clock-cells", i++,
 					   &clkspec)) {
-		if (clkspec.np != pd->dev.of_node)
-			continue;
-
-		index = clkspec.args[0];
-		if (index < R9A06G032_CLOCK_COUNT &&
-		    r9a06g032_clocks[index].managed) {
-			error = create_add_module_clock(&clkspec, dev);
-			of_node_put(clkspec.np);
-			if (error)
-				return error;
+		if (clkspec.np == pd->dev.of_node) {
+			index = clkspec.args[0];
+			if (index < R9A06G032_CLOCK_COUNT &&
+			    r9a06g032_clocks[index].managed) {
+				error = create_add_module_clock(&clkspec, dev);
+				if (error) {
+					of_node_put(clkspec.np);
+					return error;
+				}
+			}
 		}
+		of_node_put(clkspec.np);
 	}
 
 	return 0;
