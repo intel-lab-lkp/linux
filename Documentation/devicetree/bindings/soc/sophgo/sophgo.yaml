@@ -50,6 +50,12 @@ properties:
               - sophgo,sg2042-evb-v1
               - sophgo,sg2042-evb-v2
           - const: sophgo,sg2042
+      - description: Boards with two SG2042 sockets
+        items:
+          - enum:
+              - sophgo,sg2042-pisces
+          - const: sophgo,sg2042-dual
+          - const: sophgo,sg2042
       - items:
           - enum:
               - sophgo,srd3-10
