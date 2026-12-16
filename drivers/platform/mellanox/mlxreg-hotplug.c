@@ -193,8 +193,10 @@ mlxreg_hotplug_device_destroy(struct mlxreg_hotplug_priv_data *priv,
 		}
 		break;
 	case MLXREG_HOTPLUG_DEVICE_PLATFORM_ACTION:
-		if (data->hpdev.pdev)
+		if (data->hpdev.pdev) {
 			platform_device_unregister(data->hpdev.pdev);
+			data->hpdev.pdev = NULL;
+		}
 		break;
 	default:
 		break;
