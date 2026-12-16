@@ -290,6 +290,8 @@ static void cxl_dcd_dsmas_missing(struct cxl_dev_state *cxlds, const char *why)
 	dev_warn(cxlds->dev, "DC partition has no valid DSMAS entry (%s), disabling DCD\n",
 		 why);
 	cxl_disable_dcd(mds);
+	/* The memdev is already registered; hide its dynamic_ram_1 group */
+	cxl_memdev_update_perf(cxlds->cxlmd);
 }
 
 enum cxl_dsmas_apply {
@@ -343,6 +345,7 @@ static void cxl_memdev_apply_dsmas(struct cxl_dev_state *cxlds,
 			if (part->mode == CXL_PARTMODE_DYNAMIC_RAM) {
 				part->shareable = dent->shareable;
 				part->read_only = dent->read_only;
+				part->dsmas_applied = true;
 				dc_matched = true;
 			}
 			break;
@@ -496,6 +499,8 @@ void cxl_endpoint_parse_cdat(struct cxl_port *port)
 	if (rc) {
 		dev_dbg(&port->dev, "Failed to do perf coord calculations.\n");
 		cxl_memdev_apply_dsmas(cxlds, dsmas_xa, CXL_DSMAS_APPLY_FLAGS);
+		/* The DC partition's flags are known now; show them */
+		cxl_memdev_update_perf(cxlmd);
 		return;
 	}
 

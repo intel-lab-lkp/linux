@@ -89,6 +89,49 @@ Description:
 		and there are platform specific performance related
 		side-effects that may result. First class-id is displayed.
 
+What:		/sys/bus/cxl/devices/memX/dynamic_ram_1/size
+Date:		November, 2026
+KernelVersion:	v7.5
+Contact:	linux-cxl@vger.kernel.org
+Description:
+		(RO) The first Dynamic RAM partition capacity as bytes. The
+		dynamic_ram_1 directory is present only when the driver has
+		enabled dynamic capacity for the device.
+
+
+What:		/sys/bus/cxl/devices/memX/dynamic_ram_1/qos_class
+Date:		November, 2026
+KernelVersion:	v7.5
+Contact:	linux-cxl@vger.kernel.org
+Description:
+		(RO) For CXL host platforms that support "QoS Telemetry"
+		this attribute conveys a comma delimited list of platform
+		specific cookies that identifies a QoS performance class
+		for the partition of the CXL mem device. These
+		class-ids can be compared against a similar "qos_class"
+		published for a root decoder. While it is not required
+		that the endpoints map their local memory-class to a
+		matching platform class, mismatches are not recommended
+		and there are platform specific performance related
+		side-effects that may result. First class-id is displayed.
+
+
+What:		/sys/bus/cxl/devices/memX/dynamic_ram_1/shareable
+What:		/sys/bus/cxl/devices/memX/dynamic_ram_1/read_only
+Date:		November, 2026
+KernelVersion:	v7.5
+Contact:	linux-cxl@vger.kernel.org
+Description:
+		(RO) 1 if the device reports the partition as shareable,
+		respectively read-only, in its CDAT DSMAS flags, 0 otherwise.
+		Present once the device's CDAT has been read, which happens
+		when its endpoint port probes; absent until then.
+		Both properties are fixed by the device: shareable capacity
+		may be offered to more than one host, and read-only capacity
+		drops writes. Together they select the dynamic capacity
+		selector a decoder must be written with to point at this
+		partition, see /sys/bus/cxl/devices/decoderX.Y/mode.
+
 
 What:		/sys/bus/cxl/devices/memX/serial
 Date:		January, 2022

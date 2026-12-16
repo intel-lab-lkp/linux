@@ -918,9 +918,9 @@ static int cxl_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	struct cxl_dev_state *cxlds;
 	struct cxl_register_map map;
 	struct cxl_memdev *cxlmd;
+	bool irq_avail, dcd_supported;
 	int rc, pmu_count;
 	unsigned int i;
-	bool irq_avail;
 	u16 dvsec;
 
 	rc = pcim_enable_device(pdev);
@@ -1029,9 +1029,20 @@ static int cxl_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	if (rc)
 		dev_dbg(&pdev->dev, "No CXL FWCTL setup\n");
 
+	dcd_supported = cxl_dcd_supported(mds);
 	rc = cxl_event_config(host_bridge, mds, irq_avail);
 	if (rc)
 		return rc;
+
+	/*
+	 * cxl_event_config() may have disabled DCD; dynamic_ram_1 is keyed on
+	 * it.  The memdev lock serializes the refresh with the one the endpoint
+	 * port probe makes under cxl_mem_probe(), which holds it.
+	 */
+	if (dcd_supported && !cxl_dcd_supported(mds)) {
+		scoped_guard(device, &cxlmd->dev)
+			cxl_memdev_update_perf(cxlmd);
+	}
 
 	pmu_count = cxl_count_regblock(pdev, CXL_REGLOC_RBI_PMU);
 	if (pmu_count < 0)

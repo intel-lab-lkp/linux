@@ -164,6 +164,7 @@ enum cxl_partition_mode {
  * @handle: DSMAS handle that represents this partition
  * @shareable: Is the partition shareable (from its CDAT DSMAS entry)
  * @read_only: Is the partition read-only (from its CDAT DSMAS entry)
+ * @dsmas_applied: @shareable and @read_only have been read from CDAT
  */
 struct cxl_dpa_partition {
 	struct resource res;
@@ -172,6 +173,7 @@ struct cxl_dpa_partition {
 	u8 handle;
 	bool shareable;
 	bool read_only;
+	bool dsmas_applied;
 };
 
 #define CXL_NR_PARTITIONS_MAX 3
