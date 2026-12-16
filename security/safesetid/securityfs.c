@@ -105,12 +105,12 @@ static int verify_ruleset(struct setid_ruleset *pol)
 		if (_setid_policy_lookup(pol, rule->dst_id, INVALID_ID) == SIDPOL_DEFAULT) {
 			if (pol->type == UID) {
 				pr_warn("insecure policy detected: uid %d is constrained but transitively unconstrained through uid %d\n",
-					__kuid_val(rule->src_id.uid),
-					__kuid_val(rule->dst_id.uid));
+					from_kuid(&init_user_ns, rule->src_id.uid),
+					from_kuid(&init_user_ns, rule->dst_id.uid));
 			} else if (pol->type == GID) {
 				pr_warn("insecure policy detected: gid %d is constrained but transitively unconstrained through gid %d\n",
-					__kgid_val(rule->src_id.gid),
-					__kgid_val(rule->dst_id.gid));
+					from_kgid(&init_user_ns, rule->src_id.gid),
+					from_kgid(&init_user_ns, rule->dst_id.gid));
 			} else { /* pol->type is an invalid type */
 				res = -EINVAL;
 				return res;

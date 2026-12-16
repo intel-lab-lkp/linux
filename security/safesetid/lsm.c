@@ -118,7 +118,7 @@ static int safesetid_security_capable(const struct cred *cred,
 		 * set*uid() (e.g. setting up userns uid mappings).
 		 */
 		pr_warn("Operation requires CAP_SETUID, which is not available to UID %u for operations besides approved set*uid transitions\n",
-			__kuid_val(cred->uid));
+			from_kuid(&init_user_ns, cred->uid));
 		return -EPERM;
 	case CAP_SETGID:
 		/*
@@ -132,7 +132,7 @@ static int safesetid_security_capable(const struct cred *cred,
 		 * set*gid() (e.g. setting up userns gid mappings).
 		 */
 		pr_warn("Operation requires CAP_SETGID, which is not available to GID %u for operations besides approved set*gid transitions\n",
-			__kgid_val(cred->gid));
+			from_kgid(&init_user_ns, cred->gid));
 		return -EPERM;
 	default:
 		/* Error, the only capabilities were checking for is CAP_SETUID/GID */
@@ -171,12 +171,16 @@ static bool id_permitted_for_cred(const struct cred *old, kid_t new_id, enum set
 	if (!permitted) {
 		if (new_type == UID) {
 			pr_warn("UID transition ((%d,%d,%d) -> %d) blocked\n",
-				__kuid_val(old->uid), __kuid_val(old->euid),
-				__kuid_val(old->suid), __kuid_val(new_id.uid));
+				from_kuid(&init_user_ns, old->uid),
+				from_kuid(&init_user_ns, old->euid),
+				from_kuid(&init_user_ns, old->suid),
+				from_kuid(&init_user_ns, new_id.uid));
 		} else if (new_type == GID) {
 			pr_warn("GID transition ((%d,%d,%d) -> %d) blocked\n",
-				__kgid_val(old->gid), __kgid_val(old->egid),
-				__kgid_val(old->sgid), __kgid_val(new_id.gid));
+				from_kgid(&init_user_ns, old->gid),
+				from_kgid(&init_user_ns, old->egid),
+				from_kgid(&init_user_ns, old->sgid),
+				from_kgid(&init_user_ns, new_id.gid));
 		} else /* Error, new_type is an invalid type */
 			return false;
 	}
