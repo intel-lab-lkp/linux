@@ -742,6 +742,18 @@ enum resctrl_kernel_mode {
 #define RESCTRL_NUM_KERNEL_MODES (RESCTRL_KMODE_LAST + 1)
 
 /**
+ * resctrl_set_kmode_support() - Register a supported kernel mode
+ * @kmode:	Kernel mode supported by the architecture.
+ *
+ * %RESCTRL_INHERIT_USER is the default mode and does not need to be
+ * registered.
+ *
+ * Architectures must call this before resctrl_init() so that the supported
+ * kernel modes are known when the resctrl filesystem is initialized.
+ */
+void resctrl_set_kmode_support(enum resctrl_kernel_mode kmode);
+
+/**
  * resctrl_arch_configure_kmode_global() - Program RESCTRL_GLOBAL_ENABLE_PER_CPU
  *
  * @cpu_mask:	Online CPUs on which to configure %RESCTRL_GLOBAL_ENABLE_PER_CPU.
