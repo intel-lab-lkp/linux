@@ -130,7 +130,7 @@ void ipe_audit_match(const struct ipe_eval_ctx *const ctx,
 		     enum ipe_action_type act, const struct ipe_rule *const r)
 {
 	const char *op = audit_op_names[ctx->op];
-	char comm[sizeof(current->comm)];
+	char comm[TASK_COMM_LEN];
 	struct audit_buffer *ab;
 	struct inode *inode;
 

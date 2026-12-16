@@ -425,7 +425,8 @@ static bool coredump_parse(struct core_name *cn, struct coredump_params *cprm,
 				break;
 			/* executable, could be changed by prctl PR_SET_NAME etc */
 			case 'e':
-				err = cn_esc_printf(cn, "%s", current->comm);
+				err = cn_esc_printf(cn, "%.*s", TASK_COMM_LEN - 1,
+						    current->comm);
 				break;
 			/* file name of executable */
 			case 'f':

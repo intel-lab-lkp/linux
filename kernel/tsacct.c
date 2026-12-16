@@ -77,7 +77,8 @@ void bacct_add_tsk(struct user_namespace *user_ns,
 	stats->ac_minflt = tsk->min_flt;
 	stats->ac_majflt = tsk->maj_flt;
 
-	strscpy_pad(stats->ac_comm, tsk->comm);
+	memset(stats->ac_comm, 0, sizeof(stats->ac_comm));
+	strscpy(stats->ac_comm, tsk->comm, TASK_COMM_LEN);
 }
 
 

@@ -267,7 +267,8 @@ BPF_CALL_2(bpf_get_current_comm, char *, buf, u32, size)
 		goto err_clear;
 
 	/* Verifier guarantees that size > 0 */
-	strscpy_pad(buf, task->comm, size);
+	memset(buf, 0, size);
+	strscpy(buf, task->comm, min_t(u32, size, TASK_COMM_LEN));
 	return 0;
 err_clear:
 	memset(buf, 0, size);
