@@ -2934,7 +2934,7 @@ sub process {
 		}
 
 #make up the handle for any error we report on this line
-		if ($showfile) {
+		if ($showfile && $realfile) {
 			$prefix = "$realfile:$realline: "
 		} elsif ($emacs) {
 			if ($file) {
