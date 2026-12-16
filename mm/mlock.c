@@ -309,11 +309,23 @@ static inline unsigned int folio_mlock_step(struct folio *folio,
 {
 	unsigned int count = (end - addr) >> PAGE_SHIFT;
 	pte_t ptent = ptep_get(pte);
+	unsigned long pfn = pte_pfn(ptent);
+	unsigned int nr = 0;
 
 	if (!folio_test_large(folio))
 		return 1;
 
-	return folio_pte_batch(folio, pte, ptent, count);
+	count = min_t(unsigned long, count,
+		      folio_pfn(folio) + folio_nr_pages(folio) - pfn);
+
+	do {
+		nr += pte_batch_hint(pte + nr, ptent);
+		if (nr >= count)
+			break;
+		ptent = ptep_get(pte + nr);
+	} while (pte_present(ptent) && pte_pfn(ptent) == pfn + nr);
+
+	return min(nr, count);
 }
 
 static inline bool allow_mlock(struct folio *folio,
