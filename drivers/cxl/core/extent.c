@@ -2,6 +2,7 @@
 /*  Copyright(c) 2024 Intel Corporation. All rights reserved. */
 
 #include <linux/device.h>
+#include <linux/pgtable.h>
 #include <cxl.h>
 
 #include "core.h"
@@ -161,6 +162,7 @@ static int cxl_validate_extent(struct cxl_memdev_state *mds,
 		.start = start_dpa,
 		.end = start_dpa + length - 1,
 	};
+	u64 hpa;
 	struct range ed_range;
 
 	if (!length || start_dpa + length - 1 < start_dpa) {
@@ -178,6 +180,18 @@ static int cxl_validate_extent(struct cxl_memdev_state *mds,
 		.start = cxled->dpa_res->start,
 		.end = cxled->dpa_res->end,
 	};
+	/*
+	 * The dax region maps extents at PMD granularity in HPA.  A DC region
+	 * is 1-way interleaved, so the DPA offset maps linearly.
+	 */
+	hpa = cxled->cxld.hpa_range.start + (start_dpa - cxled->dpa_res->start);
+	if (!IS_ALIGNED(hpa, PMD_SIZE) ||
+	    !IS_ALIGNED(length, PMD_SIZE)) {
+		dev_warn_ratelimited(&cxled->cxld.dev,
+				     "DC extent DPA %pra (%pU): HPA %#llx or length not %#llx-aligned\n",
+				     &ext_range, extent->uuid, hpa, (u64)PMD_SIZE);
+		return -EINVAL;
+	}
 	if (!range_contains(&ed_range, &ext_range)) {
 		dev_err_ratelimited(&cxled->cxld.dev,
 				    "DC extent DPA %pra (%pU) is not fully in ED %pra\n",
