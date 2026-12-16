@@ -602,8 +602,10 @@ static int plgpio_probe(struct platform_device *pdev)
 		girq->parent_handler = plgpio_irq_handler;
 		girq->num_parents = 1;
 		girq->parents = devm_kzalloc_objs(&pdev->dev, *girq->parents, 1);
-		if (!girq->parents)
-			return -ENOMEM;
+		if (!girq->parents) {
+			ret = -ENOMEM;
+			goto unprepare_clk;
+		}
 		girq->parents[0] = irq;
 		girq->default_type = IRQ_TYPE_NONE;
 		girq->handler = handle_simple_irq;
