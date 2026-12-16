@@ -93,6 +93,8 @@ source "net/xdp/Kconfig"
 config NET_HANDSHAKE
 	bool
 	depends on SUNRPC || NVME_TARGET_TCP || NVME_TCP
+	select CRYPTO_LIB_SHA256
+	select CRYPTO_LIB_SHA512
 	default y
 
 config NET_HANDSHAKE_KUNIT_TEST

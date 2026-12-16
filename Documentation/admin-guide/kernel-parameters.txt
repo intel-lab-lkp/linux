@@ -1910,6 +1910,21 @@ Kernel parameters
 			Format: <unsigned int> such that (rxsize & ~0x1fffc0) == 0.
 			Default: 1024
 
+	handshake.keyupdate_records=
+			[NET] Send a TLS 1.3 KeyUpdate after this many records
+			per transmit key, on sockets of kernel TLS consumers.
+			A value above the limit of the cipher has no effect:
+			2^24 for AES-GCM, 2^23 - 1 for AES-128-CCM. A change
+			applies to new connections. ChaCha20-Poly1305 has no
+			limit and ignores this parameter.
+			Default: 0 (use the limit of the cipher)
+
+	handshake.keyupdate_request=
+			[NET] Test only, needs CONFIG_DEBUG_KERNEL. Set
+			update_requested in each KeyUpdate sent.
+			Format: <bool>
+			Default: 0
+
 	hardened_usercopy=
 			[KNL] Under CONFIG_HARDENED_USERCOPY, whether
 			hardening is enabled for this boot. Hardened
