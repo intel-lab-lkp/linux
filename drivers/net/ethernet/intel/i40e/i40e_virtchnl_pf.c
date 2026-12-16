@@ -109,7 +109,7 @@ static void i40e_set_vf_link_state(struct i40e_vf *vf,
  **/
 static void i40e_vc_notify_vf_link_state(struct i40e_vf *vf)
 {
-	struct virtchnl_pf_event pfe;
+	struct virtchnl_pf_event pfe = {};
 	struct i40e_pf *pf = vf->pf;
 	struct i40e_hw *hw = &pf->hw;
 	struct i40e_link_status *ls = &pf->hw.phy.link_info;
@@ -146,7 +146,7 @@ void i40e_vc_notify_link_state(struct i40e_pf *pf)
  **/
 void i40e_vc_notify_reset(struct i40e_pf *pf)
 {
-	struct virtchnl_pf_event pfe;
+	struct virtchnl_pf_event pfe = {};
 
 	pfe.event = VIRTCHNL_EVENT_RESET_IMPENDING;
 	pfe.severity = PF_EVENT_SEVERITY_CERTAIN_DOOM;
@@ -188,7 +188,7 @@ void i40e_restore_all_vfs_msi_state(struct pci_dev *pdev)
  **/
 void i40e_vc_notify_vf_reset(struct i40e_vf *vf)
 {
-	struct virtchnl_pf_event pfe;
+	struct virtchnl_pf_event pfe = {};
 	int abs_vf_id;
 
 	/* validate the request */
@@ -4800,7 +4800,7 @@ int i40e_ndo_set_vf_link_state(struct net_device *netdev, int vf_id, int link)
 	struct i40e_netdev_priv *np = netdev_priv(netdev);
 	struct i40e_pf *pf = np->vsi->back;
 	struct i40e_link_status *ls = &pf->hw.phy.link_info;
-	struct virtchnl_pf_event pfe;
+	struct virtchnl_pf_event pfe = {};
 	struct i40e_hw *hw = &pf->hw;
 	struct i40e_vsi *vsi;
 	unsigned long q_map;
