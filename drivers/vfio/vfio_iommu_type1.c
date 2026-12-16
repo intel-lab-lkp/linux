@@ -25,6 +25,7 @@
 #include <linux/device.h>
 #include <linux/fs.h>
 #include <linux/highmem.h>
+#include <linux/interval_tree.h>
 #include <linux/iommu.h>
 #include <linux/module.h>
 #include <linux/mm.h>
@@ -93,10 +94,9 @@ struct vfio_dma {
 	bool			iommu_mapped;
 	bool			lock_cap;	/* capable(CAP_IPC_LOCK) */
 	bool			vaddr_invalid;
-	bool			has_pfnmap;	/* has 1 or more pfnmap pfns */
-	bool			has_gup_pinned;	/* has 1 or more GUP-pinned pfns */
 	struct task_struct	*task;
 	struct rb_root		pfn_list;	/* Ex-user pinned pfn list */
+	struct rb_root_cached	pfnmap_ranges;	/* PFNMAP page ranges */
 	unsigned long		*bitmap;
 	struct mm_struct	*mm;
 	size_t			locked_vm;
@@ -135,6 +135,7 @@ struct vfio_pfn {
 
 struct vfio_regions {
 	struct list_head list;
+	dma_addr_t iova;
 	phys_addr_t phys;
 	size_t len;
 };
@@ -487,17 +488,6 @@ static bool is_invalid_reserved_pfn(unsigned long pfn)
 	return true;
 }
 
-static int put_pfn(unsigned long pfn, int prot)
-{
-	if (!is_invalid_reserved_pfn(pfn)) {
-		struct page *page = pfn_to_page(pfn);
-
-		unpin_user_pages_dirty_lock(&page, 1, prot & IOMMU_WRITE);
-		return 1;
-	}
-	return 0;
-}
-
 #define VFIO_BATCH_MAX_CAPACITY (PAGE_SIZE / sizeof(struct page *))
 
 static void __vfio_batch_init(struct vfio_batch *batch, bool single)
@@ -705,6 +695,47 @@ static bool vfio_batch_is_pfnmap(const struct vfio_batch *batch)
 }
 
 /*
+ * Pfns from VM_PFNMAP mappings are not pinned and must be skipped on unpin.
+ * The IOMMU page table can't say how a pfn was obtained, so record the page
+ * ranges, relative to the start of the vfio_dma, that were PFNMAP.
+ */
+static int vfio_dma_add_pfnmap(struct vfio_dma *dma, dma_addr_t iova,
+			       unsigned long npage)
+{
+	unsigned long start = (iova - dma->iova) >> PAGE_SHIFT;
+	struct interval_tree_node *node = NULL;
+
+	/* Runs are added in ascending order, so extend an adjacent one. */
+	if (start)
+		node = interval_tree_iter_first(&dma->pfnmap_ranges, start - 1,
+						start - 1);
+	if (node) {
+		interval_tree_remove(node, &dma->pfnmap_ranges);
+	} else {
+		node = kzalloc_obj(*node, GFP_KERNEL_ACCOUNT);
+		if (!node)
+			return -ENOMEM;
+		node->start = start;
+	}
+
+	node->last = start + npage - 1;
+	interval_tree_insert(node, &dma->pfnmap_ranges);
+
+	return 0;
+}
+
+static void vfio_dma_free_pfnmap(struct vfio_dma *dma)
+{
+	struct interval_tree_node *node;
+
+	while ((node = interval_tree_iter_first(&dma->pfnmap_ranges, 0,
+						ULONG_MAX))) {
+		interval_tree_remove(node, &dma->pfnmap_ranges);
+		kfree(node);
+	}
+}
+
+/*
  * Attempt to pin pages.  We really don't want to track all the pfns and
  * the iommu can only map chunks of consecutive pfns anyway, so get the
  * first page and all consecutive pages with the same locking.
@@ -718,6 +749,7 @@ static long vfio_pin_pages_remote(struct vfio_dma *dma, unsigned long vaddr,
 	long ret, pinned = 0, lock_acct = 0;
 	bool pfnmap = false;
 	dma_addr_t iova = vaddr - dma->vaddr + dma->iova;
+	dma_addr_t iova_start = iova;
 
 	/* This code path is only user initiated */
 	if (!mm)
@@ -821,6 +853,8 @@ static long vfio_pin_pages_remote(struct vfio_dma *dma, unsigned long vaddr,
 
 out:
 	ret = vfio_lock_acct(dma, lock_acct, false);
+	if (!ret && pfnmap)
+		ret = vfio_dma_add_pfnmap(dma, iova_start, pinned);
 
 unpin_out:
 	if (ret < 0) {
@@ -831,32 +865,28 @@ unpin_out:
 		return ret;
 	}
 
-	dma->has_pfnmap |= pfnmap;
-	dma->has_gup_pinned |= !pfnmap;
-
 	return pinned;
 }
 
-static void vfio_unpin_pages_remote(struct vfio_dma *dma, unsigned long pfn,
-				    unsigned long npage)
+static void vfio_unpin_pages_remote(struct vfio_dma *dma, dma_addr_t iova,
+				    unsigned long pfn, unsigned long npage)
 {
-	if (dma->has_pfnmap) {
-		if (dma->has_gup_pinned) {
-			unsigned long i;
+	unsigned long first = (iova - dma->iova) >> PAGE_SHIFT;
+	unsigned long last = first + npage - 1;
+	unsigned long next = first;
+	struct interval_tree_node *node;
 
-			/*
-			 * Because there is no way to tell if this DMA region
-			 * was PFNMAP or GUP-pinned, fall back to the
-			 * heuristic in put_pfn() of skipping invalid and
-			 * reserved pfns, which fails to unpin reserved pages
-			 * that were GUP-pinned.
-			 */
-			for (i = 0; i < npage; i++)
-				put_pfn(pfn++, dma->prot);
-		}
-	} else {
-		put_gup_pfns(pfn, npage, dma->prot);
+	/* Unpin every page in [first, last] that is not in a PFNMAP range. */
+	for (node = interval_tree_iter_first(&dma->pfnmap_ranges, first, last);
+	     node; node = interval_tree_iter_next(node, first, last)) {
+		if (node->start > next)
+			put_gup_pfns(pfn + (next - first), node->start - next,
+				     dma->prot);
+		next = node->last + 1;
 	}
+
+	if (next <= last)
+		put_gup_pfns(pfn + (next - first), last - next + 1, dma->prot);
 }
 
 static int vfio_pin_page_external(struct vfio_dma *dma, unsigned long vaddr,
@@ -1095,6 +1125,7 @@ static void vfio_sync_unpin(struct vfio_dma *dma, struct vfio_domain *domain,
 
 	list_for_each_entry_safe(entry, next, regions, list) {
 		vfio_unpin_pages_remote(dma,
+					entry->iova,
 					entry->phys >> PAGE_SHIFT,
 					entry->len >> PAGE_SHIFT);
 		list_del(&entry->list);
@@ -1130,6 +1161,7 @@ static size_t unmap_unpin_fast(struct vfio_domain *domain,
 		if (!unmapped) {
 			kfree(entry);
 		} else {
+			entry->iova = iova;
 			entry->phys = phys;
 			entry->len  = unmapped;
 			list_add_tail(&entry->list, unmapped_list);
@@ -1157,7 +1189,7 @@ static size_t unmap_unpin_slow(struct vfio_domain *domain,
 	size_t unmapped = iommu_unmap(domain->domain, iova, len);
 
 	if (unmapped) {
-		vfio_unpin_pages_remote(dma, phys >> PAGE_SHIFT,
+		vfio_unpin_pages_remote(dma, iova, phys >> PAGE_SHIFT,
 					unmapped >> PAGE_SHIFT);
 		cond_resched();
 	}
@@ -1241,14 +1273,14 @@ static void vfio_unmap_unpin(struct vfio_iommu *iommu, struct vfio_dma *dma)
 		vfio_sync_unpin(dma, domain, &unmapped_region_list,
 				&iotlb_gather);
 
-	dma->has_pfnmap = false;
-	dma->has_gup_pinned = false;
+	vfio_dma_free_pfnmap(dma);
 }
 
 static void vfio_remove_dma(struct vfio_iommu *iommu, struct vfio_dma *dma)
 {
 	WARN_ON_ONCE(!RB_EMPTY_ROOT(&dma->pfn_list));
 	vfio_unmap_unpin(iommu, dma);
+	vfio_dma_free_pfnmap(dma);
 	vfio_lock_acct(dma, -(long)dma->locked_vm, true);
 	vfio_unlink_dma(iommu, dma);
 	put_task_struct(dma->task);
@@ -1623,7 +1655,8 @@ static int vfio_pin_map_dma(struct vfio_iommu *iommu, struct vfio_dma *dma,
 		ret = vfio_iommu_map(iommu, iova + dma->size, pfn, npage,
 				     dma->prot);
 		if (ret) {
-			vfio_unpin_pages_remote(dma, pfn, npage);
+			vfio_unpin_pages_remote(dma, iova + dma->size, pfn,
+						npage);
 			vfio_batch_unpin(&batch, dma);
 			break;
 		}
@@ -1796,6 +1829,7 @@ static int vfio_dma_do_map(struct vfio_iommu *iommu,
 	mmgrab(dma->mm);
 
 	dma->pfn_list = RB_ROOT;
+	dma->pfnmap_ranges = RB_ROOT_CACHED;
 
 	/* Insert zero-sized and grow as we map chunks of it */
 	vfio_link_dma(iommu, dma);
@@ -1896,9 +1930,9 @@ static int vfio_iommu_replay(struct vfio_iommu *iommu,
 					GFP_KERNEL_ACCOUNT);
 			if (ret) {
 				if (!dma->iommu_mapped) {
-					vfio_unpin_pages_remote(dma,
-							phys >> PAGE_SHIFT,
-							size >> PAGE_SHIFT);
+					vfio_unpin_pages_remote(dma, iova,
+								phys >> PAGE_SHIFT,
+								size >> PAGE_SHIFT);
 					vfio_batch_unpin(&batch, dma);
 				}
 				goto unwind;
@@ -1954,15 +1988,14 @@ unwind:
 			if (WARN_ON_ONCE(!unmapped))
 				break;
 
-			vfio_unpin_pages_remote(dma, phys >> PAGE_SHIFT,
+			vfio_unpin_pages_remote(dma, iova, phys >> PAGE_SHIFT,
 						unmapped >> PAGE_SHIFT);
 			pos += unmapped;
 		}
 
 		vfio_lock_acct(dma, vfio_dma_ext_locked(dma) -
 			       (long)dma->locked_vm, true);
-		dma->has_pfnmap = false;
-		dma->has_gup_pinned = false;
+		vfio_dma_free_pfnmap(dma);
 	}
 
 	vfio_batch_fini(&batch);
