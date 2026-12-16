@@ -104,6 +104,7 @@ Persistent handle              Under development.
 Resilient handle               Planned for future.
 SMB2 notify                    Under development.
 Sparse file support            Supported.
+SMB2 user quotas               Supported through ksmbd.mountd.
 DCE/RPC support                Partially Supported. a few calls(NetShareEnumAll,
                                NetServerGetInfo, SAMR, LSARPC) that are needed
                                for file server handled via netlink interface
@@ -163,6 +164,30 @@ How to run
 	$ sudo ksmbd.mountd
 
 6. Access share from Windows or Linux using SMB3 client (cifs.ko or smbclient of samba)
+
+SMB2 user quotas
+================
+
+SMB2 quota queries and updates are handled by ksmbd.mountd through netlink.
+Quota support is optional, so older ksmbd-tools versions can still start the
+server and serve ordinary SMB requests. If the daemon does not advertise
+quota IPC support at startup, the kernel sends no quota requests, does not
+advertise volume quota support, and returns STATUS_NOT_SUPPORTED for quota
+operations.
+
+Quota queries require an authenticated session and a quota handle with read
+access. Limit updates additionally require a writable share, a quota handle
+with write access, and a session mapped to UID 0. A non-root force user on the
+share also prevents quota updates.
+
+Volume quota state queries also require the quota state IPC feature. They
+report whether quotas are tracked or enforced, and whether Btrfs accounting
+is incomplete or being rebuilt. If the daemon does not advertise this feature,
+these queries return STATUS_NOT_SUPPORTED instead of reporting quotas as off.
+
+See the `ksmbd-tools quota usage guide
+<https://github.com/cifsd-team/ksmbd-tools/blob/master/README.md#smb-user-quotas>`_
+for filesystem preparation and smbcquotas examples.
 
 Shutdown KSMBD
 ==============
