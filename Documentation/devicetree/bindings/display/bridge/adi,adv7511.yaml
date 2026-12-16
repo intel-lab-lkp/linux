@@ -88,8 +88,8 @@ properties:
       Input clock type.
         "1x": one clock cycle per pixel
         "2x": two clock cycles per pixel
-        "dd": one clock cycle per pixel, data driven on both edges
-    enum: [ 1x, 2x, dd ]
+        "ddr": one clock cycle per pixel, data driven on both edges
+    enum: [ 1x, 2x, ddr ]
 
   adi,clock-delay:
     description:
