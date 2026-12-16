@@ -176,6 +176,7 @@ static void ipa_server_bye(struct qmi_handle *qmi, unsigned int node)
 	ipa_qmi->modem_ready = false;
 	ipa_qmi->indication_requested = false;
 	ipa_qmi->indication_sent = false;
+	ipa_qmi->modem_gen++;
 
 out_unlock:
 	mutex_unlock(&ipa_qmi->mutex);
@@ -429,6 +430,7 @@ static void ipa_client_init_driver_work(struct work_struct *work)
 	struct qmi_txn txn;
 	struct device *dev;
 	struct ipa *ipa;
+	u32 gen;
 	int ret;
 
 	ipa_qmi = container_of(work, struct ipa_qmi, init_driver_work);
@@ -442,6 +444,7 @@ static void ipa_client_init_driver_work(struct work_struct *work)
 	 */
 	mutex_lock(&ipa_qmi->mutex);
 	sq = ipa_qmi->modem_sq;
+	gen = ipa_qmi->modem_gen;
 	mutex_unlock(&ipa_qmi->mutex);
 
 	ret = qmi_txn_init(qmi, &txn, NULL, NULL);
@@ -462,8 +465,13 @@ static void ipa_client_init_driver_work(struct work_struct *work)
 
 	if (!ret) {
 		mutex_lock(&ipa_qmi->mutex);
-		ipa_qmi->modem_ready = true;
-		ipa_qmi_ready(ipa_qmi);		/* We might be ready now */
+		/* If the modem went away while we waited, the response came
+		 * from it and says nothing about the modem that is up now.
+		 */
+		if (ipa_qmi->modem_gen == gen) {
+			ipa_qmi->modem_ready = true;
+			ipa_qmi_ready(ipa_qmi);	/* We might be ready now */
+		}
 		mutex_unlock(&ipa_qmi->mutex);
 	} else {
 		/* If any error occurs we need to cancel the transaction */
