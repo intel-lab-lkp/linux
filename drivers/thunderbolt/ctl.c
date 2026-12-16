@@ -455,7 +455,8 @@ static void tb_ctl_rx_callback(struct tb_ring *ring, struct ring_frame *frame,
 			 * ctl->rx_packets.
 			 */
 
-	if (frame->size < 4 || frame->size % 4 != 0) {
+	if (frame->size < 4 || frame->size % 4 != 0 ||
+	    frame->size > TB_FRAME_SIZE) {
 		tb_ctl_err(pkg->ctl, "RX: invalid size %#x, dropping packet\n",
 			   frame->size);
 		goto rx;
