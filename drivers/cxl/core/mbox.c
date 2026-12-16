@@ -1119,46 +1119,43 @@ static int send_one_response(struct cxl_mailbox *cxl_mbox,
 	return cxl_internal_send_cmd(cxl_mbox, &mbox_cmd);
 }
 
-static int cxl_send_dc_response(struct cxl_memdev_state *mds, int opcode,
-				struct list_head *extent_list)
+/*
+ * Size a response for @cnt extents: capped by the mailbox payload, and room
+ * for at least one so that a buffer sized ahead of time can always chain.
+ */
+static size_t dc_response_size(struct cxl_mailbox *cxl_mbox, int cnt,
+			       u32 *max_extents)
 {
-	struct cxl_mailbox *cxl_mbox = &mds->cxlds.cxl_mbox;
+	size_t pl_size;
+
+	cnt = max(cnt, 1);
+	pl_size = struct_size_t(struct cxl_mbox_dc_response, extent_list, cnt);
+	if (pl_size > cxl_mbox->payload_size) {
+		cnt = (cxl_mbox->payload_size -
+		       sizeof(struct cxl_mbox_dc_response)) /
+		      sizeof(struct updated_extent_list);
+		pl_size = struct_size_t(struct cxl_mbox_dc_response,
+					extent_list, cnt);
+	}
+	*max_extents = cnt;
+	return pl_size;
+}
+
+/* Send @extent_list as @opcode from @response, which holds @max_extents */
+static int send_dc_response(struct cxl_mailbox *cxl_mbox, int opcode,
+			    struct list_head *extent_list,
+			    struct cxl_mbox_dc_response *response,
+			    u32 max_extents)
+{
 	int cnt = list_count_nodes(extent_list);
-	struct cxl_mbox_dc_response *p;
 	struct cxl_extent_list_node *pos;
 	struct cxl_extent *extent;
-	u32 pl_index;
+	u32 pl_index = 0;
 	int rc;
-
-	size_t pl_size = struct_size(p, extent_list, cnt);
-	u32 max_extents = cnt;
 
 	/* An empty Release DC is invalid (CXL r4.0 Table 8-352): nothing to send */
 	if (!cnt && opcode == CXL_MBOX_OP_RELEASE_DC)
 		return 0;
-
-	/*
-	 * A list larger than the mailbox payload is split across responses
-	 * chained with the More flag.
-	 */
-	if (pl_size > cxl_mbox->payload_size) {
-		max_extents = (cxl_mbox->payload_size - sizeof(*p)) /
-			      sizeof(struct updated_extent_list);
-		pl_size = struct_size(p, extent_list, max_extents);
-	}
-
-	struct cxl_mbox_dc_response *response __free(kvfree) =
-						kvzalloc(pl_size, GFP_KERNEL);
-	if (!response) {
-		struct cxl_mbox_dc_response empty = { };
-
-		/* An empty Release DC is invalid (CXL r4.0 Table 8-352) */
-		if (opcode == CXL_MBOX_OP_RELEASE_DC)
-			return -ENOMEM;
-		/* Refuse all extents rather than stall the device. */
-		rc = send_one_response(cxl_mbox, &empty, opcode, 0, 0);
-		return rc ?: -ENOMEM;
-	}
 
 	/* Set __counted_by to capacity before populating; reset per response. */
 	response->extent_list_size = cpu_to_le32(max_extents);
@@ -1166,7 +1163,6 @@ static int cxl_send_dc_response(struct cxl_memdev_state *mds, int opcode,
 	if (cnt == 0)
 		return send_one_response(cxl_mbox, response, opcode, 0, 0);
 
-	pl_index = 0;
 	list_for_each_entry(pos, extent_list, list) {
 		extent = &pos->extent;
 		response->extent_list[pl_index].dpa_start = extent->start_dpa;
@@ -1189,6 +1185,38 @@ static int cxl_send_dc_response(struct cxl_memdev_state *mds, int opcode,
 	if (!pl_index)
 		return 0;
 	return send_one_response(cxl_mbox, response, opcode, pl_index, 0);
+}
+
+/* Allocate a response for @extent_list and send it */
+static int cxl_send_dc_response(struct cxl_memdev_state *mds, int opcode,
+				struct list_head *extent_list)
+{
+	struct cxl_mailbox *cxl_mbox = &mds->cxlds.cxl_mbox;
+	int cnt = list_count_nodes(extent_list);
+	u32 max_extents;
+	size_t pl_size;
+	int rc;
+
+	/* An empty Release DC is invalid (CXL r4.0 Table 8-352): nothing to send */
+	if (!cnt && opcode == CXL_MBOX_OP_RELEASE_DC)
+		return 0;
+
+	pl_size = dc_response_size(cxl_mbox, cnt, &max_extents);
+	struct cxl_mbox_dc_response *response __free(kvfree) =
+						kvzalloc(pl_size, GFP_KERNEL);
+	if (!response) {
+		struct cxl_mbox_dc_response empty = { };
+
+		/* An empty Release DC is invalid (CXL r4.0 Table 8-352) */
+		if (opcode == CXL_MBOX_OP_RELEASE_DC)
+			return -ENOMEM;
+		/* Refuse all extents rather than stall the device. */
+		rc = send_one_response(cxl_mbox, &empty, opcode, 0, 0);
+		return rc ?: -ENOMEM;
+	}
+
+	return send_dc_response(cxl_mbox, opcode, extent_list, response,
+				max_extents);
 }
 
 static void delete_extent_node(struct cxl_extent_list_node *node)
@@ -1558,6 +1586,174 @@ static int cxl_add_pending(struct cxl_memdev_state *mds,
 	return 0;
 }
 
+/*
+ * Upper bound on the entries a Release DC for @pending carries: every
+ * untracked extent, and every member of each group an extent names.  A
+ * group named twice counts twice; the mailbox payload caps the size.
+ */
+static int count_release_acks(struct cxl_memdev_state *mds,
+			      struct list_head *pending)
+{
+	struct cxl_extent_list_node *pos;
+	int cnt = 0;
+
+	list_for_each_entry(pos, pending, list) {
+		struct cxl_dc_tag_group *group;
+		struct cxl_dc_extent *dc_extent;
+		unsigned long idx;
+		int rc;
+
+		rc = cxl_resolve_extent(mds, &pos->extent, &group);
+		if (rc == -ENXIO) {
+			cnt++;
+		} else if (!rc) {
+			xa_for_each(&group->dc_extents, idx, dc_extent)
+				cnt++;
+		}
+	}
+
+	return cnt;
+}
+
+/* Whether a group before @groups[i] lies in the same region as it */
+static bool region_invalidated(struct cxl_dc_tag_group **groups,
+			       unsigned int i)
+{
+	struct cxl_region *cxlr = groups[i]->cxlr_dax->cxlr;
+
+	while (i--)
+		if (groups[i] && groups[i]->cxlr_dax->cxlr == cxlr)
+			return true;
+	return false;
+}
+
+/*
+ * Invalidate the cached lines of each region that a group in @groups lies
+ * in, once per region, before the capacity goes back to the device, which
+ * may reassign it.  The groups of a region that cannot be invalidated are
+ * cleared from @groups and stay intact for the device to retry.
+ */
+static void invalidate_group_regions(struct device *dev,
+				     struct cxl_dc_tag_group **groups,
+				     unsigned int n)
+{
+	for (unsigned int i = 0; i < n; i++) {
+		struct cxl_region *cxlr;
+		int rc;
+
+		if (!groups[i] || region_invalidated(groups, i))
+			continue;
+		cxlr = groups[i]->cxlr_dax->cxlr;
+		rc = cxl_region_invalidate_memregion(cxlr);
+		if (!rc)
+			continue;
+		for (unsigned int j = i; j < n; j++) {
+			if (!groups[j] || groups[j]->cxlr_dax->cxlr != cxlr)
+				continue;
+			dev_dbg(dev, "DC release of tag %pUb deferred: %d\n",
+				&groups[j]->uuid, rc);
+			groups[j] = NULL;
+		}
+	}
+}
+
+/*
+ * Process a staged Release chain.
+ *
+ * A tag group is one logical allocation: naming any extent of a group
+ * releases the whole group, and members the chain did not name go back as
+ * an unsolicited release (CXL r4.0 9.13.3).  Each extent is decided on its
+ * own, so a group that refuses teardown, or an extent that overlaps owned
+ * capacity without naming an owned extent, is held for the device to retry
+ * while the rest proceed.  Extents the host is not tracking at all (nothing
+ * owned in range) hold no capacity here and are acknowledged as named.
+ *
+ * The groups the chain names are resolved before any is torn down, so a
+ * region's cached lines are invalidated once for all of its groups here.
+ * Everything released is acknowledged in one Release DC (More-chained when
+ * it outgrows the mailbox payload), allocated before the first teardown:
+ * the groups are gone by then, so only the device can still refuse it.
+ */
+static int cxl_rm_pending(struct cxl_memdev_state *mds)
+{
+	struct list_head *pending = &mds->dc_chain.pending_extents;
+	struct cxl_mailbox *cxl_mbox = &mds->cxlds.cxl_mbox;
+	struct device *dev = mds->cxlds.dev;
+	struct cxl_extent_list_node *pos, *tmp;
+	unsigned int i, ngroups = 0;
+	LIST_HEAD(acks);
+	u32 max_extents;
+	size_t pl_size;
+	int rc;
+
+	/* Excludes a region teardown, which releases its groups under the write lock */
+	guard(rwsem_read)(&cxl_rwsem.region);
+
+	/* Allocated before any teardown: a torn-down group cannot be put back */
+	pl_size = dc_response_size(cxl_mbox, count_release_acks(mds, pending),
+				   &max_extents);
+	struct cxl_mbox_dc_response *response __free(kvfree) =
+						kvzalloc(pl_size, GFP_KERNEL);
+	if (!response)
+		return -ENOMEM;
+
+	/* The distinct groups the chain names: at most one per record */
+	struct cxl_dc_tag_group **groups __free(kfree) =
+		kcalloc(list_count_nodes(pending), sizeof(*groups), GFP_KERNEL);
+	if (!groups)
+		return -ENOMEM;
+
+	list_for_each_entry_safe(pos, tmp, pending, list) {
+		struct cxl_dc_tag_group *group;
+		struct range r;
+
+		rc = cxl_resolve_extent(mds, &pos->extent, &group);
+		if (rc == -ENXIO) {	/* nothing owned in range */
+			list_move_tail(&pos->list, &acks);
+			continue;
+		}
+		if (rc) {
+			r.start = le64_to_cpu(pos->extent.start_dpa);
+			r.end = r.start + le64_to_cpu(pos->extent.length) - 1;
+			dev_warn_ratelimited(dev,
+					     "DC release %pra (%pUb) names no owned extent; holding for retry\n",
+					     &r, pos->extent.uuid);
+			continue;
+		}
+		for (i = 0; i < ngroups; i++)
+			if (groups[i] == group)
+				break;
+		if (i == ngroups)
+			groups[ngroups++] = group;
+	}
+
+	invalidate_group_regions(dev, groups, ngroups);
+
+	/* Members are queued before cxl_rm_tag_group() frees them */
+	for (i = 0; i < ngroups; i++) {
+		if (!groups[i])
+			continue;
+		rc = stage_group_release(groups[i], &acks);
+		if (rc < 0) {
+			dev_dbg(dev, "DC release of tag %pUb deferred: %d\n",
+				&groups[i]->uuid, rc);
+			continue;
+		}
+		cxl_rm_tag_group(groups[i]);
+	}
+
+	rc = send_dc_response(cxl_mbox, CXL_MBOX_OP_RELEASE_DC, &acks, response,
+			      max_extents);
+	if (rc)
+		dev_err(dev,
+			"Failed to release %zu extents (%d); capacity stays assigned to the host\n",
+			list_count_nodes(&acks), rc);
+
+	/* The caller frees @pending; hand the acknowledged entries back */
+	list_splice(&acks, pending);
+	return rc;
+}
+
 static int handle_dcd_chain_event(struct cxl_memdev_state *mds,
 				  struct cxl_event_dcd *event)
 {
@@ -1613,9 +1809,7 @@ static int handle_dcd_chain_event(struct cxl_memdev_state *mds,
 		guard(rwsem_read)(&cxl_rwsem.dpa);
 		rc = cxl_add_pending(mds, &chain->pending_extents);
 	} else {
-		/* Nothing is tracked yet: acknowledge every release */
-		rc = cxl_send_dc_response(mds, CXL_MBOX_OP_RELEASE_DC,
-					  &chain->pending_extents);
+		rc = cxl_rm_pending(mds);
 	}
 	clear_pending_extents(mds);
 	return rc;

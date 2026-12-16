@@ -79,10 +79,17 @@ void kill_regions(struct cxl_root_decoder *cxlrd);
 bool cxl_tag_online(const uuid_t *tag);
 int cxl_add_extent(struct cxl_memdev_state *mds, struct cxl_extent *extent,
 		   u16 seq_num);
+int cxl_resolve_extent(struct cxl_memdev_state *mds, struct cxl_extent *extent,
+		       struct cxl_dc_tag_group **groupp);
 int cxl_online_tag_group(struct cxl_dc_tag_group *group);
 void cxl_rm_tag_group(struct cxl_dc_tag_group *group);
 void cxl_dax_region_release_groups(struct cxl_dax_region *cxlr_dax);
 #else
+static inline int cxl_region_invalidate_memregion(struct cxl_region *cxlr)
+{
+	return 0;
+}
+
 static inline u64 cxl_dpa_to_hpa(struct cxl_region *cxlr,
 				 const struct cxl_memdev *cxlmd, u64 dpa)
 {
@@ -97,6 +104,14 @@ static inline bool cxl_tag_online(const uuid_t *tag)
 static inline int cxl_add_extent(struct cxl_memdev_state *mds,
 				 struct cxl_extent *extent, u16 seq_num)
 {
+	return -ENXIO;
+}
+
+static inline int cxl_resolve_extent(struct cxl_memdev_state *mds,
+				     struct cxl_extent *extent,
+				     struct cxl_dc_tag_group **groupp)
+{
+	*groupp = NULL;
 	return -ENXIO;
 }
 

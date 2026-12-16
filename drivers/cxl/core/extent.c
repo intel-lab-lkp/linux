@@ -463,6 +463,67 @@ int cxl_add_extent(struct cxl_memdev_state *mds, struct cxl_extent *extent,
 	return tag_group_insert_extent(mds, cxlr_dax, dc_extent);
 }
 
+/**
+ * cxl_resolve_extent() - locate the tag group a released extent belongs to
+ * @mds: memdev state
+ * @extent: extent from a DC Release-Capacity record
+ * @groupp: returns the matching tag group
+ *
+ * Pure lookup, no side effects.  A record names the dc_extent that contains
+ * its range: the host cannot split an extent.  The memdev's groups are found
+ * on the host-wide list, so a group stays resolvable while its region is
+ * torn down; the caller holds cxl_rwsem.region for read, which excludes
+ * that teardown, so the group outlives the lookup.
+ *
+ * Return: 0 when @extent matches an extent the host owns.  -ENXIO when the
+ * extent overlaps nothing the host owns, so the release can simply be
+ * acknowledged.  -EINVAL when it is malformed (zero length or wrapped), or
+ * overlaps owned capacity without matching any single host-owned extent: it
+ * straddles multiple extents, or the tag doesn't match.
+ */
+int cxl_resolve_extent(struct cxl_memdev_state *mds, struct cxl_extent *extent,
+		       struct cxl_dc_tag_group **groupp)
+{
+	u64 start_dpa = le64_to_cpu(extent->start_dpa);
+	u64 length = le64_to_cpu(extent->length);
+	struct cxl_memdev *cxlmd = mds->cxlds.cxlmd;
+	struct cxl_dc_tag_group *group;
+	struct cxl_dc_extent *dc_extent;
+	struct range dpa_range;
+	unsigned long idx;
+	uuid_t tag;
+
+	lockdep_assert_held(&cxl_rwsem.region);
+
+	*groupp = NULL;
+
+	dpa_range = (struct range) {
+		.start = start_dpa,
+		.end = start_dpa + length - 1,
+	};
+	/* A zero-length or wrapped range would pass range_contains() */
+	if (!length || dpa_range.end < dpa_range.start)
+		return -EINVAL;
+	import_uuid(&tag, extent->uuid);
+
+	guard(mutex)(&cxl_dc_group_lock);
+	list_for_each_entry(group, &cxl_dc_groups, node) {
+		if (group->cxlr_dax->cxlmd != cxlmd)
+			continue;
+		xa_for_each(&group->dc_extents, idx, dc_extent) {
+			if (!range_overlaps(&dc_extent->dpa_range, &dpa_range))
+				continue;
+			if (!range_contains(&dc_extent->dpa_range, &dpa_range))
+				return -EINVAL;
+			if (!uuid_equal(&group->uuid, &tag))
+				return -EINVAL;
+			*groupp = group;
+			return 0;
+		}
+	}
+	return -ENXIO;
+}
+
 /*
  * Take @dc_extent out of the group, then drop it in whatever state the
  * online got it to: registered, initialized but not added, or never touched.
