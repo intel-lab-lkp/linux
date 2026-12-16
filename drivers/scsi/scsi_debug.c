@@ -3719,6 +3719,10 @@ static int resp_format_medium(struct scsi_cmnd *scp,
 	int res = 0;
 	unsigned char *cmd = scp->cmnd;
 
+	if (scp->device->type != TYPE_TAPE) {
+		mk_sense_invalid_opcode(scp);
+		return check_condition_result;
+	}
 	if (cmd[2] > 2) {
 		mk_sense_invalid_fld(scp, SDEB_IN_DATA, 2, -1);
 		return check_condition_result;
