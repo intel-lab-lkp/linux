@@ -1463,10 +1463,13 @@ static int pmu_resolve_param_term(struct parse_events_term *term,
 				  __u64 *value)
 {
 	struct parse_events_term *t;
+	const char *config = term->config ?: parse_events__term_type_str(term->type_term);
 
 	list_for_each_entry(t, &head_terms->terms, list) {
+		const char *t_config = t->config ?: parse_events__term_type_str(t->type_term);
+
 		if (t->type_val == PARSE_EVENTS__TERM_TYPE_NUM &&
-		    t->config && !strcmp(t->config, term->config)) {
+		    !strcmp(t_config, config)) {
 			t->used = true;
 			*value = t->val.num;
 			return 0;
@@ -1474,7 +1477,7 @@ static int pmu_resolve_param_term(struct parse_events_term *term,
 	}
 
 	if (verbose > 0)
-		printf("Required parameter '%s' not specified\n", term->config);
+		printf("Required parameter '%s' not specified\n", config);
 
 	return -1;
 }
@@ -1513,6 +1516,7 @@ static int pmu_config_term(const struct perf_pmu *pmu,
 			   struct parse_events_error *err)
 {
 	struct perf_pmu_format *format;
+	const char *config;
 	__u64 *vp;
 	__u64 val, max_val;
 
@@ -1522,6 +1526,8 @@ static int pmu_config_term(const struct perf_pmu *pmu,
 	 */
 	if (term->used)
 		return 0;
+
+	config = term->config ?: parse_events__term_type_str(term->type_term);
 
 	/*
 	 * Hardcoded terms are generally handled in event parsing, which
@@ -1597,7 +1603,7 @@ static int pmu_config_term(const struct perf_pmu *pmu,
 		return 0;
 	}
 
-	format = pmu_find_format(&pmu->format, term->config);
+	format = pmu_find_format(&pmu->format, config);
 	if (!format) {
 		char *pmu_term = pmu_formats_string(&pmu->format);
 		char *unknown_term;
@@ -1605,7 +1611,7 @@ static int pmu_config_term(const struct perf_pmu *pmu,
 
 		if (asprintf(&unknown_term,
 				"unknown term '%s' for pmu '%s'",
-				term->config, pmu->name) < 0)
+				config, pmu->name) < 0)
 			unknown_term = NULL;
 		help_msg = parse_events_formats_error_string(pmu_term);
 		if (err) {
@@ -1660,7 +1666,7 @@ static int pmu_config_term(const struct perf_pmu *pmu,
 		if (strcmp(term->val.str, "?")) {
 			if (verbose > 0) {
 				pr_info("Invalid sysfs entry %s=%s\n",
-						term->config, term->val.str);
+						config, term->val.str);
 			}
 			if (err) {
 				parse_events_error__handle(err, term->err_val,

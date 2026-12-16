@@ -537,6 +537,25 @@ name_or_raw '=' name_or_raw
 	$$ = term;
 }
 |
+name_or_raw '=' PE_TERM
+{
+	struct parse_events_term *term;
+	char *val = strdup(parse_events__term_type_str($3));
+	int err;
+
+	if (!val) {
+		free($1);
+		YYNOMEM;
+	}
+	err = parse_events_term__str(&term, PARSE_EVENTS__TERM_TYPE_USER, $1, val, &@1, &@3);
+	if (err) {
+		free($1);
+		free(val);
+		PE_ABORT(err);
+	}
+	$$ = term;
+}
+|
 name_or_raw '=' PE_VALUE
 {
 	struct parse_events_term *term;
