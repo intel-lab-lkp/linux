@@ -444,6 +444,36 @@ out_unlock:
 	return ret;
 }
 
+static void resctrl_configure_kmode_global(const struct cpumask *mask,
+					   struct rdtgroup *rdtgrp,
+					   bool enable)
+{
+	resctrl_arch_configure_kmode_global(mask, rdtgrp->closid,
+					    resctrl_kmode.ctrl == KMODE_ASSIGN,
+					    rdtgrp->mon.rmid,
+					    resctrl_kmode.mon == KMODE_ASSIGN,
+					    enable);
+}
+
+/*
+ * resctrl_reset_kmode_global() - Reset the kernel mode configuration of CPUs
+ * @mask:	CPUs to reset.
+ *
+ * Program the default configuration on @mask: the reserved CLOSID and RMID,
+ * not assigned to kernel work, with RESCTRL_GLOBAL_ENABLE_PER_CPU disabled.
+ *
+ * While the mode is active, every online CPU holds the same configuration
+ * and only whether the mode is enabled differs per CPU. While it is not
+ * active, the configuration is the default.
+ */
+static void resctrl_reset_kmode_global(const struct cpumask *mask)
+{
+	resctrl_arch_configure_kmode_global(mask,
+					    RESCTRL_RESERVED_CLOSID, false,
+					    RESCTRL_RESERVED_RMID, false,
+					    false);
+}
+
 /*
  * Update the PGR_ASSOC MSR on all cpus in @cpu_mask,
  *
@@ -1133,6 +1163,47 @@ static int resctrl_kernel_mode_show(struct kernfs_open_file *of,
 	info_kn_unlock(of->kn);
 
 	return 0;
+}
+
+/*
+ * resctrl_kmode_global_online_cpu() - Enable kernel mode on @cpu
+ * @cpu: CPU that has just been brought online
+ *
+ * When RESCTRL_GLOBAL_ENABLE_PER_CPU is active, program the CLOSID and/or
+ * RMID of the backing resource group on @cpu, enable the mode on it, and add
+ * it to the CPUs on which the mode is enabled.
+ *
+ * When the mode is not active nothing is needed. All online CPUs hold the
+ * default configuration.
+ */
+static void resctrl_kmode_global_online_cpu(unsigned int cpu)
+{
+	if (resctrl_kmode.active != RESCTRL_GLOBAL_ENABLE_PER_CPU)
+		return;
+
+	resctrl_configure_kmode_global(cpumask_of(cpu), resctrl_kmode.rdtgrp, true);
+
+	cpumask_set_cpu(cpu, &resctrl_kmode.cpu_mask);
+}
+
+/*
+ * resctrl_kmode_global_offline_cpu() - Reset the kernel mode configuration
+ *					of @cpu
+ * @cpu: CPU being taken offline.
+ *
+ * When RESCTRL_GLOBAL_ENABLE_PER_CPU is active, remove @cpu from the CPUs on
+ * which the mode is enabled and return it to the default configuration. A CPU
+ * on which the mode is disabled holds the same configuration as the CPUs on
+ * which it is enabled and is thus also reset.
+ */
+static void resctrl_kmode_global_offline_cpu(unsigned int cpu)
+{
+	if (resctrl_kmode.active != RESCTRL_GLOBAL_ENABLE_PER_CPU)
+		return;
+
+	cpumask_clear_cpu(cpu, &resctrl_kmode.cpu_mask);
+
+	resctrl_reset_kmode_global(cpumask_of(cpu));
 }
 
 void *rdt_kn_parent_priv(struct kernfs_node *kn)
@@ -4892,6 +4963,7 @@ void resctrl_online_cpu(unsigned int cpu)
 	mutex_lock(&rdtgroup_mutex);
 	/* The CPU is set in default rdtgroup after online. */
 	cpumask_set_cpu(cpu, &rdtgroup_default.cpu_mask);
+	resctrl_kmode_global_online_cpu(cpu);
 	mutex_unlock(&rdtgroup_mutex);
 }
 
@@ -4934,6 +5006,8 @@ void resctrl_offline_cpu(unsigned int cpu)
 			break;
 		}
 	}
+
+	resctrl_kmode_global_offline_cpu(cpu);
 
 	if (!l3->mon_capable)
 		goto out_unlock;
