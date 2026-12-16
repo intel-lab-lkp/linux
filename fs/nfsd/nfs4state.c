@@ -621,6 +621,7 @@ put_nfs4_file(struct nfs4_file *fi)
 		nfsd4_file_hash_remove(fi);
 		WARN_ON_ONCE(!list_empty(&fi->fi_clnt_odstate));
 		WARN_ON_ONCE(!list_empty(&fi->fi_delegations));
+		blocked_delegations_put(fi->fi_blocked_delegations);
 		kfree_rcu(fi, fi_rcu);
 	}
 }
@@ -5521,6 +5522,7 @@ static void nfsd4_file_init(const struct svc_fh *fh, struct nfs4_file *fp)
 	memset(fp->fi_access, 0, sizeof(fp->fi_access));
 	fp->fi_aliased = false;
 	fp->fi_inode = d_inode(fh->fh_dentry);
+	fp->fi_blocked_delegations = NULL;
 #ifdef CONFIG_NFSD_PNFS
 	INIT_LIST_HEAD(&fp->fi_lo_states);
 	atomic_set(&fp->fi_lo_recalls, 0);
@@ -6151,10 +6153,12 @@ nfsd4_file_hash_insert(struct nfs4_file *new, const struct svc_fh *fhp)
 	struct rhlist_head *tmp, *list;
 	struct nfs4_file *ret = NULL;
 	bool alias_found = false;
+	struct blocked_delegations *bd;
 	struct nfs4_file *fi;
 	int err;
 
 	new->fi_deleg_hash = delegation_hash(inode);
+	bd = blocked_delegations_get(inode->i_sb);
 
 	rcu_read_lock();
 	spin_lock(&inode->i_lock);
@@ -6168,14 +6172,18 @@ nfsd4_file_hash_insert(struct nfs4_file *new, const struct svc_fh *fhp)
 		} else
 			fi->fi_aliased = alias_found = true;
 	}
-	if (ret)
+	if (ret || !bd)
 		goto out_unlock;
 
 	nfsd4_file_init(fhp, new);
+	new->fi_blocked_delegations = bd;
 	err = rhltable_insert(&nfs4_file_rhltable, &new->fi_rlist,
 			      nfs4_file_rhash_params);
-	if (err)
+	if (err) {
+		new->fi_blocked_delegations = NULL;
 		goto out_unlock;
+	}
+	bd = NULL;
 
 	new->fi_aliased = alias_found;
 	ret = new;
@@ -6183,6 +6191,7 @@ nfsd4_file_hash_insert(struct nfs4_file *new, const struct svc_fh *fhp)
 out_unlock:
 	spin_unlock(&inode->i_lock);
 	rcu_read_unlock();
+	blocked_delegations_put(bd);
 	return ret;
 }
 
@@ -6307,10 +6316,11 @@ static void nfsd4_refresh_recall_grant(struct nfs4_delegation *dp)
 static bool nfsd4_cb_recall_prepare(struct nfsd4_callback *cb)
 {
 	struct nfs4_delegation *dp = cb_to_delegation(cb);
+	struct nfs4_file *fp = dp->dl_stid.sc_file;
 	struct nfsd_net *nn = net_generic(dp->dl_stid.sc_client->net,
 					  nfsd_net_id);
 
-	block_delegations(dp->dl_stid.sc_file->fi_deleg_hash);
+	block_delegations(fp->fi_blocked_delegations, fp->fi_deleg_hash);
 
 	/*
 	 * We can't do this in nfsd_break_deleg_cb because it is
