@@ -111,6 +111,11 @@ static struct clk_hw *hi3660_stub_clk_hw_get(struct of_phandle_args *clkspec,
 	return &hi3660_stub_clks[idx].hw;
 }
 
+static void hi3660_stub_clk_release_channel(void *data)
+{
+	mbox_free_channel(data);
+}
+
 static int hi3660_stub_clk_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -127,6 +132,11 @@ static int hi3660_stub_clk_probe(struct platform_device *pdev)
 	stub_clk_chan.mbox = mbox_request_channel(&stub_clk_chan.cl, 0);
 	if (IS_ERR(stub_clk_chan.mbox))
 		return PTR_ERR(stub_clk_chan.mbox);
+
+	ret = devm_add_action_or_reset(dev, hi3660_stub_clk_release_channel,
+				       stub_clk_chan.mbox);
+	if (ret)
+		return ret;
 
 	freq_reg = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(freq_reg))
