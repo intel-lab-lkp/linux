@@ -8610,15 +8610,21 @@ static int ixgbe_check_fw_api_mismatch(struct ixgbe_adapter *adapter)
 static bool ixgbe_check_fw_error(struct ixgbe_adapter *adapter)
 {
 	struct ixgbe_hw *hw = &adapter->hw;
+	bool check_fw_val;
 	u32 fwsm;
 	int err;
 
 	/* read fwsm.ext_err_ind register and log errors */
 	fwsm = IXGBE_READ_REG(hw, IXGBE_FWSM(hw));
 
-	/* skip if E610's FW is reloading, warning in that case may be misleading */
+	/* E610 FW clears FW_VAL while it reloads. The X520-T2 has no
+	 * manageability firmware to set FW_VAL.
+	 */
+	check_fw_val = hw->mac.type != ixgbe_mac_e610 &&
+		       hw->device_id != IXGBE_DEV_ID_82599_T3_LOM;
+
 	if (fwsm & IXGBE_FWSM_EXT_ERR_IND_MASK ||
-	    (!(fwsm & IXGBE_FWSM_FW_VAL_BIT) && !(hw->mac.type == ixgbe_mac_e610)))
+	    (check_fw_val && !(fwsm & IXGBE_FWSM_FW_VAL_BIT)))
 		e_dev_warn("Warning firmware error detected FWSM: 0x%08X\n",
 			   fwsm);
 
