@@ -1217,19 +1217,40 @@ static int wcd937x_connect_port(struct wcd937x_sdw_priv *wcd, u8 port_idx, u8 ch
 	u8 ch_mask = ch_info->ch_mask;
 	u8 mstr_port_num, mstr_ch_mask;
 	struct sdw_slave *sdev = wcd->sdev;
+	int i;
 
 	port_config->num = port_num;
 
 	mstr_port_num = sdev->m_port_map[port_num];
 	mstr_ch_mask = ch_info->master_ch_mask;
 
+	wcd->ch_enable[ch_id] = enable;
+
 	if (enable) {
 		port_config->ch_mask |= ch_mask;
 		wcd->master_channel_map[mstr_port_num] |= mstr_ch_mask;
-	} else {
-		port_config->ch_mask &= ~ch_mask;
-		wcd->master_channel_map[mstr_port_num] &= ~mstr_ch_mask;
+		return 0;
 	}
+
+	/*
+	 * Some channels share a slave channel (ADC2/ADC3, MBHC/DMIC2) or a
+	 * master channel; keep the bits that another enabled channel uses.
+	 */
+	for (i = 0; i < WCD937X_MAX_SWR_CH_IDS; i++) {
+		const struct wcd_sdw_ch_info *other;
+
+		if (!wcd->ch_enable[i])
+			continue;
+
+		other = &wcd->ch_info[i];
+		if (other->port_num == port_num)
+			ch_mask &= ~other->ch_mask;
+		if (sdev->m_port_map[other->port_num] == mstr_port_num)
+			mstr_ch_mask &= ~other->master_ch_mask;
+	}
+
+	port_config->ch_mask &= ~ch_mask;
+	wcd->master_channel_map[mstr_port_num] &= ~mstr_ch_mask;
 
 	return 0;
 }
@@ -1337,12 +1358,10 @@ static int wcd937x_get_swr_port(struct snd_kcontrol *kcontrol,
 	struct wcd937x_sdw_priv *wcd;
 	int dai_id = mixer->shift;
 	int ch_idx = mixer->reg;
-	int portidx;
 
 	wcd = wcd937x->sdw_priv[dai_id];
-	portidx = wcd->ch_info[ch_idx].port_num;
 
-	ucontrol->value.integer.value[0] = wcd->port_enable[portidx];
+	ucontrol->value.integer.value[0] = wcd->ch_enable[ch_idx];
 
 	return 0;
 }
@@ -1363,14 +1382,11 @@ static int wcd937x_set_swr_port(struct snd_kcontrol *kcontrol,
 
 	portidx = wcd->ch_info[ch_idx].port_num;
 
-	enable = ucontrol->value.integer.value[0];
+	enable = !!ucontrol->value.integer.value[0];
 
-	if (enable == wcd->port_enable[portidx]) {
-		wcd937x_connect_port(wcd, portidx, ch_idx, enable);
+	if (enable == wcd->ch_enable[ch_idx])
 		return 0;
-	}
 
-	wcd->port_enable[portidx] = enable;
 	wcd937x_connect_port(wcd, portidx, ch_idx, enable);
 
 	return 1;
