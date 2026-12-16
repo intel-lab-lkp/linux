@@ -107,7 +107,6 @@ static void hibmc_plane_atomic_update(struct drm_plane *plane,
 	struct drm_plane_state *new_state = drm_atomic_get_new_plane_state(state, plane);
 	struct drm_shadow_plane_state *shadow_plane_state = to_drm_shadow_plane_state(new_state);
 	struct drm_framebuffer *fb = new_state->fb;
-	struct drm_plane_state *old_state = drm_atomic_get_old_plane_state(state, plane);
 	u32 gpu_addr = 0;
 	u32 reg;
 	u32 line_l;
@@ -117,10 +116,10 @@ static void hibmc_plane_atomic_update(struct drm_plane *plane,
 
 	if (drm_gem_fb_begin_cpu_access(fb, DMA_FROM_DEVICE) == 0) {
 		struct drm_rect damage;
-		struct drm_atomic_helper_damage_iter iter;
+		struct drm_atomic_helper_fb_damage_iter iter;
 
-		drm_atomic_helper_damage_iter_init(&iter, old_state, new_state);
-		drm_atomic_for_each_plane_damage(&iter, &damage) {
+		drm_atomic_helper_fb_damage_iter_init(&iter, new_state);
+		drm_atomic_for_each_fb_damage(&iter, &damage) {
 			struct iosys_map dst[DRM_FORMAT_MAX_PLANES] = {
 				IOSYS_MAP_INIT_VADDR_IOMEM(priv->vram + gpu_addr),
 			};
