@@ -678,6 +678,12 @@ struct igb_adapter {
 	spinlock_t vfs_lock;
 
 	struct work_struct rpm_retry_task;
+
+	/* Held by a runtime resume, which can't take RTNL, while it rebuilds
+	 * the rings, and by the RTNL holders that use them while the device
+	 * may be resuming. Lock order: RTNL, then rpm_lock.
+	 */
+	struct mutex rpm_lock;
 };
 
 /* flags controlling PTP/1588 function */
