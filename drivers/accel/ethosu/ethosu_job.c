@@ -109,9 +109,13 @@ static void ethosu_attach_object_fences(struct ethosu_job *job)
 	struct drm_gem_object **bos = job->region_bo;
 	struct ethosu_validated_cmdstream_info *info = to_ethosu_bo(job->cmd_bo)->info;
 
-	for (i = 0; i < job->region_cnt; i++)
+	for (i = 0; i < job->region_cnt; i++) {
+		enum dma_resv_usage usage = DMA_RESV_USAGE_READ;
+
 		if (info->output_region[job->region_bo_num[i]])
-			dma_resv_add_fence(bos[i]->resv, fence, DMA_RESV_USAGE_WRITE);
+			usage = DMA_RESV_USAGE_WRITE;
+		dma_resv_add_fence(bos[i]->resv, fence, usage);
+	}
 }
 
 static int ethosu_job_push(struct ethosu_job *job)
