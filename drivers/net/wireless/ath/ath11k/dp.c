@@ -876,7 +876,8 @@ void ath11k_dp_pdev_free(struct ath11k_base *ab)
 	struct ath11k *ar;
 	int i;
 
-	timer_delete_sync(&ab->mon_reap_timer);
+	if (!ab->hw_params.rxdma1_enable)
+		timer_delete_sync(&ab->mon_reap_timer);
 
 	for (i = 0; i < ab->num_radios; i++) {
 		ar = ab->pdevs[i].ar;
@@ -915,6 +916,9 @@ int ath11k_dp_pdev_alloc(struct ath11k_base *ab)
 	struct ath11k *ar;
 	int ret;
 	int i;
+
+	if (!ab->hw_params.rxdma1_enable)
+		timer_setup(&ab->mon_reap_timer, ath11k_dp_service_mon_ring, 0);
 
 	/* TODO:Per-pdev rx ring unlike tx ring which is mapped to different AC's */
 	for (i = 0; i < ab->num_radios; i++) {
