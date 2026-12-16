@@ -576,7 +576,8 @@ static int tegra_cpufreq_init_cpufreq_table(struct cpufreq_policy *policy,
 		max_opps = dev_pm_opp_get_opp_count(cpu_dev);
 		if (max_opps <= 0) {
 			dev_err(cpu_dev, "Failed to add OPPs\n");
-			return max_opps;
+			ret = max_opps ?: -EINVAL;
+			goto remove_opp;
 		}
 
 		/* Disable all opps and cross-validate against LUT later */
@@ -595,8 +596,10 @@ static int tegra_cpufreq_init_cpufreq_table(struct cpufreq_policy *policy,
 	}
 
 	freq_table = kzalloc_objs(*freq_table, (max_opps + 1));
-	if (!freq_table)
-		return -ENOMEM;
+	if (!freq_table) {
+		ret = -ENOMEM;
+		goto remove_opp;
+	}
 
 	/*
 	 * Cross check the frequencies from BPMP-FW LUT against the OPP's present in DT.
@@ -611,11 +614,15 @@ static int tegra_cpufreq_init_cpufreq_table(struct cpufreq_policy *policy,
 
 		ret = dev_pm_opp_enable(cpu_dev, pos->frequency * KHZ);
 		if (ret < 0)
-			return ret;
+			goto free_table;
 
 		freq_table[j].driver_data = pos->driver_data;
 		freq_table[j].frequency = pos->frequency;
 		j++;
+	}
+	if (!j) {
+		ret = -EINVAL;
+		goto free_table;
 	}
 
 	freq_table[j].driver_data = pos->driver_data;
@@ -625,6 +632,12 @@ static int tegra_cpufreq_init_cpufreq_table(struct cpufreq_policy *policy,
 
 	dev_pm_opp_set_sharing_cpus(cpu_dev, policy->cpus);
 
+	return ret;
+
+free_table:
+	kfree(freq_table);
+remove_opp:
+	dev_pm_opp_of_remove_table(cpu_dev);
 	return ret;
 }
 
@@ -708,7 +721,12 @@ static int tegra194_cpufreq_offline(struct cpufreq_policy *policy)
 
 static void tegra194_cpufreq_exit(struct cpufreq_policy *policy)
 {
+	struct tegra194_cpufreq_data *data = cpufreq_get_driver_data();
+	u32 clusterid = data->cpu_data[policy->cpu].clusterid;
 	struct device *cpu_dev = get_cpu_device(policy->cpu);
+
+	if (policy->freq_table != data->bpmp_luts[clusterid])
+		kfree(policy->freq_table);
 
 	dev_pm_opp_remove_all_dynamic(cpu_dev);
 	dev_pm_opp_of_cpumask_remove_table(policy->related_cpus);

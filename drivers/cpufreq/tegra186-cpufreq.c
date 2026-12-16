@@ -8,6 +8,7 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/slab.h>
 #include <linux/units.h>
 
 #include <soc/tegra/bpmp.h>
@@ -122,7 +123,8 @@ static int tegra_cpufreq_init_cpufreq_table(struct cpufreq_policy *policy,
 	max_opps = dev_pm_opp_get_opp_count(cpu_dev);
 	if (max_opps <= 0) {
 		dev_err(cpu_dev, "Failed to add OPPs\n");
-		return max_opps;
+		ret = max_opps ?: -EINVAL;
+		goto remove_opp;
 	}
 
 	/* Disable all opps and cross-validate against LUT later */
@@ -136,8 +138,10 @@ static int tegra_cpufreq_init_cpufreq_table(struct cpufreq_policy *policy,
 	}
 
 	freq_table = kzalloc_objs(*freq_table, (max_opps + 1));
-	if (!freq_table)
-		return -ENOMEM;
+	if (!freq_table) {
+		ret = -ENOMEM;
+		goto remove_opp;
+	}
 
 	/*
 	 * Cross check the frequencies from BPMP-FW LUT against the OPP's present in DT.
@@ -151,11 +155,15 @@ static int tegra_cpufreq_init_cpufreq_table(struct cpufreq_policy *policy,
 
 		ret = dev_pm_opp_enable(cpu_dev, pos->frequency * HZ_PER_KHZ);
 		if (ret < 0)
-			return ret;
+			goto free_table;
 
 		freq_table[j].driver_data = pos->driver_data;
 		freq_table[j].frequency = pos->frequency;
 		j++;
+	}
+	if (!j) {
+		ret = -EINVAL;
+		goto free_table;
 	}
 
 	freq_table[j].driver_data = pos->driver_data;
@@ -168,6 +176,12 @@ static int tegra_cpufreq_init_cpufreq_table(struct cpufreq_policy *policy,
 	/* Prime interconnect data */
 	tegra_cpufreq_set_bw(policy, freq_table[j - 1].frequency);
 
+	return ret;
+
+free_table:
+	kfree(freq_table);
+remove_opp:
+	dev_pm_opp_of_remove_table(cpu_dev);
 	return ret;
 }
 
@@ -246,6 +260,18 @@ static unsigned int tegra186_cpufreq_get(unsigned int cpu)
 	return (cluster->ref_clk_khz * ndiv) / cluster->div;
 }
 
+static void tegra186_cpufreq_exit(struct cpufreq_policy *policy)
+{
+	struct tegra186_cpufreq_data *data = cpufreq_get_driver_data();
+	unsigned int cluster = data->cpus[policy->cpu].bpmp_cluster_id;
+
+	if (policy->freq_table == data->clusters[cluster].bpmp_lut)
+		return;
+
+	kfree(policy->freq_table);
+	dev_pm_opp_of_cpumask_remove_table(policy->related_cpus);
+}
+
 static struct cpufreq_driver tegra186_cpufreq_driver = {
 	.name = "tegra186",
 	.flags = CPUFREQ_HAVE_GOVERNOR_PER_POLICY |
@@ -254,6 +280,7 @@ static struct cpufreq_driver tegra186_cpufreq_driver = {
 	.verify = cpufreq_generic_frequency_table_verify,
 	.target_index = tegra186_cpufreq_set_target,
 	.init = tegra186_cpufreq_init,
+	.exit = tegra186_cpufreq_exit,
 };
 
 static struct cpufreq_frequency_table *tegra_cpufreq_bpmp_read_lut(
