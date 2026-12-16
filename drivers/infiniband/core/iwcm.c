@@ -608,7 +608,8 @@ int iw_cm_reject(struct iw_cm_id *cm_id,
 	int ret;
 
 	cm_id_priv = container_of(cm_id, struct iwcm_id_private, id);
-	set_bit(IWCM_F_CONNECT_WAIT, &cm_id_priv->flags);
+	if (test_and_set_bit(IWCM_F_CONNECT_WAIT, &cm_id_priv->flags))
+		return -EINVAL;
 
 	spin_lock_irqsave(&cm_id_priv->lock, flags);
 	if (cm_id_priv->state != IW_CM_STATE_CONN_RECV) {
@@ -646,7 +647,8 @@ int iw_cm_accept(struct iw_cm_id *cm_id,
 	int ret;
 
 	cm_id_priv = container_of(cm_id, struct iwcm_id_private, id);
-	set_bit(IWCM_F_CONNECT_WAIT, &cm_id_priv->flags);
+	if (test_and_set_bit(IWCM_F_CONNECT_WAIT, &cm_id_priv->flags))
+		return -EINVAL;
 
 	spin_lock_irqsave(&cm_id_priv->lock, flags);
 	if (cm_id_priv->state != IW_CM_STATE_CONN_RECV) {
