@@ -7,6 +7,58 @@
 
 #include "core.h"
 
+static ssize_t offset_show(struct device *dev, struct device_attribute *attr,
+			   char *buf)
+{
+	struct cxl_dc_extent *dc_extent = to_cxl_dc_extent(dev);
+
+	return sysfs_emit(buf, "%#llx\n", dc_extent->hpa_range.start);
+}
+static DEVICE_ATTR_RO(offset);
+
+static ssize_t length_show(struct device *dev, struct device_attribute *attr,
+			   char *buf)
+{
+	struct cxl_dc_extent *dc_extent = to_cxl_dc_extent(dev);
+	u64 length = range_len(&dc_extent->hpa_range);
+
+	return sysfs_emit(buf, "%#llx\n", length);
+}
+static DEVICE_ATTR_RO(length);
+
+static ssize_t shared_extn_seq_show(struct device *dev,
+				    struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%u\n", to_cxl_dc_extent(dev)->seq_num);
+}
+static DEVICE_ATTR_RO(shared_extn_seq);
+
+static struct attribute *dc_extent_attrs[] = {
+	&dev_attr_offset.attr,
+	&dev_attr_length.attr,
+	&dev_attr_shared_extn_seq.attr,
+	NULL
+};
+
+static umode_t dc_extent_visible(struct kobject *kobj, struct attribute *a,
+				 int n)
+{
+	struct cxl_dc_extent *dc_extent = to_cxl_dc_extent(kobj_to_dev(kobj));
+	struct cxl_region *cxlr = dc_extent->group->cxlr_dax->cxlr;
+
+	/* The device assigns the sequence only on a shareable partition */
+	if (a == &dev_attr_shared_extn_seq.attr && !cxlr->shareable)
+		return 0;
+
+	return a->mode;
+}
+
+static const struct attribute_group dc_extent_attribute_group = {
+	.attrs = dc_extent_attrs,
+	.is_visible = dc_extent_visible,
+};
+__ATTRIBUTE_GROUPS(dc_extent_attribute);
+
 /*
  * Host-wide list of online tag groups.  An add checks it for capacity the
  * host already holds and a region's teardown drains its groups from it; a
@@ -127,6 +179,7 @@ static void dc_extent_release(struct device *dev)
 static const struct device_type dc_extent_type = {
 	.name = "extent",
 	.release = dc_extent_release,
+	.groups = dc_extent_attribute_groups,
 };
 
 bool is_cxl_dc_extent(struct device *dev)

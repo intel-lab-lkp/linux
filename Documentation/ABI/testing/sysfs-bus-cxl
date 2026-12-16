@@ -697,3 +697,41 @@ Description:
 		The count is persistent across power loss and wraps back to 0
 		upon overflow. If this file is not present, the device does not
 		have the necessary support for dirty tracking.
+
+
+What:		/sys/bus/cxl/devices/dax_regionX/tag_groupX.Y/extentX.Y/offset
+What:		/sys/bus/cxl/devices/dax_regionX/extentX.Y/offset
+Date:		November, 2026
+KernelVersion:	v7.5
+Contact:	linux-cxl@vger.kernel.org
+Description:
+		(RO) [For Dynamic Capacity regions only] Users can use the
+		extent information to create DAX devices on specific extents.
+		This is done by creating and destroying DAX devices in specific
+		sequences and looking at the mappings created.  Extent offset
+		within the region.
+
+
+What:		/sys/bus/cxl/devices/dax_regionX/tag_groupX.Y/extentX.Y/length
+What:		/sys/bus/cxl/devices/dax_regionX/extentX.Y/length
+Date:		November, 2026
+KernelVersion:	v7.5
+Contact:	linux-cxl@vger.kernel.org
+Description:
+		(RO) [For Dynamic Capacity regions only] Users can use the
+		extent information to create DAX devices on specific extents.
+		This is done by creating and destroying DAX devices in specific
+		sequences and looking at the mappings created.  Extent length
+		within the region.
+
+
+What:		/sys/bus/cxl/devices/dax_regionX/tag_groupX.Y/extentX.Y/shared_extn_seq
+Date:		November, 2026
+KernelVersion:	v7.5
+Contact:	linux-cxl@vger.kernel.org
+Description:
+		(RO) [For Dynamic Capacity regions only] Present for an extent
+		of a shareable partition: the Shared Extent Sequence the device
+		assigned (CXL r4.0 Table 8-230), this extent's position in the
+		allocation's address space, 0 to n-1 across the group's n
+		extents.  Absent on a non-shareable partition.
