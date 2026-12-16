@@ -713,7 +713,13 @@ static void save_error_info(struct super_block *sb, int error,
 	sbi->s_last_error_ino = ino;
 	sbi->s_last_error_block = block;
 	sbi->s_last_error_func = func;
-	sbi->s_last_error_time = ktime_get_real_seconds();
+	/*
+	 * A time of 0 means that no error has been recorded, both here
+	 * and in the on-disk superblock, so never store it for an error.
+	 * The clock can still read 0 early in boot on systems without an
+	 * RTC.
+	 */
+	sbi->s_last_error_time = max_t(time64_t, ktime_get_real_seconds(), 1);
 	if (!sbi->s_first_error_time) {
 		sbi->s_first_error_code = error;
 		sbi->s_first_error_line = line;
