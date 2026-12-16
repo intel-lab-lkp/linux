@@ -811,7 +811,7 @@ static inline int virtblk_read_zoned_limits(struct virtio_blk *vblk,
 
 /* return id (s/n) string for *disk to *id_str
  */
-static int virtblk_get_id(struct gendisk *disk, char *id_str)
+static int virtblk_get_id(struct gendisk *disk, char *id_str, int len)
 {
 	struct virtio_blk *vblk = disk->private_data;
 	struct request_queue *q = vblk->disk->queue;
@@ -828,7 +828,7 @@ static int virtblk_get_id(struct gendisk *disk, char *id_str)
 	vbr->out_hdr.type = cpu_to_virtio32(vblk->vdev, VIRTIO_BLK_T_GET_ID);
 	vbr->out_hdr.sector = 0;
 
-	err = blk_rq_map_kern(req, id_str, VIRTIO_BLK_ID_BYTES, GFP_KERNEL);
+	err = blk_rq_map_kern(req, id_str, len, GFP_KERNEL);
 	if (err)
 		goto out;
 
@@ -901,13 +901,25 @@ static ssize_t serial_show(struct device *dev,
 			   struct device_attribute *attr, char *buf)
 {
 	struct gendisk *disk = dev_to_disk(dev);
+	struct virtio_blk *vblk = disk->private_data;
+	struct virtio_device *vdev = vblk->vdev;
+	u8 len;
 	int err;
 
 	/* sysfs gives us a PAGE_SIZE buffer */
-	BUILD_BUG_ON(PAGE_SIZE < VIRTIO_BLK_ID_BYTES);
+	if (virtio_has_feature(vdev, VIRTIO_BLK_F_EXT_GET_ID))
+		virtio_cread(vdev, struct virtio_blk_config, serial_len,
+			     &len);
+	else
+		len = VIRTIO_BLK_ID_BYTES;
+	BUILD_BUG_ON(type_max(len) >= PAGE_SIZE);
 
-	buf[VIRTIO_BLK_ID_BYTES] = '\0';
-	err = virtblk_get_id(disk, buf);
+	/* Unsupported? Make it empty. */
+	if (!len)
+		return 0;
+
+	buf[len] = '\0';
+	err = virtblk_get_id(disk, buf, len);
 	if (!err)
 		return strlen(buf);
 
@@ -1746,7 +1758,7 @@ static unsigned int features[] = {
 	VIRTIO_BLK_F_RO, VIRTIO_BLK_F_BLK_SIZE,
 	VIRTIO_BLK_F_FLUSH, VIRTIO_BLK_F_TOPOLOGY, VIRTIO_BLK_F_CONFIG_WCE,
 	VIRTIO_BLK_F_MQ, VIRTIO_BLK_F_DISCARD, VIRTIO_BLK_F_WRITE_ZEROES,
-	VIRTIO_BLK_F_SECURE_ERASE, VIRTIO_BLK_F_ZONED,
+	VIRTIO_BLK_F_SECURE_ERASE, VIRTIO_BLK_F_ZONED, VIRTIO_BLK_F_EXT_GET_ID,
 };
 
 static struct virtio_driver virtio_blk = {
