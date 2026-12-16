@@ -4268,6 +4268,9 @@ static void __pmu_ctx_sched_in(struct perf_event_pmu_context *pmu_ctx,
 		pmu_groups_sched_in(ctx, &ctx->flexible_groups, pmu_ctx->pmu, event_type);
 }
 
+/* Set by perf_reboot() to keep all events off the hardware */
+static bool perf_shutting_down __read_mostly;
+
 static void
 ctx_sched_in(struct perf_event_context *ctx, struct pmu *pmu, enum event_type_t event_type)
 {
@@ -4319,6 +4322,10 @@ ctx_sched_in(struct perf_event_context *ctx, struct pmu *pmu, enum event_type_t 
 	} else {
 		is_active ^= ctx->is_active; /* changed bits */
 	}
+
+	/* No events go on the hardware once perf_reboot() has run */
+	if (unlikely(READ_ONCE(perf_shutting_down)))
+		return;
 
 	/*
 	 * First go through the list and put on any pinned groups
@@ -15582,10 +15589,31 @@ int perf_event_exit_cpu(unsigned int cpu)
 	return 0;
 }
 
+/*
+ * Reschedule this CPU's CPU context and current task context, for all PMUs.
+ * With perf_shutting_down set, this takes all their events off the hardware,
+ * but still leaves the contexts scheduled in, so their state stays as usual:
+ * the contexts are active and the task context is cpuctx->task_ctx.
+ */
+static void __perf_reboot_resched(void *info)
+{
+	perf_pmu_resched(NULL);
+}
+
 static int
 perf_reboot(struct notifier_block *notifier, unsigned long val, void *v)
 {
 	int cpu;
+
+	/*
+	 * Tasks keep running until the end, so removing CPU events is not
+	 * enough. Stop all events from being scheduled in, then reschedule
+	 * every CPU, which takes whatever is active off the hardware, including
+	 * task events. A sched-in already in progress on a CPU completes before
+	 * the IPI there, and any later one sees the flag.
+	 */
+	WRITE_ONCE(perf_shutting_down, true);
+	on_each_cpu(__perf_reboot_resched, NULL, 1);
 
 	for_each_online_cpu(cpu)
 		perf_event_exit_cpu(cpu);
