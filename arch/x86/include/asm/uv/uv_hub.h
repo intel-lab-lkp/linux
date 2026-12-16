@@ -168,8 +168,6 @@ struct uv_hub_info_s {
 	unsigned long		gnode_upper;
 	unsigned long		lowmem_remap_top;
 	unsigned long		lowmem_remap_base;
-	unsigned long		global_gru_base;
-	unsigned long		global_gru_shift;
 	unsigned short		pnode;
 	unsigned short		pnode_mask;
 	unsigned short		coherency_domain_number;
@@ -330,8 +328,6 @@ union uvh_apicid {
 					0)
 
 #define UV_GLOBAL_MMR64_BASE		(uv_hub_info->global_mmr_base)
-
-#define UV_GLOBAL_GRU_MMR_BASE		0x4000000
 
 #define _UV_GLOBAL_MMR64_PNODE_SHIFT	26
 #define UV_GLOBAL_MMR64_PNODE_SHIFT	(uv_hub_info->global_mmr_shift)

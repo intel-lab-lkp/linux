@@ -30,7 +30,6 @@
 static enum uv_system_type	uv_system_type;
 static int			uv_hubbed_system;
 static int			uv_hubless_system;
-static u64			gru_start_paddr, gru_end_paddr;
 static union uvh_apicid		uvh_apicid;
 static int			uv_node_id;
 
@@ -81,19 +80,6 @@ static unsigned long __init uv_early_read_mmr(unsigned long addr)
 	early_iounmap(mmr, sizeof(*mmr));
 
 	return val;
-}
-
-static inline bool is_GRU_range(u64 start, u64 end)
-{
-	if (!gru_start_paddr)
-		return false;
-
-	return start >= gru_start_paddr && end <= gru_end_paddr;
-}
-
-static bool uv_is_untracked_pat_range(u64 start, u64 end)
-{
-	return is_ISA_range(start, end) || is_GRU_range(start, end);
 }
 
 static void __init early_get_pnodeid(void)
@@ -439,7 +425,6 @@ static int __init uv_set_system_type(char *_oem_id, char *_oem_table_id)
 	early_set_apic_mode();
 	early_get_pnodeid();
 	early_get_apic_socketid_shift();
-	x86_platform.is_untracked_pat_range = uv_is_untracked_pat_range;
 	x86_platform.nmi_init = uv_nmi_init;
 	uv_tsc_check_sync();
 
@@ -820,10 +805,7 @@ static __init void get_lowmem_redirect(unsigned long *base, unsigned long *size)
 	*base = *size = 0;
 }
 
-enum map_type {map_wb, map_uc};
-static const char * const mt[] = { "WB", "UC" };
-
-static __init void map_high(char *id, unsigned long base, int pshift, int bshift, int max_pnode, enum map_type map_type)
+static __init void map_high(char *id, unsigned long base, int pshift, int bshift, int max_pnode)
 {
 	unsigned long bytes, paddr;
 
@@ -833,43 +815,10 @@ static __init void map_high(char *id, unsigned long base, int pshift, int bshift
 		pr_info("UV: Map %s_HI base address NULL\n", id);
 		return;
 	}
-	if (map_type == map_uc)
-		init_extra_mapping_uc(paddr, bytes);
-	else
-		init_extra_mapping_wb(paddr, bytes);
+	init_extra_mapping_uc(paddr, bytes);
 
-	pr_info("UV: Map %s_HI 0x%lx - 0x%lx %s (%d segments)\n",
-		id, paddr, paddr + bytes, mt[map_type], max_pnode + 1);
-}
-
-static __init void map_gru_high(int max_pnode)
-{
-	union uvh_rh_gam_gru_overlay_config_u gru;
-	unsigned long mask, base;
-	int shift;
-
-	if (UVH_RH_GAM_GRU_OVERLAY_CONFIG) {
-		gru.v = uv_read_local_mmr(UVH_RH_GAM_GRU_OVERLAY_CONFIG);
-		shift = UVH_RH_GAM_GRU_OVERLAY_CONFIG_BASE_SHFT;
-		mask = UVH_RH_GAM_GRU_OVERLAY_CONFIG_BASE_MASK;
-	} else if (UVH_RH10_GAM_GRU_OVERLAY_CONFIG) {
-		gru.v = uv_read_local_mmr(UVH_RH10_GAM_GRU_OVERLAY_CONFIG);
-		shift = UVH_RH10_GAM_GRU_OVERLAY_CONFIG_BASE_SHFT;
-		mask = UVH_RH10_GAM_GRU_OVERLAY_CONFIG_BASE_MASK;
-	} else {
-		pr_err("UV: GRU unavailable (no MMR)\n");
-		return;
-	}
-
-	if (!gru.s.enable) {
-		pr_info("UV: GRU disabled (by BIOS)\n");
-		return;
-	}
-
-	base = (gru.v & mask) >> shift;
-	map_high("GRU", base, shift, shift, max_pnode, map_wb);
-	gru_start_paddr = ((u64)base << shift);
-	gru_end_paddr = gru_start_paddr + (1UL << shift) * (max_pnode + 1);
+	pr_info("UV: Map %s_HI 0x%lx - 0x%lx UC (%d segments)\n",
+		id, paddr, paddr + bytes, max_pnode + 1);
 }
 
 static __init void map_mmr_high(int max_pnode)
@@ -899,7 +848,7 @@ static __init void map_mmr_high(int max_pnode)
 	}
 
 	if (enable)
-		map_high("MMR", base, shift, shift, max_pnode, map_uc);
+		map_high("MMR", base, shift, shift, max_pnode);
 	else
 		pr_info("UV: MMR disabled\n");
 }
@@ -1024,7 +973,7 @@ map_exit:
 		id, base, shift, m_io, max_io, max_pnode);
 
 	if (max_io >= 0 && !mapped)
-		map_high(id, base, shift, m_io, max_io, map_uc);
+		map_high(id, base, shift, m_io, max_io);
 }
 
 static __init void map_mmioh_high(int min_pnode, int max_pnode)
@@ -1219,8 +1168,6 @@ static void __init uv_init_hub_info(struct uv_hub_info_s *hi)
 	if (uv_gp_table) {
 		hi->global_mmr_base	= uv_gp_table->mmr_base;
 		hi->global_mmr_shift	= uv_gp_table->mmr_shift;
-		hi->global_gru_base	= uv_gp_table->gru_base;
-		hi->global_gru_shift	= uv_gp_table->gru_shift;
 		hi->gpa_shift		= uv_gp_table->gpa_shift;
 		hi->gpa_mask		= (1UL << hi->gpa_shift) - 1;
 	} else {
@@ -1238,10 +1185,6 @@ static void __init uv_init_hub_info(struct uv_hub_info_s *hi)
 	pr_info("UV: N:%d M:%d m_shift:%d n_lshift:%d\n", hi->n_val, hi->m_val, hi->m_shift, hi->n_lshift);
 	pr_info("UV: gpa_mask/shift:0x%lx/%d pnode_mask:0x%x apic_pns:%d\n", hi->gpa_mask, hi->gpa_shift, hi->pnode_mask, hi->apic_pnode_shift);
 	pr_info("UV: mmr_base/shift:0x%lx/%ld\n", hi->global_mmr_base, hi->global_mmr_shift);
-	if (hi->global_gru_base)
-		pr_info("UV: gru_base/shift:0x%lx/%ld\n",
-			hi->global_gru_base, hi->global_gru_shift);
-
 	pr_info("UV: gnode_upper:0x%lx gnode_extra:0x%x\n", hi->gnode_upper, hi->gnode_extra);
 }
 
@@ -1799,7 +1742,6 @@ static void __init uv_system_init_hub(void)
 	}
 
 	pr_info("UV: min_pnode:%02x max_pnode:%02x\n", min_pnode, max_pnode);
-	map_gru_high(max_pnode);
 	map_mmr_high(max_pnode);
 	map_mmioh_high(min_pnode, max_pnode);
 
