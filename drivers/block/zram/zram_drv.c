@@ -3069,6 +3069,13 @@ static int zram_add(void)
 		.physical_block_size		= PAGE_SIZE,
 		.io_min				= PAGE_SIZE,
 		.io_opt				= PAGE_SIZE,
+#ifndef ZRAM_PARTIAL_IO
+		/*
+		 * Without partial I/O, zram reads and writes each bio_vec as a
+		 * whole page, so its memory has to be page aligned.
+		 */
+		.dma_alignment			= PAGE_SIZE - 1,
+#endif
 		.max_hw_discard_sectors		= UINT_MAX,
 		/*
 		 * zram_bio_discard() will clear all logical blocks if logical
