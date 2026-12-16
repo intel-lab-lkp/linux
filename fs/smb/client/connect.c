@@ -1068,10 +1068,17 @@ cifs_readv_from_socket(struct TCP_Server_Info *server, struct msghdr *smb_msg)
 			return -ECONNABORTED;
 		}
 
-		if (cifs_rdma_enabled(server))
+		if (cifs_rdma_enabled(server)) {
 			length = smbd_recv(server->smbd_conn, smb_msg);
-		else
-			length = sock_recvmsg(server->ssocket, smb_msg, 0);
+		} else {
+			/*
+			 * MSG_WAITALL avoids extra rounds of this loop, a
+			 * short read is still possible on timeout or signal,
+			 * or if the peer closes or resets the connection.
+			 */
+			length = sock_recvmsg(server->ssocket, smb_msg,
+					      MSG_WAITALL);
+		}
 
 		spin_lock(&server->srv_lock);
 		if (server->tcpStatus == CifsExiting) {
