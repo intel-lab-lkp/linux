@@ -110,6 +110,7 @@
  * @dev:            Pointer to the device structure.
  * @regmap:         Register map for accessing controller registers.
  * @clk:            Pointer to the controller's functional clock.
+ * @pclk:           Pointer to the controller's optional platform clock.
  * @dma_addr:       The physical address of the SPI data register for DMA.
  * @clk_rate:       The cached frequency of the functional clock.
  * @sclk_rate:      The target frequency for the SPI clock (SCLK).
@@ -133,6 +134,7 @@ struct atcspi_dev {
 	struct device		*dev;
 	struct regmap		*regmap;
 	struct clk		*clk;
+	struct clk		*pclk;
 	dma_addr_t		dma_addr;
 	unsigned int		clk_rate;
 	unsigned int		sclk_rate;
@@ -735,6 +737,11 @@ static int atcspi_enable_clk(struct atcspi_dev *spi)
 		return dev_err_probe(spi->dev, -EINVAL,
 				     "Failed to get SPI clock rate\n");
 
+	spi->pclk = devm_clk_get_optional_enabled(spi->dev, "pclk");
+	if (IS_ERR(spi->pclk))
+		return dev_err_probe(spi->dev, PTR_ERR(spi->pclk),
+				     "Failed to get SPI platform clock\n");
+
 	return 0;
 }
 
@@ -838,6 +845,7 @@ static int atcspi_suspend(struct device *dev)
 		return ret;
 
 	clk_disable_unprepare(spi->clk);
+	clk_disable_unprepare(spi->pclk);
 
 	return 0;
 }
@@ -848,9 +856,13 @@ static int atcspi_resume(struct device *dev)
 	struct atcspi_dev *spi = spi_controller_get_devdata(host);
 	int ret;
 
-	ret = clk_prepare_enable(spi->clk);
+	ret = clk_prepare_enable(spi->pclk);
 	if (ret)
 		return ret;
+
+	ret = clk_prepare_enable(spi->clk);
+	if (ret)
+		goto disable_pclk;
 
 	ret = atcspi_setup(spi);
 	if (ret)
@@ -864,6 +876,8 @@ static int atcspi_resume(struct device *dev)
 
 disable_clk:
 	clk_disable_unprepare(spi->clk);
+disable_pclk:
+	clk_disable_unprepare(spi->pclk);
 
 	return ret;
 }
