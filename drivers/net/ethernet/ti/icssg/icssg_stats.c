@@ -93,3 +93,19 @@ int emac_get_stat_by_name(struct prueth_emac *emac, char *stat_name)
 	netdev_err(emac->ndev, "Invalid stats %s\n", stat_name);
 	return -EINVAL;
 }
+
+u64 emac_get_pa_stat_u64_by_name(struct prueth_emac *emac, char *stat_name)
+{
+	int i;
+
+	if (!emac->prueth->pa_stats)
+		return 0;
+
+	for (i = 0; i < ARRAY_SIZE(icssg_all_pa_stats); i++) {
+		if (!strcmp(icssg_all_pa_stats[i].name, stat_name))
+			return emac->pa_stats[i];
+	}
+
+	netdev_err(emac->ndev, "Invalid PA stats %s\n", stat_name);
+	return 0;
+}
