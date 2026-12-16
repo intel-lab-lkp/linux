@@ -13,7 +13,7 @@ description:
   The Novatek NT36536 is a generic DSI Panel IC used to drive dsi
   panels. Support video mode panels from China Star Optoelectronics
   Technology (CSOT), such as PP8807HB1-1 which is a dual-link 10-bit
-  panel.
+  panel, and XN251 which is a dual-link 8-bit panel.
 
 allOf:
   - $ref: panel-common-dual.yaml#
@@ -23,6 +23,7 @@ properties:
     items:
       - enum:
           - csot,pp8807hb1-1
+          - csot,xn251
       - const: novatek,nt36536
 
   reg:
