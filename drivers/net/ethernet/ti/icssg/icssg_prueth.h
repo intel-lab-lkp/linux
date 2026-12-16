@@ -26,6 +26,7 @@
 #include <linux/of_net.h>
 #include <linux/of_platform.h>
 #include <linux/phy.h>
+#include <linux/phylink.h>
 #include <linux/remoteproc/pruss.h>
 #include <linux/pruss_driver.h>
 #include <linux/ptp_clock_kernel.h>
@@ -203,6 +204,8 @@ struct prueth_emac {
 	const char *phy_id;
 	struct device_node *phy_node;
 	phy_interface_t phy_if;
+	struct phylink *phylink;
+	struct phylink_config phylink_config;
 	enum prueth_port port_id;
 	struct icss_iep *iep;
 	unsigned int rx_ts_enabled : 1;

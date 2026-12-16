@@ -25,6 +25,7 @@
 #include <linux/of_net.h>
 #include <linux/platform_device.h>
 #include <linux/phy.h>
+#include <linux/phylink.h>
 #include <linux/property.h>
 #include <linux/remoteproc/pruss.h>
 #include <linux/regmap.h>
@@ -53,7 +54,6 @@
 /* CTRLMMR_ICSSG_RGMII_CTRL register bits */
 #define ICSSG_CTRL_RGMII_ID_MODE                BIT(24)
 
-static void emac_adjust_link(struct net_device *ndev);
 
 static int emac_get_tx_ts(struct prueth_emac *emac,
 			  struct emac_tx_ts_response *rsp)
@@ -272,6 +272,8 @@ static int prueth_emac_common_start(struct prueth *prueth)
 		icssg_init_emac_mode(prueth);
 
 	for (slice = 0; slice < PRUETH_NUM_MACS; slice++) {
+		unsigned long flags;
+
 		emac = prueth->emac[slice];
 		if (!emac)
 			continue;
@@ -279,17 +281,22 @@ static int prueth_emac_common_start(struct prueth *prueth)
 		if (ret)
 			goto disable_class;
 
-		/* Reset link state to force reconfiguration in
-		 * emac_adjust_link(). Without this, if the link was already up
-		 * before restart, emac_adjust_link() won't detect any state
-		 * change and will skip critical configuration like writing
-		 * speed to firmware.
+		/* icssg_config() resets PORT_LINK_SPEED_OFFSET and sets
+		 * emac->speed to SPEED_1000 by default. If the link was
+		 * already up before restart, re-apply the actual negotiated
+		 * speed and RGMII config so the rebooted firmware starts with
+		 * correct settings. mac_link_up() will have stored the
+		 * negotiated values in emac->speed / emac->duplex.
 		 */
-		emac->link = 0;
-
-		mutex_lock(&emac->ndev->phydev->lock);
-		emac_adjust_link(emac->ndev);
-		mutex_unlock(&emac->ndev->phydev->lock);
+		if (READ_ONCE(emac->link)) {
+			if (emac->duplex == DUPLEX_HALF)
+				icssg_config_half_duplex(emac);
+			icssg_update_rgmii_cfg(prueth->miig_rt, emac);
+			spin_lock_irqsave(&emac->lock, flags);
+			icssg_config_ipg(emac);
+			spin_unlock_irqrestore(&emac->lock, flags);
+			icssg_config_set_speed(emac);
+		}
 	}
 
 	ret = prueth_emac_start(prueth);
@@ -336,71 +343,105 @@ static int prueth_emac_common_stop(struct prueth *prueth)
 	return 0;
 }
 
-/* called back by PHY layer if there is change in link state of hw port*/
-static void emac_adjust_link(struct net_device *ndev)
+static void emac_mac_config(struct phylink_config *config, unsigned int mode,
+			    const struct phylink_link_state *state)
 {
-	struct prueth_emac *emac = netdev_priv(ndev);
-	struct phy_device *phydev = ndev->phydev;
+	/* nothing needed for RGMII/MII interface mode changes */
+}
+
+static void emac_mac_link_down(struct phylink_config *config, unsigned int mode,
+			       phy_interface_t interface)
+{
+	struct prueth_emac *emac = container_of(config, struct prueth_emac,
+						phylink_config);
+
+	WRITE_ONCE(emac->link, 0);
+	/* f/w should support 100 & 1000 */
+	emac->speed = SPEED_1000;
+	/* half duplex may not be supported by f/w */
+	emac->duplex = DUPLEX_FULL;
+
+	icssg_set_port_state(emac, ICSSG_EMAC_PORT_DISABLE);
+
+	netif_tx_stop_all_queues(emac->ndev);
+	prueth_cleanup_tx_ts(emac);
+}
+
+static void emac_mac_link_up(struct phylink_config *config,
+			     struct phy_device *phy, unsigned int mode,
+			     phy_interface_t interface, int speed, int duplex,
+			     bool tx_pause, bool rx_pause)
+{
+	struct prueth_emac *emac = container_of(config, struct prueth_emac,
+						phylink_config);
 	struct prueth *prueth = emac->prueth;
-	bool new_state = false;
 	unsigned long flags;
 
-	if (phydev->link) {
-		/* check the mode of operation - full/half duplex */
-		if (phydev->duplex != emac->duplex) {
-			new_state = true;
-			emac->duplex = phydev->duplex;
-		}
-		if (phydev->speed != emac->speed) {
-			new_state = true;
-			emac->speed = phydev->speed;
-		}
-		if (!emac->link) {
-			new_state = true;
-			emac->link = 1;
-		}
-	} else if (emac->link) {
-		new_state = true;
-		emac->link = 0;
+	emac->speed = speed;
+	emac->duplex = duplex;
+	WRITE_ONCE(emac->link, 1);
 
-		/* f/w should support 100 & 1000 */
-		emac->speed = SPEED_1000;
+	if (emac->duplex == DUPLEX_HALF)
+		icssg_config_half_duplex(emac);
+	/* Set the RGMII cfg for gig en and full duplex */
+	icssg_update_rgmii_cfg(prueth->miig_rt, emac);
+	/* update the Tx IPG based on 100M/1G speed */
+	spin_lock_irqsave(&emac->lock, flags);
+	icssg_config_ipg(emac);
+	spin_unlock_irqrestore(&emac->lock, flags);
+	icssg_config_set_speed(emac);
+	icssg_set_port_state(emac, ICSSG_EMAC_PORT_FORWARD);
 
-		/* half duplex may not be supported by f/w */
-		emac->duplex = DUPLEX_FULL;
+	netif_tx_wake_all_queues(emac->ndev);
+}
+
+static const struct phylink_mac_ops emac_phylink_mac_ops = {
+	.mac_config	= emac_mac_config,
+	.mac_link_down	= emac_mac_link_down,
+	.mac_link_up	= emac_mac_link_up,
+};
+
+static int emac_phylink_init(struct prueth_emac *emac)
+{
+	struct device_node *np = emac->ndev->dev.of_node;
+	struct prueth *prueth = emac->prueth;
+	struct phylink_config *config;
+	struct phylink *phylink;
+
+	config = &emac->phylink_config;
+	config->dev = &emac->ndev->dev;
+	config->type = PHYLINK_NETDEV;
+	config->mac_managed_pm = true;
+	config->mac_capabilities = MAC_SYM_PAUSE | MAC_ASYM_PAUSE |
+				   MAC_10FD | MAC_100FD | MAC_1000FD;
+	if (emac->half_duplex)
+		config->mac_capabilities |= MAC_10HD | MAC_100HD;
+
+	switch (emac->phy_if) {
+	case PHY_INTERFACE_MODE_MII:
+		__set_bit(PHY_INTERFACE_MODE_MII,
+			  config->supported_interfaces);
+		config->mac_capabilities &= ~(MAC_1000FD | MAC_1000HD);
+		break;
+	case PHY_INTERFACE_MODE_RGMII:
+	case PHY_INTERFACE_MODE_RGMII_ID:
+	case PHY_INTERFACE_MODE_RGMII_RXID:
+	case PHY_INTERFACE_MODE_RGMII_TXID:
+		phy_interface_set_rgmii(config->supported_interfaces);
+		break;
+	default:
+		dev_err(prueth->dev, "unsupported phy-mode %s\n",
+			phy_modes(emac->phy_if));
+		return -EOPNOTSUPP;
 	}
 
-	if (new_state) {
-		phy_print_status(phydev);
+	phylink = phylink_create(config, of_fwnode_handle(np),
+				 emac->phy_if, &emac_phylink_mac_ops);
+	if (IS_ERR(phylink))
+		return PTR_ERR(phylink);
 
-		/* update RGMII and MII configuration based on PHY negotiated
-		 * values
-		 */
-		if (emac->link) {
-			if (emac->duplex == DUPLEX_HALF)
-				icssg_config_half_duplex(emac);
-			/* Set the RGMII cfg for gig en and full duplex */
-			icssg_update_rgmii_cfg(prueth->miig_rt, emac);
-
-			/* update the Tx IPG based on 100M/1G speed */
-			spin_lock_irqsave(&emac->lock, flags);
-			icssg_config_ipg(emac);
-			spin_unlock_irqrestore(&emac->lock, flags);
-			icssg_config_set_speed(emac);
-			icssg_set_port_state(emac, ICSSG_EMAC_PORT_FORWARD);
-
-		} else {
-			icssg_set_port_state(emac, ICSSG_EMAC_PORT_DISABLE);
-		}
-	}
-
-	if (emac->link) {
-		/* reactivate the transmit queue */
-		netif_tx_wake_all_queues(ndev);
-	} else {
-		netif_tx_stop_all_queues(ndev);
-		prueth_cleanup_tx_ts(emac);
-	}
+	emac->phylink = phylink;
+	return 0;
 }
 
 static enum hrtimer_restart emac_rx_timer_callback(struct hrtimer *timer)
@@ -415,37 +456,6 @@ static enum hrtimer_restart emac_rx_timer_callback(struct hrtimer *timer)
 		enable_irq(emac->rx_chns.irq[rx_flow]);
 	}
 	return HRTIMER_NORESTART;
-}
-
-static int emac_phy_connect(struct prueth_emac *emac)
-{
-	struct prueth *prueth = emac->prueth;
-	struct net_device *ndev = emac->ndev;
-	/* connect PHY */
-	ndev->phydev = of_phy_connect(emac->ndev, emac->phy_node,
-				      &emac_adjust_link, 0,
-				      emac->phy_if);
-	if (!ndev->phydev) {
-		dev_err(prueth->dev, "couldn't connect to phy %s\n",
-			emac->phy_node->full_name);
-		return -ENODEV;
-	}
-
-	if (!emac->half_duplex) {
-		dev_dbg(prueth->dev, "half duplex mode is not supported\n");
-		phy_remove_link_mode(ndev->phydev, ETHTOOL_LINK_MODE_10baseT_Half_BIT);
-		phy_remove_link_mode(ndev->phydev, ETHTOOL_LINK_MODE_100baseT_Half_BIT);
-	}
-
-	/* remove unsupported modes */
-	phy_remove_link_mode(ndev->phydev, ETHTOOL_LINK_MODE_1000baseT_Half_BIT);
-	phy_remove_link_mode(ndev->phydev, ETHTOOL_LINK_MODE_Pause_BIT);
-	phy_remove_link_mode(ndev->phydev, ETHTOOL_LINK_MODE_Asym_Pause_BIT);
-
-	if (emac->phy_if == PHY_INTERFACE_MODE_MII)
-		phy_set_max_speed(ndev->phydev, SPEED_100);
-
-	return 0;
 }
 
 static u64 prueth_iep_gettime(void *clockops_data, struct ptp_system_timestamp *sts)
@@ -1095,8 +1105,13 @@ static int emac_ndo_open(struct net_device *ndev)
 	if (ret)
 		goto destroy_rxq;
 
-	/* start PHY */
-	phy_start(ndev->phydev);
+	ret = phylink_of_phy_connect(emac->phylink, emac->ndev->dev.of_node, 0);
+	if (ret) {
+		netdev_err(ndev, "failed to connect PHY: %d\n", ret);
+		goto destroy_txq;
+	}
+
+	phylink_start(emac->phylink);
 
 	prueth->emacs_initialized++;
 
@@ -1104,6 +1119,8 @@ static int emac_ndo_open(struct net_device *ndev)
 
 	return 0;
 
+destroy_txq:
+	prueth_destroy_txq(emac);
 destroy_rxq:
 	prueth_destroy_rxq(emac);
 free_tx_ts_irq:
@@ -1139,9 +1156,8 @@ static int emac_ndo_stop(struct net_device *ndev)
 	/* inform the upper layers. */
 	netif_tx_stop_all_queues(ndev);
 
-	/* block packets from wire */
-	if (ndev->phydev)
-		phy_stop(ndev->phydev);
+	phylink_stop(emac->phylink);
+	phylink_disconnect_phy(emac->phylink);
 
 	if (emac->prueth->is_hsr_offload_mode)
 		__dev_mc_unsync(ndev, icssg_prueth_hsr_del_mcast);
@@ -2414,13 +2430,12 @@ static int prueth_probe(struct platform_device *pdev)
 
 		prueth->registered_netdevs[PRUETH_MAC0] = prueth->emac[PRUETH_MAC0]->ndev;
 
-		ret = emac_phy_connect(prueth->emac[PRUETH_MAC0]);
+		ret = emac_phylink_init(prueth->emac[PRUETH_MAC0]);
 		if (ret) {
 			dev_err(dev,
-				"can't connect to MII0 PHY, error -%d", ret);
+				"can't init phylink for MII0, error %d", ret);
 			goto netdev_unregister;
 		}
-		phy_attached_info(prueth->emac[PRUETH_MAC0]->ndev->phydev);
 	}
 
 	if (eth1_node) {
@@ -2431,13 +2446,12 @@ static int prueth_probe(struct platform_device *pdev)
 		}
 
 		prueth->registered_netdevs[PRUETH_MAC1] = prueth->emac[PRUETH_MAC1]->ndev;
-		ret = emac_phy_connect(prueth->emac[PRUETH_MAC1]);
+		ret = emac_phylink_init(prueth->emac[PRUETH_MAC1]);
 		if (ret) {
 			dev_err(dev,
-				"can't connect to MII1 PHY, error %d", ret);
+				"can't init phylink for MII1, error %d", ret);
 			goto netdev_unregister;
 		}
-		phy_attached_info(prueth->emac[PRUETH_MAC1]->ndev->phydev);
 	}
 
 	if (prueth->is_switchmode_supported) {
@@ -2461,12 +2475,10 @@ netdev_unregister:
 	for (i = 0; i < PRUETH_NUM_MACS; i++) {
 		if (!prueth->registered_netdevs[i])
 			continue;
-		if (prueth->emac[i]->ndev->phydev) {
-			phy_disconnect(prueth->emac[i]->ndev->phydev);
-			prueth->emac[i]->ndev->phydev = NULL;
-		}
 		unregister_netdev(prueth->registered_netdevs[i]);
 		disable_work_sync(&prueth->emac[i]->rx_mode_work);
+		if (prueth->emac[i]->phylink)
+			phylink_destroy(prueth->emac[i]->phylink);
 	}
 
 netdev_exit:
@@ -2522,11 +2534,9 @@ static void prueth_remove(struct platform_device *pdev)
 	for (i = 0; i < PRUETH_NUM_MACS; i++) {
 		if (!prueth->registered_netdevs[i])
 			continue;
-		phy_stop(prueth->emac[i]->ndev->phydev);
-		phy_disconnect(prueth->emac[i]->ndev->phydev);
-		prueth->emac[i]->ndev->phydev = NULL;
 		unregister_netdev(prueth->registered_netdevs[i]);
 		disable_work_sync(&prueth->emac[i]->rx_mode_work);
+		phylink_destroy(prueth->emac[i]->phylink);
 	}
 
 	for (i = 0; i < PRUETH_NUM_MACS; i++) {

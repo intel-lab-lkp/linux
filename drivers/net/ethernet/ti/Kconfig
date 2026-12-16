@@ -185,7 +185,7 @@ config TLAN
 
 config TI_ICSSG_PRUETH
 	tristate "TI Gigabit PRU Ethernet driver"
-	select PHYLIB
+	select PHYLINK
 	select TI_ICSS_IEP
 	select TI_K3_CPPI_DESC_POOL
 	depends on PRU_REMOTEPROC
