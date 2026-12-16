@@ -2952,6 +2952,8 @@ nfsd4_get_dir_delegation(struct svc_rqst *rqstp,
 	__be32 status;
 
 	status = nfsd_file_acquire_dir(rqstp, &cstate->current_fh, &nf);
+	if (status == nfserr_acces || status == nfserr_perm)
+		goto out_unavail;
 	if (status != nfs_ok)
 		return status;
 
@@ -2970,24 +2972,10 @@ nfsd4_get_dir_delegation(struct svc_rqst *rqstp,
 
 	gdd->gddr_notification[0] = requested & SUPPORTED_NOTIFY_MASK;
 
-	/*
-	 * RFC 8881, section 18.39.3 says:
-	 *
-	 * "The server may refuse to grant the delegation. In that case, the
-	 *  server will return NFS4ERR_DIRDELEG_UNAVAIL."
-	 *
-	 * This is sub-optimal, since it means that the server would need to
-	 * abort compound processing just because the delegation wasn't
-	 * available. RFC8881bis should change this to allow the server to
-	 * return NFS4_OK with a non-fatal status of GDD4_UNAVAIL in this
-	 * situation.
-	 */
 	dd = nfsd_get_dir_deleg(cstate, gdd, nf);
 	nfsd_file_put(nf);
-	if (IS_ERR(dd)) {
-		gdd->gddrnf_status = GDD4_UNAVAIL;
-		return nfs_ok;
-	}
+	if (IS_ERR(dd))
+		goto out_unavail;
 
 	gdd->gddrnf_status = GDD4_OK;
 	memcpy(&gdd->gddr_stateid, &dd->dl_stid.sc_stateid, sizeof(gdd->gddr_stateid));
@@ -2996,6 +2984,23 @@ nfsd4_get_dir_delegation(struct svc_rqst *rqstp,
 	gdd->gddr_dir_attributes[0] = dd->dl_dir_attrs[0];
 	gdd->gddr_dir_attributes[1] = dd->dl_dir_attrs[1];
 	nfs4_put_stid(&dd->dl_stid);
+	return nfs_ok;
+
+out_unavail:
+	/*
+	 * RFC 8881, Section 18.39.3 suggests but does not require a 
+	 * NFS4ERR_DIRDELEG_UNAVAIL response when a server refuses to
+	 * grant a directory delegation.
+	 *
+	 * Here NFSD returns NFS4_OK with GDD4_UNAVAIL instead, both
+	 * when a delegation is not available and when the requesting
+	 * user does not have permission to open the directory. An
+	 * error status would end the COMPOUND. Linux NFS clients send
+	 * GET_DIR_DELEGATION followed by GETATTR, and stat(2)
+	 * fails on those clients if they do not retry the GETATTR
+	 * alone.
+	 */
+	gdd->gddrnf_status = GDD4_UNAVAIL;
 	return nfs_ok;
 }
 
