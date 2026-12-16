@@ -262,6 +262,21 @@ static struct snd_soc_card mt8173_rt5650_card = {
 	.num_dapm_routes = ARRAY_SIZE(mt8173_rt5650_routes),
 };
 
+static void mt8173_rt5650_put_node(void *data)
+{
+	struct snd_soc_dai_link *dai_link;
+	int i, j;
+
+	for_each_card_prelinks(&mt8173_rt5650_card, i, dai_link) {
+		if (dai_link->platforms->of_node == data)
+			dai_link->platforms->of_node = NULL;
+		for (j = 0; j < dai_link->num_codecs; j++)
+			if (dai_link->codecs[j].of_node == data)
+				dai_link->codecs[j].of_node = NULL;
+	}
+	of_node_put(data);
+}
+
 static int mt8173_rt5650_dev_probe(struct platform_device *pdev)
 {
 	struct snd_soc_card *card = &mt8173_rt5650_card;
@@ -277,6 +292,10 @@ static int mt8173_rt5650_dev_probe(struct platform_device *pdev)
 		dev_err(&pdev->dev, "Property 'platform' missing or invalid\n");
 		return -EINVAL;
 	}
+	ret = devm_add_action_or_reset(&pdev->dev, mt8173_rt5650_put_node,
+				       platform_node);
+	if (ret)
+		return ret;
 
 	for_each_card_prelinks(card, i, dai_link) {
 		if (dai_link->platforms->name)
@@ -290,8 +309,12 @@ static int mt8173_rt5650_dev_probe(struct platform_device *pdev)
 		dev_err(&pdev->dev,
 			"Property 'audio-codec' missing or invalid\n");
 		ret = -EINVAL;
-		goto put_platform_node;
+		goto err;
 	}
+	ret = devm_add_action_or_reset(&pdev->dev, mt8173_rt5650_put_node,
+				       mt8173_rt5650_dais[DAI_LINK_CODEC_I2S].codecs[0].of_node);
+	if (ret)
+		goto err;
 	mt8173_rt5650_dais[DAI_LINK_CODEC_I2S].codecs[1].of_node =
 		mt8173_rt5650_dais[DAI_LINK_CODEC_I2S].codecs[0].of_node;
 
@@ -303,7 +326,7 @@ static int mt8173_rt5650_dev_probe(struct platform_device *pdev)
 			dev_err(&pdev->dev,
 				"%s codec_capture_dai name fail %d\n",
 				__func__, ret);
-			goto put_platform_node;
+			goto err;
 		}
 		mt8173_rt5650_dais[DAI_LINK_CODEC_I2S].codecs[1].dai_name =
 			codec_capture_dai;
@@ -326,14 +349,17 @@ static int mt8173_rt5650_dev_probe(struct platform_device *pdev)
 		dev_err(&pdev->dev,
 			"Property 'audio-codec' missing or invalid\n");
 		ret = -EINVAL;
-		goto put_platform_node;
+		goto err;
 	}
+	ret = devm_add_action_or_reset(&pdev->dev, mt8173_rt5650_put_node,
+				       mt8173_rt5650_dais[DAI_LINK_HDMI_I2S].codecs->of_node);
+	if (ret)
+		goto err;
 	card->dev = &pdev->dev;
 
 	ret = devm_snd_soc_register_card(&pdev->dev, card);
 
-put_platform_node:
-	of_node_put(platform_node);
+err:
 	return ret;
 }
 
