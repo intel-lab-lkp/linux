@@ -8,7 +8,6 @@
  * Copyright (C) 2008 Silicon Graphics, Inc. All rights reserved.
  */
 
-#include <linux/export.h>
 #include <linux/rbtree.h>
 #include <linux/slab.h>
 #include <linux/irq.h>
@@ -197,7 +196,6 @@ int uv_setup_irq(char *irq_name, int cpu, int mmr_blade,
 	return irq_domain_alloc_irqs(domain, 1,
 				     uv_blade_to_memory_nid(mmr_blade), &info);
 }
-EXPORT_SYMBOL_GPL(uv_setup_irq);
 
 /*
  * Tear down a mapping of an irq and vector, and disable the specified MMR that
@@ -210,4 +208,3 @@ void uv_teardown_irq(unsigned int irq)
 {
 	irq_domain_free_irqs(irq, 1);
 }
-EXPORT_SYMBOL_GPL(uv_teardown_irq);
