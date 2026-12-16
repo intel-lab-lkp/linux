@@ -746,6 +746,29 @@ static int iris_release_internal_buffers(struct iris_inst *inst,
 	return 0;
 }
 
+int iris_release_queued_internal_buffers(struct iris_inst *inst)
+{
+	const u32 planes[] = { V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
+			       V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE };
+	const u32 *internal_buf_type;
+	u32 i, j, internal_buffer_count;
+	int ret;
+
+	for (i = 0; i < ARRAY_SIZE(planes); i++) {
+		iris_get_int_buf_tbl(inst, planes[i], &internal_buf_type,
+				     &internal_buffer_count);
+
+		for (j = 0; j < internal_buffer_count; j++) {
+			ret = iris_release_internal_buffers(inst, internal_buf_type[j]);
+			if (ret)
+				return ret;
+		}
+	}
+
+	return iris_release_internal_buffers(inst, inst->domain == DECODER ?
+					     BUF_PERSIST : BUF_ARP);
+}
+
 static int iris_release_input_internal_buffers(struct iris_inst *inst)
 {
 	const u32 *internal_buf_type;
