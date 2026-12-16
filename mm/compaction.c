@@ -2568,6 +2568,7 @@ compact_zone(struct compact_control *cc, struct capture_control *capc)
 	const bool sync = cc->mode != MIGRATE_ASYNC;
 	bool update_cached;
 	unsigned int nr_succeeded = 0, nr_migratepages;
+	struct compaction_context ctx = {};
 	int order;
 
 	/*
@@ -2593,6 +2594,8 @@ compact_zone(struct compact_control *cc, struct capture_control *capc)
 		if (ret != COMPACT_CONTINUE)
 			return ret;
 	}
+
+	compaction_context_enter(&ctx);
 
 	/*
 	 * Clear pageblock skip if there were failures recently and compaction
@@ -2793,6 +2796,8 @@ out:
 	trace_mm_compaction_end(cc, start_pfn, end_pfn, sync, ret);
 
 	VM_BUG_ON(!list_empty(&cc->migratepages));
+
+	compaction_context_exit(&ctx);
 
 	return ret;
 }

@@ -715,7 +715,12 @@ static inline void set_buddy_order(struct page *page, unsigned int order)
 #ifdef CONFIG_COMPACTION
 static inline struct capture_control *task_capc(struct zone *zone)
 {
-	struct capture_control *capc = current->capture_control;
+	struct compaction_context *ctx = current->compaction_context;
+	struct capture_control *capc;
+
+	if (!ctx)
+		return NULL;
+	capc = ctx->capture;
 
 	return unlikely(capc) &&
 		!(current->flags & PF_KTHREAD) &&
@@ -4176,6 +4181,7 @@ __alloc_pages_direct_compact(gfp_t gfp_mask, unsigned int order,
 		.page = NULL,
 	};
 	int compact_order = ac->reclaim_compact_order;
+	struct compaction_context ctx = { .capture = &capc };
 
 	if (!compact_order)
 		return NULL;
@@ -4190,8 +4196,7 @@ __alloc_pages_direct_compact(gfp_t gfp_mask, unsigned int order,
 	 * capture control, in case we are interrupted and the interrupt handler
 	 * frees a page.
 	 */
-	barrier();
-	WRITE_ONCE(current->capture_control, &capc);
+	compaction_context_enter(&ctx);
 
 	*compact_result = try_to_compact_pages(gfp_mask, compact_order,
 					       alloc_flags, ac, prio, &capc);
@@ -4201,7 +4206,7 @@ __alloc_pages_direct_compact(gfp_t gfp_mask, unsigned int order,
 	 * page pointer, otherwise an interrupt could free and capture a page
 	 * and we would leak it.
 	 */
-	WRITE_ONCE(current->capture_control, NULL);
+	compaction_context_exit(&ctx);
 	page = READ_ONCE(capc.page);
 
 	/*

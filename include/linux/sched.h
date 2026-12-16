@@ -62,8 +62,8 @@ struct blk_plug;
 struct bpf_local_storage;
 struct bpf_run_ctx;
 struct bpf_net_context;
-struct capture_control;
 struct cfs_rq;
+struct compaction_context;
 struct fs_struct;
 struct io_context;
 struct io_uring_task;
@@ -1328,7 +1328,7 @@ struct task_struct {
 	struct io_context		*io_context;
 
 #ifdef CONFIG_COMPACTION
-	struct capture_control		*capture_control;
+	struct compaction_context	*compaction_context;
 #endif
 	/* Ptrace state: */
 	unsigned long			ptrace_message;

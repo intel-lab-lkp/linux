@@ -897,6 +897,16 @@ struct compact_control {
 	bool alloc_contig;		/* alloc_contig_range allocation */
 };
 
+unsigned long
+isolate_freepages_range(struct compact_control *cc,
+			unsigned long start_pfn, unsigned long end_pfn);
+int
+isolate_migratepages_range(struct compact_control *cc,
+			   unsigned long low_pfn, unsigned long end_pfn);
+
+#endif /* CONFIG_COMPACTION || CONFIG_CMA */
+
+#ifdef CONFIG_COMPACTION
 /*
  * Used in direct compaction when a page should be taken from the freelists
  * immediately when one is created during the free path.
@@ -914,14 +924,31 @@ struct capture_control {
 	struct page *page;
 };
 
-unsigned long
-isolate_freepages_range(struct compact_control *cc,
-			unsigned long start_pfn, unsigned long end_pfn);
-int
-isolate_migratepages_range(struct compact_control *cc,
-			   unsigned long low_pfn, unsigned long end_pfn);
+struct compaction_context {
+	struct capture_control *capture;
+};
 
-#endif /* CONFIG_COMPACTION || CONFIG_CMA */
+static inline void compaction_context_enter(struct compaction_context *ctx)
+{
+	struct compaction_context *cur_ctx = current->compaction_context;
+
+	barrier();
+	if (!cur_ctx)
+		WRITE_ONCE(current->compaction_context, ctx);
+	else if (ctx->capture)
+		WRITE_ONCE(cur_ctx->capture, ctx->capture);
+}
+
+static inline void compaction_context_exit(struct compaction_context *ctx)
+{
+	struct compaction_context *cur_ctx = current->compaction_context;
+
+	if (cur_ctx == ctx)
+		WRITE_ONCE(current->compaction_context, NULL);
+	else if (ctx->capture)
+		WRITE_ONCE(cur_ctx->capture, NULL);
+}
+#endif
 
 struct cma;
 
