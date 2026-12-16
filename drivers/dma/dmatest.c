@@ -457,6 +457,9 @@ static unsigned int min_odd(unsigned int x, unsigned int y)
 {
 	unsigned int val = min(x, y);
 
+	if (!val)
+		return 0;
+
 	return val % 2 ? val : val - 1;
 }
 
@@ -640,15 +643,24 @@ static int dmatest_func(void *data)
 		dst->cnt = 2;
 		align = params->alignment < 0 ? dev->pq_align :
 						params->alignment;
+	} else {
+		goto err_thread_type;
+	}
 
+	if (!src->cnt) {
+		pr_err("invalid source buffer count\n");
+		ret = -EINVAL;
+		goto err_thread_type;
+	}
+
+	if (thread->type == DMA_PQ) {
 		pq_coefs = kmalloc(params->pq_sources + 1, GFP_KERNEL);
 		if (!pq_coefs)
 			goto err_thread_type;
 
 		for (i = 0; i < src->cnt; i++)
 			pq_coefs[i] = 1;
-	} else
-		goto err_thread_type;
+	}
 
 	/* Check if buffer count fits into map count variable (u8) */
 	if ((src->cnt + dst->cnt) >= 255) {
