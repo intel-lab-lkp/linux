@@ -108,7 +108,7 @@ static ssize_t rpc_sysfs_clnt_version_show(struct kobject *kobj,
 		return sprintf(buf, "<closed>\n");
 
 	ret = sprintf(buf, "%u", clnt->cl_vers);
-	refcount_dec(&clnt->cl_count);
+	rpc_release_client(clnt);
 	return ret;
 }
 
@@ -123,7 +123,7 @@ static ssize_t rpc_sysfs_clnt_program_show(struct kobject *kobj,
 		return sprintf(buf, "<closed>\n");
 
 	ret = sprintf(buf, "%s", clnt->cl_program->name);
-	refcount_dec(&clnt->cl_count);
+	rpc_release_client(clnt);
 	return ret;
 }
 
@@ -138,7 +138,7 @@ static ssize_t rpc_sysfs_clnt_max_connect_show(struct kobject *kobj,
 		return sprintf(buf, "<closed>\n");
 
 	ret = sprintf(buf, "%u\n", clnt->cl_max_connect);
-	refcount_dec(&clnt->cl_count);
+	rpc_release_client(clnt);
 	return ret;
 }
 
