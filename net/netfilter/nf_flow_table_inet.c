@@ -7,6 +7,8 @@
 #include <net/netfilter/nf_flow_table.h>
 #include <net/netfilter/nf_tables.h>
 #include <linux/if_vlan.h>
+#include <linux/etherdevice.h>
+#include <net/netfilter/nf_conntrack.h>
 
 static unsigned int
 nf_flow_offload_inet_hook(void *priv, struct sk_buff *skb,
@@ -65,9 +67,37 @@ static int nf_flow_rule_route_inet(struct net *net,
 	return err;
 }
 
+/* Direct transmit can take its source address from an upper device.
+ * Check both directions during the regular RCU-protected GC walk.
+ */
+static bool nf_flow_src_mac_changed(const struct flow_offload *flow)
+{
+	const struct flow_offload_tuple *tuple;
+	const struct net_device *dev;
+	int dir;
+
+	if (test_bit(NF_FLOW_TEARDOWN, &flow->flags))
+		return false;
+
+	for (dir = 0; dir < FLOW_OFFLOAD_DIR_MAX; dir++) {
+		tuple = &flow->tuplehash[dir].tuple;
+		if (tuple->xmit_type != FLOW_OFFLOAD_XMIT_DIRECT)
+			continue;
+
+		dev = dev_get_by_index_rcu(nf_ct_net(flow->ct),
+					   tuple->out.src_ifidx);
+		if (!dev ||
+		    !ether_addr_equal(tuple->out.h_source, dev->dev_addr))
+			return true;
+	}
+
+	return false;
+}
+
 static struct nf_flowtable_type flowtable_inet = {
 	.family		= NFPROTO_INET,
 	.init		= nf_flow_table_init,
+	.gc		= nf_flow_src_mac_changed,
 	.setup		= nf_flow_table_offload_setup,
 	.action		= nf_flow_rule_route_inet,
 	.free		= nf_flow_table_free,
@@ -78,6 +108,7 @@ static struct nf_flowtable_type flowtable_inet = {
 static struct nf_flowtable_type flowtable_ipv4 = {
 	.family		= NFPROTO_IPV4,
 	.init		= nf_flow_table_init,
+	.gc		= nf_flow_src_mac_changed,
 	.setup		= nf_flow_table_offload_setup,
 	.action		= nf_flow_rule_route_ipv4,
 	.free		= nf_flow_table_free,
@@ -88,6 +119,7 @@ static struct nf_flowtable_type flowtable_ipv4 = {
 static struct nf_flowtable_type flowtable_ipv6 = {
 	.family		= NFPROTO_IPV6,
 	.init		= nf_flow_table_init,
+	.gc		= nf_flow_src_mac_changed,
 	.setup		= nf_flow_table_offload_setup,
 	.action		= nf_flow_rule_route_ipv6,
 	.free		= nf_flow_table_free,
