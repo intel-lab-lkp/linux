@@ -478,6 +478,16 @@ static int rk3288_lvds_probe(struct platform_device *pdev,
 	return 0;
 }
 
+static void px30_lvds_phy_exit(void *data)
+{
+	phy_exit(data);
+}
+
+static void px30_lvds_phy_power_off(void *data)
+{
+	phy_power_off(data);
+}
+
 static int px30_lvds_probe(struct platform_device *pdev,
 			   struct rockchip_lvds *lvds)
 {
@@ -498,12 +508,21 @@ static int px30_lvds_probe(struct platform_device *pdev,
 	ret = phy_init(lvds->dphy);
 	if (ret)
 		return ret;
+	ret = devm_add_action_or_reset(&pdev->dev, px30_lvds_phy_exit,
+					lvds->dphy);
+	if (ret)
+		return ret;
 
 	ret = phy_set_mode(lvds->dphy, PHY_MODE_LVDS);
 	if (ret)
 		return ret;
 
-	return phy_power_on(lvds->dphy);
+	ret = phy_power_on(lvds->dphy);
+	if (ret)
+		return ret;
+
+	return devm_add_action_or_reset(&pdev->dev, px30_lvds_phy_power_off,
+						lvds->dphy);
 }
 
 static const struct rockchip_lvds_soc_data rk3288_lvds_data = {
