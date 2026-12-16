@@ -843,8 +843,9 @@ nfsd_svc(int n, int *nthreads, struct net *net, const struct cred *cred, const c
 
 	dprintk("nfsd: creating service\n");
 
-	strscpy(nn->nfsd_name, scope ? scope : utsname()->nodename,
-		sizeof(nn->nfsd_name));
+	if (scope || !nn->nfsd_serv || !nn->nfsd_serv->sv_nrthreads)
+		strscpy(nn->nfsd_name, scope ? scope : utsname()->nodename,
+			sizeof(nn->nfsd_name));
 
 	error = nfsd_create_serv(net, false);
 	if (error)
