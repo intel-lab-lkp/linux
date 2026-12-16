@@ -413,6 +413,7 @@ int rxrpc_recvmsg(struct socket *sock, struct msghdr *msg, size_t len,
 	struct list_head *l;
 	unsigned int call_debug_id = 0;
 	size_t copied = 0;
+	bool requeued = false;
 	long timeo;
 	int ret;
 
@@ -596,6 +597,7 @@ error_requeue_call:
 			list_add(&call->recvmsg_link, &rx->recvmsg_q);
 			rxrpc_see_call(call, rxrpc_call_see_recvmsg_requeue);
 			spin_unlock_irq(&rx->recvmsg_lock);
+			requeued = true;
 		} else if (list_is_first(&call->recvmsg_link, &rx->recvmsg_q)) {
 			spin_unlock_irq(&rx->recvmsg_lock);
 			rxrpc_put_call(call, rxrpc_call_see_recvmsg_requeue_first);
@@ -610,6 +612,8 @@ error_requeue_call:
 	}
 error_no_call:
 	release_sock(&rx->sk);
+	if (requeued && !sock_flag(&rx->sk, SOCK_DEAD))
+		rx->sk.sk_data_ready(&rx->sk);
 error_trace:
 	trace_rxrpc_recvmsg(call_debug_id, rxrpc_recvmsg_return, ret);
 	return ret;
