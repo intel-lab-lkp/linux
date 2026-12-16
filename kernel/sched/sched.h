@@ -1796,14 +1796,6 @@ do {						\
 	flags = _raw_spin_rq_lock_irqsave(rq);	\
 } while (0)
 
-extern void __update_idle_core(struct rq *rq);
-
-static inline void update_idle_core(struct rq *rq)
-{
-	if (sched_smt_active())
-		__update_idle_core(rq);
-}
-
 #ifdef CONFIG_FAIR_GROUP_SCHED
 static inline struct task_struct *task_of(struct sched_entity *se)
 {
@@ -2324,6 +2316,18 @@ extern struct static_key_false sched_cluster_active;
 static __always_inline bool sched_asym_cpucap_active(void)
 {
 	return static_branch_unlikely(&sched_asym_cpucapacity);
+}
+
+extern void __update_idle_core(struct rq *rq);
+
+/*
+ * Without SMT a CPU is a core, so on asym-capacity systems the idle-core
+ * hint reports an idle CPU; select_idle_capacity() relies on it.
+ */
+static inline void update_idle_core(struct rq *rq)
+{
+	if (sched_smt_active() || sched_asym_cpucap_active())
+		__update_idle_core(rq);
 }
 
 struct sched_group_capacity {

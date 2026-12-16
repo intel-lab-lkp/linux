@@ -9096,9 +9096,11 @@ select_idle_capacity(struct task_struct *p, struct sched_domain *sd, int target)
 	/*
 	 * On !SMT systems, has_idle_core is always false and preferred_core
 	 * is always true (CPU == core), so the SMT preference logic below
-	 * collapses to the plain capacity scan.
+	 * collapses to the plain capacity scan. There, update_idle_core()
+	 * sets the hint whenever a CPU goes idle, so it reports an idle CPU.
 	 */
 	bool has_idle_core = sched_smt_active() && test_idle_cores(target);
+	bool has_idle_cpu = !sched_smt_active() && test_idle_cores(target);
 	unsigned long task_util, util_min, util_max, best_cap = 0;
 	int fits, best_fits = ASYM_IDLE_THREAD_MISFIT;
 	int cpu, best_cpu = -1;
@@ -9112,7 +9114,13 @@ select_idle_capacity(struct task_struct *p, struct sched_domain *sd, int target)
 	util_min = uclamp_eff_value(p, UCLAMP_MIN);
 	util_max = uclamp_eff_value(p, UCLAMP_MAX);
 
-	if (sched_feat(SIS_UTIL) && sd->shared) {
+	/*
+	 * nr_idle_scan comes from average utilization, and on a large domain
+	 * it can be 0 while CPUs keep going idle. Without SMT, don't limit
+	 * the scan while the hint says a CPU went idle since the last scan
+	 * that found nothing.
+	 */
+	if (sched_feat(SIS_UTIL) && sd->shared && !has_idle_cpu) {
 		/*
 		 * Same nr_idle_scan hint as select_idle_cpu(), nr only limits
 		 * the scan when not preferring an idle core.
@@ -9202,6 +9210,10 @@ select_idle_capacity(struct task_struct *p, struct sched_domain *sd, int target)
 	 * idle-core preference did not win.
 	 */
 	if (has_idle_core && best_fits > ASYM_IDLE_COMPLETE_MISFIT)
+		set_idle_cores(target, false);
+
+	/* Nothing was idle: fall back to nr_idle_scan until a CPU goes idle. */
+	if (has_idle_cpu && best_cpu < 0)
 		set_idle_cores(target, false);
 
 	return best_cpu;
