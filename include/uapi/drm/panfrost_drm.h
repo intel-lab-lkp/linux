@@ -26,6 +26,7 @@ extern "C" {
 #define DRM_PANFROST_JM_CTX_DESTROY		0x0b
 #define DRM_PANFROST_SYNC_BO			0x0c
 #define DRM_PANFROST_QUERY_BO_INFO		0x0d
+#define DRM_PANFROST_SUBMIT2			0x0e
 
 #define DRM_IOCTL_PANFROST_SUBMIT		DRM_IOW(DRM_COMMAND_BASE + DRM_PANFROST_SUBMIT, struct drm_panfrost_submit)
 #define DRM_IOCTL_PANFROST_WAIT_BO		DRM_IOW(DRM_COMMAND_BASE + DRM_PANFROST_WAIT_BO, struct drm_panfrost_wait_bo)
@@ -39,6 +40,7 @@ extern "C" {
 #define DRM_IOCTL_PANFROST_JM_CTX_DESTROY	DRM_IOWR(DRM_COMMAND_BASE + DRM_PANFROST_JM_CTX_DESTROY, struct drm_panfrost_jm_ctx_destroy)
 #define DRM_IOCTL_PANFROST_SYNC_BO		DRM_IOWR(DRM_COMMAND_BASE + DRM_PANFROST_SYNC_BO, struct drm_panfrost_sync_bo)
 #define DRM_IOCTL_PANFROST_QUERY_BO_INFO	DRM_IOWR(DRM_COMMAND_BASE + DRM_PANFROST_QUERY_BO_INFO, struct drm_panfrost_query_bo_info)
+#define DRM_IOCTL_PANFROST_SUBMIT2		DRM_IOW(DRM_COMMAND_BASE + DRM_PANFROST_SUBMIT2, struct drm_panfrost_submit2)
 
 /*
  * Unstable ioctl(s): only exposed when the unsafe unstable_ioctls module
@@ -494,6 +496,102 @@ struct drm_panfrost_jm_ctx_destroy {
 	 * @pad: Padding field, must be zero.
 	 */
 	__u32 pad;
+};
+
+/**
+ * enum drm_panfrost_sync_op_flags - Synchronization operation flags.
+ */
+enum drm_panfrost_sync_op_flags {
+	/** @DRM_PANFROST_SYNC_OP_HANDLE_TYPE_MASK: Sync handle type mask. */
+	DRM_PANFROST_SYNC_OP_HANDLE_TYPE_MASK = 0xff,
+
+	/** @DRM_PANFROST_SYNC_OP_HANDLE_TYPE_SYNCOBJ: Binary syncobj handle. */
+	DRM_PANFROST_SYNC_OP_HANDLE_TYPE_SYNCOBJ = 0,
+
+	/**
+	 * @DRM_PANFROST_SYNC_OP_HANDLE_TYPE_TIMELINE_SYNCOBJ: Timeline syncobj
+	 * handle.
+	 */
+	DRM_PANFROST_SYNC_OP_HANDLE_TYPE_TIMELINE_SYNCOBJ = 1,
+
+	/** @DRM_PANFROST_SYNC_OP_WAIT: Wait operation. */
+	DRM_PANFROST_SYNC_OP_WAIT = 0 << 31,
+
+	/** @DRM_PANFROST_SYNC_OP_SIGNAL: Signal operation. */
+	DRM_PANFROST_SYNC_OP_SIGNAL = (int)(1u << 31),
+};
+
+/**
+ * struct drm_panfrost_sync_op - Synchronization operation.
+ *
+ * Modeled after struct drm_panthor_sync_op.
+ */
+struct drm_panfrost_sync_op {
+	/**
+	 * @flags: Combination of enum drm_panfrost_sync_op_flags values.
+	 * Unknown bits must be zero.
+	 */
+	__u32 flags;
+
+	/** @handle: Syncobj handle. */
+	__u32 handle;
+
+	/**
+	 * @timeline_value: Timeline point value.
+	 *
+	 * Must be zero when the handle type is
+	 * %DRM_PANFROST_SYNC_OP_HANDLE_TYPE_SYNCOBJ, and non-zero when the
+	 * handle type is %DRM_PANFROST_SYNC_OP_HANDLE_TYPE_TIMELINE_SYNCOBJ.
+	 */
+	__u64 timeline_value;
+};
+
+/**
+ * struct drm_panfrost_submit2 - ioctl argument for submitting a GPU job
+ * with binary and timeline syncobj operations.
+ */
+struct drm_panfrost_submit2 {
+	/** @jc: GPU virtual address of the job descriptor chain head. */
+	__u64 jc;
+
+	/**
+	 * @bo_handles: Optional user pointer to a __u32 array of GEM BO
+	 * handles referenced by the job.
+	 */
+	__u64 bo_handles;
+
+	/**
+	 * @sync_ops: Optional user pointer to an array of
+	 * struct drm_panfrost_sync_op entries describing wait and signal
+	 * operations for this job.
+	 */
+	__u64 sync_ops;
+
+	/** @bo_handle_count: Number of GEM BO handles in @bo_handles. */
+	__u32 bo_handle_count;
+
+	/** @sync_op_count: Number of sync operations in @sync_ops. */
+	__u32 sync_op_count;
+
+	/**
+	 * @sync_op_stride: Size in bytes of each entry in @sync_ops.
+	 *
+	 * Must be at least sizeof(struct drm_panfrost_sync_op) when
+	 * @sync_op_count is non-zero; ignored when @sync_op_count is zero.
+	 */
+	__u32 sync_op_stride;
+
+	/** @requirements: Combination of PANFROST_JD_REQ_* flags. */
+	__u32 requirements;
+
+	/**
+	 * @jm_ctx_handle: JM context handle, or zero to use the default
+	 * context.
+	 */
+	__u32 jm_ctx_handle;
+
+	/** @flags: Reserved for future extensions; must be zero. */
+	__u32 flags;
 };
 
 #if defined(__cplusplus)
