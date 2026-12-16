@@ -166,8 +166,11 @@ struct perf_session *__perf_session__new(struct perf_data *data,
 	session->active_decomp = &session->decomp_data;
 	INIT_LIST_HEAD(&session->auxtrace_index);
 	perf_env__init(&session->header.env);
-	if (machines__init(&session->machines, session))
-		goto out_delete;
+	if (machines__init(&session->machines, session)) {
+		perf_env__exit(&session->header.env);
+		free(session);
+		goto out;
+	}
 
 	ordered_events__init(&session->ordered_events,
 			     ordered_events__deliver_event, NULL);

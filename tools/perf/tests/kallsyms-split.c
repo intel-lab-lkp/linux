@@ -115,7 +115,7 @@ static int test__kallsyms_split(struct test_suite *test __maybe_unused,
 	pr_debug("create kernel maps from the fake root directory\n");
 	if (machine__init(&m, root_dir, HOST_KERNEL_ID)) {
 		pr_debug("FAIL: failed to init machine\n");
-		goto out;
+		goto out_no_machine;
 	}
 	if (machine__create_kernel_maps(&m) < 0) {
 		pr_debug("FAIL: failed to create kernel maps\n");
@@ -152,8 +152,9 @@ static int test__kallsyms_split(struct test_suite *test __maybe_unused,
 
 out:
 	map__put(map);
-	remove_proc_dir(0);
 	machine__exit(&m);
+out_no_machine:
+	remove_proc_dir(0);
 	return ret;
 }
 

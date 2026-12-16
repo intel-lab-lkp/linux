@@ -129,6 +129,8 @@ int machine__init(struct machine *machine, const char *root_dir, pid_t pid)
 out:
 	if (err) {
 		maps__zput(machine->kmaps);
+		dsos__exit(&machine->dsos);
+		threads__exit(&machine->threads);
 		zfree(&machine->root_dir);
 		zfree(&machine->mmap_name);
 	}
@@ -243,11 +245,14 @@ int machines__init(struct machines *machines, struct perf_session *session)
 {
 	int err = machine__init(&machines->host, "", HOST_KERNEL_ID);
 
+	if (err)
+		return err;
+
 	init_rwsem(&machines->lock);
 	machines->session = session;
 	machines->host.machines = machines;
 	machines->guests = RB_ROOT_CACHED;
-	return err;
+	return 0;
 }
 
 void machines__exit(struct machines *machines)

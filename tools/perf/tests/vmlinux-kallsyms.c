@@ -290,9 +290,9 @@ static int test__vmlinux_matches_kallsyms(struct test_suite *test __maybe_unused
 	 * both vmlinux + .ko files and from /proc/kallsyms split by modules.
 	 */
 	if (machine__init(&args.kallsyms, "", HOST_KERNEL_ID))
-		goto out;
+		return err;
 	if (machine__init(&vmlinux, "", HOST_KERNEL_ID))
-		goto out;
+		goto out_kallsyms;
 
 	maps = machine__kernel_maps(&vmlinux);
 
@@ -380,8 +380,9 @@ static int test__vmlinux_matches_kallsyms(struct test_suite *test __maybe_unused
 	maps__for_each_map(maps, test__vmlinux_matches_kallsyms_cb3, &args);
 
 out:
-	machine__exit(&args.kallsyms);
 	machine__exit(&vmlinux);
+out_kallsyms:
+	machine__exit(&args.kallsyms);
 	return err;
 }
 

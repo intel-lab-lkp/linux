@@ -607,11 +607,11 @@ static int test__hists_output(struct test_suite *test __maybe_unused, int subtes
 
 	err = parse_event(evlist, "cpu-clock");
 	if (err)
-		goto out;
+		goto out_evlist;
 	err = TEST_FAIL;
 
 	if (machines__init(&machines, /*session=*/NULL))
-		goto out;
+		goto out_evlist;
 
 	/* setup threads/dso/map/symbols also */
 	machine = setup_fake_machine(&machines);
@@ -631,8 +631,9 @@ static int test__hists_output(struct test_suite *test __maybe_unused, int subtes
 
 out:
 	/* tear down everything */
-	evlist__put(evlist);
 	machines__exit(&machines);
+out_evlist:
+	evlist__put(evlist);
 	put_fake_samples();
 
 	return err;
