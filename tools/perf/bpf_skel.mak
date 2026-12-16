@@ -94,6 +94,10 @@ ifeq ($(VMLINUX_H_FILE),)
 else
 	$(Q)cp "$(VMLINUX_H_FILE)" $@
 endif
+	$(Q)if ! grep -q -E 'struct bpf_iter_num \{|#include <linux/bpf\.h>' $@; then \
+		chmod u+w $@ && \
+		printf '\n#ifndef __PERF_BPF_ITER_NUM_H__\n#define __PERF_BPF_ITER_NUM_H__\nstruct bpf_iter_num {\n\tunsigned long long opaque;\n} __attribute__((aligned(8)));\n#endif\n' >> $@; \
+	fi
 
 # Consolidated Pattern rule for $(dir)/bpf_skel/
 $(SKEL_TMP_OUT)/%.bpf.o: $(srctree)/tools/perf/$(dir)/bpf_skel/%.bpf.c $(LIBBPF_HDRS) $(VMLINUX_H) $(OUTPUT)PERF-VERSION-FILE util/bpf_skel/perf_version.h

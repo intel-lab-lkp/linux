@@ -2923,12 +2923,20 @@ int cmd_stat(int argc, const char **argv)
 		}
 	}
 #ifdef HAVE_BPF_SKEL
-	if (target.use_bpf && nr_cgroups &&
-	    (evlist__nr_entries(evsel_list) / nr_cgroups) > BPERF_CGROUP__MAX_EVENTS) {
-		pr_warning("Disabling BPF counters due to more events (%d) than the max (%d)\n",
-			   evlist__nr_entries(evsel_list) / nr_cgroups,
-			   BPERF_CGROUP__MAX_EVENTS);
-		target.use_bpf = false;
+	if (target.use_bpf && nr_cgroups) {
+		int events_per_cgrp = evlist__nr_entries(evsel_list) / nr_cgroups;
+
+		if (events_per_cgrp > BPERF_CGROUP__MAX_EVENTS_LEGACY) {
+			int max_events = events_per_cgrp > BPERF_CGROUP__MAX_EVENTS ?
+					 BPERF_CGROUP__MAX_EVENTS :
+					 bperf_cgroup__max_events();
+
+			if (events_per_cgrp > max_events) {
+				pr_warning("Disabling BPF counters due to more events (%d) than the max (%d)\n",
+					   events_per_cgrp, max_events);
+				target.use_bpf = false;
+			}
+		}
 	}
 #endif // HAVE_BPF_SKEL
 	evlist__warn_user_requested_cpus(evsel_list, target.cpu_list);

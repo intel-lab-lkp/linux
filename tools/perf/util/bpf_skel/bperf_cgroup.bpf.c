@@ -116,6 +116,12 @@ const volatile int use_cgroup_v2 = 0;
 /* Bitmask of pinned events and pinned group siblings (set before load). */
 const volatile __u64 pinned_mask[BPERF_CGROUP__MASK_WORDS];
 
+#ifdef bpf_for
+const int has_bpf_iter_num SEC(".rodata") = 1;
+#else
+const int has_bpf_iter_num SEC(".rodata") = 0;
+#endif
+
 int enabled __aligned(64);
 int perf_subsys_id = -1;
 /*
@@ -604,7 +610,7 @@ __noinline int bperf_process_event_legacy(struct bperf_cpu_state *state,
 {
 	__u32 cgrp_cnt;
 
-	if (!state || idx >= BPERF_CGROUP__MAX_EVENTS)
+	if (!state || idx >= BPERF_CGROUP__MAX_EVENTS_LEGACY)
 		return 0;
 
 	cgrp_cnt = state->anc.cnt;
@@ -615,9 +621,51 @@ __noinline int bperf_process_event_legacy(struct bperf_cpu_state *state,
 	return 0;
 }
 
-static __always_inline int bperf_cgroup_count(bool allow_insert)
+static __always_inline void
+bperf_cgroup_loop_legacy(struct bperf_cpu_state *state, __u32 cgrp_cnt,
+			 __u32 base, __u32 skip_idx)
 {
-	register __u32 idx = 0;  /* to have it in a register to pass BPF verifier */
+	__u32 idx;
+
+	state->anc.cnt = cgrp_cnt;
+
+	for (idx = 0; idx < BPERF_CGROUP__MAX_EVENTS_LEGACY; idx++) {
+		barrier_var(idx);
+		if (idx == num_events)
+			break;
+		if (idx == skip_idx)
+			continue;
+
+		bperf_process_event_legacy(state, base, idx);
+	}
+}
+
+#ifdef bpf_for
+static __always_inline void
+bperf_cgroup_loop_iter(struct bperf_cpu_state *state, __u32 cgrp_cnt,
+		       __u32 base, __u32 skip_idx)
+{
+	struct bpf_iter_num it;
+	int *p;
+
+	bpf_iter_num_new(&it, 0, num_events);
+	while ((p = bpf_iter_num_next(&it)) != NULL) {
+		__u32 idx = *p;
+
+		barrier_var(idx);
+		if (idx >= BPERF_CGROUP__MAX_EVENTS)
+			break;
+		if (idx == skip_idx)
+			continue;
+
+		process_event(state, cgrp_cnt, base, idx);
+	}
+	bpf_iter_num_destroy(&it);
+}
+#endif
+
+static __always_inline int bperf_cgroup_count(bool allow_insert, bool use_iter)
+{
 	__u32 zero = 0;
 	__u32 cpu = bpf_get_smp_processor_id();
 	__u32 base = cpu * num_events;
@@ -637,7 +685,6 @@ static __always_inline int bperf_cgroup_count(bool allow_insert)
 		if (cgrp_cnt > BPERF_CGROUP__MAX_LEVELS)
 			cgrp_cnt = BPERF_CGROUP__MAX_LEVELS;
 	}
-	state->anc.cnt = cgrp_cnt;
 	state->delta_ena = 0;
 	state->ref_ok = 0;
 
@@ -679,15 +726,14 @@ static __always_inline int bperf_cgroup_count(bool allow_insert)
 	if (have_ref)
 		process_event_val(state, cgrp_cnt, ref_idx, &ref_val);
 
-	for ( ; idx < BPERF_CGROUP__MAX_EVENTS; idx++) {
-		barrier_var(idx);
-		if (idx == num_events)
-			break;
-		if (idx == ref_idx)
-			continue;
-
-		bperf_process_event_legacy(state, base, idx);
-	}
+#ifdef bpf_for
+	if (use_iter)
+		bperf_cgroup_loop_iter(state, cgrp_cnt, base, ref_idx);
+	else
+		bperf_cgroup_loop_legacy(state, cgrp_cnt, base, ref_idx);
+#else
+	bperf_cgroup_loop_legacy(state, cgrp_cnt, base, ref_idx);
+#endif
 
 	if (cgrp_cnt && (state->delta_ena || do_seq))
 		end_cgrp_runtime(state, cgrp_cnt, state->delta_ena, do_seq);
@@ -698,13 +744,37 @@ static __always_inline int bperf_cgroup_count(bool allow_insert)
 SEC("perf_event")
 int BPF_PROG(on_cgrp_switch)
 {
-	return bperf_cgroup_count(true);
+#ifdef bpf_for
+	return bperf_cgroup_count(true, true);
+#else
+	return 0;
+#endif
 }
 
 SEC("raw_tp/sched_switch")
 int BPF_PROG(trigger_read)
 {
-	return bperf_cgroup_count(false);
+#ifdef bpf_for
+	return bperf_cgroup_count(false, true);
+#else
+	return 0;
+#endif
+}
+
+/*
+ * Legacy kfunc-free entry points used on pre-6.4 kernels or when BPF JIT /
+ * kfunc calls are unavailable (e.g. bpf_jit_enable=0, 32-bit ARM/MIPS).
+ */
+SEC("perf_event")
+int BPF_PROG(on_cgrp_switch_legacy)
+{
+	return bperf_cgroup_count(true, false);
+}
+
+SEC("raw_tp/sched_switch")
+int BPF_PROG(trigger_read_legacy)
+{
+	return bperf_cgroup_count(false, false);
 }
 
 char LICENSE[] SEC("license") = "Dual BSD/GPL";
