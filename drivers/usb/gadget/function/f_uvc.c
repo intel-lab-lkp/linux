@@ -781,9 +781,8 @@ uvc_function_bind(struct usb_configuration *c, struct usb_function *f)
 	 */
 	scoped_guard(mutex, &opts->lock) {
 		list_for_each_entry(xu, &opts->extension_units, list)
-			if (xu->string_descriptor_index)
-				xu->desc.iExtension =
-					cdev->usb_strings[xu->string_descriptor_index].id;
+			xu->desc.iExtension = xu->string ?
+				cdev->usb_strings[xu->string->usb_string.id].id : 0;
 	}
 
 	/*
@@ -798,14 +797,17 @@ uvc_function_bind(struct usb_configuration *c, struct usb_function *f)
 		goto error;
 	}
 
-	uvc_iad.iFunction = opts->iad_index ? cdev->usb_strings[opts->iad_index].id :
-			    us[UVC_STRING_CONTROL_IDX].id;
-	uvc_streaming_intf_alt0.iInterface = opts->vs0_index ?
-					     cdev->usb_strings[opts->vs0_index].id :
-					     us[UVC_STRING_STREAMING_IDX].id;
-	uvc_streaming_intf_alt1.iInterface = opts->vs1_index ?
-					     cdev->usb_strings[opts->vs1_index].id :
-					     us[UVC_STRING_STREAMING_IDX].id;
+	scoped_guard(mutex, &opts->lock) {
+		uvc_iad.iFunction = opts->iad_string ?
+			cdev->usb_strings[opts->iad_string->usb_string.id].id :
+			us[UVC_STRING_CONTROL_IDX].id;
+		uvc_streaming_intf_alt0.iInterface = opts->vs0_string ?
+			cdev->usb_strings[opts->vs0_string->usb_string.id].id :
+			us[UVC_STRING_STREAMING_IDX].id;
+		uvc_streaming_intf_alt1.iInterface = opts->vs1_string ?
+			cdev->usb_strings[opts->vs1_string->usb_string.id].id :
+			us[UVC_STRING_STREAMING_IDX].id;
+	}
 
 	/* Allocate interface IDs. */
 	if ((ret = usb_interface_id(c, f)) < 0)
