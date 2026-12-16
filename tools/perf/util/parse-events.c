@@ -2027,12 +2027,47 @@ int parse_events_terms(struct parse_events_terms *terms, const char *str)
 	return ret;
 }
 
+/**
+ * evsel__has_user_cpus() - Check if an event has an explicit user CPU restriction.
+ * @evsel: Event to inspect.
+ *
+ * Return: %true if @evsel carries a non-empty CPU map that narrows or replaces
+ *         the PMU's default CPU map, %false otherwise.
+ */
+static bool evsel__has_user_cpus(const struct evsel *evsel)
+{
+	if (perf_cpu_map__is_empty(evsel->core.cpus))
+		return false;
+	if (!perf_cpu_map__is_empty(evsel->core.pmu_cpus))
+		return !perf_cpu_map__equal(evsel->core.cpus, evsel->core.pmu_cpus);
+	return true;
+}
+
+/**
+ * evsel__adopt_group_cpus() - Adopt @other's CPUs when unrestricted.
+ * @group_cpus: Pointer to the caller's refcounted group CPU map to replace.
+ * @other: Reference non-software or AUX event in the same group.
+ *
+ * Replaces *@group_cpus with @other->core.cpus only when @other does not carry
+ * an explicit user CPU restriction, keeping explicitly narrowed events from
+ * falsely adopting mismatched CPUs.
+ */
+static void evsel__adopt_group_cpus(struct perf_cpu_map **group_cpus,
+				    const struct evsel *other)
+{
+	if (!evsel__has_user_cpus(other)) {
+		perf_cpu_map__put(*group_cpus);
+		*group_cpus = perf_cpu_map__get(other->core.cpus);
+	}
+}
+
 static int evsel__compute_group_pmu_name(struct evsel *evsel,
 					  const struct list_head *head)
 {
 	struct evsel *leader = evsel__leader(evsel);
 	struct evsel *pos;
 	const char *group_pmu_name;
+	struct perf_cpu_map *group_cpus;
 	struct perf_pmu *pmu = evsel__find_pmu(evsel);
 
 	if (!pmu) {
@@ -2048,16 +2083,23 @@ static int evsel__compute_group_pmu_name(struct evsel *evsel,
 		return -EINVAL;
 	}
 	group_pmu_name = pmu->name;
+	group_cpus = perf_cpu_map__get(evsel->core.cpus);
 	/*
 	 * Software events may be in a group with other uncore PMU events. Use
-	 * the pmu_name of the first non-software event to avoid breaking the
-	 * software event out of the group.
+	 * the pmu_name of the first compatible non-software event to avoid
+	 * breaking the software event out of the group. Adopt its CPU map only
+	 * when neither event has an explicit user-specified CPU restriction,
+	 * and only adopt its PMU name when the resulting CPUs match so
+	 * split-off events keep their own PMU name.
 	 *
 	 * Aux event leaders, like intel_pt, expect a group with events from
-	 * other PMUs, so substitute the AUX event's PMU in this case.
+	 * other PMUs, so substitute the AUX event's PMU and (when unrestricted)
+	 * its CPUs only when the resulting CPUs match the AUX leader.
 	 */
 	if (perf_pmu__is_software(pmu) || evsel__is_aux_event(leader)) {
 		struct perf_pmu *leader_pmu = evsel__find_pmu(leader);
+		bool adopt_cpus = !evsel__has_user_cpus(evsel);
+		bool matched = false;
 
 		if (!leader_pmu) {
 			/* As with determining pmu above. */
@@ -2070,8 +2112,14 @@ static int evsel__compute_group_pmu_name(struct evsel *evsel,
 		 * together.
 		 */
 		if (leader_pmu && !perf_pmu__is_software(leader_pmu)) {
-			group_pmu_name = leader_pmu->name;
-		} else if (leader->core.nr_members > 1) {
+			if (adopt_cpus)
+				evsel__adopt_group_cpus(&group_cpus, leader);
+			if (perf_cpu_map__equal(group_cpus, leader->core.cpus)) {
+				group_pmu_name = leader_pmu->name;
+				matched = true;
+			}
+		}
+		if (!matched && perf_pmu__is_software(pmu) && leader->core.nr_members > 1) {
 			list_for_each_entry(pos, head, core.node) {
 				struct perf_pmu *pos_pmu;
 
@@ -2083,15 +2131,61 @@ static int evsel__compute_group_pmu_name(struct evsel *evsel,
 					pos_pmu = perf_pmus__scan_core(NULL);
 				}
 				if (pos_pmu && !perf_pmu__is_software(pos_pmu)) {
-					group_pmu_name = pos_pmu->name;
-					break;
+					if (adopt_cpus)
+						evsel__adopt_group_cpus(&group_cpus, pos);
+					if (perf_cpu_map__equal(group_cpus, pos->core.cpus)) {
+						group_pmu_name = pos_pmu->name;
+						break;
+					}
 				}
 			}
 		}
 	}
-	/* Record computed name. */
+	/* Record computed name and CPU map. */
+	zfree(&evsel->group_pmu_name);
 	evsel->group_pmu_name = strdup(group_pmu_name);
-	return evsel->group_pmu_name ? 0 : -ENOMEM;
+	if (!evsel->group_pmu_name) {
+		perf_cpu_map__put(group_cpus);
+		return -ENOMEM;
+	}
+	perf_cpu_map__put(evsel->group_cpus);
+	evsel->group_cpus = group_cpus;
+	return 0;
+}
+
+/**
+ * cpu_map__cmp() - Lexicographically compare two CPU maps for event sorting.
+ * @lhs: First CPU map (may be %NULL).
+ * @rhs: Second CPU map (may be %NULL).
+ *
+ * Return: Negative if @lhs < @rhs, %0 if equal, or positive if @lhs > @rhs.
+ */
+static int cpu_map__cmp(const struct perf_cpu_map *lhs,
+			const struct perf_cpu_map *rhs)
+{
+	unsigned int lhs_nr, rhs_nr, min_nr;
+
+	if (lhs == rhs)
+		return 0;
+	if (!lhs)
+		return -1;
+	if (!rhs)
+		return 1;
+
+	lhs_nr = perf_cpu_map__nr(lhs);
+	rhs_nr = perf_cpu_map__nr(rhs);
+	min_nr = min(lhs_nr, rhs_nr);
+	for (unsigned int i = 0; i < min_nr; i++) {
+		int diff = perf_cpu_map__cpu(lhs, i).cpu -
+			   perf_cpu_map__cpu(rhs, i).cpu;
+		if (diff)
+			return diff;
+	}
+	if (lhs_nr < rhs_nr)
+		return -1;
+	if (lhs_nr > rhs_nr)
+		return 1;
+	return 0;
 }
 
 __weak int arch_evlist__cmp(const struct evsel *lhs, const struct evsel *rhs)
@@ -2157,10 +2251,14 @@ static int evlist__cmp(void *_fg_idx, const struct list_head *l, const struct li
 	if (ret)
 		return ret;
 
+	ret = cpu_map__cmp(lhs->group_cpus, rhs->group_cpus);
+	if (ret)
+		return ret;
+
 	/*
 	 * Architecture specific sorting, by default sort events in the same
-	 * group with the same PMU by their insertion index. On Intel topdown
-	 * constraints must be adhered to - slots first, etc.
+	 * group with the same PMU and CPUs by their insertion index. On Intel
+	 * topdown constraints must be adhered to - slots first, etc.
 	 */
 	return arch_evlist__cmp(lhs, rhs);
 }
@@ -2248,11 +2346,12 @@ static int parse_events__sort_events_and_fix_groups(struct list_head *list)
 				force_grouped_leader = pos;
 		}
 		cur_leader_pmu_name = cur_leader->group_pmu_name;
-		if (strcmp(cur_leader_pmu_name, pos_pmu_name)) {
-			/* PMU changed so the group/leader must change. */
+		if (strcmp(cur_leader_pmu_name, pos_pmu_name) ||
+		    !perf_cpu_map__equal(cur_leader->group_cpus, pos->group_cpus)) {
+			/* PMU or CPUs changed so the group/leader must change. */
 			cur_leader = pos;
 			cur_leaders_grp = pos->core.leader;
-			if (pos_force_grouped && force_grouped_leader == NULL)
+			if (pos_force_grouped)
 				force_grouped_leader = pos;
 		} else if (cur_leaders_grp != pos->core.leader) {
 			bool split_even_if_last_leader_was_forced = true;
@@ -2274,6 +2373,9 @@ static int parse_events__sort_events_and_fix_groups(struct list_head *list)
 				 */
 				list_for_each_entry_continue(pos2, list, core.node) {
 					if (pos->core.leader == pos2->core.leader &&
+					    !strcmp(pos->group_pmu_name, pos2->group_pmu_name) &&
+					    perf_cpu_map__equal(pos->group_cpus,
+								pos2->group_cpus) &&
 					    arch_evsel__must_be_in_group(pos2)) {
 						split_even_if_last_leader_was_forced = false;
 						break;
@@ -2282,7 +2384,11 @@ static int parse_events__sort_events_and_fix_groups(struct list_head *list)
 			}
 			if (!last_event_was_forced_leader || split_even_if_last_leader_was_forced) {
 				if (pos_force_grouped) {
-					if (force_grouped_leader) {
+					if (force_grouped_leader &&
+					    !strcmp(force_grouped_leader->group_pmu_name,
+						    pos_pmu_name) &&
+					    perf_cpu_map__equal(force_grouped_leader->group_cpus,
+								pos->group_cpus)) {
 						cur_leader = force_grouped_leader;
 						cur_leaders_grp = force_grouped_leader->core.leader;
 					} else {

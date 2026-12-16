@@ -64,6 +64,8 @@ struct evsel {
 		char			*name;
 		char			*group_name;
 		const char		*group_pmu_name;
+		/* CPU map used when sorting and splitting event groups. */
+		struct perf_cpu_map	*group_cpus;
 #ifdef HAVE_LIBTRACEEVENT
 		char			*tp_sys;
 		char			*tp_name;

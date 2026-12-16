@@ -471,6 +471,7 @@ static void evsel__init(struct evsel *evsel,
 	evsel->per_pkg_mask  = NULL;
 	evsel->collect_stat  = false;
 	evsel->group_pmu_name = NULL;
+	evsel->group_cpus = NULL;
 	evsel->skippable     = false;
 	evsel->supported     = true;
 	evsel->alternate_hw_config = PERF_COUNT_HW_MAX;
@@ -572,6 +573,7 @@ struct evsel *evsel__clone(struct evsel *orig)
 		if (evsel->group_pmu_name == NULL)
 			goto out_err;
 	}
+	evsel->group_cpus = perf_cpu_map__get(orig->group_cpus);
 	if (orig->filter) {
 		evsel->filter = strdup(orig->filter);
 		if (evsel->filter == NULL)
@@ -2091,6 +2093,8 @@ static void evsel__exit(struct evsel *evsel)
 #endif
 	zfree(&evsel->filter);
 	zfree(&evsel->group_pmu_name);
+	perf_cpu_map__put(evsel->group_cpus);
+	evsel->group_cpus = NULL;
 	zfree(&evsel->unit);
 	zfree(&evsel->metric_id);
 	evsel__zero_per_pkg(evsel);
