@@ -572,6 +572,295 @@ static void test_next_chunk_len(struct kunit *test)
 	KUNIT_FAIL_AND_ABORT(test, "Ran out of chunks");
 }
 
+struct mock_tty {
+	struct tty_struct tty;
+	struct kunit *test;
+	ssize_t ret[16];
+	int nret;
+	int idx;
+	u8 out[256];
+	size_t outlen;
+};
+
+static ssize_t mock_tty_write(struct tty_struct *tty, const u8 *buf, size_t count)
+{
+	struct mock_tty *m = container_of(tty, struct mock_tty, tty);
+	ssize_t ret;
+
+	if (m->idx < m->nret)
+		ret = m->ret[m->idx++];
+	else
+		ret = count;
+
+	if (ret > (ssize_t)count)
+		ret = count;
+	if (ret < 0)
+		return ret;
+
+	if ((size_t)ret > sizeof(m->out) - m->outlen) {
+		KUNIT_FAIL(m->test, "mock tty output buffer overflow");
+		return -ENOSPC;
+	}
+	memcpy(m->out + m->outlen, buf, ret);
+	m->outlen += ret;
+	return ret;
+}
+
+static const struct tty_operations mock_tty_ops = {
+	.write = mock_tty_write,
+};
+
+static void mock_tty_ndev_release(void *data)
+{
+	struct net_device *ndev = data;
+
+	unregister_netdev(ndev);
+}
+
+static struct mctp_serial *mock_tty_dev(struct kunit *test,
+					struct mock_tty **mp)
+{
+	struct net_device *ndev;
+	struct mctp_serial *dev;
+	struct mock_tty *m;
+	int rc;
+
+	m = kunit_kzalloc(test, sizeof(*m), GFP_KERNEL);
+	if (!m)
+		return NULL;
+	m->test = test;
+	m->tty.ops = &mock_tty_ops;
+
+	ndev = alloc_netdev(sizeof(struct mctp_serial), "mctptest%d",
+			    NET_NAME_ENUM, mctp_serial_setup);
+	if (!ndev)
+		return NULL;
+
+	dev = netdev_priv(ndev);
+	dev->netdev = ndev;
+	dev->tty = &m->tty;
+	dev->txstate = STATE_IDLE;
+	spin_lock_init(&dev->lock);
+	INIT_WORK(&dev->tx_work, mctp_serial_tx_work);
+
+	rc = register_netdev(ndev);
+	if (rc) {
+		free_netdev(ndev);
+		return NULL;
+	}
+
+	rc = kunit_add_action_or_reset(test, mock_tty_ndev_release, ndev);
+	if (rc)
+		return NULL;
+
+	*mp = m;
+	return dev;
+}
+
+static void mock_set_frame(struct mctp_serial *dev, const u8 *payload,
+			   size_t len)
+{
+	dev->txstate = STATE_START;
+	dev->txpos = 0;
+	dev->txlen = len;
+	memcpy(dev->txbuf, payload, len);
+	set_bit(TTY_DO_WRITE_WAKEUP, &dev->tty->flags);
+	netif_stop_queue(dev->netdev);
+}
+
+static size_t mock_expected(const u8 *payload, size_t len, u8 *out)
+{
+	u8 raw[2 + MCTP_SERIAL_MTU];
+	size_t n = 0;
+	u16 fcs;
+
+	raw[0] = MCTP_SERIAL_VERSION;
+	raw[1] = len;
+	memcpy(raw + 2, payload, len);
+	fcs = crc_ccitt(FCS_INIT, raw, len + 2);
+
+	out[n++] = BYTE_FRAME;
+	out[n++] = raw[0];
+	out[n++] = raw[1];
+	for (size_t i = 0; i < len; i++) {
+		u8 c = payload[i];
+
+		if (needs_escape(c)) {
+			out[n++] = BYTE_ESC;
+			out[n++] = c & ~0x20;
+		} else {
+			out[n++] = c;
+		}
+	}
+	out[n++] = fcs >> 8;
+	out[n++] = fcs & 0xff;
+	out[n++] = BYTE_FRAME;
+	return n;
+}
+
+static void test_tx_partial_header(struct kunit *test)
+{
+	const u8 payload[] = { 0x11, 0x22 };
+	struct mctp_serial *dev;
+	struct mock_tty *m;
+	u8 expected[64];
+	size_t elen;
+
+	dev = mock_tty_dev(test, &m);
+	KUNIT_ASSERT_NOT_NULL(test, dev);
+	mock_set_frame(dev, payload, sizeof(payload));
+	m->ret[0] = 1;
+	m->ret[1] = 2;
+	m->ret[2] = 2;
+	m->ret[3] = 3;
+	m->nret = 4;
+
+	mctp_serial_tx_work(&dev->tx_work);
+	KUNIT_EXPECT_EQ(test, dev->txstate, STATE_HEADER);
+	KUNIT_EXPECT_EQ(test, dev->txpos, 1);
+	mctp_serial_tx_work(&dev->tx_work);
+	KUNIT_EXPECT_EQ(test, dev->txstate, STATE_DATA);
+	KUNIT_EXPECT_EQ(test, dev->txpos, 0);
+	mctp_serial_tx_work(&dev->tx_work);
+	KUNIT_EXPECT_EQ(test, dev->txstate, STATE_TRAILER);
+	KUNIT_EXPECT_EQ(test, dev->txpos, 0);
+	mctp_serial_tx_work(&dev->tx_work);
+	KUNIT_EXPECT_EQ(test, dev->txstate, STATE_IDLE);
+	KUNIT_EXPECT_FALSE(test, netif_queue_stopped(dev->netdev));
+
+	KUNIT_EXPECT_EQ(test, dev->netdev->stats.tx_packets, 1);
+	KUNIT_EXPECT_EQ(test, dev->netdev->stats.tx_bytes, sizeof(payload));
+	KUNIT_EXPECT_FALSE(test, test_bit(TTY_DO_WRITE_WAKEUP, &m->tty.flags));
+	elen = mock_expected(payload, sizeof(payload), expected);
+	KUNIT_EXPECT_EQ(test, m->outlen, elen);
+	KUNIT_EXPECT_MEMEQ(test, m->out, expected, elen);
+}
+
+static void test_tx_partial_escape(struct kunit *test)
+{
+	const u8 payload[] = { 0x7e, 0x33 };
+	struct mctp_serial *dev;
+	struct mock_tty *m;
+	u8 expected[64];
+	size_t elen;
+
+	dev = mock_tty_dev(test, &m);
+	KUNIT_ASSERT_NOT_NULL(test, dev);
+	mock_set_frame(dev, payload, sizeof(payload));
+	m->ret[0] = 1000;
+	m->ret[1] = 1;
+	m->ret[2] = 1;
+	m->ret[3] = 1000;
+	m->ret[4] = 1000;
+	m->nret = 5;
+
+	mctp_serial_tx_work(&dev->tx_work);
+	KUNIT_EXPECT_EQ(test, dev->txstate, STATE_DATA);
+	mctp_serial_tx_work(&dev->tx_work);
+	KUNIT_EXPECT_EQ(test, dev->txstate, STATE_ESCAPE);
+	KUNIT_EXPECT_EQ(test, dev->txpos, 0);
+	mctp_serial_tx_work(&dev->tx_work);
+	KUNIT_EXPECT_EQ(test, dev->txstate, STATE_DATA);
+	KUNIT_EXPECT_EQ(test, dev->txpos, 1);
+	mctp_serial_tx_work(&dev->tx_work);
+	KUNIT_EXPECT_EQ(test, dev->txstate, STATE_TRAILER);
+	mctp_serial_tx_work(&dev->tx_work);
+	KUNIT_EXPECT_EQ(test, dev->txstate, STATE_IDLE);
+	KUNIT_EXPECT_FALSE(test, netif_queue_stopped(dev->netdev));
+
+	KUNIT_EXPECT_EQ(test, dev->netdev->stats.tx_packets, 1);
+	elen = mock_expected(payload, sizeof(payload), expected);
+	KUNIT_EXPECT_EQ(test, m->outlen, elen);
+	KUNIT_EXPECT_MEMEQ(test, m->out, expected, elen);
+}
+
+static void test_tx_zero_write_escape(struct kunit *test)
+{
+	const u8 hdr[] = { MCTP_SERIAL_VERSION, 1 };
+	const u8 payload[] = { 0x7e };
+	struct mctp_serial *dev;
+	struct mock_tty *m;
+	u8 expected[64];
+	size_t elen;
+	u16 hfcs;
+
+	dev = mock_tty_dev(test, &m);
+	KUNIT_ASSERT_NOT_NULL(test, dev);
+	mock_set_frame(dev, payload, sizeof(payload));
+	m->ret[0] = 1000;
+	m->ret[1] = 0;
+	m->ret[2] = 2;
+	m->ret[3] = 1000;
+	m->nret = 4;
+
+	mctp_serial_tx_work(&dev->tx_work);
+	KUNIT_EXPECT_EQ(test, dev->txstate, STATE_DATA);
+	hfcs = crc_ccitt(FCS_INIT, hdr, sizeof(hdr));
+	KUNIT_EXPECT_EQ(test, dev->txfcs, hfcs);
+	mctp_serial_tx_work(&dev->tx_work);
+	KUNIT_EXPECT_EQ(test, dev->txstate, STATE_DATA);
+	KUNIT_EXPECT_EQ(test, dev->txpos, 0);
+	KUNIT_EXPECT_EQ(test, dev->txfcs, hfcs);
+	mctp_serial_tx_work(&dev->tx_work);
+	KUNIT_EXPECT_EQ(test, dev->txstate, STATE_TRAILER);
+	mctp_serial_tx_work(&dev->tx_work);
+	KUNIT_EXPECT_EQ(test, dev->txstate, STATE_IDLE);
+	KUNIT_EXPECT_FALSE(test, netif_queue_stopped(dev->netdev));
+
+	KUNIT_EXPECT_EQ(test, dev->netdev->stats.tx_packets, 1);
+	elen = mock_expected(payload, sizeof(payload), expected);
+	KUNIT_EXPECT_EQ(test, m->outlen, elen);
+	KUNIT_EXPECT_MEMEQ(test, m->out, expected, elen);
+}
+
+static void test_tx_write_error(struct kunit *test)
+{
+	const u8 payload2[] = { 0x66 };
+	const u8 payload[] = { 0x55 };
+	struct mctp_serial *dev;
+	struct mock_tty *m;
+	u8 expected[64];
+	size_t elen;
+	int i;
+
+	dev = mock_tty_dev(test, &m);
+	KUNIT_ASSERT_NOT_NULL(test, dev);
+	mock_set_frame(dev, payload, sizeof(payload));
+	m->ret[0] = -EIO;
+	m->nret = 1;
+
+	mctp_serial_tx_work(&dev->tx_work);
+	KUNIT_EXPECT_EQ(test, dev->txstate, STATE_IDLE);
+	KUNIT_EXPECT_EQ(test, dev->txlen, 0);
+	KUNIT_EXPECT_FALSE(test, netif_queue_stopped(dev->netdev));
+	KUNIT_EXPECT_EQ(test, dev->netdev->stats.tx_errors, 1);
+	KUNIT_EXPECT_EQ(test, dev->netdev->stats.tx_packets, 0);
+	KUNIT_EXPECT_FALSE(test, test_bit(TTY_DO_WRITE_WAKEUP, &m->tty.flags));
+	KUNIT_EXPECT_EQ(test, m->outlen, 0);
+
+	/* A wakeup while idle must be ignored. */
+	mctp_serial_tx_work(&dev->tx_work);
+	KUNIT_EXPECT_EQ(test, dev->txstate, STATE_IDLE);
+	KUNIT_EXPECT_EQ(test, dev->netdev->stats.tx_errors, 1);
+
+	/* The next frame transmits normally. */
+	memset(m->out, 0, sizeof(m->out));
+	m->outlen = 0;
+	m->idx = 0;
+	m->nret = 0;
+	mock_set_frame(dev, payload2, sizeof(payload2));
+	for (i = 0; i < 3; i++)
+		mctp_serial_tx_work(&dev->tx_work);
+
+	KUNIT_EXPECT_EQ(test, dev->txstate, STATE_IDLE);
+	KUNIT_EXPECT_FALSE(test, netif_queue_stopped(dev->netdev));
+	KUNIT_EXPECT_EQ(test, dev->netdev->stats.tx_errors, 1);
+	KUNIT_EXPECT_EQ(test, dev->netdev->stats.tx_packets, 1);
+	elen = mock_expected(payload2, sizeof(payload2), expected);
+	KUNIT_EXPECT_EQ(test, m->outlen, elen);
+	KUNIT_EXPECT_MEMEQ(test, m->out, expected, elen);
+}
+
 static struct test_chunk_tx chunk_tx_tests[] = {
 	{
 		.input_len = 5,
@@ -634,6 +923,10 @@ KUNIT_ARRAY_PARAM(chunk_tx, chunk_tx_tests, NULL);
 
 static struct kunit_case mctp_serial_test_cases[] = {
 	KUNIT_CASE_PARAM(test_next_chunk_len, chunk_tx_gen_params),
+	KUNIT_CASE(test_tx_partial_header),
+	KUNIT_CASE(test_tx_partial_escape),
+	KUNIT_CASE(test_tx_zero_write_escape),
+	KUNIT_CASE(test_tx_write_error),
 	{}
 };
 
