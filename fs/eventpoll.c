@@ -338,6 +338,11 @@ struct eventpoll {
 	u64 gen;
 	struct hlist_head refs;
 	u8 loop_check_depth;
+#ifdef CONFIG_NET_RX_BUSY_POLL
+	bool prefer_busy_poll;
+	/* busy poll packet budget */
+	u16 busy_poll_budget;
+#endif
 
 	/* usage count, orchestrates "struct eventpoll" disposal */
 	refcount_t refcount;
@@ -350,9 +355,6 @@ struct eventpoll {
 	unsigned int napi_id;
 	/* busy poll timeout */
 	u32 busy_poll_usecs;
-	/* busy poll packet budget */
-	u16 busy_poll_budget;
-	bool prefer_busy_poll;
 #endif
 
 #ifdef CONFIG_DEBUG_LOCK_ALLOC
