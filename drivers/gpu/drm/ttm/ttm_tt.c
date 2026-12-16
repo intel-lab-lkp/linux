@@ -46,6 +46,7 @@
 #include <drm/ttm/ttm_bo.h>
 #include <drm/ttm/ttm_tt.h>
 
+#include "ttm_bo_internal.h"
 #include "ttm_module.h"
 #include "ttm_pool_internal.h"
 
@@ -165,6 +166,7 @@ static void ttm_tt_init_fields(struct ttm_tt *ttm,
 	ttm->restore = NULL;
 	ttm->backup = NULL;
 	ttm->nr_suboptimal_pages = 0;
+	ttm->nr_unowned_pages = 0;
 }
 
 int ttm_tt_init(struct ttm_tt *ttm, struct ttm_buffer_object *bo,
@@ -369,6 +371,18 @@ out_err:
 }
 EXPORT_SYMBOL_FOR_TESTS_ONLY(ttm_tt_swapout);
 
+/* Charge @nr pages of @ttm to (or with @nr < 0 uncharge from) the global count. */
+static void ttm_tt_charge(struct ttm_device *bdev, const struct ttm_tt *ttm,
+			  long nr)
+{
+	if (ttm->page_flags & TTM_TT_FLAG_EXTERNAL)
+		return;
+
+	atomic_long_add(nr, &ttm_pages_allocated);
+	if (ttm_pool_uses_dma32(&bdev->pool))
+		atomic_long_add(nr, &ttm_dma32_pages_allocated);
+}
+
 int ttm_tt_populate(struct ttm_device *bdev,
 		    struct ttm_tt *ttm, struct ttm_operation_ctx *ctx)
 {
@@ -441,15 +455,116 @@ void ttm_tt_unpopulate(struct ttm_device *bdev, struct ttm_tt *ttm)
 	else
 		ttm_pool_free(&bdev->pool, ttm);
 
-	if (!(ttm->page_flags & TTM_TT_FLAG_EXTERNAL)) {
-		atomic_long_sub(ttm->num_pages, &ttm_pages_allocated);
-		if (ttm_pool_uses_dma32(&bdev->pool))
-			atomic_long_sub(ttm->num_pages,
-					&ttm_dma32_pages_allocated);
-	}
+	/* A defragmented tt was only charged for the pages it still owns. */
+	ttm_tt_charge(bdev, ttm, -(long)ttm_tt_owned_pages(ttm));
 
 	ttm->page_flags &= ~TTM_TT_FLAG_PRIV_POPULATED;
 	ttm->nr_suboptimal_pages = 0;
+	ttm->nr_unowned_pages = 0;
+}
+
+/**
+ * ttm_tt_defrag() - Populate a tt as a defragmented copy of another tt
+ * @bdev: The ttm device.
+ * @ttm: The new, unpopulated tt.
+ * @src: The populated tt being defragmented.
+ * @pp: Beneficial-order chunks preallocated with ttm_pool_prealloc_fill().
+ *
+ * The defragmentation counterpart of ttm_tt_populate(): every beneficial-order
+ * region of @src backed by sub-optimal chunks gets a chunk from @pp, all other
+ * chunks are borrowed from @src. Nothing is allocated and nothing is swapped
+ * out, and the driver's &ttm_device_funcs.ttm_tt_populate hook is not called.
+ *
+ * @ttm is only charged for the chunks taken from @pp, the borrowed ones stay
+ * owned by, and charged to, @src. Follow up with ttm_tt_defrag_commit() to hand
+ * them over to @ttm, or with ttm_tt_defrag_abort() to tear @ttm down again.
+ *
+ * Return: 0 on success, -ENOMEM if no region could be upgraded or the chunks
+ * would exceed the global page limit, or another negative error code on
+ * failure. On failure @ttm is left unpopulated.
+ */
+int ttm_tt_defrag(struct ttm_device *bdev, struct ttm_tt *ttm,
+		  struct ttm_tt *src, struct ttm_pool_prealloc *pp)
+{
+	struct ttm_pool *pool = pp->pool;
+	unsigned int used = pp->used;
+	unsigned int order;
+	int ret;
+
+	if (WARN_ON_ONCE(!pool))
+		return -EINVAL;
+
+	order = ttm_pool_prealloc_order(pool);
+	if (WARN_ON_ONCE(!order || ttm_pool_uses_dma_alloc(pool) ||
+			 pp->order != order || pp->caching != ttm->caching ||
+			 src->caching != ttm->caching ||
+			 src->num_pages != ttm->num_pages ||
+			 !src->dma_address != !ttm->dma_address ||
+			 !ttm_tt_is_populated(src) || ttm_tt_is_swapped(src) ||
+			 src->nr_unowned_pages || ttm_tt_is_populated(ttm)))
+		return -EINVAL;
+
+	ret = ttm_pool_defrag_alloc(pool, ttm, src, pp);
+	if (ret)
+		return ret;
+
+	ttm->nr_unowned_pages = ttm->num_pages -
+		((pgoff_t)(pp->used - used) << pp->order);
+	ttm->page_flags |= TTM_TT_FLAG_PRIV_POPULATED;
+	ttm_tt_charge(bdev, ttm, ttm_tt_owned_pages(ttm));
+
+	/*
+	 * Defragmentation is opportunistic: rather than swapping out other
+	 * buffer objects to make room for the new chunks, give up.
+	 */
+	if (!(ttm->page_flags & TTM_TT_FLAG_EXTERNAL) &&
+	    (atomic_long_read(&ttm_pages_allocated) > ttm_pages_limit ||
+	     atomic_long_read(&ttm_dma32_pages_allocated) >
+	     ttm_dma32_pages_limit)) {
+		ttm_tt_defrag_abort(bdev, ttm, src, pp);
+		return -ENOMEM;
+	}
+
+	return 0;
+}
+
+/**
+ * ttm_tt_defrag_commit() - Hand the borrowed chunks over to a defragmented tt
+ * @ttm: The tt populated with ttm_tt_defrag().
+ * @src: The tt it was defragmented from.
+ *
+ * @src gives up the chunks it shares with @ttm and is left owning only the
+ * chunks that were replaced, to be released once nothing uses them anymore.
+ * The charge for the shared chunks moves with them.
+ */
+void ttm_tt_defrag_commit(struct ttm_tt *ttm, struct ttm_tt *src)
+{
+	ttm_pool_defrag_disown(src, ttm);
+	src->nr_unowned_pages = ttm->nr_unowned_pages;
+	ttm->nr_unowned_pages = 0;
+}
+
+/**
+ * ttm_tt_defrag_abort() - Tear down a tt populated with ttm_tt_defrag()
+ * @bdev: The ttm device.
+ * @ttm: The tt populated with ttm_tt_defrag().
+ * @src: The tt it was defragmented from.
+ * @pp: The preallocated chunks passed to ttm_tt_defrag().
+ *
+ * Free the chunks @ttm got from @pp and leave the borrowed ones to @src, which
+ * is unaffected. As for ttm_tt_defrag(), the driver's
+ * &ttm_device_funcs.ttm_tt_unpopulate hook is not called.
+ */
+void ttm_tt_defrag_abort(struct ttm_device *bdev, struct ttm_tt *ttm,
+			 struct ttm_tt *src, struct ttm_pool_prealloc *pp)
+{
+	ttm_tt_charge(bdev, ttm, -(long)ttm_tt_owned_pages(ttm));
+	ttm_pool_defrag_disown(ttm, src);
+	ttm_pool_free(pp->pool, ttm);
+
+	ttm->page_flags &= ~TTM_TT_FLAG_PRIV_POPULATED;
+	ttm->nr_suboptimal_pages = 0;
+	ttm->nr_unowned_pages = 0;
 }
 EXPORT_SYMBOL_FOR_TESTS_ONLY(ttm_tt_unpopulate);
 

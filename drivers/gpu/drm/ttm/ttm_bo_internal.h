@@ -57,4 +57,11 @@ ttm_bo_get_unless_zero(struct ttm_buffer_object *bo)
 
 void ttm_bo_put(struct ttm_buffer_object *bo);
 
+/* ttm_tt.c */
+int ttm_tt_defrag(struct ttm_device *bdev, struct ttm_tt *ttm,
+		  struct ttm_tt *src, struct ttm_pool_prealloc *pp);
+void ttm_tt_defrag_commit(struct ttm_tt *ttm, struct ttm_tt *src);
+void ttm_tt_defrag_abort(struct ttm_device *bdev, struct ttm_tt *ttm,
+			 struct ttm_tt *src, struct ttm_pool_prealloc *pp);
+
 #endif

@@ -133,6 +133,14 @@ struct ttm_tt {
 	 * ttm_tt_suboptimal_pages() to access.
 	 */
 	pgoff_t nr_suboptimal_pages;
+	/**
+	 * @nr_unowned_pages: Number of page slots whose pages this tt does not
+	 * own, and is not charged for: borrowed from the tt being defragmented
+	 * while ttm_bo_defrag() runs, or handed over to its replacement once it
+	 * succeeded. Always 0 outside of defragmentation. Use
+	 * ttm_tt_owned_pages() to access.
+	 */
+	pgoff_t nr_unowned_pages;
 };
 
 /**
@@ -213,6 +221,23 @@ static inline bool ttm_tt_is_beneficial_order_failed(const struct ttm_tt *tt)
 static inline pgoff_t ttm_tt_suboptimal_pages(const struct ttm_tt *tt)
 {
 	return tt->nr_suboptimal_pages;
+}
+
+/**
+ * ttm_tt_owned_pages() - Number of pages a tt owns
+ * @tt: The struct ttm_tt.
+ *
+ * This is &ttm_tt.num_pages, except for the two tts involved in a
+ * ttm_bo_defrag(): the new tt only owns the chunks it did not borrow from the
+ * old one until the defragmentation succeeds, after which the old tt only owns
+ * the chunks that were replaced. Drivers that account the pages of their tts
+ * themselves must use this rather than &ttm_tt.num_pages for both.
+ *
+ * Return: The number of pages owned by @tt.
+ */
+static inline pgoff_t ttm_tt_owned_pages(const struct ttm_tt *tt)
+{
+	return tt->num_pages - tt->nr_unowned_pages;
 }
 
 /**

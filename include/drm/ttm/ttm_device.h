@@ -208,6 +208,46 @@ struct ttm_device_funcs {
 	 * adding fences that may force a delayed delete
 	 */
 	void (*release_notify)(struct ttm_buffer_object *bo);
+
+	/**
+	 * @defrag: Switch a buffer object over to a defragmented tt.
+	 *
+	 * @bo: The buffer object. @bo->ttm already points at the new tt,
+	 * populated by TTM.
+	 * @old_tt: The tt @bo was backed by. Chunks shared between @old_tt and
+	 * @bo->ttm (the same struct page at the same index) already hold the
+	 * right content and need no copy.
+	 * @ctx: The operation context.
+	 *
+	 * Called by ttm_bo_defrag() with @bo's dma-resv lock held. The driver
+	 * must copy the content of every chunk of @old_tt that is not shared
+	 * into @bo->ttm, ordered after all existing accesses to @bo, add a
+	 * DMA_RESV_USAGE_KERNEL fence covering the copy to @bo's dma-resv, and
+	 * point all device mappings of @bo at @bo->ttm. @old_tt is kept
+	 * populated until @bo's kernel fences signal.
+	 *
+	 * TTM populates @bo->ttm itself, &ttm_device_funcs.ttm_tt_populate is
+	 * not called for it. Whatever that hook does for a tt besides
+	 * allocating its pages, such as mapping or accounting them, is up to
+	 * this callback. At this point @bo->ttm only owns the chunks that
+	 * replace sub-optimal ones, see ttm_tt_owned_pages(); the chunks it
+	 * shares with @old_tt become its own once the callback succeeds.
+	 *
+	 * On error the driver must leave no device mapping referencing, and
+	 * nothing in flight writing to, @bo->ttm, and must have undone
+	 * everything it set up for it. TTM then frees @bo->ttm without calling
+	 * &ttm_device_funcs.ttm_tt_unpopulate and restores @old_tt.
+	 *
+	 * On success @old_tt is unpopulated as usual once the copy is done, but
+	 * by then only owns the chunks that were replaced: its
+	 * &ttm_device_funcs.ttm_tt_unpopulate hook must tolerate NULL entries
+	 * in &ttm_tt.pages and account ttm_tt_owned_pages() rather than
+	 * &ttm_tt.num_pages.
+	 *
+	 * Optional. Without it ttm_bo_defrag() returns -EOPNOTSUPP.
+	 */
+	int (*defrag)(struct ttm_buffer_object *bo, struct ttm_tt *old_tt,
+		      struct ttm_operation_ctx *ctx);
 };
 
 /**
