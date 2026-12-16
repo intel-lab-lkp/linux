@@ -155,6 +155,9 @@ fedora_pkg_for() {
 	libcapstone)
 		echo "capstone-devel"
 		;;
+	libnvme)
+		echo "libnvme-devel"
+		;;
 	python-module)
 		echo "python3-devel"
 		;;
@@ -313,6 +316,9 @@ debian_pkg_for() {
 		;;
 	libcapstone)
 		echo "libcapstone-dev"
+		;;
+	libnvme)
+		echo "libnvme-dev"
 		;;
 	python-module)
 		echo "python3-dev"

@@ -84,6 +84,8 @@ include ../scripts/utilities.mak
 # Define NO_CAPSTONE if you do not want libcapstone support
 # for disasm engine.
 #
+# Define NO_LIBNVME if you do not want libnvme support for the NVMe PMU.
+#
 # Define NO_LZMA if you do not want to support compressed (xz) kernel modules
 #
 # Define NO_LIBBPF if you do not want BPF support
