@@ -2322,7 +2322,37 @@ static const struct of_device_id mt8192_afe_pcm_dt_match[] = {
 };
 MODULE_DEVICE_TABLE(of, mt8192_afe_pcm_dt_match);
 
+static int mt8192_afe_resume(struct device *dev)
+{
+	struct mtk_base_afe *afe = dev_get_drvdata(dev);
+	int i, ret;
+
+	ret = pm_runtime_force_resume(dev);
+	if (ret || pm_runtime_status_suspended(dev))
+		return ret;
+
+	/*
+	 * The cache restored the memory interfaces, except their volatile
+	 * end address registers. A suspended stream is only prepared again,
+	 * so write the buffer addresses of the open streams back here.
+	 */
+	for (i = 0; i < afe->memif_size; i++) {
+		struct mtk_base_afe_memif *memif = &afe->memif[i];
+
+		if (!memif->substream || !memif->dma_bytes)
+			continue;
+
+		ret = mtk_memif_set_addr(afe, i, memif->dma_area,
+					 memif->dma_addr, memif->dma_bytes);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
+}
+
 static const struct dev_pm_ops mt8192_afe_pm_ops = {
+	LATE_SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend, mt8192_afe_resume)
 	RUNTIME_PM_OPS(mt8192_afe_runtime_suspend,
 		       mt8192_afe_runtime_resume, NULL)
 };
