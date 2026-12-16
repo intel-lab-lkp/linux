@@ -122,6 +122,7 @@ enum nvmet_tcp_recv_state {
 enum {
 	NVMET_TCP_F_INIT_FAILED = (1 << 0),
 	NVMET_TCP_F_R2T_SENT	= (1 << 1),
+	NVMET_TCP_F_DDGST_FAILED = (1 << 2),
 };
 
 struct nvmet_tcp_cmd {
@@ -1393,20 +1394,18 @@ static int nvmet_tcp_try_recv_ddgst(struct nvmet_tcp_queue *queue)
 			queue->idx, cmd->req.cmd->common.command_id,
 			queue->pdu.cmd.hdr.type, le32_to_cpu(cmd->recv_ddgst),
 			le32_to_cpu(cmd->exp_ddgst));
-		if (!(cmd->flags & NVMET_TCP_F_INIT_FAILED)) {
-			cmd->req.cqe->status = NVME_SC_CMD_SEQ_ERROR;
-			nvmet_req_uninit(&cmd->req);
-		}
-		nvmet_tcp_free_cmd_buffers(cmd);
-		ret = -EPROTO;
-		goto out;
+		cmd->flags |= NVMET_TCP_F_DDGST_FAILED;
 	}
 
-	if (cmd->rbytes_done == cmd->req.transfer_len)
-		nvmet_tcp_execute_request(cmd);
+	if (cmd->rbytes_done == cmd->req.transfer_len) {
+		if ((cmd->flags & NVMET_TCP_F_DDGST_FAILED) &&
+		    !(cmd->flags & NVMET_TCP_F_INIT_FAILED))
+			nvmet_req_complete(&cmd->req, NVME_SC_TRANSIENT_TR_ERR);
+		else
+			nvmet_tcp_execute_request(cmd);
+	}
 
 	ret = 0;
-out:
 	nvmet_prepare_receive_pdu(queue);
 	return ret;
 }
