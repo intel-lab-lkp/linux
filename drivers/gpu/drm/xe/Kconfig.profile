@@ -115,7 +115,9 @@ config DRM_XE_BO_DEFRAG_SIZE_LIMIT
 	  number of BOs become eligible at once, processing them all in one
 	  worker run would hold things up for a long, unbounded stretch.
 	  Instead, cap the work done per run and requeue, spreading the defrag
-	  effort out over time.
+	  effort out over time. This is the default; when defrag is enabled it
+	  can be changed at runtime (2M to 1G) via the defrag_size_limit
+	  device sysfs attribute.
 
 config DRM_XE_BO_DEFRAG_INTERVAL_MS
 	int "Default delay before defrag worker run (ms)"
@@ -123,6 +125,8 @@ config DRM_XE_BO_DEFRAG_INTERVAL_MS
 	range 1 1000
 	help
 	  Default delay before (re)running the defrag worker, in milliseconds.
+	  Can be changed at runtime via the defrag_interval_ms device sysfs
+	  attribute.
 
 config DRM_XE_BO_DEFRAG_INTERVAL_MAX_MS
 	int "Upper bound for defrag worker interval (ms)"
@@ -131,4 +135,5 @@ config DRM_XE_BO_DEFRAG_INTERVAL_MAX_MS
 	help
 	  Upper bound for the (exponentially backed off) defrag worker interval,
 	  in milliseconds, so repeated failures don't push the retry arbitrarily
-	  far out. 15000 ms = 15 seconds.
+	  far out. 15000 ms = 15 seconds. Can be changed at runtime via the
+	  defrag_interval_max_ms device sysfs attribute.
