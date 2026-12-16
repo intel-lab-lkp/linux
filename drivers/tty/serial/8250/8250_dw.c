@@ -117,6 +117,10 @@ static int dw8250_pause_dma(struct uart_8250_dma *dma)
 	if (!dma)
 		return 0;
 
+	/* A cancelled transfer may still write to THR until synchronized. */
+	if (dma->tx_terminating && !dma->tx_paused_for_flush)
+		return -EBUSY;
+
 	if (dma->rx_running) {
 		ret = dmaengine_pause(dma->rxchan);
 		if (ret)
