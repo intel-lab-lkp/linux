@@ -572,10 +572,6 @@ static void pt_config_stop(struct perf_event *event)
 	struct pt *pt = this_cpu_ptr(&pt_ctx);
 	u64 ctl = READ_ONCE(event->hw.aux_config);
 
-	/* may be already stopped by a PMI */
-	if (!(ctl & RTIT_CTL_TRACEEN))
-		return;
-
 	ctl &= ~RTIT_CTL_TRACEEN;
 	/*
 	 * vmx_on is set before VMXON clears MSR_IA32_RTIT_CTL, so tracing may
