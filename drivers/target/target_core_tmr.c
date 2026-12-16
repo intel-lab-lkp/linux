@@ -321,6 +321,15 @@ static void core_tmr_drain_state_list(
 			if (WARN_ON_ONCE(!sess))
 				continue;
 
+			/*
+			 * The READ and WRITE commands issued by EXTENDED COPY
+			 * live on the stack of the XCOPY worker, which returns
+			 * as soon as they complete. Do not take a reference
+			 * on them here.
+			 */
+			if (sess->se_tpg == &xcopy_pt_tpg)
+				continue;
+
 			spin_lock(&sess->sess_cmd_lock);
 			rc = __target_check_io_state(cmd, tmr_sess, tas);
 			spin_unlock(&sess->sess_cmd_lock);
