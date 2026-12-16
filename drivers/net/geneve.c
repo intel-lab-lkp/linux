@@ -2462,7 +2462,8 @@ static int geneve_newlink(struct net_device *dev,
  * We use RCU swap to update the configuration atomically, so the data path
  * (both TX and RX) can continue running without interruption or packet loss.
  */
-static int geneve_changelink(struct net_device *dev, struct nlattr *tb[],
+static int geneve_changelink(const struct sk_buff *skb,
+			     struct net_device *dev, struct nlattr *tb[],
 			     struct nlattr *data[],
 			     struct netlink_ext_ack *extack)
 {

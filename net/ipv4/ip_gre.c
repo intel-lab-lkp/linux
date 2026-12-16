@@ -1454,8 +1454,8 @@ static int erspan_newlink(struct net_device *dev,
 				 fwmark);
 }
 
-static int ipgre_changelink(struct net_device *dev, struct nlattr *tb[],
-			    struct nlattr *data[],
+static int ipgre_changelink(const struct sk_buff *skb, struct net_device *dev,
+			    struct nlattr *tb[], struct nlattr *data[],
 			    struct netlink_ext_ack *extack)
 {
 	struct ip_tunnel *t = netdev_priv(dev);
@@ -1492,7 +1492,8 @@ static int ipgre_changelink(struct net_device *dev, struct nlattr *tb[],
 	return 0;
 }
 
-static int erspan_changelink(struct net_device *dev, struct nlattr *tb[],
+static int erspan_changelink(const struct sk_buff *skb,
+			     struct net_device *dev, struct nlattr *tb[],
 			     struct nlattr *data[],
 			     struct netlink_ext_ack *extack)
 {

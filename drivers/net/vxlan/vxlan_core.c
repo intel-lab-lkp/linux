@@ -4553,7 +4553,8 @@ static int vxlan_newlink(struct net_device *dev,
 	return vxlan_dev_create(link_net, dev, &conf, extack);
 }
 
-static int vxlan_changelink(struct net_device *dev, struct nlattr *tb[],
+static int vxlan_changelink(const struct sk_buff *skb,
+			    struct net_device *dev, struct nlattr *tb[],
 			    struct nlattr *data[],
 			    struct netlink_ext_ack *extack)
 {

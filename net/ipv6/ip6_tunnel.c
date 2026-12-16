@@ -2107,7 +2107,8 @@ static int ip6_tnl_newlink(struct net_device *dev,
 	return err;
 }
 
-static int ip6_tnl_changelink(struct net_device *dev, struct nlattr *tb[],
+static int ip6_tnl_changelink(const struct sk_buff *skb,
+			      struct net_device *dev, struct nlattr *tb[],
 			      struct nlattr *data[],
 			      struct netlink_ext_ack *extack)
 {

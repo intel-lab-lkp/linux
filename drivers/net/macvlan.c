@@ -1642,7 +1642,8 @@ void macvlan_dellink(struct net_device *dev, struct list_head *head)
 }
 EXPORT_SYMBOL_GPL(macvlan_dellink);
 
-static int macvlan_changelink(struct net_device *dev,
+static int macvlan_changelink(const struct sk_buff *skb,
+			      struct net_device *dev,
 			      struct nlattr *tb[], struct nlattr *data[],
 			      struct netlink_ext_ack *extack)
 {

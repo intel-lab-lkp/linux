@@ -11,8 +11,8 @@ static const struct nla_policy dsa_policy[IFLA_DSA_MAX + 1] = {
 	[IFLA_DSA_CONDUIT]	= { .type = NLA_U32 },
 };
 
-static int dsa_changelink(struct net_device *dev, struct nlattr *tb[],
-			  struct nlattr *data[],
+static int dsa_changelink(const struct sk_buff *skb, struct net_device *dev,
+			  struct nlattr *tb[], struct nlattr *data[],
 			  struct netlink_ext_ack *extack)
 {
 	int err;

@@ -68,7 +68,8 @@ nla_put_failure:
 	return -EMSGSIZE;
 }
 
-static int ipoib_changelink(struct net_device *dev, struct nlattr *tb[],
+static int ipoib_changelink(const struct sk_buff *skb,
+			    struct net_device *dev, struct nlattr *tb[],
 			    struct nlattr *data[],
 			    struct netlink_ext_ack *extack)
 {
@@ -141,7 +142,7 @@ static int ipoib_new_child_link(struct net_device *dev,
 		return err;
 
 	if (data) {
-		err = ipoib_changelink(dev, tb, data, extack);
+		err = ipoib_changelink(params->skb, dev, tb, data, extack);
 		if (err) {
 			unregister_netdevice(dev);
 			return err;

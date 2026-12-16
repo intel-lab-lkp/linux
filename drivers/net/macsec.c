@@ -3987,7 +3987,8 @@ static int macsec_changelink_common(struct net_device *dev,
  * from the macsec device. Require CAP_NET_ADMIN over real_dev's namespace
  * for those; local attributes of a non-offloaded device are unaffected.
  */
-static int macsec_changelink_check_netns(struct net_device *dev,
+static int macsec_changelink_check_netns(const struct sk_buff *skb,
+					 struct net_device *dev,
 					 struct nlattr *data[],
 					 struct netlink_ext_ack *extack)
 {
@@ -4008,7 +4009,8 @@ static int macsec_changelink_check_netns(struct net_device *dev,
 	return -EPERM;
 }
 
-static int macsec_changelink(struct net_device *dev, struct nlattr *tb[],
+static int macsec_changelink(const struct sk_buff *skb,
+			     struct net_device *dev, struct nlattr *tb[],
 			     struct nlattr *data[],
 			     struct netlink_ext_ack *extack)
 {
@@ -4022,7 +4024,7 @@ static int macsec_changelink(struct net_device *dev, struct nlattr *tb[],
 	if (!data)
 		return 0;
 
-	ret = macsec_changelink_check_netns(dev, data, extack);
+	ret = macsec_changelink_check_netns(skb, dev, data, extack);
 	if (ret)
 		return ret;
 

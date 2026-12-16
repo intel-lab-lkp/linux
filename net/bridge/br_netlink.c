@@ -1292,8 +1292,8 @@ static const struct nla_policy br_policy[IFLA_BR_MAX + 1] = {
 					      BR_STP_MODE_MAX),
 };
 
-static int br_changelink(struct net_device *brdev, struct nlattr *tb[],
-			 struct nlattr *data[],
+static int br_changelink(const struct sk_buff *skb, struct net_device *brdev,
+			 struct nlattr *tb[], struct nlattr *data[],
 			 struct netlink_ext_ack *extack)
 {
 	struct net_bridge *br = netdev_priv(brdev);
@@ -1609,7 +1609,7 @@ static int br_dev_newlink(struct net_device *dev,
 		spin_unlock_bh(&br->lock);
 	}
 
-	err = br_changelink(dev, tb, data, extack);
+	err = br_changelink(params->skb, dev, tb, data, extack);
 	if (err)
 		br_dev_delete(dev, NULL);
 

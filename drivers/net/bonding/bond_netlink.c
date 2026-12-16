@@ -213,7 +213,8 @@ static int bond_slave_changelink(struct net_device *bond_dev,
 	return 0;
 }
 
-static int bond_changelink(struct net_device *bond_dev, struct nlattr *tb[],
+static int bond_changelink(const struct sk_buff *skb,
+			   struct net_device *bond_dev, struct nlattr *tb[],
 			   struct nlattr *data[],
 			   struct netlink_ext_ack *extack)
 {
@@ -629,7 +630,7 @@ static int bond_newlink(struct net_device *bond_dev,
 	netif_carrier_off(bond_dev);
 	bond_work_init_all(bond);
 
-	err = bond_changelink(bond_dev, tb, data, extack);
+	err = bond_changelink(params->skb, bond_dev, tb, data, extack);
 	if (err) {
 		bond_work_cancel_all(bond);
 		unregister_netdevice(bond_dev);

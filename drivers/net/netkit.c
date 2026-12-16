@@ -1085,7 +1085,8 @@ static void netkit_del_link(struct net_device *dev, struct list_head *head)
 	}
 }
 
-static int netkit_change_link(struct net_device *dev, struct nlattr *tb[],
+static int netkit_change_link(const struct sk_buff *skb,
+			      struct net_device *dev, struct nlattr *tb[],
 			      struct nlattr *data[],
 			      struct netlink_ext_ack *extack)
 {

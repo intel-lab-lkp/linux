@@ -72,6 +72,7 @@ static inline int rtnl_msg_family(const struct nlmsghdr *nlh)
 /**
  * struct rtnl_newlink_params - parameters of rtnl_link_ops::newlink()
  *
+ * @skb: Netlink skb of the request, NULL for in-kernel creation
  * @src_net: Source netns of rtnetlink socket
  * @link_net: Link netns by IFLA_LINK_NETNSID, NULL if not specified
  * @peer_net: Peer netns
@@ -79,6 +80,7 @@ static inline int rtnl_msg_family(const struct nlmsghdr *nlh)
  * @data: IFLA_INFO_DATA attributes
  */
 struct rtnl_newlink_params {
+	const struct sk_buff *skb;
 	struct net *src_net;
 	struct net *link_net;
 	struct net *peer_net;
@@ -162,7 +164,8 @@ struct rtnl_link_ops {
 	int			(*newlink)(struct net_device *dev,
 					   struct rtnl_newlink_params *params,
 					   struct netlink_ext_ack *extack);
-	int			(*changelink)(struct net_device *dev,
+	int			(*changelink)(const struct sk_buff *skb,
+					      struct net_device *dev,
 					      struct nlattr *tb[],
 					      struct nlattr *data[],
 					      struct netlink_ext_ack *extack);

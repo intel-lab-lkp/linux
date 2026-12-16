@@ -2072,7 +2072,8 @@ ip6gre_changelink_common(struct net_device *dev, struct nlattr *tb[],
 	return t;
 }
 
-static int ip6gre_changelink(struct net_device *dev, struct nlattr *tb[],
+static int ip6gre_changelink(const struct sk_buff *skb,
+			     struct net_device *dev, struct nlattr *tb[],
 			     struct nlattr *data[],
 			     struct netlink_ext_ack *extack)
 {
@@ -2336,7 +2337,8 @@ static int ip6erspan_tnl_change(struct ip6_tnl *t,
 	return 0;
 }
 
-static int ip6erspan_changelink(struct net_device *dev, struct nlattr *tb[],
+static int ip6erspan_changelink(const struct sk_buff *skb,
+				struct net_device *dev, struct nlattr *tb[],
 				struct nlattr *data[],
 				struct netlink_ext_ack *extack)
 {

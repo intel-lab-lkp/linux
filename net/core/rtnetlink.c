@@ -3899,7 +3899,7 @@ static int rtnl_changelink(const struct sk_buff *skb, struct nlmsghdr *nlh,
 		if (!ops || ops != dev->rtnl_link_ops || !ops->changelink)
 			return -EOPNOTSUPP;
 
-		err = ops->changelink(dev, tb, data, extack);
+		err = ops->changelink(skb, dev, tb, data, extack);
 		if (err < 0)
 			return err;
 
@@ -3972,6 +3972,7 @@ static int rtnl_newlink_create(struct sk_buff *skb, struct ifinfomsg *ifm,
 {
 	unsigned char name_assign_type = NET_NAME_USER;
 	struct rtnl_newlink_params params = {
+		.skb = skb,
 		.src_net = sock_net(skb->sk),
 		.link_net = link_net,
 		.peer_net = peer_net,

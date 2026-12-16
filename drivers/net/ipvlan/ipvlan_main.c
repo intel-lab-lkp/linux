@@ -496,7 +496,8 @@ static const struct ethtool_ops ipvlan_ethtool_ops = {
 	.set_msglevel	= ipvlan_ethtool_set_msglevel,
 };
 
-static int ipvlan_nl_changelink(struct net_device *dev,
+static int ipvlan_nl_changelink(const struct sk_buff *skb,
+				struct net_device *dev,
 				struct nlattr *tb[], struct nlattr *data[],
 				struct netlink_ext_ack *extack)
 {
