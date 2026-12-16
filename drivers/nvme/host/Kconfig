@@ -46,7 +46,7 @@ config NVME_HWMON
 
 config NVME_FABRICS
 	select NVME_CORE
-	select NVME_KEYRING if NVME_TCP_TLS
+	select NVME_KEYTYPE_PSK if NVME_TCP_TLS
 	tristate
 
 config NVME_RDMA
