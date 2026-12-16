@@ -32,6 +32,7 @@ static DEFINE_MUTEX(nvmet_pci_epf_ports_mutex);
  * use 4 times the default (which is completely arbitrary).
  */
 #define NVMET_PCI_EPF_MAX_SEGS		128
+#define NVMET_PCI_EPF_MAX_SGL_SEGMENTS	256
 #define NVMET_PCI_EPF_MDTS_KB		\
 	(NVMET_PCI_EPF_MAX_SEGS << (PAGE_SHIFT - 10))
 #define NVMET_PCI_EPF_MAX_MDTS_KB	(NVMET_PCI_EPF_MDTS_KB * 4)
@@ -1020,6 +1021,7 @@ static int nvmet_pci_epf_iod_parse_sgl_segments(struct nvmet_pci_epf_ctrl *ctrl,
 	struct nvme_sgl_desc seg = cmd->common.dptr.sgl;
 	struct nvme_sgl_desc *sgls = NULL;
 	int n = 0, i, nr_sgls;
+	unsigned int nr_segments = 0;
 	int ret;
 
 	/*
@@ -1033,6 +1035,12 @@ static int nvmet_pci_epf_iod_parse_sgl_segments(struct nvmet_pci_epf_ctrl *ctrl,
 	}
 
 	while (seg.length) {
+		if (++nr_segments > NVMET_PCI_EPF_MAX_SGL_SEGMENTS) {
+			iod->status = NVME_SC_SGL_INVALID_COUNT |
+				NVME_STATUS_DNR;
+			return -EIO;
+		}
+
 		sgls = nvmet_pci_epf_get_sgl_segment(ctrl, &seg, &nr_sgls);
 		if (!sgls) {
 			iod->status = NVME_SC_INTERNAL | NVME_STATUS_DNR;
