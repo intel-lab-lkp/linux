@@ -773,6 +773,14 @@ void submit_bio_noacct_nocheck(struct bio *bio, bool split)
 
 	blk_cgroup_bio_start(bio);
 
+	/*
+	 * Bio-based queues only support blk-throttle, which is done with the
+	 * blkg by now. Release the pin before the driver sees the bio, since dm
+	 * may save and restore bi_flags without restoring the blkg reference.
+	 */
+	if (bdev_test_flag(bio->bi_bdev, BD_HAS_SUBMIT_BIO))
+		bio_put_blkg_ref(bio);
+
 	if (!bio_flagged(bio, BIO_TRACE_COMPLETION)) {
 		trace_block_bio_queue(bio);
 		/*

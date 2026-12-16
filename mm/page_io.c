@@ -278,8 +278,8 @@ static bool folio_blkg_can_merge(const struct folio *folio,
 	return can_merge;
 }
 
-static void bio_associate_blkg_from_folio(struct bio *bio,
-					  const struct folio *folio)
+static void bio_associate_blkcg_from_folio(struct bio *bio,
+					   const struct folio *folio)
 {
 	struct cgroup_subsys_state *css;
 
@@ -291,7 +291,7 @@ static void bio_associate_blkg_from_folio(struct bio *bio,
 		css = NULL;
 	rcu_read_unlock();
 
-	bio_associate_blkg_from_css(bio, css);
+	bio_associate_blkcg_from_css(bio, css);
 	if (css)
 		css_put(css);
 }
@@ -301,8 +301,9 @@ static bool folio_blkg_can_merge(const struct folio *folio,
 {
 	return true;
 }
-static void bio_associate_blkg_from_folio(struct bio *bio,
-					  const struct folio *folio)
+
+static void bio_associate_blkcg_from_folio(struct bio *bio,
+					   const struct folio *folio)
 {
 }
 #endif /* CONFIG_MEMCG && CONFIG_BLK_CGROUP */
@@ -602,7 +603,7 @@ static void swap_bdev_submit_write(struct swap_io_ctx *ctx)
 			REQ_OP_WRITE | REQ_SWAP);
 	bio->bi_iter.bi_size = sio->len;
 	bio->bi_iter.bi_sector = swap_folio_sector(bio_first_folio_all(bio));
-	bio_associate_blkg_from_folio(bio, bio_first_folio_all(bio));
+	bio_associate_blkcg_from_folio(bio, bio_first_folio_all(bio));
 
 	if (ctx->sis->flags & SWP_SYNCHRONOUS_IO) {
 		submit_bio_wait(bio);
