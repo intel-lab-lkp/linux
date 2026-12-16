@@ -6762,7 +6762,9 @@ L:	linux-coco@lists.linux.dev
 L:	linux-mm@kvack.org
 S:	Maintained
 F:	include/linux/cc_platform.h
+F:	include/linux/cc_shared.h
 F:	include/linux/mem_encrypt.h
+F:	mm/cc_shared.c
 
 CONFIDENTIAL COMPUTING THREAT MODEL FOR X86 VIRTUALIZATION (SNP/TDX)
 M:	Elena Reshetova <elena.reshetova@intel.com>
