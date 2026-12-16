@@ -2099,11 +2099,8 @@ static void evsel__exit(struct evsel *evsel)
 	if (evsel__priv_destructor)
 		evsel__priv_destructor(evsel->priv);
 	perf_evsel__object.fini(evsel);
-	if (evsel__tool_event(evsel) == TOOL_PMU__EVENT_SYSTEM_TIME ||
-	    evsel__tool_event(evsel) == TOOL_PMU__EVENT_USER_TIME) {
-		xyarray__delete(evsel->process_time.start_times);
-		xyarray__delete(evsel->process_time.accumulated_times);
-	}
+	if (evsel__is_tool(evsel))
+		evsel__tool_pmu_exit(evsel);
 }
 
 void evsel__put(struct evsel *evsel)
@@ -2406,10 +2403,16 @@ static int update_fds(struct evsel *evsel,
 	if (cpu_map_idx >= nr_cpus || thread_idx >= nr_threads)
 		return -EINVAL;
 
-	evlist__for_each_entry(evsel->evlist, pos) {
-		nr_cpus = pos != evsel ? nr_cpus : cpu_map_idx;
+	if (!evsel->evlist) {
+		evsel__remove_fd(evsel, cpu_map_idx, nr_threads, thread_idx);
+		return 0;
+	}
 
-		evsel__remove_fd(pos, nr_cpus, nr_threads, thread_idx);
+	evlist__for_each_entry(evsel->evlist, pos) {
+		int pos_cpus = pos != evsel ? (pos->core.fd ? xyarray__max_x(pos->core.fd) : 0)
+					    : cpu_map_idx;
+
+		evsel__remove_fd(pos, pos_cpus, nr_threads, thread_idx);
 
 		/*
 		 * Since fds for next evsel has not been created,
@@ -2421,10 +2424,10 @@ static int update_fds(struct evsel *evsel,
 	return 0;
 }
 
-static bool evsel__ignore_missing_thread(struct evsel *evsel,
-					 int nr_cpus, int cpu_map_idx,
-					 struct perf_thread_map *threads,
-					 int thread, int err)
+bool evsel__ignore_missing_thread(struct evsel *evsel,
+				  int nr_cpus, int cpu_map_idx,
+				  struct perf_thread_map *threads,
+				  int thread, int err)
 {
 	pid_t ignore_pid = perf_thread_map__pid(threads, thread);
 
@@ -2577,7 +2580,8 @@ static void evsel__disable_missing_features(struct evsel *evsel)
 	if (perf_missing_features.lbr_flags)
 		evsel->core.attr.branch_sample_type &= ~(PERF_SAMPLE_BRANCH_NO_FLAGS |
 				     PERF_SAMPLE_BRANCH_NO_CYCLES);
-	if (perf_missing_features.group_read && evsel->core.attr.inherit)
+	if (perf_missing_features.group_read && evsel->core.attr.inherit &&
+	    !evsel__is_tool(evsel))
 		evsel->core.attr.read_format &= ~(PERF_FORMAT_GROUP|PERF_FORMAT_ID);
 	if (perf_missing_features.ksymbol)
 		evsel->core.attr.ksymbol = 0;

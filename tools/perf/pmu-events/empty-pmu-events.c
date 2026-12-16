@@ -2371,284 +2371,336 @@ static const char big_c_string[] =
 /* offset=117778 */
 "major-faults\000software\000Number of major page faults. Major faults require I/O to handle\000config=6\000\00000\000\000\000\000\000"
 /* offset=117881 */
-"migrations\000software\000Number of times a process has migrated to a new CPU [This event is an alias of cpu-migrations]\000config=4\000\00000\000\000\000\000\000"
-/* offset=118013 */
-"minor-faults\000software\000Number of minor page faults. Minor faults don't require I/O to handle\000config=5\000\00000\000\000\000\000\000"
-/* offset=118122 */
-"node\000legacy cache\000Local memory read accesses\000legacy-cache-config=6\000\00010\000\000\000\000\000"
-/* offset=118197 */
-"node-access\000legacy cache\000Local memory read accesses\000legacy-cache-config=6\000\00010\000\000\000\000\000"
-/* offset=118279 */
-"node-load\000legacy cache\000Local memory read accesses\000legacy-cache-config=6\000\00010\000\000\000\000\000"
-/* offset=118359 */
-"node-load-access\000legacy cache\000Local memory read accesses\000legacy-cache-config=6\000\00010\000\000\000\000\000"
-/* offset=118446 */
-"node-load-miss\000legacy cache\000Local memory read misses\000legacy-cache-config=0x10006\000\00010\000\000\000\000\000"
-/* offset=118535 */
-"node-load-misses\000legacy cache\000Local memory read misses\000legacy-cache-config=0x10006\000\00000\000\000\000\000\000"
-/* offset=118626 */
-"node-load-ops\000legacy cache\000Local memory read accesses\000legacy-cache-config=6\000\00010\000\000\000\000\000"
+"memory_anon_huge_pages\000tool\000Memory backed by anonymous huge pages in bytes\000config=0xf\000\00000\000\000\000\000\000"
+/* offset=117975 */
+"memory_anonymous\000tool\000Memory not mapped to a file (anonymous) in bytes\000config=0x10\000\00000\000\000\000\000\000"
+/* offset=118066 */
+"memory_data\000tool\000Memory dedicated to data and stack in bytes\000config=0x11\000\00000\000\000\000\000\000"
+/* offset=118147 */
+"memory_file_pmd_mapped\000tool\000Memory backed by file and mapped with Page Middle Directory (PMD) in bytes\000config=0x12\000\00000\000\000\000\000\000"
+/* offset=118270 */
+"memory_ksm\000tool\000Memory shared via Kernel Samepage Merging (KSM) in bytes\000config=0x13\000\00000\000\000\000\000\000"
+/* offset=118363 */
+"memory_lazyfree\000tool\000Memory marked as LazyFree in bytes\000config=0x14\000\00000\000\000\000\000\000"
+/* offset=118439 */
+"memory_locked\000tool\000Memory locked in RAM in bytes\000config=0x15\000\00000\000\000\000\000\000"
+/* offset=118508 */
+"memory_private_clean\000tool\000Private clean memory (not shared, not modified) in bytes\000config=0x16\000\00000\000\000\000\000\000"
+/* offset=118611 */
+"memory_private_dirty\000tool\000Private dirty memory (not shared, modified) in bytes\000config=0x17\000\00000\000\000\000\000\000"
 /* offset=118710 */
-"node-load-reference\000legacy cache\000Local memory read accesses\000legacy-cache-config=6\000\00010\000\000\000\000\000"
-/* offset=118800 */
-"node-load-refs\000legacy cache\000Local memory read accesses\000legacy-cache-config=6\000\00010\000\000\000\000\000"
-/* offset=118885 */
-"node-loads\000legacy cache\000Local memory read accesses\000legacy-cache-config=6\000\00000\000\000\000\000\000"
-/* offset=118966 */
-"node-loads-access\000legacy cache\000Local memory read accesses\000legacy-cache-config=6\000\00010\000\000\000\000\000"
-/* offset=119054 */
-"node-loads-miss\000legacy cache\000Local memory read misses\000legacy-cache-config=0x10006\000\00010\000\000\000\000\000"
-/* offset=119144 */
-"node-loads-misses\000legacy cache\000Local memory read misses\000legacy-cache-config=0x10006\000\00010\000\000\000\000\000"
-/* offset=119236 */
-"node-loads-ops\000legacy cache\000Local memory read accesses\000legacy-cache-config=6\000\00010\000\000\000\000\000"
-/* offset=119321 */
-"node-loads-reference\000legacy cache\000Local memory read accesses\000legacy-cache-config=6\000\00010\000\000\000\000\000"
-/* offset=119412 */
-"node-loads-refs\000legacy cache\000Local memory read accesses\000legacy-cache-config=6\000\00010\000\000\000\000\000"
-/* offset=119498 */
-"node-miss\000legacy cache\000Local memory read misses\000legacy-cache-config=0x10006\000\00010\000\000\000\000\000"
-/* offset=119582 */
-"node-misses\000legacy cache\000Local memory read misses\000legacy-cache-config=0x10006\000\00010\000\000\000\000\000"
-/* offset=119668 */
-"node-ops\000legacy cache\000Local memory read accesses\000legacy-cache-config=6\000\00010\000\000\000\000\000"
-/* offset=119747 */
-"node-prefetch\000legacy cache\000Local memory prefetch accesses\000legacy-cache-config=0x206\000\00010\000\000\000\000\000"
-/* offset=119839 */
-"node-prefetch-access\000legacy cache\000Local memory prefetch accesses\000legacy-cache-config=0x206\000\00010\000\000\000\000\000"
+"memory_private_hugetlb\000tool\000Private memory backed by huge pages in bytes\000config=0x18\000\00000\000\000\000\000\000"
+/* offset=118803 */
+"memory_pss\000tool\000Proportional Share Size (PSS) in bytes\000config=0x19\000\00000\000\000\000\000\000"
+/* offset=118878 */
+"memory_pss_anon\000tool\000Proportional Share Size (PSS) for anonymous memory in bytes\000config=0x1a\000\00000\000\000\000\000\000"
+/* offset=118979 */
+"memory_pss_dirty\000tool\000Proportional Share Size (PSS) for dirty memory in bytes\000config=0x1b\000\00000\000\000\000\000\000"
+/* offset=119077 */
+"memory_pss_file\000tool\000Proportional Share Size (PSS) for file-backed memory in bytes\000config=0x1c\000\00000\000\000\000\000\000"
+/* offset=119180 */
+"memory_pss_shmem\000tool\000Proportional Share Size (PSS) for shared memory in bytes\000config=0x1d\000\00000\000\000\000\000\000"
+/* offset=119279 */
+"memory_referenced\000tool\000Memory marked as referenced/accessed in bytes\000config=0x1e\000\00000\000\000\000\000\000"
+/* offset=119368 */
+"memory_rss\000tool\000Resident Set Size (RSS) in bytes\000config=0x1f\000\00000\000\000\000\000\000"
+/* offset=119437 */
+"memory_shared_clean\000tool\000Shared clean memory (shared with other processes, not modified) in bytes\000config=0x20\000\00000\000\000\000\000\000"
+/* offset=119555 */
+"memory_shared_dirty\000tool\000Shared dirty memory (shared with other processes, modified) in bytes\000config=0x21\000\00000\000\000\000\000\000"
+/* offset=119669 */
+"memory_shared_hugetlb\000tool\000Shared memory backed by huge pages in bytes\000config=0x22\000\00000\000\000\000\000\000"
+/* offset=119760 */
+"memory_shmem_pmd_mapped\000tool\000Shared memory mapped with Page Middle Directory (PMD) in bytes\000config=0x23\000\00000\000\000\000\000\000"
+/* offset=119872 */
+"memory_size\000tool\000Virtual memory size in bytes\000config=0x24\000\00000\000\000\000\000\000"
 /* offset=119938 */
+"memory_swap\000tool\000Memory swapped out to disk in bytes\000config=0x25\000\00000\000\000\000\000\000"
+/* offset=120011 */
+"memory_swap_pss\000tool\000Proportional Share Size (PSS) for swap memory in bytes\000config=0x26\000\00000\000\000\000\000\000"
+/* offset=120107 */
+"memory_text\000tool\000Memory dedicated to code (text segment) in bytes\000config=0x27\000\00000\000\000\000\000\000"
+/* offset=120193 */
+"memory_uss\000tool\000Unique Set Size (USS) in bytes\000config=0x28\000\00000\000\000\000\000\000"
+/* offset=120260 */
+"migrations\000software\000Number of times a process has migrated to a new CPU [This event is an alias of cpu-migrations]\000config=4\000\00000\000\000\000\000\000"
+/* offset=120392 */
+"minor-faults\000software\000Number of minor page faults. Minor faults don't require I/O to handle\000config=5\000\00000\000\000\000\000\000"
+/* offset=120501 */
+"node\000legacy cache\000Local memory read accesses\000legacy-cache-config=6\000\00010\000\000\000\000\000"
+/* offset=120576 */
+"node-access\000legacy cache\000Local memory read accesses\000legacy-cache-config=6\000\00010\000\000\000\000\000"
+/* offset=120658 */
+"node-load\000legacy cache\000Local memory read accesses\000legacy-cache-config=6\000\00010\000\000\000\000\000"
+/* offset=120738 */
+"node-load-access\000legacy cache\000Local memory read accesses\000legacy-cache-config=6\000\00010\000\000\000\000\000"
+/* offset=120825 */
+"node-load-miss\000legacy cache\000Local memory read misses\000legacy-cache-config=0x10006\000\00010\000\000\000\000\000"
+/* offset=120914 */
+"node-load-misses\000legacy cache\000Local memory read misses\000legacy-cache-config=0x10006\000\00000\000\000\000\000\000"
+/* offset=121005 */
+"node-load-ops\000legacy cache\000Local memory read accesses\000legacy-cache-config=6\000\00010\000\000\000\000\000"
+/* offset=121089 */
+"node-load-reference\000legacy cache\000Local memory read accesses\000legacy-cache-config=6\000\00010\000\000\000\000\000"
+/* offset=121179 */
+"node-load-refs\000legacy cache\000Local memory read accesses\000legacy-cache-config=6\000\00010\000\000\000\000\000"
+/* offset=121264 */
+"node-loads\000legacy cache\000Local memory read accesses\000legacy-cache-config=6\000\00000\000\000\000\000\000"
+/* offset=121345 */
+"node-loads-access\000legacy cache\000Local memory read accesses\000legacy-cache-config=6\000\00010\000\000\000\000\000"
+/* offset=121433 */
+"node-loads-miss\000legacy cache\000Local memory read misses\000legacy-cache-config=0x10006\000\00010\000\000\000\000\000"
+/* offset=121523 */
+"node-loads-misses\000legacy cache\000Local memory read misses\000legacy-cache-config=0x10006\000\00010\000\000\000\000\000"
+/* offset=121615 */
+"node-loads-ops\000legacy cache\000Local memory read accesses\000legacy-cache-config=6\000\00010\000\000\000\000\000"
+/* offset=121700 */
+"node-loads-reference\000legacy cache\000Local memory read accesses\000legacy-cache-config=6\000\00010\000\000\000\000\000"
+/* offset=121791 */
+"node-loads-refs\000legacy cache\000Local memory read accesses\000legacy-cache-config=6\000\00010\000\000\000\000\000"
+/* offset=121877 */
+"node-miss\000legacy cache\000Local memory read misses\000legacy-cache-config=0x10006\000\00010\000\000\000\000\000"
+/* offset=121961 */
+"node-misses\000legacy cache\000Local memory read misses\000legacy-cache-config=0x10006\000\00010\000\000\000\000\000"
+/* offset=122047 */
+"node-ops\000legacy cache\000Local memory read accesses\000legacy-cache-config=6\000\00010\000\000\000\000\000"
+/* offset=122126 */
+"node-prefetch\000legacy cache\000Local memory prefetch accesses\000legacy-cache-config=0x206\000\00010\000\000\000\000\000"
+/* offset=122218 */
+"node-prefetch-access\000legacy cache\000Local memory prefetch accesses\000legacy-cache-config=0x206\000\00010\000\000\000\000\000"
+/* offset=122317 */
 "node-prefetch-miss\000legacy cache\000Local memory prefetch misses\000legacy-cache-config=0x10206\000\00010\000\000\000\000\000"
-/* offset=120035 */
+/* offset=122414 */
 "node-prefetch-misses\000legacy cache\000Local memory prefetch misses\000legacy-cache-config=0x10206\000\00000\000\000\000\000\000"
-/* offset=120134 */
+/* offset=122513 */
 "node-prefetch-ops\000legacy cache\000Local memory prefetch accesses\000legacy-cache-config=0x206\000\00010\000\000\000\000\000"
-/* offset=120230 */
+/* offset=122609 */
 "node-prefetch-reference\000legacy cache\000Local memory prefetch accesses\000legacy-cache-config=0x206\000\00010\000\000\000\000\000"
-/* offset=120332 */
+/* offset=122711 */
 "node-prefetch-refs\000legacy cache\000Local memory prefetch accesses\000legacy-cache-config=0x206\000\00010\000\000\000\000\000"
-/* offset=120429 */
+/* offset=122808 */
 "node-prefetches\000legacy cache\000Local memory prefetch accesses\000legacy-cache-config=0x206\000\00000\000\000\000\000\000"
-/* offset=120523 */
+/* offset=122902 */
 "node-prefetches-access\000legacy cache\000Local memory prefetch accesses\000legacy-cache-config=0x206\000\00010\000\000\000\000\000"
-/* offset=120624 */
+/* offset=123003 */
 "node-prefetches-miss\000legacy cache\000Local memory prefetch misses\000legacy-cache-config=0x10206\000\00010\000\000\000\000\000"
-/* offset=120723 */
+/* offset=123102 */
 "node-prefetches-misses\000legacy cache\000Local memory prefetch misses\000legacy-cache-config=0x10206\000\00010\000\000\000\000\000"
-/* offset=120824 */
+/* offset=123203 */
 "node-prefetches-ops\000legacy cache\000Local memory prefetch accesses\000legacy-cache-config=0x206\000\00010\000\000\000\000\000"
-/* offset=120922 */
+/* offset=123301 */
 "node-prefetches-reference\000legacy cache\000Local memory prefetch accesses\000legacy-cache-config=0x206\000\00010\000\000\000\000\000"
-/* offset=121026 */
+/* offset=123405 */
 "node-prefetches-refs\000legacy cache\000Local memory prefetch accesses\000legacy-cache-config=0x206\000\00010\000\000\000\000\000"
-/* offset=121125 */
+/* offset=123504 */
 "node-read\000legacy cache\000Local memory read accesses\000legacy-cache-config=6\000\00010\000\000\000\000\000"
-/* offset=121205 */
+/* offset=123584 */
 "node-read-access\000legacy cache\000Local memory read accesses\000legacy-cache-config=6\000\00010\000\000\000\000\000"
-/* offset=121292 */
+/* offset=123671 */
 "node-read-miss\000legacy cache\000Local memory read misses\000legacy-cache-config=0x10006\000\00010\000\000\000\000\000"
-/* offset=121381 */
+/* offset=123760 */
 "node-read-misses\000legacy cache\000Local memory read misses\000legacy-cache-config=0x10006\000\00010\000\000\000\000\000"
-/* offset=121472 */
+/* offset=123851 */
 "node-read-ops\000legacy cache\000Local memory read accesses\000legacy-cache-config=6\000\00010\000\000\000\000\000"
-/* offset=121556 */
+/* offset=123935 */
 "node-read-reference\000legacy cache\000Local memory read accesses\000legacy-cache-config=6\000\00010\000\000\000\000\000"
-/* offset=121646 */
+/* offset=124025 */
 "node-read-refs\000legacy cache\000Local memory read accesses\000legacy-cache-config=6\000\00010\000\000\000\000\000"
-/* offset=121731 */
+/* offset=124110 */
 "node-reference\000legacy cache\000Local memory read accesses\000legacy-cache-config=6\000\00010\000\000\000\000\000"
-/* offset=121816 */
+/* offset=124195 */
 "node-refs\000legacy cache\000Local memory read accesses\000legacy-cache-config=6\000\00010\000\000\000\000\000"
-/* offset=121896 */
+/* offset=124275 */
 "node-speculative-load\000legacy cache\000Local memory prefetch accesses\000legacy-cache-config=0x206\000\00010\000\000\000\000\000"
-/* offset=121996 */
+/* offset=124375 */
 "node-speculative-load-access\000legacy cache\000Local memory prefetch accesses\000legacy-cache-config=0x206\000\00010\000\000\000\000\000"
-/* offset=122103 */
+/* offset=124482 */
 "node-speculative-load-miss\000legacy cache\000Local memory prefetch misses\000legacy-cache-config=0x10206\000\00010\000\000\000\000\000"
-/* offset=122208 */
+/* offset=124587 */
 "node-speculative-load-misses\000legacy cache\000Local memory prefetch misses\000legacy-cache-config=0x10206\000\00010\000\000\000\000\000"
-/* offset=122315 */
+/* offset=124694 */
 "node-speculative-load-ops\000legacy cache\000Local memory prefetch accesses\000legacy-cache-config=0x206\000\00010\000\000\000\000\000"
-/* offset=122419 */
+/* offset=124798 */
 "node-speculative-load-reference\000legacy cache\000Local memory prefetch accesses\000legacy-cache-config=0x206\000\00010\000\000\000\000\000"
-/* offset=122529 */
+/* offset=124908 */
 "node-speculative-load-refs\000legacy cache\000Local memory prefetch accesses\000legacy-cache-config=0x206\000\00010\000\000\000\000\000"
-/* offset=122634 */
+/* offset=125013 */
 "node-speculative-read\000legacy cache\000Local memory prefetch accesses\000legacy-cache-config=0x206\000\00010\000\000\000\000\000"
-/* offset=122734 */
+/* offset=125113 */
 "node-speculative-read-access\000legacy cache\000Local memory prefetch accesses\000legacy-cache-config=0x206\000\00010\000\000\000\000\000"
-/* offset=122841 */
+/* offset=125220 */
 "node-speculative-read-miss\000legacy cache\000Local memory prefetch misses\000legacy-cache-config=0x10206\000\00010\000\000\000\000\000"
-/* offset=122946 */
+/* offset=125325 */
 "node-speculative-read-misses\000legacy cache\000Local memory prefetch misses\000legacy-cache-config=0x10206\000\00010\000\000\000\000\000"
-/* offset=123053 */
+/* offset=125432 */
 "node-speculative-read-ops\000legacy cache\000Local memory prefetch accesses\000legacy-cache-config=0x206\000\00010\000\000\000\000\000"
-/* offset=123157 */
+/* offset=125536 */
 "node-speculative-read-reference\000legacy cache\000Local memory prefetch accesses\000legacy-cache-config=0x206\000\00010\000\000\000\000\000"
-/* offset=123267 */
+/* offset=125646 */
 "node-speculative-read-refs\000legacy cache\000Local memory prefetch accesses\000legacy-cache-config=0x206\000\00010\000\000\000\000\000"
-/* offset=123372 */
+/* offset=125751 */
 "node-store\000legacy cache\000Local memory write accesses\000legacy-cache-config=0x106\000\00010\000\000\000\000\000"
-/* offset=123458 */
+/* offset=125837 */
 "node-store-access\000legacy cache\000Local memory write accesses\000legacy-cache-config=0x106\000\00010\000\000\000\000\000"
-/* offset=123551 */
+/* offset=125930 */
 "node-store-miss\000legacy cache\000Local memory write misses\000legacy-cache-config=0x10106\000\00010\000\000\000\000\000"
-/* offset=123642 */
+/* offset=126021 */
 "node-store-misses\000legacy cache\000Local memory write misses\000legacy-cache-config=0x10106\000\00000\000\000\000\000\000"
-/* offset=123735 */
+/* offset=126114 */
 "node-store-ops\000legacy cache\000Local memory write accesses\000legacy-cache-config=0x106\000\00010\000\000\000\000\000"
-/* offset=123825 */
+/* offset=126204 */
 "node-store-reference\000legacy cache\000Local memory write accesses\000legacy-cache-config=0x106\000\00010\000\000\000\000\000"
-/* offset=123921 */
+/* offset=126300 */
 "node-store-refs\000legacy cache\000Local memory write accesses\000legacy-cache-config=0x106\000\00010\000\000\000\000\000"
-/* offset=124012 */
+/* offset=126391 */
 "node-stores\000legacy cache\000Local memory write accesses\000legacy-cache-config=0x106\000\00000\000\000\000\000\000"
-/* offset=124099 */
+/* offset=126478 */
 "node-stores-access\000legacy cache\000Local memory write accesses\000legacy-cache-config=0x106\000\00010\000\000\000\000\000"
-/* offset=124193 */
+/* offset=126572 */
 "node-stores-miss\000legacy cache\000Local memory write misses\000legacy-cache-config=0x10106\000\00010\000\000\000\000\000"
-/* offset=124285 */
+/* offset=126664 */
 "node-stores-misses\000legacy cache\000Local memory write misses\000legacy-cache-config=0x10106\000\00010\000\000\000\000\000"
-/* offset=124379 */
+/* offset=126758 */
 "node-stores-ops\000legacy cache\000Local memory write accesses\000legacy-cache-config=0x106\000\00010\000\000\000\000\000"
-/* offset=124470 */
+/* offset=126849 */
 "node-stores-reference\000legacy cache\000Local memory write accesses\000legacy-cache-config=0x106\000\00010\000\000\000\000\000"
-/* offset=124567 */
+/* offset=126946 */
 "node-stores-refs\000legacy cache\000Local memory write accesses\000legacy-cache-config=0x106\000\00010\000\000\000\000\000"
-/* offset=124659 */
+/* offset=127038 */
 "node-write\000legacy cache\000Local memory write accesses\000legacy-cache-config=0x106\000\00010\000\000\000\000\000"
-/* offset=124745 */
+/* offset=127124 */
 "node-write-access\000legacy cache\000Local memory write accesses\000legacy-cache-config=0x106\000\00010\000\000\000\000\000"
-/* offset=124838 */
+/* offset=127217 */
 "node-write-miss\000legacy cache\000Local memory write misses\000legacy-cache-config=0x10106\000\00010\000\000\000\000\000"
-/* offset=124929 */
+/* offset=127308 */
 "node-write-misses\000legacy cache\000Local memory write misses\000legacy-cache-config=0x10106\000\00010\000\000\000\000\000"
-/* offset=125022 */
+/* offset=127401 */
 "node-write-ops\000legacy cache\000Local memory write accesses\000legacy-cache-config=0x106\000\00010\000\000\000\000\000"
-/* offset=125112 */
+/* offset=127491 */
 "node-write-reference\000legacy cache\000Local memory write accesses\000legacy-cache-config=0x106\000\00010\000\000\000\000\000"
-/* offset=125208 */
+/* offset=127587 */
 "node-write-refs\000legacy cache\000Local memory write accesses\000legacy-cache-config=0x106\000\00010\000\000\000\000\000"
-/* offset=125299 */
+/* offset=127678 */
 "num_cores\000tool\000Number of cores. A core consists of 1 or more thread, with each thread being associated with a logical Linux CPU\000config=5\000\00000\000\000\000\000\000"
-/* offset=125444 */
+/* offset=127823 */
 "num_cpus\000tool\000Number of logical Linux CPUs. There may be multiple such CPUs on a core\000config=6\000\00000\000\000\000\000\000"
-/* offset=125547 */
+/* offset=127926 */
 "num_cpus_online\000tool\000Number of online logical Linux CPUs. There may be multiple such CPUs on a core\000config=7\000\00000\000\000\000\000\000"
-/* offset=125664 */
+/* offset=128043 */
 "num_dies\000tool\000Number of dies. Each die has 1 or more cores\000config=8\000\00000\000\000\000\000\000"
-/* offset=125740 */
+/* offset=128119 */
 "num_packages\000tool\000Number of packages. Each package has 1 or more die\000config=9\000\00000\000\000\000\000\000"
-/* offset=125826 */
+/* offset=128205 */
 "page-faults\000software\000Number of page faults [This event is an alias of faults]\000config=2\000\00000\000\000\000\000\000"
-/* offset=125921 */
+/* offset=128300 */
 "ref-cycles\000legacy hardware\000Total cycles; not affected by CPU frequency scaling\000legacy-hardware-config=9\000\00000\000\000\000\000\000"
-/* offset=126033 */
+/* offset=128412 */
 "segment_reg_loads.any\000other\000Number of segment register loads\000event=6,period=200000,umask=0x80\000\00000\000\000\000\000\000"
-/* offset=126135 */
+/* offset=128514 */
 "slots\000tool\000Number of functional units that in parallel can execute parts of an instruction\000config=0xa\000\00000\000\000\000\000\000"
-/* offset=126245 */
+/* offset=128624 */
 "smt_on\000tool\0001 if simultaneous multithreading (aka hyperthreading) is enable otherwise 0\000config=0xb\000\00000\000\000\000\000\000"
-/* offset=126352 */
+/* offset=128731 */
 "stalled-cycles-backend\000legacy hardware\000Stalled cycles during retirement [This event is an alias of idle-cycles-backend]\000legacy-hardware-config=8\000\00000\000\000\000\000\000"
-/* offset=126505 */
+/* offset=128884 */
 "stalled-cycles-frontend\000legacy hardware\000Stalled cycles during issue [This event is an alias of idle-cycles-frontend]\000legacy-hardware-config=7\000\00000\000\000\000\000\000"
-/* offset=126655 */
+/* offset=129034 */
 "sys_ccn_pmu.read_cycles\000uncore\000ccn read-cycles event\000config=0x2c\0000x01\00000\000\000\000\000\000"
-/* offset=126732 */
+/* offset=129111 */
 "sys_cmn_pmu.hnf_cache_miss\000uncore\000Counts total cache misses in first lookup result (high priority)\000eventid=1,type=5\000(434|436|43c|43a).*\00000\000\000\000\000\000"
-/* offset=126875 */
+/* offset=129254 */
 "sys_ddr_pmu.write_cycles\000uncore\000ddr write-cycles event\000event=0x2b\000v8\00000\000\000\000\000\000"
-/* offset=126951 */
+/* offset=129330 */
 "system_time\000tool\000System/kernel time in nanoseconds\000config=3\000\00000\000\000\000\000\000"
-/* offset=127019 */
+/* offset=129398 */
 "system_tsc_freq\000tool\000The amount a Time Stamp Counter (TSC) increases per second\000config=0xc\000\00000\000\000\000\000\000"
-/* offset=127118 */
+/* offset=129497 */
 "target_cpu\000tool\0001 if CPUs being analyzed, 0 if threads/processes\000config=0xe\000\00000\000\000\000\000\000"
-/* offset=127202 */
+/* offset=129581 */
 "task-clock\000software\000Per-task high-resolution timer based event\000config=1\000\000001e-6msec\000\000\000\000\000"
-/* offset=127290 */
+/* offset=129669 */
 "unc_cbo_xsnp_response.miss_eviction\000uncore\000A cross-core snoop resulted from L3 Eviction which misses in some processor core\000event=0x22,umask=0x81\000\00000\000\000\000\000\000"
-/* offset=127444 */
+/* offset=129823 */
 "uncore_hisi_ddrc.flux_wcmd\000uncore\000DDRC write commands\000event=2\000\00000\000\000\000\000\000"
-/* offset=127514 */
+/* offset=129893 */
 "uncore_hisi_l3c.rd_hit_cpipe\000uncore\000Total read hits\000event=7\000\00000\000\000\000\000\000"
-/* offset=127582 */
+/* offset=129961 */
 "uncore_imc.cache_hits\000uncore\000Total cache hits\000event=0x34\000\00000\000\000\000\000\000"
-/* offset=127647 */
+/* offset=130026 */
 "uncore_imc_free_running.cache_miss\000uncore\000Total cache misses\000event=0x12\000\00000\000\000\000\000\000"
-/* offset=127727 */
+/* offset=130106 */
 "user_time\000tool\000User (non-kernel) time in nanoseconds\000config=2\000\00000\000\000\000\000\000"
-/* offset=127797 */
+/* offset=130176 */
 "CPI\000\0001 / IPC\000\000\000\000\000\000\000\000000"
-/* offset=127820 */
+/* offset=130199 */
 "CPUs_utilized\000Default\000(software@cpu\\-clock\\,name\\=cpu\\-clock@ if #target_cpu else software@task\\-clock\\,name\\=task\\-clock@) / (duration_time * 1e9)\000\000Average CPU utilization\000\0001CPUs\000\000\000\000011"
-/* offset=128006 */
+/* offset=130385 */
 "DCache_L2_All\000\000DCache_L2_All_Hits + DCache_L2_All_Miss\000\000\000\000\000\000\000\000000"
-/* offset=128071 */
+/* offset=130450 */
 "DCache_L2_All_Hits\000\000l2_rqsts.demand_data_rd_hit + l2_rqsts.pf_hit + l2_rqsts.rfo_hit\000\000\000\000\000\000\000\000000"
-/* offset=128166 */
+/* offset=130545 */
 "DCache_L2_All_Miss\000\000max(l2_rqsts.all_demand_data_rd - l2_rqsts.demand_data_rd_hit, 0) + l2_rqsts.pf_miss + l2_rqsts.rfo_miss\000\000\000\000\000\000\000\000000"
-/* offset=128301 */
+/* offset=130680 */
 "DCache_L2_Hits\000\000d_ratio(DCache_L2_All_Hits, DCache_L2_All)\000\000\000\000\000\000\000\000000"
-/* offset=128370 */
+/* offset=130749 */
 "DCache_L2_Misses\000\000d_ratio(DCache_L2_All_Miss, DCache_L2_All)\000\000\000\000\000\000\000\000000"
-/* offset=128441 */
-"Frontend_Bound_SMT\000\000idq_uops_not_delivered.core / (4 * (cpu_clk_unhalted.thread / 2 * (1 + cpu_clk_unhalted.one_thread_active / cpu_clk_unhalted.ref_xclk)))\000\000\000\000\000\000\000\000000"
-/* offset=128608 */
-"IPC\000group1\000inst_retired.any / cpu_clk_unhalted.thread\000\000\000\000\000\000\000\000000"
-/* offset=128672 */
-"L1D_Cache_Fill_BW\000\00064 * l1d.replacement / 1e9 / duration_time\000\000\000\000\000\000\000\000000"
-/* offset=128744 */
-"M1\000\000ipc + M2\000\000\000\000\000\000\000\000000"
-/* offset=128767 */
-"M2\000\000ipc + M1\000\000\000\000\000\000\000\000000"
-/* offset=128790 */
-"M3\000\0001 / M3\000\000\000\000\000\000\000\000000"
-/* offset=128811 */
-"Test metricgroup 1\000"
-/* offset=128830 */
-"Test metricgroup 1A\000"
-/* offset=128850 */
-"backend_cycles_idle\000Default\000(stalled\\-cycles\\-backend / cpu\\-cycles if has_event(stalled\\-cycles\\-backend) else 0)\000backend_cycles_idle > 0.2\000Backend stalls per cycle\000\000\000\000\000\000001"
-/* offset=129024 */
-"branch_frequency\000Default\000branches / (software@cpu\\-clock\\,name\\=cpu\\-clock@ if #target_cpu else software@task\\-clock\\,name\\=task\\-clock@)\000\000Branches per CPU second\000\0001000M/sec\000\000\000\000011"
-/* offset=129204 */
-"branch_miss_rate\000Default\000branch\\-misses / branches\000branch_miss_rate > 0.05\000Branch miss rate\000\000100%\000\000\000\000001"
-/* offset=129308 */
-"cache_miss_cycles\000group1\000dcache_miss_cpi + icache_miss_cycles\000\000\000\000\000\000\000\000000"
-/* offset=129380 */
-"cs_per_second\000Default\000software@context\\-switches\\,name\\=context\\-switches@ * 1e9 / (software@cpu\\-clock\\,name\\=cpu\\-clock@ if #target_cpu else software@task\\-clock\\,name\\=task\\-clock@)\000\000Context switches per CPU second\000\0001cs/sec\000\000\000\000011"
-/* offset=129613 */
-"cycles_frequency\000Default\000cpu\\-cycles / (software@cpu\\-clock\\,name\\=cpu\\-clock@ if #target_cpu else software@task\\-clock\\,name\\=task\\-clock@)\000\000Cycles per CPU second\000\0001GHz\000\000\000\000011"
-/* offset=129789 */
-"dcache_miss_cpi\000\000l1d\\-loads\\-misses / inst_retired.any\000\000\000\000\000\000\000\000000"
-/* offset=129854 */
-"dtlb_miss_rate\000Default3\000dTLB\\-load\\-misses / dTLB\\-loads\000dtlb_miss_rate > 0.05\000dTLB miss rate\000\000100%\000\000\000\000001"
-/* offset=129960 */
-"frontend_cycles_idle\000Default\000(stalled\\-cycles\\-frontend / cpu\\-cycles if has_event(stalled\\-cycles\\-frontend) else 0)\000frontend_cycles_idle > 0.1\000Frontend stalls per cycle\000\000\000\000\000\000001"
-/* offset=130139 */
-"group1\000"
-/* offset=130146 */
-"group1A\000"
-/* offset=130154 */
-"icache_miss_cycles\000\000l1i\\-loads\\-misses / inst_retired.any\000\000\000\000\000\000\000\000000"
-/* offset=130222 */
-"insn_per_cycle\000Default\000instructions / cpu\\-cycles\000insn_per_cycle < 1\000Instructions Per Cycle\000\0001instructions\000\000\000\000001"
-/* offset=130335 */
-"itlb_miss_rate\000Default3\000iTLB\\-load\\-misses / iTLB\\-loads\000itlb_miss_rate > 0.05\000iTLB miss rate\000\000100%\000\000\000\000001"
-/* offset=130441 */
-"l1_prefetch_miss_rate\000Default4\000L1\\-dcache\\-prefetch\\-misses / L1\\-dcache\\-prefetches\000l1_prefetch_miss_rate > 0.05\000L1 prefetch miss rate\000\000100%\000\000\000\000001"
-/* offset=130589 */
-"l1d_miss_rate\000Default2\000L1\\-dcache\\-load\\-misses / L1\\-dcache\\-loads\000l1d_miss_rate > 0.05\000L1D  miss rate\000\000100%\000\000\000\000001"
-/* offset=130705 */
-"l1i_miss_rate\000Default3\000L1\\-icache\\-load\\-misses / L1\\-icache\\-loads\000l1i_miss_rate > 0.05\000L1I miss rate\000\000100%\000\000\000\000001"
 /* offset=130820 */
+"Frontend_Bound_SMT\000\000idq_uops_not_delivered.core / (4 * (cpu_clk_unhalted.thread / 2 * (1 + cpu_clk_unhalted.one_thread_active / cpu_clk_unhalted.ref_xclk)))\000\000\000\000\000\000\000\000000"
+/* offset=130987 */
+"IPC\000group1\000inst_retired.any / cpu_clk_unhalted.thread\000\000\000\000\000\000\000\000000"
+/* offset=131051 */
+"L1D_Cache_Fill_BW\000\00064 * l1d.replacement / 1e9 / duration_time\000\000\000\000\000\000\000\000000"
+/* offset=131123 */
+"M1\000\000ipc + M2\000\000\000\000\000\000\000\000000"
+/* offset=131146 */
+"M2\000\000ipc + M1\000\000\000\000\000\000\000\000000"
+/* offset=131169 */
+"M3\000\0001 / M3\000\000\000\000\000\000\000\000000"
+/* offset=131190 */
+"Test metricgroup 1\000"
+/* offset=131209 */
+"Test metricgroup 1A\000"
+/* offset=131229 */
+"backend_cycles_idle\000Default\000(stalled\\-cycles\\-backend / cpu\\-cycles if has_event(stalled\\-cycles\\-backend) else 0)\000backend_cycles_idle > 0.2\000Backend stalls per cycle\000\000\000\000\000\000001"
+/* offset=131403 */
+"branch_frequency\000Default\000branches / (software@cpu\\-clock\\,name\\=cpu\\-clock@ if #target_cpu else software@task\\-clock\\,name\\=task\\-clock@)\000\000Branches per CPU second\000\0001000M/sec\000\000\000\000011"
+/* offset=131583 */
+"branch_miss_rate\000Default\000branch\\-misses / branches\000branch_miss_rate > 0.05\000Branch miss rate\000\000100%\000\000\000\000001"
+/* offset=131687 */
+"cache_miss_cycles\000group1\000dcache_miss_cpi + icache_miss_cycles\000\000\000\000\000\000\000\000000"
+/* offset=131759 */
+"cs_per_second\000Default\000software@context\\-switches\\,name\\=context\\-switches@ * 1e9 / (software@cpu\\-clock\\,name\\=cpu\\-clock@ if #target_cpu else software@task\\-clock\\,name\\=task\\-clock@)\000\000Context switches per CPU second\000\0001cs/sec\000\000\000\000011"
+/* offset=131992 */
+"cycles_frequency\000Default\000cpu\\-cycles / (software@cpu\\-clock\\,name\\=cpu\\-clock@ if #target_cpu else software@task\\-clock\\,name\\=task\\-clock@)\000\000Cycles per CPU second\000\0001GHz\000\000\000\000011"
+/* offset=132168 */
+"dcache_miss_cpi\000\000l1d\\-loads\\-misses / inst_retired.any\000\000\000\000\000\000\000\000000"
+/* offset=132233 */
+"dtlb_miss_rate\000Default3\000dTLB\\-load\\-misses / dTLB\\-loads\000dtlb_miss_rate > 0.05\000dTLB miss rate\000\000100%\000\000\000\000001"
+/* offset=132339 */
+"frontend_cycles_idle\000Default\000(stalled\\-cycles\\-frontend / cpu\\-cycles if has_event(stalled\\-cycles\\-frontend) else 0)\000frontend_cycles_idle > 0.1\000Frontend stalls per cycle\000\000\000\000\000\000001"
+/* offset=132518 */
+"group1\000"
+/* offset=132525 */
+"group1A\000"
+/* offset=132533 */
+"icache_miss_cycles\000\000l1i\\-loads\\-misses / inst_retired.any\000\000\000\000\000\000\000\000000"
+/* offset=132601 */
+"insn_per_cycle\000Default\000instructions / cpu\\-cycles\000insn_per_cycle < 1\000Instructions Per Cycle\000\0001instructions\000\000\000\000001"
+/* offset=132714 */
+"itlb_miss_rate\000Default3\000iTLB\\-load\\-misses / iTLB\\-loads\000itlb_miss_rate > 0.05\000iTLB miss rate\000\000100%\000\000\000\000001"
+/* offset=132820 */
+"l1_prefetch_miss_rate\000Default4\000L1\\-dcache\\-prefetch\\-misses / L1\\-dcache\\-prefetches\000l1_prefetch_miss_rate > 0.05\000L1 prefetch miss rate\000\000100%\000\000\000\000001"
+/* offset=132968 */
+"l1d_miss_rate\000Default2\000L1\\-dcache\\-load\\-misses / L1\\-dcache\\-loads\000l1d_miss_rate > 0.05\000L1D  miss rate\000\000100%\000\000\000\000001"
+/* offset=133084 */
+"l1i_miss_rate\000Default3\000L1\\-icache\\-load\\-misses / L1\\-icache\\-loads\000l1i_miss_rate > 0.05\000L1I miss rate\000\000100%\000\000\000\000001"
+/* offset=133199 */
 "llc_miss_rate\000Default2\000LLC\\-load\\-misses / LLC\\-loads\000llc_miss_rate > 0.05\000LLC miss rate\000\000100%\000\000\000\000001"
-/* offset=130921 */
+/* offset=133300 */
 "migrations_per_second\000Default\000software@cpu\\-migrations\\,name\\=cpu\\-migrations@ * 1e9 / (software@cpu\\-clock\\,name\\=cpu\\-clock@ if #target_cpu else software@task\\-clock\\,name\\=task\\-clock@)\000\000Process migrations to a new CPU per CPU second\000\0001migrations/sec\000\000\000\000011"
-/* offset=131181 */
+/* offset=133560 */
 "page_faults_per_second\000Default\000software@page\\-faults\\,name\\=page\\-faults@ * 1e9 / (software@cpu\\-clock\\,name\\=cpu\\-clock@ if #target_cpu else software@task\\-clock\\,name\\=task\\-clock@)\000\000Page faults per CPU second\000\0001faults/sec\000\000\000\000011"
-/* offset=131412 */
+/* offset=133791 */
 "stalled_cycles_per_instruction\000Default\000(max(stalled\\-cycles\\-frontend, stalled\\-cycles\\-backend) / instructions if has_event(stalled\\-cycles\\-frontend) & has_event(stalled\\-cycles\\-backend) else (stalled\\-cycles\\-frontend / instructions if has_event(stalled\\-cycles\\-frontend) else (stalled\\-cycles\\-backend / instructions if has_event(stalled\\-cycles\\-backend) else 0)))\000\000Max front or backend stalls per instruction\000\000\000\000\000\000001"
 ;
 
@@ -4959,165 +5011,165 @@ static const struct compact_pmu_event pmu_events__common_default_core[] = {
 	/* llc-write-refs\000legacy cache\000Last level cache write accesses\000legacy-cach... */
 	{ 117684 },
 	/* node\000legacy cache\000Local memory read accesses\000legacy-cache-config=6\000\... */
-	{ 118122 },
+	{ 120501 },
 	/* node-access\000legacy cache\000Local memory read accesses\000legacy-cache-config... */
-	{ 118197 },
+	{ 120576 },
 	/* node-load\000legacy cache\000Local memory read accesses\000legacy-cache-config=6... */
-	{ 118279 },
+	{ 120658 },
 	/* node-load-access\000legacy cache\000Local memory read accesses\000legacy-cache-c... */
-	{ 118359 },
+	{ 120738 },
 	/* node-load-miss\000legacy cache\000Local memory read misses\000legacy-cache-confi... */
-	{ 118446 },
+	{ 120825 },
 	/* node-load-misses\000legacy cache\000Local memory read misses\000legacy-cache-con... */
-	{ 118535 },
+	{ 120914 },
 	/* node-load-ops\000legacy cache\000Local memory read accesses\000legacy-cache-conf... */
-	{ 118626 },
+	{ 121005 },
 	/* node-load-reference\000legacy cache\000Local memory read accesses\000legacy-cach... */
-	{ 118710 },
+	{ 121089 },
 	/* node-load-refs\000legacy cache\000Local memory read accesses\000legacy-cache-con... */
-	{ 118800 },
+	{ 121179 },
 	/* node-loads\000legacy cache\000Local memory read accesses\000legacy-cache-config=... */
-	{ 118885 },
+	{ 121264 },
 	/* node-loads-access\000legacy cache\000Local memory read accesses\000legacy-cache-... */
-	{ 118966 },
+	{ 121345 },
 	/* node-loads-miss\000legacy cache\000Local memory read misses\000legacy-cache-conf... */
-	{ 119054 },
+	{ 121433 },
 	/* node-loads-misses\000legacy cache\000Local memory read misses\000legacy-cache-co... */
-	{ 119144 },
+	{ 121523 },
 	/* node-loads-ops\000legacy cache\000Local memory read accesses\000legacy-cache-con... */
-	{ 119236 },
+	{ 121615 },
 	/* node-loads-reference\000legacy cache\000Local memory read accesses\000legacy-cac... */
-	{ 119321 },
+	{ 121700 },
 	/* node-loads-refs\000legacy cache\000Local memory read accesses\000legacy-cache-co... */
-	{ 119412 },
+	{ 121791 },
 	/* node-miss\000legacy cache\000Local memory read misses\000legacy-cache-config=0x1... */
-	{ 119498 },
+	{ 121877 },
 	/* node-misses\000legacy cache\000Local memory read misses\000legacy-cache-config=0... */
-	{ 119582 },
+	{ 121961 },
 	/* node-ops\000legacy cache\000Local memory read accesses\000legacy-cache-config=6\... */
-	{ 119668 },
+	{ 122047 },
 	/* node-prefetch\000legacy cache\000Local memory prefetch accesses\000legacy-cache-... */
-	{ 119747 },
+	{ 122126 },
 	/* node-prefetch-access\000legacy cache\000Local memory prefetch accesses\000legacy... */
-	{ 119839 },
+	{ 122218 },
 	/* node-prefetch-miss\000legacy cache\000Local memory prefetch misses\000legacy-cac... */
-	{ 119938 },
+	{ 122317 },
 	/* node-prefetch-misses\000legacy cache\000Local memory prefetch misses\000legacy-c... */
-	{ 120035 },
+	{ 122414 },
 	/* node-prefetch-ops\000legacy cache\000Local memory prefetch accesses\000legacy-ca... */
-	{ 120134 },
+	{ 122513 },
 	/* node-prefetch-reference\000legacy cache\000Local memory prefetch accesses\000leg... */
-	{ 120230 },
+	{ 122609 },
 	/* node-prefetch-refs\000legacy cache\000Local memory prefetch accesses\000legacy-c... */
-	{ 120332 },
+	{ 122711 },
 	/* node-prefetches\000legacy cache\000Local memory prefetch accesses\000legacy-cach... */
-	{ 120429 },
+	{ 122808 },
 	/* node-prefetches-access\000legacy cache\000Local memory prefetch accesses\000lega... */
-	{ 120523 },
+	{ 122902 },
 	/* node-prefetches-miss\000legacy cache\000Local memory prefetch misses\000legacy-c... */
-	{ 120624 },
+	{ 123003 },
 	/* node-prefetches-misses\000legacy cache\000Local memory prefetch misses\000legacy... */
-	{ 120723 },
+	{ 123102 },
 	/* node-prefetches-ops\000legacy cache\000Local memory prefetch accesses\000legacy-... */
-	{ 120824 },
+	{ 123203 },
 	/* node-prefetches-reference\000legacy cache\000Local memory prefetch accesses\000l... */
-	{ 120922 },
+	{ 123301 },
 	/* node-prefetches-refs\000legacy cache\000Local memory prefetch accesses\000legacy... */
-	{ 121026 },
+	{ 123405 },
 	/* node-read\000legacy cache\000Local memory read accesses\000legacy-cache-config=6... */
-	{ 121125 },
+	{ 123504 },
 	/* node-read-access\000legacy cache\000Local memory read accesses\000legacy-cache-c... */
-	{ 121205 },
+	{ 123584 },
 	/* node-read-miss\000legacy cache\000Local memory read misses\000legacy-cache-confi... */
-	{ 121292 },
+	{ 123671 },
 	/* node-read-misses\000legacy cache\000Local memory read misses\000legacy-cache-con... */
-	{ 121381 },
+	{ 123760 },
 	/* node-read-ops\000legacy cache\000Local memory read accesses\000legacy-cache-conf... */
-	{ 121472 },
+	{ 123851 },
 	/* node-read-reference\000legacy cache\000Local memory read accesses\000legacy-cach... */
-	{ 121556 },
+	{ 123935 },
 	/* node-read-refs\000legacy cache\000Local memory read accesses\000legacy-cache-con... */
-	{ 121646 },
+	{ 124025 },
 	/* node-reference\000legacy cache\000Local memory read accesses\000legacy-cache-con... */
-	{ 121731 },
+	{ 124110 },
 	/* node-refs\000legacy cache\000Local memory read accesses\000legacy-cache-config=6... */
-	{ 121816 },
+	{ 124195 },
 	/* node-speculative-load\000legacy cache\000Local memory prefetch accesses\000legac... */
-	{ 121896 },
+	{ 124275 },
 	/* node-speculative-load-access\000legacy cache\000Local memory prefetch accesses\0... */
-	{ 121996 },
+	{ 124375 },
 	/* node-speculative-load-miss\000legacy cache\000Local memory prefetch misses\000le... */
-	{ 122103 },
+	{ 124482 },
 	/* node-speculative-load-misses\000legacy cache\000Local memory prefetch misses\000... */
-	{ 122208 },
+	{ 124587 },
 	/* node-speculative-load-ops\000legacy cache\000Local memory prefetch accesses\000l... */
-	{ 122315 },
+	{ 124694 },
 	/* node-speculative-load-reference\000legacy cache\000Local memory prefetch accesse... */
-	{ 122419 },
+	{ 124798 },
 	/* node-speculative-load-refs\000legacy cache\000Local memory prefetch accesses\000... */
-	{ 122529 },
+	{ 124908 },
 	/* node-speculative-read\000legacy cache\000Local memory prefetch accesses\000legac... */
-	{ 122634 },
+	{ 125013 },
 	/* node-speculative-read-access\000legacy cache\000Local memory prefetch accesses\0... */
-	{ 122734 },
+	{ 125113 },
 	/* node-speculative-read-miss\000legacy cache\000Local memory prefetch misses\000le... */
-	{ 122841 },
+	{ 125220 },
 	/* node-speculative-read-misses\000legacy cache\000Local memory prefetch misses\000... */
-	{ 122946 },
+	{ 125325 },
 	/* node-speculative-read-ops\000legacy cache\000Local memory prefetch accesses\000l... */
-	{ 123053 },
+	{ 125432 },
 	/* node-speculative-read-reference\000legacy cache\000Local memory prefetch accesse... */
-	{ 123157 },
+	{ 125536 },
 	/* node-speculative-read-refs\000legacy cache\000Local memory prefetch accesses\000... */
-	{ 123267 },
+	{ 125646 },
 	/* node-store\000legacy cache\000Local memory write accesses\000legacy-cache-config... */
-	{ 123372 },
+	{ 125751 },
 	/* node-store-access\000legacy cache\000Local memory write accesses\000legacy-cache... */
-	{ 123458 },
+	{ 125837 },
 	/* node-store-miss\000legacy cache\000Local memory write misses\000legacy-cache-con... */
-	{ 123551 },
+	{ 125930 },
 	/* node-store-misses\000legacy cache\000Local memory write misses\000legacy-cache-c... */
-	{ 123642 },
+	{ 126021 },
 	/* node-store-ops\000legacy cache\000Local memory write accesses\000legacy-cache-co... */
-	{ 123735 },
+	{ 126114 },
 	/* node-store-reference\000legacy cache\000Local memory write accesses\000legacy-ca... */
-	{ 123825 },
+	{ 126204 },
 	/* node-store-refs\000legacy cache\000Local memory write accesses\000legacy-cache-c... */
-	{ 123921 },
+	{ 126300 },
 	/* node-stores\000legacy cache\000Local memory write accesses\000legacy-cache-confi... */
-	{ 124012 },
+	{ 126391 },
 	/* node-stores-access\000legacy cache\000Local memory write accesses\000legacy-cach... */
-	{ 124099 },
+	{ 126478 },
 	/* node-stores-miss\000legacy cache\000Local memory write misses\000legacy-cache-co... */
-	{ 124193 },
+	{ 126572 },
 	/* node-stores-misses\000legacy cache\000Local memory write misses\000legacy-cache-... */
-	{ 124285 },
+	{ 126664 },
 	/* node-stores-ops\000legacy cache\000Local memory write accesses\000legacy-cache-c... */
-	{ 124379 },
+	{ 126758 },
 	/* node-stores-reference\000legacy cache\000Local memory write accesses\000legacy-c... */
-	{ 124470 },
+	{ 126849 },
 	/* node-stores-refs\000legacy cache\000Local memory write accesses\000legacy-cache-... */
-	{ 124567 },
+	{ 126946 },
 	/* node-write\000legacy cache\000Local memory write accesses\000legacy-cache-config... */
-	{ 124659 },
+	{ 127038 },
 	/* node-write-access\000legacy cache\000Local memory write accesses\000legacy-cache... */
-	{ 124745 },
+	{ 127124 },
 	/* node-write-miss\000legacy cache\000Local memory write misses\000legacy-cache-con... */
-	{ 124838 },
+	{ 127217 },
 	/* node-write-misses\000legacy cache\000Local memory write misses\000legacy-cache-c... */
-	{ 124929 },
+	{ 127308 },
 	/* node-write-ops\000legacy cache\000Local memory write accesses\000legacy-cache-co... */
-	{ 125022 },
+	{ 127401 },
 	/* node-write-reference\000legacy cache\000Local memory write accesses\000legacy-ca... */
-	{ 125112 },
+	{ 127491 },
 	/* node-write-refs\000legacy cache\000Local memory write accesses\000legacy-cache-c... */
-	{ 125208 },
+	{ 127587 },
 	/* ref-cycles\000legacy hardware\000Total cycles; not affected by CPU frequency sca... */
-	{ 125921 },
+	{ 128300 },
 	/* stalled-cycles-backend\000legacy hardware\000Stalled cycles during retirement [T... */
-	{ 126352 },
+	{ 128731 },
 	/* stalled-cycles-frontend\000legacy hardware\000Stalled cycles during issue [This ... */
-	{ 126505 },
+	{ 128884 },
 };
 static const struct compact_pmu_event pmu_events__common_software[] = {
 	/* alignment-faults\000software\000Number of kernel handled memory alignment faults... */
@@ -5143,13 +5195,13 @@ static const struct compact_pmu_event pmu_events__common_software[] = {
 	/* major-faults\000software\000Number of major page faults. Major faults require I/... */
 	{ 117778 },
 	/* migrations\000software\000Number of times a process has migrated to a new CPU [T... */
-	{ 117881 },
+	{ 120260 },
 	/* minor-faults\000software\000Number of minor page faults. Minor faults don't requ... */
-	{ 118013 },
+	{ 120392 },
 	/* page-faults\000software\000Number of page faults [This event is an alias of faul... */
-	{ 125826 },
+	{ 128205 },
 	/* task-clock\000software\000Per-task high-resolution timer based event\000config=1... */
-	{ 127202 },
+	{ 129581 },
 };
 static const struct compact_pmu_event pmu_events__common_tool[] = {
 	/* core_wide\000tool\0001 if not SMT, if SMT are events being gathered on all SMT t... */
@@ -5158,28 +5210,80 @@ static const struct compact_pmu_event pmu_events__common_tool[] = {
 	{ 36751 },
 	/* has_pmem\000tool\0001 if persistent memory installed otherwise 0\000config=4\000... */
 	{ 37279 },
+	/* memory_anon_huge_pages\000tool\000Memory backed by anonymous huge pages in bytes... */
+	{ 117881 },
+	/* memory_anonymous\000tool\000Memory not mapped to a file (anonymous) in bytes\000... */
+	{ 117975 },
+	/* memory_data\000tool\000Memory dedicated to data and stack in bytes\000config=0x1... */
+	{ 118066 },
+	/* memory_file_pmd_mapped\000tool\000Memory backed by file and mapped with Page Mid... */
+	{ 118147 },
+	/* memory_ksm\000tool\000Memory shared via Kernel Samepage Merging (KSM) in bytes\0... */
+	{ 118270 },
+	/* memory_lazyfree\000tool\000Memory marked as LazyFree in bytes\000config=0x14\000... */
+	{ 118363 },
+	/* memory_locked\000tool\000Memory locked in RAM in bytes\000config=0x15\000\00000\... */
+	{ 118439 },
+	/* memory_private_clean\000tool\000Private clean memory (not shared, not modified) ... */
+	{ 118508 },
+	/* memory_private_dirty\000tool\000Private dirty memory (not shared, modified) in b... */
+	{ 118611 },
+	/* memory_private_hugetlb\000tool\000Private memory backed by huge pages in bytes\0... */
+	{ 118710 },
+	/* memory_pss\000tool\000Proportional Share Size (PSS) in bytes\000config=0x19\000\... */
+	{ 118803 },
+	/* memory_pss_anon\000tool\000Proportional Share Size (PSS) for anonymous memory in... */
+	{ 118878 },
+	/* memory_pss_dirty\000tool\000Proportional Share Size (PSS) for dirty memory in by... */
+	{ 118979 },
+	/* memory_pss_file\000tool\000Proportional Share Size (PSS) for file-backed memory ... */
+	{ 119077 },
+	/* memory_pss_shmem\000tool\000Proportional Share Size (PSS) for shared memory in b... */
+	{ 119180 },
+	/* memory_referenced\000tool\000Memory marked as referenced/accessed in bytes\000co... */
+	{ 119279 },
+	/* memory_rss\000tool\000Resident Set Size (RSS) in bytes\000config=0x1f\000\00000\... */
+	{ 119368 },
+	/* memory_shared_clean\000tool\000Shared clean memory (shared with other processes,... */
+	{ 119437 },
+	/* memory_shared_dirty\000tool\000Shared dirty memory (shared with other processes,... */
+	{ 119555 },
+	/* memory_shared_hugetlb\000tool\000Shared memory backed by huge pages in bytes\000... */
+	{ 119669 },
+	/* memory_shmem_pmd_mapped\000tool\000Shared memory mapped with Page Middle Directo... */
+	{ 119760 },
+	/* memory_size\000tool\000Virtual memory size in bytes\000config=0x24\000\00000\000... */
+	{ 119872 },
+	/* memory_swap\000tool\000Memory swapped out to disk in bytes\000config=0x25\000\00... */
+	{ 119938 },
+	/* memory_swap_pss\000tool\000Proportional Share Size (PSS) for swap memory in byte... */
+	{ 120011 },
+	/* memory_text\000tool\000Memory dedicated to code (text segment) in bytes\000confi... */
+	{ 120107 },
+	/* memory_uss\000tool\000Unique Set Size (USS) in bytes\000config=0x28\000\00000\00... */
+	{ 120193 },
 	/* num_cores\000tool\000Number of cores. A core consists of 1 or more thread, with ... */
-	{ 125299 },
+	{ 127678 },
 	/* num_cpus\000tool\000Number of logical Linux CPUs. There may be multiple such CPU... */
-	{ 125444 },
+	{ 127823 },
 	/* num_cpus_online\000tool\000Number of online logical Linux CPUs. There may be mul... */
-	{ 125547 },
+	{ 127926 },
 	/* num_dies\000tool\000Number of dies. Each die has 1 or more cores\000config=8\000... */
-	{ 125664 },
+	{ 128043 },
 	/* num_packages\000tool\000Number of packages. Each package has 1 or more die\000co... */
-	{ 125740 },
+	{ 128119 },
 	/* slots\000tool\000Number of functional units that in parallel can execute parts o... */
-	{ 126135 },
+	{ 128514 },
 	/* smt_on\000tool\0001 if simultaneous multithreading (aka hyperthreading) is enabl... */
-	{ 126245 },
+	{ 128624 },
 	/* system_time\000tool\000System/kernel time in nanoseconds\000config=3\000\00000\0... */
-	{ 126951 },
+	{ 129330 },
 	/* system_tsc_freq\000tool\000The amount a Time Stamp Counter (TSC) increases per s... */
-	{ 127019 },
+	{ 129398 },
 	/* target_cpu\000tool\0001 if CPUs being analyzed, 0 if threads/processes\000config... */
-	{ 127118 },
+	{ 129497 },
 	/* user_time\000tool\000User (non-kernel) time in nanoseconds\000config=2\000\00000... */
-	{ 127727 },
+	{ 130106 },
 
 };
 
@@ -5203,39 +5307,39 @@ static const struct pmu_table_entry pmu_events__common[] = {
 
 static const struct compact_pmu_event pmu_metrics__common_default_core[] = {
 	/* CPUs_utilized\000Default\000(software@cpu\\-clock\\,name\\=cpu\\-clock@ if #targ... */
-	{ 127820 },
+	{ 130199 },
 	/* backend_cycles_idle\000Default\000(stalled\\-cycles\\-backend / cpu\\-cycles if ... */
-	{ 128850 },
+	{ 131229 },
 	/* branch_frequency\000Default\000branches / (software@cpu\\-clock\\,name\\=cpu\\-c... */
-	{ 129024 },
+	{ 131403 },
 	/* branch_miss_rate\000Default\000branch\\-misses / branches\000branch_miss_rate > ... */
-	{ 129204 },
+	{ 131583 },
 	/* cs_per_second\000Default\000software@context\\-switches\\,name\\=context\\-switc... */
-	{ 129380 },
+	{ 131759 },
 	/* cycles_frequency\000Default\000cpu\\-cycles / (software@cpu\\-clock\\,name\\=cpu... */
-	{ 129613 },
+	{ 131992 },
 	/* dtlb_miss_rate\000Default3\000dTLB\\-load\\-misses / dTLB\\-loads\000dtlb_miss_r... */
-	{ 129854 },
+	{ 132233 },
 	/* frontend_cycles_idle\000Default\000(stalled\\-cycles\\-frontend / cpu\\-cycles i... */
-	{ 129960 },
+	{ 132339 },
 	/* insn_per_cycle\000Default\000instructions / cpu\\-cycles\000insn_per_cycle < 1\0... */
-	{ 130222 },
+	{ 132601 },
 	/* itlb_miss_rate\000Default3\000iTLB\\-load\\-misses / iTLB\\-loads\000itlb_miss_r... */
-	{ 130335 },
+	{ 132714 },
 	/* l1_prefetch_miss_rate\000Default4\000L1\\-dcache\\-prefetch\\-misses / L1\\-dcac... */
-	{ 130441 },
+	{ 132820 },
 	/* l1d_miss_rate\000Default2\000L1\\-dcache\\-load\\-misses / L1\\-dcache\\-loads\0... */
-	{ 130589 },
+	{ 132968 },
 	/* l1i_miss_rate\000Default3\000L1\\-icache\\-load\\-misses / L1\\-icache\\-loads\0... */
-	{ 130705 },
+	{ 133084 },
 	/* llc_miss_rate\000Default2\000LLC\\-load\\-misses / LLC\\-loads\000llc_miss_rate ... */
-	{ 130820 },
+	{ 133199 },
 	/* migrations_per_second\000Default\000software@cpu\\-migrations\\,name\\=cpu\\-mig... */
-	{ 130921 },
+	{ 133300 },
 	/* page_faults_per_second\000Default\000software@page\\-faults\\,name\\=page\\-faul... */
-	{ 131181 },
+	{ 133560 },
 	/* stalled_cycles_per_instruction\000Default\000(max(stalled\\-cycles\\-frontend, s... */
-	{ 131412 },
+	{ 133791 },
 
 };
 
@@ -5259,15 +5363,15 @@ static const struct compact_pmu_event pmu_events__test_soc_cpu_default_core[] = 
 	/* l3_cache_rd\000cache\000L3 cache access, read\000event=0x40\000\00000\000\000\00... */
 	{ 110272 },
 	/* segment_reg_loads.any\000other\000Number of segment register loads\000event=6,pe... */
-	{ 126033 },
+	{ 128412 },
 };
 static const struct compact_pmu_event pmu_events__test_soc_cpu_hisi_sccl_ddrc[] = {
 	/* uncore_hisi_ddrc.flux_wcmd\000uncore\000DDRC write commands\000event=2\000\00000... */
-	{ 127444 },
+	{ 129823 },
 };
 static const struct compact_pmu_event pmu_events__test_soc_cpu_hisi_sccl_l3c[] = {
 	/* uncore_hisi_l3c.rd_hit_cpipe\000uncore\000Total read hits\000event=7\000\00000\0... */
-	{ 127514 },
+	{ 129893 },
 };
 static const struct compact_pmu_event pmu_events__test_soc_cpu_uncore_cbox[] = {
 	/* event-hyphen\000uncore\000UNC_CBO_HYPHEN\000event=0xe0\000\00000\000\000\000\000... */
@@ -5275,15 +5379,15 @@ static const struct compact_pmu_event pmu_events__test_soc_cpu_uncore_cbox[] = {
 	/* event-two-hyph\000uncore\000UNC_CBO_TWO_HYPH\000event=0xc0\000\00000\000\000\000... */
 	{ 37126 },
 	/* unc_cbo_xsnp_response.miss_eviction\000uncore\000A cross-core snoop resulted fro... */
-	{ 127290 },
+	{ 129669 },
 };
 static const struct compact_pmu_event pmu_events__test_soc_cpu_uncore_imc[] = {
 	/* uncore_imc.cache_hits\000uncore\000Total cache hits\000event=0x34\000\00000\000\... */
-	{ 127582 },
+	{ 129961 },
 };
 static const struct compact_pmu_event pmu_events__test_soc_cpu_uncore_imc_free_running[] = {
 	/* uncore_imc_free_running.cache_miss\000uncore\000Total cache misses\000event=0x12... */
-	{ 127647 },
+	{ 130026 },
 
 };
 
@@ -5322,35 +5426,35 @@ static const struct pmu_table_entry pmu_events__test_soc_cpu[] = {
 
 static const struct compact_pmu_event pmu_metrics__test_soc_cpu_default_core[] = {
 	/* CPI\000\0001 / IPC\000\000\000\000\000\000\000\000000 */
-	{ 127797 },
+	{ 130176 },
 	/* DCache_L2_All\000\000DCache_L2_All_Hits + DCache_L2_All_Miss\000\000\000\000\000... */
-	{ 128006 },
+	{ 130385 },
 	/* DCache_L2_All_Hits\000\000l2_rqsts.demand_data_rd_hit + l2_rqsts.pf_hit + l2_rqs... */
-	{ 128071 },
+	{ 130450 },
 	/* DCache_L2_All_Miss\000\000max(l2_rqsts.all_demand_data_rd - l2_rqsts.demand_data... */
-	{ 128166 },
+	{ 130545 },
 	/* DCache_L2_Hits\000\000d_ratio(DCache_L2_All_Hits, DCache_L2_All)\000\000\000\000... */
-	{ 128301 },
+	{ 130680 },
 	/* DCache_L2_Misses\000\000d_ratio(DCache_L2_All_Miss, DCache_L2_All)\000\000\000\0... */
-	{ 128370 },
+	{ 130749 },
 	/* Frontend_Bound_SMT\000\000idq_uops_not_delivered.core / (4 * (cpu_clk_unhalted.t... */
-	{ 128441 },
+	{ 130820 },
 	/* IPC\000group1\000inst_retired.any / cpu_clk_unhalted.thread\000\000\000\000\000\... */
-	{ 128608 },
+	{ 130987 },
 	/* L1D_Cache_Fill_BW\000\00064 * l1d.replacement / 1e9 / duration_time\000\000\000\... */
-	{ 128672 },
+	{ 131051 },
 	/* M1\000\000ipc + M2\000\000\000\000\000\000\000\000000 */
-	{ 128744 },
+	{ 131123 },
 	/* M2\000\000ipc + M1\000\000\000\000\000\000\000\000000 */
-	{ 128767 },
+	{ 131146 },
 	/* M3\000\0001 / M3\000\000\000\000\000\000\000\000000 */
-	{ 128790 },
+	{ 131169 },
 	/* cache_miss_cycles\000group1\000dcache_miss_cpi + icache_miss_cycles\000\000\000\... */
-	{ 129308 },
+	{ 131687 },
 	/* dcache_miss_cpi\000\000l1d\\-loads\\-misses / inst_retired.any\000\000\000\000\0... */
-	{ 129789 },
+	{ 132168 },
 	/* icache_miss_cycles\000\000l1i\\-loads\\-misses / inst_retired.any\000\000\000\00... */
-	{ 130154 },
+	{ 132533 },
 
 };
 
@@ -5364,15 +5468,15 @@ static const struct pmu_table_entry pmu_metrics__test_soc_cpu[] = {
 
 static const struct compact_pmu_event pmu_events__test_soc_sys_uncore_sys_ccn_pmu[] = {
 	/* sys_ccn_pmu.read_cycles\000uncore\000ccn read-cycles event\000config=0x2c\0000x0... */
-	{ 126655 },
+	{ 129034 },
 };
 static const struct compact_pmu_event pmu_events__test_soc_sys_uncore_sys_cmn_pmu[] = {
 	/* sys_cmn_pmu.hnf_cache_miss\000uncore\000Counts total cache misses in first looku... */
-	{ 126732 },
+	{ 129111 },
 };
 static const struct compact_pmu_event pmu_events__test_soc_sys_uncore_sys_ddr_pmu[] = {
 	/* sys_ddr_pmu.write_cycles\000uncore\000ddr write-cycles event\000event=0x2b\000v8... */
-	{ 126875 },
+	{ 129254 },
 
 };
 
@@ -5401,8 +5505,8 @@ struct pmu_metricgroup_entry {
 };
 
 static const struct pmu_metricgroup_entry pmu_metricgroups__test_soc_cpu[] = {
-	{ 130139, 128811 }, /* group1\000 => Test metricgroup 1\000 */
-	{ 130146, 128830 }, /* group1A\000 => Test metricgroup 1A\000 */
+	{ 132518, 131190 }, /* group1\000 => Test metricgroup 1\000 */
+	{ 132525, 131209 }, /* group1A\000 => Test metricgroup 1A\000 */
 };
 
 /* Struct used to make the PMU event table implementation opaque to callers. */

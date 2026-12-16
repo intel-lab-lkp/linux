@@ -2,9 +2,11 @@
 #include "cgroup.h"
 #include "counts.h"
 #include "cputopo.h"
+#include "evlist.h"
 #include "evsel.h"
 #include "pmu.h"
 #include "print-events.h"
+#include "rlimit.h"
 #include "smt.h"
 #include "stat.h"
 #include "time-utils.h"
@@ -12,12 +14,24 @@
 #include "tsc.h"
 #include <api/fs/fs.h>
 #include <api/io.h>
+#include <api/io_dir.h>
 #include <internal/threadmap.h>
 #include <perf/threadmap.h>
+#include <ctype.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #define INVALID_START_TIME ~0ULL
+#define NR_MEMORY_EVENTS \
+	(TOOL_PMU__EVENT_MEMORY_USS - TOOL_PMU__EVENT_MEMORY_ANON_HUGE_PAGES + 1)
 
 static const char *const tool_pmu__event_names[TOOL_PMU__EVENT_MAX] = {
 	NULL,
@@ -35,6 +49,32 @@ static const char *const tool_pmu__event_names[TOOL_PMU__EVENT_MAX] = {
 	"system_tsc_freq",
 	"core_wide",
 	"target_cpu",
+	"memory_anon_huge_pages",
+	"memory_anonymous",
+	"memory_data",
+	"memory_file_pmd_mapped",
+	"memory_ksm",
+	"memory_lazyfree",
+	"memory_locked",
+	"memory_private_clean",
+	"memory_private_dirty",
+	"memory_private_hugetlb",
+	"memory_pss",
+	"memory_pss_anon",
+	"memory_pss_dirty",
+	"memory_pss_file",
+	"memory_pss_shmem",
+	"memory_referenced",
+	"memory_rss",
+	"memory_shared_clean",
+	"memory_shared_dirty",
+	"memory_shared_hugetlb",
+	"memory_shmem_pmd_mapped",
+	"memory_size",
+	"memory_swap",
+	"memory_swap_pss",
+	"memory_text",
+	"memory_uss",
 };
 
 bool tool_pmu__skip_event(const char *name __maybe_unused)
@@ -117,7 +157,7 @@ static bool read_until_char(struct io *io, char e)
 
 	do {
 		c = io__get_char(io);
-		if (c == -1)
+		if (c == -1 && io->eof)
 			return false;
 	} while (c != e);
 	return true;
@@ -203,6 +243,226 @@ static int read_pid_stat_field(int fd, int field, __u64 *val)
 	return -EINVAL;
 }
 
+bool tool_pmu__is_memory_event(enum tool_pmu_event ev)
+{
+	return ev >= TOOL_PMU__EVENT_MEMORY_ANON_HUGE_PAGES &&
+	       ev <= TOOL_PMU__EVENT_MEMORY_USS;
+}
+
+static bool tool_pmu__is_statm_event(enum tool_pmu_event ev)
+{
+	return ev == TOOL_PMU__EVENT_MEMORY_SIZE ||
+	       ev == TOOL_PMU__EVENT_MEMORY_RSS ||
+	       ev == TOOL_PMU__EVENT_MEMORY_DATA ||
+	       ev == TOOL_PMU__EVENT_MEMORY_TEXT;
+}
+
+static int tool_pmu__memory_event_idx(enum tool_pmu_event ev)
+{
+	return ev - TOOL_PMU__EVENT_MEMORY_ANON_HUGE_PAGES;
+}
+
+struct smaps_rollup_key {
+	const char *key;
+	enum tool_pmu_event ev;
+};
+
+static const struct smaps_rollup_key smaps_rollup_keys[] = {
+	{ "AnonHugePages", TOOL_PMU__EVENT_MEMORY_ANON_HUGE_PAGES },
+	{ "Anonymous", TOOL_PMU__EVENT_MEMORY_ANONYMOUS },
+	{ "FilePmdMapped", TOOL_PMU__EVENT_MEMORY_FILE_PMD_MAPPED },
+	{ "KSM", TOOL_PMU__EVENT_MEMORY_KSM },
+	{ "LazyFree", TOOL_PMU__EVENT_MEMORY_LAZYFREE },
+	{ "Locked", TOOL_PMU__EVENT_MEMORY_LOCKED },
+	{ "Private_Clean", TOOL_PMU__EVENT_MEMORY_PRIVATE_CLEAN },
+	{ "Private_Dirty", TOOL_PMU__EVENT_MEMORY_PRIVATE_DIRTY },
+	{ "Private_Hugetlb", TOOL_PMU__EVENT_MEMORY_PRIVATE_HUGETLB },
+	{ "Pss", TOOL_PMU__EVENT_MEMORY_PSS },
+	{ "Pss_Anon", TOOL_PMU__EVENT_MEMORY_PSS_ANON },
+	{ "Pss_Dirty", TOOL_PMU__EVENT_MEMORY_PSS_DIRTY },
+	{ "Pss_File", TOOL_PMU__EVENT_MEMORY_PSS_FILE },
+	{ "Pss_Shmem", TOOL_PMU__EVENT_MEMORY_PSS_SHMEM },
+	{ "Referenced", TOOL_PMU__EVENT_MEMORY_REFERENCED },
+	{ "Shared_Clean", TOOL_PMU__EVENT_MEMORY_SHARED_CLEAN },
+	{ "Shared_Dirty", TOOL_PMU__EVENT_MEMORY_SHARED_DIRTY },
+	{ "Shared_Hugetlb", TOOL_PMU__EVENT_MEMORY_SHARED_HUGETLB },
+	{ "ShmemPmdMapped", TOOL_PMU__EVENT_MEMORY_SHMEM_PMD_MAPPED },
+	{ "Swap", TOOL_PMU__EVENT_MEMORY_SWAP },
+	{ "SwapPss", TOOL_PMU__EVENT_MEMORY_SWAP_PSS },
+};
+
+static int read_proc_status_u64(struct io *io, const char *key, u64 *val)
+{
+	int ch;
+
+	while (!((ch = io__get_char(io)) == -1 && io->eof)) {
+		/* Check if line starts with key */
+		if (ch == key[0]) {
+			const char *k = key + 1;
+
+			while (*k && (ch = io__get_char(io)) == *k)
+				k++;
+
+			if (!*k) {
+				/* Found key, skip whitespace */
+				while ((ch = io__get_char(io)) == ' ' || ch == '\t')
+					;
+				/* Read value */
+				if (ch >= '0' && ch <= '9') {
+					*val = ch - '0';
+					while ((ch = io__get_char(io)) >= '0' && ch <= '9')
+						*val = *val * 10 + (ch - '0');
+					if (ch != '\n' && !(ch == -1 && io->eof))
+						read_until_char(io, '\n');
+					return 0;
+				}
+			}
+		}
+		/* Skip rest of line */
+		if (ch != '\n' && !(ch == -1 && io->eof))
+			read_until_char(io, '\n');
+	}
+	return -EINVAL;
+}
+
+static int read_pid_tgid(int dir_fd, int *tgid)
+{
+	char buf[1024];
+	struct io io;
+	u64 val;
+	int fd, ret, saved_errno;
+
+	fd = openat(dir_fd, "status", O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return errno == ENOENT ? -ESRCH : -errno;
+
+	errno = 0;
+	io__init(&io, fd, buf, sizeof(buf));
+	ret = read_proc_status_u64(&io, "Tgid:", &val);
+	saved_errno = errno;
+	close(fd);
+	if (!ret) {
+		*tgid = (int)val;
+		return 0;
+	}
+	if (saved_errno == ESRCH || saved_errno == ENOENT ||
+	    faccessat(dir_fd, "stat", F_OK, 0) < 0)
+		return -ESRCH;
+	return saved_errno ? -saved_errno : ret;
+}
+
+static int read_smaps_rollup_all(int fd, u64 vals[NR_MEMORY_EVENTS], u32 *present_mask)
+{
+	char buf[4096], key[32];
+	struct io io;
+	int ch;
+
+	memset(vals, 0, sizeof(u64) * NR_MEMORY_EVENTS);
+	*present_mask = 0;
+	io__init(&io, fd, buf, sizeof(buf));
+
+	while (!((ch = io__get_char(&io)) == -1 && io.eof)) {
+		size_t len = 0;
+
+		while (ch != ':' && ch != '\n' && !(ch == -1 && io.eof)) {
+			if (len + 1 < sizeof(key))
+				key[len++] = ch;
+			ch = io__get_char(&io);
+		}
+		if (ch == ':') {
+			u64 v = 0;
+
+			key[len] = '\0';
+			while ((ch = io__get_char(&io)) == ' ' || ch == '\t')
+				;
+			if (ch >= '0' && ch <= '9') {
+				v = ch - '0';
+				while ((ch = io__get_char(&io)) >= '0' && ch <= '9')
+					v = v * 10 + (ch - '0');
+				for (size_t i = 0; i < ARRAY_SIZE(smaps_rollup_keys); i++) {
+					if (!strcmp(key, smaps_rollup_keys[i].key)) {
+						int idx = tool_pmu__memory_event_idx(
+							smaps_rollup_keys[i].ev);
+
+						vals[idx] = v * 1024;
+						*present_mask |= 1U << idx;
+						break;
+					}
+				}
+			}
+		}
+		if (ch != '\n' && !(ch == -1 && io.eof))
+			read_until_char(&io, '\n');
+	}
+
+	if ((*present_mask & (1U << tool_pmu__memory_event_idx(
+			      TOOL_PMU__EVENT_MEMORY_PRIVATE_CLEAN))) &&
+	    (*present_mask & (1U << tool_pmu__memory_event_idx(
+			      TOOL_PMU__EVENT_MEMORY_PRIVATE_DIRTY)))) {
+		int pc = tool_pmu__memory_event_idx(TOOL_PMU__EVENT_MEMORY_PRIVATE_CLEAN);
+		int pd = tool_pmu__memory_event_idx(TOOL_PMU__EVENT_MEMORY_PRIVATE_DIRTY);
+		int uss = tool_pmu__memory_event_idx(TOOL_PMU__EVENT_MEMORY_USS);
+
+		vals[uss] = vals[pc] + vals[pd];
+		*present_mask |= 1U << uss;
+	}
+
+	return *present_mask ? 0 : -EINVAL;
+}
+
+static int read_statm_all(int fd, u64 vals[NR_MEMORY_EVENTS], u32 *present_mask)
+{
+	long page_sz = sysconf(_SC_PAGE_SIZE);
+	char buf[128];
+	struct io io;
+	__u64 size, res, shared, text, lib, data;
+
+	if (page_sz <= 0)
+		return -EINVAL;
+
+	memset(vals, 0, sizeof(u64) * NR_MEMORY_EVENTS);
+	*present_mask = 0;
+	io__init(&io, fd, buf, sizeof(buf));
+
+	if (io__get_dec(&io, &size) != ' ' ||
+	    io__get_dec(&io, &res) != ' ' ||
+	    io__get_dec(&io, &shared) != ' ' ||
+	    io__get_dec(&io, &text) != ' ' ||
+	    io__get_dec(&io, &lib) != ' ' ||
+	    io__get_dec(&io, &data) < 0)
+		return -EINVAL;
+
+	vals[tool_pmu__memory_event_idx(TOOL_PMU__EVENT_MEMORY_SIZE)] = size * page_sz;
+	vals[tool_pmu__memory_event_idx(TOOL_PMU__EVENT_MEMORY_RSS)] = res * page_sz;
+	vals[tool_pmu__memory_event_idx(TOOL_PMU__EVENT_MEMORY_TEXT)] = text * page_sz;
+	vals[tool_pmu__memory_event_idx(TOOL_PMU__EVENT_MEMORY_DATA)] = data * page_sz;
+	*present_mask = (1U << tool_pmu__memory_event_idx(TOOL_PMU__EVENT_MEMORY_SIZE)) |
+			(1U << tool_pmu__memory_event_idx(TOOL_PMU__EVENT_MEMORY_RSS)) |
+			(1U << tool_pmu__memory_event_idx(TOOL_PMU__EVENT_MEMORY_TEXT)) |
+			(1U << tool_pmu__memory_event_idx(TOOL_PMU__EVENT_MEMORY_DATA));
+	return 0;
+}
+
+static int read_pid_memory_all(int dir_fd, bool is_statm,
+			       u64 vals[NR_MEMORY_EVENTS], u32 *present_mask)
+{
+	int fd, ret;
+
+	fd = openat(dir_fd, is_statm ? "statm" : "smaps_rollup", O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return -errno;
+	ret = is_statm ? read_statm_all(fd, vals, present_mask)
+		       : read_smaps_rollup_all(fd, vals, present_mask);
+	close(fd);
+	return ret;
+}
+
+struct tool_pmu_memory_snapshot {
+	u64 val;
+	int err;
+	bool valid;
+};
+
 int evsel__tool_pmu_prepare_open(struct evsel *evsel,
 				 struct perf_cpu_map *cpus,
 				 int nthreads)
@@ -220,6 +480,18 @@ int evsel__tool_pmu_prepare_open(struct evsel *evsel,
 			evsel->process_time.accumulated_times =
 				xyarray__new(perf_cpu_map__nr(cpus), nthreads, sizeof(__u64));
 			if (!evsel->process_time.accumulated_times)
+				return -ENOMEM;
+		}
+	} else if (tool_pmu__is_memory_event(ev)) {
+		if (evsel->memory_stat.snapshots &&
+		    xyarray__max_y(evsel->memory_stat.snapshots) < nthreads) {
+			xyarray__delete(evsel->memory_stat.snapshots);
+			evsel->memory_stat.snapshots = NULL;
+		}
+		if (!evsel->memory_stat.snapshots) {
+			evsel->memory_stat.snapshots =
+				xyarray__new(1, nthreads, sizeof(struct tool_pmu_memory_snapshot));
+			if (!evsel->memory_stat.snapshots)
 				return -ENOMEM;
 		}
 	}
@@ -258,19 +530,207 @@ static int tool_pmu__read_stat(struct evsel *evsel, int cpu_map_idx, int thread,
 	return err;
 }
 
+static bool memory_dir_has_live_mm(int dir_fd, const char *file)
+{
+	u64 vals[NR_MEMORY_EVENTS];
+	u32 present;
+	int fd, ret;
+
+	fd = openat(dir_fd, "statm", O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return false;
+	ret = read_statm_all(fd, vals, &present);
+	close(fd);
+	if (ret || vals[tool_pmu__memory_event_idx(TOOL_PMU__EVENT_MEMORY_SIZE)] == 0)
+		return false;
+
+	fd = openat(dir_fd, file, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return false;
+	close(fd);
+	return true;
+}
+
+static int open_memory_pid_dir(enum tool_pmu_event ev, int pid,
+			       int *seen_tgids, size_t seen_tgids_cap, int *out_fd)
+{
+	const char *procfs = procfs__mountpoint();
+	const char *file = tool_pmu__is_statm_event(ev) ? "statm" : "smaps_rollup";
+	int dir_fd, test_fd, tgid = -1;
+	char buf[PATH_MAX];
+
+	*out_fd = -1;
+	if (!procfs)
+		return -ENOENT;
+
+	snprintf(buf, sizeof(buf), "%s/%d", procfs, pid);
+	dir_fd = open(buf, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (dir_fd < 0)
+		return errno == ENOENT ? -ESRCH : -errno;
+
+	if (seen_tgids && seen_tgids_cap) {
+		int err = read_pid_tgid(dir_fd, &tgid);
+		size_t mask = seen_tgids_cap - 1;
+		size_t slot;
+
+		if (err) {
+			close(dir_fd);
+			return err;
+		}
+		if (tgid > 0) {
+			slot = ((size_t)tgid * 2654435761U) & mask;
+			while (seen_tgids[slot]) {
+				if (seen_tgids[slot] == tgid) {
+					close(dir_fd);
+					return 0;
+				}
+				slot = (slot + 1) & mask;
+			}
+		}
+		if (tgid > 0 && tgid != pid) {
+			int tgid_fd;
+
+			snprintf(buf, sizeof(buf), "%s/%d", procfs, tgid);
+			tgid_fd = open(buf, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+			if (tgid_fd >= 0) {
+				if (memory_dir_has_live_mm(tgid_fd, file)) {
+					close(dir_fd);
+					dir_fd = tgid_fd;
+				} else {
+					close(tgid_fd);
+				}
+			}
+		}
+	}
+
+	test_fd = openat(dir_fd, file, O_RDONLY | O_CLOEXEC);
+	if (test_fd < 0) {
+		int err = -errno;
+
+		if (err == -ENOENT && faccessat(dir_fd, "stat", F_OK, 0) < 0)
+			err = -ESRCH;
+		close(dir_fd);
+		return err;
+	}
+	close(test_fd);
+
+	if (seen_tgids && seen_tgids_cap && tgid > 0) {
+		size_t mask = seen_tgids_cap - 1;
+		size_t slot = ((size_t)tgid * 2654435761U) & mask;
+
+		while (seen_tgids[slot] && seen_tgids[slot] != tgid)
+			slot = (slot + 1) & mask;
+		seen_tgids[slot] = tgid;
+	}
+
+	*out_fd = dir_fd;
+	return 0;
+}
+
+static int evsel__tool_pmu_open_one(struct evsel *evsel, enum tool_pmu_event ev,
+				    int pid, int idx, int thread,
+				    int *seen_tgids, size_t seen_tgids_cap)
+{
+	if (evsel->core.attr.sample_period) /* no sampling */
+		return -EINVAL;
+
+	if (ev == TOOL_PMU__EVENT_USER_TIME || ev == TOOL_PMU__EVENT_SYSTEM_TIME) {
+		const char *procfs = procfs__mountpoint();
+		__u64 *start_time = NULL;
+		__u64 *accumulated_time = NULL;
+		char buf[PATH_MAX];
+		int fd, err;
+
+		if (!procfs)
+			return -ENOENT;
+		if (pid > -1) {
+			snprintf(buf, sizeof(buf), "%s/%d/stat", procfs, pid);
+			evsel->pid_stat = true;
+		} else {
+			snprintf(buf, sizeof(buf), "%s/stat", procfs);
+		}
+		fd = open(buf, O_RDONLY | O_CLOEXEC);
+		FD(evsel, idx, thread) = fd;
+		if (fd < 0)
+			return -errno;
+
+		start_time = xyarray__entry(evsel->process_time.start_times, idx, thread);
+		accumulated_time = xyarray__entry(evsel->process_time.accumulated_times,
+						  idx, thread);
+		*accumulated_time = 0;
+
+		if (evsel->core.attr.disabled) {
+			evsel->disabled = true;
+			*start_time = INVALID_START_TIME;
+		} else {
+			evsel->disabled = false;
+			err = tool_pmu__read_stat(evsel, idx, thread, start_time);
+			if (err) {
+				close(fd);
+				FD(evsel, idx, thread) = -1;
+				return err;
+			}
+		}
+	} else if (tool_pmu__is_memory_event(ev)) {
+		int fd = -1;
+
+		if (evsel->cgrp)
+			return -EINVAL;
+
+		evsel->disabled = evsel->core.attr.disabled;
+		if (idx == 0 && evsel->memory_stat.snapshots &&
+		    thread < xyarray__max_y(evsel->memory_stat.snapshots)) {
+			struct tool_pmu_memory_snapshot *snap =
+				xyarray__entry(evsel->memory_stat.snapshots, 0, thread);
+
+			snap->val = 0;
+			snap->err = 0;
+			snap->valid = false;
+		}
+		if (pid > -1) {
+			evsel->pid_stat = true;
+			if (idx == 0) {
+				int err = open_memory_pid_dir(ev, pid, seen_tgids,
+							      seen_tgids_cap, &fd);
+
+				if (err)
+					return err;
+			}
+		}
+		/*
+		 * For per-process, FD holds /proc/<pid> directory fd so
+		 * smaps_rollup/statm are opened on read (avoiding caching a
+		 * pre-exec mm_struct), or -1 for deduplicated sibling threads.
+		 * For system-wide (pid == -1), we aggregate in read().
+		 */
+		FD(evsel, idx, thread) = fd;
+	}
+	return 0;
+}
+
 int evsel__tool_pmu_open(struct evsel *evsel,
 			 struct perf_thread_map *threads,
 			 int start_cpu_map_idx, int end_cpu_map_idx)
 {
 	enum tool_pmu_event ev = evsel__tool_event(evsel);
-	int pid = -1, idx = 0, thread = 0, nthreads, err = 0, old_errno;
+	enum rlimit_action set_rlimit = NO_CHANGE;
+	int pid = -1, idx = 0, thread = 0, nthreads, err = 0;
+	int *seen_tgids = NULL;
+	size_t seen_tgids_cap = 0;
 
-	if (ev == TOOL_PMU__EVENT_NUM_CPUS)
+	if (ev == TOOL_PMU__EVENT_NUM_CPUS) {
+		if (evsel->core.attr.sample_period) { /* no sampling */
+			errno = EINVAL;
+			return -EINVAL;
+		}
 		return 0;
+	}
 
 	if (ev == TOOL_PMU__EVENT_DURATION_TIME) {
-		if (evsel->core.attr.sample_period) /* no sampling */
+		if (evsel->core.attr.sample_period) { /* no sampling */
+			errno = EINVAL;
 			return -EINVAL;
+		}
 		evsel->duration_time.accumulated_time = 0;
 		if (evsel->core.attr.disabled) {
 			evsel->disabled = true;
@@ -286,62 +746,59 @@ int evsel__tool_pmu_open(struct evsel *evsel,
 		pid = evsel->cgrp->fd;
 
 	nthreads = perf_thread_map__nr(threads);
+	if (tool_pmu__is_memory_event(ev) && !evsel->cgrp && !evsel->core.system_wide &&
+	    nthreads > 1 && start_cpu_map_idx == 0 && end_cpu_map_idx > 0) {
+		size_t min_cap;
+
+		if ((size_t)nthreads > SIZE_MAX / 4 / sizeof(*seen_tgids)) {
+			errno = ENOMEM;
+			return -ENOMEM;
+		}
+		min_cap = (size_t)nthreads * 2;
+		seen_tgids_cap = 16;
+		while (seen_tgids_cap < min_cap)
+			seen_tgids_cap <<= 1;
+		seen_tgids = calloc(seen_tgids_cap, sizeof(*seen_tgids));
+		if (!seen_tgids) {
+			errno = ENOMEM;
+			return -ENOMEM;
+		}
+	}
+
 	for (idx = start_cpu_map_idx; idx < end_cpu_map_idx; idx++) {
 		for (thread = 0; thread < nthreads; thread++) {
+retry_open:
+			if (thread >= nthreads)
+				break;
 			if (!evsel->cgrp && !evsel->core.system_wide)
 				pid = perf_thread_map__pid(threads, thread);
 
-			if (ev == TOOL_PMU__EVENT_USER_TIME || ev == TOOL_PMU__EVENT_SYSTEM_TIME) {
-				__u64 *start_time = NULL;
-				__u64 *accumulated_time = NULL;
-				int fd;
-
-				if (evsel->core.attr.sample_period) {
-					/* no sampling */
-					err = -EINVAL;
-					goto out_close;
+			err = evsel__tool_pmu_open_one(evsel, ev, pid, idx, thread,
+						       seen_tgids, seen_tgids_cap);
+			if (err) {
+				if (evsel__ignore_missing_thread(evsel, end_cpu_map_idx,
+								 idx, threads, thread,
+								 err)) {
+					nthreads--;
+					err = 0;
+					goto retry_open;
 				}
-				if (pid > -1) {
-					char buf[64];
-
-					snprintf(buf, sizeof(buf), "/proc/%d/stat", pid);
-					fd = open(buf, O_RDONLY);
-					evsel->pid_stat = true;
-				} else {
-					fd = open("/proc/stat", O_RDONLY);
+				if (err == -EMFILE && rlimit__increase_nofile(&set_rlimit)) {
+					err = 0;
+					goto retry_open;
 				}
-				FD(evsel, idx, thread) = fd;
-				if (fd < 0) {
-					err = -errno;
-					goto out_close;
-				}
-				start_time = xyarray__entry(evsel->process_time.start_times, idx,
-							    thread);
-				accumulated_time = xyarray__entry(
-					evsel->process_time.accumulated_times, idx, thread);
-				*accumulated_time = 0;
-
-				if (evsel->core.attr.disabled) {
-					evsel->disabled = true;
-					*start_time = INVALID_START_TIME;
-				} else {
-					evsel->disabled = false;
-					err = tool_pmu__read_stat(evsel, idx, thread, start_time);
-					if (err) {
-						close(fd);
-						FD(evsel, idx, thread) = -1;
-						goto out_close;
-					}
-				}
+				goto out_close;
 			}
+			set_rlimit = NO_CHANGE;
 		}
 	}
+	free(seen_tgids);
 	return 0;
 out_close:
+	free(seen_tgids);
 	if (err)
 		threads->err_thread = thread;
 
-	old_errno = errno;
 	do {
 		while (--thread >= 0) {
 			if (FD(evsel, idx, thread) >= 0)
@@ -350,7 +807,7 @@ out_close:
 		}
 		thread = nthreads;
 	} while (--idx >= start_cpu_map_idx);
-	errno = old_errno;
+	errno = -err;
 	return err;
 }
 
@@ -486,6 +943,32 @@ bool tool_pmu__read_event(enum tool_pmu_event ev,
 		*result = system_wide || (user_requested_cpu_list != NULL) ? 1 : 0;
 		return true;
 
+	case TOOL_PMU__EVENT_MEMORY_SIZE:
+	case TOOL_PMU__EVENT_MEMORY_RSS:
+	case TOOL_PMU__EVENT_MEMORY_PSS:
+	case TOOL_PMU__EVENT_MEMORY_SHARED_CLEAN:
+	case TOOL_PMU__EVENT_MEMORY_SHARED_DIRTY:
+	case TOOL_PMU__EVENT_MEMORY_PRIVATE_CLEAN:
+	case TOOL_PMU__EVENT_MEMORY_PRIVATE_DIRTY:
+	case TOOL_PMU__EVENT_MEMORY_USS:
+	case TOOL_PMU__EVENT_MEMORY_SWAP:
+	case TOOL_PMU__EVENT_MEMORY_SWAP_PSS:
+	case TOOL_PMU__EVENT_MEMORY_PSS_DIRTY:
+	case TOOL_PMU__EVENT_MEMORY_PSS_ANON:
+	case TOOL_PMU__EVENT_MEMORY_PSS_FILE:
+	case TOOL_PMU__EVENT_MEMORY_PSS_SHMEM:
+	case TOOL_PMU__EVENT_MEMORY_REFERENCED:
+	case TOOL_PMU__EVENT_MEMORY_ANONYMOUS:
+	case TOOL_PMU__EVENT_MEMORY_KSM:
+	case TOOL_PMU__EVENT_MEMORY_LAZYFREE:
+	case TOOL_PMU__EVENT_MEMORY_ANON_HUGE_PAGES:
+	case TOOL_PMU__EVENT_MEMORY_SHMEM_PMD_MAPPED:
+	case TOOL_PMU__EVENT_MEMORY_FILE_PMD_MAPPED:
+	case TOOL_PMU__EVENT_MEMORY_SHARED_HUGETLB:
+	case TOOL_PMU__EVENT_MEMORY_PRIVATE_HUGETLB:
+	case TOOL_PMU__EVENT_MEMORY_LOCKED:
+	case TOOL_PMU__EVENT_MEMORY_DATA:
+	case TOOL_PMU__EVENT_MEMORY_TEXT:
 	case TOOL_PMU__EVENT_NONE:
 	case TOOL_PMU__EVENT_DURATION_TIME:
 	case TOOL_PMU__EVENT_USER_TIME:
@@ -517,6 +1000,173 @@ static void perf_counts__update(struct perf_counts_values *count,
 		count->lost = 0;
 	}
 }
+
+static int tool_pmu__aggregate_memory_all(bool is_statm,
+					  u64 vals[NR_MEMORY_EVENTS],
+					  u32 *present_mask)
+{
+	const char *procfs = procfs__mountpoint();
+	struct io_dir iod;
+	struct io_dirent64 *ent;
+	char buf[PATH_MAX];
+	int fd, proc_fd;
+
+	memset(vals, 0, sizeof(u64) * NR_MEMORY_EVENTS);
+	*present_mask = 0;
+
+	if (!procfs)
+		return -ENOENT;
+
+	proc_fd = open(procfs, O_DIRECTORY | O_RDONLY | O_CLOEXEC);
+	if (proc_fd < 0)
+		return -errno;
+
+	io_dir__init(&iod, proc_fd);
+
+	while ((ent = io_dir__readdir(&iod)) != NULL) {
+		u64 pid_vals[NR_MEMORY_EVENTS];
+		u32 pid_present;
+		int ret;
+
+		if (!isdigit((unsigned char)ent->d_name[0]))
+			continue;
+
+		if (!io_dir__is_dir(&iod, ent))
+			continue;
+
+		snprintf(buf, sizeof(buf), "%s/%s", ent->d_name,
+			 is_statm ? "statm" : "smaps_rollup");
+
+		fd = openat(proc_fd, buf, O_RDONLY | O_CLOEXEC);
+		if (fd < 0)
+			continue;
+
+		ret = is_statm ? read_statm_all(fd, pid_vals, &pid_present)
+			       : read_smaps_rollup_all(fd, pid_vals, &pid_present);
+		close(fd);
+		if (ret)
+			continue;
+
+		for (int i = 0; i < NR_MEMORY_EVENTS; i++) {
+			if (pid_present & (1U << i)) {
+				if (vals[i] > UINT64_MAX - pid_vals[i])
+					vals[i] = UINT64_MAX;
+				else
+					vals[i] += pid_vals[i];
+				*present_mask |= 1U << i;
+			}
+		}
+	}
+	close(proc_fd);
+	return 0;
+}
+
+static bool tool_pmu__memory_events_compatible(struct evsel *evsel,
+					       struct evsel *member,
+					       int thread,
+					       const struct stat *evsel_st)
+{
+	enum tool_pmu_event ev, m_ev;
+
+	if (member == evsel || !evsel__is_tool(member))
+		return false;
+
+	ev = evsel__tool_event(evsel);
+	m_ev = evsel__tool_event(member);
+	if (!tool_pmu__is_memory_event(m_ev) ||
+	    tool_pmu__is_statm_event(m_ev) != tool_pmu__is_statm_event(ev) ||
+	    member->pid_stat != evsel->pid_stat ||
+	    !member->core.fd)
+		return false;
+
+	if (evsel->pid_stat) {
+		struct stat m_st;
+		int m_fd;
+
+		if (!evsel_st || xyarray__max_x(member->core.fd) <= 0 ||
+		    thread < 0 || thread >= xyarray__max_y(member->core.fd))
+			return false;
+
+		m_fd = FD(member, 0, thread);
+		if (m_fd < 0 || fstat(m_fd, &m_st) < 0)
+			return false;
+
+		return m_st.st_dev == evsel_st->st_dev &&
+		       m_st.st_ino == evsel_st->st_ino;
+	}
+	return true;
+}
+
+static void tool_pmu__memory_store_snapshot(struct tool_pmu_memory_snapshot *snap,
+					    int ret,
+					    const u64 vals[NR_MEMORY_EVENTS],
+					    u32 present_mask, int idx)
+{
+	if (ret) {
+		snap->val = 0;
+		snap->err = ret;
+	} else if (!(present_mask & (1U << idx))) {
+		snap->val = 0;
+		snap->err = -EINVAL;
+	} else {
+		snap->val = vals[idx];
+		snap->err = 0;
+	}
+	snap->valid = true;
+}
+
+static void tool_pmu__memory_load_group(struct evsel *evsel, int cpu_map_idx,
+					int thread, int dir_fd,
+					const u64 vals[NR_MEMORY_EVENTS],
+					u32 present_mask)
+{
+	struct evsel *leader = evsel__leader(evsel);
+	struct evsel *member;
+	struct stat st;
+	const struct stat *evsel_st = NULL;
+
+	if (!(evsel->core.attr.read_format & PERF_FORMAT_GROUP) ||
+	    !leader || !leader->evlist || leader->core.nr_members <= 1)
+		return;
+
+	if (evsel->pid_stat) {
+		if (dir_fd < 0 || fstat(dir_fd, &st) < 0)
+			return;
+		evsel_st = &st;
+	}
+
+	for_each_group_evsel(member, leader) {
+		struct perf_counts_values *m_count, *m_old_count = NULL;
+		int m_idx;
+
+		if (member->disabled ||
+		    !tool_pmu__memory_events_compatible(evsel, member, thread, evsel_st))
+			continue;
+
+		if (!member->counts ||
+		    cpu_map_idx < 0 || cpu_map_idx >= xyarray__max_x(member->counts->values) ||
+		    thread < 0 || thread >= xyarray__max_y(member->counts->values))
+			continue;
+
+		if (perf_counts__is_loaded(member->counts, cpu_map_idx, thread))
+			continue;
+
+		m_idx = tool_pmu__memory_event_idx(evsel__tool_event(member));
+		if (!(present_mask & (1U << m_idx)))
+			continue;
+
+		m_count = perf_counts(member->counts, cpu_map_idx, thread);
+		if (member->prev_raw_counts &&
+		    cpu_map_idx < xyarray__max_x(member->prev_raw_counts->values) &&
+		    thread < xyarray__max_y(member->prev_raw_counts->values))
+			m_old_count = perf_counts(member->prev_raw_counts,
+						  cpu_map_idx, thread);
+
+		perf_counts__update(m_count, m_old_count, /*raw=*/false, vals[m_idx]);
+		perf_counts__set_loaded(member->counts, cpu_map_idx, thread, true);
+	}
+}
+
 int evsel__tool_pmu_enable_cpu(struct evsel *evsel, int cpu_map_idx)
 {
 	enum tool_pmu_event ev = evsel__tool_event(evsel);
@@ -528,6 +1178,20 @@ int evsel__tool_pmu_enable_cpu(struct evsel *evsel, int cpu_map_idx)
 	if (ev == TOOL_PMU__EVENT_DURATION_TIME) {
 		if (cpu_map_idx == 0)
 			evsel->duration_time.start_time = rdclock();
+		return 0;
+	}
+
+	if (tool_pmu__is_memory_event(ev)) {
+		if (cpu_map_idx != 0 || !evsel->memory_stat.snapshots)
+			return 0;
+
+		nthreads = xyarray__max_y(evsel->memory_stat.snapshots);
+		for (thread = 0; thread < nthreads; thread++) {
+			struct tool_pmu_memory_snapshot *snap =
+				xyarray__entry(evsel->memory_stat.snapshots, 0, thread);
+
+			snap->valid = false;
+		}
 		return 0;
 	}
 
@@ -578,6 +1242,89 @@ int evsel__tool_pmu_disable_cpu(struct evsel *evsel, int cpu_map_idx)
 			__u64 delta = rdclock() - evsel->duration_time.start_time;
 
 			evsel->duration_time.accumulated_time += delta;
+		}
+		return 0;
+	}
+
+	if (tool_pmu__is_memory_event(ev)) {
+		bool is_statm = tool_pmu__is_statm_event(ev);
+		int idx = tool_pmu__memory_event_idx(ev);
+		struct evsel *leader = evsel__leader(evsel);
+
+		if (cpu_map_idx != 0 || !evsel->memory_stat.snapshots)
+			return 0;
+
+		nthreads = xyarray__max_y(evsel->memory_stat.snapshots);
+		if (evsel->core.fd && xyarray__max_y(evsel->core.fd) < nthreads)
+			nthreads = xyarray__max_y(evsel->core.fd);
+		if (evsel->core.threads &&
+		    perf_thread_map__nr(evsel->core.threads) < nthreads)
+			nthreads = perf_thread_map__nr(evsel->core.threads);
+
+		for (thread = 0; thread < nthreads; thread++) {
+			struct tool_pmu_memory_snapshot *snap =
+				xyarray__entry(evsel->memory_stat.snapshots, 0, thread);
+			u64 vals[NR_MEMORY_EVENTS] = { 0 };
+			u32 present_mask = 0;
+			int dir_fd = -1, ret = 0;
+
+			if (snap->valid)
+				continue;
+
+			if (evsel->pid_stat) {
+				dir_fd = evsel->core.fd ? FD(evsel, 0, thread) : -1;
+				if (dir_fd < 0) {
+					snap->val = 0;
+					snap->err = 0;
+					snap->valid = true;
+					continue;
+				}
+				ret = read_pid_memory_all(dir_fd, is_statm, vals, &present_mask);
+			} else if (thread == 0) {
+				ret = tool_pmu__aggregate_memory_all(is_statm, vals, &present_mask);
+			} else {
+				snap->val = 0;
+				snap->err = 0;
+				snap->valid = true;
+				continue;
+			}
+
+			tool_pmu__memory_store_snapshot(snap, ret, vals, present_mask, idx);
+
+			if (leader && leader->evlist && leader->core.nr_members > 1) {
+				struct evsel *member;
+				struct stat st;
+				const struct stat *evsel_st = NULL;
+
+				if (evsel->pid_stat) {
+					if (fstat(dir_fd, &st) < 0)
+						continue;
+					evsel_st = &st;
+				}
+
+				for_each_group_evsel(member, leader) {
+					struct tool_pmu_memory_snapshot *m_snap;
+					int m_idx;
+
+					if (member->disabled ||
+					    !tool_pmu__memory_events_compatible(evsel, member,
+										thread, evsel_st) ||
+					    !member->memory_stat.snapshots ||
+					    thread >= xyarray__max_y(
+						member->memory_stat.snapshots))
+						continue;
+
+					m_snap = xyarray__entry(member->memory_stat.snapshots,
+								0, thread);
+					if (m_snap->valid)
+						continue;
+
+					m_idx = tool_pmu__memory_event_idx(
+						evsel__tool_event(member));
+					tool_pmu__memory_store_snapshot(m_snap, ret, vals,
+									present_mask, m_idx);
+				}
+			}
 		}
 		return 0;
 	}
@@ -690,6 +1437,89 @@ int evsel__tool_pmu_read(struct evsel *evsel, int cpu_map_idx, int thread)
 		adjust = true;
 		break;
 	}
+	case TOOL_PMU__EVENT_MEMORY_SIZE:
+	case TOOL_PMU__EVENT_MEMORY_RSS:
+	case TOOL_PMU__EVENT_MEMORY_PSS:
+	case TOOL_PMU__EVENT_MEMORY_SHARED_CLEAN:
+	case TOOL_PMU__EVENT_MEMORY_SHARED_DIRTY:
+	case TOOL_PMU__EVENT_MEMORY_PRIVATE_CLEAN:
+	case TOOL_PMU__EVENT_MEMORY_PRIVATE_DIRTY:
+	case TOOL_PMU__EVENT_MEMORY_USS:
+	case TOOL_PMU__EVENT_MEMORY_SWAP:
+	case TOOL_PMU__EVENT_MEMORY_SWAP_PSS:
+	case TOOL_PMU__EVENT_MEMORY_PSS_DIRTY:
+	case TOOL_PMU__EVENT_MEMORY_PSS_ANON:
+	case TOOL_PMU__EVENT_MEMORY_PSS_FILE:
+	case TOOL_PMU__EVENT_MEMORY_PSS_SHMEM:
+	case TOOL_PMU__EVENT_MEMORY_REFERENCED:
+	case TOOL_PMU__EVENT_MEMORY_ANONYMOUS:
+	case TOOL_PMU__EVENT_MEMORY_KSM:
+	case TOOL_PMU__EVENT_MEMORY_LAZYFREE:
+	case TOOL_PMU__EVENT_MEMORY_ANON_HUGE_PAGES:
+	case TOOL_PMU__EVENT_MEMORY_SHMEM_PMD_MAPPED:
+	case TOOL_PMU__EVENT_MEMORY_FILE_PMD_MAPPED:
+	case TOOL_PMU__EVENT_MEMORY_SHARED_HUGETLB:
+	case TOOL_PMU__EVENT_MEMORY_PRIVATE_HUGETLB:
+	case TOOL_PMU__EVENT_MEMORY_LOCKED:
+	case TOOL_PMU__EVENT_MEMORY_DATA:
+	case TOOL_PMU__EVENT_MEMORY_TEXT: {
+		bool is_statm = tool_pmu__is_statm_event(ev);
+		int idx = tool_pmu__memory_event_idx(ev);
+		u64 vals[NR_MEMORY_EVENTS] = { 0 };
+		u32 present_mask = 0;
+		u64 val = 0;
+
+		if (evsel->disabled) {
+			struct tool_pmu_memory_snapshot *snap = NULL;
+
+			if (cpu_map_idx == 0 && evsel->memory_stat.snapshots &&
+			    thread >= 0 && thread < xyarray__max_y(evsel->memory_stat.snapshots))
+				snap = xyarray__entry(evsel->memory_stat.snapshots, 0, thread);
+
+			if (!snap || !snap->valid) {
+				/* Paused: hold the last reported value. */
+				if (old_count)
+					*count = *old_count;
+				return 0;
+			}
+			snap->valid = false;
+			if (snap->err)
+				return snap->err;
+			perf_counts__update(count, old_count, /*raw=*/false, snap->val);
+			return 0;
+		}
+
+		if (evsel->pid_stat) {
+			if (cpu_map_idx == 0) {
+				int dir_fd = FD(evsel, 0, thread);
+
+				if (dir_fd >= 0) {
+					int ret = read_pid_memory_all(dir_fd, is_statm,
+								      vals, &present_mask);
+
+					if (ret)
+						return ret;
+					tool_pmu__memory_load_group(evsel, cpu_map_idx, thread,
+								    dir_fd, vals, present_mask);
+					if (!(present_mask & (1U << idx)))
+						return -EINVAL;
+					val = vals[idx];
+				}
+			}
+		} else if (cpu_map_idx == 0 && thread == 0) {
+			int ret = tool_pmu__aggregate_memory_all(is_statm, vals, &present_mask);
+
+			if (ret)
+				return ret;
+			tool_pmu__memory_load_group(evsel, cpu_map_idx, thread,
+						    -1, vals, present_mask);
+			if (!(present_mask & (1U << idx)))
+				return -EINVAL;
+			val = vals[idx];
+		}
+		perf_counts__update(count, old_count, /*raw=*/false, val);
+		return 0;
+	}
 	case TOOL_PMU__EVENT_NONE:
 	case TOOL_PMU__EVENT_MAX:
 	default:
@@ -705,6 +1535,21 @@ int evsel__tool_pmu_read(struct evsel *evsel, int cpu_map_idx, int thread)
 	}
 	perf_counts__update(count, old_count, /*raw=*/true, delta_start);
 	return 0;
+}
+
+void evsel__tool_pmu_exit(struct evsel *evsel)
+{
+	enum tool_pmu_event ev = evsel__tool_event(evsel);
+
+	if (ev == TOOL_PMU__EVENT_SYSTEM_TIME || ev == TOOL_PMU__EVENT_USER_TIME) {
+		xyarray__delete(evsel->process_time.start_times);
+		xyarray__delete(evsel->process_time.accumulated_times);
+		evsel->process_time.start_times = NULL;
+		evsel->process_time.accumulated_times = NULL;
+	} else if (tool_pmu__is_memory_event(ev)) {
+		xyarray__delete(evsel->memory_stat.snapshots);
+		evsel->memory_stat.snapshots = NULL;
+	}
 }
 
 struct perf_pmu *tool_pmu__new(void)
