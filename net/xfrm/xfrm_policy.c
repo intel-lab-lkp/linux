@@ -3184,10 +3184,12 @@ struct dst_entry *xfrm_lookup_with_ifid(struct net *net,
 					int flags, u32 if_id)
 {
 	struct xfrm_policy *pols[XFRM_POLICY_TYPE_MAX];
+	struct net_device *dev;
 	struct xfrm_dst *xdst;
 	struct dst_entry *dst, *route;
 	u16 family = dst_orig->ops->family;
 	u8 dir = XFRM_POLICY_OUT;
+	bool policy_block;
 	int i, err, num_pols, num_xfrms = 0, drop_pols = 0;
 
 	dst = NULL;
@@ -3312,8 +3314,13 @@ ok:
 	return dst;
 
 nopol:
-	if ((!dst_orig->dev || !(dst_orig->dev->flags & IFF_LOOPBACK)) &&
-	    READ_ONCE(net->xfrm.policy_default[dir]) == XFRM_USERPOLICY_BLOCK) {
+	rcu_read_lock();
+	dev = dst_dev_rcu(dst_orig);
+	policy_block = (!dev || !(dev->flags & IFF_LOOPBACK)) &&
+		READ_ONCE(net->xfrm.policy_default[dir]) == XFRM_USERPOLICY_BLOCK;
+	rcu_read_unlock();
+
+	if (policy_block) {
 		err = -EPERM;
 		goto error;
 	}
