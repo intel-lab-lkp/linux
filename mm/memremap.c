@@ -220,6 +220,12 @@ static int pagemap_range(struct dev_pagemap *pgmap, struct mhp_params *params,
 
 		error = arch_add_memory(nid, range->start, range_len(range),
 					params);
+		if (error) {
+			kasan_remove_zero_shadow(__va(range->start),
+						 range_len(range));
+			mem_hotplug_done();
+			goto err_kasan;
+		}
 	}
 
 	if (!error) {
@@ -233,7 +239,7 @@ static int pagemap_range(struct dev_pagemap *pgmap, struct mhp_params *params,
 
 	mem_hotplug_done();
 	if (error)
-		goto err_add_memory;
+		goto err_kasan;
 
 	/*
 	 * Initialization of the pages has been deferred until now in order
@@ -247,9 +253,6 @@ static int pagemap_range(struct dev_pagemap *pgmap, struct mhp_params *params,
 		percpu_ref_get_many(&pgmap->ref, pfn_len(pgmap, range_id));
 	return 0;
 
-err_add_memory:
-	if (!is_private)
-		kasan_remove_zero_shadow(__va(range->start), range_len(range));
 err_kasan:
 	pfnmap_untrack(PHYS_PFN(range->start), range_len(range));
 err_pfn_remap:
