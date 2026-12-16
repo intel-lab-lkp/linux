@@ -259,7 +259,7 @@ static int qcom_wdt_probe(struct platform_device *pdev)
 	struct device_node *np = dev->of_node;
 	const struct qcom_wdt_match_data *data;
 	u32 percpu_offset;
-	int irq, ret;
+	int irq = 0, ret;
 	struct clk *clk;
 
 	data = of_device_get_match_data(dev);
@@ -316,11 +316,6 @@ static int qcom_wdt_probe(struct platform_device *pdev)
 		if (irq < 0 && irq != -ENXIO)
 			return irq;
 		if (irq > 0) {
-			ret = devm_request_irq(dev, irq, qcom_wdt_isr, 0,
-					       "wdt_bark", &wdt->wdd);
-			if (ret)
-				return ret;
-
 			wdt->wdd.info = &qcom_wdt_pt_info;
 			wdt->wdd.pretimeout = 1;
 		}
@@ -355,11 +350,37 @@ static int qcom_wdt_probe(struct platform_device *pdev)
 		set_bit(WDOG_HW_RUNNING, &wdt->wdd.status);
 	}
 
+	watchdog_stop_on_unregister(&wdt->wdd);
+
 	ret = devm_watchdog_register_device(dev, &wdt->wdd);
 	if (ret)
 		return ret;
 
 	platform_set_drvdata(pdev, wdt);
+
+	/*
+	 * Register the bark interrupt at the end of probe after the last
+	 * failable step: request_nmi() has no devm variant or safe synchronous
+	 * teardown once enabled. Use plain request_irq() in the fallback path
+	 * for symmetry since the driver is non-removable.
+	 */
+	if (irq > 0) {
+		ret = request_nmi(irq, qcom_wdt_isr, IRQF_NO_AUTOEN,
+				  "wdt_bark", &wdt->wdd);
+		if (ret) {
+			/* Fallback to normal interrupt if NMI not supported */
+			ret = request_irq(irq, qcom_wdt_isr, 0,
+					  "wdt_bark", &wdt->wdd);
+			if (ret) {
+				if (watchdog_hw_running(&wdt->wdd))
+					qcom_wdt_stop(&wdt->wdd);
+				return ret;
+			}
+		} else {
+			enable_nmi(irq);
+		}
+	}
+
 	return 0;
 }
 
@@ -404,9 +425,10 @@ static struct platform_driver qcom_watchdog_driver = {
 		.name		= KBUILD_MODNAME,
 		.of_match_table	= qcom_wdt_of_table,
 		.pm		= &qcom_wdt_pm_ops,
+		.suppress_bind_attrs = true,
 	},
 };
-module_platform_driver(qcom_watchdog_driver);
+builtin_platform_driver(qcom_watchdog_driver);
 
 MODULE_DESCRIPTION("QCOM KPSS Watchdog Driver");
 MODULE_LICENSE("GPL v2");
