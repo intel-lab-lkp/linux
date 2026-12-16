@@ -6231,6 +6231,11 @@ int vfs_rename(struct renamedata *rd)
 	if (error)
 		return error;
 
+	/* The whiteout is a new inode that the caller owns. */
+	if ((flags & RENAME_WHITEOUT) &&
+	    !fsuidgid_has_mapping(old_dir->i_sb, rd->mnt_idmap))
+		return -EOVERFLOW;
+
 	if (!old_dir->i_op->rename)
 		return -EPERM;
 
