@@ -18,6 +18,8 @@ struct tpm2_policy_cmd {
 
 struct tpm2_policy {
 	unsigned int count;
+	unsigned int nr_paths;
+	u8 end[TPM2_MAX_POLICY_COMMANDS];
 	u16 hash_alg;
 	u16 digest_size;
 	u8 locality;
