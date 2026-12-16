@@ -29,6 +29,7 @@ bool vlan_do_receive(struct sk_buff **skbp)
 		return false;
 	}
 
+	dev_scrub_upper_xnet(vlan_dev, skb);
 	skb->dev = vlan_dev;
 	if (unlikely(skb->pkt_type == PACKET_OTHERHOST)) {
 		/* Our lower layer thinks this is not local, let's make sure.
