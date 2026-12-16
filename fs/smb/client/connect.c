@@ -305,6 +305,22 @@ cifs_mark_tcp_ses_conns_for_reconnect(struct TCP_Server_Info *server,
 	spin_unlock(&cifs_tcp_ses_lock);
 }
 
+/*
+ * Disconnect the transport without releasing it, which wakes up a
+ * request that is still sending on it under cifs_server_lock().
+ */
+void cifs_shutdown_transport(struct TCP_Server_Info *server)
+{
+	smbd_shutdown(server);
+
+	/*
+	 * Once the server is visible, only cifsd changes server->ssocket,
+	 * under cifs_server_lock(), which the other callers hold.
+	 */
+	if (server->ssocket)
+		kernel_sock_shutdown(server->ssocket, SHUT_RDWR);
+}
+
 static void
 cifs_abort_connection(struct TCP_Server_Info *server)
 {
@@ -316,13 +332,10 @@ cifs_abort_connection(struct TCP_Server_Info *server)
 
 	/* do not want to be sending data on a socket we are freeing */
 	cifs_dbg(FYI, "%s: tearing down socket\n", __func__);
+	/* wake up a request that is still sending, see clean_demultiplex_info() */
+	cifs_shutdown_transport(server);
 	cifs_server_lock(server);
 	if (server->ssocket) {
-		cifs_dbg(FYI, "State: 0x%x Flags: 0x%lx\n", server->ssocket->state,
-			 server->ssocket->flags);
-		kernel_sock_shutdown(server->ssocket, SHUT_WR);
-		cifs_dbg(FYI, "Post shutdown state: 0x%x Flags: 0x%lx\n", server->ssocket->state,
-			 server->ssocket->flags);
 		sock_release(server->ssocket);
 		server->ssocket = NULL;
 	} else if (cifs_rdma_enabled(server)) {
@@ -360,8 +373,6 @@ cifs_abort_connection(struct TCP_Server_Info *server)
 
 static bool cifs_tcp_ses_needs_reconnect(struct TCP_Server_Info *server, int num_targets)
 {
-	bool shutdown;
-
 	spin_lock(&server->srv_lock);
 	server->nr_targets = num_targets;
 	if (server->tcpStatus == CifsExiting) {
@@ -375,23 +386,10 @@ static bool cifs_tcp_ses_needs_reconnect(struct TCP_Server_Info *server, int num
 	trace_smb3_reconnect(server->current_mid, server->conn_id,
 			     server->hostname);
 
-	/*
-	 * Cover cases where sender tasks didn't manage to shutdown the socket
-	 * for some reason.
-	 */
-	shutdown = server->tcpStatus != CifsNeedReconnect ||
-		   server->need_sock_shutdown;
+	/* cifs_abort_connection() shuts the transport down right after */
 	server->need_sock_shutdown = false;
 	server->tcpStatus = CifsNeedReconnect;
 	spin_unlock(&server->srv_lock);
-
-	if (shutdown) {
-		cifs_server_lock(server);
-		if (server->ssocket)
-			/* Don't release it here/yet! */
-			kernel_sock_shutdown(server->ssocket, SHUT_RDWR);
-		cifs_server_unlock(server);
-	}
 
 	return true;
 }
@@ -401,9 +399,8 @@ static bool cifs_tcp_ses_needs_reconnect(struct TCP_Server_Info *server, int num
  * server is exiting, cifs_put_tcp_session() wakes up response_q after
  * setting CifsExiting.
  *
- * It's not interruptible on purpose, as cifs_reconnect() is also called
- * from user processes and a pending signal would remove the delay
- * between the attempts.
+ * It's not interruptible, only cifsd reconnects and its wait ends
+ * once the server is exiting, see above.
  */
 static void cifs_reconnect_wait_before_retry(struct TCP_Server_Info *server)
 {
@@ -649,10 +646,6 @@ static void cifs_reconnect_failed(struct TCP_Server_Info *server, bool local)
 	if (!local)
 		return;
 
-	/*
-	 * Not only cifsd, SMB1 also reconnects from cifs_check_receive()
-	 * in the context of a request.
-	 */
 	atomic_inc(&server->reconnect_local_failures);
 	wake_up_all(&server->response_q);
 }
@@ -1435,14 +1428,22 @@ clean_demultiplex_info(struct TCP_Server_Info *server)
 	 * out of SendReceive.
 	 */
 	wake_up_all(&server->request_q);
-	/* give those requests time to exit */
-	msleep(125);
+	/*
+	 * The senders use the transport under cifs_server_lock(), so
+	 * wait for a request that is still sending before releasing it,
+	 * like cifs_abort_connection() does. It may wait until the
+	 * connection breaks, e.g. an SMB Direct send for send credits,
+	 * so disconnect it first.
+	 */
+	cifs_shutdown_transport(server);
+	cifs_server_lock(server);
 	if (cifs_rdma_enabled(server))
 		smbd_destroy(server);
 	if (server->ssocket) {
 		sock_release(server->ssocket);
 		server->ssocket = NULL;
 	}
+	cifs_server_unlock(server);
 
 	if (!list_empty(&server->pending_mid_q)) {
 		struct mid_q_entry *mid_entry;

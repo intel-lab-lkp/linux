@@ -179,7 +179,17 @@ cifs_check_receive(struct mid_q_entry *mid, struct TCP_Server_Info *server,
 				 rc);
 
 			if (!(server->sec_mode & SECMODE_SIGN_REQUIRED)) {
-				cifs_reconnect(server, true);
+				/*
+				 * Let cifsd reconnect, it's the only one that
+				 * changes the transport.
+				 * cond_sock_shutdown() only shuts it down, if
+				 * cifsd didn't start the reconnect meanwhile,
+				 * which may already use a new socket.
+				 */
+				cifs_signal_cifsd_for_reconnect(server, false);
+				cifs_server_lock(server);
+				cond_sock_shutdown(server);
+				cifs_server_unlock(server);
 				return rc;
 			}
 		}

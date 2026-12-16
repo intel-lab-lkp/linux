@@ -411,6 +411,21 @@ static void smbd_put_socket(struct smbdirect_socket *sc)
 }
 
 /*
+ * Disconnect the connection without destroying it, this wakes up a
+ * sender that waits in smbd_send(), e.g. for send credits.
+ */
+void smbd_shutdown(struct TCP_Server_Info *server)
+{
+	struct smbdirect_socket *sc = smbd_get_socket(server);
+
+	if (!sc)
+		return;
+
+	smbdirect_socket_shutdown(sc);
+	smbd_put_socket(sc);
+}
+
+/*
  * Copy the current smbdirect socket parameters into *sp, so each caller
  * gets its own stable snapshot. server->smbd_conn and its socket can be
  * destroyed at any time, so we can't return a pointer into the socket,

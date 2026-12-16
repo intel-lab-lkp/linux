@@ -223,6 +223,7 @@ smb_send_kvec(struct TCP_Server_Info *server, struct msghdr *smb_msg,
 	int rc = 0;
 	int retries = 0;
 	struct socket *ssocket = server->ssocket;
+	enum statusEnum status;
 
 	*sent = 0;
 
@@ -252,13 +253,21 @@ smb_send_kvec(struct TCP_Server_Info *server, struct msghdr *smb_msg,
 			rc = sock_sendmsg(ssocket, smb_msg);
 
 		/*
-		 * If need to reconnect, blame it for any non-interrupt error
-		 * and bail out early, even if -EAGAIN;  reconnect will never
-		 * happen in parallel as cifs_reconnect() needs server mutex
-		 * (which we're already holding), so it's pointless to retry.
+		 * If need to reconnect or the server is exiting, blame it
+		 * for any non-interrupt error and bail out early, even if
+		 * -EAGAIN; the transport may have been shut down for the
+		 * reconnect or the exit on purpose, which doesn't need the
+		 * server mutex, while releasing and replacing it does, which
+		 * we're holding, so it's pointless to retry, cifsd may wait
+		 * for the mutex. The exception is ip_rfc1001_connect(), which
+		 * cifsd calls during the reconnect on a new socket, which
+		 * isn't shut down, there an -EAGAIN after the send timeout
+		 * isn't retried either.
 		 */
+		status = READ_ONCE(server->tcpStatus);
 		if (unlikely(rc <= 0 && !is_interrupt_error(rc) &&
-			     READ_ONCE(server->tcpStatus) == CifsNeedReconnect))
+			     (status == CifsNeedReconnect ||
+			      status == CifsExiting)))
 			return -ECONNRESET;
 
 		if (rc == -EAGAIN) {
@@ -327,6 +336,7 @@ int __smb_send_rqst(struct TCP_Server_Info *server, int num_rqst,
 	struct socket *ssocket = server->ssocket;
 	struct msghdr smb_msg = {};
 	__be32 rfc1002_marker;
+	enum statusEnum status;
 
 	cifs_in_send_inc(server);
 	if (cifs_rdma_enabled(server)) {
@@ -334,6 +344,7 @@ int __smb_send_rqst(struct TCP_Server_Info *server, int num_rqst,
 		rc = -EAGAIN;
 		if (server->smbd_conn)
 			rc = smbd_send(server, num_rqst, rqst);
+		status = READ_ONCE(server->tcpStatus);
 		goto smbd_done;
 	}
 
@@ -431,6 +442,9 @@ unmask:
 	/* uncork it */
 	tcp_sock_set_cork(ssocket->sk, false);
 
+	/* after the send, before the partial send below signals cifsd */
+	status = READ_ONCE(server->tcpStatus);
+
 	if ((total_len > 0) && (total_len != send_length)) {
 		cifs_dbg(FYI, "partial send (wanted=%u sent=%zu): terminating session\n",
 			 send_length, total_len);
@@ -450,8 +464,14 @@ smbd_done:
 	 * to retry the connection and hope it goes away.
 	 */
 	if (rc < 0 && rc != -EINTR && rc != -EAGAIN) {
-		cifs_server_dbg(VFS, "Error %d sending data on socket to server\n",
-			 rc);
+		/*
+		 * If a reconnect or the exit was started by the time the
+		 * send failed, the transport was most likely shut down on
+		 * purpose, that's not worth an error message.
+		 */
+		if (status != CifsNeedReconnect && status != CifsExiting)
+			cifs_server_dbg(VFS, "Error %d sending data on socket to server\n",
+					rc);
 		rc = -ECONNABORTED;
 		cifs_signal_cifsd_for_reconnect(server, false);
 	} else if (rc > 0)
@@ -748,7 +768,7 @@ int wait_for_response(struct TCP_Server_Info *server, struct mid_q_entry *mid)
 	return 0;
 }
 
-static void cond_sock_shutdown(struct TCP_Server_Info *server)
+void cond_sock_shutdown(struct TCP_Server_Info *server)
 {
 	bool shutdown;
 
@@ -759,13 +779,13 @@ static void cond_sock_shutdown(struct TCP_Server_Info *server)
 	 * No need to check status, ->need_sock_shutdown is only set when it's
 	 * CifsNeedReconnect.
 	 */
-	shutdown = server->need_sock_shutdown && server->ssocket;
+	shutdown = server->need_sock_shutdown;
 	server->need_sock_shutdown = false;
 	spin_unlock(&server->srv_lock);
 
+	/* Don't release it here/yet! */
 	if (shutdown)
-		/* Don't release it here/yet! */
-		kernel_sock_shutdown(server->ssocket, SHUT_RDWR);
+		cifs_shutdown_transport(server);
 }
 
 static int

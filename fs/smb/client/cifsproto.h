@@ -86,6 +86,8 @@ void delete_mid(struct TCP_Server_Info *server, struct mid_q_entry *mid);
 bool cifs_mid_handle_status_pending(struct TCP_Server_Info *server,
 				    struct mid_q_entry *mid, char *buf);
 void cifs_wake_up_mid_queue_empty_locked(struct TCP_Server_Info *server);
+void cifs_shutdown_transport(struct TCP_Server_Info *server);
+void cond_sock_shutdown(struct TCP_Server_Info *server);
 void __release_mid(struct TCP_Server_Info *server,
 		   struct mid_q_entry *midEntry);
 void cifs_wake_up_task(struct TCP_Server_Info *server,
