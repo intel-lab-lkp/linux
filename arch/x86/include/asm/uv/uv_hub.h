@@ -173,7 +173,6 @@ struct uv_hub_info_s {
 	unsigned short		coherency_domain_number;
 	unsigned short		numa_blade_id;
 	unsigned short		nr_possible_cpus;
-	unsigned short		nr_online_cpus;
 	short			memory_nid;
 	unsigned short		*node_to_socket;
 };
@@ -570,12 +569,6 @@ static inline int uv_blade_to_memory_nid(int bid)
 static inline int uv_blade_nr_possible_cpus(int bid)
 {
 	return uv_hub_info_list(uv_blade_to_node(bid))->nr_possible_cpus;
-}
-
-/* Determine the number of online cpus on a blade */
-static inline int uv_blade_nr_online_cpus(int bid)
-{
-	return uv_hub_info_list(uv_blade_to_node(bid))->nr_online_cpus;
 }
 
 /* Convert a cpu id to the PNODE of the blade containing the cpu */

@@ -1093,19 +1093,6 @@ static int uv_set_vga_state(struct pci_dev *pdev, bool decode, unsigned int comm
 	return rc;
 }
 
-/*
- * Called on each CPU to initialize the per_cpu UV data area.
- * FIXME: hotplug not supported yet
- */
-void uv_cpu_init(void)
-{
-	/* CPU 0 initialization will be done via uv_system_init. */
-	if (smp_processor_id() == 0)
-		return;
-
-	uv_hub_info->nr_online_cpus++;
-}
-
 struct mn {
 	unsigned char	m_val;
 	unsigned char	n_val;
@@ -1687,7 +1674,6 @@ static void __init uv_system_init_hub(void)
 		new_hub->numa_blade_id = bid;
 		new_hub->memory_nid = NUMA_NO_NODE;
 		new_hub->nr_possible_cpus = 0;
-		new_hub->nr_online_cpus = 0;
 	}
 
 	/*
@@ -1749,7 +1735,6 @@ static void __init uv_system_init_hub(void)
 	uv_hub_info_list_blade = NULL;
 
 	uv_nmi_setup();
-	uv_cpu_init();
 	uv_setup_proc_files(0);
 
 	/* Register Legacy VGA I/O redirection handler: */

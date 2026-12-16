@@ -65,7 +65,6 @@
 #include <asm/intel-family.h>
 #include <asm/cpu_device_id.h>
 #include <asm/fred.h>
-#include <asm/uv/uv.h>
 #include <asm/ia32.h>
 #include <asm/set_memory.h>
 #include <asm/traps.h>
@@ -2519,9 +2518,6 @@ void cpu_init(void)
 	dbg_restore_debug_regs();
 
 	doublefault_init_cpu_tss();
-
-	if (is_uv_system())
-		uv_cpu_init();
 
 	load_fixmap_gdt(cpu);
 }
