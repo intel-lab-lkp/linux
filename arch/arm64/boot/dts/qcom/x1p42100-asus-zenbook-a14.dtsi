@@ -86,6 +86,13 @@
 	firmware-name = "qcom/x1p42100/ASUSTeK/zenbook-a14/qcdxkmsucpurwa.mbn";
 };
 
+&i2c5 {
+	embedded-controller@5b {
+		compatible = "asus,zenbook-a14-ux3407qa-ec";
+		reg = <0x5b>;
+	};
+};
+
 &pcie4_port0 {
 	wifi@0 {
 		compatible = "pci17cb,1103";
