@@ -6578,6 +6578,16 @@ static void intel_pmu_cpu_starting(int cpu)
 	}
 }
 
+/*
+ * Restore the boot CPU's perf state after S3, hibernation or kexec jump.
+ * Unlike the other CPUs, it is not hotplugged, so intel_pmu_cpu_starting()
+ * is not run for it again.
+ */
+void perf_restore_processor_state(void)
+{
+	perf_restore_debug_store();
+}
+
 static void free_excl_cntrs(struct cpu_hw_events *cpuc)
 {
 	struct intel_excl_cntrs *c;
