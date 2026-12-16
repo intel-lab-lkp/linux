@@ -91,6 +91,11 @@ struct ttm_pool_dma {
  * @dma_addr: Pointer to the next tt dma_address entry to populate if any.
  * @remaining_pages: Remaining pages to populate.
  * @tt_caching: The requested cpu-caching for the pages allocated.
+ * @nr_suboptimal_pages: Number of pages backed below the pool's beneficial
+ * order that could be upgraded (see ttm_pool_account_chunk()).
+ * @first_page: The tt's first page pointer, to derive the current offset.
+ * @num_pages: Number of pages in the tt.
+ * @beneficial_order: The pool's beneficial order.
  */
 struct ttm_pool_alloc_state {
 	struct page **pages;
@@ -98,6 +103,10 @@ struct ttm_pool_alloc_state {
 	dma_addr_t *dma_addr;
 	pgoff_t remaining_pages;
 	enum ttm_caching tt_caching;
+	pgoff_t nr_suboptimal_pages;
+	struct page **first_page;
+	pgoff_t num_pages;
+	unsigned int beneficial_order;
 };
 
 /**
@@ -586,6 +595,45 @@ static pgoff_t ttm_pool_unmap_and_free(struct ttm_pool *pool, struct page *page,
 	return nr;
 }
 
+/*
+ * The beneficial order sub-optimal pages are tracked against. Allocations are
+ * capped at MAX_PAGE_ORDER, so a larger beneficial order can never be
+ * satisfied and tracking is disabled rather than flagging every region.
+ */
+static unsigned int ttm_pool_tracked_order(struct ttm_pool *pool)
+{
+	unsigned int order = ttm_pool_beneficial_order(pool);
+
+	return order <= MAX_PAGE_ORDER ? order : 0;
+}
+
+/*
+ * Account a chunk of @nr pages about to be committed at the current offset.
+ * Only chunks below the beneficial order that sit in a beneficial-order aligned
+ * region fully inside the tt count as sub-optimal: the unaligned trailing tail
+ * can never be backed at the beneficial order.
+ *
+ * Called from the commit step itself (before any restore snapshot is taken), so
+ * the count is never lost when an interrupted restore is resumed.
+ */
+static void ttm_pool_account_chunk(struct ttm_pool_alloc_state *alloc,
+				   pgoff_t nr)
+{
+	pgoff_t bnr = 1UL << alloc->beneficial_order;
+	pgoff_t off = alloc->pages - alloc->first_page;
+
+	if (alloc->beneficial_order && nr < bnr &&
+	    round_down(off, bnr) + bnr <= alloc->num_pages)
+		alloc->nr_suboptimal_pages += nr;
+}
+
+/* Publish the sub-optimal accounting of a completed allocation to @tt. */
+static void ttm_pool_alloc_state_finish(struct ttm_tt *tt,
+					const struct ttm_pool_alloc_state *alloc)
+{
+	tt->nr_suboptimal_pages = alloc->nr_suboptimal_pages;
+}
+
 /* Populate the page-array using the most recent allocated multi-order page. */
 static void ttm_pool_allocated_page_commit(struct page *allocated,
 					   dma_addr_t first_dma,
@@ -593,6 +641,8 @@ static void ttm_pool_allocated_page_commit(struct page *allocated,
 					   pgoff_t nr)
 {
 	pgoff_t i;
+
+	ttm_pool_account_chunk(alloc, nr);
 
 	for (i = 0; i < nr; ++i)
 		*alloc->pages++ = allocated++;
@@ -786,7 +836,8 @@ static void ttm_pool_free_range(struct ttm_pool *pool, struct ttm_tt *tt,
 	}
 }
 
-static void ttm_pool_alloc_state_init(const struct ttm_tt *tt,
+static void ttm_pool_alloc_state_init(struct ttm_pool *pool,
+				      const struct ttm_tt *tt,
 				      struct ttm_pool_alloc_state *alloc)
 {
 	alloc->pages = tt->pages;
@@ -794,6 +845,10 @@ static void ttm_pool_alloc_state_init(const struct ttm_tt *tt,
 	alloc->dma_addr = tt->dma_address;
 	alloc->remaining_pages = tt->num_pages;
 	alloc->tt_caching = tt->caching;
+	alloc->nr_suboptimal_pages = 0;
+	alloc->first_page = tt->pages;
+	alloc->num_pages = tt->num_pages;
+	alloc->beneficial_order = ttm_pool_tracked_order(pool);
 }
 
 /*
@@ -921,13 +976,18 @@ int ttm_pool_alloc(struct ttm_pool *pool, struct ttm_tt *tt,
 		   struct ttm_operation_ctx *ctx)
 {
 	struct ttm_pool_alloc_state alloc;
+	int ret;
 
 	if (WARN_ON(ttm_tt_is_backed_up(tt)))
 		return -EINVAL;
 
-	ttm_pool_alloc_state_init(tt, &alloc);
+	ttm_pool_alloc_state_init(pool, tt, &alloc);
 
-	return __ttm_pool_alloc(pool, tt, ctx, &alloc, NULL);
+	ret = __ttm_pool_alloc(pool, tt, ctx, &alloc, NULL);
+	if (!ret)
+		ttm_pool_alloc_state_finish(tt, &alloc);
+
+	return ret;
 }
 EXPORT_SYMBOL(ttm_pool_alloc);
 
@@ -957,7 +1017,7 @@ int ttm_pool_restore_and_alloc(struct ttm_pool *pool, struct ttm_tt *tt,
 	if (!restore) {
 		gfp_t gfp = GFP_KERNEL | __GFP_NOWARN;
 
-		ttm_pool_alloc_state_init(tt, &alloc);
+		ttm_pool_alloc_state_init(pool, tt, &alloc);
 		if (ctx->gfp_retry_mayfail)
 			gfp |= __GFP_RETRY_MAYFAIL;
 
@@ -972,6 +1032,7 @@ int ttm_pool_restore_and_alloc(struct ttm_pool *pool, struct ttm_tt *tt,
 		tt->restore = restore;
 	} else {
 		alloc = restore->snapshot_alloc;
+
 		if (ttm_pool_restore_valid(restore)) {
 			ret = ttm_pool_restore_commit(restore, tt->backup,
 						      ctx, &alloc);
@@ -987,11 +1048,16 @@ int ttm_pool_restore_and_alloc(struct ttm_pool *pool, struct ttm_tt *tt,
 			kfree(tt->restore);
 			tt->restore = NULL;
 
+			ttm_pool_alloc_state_finish(tt, &alloc);
 			return 0;
 		}
 	}
 
-	return __ttm_pool_alloc(pool, tt, ctx, &alloc, restore);
+	ret = __ttm_pool_alloc(pool, tt, ctx, &alloc, restore);
+	if (!ret)
+		ttm_pool_alloc_state_finish(tt, &alloc);
+
+	return ret;
 }
 
 /**
