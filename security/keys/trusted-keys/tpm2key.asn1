@@ -15,16 +15,12 @@ TPMKey ::= SEQUENCE {
 	privkey		OCTET STRING ({tpm2_key_priv})
 	}
 
-TPMPolicySequence ::= SEQUENCE OF TPMPolicy ({tpm2_key_policy})
+TPMPolicySequence ::= SEQUENCE OF TPMPolicy
 
 TPMPolicy ::= SEQUENCE {
-	commandCode	[0] EXPLICIT INTEGER,
-	commandPolicy	[1] EXPLICIT OCTET STRING
+	commandCode	[0] EXPLICIT INTEGER ({tpm2_key_policy_code}),
+	commandPolicy	[1] EXPLICIT OCTET STRING ({tpm2_key_policy_params})
 	}
 
-TPMAuthPolicySequence ::= SEQUENCE OF TPMAuthPolicy ({tpm2_key_auth_policy})
-
-TPMAuthPolicy ::= SEQUENCE {
-	name		[0] EXPLICIT UTF8String OPTIONAL,
-	policy		[1] EXPLICIT TPMPolicySequence
-	}
+--- Reject authPolicy without invoking the policy command actions.
+TPMAuthPolicySequence ::= SEQUENCE OF ANY ({tpm2_key_auth_policy})
