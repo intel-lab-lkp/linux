@@ -60,6 +60,8 @@ int file_add_seals(struct file *file, unsigned int seals)
 {
 	unsigned int known = ofd_seals_known(file);
 
+	if (seals & F_OFD_SEAL_ALL)
+		seals = (seals & ~F_OFD_SEAL_ALL) | known;
 	if (seals & ~known)
 		return -EINVAL;
 
