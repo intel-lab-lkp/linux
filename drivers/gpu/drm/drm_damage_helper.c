@@ -170,6 +170,105 @@ out_drop_locks:
 EXPORT_SYMBOL(drm_atomic_helper_dirtyfb);
 
 /*
+ * Framebuffer damage
+ */
+
+/**
+ * drm_atomic_helper_fb_damage_iter_init - Initialize the framebuffer damage iterator.
+ * @iter: The iterator to initialize.
+ * @plane_state: Plane state from which to iterate the damage clips.
+ *
+ * Initialize an iterator that returns the framebuffer damage provided by
+ * user space. It returns the full framebuffer size in case framebuffer damage
+ * is not present or a modeset happens.
+ */
+void drm_atomic_helper_fb_damage_iter_init(struct drm_atomic_helper_fb_damage_iter *iter,
+					   const struct drm_plane_state *plane_state)
+{
+	memset(iter, 0, sizeof(*iter));
+
+	if (!plane_state || !plane_state->fb)
+		return;
+
+	iter->fb = plane_state->fb;
+
+	iter->clips = (struct drm_rect *)drm_plane_get_damage_clips(plane_state);
+	iter->num_clips = drm_plane_get_damage_clips_count(plane_state);
+
+	if (!iter->clips)
+		iter->full_update = true;
+}
+EXPORT_SYMBOL(drm_atomic_helper_fb_damage_iter_init);
+
+/**
+ * drm_atomic_helper_fb_damage_iter_next - Advance the framebuffer damage iterator.
+ * @iter: The iterator to advance.
+ * @damage: Return a rectangle in framebuffer coordinates.
+ *
+ * Advances the framebuffer damage iterator to the next valid damage rectangle
+ * from the plane state's damage clips. Clips each rectangle against the
+ * framebuffer geometry and skips invisible entries. If no damage clips have
+ * been provided by user space, the entire framebuffer is reported dirty exactly
+ * once.
+ *
+ * Return:
+ * True if the output rectangle is valid, false if reached the end.
+ */
+bool drm_atomic_helper_fb_damage_iter_next(struct drm_atomic_helper_fb_damage_iter *iter,
+					   struct drm_rect *damage)
+{
+	const struct drm_framebuffer *fb = iter->fb;
+	bool visible = false;
+
+	if (iter->full_update) {
+		drm_rect_init(damage, 0, 0, fb->width, fb->height);
+		iter->full_update = false;
+		return true;
+	}
+
+	while (!visible && iter->curr_clip < iter->num_clips) {
+		drm_rect_init(damage, 0, 0, fb->width, fb->height);
+		visible = drm_rect_intersect(damage, &iter->clips[iter->curr_clip++]);
+	}
+
+	return visible;
+}
+EXPORT_SYMBOL(drm_atomic_helper_fb_damage_iter_next);
+
+/**
+ * drm_atomic_helper_fb_damage_merged - Merged framebuffer damage
+ * @plane_state: Plane state from which to iterate the damage clips.
+ * @damage: Returns the merged damage rectangle
+ *
+ * This function merges all valid framebuffer damage clips into one
+ * rectangle and returns it in @damage.
+ *
+ * For details see: drm_atomic_helper_fb_damage_iter_init() and
+ * drm_atomic_helper_fb_damage_iter_next().
+ *
+ * Returns:
+ * True if there is valid framebuffer damage otherwise false.
+ */
+bool drm_atomic_helper_fb_damage_merged(const struct drm_plane_state *plane_state,
+					struct drm_rect *damage)
+{
+	struct drm_atomic_helper_fb_damage_iter iter;
+	struct drm_rect clip;
+	bool valid = false;
+
+	drm_rect_init(damage, INT_MAX, INT_MAX, -INT_MAX, -INT_MAX);
+
+	drm_atomic_helper_fb_damage_iter_init(&iter, plane_state);
+	drm_atomic_for_each_fb_damage(&iter, &clip) {
+		drm_rect_enclose(damage, &clip);
+		valid = true;
+	}
+
+	return valid;
+}
+EXPORT_SYMBOL(drm_atomic_helper_fb_damage_merged);
+
+/*
  * Plane damage
  */
 
@@ -236,8 +335,7 @@ drm_atomic_helper_damage_iter_init(struct drm_atomic_helper_damage_iter *iter,
 	if (!state || !state->crtc || !state->fb || !state->visible)
 		return;
 
-	iter->clips = (struct drm_rect *)drm_plane_get_damage_clips(state);
-	iter->num_clips = drm_plane_get_damage_clips_count(state);
+	drm_atomic_helper_fb_damage_iter_init(&iter->iter, state);
 
 	/* Round down for x1/y1 and round up for x2/y2 to catch all pixels */
 	src = drm_plane_state_src(state);
@@ -247,11 +345,10 @@ drm_atomic_helper_damage_iter_init(struct drm_atomic_helper_damage_iter *iter,
 	iter->plane_src.x2 = (src.x2 >> 16) + !!(src.x2 & 0xFFFF);
 	iter->plane_src.y2 = (src.y2 >> 16) + !!(src.y2 & 0xFFFF);
 
-	if (!iter->clips || state->ignore_damage_clips ||
-	    !drm_rect_equals(&state->src, &old_state->src)) {
-		iter->clips = NULL;
-		iter->num_clips = 0;
-		iter->full_update = true;
+	if (state->ignore_damage_clips || !drm_rect_equals(&state->src, &old_state->src)) {
+		iter->iter.clips = NULL;
+		iter->iter.num_clips = 0;
+		iter->iter.full_update = true;
 	}
 }
 EXPORT_SYMBOL(drm_atomic_helper_damage_iter_init);
@@ -278,16 +375,7 @@ drm_atomic_helper_damage_iter_next(struct drm_atomic_helper_damage_iter *iter,
 {
 	bool ret = false;
 
-	if (iter->full_update) {
-		*rect = iter->plane_src;
-		iter->full_update = false;
-		return true;
-	}
-
-	while (iter->curr_clip < iter->num_clips) {
-		*rect = iter->clips[iter->curr_clip];
-		iter->curr_clip++;
-
+	while (drm_atomic_helper_fb_damage_iter_next(&iter->iter, rect)) {
 		if (drm_rect_intersect(rect, &iter->plane_src)) {
 			ret = true;
 			break;

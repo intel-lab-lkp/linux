@@ -92,6 +92,216 @@ static void set_plane_damage(struct drm_plane_state *state,
 	state->fb_damage_clips = damage_blob;
 }
 
+static void check_fb_damage_clip(struct kunit *test, struct drm_rect *r,
+				 int x1, int y1, int x2, int y2)
+{
+	struct drm_damage_mock *mock = test->priv;
+	struct drm_plane_state state = mock->state;
+
+	int src_x1 = 0;
+	int src_y1 = 0;
+	int src_x2 = state.fb->width;
+	int src_y2 = state.fb->height;
+
+	if (x1 >= x2 || y1 >= y2)
+		KUNIT_FAIL(test, "Cannot have damage clip with no dimension.");
+	if (x1 < src_x1 || y1 < src_y1 || x2 > src_x2 || y2 > src_y2)
+		KUNIT_FAIL(test, "Damage cannot be outside rounded plane src.");
+	if (r->x1 != x1 || r->y1 != y1 || r->x2 != x2 || r->y2 != y2)
+		KUNIT_FAIL(test, "Damage = %d %d %d %d, want = %d %d %d %d",
+			   r->x1, r->y1, r->x2, r->y2, x1, y1, x2, y2);
+}
+
+static void drm_test_fb_damage_iter_no_damage(struct kunit *test)
+{
+	struct drm_damage_mock *mock = test->priv;
+	struct drm_atomic_helper_fb_damage_iter iter;
+	struct drm_rect clip;
+	u32 num_hits = 0;
+
+	drm_atomic_helper_fb_damage_iter_init(&iter, &mock->state);
+	drm_atomic_for_each_fb_damage(&iter, &clip)
+		num_hits++;
+
+	KUNIT_EXPECT_EQ_MSG(test, num_hits, 1, "Should return framebuffer size as damage.");
+	check_fb_damage_clip(test, &clip, 0, 0, mock->fb.width, mock->fb.height);
+}
+
+static void drm_test_fb_damage_iter_no_damage_no_fb(struct kunit *test)
+{
+	struct drm_damage_mock *mock = test->priv;
+	struct drm_atomic_helper_fb_damage_iter iter;
+	struct drm_rect clip;
+	u32 num_hits = 0;
+
+	mock->state.fb = NULL;
+
+	drm_atomic_helper_fb_damage_iter_init(&iter, &mock->state);
+	drm_atomic_for_each_fb_damage(&iter, &clip)
+		num_hits++;
+
+	KUNIT_EXPECT_EQ_MSG(test, num_hits, 0, "Should have no damage.");
+}
+
+static void drm_test_fb_damage_iter_simple_damage(struct kunit *test)
+{
+	struct drm_damage_mock *mock = test->priv;
+	struct drm_atomic_helper_fb_damage_iter iter;
+	struct drm_property_blob damage_blob;
+	struct drm_mode_rect damage;
+	struct drm_rect clip;
+	u32 num_hits = 0;
+
+	set_damage_clip(&damage, 0, 0, mock->fb.width, mock->fb.height);
+	set_damage_blob(&damage_blob, &damage, sizeof(damage));
+	set_plane_damage(&mock->state, &damage_blob);
+	drm_atomic_helper_fb_damage_iter_init(&iter, &mock->state);
+	drm_atomic_for_each_fb_damage(&iter, &clip)
+		num_hits++;
+
+	KUNIT_EXPECT_EQ_MSG(test, num_hits, 1, "Should return damage when set.");
+	check_fb_damage_clip(test, &clip, 0, 0, mock->fb.width, mock->fb.height);
+}
+
+static void drm_test_fb_damage_iter_single_damage(struct kunit *test)
+{
+	struct drm_damage_mock *mock = test->priv;
+	struct drm_atomic_helper_fb_damage_iter iter;
+	struct drm_property_blob damage_blob;
+	struct drm_mode_rect damage;
+	struct drm_rect clip;
+	u32 num_hits = 0;
+
+	set_damage_clip(&damage, 256, 192, 768, 576);
+	set_damage_blob(&damage_blob, &damage, sizeof(damage));
+	set_plane_damage(&mock->state, &damage_blob);
+	drm_atomic_helper_fb_damage_iter_init(&iter, &mock->state);
+	drm_atomic_for_each_fb_damage(&iter, &clip)
+		num_hits++;
+
+	KUNIT_EXPECT_EQ_MSG(test, num_hits, 1, "Should return damage when set.");
+	check_fb_damage_clip(test, &clip, 256, 192, 768, 576);
+}
+
+static void drm_test_fb_damage_iter_single_damage_intersect_fb(struct kunit *test)
+{
+	struct drm_damage_mock *mock = test->priv;
+	struct drm_atomic_helper_fb_damage_iter iter;
+	struct drm_property_blob damage_blob;
+	struct drm_mode_rect damage;
+	struct drm_rect clip;
+	u32 num_hits = 0;
+
+	/* Damage intersect with framebuffer geometry. */
+	set_damage_clip(&damage, 256, 192, mock->fb.width + 123, mock->fb.height);
+	set_damage_blob(&damage_blob, &damage, sizeof(damage));
+	set_plane_damage(&mock->state, &damage_blob);
+	drm_atomic_helper_fb_damage_iter_init(&iter, &mock->state);
+	drm_atomic_for_each_fb_damage(&iter, &clip)
+		num_hits++;
+
+	KUNIT_EXPECT_EQ_MSG(test, num_hits, 1, "Should return damage clipped to framebuffer.");
+	check_fb_damage_clip(test, &clip, 256, 192, mock->fb.width, mock->fb.height);
+}
+
+static void drm_test_fb_damage_iter_single_damage_outside_fb(struct kunit *test)
+{
+	struct drm_damage_mock *mock = test->priv;
+	struct drm_atomic_helper_fb_damage_iter iter;
+	struct drm_property_blob damage_blob;
+	struct drm_mode_rect damage;
+	struct drm_rect clip;
+	u32 num_hits = 0;
+
+	/* Damage clip outside framebuffer geometry */
+	set_damage_clip(&damage,
+			mock->fb.width, mock->fb.height,
+			mock->fb.width, mock->fb.height);
+	set_damage_blob(&damage_blob, &damage, sizeof(damage));
+	set_plane_damage(&mock->state, &damage_blob);
+	drm_atomic_helper_fb_damage_iter_init(&iter, &mock->state);
+	drm_atomic_for_each_fb_damage(&iter, &clip)
+		num_hits++;
+
+	KUNIT_EXPECT_EQ_MSG(test, num_hits, 0, "Should have no damage.");
+}
+
+static void drm_test_fb_damage_iter_damage(struct kunit *test)
+{
+	struct drm_damage_mock *mock = test->priv;
+	struct drm_atomic_helper_fb_damage_iter iter;
+	struct drm_property_blob damage_blob;
+	struct drm_mode_rect damage[2];
+	struct drm_rect clip;
+	u32 num_hits = 0;
+
+	/* 2 damage clips. */
+	set_damage_clip(&damage[0], 20, 30, 200, 180);
+	set_damage_clip(&damage[1], 240, 200, 280, 250);
+	set_damage_blob(&damage_blob, &damage[0], sizeof(damage));
+	set_plane_damage(&mock->state, &damage_blob);
+	drm_atomic_helper_fb_damage_iter_init(&iter, &mock->state);
+	drm_atomic_for_each_fb_damage(&iter, &clip) {
+		if (num_hits == 0)
+			check_fb_damage_clip(test, &clip, 20, 30, 200, 180);
+		if (num_hits == 1)
+			check_fb_damage_clip(test, &clip, 240, 200, 280, 250);
+		num_hits++;
+	}
+
+	KUNIT_EXPECT_EQ_MSG(test, num_hits, 2, "Should return damage when set.");
+}
+
+static void drm_test_fb_damage_iter_damage_one_intersect(struct kunit *test)
+{
+	struct drm_damage_mock *mock = test->priv;
+	struct drm_atomic_helper_fb_damage_iter iter;
+	struct drm_property_blob damage_blob;
+	struct drm_mode_rect damage[2];
+	struct drm_rect clip;
+	u32 num_hits = 0;
+
+	/* 2 damage clips, one intersect framebuffer. */
+	set_damage_clip(&damage[0], 20, 30, 200, 180);
+	set_damage_clip(&damage[1], 2, 2, mock->fb.width + 123, mock->fb.height + 321);
+	set_damage_blob(&damage_blob, &damage[0], sizeof(damage));
+	set_plane_damage(&mock->state, &damage_blob);
+	drm_atomic_helper_fb_damage_iter_init(&iter, &mock->state);
+	drm_atomic_for_each_fb_damage(&iter, &clip) {
+		if (num_hits == 0)
+			check_fb_damage_clip(test, &clip, 20, 30, 200, 180);
+		if (num_hits == 1)
+			check_fb_damage_clip(test, &clip, 2, 2, mock->fb.width, mock->fb.height);
+		num_hits++;
+	}
+
+	KUNIT_EXPECT_EQ_MSG(test, num_hits, 2, "Should return damage when set.");
+}
+
+static void drm_test_fb_damage_iter_damage_one_outside(struct kunit *test)
+{
+	struct drm_damage_mock *mock = test->priv;
+	struct drm_atomic_helper_fb_damage_iter iter;
+	struct drm_property_blob damage_blob;
+	struct drm_mode_rect damage[2];
+	struct drm_rect clip;
+	u32 num_hits = 0;
+
+	/* 2 damage clips, one outside framebuffer. */
+	set_damage_clip(&damage[0],
+			mock->fb.width, mock->fb.height,
+			mock->fb.width, mock->fb.height);
+	set_damage_clip(&damage[1], 240, 200, 280, 250);
+	set_damage_blob(&damage_blob, &damage[0], sizeof(damage));
+	set_plane_damage(&mock->state, &damage_blob);
+	drm_atomic_helper_fb_damage_iter_init(&iter, &mock->state);
+	drm_atomic_for_each_fb_damage(&iter, &clip)
+		num_hits++;
+
+	KUNIT_EXPECT_EQ_MSG(test, num_hits, 1, "Should return damage when set.");
+	check_fb_damage_clip(test, &clip, 240, 200, 280, 250);
+}
+
 static void check_damage_clip(struct kunit *test, struct drm_rect *r,
 			      int x1, int y1, int x2, int y2)
 {
@@ -604,6 +814,15 @@ static void drm_test_damage_iter_damage_not_visible(struct kunit *test)
 }
 
 static struct kunit_case drm_damage_helper_tests[] = {
+	KUNIT_CASE(drm_test_fb_damage_iter_no_damage),
+	KUNIT_CASE(drm_test_fb_damage_iter_no_damage_no_fb),
+	KUNIT_CASE(drm_test_fb_damage_iter_simple_damage),
+	KUNIT_CASE(drm_test_fb_damage_iter_single_damage),
+	KUNIT_CASE(drm_test_fb_damage_iter_single_damage_intersect_fb),
+	KUNIT_CASE(drm_test_fb_damage_iter_single_damage_outside_fb),
+	KUNIT_CASE(drm_test_fb_damage_iter_damage),
+	KUNIT_CASE(drm_test_fb_damage_iter_damage_one_intersect),
+	KUNIT_CASE(drm_test_fb_damage_iter_damage_one_outside),
 	KUNIT_CASE(drm_test_damage_iter_no_damage),
 	KUNIT_CASE(drm_test_damage_iter_no_damage_fractional_src),
 	KUNIT_CASE(drm_test_damage_iter_no_damage_src_moved),

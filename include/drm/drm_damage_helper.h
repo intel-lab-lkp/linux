@@ -40,8 +40,48 @@ int drm_atomic_helper_dirtyfb(struct drm_framebuffer *fb,
 			      unsigned int num_clips);
 
 /*
+ * Framebuffer damage
+ */
+
+/**
+ * drm_atomic_for_each_fb_damage - Iterator macro for framebuffer damage.
+ * @iter: The iterator to advance.
+ * @rect: Return a rectangle in framebuffer coordinates.
+ */
+#define drm_atomic_for_each_fb_damage(iter, rect) \
+	while (drm_atomic_helper_fb_damage_iter_next((iter), (rect)))
+
+/**
+ * struct drm_atomic_helper_fb_damage_iter - Closure structure for framebuffer damage iterator.
+ *
+ * This structure tracks state needed to walk the list of framebuffer damage clips.
+ */
+struct drm_atomic_helper_fb_damage_iter {
+	/* private: Underlying framebuffer. */
+	const struct drm_framebuffer *fb;
+	/* private: Rectangles in plane state's fb_damage blob. */
+	const struct drm_rect *clips;
+	/* private: Number of rectangles in plane state's damage blob. */
+	u32 num_clips;
+	/* private: Current clip that the iterator is advancing on. */
+	u32 curr_clip;
+	/* private: Whether need full framebuffer update. */
+	bool full_update;
+};
+
+void drm_atomic_helper_fb_damage_iter_init(struct drm_atomic_helper_fb_damage_iter *iter,
+					   const struct drm_plane_state *plane_state);
+bool drm_atomic_helper_fb_damage_iter_next(struct drm_atomic_helper_fb_damage_iter *iter,
+					   struct drm_rect *damage);
+bool drm_atomic_helper_fb_damage_merged(const struct drm_plane_state *plane_state,
+					struct drm_rect *damage);
+
+/*
  * Plane damage
  */
+
+void drm_atomic_helper_check_plane_damage(struct drm_atomic_commit *state,
+					  struct drm_plane_state *plane_state);
 
 /**
  * drm_atomic_for_each_plane_damage - Iterator macro for plane damage.
@@ -61,20 +101,12 @@ int drm_atomic_helper_dirtyfb(struct drm_framebuffer *fb,
  * This structure tracks state needed to walk the list of plane damage clips.
  */
 struct drm_atomic_helper_damage_iter {
+	/* private: Underlying fb_damage iterator. */
+	struct drm_atomic_helper_fb_damage_iter iter;
 	/* private: Plane src in whole number. */
 	struct drm_rect plane_src;
-	/* private: Rectangles in plane damage blob. */
-	const struct drm_rect *clips;
-	/* private: Number of rectangles in plane damage blob. */
-	uint32_t num_clips;
-	/* private: Current clip iterator is advancing on. */
-	uint32_t curr_clip;
-	/* private: Whether need full plane update. */
-	bool full_update;
 };
 
-void drm_atomic_helper_check_plane_damage(struct drm_atomic_commit *state,
-					  struct drm_plane_state *plane_state);
 void
 drm_atomic_helper_damage_iter_init(struct drm_atomic_helper_damage_iter *iter,
 				   const struct drm_plane_state *old_state,
