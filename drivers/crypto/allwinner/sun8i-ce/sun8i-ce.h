@@ -58,6 +58,7 @@
 #define CE_ALG_SHA384           20
 #define CE_ALG_SHA512           21
 #define CE_ALG_HMAC_SHA1        22
+#define CE_ALG_HMAC_SHA256      23
 #define CE_ALG_TRNG		48
 #define CE_ALG_TRNG_V2		0x1c
 
@@ -76,7 +77,8 @@
 #define CE_ID_HASH_SHA384	4
 #define CE_ID_HASH_SHA512	5
 #define CE_ID_HASH_HMAC_SHA1	6
-#define CE_ID_HASH_MAX		7
+#define CE_ID_HASH_HMAC_SHA256	7
+#define CE_ID_HASH_MAX		8
 
 #define CE_ID_OP_ECB	0
 #define CE_ID_OP_CBC	1
@@ -384,6 +386,7 @@ static inline bool sun8i_ce_hash_is_hmac(u32 ce_algo_id)
 {
 	switch (ce_algo_id) {
 	case CE_ID_HASH_HMAC_SHA1:
+	case CE_ID_HASH_HMAC_SHA256:
 		return true;
 	default:
 		return false;

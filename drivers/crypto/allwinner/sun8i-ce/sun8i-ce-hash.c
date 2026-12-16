@@ -40,11 +40,19 @@ int sun8i_ce_hmac_setkey(struct crypto_ahash *tfm, const u8 *inkey,
 			unsigned int keylen)
 {
 	struct sun8i_ce_hash_tfm_ctx *tfmctx = crypto_ahash_ctx(tfm);
+	struct ahash_alg *alg = __crypto_ahash_alg(tfm->base.__crt_alg);
+	struct sun8i_ce_alg_template *algt;
 	unsigned int bs = crypto_ahash_blocksize(tfm);
 	unsigned int digestsize = crypto_ahash_digestsize(tfm);
 
+	algt = container_of(alg, struct sun8i_ce_alg_template, alg.hash.base);
+
 	if (keylen > bs) {
-		sha1(inkey, keylen, tfmctx->key);
+		if (algt->ce_algo_id == CE_ID_HASH_HMAC_SHA1)
+			sha1(inkey, keylen, tfmctx->key);
+		else
+			sha256(inkey, keylen, tfmctx->key);
+
 		tfmctx->keylen = digestsize;
 	} else {
 		memcpy(tfmctx->key, inkey, keylen);
