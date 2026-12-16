@@ -5,6 +5,7 @@
 #include <linux/io_uring/cmd.h>
 #include <linux/security.h>
 #include <linux/nospec.h>
+#include <linux/ofd_seals.h>
 
 #include <uapi/linux/io_uring.h>
 
@@ -236,6 +237,11 @@ int io_uring_cmd(struct io_kiocb *req, unsigned int issue_flags)
 	ret = security_uring_cmd(ioucmd);
 	if (ret)
 		return ret;
+
+	/* For a socket, these are socket calls and not ioctls. */
+	if (file_sealed(file, F_OFD_SEAL_IOCTL) &&
+	    !S_ISSOCK(file_inode(file)->i_mode))
+		return -EPERM;
 
 	if (ctx->flags & IORING_SETUP_SQE128 ||
 	    req->opcode == IORING_OP_URING_CMD128)

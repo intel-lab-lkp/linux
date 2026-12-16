@@ -24,6 +24,8 @@
 #include <linux/fscrypt.h>
 #include <linux/fileattr.h>
 #include <linux/ofd_seals.h>
+#include <linux/termios.h>
+#include <linux/tty.h>
 
 #include "internal.h"
 
@@ -590,6 +592,48 @@ static int do_vfs_ioctl(struct file *filp, unsigned int fd,
 	return -ENOIOCTLCMD;
 }
 
+/*
+ * F_OFD_SEAL_IOCTL only allows what is known to be harmless, so that it also
+ * covers the commands that somebody adds later.
+ */
+static int ioctl_sealed(const struct file *filp, unsigned int cmd)
+{
+	const struct inode *inode;
+
+	if (!file_sealed(filp, F_OFD_SEAL_IOCTL))
+		return 0;
+
+	switch (cmd) {
+	case FIOCLEX:
+	case FIONCLEX:
+	case FIONBIO:
+	case FIOQSIZE:
+	case FIGETBSZ:
+	case FS_IOC_FIEMAP:
+		return 0;
+	/*
+	 * Some drivers only look at the number of a command, so the rest is
+	 * only for files that are known to mean the same thing by it.
+	 */
+	case FIONREAD:
+		inode = file_inode(filp);
+		if ((S_ISREG(inode->i_mode) && !IS_ANON_FILE(inode)) ||
+		    S_ISFIFO(inode->i_mode) || S_ISSOCK(inode->i_mode) ||
+		    file_is_tty(filp))
+			return 0;
+		return -EPERM;
+	/* isatty() and the window size */
+	case TCGETS:
+#ifdef TCGETS2
+	case TCGETS2:
+#endif
+	case TIOCGWINSZ:
+		return file_is_tty(filp) ? 0 : -ENOTTY;
+	default:
+		return -EPERM;
+	}
+}
+
 SYSCALL_DEFINE3(ioctl, unsigned int, fd, unsigned int, cmd, unsigned long, arg)
 {
 	CLASS(fd, f)(fd);
@@ -599,6 +643,10 @@ SYSCALL_DEFINE3(ioctl, unsigned int, fd, unsigned int, cmd, unsigned long, arg)
 		return -EBADF;
 
 	error = security_file_ioctl(fd_file(f), cmd, arg);
+	if (error)
+		return error;
+
+	error = ioctl_sealed(fd_file(f), cmd);
 	if (error)
 		return error;
 
@@ -655,6 +703,10 @@ COMPAT_SYSCALL_DEFINE3(ioctl, unsigned int, fd, unsigned int, cmd,
 		return -EBADF;
 
 	error = security_file_ioctl_compat(fd_file(f), cmd, arg);
+	if (error)
+		return error;
+
+	error = ioctl_sealed(fd_file(f), cmd);
 	if (error)
 		return error;
 

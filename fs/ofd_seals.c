@@ -18,7 +18,7 @@
 #include <linux/user_namespace.h>
 
 #define OFD_SEALS_FILE		(F_OFD_SEAL_REOPEN | F_OFD_SEAL_FLAGS | \
-				 F_OFD_SEAL_META)
+				 F_OFD_SEAL_IOCTL | F_OFD_SEAL_META)
 
 /*
  * The seals that this kind of file takes.  A directory takes none, because
