@@ -118,6 +118,19 @@ static void bang_bang_update_tz(struct thermal_zone_device *tz,
 	 */
 	if (reason == THERMAL_TZ_BIND_CDEV || reason == THERMAL_TZ_RESUME)
 		tz->governor_data = NULL;
+
+	/* Cooling state may have changed while the zone was disabled. */
+	if (reason == THERMAL_DEVICE_UP) {
+		const struct thermal_trip_desc *td;
+		struct thermal_instance *instance;
+
+		for_each_trip_desc(tz, td) {
+			list_for_each_entry(instance, &td->thermal_instances, trip_node)
+				instance->initialized = false;
+		}
+
+		tz->governor_data = NULL;
+	}
 }
 
 static struct thermal_governor thermal_gov_bang_bang = {
