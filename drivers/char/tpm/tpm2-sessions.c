@@ -105,17 +105,15 @@ struct tpm2_auth {
 	struct aes_enckey aes_key;
 #endif
 	/*
-	 * the session key and passphrase are the same size as the
-	 * name digest (sha256 again).  The session key is constant
-	 * for the use of the session and the passphrase can change
-	 * with every invocation.
+	 * The session key uses SHA-256. The passphrase can be as long
+	 * as the name digest of the object being authorized.
 	 *
 	 * Note: these fields must be adjacent and in this order
 	 * because several HMAC/KDF schemes use the combination of the
 	 * session_key and passphrase.
 	 */
 	u8 session_key[SHA256_DIGEST_SIZE];
-	u8 passphrase[SHA256_DIGEST_SIZE];
+	u8 passphrase[TPM2_MAX_DIGEST_SIZE];
 	int passphrase_len;
 	/* saved session attributes: */
 	u8 attrs;
