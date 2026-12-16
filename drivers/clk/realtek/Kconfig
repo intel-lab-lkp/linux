@@ -19,4 +19,7 @@ config RTK_CLK_COMMON
 	select AUXILIARY_BUS
 	select REGMAP_MMIO
 
+config RTK_CLK_PLL_MMC
+	bool
+
 endif
