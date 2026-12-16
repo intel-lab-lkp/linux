@@ -500,6 +500,7 @@ static void __init imx6sx_clocks_init(struct device_node *ccm_node)
 
 	np = of_find_node_by_path("/soc/bus@2200000/spba-bus@2240000/lcdif@2220000");
 	lcdif1_assigned_clk = of_find_property(np, "assigned-clock-parents", NULL);
+	of_node_put(np);
 
 	/* Set parent clock for LCDIF1 pixel clock if not done via devicetree */
 	if (!lcdif1_assigned_clk) {
