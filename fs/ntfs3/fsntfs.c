@@ -596,8 +596,10 @@ int ntfs_look_free_mft(struct ntfs_sb_info *sbi, CLST *rno, bool mft,
 	static_assert(sizeof(sbi->mft.reserved_bitmap) * 8 >=
 		      MFT_REC_FREE - MFT_REC_RESERVED);
 
-	if (!mft)
+	if (!mft) {
 		down_write_nested(&wnd->rw_lock, BITMAP_MUTEX_MFT);
+		WRITE_ONCE(sbi->mft.bitmap_owner, current);
+	}
 
 	zlen = wnd_zone_len(wnd);
 
@@ -762,8 +764,10 @@ found:
 	}
 
 out:
-	if (!mft)
+	if (!mft) {
+		WRITE_ONCE(sbi->mft.bitmap_owner, NULL);
 		up_write(&wnd->rw_lock);
+	}
 
 	return err;
 }

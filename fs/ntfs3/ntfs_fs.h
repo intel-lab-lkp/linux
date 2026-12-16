@@ -262,6 +262,8 @@ struct ntfs_sb_info {
 		u64 lbo, lbo2;
 		struct ntfs_inode *ni;
 		struct wnd_bitmap bitmap; // $MFT::Bitmap
+		/* Task that holds bitmap.rw_lock in ntfs_look_free_mft(). */
+		struct task_struct *bitmap_owner;
 		/*
 		 * MFT records [11-24) used to expand MFT itself.
 		 * They always marked as used in $MFT::Bitmap

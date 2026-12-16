@@ -932,12 +932,14 @@ static int ni_ins_attr_ext(struct ntfs_inode *ni, struct ATTR_LIST_ENTRY *le,
 	u64 vbo;
 	struct rb_node *node;
 	int err;
-	bool is_mft, is_mft_data;
+	bool is_mft, is_mft_data, mft_locked;
 	struct ntfs_sb_info *sbi = ni->mi.sbi;
 
 	ni = ni->base;
 	is_mft = ni->mi.rno == MFT_REC_MFT;
 	is_mft_data = is_mft && type == ATTR_DATA && !name_len;
+	mft_locked = is_mft_data ||
+		     (is_mft && READ_ONCE(sbi->mft.bitmap_owner) == current);
 
 	if (asize > sbi->max_bytes_per_attr) {
 		err = -EINVAL;
@@ -1020,7 +1022,7 @@ static int ni_ins_attr_ext(struct ntfs_inode *ni, struct ATTR_LIST_ENTRY *le,
 
 insert_ext:
 	/* We have to allocate a new child subrecord. */
-	err = ntfs_look_free_mft(sbi, &rno, is_mft_data, ni, &mi);
+	err = ntfs_look_free_mft(sbi, &rno, mft_locked, ni, &mi);
 	if (err)
 		goto out;
 
@@ -1053,7 +1055,7 @@ out2:
 
 out1:
 	mi_put(mi);
-	ntfs_mark_rec_free(sbi, rno, is_mft);
+	ntfs_mark_rec_free(sbi, rno, mft_locked);
 
 out:
 	return err;
