@@ -46,6 +46,7 @@ struct usb_hub {
 							children */
 	unsigned long		warm_reset_bits[1]; /* ports requesting warm
 							reset recovery */
+	unsigned long		power_cycle_bits[1]; /* ports power cycled */
 #if USB_MAXCHILDREN > 31 /* 8*sizeof(unsigned long) - 1 */
 #error event_bits[] is too short!
 #endif

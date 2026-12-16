@@ -3168,6 +3168,8 @@ static int hub_port_reset(struct usb_hub *hub, int port1,
 
 done:
 	if (status == 0) {
+		clear_bit(port1, hub->power_cycle_bits);
+
 		if (port_dev->quirks & USB_PORT_QUIRK_FAST_ENUM)
 			usleep_range(10000, 12000);
 		else {
@@ -5772,6 +5774,32 @@ exit:
 	kfree(port_dev_path);
 }
 
+/*
+ * Cycling the port power takes the link through SS.Disabled back to RxDetect,
+ * recovering ports that a warm reset fails to bring out of SS.Inactive. Do it
+ * once until the port resets successfully, not to keep cycling a broken device.
+ */
+static bool hub_port_power_cycle(struct usb_hub *hub, int port1)
+{
+	struct usb_port *port_dev = hub->ports[port1 - 1];
+
+	if (!hub_is_port_power_switchable(hub) ||
+	    test_and_set_bit(port1, hub->power_cycle_bits))
+		return false;
+
+	dev_info(&port_dev->dev, "warm reset failed, cycling port power\n");
+
+	if (usb_hub_set_port_power(hub->hdev, hub, port1, false))
+		return false;
+	msleep(2 * hub_power_on_good_delay(hub));
+
+	if (usb_hub_set_port_power(hub->hdev, hub, port1, true))
+		return false;
+	msleep(hub_power_on_good_delay(hub));
+
+	return true;
+}
+
 static void port_event(struct usb_hub *hub, int port1)
 		__must_hold(&port_dev->status_lock)
 {
@@ -5880,10 +5908,16 @@ static void port_event(struct usb_hub *hub, int port1)
 			dev_dbg(&port_dev->dev, "do warm reset, port only\n");
 			err = hub_port_reset(hub, port1, NULL,
 					     HUB_BH_RESET_TIME, true);
-			if (!udev && err == -ENOTCONN)
+			if (!udev && err == -ENOTCONN) {
 				connect_change = 0;
-			else if (err < 0)
-				hub_port_disable(hub, port1, 1);
+			} else if (err < 0) {
+				if (hub_port_power_cycle(hub, port1) &&
+				    !usb_hub_port_status(hub, port1, &portstatus,
+							 &portchange))
+					connect_change = 1;
+				else
+					hub_port_disable(hub, port1, 1);
+			}
 		} else {
 			dev_dbg(&port_dev->dev, "do warm reset, full device\n");
 			usb_unlock_port(port_dev);
