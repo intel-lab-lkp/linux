@@ -18,6 +18,8 @@ LIB_DIR = "../tools/lib/python"
 SRC_DIR = os.path.dirname(os.path.realpath(__file__))
 
 sys.path.insert(0, os.path.join(SRC_DIR, LIB_DIR))
+# Keep the import below from writing __pycache__ into the source tree
+sys.dont_write_bytecode = True
 
 from jobserver import JobserverExec                  # pylint: disable=C0415
 
