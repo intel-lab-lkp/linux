@@ -9086,6 +9086,33 @@ enum asym_fits_state {
 };
 
 /*
+ * util_fits_cpu() for idle CPU selection on asymmetric CPU capacity systems.
+ *
+ * A task that does not fit @cpu is still considered a fit when no CPU it is
+ * allowed to run on is meaningfully bigger, by the same margin the load
+ * balancer requires to move a misfit task (see capacity_greater()): looking
+ * further cannot give the task more capacity, it only costs scan time and
+ * cache locality.
+ *
+ * Without this, when CPU capacities differ only by a few percent, a task with
+ * a utilization above ~80% fits no CPU at all: it never takes the fast paths
+ * of select_idle_sibling() and every wakeup scans the whole asym domain to
+ * chase the biggest idle CPU.
+ */
+static inline int asym_idle_fits_cpu(struct task_struct *p, unsigned long util,
+				     unsigned long util_min,
+				     unsigned long util_max, int cpu)
+{
+	int fits = util_fits_cpu(util, util_min, util_max, cpu);
+
+	if (fits <= 0 && p->max_allowed_capacity &&
+	    !capacity_greater(p->max_allowed_capacity, capacity_of(cpu)))
+		fits = 1;
+
+	return fits;
+}
+
+/*
  * Scan the asym_capacity domain for idle CPUs; pick the first idle one on which
  * the task fits. If no CPU is big enough, but there are idle ones, try to
  * maximize capacity.
@@ -9137,7 +9164,7 @@ select_idle_capacity(struct task_struct *p, struct sched_domain *sd, int target)
 		if (!choose_idle_cpu(cpu, p))
 			continue;
 
-		fits = util_fits_cpu(task_util, util_min, util_max, cpu);
+		fits = asym_idle_fits_cpu(p, task_util, util_min, util_max, cpu);
 
 		/*
 		 * Perfect fit: capacity satisfies util + uclamp and the CPU
@@ -9207,7 +9234,8 @@ select_idle_capacity(struct task_struct *p, struct sched_domain *sd, int target)
 	return best_cpu;
 }
 
-static inline bool asym_fits_cpu(unsigned long util,
+static inline bool asym_fits_cpu(struct task_struct *p,
+				 unsigned long util,
 				 unsigned long util_min,
 				 unsigned long util_max,
 				 int cpu)
@@ -9215,7 +9243,9 @@ static inline bool asym_fits_cpu(unsigned long util,
 	if (sched_asym_cpucap_active()) {
 		/*
 		 * Return true only if the cpu fully fits the task requirements
-		 * which include the utilization and the performance hints.
+		 * which include the utilization and the performance hints, or
+		 * if no CPU the task can run on is meaningfully bigger (see
+		 * asym_idle_fits_cpu()).
 		 *
 		 * When SMT is active, also require that the core has no busy
 		 * siblings.
@@ -9226,7 +9256,7 @@ static inline bool asym_fits_cpu(unsigned long util,
 		 * NO_ASYM path does not do.
 		 */
 		return (!sched_smt_active() || is_core_idle(cpu)) &&
-		       (util_fits_cpu(util, util_min, util_max, cpu) > 0);
+		       (asym_idle_fits_cpu(p, util, util_min, util_max, cpu) > 0);
 	}
 
 	return true;
@@ -9259,7 +9289,7 @@ static int select_idle_sibling(struct task_struct *p, int prev, int target)
 	lockdep_assert_irqs_disabled();
 
 	if (choose_idle_cpu(target, p) &&
-	    asym_fits_cpu(task_util, util_min, util_max, target))
+	    asym_fits_cpu(p, task_util, util_min, util_max, target))
 		goto select_smt_priority;
 
 	/*
@@ -9267,7 +9297,7 @@ static int select_idle_sibling(struct task_struct *p, int prev, int target)
 	 */
 	if (prev != target && cpus_share_cache(prev, target) &&
 	    choose_idle_cpu(prev, p) &&
-	    asym_fits_cpu(task_util, util_min, util_max, prev)) {
+	    asym_fits_cpu(p, task_util, util_min, util_max, prev)) {
 
 		if (!static_branch_unlikely(&sched_cluster_active) ||
 		    cpus_share_resources(prev, target)) {
@@ -9290,7 +9320,7 @@ static int select_idle_sibling(struct task_struct *p, int prev, int target)
 	    in_task() &&
 	    prev == smp_processor_id() &&
 	    this_rq()->nr_running <= 1 &&
-	    asym_fits_cpu(task_util, util_min, util_max, prev)) {
+	    asym_fits_cpu(p, task_util, util_min, util_max, prev)) {
 		target = prev;
 		goto select_smt_priority;
 	}
@@ -9303,7 +9333,7 @@ static int select_idle_sibling(struct task_struct *p, int prev, int target)
 	    cpus_share_cache(recent_used_cpu, target) &&
 	    choose_idle_cpu(recent_used_cpu, p) &&
 	    cpumask_test_cpu(recent_used_cpu, p->cpus_ptr) &&
-	    asym_fits_cpu(task_util, util_min, util_max, recent_used_cpu)) {
+	    asym_fits_cpu(p, task_util, util_min, util_max, recent_used_cpu)) {
 
 		if (!static_branch_unlikely(&sched_cluster_active) ||
 		    cpus_share_resources(recent_used_cpu, target)) {
