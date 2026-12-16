@@ -1,10 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <linux/compiler.h>
+#include <linux/zalloc.h>
 #include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <perf/cpumap.h>
 #include <perf/evlist.h>
+#include <perf/threadmap.h>
+#include "cpumap.h"
+#include "evsel.h"
 #include "metricgroup.h"
+#include "parse-events.h"
+#include "pmu.h"
+#include "target.h"
 #include "tests.h"
 #include "pmu-events/pmu-events.h"
 #include "evlist.h"
@@ -291,6 +300,216 @@ static int test_metric_group(void)
 	return 0;
 }
 
+/**
+ * test_aggr_cpu_id() - Build a synthetic per-CPU aggregation ID.
+ * @cpu: CPU number to populate in the returned aggregation ID.
+ * @data: Unused callback context.
+ *
+ * Avoids reading sysfs topology so the test remains independent of platform
+ * physical_package_id availability.
+ *
+ * Return: An empty &struct aggr_cpu_id with only @cpu populated.
+ */
+static struct aggr_cpu_id test_aggr_cpu_id(struct perf_cpu cpu, void *data __maybe_unused)
+{
+	struct aggr_cpu_id id = aggr_cpu_id__empty();
+
+	id.cpu = cpu;
+	return id;
+}
+
+/**
+ * test_aggr_get_cpu() - &struct perf_stat_config.aggr_get_id wrapper for tests.
+ * @config: Perf stat configuration (unused).
+ * @cpu: CPU number to convert to an aggregation ID.
+ *
+ * Return: Synthetic &struct aggr_cpu_id from test_aggr_cpu_id().
+ */
+static struct aggr_cpu_id test_aggr_get_cpu(struct perf_stat_config *config __maybe_unused,
+					    struct perf_cpu cpu)
+{
+	return test_aggr_cpu_id(cpu, /*data=*/NULL);
+}
+
+/**
+ * test_metric_split_cpus_display() - Verify non-metric-only split-CPU display.
+ *
+ * Verifies that when a metric combines events scoped to different CPUs/sockets
+ * and is attached to one event as its display evsel, non---metric-only output
+ * still prints the metric for the other event's CPU instead of skipping it as
+ * a zero counter, without triggering print_free_counters_hint.
+ *
+ * Return: %0 on success (or if fewer than two CPUs exist), or %-1 on failure.
+ */
+static int test_metric_split_cpus_display(void)
+{
+	struct perf_pmu *core_pmu = perf_pmus__find_core_pmu();
+	struct perf_cpu_map *online = NULL, *pmu_cpus = NULL, *two_cpus = NULL;
+	struct perf_thread_map *threads = NULL;
+	struct perf_cpu cpu0, cpu1;
+	struct evlist *evlist = NULL;
+	struct evsel *ev0, *ev1;
+	struct evsel **metric_events = NULL;
+	struct metric_event *me;
+	struct metric_expr *mexp = NULL;
+	struct stats walltime_stats = {};
+	struct perf_stat_config config = {
+		.aggr_mode = AGGR_NONE,
+		.aggr_get_id = test_aggr_get_cpu,
+		.system_wide = true,
+		.run_count = 1,
+		.walltime_nsecs_stats = &walltime_stats,
+	};
+	struct target target = {
+		.system_wide = true,
+	};
+	struct parse_events_error err;
+	char buf[256], expected0[64], expected1[64];
+	char *out_buf = NULL;
+	size_t out_size = 0;
+	FILE *fp = NULL;
+	int ret = -1;
+
+	if (!core_pmu)
+		return 0;
+
+	online = cpu_map__online();
+	pmu_cpus = perf_cpu_map__is_empty(core_pmu->cpus)
+		   ? perf_cpu_map__get(online)
+		   : perf_cpu_map__intersect(core_pmu->cpus, online);
+	if (perf_cpu_map__nr(pmu_cpus) < 2) {
+		ret = 0;
+		goto out;
+	}
+
+	cpu0 = perf_cpu_map__cpu(pmu_cpus, 0);
+	cpu1 = perf_cpu_map__cpu(pmu_cpus, 1);
+
+	evlist = evlist__new();
+	if (!evlist)
+		goto out;
+
+	snprintf(buf, sizeof(buf), "%s/cycles,cpu=%d/,%s/instructions,cpu=%d/",
+		 core_pmu->name, cpu0.cpu, core_pmu->name, cpu1.cpu);
+	parse_events_error__init(&err);
+	if (parse_events(evlist, buf, &err)) {
+		parse_events_error__exit(&err);
+		goto out;
+	}
+	parse_events_error__exit(&err);
+
+	if (evlist__nr_entries(evlist) != 2)
+		goto out;
+	ev0 = evlist__first(evlist);
+	ev1 = evsel__next(ev0);
+
+	snprintf(buf, sizeof(buf), "%d,%d", cpu0.cpu, cpu1.cpu);
+	two_cpus = perf_cpu_map__new(buf);
+	threads = perf_thread_map__new_dummy();
+	if (!two_cpus || !threads)
+		goto out;
+	perf_evlist__set_maps(evlist__core(evlist), /*cpus=*/NULL, threads);
+
+	config.aggr_map = cpu_aggr_map__new(two_cpus, test_aggr_cpu_id, /*data=*/NULL,
+					    /*needs_sort=*/false);
+	if (!config.aggr_map || config.aggr_map->nr != 2)
+		goto out;
+
+	if (evlist__alloc_stats(&config, evlist, /*alloc_raw=*/true))
+		goto out;
+
+	/* ev0 only counted on aggr index 0 (cpu0); ev1 only on index 1 (cpu1). */
+	ev0->supported = true;
+	ev0->stats->aggr[0].counts.val = 100;
+	ev0->stats->aggr[0].counts.ena = 100;
+	ev0->stats->aggr[0].counts.run = 100;
+	ev0->stats->aggr[0].nr = 1;
+	ev0->stats->aggr[1].counts.val = 0;
+	ev0->stats->aggr[1].counts.ena = 0;
+	ev0->stats->aggr[1].counts.run = 0;
+	ev0->stats->aggr[1].nr = 0;
+
+	ev1->supported = true;
+	ev1->stats->aggr[0].counts.val = 0;
+	ev1->stats->aggr[0].counts.ena = 0;
+	ev1->stats->aggr[0].counts.run = 0;
+	ev1->stats->aggr[0].nr = 0;
+	ev1->stats->aggr[1].counts.val = 200;
+	ev1->stats->aggr[1].counts.ena = 100;
+	ev1->stats->aggr[1].counts.run = 100;
+	ev1->stats->aggr[1].nr = 1;
+
+	/* Attach a metric referencing both ev0 and ev1 to ev0. */
+	me = metricgroup__lookup(evlist__metric_events(evlist), ev0, /*create=*/true);
+	if (!me)
+		goto out;
+	mexp = zalloc(sizeof(*mexp));
+	metric_events = calloc(3, sizeof(*metric_events));
+	if (!mexp || !metric_events) {
+		free(mexp);
+		free(metric_events);
+		goto out;
+	}
+	metric_events[0] = ev0;
+	metric_events[1] = ev1;
+	mexp->metric_name = strdup("test_split_metric");
+	if (!mexp->metric_name) {
+		free(mexp);
+		free(metric_events);
+		goto out;
+	}
+	mexp->metric_expr = "42";
+	mexp->metric_events = metric_events;
+	list_add_tail(&mexp->nd, &me->head);
+
+	fp = open_memstream(&out_buf, &out_size);
+	if (!fp)
+		goto out;
+	config.output = fp;
+
+	evlist__print_counters(evlist, &config, &target, /*ts=*/NULL, /*argc=*/0, /*argv=*/NULL);
+	fclose(fp);
+	fp = NULL;
+
+	snprintf(expected0, sizeof(expected0), "CPU%d", cpu0.cpu);
+	snprintf(expected1, sizeof(expected1), "CPU%d", cpu1.cpu);
+	if (!out_buf || !strstr(out_buf, expected0) || !strstr(out_buf, expected1)) {
+		pr_debug("Missing expected CPU output in:\n%s\n", out_buf ?: "(null)");
+		goto out;
+	}
+	/* Verify the metric name was printed for both CPUs (at least twice). */
+	{
+		const char *first = strstr(out_buf, "test_split_metric");
+		const char *second = first ? strstr(first + 1, "test_split_metric") : NULL;
+
+		if (!first || !second) {
+			pr_debug("Expected test_split_metric on both CPUs in:\n%s\n", out_buf);
+			goto out;
+		}
+	}
+
+	if (config.print_free_counters_hint) {
+		pr_debug("Unexpected free counters hint for split-CPU metric\n");
+		goto out;
+	}
+
+	ret = 0;
+out:
+	if (fp)
+		fclose(fp);
+	free(out_buf);
+	free(config.aggr_map);
+	if (evlist) {
+		evlist__free_stats(evlist);
+		evlist__put(evlist);
+	}
+	perf_thread_map__put(threads);
+	perf_cpu_map__put(two_cpus);
+	perf_cpu_map__put(pmu_cpus);
+	perf_cpu_map__put(online);
+	return ret;
+}
+
 static int test__parse_metric(struct test_suite *test __maybe_unused, int subtest __maybe_unused)
 {
 	TEST_ASSERT_VAL("IPC failed", test_ipc() == 0);
@@ -300,6 +519,7 @@ static int test__parse_metric(struct test_suite *test __maybe_unused, int subtes
 	TEST_ASSERT_VAL("Memory bandwidth", test_memory_bandwidth() == 0);
 	TEST_ASSERT_VAL("cache_miss_cycles failed", test_cache_miss_cycles() == 0);
 	TEST_ASSERT_VAL("test metric group", test_metric_group() == 0);
+	TEST_ASSERT_VAL("split CPUs display failed", test_metric_split_cpus_display() == 0);
 	return 0;
 }
 
